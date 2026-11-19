@@ -30,13 +30,13 @@ _갱신: 2026-11-20 (init 직후 — 아직 체크포인트 없음)_
 - 팀 전원 합의 ⬜, 사용자 가치 범위 제외 처분 확인 ⬜, 백업 신선도 기준 ⬜(11-25)
 
 ## Important Decisions
-- 프로젝트 결정 원본은 `docs/collaboration/DECISIONS.md`(D-001~D-008). 여기엔 복붙하지 않는다.
+- 프로젝트 결정 원본은 `docs/collaboration/decisions.md`(D-001~D-008). 여기엔 복붙하지 않는다.
 
 ## Failed Attempts
 -
 
 ## Relevant Files
-- `PLAN.md`, `docs/collaboration/ROLES_AND_SCHEDULE.md`, `docs/collaboration/DECISIONS.md`, `docs/checkpoints/2026-11-20-checkpoint.md`
+- `PLAN.md`, `docs/collaboration/roles-and-schedule.md`, `docs/collaboration/decisions.md`, `docs/checkpoints/checkpoint-20261120.md`
 
 ## Next Action
 - `.agent/` 커밋 여부 결정(저장소 규칙상 브랜치 `chore/…` → PR 필요, push·PR은 확인 후)

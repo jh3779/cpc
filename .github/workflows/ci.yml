@@ -35,9 +35,9 @@ jobs:
       - name: 필수 문서 존재 확인 (참고)
         run: |
           for f in PLAN.md README.md CONTRIBUTING.md \
-                   docs/collaboration/BRANCHING.md docs/collaboration/REVIEW_GUIDE.md \
-                   docs/collaboration/DOCUMENT_RULES.md docs/collaboration/DECISIONS.md \
-                   docs/collaboration/SECURITY.md docs/collaboration/CI_AND_HOOKS.md \
+                   docs/collaboration/branching.md docs/collaboration/review-guide.md \
+                   docs/collaboration/document-rules.md docs/collaboration/decisions.md \
+                   docs/collaboration/security.md docs/collaboration/ci-and-hooks.md \
                    docs/validity/00-validity-assessment-20261120.md; do
             [ -f "$f" ] || echo "::warning::필수 문서 없음: $f"
           done
@@ -50,7 +50,7 @@ jobs:
         run: |
           [ "$ACTOR" = "dependabot[bot]" ] && exit 0
           echo "$BRANCH" | grep -Eq '^(docs|research|feat|fix|chore|decision)/[a-z0-9][a-z0-9._-]*$' \
-            || echo "::warning::브랜치 이름 규칙 위반: $BRANCH (docs/collaboration/BRANCHING.md)"
+            || echo "::warning::브랜치 이름 규칙 위반: $BRANCH (docs/collaboration/branching.md)"
           echo "$TITLE" | grep -Eq '^\[(docs|research|feat|fix|chore|decision)\] .+' \
             || echo "::warning::PR 제목 규칙 위반: '$TITLE' → [종류] 한 줄 요약"
           exit 0

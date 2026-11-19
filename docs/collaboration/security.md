@@ -13,7 +13,7 @@
 ## 올리기 전 검사
 ```bash
 bash scripts/check_secrets.sh        # 추적 중인 파일 전체 검사
-lefthook install                     # 이후 커밋·푸시마다 자동 검사(brew install lefthook, docs/collaboration/CI_AND_HOOKS.md)
+lefthook install                     # 이후 커밋·푸시마다 자동 검사(brew install lefthook, docs/collaboration/ci-and-hooks.md)
 ```
 검사는 **패턴 기반이라 전부를 잡지 못한다.** 새 파일을 올릴 때는 사람이 한 번 더 훑는다. PR에는 같은 검사를 자동으로 돌리는 CI(`.github/workflows/ci.yml`의 `checks`)가 있고 **필수 상태 검사**라 실패하면 병합할 수 없다.
 
@@ -25,7 +25,7 @@ lefthook install                     # 이후 커밋·푸시마다 자동 검사
 
 ## 접근 권한
 - 협업자는 **쓰기(write)** 권한만 갖는다. 관리자(설정·보호 규칙 변경·삭제)는 소유자만.
-- 실제 AWS 키는 각자 **본인 로컬 프로필**에만 둔다. 공유하지 않는다. 시험용 키는 최소 권한 정책(`docs/alternatives/server-guard-iam-policy-v03.json`)으로 만들고 시험 뒤 삭제한다.
+- 실제 AWS 키는 각자 **본인 로컬 프로필**에만 둔다. 공유하지 않는다. 시험용 키는 최소 권한 정책(`docs/alternatives/iam-policy-v03.json`)으로 만들고 시험 뒤 삭제한다.
 
 ## 공개 전환 전 점검(공개할 때만)
 - [ ] 이력 전체에서 비밀값·계정 번호·개인 정보 검사(현재 파일뿐 아니라 **이전 커밋**까지)

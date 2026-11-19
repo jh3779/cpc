@@ -1,8 +1,8 @@
 # 인터뷰 가이드 통합본 — 직접 테스트 환경을 만들고 정리해 본 사람에게
 
 작성 2026-11-20(금) · **상태: 초안(발송과 응답 수집은 사용자)** · 표기: ✅ 확인 / 🟡 가정 / ⬜ 미확인
-통합 대상: ① 외부 LLM(GPT) 조사 시트의 질문 12개(I01~I12, 다운로드 폴더 시트 탭 07 — 유도 없는 행동 회상형) ② [C 파트 문서 4-1절](server-guard-c-part-design-20261119.md)의 9개 ③ 런북 대응표·타당성 조사에서 새로 생긴 질문 2개.
-관련: [문제 정의 v03](server-guard-problem-definition-v03-20261120.md) 6절 검증 1·3번 · [타당성 종합](../validity/00-validity-assessment-20261120.md) · [GPT 시트 검토](../validity/07-gpt-worksheet-review-20261120.md)
+통합 대상: ① 외부 LLM(GPT) 조사 시트의 질문 12개(I01~I12, 다운로드 폴더 시트 탭 07 — 유도 없는 행동 회상형) ② [C 파트 문서 4-1절](c-part-design-20261119.md)의 9개 ③ 런북 대응표·타당성 조사에서 새로 생긴 질문 2개.
+관련: [문제 정의 v03](problem-definition-v03-20261120.md) 6절 검증 1·3번 · [타당성 종합](../validity/00-validity-assessment-20261120.md) · [GPT 시트 검토](../validity/07-gpt-worksheet-review-20261120.md)
 
 ## 1. 원칙
 

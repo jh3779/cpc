@@ -2,8 +2,8 @@
 
 작성 2026-11-19(목) · **상태: 초안(팀 합의 전)** · 표기: ✅ 확인 / 🟡 가정 / ⬜ 미확인
 **출처**: 문서 틀과 검증 질문 4개는 외부 LLM(GPT)이 낸 초안(11-19 사용자 제공)을 참고했고, **근거와 범위는 이 저장소의 기획서·실측**으로 채웠다. GPT 초안 자체는 외부 근거가 아니다.
-**후속: [v03(11-20)](server-guard-problem-definition-v03-20261120.md) — 강사 피드백 반영, 이 문서는 근거·실측 원본으로 유지**
-관련 문서: [server-guard-nonops-plan-v01-20261119.md](server-guard-nonops-plan-v01-20261119.md)(기획서) · 결과 파일은 `practice/agentic-part/미니_프로젝트/server_guard/results/`
+**후속: [v03(11-20)](problem-definition-v03-20261120.md) — 강사 피드백 반영, 이 문서는 근거·실측 원본으로 유지**
+관련 문서: [nonops-plan-v01-20261119.md](nonops-plan-v01-20261119.md)(기획서) · 결과 파일은 `practice/agentic-part/미니_프로젝트/server_guard/results/`
 
 ## 1. 한 문장 문제
 

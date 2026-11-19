@@ -2,7 +2,7 @@
 
 작성 2026-11-20(금) · **상태: 초안(팀 합의 전)** · 표기: ✅ 직접 확인 / ⚠️ 2차·요약·벤더 / ⬜ 미확인
 근거: 조사 보고서 6개([01 통계](01-statistics-20261120.md) · [02 제품·보도자료](02-products-pressreleases-20261120.md) · [03 GitHub·MCP·CLI](03-github-mcp-cli-20261120.md) · [04 국내 사례](04-blogs-incidents-20261120.md) · [05 에이전트 안전](05-agent-safety-20261120.md) · [06 해외 사례](06-blogs-international-20261120.md)). 보고서는 병렬 에이전트가 썼고, **내가 직접 확인한 항목은 3절에 따로 표시**했다. 가설 정의는 [README](README.md).
-대상 기획: [기획서](../alternatives/server-guard-nonops-plan-v01-20261119.md) · [문제 정의 v03](../alternatives/server-guard-problem-definition-v03-20261120.md) · [위임 경계](../alternatives/server-guard-delegation-boundary-20261120.md)
+대상 기획: [기획서](../alternatives/nonops-plan-v01-20261119.md) · [문제 정의 v03](../alternatives/problem-definition-v03-20261120.md) · [위임 경계](../alternatives/delegation-boundary-20261120.md)
 
 ## 1. 한 줄 결론
 
