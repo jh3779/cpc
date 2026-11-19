@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 비밀값 검사(릴리스 전 마지막 확인)
         run: bash scripts/check_secrets.sh
       - name: 문서 묶음 만들기
