@@ -9,6 +9,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: 비밀값 검사(릴리스 전 마지막 확인)

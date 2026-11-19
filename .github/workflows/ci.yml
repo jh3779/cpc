@@ -1,9 +1,11 @@
 name: ci
-# 로컬 lefthook과 같은 스크립트를 쓴다. secrets·links는 main 병합의 필수 상태 검사다.
+# 비용 절감 설계: GitHub Actions는 작업(job)마다 최소 1분 단위로 올림 청구한다. 그래서 검사를 **작업 1개**로 합쳤다(실행 1회 ≈ 1분).
+# PR에서만 돌고(병합된 변경은 PR에서 이미 검사됨), 같은 PR의 이전 실행은 새 push가 오면 취소한다. 초안(Draft) PR은 건너뛴다.
+# 필수 상태 검사 이름은 `checks` 하나다(branch protection과 일치해야 함).
 on:
   pull_request:
-  push:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -11,56 +13,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  secrets:
-    name: secrets
+  checks:
+    name: checks
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
-      - name: 비밀값 패턴 검사
+        with:
+          persist-credentials: false
+
+      # ── 필수(실패하면 병합 불가) ──
+      - name: 비밀값 패턴 검사 (필수)
         run: bash scripts/check_secrets.sh
-
-  links:
-    name: links
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: 상대 링크 검사(허용 목록 외 깨진 링크는 실패)
+      - name: 상대 링크 검사 (필수, 허용 목록 외 깨진 링크는 실패)
         run: python3 scripts/check_links.py --all
-      - name: 연결되지 않은 문서 경고(실패 아님)
-        run: python3 scripts/check_links.py --orphans
 
-  structure:
-    name: structure
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: 필수 문서 존재 확인
+      # ── 참고(경고만 남기고 실패시키지 않음) ──
+      - name: 연결되지 않은 문서 경고 (참고)
+        run: python3 scripts/check_links.py --orphans
+      - name: 필수 문서 존재 확인 (참고)
         run: |
-          missing=0
           for f in PLAN.md README.md CONTRIBUTING.md \
                    docs/collaboration/BRANCHING.md docs/collaboration/REVIEW_GUIDE.md \
                    docs/collaboration/DOCUMENT_RULES.md docs/collaboration/DECISIONS.md \
                    docs/collaboration/SECURITY.md docs/collaboration/CI_AND_HOOKS.md \
                    docs/validity/00-validity-assessment-20261120.md; do
-            [ -f "$f" ] || { echo "필수 문서 없음: $f"; missing=1; }
+            [ -f "$f" ] || echo "::warning::필수 문서 없음: $f"
           done
-          exit $missing
-
-  pr-rules:
-    name: pr-rules
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - name: 브랜치 이름과 PR 제목 규칙(참고용, 병합을 막지는 않음)
+      - name: 브랜치 이름·PR 제목 규칙 (참고)
+        if: github.event_name == 'pull_request'
         env:
           BRANCH: ${{ github.head_ref }}
           TITLE: ${{ github.event.pull_request.title }}
           ACTOR: ${{ github.actor }}
         run: |
-          [ "$ACTOR" = "dependabot[bot]" ] && { echo "dependabot PR은 규칙 검사에서 제외"; exit 0; }
-          fail=0
+          [ "$ACTOR" = "dependabot[bot]" ] && exit 0
           echo "$BRANCH" | grep -Eq '^(docs|research|feat|fix|chore|decision)/[a-z0-9][a-z0-9._-]*$' \
-            || { echo "브랜치 이름 규칙 위반: $BRANCH (docs/collaboration/BRANCHING.md)"; fail=1; }
+            || echo "::warning::브랜치 이름 규칙 위반: $BRANCH (docs/collaboration/BRANCHING.md)"
           echo "$TITLE" | grep -Eq '^\[(docs|research|feat|fix|chore|decision)\] .+' \
-            || { echo "PR 제목 규칙 위반: '$TITLE' → [종류] 한 줄 요약"; fail=1; }
-          exit $fail
+            || echo "::warning::PR 제목 규칙 위반: '$TITLE' → [종류] 한 줄 요약"
+          exit 0
