@@ -1,0 +1,30 @@
+# lefthook — 커밋·푸시 전에 로컬에서 같은 검사를 돌린다(CI와 같은 스크립트를 쓴다).
+# 설치: brew install lefthook && lefthook install        (자세히: docs/collaboration/CI_AND_HOOKS.md)
+# 건너뛰기는 권장하지 않는다. 긴급할 때만: LEFTHOOK=0 git commit ...   (CI가 같은 검사를 다시 한다)
+min_version: 1.6.0
+output:
+  - failure
+  - summary
+
+pre-commit:
+  parallel: true
+  commands:
+    branch-name:
+      run: bash scripts/check_branch_name.sh
+    secrets:
+      run: bash scripts/check_secrets.sh --staged
+    links:
+      glob: "*.md"
+      run: python3 scripts/check_links.py {staged_files}
+
+commit-msg:
+  commands:
+    message-format:
+      run: python3 scripts/check_commit_msg.py {1}
+
+pre-push:
+  commands:
+    secrets-all:
+      run: bash scripts/check_secrets.sh
+    links-all:
+      run: python3 scripts/check_links.py --all
