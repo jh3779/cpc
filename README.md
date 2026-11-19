@@ -6,6 +6,9 @@
 
 상태(2026-11-20): 사용자 결정으로 **확정 진행**, 팀 전원 합의 ⬜ · 사용자 가치 미측정 · 정답 라벨은 작성자 초안.
 
+## 협업하는 방법
+**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(승인 수 0, 대신 코멘트 해결 필수). 상세: [브랜치 규칙](docs/collaboration/BRANCHING.md) · [리뷰 가이드](docs/collaboration/REVIEW_GUIDE.md) · [문서 작성 규칙](docs/collaboration/DOCUMENT_RULES.md) · [결정 기록](docs/collaboration/DECISIONS.md) · [역할과 일정](docs/collaboration/ROLES_AND_SCHEDULE.md) · [보안 규칙](docs/collaboration/SECURITY.md)
+
 ## 읽는 순서
 1. [`PLAN.md`](PLAN.md) — **정리된 기획서(한 곳에 모은 결론).** 충돌하면 아래 근거 문서가 우선한다
 2. [`docs/validity/00-validity-assessment-20261120.md`](docs/validity/00-validity-assessment-20261120.md) — 타당성·차별성 종합 판정(기성 도구 대비, 불리한 증거 포함)
@@ -20,7 +23,11 @@
 ## 구조
 ```
 PLAN.md                     정리된 기획서
+CONTRIBUTING.md             협업 가이드(핵심 규칙 8개, 작업 흐름)
+.github/                    PR·이슈 템플릿, 비밀값 검사 워크플로
+scripts/                    check_secrets.sh(비밀값 검사), install_hooks.sh(pre-commit 훅)
 docs/
+  collaboration/            브랜치 규칙·리뷰 가이드·문서 작성 규칙·결정 기록·역할과 일정·보안 규칙
   alternatives/             기획·설계 문서 원본과 이전 버전(v0.8, 최초안), 최소 권한 정책 v01~v03(JSON), 기성 도구 매트릭스
   validity/                 타당성 조사 보고서 01~06(통계·제품·GitHub/MCP/CLI·국내 사례·에이전트 안전·해외 사례)과 종합 00, GPT 시트 검토 07
   presentation/             발표 대본 초안 v01
