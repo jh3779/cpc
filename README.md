@@ -15,6 +15,8 @@
 | **문서를 고치고 싶다**(설치 없이 웹으로) | [`CONTRIBUTING.md`](CONTRIBUTING.md) → [웹에서 고치는 방법](docs/collaboration/WEB_GUIDE.md) |
 | **근거를 확인하고 싶다** | [타당성 종합](docs/validity/00-validity-assessment-20261120.md) |
 
+**지금 어디까지 왔나요?** → [체크포인트 2026-11-20](docs/checkpoints/2026-11-20-checkpoint.md)(시험·조사·결정·할 일을 쉬운 말로 정리)
+
 ## 협업하는 방법
 **[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(승인 수 0, 대신 코멘트 해결 필수). 상세: [브랜치 규칙](docs/collaboration/BRANCHING.md) · [리뷰 가이드](docs/collaboration/REVIEW_GUIDE.md) · [문서 작성 규칙](docs/collaboration/DOCUMENT_RULES.md) · [결정 기록](docs/collaboration/DECISIONS.md) · [역할과 일정](docs/collaboration/ROLES_AND_SCHEDULE.md) · [보안 규칙](docs/collaboration/SECURITY.md) · [로컬 훅(lefthook)과 CI/CD](docs/collaboration/CI_AND_HOOKS.md)
 
