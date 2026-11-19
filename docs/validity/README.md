@@ -3,7 +3,7 @@
 시작 2026-11-20(금) · 요청: 사용자 — 현재 기획안(서버 관리 전담 없는 팀의 과금·삭제 사고 방지 에이전트, 문제 정의 v03)을 **확정 방향으로 진행**하며, **코드 구현 정도가 아니라 기획의 타당성**(이 일을 해야 할 이유, 시중 기술 대비 능가 또는 차별점)을 보강한다.
 상태: 조사 완료·종합 초안(11-20) · 표기: ✅ 원문 직접 확인 / ⚠️ 2차 요약·벤더 자료 / ⬜ 미확인
 
-기준 문서: [기획서](../alternatives/server-guard-nonops-plan-v01-20261119.md) · [문제 정의 v03](../alternatives/server-guard-problem-definition-v03-20261120.md) · [위임 경계](../alternatives/server-guard-delegation-boundary-20261120.md) · [단계 0 기능 매트릭스(30건, 선행 조사)](../alternatives/existing-tools-capability-matrix-20261119.md)
+기준 문서: [기획서](../alternatives/nonops-plan-v01-20261119.md) · [문제 정의 v03](../alternatives/problem-definition-v03-20261120.md) · [위임 경계](../alternatives/delegation-boundary-20261120.md) · [단계 0 기능 매트릭스(30건, 선행 조사)](../alternatives/existing-tools-capability-matrix-20261119.md)
 
 ## 검증할 가설 (맞다고 가정하지 않고 반증을 먼저 찾는다)
 

@@ -10,7 +10,7 @@
   훑어본다 — 있으면 새 DEC를 만들지 말고 기존 항목에 보탠다(중복 방지).
 -->
 
-> **프로젝트(기획) 결정의 원본은 [`docs/collaboration/DECISIONS.md`](../docs/collaboration/DECISIONS.md)(D-001~D-008)** 이다. 팀 합의 상태까지 거기서 관리하므로 이 파일에 복붙하지 않는다.
+> **프로젝트(기획) 결정의 원본은 [`docs/collaboration/decisions.md`](../docs/collaboration/decisions.md)(D-001~D-008)** 이다. 팀 합의 상태까지 거기서 관리하므로 이 파일에 복붙하지 않는다.
 > 이 파일(DEC-NNN)에는 **에이전트 작업 방식·권한에 관한 결정**만 남긴다. 아직 없음.
 
 (항목 없음 — 첫 DEC는 DEC-001부터)

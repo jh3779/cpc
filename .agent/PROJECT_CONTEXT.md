@@ -58,15 +58,15 @@ evidence/measurements/  시험 결과 스냅샷
 <!-- 2026-11-20(금) 사용자 확인: 아래 7개를 에이전트 제약으로 확정. 추가 금지 사항은 현재 없음. -->
 저장소 문서에 명시된 규칙(에이전트에게도 적용):
 - `main`은 보호됨. 모든 변경은 브랜치 → PR. 병합은 Squash and merge만. (`CONTRIBUTING.md:15`, `CONTRIBUTING.md:52`)
-- 브랜치 이름 `종류/영문-소문자-하이픈`, PR·커밋 제목 `[종류] 한 줄 요약`. 커밋 메시지에는 날짜를 쓰지 않음. (`CONTRIBUTING.md:37-49`, `docs/collaboration/DOCUMENT_RULES.md:21`)
+- 브랜치 이름 `종류/영문-소문자-하이픈`, PR·커밋 제목 `[종류] 한 줄 요약`. 커밋 메시지에는 날짜를 쓰지 않음. (`CONTRIBUTING.md:37-49`, `docs/collaboration/document-rules.md:21`)
 - 비밀번호·키·계정 번호·개인정보 금지(계정 번호는 `<ACCT>`로 가림). (`CONTRIBUTING.md:18`, `README.md:59`)
-- 숫자·주장에는 출처와 ✅⚠️🟡⬜ 표기, 상대 날짜 뒤에 실제 날짜 병기. (`docs/collaboration/DOCUMENT_RULES.md:3`)
+- 숫자·주장에는 출처와 ✅⚠️🟡⬜ 표기, 상대 날짜 뒤에 실제 날짜 병기. (`docs/collaboration/document-rules.md:3`)
 - 발표에서 "시중에 없다·새롭다·비용을 줄인다" 등 하지 않기로 한 말을 문서에 쓰지 않음. (`PLAN.md:148`)
-- 12-01(화) 이후 신규 기능·범위 추가 금지(`freeze` 라벨). (`docs/collaboration/ROLES_AND_SCHEDULE.md:29`)
+- 12-01(화) 이후 신규 기능·범위 추가 금지(`freeze` 라벨). (`docs/collaboration/roles-and-schedule.md:29`)
 - 큰 변경(PLAN 결론·범위·성공 기준, 발표 대본)은 팀원 1명 이상의 답, 결정은 팀원 2명 의견 후 반영. (`CONTRIBUTING.md:58-60`)
 
 ## Coding Rules
-(코드 없음. 문서 규칙은 `docs/collaboration/DOCUMENT_RULES.md`, 검사는 `lefthook.yml`·`scripts/`.)
+(코드 없음. 문서 규칙은 `docs/collaboration/document-rules.md`, 검사는 `lefthook.yml`·`scripts/`.)
 
 ## Agent Permissions
 <!-- 2026-11-20(금) 사용자 확인: "브랜치·커밋까지 자율" -->

@@ -17,4 +17,4 @@ labels: ["decision"]
 - 제안:
 - 결정 기한(날짜 병기):
 
-> 결정되면 `decision/` 브랜치로 `docs/collaboration/DECISIONS.md`에 기록해 주세요. 팀 합의가 확인되지 않으면 "합의 미확인"으로 적습니다.
+> 결정되면 `decision/` 브랜치로 `docs/collaboration/decisions.md`에 기록해 주세요. 팀 합의가 확인되지 않으면 "합의 미확인"으로 적습니다.
