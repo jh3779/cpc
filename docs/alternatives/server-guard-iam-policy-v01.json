@@ -1,0 +1,74 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadOnlyInventory",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeTags",
+        "ec2:DescribeRegions",
+        "lambda:ListFunctions",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:GetFunctionUrlConfig",
+        "lambda:GetFunctionConcurrency",
+        "logs:DescribeLogGroups",
+        "logs:DescribeLogStreams",
+        "cloudtrail:LookupEvents",
+        "budgets:ViewBudget",
+        "iam:ListRoles",
+        "iam:GetRole",
+        "iam:ListAttachedRolePolicies"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "StopStartOnlyEnvTestInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StopInstances",
+        "ec2:StartInstances"
+      ],
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:instance/*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/env": "test" }
+      }
+    },
+    {
+      "Sid": "TagOnlyCleanupKeysOnEnvTestInstances",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:instance/*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/env": "test" },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["cleanup-status", "cleanup-request-id"]
+        }
+      }
+    },
+    {
+      "Sid": "DenyDestructiveAndIdentityChanges",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:RunInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteTags",
+        "ec2:ModifyInstanceAttribute",
+        "lambda:DeleteFunction",
+        "lambda:CreateFunctionUrlConfig",
+        "lambda:UpdateFunctionUrlConfig",
+        "lambda:AddPermission",
+        "logs:DeleteLogGroup",
+        "iam:*"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

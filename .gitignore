@@ -1,0 +1,8 @@
+.DS_Store
+.env
+.env.*
+*.pem
+*accessKeys*.csv
+credentials*.json
+__pycache__/
+*.pyc
