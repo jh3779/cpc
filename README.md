@@ -6,8 +6,17 @@
 
 상태(2026-11-20): 사용자 결정으로 **확정 진행**, 팀 전원 합의 ⬜ · 사용자 가치 미측정 · 정답 라벨은 작성자 초안.
 
+## 처음 오셨나요? (비전공자도 읽을 수 있게)
+**이 프로젝트는 한마디로 이렇습니다.** 회사나 팀이 인터넷으로 컴퓨터(AWS)를 빌려 연습용으로 쓰다 보면, **쓰지 않는 것이 켜져서 요금이 나가거나, 정리하다 중요한 것을 잘못 지우는 사고**가 납니다. 그래서 **AI가 "정리할 것"을 찾아 알려 주되, 지우기 전에는 ① 백업이 정말 되살아나는지 시험하고 ② 사람의 허락을 받고 ③ 마지막 검문소(게이트)에서 한 번 더 확인**하게 만드는 프로그램을 기획하고 있습니다. 우리는 "세상에 처음"이라고 주장하지 않고, **이미 있는 도구들과 무엇이 다른지 정직하게** 보이려 합니다.
+
+| 하고 싶은 것 | 어디로 |
+|---|---|
+| **내용만 읽고 싶다** | [`PLAN.md`](PLAN.md)(맨 위 "쉬운 설명" 먼저) → 모르는 단어는 [쉬운 용어 사전](docs/GLOSSARY.md) |
+| **문서를 고치고 싶다**(설치 없이 웹으로) | [`CONTRIBUTING.md`](CONTRIBUTING.md) → [웹에서 고치는 방법](docs/collaboration/WEB_GUIDE.md) |
+| **근거를 확인하고 싶다** | [타당성 종합](docs/validity/00-validity-assessment-20261120.md) |
+
 ## 협업하는 방법
-**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(승인 수 0, 대신 코멘트 해결 필수). 상세: [브랜치 규칙](docs/collaboration/BRANCHING.md) · [리뷰 가이드](docs/collaboration/REVIEW_GUIDE.md) · [문서 작성 규칙](docs/collaboration/DOCUMENT_RULES.md) · [결정 기록](docs/collaboration/DECISIONS.md) · [역할과 일정](docs/collaboration/ROLES_AND_SCHEDULE.md) · [보안 규칙](docs/collaboration/SECURITY.md)
+**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(승인 수 0, 대신 코멘트 해결 필수). 상세: [브랜치 규칙](docs/collaboration/BRANCHING.md) · [리뷰 가이드](docs/collaboration/REVIEW_GUIDE.md) · [문서 작성 규칙](docs/collaboration/DOCUMENT_RULES.md) · [결정 기록](docs/collaboration/DECISIONS.md) · [역할과 일정](docs/collaboration/ROLES_AND_SCHEDULE.md) · [보안 규칙](docs/collaboration/SECURITY.md) · [로컬 훅(lefthook)과 CI/CD](docs/collaboration/CI_AND_HOOKS.md)
 
 ## 읽는 순서
 1. [`PLAN.md`](PLAN.md) — **정리된 기획서(한 곳에 모은 결론).** 충돌하면 아래 근거 문서가 우선한다
@@ -18,14 +27,16 @@
 6. [`…expert-runbook-mapping-20261120.md`](docs/alternatives/server-guard-expert-runbook-mapping-20261120.md) — 전문가 정리 절차(AWS Well-Architected)와 게이트 대응
 7. [`…approval-fatigue-design-20261120.md`](docs/alternatives/server-guard-approval-fatigue-design-20261120.md) — "사람이 다 승인해도 안전한가"
 8. [`…interview-guide-20261120.md`](docs/alternatives/server-guard-interview-guide-20261120.md) — 인터뷰 통합 가이드(현재 인터뷰 불가, 가능해지면 사용)
-9. [`docs/alternatives/server-guard-nonops-plan-v01-20261119.md`](docs/alternatives/server-guard-nonops-plan-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정)
+9. [`docs/presentation/발표대본_v01_20261119.md`](docs/presentation/발표대본_v01_20261119.md) — 발표 대본 초안 · [`docs/topic-proposal-20261119-v2.md`](docs/topic-proposal-20261119-v2.md) — 제안서 초안
+10. [`docs/alternatives/server-guard-nonops-plan-v01-20261119.md`](docs/alternatives/server-guard-nonops-plan-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정)
 
 ## 구조
 ```
 PLAN.md                     정리된 기획서
 CONTRIBUTING.md             협업 가이드(핵심 규칙 8개, 작업 흐름)
-.github/                    PR·이슈 템플릿, 비밀값 검사 워크플로
-scripts/                    check_secrets.sh(비밀값 검사), install_hooks.sh(pre-commit 훅)
+.github/                    PR·이슈 템플릿, CI(ci.yml)·릴리스(release.yml)·dependabot
+lefthook.yml                로컬 훅(pre-commit·commit-msg·pre-push)
+scripts/                    검사 스크립트(비밀값·링크·브랜치 이름·커밋 메시지)
 docs/
   collaboration/            브랜치 규칙·리뷰 가이드·문서 작성 규칙·결정 기록·역할과 일정·보안 규칙
   alternatives/             기획·설계 문서 원본과 이전 버전(v0.8, 최초안), 최소 권한 정책 v01~v03(JSON), 기성 도구 매트릭스

@@ -1,0 +1,66 @@
+name: ci
+# 로컬 lefthook과 같은 스크립트를 쓴다. secrets·links는 main 병합의 필수 상태 검사다.
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 비밀값 패턴 검사
+        run: bash scripts/check_secrets.sh
+
+  links:
+    name: links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 상대 링크 검사(허용 목록 외 깨진 링크는 실패)
+        run: python3 scripts/check_links.py --all
+      - name: 연결되지 않은 문서 경고(실패 아님)
+        run: python3 scripts/check_links.py --orphans
+
+  structure:
+    name: structure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 필수 문서 존재 확인
+        run: |
+          missing=0
+          for f in PLAN.md README.md CONTRIBUTING.md \
+                   docs/collaboration/BRANCHING.md docs/collaboration/REVIEW_GUIDE.md \
+                   docs/collaboration/DOCUMENT_RULES.md docs/collaboration/DECISIONS.md \
+                   docs/collaboration/SECURITY.md docs/collaboration/CI_AND_HOOKS.md \
+                   docs/validity/00-validity-assessment-20261120.md; do
+            [ -f "$f" ] || { echo "필수 문서 없음: $f"; missing=1; }
+          done
+          exit $missing
+
+  pr-rules:
+    name: pr-rules
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 브랜치 이름과 PR 제목 규칙(참고용, 병합을 막지는 않음)
+        env:
+          BRANCH: ${{ github.head_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          [ "$ACTOR" = "dependabot[bot]" ] && { echo "dependabot PR은 규칙 검사에서 제외"; exit 0; }
+          fail=0
+          echo "$BRANCH" | grep -Eq '^(docs|research|feat|fix|chore|decision)/[a-z0-9][a-z0-9._-]*$' \
+            || { echo "브랜치 이름 규칙 위반: $BRANCH (docs/collaboration/BRANCHING.md)"; fail=1; }
+          echo "$TITLE" | grep -Eq '^\[(docs|research|feat|fix|chore|decision)\] .+' \
+            || { echo "PR 제목 규칙 위반: '$TITLE' → [종류] 한 줄 요약"; fail=1; }
+          exit $fail
