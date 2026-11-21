@@ -10,7 +10,7 @@
   훑어본다 — 있으면 새 DEC를 만들지 말고 기존 항목에 보탠다(중복 방지).
 -->
 
-> **프로젝트(기획) 결정의 원본은 [`docs/collaboration/decisions.md`](../docs/collaboration/decisions.md)(D-001~D-008)** 이다. 팀 합의 상태까지 거기서 관리하므로 이 파일에 복붙하지 않는다.
+> **프로젝트(기획) 결정의 원본은 [`docs/collaboration/decisions.md`](../docs/collaboration/decisions.md)(D-001~D-009)** 이다. 팀 합의 상태까지 거기서 관리하므로 이 파일에 복붙하지 않는다.
 > 이 파일(DEC-NNN)에는 **에이전트 작업 방식·권한에 관한 결정**만 남긴다.
 
 ## DEC-001: 에이전트 Git·GitHub 권한은 "브랜치·커밋까지 자율, 바깥으로 나가는 동작은 확인 후"
@@ -27,3 +27,10 @@
 - **Alternatives**: `check_links.py`가 untracked 파일도 보도록 스크립트를 고치는 방안 — 이번 범위(문서 정리)를 벗어나고 팀 공용 스크립트라 별도 PR이 맞음. 필요하면 별도 제안.
 - **Status**: Accepted
 - **Date**: 2026-11-20
+
+## DEC-003: 초대·PR·CI 같은 시점 의존 상태는 공지·HANDOFF에 쓰기 직전에 `gh`로 재조회한다
+- **Decision**: 팀 공지 초안, PR·이슈 본문, HANDOFF에 **초대 수락 여부, PR 열림/병합, CI 결과** 같은 외부 상태를 쓸 때는 **쓰는 시점에 `gh`로 다시 조회**하고(예: `gh api repos/<owner>/<repo>/invitations`, `gh pr view`), 조회 시각을 병기한다. 세션 초반 조회값이나 이전 HANDOFF 서술을 그대로 옮기지 않는다.
+- **Reason**: 2026-11-21(토) 팀원 초대를 "대기 중"으로 알고 디스코드 초안에 썼으나 실제로는 둘 다 수락·write 권한이었고, HANDOFF의 "D-009 PR 진행 중"도 PR #8 병합으로 낡았다(HANDOFF Failed Attempts 4). 상태가 바뀔 수 있는 값을 재조회 없이 "현재"로 적은 같은 근본 원인이 두 번 발생. 팀원에게 가는 공지에 틀린 요청이 들어갈 뻔했다.
+- **Alternatives**: DEC-002에 합치는 방안 — DEC-002는 "검증이 실제 대상을 덮는지"가 원인이고 이 건은 "시간이 지나 바뀐 값"이 원인이라 별도로 둠.
+- **Status**: Accepted
+- **Date**: 2026-11-21
