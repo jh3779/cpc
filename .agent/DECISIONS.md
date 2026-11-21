@@ -27,6 +27,7 @@
 - **Alternatives**: `check_links.py`가 untracked 파일도 보도록 스크립트를 고치는 방안 — 이번 범위(문서 정리)를 벗어나고 팀 공용 스크립트라 별도 PR이 맞음. 필요하면 별도 제안.
 - **Status**: Accepted
 - **Date**: 2026-11-20
+- **보탬 (2026-11-21(토))**: `file:line` 인용도 같은 원인(눈으로 추정)으로 두 번 틀렸다(HANDOFF Failed Attempts 5). 게시·답변에 줄 번호나 "이 줄에 X가 있다"를 쓰기 전에 `sed -n 'Np'`·`grep -n`으로 **그 줄을 직접 열어** 확인한다. 줄이 밀릴 수 있는 수정(표 행 분리 등)은 다른 문서의 `file:line` 인용을 깨므로 한 줄 안에서 고치거나 인용을 함께 갱신한다.
 
 ## DEC-003: 초대·PR·CI 같은 시점 의존 상태는 공지·HANDOFF에 쓰기 직전에 `gh`로 재조회한다
 - **Decision**: 팀 공지 초안, PR·이슈 본문, HANDOFF에 **초대 수락 여부, PR 열림/병합, CI 결과** 같은 외부 상태를 쓸 때는 **쓰는 시점에 `gh`로 다시 조회**하고(예: `gh api repos/<owner>/<repo>/invitations`, `gh pr view`), 조회 시각을 병기한다. 세션 초반 조회값이나 이전 HANDOFF 서술을 그대로 옮기지 않는다.
