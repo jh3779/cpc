@@ -31,7 +31,7 @@
 7. [`…approval-fatigue-design-20261120.md`](docs/alternatives/approval-fatigue-design-20261120.md) — "사람이 다 승인해도 안전한가"
 8. [`…interview-guide-20261120.md`](docs/alternatives/interview-guide-20261120.md) — 인터뷰 통합 가이드(현재 인터뷰 불가, 가능해지면 사용) · [`…interview-security-ops-20261121.md`](docs/alternatives/interview-security-ops-20261121.md) — 보안관제 직무자 1명 인터뷰 기록(관찰 1건) · [`…gate-shared-role-test-20261122.md`](docs/alternatives/gate-shared-role-test-20261122.md) — 역할 사용처 확인 빈칸 시험 기록(가상 AWS)
 9. [`docs/presentation/presentation-script-v01-20261119.md`](docs/presentation/presentation-script-v01-20261119.md) — 발표 대본 초안 · [`docs/topic-proposal-v02-20261119.md`](docs/topic-proposal-v02-20261119.md) — 제안서 v02(이전 판)
-10. [`docs/alternatives/nonops-plan-v01-20261119.md`](docs/alternatives/nonops-plan-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정)
+10. [`docs/alternatives/nonops-plan-v01-20261119.md`](docs/alternatives/nonops-plan-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정) · [`…gcp-live-test-20261123.md`](docs/alternatives/gcp-live-test-20261123.md) — GCP 실행 시험 기록(확장 가능성, AWS·GCP 안전장치 비교) · [`…untested-experiments-20261123.md`](docs/alternatives/untested-experiments-20261123.md) — 미시험 항목과 실험 준비
 
 ## 구조
 ```
