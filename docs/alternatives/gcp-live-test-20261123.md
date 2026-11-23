@@ -19,7 +19,7 @@
 
 ## 2. 어댑터 규모
 - GCP 어댑터 **274줄**(디스크·스냅샷·인스턴스·서비스 계정, 얕은 복원 검사, 사용처 조회), 시험 217줄(디스크·스냅샷 127 + 서비스 계정 90). AWS 어댑터는 261줄이었다.
-- GCP 서비스 계정에는 **라벨이 없어 설명(description)에 `sg:env=test;created-for=…` 형태로 태그를 실었다**(어댑터 방식, 서비스 계정 라벨 지원 여부는 확인하지 않음 ⬜). IAM v1에는 서비스 계정 생성 시각이 없어 조회 시각으로 채웠다.
+- GCP 서비스 계정에는 **라벨이 없어 설명(description)에 `sg:env=test;created-for=…` 형태로 태그를 실었다**(어댑터 방식. 서비스 계정은 라벨 대신 별도 '태그'(리소스 매니저 태그 바인딩)를 쓴다고 문서에 안내되며 라벨 지원 문서는 찾지 못했다 ⚠️). IAM v1에는 서비스 계정 생성 시각이 없어 조회 시각으로 채웠다.
 - **판정 로직이 전부 클라우드 중립은 아니다**: 잔존 로그 그룹 탐지는 `/aws/lambda/` 접두어를 고정해 둔다(`detectors.py:39`, 학습 저장소 `6c1ddbf`). 이번 시험은 이 분기를 쓰지 않았다(GCP에 해당 장면이 없어서).
 
 ## 3. 시험 1 — 디스크·스냅샷 (실제 GCP, 서울 `asia-northeast3-a`, 10GB 표준 디스크)
@@ -91,7 +91,7 @@
 해석 🟡: GCP는 디스크 복구 장치가 약해 "복원 검증된 스냅샷이 있어야 삭제"(ⓐ)의 몫이 **커질** 수 있고, 서비스 계정 복구·로그 대기·내장 사용처 신호 때문에 잔존물 묶음(ⓑ)의 몫은 **줄어들** 수 있다. 실측은 아니다.
 
 ## 8. 한계와 미확인 ⬜
-- 서비스 계정 라벨 지원 여부, 스냅샷 휴지통의 정식 출시 여부, GCP용 가상 서버(emulator) 유무.
+- 스냅샷 휴지통 복구는 beta API(`recoverableSnapshots.recover`)로 존재함을 공개 API 설명서에서 확인했으나(✅) **정식 출시 여부와 실제 복구 동작은 확인하지 못했다** ⬜. GCP용 가상 서버는 오픈소스가 있다(Vera GCP 등 ⚠️, 성숙도·호환성 미확인). 이들은 [미시험 항목과 실험 준비](untested-experiments-20261123.md)의 G-2·G-8에서 다룬다.
 - 새 인스턴스가 필요한 시점(콜드 스타트)에 삭제된 서비스 계정이 서비스에 주는 영향.
 - IAM 목록 반영 지연의 분포(1회 측정 1초, 첫 실행은 즉시 조회에서 이전 상태).
 - 프로젝트 삭제: 두 임시 프로젝트 모두 `describe` 기준 삭제 요청 상태이고 결제 연결이 해제됐다. 목록 조회에는 삭제 요청 후에도 ACTIVE로 한동안 보였다(반영 지연). 영구 삭제는 문서상 30일 뒤 ⚠️. 청구액은 결제 콘솔에서 확인이 필요하다.
@@ -105,5 +105,5 @@
 - [Idle resources recommendations](https://docs.cloud.google.com/compute/docs/viewing-and-applying-idle-resources-recommendations) · [Idle persistent disk recommendations](https://docs.cloud.google.com/compute/docs/disks/viewing-and-applying-idle-pd-recommendations)
 - [Delete and undelete service accounts](https://docs.cloud.google.com/iam/docs/service-accounts-delete-undelete) · [Tools to understand service account usage](https://docs.cloud.google.com/iam/docs/service-account-usage-tools)
 - [Manage snapshots in the recycle bin](https://docs.cloud.google.com/compute/docs/disks/manage-recycle-bin) · [Configure the recycle bin retention policy](https://docs.cloud.google.com/compute/docs/disks/configure-recycle-bin) · [Method: disks.delete](https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks/delete)
-- [Logging buckets undelete](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/organizations.locations.buckets/undelete)
+- [Logging buckets undelete](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/organizations.locations.buckets/undelete) · [Tags for service accounts](https://cloud.google.com/iam/docs/service-accounts-tags) · [Vera GCP(Compute 가상 서버)](https://project-vera.github.io/vera-gcp)
 - [cloud-nuke GCP package](https://pkg.go.dev/github.com/gruntwork-io/cloud-nuke@v0.43.0/gcp) · [gcp-nuke](https://libraries.io/go/github.com%2Fekristen%2Fgcp-nuke)
