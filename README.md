@@ -24,12 +24,12 @@
 1. [`PLAN.md`](PLAN.md) — **정리된 기획서(한 곳에 모은 결론).** 충돌하면 아래 근거 문서가 우선한다
    - 같은 내용을 **장면 → 근거 → 만들 것 → 비교 → 일정 → 한계** 순서로 읽고 싶다면 → [`docs/topic-proposal-v03-20261120.md`](docs/topic-proposal-v03-20261120.md) (제안서 v02의 구성을 뼈대로 11-20 기준 결과·결정을 반영한 기획서)
 2. [`docs/validity/00-validity-assessment-20261120.md`](docs/validity/00-validity-assessment-20261120.md) — 타당성·차별성 종합 판정(기성 도구 대비, 불리한 증거 포함)
-3. [`docs/alternatives/problem-definition-v03-20261120.md`](docs/alternatives/problem-definition-v03-20261120.md) — 문제 정의 v03
+3. [`docs/alternatives/problem-definition-v03-20261120.md`](docs/alternatives/problem-definition-v03-20261120.md) — 문제 정의 v03 · [`…instructor-feedback-answers-20261123.md`](docs/alternatives/instructor-feedback-answers-20261123.md) — 강사 피드백 두 건과 우리의 답
 4. [`…delegation-boundary-20261120.md`](docs/alternatives/delegation-boundary-20261120.md) — 에이전트가 하는 것 / 사람에게 묻는 것 / 막는 것
 5. [`…scenario-story-20261120.md`](docs/alternatives/scenario-story-20261120.md) — 정상·모호·위험 세 장면
 6. [`…expert-runbook-mapping-20261120.md`](docs/alternatives/expert-runbook-mapping-20261120.md) — 전문가 정리 절차(AWS Well-Architected)와 게이트 대응
 7. [`…approval-fatigue-design-20261120.md`](docs/alternatives/approval-fatigue-design-20261120.md) — "사람이 다 승인해도 안전한가"
-8. [`…interview-guide-20261120.md`](docs/alternatives/interview-guide-20261120.md) — 인터뷰 통합 가이드(현재 인터뷰 불가, 가능해지면 사용) · [`…interview-security-ops-20261121.md`](docs/alternatives/interview-security-ops-20261121.md) — 보안관제 직무자 1명 인터뷰 기록(관찰 1건)
+8. [`…interview-guide-20261120.md`](docs/alternatives/interview-guide-20261120.md) — 인터뷰 통합 가이드(현재 인터뷰 불가, 가능해지면 사용) · [`…interview-security-ops-20261121.md`](docs/alternatives/interview-security-ops-20261121.md) — 보안관제 직무자 1명 인터뷰 기록(관찰 1건) · [`…gate-shared-role-test-20261122.md`](docs/alternatives/gate-shared-role-test-20261122.md) — 역할 사용처 확인 빈칸 시험 기록(가상 AWS)
 9. [`docs/presentation/presentation-script-v01-20261119.md`](docs/presentation/presentation-script-v01-20261119.md) — 발표 대본 초안 · [`docs/topic-proposal-v02-20261119.md`](docs/topic-proposal-v02-20261119.md) — 제안서 v02(이전 판)
 10. [`docs/alternatives/nonops-plan-v01-20261119.md`](docs/alternatives/nonops-plan-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정)
 
