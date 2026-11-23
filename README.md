@@ -24,7 +24,7 @@
 1. [`PLAN.md`](PLAN.md) — **정리된 기획서(한 곳에 모은 결론).** 충돌하면 아래 근거 문서가 우선한다
    - 같은 내용을 **장면 → 근거 → 만들 것 → 비교 → 일정 → 한계** 순서로 읽고 싶다면 → [`docs/topic-proposal-v03-20261120.md`](docs/topic-proposal-v03-20261120.md) (제안서 v02의 구성을 뼈대로 11-20 기준 결과·결정을 반영한 기획서)
 2. [`docs/validity/00-validity-assessment-20261120.md`](docs/validity/00-validity-assessment-20261120.md) — 타당성·차별성 종합 판정(기성 도구 대비, 불리한 증거 포함)
-3. [`docs/alternatives/problem-definition-v03-20261120.md`](docs/alternatives/problem-definition-v03-20261120.md) — 문제 정의 v03
+3. [`docs/alternatives/problem-definition-v03-20261120.md`](docs/alternatives/problem-definition-v03-20261120.md) — 문제 정의 v03 · [`…instructor-feedback-answers-20261123.md`](docs/alternatives/instructor-feedback-answers-20261123.md) — 강사 피드백 두 건과 우리의 답
 4. [`…delegation-boundary-20261120.md`](docs/alternatives/delegation-boundary-20261120.md) — 에이전트가 하는 것 / 사람에게 묻는 것 / 막는 것
 5. [`…scenario-story-20261120.md`](docs/alternatives/scenario-story-20261120.md) — 정상·모호·위험 세 장면
 6. [`…expert-runbook-mapping-20261120.md`](docs/alternatives/expert-runbook-mapping-20261120.md) — 전문가 정리 절차(AWS Well-Architected)와 게이트 대응
