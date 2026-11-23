@@ -11,27 +11,27 @@
 
 | 하고 싶은 것 | 어디로 |
 |---|---|
-| **내용만 읽고 싶다** | [`PLAN.md`](PLAN.md)(맨 위 "쉬운 설명" 먼저) → 모르는 단어는 [쉬운 용어 사전](docs/glossary.md) |
-| **문서를 고치고 싶다**(설치 없이 웹으로) | [`CONTRIBUTING.md`](CONTRIBUTING.md) → [웹에서 고치는 방법](docs/collaboration/web-guide.md) |
-| **근거를 확인하고 싶다** | [타당성 종합](docs/validity/00-validity-assessment-20261120.md) |
+| **내용만 읽고 싶다** | [`PLAN.md`](PLAN.md)(맨 위 "쉬운 설명" 먼저) → 모르는 단어는 [쉬운 용어 사전](docs/용어-사전.md) |
+| **문서를 고치고 싶다**(설치 없이 웹으로) | [`CONTRIBUTING.md`](CONTRIBUTING.md) → [웹에서 고치는 방법](docs/collaboration/웹-사용법.md) |
+| **근거를 확인하고 싶다** | [타당성 종합](docs/validity/00-타당성-종합-20261120.md) |
 
-**지금 어디까지 왔나요?** → [체크포인트 2026-11-20](docs/checkpoints/checkpoint-20261120.md)(시험·조사·결정·할 일을 쉬운 말로 정리)
+**지금 어디까지 왔나요?** → [체크포인트 2026-11-20](docs/checkpoints/체크포인트-20261120.md)(시험·조사·결정·할 일을 쉬운 말로 정리)
 
 ## 협업하는 방법
-**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(승인 수 0, 대신 코멘트 해결 필수). 상세: [브랜치 규칙](docs/collaboration/branching.md) · [리뷰 가이드](docs/collaboration/review-guide.md) · [문서 작성 규칙·파일 이름 규칙](docs/collaboration/document-rules.md) · [결정 기록](docs/collaboration/decisions.md) · [역할과 일정](docs/collaboration/roles-and-schedule.md) · [보안 규칙](docs/collaboration/security.md) · [로컬 훅(lefthook)과 CI/CD](docs/collaboration/ci-and-hooks.md)
+**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(승인 수 0, 대신 코멘트 해결 필수). 상세: [브랜치 규칙](docs/collaboration/브랜치-규칙.md) · [리뷰 가이드](docs/collaboration/리뷰-가이드.md) · [문서 작성 규칙·파일 이름 규칙](docs/collaboration/문서-규칙.md) · [결정 기록](docs/collaboration/결정-기록.md) · [역할과 일정](docs/collaboration/역할과-일정.md) · [보안 규칙](docs/collaboration/보안.md) · [로컬 훅(lefthook)과 CI/CD](docs/collaboration/CI와-훅.md)
 
 ## 읽는 순서
 1. [`PLAN.md`](PLAN.md) — **정리된 기획서(한 곳에 모은 결론).** 충돌하면 아래 근거 문서가 우선한다
-   - 같은 내용을 **장면 → 근거 → 만들 것 → 비교 → 일정 → 한계** 순서로 읽고 싶다면 → [`docs/topic-proposal-v03-20261120.md`](docs/topic-proposal-v03-20261120.md) (제안서 v02의 구성을 뼈대로 11-20 기준 결과·결정을 반영한 기획서)
-2. [`docs/validity/00-validity-assessment-20261120.md`](docs/validity/00-validity-assessment-20261120.md) — 타당성·차별성 종합 판정(기성 도구 대비, 불리한 증거 포함)
-3. [`docs/alternatives/problem-definition-v03-20261120.md`](docs/alternatives/problem-definition-v03-20261120.md) — 문제 정의 v03 · [`…instructor-feedback-answers-20261123.md`](docs/alternatives/instructor-feedback-answers-20261123.md) — 강사 피드백 두 건과 우리의 답
-4. [`…delegation-boundary-20261120.md`](docs/alternatives/delegation-boundary-20261120.md) — 에이전트가 하는 것 / 사람에게 묻는 것 / 막는 것
-5. [`…scenario-story-20261120.md`](docs/alternatives/scenario-story-20261120.md) — 정상·모호·위험 세 장면
-6. [`…expert-runbook-mapping-20261120.md`](docs/alternatives/expert-runbook-mapping-20261120.md) — 전문가 정리 절차(AWS Well-Architected)와 게이트 대응
-7. [`…approval-fatigue-design-20261120.md`](docs/alternatives/approval-fatigue-design-20261120.md) — "사람이 다 승인해도 안전한가"
-8. [`…interview-guide-20261120.md`](docs/alternatives/interview-guide-20261120.md) — 인터뷰 통합 가이드(현재 인터뷰 불가, 가능해지면 사용) · [`…interview-security-ops-20261121.md`](docs/alternatives/interview-security-ops-20261121.md) — 보안관제 직무자 1명 인터뷰 기록(관찰 1건) · [`…gate-shared-role-test-20261122.md`](docs/alternatives/gate-shared-role-test-20261122.md) — 역할 사용처 확인 빈칸 시험 기록(가상 AWS)
-9. [`docs/presentation/presentation-script-v01-20261119.md`](docs/presentation/presentation-script-v01-20261119.md) — 발표 대본 초안 · [`docs/topic-proposal-v02-20261119.md`](docs/topic-proposal-v02-20261119.md) — 제안서 v02(이전 판)
-10. [`docs/alternatives/nonops-plan-v01-20261119.md`](docs/alternatives/nonops-plan-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정) · [`…gcp-live-test-20261123.md`](docs/alternatives/gcp-live-test-20261123.md) — GCP 실행 시험 기록(확장 가능성, AWS·GCP 안전장치 비교) · [`…untested-experiments-20261123.md`](docs/alternatives/untested-experiments-20261123.md) — 미시험 항목과 실험 준비
+   - 같은 내용을 **장면 → 근거 → 만들 것 → 비교 → 일정 → 한계** 순서로 읽고 싶다면 → [`docs/주제-제안-v03-20261120.md`](docs/주제-제안-v03-20261120.md) (제안서 v02의 구성을 뼈대로 11-20 기준 결과·결정을 반영한 기획서)
+2. [`docs/validity/00-타당성-종합-20261120.md`](docs/validity/00-타당성-종합-20261120.md) — 타당성·차별성 종합 판정(기성 도구 대비, 불리한 증거 포함)
+3. [`docs/alternatives/문제정의-v03-20261120.md`](docs/alternatives/문제정의-v03-20261120.md) — 문제 정의 v03 · [`…강사피드백-답변-20261123.md`](docs/alternatives/강사피드백-답변-20261123.md) — 강사 피드백 두 건과 우리의 답
+4. [`…위임-경계-20261120.md`](docs/alternatives/위임-경계-20261120.md) — 에이전트가 하는 것 / 사람에게 묻는 것 / 막는 것
+5. [`…시나리오-이야기-20261120.md`](docs/alternatives/시나리오-이야기-20261120.md) — 정상·모호·위험 세 장면
+6. [`…전문가-런북-대응-20261120.md`](docs/alternatives/전문가-런북-대응-20261120.md) — 전문가 정리 절차(AWS Well-Architected)와 게이트 대응
+7. [`…승인피로-설계-20261120.md`](docs/alternatives/승인피로-설계-20261120.md) — "사람이 다 승인해도 안전한가"
+8. [`…인터뷰-가이드-20261120.md`](docs/alternatives/인터뷰-가이드-20261120.md) — 인터뷰 통합 가이드(현재 인터뷰 불가, 가능해지면 사용) · [`…인터뷰-보안관제-20261121.md`](docs/alternatives/인터뷰-보안관제-20261121.md) — 보안관제 직무자 1명 인터뷰 기록(관찰 1건) · [`…게이트-공유역할-시험-20261122.md`](docs/alternatives/게이트-공유역할-시험-20261122.md) — 역할 사용처 확인 빈칸 시험 기록(가상 AWS)
+9. [`docs/presentation/발표-대본-v01-20261119.md`](docs/presentation/발표-대본-v01-20261119.md) — 발표 대본 초안 · [`docs/주제-제안-v02-20261119.md`](docs/주제-제안-v02-20261119.md) — 제안서 v02(이전 판)
+10. [`docs/alternatives/비운영자-기획-v01-20261119.md`](docs/alternatives/비운영자-기획-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정) · [`…GCP-실행시험-기록-20261123.md`](docs/alternatives/GCP-실행시험-기록-20261123.md) — GCP 실행 시험 기록(확장 가능성, AWS·GCP 안전장치 비교) · [`…미시험-실험-목록-20261123.md`](docs/alternatives/미시험-실험-목록-20261123.md) — 미시험 항목과 실험 준비
 
 ## 구조
 ```
@@ -46,7 +46,7 @@ docs/
   validity/                 타당성 조사 보고서 01~06(통계·제품·GitHub/MCP/CLI·국내 사례·에이전트 안전·해외 사례)과 종합 00, GPT 시트 검토 07
   presentation/             발표 대본 초안 v01
   topic-proposal-vNN-*.md   제안서·기획서(v03이 최신, 이전 판은 지우지 않고 보관)
-  glossary.md               쉬운 용어 사전
+  용어-사전.md               쉬운 용어 사전
 evidence/measurements/      시험 결과 스냅샷(모의 시연, 실제 AWS L2, LLM 비교, MCP·LangGraph·Discord·대시보드)
 ```
 

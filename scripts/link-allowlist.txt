@@ -1,11 +1,11 @@
 # 알려진 깨진 링크(학습 저장소 문서·코드 경로). 새로 깨진 링크는 실패한다. 파일|링크대상
-docs/alternatives/approval-fatigue-design-20261120.md|../../../practice/agentic-part/미니_프로젝트/server_guard/src/server_guard/l2_survey.py
-docs/alternatives/nonops-plan-v01-20261119.md|../../day-54.md
-docs/alternatives/test-server-reaper-plan-v02.md|../00-overview.md
-docs/alternatives/test-server-reaper-plan-v02.md|../candidates-comparison.md
-docs/alternatives/test-server-reaper-plan-v02.md|../team-meeting-2026-11-18.md
-docs/alternatives/test-server-reaper-plan-v01.md|../00-overview.md
-docs/alternatives/test-server-reaper-plan-v01.md|../candidates-comparison.md
-docs/alternatives/test-server-reaper-plan-v01.md|../team-meeting-2026-11-18.md
-docs/validity/01-statistics-20261120.md|403
-docs/validity/01-statistics-20261120.md|⚠️
+docs/alternatives/승인피로-설계-20261120.md|../../../practice/agentic-part/미니_프로젝트/server_guard/src/server_guard/l2_survey.py
+docs/alternatives/비운영자-기획-v01-20261119.md|../../day-54.md
+docs/alternatives/테스트서버-정리-기획-v02.md|../00-overview.md
+docs/alternatives/테스트서버-정리-기획-v02.md|../candidates-comparison.md
+docs/alternatives/테스트서버-정리-기획-v02.md|../team-meeting-2026-11-18.md
+docs/alternatives/테스트서버-정리-기획-v01.md|../00-overview.md
+docs/alternatives/테스트서버-정리-기획-v01.md|../candidates-comparison.md
+docs/alternatives/테스트서버-정리-기획-v01.md|../team-meeting-2026-11-18.md
+docs/validity/01-통계-20261120.md|403
+docs/validity/01-통계-20261120.md|⚠️
