@@ -1,5 +1,5 @@
 # lefthook — 커밋·푸시 전에 로컬에서 같은 검사를 돌린다(CI와 같은 스크립트를 쓴다).
-# 설치: brew install lefthook && lefthook install        (자세히: docs/collaboration/ci-and-hooks.md)
+# 설치: brew install lefthook && lefthook install        (자세히: docs/collaboration/CI와-훅.md)
 # 건너뛰기는 권장하지 않는다. 긴급할 때만: LEFTHOOK=0 git commit ...   (CI가 같은 검사를 다시 한다)
 min_version: 1.6.0
 output:

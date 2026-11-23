@@ -23,7 +23,7 @@ _갱신: 2026-11-23(월) 13:20 — 체크포인트 #7 (후속 GCP 시험 G-1~G-5
   - **시험 2(서비스 계정·Cloud Run, T-4·T-5 대응)**: 5건 통과·1건 `xfail`. 첫 실행은 삭제 직후 목록이 이전 상태여서 1건 실패(IAM 반영 지연) → 지연 대기를 넣어 재실행. T-5 빈칸이 GCP에서도 재현되고 **이번에는 실제 삭제가 실행**됨. `svc-b`: 설정은 삭제된 계정을 가리키고 기존 리비전은 계속 `Ready`, **새 리비전은 `actAs` 거부로 실패**, 감사 로그의 고유 ID로 `undelete`하면 태그(설명)까지 복구되고 새 리비전 성공.
   - **수동 확인**: 스냅샷 휴지통 72시간(기본 3일, **beta 경로만 응답**), 디스크 휴지통 API 404, 서비스 계정 삭제·복구, 사용자 정의 로그 버킷 `DELETE_REQUESTED`→복구, **서비스별 로그 버킷 없음**(GCP엔 "함수 삭제 뒤 남은 로그 그룹" 장면이 없음).
   - **게이트·실행기·백업 검증기·모델·포트·탐지기 수정 0개.** 어댑터 274줄(AWS 261줄), 시험 217줄. 정정: 잔존 로그 그룹 탐지는 `/aws/lambda/`를 고정해 **일부는 AWS 전용**(`detectors.py:39`).
-  - 문서 2개: `docs/alternatives/gcp-live-test-20261123.md`(시험 기록·AWS·GCP 안전장치 비교, **5-2절 후속 시험 신설**), `docs/alternatives/untested-experiments-20261123.md`(미시험 항목과 실험 준비) + README 연결. 브랜치 `docs/gcp-live-test-record`.
+  - 문서 2개: `docs/alternatives/GCP-실행시험-기록-20261123.md`(시험 기록·AWS·GCP 안전장치 비교, **5-2절 후속 시험 신설**), `docs/alternatives/미시험-실험-목록-20261123.md`(미시험 항목과 실험 준비) + README 연결. 브랜치 `docs/gcp-live-test-record`.
 - 2026-11-23(월) **후속 실행**(사용자 요청 "지금 할 수 있는거 최대한 테스트 진행해줘", 새 임시 프로젝트 1개, DEC-006 절차): 시험 코드는 로컬 브랜치 `research/shared-role-gate-test`(`f10f74d`, push 금지).
   - **G-1** IAM 목록 지연(n=10): 처음 보임 중앙 0.2초·최대 9.0초, 3회 연속 안정 최대 14.1초, 목록 뒤집힘 4회. 서비스 계정 생성은 분당 5개 한도(429).
   - **G-2** 스냅샷 휴지통: 삭제 1초 뒤 목록에 보임(이름이 `원래이름-날짜시각-접미사`로 바뀜), `recover` 6초 뒤 원래 이름으로 복구, 복구본 복원 검사 통과(beta API).
@@ -53,10 +53,10 @@ _갱신: 2026-11-23(월) 13:20 — 체크포인트 #7 (후속 GCP 시험 G-1~G-5
 - **교수님 통화는 아직**(사용자 말씀). 통화 메모는 바탕화면(저장소 밖). 결과는 전문가 일반 의견(E4)으로 구분해 기록하고 팀 공유 허락을 확인한다.
 - 설계 빈칸 ①-A(역할 사용처, 권장: 사용 중이거나 확인 불가면 보류), ①-B(키·배치, 범위 밖)는 팀 결정 ⬜. 관찰: GCP IAM 목록은 삭제 직후 이전 상태를 돌려줄 수 있어 **삭제 후 확인은 폴링이 필요**하다(G-1: 안정까지 최대 약 14초, 뒤집힘 있음).
 - 그 외 팀 결정: 모니터링 범위, 수강생 10분 테스트, 기성 도구 비교, 기획서 추가 축약, CI/CD 연동. 대상 약점(1인 승인 = 자기 승인 등)은 PLAN 2절에 있다.
-- **이슈 #4 본문**의 낡은 "15분 합류 확인" 문장 수정과 월요일 일정 변경의 `decisions.md` 기록은 사용자 확인 대기. **팀 합의 ⬜**: D-003·D-007·D-009·D-010·D-011. 디스코드 공지 발송 여부 ⬜.
+- **이슈 #4 본문**의 낡은 "15분 합류 확인" 문장 수정과 월요일 일정 변경의 `결정-기록.md` 기록은 사용자 확인 대기. **팀 합의 ⬜**: D-003·D-007·D-009·D-010·D-011. 디스코드 공지 발송 여부 ⬜.
 
 ## Important Decisions
-- 프로젝트(기획) 결정 원본: `docs/collaboration/decisions.md`(main에는 D-001~D-009, PR #12에 D-010·D-011).
+- 프로젝트(기획) 결정 원본: `docs/collaboration/결정-기록.md`(main에는 D-001~D-009, PR #12에 D-010·D-011).
 - 에이전트 권한·검증 습관: [DEC-001](DECISIONS.md)(리뷰 요청은 사용자 지시 시에만) · [DEC-002](DECISIONS.md)(PLAN은 절 이름 인용, 전후 비교는 기준선 명시, **코드 속성은 키워드가 아니라 분기·시험으로 확인**) · [DEC-003](DECISIONS.md) · [DEC-004](DECISIONS.md) · [DEC-005](DECISIONS.md) · [DEC-006](DECISIONS.md)(**실제 클라우드 실행 시험은 사용자 승인 후 전용 임시 프로젝트에서 보호장치와 정리 확인을 갖출 때만**)
 
 ## Failed Attempts
@@ -74,20 +74,20 @@ _갱신: 2026-11-23(월) 13:20 — 체크포인트 #7 (후속 GCP 시험 G-1~G-5
 12. **GCP에서 인스턴스·디스크·스냅샷 이름이 같을 수 있음을 놓쳐 어댑터가 엉뚱한 종류를 삭제하려 함**(G-5, 부팅 디스크 = 인스턴스 이름, 400으로 안전하게 실패). 종류가 다른 자원이 이름 공간을 따로 쓰는 클라우드에서는 판정한 대상(`get`)과 삭제 대상을 **같은 해석 경로**로 정한다. 새 어댑터를 쓸 때는 "ID가 종류 없이 유일한가"를 먼저 시험한다.
 
 ## Relevant Files
-- 이슈·일정: 이슈 #4, `docs/collaboration/roles-and-schedule.md`, `docs/collaboration/decisions.md`
-- 기획: `PLAN.md`(main은 구버전, PR #12 브랜치가 최신 128줄), `docs/alternatives/problem-definition-v03-20261120.md`
-- PR #12 문서: `docs/alternatives/instructor-feedback-answers-20261123.md`, `docs/alternatives/gate-shared-role-test-20261122.md`
-- **GCP 문서(브랜치 `docs/gcp-live-test-record`)**: `docs/alternatives/gcp-live-test-20261123.md`, `docs/alternatives/untested-experiments-20261123.md`
-- 인터뷰: `docs/alternatives/interview-security-ops-20261121.md`
+- 이슈·일정: 이슈 #4, `docs/collaboration/역할과-일정.md`, `docs/collaboration/결정-기록.md`
+- 기획: `PLAN.md`(main은 구버전, PR #12 브랜치가 최신 128줄), `docs/alternatives/문제정의-v03-20261120.md`
+- PR #12 문서: `docs/alternatives/강사피드백-답변-20261123.md`, `docs/alternatives/게이트-공유역할-시험-20261122.md`
+- **GCP 문서(브랜치 `docs/gcp-live-test-record`)**: `docs/alternatives/GCP-실행시험-기록-20261123.md`, `docs/alternatives/미시험-실험-목록-20261123.md`
+- 인터뷰: `docs/alternatives/인터뷰-보안관제-20261121.md`
 - 코드(읽기 전용, 저장소 밖): `lgcns-ai-campus/practice/agentic-part/미니_프로젝트/server_guard/` — `gate.py`, `detectors.py`, `compare_env/`
 - 시험 복사본(로컬 전용): 브랜치 `research/shared-role-gate-test`의 `sandbox/server_guard/src/server_guard/gcp_cloud.py`, `tests/test_gcp_live.py`·`test_gcp_roles_live.py`·`test_gcp_experiments_prepared.py`·`test_gcp_more_live.py`·`test_gcp_policy_live.py`·`test_role_usage_hold_prototype.py`, 게이트 사본 `gate.py`(선택 훅 `role_users`), `sandbox/scripts/gcp_temp_project.sh`
-- 규칙: `CONTRIBUTING.md`, `docs/collaboration/document-rules.md`
+- 규칙: `CONTRIBUTING.md`, `docs/collaboration/문서-규칙.md`
 
 ## Next Action
-1. **11-23(월) 마감 후 이슈 #4 댓글·PR #12 응답을 확인** → 11-24(화) 모임 결과를 `decisions.md`(D-012~)·`roles-and-schedule.md`·`PLAN.md`에 반영하는 PR 준비(push·PR은 사용자 확인 후, 리뷰 요청은 지시 시에만).
+1. **11-23(월) 마감 후 이슈 #4 댓글·PR #12 응답을 확인** → 11-24(화) 모임 결과를 `결정-기록.md`(D-012~)·`역할과-일정.md`·`PLAN.md`에 반영하는 PR 준비(push·PR은 사용자 확인 후, 리뷰 요청은 지시 시에만).
 2. **사용자 확인 대기**: ① 남은 실험 중 승인할 것(G-8·G-6·G-7, 문서 5절) ② A-2(역할 사용처 보류)를 11-24(화) 안건에 올릴지 ③ 교수님 통화 결과 ④ 청구액·프로젝트 삭제 상태(결제·리소스 콘솔) ⑤ 이슈 #4 본문 문장·월요일 일정 기록.
 3. 실험 실행 시에는 DEC-006 절차(승인 → 전용 임시 프로젝트 → 가드 → 정리·삭제 확인)를 지키고, 결과는 시험 기록 문서로 남긴 뒤 PLAN의 ✅를 올린다(DEC-005). 이 GCP 기록은 "확장 가능성의 근거"이며 "GCP 지원"으로 말하지 않는다.
 4. PR #12 병합 후: `PROJECT_CONTEXT.md` 목적·대상 서술과 이 HANDOFF의 "main PLAN은 구버전" 서술 갱신. 11-25(수) 성공 기준 수치는 결과를 보기 **전**에 고정.
 
 ## Definition of Done
-- 이슈 #4에서 방향 안건과 역할 분담이 결정되어 `roles-and-schedule.md`의 "미지정"이 채워지고, `decisions.md`에 기록(팀 합의 상태 포함)되며, PR #12의 처분(병합·수정·닫기)이 정해지고, 이 HANDOFF가 새 상태로 갱신된다.
+- 이슈 #4에서 방향 안건과 역할 분담이 결정되어 `역할과-일정.md`의 "미지정"이 채워지고, `결정-기록.md`에 기록(팀 합의 상태 포함)되며, PR #12의 처분(병합·수정·닫기)이 정해지고, 이 HANDOFF가 새 상태로 갱신된다.
