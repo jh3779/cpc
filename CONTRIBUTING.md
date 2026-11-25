@@ -92,3 +92,9 @@ flowchart LR
 | 지금까지의 결정 | [결정 기록](docs/collaboration/결정-기록.md) |
 | 누가 무엇을 맡나, 일정 | [역할과 일정](docs/collaboration/역할과-일정.md) |
 | 프로젝트 내용 자체 | [`PLAN.md`](PLAN.md)(정리된 기획서) · [`README.md`](README.md) |
+
+## 코드를 고칠 때 (2026-11-25(수) 추가, 팀 합의 ⬜)
+코드는 `code/server_guard/`에 있습니다. 위 5가지 규칙은 그대로이고, 코드에는 **세 가지가 더** 붙습니다.
+1. **시험이 전부 통과해야 합니다.** `cd code/server_guard && PYTHONPATH=src python -m pytest` (자세한 방법은 [코드 협업 가이드](docs/collaboration/코드-협업-가이드-20261125.md)).
+2. **안전 코드**(`gate`·`executor`·`wrappers`)를 바꾸면 **리뷰 1명 이상**과 변조 시험(규칙을 일부러 깨 시험이 잡는지 확인)이 필요합니다.
+3. **실제 AWS·GCP를 호출하지 않습니다.** 필요하면 저장소 소유자의 명시 승인과 전용 임시 프로젝트에서만 합니다.

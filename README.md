@@ -32,6 +32,7 @@
 8. [`…인터뷰-가이드-20261120.md`](docs/alternatives/인터뷰-가이드-20261120.md) — 인터뷰 통합 가이드(현재 인터뷰 불가, 가능해지면 사용) · [`…인터뷰-보안관제-20261121.md`](docs/alternatives/인터뷰-보안관제-20261121.md) — 보안관제 직무자 1명 인터뷰 기록(관찰 1건) · [`…게이트-공유역할-시험-20261122.md`](docs/alternatives/게이트-공유역할-시험-20261122.md) — 역할 사용처 확인 빈칸 시험 기록(가상 AWS)
 9. [`docs/presentation/발표-대본-v01-20261119.md`](docs/presentation/발표-대본-v01-20261119.md) — 발표 대본 초안 · [`docs/주제-제안-v02-20261119.md`](docs/주제-제안-v02-20261119.md) — 제안서 v02(이전 판)
 10. [`docs/alternatives/비운영자-기획-v01-20261119.md`](docs/alternatives/비운영자-기획-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정) · [`…GCP-실행시험-기록-20261123.md`](docs/alternatives/GCP-실행시험-기록-20261123.md) — GCP 실행 시험 기록(확장 가능성, AWS·GCP 안전장치 비교) · [`…미시험-실험-목록-20261123.md`](docs/alternatives/미시험-실험-목록-20261123.md) — 미시험 항목과 실험 준비 · [`…GCP-용어-정리-20261123.md`](docs/alternatives/GCP-용어-정리-20261123.md) — 구글 클라우드 용어와 AWS 대응표 · [`…GCP-접근-요청서-20261123.md`](docs/alternatives/GCP-접근-요청서-20261123.md) — 강사님 GCP 프로젝트에서 받을 접근·권한과 할 일
+11. [`docs/collaboration/코드-협업-가이드-20261125.md`](docs/collaboration/코드-협업-가이드-20261125.md) — 코드를 이 저장소(`code/server_guard/`)에서 함께 작업하는 방법·분담·규칙(초안, D-014, 팀 합의 ⬜) · [`code/README.md`](code/README.md)
 
 ## 구조
 ```
