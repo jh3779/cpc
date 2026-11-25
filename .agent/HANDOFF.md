@@ -5,7 +5,7 @@
   매 체크포인트마다 아래 섹션 전체를 다시 쓴다(append가 아니라 overwrite).
   지나간 기록이 필요하면 SESSION_LOG.md 또는 git history를 본다.
 -->
-_갱신: 2026-11-26(목) 00:11 (`date`로 잰 외부 상태 조회 시각 — 기준은 이 시각 하나, 커밋은 그보다 뒤) — 체크포인트 #19 (S0·하네스 E·필수 검사·최초 응답 검증 PR #34~#38·#40 병합, 열린 PR: 이 체크포인트 #39)_
+_갱신: 2026-11-26(목) 00:15 (`date`로 잰 외부 상태 조회 시각 — 기준은 이 시각 하나, 커밋은 그보다 뒤) — 체크포인트 #19 (S0·하네스 E·필수 검사·최초 응답 검증 PR #34~#38·#40 병합, 열린 PR: 이 체크포인트 #39)_
 
 ## Current Objective
 **11-24(화) 팀 모임에서 "방향 안건 5개"(타겟·가치 주장·구현 수준·기존 대기 항목·인터뷰 후속)와 역할 분담을 정한다. 모임 결과와 11-24(화) 오전 멘토링을 PLAN·결정 기록에 반영하고, 12-01(화) 동결 전에 발표 자료를 맞춘다.** 발표는 사전 12-02(수), 최종 12-05(토).
@@ -34,9 +34,9 @@ _갱신: 2026-11-26(목) 00:11 (`date`로 잰 외부 상태 조회 시각 — �
 - 스크래치패드(세션 한정): `deck/`(PPT 빌드·합본 스크립트·출력), `ref/`, `pdf/`, `prs/`(PR 본문 원문), `ckpt/`(이전 #19 파일 백업), `venv-sg/`(python-pptx·pyyaml), `venv-moto/`(moto 확인용), `venv-code/`(`requirements.txt`로 만든 시험 환경, 289 통과 재현), `handled_reviews.txt`·`wait_*.sh`(자동 리뷰 감시).
 
 ## Current State
-- (2026-11-26(목) 00:11 조회) **`origin/main` = `9d6a9f4`**(PR #40 병합 00:08, GitHub `mergedAt` 15:08Z), 열린 PR은 **#39**(이 체크포인트)뿐. #40은 자동 리뷰 2회(1회: 자원 누락·되돌리기 안내·수치 지적 → 반영, 2회: 지적 없음)로 병합, #39는 자동 리뷰 3회(DEC-011 범위·시각 지적 반영). 병합 후 main `code-tests`는 이 조회 시점 **진행 중 ⬜**. (이전 2026-11-25(수) 22:18 조회 시점) `origin/main` = `299612e`, 열린 PR 0개, 열린 이슈 #4(댓글 7)·#21(1)·#22(0)·#24(0) — 이번 세션 동안 변화 없음. **팀원이 PR·이슈에 남긴 글은 없다.** main에서 PR #34~#37 네 건(큰 변경·결정 포함)이 팀원 응답 없이 병합됨.
+- (2026-11-26(목) 00:15 조회) **`origin/main` = `9d6a9f4`**(PR #40 병합 00:08, GitHub `mergedAt` 15:08Z), 열린 PR은 **#39**(이 체크포인트)뿐. #40은 자동 리뷰 2회(1회: 자원 누락·되돌리기 안내·수치 지적 → 반영, 2회: 지적 없음)로 병합, #39는 자동 리뷰 3회(DEC-011 범위·시각 지적 반영). 병합 후 main `code-tests`(`9d6a9f4`): **1차 시도는 `의존성 설치` 단계에서 5분 제한(timeout-minutes: 5)에 걸려 cancelled, 재실행(2차 시도) 성공 ✅**(코드 실패 아님, 설치 지연 — 같은 일이 반복되면 제한 시간·캐시 조정 후보). (이전 2026-11-25(수) 22:18 조회 시점) `origin/main` = `299612e`, 열린 PR 0개, 열린 이슈 #4(댓글 7)·#21(1)·#22(0)·#24(0) — 이번 세션 동안 변화 없음. **팀원이 PR·이슈에 남긴 글은 없다.** main에서 PR #34~#37 네 건(큰 변경·결정 포함)이 팀원 응답 없이 병합됨.
 - **보호 규칙(`main`)**: 필수 검사 `checks`·`pytest`(둘 다 GitHub Actions), `enforce_admins` 켜짐, 병합 Squash만. 이 설정 전에 올라와 `pytest`가 안 돈 PR은 새 push·재오픈으로 한 번 돌려야 병합 가능.
-- **시험(✅)**: main `code-tests` 성공은 `a4fad70` 기준(GitHub Actions Python 3.12), `9d6a9f4`는 진행 중 ⬜, 로컬(새 가상환경 Python 3.11) **330 통과·4 건너뜀**(PR #40 병합 후 main 기준, 병합 전 289)(4건은 `a2a`·`mcp` 미설치로 모듈 단위). 클라우드 실제 호출 없음(DEC-006).
+- **시험(✅)**: main `code-tests` 성공은 `a4fad70` 기준(GitHub Actions Python 3.12), `9d6a9f4`는 재실행 후 성공(위 참고), 로컬(새 가상환경 Python 3.11) **330 통과·4 건너뜀**(PR #40 병합 후 main 기준, 병합 전 289)(4건은 `a2a`·`mcp` 미설치로 모듈 단위). 클라우드 실제 호출 없음(DEC-006).
 - **훅**: lefthook 설치됨. **푸시·커밋 확인창은 전역 `ask` 규칙 때문에 계속 뜬다**(프로젝트 설정으로 해결 못 함).
 - **브랜치(로컬)**: ⚠️ **삭제하면 안 되는 것** — `docs/start-entry-lite`·`feat/import-server-guard-code`에만 있는 `docs/alternatives/시작-템플릿-설계-20261124.md`(main에 없음) · `research/shared-role-gate-test`(GCP 시제품, 로컬 전용·push 금지). 병합 완료로 삭제 후보(사용자 확인 후): `chore/code-tests-required`·`docs/s0-review-fixes`·`feat/harness-e-reproposal`·`docs/s0-start-spec`, `chore/agent-checkpoint-17`·`-18`, `docs/agent-architecture`·`fix-d8-seed-cloud`·`harness-six-elements(-pr)`·`lefthook-windows-guide`·`mentoring-1124-reflect`·`scenarios-v3`·`start-implementation-roles`·`provision-template-design`, `feat/add-server-guard-code`, `backup/pr25-before-merge-*` 2개. 로컬 `main`은 `origin/main`보다 뒤(동기화 안 함). 원격에 병합된 작업 브랜치가 남아 있을 수 있다(자동 삭제 설정 ⬜).
 - **저장소 밖(로컬)**: `~/.claude/hooks/allow-git-commit-push.py`(어디에도 연결 안 된 파일, 파이프 시험 27건 통과), `.claude/settings.local.json`(허용·deny 규칙, gitignore 대상). **학습 저장소**는 건드리지 않았다.
