@@ -9,7 +9,7 @@
 ## Goal
 서버 관리 전담이 없는 팀의 AWS **테스트(비운영) 환경 정리**에서 삭제 사고를 막는 에이전트(server-guard)의 **기획서와 그 근거**를 모으는 저장소. LG CNS AI 캠퍼스 미니 프로젝트이며 사전 발표 **2026-12-02(수)**, 최종 발표 **2026-12-05(토)**. (근거: `README.md:3`, PLAN 머리)
 
-이 저장소에는 **기획·근거 문서와 코드(`code/server_guard/`)**가 있다. 코드는 2026-11-25(수) PR #26으로 학습 저장소에서 이전했고(DEC-007), 구현(모의 환경·실제 AWS 어댑터·게이트·MCP·LangGraph·시작 입구, 시험 289건, 2026-11-25(수) 기준, 하네스 E 재제안 루프 포함)은 이제 여기서 작업한다. 소유자의 학습 저장소 `lgcns-ai-campus`의 원본 폴더(`practice/agentic-part/미니_프로젝트/server_guard/`)는 **더 이상 수정하지 않는다.** 시험 **결과 스냅샷**은 `evidence/measurements/`에 있다. 두 곳이 어긋나면 이 저장소의 `code/`가 우선이다. (근거: `README.md`, DEC-007) **시작 단계 구현 범위**(분석 → 설계 → 배포, SSM 접속·DB 생성·실제 API 시험 포함, 정리용 IAM 정책 v03은 변경 금지·시작용 정책 분리)는 `docs/alternatives/S0-시작-구현-인터페이스-성공기준-20261125.md`와 결정 기록 D-016이 정본이다(DEC-008·DEC-010, 팀 합의 ⬜).
+이 저장소에는 **기획·근거 문서와 코드(`code/server_guard/`)**가 있다. 코드는 2026-11-25(수) PR #26으로 학습 저장소에서 이전했고(DEC-007), 구현(모의 환경·실제 AWS 어댑터·게이트·MCP·LangGraph·시작 입구, 시험 main 289건(PR #40 병합 시 323건), 2026-11-25(수) 기준, 하네스 E 재제안 루프 포함)은 이제 여기서 작업한다. 소유자의 학습 저장소 `lgcns-ai-campus`의 원본 폴더(`practice/agentic-part/미니_프로젝트/server_guard/`)는 **더 이상 수정하지 않는다.** 시험 **결과 스냅샷**은 `evidence/measurements/`에 있다. 두 곳이 어긋나면 이 저장소의 `code/`가 우선이다. (근거: `README.md`, DEC-007) **시작 단계 구현 범위**(분석 → 설계 → 배포, SSM 접속·DB 생성·실제 API 시험 포함, 정리용 IAM 정책 v03은 변경 금지·시작용 정책 분리)는 `docs/alternatives/S0-시작-구현-인터페이스-성공기준-20261125.md`와 결정 기록 D-016이 정본이다(DEC-008·DEC-010, 팀 합의 ⬜).
 
 ## Current Product Direction
 - 신규성을 주장하지 않는다. 방치 탐지·중지·스냅샷 후 삭제·승인은 기성 기능으로 인정하고, 남는 자리를 ⓐ 복원 시험 통과를 삭제의 실패-폐쇄 조건으로 ⓑ EBS 밖 잔존물(함수·로그 그룹·IAM 역할) 묶음 정리 ⓒ 승인·감사 포함 통합 흐름으로 한정한다. 조사 약 70건에서 "찾지 못한 것"이지 "없음이 증명된 것"이 아니다. (PLAN 1절 '신규성은 주장하지 않는다'·3절 '남는 자리', 결정 D-006)
@@ -66,7 +66,7 @@ evidence/measurements/  시험 결과 스냅샷
 - 큰 변경(PLAN 결론·범위·성공 기준, 발표 대본)은 팀원 1명 이상의 답, 결정은 팀원 2명 의견 후 반영. (`CONTRIBUTING.md:58-60`)
 
 ## Coding Rules
-(코드는 `code/server_guard/`에 있고 시험은 `cd code/server_guard && PYTHONPATH=src python -m pytest`(289 통과·4 건너뜀, 4건은 `a2a`·`mcp` 미설치로 모듈 단위 건너뜀)로 돌린다. 문서 규칙은 `docs/collaboration/문서-규칙.md`, 검사는 `lefthook.yml`·`scripts/`이며 GitHub에서는 `ci.yml`(`checks`)과 `code-tests.yml`(`pytest`)이 돈다.)
+(코드는 `code/server_guard/`에 있고 시험은 `cd code/server_guard && PYTHONPATH=src python -m pytest`(main 289 통과·4 건너뜀, PR #40 병합 시 323 통과·4 건너뜀, 4건은 `a2a`·`mcp` 미설치로 모듈 단위 건너뜀)로 돌린다. 문서 규칙은 `docs/collaboration/문서-규칙.md`, 검사는 `lefthook.yml`·`scripts/`이며 GitHub에서는 `ci.yml`(`checks`)과 `code-tests.yml`(`pytest`)이 돈다.)
 
 ## Agent Permissions
 <!-- 2026-11-20(금) 사용자 확인: "브랜치·커밋까지 자율" -->
