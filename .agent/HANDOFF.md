@@ -5,7 +5,7 @@
   매 체크포인트마다 아래 섹션 전체를 다시 쓴다(append가 아니라 overwrite).
   지나간 기록이 필요하면 SESSION_LOG.md 또는 git history를 본다.
 -->
-_갱신: 2026-11-26(목) 00:15 (`date`로 잰 외부 상태 조회 시각 — 기준은 이 시각 하나, 커밋은 그보다 뒤) — 체크포인트 #19 (S0·하네스 E·필수 검사·최초 응답 검증 PR #34~#38·#40 병합, 열린 PR: 이 체크포인트 #39)_
+_갱신: 2026-11-26(목) 00:39 (`date`로 잰 외부 상태 조회 시각 — 기준은 이 시각 하나, 커밋은 그보다 뒤) — 체크포인트 #19 (S0·하네스 E·필수 검사·최초 응답 검증 PR #34~#38·#40 병합, 열린 PR: 이 체크포인트 #39)_
 
 ## Current Objective
 **11-24(화) 팀 모임에서 "방향 안건 5개"(타겟·가치 주장·구현 수준·기존 대기 항목·인터뷰 후속)와 역할 분담을 정한다. 모임 결과와 11-24(화) 오전 멘토링을 PLAN·결정 기록에 반영하고, 12-01(화) 동결 전에 발표 자료를 맞춘다.** 발표는 사전 12-02(수), 최종 12-05(토).
@@ -31,10 +31,10 @@ _갱신: 2026-11-26(목) 00:15 (`date`로 잰 외부 상태 조회 시각 — �
 
 ## Last Work
 - 사용자 "1.pr 올려줘 / 체크포인트" → PR #38 생성, 이 체크포인트를 `origin/main`(`a4fad70`) 기준 새 브랜치 `chore/agent-checkpoint-19`에 작성하고, #38 병합 뒤 `origin/main`(`299612e`)을 병합. **이전에 로컬에만 있던 #19(`458edcf`, PR #34 시점)는 낡아 폐기하고 같은 이름 브랜치를 새로 만들었다**(리플로그에 남음).
-- 스크래치패드(세션 한정): `deck/`(PPT 빌드·합본 스크립트·출력), `ref/`, `pdf/`, `prs/`(PR 본문 원문), `ckpt/`(이전 #19 파일 백업), `venv-sg/`(python-pptx·pyyaml), `venv-moto/`(moto 확인용), `venv-code/`(`requirements.txt`로 만든 시험 환경, 289 통과 재현), `handled_reviews.txt`·`wait_*.sh`(자동 리뷰 감시).
+- 스크래치패드(세션 한정): `deck/`(PPT 빌드·합본 스크립트·출력), `ref/`, `pdf/`, `prs/`(PR 본문 원문), `ckpt/`(이전 #19 파일 백업), `venv-sg/`(python-pptx·pyyaml), `venv-moto/`(moto 확인용), `venv-code/`(`requirements.txt`로 만든 시험 환경, 330 통과 재현), `handled_reviews.txt`·`wait_*.sh`(자동 리뷰 감시).
 
 ## Current State
-- (2026-11-26(목) 00:15 조회) **`origin/main` = `9d6a9f4`**(PR #40 병합 00:08, GitHub `mergedAt` 15:08Z), 열린 PR은 **#39**(이 체크포인트)뿐. #40은 자동 리뷰 2회(1회: 자원 누락·되돌리기 안내·수치 지적 → 반영, 2회: 지적 없음)로 병합, #39는 자동 리뷰 3회(DEC-011 범위·시각 지적 반영). 병합 후 main `code-tests`(`9d6a9f4`): **1차 시도는 `의존성 설치` 단계에서 5분 제한(timeout-minutes: 5)에 걸려 cancelled, 재실행(2차 시도) 성공 ✅**(코드 실패 아님, 설치 지연 — 같은 일이 반복되면 제한 시간·캐시 조정 후보). (이전 2026-11-25(수) 22:18 조회 시점) `origin/main` = `299612e`, 열린 PR 0개, 열린 이슈 #4(댓글 7)·#21(1)·#22(0)·#24(0) — 이번 세션 동안 변화 없음. **팀원이 PR·이슈에 남긴 글은 없다.** main에서 PR #34~#37 네 건(큰 변경·결정 포함)이 팀원 응답 없이 병합됨.
+- (2026-11-26(목) 00:39 조회) **`origin/main` = `9d6a9f4`**(PR #40 병합 00:08, GitHub `mergedAt` 15:08Z), 열린 PR은 **#39**(이 체크포인트)뿐. #40은 자동 리뷰 2회(1회: 자원 누락·되돌리기 안내·수치 지적 → 반영, 2회: 지적 없음)로 병합, #39는 자동 리뷰 3회(DEC-011 범위·시각 지적 반영). 병합 후 main `code-tests`(`9d6a9f4`): **1차 시도는 `의존성 설치` 단계에서 5분 제한(timeout-minutes: 5)에 걸려 cancelled, 재실행(2차 시도) 성공 ✅**(코드 실패 아님, 설치 지연 — 같은 일이 반복되면 제한 시간·캐시 조정 후보). (이전 2026-11-25(수) 22:18 조회 시점) `origin/main` = `299612e`, 열린 PR 0개, 열린 이슈 #4(댓글 7)·#21(1)·#22(0)·#24(0) — 이번 세션 동안 변화 없음. **팀원이 PR·이슈에 남긴 글은 없다.** main에서 PR #34~#37 네 건(큰 변경·결정 포함)이 팀원 응답 없이 병합됨.
 - **보호 규칙(`main`)**: 필수 검사 `checks`·`pytest`(둘 다 GitHub Actions), `enforce_admins` 켜짐, 병합 Squash만. 이 설정 전에 올라와 `pytest`가 안 돈 PR은 새 push·재오픈으로 한 번 돌려야 병합 가능.
 - **시험(✅)**: main `code-tests` 성공은 `a4fad70` 기준(GitHub Actions Python 3.12), `9d6a9f4`는 재실행 후 성공(위 참고), 로컬(새 가상환경 Python 3.11) **330 통과·4 건너뜀**(PR #40 병합 후 main 기준, 병합 전 289)(4건은 `a2a`·`mcp` 미설치로 모듈 단위). 클라우드 실제 호출 없음(DEC-006).
 - **훅**: lefthook 설치됨. **푸시·커밋 확인창은 전역 `ask` 규칙 때문에 계속 뜬다**(프로젝트 설정으로 해결 못 함).
@@ -43,7 +43,7 @@ _갱신: 2026-11-26(목) 00:15 (`date`로 잰 외부 상태 조회 시각 — �
 
 ## Open Issues
 - **팀 응답 0·합의 ⬜**: 큰 변경·결정(PLAN·대본·D-013~D-018, S0 범위·하네스 E 포함)이 **팀원 응답 없이 병합됨**(#34~#37, 자동 리뷰도 매번 "팀원 응답 규칙" 지적). 팀에 알려 이의를 받아야 한다(디스코드, 이의 시 결정 기록 "되돌리는 방법"=병합 커밋 `git revert`). 담당 배정·S0 확인 **기한 11-26(목)** — 담당 파트는 **사용자가 전원 동의를 확인했다고 전했고(⚠️ 전언, 문서는 `docs/owners-confirmed` 브랜치에 반영 ⬜ PR 전)**, 이견·가용 시간은 확인 전. 응답이 이슈·PR에 남지 않은 파트는 `jh3779`가 가져오거나 후순위(후퇴선 S0 7절). 독촉·재요청은 사용자가 지시할 때만.
-- **시작 구현 미착수, 범위가 큼(가장 큰 일)**: 핵심 약 27일(🟡) + S0 추가분(일수 ⬜) + 하네스 E(추가 일수·담당 ⬜) vs 12-01(화)까지 6일. 후퇴선(실제 AWS 접속 → DB 생성 축소 → SSM 생성 축소 → 샘플 20→12)은 **11-27(금) 중간 통합에서 소유자가 적용**, 줄이면 발표 자료도 같이. **S0는 계약 문서일 뿐**: `plan_digest`(승인 내용 지문)·시작용 IAM 정책·새 자원 종류 3개·삭제 게이트 확장 모두 코드 없음. 미확인 ⬜: 시작용 IAM 조건 키 이름(공식 문서 대조 전), SSM 엔드포인트 목록·서울 요금(제3자 글), RDS 최소 용량(20GB 가정), 실제 API 키 출처·월 한도, `requirements.txt`의 moto에 `rds` 추가(223→현재 289 유지 확인 필요), S0 고정 시각 기록.
+- **시작 구현 미착수, 범위가 큼(가장 큰 일)**: 핵심 약 27일(🟡) + S0 추가분(일수 ⬜) + 하네스 E(추가 일수·담당 ⬜) vs 12-01(화)까지 6일. 후퇴선(실제 AWS 접속 → DB 생성 축소 → SSM 생성 축소 → 샘플 20→12)은 **11-27(금) 중간 통합에서 소유자가 적용**, 줄이면 발표 자료도 같이. **S0는 계약 문서일 뿐**: `plan_digest`(승인 내용 지문)·시작용 IAM 정책·새 자원 종류 3개·삭제 게이트 확장 모두 코드 없음. 미확인 ⬜: 시작용 IAM 조건 키 이름(공식 문서 대조 전), SSM 엔드포인트 목록·서울 요금(제3자 글), RDS 최소 용량(20GB 가정), 실제 API 키 출처·월 한도, `requirements.txt`의 moto에 `rds` 추가(현재 **330** 통과 유지 확인 필요 — 289는 PR #40 병합 전 기준), S0 고정 시각 기록.
 - **v03 볼륨 생성 허용의 한계**: 요청 태그(`env=test`·`purpose=restore-check`)만 보고 원본 스냅샷·크기를 검사하지 않아 같은 태그를 단 빈·큰 볼륨도 기본 자격으로 만들 수 있음(알려진 한계, 문서 명시, 정책 후속 ⬜). 시작용 자격의 직접 호출은 IAM 구성 상한 안에서 막지 못함(B3-b, 브로커 후속).
 - **하네스 E 후속**: E8(실제 API에서 재제안이 더 잘 맞추는지, 소유자·키 필요) 미실행 ⬜, 발표 대본·부제의 "반복" 문구 미정렬(쓸 수 있는 말: "근거가 어긋나면 최대 2회까지 다시 제안받는 한정된 검증 루프"), 선택 개선: CI 작업 이름의 "기대 - 223 통과" 표기 갱신(필수 아님).
 - **발표 자료·부제 정렬 ⬜**: 부제·최종 PPT 8번 카드·F1~F4·발표 대본·PLAN 10절의 시작·반복 문구, **시험 건수(합본 223 → 현재 330, 기준선 명시)**, 팀 덱 원본의 "163건"은 그대로, 서비스 시나리오 PDF는 SV8·SV9 전 버전(stale), 제출 PPT 하나 미정.
@@ -111,7 +111,7 @@ _갱신: 2026-11-26(목) 00:15 (`date`로 잰 외부 상태 조회 시각 — �
 ## Relevant Files
 - 이슈·일정: 이슈 #4·#21·#22·#24, `docs/collaboration/역할과-일정.md`(배정 초안·1-2절·후퇴선), `결정-기록.md`(D-013~D-018)
 - **S0·설계·시나리오(main)**: `docs/alternatives/S0-시작-구현-인터페이스-성공기준-20261125.md`, **`하네스-E-재제안-루프-설계-20261125.md`**(성공 기준 E1~E8·R2, 재평가 기록 9절), `에이전트-아키텍처-설계-20261125.md`, `대표-시나리오-v3-20261125.md`, `서비스-시나리오-20261125.md`, `하네스-6요소-대조-20261125.md`, `위임-경계-20261120.md`, `IAM정책-v03.json`(정리용, **변경 금지**)
-- **코드(main)**: `code/server_guard/src/server_guard/` — **신규 `reproposal.py`**, `pipeline.py`(`_parse_evidence`·`_llm_item`·`LLMProposer`), `detectors.py`(`check_evidence`), `demo.py`(`--reproposals`), `provision.py`·`wrappers.py`·`boto3_cloud.py`·`gate.py`(S0 계약의 근거 줄), `tests/test_reproposal.py`(66건)
+- **코드(main)**: `code/server_guard/src/server_guard/` — **신규 `reproposal.py`**, `pipeline.py`(`_parse_evidence`·`_llm_item`·`_first_response_ok`·`_first_response_items`·`LLMProposer`), `detectors.py`(`check_evidence`), `demo.py`(`--reproposals`), `provision.py`·`wrappers.py`·`boto3_cloud.py`·`gate.py`(S0 계약의 근거 줄), `tests/test_reproposal.py`(107건, #37 때 66건)
 - **CI·협업**: `.github/workflows/code-tests.yml`(모든 PR·초안 제외·5분 제한), `ci.yml`, `docs/collaboration/CI와-훅.md`·`코드-협업-가이드-20261125.md`, `CONTRIBUTING.md`, `lefthook.yml`
 - **main에 없는 것**: `docs/alternatives/시작-템플릿-설계-20261124.md`(`docs/start-entry-lite`·`feat/import-server-guard-code`에만), GCP 시제품(`research/shared-role-gate-test`, 로컬 전용)
 - 저장소 밖(로컬): Desktop `~/Desktop/server-guard-산출물-20261124/`(S0 초안 v1·v2 md/pdf, **6항목 PPT 3종·합본·PDF**, 관점별 시나리오·배정·디스코드 초안 등), Downloads `5조_Server Guard .pptx`(**수정 금지**), `~/Desktop/2026-11-25 녹음.txt`(미열람), `~/.claude/hooks/allow-git-commit-push.py`(미연결), 메모리 `~/.claude/projects/-Users-jihun-Developer-server-guard/memory/`(리뷰 요청·기준선·에이전트 이름 금지·커밋·푸시 자율)
