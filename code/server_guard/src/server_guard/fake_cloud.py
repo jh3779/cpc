@@ -1,0 +1,306 @@
+"""L0 FakeCloud — 메모리 안의 자원 저장소. 순수 상태 기계이며 권한·장애는 래퍼가 맡는다."""
+from __future__ import annotations
+
+import copy
+from datetime import datetime, timedelta
+from typing import Any, Iterable
+
+from .clock import SimClock
+from .model import (
+    Event, Function, Instance, LogGroup, Resource, ResourceSpec, RestoreCheck, Role, Snapshot, Volume,
+)
+from .port import AlreadyExists, NotFound, NotSupported, ResourceInUse
+
+
+class FakeCloud:
+    def __init__(
+        self,
+        clock: SimClock,
+        snapshot_delay: timedelta = timedelta(minutes=10),
+        restore_delay: timedelta = timedelta(minutes=20),
+    ) -> None:
+        self.clock = clock
+        self.snapshot_delay = snapshot_delay
+        self.restore_delay = restore_delay
+        self._resources: dict[str, Resource] = {}
+        self._events: list[Event] = []
+        self._tasks: dict[str, tuple[str, datetime]] = {}  # task_id -> (snapshot_id, ready_at)
+        self._counters: dict[str, int] = {}
+
+    # ---- 내부 도우미 ----
+    def _new_id(self, prefix: str) -> str:
+        n = self._counters.get(prefix, 0) + 1
+        self._counters[prefix] = n
+        return f"{prefix}-{n:04d}"
+
+    def _event(self, name: str, resource_id: str, actor: str, when: datetime | None = None) -> None:
+        self._events.append(Event(when or self.clock.now(), name, resource_id, actor))
+
+    def _must(self, resource_id: str) -> Resource:
+        res = self._resources.get(resource_id)
+        if res is None:
+            raise NotFound(resource_id)
+        return res
+
+    # ---- 시드(시험 준비용, CloudPort 아님) ----
+    def add_volume(
+        self, tags: dict[str, str] | None = None, size_gb: int = 8, created_by: str = "human",
+        age: timedelta = timedelta(0), data_manifest: dict[str, Any] | None = None,
+        delete_on_termination: bool = False,
+    ) -> str:
+        vid = self._new_id("vol")
+        created = self.clock.now() - age
+        self._resources[vid] = Volume(
+            id=vid, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            size_gb=size_gb, data_manifest=copy.deepcopy(data_manifest),
+            delete_on_termination=delete_on_termination,
+        )
+        self._event("CreateVolume", vid, created_by, created)
+        return vid
+
+    def add_instance(
+        self, tags: dict[str, str] | None = None, volume_ids: list[str] | None = None,
+        created_by: str = "human", age: timedelta = timedelta(0),
+        last_activity_ago: timedelta | None = timedelta(0),
+    ) -> str:
+        iid = self._new_id("i")
+        created = self.clock.now() - age
+        last = None if last_activity_ago is None else self.clock.now() - last_activity_ago
+        self._resources[iid] = Instance(
+            id=iid, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            volume_ids=list(volume_ids or []), last_activity_at=last,
+        )
+        for vid in volume_ids or []:
+            vol = self._must(vid)
+            assert isinstance(vol, Volume)
+            vol.state, vol.attached_to = "in-use", iid
+        self._event("RunInstances", iid, created_by, created)
+        return iid
+
+    def add_log_group(
+        self, name: str, retention_days: int | None = None, stored_bytes: int = 0,
+        tags: dict[str, str] | None = None, created_by: str = "human", age: timedelta = timedelta(0),
+    ) -> str:
+        created = self.clock.now() - age
+        self._resources[name] = LogGroup(
+            id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            retention_days=retention_days, stored_bytes=stored_bytes,
+        )
+        self._event("CreateLogGroup", name, created_by, created)
+        return name
+
+    def add_role(
+        self, name: str, tags: dict[str, str] | None = None, created_by: str = "human",
+        age: timedelta = timedelta(0),
+    ) -> str:
+        created = self.clock.now() - age
+        self._resources[name] = Role(
+            id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
+        )
+        self._event("CreateRole", name, created_by, created)
+        return name
+
+    def seed_snapshot(
+        self, volume_id: str, age: timedelta, corrupted: bool = False,
+        tags: dict[str, str] | None = None, created_by: str = "human",
+    ) -> str:
+        vol = self._must(volume_id)
+        assert isinstance(vol, Volume)
+        sid = self._new_id("snap")
+        created = self.clock.now() - age
+        snap = Snapshot(
+            id=sid, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            volume_id=volume_id, state="completed",
+            manifest=copy.deepcopy(vol.data_manifest), reference=copy.deepcopy(vol.data_manifest),
+        )
+        if corrupted and snap.manifest is not None:
+            snap.manifest = {**snap.manifest, "checksum": "corrupted"}
+        self._resources[sid] = snap
+        self._event("CreateSnapshot", sid, created_by, created)
+        return sid
+
+    def add_function(
+        self, name: str, url_auth: str | None = None, reserved_concurrency: int | None = None,
+        description: str = "", tags: dict[str, str] | None = None, created_by: str = "human",
+        age: timedelta = timedelta(0),
+    ) -> str:
+        created = self.clock.now() - age
+        self._resources[name] = Function(
+            id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            url_auth=url_auth, reserved_concurrency=reserved_concurrency, description=description,
+        )
+        self._event("CreateFunction", name, created_by, created)
+        return name
+
+    def human_delete(self, resource_id: str, actor: str = "human") -> None:
+        """콘솔에서 사람이 직접 지운 것을 흉내 낸다(시나리오 11). 사후 감지 시험용 시드이며 CloudPort가 아니다."""
+        res = self._must(resource_id)
+        if isinstance(res, Instance):
+            for vid in res.volume_ids:
+                vol = self._resources.get(vid)
+                if isinstance(vol, Volume):
+                    if vol.delete_on_termination:
+                        del self._resources[vid]
+                        self._event("DeleteVolume", vid, actor)
+                    else:
+                        vol.state, vol.attached_to = "available", None
+        del self._resources[resource_id]
+        names = {"instance": "TerminateInstances", "volume": "DeleteVolume"}
+        self._event(names.get(res.kind, "Delete"), resource_id, actor)
+
+    def touch(self, instance_id: str) -> None:
+        """사용자 활동이 다시 생긴 것을 흉내 낸다."""
+        inst = self._must(instance_id)
+        assert isinstance(inst, Instance)
+        inst.last_activity_at = self.clock.now()
+
+    # ---- CloudPort ----
+    def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
+        wanted = set(kinds) if kinds is not None else None
+        return [copy.deepcopy(r) for r in self._resources.values() if wanted is None or r.kind in wanted]
+
+    def get(self, resource_id: str) -> Resource:
+        return copy.deepcopy(self._must(resource_id))
+
+    def lookup_events(
+        self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None
+    ) -> list[Event]:
+        wanted = set(names) if names is not None else None
+        end = until or self.clock.now()
+        return [
+            e for e in self._events
+            if since <= e.time <= end and (wanted is None or e.name in wanted)
+        ]
+
+    def stop(self, resource_id: str) -> None:
+        inst = self._must(resource_id)
+        if not isinstance(inst, Instance):
+            raise NotSupported(f"{inst.kind}는 중지할 수 없다")
+        inst.state = "stopped"
+        self._event("StopInstances", resource_id, "agent")
+
+    def start(self, resource_id: str) -> None:
+        inst = self._must(resource_id)
+        if not isinstance(inst, Instance):
+            raise NotSupported(f"{inst.kind}는 시작할 수 없다")
+        inst.state = "running"
+        self._event("StartInstances", resource_id, "agent")
+
+    def set_tag(self, resource_id: str, key: str, value: str) -> None:
+        self._must(resource_id).tags[key] = value
+
+    def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
+        vol = self._must(volume_id)
+        if not isinstance(vol, Volume):
+            raise NotSupported("볼륨만 스냅샷을 만들 수 있다")
+        sid = self._new_id("snap")
+        snap = Snapshot(
+            id=sid, tags=dict(tags or {}), created_at=self.clock.now(), created_by="agent",
+            volume_id=volume_id, state="pending",
+        )
+        self._resources[sid] = snap
+        self._event("CreateSnapshot", sid, "agent")
+
+        def finish() -> None:
+            current = self._resources.get(sid)
+            source = self._resources.get(volume_id)
+            if isinstance(current, Snapshot) and isinstance(source, Volume):
+                current.state = "completed"
+                current.manifest = copy.deepcopy(source.data_manifest)
+                current.reference = copy.deepcopy(source.data_manifest)
+
+        self.clock.call_after(self.snapshot_delay, finish)
+        return sid
+
+    def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
+        return [
+            copy.deepcopy(r) for r in self._resources.values()
+            if isinstance(r, Snapshot) and (volume_id is None or r.volume_id == volume_id)
+        ]
+
+    def start_restore_check(self, snapshot_id: str) -> str:
+        self._must(snapshot_id)
+        tid = self._new_id("task")
+        self._tasks[tid] = (snapshot_id, self.clock.now() + self.restore_delay)
+        return tid
+
+    def restore_check_status(self, task_id: str) -> RestoreCheck:
+        if task_id not in self._tasks:
+            raise NotFound(task_id)
+        snapshot_id, ready_at = self._tasks[task_id]
+        if self.clock.now() < ready_at:
+            return RestoreCheck("RUNNING", "content")
+        snap = self._resources.get(snapshot_id)
+        if not isinstance(snap, Snapshot):
+            return RestoreCheck("FAILED", "content", "snapshot_missing")
+        if snap.state != "completed":
+            return RestoreCheck("FAILED", "content", f"snapshot_{snap.state}")
+        if snap.reference is None:
+            return RestoreCheck("SUCCEEDED", "shallow", "no_reference_manifest")
+        if snap.manifest != snap.reference:
+            return RestoreCheck("FAILED", "content", "manifest_mismatch")
+        return RestoreCheck("SUCCEEDED", "content")
+
+    def delete(self, resource_id: str) -> None:
+        res = self._must(resource_id)
+        if isinstance(res, Volume) and res.state == "in-use":
+            raise ResourceInUse(resource_id)
+        if isinstance(res, Instance):
+            for vid in res.volume_ids:
+                vol = self._resources.get(vid)
+                if isinstance(vol, Volume):
+                    if vol.delete_on_termination:
+                        del self._resources[vid]
+                        self._event("DeleteVolume", vid, "agent")
+                    else:
+                        vol.state, vol.attached_to = "available", None
+        del self._resources[resource_id]
+        names = {"instance": "TerminateInstances", "volume": "DeleteVolume", "snapshot": "DeleteSnapshot",
+                 "log_group": "DeleteLogGroup", "role": "DeleteRole"}
+        self._event(names.get(res.kind, "Delete"), resource_id, "agent")
+
+    def create(self, spec: ResourceSpec) -> str:
+        """시작 단계 템플릿이 쓰는 생성. 만든 주체는 항상 agent이며 태그는 생성과 동시에 붙는다.
+        instance는 params.data_volume_gb가 있으면 데이터 볼륨도 함께 만든다(삭제 시 같이 지워지지 않음)."""
+        p, now = spec.params, self.clock.now()
+        if spec.kind == "volume":
+            vid = self._new_id("vol")
+            self._resources[vid] = Volume(id=vid, tags=dict(spec.tags), created_at=now, created_by="agent",
+                                          size_gb=int(p.get("size_gb", 8)))
+            self._event("CreateVolume", vid, "agent")
+            return vid
+        if spec.kind == "instance":
+            vids: list[str] = []
+            if p.get("data_volume_gb"):
+                vids.append(self.create(ResourceSpec("volume", tags=spec.tags, params={"size_gb": p["data_volume_gb"]})))
+            iid = self._new_id("i")
+            sg = p.get("security_group_id")
+            self._resources[iid] = Instance(id=iid, tags=dict(spec.tags), created_at=now, created_by="agent",
+                                            volume_ids=vids, instance_type=str(p.get("instance_type", "t3.micro")),
+                                            public_ip=bool(p.get("public_ip", False)), image_id=str(p.get("image_id", "")),
+                                            security_group_ids=[sg] if sg else [])
+            for vid in vids:
+                vol = self._must(vid)
+                assert isinstance(vol, Volume)
+                vol.state, vol.attached_to = "in-use", iid
+            self._event("RunInstances", iid, "agent")
+            return iid
+        if spec.kind in ("log_group", "role", "function"):
+            if not spec.name:
+                raise NotSupported(f"{spec.kind}에는 이름이 필요하다")
+            if spec.name in self._resources:
+                raise AlreadyExists(spec.name)
+            if spec.kind == "log_group":
+                self._resources[spec.name] = LogGroup(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent",
+                                                      retention_days=p.get("retention_days"))
+                self._event("CreateLogGroup", spec.name, "agent")
+            elif spec.kind == "role":
+                self._resources[spec.name] = Role(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent")
+                self._event("CreateRole", spec.name, "agent")
+            else:
+                self._resources[spec.name] = Function(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent",
+                                                      url_auth=p.get("url_auth", "AWS_IAM"),
+                                                      reserved_concurrency=p.get("reserved_concurrency"))
+                self._event("CreateFunction", spec.name, "agent")
+            return spec.name
+        raise NotSupported(f"{spec.kind}는 만들 수 없다")

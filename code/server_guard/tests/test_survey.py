@@ -1,0 +1,41 @@
+"""읽기 전용 계정 점검(l2_survey) — 개수 집계가 맞고, 기본은 자원 ID를 기록하지 않으며, 쓰기 호출을 하지 않는지."""
+from datetime import timedelta
+
+from server_guard.clock import SimClock
+from server_guard.fake_cloud import FakeCloud
+from server_guard.l2_survey import render, summarize
+
+
+def world():
+    c = SimClock(); f = FakeCloud(c); day = timedelta(days=1)
+    f.add_instance(tags={"env": "test"}, last_activity_ago=3 * day)
+    f.add_instance(tags={}, last_activity_ago=4 * day)
+    f.add_volume(tags={"env": "test"}, age=12 * day)          # 연결 안 됨
+    f.add_log_group("/aws/lambda/a", stored_bytes=2048)        # 보존 없음
+    f.add_log_group("/aws/lambda/b", retention_days=14)
+    return c, f
+
+
+def test_counts_and_oldest_detached_volume():
+    c, f = world()
+    s = summarize(f.list_inventory(), c.now(), [{"resource_type": "EBS_SNAPSHOT"}])
+    assert (s["instances_total"], s["instances_no_tags"]) == (2, 1)
+    assert (s["volumes_detached"], s["volumes_detached_oldest_days"]) == (1, 12)
+    assert (s["log_groups_total"], s["log_groups_no_retention"], s["log_groups_no_retention_bytes"]) == (2, 1, 2048)
+    assert s["recycle_bin"] == "no_volume_rule"                 # 스냅샷 규칙만 있으면 볼륨 규칙은 없는 것
+
+
+def test_recycle_bin_states_and_ids_are_off_by_default():
+    c, f = world()
+    inv = f.list_inventory()
+    assert summarize(inv, c.now(), [{"resource_type": "EBS_VOLUME"}])["recycle_bin"] == "volume_rule"
+    assert summarize(inv, c.now(), None)["recycle_bin"] == "unknown"
+    s = summarize(inv, c.now(), [])
+    assert "ids" not in s and "vol-" not in render(s, c.now())      # 기본은 개수만
+    assert "vol-" in render(summarize(inv, c.now(), [], with_ids=True), c.now())
+
+
+def test_empty_account_does_not_divide_by_zero():
+    c = SimClock(); f = FakeCloud(c)
+    md = render(summarize(f.list_inventory(), c.now(), []), c.now())
+    assert "0/0" in md

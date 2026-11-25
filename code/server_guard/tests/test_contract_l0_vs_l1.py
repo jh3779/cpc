@@ -1,0 +1,139 @@
+"""계약 시험 — 같은 시험을 FakeCloud(L0)와 moto 위의 Boto3Cloud(L1)에 똑같이 돌려, 둘이 같은 모양으로 답하는지 확인한다.
+차이가 나는 곳이 곧 'L0만으로는 알 수 없는 것'이다(README의 알려진 차이 참고)."""
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from server_guard.boto3_cloud import Boto3Cloud
+from server_guard.clock import SimClock
+from server_guard.fake_cloud import FakeCloud
+from server_guard.port import NotFound, NotSupported
+from conftest import MANIFEST
+
+TRUST = json.dumps({"Version": "2012-10-17", "Statement": [
+    {"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]})
+
+
+class FakeBackend:
+    name = "fake"
+
+    def __init__(self):
+        self.clock = SimClock(); self.fake = FakeCloud(self.clock); self.cloud = self.fake
+
+    def instance(self, tags): return self.fake.add_instance(tags=tags)
+    def volume(self, tags): return self.fake.add_volume(tags=tags, data_manifest=MANIFEST)
+    def log_group(self, name): return self.fake.add_log_group(name)
+    def role(self, name, tags): return self.fake.add_role(name, tags=tags)
+    def settle(self): self.clock.advance(timedelta(minutes=30))
+
+
+class MotoBackend:
+    name = "moto"
+
+    def __init__(self):
+        self.cloud = Boto3Cloud("ap-northeast-2")
+        self.ec2, self.logs, self.iam = self.cloud.ec2, self.cloud.logs, self.cloud.iam
+
+    @staticmethod
+    def _spec(rtype, tags):
+        # 빈 태그 목록을 주면 moto가 거부한다 → 태그가 없으면 항목 자체를 뺀다
+        return [{"ResourceType": rtype, "Tags": [{"Key": k, "Value": v} for k, v in tags.items()]}] if tags else []
+
+    def instance(self, tags):
+        ami = self.ec2.describe_images()["Images"][0]["ImageId"]
+        r = self.ec2.run_instances(ImageId=ami, MinCount=1, MaxCount=1, TagSpecifications=self._spec("instance", tags))
+        return r["Instances"][0]["InstanceId"]
+
+    def volume(self, tags):
+        return self.ec2.create_volume(AvailabilityZone="ap-northeast-2a", Size=8,
+                                      TagSpecifications=self._spec("volume", tags))["VolumeId"]
+
+    def log_group(self, name):
+        self.logs.create_log_group(logGroupName=name); return name
+
+    def role(self, name, tags):
+        self.iam.create_role(RoleName=name, AssumeRolePolicyDocument=TRUST,
+                             Tags=[{"Key": k, "Value": v} for k, v in tags.items()])
+        return name
+
+    def settle(self): pass
+
+
+@pytest.fixture(params=["fake", "moto"])
+def backend(request, monkeypatch):
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+                 "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": "ap-northeast-2",
+                 "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    if request.param == "fake":
+        yield FakeBackend()
+    else:
+        with mock_aws():
+            yield MotoBackend()
+
+
+def test_moto_is_active_so_no_real_aws_is_ever_called():
+    with mock_aws():
+        acct = boto3.client("sts", region_name="ap-northeast-2").get_caller_identity()["Account"]
+        assert acct == "123456789012"          # moto의 가짜 계정 번호
+
+
+def test_inventory_shapes_match(backend):
+    i, v = backend.instance({"env": "test"}), backend.volume({"env": "test"})
+    lg, role = backend.log_group("/aws/lambda/fn"), backend.role("fn-role", {"created-for": "fn"})
+    inv = {r.id: r for r in backend.cloud.list_inventory()}
+    assert inv[i].kind == "instance" and inv[i].state == "running" and inv[i].tags["env"] == "test"
+    assert inv[v].kind == "volume" and inv[v].state == "available" and inv[v].tags["env"] == "test"
+    assert inv[lg].kind == "log_group" and inv[lg].retention_days is None      # 보존 기간 없음 = 만료 없음
+    assert inv[role].kind == "role" and inv[role].tags["created-for"] == "fn"
+    assert {r.id for r in backend.cloud.list_inventory(["volume"])} >= {v} and i not in {
+        r.id for r in backend.cloud.list_inventory(["volume"])}
+
+
+def test_get_missing_raises_not_found(backend):
+    for rid in ("i-00000000", "vol-00000000", "snap-00000000", "/aws/lambda/none", "no-such-role"):
+        with pytest.raises(NotFound):
+            backend.cloud.get(rid)
+
+
+def test_stop_start_and_tag_roundtrip(backend):
+    i = backend.instance({"env": "test"})
+    backend.cloud.stop(i); assert backend.cloud.get(i).state == "stopped"
+    backend.cloud.start(i); assert backend.cloud.get(i).state == "running"
+    backend.cloud.set_tag(i, "cleanup-status", "candidate")
+    assert backend.cloud.get(i).tags["cleanup-status"] == "candidate"
+
+
+def test_snapshot_then_shallow_or_content_restore_check_succeeds(backend):
+    v = backend.volume({"env": "test"})
+    sid = backend.cloud.create_snapshot(v, {"request-id": "r1"})
+    backend.settle()
+    snaps = backend.cloud.list_snapshots(v)
+    assert [s.id for s in snaps] == [sid] and snaps[0].state == "completed" and snaps[0].tags["request-id"] == "r1"
+    task = backend.cloud.start_restore_check(sid); backend.settle()
+    check = backend.cloud.restore_check_status(task)
+    assert check.status == "SUCCEEDED" and check.level in ("content", "shallow")
+
+
+def test_delete_each_kind(backend):
+    v, lg, role = backend.volume({}), backend.log_group("/aws/lambda/x"), backend.role("x-role", {})
+    for rid in (v, lg, role):
+        backend.cloud.delete(rid)
+        with pytest.raises(NotFound):
+            backend.cloud.get(rid)
+
+
+def test_known_gap_creation_history_is_only_available_in_l0(backend):
+    """알려진 차이: moto 어댑터는 생성 이력을 제공하지 않는다 → 시나리오 16은 L0와 L2에서만 시험한다."""
+    since = __import__("datetime").datetime(2000, 1, 1, tzinfo=__import__("datetime").timezone.utc)
+    if backend.name == "fake":
+        backend.volume({})
+        assert backend.cloud.lookup_events(since) != []
+    else:
+        with pytest.raises(NotSupported):
+            backend.cloud.lookup_events(since)

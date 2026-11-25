@@ -1,0 +1,9 @@
+# server_guard 시험 환경 — 2026-11-25(수) 새 가상환경(Python 3.12)에서 설치 재현, 223 통과·4 건너뜀 ✅
+moto[ec2,logs,iam,ssm,cloudwatch,rbin]==5.2.5
+boto3==1.44.5
+pytest==9.2.0
+
+# 선택: 아래가 없으면 해당 시험 4건이 '건너뜀'으로 처리된다. 설치·통과 재현은 아직 하지 않았다 ⬜
+# a2a-sdk   # a2a_service.py 주석 기준 1.3.0
+# mcp
+# langgraph

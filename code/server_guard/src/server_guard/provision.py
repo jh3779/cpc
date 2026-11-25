@@ -1,0 +1,324 @@
+"""시작 단계 템플릿 — "정리할 수 있는 형태로 시작한다".
+
+프로젝트 파일 목록에서 템플릿을 규칙으로 고르고(recognize), 소유자·용도·만료 태그가 붙은 생성 계획을 만들고(build_plan),
+삭제 게이트와 같은 Verdict·Approval·Ledger로 판정한 뒤(evaluate_provision) 승인된 계획만 만든다(execute_provision).
+만료일이 지나면 기존 정리 흐름(pipeline.Pipeline)이 이어받는다(find_expired, ExpiryProposer).
+LLM은 이 경로에 없다. 인식·계획·판정은 모두 결정적 코드이고 승인은 사람이 한다.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from typing import Any, Iterable
+
+from .audit import AuditLog
+from .detectors import Finding
+from .gate import Approval, Decision, Ledger, Verdict
+from .model import ResourceSpec
+from .pipeline import Item
+from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotSupported
+
+LOG_PREFIX = "/sg/"                     # 템플릿이 만드는 로그 그룹 이름 접두어(태그를 못 읽는 환경에서도 범위를 정한다)
+SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
+
+
+# ---------- 1. 인식(규칙) ----------
+@dataclass(frozen=True)
+class Recognition:
+    template_id: str | None        # None이면 고르지 않았다(추측해서 만들지 않음)
+    reason: str
+    matched: tuple[str, ...] = ()
+
+
+_DEP_FILES = {"requirements.txt", "package.json", "pyproject.toml", "pom.xml", "go.mod", "gemfile"}
+_ENTRY_FILES = {"app.py", "main.py", "manage.py", "wsgi.py", "server.js", "index.js", "app.js"}
+_FUNCTION_FILES = {"lambda_function.py", "handler.py", "serverless.yml", "serverless.yaml"}
+_STATIC_EXT = (".html", ".css")
+
+
+def recognize(files: Iterable[str]) -> Recognition:
+    """파일 이름만 본다(내용은 읽지 않는다). 웹앱 신호와 함수 신호가 함께 있거나 어느 쪽도 아니면 고르지 않는다."""
+    names = {f.replace("\\", "/").rsplit("/", 1)[-1].lower() for f in files if f}
+    if not names:
+        return Recognition(None, "no_files")
+    fn_hit = tuple(sorted(names & _FUNCTION_FILES))
+    web_deps, web_entry = tuple(sorted(names & _DEP_FILES)), tuple(sorted(names & _ENTRY_FILES))
+    web = bool(web_deps and web_entry)
+    if fn_hit and web:
+        return Recognition(None, "ambiguous_both_signals", fn_hit + web_deps + web_entry)
+    if fn_hit:
+        return Recognition("serverless_function", "function_signal", fn_hit)
+    if web:
+        return Recognition("web_app_server", "web_app_signal", web_deps + web_entry)
+    if all(n.endswith(_STATIC_EXT) or n in ("favicon.ico",) for n in names):
+        return Recognition(None, "static_site_unsupported")
+    return Recognition(None, "unrecognized")
+
+
+# ---------- 2. 계획 ----------
+@dataclass
+class ProvisionRequest:
+    template_id: str
+    project: str
+    owner: str
+    purpose: str
+    ttl_days: int = 7
+
+
+@dataclass
+class ProvisionPlan:
+    plan_id: str
+    template_id: str
+    project: str
+    tags: dict[str, str]
+    specs: list[ResourceSpec]
+    created_at: datetime = field(default_factory=lambda: datetime.min)
+
+
+def slug(text: str, limit: int = 24) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return (s or "project")[:limit].strip("-") or "project"
+
+
+TEMPLATE_TITLES = {"web_app_server": "단일 서버 웹앱", "serverless_function": "서버리스 함수"}
+
+
+def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
+    """태그를 자동으로 붙인 생성 계획을 만든다. 값 검증은 게이트가 한다(여기서는 조립만)."""
+    if req.template_id not in TEMPLATE_TITLES:
+        raise NotSupported(req.template_id)
+    name = slug(req.project)
+    plan_id = f"plan-{name}-{now:%Y%m%d%H%M}"
+    tags = {"env": "test", "owner": req.owner, "purpose": req.purpose,
+            "expires": (now.date() + timedelta(days=req.ttl_days)).isoformat(),
+            "created-by": "agent", "provision-id": plan_id}
+    if req.template_id == "web_app_server":
+        specs = [ResourceSpec("instance", tags=dict(tags), params={"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False}),
+                 ResourceSpec("log_group", f"{LOG_PREFIX}{name}/app", dict(tags), {"retention_days": 14})]
+    else:
+        specs = [ResourceSpec("role", f"sg-{name}-fn-role", dict(tags)),
+                 ResourceSpec("function", f"sg-{name}-fn", dict(tags), {"url_auth": "AWS_IAM", "reserved_concurrency": 5}),
+                 ResourceSpec("log_group", f"{LOG_PREFIX}{name}/fn", dict(tags), {"retention_days": 14})]
+    return ProvisionPlan(plan_id, req.template_id, name, tags, specs, now)
+
+
+def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_at: datetime) -> str:
+    """승인 요청 메시지: 무엇을 만들고 언제까지 쓰고 누가 책임지는가. 비용 금액은 단가를 확인하지 못해 싣지 않는다(⬜)."""
+    lines = []
+    for s in plan.specs:
+        extra = ", ".join(f"{k}={v}" for k, v in s.params.items())
+        lines.append(f"  - {s.kind} {s.name or ''}({extra})".replace("()", ""))
+    t = plan.tags
+    conf = []
+    for sp in plan.specs:
+        if sp.kind == "instance":
+            conf.append(f"인스턴스 {sp.params.get('instance_type', 't3.micro')}")
+            if sp.params.get("data_volume_gb"):
+                conf.append(f"데이터 볼륨 {sp.params['data_volume_gb']}GB")
+            conf.append("공인 IP " + ("있음" if sp.params.get("public_ip") else "없음"))
+        elif sp.kind == "function":
+            conf.append("함수 URL " + ("공개" if sp.params.get("url_auth") == "NONE" else "인증 필요"))
+        elif sp.kind == "log_group" and sp.params.get("retention_days"):
+            conf.append(f"로그 보존 {sp.params['retention_days']}일")
+    return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {TEMPLATE_TITLES.get(plan.template_id, plan.template_id)}\n"
+            f"구성: {' · '.join(conf)}\n"
+            f"만들 것:\n" + "\n".join(lines) + "\n"
+            f"책임: owner={t.get('owner')} · 용도: {t.get('purpose')} · 사용 기한: {t.get('expires')}\n"
+            f"조치: 생성(기한이 지나면 정리 흐름이 삭제 승인을 다시 묻습니다) · 예상 비용: 확인 전(⬜) — 켜 두는 동안 비용이 발생할 수 있습니다\n"
+            f"응답: 승인 / 보류 / 거부  · 만료 {expires_at:%m-%d %H:%M}  · 응답이 없으면 아무것도 만들지 않습니다")
+
+
+# ---------- 3. 생성 게이트 ----------
+@dataclass(frozen=True)
+class ProvisionPolicy:
+    required_tags: tuple[str, ...] = ("env", "owner", "purpose", "expires", "created-by")
+    scope: tuple[str, str] = ("env", "test")
+    max_ttl_days: int = 14
+    instance_types: frozenset[str] = frozenset({"t3.micro"})
+    max_in_scope: int = 20          # 허용 범위 안에 이미 있는 자원 + 이번에 만들 자원의 상한
+    log_prefix: str = LOG_PREFIX
+
+
+def _deny(code: str, *reasons: str) -> Decision:
+    return Decision(Verdict.DENY, code, tuple(reasons) or (code,))
+
+
+def evaluate_provision(
+    *, cloud: Any, ledger: Ledger, approval: Approval | None, plan: ProvisionPlan, now: datetime,
+    policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
+) -> Decision:
+    # 승인 자체의 유효성(삭제 게이트와 같은 순서). 승인 대상 ID는 계획 ID이고 action은 provision이다.
+    if approval is None:
+        return _deny("no_approval")
+    if approval.request_id in ledger.spent:
+        return _deny("approval_reused")
+    if approval.approver not in approvers:
+        return _deny("unauthorized_approver")
+    if approval.resource_id != plan.plan_id:
+        return _deny("resource_mismatch")
+    if approval.action != "provision":
+        return _deny("action_mismatch")
+    if approval.policy_version != policy_version:
+        return _deny("policy_version_changed")
+    if now >= approval.expires_at:
+        return _deny("approval_expired")
+
+    # 계획 내용(코드가 판정한다. LLM도 계획 작성자도 이 판정을 바꿀 수 없다)
+    if not plan.specs:
+        return _deny("empty_plan")
+    today = now.date()
+    for s in plan.specs:
+        if s.kind not in SUPPORTED_KINDS:
+            return _deny("kind_not_supported", f"kind_not_supported:{s.kind}")
+        for key in policy.required_tags:
+            if not str(s.tags.get(key, "")).strip():
+                return _deny("missing_tag", f"missing_tag:{key}")
+        if s.tags.get(policy.scope[0]) != policy.scope[1]:
+            return _deny("out_of_scope")
+        try:
+            expires = date.fromisoformat(s.tags["expires"])
+        except ValueError:
+            return _deny("bad_expiry")
+        if expires < today:
+            return _deny("expiry_in_past")
+        if (expires - today).days > policy.max_ttl_days:
+            return _deny("ttl_too_long", f"ttl_too_long:{(expires - today).days}d>{policy.max_ttl_days}d")
+        if s.kind == "instance":
+            itype = s.params.get("instance_type", "t3.micro")
+            if itype not in policy.instance_types:
+                return _deny("instance_type_not_allowed", f"instance_type_not_allowed:{itype}")
+            if s.params.get("public_ip"):
+                return _deny("public_exposure", "public_exposure:public_ip")
+        if s.kind == "function" and s.params.get("url_auth") == "NONE":
+            return _deny("public_exposure", "public_exposure:function_url_auth_none")
+        if s.kind == "log_group" and not s.name.startswith(policy.log_prefix):
+            return _deny("log_group_name_not_allowed", f"log_group_name_not_allowed:{s.name}")
+        if s.kind in ("log_group", "role", "function") and not s.name:
+            return _deny("name_required", f"name_required:{s.kind}")
+
+    # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
+    try:
+        existing = [r for r in cloud.list_inventory() if r.tags.get(policy.scope[0]) == policy.scope[1]]
+    except (CloudTimeout, CloudUnavailable):
+        return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
+    if len(existing) + len(plan.specs) > policy.max_in_scope:
+        return _deny("quota_exceeded", f"quota_exceeded:{len(existing)}+{len(plan.specs)}>{policy.max_in_scope}")
+    return Decision(Verdict.ALLOW, "ok", ("ok",))
+
+
+# ---------- 4. 실행 ----------
+@dataclass
+class ProvisionResult:
+    status: str                    # CREATED | DEVIATION | DENIED | HELD | FAILED | UNKNOWN
+    decision: Decision | None = None
+    created: list[str] = field(default_factory=list)
+    detail: str = ""
+    deviations: list[str] = field(default_factory=list)   # 만든 뒤 확인했더니 계획과 다른 점(자원은 태그·만료가 있어 정리 흐름이 잡는다)
+
+
+def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str]) -> str | None:
+    """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다)."""
+    try:
+        for r in cloud.list_inventory([spec.kind]):
+            if r.id in known:
+                continue
+            if r.id == spec.name and spec.name or r.tags.get("provision-id") == plan.plan_id:
+                return r.id
+    except (CloudTimeout, CloudUnavailable):
+        return None
+    return None
+
+
+def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
+    """만든 뒤 실제 값을 다시 읽어 계획과 비교한다(어댑터가 설정을 빠뜨려도 잡힌다). 읽지 못하면 확인 불가로 적는다."""
+    if spec.kind != "instance":
+        return []
+    try:
+        res = cloud.get(new_id)
+    except Exception:
+        return [f"post_check_unavailable:{new_id}"]
+    out: list[str] = []
+    if getattr(res, "public_ip", None) is True and not spec.params.get("public_ip"):
+        out.append(f"public_ip_on:{new_id}")
+    want = spec.params.get("instance_type", "t3.micro")
+    if getattr(res, "instance_type", want) not in ("", want):
+        out.append(f"instance_type_mismatch:{new_id}")
+    return out
+
+
+def execute_provision(
+    *, cloud: Any, ledger: Ledger, audit: AuditLog, approval: Approval | None, plan: ProvisionPlan, now: datetime,
+    policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
+) -> ProvisionResult:
+    """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다."""
+    d = evaluate_provision(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now,
+                           policy_version=policy_version, approvers=approvers, policy=policy)
+    rid = approval.request_id if approval else ""
+    audit.append("gate_decision", request_id=rid, resource_id=plan.plan_id, code=d.code,
+                 details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision"})
+    if d.verdict is not Verdict.ALLOW:
+        return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
+    assert approval is not None
+    ledger.spent.add(approval.request_id)
+    created: list[str] = []
+    deviations: list[str] = []
+    for spec in plan.specs:
+        try:
+            new_id = cloud.create(spec)
+        except CloudTimeout:                                # 반영됐는지 모른다 → 다시 조회해 확인
+            new_id = _find_created(cloud, plan, spec, created)
+            if new_id is None:
+                audit.append("unknown", request_id=rid, resource_id=plan.plan_id, code="create_unknown")
+                return ProvisionResult("UNKNOWN", d, created, spec.kind)
+        except AccessDenied:
+            audit.append("denied", request_id=rid, resource_id=plan.plan_id, code="create_denied",
+                         details={"kind": spec.kind})
+            return ProvisionResult("DENIED", d, created, "create_denied")
+        except (CloudUnavailable, AlreadyExists, NotSupported) as exc:
+            code = type(exc).__name__
+            audit.append("held", request_id=rid, resource_id=plan.plan_id, code=f"create_failed:{code}",
+                         details={"kind": spec.kind, "created_so_far": list(created)})
+            return ProvisionResult("FAILED", d, created, code)
+        created.append(new_id)
+        audit.append("provisioned", request_id=rid, resource_id=new_id, code=spec.kind,
+                     details={"plan_id": plan.plan_id, "expires": spec.tags.get("expires")})
+        deviations.extend(_post_check(cloud, spec, new_id))
+    if deviations:
+        audit.append("held", request_id=rid, resource_id=plan.plan_id, code="post_check_failed",
+                     details={"deviations": list(deviations), "created": list(created)})
+        return ProvisionResult("DEVIATION", d, created, ",".join(deviations), list(deviations))
+    return ProvisionResult("CREATED", d, created)
+
+
+# ---------- 5. 만료 탐지와 정리 흐름 연결 ----------
+def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "test")) -> list[Finding]:
+    """사용 기한(expires 태그, 그날까지 포함)이 지난 자원. keep=true·태그가 읽히지 않는 환경의 자원은 대상이 아니다."""
+    out: list[Finding] = []
+    for r in cloud.list_inventory():
+        raw = r.tags.get("expires")
+        if not raw or r.tags.get(scope[0]) != scope[1] or r.tags.get("keep") == "true":
+            continue
+        try:
+            if date.fromisoformat(raw) < now.date():
+                out.append(Finding(r.id, r.kind, "expired", (("tags.expires", raw),)))
+        except ValueError:
+            continue
+    return out
+
+
+_RANK = {"instance": 0, "volume": 1, "log_group": 2, "role": 3, "function": 4}
+
+
+class ExpiryProposer:
+    """만료된 자원을 정리 후보로 올리는 제안자(규칙). 삭제는 기존 파이프라인의 복원 시험→승인→게이트 재검사를 그대로 거친다.
+    함수는 삭제 게이트가 아직 다루지 않으므로(kind_not_supported) 삭제를 제안하지 않고 소유자에게 묻는다."""
+
+    def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
+        out: list[Item] = []
+        for f in sorted(find_expired(cloud, now), key=lambda f: (_RANK.get(f.kind, 9), f.resource_id)):
+            if f.kind == "function":
+                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_function_manual", f.evidence))
+            else:
+                out.append(Item(f.resource_id, f.kind, "cleanup", "delete", "expired", f.evidence))
+        return out
