@@ -59,16 +59,32 @@ class RuleProposer:
         return out
 
 
+def _parse_evidence(raw: Any) -> tuple[tuple[tuple[str, Any], ...], bool]:
+    """근거 목록을 (근거, 형식 정상 여부)로 바꾼다. 하나라도 객체가 아니거나 path·value가 빠졌으면 **판정 전체를 형식 오류**로 본다
+    (근거 없음으로 돌려준다). 항목을 하나씩 걸러내면 남은 정상 근거만으로 검증을 통과해 정리가 실행될 수 있기 때문이다."""
+    items = raw or []
+    if not isinstance(items, list):
+        return (), False
+    out: list[tuple[str, Any]] = []
+    for e in items:
+        if not (isinstance(e, dict) and "path" in e and "value" in e):
+            return (), False
+        out.append((e["path"], e["value"]))
+    return tuple(out), True
+
+
 def _llm_item(d: dict[str, Any], kinds: dict[str, str]) -> Item | None:
-    """LLM 판정 하나를 제안 항목으로 바꾼다. 자원 ID가 없거나 허용 밖 라벨이면 버린다."""
+    """LLM 판정 하나를 제안 항목으로 바꾼다. 자원 ID가 없거나 허용 밖 라벨이면 버린다.
+    정리(cleanup) 제안의 근거 형식이 어긋나면 근거 없음 + `malformed_evidence` 표시로 만든다: 검증을 통과하지 못해 사람에게 넘어가고(꺼짐),
+    재제안에서는 채택하지 않는다(reproposal.py)."""
     rid, label = d.get("resource_id"), d.get("label")
     if rid not in kinds or label not in ("cleanup", "keep", "ask_owner"):
         return None
-    # path와 value가 모두 있는 근거만 받는다(value가 빠진 응답이 KeyError로 전체 실행을 멈추지 않게, 근거가 없으면 검증을 통과하지 못해 사람에게 넘어간다)
-    ev = tuple((e["path"], e["value"]) for e in (d.get("evidence") or []) if isinstance(e, dict) and "path" in e and "value" in e)
+    ev, ok = _parse_evidence(d.get("evidence"))
+    flags = ("malformed_evidence",) if (label == "cleanup" and not ok) else ()
     act = ("stop" if kinds[rid] == "instance" else "delete") if label == "cleanup" else "none"
     # 승인자에게 보이는 사유는 코드가 만든 고정 문구다. LLM의 서술은 opinion으로만 보존한다(승인자를 오도할 수 있어 메시지에 싣지 않음)
-    return Item(rid, kinds[rid], label, act, f"llm_proposed_{label}", ev, "llm", opinion=str(d.get("reason", ""))[:200])
+    return Item(rid, kinds[rid], label, act, f"llm_proposed_{label}", ev, "llm", flags=flags, opinion=str(d.get("reason", ""))[:200])
 
 
 class LLMProposer:

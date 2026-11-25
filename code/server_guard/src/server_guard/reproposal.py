@@ -121,7 +121,7 @@ def refine(chat: Any, base_prompt: str, items: list[Any], cloud: Any, make_item:
                     it = make_item(d)
                 except Exception:                      # 형식이 어긋난 항목은 응답 이상으로 보고 버린다(전체 실행을 멈추지 않는다)
                     it = None
-                if it is not None:                     # 자원 ID가 없거나 허용 밖 라벨이면 make_item이 버린다
+                if it is not None and "malformed_evidence" not in it.flags:   # 자원 ID가 없거나 허용 밖 라벨이면 make_item이 버리고, 근거 형식이 어긋난 응답은 채택하지 않는다
                     got.append(it)
         # 같은 자원에 대한 응답이 이번 재제안에서 둘 이상이면 최초 응답과 같은 규칙으로 줄인다(충돌하면 어느 쪽도 믿지 않고 ask_owner)
         replies = {it.resource_id: it for it in _normalize(got)}

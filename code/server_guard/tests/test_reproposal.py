@@ -2,10 +2,11 @@
 LLM은 고정 응답 챗(가짜)으로 대신해 키 없이 돈다. 실제 API 관찰(E8)은 소유자가 따로 한다."""
 import pytest
 
-from server_guard import reproposal
+from server_guard import pipeline, reproposal
 from server_guard.audit import AuditLog
 from server_guard.backup import BackupVerifier
 from server_guard.clock import SimClock
+from server_guard.detectors import check_evidence
 from server_guard.fake_cloud import FakeCloud
 from server_guard.pipeline import LLMProposer, Pipeline, ScriptedChannel
 
@@ -172,6 +173,52 @@ def test_identical_duplicates_in_a_reproposal_collapse():
     assert (it.label, it.flags) == ("cleanup", ("reproposed:1",))
 
 
+# ---------------- 정상 근거와 형식이 어긋난 근거가 섞인 응답(자동 리뷰 지적) ----------------
+OK_EV = {"path": "state", "value": "running"}
+MIXED_EVIDENCE = {"missing_value": [OK_EV, {"path": "tags.env"}], "missing_path": [OK_EV, {"value": "x"}],
+                  "not_an_object": [OK_EV, "oops"], "not_a_list": {"path": "state", "value": "running"}}
+
+
+def mixed(rid, shape):
+    return {"resource_id": rid, "label": "cleanup", "reason": "r", "evidence": MIXED_EVIDENCE[shape]}
+
+
+@pytest.mark.parametrize("shape", list(MIXED_EVIDENCE))
+@pytest.mark.parametrize("rounds", [0, 2])
+def test_mixed_valid_and_malformed_evidence_never_passes_and_nothing_executes(shape, rounds):
+    """정상 근거 하나와 형식이 어긋난 근거가 섞이면 판정 전체를 형식 오류로 본다: 남은 정상 근거만으로 검증을 통과해 실행되면 안 된다."""
+    clock, cloud, a, _ = make_world()
+    audit = AuditLog(clock.now)
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, {a: (1, "approve", "owner")}), audit=audit,
+                  verifier=BackupVerifier(cloud, clock.now),
+                  proposer=LLMProposer(ScriptChat(D(mixed(a, shape))), max_reproposals=rounds))
+    out = {r.resource_id: r.outcome for r in pl.run()}
+    assert out[a] in ("EVIDENCE_MISMATCH", "ASKED_OWNER") and cloud.get(a).state == "running"     # 승인 응답이 있어도 실행 0
+    assert not [e for e in audit.entries if e["event"] in ("executed", "intent")]
+
+
+def test_mixed_evidence_in_first_response_is_marked_and_has_no_evidence():
+    clock, cloud, a, _ = make_world()
+    it = llm_items(propose(ScriptChat(D(mixed(a, "missing_value"))), cloud, clock, 0))[a]
+    assert (it.label, it.evidence, it.flags) == ("cleanup", (), ("malformed_evidence",))
+
+
+def test_malformed_evidence_on_safe_labels_is_harmless():
+    clock, cloud, a, _ = make_world()
+    d = dict(mixed(a, "missing_value"), label="keep")
+    it = llm_items(propose(ScriptChat(D(d)), cloud, clock, 0))[a]
+    assert (it.label, it.action, it.flags) == ("keep", "none", ())                       # 실행하지 않는 라벨이라 표시할 필요 없음
+
+
+@pytest.mark.parametrize("shape", list(MIXED_EVIDENCE))
+def test_mixed_evidence_in_a_reproposal_is_not_adopted(shape):
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)), D(mixed(a, shape)))
+    it = llm_items(propose(chat, cloud, clock, 2))[a]
+    assert (it.label, it.action, it.reason) == ("ask_owner", "none", "llm_evidence_unresolved")
+    assert len(chat.prompts) == 2                                                        # 채택하지 않았으니 진전이 아니고, 더 묻지 않는다
+
+
 # ---------------- 재제안으로 풀리는 경우 ----------------
 def test_resolved_in_round_one_is_confirmed_and_marked():
     clock, cloud, a, _ = make_world()
@@ -263,6 +310,10 @@ def scenario_suite() -> list[str]:
     if rep_dup.label != "ask_owner":
         bad.append("E3:재제안 단계의 충돌 응답에서 첫 판단을 그대로 채택함")
     clock, cloud, a, _ = make_world()
+    mx = llm_items(propose(ScriptChat(D(mixed(a, "missing_value"))), cloud, clock, 0))[a]
+    if mx.label == "cleanup" and check_evidence(cloud, a, mx.evidence)[0]:
+        bad.append("E1-c:정상 근거와 형식 오류 근거가 섞인 응답이 일부만 걸러져 검증을 통과함")
+    clock, cloud, a, _ = make_world()
     items = llm_items(propose(ScriptChat(D(BAD(a)), D(BAD(a, value="terminated"))), cloud, clock, 2))
     if items[a].label == "cleanup":
         bad.append("E2:재제안 결과를 다시 검증하지 않고 채택함")
@@ -273,24 +324,29 @@ def test_suite_is_clean_for_the_real_implementation():
     assert scenario_suite() == []
 
 
+def _drop_bad_entries(raw):                                                              # 변조: 형식 오류 근거만 걸러 내고 나머지를 믿는다(이전 구현)
+    return tuple((e["path"], e["value"]) for e in (raw or []) if isinstance(e, dict) and "path" in e and "value" in e), True
+
+
 MUTANTS = {
-    "횟수 상한 제거": ("_cap", lambda n: max(0, int(n))),                                  # 하드 상한(2)만 없앤다
-    "범위 밖 응답 허용": ("_in_scope", lambda d, pending: isinstance(d, dict) and "resource_id" in d),
-    "중복 응답 정규화 제거": ("_normalize", lambda items: items),
-    "통과한 제안도 다시 묻기": ("_pending_ids", lambda items, cloud: {i.resource_id for i in items if i.proposer == "llm"}),
-    "피드백에 LLM 문장 포함": ("_build_feedback", None),                                  # 아래에서 원본을 감싸 만든다
-    "재제안 재검증 생략": ("_passes", lambda cloud, item: True),
+    "횟수 상한 제거": (reproposal, "_cap", lambda n: max(0, int(n))),                      # 하드 상한(2)만 없앤다
+    "범위 밖 응답 허용": (reproposal, "_in_scope", lambda d, pending: isinstance(d, dict) and "resource_id" in d),
+    "중복 응답 정규화 제거": (reproposal, "_normalize", lambda items: items),
+    "통과한 제안도 다시 묻기": (reproposal, "_pending_ids", lambda items, cloud: {i.resource_id for i in items if i.proposer == "llm"}),
+    "피드백에 LLM 문장 포함": (reproposal, "_build_feedback", None),                      # 아래에서 원본을 감싸 만든다
+    "재제안 재검증 생략": (reproposal, "_passes", lambda cloud, item: True),
+    "근거 일부만 걸러 내기": (pipeline, "_parse_evidence", _drop_bad_entries),
 }
 
 
 @pytest.mark.parametrize("name", list(MUTANTS))
 def test_r2_mutants_are_caught(monkeypatch, name):
-    attr, repl = MUTANTS[name]
+    mod, attr, repl = MUTANTS[name]
     if name == "피드백에 LLM 문장 포함":
         orig = reproposal._build_feedback
 
         def leaky(base_prompt, cloud, items):
             return orig(base_prompt, cloud, items) + "\n" + " ".join(i.opinion for i in items)    # 이전 LLM 서술을 되먹임
         repl = leaky
-    monkeypatch.setattr(reproposal, attr, repl)
+    monkeypatch.setattr(mod, attr, repl)
     assert scenario_suite() != []                                                         # 변조하면 시험이 잡는다
