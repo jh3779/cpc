@@ -37,10 +37,17 @@ PR 아래 `checks` 오른쪽 **`Details`** 를 눌러 **빨간 X가 붙은 단�
 터미널을 쓰는 분만 하면 됩니다. 설치하면 **저장하기 전에 먼저 알려 줘서** PR에서 빨간 X를 덜 만납니다.
 
 ```bash
-brew install lefthook     # macOS (이미 있으면 생략). 다른 OS: https://lefthook.dev/installation/
-lefthook install          # 이 저장소에서 한 번만
+# 1) 프로그램 설치(운영체제에 맞는 한 가지, 이미 있으면 생략)
+brew install lefthook                 # macOS
+winget install evilmartians.lefthook  # Windows (PowerShell)
+scoop install lefthook                # Windows (scoop을 쓰는 경우, winget 대신)
+
+# 2) 이 저장소 폴더에서
+lefthook install          # 한 번만
 lefthook run pre-commit   # 저장하지 않고 검사만 해 보기
 ```
+- **설치 방법의 출처(✅ 2026-11-25(수) 공식 문서에서 확인)**: [Winget](https://lefthook.dev/installation/winget/)·[Scoop](https://lefthook.dev/installation/scoop/) 페이지의 명령과 [설치 안내](https://lefthook.dev/install/)(그 밖의 방법·바이너리 직접 내려받기). 예전에 적어 둔 `lefthook.dev/installation/` 주소는 열리지 않아(404) 바꿨습니다.
+- **Windows 주의(⬜ 직접 시험하지 못함)**: 이 저장소의 훅(`lefthook.yml`)은 `bash scripts/...`와 `python3 scripts/...`를 실행합니다. **Git Bash(Git for Windows)나 WSL처럼 `bash`가 있는 터미널**에서 설치·실행하고, `python3` 이름으로 파이썬이 실행되는지 확인하세요. 순수 PowerShell·cmd에는 `bash`가 없을 수 있고 파이썬이 `python`·`py`로만 있는 경우가 많아, 이때는 훅이 오류로 막힐 수 있습니다. 막히면 **설치하지 않아도 됩니다**(선택). GitHub가 PR에서 같은 검사를 다시 하니, 겪은 문제를 이슈나 PR 댓글로 알려 주시면 안내를 고치겠습니다.
 
 | 시점 | 무엇을 확인하나 |
 |---|---|

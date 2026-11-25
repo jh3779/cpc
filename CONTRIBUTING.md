@@ -36,9 +36,18 @@ flowchart LR
 ## (선택) 내 컴퓨터에서 먼저 검사받기
 터미널을 쓰는 분은 **처음 한 번만** 아래를 실행해 두면, 저장(커밋)·올리기(push) 직전에 브랜치 이름·비밀번호 모양의 글자·링크·저장 메시지를 자동으로 검사해 줍니다. 웹 브라우저로만 고치는 분은 하지 않아도 됩니다(같은 검사를 GitHub가 PR에서 다시 합니다).
 ```bash
-brew install lefthook     # macOS (이미 있으면 생략. 다른 OS는 lefthook.dev/installation)
-lefthook install          # 이 저장소에서 한 번만
+# 1) 프로그램 설치(운영체제에 맞는 한 가지, 이미 있으면 생략)
+brew install lefthook                 # macOS
+winget install evilmartians.lefthook  # Windows (PowerShell)
+scoop install lefthook                # Windows (scoop을 쓰는 경우, winget 대신)
+
+# 2) 이 저장소 폴더에서 한 번만
+lefthook install
 ```
+다른 방법(리눅스 등)은 공식 [설치 안내](https://lefthook.dev/install/)를 보세요.
+
+**Windows 주의**: 이 저장소의 훅은 `bash`와 `python3` 명령을 씁니다. **Git Bash(Git for Windows)나 WSL처럼 `bash`가 있는 터미널**에서 `lefthook install`을 하고, 파이썬이 `python3` 이름으로 실행되는지 확인하세요(Windows에서는 `python`만 있는 경우가 많습니다). 직접 시험하지 못한 부분이라 막히면 설치하지 않아도 됩니다(선택). 같은 검사를 GitHub가 PR에서 다시 하니, 겪은 문제는 이슈나 PR 댓글로 알려 주세요.
+
 설치하지 않으면 로컬 검사가 돌지 않고 PR에서 걸립니다. 검사 내용과 급할 때 건너뛰는 방법은 [자동 검사(CI)와 훅](docs/collaboration/CI와-훅.md)에 있습니다.
 
 ## 작업 칸(브랜치) 이름 짓기
