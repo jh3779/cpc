@@ -9,7 +9,7 @@
 ## Goal
 서버 관리 전담이 없는 팀의 AWS **테스트(비운영) 환경 정리**에서 삭제 사고를 막는 에이전트(server-guard)의 **기획서와 그 근거**를 모으는 저장소. LG CNS AI 캠퍼스 미니 프로젝트이며 사전 발표 **2026-12-02(수)**, 최종 발표 **2026-12-05(토)**. (근거: `README.md:3`, PLAN 머리)
 
-이 저장소에는 **코드가 없다.** 구현(모의 환경·실제 AWS 어댑터·게이트·MCP·LangGraph·시험 163건)은 소유자의 학습 저장소 `lgcns-ai-campus`의 `practice/agentic-part/미니_프로젝트/server_guard/`에 있고, 여기에는 시험 **결과 스냅샷**(`evidence/measurements/`)만 있다. 두 곳이 어긋나면 코드 저장소가 우선이다. (근거: `README.md:55`)
+이 저장소에는 **기획·근거 문서와 코드(`code/server_guard/`)**가 있다. 코드는 2026-11-25(수) PR #26으로 학습 저장소에서 이전했고(DEC-007), 구현(모의 환경·실제 AWS 어댑터·게이트·MCP·LangGraph·시작 입구, 시험 223건)은 이제 여기서 작업한다. 소유자의 학습 저장소 `lgcns-ai-campus`의 원본 폴더(`practice/agentic-part/미니_프로젝트/server_guard/`)는 **더 이상 수정하지 않는다.** 시험 **결과 스냅샷**은 `evidence/measurements/`에 있다. 두 곳이 어긋나면 이 저장소의 `code/`가 우선이다. (근거: `README.md`, DEC-007)
 
 ## Current Product Direction
 - 신규성을 주장하지 않는다. 방치 탐지·중지·스냅샷 후 삭제·승인은 기성 기능으로 인정하고, 남는 자리를 ⓐ 복원 시험 통과를 삭제의 실패-폐쇄 조건으로 ⓑ EBS 밖 잔존물(함수·로그 그룹·IAM 역할) 묶음 정리 ⓒ 승인·감사 포함 통합 흐름으로 한정한다. 조사 약 70건에서 "찾지 못한 것"이지 "없음이 증명된 것"이 아니다. (PLAN 1절 '신규성은 주장하지 않는다'·3절 '남는 자리', 결정 D-006)
@@ -37,7 +37,7 @@
 
 ## Tech Stack
 - 이 저장소: Markdown 문서, GitHub(PR·이슈 템플릿·Actions), lefthook, Python 3 검사 스크립트(`scripts/`), bash.
-- 설계 대상(코드 저장소 쪽): Python, AWS(boto3·moto), MCP, LangGraph. (근거: `README.md:55`, PLAN 6절)
+- 설계 대상(`code/server_guard/`): Python, AWS(boto3·moto), MCP, LangGraph. (근거: `code/server_guard/README.md`, PLAN 6절)
 
 ## Directory Structure
 ```
@@ -66,14 +66,14 @@ evidence/measurements/  시험 결과 스냅샷
 - 큰 변경(PLAN 결론·범위·성공 기준, 발표 대본)은 팀원 1명 이상의 답, 결정은 팀원 2명 의견 후 반영. (`CONTRIBUTING.md:58-60`)
 
 ## Coding Rules
-(코드 없음. 문서 규칙은 `docs/collaboration/문서-규칙.md`, 검사는 `lefthook.yml`·`scripts/`.)
+(코드는 `code/server_guard/`에 있고 시험은 `cd code/server_guard && PYTHONPATH=src python -m pytest`(223 통과·4 건너뜀)로 돌린다. 문서 규칙은 `docs/collaboration/문서-규칙.md`, 검사는 `lefthook.yml`·`scripts/`이며 GitHub에서는 `ci.yml`(`checks`)과 `code-tests.yml`(`pytest`)이 돈다.)
 
 ## Agent Permissions
 <!-- 2026-11-20(금) 사용자 확인: "브랜치·커밋까지 자율" -->
 - **자율**: 파일 읽기·수정, 작업 브랜치 생성(`종류/영문-하이픈`), 로컬 커밋(커밋 메시지 `[종류] 요약`, 날짜 없음).
 - **확인 후에만**: `git push`, PR 생성·병합, 이슈 생성·댓글·라벨 변경, 리뷰 요청 등 **저장소 밖(팀원에게 알림이 가는) 동작.** **리뷰 요청(리뷰어 지정, `@멘션`으로 응답을 요청하는 문구)은 사용자가 "리뷰 요청"을 명시할 때만 한다. "PR 만들어줘"는 리뷰 요청을 포함하지 않는다**(2026-11-23(월) 사용자 지시). 사용자가 리뷰 요청을 지시한 게시물에는 첫 줄 또는 마지막 줄에 응답할 사람 `@태그` + "확인 요청드립니다"를 넣고, 응답이 필요 없는 정보 공유 게시물은 `@태그` 없이 쓴다.
 - **금지**: `main` 직접 커밋·푸시, 보호 규칙 우회(`LEFTHOOK=0`, `--no-verify` 등), 비밀값·계정 번호 기록, 실제 클라우드(AWS·GCP) 자원 조작(**예외: 사용자가 명시 승인한 전용 임시 프로젝트 실행 시험, DEC-006 절차로만**).
-- 코드 저장소(`lgcns-ai-campus`)는 이 저장소의 범위 밖이다. 수정이 필요하면 먼저 알린다.
+- 학습 저장소(`lgcns-ai-campus`)의 `server_guard` 원본 폴더는 수정하지 않는다(코드는 이 저장소 `code/server_guard/`로 이전, DEC-007). 학습 저장소의 다른 파일은 이 저장소의 범위 밖이며 건드리기 전에 먼저 알린다.
 
 ## Definition of Done
 <!-- 2026-11-20(금) 사용자 확인: "PLAN.md 성공 기준 + 12-05 발표" -->
