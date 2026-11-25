@@ -33,6 +33,14 @@ flowchart LR
 ```
 웹 브라우저로 하면 1~5번이 **"Edit(연필) → Commit changes → Create pull request"** 세 번의 클릭으로 끝납니다. 그림과 함께 설명한 [웹에서 고치는 방법](docs/collaboration/웹-사용법.md)을 보세요.
 
+## (선택) 내 컴퓨터에서 먼저 검사받기
+터미널을 쓰는 분은 **처음 한 번만** 아래를 실행해 두면, 저장(커밋)·올리기(push) 직전에 브랜치 이름·비밀번호 모양의 글자·링크·저장 메시지를 자동으로 검사해 줍니다. 웹 브라우저로만 고치는 분은 하지 않아도 됩니다(같은 검사를 GitHub가 PR에서 다시 합니다).
+```bash
+brew install lefthook     # macOS (이미 있으면 생략. 다른 OS는 lefthook.dev/installation)
+lefthook install          # 이 저장소에서 한 번만
+```
+설치하지 않으면 로컬 검사가 돌지 않고 PR에서 걸립니다. 검사 내용과 급할 때 건너뛰는 방법은 [자동 검사(CI)와 훅](docs/collaboration/CI와-훅.md)에 있습니다.
+
 ## 작업 칸(브랜치) 이름 짓기
 `종류/짧은-영어-설명` 형태입니다. 한글·공백은 쓰지 않습니다.
 
@@ -98,3 +106,5 @@ flowchart LR
 1. **시험이 전부 통과해야 합니다.** `cd code/server_guard && PYTHONPATH=src python -m pytest` (자세한 방법은 [코드 협업 가이드](docs/collaboration/코드-협업-가이드-20261125.md)).
 2. **안전 코드**(`gate`·`executor`·`wrappers`)를 바꾸면 **리뷰 1명 이상**과 변조 시험(규칙을 일부러 깨 시험이 잡는지 확인)이 필요합니다.
 3. **실제 AWS·GCP를 호출하지 않습니다.** 필요하면 저장소 소유자의 명시 승인과 전용 임시 프로젝트에서만 합니다.
+
+> **훅은 코드 시험을 돌리지 않습니다.** 위 lefthook은 문서용 검사(브랜치 이름·비밀값·링크·저장 메시지)만 합니다. 코드 시험(`pytest`)은 push 전에 직접 돌리고, GitHub에서는 `code/` 변경에 `code-tests`가 시험을 다시 돌립니다.
