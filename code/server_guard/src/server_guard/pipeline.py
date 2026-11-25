@@ -91,12 +91,15 @@ _LABELS = ("cleanup", "keep", "ask_owner")
 
 def _first_response_ok(out: Any, kinds: dict[str, str]) -> bool:
     """최초 LLM 응답의 바깥 구조를 한 번에 검사한다: 최상위가 객체, `decisions`가 목록, 모든 항목이 객체이고 자원 ID가
-    수집된 자원이며 label이 허용값이어야 한다. 하나라도 어긋나면 False(판정 전체를 믿지 않는다 — DEC-011)."""
+    수집된 자원이며 label이 허용값이고, **수집된 모든 자원에 답이 있어야 한다**(프롬프트가 "각 자원마다" 답하게 요구한다 —
+    빈 목록·일부만 온 잘린 응답으로 일부 자원만 처리되고 나머지는 흔적 없이 빠지는 것을 막는다). 하나라도 어긋나면 False(판정 전체를 믿지 않는다 — DEC-011)."""
     decisions = out.get("decisions") if isinstance(out, dict) else None
     if not isinstance(decisions, list):
         return False
-    return all(isinstance(d, dict) and isinstance(d.get("resource_id"), str) and d["resource_id"] in kinds
-               and d.get("label") in _LABELS for d in decisions)
+    if not all(isinstance(d, dict) and isinstance(d.get("resource_id"), str) and d["resource_id"] in kinds
+               and d.get("label") in _LABELS for d in decisions):
+        return False
+    return {d["resource_id"] for d in decisions} == set(kinds)                         # 같은 자원이 여러 번 나오는 것은 이후 정규화가 다룬다
 
 
 def _first_response_items(out: Any, kinds: dict[str, str]) -> list[Item]:
