@@ -5,7 +5,7 @@
   매 체크포인트마다 아래 섹션 전체를 다시 쓴다(append가 아니라 overwrite).
   지나간 기록이 필요하면 SESSION_LOG.md 또는 git history를 본다.
 -->
-_갱신: 2026-11-25(수) 23:55 (마지막 수정·외부 상태 조회 기준 한 시각) — 체크포인트 #19 (S0·하네스 E·필수 검사 PR #34~#38 병합, 열린 PR: 이 체크포인트 #39 + 코드 보강 #40)_
+_갱신: 2026-11-26(목) 00:10 (마지막 수정·외부 상태 조회 기준 한 시각) — 체크포인트 #19 (S0·하네스 E·필수 검사 PR #34~#38 병합, 열린 PR: 이 체크포인트 #39 + 코드 보강 #40)_
 
 ## Current Objective
 **11-24(화) 팀 모임에서 "방향 안건 5개"(타겟·가치 주장·구현 수준·기존 대기 항목·인터뷰 후속)와 역할 분담을 정한다. 모임 결과와 11-24(화) 오전 멘토링을 PLAN·결정 기록에 반영하고, 12-01(화) 동결 전에 발표 자료를 맞춘다.** 발표는 사전 12-02(수), 최종 12-05(토).
@@ -36,7 +36,7 @@ _갱신: 2026-11-25(수) 23:55 (마지막 수정·외부 상태 조회 기준 �
 ## Current State
 - (2026-11-25(수) 23:50 조회) **열린 PR 2개**: **#39**(이 체크포인트, 자동 리뷰 2회 — 필수 보완 3건: DEC-011과 코드의 어긋남 2건·시각 1건, 이 PR에서 문구·시각 정정, 코드는 #40) · **#40**(`fix/llm-first-response-validation` `bcbdd96`, 최초 LLM 응답 구조 검사·중복 정규화 상시 실행, 자동 리뷰 대기). (2026-11-25(수) 22:18 조회 시점) **`origin/main` = `299612e`**, 열린 PR 0개, 열린 이슈 #4(댓글 7)·#21(1)·#22(0)·#24(0) — 이번 세션 동안 변화 없음. **팀원이 PR·이슈에 남긴 글은 없다.** main에서 PR #34~#37 네 건(큰 변경·결정 포함)이 팀원 응답 없이 병합됨.
 - **보호 규칙(`main`)**: 필수 검사 `checks`·`pytest`(둘 다 GitHub Actions), `enforce_admins` 켜짐, 병합 Squash만. 이 설정 전에 올라와 `pytest`가 안 돈 PR은 새 push·재오픈으로 한 번 돌려야 병합 가능.
-- **시험(✅)**: main `code-tests` 성공(`a4fad70`, GitHub Actions Python 3.12), 로컬(새 가상환경 Python 3.11) **main 289 통과·4 건너뜀 / #40 브랜치 323 통과·4 건너뜀**(4건은 `a2a`·`mcp` 미설치로 모듈 단위). 클라우드 실제 호출 없음(DEC-006).
+- **시험(✅)**: main `code-tests` 성공(`a4fad70`, GitHub Actions Python 3.12), 로컬(새 가상환경 Python 3.11) **main 289 통과·4 건너뜀 / #40 브랜치 330 통과·4 건너뜀**(4건은 `a2a`·`mcp` 미설치로 모듈 단위). 클라우드 실제 호출 없음(DEC-006).
 - **훅**: lefthook 설치됨. **푸시·커밋 확인창은 전역 `ask` 규칙 때문에 계속 뜬다**(프로젝트 설정으로 해결 못 함).
 - **브랜치(로컬)**: ⚠️ **삭제하면 안 되는 것** — `docs/start-entry-lite`·`feat/import-server-guard-code`에만 있는 `docs/alternatives/시작-템플릿-설계-20261124.md`(main에 없음) · `research/shared-role-gate-test`(GCP 시제품, 로컬 전용·push 금지). 병합 완료로 삭제 후보(사용자 확인 후): `chore/code-tests-required`·`docs/s0-review-fixes`·`feat/harness-e-reproposal`·`docs/s0-start-spec`, `chore/agent-checkpoint-17`·`-18`, `docs/agent-architecture`·`fix-d8-seed-cloud`·`harness-six-elements(-pr)`·`lefthook-windows-guide`·`mentoring-1124-reflect`·`scenarios-v3`·`start-implementation-roles`·`provision-template-design`, `feat/add-server-guard-code`, `backup/pr25-before-merge-*` 2개. 로컬 `main`은 `origin/main`보다 뒤(동기화 안 함). 원격에 병합된 작업 브랜치가 남아 있을 수 있다(자동 삭제 설정 ⬜).
 - **저장소 밖(로컬)**: `~/.claude/hooks/allow-git-commit-push.py`(어디에도 연결 안 된 파일, 파이프 시험 27건 통과), `.claude/settings.local.json`(허용·deny 규칙, gitignore 대상). **학습 저장소**는 건드리지 않았다.
