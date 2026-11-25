@@ -17,7 +17,7 @@ from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, 
 from .gate import Approval, Ledger
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
-from .reproposal import enabled, refine
+from .reproposal import enabled, normalize_duplicates, refine
 
 
 # ---------- 제안 ----------
@@ -86,9 +86,32 @@ def _llm_item(d: dict[str, Any], kinds: dict[str, str]) -> Item | None:
     return Item(rid, kinds[rid], label, act, f"llm_proposed_{label}", ev, "llm", flags=flags, opinion=str(d.get("reason", ""))[:200])
 
 
+_LABELS = ("cleanup", "keep", "ask_owner")
+
+
+def _first_response_ok(out: Any, kinds: dict[str, str]) -> bool:
+    """최초 LLM 응답의 바깥 구조를 한 번에 검사한다: 최상위가 객체, `decisions`가 목록, 모든 항목이 객체이고 자원 ID가
+    수집된 자원이며 label이 허용값이어야 한다. 하나라도 어긋나면 False(판정 전체를 믿지 않는다 — DEC-011)."""
+    decisions = out.get("decisions") if isinstance(out, dict) else None
+    if not isinstance(decisions, list):
+        return False
+    return all(isinstance(d, dict) and isinstance(d.get("resource_id"), str) and d["resource_id"] in kinds
+               and d.get("label") in _LABELS for d in decisions)
+
+
+def _first_response_items(out: Any, kinds: dict[str, str]) -> list[Item]:
+    """최초 응답을 제안 항목으로 바꾼다. 구조가 어긋나면 일부만 걸러 쓰지 않고 **모든 자원을 사람에게 넘긴다**(ask_owner, 실행 0).
+    같은 자원이 여러 번 나오면 재제안 설정과 상관없이 항상 한 건으로 줄이고, 내용이 충돌하면 어느 쪽도 믿지 않는다."""
+    if not _first_response_ok(out, kinds):
+        return [Item(rid, kind, "ask_owner", "none", "llm_response_malformed", (), "llm", flags=("malformed_response",))
+                for rid, kind in kinds.items()]
+    items = [it for d in out["decisions"] if (it := _llm_item(d, kinds)) is not None]
+    return normalize_duplicates(items)
+
+
 class LLMProposer:
     """LLM이 자원별 라벨과 근거를 제안한다. 근거는 파이프라인이 수집값과 대조해, 어긋나면 사람에게 묻는 쪽으로 내린다.
-    max_reproposals > 0 이면(기본 0 = 꺼짐, 기존 동작) 근거가 어긋난 정리 제안에 한해 코드가 만든 피드백으로 그 횟수까지
+    max_reproposals > 0 이면(기본 0 = 꺼짐, 재제안 호출 없음) 근거가 어긋난 정리 제안에 한해 코드가 만든 피드백으로 그 횟수까지
     다시 제안받고, 끝내 어긋나면 ask_owner로 내린다(하네스 E 최소 구현, reproposal.py). 권한은 늘지 않는다."""
 
     def __init__(self, chat: Any, version: int = 2, max_reproposals: int = 0) -> None:
@@ -101,7 +124,7 @@ class LLMProposer:
         prompt = judgement_prompt(rows, active_functions, self.version)
         out = self.chat.json_call(prompt)
         kinds = {r.id: r.kind for r in cloud.list_inventory()}
-        items: list[Item] = [it for d in out.get("decisions", []) if (it := _llm_item(d, kinds)) is not None]
+        items = _first_response_items(out, kinds)
         if enabled(self.max_reproposals):
             items = refine(self.chat, prompt, items, cloud, lambda d: _llm_item(d, kinds), self.max_reproposals)
         for p in review_functions(cloud):

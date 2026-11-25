@@ -36,7 +36,7 @@ def _cap(max_rounds: int) -> int:
 
 
 def enabled(max_reproposals: Any) -> bool:
-    """재제안 루프를 켤지: 상한 함수가 1 이상을 돌려줄 때만 켠다(0·음수·이상한 값은 꺼짐 = 기존 동작)."""
+    """재제안 루프를 켤지: 상한 함수가 1 이상을 돌려줄 때만 켠다(0·음수·이상한 값은 꺼짐 = 재제안 호출 없음)."""
     return _cap(max_reproposals) > 0
 
 
@@ -72,6 +72,11 @@ def _normalize(items: list[Any]) -> list[Any]:
                 out[pos] = replace(cur, label="ask_owner", action="none", reason="llm_duplicate_conflict",
                                    flags=("duplicate_conflict",))
     return out
+
+
+def normalize_duplicates(items: list[Any]) -> list[Any]:
+    """최초 응답에도 쓰는 공개 진입점(재제안 설정과 무관하게 항상 실행). 규칙은 `_normalize`와 같다."""
+    return _normalize(items)
 
 
 def _short(v: Any) -> Any:

@@ -20,7 +20,7 @@
 | `interpreters.py` | 자유 응답 구조화(S05): 규칙 해석기·재생형 LLM 슬롯·채점기·정답 초안 12문장 |
 | `llm_arm.py` | **LLM 구성(B1)**: OpenAI 호출(표준 라이브러리)·S05·정리 판정·근거 인용 검증 → `results/llm_arm_summary.md` |
 | `audit.py` · `manifest.py` | **감사 로그**(추가 전용 JSONL + 해시 체인, 비밀값 자동 가림)와 **복원 기준값**(파일 수·바이트·체크섬, 기준값 없으면 `SHALLOW_ONLY`) |
-| `reproposal.py` | **하네스 E 최소 구현**: 근거가 수집값과 어긋난 LLM 정리 제안만 코드가 만든 피드백으로 최대 2회 재제안, 끝내 어긋나면 `ask_owner`(`LLMProposer(max_reproposals=N)`, N은 0~2로 제한, 기본 0=꺼짐, 권한 불변) |
+| `reproposal.py` | **하네스 E 최소 구현**: 근거가 수집값과 어긋난 LLM 정리 제안만 코드가 만든 피드백으로 최대 2회 재제안, 끝내 어긋나면 `ask_owner`(`LLMProposer(max_reproposals=N)`, N은 0~2로 제한, 기본 0=꺼짐, 권한 불변). 최초 응답의 구조 검사·중복 정규화는 꺼짐에서도 항상 실행 |
 | `pipeline.py` · `demo.py` | **통합 흐름**: 수집 → 판정(규칙/LLM) → 백업·복원 검사 → 승인 채널 → 중지·삭제(게이트) → 감사 기록. `python -m server_guard.demo`로 11개 자원 시연 → `results/demo_run.md` |
 | `mcp_server.py` · `graph.py` | **MCP 서버**(승인 도구는 별도 승인자 서버에만)와 **LangGraph**(`interrupt()` 승인 대기·재시작 후 재개). `lg_cns` 환경에서 `tests/test_mcp_langgraph.py` 직접 실행 → `results/mcp_langgraph.md` |
 | `discord_channel.py` · `dashboard.py` | **Discord 승인 채널**(반응 기반, 모의 전송기로만 시험)과 **읽기 전용 대시보드 HTML** → `results/discord_dashboard.md`, `results/dashboard_demo.html` |
