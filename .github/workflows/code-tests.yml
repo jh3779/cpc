@@ -1,12 +1,13 @@
 name: code-tests
 
-# code/ 가 바뀐 PR에서만 돈다. 기존 `checks`(문서 검사)와 별개이며, 필수 검사로 지정할지는 저장소 관리자가 정한다.
+# **모든 PR에서 돈다(초안 제외)**(2026-11-25(수) 소유자 결정, D-017). 병합 필수 검사로 지정하기 위해서다: 경로 필터가 있으면 문서만 바꾼 PR에는
+# 이 검사가 보고되지 않아 필수 검사가 영원히 대기 상태가 되고 병합이 막힌다(`enforce_admins`가 켜져 있어 소유자도 못 한다).
+# 기존 `checks`(문서 검사, ci.yml)와 별개다. 실행 1회 ≈ 1분(작업 1개), 제한 시간 5분. 같은 PR의 이전 실행은 새 push가 오면 취소하고, 초안(Draft) PR은 `checks`와 같이 건너뛴다.
 # 가짜 자격증명과 moto로만 시험한다. 실제 AWS·GCP를 호출하지 않는다.
+# 필수 검사 이름은 작업 이름인 `pytest`이다(branch protection과 일치해야 함).
 on:
   pull_request:
-    paths:
-      - "code/**"
-      - ".github/workflows/code-tests.yml"
+    types: [opened, synchronize, reopened, ready_for_review]   # 초안(Draft) PR은 건너뛰고, 준비되면(ready_for_review) 돈다 — ci.yml의 checks와 같은 규칙
   push:
     branches: [main]
     paths:
@@ -15,10 +16,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: code-tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   pytest:
     name: pytest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    timeout-minutes: 5            # 정상 실행은 약 1분. 필수 검사가 멈춰 병합을 막거나 분을 계속 쓰지 않게 한다(ci.yml의 checks는 3분)
     defaults:
       run:
         working-directory: code/server_guard
