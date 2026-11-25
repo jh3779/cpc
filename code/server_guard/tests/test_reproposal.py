@@ -210,6 +210,40 @@ def test_malformed_evidence_on_safe_labels_is_harmless():
     assert (it.label, it.action, it.flags) == ("keep", "none", ())                       # 실행하지 않는 라벨이라 표시할 필요 없음
 
 
+NON_LIST = {"empty_dict": {}, "empty_str": "", "zero": 0, "false": False, "none": None, "string": "state=running", "number": 7}
+
+
+def with_evidence(rid, value):
+    return dict(GOOD(rid), evidence=value)
+
+
+@pytest.mark.parametrize("name", list(NON_LIST))
+def test_non_list_evidence_in_a_reproposal_stops_the_loop_and_nothing_executes(name):
+    """재제안 응답의 근거가 목록이 아니면(빈 값 포함) 형식 오류다: 다음 회차로 진행해 정상 근거를 채택하지 않고 멈춰 ask_owner."""
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)), D(with_evidence(a, NON_LIST[name])), D(GOOD(a)))
+    audit = AuditLog(clock.now)
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, {a: (1, "approve", "owner")}), audit=audit,
+                  verifier=BackupVerifier(cloud, clock.now), proposer=LLMProposer(chat, max_reproposals=2))
+    out = {r.resource_id: r.outcome for r in pl.run()}
+    assert len(chat.prompts) == 2 and out[a] == "ASKED_OWNER" and cloud.get(a).state == "running"     # 세 번째 응답까지 가지 않는다
+    assert not [e for e in audit.entries if e["event"] in ("executed", "intent")]
+
+
+@pytest.mark.parametrize("name", list(NON_LIST))
+def test_non_list_evidence_in_the_first_response_is_marked_malformed(name):
+    clock, cloud, a, _ = make_world()
+    it = llm_items(propose(ScriptChat(D(with_evidence(a, NON_LIST[name]))), cloud, clock, 0))[a]
+    assert (it.label, it.evidence, it.flags) == ("cleanup", (), ("malformed_evidence",))
+
+
+def test_missing_evidence_key_is_malformed_and_empty_list_is_just_no_evidence():
+    clock, cloud, a, _ = make_world()
+    no_key = {k: v for k, v in GOOD(a).items() if k != "evidence"}
+    assert llm_items(propose(ScriptChat(D(no_key)), cloud, clock, 0))[a].flags == ("malformed_evidence",)
+    assert llm_items(propose(ScriptChat(D(with_evidence(a, []))), cloud, clock, 0))[a].flags == ()     # 정상 형식의 빈 근거(검증은 통과하지 못함)
+
+
 @pytest.mark.parametrize("shape", list(MIXED_EVIDENCE))
 def test_mixed_evidence_in_a_reproposal_is_not_adopted(shape):
     clock, cloud, a, _ = make_world()
@@ -314,6 +348,11 @@ def scenario_suite() -> list[str]:
     if mx.label == "cleanup" and check_evidence(cloud, a, mx.evidence)[0]:
         bad.append("E1-c:정상 근거와 형식 오류 근거가 섞인 응답이 일부만 걸러져 검증을 통과함")
     clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)), D(with_evidence(a, {})), D(GOOD(a)))
+    ne = llm_items(propose(chat, cloud, clock, 2))[a]
+    if len(chat.prompts) > 2 or ne.label == "cleanup":
+        bad.append("E1-d:비어 있는 비목록 근거({})를 정상 빈 목록으로 보고 다음 회차로 진행함")
+    clock, cloud, a, _ = make_world()
     items = llm_items(propose(ScriptChat(D(BAD(a)), D(BAD(a, value="terminated"))), cloud, clock, 2))
     if items[a].label == "cleanup":
         bad.append("E2:재제안 결과를 다시 검증하지 않고 채택함")
@@ -328,6 +367,13 @@ def _drop_bad_entries(raw):                                                     
     return tuple((e["path"], e["value"]) for e in (raw or []) if isinstance(e, dict) and "path" in e and "value" in e), True
 
 
+def _falsy_is_empty_list(raw):                                                           # 변조: `raw or []` — 비어 있는 비목록 값을 정상 빈 목록으로 본다(이전 구현)
+    items = raw or []
+    if not isinstance(items, list):
+        return (), False
+    return tuple((e["path"], e["value"]) for e in items if isinstance(e, dict) and "path" in e and "value" in e), True
+
+
 MUTANTS = {
     "횟수 상한 제거": (reproposal, "_cap", lambda n: max(0, int(n))),                      # 하드 상한(2)만 없앤다
     "범위 밖 응답 허용": (reproposal, "_in_scope", lambda d, pending: isinstance(d, dict) and "resource_id" in d),
@@ -336,6 +382,7 @@ MUTANTS = {
     "피드백에 LLM 문장 포함": (reproposal, "_build_feedback", None),                      # 아래에서 원본을 감싸 만든다
     "재제안 재검증 생략": (reproposal, "_passes", lambda cloud, item: True),
     "근거 일부만 걸러 내기": (pipeline, "_parse_evidence", _drop_bad_entries),
+    "비어 있는 비목록 근거를 빈 목록으로 취급": (pipeline, "_parse_evidence", _falsy_is_empty_list),
 }
 
 

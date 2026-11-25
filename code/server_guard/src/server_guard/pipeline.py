@@ -60,13 +60,12 @@ class RuleProposer:
 
 
 def _parse_evidence(raw: Any) -> tuple[tuple[tuple[str, Any], ...], bool]:
-    """근거 목록을 (근거, 형식 정상 여부)로 바꾼다. 하나라도 객체가 아니거나 path·value가 빠졌으면 **판정 전체를 형식 오류**로 본다
-    (근거 없음으로 돌려준다). 항목을 하나씩 걸러내면 남은 정상 근거만으로 검증을 통과해 정리가 실행될 수 있기 때문이다."""
-    items = raw or []
-    if not isinstance(items, list):
+    """근거 목록을 (근거, 형식 정상 여부)로 바꾼다. 목록이 아니거나(비어 있는 값 포함), 하나라도 객체가 아니거나 path·value가 빠졌으면
+    **판정 전체를 형식 오류**로 본다(근거 없음으로 돌려준다). 정상으로 보는 빈 근거는 `[]`뿐이다. 항목을 하나씩 걸러내면 남은 정상 근거만으로 검증을 통과해 정리가 실행될 수 있기 때문이다."""
+    if not isinstance(raw, list):                        # 목록이 아니면 값이 비어 있든({}·""·0·False·None·키 없음) 아니든 형식 오류다
         return (), False
     out: list[tuple[str, Any]] = []
-    for e in items:
+    for e in raw:
         if not (isinstance(e, dict) and "path" in e and "value" in e):
             return (), False
         out.append((e["path"], e["value"]))
