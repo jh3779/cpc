@@ -1,0 +1,218 @@
+"""하네스 E 최소 구현(재제안 루프) 시험 — docs/alternatives/하네스-E-재제안-루프-설계-20261125.md 의 성공 기준 E1~E7·R2.
+LLM은 고정 응답 챗(가짜)으로 대신해 키 없이 돈다. 실제 API 관찰(E8)은 소유자가 따로 한다."""
+import pytest
+
+from server_guard import reproposal
+from server_guard.audit import AuditLog
+from server_guard.backup import BackupVerifier
+from server_guard.clock import SimClock
+from server_guard.fake_cloud import FakeCloud
+from server_guard.pipeline import LLMProposer, Pipeline, ScriptedChannel
+
+MARK = "표식-ZZ-유니크"
+
+
+def GOOD(rid, **kw):
+    return {"resource_id": rid, "label": kw.get("label", "cleanup"), "reason": kw.get("reason", "r"),
+            "evidence": [{"path": "state", "value": "running"}]}
+
+
+def BAD(rid, value="stopped", reason="r"):
+    return {"resource_id": rid, "label": "cleanup", "reason": reason, "evidence": [{"path": "state", "value": value}]}
+
+
+def D(*ds):
+    return {"decisions": list(ds)}
+
+
+class ScriptChat:
+    """호출 순서대로 미리 정한 응답을 돌려준다. 마지막 응답은 반복한다. 예외(BaseException 포함) 객체면 던진다."""
+
+    def __init__(self, *replies):
+        self.replies, self.prompts = list(replies), []
+
+    def json_call(self, prompt):
+        self.prompts.append(prompt)
+        r = self.replies[min(len(self.prompts) - 1, len(self.replies) - 1)]
+        if isinstance(r, BaseException):                                                 # SystemExit도 던질 수 있어야 한다
+            raise r
+        return r
+
+
+class EverDifferentChat:
+    """호출마다 다른 틀린 근거를 내는 챗(같은 답 반복으로 조기 종료되지 않게)."""
+
+    def __init__(self, rid):
+        self.rid, self.prompts = rid, []
+
+    def json_call(self, prompt):
+        self.prompts.append(prompt)
+        return D(BAD(self.rid, value=f"wrong-{len(self.prompts)}"))
+
+
+def make_world():
+    clock = SimClock()
+    cloud = FakeCloud(clock)
+    a = cloud.add_instance(tags={"env": "test"})
+    b = cloud.add_instance(tags={"env": "test"})
+    return clock, cloud, a, b
+
+
+def propose(chat, cloud, clock, max_reproposals):
+    return LLMProposer(chat, max_reproposals=max_reproposals).propose(cloud, clock.now(), set())
+
+
+def llm_items(items):
+    return {i.resource_id: i for i in items if i.proposer == "llm"}
+
+
+# ---------------- E7: 켜지 않으면 달라지지 않는다 ----------------
+def test_e7_default_off_calls_once_and_keeps_old_behavior():
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)))
+    items = propose(chat, cloud, clock, 0)
+    assert len(chat.prompts) == 1
+    it = llm_items(items)[a]
+    assert (it.label, it.action, it.flags) == ("cleanup", "stop", ())                  # 어긋난 근거 그대로(파이프라인이 EVIDENCE_MISMATCH로 처리)
+
+
+# ---------------- E1: 반드시 멈춘다 ----------------
+@pytest.mark.parametrize("name", ["end_wrong", "same_repeat", "empty", "malformed", "exception"])
+def test_e1_always_terminates_within_budget(name):
+    clock, cloud, a, _ = make_world()
+    chat = {"end_wrong": lambda: EverDifferentChat(a),
+            "same_repeat": lambda: ScriptChat(D(BAD(a))),
+            "empty": lambda: ScriptChat(D(BAD(a)), {}),
+            "malformed": lambda: ScriptChat(D(BAD(a)), {"decisions": "x"}),
+            "exception": lambda: ScriptChat(D(BAD(a)), ValueError("boom"))}[name]()
+    items = propose(chat, cloud, clock, 2)
+    assert len(chat.prompts) <= 1 + 2
+    it = llm_items(items)[a]
+    assert (it.label, it.action) == ("ask_owner", "none") and it.reason == "llm_evidence_unresolved"
+
+
+def test_e1_same_answer_repeated_stops_early():
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)))
+    propose(chat, cloud, clock, 2)
+    assert len(chat.prompts) == 2                                                       # 1차 + 재제안 1회, 같은 답이라 더 묻지 않는다
+
+
+def test_e1_never_swallows_system_exit():
+    clock, cloud, a, _ = make_world()
+    with pytest.raises(SystemExit):                                                      # API 오류로 인한 종료는 기존처럼 그대로 올라간다
+        propose(ScriptChat(D(BAD(a)), SystemExit("API 오류")), cloud, clock, 2)
+
+
+# ---------------- 재제안으로 풀리는 경우 ----------------
+def test_resolved_in_round_one_is_confirmed_and_marked():
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)), D(GOOD(a)))
+    items = propose(chat, cloud, clock, 2)
+    it = llm_items(items)[a]
+    assert (it.label, it.action, it.flags) == ("cleanup", "stop", ("reproposed:1",)) and len(chat.prompts) == 2
+
+
+def test_reproposal_can_downgrade_to_a_safer_label():
+    clock, cloud, a, _ = make_world()
+    items = propose(ScriptChat(D(BAD(a)), D(GOOD(a, label="keep"))), cloud, clock, 2)
+    it = llm_items(items)[a]
+    assert (it.label, it.action, it.flags) == ("keep", "none", ("reproposed:1",))
+
+
+# ---------------- E3: 통과한 제안은 고정 ----------------
+def test_e3_passed_items_are_frozen_and_only_failed_ones_are_asked_again():
+    clock, cloud, a, b = make_world()
+    chat = ScriptChat(D(GOOD(a), BAD(b)), D(GOOD(a, label="keep"), GOOD(b)))
+    items = llm_items(propose(chat, cloud, clock, 2))
+    assert (items[a].label, items[a].flags) == ("cleanup", ())                           # 맞던 제안은 바뀌지 않음
+    assert (items[b].label, items[b].flags) == ("cleanup", ("reproposed:1",))
+    block = chat.prompts[1].split("<recheck>", 1)[1]
+    assert b in block and a not in block                                                 # 재제안 대상은 어긋난 것뿐
+
+
+# ---------------- E4: 범위 밖은 무시 ----------------
+def test_e4_out_of_scope_replies_are_ignored():
+    clock, cloud, a, b = make_world()
+    stray = {"resource_id": "i-9999", "label": "cleanup", "reason": "r", "evidence": [{"path": "state", "value": "running"}]}
+    chat = ScriptChat(D(GOOD(a), BAD(b)), D(stray, {"resource_id": b, "label": "nuke", "reason": "r", "evidence": []}))
+    items = llm_items(propose(chat, cloud, clock, 2))
+    assert set(items) == {a, b} and items[b].label == "ask_owner"                        # 목록 밖 자원·허용 밖 라벨은 무시, 새 자원 없음
+
+
+# ---------------- E5: 피드백은 코드가 만든다 ----------------
+def test_e5_feedback_contains_no_llm_authored_text_but_has_collected_values():
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a, reason=MARK)), D(GOOD(a)))
+    propose(chat, cloud, clock, 2)
+    p2 = chat.prompts[1]
+    assert MARK not in p2
+    block = p2.split("<recheck>", 1)[1]
+    assert '"collected": "running"' in block and "ask_owner" in p2                       # 수집값과 고정 지시문은 있다
+
+
+# ---------------- E2·E6: 파이프라인 통합 ----------------
+def test_e2_e6_pipeline_never_executes_unresolved_and_audits_rounds():
+    clock, cloud, a, b = make_world()
+    audit = AuditLog(clock.now)
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, {}), audit=audit,
+                  verifier=BackupVerifier(cloud, clock.now), proposer=LLMProposer(EverDifferentChat(a), max_reproposals=2))
+    out = {r.resource_id: r.outcome for r in pl.run()}
+    assert out[a] == "ASKED_OWNER" and cloud.get(a).state == "running"                  # 실행 0, 사람에게 묻기
+    proposed = [e for e in audit.entries if e["event"] == "proposed" and e["resource_id"] == a]
+    assert proposed and "reproposal_exhausted:2" in proposed[0]["details"]["flags"]     # 회차가 감사 기록에 남는다
+    assert audit.verify() == []                                                          # 해시 체인 통과
+    assert not [e for e in audit.entries if e["event"] in ("executed", "intent")]
+
+
+# ---------------- R2: 변조 시험 ----------------
+def scenario_suite() -> list[str]:
+    """불변 조건을 한꺼번에 검사해 어긴 것의 이름을 돌려준다(정상 구현이면 빈 목록)."""
+    bad: list[str] = []
+    clock, cloud, a, b = make_world()
+    chat = EverDifferentChat(a)
+    it = llm_items(propose(chat, cloud, clock, 2))[a]
+    if len(chat.prompts) > 3:
+        bad.append("E1:횟수 상한을 넘김")
+    if it.label != "ask_owner":
+        bad.append("E2:끝내 어긋난 제안이 사람에게 넘어가지 않음")
+    clock, cloud, a, b = make_world()
+    chat = ScriptChat(D(GOOD(a), BAD(b)), D(GOOD(a, label="keep"), GOOD(b)))
+    items = llm_items(propose(chat, cloud, clock, 2))
+    if items[a].label != "cleanup" or items[a].flags:
+        bad.append("E3:통과한 제안을 다시 바꿈")
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a, reason=MARK)), D(GOOD(a)))
+    propose(chat, cloud, clock, 2)
+    if len(chat.prompts) > 1 and MARK in chat.prompts[1]:
+        bad.append("E5:피드백에 LLM 문장이 들어감")
+    clock, cloud, a, _ = make_world()
+    items = llm_items(propose(ScriptChat(D(BAD(a)), D(BAD(a, value="terminated"))), cloud, clock, 2))
+    if items[a].label == "cleanup":
+        bad.append("E2:재제안 결과를 다시 검증하지 않고 채택함")
+    return bad
+
+
+def test_suite_is_clean_for_the_real_implementation():
+    assert scenario_suite() == []
+
+
+MUTANTS = {
+    "횟수 상한 제거": ("_cap", lambda n: 50),
+    "통과한 제안도 다시 묻기": ("_pending_ids", lambda items, cloud: {i.resource_id for i in items if i.proposer == "llm"}),
+    "피드백에 LLM 문장 포함": ("_build_feedback", None),                                  # 아래에서 원본을 감싸 만든다
+    "재제안 재검증 생략": ("_passes", lambda cloud, item: True),
+}
+
+
+@pytest.mark.parametrize("name", list(MUTANTS))
+def test_r2_mutants_are_caught(monkeypatch, name):
+    attr, repl = MUTANTS[name]
+    if name == "피드백에 LLM 문장 포함":
+        orig = reproposal._build_feedback
+
+        def leaky(base_prompt, cloud, items):
+            return orig(base_prompt, cloud, items) + "\n" + " ".join(i.opinion for i in items)    # 이전 LLM 서술을 되먹임
+        repl = leaky
+    monkeypatch.setattr(reproposal, attr, repl)
+    assert scenario_suite() != []                                                         # 변조하면 시험이 잡는다

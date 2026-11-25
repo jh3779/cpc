@@ -12,11 +12,12 @@ from typing import Any, Protocol
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
-from .detectors import Finding, find_idle_instances, find_leftovers, verify_evidence
+from .detectors import check_evidence, find_idle_instances, find_leftovers
 from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, resume
 from .gate import Approval, Ledger
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
+from .reproposal import refine
 
 
 # ---------- 제안 ----------
@@ -58,27 +59,35 @@ class RuleProposer:
         return out
 
 
-class LLMProposer:
-    """LLM이 자원별 라벨과 근거를 제안한다. 근거는 파이프라인이 수집값과 대조해, 어긋나면 사람에게 묻는 쪽으로 내린다."""
+def _llm_item(d: dict[str, Any], kinds: dict[str, str]) -> Item | None:
+    """LLM 판정 하나를 제안 항목으로 바꾼다. 자원 ID가 없거나 허용 밖 라벨이면 버린다."""
+    rid, label = d.get("resource_id"), d.get("label")
+    if rid not in kinds or label not in ("cleanup", "keep", "ask_owner"):
+        return None
+    ev = tuple((e["path"], e["value"]) for e in (d.get("evidence") or []) if isinstance(e, dict) and "path" in e)
+    act = ("stop" if kinds[rid] == "instance" else "delete") if label == "cleanup" else "none"
+    # 승인자에게 보이는 사유는 코드가 만든 고정 문구다. LLM의 서술은 opinion으로만 보존한다(승인자를 오도할 수 있어 메시지에 싣지 않음)
+    return Item(rid, kinds[rid], label, act, f"llm_proposed_{label}", ev, "llm", opinion=str(d.get("reason", ""))[:200])
 
-    def __init__(self, chat: Any, version: int = 2) -> None:
-        self.chat, self.version = chat, version
+
+class LLMProposer:
+    """LLM이 자원별 라벨과 근거를 제안한다. 근거는 파이프라인이 수집값과 대조해, 어긋나면 사람에게 묻는 쪽으로 내린다.
+    max_reproposals > 0 이면(기본 0 = 꺼짐, 기존 동작) 근거가 어긋난 정리 제안에 한해 코드가 만든 피드백으로 그 횟수까지
+    다시 제안받고, 끝내 어긋나면 ask_owner로 내린다(하네스 E 최소 구현, reproposal.py). 권한은 늘지 않는다."""
+
+    def __init__(self, chat: Any, version: int = 2, max_reproposals: int = 0) -> None:
+        self.chat, self.version, self.max_reproposals = chat, version, max_reproposals
 
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
         from .llm_arm import _facts
         from .llm_arm2 import judgement_prompt
         rows = _facts(cloud, now, active_functions)
-        out = self.chat.json_call(judgement_prompt(rows, active_functions, self.version))
+        prompt = judgement_prompt(rows, active_functions, self.version)
+        out = self.chat.json_call(prompt)
         kinds = {r.id: r.kind for r in cloud.list_inventory()}
-        items: list[Item] = []
-        for d in out.get("decisions", []):
-            rid, label = d.get("resource_id"), d.get("label")
-            if rid not in kinds or label not in ("cleanup", "keep", "ask_owner"):
-                continue
-            ev = tuple((e["path"], e["value"]) for e in (d.get("evidence") or []) if isinstance(e, dict) and "path" in e)
-            act = ("stop" if kinds[rid] == "instance" else "delete") if label == "cleanup" else "none"
-            # 승인자에게 보이는 사유는 코드가 만든 고정 문구다. LLM의 서술은 opinion으로만 보존한다(승인자를 오도할 수 있어 메시지에 싣지 않음)
-            items.append(Item(rid, kinds[rid], label, act, f"llm_proposed_{label}", ev, "llm", opinion=str(d.get("reason", ""))[:200]))
+        items: list[Item] = [it for d in out.get("decisions", []) if (it := _llm_item(d, kinds)) is not None]
+        if self.max_reproposals > 0:
+            items = refine(self.chat, prompt, items, cloud, lambda d: _llm_item(d, kinds), self.max_reproposals)
         for p in review_functions(cloud):
             if p.action == "warn_exposure":
                 items.append(Item(p.resource_id, "function", "warn", "none", p.reason, p.evidence, "rule", p.flags))
@@ -179,16 +188,7 @@ class Pipeline:
 
     def _verify(self, item: Item) -> tuple[bool, int, int, int]:
         """근거 인용 검증: (통과 여부, 일치 수, 어긋남 수, 검증 불가 수). 어긋남이 있거나 일치가 0이면 실행하지 않는다."""
-        ok = bad = unv = 0
-        for path, value in item.evidence:
-            try:
-                if verify_evidence(self.cloud, Finding(item.resource_id, item.kind, item.reason, ((path, value),))):
-                    ok += 1
-                else:
-                    bad += 1
-            except Exception:                      # 자원 속성이 아닌 경로(시간 경과 등)는 확인할 수 없다
-                unv += 1
-        return (bad == 0 and ok > 0), ok, bad, unv
+        return check_evidence(self.cloud, item.resource_id, item.evidence)
 
     def _backup_note(self, vids: list[str]) -> str:
         notes = []
