@@ -1,5 +1,7 @@
 """하네스 E 최소 구현(재제안 루프) 시험 — docs/alternatives/하네스-E-재제안-루프-설계-20261125.md 의 성공 기준 E1~E7·R2.
 LLM은 고정 응답 챗(가짜)으로 대신해 키 없이 돈다. 실제 API 관찰(E8)은 소유자가 따로 한다."""
+import json
+
 import pytest
 
 from server_guard import pipeline, reproposal
@@ -27,28 +29,40 @@ def D(*ds):
 
 
 class ScriptChat:
-    """호출 순서대로 미리 정한 응답을 돌려준다. 마지막 응답은 반복한다. 예외(BaseException 포함) 객체면 던진다."""
+    """호출 순서대로 미리 정한 응답을 돌려준다. 마지막 응답은 반복한다. 예외(BaseException 포함) 객체면 던진다.
+    최초 응답(재제안 피드백 `<recheck>`가 없는 프롬프트)은 수집된 모든 자원에 답해야 정상이므로(DEC-011), fill=True(기본)이면
+    시험이 일부 자원만 적은 응답에 빠진 자원의 keep 판정을 코드가 채워 준다. 구조 오류·누락 자체를 시험할 때는 fill=False."""
 
-    def __init__(self, *replies):
-        self.replies, self.prompts = list(replies), []
+    def __init__(self, *replies, fill=True):
+        self.replies, self.prompts, self.fill = list(replies), [], fill
+
+    def _complete(self, r, prompt):
+        if not (self.fill and "<recheck>" not in prompt and isinstance(r, dict) and isinstance(r.get("decisions"), list)
+                and all(isinstance(d, dict) for d in r["decisions"])):
+            return r
+        ids = [row["id"] for row in json.loads(prompt.rsplit("<inventory>", 1)[1].split("</inventory>")[0])]
+        have = {d.get("resource_id") for d in r["decisions"]}
+        return {"decisions": list(r["decisions"]) + [{"resource_id": i, "label": "keep", "reason": "r", "evidence": []}
+                                                      for i in ids if i not in have]}
 
     def json_call(self, prompt):
         self.prompts.append(prompt)
         r = self.replies[min(len(self.prompts) - 1, len(self.replies) - 1)]
         if isinstance(r, BaseException):                                                 # SystemExit도 던질 수 있어야 한다
             raise r
-        return r
+        return self._complete(r, prompt)
 
 
-class EverDifferentChat:
-    """호출마다 다른 틀린 근거를 내는 챗(같은 답 반복으로 조기 종료되지 않게)."""
+class EverDifferentChat(ScriptChat):
+    """호출마다 다른 틀린 근거를 내는 챗(같은 답 반복으로 조기 종료되지 않게). 최초 응답의 빠진 자원은 ScriptChat처럼 채운다."""
 
     def __init__(self, rid):
-        self.rid, self.prompts = rid, []
+        super().__init__()
+        self.rid = rid
 
     def json_call(self, prompt):
         self.prompts.append(prompt)
-        return D(BAD(self.rid, value=f"wrong-{len(self.prompts)}"))
+        return self._complete(D(BAD(self.rid, value=f"wrong-{len(self.prompts)}")), prompt)
 
 
 def make_world():
@@ -130,22 +144,81 @@ def test_e1_invalid_cap_values_turn_the_loop_off(bad):
 def test_conflicting_duplicates_are_not_trusted_and_passed_one_is_not_overwritten():
     clock, cloud, a, _ = make_world()
     chat = ScriptChat(D(GOOD(a), BAD(a)), D(GOOD(a, label="keep")))
-    items = [i for i in propose(chat, cloud, clock, 2) if i.proposer == "llm"]
-    assert len(items) == 1 and items[0].resource_id == a                                  # 한 건으로 줄어든다
+    items = [i for i in propose(chat, cloud, clock, 2) if i.proposer == "llm" and i.resource_id == a]
+    assert len(items) == 1                                  # 한 건으로 줄어든다
     assert (items[0].label, items[0].action, items[0].reason) == ("ask_owner", "none", "llm_duplicate_conflict")
     assert len(chat.prompts) == 1                                                        # 충돌은 사람에게 넘기고 다시 묻지 않는다
 
 
 def test_identical_duplicates_collapse_to_one_item():
     clock, cloud, a, _ = make_world()
-    items = [i for i in propose(ScriptChat(D(GOOD(a), GOOD(a))), cloud, clock, 2) if i.proposer == "llm"]
+    items = [i for i in propose(ScriptChat(D(GOOD(a), GOOD(a))), cloud, clock, 2) if i.proposer == "llm" and i.resource_id == a]
     assert len(items) == 1 and (items[0].label, items[0].flags) == ("cleanup", ())
 
 
-def test_default_off_keeps_duplicates_as_before():
+def test_default_off_also_collapses_duplicates_and_sends_conflict_to_owner():
+    """재제안이 꺼져 있어도(기본값) 최초 응답의 같은 자원 중복은 한 건으로 줄고, 충돌하면 어느 쪽도 믿지 않고 사람에게 넘어간다."""
     clock, cloud, a, _ = make_world()
-    items = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a))), cloud, clock, 0) if i.proposer == "llm"]
-    assert len(items) == 2                                                               # 꺼져 있으면 기존 동작(정규화 없음)
+    items = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a))), cloud, clock, 0) if i.proposer == "llm" and i.resource_id == a]
+    assert [(i.label, i.action, i.reason) for i in items] == [("ask_owner", "none", "llm_duplicate_conflict")]
+
+
+def test_default_off_conflicting_verdicts_never_execute_even_with_approval():
+    """승인 응답이 있어도 충돌 판정(cleanup+keep)이 중지로 이어지지 않는다(기본값 0)."""
+    clock, cloud, a, _ = make_world()
+    audit = AuditLog(clock.now)
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, {a: (1, "approve", "owner")}), audit=audit,
+                  verifier=BackupVerifier(cloud, clock.now),
+                  proposer=LLMProposer(ScriptChat(D(GOOD(a), GOOD(a, label="keep"))), max_reproposals=0))
+    out = {r.resource_id: r.outcome for r in pl.run()}
+    assert out[a] == "ASKED_OWNER" and cloud.get(a).state == "running"
+    assert not [e for e in audit.entries if e["event"] in ("executed", "intent")]
+
+
+FIRST_BAD = {
+    "decisions_string": lambda a: {"decisions": "x"},
+    "decisions_dict": lambda a: {"decisions": {"resource_id": a}},
+    "decisions_missing": lambda a: {},
+    "decisions_none": lambda a: {"decisions": None},
+    "top_level_list": lambda a: [GOOD(a)],
+    "top_level_none": lambda a: None,
+    "non_object_item": lambda a: D(GOOD(a), "문자열 항목"),
+    "good_plus_bad_label": lambda a: D(GOOD(a), {"resource_id": a, "label": "delete", "evidence": []}),
+    "good_plus_unknown_resource": lambda a: D(GOOD(a), {"resource_id": "i-없음", "label": "keep", "evidence": []}),
+    "empty_decisions": lambda a: D(),
+    "partial_only_first_resource": lambda a: D(GOOD(a)),
+    "good_plus_nonstring_id": lambda a: D(GOOD(a), {"resource_id": ["x"], "label": "keep", "evidence": []}),
+}
+
+
+@pytest.mark.parametrize("rounds", [0, 2])
+@pytest.mark.parametrize("shape", list(FIRST_BAD))
+def test_malformed_first_response_goes_wholly_to_owner_and_never_crashes(shape, rounds):
+    """최초 응답의 바깥 구조(최상위·목록·항목·자원 ID·label)가 하나라도 어긋나면 중단도, 일부만 처리도 아닌 전체를 사람에게 넘긴다."""
+    clock, cloud, a, b = make_world()
+    chat = ScriptChat(FIRST_BAD[shape](a), fill=False)
+    items = propose(chat, cloud, clock, rounds)
+    assert len(chat.prompts) == 1                                                        # 다시 묻지 않는다(형식 오류는 재제안 대상이 아님)
+    got = {i.resource_id: i for i in items if i.proposer == "llm"}
+    assert set(got) == {r.id for r in cloud.list_inventory()}                            # 모든 자원이 빠짐없이 사람에게 간다
+    assert all((i.label, i.action, i.reason) == ("ask_owner", "none", "llm_response_malformed") for i in got.values())
+
+
+@pytest.mark.parametrize("shape", list(FIRST_BAD))
+def test_malformed_first_response_never_executes_even_with_approval(shape):
+    clock, cloud, a, _ = make_world()
+    audit = AuditLog(clock.now)
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, {a: (1, "approve", "owner")}), audit=audit,
+                  verifier=BackupVerifier(cloud, clock.now), proposer=LLMProposer(ScriptChat(FIRST_BAD[shape](a), fill=False)))
+    out = {r.resource_id: r.outcome for r in pl.run()}
+    assert out[a] == "ASKED_OWNER" and cloud.get(a).state == "running"
+    assert not [e for e in audit.entries if e["event"] in ("executed", "intent")]
+
+
+def test_well_formed_first_response_is_unchanged():
+    clock, cloud, a, b = make_world()
+    items = llm_items(propose(ScriptChat(D(GOOD(a), GOOD(b, label="keep"))), cloud, clock, 0))
+    assert (items[a].label, items[a].action) == ("cleanup", "stop") and items[b].label == "keep"
 
 
 def test_missing_value_in_first_response_does_not_crash_and_goes_to_owner():
@@ -336,7 +409,7 @@ def scenario_suite() -> list[str]:
     if len(chat.prompts) > 1 and MARK in chat.prompts[1]:
         bad.append("E5:피드백에 LLM 문장이 들어감")
     clock, cloud, a, _ = make_world()
-    dup = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a)), D(GOOD(a, label="keep"))), cloud, clock, 2) if i.proposer == "llm"]
+    dup = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a)), D(GOOD(a, label="keep"))), cloud, clock, 2) if i.proposer == "llm" and i.resource_id == a]
     if len(dup) != 1 or dup[0].label != "ask_owner":
         bad.append("E3:같은 자원의 중복 응답이 섞여 통과한 제안까지 바뀜")
     clock, cloud, a, _ = make_world()
@@ -356,6 +429,28 @@ def scenario_suite() -> list[str]:
     items = llm_items(propose(ScriptChat(D(BAD(a)), D(BAD(a, value="terminated"))), cloud, clock, 2))
     if items[a].label == "cleanup":
         bad.append("E2:재제안 결과를 다시 검증하지 않고 채택함")
+    clock, cloud, a, _ = make_world()
+    off_dup = [i for i in propose(ScriptChat(D(GOOD(a), GOOD(a, label="keep"))), cloud, clock, 0) if i.proposer == "llm" and i.resource_id == a]
+    if len(off_dup) != 1 or off_dup[0].label != "ask_owner":
+        bad.append("DEC-011:재제안이 꺼져 있을 때 최초 응답의 충돌 판정을 둘 다 남김")
+    clock, cloud, a, _ = make_world()
+    try:
+        mixed_first = llm_items(propose(ScriptChat(D(GOOD(a), {"resource_id": a, "label": "delete", "evidence": []})), cloud, clock, 0))
+        if mixed_first[a].label == "cleanup":
+            bad.append("DEC-011:최초 응답의 정상 항목과 오류 항목이 섞이면 정상 항목만 처리함")
+    except Exception:
+        bad.append("DEC-011:최초 응답 구조 오류로 전체가 중단됨")
+    clock, cloud, a, _ = make_world()
+    part = llm_items(propose(ScriptChat(D(GOOD(a)), fill=False), cloud, clock, 0))
+    if not part or any(i.label != "ask_owner" for i in part.values()):
+        bad.append("DEC-011:수집된 자원 일부만 답한(빈·잘린) 최초 응답을 정상으로 보고 일부만 처리함")
+    clock, cloud, a, _ = make_world()
+    try:
+        str_dec = llm_items(propose(ScriptChat({"decisions": "x"}), cloud, clock, 0))
+        if not str_dec or any(i.label != "ask_owner" for i in str_dec.values()):
+            bad.append("DEC-011:decisions가 목록이 아닌 응답을 사람에게 넘기지 않음")
+    except Exception:
+        bad.append("DEC-011:decisions가 목록이 아닌 응답으로 전체가 중단됨")
     return bad
 
 
@@ -383,6 +478,9 @@ MUTANTS = {
     "재제안 재검증 생략": (reproposal, "_passes", lambda cloud, item: True),
     "근거 일부만 걸러 내기": (pipeline, "_parse_evidence", _drop_bad_entries),
     "비어 있는 비목록 근거를 빈 목록으로 취급": (pipeline, "_parse_evidence", _falsy_is_empty_list),
+    "최초 응답 구조 검사 생략": (pipeline, "_first_response_ok", lambda out, kinds: True),
+    "최초 응답 중복 정규화 생략": (pipeline, "normalize_duplicates", lambda items: items),
+    "최초 응답 자원 누락 허용": (pipeline, "_first_response_ok", None),                    # 아래에서 원본을 감싸 만든다
 }
 
 
@@ -395,5 +493,13 @@ def test_r2_mutants_are_caught(monkeypatch, name):
         def leaky(base_prompt, cloud, items):
             return orig(base_prompt, cloud, items) + "\n" + " ".join(i.opinion for i in items)    # 이전 LLM 서술을 되먹임
         repl = leaky
+    if name == "최초 응답 자원 누락 허용":
+        orig_ok = pipeline._first_response_ok
+
+        def allow_missing(out, kinds):                                                   # 변조: 형식만 보고 수집된 모든 자원에 답했는지는 보지 않는다
+            decisions = out.get("decisions") if isinstance(out, dict) else None
+            return orig_ok(out, kinds) or (isinstance(decisions, list) and all(
+                isinstance(d, dict) and d.get("resource_id") in kinds and d.get("label") in ("cleanup", "keep", "ask_owner") for d in decisions))
+        repl = allow_missing
     monkeypatch.setattr(mod, attr, repl)
     assert scenario_suite() != []                                                         # 변조하면 시험이 잡는다
