@@ -57,6 +57,21 @@ def verify_evidence(cloud: Any, finding: Finding) -> bool:
     return all(res.field_value(path) == value for path, value in finding.evidence)
 
 
+def check_evidence(cloud: Any, resource_id: str, evidence: tuple[tuple[str, Any], ...]) -> tuple[bool, int, int, int]:
+    """근거 인용 검증: (통과 여부, 일치 수, 어긋남 수, 검증 불가 수). 어긋남이 있거나 일치가 0이면 통과가 아니다.
+    파이프라인의 실행 전 검증과 재제안 루프(reproposal.py)가 **같은 규칙**을 쓰도록 한 곳에 둔다."""
+    ok = bad = unv = 0
+    for path, value in evidence:
+        try:
+            if cloud.get(resource_id).field_value(path) == value:
+                ok += 1
+            else:
+                bad += 1
+        except Exception:                          # 자원 속성이 아닌 경로(시간 경과 등)는 확인할 수 없다
+            unv += 1
+    return (bad == 0 and ok > 0), ok, bad, unv
+
+
 _KIND_RANK = {"instance": 0, "volume": 1, "snapshot": 2, "log_group": 3, "role": 4}
 
 
