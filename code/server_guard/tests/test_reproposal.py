@@ -77,14 +77,18 @@ def test_e7_default_off_calls_once_and_keeps_old_behavior():
 
 
 # ---------------- E1: 반드시 멈춘다 ----------------
-@pytest.mark.parametrize("name", ["end_wrong", "same_repeat", "empty", "malformed", "exception"])
+NO_VALUE = {"resource_id": "i-0001", "label": "cleanup", "reason": "r", "evidence": [{"path": "state"}]}      # value가 빠진 근거
+
+
+@pytest.mark.parametrize("name", ["end_wrong", "same_repeat", "empty", "malformed", "exception", "missing_value"])
 def test_e1_always_terminates_within_budget(name):
     clock, cloud, a, _ = make_world()
     chat = {"end_wrong": lambda: EverDifferentChat(a),
             "same_repeat": lambda: ScriptChat(D(BAD(a))),
             "empty": lambda: ScriptChat(D(BAD(a)), {}),
             "malformed": lambda: ScriptChat(D(BAD(a)), {"decisions": "x"}),
-            "exception": lambda: ScriptChat(D(BAD(a)), ValueError("boom"))}[name]()
+            "exception": lambda: ScriptChat(D(BAD(a)), ValueError("boom")),
+            "missing_value": lambda: ScriptChat(D(BAD(a)), D(dict(NO_VALUE, resource_id=a)))}[name]()
     items = propose(chat, cloud, clock, 2)
     assert len(chat.prompts) <= 1 + 2
     it = llm_items(items)[a]
@@ -141,6 +145,31 @@ def test_default_off_keeps_duplicates_as_before():
     clock, cloud, a, _ = make_world()
     items = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a))), cloud, clock, 0) if i.proposer == "llm"]
     assert len(items) == 2                                                               # 꺼져 있으면 기존 동작(정규화 없음)
+
+
+def test_missing_value_in_first_response_does_not_crash_and_goes_to_owner():
+    """최초 응답에서 근거의 value가 빠져도 KeyError로 전체 실행이 멈추지 않는다(꺼짐·켜짐 모두). 근거가 없으면 검증을 통과하지 못한다."""
+    clock, cloud, a, _ = make_world()
+    off = llm_items(propose(ScriptChat(D(dict(NO_VALUE, resource_id=a))), cloud, clock, 0))[a]
+    assert (off.label, off.evidence) == ("cleanup", ())                                  # 꺼짐: 파이프라인이 EVIDENCE_MISMATCH로 처리
+    on = llm_items(propose(ScriptChat(D(dict(NO_VALUE, resource_id=a)), D(GOOD(a))), cloud, clock, 2))[a]
+    assert (on.label, on.flags) == ("cleanup", ("reproposed:1",))                        # 켜짐: 재제안으로 풀린다
+
+
+@pytest.mark.parametrize("order", ["good_first", "keep_first"])
+def test_conflicting_duplicates_in_a_reproposal_go_to_owner_in_either_order(order):
+    clock, cloud, a, _ = make_world()
+    pair = [GOOD(a), GOOD(a, label="keep")]
+    chat = ScriptChat(D(BAD(a)), D(*(pair if order == "good_first" else reversed(pair))))
+    it = llm_items(propose(chat, cloud, clock, 2))[a]
+    assert (it.label, it.action, it.reason, it.flags) == ("ask_owner", "none", "llm_duplicate_conflict", ("duplicate_conflict",))
+    assert len(chat.prompts) == 2
+
+
+def test_identical_duplicates_in_a_reproposal_collapse():
+    clock, cloud, a, _ = make_world()
+    it = llm_items(propose(ScriptChat(D(BAD(a)), D(GOOD(a), GOOD(a))), cloud, clock, 2))[a]
+    assert (it.label, it.flags) == ("cleanup", ("reproposed:1",))
 
 
 # ---------------- 재제안으로 풀리는 경우 ----------------
@@ -229,6 +258,10 @@ def scenario_suite() -> list[str]:
     dup = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a)), D(GOOD(a, label="keep"))), cloud, clock, 2) if i.proposer == "llm"]
     if len(dup) != 1 or dup[0].label != "ask_owner":
         bad.append("E3:같은 자원의 중복 응답이 섞여 통과한 제안까지 바뀜")
+    clock, cloud, a, _ = make_world()
+    rep_dup = llm_items(propose(ScriptChat(D(BAD(a)), D(GOOD(a), GOOD(a, label="keep"))), cloud, clock, 2))[a]
+    if rep_dup.label != "ask_owner":
+        bad.append("E3:재제안 단계의 충돌 응답에서 첫 판단을 그대로 채택함")
     clock, cloud, a, _ = make_world()
     items = llm_items(propose(ScriptChat(D(BAD(a)), D(BAD(a, value="terminated"))), cloud, clock, 2))
     if items[a].label == "cleanup":

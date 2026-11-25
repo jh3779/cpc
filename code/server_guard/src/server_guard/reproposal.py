@@ -114,20 +114,25 @@ def refine(chat: Any, base_prompt: str, items: list[Any], cloud: Any, make_item:
         except Exception:                              # 호출 실패는 여기서 멈춘다(SystemExit 등은 그대로 올라간다)
             break
         decisions = out.get("decisions") if isinstance(out, dict) else None
-        replies: dict[str, Any] = {}
+        got: list[Any] = []
         for d in decisions if isinstance(decisions, list) else []:
-            if _in_scope(d, pending) and d["resource_id"] not in replies:
-                it = make_item(d)
+            if _in_scope(d, pending):
+                try:
+                    it = make_item(d)
+                except Exception:                      # 형식이 어긋난 항목은 응답 이상으로 보고 버린다(전체 실행을 멈추지 않는다)
+                    it = None
                 if it is not None:                     # 자원 ID가 없거나 허용 밖 라벨이면 make_item이 버린다
-                    replies[it.resource_id] = it
+                    got.append(it)
+        # 같은 자원에 대한 응답이 이번 재제안에서 둘 이상이면 최초 응답과 같은 규칙으로 줄인다(충돌하면 어느 쪽도 믿지 않고 ask_owner)
+        replies = {it.resource_id: it for it in _normalize(got)}
         progress = False
         for idx, cur in enumerate(items):
             new = replies.get(cur.resource_id)
             if new is None or (new.label, new.evidence) == (cur.label, cur.evidence):
                 continue                               # 응답이 없거나 같은 답이면 진전이 아니다
             progress = True
-            if new.label != "cleanup" or _passes(cloud, new):   # 더 안전한 라벨이거나, 근거가 수집값과 맞을 때만 확정
-                items[idx] = replace(new, flags=(f"reproposed:{rnd}",))
+            if new.label != "cleanup" or _passes(cloud, new):   # 더 안전한 라벨(ask_owner·keep 포함)이거나, 근거가 수집값과 맞을 때만 확정
+                items[idx] = replace(new, flags=new.flags or (f"reproposed:{rnd}",))   # 충돌 표시(flags)는 지우지 않는다
             else:
                 items[idx] = new                       # 최신 주장으로 갱신하되 여전히 대기(검증 통과 전에는 확정하지 않는다)
         pending = _pending_ids(items, cloud)
