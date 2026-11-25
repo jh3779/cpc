@@ -17,7 +17,7 @@ from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, 
 from .gate import Approval, Ledger
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
-from .reproposal import refine
+from .reproposal import enabled, refine
 
 
 # ---------- 제안 ----------
@@ -86,7 +86,7 @@ class LLMProposer:
         out = self.chat.json_call(prompt)
         kinds = {r.id: r.kind for r in cloud.list_inventory()}
         items: list[Item] = [it for d in out.get("decisions", []) if (it := _llm_item(d, kinds)) is not None]
-        if self.max_reproposals > 0:
+        if enabled(self.max_reproposals):
             items = refine(self.chat, prompt, items, cloud, lambda d: _llm_item(d, kinds), self.max_reproposals)
         for p in review_functions(cloud):
             if p.action == "warn_exposure":

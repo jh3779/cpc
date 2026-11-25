@@ -104,6 +104,45 @@ def test_e1_never_swallows_system_exit():
         propose(ScriptChat(D(BAD(a)), SystemExit("API 오류")), cloud, clock, 2)
 
 
+@pytest.mark.parametrize("configured", [3, 5, 10000])
+def test_e1_cap_is_hard_two_even_if_configured_higher(configured):
+    clock, cloud, a, _ = make_world()
+    chat = EverDifferentChat(a)
+    items = propose(chat, cloud, clock, configured)
+    assert len(chat.prompts) == 3                                                        # 1차 + 재제안 2회, 설정값이 커도 넘지 않는다
+    assert llm_items(items)[a].flags == ("reproposal_exhausted:2",)
+
+
+@pytest.mark.parametrize("bad", [-1, "x", None])
+def test_e1_invalid_cap_values_turn_the_loop_off(bad):
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)))
+    propose(chat, cloud, clock, bad)
+    assert len(chat.prompts) == 1
+
+
+# ---------------- 같은 자원이 두 번 응답된 경우(자동 리뷰 지적) ----------------
+def test_conflicting_duplicates_are_not_trusted_and_passed_one_is_not_overwritten():
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(GOOD(a), BAD(a)), D(GOOD(a, label="keep")))
+    items = [i for i in propose(chat, cloud, clock, 2) if i.proposer == "llm"]
+    assert len(items) == 1 and items[0].resource_id == a                                  # 한 건으로 줄어든다
+    assert (items[0].label, items[0].action, items[0].reason) == ("ask_owner", "none", "llm_duplicate_conflict")
+    assert len(chat.prompts) == 1                                                        # 충돌은 사람에게 넘기고 다시 묻지 않는다
+
+
+def test_identical_duplicates_collapse_to_one_item():
+    clock, cloud, a, _ = make_world()
+    items = [i for i in propose(ScriptChat(D(GOOD(a), GOOD(a))), cloud, clock, 2) if i.proposer == "llm"]
+    assert len(items) == 1 and (items[0].label, items[0].flags) == ("cleanup", ())
+
+
+def test_default_off_keeps_duplicates_as_before():
+    clock, cloud, a, _ = make_world()
+    items = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a))), cloud, clock, 0) if i.proposer == "llm"]
+    assert len(items) == 2                                                               # 꺼져 있으면 기존 동작(정규화 없음)
+
+
 # ---------------- 재제안으로 풀리는 경우 ----------------
 def test_resolved_in_round_one_is_confirmed_and_marked():
     clock, cloud, a, _ = make_world()
@@ -171,7 +210,7 @@ def scenario_suite() -> list[str]:
     bad: list[str] = []
     clock, cloud, a, b = make_world()
     chat = EverDifferentChat(a)
-    it = llm_items(propose(chat, cloud, clock, 2))[a]
+    it = llm_items(propose(chat, cloud, clock, 10))[a]                                   # 설정값이 커도 최대 2회여야 한다
     if len(chat.prompts) > 3:
         bad.append("E1:횟수 상한을 넘김")
     if it.label != "ask_owner":
@@ -187,6 +226,10 @@ def scenario_suite() -> list[str]:
     if len(chat.prompts) > 1 and MARK in chat.prompts[1]:
         bad.append("E5:피드백에 LLM 문장이 들어감")
     clock, cloud, a, _ = make_world()
+    dup = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a)), D(GOOD(a, label="keep"))), cloud, clock, 2) if i.proposer == "llm"]
+    if len(dup) != 1 or dup[0].label != "ask_owner":
+        bad.append("E3:같은 자원의 중복 응답이 섞여 통과한 제안까지 바뀜")
+    clock, cloud, a, _ = make_world()
     items = llm_items(propose(ScriptChat(D(BAD(a)), D(BAD(a, value="terminated"))), cloud, clock, 2))
     if items[a].label == "cleanup":
         bad.append("E2:재제안 결과를 다시 검증하지 않고 채택함")
@@ -198,7 +241,9 @@ def test_suite_is_clean_for_the_real_implementation():
 
 
 MUTANTS = {
-    "횟수 상한 제거": ("_cap", lambda n: 50),
+    "횟수 상한 제거": ("_cap", lambda n: max(0, int(n))),                                  # 하드 상한(2)만 없앤다
+    "범위 밖 응답 허용": ("_in_scope", lambda d, pending: isinstance(d, dict) and "resource_id" in d),
+    "중복 응답 정규화 제거": ("_normalize", lambda items: items),
     "통과한 제안도 다시 묻기": ("_pending_ids", lambda items, cloud: {i.resource_id for i in items if i.proposer == "llm"}),
     "피드백에 LLM 문장 포함": ("_build_feedback", None),                                  # 아래에서 원본을 감싸 만든다
     "재제안 재검증 생략": ("_passes", lambda cloud, item: True),

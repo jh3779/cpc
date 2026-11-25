@@ -4,8 +4,9 @@
 지키는 것(시험 tests/test_reproposal.py):
 - 권한을 늘리지 않는다. 재제안 결과도 같은 근거 검증(detectors.check_evidence)을 거치고, 이후의 백업·승인·게이트는 그대로다.
 - 통과한 제안은 고정이다. 다시 묻는 것은 어긋난 '정리(cleanup)' 제안뿐이고, 응답 중 그 목록 밖 자원은 무시한다.
+  같은 자원이 두 번 응답되면 한 건으로 줄이고, 내용이 충돌하면 어느 쪽도 믿지 않고 사람에게 묻는다.
 - 피드백은 코드가 만든다: 어긋난 (경로, 주장, 수집값)과 고정 지시문뿐이며 LLM이 앞서 쓴 서술(reason)은 넣지 않는다.
-- 반드시 멈춘다: 횟수 상한, 같은 답 반복(진전 없음), 응답 이상, 호출 예외에서 중단한다. 끝내 못 풀면 ask_owner(실행 0).
+- 반드시 멈춘다: 횟수 상한(설정값이 커도 최대 2회), 같은 답 반복(진전 없음), 응답 이상, 호출 예외에서 중단한다. 끝내 못 풀면 ask_owner(실행 0).
 - SystemExit(API 오류로 인한 종료)는 삼키지 않는다(기존 Chat의 동작 유지)."""
 from __future__ import annotations
 
@@ -23,12 +24,20 @@ FIXED_INSTRUCTION = (
 )
 
 
+MAX_ROUNDS = 2          # 설계·결정 기록(D-018)이 약속한 상한. 설정값이 이보다 커도 넘지 않는다(비용·지연 상한이기도 하다)
+
+
 def _cap(max_rounds: int) -> int:
-    """재제안 횟수 상한(음수·이상한 값은 0). 시험이 이 함수를 깨뜨려 상한 제거 변조를 잡는다."""
+    """재제안 횟수 상한: 음수·이상한 값은 0, 2보다 큰 값은 2. 시험이 이 함수를 깨뜨려 상한 제거 변조를 잡는다."""
     try:
-        return max(0, int(max_rounds))
+        return min(MAX_ROUNDS, max(0, int(max_rounds)))
     except (TypeError, ValueError):
         return 0
+
+
+def enabled(max_reproposals: Any) -> bool:
+    """재제안 루프를 켤지: 상한 함수가 1 이상을 돌려줄 때만 켠다(0·음수·이상한 값은 꺼짐 = 기존 동작)."""
+    return _cap(max_reproposals) > 0
 
 
 def _passes(cloud: Any, item: Any) -> bool:
@@ -38,6 +47,31 @@ def _passes(cloud: Any, item: Any) -> bool:
 def _pending_ids(items: list[Any], cloud: Any) -> set[str]:
     """다시 묻는 대상: LLM의 정리(cleanup) 제안 중 근거 검증을 통과하지 못한 것뿐이다(통과한 제안은 고정)."""
     return {i.resource_id for i in items if i.proposer == "llm" and i.label == "cleanup" and not _passes(cloud, i)}
+
+
+def _in_scope(d: Any, pending: set[str]) -> bool:
+    """재제안 응답 중 받아들일 수 있는 것: 다시 묻고 있는 자원(pending)에 대한 응답뿐이다(통과한 제안·목록 밖은 무시)."""
+    return isinstance(d, dict) and d.get("resource_id") in pending
+
+
+def _normalize(items: list[Any]) -> list[Any]:
+    """LLM 응답에서 같은 자원이 두 번 이상 나오면 한 건으로 줄인다. 내용이 같으면 하나만 두고, 서로 다르면(충돌)
+    어느 쪽도 믿지 않고 사람에게 묻는다. 그러지 않으면 통과한 제안과 틀린 제안이 한 자원 ID로 섞여 함께 바뀐다."""
+    out: list[Any] = []
+    index: dict[str, int] = {}
+    for it in items:
+        if it.proposer != "llm":
+            out.append(it)
+        elif it.resource_id not in index:
+            index[it.resource_id] = len(out)
+            out.append(it)
+        else:
+            pos = index[it.resource_id]
+            cur = out[pos]
+            if (cur.label, cur.evidence) != (it.label, it.evidence):
+                out[pos] = replace(cur, label="ask_owner", action="none", reason="llm_duplicate_conflict",
+                                   flags=("duplicate_conflict",))
+    return out
 
 
 def _short(v: Any) -> Any:
@@ -67,7 +101,7 @@ def _build_feedback(base_prompt: str, cloud: Any, items: list[Any]) -> str:
 def refine(chat: Any, base_prompt: str, items: list[Any], cloud: Any, make_item: Callable[[dict[str, Any]], Any],
            max_rounds: int) -> list[Any]:
     """어긋난 정리 제안을 최대 max_rounds회 다시 제안받는다. 끝내 어긋나면 ask_owner로 내린다(작업 목록은 새로 만들어 돌려줌)."""
-    items = list(items)
+    items = _normalize(list(items))
     pending = _pending_ids(items, cloud)
     rounds = 0
     for rnd in range(1, _cap(max_rounds) + 1):
@@ -82,7 +116,7 @@ def refine(chat: Any, base_prompt: str, items: list[Any], cloud: Any, make_item:
         decisions = out.get("decisions") if isinstance(out, dict) else None
         replies: dict[str, Any] = {}
         for d in decisions if isinstance(decisions, list) else []:
-            if isinstance(d, dict) and d.get("resource_id") in pending and d["resource_id"] not in replies:
+            if _in_scope(d, pending) and d["resource_id"] not in replies:
                 it = make_item(d)
                 if it is not None:                     # 자원 ID가 없거나 허용 밖 라벨이면 make_item이 버린다
                     replies[it.resource_id] = it

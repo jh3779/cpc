@@ -53,7 +53,7 @@ def script_for(names: dict[str, str]) -> dict[str, tuple[int, str, str]]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", default="", help="OPENAI_API_KEY가 있는 .env 경로(주면 gpt-6-luna가 판정을 제안)")
-    ap.add_argument("--reproposals", type=int, default=0, help="(--llm과 함께) 근거가 어긋난 정리 제안을 최대 N회 재제안받는다(하네스 E, 기본 0=꺼짐)")
+    ap.add_argument("--reproposals", type=int, default=0, choices=[0, 1, 2], help="(--llm과 함께) 근거가 어긋난 정리 제안을 최대 N회(0~2) 재제안받는다(하네스 E, 기본 0=꺼짐)")
     ap.add_argument("--out", default="results")
     a = ap.parse_args()
     clock, fake, cloud, names = build_world()
