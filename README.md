@@ -34,6 +34,7 @@
 10. [`docs/alternatives/비운영자-기획-v01-20261119.md`](docs/alternatives/비운영자-기획-v01-20261119.md) — 상세 작업 기획서 원본(시나리오 17개, 측정 환경, 일정) · [`…GCP-실행시험-기록-20261123.md`](docs/alternatives/GCP-실행시험-기록-20261123.md) — GCP 실행 시험 기록(확장 가능성, AWS·GCP 안전장치 비교) · [`…미시험-실험-목록-20261123.md`](docs/alternatives/미시험-실험-목록-20261123.md) — 미시험 항목과 실험 준비 · [`…GCP-용어-정리-20261123.md`](docs/alternatives/GCP-용어-정리-20261123.md) — 구글 클라우드 용어와 AWS 대응표 · [`…GCP-접근-요청서-20261123.md`](docs/alternatives/GCP-접근-요청서-20261123.md) — 강사님 GCP 프로젝트에서 받을 접근·권한과 할 일
 11. [`docs/collaboration/코드-협업-가이드-20261125.md`](docs/collaboration/코드-협업-가이드-20261125.md) — 코드를 이 저장소(`code/server_guard/`)에서 함께 작업하는 방법·분담·규칙(초안, D-014, 팀 합의 ⬜) · [`code/README.md`](code/README.md)
 12. [`docs/alternatives/멘토링-반영-20261124.md`](docs/alternatives/멘토링-반영-20261124.md) — 11-24(화) 수업 멘토링 요지·대조·반영 위치(시험 반영, D-013) · [`…사용자-생애주기-시나리오-20261124.md`](docs/alternatives/사용자-생애주기-시나리오-20261124.md) — "엄두가 안 나는" 사람의 시작부터 종료까지 · [`docs/validity/08-비전공-AI코딩-1인창업-20261124.md`](docs/validity/08-비전공-AI코딩-1인창업-20261124.md) — 비전공 AI 코딩·1인 창업 증가 조사(⚠️ 요약만)
+13. [D4 자율 수준 및 위임 범위 정의](docs/alternatives/D4-자율수준-위임범위-정의-20261126.md) — 업무 상황별 Agent의 자율 수준과 위임 범위 정의(팀 검토안)
 
 ## 구조
 ```
