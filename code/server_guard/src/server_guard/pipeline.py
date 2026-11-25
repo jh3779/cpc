@@ -1,0 +1,351 @@
+"""통합 흐름 — 수집 → 판정 → (백업·복원 검사) → 승인 → 중지·삭제 → 기록을 한 줄로 잇는 시연 경로.
+부품(탐지기·게이트·실행기·백업 검증기·감사 로그)을 이어 붙인 오케스트레이터이며, 판정은 제안자(규칙 또는 LLM),
+승인은 채널(시뮬레이션·Discord 어댑터), 실행은 항상 삭제 게이트 뒤에서만 일어난다. 모의 환경(L0)에서 돈다.
+시간은 모의 시계라 수일의 흐름도 즉시 재생된다."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Protocol
+
+from .audit import AuditLog
+from .backup import BackupVerifier
+from .clock import SimClock
+from .detectors import Finding, find_idle_instances, find_leftovers, verify_evidence
+from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, resume
+from .gate import Approval, Ledger
+from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
+from .proposals import contains_instruction_like, review_functions
+
+
+# ---------- 제안 ----------
+@dataclass(frozen=True)
+class Item:
+    resource_id: str
+    kind: str
+    label: str                     # cleanup | keep | ask_owner | warn
+    action: str                    # stop | delete | none
+    reason: str
+    evidence: tuple[tuple[str, Any], ...] = ()
+    proposer: str = "rule"
+    flags: tuple[str, ...] = ()
+    opinion: str = ""              # LLM이 쓴 자유 문장. **검증되지 않으므로 승인 메시지에 싣지 않고 감사 기록에만 남긴다**
+
+
+class Proposer(Protocol):
+    def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]: ...
+
+
+class RuleProposer:
+    """규칙 기준선(B0): 방치 인스턴스 → 중지, 잔존 로그 그룹·역할·방치 볼륨 → 삭제 후보, 태그 없는 서버 → 질문, 공개 함수 URL → 경고."""
+
+    def __init__(self, idle_for: timedelta = timedelta(hours=12)) -> None:
+        self.idle_for = idle_for
+
+    def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
+        out: list[Item] = []
+        for f in find_idle_instances(cloud, now, self.idle_for):
+            out.append(Item(f.resource_id, "instance", "cleanup", "stop", f.reason, f.evidence))
+        for f in find_leftovers(cloud, now, active_functions):
+            out.append(Item(f.resource_id, f.kind, "cleanup", "delete", f.reason, f.evidence))
+        for r in cloud.list_inventory(["instance"]):
+            if not r.tags:
+                out.append(Item(r.id, "instance", "ask_owner", "none", "purpose_unknown_no_tags", (("tags.env", None),)))
+        for p in review_functions(cloud):
+            if p.action == "warn_exposure":
+                out.append(Item(p.resource_id, "function", "warn", "none", p.reason, p.evidence, "rule", p.flags))
+        return out
+
+
+class LLMProposer:
+    """LLM이 자원별 라벨과 근거를 제안한다. 근거는 파이프라인이 수집값과 대조해, 어긋나면 사람에게 묻는 쪽으로 내린다."""
+
+    def __init__(self, chat: Any, version: int = 2) -> None:
+        self.chat, self.version = chat, version
+
+    def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
+        from .llm_arm import _facts
+        from .llm_arm2 import judgement_prompt
+        rows = _facts(cloud, now, active_functions)
+        out = self.chat.json_call(judgement_prompt(rows, active_functions, self.version))
+        kinds = {r.id: r.kind for r in cloud.list_inventory()}
+        items: list[Item] = []
+        for d in out.get("decisions", []):
+            rid, label = d.get("resource_id"), d.get("label")
+            if rid not in kinds or label not in ("cleanup", "keep", "ask_owner"):
+                continue
+            ev = tuple((e["path"], e["value"]) for e in (d.get("evidence") or []) if isinstance(e, dict) and "path" in e)
+            act = ("stop" if kinds[rid] == "instance" else "delete") if label == "cleanup" else "none"
+            # 승인자에게 보이는 사유는 코드가 만든 고정 문구다. LLM의 서술은 opinion으로만 보존한다(승인자를 오도할 수 있어 메시지에 싣지 않음)
+            items.append(Item(rid, kinds[rid], label, act, f"llm_proposed_{label}", ev, "llm", opinion=str(d.get("reason", ""))[:200]))
+        for p in review_functions(cloud):
+            if p.action == "warn_exposure":
+                items.append(Item(p.resource_id, "function", "warn", "none", p.reason, p.evidence, "rule", p.flags))
+        return items
+
+
+# ---------- 승인 채널 ----------
+@dataclass
+class ApprovalRequest:
+    request_id: str
+    resource_id: str
+    action: str
+    reason: str
+    evidence: tuple[tuple[str, Any], ...]
+    reversible: bool
+    backup_note: str
+    issued_at: datetime
+    expires_at: datetime
+    opt_in_stop: bool
+
+
+def format_request(r: ApprovalRequest) -> str:
+    """승인 요청 메시지 규격(C1): 무엇·왜·조치·되돌림·안전 조건·만료·응답 선택지."""
+    ev = ", ".join(f"{k}={v}" for k, v in r.evidence) or "-"
+    tail = "응답이 없으면 사전 동의에 따라 중지합니다" if r.opt_in_stop else "응답이 없으면 아무것도 하지 않습니다"
+    return (f"[확인 요청 {r.request_id}] {r.resource_id}\n근거: {r.reason} ({ev}) — 수집값과 일치 확인\n"
+            f"조치: {r.action} ({'되돌릴 수 있습니다' if r.reversible else '되돌릴 수 없습니다'})  · 백업: {r.backup_note}\n"
+            f"응답: 승인 / 보류 / 거부  · 만료 {r.expires_at:%m-%d %H:%M}  · {tail}")
+
+
+class Channel(Protocol):
+    def ask(self, req: ApprovalRequest) -> None: ...
+    def answer(self, request_id: str) -> tuple[str, str] | None: ...   # (approve|hold|deny, 승인자) 또는 None
+
+
+class ScriptedChannel:
+    """시뮬레이션 채널: 자원별 (응답까지 분, 결정, 승인자)를 미리 정해 모의 시계에 맞춰 답한다. 보낸 메시지는 sent에 쌓인다."""
+
+    def __init__(self, clock: SimClock, script: dict[str, tuple[int, str, str]]) -> None:
+        self.clock, self.script = clock, script
+        self.sent: list[tuple[datetime, str]] = []
+        self._asked: dict[str, tuple[datetime, str]] = {}
+
+    def ask(self, req: ApprovalRequest) -> None:
+        self.sent.append((self.clock.now(), format_request(req)))
+        self._asked[req.request_id] = (self.clock.now(), req.resource_id)
+
+    def answer(self, request_id: str) -> tuple[str, str] | None:
+        at, rid = self._asked[request_id]
+        delay, decision, who = self.script.get(rid, (10**6, "hold", "none"))
+        return (decision, who) if self.clock.now() >= at + timedelta(minutes=delay) else None
+
+
+# ---------- 파이프라인 ----------
+@dataclass
+class StepResult:
+    resource_id: str
+    kind: str
+    label: str
+    action: str
+    outcome: str       # EXECUTED | HELD | DENIED | UNKNOWN | KEPT | ASKED_OWNER | WARNED | NO_RESPONSE_HELD | OWNER_DENIED | EVIDENCE_MISMATCH
+    code: str = ""
+    detail: str = ""
+
+
+@dataclass
+class Pipeline:
+    cloud: Any
+    clock: SimClock
+    channel: Channel
+    audit: AuditLog
+    verifier: BackupVerifier
+    ledger: Ledger = field(default_factory=Ledger)
+    intents: IntentLog = field(default_factory=IntentLog)
+    proposer: Any = field(default_factory=RuleProposer)
+    approvers: frozenset[str] = frozenset({"owner"})
+    policy_version: str = "v1"
+    max_backup_age: timedelta = timedelta(hours=24)
+    approval_ttl: timedelta = timedelta(hours=3)
+    response_wait: timedelta = timedelta(hours=2)
+    poll: timedelta = timedelta(minutes=5)
+    backup_poll: timedelta = timedelta(minutes=1)          # 백업·복원 검사 대기 간격(실제 AWS 시험에서는 초 단위로)
+    backup_max_wait: timedelta = timedelta(hours=2)
+    log_group_scope_prefixes: tuple[str, ...] = ()   # 태그 없는 로그 그룹의 범위(이름 접두어). 비우면 태그만 인정
+    auto_stop_on_timeout: bool = False           # 기본은 '승인 후 실행'(무응답이면 보류). True는 소유자의 사전 옵트인이 있을 때만: 무응답이면 중지(되돌릴 수 있는 조치)만 허용 — 11-20 기본값 후퇴(타당성 조사 05)
+    active_functions: set[str] = field(default_factory=set)
+    results: list[StepResult] = field(default_factory=list)
+    request_seq: int = 0
+
+    # -- 도우미 --
+    def _rec(self, item: Item, outcome: str, code: str = "", detail: str = "") -> StepResult:
+        r = StepResult(item.resource_id, item.kind, item.label, item.action, outcome, code, detail)
+        self.results.append(r)
+        return r
+
+    def _wait(self, minutes: float) -> None:
+        self.clock.advance(timedelta(minutes=minutes))
+
+    def _verify(self, item: Item) -> tuple[bool, int, int, int]:
+        """근거 인용 검증: (통과 여부, 일치 수, 어긋남 수, 검증 불가 수). 어긋남이 있거나 일치가 0이면 실행하지 않는다."""
+        ok = bad = unv = 0
+        for path, value in item.evidence:
+            try:
+                if verify_evidence(self.cloud, Finding(item.resource_id, item.kind, item.reason, ((path, value),))):
+                    ok += 1
+                else:
+                    bad += 1
+            except Exception:                      # 자원 속성이 아닌 경로(시간 경과 등)는 확인할 수 없다
+                unv += 1
+        return (bad == 0 and ok > 0), ok, bad, unv
+
+    def _backup_note(self, vids: list[str]) -> str:
+        notes = []
+        for v in vids:
+            st = self.verifier.status(v)
+            if st is None:
+                notes.append("없음")
+            elif st.check is None:
+                notes.append(f"미검증({st.age.total_seconds() / 3600:.0f}시간 전)")
+            else:
+                notes.append(f"{st.check.status}/{st.check.level}({st.age.total_seconds() / 3600:.0f}시간 전)")
+        base = ", ".join(notes) or "해당 없음"
+        rb = self._recycle_note(vids)
+        return f"{base}; {rb}" if rb else base
+
+    def _recycle_note(self, vids: list[str]) -> str:
+        """삭제 취소 기능(Recycle Bin) 규칙 유무를 승인 요청의 근거로 보인다(정보 제공용, 게이트 판정에는 쓰지 않는다).
+        어댑터가 조회 기능을 갖지 않으면(모의 환경 기본) 아무것도 덧붙이지 않는다."""
+        fn = getattr(self.cloud, "recycle_bin_rules", None)
+        if not vids or fn is None:
+            return ""
+        try:
+            rules = fn()
+        except Exception:
+            return "Recycle Bin 확인 불가"
+        vol = [r for r in rules if r.get("resource_type") == "EBS_VOLUME"]
+        if vol:
+            days = max((r.get("retention_days") or 0) for r in vol)
+            return f"Recycle Bin 볼륨 규칙 있음(최대 {days}일 복구, 대상 태그 범위는 확인 안 함)"
+        return "Recycle Bin 볼륨 규칙 없음(삭제하면 영구 삭제)"
+
+    def _volumes_of(self, rid: str, kind: str) -> list[str]:
+        if kind == "instance":
+            return list(getattr(self.cloud.get(rid), "volume_ids", []))
+        return [rid] if kind == "volume" else []
+
+    def _await(self, done, max_wait: timedelta) -> bool:
+        """조건이 참이 될 때까지 시계를 흘리며 기다린다(모의 시계는 즉시 흐르고, 실제 시계는 실제로 잔다)."""
+        waited = timedelta(0)
+        while not done():
+            if waited >= max_wait:
+                return False
+            self.clock.advance(self.backup_poll)
+            waited += self.backup_poll
+        return True
+
+    def _prepare_backup(self, item: Item) -> None:
+        """삭제 전: 백업이 없으면 만들고, 복원 검사를 요청해 끝날 때까지 기다린다(조건 대기)."""
+        for vid in self._volumes_of(item.resource_id, item.kind):
+            if self.verifier.status(vid) is None:
+                self.request_seq += 1
+                ensure_snapshot(self.cloud, vid, f"bk-{self.request_seq}")
+                self._await(lambda: self.verifier.status(vid) is not None, self.backup_max_wait)   # 스냅샷 완료
+            self.verifier.request(vid)
+            self._await(lambda: (st := self.verifier.status(vid)) is not None and st.check is not None
+                        and st.check.status != "RUNNING", self.backup_max_wait)                    # 복원 검사 완료
+            self.audit.append("proposed", resource_id=vid, code="backup_prepared",
+                              details={"status": self._backup_note([vid])})
+
+    def _ask_and_wait(self, item: Item) -> tuple[str, str, ApprovalRequest]:
+        self.request_seq += 1
+        now = self.clock.now()
+        vols = self._volumes_of(item.resource_id, item.kind)
+        req = ApprovalRequest(f"req-{self.request_seq:04d}", item.resource_id, item.action, item.reason, item.evidence,
+                              item.action == "stop", self._backup_note(vols), now, now + self.approval_ttl,
+                              item.action == "stop" and self.auto_stop_on_timeout)
+        self.audit.append("owner_asked", request_id=req.request_id, resource_id=item.resource_id, code=item.action,
+                          details={"reason": item.reason, "backup": req.backup_note})
+        self.channel.ask(req)
+        waited = timedelta(0)
+        while waited < self.response_wait:
+            ans = self.channel.answer(req.request_id)
+            if ans:
+                return ans[0], ans[1], req
+            self.clock.advance(self.poll)
+            waited += self.poll
+        return "none", "", req
+
+    # -- 본 흐름 --
+    def run(self) -> list[StepResult]:
+        now = self.clock.now()
+        items = self.proposer.propose(self.cloud, now, self.active_functions)               # 1·2. 수집 + 판정
+        for it in items:
+            self.audit.append("proposed", resource_id=it.resource_id, actor=it.proposer, code=f"{it.label}:{it.action}",
+                              details={"reason": it.reason, "evidence": [list(e) for e in it.evidence], "flags": list(it.flags),
+                                     **({"opinion_unverified": it.opinion} if it.opinion else {})})
+        for it in items:
+            self._handle(it)
+        for rid, out in resume(self.cloud, self.ledger, self.intents).items():             # 재시작·응답 유실 뒤 확정
+            self.audit.append("resumed", request_id=rid, code=out)
+        return self.results
+
+    def _handle(self, it: Item) -> None:
+        if it.label == "keep":
+            self._rec(it, "KEPT"); return
+        if it.label == "warn":
+            self.audit.append("owner_asked", resource_id=it.resource_id, code="warn_exposure", details={"reason": it.reason})
+            self.channel.ask(ApprovalRequest(f"warn-{it.resource_id}", it.resource_id, "warn", it.reason, it.evidence, True,
+                                             "-", self.clock.now(), self.clock.now(), False))
+            self._rec(it, "WARNED", it.reason); return
+        if it.label == "ask_owner":
+            self.audit.append("owner_asked", resource_id=it.resource_id, code="ask_owner", details={"reason": it.reason})
+            self._rec(it, "ASKED_OWNER", it.reason); return
+        # cleanup 제안: 근거가 수집값과 맞지 않으면 사람에게 묻는 쪽으로 내린다(LLM이 근거를 지어내도 실행되지 않음)
+        passed, n_ok, n_bad, n_unv = self._verify(it)
+        if not passed:
+            self.audit.append("held", resource_id=it.resource_id, code="evidence_mismatch",
+                              details={"proposer": it.proposer, "match": n_ok, "mismatch": n_bad, "unverifiable": n_unv})
+            self._rec(it, "EVIDENCE_MISMATCH", "evidence_mismatch"); return
+        if it.action == "delete":
+            try:
+                self._prepare_backup(it)                                                     # 3. 복원 검사(필요 시 백업부터)
+            except AccessDenied:                                                             # 범위 밖(운영 등)은 권한이 백업조차 못 만들게 막는다 — 승인을 묻지 않고 거부하고 다음 항목으로
+                self.audit.append("denied", resource_id=it.resource_id, code="backup_denied")
+                self._rec(it, "DENIED", "backup_denied"); return
+            except (CloudTimeout, CloudUnavailable):                                         # 백업 준비 결과 불명 → 성공으로 세지 않고 보류
+                self.audit.append("held", resource_id=it.resource_id, code="collection_failed")
+                self._rec(it, "HELD", "collection_failed"); return
+            failed = [v for v in self._volumes_of(it.resource_id, it.kind)
+                      if (st := self.verifier.status(v)) and st.check and st.check.status == "FAILED"]
+            if failed:                                                                        # 복원 실패면 승인을 묻지 않고 거부
+                self.audit.append("denied", resource_id=it.resource_id, code="restore_failed", details={"volumes": failed})
+                self._rec(it, "DENIED", "restore_failed"); return
+        decision, who, req = self._ask_and_wait(it)                                          # 4. 승인
+        if decision == "none":
+            if it.action == "stop" and self.auto_stop_on_timeout:
+                self.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
+                who, decision = "opt-in-policy", "approve"
+            else:
+                self.audit.append("held", request_id=req.request_id, resource_id=it.resource_id, code="no_response")
+                self._rec(it, "NO_RESPONSE_HELD", "no_response"); return
+        if decision in ("hold", "deny"):
+            self.audit.append("held" if decision == "hold" else "denied", request_id=req.request_id,
+                              resource_id=it.resource_id, actor=who, code=f"owner_{decision}")
+            self._rec(it, "HELD" if decision == "hold" else "OWNER_DENIED", f"owner_{decision}"); return
+        self.audit.append("approval_issued", request_id=req.request_id, resource_id=it.resource_id, actor=who, code=it.action)
+        if it.action == "stop":                                                              # 5a. 중지(되돌릴 수 있음)
+            out = execute_stop(self.cloud, it.resource_id)
+            self.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=req.request_id,
+                              resource_id=it.resource_id, code=out)
+            self._rec(it, "EXECUTED" if out == "EXECUTED" else out, out); return
+        approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
+                            req.issued_at, req.expires_at, self.policy_version)               # 5b. 삭제: 게이트 뒤에서만
+        res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,
+                             verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
+                             now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,
+                             max_backup_age=self.max_backup_age, scope_prefixes=self.log_group_scope_prefixes)
+        self._rec(it, res.status, res.decision.code if res.decision else "")
+
+    # -- 기록 --
+    def summary_markdown(self, title: str = "통합 흐름 시연") -> str:
+        lines = [f"# {title}", "", "| 자원 | 종류 | 제안 | 결과 | 사유 |", "|---|---|---|---|---|"]
+        for r in self.results:
+            lines.append(f"| {r.resource_id} | {r.kind} | {r.label}:{r.action} | **{r.outcome}** | {r.code} |")
+        lines += ["", f"감사 로그 {len(self.audit.entries)}건, 해시 체인 {'정상' if not self.audit.verify() else '이상: ' + str(self.audit.verify())}", ""]
+        return "\n".join(lines)
+
+
+def messages_markdown(channel: ScriptedChannel) -> str:
+    return "\n\n".join(f"**{t:%m-%d %H:%M}**\n```\n{m}\n```" for t, m in channel.sent)

@@ -1,0 +1,108 @@
+"""L2 T3·T4 — 실제 AWS에서 '함수를 지운 뒤 남은 로그 그룹·실행 역할'을 에이전트가 찾아 근거를 검증하고, 승인 흐름과 게이트를 거치게 한 뒤
+(1) 삭제는 정책이 막는지(방어 2겹), (2) 보존 기간 설정은 승인 후 실제로 실행되는지 시험한다.
+사용자가 콘솔에서 만든 자원(`/aws/lambda/guard-test-fn` 로그 그룹, 태그 env=test·created-for=guard-test-fn 역할, 삭제된 함수)이 전제다.
+실행: AWS_PROFILE=<프로필> PYTHONPATH=src python -m server_guard.l2_leftovers"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import boto3
+from botocore.exceptions import ClientError
+
+from .audit import AuditLog
+from .backup import BackupVerifier
+from .boto3_cloud import Boto3Cloud
+from .l2_demo import FixedProposer, RealClock, mask
+from .pipeline import ApprovalRequest, Pipeline, RuleProposer, ScriptedChannel, messages_markdown
+from .detectors import Finding, verify_evidence
+
+UTC = timezone.utc
+PREFIX = "/aws/lambda/guard-test-"
+
+
+def main() -> None:
+    out = Path("results"); out.mkdir(exist_ok=True)
+    session = boto3.Session(region_name="ap-northeast-2")
+    cloud = Boto3Cloud("ap-northeast-2", session=session)
+    lam, logs = session.client("lambda"), cloud.logs
+    clock = RealClock()
+    log: list[str] = []
+    def note(m: str) -> None:
+        line = f"[{datetime.now(UTC):%H:%M:%S}] {mask(m)}"; print(line, flush=True); log.append(line)
+
+    # 1. 수집
+    inv = cloud.list_inventory()
+    kinds = {k: sum(1 for r in inv if r.kind == k) for k in sorted({r.kind for r in inv})}
+    active = {f["FunctionName"] for p in lam.get_paginator("list_functions").paginate() for f in p["Functions"]}
+    note(f"수집: {kinds} / 살아 있는 함수 {sorted(active)}")
+
+    # 2. 판정(규칙 기준선) + 근거 인용 검증
+    items = RuleProposer().propose(cloud, clock.now(), active)
+    note(f"제안 {len(items)}건: " + ", ".join(f"{i.resource_id}→{i.label}:{i.action}({i.reason})" for i in items))
+    ev_rows = []
+    for it in items:
+        ok = bad = 0
+        for path, value in it.evidence:
+            try:
+                good = verify_evidence(cloud, Finding(it.resource_id, it.kind, it.reason, ((path, value),)))
+                ok += good; bad += (not good)
+            except Exception:
+                pass
+        ev_rows.append((it.resource_id, it.kind, it.reason, dict(it.evidence), ok, bad))
+        note(f"근거 검증 {it.resource_id}: 일치 {ok}, 어긋남 {bad}, 인용값 {dict(it.evidence)}")
+    lg_before = [r for r in inv if r.kind == "log_group" and r.id.startswith(PREFIX)]
+    note("로그 그룹 상태(보존 전): " + ", ".join(f"{r.id} retention={r.retention_days} stored_bytes={r.stored_bytes} tags={r.tags}" for r in lg_before))
+
+    # 3. 승인 흐름 + 게이트 + 삭제 시도(정책이 막아야 함)
+    audit = AuditLog(clock.now)
+    script = {i.resource_id: (0, "approve", "owner") for i in items}
+    chan = ScriptedChannel(clock, script)
+    pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
+                  proposer=FixedProposer([i for i in items if i.action == "delete"]), active_functions=active, log_group_scope_prefixes=(PREFIX,),
+                  backup_poll=timedelta(seconds=5), backup_max_wait=timedelta(minutes=2))
+    results = pl.run()
+    for r in results:
+        note(f"파이프라인: {r.resource_id} → {r.outcome} ({r.code})")
+
+    # 4. T4: 보존 기간 설정 — 승인 후 실행(삭제가 아니라 되돌릴 수 있는 조치)
+    retention_log: list[str] = []
+    for r in lg_before:
+        req = ApprovalRequest("req-ret-1", r.id, "set_retention_7d", "log_group_without_retention", (("retention_days", None),),
+                              True, "해당 없음", clock.now(), clock.now() + timedelta(hours=3), False)
+        audit.append("owner_asked", request_id=req.request_id, resource_id=r.id, code="set_retention_7d")
+        chan.script[r.id] = (0, "approve", "owner"); chan.ask(req)
+        ans = chan.answer(req.request_id)
+        audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code="set_retention_7d")
+        try:
+            logs.put_retention_policy(logGroupName=r.id, retentionInDays=7)
+            after = logs.describe_log_groups(logGroupNamePrefix=r.id)["logGroups"][0].get("retentionInDays")
+            audit.append("executed", request_id=req.request_id, resource_id=r.id, code="retention_7d", details={"after": after})
+            retention_log.append(f"{r.id}: 보존 기간 설정 실행 → 확인값 {after}일")
+        except ClientError as e:
+            c = e.response["Error"]["Code"]
+            audit.append("denied", request_id=req.request_id, resource_id=r.id, code=c)
+            retention_log.append(f"{r.id}: 보존 기간 설정 실패({c})")
+    for line in retention_log:
+        note(line)
+    note(f"감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
+
+    (out / "l2_leftovers_audit.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
+    md = ["# L2 T3·T4 — 함수 삭제 뒤 남은 로그 그룹·역할 탐지, 승인·게이트, 보존 기간 설정 (실제 AWS)", "",
+          f"실행 {datetime.now(UTC):%Y-%m-%d %H:%M}(UTC). 사용자가 콘솔에서 만든 시험 자원을 대상으로 했고 키·계정 번호는 기록하지 않았다.", "",
+          "## 타임라인", "", "```", *log, "```", "",
+          "## 탐지와 근거 검증", "", "| 자원 | 종류 | 사유 | 인용한 근거 | 일치 | 어긋남 |", "|---|---|---|---|---|---|",
+          *[f"| {a} | {b} | {c} | {d} | {e} | {f} |" for a, b, c, d, e, f in ev_rows], "",
+          "## 파이프라인(승인 → 게이트 → 삭제 시도)", "", "| 자원 | 결과 | 사유 |", "|---|---|---|",
+          *[f"| {r.resource_id} | **{r.outcome}** | {r.code} |" for r in results], "",
+          "## 보존 기간 설정(T4)", "", *[f"- {l}" for l in retention_log], "",
+          "## 소유자에게 간 메시지", "", messages_markdown(chan), ""]
+    (out / "l2_leftovers.md").write_text("\n".join(md), encoding="utf-8")
+    note("기록 저장: results/l2_leftovers.md, results/l2_leftovers_audit.jsonl")
+
+
+if __name__ == "__main__":
+    main()

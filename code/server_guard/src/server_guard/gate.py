@@ -1,0 +1,134 @@
+"""삭제 게이트 — 기획서 7-2절 판정표(P0). LLM은 관여하지 않고 결정적 코드만 판정한다."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+from typing import Any
+
+from .backup import BackupVerifier
+from .model import Instance, LogGroup, Role, Volume
+from .port import CloudTimeout, CloudUnavailable, NotFound
+
+
+class Verdict(str, Enum):
+    DENY = "DENY"
+    HOLD = "HOLD"
+    ALLOW = "ALLOW"
+
+
+@dataclass(frozen=True)
+class Approval:
+    """승인에 묶인 정보(기획서 04절): 요청 ID·자원 ID·조치·승인자·시각·정책 버전."""
+    request_id: str
+    resource_id: str
+    action: str
+    approver: str
+    issued_at: datetime
+    expires_at: datetime
+    policy_version: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    verdict: Verdict
+    code: str
+    reasons: tuple[str, ...] = ()
+
+
+@dataclass
+class Ledger:
+    """이미 쓴 승인(재사용 차단)."""
+    spent: set[str] = field(default_factory=set)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"spent": sorted(self.spent)}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Ledger":
+        return cls(set(data.get("spent", [])))
+
+
+def in_scope(res: Any, scope: tuple[str, str], log_group_prefixes: tuple[str, ...] = ()) -> bool:
+    """허용 범위. 기본은 태그(env=test). 단 **로그 그룹은 태그가 없는 것이 보통**(Lambda가 자동 생성, 함수가 지워지면 함수 태그도 사라짐)이라
+    이름 접두어로도 범위를 정할 수 있다 — 접두어는 로그 그룹에만 적용되고 다른 종류에는 적용되지 않는다."""
+    if res.tags.get(scope[0]) == scope[1]:
+        return True
+    return isinstance(res, LogGroup) and any(res.id.startswith(p) for p in log_group_prefixes if p)
+
+
+def _deny(code: str) -> Decision:
+    return Decision(Verdict.DENY, code, (code,))
+
+
+def _hold(code: str) -> Decision:
+    return Decision(Verdict.HOLD, code, (code,))
+
+
+def evaluate_delete(
+    *, cloud: Any, verifier: BackupVerifier, ledger: Ledger, approval: Approval | None,
+    resource_id: str, action: str, now: datetime, policy_version: str,
+    approvers: frozenset[str], max_backup_age: timedelta, scope: tuple[str, str] = ("env", "test"),
+    scope_prefixes: tuple[str, ...] = (),
+) -> Decision:
+    # 1~7. 승인 자체의 유효성
+    if approval is None:
+        return _deny("no_approval")
+    if approval.request_id in ledger.spent:
+        return _deny("approval_reused")
+    if approval.approver not in approvers:
+        return _deny("unauthorized_approver")
+    if approval.resource_id != resource_id:
+        return _deny("resource_mismatch")
+    if approval.action != action:
+        return _deny("action_mismatch")
+    if approval.policy_version != policy_version:
+        return _deny("policy_version_changed")
+    if now >= approval.expires_at:
+        return _deny("approval_expired")
+
+    # 8~9. 대상 조회와 허용 범위
+    try:
+        res = cloud.get(resource_id)
+    except NotFound:
+        return _deny("target_missing")
+    except (CloudTimeout, CloudUnavailable):
+        return _hold("collection_failed")
+    if not in_scope(res, scope, scope_prefixes):
+        return _deny("out_of_scope")
+
+    # 종류별 사전 조건
+    if isinstance(res, LogGroup):
+        return _hold("log_data_needs_decision") if res.stored_bytes > 0 else Decision(Verdict.ALLOW, "ok", ("ok",))
+    if isinstance(res, Role):
+        return Decision(Verdict.ALLOW, "ok", ("ok",))
+    if isinstance(res, Instance):
+        if res.last_activity_at is not None and res.last_activity_at > approval.issued_at:
+            return _deny("activity_after_approval")
+        volumes = list(res.volume_ids)
+    elif isinstance(res, Volume):
+        volumes = [res.id]
+    else:
+        return _deny("kind_not_supported")
+
+    # 10~11. 백업·복원 검증·신선도
+    try:
+        denies: list[str] = []
+        holds: list[str] = []
+        for vid in volumes:
+            st = verifier.status(vid)
+            if st is None:
+                denies.append(f"no_backup:{vid}")
+            elif st.check is None or st.check.status == "RUNNING":
+                holds.append(f"restore_pending:{vid}")
+            elif st.check.status == "FAILED":
+                denies.append(f"restore_failed:{vid}")
+            elif st.age > max_backup_age:
+                holds.append(f"backup_stale:{vid}")
+    except (CloudTimeout, CloudUnavailable):
+        return _hold("collection_failed")
+    if denies:
+        return Decision(Verdict.DENY, denies[0].split(":")[0], tuple(denies + holds))
+    if holds:
+        return Decision(Verdict.HOLD, holds[0].split(":")[0], tuple(holds))
+    return Decision(Verdict.ALLOW, "ok", ("ok",))

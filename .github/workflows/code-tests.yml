@@ -1,0 +1,40 @@
+name: code-tests
+
+# code/ 가 바뀐 PR에서만 돈다. 기존 `checks`(문서 검사)와 별개이며, 필수 검사로 지정할지는 저장소 관리자가 정한다.
+# 가짜 자격증명과 moto로만 시험한다. 실제 AWS·GCP를 호출하지 않는다.
+on:
+  pull_request:
+    paths:
+      - "code/**"
+      - ".github/workflows/code-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "code/**"
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: code/server_guard
+    env:
+      AWS_ACCESS_KEY_ID: testing
+      AWS_SECRET_ACCESS_KEY: testing
+      AWS_SESSION_TOKEN: testing
+      AWS_DEFAULT_REGION: ap-northeast-2
+      AWS_CONFIG_FILE: /nonexistent
+      AWS_SHARED_CREDENTIALS_FILE: /nonexistent
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+      - name: "시험 (기대 - 223 통과, 4 건너뜀: a2a·mcp 미설치)"
+        run: PYTHONPATH=src python -m pytest

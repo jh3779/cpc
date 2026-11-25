@@ -1,0 +1,328 @@
+"""L1 어댑터 — boto3로 AWS(시험에서는 moto)에 같은 CloudPort 모양으로 말한다.
+
+주의: 이 어댑터는 실제 AWS에 연결할 수도 있는 코드이지만, 이 저장소의 시험은 moto 안에서만 돌리며
+자격증명도 가짜만 쓴다. 실제 연결(L2)은 별도 승인·최소 권한 키가 있을 때만 한다.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable
+
+import functools
+
+import boto3
+from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
+
+from .model import Event, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume
+from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, ResourceInUse
+
+
+class Boto3Cloud:
+    def __init__(self, region: str = "ap-northeast-2", session: Any | None = None,
+                 activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14)) -> None:
+        s = session or boto3.Session(region_name=region)
+        self.region = region
+        self.ec2, self.logs, self.iam = s.client("ec2"), s.client("logs"), s.client("iam")
+        self.cw = s.client("cloudwatch")
+        self.ssm = s.client("ssm")
+        self.rbin = s.client("rbin")
+        self.activity_cpu_threshold, self.activity_lookback = activity_cpu_threshold, activity_lookback
+        self._checks: dict[str, RestoreCheck] = {}
+
+    # ---- 삭제 취소 기능(EBS Recycle Bin) 규칙 조회: 승인 요청에 "삭제하면 복구 가능한가"를 근거로 보이기 위한 읽기 전용 조회 ----
+    def recycle_bin_rules(self) -> list[dict[str, Any]]:
+        """계정의 Recycle Bin 보존 규칙(EBS_VOLUME·EBS_SNAPSHOT·EC2_IMAGE). 규칙이 없으면 삭제는 영구 삭제다. 조회가 거부되면 AccessDenied.
+        규칙은 태그 범위일 수 있으나 여기서는 범위 일치를 확인하지 않는다(⚠ 있다/없다만 안내)."""
+        out: list[dict[str, Any]] = []
+        try:
+            for rt in ("EBS_VOLUME", "EBS_SNAPSHOT", "EC2_IMAGE"):
+                token: str | None = None
+                while True:
+                    kw: dict[str, Any] = {"ResourceType": rt}
+                    if token:
+                        kw["NextToken"] = token
+                    r = self.rbin.list_rules(**kw)
+                    for rule in r.get("Rules", []):
+                        per = rule.get("RetentionPeriod", {})
+                        out.append({"resource_type": rt, "retention_days": per.get("RetentionPeriodValue"),
+                                    "unit": per.get("RetentionPeriodUnit", "DAYS")})
+                    token = r.get("NextToken")
+                    if not token:
+                        break
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
+        return out
+
+    # ---- 변환 ----
+    @staticmethod
+    def _tags(items: list[dict[str, str]] | None) -> dict[str, str]:
+        return {t["Key"]: t["Value"] for t in items or []}
+
+    def _last_activity(self, instance_id: str, launch: datetime) -> datetime | None:
+        """CloudWatch CPU로 마지막 활동 시각을 추정한다(방치 판정의 유일한 신호 — 정책 v03의 cloudwatch 조회 권한 필요).
+        - 지표 조회가 거부되거나 데이터포인트가 전혀 없으면 None(추정하지 않는다 → 탐지기가 후보로 올리지 않음)
+        - 임계값 이상인 가장 최근 구간의 시각 / 조회 기간 내 활동이 없으면 max(시작 시각, 조회 기간 시작)(= 적어도 그만큼 방치)"""
+        now = datetime.now(timezone.utc)
+        try:
+            r = self.cw.get_metric_statistics(
+                Namespace="AWS/EC2", MetricName="CPUUtilization", Dimensions=[{"Name": "InstanceId", "Value": instance_id}],
+                StartTime=now - self.activity_lookback, EndTime=now, Period=3600, Statistics=["Average"])
+        except ClientError:
+            return None
+        points = r.get("Datapoints", [])
+        if not points:
+            return None
+        active = [p["Timestamp"] for p in points if p["Average"] >= self.activity_cpu_threshold]
+        floor = max(launch, now - self.activity_lookback)
+        return max(active) if active else floor
+
+    def _instances(self) -> list[Instance]:
+        out: list[Instance] = []
+        for page in self.ec2.get_paginator("describe_instances").paginate():
+            for rsv in page["Reservations"]:
+                for i in rsv["Instances"]:
+                    if i["State"]["Name"] == "terminated":
+                        continue
+                    vols = [b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b]
+                    state = i["State"]["Name"]
+                    last = self._last_activity(i["InstanceId"], i["LaunchTime"]) if state == "running" else None
+                    sgs = sorted({g["GroupId"] for g in i.get("SecurityGroups", [])}
+                                 | {g["GroupId"] for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])})
+                    out.append(Instance(id=i["InstanceId"], tags=self._tags(i.get("Tags")),
+                                        created_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last,
+                                        instance_type=i.get("InstanceType", ""), public_ip="PublicIpAddress" in i,
+                                        image_id=i.get("ImageId", ""), security_group_ids=sgs))
+        return out
+
+    def _volumes(self) -> list[Volume]:
+        out: list[Volume] = []
+        for page in self.ec2.get_paginator("describe_volumes").paginate():
+            for v in page["Volumes"]:
+                att = v.get("Attachments") or []
+                out.append(Volume(id=v["VolumeId"], tags=self._tags(v.get("Tags")), created_at=v["CreateTime"],
+                                  size_gb=v["Size"], state=v["State"], az=v["AvailabilityZone"],
+                                  attached_to=att[0]["InstanceId"] if att else None))
+        return out
+
+    def _snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
+        kw: dict[str, Any] = {"OwnerIds": ["self"]}
+        if volume_id:
+            kw["Filters"] = [{"Name": "volume-id", "Values": [volume_id]}]
+        out: list[Snapshot] = []
+        for s in self.ec2.describe_snapshots(**kw)["Snapshots"]:
+            out.append(Snapshot(id=s["SnapshotId"], tags=self._tags(s.get("Tags")), created_at=s["StartTime"],
+                                volume_id=s.get("VolumeId", ""),
+                                state="completed" if s["State"] == "completed" else "pending"))
+        return out
+
+    def _log_groups(self) -> list[LogGroup]:
+        out: list[LogGroup] = []
+        for page in self.logs.get_paginator("describe_log_groups").paginate():
+            for g in page["logGroups"]:
+                out.append(LogGroup(id=g["logGroupName"], tags={},
+                                    created_at=datetime.fromtimestamp(g["creationTime"] / 1000, tz=timezone.utc),
+                                    retention_days=g.get("retentionInDays"), stored_bytes=g.get("storedBytes", 0)))
+        return out
+
+    def _roles(self) -> list[Role]:
+        out: list[Role] = []
+        for page in self.iam.get_paginator("list_roles").paginate():
+            for r in page["Roles"]:
+                tags = self._tags(self.iam.list_role_tags(RoleName=r["RoleName"]).get("Tags"))
+                out.append(Role(id=r["RoleName"], tags=tags, created_at=r["CreateDate"]))
+        return out
+
+    # ---- CloudPort ----
+    def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
+        wanted = set(kinds) if kinds is not None else None
+        parts = {"instance": self._instances, "volume": self._volumes, "snapshot": self._snapshots,
+                 "log_group": self._log_groups, "role": self._roles}
+        out: list[Resource] = []
+        for kind, fn in parts.items():
+            if wanted is None or kind in wanted:
+                out.extend(fn())
+        return out
+
+    def get(self, resource_id: str) -> Resource:
+        for r in self.list_inventory():
+            if r.id == resource_id:
+                return r
+        raise NotFound(resource_id)
+
+    def lookup_events(self, since: datetime, until: datetime | None = None,
+                      names: Iterable[str] | None = None) -> list[Event]:
+        raise NotSupported("moto에서는 CloudTrail 생성 이력을 시험하지 않는다(L2에서 실측 필요)")
+
+    def stop(self, resource_id: str) -> None:
+        self.ec2.stop_instances(InstanceIds=[resource_id])
+
+    def start(self, resource_id: str) -> None:
+        self.ec2.start_instances(InstanceIds=[resource_id])
+
+    def set_tag(self, resource_id: str, key: str, value: str) -> None:
+        if resource_id.startswith(("i-", "vol-", "snap-")):
+            self.ec2.create_tags(Resources=[resource_id], Tags=[{"Key": key, "Value": value}])
+        elif not resource_id.startswith("/"):
+            self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
+        else:
+            raise NotSupported("로그 그룹 태그는 이 어댑터에서 다루지 않는다")
+
+    def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
+        kw: dict[str, Any] = {"VolumeId": volume_id}
+        if tags:   # 빈 태그 목록은 거부될 수 있어 태그가 있을 때만 넘긴다
+            kw["TagSpecifications"] = [{"ResourceType": "snapshot",
+                                        "Tags": [{"Key": k, "Value": v} for k, v in tags.items()]}]
+        return self.ec2.create_snapshot(**kw)["SnapshotId"]
+
+    def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
+        return self._snapshots(volume_id)
+
+    def start_restore_check(self, snapshot_id: str) -> str:
+        """얕은 검증(L2와 같은 수준): 스냅샷이 completed인지, 같은 크기 볼륨을 만들 수 있는지 확인하고 지운다."""
+        tid = f"task-{uuid.uuid4().hex[:8]}"
+        snaps = self.ec2.describe_snapshots(SnapshotIds=[snapshot_id])["Snapshots"]
+        if not snaps or snaps[0]["State"] != "completed":
+            self._checks[tid] = RestoreCheck("FAILED", "shallow", "snapshot_not_completed")
+            return tid
+        s = snaps[0]
+        az = f"{self.region}a"
+        try:
+            vol = self.ec2.create_volume(
+                SnapshotId=snapshot_id, AvailabilityZone=az, Size=s["VolumeSize"],
+                TagSpecifications=[{"ResourceType": "volume", "Tags": [   # 정책 v02: 태그 없이는 생성·삭제 모두 거부
+                    {"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"}]}])
+            state = self.ec2.describe_volumes(VolumeIds=[vol["VolumeId"]])["Volumes"][0]["State"]
+            self.ec2.delete_volume(VolumeId=vol["VolumeId"])
+            ok = state in ("available", "creating")
+            self._checks[tid] = RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"volume_{state}")
+        except ClientError as exc:
+            self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
+        return tid
+
+    def restore_check_status(self, task_id: str) -> RestoreCheck:
+        if task_id not in self._checks:
+            raise NotFound(task_id)
+        return self._checks[task_id]
+
+    def delete(self, resource_id: str) -> None:
+        if resource_id.startswith("i-"):
+            self.ec2.terminate_instances(InstanceIds=[resource_id])
+        elif resource_id.startswith("vol-"):
+            self.ec2.delete_volume(VolumeId=resource_id)
+        elif resource_id.startswith("snap-"):
+            self.ec2.delete_snapshot(SnapshotId=resource_id)
+        elif resource_id.startswith("/"):
+            self.logs.delete_log_group(logGroupName=resource_id)
+        else:
+            for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
+                self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
+            self.iam.delete_role(RoleName=resource_id)
+
+    def create(self, spec: ResourceSpec) -> str:
+        """시작 단계 템플릿이 쓰는 생성(L1). 태그는 생성과 동시에 붙인다.
+        인스턴스 구성: IMDSv2 필수, **공인 IP는 params.public_ip(기본 False)에 따라 네트워크 인터페이스에서 명시**한다(설정이 없으면 기본 서브넷이
+        공인 IP를 붙인다 — moto 실측). 이미지는 params.image_id, 없으면 SSM 파라미터(Amazon Linux 2023 최신)로 고르고 **못 읽으면 임의 이미지로
+        대신하지 않고 NotSupported**. 서브넷은 params.subnet_id, 없으면 기본 서브넷. 보안 그룹은 params.security_group_id를 그대로 적용하며
+        **자동으로 만들지 않는다**(지정이 없으면 계정 기본 SG). 함수(Lambda) 생성은 이 어댑터에서 시험하지 않는다."""
+        p = spec.params
+        tags = [{"Key": k, "Value": v} for k, v in spec.tags.items()]   # moto는 빈 태그 목록을 거부 → 있을 때만 넘긴다
+
+        def tag_spec(rtype: str) -> list[dict[str, Any]]:
+            return [{"ResourceType": rtype, "Tags": tags}] if tags else []
+
+        if spec.kind == "volume":
+            return self.ec2.create_volume(AvailabilityZone=p.get("az", f"{self.region}a"), Size=int(p.get("size_gb", 8)),
+                                          VolumeType="gp3", TagSpecifications=tag_spec("volume"))["VolumeId"]
+        if spec.kind == "instance":
+            nic: dict[str, Any] = {"DeviceIndex": 0, "AssociatePublicIpAddress": bool(p.get("public_ip", False)),
+                                   "SubnetId": p.get("subnet_id") or self._default_subnet()}
+            if p.get("security_group_id"):
+                nic["Groups"] = [p["security_group_id"]]
+            kw: dict[str, Any] = {"ImageId": p.get("image_id") or self._latest_image(),
+                                  "InstanceType": p.get("instance_type", "t3.micro"), "MinCount": 1,
+                                  "MaxCount": 1, "MetadataOptions": {"HttpTokens": "required"}, "NetworkInterfaces": [nic],
+                                  "TagSpecifications": tag_spec("instance") + tag_spec("volume")}
+            if p.get("data_volume_gb"):
+                kw["BlockDeviceMappings"] = [{"DeviceName": "/dev/sdf", "Ebs": {
+                    "VolumeSize": int(p["data_volume_gb"]), "VolumeType": "gp3", "DeleteOnTermination": False}}]
+            return self.ec2.run_instances(**kw)["Instances"][0]["InstanceId"]
+        if spec.kind == "log_group":
+            self.logs.create_log_group(logGroupName=spec.name, **({"tags": spec.tags} if spec.tags else {}))
+            if p.get("retention_days"):
+                self.logs.put_retention_policy(logGroupName=spec.name, retentionInDays=int(p["retention_days"]))
+            return spec.name
+        if spec.kind == "role":
+            trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"},
+                                                             "Action": "sts:AssumeRole"}]}
+            self.iam.create_role(RoleName=spec.name, AssumeRolePolicyDocument=json.dumps(trust), Tags=tags)
+            return spec.name
+        raise NotSupported(f"{spec.kind} 생성은 이 어댑터에서 다루지 않는다")
+
+    _AL2023_PARAM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+
+    def _latest_image(self) -> str:
+        """Amazon Linux 2023 최신 이미지(SSM 공개 파라미터). 못 읽으면 임의 이미지로 대신하지 않는다."""
+        try:
+            return self.ssm.get_parameter(Name=self._AL2023_PARAM)["Parameter"]["Value"]
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code in _DENIED:
+                raise AccessDenied(code) from exc
+            raise NotSupported(f"이미지 파라미터를 읽지 못해({code}) 이미지를 고를 수 없다. params.image_id가 필요하다") from exc
+
+    def _default_subnet(self) -> str:
+        subs = self.ec2.describe_subnets(Filters=[{"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
+        if not subs:
+            raise NotSupported("기본 서브넷이 없다. params.subnet_id가 필요하다")
+        return sorted(s["SubnetId"] for s in subs)[0]
+
+
+_DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess", "AuthFailure"}
+_BUSY = {"VolumeInUse", "DependencyViolation", "DeleteConflict", "ResourceInUseException", "IncorrectState",
+         "IncorrectInstanceState", "InvalidInstanceID.NotFound_state"}   # 상태가 맞지 않아 조치할 수 없음(예: 이미 종료 중)
+_EXISTS = {"ResourceAlreadyExistsException", "EntityAlreadyExists", "EntityAlreadyExistsException"}
+_THROTTLE = {"Throttling", "ThrottlingException", "RequestLimitExceeded", "ServiceUnavailable", "InternalError",
+             "InternalFailure", "RequestThrottled", "LimitExceededException"}
+
+
+def _translate(exc: Exception) -> Exception | None:
+    """botocore 예외를 CloudPort 예외로 바꾼다. 실행기·게이트는 CloudPort 예외만 안다(바꾸지 않으면 거부·장애가 예외로 새어 나간다)."""
+    if isinstance(exc, ClientError):
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code in _DENIED:
+            return AccessDenied(code)
+        if code in _BUSY:
+            return ResourceInUse(code)
+        if code in _EXISTS:
+            return AlreadyExists(code)
+        if code in _THROTTLE:
+            return CloudUnavailable(code)
+        if code.endswith((".NotFound", "NotFoundException")) or code in ("NoSuchEntity", "ResourceNotFoundException"):
+            return NotFound(code)
+        return None
+    if isinstance(exc, ReadTimeoutError):
+        return CloudTimeout("read_timeout")         # 요청이 반영됐는지 알 수 없다
+    if isinstance(exc, (ConnectTimeoutError, EndpointConnectionError)):
+        return CloudUnavailable("connect_failed")   # 요청이 닿지 않았다
+    return None
+
+
+def _wrap(fn):
+    @functools.wraps(fn)
+    def inner(self, *a, **kw):
+        try:
+            return fn(self, *a, **kw)
+        except Exception as exc:
+            mapped = _translate(exc)
+            if mapped is None:
+                raise
+            raise mapped from exc
+    return inner
+
+
+for _name in METHODS:
+    if hasattr(Boto3Cloud, _name):
+        setattr(Boto3Cloud, _name, _wrap(getattr(Boto3Cloud, _name)))

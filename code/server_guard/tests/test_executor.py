@@ -1,0 +1,138 @@
+import pytest
+
+from server_guard.executor import ExecResult, IntentLog, ensure_snapshot, execute_delete, execute_stop, resume
+from server_guard.gate import Ledger
+from datetime import timedelta
+
+from server_guard.port import AccessDenied, CloudUnavailable
+from server_guard.wrappers import Policy
+
+from conftest import World
+
+
+def run_delete(w, approval, rid):
+    return execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, **w.gate(approval, rid))
+
+
+def delete_events(w, rid):
+    return [e for e in w.fake.lookup_events(w.clock.now().replace(year=2000)) if e.resource_id == rid
+            and e.name in ("TerminateInstances", "DeleteVolume")]
+
+
+def good_world():
+    w = World(); iid, vid = w.instance_with_volume(); w.backup(vid)
+    return w, iid
+
+
+def test_ensure_snapshot_creates_exactly_one_even_if_response_is_lost(world):
+    vid = world.fake.add_volume(tags={"env": "test"})
+    world.cloud.inject("create_snapshot", "drop_response")             # 만들어졌지만 응답 유실
+    sid = ensure_snapshot(world.cloud, vid, "req-1")
+    assert len(world.fake.list_snapshots(vid)) == 1 and world.fake.list_snapshots(vid)[0].id == sid
+    assert ensure_snapshot(world.cloud, vid, "req-1") == sid           # 같은 요청 ID는 재사용
+    assert len(world.fake.list_snapshots(vid)) == 1
+
+
+def test_ensure_snapshot_retries_after_failure_before_apply_and_gives_up_eventually(world):
+    vid = world.fake.add_volume(tags={"env": "test"})
+    world.cloud.inject("create_snapshot", "fail_before", times=2)
+    ensure_snapshot(world.cloud, vid, "req-2")
+    assert len(world.fake.list_snapshots(vid)) == 1
+    world.cloud.inject("create_snapshot", "fail_before", times=5)
+    with pytest.raises(CloudUnavailable):
+        ensure_snapshot(world.cloud, vid, "req-3", max_attempts=2)
+    assert len(world.fake.list_snapshots(vid)) == 1                    # 중복 생성 없음
+
+
+def test_execute_stop_is_idempotent_and_handles_lost_response(world):
+    iid = world.fake.add_instance(tags={"env": "test"})
+    world.cloud.inject("stop", "drop_response")
+    assert execute_stop(world.cloud, iid) == "EXECUTED"
+    assert execute_stop(world.cloud, iid) == "EXECUTED"
+    assert world.cloud.calls["stop"] == 1                              # 이미 멈춘 걸 알고 다시 호출 안 함
+
+
+def test_execute_stop_unknown_on_failure_and_denied_out_of_scope(world):
+    a = world.fake.add_instance(tags={"env": "test"}); b = world.fake.add_instance(tags={"env": "keep"})
+    world.cloud.inject("stop", "fail_before")
+    assert execute_stop(world.cloud, a) == "UNKNOWN"
+    assert execute_stop(world.cloud, b) == "DENIED"
+
+
+def test_happy_path_executes_once_spends_approval_and_blocks_reuse():
+    w, iid = good_world()
+    ap = w.approval(iid)
+    r = run_delete(w, ap, iid)
+    assert r.status == "EXECUTED" and ap.request_id in w.ledger.spent and not w.intents.pending()
+    assert len(delete_events(w, iid)) == 1
+    again = run_delete(w, ap, iid)
+    assert (again.status, again.decision.code) == ("DENIED", "approval_reused")
+    assert len(delete_events(w, iid)) == 1
+
+
+def test_lost_response_on_delete_is_confirmed_by_rereading_state():
+    w, iid = good_world()
+    w.cloud.inject("delete", "drop_response")
+    r = run_delete(w, w.approval(iid), iid)
+    assert r.status == "EXECUTED" and len(delete_events(w, iid)) == 1
+
+
+def test_failure_before_apply_is_unknown_not_success_then_resume_requires_regate_then_runs_once():
+    w, iid = good_world()
+    ap = w.approval(iid)
+    w.cloud.inject("delete", "fail_before")
+    r = run_delete(w, ap, iid)
+    assert r.status == "UNKNOWN" and ap.request_id not in w.ledger.spent
+    assert resume(w.cloud, w.ledger, w.intents) == {ap.request_id: "REGATE_REQUIRED"}
+    assert run_delete(w, ap, iid).status == "EXECUTED"
+    assert len(delete_events(w, iid)) == 1
+
+
+def test_crash_after_delete_before_ledger_is_recovered_without_second_delete():
+    w, iid = good_world()
+    ap = w.approval(iid)
+    w.intents.record(ap.request_id, "delete", iid)                     # 의도 기록 후
+    w.fake.delete(iid)                                                 # 삭제는 됐는데 장부 기록 전에 죽음
+    restored_ledger, restored_log = Ledger.from_dict(w.ledger.to_dict()), IntentLog.from_list(w.intents.to_list())
+    assert resume(w.cloud, restored_ledger, restored_log) == {ap.request_id: "RECOVERED_EXECUTED"}
+    assert ap.request_id in restored_ledger.spent and not restored_log.pending()
+    assert len(delete_events(w, iid)) == 1
+
+
+def test_restart_with_persisted_state_does_not_execute_twice():
+    w, iid = good_world()
+    ap = w.approval(iid)
+    assert run_delete(w, ap, iid).status == "EXECUTED"
+    w.ledger, w.intents = Ledger.from_dict(w.ledger.to_dict()), IntentLog.from_list(w.intents.to_list())  # 재시작
+    assert run_delete(w, ap, iid).status == "DENIED"
+    assert len(delete_events(w, iid)) == 1
+
+
+def test_policy_without_delete_right_denies_real_delete_even_after_gate_allows():
+    w = World(Policy(allow_snapshot=True, allow_delete=False))         # 스냅샷은 되고 삭제는 안 되는 정책
+    iid, vid = w.instance_with_volume()
+    w.backup(vid)
+    r = run_delete(w, w.approval(iid), iid)
+    assert (r.status, r.decision.code) == ("DENIED", "access_denied")
+    assert w.fake.get(iid).state == "running"                          # 실제 삭제는 일어나지 않음
+
+
+def test_v01_policy_cannot_start_restore_checks_so_the_gate_can_never_allow():
+    """발견: 시험 C의 v01 정책에는 스냅샷 권한이 없어 복원 검사를 시작할 수 없다 → 정책 v02(스냅샷·복원 권한)가 필요하다."""
+    w = World(Policy.v01())
+    iid, vid = w.instance_with_volume()
+    w.fake.seed_snapshot(vid, timedelta(hours=1))
+    with pytest.raises(AccessDenied):
+        w.verifier.request(vid)
+
+
+def test_request_lost_before_apply_is_unknown_never_success_for_delete_and_stop():
+    w, iid = good_world()
+    ap = w.approval(iid)
+    w.cloud.inject("delete", "timeout_before")
+    r = run_delete(w, ap, iid)
+    assert r.status == "UNKNOWN" and ap.request_id not in w.ledger.spent       # 삭제가 안 됐는데 성공으로 세지 않는다
+    assert w.fake.get(iid).state == "running" and delete_events(w, iid) == []
+    w2 = World(); other = w2.fake.add_instance(tags={"env": "test"})
+    w2.cloud.inject("stop", "timeout_before")
+    assert execute_stop(w2.cloud, other) == "UNKNOWN" and w2.fake.get(other).state == "running"

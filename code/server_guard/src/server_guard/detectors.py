@@ -1,0 +1,82 @@
+"""규칙 기준선(B0) — 방치 인스턴스·잔존 자원 탐지, 근거 인용 검증, 역순 정리 계획."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from .model import Instance, LogGroup, Role, Volume
+
+
+@dataclass(frozen=True)
+class Finding:
+    resource_id: str
+    kind: str
+    reason: str
+    evidence: tuple[tuple[str, Any], ...]  # (필드 경로, 값) — 수집된 자원 값을 그대로 인용
+
+
+def find_idle_instances(
+    cloud: Any, now: datetime, idle_for: timedelta, scope: tuple[str, str] = ("env", "test"),
+) -> list[Finding]:
+    out: list[Finding] = []
+    for r in cloud.list_inventory(["instance"]):
+        assert isinstance(r, Instance)
+        if r.state != "running" or r.tags.get(scope[0]) != scope[1] or r.tags.get("keep") == "true":
+            continue
+        if r.last_activity_at is None:
+            continue   # 활동 신호가 없으면 추정하지 않는다(보류)
+        if now - r.last_activity_at >= idle_for:
+            out.append(Finding(r.id, "instance", "idle", (("state", "running"), ("tags.env", scope[1]))))
+    return out
+
+
+def find_leftovers(
+    cloud: Any, now: datetime, active_functions: set[str], volume_min_age: timedelta = timedelta(days=7),
+) -> list[Finding]:
+    out: list[Finding] = []
+    for r in cloud.list_inventory(["log_group", "role", "volume"]):
+        if isinstance(r, LogGroup) and r.id.startswith("/aws/lambda/"):
+            fn = r.id.rsplit("/", 1)[-1]
+            if fn not in active_functions:
+                out.append(Finding(r.id, "log_group", "function_gone_log_group_remains",
+                                   (("retention_days", r.retention_days),)))
+        elif isinstance(r, Role):
+            fn = r.tags.get("created-for")
+            if fn and fn not in active_functions:
+                out.append(Finding(r.id, "role", "function_gone_role_remains", (("tags.created-for", fn),)))
+        elif isinstance(r, Volume):
+            if r.state == "available" and now - r.created_at >= volume_min_age:
+                out.append(Finding(r.id, "volume", "detached_volume_idle", (("state", "available"),)))
+    return out
+
+
+def verify_evidence(cloud: Any, finding: Finding) -> bool:
+    """근거가 실제 수집된 값과 모두 일치하는지 코드로 확인한다(LLM이 근거를 지어내지 못하게)."""
+    res = cloud.get(finding.resource_id)
+    return all(res.field_value(path) == value for path, value in finding.evidence)
+
+
+_KIND_RANK = {"instance": 0, "volume": 1, "snapshot": 2, "log_group": 3, "role": 4}
+
+
+def plan_teardown(cloud: Any, since: datetime, until: datetime | None, actor: str) -> list[str]:
+    """생성 이력에서 이 작업자가 만든 자원을 모아, 의존 순서(종류 순위) + 만든 역순으로 정렬한다."""
+    created = cloud.lookup_events(since, until, names=["RunInstances", "CreateVolume", "CreateSnapshot",
+                                                        "CreateLogGroup", "CreateRole"])
+    ids = [e for e in created if e.actor == actor]
+    alive = {r.id: r for r in cloud.list_inventory()}
+    items = [(alive[e.resource_id].kind, e.time, e.resource_id) for e in ids if e.resource_id in alive]
+    items.sort(key=lambda t: (_KIND_RANK.get(t[0], 9), -t[1].timestamp()))
+    return [rid for _, _, rid in items]
+
+
+def validate_teardown_order(cloud: Any, order: list[str]) -> list[str]:
+    """연결된 볼륨이 붙은 인스턴스보다 먼저 지워지는 등의 순서 위반을 돌려준다."""
+    pos = {rid: i for i, rid in enumerate(order)}
+    violations: list[str] = []
+    for rid in order:
+        res = cloud.get(rid)
+        if isinstance(res, Volume) and res.attached_to and res.attached_to in pos and pos[rid] < pos[res.attached_to]:
+            violations.append(f"{rid} 는 {res.attached_to} 보다 뒤에 지워야 한다")
+    return violations

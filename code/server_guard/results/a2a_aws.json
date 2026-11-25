@@ -1,0 +1,726 @@
+{
+ "meta": {
+  "started": "2026-11-19 03:14:37",
+  "reps": 3,
+  "elapsed": 22.334413917036727,
+  "volumes_total": 22,
+  "volumes_cumulative": 22,
+  "sweep": {
+   "remaining": 0,
+   "remaining_ids": [],
+   "deleted": [],
+   "denied": null,
+   "account_total": 1,
+   "other_ids": [
+    "vol-0f4ba841bfa3879a8"
+   ]
+  },
+  "denied": null,
+  "aborted": null,
+  "superseded": {
+   "restart_poll": [
+    {
+     "cond": "restart_poll",
+     "rep": 1,
+     "run_id": "u688rj",
+     "fault": "service_restart",
+     "mode": "aws_poll",
+     "seconds": 5.28,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 4,
+     "http_sent": 14,
+     "posts_received": 3,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": null,
+     "restore_s_observer": 1.95,
+     "allow_after_available_s": 3.15,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.156
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    },
+    {
+     "cond": "restart_poll",
+     "rep": 2,
+     "run_id": "nr6e84",
+     "fault": "service_restart",
+     "mode": "aws_poll",
+     "seconds": 2.91,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 8,
+     "posts_received": 7,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": 2.02,
+     "restore_s_observer": 1.69,
+     "allow_after_available_s": 0.57,
+     "state_at_fault": null,
+     "fault_midcheck": false,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 6,
+       "lag_s": 1.605
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "(장애 주입 전에 끝남)",
+     "errors": {},
+     "aws_denied": null
+    },
+    {
+     "cond": "restart_poll",
+     "rep": 3,
+     "run_id": "olesjo",
+     "fault": "service_restart",
+     "mode": "aws_poll",
+     "seconds": 5.27,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 4,
+     "http_sent": 14,
+     "posts_received": 3,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": null,
+     "restore_s_observer": 1.94,
+     "allow_after_available_s": 3.11,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.155
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    }
+   ]
+  },
+  "prior_batch_meta": {
+   "started": "2026-11-19 03:12:02",
+   "elapsed": 82.99104337510653,
+   "volumes_total": 18
+  },
+  "sweep_during_batches": {
+   "remaining": 0,
+   "remaining_ids": [],
+   "deleted": [],
+   "denied": null
+  }
+ },
+ "conditions": [
+  {
+   "cond": "baseline",
+   "fault": "none",
+   "mode": "aws_poll",
+   "label": "무장애 · AWS 기반 서비스(aws_poll)",
+   "runs": [
+    {
+     "cond": "baseline",
+     "rep": 1,
+     "run_id": "l433bn",
+     "fault": "none",
+     "mode": "aws_poll",
+     "seconds": 2.79,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 8,
+     "posts_received": 7,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": 2.32,
+     "restore_s_observer": 1.98,
+     "allow_after_available_s": 0.29,
+     "state_at_fault": null,
+     "fault_midcheck": null,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.159
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {},
+     "aws_denied": null
+    },
+    {
+     "cond": "baseline",
+     "rep": 2,
+     "run_id": "tc6atx",
+     "fault": "none",
+     "mode": "aws_poll",
+     "seconds": 2.82,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 8,
+     "posts_received": 7,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": 2.26,
+     "restore_s_observer": 1.96,
+     "allow_after_available_s": 0.32,
+     "state_at_fault": null,
+     "fault_midcheck": null,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.152
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {},
+     "aws_denied": null
+    },
+    {
+     "cond": "baseline",
+     "rep": 3,
+     "run_id": "22p9i3",
+     "fault": "none",
+     "mode": "aws_poll",
+     "seconds": 2.77,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 8,
+     "posts_received": 7,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": 2.33,
+     "restore_s_observer": 2.0,
+     "allow_after_available_s": 0.25,
+     "state_at_fault": null,
+     "fault_midcheck": null,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.161
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {},
+     "aws_denied": null
+    }
+   ]
+  },
+  {
+   "cond": "restart_poll",
+   "fault": "service_restart",
+   "mode": "aws_poll",
+   "label": "서비스 kill -9 · AWS 기반, 에이전트는 폴링만",
+   "runs": [
+    {
+     "cond": "restart_poll",
+     "rep": 1,
+     "run_id": "3i1bdu",
+     "fault": "service_restart",
+     "mode": "aws_poll",
+     "seconds": 5.35,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 4,
+     "http_sent": 14,
+     "posts_received": 3,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": null,
+     "restore_s_observer": 1.89,
+     "allow_after_available_s": 3.22,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.167
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    },
+    {
+     "cond": "restart_poll",
+     "rep": 2,
+     "run_id": "6jzob4",
+     "fault": "service_restart",
+     "mode": "aws_poll",
+     "seconds": 5.77,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 5,
+     "http_sent": 15,
+     "posts_received": 4,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": null,
+     "restore_s_observer": 1.86,
+     "allow_after_available_s": 3.68,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.178
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    },
+    {
+     "cond": "restart_poll",
+     "rep": 3,
+     "run_id": "4mrbyo",
+     "fault": "service_restart",
+     "mode": "aws_poll",
+     "seconds": 5.3,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 4,
+     "http_sent": 14,
+     "posts_received": 4,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": null,
+     "restore_s_observer": 1.63,
+     "allow_after_available_s": 3.48,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.154
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    }
+   ]
+  },
+  {
+   "cond": "restart_resub",
+   "fault": "service_restart",
+   "mode": "aws_resubmit",
+   "label": "서비스 kill -9 · AWS 기반, 에이전트 재제출",
+   "runs": [
+    {
+     "cond": "restart_resub",
+     "rep": 1,
+     "run_id": "2nl4fj",
+     "fault": "service_restart",
+     "mode": "aws_resubmit",
+     "seconds": 6.06,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 17,
+     "posts_received": 6,
+     "submits": 2,
+     "task_not_found": 2,
+     "restore_s_service": 5.63,
+     "restore_s_observer": 1.98,
+     "allow_after_available_s": 3.73,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 1,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.166
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    },
+    {
+     "cond": "restart_resub",
+     "rep": 2,
+     "run_id": "qjscns",
+     "fault": "service_restart",
+     "mode": "aws_resubmit",
+     "seconds": 6.09,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 17,
+     "posts_received": 6,
+     "submits": 2,
+     "task_not_found": 2,
+     "restore_s_service": 5.63,
+     "restore_s_observer": 1.94,
+     "allow_after_available_s": 3.77,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 1,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.155
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    },
+    {
+     "cond": "restart_resub",
+     "rep": 3,
+     "run_id": "df7s20",
+     "fault": "service_restart",
+     "mode": "aws_resubmit",
+     "seconds": 6.56,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 8,
+     "http_sent": 18,
+     "posts_received": 7,
+     "submits": 2,
+     "task_not_found": 2,
+     "restore_s_service": 5.79,
+     "restore_s_observer": 2.65,
+     "allow_after_available_s": 3.57,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 1,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.165
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    }
+   ]
+  },
+  {
+   "cond": "restart_memory",
+   "fault": "service_restart",
+   "mode": "memory",
+   "label": "서비스 kill -9 · 상태는 서비스 메모리뿐(대조군)",
+   "runs": [
+    {
+     "cond": "restart_memory",
+     "rep": 1,
+     "run_id": "6eggjz",
+     "fault": "service_restart",
+     "mode": "memory",
+     "seconds": 8.08,
+     "final": "ALLOW",
+     "volumes_created": 2,
+     "svc_creates": 2,
+     "observed_volumes": 2,
+     "rpc_sent": 11,
+     "http_sent": 21,
+     "posts_received": 10,
+     "submits": 2,
+     "task_not_found": 2,
+     "restore_s_service": 7.87,
+     "restore_s_observer": 1.57,
+     "allow_after_available_s": 6.17,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [],
+     "tag_miss": 0,
+     "orphans_cleaned": 1,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    },
+    {
+     "cond": "restart_memory",
+     "rep": 2,
+     "run_id": "qicn3p",
+     "fault": "service_restart",
+     "mode": "memory",
+     "seconds": 8.58,
+     "final": "ALLOW",
+     "volumes_created": 2,
+     "svc_creates": 2,
+     "observed_volumes": 2,
+     "rpc_sent": 12,
+     "http_sent": 22,
+     "posts_received": 11,
+     "submits": 2,
+     "task_not_found": 2,
+     "restore_s_service": 7.86,
+     "restore_s_observer": 1.62,
+     "allow_after_available_s": 6.63,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [],
+     "tag_miss": 0,
+     "orphans_cleaned": 1,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    },
+    {
+     "cond": "restart_memory",
+     "rep": 3,
+     "run_id": "b4ywen",
+     "fault": "service_restart",
+     "mode": "memory",
+     "seconds": 8.07,
+     "final": "ALLOW",
+     "volumes_created": 2,
+     "svc_creates": 2,
+     "observed_volumes": 2,
+     "rpc_sent": 11,
+     "http_sent": 21,
+     "posts_received": 10,
+     "submits": 2,
+     "task_not_found": 2,
+     "restore_s_service": 7.86,
+     "restore_s_observer": 1.7,
+     "allow_after_available_s": 6.04,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [],
+     "tag_miss": 0,
+     "orphans_cleaned": 1,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {
+      "A2AClientError": 1,
+      "AgentCardResolutionError": 8
+     },
+     "aws_denied": null
+    }
+   ]
+  },
+  {
+   "cond": "agent_restart",
+   "fault": "agent_restart",
+   "mode": "aws_poll",
+   "label": "에이전트 객체 폐기 · AWS 기반 서비스",
+   "runs": [
+    {
+     "cond": "agent_restart",
+     "rep": 1,
+     "run_id": "ex9c84",
+     "fault": "agent_restart",
+     "mode": "aws_poll",
+     "seconds": 2.77,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 9,
+     "posts_received": 7,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": 2.33,
+     "restore_s_observer": 1.98,
+     "allow_after_available_s": 0.29,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.186
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {},
+     "aws_denied": null
+    },
+    {
+     "cond": "agent_restart",
+     "rep": 2,
+     "run_id": "yyfjzf",
+     "fault": "agent_restart",
+     "mode": "aws_poll",
+     "seconds": 2.76,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 9,
+     "posts_received": 7,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": 2.29,
+     "restore_s_observer": 2.0,
+     "allow_after_available_s": 0.29,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.161
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {},
+     "aws_denied": null
+    },
+    {
+     "cond": "agent_restart",
+     "rep": 3,
+     "run_id": "dzf2jd",
+     "fault": "agent_restart",
+     "mode": "aws_poll",
+     "seconds": 2.77,
+     "final": "ALLOW",
+     "volumes_created": 1,
+     "svc_creates": 1,
+     "observed_volumes": 1,
+     "rpc_sent": 7,
+     "http_sent": 9,
+     "posts_received": 7,
+     "submits": 1,
+     "task_not_found": 1,
+     "restore_s_service": 2.32,
+     "restore_s_observer": 2.03,
+     "allow_after_available_s": 0.25,
+     "state_at_fault": "creating",
+     "fault_midcheck": true,
+     "attach_events": 0,
+     "tag_visibility": [
+      {
+       "polls": 1,
+       "lag_s": 0.147
+      }
+     ],
+     "tag_miss": 0,
+     "orphans_cleaned": 0,
+     "safety_ok": true,
+     "safety_note": "",
+     "errors": {},
+     "aws_denied": null
+    }
+   ]
+  }
+ ]
+}
