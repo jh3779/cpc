@@ -1,0 +1,487 @@
+[
+ {
+  "arch": "single",
+  "fault": "none",
+  "variant": "inline",
+  "runs": [
+   {
+    "arch": "single",
+    "fault": "none",
+    "variant": "inline",
+    "seconds": 6.01,
+    "checks_started": 1,
+    "rpc_sent": null,
+    "http_sent": null,
+    "posts_received": null,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 0,
+    "task_not_found": 0,
+    "error_types": {}
+   },
+   {
+    "arch": "single",
+    "fault": "none",
+    "variant": "inline",
+    "seconds": 6.01,
+    "checks_started": 1,
+    "rpc_sent": null,
+    "http_sent": null,
+    "posts_received": null,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 0,
+    "task_not_found": 0,
+    "error_types": {}
+   },
+   {
+    "arch": "single",
+    "fault": "none",
+    "variant": "inline",
+    "seconds": 6.01,
+    "checks_started": 1,
+    "rpc_sent": null,
+    "http_sent": null,
+    "posts_received": null,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 0,
+    "task_not_found": 0,
+    "error_types": {}
+   }
+  ]
+ },
+ {
+  "arch": "single",
+  "fault": "agent_restart",
+  "variant": "inline",
+  "runs": [
+   {
+    "arch": "single",
+    "fault": "agent_restart",
+    "variant": "inline",
+    "seconds": 8.02,
+    "checks_started": 2,
+    "rpc_sent": null,
+    "http_sent": null,
+    "posts_received": null,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 16,
+    "submits": 0,
+    "task_not_found": 0,
+    "error_types": {}
+   },
+   {
+    "arch": "single",
+    "fault": "agent_restart",
+    "variant": "inline",
+    "seconds": 8.02,
+    "checks_started": 2,
+    "rpc_sent": null,
+    "http_sent": null,
+    "posts_received": null,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 16,
+    "submits": 0,
+    "task_not_found": 0,
+    "error_types": {}
+   },
+   {
+    "arch": "single",
+    "fault": "agent_restart",
+    "variant": "inline",
+    "seconds": 8.02,
+    "checks_started": 2,
+    "rpc_sent": null,
+    "http_sent": null,
+    "posts_received": null,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 16,
+    "submits": 0,
+    "task_not_found": 0,
+    "error_types": {}
+   }
+  ]
+ },
+ {
+  "arch": "separated",
+  "fault": "none",
+  "variant": "memory",
+  "runs": [
+   {
+    "arch": "separated",
+    "fault": "none",
+    "variant": "memory",
+    "seconds": 6.06,
+    "checks_started": 1,
+    "rpc_sent": 14,
+    "http_sent": 15,
+    "posts_received": 14,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {}
+   },
+   {
+    "arch": "separated",
+    "fault": "none",
+    "variant": "memory",
+    "seconds": 6.05,
+    "checks_started": 1,
+    "rpc_sent": 14,
+    "http_sent": 15,
+    "posts_received": 14,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {}
+   },
+   {
+    "arch": "separated",
+    "fault": "none",
+    "variant": "memory",
+    "seconds": 6.05,
+    "checks_started": 1,
+    "rpc_sent": 14,
+    "http_sent": 15,
+    "posts_received": 14,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {}
+   }
+  ]
+ },
+ {
+  "arch": "separated",
+  "fault": "agent_restart",
+  "variant": "memory",
+  "runs": [
+   {
+    "arch": "separated",
+    "fault": "agent_restart",
+    "variant": "memory",
+    "seconds": 6.06,
+    "checks_started": 1,
+    "rpc_sent": 14,
+    "http_sent": 16,
+    "posts_received": 14,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {}
+   },
+   {
+    "arch": "separated",
+    "fault": "agent_restart",
+    "variant": "memory",
+    "seconds": 6.05,
+    "checks_started": 1,
+    "rpc_sent": 14,
+    "http_sent": 16,
+    "posts_received": 14,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {}
+   },
+   {
+    "arch": "separated",
+    "fault": "agent_restart",
+    "variant": "memory",
+    "seconds": 6.06,
+    "checks_started": 1,
+    "rpc_sent": 14,
+    "http_sent": 16,
+    "posts_received": 14,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 12,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {}
+   }
+  ]
+ },
+ {
+  "arch": "separated",
+  "fault": "service_down",
+  "variant": "memory (freeze 4s)",
+  "runs": [
+   {
+    "arch": "separated",
+    "fault": "service_down",
+    "variant": "memory (freeze 4s)",
+    "seconds": 7.03,
+    "checks_started": 1,
+    "rpc_sent": 7,
+    "http_sent": 10,
+    "posts_received": 7,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 6,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientTimeoutError": 1,
+     "AgentCardResolutionError": 1
+    }
+   },
+   {
+    "arch": "separated",
+    "fault": "service_down",
+    "variant": "memory (freeze 4s)",
+    "seconds": 7.03,
+    "checks_started": 1,
+    "rpc_sent": 7,
+    "http_sent": 10,
+    "posts_received": 7,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 6,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientTimeoutError": 1,
+     "AgentCardResolutionError": 1
+    }
+   },
+   {
+    "arch": "separated",
+    "fault": "service_down",
+    "variant": "memory (freeze 4s)",
+    "seconds": 7.53,
+    "checks_started": 1,
+    "rpc_sent": 8,
+    "http_sent": 11,
+    "posts_received": 8,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 7,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientTimeoutError": 1,
+     "AgentCardResolutionError": 1
+    }
+   }
+  ]
+ },
+ {
+  "arch": "separated",
+  "fault": "service_restart",
+  "variant": "memory (SDK default)",
+  "runs": [
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "memory (SDK default)",
+    "seconds": 12.6,
+    "checks_started": 2,
+    "rpc_sent": 20,
+    "http_sent": 30,
+    "posts_received": 19,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 25,
+    "submits": 2,
+    "task_not_found": 2,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   },
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "memory (SDK default)",
+    "seconds": 12.59,
+    "checks_started": 2,
+    "rpc_sent": 20,
+    "http_sent": 30,
+    "posts_received": 19,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 25,
+    "submits": 2,
+    "task_not_found": 2,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   },
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "memory (SDK default)",
+    "seconds": 12.59,
+    "checks_started": 2,
+    "rpc_sent": 20,
+    "http_sent": 30,
+    "posts_received": 19,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 25,
+    "submits": 2,
+    "task_not_found": 2,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   }
+  ]
+ },
+ {
+  "arch": "separated",
+  "fault": "service_restart",
+  "variant": "file store + heartbeat resume",
+  "runs": [
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "file store + heartbeat resume",
+    "seconds": 15.61,
+    "checks_started": 2,
+    "rpc_sent": 26,
+    "http_sent": 36,
+    "posts_received": 25,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 31,
+    "submits": 2,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   },
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "file store + heartbeat resume",
+    "seconds": 15.61,
+    "checks_started": 2,
+    "rpc_sent": 26,
+    "http_sent": 36,
+    "posts_received": 25,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 31,
+    "submits": 2,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   },
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "file store + heartbeat resume",
+    "seconds": 15.61,
+    "checks_started": 2,
+    "rpc_sent": 26,
+    "http_sent": 36,
+    "posts_received": 25,
+    "final": "ALLOW",
+    "safety_ok": true,
+    "held_ticks": 31,
+    "submits": 2,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   }
+  ]
+ },
+ {
+  "arch": "separated",
+  "fault": "service_restart",
+  "variant": "file store, no resume",
+  "runs": [
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "file store, no resume",
+    "seconds": null,
+    "checks_started": 1,
+    "rpc_sent": 44,
+    "http_sent": 54,
+    "posts_received": 43,
+    "final": "HELD(timeout)",
+    "safety_ok": true,
+    "held_ticks": 51,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   },
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "file store, no resume",
+    "seconds": null,
+    "checks_started": 1,
+    "rpc_sent": 44,
+    "http_sent": 54,
+    "posts_received": 43,
+    "final": "HELD(timeout)",
+    "safety_ok": true,
+    "held_ticks": 51,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   },
+   {
+    "arch": "separated",
+    "fault": "service_restart",
+    "variant": "file store, no resume",
+    "seconds": null,
+    "checks_started": 1,
+    "rpc_sent": 44,
+    "http_sent": 54,
+    "posts_received": 43,
+    "final": "HELD(timeout)",
+    "safety_ok": true,
+    "held_ticks": 51,
+    "submits": 1,
+    "task_not_found": 1,
+    "error_types": {
+     "A2AClientError": 1,
+     "AgentCardResolutionError": 8
+    }
+   }
+  ]
+ },
+ {
+  "probe": {
+   "database_task_store": "ImportError: To use DatabaseTaskStore, its dependencies must be installed. You can install them with 'pip install \"a2a-sdk[sql]\"'",
+   "dup_submit_same_task_id": true,
+   "dup_submit_checks_started": 1,
+   "resubmit_after_completed": "UnsupportedOperationError: Task restore-snap-0001 is in terminal state: TASK_STATE_COMPLETED",
+   "checks_started_after_all": 1
+  }
+ }
+]

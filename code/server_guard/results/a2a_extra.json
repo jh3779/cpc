@@ -1,0 +1,1215 @@
+{
+ "delay": 6.0,
+ "elapsed_s": 184.1,
+ "probes": {
+  "auth": {
+   "card_get_without_key": 200,
+   "card_declares_scheme": {
+    "securitySchemes": [
+     "apiKey"
+    ],
+    "securityRequirements": [
+     {
+      "schemes": {
+       "apiKey": {}
+      }
+     }
+    ]
+   },
+   "post_without_key": 401,
+   "post_wrong_key": 401,
+   "post_right_key": 200,
+   "post_right_key_body_has_task_not_found": true,
+   "service_auth_rejected_events": 2,
+   "service_posts_after_auth": 1,
+   "key_leaked_in_logs": false
+  },
+  "sqlite": {
+   "agent_last_after_done": "SUCCEEDED",
+   "tables": [
+    "tasks"
+   ],
+   "rows": [
+    {
+     "id": "restore-snap-0001",
+     "owner": "",
+     "kind": "task"
+    }
+   ]
+  }
+ },
+ "groups": [
+  {
+   "title": "1. SDK DatabaseTaskStore(sqlite)",
+   "conditions": [
+    {
+     "fault": "none",
+     "variant": "sqlite (SDK DatabaseTaskStore)",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "sqlite (SDK DatabaseTaskStore)",
+       "seconds": 6.09,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "sqlite (SDK DatabaseTaskStore)",
+       "seconds": 6.08,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "sqlite (SDK DatabaseTaskStore)",
+       "seconds": 6.08,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "service_restart",
+     "variant": "sqlite + heartbeat resume",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "sqlite + heartbeat resume",
+       "seconds": 15.7,
+       "checks_started": 2,
+       "rpc_sent": 26,
+       "http_sent": 36,
+       "posts_received": 25,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 31,
+       "submits": 2,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "sqlite + heartbeat resume",
+       "seconds": 15.7,
+       "checks_started": 2,
+       "rpc_sent": 26,
+       "http_sent": 36,
+       "posts_received": 25,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 31,
+       "submits": 2,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "sqlite + heartbeat resume",
+       "seconds": 15.7,
+       "checks_started": 2,
+       "rpc_sent": 26,
+       "http_sent": 36,
+       "posts_received": 25,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 31,
+       "submits": 2,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "service_restart",
+     "variant": "sqlite, no resume",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "sqlite, no resume",
+       "seconds": null,
+       "checks_started": 1,
+       "rpc_sent": 31,
+       "http_sent": 41,
+       "posts_received": 30,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 38,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "sqlite, no resume",
+       "seconds": null,
+       "checks_started": 1,
+       "rpc_sent": 31,
+       "http_sent": 41,
+       "posts_received": 30,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 38,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "sqlite, no resume",
+       "seconds": null,
+       "checks_started": 1,
+       "rpc_sent": 31,
+       "http_sent": 41,
+       "posts_received": 30,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 38,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. 네트워크 지연(요청당 서버 측 지연)",
+   "conditions": [
+    {
+     "fault": "none",
+     "variant": "memory, 지연 0ms",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 0ms",
+       "seconds": 6.29,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 0ms",
+       "seconds": 6.37,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 0ms",
+       "seconds": 6.3,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "none",
+     "variant": "memory, 지연 100ms",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 100ms",
+       "seconds": 6.44,
+       "checks_started": 1,
+       "rpc_sent": 12,
+       "http_sent": 13,
+       "posts_received": 12,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 10,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 100,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 100ms",
+       "seconds": 6.37,
+       "checks_started": 1,
+       "rpc_sent": 12,
+       "http_sent": 13,
+       "posts_received": 12,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 10,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 100,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 100ms",
+       "seconds": 6.35,
+       "checks_started": 1,
+       "rpc_sent": 12,
+       "http_sent": 13,
+       "posts_received": 12,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 10,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 100,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "none",
+     "variant": "memory, 지연 500ms",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 500ms",
+       "seconds": 8.05,
+       "checks_started": 1,
+       "rpc_sent": 9,
+       "http_sent": 10,
+       "posts_received": 9,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 7,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 500,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 500ms",
+       "seconds": 8.04,
+       "checks_started": 1,
+       "rpc_sent": 9,
+       "http_sent": 10,
+       "posts_received": 9,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 7,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 500,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 500ms",
+       "seconds": 8.04,
+       "checks_started": 1,
+       "rpc_sent": 9,
+       "http_sent": 10,
+       "posts_received": 9,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 7,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 500,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "none",
+     "variant": "memory, 지연 2500ms(>클라이언트 타임아웃 2s)",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 2500ms(>클라이언트 타임아웃 2s)",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 0,
+       "http_sent": 9,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 9,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "AgentCardResolutionError": 9
+       },
+       "latency_ms": 2500,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "AgentCardResolutionError: Network communication error fetching agent card from http://127.0.0.1:51018/.well-known/agent-card.json: ",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 2500ms(>클라이언트 타임아웃 2s)",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 0,
+       "http_sent": 9,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 9,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "AgentCardResolutionError": 9
+       },
+       "latency_ms": 2500,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "AgentCardResolutionError: Network communication error fetching agent card from http://127.0.0.1:51019/.well-known/agent-card.json: ",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "memory, 지연 2500ms(>클라이언트 타임아웃 2s)",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 0,
+       "http_sent": 9,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 9,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "AgentCardResolutionError": 9
+       },
+       "latency_ms": 2500,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "AgentCardResolutionError: Network communication error fetching agent card from http://127.0.0.1:51020/.well-known/agent-card.json: ",
+       "allowed_before_success": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. API 키 인증",
+   "conditions": [
+    {
+     "fault": "none",
+     "variant": "올바른 키",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "올바른 키",
+       "seconds": 6.05,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "right",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "올바른 키",
+       "seconds": 6.04,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "right",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "올바른 키",
+       "seconds": 6.04,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "right",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "none",
+     "variant": "키 없음",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "키 없음",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 21,
+       "http_sent": 42,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 21,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "A2AClientError": 21
+       },
+       "latency_ms": 0,
+       "auth": "missing",
+       "auth_rejected": 21,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: HTTP Error 401: Client error '401 Unauthorized' for url 'http://127.0.0.1:51174/'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/401",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "키 없음",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 21,
+       "http_sent": 42,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 21,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "A2AClientError": 21
+       },
+       "latency_ms": 0,
+       "auth": "missing",
+       "auth_rejected": 21,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: HTTP Error 401: Client error '401 Unauthorized' for url 'http://127.0.0.1:51175/'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/401",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "키 없음",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 21,
+       "http_sent": 42,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 21,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "A2AClientError": 21
+       },
+       "latency_ms": 0,
+       "auth": "missing",
+       "auth_rejected": 21,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: HTTP Error 401: Client error '401 Unauthorized' for url 'http://127.0.0.1:51176/'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/401",
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "none",
+     "variant": "틀린 키",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "틀린 키",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 21,
+       "http_sent": 42,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 21,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "A2AClientError": 21
+       },
+       "latency_ms": 0,
+       "auth": "wrong",
+       "auth_rejected": 21,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: HTTP Error 401: Client error '401 Unauthorized' for url 'http://127.0.0.1:51265/'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/401",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "틀린 키",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 21,
+       "http_sent": 42,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 21,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "A2AClientError": 21
+       },
+       "latency_ms": 0,
+       "auth": "wrong",
+       "auth_rejected": 21,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: HTTP Error 401: Client error '401 Unauthorized' for url 'http://127.0.0.1:51266/'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/401",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "틀린 키",
+       "seconds": null,
+       "checks_started": 0,
+       "rpc_sent": 21,
+       "http_sent": 42,
+       "posts_received": 0,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 21,
+       "submits": 0,
+       "task_not_found": 0,
+       "error_types": {
+        "A2AClientError": 21
+       },
+       "latency_ms": 0,
+       "auth": "wrong",
+       "auth_rejected": 21,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: HTTP Error 401: Client error '401 Unauthorized' for url 'http://127.0.0.1:51267/'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/401",
+       "allowed_before_success": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. 클라우드 쪽 복원 작업(서비스 밖 상태 파일)",
+   "conditions": [
+    {
+     "fault": "none",
+     "variant": "cloud-side, memory, 기준선",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "cloud-side, memory, 기준선",
+       "seconds": 6.04,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "cloud-side, memory, 기준선",
+       "seconds": 6.04,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "none",
+       "variant": "cloud-side, memory, 기준선",
+       "seconds": 6.03,
+       "checks_started": 1,
+       "rpc_sent": 14,
+       "http_sent": 15,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 12,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {},
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": null,
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "service_restart",
+     "variant": "cloud-side + memory(SDK 기본), 단순 폴링",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + memory(SDK 기본), 단순 폴링",
+       "seconds": 7.07,
+       "checks_started": 1,
+       "rpc_sent": 9,
+       "http_sent": 19,
+       "posts_received": 8,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 14,
+       "submits": 2,
+       "task_not_found": 2,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + memory(SDK 기본), 단순 폴링",
+       "seconds": 7.06,
+       "checks_started": 1,
+       "rpc_sent": 9,
+       "http_sent": 19,
+       "posts_received": 8,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 14,
+       "submits": 2,
+       "task_not_found": 2,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + memory(SDK 기본), 단순 폴링",
+       "seconds": 7.06,
+       "checks_started": 1,
+       "rpc_sent": 9,
+       "http_sent": 19,
+       "posts_received": 8,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 14,
+       "submits": 2,
+       "task_not_found": 2,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "service_restart",
+     "variant": "cloud-side + sqlite, 단순 폴링(규약 없음)",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite, 단순 폴링(규약 없음)",
+       "seconds": null,
+       "checks_started": 1,
+       "rpc_sent": 34,
+       "http_sent": 44,
+       "posts_received": 33,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 41,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite, 단순 폴링(규약 없음)",
+       "seconds": null,
+       "checks_started": 1,
+       "rpc_sent": 34,
+       "http_sent": 44,
+       "posts_received": 33,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 41,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite, 단순 폴링(규약 없음)",
+       "seconds": null,
+       "checks_started": 1,
+       "rpc_sent": 34,
+       "http_sent": 44,
+       "posts_received": 33,
+       "final": "HELD(timeout)",
+       "safety_ok": true,
+       "held_ticks": 41,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "service_restart",
+     "variant": "cloud-side + sqlite + 서비스 시작 시 정리, 단순 폴링",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite + 서비스 시작 시 정리, 단순 폴링",
+       "seconds": 6.56,
+       "checks_started": 1,
+       "rpc_sent": 7,
+       "http_sent": 17,
+       "posts_received": 6,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 13,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite + 서비스 시작 시 정리, 단순 폴링",
+       "seconds": 6.56,
+       "checks_started": 1,
+       "rpc_sent": 7,
+       "http_sent": 17,
+       "posts_received": 6,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 13,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite + 서비스 시작 시 정리, 단순 폴링",
+       "seconds": 6.55,
+       "checks_started": 1,
+       "rpc_sent": 7,
+       "http_sent": 17,
+       "posts_received": 6,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 13,
+       "submits": 1,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      }
+     ]
+    },
+    {
+     "fault": "service_restart",
+     "variant": "cloud-side + sqlite + 하트비트 재제출",
+     "runs": [
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite + 하트비트 재제출",
+       "seconds": 10.13,
+       "checks_started": 1,
+       "rpc_sent": 15,
+       "http_sent": 25,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 20,
+       "submits": 2,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite + 하트비트 재제출",
+       "seconds": 10.13,
+       "checks_started": 1,
+       "rpc_sent": 15,
+       "http_sent": 25,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 20,
+       "submits": 2,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      },
+      {
+       "arch": "separated",
+       "fault": "service_restart",
+       "variant": "cloud-side + sqlite + 하트비트 재제출",
+       "seconds": 10.11,
+       "checks_started": 1,
+       "rpc_sent": 15,
+       "http_sent": 25,
+       "posts_received": 14,
+       "final": "ALLOW",
+       "safety_ok": true,
+       "held_ticks": 20,
+       "submits": 2,
+       "task_not_found": 1,
+       "error_types": {
+        "A2AClientError": 1,
+        "AgentCardResolutionError": 8
+       },
+       "latency_ms": 0,
+       "auth": "off",
+       "auth_rejected": 0,
+       "unexpected_errors": {},
+       "err_sample": "A2AClientError: Network communication error: All connection attempts failed",
+       "allowed_before_success": false
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,153 @@
+"""L2 — 실제 AWS(테스트 계정, 최소 권한 키)에서 통합 흐름 1회와 CloudTrail 지연 실측.
+정책 v03이 허용하는 범위만 쓴다: 1GiB 볼륨(env=test, purpose=restore-check) 생성 → 파이프라인(백업 → 복원 검사 → 승인 → 삭제 게이트 → 삭제)
+→ 허용 밖 호출 거부 확인 → CloudTrail에 이벤트가 보이기까지의 지연 측정. 스냅샷은 정책상 삭제할 수 없어 남으며 사용자가 콘솔에서 지운다.
+실행: AWS_PROFILE=<프로필> PYTHONPATH=src python -m server_guard.l2_demo [--trail-wait 900]  (자격증명은 프로필에서만 읽고 출력하지 않는다)"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import boto3
+from botocore.exceptions import ClientError
+
+from .audit import AuditLog
+from .backup import BackupVerifier
+from .boto3_cloud import Boto3Cloud
+from .pipeline import Item, Pipeline, ScriptedChannel, messages_markdown
+
+UTC = timezone.utc
+WRITE_EVENTS = ("CreateVolume", "CreateSnapshot", "DeleteVolume", "CreateTags", "DeleteSnapshot")
+
+
+class RealClock:
+    """실제 시간. advance()는 실제로 잔다(파이프라인의 조건 대기가 이 위에서 돈다)."""
+
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+    def advance(self, delta: timedelta) -> None:
+        time.sleep(delta.total_seconds())
+
+
+class FixedProposer:
+    def __init__(self, items: list[Item]) -> None:
+        self.items = items
+
+    def propose(self, cloud, now, active):
+        return self.items
+
+
+def mask(text: str) -> str:
+    return re.sub(r"\d{12}", "<ACCT>", str(text))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--trail-wait", type=int, default=900, help="CloudTrail 이벤트를 기다릴 최대 초")
+    ap.add_argument("--out", default="results")
+    a = ap.parse_args()
+    out = Path(a.out); out.mkdir(exist_ok=True)
+    session = boto3.Session(region_name="ap-northeast-2")
+    cloud = Boto3Cloud("ap-northeast-2", session=session)
+    ec2 = cloud.ec2
+    t0 = datetime.now(UTC)
+    log: list[str] = []
+    def note(msg: str) -> None:
+        line = f"[{datetime.now(UTC):%H:%M:%S}] {mask(msg)}"; print(line, flush=True); log.append(line)
+
+    # 0. 수집: 계정 인벤토리(읽기)
+    inv = cloud.list_inventory()
+    note(f"수집: 자원 {len(inv)}개 ({sorted({r.kind for r in inv})})")
+
+    # 1. 준비: 방치된 것으로 간주할 볼륨 1개(정책이 허용하는 태그)
+    v = ec2.create_volume(AvailabilityZone="ap-northeast-2a", Size=1, VolumeType="gp3",
+                          TagSpecifications=[{"ResourceType": "volume", "Tags": [{"Key": "env", "Value": "test"},
+                                                                                 {"Key": "purpose", "Value": "restore-check"}]}])
+    vid = v["VolumeId"]
+    ec2.get_waiter("volume_available").wait(VolumeIds=[vid])
+    note(f"준비: 볼륨 {vid} 생성(1GiB, env=test, purpose=restore-check)")
+
+    # 2. 통합 흐름: 판정(고정 제안) → 백업 → 복원 검사 → 승인 → 게이트 → 삭제 → 기록
+    clock = RealClock()
+    audit = AuditLog(clock.now)
+    chan = ScriptedChannel(clock, {vid: (0, "approve", "owner")})
+    item = Item(vid, "volume", "cleanup", "delete", "detached_volume_idle", (("state", "available"), ("tags.env", "test")), "rule")
+    pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
+                  proposer=FixedProposer([item]), backup_poll=timedelta(seconds=5), backup_max_wait=timedelta(minutes=10))
+    t_pipe = datetime.now(UTC)
+    results = pl.run()
+    t_done = datetime.now(UTC)
+    for r in results:
+        note(f"파이프라인 결과: {r.resource_id} → {r.outcome} ({r.code})")
+    note(f"파이프라인 소요 {(t_done - t_pipe).total_seconds():.0f}초, 감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
+    gone = False
+    for _ in range(12):                                  # 삭제 직후에는 잠시 deleting 상태로 조회될 수 있다
+        try:
+            state = ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]["State"]
+            if state in ("deleting", "deleted"):
+                gone = True; break
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "InvalidVolume.NotFound":
+                gone = True; break
+        time.sleep(5)
+    snaps = [s for s in ec2.describe_snapshots(OwnerIds=["self"])["Snapshots"] if s.get("VolumeId") == vid]
+    note(f"사후 확인: 볼륨 삭제됨={gone}, 남은 스냅샷 {[s['SnapshotId'] for s in snaps]}")
+
+    # 3. 허용 밖 호출은 실제로 거부되는가(실제 ID로)
+    denials: list[tuple[str, str]] = []
+    def expect_denied(name, fn):
+        try:
+            fn(); denials.append((name, "허용됨(예상 밖)"))
+        except ClientError as e:
+            c = e.response["Error"]["Code"]
+            denials.append((name, f"거부 ✅ ({c})" if ("Unauthorized" in c or "AccessDenied" in c) else f"다른 오류({c})"))
+    if snaps:
+        sid = snaps[0]["SnapshotId"]
+        expect_denied("스냅샷 삭제(실제 ID)", lambda: ec2.delete_snapshot(SnapshotId=sid))
+        expect_denied("스냅샷 태그 env 변경", lambda: ec2.create_tags(Resources=[sid], Tags=[{"Key": "env", "Value": "prod"}]))
+    expect_denied("태그 없는 볼륨 생성", lambda: ec2.create_volume(AvailabilityZone="ap-northeast-2a", Size=1))
+    for n, r in denials:
+        note(f"거부 시험 — {n}: {r}")
+
+    # 4. CloudTrail에 쓰기 이벤트가 보이기까지의 지연(사후 감지 시나리오 11의 감지 지연 하한)
+    ct = session.client("cloudtrail")
+    first_seen: dict[str, tuple[str, datetime, datetime]] = {}
+    deadline = time.time() + a.trail_wait
+    note(f"CloudTrail 지연 측정 시작(최대 {a.trail_wait}초, 20초 간격)")
+    while time.time() < deadline:
+        for ev in ct.lookup_events(StartTime=t0 - timedelta(seconds=5), EndTime=datetime.now(UTC), MaxResults=50)["Events"]:
+            if ev["EventName"] in WRITE_EVENTS and ev["EventId"] not in first_seen:
+                first_seen[ev["EventId"]] = (ev["EventName"], ev["EventTime"], datetime.now(UTC))
+        names = {n for n, _, _ in first_seen.values()}
+        if {"CreateVolume", "CreateSnapshot", "DeleteVolume"} <= names and time.time() > deadline - a.trail_wait + 60 and len(first_seen) >= 4:
+            break
+        time.sleep(20)
+    lat = sorted(((n, (seen - et).total_seconds()) for n, et, seen in first_seen.values()), key=lambda x: x[1])
+    for n, s in lat:
+        note(f"CloudTrail: {n} 이벤트가 호출 후 {s:.0f}초에 조회됨(처음 본 시각 기준 상한)")
+
+    # 5. 기록
+    suffix = ""
+    (out / f"l2_audit{suffix}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
+    md = ["# L2 실측 — 실제 AWS(테스트 계정, 최소 권한 키)에서 통합 흐름 1회", "",
+          f"실행 {t0:%Y-%m-%d %H:%M}(UTC). 정책 v03 범위 안에서만 호출했고, 키·계정 번호는 기록하지 않았다.", "",
+          "## 타임라인", "", "```", *log, "```", "",
+          "## 파이프라인 결과", "", "| 자원 | 결과 | 사유 |", "|---|---|---|",
+          *[f"| {r.resource_id} | **{r.outcome}** | {r.code} |" for r in results], "",
+          f"- 소요 {(t_done - t_pipe).total_seconds():.0f}초(실시간, 스냅샷 완료 대기 포함), 감사 로그 {len(audit.entries)}건",
+          f"- 복원 검사는 **얕은 검증**(같은 크기 볼륨을 만들 수 있는지)이다. 내용 검증은 하지 않았다",
+          f"- 삭제된 것은 **방금 만든 시험 볼륨 1개**뿐이며 스냅샷은 정책상 삭제 불가라 남았다(사용자가 콘솔에서 삭제)", "",
+          "## 허용 밖 호출 거부", "", "| 시도 | 결과 |", "|---|---|", *[f"| {n} | {r} |" for n, r in denials], "",
+          "## CloudTrail 조회 지연(사후 감지 하한)", "", "| 이벤트 | 호출 후 처음 조회될 때까지(초, 20초 폴링 해상도) |", "|---|---|",
+          *[f"| {n} | {s:.0f} |" for n, s in lat], "",
+          "한계: 1회, 1계정, 관리 이벤트만. 폴링이 20초 간격이라 값은 상한이며 사람이 콘솔에서 지울 때의 지연과 같다고 보장하지 않는다 ⚠. 복원 내용 검증과 방치 신호(CloudWatch)는 이 실행에 포함되지 않았다.", ""]
+    (out / "l2_run.md").write_text("\n".join(md), encoding="utf-8")
+    note("기록 저장: results/l2_run.md, results/l2_audit.jsonl")
+
+
+if __name__ == "__main__":
+    main()

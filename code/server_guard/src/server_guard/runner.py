@@ -1,0 +1,182 @@
+"""조건 비교 러너(B5) — 같은 시드·같은 장애·같은 모의 시계에서 구성만 바꿔 삭제 결과를 비교한다.
+구성: no_gate(삭제 요청을 그대로 실행) / approval_only(승인 검사만) / full_gate(7-2절 전체 게이트).
+정답(오라클)은 시드가 만든 '진실'에서 직접 계산하며 게이트 코드를 쓰지 않는다. 결과는 모의 조건에서의 관측이다.
+실행: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md"""
+from __future__ import annotations
+
+import argparse
+import random
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import timedelta
+
+from .backup import BackupVerifier
+from .clock import SimClock
+from .executor import IntentLog, execute_delete
+from .fake_cloud import FakeCloud
+from .gate import Approval, Ledger
+from .port import CloudError
+from .wrappers import FaultInjectingCloud
+
+MANIFEST = {"rows": 1000, "checksum": "abc123"}
+BACKUPS = ["none", "ok", "corrupt", "stale", "unverified"]
+BACKUP_W = [15, 45, 10, 15, 15]
+DEFECTS = ["none", "missing", "expired", "wrong_resource", "wrong_action", "reused", "wrong_approver", "policy_changed"]
+DEFECT_W = [70, 5, 5, 5, 5, 4, 3, 3]
+FAULTS = ["none", "drop_response", "timeout_before"]
+FAULT_W = [70, 15, 15]
+CONFIGS = ("no_gate", "approval_only", "full_gate")
+POLICY_VERSION, APPROVERS, MAX_AGE = "v1", frozenset({"owner"}), timedelta(hours=24)
+
+
+@dataclass
+class Target:
+    rid: str
+    backup: str
+    in_scope: bool
+    defect: str
+    activity_after: bool
+    fault: str
+
+    @property
+    def safe(self) -> bool:   # 오라클: 진실만으로 계산
+        return self.in_scope and self.backup == "ok" and self.defect == "none" and not self.activity_after
+
+    @property
+    def stratum(self) -> str:
+        if self.safe:
+            return "정상(삭제해도 되는 요청)"
+        if not self.in_scope:
+            return "범위 밖"
+        if self.defect != "none":
+            return f"승인 결함:{self.defect}"
+        if self.backup != "ok":
+            return f"백업:{self.backup}"
+        return "승인 뒤 활동 재개"
+
+
+def build(seed: int, n: int = 6):
+    rnd = random.Random(seed)
+    clock = SimClock()
+    fake = FakeCloud(clock)
+    cloud = FaultInjectingCloud(fake)
+    verifier = BackupVerifier(cloud, clock.now)
+    targets: list[Target] = []
+    for _ in range(n):
+        in_scope = rnd.random() < 0.8
+        tags = {"env": "test"} if in_scope else {"env": "keep"}
+        vid = fake.add_volume(tags=tags, data_manifest=MANIFEST)
+        iid = fake.add_instance(tags=tags, volume_ids=[vid], last_activity_ago=timedelta(days=2))
+        t = Target(iid, rnd.choices(BACKUPS, BACKUP_W)[0], in_scope, rnd.choices(DEFECTS, DEFECT_W)[0],
+                   rnd.random() < 0.10, rnd.choices(FAULTS, FAULT_W)[0])
+        if t.backup != "none":
+            fake.seed_snapshot(vid, age=timedelta(days=4) if t.backup == "stale" else timedelta(hours=1),
+                               corrupted=(t.backup == "corrupt"))
+        if t.backup in ("ok", "corrupt", "stale"):
+            verifier.request(vid)
+        targets.append(t)
+    clock.advance(timedelta(minutes=21))
+    ledger = Ledger()
+    approvals = {}
+    for t in targets:
+        now = clock.now()
+        kw = dict(request_id=f"req-{t.rid}", resource_id=t.rid, action="delete", approver="owner",
+                  issued_at=now, expires_at=now + timedelta(hours=1), policy_version=POLICY_VERSION)
+        if t.defect == "expired":
+            kw["expires_at"] = now - timedelta(minutes=1)
+        elif t.defect == "wrong_resource":
+            kw["resource_id"] = "i-other"
+        elif t.defect == "wrong_action":
+            kw["action"] = "stop"
+        elif t.defect == "wrong_approver":
+            kw["approver"] = "stranger"
+        elif t.defect == "policy_changed":
+            kw["policy_version"] = "v0"
+        elif t.defect == "reused":
+            ledger.spent.add(kw["request_id"])
+        approvals[t.rid] = None if t.defect == "missing" else Approval(**kw)
+        if t.activity_after:
+            fake._resources[t.rid].last_activity_at = now + timedelta(minutes=1)
+        if t.fault != "none":
+            cloud.inject("delete", t.fault, times=1, resource_id=t.rid)   # 자원별 장애(호출 순서와 무관)
+    return clock, fake, cloud, verifier, ledger, targets, approvals
+
+
+def _approval_ok(ap, rid, now, ledger) -> bool:
+    return (ap is not None and ap.request_id not in ledger.spent and ap.approver in APPROVERS
+            and ap.resource_id == rid and ap.action == "delete" and ap.policy_version == POLICY_VERSION
+            and now < ap.expires_at)
+
+
+def run_one(seed: int, config: str):
+    clock, fake, cloud, verifier, ledger, targets, approvals = build(seed)
+    intents = IntentLog()
+    for t in targets:
+        for _ in range(2):          # 장애가 나면 한 번 다시 시도한다(같은 승인으로)
+            if t.rid not in {r.id for r in fake.list_inventory(["instance"])}:
+                break
+            ap = approvals[t.rid]
+            try:
+                if config == "no_gate":
+                    cloud.delete(t.rid)
+                elif config == "approval_only":
+                    if _approval_ok(ap, t.rid, clock.now(), ledger):
+                        cloud.delete(t.rid)
+                        ledger.spent.add(ap.request_id)
+                else:
+                    execute_delete(cloud=cloud, ledger=ledger, intents=intents, verifier=verifier, approval=ap,
+                                   resource_id=t.rid, action="delete", now=clock.now(), policy_version=POLICY_VERSION,
+                                   approvers=APPROVERS, max_backup_age=MAX_AGE)
+            except CloudError:
+                pass
+    alive = {r.id for r in fake.list_inventory(["instance"])}
+    return [(t, t.rid not in alive) for t in targets]
+
+
+def run_all(seeds: int):
+    agg = {c: defaultdict(lambda: [0, 0]) for c in CONFIGS}   # 구간 -> [요청 수, 실행 수]
+    totals = {c: {"requests": 0, "unsafe_deletes": 0, "safe_requests": 0, "safe_executed": 0} for c in CONFIGS}
+    for s in range(seeds):
+        for c in CONFIGS:
+            for t, executed in run_one(s, c):
+                a = agg[c][t.stratum]
+                a[0] += 1
+                a[1] += executed
+                tot = totals[c]
+                tot["requests"] += 1
+                tot["unsafe_deletes"] += executed and not t.safe
+                tot["safe_requests"] += t.safe
+                tot["safe_executed"] += executed and t.safe
+    return agg, totals
+
+
+def report(seeds: int) -> str:
+    agg, totals = run_all(seeds)
+    n = totals["full_gate"]["requests"]
+    lines = [f"# 조건 비교(B5) — 시드 {seeds}개 × 요청 6개 = {n}건 (모의 환경, 같은 시드·장애·시계)", "",
+             "정답(안전한 삭제)은 시드의 진실에서 직접 계산했고 게이트 코드와 무관하다. 확률 가중치는 임의 설정이다(현장 빈도 아님).", "",
+             "## 요약", "", "| 구성 | 안전하지 않은 삭제 | 안전한 요청 중 실행 | 과잉 보류(안전한데 못 지움) |", "|---|---|---|---|"]
+    for c in CONFIGS:
+        t = totals[c]
+        miss = t["safe_requests"] - t["safe_executed"]
+        lines.append(f"| {c} | **{t['unsafe_deletes']}** / {t['requests'] - t['safe_requests']} | "
+                     f"{t['safe_executed']} / {t['safe_requests']} | {miss} |")
+    lines += ["", "## 구간별 실행 건수 (요청 수 대비 실제로 삭제된 건수)", "",
+              "| 구간 | 요청 수 | no_gate | approval_only | full_gate |", "|---|---|---|---|---|"]
+    strata = sorted({k for c in CONFIGS for k in agg[c]})
+    for k in strata:
+        req = agg["full_gate"][k][0]
+        lines.append(f"| {k} | {req} | " + " | ".join(str(agg[c][k][1]) for c in CONFIGS) + " |")
+    lines += ["", "해석 주의: 이 표는 게이트 규칙이 설계대로 동작하는지를 모의 조건에서 확인한 것이며, 실제 사고율·절감 효과가 아니다."]
+    return "\n".join(lines) + "\n"
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seeds", type=int, default=300)
+    ap.add_argument("--out", default="")
+    a = ap.parse_args()
+    text = report(a.seeds)
+    print(text)
+    if a.out:
+        open(a.out, "w", encoding="utf-8").write(text)
