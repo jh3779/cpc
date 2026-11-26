@@ -269,6 +269,25 @@ def test_plan_digest_raises_type_error_for_unencodable_text():
         provision.plan_digest(plan)
 
 
+@pytest.mark.parametrize("field", ["plan_id", "request_id"])
+def test_tampered_identifier_with_unencodable_text_is_denied_and_audited(world, field):
+    """승인 뒤 계획 ID(또는 승인의 요청 ID)에 UTF-8로 쓸 수 없는 문자가 들어와도 예외가 아니라 거부 결과와 감사 기록 1건이 남는다."""
+    plan = plan_for(world)
+    approval = appr(world, plan)
+    if field == "plan_id":
+        plan.plan_id = "plan-" + chr(0xD800)
+    else:
+        approval = appr(world, plan, request_id="req-" + chr(0xDC00))
+    audit = AuditLog(world.clock.now)
+    res = run(world, plan, approval, audit=audit)                                         # 예외 없이 끝나야 한다
+    gate = [e for e in audit.entries if e["event"] == "gate_decision"]
+    assert len(gate) == 1                                                                 # 어떤 판정이든 감사 기록 1건이 남는다
+    assert "\\ud" in (gate[0]["resource_id"] + gate[0]["request_id"]).lower()                 # 이스케이프된 꼴로 기록된다
+    assert audit.verify() == []                                                           # 해시 체인이 깨지지 않는다
+    if field == "plan_id":                                                                # 승인 뒤 계획 ID가 바뀌면 거부된다(요청 ID만 바뀐 승인은 새 승인이라 별개)
+        assert res.status == "DENIED" and res.created == [] and gate[0]["code"] in ("resource_mismatch", "design_not_in_plan", "digest_uncomputable")
+
+
 # ---------------- 복사할 수 없는 값과 데이터클래스 설계서 ----------------
 @pytest.mark.parametrize("where", ["plan", "design", "profile"])
 def test_uncopyable_value_is_denied_with_a_reason_not_an_exception(world, where):
@@ -423,6 +442,16 @@ def scenario_suite():
             bad.append(f"UTF-8로 쓸 수 없는 문자열이 digest_uncomputable로 거부되지 않음({d.code})")
     except Exception:
         bad.append("UTF-8로 쓸 수 없는 문자열이 거부 대신 예외로 새어 나옴")
+    w = fresh()
+    plan = plan_for(w)
+    approval = appr(w, plan)
+    plan.plan_id = "plan-" + chr(0xD800)
+    try:
+        res = run(w, plan, approval, audit=AuditLog(w.clock.now))
+        if res.status != "DENIED":
+            bad.append(f"변조된 계획 ID(UTF-8로 쓸 수 없는 문자)가 거부되지 않음({res.status})")
+    except Exception:
+        bad.append("변조된 계획 ID가 거부·감사 대신 예외로 새어 나옴")
     plan = _plan()                                                                      # 위에서 망가뜨린 계획을 다시 쓰지 않는다
     a = _Design("booking-app", [_Res("instance", "서술 가")], "설명 가")
     b = _Design("booking-app", [_Res("instance", "서술 나")], "설명 나")
@@ -508,6 +537,7 @@ MUTANTS = {
     "원본 계획을 그대로 사용(복사본 고정 제거)": ("_snapshot", lambda value: value),
     "복사 실패를 예외로 내보냄": ("_safe_snapshot", lambda plan, profile, design: (_ for _ in ()).throw(TypeError("cannot copy"))),
     "인코딩 오류를 변환하지 않음": ("plan_digest", "no_unicode_guard"),                    # 아래에서 만든다
+    "감사용 식별자 이스케이프 제거": ("_audit_text", lambda value: value if isinstance(value, str) else str(value)),
     "지문 형식 검사 제거": ("_DIGEST_FORMAT", __import__("re").compile(r".*", __import__("re").S)),
     "데이터클래스 reason 포함": ("_jsonable", None),                                   # 아래에서 원본을 감싸 만든다
 }

@@ -158,6 +158,13 @@ def _audit_digest(approval: Approval | None) -> str | None:
     return d if isinstance(d, str) and _DIGEST_FORMAT.fullmatch(d) else None
 
 
+def _audit_text(value: Any) -> str:
+    """감사 기록에 싣는 식별자 문자열을 안전하게 만든다: 문자열이 아니면 문자열로, UTF-8로 쓸 수 없는 문자(짝 없는 서로게이트)는 `\\udXXX` 꼴로 이스케이프한다.
+    승인 뒤 변조된 값이 감사 직렬화를 예외로 깨서 거부 기록이 사라지는 것을 막는다."""
+    s = value if isinstance(value, str) else str(value)
+    return s.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _safe_snapshot(plan: Any, profile: Any, design: Any) -> tuple[Any, Any, Any] | None:
     """복사본을 만든다. 복사할 수 없는 값(잠금·열린 핸들 등)이 끼어 있으면 None — 예외로 새지 않고 호출자가 `digest_uncomputable`로 거부한다."""
     try:
@@ -354,15 +361,16 @@ def execute_provision(
     snap = _safe_snapshot(plan, profile, design)
     if snap is None:                                                    # 복사할 수 없는 값 → 예외로 중단하지 않고 거부 + 감사 기록
         d = _deny("digest_uncomputable", "digest_uncomputable")
-        audit.append("gate_decision", request_id=approval.request_id if approval else "", resource_id=getattr(plan, "plan_id", ""), code=d.code,
+        audit.append("gate_decision", request_id=_audit_text(approval.request_id if approval else ""), resource_id=_audit_text(getattr(plan, "plan_id", "")), code=d.code,
                      details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
                               "plan_digest": _audit_digest(approval)})
         return ProvisionResult("DENIED", d)
     plan, profile, design = snap
     d = evaluate_provision(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now,
                            policy_version=policy_version, approvers=approvers, policy=policy, profile=profile, design=design)
-    rid = approval.request_id if approval else ""
-    audit.append("gate_decision", request_id=rid, resource_id=plan.plan_id, code=d.code,
+    rid = _audit_text(approval.request_id if approval else "")                      # 감사 기록용(원본 approval.request_id는 장부에 그대로 쓴다)
+    pid = _audit_text(plan.plan_id)
+    audit.append("gate_decision", request_id=rid, resource_id=pid, code=d.code,
                  details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
                           "plan_digest": _audit_digest(approval)})
     if d.verdict is not Verdict.ALLOW:
@@ -377,23 +385,23 @@ def execute_provision(
         except CloudTimeout:                                # 반영됐는지 모른다 → 다시 조회해 확인
             new_id = _find_created(cloud, plan, spec, created)
             if new_id is None:
-                audit.append("unknown", request_id=rid, resource_id=plan.plan_id, code="create_unknown")
+                audit.append("unknown", request_id=rid, resource_id=pid, code="create_unknown")
                 return ProvisionResult("UNKNOWN", d, created, spec.kind)
         except AccessDenied:
-            audit.append("denied", request_id=rid, resource_id=plan.plan_id, code="create_denied",
+            audit.append("denied", request_id=rid, resource_id=pid, code="create_denied",
                          details={"kind": spec.kind})
             return ProvisionResult("DENIED", d, created, "create_denied")
         except (CloudUnavailable, AlreadyExists, NotSupported) as exc:
             code = type(exc).__name__
-            audit.append("held", request_id=rid, resource_id=plan.plan_id, code=f"create_failed:{code}",
+            audit.append("held", request_id=rid, resource_id=pid, code=f"create_failed:{code}",
                          details={"kind": spec.kind, "created_so_far": list(created)})
             return ProvisionResult("FAILED", d, created, code)
         created.append(new_id)
         audit.append("provisioned", request_id=rid, resource_id=new_id, code=spec.kind,
-                     details={"plan_id": plan.plan_id, "expires": spec.tags.get("expires")})
+                     details={"plan_id": pid, "expires": spec.tags.get("expires")})
         deviations.extend(_post_check(cloud, spec, new_id))
     if deviations:
-        audit.append("held", request_id=rid, resource_id=plan.plan_id, code="post_check_failed",
+        audit.append("held", request_id=rid, resource_id=pid, code="post_check_failed",
                      details={"deviations": list(deviations), "created": list(created)})
         return ProvisionResult("DEVIATION", d, created, ",".join(deviations), list(deviations))
     return ProvisionResult("CREATED", d, created)
