@@ -44,4 +44,4 @@ jobs:
       - name: 의존성 설치
         run: pip install -r requirements.txt
       - name: "시험 (pytest 병렬, 선택 의존성 a2a·mcp 미설치 시 4건 건너뜀)"
-        run: PYTHONPATH=src python -m pytest -n auto     # 병렬(pytest-xdist): 실행기 코어 수만큼. 청구는 작업마다 분 단위 올림이라 60초 안에 끝나면 1분이다(2026-11-26 실측: 순차 86초 → 병렬은 이 PR 실행으로 확인)
+        run: PYTHONPATH=src python -m pytest -n auto --dist worksteal     # 병렬(pytest-xdist): 실행기 코어 수만큼. 청구는 작업마다 분 단위 올림이라 60초 안에 끝나면 1분이다(2026-11-26 실측: 순차 86초 → 병렬은 이 PR 실행으로 확인)
