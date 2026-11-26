@@ -65,6 +65,36 @@ def restore_stopped(ec2: Any, cloud: Any, ids: list[str], audit: Any, note, *, s
     return problems
 
 
+class StopRecorder:
+    """클라우드 어댑터를 감싸 **이 실행이 실제로 `stop`을 호출해 성공시킨 서버**만 기록한다(나머지 호출은 그대로 넘긴다).
+    실행기(`execute_stop`)는 실행 직전에 이미 중지된 서버면 중지 호출 없이 성공(`EXECUTED`)을 돌려주므로, 결과만 보고 복구 대상을 정하면 다른 주체가 중지한 서버를 켜게 된다(자동 리뷰)."""
+
+    def __init__(self, inner: Any):
+        self.inner, self.stopped = inner, []
+
+    def stop(self, instance_id: str, *a: Any, **k: Any) -> Any:
+        out = self.inner.stop(instance_id, *a, **k)
+        self.stopped.append(instance_id)                      # 예외 없이 끝난 호출만 기록한다
+        return out
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+
+def classify_stops(target_ids: list[str], results: Any, stopped: list[str], pipeline_problems: list[str], audit: Any, note) -> tuple[list[str], list[str]]:
+    """복구 대상(= **이번 실행이 실제로 `stop`을 호출해 중지한** 서버)과 추가 문제를 돌려준다. 실행기가 `EXECUTED`라고 했어도 이미 중지돼 있어 중지 호출이 없었다면 다시 시작하지 않는다.
+    중지한 서버가 하나도 없는데 다른 문제도 없으면 시험이 성립하지 않았다는 문제로 적는다."""
+    mine = list(dict.fromkeys(stopped))
+    problems: list[str] = []
+    for rid in target_ids:
+        if rid not in mine and any(r.resource_id == rid and r.outcome == "EXECUTED" for r in results):
+            note(f"{rid}: 이번 실행이 중지하지 않았다(이미 중지돼 있었음) — 다시 시작하지 않는다")
+            audit.append("held", resource_id=rid, code="not_stopped_by_this_run", details={})
+    if not mine and not pipeline_problems:
+        problems.append("이번 실행이 중지한 서버가 없다(대상이 이미 중지돼 있었음) — 시험이 성립하지 않았다")
+    return mine, problems
+
+
 def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     ap = argparse.ArgumentParser()
@@ -94,13 +124,16 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
         note("방치로 판정된 인스턴스가 없어 중단"); return
     audit = AuditLog(clock.now)
     chan = ScriptedChannel(clock, {t.resource_id: (0, "approve", "owner") for t in targets})
-    pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
+    recorder = StopRecorder(cloud)
+    pl = Pipeline(cloud=recorder, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
                   proposer=type("P", (), {"propose": lambda s, c, n, f: targets})(), auto_stop_on_timeout=False)
     results = pl.run()
     for r in results:
         note(f"파이프라인: {r.resource_id} → {r.outcome} ({r.code})")
     problems = [f"{r.resource_id} → {r.outcome}({r.code})" for r in results if r.outcome != "EXECUTED"]
-    problems += restore_stopped(ec2, cloud, [t.resource_id for t in targets], audit, note)       # 중지한 서버를 **모두** 다시 시작한다(첫 번째만이 아니라)
+    mine, extra = classify_stops([t_.resource_id for t_ in targets], results, recorder.stopped, problems, audit, note)
+    problems += extra
+    problems += restore_stopped(ec2, cloud, mine, audit, note)                                      # **이번 실행이 중지한** 서버만 모두 다시 시작한다(첫 번째만이 아니라, 남이 중지한 서버는 건드리지 않는다)
     note(f"감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
     (out / f"l2_idle_audit{result_suffix(region)}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
     md = ["# L2 T2 — 실제 AWS: 방치 신호 → 승인 → 중지 → 되돌리기", "",

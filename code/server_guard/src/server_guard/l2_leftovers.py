@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .audit import AuditLog
 from .aws_session import ChangeNotConfirmed, require_change_confirmation, result_suffix, session_from_env
@@ -26,11 +26,57 @@ UTC = timezone.utc
 PREFIX = "/aws/lambda/guard-test-"
 
 
+class LeftoversIncompleteError(RuntimeError):
+    """잔존물 시험의 변경(보존 기간 설정)이 끝까지 정상으로 가지 못했다. 결과는 기록했지만 성공으로 끝내지 않아 실행기가 완료로 표시하지 않는다."""
+
+
+RETENTION_DAYS = 7
+
+
+def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: Any) -> tuple[list[str], list[str]]:
+    """보존 기간이 **없는**(무기한) 로그 그룹에만 7일을 설정한다. 이미 보존 기간이 있는 그룹은 **그대로 둔다**(줄이면 7일보다 오래된 기록이 삭제된다).
+    (기록 줄, 문제 목록)을 돌려준다 — 설정 실패·확인값이 7이 아닌 것은 문제로 모은다. 이 함수는 예외를 내지 않는다."""
+    lines: list[str] = []
+    problems: list[str] = []
+    for r in groups:
+        if r.retention_days is not None:
+            lines.append(f"{r.id}: 보존 기간 {r.retention_days}일이 이미 있어 변경하지 않음(줄이면 오래된 기록이 삭제된다)")
+            continue
+        req = ApprovalRequest("req-ret-1", r.id, "set_retention_7d", "log_group_without_retention", (("retention_days", None),),
+                              True, "해당 없음", clock.now(), clock.now() + timedelta(hours=3), False)
+        audit.append("owner_asked", request_id=req.request_id, resource_id=r.id, code="set_retention_7d")
+        chan.script[r.id] = (0, "approve", "owner"); chan.ask(req)
+        ans = chan.answer(req.request_id)
+        audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code="set_retention_7d")
+        try:
+            logs.put_retention_policy(logGroupName=r.id, retentionInDays=RETENTION_DAYS)
+            after = logs.describe_log_groups(logGroupNamePrefix=r.id)["logGroups"][0].get("retentionInDays")
+        except ClientError as e:
+            c = e.response["Error"]["Code"]
+            audit.append("denied", request_id=req.request_id, resource_id=r.id, code=c)
+            lines.append(f"{r.id}: 보존 기간 설정 실패({c})")
+            problems.append(f"{r.id} 보존 기간 설정 실패({c})")
+            continue
+        except (BotoCoreError, OSError) as e:
+            audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_unknown", details={"error": type(e).__name__})
+            lines.append(f"{r.id}: 보존 기간 설정 결과 불명({type(e).__name__})")
+            problems.append(f"{r.id} 보존 기간 설정 결과 불명({type(e).__name__})")
+            continue
+        if after == RETENTION_DAYS:
+            audit.append("executed", request_id=req.request_id, resource_id=r.id, code="retention_7d", details={"after": after})
+            lines.append(f"{r.id}: 보존 기간 설정 실행 → 확인값 {after}일")
+        else:
+            audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_unconfirmed", details={"after": after})
+            lines.append(f"{r.id}: 보존 기간 설정 후 확인값이 {after}일(기대 {RETENTION_DAYS}일) — 확인하지 못함")
+            problems.append(f"{r.id} 보존 기간 확인값 {after}")
+    return lines, problems
+
+
 def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     out = Path("results"); out.mkdir(exist_ok=True)
     if aws is None:                                      # 단독 실행: 실제 변경(보존 기간 설정, 분리된 env=test 볼륨의 백업·삭제 시도)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다)
-        require_change_confirmation("[잔존물(l2_leftovers)] 남은 로그 그룹의 보존 기간을 설정하고, 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
+        require_change_confirmation("[잔존물(l2_leftovers)] 보존 기간이 없는(무기한) 로그 그룹만 7일로 설정하고(7일보다 오래된 기록은 삭제되며, 이미 보존 기간이 있는 그룹은 건드리지 않음), 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region
@@ -76,23 +122,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
         note(f"파이프라인: {r.resource_id} → {r.outcome} ({r.code})")
 
     # 4. T4: 보존 기간 설정 — 승인 후 실행(삭제가 아니라 되돌릴 수 있는 조치)
-    retention_log: list[str] = []
-    for r in lg_before:
-        req = ApprovalRequest("req-ret-1", r.id, "set_retention_7d", "log_group_without_retention", (("retention_days", None),),
-                              True, "해당 없음", clock.now(), clock.now() + timedelta(hours=3), False)
-        audit.append("owner_asked", request_id=req.request_id, resource_id=r.id, code="set_retention_7d")
-        chan.script[r.id] = (0, "approve", "owner"); chan.ask(req)
-        ans = chan.answer(req.request_id)
-        audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code="set_retention_7d")
-        try:
-            logs.put_retention_policy(logGroupName=r.id, retentionInDays=7)
-            after = logs.describe_log_groups(logGroupNamePrefix=r.id)["logGroups"][0].get("retentionInDays")
-            audit.append("executed", request_id=req.request_id, resource_id=r.id, code="retention_7d", details={"after": after})
-            retention_log.append(f"{r.id}: 보존 기간 설정 실행 → 확인값 {after}일")
-        except ClientError as e:
-            c = e.response["Error"]["Code"]
-            audit.append("denied", request_id=req.request_id, resource_id=r.id, code=c)
-            retention_log.append(f"{r.id}: 보존 기간 설정 실패({c})")
+    retention_log, problems = run_retention(lg_before, logs, chan, audit, clock)
     for line in retention_log:
         note(line)
     note(f"감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
@@ -109,10 +139,12 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
           "## 소유자에게 간 메시지", "", messages_markdown(chan), ""]
     (out / f"l2_leftovers{result_suffix(region)}.md").write_text("\n".join(md), encoding="utf-8")
     note(f"기록 저장: results/l2_leftovers{result_suffix(region)}.md, results/l2_leftovers_audit{result_suffix(region)}.jsonl")
+    if problems:                                                    # 기록은 남겼다. 성공으로 끝내지 않는다 — 실행기가 완료로 표시하고 다음 변경 시험으로 가지 않게(자동 리뷰)
+        raise LeftoversIncompleteError("잔존물 시험의 보존 기간 설정이 정상으로 끝나지 않았다 — " + "; ".join(problems)[:300] + ". 결과 파일을 확인한다")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except ChangeNotConfirmed as exc:                      # 단독 실행에서만 종료 코드로 바꾼다
+    except (ChangeNotConfirmed, LeftoversIncompleteError) as exc:      # 단독 실행에서만 종료 코드로 바꾼다
         raise SystemExit(str(exc))

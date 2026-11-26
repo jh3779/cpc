@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 
+import pytest
+
 from server_guard import l2_idle
 from server_guard.audit import AuditLog
 from server_guard.l2_idle import IdleIncompleteError, restore_stopped
@@ -102,3 +104,56 @@ def test_the_result_document_does_not_claim_recovery_when_something_is_unconfirm
     src = inspect.getsource(l2_idle.main)
     assert "정리 대기 (정상으로 끝나지 않음)" in src and "복구는 확인되지 않았다" in src
     assert "if not problems else" in src                                                        # 복구 문장은 문제가 없을 때만 쓴다
+
+
+# ---- 자동 리뷰: 이번 실행이 중지하지 않은 서버는 다시 시작하지 않는다 ----
+from types import SimpleNamespace as NS
+
+from server_guard.l2_idle import StopRecorder, classify_stops
+
+
+class Inner:
+    def __init__(self, fail=()):
+        self.fail, self.calls, self.extra = set(fail), [], "value"
+
+    def stop(self, iid):
+        self.calls.append(iid)
+        if iid in self.fail:
+            raise RuntimeError("stop failed")
+        return "ok"
+
+
+def test_the_recorder_remembers_only_stop_calls_that_succeeded_and_passes_everything_else_through():
+    inner = Inner(fail=["i-2"])
+    rec = StopRecorder(inner)
+    assert rec.stop("i-1") == "ok" and rec.extra == "value"
+    with pytest.raises(RuntimeError):
+        rec.stop("i-2")
+    assert rec.stopped == ["i-1"] and inner.calls == ["i-1", "i-2"]
+
+
+def test_a_server_someone_else_stopped_is_not_restarted_by_this_run():
+    """실행기는 이미 중지된 서버에 대해 중지 호출 없이 EXECUTED를 돌려준다 — 그 서버를 이번 실행이 켜면 안 된다."""
+    audit, notes = AuditLog(lambda: __import__("datetime").datetime(2026, 11, 26)), []
+    results = [NS(resource_id="i-1", outcome="EXECUTED", code="ok"), NS(resource_id="i-2", outcome="EXECUTED", code="ok")]
+    mine, problems = classify_stops(["i-1", "i-2"], results, ["i-1"], [], audit, notes.append)      # i-2는 이미 중지돼 있어 stop 호출이 없었다
+    assert mine == ["i-1"] and problems == []
+    assert [(e["event"], e["code"], e["resource_id"]) for e in audit.entries] == [("held", "not_stopped_by_this_run", "i-2")]
+    assert any("i-2" in n and "다시 시작하지 않는다" in n for n in notes)
+    cloud = Cloud()
+    restore_stopped(Ec2({"i-1": ["stopped", "running"]}), cloud, mine, audit, notes.append, sleep=lambda s: None)
+    assert cloud.started == ["i-1"]                                                                 # i-2는 시작하지 않는다
+
+
+def test_when_this_run_stopped_nothing_the_test_is_reported_as_not_established():
+    audit = AuditLog(lambda: __import__("datetime").datetime(2026, 11, 26))
+    mine, problems = classify_stops(["i-1"], [NS(resource_id="i-1", outcome="EXECUTED", code="ok")], [], [], audit, lambda m: None)
+    assert mine == [] and problems and "시험이 성립하지 않았다" in problems[0]
+    mine, problems = classify_stops(["i-1"], [NS(resource_id="i-1", outcome="HELD", code="x")], [], ["i-1 → HELD(x)"], audit, lambda m: None)
+    assert mine == [] and problems == []                                                            # 이미 파이프라인 문제로 보고되면 중복해서 적지 않는다
+
+
+def test_the_idle_main_uses_the_recorder_and_restores_only_what_it_stopped():
+    src = inspect.getsource(l2_idle.main)
+    assert "StopRecorder(cloud)" in src and "Pipeline(cloud=recorder" in src and "restore_stopped(ec2, cloud, mine" in src
+    assert "for t in targets]" not in src.split("restore_stopped(")[1][:60]                         # 최초 대상 전체를 복구 대상으로 넘기지 않는다
