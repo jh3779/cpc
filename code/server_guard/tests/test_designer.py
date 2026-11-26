@@ -454,19 +454,32 @@ def test_a_non_ec2_role_with_a_foreign_managed_policy_is_refused_too(world: Worl
 
 
 # ---- 자동 리뷰 3차 ----
-def test_a_fixed_template_may_still_carry_an_explicit_image_or_subnet_but_a_design_plan_may_not(world: World):
-    """기본 이미지·서브넷이 없는 계정에서는 고정 템플릿 계획에 명시적 값이 필요하다(어댑터 계약). 이미지·서브넷 금지는 **설계서와 함께 승인받는 계획**에만 적용한다. 보안 그룹 ID는 어느 계획에서도 금지(자동 리뷰 4차)."""
+def test_an_explicit_image_or_subnet_is_refused_by_default_and_only_an_operator_policy_can_open_it(world: World):
+    """자동 리뷰 5차: 설계 계획의 템플릿 이름을 고정 템플릿으로 바꾸고 `image_id`·`subnet_id`를 넣어 설계서 없이 승인받는 경로. 이미지·서브넷의 명시 값은 **기본에서 모든 계획에 금지**한다.
+    기본 서브넷이 없는 계정용으로는 계획 작성자가 바꿀 수 없는 **정책**(`allow_explicit_image_subnet`)으로만 열 수 있고, 열어도 설계서와 함께 온 계획에는 계속 금지다."""
     from server_guard.provision import ProvisionRequest, build_plan
+    opened = ProvisionPolicy(allow_explicit_image_subnet=True)
     for key in ("image_id", "subnet_id"):
         plan = build_plan(ProvisionRequest("web_app_server", "booking-app", owner="a", purpose="p", ttl_days=7), world.clock.now())
         plan.specs[0].params[key] = "x-0123456789abcdef0"
-        dec = evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval(world, plan, None, None), plan=plan, now=world.clock.now(),
-                                 policy_version=world.policy_version, approvers=world.approvers)
-        assert dec.verdict is Verdict.ALLOW, key                                              # 설계서 없는 고정 템플릿 계획: 그대로 허용(동작 불변)
+        dec = judge(world, plan, None, None, policy=ProvisionPolicy())
+        assert dec.verdict is Verdict.DENY and dec.code == "unknown_field", key                # 기본: 고정 템플릿도 거부
+        assert judge(world, plan, None, None, policy=opened).verdict is Verdict.ALLOW, key     # 운영자가 정책으로 연 경우만 허용(승인 요청문에 값이 보인다)
         res = convert({"project": "todo-app", "resources": [{"kind": "instance"}]})
         res.plan.specs[0].params[key] = "x-0123456789abcdef0"
-        dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
-        assert dec.verdict is Verdict.DENY and dec.code == "unknown_field", key                # 설계서와 함께 온 계획: 거부
+        dec = _fresh_judge(world, res.plan, profile(), res.design, policy=opened)
+        assert dec.verdict is Verdict.DENY and dec.code == "unknown_field", key                # 정책을 열어도 설계서와 함께 온 계획은 거부
+
+
+@pytest.mark.parametrize("key", ["image_id", "subnet_id"])
+def test_relabelling_a_server_and_log_design_as_a_fixed_template_cannot_bring_in_an_image_or_subnet(world: World, key):
+    """자동 리뷰 5차 재현: 서버+로그만 있는 설계 계획의 이름을 바꾸고 이미지·서브넷을 넣은 뒤 프로필·설계서 없이 새 지문으로 승인."""
+    for name in ("web_app_server", "serverless_function"):
+        res = convert(_simple_design())
+        res.plan.template_id = name
+        spec_of(res.plan, "instance").params[key] = "ami-0123456789abcdef0"
+        dec = judge(world, res.plan, None, None, policy=ProvisionPolicy())
+        assert dec.verdict is Verdict.DENY and dec.code == "unknown_field", (name, key)
 
 
 def test_an_attribute_object_profile_goes_through_conversion_the_digest_and_the_gate(world: World):
