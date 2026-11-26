@@ -36,6 +36,37 @@ DB_CLASSES = frozenset({"db.t3.micro"})
 DB_STORAGE_GB = (20, 30)                         # RDS 최소 20 가정 ⬜(S0 3절)
 DB_PARAMS = frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"})
 ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
+MAX_DESIGN_RESOURCES = 5            # 설계서의 자원 수 상한(코드가 덧붙이는 접속용 자원은 따로 계산) 🟡 — 변환기와 게이트가 같은 값을 쓴다
+
+
+def profile_get(obj: Any, *path: str) -> Any:
+    """분석 결과(ProjectProfile 또는 같은 모양의 딕셔너리)에서 값을 읽는다. 없으면 None. 분석기 구현에 묶이지 않도록 속성·키를 모두 받는다."""
+    for key in path:
+        if obj is None:
+            return None
+        obj = obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+    return obj
+
+
+def _is_access_spec(s: ResourceSpec) -> bool:
+    """코드가 `access: ssm`일 때 덧붙이는 접속용 자원(보안 그룹·인스턴스 프로파일·EC2 신뢰 역할). 설계서의 자원 수·종류 중복 계산에서 뺀다."""
+    return s.kind in ("security_group", "instance_profile") or (s.kind == "role" and s.params.get("trust_service") == "ec2.amazonaws.com")
+
+
+def _check_designed_plan(plan: "ProvisionPlan") -> Decision | None:
+    """설계서에서 만든 계획(`DESIGN_TEMPLATE_ID`)의 구조 규칙을 **게이트가 다시** 검사한다(변환기를 거치지 않은 계획·새 지문으로 승인된 계획도 같은 규칙):
+    접속용 자원을 뺀 자원이 `MAX_DESIGN_RESOURCES`개 이하이고, 같은 종류가 둘 이상 없어야 한다(이름을 코드가 정하므로 같은 종류는 하나뿐)."""
+    if plan.template_id != DESIGN_TEMPLATE_ID:
+        return None
+    design_specs = [s for s in plan.specs if not _is_access_spec(s)]
+    if len(design_specs) > MAX_DESIGN_RESOURCES:
+        return _deny("resource_count_exceeded", f"resource_count_exceeded:{len(design_specs)}>{MAX_DESIGN_RESOURCES}")
+    kinds = [s.kind for s in design_specs]
+    access_kinds = [s.kind for s in plan.specs if _is_access_spec(s)]          # 접속용 자원도 종류마다 하나뿐(개수 상한을 피해 여러 개 덧붙이는 것을 막는다)
+    dup = next((k for k in kinds if kinds.count(k) > 1), None) or next((k for k in access_kinds if access_kinds.count(k) > 1), None)
+    if dup is not None:
+        return _deny("duplicate_resource", f"duplicate_resource:{dup}")
+    return None
 
 
 # ---------- 1. 인식(규칙) ----------
@@ -310,10 +341,11 @@ def _ssm_only_access(instance: ResourceSpec, plan: ProvisionPlan) -> bool:
     if not isinstance(ingress, list) or ingress:
         return False
     role = _find_spec(plan, "role", prof.params.get("role"))
-    return role is not None and role.params.get("trust_service") == "ec2.amazonaws.com"
+    return (role is not None and role.params.get("trust_service") == "ec2.amazonaws.com"
+            and role.params.get("managed_policy_arns") == [SSM_POLICY_ARN])        # 접속 정책이 정확히 1개(없거나 다르면 "SSM으로만 접속"이 성립하지 않는다)
 
 
-def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan) -> Decision | None:
+def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan, profile: Any = None) -> Decision | None:
     """설계서의 새 자원 종류(DB·보안 그룹·접속용 역할·인스턴스 프로파일) 검사. 해당 없는 종류·값이 없는 기존 계획은 그대로 통과시킨다."""
     p = s.params
     if s.kind == "db_instance":
@@ -322,6 +354,8 @@ def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan) -> Decision | None:
                 return _deny("unknown_field", f"unknown_field:db_instance.{key}")
         if p.get("engine") not in DB_ENGINES:
             return _deny("db_engine_not_allowed", f"db_engine_not_allowed:{p.get('engine')}")
+        if plan.template_id == DESIGN_TEMPLATE_ID and p.get("engine") != profile_get(profile, "needs", "db_engine"):   # 분석 결과와 다른 엔진·분석이 모르는 엔진은 만들지 않는다
+            return _deny("db_engine_mismatch", "db_engine_mismatch")
         if p.get("instance_class") not in DB_CLASSES:
             return _deny("db_class_not_allowed", f"db_class_not_allowed:{p.get('instance_class')}")
         size = p.get("allocated_storage_gb")
@@ -354,6 +388,8 @@ def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan) -> Decision | None:
         arns = p.get("managed_policy_arns", [])
         if not isinstance(arns, list) or any(a != SSM_POLICY_ARN for a in arns):
             return _deny("iam_policy_not_allowed", "iam_policy_not_allowed:managed_policy_arns")
+        if p.get("trust_service") == "ec2.amazonaws.com" and arns != [SSM_POLICY_ARN]:     # 접속용 역할은 SSM 정책 **정확히 1개**(목록을 지워도 통과하던 빈틈)
+            return _deny("iam_policy_not_allowed", "iam_policy_not_allowed:ssm_policy_required")
     elif s.kind == "instance_profile":
         for key in sorted(p):
             if key != "role":
@@ -425,6 +461,9 @@ def _evaluate_on_snapshot(
     # 계획 내용(코드가 판정한다. LLM도 계획 작성자도 이 판정을 바꿀 수 없다)
     if not plan.specs:
         return _deny("empty_plan")
+    designed = _check_designed_plan(plan)                              # 설계서에서 만든 계획의 구조(자원 수·종류 중복)
+    if designed is not None:
+        return designed
     today = now.date()
     for s in plan.specs:
         if s.kind not in policy.supported_kinds:
@@ -459,7 +498,7 @@ def _evaluate_on_snapshot(
             return _deny("log_group_name_not_allowed", f"log_group_name_not_allowed:{s.name}")
         if s.kind in ("log_group", "role", "function", "db_instance", "security_group", "instance_profile") and not s.name:
             return _deny("name_required", f"name_required:{s.kind}")
-        design_denial = _check_design_kind(s, plan)
+        design_denial = _check_design_kind(s, plan, profile)
         if design_denial is not None:
             return design_denial
 

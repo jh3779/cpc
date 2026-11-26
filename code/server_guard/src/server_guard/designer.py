@@ -15,10 +15,9 @@ from datetime import datetime, timedelta
 from typing import Any, Mapping
 
 from .model import ResourceSpec
-from .provision import (DB_CLASSES, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, SSM_POLICY_ARN,
-                        ProvisionPlan, slug)
+from .provision import (DB_CLASSES, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
+                        ProvisionPlan, profile_get, slug)
 
-MAX_DESIGN_RESOURCES = 5            # 설계서의 자원 수 상한(코드가 덧붙이는 접속용 자원은 따로 계산) 🟡
 DEFAULT_TTL_DAYS = 7
 MAX_TTL_DAYS = 14
 MAX_DISK_GB = 30
@@ -70,13 +69,7 @@ def _jsonish(value: Any, depth: int = 0, budget: list[int] | None = None) -> boo
     return False
 
 
-def _pget(obj: Any, *path: str) -> Any:
-    """분석 결과(ProjectProfile 또는 같은 모양의 딕셔너리)에서 값을 읽는다. 없으면 None. 분석기 구현에 묶이지 않도록 속성·키를 모두 받는다."""
-    for key in path:
-        if obj is None:
-            return None
-        obj = obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
-    return obj
+_pget = profile_get                  # 분석 결과 읽기는 게이트와 같은 함수를 쓴다
 
 
 def _int_param(value: Any, label: str, low: int, high: int, too_big: str) -> DesignResult | None:
