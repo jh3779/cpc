@@ -813,3 +813,72 @@ def test_many_writers_at_once_lose_no_record(tmp_path):
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert len(saved) == 8 * 7 and {e["plan_id"] for e in saved} == {f"plan-{n}" for n in range(8)}
     assert sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".tmp") == []             # 임시 파일이 남지 않는다
+
+
+# ---- 자동 리뷰(#53 5차): 검사와 시작 등록은 한 번의 배타 연산(claim)이다 ----
+def _two_runs_at_once(world: World, dep, appr, paths):
+    """같은 계획을 두 실행이 동시에 받는다(서로의 메모리 승인 장부는 비어 있다). 각 실행이 **자원 목록을 처음 읽는 지점에서 둘이 만나게** 해,
+    둘 다 '기록 없음'을 읽은 상태에서 시작 등록으로 가는 순서를 만든다."""
+    import threading
+    from server_guard.gate import Ledger
+    barrier = threading.Barrier(2, timeout=10)
+    seen: set[int] = set()
+
+    class Meet:
+        def __init__(self, cloud):
+            self.cloud = cloud
+
+        def __getattr__(self, name):
+            return getattr(self.cloud, name)
+
+        def list_inventory(self, *a, **k):
+            tid = threading.get_ident()
+            if tid not in seen:
+                seen.add(tid)
+                barrier.wait()
+            return self.cloud.list_inventory(*a, **k)
+    shared, results = Meet(world.cloud), []
+
+    def work(path):
+        results.append(run_deployment(dep, cloud=shared, ledger=Ledger(), audit=AuditLog(world.clock.now), approval=appr, now=world.clock.now(),
+                                      policy_version=world.policy_version, approvers=world.approvers, intents=_file_log(path)))
+    threads = [threading.Thread(target=work, args=(p,)) for p in paths]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return results
+
+
+def test_two_simultaneous_runs_of_the_same_plan_create_it_only_once(world: World, tmp_path):
+    dep, appr = _prepared(world)
+    path = tmp_path / "intents.json"
+    results = _two_runs_at_once(world, dep, appr, [path, path])                              # 같은 기록 파일
+    assert sorted(r.status for r in results) == ["CREATED", "HELD"]
+    assert next(r for r in results if r.status == "HELD").detail == "already_started"
+    assert _made(world) == ["instance", "log_group"]                                         # 서버·로그 그룹이 각각 하나뿐이다
+
+
+def test_a_held_claim_does_not_spend_the_approval(world: World, tmp_path):
+    """보류는 승인을 쓰지 않는다: 확정 못 한 이전 배포가 정리되면 같은 승인으로 다시 시도할 수 있다."""
+    from server_guard.deployer import recover_deployments
+    from server_guard.gate import Ledger
+    path = tmp_path / "intents.json"
+    dep_a, appr_a = _prepared(world, "aaaa1111")
+    with pytest.raises(Crash):
+        _run(world, dep_a, appr_a, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    dep_b, appr_b = _prepared(world, "bbbb2222")
+    ledger = Ledger()
+    kw = dict(cloud=world.cloud, ledger=ledger, audit=AuditLog(world.clock.now), approval=appr_b, now=world.clock.now(),
+              policy_version=world.policy_version, approvers=world.approvers, intents=_file_log(path))
+    assert run_deployment(dep_b, **kw).detail == "unresolved_deployment" and appr_b.request_id not in ledger.spent
+    recover_deployments(_file_log(path), cloud=world.cloud)
+    assert run_deployment(dep_b, **kw).status == "CREATED"                                   # 같은 승인으로 이제 진행
+
+
+def test_the_separate_precheck_is_gone_so_there_is_no_gap_between_checking_and_registering():
+    import inspect
+    from server_guard import deployer, provision
+    assert "intents.has(" not in inspect.getsource(deployer.run_deployment) and "intents.unresolved(" not in inspect.getsource(deployer.run_deployment)
+    src = inspect.getsource(provision.execute_provision)
+    assert "intents.claim(" in src and "intents.begin(" not in src

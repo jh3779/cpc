@@ -590,6 +590,16 @@ class CreateIntentLog:
         """이 계획의 기록이 있는가(시작했다면 같은 계획·같은 승인으로 다시 실행하지 않는다)."""
         return any(e["plan_id"] == plan_id for e in self.entries)
 
+    def claim(self, plan_id: str, total: int) -> str | None:
+        """**검사와 시작 등록을 한 번에** 한다: 이미 시작한 계획이면 `already_started`, 확정하지 못한 다른 배포가 있으면 `unresolved_deployment`를 돌려주고(등록하지 않음),
+        아니면 시작을 등록(`begin`)하고 None을 돌려준다. `FileIntentLog`는 이 전체를 하나의 배타 잠금 안에서 해 두 실행이 동시에 들어와도 하나만 통과한다."""
+        if self.has(plan_id):
+            return "already_started"
+        if self.unresolved(exclude=plan_id):
+            return "unresolved_deployment"
+        self.begin(plan_id, total)
+        return None
+
     def unresolved(self, exclude: str | None = None) -> list[str]:
         """**확정하지 못한** 배포의 계획 ID(기록 순서, 중복 없음) — 호출만 적고 반영을 모르거나(`intent`), 반영은 알지만 재확인 전(`created`)이다. 이것이 있으면 새 배포를 시작하지 않는다."""
         out: list[str] = []
@@ -696,6 +706,11 @@ class FileIntentLog(CreateIntentLog):
         return super().to_list()
 
     # 쓰기: 잠금 안에서 읽고-바꾸고-저장
+    def claim(self, plan_id: str, total: int) -> str | None:
+        with self._locked(True):                                                # 최신 기록 읽기 → 시작·미확정 검사 → 시작 저장을 **하나의 배타 잠금**으로(다른 실행이 사이에 끼어들 수 없다)
+            self._load()
+            return super().claim(plan_id, total)
+
     def begin(self, plan_id: str, total: int) -> None:
         self._mutating(super().begin, plan_id, total)
 
@@ -875,6 +890,11 @@ def execute_provision(
     if d.verdict is not Verdict.ALLOW:
         return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
     assert approval is not None
+    if intents is not None:                                                     # 게이트가 허용한 뒤 **첫 생성 호출 전에** 검사·시작 등록을 한 번에(승인은 아직 쓰지 않는다 — 보류되면 같은 승인으로 다시 시도)
+        held = intents.claim(plan.plan_id, len(plan.specs))
+        if held is not None:
+            audit.append("held", request_id=rid, resource_id=pid, code=held, details={"unresolved": intents.unresolved(exclude=plan.plan_id)})
+            return ProvisionResult("HELD", d, [], held)
     ledger.spent.add(approval.request_id)
     try:
         before: set[str] | None = {r.id for r in cloud.list_inventory()}      # 생성 직전의 자원 ID 집합(응답 유실 복구가 이전 자원을 이번 결과로 오인하지 않게)
@@ -882,8 +902,6 @@ def execute_provision(
         before = None
     created: list[str] = []
     deviations: list[str] = []
-    if intents is not None:
-        intents.begin(plan.plan_id, len(plan.specs))
     for index, spec in enumerate(plan.specs):
         if intents is not None:
             intents.record(plan.plan_id, index, spec)                          # 호출 **전에** 적는다(호출 직후 죽어도 무엇을 만들려 했는지·재확인할 사양이 남는다)

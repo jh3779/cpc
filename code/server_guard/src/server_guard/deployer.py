@@ -86,14 +86,7 @@ def run_deployment(deployment: Deployment, *, cloud: Any, ledger: Ledger, audit:
                    intents: CreateIntentLog | None = None) -> ProvisionResult:
     """승인을 받은 배포를 실행한다. 게이트가 승인(지문 포함)·계획 규칙·한도를 다시 검사하고, 만든 뒤 값을 재확인한다.
     기본 정책은 DB·보안 그룹·인스턴스 프로파일을 아직 받지 않는다(`kind_not_supported`) — 어댑터가 준비되면 `ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 연다.
-    `intents`(생성 의도 기록)를 주면 호출 전에 의도를 적는다. 프로세스가 중간에 죽으면 기록을 저장해 두었다가 `resume_deployment`로 확정한다."""
-    if intents is not None:                                                  # 재시작 뒤 중복 생성을 막는 자동 연결: 기록이 있으면 **새로 만들지 않는다**
-        pid = deployment.plan.plan_id
-        held = "already_started" if intents.has(pid) else "unresolved_deployment" if intents.unresolved() else None
-        if held is not None:                                                  # 같은 계획이 이미 시작됐으면 `resume_deployment`로 확정하고, 확정 못 한 이전 배포가 있으면 `recover_deployments`를 먼저 한다
-            audit.append("held", request_id=approval.request_id if approval is not None else "none", resource_id=pid, code=held,
-                         details={"unresolved": intents.unresolved(exclude=pid)})
-            return ProvisionResult("HELD", None, [], held)
+    `intents`(생성 의도 기록)를 주면 게이트 허용 뒤 첫 생성 전에 **검사와 시작 등록을 한 번에(`claim`)** 하고(이미 시작한 계획·확정 못 한 이전 배포가 있으면 `HELD`), 호출 전에 의도를 적는다. 프로세스가 중간에 죽으면 기록을 저장해 두었다가 `resume_deployment`로 확정한다."""
     return execute_provision(cloud=cloud, ledger=ledger, audit=audit, approval=approval, plan=deployment.plan, now=now,
                              policy_version=policy_version, approvers=approvers, policy=policy, profile=deployment.profile,
                              design=deployment.design, intents=intents)
