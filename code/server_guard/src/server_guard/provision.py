@@ -158,12 +158,16 @@ def _audit_digest(approval: Approval | None) -> str | None:
     return d if isinstance(d, str) and _DIGEST_FORMAT.fullmatch(d) else None
 
 
+_ID_FORMAT = re.compile(r"[A-Za-z0-9._:\-]{1,128}")   # 계획 ID·요청 ID 형식: ASCII 문자·숫자와 . _ : - 만, 128자 이하(경계에서 한 번 검증, 이스케이프에 의존하지 않는다)
+
+
 def _audit_text(value: Any) -> str:
-    """감사 기록에 싣는 식별자 문자열을 안전하게 만든다: 문자열이 아니면 문자열로, UTF-8로 쓸 수 없는 문자(짝 없는 서로게이트)는 `\\udXXX` 꼴로 이스케이프한다.
-    승인 뒤 변조된 값이 감사 직렬화를 예외로 깨서 거부 기록이 사라지는 것을 막는다."""
+    """감사 기록에 싣는 식별자. 형식이 맞으면 그대로(조회가 원래 ID로 된다), 맞지 않으면(비정상 유니코드·백슬래시·길이 초과 등) 원문 대신
+    `invalid-id:<원문의 SHA-256 앞 16자리>`를 남긴다 — 변조된 값이 감사 직렬화를 깨거나 다른 ID와 합쳐지는 것을 막고, 같은 원문은 같은 값으로 남아 대조할 수 있다."""
     s = value if isinstance(value, str) else str(value)
-    s = s.replace("\\", "\\\\")                                          # 백슬래시를 먼저 이스케이프해, 문자 그대로의 `\\udXXX`와 실제 서로게이트가 같은 값으로 합쳐지지 않게 한다(일대일 대응)
-    return s.encode("utf-8", "backslashreplace").decode("utf-8")
+    if _ID_FORMAT.fullmatch(s):
+        return s
+    return "invalid-id:" + hashlib.sha256(s.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def _safe_snapshot(plan: Any, profile: Any, design: Any) -> tuple[Any, Any, Any] | None:
@@ -253,6 +257,8 @@ def evaluate_provision(
     # 승인 자체의 유효성(삭제 게이트와 같은 순서). 승인 대상 ID는 계획 ID이고 action은 provision이다.
     if approval is None:
         return _deny("no_approval")
+    if not all(isinstance(v, str) and _ID_FORMAT.fullmatch(v) for v in (approval.request_id, approval.resource_id, plan.plan_id)):
+        return _deny("bad_identifier", "bad_identifier")                   # 요청 ID·승인 대상 ID·계획 ID는 정해진 형식만(경계 검증)
     if approval.request_id in ledger.spent:
         return _deny("approval_reused")
     if approval.approver not in approvers:

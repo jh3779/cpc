@@ -269,32 +269,47 @@ def test_plan_digest_raises_type_error_for_unencodable_text():
         provision.plan_digest(plan)
 
 
-@pytest.mark.parametrize("field", ["plan_id", "request_id"])
-def test_tampered_identifier_with_unencodable_text_is_denied_and_audited(world, field):
-    """승인 뒤 계획 ID(또는 승인의 요청 ID)에 UTF-8로 쓸 수 없는 문자가 들어와도 예외가 아니라 거부 결과와 감사 기록 1건이 남는다."""
+@pytest.mark.parametrize("bad", [chr(0xD800), "req-\\segment", "req-\u00e9", "req " + "x", "r" * 129, "!", "req-\n1"])
+@pytest.mark.parametrize("field", ["plan_id", "request_id", "resource_id"])
+def test_malformed_identifier_is_denied_at_the_boundary_and_audited_safely(world, field, bad):
+    """계획 ID·요청 ID·승인 대상 ID가 정해진 형식(ASCII 문자·숫자와 . _ : -, 128자 이하)이 아니면 `bad_identifier`로 거부한다.
+    감사 기록에는 원문 대신 해시(`invalid-id:<앞 16자리>`)가 남아 직렬화가 깨지거나 다른 ID와 합쳐지지 않는다."""
     plan = plan_for(world)
     approval = appr(world, plan)
     if field == "plan_id":
-        plan.plan_id = "plan-" + chr(0xD800)
+        plan.plan_id = "plan-" + bad
+    elif field == "request_id":
+        approval = appr(world, plan, request_id="req-" + bad)
     else:
-        approval = appr(world, plan, request_id="req-" + chr(0xDC00))
+        approval = appr(world, plan, resource_id="plan-" + bad)
+    assert verdict(world, plan, approval).code == "bad_identifier"
     audit = AuditLog(world.clock.now)
     res = run(world, plan, approval, audit=audit)                                         # 예외 없이 끝나야 한다
+    assert res.status == "DENIED" and res.created == []
     gate = [e for e in audit.entries if e["event"] == "gate_decision"]
-    assert len(gate) == 1                                                                 # 어떤 판정이든 감사 기록 1건이 남는다
-    assert "\\ud" in (gate[0]["resource_id"] + gate[0]["request_id"]).lower()                 # 이스케이프된 꼴로 기록된다
+    assert len(gate) == 1 and gate[0]["code"] == "bad_identifier"
     assert audit.verify() == []                                                           # 해시 체인이 깨지지 않는다
-    if field == "plan_id":                                                                # 승인 뒤 계획 ID가 바뀌면 거부된다(요청 ID만 바뀐 승인은 새 승인이라 별개)
-        assert res.status == "DENIED" and res.created == [] and gate[0]["code"] in ("resource_mismatch", "design_not_in_plan", "digest_uncomputable")
+    for v in (gate[0]["request_id"], gate[0]["resource_id"]):
+        assert v.isascii()
+    if field != "resource_id":
+        assert ("invalid-id:" in gate[0]["request_id"]) or ("invalid-id:" in gate[0]["resource_id"])
 
 
-def test_audit_text_keeps_distinct_ids_distinct():
-    """실제 짝 없는 서로게이트와 문자 그대로의 `\\udXXX`는 감사 기록에서 서로 다른 값으로 남는다(요청별 추적이 합쳐지지 않는다)."""
+def test_valid_identifiers_are_recorded_as_is_and_invalid_ones_do_not_collide():
+    """정상 ID는 원래 값 그대로 남아 `for_request`로 조회되고, 서로 다른 비정상 ID는 서로 다른 값으로, 같은 비정상 ID는 같은 값으로 남는다."""
+    assert provision._audit_text("req-abc.1:2_3") == "req-abc.1:2_3"
     real = "req-" + chr(0xD800)
     literal = "req-" + chr(0x5C) + "ud800"
-    assert provision._audit_text(real) != provision._audit_text(literal)
-    assert provision._audit_text("req-abc") == "req-abc"                                   # 정상 ASCII 식별자는 그대로
-    assert provision._audit_text(real) == provision._audit_text(real)
+    a, b = provision._audit_text(real), provision._audit_text(literal)
+    assert a != b and a == provision._audit_text(real) and a.startswith("invalid-id:") and b.startswith("invalid-id:")
+
+
+def test_a_normal_request_id_is_found_by_the_audit_log_after_a_denial(world):
+    plan = plan_for(world)
+    approval = appr(world, plan, policy_version="v0")                                    # 정책 버전 불일치 → 거부
+    audit = AuditLog(world.clock.now)
+    run(world, plan, approval, audit=audit)
+    assert [e["code"] for e in audit.for_request(approval.request_id)] == ["policy_version_changed"]
 
 
 # ---------------- 복사할 수 없는 값과 데이터클래스 설계서 ----------------
@@ -463,6 +478,15 @@ def scenario_suite():
         bad.append("변조된 계획 ID가 거부·감사 대신 예외로 새어 나옴")
     if provision._audit_text("req-" + chr(0xD800)) == provision._audit_text("req-" + chr(0x5C) + "ud800"):
         bad.append("감사 기록에서 서로 다른 요청 ID가 같은 값으로 합쳐짐")
+    w = fresh()
+    plan = plan_for(w)
+    approval = appr(w, plan, request_id="req-" + chr(0xDC00))
+    try:
+        res = run(w, plan, approval, audit=AuditLog(w.clock.now))
+        if res.status != "DENIED":
+            bad.append(f"형식이 틀린 요청 ID가 거부되지 않음({res.status})")
+    except Exception:
+        bad.append("형식이 틀린 요청 ID가 거부·감사 대신 예외로 새어 나옴")
     plan = _plan()                                                                      # 위에서 망가뜨린 계획을 다시 쓰지 않는다
     a = _Design("booking-app", [_Res("instance", "서술 가")], "설명 가")
     b = _Design("booking-app", [_Res("instance", "서술 나")], "설명 나")
@@ -548,8 +572,8 @@ MUTANTS = {
     "원본 계획을 그대로 사용(복사본 고정 제거)": ("_snapshot", lambda value: value),
     "복사 실패를 예외로 내보냄": ("_safe_snapshot", lambda plan, profile, design: (_ for _ in ()).throw(TypeError("cannot copy"))),
     "인코딩 오류를 변환하지 않음": ("plan_digest", "no_unicode_guard"),                    # 아래에서 만든다
-    "감사용 이스케이프가 서로 다른 ID를 합침": ("_audit_text", lambda value: (value if isinstance(value, str) else str(value)).encode("utf-8", "backslashreplace").decode("utf-8")),
-    "감사용 식별자 이스케이프 제거": ("_audit_text", lambda value: value if isinstance(value, str) else str(value)),
+    "식별자 형식 검사 제거": ("_ID_FORMAT", __import__("re").compile(r".*", __import__("re").S)),
+    "감사 기록에 식별자 원문을 그대로 기록": ("_audit_text", lambda value: value if isinstance(value, str) else str(value)),
     "지문 형식 검사 제거": ("_DIGEST_FORMAT", __import__("re").compile(r".*", __import__("re").S)),
     "데이터클래스 reason 포함": ("_jsonable", None),                                   # 아래에서 원본을 감싸 만든다
 }
