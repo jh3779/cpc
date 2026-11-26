@@ -53,12 +53,13 @@ PYTHONPATH=src python -m pytest                           # 기대: 330 통과, 
 시험 환경은 시드니(`ap-southeast-2`)에 있고 IAM 사용자 `sg-tester`는 역할 `sg-cleanup-test`를 **MFA로** 맡아서만 쓴다(이슈 #47). **키는 저장소·채팅·이슈에 쓰지 않고** 터미널에서 프로파일로만 저장한다(`aws configure --profile sg-tester`).
 
 ```bash
+ACCT=000000000000                                        # 12자리 계정 번호로 바꾼다(이 셸에서만 쓰고 문서·코드에 적지 않는다). 꺾쇠(<>)는 zsh가 리다이렉트로 읽으므로 쓰지 않는다
 export SERVER_GUARD_REGION=ap-southeast-2               # 기본은 ap-northeast-2
 export SERVER_GUARD_AWS_PROFILE=sg-tester                # ~/.aws의 프로파일(키는 거기에만)
-export SERVER_GUARD_ROLE_ARN=arn:aws:iam::<ACCT>:role/sg-cleanup-test
-export SERVER_GUARD_MFA_SERIAL=arn:aws:iam::<ACCT>:mfa/sg-tester
+export SERVER_GUARD_ROLE_ARN=arn:aws:iam::${ACCT}:role/sg-cleanup-test
+export SERVER_GUARD_MFA_SERIAL=arn:aws:iam::${ACCT}:mfa/sg-tester
 export SERVER_GUARD_ALLOW_REAL_AWS=1                     # 소유자의 명시 승인(DEC-006) 뒤에만 — 없으면 MFA 코드를 묻기 전에 중단
-python -m server_guard.l2_survey                         # 실행하면 MFA 코드 6자리를 입력하라고 묻는다(화면에 안 보임)
+PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코드 6자리를 입력하라고 묻는다(화면에 안 보임). 가상환경(python3 -m venv .venv · source .venv/bin/activate · pip install -r requirements.txt)이 먼저 필요하다
 ```
 
 - MFA 코드는 환경 변수·파일·인자로 받지 않고 실행할 때 사람이 입력한다. 임시 자격은 1시간 안에 만료되며, 긴 시험은 시작 전에 남은 시간을 확인한다.
