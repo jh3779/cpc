@@ -134,6 +134,21 @@ def test_secret_file_existence_is_recorded(tmp_path: Path) -> None:
     assert "super-secret" not in secret_evidence[0].value
 
 
+def test_other_key_file_names_are_recorded_but_not_read(tmp_path: Path) -> None:
+    root = tmp_path / "with-keys"
+    _write(root, "requirements.txt", "flask==3.0.0\n")
+    _write(root, "server.pem", "SECRET-CERT-CONTENT")
+    _write(root, "id_rsa", "SECRET-PRIVATE-KEY")
+    _write(root, "credentials.json", '{"token": "SECRET-TOKEN"}')
+    _write(root, "myAccessKeys.csv", "SECRET,KEY,ROW")
+
+    profile = analyze_rules(root)
+
+    secret_paths = {e.path for e in profile.evidence if e.field == "secret_file"}
+    assert secret_paths == {"server.pem", "id_rsa", "credentials.json", "myAccessKeys.csv"}
+    assert all("SECRET" not in e.value for e in profile.evidence)
+
+
 def test_large_ignored_folder_does_not_crowd_out_real_files(tmp_path: Path) -> None:
     root = tmp_path / "todo-app"
     _write(root, "requirements.txt", "flask==3.0.0\npsycopg2-binary==2.9.9\n")

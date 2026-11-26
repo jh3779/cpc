@@ -5,6 +5,7 @@ S0(docs/alternatives/S0-시작-구현-인터페이스-성공기준-20261125.md) 
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from collections import deque
@@ -15,7 +16,8 @@ from .provision import slug
 
 MAX_FILES = 200
 MAX_FILE_BYTES = 20_000  # 20KB, S0 2절 규칙 ⑤
-_SECRET_FILE_PREFIXES = (".env",)  # 내용은 읽지 않고 존재만 기록(S0 2절 규칙 ⑥)
+# 내용은 읽지 않고 존재만 기록(S0 2절 규칙 ⑥). 목록은 docs/collaboration/보안.md의 "올리지 않는 것" + id_rsa(#43 리뷰).
+_SECRET_FILE_PATTERNS = (".env*", "*.pem", "id_rsa", "credentials*.json", "*accesskeys*.csv")
 _IGNORED_DIR_NAMES = {".git", "node_modules", "venv", ".venv", "__pycache__"}
 _PACKAGE_NAME_BOUNDARY = re.compile(r"[\s=<>!~\[;]")
 
@@ -117,10 +119,14 @@ def _index_by_basename(root: Path, paths: list[Path]) -> dict[str, Path]:
     return index
 
 
+def _is_secret_file(name: str) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in _SECRET_FILE_PATTERNS)
+
+
 def _record_secret_files(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
     """키 파일은 내용을 읽지 않지만, 존재한다는 사실은 근거로 남긴다(S0 2절 규칙 ⑥)."""
     for name, path in by_name.items():
-        if name.startswith(_SECRET_FILE_PREFIXES):
+        if _is_secret_file(name):
             profile.evidence.append(Evidence("secret_file", _rel(root, path), "존재함"))
 
 
@@ -133,7 +139,7 @@ def _read_text(path: Path, root: Path) -> str:
 
     심볼릭 링크 등으로 분석 루트 밖을 가리키는 경로는 읽지 않는다(외부 입력 경계, DEC-011).
     """
-    if path.name.lower().startswith(_SECRET_FILE_PREFIXES):
+    if _is_secret_file(path.name.lower()):
         return ""
     try:
         if not path.resolve().is_relative_to(root.resolve()):
