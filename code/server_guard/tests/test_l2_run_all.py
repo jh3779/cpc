@@ -248,3 +248,29 @@ def test_a_step_that_exits_with_system_exit_is_summarized_and_stops_the_rest():
     res = r.run_steps(("survey", "policy", "demo"), FakeAws(), opts(), funcs=funcs, confirm=lambda m: True)
     assert [x.status for x in res] == ["완료", "실패", "실행 안 함"] and "SystemExit" in res[1].detail
     assert "실행 요약" in r.summary(res)
+
+
+# ---- 자동 리뷰 3차: 확인 문구 범위, 확인 직후 재검사, --trail-wait 반영 ----
+def test_leftovers_confirmation_text_names_the_detached_test_volume_path():
+    assert "env=test 볼륨" in r.CHANGES["leftovers"] and "삭제" in r.CHANGES["leftovers"]
+
+
+def test_session_time_is_checked_again_right_after_a_slow_confirmation():
+    class SlowAws(FakeAws):
+        def __init__(self):
+            super().__init__(expires_in=timedelta(minutes=26))          # 25분 검사는 통과한다
+    aws = SlowAws()
+    seen, funcs = recorder(["demo"])
+
+    def slow_yes(message):
+        aws.expires_at = datetime.now(timezone.utc) + timedelta(minutes=6)    # 확인 대기 중 시간이 흘렀다
+        return True
+    res = r.run_steps(("demo",), aws, opts(), funcs=funcs, confirm=slow_yes)
+    assert seen == [] and res[0].status == "실패" and "SessionExpired" in res[0].detail      # 볼륨을 만들기 전에 막는다
+
+
+def test_a_longer_trail_wait_raises_the_demo_margin_by_the_same_amount():
+    from datetime import timedelta as td
+    assert r.step_margin("demo", opts()) == td(minutes=25)                           # 기본(900초)은 그대로
+    assert r.step_margin("demo", opts(trail_wait=1800)) == td(minutes=25) + td(seconds=900)
+    assert r.step_margin("demo", opts(trail_wait=60)) == td(minutes=25)              # 줄여도 기본 아래로 내리지 않는다

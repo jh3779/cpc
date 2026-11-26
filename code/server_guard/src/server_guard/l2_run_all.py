@@ -26,7 +26,7 @@ STEPS = ("survey", "policy", "demo", "leftovers", "idle")       # 실행 순서(
 DEFAULT_STEPS = ("survey", "policy", "demo")
 CHANGES = {                                                     # 실제 변경이 있는 시험과 확인 문구
     "demo": "시험 볼륨 1개를 만들고 백업·복원 검사·삭제까지 실행합니다(실제 변경, 스냅샷 1개가 남음).",
-    "leftovers": "남은 로그 그룹·역할의 탐지와 보존 기간 설정까지 실행합니다(실제 변경).",
+    "leftovers": "남은 로그 그룹·역할의 탐지와 보존 기간 설정까지 실행합니다(실제 변경). 계정에 7일 이상 분리된 env=test 볼륨이 있으면 그 볼륨의 백업·삭제 시도도 포함됩니다(삭제는 IAM이 시험 임시 볼륨 외에는 거부).",
     "idle": "서버를 켜고 중지·시작을 시험합니다(실제 변경, 크레딧 소모).",
 }
 # 시험이 끝까지 가려면 임시 자격이 **최장 소요 시간 이상** 남아 있어야 한다(중간에 만료되면 정리 호출도 실패한다). 기본 5분, 오래 걸릴 수 있는 시험은 더 길게.
@@ -34,6 +34,8 @@ STEP_MARGIN = {"demo": timedelta(minutes=25), "leftovers": timedelta(minutes=10)
 
 
 def step_margin(name: str, opts: argparse.Namespace | None = None) -> timedelta:
+    if name == "demo" and opts is not None:                       # CloudTrail 대기(--trail-wait, 기본 900초)를 늘리면 그만큼 더 남아 있어야 한다
+        return STEP_MARGIN["demo"] + timedelta(seconds=max(0, int(getattr(opts, "trail_wait", 900)) - 900))
     if name == "idle" and opts is not None:                       # 방치 판정 대기(--idle-minutes) + 여유
         return timedelta(minutes=getattr(opts, "idle_minutes", 5) + 15)
     return STEP_MARGIN.get(name, timedelta(minutes=5))
@@ -100,6 +102,12 @@ def run_steps(steps: Sequence[str], aws: Any, opts: argparse.Namespace, *, funcs
             continue
         if name in CHANGES and not confirm(f"[{LABELS[name]}] {CHANGES[name]}"):
             out.append(StepResult(name, "건너뜀(확인 거부)"))
+            stop = True
+            continue
+        try:
+            aws.require_valid(margin=step_margin(name, opts))     # 확인을 기다리는 동안 시간이 흘렀을 수 있다 — 실행 직전에 다시 검사한다
+        except Exception as exc:   # noqa: BLE001
+            out.append(StepResult(name, "실패", 0.0, f"{type(exc).__name__}: {exc}"))
             stop = True
             continue
         t0 = clock()
