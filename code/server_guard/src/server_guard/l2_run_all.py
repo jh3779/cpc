@@ -61,6 +61,15 @@ def parse_steps(text: str | None) -> tuple[str, ...]:
     return tuple(s for s in STEPS if s in names)                 # 입력 순서와 무관하게 안전한 순서로
 
 
+def with_policy_first(steps: Sequence[str]) -> tuple[tuple[str, ...], bool]:
+    """변경 시험(통합 흐름·잔존물·방치)이 들어 있는데 정책 검사(`policy`)가 없으면 **정책 검사를 자동으로 더한다**(DEC-006 ⑥).
+    잘못 연결된 정책을 모른 채 실제 변경으로 가지 않게 하려는 것이다. 순서는 항상 `STEPS` 순서(읽기 → 정책 → 변경)이고, 정책 검사에서 불일치가 나오면 이후 시험은 시작하지 않는다.
+    (더했는지 여부)를 함께 돌려줘 안내 문구에 쓴다."""
+    if "policy" in steps or not any(s in CHANGES for s in steps):
+        return tuple(steps), False
+    return tuple(s for s in STEPS if s in set(steps) | {"policy"}), True
+
+
 def step_funcs() -> dict[str, Callable[[Any, argparse.Namespace], None]]:
     """시험 이름 → 실행 함수. 각 함수는 (세션, 옵션)을 받아 해당 스크립트의 main을 같은 세션으로 부른다."""
     from . import l2_demo, l2_idle, l2_leftovers, l2_policy_check, l2_survey
@@ -148,12 +157,15 @@ def main(argv: list[str] | None = None, *, token_provider: Callable[[], str] | N
     except StepError as exc:
         print(f"오류: {exc}")
         return 2
+    steps, policy_added = with_policy_first(steps)
     config = config_from_env()
     print(f"계획: {' → '.join(LABELS[s] for s in steps)}  (리전 {config.region}, 역할 맡기 {'예' if config.role_arn else '아니오'})")
     missing = [name for name, value in (("SERVER_GUARD_ROLE_ARN", config.role_arn), ("SERVER_GUARD_MFA_SERIAL", config.mfa_serial)) if not value]
     if missing and not a.list:                                   # 설정 파일을 불러오지 않아 역할·MFA가 비면 기본 AWS 자격으로 실행되지 않게 세션 생성 전에 멈춘다(자동 리뷰 지적)
         print(f"중단: {', '.join(missing)} 설정이 없습니다 — 시험 계정의 MFA 역할로만 실행합니다. `source l2_env.sh` 했는지 확인하세요.")
         return 2
+    if policy_added:
+        print("안내: 변경 시험을 골랐으므로 정책 검사(23건, 읽기·DryRun·거부 시도)를 앞에 자동으로 더했습니다(DEC-006 ⑥). 정책이 기대와 다르면 이후 시험은 시작하지 않습니다.")
     changing = [s for s in steps if s in CHANGES]
     print("실제 변경이 있는 시험: " + (", ".join(LABELS[s] for s in changing) + " — 각각 실행 전에 확인을 묻습니다." if changing else "없음 (읽기·DryRun만 실행)"))
     if a.list:

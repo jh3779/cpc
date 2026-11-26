@@ -294,3 +294,34 @@ def test_a_policy_mismatch_stops_the_runner_before_the_volume_test():
     res = r.run_steps(("survey", "policy", "demo"), FakeAws(), opts(), funcs=funcs, confirm=lambda m: True)
     assert [n for n, _ in seen] == ["survey"]                                              # demo는 시작도 하지 않는다
     assert [x.status for x in res] == ["완료", "실패", "실행 안 함"] and "PolicyMismatchError" in res[1].detail
+
+
+# ---- DEC-006 ⑥: 변경 시험을 고르면 정책 검사가 자동으로 앞에 붙는다 ----
+def test_choosing_a_change_step_adds_the_policy_check_in_the_safe_order():
+    assert r.with_policy_first(("demo",)) == (("policy", "demo"), True)
+    assert r.with_policy_first(("idle", "survey", "leftovers")) == (("survey", "policy", "leftovers", "idle"), True)
+    assert r.with_policy_first(("survey", "policy", "demo")) == (("survey", "policy", "demo"), False)       # 이미 있으면 그대로
+    assert r.with_policy_first(("policy",)) == (("policy",), False) and r.with_policy_first(("survey",)) == (("survey",), False)   # 읽기만이면 더하지 않는다
+    assert r.with_policy_first(()) == ((), False)
+
+
+def test_the_runner_tells_the_user_when_it_added_the_policy_check(monkeypatch, capsys):
+    env(monkeypatch)
+    assert r.main(["--steps", "demo", "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "정책 23건" in out and out.index("정책 23건") < out.index("통합 흐름") and "자동으로 더했습니다" in out
+    assert r.main(["--steps", "survey,policy", "--list"]) == 0
+    assert "자동으로 더했습니다" not in capsys.readouterr().out
+
+
+def test_a_demo_only_run_executes_the_policy_check_first_and_stops_on_its_mismatch(monkeypatch):
+    from server_guard.l2_policy_check import PolicyMismatchError
+    env(monkeypatch)
+    calls = []
+
+    def policy(aws, a):
+        calls.append("policy")
+        raise PolicyMismatchError("실패: 정책 불일치 1건")
+    funcs = {"policy": policy, "demo": lambda aws, a: calls.append("demo")}
+    rc = r.main(["--steps", "demo", "--approve"], token_provider=lambda: "123456", sts=FakeSts(), confirm=lambda m: True, funcs=funcs)
+    assert rc == 1 and calls == ["policy"]                                          # demo는 시작하지 않는다
