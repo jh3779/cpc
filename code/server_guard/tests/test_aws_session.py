@@ -14,6 +14,7 @@ from server_guard.aws_session import (AwsSession, RealCallNotApproved, SessionCo
                                       config_from_env, create_session, region_az, resolve_region, session_from_env)
 
 ROLE = "arn:aws:iam::123456789012:role/sg-cleanup-test"
+ACCT = "123456789012"                                   # 승인한 시험 계정 번호(시험용 가짜 번호) — 역할 ARN과 별도 설정으로 받는다
 MFA = "arn:aws:iam::123456789012:mfa/sg-tester"
 SECRET = "SECRETKEYVALUE0123456789abcdefABCDEF"
 EXPIRY = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
@@ -34,7 +35,7 @@ class FakeSts:
 
 
 def cfg(**over):
-    base = dict(region="ap-southeast-2", profile=None, role_arn=ROLE, mfa_serial=MFA)
+    base = dict(region="ap-southeast-2", profile=None, role_arn=ROLE, mfa_serial=MFA, expected_account=ACCT)
     base.update(over)
     return SessionConfig(**base)
 
@@ -84,8 +85,8 @@ def test_scripts_do_not_hardcode_a_region():
 # ---- 설정 읽기 ----
 def test_config_from_env_reads_only_non_secret_settings():
     c = config_from_env({"SERVER_GUARD_REGION": "ap-southeast-2", "SERVER_GUARD_AWS_PROFILE": "sg-tester",
-                         "SERVER_GUARD_ROLE_ARN": ROLE, "SERVER_GUARD_MFA_SERIAL": MFA})
-    assert c == SessionConfig("ap-southeast-2", "sg-tester", ROLE, MFA)
+                         "SERVER_GUARD_ROLE_ARN": ROLE, "SERVER_GUARD_MFA_SERIAL": MFA, "SERVER_GUARD_ACCOUNT_ID": ACCT})
+    assert c == SessionConfig("ap-southeast-2", "sg-tester", ROLE, MFA, ACCT)
     empty = config_from_env({})
     assert empty == SessionConfig("ap-northeast-2", None, None, None)
 
@@ -115,8 +116,8 @@ def test_even_when_approved_a_session_needs_the_role_and_mfa_settings_and_never_
     assert built == [] and sts.calls == [] and prompt.calls == 0
 
 
-def test_the_assumed_role_account_must_match_the_role_arn_account():
-    """역할을 맡은 결과의 계정이 역할 ARN의 계정과 다르면 임시 자격을 쓰지 않는다."""
+def test_the_assumed_role_account_must_match_the_approved_account():
+    """역할을 맡은 결과의 계정이 승인한 계정과 다르면 임시 자격을 쓰지 않는다."""
     for bad in ("arn:aws:sts::999999999999:assumed-role/sg-cleanup-test/server-guard-l2", "", "not-an-arn"):
         with pytest.raises(SessionConfigError, match="계정"):
             create_session(cfg(), sts=FakeSts(assumed_arn=bad), token_provider=Prompt(), allow_real_calls=True)
@@ -206,7 +207,7 @@ def test_require_valid_rejects_a_session_about_to_expire():
 # ---- 환경 변수 진입점 ----
 def test_session_from_env_uses_the_environment_settings(monkeypatch):
     for k, v in {"SERVER_GUARD_REGION": "ap-southeast-2", "SERVER_GUARD_ROLE_ARN": ROLE, "SERVER_GUARD_MFA_SERIAL": MFA,
-                 "SERVER_GUARD_ALLOW_REAL_AWS": "1"}.items():
+                 "SERVER_GUARD_ACCOUNT_ID": ACCT, "SERVER_GUARD_ALLOW_REAL_AWS": "1"}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("SERVER_GUARD_AWS_PROFILE", raising=False)
     sts = FakeSts()
@@ -215,7 +216,7 @@ def test_session_from_env_uses_the_environment_settings(monkeypatch):
 
 
 def test_session_from_env_without_role_settings_stops_even_when_approved(monkeypatch):
-    for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
+    for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_ACCOUNT_ID", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("SERVER_GUARD_ALLOW_REAL_AWS", "1")
     monkeypatch.setattr(aws.boto3, "Session", lambda *a, **k: pytest.fail("역할 설정 없이 세션을 만들었다"))
@@ -246,8 +247,36 @@ def test_without_approval_no_session_is_built_even_when_the_role_setting_is_miss
 
 
 def test_session_from_env_stops_without_approval_even_with_no_role_settings(monkeypatch):
-    for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
+    for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_ACCOUNT_ID", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(aws.boto3, "Session", lambda *a, **k: pytest.fail("승인 없이 세션을 만들었다"))
     with pytest.raises(RealCallNotApproved):
         session_from_env(token_provider=Prompt(), sts=FakeSts())
+
+
+# ---- 자동 리뷰: 승인 계정 번호는 역할 ARN과 별도로 고정한다 ----
+def test_a_real_call_session_needs_the_approved_account_number_before_anything_else_happens(monkeypatch):
+    built, sts, prompt = [], FakeSts(), Prompt()
+    monkeypatch.setattr(aws.boto3, "Session", lambda *a, **k: built.append(1) or pytest.fail("세션을 만들었다"))
+    for account in (None, "", "12345", "12345678901a", "１２３４５６７８９０１２", "123456789012\n"):
+        with pytest.raises(SessionConfigError, match="SERVER_GUARD_ACCOUNT_ID|승인 계정 번호"):
+            create_session(cfg(expected_account=account), sts=sts, token_provider=prompt, allow_real_calls=True)
+    assert built == [] and sts.calls == [] and prompt.calls == 0                    # MFA 코드도 묻지 않았다
+
+
+def test_a_valid_role_of_another_account_is_refused_before_the_mfa_prompt():
+    """다른 계정의 유효한 역할 ARN을 잘못 복사해도(역할 ARN끼리의 비교로는 통과한다) 승인 계정과 다르면 맡기 전에 멈춘다."""
+    other_role = "arn:aws:iam::999999999999:role/sg-cleanup-test"
+    sts, prompt = FakeSts(assumed_arn="arn:aws:sts::999999999999:assumed-role/sg-cleanup-test/server-guard-l2"), Prompt()
+    with pytest.raises(SessionConfigError, match="역할 ARN의 계정이 승인한") as exc:
+        create_session(cfg(role_arn=other_role), sts=sts, token_provider=prompt, allow_real_calls=True)
+    assert sts.calls == [] and prompt.calls == 0                                    # 역할도 맡지 않았고 MFA 코드도 묻지 않았다
+    assert "999999999999" not in str(exc.value) and ACCT not in str(exc.value)      # 계정 번호는 메시지에 싣지 않는다
+
+
+def test_the_account_number_setting_is_validated_when_read_from_the_environment():
+    assert config_from_env({"SERVER_GUARD_ACCOUNT_ID": ACCT}).expected_account == ACCT
+    assert config_from_env({}).expected_account is None
+    for bad in ("123", "abcdefghijkl", ACCT + "0", "１２３４５６７８９０１２"):
+        with pytest.raises(SessionConfigError, match="승인 계정 번호"):
+            config_from_env({"SERVER_GUARD_ACCOUNT_ID": bad})

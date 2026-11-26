@@ -160,9 +160,10 @@ def main(argv: list[str] | None = None, *, token_provider: Callable[[], str] | N
     steps, policy_added = with_policy_first(steps)
     config = config_from_env()
     print(f"계획: {' → '.join(LABELS[s] for s in steps)}  (리전 {config.region}, 역할 맡기 {'예' if config.role_arn else '아니오'})")
-    missing = [name for name, value in (("SERVER_GUARD_ROLE_ARN", config.role_arn), ("SERVER_GUARD_MFA_SERIAL", config.mfa_serial)) if not value]
+    missing = [name for name, value in (("SERVER_GUARD_ROLE_ARN", config.role_arn), ("SERVER_GUARD_MFA_SERIAL", config.mfa_serial),
+                                              ("SERVER_GUARD_ACCOUNT_ID", config.expected_account)) if not value]
     if missing and not a.list:                                   # 설정 파일을 불러오지 않아 역할·MFA가 비면 기본 AWS 자격으로 실행되지 않게 세션 생성 전에 멈춘다(자동 리뷰 지적)
-        print(f"중단: {', '.join(missing)} 설정이 없습니다 — 시험 계정의 MFA 역할로만 실행합니다. `source l2_env.sh` 했는지 확인하세요.")
+        print(f"중단: {', '.join(missing)} 설정이 없습니다 — 시험 계정의 MFA 역할과 승인 계정 번호로만 실행합니다. `source l2_env.sh` 했는지 확인하세요.")
         return 2
     if policy_added:
         print("안내: 변경 시험을 골랐으므로 정책 검사(23건, 읽기·DryRun·거부 시도)를 앞에 자동으로 더했습니다(DEC-006 ⑥). 정책이 기대와 다르면 이후 시험은 시작하지 않습니다.")

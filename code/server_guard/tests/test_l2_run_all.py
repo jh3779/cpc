@@ -36,12 +36,13 @@ class Prompt:
 
 
 def env(monkeypatch, *, role=True):
-    for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
+    for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_ACCOUNT_ID", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("SERVER_GUARD_REGION", "ap-southeast-2")
     if role:
         monkeypatch.setenv("SERVER_GUARD_ROLE_ARN", ROLE)
         monkeypatch.setenv("SERVER_GUARD_MFA_SERIAL", MFA)
+        monkeypatch.setenv("SERVER_GUARD_ACCOUNT_ID", "123456789012")            # 승인한 시험 계정 번호(가짜) — 역할 ARN과 별도 설정
 
 
 def recorder(names, fail=None):
@@ -194,7 +195,7 @@ def test_every_step_script_can_take_a_shared_session_and_arguments(module):
     assert list(params) == ["argv", "aws"] and all(p.default is None for p in params.values())
 
 
-@pytest.mark.parametrize("missing", ["role", "mfa", "both"])
+@pytest.mark.parametrize("missing", ["role", "mfa", "account", "both"])
 def test_without_the_role_and_mfa_settings_nothing_runs_even_when_approved(monkeypatch, capsys, missing):
     """설정 파일을 불러오지 않아 역할·MFA가 비면 --approve가 있어도 세션을 만들기 전에 중단한다(기본 AWS 자격으로 실행되는 것을 막는다)."""
     env(monkeypatch, role=(missing != "both"))
@@ -202,6 +203,8 @@ def test_without_the_role_and_mfa_settings_nothing_runs_even_when_approved(monke
         monkeypatch.delenv("SERVER_GUARD_ROLE_ARN")
     if missing == "mfa":
         monkeypatch.delenv("SERVER_GUARD_MFA_SERIAL")
+    if missing == "account":
+        monkeypatch.delenv("SERVER_GUARD_ACCOUNT_ID")
     sts, prompt = FakeSts(), Prompt()
     seen, funcs = recorder(["survey", "policy", "demo"])
     built = []
