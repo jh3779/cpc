@@ -14,7 +14,7 @@ from pathlib import Path
 from botocore.exceptions import ClientError
 
 from .audit import AuditLog
-from .aws_session import region_az, session_from_env
+from .aws_session import region_az, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .pipeline import Item, Pipeline, ScriptedChannel, messages_markdown
@@ -135,7 +135,7 @@ def main() -> None:
         note(f"CloudTrail: {n} 이벤트가 호출 후 {s:.0f}초에 조회됨(처음 본 시각 기준 상한)")
 
     # 5. 기록
-    suffix = ""
+    suffix = result_suffix(region) + ("_encrypted" if a.encrypted else "")      # 서울 기록을 덮어쓰지 않도록 리전·옵션을 파일 이름에 넣는다
     (out / f"l2_audit{suffix}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
     md = ["# L2 실측 — 실제 AWS(테스트 계정, 최소 권한 키)에서 통합 흐름 1회", "",
           f"실행 {t0:%Y-%m-%d %H:%M}(UTC). 정책 v03 범위 안에서만 호출했고, 키·계정 번호는 기록하지 않았다.", "",
@@ -149,8 +149,8 @@ def main() -> None:
           "## CloudTrail 조회 지연(사후 감지 하한)", "", "| 이벤트 | 호출 후 처음 조회될 때까지(초, 20초 폴링 해상도) |", "|---|---|",
           *[f"| {n} | {s:.0f} |" for n, s in lat], "",
           "한계: 1회, 1계정, 관리 이벤트만. 폴링이 20초 간격이라 값은 상한이며 사람이 콘솔에서 지울 때의 지연과 같다고 보장하지 않는다 ⚠. 복원 내용 검증과 방치 신호(CloudWatch)는 이 실행에 포함되지 않았다.", ""]
-    (out / "l2_run.md").write_text("\n".join(md), encoding="utf-8")
-    note("기록 저장: results/l2_run.md, results/l2_audit.jsonl")
+    (out / f"l2_run{suffix}.md").write_text("\n".join(md), encoding="utf-8")
+    note(f"기록 저장: results/l2_run{suffix}.md, results/l2_audit{suffix}.jsonl")
 
 
 if __name__ == "__main__":

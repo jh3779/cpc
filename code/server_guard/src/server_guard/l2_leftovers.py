@@ -13,7 +13,7 @@ from pathlib import Path
 from botocore.exceptions import ClientError
 
 from .audit import AuditLog
-from .aws_session import session_from_env
+from .aws_session import result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .l2_demo import FixedProposer, RealClock, mask
@@ -92,7 +92,7 @@ def main() -> None:
         note(line)
     note(f"감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
 
-    (out / "l2_leftovers_audit.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
+    (out / f"l2_leftovers_audit{result_suffix(region)}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
     md = ["# L2 T3·T4 — 함수 삭제 뒤 남은 로그 그룹·역할 탐지, 승인·게이트, 보존 기간 설정 (실제 AWS)", "",
           f"실행 {datetime.now(UTC):%Y-%m-%d %H:%M}(UTC). 사용자가 콘솔에서 만든 시험 자원을 대상으로 했고 키·계정 번호는 기록하지 않았다.", "",
           "## 타임라인", "", "```", *log, "```", "",
@@ -102,8 +102,8 @@ def main() -> None:
           *[f"| {r.resource_id} | **{r.outcome}** | {r.code} |" for r in results], "",
           "## 보존 기간 설정(T4)", "", *[f"- {l}" for l in retention_log], "",
           "## 소유자에게 간 메시지", "", messages_markdown(chan), ""]
-    (out / "l2_leftovers.md").write_text("\n".join(md), encoding="utf-8")
-    note("기록 저장: results/l2_leftovers.md, results/l2_leftovers_audit.jsonl")
+    (out / f"l2_leftovers{result_suffix(region)}.md").write_text("\n".join(md), encoding="utf-8")
+    note(f"기록 저장: results/l2_leftovers{result_suffix(region)}.md, results/l2_leftovers_audit{result_suffix(region)}.jsonl")
 
 
 if __name__ == "__main__":

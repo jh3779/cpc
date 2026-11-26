@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .audit import AuditLog
-from .aws_session import session_from_env
+from .aws_session import result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .l2_demo import RealClock, mask
@@ -68,13 +68,13 @@ def main() -> None:
     audit.append("resumed", resource_id=iid, code="restarted_by_agent_after_test", details={"state": state2})
     note(f"되돌리기: {iid} state={state2}")
     note(f"감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
-    (out / "l2_idle_audit.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
+    (out / f"l2_idle_audit{result_suffix(region)}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
     md = ["# L2 T2 — 실제 AWS: 방치 신호 → 승인 → 중지 → 되돌리기", "",
           f"실행 {datetime.now(UTC):%Y-%m-%d %H:%M}(UTC). 방치 기준 {a.idle_minutes}분은 시험 매개변수이며 실제 운영값이 아니다. 키·계정 번호는 기록하지 않았다.", "",
           "## 타임라인", "", "```", *log, "```", "", "## 소유자에게 간 메시지", "", messages_markdown(chan), "",
           "한계: CPU 5% 미만 시간별 평균이면 '활동 없음'으로 보는 규칙이고, 조회 기간 안에 활동이 없으면 시작 시각을 활동 시각으로 쓴다. 인스턴스가 만든 지 얼마 안 돼 지표가 몇 개 없다. 실제 12시간 방치는 재현하지 않았다. 재시작 후 인스턴스 상태는 원래대로(running) 되돌렸다.", ""]
-    (out / "l2_idle.md").write_text("\n".join(md), encoding="utf-8")
-    note("기록 저장: results/l2_idle.md")
+    (out / f"l2_idle{result_suffix(region)}.md").write_text("\n".join(md), encoding="utf-8")
+    note(f"기록 저장: results/l2_idle{result_suffix(region)}.md")
 
 
 if __name__ == "__main__":

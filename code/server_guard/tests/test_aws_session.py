@@ -205,3 +205,12 @@ def test_session_from_env_without_role_settings_does_not_call_aws(monkeypatch):
     sts, prompt = FakeSts(), Prompt()
     s = session_from_env(token_provider=prompt, sts=sts)
     assert s.region == "ap-northeast-2" and sts.calls == [] and prompt.calls == 0
+
+
+def test_result_file_names_never_collide_with_the_seoul_records():
+    """서울 기록(`l2_run.md` 등)을 다른 리전 실행이 덮어쓰지 않게 리전 꼬리표를 붙인다(시드니 첫 통합 흐름이 서울 기록을 덮어쓴 일이 있었다)."""
+    assert aws.result_suffix("ap-northeast-2") == ""
+    assert aws.result_suffix("ap-southeast-2") == "_ap-southeast-2"
+    src = Path(aws.__file__).parent
+    for name, fixed in (("l2_demo.py", '"l2_run.md"'), ("l2_idle.py", '"l2_idle.md"'), ("l2_leftovers.py", '"l2_leftovers.md"')):
+        assert fixed not in (src / name).read_text(encoding="utf-8"), f"{name}가 고정된 결과 파일 이름을 쓴다"

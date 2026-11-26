@@ -19,7 +19,7 @@ from typing import Any, Callable, NamedTuple
 
 from botocore.exceptions import ClientError
 
-from .aws_session import region_az, session_from_env
+from .aws_session import region_az, result_suffix, session_from_env
 
 UTC = timezone.utc
 ALLOW_PASS_CODES = frozenset({"NoSuchEntity", "ResourceNotFoundException", "DryRunOperation"})   # 권한은 통과했고 대상이 없거나 시험 모드
@@ -120,7 +120,7 @@ def render(rows: list[dict[str, str]], region: str, when: datetime, skipped: lis
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="results/l2_policy_check.md")
+    ap.add_argument("--out", default=None, help="기본: results/l2_policy_check<리전 꼬리표>.md")
     a = ap.parse_args()
     aws = session_from_env()
     aws.require_valid()
@@ -136,8 +136,9 @@ def main() -> None:
         except ClientError:
             pass
     text = re.sub(r"\d{12}", "<ACCT>", render(rows, region, datetime.now(UTC), skipped))
-    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(text, encoding="utf-8")
+    out_path = Path(a.out or f"results/l2_policy_check{result_suffix(region)}.md")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(text, encoding="utf-8")
     print(text)
 
 

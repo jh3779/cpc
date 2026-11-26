@@ -66,11 +66,11 @@ def render(s: dict[str, Any], when: datetime) -> str:
 
 
 def main() -> None:
-    from .aws_session import session_from_env
+    from .aws_session import result_suffix, session_from_env
     from .boto3_cloud import Boto3Cloud
     ap = argparse.ArgumentParser()
     ap.add_argument("--ids", action="store_true", help="자원 ID도 기록한다(기본은 개수만)")
-    ap.add_argument("--out", default="results/l2_survey.md")
+    ap.add_argument("--out", default=None, help="기본: results/l2_survey.md(서울) 또는 results/l2_survey_<리전>.md")
     a = ap.parse_args()
     aws = session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글)
     aws.require_valid()
@@ -82,8 +82,9 @@ def main() -> None:
     except Exception:
         rules = None
     md = re.sub(r"\d{12}", "<ACCT>", render(summarize(inv, now, rules, a.ids), now))
-    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(md, encoding="utf-8")
+    out_path = Path(a.out or f"results/l2_survey{result_suffix(aws.region)}.md")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(md, encoding="utf-8")
     print(md)
 
 

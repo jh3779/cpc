@@ -57,6 +57,12 @@ def resolve_region(explicit: str | None = None, env: Mapping[str, str] | None = 
     return region
 
 
+def result_suffix(region: str) -> str:
+    """결과 파일 이름에 붙일 리전 꼬리표 — 기본(서울)이면 비어 있고, 다른 리전이면 `_<리전>`. 기존 서울 기록(`l2_run.md` 등)을 덮어쓰지 않게 한다
+    (2026-11-26(목) 시드니 첫 통합 흐름이 서울 기록을 덮어써서 원본을 git에서 복원해야 했다)."""
+    return "" if region == DEFAULT_REGION else f"_{region}"
+
+
 def region_az(region: str, letter: str = "a") -> str:
     """가용 영역 이름(예: ap-southeast-2 → ap-southeast-2a). 리전에 그 영역이 있는지는 확인하지 않는다."""
     if not _REGION.fullmatch(region) or not re.fullmatch(r"[a-z]", letter):
