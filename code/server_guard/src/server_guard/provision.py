@@ -11,6 +11,7 @@ import copy
 import hashlib
 import hmac
 import json
+import math
 import re
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime, timedelta
@@ -130,6 +131,10 @@ def _jsonable(obj: Any, *, drop_reason: bool = False) -> Any:
         return obj.isoformat()
     if obj is None or isinstance(obj, (bool, int, str)):
         return obj
+    if isinstance(obj, float):
+        if math.isfinite(obj):                                          # 유한한 실수는 JSON 표기(repr)가 정해져 있어 지문에 넣을 수 있다. NaN·무한대는 표준 JSON이 아니고 NaN은 자기 자신과 다르다 → 거부
+            return obj
+        raise TypeError("plan_digest: 유한하지 않은 실수(NaN·무한대)")
     raise TypeError(f"plan_digest: 정규화할 수 없는 값 {type(obj).__name__}")
 
 
@@ -159,6 +164,20 @@ def _audit_digest(approval: Approval | None) -> str | None:
 
 
 _ID_FORMAT = re.compile(r"[A-Za-z0-9._:\-]{1,128}")   # 계획 ID·요청 ID 형식: ASCII 문자·숫자와 . _ : - 만, 128자 이하(경계에서 한 번 검증, 이스케이프에 의존하지 않는다)
+
+
+def _audit_request_id(approval: Approval | None) -> str:
+    """감사 기록용 요청 ID. **승인이 없으면 빈 문자열**(형식 검사·해시를 거치지 않는다 — 안 그러면 승인 없음이 늘 같은 가짜 ID `invalid-id:…`로 남는다)."""
+    return "" if approval is None else _audit_text(approval.request_id)
+
+
+def _audit_gate_decision(audit: AuditLog, d: Decision, approval: Approval | None, plan_id: Any) -> tuple[str, str]:
+    """생성 판정 감사 기록 한 건을 남긴다(모든 거부·허용 경로가 같은 필드를 쓰도록 한 곳에 둔다). 반환: (감사용 요청 ID, 감사용 계획 ID)."""
+    rid, pid = _audit_request_id(approval), _audit_text(plan_id)
+    audit.append("gate_decision", request_id=rid, resource_id=pid, code=d.code,
+                 details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
+                          "plan_digest": _audit_digest(approval), "approval_resource_id": _audit_approval_target(approval)})
+    return rid, pid
 
 
 def _audit_approval_target(approval: Approval | None) -> str | None:
@@ -255,10 +274,21 @@ def evaluate_provision(
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
     profile: Any = None, design: Any = None,
 ) -> Decision:
+    if approval is None:                                               # 승인이 없다는 것이 가장 근본적인 이유다 — 복사 가능 여부보다 먼저 가린다
+        return _deny("no_approval")
     snap = _safe_snapshot(plan, profile, design)                       # 판정 도중 원본이 바뀌어도 이 복사본으로만 판정한다
     if snap is None:
         return _deny("digest_uncomputable", "digest_uncomputable")
     plan, profile, design = snap
+    return _evaluate_on_snapshot(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now, policy_version=policy_version,
+                                 approvers=approvers, policy=policy, profile=profile, design=design)
+
+
+def _evaluate_on_snapshot(
+    *, cloud: Any, ledger: Ledger, approval: Approval | None, plan: ProvisionPlan, now: datetime,
+    policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy, profile: Any, design: Any,
+) -> Decision:
+    """호출자가 **이미 복사본으로 고정한** plan·profile·design만 받는다(다시 복사하지 않는다). 직접 부르지 말고 `evaluate_provision`·`execute_provision`을 쓴다."""
     # 승인 자체의 유효성(삭제 게이트와 같은 순서). 승인 대상 ID는 계획 ID이고 action은 provision이다.
     if approval is None:
         return _deny("no_approval")
@@ -370,23 +400,19 @@ def execute_provision(
 ) -> ProvisionResult:
     """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다. 실행 직전에 내용 지문을 다시 계산해 승인과 맞춘다.
     입구에서 계획·프로필·설계서를 **복사본으로 고정**하고, 지문 검사·정책 검사·개수 계산·실제 생성 모두 그 복사본만 쓴다(검사한 것과 만든 것이 같아야 한다)."""
-    snap = _safe_snapshot(plan, profile, design)
+    if approval is None:                                                # 승인이 없다는 것이 가장 근본적인 이유 — 복사 가능 여부보다 먼저 거부한다(복사도 하지 않는다)
+        d = _deny("no_approval")
+        _audit_gate_decision(audit, d, approval, getattr(plan, "plan_id", ""))
+        return ProvisionResult("DENIED", d)
+    snap = _safe_snapshot(plan, profile, design)                        # 복사는 여기서 **한 번만** 한다(아래 판정과 생성이 모두 이 복사본을 쓴다)
     if snap is None:                                                    # 복사할 수 없는 값 → 예외로 중단하지 않고 거부 + 감사 기록
         d = _deny("digest_uncomputable", "digest_uncomputable")
-        audit.append("gate_decision", request_id=_audit_text(approval.request_id if approval else ""), resource_id=_audit_text(getattr(plan, "plan_id", "")), code=d.code,
-                     details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
-                              "plan_digest": _audit_digest(approval),
-                              "approval_resource_id": _audit_approval_target(approval)})
+        _audit_gate_decision(audit, d, approval, getattr(plan, "plan_id", ""))
         return ProvisionResult("DENIED", d)
     plan, profile, design = snap
-    d = evaluate_provision(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now,
-                           policy_version=policy_version, approvers=approvers, policy=policy, profile=profile, design=design)
-    rid = _audit_text(approval.request_id if approval else "")                      # 감사 기록용(원본 approval.request_id는 장부에 그대로 쓴다)
-    pid = _audit_text(plan.plan_id)
-    audit.append("gate_decision", request_id=rid, resource_id=pid, code=d.code,
-                 details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
-                          "plan_digest": _audit_digest(approval),
-                              "approval_resource_id": _audit_approval_target(approval)})
+    d = _evaluate_on_snapshot(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now, policy_version=policy_version,
+                              approvers=approvers, policy=policy, profile=profile, design=design)
+    rid, pid = _audit_gate_decision(audit, d, approval, plan.plan_id)           # 감사 기록용 ID(원본 approval.request_id는 장부에 그대로 쓴다)
     if d.verdict is not Verdict.ALLOW:
         return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
     assert approval is not None

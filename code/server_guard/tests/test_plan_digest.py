@@ -405,6 +405,103 @@ def test_params_changed_in_place_during_the_check_are_not_used_for_creation(worl
     assert not getattr(inst, "public_ip", False)                                          # 승인된 값(공인 IP 없음)으로 만들어졌다
 
 # ---------------- R2: 변조 시험(방어를 일부러 빼면 시험이 실패한다) ----------------
+# ---------------- 2차 리뷰 반영(정경님): 승인 없음의 감사·판정 순서, 실수 값, 복사 횟수, 감사 필드 일치 ----------------
+def _execute(world, plan, approval, audit, **kw):
+    return provision.execute_provision(cloud=world.cloud, ledger=world.ledger, audit=audit, approval=approval, plan=plan, now=world.clock.now(),
+                                       policy_version=world.policy_version, approvers=world.approvers, **kw)
+
+
+def test_no_approval_is_audited_with_an_empty_request_id_not_a_hash(world):
+    """승인이 없으면 감사의 요청 ID는 빈 문자열이다 — 형식 검사를 거쳐 늘 같은 가짜 ID(`invalid-id:…`)로 바뀌면 '승인 없음'과 '깨진 승인 ID'가 구분되지 않는다."""
+    plan = plan_for(world)
+    audit = AuditLog(world.clock.now)
+    res = _execute(world, plan, None, audit)
+    gate = [e for e in audit.entries if e["event"] == "gate_decision"]
+    assert res.status == "DENIED" and len(gate) == 1
+    assert gate[0]["code"] == "no_approval" and gate[0]["request_id"] == "" and gate[0]["resource_id"] == plan.plan_id
+    assert audit.verify() == []
+    broken = AuditLog(world.clock.now)
+    _execute(world, plan, appr(world, plan, request_id="bad id!"), broken)                 # 깨진 승인 ID는 해시로 남아 구분된다
+    assert [e["request_id"] for e in broken.entries][0].startswith("invalid-id:")
+
+
+@pytest.mark.parametrize("via", ["evaluate", "execute"])
+def test_no_approval_is_reported_before_an_uncopyable_value(world, via):
+    """승인도 없고 복사할 수 없는 값도 있으면 가장 근본적인 이유인 `no_approval`로 거부한다(`digest_uncomputable`이 아니라)."""
+    plan = plan_for(world)
+    plan.specs[0].params["handle"] = threading.Lock()
+    if via == "evaluate":
+        d = provision.evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=None, plan=plan, now=world.clock.now(),
+                                         policy_version=world.policy_version, approvers=world.approvers)
+        assert d.verdict is Verdict.DENY and d.code == "no_approval"
+    else:
+        audit = AuditLog(world.clock.now)
+        res = _execute(world, plan, None, audit)
+        assert res.status == "DENIED" and res.decision.code == "no_approval"
+        assert [e["code"] for e in audit.entries if e["event"] == "gate_decision"] == ["no_approval"]
+
+
+@pytest.mark.parametrize("value", [1.5, 0.0, -0.0, 1e-7, 3.0, 12345678.125])
+def test_finite_floats_are_part_of_the_digest(world, value):
+    """비용 추정치 같은 유한한 실수는 거부하지 않고 지문에 반영한다 — 값이 바뀌면 지문도 바뀐다."""
+    plan = plan_for(world)
+    plan.specs[0].params["estimate"] = value
+    d1 = provision.plan_digest(plan)
+    assert d1 == provision.plan_digest(copy.deepcopy(plan))                            # 같은 값 → 같은 지문
+    other = copy.deepcopy(plan)
+    other.specs[0].params["estimate"] = value + 1
+    assert provision.plan_digest(other) != d1
+    assert verdict(world, plan, appr(world, plan)).verdict is Verdict.ALLOW            # 승인 뒤 같은 값이면 통과(영구 거부되지 않는다)
+
+
+def test_float_in_design_and_profile_is_digested_too():
+    plan = _plan()
+    base = provision.plan_digest(plan, design={"cost": 1.5}, profile={"score": 0.25})
+    assert base != provision.plan_digest(plan, design={"cost": 2.5}, profile={"score": 0.25})
+    assert base != provision.plan_digest(plan, design={"cost": 1.5}, profile={"score": 0.5})
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_floats_are_rejected_as_uncomputable(world, value):
+    plan = plan_for(world)
+    approval = appr(world, plan)
+    plan.specs[0].params["estimate"] = value
+    with pytest.raises(TypeError):
+        provision.plan_digest(plan)
+    assert verdict(world, plan, approval).code == "digest_uncomputable"
+
+
+def test_each_request_copies_its_inputs_exactly_once(world, monkeypatch):
+    """복사(TOCTOU 방지)는 요청당 한 번(plan·profile·design 각 1회 = 3회)이다 — 판정 안에서 다시 복사하지 않는다."""
+    calls = []
+    real = provision._snapshot
+    monkeypatch.setattr(provision, "_snapshot", lambda value: (calls.append(1), real(value))[1])
+    plan = plan_for(world)
+    res = _execute(world, plan, appr(world, plan), AuditLog(world.clock.now))
+    assert res.status == "PROVISIONED" or res.created
+    assert len(calls) == 3
+    calls.clear()
+    plan2 = plan_for(world)
+    verdict(world, plan2, appr(world, plan2))                                          # 판정만 부르는 경로도 한 번
+    assert len(calls) == 3
+
+
+def test_every_provision_gate_audit_entry_has_the_same_detail_fields(world):
+    """승인 없음·복사 불가·정상 허용 어느 경로든 `gate_decision`의 details 필드가 같다(한 곳에서 만든다)."""
+    keys = []
+    for kind in ("no_approval", "uncopyable", "allowed"):
+        w = type(world)()
+        plan = plan_for(w)
+        approval = None if kind == "no_approval" else appr(w, plan)
+        if kind == "uncopyable":
+            plan.specs[0].params["handle"] = threading.Lock()
+        audit = AuditLog(w.clock.now)
+        _execute(w, plan, approval, audit)
+        keys.append(sorted([e for e in audit.entries if e["event"] == "gate_decision"][0]["details"]))
+    assert keys[0] == keys[1] == keys[2]
+    assert keys[0] == ["action", "approval_resource_id", "plan_digest", "reasons", "verdict"]
+
+
 def scenario_suite():
     """방어가 살아 있는지 확인하는 사례 모음. 구현이 정상이면 빈 목록, 방어를 깨면 무엇이 뚫렸는지 목록으로 나온다."""
     from conftest import World
@@ -511,6 +608,34 @@ def scenario_suite():
     res = _execute_with_mutation(w, plan, _add_public_instance)
     if len(res.created) != 2 or [r for r in w.fake.list_inventory() if r.kind == "instance" and getattr(r, "public_ip", False)]:
         bad.append("TOCTOU:지문·정책 검사 뒤 바뀐 계획의 승인되지 않은 자원이 생성됨")
+    w = fresh()
+    plan = plan_for(w)
+    audit = AuditLog(w.clock.now)
+    _execute(w, plan, None, audit)
+    if [e["request_id"] for e in audit.entries if e["event"] == "gate_decision"] != [""]:
+        bad.append("승인 없음의 감사 요청 ID가 빈 문자열이 아님")
+    w = fresh()
+    plan = plan_for(w)
+    plan.specs[0].params["handle"] = threading.Lock()
+    audit = AuditLog(w.clock.now)
+    if _execute(w, plan, None, audit).decision.code != "no_approval":
+        bad.append("승인 없음이 복사 불가 값보다 먼저 보고되지 않음")
+    w = fresh()
+    plan = plan_for(w)
+    plan.specs[0].params["estimate"] = 1.5
+    if verdict(w, plan, appr(w, plan)).verdict is not Verdict.ALLOW:
+        bad.append("유한한 실수 값이 든 계획이 거부됨")
+    w = fresh()
+    plan = plan_for(w)
+    calls = []
+    real_snapshot = provision._snapshot
+    provision._snapshot = lambda value: (calls.append(1), real_snapshot(value))[1]
+    try:
+        _execute(w, plan, appr(w, plan), AuditLog(w.clock.now))
+    finally:
+        provision._snapshot = real_snapshot
+    if len(calls) != 3:
+        bad.append(f"요청당 복사 횟수가 3회가 아님({len(calls)})")
     return bad
 
 
@@ -580,6 +705,9 @@ MUTANTS = {
     "감사 기록에 식별자 원문을 그대로 기록": ("_audit_text", lambda value: value if isinstance(value, str) else str(value)),
     "지문 형식 검사 제거": ("_DIGEST_FORMAT", __import__("re").compile(r".*", __import__("re").S)),
     "데이터클래스 reason 포함": ("_jsonable", None),                                   # 아래에서 원본을 감싸 만든다
+    "승인 없음의 요청 ID도 형식 검사·해시": ("_audit_request_id", lambda approval: provision._audit_text(approval.request_id if approval else "")),
+    "실수 값을 전부 거부": ("_jsonable", "reject_floats"),                                # 아래에서 원본을 감싸 만든다
+    "판정 안에서 다시 복사": ("_evaluate_on_snapshot", "double_copy"),                    # 아래에서 원본을 감싸 만든다
 }
 
 
@@ -605,6 +733,21 @@ def test_r2_mutants_are_caught(monkeypatch, name):
             return None if fresh == saved else provision._deny("design_not_in_plan", "design_not_in_plan")
         monkeypatch.setattr(provision, "_check_digest", check_only_type_error)           # 두 방어를 함께 빼야 시험이 실패한다(한 겹만으로도 막히는 이중 방어)
         repl = no_unicode_guard
+    if name == "실수 값을 전부 거부":
+        real_json_f = provision._jsonable
+
+        def rejects_floats(obj, *, drop_reason=False):                                    # 변조: 유한한 실수도 거부한다
+            if isinstance(obj, float):
+                raise TypeError("float")
+            return real_json_f(obj, drop_reason=drop_reason)
+        repl = rejects_floats
+    if name == "판정 안에서 다시 복사":
+        real_eval = provision._evaluate_on_snapshot
+
+        def copies_again(**kw):                                                           # 변조: 이미 복사한 값을 판정 안에서 또 복사한다
+            kw["plan"] = provision._snapshot(kw["plan"])
+            return real_eval(**kw)
+        repl = copies_again
     if name == "데이터클래스 reason 포함":
         real_json = provision._jsonable
 
