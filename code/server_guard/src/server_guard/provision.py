@@ -34,6 +34,7 @@ SSM_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # 접�
 DB_ENGINES = frozenset({"postgres", "mysql"})
 DB_CLASSES = frozenset({"db.t3.micro"})
 DB_STORAGE_GB = (20, 30)                         # RDS 최소 20 가정 ⬜(S0 3절)
+INSTANCE_FORBIDDEN_PARAMS = frozenset({"security_group_id", "image_id", "subnet_id"})   # 어댑터가 읽어 서버의 네트워크·이미지를 바꾸는 키 — 설계서가 금지한 필드라 계획에도 둘 수 없다(비용 추정치 같은 무해한 메타데이터는 허용)
 DB_PARAMS = frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"})
 ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
 MAX_DESIGN_RESOURCES = 5            # 설계서의 자원 수 상한(코드가 덧붙이는 접속용 자원은 따로 계산) 🟡 — 변환기와 게이트가 같은 값을 쓴다
@@ -54,10 +55,9 @@ def _is_access_spec(s: ResourceSpec) -> bool:
 
 
 def _check_designed_plan(plan: "ProvisionPlan") -> Decision | None:
-    """설계서에서 만든 계획(`DESIGN_TEMPLATE_ID`)의 구조 규칙을 **게이트가 다시** 검사한다(변환기를 거치지 않은 계획·새 지문으로 승인된 계획도 같은 규칙):
-    접속용 자원을 뺀 자원이 `MAX_DESIGN_RESOURCES`개 이하이고, 같은 종류가 둘 이상 없어야 한다(이름을 코드가 정하므로 같은 종류는 하나뿐)."""
-    if plan.template_id != DESIGN_TEMPLATE_ID:
-        return None
+    """계획의 구조 규칙을 **게이트가 다시** 검사한다(변환기를 거치지 않은 계획·새 지문으로 승인된 계획도 같은 규칙):
+    접속용 자원을 뺀 자원이 `MAX_DESIGN_RESOURCES`개 이하이고, 같은 종류가 둘 이상 없어야 한다(이름을 코드가 정하므로 같은 종류는 하나뿐).
+    **계획의 `template_id`를 보지 않는다** — 이름만 바꿔 검사를 피하지 못하게 모든 계획에 적용한다(고정 템플릿 2개도 이 규칙 안에 있다)."""
     design_specs = [s for s in plan.specs if not _is_access_spec(s)]
     if len(design_specs) > MAX_DESIGN_RESOURCES:
         return _deny("resource_count_exceeded", f"resource_count_exceeded:{len(design_specs)}>{MAX_DESIGN_RESOURCES}")
@@ -338,7 +338,7 @@ def _ssm_only_access(instance: ResourceSpec, plan: ProvisionPlan) -> bool:
     if sg is None or prof is None:
         return False
     ingress = sg.params.get("ingress")
-    if not isinstance(ingress, list) or ingress:
+    if not isinstance(ingress, list) or ingress or sg.params.get("egress_ports") != [443]:      # 인바운드 0개 + 아웃바운드 443(SSM 에이전트가 AWS에 닿는 경로)
         return False
     role = _find_spec(plan, "role", prof.params.get("role"))
     return (role is not None and role.params.get("trust_service") == "ec2.amazonaws.com"
@@ -354,7 +354,7 @@ def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan, profile: Any = None
                 return _deny("unknown_field", f"unknown_field:db_instance.{key}")
         if p.get("engine") not in DB_ENGINES:
             return _deny("db_engine_not_allowed", f"db_engine_not_allowed:{p.get('engine')}")
-        if plan.template_id == DESIGN_TEMPLATE_ID and p.get("engine") != profile_get(profile, "needs", "db_engine"):   # 분석 결과와 다른 엔진·분석이 모르는 엔진은 만들지 않는다
+        if p.get("engine") != profile_get(profile, "needs", "db_engine"):                # 분석 결과와 다른 엔진·분석이 모르는 엔진은 만들지 않는다(DB는 설계서 경로에만 있으므로 모든 계획에 적용)
             return _deny("db_engine_mismatch", "db_engine_mismatch")
         if p.get("instance_class") not in DB_CLASSES:
             return _deny("db_class_not_allowed", f"db_class_not_allowed:{p.get('instance_class')}")
@@ -377,7 +377,7 @@ def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan, profile: Any = None
                 return _deny("unknown_field", f"unknown_field:security_group.{key}")
         if p.get("ingress") != []:                                           # 인바운드는 정확히 0개(값이 없거나 목록이 아니어도 거부)
             return _deny("sg_ingress_not_allowed", "sg_ingress_not_allowed")
-        if "egress_ports" in p and p["egress_ports"] != [443]:
+        if p.get("egress_ports") != [443]:                                   # 값이 없어도 거부(아웃바운드 443이 빠지면 SSM 접속 경로가 성립하지 않는다)
             return _deny("sg_egress_not_allowed", "sg_egress_not_allowed")
     elif s.kind == "role" and p:
         for key in sorted(p):
@@ -485,6 +485,8 @@ def _evaluate_on_snapshot(
         if bad_param:
             return _deny(bad_param[0], f"{bad_param[0]}:{bad_param[1]}")
         if s.kind == "instance":
+            for key in sorted(INSTANCE_FORBIDDEN_PARAMS & set(s.params)):      # 설계서가 금지한 필드(기존 보안 그룹 ID 등)를 계획에서 직접 넣어 실제 생성에 쓰이는 경로를 막는다
+                return _deny("unknown_field", f"unknown_field:instance.{key}")
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:
                 return _deny("instance_type_not_allowed", f"instance_type_not_allowed:{itype}")

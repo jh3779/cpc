@@ -35,7 +35,8 @@ def appr(world, plan, digest="auto", **over):
 
 
 def extra_log_group(plan):
-    return ResourceSpec("log_group", "/sg/booking-app/extra", dict(plan.specs[0].tags), {"retention_days": 14})
+    """허용 범위 안의 덧붙임 자원(내용 검사만으로는 통과하는 것). 게이트가 같은 종류 중복(로그 그룹이 이미 있음)을 거부하게 된 뒤로는 **다른 종류(볼륨)**를 쓴다 — 함수 이름은 옛 시험과 맞춘 것."""
+    return ResourceSpec("volume", "", dict(plan.specs[0].tags), {"size_gb": 8})
 
 
 # ---------------- 지문 자체 ----------------
