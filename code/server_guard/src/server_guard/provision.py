@@ -109,6 +109,7 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
 
 # ---------- 2-1. 승인 내용 지문 (S0 3절) ----------
 DIGEST_CODE_LEN = 8        # 승인 메시지에 보이는 확인 코드 길이(지문 앞 8자리)
+_DIGEST_FORMAT = re.compile(r"[0-9a-f]{64}")      # 정상 지문 = 소문자 16진수 64자리(SHA-256). 이 형식이 아니면 비교·기록 전에 거부한다
 
 
 def _jsonable(obj: Any, *, drop_reason: bool = False) -> Any:
@@ -145,6 +146,12 @@ def _snapshot(value: Any) -> Any:
     """검사와 실행이 **같은 내용**을 쓰도록 독립된 복사본을 만든다(TOCTOU 방지). 계획·설계서는 가변이라, 지문 검사 뒤 외부 조회(list_inventory 등)
     동안 호출자가 바꾸면 승인하지 않은 자원이 생성될 수 있다. 판정과 생성은 이 복사본만 쓴다."""
     return copy.deepcopy(value)
+
+
+def _audit_digest(approval: Approval | None) -> str | None:
+    """감사 기록에는 형식 검사를 통과한 지문만 남긴다(깨진 값이 기록·직렬화를 망가뜨리지 않게)."""
+    d = approval.plan_digest if approval else None
+    return d if isinstance(d, str) and _DIGEST_FORMAT.fullmatch(d) else None
 
 
 def _safe_snapshot(plan: Any, profile: Any, design: Any) -> tuple[Any, Any, Any] | None:
@@ -211,6 +218,8 @@ def _check_digest(approval: Approval, plan: ProvisionPlan, profile: Any, design:
     saved = approval.plan_digest
     if not isinstance(saved, str) or not saved.strip():
         return _deny("approval_digest_missing", "approval_digest_missing")
+    if not _DIGEST_FORMAT.fullmatch(saved):                            # 형식이 틀린 값(비정상 유니코드 포함)은 인코딩·비교에 닿기 전에 구조화된 거부
+        return _deny("design_not_in_plan", "design_not_in_plan")
     try:
         fresh = plan_digest(plan, profile=profile, design=design)
     except TypeError:                                                   # 정규화할 수 없는 값이 끼면 계산할 수 없다 → 실행하지 않는다
@@ -343,7 +352,7 @@ def execute_provision(
         d = _deny("digest_uncomputable", "digest_uncomputable")
         audit.append("gate_decision", request_id=approval.request_id if approval else "", resource_id=getattr(plan, "plan_id", ""), code=d.code,
                      details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
-                              "plan_digest": approval.plan_digest if approval and isinstance(approval.plan_digest, str) else None})
+                              "plan_digest": _audit_digest(approval)})
         return ProvisionResult("DENIED", d)
     plan, profile, design = snap
     d = evaluate_provision(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now,
@@ -351,7 +360,7 @@ def execute_provision(
     rid = approval.request_id if approval else ""
     audit.append("gate_decision", request_id=rid, resource_id=plan.plan_id, code=d.code,
                  details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
-                          "plan_digest": approval.plan_digest if approval and isinstance(approval.plan_digest, str) else None})
+                          "plan_digest": _audit_digest(approval)})
     if d.verdict is not Verdict.ALLOW:
         return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
     assert approval is not None

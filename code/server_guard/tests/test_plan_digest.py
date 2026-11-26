@@ -225,6 +225,19 @@ def test_delete_approvals_do_not_need_a_digest():
 
 
 
+@pytest.mark.parametrize("bad", [chr(0xD800), "g" * 64, "a" * 63, "A" * 64, "\u00e9" * 64, " " + "a" * 63])
+def test_malformed_digest_strings_are_denied_without_exception_and_audited_safely(world, bad):
+    """비정상 유니코드·길이·문자 집합의 지문은 인코딩·비교에 닿기 전에 거부하고, 감사 기록에는 깨진 값을 싣지 않는다."""
+    plan = plan_for(world)
+    approval = appr(world, plan, digest=bad)
+    assert verdict(world, plan, approval).code == "design_not_in_plan"
+    audit = AuditLog(world.clock.now)
+    res = run(world, plan, approval, audit=audit)
+    assert res.status == "DENIED" and res.created == []
+    gate = [e for e in audit.entries if e["event"] == "gate_decision"]
+    assert len(gate) == 1 and gate[0]["code"] == "design_not_in_plan" and gate[0]["details"]["plan_digest"] is None
+
+
 # ---------------- 복사할 수 없는 값과 데이터클래스 설계서 ----------------
 @pytest.mark.parametrize("where", ["plan", "design", "profile"])
 def test_uncopyable_value_is_denied_with_a_reason_not_an_exception(world, where):
@@ -361,6 +374,14 @@ def scenario_suite():
     _mut_remove(plan)
     if verdict(w, plan, a).code != "design_not_in_plan":
         bad.append("B2:자원을 뺀 계획이 기존 승인으로 통과함")
+    w = fresh()
+    plan = plan_for(w)
+    try:
+        d = verdict(w, plan, appr(w, plan, digest=chr(0xD800)))
+        if d.code != "design_not_in_plan":
+            bad.append(f"형식이 깨진 지문이 design_not_in_plan으로 거부되지 않음({d.code})")
+    except Exception:
+        bad.append("형식이 깨진 지문이 거부 대신 예외로 새어 나옴")
     a = _Design("booking-app", [_Res("instance", "서술 가")], "설명 가")
     b = _Design("booking-app", [_Res("instance", "서술 나")], "설명 나")
     if provision.plan_digest(plan, design=a) != provision.plan_digest(plan, design=b):
@@ -444,6 +465,7 @@ MUTANTS = {
     "키 정렬 제거": ("plan_digest", _unsorted),
     "원본 계획을 그대로 사용(복사본 고정 제거)": ("_snapshot", lambda value: value),
     "복사 실패를 예외로 내보냄": ("_safe_snapshot", lambda plan, profile, design: (_ for _ in ()).throw(TypeError("cannot copy"))),
+    "지문 형식 검사 제거": ("_DIGEST_FORMAT", __import__("re").compile(r".*", __import__("re").S)),
     "데이터클래스 reason 포함": ("_jsonable", None),                                   # 아래에서 원본을 감싸 만든다
 }
 
