@@ -81,9 +81,9 @@ def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts:
             return f"삭제 요청함, 확인 불가({exc.response.get('Error', {}).get('Code', 'unknown')}) — {manual}"
         except (BotoCoreError, OSError) as exc:
             return f"삭제 요청함, 확인 불가({type(exc).__name__}) — {manual}"
-        if state in ("deleting", "deleted"):
-            return f"삭제 확인: 시험 볼륨 {vid} {state}"
-        sleep(2)
+        if state == "deleted":
+            return f"삭제 확인: 시험 볼륨 {vid} deleted"
+        sleep(2)                                                 # deleting은 아직 존재하는 중간 상태다 — 없어질 때까지(또는 시간이 다할 때까지) 계속 조회한다
     return f"삭제 요청했으나 확인하지 못함 — {manual}"
 
 

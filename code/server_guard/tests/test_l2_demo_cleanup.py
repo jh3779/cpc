@@ -15,11 +15,14 @@ class Ec2:
 
     def describe_volumes(self, VolumeIds):
         if self.deleted:
-            if self.after_delete == "NotFound":
+            nxt = self.after_delete
+            if isinstance(nxt, list):                                  # 조회마다 다음 값(마지막은 계속 유지)
+                nxt = nxt.pop(0) if len(nxt) > 1 else nxt[0]
+            if nxt == "NotFound":
                 raise err("InvalidVolume.NotFound")
-            if isinstance(self.after_delete, Exception):
-                raise self.after_delete
-            return {"Volumes": [{"State": self.after_delete, "Tags": self.volume["Tags"]}]}
+            if isinstance(nxt, Exception):
+                raise nxt
+            return {"Volumes": [{"State": nxt, "Tags": self.volume["Tags"]}]}
         if self.describe_error:
             raise err(self.describe_error) if isinstance(self.describe_error, str) else self.describe_error
         return {"Volumes": [self.volume]}
@@ -74,9 +77,18 @@ def test_connection_errors_during_cleanup_are_reported_not_raised():
 
 
 def test_deletion_is_verified_by_lookup_and_an_unconfirmed_deletion_is_not_called_done():
-    ec2 = Ec2(volume=vol(), after_delete="deleting")
-    assert "삭제 확인" in cleanup_test_volume(ec2, "vol-1", print, sleep=lambda s: None) and "deleting" in cleanup_test_volume(Ec2(volume=vol(), after_delete="deleting"), "vol-1", print, sleep=lambda s: None)
     stuck = Ec2(volume=vol(), after_delete="in-use")                         # 삭제 요청 뒤에도 계속 남아 있음
     slept = []
     msg = cleanup_test_volume(stuck, "vol-1", print, sleep=slept.append, attempts=3)
     assert "확인하지 못함" in msg and "직접 확인" in msg and len(slept) == 3
+
+
+def test_a_volume_still_deleting_is_polled_until_it_is_gone_and_never_called_confirmed_while_it_exists():
+    """자동 리뷰: `deleting`은 아직 존재하는 중간 상태 — 첫 조회가 deleting이어도 '삭제 확인'으로 끝내면 안 된다."""
+    slept = []
+    ec2 = Ec2(volume=vol(), after_delete=["deleting", "deleting", "NotFound"])
+    msg = cleanup_test_volume(ec2, "vol-1", print, sleep=slept.append)
+    assert "삭제 확인" in msg and "NotFound" in msg and len(slept) == 2          # 두 번 더 기다린 뒤 부재를 확인
+    forever = Ec2(volume=vol(), after_delete="deleting")                       # 끝까지 deleting이면 확인 못 한 것으로 보고
+    msg = cleanup_test_volume(forever, "vol-1", print, sleep=lambda s: None, attempts=3)
+    assert "삭제 확인" not in msg and "확인하지 못함" in msg and "vol-1" in msg and "직접 확인" in msg

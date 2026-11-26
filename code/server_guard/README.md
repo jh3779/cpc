@@ -44,7 +44,7 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0
-PYTHONPATH=src python -m pytest                           # 기대: 585 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·D1(#49)·MFA 역할 세션(#50)·L2 실행기(#51) 포함, 2026-11-26(목) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 586 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·D1(#49)·MFA 역할 세션(#50)·L2 실행기(#51) 포함, 2026-11-26(목) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
@@ -65,7 +65,7 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 ```
 
 - **한 번에 실행**: `cp l2_env.example.sh l2_env.sh`(ACCT 수정) → `source l2_env.sh` → `PYTHONPATH=src python -m server_guard.l2_run_all --approve --encrypted`(MFA 코드 한 번). 설정법·문제 해결은 [L2 실행기 설정 가이드](../../docs/collaboration/L2-실행기-설정-가이드-20261126.md).
-- **시험 순서(제안)**: ① `l2_survey`(읽기, 2026-11-26(목) 시드니 성공) → ② `python -m server_guard.l2_policy_check`(정책 23건, 읽기·DryRun·거부 시도만, 실제 변경 없음) → ③ `python -m server_guard.l2_demo --encrypted`(시험 볼륨 1개를 **암호화해서** 만들고 백업·복원 검사·승인·게이트·삭제까지, 실제 변경) → ④ `l2_leftovers`·`l2_idle`. 각 단계는 소유자의 명시 승인 뒤에 한다.
+- **시험 순서(제안)**: ① `l2_survey`(읽기, 2026-11-26(목) 시드니 성공) → ② `python -m server_guard.l2_policy_check`(정책 23건, 읽기·DryRun·거부 시도 중심. **정상 정책에서는 변경 없음**, `CreateUser`가 잘못 허용돼 있으면 임시 IAM 사용자 `sg-policy-probe-user-<16자리>`를 만들고 바로 지운다. 도중에 강제 종료됐다면 IAM 콘솔에서 이 이름 형식의 사용자가 남았는지 확인해 직접 삭제한다) → ③ `python -m server_guard.l2_demo --encrypted`(시험 볼륨 1개를 **암호화해서** 만들고 백업·복원 검사·승인·게이트·삭제까지, 실제 변경) → ④ `l2_leftovers`·`l2_idle`. 각 단계는 소유자의 명시 승인 뒤에 한다.
 - MFA 코드는 환경 변수·파일·인자로 받지 않고 실행할 때 사람이 입력한다. 임시 자격은 1시간 안에 만료되며, 긴 시험은 시작 전에 남은 시간을 확인한다.
 - `a2a_aws.py`의 복원 원본은 계정마다 다르므로 `SERVER_GUARD_SNAPSHOT_ID`로 바꾼다(형식 `snap-<16진수>`, 기본값은 서울 계정의 이전 시험 스냅샷).
 - **정책도 리전별이다**: 정리용 v03·시작용 초안의 자원 ARN은 `ap-northeast-2`로 쓰여 있어 시드니에서는 리전 코드를 바꾼 판이 필요하다(정리용은 Moreumi님이 시드니 판을 만들었고 저장소에는 없다 ⬜, 시작용은 후속 ⬜).
