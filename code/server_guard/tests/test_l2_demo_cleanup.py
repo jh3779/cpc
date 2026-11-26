@@ -136,3 +136,37 @@ def test_the_demo_report_text_is_conditional_on_the_deletion_being_confirmed():
     src = inspect.getsource(l2_demo)
     assert "삭제를 확인하지 못했다" in src and "삭제 미확인" in src and "wait_volume_gone(ec2, vid)" in src
     assert 'if state in ("deleting", "deleted"):\n                    gone = True' not in src          # 옛 루프(deleting을 완료로 처리)가 남아 있지 않다
+
+
+# ---- 자동 리뷰: 통합 흐름이 정상으로 끝나지 않으면 실행기가 완료로 처리하지 않는다 ----
+def _res(outcome, code="ok", rid="vol-1"):
+    from types import SimpleNamespace
+    return SimpleNamespace(resource_id=rid, outcome=outcome, code=code)
+
+
+def test_demo_problems_lists_every_way_the_flow_did_not_finish_cleanly():
+    from server_guard.l2_demo import demo_problems
+    assert demo_problems([_res("EXECUTED")], True, "NotFound", "vol-1") == []                                   # 정상
+    assert demo_problems([_res("HELD", "backup_timeout")], True, "NotFound", "vol-1") == ["vol-1 → HELD(backup_timeout)"]
+    for outcome in ("DENIED", "UNKNOWN", "NO_RESPONSE_HELD", "OWNER_DENIED", "EVIDENCE_MISMATCH", "KEPT", "ASKED_OWNER", "WARNED"):
+        assert demo_problems([_res(outcome)], True, "NotFound", "vol-1")                                          # EXECUTED가 아니면 모두 문제
+    assert demo_problems([_res("EXECUTED")], False, "deleting", "vol-1") == ["시험 볼륨 vol-1 삭제 미확인(deleting)"]
+    assert demo_problems([], True, "NotFound", "vol-1") == ["파이프라인 결과 없음"]                              # 결과가 비어도 정상으로 보지 않는다
+    assert len(demo_problems([_res("HELD"), _res("DENIED", rid="x")], False, "in-use", "vol-1")) == 3
+
+
+def test_the_demo_raises_after_writing_its_record_and_the_runner_reports_it_as_a_failure():
+    import inspect
+    from server_guard import l2_demo, l2_run_all
+    src = inspect.getsource(l2_demo.main)
+    assert src.index("l2_run{suffix}.md") < src.index("demo_problems(results, gone, last_state, vid)") < src.index("raise DemoIncompleteError")   # 기록 → 판정 → 예외
+    assert issubclass(l2_demo.DemoIncompleteError, RuntimeError) and not issubclass(l2_demo.DemoIncompleteError, SystemExit)
+    funcs = {"demo": lambda aws, a: (_ for _ in ()).throw(l2_demo.DemoIncompleteError("통합 흐름이 정상으로 끝나지 않았다")),
+             "leftovers": lambda aws, a: None}
+    from datetime import timedelta
+    import argparse
+    class Aws:
+        def require_valid(self, margin=timedelta(minutes=5)):
+            pass
+    res = l2_run_all.run_steps(("demo", "leftovers"), Aws(), argparse.Namespace(encrypted=False, trail_wait=900, idle_minutes=5), funcs=funcs, confirm=lambda m: True)
+    assert [x.status for x in res] == ["실패", "실행 안 함"] and "DemoIncompleteError" in res[0].detail

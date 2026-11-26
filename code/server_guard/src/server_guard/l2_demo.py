@@ -47,6 +47,20 @@ def mask(text: str) -> str:
     return re.sub(r"\d{12}", "<ACCT>", str(text))
 
 
+class DemoIncompleteError(RuntimeError):
+    """통합 흐름이 끝까지 정상으로 가지 못했다(백업·복원 검사 보류, 삭제 미확인 등). 결과 파일은 기록했지만 성공으로 끝내면 실행기가 `완료`로 표시하고 다음 실제 변경 시험으로 가므로 예외로 올린다."""
+
+
+def demo_problems(results: Any, gone: bool, last_state: str, vid: str) -> list[str]:
+    """정상 완료가 아닌 점을 모은다: 파이프라인 결과가 `EXECUTED`가 아닌 것(보류·거부·불명 등), 시험 볼륨이 없어졌다고 확인되지 않은 것. 비어 있으면 정상."""
+    out = [f"{r.resource_id} → {r.outcome}({r.code})" for r in results if r.outcome != "EXECUTED"]
+    if not results:
+        out.append("파이프라인 결과 없음")
+    if not gone:
+        out.append(f"시험 볼륨 {vid} 삭제 미확인({last_state})")
+    return out
+
+
 def wait_volume_gone(ec2: Any, vid: str, *, sleep=time.sleep, attempts: int = 12, interval: int = 5) -> tuple[bool, str]:
     """삭제 요청 뒤 볼륨이 **실제로 없어졌는지** 조회로 확인한다. `deleted` 또는 `InvalidVolume.NotFound`만 완료로 본다.
     `deleting`은 아직 존재하는 중간 상태라 계속 조회하고, 제한 시간 안에 부재가 확인되지 않으면 (False, 마지막 상태)를 돌려준다. 이 함수는 예외를 내지 않는다."""
@@ -215,7 +229,15 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
           "한계: 1회, 1계정, 관리 이벤트만. 폴링이 20초 간격이라 값은 상한이며 사람이 콘솔에서 지울 때의 지연과 같다고 보장하지 않는다 ⚠. 복원 내용 검증과 방치 신호(CloudWatch)는 이 실행에 포함되지 않았다.", ""]
     (out / f"l2_run{suffix}.md").write_text("\n".join(md), encoding="utf-8")
     note(f"기록 저장: results/l2_run{suffix}.md, results/l2_audit{suffix}.jsonl")
+    problems = demo_problems(results, gone, last_state, vid)
+    if problems:                                                    # 기록은 남겼다. 성공으로 끝내지 않는다 — 실행기가 후속 실제 변경 시험으로 넘어가지 않게(자동 리뷰)
+        if not gone:                                                # 이 흐름이 만든 시험 볼륨(태그 재확인)이 남아 있으면 비용이 나지 않게 한 번 더 정리를 시도한다
+            note(f"남은 시험 볼륨 정리 시도 → {cleanup_test_volume(ec2, vid, note)}")
+        raise DemoIncompleteError("통합 흐름이 정상으로 끝나지 않았다 — " + "; ".join(problems)[:300] + ". 결과 파일을 확인하고 시험 볼륨이 남았는지 콘솔에서 본다")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except DemoIncompleteError as exc:                      # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
+        raise SystemExit(str(exc))
