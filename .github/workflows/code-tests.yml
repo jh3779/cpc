@@ -25,7 +25,7 @@ jobs:
     name: pytest
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 5            # 정상 실행은 약 1분. 필수 검사가 멈춰 병합을 막거나 분을 계속 쓰지 않게 한다(ci.yml의 checks는 3분)
+    timeout-minutes: 5            # 정상 실행은 병렬로 약 1분 안팎. 필수 검사가 멈춰 병합을 막거나 분을 계속 쓰지 않게 한다(ci.yml의 checks는 3분)
     defaults:
       run:
         working-directory: code/server_guard
@@ -43,5 +43,5 @@ jobs:
           python-version: "3.12"
       - name: 의존성 설치
         run: pip install -r requirements.txt
-      - name: "시험 (pytest, 선택 의존성 a2a·mcp 미설치 시 4건 건너뜀)"
-        run: PYTHONPATH=src python -m pytest
+      - name: "시험 (pytest 병렬, 선택 의존성 a2a·mcp 미설치 시 4건 건너뜀)"
+        run: PYTHONPATH=src python -m pytest -n auto     # 병렬(pytest-xdist): 실행기 코어 수만큼. 청구는 작업마다 분 단위 올림이라 60초 안에 끝나면 1분이다(2026-11-26 실측: 순차 86초 → 병렬은 이 PR 실행으로 확인)
