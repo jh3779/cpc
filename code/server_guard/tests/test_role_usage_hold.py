@@ -185,6 +185,24 @@ def test_moto_default_inventory_does_not_read_functions(moto_b, monkeypatch):
     assert b.cloud.get("some-role").id == "some-role"
 
 
+def test_moto_function_in_another_region_is_only_seen_when_that_region_is_configured(moto_b):
+    """기본은 어댑터의 리전만 본다(다른 리전 함수는 못 봄 = 알려진 한계). `function_regions`에 넣으면 합쳐서 보고, 한 리전이라도 조회 실패면 보류한다."""
+    from server_guard.boto3_cloud import Boto3Cloud
+    b = moto_b
+    b.role("shared-role", {"env": "test"})
+    arn = b.iam.get_role(RoleName="shared-role")["Role"]["Arn"]
+    boto3.client("lambda", region_name="us-east-1").create_function(
+        FunctionName="fn-us", Runtime="python3.12", Role=arn, Handler="index.handler", Code={"ZipFile": _zip()})
+    assert evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "shared-role")).verdict is Verdict.ALLOW   # 한계: 기본 리전만 본다
+    wide = Boto3Cloud("ap-northeast-2", function_regions=["ap-northeast-2", "us-east-1"])
+    kw = {**_moto_gate(b, "shared-role"), "verifier": BackupVerifier(wide, lambda: datetime.now(timezone.utc))}
+    d = evaluate_delete(cloud=wide, ledger=Ledger(), **kw)
+    assert (d.verdict, d.code, d.reasons) == (Verdict.HOLD, "role_in_use", ("role_in_use:fn-us@us-east-1",))
+    broken = Boto3Cloud("ap-northeast-2", function_regions=["ap-northeast-2", "nowhere-1"])
+    kw = {**_moto_gate(b, "shared-role"), "verifier": BackupVerifier(broken, lambda: datetime.now(timezone.utc))}
+    assert evaluate_delete(cloud=broken, ledger=Ledger(), **kw).code == "role_usage_unknown"
+
+
 def test_moto_explicit_function_listing_returns_role_names(moto_b):
     b = moto_b
     b.role("r1", {"env": "test"})

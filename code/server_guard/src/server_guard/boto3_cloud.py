@@ -21,9 +21,14 @@ from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnava
 
 class Boto3Cloud:
     def __init__(self, region: str = "ap-northeast-2", session: Any | None = None,
-                 activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14)) -> None:
+                 activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
+                 function_regions: Iterable[str] | None = None) -> None:
         s = session or boto3.Session(region_name=region)
+        self._session = s
         self.region = region
+        # 역할 사용처 확인이 함수를 찾아볼 리전. 기본은 이 어댑터의 리전 하나(**다른 리전의 함수가 같은 역할을 쓰는 것은 확인하지 못한다**).
+        # 여러 리전에 함수를 두는 계정이면 명시하라 — 한 리전이라도 조회에 실패하면 "확인 불가"로 보류된다.
+        self.function_regions = tuple(function_regions) if function_regions else (region,)
         self.ec2, self.logs, self.iam = s.client("ec2"), s.client("logs"), s.client("iam")
         self.cw = s.client("cloudwatch")
         self.ssm = s.client("ssm")
@@ -132,15 +137,18 @@ class Boto3Cloud:
         """함수 목록과 각 함수가 쓰는 역할 이름(`lambda:ListFunctions`가 필요, 정리용 정책 v03에 있음). 역할 삭제 게이트의 사용처 확인이 쓴다."""
         out: list[Function] = []
         try:
-            for page in self.lam.get_paginator("list_functions").paginate():
-                for f in page["Functions"]:
-                    role_arn = f.get("Role") or ""
-                    try:
-                        created = datetime.strptime(f["LastModified"], "%Y-%m-%dT%H:%M:%S.%f%z")
-                    except (KeyError, ValueError):
-                        created = datetime.min.replace(tzinfo=timezone.utc)
-                    out.append(Function(id=f["FunctionName"], tags={}, created_at=created,
-                                        role_id=role_arn.rsplit("/", 1)[-1] if "/" in role_arn else None))
+            for rg in self.function_regions:
+                client = self.lam if rg == self.region else self._session.client("lambda", region_name=rg)
+                for page in client.get_paginator("list_functions").paginate():
+                    for f in page["Functions"]:
+                        role_arn = f.get("Role") or ""
+                        try:
+                            created = datetime.strptime(f["LastModified"], "%Y-%m-%dT%H:%M:%S.%f%z")
+                        except (KeyError, ValueError):
+                            created = datetime.min.replace(tzinfo=timezone.utc)
+                        name = f["FunctionName"] if rg == self.region else f"{f['FunctionName']}@{rg}"   # 다른 리전의 같은 이름과 구분
+                        out.append(Function(id=name, tags={}, created_at=created,
+                                            role_id=role_arn.rsplit("/", 1)[-1] if "/" in role_arn else None))
         except (ClientError, BotoCoreError) as exc:   # 변환표에 없는 코드도 포함해 모두 CloudError로 — 호출자(게이트)가 "확인 못 함 = 보류"로 다루게 한다
             code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
             raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code or type(exc).__name__)) from exc
