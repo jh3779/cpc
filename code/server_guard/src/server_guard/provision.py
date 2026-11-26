@@ -120,7 +120,9 @@ def _jsonable(obj: Any, *, drop_reason: bool = False) -> Any:
         return {f.name: _jsonable(getattr(obj, f.name), drop_reason=drop_reason) for f in fields(obj)
                 if not (drop_reason and f.name == "reason")}
     if isinstance(obj, dict):
-        return {str(k): _jsonable(v, drop_reason=drop_reason) for k, v in obj.items() if not (drop_reason and k == "reason")}
+        if any(type(k) is not str for k in obj):                        # `1`과 `"1"`처럼 문자열로 바꾸면 서로 다른 키가 하나로 합쳐져 값이 지문에서 사라진다 → 정확한 문자열 키만 받는다
+            raise TypeError("plan_digest: 딕셔너리 키는 문자열이어야 한다")
+        return {k: _jsonable(v, drop_reason=drop_reason) for k, v in obj.items() if not (drop_reason and k == "reason")}
     if isinstance(obj, (list, tuple)):
         return [_jsonable(v, drop_reason=drop_reason) for v in obj]
     if isinstance(obj, (set, frozenset)):

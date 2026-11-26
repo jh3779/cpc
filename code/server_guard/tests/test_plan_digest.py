@@ -546,6 +546,37 @@ def test_integer_params_that_are_exact_ints_and_float_metadata_are_still_allowed
     assert verdict(world, plan, appr(world, plan)).verdict is Verdict.ALLOW
 
 
+# ---------------- 12차 자동 리뷰: 문자열이 아닌 딕셔너리 키는 서로 다른 값을 한 지문으로 합친다 ----------------
+@pytest.mark.parametrize("key", [1, 1.5, None, True, (1, 2)])
+def test_non_string_dict_keys_are_rejected_instead_of_merged(world, key):
+    """`1`과 `"1"`을 함께 두면 문자열화로 하나가 사라져, 승인 뒤 한쪽 값을 바꿔도 지문이 같다. 문자열이 아닌 키는 지문을 계산할 수 없는 값으로 거부한다."""
+    plan = plan_for(world)
+    plan.specs[0].tags[key] = "approved"
+    with pytest.raises(TypeError):
+        provision.plan_digest(plan)
+
+
+def test_colliding_int_and_str_keys_cannot_hide_a_changed_tag(world):
+    plan = plan_for(world)
+    approval = appr(world, plan)                                                          # 승인은 깨끗한 계획으로
+    plan.specs[0].tags[1] = "approved"
+    plan.specs[0].tags["1"] = "x"                                                         # 문자열화하면 둘이 합쳐지는 쌍
+    plan.specs[0].tags[1] = "changed"                                                     # 승인 뒤 숫자 키의 값을 바꿈
+    d = verdict(world, plan, approval)
+    assert d.verdict is Verdict.DENY and d.code == "digest_uncomputable"
+    res = _execute(world, plan, approval, AuditLog(world.clock.now))
+    assert res.status == "DENIED" and res.created == []
+    assert not [r for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id]
+
+
+def test_non_string_keys_inside_design_and_profile_are_rejected_too():
+    plan = _plan()
+    with pytest.raises(TypeError):
+        provision.plan_digest(plan, design={"resources": [{1: "a", "1": "b"}]})
+    with pytest.raises(TypeError):
+        provision.plan_digest(plan, profile={2: "x"})
+
+
 def scenario_suite():
     """방어가 살아 있는지 확인하는 사례 모음. 구현이 정상이면 빈 목록, 방어를 깨면 무엇이 뚫렸는지 목록으로 나온다."""
     from conftest import World
@@ -686,6 +717,14 @@ def scenario_suite():
     res = _execute(w, plan, appr(w, plan), AuditLog(w.clock.now))
     if res.created or res.decision is None or res.decision.code != "bad_param_type":
         bad.append("소수 디스크 크기(8.9)가 거부되지 않고 잘려서 생성됨")
+    w = fresh()
+    plan = plan_for(w)
+    approval = appr(w, plan)
+    plan.specs[0].tags[1] = "changed"
+    plan.specs[0].tags["1"] = "x"
+    res = _execute(w, plan, approval, AuditLog(w.clock.now))
+    if res.created or res.decision is None or res.decision.code != "digest_uncomputable":
+        bad.append("숫자 키와 문자열 키가 합쳐져 바뀐 태그가 통과함")
     for volume_gb in (0, 31):
         w = fresh()
         plan = plan_for(w)
@@ -765,7 +804,8 @@ MUTANTS = {
     "승인 없음의 요청 ID도 형식 검사·해시": ("_audit_request_id", lambda approval: provision._audit_text(approval.request_id if approval else "")),
     "실수 값을 전부 거부": ("_jsonable", "reject_floats"),                                # 아래에서 원본을 감싸 만든다
     "판정 안에서 다시 복사": ("_evaluate_on_snapshot", "double_copy"),
-    "정수 인자 검사 제거": ("_bad_integer_param", lambda spec: None),                    # 아래에서 원본을 감싸 만든다
+    "정수 인자 검사 제거": ("_bad_integer_param", lambda spec: None),
+    "딕셔너리 키를 문자열로 바꿔 합침": ("_jsonable", "stringify_keys"),                 # 아래에서 원본을 감싸 만든다                    # 아래에서 원본을 감싸 만든다
 }
 
 
@@ -791,6 +831,25 @@ def test_r2_mutants_are_caught(monkeypatch, name):
             return None if fresh == saved else provision._deny("design_not_in_plan", "design_not_in_plan")
         monkeypatch.setattr(provision, "_check_digest", check_only_type_error)           # 두 방어를 함께 빼야 시험이 실패한다(한 겹만으로도 막히는 이중 방어)
         repl = no_unicode_guard
+    if name == "딕셔너리 키를 문자열로 바꿔 합침":
+        real_keys = provision._jsonable
+
+        def _stringified(obj):                                                            # 변조: 이전 동작 — 키를 str()로 바꿔 서로 다른 키를 합친다
+            from dataclasses import fields as _fields, is_dataclass as _is_dc
+            if _is_dc(obj) and not isinstance(obj, type):
+                clone = copy.copy(obj)
+                for f in _fields(obj):
+                    setattr(clone, f.name, _stringified(getattr(obj, f.name)))
+                return clone
+            if isinstance(obj, dict):
+                return {str(k): _stringified(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [_stringified(v) for v in obj]
+            return obj
+
+        def merges_keys(obj, *, drop_reason=False):
+            return real_keys(_stringified(obj), drop_reason=drop_reason)
+        repl = merges_keys
     if name == "실수 값을 전부 거부":
         real_json_f = provision._jsonable
 
