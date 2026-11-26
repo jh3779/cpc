@@ -1,0 +1,358 @@
+"""③ 설계 기반 배포(deployer.py)와 생성 뒤 재확인(provision._post_check) 시험.
+
+DB·보안 그룹·접속용 역할·프로파일을 만드는 어댑터는 팀원 몫(S0 5절)이라 아직 없다. 그래서 이 시험은 **어댑터가 지켜야 할 속성 계약**(자원 객체의 속성 이름 = 계획 인자 이름)을 따르는
+작은 대역(`DesignCloud`)을 시험 안에 두고, 조립·승인·게이트·생성 뒤 재확인이 새 종류에서도 같은 규칙으로 도는지 확인한다. 고정 템플릿과 같은 모의 환경(World)을 감싸므로 기존 종류는 실제 모의 구현을 쓴다.
+통과해도 "배포 조립과 재확인 규칙이 의도대로 돈다"까지만 입증한다(실제 어댑터·실제 AWS는 확인하지 않음)."""
+from __future__ import annotations
+
+import copy
+import dataclasses
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import World
+from server_guard.audit import AuditLog
+from server_guard.deployer import make_approval, prepare_deployment, run_deployment
+from server_guard.gate import Verdict
+from server_guard.model import ResourceSpec
+from server_guard.port import AccessDenied, CloudTimeout
+from server_guard.provision import DESIGN_KINDS, ProvisionPolicy, plan_digest
+
+OPEN = ProvisionPolicy(supported_kinds=DESIGN_KINDS)
+NEW_KINDS = ("security_group", "instance_profile", "db_instance")
+REASON = "Flask 단일 서버, psycopg2가 있어 postgres 사용 — 감사 기록에만 남는다"
+
+
+def profile():
+    return {"project": "todo-app", "kind": "web_app", "needs": {"db": "sql", "db_engine": "postgres", "storage": "none"}}
+
+
+def design_a():
+    return {"project": "todo-app", "ttl_days": 7, "access": "ssm",
+            "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": True, "imds": "required"}},
+                          {"kind": "db_instance", "params": {"engine": "postgres", "instance_class": "db.t3.micro", "allocated_storage_gb": 20,
+                                                             "publicly_accessible": False, "storage_encrypted": True, "multi_az": False}},
+                          {"kind": "log_group", "params": {"retention_days": 14}}],
+            "reason": REASON}
+
+
+class DesignCloud:
+    """World의 모의 환경을 감싸고, 새 종류(보안 그룹·접속용 역할·프로파일·DB)를 **속성 계약대로** 저장하는 시험용 대역.
+    `override[(kind, attr)] = 값`이면 그 속성을 계획과 다르게 돌려주고, `override[(kind, attr)] = MISSING`이면 속성을 읽을 수 없게 한다(어댑터가 노출하지 않는 경우)."""
+    MISSING = object()
+
+    def __init__(self, world: World, override=None, fail_on=None, lose_response_on=None):
+        self.w, self.base = world, world.cloud
+        self.store: dict[str, SimpleNamespace] = {}
+        self.override, self.fail_on, self.lose_response_on = override or {}, fail_on, lose_response_on
+        self.create_calls: list[str] = []
+        self.n = 0
+
+    # --- 읽기 ---
+    def list_inventory(self, kinds=None):
+        base = self.base.list_inventory(kinds)
+        extra = [r for r in self.store.values() if kinds is None or r.kind in list(kinds)]
+        return list(base) + extra
+
+    def get(self, rid):
+        if rid in self.store:
+            return self._view(self.store[rid])
+        return self._view(self.base.get(rid))
+
+    def _view(self, res):
+        attrs = dict(vars(res)) if not isinstance(res, SimpleNamespace) else dict(res.__dict__)
+        for (kind, attr), value in self.override.items():
+            if attrs.get("kind") == kind:
+                if value is self.MISSING:
+                    attrs.pop(attr, None)
+                else:
+                    attrs[attr] = value
+        return SimpleNamespace(**attrs)
+
+    # --- 쓰기 ---
+    def create(self, spec: ResourceSpec) -> str:
+        self.create_calls.append(spec.kind)
+        if self.fail_on == len(self.create_calls):
+            raise AccessDenied("create denied")
+        if spec.kind in NEW_KINDS or (spec.kind == "role" and spec.params):
+            self.n += 1
+            rid = spec.name or f"{spec.kind}-{self.n}"
+            attrs = {k: copy.deepcopy(v) for k, v in spec.params.items()}
+            self.store[rid] = SimpleNamespace(id=rid, kind=spec.kind, tags=dict(spec.tags), created_by="agent", **attrs)
+            if self.lose_response_on == len(self.create_calls):
+                raise CloudTimeout("응답 유실")
+            return rid
+        rid = self.base.create(spec)
+        if self.lose_response_on == len(self.create_calls):
+            raise CloudTimeout("응답 유실")
+        return rid
+
+
+def approved(world: World, dep, **over):
+    return make_approval(dep, request_id=f"req-{dep.plan.plan_id}", approver="owner", policy_version=world.policy_version, **over)
+
+
+def deploy(world: World, dep, cloud, approval=None, audit=None, policy=OPEN, ledger=None):
+    audit = audit or AuditLog(world.clock.now)
+    res = run_deployment(dep, cloud=cloud, ledger=ledger or world.ledger, audit=audit, approval=approval or approved(world, dep),
+                         now=world.clock.now(), policy_version=world.policy_version, approvers=world.approvers, policy=policy)
+    return res, audit
+
+
+_UNSET = object()
+
+
+def prepare(world: World, design=_UNSET, audit=None):
+    return prepare_deployment(profile(), design_a() if design is _UNSET else design, now=world.clock.now(), owner="a-ssi", purpose="지인용 예약 서비스", audit=audit)
+
+
+# ---------- 준비: 설계서 → 계획 + 지문 + 요청문 ----------
+def test_prepare_returns_a_plan_a_digest_and_a_plain_language_request(world: World):
+    res = prepare(world)
+    assert res.ok and res.code == "ok"
+    dep = res.deployment
+    assert dep.digest == plan_digest(dep.plan, profile=profile(), design=dep.design)
+    assert f"확인 코드: {dep.digest[:8]}" in dep.request_text
+    for needle in ("설계서 기반 구성", "DB 1개(postgres, 외부 공개 아님, 암호화 켜짐, 20GB)", "외부에서 들어오는 연결 없음", "접속은 SSM(Session Manager)만",
+                   "책임: owner=a-ssi", "응답이 없으면 아무것도 만들지 않습니다"):
+        assert needle in dep.request_text
+    assert "Flask" not in dep.request_text and "psycopg2" not in dep.request_text          # LLM 문장은 요청문에 없다
+    assert dep.expires_at == dep.issued_at + timedelta(hours=1)
+
+
+def test_a_rejected_design_gives_a_reason_code_no_deployment_and_an_audit_entry(world: World):
+    audit = AuditLog(world.clock.now)
+    bad = design_a()
+    bad["resources"][1]["params"]["publicly_accessible"] = True
+    res = prepare(world, bad, audit)
+    assert not res.ok and res.deployment is None and res.code == "db_public"
+    e = audit.entries[-1]
+    assert e["event"] == "proposed" and e["code"] == "design_rejected:db_public" and e["details"]["kinds"] == []
+    assert audit.verify() == []
+
+
+def test_the_llm_sentence_is_in_the_audit_record_only_and_is_truncated(world: World):
+    audit = AuditLog(world.clock.now)
+    long = design_a()
+    long["reason"] = "가" * 1000
+    res = prepare(world, long, audit)
+    d = audit.entries[-1]["details"]
+    assert res.ok and len(d["reason_text"]) == 300 and d["kinds"] == [s.kind for s in res.deployment.plan.specs]
+    audit2 = AuditLog(world.clock.now)
+    prepare(world, design_a(), audit2)
+    assert audit2.entries[-1]["details"]["reason_text"] == REASON and audit2.entries[-1]["code"] == "design_ok"
+
+
+def test_a_secret_looking_reason_is_redacted_in_the_audit_record(world: World):
+    audit = AuditLog(world.clock.now)
+    d = design_a()
+    d["reason"] = "키는 " + "AK" + "IA" + "ABCDEFGHIJKLMNOP" + " 입니다"      # 키 모양 가짜 값은 저장소 검사에 걸리지 않게 실행할 때 조립한다
+    prepare(world, d, audit)
+    assert audit.entries[-1]["details"]["reason_text"] == "<redacted>"
+
+
+def test_a_non_dict_design_is_rejected_without_an_exception(world: World):
+    for bad in (None, [], "x", 3):
+        res = prepare(world, bad)
+        assert not res.ok and res.code == "bad_design_shape"
+
+
+def test_an_unhashable_profile_value_means_no_request_is_made(world: World):
+    res = prepare_deployment({"project": "todo-app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(),
+                             now=world.clock.now(), owner="a", purpose="p")
+    assert not res.ok and res.code == "digest_uncomputable" and res.deployment is None
+
+
+# ---------- 실행: 승인 → 생성 → 재확인 ----------
+def test_an_approved_design_is_created_in_dependency_order_with_tags_and_audit(world: World):
+    dep = prepare(world).deployment
+    cloud = DesignCloud(world)
+    res, audit = deploy(world, dep, cloud)
+    assert res.status == "CREATED" and res.decision.verdict is Verdict.ALLOW and res.deviations == []
+    assert cloud.create_calls == ["security_group", "role", "instance_profile", "instance", "db_instance", "log_group"]   # 의존 순서: 접속 자원 → 서버 → DB
+    assert len(res.created) == 6
+    for rid in res.created:                                                              # 모든 자원에 태그·만료일(정리 흐름이 잡을 근거)
+        tags = cloud.get(rid).tags
+        assert tags["env"] == "test" and tags["created-by"] == "agent" and tags["expires"] == dep.plan.tags["expires"] and tags["provision-id"] == dep.plan.plan_id
+    assert [e["code"] for e in audit.entries if e["event"] == "provisioned"] == [s.kind for s in dep.plan.specs]
+    assert audit.verify() == []
+
+
+def test_the_same_approval_cannot_deploy_twice(world: World):
+    dep = prepare(world).deployment
+    appr = approved(world, dep)
+    cloud = DesignCloud(world)
+    assert deploy(world, dep, cloud, appr)[0].status == "CREATED"
+    again, _ = deploy(world, dep, cloud, appr)
+    assert again.status == "DENIED" and again.decision.code == "approval_reused" and len(cloud.create_calls) == 6
+
+
+def test_the_default_policy_denies_new_kinds_and_creates_nothing(world: World):
+    dep = prepare(world).deployment
+    cloud = DesignCloud(world)
+    res, audit = deploy(world, dep, cloud, policy=ProvisionPolicy())
+    assert res.status == "DENIED" and res.decision.code == "kind_not_supported" and cloud.create_calls == [] and res.created == []
+    assert any(e["event"] == "gate_decision" and "kind_not_supported" in e["code"] for e in audit.entries)
+
+
+def test_a_missing_denied_or_wrong_approval_creates_nothing(world: World):
+    dep = prepare(world).deployment
+    expired = dataclasses.replace(approved(world, dep), expires_at=world.clock.now() - timedelta(minutes=1))
+    for approval in (None, expired, make_approval(dep, request_id="req-x", approver="stranger", policy_version=world.policy_version)):
+        cloud = DesignCloud(world)
+        res = run_deployment(dep, cloud=cloud, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=approval, now=world.clock.now(),
+                             policy_version=world.policy_version, approvers=world.approvers, policy=OPEN)
+        assert res.status == "DENIED" and cloud.create_calls == []
+
+
+def test_an_approval_for_a_different_design_does_not_cover_this_one(world: World):
+    """승인은 내용 지문에 묶인다: 다른 설계서(예: DB 용량을 키움)를 승인한 응답으로는 이 배포를 만들 수 없다."""
+    dep = prepare(world).deployment
+    other = design_a()
+    other["resources"][1]["params"]["allocated_storage_gb"] = 30
+    dep2 = prepare(world, other).deployment
+    assert dep.digest != dep2.digest and dep.plan.plan_id == dep2.plan.plan_id                # 계획 ID는 같아도 지문이 다르다
+    cloud = DesignCloud(world)
+    res, _ = deploy(world, dep, cloud, approval=approved(world, dep2))
+    assert res.status == "DENIED" and res.decision.code == "design_not_in_plan" and cloud.create_calls == []
+
+
+def test_changing_the_plan_after_approval_is_refused_at_execution(world: World):
+    dep = prepare(world).deployment
+    appr = approved(world, dep)
+    dep.plan.specs.append(ResourceSpec("log_group", "/sg/todo-app/extra", dict(dep.plan.tags), {"retention_days": 14}))
+    cloud = DesignCloud(world)
+    res, _ = deploy(world, dep, cloud, approval=appr)
+    assert res.status == "DENIED" and res.decision.code == "design_not_in_plan" and cloud.create_calls == []
+
+
+def test_changing_the_design_after_approval_is_refused_at_execution(world: World):
+    dep = prepare(world).deployment
+    appr = approved(world, dep)
+    dep.design["resources"][2]["params"]["retention_days"] = 7                                 # 설계서 값을 승인 뒤에 바꿈(지문은 설계서를 포함한다)
+    res, _ = deploy(world, dep, DesignCloud(world), approval=appr)
+    assert res.status == "DENIED" and res.decision.code == "design_not_in_plan"
+
+
+# ---------- 생성 뒤 재확인(어댑터가 계획과 다르게 만든 경우) ----------
+DEVIATIONS = [
+    (("security_group", "ingress"), [{"port": 22, "cidr": "0.0.0.0/0"}], "ingress_mismatch"),
+    (("db_instance", "publicly_accessible"), True, "publicly_accessible_mismatch"),
+    (("db_instance", "storage_encrypted"), False, "storage_encrypted_mismatch"),
+    (("db_instance", "multi_az"), True, "multi_az_mismatch"),
+    (("db_instance", "engine"), "mysql", "engine_mismatch"),
+    (("db_instance", "instance_class"), "db.r5.24xlarge", "instance_class_mismatch"),
+    (("role", "managed_policy_arns"), ["arn:aws:iam::aws:policy/AdministratorAccess"], "managed_policy_arns_mismatch"),
+    (("role", "trust_service"), "lambda.amazonaws.com", "trust_service_mismatch"),
+    (("instance_profile", "role"), "some-admin-role", "role_mismatch"),
+    (("instance", "imds"), "optional", "imds_not_required"),
+    (("instance", "public_ip"), True, None),          # 계획도 public_ip=True(SSM)라서 이탈이 아니다 — 아래 별도 시험에서 계획이 False일 때를 본다
+]
+
+
+@pytest.mark.parametrize("key,value,expected", [d for d in DEVIATIONS if d[2]])
+def test_a_resource_created_differently_from_the_plan_is_reported_as_a_deviation(world: World, key, value, expected):
+    dep = prepare(world).deployment
+    cloud = DesignCloud(world, override={key: value})
+    res, audit = deploy(world, dep, cloud)
+    assert res.status == "DEVIATION" and any(d.startswith(expected + ":") for d in res.deviations), res.deviations
+    held = [e for e in audit.entries if e["event"] == "held"][-1]
+    assert held["code"] == "post_check_failed" and held["details"]["created"] == res.created                  # 만든 자원 목록이 기록된다(정리 흐름이 잡는다)
+    assert len(res.created) == 6                                                                               # 이탈을 발견해도 계획된 자원은 모두 만들어졌다(태그·만료로 정리)
+
+
+@pytest.mark.parametrize("key", [("security_group", "ingress"), ("db_instance", "publicly_accessible"), ("db_instance", "storage_encrypted"),
+                                 ("db_instance", "multi_az"), ("db_instance", "engine"), ("db_instance", "instance_class"),
+                                 ("role", "trust_service"), ("role", "managed_policy_arns"), ("instance_profile", "role")])
+def test_an_attribute_the_adapter_does_not_expose_is_never_treated_as_fine(world: World, key):
+    dep = prepare(world).deployment
+    res, _ = deploy(world, dep, DesignCloud(world, override={key: DesignCloud.MISSING}))
+    assert res.status == "DEVIATION" and any(d.startswith(f"post_check_unavailable:{key[0]}.{key[1]}:") for d in res.deviations), res.deviations
+
+
+def test_a_public_ip_that_the_plan_did_not_ask_for_is_still_reported(world: World):
+    d = {"project": "todo-app", "resources": [{"kind": "instance"}]}
+    dep = prepare(world, d).deployment
+    cloud = DesignCloud(world, override={("instance", "public_ip"): True})
+    res, _ = deploy(world, dep, cloud, policy=ProvisionPolicy())
+    assert res.status == "DEVIATION" and any(x.startswith("public_ip_on:") for x in res.deviations)
+
+
+def test_a_failed_read_after_creation_is_reported_as_unavailable_not_as_fine(world: World, monkeypatch):
+    dep = prepare(world).deployment
+    cloud = DesignCloud(world)
+    orig = cloud.get
+
+    def flaky(rid):
+        if rid in cloud.store and cloud.store[rid].kind == "db_instance":
+            raise CloudTimeout("읽기 실패")
+        return orig(rid)
+    cloud.get = flaky
+    res, _ = deploy(world, dep, cloud)
+    assert res.status == "DEVIATION" and any(x.startswith("post_check_unavailable:") and "db" in x for x in res.deviations)
+
+
+# ---------- 중간 실패 ----------
+def test_a_denied_creation_midway_keeps_what_was_created_and_reports_it(world: World):
+    dep = prepare(world).deployment
+    cloud = DesignCloud(world, fail_on=4)                                                      # 보안 그룹·역할·프로파일까지 만들고 서버 생성이 거부됨
+    res, audit = deploy(world, dep, cloud)
+    assert res.status == "DENIED" and res.detail == "create_denied" and len(res.created) == 3
+    assert [cloud.get(r).kind for r in res.created] == ["security_group", "role", "instance_profile"]
+    assert all(cloud.get(r).tags["expires"] for r in res.created)                              # 남은 자원도 만료일이 있어 정리 흐름이 잡는다
+    assert [e["code"] for e in audit.entries if e["event"] == "provisioned"] == ["security_group", "role", "instance_profile"]
+    assert any(e["event"] == "denied" and e["code"] == "create_denied" for e in audit.entries)
+    assert len(cloud.create_calls) == 4                                                         # 거부 뒤 나머지(DB·로그 그룹)는 시도하지 않는다
+
+
+def test_a_lost_response_for_a_new_kind_is_found_again_and_not_created_twice(world: World):
+    dep = prepare(world).deployment
+    cloud = DesignCloud(world, lose_response_on=1)                                              # 첫 자원(보안 그룹) 생성은 반영됐지만 응답이 유실됨
+    res, _ = deploy(world, dep, cloud)
+    assert res.status == "CREATED" and cloud.create_calls.count("security_group") == 1 and len(res.created) == 6
+
+
+# ---------- 고정 템플릿과 같은 경로(기본 정책)로 설계서 기반 배포 ----------
+def test_a_design_without_new_kinds_deploys_on_the_plain_mock_environment_with_the_default_policy(world: World):
+    d = {"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "instance", "params": {"data_volume_gb": 8}}, {"kind": "log_group"}]}
+    dep = prepare(world, d).deployment
+    res, audit = deploy(world, dep, world.cloud, policy=ProvisionPolicy())
+    assert res.status == "CREATED" and {world.fake.get(i).kind for i in res.created} == {"instance", "log_group"}    # 데이터 볼륨은 서버와 함께 만들어져 created에는 서버만 나온다
+    assert {r.kind for r in world.fake.list_inventory() if r.tags.get("provision-id") == dep.plan.plan_id} == {"instance", "log_group", "volume"}   # 딸린 볼륨도 같은 태그를 갖는다
+    inst = next(world.fake.get(i) for i in res.created if world.fake.get(i).kind == "instance")
+    assert inst.public_ip is False and inst.instance_type == "t3.micro"
+    assert len([e for e in audit.entries if e["event"] == "provisioned"]) == 2                 # 감사 기록은 계획의 자원 2개(서버·로그 그룹)
+
+
+def test_the_deployed_resources_are_picked_up_by_the_expiry_flow(world: World):
+    """만료일이 지나면 기존 정리 흐름이 배포된 자원을 찾는다(태그·만료일 계약)."""
+    from server_guard.provision import find_expired
+    d = {"project": "todo-app", "ttl_days": 1, "resources": [{"kind": "instance", "params": {"data_volume_gb": 8}}, {"kind": "log_group"}]}
+    dep = prepare(world, d).deployment
+    res, _ = deploy(world, dep, world.cloud, policy=ProvisionPolicy())
+    assert res.status == "CREATED"
+    assert find_expired(world.cloud, world.clock.now()) == []
+    world.clock.advance(timedelta(days=3))
+    found = {f.resource_id for f in find_expired(world.cloud, world.clock.now())}
+    assert set(res.created) <= found and len(found) == 3                                       # 서버·로그 그룹 + 서버에 딸린 데이터 볼륨(같은 태그·만료일)
+
+
+def test_deployer_imports_nothing_llm_related():
+    import inspect
+    from server_guard import deployer
+    src = inspect.getsource(deployer)
+    for word in ("openai", "anthropic", "llm_arm", "interpreters", "import requests"):
+        assert word not in src.replace("LLM은 이 경로에 없다", "")
+
+
+def test_the_approval_expires_at_the_time_shown_in_the_request(world: World):
+    """요청문에 보인 만료 시각이 지나면 같은 승인으로 만들 수 없다(오래 방치된 승인으로 나중에 만드는 것을 막는다)."""
+    dep = prepare(world).deployment
+    appr = approved(world, dep)
+    assert appr.expires_at == dep.expires_at == dep.issued_at + timedelta(hours=1)
+    world.clock.advance(timedelta(minutes=61))
+    cloud = DesignCloud(world)
+    res, _ = deploy(world, dep, cloud, approval=appr)
+    assert res.status == "DENIED" and res.decision.code == "approval_expired" and cloud.create_calls == []

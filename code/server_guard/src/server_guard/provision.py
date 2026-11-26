@@ -496,20 +496,46 @@ def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: li
     return None
 
 
+# 생성 뒤 값 재확인에서 새 자원 종류가 **갖춰야 하는 속성**(어댑터가 만든 자원 객체의 속성 이름 = 계획 인자 이름).
+# 어댑터(DB·보안 그룹·접속용 역할·프로파일)는 아래 속성을 읽을 수 있게 만들어야 한다 — 읽을 수 없으면 `post_check_unavailable`로 기록(확인하지 못한 것을 정상으로 보지 않는다).
+def _expected_attrs(spec: ResourceSpec) -> dict[str, Any]:
+    p = spec.params
+    if spec.kind == "security_group":
+        return {"ingress": []}
+    if spec.kind == "db_instance":
+        return {"engine": p.get("engine"), "instance_class": p.get("instance_class"), "publicly_accessible": False,
+                "storage_encrypted": True, "multi_az": False}
+    if spec.kind == "role":
+        return {k: p[k] for k in ("trust_service", "managed_policy_arns") if k in p}      # 고정 템플릿의 함수용 역할은 인자가 없어 확인할 속성도 없다
+    if spec.kind == "instance_profile":
+        return {"role": p.get("role")}
+    return {}
+
+
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     """만든 뒤 실제 값을 다시 읽어 계획과 비교한다(어댑터가 설정을 빠뜨려도 잡힌다). 읽지 못하면 확인 불가로 적는다."""
-    if spec.kind != "instance":
+    expected = _expected_attrs(spec)
+    if spec.kind != "instance" and not expected:
         return []
     try:
         res = cloud.get(new_id)
     except Exception:
         return [f"post_check_unavailable:{new_id}"]
     out: list[str] = []
+    for attr, want in expected.items():                                  # 새 종류: 속성이 없거나 값이 다르면 이탈(없는 속성을 정상으로 보지 않는다)
+        if not hasattr(res, attr):
+            out.append(f"post_check_unavailable:{spec.kind}.{attr}:{new_id}")
+        elif getattr(res, attr) != want:
+            out.append(f"{attr}_mismatch:{new_id}")
+    if spec.kind != "instance":
+        return out
     if getattr(res, "public_ip", None) is True and not spec.params.get("public_ip"):
         out.append(f"public_ip_on:{new_id}")
-    want = spec.params.get("instance_type", "t3.micro")
-    if getattr(res, "instance_type", want) not in ("", want):
+    want_type = spec.params.get("instance_type", "t3.micro")
+    if getattr(res, "instance_type", want_type) not in ("", want_type):
         out.append(f"instance_type_mismatch:{new_id}")
+    if spec.params.get("imds") == "required" and getattr(res, "imds", "required") != "required":      # 어댑터가 imds를 노출하면 IMDSv2 강제를 재확인한다(노출하지 않으면 확인 불가로 남는다 ⬜)
+        out.append(f"imds_not_required:{new_id}")
     return out
 
 

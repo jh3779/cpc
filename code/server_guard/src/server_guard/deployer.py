@@ -1,0 +1,82 @@
+"""③ 설계 기반 배포 — 설계서를 계획으로 바꾸고(②), 사람이 승인하면 **같은 계획만** 만든다(S0 1절 그림의 ③).
+
+이 모듈은 조립만 한다. 검사·변환은 `designer.design_to_plan`, 승인·실행·생성 뒤 재확인은 `provision.execute_provision`이 한다.
+- `prepare_deployment`: 분석 결과 + 설계서 → (거부 사유 | 계획 + **내용 지문** + 승인 요청문). LLM의 `reason`은 **감사 기록에만** 남고 요청문에는 없다.
+- `make_approval`: 사람의 승인 응답을 승인 객체로 만든다(지문을 담는다 — 지문 없는 생성 승인은 게이트가 거부한다).
+- `run_deployment`: 승인과 계획·분석 결과·설계서를 게이트에 함께 넘겨 **실행 직전 지문을 다시 계산**하고 만든다. 승인 뒤에 계획·설계서가 바뀌었으면 `design_not_in_plan`으로 거부한다.
+- 중간에 실패하면(권한 거부·응답 유실·한도) **이미 만든 자원은 그대로 남는다.** 모든 자원에 태그·만료일이 있어 만료 뒤 기존 정리 흐름이 잡는다(`ProvisionResult.created`에 목록).
+LLM은 이 경로에 없다. 설계서를 제안하는 호출은 호출자의 몫이고, 여기에는 결과(JSON)만 들어온다.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from .audit import AuditLog
+from .designer import DesignResult, design_to_plan
+from .gate import Approval, Ledger
+from .provision import (ProvisionPlan, ProvisionPolicy, ProvisionResult, execute_provision, format_provision_request, plan_digest)
+
+REASON_AUDIT_LIMIT = 300            # 감사 기록에 남기는 LLM 설명의 최대 길이(승인 메시지·계획에는 싣지 않는다)
+
+
+@dataclass(frozen=True)
+class Deployment:
+    """승인을 받을 한 묶음: 계획과, 그 지문을 만든 분석 결과·설계서(복사본). 실행할 때 셋을 그대로 게이트에 넘겨야 같은 지문이 나온다."""
+    plan: ProvisionPlan
+    profile: Any
+    design: Any
+    digest: str
+    request_text: str
+    issued_at: datetime
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class PrepareResult:
+    code: str                                    # "ok" 또는 설계서 거부 사유(designer의 사유 코드)
+    deployment: Deployment | None = None
+    reasons: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return self.code == "ok" and self.deployment is not None
+
+
+def prepare_deployment(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str, audit: AuditLog | None = None,
+                       request_ttl: timedelta = timedelta(hours=1)) -> PrepareResult:
+    """설계서를 검사·변환하고 승인 요청문을 만든다. 거부되면 계획은 없고 사유 코드만 돌려준다(거부도 감사 기록에 남긴다)."""
+    res: DesignResult = design_to_plan(profile, design, now=now, owner=owner, purpose=purpose)
+    reason = design.get("reason") if isinstance(design, dict) else None
+    if audit is not None:
+        audit.append("proposed", request_id="design", resource_id=res.plan.plan_id if res.plan else "",
+                     code="design_ok" if res.ok else f"design_rejected:{res.code}",
+                     details={"reasons": list(res.reasons), "reason_text": str(reason)[:REASON_AUDIT_LIMIT] if reason is not None else None,
+                              "kinds": [s.kind for s in res.plan.specs] if res.plan else []})
+    if not res.ok:
+        return PrepareResult(res.code, None, res.reasons)
+    assert res.plan is not None
+    try:
+        digest = plan_digest(res.plan, profile=profile, design=res.design)
+    except (TypeError, ValueError):                                   # 분석 결과에 정규화할 수 없는 값이 있으면 지문을 만들 수 없다 → 요청하지 않는다
+        return PrepareResult("digest_uncomputable", None, ("digest_uncomputable",))
+    expires = now + request_ttl
+    text = format_provision_request(res.plan, now, expires, digest)
+    return PrepareResult("ok", Deployment(res.plan, profile, res.design, digest, text, now, expires), ("ok",))
+
+
+def make_approval(deployment: Deployment, *, request_id: str, approver: str, policy_version: str, now: datetime | None = None) -> Approval:
+    """사람이 승인했다는 응답으로 승인 객체를 만든다. 승인은 계획 ID와 **이 배포의 내용 지문**에 묶인다. 만료는 요청문에 보인 시각이다."""
+    return Approval(request_id=request_id, resource_id=deployment.plan.plan_id, action="provision", approver=approver,
+                    issued_at=now or deployment.issued_at, expires_at=deployment.expires_at, policy_version=policy_version,
+                    plan_digest=deployment.digest)
+
+
+def run_deployment(deployment: Deployment, *, cloud: Any, ledger: Ledger, audit: AuditLog, approval: Approval | None, now: datetime,
+                   policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy()) -> ProvisionResult:
+    """승인을 받은 배포를 실행한다. 게이트가 승인(지문 포함)·계획 규칙·한도를 다시 검사하고, 만든 뒤 값을 재확인한다.
+    기본 정책은 DB·보안 그룹·인스턴스 프로파일을 아직 받지 않는다(`kind_not_supported`) — 어댑터가 준비되면 `ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 연다."""
+    return execute_provision(cloud=cloud, ledger=ledger, audit=audit, approval=approval, plan=deployment.plan, now=now,
+                             policy_version=policy_version, approvers=approvers, policy=policy, profile=deployment.profile,
+                             design=deployment.design)
