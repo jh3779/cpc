@@ -122,12 +122,12 @@ class FakeCloud:
     def add_function(
         self, name: str, url_auth: str | None = None, reserved_concurrency: int | None = None,
         description: str = "", tags: dict[str, str] | None = None, created_by: str = "human",
-        age: timedelta = timedelta(0),
+        age: timedelta = timedelta(0), role: str | None = None,
     ) -> str:
         created = self.clock.now() - age
         self._resources[name] = Function(
             id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
-            url_auth=url_auth, reserved_concurrency=reserved_concurrency, description=description,
+            url_auth=url_auth, reserved_concurrency=reserved_concurrency, description=description, role_id=role,
         )
         self._event("CreateFunction", name, created_by, created)
         return name
@@ -300,7 +300,8 @@ class FakeCloud:
             else:
                 self._resources[spec.name] = Function(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent",
                                                       url_auth=p.get("url_auth", "AWS_IAM"),
-                                                      reserved_concurrency=p.get("reserved_concurrency"))
+                                                      reserved_concurrency=p.get("reserved_concurrency"),
+                                                      role_id=p.get("role"))
                 self._event("CreateFunction", spec.name, "agent")
             return spec.name
         raise NotSupported(f"{spec.kind}는 만들 수 없다")
