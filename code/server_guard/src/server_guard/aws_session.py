@@ -55,6 +55,18 @@ class SessionExpired(RuntimeError):
     """임시 자격의 남은 시간이 부족하다 — 다시 MFA 인증으로 세션을 만들어야 한다."""
 
 
+class ChangeNotConfirmed(RuntimeError):
+    """실제 변경이 있는 시험을 단독으로 실행했는데 사용자가 확인하지 않았다 — 세션을 만들기(MFA 코드 입력) 전에 중단한다."""
+
+
+def require_change_confirmation(message: str, *, ask: Callable[[str], str] | None = None) -> None:
+    """실제 변경 시험을 **단독 실행**할 때 실행마다 y/N을 묻는다(DEC-006 ⑤). 실행기(`l2_run_all`)가 세션을 공유해 부를 때는 실행기가 이미 물었으므로 부르지 않는다.
+    y/yes가 아니면 `ChangeNotConfirmed`를 낸다. 세션 생성·MFA 코드 입력보다 먼저 부른다."""
+    answer = (ask or input)(f"{message} 계속할까요? (y/N): ")
+    if answer.strip().lower() not in ("y", "yes"):
+        raise ChangeNotConfirmed("실제 변경이 있는 시험이라 확인(y)이 필요하다 — 실행하지 않았다")
+
+
 def resolve_region(explicit: str | None = None, env: Mapping[str, str] | None = None) -> str:
     """인자 > 환경 변수 > 기본값 순으로 리전을 정하고 형식을 검사한다(오타가 엉뚱한 리전을 부르지 않게)."""
     env = os.environ if env is None else env

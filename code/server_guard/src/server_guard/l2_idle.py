@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .audit import AuditLog
-from .aws_session import result_suffix, session_from_env
+from .aws_session import ChangeNotConfirmed, require_change_confirmation, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .l2_demo import RealClock, mask
@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     ap.add_argument("--idle-minutes", type=int, default=5)
     a = ap.parse_args(argv)
     out = Path("results")
+    if aws is None:                                      # 단독 실행: 실제 변경(서버 중지·재시작)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다)
+        require_change_confirmation("[방치 신호(l2_idle)] 서버를 중지하고 다시 시작합니다(실제 변경, 크레딧 소모).")
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region
@@ -110,5 +112,5 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
 if __name__ == "__main__":
     try:
         main()
-    except IdleIncompleteError as exc:                      # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
+    except (IdleIncompleteError, ChangeNotConfirmed) as exc:                      # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
         raise SystemExit(str(exc))

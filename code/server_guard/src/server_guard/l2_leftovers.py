@@ -15,7 +15,7 @@ from pathlib import Path
 from botocore.exceptions import ClientError
 
 from .audit import AuditLog
-from .aws_session import result_suffix, session_from_env
+from .aws_session import ChangeNotConfirmed, require_change_confirmation, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .l2_demo import FixedProposer, RealClock, mask
@@ -29,6 +29,8 @@ PREFIX = "/aws/lambda/guard-test-"
 def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     out = Path("results"); out.mkdir(exist_ok=True)
+    if aws is None:                                      # 단독 실행: 실제 변경(보존 기간 설정, 분리된 env=test 볼륨의 백업·삭제 시도)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다)
+        require_change_confirmation("[잔존물(l2_leftovers)] 남은 로그 그룹의 보존 기간을 설정하고, 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region
@@ -110,4 +112,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ChangeNotConfirmed as exc:                      # 단독 실행에서만 종료 코드로 바꾼다
+        raise SystemExit(str(exc))
