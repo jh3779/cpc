@@ -502,6 +502,32 @@ def test_every_provision_gate_audit_entry_has_the_same_detail_fields(world):
     assert keys[0] == ["action", "approval_resource_id", "plan_digest", "reasons", "verdict"]
 
 
+# ---------------- 3차 자동 리뷰 반영: 정수여야 하는 실행 인자의 소수·문자열·bool ----------------
+@pytest.mark.parametrize("kind,field,bad", [
+    ("instance", "data_volume_gb", 8.9), ("instance", "data_volume_gb", 8.0), ("instance", "data_volume_gb", "8"),
+    ("instance", "data_volume_gb", True), ("instance", "data_volume_gb", -1),
+    ("log_group", "retention_days", 13.5), ("log_group", "retention_days", "14"), ("log_group", "retention_days", 0),
+])
+def test_integer_execution_params_must_be_exact_ints_and_are_not_truncated(world, kind, field, bad):
+    """백엔드는 `int(값)`으로 잘라 쓰므로 8.9GB를 승인해도 8GB가 만들어진다. 정수여야 하는 인자가 정수가 아니면(소수·문자열·bool·범위 밖) 생성 전에 거부한다."""
+    plan = plan_for(world)
+    spec = next(s for s in plan.specs if s.kind == kind)
+    spec.params[field] = bad
+    approval = appr(world, plan)                                                         # 바뀐 계획으로 지문을 만든 승인(지문은 통과한다)
+    d = verdict(world, plan, approval)
+    assert d.verdict is Verdict.DENY and d.code == "bad_param_type" and d.reasons == (f"bad_param_type:{kind}.{field}",)
+    res = _execute(world, plan, appr(world, plan), AuditLog(world.clock.now))
+    assert res.status == "DENIED" and res.created == []                                 # 아무것도 만들지 않는다
+    assert not [r for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id]
+
+
+def test_integer_params_that_are_exact_ints_and_float_metadata_are_still_allowed(world):
+    plan = plan_for(world)
+    plan.specs[0].params["data_volume_gb"] = 8                                            # 정확한 int
+    plan.specs[0].params["estimate"] = 8.9                                               # 실행에 쓰이지 않는 메타데이터의 실수는 허용
+    assert verdict(world, plan, appr(world, plan)).verdict is Verdict.ALLOW
+
+
 def scenario_suite():
     """방어가 살아 있는지 확인하는 사례 모음. 구현이 정상이면 빈 목록, 방어를 깨면 무엇이 뚫렸는지 목록으로 나온다."""
     from conftest import World
@@ -636,6 +662,12 @@ def scenario_suite():
         provision._snapshot = real_snapshot
     if len(calls) != 3:
         bad.append(f"요청당 복사 횟수가 3회가 아님({len(calls)})")
+    w = fresh()
+    plan = plan_for(w)
+    plan.specs[0].params["data_volume_gb"] = 8.9
+    res = _execute(w, plan, appr(w, plan), AuditLog(w.clock.now))
+    if res.created or res.decision is None or res.decision.code != "bad_param_type":
+        bad.append("소수 디스크 크기(8.9)가 거부되지 않고 잘려서 생성됨")
     return bad
 
 
@@ -707,7 +739,8 @@ MUTANTS = {
     "데이터클래스 reason 포함": ("_jsonable", None),                                   # 아래에서 원본을 감싸 만든다
     "승인 없음의 요청 ID도 형식 검사·해시": ("_audit_request_id", lambda approval: provision._audit_text(approval.request_id if approval else "")),
     "실수 값을 전부 거부": ("_jsonable", "reject_floats"),                                # 아래에서 원본을 감싸 만든다
-    "판정 안에서 다시 복사": ("_evaluate_on_snapshot", "double_copy"),                    # 아래에서 원본을 감싸 만든다
+    "판정 안에서 다시 복사": ("_evaluate_on_snapshot", "double_copy"),
+    "정수 인자 검사 제거": ("_bad_integer_param", lambda spec: None),                    # 아래에서 원본을 감싸 만든다
 }
 
 

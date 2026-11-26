@@ -247,6 +247,24 @@ class ProvisionPolicy:
     log_prefix: str = LOG_PREFIX
 
 
+# 백엔드가 정수로 바꿔 쓰는 실행 인자(자원 종류 → {인자: 최솟값}). 어댑터는 `int(값)`으로 자르므로 8.9는 8GB가 된다 —
+# 승인한 값과 만든 값이 달라지지 않게, 이 인자는 **정확히 int**(bool·float·문자열 아님)일 때만 통과시킨다.
+INTEGER_PARAMS: dict[str, dict[str, int]] = {
+    "instance": {"data_volume_gb": 0}, "volume": {"size_gb": 1}, "log_group": {"retention_days": 1}, "function": {"reserved_concurrency": 0},
+}
+
+
+def _bad_integer_param(spec: ResourceSpec) -> str | None:
+    """정수여야 하는 실행 인자가 정수가 아니거나 최솟값 미만이면 `종류.인자`를 돌려준다(없으면 None)."""
+    for key, minimum in INTEGER_PARAMS.get(spec.kind, {}).items():
+        value = spec.params.get(key)
+        if value is None:
+            continue
+        if type(value) is not int or value < minimum:
+            return f"{spec.kind}.{key}"
+    return None
+
+
 def _deny(code: str, *reasons: str) -> Decision:
     return Decision(Verdict.DENY, code, tuple(reasons) or (code,))
 
@@ -330,6 +348,9 @@ def _evaluate_on_snapshot(
             return _deny("expiry_in_past")
         if (expires - today).days > policy.max_ttl_days:
             return _deny("ttl_too_long", f"ttl_too_long:{(expires - today).days}d>{policy.max_ttl_days}d")
+        bad_param = _bad_integer_param(s)
+        if bad_param:
+            return _deny("bad_param_type", f"bad_param_type:{bad_param}")
         if s.kind == "instance":
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:
