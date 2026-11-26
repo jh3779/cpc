@@ -43,11 +43,11 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0
-PYTHONPATH=src python -m pytest                           # 기대: 721 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·③ 설계 기반 배포 포함, 2026-11-26(목) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 727 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·③ 설계 기반 배포 포함, 2026-11-26(목) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
-- 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **721 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 166건 = 654 → ③ 설계 기반 배포 새 시험 67건 = 721)은 2026-11-26(목) 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
+- 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **727 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 166건 = 654 → ③ 설계 기반 배포 새 시험 73건 = 727)은 2026-11-26(목) 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
 
 ## 시나리오 커버리지 (기획서 6절)
 

@@ -622,7 +622,7 @@ def test_the_file_log_holds_each_intent_before_the_cloud_is_called_and_survives_
         _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert [e["phase"] for e in saved] == ["begin", "intent"] and saved[1]["kind"] == "instance"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["intents.json"]                   # 임시 파일이 남지 않는다
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["intents.json", "intents.json.lock"]   # 임시 파일이 남지 않는다(잠금 파일만 있다)
     res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path))   # 새 프로세스처럼 파일에서 다시 읽는다
     assert res.status == "NOT_CREATED" and _made(world) == []
 
@@ -698,3 +698,118 @@ def test_a_deployment_that_never_reached_the_cloud_does_not_block_new_ones_once_
     assert recover_deployments(_file_log(path), cloud=world.cloud)[dep_a.plan.plan_id].status == "NOT_CREATED"
     assert _file_log(path).unresolved() == []                                                                # 만들어지지 않았음을 확인해 확정했다
     assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).status == "CREATED"
+
+
+# ---- 자동 리뷰(#53 4차): 검증 전에 완료로 저장하지 않는다 / 두 프로세스가 같은 기록 파일을 써도 서로 지우지 않는다 ----
+class GetFails:
+    """클라우드 대역: 목록은 읽히지만 자원 상세(`get`)를 읽을 수 없다(생성 뒤 재확인을 못 하는 경우)."""
+    def __init__(self, cloud):
+        self.cloud = cloud
+
+    def __getattr__(self, name):
+        return getattr(self.cloud, name)
+
+    def get(self, rid):
+        raise CloudUnavailable("상세 조회 실패")
+
+
+def _crash_before_the_after_check(world, path, monkeypatch):
+    """생성 직후 기록에는 남았지만 생성 뒤 재확인(`_post_check`)에 닿기 전에 프로세스가 죽는다."""
+    from server_guard import provision
+    dep, appr = _prepared(world)
+
+    def boom(*args, **kwargs):
+        raise Crash()
+    monkeypatch.setattr(provision, "_post_check", boom)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, world.cloud, _file_log(path))
+    monkeypatch.undo()
+    return dep
+
+
+def test_a_resource_saved_before_its_after_check_is_checked_again_on_restart_and_a_deviation_is_reported(world: World, tmp_path, monkeypatch):
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep = _crash_before_the_after_check(world, path, monkeypatch)
+    bad = DesignCloud(world, override={("instance", "imds"): "optional"})                    # 어댑터가 IMDSv2를 강제하지 않고 만들었다
+    res = resume_deployment(dep.plan.plan_id, cloud=bad, intents=_file_log(path))
+    assert res.status == "DEVIATION" and any(d.startswith("imds_not_required") for d in res.deviations)
+    assert len(res.created) == 1                                                             # 만들어진 자원은 알려 주되 정상으로 세지 않는다
+    again = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path))  # 이탈은 기록에 저장돼 다시 읽지 않아도 같다
+    assert again.status == "DEVIATION"
+
+
+def test_a_resource_saved_before_its_after_check_becomes_verified_only_after_the_check_passes(world: World, tmp_path, monkeypatch):
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep = _crash_before_the_after_check(world, path, monkeypatch)
+    assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8"))][-1] == "created"      # 검증 전이라 아직 "완료"가 아니다
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path))
+    assert res.status == "PARTIAL" and res.deviations == [] and res.missing == [1]
+    assert any(e["phase"] == "verified" for e in json.loads(path.read_text(encoding="utf-8")))
+    later = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path))   # 검증된 것은 다시 읽지 않는다
+    assert later.status == "PARTIAL"
+
+
+def test_a_resource_that_cannot_be_checked_again_is_unknown_not_assumed_fine(world: World, tmp_path, monkeypatch):
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep = _crash_before_the_after_check(world, path, monkeypatch)
+    res = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path))
+    assert res.status == "UNKNOWN" and res.unknown == [0]
+    assert _file_log(path).unresolved() == [dep.plan.plan_id]                                # 확정하지 못했으니 새 배포를 계속 막는다
+
+
+def test_a_deviation_found_during_the_run_is_stored_and_reported_again_after_a_restart(world: World, tmp_path):
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    out = _run(world, dep, appr, DesignCloud(world, override={("instance", "imds"): "optional"}), _file_log(path))
+    assert out.status == "DEVIATION"
+    res = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path))
+    assert res.status == "DEVIATION" and res.deviations == out.deviations                    # 다시 읽지 않고 기록으로 같은 결과
+    assert _file_log(path).unresolved() == []                                                # 이탈은 확정된 상태(태그·만료일로 정리 흐름이 잡는다)
+
+
+def _spec(kind="instance", name="", params=None):
+    return ResourceSpec(kind, name, {"env": "test"}, dict(params or {}))
+
+
+def test_two_log_objects_on_the_same_file_do_not_erase_each_others_records(tmp_path):
+    from server_guard.provision import FileIntentLog
+    path = tmp_path / "intents.json"
+    a, b = FileIntentLog(path), FileIntentLog(path)                                         # 둘 다 파일이 비어 있을 때 열었다
+    a.begin("plan-a", 1)
+    b.begin("plan-b", 1)                                                                     # 예전에는 마지막 저장이 앞선 기록을 통째로 지웠다
+    a.record("plan-a", 0, _spec())
+    b.record("plan-b", 0, _spec("log_group", "/sg/x/app"))
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert [(e["plan_id"], e["phase"]) for e in saved] == [("plan-a", "begin"), ("plan-b", "begin"), ("plan-a", "intent"), ("plan-b", "intent")]
+    assert a.has("plan-b") and b.has("plan-a")                                              # 읽을 때도 다른 쪽의 기록이 보인다
+    assert FileIntentLog(path).unresolved() == ["plan-a", "plan-b"]
+
+
+def test_many_writers_at_once_lose_no_record(tmp_path):
+    import threading
+    from server_guard.provision import FileIntentLog
+    path = tmp_path / "intents.json"
+    errors: list[BaseException] = []
+
+    def work(n: int) -> None:
+        try:
+            log = FileIntentLog(path)
+            pid = f"plan-{n}"
+            log.begin(pid, 6)
+            for i in range(6):
+                log.record(pid, i, _spec())
+        except BaseException as exc:                                                         # noqa: BLE001
+            errors.append(exc)
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert len(saved) == 8 * 7 and {e["plan_id"] for e in saved} == {f"plan-{n}" for n in range(8)}
+    assert sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".tmp") == []             # 임시 파일이 남지 않는다

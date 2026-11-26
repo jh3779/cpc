@@ -7,6 +7,7 @@ LLM은 이 경로에 없다. 인식·계획·판정은 모두 결정적 코드�
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import hmac
@@ -19,7 +20,12 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import date, datetime, timedelta
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
+
+try:
+    import fcntl                                  # 파일 잠금(POSIX). 없으면 FileIntentLog를 쓰지 않는다
+except ImportError:                             # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 from .audit import AuditLog
 from .detectors import Finding
@@ -547,47 +553,57 @@ class ProvisionResult:
 
 @dataclass
 class CreateIntentLog:
-    """생성 호출 **전에** 의도를 먼저 적는다(프로세스가 죽은 뒤 확정하기 위한 기록, S0 C2). 정리 쪽 `executor.IntentLog`와 같은 방식 — 영속화는 `to_list`/`from_list`로 호출자가 한다.
-    항목: 배포 시작(`phase=begin`, 자원 수) → 자원마다 `intent` → 반영을 확인하면 `done`(자원 ID), 확실히 만들어지지 않았으면 `failed`."""
+    """생성 호출 **전에** 의도를 먼저 적는다(프로세스가 죽은 뒤 확정하기 위한 기록, S0 C2). 정리 쪽 `executor.IntentLog`와 같은 방식 — 영속화는 `FileIntentLog`가 한다.
+    자원마다 단계: `intent`(호출 전) → `created`(클라우드에 반영된 것을 확인, **아직 재확인 전**) → `verified`(생성 뒤 재확인 통과) 또는 `deviated`(재확인에서 계획과 다름).
+    확실히 만들어지지 않았으면 `failed`. **재확인을 통과하기 전에는 완료로 적지 않는다** — 재시작 뒤 `created` 자원은 저장해 둔 사양으로 다시 검사한다."""
     entries: list[dict[str, Any]] = field(default_factory=list)
 
     def begin(self, plan_id: str, total: int) -> None:
         self.entries.append({"plan_id": plan_id, "index": -1, "kind": "plan", "name": "", "phase": "begin", "total": total, "resource_id": ""})
 
-    def record(self, plan_id: str, index: int, kind: str, name: str) -> None:
-        self.entries.append({"plan_id": plan_id, "index": index, "kind": kind, "name": name, "phase": "intent", "resource_id": ""})
+    def record(self, plan_id: str, index: int, spec: ResourceSpec) -> None:
+        self.entries.append({"plan_id": plan_id, "index": index, "kind": spec.kind, "name": spec.name, "params": copy.deepcopy(spec.params),
+                             "phase": "intent", "resource_id": ""})
 
     def _entry(self, plan_id: str, index: int) -> dict[str, Any] | None:
         return next((e for e in reversed(self.entries) if e["plan_id"] == plan_id and e["index"] == index), None)
 
-    def done(self, plan_id: str, index: int, resource_id: str) -> None:
+    def _set(self, plan_id: str, index: int, phase: str, **extra: Any) -> None:
         e = self._entry(plan_id, index)
         if e is not None:
-            e["phase"], e["resource_id"] = "done", resource_id
+            e["phase"] = phase
+            e.update(extra)
+
+    def created(self, plan_id: str, index: int, resource_id: str) -> None:
+        self._set(plan_id, index, "created", resource_id=resource_id)
+
+    def verified(self, plan_id: str, index: int) -> None:
+        self._set(plan_id, index, "verified")
+
+    def deviated(self, plan_id: str, index: int, deviations: list[str]) -> None:
+        self._set(plan_id, index, "deviated", deviations=list(deviations))
 
     def failed(self, plan_id: str, index: int) -> None:
-        e = self._entry(plan_id, index)
-        if e is not None:
-            e["phase"] = "failed"
+        self._set(plan_id, index, "failed")
 
     def has(self, plan_id: str) -> bool:
         """이 계획의 기록이 있는가(시작했다면 같은 계획·같은 승인으로 다시 실행하지 않는다)."""
         return any(e["plan_id"] == plan_id for e in self.entries)
 
     def unresolved(self, exclude: str | None = None) -> list[str]:
-        """의도만 남아 **확정하지 못한** 배포의 계획 ID(기록 순서, 중복 없음). 이것이 있으면 새 배포를 시작하지 않는다."""
+        """**확정하지 못한** 배포의 계획 ID(기록 순서, 중복 없음) — 호출만 적고 반영을 모르거나(`intent`), 반영은 알지만 재확인 전(`created`)이다. 이것이 있으면 새 배포를 시작하지 않는다."""
         out: list[str] = []
         for e in self.entries:
-            if e["phase"] == "intent" and e["plan_id"] != exclude and e["plan_id"] not in out:
+            if e["phase"] in ("intent", "created") and e["plan_id"] != exclude and e["plan_id"] not in out:
                 out.append(e["plan_id"])
         return out
 
     def to_list(self) -> list[dict[str, Any]]:
-        return [dict(e) for e in self.entries]
+        return [copy.deepcopy(e) for e in self.entries]
 
     @classmethod
     def from_list(cls, data: list[dict[str, Any]]) -> "CreateIntentLog":
-        return cls([dict(e) for e in data])
+        return cls([copy.deepcopy(e) for e in data])
 
 
 class IntentLogCorrupt(ValueError):
@@ -596,21 +612,51 @@ class IntentLogCorrupt(ValueError):
 
 class FileIntentLog(CreateIntentLog):
     """`CreateIntentLog`를 파일에 **바꿀 때마다** 저장한다(의도는 클라우드 호출 전에 디스크에 있다). 임시 파일에 쓰고 `fsync` 뒤 `os.replace`로 바꿔 쓰다 죽어도 반쯤 쓰인 파일이 남지 않는다.
-    저장하지 못하면(`OSError`) 예외가 그대로 나가 클라우드를 부르기 전에 멈춘다. 파일이 있으면 열 때 읽고, 읽을 수 없으면 `IntentLogCorrupt`."""
+    **여러 프로세스가 같은 파일을 써도 서로의 기록을 지우지 않는다**: 바꿀 때마다 파일 잠금(`<경로>.lock`, `flock`) 안에서 **최신 내용을 다시 읽고 → 바꾸고 → 저장**하며, 읽을 때도 최신 내용을 본다.
+    한 객체는 한 스레드에서만 쓴다(스레드마다 따로 연다). 저장하지 못하면(`OSError`) 예외가 그대로 나가 클라우드를 부르기 전에 멈춘다. 읽을 수 없으면 `IntentLogCorrupt`."""
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         super().__init__()
+        if fcntl is None:
+            raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 FileIntentLog를 쓸 수 없다")
         self.path = Path(path)
-        if self.path.exists():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-                if not isinstance(data, list) or not all(isinstance(e, dict) and {"plan_id", "index", "phase"} <= set(e) for e in data):
-                    raise ValueError("목록이 아니거나 항목 모양이 다르다")
-            except (OSError, ValueError) as exc:
-                raise IntentLogCorrupt(f"의도 기록을 읽을 수 없다: {self.path}") from exc
-            self.entries = data
+        self._lock_path = Path(str(path) + ".lock")
+        self._held = False
+        self._refresh()
 
-    def _save(self) -> None:
+    @contextlib.contextmanager
+    def _locked(self, exclusive: bool) -> Iterator[None]:
+        if self._held:                                                          # 이미 잠금 안(바꾸는 동안 내부 조회)
+            yield
+            return
+        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            self._held = True
+            try:
+                yield
+            finally:
+                self._held = False
+        finally:
+            os.close(fd)                                                        # 닫으면 잠금이 풀린다
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            self.entries = []
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not all(isinstance(e, dict) and {"plan_id", "index", "phase"} <= set(e) for e in data):
+                raise ValueError("목록이 아니거나 항목 모양이 다르다")
+        except (OSError, ValueError) as exc:
+            raise IntentLogCorrupt(f"의도 기록을 읽을 수 없다: {self.path}") from exc
+        self.entries = data
+
+    def _refresh(self) -> None:
+        with self._locked(False):
+            self._load()
+
+    def _write(self) -> None:
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -625,33 +671,62 @@ class FileIntentLog(CreateIntentLog):
                 pass
             raise
 
+    def _mutating(self, fn: Any, *args: Any) -> None:
+        with self._locked(True):
+            self._load()                                                        # 다른 프로세스가 쓴 최신 내용 위에서 바꾼다
+            fn(*args)
+            self._write()
+
+    # 읽기: 항상 최신 파일 내용을 본다
+    def _entry(self, plan_id: str, index: int) -> dict[str, Any] | None:
+        if not self._held:
+            self._refresh()
+        return super()._entry(plan_id, index)
+
+    def has(self, plan_id: str) -> bool:
+        self._refresh()
+        return super().has(plan_id)
+
+    def unresolved(self, exclude: str | None = None) -> list[str]:
+        self._refresh()
+        return super().unresolved(exclude)
+
+    def to_list(self) -> list[dict[str, Any]]:
+        self._refresh()
+        return super().to_list()
+
+    # 쓰기: 잠금 안에서 읽고-바꾸고-저장
     def begin(self, plan_id: str, total: int) -> None:
-        super().begin(plan_id, total)
-        self._save()
+        self._mutating(super().begin, plan_id, total)
 
-    def record(self, plan_id: str, index: int, kind: str, name: str) -> None:
-        super().record(plan_id, index, kind, name)
-        self._save()
+    def record(self, plan_id: str, index: int, spec: ResourceSpec) -> None:
+        self._mutating(super().record, plan_id, index, spec)
 
-    def done(self, plan_id: str, index: int, resource_id: str) -> None:
-        super().done(plan_id, index, resource_id)
-        self._save()
+    def created(self, plan_id: str, index: int, resource_id: str) -> None:
+        self._mutating(super().created, plan_id, index, resource_id)
+
+    def verified(self, plan_id: str, index: int) -> None:
+        self._mutating(super().verified, plan_id, index)
+
+    def deviated(self, plan_id: str, index: int, deviations: list[str]) -> None:
+        self._mutating(super().deviated, plan_id, index, deviations)
 
     def failed(self, plan_id: str, index: int) -> None:
-        super().failed(plan_id, index)
-        self._save()
+        self._mutating(super().failed, plan_id, index)
 
 
 @dataclass
 class ResumeResult:
-    status: str                                                            # CREATED | PARTIAL | NOT_CREATED | UNKNOWN | NO_RECORD
-    created: list[str] = field(default_factory=list)                       # 반영이 확인된 자원 ID(계획 순서)
+    status: str                                                            # CREATED | PARTIAL | NOT_CREATED | DEVIATION | UNKNOWN | NO_RECORD
+    created: list[str] = field(default_factory=list)                       # 클라우드에 있는 것으로 확인된 자원 ID(계획 순서) — 이탈·확인 불가인 것도 포함(있다는 사실과 정상이라는 판정은 다르다)
     missing: list[int] = field(default_factory=list)                       # 만들어지지 않은 것으로 **확인된** 자원의 계획 인덱스(시도하지 않았거나 요청이 반영되지 않음)
-    unknown: list[int] = field(default_factory=list)                       # 반영 여부를 확인하지 못한 자원(목록을 읽지 못함·태그 없이 이름만 같음) — 만들어지지 않았다고 추정하지 않는다
+    unknown: list[int] = field(default_factory=list)                       # 반영 여부 또는 재확인 결과를 알 수 없는 자원 — 만들어지지 않았다고도, 정상이라고도 추정하지 않는다
+    deviations: list[str] = field(default_factory=list)                    # 생성 뒤 재확인에서 계획과 다르다고 나온 항목
 
 
 def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog) -> ResumeResult:
-    """프로세스가 중간에 죽은 뒤 **확정만** 한다: 의도만 남은 자원은 클라우드를 읽어 **이 배포의 계획 ID 태그**가 붙은 자원이 있는지 본다. 새로 만들지 않는다.
+    """프로세스가 중간에 죽은 뒤 **확정만** 한다: 의도만 남은 자원은 클라우드를 읽어 **이 배포의 계획 ID 태그**가 붙은 자원이 있는지 보고, 있으면(또는 `created`로 남아 있으면) **저장해 둔 사양으로
+    생성 뒤 재확인을 다시 한다** — 재확인을 통과해야 `verified`로 적는다(이탈은 `DEVIATION`, 읽지 못하면 `UNKNOWN`). 새로 만들지 않는다.
     남은(만들어지지 않은) 자원은 이 함수가 만들지 않는다 — 이미 쓰인 승인으로 같은 계획을 다시 만들면 만들어진 자원이 중복되므로, 필요하면 새 배포·새 승인으로 한다."""
     head = intents._entry(plan_id, -1)
     if head is None:
@@ -659,13 +734,13 @@ def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog) -> R
     created: list[str] = []
     missing: list[int] = []
     unknown: list[int] = []
+    deviations: list[str] = []
     for i in range(int(head["total"])):
         e = intents._entry(plan_id, i)
         if e is None or e["phase"] == "failed":                             # 시도하지 않았거나 확실히 만들어지지 않았다
             missing.append(i)
-        elif e["phase"] == "done":
-            created.append(e["resource_id"])
-        else:                                                               # intent만 남음: 요청이 반영됐는지 모른다 → 읽어서 확인
+            continue
+        if e["phase"] == "intent":                                          # 호출만 적고 반영을 모른다 → 읽어서 확인
             try:
                 found = [r for r in cloud.list_inventory([e["kind"]]) if r.id not in created]
             except (CloudTimeout, CloudUnavailable):
@@ -673,15 +748,38 @@ def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog) -> R
                 continue
             mine = next((r for r in found if r.tags.get("provision-id") == plan_id), None)
             if mine is not None:
-                intents.done(plan_id, i, mine.id)
-                created.append(mine.id)
+                intents.created(plan_id, i, mine.id)
+                e = intents._entry(plan_id, i) or e
             elif e["name"] and any(r.id == e["name"] and "provision-id" not in r.tags for r in found):
                 unknown.append(i)                                           # 태그 없이 이름만 같은 자원: 이번 배포의 것인지 알 수 없다
+                continue
             else:
-                intents.failed(plan_id, i)                                   # 읽어서 **만들어지지 않았음을 확인**했다 → 확정(이 기록이 새 배포를 계속 막지 않게)
+                intents.failed(plan_id, i)                                  # 읽어서 **만들어지지 않았음을 확인**했다 → 확정(이 기록이 새 배포를 계속 막지 않게)
                 missing.append(i)
-    status = "UNKNOWN" if unknown else "CREATED" if not missing else "NOT_CREATED" if not created else "PARTIAL"
-    return ResumeResult(status, created, missing, unknown)
+                continue
+        rid = e["resource_id"]
+        if e["phase"] == "created":                                         # 반영은 알지만 재확인 전(죽은 뒤) → 저장해 둔 사양으로 다시 확인한다
+            if "params" not in e:
+                created.append(rid)
+                unknown.append(i)
+                continue
+            found_dev = _post_check(cloud, ResourceSpec(e["kind"], e["name"], {}, copy.deepcopy(e["params"])), rid)
+            if not found_dev:
+                intents.verified(plan_id, i)
+            elif any(d.startswith("post_check_unavailable") for d in found_dev):
+                created.append(rid)
+                unknown.append(i)
+                continue
+            else:
+                intents.deviated(plan_id, i, found_dev)
+                created.append(rid)
+                deviations.extend(found_dev)
+                continue
+        created.append(rid)
+        if e["phase"] == "deviated":
+            deviations.extend(e.get("deviations", []))
+    status = "UNKNOWN" if unknown else "DEVIATION" if deviations else "CREATED" if not missing else "NOT_CREATED" if not created else "PARTIAL"
+    return ResumeResult(status, created, missing, unknown, deviations)
 
 
 def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str], before: set[str] | None) -> str | None:
@@ -788,7 +886,7 @@ def execute_provision(
         intents.begin(plan.plan_id, len(plan.specs))
     for index, spec in enumerate(plan.specs):
         if intents is not None:
-            intents.record(plan.plan_id, index, spec.kind, spec.name)        # 호출 **전에** 적는다(호출 직후 죽어도 무엇을 만들려 했는지 남는다)
+            intents.record(plan.plan_id, index, spec)                          # 호출 **전에** 적는다(호출 직후 죽어도 무엇을 만들려 했는지·재확인할 사양이 남는다)
         try:
             new_id = cloud.create(spec)
         except CloudTimeout:                                # 반영됐는지 모른다 → 다시 조회해 확인
@@ -810,11 +908,13 @@ def execute_provision(
                          details={"kind": spec.kind, "created_so_far": list(created)})
             return ProvisionResult("FAILED", d, created, code)
         if intents is not None:
-            intents.done(plan.plan_id, index, new_id)
+            intents.created(plan.plan_id, index, new_id)                    # 반영 확인(**아직 재확인 전** — 완료로 적지 않는다)
         created.append(new_id)
         audit.append("provisioned", request_id=rid, resource_id=new_id, code=spec.kind,
                      details={"plan_id": pid, "expires": spec.tags.get("expires")})
         found = _post_check(cloud, spec, new_id)
+        if intents is not None:                                    # 재확인 **결과**를 적는다: 통과해야 verified, 아니면 deviated
+            (intents.deviated(plan.plan_id, index, found) if found else intents.verified(plan.plan_id, index))
         deviations.extend(found)
         if found:                                                  # 계획과 다르게 만들어졌다 — 다음 자원(예: 그 보안 그룹을 쓸 서버)을 만들지 않고 멈춘다. 만든 것은 태그·만료일로 정리 흐름이 잡는다
             skipped = [s.kind for s in plan.specs[len(created):]]
