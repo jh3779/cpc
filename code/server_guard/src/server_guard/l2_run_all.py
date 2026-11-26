@@ -135,7 +135,7 @@ def main(argv: list[str] | None = None, *, token_provider: Callable[[], str] | N
         print(f"중단: {', '.join(missing)} 설정이 없습니다 — 시험 계정의 MFA 역할로만 실행합니다. `source l2_env.sh` 했는지 확인하세요.")
         return 2
     changing = [s for s in steps if s in CHANGES]
-    print("실제 변경이 있는 시험: " + (", ".join(LABELS[s] for s in changing) if changing else "없음") + " — 각각 실행 전에 확인을 묻습니다.")
+    print("실제 변경이 있는 시험: " + (", ".join(LABELS[s] for s in changing) + " — 각각 실행 전에 확인을 묻습니다." if changing else "없음 (읽기·DryRun만 실행)"))
     if a.list:
         return 0
     try:

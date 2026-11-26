@@ -213,3 +213,12 @@ def test_without_the_role_and_mfa_settings_nothing_runs_even_when_approved(monke
 def test_list_still_works_without_the_settings(monkeypatch, capsys):
     env(monkeypatch, role=False)
     assert r.main(["--list"], token_provider=Prompt(), sts=FakeSts()) == 0 and "계획:" in capsys.readouterr().out
+
+
+def test_plan_text_does_not_promise_confirmations_when_no_step_changes_anything(monkeypatch, capsys):
+    env(monkeypatch)
+    r.main(["--list", "--steps", "survey,policy"])
+    out = capsys.readouterr().out
+    assert "없음 (읽기·DryRun만 실행)" in out and "확인을 묻습니다" not in out
+    r.main(["--list", "--steps", "survey,demo"])
+    assert "확인을 묻습니다" in capsys.readouterr().out
