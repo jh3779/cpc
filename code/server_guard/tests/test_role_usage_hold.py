@@ -193,6 +193,47 @@ def test_moto_explicit_function_listing_returns_role_names(moto_b):
     assert [(f.id, f.role_id) for f in fns if isinstance(f, Function)] == [("fn-1", "r1")]
 
 
+def test_unclassified_client_error_on_function_listing_holds_instead_of_crashing(moto_b, monkeypatch):
+    """함수 목록 조회가 변환표에 없는 오류 코드(예: InternalFailure)를 내도 예외로 중단하지 않고 `role_usage_unknown`으로 보류한다(자동 리뷰 지적)."""
+    from botocore.exceptions import ClientError
+    b = moto_b
+    b.role("some-role", {"env": "test"})
+
+    def boom(*a, **k):
+        raise ClientError({"Error": {"Code": "WeirdUnmappedFailure", "Message": "x"}}, "ListFunctions")
+    monkeypatch.setattr(b.cloud.lam, "get_paginator", boom)
+    d = evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "some-role"))
+    assert (d.verdict, d.code) == (Verdict.HOLD, "role_usage_unknown")
+    res = execute_delete(cloud=b.cloud, ledger=Ledger(), intents=IntentLog(), **_moto_gate(b, "some-role"))
+    assert res.status == "HELD"                                                  # 예외 없이 끝나고 삭제되지 않는다
+    assert b.iam.get_role(RoleName="some-role")["Role"]["RoleName"] == "some-role"
+
+
+def test_adapter_maps_function_listing_errors_to_cloud_errors(moto_b, monkeypatch):
+    from botocore.exceptions import ClientError, ReadTimeoutError
+    from server_guard.port import AccessDenied, CloudError, CloudUnavailable
+    b = moto_b
+    for exc, expected in ((ClientError({"Error": {"Code": "AccessDeniedException"}}, "ListFunctions"), AccessDenied),
+                          (ClientError({"Error": {"Code": "WeirdUnmappedFailure"}}, "ListFunctions"), CloudUnavailable),
+                          (ReadTimeoutError(endpoint_url="http://x"), CloudError)):
+        def boom(*a, _e=exc, **k):
+            raise _e
+        monkeypatch.setattr(b.cloud.lam, "get_paginator", boom)
+        with pytest.raises(expected):
+            b.cloud.list_inventory(["function"])
+
+
+def test_unexpected_exception_from_the_lookup_also_holds():
+    """사용처 조회가 어떤 예외를 내든(예상 밖 오류 포함) 게이트는 보류한다 — 확인하지 못한 것을 허용으로 읽지 않는다."""
+    w, rid = _role_world()
+
+    def boom(self, kinds=None):
+        raise RuntimeError("예상 밖")
+    import types
+    w.fake.list_inventory = types.MethodType(boom, w.fake)
+    assert _decide(w, rid).code == "role_usage_unknown"
+
+
 # ---- 변조 시험: 이 검사를 망가뜨리면 위 시나리오가 잡아내는가 ----
 
 def scenario_failures() -> list[str]:
@@ -217,6 +258,12 @@ def scenario_failures() -> list[str]:
     check("lookup_failure_holds", lambda: _decide(w4, rid4).code == "role_usage_unknown")
     w5, rid5 = _role_world(users=[("mystery", None)])
     check("unknown_function_role_holds", lambda: _decide(w5, rid5).code == "role_usage_unknown")
+    w6, rid6 = _role_world()
+
+    def _boom(kinds=None):
+        raise RuntimeError("예상 밖")
+    w6.fake.list_inventory = _boom
+    check("unexpected_error_holds", lambda: _decide(w6, rid6).code == "role_usage_unknown")
     return bad
 
 

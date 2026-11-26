@@ -13,7 +13,7 @@ from typing import Any, Iterable
 import functools
 
 import boto3
-from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
+from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
 from .model import Event, Function, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume
 from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, ResourceInUse
@@ -131,15 +131,19 @@ class Boto3Cloud:
     def _functions(self) -> list[Function]:
         """함수 목록과 각 함수가 쓰는 역할 이름(`lambda:ListFunctions`가 필요, 정리용 정책 v03에 있음). 역할 삭제 게이트의 사용처 확인이 쓴다."""
         out: list[Function] = []
-        for page in self.lam.get_paginator("list_functions").paginate():
-            for f in page["Functions"]:
-                role_arn = f.get("Role") or ""
-                try:
-                    created = datetime.strptime(f["LastModified"], "%Y-%m-%dT%H:%M:%S.%f%z")
-                except (KeyError, ValueError):
-                    created = datetime.min.replace(tzinfo=timezone.utc)
-                out.append(Function(id=f["FunctionName"], tags={}, created_at=created,
-                                    role_id=role_arn.rsplit("/", 1)[-1] if "/" in role_arn else None))
+        try:
+            for page in self.lam.get_paginator("list_functions").paginate():
+                for f in page["Functions"]:
+                    role_arn = f.get("Role") or ""
+                    try:
+                        created = datetime.strptime(f["LastModified"], "%Y-%m-%dT%H:%M:%S.%f%z")
+                    except (KeyError, ValueError):
+                        created = datetime.min.replace(tzinfo=timezone.utc)
+                    out.append(Function(id=f["FunctionName"], tags={}, created_at=created,
+                                        role_id=role_arn.rsplit("/", 1)[-1] if "/" in role_arn else None))
+        except (ClientError, BotoCoreError) as exc:   # 변환표에 없는 코드도 포함해 모두 CloudError로 — 호출자(게이트)가 "확인 못 함 = 보류"로 다루게 한다
+            code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
+            raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code or type(exc).__name__)) from exc
         return out
 
     def _roles(self) -> list[Role]:

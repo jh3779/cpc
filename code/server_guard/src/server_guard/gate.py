@@ -8,7 +8,7 @@ from typing import Any
 
 from .backup import BackupVerifier
 from .model import Function, Instance, LogGroup, Role, Volume
-from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound
+from .port import CloudTimeout, CloudUnavailable, NotFound
 
 
 class Verdict(str, Enum):
@@ -116,7 +116,7 @@ def evaluate_delete(
         # 다른 함수가 쓰는 역할을 지우면 그 함수가 실행 권한을 잃는다(승인·범위만으로는 알 수 없다) → 사용 중이거나 확인할 수 없으면 보류(D1)
         try:
             users = role_users(cloud, res.id)
-        except (CloudTimeout, CloudUnavailable, AccessDenied, CloudError, AttributeError):
+        except Exception:                                              # noqa: BLE001 — 사용처를 확인하지 못한 **모든** 이유(분류된 클라우드 오류든 예상 밖 예외든)는 보류다. 예외로 중단하지 않는다
             return _hold("role_usage_unknown")
         if users:
             return Decision(Verdict.HOLD, "role_in_use", tuple(f"role_in_use:{u}" for u in users))
