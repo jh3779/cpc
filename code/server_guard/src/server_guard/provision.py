@@ -162,6 +162,7 @@ def _audit_text(value: Any) -> str:
     """감사 기록에 싣는 식별자 문자열을 안전하게 만든다: 문자열이 아니면 문자열로, UTF-8로 쓸 수 없는 문자(짝 없는 서로게이트)는 `\\udXXX` 꼴로 이스케이프한다.
     승인 뒤 변조된 값이 감사 직렬화를 예외로 깨서 거부 기록이 사라지는 것을 막는다."""
     s = value if isinstance(value, str) else str(value)
+    s = s.replace("\\", "\\\\")                                          # 백슬래시를 먼저 이스케이프해, 문자 그대로의 `\\udXXX`와 실제 서로게이트가 같은 값으로 합쳐지지 않게 한다(일대일 대응)
     return s.encode("utf-8", "backslashreplace").decode("utf-8")
 
 

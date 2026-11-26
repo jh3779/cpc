@@ -288,6 +288,15 @@ def test_tampered_identifier_with_unencodable_text_is_denied_and_audited(world, 
         assert res.status == "DENIED" and res.created == [] and gate[0]["code"] in ("resource_mismatch", "design_not_in_plan", "digest_uncomputable")
 
 
+def test_audit_text_keeps_distinct_ids_distinct():
+    """실제 짝 없는 서로게이트와 문자 그대로의 `\\udXXX`는 감사 기록에서 서로 다른 값으로 남는다(요청별 추적이 합쳐지지 않는다)."""
+    real = "req-" + chr(0xD800)
+    literal = "req-" + chr(0x5C) + "ud800"
+    assert provision._audit_text(real) != provision._audit_text(literal)
+    assert provision._audit_text("req-abc") == "req-abc"                                   # 정상 ASCII 식별자는 그대로
+    assert provision._audit_text(real) == provision._audit_text(real)
+
+
 # ---------------- 복사할 수 없는 값과 데이터클래스 설계서 ----------------
 @pytest.mark.parametrize("where", ["plan", "design", "profile"])
 def test_uncopyable_value_is_denied_with_a_reason_not_an_exception(world, where):
@@ -452,6 +461,8 @@ def scenario_suite():
             bad.append(f"변조된 계획 ID(UTF-8로 쓸 수 없는 문자)가 거부되지 않음({res.status})")
     except Exception:
         bad.append("변조된 계획 ID가 거부·감사 대신 예외로 새어 나옴")
+    if provision._audit_text("req-" + chr(0xD800)) == provision._audit_text("req-" + chr(0x5C) + "ud800"):
+        bad.append("감사 기록에서 서로 다른 요청 ID가 같은 값으로 합쳐짐")
     plan = _plan()                                                                      # 위에서 망가뜨린 계획을 다시 쓰지 않는다
     a = _Design("booking-app", [_Res("instance", "서술 가")], "설명 가")
     b = _Design("booking-app", [_Res("instance", "서술 나")], "설명 나")
@@ -537,6 +548,7 @@ MUTANTS = {
     "원본 계획을 그대로 사용(복사본 고정 제거)": ("_snapshot", lambda value: value),
     "복사 실패를 예외로 내보냄": ("_safe_snapshot", lambda plan, profile, design: (_ for _ in ()).throw(TypeError("cannot copy"))),
     "인코딩 오류를 변환하지 않음": ("plan_digest", "no_unicode_guard"),                    # 아래에서 만든다
+    "감사용 이스케이프가 서로 다른 ID를 합침": ("_audit_text", lambda value: (value if isinstance(value, str) else str(value)).encode("utf-8", "backslashreplace").decode("utf-8")),
     "감사용 식별자 이스케이프 제거": ("_audit_text", lambda value: value if isinstance(value, str) else str(value)),
     "지문 형식 검사 제거": ("_DIGEST_FORMAT", __import__("re").compile(r".*", __import__("re").S)),
     "데이터클래스 reason 포함": ("_jsonable", None),                                   # 아래에서 원본을 감싸 만든다
