@@ -40,8 +40,36 @@ def _retention_of(logs: Any, name: str) -> int | None:
     return None if match is None else match.get("retentionInDays")
 
 
+MAX_STREAM_PAGES = 5                    # 스트림 목록은 한 쪽에 50개 — 250개를 넘으면 다 확인하지 않고 변경하지 않는다(끝없이 읽지 않는다)
+
+
+def _holds_only_recent_data(logs: Any, name: str, now: datetime) -> tuple[bool, str]:
+    """이 그룹에 **7일보다 오래된 기록이 없는지** 스트림의 첫 기록 시각으로 확인한다(없으면 스트림 생성 시각). 빈 그룹·7일 이내 기록만 있으면 True.
+    7일로 줄여도 **그 시점에 지워질 기록이 없다** — 다른 주체가 같은 순간에 값을 정하는 경합이 나도 기존 기록은 사라지지 않는다(자동 리뷰: 재조회와 쓰기 사이의 틈).
+    저장 용량(`storedBytes`)은 갱신이 늦어 '비었다'는 근거로 쓰지 않는다. 시각을 알 수 없거나 너무 많으면 안전하지 않은 것으로 본다."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    cutoff_ms = int((now - timedelta(days=RETENTION_DAYS)).timestamp() * 1000)
+    token: str | None = None
+    for _ in range(MAX_STREAM_PAGES):
+        kw: dict[str, Any] = {"logGroupName": name}
+        if token:
+            kw["nextToken"] = token
+        resp = logs.describe_log_streams(**kw)
+        for st in resp.get("logStreams", []):
+            ts = st.get("firstEventTimestamp", st.get("creationTime"))
+            if ts is None:
+                return False, "stream_time_unknown"
+            if ts < cutoff_ms:
+                return False, "older_than_7_days"
+        token = resp.get("nextToken")
+        if not token:
+            return True, "recent_or_empty"
+    return False, "too_many_streams"
+
+
 def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: Any) -> tuple[list[str], list[str]]:
-    """보존 기간이 **없는**(무기한) 로그 그룹에만 7일을 설정한다. 이미 보존 기간이 있는 그룹은 **그대로 둔다**(줄이면 7일보다 오래된 기록이 삭제된다).
+    """보존 기간이 **없는**(무기한) 로그 그룹 중 **7일보다 오래된 기록이 없는 그룹에만** 7일을 설정한다. 이미 보존 기간이 있는 그룹, 오래된 기록이 있는 그룹은 **그대로 둔다**(줄이면 그 기록이 삭제된다).
     (기록 줄, 문제 목록)을 돌려준다 — 설정 실패·확인값이 7이 아닌 것은 문제로 모은다. 이 함수는 예외를 내지 않는다."""
     lines: list[str] = []
     problems: list[str] = []
@@ -57,11 +85,28 @@ def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: An
         audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code="set_retention_7d")
         try:
             now_days = _retention_of(logs, r.id)                        # 변경 **직전에** 현재 값을 다시 읽는다 — 수집 뒤 다른 주체가 보존 기간을 정했다면 7일로 줄이지 않는다
-            # 알려진 한계(자동 리뷰): 위 재조회와 아래 쓰기 사이에 다른 주체가 값을 정하면 덮어쓸 수 있다 — `PutRetentionPolicy`에는 조건부 쓰기가 없고, 시험 역할은 로그 그룹을 만들 수 없어
-            # "이번 실행이 만든 그룹만" 으로 제한할 수도 없다. 대신 IAM이 `/aws/lambda/guard-test-*` 그룹으로만 쓰기를 허용하고, 실행 전 확인창이 이 한계를 알리며, 시험 전용 계정에서만 돈다(DEC-006 ⑤).
             if now_days is not None:
                 audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_already_set", details={"retention_days": now_days})
                 lines.append(f"{r.id}: 변경 직전 보존 기간 {now_days}일이 이미 설정돼 있어 변경하지 않음(줄이면 오래된 기록이 삭제된다)")
+                continue
+            # 보호선(자동 리뷰 대응): 위 재조회와 아래 쓰기 사이에 다른 주체가 값을 정하는 경합은 AWS에 조건부 쓰기가 없어 막을 수 없다. 대신 **쓰기 직전에 7일보다 오래된 기록이 없는 그룹만** 바꿔서
+            # 경합이 나도 지워질 기록이 없게 한다(남는 영향: 다른 주체가 정한 값이 7일로 바뀔 수 있다). 쓰기는 IAM이 `/aws/lambda/guard-test-*`로만 허용한다(DEC-006 ⑤).
+            try:
+                recent, why = _holds_only_recent_data(logs, r.id, clock.now())
+            except ClientError as e:
+                c = e.response["Error"]["Code"]
+                audit.append("denied", request_id=req.request_id, resource_id=r.id, code=f"retention_guard_{c}")
+                lines.append(f"{r.id}: 기록 확인 실패({c}) — 오래된 기록이 있는지 알 수 없어 변경하지 않음")
+                problems.append(f"{r.id} 기록 확인 실패({c})")
+                continue
+            except (BotoCoreError, OSError) as e:
+                audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_guard_unknown", details={"error": type(e).__name__})
+                lines.append(f"{r.id}: 기록 확인 결과 불명({type(e).__name__}) — 변경하지 않음")
+                problems.append(f"{r.id} 기록 확인 결과 불명({type(e).__name__})")
+                continue
+            if not recent:
+                audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_older_data_protected", details={"reason": why})
+                lines.append(f"{r.id}: 7일보다 오래된 기록이 있을 수 있어({why}) 변경하지 않음 — 줄이면 그 기록이 삭제된다. 직접 정하거나 이 그룹은 제외하세요")
                 continue
             logs.put_retention_policy(logGroupName=r.id, retentionInDays=RETENTION_DAYS)
             after = _retention_of(logs, r.id)
@@ -90,7 +135,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     out = Path("results"); out.mkdir(exist_ok=True)
     if aws is None:                                      # 단독 실행: 실제 변경(보존 기간 설정, 분리된 env=test 볼륨의 백업·삭제 시도)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다)
-        require_change_confirmation("[잔존물(l2_leftovers)] 보존 기간이 없는(무기한) 로그 그룹만 7일로 설정하고(7일보다 오래된 기록은 삭제되며, 이미 보존 기간이 있는 그룹은 건드리지 않음. 변경 범위는 IAM이 `/aws/lambda/guard-test-*` 그룹으로만 제한하며, 다른 사람이 같은 계정에서 로그 그룹을 동시에 바꾸고 있을 때는 y를 하지 마세요(AWS는 조건부 쓰기를 지원하지 않아 다시 읽은 직후 바뀌면 덮어쓸 수 있음)), 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
+        require_change_confirmation("[잔존물(l2_leftovers)] 보존 기간이 없는(무기한) 로그 그룹만 7일로 설정하고(7일보다 오래된 기록은 삭제되며, 이미 보존 기간이 있는 그룹은 건드리지 않음. 그중 7일보다 오래된 기록이 있는 그룹은 건드리지 않고, 쓰기는 IAM이 `/aws/lambda/guard-test-*` 그룹으로만 허용), 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region

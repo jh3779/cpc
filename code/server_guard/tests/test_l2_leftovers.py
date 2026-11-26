@@ -35,9 +35,22 @@ class Chan:
 
 class Logs:
     """로그 그룹의 **현재 상태**를 가진 가짜. put은 상태를 바꾸고(after로 put 뒤 값을 다르게 할 수 있음), describe는 접두어가 맞는 그룹을 모두 돌려준다(실제 API처럼)."""
-    def __init__(self, after=None, put_error=None, current=None, describe_error=None):
+    def __init__(self, after=None, put_error=None, current=None, describe_error=None, streams=None, streams_error=None, page_size=50):
         self.put_calls, self.after, self.put_error = [], after or {}, put_error or {}
         self.state, self.describe_error = dict(current or {}), describe_error
+        self.streams, self.streams_error, self.page_size, self.stream_calls = dict(streams or {}), streams_error, page_size, 0       # 그룹 이름 → 스트림 목록(없으면 기록 없음)
+
+    def describe_log_streams(self, logGroupName, limit=50, nextToken=None):
+        self.stream_calls += 1
+        if self.streams_error:
+            raise self.streams_error
+        items = self.streams.get(logGroupName, [])
+        start = int(nextToken or 0)
+        page = items[start:start + self.page_size]
+        out = {"logStreams": page}
+        if start + self.page_size < len(items):
+            out["nextToken"] = str(start + self.page_size)
+        return out
 
     def put_retention_policy(self, logGroupName, retentionInDays):
         if logGroupName in self.put_error:
@@ -139,3 +152,79 @@ def test_when_the_current_value_cannot_be_read_nothing_is_changed():
     logs = Logs(describe_error=ReadTimeoutError(endpoint_url="http://x"))
     lines, problems, _, _ = run([lg("/a", None)], logs)
     assert logs.put_calls == [] and problems == ["/a 보존 기간 설정 결과 불명(ReadTimeoutError)"]    # 읽지 못하면 쓰지 않는다
+
+
+# ---- 자동 리뷰(#50 보존 기간 경합) 대응: 변경 직전에 7일보다 오래된 기록이 없는 그룹만 바꾼다 ----
+DAY_MS = 24 * 3600 * 1000
+NOW_MS = int(datetime(2026, 11, 26, 12, 0).replace(tzinfo=__import__("datetime").timezone.utc).timestamp() * 1000)
+
+
+def stream(first_ms_ago=None, created_ms_ago=None):
+    s = {}
+    if first_ms_ago is not None:
+        s["firstEventTimestamp"] = NOW_MS - first_ms_ago
+    if created_ms_ago is not None:
+        s["creationTime"] = NOW_MS - created_ms_ago
+    return s
+
+
+def test_a_group_with_events_older_than_seven_days_is_not_changed_so_nothing_can_be_deleted():
+    logs = Logs(streams={"/a": [stream(first_ms_ago=1 * DAY_MS), stream(first_ms_ago=9 * DAY_MS)]})
+    lines, problems, audit, _ = run([lg("/a", None)], logs)
+    assert logs.put_calls == [] and problems == [] and logs.state["/a"] is None
+    assert any("7일보다 오래된 기록" in l and "변경하지 않음" in l for l in lines)
+    last = audit.entries[-1]
+    assert (last["event"], last["code"]) == ("held", "retention_older_data_protected")
+
+
+def test_a_group_with_only_recent_events_or_no_streams_is_changed():
+    logs = Logs(streams={"/a": [stream(first_ms_ago=2 * DAY_MS), stream(first_ms_ago=6 * DAY_MS)]})                  # /b는 스트림이 없다(기록 없음)
+    lines, problems, _, _ = run([lg("/a", None), lg("/b", None)], logs)
+    assert logs.put_calls == [("/a", 7), ("/b", 7)] and problems == []
+
+
+def test_events_exactly_seven_days_old_are_still_safe_but_one_millisecond_older_are_not():
+    safe = Logs(streams={"/a": [stream(first_ms_ago=7 * DAY_MS)]})
+    run([lg("/a", None)], safe)
+    assert safe.put_calls == [("/a", 7)]
+    unsafe = Logs(streams={"/a": [stream(first_ms_ago=7 * DAY_MS + 1)]})
+    run([lg("/a", None)], unsafe)
+    assert unsafe.put_calls == []
+
+
+def test_a_stream_without_any_timestamp_is_treated_as_unsafe():
+    logs = Logs(streams={"/a": [{}]})
+    lines, problems, audit, _ = run([lg("/a", None)], logs)
+    assert logs.put_calls == [] and problems == [] and audit.entries[-1]["code"] == "retention_older_data_protected"
+
+
+def test_the_stream_creation_time_is_used_when_the_first_event_time_is_missing():
+    assert _put_calls(Logs(streams={"/a": [stream(created_ms_ago=2 * DAY_MS)]})) == [("/a", 7)]
+    assert _put_calls(Logs(streams={"/a": [stream(created_ms_ago=8 * DAY_MS)]})) == []
+
+
+def _put_calls(logs):
+    run([lg("/a", None)], logs)
+    return logs.put_calls
+
+
+def test_when_the_streams_cannot_be_read_nothing_is_changed_and_it_is_reported_as_a_problem():
+    for exc, code in ((err("AccessDeniedException"), "denied"), (ReadTimeoutError(endpoint_url="x"), "held")):
+        logs = Logs(streams_error=exc)
+        lines, problems, audit, _ = run([lg("/a", None)], logs)
+        assert logs.put_calls == [] and len(problems) == 1 and "기록 확인" in problems[0], code
+        assert audit.entries[-1]["event"] == code
+
+
+def test_a_group_with_too_many_streams_to_check_is_left_alone():
+    many = [stream(first_ms_ago=DAY_MS)] * 300
+    logs = Logs(streams={"/a": many}, page_size=50)
+    lines, problems, audit, _ = run([lg("/a", None)], logs)
+    assert logs.put_calls == [] and problems == [] and audit.entries[-1]["code"] == "retention_older_data_protected"
+    assert logs.stream_calls <= 10                                                                       # 끝없이 읽지 않는다
+
+
+def test_the_old_data_is_checked_after_the_last_retention_reread_so_a_race_cannot_delete_it():
+    """보호선은 **쓰기 직전**에 확인한다: 오래된 기록이 있는 그룹은 어느 경합 순서에서도 put 호출 자체가 없다."""
+    src = inspect.getsource(l2_leftovers.run_retention)
+    assert src.index("_retention_of(logs, r.id)") < src.index("_holds_only_recent_data") < src.index("put_retention_policy")
