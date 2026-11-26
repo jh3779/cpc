@@ -74,6 +74,8 @@ def test_example_a_becomes_a_plan_with_code_added_access_resources_first():
     assert db.params == {"engine": "postgres", "instance_class": "db.t3.micro", "allocated_storage_gb": 20,
                          "publicly_accessible": False, "storage_encrypted": True, "multi_az": False}
     assert log.name == "/sg/todo-app/app" and db.name == "sg-todo-app-db"
+    assert [sg.name, role.name, prof.name] == ["sg-todo-app-ssm-sg", "sg-todo-app-ssm-role", "sg-todo-app-ssm-profile"]
+    assert len({s.name for s in plan.specs if s.name}) == len([s for s in plan.specs if s.name])               # 이름이 있는 자원끼리 이름이 겹치지 않는다(이름을 ID로 쓰는 어댑터에서 덮어쓰기 방지)
     for s in plan.specs:                                                                # 모든 자원에 같은 태그가 생성과 함께 붙는다
         assert s.tags == plan.tags
     assert plan.tags["expires"] == "2026-12-04" and plan.tags["env"] == "test" and plan.tags["created-by"] == "agent"

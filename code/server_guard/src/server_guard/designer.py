@@ -154,7 +154,8 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
     plan_id = f"plan-{name}-{now:%Y%m%d%H%M}"
     tags = {"env": "test", "owner": owner, "purpose": purpose, "expires": (now.date() + timedelta(days=ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
-    sg_name, role_name, profile_name = f"sg-{name}-ssm-sg", f"sg-{name}-ssm", f"sg-{name}-ssm"
+    # 접속용 자원 이름은 **서로 달라야 한다**: 어댑터가 자원 ID를 이름으로 쓰면(모의 환경의 로그 그룹·역할·함수처럼) 같은 이름의 역할과 프로파일이 서로를 덮어쓴다. 접두어 `sg-<project>-ssm`은 S0 3절 그대로.
+    sg_name, role_name, profile_name = f"sg-{name}-ssm-sg", f"sg-{name}-ssm-role", f"sg-{name}-ssm-profile"
 
     specs: list[ResourceSpec] = []
     if access == "ssm":                                              # 접속용 자원은 코드가 덧붙인다(의존 순서: 보안 그룹 → 역할 → 프로파일, 그 다음 서버)
