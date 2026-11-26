@@ -20,6 +20,47 @@ from .pipeline import Pipeline, RuleProposer, ScriptedChannel, messages_markdown
 UTC = timezone.utc
 
 
+class IdleIncompleteError(RuntimeError):
+    """방치 시험이 끝까지 정상으로 가지 못했다(중지 보류·중지 미확인·재시작 미확인). 결과는 기록했지만 성공으로 끝내지 않는다."""
+
+
+def _wait_state(ec2: Any, iid: str, want: str, *, sleep=time.sleep, attempts: int = 36, interval: int = 5) -> str:
+    state = "확인 전"
+    for i in range(attempts):
+        try:
+            state = ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0]["State"]["Name"]
+        except Exception as exc:   # noqa: BLE001 — 조회 오류도 기록하고 계속 시도한다
+            state = f"조회 오류({type(exc).__name__})"
+        if state == want:
+            return state
+        if i < attempts - 1:
+            sleep(interval)
+    return state
+
+
+def restore_stopped(ec2: Any, cloud: Any, ids: list[str], audit: Any, note, *, sleep=time.sleep) -> list[str]:
+    """중지 대상 **모두**에 대해 중지를 확인하고 다시 시작해 running까지 확인한다. 확인하지 못한 서버는 문제 목록으로 돌려준다(예외를 내지 않는다)."""
+    problems: list[str] = []
+    for iid in ids:
+        state = _wait_state(ec2, iid, "stopped", sleep=sleep)                        # 중지 상태 확인(실제 반영)
+        note(f"사후 확인: {iid} state={state}")
+        if state != "stopped":
+            problems.append(f"{iid} 중지 미확인({state})")
+            continue
+        try:
+            cloud.start(iid)                                                         # 되돌리기(시작) — 되돌릴 수 있는 조치임을 실제로 확인
+        except Exception as exc:   # noqa: BLE001
+            problems.append(f"{iid} 재시작 실패({type(exc).__name__})")
+            note(f"되돌리기 실패: {iid} {type(exc).__name__}")
+            continue
+        state2 = _wait_state(ec2, iid, "running", sleep=sleep)
+        audit.append("resumed", resource_id=iid, code="restarted_by_agent_after_test", details={"state": state2})
+        note(f"되돌리기: {iid} state={state2}")
+        if state2 != "running":
+            problems.append(f"{iid} 재시작 미확인({state2})")
+    return problems
+
+
 def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     ap = argparse.ArgumentParser()
@@ -52,24 +93,8 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     results = pl.run()
     for r in results:
         note(f"파이프라인: {r.resource_id} → {r.outcome} ({r.code})")
-    iid = targets[0].resource_id
-    # 중지 상태 확인(실제 반영)
-    state = ""
-    for _ in range(36):
-        state = ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0]["State"]["Name"]
-        if state == "stopped":
-            break
-        time.sleep(5)
-    note(f"사후 확인: {iid} state={state}")
-    # 되돌리기(시작) — 되돌릴 수 있는 조치임을 실제로 확인
-    cloud.start(iid)
-    for _ in range(36):
-        state2 = ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0]["State"]["Name"]
-        if state2 == "running":
-            break
-        time.sleep(5)
-    audit.append("resumed", resource_id=iid, code="restarted_by_agent_after_test", details={"state": state2})
-    note(f"되돌리기: {iid} state={state2}")
+    problems = [f"{r.resource_id} → {r.outcome}({r.code})" for r in results if r.outcome != "EXECUTED"]
+    problems += restore_stopped(ec2, cloud, [t.resource_id for t in targets], audit, note)       # 중지한 서버를 **모두** 다시 시작한다(첫 번째만이 아니라)
     note(f"감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
     (out / f"l2_idle_audit{result_suffix(region)}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
     md = ["# L2 T2 — 실제 AWS: 방치 신호 → 승인 → 중지 → 되돌리기", "",
@@ -78,7 +103,12 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
           "한계: CPU 5% 미만 시간별 평균이면 '활동 없음'으로 보는 규칙이고, 조회 기간 안에 활동이 없으면 시작 시각을 활동 시각으로 쓴다. 인스턴스가 만든 지 얼마 안 돼 지표가 몇 개 없다. 실제 12시간 방치는 재현하지 않았다. 재시작 후 인스턴스 상태는 원래대로(running) 되돌렸다.", ""]
     (out / f"l2_idle{result_suffix(region)}.md").write_text("\n".join(md), encoding="utf-8")
     note(f"기록 저장: results/l2_idle{result_suffix(region)}.md")
+    if problems:                                                    # 기록은 남겼다. 성공으로 끝내지 않는다 — 실행기가 완료로 표시하지 않게(자동 리뷰)
+        raise IdleIncompleteError("방치 시험이 정상으로 끝나지 않았다 — " + "; ".join(problems)[:300] + ". 서버 상태를 콘솔에서 확인한다")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except IdleIncompleteError as exc:                      # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
+        raise SystemExit(str(exc))

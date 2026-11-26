@@ -280,3 +280,30 @@ def test_the_account_number_setting_is_validated_when_read_from_the_environment(
     for bad in ("123", "abcdefghijkl", ACCT + "0", "１２３４５６７８９０１２"):
         with pytest.raises(SessionConfigError, match="승인 계정 번호"):
             config_from_env({"SERVER_GUARD_ACCOUNT_ID": bad})
+
+
+# ---- 자동 리뷰: 승인 범위(역할 이름·리전)를 코드가 고정한다(DEC-006 ⑤) ----
+@pytest.mark.parametrize("role_name", ["sg-admin", "sg-cleanup-test-2", "xsg-cleanup-test", "Sg-Cleanup-Test", "sg-cleanup-test/extra"])
+def test_a_role_of_the_approved_account_but_another_name_is_refused_before_the_mfa_prompt(role_name):
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(SessionConfigError, match="승인한 역할") as exc:
+        create_session(cfg(role_arn=f"arn:aws:iam::{ACCT}:role/{role_name}"), sts=sts, token_provider=prompt, allow_real_calls=True)
+    assert sts.calls == [] and prompt.calls == 0 and ACCT not in str(exc.value)
+
+
+@pytest.mark.parametrize("region", ["ap-northeast-2", "us-east-1", "ap-southeast-1", "ap-southeast-2 "])
+def test_a_region_other_than_the_approved_one_is_refused_before_the_mfa_prompt(region):
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(SessionConfigError, match="승인한 리전"):
+        create_session(cfg(region=region), sts=sts, token_provider=prompt, allow_real_calls=True)
+    assert sts.calls == [] and prompt.calls == 0
+
+
+def test_the_approved_role_with_a_path_and_the_approved_region_still_work():
+    s = create_session(cfg(role_arn=f"arn:aws:iam::{ACCT}:role/team/sg-cleanup-test"), sts=FakeSts(), token_provider=Prompt(), allow_real_calls=True)
+    assert s.region == "ap-southeast-2"
+
+
+def test_the_approved_range_constants_match_the_decision_record():
+    from server_guard import aws_session
+    assert aws_session.APPROVED_ROLE_NAME == "sg-cleanup-test" and aws_session.APPROVED_REGIONS == frozenset({"ap-southeast-2"})

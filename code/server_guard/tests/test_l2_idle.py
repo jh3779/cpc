@@ -1,0 +1,74 @@
+"""l2_idle의 되돌리기(restore_stopped) 시험 — 가짜 EC2·가짜 클라우드만 쓴다.
+자동 리뷰: 방치 시험이 여러 서버를 중지해도 첫 번째만 다시 시작하던 문제."""
+from __future__ import annotations
+
+import inspect
+
+from server_guard import l2_idle
+from server_guard.audit import AuditLog
+from server_guard.l2_idle import IdleIncompleteError, restore_stopped
+
+
+class Ec2:
+    """서버마다 조회 순서대로 상태를 돌려주는 가짜. 마지막 값은 계속 유지된다."""
+    def __init__(self, states):
+        self.states = {k: list(v) for k, v in states.items()}
+
+    def describe_instances(self, InstanceIds):
+        s = self.states[InstanceIds[0]]
+        name = s.pop(0) if len(s) > 1 else s[0]
+        if isinstance(name, Exception):
+            raise name
+        return {"Reservations": [{"Instances": [{"State": {"Name": name}}]}]}
+
+
+class Cloud:
+    def __init__(self, fail=()):
+        self.started, self.fail = [], set(fail)
+
+    def start(self, iid):
+        if iid in self.fail:
+            raise RuntimeError("start failed")
+        self.started.append(iid)
+
+
+def run(ids, states, fail=()):
+    audit, notes, cloud = AuditLog(lambda: __import__("datetime").datetime(2026, 11, 26)), [], Cloud(fail)
+    problems = restore_stopped(Ec2(states), cloud, ids, audit, notes.append, sleep=lambda s: None)
+    return problems, cloud, audit, notes
+
+
+def test_every_stopped_server_is_started_again_not_only_the_first():
+    problems, cloud, audit, _ = run(["i-1", "i-2", "i-3"], {i: ["stopping", "stopped", "pending", "running"] for i in ("i-1", "i-2", "i-3")})
+    assert problems == [] and cloud.started == ["i-1", "i-2", "i-3"]
+    assert [e["resource_id"] for e in audit.entries if e["event"] == "resumed"] == ["i-1", "i-2", "i-3"]
+
+
+def test_a_server_that_never_stopped_is_reported_and_not_started():
+    problems, cloud, _, notes = run(["i-1", "i-2"], {"i-1": ["running"], "i-2": ["stopped", "running"]})
+    assert cloud.started == ["i-2"] and problems == ["i-1 중지 미확인(running)"]              # 한 대가 막혀도 나머지는 계속 복구한다
+    assert any("사후 확인: i-1 state=running" in n for n in notes)
+
+
+def test_a_failing_start_is_reported_and_the_next_server_is_still_restored():
+    problems, cloud, _, _ = run(["i-1", "i-2"], {"i-1": ["stopped"], "i-2": ["stopped", "running"]}, fail=["i-1"])
+    assert cloud.started == ["i-2"] and problems == ["i-1 재시작 실패(RuntimeError)"]
+
+
+def test_a_server_that_does_not_reach_running_is_reported():
+    problems, cloud, audit, _ = run(["i-1"], {"i-1": ["stopped", "pending"]})
+    assert cloud.started == ["i-1"] and problems == ["i-1 재시작 미확인(pending)"]
+    assert audit.entries[-1]["details"]["state"] == "pending"                                      # 기록에는 실제 상태가 남는다
+
+
+def test_lookup_errors_are_reported_instead_of_raising():
+    problems, cloud, _, _ = run(["i-1"], {"i-1": [RuntimeError("boom")]})
+    assert cloud.started == [] and problems and "조회 오류(RuntimeError)" in problems[0]
+
+
+def test_the_idle_step_raises_after_writing_its_record_so_the_runner_does_not_call_it_done():
+    src = inspect.getsource(l2_idle.main)
+    assert src.index("l2_idle{result_suffix(region)}.md\").write_text") < src.index("raise IdleIncompleteError") or src.index(".write_text") < src.index("raise IdleIncompleteError")
+    assert "targets[0]" not in src                                                                 # 첫 번째 서버만 다루던 옛 코드가 남아 있지 않다
+    assert issubclass(IdleIncompleteError, RuntimeError) and not issubclass(IdleIncompleteError, SystemExit)
+    assert 'r.outcome != "EXECUTED"' in src                                                       # 중지 보류 등 비정상 결과도 문제로 본다

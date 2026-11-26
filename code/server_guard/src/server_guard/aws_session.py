@@ -9,6 +9,7 @@
 - **실제 AWS 호출 승인**: 이 세션으로 실제 AWS를 호출하게 되므로 소유자의 명시 승인(DEC-006)이 있어야 한다. 승인 표시(`SERVER_GUARD_ALLOW_REAL_AWS=1` 또는
   `allow_real_calls=True`)가 없으면 세션을 만들기 전, MFA 코드를 묻기 전에 중단한다.
 - **역할·MFA 필수, 계정 확인**: 역할 ARN과 MFA 시리얼이 없으면 기본 AWS 자격으로 실행하지 않고 중단한다. **승인한 시험 계정 번호(`SERVER_GUARD_ACCOUNT_ID`)를 역할 ARN과 별도로 받아**,
+  **역할 이름(`sg-cleanup-test`)과 리전(`ap-southeast-2`)도 승인 범위로 고정**하고 벗어나면 세션을 만들기 전에 중단한다(DEC-006 ⑤).
   ① 역할 ARN의 계정이 그 번호와 같지 않으면 **MFA 코드를 묻기 전에** 중단하고(다른 계정의 유효한 역할을 잘못 복사한 경우) ② 역할을 맡은 뒤 돌려받은 계정도 그 번호와 같은지 확인한다. 번호는 메시지·기록에 쓰지 않는다.
 """
 from __future__ import annotations
@@ -30,6 +31,8 @@ ENV_ROLE_ARN = "SERVER_GUARD_ROLE_ARN"
 ENV_MFA_SERIAL = "SERVER_GUARD_MFA_SERIAL"
 ENV_ALLOW_REAL = "SERVER_GUARD_ALLOW_REAL_AWS"
 ENV_ACCOUNT = "SERVER_GUARD_ACCOUNT_ID"   # 소유자가 승인한 시험 계정 번호(12자리) — 역할 ARN과 별도로 고정한다(저장소에 쓰지 않고 로컬 설정에만 둔다)
+APPROVED_ROLE_NAME = "sg-cleanup-test"        # 소유자가 승인한 역할 이름(DEC-006 ⑤). 승인 범위를 넓히면 결정 기록을 먼저 고치고 이 값을 바꾼다
+APPROVED_REGIONS = frozenset({"ap-southeast-2"})    # 승인한 리전(시드니, 이슈 #47)
 MAX_SESSION_SECONDS = 3600            # 시험용 역할의 최대 세션(이슈 #47)
 SESSION_NAME = "server-guard-l2"      # 감사 기록(CloudTrail)에 남는 역할 세션 이름
 
@@ -145,6 +148,10 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
         raise SessionConfigError("승인 계정 번호 형식이 올바르지 않다(숫자 12자리)")
     if _account_of(config.role_arn) != config.expected_account:             # MFA 코드를 묻기 전에, 맡기 전에 멈춘다(번호는 메시지에 싣지 않는다)
         raise SessionConfigError("역할 ARN의 계정이 승인한 시험 계정과 다르다 — 역할 ARN 설정을 확인한다")
+    if config.role_arn.rsplit("/", 1)[-1] != APPROVED_ROLE_NAME:             # 승인 범위(DEC-006 ⑤): 같은 계정이라도 승인하지 않은 역할로는 시작하지 않는다
+        raise SessionConfigError(f"승인한 역할({APPROVED_ROLE_NAME})이 아니다 — 역할 ARN 설정을 확인한다")
+    if config.region not in APPROVED_REGIONS:                                # 승인 범위: 시드니 리전뿐(다른 리전의 자원은 승인 대상이 아니다)
+        raise SessionConfigError(f"승인한 리전({', '.join(sorted(APPROVED_REGIONS))})이 아니다 — SERVER_GUARD_REGION 설정을 확인한다")
 
     token = (token_provider or _prompt_token)()
     if not isinstance(token, str) or not _TOKEN.fullmatch(token):
