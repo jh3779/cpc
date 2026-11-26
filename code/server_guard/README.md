@@ -43,7 +43,7 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0
-PYTHONPATH=src python -m pytest                           # 기대: 559 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1(#49)·MFA 역할 세션(#50) 포함, 2026-11-26(목) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 562 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1(#49)·MFA 역할 세션(#50) 포함, 2026-11-26(목) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
@@ -59,6 +59,7 @@ export SERVER_GUARD_REGION=ap-southeast-2               # 기본은 ap-northeast
 export SERVER_GUARD_AWS_PROFILE=sg-tester                # ~/.aws의 프로파일(키는 거기에만)
 export SERVER_GUARD_ROLE_ARN=arn:aws:iam::${ACCT}:role/sg-cleanup-test
 export SERVER_GUARD_MFA_SERIAL=arn:aws:iam::${ACCT}:mfa/sg-tester
+export SERVER_GUARD_ACCOUNT_ID=${ACCT}                     # 승인한 시험 계정 번호 12자리 — **역할 ARN과 별도로 고정**(없으면 실행하지 않음). 역할 ARN의 계정이 이 번호와 다르면 MFA 코드를 묻기 전에 중단하고, 역할을 맡은 결과의 계정도 이 번호와 같아야 함
 export SERVER_GUARD_ALLOW_REAL_AWS=1                     # 소유자의 명시 승인(DEC-006) 뒤에만 — 없으면 세션 생성·MFA 코드 입력 전에 중단. **역할 ARN·MFA 시리얼도 필수**(기본 AWS 자격으로는 실행하지 않음)이고 역할을 맡은 결과의 **계정이 역할 ARN의 계정과 같은지 확인**
 PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코드 6자리를 입력하라고 묻는다(화면에 안 보임). 가상환경(python3 -m venv .venv · source .venv/bin/activate · pip install -r requirements.txt)이 먼저 필요하다
 ```

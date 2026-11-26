@@ -8,7 +8,8 @@
   실행할 때 사람이 입력한다(환경 변수·파일·인자로 받지 않는다). 임시 자격은 `AwsSession.session` 안에만 있고 `repr`에도 나오지 않는다.
 - **실제 AWS 호출 승인**: 이 세션으로 실제 AWS를 호출하게 되므로 소유자의 명시 승인(DEC-006)이 있어야 한다. 승인 표시(`SERVER_GUARD_ALLOW_REAL_AWS=1` 또는
   `allow_real_calls=True`)가 없으면 세션을 만들기 전, MFA 코드를 묻기 전에 중단한다.
-- **역할·MFA 필수, 계정 확인**: 역할 ARN과 MFA 시리얼이 없으면 기본 AWS 자격으로 실행하지 않고 중단한다. 역할을 맡은 뒤에는 돌려받은 계정이 역할 ARN의 계정과 같은지 확인한다.
+- **역할·MFA 필수, 계정 확인**: 역할 ARN과 MFA 시리얼이 없으면 기본 AWS 자격으로 실행하지 않고 중단한다. **승인한 시험 계정 번호(`SERVER_GUARD_ACCOUNT_ID`)를 역할 ARN과 별도로 받아**,
+  ① 역할 ARN의 계정이 그 번호와 같지 않으면 **MFA 코드를 묻기 전에** 중단하고(다른 계정의 유효한 역할을 잘못 복사한 경우) ② 역할을 맡은 뒤 돌려받은 계정도 그 번호와 같은지 확인한다. 번호는 메시지·기록에 쓰지 않는다.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ ENV_PROFILE = "SERVER_GUARD_AWS_PROFILE"
 ENV_ROLE_ARN = "SERVER_GUARD_ROLE_ARN"
 ENV_MFA_SERIAL = "SERVER_GUARD_MFA_SERIAL"
 ENV_ALLOW_REAL = "SERVER_GUARD_ALLOW_REAL_AWS"
+ENV_ACCOUNT = "SERVER_GUARD_ACCOUNT_ID"   # 소유자가 승인한 시험 계정 번호(12자리) — 역할 ARN과 별도로 고정한다(저장소에 쓰지 않고 로컬 설정에만 둔다)
 MAX_SESSION_SECONDS = 3600            # 시험용 역할의 최대 세션(이슈 #47)
 SESSION_NAME = "server-guard-l2"      # 감사 기록(CloudTrail)에 남는 역할 세션 이름
 
@@ -35,6 +37,7 @@ _REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
 _ROLE_ARN = re.compile(r"arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]{1,512}")
 _MFA_SERIAL = re.compile(r"arn:aws:iam::[0-9]{12}:mfa/[\w+=,.@/-]{1,256}|[\w+=/:,.@-]{9,256}")   # 가상 MFA 기기 ARN 또는 하드웨어 일련번호
 _TOKEN = re.compile(r"[0-9]{6}")
+_ACCOUNT = re.compile(r"[0-9]{12}")
 
 
 class SessionConfigError(ValueError):
@@ -77,6 +80,7 @@ class SessionConfig:
     profile: str | None = None            # ~/.aws의 프로파일 이름(키는 거기에만 있다)
     role_arn: str | None = None           # 있으면 이 역할을 맡는다(실제 AWS 호출)
     mfa_serial: str | None = None
+    expected_account: str | None = None   # 승인한 시험 계정 번호 — 역할 ARN과 독립적으로 고정한 값(실제 호출 세션에서 필수)
 
 
 def config_from_env(env: Mapping[str, str] | None = None, *, region: str | None = None) -> SessionConfig:
@@ -87,7 +91,10 @@ def config_from_env(env: Mapping[str, str] | None = None, *, region: str | None 
         raise SessionConfigError("역할 ARN 형식이 올바르지 않다")
     if mfa is not None and not _MFA_SERIAL.fullmatch(mfa):
         raise SessionConfigError("MFA 시리얼 형식이 올바르지 않다")
-    return SessionConfig(region=resolve_region(region, env), profile=env.get(ENV_PROFILE) or None, role_arn=role, mfa_serial=mfa)
+    account = env.get(ENV_ACCOUNT) or None
+    if account is not None and not _ACCOUNT.fullmatch(account):
+        raise SessionConfigError("승인 계정 번호 형식이 올바르지 않다(숫자 12자리)")
+    return SessionConfig(region=resolve_region(region, env), profile=env.get(ENV_PROFILE) or None, role_arn=role, mfa_serial=mfa, expected_account=account)
 
 
 @dataclass
@@ -132,6 +139,12 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
         raise SessionConfigError(f"실제 AWS 호출 세션에는 {ENV_ROLE_ARN}·{ENV_MFA_SERIAL} 설정(시험 계정의 MFA 역할)이 필요하다 — 기본 AWS 자격으로는 실행하지 않는다")
     if not _ROLE_ARN.fullmatch(config.role_arn) or not _MFA_SERIAL.fullmatch(config.mfa_serial):
         raise SessionConfigError("역할 ARN 또는 MFA 시리얼 형식이 올바르지 않다")
+    if not config.expected_account:
+        raise SessionConfigError(f"실제 AWS 호출 세션에는 {ENV_ACCOUNT}(승인한 시험 계정 번호 12자리)가 필요하다 — 역할 ARN과 별도로 고정해, 다른 계정의 역할을 잘못 복사한 경우를 막는다")
+    if not _ACCOUNT.fullmatch(config.expected_account):
+        raise SessionConfigError("승인 계정 번호 형식이 올바르지 않다(숫자 12자리)")
+    if _account_of(config.role_arn) != config.expected_account:             # MFA 코드를 묻기 전에, 맡기 전에 멈춘다(번호는 메시지에 싣지 않는다)
+        raise SessionConfigError("역할 ARN의 계정이 승인한 시험 계정과 다르다 — 역할 ARN 설정을 확인한다")
 
     token = (token_provider or _prompt_token)()
     if not isinstance(token, str) or not _TOKEN.fullmatch(token):
@@ -147,9 +160,9 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
     except BotoCoreError as exc:
         raise SessionConfigError(f"역할 맡기 실패: {type(exc).__name__}") from None
     creds = resp["Credentials"]
-    role_account, assumed_account = _account_of(config.role_arn), _account_of(resp.get("AssumedRoleUser", {}).get("Arn", ""))
-    if not role_account or role_account != assumed_account:      # 맡은 역할의 계정이 기대한 계정과 다르면 임시 자격을 쓰지 않고 중단한다
-        raise SessionConfigError("역할 맡기 결과의 계정이 역할 ARN의 계정과 다르다 — 설정을 확인한다")
+    assumed_account = _account_of(resp.get("AssumedRoleUser", {}).get("Arn", ""))
+    if not assumed_account or assumed_account != config.expected_account:   # 실제로 맡은 역할의 계정이 승인한 계정과 다르면 임시 자격을 쓰지 않고 중단한다
+        raise SessionConfigError("역할 맡기 결과의 계정이 승인한 시험 계정과 다르다 — 설정을 확인한다")
     session = boto3.Session(aws_access_key_id=creds["AccessKeyId"], aws_secret_access_key=creds["SecretAccessKey"],
                             aws_session_token=creds["SessionToken"], region_name=config.region)
     return AwsSession(session, config.region, creds.get("Expiration"), config.role_arn)
