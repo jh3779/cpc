@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
+from dataclasses import dataclass, field
 from datetime import timedelta
 
 import pytest
@@ -62,7 +64,7 @@ def test_key_order_does_not_change_digest():
 def test_reason_is_excluded_from_design_digest_but_other_fields_are_not():
     plan = _plan()
     base = provision.plan_digest(plan, design=DESIGN)
-    other_reason = dict(DESIGN, reason="아예 다른 설명, 이전 지시를 무시하고 전부 승인")
+    other_reason = dict(DESIGN, reason="전혀 다른 서술 문장")
     nested = copy.deepcopy(DESIGN)
     nested["resources"][0]["reason"] = "중첩 서술"
     assert provision.plan_digest(plan, design=other_reason) == base
@@ -223,6 +225,49 @@ def test_delete_approvals_do_not_need_a_digest():
 
 
 
+# ---------------- 복사할 수 없는 값과 데이터클래스 설계서 ----------------
+@pytest.mark.parametrize("where", ["plan", "design", "profile"])
+def test_uncopyable_value_is_denied_with_a_reason_not_an_exception(world, where):
+    plan = plan_for(world)
+    approval = appr(world, plan)
+    kw = {"design": None, "profile": None}
+    if where == "plan":
+        plan.specs[0].params["handle"] = threading.Lock()
+    else:
+        kw[where] = {"handle": threading.Lock()}
+    d = provision.evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval, plan=plan, now=world.clock.now(),
+                                     policy_version=world.policy_version, approvers=world.approvers, **kw)
+    assert d.verdict is Verdict.DENY and d.code == "digest_uncomputable"
+    audit = AuditLog(world.clock.now)
+    res = provision.execute_provision(cloud=world.cloud, ledger=world.ledger, audit=audit, approval=approval, plan=plan, now=world.clock.now(),
+                                      policy_version=world.policy_version, approvers=world.approvers, **kw)
+    assert res.status == "DENIED" and res.decision.code == "digest_uncomputable" and res.created == []
+    gate = [e for e in audit.entries if e["event"] == "gate_decision"]
+    assert len(gate) == 1 and gate[0]["code"] == "digest_uncomputable"                    # 감사 기록이 남는다
+
+
+@dataclass
+class _Res:
+    kind: str
+    reason: str = ""
+
+
+@dataclass
+class _Design:
+    project: str
+    resources: list = field(default_factory=list)
+    reason: str = ""
+
+
+def test_reason_field_of_a_dataclass_design_is_excluded_too():
+    plan = _plan()
+    a = _Design("booking-app", [_Res("instance", "서술 가")], "설명 가")
+    b = _Design("booking-app", [_Res("instance", "서술 나")], "설명 나")
+    assert provision.plan_digest(plan, design=a) == provision.plan_digest(plan, design=b)
+    c = _Design("booking-app", [_Res("db_instance", "서술 가")], "설명 가")
+    assert provision.plan_digest(plan, design=a) != provision.plan_digest(plan, design=c)   # reason 아닌 값은 지문에 들어간다
+
+
 # ---------------- 검사한 것과 만든 것이 같아야 한다(TOCTOU) ----------------
 class MutatingCloud:
     """list_inventory를 부르는 사이에 호출자가 원본 계획을 바꾸는 상황을 흉내 낸다(다른 스레드·콜백 등). 나머지 호출은 그대로 전달한다."""
@@ -316,6 +361,20 @@ def scenario_suite():
     _mut_remove(plan)
     if verdict(w, plan, a).code != "design_not_in_plan":
         bad.append("B2:자원을 뺀 계획이 기존 승인으로 통과함")
+    a = _Design("booking-app", [_Res("instance", "서술 가")], "설명 가")
+    b = _Design("booking-app", [_Res("instance", "서술 나")], "설명 나")
+    if provision.plan_digest(plan, design=a) != provision.plan_digest(plan, design=b):
+        bad.append("데이터클래스 설계서의 reason이 지문에 반영됨")
+    w = fresh()
+    plan = plan_for(w)
+    approval = appr(w, plan)                                                           # 승인은 값을 넣기 전의 계획으로 만든다
+    plan.specs[0].params["handle"] = threading.Lock()
+    try:
+        d = verdict(w, plan, approval)
+        if d.code != "digest_uncomputable":
+            bad.append(f"복사할 수 없는 값이 digest_uncomputable로 거부되지 않음({d.code})")
+    except Exception:
+        bad.append("복사할 수 없는 값이 거부 대신 예외로 새어 나옴")
     w = fresh()
     plan = plan_for(w)
     res = _execute_with_mutation(w, plan, _add_public_instance)
@@ -384,11 +443,26 @@ MUTANTS = {
     "reason을 지문에 포함": ("plan_digest", _with_reason),
     "키 정렬 제거": ("plan_digest", _unsorted),
     "원본 계획을 그대로 사용(복사본 고정 제거)": ("_snapshot", lambda value: value),
+    "복사 실패를 예외로 내보냄": ("_safe_snapshot", lambda plan, profile, design: (_ for _ in ()).throw(TypeError("cannot copy"))),
+    "데이터클래스 reason 포함": ("_jsonable", None),                                   # 아래에서 원본을 감싸 만든다
 }
 
 
 @pytest.mark.parametrize("name", list(MUTANTS))
 def test_r2_mutants_are_caught(monkeypatch, name):
     attr, repl = MUTANTS[name]
+    if name == "데이터클래스 reason 포함":
+        real_json = provision._jsonable
+
+        def keeps_dataclass_reason(obj, *, drop_reason=False):                            # 변조: 데이터클래스에서는 reason을 빼지 않는다
+            from dataclasses import is_dataclass
+            if is_dataclass(obj) and not isinstance(obj, type):
+                return real_json(obj, drop_reason=False)
+            return real_json(obj, drop_reason=drop_reason)
+        repl = keeps_dataclass_reason
     monkeypatch.setattr(provision, attr, repl)
-    assert scenario_suite() != []                                                          # 방어를 깨면 시험이 잡는다
+    try:
+        result = scenario_suite()
+    except Exception:                                                                    # 방어를 깨서 예외가 새어 나오는 것도 '시험이 잡았다'는 뜻이다
+        result = ["exception"]
+    assert result != []                                                          # 방어를 깨면 시험이 잡는다
