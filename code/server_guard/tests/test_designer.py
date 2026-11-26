@@ -273,6 +273,8 @@ GATE_TAMPERING = [
     ("db_not_encrypted", _set("db_instance", "storage_encrypted", False)), ("db_multi_az", _set("db_instance", "multi_az", True)),
     ("db_not_encrypted", _del("db_instance", "storage_encrypted")), ("db_multi_az", _del("db_instance", "multi_az")),   # 값이 없어도 거부(명시한 값만 통과)
     ("bad_param_type", _set("db_instance", "allocated_storage_gb", True)),                                                 # bool은 정수가 아니다
+    ("iam_policy_not_allowed", _del("role", "managed_policy_arns")), ("iam_policy_not_allowed", _set("role", "managed_policy_arns", [])),   # SSM 정책이 정확히 1개여야 한다
+    ("db_engine_mismatch", _set("db_instance", "engine", "mysql")),                                                          # 분석(postgres)과 다른 엔진
     ("db_engine_not_allowed", _set("db_instance", "engine", "oracle")), ("db_class_not_allowed", _set("db_instance", "instance_class", "db.r5.24xlarge")),
     ("db_storage_too_large", _set("db_instance", "allocated_storage_gb", 1000)), ("bad_param_type", _set("db_instance", "allocated_storage_gb", 20.5)),
     ("bad_param_range", _set("db_instance", "allocated_storage_gb", 5)), ("unknown_field", _set("db_instance", "master_password", "hunter2")),
@@ -334,3 +336,85 @@ def test_public_ip_is_judged_from_the_ssm_path_even_when_the_instance_comes_befo
     res.plan.specs.sort(key=lambda s: s.kind != "instance")                                # 서버를 맨 앞으로
     d = judge(world, res.plan, profile(), res.design)
     assert d.verdict is Verdict.DENY and d.code == "public_exposure"
+
+
+def _fresh_judge(world, plan, prof, design, **kw):
+    """계획을 바꾼 뒤 **새 지문으로 승인**해 판정한다(지문 검사는 통과하고 내용 규칙만 남는 경우)."""
+    return judge(world, plan, prof, design, **kw)
+
+
+def test_a_designed_plan_over_the_resource_limit_is_refused_even_with_a_fresh_digest(world: World):
+    """자동 리뷰: 변환기를 거치지 않고 30GB 볼륨 6개를 직접 만든 계획이 게이트를 통과하던 빈틈."""
+    d = {"project": "todo-app", "resources": [{"kind": "volume", "params": {"size_gb": 30}}]}
+    res = convert(d)
+    base = res.plan.specs[0]
+    for _ in range(5):
+        res.plan.specs.append(ResourceSpec("volume", "", dict(base.tags), {"size_gb": 30}))
+    assert len(res.plan.specs) == 6
+    dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "resource_count_exceeded"
+
+
+def test_the_access_resources_do_not_count_against_the_limit_but_each_kind_appears_once(world: World):
+    full = {"project": "todo-app", "ttl_days": 7, "access": "ssm",
+            "resources": [{"kind": "instance"}, {"kind": "db_instance", "params": {"engine": "postgres"}}, {"kind": "log_group"},
+                          {"kind": "role"}, {"kind": "function"}]}
+    res = convert(full)
+    assert res.ok and len(res.plan.specs) == 8                                      # 설계서 자원 5 + 접속용 3
+    assert judge(world, res.plan, profile(), res.design).verdict is Verdict.ALLOW
+    for kind in ("security_group", "instance_profile"):                              # 접속용 자원을 하나 더 덧붙임
+        res = convert(full)
+        extra = copy.deepcopy(spec_of(res.plan, kind))
+        extra.name = extra.name + "-2"
+        res.plan.specs.append(extra)
+        dec = _fresh_judge(world, res.plan, profile(), res.design)
+        assert dec.verdict is Verdict.DENY and dec.code == "duplicate_resource", kind
+    res = convert(full)
+    extra_role = copy.deepcopy(spec_of(res.plan, "role"))                            # 접속용(EC2 신뢰) 역할을 하나 더
+    extra_role.name += "-2"
+    res.plan.specs.insert(1, extra_role)
+    assert _fresh_judge(world, res.plan, profile(), res.design).code == "duplicate_resource"
+
+
+def test_two_resources_of_the_same_kind_in_a_designed_plan_are_refused(world: World):
+    res = convert({"project": "todo-app", "resources": [{"kind": "log_group"}]})
+    res.plan.specs.append(ResourceSpec("log_group", "/sg/todo-app/other", dict(res.plan.tags), {"retention_days": 7}))
+    dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "duplicate_resource"
+
+
+def test_the_fixed_templates_keep_their_own_shape_and_are_not_subject_to_the_design_structure_rules(world: World):
+    from server_guard.provision import ProvisionRequest, build_plan
+    plan = build_plan(ProvisionRequest("serverless_function", "booking-app", owner="a", purpose="p", ttl_days=7), world.clock.now())
+    plan.specs.append(ResourceSpec("log_group", "/sg/booking-app/extra", dict(plan.specs[0].tags), {"retention_days": 7}))
+    assert plan.template_id != "designed_config"
+    assert evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval(world, plan, None, None), plan=plan, now=world.clock.now(),
+                              policy_version=world.policy_version, approvers=world.approvers).verdict is Verdict.ALLOW
+
+
+def test_the_engine_check_needs_the_analysis_value_and_refuses_when_it_is_missing(world: World):
+    res = convert(design_a())
+    for prof in (None, {"project": "todo-app"}, {"project": "todo-app", "needs": {"db_engine": "unknown"}}, {"project": "todo-app", "needs": {"db_engine": "mysql"}}):
+        dec = _fresh_judge(world, copy.deepcopy(res.plan), prof, res.design)
+        assert dec.verdict is Verdict.DENY and dec.code == "db_engine_mismatch", prof
+
+
+def test_without_the_ssm_policy_a_public_ip_is_refused_even_when_the_instance_comes_first(world: World):
+    res = convert(design_a())
+    del spec_of(res.plan, "role").params["managed_policy_arns"]
+    res.plan.specs.sort(key=lambda s: s.kind != "instance")                           # 서버를 앞에 두면 공인 IP 판단이 먼저 이뤄진다
+    dec = _fresh_judge(world, res.plan, profile(), res.design)
+    assert dec.verdict is Verdict.DENY and dec.code == "public_exposure"
+
+
+def test_a_non_ec2_role_with_a_foreign_managed_policy_is_refused_too(world: World):
+    """EC2 신뢰 역할의 정확히-1개 검사와 별개로, 목록의 모든 항목이 SSM 정책이어야 한다는 규칙(다른 신뢰 대상의 역할에 관리형 정책을 붙이는 경우)."""
+    for trust in ("lambda.amazonaws.com", None):
+        res = convert(design_a())
+        role = spec_of(res.plan, "role")
+        role.params = {"managed_policy_arns": ["arn:aws:iam::aws:policy/AdministratorAccess"]}
+        if trust:
+            role.params["trust_service"] = trust
+        res.plan.specs.sort(key=lambda s: s.kind != "role")                              # 역할을 앞에 두어 다른 규칙보다 먼저 보게 한다
+        dec = _fresh_judge(world, res.plan, profile(), res.design)
+        assert dec.verdict is Verdict.DENY and dec.code == "iam_policy_not_allowed", trust
