@@ -253,6 +253,49 @@ def test_an_already_existing_user_name_is_never_deleted(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "session_from_env", lambda: Aws())
     monkeypatch.setattr(m, "build_cases", lambda s, region, snap, state=None: [m.Case("IAM 사용자 생성", "DENY", lambda: (state.__setitem__("create_attempted", True), iam.create_user(UserName="existing-user"))[1])])
     monkeypatch.setattr("sys.argv", ["x", "--out", str(tmp_path / "out.md")])
-    m.main()
+    import pytest as _pytest
+    with _pytest.raises(m.PolicyMismatchError):                                 # 판정 불가(불일치)는 성공으로 끝내지 않는다(아래 자동 리뷰 지적)
+        m.main()
     assert iam.deleted == 0                                                     # 기존 사용자를 건드리지 않는다
     assert "EntityAlreadyExists" in (tmp_path / "out.md").read_text(encoding="utf-8")   # 판정 불가는 보고서에 불일치로 남는다
+
+
+def _main_with_rows(monkeypatch, tmp_path, rows):
+    from server_guard import l2_policy_check as m
+
+    class Ec2:
+        def describe_snapshots(self, **kw):
+            return {"Snapshots": []}
+
+    class Sess:
+        def client(self, name):
+            return Ec2() if name == "ec2" else object()
+
+    class Aws:
+        session, region = Sess(), "ap-southeast-2"
+
+        def require_valid(self):
+            pass
+    monkeypatch.setattr(m, "session_from_env", lambda: Aws())
+    monkeypatch.setattr(m, "build_cases", lambda s, region, snap, state=None: [])
+    monkeypatch.setattr(m, "run_cases", lambda cases: rows)
+    monkeypatch.setattr("sys.argv", ["x", "--out", str(tmp_path / "out.md")])
+    return m
+
+
+def test_a_policy_mismatch_ends_the_check_with_an_exception_after_writing_the_report(monkeypatch, tmp_path):
+    """자동 리뷰: 허용 밖이 허용됐다는 결과가 나와도 성공으로 끝나면 실행기가 다음 실제 변경 시험(demo)으로 넘어간다."""
+    import pytest as _pytest
+    row = {"name": "스냅샷 삭제(DryRun)", "expected": "DENY", "observed": "ALLOW", "code": "DryRunOperation", "match": "불일치"}
+    ok = {"name": "서버 조회", "expected": "ALLOW", "observed": "ALLOW", "code": "성공", "match": "일치"}
+    m = _main_with_rows(monkeypatch, tmp_path, [ok, row])
+    with _pytest.raises(m.PolicyMismatchError) as exc:
+        m.main()
+    assert "정책 불일치 1건" in str(exc.value) and "스냅샷 삭제(DryRun)" in str(exc.value)
+    assert "❌" in (tmp_path / "out.md").read_text(encoding="utf-8")            # 보고서는 먼저 기록돼 있다
+    assert issubclass(m.PolicyMismatchError, RuntimeError) and not issubclass(m.PolicyMismatchError, SystemExit)
+
+
+def test_all_rows_matching_ends_normally(monkeypatch, tmp_path):
+    ok = {"name": "서버 조회", "expected": "ALLOW", "observed": "ALLOW", "code": "성공", "match": "일치"}
+    _main_with_rows(monkeypatch, tmp_path, [ok, dict(ok, name="볼륨 조회")]).main()               # 예외 없이 끝난다

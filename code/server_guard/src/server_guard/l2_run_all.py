@@ -30,12 +30,13 @@ CHANGES = {                                                     # 실제 변경�
     "idle": "서버를 켜고 중지·시작을 시험합니다(실제 변경, 크레딧 소모).",
 }
 # 시험이 끝까지 가려면 임시 자격이 **최장 소요 시간 이상** 남아 있어야 한다(중간에 만료되면 정리 호출도 실패한다). 기본 5분, 오래 걸릴 수 있는 시험은 더 길게.
-STEP_MARGIN = {"demo": timedelta(minutes=25), "leftovers": timedelta(minutes=10), "idle": timedelta(minutes=20)}   # demo는 백업 최대 대기 10분 + 복원·삭제·거부 시험 여유
+DEMO_BASE = timedelta(minutes=25)                               # 백업 완료 대기 최대 10분 + 복원 검사 대기 최대 10분(파이프라인이 각각 기다린다) + 정리·기록 여유 5분
+STEP_MARGIN = {"demo": DEMO_BASE + timedelta(seconds=900), "leftovers": timedelta(minutes=10), "idle": timedelta(minutes=20)}   # demo 기본은 CloudTrail 대기 기본값(900초)까지 합쳐 40분
 
 
 def step_margin(name: str, opts: argparse.Namespace | None = None) -> timedelta:
-    if name == "demo" and opts is not None:                       # CloudTrail 대기(--trail-wait, 기본 900초)를 늘리면 그만큼 더 남아 있어야 한다
-        return STEP_MARGIN["demo"] + timedelta(seconds=max(0, int(getattr(opts, "trail_wait", 900)) - 900))
+    if name == "demo" and opts is not None:                       # CloudTrail 대기(--trail-wait)만큼 더해, 늘리면 그만큼 더 남아 있어야 한다
+        return DEMO_BASE + timedelta(seconds=max(0, int(getattr(opts, "trail_wait", 900))))
     if name == "idle" and opts is not None:                       # 방치 판정 대기(--idle-minutes) + 여유
         return timedelta(minutes=getattr(opts, "idle_minutes", 5) + 15)
     return STEP_MARGIN.get(name, timedelta(minutes=5))

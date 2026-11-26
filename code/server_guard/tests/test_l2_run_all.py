@@ -229,7 +229,7 @@ def test_plan_text_does_not_promise_confirmations_when_no_step_changes_anything(
 def test_each_step_needs_enough_session_time_left_for_its_longest_run():
     from datetime import timedelta as td
     assert r.step_margin("survey") == td(minutes=5) and r.step_margin("policy") == td(minutes=5)
-    assert r.step_margin("demo") >= td(minutes=20)                                   # 백업 최대 대기 10분 + 여유
+    assert r.step_margin("demo") == td(minutes=40)                                   # 백업 대기 최대 10분×2 + CloudTrail 대기 기본 15분 + 여유 5분
     assert r.step_margin("idle", opts(idle_minutes=30)) == td(minutes=45)
 
 
@@ -270,7 +270,27 @@ def test_session_time_is_checked_again_right_after_a_slow_confirmation():
 
 
 def test_a_longer_trail_wait_raises_the_demo_margin_by_the_same_amount():
+    """자동 리뷰: 코드가 기다리는 최대 시간(백업 10분 + 복원 검사 10분 + CloudTrail --trail-wait)을 모두 합친 만큼 자격이 남아 있어야 한다."""
     from datetime import timedelta as td
-    assert r.step_margin("demo", opts()) == td(minutes=25)                           # 기본(900초)은 그대로
-    assert r.step_margin("demo", opts(trail_wait=1800)) == td(minutes=25) + td(seconds=900)
-    assert r.step_margin("demo", opts(trail_wait=60)) == td(minutes=25)              # 줄여도 기본 아래로 내리지 않는다
+    assert r.step_margin("demo", opts()) == td(minutes=40) == r.step_margin("demo")      # 기본(900초)
+    assert r.step_margin("demo", opts(trail_wait=1800)) == td(minutes=55)
+    assert r.step_margin("demo", opts(trail_wait=60)) == td(minutes=26)                  # 줄이면 그만큼 줄어든다
+    assert r.step_margin("demo", opts(trail_wait=0)) == td(minutes=25)
+
+
+def test_a_session_with_thirty_minutes_left_never_starts_the_volume_test_with_the_default_waits():
+    seen, funcs = recorder(["demo"])
+    res = r.run_steps(("demo",), FakeAws(expires_in=timedelta(minutes=30)), opts(), funcs=funcs, confirm=lambda m: True)
+    assert seen == [] and res[0].status == "실패" and "SessionExpired" in res[0].detail      # 예전 25분 기준이면 시작했을 구간
+
+
+def test_a_policy_mismatch_stops_the_runner_before_the_volume_test():
+    from server_guard.l2_policy_check import PolicyMismatchError
+    seen, funcs = recorder(["survey", "demo"])
+
+    def policy(aws, a):
+        raise PolicyMismatchError("실패: 정책 불일치 1건 — 스냅샷 삭제")
+    funcs["policy"] = policy
+    res = r.run_steps(("survey", "policy", "demo"), FakeAws(), opts(), funcs=funcs, confirm=lambda m: True)
+    assert [n for n, _ in seen] == ["survey"]                                              # demo는 시작도 하지 않는다
+    assert [x.status for x in res] == ["완료", "실패", "실행 안 함"] and "PolicyMismatchError" in res[1].detail

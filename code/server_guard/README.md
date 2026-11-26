@@ -44,7 +44,7 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0
-PYTHONPATH=src python -m pytest                           # 기대: 586 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·D1(#49)·MFA 역할 세션(#50)·L2 실행기(#51) 포함, 2026-11-26(목) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 591 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·D1(#49)·MFA 역할 세션(#50)·L2 실행기(#51) 포함, 2026-11-26(목) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**

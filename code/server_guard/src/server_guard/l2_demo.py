@@ -152,12 +152,16 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
                 fn(); denials.append((name, "허용됨(예상 밖)"))
             except ClientError as e:
                 c = e.response["Error"]["Code"]
-                denials.append((name, f"거부 ✅ ({c})" if ("Unauthorized" in c or "AccessDenied" in c) else f"다른 오류({c})"))
+                if "DryRunOperation" in c:                    # 권한은 통과했다는 뜻(정책이 막지 못함) — DryRun이라 실제 변경은 없었다
+                    denials.append((name, "허용됨(예상 밖, DryRun이라 실제 변경 없음)"))
+                else:
+                    denials.append((name, f"거부 ✅ ({c})" if ("Unauthorized" in c or "AccessDenied" in c) else f"다른 오류({c})"))
+        # 거부 시험은 모두 DryRun으로 보낸다 — 정책이 잘못 연결돼 허용되더라도 스냅샷이 지워지거나 태그·볼륨이 바뀌지 않게(자동 리뷰)
         if snaps:
             sid = snaps[0]["SnapshotId"]
-            expect_denied("스냅샷 삭제(실제 ID)", lambda: ec2.delete_snapshot(SnapshotId=sid))
-            expect_denied("스냅샷 태그 env 변경", lambda: ec2.create_tags(Resources=[sid], Tags=[{"Key": "env", "Value": "prod"}]))
-        expect_denied("태그 없는 볼륨 생성", lambda: ec2.create_volume(AvailabilityZone=region_az(region), Size=1))
+            expect_denied("스냅샷 삭제(실제 ID)", lambda: ec2.delete_snapshot(SnapshotId=sid, DryRun=True))
+            expect_denied("스냅샷 태그 env 변경", lambda: ec2.create_tags(Resources=[sid], Tags=[{"Key": "env", "Value": "prod"}], DryRun=True))
+        expect_denied("태그 없는 볼륨 생성", lambda: ec2.create_volume(AvailabilityZone=region_az(region), Size=1, DryRun=True))
         for n, r in denials:
             note(f"거부 시험 — {n}: {r}")
     except BaseException as exc:                          # 어떤 이유로든 중간에 끊기면 방금 만든 시험 볼륨이 남지 않게 정리한다(비용·다음 시험 인벤토리 오염 방지)

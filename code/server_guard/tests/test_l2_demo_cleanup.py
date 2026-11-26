@@ -92,3 +92,12 @@ def test_a_volume_still_deleting_is_polled_until_it_is_gone_and_never_called_con
     forever = Ec2(volume=vol(), after_delete="deleting")                       # 끝까지 deleting이면 확인 못 한 것으로 보고
     msg = cleanup_test_volume(forever, "vol-1", print, sleep=lambda s: None, attempts=3)
     assert "삭제 확인" not in msg and "확인하지 못함" in msg and "vol-1" in msg and "직접 확인" in msg
+
+
+def test_every_expected_denial_in_the_demo_is_sent_as_a_dry_run():
+    """자동 리뷰: 정책이 잘못 연결돼 허용되더라도 거부 시험이 실제 스냅샷 삭제·태그 변경·볼륨 생성이 되지 않게 모두 DryRun으로 보낸다."""
+    import inspect
+    from server_guard import l2_demo
+    lines = [ln for ln in inspect.getsource(l2_demo).splitlines() if "expect_denied(" in ln and "lambda" in ln]
+    assert len(lines) == 3 and all("DryRun=True" in ln for ln in lines)
+    assert "DryRunOperation" in inspect.getsource(l2_demo)                                  # 허용(DryRun 성공)은 '예상 밖'으로 기록한다

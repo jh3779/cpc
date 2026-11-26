@@ -33,6 +33,10 @@ class ProbeCleanupError(RuntimeError):
     """탐침 IAM 사용자가 정리되지 않았다. 라이브러리 호출(실행기)이 요약에 담을 수 있도록 SystemExit가 아니라 예외로 올리고, 단독 실행에서만 종료 코드로 바꾼다."""
 
 
+class PolicyMismatchError(RuntimeError):
+    """정책 시험 결과가 기대와 다르다(허용돼야 할 것이 막혔거나 막혀야 할 것이 허용됨). 잘못 연결된 정책으로 다음 실제 변경 시험이 이어지지 않게 실행기가 멈추도록 예외로 올린다."""
+
+
 class Case(NamedTuple):
     name: str
     expected: str                 # "ALLOW" | "DENY"
@@ -189,10 +193,13 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     print(text)
     if cleanup_failed:                                                             # 삭제 실패를 숨기지 않는다 — 시험 전체를 실패로 끝낸다
         raise ProbeCleanupError(f"실패: 탐침 사용자가 정리되지 않았다. {cleanup_failed}")
+    mismatched = [r["name"] for r in rows if r["match"] != "일치"]
+    if mismatched:                                                                 # 결과 파일은 이미 기록했다. 불일치가 있으면 성공으로 끝내지 않는다(실행기는 여기서 멈추고 다음 변경 시험으로 가지 않는다)
+        raise PolicyMismatchError(f"실패: 정책 불일치 {len(mismatched)}건 — {', '.join(mismatched)[:160]}")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except ProbeCleanupError as exc:                         # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
+    except (ProbeCleanupError, PolicyMismatchError) as exc:   # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
         raise SystemExit(str(exc))
