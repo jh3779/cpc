@@ -57,7 +57,7 @@ evidence/measurements/  시험 결과 스냅샷
 ## Constraints
 <!-- 2026-11-20(금) 사용자 확인: 아래 7개를 에이전트 제약으로 확정. 추가 금지 사항은 현재 없음. -->
 저장소 문서에 명시된 규칙(에이전트에게도 적용):
-- `main`은 보호됨. 모든 변경은 브랜치 → PR. 병합은 Squash and merge만. **병합 필수 검사는 `checks`(문서)와 `pytest`(코드 시험) 둘 다**(2026-11-25(수) 적용, D-017, 초안 PR은 건너뜀). 필수 `pytest`가 돌지 않은 PR은 병합이 막히니 새 push·재오픈으로 한 번 돌린다. (`CONTRIBUTING.md:15`, `CONTRIBUTING.md:52`)
+- `main`은 보호됨. 모든 변경은 브랜치 → PR. 병합은 Squash and merge만. **병합 조건은 필수 승인 1명(작성자 제외, 2026-11-26(목) D-019, `enforce_admins`라 소유자도 예외 없음)과 필수 검사 `checks`(문서)·`pytest`(코드 시험) 둘 다**(2026-11-25(수) 적용, D-017, 초안 PR은 건너뜀). 필수 `pytest`가 돌지 않은 PR은 병합이 막히니 새 push·재오픈으로 한 번 돌린다. (`CONTRIBUTING.md:15`, `CONTRIBUTING.md:52`)
 - 브랜치 이름 `종류/영문-소문자-하이픈`, PR·커밋 제목 `[종류] 한 줄 요약`. 커밋 메시지에는 날짜를 쓰지 않음. (`CONTRIBUTING.md:37-49`, `docs/collaboration/문서-규칙.md:21`)
 - 비밀번호·키·계정 번호·개인정보 금지(계정 번호는 `<ACCT>`로 가림). (`CONTRIBUTING.md:18`, `README.md:59`)
 - 숫자·주장에는 출처와 ✅⚠️🟡⬜ 표기, 상대 날짜 뒤에 실제 날짜 병기. (`docs/collaboration/문서-규칙.md:3`)
