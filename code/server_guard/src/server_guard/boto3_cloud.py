@@ -100,7 +100,8 @@ class Boto3Cloud:
                     out.append(Instance(id=i["InstanceId"], tags=self._tags(i.get("Tags")),
                                         created_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last,
                                         instance_type=i.get("InstanceType", ""), public_ip="PublicIpAddress" in i,
-                                        image_id=i.get("ImageId", ""), security_group_ids=sgs))
+                                        image_id=i.get("ImageId", ""), security_group_ids=sgs,
+                                        imds=i.get("MetadataOptions", {}).get("HttpTokens")))       # 응답에 없으면 None(알 수 없음)
         return out
 
     def _volumes(self) -> list[Volume]:

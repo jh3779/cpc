@@ -440,7 +440,7 @@ def test_p13_post_check_reports_deviation_when_public_ip_is_on(world, monkeypatc
     assert res.status == "DEVIATION" and any(d.startswith("public_ip_on:") for d in res.deviations)
     held = [e for e in audit.entries if e["event"] == "held" and e["code"] == "post_check_failed"]
     assert held and held[0]["details"]["deviations"] == res.deviations
-    assert len(res.created) == 2                                                      # 만든 것은 태그·만료가 있어 정리 흐름이 잡는다
+    assert len(res.created) == 1 and held[0]["details"]["not_created"] == ["instance", "log_group"][1:]   # 이탈을 발견한 시점에 멈춘다 — 서버만 만들어졌고 로그 그룹은 만들지 않았다(만든 것은 태그·만료가 있어 정리 흐름이 잡는다)
 
 
 def test_p13_no_false_alarm_on_normal_creation(world):

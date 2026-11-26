@@ -49,18 +49,21 @@ def prepare_deployment(profile: Any, design: Any, *, now: datetime, owner: str, 
     """설계서를 검사·변환하고 승인 요청문을 만든다. 거부되면 계획은 없고 사유 코드만 돌려준다(거부도 감사 기록에 남긴다)."""
     res: DesignResult = design_to_plan(profile, design, now=now, owner=owner, purpose=purpose)
     reason = design.get("reason") if isinstance(design, dict) else None
-    if audit is not None:
+    digest, code = "", res.code
+    if res.ok:
+        assert res.plan is not None
+        try:
+            digest = plan_digest(res.plan, profile=profile, design=res.design)
+        except (TypeError, ValueError):                               # 분석 결과에 정규화할 수 없는 값이 있으면 지문을 만들 수 없다 → 요청하지 않는다
+            code = "digest_uncomputable"
+    if audit is not None:                                             # 감사 기록은 **최종 결과**를 적는다(지문을 못 만든 요청을 성공한 설계로 남기지 않는다)
         audit.append("proposed", request_id="design", resource_id=res.plan.plan_id if res.plan else "",
-                     code="design_ok" if res.ok else f"design_rejected:{res.code}",
-                     details={"reasons": list(res.reasons), "reason_text": str(reason)[:REASON_AUDIT_LIMIT] if reason is not None else None,
-                              "kinds": [s.kind for s in res.plan.specs] if res.plan else []})
-    if not res.ok:
-        return PrepareResult(res.code, None, res.reasons)
+                     code="design_ok" if code == "ok" else f"design_rejected:{code}",
+                     details={"reasons": list(res.reasons) if code == res.code else [code], "reason_text": str(reason)[:REASON_AUDIT_LIMIT] if reason is not None else None,
+                              "kinds": [s.kind for s in res.plan.specs] if code == "ok" and res.plan else []})
+    if code != "ok":
+        return PrepareResult(code, None, res.reasons if code == res.code else (code,))
     assert res.plan is not None
-    try:
-        digest = plan_digest(res.plan, profile=profile, design=res.design)
-    except (TypeError, ValueError):                                   # 분석 결과에 정규화할 수 없는 값이 있으면 지문을 만들 수 없다 → 요청하지 않는다
-        return PrepareResult("digest_uncomputable", None, ("digest_uncomputable",))
     expires = now + request_ttl
     text = format_provision_request(res.plan, now, expires, digest)
     return PrepareResult("ok", Deployment(res.plan, profile, res.design, digest, text, now, expires), ("ok",))

@@ -542,7 +542,7 @@ def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: li
 def _expected_attrs(spec: ResourceSpec) -> dict[str, Any]:
     p = spec.params
     if spec.kind == "security_group":
-        return {"ingress": []}
+        return {"ingress": [], "egress_ports": [443]}                                   # 아웃바운드 443만(SSM 접속 경로)이 실제로 적용됐는지도 읽는다
     if spec.kind == "db_instance":
         return {"engine": p.get("engine"), "instance_class": p.get("instance_class"), "publicly_accessible": False,
                 "storage_encrypted": True, "multi_az": False}
@@ -575,8 +575,12 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     want_type = spec.params.get("instance_type", "t3.micro")
     if getattr(res, "instance_type", want_type) not in ("", want_type):
         out.append(f"instance_type_mismatch:{new_id}")
-    if spec.params.get("imds") == "required" and getattr(res, "imds", "required") != "required":      # 어댑터가 imds를 노출하면 IMDSv2 강제를 재확인한다(노출하지 않으면 확인 불가로 남는다 ⬜)
-        out.append(f"imds_not_required:{new_id}")
+    if spec.params.get("imds") == "required":                                          # IMDSv2 강제를 재확인한다 — 값을 읽지 못하면(None·속성 없음) 정상으로 보지 않는다
+        current = getattr(res, "imds", None)
+        if current is None:
+            out.append(f"post_check_unavailable:instance.imds:{new_id}")
+        elif current != "required":
+            out.append(f"imds_not_required:{new_id}")
     return out
 
 
@@ -626,10 +630,16 @@ def execute_provision(
         created.append(new_id)
         audit.append("provisioned", request_id=rid, resource_id=new_id, code=spec.kind,
                      details={"plan_id": pid, "expires": spec.tags.get("expires")})
-        deviations.extend(_post_check(cloud, spec, new_id))
+        found = _post_check(cloud, spec, new_id)
+        deviations.extend(found)
+        if found:                                                  # 계획과 다르게 만들어졌다 — 다음 자원(예: 그 보안 그룹을 쓸 서버)을 만들지 않고 멈춘다. 만든 것은 태그·만료일로 정리 흐름이 잡는다
+            skipped = [s.kind for s in plan.specs[len(created):]]
+            break
+    else:
+        skipped = []
     if deviations:
         audit.append("held", request_id=rid, resource_id=pid, code="post_check_failed",
-                     details={"deviations": list(deviations), "created": list(created)})
+                     details={"deviations": list(deviations), "created": list(created), "not_created": skipped})
         return ProvisionResult("DEVIATION", d, created, ",".join(deviations), list(deviations))
     return ProvisionResult("CREATED", d, created)
 

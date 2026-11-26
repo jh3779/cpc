@@ -19,6 +19,7 @@ from server_guard.gate import Verdict
 from server_guard.model import ResourceSpec
 from server_guard.port import AccessDenied, CloudTimeout
 from server_guard.provision import DESIGN_KINDS, ProvisionPolicy, plan_digest
+from test_provision import moto_world  # noqa: F401  (moto 시험 환경 — 실제 어댑터가 IMDS를 읽는지 확인)
 
 OPEN = ProvisionPolicy(supported_kinds=DESIGN_KINDS)
 NEW_KINDS = ("security_group", "instance_profile", "db_instance")
@@ -248,6 +249,8 @@ DEVIATIONS = [
     (("role", "trust_service"), "lambda.amazonaws.com", "trust_service_mismatch"),
     (("instance_profile", "role"), "some-admin-role", "role_mismatch"),
     (("instance", "imds"), "optional", "imds_not_required"),
+    (("security_group", "egress_ports"), [443, 22], "egress_ports_mismatch"),
+    (("security_group", "egress_ports"), [], "egress_ports_mismatch"),
     (("instance", "public_ip"), True, None),          # 계획도 public_ip=True(SSM)라서 이탈이 아니다 — 아래 별도 시험에서 계획이 False일 때를 본다
 ]
 
@@ -260,16 +263,21 @@ def test_a_resource_created_differently_from_the_plan_is_reported_as_a_deviation
     assert res.status == "DEVIATION" and any(d.startswith(expected + ":") for d in res.deviations), res.deviations
     held = [e for e in audit.entries if e["event"] == "held"][-1]
     assert held["code"] == "post_check_failed" and held["details"]["created"] == res.created                  # 만든 자원 목록이 기록된다(정리 흐름이 잡는다)
-    assert len(res.created) == 6                                                                               # 이탈을 발견해도 계획된 자원은 모두 만들어졌다(태그·만료로 정리)
+    order = ["security_group", "role", "instance_profile", "instance", "db_instance", "log_group"]
+    n = order.index(key[0]) + 1
+    assert len(res.created) == n and cloud.create_calls == order[:n]                                           # 이탈을 발견한 자원에서 멈춘다 — 그 보안 그룹을 쓸 서버 등 뒤 자원은 만들지 않는다
+    assert held["details"]["not_created"] == order[n:]
 
 
 @pytest.mark.parametrize("key", [("security_group", "ingress"), ("db_instance", "publicly_accessible"), ("db_instance", "storage_encrypted"),
                                  ("db_instance", "multi_az"), ("db_instance", "engine"), ("db_instance", "instance_class"),
-                                 ("role", "trust_service"), ("role", "managed_policy_arns"), ("instance_profile", "role")])
+                                 ("role", "trust_service"), ("role", "managed_policy_arns"), ("instance_profile", "role"),
+                                 ("security_group", "egress_ports"), ("instance", "imds")])
 def test_an_attribute_the_adapter_does_not_expose_is_never_treated_as_fine(world: World, key):
     dep = prepare(world).deployment
     res, _ = deploy(world, dep, DesignCloud(world, override={key: DesignCloud.MISSING}))
     assert res.status == "DEVIATION" and any(d.startswith(f"post_check_unavailable:{key[0]}.{key[1]}:") for d in res.deviations), res.deviations
+    assert len(res.created) < 6                                                                                # 확인하지 못한 자원에서 멈춘다
 
 
 def test_a_public_ip_that_the_plan_did_not_ask_for_is_still_reported(world: World):
@@ -356,3 +364,37 @@ def test_the_approval_expires_at_the_time_shown_in_the_request(world: World):
     cloud = DesignCloud(world)
     res, _ = deploy(world, dep, cloud, approval=appr)
     assert res.status == "DENIED" and res.decision.code == "approval_expired" and cloud.create_calls == []
+
+
+def test_an_instance_whose_imds_cannot_be_read_is_never_treated_as_safe(world: World):
+    """자동 리뷰: IMDS 값을 읽지 못해도(None) 안전하게 설정됐다고 통과시키던 문제."""
+    dep = prepare(world).deployment
+    res, _ = deploy(world, dep, DesignCloud(world, override={("instance", "imds"): None}))
+    assert res.status == "DEVIATION" and any(d.startswith("post_check_unavailable:instance.imds:") for d in res.deviations)
+    assert len(res.created) == 4                                                                                  # 서버에서 멈춘다(DB·로그 그룹은 만들지 않음)
+
+
+def test_the_mock_environment_exposes_imds_as_required_so_a_normal_deployment_is_not_a_false_alarm(world: World):
+    d = {"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "instance"}]}
+    dep = prepare(world, d).deployment
+    res, _ = deploy(world, dep, world.cloud, policy=ProvisionPolicy())
+    assert res.status == "CREATED" and world.fake.get(res.created[0]).imds == "required"
+
+
+def test_the_real_adapter_reads_imds_from_the_instance_metadata_options(moto_world):
+    """moto로 만든 서버를 실제 어댑터가 읽으면 IMDSv2 강제 값이 보인다(생성은 HttpTokens=required로 한다)."""
+    from server_guard.provision import ProvisionRequest, build_plan
+    plan = build_plan(ProvisionRequest("web_app_server", "booking-app", owner="a", purpose="p", ttl_days=7), World().clock.now())
+    iid = moto_world.create(plan.specs[0])
+    assert moto_world.get(iid).imds == "required"
+
+
+def test_a_digest_that_cannot_be_computed_is_audited_as_a_rejection_not_as_a_good_design(world: World):
+    """자동 리뷰: 지문을 못 만든 요청이 감사 기록에는 design_ok로 남던 문제."""
+    audit = AuditLog(world.clock.now)
+    res = prepare_deployment({"project": "todo-app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(), now=world.clock.now(),
+                             owner="a", purpose="p", audit=audit)
+    assert not res.ok and res.code == "digest_uncomputable"
+    e = audit.entries[-1]
+    assert e["event"] == "proposed" and e["code"] == "design_rejected:digest_uncomputable" and e["details"]["kinds"] == []
+    assert all(x["code"] != "design_ok" for x in audit.entries)
