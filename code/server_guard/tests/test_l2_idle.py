@@ -157,3 +157,42 @@ def test_the_idle_main_uses_the_recorder_and_restores_only_what_it_stopped():
     src = inspect.getsource(l2_idle.main)
     assert "StopRecorder(cloud)" in src and "Pipeline(cloud=recorder" in src and "restore_stopped(ec2, cloud, mine" in src
     assert "for t in targets]" not in src.split("restore_stopped(")[1][:60]                         # 최초 대상 전체를 복구 대상으로 넘기지 않는다
+
+
+# ---- 자동 리뷰: 중지 응답이 유실돼도 이 실행이 멈춘 서버는 복구 대상에 남는다 ----
+from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotSupported
+
+
+class FailingInner:
+    def __init__(self, error):
+        self.error = error
+
+    def stop(self, iid):
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [CloudTimeout("응답 유실"), CloudUnavailable("연결 끊김")])
+def test_a_stop_whose_outcome_is_unknown_is_still_tracked_for_recovery(error):
+    rec = StopRecorder(FailingInner(error))
+    with pytest.raises(type(error)):
+        rec.stop("i-1")
+    assert rec.stopped == ["i-1"]                                                                    # 요청이 반영돼 서버가 멈췄을 수 있다
+
+
+@pytest.mark.parametrize("error", [AccessDenied("denied"), NotSupported("no")])
+def test_a_stop_that_clearly_did_not_happen_is_not_tracked(error):
+    rec = StopRecorder(FailingInner(error))
+    with pytest.raises(type(error)):
+        rec.stop("i-1")
+    assert rec.stopped == []
+
+
+def test_a_server_whose_stop_response_was_lost_but_did_stop_is_started_again_and_one_that_did_not_stop_is_reported():
+    audit, notes = AuditLog(lambda: __import__("datetime").datetime(2026, 11, 26)), []
+    # 응답이 유실된 요청 두 건: i-1은 실제로 멈췄고(stopped → running), i-2는 멈추지 않았다(계속 running)
+    mine, extra = classify_stops(["i-1", "i-2"], [NS(resource_id="i-1", outcome="UNKNOWN", code="x"), NS(resource_id="i-2", outcome="UNKNOWN", code="x")],
+                                 ["i-1", "i-2"], ["i-1 → UNKNOWN(x)", "i-2 → UNKNOWN(x)"], audit, notes.append)
+    assert mine == ["i-1", "i-2"]
+    cloud = Cloud()
+    problems = restore_stopped(Ec2({"i-1": ["stopped", "running"], "i-2": ["running"]}), cloud, mine, audit, notes.append, sleep=lambda s: None)
+    assert cloud.started == ["i-1"] and problems == ["i-2 중지 미확인(running)"]                    # 멈추지 않은 서버는 시작하지 않고 문제로 남긴다

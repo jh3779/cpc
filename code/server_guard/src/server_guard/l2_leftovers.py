@@ -33,6 +33,13 @@ class LeftoversIncompleteError(RuntimeError):
 RETENTION_DAYS = 7
 
 
+def _retention_of(logs: Any, name: str) -> int | None:
+    """로그 그룹의 현재 보존 기간(일). 이름이 **정확히 같은** 그룹만 본다(접두어 조회는 비슷한 이름의 다른 그룹도 돌려준다). 없거나 무기한이면 None."""
+    groups = logs.describe_log_groups(logGroupNamePrefix=name).get("logGroups", [])
+    match = next((g for g in groups if g.get("logGroupName") == name), None)
+    return None if match is None else match.get("retentionInDays")
+
+
 def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: Any) -> tuple[list[str], list[str]]:
     """보존 기간이 **없는**(무기한) 로그 그룹에만 7일을 설정한다. 이미 보존 기간이 있는 그룹은 **그대로 둔다**(줄이면 7일보다 오래된 기록이 삭제된다).
     (기록 줄, 문제 목록)을 돌려준다 — 설정 실패·확인값이 7이 아닌 것은 문제로 모은다. 이 함수는 예외를 내지 않는다."""
@@ -49,8 +56,13 @@ def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: An
         ans = chan.answer(req.request_id)
         audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code="set_retention_7d")
         try:
+            now_days = _retention_of(logs, r.id)                        # 변경 **직전에** 현재 값을 다시 읽는다 — 수집 뒤 다른 주체가 보존 기간을 정했다면 7일로 줄이지 않는다
+            if now_days is not None:
+                audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_already_set", details={"retention_days": now_days})
+                lines.append(f"{r.id}: 변경 직전 보존 기간 {now_days}일이 이미 설정돼 있어 변경하지 않음(줄이면 오래된 기록이 삭제된다)")
+                continue
             logs.put_retention_policy(logGroupName=r.id, retentionInDays=RETENTION_DAYS)
-            after = logs.describe_log_groups(logGroupNamePrefix=r.id)["logGroups"][0].get("retentionInDays")
+            after = _retention_of(logs, r.id)
         except ClientError as e:
             c = e.response["Error"]["Code"]
             audit.append("denied", request_id=req.request_id, resource_id=r.id, code=c)

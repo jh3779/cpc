@@ -15,6 +15,7 @@ from .aws_session import ChangeNotConfirmed, require_change_confirmation, result
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .l2_demo import RealClock, mask
+from .port import CloudTimeout, CloudUnavailable
 from .pipeline import Pipeline, RuleProposer, ScriptedChannel, messages_markdown
 
 UTC = timezone.utc
@@ -66,15 +67,23 @@ def restore_stopped(ec2: Any, cloud: Any, ids: list[str], audit: Any, note, *, s
 
 
 class StopRecorder:
-    """클라우드 어댑터를 감싸 **이 실행이 실제로 `stop`을 호출해 성공시킨 서버**만 기록한다(나머지 호출은 그대로 넘긴다).
-    실행기(`execute_stop`)는 실행 직전에 이미 중지된 서버면 중지 호출 없이 성공(`EXECUTED`)을 돌려주므로, 결과만 보고 복구 대상을 정하면 다른 주체가 중지한 서버를 켜게 된다(자동 리뷰)."""
+    """클라우드 어댑터를 감싸 **이 실행이 중지를 요청한 서버**를 기록한다(나머지 호출은 그대로 넘긴다).
+    - 호출이 성공하면 기록한다.
+    - **응답이 유실돼 반영 여부를 모르는 경우**(`CloudTimeout`·`CloudUnavailable`)에도 기록한다 — 요청이 실제로 반영돼 서버가 멈췄을 수 있으므로 복구 대상에서 빠지면 안 된다
+      (복구 단계가 실제로 `stopped`인지 확인한 서버만 다시 시작하고, 멈추지 않았으면 시작하지 않고 문제로 적는다).
+    - 거부·미지원처럼 **반영되지 않았음이 분명한 실패**는 기록하지 않는다.
+    실행기(`execute_stop`)는 실행 직전에 이미 중지된 서버면 중지 호출 없이 성공을 돌려주므로 이 기록에 들지 않고, 남이 중지한 서버를 켜지 않는다."""
 
     def __init__(self, inner: Any):
         self.inner, self.stopped = inner, []
 
     def stop(self, instance_id: str, *a: Any, **k: Any) -> Any:
-        out = self.inner.stop(instance_id, *a, **k)
-        self.stopped.append(instance_id)                      # 예외 없이 끝난 호출만 기록한다
+        try:
+            out = self.inner.stop(instance_id, *a, **k)
+        except (CloudTimeout, CloudUnavailable):
+            self.stopped.append(instance_id)                  # 반영 여부를 모른다 — 복구 단계가 상태를 확인한다
+            raise
+        self.stopped.append(instance_id)
         return out
 
     def __getattr__(self, name: str) -> Any:
