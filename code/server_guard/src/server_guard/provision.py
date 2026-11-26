@@ -247,21 +247,25 @@ class ProvisionPolicy:
     log_prefix: str = LOG_PREFIX
 
 
-# 백엔드가 정수로 바꿔 쓰는 실행 인자(자원 종류 → {인자: 최솟값}). 어댑터는 `int(값)`으로 자르므로 8.9는 8GB가 된다 —
-# 승인한 값과 만든 값이 달라지지 않게, 이 인자는 **정확히 int**(bool·float·문자열 아님)일 때만 통과시킨다.
-INTEGER_PARAMS: dict[str, dict[str, int]] = {
-    "instance": {"data_volume_gb": 0}, "volume": {"size_gb": 1}, "log_group": {"retention_days": 1}, "function": {"reserved_concurrency": 0},
+# 백엔드가 정수로 바꿔 쓰는 실행 인자(자원 종류 → {인자: (최솟값, 최댓값)}). 어댑터는 `int(값)`으로 자르고 0은 "없음"으로 읽으므로
+# 8.9는 8GB가 되고 0은 볼륨이 생략된다 — 승인한 값과 만든 값이 달라지지 않게, 이 인자는 **정확히 int이고 허용 범위 안**일 때만 통과시킨다.
+# 범위는 S0 3절의 설계서 허용 값(데이터 볼륨 1~30GB, 로그 보존 1~14일)이다. 값이 필요 없으면 인자를 **생략**한다(None도 생략으로 본다, 0은 쓰지 않는다).
+INTEGER_PARAMS: dict[str, dict[str, tuple[int, int | None]]] = {
+    "instance": {"data_volume_gb": (1, 30)}, "volume": {"size_gb": (1, 30)},
+    "log_group": {"retention_days": (1, 14)}, "function": {"reserved_concurrency": (0, None)},
 }
 
 
-def _bad_integer_param(spec: ResourceSpec) -> str | None:
-    """정수여야 하는 실행 인자가 정수가 아니거나 최솟값 미만이면 `종류.인자`를 돌려준다(없으면 None)."""
-    for key, minimum in INTEGER_PARAMS.get(spec.kind, {}).items():
+def _bad_integer_param(spec: ResourceSpec) -> tuple[str, str] | None:
+    """정수여야 하는 실행 인자가 어긋나면 (거부 사유, `종류.인자`)를 돌려준다. 정확한 int가 아니면 `bad_param_type`, 범위 밖이면 `bad_param_range`."""
+    for key, (low, high) in INTEGER_PARAMS.get(spec.kind, {}).items():
         value = spec.params.get(key)
         if value is None:
             continue
-        if type(value) is not int or value < minimum:
-            return f"{spec.kind}.{key}"
+        if type(value) is not int:
+            return "bad_param_type", f"{spec.kind}.{key}"
+        if value < low or (high is not None and value > high):
+            return "bad_param_range", f"{spec.kind}.{key}"
     return None
 
 
@@ -350,7 +354,7 @@ def _evaluate_on_snapshot(
             return _deny("ttl_too_long", f"ttl_too_long:{(expires - today).days}d>{policy.max_ttl_days}d")
         bad_param = _bad_integer_param(s)
         if bad_param:
-            return _deny("bad_param_type", f"bad_param_type:{bad_param}")
+            return _deny(bad_param[0], f"{bad_param[0]}:{bad_param[1]}")
         if s.kind == "instance":
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:

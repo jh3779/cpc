@@ -503,22 +503,40 @@ def test_every_provision_gate_audit_entry_has_the_same_detail_fields(world):
 
 
 # ---------------- 3차 자동 리뷰 반영: 정수여야 하는 실행 인자의 소수·문자열·bool ----------------
-@pytest.mark.parametrize("kind,field,bad", [
-    ("instance", "data_volume_gb", 8.9), ("instance", "data_volume_gb", 8.0), ("instance", "data_volume_gb", "8"),
-    ("instance", "data_volume_gb", True), ("instance", "data_volume_gb", -1),
-    ("log_group", "retention_days", 13.5), ("log_group", "retention_days", "14"), ("log_group", "retention_days", 0),
+@pytest.mark.parametrize("kind,field,bad,code", [
+    ("instance", "data_volume_gb", 8.9, "bad_param_type"), ("instance", "data_volume_gb", 8.0, "bad_param_type"),
+    ("instance", "data_volume_gb", "8", "bad_param_type"), ("instance", "data_volume_gb", True, "bad_param_type"),
+    ("instance", "data_volume_gb", -1, "bad_param_range"), ("instance", "data_volume_gb", 0, "bad_param_range"),     # 0은 백엔드가 '볼륨 없음'으로 읽는다
+    ("instance", "data_volume_gb", 31, "bad_param_range"), ("instance", "data_volume_gb", 1000, "bad_param_range"),   # 30GB 상한(S0)
+    ("log_group", "retention_days", 13.5, "bad_param_type"), ("log_group", "retention_days", "14", "bad_param_type"),
+    ("log_group", "retention_days", 0, "bad_param_range"), ("log_group", "retention_days", 15, "bad_param_range"),    # 1~14일(S0)
 ])
-def test_integer_execution_params_must_be_exact_ints_and_are_not_truncated(world, kind, field, bad):
-    """백엔드는 `int(값)`으로 잘라 쓰므로 8.9GB를 승인해도 8GB가 만들어진다. 정수여야 하는 인자가 정수가 아니면(소수·문자열·bool·범위 밖) 생성 전에 거부한다."""
+def test_integer_execution_params_must_be_exact_ints_in_range_and_are_not_truncated(world, kind, field, bad, code):
+    """백엔드는 `int(값)`으로 잘라 쓰고 0은 '없음'으로 읽는다. 정수여야 하는 인자가 정수가 아니거나(소수·문자열·bool) 허용 범위 밖이면 생성 전에 거부한다."""
     plan = plan_for(world)
     spec = next(s for s in plan.specs if s.kind == kind)
     spec.params[field] = bad
     approval = appr(world, plan)                                                         # 바뀐 계획으로 지문을 만든 승인(지문은 통과한다)
     d = verdict(world, plan, approval)
-    assert d.verdict is Verdict.DENY and d.code == "bad_param_type" and d.reasons == (f"bad_param_type:{kind}.{field}",)
+    assert d.verdict is Verdict.DENY and d.code == code and d.reasons == (f"{code}:{kind}.{field}",)
     res = _execute(world, plan, appr(world, plan), AuditLog(world.clock.now))
     assert res.status == "DENIED" and res.created == []                                 # 아무것도 만들지 않는다
     assert not [r for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id]
+
+
+@pytest.mark.parametrize("value", [1, 8, 30])
+def test_data_volume_boundaries_inside_the_range_are_allowed(world, value):
+    plan = plan_for(world)
+    plan.specs[0].params["data_volume_gb"] = value
+    assert verdict(world, plan, appr(world, plan)).verdict is Verdict.ALLOW
+
+
+def test_omitting_the_data_volume_means_no_volume_and_is_allowed(world):
+    plan = plan_for(world)
+    plan.specs[0].params.pop("data_volume_gb", None)
+    assert verdict(world, plan, appr(world, plan)).verdict is Verdict.ALLOW
+    plan.specs[0].params["data_volume_gb"] = None                                       # None도 생략으로 본다
+    assert verdict(world, plan, appr(world, plan)).verdict is Verdict.ALLOW
 
 
 def test_integer_params_that_are_exact_ints_and_float_metadata_are_still_allowed(world):
@@ -668,6 +686,13 @@ def scenario_suite():
     res = _execute(w, plan, appr(w, plan), AuditLog(w.clock.now))
     if res.created or res.decision is None or res.decision.code != "bad_param_type":
         bad.append("소수 디스크 크기(8.9)가 거부되지 않고 잘려서 생성됨")
+    for volume_gb in (0, 31):
+        w = fresh()
+        plan = plan_for(w)
+        plan.specs[0].params["data_volume_gb"] = volume_gb
+        res = _execute(w, plan, appr(w, plan), AuditLog(w.clock.now))
+        if res.created or res.decision is None or res.decision.code != "bad_param_range":
+            bad.append(f"데이터 볼륨 {volume_gb}GB(범위 밖)가 거부되지 않음")
     return bad
 
 
