@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -605,3 +606,95 @@ def test_a_completed_run_is_confirmed_from_its_own_record(world: World):
     assert done.status == "CREATED"
     res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
     assert res.status == "CREATED" and res.created == done.created and res.missing == []
+
+
+# ---- 의도 기록의 파일 저장과 재시작 연결(#53 3차 후속): 저장은 호출자 몫이 아니다 ----
+def _file_log(path):
+    from server_guard.provision import FileIntentLog
+    return FileIntentLog(path)
+
+
+def test_the_file_log_holds_each_intent_before_the_cloud_is_called_and_survives_a_restart(world: World, tmp_path):
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):                                                              # 첫 요청을 보내기 **전에** 죽는다 → 파일에는 이미 의도가 있어야 한다
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert [e["phase"] for e in saved] == ["begin", "intent"] and saved[1]["kind"] == "instance"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["intents.json"]                   # 임시 파일이 남지 않는다
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path))   # 새 프로세스처럼 파일에서 다시 읽는다
+    assert res.status == "NOT_CREATED" and _made(world) == []
+
+
+def test_recover_deployments_settles_every_unfinished_deployment_from_the_file(world: World, tmp_path):
+    from server_guard.deployer import recover_deployments
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="after"), _file_log(path))
+    out = recover_deployments(_file_log(path), cloud=world.cloud)
+    assert list(out) == [dep.plan.plan_id] and out[dep.plan.plan_id].status == "PARTIAL"
+    assert recover_deployments(_file_log(path), cloud=world.cloud) == {}                    # 확정한 것은 다시 다루지 않는다(파일에 결과가 저장됨)
+    assert _made(world) == ["instance"]                                                     # 확정은 새로 만들지 않는다
+
+
+def test_a_plan_that_was_already_started_is_not_run_again_after_a_restart(world: World, tmp_path):
+    """재시작 뒤 같은 계획·같은 승인으로 다시 실행해도(승인 장부가 메모리라 비어 있어도) 중복 생성하지 않는다."""
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="after"), _file_log(path))
+    world.ledger.spent.clear()                                                              # 재시작: 메모리 장부는 사라졌다
+    res = _run(world, dep, appr, world.cloud, _file_log(path))
+    assert res.status == "HELD" and res.detail == "already_started"
+    assert _made(world) == ["instance"]                                                     # 두 번째 서버가 만들어지지 않았다
+
+
+def test_a_new_deployment_waits_while_an_earlier_one_is_unsettled(world: World, tmp_path):
+    from server_guard.deployer import recover_deployments
+    path = tmp_path / "intents.json"
+    dep_a, appr_a = _prepared(world, "aaaa1111")
+    with pytest.raises(Crash):
+        _run(world, dep_a, appr_a, CrashingCloud(world.cloud, at=1, mode="after"), _file_log(path))
+    dep_b, appr_b = _prepared(world, "bbbb2222")
+    blocked = _run(world, dep_b, appr_b, world.cloud, _file_log(path))
+    assert blocked.status == "HELD" and blocked.detail == "unresolved_deployment" and _made(world) == ["instance"]
+    flaky = DesignCloud(world, fail_list_on=1)                                              # 목록을 못 읽으면 확정하지 못한다 → 계속 막힌다
+    assert recover_deployments(_file_log(path), cloud=flaky)[dep_a.plan.plan_id].status == "UNKNOWN"
+    assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).detail == "unresolved_deployment"
+    recover_deployments(_file_log(path), cloud=world.cloud)                                 # 확정하면
+    done = _run(world, dep_b, appr_b, world.cloud, _file_log(path))
+    assert done.status == "CREATED" and _made(world) == ["instance", "instance", "log_group"]   # 이제 새 배포가 진행된다
+
+
+def test_a_corrupt_log_file_stops_the_deployment_instead_of_being_ignored(world: World, tmp_path):
+    from server_guard.provision import IntentLogCorrupt
+    path = tmp_path / "intents.json"
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(IntentLogCorrupt):
+        _file_log(path)
+    path.write_text('{"a": 1}', encoding="utf-8")                                           # 목록이 아닌 JSON도 같다
+    with pytest.raises(IntentLogCorrupt):
+        _file_log(path)
+
+
+def test_when_the_intent_cannot_be_saved_nothing_is_created(world: World, tmp_path):
+    """의도를 파일에 적지 못하면(디스크 오류 등) 클라우드를 부르기 전에 멈춘다."""
+    dep, appr = _prepared(world)
+    with pytest.raises(OSError):
+        _run(world, dep, appr, world.cloud, _file_log(tmp_path / "no-such-dir" / "intents.json"))
+    assert world.fake.list_inventory() == []
+
+
+def test_a_deployment_that_never_reached_the_cloud_does_not_block_new_ones_once_it_is_settled(world: World, tmp_path):
+    from server_guard.deployer import recover_deployments
+    path = tmp_path / "intents.json"
+    dep_a, appr_a = _prepared(world, "aaaa1111")
+    with pytest.raises(Crash):
+        _run(world, dep_a, appr_a, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))      # 요청을 보내기 전에 죽음
+    dep_b, appr_b = _prepared(world, "bbbb2222")
+    assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).detail == "unresolved_deployment"
+    assert recover_deployments(_file_log(path), cloud=world.cloud)[dep_a.plan.plan_id].status == "NOT_CREATED"
+    assert _file_log(path).unresolved() == []                                                                # 만들어지지 않았음을 확인해 확정했다
+    assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).status == "CREATED"

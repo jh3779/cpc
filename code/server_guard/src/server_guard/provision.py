@@ -12,8 +12,11 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
+import tempfile
 from dataclasses import dataclass, field, fields, is_dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
@@ -566,12 +569,76 @@ class CreateIntentLog:
         if e is not None:
             e["phase"] = "failed"
 
+    def has(self, plan_id: str) -> bool:
+        """이 계획의 기록이 있는가(시작했다면 같은 계획·같은 승인으로 다시 실행하지 않는다)."""
+        return any(e["plan_id"] == plan_id for e in self.entries)
+
+    def unresolved(self, exclude: str | None = None) -> list[str]:
+        """의도만 남아 **확정하지 못한** 배포의 계획 ID(기록 순서, 중복 없음). 이것이 있으면 새 배포를 시작하지 않는다."""
+        out: list[str] = []
+        for e in self.entries:
+            if e["phase"] == "intent" and e["plan_id"] != exclude and e["plan_id"] not in out:
+                out.append(e["plan_id"])
+        return out
+
     def to_list(self) -> list[dict[str, Any]]:
         return [dict(e) for e in self.entries]
 
     @classmethod
     def from_list(cls, data: list[dict[str, Any]]) -> "CreateIntentLog":
         return cls([dict(e) for e in data])
+
+
+class IntentLogCorrupt(ValueError):
+    """의도 기록 파일을 읽을 수 없다. 무시하고 새로 시작하면 중복 생성을 막을 근거가 사라지므로 **멈춘다**(사람이 확인한다)."""
+
+
+class FileIntentLog(CreateIntentLog):
+    """`CreateIntentLog`를 파일에 **바꿀 때마다** 저장한다(의도는 클라우드 호출 전에 디스크에 있다). 임시 파일에 쓰고 `fsync` 뒤 `os.replace`로 바꿔 쓰다 죽어도 반쯤 쓰인 파일이 남지 않는다.
+    저장하지 못하면(`OSError`) 예외가 그대로 나가 클라우드를 부르기 전에 멈춘다. 파일이 있으면 열 때 읽고, 읽을 수 없으면 `IntentLogCorrupt`."""
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        super().__init__()
+        self.path = Path(path)
+        if self.path.exists():
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                if not isinstance(data, list) or not all(isinstance(e, dict) and {"plan_id", "index", "phase"} <= set(e) for e in data):
+                    raise ValueError("목록이 아니거나 항목 모양이 다르다")
+            except (OSError, ValueError) as exc:
+                raise IntentLogCorrupt(f"의도 기록을 읽을 수 없다: {self.path}") from exc
+            self.entries = data
+
+    def _save(self) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.entries, fh, ensure_ascii=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def begin(self, plan_id: str, total: int) -> None:
+        super().begin(plan_id, total)
+        self._save()
+
+    def record(self, plan_id: str, index: int, kind: str, name: str) -> None:
+        super().record(plan_id, index, kind, name)
+        self._save()
+
+    def done(self, plan_id: str, index: int, resource_id: str) -> None:
+        super().done(plan_id, index, resource_id)
+        self._save()
+
+    def failed(self, plan_id: str, index: int) -> None:
+        super().failed(plan_id, index)
+        self._save()
 
 
 @dataclass
@@ -610,6 +677,7 @@ def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog) -> R
             elif e["name"] and any(r.id == e["name"] and "provision-id" not in r.tags for r in found):
                 unknown.append(i)                                           # 태그 없이 이름만 같은 자원: 이번 배포의 것인지 알 수 없다
             else:
+                intents.failed(plan_id, i)                                   # 읽어서 **만들어지지 않았음을 확인**했다 → 확정(이 기록이 새 배포를 계속 막지 않게)
                 missing.append(i)
     status = "UNKNOWN" if unknown else "CREATED" if not missing else "NOT_CREATED" if not created else "PARTIAL"
     return ResumeResult(status, created, missing, unknown)

@@ -4,7 +4,7 @@
 - `prepare_deployment`: 분석 결과 + 설계서 → (거부 사유 | 계획 + **내용 지문** + 승인 요청문). LLM의 `reason`은 **감사 기록에만** 남고 요청문에는 없다.
 - `make_approval`: 사람의 승인 응답을 승인 객체로 만든다(지문을 담는다 — 지문 없는 생성 승인은 게이트가 거부한다).
 - `run_deployment`: 승인과 계획·분석 결과·설계서를 게이트에 함께 넘겨 **실행 직전 지문을 다시 계산**하고 만든다. 승인 뒤에 계획·설계서가 바뀌었으면 `design_not_in_plan`으로 거부한다.
-- `resume_deployment`: 프로세스가 중간에 죽은 뒤 생성 의도 기록(`CreateIntentLog`)과 클라우드를 대조해 **확정만** 한다(새로 만들지 않음).
+- `recover_deployments`·`resume_deployment`: 프로세스가 중간에 죽은 뒤 생성 의도 기록(`CreateIntentLog`)과 클라우드를 대조해 **확정만** 한다(새로 만들지 않음).
 - 중간에 실패하면(권한 거부·응답 유실·한도) **이미 만든 자원은 그대로 남는다.** 모든 자원에 태그·만료일이 있어 만료 뒤 기존 정리 흐름이 잡는다(`ProvisionResult.created`에 목록).
 LLM은 이 경로에 없다. 설계서를 제안하는 호출은 호출자의 몫이고, 여기에는 결과(JSON)만 들어온다.
 """
@@ -18,7 +18,7 @@ from typing import Any
 from .audit import AuditLog
 from .designer import DesignResult, design_to_plan
 from .gate import Approval, Ledger
-from .provision import (CreateIntentLog, ProvisionPlan, ProvisionPolicy, ProvisionResult, ResumeResult, execute_provision, format_provision_request,
+from .provision import (CreateIntentLog, FileIntentLog, IntentLogCorrupt, ProvisionPlan, ProvisionPolicy, ProvisionResult, ResumeResult, execute_provision, format_provision_request,
                         plan_digest, resume_provision)
 
 REASON_AUDIT_LIMIT = 300            # 감사 기록에 남기는 LLM 설명의 최대 길이(승인 메시지·계획에는 싣지 않는다)
@@ -87,9 +87,22 @@ def run_deployment(deployment: Deployment, *, cloud: Any, ledger: Ledger, audit:
     """승인을 받은 배포를 실행한다. 게이트가 승인(지문 포함)·계획 규칙·한도를 다시 검사하고, 만든 뒤 값을 재확인한다.
     기본 정책은 DB·보안 그룹·인스턴스 프로파일을 아직 받지 않는다(`kind_not_supported`) — 어댑터가 준비되면 `ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 연다.
     `intents`(생성 의도 기록)를 주면 호출 전에 의도를 적는다. 프로세스가 중간에 죽으면 기록을 저장해 두었다가 `resume_deployment`로 확정한다."""
+    if intents is not None:                                                  # 재시작 뒤 중복 생성을 막는 자동 연결: 기록이 있으면 **새로 만들지 않는다**
+        pid = deployment.plan.plan_id
+        held = "already_started" if intents.has(pid) else "unresolved_deployment" if intents.unresolved() else None
+        if held is not None:                                                  # 같은 계획이 이미 시작됐으면 `resume_deployment`로 확정하고, 확정 못 한 이전 배포가 있으면 `recover_deployments`를 먼저 한다
+            audit.append("held", request_id=approval.request_id if approval is not None else "none", resource_id=pid, code=held,
+                         details={"unresolved": intents.unresolved(exclude=pid)})
+            return ProvisionResult("HELD", None, [], held)
     return execute_provision(cloud=cloud, ledger=ledger, audit=audit, approval=approval, plan=deployment.plan, now=now,
                              policy_version=policy_version, approvers=approvers, policy=policy, profile=deployment.profile,
                              design=deployment.design, intents=intents)
+
+
+def recover_deployments(intents: CreateIntentLog, *, cloud: Any) -> dict[str, ResumeResult]:
+    """**프로세스 시작 때, 새 배포를 준비하기 전에** 부른다: 기록에 확정하지 못한 배포가 있으면 모두 클라우드와 대조해 확정한다(새로 만들지 않는다). 계획 ID별 결과를 돌려준다.
+    확정하지 못한(`UNKNOWN`) 배포가 남으면 `run_deployment`가 새 배포를 보류한다."""
+    return {pid: resume_provision(cloud=cloud, plan_id=pid, intents=intents) for pid in intents.unresolved()}
 
 
 def resume_deployment(plan_id: str, *, cloud: Any, intents: CreateIntentLog) -> ResumeResult:
