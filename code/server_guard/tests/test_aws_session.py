@@ -104,7 +104,7 @@ def test_module_never_reads_the_mfa_code_or_keys_from_the_environment():
 # ---- 역할이 없으면 호출하지 않는다 ----
 def test_session_without_a_role_makes_no_sts_call():
     sts = FakeSts()
-    s = create_session(SessionConfig("ap-southeast-2"), sts=sts, token_provider=Prompt())
+    s = create_session(SessionConfig("ap-southeast-2"), sts=sts, token_provider=Prompt(), allow_real_calls=True)
     assert s.region == "ap-southeast-2" and s.expires_at is None and s.role_arn is None
     assert s.session.region_name == "ap-southeast-2" and sts.calls == []
 
@@ -202,6 +202,7 @@ def test_session_from_env_uses_the_environment_settings(monkeypatch):
 def test_session_from_env_without_role_settings_does_not_call_aws(monkeypatch):
     for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SERVER_GUARD_ALLOW_REAL_AWS", "1")                              # 승인은 역할 유무와 무관하게 필요하다
     sts, prompt = FakeSts(), Prompt()
     s = session_from_env(token_provider=prompt, sts=sts)
     assert s.region == "ap-northeast-2" and sts.calls == [] and prompt.calls == 0
@@ -214,3 +215,22 @@ def test_result_file_names_never_collide_with_the_seoul_records():
     src = Path(aws.__file__).parent
     for name, fixed in (("l2_demo.py", '"l2_run.md"'), ("l2_idle.py", '"l2_idle.md"'), ("l2_leftovers.py", '"l2_leftovers.md"')):
         assert fixed not in (src / name).read_text(encoding="utf-8"), f"{name}가 고정된 결과 파일 이름을 쓴다"
+
+
+@pytest.mark.parametrize("role", [None, ROLE])
+def test_without_approval_no_session_is_built_even_when_the_role_setting_is_missing(monkeypatch, role):
+    """역할 설정(SERVER_GUARD_ROLE_ARN)을 빠뜨려도 승인 표시 없이는 boto3 세션 자체를 만들지 않는다(자동 리뷰 지적: 기본 프로파일 자격으로 실제 호출이 나가던 경로)."""
+    built = []
+    monkeypatch.setattr(aws.boto3, "Session", lambda *a, **k: built.append((a, k)))
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(RealCallNotApproved):
+        create_session(cfg(role_arn=role), sts=sts, token_provider=prompt, env={})
+    assert built == [] and sts.calls == [] and prompt.calls == 0
+
+
+def test_session_from_env_stops_without_approval_even_with_no_role_settings(monkeypatch):
+    for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(aws.boto3, "Session", lambda *a, **k: pytest.fail("승인 없이 세션을 만들었다"))
+    with pytest.raises(RealCallNotApproved):
+        session_from_env(token_provider=Prompt(), sts=FakeSts())

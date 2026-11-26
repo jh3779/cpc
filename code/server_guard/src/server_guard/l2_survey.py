@@ -23,6 +23,7 @@ def summarize(resources: Iterable[Any], now: datetime, rbin_rules: list[dict] | 
     inst = [r for r in resources if r.kind == "instance"]
     vols = [r for r in resources if r.kind == "volume"]
     logs = [r for r in resources if r.kind == "log_group"]
+    snaps = [r for r in resources if r.kind == "snapshot"]
     detached = [v for v in vols if not v.attached_to]
     no_retention = [g for g in logs if g.retention_days is None]
     out: dict[str, Any] = {
@@ -32,6 +33,8 @@ def summarize(resources: Iterable[Any], now: datetime, rbin_rules: list[dict] | 
         "volumes_total": len(vols),
         "volumes_detached": len(detached),
         "volumes_detached_oldest_days": max(((now - v.created_at).days for v in detached), default=None),
+        "snapshots_total": len(snaps),
+        "snapshots_env_test": sum(1 for x in snaps if x.tags.get("env") == "test"),
         "log_groups_total": len(logs),
         "log_groups_no_retention": len(no_retention),
         "log_groups_no_retention_bytes": sum(g.stored_bytes for g in no_retention),
@@ -55,6 +58,7 @@ def render(s: dict[str, Any], when: datetime) -> str:
              "| 항목 | 값 |", "|---|---|",
              f"| 보존 기간 없는(만료 없음) 로그 그룹 | {pct(s['log_groups_no_retention'], s['log_groups_total'])}, 저장 {s['log_groups_no_retention_bytes']:,} 바이트 |",
              f"| 어디에도 연결되지 않은 볼륨 | {pct(s['volumes_detached'], s['volumes_total'])}{oldest} |",
+             f"| 스냅샷(이 계정 소유, 시험이 남긴 것 확인용) | {s['snapshots_total']}개 (env=test {s['snapshots_env_test']}개) |",
              f"| 태그 없는 인스턴스 | {pct(s['instances_no_tags'], s['instances_total'])} |",
              f"| 실행 중인 인스턴스 | {pct(s['instances_running'], s['instances_total'])} |",
              f"| EBS Recycle Bin | {rb} |", ""]
@@ -76,7 +80,7 @@ def main() -> None:
     aws.require_valid()
     cloud = Boto3Cloud(aws.region, session=aws.session)
     now = datetime.now(UTC)
-    inv = cloud.list_inventory(["instance", "volume", "log_group"])
+    inv = cloud.list_inventory(["instance", "volume", "log_group", "snapshot"])
     try:
         rules: list[dict] | None = cloud.recycle_bin_rules()
     except Exception:

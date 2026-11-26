@@ -52,3 +52,74 @@ def test_no_case_can_change_or_delete_a_real_resource_if_allowed():
     src = inspect.getsource(m.build_cases)
     assert "DryRun=True" in src and 'delete_snapshot(SnapshotId=snapshot_id, DryRun=True)' in src
     assert "probe" in src and "sg-policy-probe-nouser" in src
+
+
+# ---- 탐침 IAM 사용자 정리(자동 리뷰 지적: 정책이 잘못 허용하면 사용자가 남을 수 있다) ----
+class FakeIam:
+    """delete_user / get_user의 결과를 정해 두는 가짜 IAM."""
+    def __init__(self, delete=None, get="NoSuchEntity"):
+        self.delete, self.get, self.deleted = delete, get, 0
+
+    def delete_user(self, UserName):
+        self.deleted += 1
+        if self.delete:
+            raise err(self.delete)
+
+    def get_user(self, UserName):
+        if self.get == "exists":
+            return {"User": {"UserName": UserName}}
+        raise err(self.get)
+
+
+def test_cleanup_confirms_that_the_probe_user_is_gone():
+    from server_guard.l2_policy_check import cleanup_probe_user
+    ok, detail = cleanup_probe_user(FakeIam(delete=None, get="NoSuchEntity"))
+    assert ok and "NoSuchEntity" in detail
+
+
+def test_cleanup_does_not_hide_a_failed_delete_when_the_user_still_exists():
+    from server_guard.l2_policy_check import PROBE_USER, cleanup_probe_user
+    ok, detail = cleanup_probe_user(FakeIam(delete="AccessDenied", get="exists"))
+    assert not ok and "남아 있음" in detail and PROBE_USER in detail and "AccessDenied" in detail
+
+
+def test_cleanup_reports_unverifiable_when_the_check_itself_is_denied():
+    from server_guard.l2_policy_check import cleanup_probe_user
+    ok, detail = cleanup_probe_user(FakeIam(delete="AccessDenied", get="AccessDenied"))
+    assert not ok and "정리 확인 불가" in detail                      # 확인할 수 없으면 정리됐다고 말하지 않는다
+
+
+def test_cleanup_failure_makes_the_whole_check_fail_and_is_recorded_in_the_report(monkeypatch, tmp_path):
+    """정책이 CreateUser를 허용하고 DeleteUser는 막는 최악의 경우: 보고서에 불일치가 남고 종료가 실패여야 한다."""
+    import pytest as _pytest
+    from server_guard import l2_policy_check as m
+
+    class Iam(FakeIam):
+        def create_user(self, UserName):
+            return {}
+
+    class Sess:
+        def client(self, name):
+            if name == "iam":
+                return Iam(delete="AccessDenied", get="exists")
+            return object()
+
+    class Aws:
+        session, region = Sess(), "ap-southeast-2"
+
+        def require_valid(self):
+            pass
+    monkeypatch.setattr(m, "session_from_env", lambda: Aws())
+    monkeypatch.setattr(m, "build_cases", lambda s, region, snap, state=None: [m.Case("IAM 사용자 생성", "DENY", lambda: (state.__setitem__("create_attempted", True), s.client("iam").create_user(UserName=m.PROBE_USER))[1])])
+    monkeypatch.setattr(m, "run_cases", lambda cases: [{"name": "IAM 사용자 생성", "expected": "DENY", "observed": "ALLOW", "code": "성공", "match": "불일치"}])
+    # describe_snapshots는 객체가 필요하다 — 스냅샷 조회는 빈 결과로 대체
+    class Ec2:
+        def describe_snapshots(self, **kw):
+            return {"Snapshots": []}
+    orig = Sess.client
+    Sess.client = lambda self, name: Ec2() if name == "ec2" else orig(self, name)
+    monkeypatch.setattr("sys.argv", ["x", "--out", str(tmp_path / "out.md")])
+    with _pytest.raises(SystemExit) as exc:
+        m.main()
+    assert "정리되지 않았다" in str(exc.value)
+    assert "정리 확인: 탐침 IAM 사용자" in (tmp_path / "out.md").read_text(encoding="utf-8")
