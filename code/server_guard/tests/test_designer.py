@@ -383,13 +383,45 @@ def test_two_resources_of_the_same_kind_in_a_designed_plan_are_refused(world: Wo
     assert dec.verdict is Verdict.DENY and dec.code == "duplicate_resource"
 
 
-def test_the_fixed_templates_keep_their_own_shape_and_are_not_subject_to_the_design_structure_rules(world: World):
+def test_the_structure_rules_apply_to_every_plan_whatever_its_template_name_says(world: World):
+    """자동 리뷰: 계획의 `template_id`만 바꾸면 자원 상한·중복 검사를 건너뛰던 빈틈. 규칙은 이름을 보지 않는다."""
     from server_guard.provision import ProvisionRequest, build_plan
     plan = build_plan(ProvisionRequest("serverless_function", "booking-app", owner="a", purpose="p", ttl_days=7), world.clock.now())
     plan.specs.append(ResourceSpec("log_group", "/sg/booking-app/extra", dict(plan.specs[0].tags), {"retention_days": 7}))
-    assert plan.template_id != "designed_config"
-    assert evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval(world, plan, None, None), plan=plan, now=world.clock.now(),
-                              policy_version=world.policy_version, approvers=world.approvers).verdict is Verdict.ALLOW
+    dec = evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval(world, plan, None, None), plan=plan, now=world.clock.now(),
+                             policy_version=world.policy_version, approvers=world.approvers)
+    assert dec.verdict is Verdict.DENY and dec.code == "duplicate_resource"                      # 고정 템플릿도 같은 종류 둘은 안 된다
+    res = convert({"project": "todo-app", "resources": [{"kind": "volume", "params": {"size_gb": 30}}]})
+    base = res.plan.specs[0]
+    res.plan.specs.extend(ResourceSpec("volume", "", dict(base.tags), {"size_gb": 30}) for _ in range(5))
+    for name in ("designed_config", "web_app_server", "serverless_function", "anything-else"):
+        res.plan.template_id = name                                                              # 이름을 바꿔도 결과가 같다
+        dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+        assert dec.verdict is Verdict.DENY and dec.code == "resource_count_exceeded", name
+
+
+def test_an_existing_security_group_image_or_subnet_cannot_be_put_into_a_plan_directly(world: World):
+    """설계서가 금지한 필드를 변환기를 거치지 않고 계획에 넣어도(어댑터가 읽어 실제 생성에 쓰는 키) 게이트가 거부한다. 무해한 메타데이터(비용 추정치)는 계속 허용."""
+    for key in ("security_group_id", "image_id", "subnet_id"):
+        res = convert({"project": "todo-app", "resources": [{"kind": "instance"}]})
+        res.plan.specs[0].params[key] = "sg-0123456789abcdef0"
+        dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+        assert dec.verdict is Verdict.DENY and dec.code == "unknown_field" and key in " ".join(dec.reasons), key
+    res = convert({"project": "todo-app", "resources": [{"kind": "instance"}]})
+    res.plan.specs[0].params["estimate"] = 1.5
+    assert _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy()).verdict is Verdict.ALLOW
+
+
+def test_the_ssm_security_group_needs_outbound_443_both_for_itself_and_for_the_public_ip_decision(world: World):
+    """자동 리뷰: 아웃바운드 443을 지워도 완전한 접속 경로로 인정되던 빈틈."""
+    for mutate in (lambda sg: sg.params.pop("egress_ports"), lambda sg: sg.params.update(egress_ports=[]), lambda sg: sg.params.update(egress_ports=[443, 80])):
+        res = convert(design_a())
+        mutate(spec_of(res.plan, "security_group"))
+        assert _fresh_judge(world, res.plan, profile(), res.design).code == "sg_egress_not_allowed"
+        res = convert(design_a())
+        mutate(spec_of(res.plan, "security_group"))
+        res.plan.specs.sort(key=lambda s: s.kind != "instance")                                  # 서버를 먼저 보면 공인 IP 판단이 먼저 막는다
+        assert _fresh_judge(world, res.plan, profile(), res.design).code == "public_exposure"
 
 
 def test_the_engine_check_needs_the_analysis_value_and_refuses_when_it_is_missing(world: World):
