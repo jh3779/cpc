@@ -38,7 +38,7 @@ def build_world():
     v2 = fake.add_volume(tags={"env": "test"}, age=D(days=15), data_manifest=MANIFEST)
     fake.seed_snapshot(v2, age=D(hours=2), corrupted=True)
     tag(v2, "⑩ 방치 볼륨, 손상된 백업 → 복원 검사 실패로 거부")
-    tag(fake.add_function("open-fn", url_auth="NONE"), "⑪ 인증 없는 공개 함수 URL → 경고만")
+    tag(fake.add_function("open-fn", url_auth="NONE", role="open-fn-role"), "⑪ 인증 없는 공개 함수 URL → 경고만")
     names["_ids"] = ""
     return clock, fake, cloud, names
 
