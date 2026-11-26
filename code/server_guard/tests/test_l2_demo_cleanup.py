@@ -92,3 +92,39 @@ def test_a_volume_still_deleting_is_polled_until_it_is_gone_and_never_called_con
     forever = Ec2(volume=vol(), after_delete="deleting")                       # 끝까지 deleting이면 확인 못 한 것으로 보고
     msg = cleanup_test_volume(forever, "vol-1", print, sleep=lambda s: None, attempts=3)
     assert "삭제 확인" not in msg and "확인하지 못함" in msg and "vol-1" in msg and "직접 확인" in msg
+
+
+# ---- 자동 리뷰 7차: 정상 실행의 사후 확인도 deleting을 삭제 완료로 보지 않는다 ----
+def test_the_post_run_check_waits_through_deleting_until_the_volume_is_really_gone():
+    from server_guard.l2_demo import wait_volume_gone
+    slept = []
+    ec2 = Ec2(volume=vol(), after_delete=["deleting", "deleting", "NotFound"])
+    ec2.deleted.append("vol-1")                                                    # 삭제 요청은 이미 보낸 상태
+    assert wait_volume_gone(ec2, "vol-1", sleep=slept.append) == (True, "NotFound") and len(slept) == 2
+    assert wait_volume_gone(_after("deleted"), "vol-1", sleep=slept.append) == (True, "deleted")
+
+
+def _after(state):
+    e = Ec2(volume=vol(), after_delete=state)
+    e.deleted.append("vol-1")
+    return e
+
+
+def test_a_volume_stuck_in_deleting_or_unreachable_is_reported_as_unconfirmed_never_as_gone():
+    from server_guard.l2_demo import wait_volume_gone
+    from botocore.exceptions import ReadTimeoutError
+    slept = []
+    assert wait_volume_gone(_after("deleting"), "vol-1", sleep=slept.append, attempts=4) == (False, "deleting") and len(slept) == 3
+    assert wait_volume_gone(_after("in-use"), "vol-1", sleep=lambda s: None, attempts=2) == (False, "in-use")
+    ok, last = wait_volume_gone(_after(ReadTimeoutError(endpoint_url="http://x")), "vol-1", sleep=lambda s: None, attempts=2)
+    assert not ok and "조회 오류(ReadTimeoutError)" in last
+    ok, last = wait_volume_gone(_after(err("UnauthorizedOperation")), "vol-1", sleep=lambda s: None, attempts=2)
+    assert not ok and "UnauthorizedOperation" in last                               # 확인할 수 없으면 완료로 말하지 않는다
+
+
+def test_the_demo_report_text_is_conditional_on_the_deletion_being_confirmed():
+    import inspect
+    from server_guard import l2_demo
+    src = inspect.getsource(l2_demo)
+    assert "삭제를 확인하지 못했다" in src and "삭제 미확인" in src and "wait_volume_gone(ec2, vid)" in src
+    assert 'if state in ("deleting", "deleted"):\n                    gone = True' not in src          # 옛 루프(deleting을 완료로 처리)가 남아 있지 않다

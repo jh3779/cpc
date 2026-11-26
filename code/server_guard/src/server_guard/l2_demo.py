@@ -45,6 +45,27 @@ def mask(text: str) -> str:
     return re.sub(r"\d{12}", "<ACCT>", str(text))
 
 
+def wait_volume_gone(ec2: Any, vid: str, *, sleep=time.sleep, attempts: int = 12, interval: int = 5) -> tuple[bool, str]:
+    """삭제 요청 뒤 볼륨이 **실제로 없어졌는지** 조회로 확인한다. `deleted` 또는 `InvalidVolume.NotFound`만 완료로 본다.
+    `deleting`은 아직 존재하는 중간 상태라 계속 조회하고, 제한 시간 안에 부재가 확인되지 않으면 (False, 마지막 상태)를 돌려준다. 이 함수는 예외를 내지 않는다."""
+    last = "확인 전"
+    for i in range(attempts):
+        try:
+            last = ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]["State"]
+            if last == "deleted":
+                return True, last
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "unknown")
+            if "NotFound" in code:
+                return True, "NotFound"
+            last = f"조회 오류({code})"
+        except (BotoCoreError, OSError) as exc:
+            last = f"조회 오류({type(exc).__name__})"
+        if i < attempts - 1:
+            sleep(interval)
+    return False, last
+
+
 def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts: int = 6) -> str:
     """예외로 중단됐을 때 방금 만든 시험 볼륨을 지우고 **삭제됐는지 조회로 확인**한다. **태그(env=test·purpose=restore-check)를 다시 확인한 볼륨만** 지우고,
     연결·타임아웃 같은 SDK 오류까지 포함해 실패는 숨기지 않고 자원 ID와 수동 정리 필요를 알린다(원래 오류를 가리지 않도록 이 함수는 예외를 내지 않는다)."""
@@ -129,18 +150,9 @@ def main() -> None:
         for r in results:
             note(f"파이프라인 결과: {r.resource_id} → {r.outcome} ({r.code})")
         note(f"파이프라인 소요 {(t_done - t_pipe).total_seconds():.0f}초, 감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
-        gone = False
-        for _ in range(12):                                  # 삭제 직후에는 잠시 deleting 상태로 조회될 수 있다
-            try:
-                state = ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]["State"]
-                if state in ("deleting", "deleted"):
-                    gone = True; break
-            except ClientError as e:
-                if e.response["Error"]["Code"] == "InvalidVolume.NotFound":
-                    gone = True; break
-            time.sleep(5)
+        gone, last_state = wait_volume_gone(ec2, vid)         # 삭제 요청이 받아들여졌다는 것과 실제로 없어졌다는 것은 다르다 — 부재를 확인한다
         snaps = [s for s in ec2.describe_snapshots(OwnerIds=["self"])["Snapshots"] if s.get("VolumeId") == vid]
-        note(f"사후 확인: 볼륨 삭제됨={gone}, 남은 스냅샷 {[s['SnapshotId'] for s in snaps]}")
+        note(f"사후 확인: 볼륨 " + ("삭제 확인(없음)" if gone else f"삭제 미확인(마지막 상태 {last_state}) — 콘솔에서 {vid}를 직접 확인·삭제한다") + f", 남은 스냅샷 {[s['SnapshotId'] for s in snaps]}")
 
         # 3. 허용 밖 호출은 실제로 거부되는가(실제 ID로)
         denials: list[tuple[str, str]] = []
@@ -188,7 +200,8 @@ def main() -> None:
           *[f"| {r.resource_id} | **{r.outcome}** | {r.code} |" for r in results], "",
           f"- 소요 {(t_done - t_pipe).total_seconds():.0f}초(실시간, 스냅샷 완료 대기 포함), 감사 로그 {len(audit.entries)}건",
           f"- 복원 검사는 **얕은 검증**(같은 크기 볼륨을 만들 수 있는지)이다. 내용 검증은 하지 않았다",
-          f"- 삭제된 것은 **방금 만든 시험 볼륨 1개**뿐이며 스냅샷은 정책상 삭제 불가라 남았다(사용자가 콘솔에서 삭제)", "",
+          (f"- 삭제된 것은 **방금 만든 시험 볼륨 1개**뿐이며 스냅샷은 정책상 삭제 불가라 남았다(사용자가 콘솔에서 삭제)" if gone else
+           f"- **시험 볼륨 {vid}의 삭제를 확인하지 못했다(마지막 상태 {last_state}).** 콘솔에서 직접 확인·삭제한다(남아 있으면 비용이 날 수 있다). 스냅샷은 정책상 삭제 불가라 남았다"), "",
           "## 허용 밖 호출 거부", "", "| 시도 | 결과 |", "|---|---|", *[f"| {n} | {r} |" for n, r in denials], "",
           "## CloudTrail 조회 지연(사후 감지 하한)", "", "| 이벤트 | 호출 후 처음 조회될 때까지(초, 20초 폴링 해상도) |", "|---|---|",
           *[f"| {n} | {s:.0f} |" for n, s in lat], "",
