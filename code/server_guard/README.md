@@ -26,6 +26,7 @@
 | `discord_channel.py` · `dashboard.py` | **Discord 승인 채널**(반응 기반, 모의 전송기로만 시험)과 **읽기 전용 대시보드 HTML** → `results/discord_dashboard.md`, `results/dashboard_demo.html` |
 | `a2a_extra.py` | A2A 추가: DB 저장소(sqlite)·지연·API 키·클라우드 쪽 복원 작업 → `results/a2a_extra.md` |
 | `l2_demo.py` | **L2 실제 AWS**: 최소 권한 키로 시험 볼륨 1개의 통합 흐름(백업→복원 검사→승인→게이트→삭제), 허용 밖 호출 거부, CloudTrail 지연 → `results/l2_run.md`·`l2_t1.md` |
+| `aws_session.py` | **리전·세션 생성(실제 AWS 스크립트 공통)**: 리전은 설정(`SERVER_GUARD_REGION`, 기본 서울), 시험 역할은 **MFA로 역할 맡기**(임시 자격 최대 1시간), 키·MFA 코드는 읽거나 저장하거나 출력하지 않음, 역할 맡기는 **소유자 승인 표시 없이는 MFA 코드를 묻기 전에 중단**. 시험 `tests/test_aws_session.py`(가짜 STS, AWS 호출 없음) |
 | `a2a_aws.py` | **A2A + 실제 AWS 복원 작업**: 작업 상태를 볼륨 태그에서 읽는 서비스, 재시작 비교 → `results/a2a_aws.md` (`lg_cns` 환경, boto3는 별도 경로) |
 | `l2_leftovers.py` · `l2_idle.py` | **L2 T3·T4**(남은 로그 그룹·역할 탐지·승인·게이트·보존 기간 설정)와 **T2**(방치 신호 → 승인 → 중지 → 되돌리기, 새 인스턴스 필요) → `results/l2_leftovers.md`·`l2_idle.md` |
 | `runner.py` | **조건 비교(B5)**: no_gate / approval_only / full_gate를 같은 시드·장애로 비교 → `results/mass_run.md` |
@@ -46,6 +47,24 @@ PYTHONPATH=src python -m pytest                           # 기대: 330 통과, 
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
 - 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **330 통과·4 건너뜀은 2026-11-26(목) 로컬(Python 3.11)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
+
+### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 준비, 실제 맡기 시험 ⬜)
+
+시험 환경은 시드니(`ap-southeast-2`)에 있고 IAM 사용자 `sg-tester`는 역할 `sg-cleanup-test`를 **MFA로** 맡아서만 쓴다(이슈 #47). **키는 저장소·채팅·이슈에 쓰지 않고** 터미널에서 프로파일로만 저장한다(`aws configure --profile sg-tester`).
+
+```bash
+export SERVER_GUARD_REGION=ap-southeast-2               # 기본은 ap-northeast-2
+export SERVER_GUARD_AWS_PROFILE=sg-tester                # ~/.aws의 프로파일(키는 거기에만)
+export SERVER_GUARD_ROLE_ARN=arn:aws:iam::<ACCT>:role/sg-cleanup-test
+export SERVER_GUARD_MFA_SERIAL=arn:aws:iam::<ACCT>:mfa/sg-tester
+export SERVER_GUARD_ALLOW_REAL_AWS=1                     # 소유자의 명시 승인(DEC-006) 뒤에만 — 없으면 MFA 코드를 묻기 전에 중단
+python -m server_guard.l2_survey                         # 실행하면 MFA 코드 6자리를 입력하라고 묻는다(화면에 안 보임)
+```
+
+- MFA 코드는 환경 변수·파일·인자로 받지 않고 실행할 때 사람이 입력한다. 임시 자격은 1시간 안에 만료되며, 긴 시험은 시작 전에 남은 시간을 확인한다.
+- `a2a_aws.py`의 복원 원본은 계정마다 다르므로 `SERVER_GUARD_SNAPSHOT_ID`로 바꾼다(형식 `snap-<16진수>`, 기본값은 서울 계정의 이전 시험 스냅샷).
+- **정책도 리전별이다**: 정리용 v03·시작용 초안의 자원 ARN은 `ap-northeast-2`로 쓰여 있어 시드니에서는 리전 코드를 바꾼 판이 필요하다(정리용은 Moreumi님이 시드니 판을 만들었고 저장소에는 없다 ⬜, 시작용은 후속 ⬜).
+- 암호화된 볼륨의 스냅샷·복원 권한은 미검증(⬜) — 첫 실제 호출에서 확인한다.
 
 ## 시나리오 커버리지 (기획서 6절)
 

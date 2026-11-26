@@ -64,13 +64,15 @@ def render(s: dict[str, Any], when: datetime) -> str:
 
 
 def main() -> None:
-    import boto3
+    from .aws_session import session_from_env
     from .boto3_cloud import Boto3Cloud
     ap = argparse.ArgumentParser()
     ap.add_argument("--ids", action="store_true", help="자원 ID도 기록한다(기본은 개수만)")
     ap.add_argument("--out", default="results/l2_survey.md")
     a = ap.parse_args()
-    cloud = Boto3Cloud("ap-northeast-2", session=boto3.Session(region_name="ap-northeast-2"))
+    aws = session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글)
+    aws.require_valid()
+    cloud = Boto3Cloud(aws.region, session=aws.session)
     now = datetime.now(UTC)
     inv = cloud.list_inventory(["instance", "volume", "log_group"])
     try:

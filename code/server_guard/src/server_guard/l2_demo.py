@@ -11,10 +11,10 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import boto3
 from botocore.exceptions import ClientError
 
 from .audit import AuditLog
+from .aws_session import region_az, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .pipeline import Item, Pipeline, ScriptedChannel, messages_markdown
@@ -51,8 +51,10 @@ def main() -> None:
     ap.add_argument("--out", default="results")
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(exist_ok=True)
-    session = boto3.Session(region_name="ap-northeast-2")
-    cloud = Boto3Cloud("ap-northeast-2", session=session)
+    aws = session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
+    aws.require_valid()
+    session, region = aws.session, aws.region
+    cloud = Boto3Cloud(region, session=session)
     ec2 = cloud.ec2
     t0 = datetime.now(UTC)
     log: list[str] = []
@@ -64,7 +66,7 @@ def main() -> None:
     note(f"수집: 자원 {len(inv)}개 ({sorted({r.kind for r in inv})})")
 
     # 1. 준비: 방치된 것으로 간주할 볼륨 1개(정책이 허용하는 태그)
-    v = ec2.create_volume(AvailabilityZone="ap-northeast-2a", Size=1, VolumeType="gp3",
+    v = ec2.create_volume(AvailabilityZone=region_az(region), Size=1, VolumeType="gp3",
                           TagSpecifications=[{"ResourceType": "volume", "Tags": [{"Key": "env", "Value": "test"},
                                                                                  {"Key": "purpose", "Value": "restore-check"}]}])
     vid = v["VolumeId"]
@@ -109,7 +111,7 @@ def main() -> None:
         sid = snaps[0]["SnapshotId"]
         expect_denied("스냅샷 삭제(실제 ID)", lambda: ec2.delete_snapshot(SnapshotId=sid))
         expect_denied("스냅샷 태그 env 변경", lambda: ec2.create_tags(Resources=[sid], Tags=[{"Key": "env", "Value": "prod"}]))
-    expect_denied("태그 없는 볼륨 생성", lambda: ec2.create_volume(AvailabilityZone="ap-northeast-2a", Size=1))
+    expect_denied("태그 없는 볼륨 생성", lambda: ec2.create_volume(AvailabilityZone=region_az(region), Size=1))
     for n, r in denials:
         note(f"거부 시험 — {n}: {r}")
 

@@ -55,13 +55,17 @@ from .a2a_real import (
     SRC_DIR,
 )
 from .a2a_service import RestoreCheckExecutor, SnapshotTaskIdBuilder, WallClock, _log, build_card, build_world, task_id_for
+from .aws_session import region_az, resolve_region, session_from_env
 from .backup import BackupVerifier
 from .gate import Verdict
 from .model import Snapshot
 
-REGION = "ap-northeast-2"
-AZ = "ap-northeast-2a"
-SNAPSHOT = "snap-0622dead3118a79dd"           # 유일하게 쓰는 복원 원본(1 GiB, env=test)
+REGION = resolve_region()                    # 환경 변수 SERVER_GUARD_REGION > 기본 리전(aws_session.DEFAULT_REGION)
+AZ = region_az(REGION)
+_DEFAULT_SNAPSHOT = "snap-0622dead3118a79dd"  # 서울 계정에서 쓰던 복원 원본(1 GiB, env=test). 다른 계정·리전이면 SERVER_GUARD_SNAPSHOT_ID로 바꾼다
+SNAPSHOT = os.environ.get("SERVER_GUARD_SNAPSHOT_ID", _DEFAULT_SNAPSHOT)
+if not re.fullmatch(r"snap-[0-9a-f]{8,17}", SNAPSHOT):
+    raise SystemExit("SERVER_GUARD_SNAPSHOT_ID 형식이 올바르지 않다")           # 이 값은 작업 ID·감사 기록에 들어가므로 형식을 고정한다
 ALLOWED_TAG_KEYS = frozenset({"env", "purpose", "cleanup-request-id"})
 TOTAL_VOLUME_CAP = 30
 PER_RUN_CAP = 3
@@ -387,11 +391,23 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
         return ("FAILED", state, f"volume_{state}")
 
 
+_AWS_SESSION: list = []
+
+
+def _aws_session():
+    """프로세스당 한 번만 만든다(MFA 코드를 한 번만 묻기 위해). 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글)."""
+    if not _AWS_SESSION:
+        aws = session_from_env(region=REGION)
+        aws.require_valid()
+        _AWS_SESSION.append(aws.session)
+    return _AWS_SESSION[0]
+
+
 def build_app_aws(port: int, state_dir: Path, mode: str, max_create: int = PER_RUN_CAP):
     import boto3
     from botocore.config import Config
-    ec2 = boto3.Session(region_name=REGION).client("ec2", config=Config(connect_timeout=5, read_timeout=15,
-                                                                       retries={"max_attempts": 2}))
+    ec2 = _aws_session().client("ec2", config=Config(connect_timeout=5, read_timeout=15,
+                                                      retries={"max_attempts": 2}))
     ops = AwsOps(ec2)
     store: TaskStore = AwsBackedTaskStore(ops, state_dir) if mode == "aws_poll" else InMemoryTaskStore()
     card = build_card(port)
@@ -746,7 +762,7 @@ async def main_async(conds: list[str], reps: int, workroot: Path | None, prior_v
     from botocore.config import Config
     started = datetime.now(timezone.utc)
     t_start = time.monotonic()
-    ec2 = boto3.Session(region_name=REGION).client("ec2", config=Config(connect_timeout=5, read_timeout=15, retries={"max_attempts": 2}))
+    ec2 = _aws_session().client("ec2", config=Config(connect_timeout=5, read_timeout=15, retries={"max_attempts": 2}))
     groups: dict[str, list[AwsRun]] = {c: [] for c in conds}
     total, denied, aborted = prior_volumes, None, None
     sweep_res: dict = {"remaining": -1, "remaining_ids": [], "deleted": [], "denied": None}

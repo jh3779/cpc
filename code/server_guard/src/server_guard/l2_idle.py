@@ -8,9 +8,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import boto3
-
 from .audit import AuditLog
+from .aws_session import session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .l2_demo import RealClock, mask
@@ -24,8 +23,10 @@ def main() -> None:
     ap.add_argument("--idle-minutes", type=int, default=5)
     a = ap.parse_args()
     out = Path("results")
-    session = boto3.Session(region_name="ap-northeast-2")
-    cloud = Boto3Cloud("ap-northeast-2", session=session)
+    aws = session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
+    aws.require_valid()
+    session, region = aws.session, aws.region
+    cloud = Boto3Cloud(region, session=session)
     ec2 = cloud.ec2
     clock = RealClock()
     log: list[str] = []

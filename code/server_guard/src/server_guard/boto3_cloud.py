@@ -15,12 +15,13 @@ import functools
 import boto3
 from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
+from .aws_session import DEFAULT_REGION
 from .model import Event, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume
 from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, ResourceInUse
 
 
 class Boto3Cloud:
-    def __init__(self, region: str = "ap-northeast-2", session: Any | None = None,
+    def __init__(self, region: str = DEFAULT_REGION, session: Any | None = None,
                  activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14)) -> None:
         s = session or boto3.Session(region_name=region)
         self.region = region

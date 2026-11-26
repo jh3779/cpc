@@ -1,0 +1,146 @@
+"""AWS 리전·세션 생성 — 실제 AWS(L2)를 호출하는 스크립트가 공통으로 쓴다.
+
+- **리전은 설정이다**: 인자 > 환경 변수 `SERVER_GUARD_REGION` > 기본 `ap-northeast-2`. 스크립트 안에 리전 문자열을 박아 두지 않는다
+  (2026-11-26(목) 무료 플랜의 리전 제한으로 시험 환경이 시드니 `ap-southeast-2`에 만들어졌다).
+- **역할 맡기(AssumeRole) + MFA**: 시험용 IAM 사용자는 역할을 맡을 권한만 있고(키는 `~/.aws`의 프로파일에 저장) 역할의 신뢰 정책이 MFA를 요구한다.
+  이 모듈이 MFA 코드를 받아 임시 자격(최대 1시간)으로 세션을 만든다.
+- **키·MFA 코드는 이 모듈이 읽거나 저장하거나 출력하지 않는다.** 액세스 키는 프로파일(`SERVER_GUARD_AWS_PROFILE`)에서 boto3가 읽고, MFA 코드는
+  실행할 때 사람이 입력한다(환경 변수·파일·인자로 받지 않는다). 임시 자격은 `AwsSession.session` 안에만 있고 `repr`에도 나오지 않는다.
+- **실제 AWS 호출 승인**: 역할 맡기는 실제 AWS 호출이므로 소유자의 명시 승인(DEC-006)이 있어야 한다. 승인 표시(`SERVER_GUARD_ALLOW_REAL_AWS=1` 또는
+  `allow_real_calls=True`)가 없으면 **MFA 코드를 묻기 전에** 중단한다. 역할 없이 프로파일만 쓰는 세션 생성은 호출하지 않는다(세션 객체만 만든다).
+"""
+from __future__ import annotations
+
+import getpass
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Mapping
+
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+
+DEFAULT_REGION = "ap-northeast-2"
+ENV_REGION = "SERVER_GUARD_REGION"
+ENV_PROFILE = "SERVER_GUARD_AWS_PROFILE"
+ENV_ROLE_ARN = "SERVER_GUARD_ROLE_ARN"
+ENV_MFA_SERIAL = "SERVER_GUARD_MFA_SERIAL"
+ENV_ALLOW_REAL = "SERVER_GUARD_ALLOW_REAL_AWS"
+MAX_SESSION_SECONDS = 3600            # 시험용 역할의 최대 세션(이슈 #47)
+SESSION_NAME = "server-guard-l2"      # 감사 기록(CloudTrail)에 남는 역할 세션 이름
+
+_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
+_ROLE_ARN = re.compile(r"arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]{1,512}")
+_MFA_SERIAL = re.compile(r"arn:aws:iam::[0-9]{12}:mfa/[\w+=,.@/-]{1,256}|[\w+=/:,.@-]{9,256}")   # 가상 MFA 기기 ARN 또는 하드웨어 일련번호
+_TOKEN = re.compile(r"[0-9]{6}")
+
+
+class SessionConfigError(ValueError):
+    """설정이 틀렸다(리전 형식·ARN 형식·MFA 코드 형식·역할 맡기 실패). 메시지에 키·코드 값은 넣지 않는다."""
+
+
+class RealCallNotApproved(RuntimeError):
+    """실제 AWS 호출 승인이 없다(DEC-006) — MFA 코드를 묻거나 AWS를 부르기 전에 중단했다."""
+
+
+class SessionExpired(RuntimeError):
+    """임시 자격의 남은 시간이 부족하다 — 다시 MFA 인증으로 세션을 만들어야 한다."""
+
+
+def resolve_region(explicit: str | None = None, env: Mapping[str, str] | None = None) -> str:
+    """인자 > 환경 변수 > 기본값 순으로 리전을 정하고 형식을 검사한다(오타가 엉뚱한 리전을 부르지 않게)."""
+    env = os.environ if env is None else env
+    region = explicit or env.get(ENV_REGION) or DEFAULT_REGION
+    if not _REGION.fullmatch(region):
+        raise SessionConfigError(f"리전 형식이 올바르지 않다: {region!r}")
+    return region
+
+
+def region_az(region: str, letter: str = "a") -> str:
+    """가용 영역 이름(예: ap-southeast-2 → ap-southeast-2a). 리전에 그 영역이 있는지는 확인하지 않는다."""
+    if not _REGION.fullmatch(region) or not re.fullmatch(r"[a-z]", letter):
+        raise SessionConfigError("리전·가용 영역 형식이 올바르지 않다")
+    return f"{region}{letter}"
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    region: str
+    profile: str | None = None            # ~/.aws의 프로파일 이름(키는 거기에만 있다)
+    role_arn: str | None = None           # 있으면 이 역할을 맡는다(실제 AWS 호출)
+    mfa_serial: str | None = None
+
+
+def config_from_env(env: Mapping[str, str] | None = None, *, region: str | None = None) -> SessionConfig:
+    env = os.environ if env is None else env
+    role = env.get(ENV_ROLE_ARN) or None
+    mfa = env.get(ENV_MFA_SERIAL) or None
+    if role is not None and not _ROLE_ARN.fullmatch(role):
+        raise SessionConfigError("역할 ARN 형식이 올바르지 않다")
+    if mfa is not None and not _MFA_SERIAL.fullmatch(mfa):
+        raise SessionConfigError("MFA 시리얼 형식이 올바르지 않다")
+    return SessionConfig(region=resolve_region(region, env), profile=env.get(ENV_PROFILE) or None, role_arn=role, mfa_serial=mfa)
+
+
+@dataclass
+class AwsSession:
+    session: Any = field(repr=False)                  # boto3.Session — 임시 자격이 들어 있으므로 repr에 싣지 않는다
+    region: str
+    expires_at: datetime | None = None                # 임시 자격 만료 시각(역할 없이 만든 세션은 None)
+    role_arn: str | None = None
+
+    def __repr__(self) -> str:
+        return f"AwsSession(region={self.region!r}, role={'yes' if self.role_arn else 'no'}, expires_at={self.expires_at})"
+
+    def require_valid(self, *, margin: timedelta = timedelta(minutes=5), now: datetime | None = None) -> None:
+        """임시 자격이 곧 만료되면(기본 5분 미만) 예외를 낸다 — 긴 시험을 시작하기 전에 부른다."""
+        if self.expires_at is None:
+            return
+        now = now or datetime.now(timezone.utc)
+        if self.expires_at - now < margin:
+            raise SessionExpired(f"임시 자격이 곧 만료된다({self.expires_at}) — 다시 MFA 인증으로 세션을 만든다")
+
+
+def _prompt_token() -> str:
+    return getpass.getpass("MFA 코드(6자리, 화면에 보이지 않음): ")
+
+
+def create_session(config: SessionConfig, *, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
+                   allow_real_calls: bool | None = None, env: Mapping[str, str] | None = None) -> AwsSession:
+    """세션을 만든다. 역할이 없으면 호출 없이 프로파일 세션만, 역할이 있으면 MFA로 역할을 맡은 임시 자격 세션을 만든다.
+    `sts`는 시험용(가짜 클라이언트)이다. 실제로는 프로파일 세션의 sts 클라이언트를 쓴다."""
+    if config.role_arn is None:
+        return AwsSession(boto3.Session(profile_name=config.profile, region_name=config.region), config.region)
+
+    env = os.environ if env is None else env
+    approved = allow_real_calls if allow_real_calls is not None else env.get(ENV_ALLOW_REAL) == "1"
+    if not approved:
+        raise RealCallNotApproved(f"역할 맡기는 실제 AWS 호출이다 — 소유자의 명시 승인(DEC-006) 뒤 {ENV_ALLOW_REAL}=1로 실행한다")
+    if not config.mfa_serial:
+        raise SessionConfigError(f"역할을 맡으려면 MFA 시리얼({ENV_MFA_SERIAL})이 필요하다 — 시험 역할은 MFA를 요구한다")
+    if not _ROLE_ARN.fullmatch(config.role_arn) or not _MFA_SERIAL.fullmatch(config.mfa_serial):
+        raise SessionConfigError("역할 ARN 또는 MFA 시리얼 형식이 올바르지 않다")
+
+    token = (token_provider or _prompt_token)()
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+        raise SessionConfigError("MFA 코드는 숫자 6자리여야 한다")           # 입력값은 메시지에 싣지 않는다
+
+    base = boto3.Session(profile_name=config.profile, region_name=config.region)
+    client = sts if sts is not None else base.client("sts")
+    try:
+        resp = client.assume_role(RoleArn=config.role_arn, RoleSessionName=SESSION_NAME, DurationSeconds=MAX_SESSION_SECONDS,
+                                  SerialNumber=config.mfa_serial, TokenCode=token)
+    except ClientError as exc:
+        raise SessionConfigError(f"역할 맡기 실패: {exc.response.get('Error', {}).get('Code', 'unknown')}") from None
+    except BotoCoreError as exc:
+        raise SessionConfigError(f"역할 맡기 실패: {type(exc).__name__}") from None
+    creds = resp["Credentials"]
+    session = boto3.Session(aws_access_key_id=creds["AccessKeyId"], aws_secret_access_key=creds["SecretAccessKey"],
+                            aws_session_token=creds["SessionToken"], region_name=config.region)
+    return AwsSession(session, config.region, creds.get("Expiration"), config.role_arn)
+
+
+def session_from_env(*, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None) -> AwsSession:
+    """L2 스크립트의 한 줄 진입점: 환경 변수 설정으로 세션을 만든다(`SERVER_GUARD_*`는 모듈 머리글 참고)."""
+    return create_session(config_from_env(region=region), token_provider=token_provider, sts=sts)
