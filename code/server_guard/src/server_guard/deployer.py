@@ -92,13 +92,14 @@ def run_deployment(deployment: Deployment, *, cloud: Any, ledger: Ledger, audit:
                              design=deployment.design, intents=intents)
 
 
-def recover_deployments(intents: CreateIntentLog, *, cloud: Any) -> dict[str, ResumeResult]:
+def recover_deployments(intents: CreateIntentLog, *, cloud: Any, **kw: Any) -> dict[str, ResumeResult]:
     """**프로세스 시작 때, 새 배포를 준비하기 전에** 부른다: 기록에 확정하지 못한 배포가 있으면 모두 클라우드와 대조해 확정한다(새로 만들지 않는다). 계획 ID별 결과를 돌려준다.
-    확정하지 못한(`UNKNOWN`) 배포가 남으면 `run_deployment`가 새 배포를 보류한다."""
-    return {pid: resume_provision(cloud=cloud, plan_id=pid, intents=intents) for pid in intents.unresolved()}
+    확정하지 못한(`UNKNOWN`) 배포가 남으면 `run_deployment`가 새 배포를 보류한다. `kw`(`now`·`settle`·`polls`·`poll_seconds`·`sleep`)는 `resume_provision`에 그대로 전달한다 — 생성 직후 목록 조회가 늦을 수 있어
+    의도를 적은 지 `settle`(기본 10분) 안에는 "없음"으로 확정하지 않는다."""
+    return {pid: resume_provision(cloud=cloud, plan_id=pid, intents=intents, **kw) for pid in intents.unresolved()}
 
 
-def resume_deployment(plan_id: str, *, cloud: Any, intents: CreateIntentLog) -> ResumeResult:
+def resume_deployment(plan_id: str, *, cloud: Any, intents: CreateIntentLog, **kw: Any) -> ResumeResult:
     """재시작 뒤 **확정만** 한다(새로 만들지 않는다). 의도 기록과 클라우드를 대조해 이 배포의 계획 ID 태그가 붙은 자원만 이번 것으로 인정하고, 읽지 못하면 `UNKNOWN`으로 남긴다.
     만들어지지 않은 자원이 있으면(`missing`) 같은 승인으로 다시 만들지 말고 새 배포·새 승인으로 진행한다(중복 생성 방지)."""
-    return resume_provision(cloud=cloud, plan_id=plan_id, intents=intents)
+    return resume_provision(cloud=cloud, plan_id=plan_id, intents=intents, **kw)

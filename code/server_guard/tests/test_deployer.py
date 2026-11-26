@@ -882,3 +882,133 @@ def test_the_separate_precheck_is_gone_so_there_is_no_gap_between_checking_and_r
     assert "intents.has(" not in inspect.getsource(deployer.run_deployment) and "intents.unresolved(" not in inspect.getsource(deployer.run_deployment)
     src = inspect.getsource(provision.execute_provision)
     assert "intents.claim(" in src and "intents.begin(" not in src
+
+
+# ---- 자동 리뷰(#53 6차): 시작은 배포가 끝날 때까지 "진행 중"이다 / 목록 조회가 늦어도 미생성으로 단정하지 않는다 ----
+def _race_different_plans(world: World, jobs, path, policy):
+    """서로 다른 계획 두 개가 동시에 들어온다. 각 실행이 **자원 목록을 처음 읽는 지점(게이트의 개수 상한 검사)에서 만나게** 해, 둘 다 상한 검사를 통과한 상태에서 시작 등록으로 가게 한다."""
+    import threading
+    from server_guard.gate import Ledger
+    barrier = threading.Barrier(len(jobs), timeout=10)
+    seen: set[int] = set()
+
+    class Meet:
+        def __init__(self, cloud):
+            self.cloud = cloud
+
+        def __getattr__(self, name):
+            return getattr(self.cloud, name)
+
+        def list_inventory(self, *a, **k):
+            tid = threading.get_ident()
+            if tid not in seen:
+                seen.add(tid)
+                barrier.wait()
+            return self.cloud.list_inventory(*a, **k)
+    shared, results = Meet(world.cloud), []
+
+    def work(dep, appr):
+        results.append(run_deployment(dep, cloud=shared, ledger=Ledger(), audit=AuditLog(world.clock.now), approval=appr, now=world.clock.now(),
+                                      policy_version=world.policy_version, approvers=world.approvers, policy=policy, intents=_file_log(path)))
+    threads = [threading.Thread(target=work, args=j) for j in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return results
+
+
+def test_two_different_plans_starting_at_once_cannot_both_get_past_the_cap(world: World, tmp_path):
+    """자동 리뷰: 기존 자원 0개·계획당 2개·상한 2일 때 둘 다 `0+2<=2`로 통과한 뒤 총 4개를 만들 수 있었다(한쪽이 `begin`만 저장한 구간에서 다른 쪽이 들어옴)."""
+    dep_a, appr_a = _prepared(world, "aaaa1111")
+    dep_b, appr_b = _prepared(world, "bbbb2222")
+    results = _race_different_plans(world, [(dep_a, appr_a), (dep_b, appr_b)], tmp_path / "intents.json", ProvisionPolicy(max_in_scope=2))
+    assert sorted(r.status for r in results) == ["CREATED", "HELD"]
+    assert next(r for r in results if r.status == "HELD").detail == "unresolved_deployment"
+    assert _made(world) == ["instance", "log_group"]                                         # 한 배포의 서버·로그 그룹뿐(두 배포였다면 4개)
+
+
+def test_a_finished_deployment_no_longer_blocks_a_different_plan(world: World, tmp_path):
+    path = tmp_path / "intents.json"
+    dep_a, appr_a = _prepared(world, "aaaa1111")
+    assert _run(world, dep_a, appr_a, world.cloud, _file_log(path)).status == "CREATED"
+    assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] == -1] == ["finished"]      # 끝나면 "진행 중"이 아니다
+    dep_b, appr_b = _prepared(world, "bbbb2222")
+    assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).status == "CREATED"
+
+
+def test_a_crash_right_after_the_claim_is_still_an_unfinished_deployment_until_recovery_settles_it(world: World, tmp_path, monkeypatch):
+    from server_guard import provision
+    from server_guard.deployer import recover_deployments
+    path = tmp_path / "intents.json"
+    dep_a, appr_a = _prepared(world, "aaaa1111")
+
+    def boom(*args, **kwargs):
+        raise Crash()
+    monkeypatch.setattr(provision.FileIntentLog, "record", boom)                             # 시작 등록(begin)은 됐고 첫 의도 기록 전에 죽는다
+    with pytest.raises(Crash):
+        _run(world, dep_a, appr_a, world.cloud, _file_log(path))
+    monkeypatch.undo()
+    assert _file_log(path).unresolved() == [dep_a.plan.plan_id]                              # 의도 기록이 없어도 진행 중으로 보인다
+    dep_b, appr_b = _prepared(world, "bbbb2222")
+    assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).detail == "unresolved_deployment"
+    out = recover_deployments(_file_log(path), cloud=world.cloud)
+    assert out[dep_a.plan.plan_id].status == "NOT_CREATED" and _file_log(path).unresolved() == []
+    assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).status == "CREATED"
+
+
+class LaggyList:
+    """생성은 됐지만 **목록에 늦게 나타나는** 클라우드: 처음 `hide`번의 목록 조회는 비어 있다(결과 일관성)."""
+    def __init__(self, cloud, hide):
+        self.cloud, self.hide, self.calls = cloud, hide, 0
+
+    def __getattr__(self, name):
+        return getattr(self.cloud, name)
+
+    def list_inventory(self, kinds=None):
+        self.calls += 1
+        return [] if self.calls <= self.hide else self.cloud.list_inventory(kinds)
+
+
+def _crashed_after_the_request_landed(world: World, path):
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="after"), _file_log(path))      # 서버는 만들어졌고 기록에는 의도만 남았다
+    return dep
+
+
+def test_a_resource_that_shows_up_in_the_list_late_is_found_by_the_repeated_lookup(world: World, tmp_path):
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep = _crashed_after_the_request_landed(world, path)
+    cloud = LaggyList(world.cloud, hide=2)                                                   # 처음 두 번은 안 보인다
+    res = resume_deployment(dep.plan.plan_id, cloud=cloud, intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None)
+    assert res.status == "PARTIAL" and len(res.created) == 1 and res.missing == [1] and res.unknown == []
+    assert cloud.calls >= 3                                                                  # 한 번 보고 포기하지 않았다
+
+
+def test_an_empty_list_inside_the_consistency_window_is_unknown_never_not_created(world: World, tmp_path):
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep = _crashed_after_the_request_landed(world, path)
+    young = world.clock.now() + timedelta(minutes=1)
+    res = resume_deployment(dep.plan.plan_id, cloud=LaggyList(world.cloud, hide=99), intents=_file_log(path), now=young, sleep=lambda s: None)
+    assert res.status == "UNKNOWN" and res.unknown == [0] and res.missing == [1]
+    assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] == 0] == ["intent"]      # 실패로 확정하지 않았다
+    assert _file_log(path).unresolved() == [dep.plan.plan_id]                                # 새 배포를 계속 막는다
+    late = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=young, sleep=lambda s: None)
+    assert late.status == "PARTIAL" and len(late.created) == 1                               # 나중에 보이면 이번 배포의 것으로 확정한다(두 벌이 되지 않는다)
+
+
+def test_after_the_consistency_window_an_empty_list_settles_as_not_created(world: World, tmp_path):
+    """요청이 클라우드에 닿지 않은 경우: 일관성 창 안에서는 알 수 없어 `UNKNOWN`, 창이 지난 뒤에야 `NOT_CREATED`로 확정해 새 배포를 연다."""
+    from server_guard.deployer import recover_deployments, resume_deployment
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    young = world.clock.now() + timedelta(minutes=1)
+    assert resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=young, sleep=lambda s: None).status == "UNKNOWN"
+    old = world.clock.now() + timedelta(hours=1)
+    out = recover_deployments(_file_log(path), cloud=world.cloud, now=old, sleep=lambda s: None)
+    assert out[dep.plan.plan_id].status == "NOT_CREATED" and _file_log(path).unresolved() == []

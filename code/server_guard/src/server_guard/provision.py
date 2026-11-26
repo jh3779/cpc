@@ -16,11 +16,12 @@ import math
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from datetime import date, datetime, timedelta
-from typing import Any, Iterable, Iterator
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Iterable, Iterator
 
 try:
     import fcntl                                  # 파일 잠금(POSIX). 없으면 FileIntentLog를 쓰지 않는다
@@ -41,6 +42,9 @@ SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
 DESIGN_KINDS = SUPPORTED_KINDS + ("db_instance", "security_group", "instance_profile")
 DESIGN_TEMPLATE_ID = "designed_config"          # 설계서에서 만든 계획의 템플릿 ID(고정 템플릿 2개와 구분)
 SSM_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # 접속용 역할에 붙일 수 있는 유일한 정책(S0 3절)
+SETTLE_WINDOW = timedelta(minutes=10)          # 생성 직후 목록 조회에 새 자원이 안 보일 수 있는 시간(결과 일관성)에 대한 **보수적 가정** ⬜ — 근거 문서 미확인. 의도 기록 뒤 이 시간 안에는 "없음"으로 확정하지 않는다
+RESUME_POLLS = 3                                  # 창 안에서 목록을 다시 읽는 횟수
+RESUME_POLL_SECONDS = 2.0
 DB_ENGINES = frozenset({"postgres", "mysql"})
 DB_CLASSES = frozenset({"db.t3.micro"})
 DB_STORAGE_GB = (20, 30)                         # RDS 최소 20 가정 ⬜(S0 3절)
@@ -561,9 +565,9 @@ class CreateIntentLog:
     def begin(self, plan_id: str, total: int) -> None:
         self.entries.append({"plan_id": plan_id, "index": -1, "kind": "plan", "name": "", "phase": "begin", "total": total, "resource_id": ""})
 
-    def record(self, plan_id: str, index: int, spec: ResourceSpec) -> None:
+    def record(self, plan_id: str, index: int, spec: ResourceSpec, at: datetime | None = None) -> None:
         self.entries.append({"plan_id": plan_id, "index": index, "kind": spec.kind, "name": spec.name, "params": copy.deepcopy(spec.params),
-                             "phase": "intent", "resource_id": ""})
+                             "phase": "intent", "resource_id": "", "at": at.isoformat() if at is not None else ""})       # `at`: 호출 직전 시각(재시작 뒤 조회 지연과 구분하는 데 쓴다)
 
     def _entry(self, plan_id: str, index: int) -> dict[str, Any] | None:
         return next((e for e in reversed(self.entries) if e["plan_id"] == plan_id and e["index"] == index), None)
@@ -586,6 +590,10 @@ class CreateIntentLog:
     def failed(self, plan_id: str, index: int) -> None:
         self._set(plan_id, index, "failed")
 
+    def finish(self, plan_id: str) -> None:
+        """배포가 **확정됐다**(모든 자원이 확인·판정됐거나 확실히 만들어지지 않았다). 이 전까지 시작한 배포는 "진행 중"이라 새 배포를 막는다."""
+        self._set(plan_id, -1, "finished")
+
     def has(self, plan_id: str) -> bool:
         """이 계획의 기록이 있는가(시작했다면 같은 계획·같은 승인으로 다시 실행하지 않는다)."""
         return any(e["plan_id"] == plan_id for e in self.entries)
@@ -601,10 +609,11 @@ class CreateIntentLog:
         return None
 
     def unresolved(self, exclude: str | None = None) -> list[str]:
-        """**확정하지 못한** 배포의 계획 ID(기록 순서, 중복 없음) — 호출만 적고 반영을 모르거나(`intent`), 반영은 알지만 재확인 전(`created`)이다. 이것이 있으면 새 배포를 시작하지 않는다."""
+        """**끝나지 않았거나 확정하지 못한** 배포의 계획 ID(기록 순서, 중복 없음) — 시작만 하고 끝나지 않았거나(`begin`, 실행 중이거나 죽음), 호출만 적고 반영을 모르거나(`intent`), 반영은 알지만 재확인 전(`created`)이다.
+        이것이 있으면 새 배포를 시작하지 않는다(서로 다른 계획이 동시에 개수 상한을 함께 넘지 않게)."""
         out: list[str] = []
         for e in self.entries:
-            if e["phase"] in ("intent", "created") and e["plan_id"] != exclude and e["plan_id"] not in out:
+            if e["phase"] in ("begin", "intent", "created") and e["plan_id"] != exclude and e["plan_id"] not in out:      # `begin`: 시작은 했지만 아직 끝나지 않은(첫 의도 기록 전 포함) 배포
                 out.append(e["plan_id"])
         return out
 
@@ -714,8 +723,8 @@ class FileIntentLog(CreateIntentLog):
     def begin(self, plan_id: str, total: int) -> None:
         self._mutating(super().begin, plan_id, total)
 
-    def record(self, plan_id: str, index: int, spec: ResourceSpec) -> None:
-        self._mutating(super().record, plan_id, index, spec)
+    def record(self, plan_id: str, index: int, spec: ResourceSpec, at: datetime | None = None) -> None:
+        self._mutating(super().record, plan_id, index, spec, at)
 
     def created(self, plan_id: str, index: int, resource_id: str) -> None:
         self._mutating(super().created, plan_id, index, resource_id)
@@ -729,6 +738,9 @@ class FileIntentLog(CreateIntentLog):
     def failed(self, plan_id: str, index: int) -> None:
         self._mutating(super().failed, plan_id, index)
 
+    def finish(self, plan_id: str) -> None:
+        self._mutating(super().finish, plan_id)
+
 
 @dataclass
 class ResumeResult:
@@ -739,10 +751,18 @@ class ResumeResult:
     deviations: list[str] = field(default_factory=list)                    # 생성 뒤 재확인에서 계획과 다르다고 나온 항목
 
 
-def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog) -> ResumeResult:
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now: datetime | None = None, settle: timedelta = SETTLE_WINDOW,
+                     polls: int = RESUME_POLLS, poll_seconds: float = RESUME_POLL_SECONDS, sleep: Callable[[float], None] = time.sleep) -> ResumeResult:
     """프로세스가 중간에 죽은 뒤 **확정만** 한다: 의도만 남은 자원은 클라우드를 읽어 **이 배포의 계획 ID 태그**가 붙은 자원이 있는지 보고, 있으면(또는 `created`로 남아 있으면) **저장해 둔 사양으로
     생성 뒤 재확인을 다시 한다** — 재확인을 통과해야 `verified`로 적는다(이탈은 `DEVIATION`, 읽지 못하면 `UNKNOWN`). 새로 만들지 않는다.
-    남은(만들어지지 않은) 자원은 이 함수가 만들지 않는다 — 이미 쓰인 승인으로 같은 계획을 다시 만들면 만들어진 자원이 중복되므로, 필요하면 새 배포·새 승인으로 한다."""
+    남은(만들어지지 않은) 자원은 이 함수가 만들지 않는다 — 이미 쓰인 승인으로 같은 계획을 다시 만들면 만들어진 자원이 중복되므로, 필요하면 새 배포·새 승인으로 한다.
+    **목록 조회는 늦게 반영될 수 있다**(자동 리뷰): 의도를 적은 지 `settle`(기본 10분) 안이면 목록을 `polls`번까지 다시 읽고, 그래도 안 보이면 **"없음"으로 확정하지 않고 `UNKNOWN`**으로 둔다(실패로 확정하면
+    나중에 보이는 처음 자원과 새 배포의 자원이 두 벌이 된다). 창이 지난 뒤에 읽어도 안 보이면 그때 만들어지지 않은 것으로 확정한다. 모든 자원이 확정되면 배포를 끝낸 것으로 적는다(`finish`)."""
+    now = _aware(now if now is not None else datetime.now(timezone.utc))
     head = intents._entry(plan_id, -1)
     if head is None:
         return ResumeResult("NO_RECORD")
@@ -756,20 +776,30 @@ def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog) -> R
             missing.append(i)
             continue
         if e["phase"] == "intent":                                          # 호출만 적고 반영을 모른다 → 읽어서 확인
-            try:
-                found = [r for r in cloud.list_inventory([e["kind"]]) if r.id not in created]
-            except (CloudTimeout, CloudUnavailable):
-                unknown.append(i)
-                continue
-            mine = next((r for r in found if r.tags.get("provision-id") == plan_id), None)
+            at = datetime.fromisoformat(e["at"]) if e.get("at") else None
+            young = at is None or (now - _aware(at)) < settle                  # 시각을 모르면 창 안으로 본다(단정하지 않는다)
+            mine = None
+            listed = tagless = False
+            for attempt in range(polls if young else 1):
+                if attempt:
+                    sleep(poll_seconds)
+                try:
+                    found = [r for r in cloud.list_inventory([e["kind"]]) if r.id not in created]
+                except (CloudTimeout, CloudUnavailable):
+                    continue
+                listed = True
+                mine = next((r for r in found if r.tags.get("provision-id") == plan_id), None)
+                tagless = bool(e["name"]) and any(r.id == e["name"] and "provision-id" not in r.tags for r in found)
+                if mine is not None or tagless:
+                    break
             if mine is not None:
                 intents.created(plan_id, i, mine.id)
                 e = intents._entry(plan_id, i) or e
-            elif e["name"] and any(r.id == e["name"] and "provision-id" not in r.tags for r in found):
-                unknown.append(i)                                           # 태그 없이 이름만 같은 자원: 이번 배포의 것인지 알 수 없다
+            elif tagless or not listed or young:
+                unknown.append(i)                                           # 태그 없이 이름만 같음 / 목록을 못 읽음 / 일관성 창 안에서 안 보임: 만들어지지 않았다고 단정하지 않는다
                 continue
             else:
-                intents.failed(plan_id, i)                                  # 읽어서 **만들어지지 않았음을 확인**했다 → 확정(이 기록이 새 배포를 계속 막지 않게)
+                intents.failed(plan_id, i)                                  # 창이 지난 뒤에 읽어도 없다 → **만들어지지 않았음을 확인**했다 → 확정(이 기록이 새 배포를 계속 막지 않게)
                 missing.append(i)
                 continue
         rid = e["resource_id"]
@@ -794,6 +824,8 @@ def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog) -> R
         if e["phase"] == "deviated":
             deviations.extend(e.get("deviations", []))
     status = "UNKNOWN" if unknown else "DEVIATION" if deviations else "CREATED" if not missing else "NOT_CREATED" if not created else "PARTIAL"
+    if not unknown:
+        intents.finish(plan_id)                                             # 모든 자원이 확정됐다 → 진행 중이 아니다(새 배포를 막지 않는다)
     return ResumeResult(status, created, missing, unknown, deviations)
 
 
@@ -904,7 +936,7 @@ def execute_provision(
     deviations: list[str] = []
     for index, spec in enumerate(plan.specs):
         if intents is not None:
-            intents.record(plan.plan_id, index, spec)                          # 호출 **전에** 적는다(호출 직후 죽어도 무엇을 만들려 했는지·재확인할 사양이 남는다)
+            intents.record(plan.plan_id, index, spec, now)                          # 호출 **전에** 적는다(호출 직후 죽어도 무엇을 만들려 했는지·재확인할 사양이 남는다)
         try:
             new_id = cloud.create(spec)
         except CloudTimeout:                                # 반영됐는지 모른다 → 다시 조회해 확인
@@ -915,13 +947,15 @@ def execute_provision(
         except AccessDenied:
             if intents is not None:
                 intents.failed(plan.plan_id, index)
+                intents.finish(plan.plan_id)                                # 확실히 만들어지지 않았다 → 이 배포는 끝났다
             audit.append("denied", request_id=rid, resource_id=pid, code="create_denied",
                          details={"kind": spec.kind})
             return ProvisionResult("DENIED", d, created, "create_denied")
         except (CloudUnavailable, AlreadyExists, NotSupported) as exc:
             code = type(exc).__name__
-            if intents is not None and not isinstance(exc, CloudUnavailable):      # 사용 불가는 반영 여부가 모호하다(의도만 남겨 확정 때 읽는다). 나머지는 확실히 만들어지지 않았다
+            if intents is not None and not isinstance(exc, CloudUnavailable):      # 사용 불가는 반영 여부가 모호하다(의도만 남겨 확정 때 읽는다 — 끝내지 않는다). 나머지는 확실히 만들어지지 않았다
                 intents.failed(plan.plan_id, index)
+                intents.finish(plan.plan_id)
             audit.append("held", request_id=rid, resource_id=pid, code=f"create_failed:{code}",
                          details={"kind": spec.kind, "created_so_far": list(created)})
             return ProvisionResult("FAILED", d, created, code)
@@ -942,7 +976,11 @@ def execute_provision(
     if deviations:
         audit.append("held", request_id=rid, resource_id=pid, code="post_check_failed",
                      details={"deviations": list(deviations), "created": list(created), "not_created": skipped})
+        if intents is not None:
+            intents.finish(plan.plan_id)
         return ProvisionResult("DEVIATION", d, created, ",".join(deviations), list(deviations))
+    if intents is not None:
+        intents.finish(plan.plan_id)                                        # 모든 자원이 재확인까지 끝났다 → 진행 중이 아니다
     return ProvisionResult("CREATED", d, created)
 
 
