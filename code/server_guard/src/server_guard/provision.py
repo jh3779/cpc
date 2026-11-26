@@ -35,6 +35,7 @@ SSM_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # 접�
 DB_ENGINES = frozenset({"postgres", "mysql"})
 DB_CLASSES = frozenset({"db.t3.micro"})
 DB_STORAGE_GB = (20, 30)                         # RDS 최소 20 가정 ⬜(S0 3절)
+INSTANCE_ALWAYS_FORBIDDEN = frozenset({"security_group_id"})          # 어느 계획에서도 서버에 직접 둘 수 없는 키(설계 계획의 접속은 코드가 만든 보안 그룹만)
 INSTANCE_FORBIDDEN_PARAMS = frozenset({"security_group_id", "image_id", "subnet_id"})   # 어댑터가 읽어 서버의 네트워크·이미지를 바꾸는 키 — 설계서가 금지한 필드라 계획에도 둘 수 없다(비용 추정치 같은 무해한 메타데이터는 허용)
 DB_PARAMS = frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"})
 ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
@@ -470,6 +471,12 @@ def _evaluate_on_snapshot(
     designed = _check_designed_plan(plan)                              # 설계서에서 만든 계획의 구조(자원 수·종류 중복)
     if designed is not None:
         return designed
+    if plan.template_id != DESIGN_TEMPLATE_ID:                          # 설계 계획이 아니라면 **알려진 고정 템플릿**이어야 하고, 고정 템플릿은 새 종류(DB·접속용 자원)를 만들 수 없다 —
+        if plan.template_id not in TEMPLATE_TITLES:                     # 설계 계획의 템플릿 이름만 바꿔 설계서 필수 검사를 피하지 못하게 한다(자동 리뷰 #52 4차)
+            return _deny("template_not_allowed", f"template_not_allowed:{str(plan.template_id)[:40]}")
+        for s in plan.specs:
+            if s.kind == "db_instance" or _is_access_spec(s):
+                return _deny("template_kind_mismatch", f"template_kind_mismatch:{s.kind}")
     today = now.date()
     for s in plan.specs:
         if s.kind not in policy.supported_kinds:
@@ -491,9 +498,9 @@ def _evaluate_on_snapshot(
         if bad_param:
             return _deny(bad_param[0], f"{bad_param[0]}:{bad_param[1]}")
         if s.kind == "instance":
-            if design is not None:                                              # **설계서와 함께 승인받는 계획**에서만(설계 계획은 설계서 없이는 `design_required`로 거부되므로 우회할 수 없다): 설계서가 금지한 필드(기존 보안 그룹 ID 등)를 계획에서 직접 넣어 실제 생성에 쓰이는 경로를 막는다.
-                for key in sorted(INSTANCE_FORBIDDEN_PARAMS & set(s.params)):   # 고정 템플릿은 기본 이미지·서브넷이 없는 계정에서 명시적 `image_id`·`subnet_id`가 필요해(어댑터 계약) 막지 않는다.
-                    return _deny("unknown_field", f"unknown_field:instance.{key}")     # 구분 신호는 계획의 이름이 아니라 게이트에 설계서가 함께 전달됐는지(지문이 설계서를 포함한다)
+            forbidden = INSTANCE_FORBIDDEN_PARAMS if design is not None else INSTANCE_ALWAYS_FORBIDDEN     # 보안 그룹 ID는 **어느 계획에서도** 금지(기존 보안 그룹을 붙여 인바운드를 여는 경로). 이미지·서브넷은 **설계서와 함께 승인받는 계획**에서만 금지 —
+            for key in sorted(forbidden & set(s.params)):                                           # 고정 템플릿은 기본 이미지·서브넷이 없는 계정에서 명시적 값이 필요해(어댑터 계약, 승인 요청문에 그대로 보인다) 막지 않는다.
+                return _deny("unknown_field", f"unknown_field:instance.{key}")                        # 설계 계획은 설계서 없이는 `design_required`로, 이름을 바꾸면 `template_kind_mismatch`·`template_not_allowed`로 거부된다
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:
                 return _deny("instance_type_not_allowed", f"instance_type_not_allowed:{itype}")
