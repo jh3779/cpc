@@ -1,0 +1,341 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StartReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeImages",
+        "ec2:DescribeTags",
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBSubnetGroups",
+        "logs:DescribeLogGroups",
+        "iam:GetRole",
+        "iam:GetInstanceProfile",
+        "iam:ListAttachedRolePolicies",
+        "ssm:DescribeInstanceInformation",
+        "lambda:GetFunction",
+        "lambda:GetFunctionUrlConfig",
+        "kms:DescribeKey"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadLatestAmiParameter",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:ap-northeast-2::parameter/aws/service/ami-amazon-linux-latest/*"
+    },
+    {
+      "Sid": "CreateTaggedSecurityGroup",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSecurityGroup",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CreateSecurityGroupInVpc",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSecurityGroup",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:vpc/*"
+    },
+    {
+      "Sid": "EgressRulesOnTaggedSecurityGroup",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupEgress"
+      ],
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnCreateOnly",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:ap-northeast-2:*:instance/*",
+        "arn:aws:ec2:ap-northeast-2:*:volume/*",
+        "arn:aws:ec2:ap-northeast-2:*:security-group/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": [
+            "RunInstances",
+            "CreateSecurityGroup",
+            "CreateVolume"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesBoundedInstance",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "ec2:InstanceType": "t3.micro",
+          "ec2:MetadataHttpTokens": "required"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id"
+          ]
+        },
+        "ArnLikeIfExists": {
+          "ec2:InstanceProfile": "arn:aws:iam::*:instance-profile/sg-*"
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesBoundedVolume",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id"
+          ]
+        },
+        "NumericLessThanEquals": {
+          "ec2:VolumeSize": 30
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesTaggedSecurityGroup",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesNetworkParts",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-northeast-2:*:network-interface/*",
+        "arn:aws:ec2:ap-northeast-2:*:subnet/*"
+      ]
+    },
+    {
+      "Sid": "RunInstancesAmazonImageOnly",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-2::image/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:Owner": "amazon"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSgRoleWithBoundary",
+      "Effect": "Allow",
+      "Action": "iam:CreateRole",
+      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id"
+          ]
+        },
+        "ArnLike": {
+          "iam:PermissionsBoundary": "arn:aws:iam::*:policy/sg-start-boundary"
+        }
+      }
+    },
+    {
+      "Sid": "TagSgRole",
+      "Effect": "Allow",
+      "Action": "iam:TagRole",
+      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "AttachOnlySsmCorePolicy",
+      "Effect": "Allow",
+      "Action": "iam:AttachRolePolicy",
+      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Condition": {
+        "ArnEquals": {
+          "iam:PolicyARN": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSgInstanceProfile",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateInstanceProfile",
+        "iam:TagInstanceProfile"
+      ],
+      "Resource": "arn:aws:iam::*:instance-profile/sg-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "AddRoleToSgInstanceProfile",
+      "Effect": "Allow",
+      "Action": "iam:AddRoleToInstanceProfile",
+      "Resource": "arn:aws:iam::*:instance-profile/sg-*"
+    },
+    {
+      "Sid": "PassSgRoleToEc2OrLambdaOnly",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": [
+            "ec2.amazonaws.com",
+            "lambda.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CreateRdsServiceLinkedRoleOnly",
+      "Effect": "Allow",
+      "Action": "iam:CreateServiceLinkedRole",
+      "Resource": "arn:aws:iam::*:role/aws-service-role/rds.amazonaws.com/*",
+      "Condition": {
+        "StringEquals": {
+          "iam:AWSServiceName": "rds.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "DenyAnyInboundOrGroupSwap",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:ModifySecurityGroupRules",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:ModifyNetworkInterfaceAttribute"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyIdentityEscalation",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateUser",
+        "iam:CreateAccessKey",
+        "iam:CreateLoginProfile",
+        "iam:UpdateLoginProfile",
+        "iam:AttachUserPolicy",
+        "iam:PutUserPolicy",
+        "iam:AttachGroupPolicy",
+        "iam:PutGroupPolicy",
+        "iam:AddUserToGroup",
+        "iam:CreateGroup",
+        "iam:CreatePolicy",
+        "iam:CreatePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
