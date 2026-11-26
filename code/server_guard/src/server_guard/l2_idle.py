@@ -3,6 +3,8 @@
 실행: AWS_PROFILE=<프로필> PYTHONPATH=src python -m server_guard.l2_idle [--idle-minutes 5]"""
 from __future__ import annotations
 
+from typing import Any
+
 import argparse
 import time
 from datetime import datetime, timedelta, timezone
@@ -18,12 +20,13 @@ from .pipeline import Pipeline, RuleProposer, ScriptedChannel, messages_markdown
 UTC = timezone.utc
 
 
-def main() -> None:
+def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
+    """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--idle-minutes", type=int, default=5)
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     out = Path("results")
-    aws = session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
+    aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region
     cloud = Boto3Cloud(region, session=session)

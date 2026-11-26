@@ -118,11 +118,12 @@ def render(rows: list[dict[str, str]], region: str, when: datetime, skipped: lis
     return "\n".join(lines)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
+    """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=None, help="기본: results/l2_policy_check<리전 꼬리표>.md")
-    a = ap.parse_args()
-    aws = session_from_env()
+    a = ap.parse_args(argv)
+    aws = aws or session_from_env()
     aws.require_valid()
     s, region = aws.session, aws.region
     snaps = [x["SnapshotId"] for x in s.client("ec2").describe_snapshots(OwnerIds=["self"], Filters=[{"Name": "tag:env", "Values": ["test"]}])["Snapshots"]]

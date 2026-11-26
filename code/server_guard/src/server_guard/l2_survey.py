@@ -65,14 +65,15 @@ def render(s: dict[str, Any], when: datetime) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
+    """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     from .aws_session import result_suffix, session_from_env
     from .boto3_cloud import Boto3Cloud
     ap = argparse.ArgumentParser()
     ap.add_argument("--ids", action="store_true", help="자원 ID도 기록한다(기본은 개수만)")
     ap.add_argument("--out", default=None, help="기본: results/l2_survey.md(서울) 또는 results/l2_survey_<리전>.md")
-    a = ap.parse_args()
-    aws = session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글)
+    a = ap.parse_args(argv)
+    aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글)
     aws.require_valid()
     cloud = Boto3Cloud(aws.region, session=aws.session)
     now = datetime.now(UTC)

@@ -1,0 +1,193 @@
+"""L2 실행기(l2_run_all) 시험 — 실제 AWS를 호출하지 않는다(가짜 STS·가짜 시험 함수).
+
+확인하는 것: 시험 이름·순서 정리, **MFA 코드 한 번으로 한 세션 공유**, 승인 없으면 코드를 묻기 전에 중단, 실제 변경 시험 앞의 확인, 실패·거부·만료 시 이후 시험 중단,
+옵션 전달, 각 시험 스크립트가 세션을 받을 수 있는 형태인지."""
+import argparse
+import inspect
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from server_guard import l2_run_all as r
+from server_guard.aws_session import AwsSession, SessionExpired
+
+ROLE = "arn:aws:iam::123456789012:role/sg-cleanup-test"
+MFA = "arn:aws:iam::123456789012:mfa/sg-tester"
+EXPIRY = datetime(2036, 1, 1, tzinfo=timezone.utc)
+
+
+class FakeSts:
+    def __init__(self):
+        self.calls = []
+
+    def assume_role(self, **kw):
+        self.calls.append(kw)
+        return {"Credentials": {"AccessKeyId": "ASIAFAKE", "SecretAccessKey": "SECRETSECRET", "SessionToken": "TOKEN", "Expiration": EXPIRY}}
+
+
+class Prompt:
+    def __init__(self, value="123456"):
+        self.value, self.calls = value, 0
+
+    def __call__(self):
+        self.calls += 1
+        return self.value
+
+
+def env(monkeypatch, *, role=True):
+    for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SERVER_GUARD_REGION", "ap-southeast-2")
+    if role:
+        monkeypatch.setenv("SERVER_GUARD_ROLE_ARN", ROLE)
+        monkeypatch.setenv("SERVER_GUARD_MFA_SERIAL", MFA)
+
+
+def recorder(names, fail=None):
+    seen, funcs = [], {}
+    for n in names:
+        def f(aws, a, _n=n):
+            seen.append((_n, id(aws)))
+            if _n == fail:
+                raise RuntimeError("boom")
+        funcs[n] = f
+    return seen, funcs
+
+
+# ---- 시험 이름과 순서 ----
+def test_steps_are_normalized_to_the_safe_order_and_defaults_apply():
+    assert r.parse_steps(None) == ("survey", "policy", "demo")
+    assert r.parse_steps("demo, survey") == ("survey", "demo")                 # 입력 순서와 무관하게 읽기 → 변경
+    assert r.parse_steps("idle,leftovers,policy") == ("policy", "leftovers", "idle")
+    for bad in ("nope", "survey,nope", ",", " "):
+        with pytest.raises(r.StepError):
+            r.parse_steps(bad)
+
+
+def test_read_only_steps_never_ask_for_confirmation_and_change_steps_always_do():
+    assert set(r.CHANGES) == {"demo", "leftovers", "idle"}
+    assert "survey" not in r.CHANGES and "policy" not in r.CHANGES
+
+
+# ---- 세션 공유와 승인 ----
+def test_one_mfa_code_creates_one_session_shared_by_every_step(monkeypatch):
+    env(monkeypatch)
+    sts, prompt = FakeSts(), Prompt()
+    seen, funcs = recorder(["survey", "policy", "demo"])
+    code = r.main(["--approve"], token_provider=prompt, sts=sts, confirm=lambda m: True, funcs=funcs)
+    assert code == 0 and prompt.calls == 1 and len(sts.calls) == 1               # MFA 코드 1번, 역할 맡기 1번
+    assert [n for n, _ in seen] == ["survey", "policy", "demo"]
+    assert len({i for _, i in seen}) == 1                                         # 모두 같은 세션 객체
+
+
+def test_without_approval_it_stops_before_the_mfa_prompt(monkeypatch, capsys):
+    env(monkeypatch)
+    sts, prompt = FakeSts(), Prompt()
+    seen, funcs = recorder(["survey", "policy", "demo"])
+    code = r.main([], token_provider=prompt, sts=sts, confirm=lambda m: True, funcs=funcs)
+    assert code == 3 and prompt.calls == 0 and sts.calls == [] and seen == []
+    assert "RealCallNotApproved" in capsys.readouterr().out
+
+
+def test_environment_approval_works_like_the_flag(monkeypatch):
+    env(monkeypatch)
+    monkeypatch.setenv("SERVER_GUARD_ALLOW_REAL_AWS", "1")
+    sts = FakeSts()
+    seen, funcs = recorder(["survey"])
+    assert r.main(["--steps", "survey"], token_provider=Prompt(), sts=sts, funcs=funcs) == 0 and len(sts.calls) == 1
+
+
+def test_list_shows_the_plan_without_any_session_or_code(monkeypatch, capsys):
+    env(monkeypatch)
+    sts, prompt = FakeSts(), Prompt()
+    assert r.main(["--list", "--steps", "survey,demo"], token_provider=prompt, sts=sts) == 0
+    out = capsys.readouterr().out
+    assert "계획:" in out and "통합 흐름" in out and prompt.calls == 0 and sts.calls == []
+
+
+def test_a_wrong_step_name_is_rejected_before_anything_happens(monkeypatch, capsys):
+    env(monkeypatch)
+    prompt = Prompt()
+    assert r.main(["--approve", "--steps", "survey,nope"], token_provider=prompt, sts=FakeSts()) == 2
+    assert prompt.calls == 0 and "모르는 시험" in capsys.readouterr().out
+
+
+# ---- 확인·실패·만료 ----
+class FakeAws:
+    def __init__(self, expires_in=timedelta(hours=1)):
+        self.expires_at = datetime.now(timezone.utc) + expires_in
+
+    def require_valid(self, margin=timedelta(minutes=5)):
+        if self.expires_at - datetime.now(timezone.utc) < margin:
+            raise SessionExpired("곧 만료")
+
+
+def opts(**kw):
+    return argparse.Namespace(**{"encrypted": False, "trail_wait": 900, "idle_minutes": 5, **kw})
+
+
+def test_a_denied_confirmation_stops_the_change_step_and_everything_after_it():
+    seen, funcs = recorder(list(r.STEPS))
+    asked = []
+    res = r.run_steps(("survey", "policy", "demo", "idle"), FakeAws(), opts(), funcs=funcs, confirm=lambda m: (asked.append(m), False)[1])
+    assert [n for n, _ in seen] == ["survey", "policy"]                           # 읽기까지만 실행
+    assert [x.status for x in res] == ["완료", "완료", "건너뜀(확인 거부)", "실행 안 함"]
+    assert len(asked) == 1 and "통합 흐름" in asked[0] and "실제 변경" in asked[0]
+
+
+def test_confirmation_is_asked_for_each_change_step_but_never_for_read_steps():
+    seen, funcs = recorder(list(r.STEPS))
+    asked = []
+    r.run_steps(r.STEPS, FakeAws(), opts(), funcs=funcs, confirm=lambda m: (asked.append(m), True)[1])
+    assert len(asked) == 3 and [n for n, _ in seen] == list(r.STEPS)
+
+
+def test_a_failing_step_stops_the_rest_and_is_reported():
+    seen, funcs = recorder(["survey", "policy", "demo"], fail="policy")
+    res = r.run_steps(("survey", "policy", "demo"), FakeAws(), opts(), funcs=funcs, confirm=lambda m: True)
+    assert [x.status for x in res] == ["완료", "실패", "실행 안 함"] and "RuntimeError" in res[1].detail
+    assert [n for n, _ in seen] == ["survey", "policy"]
+    text = r.summary(res)
+    assert "실패" in text and "실행 안 함" in text
+
+
+def test_a_session_about_to_expire_prevents_the_next_step_from_starting():
+    seen, funcs = recorder(["survey", "policy"])
+    res = r.run_steps(("survey", "policy"), FakeAws(expires_in=timedelta(minutes=3)), opts(), funcs=funcs, confirm=lambda m: True)
+    assert seen == [] and res[0].status == "실패" and "SessionExpired" in res[0].detail and res[1].status == "실행 안 함"
+
+
+def test_main_returns_nonzero_when_any_step_did_not_complete(monkeypatch):
+    env(monkeypatch)
+    seen, funcs = recorder(["survey", "policy", "demo"], fail="survey")
+    assert r.main(["--approve"], token_provider=Prompt(), sts=FakeSts(), confirm=lambda m: True, funcs=funcs) == 1
+    assert [n for n, _ in seen] == ["survey"]
+
+
+# ---- 옵션 전달 ----
+def test_demo_receives_encrypted_and_trail_wait_options(monkeypatch):
+    from server_guard import l2_demo, l2_idle
+    got = {}
+    monkeypatch.setattr(l2_demo, "main", lambda argv=None, aws=None: got.setdefault("demo", (argv, aws)))
+    monkeypatch.setattr(l2_idle, "main", lambda argv=None, aws=None: got.setdefault("idle", (argv, aws)))
+    funcs = r.step_funcs()
+    marker = object()
+    funcs["demo"](marker, opts(encrypted=True, trail_wait=300))
+    funcs["idle"](marker, opts(idle_minutes=7))
+    assert got["demo"] == (["--encrypted", "--trail-wait", "300"], marker)
+    assert got["idle"] == (["--idle-minutes", "7"], marker)
+
+
+def test_demo_without_encrypted_has_no_encrypted_flag(monkeypatch):
+    from server_guard import l2_demo
+    calls = []
+    monkeypatch.setattr(l2_demo, "main", lambda argv=None, aws=None: calls.append(argv))
+    r.step_funcs()["demo"](object(), opts(encrypted=False, trail_wait=900))
+    assert calls == [["--trail-wait", "900"]]
+
+
+@pytest.mark.parametrize("module", ["l2_survey", "l2_policy_check", "l2_demo", "l2_idle", "l2_leftovers"])
+def test_every_step_script_can_take_a_shared_session_and_arguments(module):
+    mod = __import__(f"server_guard.{module}", fromlist=["main"])
+    params = inspect.signature(mod.main).parameters
+    assert list(params) == ["argv", "aws"] and all(p.default is None for p in params.values())
