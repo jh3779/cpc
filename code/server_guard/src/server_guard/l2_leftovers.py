@@ -44,7 +44,7 @@ MAX_STREAM_PAGES = 5                    # 스트림 목록은 한 쪽에 50개 �
 
 
 def _holds_only_recent_data(logs: Any, name: str, now: datetime) -> tuple[bool, str]:
-    """이 그룹에 **7일보다 오래된 기록이 없는지** 스트림의 첫 기록 시각으로 확인한다(없으면 스트림 생성 시각). 빈 그룹·7일 이내 기록만 있으면 True.
+    """이 그룹에 **7일보다 오래된 기록이 없는지** 스트림의 첫 기록 시각(`firstEventTimestamp`)으로 확인한다. 스트림이 없거나 모두 7일 이내면 True. 첫 기록 시각이 없는 스트림이 하나라도 있으면 False.
     7일로 줄여도 **그 시점에 지워질 기록이 없다** — 다른 주체가 같은 순간에 값을 정하는 경합이 나도 기존 기록은 사라지지 않는다(자동 리뷰: 재조회와 쓰기 사이의 틈).
     저장 용량(`storedBytes`)은 갱신이 늦어 '비었다'는 근거로 쓰지 않는다. 시각을 알 수 없거나 너무 많으면 안전하지 않은 것으로 본다."""
     if now.tzinfo is None:
@@ -57,9 +57,9 @@ def _holds_only_recent_data(logs: Any, name: str, now: datetime) -> tuple[bool, 
             kw["nextToken"] = token
         resp = logs.describe_log_streams(**kw)
         for st in resp.get("logStreams", []):
-            ts = st.get("firstEventTimestamp", st.get("creationTime"))
+            ts = st.get("firstEventTimestamp")                      # 스트림 생성 시각으로 대체하지 않는다 — 생성 시각은 그 안에 든 기록의 시각이 아니다(자동 리뷰)
             if ts is None:
-                return False, "stream_time_unknown"
+                return False, "first_event_time_unknown"
             if ts < cutoff_ms:
                 return False, "older_than_7_days"
         token = resp.get("nextToken")

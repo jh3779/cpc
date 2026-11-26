@@ -198,9 +198,13 @@ def test_a_stream_without_any_timestamp_is_treated_as_unsafe():
     assert logs.put_calls == [] and problems == [] and audit.entries[-1]["code"] == "retention_older_data_protected"
 
 
-def test_the_stream_creation_time_is_used_when_the_first_event_time_is_missing():
-    assert _put_calls(Logs(streams={"/a": [stream(created_ms_ago=2 * DAY_MS)]})) == [("/a", 7)]
-    assert _put_calls(Logs(streams={"/a": [stream(created_ms_ago=8 * DAY_MS)]})) == []
+def test_a_stream_without_a_first_event_time_is_never_judged_by_its_creation_time():
+    """자동 리뷰: 스트림 생성 시각은 그 안에 든 기록의 시각이 아니다(생성은 이틀 전이어도 10일 전 시각의 기록이 들어 있을 수 있다). 모르는 값을 다른 값으로 대체하지 않는다."""
+    for ago in (2 * DAY_MS, 8 * DAY_MS):
+        logs = Logs(streams={"/a": [stream(created_ms_ago=ago)]})
+        lines, problems, audit, _ = run([lg("/a", None)], logs)
+        assert logs.put_calls == [] and problems == [], ago
+        assert audit.entries[-1]["code"] == "retention_older_data_protected" and audit.entries[-1]["details"]["reason"] == "first_event_time_unknown"
 
 
 def _put_calls(logs):
