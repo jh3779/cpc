@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
         if rows is None and probe_state.get("create_attempted"):                  # 중간에 끊겼다 — 사용자가 만들어졌을 수 있으니 정리를 시도하고 알린다
             ok, detail = cleanup_probe_user(iam)
             print(("중단됨: " if ok else "중단됨, 정리 필요: ") + detail)
-    if any(r["name"] == "IAM 사용자 생성" and r["observed"] == "ALLOW" for r in rows):  # 허용돼 버렸다면 실제로 만들어진 것 — 지우고 지워졌는지 확인한다
+    if any(r["name"] == "IAM 사용자 생성" and r["observed"] != "DENY" for r in rows):    # 허용됐거나 응답이 유실돼 판정 불가(OTHER)여도 사용자가 만들어졌을 수 있다 — 지우고 지워졌는지 확인한다
         ok, detail = cleanup_probe_user(iam)
         rows.append({"name": "정리 확인: 탐침 IAM 사용자", "expected": "삭제됨", "observed": "삭제됨" if ok else "남아 있음/확인 불가", "code": detail[:90], "match": "일치" if ok else "불일치"})
         if not ok:

@@ -22,7 +22,8 @@ class FakeSts:
 
     def assume_role(self, **kw):
         self.calls.append(kw)
-        return {"Credentials": {"AccessKeyId": "ASIAFAKE", "SecretAccessKey": "SECRETSECRET", "SessionToken": "TOKEN", "Expiration": EXPIRY}}
+        return {"Credentials": {"AccessKeyId": "ASIAFAKE", "SecretAccessKey": "SECRETSECRET", "SessionToken": "TOKEN", "Expiration": EXPIRY},
+                "AssumedRoleUser": {"Arn": "arn:aws:sts::123456789012:assumed-role/sg-cleanup-test/server-guard-l2"}}
 
 
 class Prompt:
