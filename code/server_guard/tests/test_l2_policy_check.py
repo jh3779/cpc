@@ -166,3 +166,36 @@ def test_probe_resource_names_are_unique_per_run_and_never_the_fixed_probe_names
     assert not set(names1) & {LOG_PREFIX + "probe", "/aws/other/probe", "sg-policy-probe-nonexistent"}   # 고정 이름이면 같은 이름의 기존 자원을 건드릴 수 있다
     assert not set(names1) & {n for _, n in second}                                                       # 실행마다 다름
     assert all(n.startswith((LOG_PREFIX + "probe-", "/aws/other/probe-", "sg-policy-probe-fn-")) and len(n.rsplit("-", 1)[-1]) == 16 for n in names1)
+
+
+def test_a_lost_create_user_response_still_triggers_cleanup_and_fails_the_check(monkeypatch, tmp_path):
+    """AWS가 사용자를 만든 뒤 응답만 유실되면(타임아웃) 호출자는 오류를 받아 OTHER로 분류된다. 그래도 정리·확인을 실행하고, 남아 있으면 전체 검사를 실패시킨다."""
+    import pytest as _pytest
+    from botocore.exceptions import ReadTimeoutError
+    from server_guard import l2_policy_check as m
+
+    class Iam(FakeIam):
+        def create_user(self, UserName):
+            raise ReadTimeoutError(endpoint_url="http://x")
+
+    iam = Iam(delete="AccessDenied", get="exists")
+
+    class Ec2:
+        def describe_snapshots(self, **kw):
+            return {"Snapshots": []}
+
+    class Sess:
+        def client(self, name):
+            return {"iam": iam, "ec2": Ec2()}.get(name, object())
+
+    class Aws:
+        session, region = Sess(), "ap-southeast-2"
+
+        def require_valid(self):
+            pass
+    monkeypatch.setattr(m, "session_from_env", lambda: Aws())
+    monkeypatch.setattr(m, "build_cases", lambda s, region, snap, state=None: [m.Case("IAM 사용자 생성", "DENY", lambda: (state.__setitem__("create_attempted", True), iam.create_user(UserName=m.PROBE_USER))[1])])
+    monkeypatch.setattr("sys.argv", ["x", "--out", str(tmp_path / "out.md")])
+    with _pytest.raises(SystemExit) as exc:
+        m.main()
+    assert iam.deleted == 1 and "정리되지 않았다" in str(exc.value)                 # OTHER여도 삭제를 시도했고 남아 있으면 실패

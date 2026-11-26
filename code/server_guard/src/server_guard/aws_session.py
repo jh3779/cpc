@@ -7,7 +7,8 @@
 - **키·MFA 코드는 이 모듈이 읽거나 저장하거나 출력하지 않는다.** 액세스 키는 프로파일(`SERVER_GUARD_AWS_PROFILE`)에서 boto3가 읽고, MFA 코드는
   실행할 때 사람이 입력한다(환경 변수·파일·인자로 받지 않는다). 임시 자격은 `AwsSession.session` 안에만 있고 `repr`에도 나오지 않는다.
 - **실제 AWS 호출 승인**: 이 세션으로 실제 AWS를 호출하게 되므로 소유자의 명시 승인(DEC-006)이 있어야 한다. 승인 표시(`SERVER_GUARD_ALLOW_REAL_AWS=1` 또는
-  `allow_real_calls=True`)가 없으면 **역할을 맡는지와 관계없이**(역할 설정이 빠진 실수도 포함) 세션을 만들기 전, MFA 코드를 묻기 전에 중단한다.
+  `allow_real_calls=True`)가 없으면 세션을 만들기 전, MFA 코드를 묻기 전에 중단한다.
+- **역할·MFA 필수, 계정 확인**: 역할 ARN과 MFA 시리얼이 없으면 기본 AWS 자격으로 실행하지 않고 중단한다. 역할을 맡은 뒤에는 돌려받은 계정이 역할 ARN의 계정과 같은지 확인한다.
 """
 from __future__ import annotations
 
@@ -108,23 +109,27 @@ class AwsSession:
             raise SessionExpired(f"임시 자격이 곧 만료된다({self.expires_at}) — 다시 MFA 인증으로 세션을 만든다")
 
 
+def _account_of(arn: str) -> str:
+    """ARN의 계정 번호 칸(다섯째). 형식이 아니면 빈 문자열."""
+    parts = arn.split(":")
+    return parts[4] if len(parts) > 5 and parts[4].isascii() and parts[4].isdigit() else ""
+
+
 def _prompt_token() -> str:
     return getpass.getpass("MFA 코드(6자리, 화면에 보이지 않음): ")
 
 
 def create_session(config: SessionConfig, *, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
                    allow_real_calls: bool | None = None, env: Mapping[str, str] | None = None) -> AwsSession:
-    """세션을 만든다. **승인 표시가 없으면 역할 유무와 상관없이 먼저 중단한다**(역할 설정을 빠뜨려 승인 없이 프로파일 자격으로 실제 호출이 나가는 것을 막는다).
-    승인 뒤 역할이 없으면 프로파일 세션만, 있으면 MFA로 역할을 맡은 임시 자격 세션을 만든다. `sts`는 시험용(가짜 클라이언트)이다."""
+    """실제 AWS 호출용 세션을 만든다. 순서: ① **승인 표시** 없으면 중단 ② **역할 ARN·MFA 시리얼이 모두 있어야 한다**(기본 프로파일 자격으로는 만들지 않는다 —
+    잘못된 계정의 자원을 건드리는 것을 막는다) ③ MFA로 역할을 맡고, 돌려받은 **계정이 역할 ARN의 계정과 같은지 확인**한 뒤 임시 자격 세션을 돌려준다.
+    `sts`는 시험용(가짜 클라이언트)이다."""
     env = os.environ if env is None else env
     approved = allow_real_calls if allow_real_calls is not None else env.get(ENV_ALLOW_REAL) == "1"
     if not approved:
         raise RealCallNotApproved(f"이 세션은 실제 AWS 호출로 이어진다 — 소유자의 명시 승인(DEC-006) 뒤 {ENV_ALLOW_REAL}=1(또는 --approve)로 실행한다")
-    if config.role_arn is None:
-        return AwsSession(boto3.Session(profile_name=config.profile, region_name=config.region), config.region)
-
-    if not config.mfa_serial:
-        raise SessionConfigError(f"역할을 맡으려면 MFA 시리얼({ENV_MFA_SERIAL})이 필요하다 — 시험 역할은 MFA를 요구한다")
+    if not config.role_arn or not config.mfa_serial:
+        raise SessionConfigError(f"실제 AWS 호출 세션에는 {ENV_ROLE_ARN}·{ENV_MFA_SERIAL} 설정(시험 계정의 MFA 역할)이 필요하다 — 기본 AWS 자격으로는 실행하지 않는다")
     if not _ROLE_ARN.fullmatch(config.role_arn) or not _MFA_SERIAL.fullmatch(config.mfa_serial):
         raise SessionConfigError("역할 ARN 또는 MFA 시리얼 형식이 올바르지 않다")
 
@@ -142,6 +147,9 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
     except BotoCoreError as exc:
         raise SessionConfigError(f"역할 맡기 실패: {type(exc).__name__}") from None
     creds = resp["Credentials"]
+    role_account, assumed_account = _account_of(config.role_arn), _account_of(resp.get("AssumedRoleUser", {}).get("Arn", ""))
+    if not role_account or role_account != assumed_account:      # 맡은 역할의 계정이 기대한 계정과 다르면 임시 자격을 쓰지 않고 중단한다
+        raise SessionConfigError("역할 맡기 결과의 계정이 역할 ARN의 계정과 다르다 — 설정을 확인한다")
     session = boto3.Session(aws_access_key_id=creds["AccessKeyId"], aws_secret_access_key=creds["SecretAccessKey"],
                             aws_session_token=creds["SessionToken"], region_name=config.region)
     return AwsSession(session, config.region, creds.get("Expiration"), config.role_arn)

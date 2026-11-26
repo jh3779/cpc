@@ -20,15 +20,17 @@ EXPIRY = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
 
 
 class FakeSts:
-    def __init__(self, error: Exception | None = None):
+    def __init__(self, error: Exception | None = None, assumed_arn: str = "arn:aws:sts::123456789012:assumed-role/sg-cleanup-test/server-guard-l2"):
         self.calls: list[dict] = []
         self.error = error
+        self.assumed_arn = assumed_arn
 
     def assume_role(self, **kw):
         self.calls.append(kw)
         if self.error:
             raise self.error
-        return {"Credentials": {"AccessKeyId": "ASIAFAKEFAKEFAKE", "SecretAccessKey": SECRET, "SessionToken": "TOKENVALUE", "Expiration": EXPIRY}}
+        return {"Credentials": {"AccessKeyId": "ASIAFAKEFAKEFAKE", "SecretAccessKey": SECRET, "SessionToken": "TOKENVALUE", "Expiration": EXPIRY},
+                "AssumedRoleUser": {"Arn": self.assumed_arn}}
 
 
 def cfg(**over):
@@ -102,11 +104,24 @@ def test_module_never_reads_the_mfa_code_or_keys_from_the_environment():
 
 
 # ---- 역할이 없으면 호출하지 않는다 ----
-def test_session_without_a_role_makes_no_sts_call():
-    sts = FakeSts()
-    s = create_session(SessionConfig("ap-southeast-2"), sts=sts, token_provider=Prompt(), allow_real_calls=True)
-    assert s.region == "ap-southeast-2" and s.expires_at is None and s.role_arn is None
-    assert s.session.region_name == "ap-southeast-2" and sts.calls == []
+def test_even_when_approved_a_session_needs_the_role_and_mfa_settings_and_never_uses_default_credentials(monkeypatch):
+    """승인했어도 역할 ARN·MFA 시리얼이 없으면 기본 AWS 자격으로 세션을 만들지 않는다(자동 리뷰: 잘못된 프로파일 계정의 자원을 건드릴 수 있음)."""
+    built = []
+    monkeypatch.setattr(aws.boto3, "Session", lambda *a, **k: built.append(1))
+    sts, prompt = FakeSts(), Prompt()
+    for c in (SessionConfig("ap-southeast-2"), cfg(role_arn=None), cfg(mfa_serial=None)):
+        with pytest.raises(SessionConfigError, match="MFA 역할|MFA"):
+            create_session(c, sts=sts, token_provider=prompt, allow_real_calls=True)
+    assert built == [] and sts.calls == [] and prompt.calls == 0
+
+
+def test_the_assumed_role_account_must_match_the_role_arn_account():
+    """역할을 맡은 결과의 계정이 역할 ARN의 계정과 다르면 임시 자격을 쓰지 않는다."""
+    for bad in ("arn:aws:sts::999999999999:assumed-role/sg-cleanup-test/server-guard-l2", "", "not-an-arn"):
+        with pytest.raises(SessionConfigError, match="계정"):
+            create_session(cfg(), sts=FakeSts(assumed_arn=bad), token_provider=Prompt(), allow_real_calls=True)
+    s = create_session(cfg(), sts=FakeSts(), token_provider=Prompt(), allow_real_calls=True)
+    assert s.role_arn == ROLE
 
 
 # ---- 역할 맡기 ----
@@ -199,13 +214,15 @@ def test_session_from_env_uses_the_environment_settings(monkeypatch):
     assert s.region == "ap-southeast-2" and sts.calls[0]["RoleArn"] == ROLE
 
 
-def test_session_from_env_without_role_settings_does_not_call_aws(monkeypatch):
+def test_session_from_env_without_role_settings_stops_even_when_approved(monkeypatch):
     for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv("SERVER_GUARD_ALLOW_REAL_AWS", "1")                              # 승인은 역할 유무와 무관하게 필요하다
+    monkeypatch.setenv("SERVER_GUARD_ALLOW_REAL_AWS", "1")
+    monkeypatch.setattr(aws.boto3, "Session", lambda *a, **k: pytest.fail("역할 설정 없이 세션을 만들었다"))
     sts, prompt = FakeSts(), Prompt()
-    s = session_from_env(token_provider=prompt, sts=sts)
-    assert s.region == "ap-northeast-2" and sts.calls == [] and prompt.calls == 0
+    with pytest.raises(SessionConfigError):
+        session_from_env(token_provider=prompt, sts=sts)
+    assert sts.calls == [] and prompt.calls == 0
 
 
 def test_result_file_names_never_collide_with_the_seoul_records():
