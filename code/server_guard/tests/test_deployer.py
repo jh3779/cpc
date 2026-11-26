@@ -481,3 +481,127 @@ def test_with_a_shared_run_id_the_same_concurrency_would_be_ambiguous_so_the_uni
     appr = make_approval(b, request_id="req-b", approver="owner", policy_version=world.policy_version)
     res, _ = deploy(world, b, cloud, approval=appr, policy=ProvisionPolicy())
     assert res.status == "CREATED" and res.created == made                                                     # 구분할 수 없어 A의 서버를 B의 결과로 본다 — 그래서 run_id는 배포마다 달라야 한다
+
+
+# ---- 자동 리뷰(#53 3차): 프로세스가 중간에 죽어도(재시작) 중복 생성 없이 확정한다 — S0 C2 ----
+class Crash(BaseException):
+    """프로세스가 죽은 것을 흉내 낸다(실행 코드가 잡는 클라우드 오류가 아니므로 그대로 밖으로 나간다)."""
+
+
+class CrashingCloud:
+    """`mode="after"`: 클라우드에 반영된 직후 죽는다(응답·기록을 못 받음). `mode="before"`: 요청을 보내기 전에 죽는다."""
+    def __init__(self, cloud, at: int, mode: str) -> None:
+        self.cloud, self.at, self.mode, self.n = cloud, at, mode, 0
+
+    def __getattr__(self, name):
+        return getattr(self.cloud, name)
+
+    def create(self, spec):
+        self.n += 1
+        if self.mode == "before" and self.n == self.at:
+            raise Crash()
+        rid = self.cloud.create(spec)
+        if self.mode == "after" and self.n == self.at:
+            raise Crash()
+        return rid
+
+
+def _made(world: World):
+    """만들어진 서버·로그 그룹의 종류 목록(모의 환경은 서버를 만들 때 데이터 볼륨도 함께 만들므로 볼륨은 세지 않는다)."""
+    return sorted(r.kind for r in world.fake.list_inventory() if r.kind in ("instance", "log_group"))
+
+
+def _simple_design():
+    return {"project": "todo-app", "ttl_days": 7,
+            "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False}},
+                          {"kind": "log_group", "params": {"retention_days": 14}}]}
+
+
+def _prepared(world: World, run_id="aaaa1111"):
+    prep = prepare_deployment(profile(), _simple_design(), now=world.clock.now(), owner="a", purpose="p", run_id=run_id)
+    assert prep.ok
+    return prep.deployment, make_approval(prep.deployment, request_id=f"req-{run_id}", approver="owner", policy_version=world.policy_version)
+
+
+def _run(world: World, dep, appr, cloud, intents):
+    return run_deployment(dep, cloud=cloud, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, now=world.clock.now(),
+                          policy_version=world.policy_version, approvers=world.approvers, intents=intents)
+
+
+def _restored(intents):
+    from server_guard.provision import CreateIntentLog
+    return CreateIntentLog.from_list(intents.to_list())                    # 디스크에 적었다가 다시 읽은 것처럼 직렬화를 거친다
+
+
+def test_a_restart_after_the_first_resource_landed_confirms_it_and_never_creates_it_again(world: World):
+    from server_guard.deployer import resume_deployment
+    from server_guard.provision import CreateIntentLog
+    dep, appr = _prepared(world)
+    intents = CreateIntentLog()
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="after"), intents)
+    assert _made(world) == ["instance"]                                                   # 서버는 이미 만들어졌다(기록은 못 남김)
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
+    assert res.status == "PARTIAL" and len(res.created) == 1 and res.missing == [1] and res.unknown == []
+    assert _made(world) == ["instance"]                                                   # 확정만 하고 다시 만들지 않는다
+
+
+def test_a_restart_after_every_resource_landed_reports_created(world: World):
+    from server_guard.deployer import resume_deployment
+    from server_guard.provision import CreateIntentLog
+    dep, appr = _prepared(world)
+    intents = CreateIntentLog()
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=2, mode="after"), intents)
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
+    assert res.status == "CREATED" and len(res.created) == 2 and res.missing == []
+    assert _made(world) == ["instance", "log_group"]                                       # 중복 없이 각 1개
+
+
+def test_a_restart_before_the_request_was_sent_finds_nothing_created(world: World):
+    from server_guard.deployer import resume_deployment
+    from server_guard.provision import CreateIntentLog
+    dep, appr = _prepared(world)
+    intents = CreateIntentLog()
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), intents)
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
+    assert res.status == "NOT_CREATED" and res.created == [] and res.missing == [0, 1]
+    assert world.fake.list_inventory() == []
+
+
+def test_a_restart_never_guesses_when_the_resource_list_cannot_be_read(world: World):
+    from server_guard.deployer import resume_deployment
+    from server_guard.provision import CreateIntentLog
+    dep, appr = _prepared(world)
+    intents = CreateIntentLog()
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="after"), intents)
+    flaky = DesignCloud(world, fail_list_on=1)                                           # 첫 목록 조회가 실패하는 클라우드
+    res = resume_deployment(dep.plan.plan_id, cloud=flaky, intents=_restored(intents))
+    assert res.status == "UNKNOWN" and res.unknown == [0] and res.created == []         # 못 읽었으면 "만들어지지 않았다"고 추정하지 않는다
+
+
+def test_resume_does_not_claim_a_resource_that_belongs_to_another_deployment(world: World):
+    from server_guard.deployer import resume_deployment
+    from server_guard.provision import CreateIntentLog
+    dep_a, appr_a = _prepared(world, "aaaa1111")
+    ok = _run(world, dep_a, appr_a, world.cloud, CreateIntentLog())
+    assert ok.status == "CREATED"
+    dep_b, appr_b = _prepared(world, "bbbb2222")
+    intents_b = CreateIntentLog()
+    with pytest.raises(Crash):
+        _run(world, dep_b, appr_b, CrashingCloud(world.cloud, at=1, mode="before"), intents_b)
+    res = resume_deployment(dep_b.plan.plan_id, cloud=world.cloud, intents=_restored(intents_b))
+    assert res.status == "NOT_CREATED" and res.created == []                             # A의 서버·로그 그룹을 B의 것으로 오인하지 않는다
+
+
+def test_a_completed_run_is_confirmed_from_its_own_record(world: World):
+    from server_guard.deployer import resume_deployment
+    from server_guard.provision import CreateIntentLog
+    dep, appr = _prepared(world)
+    intents = CreateIntentLog()
+    done = _run(world, dep, appr, world.cloud, intents)
+    assert done.status == "CREATED"
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
+    assert res.status == "CREATED" and res.created == done.created and res.missing == []
