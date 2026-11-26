@@ -7,8 +7,13 @@ LLM은 이 경로에 없다. 인식·계획·판정은 모두 결정적 코드�
 """
 from __future__ import annotations
 
+import copy
+import hashlib
+import hmac
+import json
+import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
@@ -103,8 +108,110 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
     return ProvisionPlan(plan_id, req.template_id, name, tags, specs, now)
 
 
-def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_at: datetime) -> str:
-    """승인 요청 메시지: 무엇을 만들고 언제까지 쓰고 누가 책임지는가. 비용 금액은 단가를 확인하지 못해 싣지 않는다(⬜)."""
+# ---------- 2-1. 승인 내용 지문 (S0 3절) ----------
+DIGEST_CODE_LEN = 8        # 승인 메시지에 보이는 확인 코드 길이(지문 앞 8자리)
+_DIGEST_FORMAT = re.compile(r"[0-9a-f]{64}")      # 정상 지문 = 소문자 16진수 64자리(SHA-256). 이 형식이 아니면 비교·기록 전에 거부한다
+
+
+def _jsonable(obj: Any, *, drop_reason: bool = False) -> Any:
+    """지문 계산용으로 값을 JSON 가능한 형태로 바꾼다. 모르는 형은 **조용히 문자열로 바꾸지 않고 거부**한다(내용이 지문에서 빠지는 것을 막음).
+    drop_reason=True면 모든 깊이의 `reason` 키를 뺀다(LLM 서술은 감사 기록용 값이지 실행 내용이 아님)."""
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return {f.name: _jsonable(getattr(obj, f.name), drop_reason=drop_reason) for f in fields(obj)
+                if not (drop_reason and f.name == "reason")}
+    if isinstance(obj, dict):
+        if any(type(k) is not str for k in obj):                        # `1`과 `"1"`처럼 문자열로 바꾸면 서로 다른 키가 하나로 합쳐져 값이 지문에서 사라진다 → 정확한 문자열 키만 받는다
+            raise TypeError("plan_digest: 딕셔너리 키는 문자열이어야 한다")
+        return {k: _jsonable(v, drop_reason=drop_reason) for k, v in obj.items() if not (drop_reason and k == "reason")}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v, drop_reason=drop_reason) for v in obj]
+    if isinstance(obj, (set, frozenset)):
+        return sorted((_jsonable(v, drop_reason=drop_reason) for v in obj), key=lambda x: json.dumps(x, sort_keys=True))
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    if isinstance(obj, date):
+        return obj.isoformat()
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    if isinstance(obj, float):
+        if math.isfinite(obj):                                          # 유한한 실수는 JSON 표기(repr)가 정해져 있어 지문에 넣을 수 있다. NaN·무한대는 표준 JSON이 아니고 NaN은 자기 자신과 다르다 → 거부
+            return obj
+        raise TypeError("plan_digest: 유한하지 않은 실수(NaN·무한대)")
+    raise TypeError(f"plan_digest: 정규화할 수 없는 값 {type(obj).__name__}")
+
+
+def plan_digest(plan: ProvisionPlan, *, profile: Any = None, design: Any = None) -> str:
+    """승인에 묶는 내용 지문: SHA-256(정규화한 {프로젝트 특성, 설계서, 최종 계획}). 정규화는 키 정렬·공백 없는 JSON이다.
+    계획(plan)은 자원 목록·태그·인자를 전부 포함하고(실행되는 내용이므로 어느 것도 빼지 않는다), 설계서(design)에서만 `reason`을 뺀다.
+    profile·design은 아직 없는 단계에서는 None이며, 한 번 넣어 승인했다면 실행 직전에도 같은 값을 넣어야 같은 지문이 나온다."""
+    body = {"profile": _jsonable(profile), "design": _jsonable(design, drop_reason=True), "plan": _jsonable(plan)}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    try:
+        data = canonical.encode("utf-8")
+    except UnicodeEncodeError as e:                                     # 짝 없는 서로게이트 등 UTF-8로 쓸 수 없는 문자열 → 정규화할 수 없는 값으로 취급
+        raise TypeError("plan_digest: UTF-8로 인코딩할 수 없는 문자열") from e
+    return hashlib.sha256(data).hexdigest()
+
+
+def _snapshot(value: Any) -> Any:
+    """검사와 실행이 **같은 내용**을 쓰도록 독립된 복사본을 만든다(TOCTOU 방지). 계획·설계서는 가변이라, 지문 검사 뒤 외부 조회(list_inventory 등)
+    동안 호출자가 바꾸면 승인하지 않은 자원이 생성될 수 있다. 판정과 생성은 이 복사본만 쓴다."""
+    return copy.deepcopy(value)
+
+
+def _audit_digest(approval: Approval | None) -> str | None:
+    """감사 기록에는 형식 검사를 통과한 지문만 남긴다(깨진 값이 기록·직렬화를 망가뜨리지 않게)."""
+    d = approval.plan_digest if approval else None
+    return d if isinstance(d, str) and _DIGEST_FORMAT.fullmatch(d) else None
+
+
+_ID_FORMAT = re.compile(r"[A-Za-z0-9._:\-]{1,128}")   # 계획 ID·요청 ID 형식: ASCII 문자·숫자와 . _ : - 만, 128자 이하(경계에서 한 번 검증, 이스케이프에 의존하지 않는다)
+
+
+def _audit_request_id(approval: Approval | None) -> str:
+    """감사 기록용 요청 ID. **승인이 없으면 빈 문자열**(형식 검사·해시를 거치지 않는다 — 안 그러면 승인 없음이 늘 같은 가짜 ID `invalid-id:…`로 남는다)."""
+    return "" if approval is None else _audit_text(approval.request_id)
+
+
+def _audit_gate_decision(audit: AuditLog, d: Decision, approval: Approval | None, plan_id: Any) -> tuple[str, str]:
+    """생성 판정 감사 기록 한 건을 남긴다(모든 거부·허용 경로가 같은 필드를 쓰도록 한 곳에 둔다). 반환: (감사용 요청 ID, 감사용 계획 ID)."""
+    rid, pid = _audit_request_id(approval), _audit_text(plan_id)
+    audit.append("gate_decision", request_id=rid, resource_id=pid, code=d.code,
+                 details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
+                          "plan_digest": _audit_digest(approval), "approval_resource_id": _audit_approval_target(approval)})
+    return rid, pid
+
+
+def _audit_approval_target(approval: Approval | None) -> str | None:
+    """감사 기록용 승인 대상 ID(비정상 값은 해시로). 승인이 없으면 None."""
+    return None if approval is None else _audit_text(getattr(approval, "resource_id", ""))
+
+
+def _audit_text(value: Any) -> str:
+    """감사 기록에 싣는 식별자. 형식이 맞으면 그대로(조회가 원래 ID로 된다), 맞지 않으면(비정상 유니코드·백슬래시·길이 초과 등) 원문 대신
+    `invalid-id:<원문의 SHA-256 앞 16자리>`를 남긴다 — 변조된 값이 감사 직렬화를 깨거나 다른 ID와 합쳐지는 것을 막고, 같은 원문은 같은 값으로 남아 대조할 수 있다."""
+    s = value if isinstance(value, str) else str(value)
+    if _ID_FORMAT.fullmatch(s):
+        return s
+    return "invalid-id:" + hashlib.sha256(s.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _safe_snapshot(plan: Any, profile: Any, design: Any) -> tuple[Any, Any, Any] | None:
+    """복사본을 만든다. 복사할 수 없는 값(잠금·열린 핸들 등)이 끼어 있으면 None — 예외로 새지 않고 호출자가 `digest_uncomputable`로 거부한다."""
+    try:
+        return _snapshot(plan), _snapshot(profile), _snapshot(design)
+    except Exception:
+        return None
+
+
+def digest_code(digest: str) -> str:
+    """승인 메시지에 보여 주는 짧은 확인 코드(지문 앞 8자리). 사람이 같은 계획인지 알아보는 용도이며 검증에는 전체 지문을 쓴다."""
+    return digest[:DIGEST_CODE_LEN]
+
+
+def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_at: datetime, digest: str | None = None) -> str:
+    """승인 요청 메시지: 무엇을 만들고 언제까지 쓰고 누가 책임지는가. 비용 금액은 단가를 확인하지 못해 싣지 않는다(⬜).
+    digest를 주면 확인 코드(앞 8자리)를 함께 보여 준다."""
     lines = []
     for s in plan.specs:
         extra = ", ".join(f"{k}={v}" for k, v in s.params.items())
@@ -121,8 +228,10 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
             conf.append("함수 URL " + ("공개" if sp.params.get("url_auth") == "NONE" else "인증 필요"))
         elif sp.kind == "log_group" and sp.params.get("retention_days"):
             conf.append(f"로그 보존 {sp.params['retention_days']}일")
+    code_line = f"확인 코드: {digest_code(digest)} (같은 계획인지 알아보는 코드, 계획이 바뀌면 달라집니다)\n" if digest else ""
     return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {TEMPLATE_TITLES.get(plan.template_id, plan.template_id)}\n"
             f"구성: {' · '.join(conf)}\n"
+            f"{code_line}"
             f"만들 것:\n" + "\n".join(lines) + "\n"
             f"책임: owner={t.get('owner')} · 용도: {t.get('purpose')} · 사용 기한: {t.get('expires')}\n"
             f"조치: 생성(기한이 지나면 정리 흐름이 삭제 승인을 다시 묻습니다) · 예상 비용: 확인 전(⬜) — 켜 두는 동안 비용이 발생할 수 있습니다\n"
@@ -140,17 +249,75 @@ class ProvisionPolicy:
     log_prefix: str = LOG_PREFIX
 
 
+# 백엔드가 정수로 바꿔 쓰는 실행 인자(자원 종류 → {인자: (최솟값, 최댓값)}). 어댑터는 `int(값)`으로 자르고 0은 "없음"으로 읽으므로
+# 8.9는 8GB가 되고 0은 볼륨이 생략된다 — 승인한 값과 만든 값이 달라지지 않게, 이 인자는 **정확히 int이고 허용 범위 안**일 때만 통과시킨다.
+# 범위는 S0 3절의 설계서 허용 값(데이터 볼륨 1~30GB, 로그 보존 1~14일)이다. 값이 필요 없으면 인자를 **생략**한다(None도 생략으로 본다, 0은 쓰지 않는다).
+INTEGER_PARAMS: dict[str, dict[str, tuple[int, int | None]]] = {
+    "instance": {"data_volume_gb": (1, 30)}, "volume": {"size_gb": (1, 30)},
+    "log_group": {"retention_days": (1, 14)}, "function": {"reserved_concurrency": (0, None)},
+}
+
+
+def _bad_integer_param(spec: ResourceSpec) -> tuple[str, str] | None:
+    """정수여야 하는 실행 인자가 어긋나면 (거부 사유, `종류.인자`)를 돌려준다. 정확한 int가 아니면 `bad_param_type`, 범위 밖이면 `bad_param_range`."""
+    for key, (low, high) in INTEGER_PARAMS.get(spec.kind, {}).items():
+        value = spec.params.get(key)
+        if value is None:
+            continue
+        if type(value) is not int:
+            return "bad_param_type", f"{spec.kind}.{key}"
+        if value < low or (high is not None and value > high):
+            return "bad_param_range", f"{spec.kind}.{key}"
+    return None
+
+
 def _deny(code: str, *reasons: str) -> Decision:
     return Decision(Verdict.DENY, code, tuple(reasons) or (code,))
+
+
+def _check_digest(approval: Approval, plan: ProvisionPlan, profile: Any, design: Any) -> Decision | None:
+    """생성 승인의 내용 지문 검사(S0 3절). 통과하면 None, 아니면 거부 판정을 돌려준다.
+    - 지문이 없거나(None) 문자열이 아니거나 비어 있으면 `approval_digest_missing` — **지문이 있을 때만 비교하는 조건부 검사는 금지**(plan_id만 맞춘 승인으로 바뀐 계획이 실행되는 경로)
+    - 실행 직전에 다시 계산한 값과 다르면 `design_not_in_plan`(자원 추가·값 변경·태그 변경·다른 설계서 모두)"""
+    saved = approval.plan_digest
+    if not isinstance(saved, str) or not saved.strip():
+        return _deny("approval_digest_missing", "approval_digest_missing")
+    if not _DIGEST_FORMAT.fullmatch(saved):                            # 형식이 틀린 값(비정상 유니코드 포함)은 인코딩·비교에 닿기 전에 구조화된 거부
+        return _deny("design_not_in_plan", "design_not_in_plan")
+    try:
+        fresh = plan_digest(plan, profile=profile, design=design)
+    except (TypeError, ValueError):                                     # 정규화할 수 없는 값이 끼면 계산할 수 없다 → 실행하지 않는다
+        return _deny("digest_uncomputable", "digest_uncomputable")
+    if not hmac.compare_digest(saved.encode("utf-8"), fresh.encode("utf-8")):
+        return _deny("design_not_in_plan", "design_not_in_plan")
+    return None
 
 
 def evaluate_provision(
     *, cloud: Any, ledger: Ledger, approval: Approval | None, plan: ProvisionPlan, now: datetime,
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
+    profile: Any = None, design: Any = None,
 ) -> Decision:
+    if approval is None:                                               # 승인이 없다는 것이 가장 근본적인 이유다 — 복사 가능 여부보다 먼저 가린다
+        return _deny("no_approval")
+    snap = _safe_snapshot(plan, profile, design)                       # 판정 도중 원본이 바뀌어도 이 복사본으로만 판정한다
+    if snap is None:
+        return _deny("digest_uncomputable", "digest_uncomputable")
+    plan, profile, design = snap
+    return _evaluate_on_snapshot(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now, policy_version=policy_version,
+                                 approvers=approvers, policy=policy, profile=profile, design=design)
+
+
+def _evaluate_on_snapshot(
+    *, cloud: Any, ledger: Ledger, approval: Approval | None, plan: ProvisionPlan, now: datetime,
+    policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy, profile: Any, design: Any,
+) -> Decision:
+    """호출자가 **이미 복사본으로 고정한** plan·profile·design만 받는다(다시 복사하지 않는다). 직접 부르지 말고 `evaluate_provision`·`execute_provision`을 쓴다."""
     # 승인 자체의 유효성(삭제 게이트와 같은 순서). 승인 대상 ID는 계획 ID이고 action은 provision이다.
     if approval is None:
         return _deny("no_approval")
+    if not all(isinstance(v, str) and _ID_FORMAT.fullmatch(v) for v in (approval.request_id, approval.resource_id, plan.plan_id)):
+        return _deny("bad_identifier", "bad_identifier")                   # 요청 ID·승인 대상 ID·계획 ID는 정해진 형식만(경계 검증)
     if approval.request_id in ledger.spent:
         return _deny("approval_reused")
     if approval.approver not in approvers:
@@ -163,6 +330,9 @@ def evaluate_provision(
         return _deny("policy_version_changed")
     if now >= approval.expires_at:
         return _deny("approval_expired")
+    digest_denial = _check_digest(approval, plan, profile, design)     # 승인은 계획 ID **와** 내용 지문에 묶인다(둘 다 맞아야 함)
+    if digest_denial is not None:
+        return digest_denial
 
     # 계획 내용(코드가 판정한다. LLM도 계획 작성자도 이 판정을 바꿀 수 없다)
     if not plan.specs:
@@ -184,6 +354,9 @@ def evaluate_provision(
             return _deny("expiry_in_past")
         if (expires - today).days > policy.max_ttl_days:
             return _deny("ttl_too_long", f"ttl_too_long:{(expires - today).days}d>{policy.max_ttl_days}d")
+        bad_param = _bad_integer_param(s)
+        if bad_param:
+            return _deny(bad_param[0], f"{bad_param[0]}:{bad_param[1]}")
         if s.kind == "instance":
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:
@@ -250,13 +423,23 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
 def execute_provision(
     *, cloud: Any, ledger: Ledger, audit: AuditLog, approval: Approval | None, plan: ProvisionPlan, now: datetime,
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
+    profile: Any = None, design: Any = None,
 ) -> ProvisionResult:
-    """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다."""
-    d = evaluate_provision(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now,
-                           policy_version=policy_version, approvers=approvers, policy=policy)
-    rid = approval.request_id if approval else ""
-    audit.append("gate_decision", request_id=rid, resource_id=plan.plan_id, code=d.code,
-                 details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision"})
+    """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다. 실행 직전에 내용 지문을 다시 계산해 승인과 맞춘다.
+    입구에서 계획·프로필·설계서를 **복사본으로 고정**하고, 지문 검사·정책 검사·개수 계산·실제 생성 모두 그 복사본만 쓴다(검사한 것과 만든 것이 같아야 한다)."""
+    if approval is None:                                                # 승인이 없다는 것이 가장 근본적인 이유 — 복사 가능 여부보다 먼저 거부한다(복사도 하지 않는다)
+        d = _deny("no_approval")
+        _audit_gate_decision(audit, d, approval, getattr(plan, "plan_id", ""))
+        return ProvisionResult("DENIED", d)
+    snap = _safe_snapshot(plan, profile, design)                        # 복사는 여기서 **한 번만** 한다(아래 판정과 생성이 모두 이 복사본을 쓴다)
+    if snap is None:                                                    # 복사할 수 없는 값 → 예외로 중단하지 않고 거부 + 감사 기록
+        d = _deny("digest_uncomputable", "digest_uncomputable")
+        _audit_gate_decision(audit, d, approval, getattr(plan, "plan_id", ""))
+        return ProvisionResult("DENIED", d)
+    plan, profile, design = snap
+    d = _evaluate_on_snapshot(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now, policy_version=policy_version,
+                              approvers=approvers, policy=policy, profile=profile, design=design)
+    rid, pid = _audit_gate_decision(audit, d, approval, plan.plan_id)           # 감사 기록용 ID(원본 approval.request_id는 장부에 그대로 쓴다)
     if d.verdict is not Verdict.ALLOW:
         return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
     assert approval is not None
@@ -269,23 +452,23 @@ def execute_provision(
         except CloudTimeout:                                # 반영됐는지 모른다 → 다시 조회해 확인
             new_id = _find_created(cloud, plan, spec, created)
             if new_id is None:
-                audit.append("unknown", request_id=rid, resource_id=plan.plan_id, code="create_unknown")
+                audit.append("unknown", request_id=rid, resource_id=pid, code="create_unknown")
                 return ProvisionResult("UNKNOWN", d, created, spec.kind)
         except AccessDenied:
-            audit.append("denied", request_id=rid, resource_id=plan.plan_id, code="create_denied",
+            audit.append("denied", request_id=rid, resource_id=pid, code="create_denied",
                          details={"kind": spec.kind})
             return ProvisionResult("DENIED", d, created, "create_denied")
         except (CloudUnavailable, AlreadyExists, NotSupported) as exc:
             code = type(exc).__name__
-            audit.append("held", request_id=rid, resource_id=plan.plan_id, code=f"create_failed:{code}",
+            audit.append("held", request_id=rid, resource_id=pid, code=f"create_failed:{code}",
                          details={"kind": spec.kind, "created_so_far": list(created)})
             return ProvisionResult("FAILED", d, created, code)
         created.append(new_id)
         audit.append("provisioned", request_id=rid, resource_id=new_id, code=spec.kind,
-                     details={"plan_id": plan.plan_id, "expires": spec.tags.get("expires")})
+                     details={"plan_id": pid, "expires": spec.tags.get("expires")})
         deviations.extend(_post_check(cloud, spec, new_id))
     if deviations:
-        audit.append("held", request_id=rid, resource_id=plan.plan_id, code="post_check_failed",
+        audit.append("held", request_id=rid, resource_id=pid, code="post_check_failed",
                      details={"deviations": list(deviations), "created": list(created)})
         return ProvisionResult("DEVIATION", d, created, ",".join(deviations), list(deviations))
     return ProvisionResult("CREATED", d, created)

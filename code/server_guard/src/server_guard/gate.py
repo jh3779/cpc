@@ -27,6 +27,9 @@ class Approval:
     issued_at: datetime
     expires_at: datetime
     policy_version: str
+    # 승인 내용 지문(S0 3절). 삭제 승인에서는 선택(기본 없음, 기존 삭제 흐름 그대로), **생성 승인(action=provision)에서는 필수**다:
+    # 없거나 빈 문자열이면 provision.evaluate_provision이 거부한다(approval_digest_missing).
+    plan_digest: str | None = None
 
 
 @dataclass(frozen=True)
