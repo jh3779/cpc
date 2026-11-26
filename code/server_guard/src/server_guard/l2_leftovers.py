@@ -40,16 +40,17 @@ def _retention_of(logs: Any, name: str) -> int | None:
     return None if match is None else match.get("retentionInDays")
 
 
+SAFETY_MARGIN = timedelta(days=1)       # 7일 경계에 하루 여유: 검사와 쓰기 사이에 시간이 흘러도 정책이 적용되는 순간 지워질 기록이 없게 한다(자동 리뷰: 정확히 7일 된 기록은 곧 삭제 대상이 된다)
 MAX_STREAM_PAGES = 5                    # 스트림 목록은 한 쪽에 50개 — 250개를 넘으면 다 확인하지 않고 변경하지 않는다(끝없이 읽지 않는다)
 
 
 def _holds_only_recent_data(logs: Any, name: str, now: datetime) -> tuple[bool, str]:
-    """이 그룹에 **7일보다 오래된 기록이 없는지** 스트림의 첫 기록 시각(`firstEventTimestamp`)으로 확인한다. 스트림이 없거나 모두 7일 이내면 True. 첫 기록 시각이 없는 스트림이 하나라도 있으면 False.
+    """이 그룹에 **6일(7일에서 하루 여유)보다 오래된 기록이 없는지** 스트림의 첫 기록 시각(`firstEventTimestamp`)으로 확인한다. 스트림이 없거나 모두 7일 이내면 True. 첫 기록 시각이 없는 스트림이 하나라도 있으면 False.
     7일로 줄여도 **그 시점에 지워질 기록이 없다** — 다른 주체가 같은 순간에 값을 정하는 경합이 나도 기존 기록은 사라지지 않는다(자동 리뷰: 재조회와 쓰기 사이의 틈).
     저장 용량(`storedBytes`)은 갱신이 늦어 '비었다'는 근거로 쓰지 않는다. 시각을 알 수 없거나 너무 많으면 안전하지 않은 것으로 본다."""
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
-    cutoff_ms = int((now - timedelta(days=RETENTION_DAYS)).timestamp() * 1000)
+    cutoff_ms = int((now - (timedelta(days=RETENTION_DAYS) - SAFETY_MARGIN)).timestamp() * 1000)          # 6일 이내의 기록만 안전
     token: str | None = None
     for _ in range(MAX_STREAM_PAGES):
         kw: dict[str, Any] = {"logGroupName": name}
@@ -61,7 +62,7 @@ def _holds_only_recent_data(logs: Any, name: str, now: datetime) -> tuple[bool, 
             if ts is None:
                 return False, "first_event_time_unknown"
             if ts < cutoff_ms:
-                return False, "older_than_7_days"
+                return False, "older_than_6_days"
         token = resp.get("nextToken")
         if not token:
             return True, "recent_or_empty"
@@ -135,7 +136,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     out = Path("results"); out.mkdir(exist_ok=True)
     if aws is None:                                      # 단독 실행: 실제 변경(보존 기간 설정, 분리된 env=test 볼륨의 백업·삭제 시도)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다)
-        require_change_confirmation("[잔존물(l2_leftovers)] 보존 기간이 없는(무기한) 로그 그룹만 7일로 설정하고(7일보다 오래된 기록은 삭제되며, 이미 보존 기간이 있는 그룹은 건드리지 않음. 그중 7일보다 오래된 기록이 있는 그룹은 건드리지 않고, 쓰기는 IAM이 `/aws/lambda/guard-test-*` 그룹으로만 허용), 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
+        require_change_confirmation("[잔존물(l2_leftovers)] 보존 기간이 없는(무기한) 로그 그룹만 7일로 설정하고(7일보다 오래된 기록은 삭제되며, 이미 보존 기간이 있는 그룹은 건드리지 않음. 그중 6일(7일에서 하루 여유)보다 오래된 기록이 있는 그룹은 건드리지 않고, 쓰기는 IAM이 `/aws/lambda/guard-test-*` 그룹으로만 허용), 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region

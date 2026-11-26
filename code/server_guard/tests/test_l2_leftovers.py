@@ -183,13 +183,12 @@ def test_a_group_with_only_recent_events_or_no_streams_is_changed():
     assert logs.put_calls == [("/a", 7), ("/b", 7)] and problems == []
 
 
-def test_events_exactly_seven_days_old_are_still_safe_but_one_millisecond_older_are_not():
-    safe = Logs(streams={"/a": [stream(first_ms_ago=7 * DAY_MS)]})
-    run([lg("/a", None)], safe)
-    assert safe.put_calls == [("/a", 7)]
-    unsafe = Logs(streams={"/a": [stream(first_ms_ago=7 * DAY_MS + 1)]})
-    run([lg("/a", None)], unsafe)
-    assert unsafe.put_calls == []
+def test_the_guard_keeps_a_one_day_margin_so_events_at_the_seven_day_edge_are_not_treated_as_safe():
+    """자동 리뷰: 정확히 7일 된 기록은 검사와 쓰기 사이에 시간이 흐르면 7일을 넘어 **정책이 적용되는 순간 삭제 대상**이 된다. 하루 여유를 둔다(6일 이내만 안전)."""
+    for ago, expected in ((6 * DAY_MS, [("/a", 7)]), (6 * DAY_MS + 1, []), (7 * DAY_MS, []), (7 * DAY_MS + 1, [])):
+        logs = Logs(streams={"/a": [stream(first_ms_ago=ago)]})
+        run([lg("/a", None)], logs)
+        assert logs.put_calls == expected, ago
 
 
 def test_a_stream_without_any_timestamp_is_treated_as_unsafe():
