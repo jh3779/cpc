@@ -223,3 +223,28 @@ def test_plan_text_does_not_promise_confirmations_when_no_step_changes_anything(
     assert "없음 (읽기·DryRun만 실행)" in out and "확인을 묻습니다" not in out
     r.main(["--list", "--steps", "survey,demo"])
     assert "확인을 묻습니다" in capsys.readouterr().out
+
+
+# ---- 자동 리뷰 2차: 시험별 최소 남은 시간, SystemExit도 요약에 ----
+def test_each_step_needs_enough_session_time_left_for_its_longest_run():
+    from datetime import timedelta as td
+    assert r.step_margin("survey") == td(minutes=5) and r.step_margin("policy") == td(minutes=5)
+    assert r.step_margin("demo") >= td(minutes=20)                                   # 백업 최대 대기 10분 + 여유
+    assert r.step_margin("idle", opts(idle_minutes=30)) == td(minutes=45)
+
+
+def test_a_session_with_six_minutes_left_runs_read_steps_but_never_starts_the_volume_test():
+    seen, funcs = recorder(["survey", "policy", "demo"])
+    res = r.run_steps(("survey", "policy", "demo"), FakeAws(expires_in=timedelta(minutes=6)), opts(), funcs=funcs, confirm=lambda m: True)
+    assert [n for n, _ in seen] == ["survey", "policy"]                               # 5분 검사는 통과하지만
+    assert [x.status for x in res] == ["완료", "완료", "실패"] and "SessionExpired" in res[2].detail
+
+
+def test_a_step_that_exits_with_system_exit_is_summarized_and_stops_the_rest():
+    def policy(aws, a):
+        raise SystemExit("실패: 탐침 사용자가 정리되지 않았다")
+    seen, funcs = recorder(["survey", "demo"])
+    funcs["policy"] = policy
+    res = r.run_steps(("survey", "policy", "demo"), FakeAws(), opts(), funcs=funcs, confirm=lambda m: True)
+    assert [x.status for x in res] == ["완료", "실패", "실행 안 함"] and "SystemExit" in res[1].detail
+    assert "실행 요약" in r.summary(res)

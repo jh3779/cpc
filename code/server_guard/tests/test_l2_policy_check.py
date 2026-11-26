@@ -119,7 +119,7 @@ def test_cleanup_failure_makes_the_whole_check_fail_and_is_recorded_in_the_repor
     orig = Sess.client
     Sess.client = lambda self, name: Ec2() if name == "ec2" else orig(self, name)
     monkeypatch.setattr("sys.argv", ["x", "--out", str(tmp_path / "out.md")])
-    with _pytest.raises(SystemExit) as exc:
+    with _pytest.raises(m.ProbeCleanupError) as exc:
         m.main()
     assert "정리되지 않았다" in str(exc.value)
     assert "정리 확인: 탐침 IAM 사용자" in (tmp_path / "out.md").read_text(encoding="utf-8")
@@ -196,6 +196,33 @@ def test_a_lost_create_user_response_still_triggers_cleanup_and_fails_the_check(
     monkeypatch.setattr(m, "session_from_env", lambda: Aws())
     monkeypatch.setattr(m, "build_cases", lambda s, region, snap, state=None: [m.Case("IAM 사용자 생성", "DENY", lambda: (state.__setitem__("create_attempted", True), iam.create_user(UserName=m.PROBE_USER))[1])])
     monkeypatch.setattr("sys.argv", ["x", "--out", str(tmp_path / "out.md")])
-    with _pytest.raises(SystemExit) as exc:
+    with _pytest.raises(m.ProbeCleanupError) as exc:
         m.main()
     assert iam.deleted == 1 and "정리되지 않았다" in str(exc.value)                 # OTHER여도 삭제를 시도했고 남아 있으면 실패
+
+
+def test_probe_user_name_is_unique_per_run_and_cleanup_targets_exactly_that_name():
+    """응답이 유실돼 생성 여부를 모를 때도 그 실행의 고유 이름만 조회·삭제하면 되고, 같은 이름의 기존 사용자를 건드리지 않는다(자동 리뷰 지적)."""
+    from server_guard.l2_policy_check import PROBE_USER, build_cases, cleanup_probe_user
+    s1, s2 = {}, {}
+    build_cases(FakeSession(), "ap-southeast-2", None, s1)
+    build_cases(FakeSession(), "ap-southeast-2", None, s2)
+    assert s1["user"] != s2["user"] and s1["user"].startswith("sg-policy-probe-user-") and s1["user"] != PROBE_USER
+
+    seen = []
+
+    class Iam(FakeIam):
+        def delete_user(self, UserName):
+            seen.append(("delete", UserName))
+            super().delete_user(UserName)
+
+        def get_user(self, UserName):
+            seen.append(("get", UserName))
+            super().get_user(UserName)
+    cleanup_probe_user(Iam(), s1["user"])
+    assert seen == [("delete", s1["user"]), ("get", s1["user"])]
+
+
+def test_cleanup_failure_raises_an_exception_not_system_exit_so_a_runner_can_summarize():
+    from server_guard import l2_policy_check as m
+    assert issubclass(m.ProbeCleanupError, RuntimeError) and not issubclass(m.ProbeCleanupError, SystemExit)

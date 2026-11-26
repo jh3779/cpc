@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Callable, Mapping, Sequence
 
 from .aws_session import SessionConfigError, config_from_env, create_session
@@ -28,6 +29,16 @@ CHANGES = {                                                     # 실제 변경�
     "leftovers": "남은 로그 그룹·역할의 탐지와 보존 기간 설정까지 실행합니다(실제 변경).",
     "idle": "서버를 켜고 중지·시작을 시험합니다(실제 변경, 크레딧 소모).",
 }
+# 시험이 끝까지 가려면 임시 자격이 **최장 소요 시간 이상** 남아 있어야 한다(중간에 만료되면 정리 호출도 실패한다). 기본 5분, 오래 걸릴 수 있는 시험은 더 길게.
+STEP_MARGIN = {"demo": timedelta(minutes=25), "leftovers": timedelta(minutes=10), "idle": timedelta(minutes=20)}   # demo는 백업 최대 대기 10분 + 복원·삭제·거부 시험 여유
+
+
+def step_margin(name: str, opts: argparse.Namespace | None = None) -> timedelta:
+    if name == "idle" and opts is not None:                       # 방치 판정 대기(--idle-minutes) + 여유
+        return timedelta(minutes=getattr(opts, "idle_minutes", 5) + 15)
+    return STEP_MARGIN.get(name, timedelta(minutes=5))
+
+
 LABELS = {"survey": "읽기 점검(l2_survey)", "policy": "정책 23건(l2_policy_check)", "demo": "통합 흐름(l2_demo)",
           "leftovers": "잔존물(l2_leftovers)", "idle": "방치 신호(l2_idle)"}
 
@@ -82,7 +93,7 @@ def run_steps(steps: Sequence[str], aws: Any, opts: argparse.Namespace, *, funcs
             out.append(StepResult(name, "실행 안 함"))
             continue
         try:
-            aws.require_valid()                                   # 임시 자격이 곧 만료되면 시작하지 않는다
+            aws.require_valid(margin=step_margin(name, opts))     # 이 시험의 최장 소요 시간만큼 임시 자격이 남지 않았으면 시작하지 않는다
         except Exception as exc:   # noqa: BLE001 — SessionExpired 포함, 이유만 남기고 중단
             out.append(StepResult(name, "실패", 0.0, f"{type(exc).__name__}: {exc}"))
             stop = True
@@ -94,7 +105,7 @@ def run_steps(steps: Sequence[str], aws: Any, opts: argparse.Namespace, *, funcs
         t0 = clock()
         try:
             funcs[name](aws, opts)
-        except Exception as exc:   # noqa: BLE001 — 어떤 오류든 기록하고 이후 시험은 멈춘다
+        except (Exception, SystemExit) as exc:   # noqa: BLE001 — 어떤 오류든(시험 스크립트가 SystemExit로 끝나도) 기록하고 이후 시험은 멈춘다. 요약은 항상 출력된다
             out.append(StepResult(name, "실패", clock() - t0, f"{type(exc).__name__}: {str(exc)[:160]}"))
             stop = True
             continue

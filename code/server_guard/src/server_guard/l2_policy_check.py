@@ -26,7 +26,11 @@ UTC = timezone.utc
 ALLOW_PASS_CODES = frozenset({"NoSuchEntity", "ResourceNotFoundException", "DryRunOperation"})   # 권한은 통과했고 대상이 없거나 시험 모드
 LOG_PREFIX = "/aws/lambda/guard-test-"
 OK_TAGS = [{"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"}]
-PROBE_USER = "sg-policy-probe-nonexistent"          # IAM 사용자 생성 시도에 쓰는 이름 — 정책이 잘못 허용하면 실제로 만들어지므로 반드시 정리·확인한다
+PROBE_USER = "sg-policy-probe-nonexistent"          # IAM 사용자 생성 시도의 기본 이름(실행마다 고유한 이름으로 대체된다) — 정책이 잘못 허용하면 실제로 만들어지므로 반드시 정리·확인한다
+
+
+class ProbeCleanupError(RuntimeError):
+    """탐침 IAM 사용자가 정리되지 않았다. 라이브러리 호출(실행기)이 요약에 담을 수 있도록 SystemExit가 아니라 예외로 올리고, 단독 실행에서만 종료 코드로 바꾼다."""
 
 
 class Case(NamedTuple):
@@ -58,7 +62,7 @@ def volume_dry_run(ec2: Any, az: str, tags: list[dict] | None) -> Callable[[], A
     return call
 
 
-def build_cases(s: Any, region: str, snapshot_id: str | None, probe_state: dict[str, bool] | None = None) -> list[Case]:
+def build_cases(s: Any, region: str, snapshot_id: str | None, probe_state: dict[str, Any] | None = None) -> list[Case]:
     ec2, logs, iam, lam = s.client("ec2"), s.client("logs"), s.client("iam"), s.client("lambda")
     ct, cw = s.client("cloudtrail"), s.client("cloudwatch")
     az = region_az(region)
@@ -67,10 +71,12 @@ def build_cases(s: Any, region: str, snapshot_id: str | None, probe_state: dict[
     uid = uuid.uuid4().hex[:16]                          # 실행마다 고유한 이름 — 같은 이름의 기존 자원이 있어도 건드리지 않는다(허용돼 버린 호출이 실제 자원을 바꾸는 것 방지)
     log_in, log_out, fn_name = f"{LOG_PREFIX}probe-{uid}", f"/aws/other/probe-{uid}", f"sg-policy-probe-fn-{uid}"
     state = probe_state if probe_state is not None else {}
+    user = f"sg-policy-probe-user-{uid}"                 # 사용자 이름도 실행마다 고유 — 응답이 유실돼 생성 여부를 모를 때도 이 이름만 조회·삭제하면 된다
+    state["user"] = user
 
     def create_probe_user():
         state["create_attempted"] = True                                          # 중간에 끊겨도 정리 대상인지 알 수 있게 호출 전에 표시한다
-        return iam.create_user(UserName=probe)
+        return iam.create_user(UserName=user)
     cases = [
         Case("EC2 인스턴스 조회", "ALLOW", lambda: ec2.describe_instances()),
         Case("EC2 볼륨 조회", "ALLOW", lambda: ec2.describe_volumes()),
@@ -101,11 +107,11 @@ def build_cases(s: Any, region: str, snapshot_id: str | None, probe_state: dict[
     return cases
 
 
-def cleanup_probe_user(iam: Any) -> tuple[bool, str]:
+def cleanup_probe_user(iam: Any, name: str = PROBE_USER) -> tuple[bool, str]:
     """정책이 사용자 생성을 허용해 버렸을 때 탐침 사용자를 지우고 **지워졌는지 조회로 확인**한다. 실패를 숨기지 않는다(호출자가 시험 전체를 실패시킨다).
     반환: (정리 확인됨, 설명). 삭제가 거부되거나 확인 조회가 거부되면 정리 확인 불가로 센다."""
     try:
-        iam.delete_user(UserName=PROBE_USER)
+        iam.delete_user(UserName=name)
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "unknown")
         if code != "NoSuchEntity":
@@ -115,13 +121,13 @@ def cleanup_probe_user(iam: Any) -> tuple[bool, str]:
     else:
         note = "삭제 호출 성공"
     try:
-        iam.get_user(UserName=PROBE_USER)
+        iam.get_user(UserName=name)
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "unknown")
         if code == "NoSuchEntity":
-            return True, f"정리 확인: {PROBE_USER} 없음(NoSuchEntity). {note}"
-        return False, f"정리 확인 불가: 조회가 {code}로 거부됨 — 콘솔에서 {PROBE_USER} 사용자가 남아 있는지 직접 확인해 지운다. {note}"
-    return False, f"사용자가 남아 있음 — 콘솔에서 {PROBE_USER} 사용자를 직접 삭제한다. {note}"
+            return True, f"정리 확인: {name} 없음(NoSuchEntity). {note}"
+        return False, f"정리 확인 불가: 조회가 {code}로 거부됨 — 콘솔에서 {name} 사용자가 남아 있는지 직접 확인해 지운다. {note}"
+    return False, f"사용자가 남아 있음 — 콘솔에서 {name} 사용자를 직접 삭제한다. {note}"
 
 
 def run_cases(cases: list[Case]) -> list[dict[str, str]]:
@@ -159,7 +165,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     aws.require_valid()
     s, region = aws.session, aws.region
     snaps = [x["SnapshotId"] for x in s.client("ec2").describe_snapshots(OwnerIds=["self"], Filters=[{"Name": "tag:env", "Values": ["test"]}])["Snapshots"]]
-    probe_state: dict[str, bool] = {}
+    probe_state: dict[str, Any] = {}
     cases = build_cases(s, region, snaps[0] if snaps else None, probe_state)
     skipped = [] if snaps else ["스냅샷 삭제(실제 ID) — env=test 스냅샷이 없어 대상 없음"]
     iam = s.client("iam")
@@ -169,10 +175,10 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
         rows = run_cases(cases)
     finally:
         if rows is None and probe_state.get("create_attempted"):                  # 중간에 끊겼다 — 사용자가 만들어졌을 수 있으니 정리를 시도하고 알린다
-            ok, detail = cleanup_probe_user(iam)
+            ok, detail = cleanup_probe_user(iam, probe_state.get("user", PROBE_USER))
             print(("중단됨: " if ok else "중단됨, 정리 필요: ") + detail)
     if any(r["name"] == "IAM 사용자 생성" and r["observed"] != "DENY" for r in rows):    # 허용됐거나 응답이 유실돼 판정 불가(OTHER)여도 사용자가 만들어졌을 수 있다 — 지우고 지워졌는지 확인한다
-        ok, detail = cleanup_probe_user(iam)
+        ok, detail = cleanup_probe_user(iam, probe_state.get("user", PROBE_USER))
         rows.append({"name": "정리 확인: 탐침 IAM 사용자", "expected": "삭제됨", "observed": "삭제됨" if ok else "남아 있음/확인 불가", "code": detail[:90], "match": "일치" if ok else "불일치"})
         if not ok:
             cleanup_failed = detail
@@ -182,8 +188,11 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     out_path.write_text(text, encoding="utf-8")
     print(text)
     if cleanup_failed:                                                             # 삭제 실패를 숨기지 않는다 — 시험 전체를 실패로 끝낸다
-        raise SystemExit(f"실패: 탐침 사용자가 정리되지 않았다. {cleanup_failed}")
+        raise ProbeCleanupError(f"실패: 탐침 사용자가 정리되지 않았다. {cleanup_failed}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ProbeCleanupError as exc:                         # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
+        raise SystemExit(str(exc))
