@@ -48,11 +48,13 @@ def render(s: dict[str, Any], when: datetime) -> str:
         return f"{a}/{b}" + (f" ({100 * a / b:.0f}%)" if b else "")
     rb = {"volume_rule": "볼륨 규칙 있음(삭제해도 기간 내 복구)", "no_volume_rule": "**볼륨 규칙 없음(삭제하면 영구 삭제)**",
           "unknown": "확인 불가(조회 권한 없음)"}[s["recycle_bin"]]
+    days = s["volumes_detached_oldest_days"]
+    oldest = f", 가장 오래된 것 생성 후 {days}일" if days is not None else ""        # 연결 안 된 볼륨이 없으면 값이 없다("None일"로 찍지 않는다)
     lines = [f"# 읽기 전용 계정 점검 — {when:%Y-%m-%d %H:%M}(UTC)", "",
              "한 계정(n=1)의 관찰이다. 일반화하지 않는다. 읽기 전용 호출만 썼고 자원 ID·계정 번호는 기록하지 않았다.", "",
              "| 항목 | 값 |", "|---|---|",
              f"| 보존 기간 없는(만료 없음) 로그 그룹 | {pct(s['log_groups_no_retention'], s['log_groups_total'])}, 저장 {s['log_groups_no_retention_bytes']:,} 바이트 |",
-             f"| 어디에도 연결되지 않은 볼륨 | {pct(s['volumes_detached'], s['volumes_total'])}, 가장 오래된 것 생성 후 {s['volumes_detached_oldest_days']}일 |",
+             f"| 어디에도 연결되지 않은 볼륨 | {pct(s['volumes_detached'], s['volumes_total'])}{oldest} |",
              f"| 태그 없는 인스턴스 | {pct(s['instances_no_tags'], s['instances_total'])} |",
              f"| 실행 중인 인스턴스 | {pct(s['instances_running'], s['instances_total'])} |",
              f"| EBS Recycle Bin | {rb} |", ""]

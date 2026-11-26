@@ -39,3 +39,13 @@ def test_empty_account_does_not_divide_by_zero():
     c = SimClock(); f = FakeCloud(c)
     md = render(summarize(f.list_inventory(), c.now(), []), c.now())
     assert "0/0" in md
+
+
+def test_no_detached_volume_does_not_print_none_days():
+    """연결 안 된 볼륨이 0개면 '가장 오래된 것' 값이 없다 — 보고서에 "None일"이 찍히지 않는다(2026-11-26(목) 시드니 실행에서 발견)."""
+    c = SimClock(); f = FakeCloud(c)
+    f.add_instance(tags={"env": "test"}, last_activity_ago=timedelta(days=1))
+    md = render(summarize(f.list_inventory(), c.now(), []), c.now())
+    assert "None" not in md and "가장 오래된 것" not in md
+    c2, f2 = world()
+    assert "가장 오래된 것 생성 후 12일" in render(summarize(f2.list_inventory(), c2.now(), []), c2.now())   # 있으면 그대로 보인다
