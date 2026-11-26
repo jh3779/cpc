@@ -183,16 +183,20 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
 
 
 def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
+    """프레임워크 마커가 둘 이상 매칭되면 kind와 같은 원칙으로 unknown을 유지한다(추측 금지)."""
     dep_file = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
     if dep_file is None:
         return
     text = _read_text(dep_file, root)
+    matches = []
     for framework, marker in _FRAMEWORK_MARKERS.items():
         line = _find_line(text, marker)
         if line is not None:
-            profile.framework = framework
-            profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
-            return
+            matches.append((framework, line))
+    if len(matches) == 1:
+        framework, line = matches[0]
+        profile.framework = framework
+        profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
 
 
 def _detect_port(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:

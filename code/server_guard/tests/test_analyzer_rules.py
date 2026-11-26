@@ -55,6 +55,17 @@ def test_express_node_app(tmp_path: Path) -> None:
     assert profile.port == 3000
 
 
+def test_ambiguous_framework_markers_stays_unknown(tmp_path: Path) -> None:
+    root = tmp_path / "mixed-deps"
+    _write(root, "requirements.txt", "flask==3.0.0\ndjango==5.0\n")
+    _write(root, "app.py", "from flask import Flask\napp = Flask(__name__)\n")
+
+    profile = analyze_rules(root)
+
+    assert profile.framework == "unknown"
+    assert not any(e.field == "framework" for e in profile.evidence)
+
+
 def test_port_falls_back_to_dockerfile_expose(tmp_path: Path) -> None:
     root = tmp_path / "docker-web"
     _write(root, "requirements.txt", "flask==3.0.0\n")
