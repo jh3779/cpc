@@ -317,9 +317,10 @@ def test_public_ip_is_allowed_only_through_the_ssm_path_in_the_gate(world: World
     d = judge(world, res.plan, profile(), res.design)
     assert d.verdict is Verdict.DENY and d.code == "public_exposure"
     plain = ResourceSpec("instance", "", {"env": "test", "owner": "a", "purpose": "p", "expires": "2026-12-01", "created-by": "agent"}, {"public_ip": True})
-    plan = convert({"project": "todo-app", "resources": [{"kind": "log_group"}]}).plan
+    first = convert({"project": "todo-app", "resources": [{"kind": "log_group"}]})
+    plan = first.plan
     plan.specs.append(plain)
-    assert judge(world, plan, profile(), None).code == "public_exposure"               # 접속 자원 없이 공인 IP → 거부(기존 동작 유지)
+    assert judge(world, plan, profile(), first.design).code == "public_exposure"       # 접속 자원 없이 공인 IP → 거부(기존 동작 유지)
 
 
 def test_existing_fixed_templates_are_unaffected_by_the_new_rules(world: World):
@@ -428,7 +429,7 @@ def test_the_engine_check_needs_the_analysis_value_and_refuses_when_it_is_missin
     res = convert(design_a())
     for prof in (None, {"project": "todo-app"}, {"project": "todo-app", "needs": {"db_engine": "unknown"}}, {"project": "todo-app", "needs": {"db_engine": "mysql"}}):
         dec = _fresh_judge(world, copy.deepcopy(res.plan), prof, res.design)
-        assert dec.verdict is Verdict.DENY and dec.code == "db_engine_mismatch", prof
+        assert dec.verdict is Verdict.DENY and dec.code == ("design_required" if prof is None else "db_engine_mismatch"), prof      # 분석 결과가 아예 없으면 설계 계획 자체를 거부
 
 
 def test_without_the_ssm_policy_a_public_ip_is_refused_even_when_the_instance_comes_first(world: World):
@@ -536,3 +537,75 @@ def test_a_run_id_makes_the_plan_id_and_the_provision_tag_unique_per_deployment(
 def test_an_unusable_run_id_is_rejected_before_any_plan_is_made(bad):
     res = design_to_plan(profile(), design_a(), now=NOW, owner="a", purpose="p", run_id=bad)
     assert not res.ok and res.plan is None and res.code == "bad_identifier"
+
+
+# ---- 자동 리뷰(#52 3차): 설계 계획은 설계서·프로필 없이 실행되지 않는다 / 이름 있는 자원은 배포마다 이름이 달라야 한다 ----
+def _simple_design():
+    """기본 정책(어댑터가 없는 새 종류 거부)에서도 만들어지는 설계서: 서버 + 로그 그룹."""
+    return {"project": "todo-app", "ttl_days": 7,
+            "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False}},
+                          {"kind": "log_group", "params": {"retention_days": 14}}]}
+
+
+def _execute(world: World, plan, prof, design, appr, policy=ProvisionPolicy()):
+    from server_guard.audit import AuditLog
+    from server_guard.provision import execute_provision
+    return execute_provision(cloud=world.cloud, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, plan=plan, now=world.clock.now(),
+                             policy_version=world.policy_version, approvers=world.approvers, policy=policy, profile=prof, design=design)
+
+
+@pytest.mark.parametrize("omit", ["design", "profile", "both"])
+def test_a_designed_plan_is_refused_when_the_design_or_profile_is_left_out(world: World, omit):
+    res = convert(_simple_design())
+    plan = res.plan
+    spec_of(plan, "instance").params["security_group_id"] = "sg-forbidden"                  # 계획에 뒤늦게 끼워 넣은 금지 필드
+    prof = None if omit in ("profile", "both") else profile()
+    des = None if omit in ("design", "both") else res.design
+    out = _execute(world, plan, prof, des, approval(world, plan, prof, des))                # 지문도 같은 생략으로 만들어 승인한다
+    assert out.status == "DENIED" and out.decision.code == "design_required"
+    assert world.fake.list_inventory() == []                                                # 아무것도 만들어지지 않았다
+
+
+@pytest.mark.parametrize("key", ["security_group_id", "image_id", "subnet_id"])
+def test_explicit_network_or_image_ids_of_a_fixed_template_are_shown_to_the_approver(world: World, key):
+    """고정 템플릿은 명시적 값을 쓸 수 있지만(어댑터 계약), 승인 요청문에 그대로 보여야 한다(승인자가 모르는 값이 실제 생성에 쓰이지 않게)."""
+    from server_guard.provision import ProvisionRequest, build_plan
+    plan = build_plan(ProvisionRequest("web_app_server", "booking-app", owner="a-ssi", purpose="p"), world.clock.now())
+    spec_of(plan, "instance").params[key] = "x-0123456789abcdef0"
+    msg = format_provision_request(plan, world.clock.now(), world.clock.now() + timedelta(hours=1))
+    assert f"{key}=x-0123456789abcdef0" in msg
+
+
+def test_named_resources_get_a_different_name_for_each_run_id():
+    a = design_to_plan(profile(), design_a(), now=NOW, owner="a", purpose="p", run_id="aaaa1111")
+    b = design_to_plan(profile(), design_a(), now=NOW, owner="a", purpose="p", run_id="bbbb2222")
+    names_a = [s.name for s in a.plan.specs if s.name]
+    names_b = [s.name for s in b.plan.specs if s.name]
+    assert len(names_a) == 5 and not set(names_a) & set(names_b)                              # 보안 그룹·역할·프로파일·DB·로그 그룹 모두
+    assert all("aaaa1111" in n for n in names_a)
+    prof_spec = spec_of(a.plan, "instance_profile")
+    assert prof_spec.params["role"] == next(s.name for s in a.plan.specs if s.kind == "role")      # 이름 참조도 함께 바뀐다
+    assert spec_of(a.plan, "instance").params["instance_profile"] == prof_spec.name
+    assert spec_of(a.plan, "instance").params["security_group"] == spec_of(a.plan, "security_group").name
+
+
+def test_two_deployments_of_the_same_project_do_not_collide_on_names(world: World):
+    """같은 프로젝트를 서로 다른 run_id로 두 번 배포해도 두 번째가 이름 충돌로 실패하지 않는다."""
+    outs = []
+    for rid in ("aaaa1111", "bbbb2222"):
+        res = design_to_plan(profile(), _simple_design(), now=NOW, owner="a", purpose="p", run_id=rid)
+        outs.append(_execute(world, res.plan, profile(), res.design, approval(world, res.plan, profile(), res.design)))
+    assert [o.status for o in outs] == ["CREATED", "CREATED"]
+    assert len([r for r in world.fake.list_inventory() if r.kind == "log_group"]) == 2
+
+
+def test_a_lost_response_never_claims_another_deployments_resource_by_name(world: World):
+    """응답이 유실돼 복구 조회를 할 때, 이름이 같아도 다른 배포의 계획 ID 태그가 붙은 자원은 이번 것으로 인정하지 않는다."""
+    first = convert(_simple_design())                                                           # run_id 없음 → 이름이 고정이다
+    out1 = _execute(world, first.plan, profile(), first.design, approval(world, first.plan, profile(), first.design))
+    assert out1.status == "CREATED"
+    second = design_to_plan(profile(), _simple_design(), now=NOW + timedelta(minutes=1), owner="a", purpose="p")   # 같은 이름, 다른 계획 ID
+    assert spec_of(second.plan, "log_group").name == spec_of(first.plan, "log_group").name and second.plan.plan_id != first.plan.plan_id
+    world.cloud.inject("create", "timeout_before", times=1, skip=1)                             # 두 번째 배포의 로그 그룹 생성 요청이 사라진다
+    out2 = _execute(world, second.plan, profile(), second.design, approval(world, second.plan, profile(), second.design))
+    assert out2.status in ("UNKNOWN", "FAILED"), out2.status                                    # 첫 배포의 로그 그룹을 자기 것으로 오인해 CREATED라고 하면 안 된다
