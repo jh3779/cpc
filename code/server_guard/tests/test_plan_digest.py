@@ -291,7 +291,11 @@ def test_malformed_identifier_is_denied_at_the_boundary_and_audited_safely(world
     assert audit.verify() == []                                                           # 해시 체인이 깨지지 않는다
     for v in (gate[0]["request_id"], gate[0]["resource_id"]):
         assert v.isascii()
-    if field != "resource_id":
+    target = gate[0]["details"]["approval_resource_id"]                                   # 승인 대상 ID도 감사에 남는다(비정상이면 해시)
+    if field == "resource_id":
+        assert target.startswith("invalid-id:") and "plan-" not in target
+    else:
+        assert target == approval.resource_id
         assert ("invalid-id:" in gate[0]["request_id"]) or ("invalid-id:" in gate[0]["resource_id"])
 
 

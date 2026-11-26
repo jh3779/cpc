@@ -161,6 +161,11 @@ def _audit_digest(approval: Approval | None) -> str | None:
 _ID_FORMAT = re.compile(r"[A-Za-z0-9._:\-]{1,128}")   # 계획 ID·요청 ID 형식: ASCII 문자·숫자와 . _ : - 만, 128자 이하(경계에서 한 번 검증, 이스케이프에 의존하지 않는다)
 
 
+def _audit_approval_target(approval: Approval | None) -> str | None:
+    """감사 기록용 승인 대상 ID(비정상 값은 해시로). 승인이 없으면 None."""
+    return None if approval is None else _audit_text(getattr(approval, "resource_id", ""))
+
+
 def _audit_text(value: Any) -> str:
     """감사 기록에 싣는 식별자. 형식이 맞으면 그대로(조회가 원래 ID로 된다), 맞지 않으면(비정상 유니코드·백슬래시·길이 초과 등) 원문 대신
     `invalid-id:<원문의 SHA-256 앞 16자리>`를 남긴다 — 변조된 값이 감사 직렬화를 깨거나 다른 ID와 합쳐지는 것을 막고, 같은 원문은 같은 값으로 남아 대조할 수 있다."""
@@ -370,7 +375,8 @@ def execute_provision(
         d = _deny("digest_uncomputable", "digest_uncomputable")
         audit.append("gate_decision", request_id=_audit_text(approval.request_id if approval else ""), resource_id=_audit_text(getattr(plan, "plan_id", "")), code=d.code,
                      details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
-                              "plan_digest": _audit_digest(approval)})
+                              "plan_digest": _audit_digest(approval),
+                              "approval_resource_id": _audit_approval_target(approval)})
         return ProvisionResult("DENIED", d)
     plan, profile, design = snap
     d = evaluate_provision(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now,
@@ -379,7 +385,8 @@ def execute_provision(
     pid = _audit_text(plan.plan_id)
     audit.append("gate_decision", request_id=rid, resource_id=pid, code=d.code,
                  details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
-                          "plan_digest": _audit_digest(approval)})
+                          "plan_digest": _audit_digest(approval),
+                              "approval_resource_id": _audit_approval_target(approval)})
     if d.verdict is not Verdict.ALLOW:
         return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
     assert approval is not None
