@@ -304,6 +304,7 @@ class ProvisionPolicy:
     max_in_scope: int = 20          # 허용 범위 안에 이미 있는 자원 + 이번에 만들 자원의 상한
     log_prefix: str = LOG_PREFIX
     supported_kinds: tuple[str, ...] = SUPPORTED_KINDS
+    allow_explicit_image_subnet: bool = False     # 기본 서브넷이 없는 계정용: 계획의 `image_id`·`subnet_id`를 허용(운영자가 정책으로만 연다 — 계획 작성자가 바꿀 수 없다). 설계서와 함께 온 계획에는 열어도 금지
 
 
 # 백엔드가 정수로 바꿔 쓰는 실행 인자(자원 종류 → {인자: (최솟값, 최댓값)}). 어댑터는 `int(값)`으로 자르고 0은 "없음"으로 읽으므로
@@ -501,8 +502,8 @@ def _evaluate_on_snapshot(
         if bad_param:
             return _deny(bad_param[0], f"{bad_param[0]}:{bad_param[1]}")
         if s.kind == "instance":
-            forbidden = INSTANCE_FORBIDDEN_PARAMS if design is not None else INSTANCE_ALWAYS_FORBIDDEN     # 보안 그룹 ID는 **어느 계획에서도** 금지(기존 보안 그룹을 붙여 인바운드를 여는 경로). 이미지·서브넷은 **설계서와 함께 승인받는 계획**에서만 금지 —
-            for key in sorted(forbidden & set(s.params)):                                           # 고정 템플릿은 기본 이미지·서브넷이 없는 계정에서 명시적 값이 필요해(어댑터 계약, 승인 요청문에 그대로 보인다) 막지 않는다.
+            forbidden = INSTANCE_FORBIDDEN_PARAMS if (design is not None or not policy.allow_explicit_image_subnet) else INSTANCE_ALWAYS_FORBIDDEN     # 보안 그룹 ID는 **어느 계획에서도**, 이미지·서브넷도 **기본에서 모든 계획에** 금지 —
+            for key in sorted(forbidden & set(s.params)):                                           # 템플릿 이름·설계서 유무와 무관하다(자동 리뷰 5차). 기본 서브넷이 없는 계정은 운영자가 정책으로만 열 수 있고(승인 요청문에 값이 보인다), 설계서와 함께 온 계획에는 열어도 금지.
                 return _deny("unknown_field", f"unknown_field:instance.{key}")                        # 설계 계획은 설계서 없이는 `design_required`로, 이름을 바꾸면 `template_kind_mismatch`·`template_not_allowed`로 거부된다
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:
