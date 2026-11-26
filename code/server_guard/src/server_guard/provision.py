@@ -7,8 +7,11 @@ LLM은 이 경로에 없다. 인식·계획·판정은 모두 결정적 코드�
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
@@ -103,8 +106,47 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
     return ProvisionPlan(plan_id, req.template_id, name, tags, specs, now)
 
 
-def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_at: datetime) -> str:
-    """승인 요청 메시지: 무엇을 만들고 언제까지 쓰고 누가 책임지는가. 비용 금액은 단가를 확인하지 못해 싣지 않는다(⬜)."""
+# ---------- 2-1. 승인 내용 지문 (S0 3절) ----------
+DIGEST_CODE_LEN = 8        # 승인 메시지에 보이는 확인 코드 길이(지문 앞 8자리)
+
+
+def _jsonable(obj: Any, *, drop_reason: bool = False) -> Any:
+    """지문 계산용으로 값을 JSON 가능한 형태로 바꾼다. 모르는 형은 **조용히 문자열로 바꾸지 않고 거부**한다(내용이 지문에서 빠지는 것을 막음).
+    drop_reason=True면 모든 깊이의 `reason` 키를 뺀다(LLM 서술은 감사 기록용 값이지 실행 내용이 아님)."""
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return {f.name: _jsonable(getattr(obj, f.name), drop_reason=drop_reason) for f in fields(obj)}
+    if isinstance(obj, dict):
+        return {str(k): _jsonable(v, drop_reason=drop_reason) for k, v in obj.items() if not (drop_reason and k == "reason")}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v, drop_reason=drop_reason) for v in obj]
+    if isinstance(obj, (set, frozenset)):
+        return sorted((_jsonable(v, drop_reason=drop_reason) for v in obj), key=lambda x: json.dumps(x, sort_keys=True))
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    if isinstance(obj, date):
+        return obj.isoformat()
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    raise TypeError(f"plan_digest: 정규화할 수 없는 값 {type(obj).__name__}")
+
+
+def plan_digest(plan: ProvisionPlan, *, profile: Any = None, design: Any = None) -> str:
+    """승인에 묶는 내용 지문: SHA-256(정규화한 {프로젝트 특성, 설계서, 최종 계획}). 정규화는 키 정렬·공백 없는 JSON이다.
+    계획(plan)은 자원 목록·태그·인자를 전부 포함하고(실행되는 내용이므로 어느 것도 빼지 않는다), 설계서(design)에서만 `reason`을 뺀다.
+    profile·design은 아직 없는 단계에서는 None이며, 한 번 넣어 승인했다면 실행 직전에도 같은 값을 넣어야 같은 지문이 나온다."""
+    body = {"profile": _jsonable(profile), "design": _jsonable(design, drop_reason=True), "plan": _jsonable(plan)}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def digest_code(digest: str) -> str:
+    """승인 메시지에 보여 주는 짧은 확인 코드(지문 앞 8자리). 사람이 같은 계획인지 알아보는 용도이며 검증에는 전체 지문을 쓴다."""
+    return digest[:DIGEST_CODE_LEN]
+
+
+def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_at: datetime, digest: str | None = None) -> str:
+    """승인 요청 메시지: 무엇을 만들고 언제까지 쓰고 누가 책임지는가. 비용 금액은 단가를 확인하지 못해 싣지 않는다(⬜).
+    digest를 주면 확인 코드(앞 8자리)를 함께 보여 준다."""
     lines = []
     for s in plan.specs:
         extra = ", ".join(f"{k}={v}" for k, v in s.params.items())
@@ -121,8 +163,10 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
             conf.append("함수 URL " + ("공개" if sp.params.get("url_auth") == "NONE" else "인증 필요"))
         elif sp.kind == "log_group" and sp.params.get("retention_days"):
             conf.append(f"로그 보존 {sp.params['retention_days']}일")
+    code_line = f"확인 코드: {digest_code(digest)} (같은 계획인지 알아보는 코드, 계획이 바뀌면 달라집니다)\n" if digest else ""
     return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {TEMPLATE_TITLES.get(plan.template_id, plan.template_id)}\n"
             f"구성: {' · '.join(conf)}\n"
+            f"{code_line}"
             f"만들 것:\n" + "\n".join(lines) + "\n"
             f"책임: owner={t.get('owner')} · 용도: {t.get('purpose')} · 사용 기한: {t.get('expires')}\n"
             f"조치: 생성(기한이 지나면 정리 흐름이 삭제 승인을 다시 묻습니다) · 예상 비용: 확인 전(⬜) — 켜 두는 동안 비용이 발생할 수 있습니다\n"
@@ -144,9 +188,26 @@ def _deny(code: str, *reasons: str) -> Decision:
     return Decision(Verdict.DENY, code, tuple(reasons) or (code,))
 
 
+def _check_digest(approval: Approval, plan: ProvisionPlan, profile: Any, design: Any) -> Decision | None:
+    """생성 승인의 내용 지문 검사(S0 3절). 통과하면 None, 아니면 거부 판정을 돌려준다.
+    - 지문이 없거나(None) 문자열이 아니거나 비어 있으면 `approval_digest_missing` — **지문이 있을 때만 비교하는 조건부 검사는 금지**(plan_id만 맞춘 승인으로 바뀐 계획이 실행되는 경로)
+    - 실행 직전에 다시 계산한 값과 다르면 `design_not_in_plan`(자원 추가·값 변경·태그 변경·다른 설계서 모두)"""
+    saved = approval.plan_digest
+    if not isinstance(saved, str) or not saved.strip():
+        return _deny("approval_digest_missing", "approval_digest_missing")
+    try:
+        fresh = plan_digest(plan, profile=profile, design=design)
+    except TypeError:                                                   # 정규화할 수 없는 값이 끼면 계산할 수 없다 → 실행하지 않는다
+        return _deny("digest_uncomputable", "digest_uncomputable")
+    if not hmac.compare_digest(saved.encode("utf-8"), fresh.encode("utf-8")):
+        return _deny("design_not_in_plan", "design_not_in_plan")
+    return None
+
+
 def evaluate_provision(
     *, cloud: Any, ledger: Ledger, approval: Approval | None, plan: ProvisionPlan, now: datetime,
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
+    profile: Any = None, design: Any = None,
 ) -> Decision:
     # 승인 자체의 유효성(삭제 게이트와 같은 순서). 승인 대상 ID는 계획 ID이고 action은 provision이다.
     if approval is None:
@@ -163,6 +224,9 @@ def evaluate_provision(
         return _deny("policy_version_changed")
     if now >= approval.expires_at:
         return _deny("approval_expired")
+    digest_denial = _check_digest(approval, plan, profile, design)     # 승인은 계획 ID **와** 내용 지문에 묶인다(둘 다 맞아야 함)
+    if digest_denial is not None:
+        return digest_denial
 
     # 계획 내용(코드가 판정한다. LLM도 계획 작성자도 이 판정을 바꿀 수 없다)
     if not plan.specs:
@@ -250,13 +314,15 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
 def execute_provision(
     *, cloud: Any, ledger: Ledger, audit: AuditLog, approval: Approval | None, plan: ProvisionPlan, now: datetime,
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
+    profile: Any = None, design: Any = None,
 ) -> ProvisionResult:
-    """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다."""
+    """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다. 실행 직전에 내용 지문을 다시 계산해 승인과 맞춘다."""
     d = evaluate_provision(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now,
-                           policy_version=policy_version, approvers=approvers, policy=policy)
+                           policy_version=policy_version, approvers=approvers, policy=policy, profile=profile, design=design)
     rid = approval.request_id if approval else ""
     audit.append("gate_decision", request_id=rid, resource_id=plan.plan_id, code=d.code,
-                 details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision"})
+                 details={"verdict": d.verdict.value, "reasons": list(d.reasons), "action": "provision",
+                          "plan_digest": approval.plan_digest if approval and isinstance(approval.plan_digest, str) else None})
     if d.verdict is not Verdict.ALLOW:
         return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
     assert approval is not None
