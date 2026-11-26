@@ -520,3 +520,19 @@ def test_the_request_text_builds_without_nested_same_quote_fstrings():
     from server_guard import provision
     src = inspect.getsource(provision.format_provision_request)
     assert "_REQUEST_TITLES.get(" in src and '"설계서 기반 구성"' not in src
+
+
+# ---- 자동 리뷰(#53): 배포마다 고유한 계획 ID ----
+def test_a_run_id_makes_the_plan_id_and_the_provision_tag_unique_per_deployment():
+    a = design_to_plan(profile(), design_a(), now=NOW, owner="a", purpose="p", run_id="aaaa1111")
+    b = design_to_plan(profile(), design_a(), now=NOW, owner="a", purpose="p", run_id="bbbb2222")
+    assert a.ok and b.ok and a.plan.plan_id == "plan-todo-app-202611270900-aaaa1111" and a.plan.plan_id != b.plan.plan_id
+    assert {s.tags["provision-id"] for s in a.plan.specs} == {a.plan.plan_id}                       # 모든 자원의 태그가 같은 고유 ID
+    legacy = design_to_plan(profile(), design_a(), now=NOW, owner="a", purpose="p")
+    assert legacy.plan.plan_id == "plan-todo-app-202611270900"                                       # run_id가 없으면 예전 형식
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "a" * 33, "has space", "한글한글한글", "a-b-c-d", "x/../y1", "a.b.c.d", 123, ["abcd"], b"abcd"])
+def test_an_unusable_run_id_is_rejected_before_any_plan_is_made(bad):
+    res = design_to_plan(profile(), design_a(), now=NOW, owner="a", purpose="p", run_id=bad)
+    assert not res.ok and res.plan is None and res.code == "bad_identifier"
