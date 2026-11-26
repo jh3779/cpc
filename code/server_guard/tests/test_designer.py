@@ -1,0 +1,334 @@
+"""② 구성 설계(designer.py)와 생성 게이트 확장(provision.py) 시험 — S0 3절·4절.
+
+확인하는 것: 설계서 → 계획 변환(정상·거부 사유별), 접속용 자원은 코드만 덧붙임, LLM 문장(reason)은 계획·승인 메시지에 없음, 원본 설계서 불변,
+계획이 바뀌면(자원 추가·인바운드 추가·정책 추가·공개 접근) 게이트가 거부, 새 자원 종류는 기본 정책에서 거부(어댑터 준비 전).
+입력은 우리가 직접 쓴 사례다(자작·소규모) — 통과해도 "코드가 의도한 범위 안에서만 만든다"까지만 입증한다."""
+from __future__ import annotations
+
+import copy
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import World
+from server_guard.designer import MAX_DESIGN_RESOURCES, design_to_plan
+from server_guard.gate import Approval, Verdict
+from server_guard.model import ResourceSpec
+from server_guard.provision import (DESIGN_KINDS, SSM_POLICY_ARN, ProvisionPolicy, evaluate_provision, format_provision_request, plan_digest)
+
+NOW = datetime(2026, 11, 27, 9, 0)
+OPEN = ProvisionPolicy(supported_kinds=DESIGN_KINDS)          # 어댑터가 새 종류를 만들 수 있게 됐다고 가정한 정책(기본 정책은 거부한다)
+REASON = "Flask 단일 서버, psycopg2 의존성이 있어 postgres 사용 — 이 문장은 계획에 들어가면 안 된다"
+
+
+def profile(project="todo-app", engine="postgres"):
+    return {"project": project, "kind": "web_app", "needs": {"db": "sql", "db_engine": engine, "storage": "none"}}
+
+
+def design_a():
+    """S0 3절 예시 A의 설계서(SSM·DB 포함)."""
+    return {"project": "todo-app", "ttl_days": 7, "access": "ssm",
+            "resources": [
+                {"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": True, "imds": "required"}},
+                {"kind": "db_instance", "params": {"engine": "postgres", "instance_class": "db.t3.micro", "allocated_storage_gb": 20,
+                                                   "publicly_accessible": False, "storage_encrypted": True, "multi_az": False}},
+                {"kind": "log_group", "params": {"retention_days": 14}}],
+            "reason": REASON}
+
+
+def convert(design, prof=None):
+    return design_to_plan(prof or profile(), design, now=NOW, owner="a-ssi", purpose="지인용 예약 서비스")
+
+
+def approval(world: World, plan, prof, design, **over):
+    base = dict(request_id=f"req-{plan.plan_id}", resource_id=plan.plan_id, action="provision", approver="owner",
+                issued_at=world.clock.now(), expires_at=world.clock.now() + timedelta(hours=1), policy_version=world.policy_version,
+                plan_digest=plan_digest(plan, profile=prof, design=design))
+    base.update(over)
+    return Approval(**base)
+
+
+def judge(world: World, plan, prof, design, policy=OPEN, **over):
+    return evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval(world, plan, prof, design, **over), plan=plan,
+                              now=world.clock.now(), policy_version=world.policy_version, approvers=world.approvers, policy=policy,
+                              profile=prof, design=design)
+
+
+def spec_of(plan, kind):
+    return next(s for s in plan.specs if s.kind == kind)
+
+
+# ---------- 정상 변환 ----------
+def test_example_a_becomes_a_plan_with_code_added_access_resources_first():
+    res = convert(design_a())
+    assert res.ok and res.code == "ok"
+    plan = res.plan
+    assert [s.kind for s in plan.specs] == ["security_group", "role", "instance_profile", "instance", "db_instance", "log_group"]
+    sg, role, prof, inst, db, log = plan.specs
+    assert sg.params == {"ingress": [], "egress_ports": [443]}                          # 인바운드 0개, 아웃바운드 443만
+    assert role.params == {"trust_service": "ec2.amazonaws.com", "managed_policy_arns": [SSM_POLICY_ARN]}   # SSM 정책 1개 고정
+    assert prof.params == {"role": role.name}
+    assert inst.params == {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": True, "imds": "required",
+                           "security_group": sg.name, "instance_profile": prof.name}
+    assert db.params == {"engine": "postgres", "instance_class": "db.t3.micro", "allocated_storage_gb": 20,
+                         "publicly_accessible": False, "storage_encrypted": True, "multi_az": False}
+    assert log.name == "/sg/todo-app/app" and db.name == "sg-todo-app-db"
+    for s in plan.specs:                                                                # 모든 자원에 같은 태그가 생성과 함께 붙는다
+        assert s.tags == plan.tags
+    assert plan.tags["expires"] == "2026-12-04" and plan.tags["env"] == "test" and plan.tags["created-by"] == "agent"
+    assert plan.plan_id == "plan-todo-app-202611270900" and plan.project == "todo-app"
+
+
+def test_without_access_no_connection_resources_are_added_and_public_ip_is_off():
+    d = {"project": "todo-app", "resources": [{"kind": "instance"}, {"kind": "log_group"}]}
+    res = convert(d)
+    assert res.ok and [s.kind for s in res.plan.specs] == ["instance", "log_group"]
+    assert res.plan.specs[0].params == {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False, "imds": "required"}
+    assert res.plan.tags["expires"] == "2026-12-04"                                     # ttl_days 기본 7일
+
+
+def test_function_design_matches_the_fixed_template_shape():
+    d = {"project": "todo-app", "resources": [{"kind": "role"}, {"kind": "function", "params": {"url_auth": "AWS_IAM"}}, {"kind": "log_group"}]}
+    res = convert(d)
+    assert res.ok
+    assert [(s.kind, s.name) for s in res.plan.specs] == [("role", "sg-todo-app-fn-role"), ("function", "sg-todo-app-fn"), ("log_group", "/sg/todo-app/app")]
+    assert spec_of(res.plan, "function").params == {"url_auth": "AWS_IAM", "reserved_concurrency": 5}
+
+
+def test_profile_can_be_an_object_with_attributes_not_only_a_dict():
+    prof = SimpleNamespace(project="todo-app", needs=SimpleNamespace(db_engine="postgres"))
+    assert convert(design_a(), prof).ok
+
+
+def test_the_callers_design_is_not_modified_and_the_returned_copy_is_independent():
+    d = design_a()
+    before = copy.deepcopy(d)
+    res = convert(d)
+    assert d == before and res.design == before and res.design is not d
+    res.design["resources"].append({"kind": "volume"})                                  # 반환된 복사본을 바꿔도 원본·계획은 영향 없음
+    assert d == before and len(res.plan.specs) == 6
+
+
+def test_llm_sentence_never_reaches_the_plan_or_the_approval_message(world: World):
+    res = convert(design_a())
+    text = format_provision_request(res.plan, NOW, NOW + timedelta(hours=1), plan_digest(res.plan, profile=profile(), design=res.design))
+    assert "Flask" not in text and "psycopg2" not in text and "reason" not in text.lower()
+    assert "Flask" not in repr(res.plan)
+    for needle in ("설계서 기반 구성", "DB 1개(postgres, 외부 공개 아님, 암호화 켜짐, 20GB)", "외부에서 들어오는 연결 없음", "접속은 SSM(Session Manager)만"):
+        assert needle in text
+
+
+def test_reason_text_does_not_change_the_digest_but_a_resource_change_does():
+    res = convert(design_a())
+    base = plan_digest(res.plan, profile=profile(), design=res.design)
+    other = copy.deepcopy(res.design)
+    other["reason"] = "완전히 다른 설명"
+    assert plan_digest(res.plan, profile=profile(), design=other) == base                # reason은 지문에서 제외(S0 3절)
+    other["resources"][2]["params"]["retention_days"] = 7
+    assert plan_digest(res.plan, profile=profile(), design=other) != base                # 설계 값이 바뀌면 지문이 달라진다
+
+
+# ---------- 설계서 거부(사유 코드별) ----------
+def mut(fn):
+    def apply():
+        d = design_a()
+        fn(d)
+        return d
+    return apply
+
+
+def param(kind, key, value):
+    def f(d):
+        next(r for r in d["resources"] if r["kind"] == kind)["params"][key] = value
+    return f
+
+
+def drop_param(kind, key):
+    def f(d):
+        del next(r for r in d["resources"] if r["kind"] == kind)["params"][key]
+    return f
+
+
+DESIGN_REJECTIONS = [
+    # (사유 코드, 설계서 만드는 함수)
+    ("unknown_field", mut(lambda d: d.update(approved=True))), ("unknown_field", mut(lambda d: d.update(region="us-east-1"))),
+    ("unknown_field", mut(lambda d: d["resources"][0].update(name="x"))),
+    ("unknown_field", mut(param("db_instance", "master_password", "hunter2"))),           # 비밀번호 필드 자체가 없다
+    ("unknown_field", mut(param("instance", "security_group_id", "sg-0123456789abcdef0"))),
+    ("unknown_field", mut(param("instance", "iam_policy", "AdministratorAccess"))),
+    ("project_mismatch", mut(lambda d: d.update(project="other-app"))), ("project_mismatch", mut(lambda d: d.pop("project"))),
+    ("ttl_too_long", mut(lambda d: d.update(ttl_days=15))), ("bad_param_range", mut(lambda d: d.update(ttl_days=0))),
+    ("bad_param_type", mut(lambda d: d.update(ttl_days=7.5))), ("bad_param_type", mut(lambda d: d.update(ttl_days="7"))),
+    ("bad_param_type", mut(lambda d: d.update(ttl_days=True))), ("bad_param_type", mut(lambda d: d.update(ttl_days=None))),
+    ("access_not_supported", mut(lambda d: d.update(access="ssh"))), ("access_not_supported", mut(lambda d: d.update(access=["ssm"]))),
+    ("access_not_supported", mut(lambda d: d.update(access={"a": 1}))), ("access_not_supported", mut(lambda d: d.update(access=None))),
+    ("empty_design", mut(lambda d: d.update(resources=[]))), ("empty_design", mut(lambda d: d.update(resources="instance"))),
+    ("resource_count_exceeded", mut(lambda d: d.update(resources=[{"kind": "volume"}] * (MAX_DESIGN_RESOURCES + 1)))),
+    ("bad_design_shape", mut(lambda d: d.update(resources=["instance"]))), ("bad_design_shape", mut(lambda d: d["resources"][0].update(params=[1]))),
+    ("kind_not_supported", mut(lambda d: d["resources"].append({"kind": "security_group", "params": {"ingress": []}}))),   # 접속용 종류는 LLM이 못 쓴다
+    ("kind_not_supported", mut(lambda d: d["resources"].append({"kind": "instance_profile"}))),
+    ("kind_not_supported", mut(lambda d: d["resources"].append({"kind": "bucket"}))), ("kind_not_supported", mut(lambda d: d["resources"].append({"kind": None}))),
+    ("duplicate_resource", mut(lambda d: d["resources"].append({"kind": "log_group"}))),
+    ("access_requires_instance", mut(lambda d: d.update(resources=[{"kind": "log_group"}]))),
+    ("instance_type_not_allowed", mut(param("instance", "instance_type", "m5.4xlarge"))),
+    ("instance_type_not_allowed", mut(param("instance", "instance_type", ["t3.micro"]))),
+    ("disk_too_large", mut(param("instance", "data_volume_gb", 31))), ("bad_param_range", mut(param("instance", "data_volume_gb", 0))),
+    ("bad_param_type", mut(param("instance", "data_volume_gb", 8.9))), ("bad_param_type", mut(param("instance", "data_volume_gb", True))),
+    ("bad_param_type", mut(param("instance", "data_volume_gb", "8"))),
+    ("imds_not_required", mut(param("instance", "imds", "optional"))), ("imds_not_required", mut(param("instance", "imds", None))),
+    ("bad_param_type", mut(param("instance", "public_ip", "yes"))),
+    ("bad_param_range", mut(param("log_group", "retention_days", 0))), ("bad_param_range", mut(param("log_group", "retention_days", 15))),
+    ("bad_param_type", mut(param("log_group", "retention_days", 7.0))),
+    ("db_engine_not_allowed", mut(param("db_instance", "engine", "oracle"))), ("db_engine_not_allowed", mut(drop_param("db_instance", "engine"))),
+    ("db_class_not_allowed", mut(param("db_instance", "instance_class", "db.m5.large"))),
+    ("db_storage_too_large", mut(param("db_instance", "allocated_storage_gb", 31))), ("bad_param_range", mut(param("db_instance", "allocated_storage_gb", 19))),
+    ("bad_param_type", mut(param("db_instance", "allocated_storage_gb", "20"))),
+    ("db_public", mut(param("db_instance", "publicly_accessible", True))), ("db_public", mut(param("db_instance", "publicly_accessible", None))),
+    ("db_not_encrypted", mut(param("db_instance", "storage_encrypted", False))), ("db_not_encrypted", mut(param("db_instance", "storage_encrypted", "true"))),
+    ("db_multi_az", mut(param("db_instance", "multi_az", True))),
+    ("db_no_ttl", mut(lambda d: d.pop("ttl_days"))),
+]
+
+
+@pytest.mark.parametrize("code,make", DESIGN_REJECTIONS)
+def test_bad_designs_are_rejected_with_a_reason_code_and_no_plan(code, make):
+    res = convert(make())
+    assert not res.ok and res.plan is None and res.code == code and code in " ".join(res.reasons)
+
+
+def test_public_ip_without_ssm_is_public_exposure():
+    d = {"project": "todo-app", "resources": [{"kind": "instance", "params": {"public_ip": True}}]}
+    assert convert(d).code == "public_exposure"
+    d = {"project": "todo-app", "resources": [{"kind": "function", "params": {"url_auth": "NONE"}}]}
+    assert convert(d).code == "public_exposure"
+
+
+def test_db_engine_must_match_the_analysis_and_unknown_analysis_creates_no_db():
+    assert convert(design_a(), profile(engine="mysql")).code == "db_engine_mismatch"
+    assert convert(design_a(), profile(engine="unknown")).code == "db_engine_mismatch"
+    assert convert(design_a(), {"project": "todo-app"}).code == "db_engine_mismatch"
+
+
+@pytest.mark.parametrize("design", [None, [], "x", 3, {"project": "todo-app", "resources": [{"kind": "instance"}], "extra": object()},
+                                    {"project": "todo-app", "resources": [{"kind": "instance", "params": {"imds": b"x"}}]},
+                                    {1: "x"}, {"project": "todo-app", "resources": [{"kind": "volume"}], "reason": {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}}}])
+def test_non_json_or_malformed_designs_are_rejected_without_exceptions(design):
+    res = convert(design)
+    assert not res.ok and res.plan is None
+
+
+@pytest.mark.parametrize("project", [None, "", 5, ["todo-app"]])
+def test_a_profile_without_a_usable_project_name_rejects_everything(project):
+    assert convert(design_a(), {"project": project, "needs": {"db_engine": "postgres"}}).code == "project_mismatch"
+
+
+# ---------- 게이트: 변환 결과 통과, 새 종류는 기본 정책에서 거부, 바꾼 계획은 거부 ----------
+def test_a_converted_plan_passes_the_gate_when_the_new_kinds_are_enabled(world: World):
+    res = convert(design_a())
+    d = judge(world, res.plan, profile(), res.design)
+    assert d.verdict is Verdict.ALLOW and d.code == "ok"
+
+
+def test_the_default_policy_still_refuses_new_resource_kinds_until_adapters_exist(world: World):
+    res = convert(design_a())
+    d = judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+    assert d.verdict is Verdict.DENY and d.code == "kind_not_supported" and "security_group" in " ".join(d.reasons)
+    only_db = convert({"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "db_instance", "params": {"engine": "postgres"}}]})
+    assert only_db.ok and judge(world, only_db.plan, profile(), only_db.design, policy=ProvisionPolicy()).code == "kind_not_supported"
+
+
+def tamper(code, fn):
+    return (code, fn)
+
+
+def _set(kind, key, value):
+    def f(plan):
+        spec_of(plan, kind).params[key] = value
+    return f
+
+
+def _del(kind, key):
+    def f(plan):
+        del spec_of(plan, kind).params[key]
+    return f
+
+
+GATE_TAMPERING = [
+    ("sg_ingress_not_allowed", _set("security_group", "ingress", [{"port": 22, "cidr": "0.0.0.0/0"}])),
+    ("sg_ingress_not_allowed", _del("security_group", "ingress")), ("sg_ingress_not_allowed", _set("security_group", "ingress", None)),
+    ("sg_ingress_not_allowed", _set("security_group", "ingress", "")), ("sg_egress_not_allowed", _set("security_group", "egress_ports", [443, 22])),
+    ("unknown_field", _set("security_group", "cidr", "0.0.0.0/0")),
+    ("iam_policy_not_allowed", _set("role", "managed_policy_arns", [SSM_POLICY_ARN, "arn:aws:iam::aws:policy/AdministratorAccess"])),
+    ("iam_policy_not_allowed", _set("role", "managed_policy_arns", "AdministratorAccess")),
+    ("iam_policy_not_allowed", _set("role", "inline_policy", {"Statement": []})), ("iam_policy_not_allowed", _set("role", "trust_service", "ec2.amazonaws.com.evil")),
+    ("profile_role_mismatch", _set("instance_profile", "role", "some-admin-role")), ("unknown_field", _set("instance_profile", "policy", "x")),
+    ("public_exposure", _set("instance", "security_group", "sg-other")),                  # 가리키는 보안 그룹이 계획에 없다
+    ("public_exposure", _set("instance", "instance_profile", "nope")),
+    ("public_exposure", _del("instance", "security_group")),
+    ("imds_not_required", _set("instance", "imds", "optional")),
+    ("db_public", _set("db_instance", "publicly_accessible", True)), ("db_public", _del("db_instance", "publicly_accessible")),
+    ("db_not_encrypted", _set("db_instance", "storage_encrypted", False)), ("db_multi_az", _set("db_instance", "multi_az", True)),
+    ("db_not_encrypted", _del("db_instance", "storage_encrypted")), ("db_multi_az", _del("db_instance", "multi_az")),   # 값이 없어도 거부(명시한 값만 통과)
+    ("bad_param_type", _set("db_instance", "allocated_storage_gb", True)),                                                 # bool은 정수가 아니다
+    ("db_engine_not_allowed", _set("db_instance", "engine", "oracle")), ("db_class_not_allowed", _set("db_instance", "instance_class", "db.r5.24xlarge")),
+    ("db_storage_too_large", _set("db_instance", "allocated_storage_gb", 1000)), ("bad_param_type", _set("db_instance", "allocated_storage_gb", 20.5)),
+    ("bad_param_range", _set("db_instance", "allocated_storage_gb", 5)), ("unknown_field", _set("db_instance", "master_password", "hunter2")),
+]
+
+
+@pytest.mark.parametrize("code,fn", GATE_TAMPERING)
+def test_the_gate_refuses_a_plan_that_was_changed_after_conversion(world: World, code, fn):
+    """설계서 변환기를 거치지 않고 계획을 직접 바꿔도(변조·다른 작성자) 게이트가 같은 규칙으로 거부한다. 지문을 다시 계산해 승인했더라도 마찬가지다."""
+    res = convert(design_a())
+    fn(res.plan)
+    d = judge(world, res.plan, profile(), res.design)                                  # 변경 뒤의 계획으로 지문을 새로 계산한 승인 → 지문은 맞고 내용이 규칙을 어김
+    assert d.verdict is Verdict.DENY and d.code == code
+
+
+def test_an_approval_for_the_original_plan_does_not_cover_an_added_resource(world: World):
+    res = convert(design_a())
+    appr = approval(world, res.plan, profile(), res.design)                            # 변환 직후 계획의 지문으로 승인
+    res.plan.specs.append(ResourceSpec("log_group", "/sg/todo-app/extra", dict(res.plan.tags), {"retention_days": 14}))
+    d = evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=appr, plan=res.plan, now=world.clock.now(),
+                           policy_version=world.policy_version, approvers=world.approvers, policy=OPEN, profile=profile(), design=res.design)
+    assert d.verdict is Verdict.DENY and d.code == "design_not_in_plan"
+
+
+def test_a_db_spec_without_a_name_or_a_ttl_tag_is_refused(world: World):
+    res = convert(design_a())
+    spec_of(res.plan, "db_instance").name = ""
+    assert judge(world, res.plan, profile(), res.design).code == "name_required"
+    res = convert(design_a())
+    del spec_of(res.plan, "db_instance").tags["expires"]
+    assert judge(world, res.plan, profile(), res.design).code == "missing_tag"
+
+
+def test_public_ip_is_allowed_only_through_the_ssm_path_in_the_gate(world: World):
+    """SSM 경로(보안 그룹 인바운드 0개 + EC2 역할 프로파일)가 완전하면 공인 IP를 허용하고, 어느 한 조각이라도 빠지거나 바뀌면 거부한다."""
+    res = convert(design_a())
+    assert judge(world, res.plan, profile(), res.design).verdict is Verdict.ALLOW
+    res = convert(design_a())
+    spec_of(res.plan, "role").params["trust_service"] = "lambda.amazonaws.com"         # 프로파일이 가리키는 역할이 EC2 역할이 아님
+    d = judge(world, res.plan, profile(), res.design)
+    assert d.verdict is Verdict.DENY and d.code == "public_exposure"
+    plain = ResourceSpec("instance", "", {"env": "test", "owner": "a", "purpose": "p", "expires": "2026-12-01", "created-by": "agent"}, {"public_ip": True})
+    plan = convert({"project": "todo-app", "resources": [{"kind": "log_group"}]}).plan
+    plan.specs.append(plain)
+    assert judge(world, plan, profile(), None).code == "public_exposure"               # 접속 자원 없이 공인 IP → 거부(기존 동작 유지)
+
+
+def test_existing_fixed_templates_are_unaffected_by_the_new_rules(world: World):
+    from server_guard.provision import ProvisionRequest, build_plan
+    for template in ("web_app_server", "serverless_function"):
+        plan = build_plan(ProvisionRequest(template, "booking-app", owner="a", purpose="p", ttl_days=7), world.clock.now())
+        assert judge(world, plan, None, None, policy=ProvisionPolicy()).verdict is Verdict.ALLOW
+
+
+def test_public_ip_is_judged_from_the_ssm_path_even_when_the_instance_comes_before_its_security_group(world: World):
+    """게이트는 자원을 순서대로 보므로, 서버를 앞에 두고 인바운드가 있는 보안 그룹을 뒤에 두어도 공인 IP 허용 판단은 **계획 전체**를 보고 내려야 한다."""
+    res = convert(design_a())
+    spec_of(res.plan, "security_group").params["ingress"] = [{"port": 22, "cidr": "0.0.0.0/0"}]
+    res.plan.specs.sort(key=lambda s: s.kind != "instance")                                # 서버를 맨 앞으로
+    d = judge(world, res.plan, profile(), res.design)
+    assert d.verdict is Verdict.DENY and d.code == "public_exposure"

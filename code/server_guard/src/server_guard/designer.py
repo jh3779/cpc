@@ -1,0 +1,230 @@
+"""② 구성 설계 — 설계서(DesignProposal)를 검사해 생성 계획(ProvisionPlan)으로 바꾼다 (S0 3절·4절).
+
+- **LLM은 "제안"만 한다.** 설계서는 LLM이 쓴 JSON(딕셔너리)이고, 이 모듈은 **결정적 코드**로 허용 값 안인지 검사한 뒤 계획으로 변환한다.
+  허용 값 밖은 **고쳐 쓰거나 버리지 않고 거부**한다(어떤 값이 왜 거부됐는지 사유 코드로 돌려준다).
+- 접속용 자원(보안 그룹·역할·인스턴스 프로파일)은 **LLM이 쓸 수 없고**, `access: ssm`이면 코드가 덧붙인다(인바운드 0개, SSM 정책 1개 고정).
+- 자원 이름·태그·만료일도 코드가 정한다(설계서의 `reason`은 감사 기록용 문장이며 계획에도 승인 메시지에도 들어가지 않는다).
+- 이 모듈은 LLM을 호출하지 않는다(분석 결과와 설계서는 인자로 받는다). 변환이 끝난 계획은 `provision.evaluate_provision`이 **다시 한 번** 검사한다
+  (여기서 통과해도 게이트가 최종 판정한다 — 설계서 검사는 빠른 거부와 명확한 사유를 위한 첫 번째 관문이다).
+"""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Mapping
+
+from .model import ResourceSpec
+from .provision import (DB_CLASSES, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, SSM_POLICY_ARN,
+                        ProvisionPlan, slug)
+
+MAX_DESIGN_RESOURCES = 5            # 설계서의 자원 수 상한(코드가 덧붙이는 접속용 자원은 따로 계산) 🟡
+DEFAULT_TTL_DAYS = 7
+MAX_TTL_DAYS = 14
+MAX_DISK_GB = 30
+ACCESS_VALUES = ("none", "ssm")
+INSTANCE_TYPES = frozenset({"t3.micro"})
+
+TOP_FIELDS = frozenset({"project", "ttl_days", "access", "resources", "reason"})
+RESOURCE_FIELDS = frozenset({"kind", "params"})
+PARAM_FIELDS: dict[str, frozenset[str]] = {          # 설계서에서 LLM이 쓸 수 있는 자원 종류와 인자. 접속용 3종은 여기에 없다.
+    "instance": frozenset({"instance_type", "data_volume_gb", "public_ip", "imds"}),
+    "volume": frozenset({"size_gb"}),
+    "log_group": frozenset({"retention_days"}),
+    "role": frozenset(),
+    "function": frozenset({"url_auth"}),
+    "db_instance": frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"}),
+}
+_MAX_DEPTH = 6
+_MAX_NODES = 500
+
+
+@dataclass(frozen=True)
+class DesignResult:
+    code: str                                   # "ok" 또는 거부 사유 코드
+    plan: ProvisionPlan | None = None
+    reasons: tuple[str, ...] = ()
+    design: Any = None                          # 검증을 통과한 설계서의 복사본 — `plan_digest(design=...)`·`execute_provision(design=...)`에 그대로 넘긴다
+
+    @property
+    def ok(self) -> bool:
+        return self.code == "ok" and self.plan is not None
+
+
+def _reject(code: str, detail: str = "") -> DesignResult:
+    return DesignResult(code, None, (f"{code}:{detail}" if detail else code,))
+
+
+def _jsonish(value: Any, depth: int = 0, budget: list[int] | None = None) -> bool:
+    """설계서는 JSON으로 표현되는 값(딕셔너리·목록·문자열·정수·실수·참거짓·None)만 허용한다. 깊이·크기 상한을 둔다(LLM 출력은 신뢰하지 않는다)."""
+    budget = [0] if budget is None else budget
+    budget[0] += 1
+    if depth > _MAX_DEPTH or budget[0] > _MAX_NODES:
+        return False
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return True
+    if isinstance(value, list):
+        return all(_jsonish(v, depth + 1, budget) for v in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _jsonish(v, depth + 1, budget) for k, v in value.items())
+    return False
+
+
+def _pget(obj: Any, *path: str) -> Any:
+    """분석 결과(ProjectProfile 또는 같은 모양의 딕셔너리)에서 값을 읽는다. 없으면 None. 분석기 구현에 묶이지 않도록 속성·키를 모두 받는다."""
+    for key in path:
+        if obj is None:
+            return None
+        obj = obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
+    return obj
+
+
+def _int_param(value: Any, label: str, low: int, high: int, too_big: str) -> DesignResult | None:
+    """정확히 int이고 [low, high] 안이면 None. bool·소수·문자열은 `bad_param_type`, 상한 초과는 `too_big` 사유, 하한 미만은 `bad_param_range`."""
+    if type(value) is not int:
+        return _reject("bad_param_type", label)
+    if value > high:
+        return _reject(too_big, f"{label}={value}>{high}")
+    if value < low:
+        return _reject("bad_param_range", label)
+    return None
+
+
+def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str) -> DesignResult:
+    """설계서를 검사해 계획으로 바꾼다. 거부하면 `DesignResult.code`에 사유가 있고 `plan`은 None이다.
+
+    - `profile`: 분석 결과(`project`, `needs.db_engine` 등을 읽는다)
+    - `design`: LLM이 제안한 설계서(JSON 딕셔너리) — 호출자의 원본을 바꾸지 않는다(복사본으로 검사·변환한다)
+    - `owner`·`purpose`: 승인 요청에 보이는 책임자·용도(코드 쪽 입력이며 설계서에서 받지 않는다)
+    """
+    if not _jsonish(design) or not isinstance(design, dict):
+        return _reject("bad_design_shape")
+    design = copy.deepcopy(design)                                   # 이후 검사·변환·지문은 이 복사본만 쓴다
+    for key in sorted(design):
+        if key not in TOP_FIELDS:
+            return _reject("unknown_field", key)                     # 예: approved, account, region
+    project = _pget(profile, "project")
+    if not isinstance(project, str) or not project or design.get("project") != project:
+        return _reject("project_mismatch")
+
+    ttl = design.get("ttl_days")
+    if "ttl_days" in design:
+        bad = _int_param(ttl, "ttl_days", 1, MAX_TTL_DAYS, "ttl_too_long")
+        if bad:
+            return bad
+    access = design.get("access", "none")
+    if access not in ACCESS_VALUES:                                  # 목록·딕셔너리 같은 값도 여기서 거부된다(해시 불가 값 때문에 예외가 나지 않게 문자열부터 확인)
+        return _reject("access_not_supported")
+
+    resources = design.get("resources")
+    if not isinstance(resources, list) or not resources:
+        return _reject("empty_design")
+    if len(resources) > MAX_DESIGN_RESOURCES:
+        return _reject("resource_count_exceeded", f"{len(resources)}>{MAX_DESIGN_RESOURCES}")
+
+    seen: set[str] = set()
+    parsed: list[tuple[str, dict[str, Any]]] = []
+    for entry in resources:
+        if not isinstance(entry, dict):
+            return _reject("bad_design_shape", "resource")
+        for key in sorted(entry):
+            if key not in RESOURCE_FIELDS:
+                return _reject("unknown_field", f"resource.{key}")
+        kind = entry.get("kind")
+        if not isinstance(kind, str) or kind not in PARAM_FIELDS:    # 접속용 security_group·instance_profile은 LLM이 요청할 수 없다
+            return _reject("kind_not_supported", str(kind)[:40])
+        params = entry.get("params", {})
+        if not isinstance(params, dict):
+            return _reject("bad_design_shape", f"{kind}.params")
+        for key in sorted(params):
+            if key not in PARAM_FIELDS[kind]:                        # 예: master_password, security_group_id, iam_policy
+                return _reject("unknown_field", f"{kind}.{key}")
+        if kind in seen:                                             # 이름을 코드가 정하므로 같은 종류는 하나만(이름 충돌 방지)
+            return _reject("duplicate_resource", kind)
+        seen.add(kind)
+        parsed.append((kind, params))
+
+    if access == "ssm" and "instance" not in seen:
+        return _reject("access_requires_instance")
+    if "db_instance" in seen and "ttl_days" not in design:
+        return _reject("db_no_ttl")                                  # DB는 비용이 크므로 사용 기간을 설계서가 직접 적어야 한다(기본값 없음)
+
+    name = slug(project)
+    ttl_days = ttl if "ttl_days" in design else DEFAULT_TTL_DAYS
+    plan_id = f"plan-{name}-{now:%Y%m%d%H%M}"
+    tags = {"env": "test", "owner": owner, "purpose": purpose, "expires": (now.date() + timedelta(days=ttl_days)).isoformat(),
+            "created-by": "agent", "provision-id": plan_id}
+    sg_name, role_name, profile_name = f"sg-{name}-ssm-sg", f"sg-{name}-ssm", f"sg-{name}-ssm"
+
+    specs: list[ResourceSpec] = []
+    if access == "ssm":                                              # 접속용 자원은 코드가 덧붙인다(의존 순서: 보안 그룹 → 역할 → 프로파일, 그 다음 서버)
+        specs += [ResourceSpec("security_group", sg_name, dict(tags), {"ingress": [], "egress_ports": [443]}),
+                  ResourceSpec("role", role_name, dict(tags), {"trust_service": "ec2.amazonaws.com", "managed_policy_arns": [SSM_POLICY_ARN]}),
+                  ResourceSpec("instance_profile", profile_name, dict(tags), {"role": role_name})]
+
+    for kind, p in parsed:
+        built = _build_spec(kind, p, profile, access, name, tags, sg_name, profile_name)
+        if isinstance(built, DesignResult):
+            return built
+        specs.append(built)
+    return DesignResult("ok", ProvisionPlan(plan_id, DESIGN_TEMPLATE_ID, name, tags, specs, now), ("ok",), design)
+
+
+def _build_spec(kind: str, p: dict[str, Any], profile: Any, access: str, name: str, tags: dict[str, str],
+                sg_name: str, profile_name: str) -> ResourceSpec | DesignResult:
+    t = dict(tags)
+    if kind == "instance":
+        itype = p.get("instance_type", "t3.micro")
+        if not isinstance(itype, str) or itype not in INSTANCE_TYPES:
+            return _reject("instance_type_not_allowed", str(itype)[:40])
+        disk = p.get("data_volume_gb", 8)
+        bad = _int_param(disk, "instance.data_volume_gb", 1, MAX_DISK_GB, "disk_too_large")
+        if bad:
+            return bad
+        public_ip = p.get("public_ip", access == "ssm")             # SSM이면 아웃바운드 연결용 공인 IP가 기본(결정 8), 아니면 없음
+        if type(public_ip) is not bool:
+            return _reject("bad_param_type", "instance.public_ip")
+        if public_ip and access != "ssm":                           # 공인 IP는 "SSM 접속 + 인바운드 0개"일 때만
+            return _reject("public_exposure", "public_ip")
+        imds = p.get("imds", "required")
+        if imds != "required":
+            return _reject("imds_not_required")
+        params: dict[str, Any] = {"instance_type": itype, "data_volume_gb": disk, "public_ip": public_ip, "imds": "required"}
+        if access == "ssm":
+            params["security_group"], params["instance_profile"] = sg_name, profile_name
+        return ResourceSpec("instance", "", t, params)
+    if kind == "volume":
+        size = p.get("size_gb", 8)
+        bad = _int_param(size, "volume.size_gb", 1, MAX_DISK_GB, "disk_too_large")
+        return bad or ResourceSpec("volume", "", t, {"size_gb": size})
+    if kind == "log_group":
+        days = p.get("retention_days", 14)
+        bad = _int_param(days, "log_group.retention_days", 1, 14, "bad_param_range")
+        return bad or ResourceSpec("log_group", f"{LOG_PREFIX}{name}/app", t, {"retention_days": days})
+    if kind == "role":
+        return ResourceSpec("role", f"sg-{name}-fn-role", t)
+    if kind == "function":
+        if p.get("url_auth", "AWS_IAM") != "AWS_IAM":
+            return _reject("public_exposure", "function_url_auth")
+        return ResourceSpec("function", f"sg-{name}-fn", t, {"url_auth": "AWS_IAM", "reserved_concurrency": 5})
+    # db_instance
+    engine = p.get("engine")
+    if not isinstance(engine, str) or engine not in DB_ENGINES:
+        return _reject("db_engine_not_allowed", str(engine)[:40])
+    if engine != _pget(profile, "needs", "db_engine"):               # 분석 결과의 엔진과 같아야 한다(분석이 모르면 DB를 만들지 않는다)
+        return _reject("db_engine_mismatch")
+    klass = p.get("instance_class", "db.t3.micro")
+    if not isinstance(klass, str) or klass not in DB_CLASSES:
+        return _reject("db_class_not_allowed", str(klass)[:40])
+    storage = p.get("allocated_storage_gb", DB_STORAGE_GB[0])
+    bad = _int_param(storage, "db_instance.allocated_storage_gb", DB_STORAGE_GB[0], DB_STORAGE_GB[1], "db_storage_too_large")
+    if bad:
+        return bad
+    if p.get("publicly_accessible", False) is not False:
+        return _reject("db_public")
+    if p.get("storage_encrypted", True) is not True:
+        return _reject("db_not_encrypted")
+    if p.get("multi_az", False) is not False:
+        return _reject("db_multi_az")
+    return ResourceSpec("db_instance", f"sg-{name}-db", t, {"engine": engine, "instance_class": klass, "allocated_storage_gb": storage,
+                                                           "publicly_accessible": False, "storage_encrypted": True, "multi_az": False})

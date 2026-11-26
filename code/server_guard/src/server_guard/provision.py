@@ -26,6 +26,16 @@ from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, N
 
 LOG_PREFIX = "/sg/"                     # 템플릿이 만드는 로그 그룹 이름 접두어(태그를 못 읽는 환경에서도 범위를 정한다)
 SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
+# 설계서(S0 3절)가 쓰는 새 자원 종류. 모의·실제 환경 어댑터가 이 종류를 만들 수 있게 되기 전에는 기본 정책이 받지 않는다(`kind_not_supported`).
+# 검사 규칙은 미리 갖춰 두고, 어댑터가 준비되면 `ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 연다.
+DESIGN_KINDS = SUPPORTED_KINDS + ("db_instance", "security_group", "instance_profile")
+DESIGN_TEMPLATE_ID = "designed_config"          # 설계서에서 만든 계획의 템플릿 ID(고정 템플릿 2개와 구분)
+SSM_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # 접속용 역할에 붙일 수 있는 유일한 정책(S0 3절)
+DB_ENGINES = frozenset({"postgres", "mysql"})
+DB_CLASSES = frozenset({"db.t3.micro"})
+DB_STORAGE_GB = (20, 30)                         # RDS 최소 20 가정 ⬜(S0 3절)
+DB_PARAMS = frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"})
+ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
 
 
 # ---------- 1. 인식(규칙) ----------
@@ -228,8 +238,15 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
             conf.append("함수 URL " + ("공개" if sp.params.get("url_auth") == "NONE" else "인증 필요"))
         elif sp.kind == "log_group" and sp.params.get("retention_days"):
             conf.append(f"로그 보존 {sp.params['retention_days']}일")
+        elif sp.kind == "db_instance":
+            conf.append(f"DB 1개({sp.params.get('engine')}, 외부 공개 " + ("있음" if sp.params.get("publicly_accessible") else "아님")
+                        + ", 암호화 " + ("켜짐" if sp.params.get("storage_encrypted") else "꺼짐") + f", {sp.params.get('allocated_storage_gb')}GB)")
+        elif sp.kind == "security_group":
+            conf.append("외부에서 들어오는 연결 " + ("없음" if sp.params.get("ingress") == [] else "있음"))
+        elif sp.kind == "instance_profile":
+            conf.append("접속은 SSM(Session Manager)만")
     code_line = f"확인 코드: {digest_code(digest)} (같은 계획인지 알아보는 코드, 계획이 바뀌면 달라집니다)\n" if digest else ""
-    return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {TEMPLATE_TITLES.get(plan.template_id, plan.template_id)}\n"
+    return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {(TEMPLATE_TITLES | {DESIGN_TEMPLATE_ID: "설계서 기반 구성"}).get(plan.template_id, plan.template_id)}\n"
             f"구성: {' · '.join(conf)}\n"
             f"{code_line}"
             f"만들 것:\n" + "\n".join(lines) + "\n"
@@ -247,6 +264,7 @@ class ProvisionPolicy:
     instance_types: frozenset[str] = frozenset({"t3.micro"})
     max_in_scope: int = 20          # 허용 범위 안에 이미 있는 자원 + 이번에 만들 자원의 상한
     log_prefix: str = LOG_PREFIX
+    supported_kinds: tuple[str, ...] = SUPPORTED_KINDS
 
 
 # 백엔드가 정수로 바꿔 쓰는 실행 인자(자원 종류 → {인자: (최솟값, 최댓값)}). 어댑터는 `int(값)`으로 자르고 0은 "없음"으로 읽으므로
@@ -273,6 +291,76 @@ def _bad_integer_param(spec: ResourceSpec) -> tuple[str, str] | None:
 
 def _deny(code: str, *reasons: str) -> Decision:
     return Decision(Verdict.DENY, code, tuple(reasons) or (code,))
+
+
+def _find_spec(plan: ProvisionPlan, kind: str, name: Any) -> ResourceSpec | None:
+    if not isinstance(name, str) or not name:
+        return None
+    return next((x for x in plan.specs if x.kind == kind and x.name == name), None)
+
+
+def _ssm_only_access(instance: ResourceSpec, plan: ProvisionPlan) -> bool:
+    """공인 IP를 허용하는 유일한 경우: 같은 계획 안에 **인바운드 규칙이 정확히 0개인 보안 그룹**과 **EC2 역할(SSM 정책 고정)에 연결된 인스턴스 프로파일**이 있고
+    인스턴스가 둘을 이름으로 가리킬 때. 가리키는 대상이 계획에 없거나 인바운드가 비어 있다고 확인되지 않으면 허용하지 않는다."""
+    sg = _find_spec(plan, "security_group", instance.params.get("security_group"))
+    prof = _find_spec(plan, "instance_profile", instance.params.get("instance_profile"))
+    if sg is None or prof is None:
+        return False
+    ingress = sg.params.get("ingress")
+    if not isinstance(ingress, list) or ingress:
+        return False
+    role = _find_spec(plan, "role", prof.params.get("role"))
+    return role is not None and role.params.get("trust_service") == "ec2.amazonaws.com"
+
+
+def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan) -> Decision | None:
+    """설계서의 새 자원 종류(DB·보안 그룹·접속용 역할·인스턴스 프로파일) 검사. 해당 없는 종류·값이 없는 기존 계획은 그대로 통과시킨다."""
+    p = s.params
+    if s.kind == "db_instance":
+        for key in sorted(p):
+            if key not in DB_PARAMS:                                         # 예: master_password — 비밀번호는 계획 어디에도 있을 수 없다(관리형 비밀 사용)
+                return _deny("unknown_field", f"unknown_field:db_instance.{key}")
+        if p.get("engine") not in DB_ENGINES:
+            return _deny("db_engine_not_allowed", f"db_engine_not_allowed:{p.get('engine')}")
+        if p.get("instance_class") not in DB_CLASSES:
+            return _deny("db_class_not_allowed", f"db_class_not_allowed:{p.get('instance_class')}")
+        size = p.get("allocated_storage_gb")
+        if type(size) is not int:
+            return _deny("bad_param_type", "bad_param_type:db_instance.allocated_storage_gb")
+        if size > DB_STORAGE_GB[1]:
+            return _deny("db_storage_too_large", f"db_storage_too_large:{size}>{DB_STORAGE_GB[1]}")
+        if size < DB_STORAGE_GB[0]:
+            return _deny("bad_param_range", "bad_param_range:db_instance.allocated_storage_gb")
+        if p.get("publicly_accessible") is not False:                        # 명시적으로 False일 때만(값이 없어도 거부)
+            return _deny("db_public", "db_public")
+        if p.get("storage_encrypted") is not True:
+            return _deny("db_not_encrypted", "db_not_encrypted")
+        if p.get("multi_az") is not False:
+            return _deny("db_multi_az", "db_multi_az")
+    elif s.kind == "security_group":
+        for key in sorted(p):
+            if key not in ("ingress", "egress_ports"):
+                return _deny("unknown_field", f"unknown_field:security_group.{key}")
+        if p.get("ingress") != []:                                           # 인바운드는 정확히 0개(값이 없거나 목록이 아니어도 거부)
+            return _deny("sg_ingress_not_allowed", "sg_ingress_not_allowed")
+        if "egress_ports" in p and p["egress_ports"] != [443]:
+            return _deny("sg_egress_not_allowed", "sg_egress_not_allowed")
+    elif s.kind == "role" and p:
+        for key in sorted(p):
+            if key not in ("trust_service", "managed_policy_arns"):
+                return _deny("iam_policy_not_allowed", f"iam_policy_not_allowed:{key}")
+        if "trust_service" in p and p["trust_service"] not in ROLE_TRUST_SERVICES:
+            return _deny("iam_policy_not_allowed", "iam_policy_not_allowed:trust_service")
+        arns = p.get("managed_policy_arns", [])
+        if not isinstance(arns, list) or any(a != SSM_POLICY_ARN for a in arns):
+            return _deny("iam_policy_not_allowed", "iam_policy_not_allowed:managed_policy_arns")
+    elif s.kind == "instance_profile":
+        for key in sorted(p):
+            if key != "role":
+                return _deny("unknown_field", f"unknown_field:instance_profile.{key}")
+        if _find_spec(plan, "role", p.get("role")) is None:
+            return _deny("profile_role_mismatch", "profile_role_mismatch")
+    return None
 
 
 def _check_digest(approval: Approval, plan: ProvisionPlan, profile: Any, design: Any) -> Decision | None:
@@ -339,7 +427,7 @@ def _evaluate_on_snapshot(
         return _deny("empty_plan")
     today = now.date()
     for s in plan.specs:
-        if s.kind not in SUPPORTED_KINDS:
+        if s.kind not in policy.supported_kinds:
             return _deny("kind_not_supported", f"kind_not_supported:{s.kind}")
         for key in policy.required_tags:
             if not str(s.tags.get(key, "")).strip():
@@ -361,14 +449,19 @@ def _evaluate_on_snapshot(
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:
                 return _deny("instance_type_not_allowed", f"instance_type_not_allowed:{itype}")
-            if s.params.get("public_ip"):
+            if s.params.get("public_ip") and not _ssm_only_access(s, plan):    # 공인 IP는 "SSM 접속 + 인바운드 0개"일 때만(S0 결정 8)
                 return _deny("public_exposure", "public_exposure:public_ip")
+            if "imds" in s.params and s.params["imds"] != "required":          # IMDSv2 강제(값을 적었다면 required여야 한다)
+                return _deny("imds_not_required", "imds_not_required")
         if s.kind == "function" and s.params.get("url_auth") == "NONE":
             return _deny("public_exposure", "public_exposure:function_url_auth_none")
         if s.kind == "log_group" and not s.name.startswith(policy.log_prefix):
             return _deny("log_group_name_not_allowed", f"log_group_name_not_allowed:{s.name}")
-        if s.kind in ("log_group", "role", "function") and not s.name:
+        if s.kind in ("log_group", "role", "function", "db_instance", "security_group", "instance_profile") and not s.name:
             return _deny("name_required", f"name_required:{s.kind}")
+        design_denial = _check_design_kind(s, plan)
+        if design_denial is not None:
+            return design_denial
 
     # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
     try:
