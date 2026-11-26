@@ -532,11 +532,15 @@ class ProvisionResult:
     deviations: list[str] = field(default_factory=list)   # 만든 뒤 확인했더니 계획과 다른 점(자원은 태그·만료가 있어 정리 흐름이 잡는다)
 
 
-def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str]) -> str | None:
-    """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다)."""
+def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str], before: set[str] | None) -> str | None:
+    """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다).
+    **이번 실행이 만들기 전에 이미 있던 자원은 인정하지 않는다**(`before` = 생성 직전의 자원 ID 집합): 계획 ID는 프로젝트 이름과 분 단위 시각이라 같은 분에 다시 배포하면 이전 배포의
+    자원이 같은 계획 ID를 가진다 — 그것을 이번 요청의 결과로 오인하면 만들어지지 않은 자원을 `CREATED`로 보고한다. `before`를 알 수 없으면(None) 구분할 수 없으므로 찾지 않는다."""
+    if before is None:
+        return None
     try:
         for r in cloud.list_inventory([spec.kind]):
-            if r.id in known:
+            if r.id in known or r.id in before:
                 continue
             if r.id == spec.name and spec.name or r.tags.get("provision-id") == plan.plan_id:
                 return r.id
@@ -616,13 +620,17 @@ def execute_provision(
         return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
     assert approval is not None
     ledger.spent.add(approval.request_id)
+    try:
+        before: set[str] | None = {r.id for r in cloud.list_inventory()}      # 생성 직전의 자원 ID 집합(응답 유실 복구가 이전 자원을 이번 결과로 오인하지 않게)
+    except (CloudTimeout, CloudUnavailable):
+        before = None
     created: list[str] = []
     deviations: list[str] = []
     for spec in plan.specs:
         try:
             new_id = cloud.create(spec)
         except CloudTimeout:                                # 반영됐는지 모른다 → 다시 조회해 확인
-            new_id = _find_created(cloud, plan, spec, created)
+            new_id = _find_created(cloud, plan, spec, created, before)
             if new_id is None:
                 audit.append("unknown", request_id=rid, resource_id=pid, code="create_unknown")
                 return ProvisionResult("UNKNOWN", d, created, spec.kind)

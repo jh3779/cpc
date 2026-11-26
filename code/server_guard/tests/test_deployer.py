@@ -17,7 +17,7 @@ from server_guard.audit import AuditLog
 from server_guard.deployer import make_approval, prepare_deployment, run_deployment
 from server_guard.gate import Verdict
 from server_guard.model import ResourceSpec
-from server_guard.port import AccessDenied, CloudTimeout
+from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable
 from server_guard.provision import DESIGN_KINDS, ProvisionPolicy, plan_digest
 from test_provision import moto_world  # noqa: F401  (moto 시험 환경 — 실제 어댑터가 IMDS를 읽는지 확인)
 
@@ -44,15 +44,19 @@ class DesignCloud:
     `override[(kind, attr)] = 값`이면 그 속성을 계획과 다르게 돌려주고, `override[(kind, attr)] = MISSING`이면 속성을 읽을 수 없게 한다(어댑터가 노출하지 않는 경우)."""
     MISSING = object()
 
-    def __init__(self, world: World, override=None, fail_on=None, lose_response_on=None):
+    def __init__(self, world: World, override=None, fail_on=None, lose_response_on=None, drop_request=False, fail_list_on=None):
         self.w, self.base = world, world.cloud
         self.store: dict[str, SimpleNamespace] = {}
         self.override, self.fail_on, self.lose_response_on = override or {}, fail_on, lose_response_on
         self.create_calls: list[str] = []
         self.n = 0
+        self.drop_request, self.fail_list_on, self.list_calls = drop_request, fail_list_on, 0       # 응답 유실인데 요청이 반영되지 않은 경우 / 몇 번째 목록 조회를 실패시킬지
 
     # --- 읽기 ---
     def list_inventory(self, kinds=None):
+        self.list_calls += 1
+        if self.fail_list_on == self.list_calls:
+            raise CloudUnavailable("목록 조회 실패")
         base = self.base.list_inventory(kinds)
         extra = [r for r in self.store.values() if kinds is None or r.kind in list(kinds)]
         return list(base) + extra
@@ -77,6 +81,8 @@ class DesignCloud:
         self.create_calls.append(spec.kind)
         if self.fail_on == len(self.create_calls):
             raise AccessDenied("create denied")
+        if self.drop_request and self.lose_response_on == len(self.create_calls):
+            raise CloudTimeout("요청 유실(반영되지 않음)")
         if spec.kind in NEW_KINDS or (spec.kind == "role" and spec.params):
             self.n += 1
             rid = spec.name or f"{spec.kind}-{self.n}"
@@ -398,3 +404,39 @@ def test_a_digest_that_cannot_be_computed_is_audited_as_a_rejection_not_as_a_goo
     e = audit.entries[-1]
     assert e["event"] == "proposed" and e["code"] == "design_rejected:digest_uncomputable" and e["details"]["kinds"] == []
     assert all(x["code"] != "design_ok" for x in audit.entries)
+
+
+# ---- 자동 리뷰: 같은 분의 이전 배포를 이번 요청의 결과로 오인하지 않는다 ----
+def _second_deploy_with_the_same_plan_id(world: World, **faults):
+    d = {"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "instance"}]}
+    first = prepare(world, d).deployment
+    res1, _ = deploy(world, first, DesignCloud(world))
+    assert res1.status == "CREATED"
+    second = prepare(world, d).deployment                                    # 같은 프로젝트·같은 분 → 같은 계획 ID
+    assert second.plan.plan_id == first.plan.plan_id
+    cloud = DesignCloud(world, **faults)
+    appr = make_approval(second, request_id="req-second", approver="owner", policy_version=world.policy_version)
+    res2, audit = deploy(world, second, cloud, approval=appr, policy=ProvisionPolicy())
+    return res1, res2, audit, cloud
+
+
+def test_a_lost_request_that_never_landed_is_not_confused_with_the_previous_deployment_of_the_same_minute(world: World):
+    res1, res2, audit, cloud = _second_deploy_with_the_same_plan_id(world, lose_response_on=1, drop_request=True)
+    assert res2.status == "UNKNOWN" and res2.created == []                   # 이전 배포의 서버를 이번 결과로 보고하지 않는다
+    assert res2.created != res1.created and any(e["event"] == "unknown" for e in audit.entries)
+    assert len([r for r in world.fake.list_inventory(["instance"])]) == 1    # 서버는 처음 배포한 1대뿐(이번 요청은 반영되지 않았다)
+
+
+def test_a_lost_response_of_a_request_that_did_land_still_finds_the_new_resource_not_the_old_one(world: World):
+    res1, res2, _, cloud = _second_deploy_with_the_same_plan_id(world, lose_response_on=1)
+    assert res2.status == "CREATED" and len(res2.created) == 1 and res2.created != res1.created
+    assert len(world.fake.list_inventory(["instance"])) == 2                 # 이전 서버 + 이번에 새로 만든 서버(중복 없이 정확히 하나)
+
+
+def test_when_the_resource_list_before_creation_is_unavailable_a_lost_response_is_never_guessed(world: World):
+    """생성 직전 목록을 읽지 못하면 이전 자원과 새 자원을 구분할 수 없다 — 찾지 않고 불명으로 보고한다."""
+    d = {"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "instance"}]}
+    dep = prepare(world, d).deployment
+    cloud = DesignCloud(world, lose_response_on=1, fail_list_on=2)           # 1번은 게이트의 한도 확인, 2번이 생성 직전 목록
+    res, audit = deploy(world, dep, cloud, policy=ProvisionPolicy())
+    assert res.status == "UNKNOWN" and res.created == [] and any(e["event"] == "unknown" for e in audit.entries)
