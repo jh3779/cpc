@@ -9,7 +9,7 @@
   - 복원 원본은 기존 스냅샷 SNAPSHOT 하나뿐(스냅샷 생성 호출 없음). 임시 볼륨은 항상 태그 env=test, purpose=restore-check,
     cleanup-request-id=<작업 ID> 세 개만 달고 만든다(허용 태그 키 3종 밖은 AssertionError).
   - 사용하는 EC2 호출: describe_snapshots/describe_volumes(읽기), create_volume(위 태그), delete_volume(purpose=restore-check 볼륨만).
-  - 시험 전체 임시 볼륨 상한 30개, 실행 1회당 상한 3개. 마지막에 purpose=restore-check 볼륨을 전부 지우고 describe_volumes 가 0개인지 확인한다(SWEEP).
+  - 시험 전체 임시 볼륨 상한 30개, 실행 1회당 상한 3개. 마지막에 **이번 실행이 만든(cleanup-request-id 가 이번 실행의 작업 ID 인) restore-check 볼륨만** 지우고 그 볼륨이 0개인지 확인한다(SWEEP). 다른 실행의 restore-check 볼륨은 지우지 않고 ID만 알린다.
   - AccessDenied/UnauthorizedOperation 이 나오면 우회하지 않고 시험을 멈추고 오류 코드를 보고한다.
   - 자격증명·계정 번호는 읽거나 쓰지 않는다(오류 문구의 12자리 숫자는 mask 로 가린다).
 
@@ -55,7 +55,8 @@ from .a2a_real import (
     SRC_DIR,
 )
 from .a2a_service import RestoreCheckExecutor, SnapshotTaskIdBuilder, WallClock, _log, build_card, build_world, task_id_for
-from .aws_session import region_az, resolve_region, session_from_env
+from .a2a_sweep import DENIED_CODES, error_code, sweep
+from .aws_session import ENV_ALLOW_A2A, region_az, require_a2a_approval, require_change_confirmation, resolve_region, session_from_env
 from .backup import BackupVerifier
 from .gate import Verdict
 from .model import Snapshot
@@ -71,7 +72,7 @@ TOTAL_VOLUME_CAP = 30
 PER_RUN_CAP = 3
 SERVICE_POLL = 0.5
 OBSERVE_INTERVAL = 0.25
-DENIED_CODES = ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException")
+OWNED_REQUEST_IDS: set[str] = set()                 # 이번 프로세스가 만든 작업 ID(`cleanup-request-id` 태그 값) — 마지막 정리는 이 ID의 볼륨만 지운다(자동 리뷰 #50)
 OK_STATES = ("available", "deleting", "deleted")      # 복원이 available 에 도달한 뒤의 상태들(삭제는 우리 서비스만, available 이후에만 한다)
 
 
@@ -86,9 +87,6 @@ class AwsDenied(RuntimeError):
         super().__init__(f"{code} on {op}")
         self.code, self.op = code, op
 
-
-def error_code(exc: Exception) -> str:
-    return getattr(exc, "response", {}).get("Error", {}).get("Code", type(exc).__name__)
 
 
 # ================================================================= 순수 로직(시험 대상)
@@ -182,45 +180,6 @@ class AwsOps:
         self.ec2.delete_volume(VolumeId=volume_id)
 
 
-def sweep(ec2: Any, *, max_wait: float = 120.0, sleep: Callable[[float], None] = time.sleep,
-          clock: Callable[[], float] = time.monotonic, log: Callable[[str], None] = lambda s: None) -> dict:
-    """purpose=restore-check 태그 볼륨을 전부 지우고, 그런 볼륨이 0개가 될 때까지 기다린다(deleting 이 사라질 때까지).
-    태그가 다른 볼륨(사용자의 것)은 절대 건드리지 않는다 — 계정 전체 개수(account_total)와 그 ID(other_ids)는 참고로만 보고한다.
-    삭제 거부가 나오면 멈추고 코드를 돌려준다."""
-    deleted: list[str] = []
-    denied: str | None = None
-    deadline = clock() + max_wait
-
-    def result(mine: list[dict], allv: list[dict]) -> dict:
-        ids = {v["VolumeId"] for v in mine}
-        return {"remaining": len(mine), "remaining_ids": sorted(ids), "deleted": sorted(set(deleted)), "denied": denied,
-                "account_total": len(allv), "other_ids": sorted(v["VolumeId"] for v in allv if v["VolumeId"] not in ids)}
-
-    while True:
-        allv = ec2.describe_volumes()["Volumes"]
-        mine = [v for v in allv if {t["Key"]: t["Value"] for t in v.get("Tags", [])}.get("purpose") == "restore-check"]
-        if not mine:
-            return result(mine, allv)
-        for v in mine:
-            if v["State"] not in ("available", "error"):
-                continue                                  # creating/deleting 은 기다린다
-            try:
-                ec2.delete_volume(VolumeId=v["VolumeId"])
-                deleted.append(v["VolumeId"])
-                log(f"sweep: delete {v['VolumeId']} ({v['State']})")
-            except Exception as e:  # noqa: BLE001
-                code = error_code(e)
-                if code in DENIED_CODES:
-                    denied = code
-                    return result(mine, allv)
-                if code not in ("InvalidVolume.NotFound", "IncorrectState", "VolumeInUse"):
-                    raise
-        if clock() > deadline:
-            return result(mine, allv)
-        sleep(3.0)
-
-
-# ================================================================= 서비스
 def synth_task(task_id: str, state: int, text: str) -> Task:
     ctx = "ctx-" + task_id.removeprefix("restore-")
     st = TaskStatus(state=state, message=new_text_message(text=text, role=Role.ROLE_AGENT, context_id=ctx, task_id=task_id))
@@ -396,6 +355,7 @@ _AWS_SESSION: list = []
 
 def _aws_session():
     """프로세스당 한 번만 만든다(MFA 코드를 한 번만 묻기 위해). 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글)."""
+    require_a2a_approval()                                    # A2A는 L2와 별도 승인이 필요하다(DEC-006) — 세션·MFA보다 먼저
     if not _AWS_SESSION:
         aws = session_from_env(region=REGION)
         aws.require_valid()
@@ -564,6 +524,7 @@ async def run_aws_once(cond: str, rep: int, ec2: Any, snap_created: datetime, wo
     run_id = "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
     key = make_key(run_id)
     req_id = task_id_for(key)
+    OWNED_REQUEST_IDS.add(req_id)                      # 볼륨을 만들기 **전에** 이번 실행의 작업 ID로 기록한다(마지막 정리 범위)
     workdir = Path(tempfile.mkdtemp(prefix="a2a_aws_", dir=str(workroot) if workroot else None))
     port = free_ports(1)[0]
     svc = AwsServiceProc(port, workdir, mode)
@@ -743,6 +704,7 @@ def render(groups: dict[str, list[AwsRun]], meta: dict) -> str:
     L += ["", "## 최종 정리(SWEEP)", ""] + ([f"- 첫 배치 종료 시 SWEEP: 남은 볼륨 {meta['prior_batch_meta']['sweep']['remaining']}개"] if meta.get("prior_batch_meta", {}).get("sweep") else []) + [f"- 삭제한 볼륨: {meta['sweep']['deleted'] or '없음(실행별 정리로 이미 삭제)'}",
           f"- `purpose=restore-check` 태그 볼륨 최종 개수: **{meta['sweep']['remaining']}**" + (f" — 남은 ID {meta['sweep']['remaining_ids']}" if meta['sweep']['remaining'] else "")
           + f" · 계정 전체 `describe_volumes` 개수 {meta['sweep'].get('account_total', '-')}(사용자 소유 볼륨 {meta['sweep'].get('other_ids') or '없음'} — 시험과 무관, 건드리지 않음)",
+          f"- 이번 실행이 만들지 않은 `purpose=restore-check` 볼륨(건드리지 않음): {meta['sweep'].get('foreign_restore_check_ids') or '없음'}",
           f"- 삭제 거부 코드: {meta['sweep']['denied'] or '없음'}", "",
           f"- 시험 중 허용 밖 호출 거부: {meta.get('denied') or '없음'}", "",
           "## 한계 (이 결과가 말하지 않는 것)", "",
@@ -792,7 +754,7 @@ async def main_async(conds: list[str], reps: int, workroot: Path | None, prior_v
             if aborted:
                 break
     finally:
-        sweep_res = sweep(ec2, log=lambda s: print(s, flush=True))
+        sweep_res = sweep(ec2, request_ids=OWNED_REQUEST_IDS, log=lambda s: print(s, flush=True))     # 이번 실행의 작업 ID 볼륨만
         print(f"SWEEP: remaining={sweep_res['remaining']} deleted={sweep_res['deleted']} denied={sweep_res['denied']}", flush=True)
     groups = {c: rs for c, rs in groups.items() if rs}
     meta = {"started": started.strftime("%Y-%m-%d %H:%M:%S"), "reps": reps, "elapsed": time.monotonic() - t_start,
@@ -846,6 +808,7 @@ def main() -> None:
     ap.add_argument("--out", default="results")
     ap.add_argument("--no-write", action="store_true")
     ap.add_argument("--render-only", default=None, help="JSON 만 읽어 md 를 다시 만든다(AWS 호출 없음)")
+    ap.add_argument("--approve-a2a", action="store_true", help="A2A 복원 시험의 별도 소유자 승인 표시(또는 SERVER_GUARD_ALLOW_A2A=1). L2 승인과 별개다(DEC-006)")
     ap.add_argument("--prior-volumes", type=int, default=0, help="이 실행 이전에 이미 만든 임시 볼륨 수(전체 상한 계산용)")
     ap.add_argument("--merge", default=None, help="이전 배치의 JSON — 이번에 다시 돌린 조건은 이전 값을 superseded 로 옮기고 나머지는 유지")
     a = ap.parse_args()
@@ -858,6 +821,14 @@ def main() -> None:
         return
     conds = [c for c in a.conds.split(",") if c]
     assert all(c in CONDS for c in conds), f"알 수 없는 조건: {conds}"
+    require_a2a_approval(approve=a.approve_a2a)                 # 1) A2A 별도 승인 — 없으면 MFA를 묻기 전에 중단
+    os.environ[ENV_ALLOW_A2A] = "1"                             # 이 프로세스가 띄우는 서비스(`--serve`)도 같은 승인을 본다
+    require_change_confirmation("[A2A 복원 시험(a2a_aws)] 시험 계정에 임시 볼륨을 최대 30개(실행 1회당 3개) 만들고 이번 실행이 만든 볼륨만 지웁니다(실제 변경). 이 시험은 L2 실행기와 별개입니다.")   # 2) 실행마다 y/N
+    aws = session_from_env(region=REGION)                       # 3) 승인 범위(역할·리전·계정)를 MFA 전에 검사하고 세션을 만든다
+    aws.require_valid()
+    from . import l2_policy_check
+    l2_policy_check.main([], aws)                               # 4) 정책 검사를 먼저(DEC-006 ⑥) — 불일치면 PolicyMismatchError로 중단
+    _AWS_SESSION.append(aws.session)
     res = asyncio.run(main_async(conds, a.reps, Path(a.workroot) if a.workroot else None, a.prior_volumes))
     if a.merge:
         res = merge_batches(Path(a.merge), res, a.prior_volumes)

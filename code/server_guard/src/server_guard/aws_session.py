@@ -30,6 +30,7 @@ ENV_PROFILE = "SERVER_GUARD_AWS_PROFILE"
 ENV_ROLE_ARN = "SERVER_GUARD_ROLE_ARN"
 ENV_MFA_SERIAL = "SERVER_GUARD_MFA_SERIAL"
 ENV_ALLOW_REAL = "SERVER_GUARD_ALLOW_REAL_AWS"
+ENV_ALLOW_A2A = "SERVER_GUARD_ALLOW_A2A"   # A2A 복원 시험(`a2a_aws`)의 **별도** 승인 표시 — DEC-006이 승인한 실행은 L2 다섯 종류뿐이라 `ENV_ALLOW_REAL`만으로는 A2A를 실행하지 않는다
 ENV_ACCOUNT = "SERVER_GUARD_ACCOUNT_ID"   # 소유자가 승인한 시험 계정 번호(12자리) — 역할 ARN과 별도로 고정한다(저장소에 쓰지 않고 로컬 설정에만 둔다)
 APPROVED_ROLE_NAME = "sg-cleanup-test"        # 소유자가 승인한 역할 이름(DEC-006 ⑤). 승인 범위를 넓히면 결정 기록을 먼저 고치고 이 값을 바꾼다
 APPROVED_REGIONS = frozenset({"ap-southeast-2"})    # 승인한 리전(시드니, 이슈 #47)
@@ -49,6 +50,14 @@ class SessionConfigError(ValueError):
 
 class RealCallNotApproved(RuntimeError):
     """실제 AWS 호출 승인이 없다(DEC-006) — MFA 코드를 묻거나 AWS를 부르기 전에 중단했다."""
+
+
+def require_a2a_approval(*, approve: bool | None = None, env: Mapping[str, str] | None = None) -> None:
+    """A2A 복원 시험은 L2 승인(`SERVER_GUARD_ALLOW_REAL_AWS`)과 **별도** 승인(`SERVER_GUARD_ALLOW_A2A=1` 또는 `--approve-a2a`)이 있어야 실행한다(자동 리뷰 #50).
+    없으면 MFA 코드를 묻거나 AWS를 부르기 전에 `RealCallNotApproved`로 중단한다."""
+    env = os.environ if env is None else env
+    if not (approve or env.get(ENV_ALLOW_A2A) == "1"):
+        raise RealCallNotApproved(f"A2A 복원 시험은 L2와 별도의 소유자 승인(DEC-006)이 필요하다 — 승인 뒤 {ENV_ALLOW_A2A}=1(또는 --approve-a2a)로 실행한다")
 
 
 class SessionExpired(RuntimeError):

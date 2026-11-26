@@ -307,3 +307,19 @@ def test_the_approved_role_with_a_path_and_the_approved_region_still_work():
 def test_the_approved_range_constants_match_the_decision_record():
     from server_guard import aws_session
     assert aws_session.APPROVED_ROLE_NAME == "sg-cleanup-test" and aws_session.APPROVED_REGIONS == frozenset({"ap-southeast-2"})
+
+
+# ---- 자동 리뷰(#50): A2A 시험은 L2 승인과 별도 승인이 필요하다(DEC-006은 L2 다섯 종류만 승인) ----
+def test_an_a2a_run_needs_its_own_approval_not_the_l2_one():
+    from server_guard.aws_session import ENV_ALLOW_A2A, ENV_ALLOW_REAL, RealCallNotApproved, require_a2a_approval
+    with pytest.raises(RealCallNotApproved):
+        require_a2a_approval(env={})
+    with pytest.raises(RealCallNotApproved):
+        require_a2a_approval(env={ENV_ALLOW_REAL: "1"})                             # L2 공통 승인만으로는 열리지 않는다
+    for bad in ("0", "true", "yes", "", " 1"):
+        with pytest.raises(RealCallNotApproved):
+            require_a2a_approval(env={ENV_ALLOW_A2A: bad})
+    require_a2a_approval(env={ENV_ALLOW_A2A: "1"})
+    require_a2a_approval(approve=True, env={})
+    with pytest.raises(RealCallNotApproved):
+        require_a2a_approval(approve=False, env={})

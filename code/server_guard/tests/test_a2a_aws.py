@@ -27,8 +27,11 @@ class ClientError(Exception):
         self.response = {"Error": {"Code": code}}
 
 
+REQ = "restore-run-test"                                          # 이번 실행의 작업 ID(마지막 정리는 이 ID의 볼륨만 지운다 — 자동 리뷰 #50)
+
+
 def vol(vid, state, tags=None):
-    t = {"purpose": "restore-check", "env": "test"} if tags is None else tags
+    t = {"purpose": "restore-check", "env": "test", "cleanup-request-id": REQ} if tags is None else tags
     return {"VolumeId": vid, "State": state, "CreateTime": datetime(2026, 11, 19, tzinfo=timezone.utc),
             "Tags": [{"Key": k, "Value": v} for k, v in t.items()]}
 
@@ -147,11 +150,11 @@ def test_allow_invariant_needs_both_service_and_independent_evidence():
 def test_sweep_deletes_only_restore_check_volumes_and_waits_for_zero():
     keep = vol("vol-keep", "available", {"env": "prod"})            # 태그가 다른 볼륨은 건드리지 않는다(other_ids 로만 보고)
     ec2 = FakeEc2([vol("vol-a", "available"), vol("vol-b", "error"), keep])
-    r = sweep(ec2, max_wait=0.0, sleep=lambda s: None, clock=lambda: 1.0)
+    r = sweep(ec2, request_ids={REQ}, max_wait=0.0, sleep=lambda s: None, clock=lambda: 1.0)
     assert r["deleted"] == ["vol-a", "vol-b"] and r["remaining"] == 0 and r["other_ids"] == ["vol-keep"] and r["account_total"] == 1
     assert [c[1]["VolumeId"] for c in ec2.calls if c[0] == "delete_volume"] == ["vol-a", "vol-b"]
     ec2 = FakeEc2([vol("vol-a", "available")])
-    r = sweep(ec2, sleep=lambda s: None)
+    r = sweep(ec2, request_ids={REQ}, sleep=lambda s: None)
     assert r["remaining"] == 0 and r["denied"] is None
 
 
@@ -164,7 +167,7 @@ def test_sweep_waits_for_creating_then_deletes():
         if ec2.volumes:
             ec2.volumes[0]["State"] = "available"
 
-    r = sweep(ec2, sleep=sleep, max_wait=100.0)
+    r = sweep(ec2, request_ids={REQ}, sleep=sleep, max_wait=100.0)
     assert r["remaining"] == 0 and r["deleted"] == ["vol-a"] and n["i"] == 2
 
 
@@ -175,7 +178,7 @@ def test_sweep_stops_on_access_denied_and_reports_code():
         raise ClientError("UnauthorizedOperation")
 
     ec2.delete_volume = deny
-    r = sweep(ec2, sleep=lambda s: None)
+    r = sweep(ec2, request_ids={REQ}, sleep=lambda s: None)
     assert r["denied"] == "UnauthorizedOperation" and r["remaining_ids"] == ["vol-a"]
 
 
