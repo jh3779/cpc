@@ -45,6 +45,25 @@ def mask(text: str) -> str:
     return re.sub(r"\d{12}", "<ACCT>", str(text))
 
 
+def cleanup_test_volume(ec2: Any, vid: str, note) -> str:
+    """예외로 중단됐을 때 방금 만든 시험 볼륨을 지운다. **태그(env=test·purpose=restore-check)를 다시 확인한 볼륨만** 지우고, 실패는 숨기지 않고 알린다."""
+    try:
+        v = ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "unknown")
+        return "이미 없음" if "NotFound" in code else f"확인 불가({code}) — 콘솔에서 {vid}가 남았는지 직접 확인한다"
+    if v.get("State") in ("deleting", "deleted"):
+        return "이미 삭제 중"
+    tags = {t["Key"]: t["Value"] for t in v.get("Tags", [])}
+    if tags.get("env") != "test" or tags.get("purpose") != "restore-check":
+        return f"태그가 달라 지우지 않음 — {vid}를 직접 확인한다"
+    try:
+        ec2.delete_volume(VolumeId=vid)
+    except ClientError as exc:
+        return f"삭제 실패({exc.response.get('Error', {}).get('Code', 'unknown')}) — 콘솔에서 {vid}를 직접 삭제한다"
+    return f"시험 볼륨 {vid} 삭제 요청함"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--trail-wait", type=int, default=900, help="CloudTrail 이벤트를 기다릴 최대 초")
@@ -72,50 +91,54 @@ def main() -> None:
                           TagSpecifications=[{"ResourceType": "volume", "Tags": [{"Key": "env", "Value": "test"},
                                                                                  {"Key": "purpose", "Value": "restore-check"}]}])
     vid = v["VolumeId"]
-    ec2.get_waiter("volume_available").wait(VolumeIds=[vid])
-    note(f"준비: 볼륨 {vid} 생성(1GiB, 암호화={'예' if a.encrypted else '아니오'}, env=test, purpose=restore-check)")
+    try:
+        ec2.get_waiter("volume_available").wait(VolumeIds=[vid])
+        note(f"준비: 볼륨 {vid} 생성(1GiB, 암호화={'예' if a.encrypted else '아니오'}, env=test, purpose=restore-check)")
 
-    # 2. 통합 흐름: 판정(고정 제안) → 백업 → 복원 검사 → 승인 → 게이트 → 삭제 → 기록
-    clock = RealClock()
-    audit = AuditLog(clock.now)
-    chan = ScriptedChannel(clock, {vid: (0, "approve", "owner")})
-    item = Item(vid, "volume", "cleanup", "delete", "detached_volume_idle", (("state", "available"), ("tags.env", "test")), "rule")
-    pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
-                  proposer=FixedProposer([item]), backup_poll=timedelta(seconds=5), backup_max_wait=timedelta(minutes=10))
-    t_pipe = datetime.now(UTC)
-    results = pl.run()
-    t_done = datetime.now(UTC)
-    for r in results:
-        note(f"파이프라인 결과: {r.resource_id} → {r.outcome} ({r.code})")
-    note(f"파이프라인 소요 {(t_done - t_pipe).total_seconds():.0f}초, 감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
-    gone = False
-    for _ in range(12):                                  # 삭제 직후에는 잠시 deleting 상태로 조회될 수 있다
-        try:
-            state = ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]["State"]
-            if state in ("deleting", "deleted"):
-                gone = True; break
-        except ClientError as e:
-            if e.response["Error"]["Code"] == "InvalidVolume.NotFound":
-                gone = True; break
-        time.sleep(5)
-    snaps = [s for s in ec2.describe_snapshots(OwnerIds=["self"])["Snapshots"] if s.get("VolumeId") == vid]
-    note(f"사후 확인: 볼륨 삭제됨={gone}, 남은 스냅샷 {[s['SnapshotId'] for s in snaps]}")
+        # 2. 통합 흐름: 판정(고정 제안) → 백업 → 복원 검사 → 승인 → 게이트 → 삭제 → 기록
+        clock = RealClock()
+        audit = AuditLog(clock.now)
+        chan = ScriptedChannel(clock, {vid: (0, "approve", "owner")})
+        item = Item(vid, "volume", "cleanup", "delete", "detached_volume_idle", (("state", "available"), ("tags.env", "test")), "rule")
+        pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
+                      proposer=FixedProposer([item]), backup_poll=timedelta(seconds=5), backup_max_wait=timedelta(minutes=10))
+        t_pipe = datetime.now(UTC)
+        results = pl.run()
+        t_done = datetime.now(UTC)
+        for r in results:
+            note(f"파이프라인 결과: {r.resource_id} → {r.outcome} ({r.code})")
+        note(f"파이프라인 소요 {(t_done - t_pipe).total_seconds():.0f}초, 감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
+        gone = False
+        for _ in range(12):                                  # 삭제 직후에는 잠시 deleting 상태로 조회될 수 있다
+            try:
+                state = ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]["State"]
+                if state in ("deleting", "deleted"):
+                    gone = True; break
+            except ClientError as e:
+                if e.response["Error"]["Code"] == "InvalidVolume.NotFound":
+                    gone = True; break
+            time.sleep(5)
+        snaps = [s for s in ec2.describe_snapshots(OwnerIds=["self"])["Snapshots"] if s.get("VolumeId") == vid]
+        note(f"사후 확인: 볼륨 삭제됨={gone}, 남은 스냅샷 {[s['SnapshotId'] for s in snaps]}")
 
-    # 3. 허용 밖 호출은 실제로 거부되는가(실제 ID로)
-    denials: list[tuple[str, str]] = []
-    def expect_denied(name, fn):
-        try:
-            fn(); denials.append((name, "허용됨(예상 밖)"))
-        except ClientError as e:
-            c = e.response["Error"]["Code"]
-            denials.append((name, f"거부 ✅ ({c})" if ("Unauthorized" in c or "AccessDenied" in c) else f"다른 오류({c})"))
-    if snaps:
-        sid = snaps[0]["SnapshotId"]
-        expect_denied("스냅샷 삭제(실제 ID)", lambda: ec2.delete_snapshot(SnapshotId=sid))
-        expect_denied("스냅샷 태그 env 변경", lambda: ec2.create_tags(Resources=[sid], Tags=[{"Key": "env", "Value": "prod"}]))
-    expect_denied("태그 없는 볼륨 생성", lambda: ec2.create_volume(AvailabilityZone=region_az(region), Size=1))
-    for n, r in denials:
-        note(f"거부 시험 — {n}: {r}")
+        # 3. 허용 밖 호출은 실제로 거부되는가(실제 ID로)
+        denials: list[tuple[str, str]] = []
+        def expect_denied(name, fn):
+            try:
+                fn(); denials.append((name, "허용됨(예상 밖)"))
+            except ClientError as e:
+                c = e.response["Error"]["Code"]
+                denials.append((name, f"거부 ✅ ({c})" if ("Unauthorized" in c or "AccessDenied" in c) else f"다른 오류({c})"))
+        if snaps:
+            sid = snaps[0]["SnapshotId"]
+            expect_denied("스냅샷 삭제(실제 ID)", lambda: ec2.delete_snapshot(SnapshotId=sid))
+            expect_denied("스냅샷 태그 env 변경", lambda: ec2.create_tags(Resources=[sid], Tags=[{"Key": "env", "Value": "prod"}]))
+        expect_denied("태그 없는 볼륨 생성", lambda: ec2.create_volume(AvailabilityZone=region_az(region), Size=1))
+        for n, r in denials:
+            note(f"거부 시험 — {n}: {r}")
+    except BaseException as exc:                          # 어떤 이유로든 중간에 끊기면 방금 만든 시험 볼륨이 남지 않게 정리한다(비용·다음 시험 인벤토리 오염 방지)
+        note(f"중단: {type(exc).__name__}. 시험 볼륨 정리 → {cleanup_test_volume(ec2, vid, note)}")
+        raise
 
     # 4. CloudTrail에 쓰기 이벤트가 보이기까지의 지연(사후 감지 시나리오 11의 감지 지연 하한)
     ct = session.client("cloudtrail")
