@@ -450,3 +450,73 @@ def test_a_non_ec2_role_with_a_foreign_managed_policy_is_refused_too(world: Worl
         res.plan.specs.sort(key=lambda s: s.kind != "role")                              # 역할을 앞에 두어 다른 규칙보다 먼저 보게 한다
         dec = _fresh_judge(world, res.plan, profile(), res.design)
         assert dec.verdict is Verdict.DENY and dec.code == "iam_policy_not_allowed", trust
+
+
+# ---- 자동 리뷰 3차 ----
+def test_a_fixed_template_may_still_carry_an_explicit_image_or_subnet_but_a_design_plan_may_not(world: World):
+    """기본 이미지·서브넷이 없는 계정에서는 고정 템플릿 계획에 명시적 값이 필요하다(어댑터 계약). 금지는 **설계서와 함께 승인받는 계획**에만 적용한다."""
+    from server_guard.provision import ProvisionRequest, build_plan
+    for key in ("image_id", "subnet_id", "security_group_id"):
+        plan = build_plan(ProvisionRequest("web_app_server", "booking-app", owner="a", purpose="p", ttl_days=7), world.clock.now())
+        plan.specs[0].params[key] = "x-0123456789abcdef0"
+        dec = evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval(world, plan, None, None), plan=plan, now=world.clock.now(),
+                                 policy_version=world.policy_version, approvers=world.approvers)
+        assert dec.verdict is Verdict.ALLOW, key                                              # 설계서 없는 고정 템플릿 계획: 그대로 허용(동작 불변)
+        res = convert({"project": "todo-app", "resources": [{"kind": "instance"}]})
+        res.plan.specs[0].params[key] = "x-0123456789abcdef0"
+        dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+        assert dec.verdict is Verdict.DENY and dec.code == "unknown_field", key                # 설계서와 함께 온 계획: 거부
+
+
+def test_an_attribute_object_profile_goes_through_conversion_the_digest_and_the_gate(world: World):
+    """자동 리뷰: 변환기는 속성 객체를 받는데 지문 계산이 거부하던 불일치. 변환→지문→게이트까지 한 번에 통과해야 한다."""
+    prof = SimpleNamespace(project="todo-app", kind="web_app", needs=SimpleNamespace(db="sql", db_engine="postgres", storage="none"))
+    res = design_to_plan(prof, design_a(), now=NOW, owner="a-ssi", purpose="p")
+    assert res.ok
+    same = plan_digest(res.plan, profile=prof, design=res.design)
+    assert same == plan_digest(res.plan, profile={"project": "todo-app", "kind": "web_app", "needs": {"db": "sql", "db_engine": "postgres", "storage": "none"}}, design=res.design)
+    assert judge(world, res.plan, prof, res.design).verdict is Verdict.ALLOW
+    other = SimpleNamespace(project="todo-app", kind="web_app", needs=SimpleNamespace(db="sql", db_engine="postgres", storage="files"))
+    assert plan_digest(res.plan, profile=other, design=res.design) != same                       # 값이 바뀌면 지문도 바뀐다
+    class Plain:                                                                                  # 임의 클래스의 객체는 지원하지 않는다(조용히 문자열로 바꾸지 않고 거부)
+        project = "todo-app"
+    with pytest.raises(TypeError):
+        plan_digest(res.plan, profile=Plain(), design=res.design)
+
+
+@pytest.mark.parametrize("what", ["trust", "policy", "profile_role", "sg_ingress", "sg_egress", "sg_missing", "profile_missing"])
+def test_a_broken_ssm_connection_is_refused_even_when_the_public_ip_is_off(world: World, what):
+    """자동 리뷰: public_ip=False이면 접속 경로 검사가 건너뛰어져 망가진 SSM 연결이 승인되던 빈틈."""
+    d = design_a()
+    d["resources"][0]["params"]["public_ip"] = False
+    res = convert(d)
+    assert res.ok and judge(world, res.plan, profile(), res.design).verdict is Verdict.ALLOW       # 정상 구성은 공인 IP 없이도 통과
+    inst = spec_of(res.plan, "instance")
+    assert inst.params["public_ip"] is False
+    if what == "trust":
+        spec_of(res.plan, "role").params["trust_service"] = "lambda.amazonaws.com"
+    elif what == "policy":
+        del spec_of(res.plan, "role").params["managed_policy_arns"]
+    elif what == "profile_role":
+        spec_of(res.plan, "instance_profile").params["role"] = "other-role"
+    elif what == "sg_ingress":
+        spec_of(res.plan, "security_group").params["ingress"] = [{"port": 22}]
+    elif what == "sg_egress":
+        spec_of(res.plan, "security_group").params["egress_ports"] = [443, 22]
+    elif what == "sg_missing":
+        inst.params["security_group"] = "nope"
+    else:
+        inst.params["instance_profile"] = "nope"
+    res.plan.specs.sort(key=lambda s: s.kind != "instance")                                       # 서버를 먼저 보게 해 서버 규칙만으로 막히는지 본다
+    dec = _fresh_judge(world, res.plan, profile(), res.design)
+    assert dec.verdict is Verdict.DENY and dec.code in ("ssm_access_invalid", "iam_policy_not_allowed", "sg_ingress_not_allowed", "sg_egress_not_allowed"), (what, dec.code)
+    if what in ("sg_missing", "profile_missing", "trust", "policy", "profile_role"):
+        assert dec.code == "ssm_access_invalid", (what, dec.code)
+
+
+def test_the_request_text_builds_without_nested_same_quote_fstrings():
+    """자동 리뷰: Python 3.11에서 읽히지 않는 f-string(같은 따옴표 중첩)을 쓰지 않는다 — 승인 요청문 제목은 f-string 밖의 상수에서 읽는다."""
+    import inspect
+    from server_guard import provision
+    src = inspect.getsource(provision.format_provision_request)
+    assert "_REQUEST_TITLES.get(" in src and '"설계서 기반 구성"' not in src

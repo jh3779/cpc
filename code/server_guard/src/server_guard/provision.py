@@ -14,6 +14,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field, fields, is_dataclass
+from types import SimpleNamespace
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
@@ -128,6 +129,7 @@ def slug(text: str, limit: int = 24) -> str:
 
 
 TEMPLATE_TITLES = {"web_app_server": "단일 서버 웹앱", "serverless_function": "서버리스 함수"}
+_REQUEST_TITLES = {**TEMPLATE_TITLES, "designed_config": "설계서 기반 구성"}      # 승인 요청문의 템플릿 이름(DESIGN_TEMPLATE_ID와 같은 값). f-string 안에서 따옴표를 겹쳐 쓰지 않도록 밖에 둔다(Python 3.11에서도 읽힘)
 
 
 def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
@@ -160,6 +162,8 @@ def _jsonable(obj: Any, *, drop_reason: bool = False) -> Any:
     if is_dataclass(obj) and not isinstance(obj, type):
         return {f.name: _jsonable(getattr(obj, f.name), drop_reason=drop_reason) for f in fields(obj)
                 if not (drop_reason and f.name == "reason")}
+    if isinstance(obj, SimpleNamespace):                                # 속성 객체(분석 결과를 속성으로 받는 경우)도 딕셔너리처럼 정규화한다 — 변환기가 받는 형식은 지문도 계산할 수 있어야 한다
+        return _jsonable(vars(obj), drop_reason=drop_reason)
     if isinstance(obj, dict):
         if any(type(k) is not str for k in obj):                        # `1`과 `"1"`처럼 문자열로 바꾸면 서로 다른 키가 하나로 합쳐져 값이 지문에서 사라진다 → 정확한 문자열 키만 받는다
             raise TypeError("plan_digest: 딕셔너리 키는 문자열이어야 한다")
@@ -277,7 +281,7 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
         elif sp.kind == "instance_profile":
             conf.append("접속은 SSM(Session Manager)만")
     code_line = f"확인 코드: {digest_code(digest)} (같은 계획인지 알아보는 코드, 계획이 바뀌면 달라집니다)\n" if digest else ""
-    return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {(TEMPLATE_TITLES | {DESIGN_TEMPLATE_ID: "설계서 기반 구성"}).get(plan.template_id, plan.template_id)}\n"
+    return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {_REQUEST_TITLES.get(plan.template_id, plan.template_id)}\n"
             f"구성: {' · '.join(conf)}\n"
             f"{code_line}"
             f"만들 것:\n" + "\n".join(lines) + "\n"
@@ -485,13 +489,17 @@ def _evaluate_on_snapshot(
         if bad_param:
             return _deny(bad_param[0], f"{bad_param[0]}:{bad_param[1]}")
         if s.kind == "instance":
-            for key in sorted(INSTANCE_FORBIDDEN_PARAMS & set(s.params)):      # 설계서가 금지한 필드(기존 보안 그룹 ID 등)를 계획에서 직접 넣어 실제 생성에 쓰이는 경로를 막는다
-                return _deny("unknown_field", f"unknown_field:instance.{key}")
+            if design is not None:                                              # **설계서와 함께 승인받는 계획**에서만: 설계서가 금지한 필드(기존 보안 그룹 ID 등)를 계획에서 직접 넣어 실제 생성에 쓰이는 경로를 막는다.
+                for key in sorted(INSTANCE_FORBIDDEN_PARAMS & set(s.params)):   # 고정 템플릿은 기본 이미지·서브넷이 없는 계정에서 명시적 `image_id`·`subnet_id`가 필요해(어댑터 계약) 막지 않는다.
+                    return _deny("unknown_field", f"unknown_field:instance.{key}")     # 구분 신호는 계획의 이름이 아니라 게이트에 설계서가 함께 전달됐는지(지문이 설계서를 포함한다)
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:
                 return _deny("instance_type_not_allowed", f"instance_type_not_allowed:{itype}")
-            if s.params.get("public_ip") and not _ssm_only_access(s, plan):    # 공인 IP는 "SSM 접속 + 인바운드 0개"일 때만(S0 결정 8)
+            ssm_ok = _ssm_only_access(s, plan)
+            if s.params.get("public_ip") and not ssm_ok:                        # 공인 IP는 "SSM 접속 + 인바운드 0개"일 때만(S0 결정 8)
                 return _deny("public_exposure", "public_exposure:public_ip")
+            if (s.params.get("security_group") or s.params.get("instance_profile")) and not ssm_ok:      # 접속용 자원을 가리키면 공인 IP 여부와 무관하게 연결 전체(보안 그룹·역할 신뢰·정책·프로파일)가 맞아야 한다
+                return _deny("ssm_access_invalid", "ssm_access_invalid")
             if "imds" in s.params and s.params["imds"] != "required":          # IMDSv2 강제(값을 적었다면 required여야 한다)
                 return _deny("imds_not_required", "imds_not_required")
         if s.kind == "function" and s.params.get("url_auth") == "NONE":
