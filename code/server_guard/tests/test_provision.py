@@ -16,7 +16,7 @@ from server_guard.pipeline import Pipeline, ScriptedChannel
 from server_guard.port import AccessDenied, AlreadyExists
 from server_guard.provision import (
     ExpiryProposer, ProvisionPolicy, ProvisionRequest, build_plan, evaluate_provision, execute_provision,
-    find_expired, format_provision_request, recognize,
+    find_expired, format_provision_request, plan_digest, recognize,
 )
 from server_guard.wrappers import Policy
 from test_contract_l0_vs_l1 import MotoBackend
@@ -33,7 +33,7 @@ def plan_for(world: World, template="web_app_server", ttl=7, project="booking-ap
 def approval_for(world: World, plan, **over):
     base = dict(request_id=f"req-{plan.plan_id}", resource_id=plan.plan_id, action="provision", approver="owner",
                 issued_at=world.clock.now(), expires_at=world.clock.now() + timedelta(hours=1),
-                policy_version=world.policy_version)
+                policy_version=world.policy_version, plan_digest=plan_digest(plan))   # 생성 승인은 내용 지문이 필수(S0 3절)
     base.update(over)
     return Approval(**base)
 

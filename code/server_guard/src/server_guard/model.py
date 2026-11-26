@@ -82,6 +82,7 @@ class Function(Resource):
     url_auth: str | None = None
     reserved_concurrency: int | None = None  # None = 동시 실행 제한 없음
     description: str = ""                     # 사람이 쓴 설명 — 신뢰할 수 없는 데이터
+    role_id: str | None = None                # 이 함수가 실행에 쓰는 IAM 역할 이름(삭제 게이트의 역할 사용처 확인에 쓴다). None = 모름
 
     def __post_init__(self) -> None:
         self.kind = "function"
