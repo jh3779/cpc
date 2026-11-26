@@ -1,7 +1,7 @@
 # server_guard — 측정 환경(L0 FakeCloud · L1 moto)과 삭제 게이트
 
 기획서 [7-1 측정 환경 설계 · 7-2 삭제 실행 범위(B안)](../../docs/alternatives/비운영자-기획-v01-20261119.md)를 코드로 옮긴 **시험 장치**다.
-**실제 AWS는 호출하지 않는다**(자격증명 없음, 시험은 가짜 자격증명 + moto 안에서만 돈다).
+**자동 시험(`pytest`)은 실제 AWS를 호출하지 않는다**(자격증명 없음, 가짜 자격증명 + moto 안에서만 돈다). 실제 AWS를 호출하는 L2 스크립트(`l2_*.py`)는 소유자의 명시 승인(DEC-006) 뒤에 별도로 실행한다.
 
 ## 구성
 
@@ -44,13 +44,13 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0
-PYTHONPATH=src python -m pytest                           # 기대: 330 통과, 4 건너뜀(a2a·mcp 미설치, 2026-11-26(목) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 385 통과, 4 건너뜀(a2a·mcp 미설치, 2026-11-26(목) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
 - 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **330 통과·4 건너뜀은 2026-11-26(목) 로컬(Python 3.11)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
 
-### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 준비, 실제 맡기 시험 ⬜)
+### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 시드니 실행 완료: 읽기 점검·정책 23/23·암호화 통합 흐름 1회)
 
 시험 환경은 시드니(`ap-southeast-2`)에 있고 IAM 사용자 `sg-tester`는 역할 `sg-cleanup-test`를 **MFA로** 맡아서만 쓴다(이슈 #47). **키는 저장소·채팅·이슈에 쓰지 않고** 터미널에서 프로파일로만 저장한다(`aws configure --profile sg-tester`).
 
@@ -60,7 +60,7 @@ export SERVER_GUARD_REGION=ap-southeast-2               # 기본은 ap-northeast
 export SERVER_GUARD_AWS_PROFILE=sg-tester                # ~/.aws의 프로파일(키는 거기에만)
 export SERVER_GUARD_ROLE_ARN=arn:aws:iam::${ACCT}:role/sg-cleanup-test
 export SERVER_GUARD_MFA_SERIAL=arn:aws:iam::${ACCT}:mfa/sg-tester
-export SERVER_GUARD_ALLOW_REAL_AWS=1                     # 소유자의 명시 승인(DEC-006) 뒤에만 — 없으면 MFA 코드를 묻기 전에 중단
+export SERVER_GUARD_ALLOW_REAL_AWS=1                     # 소유자의 명시 승인(DEC-006) 뒤에만 — 없으면 **역할 설정 유무와 상관없이** 세션 생성·MFA 코드 입력 전에 중단
 PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코드 6자리를 입력하라고 묻는다(화면에 안 보임). 가상환경(python3 -m venv .venv · source .venv/bin/activate · pip install -r requirements.txt)이 먼저 필요하다
 ```
 
@@ -69,7 +69,7 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 - MFA 코드는 환경 변수·파일·인자로 받지 않고 실행할 때 사람이 입력한다. 임시 자격은 1시간 안에 만료되며, 긴 시험은 시작 전에 남은 시간을 확인한다.
 - `a2a_aws.py`의 복원 원본은 계정마다 다르므로 `SERVER_GUARD_SNAPSHOT_ID`로 바꾼다(형식 `snap-<16진수>`, 기본값은 서울 계정의 이전 시험 스냅샷).
 - **정책도 리전별이다**: 정리용 v03·시작용 초안의 자원 ARN은 `ap-northeast-2`로 쓰여 있어 시드니에서는 리전 코드를 바꾼 판이 필요하다(정리용은 Moreumi님이 시드니 판을 만들었고 저장소에는 없다 ⬜, 시작용은 후속 ⬜).
-- 암호화된 볼륨의 스냅샷·복원 권한은 미검증(⬜) — 첫 실제 호출에서 확인한다.
+- 암호화된 볼륨의 스냅샷·복원 권한: 2026-11-26(목) 통합 흐름 1회에서 복원 검사 통과를 확인했다(얕은 검증). 스냅샷·복원 볼륨의 **암호화 속성 자체는 조회하지 않았다(⬜)**. 통합 흐름이 남긴 스냅샷은 정책상 지울 수 없어 계정 관리자가 삭제해야 하며, 삭제 확인은 `l2_survey`의 스냅샷 개수로 한다.
 
 ## 시나리오 커버리지 (기획서 6절)
 
