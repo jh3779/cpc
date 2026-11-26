@@ -72,3 +72,33 @@ def test_the_idle_step_raises_after_writing_its_record_so_the_runner_does_not_ca
     assert "targets[0]" not in src                                                                 # 첫 번째 서버만 다루던 옛 코드가 남아 있지 않다
     assert issubclass(IdleIncompleteError, RuntimeError) and not issubclass(IdleIncompleteError, SystemExit)
     assert 'r.outcome != "EXECUTED"' in src                                                       # 중지 보류 등 비정상 결과도 문제로 본다
+
+
+# ---- 자동 리뷰: 재시작을 확인하지 못했는데 복구 성공으로 기록하던 문제 ----
+def _events(audit):
+    return [(e["event"], e["code"], e["resource_id"]) for e in audit.entries]
+
+
+def test_a_confirmed_restart_is_recorded_as_resumed_and_only_then():
+    problems, _, audit, _ = run(["i-1"], {"i-1": ["stopped", "running"]})
+    assert problems == [] and _events(audit) == [("resumed", "restarted_by_agent_after_test", "i-1")]
+
+
+def test_an_unconfirmed_restart_is_a_held_record_not_a_resumed_one():
+    problems, _, audit, _ = run(["i-1"], {"i-1": ["stopped", "pending"]})
+    assert problems == ["i-1 재시작 미확인(pending)"]
+    assert _events(audit) == [("held", "restart_unconfirmed", "i-1")]
+    assert audit.entries[-1]["details"]["state"] == "pending" and all(e["event"] != "resumed" for e in audit.entries)
+
+
+def test_a_failed_restart_and_an_unconfirmed_stop_are_held_records_too():
+    problems, _, audit, _ = run(["i-1", "i-2"], {"i-1": ["stopped"], "i-2": ["running"]}, fail=["i-1"])
+    assert _events(audit) == [("held", "restart_failed", "i-1"), ("held", "stop_unconfirmed", "i-2")]
+    assert len(problems) == 2
+
+
+def test_the_result_document_does_not_claim_recovery_when_something_is_unconfirmed():
+    import inspect
+    src = inspect.getsource(l2_idle.main)
+    assert "정리 대기 (정상으로 끝나지 않음)" in src and "복구는 확인되지 않았다" in src
+    assert "if not problems else" in src                                                        # 복구 문장은 문제가 없을 때만 쓴다

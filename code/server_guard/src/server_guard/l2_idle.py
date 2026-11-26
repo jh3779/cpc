@@ -46,18 +46,22 @@ def restore_stopped(ec2: Any, cloud: Any, ids: list[str], audit: Any, note, *, s
         note(f"사후 확인: {iid} state={state}")
         if state != "stopped":
             problems.append(f"{iid} 중지 미확인({state})")
+            audit.append("held", resource_id=iid, code="stop_unconfirmed", details={"state": state})        # 성공으로 기록하지 않는다 — 정리 대기
             continue
         try:
             cloud.start(iid)                                                         # 되돌리기(시작) — 되돌릴 수 있는 조치임을 실제로 확인
         except Exception as exc:   # noqa: BLE001
             problems.append(f"{iid} 재시작 실패({type(exc).__name__})")
+            audit.append("held", resource_id=iid, code="restart_failed", details={"error": type(exc).__name__})
             note(f"되돌리기 실패: {iid} {type(exc).__name__}")
             continue
         state2 = _wait_state(ec2, iid, "running", sleep=sleep)
-        audit.append("resumed", resource_id=iid, code="restarted_by_agent_after_test", details={"state": state2})
-        note(f"되돌리기: {iid} state={state2}")
-        if state2 != "running":
+        if state2 == "running":                                                      # 확인된 경우에만 복구 성공으로 기록한다
+            audit.append("resumed", resource_id=iid, code="restarted_by_agent_after_test", details={"state": state2})
+        else:                                                                        # 재시작을 요청했지만 running을 확인하지 못함 → 정리 대기(성공이 아니다)
+            audit.append("held", resource_id=iid, code="restart_unconfirmed", details={"state": state2})
             problems.append(f"{iid} 재시작 미확인({state2})")
+        note(f"되돌리기: {iid} state={state2}")
     return problems
 
 
@@ -102,7 +106,9 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     md = ["# L2 T2 — 실제 AWS: 방치 신호 → 승인 → 중지 → 되돌리기", "",
           f"실행 {datetime.now(UTC):%Y-%m-%d %H:%M}(UTC). 방치 기준 {a.idle_minutes}분은 시험 매개변수이며 실제 운영값이 아니다. 키·계정 번호는 기록하지 않았다.", "",
           "## 타임라인", "", "```", *log, "```", "", "## 소유자에게 간 메시지", "", messages_markdown(chan), "",
-          "한계: CPU 5% 미만 시간별 평균이면 '활동 없음'으로 보는 규칙이고, 조회 기간 안에 활동이 없으면 시작 시각을 활동 시각으로 쓴다. 인스턴스가 만든 지 얼마 안 돼 지표가 몇 개 없다. 실제 12시간 방치는 재현하지 않았다. 재시작 후 인스턴스 상태는 원래대로(running) 되돌렸다.", ""]
+          *(["## 정리 대기 (정상으로 끝나지 않음)", "", *[f"- {x}" for x in problems], "",
+             "**서버가 원래 상태(running)로 돌아왔는지 확인하지 못한 항목이 있다.** 콘솔에서 위 서버의 상태를 직접 확인하고 필요하면 시작한다.", ""] if problems else []),
+          "한계: CPU 5% 미만 시간별 평균이면 '활동 없음'으로 보는 규칙이고, 조회 기간 안에 활동이 없으면 시작 시각을 활동 시각으로 쓴다. 인스턴스가 만든 지 얼마 안 돼 지표가 몇 개 없다. 실제 12시간 방치는 재현하지 않았다. " + ("재시작 후 인스턴스 상태는 원래대로(running) 되돌렸고 확인했다." if not problems else "**복구는 확인되지 않았다(위 정리 대기).**"), ""]
     (out / f"l2_idle{result_suffix(region)}.md").write_text("\n".join(md), encoding="utf-8")
     note(f"기록 저장: results/l2_idle{result_suffix(region)}.md")
     if problems:                                                    # 기록은 남겼다. 성공으로 끝내지 않는다 — 실행기가 완료로 표시하지 않게(자동 리뷰)
