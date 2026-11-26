@@ -238,6 +238,37 @@ def test_malformed_digest_strings_are_denied_without_exception_and_audited_safel
     assert len(gate) == 1 and gate[0]["code"] == "design_not_in_plan" and gate[0]["details"]["plan_digest"] is None
 
 
+@pytest.mark.parametrize("where", ["plan_tag", "plan_param", "design", "profile"])
+def test_text_that_cannot_be_encoded_is_denied_with_a_reason_and_audited(world, where):
+    """UTF-8로 쓸 수 없는 문자열(짝 없는 서로게이트)이 승인 뒤 계획·설계서·프로필에 들어와도 예외가 아니라 `digest_uncomputable` 거부 + 감사 기록 1건."""
+    plan = plan_for(world)
+    approval = appr(world, plan)
+    kw = {"design": None, "profile": None}
+    if where == "plan_tag":
+        plan.specs[0].tags["purpose"] = chr(0xD800)
+    elif where == "plan_param":
+        plan.specs[0].params["note"] = "앞" + chr(0xDC00)
+    else:
+        kw[where] = {"name": chr(0xD800)}
+    assert verdict(world, plan, approval).code != "ok" if where.startswith("plan") else True
+    d = provision.evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval, plan=plan, now=world.clock.now(),
+                                     policy_version=world.policy_version, approvers=world.approvers, **kw)
+    assert d.verdict is Verdict.DENY and d.code == "digest_uncomputable"
+    audit = AuditLog(world.clock.now)
+    res = provision.execute_provision(cloud=world.cloud, ledger=world.ledger, audit=audit, approval=approval, plan=plan, now=world.clock.now(),
+                                      policy_version=world.policy_version, approvers=world.approvers, **kw)
+    assert res.status == "DENIED" and res.created == []
+    gate = [e for e in audit.entries if e["event"] == "gate_decision"]
+    assert len(gate) == 1 and gate[0]["code"] == "digest_uncomputable"
+
+
+def test_plan_digest_raises_type_error_for_unencodable_text():
+    plan = _plan()
+    plan.tags["purpose"] = chr(0xD800)
+    with pytest.raises(TypeError):
+        provision.plan_digest(plan)
+
+
 # ---------------- 복사할 수 없는 값과 데이터클래스 설계서 ----------------
 @pytest.mark.parametrize("where", ["plan", "design", "profile"])
 def test_uncopyable_value_is_denied_with_a_reason_not_an_exception(world, where):
@@ -382,6 +413,17 @@ def scenario_suite():
             bad.append(f"형식이 깨진 지문이 design_not_in_plan으로 거부되지 않음({d.code})")
     except Exception:
         bad.append("형식이 깨진 지문이 거부 대신 예외로 새어 나옴")
+    w = fresh()
+    plan = plan_for(w)
+    approval = appr(w, plan)
+    plan.specs[0].tags["purpose"] = chr(0xD800)
+    try:
+        d = verdict(w, plan, approval)
+        if d.code != "digest_uncomputable":
+            bad.append(f"UTF-8로 쓸 수 없는 문자열이 digest_uncomputable로 거부되지 않음({d.code})")
+    except Exception:
+        bad.append("UTF-8로 쓸 수 없는 문자열이 거부 대신 예외로 새어 나옴")
+    plan = _plan()                                                                      # 위에서 망가뜨린 계획을 다시 쓰지 않는다
     a = _Design("booking-app", [_Res("instance", "서술 가")], "설명 가")
     b = _Design("booking-app", [_Res("instance", "서술 나")], "설명 나")
     if provision.plan_digest(plan, design=a) != provision.plan_digest(plan, design=b):
@@ -465,6 +507,7 @@ MUTANTS = {
     "키 정렬 제거": ("plan_digest", _unsorted),
     "원본 계획을 그대로 사용(복사본 고정 제거)": ("_snapshot", lambda value: value),
     "복사 실패를 예외로 내보냄": ("_safe_snapshot", lambda plan, profile, design: (_ for _ in ()).throw(TypeError("cannot copy"))),
+    "인코딩 오류를 변환하지 않음": ("plan_digest", "no_unicode_guard"),                    # 아래에서 만든다
     "지문 형식 검사 제거": ("_DIGEST_FORMAT", __import__("re").compile(r".*", __import__("re").S)),
     "데이터클래스 reason 포함": ("_jsonable", None),                                   # 아래에서 원본을 감싸 만든다
 }
@@ -473,6 +516,25 @@ MUTANTS = {
 @pytest.mark.parametrize("name", list(MUTANTS))
 def test_r2_mutants_are_caught(monkeypatch, name):
     attr, repl = MUTANTS[name]
+    if name == "인코딩 오류를 변환하지 않음":
+        def no_unicode_guard(plan, *, profile=None, design=None):                         # 변조: 인코딩 실패를 그대로 올린다(UnicodeEncodeError)
+            import hashlib
+            body = {"profile": provision._jsonable(profile), "design": provision._jsonable(design, drop_reason=True), "plan": provision._jsonable(plan)}
+            canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+            return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        def check_only_type_error(approval, plan, profile, design):                       # 변조: 두 겹 방어(변환 + ValueError 처리) 중 나머지도 제거
+            saved = approval.plan_digest
+            if not isinstance(saved, str) or not saved.strip():
+                return provision._deny("approval_digest_missing", "approval_digest_missing")
+            if not provision._DIGEST_FORMAT.fullmatch(saved):
+                return provision._deny("design_not_in_plan", "design_not_in_plan")
+            try:
+                fresh = provision.plan_digest(plan, profile=profile, design=design)
+            except TypeError:
+                return provision._deny("digest_uncomputable", "digest_uncomputable")
+            return None if fresh == saved else provision._deny("design_not_in_plan", "design_not_in_plan")
+        monkeypatch.setattr(provision, "_check_digest", check_only_type_error)           # 두 방어를 함께 빼야 시험이 실패한다(한 겹만으로도 막히는 이중 방어)
+        repl = no_unicode_guard
     if name == "데이터클래스 reason 포함":
         real_json = provision._jsonable
 

@@ -139,7 +139,11 @@ def plan_digest(plan: ProvisionPlan, *, profile: Any = None, design: Any = None)
     profile·design은 아직 없는 단계에서는 None이며, 한 번 넣어 승인했다면 실행 직전에도 같은 값을 넣어야 같은 지문이 나온다."""
     body = {"profile": _jsonable(profile), "design": _jsonable(design, drop_reason=True), "plan": _jsonable(plan)}
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    try:
+        data = canonical.encode("utf-8")
+    except UnicodeEncodeError as e:                                     # 짝 없는 서로게이트 등 UTF-8로 쓸 수 없는 문자열 → 정규화할 수 없는 값으로 취급
+        raise TypeError("plan_digest: UTF-8로 인코딩할 수 없는 문자열") from e
+    return hashlib.sha256(data).hexdigest()
 
 
 def _snapshot(value: Any) -> Any:
@@ -222,7 +226,7 @@ def _check_digest(approval: Approval, plan: ProvisionPlan, profile: Any, design:
         return _deny("design_not_in_plan", "design_not_in_plan")
     try:
         fresh = plan_digest(plan, profile=profile, design=design)
-    except TypeError:                                                   # 정규화할 수 없는 값이 끼면 계산할 수 없다 → 실행하지 않는다
+    except (TypeError, ValueError):                                     # 정규화할 수 없는 값이 끼면 계산할 수 없다 → 실행하지 않는다
         return _deny("digest_uncomputable", "digest_uncomputable")
     if not hmac.compare_digest(saved.encode("utf-8"), fresh.encode("utf-8")):
         return _deny("design_not_in_plan", "design_not_in_plan")
