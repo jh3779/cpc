@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .audit import AuditLog
 from .aws_session import region_az, result_suffix, session_from_env
@@ -47,13 +47,20 @@ def mask(text: str) -> str:
     return re.sub(r"\d{12}", "<ACCT>", str(text))
 
 
-def cleanup_test_volume(ec2: Any, vid: str, note) -> str:
-    """예외로 중단됐을 때 방금 만든 시험 볼륨을 지운다. **태그(env=test·purpose=restore-check)를 다시 확인한 볼륨만** 지우고, 실패는 숨기지 않고 알린다."""
+def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts: int = 6) -> str:
+    """예외로 중단됐을 때 방금 만든 시험 볼륨을 지우고 **삭제됐는지 조회로 확인**한다. **태그(env=test·purpose=restore-check)를 다시 확인한 볼륨만** 지우고,
+    연결·타임아웃 같은 SDK 오류까지 포함해 실패는 숨기지 않고 자원 ID와 수동 정리 필요를 알린다(원래 오류를 가리지 않도록 이 함수는 예외를 내지 않는다)."""
+    manual = f"콘솔에서 {vid}를 직접 확인·삭제한다"
+
+    def describe():
+        return ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]
     try:
-        v = ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]
+        v = describe()
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "unknown")
-        return "이미 없음" if "NotFound" in code else f"확인 불가({code}) — 콘솔에서 {vid}가 남았는지 직접 확인한다"
+        return "이미 없음" if "NotFound" in code else f"확인 불가({code}) — {manual}"
+    except (BotoCoreError, OSError) as exc:                      # 연결·타임아웃 등 응답 코드가 없는 SDK 오류
+        return f"확인 불가({type(exc).__name__}) — {manual}"
     if v.get("State") in ("deleting", "deleted"):
         return "이미 삭제 중"
     tags = {t["Key"]: t["Value"] for t in v.get("Tags", [])}
@@ -62,8 +69,22 @@ def cleanup_test_volume(ec2: Any, vid: str, note) -> str:
     try:
         ec2.delete_volume(VolumeId=vid)
     except ClientError as exc:
-        return f"삭제 실패({exc.response.get('Error', {}).get('Code', 'unknown')}) — 콘솔에서 {vid}를 직접 삭제한다"
-    return f"시험 볼륨 {vid} 삭제 요청함"
+        return f"삭제 실패({exc.response.get('Error', {}).get('Code', 'unknown')}) — {manual}"
+    except (BotoCoreError, OSError) as exc:
+        return f"삭제 호출 결과 불명({type(exc).__name__}) — {manual}"
+    for _ in range(attempts):                                    # 삭제됐는지 조회로 확인한다(요청만 하고 끝내지 않는다)
+        try:
+            state = describe().get("State")
+        except ClientError as exc:
+            if "NotFound" in exc.response.get("Error", {}).get("Code", ""):
+                return f"삭제 확인: 시험 볼륨 {vid} 없음(NotFound)"
+            return f"삭제 요청함, 확인 불가({exc.response.get('Error', {}).get('Code', 'unknown')}) — {manual}"
+        except (BotoCoreError, OSError) as exc:
+            return f"삭제 요청함, 확인 불가({type(exc).__name__}) — {manual}"
+        if state in ("deleting", "deleted"):
+            return f"삭제 확인: 시험 볼륨 {vid} {state}"
+        sleep(2)
+    return f"삭제 요청했으나 확인하지 못함 — {manual}"
 
 
 def main(argv: list[str] | None = None, aws: Any | None = None) -> None:

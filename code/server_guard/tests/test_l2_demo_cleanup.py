@@ -9,17 +9,24 @@ def err(code):
 
 
 class Ec2:
-    def __init__(self, volume=None, describe_error=None, delete_error=None):
-        self.volume, self.describe_error, self.delete_error, self.deleted = volume, describe_error, delete_error, []
+    """삭제 호출 뒤에는 볼륨이 NotFound(또는 deleting)로 보이는 가짜 EC2. after_delete로 삭제 뒤 조회 결과를 바꾼다."""
+    def __init__(self, volume=None, describe_error=None, delete_error=None, after_delete="NotFound"):
+        self.volume, self.describe_error, self.delete_error, self.deleted, self.after_delete = volume, describe_error, delete_error, [], after_delete
 
     def describe_volumes(self, VolumeIds):
+        if self.deleted:
+            if self.after_delete == "NotFound":
+                raise err("InvalidVolume.NotFound")
+            if isinstance(self.after_delete, Exception):
+                raise self.after_delete
+            return {"Volumes": [{"State": self.after_delete, "Tags": self.volume["Tags"]}]}
         if self.describe_error:
-            raise err(self.describe_error)
+            raise err(self.describe_error) if isinstance(self.describe_error, str) else self.describe_error
         return {"Volumes": [self.volume]}
 
     def delete_volume(self, VolumeId):
         if self.delete_error:
-            raise err(self.delete_error)
+            raise err(self.delete_error) if isinstance(self.delete_error, str) else self.delete_error
         self.deleted.append(VolumeId)
 
 
@@ -30,14 +37,14 @@ def vol(state="available", tags=None):
 
 def test_a_leftover_test_volume_with_the_expected_tags_is_deleted():
     ec2 = Ec2(volume=vol())
-    msg = cleanup_test_volume(ec2, "vol-1", print)
-    assert ec2.deleted == ["vol-1"] and "삭제 요청" in msg
+    msg = cleanup_test_volume(ec2, "vol-1", print, sleep=lambda s: None)
+    assert ec2.deleted == ["vol-1"] and "삭제 확인" in msg and "NotFound" in msg
 
 
 def test_a_volume_with_other_tags_is_never_deleted():
     for tags in ({"env": "prod", "purpose": "restore-check"}, {"env": "test"}, {}):
         ec2 = Ec2(volume=vol(tags=tags))
-        assert "지우지 않음" in cleanup_test_volume(ec2, "vol-1", print) and ec2.deleted == []
+        assert "지우지 않음" in cleanup_test_volume(ec2, "vol-1", print, sleep=lambda s: None) and ec2.deleted == []
 
 
 def test_already_gone_or_deleting_is_left_alone():
@@ -49,4 +56,27 @@ def test_already_gone_or_deleting_is_left_alone():
 def test_failures_are_reported_not_hidden():
     assert "확인 불가(UnauthorizedOperation)" in cleanup_test_volume(Ec2(describe_error="UnauthorizedOperation"), "vol-1", print)
     msg = cleanup_test_volume(Ec2(volume=vol(), delete_error="UnauthorizedOperation"), "vol-1", print)
-    assert "삭제 실패(UnauthorizedOperation)" in msg and "직접 삭제" in msg
+    assert "삭제 실패(UnauthorizedOperation)" in msg and "직접 확인·삭제" in msg
+
+
+# ---- 자동 리뷰: SDK 오류(연결·타임아웃)와 삭제 확인 ----
+def test_connection_errors_during_cleanup_are_reported_not_raised():
+    """정리 함수가 예외를 내면 원래 실패가 가려지고 수동 확인 안내도 남지 않는다 — SDK 오류도 문장으로 돌려준다."""
+    from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
+    for exc in (ReadTimeoutError(endpoint_url="http://x"), ConnectTimeoutError(endpoint_url="http://x")):
+        msg = cleanup_test_volume(Ec2(volume=vol(), describe_error=exc), "vol-9", print, sleep=lambda s: None)
+        assert "확인 불가" in msg and "vol-9" in msg and "직접 확인" in msg
+        msg = cleanup_test_volume(Ec2(volume=vol(), delete_error=exc), "vol-9", print, sleep=lambda s: None)
+        assert "결과 불명" in msg and "vol-9" in msg
+        ec2 = Ec2(volume=vol(), after_delete=exc)                          # 삭제는 요청했지만 확인 조회가 끊김
+        msg = cleanup_test_volume(ec2, "vol-9", print, sleep=lambda s: None)
+        assert ec2.deleted == ["vol-9"] and "확인 불가" in msg and "직접 확인" in msg
+
+
+def test_deletion_is_verified_by_lookup_and_an_unconfirmed_deletion_is_not_called_done():
+    ec2 = Ec2(volume=vol(), after_delete="deleting")
+    assert "삭제 확인" in cleanup_test_volume(ec2, "vol-1", print, sleep=lambda s: None) and "deleting" in cleanup_test_volume(Ec2(volume=vol(), after_delete="deleting"), "vol-1", print, sleep=lambda s: None)
+    stuck = Ec2(volume=vol(), after_delete="in-use")                         # 삭제 요청 뒤에도 계속 남아 있음
+    slept = []
+    msg = cleanup_test_volume(stuck, "vol-1", print, sleep=slept.append, attempts=3)
+    assert "확인하지 못함" in msg and "직접 확인" in msg and len(slept) == 3
