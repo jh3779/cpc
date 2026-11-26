@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Mapping
@@ -83,12 +84,17 @@ def _int_param(value: Any, label: str, low: int, high: int, too_big: str) -> Des
     return None
 
 
-def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str) -> DesignResult:
+_RUN_ID = re.compile(r"[A-Za-z0-9]{4,32}")
+
+
+def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str, run_id: str | None = None) -> DesignResult:
     """설계서를 검사해 계획으로 바꾼다. 거부하면 `DesignResult.code`에 사유가 있고 `plan`은 None이다.
 
     - `profile`: 분석 결과(`project`, `needs.db_engine` 등을 읽는다)
     - `design`: LLM이 제안한 설계서(JSON 딕셔너리) — 호출자의 원본을 바꾸지 않는다(복사본으로 검사·변환한다)
     - `owner`·`purpose`: 승인 요청에 보이는 책임자·용도(코드 쪽 입력이며 설계서에서 받지 않는다)
+    - `run_id`: 배포마다 다른 식별자(영문·숫자 4~32자). 있으면 계획 ID·`provision-id` 태그 끝에 붙는다 — 같은 프로젝트를 같은 분에 동시에 배포해도 서로의 자원을 구분하려는 것이다
+      (응답 유실 복구가 계획 ID 태그로 자원을 찾으므로 계획 ID가 실행마다 유일해야 한다). 없으면 예전 형식(`plan-<프로젝트>-<분>`)이다.
     """
     if not _jsonish(design) or not isinstance(design, dict):
         return _reject("bad_design_shape")
@@ -144,7 +150,9 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
 
     name = slug(project)
     ttl_days = ttl if "ttl_days" in design else DEFAULT_TTL_DAYS
-    plan_id = f"plan-{name}-{now:%Y%m%d%H%M}"
+    if run_id is not None and not (isinstance(run_id, str) and _RUN_ID.fullmatch(run_id)):
+        return _reject("bad_identifier", "run_id")
+    plan_id = f"plan-{name}-{now:%Y%m%d%H%M}" + (f"-{run_id}" if run_id else "")
     tags = {"env": "test", "owner": owner, "purpose": purpose, "expires": (now.date() + timedelta(days=ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
     # 접속용 자원 이름은 **서로 달라야 한다**: 어댑터가 자원 ID를 이름으로 쓰면(모의 환경의 로그 그룹·역할·함수처럼) 같은 이름의 역할과 프로파일이 서로를 덮어쓴다. 접두어 `sg-<project>-ssm`은 S0 3절 그대로.

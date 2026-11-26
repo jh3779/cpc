@@ -9,6 +9,7 @@ LLM은 이 경로에 없다. 설계서를 제안하는 호출은 호출자의 �
 """
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -45,9 +46,11 @@ class PrepareResult:
 
 
 def prepare_deployment(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str, audit: AuditLog | None = None,
-                       request_ttl: timedelta = timedelta(hours=1)) -> PrepareResult:
-    """설계서를 검사·변환하고 승인 요청문을 만든다. 거부되면 계획은 없고 사유 코드만 돌려준다(거부도 감사 기록에 남긴다)."""
-    res: DesignResult = design_to_plan(profile, design, now=now, owner=owner, purpose=purpose)
+                       request_ttl: timedelta = timedelta(hours=1), run_id: str | None = None) -> PrepareResult:
+    """설계서를 검사·변환하고 승인 요청문을 만든다. 거부되면 계획은 없고 사유 코드만 돌려준다(거부도 감사 기록에 남긴다).
+    **배포마다 고유한 `run_id`**(기본: 무작위 12자리)를 계획 ID·`provision-id` 태그에 넣는다 — 같은 프로젝트를 같은 분에 동시에 배포해도 서로의 자원을 응답 유실 복구 결과로 오인하지 않게 한다.
+    시험에서 값을 고정하려면 `run_id`를 직접 넘긴다."""
+    res: DesignResult = design_to_plan(profile, design, now=now, owner=owner, purpose=purpose, run_id=run_id or uuid.uuid4().hex[:12])
     reason = design.get("reason") if isinstance(design, dict) else None
     digest, code = "", res.code
     if res.ok:

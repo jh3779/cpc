@@ -44,13 +44,13 @@ class DesignCloud:
     `override[(kind, attr)] = 값`이면 그 속성을 계획과 다르게 돌려주고, `override[(kind, attr)] = MISSING`이면 속성을 읽을 수 없게 한다(어댑터가 노출하지 않는 경우)."""
     MISSING = object()
 
-    def __init__(self, world: World, override=None, fail_on=None, lose_response_on=None, drop_request=False, fail_list_on=None):
+    def __init__(self, world: World, override=None, fail_on=None, lose_response_on=None, drop_request=False, fail_list_on=None, during_drop=None):
         self.w, self.base = world, world.cloud
         self.store: dict[str, SimpleNamespace] = {}
         self.override, self.fail_on, self.lose_response_on = override or {}, fail_on, lose_response_on
         self.create_calls: list[str] = []
         self.n = 0
-        self.drop_request, self.fail_list_on, self.list_calls = drop_request, fail_list_on, 0       # 응답 유실인데 요청이 반영되지 않은 경우 / 몇 번째 목록 조회를 실패시킬지
+        self.drop_request, self.fail_list_on, self.list_calls, self.during_drop = drop_request, fail_list_on, 0, during_drop       # 응답 유실인데 요청이 반영되지 않은 경우 / 몇 번째 목록 조회를 실패시킬지
 
     # --- 읽기 ---
     def list_inventory(self, kinds=None):
@@ -82,6 +82,8 @@ class DesignCloud:
         if self.fail_on == len(self.create_calls):
             raise AccessDenied("create denied")
         if self.drop_request and self.lose_response_on == len(self.create_calls):
+            if self.during_drop:
+                self.during_drop()                                           # 이 요청이 유실되는 동안 다른 배포가 자원을 만든다(동시 실행)
             raise CloudTimeout("요청 유실(반영되지 않음)")
         if spec.kind in NEW_KINDS or (spec.kind == "role" and spec.params):
             self.n += 1
@@ -111,8 +113,10 @@ def deploy(world: World, dep, cloud, approval=None, audit=None, policy=OPEN, led
 _UNSET = object()
 
 
-def prepare(world: World, design=_UNSET, audit=None):
-    return prepare_deployment(profile(), design_a() if design is _UNSET else design, now=world.clock.now(), owner="a-ssi", purpose="지인용 예약 서비스", audit=audit)
+def prepare(world: World, design=_UNSET, audit=None, run_id="run00001"):
+    """기본은 실행마다 같은 `run_id`로 고정해 계획 ID가 결정적이게 한다(고유성 자체는 아래 시험이 따로 확인)."""
+    return prepare_deployment(profile(), design_a() if design is _UNSET else design, now=world.clock.now(), owner="a-ssi", purpose="지인용 예약 서비스",
+                              audit=audit, run_id=run_id)
 
 
 # ---------- 준비: 설계서 → 계획 + 지문 + 요청문 ----------
@@ -440,3 +444,40 @@ def test_when_the_resource_list_before_creation_is_unavailable_a_lost_response_i
     cloud = DesignCloud(world, lose_response_on=1, fail_list_on=2)           # 1번은 게이트의 한도 확인, 2번이 생성 직전 목록
     res, audit = deploy(world, dep, cloud, policy=ProvisionPolicy())
     assert res.status == "UNKNOWN" and res.created == [] and any(e["event"] == "unknown" for e in audit.entries)
+
+
+def test_each_deployment_gets_its_own_plan_id_and_tag_by_default(world: World):
+    """run_id를 따로 정하지 않으면 배포마다 무작위 값이 들어가 같은 프로젝트·같은 분에도 계획 ID가 다르다."""
+    d = {"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "instance"}]}
+    a = prepare_deployment(profile(), d, now=world.clock.now(), owner="a", purpose="p").deployment
+    b = prepare_deployment(profile(), d, now=world.clock.now(), owner="a", purpose="p").deployment
+    assert a.plan.plan_id != b.plan.plan_id and a.digest != b.digest
+    assert a.plan.plan_id.startswith("plan-todo-app-") and {s.tags["provision-id"] for s in a.plan.specs} == {a.plan.plan_id}
+    assert len(a.plan.plan_id.rsplit("-", 1)[1]) == 12
+
+
+def test_a_deployment_that_starts_at_the_same_time_is_not_mistaken_for_this_one_when_a_response_is_lost(world: World):
+    """자동 리뷰: 같은 분에 시작한 다른 배포가 이번 요청의 응답 유실 동안 자원을 만들어도 이번 결과로 오인하면 안 된다(생성 직전 목록만으로는 막지 못하는 동시 실행)."""
+    d = {"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "instance"}]}
+    a = prepare_deployment(profile(), d, now=world.clock.now(), owner="a", purpose="p").deployment            # 동시에 시작한 두 배포
+    b = prepare_deployment(profile(), d, now=world.clock.now(), owner="a", purpose="p").deployment
+    made = []
+    cloud = DesignCloud(world, lose_response_on=1, drop_request=True, during_drop=lambda: made.append(world.cloud.create(a.plan.specs[0])))
+    appr = make_approval(b, request_id="req-b", approver="owner", policy_version=world.policy_version)
+    res, audit = deploy(world, b, cloud, approval=appr, policy=ProvisionPolicy())
+    assert made and res.status == "UNKNOWN" and res.created == []                                              # A의 서버를 B의 결과로 보고하지 않는다
+    assert any(e["event"] == "unknown" for e in audit.entries)
+    assert world.fake.get(made[0]).tags["provision-id"] == a.plan.plan_id != b.plan.plan_id
+
+
+def test_with_a_shared_run_id_the_same_concurrency_would_be_ambiguous_so_the_unique_id_is_what_protects(world: World):
+    """고유 식별자가 방어선임을 고정한다: 두 배포가 같은 run_id를 쓰면(=계획 ID가 같으면) 위 상황을 구분할 수 없다."""
+    d = {"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "instance"}]}
+    a = prepare_deployment(profile(), d, now=world.clock.now(), owner="a", purpose="p", run_id="samesame").deployment
+    b = prepare_deployment(profile(), d, now=world.clock.now(), owner="a", purpose="p", run_id="samesame").deployment
+    assert a.plan.plan_id == b.plan.plan_id
+    made = []
+    cloud = DesignCloud(world, lose_response_on=1, drop_request=True, during_drop=lambda: made.append(world.cloud.create(a.plan.specs[0])))
+    appr = make_approval(b, request_id="req-b", approver="owner", policy_version=world.policy_version)
+    res, _ = deploy(world, b, cloud, approval=appr, policy=ProvisionPolicy())
+    assert res.status == "CREATED" and res.created == made                                                     # 구분할 수 없어 A의 서버를 B의 결과로 본다 — 그래서 run_id는 배포마다 달라야 한다
