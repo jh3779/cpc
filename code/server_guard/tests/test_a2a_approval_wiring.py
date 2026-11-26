@@ -36,3 +36,16 @@ def test_every_run_registers_its_request_id_before_it_creates_anything():
     body = _body("run_aws_once")
     assert "OWNED_REQUEST_IDS.add(req_id)" in body
     assert body.index("OWNED_REQUEST_IDS.add(req_id)") < body.index("svc.start()")
+
+
+def test_a_directly_started_service_is_refused_first_thing_in_serve_main():
+    body = _body("serve_main")
+    first = [ln for ln in body.splitlines() if ln.strip() and not ln.strip().startswith(("def ", '"""', "#"))][0]
+    assert "require_verified_parent(" in first, first                                  # 인자 해석·세션·AWS 호출보다 먼저
+
+
+def test_the_parent_marks_itself_only_after_the_confirmation_and_the_policy_check():
+    body = _body("main")
+    order = ["require_change_confirmation(", "l2_policy_check", "mark_verified_parent(", "asyncio.run(main_async"]
+    idx = [body.index(x) for x in order]
+    assert idx == sorted(idx), dict(zip(order, idx))

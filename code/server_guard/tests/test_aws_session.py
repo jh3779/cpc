@@ -323,3 +323,29 @@ def test_an_a2a_run_needs_its_own_approval_not_the_l2_one():
     require_a2a_approval(approve=True, env={})
     with pytest.raises(RealCallNotApproved):
         require_a2a_approval(approve=False, env={})
+
+
+# ---- 자동 리뷰(#50): `--serve` 직접 실행은 부모의 확인·정책 검사를 건너뛰므로 부모가 만든 증표가 있어야 한다 ----
+def test_a_service_started_directly_is_refused_before_any_aws_call():
+    import os
+    from server_guard.aws_session import ENV_A2A_PARENT, RealCallNotApproved, require_verified_parent
+    for env in ({}, {ENV_A2A_PARENT: ""}, {ENV_A2A_PARENT: "123"}, {ENV_A2A_PARENT: "abc:0123456789abcdef"},
+                {ENV_A2A_PARENT: "123:XYZ"}, {ENV_A2A_PARENT: "123:0123456789abcdef"}):                    # 마지막은 형식은 맞지만 부모가 123이 아니다
+        with pytest.raises(RealCallNotApproved):
+            require_verified_parent(env=env, ppid=os.getpid())
+
+
+def test_a_service_started_by_the_verified_parent_is_accepted():
+    from server_guard.aws_session import ENV_A2A_PARENT, RealCallNotApproved, mark_verified_parent, require_verified_parent
+    env: dict[str, str] = {}
+    value = mark_verified_parent(env=env, pid=4242)
+    assert env[ENV_A2A_PARENT] == value and value.startswith("4242:") and len(value.split(":")[1]) == 16
+    require_verified_parent(env=env, ppid=4242)                                                                # 부모가 증표를 만든 프로세스일 때만
+    with pytest.raises(RealCallNotApproved):
+        require_verified_parent(env=env, ppid=4243)                                                            # 증표를 물려받았어도 직접 부모가 아니면 거부
+
+
+def test_each_mark_makes_a_fresh_token():
+    from server_guard.aws_session import mark_verified_parent
+    a, b = {}, {}
+    assert mark_verified_parent(env=a, pid=1) != mark_verified_parent(env=b, pid=1)

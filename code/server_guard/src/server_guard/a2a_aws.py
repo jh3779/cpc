@@ -3,7 +3,7 @@
 실행(lg_cns 인터프리터, boto3 는 env 밖 디렉터리에서 PYTHONPATH 로 얹는다 — env 는 수정하지 않는다):
   AWS_PROFILE=lgcns-guard PYTHONPATH=src:<boto3 디렉터리> /opt/homebrew/Caskroom/miniforge/base/envs/lg_cns/bin/python \
       -m server_guard.a2a_aws [--conds baseline,restart_poll,...] [--reps 3] [--workroot DIR]
-서비스 단독(내부용): python -m server_guard.a2a_aws --serve --port P --state-dir D --mode aws_poll|aws_resubmit|memory
+서비스 단독(내부용): python -m server_guard.a2a_aws --serve --port P --state-dir D --mode aws_poll|aws_resubmit|memory  ← 직접 실행하지 않는다(부모가 확인·정책 검사 뒤 띄울 때만 시작, 직접 실행은 AWS 호출 전에 거부)
 
 실제 부작용(AWS 계정)이 있다. 지키는 규칙(코드로 강제):
   - 복원 원본은 기존 스냅샷 SNAPSHOT 하나뿐(스냅샷 생성 호출 없음). 임시 볼륨은 항상 태그 env=test, purpose=restore-check,
@@ -56,7 +56,8 @@ from .a2a_real import (
 )
 from .a2a_service import RestoreCheckExecutor, SnapshotTaskIdBuilder, WallClock, _log, build_card, build_world, task_id_for
 from .a2a_sweep import DENIED_CODES, error_code, sweep
-from .aws_session import ENV_ALLOW_A2A, region_az, require_a2a_approval, require_change_confirmation, resolve_region, session_from_env
+from .aws_session import (ENV_ALLOW_A2A, mark_verified_parent, region_az, require_a2a_approval, require_change_confirmation, require_verified_parent,
+                          resolve_region, session_from_env)
 from .backup import BackupVerifier
 from .gate import Verdict
 from .model import Snapshot
@@ -384,6 +385,7 @@ def build_app_aws(port: int, state_dir: Path, mode: str, max_create: int = PER_R
 
 
 def serve_main(argv: list[str]) -> None:
+    require_verified_parent()                                   # 직접 실행 금지: 확인·정책 검사를 마친 부모가 띄운 경우만(인자 해석·세션·AWS 호출보다 먼저)
     ap = argparse.ArgumentParser()
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--port", type=int, required=True)
@@ -829,6 +831,7 @@ def main() -> None:
     from . import l2_policy_check
     l2_policy_check.main([], aws)                               # 4) 정책 검사를 먼저(DEC-006 ⑥) — 불일치면 PolicyMismatchError로 중단
     _AWS_SESSION.append(aws.session)
+    mark_verified_parent()                                      # 5) 확인·정책 검사를 마쳤다는 증표 — 이 프로세스가 띄우는 서비스(`--serve`)만 이 증표로 시작한다
     res = asyncio.run(main_async(conds, a.reps, Path(a.workroot) if a.workroot else None, a.prior_volumes))
     if a.merge:
         res = merge_batches(Path(a.merge), res, a.prior_volumes)
