@@ -455,9 +455,9 @@ def test_a_non_ec2_role_with_a_foreign_managed_policy_is_refused_too(world: Worl
 
 # ---- 자동 리뷰 3차 ----
 def test_a_fixed_template_may_still_carry_an_explicit_image_or_subnet_but_a_design_plan_may_not(world: World):
-    """기본 이미지·서브넷이 없는 계정에서는 고정 템플릿 계획에 명시적 값이 필요하다(어댑터 계약). 금지는 **설계서와 함께 승인받는 계획**에만 적용한다."""
+    """기본 이미지·서브넷이 없는 계정에서는 고정 템플릿 계획에 명시적 값이 필요하다(어댑터 계약). 이미지·서브넷 금지는 **설계서와 함께 승인받는 계획**에만 적용한다. 보안 그룹 ID는 어느 계획에서도 금지(자동 리뷰 4차)."""
     from server_guard.provision import ProvisionRequest, build_plan
-    for key in ("image_id", "subnet_id", "security_group_id"):
+    for key in ("image_id", "subnet_id"):
         plan = build_plan(ProvisionRequest("web_app_server", "booking-app", owner="a", purpose="p", ttl_days=7), world.clock.now())
         plan.specs[0].params[key] = "x-0123456789abcdef0"
         dec = evaluate_provision(cloud=world.cloud, ledger=world.ledger, approval=approval(world, plan, None, None), plan=plan, now=world.clock.now(),
@@ -609,3 +609,58 @@ def test_a_lost_response_never_claims_another_deployments_resource_by_name(world
     world.cloud.inject("create", "timeout_before", times=1, skip=1)                             # 두 번째 배포의 로그 그룹 생성 요청이 사라진다
     out2 = _execute(world, second.plan, profile(), second.design, approval(world, second.plan, profile(), second.design))
     assert out2.status in ("UNKNOWN", "FAILED"), out2.status                                    # 첫 배포의 로그 그룹을 자기 것으로 오인해 CREATED라고 하면 안 된다
+
+
+# ---- 자동 리뷰(#52 4차): 템플릿 이름을 바꿔도 설계 검사를 피할 수 없다 / 이름은 서비스별 길이 제한 안 ----
+def test_relabelling_a_designed_plan_as_a_fixed_template_cannot_smuggle_an_existing_security_group(world: World):
+    """설계 계획의 `template_id`를 고정 템플릿으로 바꾸고 보안 그룹 ID를 넣은 뒤 설계서·프로필을 생략해 승인해도 거부된다(자동 리뷰 4차 재현)."""
+    for name in ("web_app_server", "serverless_function"):
+        res = convert(_simple_design())
+        res.plan.template_id = name
+        spec_of(res.plan, "instance").params["security_group_id"] = "sg-forbidden"
+        dec = judge(world, res.plan, None, None, policy=ProvisionPolicy())                      # 지문도 프로필·설계서 없이 다시 발급
+        assert dec.verdict is Verdict.DENY and dec.code == "unknown_field", name
+
+
+def test_a_designed_plan_with_new_kinds_cannot_pass_as_a_fixed_template(world: World):
+    """고정 템플릿 2개는 DB·접속용 자원(보안 그룹·프로파일·EC2 역할)을 만들 수 없다 — 이름만 바꿔 설계서 없이 SSM·DB 구성을 승인받지 못한다."""
+    res = convert(design_a())
+    res.plan.template_id = "web_app_server"
+    dec = judge(world, res.plan, None, None, policy=OPEN)
+    assert dec.verdict is Verdict.DENY and dec.code == "template_kind_mismatch", dec.code
+
+
+@pytest.mark.parametrize("name", ["", "anything-else", "Designed_Config", "web_app_server "])
+def test_an_unknown_template_name_is_refused(world: World, name):
+    res = convert(_simple_design())
+    res.plan.template_id = name
+    dec = judge(world, res.plan, None, None, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "template_not_allowed", (name, dec.code)
+
+
+@pytest.mark.parametrize("bad", ["a" * 13, "ABCD1234", "aaaa-1111"])
+def test_a_run_id_is_short_lowercase_alphanumerics_so_names_stay_within_service_limits(bad):
+    res = design_to_plan(profile(), design_a(), now=NOW, owner="a", purpose="p", run_id=bad)
+    assert not res.ok and res.code == "bad_identifier"
+
+
+def test_every_name_fits_its_service_limit_with_the_longest_project_and_run_id():
+    """프로젝트 이름 24자 + **변환기가 받아 주는 가장 긴 run_id**: IAM 역할 64·인스턴스 프로파일 128·보안 그룹 255·DB 식별자 63·함수 64·로그 그룹 512자 제한 안(자동 리뷰 4차: 32자 run_id에서 역할이 68자였다)."""
+    limits = {"role": 64, "instance_profile": 128, "security_group": 255, "db_instance": 63, "function": 64, "log_group": 512}
+    long_name = "abcdefghijklmnopqrstuvwx"                                                       # 24자(변환기의 프로젝트 이름 상한)
+    prof = profile(long_name)
+    longest = None
+    for n in range(1, 41):                                                                      # 받아 주는 가장 긴 길이를 직접 찾는다(상한을 바꿔도 시험이 따라간다)
+        if design_to_plan(prof, {**design_a(), "project": long_name}, now=NOW, owner="a", purpose="p", run_id="a" * n).ok:
+            longest = "a" * n
+    assert longest is not None
+    ssm = design_to_plan(prof, {**design_a(), "project": long_name}, now=NOW, owner="a", purpose="p", run_id=longest)
+    fn = design_to_plan(prof, {"project": long_name, "resources": [{"kind": "role"}, {"kind": "function"}, {"kind": "log_group"}]}, now=NOW, owner="a", purpose="p", run_id=longest)
+    assert ssm.ok and fn.ok
+    checked = 0
+    for plan in (ssm.plan, fn.plan):
+        for s in plan.specs:
+            if s.kind in limits:
+                assert len(s.name) <= limits[s.kind], (s.kind, s.name, len(s.name), len(longest))
+                checked += 1
+    assert checked >= 8
