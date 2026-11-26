@@ -49,6 +49,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--trail-wait", type=int, default=900, help="CloudTrail 이벤트를 기다릴 최대 초")
     ap.add_argument("--out", default="results")
+    ap.add_argument("--encrypted", action="store_true", help="시험 볼륨을 암호화해서 만든다(암호화된 스냅샷·복원 권한 확인용, 기본은 꺼짐)")
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(exist_ok=True)
     aws = session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
@@ -66,12 +67,13 @@ def main() -> None:
     note(f"수집: 자원 {len(inv)}개 ({sorted({r.kind for r in inv})})")
 
     # 1. 준비: 방치된 것으로 간주할 볼륨 1개(정책이 허용하는 태그)
-    v = ec2.create_volume(AvailabilityZone=region_az(region), Size=1, VolumeType="gp3",
+    extra = {"Encrypted": True} if a.encrypted else {}          # 암호화 시험: 스냅샷도 암호화돼 복원 검사가 키 권한까지 거치는지 본다
+    v = ec2.create_volume(AvailabilityZone=region_az(region), Size=1, VolumeType="gp3", **extra,
                           TagSpecifications=[{"ResourceType": "volume", "Tags": [{"Key": "env", "Value": "test"},
                                                                                  {"Key": "purpose", "Value": "restore-check"}]}])
     vid = v["VolumeId"]
     ec2.get_waiter("volume_available").wait(VolumeIds=[vid])
-    note(f"준비: 볼륨 {vid} 생성(1GiB, env=test, purpose=restore-check)")
+    note(f"준비: 볼륨 {vid} 생성(1GiB, 암호화={'예' if a.encrypted else '아니오'}, env=test, purpose=restore-check)")
 
     # 2. 통합 흐름: 판정(고정 제안) → 백업 → 복원 검사 → 승인 → 게이트 → 삭제 → 기록
     clock = RealClock()
