@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from .provision import slug
 MAX_FILES = 200
 MAX_FILE_BYTES = 20_000  # 20KB, S0 2절 규칙 ⑤
 _SECRET_FILE_PREFIXES = (".env",)  # 내용은 읽지 않고 존재만 기록(S0 2절 규칙 ⑥)
+_IGNORED_DIR_NAMES = {".git", "node_modules", "venv", ".venv", "__pycache__"}
+_PACKAGE_NAME_BOUNDARY = re.compile(r"[\s=<>!~\[;]")
 
 _PY_DEP_FILES = ("requirements.txt", "pyproject.toml", "pipfile")
 _NODE_DEP_FILES = ("package.json",)
@@ -67,24 +70,46 @@ def analyze_rules(project_dir: str | Path) -> ProjectProfile:
     root = Path(project_dir)
     profile = ProjectProfile(project=slug(root.name))
     by_name = _index_by_basename(root, _list_files(root))
+    _record_secret_files(root, by_name, profile)
 
     _detect_kind_and_runtime(root, by_name, profile)
     if profile.kind in ("web_app", "function"):
         _detect_framework(root, by_name, profile)
         _detect_port(root, by_name, profile)
+        if profile.kind == "function":
+            profile.needs.db = "none"
         _detect_db(root, by_name, profile)
     return profile
 
 
 def _list_files(root: Path) -> list[Path]:
-    """상한(파일 200개)을 적용해 읽을 파일만 추린다(S0 2절 규칙 ⑤)."""
+    """상한(파일 200개)까지, 얕은 경로부터 넓이 우선으로 모은다(S0 2절 규칙 ⑤).
+
+    `.git`·`node_modules` 같은 폴더는 순회에서 건너뛰고, 상한에 닿으면 바로 멈춘다.
+    """
     if not root.is_dir():
         return []
-    return sorted(p for p in root.rglob("*") if p.is_file())[:MAX_FILES]
+    files: list[Path] = []
+    queue: deque[Path] = deque([root])
+    while queue and len(files) < MAX_FILES:
+        current = queue.popleft()
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_dir():
+                if entry.name not in _IGNORED_DIR_NAMES:
+                    queue.append(entry)
+            elif entry.is_file():
+                files.append(entry)
+                if len(files) >= MAX_FILES:
+                    break
+    return files[:MAX_FILES]
 
 
 def _index_by_basename(root: Path, paths: list[Path]) -> dict[str, Path]:
-    """같은 이름이 여러 번 나오면 가장 얕은(정렬상 먼저인) 경로를 쓴다."""
+    """같은 이름이 여러 번 나오면 가장 얕은(넓이 우선으로 먼저 나온) 경로를 쓴다."""
     index: dict[str, Path] = {}
     for p in paths:
         name = p.name.lower()
@@ -92,16 +117,29 @@ def _index_by_basename(root: Path, paths: list[Path]) -> dict[str, Path]:
     return index
 
 
+def _record_secret_files(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
+    """키 파일은 내용을 읽지 않지만, 존재한다는 사실은 근거로 남긴다(S0 2절 규칙 ⑥)."""
+    for name, path in by_name.items():
+        if name.startswith(_SECRET_FILE_PREFIXES):
+            profile.evidence.append(Evidence("secret_file", _rel(root, path), "존재함"))
+
+
 def _rel(root: Path, path: Path) -> str:
     return str(path.relative_to(root)).replace("\\", "/")
 
 
-def _read_text(path: Path) -> str:
-    """20KB까지만 읽는다. 키 파일(.env 등)은 열지 않고 존재만 기록한다(S0 2절 규칙 ⑥)."""
+def _read_text(path: Path, root: Path) -> str:
+    """20KB까지만 읽는다. 키 파일(.env 등)은 열지 않는다(S0 2절 규칙 ⑥).
+
+    심볼릭 링크 등으로 분석 루트 밖을 가리키는 경로는 읽지 않는다(외부 입력 경계, DEC-011).
+    """
     if path.name.lower().startswith(_SECRET_FILE_PREFIXES):
         return ""
     try:
-        return path.read_text(encoding="utf-8", errors="ignore")[:MAX_FILE_BYTES]
+        if not path.resolve().is_relative_to(root.resolve()):
+            return ""
+        with path.open("r", encoding="utf-8", errors="ignore") as f:
+            return f.read(MAX_FILE_BYTES)
     except OSError:
         return ""
 
@@ -127,7 +165,7 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.runtime = "python" if fn_file.suffix == ".py" else "unknown"
         value = fn_file.name
         if fn_file.suffix == ".py":
-            match = re.search(r"def\s+(lambda_handler|handler)\b[^\n]*", _read_text(fn_file))
+            match = re.search(r"def\s+(lambda_handler|handler)\b[^\n]*", _read_text(fn_file, root))
             if match:
                 value = match.group(0).strip()
         profile.evidence.append(Evidence("kind", _rel(root, fn_file), value))
@@ -148,7 +186,7 @@ def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProf
     dep_file = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
     if dep_file is None:
         return
-    text = _read_text(dep_file)
+    text = _read_text(dep_file, root)
     for framework, marker in _FRAMEWORK_MARKERS.items():
         line = _find_line(text, marker)
         if line is not None:
@@ -159,7 +197,7 @@ def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProf
 
 def _detect_port(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
     if profile.entry != "unknown":
-        text = _read_text(root / profile.entry)
+        text = _read_text(root / profile.entry, root)
         match = re.search(r"app\.run\([^)]*port\s*=\s*(\d+)[^)]*\)", text) or re.search(r"\.listen\(\s*(\d+)", text)
         if match:
             profile.port = int(match.group(1))
@@ -169,7 +207,7 @@ def _detect_port(root: Path, by_name: dict[str, Path], profile: ProjectProfile) 
     dockerfile = by_name.get("dockerfile")
     if dockerfile is None:
         return
-    match = re.search(r"^\s*EXPOSE\s+(\d+)", _read_text(dockerfile), re.MULTILINE | re.IGNORECASE)
+    match = re.search(r"^\s*EXPOSE\s+(\d+)", _read_text(dockerfile, root), re.MULTILINE | re.IGNORECASE)
     if match:
         profile.port = int(match.group(1))
         profile.evidence.append(Evidence("port", _rel(root, dockerfile), match.group(0).strip()))
@@ -179,7 +217,7 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile) ->
     dep_file = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
     if dep_file is None:
         return
-    text = _read_text(dep_file)
+    text = _read_text(dep_file, root)
     for engine, markers in _DB_ENGINE_MARKERS.items():
         for marker in markers:
             line = _find_line(text, marker)
@@ -209,6 +247,20 @@ def _find_line(text: str, marker: str) -> str | None:
                 return f'"{marker}": "{deps[marker]}"'
         return None
     for line in text.splitlines():
-        if marker in line.lower():
+        if _package_name(line) == marker.lower():
             return line.strip()
     return None
+
+
+def _package_name(line: str) -> str | None:
+    """requirements.txt·pyproject.toml·Pipfile 줄에서 패키지 이름만 뽑는다.
+
+    빈 줄·주석(`#`)은 제외하고, `==`·`>=`·`[extras]`·공백 앞부분만 이름으로 본다.
+    주석이나 부분 문자열 일치로 DB·프레임워크를 오판하지 않기 위함(S0 2절, DEC-011).
+    """
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    boundary = _PACKAGE_NAME_BOUNDARY.search(stripped)
+    name = stripped[: boundary.start()] if boundary else stripped
+    return name.lower() or None

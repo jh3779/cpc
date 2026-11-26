@@ -37,7 +37,7 @@ def test_example_b_lambda_function(tmp_path: Path) -> None:
     assert profile.kind == "function"
     assert profile.runtime == "python"
     assert profile.entry == "lambda_function.py"
-    assert profile.needs.db == "unknown"
+    assert profile.needs.db == "none"
     kind_evidence = [e for e in profile.evidence if e.field == "kind"]
     assert kind_evidence and "lambda_handler" in kind_evidence[0].value
 
@@ -109,3 +109,73 @@ def test_secret_file_content_never_read(tmp_path: Path) -> None:
     profile = analyze_rules(root)
 
     assert all("super-secret" not in e.value for e in profile.evidence)
+
+
+def test_secret_file_existence_is_recorded(tmp_path: Path) -> None:
+    root = tmp_path / "with-secret"
+    _write(root, "requirements.txt", "flask==3.0.0\n")
+    _write(root, ".env", "DB_PASSWORD=super-secret\n")
+
+    profile = analyze_rules(root)
+
+    secret_evidence = [e for e in profile.evidence if e.field == "secret_file"]
+    assert secret_evidence and secret_evidence[0].path == ".env"
+    assert "super-secret" not in secret_evidence[0].value
+
+
+def test_large_ignored_folder_does_not_crowd_out_real_files(tmp_path: Path) -> None:
+    root = tmp_path / "todo-app"
+    _write(root, "requirements.txt", "flask==3.0.0\npsycopg2-binary==2.9.9\n")
+    _write(root, "app.py", "from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)\n")
+    for i in range(300):
+        _write(root, f".git/objects/{i:04d}", "binary-ish-content")
+
+    profile = analyze_rules(root)
+
+    assert profile.kind == "web_app"
+    assert profile.framework == "flask"
+    assert profile.port == 5000
+    assert profile.needs.db_engine == "postgres"
+
+
+def test_root_level_dep_file_wins_over_subfolder(tmp_path: Path) -> None:
+    root = tmp_path / "todo-app"
+    _write(root, "requirements.txt", "flask==3.0.0\n")
+    _write(root, "app.py", "from flask import Flask\napp = Flask(__name__)\n")
+    _write(root, "examples/requirements.txt", "django==5.0\npymysql==1.1.0\n")
+
+    profile = analyze_rules(root)
+
+    assert profile.framework == "flask"
+    framework_evidence = [e for e in profile.evidence if e.field == "framework"]
+    assert framework_evidence and framework_evidence[0].path == "requirements.txt"
+
+
+def test_symlink_outside_root_is_not_read(tmp_path: Path) -> None:
+    outside = tmp_path / "outside-secret.txt"
+    outside.write_text("flask==3.0.0\nSECRET_KEY=outside-leak\n", encoding="utf-8")
+
+    root = tmp_path / "todo-app"
+    root.mkdir()
+    (root / "app.py").write_text("from flask import Flask\napp = Flask(__name__)\n", encoding="utf-8")
+    (root / "requirements.txt").symlink_to(outside)
+
+    profile = analyze_rules(root)
+
+    assert all("outside-leak" not in e.value for e in profile.evidence)
+    assert profile.framework == "unknown"
+
+
+def test_comment_line_is_not_matched_as_dependency(tmp_path: Path) -> None:
+    root = tmp_path / "todo-app"
+    _write(
+        root,
+        "requirements.txt",
+        "flask==3.0.0\n# TODO: mysql 말고 sqlite 쓰는 중, redis 안 씀\n",
+    )
+    _write(root, "app.py", "from flask import Flask\napp = Flask(__name__)\n")
+
+    profile = analyze_rules(root)
+
+    assert profile.needs.db == "unknown"
+    assert profile.needs.db_engine == "unknown"
