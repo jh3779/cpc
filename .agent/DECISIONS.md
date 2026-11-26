@@ -116,3 +116,11 @@
 - **Status**: Accepted — **재제안 응답과 근거 값 검증은 main에 구현**(PR #37 병합 `a4fad70`, `tests/test_reproposal.py` 66건·변조 8종). **최초 응답의 바깥 구조 검사와 꺼짐(기본값)에서의 중복·충돌 정규화는 PR #37 시점에는 없었다**(체크포인트 PR #39 자동 리뷰 2회가 지적, 직접 재현 ✅: `{"decisions":"x"}`가 `AttributeError`로 전체 중단, 정상+오류 혼합은 정상만 처리, 기본값에서 cleanup+keep 둘 다 처리). **PR #40이 보강**했다(2026-11-26(목) 00:08 병합(GitHub `mergedAt` 15:08Z) `9d6a9f4`, 자동 리뷰 2회에 필수 보완 없음으로 종료): `tests/test_reproposal.py` 107건·변조 11종·전체 330 통과(로컬 ✅). 최초 응답의 누락(빈·일부만)까지 검사한다. 규칙은 `pipeline.py`(`_first_response_ok`·`_first_response_items`·`_parse_evidence`; 최초 응답은 수집된 모든 자원에 답해야 정상)·`reproposal.py`·`tests/test_reproposal.py`에 있다. 시작 구현의 설계서 검증(S0 `unknown_field` 등)에도 같은 원칙을 적용한다(미구현).
 - **Date**: 2026-11-25
 - **적용 메모**: 새 LLM 경계(분석기 ①-B, 설계서 ②)를 만들 때 **구현 전에 "비정상 응답 목록"(누락·형식 오류·빈 값·중복·충돌·혼합)을 시험 사례로 먼저 적는다.** 설계 문서의 E1-c~E1-e·E3-b·E3-c가 그 사례 목록이다(`docs/alternatives/하네스-E-재제안-루프-설계-20261125.md` 9절).
+
+## DEC-012: `main` 병합에 작성자 아닌 팀원 1명의 승인을 필수로 한다(필수 승인 0 → 1)
+- **Decision**: 2026-11-26(목) 09:16 사용자가 "필수 리뷰어 1로 올려줘"라고 지시해 `main` 보호 규칙의 `required_approving_review_count`를 0에서 1로 올렸다(`gh api -X PATCH …/required_pull_request_reviews`). 필수 검사 `checks`·`pytest`, 대화 해결, Squash만은 그대로(적용 후 `gh api …/protection`로 직접 확인 ✅). 작성자는 자기 제출서를 승인할 수 없다. **같은 날 09:30 사용자가 "나는 우회할 수 있게 셋팅해줘"라고 지시해 `enforce_admins`를 껐다**(개인 소유 저장소는 "리뷰 요건만 우회" `bypass_pull_request_allowances`가 적용되지 않아 이 방식만 가능). 그래서 **소유자(`jh3779`)만 필수 승인·필수 검사를 우회해 병합할 수 있고, 설정상 `main` 직접 push도 막히지 않을 수 있다**(직접 시도해 확인하지 않음 ⬜ — 정책으로는 PROJECT_CONTEXT 금지 항목, 막으려면 `enforce_admins`를 다시 켜거나 ruleset 필요) 팀원은 승인 1명이 필요하다(DEC-009의 "에이전트는 사용자 지시 없이 병합하지 않는다"는 그대로, 우회 병합(`--admin`)은 사용자가 명시할 때만). 결정 기록 D-019.
+- **Reason**: 사용자 지시(이유 설명 없음). 기록된 이전 근거는 "3명 팀의 속도를 위해 0명"(`브랜치-규칙.md`)이었고, 팀원 응답 없이 PR #34~#40이 병합된 일이 반복됐다(자동 리뷰도 매번 "팀원 응답 규칙" 지적). 이번 변경이 그 문제를 해소하는 수단인지는 사용자 의도를 확인하지 않았다 ⬜.
+- **Alternatives**: 리뷰어 지정만(설정 변경 없음) — 사용자가 설정 변경 쪽을 선택.
+- **Status**: Accepted(설정 적용 ✅, 팀 합의 ⬜ — 팀원 응답 없음). 문서 7곳 정정은 브랜치 `docs/required-review-1`(PR 전 ⬜).
+- **Date**: 2026-11-26
+- **적용 메모**: **승인이 늦으면 모든 PR이 멈춘다.** 12-01(화) 동결·12-02(수) 사전 발표 전날 급한 수정과 PR #41(Moreumi)처럼 팀원이 올린 PR도 `jh3779` 또는 `jeonggyoungkim`의 승인이 필요하다. 일정이 빠듯하면 소유자 우회 또는 되돌리기(`required_approving_review_count=0`)를 먼저 검토한다. 에이전트는 사용자 계정으로 승인(Approve)을 누르지 않는다(사용자 지시 없이는 승인·병합 불가).
