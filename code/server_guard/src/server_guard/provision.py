@@ -7,6 +7,7 @@ LLM은 이 경로에 없다. 인식·계획·판정은 모두 결정적 코드�
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -139,6 +140,12 @@ def plan_digest(plan: ProvisionPlan, *, profile: Any = None, design: Any = None)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _snapshot(value: Any) -> Any:
+    """검사와 실행이 **같은 내용**을 쓰도록 독립된 복사본을 만든다(TOCTOU 방지). 계획·설계서는 가변이라, 지문 검사 뒤 외부 조회(list_inventory 등)
+    동안 호출자가 바꾸면 승인하지 않은 자원이 생성될 수 있다. 판정과 생성은 이 복사본만 쓴다."""
+    return copy.deepcopy(value)
+
+
 def digest_code(digest: str) -> str:
     """승인 메시지에 보여 주는 짧은 확인 코드(지문 앞 8자리). 사람이 같은 계획인지 알아보는 용도이며 검증에는 전체 지문을 쓴다."""
     return digest[:DIGEST_CODE_LEN]
@@ -209,6 +216,7 @@ def evaluate_provision(
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
     profile: Any = None, design: Any = None,
 ) -> Decision:
+    plan, profile, design = _snapshot(plan), _snapshot(profile), _snapshot(design)    # 판정 도중 원본이 바뀌어도 이 복사본으로만 판정한다
     # 승인 자체의 유효성(삭제 게이트와 같은 순서). 승인 대상 ID는 계획 ID이고 action은 provision이다.
     if approval is None:
         return _deny("no_approval")
@@ -316,7 +324,9 @@ def execute_provision(
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
     profile: Any = None, design: Any = None,
 ) -> ProvisionResult:
-    """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다. 실행 직전에 내용 지문을 다시 계산해 승인과 맞춘다."""
+    """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다. 실행 직전에 내용 지문을 다시 계산해 승인과 맞춘다.
+    입구에서 계획·프로필·설계서를 **복사본으로 고정**하고, 지문 검사·정책 검사·개수 계산·실제 생성 모두 그 복사본만 쓴다(검사한 것과 만든 것이 같아야 한다)."""
+    plan, profile, design = _snapshot(plan), _snapshot(profile), _snapshot(design)
     d = evaluate_provision(cloud=cloud, ledger=ledger, approval=approval, plan=plan, now=now,
                            policy_version=policy_version, approvers=approvers, policy=policy, profile=profile, design=design)
     rid = approval.request_id if approval else ""

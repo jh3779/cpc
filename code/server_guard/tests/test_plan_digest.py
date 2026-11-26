@@ -222,6 +222,52 @@ def test_delete_approvals_do_not_need_a_digest():
     assert a.plan_digest is None
 
 
+
+# ---------------- 검사한 것과 만든 것이 같아야 한다(TOCTOU) ----------------
+class MutatingCloud:
+    """list_inventory를 부르는 사이에 호출자가 원본 계획을 바꾸는 상황을 흉내 낸다(다른 스레드·콜백 등). 나머지 호출은 그대로 전달한다."""
+
+    def __init__(self, inner, on_list):
+        self._inner, self._on_list, self._done = inner, on_list, False
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def list_inventory(self, *a, **k):
+        if not self._done:
+            self._done = True
+            self._on_list()
+        return self._inner.list_inventory(*a, **k)
+
+
+def _add_public_instance(plan):
+    plan.specs.append(ResourceSpec("instance", tags=dict(plan.specs[0].tags), params={"instance_type": "t3.micro", "public_ip": True}))
+
+
+def _execute_with_mutation(world, plan, on_list):
+    approval = appr(world, plan)
+    cloud = MutatingCloud(world.cloud, lambda: on_list(plan))
+    return provision.execute_provision(cloud=cloud, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=approval, plan=plan,
+                                       now=world.clock.now(), policy_version=world.policy_version, approvers=world.approvers)
+
+
+def test_plan_changed_while_the_gate_is_reading_the_cloud_does_not_create_unapproved_resources(world):
+    plan = plan_for(world)
+    res = _execute_with_mutation(world, plan, _add_public_instance)
+    assert res.status == "CREATED" and len(res.created) == 2                              # 승인된(원래) 계획 2개만
+    assert len(plan.specs) == 3                                                          # 원본은 바뀌었지만
+    created = [world.fake.get(i) for i in res.created]
+    assert sorted(r.kind for r in created) == ["instance", "log_group"]
+    assert [r for r in world.fake.list_inventory() if r.kind == "instance" and getattr(r, "public_ip", False)] == []
+
+
+def test_params_changed_in_place_during_the_check_are_not_used_for_creation(world):
+    plan = plan_for(world)
+    res = _execute_with_mutation(world, plan, lambda p: p.specs[0].params.update({"data_volume_gb": 30, "public_ip": True}))
+    assert res.status == "CREATED"
+    inst = [world.fake.get(i) for i in res.created if world.fake.get(i).kind == "instance"][0]
+    assert not getattr(inst, "public_ip", False)                                          # 승인된 값(공인 IP 없음)으로 만들어졌다
+
 # ---------------- R2: 변조 시험(방어를 일부러 빼면 시험이 실패한다) ----------------
 def scenario_suite():
     """방어가 살아 있는지 확인하는 사례 모음. 구현이 정상이면 빈 목록, 방어를 깨면 무엇이 뚫렸는지 목록으로 나온다."""
@@ -270,6 +316,11 @@ def scenario_suite():
     _mut_remove(plan)
     if verdict(w, plan, a).code != "design_not_in_plan":
         bad.append("B2:자원을 뺀 계획이 기존 승인으로 통과함")
+    w = fresh()
+    plan = plan_for(w)
+    res = _execute_with_mutation(w, plan, _add_public_instance)
+    if len(res.created) != 2 or [r for r in w.fake.list_inventory() if r.kind == "instance" and getattr(r, "public_ip", False)]:
+        bad.append("TOCTOU:지문·정책 검사 뒤 바뀐 계획의 승인되지 않은 자원이 생성됨")
     return bad
 
 
@@ -332,6 +383,7 @@ MUTANTS = {
     "첫 자원만 지문에 포함": ("plan_digest", _first_resource_only),
     "reason을 지문에 포함": ("plan_digest", _with_reason),
     "키 정렬 제거": ("plan_digest", _unsorted),
+    "원본 계획을 그대로 사용(복사본 고정 제거)": ("_snapshot", lambda value: value),
 }
 
 
