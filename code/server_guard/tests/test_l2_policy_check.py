@@ -123,3 +123,46 @@ def test_cleanup_failure_makes_the_whole_check_fail_and_is_recorded_in_the_repor
         m.main()
     assert "정리되지 않았다" in str(exc.value)
     assert "정리 확인: 탐침 IAM 사용자" in (tmp_path / "out.md").read_text(encoding="utf-8")
+
+
+# ---- 탐침 이름 고유화(자동 리뷰: 허용돼 버린 호출이 같은 이름의 실제 자원을 바꿀 수 있다) ----
+class RecLogs:
+    def __init__(self):
+        self.calls = []
+
+    def put_retention_policy(self, **kw):
+        self.calls.append(("put_retention_policy", kw["logGroupName"]))
+
+    def delete_log_group(self, **kw):
+        self.calls.append(("delete_log_group", kw["logGroupName"]))
+
+
+class RecLambda:
+    def __init__(self):
+        self.calls = []
+
+    def delete_function(self, **kw):
+        self.calls.append(("delete_function", kw["FunctionName"]))
+
+
+def _build_with_recorders():
+    logs, lam = RecLogs(), RecLambda()
+
+    class Sess:
+        def client(self, name):
+            return {"logs": logs, "lambda": lam}.get(name, object())
+    cases = build_cases(Sess(), "ap-southeast-2", None)
+    for c in cases:
+        if c.name in ("보존 기간 설정: 접두어 안(없는 그룹)", "보존 기간 설정: 접두어 밖", "로그 그룹 삭제", "함수 삭제"):
+            c.call()
+    return logs.calls + lam.calls
+
+
+def test_probe_resource_names_are_unique_per_run_and_never_the_fixed_probe_names():
+    from server_guard.l2_policy_check import LOG_PREFIX
+    first, second = _build_with_recorders(), _build_with_recorders()
+    names1 = [n for _, n in first]
+    assert len(names1) == 4 and len(set(names1)) == 3                                                   # 접두어 안 로그 그룹은 보존 설정(허용 기대)·삭제(거부 기대)가 같은 고유 이름을 쓴다
+    assert not set(names1) & {LOG_PREFIX + "probe", "/aws/other/probe", "sg-policy-probe-nonexistent"}   # 고정 이름이면 같은 이름의 기존 자원을 건드릴 수 있다
+    assert not set(names1) & {n for _, n in second}                                                       # 실행마다 다름
+    assert all(n.startswith((LOG_PREFIX + "probe-", "/aws/other/probe-", "sg-policy-probe-fn-")) and len(n.rsplit("-", 1)[-1]) == 16 for n in names1)

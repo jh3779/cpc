@@ -191,3 +191,25 @@ def test_every_step_script_can_take_a_shared_session_and_arguments(module):
     mod = __import__(f"server_guard.{module}", fromlist=["main"])
     params = inspect.signature(mod.main).parameters
     assert list(params) == ["argv", "aws"] and all(p.default is None for p in params.values())
+
+
+@pytest.mark.parametrize("missing", ["role", "mfa", "both"])
+def test_without_the_role_and_mfa_settings_nothing_runs_even_when_approved(monkeypatch, capsys, missing):
+    """설정 파일을 불러오지 않아 역할·MFA가 비면 --approve가 있어도 세션을 만들기 전에 중단한다(기본 AWS 자격으로 실행되는 것을 막는다)."""
+    env(monkeypatch, role=(missing != "both"))
+    if missing == "role":
+        monkeypatch.delenv("SERVER_GUARD_ROLE_ARN")
+    if missing == "mfa":
+        monkeypatch.delenv("SERVER_GUARD_MFA_SERIAL")
+    sts, prompt = FakeSts(), Prompt()
+    seen, funcs = recorder(["survey", "policy", "demo"])
+    built = []
+    monkeypatch.setattr(r, "create_session", lambda *a, **k: built.append(1))
+    code = r.main(["--approve"], token_provider=prompt, sts=sts, confirm=lambda m: True, funcs=funcs)
+    assert code == 2 and built == [] and seen == [] and prompt.calls == 0 and sts.calls == []
+    assert "설정이 없습니다" in capsys.readouterr().out
+
+
+def test_list_still_works_without_the_settings(monkeypatch, capsys):
+    env(monkeypatch, role=False)
+    assert r.main(["--list"], token_provider=Prompt(), sts=FakeSts()) == 0 and "계획:" in capsys.readouterr().out

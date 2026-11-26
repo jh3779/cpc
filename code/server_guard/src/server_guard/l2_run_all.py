@@ -5,6 +5,7 @@
 
 안전 규칙(DEC-006)
 - **승인**: `--approve`(또는 `SERVER_GUARD_ALLOW_REAL_AWS=1`)가 없으면 MFA 코드를 묻기 전에 중단한다.
+- **역할·MFA 설정 필수**: `SERVER_GUARD_ROLE_ARN`·`SERVER_GUARD_MFA_SERIAL`이 비어 있으면(설정 파일을 불러오지 않은 경우 등) **세션을 만들기 전에** 중단한다. 기본 AWS 자격으로는 실행하지 않는다.
 - **실제 변경이 있는 시험(demo·leftovers·idle) 앞에서는 매번 확인**을 묻는다(y를 입력해야 진행). 읽기·DryRun 시험(survey·policy)은 묻지 않는다.
 - 시험은 항상 **읽기 → DryRun → 변경** 순서로 실행하고, 하나가 실패하면 **그 뒤는 실행하지 않는다**.
 - 각 시험 시작 전에 임시 자격의 남은 시간을 확인한다(5분 미만이면 중단). 키·MFA 코드는 기록하거나 출력하지 않는다.
@@ -129,6 +130,10 @@ def main(argv: list[str] | None = None, *, token_provider: Callable[[], str] | N
         return 2
     config = config_from_env()
     print(f"계획: {' → '.join(LABELS[s] for s in steps)}  (리전 {config.region}, 역할 맡기 {'예' if config.role_arn else '아니오'})")
+    missing = [name for name, value in (("SERVER_GUARD_ROLE_ARN", config.role_arn), ("SERVER_GUARD_MFA_SERIAL", config.mfa_serial)) if not value]
+    if missing and not a.list:                                   # 설정 파일을 불러오지 않아 역할·MFA가 비면 기본 AWS 자격으로 실행되지 않게 세션 생성 전에 멈춘다(자동 리뷰 지적)
+        print(f"중단: {', '.join(missing)} 설정이 없습니다 — 시험 계정의 MFA 역할로만 실행합니다. `source l2_env.sh` 했는지 확인하세요.")
+        return 2
     changing = [s for s in steps if s in CHANGES]
     print("실제 변경이 있는 시험: " + (", ".join(LABELS[s] for s in changing) if changing else "없음") + " — 각각 실행 전에 확인을 묻습니다.")
     if a.list:

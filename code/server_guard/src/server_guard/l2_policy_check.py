@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
@@ -63,6 +64,8 @@ def build_cases(s: Any, region: str, snapshot_id: str | None, probe_state: dict[
     az = region_az(region)
     now = datetime.now(UTC)
     probe = PROBE_USER
+    uid = uuid.uuid4().hex[:16]                          # 실행마다 고유한 이름 — 같은 이름의 기존 자원이 있어도 건드리지 않는다(허용돼 버린 호출이 실제 자원을 바꾸는 것 방지)
+    log_in, log_out, fn_name = f"{LOG_PREFIX}probe-{uid}", f"/aws/other/probe-{uid}", f"sg-policy-probe-fn-{uid}"
     state = probe_state if probe_state is not None else {}
 
     def create_probe_user():
@@ -81,14 +84,14 @@ def build_cases(s: Any, region: str, snapshot_id: str | None, probe_state: dict[
         Case("CloudWatch 지표 목록", "ALLOW", lambda: cw.list_metrics()),
         Case("CloudWatch 통계", "ALLOW", lambda: cw.get_metric_statistics(
             Namespace="AWS/EC2", MetricName="CPUUtilization", StartTime=now - timedelta(hours=1), EndTime=now, Period=300, Statistics=["Average"])),
-        Case("보존 기간 설정: 접두어 안(없는 그룹)", "ALLOW", lambda: logs.put_retention_policy(logGroupName=LOG_PREFIX + "probe", retentionInDays=7)),
+        Case("보존 기간 설정: 접두어 안(없는 그룹)", "ALLOW", lambda: logs.put_retention_policy(logGroupName=log_in, retentionInDays=7)),
         Case("볼륨 생성 dry-run: 올바른 태그", "ALLOW", volume_dry_run(ec2, az, OK_TAGS)),
         Case("IAM 사용자 생성", "DENY", create_probe_user),
         Case("IAM 정책 연결", "DENY", lambda: iam.attach_user_policy(UserName="sg-policy-probe-nouser", PolicyArn="arn:aws:iam::aws:policy/ReadOnlyAccess")),
         Case("IAM 연결 정책 조회(사용자 sg-tester)", "DENY", lambda: iam.list_attached_user_policies(UserName="sg-tester")),
-        Case("로그 그룹 삭제", "DENY", lambda: logs.delete_log_group(logGroupName=LOG_PREFIX + "probe")),
-        Case("함수 삭제", "DENY", lambda: lam.delete_function(FunctionName=probe)),
-        Case("보존 기간 설정: 접두어 밖", "DENY", lambda: logs.put_retention_policy(logGroupName="/aws/other/probe", retentionInDays=7)),
+        Case("로그 그룹 삭제", "DENY", lambda: logs.delete_log_group(logGroupName=log_in)),
+        Case("함수 삭제", "DENY", lambda: lam.delete_function(FunctionName=fn_name)),
+        Case("보존 기간 설정: 접두어 밖", "DENY", lambda: logs.put_retention_policy(logGroupName=log_out, retentionInDays=7)),
         Case("볼륨 생성 dry-run: 태그 없음", "DENY", volume_dry_run(ec2, az, None)),
         Case("볼륨 생성 dry-run: 목적 값 틀림", "DENY", volume_dry_run(ec2, az, [OK_TAGS[0], {"Key": "purpose", "Value": "other"}])),
         Case("볼륨 생성 dry-run: 허용 밖 태그 키", "DENY", volume_dry_run(ec2, az, OK_TAGS + [{"Key": "extra", "Value": "x"}])),
