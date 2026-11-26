@@ -226,3 +226,33 @@ def test_probe_user_name_is_unique_per_run_and_cleanup_targets_exactly_that_name
 def test_cleanup_failure_raises_an_exception_not_system_exit_so_a_runner_can_summarize():
     from server_guard import l2_policy_check as m
     assert issubclass(m.ProbeCleanupError, RuntimeError) and not issubclass(m.ProbeCleanupError, SystemExit)
+
+
+def test_an_already_existing_user_name_is_never_deleted(monkeypatch, tmp_path):
+    """CreateUser가 EntityAlreadyExists를 내면(같은 이름의 기존 사용자) 이번 호출이 만든 것이 아니므로 삭제를 시도하지 않는다(자동 리뷰 지적)."""
+    from server_guard import l2_policy_check as m
+
+    class Iam(FakeIam):
+        def create_user(self, UserName):
+            raise err("EntityAlreadyExists")
+    iam = Iam(delete=None, get="exists")
+
+    class Ec2:
+        def describe_snapshots(self, **kw):
+            return {"Snapshots": []}
+
+    class Sess:
+        def client(self, name):
+            return {"iam": iam, "ec2": Ec2()}.get(name, object())
+
+    class Aws:
+        session, region = Sess(), "ap-southeast-2"
+
+        def require_valid(self):
+            pass
+    monkeypatch.setattr(m, "session_from_env", lambda: Aws())
+    monkeypatch.setattr(m, "build_cases", lambda s, region, snap, state=None: [m.Case("IAM 사용자 생성", "DENY", lambda: (state.__setitem__("create_attempted", True), iam.create_user(UserName="existing-user"))[1])])
+    monkeypatch.setattr("sys.argv", ["x", "--out", str(tmp_path / "out.md")])
+    m.main()
+    assert iam.deleted == 0                                                     # 기존 사용자를 건드리지 않는다
+    assert "EntityAlreadyExists" in (tmp_path / "out.md").read_text(encoding="utf-8")   # 판정 불가는 보고서에 불일치로 남는다
