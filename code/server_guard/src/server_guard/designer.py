@@ -156,7 +156,8 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
     tags = {"env": "test", "owner": owner, "purpose": purpose, "expires": (now.date() + timedelta(days=ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
     # 접속용 자원 이름은 **서로 달라야 한다**: 어댑터가 자원 ID를 이름으로 쓰면(모의 환경의 로그 그룹·역할·함수처럼) 같은 이름의 역할과 프로파일이 서로를 덮어쓴다. 접두어 `sg-<project>-ssm`은 S0 3절 그대로.
-    sg_name, role_name, profile_name = f"sg-{name}-ssm-sg", f"sg-{name}-ssm-role", f"sg-{name}-ssm-profile"
+    sfx = f"-{run_id}" if run_id else ""                              # 이름 있는 자원도 배포마다 달라야 한다(같은 프로젝트의 두 배포가 이름 충돌로 실패하거나 서로의 자원을 오인하지 않게)
+    sg_name, role_name, profile_name = f"sg-{name}-ssm-sg{sfx}", f"sg-{name}-ssm-role{sfx}", f"sg-{name}-ssm-profile{sfx}"
 
     specs: list[ResourceSpec] = []
     if access == "ssm":                                              # 접속용 자원은 코드가 덧붙인다(의존 순서: 보안 그룹 → 역할 → 프로파일, 그 다음 서버)
@@ -165,7 +166,7 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
                   ResourceSpec("instance_profile", profile_name, dict(tags), {"role": role_name})]
 
     for kind, p in parsed:
-        built = _build_spec(kind, p, profile, access, name, tags, sg_name, profile_name)
+        built = _build_spec(kind, p, profile, access, name, tags, sg_name, profile_name, sfx)
         if isinstance(built, DesignResult):
             return built
         specs.append(built)
@@ -173,7 +174,7 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
 
 
 def _build_spec(kind: str, p: dict[str, Any], profile: Any, access: str, name: str, tags: dict[str, str],
-                sg_name: str, profile_name: str) -> ResourceSpec | DesignResult:
+                sg_name: str, profile_name: str, sfx: str = "") -> ResourceSpec | DesignResult:
     t = dict(tags)
     if kind == "instance":
         itype = p.get("instance_type", "t3.micro")
@@ -202,13 +203,13 @@ def _build_spec(kind: str, p: dict[str, Any], profile: Any, access: str, name: s
     if kind == "log_group":
         days = p.get("retention_days", 14)
         bad = _int_param(days, "log_group.retention_days", 1, 14, "bad_param_range")
-        return bad or ResourceSpec("log_group", f"{LOG_PREFIX}{name}/app", t, {"retention_days": days})
+        return bad or ResourceSpec("log_group", f"{LOG_PREFIX}{name}{sfx}/app", t, {"retention_days": days})
     if kind == "role":
-        return ResourceSpec("role", f"sg-{name}-fn-role", t)
+        return ResourceSpec("role", f"sg-{name}-fn-role{sfx}", t)
     if kind == "function":
         if p.get("url_auth", "AWS_IAM") != "AWS_IAM":
             return _reject("public_exposure", "function_url_auth")
-        return ResourceSpec("function", f"sg-{name}-fn", t, {"url_auth": "AWS_IAM", "reserved_concurrency": 5})
+        return ResourceSpec("function", f"sg-{name}-fn{sfx}", t, {"url_auth": "AWS_IAM", "reserved_concurrency": 5})
     # db_instance
     engine = p.get("engine")
     if not isinstance(engine, str) or engine not in DB_ENGINES:
@@ -228,5 +229,5 @@ def _build_spec(kind: str, p: dict[str, Any], profile: Any, access: str, name: s
         return _reject("db_not_encrypted")
     if p.get("multi_az", False) is not False:
         return _reject("db_multi_az")
-    return ResourceSpec("db_instance", f"sg-{name}-db", t, {"engine": engine, "instance_class": klass, "allocated_storage_gb": storage,
+    return ResourceSpec("db_instance", f"sg-{name}-db{sfx}", t, {"engine": engine, "instance_class": klass, "allocated_storage_gb": storage,
                                                            "publicly_accessible": False, "storage_encrypted": True, "multi_az": False})

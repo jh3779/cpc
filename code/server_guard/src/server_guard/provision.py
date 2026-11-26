@@ -458,6 +458,8 @@ def _evaluate_on_snapshot(
         return _deny("policy_version_changed")
     if now >= approval.expires_at:
         return _deny("approval_expired")
+    if plan.template_id == DESIGN_TEMPLATE_ID and (design is None or profile is None):
+        return _deny("design_required", "design_required")                # 설계서에서 만든 계획은 설계서·분석 결과와 함께 승인·실행해야 한다(지문이 둘을 포함한다)
     digest_denial = _check_digest(approval, plan, profile, design)     # 승인은 계획 ID **와** 내용 지문에 묶인다(둘 다 맞아야 함)
     if digest_denial is not None:
         return digest_denial
@@ -489,7 +491,7 @@ def _evaluate_on_snapshot(
         if bad_param:
             return _deny(bad_param[0], f"{bad_param[0]}:{bad_param[1]}")
         if s.kind == "instance":
-            if design is not None:                                              # **설계서와 함께 승인받는 계획**에서만: 설계서가 금지한 필드(기존 보안 그룹 ID 등)를 계획에서 직접 넣어 실제 생성에 쓰이는 경로를 막는다.
+            if design is not None:                                              # **설계서와 함께 승인받는 계획**에서만(설계 계획은 설계서 없이는 `design_required`로 거부되므로 우회할 수 없다): 설계서가 금지한 필드(기존 보안 그룹 ID 등)를 계획에서 직접 넣어 실제 생성에 쓰이는 경로를 막는다.
                 for key in sorted(INSTANCE_FORBIDDEN_PARAMS & set(s.params)):   # 고정 템플릿은 기본 이미지·서브넷이 없는 계정에서 명시적 `image_id`·`subnet_id`가 필요해(어댑터 계약) 막지 않는다.
                     return _deny("unknown_field", f"unknown_field:instance.{key}")     # 구분 신호는 계획의 이름이 아니라 게이트에 설계서가 함께 전달됐는지(지문이 설계서를 포함한다)
             itype = s.params.get("instance_type", "t3.micro")
@@ -538,7 +540,12 @@ def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: li
         for r in cloud.list_inventory([spec.kind]):
             if r.id in known:
                 continue
-            if r.id == spec.name and spec.name or r.tags.get("provision-id") == plan.plan_id:
+            owner_tag = r.tags.get("provision-id")
+            if owner_tag is not None:                                   # 태그를 읽을 수 있으면 **계획 ID가 같을 때만** 이번 배포의 것이다(이름이 같아도 다른 배포의 자원은 인정하지 않는다)
+                if owner_tag == plan.plan_id:
+                    return r.id
+                continue
+            if spec.name and r.id == spec.name:                         # 태그를 못 읽는 환경에서만 이름으로 찾는다
                 return r.id
     except (CloudTimeout, CloudUnavailable):
         return None
