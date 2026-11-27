@@ -15,7 +15,7 @@ from conftest import World
 from server_guard.designer import MAX_DESIGN_RESOURCES, design_to_plan
 from server_guard.gate import Approval, Verdict
 from server_guard.model import ResourceSpec
-from server_guard.provision import (DESIGN_KINDS, SSM_POLICY_ARN, ProvisionPolicy, evaluate_provision, format_provision_request, plan_digest)
+from server_guard.provision import (DESIGN_KINDS, SPEC_TAG, SSM_POLICY_ARN, ProvisionPolicy, evaluate_provision, format_provision_request, plan_digest)
 
 NOW = datetime(2026, 11, 27, 9, 0)
 OPEN = ProvisionPolicy(supported_kinds=DESIGN_KINDS)          # 어댑터가 새 종류를 만들 수 있게 됐다고 가정한 정책(기본 정책은 거부한다)
@@ -77,7 +77,7 @@ def test_example_a_becomes_a_plan_with_code_added_access_resources_first():
     assert [sg.name, role.name, prof.name] == ["sg-todo-app-ssm-sg", "sg-todo-app-ssm-role", "sg-todo-app-ssm-profile"]
     assert len({s.name for s in plan.specs if s.name}) == len([s for s in plan.specs if s.name])               # 이름이 있는 자원끼리 이름이 겹치지 않는다(이름을 ID로 쓰는 어댑터에서 덮어쓰기 방지)
     for s in plan.specs:                                                                # 모든 자원에 같은 태그가 생성과 함께 붙는다
-        assert s.tags == plan.tags
+        assert {k: v for k, v in s.tags.items() if k != SPEC_TAG} == plan.tags                   # 자원마다 식별 태그(`provision-spec`) 하나가 더 붙는다
     assert plan.tags["expires"] == "2026-12-04" and plan.tags["env"] == "test" and plan.tags["created-by"] == "agent"
     assert plan.plan_id == "plan-todo-app-202611270900" and plan.project == "todo-app"
 
@@ -801,3 +801,56 @@ def test_one_oversized_string_anywhere_in_a_design_is_refused():
     d = _simple_design()
     d["reason"] = "가" * 1500                                                                          # 상한 안의 긴 설명은 허용
     assert convert(d).ok
+
+
+# ---- 자동 리뷰(#52 13차): 응답이 유실돼도 **다른 자원을 이번 요청의 결과로 오인하지 않는다**(계획 ID만으로는 같은 종류의 자원을 구별하지 못한다) ----
+def _server_and_extra_volume_design():
+    return {"project": "todo-app", "ttl_days": 7, "access": "none",
+            "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False, "imds": "required"}},
+                          {"kind": "volume", "params": {"size_gb": 30}}]}
+
+
+def _plan_for_server_and_extra_volume(world: World):
+    res = convert(_server_and_extra_volume_design())
+    assert res.plan is not None, res
+    return res
+
+
+def test_a_lost_create_request_does_not_mistake_the_servers_own_data_volume_for_the_separate_volume(world: World):
+    """서버의 데이터 볼륨(8GB)과 별도 볼륨(30GB)은 같은 계획 ID·같은 종류다 — 별도 볼륨 요청이 사라졌는데 서버의 볼륨을 그것으로 인정해 `CREATED`라고 하면 안 된다(자동 리뷰 13차 재현)."""
+    res = _plan_for_server_and_extra_volume(world)
+    world.cloud.inject("create", "timeout_before", times=1, skip=1)                             # 두 번째(별도 볼륨) 생성 요청이 서버에 닿기 전에 사라진다
+    out = _execute(world, res.plan, profile(), res.design, approval(world, res.plan, profile(), res.design))
+    assert out.status == "UNKNOWN", (out.status, out.created)
+    assert sorted(r.size_gb for r in world.fake.list_inventory(["volume"])) == [8]             # 실제로는 서버의 8GB 볼륨뿐이다
+
+
+def test_a_lost_response_finds_the_separate_volume_itself_not_the_servers_data_volume(world: World):
+    """별도 볼륨은 만들어졌지만 응답이 유실된 경우, 복구는 **그 볼륨**(30GB)을 찾아야 한다(서버의 8GB 볼륨이 아니다)."""
+    res = _plan_for_server_and_extra_volume(world)
+    world.cloud.inject("create", "drop_response", times=1, skip=1)
+    out = _execute(world, res.plan, profile(), res.design, approval(world, res.plan, profile(), res.design))
+    assert out.status == "CREATED", (out.status, out.detail)
+    sizes = {r.id: r.size_gb for r in world.fake.list_inventory(["volume"])}
+    assert sizes[out.created[1]] == 30, (out.created, sizes)
+
+
+def test_every_planned_resource_carries_its_own_spec_tag_and_the_digest_covers_it(world: World):
+    res = _plan_for_server_and_extra_volume(world)
+    tags = [s.tags.get("provision-spec") for s in res.plan.specs]
+    assert all(tags) and len(set(tags)) == len(tags), tags                                      # 계획 안에서 자원마다 다르다
+    assert all(t.startswith(res.plan.plan_id) for t in tags)
+    before = plan_digest(res.plan, profile=profile(), design=res.design)
+    res.plan.specs[1].tags["provision-spec"] = tags[0]                                          # 식별 태그를 바꾸면 승인 지문이 달라진다
+    assert plan_digest(res.plan, profile=profile(), design=res.design) != before
+
+
+def test_without_a_spec_tag_several_candidates_of_the_same_kind_stay_unknown(world: World):
+    """손으로 쓴 계획처럼 식별 태그가 없고 같은 종류의 후보가 둘 이상이면 성공으로 추정하지 않는다."""
+    from server_guard.provision import _find_created
+    res = _plan_for_server_and_extra_volume(world)
+    for s in res.plan.specs:
+        s.tags.pop("provision-spec", None)
+    world.fake.create(res.plan.specs[0])                                                        # 서버 + 서버의 8GB 볼륨(같은 계획 ID 태그)
+    world.fake.create(ResourceSpec("volume", tags=dict(res.plan.specs[1].tags), params={"size_gb": 30}))
+    assert _find_created(world.cloud, res.plan, res.plan.specs[1], []) is None                  # 후보가 둘 → 모른다

@@ -156,6 +156,7 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
         specs = [ResourceSpec("role", f"sg-{name}-fn-role", dict(tags)),
                  ResourceSpec("function", f"sg-{name}-fn", dict(tags), {"url_auth": "AWS_IAM", "reserved_concurrency": 5, "role": f"sg-{name}-fn-role"}),
                  ResourceSpec("log_group", f"{LOG_PREFIX}{name}/fn", dict(tags), {"retention_days": 14})]
+    tag_specs(plan_id, specs)                                           # 자원마다 식별 태그(응답이 유실됐을 때 같은 계획의 같은 종류 자원과 구별)
     return ProvisionPlan(plan_id, req.template_id, name, tags, specs, now)
 
 
@@ -564,22 +565,35 @@ class ProvisionResult:
     deviations: list[str] = field(default_factory=list)   # 만든 뒤 확인했더니 계획과 다른 점(자원은 태그·만료가 있어 정리 흐름이 잡는다)
 
 
+SPEC_TAG = "provision-spec"                                             # 계획 안에서 **자원마다 다른** 식별 태그(`<계획 ID>/<순번>`) — 같은 계획·같은 종류의 자원(서버의 데이터 볼륨과 별도 볼륨 등)을 구별한다
+
+
+def tag_specs(plan_id: str, specs: list[ResourceSpec]) -> None:
+    """계획의 자원마다 식별 태그를 붙인다(승인 지문이 태그까지 덮으므로 승인 뒤에 바꿀 수 없다)."""
+    for i, s in enumerate(specs):
+        s.tags[SPEC_TAG] = f"{plan_id}/{i}"
+
+
 def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str]) -> str | None:
-    """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다)."""
+    """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다).
+    **후보가 정확히 하나일 때만** 이번 요청의 결과로 인정한다 — 자원에 식별 태그(`provision-spec`)가 있으면 그것까지 같아야 하고(서버의 데이터 볼륨은 서버의 태그를 달고 있어 별도 볼륨과 구별된다),
+    식별 태그가 없는 계획(손으로 쓴 계획)에서 같은 종류의 후보가 둘 이상이면 어느 것이 이번 요청의 결과인지 알 수 없으므로 `None`(모름 → `UNKNOWN`)이다."""
+    spec_tag = spec.tags.get(SPEC_TAG)
+    found: list[str] = []
     try:
         for r in cloud.list_inventory([spec.kind]):
             if r.id in known:
                 continue
             owner_tag = r.tags.get("provision-id")
             if owner_tag is not None:                                   # 태그를 읽을 수 있으면 **계획 ID가 같을 때만** 이번 배포의 것이다(이름이 같아도 다른 배포의 자원은 인정하지 않는다)
-                if owner_tag == plan.plan_id:
-                    return r.id
+                if owner_tag == plan.plan_id and (spec_tag is None or r.tags.get(SPEC_TAG) == spec_tag):
+                    found.append(r.id)
                 continue
             if spec.name and r.id == spec.name:                         # 태그를 못 읽는 환경에서만 이름으로 찾는다
-                return r.id
+                found.append(r.id)
     except (CloudTimeout, CloudUnavailable):
         return None
-    return None
+    return found[0] if len(found) == 1 else None
 
 
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:

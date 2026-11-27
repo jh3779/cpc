@@ -15,7 +15,7 @@ from server_guard.model import ResourceSpec
 from server_guard.pipeline import Pipeline, ScriptedChannel
 from server_guard.port import AccessDenied, AlreadyExists
 from server_guard.provision import (
-    ExpiryProposer, ProvisionPolicy, ProvisionRequest, build_plan, evaluate_provision, execute_provision,
+    SPEC_TAG, ExpiryProposer, ProvisionPolicy, ProvisionRequest, build_plan, evaluate_provision, execute_provision,
     find_expired, format_provision_request, plan_digest, recognize,
 )
 from server_guard.wrappers import Policy
@@ -308,7 +308,7 @@ def test_p7_same_spec_has_same_shape_on_l0_and_l1(moto_world):
     inst0, inst1 = l0[0], l1[0]
     assert (inst0.kind, inst0.state, inst0.instance_type, inst0.tags) == (inst1.kind, inst1.state, inst1.instance_type, inst1.tags)
     vols1 = [moto_world.get(v) for v in inst1.volume_ids]
-    assert vols1 and all(v.tags == plan.tags for v in vols1)                          # moto 실측: 데이터 볼륨 1개(L0와 같음). 실제 AWS는 루트 볼륨이 더해질 수 있으나 확인하지 않았다 ⬜
+    assert vols1 and all({k: x for k, x in v.tags.items() if k != SPEC_TAG} == plan.tags for v in vols1)                          # moto 실측: 데이터 볼륨 1개(L0와 같음). 실제 AWS는 루트 볼륨이 더해질 수 있으나 확인하지 않았다 ⬜
     assert len(inst0.volume_ids) == len(inst1.volume_ids) == 1
     assert moto_world.create(plan.specs[1]) == l0[1].id == plan.specs[1].name
     assert moto_world.get(plan.specs[1].name).retention_days == l0[1].retention_days == 14
