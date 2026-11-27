@@ -406,6 +406,8 @@ class Boto3Cloud:
                 raise
             return spec.name
         if spec.kind == "security_group":
+            if spec.name.lower().startswith("sg-"):                       # AWS가 예약한 접두어 — 실제 AWS는 거부하고 moto는 받아들이므로 호출 전에 막는다(시험으로 못 잡는 결함, #47 Moreumi 님 지적)
+                raise NotSupported("보안 그룹 이름은 `sg-`로 시작할 수 없다(AWS 예약 접두어)")
             sg = self.ec2.create_security_group(GroupName=spec.name, Description="server-guard access (no inbound)", VpcId=self._default_vpc(),
                                                 TagSpecifications=tag_spec("security-group"))["GroupId"]
             try:

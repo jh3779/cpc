@@ -29,6 +29,8 @@ SG, INST, VOL, VPC, SUBNET, ENI = (_arn("ec2", t) for t in ("security-group", "i
 IMAGE = f"arn:aws:ec2:{REGION}::image/ami-0123456789abcdef0"
 ROLE = f"arn:aws:iam::{ACCT}:role/sg-todo-ssm-role-aaaa1111"
 OTHER_ROLE = f"arn:aws:iam::{ACCT}:role/prod-admin"
+CLEANUP_ROLE = f"arn:aws:iam::{ACCT}:role/sg-cleanup-test"                      # 기존 정리용 역할 — 시작용 정책이 건드리면 안 된다
+START_ROLE = f"arn:aws:iam::{ACCT}:role/sg-start-test"
 PROFILE = f"arn:aws:iam::{ACCT}:instance-profile/sg-todo-ssm-profile-aaaa1111"
 OTHER_PROFILE = f"arn:aws:iam::{ACCT}:instance-profile/prod-profile"
 DOC_SHELL = f"arn:aws:ssm:{REGION}:{ACCT}:document/SSM-SessionManagerRunShell"
@@ -75,7 +77,8 @@ CASES: list[Case] = [
     _case("A03", "ec2:CreateSecurityGroup", VPC, "allow", "보안 그룹을 만들 VPC 자원", {}),
     _case("A04", "ec2:RevokeSecurityGroupEgress", SG, "allow", "우리 태그가 붙은 보안 그룹의 아웃바운드 정리", RES),
     _case("A05", "ec2:RunInstances", INST, "allow", "t3.micro + IMDSv2 + 태그", _launch()),
-    _case("A06", "ec2:RunInstances", VOL, "allow", "서버의 데이터 디스크(태그 포함)", ctx(REQ)),
+    _case("A06", "ec2:RunInstances", VOL, "allow", "서버의 데이터 디스크(태그 포함, 30GB 이하)", ctx(REQ, **{"ec2:VolumeSize": ["8"]})),
+    _case("A28", "ec2:RunInstances", VOL, "allow", "상한 경계(30GB)", ctx(REQ, **{"ec2:VolumeSize": ["30"]})),
     _case("A07", "ec2:RunInstances", SG, "allow", "우리 태그가 붙은 보안 그룹에만 연결", RES),
     _case("A08", "ec2:RunInstances", SUBNET, "allow", "서브넷", {}),
     _case("A09", "ec2:RunInstances", IMAGE, "allow", "공개 이미지", {}),
@@ -126,6 +129,16 @@ CASES: list[Case] = [
     _case("D25", "iam:CreateInstanceProfile", OTHER_PROFILE, "deny", "sg-* 아닌 프로파일", {}),
     _case("D26", "iam:DeleteRole", OTHER_ROLE, "deny", "sg-* 아닌 역할 삭제", RES),
     _case("D27", "iam:DeleteRole", ROLE, "deny", "우리 태그가 없는 sg-* 역할 삭제", {"aws:ResourceTag/env": ["prod"]}),
+    # ---- 막혀야 할 것: 운영 역할 보호·비용 상한 (#47 Moreumi 님 보안 검토) ----
+    _case("D40", "iam:TagRole", CLEANUP_ROLE, "deny", "정리용 역할에 우리 태그 달기(이후 삭제로 이어지는 경로)", ctx(REQ)),
+    _case("D41", "iam:DeleteRole", CLEANUP_ROLE, "deny", "정리용 역할 삭제(태그가 일치해도)", RES),
+    _case("D42", "iam:PassRole", CLEANUP_ROLE, "deny", "정리용 역할을 EC2에 전달", {"iam:PassedToService": ["ec2.amazonaws.com"]}),
+    _case("D43", "iam:AttachRolePolicy", CLEANUP_ROLE, "deny", "정리용 역할에 정책 연결", {"iam:PolicyARN": [SSM_POLICY]}),
+    _case("D44", "iam:PassRole", START_ROLE, "deny", "시작용 역할 자신을 전달", {"iam:PassedToService": ["ec2.amazonaws.com"]}),
+    _case("D45", "iam:CreateRole", f"arn:aws:iam::{ACCT}:role/sg-cleanup-test2", "deny", "정리용 역할과 비슷한 이름의 역할(접속용 이름 모양이 아님)", ctx(REQ, **{"iam:PermissionsBoundary": [BOUNDARY]})),
+    _case("D46", "iam:AddRoleToInstanceProfile", f"arn:aws:iam::{ACCT}:instance-profile/sg-cleanup-profile", "deny", "접속용 이름 모양이 아닌 프로파일", {}),
+    _case("D47", "ec2:RunInstances", VOL, "deny", "500GB 디스크", ctx(REQ, **{"ec2:VolumeSize": ["500"]})),
+    _case("D48", "ec2:RunInstances", VOL, "deny", "상한 바로 위(31GB)", ctx(REQ, **{"ec2:VolumeSize": ["31"]})),
     # ---- 막혀야 할 것: 서버·세션 ----
     _case("D28", "ec2:TerminateInstances", INST, "deny", "우리 태그가 없는 서버 종료", {"aws:ResourceTag/env": ["prod"]}),
     _case("D29", "ec2:DeleteVolume", VOL, "deny", "created-by 태그 없는 디스크 삭제", {"aws:ResourceTag/env": ["test"]}),
@@ -179,6 +192,13 @@ def _condition_holds(cond: dict[str, dict[str, Any]], context: dict[str, list[st
             elif base in ("StringNotEquals", "StringNotLike"):
                 match = (lambda w, h: w == h) if base == "StringNotEquals" else (lambda w, h: _like(w, h))
                 if present and any(match(w, h) for w in wanted for h in have):       # 키가 없으면 부정 연산자는 참이다
+                    return False
+            elif base in ("NumericLessThanEquals", "NumericLessThan", "NumericGreaterThanEquals", "NumericGreaterThan", "NumericEquals"):
+                if not present:
+                    return False
+                cmp = {"NumericLessThanEquals": lambda h, w: h <= w, "NumericLessThan": lambda h, w: h < w, "NumericGreaterThanEquals": lambda h, w: h >= w,
+                       "NumericGreaterThan": lambda h, w: h > w, "NumericEquals": lambda h, w: h == w}[base]
+                if not all(any(cmp(float(h), float(w)) for w in wanted) for h in have):
                     return False
             else:
                 raise NotImplementedError(f"로컬 판정기가 모르는 조건 연산자: {op}")

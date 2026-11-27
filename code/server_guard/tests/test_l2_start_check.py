@@ -132,7 +132,7 @@ def test_an_exception_in_the_middle_still_triggers_cleanup(cloud):
 def test_the_cleanup_touches_only_resources_tagged_with_this_plan_id(cloud):
     """같은 종류의 다른 자원(다른 계획 ID 태그·태그 없음)은 정리 때 보지도 않는다 — 시험 환경의 다른 자원을 지우지 않는다."""
     other = dict(TAGS, **{"provision-id": "plan-someone-else"})
-    decoy_sg = cloud.create(ResourceSpec("security_group", "sg-decoy-ssm-sg-zzzz", other, {"egress_ports": [443]}))
+    decoy_sg = cloud.create(ResourceSpec("security_group", "server-guard-decoy-ssm-sg-zzzz", other, {"egress_ports": [443]}))
     cloud.create(ResourceSpec("role", "sg-decoy-ssm-role-zzzz", other, {"trust_service": "ec2.amazonaws.com", "managed_policy_arns": []}))
     cloud.create(ResourceSpec("instance_profile", "sg-decoy-ssm-profile-zzzz", other, {"role": "sg-decoy-ssm-role-zzzz"}))
     untagged = cloud.ec2.create_security_group(GroupName="manual-untagged", Description="d")["GroupId"]

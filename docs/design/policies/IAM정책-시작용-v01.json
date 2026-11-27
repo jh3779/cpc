@@ -163,6 +163,9 @@
             "provision-id",
             "provision-spec"
           ]
+        },
+        "NumericLessThanEquals": {
+          "ec2:VolumeSize": "30"
         }
       }
     },
@@ -230,7 +233,7 @@
       "Action": [
         "iam:PassRole"
       ],
-      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Resource": "arn:aws:iam::*:role/sg-*-ssm-role*",
       "Condition": {
         "StringEquals": {
           "iam:PassedToService": "ec2.amazonaws.com"
@@ -243,7 +246,7 @@
       "Action": [
         "iam:CreateRole"
       ],
-      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Resource": "arn:aws:iam::*:role/sg-*-ssm-role*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test",
@@ -260,7 +263,7 @@
       "Action": [
         "iam:TagRole"
       ],
-      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Resource": "arn:aws:iam::*:role/sg-*-ssm-role*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test",
@@ -275,7 +278,7 @@
         "iam:AttachRolePolicy",
         "iam:DetachRolePolicy"
       ],
-      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Resource": "arn:aws:iam::*:role/sg-*-ssm-role*",
       "Condition": {
         "StringEquals": {
           "iam:PolicyARN": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
@@ -288,7 +291,7 @@
       "Action": [
         "iam:DeleteRole"
       ],
-      "Resource": "arn:aws:iam::*:role/sg-*",
+      "Resource": "arn:aws:iam::*:role/sg-*-ssm-role*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/env": "test",
@@ -306,7 +309,7 @@
         "iam:RemoveRoleFromInstanceProfile",
         "iam:DeleteInstanceProfile"
       ],
-      "Resource": "arn:aws:iam::*:instance-profile/sg-*"
+      "Resource": "arn:aws:iam::*:instance-profile/sg-*-ssm-profile*"
     },
     {
       "Sid": "StartSessionOnlyOnEnvTestInstances",
@@ -396,6 +399,27 @@
         "iam:Simulate*"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyTouchingOperationalRoles",
+      "Effect": "Deny",
+      "Action": [
+        "iam:PassRole",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:DeleteRole",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::*:role/sg-cleanup-test",
+        "arn:aws:iam::*:role/sg-start-test"
+      ]
     },
     {
       "Sid": "DenyOtherRegionsForRegionalServices",

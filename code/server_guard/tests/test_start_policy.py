@@ -45,14 +45,14 @@ def test_no_allow_statement_grants_a_wildcard_action_or_all_resources_for_writes
             assert st["Resource"] != "*", f"쓰기 허용이 모든 자원에 열려 있다: {st['Sid']}"
 
 
-def test_every_iam_write_is_limited_to_sg_prefixed_names():
+def test_every_iam_write_is_limited_to_the_access_resource_name_shapes():
     for st in POLICY["Statement"]:
         if st["Effect"] != "Allow":
             continue
         acts = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
         if any(a.startswith("iam:") and not re.match(r"iam:(Get|List)", a) for a in acts):
             res = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
-            assert all(re.search(r":(role|instance-profile)/sg-\*$", r) for r in res), (st["Sid"], res)
+            assert all(re.search(r":(role/sg-\*-ssm-role\*|instance-profile/sg-\*-ssm-profile\*)$", r) for r in res), (st["Sid"], res)   # 접속용 이름 모양만(`sg-cleanup-test`가 걸리지 않게)
 
 
 def test_role_creation_requires_the_permissions_boundary_and_only_the_ssm_policy_can_be_attached():
@@ -162,3 +162,39 @@ def test_retargeting_v03_to_sydney_keeps_every_expectation():
     assert "ap-northeast-2" not in text and all("ap-northeast-2" not in c.resource for c in cases)
     sydney = json.loads(text)
     assert all(evaluate(sydney, c) == c.expect for c in cases)
+
+
+# ---- #47 Moreumi 님 보안 검토 반영: 정책의 이름 모양과 **코드가 실제로 만드는 이름**이 서로 맞는다 ----
+def test_the_names_the_code_creates_match_the_policy_resource_patterns_and_never_touch_operational_roles():
+    import fnmatch
+    from datetime import datetime, timezone
+    from server_guard.l2_start_check import build_deployment
+    plan = build_deployment(datetime.now(timezone.utc), run_id="aaaa1111").deployment.plan
+    names = {s.kind: s.name for s in plan.specs if s.name}
+    role_pattern = next(s["Resource"] for s in POLICY["Statement"] if s["Sid"] == "CreateAccessRoleWithBoundary")
+    prof_pattern = next(s["Resource"][0] if isinstance(s["Resource"], list) else s["Resource"] for s in POLICY["Statement"] if s["Sid"] == "ManageSgInstanceProfiles")
+    role_pattern = role_pattern[0] if isinstance(role_pattern, list) else role_pattern
+    assert fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:role/{names['role']}", role_pattern), (names["role"], role_pattern)             # 코드가 만든 이름은 정책이 허용한다
+    assert fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:instance-profile/{names['instance_profile']}", prof_pattern), (names["instance_profile"], prof_pattern)
+    for operational in ("sg-cleanup-test", "sg-start-test"):                                                                              # 운영 역할은 이 모양에 걸리지 않는다
+        assert not fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:role/{operational}", role_pattern)
+    assert not names["security_group"].lower().startswith("sg-")                                                                          # 보안 그룹 이름은 AWS 예약 접두어가 아니다
+
+
+def test_widening_the_role_pattern_back_to_sg_star_is_caught_by_the_operational_role_cases():
+    import copy
+    from server_guard.start_policy_cases import CASES
+    weak = copy.deepcopy(POLICY)
+    for st in weak["Statement"]:
+        if st["Effect"] == "Allow":
+            res = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
+            res = [r.replace("role/sg-*-ssm-role*", "role/sg-*").replace("instance-profile/sg-*-ssm-profile*", "instance-profile/sg-*") for r in res]
+            st["Resource"] = res if isinstance(st["Resource"], list) else res[0]
+    weak["Statement"] = [s for s in weak["Statement"] if s["Sid"] != "DenyTouchingOperationalRoles"]
+    assert {c.id for c in CASES if evaluate(weak, c) != c.expect} >= {"D40", "D41", "D42", "D45", "D46"}
+
+
+def test_the_volume_size_cap_matches_the_designer_limit():
+    from server_guard.designer import MAX_DISK_GB
+    cond = next(s for s in POLICY["Statement"] if s["Sid"] == "RunInstancesDataVolumeWithTags")["Condition"]
+    assert cond["NumericLessThanEquals"]["ec2:VolumeSize"] == str(MAX_DISK_GB)                                                            # 코드 게이트의 디스크 상한과 같은 값

@@ -16,7 +16,7 @@ from server_guard.provision import SSM_POLICY_ARN
 from test_provision import moto_world  # noqa: F401  (moto 시험 환경)
 
 TAGS = {"env": "test", "owner": "a", "purpose": "p", "expires": "2099-01-01", "created-by": "agent", "provision-id": "plan-x-1"}
-SG, ROLE, PROFILE = "sg-todo-ssm-sg-aaaa1111", "sg-todo-ssm-role-aaaa1111", "sg-todo-ssm-profile-aaaa1111"
+SG, ROLE, PROFILE = "server-guard-todo-ssm-sg-aaaa1111", "sg-todo-ssm-role-aaaa1111", "sg-todo-ssm-profile-aaaa1111"
 
 
 class IamWithManagedPolicies:
@@ -219,3 +219,23 @@ def test_an_instance_created_without_its_profile_is_reported_as_a_deviation(clou
     monkeypatch.setattr(cloud, "_run_instances", lambda kw: real({k: v for k, v in kw.items() if k != "IamInstanceProfile"}))
     _, out = _deploy(cloud, datetime.now(timezone.utc))
     assert out.status == "DEVIATION" and any(d.startswith("instance_profile_mismatch") for d in out.deviations), (out.status, out.deviations)
+
+
+# ---- #47 Moreumi 님 지적: EC2 보안 그룹 이름은 `sg-`로 시작할 수 없다(moto는 검사하지 않아 시험으로는 못 잡는다) ----
+def test_a_security_group_name_starting_with_sg_is_refused_before_any_aws_call(cloud, monkeypatch):
+    monkeypatch.setattr(cloud.ec2, "create_security_group", lambda **kw: pytest.fail("AWS 호출 전에 막아야 한다"))
+    from server_guard.port import NotSupported
+    for bad in ("sg-todo-ssm-sg", "SG-todo-ssm-sg", "sg-"):
+        with pytest.raises(NotSupported):
+            cloud.create(spec("security_group", bad, egress_ports=[443]))
+
+
+def test_the_designer_never_names_the_security_group_with_the_reserved_prefix_but_keeps_sg_for_iam_names():
+    from datetime import datetime as _dt
+    from server_guard.designer import design_to_plan
+    profile = {"project": "My Shop_2", "kind": "web_app", "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}}
+    for run_id in (None, "aaaa1111"):
+        res = design_to_plan(profile, {"project": "My Shop_2", "ttl_days": 1, "access": "ssm", "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro"}}]},
+                             now=_dt(2026, 11, 27, 9, 0), owner="a", purpose="p", run_id=run_id)
+        names = {s.kind: s.name for s in res.plan.specs if s.name}
+        assert not names["security_group"].lower().startswith("sg-") and names["role"].startswith("sg-") and names["instance_profile"].startswith("sg-")
