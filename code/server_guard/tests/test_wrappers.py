@@ -23,6 +23,8 @@ def test_v01_policy_matches_real_aws_results_from_test_c(v01_world):
     vol = w.fake.add_volume(tags={"env": "test"})
     with pytest.raises(AccessDenied): w.cloud.create_snapshot(vol)       # v01에는 스냅샷 권한 없음
     with pytest.raises(AccessDenied): w.cloud.delete(vol)
+    db = w.fake.add_db_instance("sg-v01-db", tags={"env": "test"})
+    with pytest.raises(AccessDenied): w.cloud.create_db_snapshot(db)     # v01에는 DB 스냅샷 권한도 없음
 
 
 def test_sandbox_policy_allows_delete_only_in_scope():
