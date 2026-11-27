@@ -1207,3 +1207,38 @@ def test_the_in_memory_record_has_a_no_op_exclusive_block():
     with log.exclusive():
         log.begin("p", 1)
     assert log.has("p")
+
+
+# ---- 식별 태그(#52 자동 리뷰 후속): 재시작 복구도 같은 계획의 **다른 자원**을 이번 의도의 결과로 오인하지 않는다 ----
+def _server_and_volume_deployment(world: World):
+    design = {"project": "todo-app", "ttl_days": 7, "access": "none",
+              "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False, "imds": "required"}},
+                            {"kind": "volume", "params": {"size_gb": 30}}]}
+    prep = prepare_deployment(profile(), design, now=world.clock.now(), owner="a", purpose="p", run_id="aaaa1111")
+    assert prep.ok
+    return prep.deployment, make_approval(prep.deployment, request_id="req-aaaa1111", approver="owner", policy_version=world.policy_version)
+
+
+def test_a_restart_does_not_mistake_the_servers_data_volume_for_the_separate_volume_that_was_never_created(world: World, tmp_path):
+    """서버는 만들어졌고(데이터 볼륨 8GB 포함) 별도 볼륨(30GB) 요청은 서버에 닿기 전에 죽었다 — 복구가 8GB 볼륨을 30GB 볼륨의 결과로 인정하면 안 된다."""
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep, appr = _server_and_volume_deployment(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=2, mode="before"), _file_log(path))
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=world.clock.now() + timedelta(days=1), sleep=lambda s: None)
+    assert res.status == "UNKNOWN" and res.unknown == [1], (res.status, res.unknown, res.created)           # 별도 볼륨은 만들어졌다고 단정하지 않는다
+    assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] == 1] == ["intent"]
+    assert sorted(r.size_gb for r in world.fake.list_inventory(["volume"])) == [8]
+
+
+def test_a_restart_finds_the_separate_volume_itself_when_only_the_response_was_lost(world: World, tmp_path):
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep, appr = _server_and_volume_deployment(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=2, mode="after"), _file_log(path))            # 별도 볼륨은 만들어졌고 응답·기록을 못 받았다
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None)
+    sizes = {r.id: r.size_gb for r in world.fake.list_inventory(["volume"])}
+    assert res.status in ("CREATED", "PARTIAL"), (res.status, res.unknown)
+    assert any(sizes[rid] == 30 for rid in res.created if rid in sizes), (res.created, sizes)                # 찾은 것은 30GB 볼륨이다(서버의 8GB 볼륨이 아니다)

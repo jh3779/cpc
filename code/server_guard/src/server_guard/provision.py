@@ -169,6 +169,7 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
         specs = [ResourceSpec("role", f"sg-{name}-fn-role", dict(tags)),
                  ResourceSpec("function", f"sg-{name}-fn", dict(tags), {"url_auth": "AWS_IAM", "reserved_concurrency": 5, "role": f"sg-{name}-fn-role"}),
                  ResourceSpec("log_group", f"{LOG_PREFIX}{name}/fn", dict(tags), {"retention_days": 14})]
+    tag_specs(plan_id, specs)                                           # 자원마다 식별 태그(응답이 유실됐을 때 같은 계획의 같은 종류 자원과 구별)
     return ProvisionPlan(plan_id, req.template_id, name, tags, specs, now)
 
 
@@ -577,6 +578,15 @@ class ProvisionResult:
     deviations: list[str] = field(default_factory=list)   # 만든 뒤 확인했더니 계획과 다른 점(자원은 태그·만료가 있어 정리 흐름이 잡는다)
 
 
+SPEC_TAG = "provision-spec"                                             # 계획 안에서 **자원마다 다른** 식별 태그(`<계획 ID>/<순번>`) — 같은 계획·같은 종류의 자원(서버의 데이터 볼륨과 별도 볼륨 등)을 구별한다
+
+
+def tag_specs(plan_id: str, specs: list[ResourceSpec]) -> None:
+    """계획의 자원마다 식별 태그를 붙인다(승인 지문이 태그까지 덮으므로 승인 뒤에 바꿀 수 없다)."""
+    for i, s in enumerate(specs):
+        s.tags[SPEC_TAG] = f"{plan_id}/{i}"
+
+
 @dataclass
 class CreateIntentLog:
     """생성 호출 **전에** 의도를 먼저 적는다(프로세스가 죽은 뒤 확정하기 위한 기록, S0 C2). 정리 쪽 `executor.IntentLog`와 같은 방식 — 영속화는 `FileIntentLog`가 한다.
@@ -589,7 +599,8 @@ class CreateIntentLog:
 
     def record(self, plan_id: str, index: int, spec: ResourceSpec, at: datetime | None = None) -> None:
         self.entries.append({"plan_id": plan_id, "index": index, "kind": spec.kind, "name": spec.name, "params": copy.deepcopy(spec.params),
-                             "phase": "intent", "resource_id": "", "at": at.isoformat() if at is not None else ""})       # `at`: 호출 직전 시각(재시작 뒤 조회 지연과 구분하는 데 쓴다)
+                             "phase": "intent", "resource_id": "", "at": at.isoformat() if at is not None else "",
+                             "spec_tag": spec.tags.get(SPEC_TAG)})       # `at`: 호출 직전 시각(재시작 뒤 조회 지연과 구분하는 데 쓴다)
 
     def _entry(self, plan_id: str, index: int) -> dict[str, Any] | None:
         return next((e for e in reversed(self.entries) if e["plan_id"] == plan_id and e["index"] == index), None)
@@ -855,7 +866,8 @@ def _resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now
                 except (CloudTimeout, CloudUnavailable):
                     continue
                 listed = True
-                mine = next((r for r in found if r.tags.get("provision-id") == plan_id), None)
+                own = [r for r in found if r.tags.get("provision-id") == plan_id and (e.get("spec_tag") is None or r.tags.get(SPEC_TAG) == e["spec_tag"])]
+                mine = own[0] if len(own) == 1 else None                    # 식별 태그(`provision-spec`)가 같은 후보가 **정확히 하나**일 때만 이번 요청의 결과로 인정한다(서버의 데이터 볼륨을 별도 볼륨으로 오인하지 않게, 후보가 여럿이면 모름)
                 tagless = bool(e["name"]) and any(r.id == e["name"] and "provision-id" not in r.tags for r in found)
                 if mine is not None or tagless:
                     break
@@ -906,23 +918,27 @@ def confirm_not_created(intents: CreateIntentLog, *, plan_id: str, confirmed_by:
 def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str], before: set[str] | None) -> str | None:
     """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다).
     **이번 실행이 만들기 전에 이미 있던 자원은 인정하지 않는다**(`before` = 생성 직전의 자원 ID 집합): 계획 ID는 프로젝트 이름과 분 단위 시각이라 같은 분에 다시 배포하면 이전 배포의
-    자원이 같은 계획 ID를 가진다 — 그것을 이번 요청의 결과로 오인하면 만들어지지 않은 자원을 `CREATED`로 보고한다. `before`를 알 수 없으면(None) 구분할 수 없으므로 찾지 않는다."""
+    자원이 같은 계획 ID를 가진다 — 그것을 이번 요청의 결과로 오인하면 만들어지지 않은 자원을 `CREATED`로 보고한다. `before`를 알 수 없으면(None) 구분할 수 없으므로 찾지 않는다.
+    **후보가 정확히 하나일 때만** 이번 요청의 결과로 인정한다 — 자원에 식별 태그(`provision-spec`)가 있으면 그것까지 같아야 하고(서버의 데이터 볼륨은 서버의 태그를 달고 있어 별도 볼륨과 구별된다),
+    식별 태그가 없는 계획(손으로 쓴 계획)에서 같은 종류의 후보가 둘 이상이면 어느 것이 이번 요청의 결과인지 알 수 없으므로 `None`(모름 → `UNKNOWN`)이다."""
     if before is None:
         return None
+    spec_tag = spec.tags.get(SPEC_TAG)
+    found: list[str] = []
     try:
         for r in cloud.list_inventory([spec.kind]):
             if r.id in known or r.id in before:
                 continue
             owner_tag = r.tags.get("provision-id")
             if owner_tag is not None:                                   # 태그를 읽을 수 있으면 **계획 ID가 같을 때만** 이번 배포의 것이다(이름이 같아도 다른 배포의 자원은 인정하지 않는다)
-                if owner_tag == plan.plan_id:
-                    return r.id
+                if owner_tag == plan.plan_id and (spec_tag is None or r.tags.get(SPEC_TAG) == spec_tag):
+                    found.append(r.id)
                 continue
             if spec.name and r.id == spec.name:                         # 태그를 못 읽는 환경에서만 이름으로 찾는다
-                return r.id
+                found.append(r.id)
     except (CloudTimeout, CloudUnavailable):
         return None
-    return None
+    return found[0] if len(found) == 1 else None
 
 
 # 생성 뒤 값 재확인에서 새 자원 종류가 **갖춰야 하는 속성**(어댑터가 만든 자원 객체의 속성 이름 = 계획 인자 이름).

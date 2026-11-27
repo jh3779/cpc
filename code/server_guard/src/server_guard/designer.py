@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .model import ResourceSpec
-from .provision import (DB_CLASSES, DB_PARAMS, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
+from .provision import (DB_CLASSES, tag_specs, DB_PARAMS, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
                         ProvisionPlan, profile_get, slug)
 
 DEFAULT_TTL_DAYS = 7
@@ -177,6 +177,7 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
         specs.append(built)
     if "function" in seen and "role" not in seen:                    # 자원별 검사(공개 노출 등) 뒤에 둬서 더 구체적인 사유가 먼저 나온다
         return _reject("function_requires_role")                     # 함수는 실행 역할이 있어야 한다(고정 템플릿은 항상 role+function+log_group)
+    tag_specs(plan_id, specs)                                        # 자원마다 식별 태그 — 응답이 유실돼도 같은 계획의 같은 종류 자원(서버의 데이터 볼륨 등)과 구별한다
     return DesignResult("ok", ProvisionPlan(plan_id, DESIGN_TEMPLATE_ID, name, tags, specs, now), ("ok",), design)
 
 
