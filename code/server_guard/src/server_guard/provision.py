@@ -53,7 +53,7 @@ INSTANCE_FORBIDDEN_PARAMS = frozenset({"security_group_id", "image_id", "subnet_
 PLAN_PARAM_FIELDS: dict[str, frozenset[str]] = {      # 설계서가 만들 수 있는 나머지 종류의 계획 필드 허용 목록(변환기의 `PARAM_FIELDS` + 코드가 더하는 값). 이 밖의 키는 게이트가 거부한다
     "volume": frozenset({"size_gb"}),
     "log_group": frozenset({"retention_days"}),
-    "function": frozenset({"url_auth", "reserved_concurrency"}),
+    "function": frozenset({"url_auth", "reserved_concurrency", "role"}),
 }
 DB_PARAMS = frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"})
 ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
@@ -167,7 +167,7 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
                  ResourceSpec("log_group", f"{LOG_PREFIX}{name}/app", dict(tags), {"retention_days": 14})]
     else:
         specs = [ResourceSpec("role", f"sg-{name}-fn-role", dict(tags)),
-                 ResourceSpec("function", f"sg-{name}-fn", dict(tags), {"url_auth": "AWS_IAM", "reserved_concurrency": 5}),
+                 ResourceSpec("function", f"sg-{name}-fn", dict(tags), {"url_auth": "AWS_IAM", "reserved_concurrency": 5, "role": f"sg-{name}-fn-role"}),
                  ResourceSpec("log_group", f"{LOG_PREFIX}{name}/fn", dict(tags), {"retention_days": 14})]
     return ProvisionPlan(plan_id, req.template_id, name, tags, specs, now)
 
@@ -551,8 +551,11 @@ def _evaluate_on_snapshot(
         if design_denial is not None:
             return design_denial
 
-    if any(sp.kind == "function" for sp in plan.specs) and not any(sp.kind == "role" and not _is_access_spec(sp) for sp in plan.specs):
-        return _deny("function_requires_role", "function_requires_role")        # 함수는 실행 역할이 있어야 한다(고정 템플릿은 항상 role+function+log_group). 자원별 검사(공개 노출 등) 뒤에 두어 더 구체적인 사유가 먼저 나온다
+    if any(_is_access_spec(sp) for sp in plan.specs) and not any(sp.kind == "instance" and _ssm_only_access(sp, plan) for sp in plan.specs):
+        return _deny("ssm_access_invalid", "ssm_access_invalid")                # 접속용 자원(보안 그룹·EC2 역할·프로파일)은 서버가 **실제로 써야** 한다 — 서버에서 참조를 지워도 승인되던 빈틈
+    fn_roles = {sp.name for sp in plan.specs if sp.kind == "role" and not _is_access_spec(sp)}
+    if any(sp.kind == "function" and not (isinstance(sp.params.get("role"), str) and sp.params["role"] in fn_roles) for sp in plan.specs):
+        return _deny("function_requires_role", "function_requires_role")        # 함수는 **같은 계획의 실행 역할을 가리켜야** 한다(역할 자원이 있다는 것만으로는 부족 — 함수가 그 역할을 쓰지 않으면 역할 없는 함수가 만들어진다). 자원별 검사 뒤에 둬서 더 구체적인 사유가 먼저 나온다
 
     # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
     try:
@@ -883,6 +886,8 @@ def _expected_attrs(spec: ResourceSpec) -> dict[str, Any]:
         return {k: p[k] for k in ("trust_service", "managed_policy_arns") if k in p}      # 고정 템플릿의 함수용 역할은 인자가 없어 확인할 속성도 없다
     if spec.kind == "instance_profile":
         return {"role": p.get("role")}
+    if spec.kind == "function":
+        return {"role_id": p["role"]} if "role" in p else {}              # 함수가 **실제로 쓰는 실행 역할**(속성 이름은 자원 모델의 `role_id`, 계획 인자는 `role`) — 역할 없는 함수·다른 역할의 함수를 이탈로 잡는다
     return {}
 
 

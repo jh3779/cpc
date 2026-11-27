@@ -1050,3 +1050,25 @@ def test_a_late_resource_of_a_long_deployment_is_not_mistaken_for_an_old_request
     res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=t0 + timedelta(minutes=13), sleep=lambda s: None)
     # 두 번째 자원의 의도는 t0+12분, 지금은 t0+13분 → 1분밖에 안 됐다: 창 안이므로 "없음"으로 확정하지 않는다
     assert res.status == "UNKNOWN" and res.unknown == [1]
+
+
+# ---- 자동 리뷰(#52 9차 → #53): 만든 함수가 **실제로 계획한 역할로** 실행되는지 생성 뒤에 다시 읽어 확인한다 ----
+def _function_deployment(world: World):
+    prep = prepare_deployment(profile(), {"project": "todo-app", "resources": [{"kind": "role"}, {"kind": "function"}]}, now=world.clock.now(), owner="a", purpose="p", run_id="aaaa1111")
+    assert prep.ok
+    return prep.deployment, make_approval(prep.deployment, request_id="req-fn", approver="owner", policy_version=world.policy_version)
+
+
+def test_a_function_created_with_the_planned_role_passes_the_after_check(world: World):
+    dep, appr = _function_deployment(world)
+    out = _run(world, dep, appr, world.cloud, None)
+    assert out.status == "CREATED" and out.deviations == []
+
+
+def test_a_function_that_runs_with_a_different_role_is_a_deviation(world: World):
+    """어댑터가 역할을 연결하지 않았거나 다른 역할을 붙였을 때(`role_id`가 계획과 다름·없음) 만든 뒤 재확인이 이탈로 잡는다."""
+    for wrong in ("some-other-role", None):
+        w = World()
+        dep, appr = _function_deployment(w)
+        out = _run(w, dep, appr, DesignCloud(w, override={("function", "role_id"): wrong}), None)
+        assert out.status == "DEVIATION" and any(d.startswith("role_id_mismatch") for d in out.deviations), (wrong, out.status, out.deviations)
