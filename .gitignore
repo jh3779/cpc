@@ -8,3 +8,6 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+
+# L2 실행 설정(계정 번호가 들어가는 개인 파일)
+l2_env.sh

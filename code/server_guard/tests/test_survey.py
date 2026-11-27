@@ -39,3 +39,26 @@ def test_empty_account_does_not_divide_by_zero():
     c = SimClock(); f = FakeCloud(c)
     md = render(summarize(f.list_inventory(), c.now(), []), c.now())
     assert "0/0" in md
+
+
+def test_no_detached_volume_does_not_print_none_days():
+    """연결 안 된 볼륨이 0개면 '가장 오래된 것' 값이 없다 — 보고서에 "None일"이 찍히지 않는다(2026-11-26(목) 시드니 실행에서 발견)."""
+    c = SimClock(); f = FakeCloud(c)
+    f.add_instance(tags={"env": "test"}, last_activity_ago=timedelta(days=1))
+    md = render(summarize(f.list_inventory(), c.now(), []), c.now())
+    assert "None" not in md and "가장 오래된 것" not in md
+    c2, f2 = world()
+    assert "가장 오래된 것 생성 후 12일" in render(summarize(f2.list_inventory(), c2.now(), []), c2.now())   # 있으면 그대로 보인다
+
+
+def test_snapshots_are_counted_so_leftovers_of_a_test_run_can_be_confirmed_gone():
+    """통합 흐름이 남긴 스냅샷이 지워졌는지 다음 점검에서 숫자로 확인할 수 있어야 한다(자동 리뷰 지적: 정리 완료 근거)."""
+    c = SimClock(); f = FakeCloud(c)
+    vid = f.add_volume(tags={"env": "test"}, age=timedelta(days=1))
+    sid = f.seed_snapshot(vid, timedelta(hours=1)); f.set_tag(sid, "env", "test")
+    s = summarize(f.list_inventory(), c.now(), [])
+    assert (s["snapshots_total"], s["snapshots_env_test"]) == (1, 1)
+    assert "스냅샷(이 계정 소유" in render(s, c.now()) and "1개 (env=test 1개)" in render(s, c.now())
+    f.human_delete(sid)
+    s2 = summarize(f.list_inventory(), c.now(), [])
+    assert (s2["snapshots_total"], s2["snapshots_env_test"]) == (0, 0) and "0개 (env=test 0개)" in render(s2, c.now())

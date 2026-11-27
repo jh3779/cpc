@@ -23,6 +23,7 @@ def summarize(resources: Iterable[Any], now: datetime, rbin_rules: list[dict] | 
     inst = [r for r in resources if r.kind == "instance"]
     vols = [r for r in resources if r.kind == "volume"]
     logs = [r for r in resources if r.kind == "log_group"]
+    snaps = [r for r in resources if r.kind == "snapshot"]
     detached = [v for v in vols if not v.attached_to]
     no_retention = [g for g in logs if g.retention_days is None]
     out: dict[str, Any] = {
@@ -32,6 +33,8 @@ def summarize(resources: Iterable[Any], now: datetime, rbin_rules: list[dict] | 
         "volumes_total": len(vols),
         "volumes_detached": len(detached),
         "volumes_detached_oldest_days": max(((now - v.created_at).days for v in detached), default=None),
+        "snapshots_total": len(snaps),
+        "snapshots_env_test": sum(1 for x in snaps if x.tags.get("env") == "test"),
         "log_groups_total": len(logs),
         "log_groups_no_retention": len(no_retention),
         "log_groups_no_retention_bytes": sum(g.stored_bytes for g in no_retention),
@@ -48,11 +51,14 @@ def render(s: dict[str, Any], when: datetime) -> str:
         return f"{a}/{b}" + (f" ({100 * a / b:.0f}%)" if b else "")
     rb = {"volume_rule": "볼륨 규칙 있음(삭제해도 기간 내 복구)", "no_volume_rule": "**볼륨 규칙 없음(삭제하면 영구 삭제)**",
           "unknown": "확인 불가(조회 권한 없음)"}[s["recycle_bin"]]
+    days = s["volumes_detached_oldest_days"]
+    oldest = f", 가장 오래된 것 생성 후 {days}일" if days is not None else ""        # 연결 안 된 볼륨이 없으면 값이 없다("None일"로 찍지 않는다)
     lines = [f"# 읽기 전용 계정 점검 — {when:%Y-%m-%d %H:%M}(UTC)", "",
              "한 계정(n=1)의 관찰이다. 일반화하지 않는다. 읽기 전용 호출만 썼고 자원 ID·계정 번호는 기록하지 않았다.", "",
              "| 항목 | 값 |", "|---|---|",
              f"| 보존 기간 없는(만료 없음) 로그 그룹 | {pct(s['log_groups_no_retention'], s['log_groups_total'])}, 저장 {s['log_groups_no_retention_bytes']:,} 바이트 |",
-             f"| 어디에도 연결되지 않은 볼륨 | {pct(s['volumes_detached'], s['volumes_total'])}, 가장 오래된 것 생성 후 {s['volumes_detached_oldest_days']}일 |",
+             f"| 어디에도 연결되지 않은 볼륨 | {pct(s['volumes_detached'], s['volumes_total'])}{oldest} |",
+             f"| 스냅샷(이 계정 소유, 시험이 남긴 것 확인용) | {s['snapshots_total']}개 (env=test {s['snapshots_env_test']}개) |",
              f"| 태그 없는 인스턴스 | {pct(s['instances_no_tags'], s['instances_total'])} |",
              f"| 실행 중인 인스턴스 | {pct(s['instances_running'], s['instances_total'])} |",
              f"| EBS Recycle Bin | {rb} |", ""]
@@ -63,23 +69,27 @@ def render(s: dict[str, Any], when: datetime) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    import boto3
+def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
+    """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
+    from .aws_session import result_suffix, session_from_env
     from .boto3_cloud import Boto3Cloud
     ap = argparse.ArgumentParser()
     ap.add_argument("--ids", action="store_true", help="자원 ID도 기록한다(기본은 개수만)")
-    ap.add_argument("--out", default="results/l2_survey.md")
-    a = ap.parse_args()
-    cloud = Boto3Cloud("ap-northeast-2", session=boto3.Session(region_name="ap-northeast-2"))
+    ap.add_argument("--out", default=None, help="기본: results/l2_survey.md(서울) 또는 results/l2_survey_<리전>.md")
+    a = ap.parse_args(argv)
+    aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글)
+    aws.require_valid()
+    cloud = Boto3Cloud(aws.region, session=aws.session)
     now = datetime.now(UTC)
-    inv = cloud.list_inventory(["instance", "volume", "log_group"])
+    inv = cloud.list_inventory(["instance", "volume", "log_group", "snapshot"])
     try:
         rules: list[dict] | None = cloud.recycle_bin_rules()
     except Exception:
         rules = None
     md = re.sub(r"\d{12}", "<ACCT>", render(summarize(inv, now, rules, a.ids), now))
-    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(md, encoding="utf-8")
+    out_path = Path(a.out or f"results/l2_survey{result_suffix(aws.region)}.md")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(md, encoding="utf-8")
     print(md)
 
 
