@@ -13,6 +13,7 @@
 | `wrappers.py` | 권한(`Policy.v01()` = 시험 C 실측 정책, `Policy.sandbox()` = 모의 전용)과 장애 주입(응답 유실·반영 전 실패·요청 유실) |
 | `boto3_cloud.py` | **L1** boto3 어댑터(시험은 moto 안에서만). 복원 검사는 L2와 같은 **얕은 검증** |
 | `provision.py` | **시작 단계 템플릿**(11-24 시도, 팀 합의 ⬜): 규칙 인식 → 소유자·용도·만료 태그가 붙은 생성 계획 → 생성 게이트(삭제 게이트와 같은 승인 구조, **승인은 `plan_id`와 내용 지문 `plan_digest`에 묶임** — 지문 없는 생성 승인은 거부) → 만료 탐지 → 기존 정리 흐름. 구성: 인스턴스 유형·데이터 볼륨·IMDSv2·**공인 IP 끄기(명시)**·SSM 최신 이미지·기본 서브넷·보안 그룹 지정, 생성 후 값 재확인. 모의 환경(L0·moto)에서만 시험했고 실제 AWS 생성은 하지 않았다. 시험: `tests/test_provision.py` |
+| `designer.py` | **② 구성 설계**(S0 3·4절, 팀 합의 ⬜): LLM이 제안한 설계서(JSON)를 **결정적 코드로 검사해 생성 계획으로 변환**(`design_to_plan`). 허용 값 밖(알 수 없는 필드·비밀번호 필드·다른 프로젝트·t3.micro 밖·디스크 30GB 초과·IMDSv2 아님·공개 접근·DB 엔진 불일치 등)은 고치지 않고 **사유 코드로 거부**. `access: ssm`이면 접속용 보안 그룹(인바운드 0개)·역할(SSM 정책 1개 고정)·프로파일은 **코드만 덧붙인다**(LLM은 못 씀). 설계서의 `reason`은 계획·승인 메시지에 넣지 않음. 게이트(`provision.py`)는 변환 결과를 같은 규칙으로 **다시** 검사(변조된 계획도 거부). DB·보안 그룹·프로파일은 어댑터가 만들 수 있게 되기 전까지 **기본 정책이 거부**(`ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 열림) |
 | `analyzer_rules.py` | **①-A 규칙 분석기**(시작 구현 S0 2·5절, 팀 합의 ⬜): 프로젝트 폴더를 파일 이름·내용으로 읽어 `ProjectProfile`(종류·런타임·프레임워크·진입점·포트·DB 필요 여부) 생성. `requirements.txt`·`package.json`·`pyproject.toml`·`Dockerfile`(`EXPOSE`)에서 규칙으로만 판단하고 모르면 `unknown`(추측 금지), `.env` 등 키 파일은 존재만 기록. LLM은 쓰지 않는다. 시험: `tests/test_analyzer_rules.py` |
 | `backup.py` · `gate.py` | 백업 검증기와 **삭제 게이트**(7-2절 판정표, 승인 바인딩 포함) |
 | `executor.py` | 의도 기록·재조회·멱등 중지·스냅샷 중복 방지·재시작 복구(`resume`) |
@@ -42,11 +43,11 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0
-PYTHONPATH=src python -m pytest                           # 기대: 488 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1 포함, 2026-11-26(목) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 689 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기 포함, 2026-11-27(금) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
-- 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **488 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488)은 2026-11-26(목) 로컬(Python 3.11)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
+- 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **689 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 182건 = 670 → 자동 리뷰 반영 새 시험 4건 = 674 → ①-A 분석기 새 시험 15건 = 689)은 2026-11-27(금) 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
 
 ## 시나리오 커버리지 (기획서 6절)
 
