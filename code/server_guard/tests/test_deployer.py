@@ -1282,12 +1282,14 @@ def test_a_human_confirmation_of_not_created_is_audited_with_who_when_and_which_
     audit = AuditLog(world.clock.now)
     at = world.clock.now()
     assert confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", audit=audit, at=at) == [0]
-    (e,) = audit.entries
-    assert (e["event"], e["actor"], e["code"], e["resource_id"]) == ("resumed", "jh3779", "confirm_not_created", dep.plan.plan_id)
-    assert e["details"] == {"confirmed_indexes": [0], "confirmed_at": at.isoformat()}
+    req, done = audit.entries                                                                   # 쓰기 전 기록: 요청(바꾸기 전) → 완료(바꾼 뒤)
+    assert (req["event"], req["actor"], req["code"], req["resource_id"]) == ("resumed", "jh3779", "confirm_not_created:requested", dep.plan.plan_id)
+    assert req["details"] == {"confirmed_at": at.isoformat()}
+    assert (done["event"], done["actor"], done["code"], done["resource_id"]) == ("resumed", "jh3779", "confirm_not_created", dep.plan.plan_id)
+    assert done["details"] == {"confirmed_indexes": [0], "confirmed_at": at.isoformat()}
     assert audit.verify() == []                                                                 # 해시 체인이 이상 없다
     again = confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", audit=audit)
-    assert again == [] and audit.entries[-1]["details"]["confirmed_indexes"] == []              # 아무것도 바뀌지 않아도 확정 시도는 남는다
+    assert again == [] and len(audit.entries) == 4 and audit.entries[-1]["details"]["confirmed_indexes"] == []   # 아무것도 바뀌지 않아도 확정 시도는 남는다
 
 
 def test_a_confirmation_without_a_name_is_refused_and_leaves_no_audit_record(world: World, tmp_path):
@@ -1302,19 +1304,20 @@ def test_a_confirmation_without_a_name_is_refused_and_leaves_no_audit_record(wor
     assert audit.entries == []
 
 
-def test_recovery_results_are_audited_one_record_per_deployment(world: World, tmp_path):
+def test_recovery_results_are_audited_as_a_start_and_an_end_record_per_deployment(world: World, tmp_path):
     from server_guard.deployer import recover_deployments, resume_deployment
     path = tmp_path / "intents.json"
     dep = _crashed_after_the_request_landed(world, path)                                       # 서버는 만들어졌고 기록에는 의도만 남았다
     audit = AuditLog(world.clock.now)
     out = recover_deployments(_file_log(path), cloud=world.cloud, audit=audit, now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None)
     res = out[dep.plan.plan_id]
-    (e,) = audit.entries
-    assert (e["event"], e["code"], e["resource_id"]) == ("resumed", f"resume:{res.status}", dep.plan.plan_id)
-    assert e["details"]["created"] == res.created and e["details"]["missing"] == res.missing and e["details"]["unknown"] == res.unknown
+    start, end = audit.entries
+    assert (start["event"], start["code"], start["resource_id"]) == ("resumed", "resume:started", dep.plan.plan_id)
+    assert (end["event"], end["code"], end["resource_id"]) == ("resumed", f"resume:{res.status}", dep.plan.plan_id)
+    assert end["details"]["created"] == res.created and end["details"]["missing"] == res.missing and end["details"]["unknown"] == res.unknown
     assert audit.verify() == []
     none = resume_deployment("plan-unknown-0000", cloud=world.cloud, intents=_file_log(path), audit=audit)
-    assert none.status == "NO_RECORD" and audit.entries[-1]["code"] == "resume:NO_RECORD"       # 기록이 없다는 사실도 남는다
+    assert none.status == "NO_RECORD" and [e["code"] for e in audit.entries[-2:]] == ["resume:started", "resume:NO_RECORD"]   # 기록이 없다는 사실도 남는다
 
 
 def test_the_recovery_and_confirmation_functions_require_an_audit_log():
@@ -1324,3 +1327,81 @@ def test_the_recovery_and_confirmation_functions_require_an_audit_log():
     for fn in (confirm_not_created, resume_provision, recover_deployments, resume_deployment):
         p = inspect.signature(fn).parameters["audit"]
         assert p.default is inspect.Parameter.empty and p.kind is inspect.Parameter.KEYWORD_ONLY, fn.__name__   # 기본값 없이 필수
+
+
+# ---- 자동 리뷰 14차(#53): 감사 기록은 **쓰기 전 기록** — 상태를 바꾸기 전에 남기고, 중간에 죽으면 시작만 있는 불일치가 보인다 ----
+class _FailOnNth(AuditLog):
+    """n번째 `append`에서 실패하는 감사 기록(그 전의 기록은 정상 저장)."""
+    def __init__(self, now, fail_on: int):
+        super().__init__(now)
+        self.fail_on, self.calls = fail_on, 0
+
+    def append(self, *a, **k):
+        self.calls += 1
+        if self.calls == self.fail_on:
+            raise OSError("감사 저장 실패")
+        return super().append(*a, **k)
+
+
+def _phases(path, plan_id):
+    return [(e["index"], e["phase"]) for e in json.loads(path.read_text(encoding="utf-8")) if e["plan_id"] == plan_id]
+
+
+def test_when_the_audit_write_fails_before_the_change_the_confirmation_does_not_happen(world: World, tmp_path):
+    """수정 전에는 감사 기록이 실패해도 `failed`·`finished`가 이미 저장돼 있었다 — 이제 요청 기록이 먼저이므로 실패하면 상태는 그대로다."""
+    from server_guard.deployer import confirm_not_created
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    before = _phases(path, dep.plan.plan_id)
+    with pytest.raises(OSError):
+        confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", audit=_FailOnNth(world.clock.now, 1))
+    assert _phases(path, dep.plan.plan_id) == before and _file_log(path).unresolved() == [dep.plan.plan_id]      # 아무것도 바뀌지 않았고 다시 시도할 수 있다
+
+
+def test_when_the_audit_write_fails_after_the_change_the_gap_is_visible_in_the_chain(world: World, tmp_path):
+    from server_guard.deployer import confirm_not_created
+    from server_guard.provision import audit_incomplete
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    audit = _FailOnNth(world.clock.now, 2)                                                      # 요청 기록은 저장되고 완료 기록에서 실패
+    with pytest.raises(OSError):
+        confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", audit=audit)
+    assert (0, "failed") in _phases(path, dep.plan.plan_id)                                    # 상태는 바뀌었다
+    assert [e["code"] for e in audit.entries] == ["confirm_not_created:requested"]             # 요청은 체인에 남았다 — 확정이 조용히 사라지지 않는다
+    assert audit_incomplete(audit) == [dep.plan.plan_id]                                        # 시작만 있고 끝이 없는 계획 ID를 찾을 수 있다
+
+
+def test_a_recovery_that_dies_in_the_audit_step_leaves_a_start_without_an_end(world: World, tmp_path):
+    from server_guard.deployer import resume_deployment
+    from server_guard.provision import audit_incomplete
+    path = tmp_path / "intents.json"
+    dep = _crashed_after_the_request_landed(world, path)
+    audit = _FailOnNth(world.clock.now, 2)
+    with pytest.raises(OSError):
+        resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), audit=audit, now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None)
+    assert [e["code"] for e in audit.entries] == ["resume:started"] and audit_incomplete(audit) == [dep.plan.plan_id]
+    audit2 = _FailOnNth(world.clock.now, 1)                                                     # 시작 기록 자체가 실패하면 복구는 아무것도 바꾸지 않는다
+    world2 = World()                                                                            # 같은 승인 번호를 다시 쓰지 않도록 새 환경에서 한 번 더
+    dep2 = _crashed_after_the_request_landed(world2, tmp_path / "other.json")
+    with pytest.raises(OSError):
+        resume_deployment(dep2.plan.plan_id, cloud=world2.cloud, intents=_file_log(tmp_path / "other.json"), audit=audit2, now=world2.clock.now() + timedelta(minutes=1), sleep=lambda s: None)
+    assert [ph for _, ph in _phases(tmp_path / "other.json", dep2.plan.plan_id)] == ["begin", "intent"]
+
+
+def test_audit_incomplete_pairs_each_start_with_its_end_and_ignores_other_events():
+    from server_guard.provision import audit_incomplete
+    a = AuditLog(lambda: datetime(2026, 11, 27, 9, 0))
+    assert audit_incomplete(a) == []
+    a.append("resumed", resource_id="p1", code="resume:started")
+    a.append("resumed", resource_id="p2", code="confirm_not_created:requested", actor="x")
+    a.append("proposed", resource_id="p3", code="design_ok")
+    assert audit_incomplete(a) == ["p1", "p2"]
+    a.append("resumed", resource_id="p1", code="resume:CREATED")
+    a.append("resumed", resource_id="p2", code="confirm_not_created", actor="x")
+    assert audit_incomplete(a) == []
+    a.append("resumed", resource_id="p1", code="resume:started")                                 # 같은 계획의 두 번째 복구가 중간에 죽음
+    assert audit_incomplete(a) == ["p1"]
