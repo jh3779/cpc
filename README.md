@@ -18,7 +18,7 @@
 **지금 어디까지 왔나요?** → [체크포인트 2026-11-20](docs/checkpoints/체크포인트-20261120.md)(시험·조사·결정·할 일을 쉬운 말로 정리)
 
 ## 협업하는 방법
-**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(승인 수 0, 대신 코멘트 해결 필수). 상세: [브랜치 규칙](docs/collaboration/브랜치-규칙.md) · [리뷰 가이드](docs/collaboration/리뷰-가이드.md) · [문서 작성 규칙·파일 이름 규칙](docs/collaboration/문서-규칙.md) · [결정 기록](docs/collaboration/결정-기록.md) · [역할과 일정](docs/collaboration/역할과-일정.md) · [보안 규칙](docs/collaboration/보안.md) · [로컬 훅(lefthook)과 CI/CD](docs/collaboration/CI와-훅.md)
+**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(필수 승인 1명 — 작성자 제외, 소유자만 관리자 우회 가능 — 과 코멘트 해결 필수, D-019). 상세: [브랜치 규칙](docs/collaboration/브랜치-규칙.md) · [리뷰 가이드](docs/collaboration/리뷰-가이드.md) · [문서 작성 규칙·파일 이름 규칙](docs/collaboration/문서-규칙.md) · [결정 기록](docs/collaboration/결정-기록.md) · [역할과 일정](docs/collaboration/역할과-일정.md) · [보안 규칙](docs/collaboration/보안.md) · [로컬 훅(lefthook)과 CI/CD](docs/collaboration/CI와-훅.md)
 
 ## 읽는 순서
 1. [`PLAN.md`](PLAN.md) — **정리된 기획서(한 곳에 모은 결론).** 충돌하면 아래 근거 문서가 우선한다

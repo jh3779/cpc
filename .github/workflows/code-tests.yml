@@ -1,7 +1,7 @@
 name: code-tests
 
 # **모든 PR에서 돈다(초안 제외)**(2026-11-25(수) 소유자 결정, D-017). 병합 필수 검사로 지정하기 위해서다: 경로 필터가 있으면 문서만 바꾼 PR에는
-# 이 검사가 보고되지 않아 필수 검사가 영원히 대기 상태가 되고 병합이 막힌다(`enforce_admins`가 켜져 있어 소유자도 못 한다).
+# 이 검사가 보고되지 않아 필수 검사가 영원히 대기 상태가 되고 병합이 막힌다(2026-11-25(수) 당시 `enforce_admins`가 켜져 있어 소유자도 못 했다. 2026-11-26(목) 09:30부터는 꺼져 소유자만 우회할 수 있지만 팀원의 PR은 여전히 막힌다, D-019).
 # 기존 `checks`(문서 검사, ci.yml)와 별개다. 실행 1회 ≈ 1분(작업 1개), 제한 시간 5분. 같은 PR의 이전 실행은 새 push가 오면 취소하고, 초안(Draft) PR은 `checks`와 같이 건너뛴다.
 # 가짜 자격증명과 moto로만 시험한다. 실제 AWS·GCP를 호출하지 않는다.
 # 필수 검사 이름은 작업 이름인 `pytest`이다(branch protection과 일치해야 함).
@@ -25,7 +25,7 @@ jobs:
     name: pytest
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 5            # 정상 실행은 약 1분. 필수 검사가 멈춰 병합을 막거나 분을 계속 쓰지 않게 한다(ci.yml의 checks는 3분)
+    timeout-minutes: 5            # 정상 실행은 병렬로 약 1분 안팎. 필수 검사가 멈춰 병합을 막거나 분을 계속 쓰지 않게 한다(ci.yml의 checks는 3분)
     defaults:
       run:
         working-directory: code/server_guard
@@ -43,5 +43,5 @@ jobs:
           python-version: "3.12"
       - name: 의존성 설치
         run: pip install -r requirements.txt
-      - name: "시험 (기대 - 223 통과, 4 건너뜀: a2a·mcp 미설치)"
-        run: PYTHONPATH=src python -m pytest
+      - name: "시험 (pytest 병렬, 선택 의존성 a2a·mcp 미설치 시 4건 건너뜀)"
+        run: PYTHONPATH=src python -m pytest -n auto --dist worksteal     # 병렬(pytest-xdist): 실행기 코어 수만큼. 청구는 작업마다 분 단위 올림이라 60초 안에 끝나면 1분이다(2026-11-26 실측: 순차 86초 → 병렬은 이 PR 실행으로 확인)

@@ -1,7 +1,7 @@
 name: ci
 # 비용 절감 설계: GitHub Actions는 작업(job)마다 최소 1분 단위로 올림 청구한다. 그래서 검사를 **작업 1개**로 합쳤다(실행 1회 ≈ 1분).
 # PR에서만 돌고(병합된 변경은 PR에서 이미 검사됨), 같은 PR의 이전 실행은 새 push가 오면 취소한다. 초안(Draft) PR은 건너뛴다.
-# 필수 상태 검사 이름은 `checks` 하나다(branch protection과 일치해야 함).
+# 이 작업의 필수 상태 검사 이름은 `checks`다(branch protection과 일치해야 함). 코드 시험 `pytest`는 code-tests.yml이 맡고 함께 필수다.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]

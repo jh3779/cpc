@@ -13,20 +13,26 @@ from typing import Any, Iterable
 import functools
 
 import boto3
-from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
+from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
-from .model import Event, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume
+from .model import Event, Function, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume
 from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, ResourceInUse
 
 
 class Boto3Cloud:
     def __init__(self, region: str = "ap-northeast-2", session: Any | None = None,
-                 activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14)) -> None:
+                 activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
+                 function_regions: Iterable[str] | None = None) -> None:
         s = session or boto3.Session(region_name=region)
+        self._session = s
         self.region = region
+        # 역할 사용처 확인이 함수를 찾아볼 리전. 기본은 이 어댑터의 리전 하나(**다른 리전의 함수가 같은 역할을 쓰는 것은 확인하지 못한다**).
+        # 여러 리전에 함수를 두는 계정이면 명시하라 — 한 리전이라도 조회에 실패하면 "확인 불가"로 보류된다.
+        self.function_regions = tuple(function_regions) if function_regions else (region,)
         self.ec2, self.logs, self.iam = s.client("ec2"), s.client("logs"), s.client("iam")
         self.cw = s.client("cloudwatch")
         self.ssm = s.client("ssm")
+        self.lam = s.client("lambda")
         self.rbin = s.client("rbin")
         self.activity_cpu_threshold, self.activity_lookback = activity_cpu_threshold, activity_lookback
         self._checks: dict[str, RestoreCheck] = {}
@@ -127,6 +133,27 @@ class Boto3Cloud:
                                     retention_days=g.get("retentionInDays"), stored_bytes=g.get("storedBytes", 0)))
         return out
 
+    def _functions(self) -> list[Function]:
+        """함수 목록과 각 함수가 쓰는 역할 이름(`lambda:ListFunctions`가 필요, 정리용 정책 v03에 있음). 역할 삭제 게이트의 사용처 확인이 쓴다."""
+        out: list[Function] = []
+        try:
+            for rg in self.function_regions:
+                client = self.lam if rg == self.region else self._session.client("lambda", region_name=rg)
+                for page in client.get_paginator("list_functions").paginate():
+                    for f in page["Functions"]:
+                        role_arn = f.get("Role") or ""
+                        try:
+                            created = datetime.strptime(f["LastModified"], "%Y-%m-%dT%H:%M:%S.%f%z")
+                        except (KeyError, ValueError):
+                            created = datetime.min.replace(tzinfo=timezone.utc)
+                        name = f["FunctionName"] if rg == self.region else f"{f['FunctionName']}@{rg}"   # 다른 리전의 같은 이름과 구분
+                        out.append(Function(id=name, tags={}, created_at=created,
+                                            role_id=role_arn.rsplit("/", 1)[-1] if "/" in role_arn else None))
+        except (ClientError, BotoCoreError) as exc:   # 변환표에 없는 코드도 포함해 모두 CloudError로 — 호출자(게이트)가 "확인 못 함 = 보류"로 다루게 한다
+            code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
+            raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code or type(exc).__name__)) from exc
+        return out
+
     def _roles(self) -> list[Role]:
         out: list[Role] = []
         for page in self.iam.get_paginator("list_roles").paginate():
@@ -139,10 +166,11 @@ class Boto3Cloud:
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
         wanted = set(kinds) if kinds is not None else None
         parts = {"instance": self._instances, "volume": self._volumes, "snapshot": self._snapshots,
-                 "log_group": self._log_groups, "role": self._roles}
+                 "log_group": self._log_groups, "role": self._roles, "function": self._functions}
         out: list[Resource] = []
         for kind, fn in parts.items():
-            if wanted is None or kind in wanted:
+            # 함수 목록은 **요청했을 때만** 읽는다(기본 전체 조회에 넣으면 `lambda:ListFunctions`가 없는 자격의 `get`이 모두 깨진다)
+            if (wanted is None and kind != "function") or (wanted is not None and kind in wanted):
                 out.extend(fn())
         return out
 

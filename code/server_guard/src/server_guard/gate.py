@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Any
 
 from .backup import BackupVerifier
-from .model import Instance, LogGroup, Role, Volume
+from .model import Function, Instance, LogGroup, Role, Volume
 from .port import CloudTimeout, CloudUnavailable, NotFound
 
 
@@ -27,6 +27,9 @@ class Approval:
     issued_at: datetime
     expires_at: datetime
     policy_version: str
+    # 승인 내용 지문(S0 3절). 삭제 승인에서는 선택(기본 없음, 기존 삭제 흐름 그대로), **생성 승인(action=provision)에서는 필수**다:
+    # 없거나 빈 문자열이면 provision.evaluate_provision이 거부한다(approval_digest_missing).
+    plan_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,18 @@ def _hold(code: str) -> Decision:
     return Decision(Verdict.HOLD, code, (code,))
 
 
+def role_users(cloud: Any, role_id: str) -> list[str]:
+    """이 역할을 실행 역할로 쓰는 **살아 있는 함수**의 이름(정렬). 조회할 수 없거나 어떤 함수의 역할을 알 수 없으면 `CloudError`를 낸다 —
+    "쓰는 곳이 없다"고 확인하지 못한 것을 "없다"로 읽으면 사용 중인 역할을 지우게 되므로, 호출자는 이를 **보류**로 다룬다(fail-closed)."""
+    users: list[str] = []
+    for f in cloud.list_inventory(["function"]):
+        if not isinstance(f, Function) or f.role_id is None:
+            raise CloudUnavailable(f"function_role_unknown:{getattr(f, 'id', '?')}")
+        if f.role_id == role_id:
+            users.append(f.id)
+    return sorted(users)
+
+
 def evaluate_delete(
     *, cloud: Any, verifier: BackupVerifier, ledger: Ledger, approval: Approval | None,
     resource_id: str, action: str, now: datetime, policy_version: str,
@@ -101,6 +116,13 @@ def evaluate_delete(
     if isinstance(res, LogGroup):
         return _hold("log_data_needs_decision") if res.stored_bytes > 0 else Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Role):
+        # 다른 함수가 쓰는 역할을 지우면 그 함수가 실행 권한을 잃는다(승인·범위만으로는 알 수 없다) → 사용 중이거나 확인할 수 없으면 보류(D1)
+        try:
+            users = role_users(cloud, res.id)
+        except Exception:                                              # noqa: BLE001 — 사용처를 확인하지 못한 **모든** 이유(분류된 클라우드 오류든 예상 밖 예외든)는 보류다. 예외로 중단하지 않는다
+            return _hold("role_usage_unknown")
+        if users:
+            return Decision(Verdict.HOLD, "role_in_use", tuple(f"role_in_use:{u}" for u in users))
         return Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Instance):
         if res.last_activity_at is not None and res.last_activity_at > approval.issued_at:
