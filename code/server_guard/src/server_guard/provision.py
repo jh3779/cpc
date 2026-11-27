@@ -14,6 +14,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field, fields, is_dataclass
+from types import SimpleNamespace
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
@@ -26,6 +27,55 @@ from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, N
 
 LOG_PREFIX = "/sg/"                     # 템플릿이 만드는 로그 그룹 이름 접두어(태그를 못 읽는 환경에서도 범위를 정한다)
 SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
+# 설계서(S0 3절)가 쓰는 새 자원 종류. 모의·실제 환경 어댑터가 이 종류를 만들 수 있게 되기 전에는 기본 정책이 받지 않는다(`kind_not_supported`).
+# 검사 규칙은 미리 갖춰 두고, 어댑터가 준비되면 `ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 연다.
+DESIGN_KINDS = SUPPORTED_KINDS + ("db_instance", "security_group", "instance_profile")
+DESIGN_TEMPLATE_ID = "designed_config"          # 설계서에서 만든 계획의 템플릿 ID(고정 템플릿 2개와 구분)
+SSM_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # 접속용 역할에 붙일 수 있는 유일한 정책(S0 3절)
+DB_ENGINES = frozenset({"postgres", "mysql"})
+DB_CLASSES = frozenset({"db.t3.micro"})
+DB_STORAGE_GB = (20, 30)                         # RDS 최소 20 가정 ⬜(S0 3절)
+INSTANCE_ALWAYS_FORBIDDEN = frozenset({"security_group_id"})          # 어느 계획에서도 서버에 직접 둘 수 없는 키(설계 계획의 접속은 코드가 만든 보안 그룹만)
+INSTANCE_FORBIDDEN_PARAMS = frozenset({"security_group_id", "image_id", "subnet_id"})   # 어댑터가 읽어 서버의 네트워크·이미지를 바꾸는 키 — 설계서가 금지한 필드라 계획에도 둘 수 없다(비용 추정치 같은 무해한 메타데이터는 허용)
+PLAN_PARAM_FIELDS: dict[str, frozenset[str]] = {      # 설계서가 만들 수 있는 나머지 종류의 계획 필드 허용 목록(변환기의 `PARAM_FIELDS` + 코드가 더하는 값). 이 밖의 키는 게이트가 거부한다
+    "volume": frozenset({"size_gb"}),
+    "log_group": frozenset({"retention_days"}),
+    "function": frozenset({"url_auth", "reserved_concurrency", "role"}),
+}
+DB_PARAMS = frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"})
+ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
+MAX_DESIGN_RESOURCES = 5            # 설계서의 자원 수 상한(코드가 덧붙이는 접속용 자원은 따로 계산) 🟡 — 변환기와 게이트가 같은 값을 쓴다
+
+
+def profile_get(obj: Any, *path: str) -> Any:
+    """분석 결과(ProjectProfile 또는 같은 모양의 딕셔너리)에서 값을 읽는다. 없으면 None. 분석기 구현에 묶이지 않도록 속성·키를 모두 받는다."""
+    for key in path:
+        if obj is None:
+            return None
+        obj = obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+    return obj
+
+
+def _is_access_spec(s: ResourceSpec) -> bool:
+    """코드가 `access: ssm`일 때 덧붙이는 접속용 자원(보안 그룹·인스턴스 프로파일·EC2 신뢰 역할). 설계서의 자원 수·종류 중복 계산에서 뺀다."""
+    return s.kind in ("security_group", "instance_profile") or (s.kind == "role" and s.params.get("trust_service") == "ec2.amazonaws.com")
+
+
+def _check_designed_plan(plan: "ProvisionPlan") -> Decision | None:
+    """계획의 구조 규칙을 **게이트가 다시** 검사한다(변환기를 거치지 않은 계획·새 지문으로 승인된 계획도 같은 규칙):
+    접속용 자원을 뺀 자원이 `MAX_DESIGN_RESOURCES`개 이하이고, 같은 종류가 둘 이상 없어야 한다(이름을 코드가 정하므로 같은 종류는 하나뿐).
+    **계획의 `template_id`를 보지 않는다** — 이름만 바꿔 검사를 피하지 못하게 모든 계획에 적용한다(고정 템플릿 2개도 이 규칙 안에 있다)."""
+    design_specs = [s for s in plan.specs if not _is_access_spec(s)]
+    if len(design_specs) > MAX_DESIGN_RESOURCES:
+        return _deny("resource_count_exceeded", f"resource_count_exceeded:{len(design_specs)}>{MAX_DESIGN_RESOURCES}")
+    kinds = [s.kind for s in design_specs]
+    access_kinds = [s.kind for s in plan.specs if _is_access_spec(s)]          # 접속용 자원도 종류마다 하나뿐(개수 상한을 피해 여러 개 덧붙이는 것을 막는다)
+    dup = next((k for k in kinds if kinds.count(k) > 1), None) or next((k for k in access_kinds if access_kinds.count(k) > 1), None)
+    if dup is not None:
+        return _deny("duplicate_resource", f"duplicate_resource:{dup}")
+    if access_kinds and not any(s.kind == "instance" for s in plan.specs):      # 접속용 자원(보안 그룹·EC2 신뢰 역할·프로파일)은 붙일 서버가 있어야 한다(변환기의 `access_requires_instance`와 같은 규칙)
+        return _deny("access_requires_instance", "access_requires_instance")
+    return None
 
 
 # ---------- 1. 인식(규칙) ----------
@@ -87,6 +137,7 @@ def slug(text: str, limit: int = 24) -> str:
 
 
 TEMPLATE_TITLES = {"web_app_server": "단일 서버 웹앱", "serverless_function": "서버리스 함수"}
+_REQUEST_TITLES = {**TEMPLATE_TITLES, "designed_config": "설계서 기반 구성"}      # 승인 요청문의 템플릿 이름(DESIGN_TEMPLATE_ID와 같은 값). f-string 안에서 따옴표를 겹쳐 쓰지 않도록 밖에 둔다(Python 3.11에서도 읽힘)
 
 
 def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
@@ -103,8 +154,9 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
                  ResourceSpec("log_group", f"{LOG_PREFIX}{name}/app", dict(tags), {"retention_days": 14})]
     else:
         specs = [ResourceSpec("role", f"sg-{name}-fn-role", dict(tags)),
-                 ResourceSpec("function", f"sg-{name}-fn", dict(tags), {"url_auth": "AWS_IAM", "reserved_concurrency": 5}),
+                 ResourceSpec("function", f"sg-{name}-fn", dict(tags), {"url_auth": "AWS_IAM", "reserved_concurrency": 5, "role": f"sg-{name}-fn-role"}),
                  ResourceSpec("log_group", f"{LOG_PREFIX}{name}/fn", dict(tags), {"retention_days": 14})]
+    tag_specs(plan_id, specs)                                           # 자원마다 식별 태그(응답이 유실됐을 때 같은 계획의 같은 종류 자원과 구별)
     return ProvisionPlan(plan_id, req.template_id, name, tags, specs, now)
 
 
@@ -119,6 +171,8 @@ def _jsonable(obj: Any, *, drop_reason: bool = False) -> Any:
     if is_dataclass(obj) and not isinstance(obj, type):
         return {f.name: _jsonable(getattr(obj, f.name), drop_reason=drop_reason) for f in fields(obj)
                 if not (drop_reason and f.name == "reason")}
+    if isinstance(obj, SimpleNamespace):                                # 속성 객체(분석 결과를 속성으로 받는 경우)도 딕셔너리처럼 정규화한다 — 변환기가 받는 형식은 지문도 계산할 수 있어야 한다
+        return _jsonable(vars(obj), drop_reason=drop_reason)
     if isinstance(obj, dict):
         if any(type(k) is not str for k in obj):                        # `1`과 `"1"`처럼 문자열로 바꾸면 서로 다른 키가 하나로 합쳐져 값이 지문에서 사라진다 → 정확한 문자열 키만 받는다
             raise TypeError("plan_digest: 딕셔너리 키는 문자열이어야 한다")
@@ -228,8 +282,15 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
             conf.append("함수 URL " + ("공개" if sp.params.get("url_auth") == "NONE" else "인증 필요"))
         elif sp.kind == "log_group" and sp.params.get("retention_days"):
             conf.append(f"로그 보존 {sp.params['retention_days']}일")
+        elif sp.kind == "db_instance":
+            conf.append(f"DB 1개({sp.params.get('engine')}, 외부 공개 " + ("있음" if sp.params.get("publicly_accessible") else "아님")
+                        + ", 암호화 " + ("켜짐" if sp.params.get("storage_encrypted") else "꺼짐") + f", {sp.params.get('allocated_storage_gb')}GB)")
+        elif sp.kind == "security_group":
+            conf.append("외부에서 들어오는 연결 " + ("없음" if sp.params.get("ingress") == [] else "있음"))
+        elif sp.kind == "instance_profile":
+            conf.append("접속은 SSM(Session Manager)만")
     code_line = f"확인 코드: {digest_code(digest)} (같은 계획인지 알아보는 코드, 계획이 바뀌면 달라집니다)\n" if digest else ""
-    return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {TEMPLATE_TITLES.get(plan.template_id, plan.template_id)}\n"
+    return (f"[생성 확인 요청 {plan.plan_id}] 템플릿: {_REQUEST_TITLES.get(plan.template_id, plan.template_id)}\n"
             f"구성: {' · '.join(conf)}\n"
             f"{code_line}"
             f"만들 것:\n" + "\n".join(lines) + "\n"
@@ -247,6 +308,8 @@ class ProvisionPolicy:
     instance_types: frozenset[str] = frozenset({"t3.micro"})
     max_in_scope: int = 20          # 허용 범위 안에 이미 있는 자원 + 이번에 만들 자원의 상한
     log_prefix: str = LOG_PREFIX
+    supported_kinds: tuple[str, ...] = SUPPORTED_KINDS
+    allow_explicit_image_subnet: bool = False     # 기본 서브넷이 없는 계정용: 계획의 `image_id`·`subnet_id`를 허용(운영자가 정책으로만 연다 — 계획 작성자가 바꿀 수 없다). 설계서와 함께 온 계획에는 열어도 금지
 
 
 # 백엔드가 정수로 바꿔 쓰는 실행 인자(자원 종류 → {인자: (최솟값, 최댓값)}). 어댑터는 `int(값)`으로 자르고 0은 "없음"으로 읽으므로
@@ -273,6 +336,86 @@ def _bad_integer_param(spec: ResourceSpec) -> tuple[str, str] | None:
 
 def _deny(code: str, *reasons: str) -> Decision:
     return Decision(Verdict.DENY, code, tuple(reasons) or (code,))
+
+
+def _find_spec(plan: ProvisionPlan, kind: str, name: Any) -> ResourceSpec | None:
+    if not isinstance(name, str) or not name:
+        return None
+    return next((x for x in plan.specs if x.kind == kind and x.name == name), None)
+
+
+def _ssm_only_access(instance: ResourceSpec, plan: ProvisionPlan) -> bool:
+    """공인 IP를 허용하는 유일한 경우: 같은 계획 안에 **인바운드 규칙이 정확히 0개인 보안 그룹**과 **EC2 역할(SSM 정책 고정)에 연결된 인스턴스 프로파일**이 있고
+    인스턴스가 둘을 이름으로 가리킬 때. 가리키는 대상이 계획에 없거나 인바운드가 비어 있다고 확인되지 않으면 허용하지 않는다."""
+    sg = _find_spec(plan, "security_group", instance.params.get("security_group"))
+    prof = _find_spec(plan, "instance_profile", instance.params.get("instance_profile"))
+    if sg is None or prof is None:
+        return False
+    ingress = sg.params.get("ingress")
+    if not isinstance(ingress, list) or ingress or sg.params.get("egress_ports") != [443]:      # 인바운드 0개 + 아웃바운드 443(SSM 에이전트가 AWS에 닿는 경로)
+        return False
+    role = _find_spec(plan, "role", prof.params.get("role"))
+    return (role is not None and role.params.get("trust_service") == "ec2.amazonaws.com"
+            and role.params.get("managed_policy_arns") == [SSM_POLICY_ARN])        # 접속 정책이 정확히 1개(없거나 다르면 "SSM으로만 접속"이 성립하지 않는다)
+
+
+def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan, profile: Any = None) -> Decision | None:
+    """설계서의 새 자원 종류(DB·보안 그룹·접속용 역할·인스턴스 프로파일) 검사. 해당 없는 종류·값이 없는 기존 계획은 그대로 통과시킨다."""
+    p = s.params
+    allowed = PLAN_PARAM_FIELDS.get(s.kind)
+    if allowed is not None:                                                  # volume·log_group·function도 허용 목록 밖의 키는 거부(새 종류만 검사하던 불균일)
+        for key in sorted(p):
+            if key not in allowed:
+                return _deny("unknown_field", f"unknown_field:{s.kind}.{key}")
+    if s.kind == "db_instance":
+        for key in sorted(p):
+            if key not in DB_PARAMS:                                         # 예: master_password — 비밀번호는 계획 어디에도 있을 수 없다(관리형 비밀 사용)
+                return _deny("unknown_field", f"unknown_field:db_instance.{key}")
+        if p.get("engine") not in DB_ENGINES:
+            return _deny("db_engine_not_allowed", f"db_engine_not_allowed:{p.get('engine')}")
+        if p.get("engine") != profile_get(profile, "needs", "db_engine"):                # 분석 결과와 다른 엔진·분석이 모르는 엔진은 만들지 않는다(DB는 설계서 경로에만 있으므로 모든 계획에 적용)
+            return _deny("db_engine_mismatch", "db_engine_mismatch")
+        if p.get("instance_class") not in DB_CLASSES:
+            return _deny("db_class_not_allowed", f"db_class_not_allowed:{p.get('instance_class')}")
+        size = p.get("allocated_storage_gb")
+        if type(size) is not int:
+            return _deny("bad_param_type", "bad_param_type:db_instance.allocated_storage_gb")
+        if size > DB_STORAGE_GB[1]:
+            return _deny("db_storage_too_large", f"db_storage_too_large:{size}>{DB_STORAGE_GB[1]}")
+        if size < DB_STORAGE_GB[0]:
+            return _deny("bad_param_range", "bad_param_range:db_instance.allocated_storage_gb")
+        if p.get("publicly_accessible") is not False:                        # 명시적으로 False일 때만(값이 없어도 거부)
+            return _deny("db_public", "db_public")
+        if p.get("storage_encrypted") is not True:
+            return _deny("db_not_encrypted", "db_not_encrypted")
+        if p.get("multi_az") is not False:
+            return _deny("db_multi_az", "db_multi_az")
+    elif s.kind == "security_group":
+        for key in sorted(p):
+            if key not in ("ingress", "egress_ports"):
+                return _deny("unknown_field", f"unknown_field:security_group.{key}")
+        if p.get("ingress") != []:                                           # 인바운드는 정확히 0개(값이 없거나 목록이 아니어도 거부)
+            return _deny("sg_ingress_not_allowed", "sg_ingress_not_allowed")
+        if p.get("egress_ports") != [443]:                                   # 값이 없어도 거부(아웃바운드 443이 빠지면 SSM 접속 경로가 성립하지 않는다)
+            return _deny("sg_egress_not_allowed", "sg_egress_not_allowed")
+    elif s.kind == "role" and p:
+        for key in sorted(p):
+            if key not in ("trust_service", "managed_policy_arns"):
+                return _deny("iam_policy_not_allowed", f"iam_policy_not_allowed:{key}")
+        if "trust_service" in p and p["trust_service"] not in ROLE_TRUST_SERVICES:
+            return _deny("iam_policy_not_allowed", "iam_policy_not_allowed:trust_service")
+        arns = p.get("managed_policy_arns", [])
+        if not isinstance(arns, list) or any(a != SSM_POLICY_ARN for a in arns):
+            return _deny("iam_policy_not_allowed", "iam_policy_not_allowed:managed_policy_arns")
+        if p.get("trust_service") == "ec2.amazonaws.com" and arns != [SSM_POLICY_ARN]:     # 접속용 역할은 SSM 정책 **정확히 1개**(목록을 지워도 통과하던 빈틈)
+            return _deny("iam_policy_not_allowed", "iam_policy_not_allowed:ssm_policy_required")
+    elif s.kind == "instance_profile":
+        for key in sorted(p):
+            if key != "role":
+                return _deny("unknown_field", f"unknown_field:instance_profile.{key}")
+        if _find_spec(plan, "role", p.get("role")) is None:
+            return _deny("profile_role_mismatch", "profile_role_mismatch")
+    return None
 
 
 def _check_digest(approval: Approval, plan: ProvisionPlan, profile: Any, design: Any) -> Decision | None:
@@ -330,6 +473,12 @@ def _evaluate_on_snapshot(
         return _deny("policy_version_changed")
     if now >= approval.expires_at:
         return _deny("approval_expired")
+    if plan.template_id == DESIGN_TEMPLATE_ID and (design is None or profile is None):
+        return _deny("design_required", "design_required")                # 설계서에서 만든 계획은 설계서·분석 결과와 함께 승인·실행해야 한다(지문이 둘을 포함한다)
+    if plan.template_id == DESIGN_TEMPLATE_ID:                             # 계획·설계서·분석 결과가 **같은 프로젝트**여야 한다(변환기의 `project_mismatch`를 게이트도 다시 검사 — 변조된 계획이 다른 프로젝트의 분석 결과로 새 지문을 받아 승인되던 빈틈)
+        pname = profile_get(profile, "project")
+        if not isinstance(pname, str) or not pname or profile_get(design, "project") != pname or plan.project != slug(pname):
+            return _deny("project_mismatch", "project_mismatch")
     digest_denial = _check_digest(approval, plan, profile, design)     # 승인은 계획 ID **와** 내용 지문에 묶인다(둘 다 맞아야 함)
     if digest_denial is not None:
         return digest_denial
@@ -337,9 +486,18 @@ def _evaluate_on_snapshot(
     # 계획 내용(코드가 판정한다. LLM도 계획 작성자도 이 판정을 바꿀 수 없다)
     if not plan.specs:
         return _deny("empty_plan")
+    designed = _check_designed_plan(plan)                              # 설계서에서 만든 계획의 구조(자원 수·종류 중복)
+    if designed is not None:
+        return designed
+    if plan.template_id != DESIGN_TEMPLATE_ID:                          # 설계 계획이 아니라면 **알려진 고정 템플릿**이어야 하고, 고정 템플릿은 새 종류(DB·접속용 자원)를 만들 수 없다 —
+        if plan.template_id not in TEMPLATE_TITLES:                     # 설계 계획의 템플릿 이름만 바꿔 설계서 필수 검사를 피하지 못하게 한다(자동 리뷰 #52 4차)
+            return _deny("template_not_allowed", f"template_not_allowed:{str(plan.template_id)[:40]}")
+        for s in plan.specs:
+            if s.kind == "db_instance" or _is_access_spec(s):
+                return _deny("template_kind_mismatch", f"template_kind_mismatch:{s.kind}")
     today = now.date()
     for s in plan.specs:
-        if s.kind not in SUPPORTED_KINDS:
+        if s.kind not in policy.supported_kinds:
             return _deny("kind_not_supported", f"kind_not_supported:{s.kind}")
         for key in policy.required_tags:
             if not str(s.tags.get(key, "")).strip():
@@ -358,17 +516,34 @@ def _evaluate_on_snapshot(
         if bad_param:
             return _deny(bad_param[0], f"{bad_param[0]}:{bad_param[1]}")
         if s.kind == "instance":
+            forbidden = INSTANCE_FORBIDDEN_PARAMS if (design is not None or not policy.allow_explicit_image_subnet) else INSTANCE_ALWAYS_FORBIDDEN     # 보안 그룹 ID는 **어느 계획에서도**, 이미지·서브넷도 **기본에서 모든 계획에** 금지 —
+            for key in sorted(forbidden & set(s.params)):                                           # 템플릿 이름·설계서 유무와 무관하다(자동 리뷰 5차). 기본 서브넷이 없는 계정은 운영자가 정책으로만 열 수 있고(승인 요청문에 값이 보인다), 설계서와 함께 온 계획에는 열어도 금지.
+                return _deny("unknown_field", f"unknown_field:instance.{key}")                        # 설계 계획은 설계서 없이는 `design_required`로, 이름을 바꾸면 `template_kind_mismatch`·`template_not_allowed`로 거부된다
             itype = s.params.get("instance_type", "t3.micro")
             if itype not in policy.instance_types:
                 return _deny("instance_type_not_allowed", f"instance_type_not_allowed:{itype}")
-            if s.params.get("public_ip"):
+            ssm_ok = _ssm_only_access(s, plan)
+            if s.params.get("public_ip") and not ssm_ok:                        # 공인 IP는 "SSM 접속 + 인바운드 0개"일 때만(S0 결정 8)
                 return _deny("public_exposure", "public_exposure:public_ip")
+            if (s.params.get("security_group") or s.params.get("instance_profile")) and not ssm_ok:      # 접속용 자원을 가리키면 공인 IP 여부와 무관하게 연결 전체(보안 그룹·역할 신뢰·정책·프로파일)가 맞아야 한다
+                return _deny("ssm_access_invalid", "ssm_access_invalid")
+            if "imds" in s.params and s.params["imds"] != "required":          # IMDSv2 강제(값을 적었다면 required여야 한다)
+                return _deny("imds_not_required", "imds_not_required")
         if s.kind == "function" and s.params.get("url_auth") == "NONE":
             return _deny("public_exposure", "public_exposure:function_url_auth_none")
         if s.kind == "log_group" and not s.name.startswith(policy.log_prefix):
             return _deny("log_group_name_not_allowed", f"log_group_name_not_allowed:{s.name}")
-        if s.kind in ("log_group", "role", "function") and not s.name:
+        if s.kind in ("log_group", "role", "function", "db_instance", "security_group", "instance_profile") and not s.name:
             return _deny("name_required", f"name_required:{s.kind}")
+        design_denial = _check_design_kind(s, plan, profile)
+        if design_denial is not None:
+            return design_denial
+
+    if any(_is_access_spec(sp) for sp in plan.specs) and not any(sp.kind == "instance" and _ssm_only_access(sp, plan) for sp in plan.specs):
+        return _deny("ssm_access_invalid", "ssm_access_invalid")                # 접속용 자원(보안 그룹·EC2 역할·프로파일)은 서버가 **실제로 써야** 한다 — 서버에서 참조를 지워도 승인되던 빈틈
+    fn_roles = {sp.name for sp in plan.specs if sp.kind == "role" and not _is_access_spec(sp)}
+    if any(sp.kind == "function" and not (isinstance(sp.params.get("role"), str) and sp.params["role"] in fn_roles) for sp in plan.specs):
+        return _deny("function_requires_role", "function_requires_role")        # 함수는 **같은 계획의 실행 역할을 가리켜야** 한다(역할 자원이 있다는 것만으로는 부족 — 함수가 그 역할을 쓰지 않으면 역할 없는 함수가 만들어진다). 자원별 검사 뒤에 둬서 더 구체적인 사유가 먼저 나온다
 
     # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
     try:
@@ -390,17 +565,35 @@ class ProvisionResult:
     deviations: list[str] = field(default_factory=list)   # 만든 뒤 확인했더니 계획과 다른 점(자원은 태그·만료가 있어 정리 흐름이 잡는다)
 
 
+SPEC_TAG = "provision-spec"                                             # 계획 안에서 **자원마다 다른** 식별 태그(`<계획 ID>/<순번>`) — 같은 계획·같은 종류의 자원(서버의 데이터 볼륨과 별도 볼륨 등)을 구별한다
+
+
+def tag_specs(plan_id: str, specs: list[ResourceSpec]) -> None:
+    """계획의 자원마다 식별 태그를 붙인다(승인 지문이 태그까지 덮으므로 승인 뒤에 바꿀 수 없다)."""
+    for i, s in enumerate(specs):
+        s.tags[SPEC_TAG] = f"{plan_id}/{i}"
+
+
 def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str]) -> str | None:
-    """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다)."""
+    """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다).
+    **후보가 정확히 하나일 때만** 이번 요청의 결과로 인정한다 — 자원에 식별 태그(`provision-spec`)가 있으면 그것까지 같아야 하고(서버의 데이터 볼륨은 서버의 태그를 달고 있어 별도 볼륨과 구별된다),
+    식별 태그가 없는 계획(손으로 쓴 계획)에서 같은 종류의 후보가 둘 이상이면 어느 것이 이번 요청의 결과인지 알 수 없으므로 `None`(모름 → `UNKNOWN`)이다."""
+    spec_tag = spec.tags.get(SPEC_TAG)
+    found: list[str] = []
     try:
         for r in cloud.list_inventory([spec.kind]):
             if r.id in known:
                 continue
-            if r.id == spec.name and spec.name or r.tags.get("provision-id") == plan.plan_id:
-                return r.id
+            owner_tag = r.tags.get("provision-id")
+            if owner_tag is not None:                                   # 태그를 읽을 수 있으면 **계획 ID가 같을 때만** 이번 배포의 것이다(이름이 같아도 다른 배포의 자원은 인정하지 않는다)
+                if owner_tag == plan.plan_id and (spec_tag is None or r.tags.get(SPEC_TAG) == spec_tag):
+                    found.append(r.id)
+                continue
+            if spec.name and r.id == spec.name:                         # 태그를 못 읽는 환경에서만 이름으로 찾는다
+                found.append(r.id)
     except (CloudTimeout, CloudUnavailable):
         return None
-    return None
+    return found[0] if len(found) == 1 else None
 
 
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
