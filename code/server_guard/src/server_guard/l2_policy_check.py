@@ -71,9 +71,9 @@ def build_cases(s: Any, region: str, snapshot_id: str | None, probe_state: dict[
     ct, cw = s.client("cloudtrail"), s.client("cloudwatch")
     az = region_az(region)
     now = datetime.now(UTC)
-    probe = PROBE_USER
     uid = uuid.uuid4().hex[:16]                          # 실행마다 고유한 이름 — 같은 이름의 기존 자원이 있어도 건드리지 않는다(허용돼 버린 호출이 실제 자원을 바꾸는 것 방지)
     log_in, log_out, fn_name = f"{LOG_PREFIX}probe-{uid}", f"/aws/other/probe-{uid}", f"sg-policy-probe-fn-{uid}"
+    probe = f"sg-policy-probe-role-{uid}"               # '없는 역할' 조회 probe도 실행마다 고유한 이름(계정에 우연히 같은 이름의 역할이 있으면 "없음" 가정이 깨진다 — 정경님 리뷰 #50)
     state = probe_state if probe_state is not None else {}
     user = f"sg-policy-probe-user-{uid}"                 # 사용자 이름도 실행마다 고유 — 응답이 유실돼 생성 여부를 모를 때도 이 이름만 조회·삭제하면 된다
     state["user"] = user

@@ -16,7 +16,7 @@ from pathlib import Path
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .audit import AuditLog
-from .aws_session import region_az, result_suffix, session_from_env
+from .aws_session import ChangeNotConfirmed, region_az, require_change_confirmation, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .pipeline import Item, Pipeline, ScriptedChannel, messages_markdown
@@ -130,6 +130,8 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     ap.add_argument("--encrypted", action="store_true", help="시험 볼륨을 암호화해서 만든다(암호화된 스냅샷·복원 권한 확인용, 기본은 꺼짐)")
     a = ap.parse_args(argv)
     out = Path(a.out); out.mkdir(exist_ok=True)
+    if aws is None:                                      # 단독 실행: 실제 변경(시험 볼륨 생성·삭제)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다 — 정경님 리뷰 #50)
+        require_change_confirmation("[시연(l2_demo)] 시험 계정에 시험 볼륨 1개를 만들고(스냅샷에서 복원 검사) 그 볼륨을 지웁니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region
@@ -239,5 +241,5 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
 if __name__ == "__main__":
     try:
         main()
-    except DemoIncompleteError as exc:                      # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
+    except (DemoIncompleteError, ChangeNotConfirmed) as exc:                      # 단독 실행에서만 종료 코드로 바꾼다(실행기는 예외를 요약에 담는다)
         raise SystemExit(str(exc))

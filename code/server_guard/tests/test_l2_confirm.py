@@ -1,10 +1,10 @@
-"""실제 변경 시험(l2_idle·l2_leftovers)을 단독 실행할 때의 실행별 확인(DEC-006 ⑤, 자동 리뷰) — 가짜 입력·가짜 세션만 쓴다."""
+"""실제 변경 시험(l2_demo·l2_idle·l2_leftovers)을 단독 실행할 때의 실행별 확인(DEC-006 ⑤, 자동 리뷰) — 가짜 입력·가짜 세션만 쓴다."""
 import pytest
 
-from server_guard import l2_idle, l2_leftovers
+from server_guard import l2_demo, l2_idle, l2_leftovers
 from server_guard.aws_session import ChangeNotConfirmed, require_change_confirmation
 
-MODULES = [l2_idle, l2_leftovers]
+MODULES = [l2_demo, l2_idle, l2_leftovers]
 
 
 @pytest.mark.parametrize("answer", ["", "n", "N", "no", "아니오", "yy", " ", "예"])

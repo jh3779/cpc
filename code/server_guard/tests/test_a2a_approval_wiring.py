@@ -49,3 +49,11 @@ def test_the_parent_marks_itself_only_after_the_confirmation_and_the_policy_chec
     order = ["require_change_confirmation(", "l2_policy_check", "mark_verified_parent(", "asyncio.run(main_async"]
     idx = [body.index(x) for x in order]
     assert idx == sorted(idx), dict(zip(order, idx))
+
+
+def test_the_a2a_aws_run_is_refused_while_the_service_subprocess_cannot_get_a_session_and_before_any_prompt():
+    """정경님 리뷰: 하위 서비스 프로세스는 stdin이 없어 MFA 코드를 입력받을 수 없다(세션을 못 만든다). 사용자의 MFA 코드를 헛되이 쓰지 않도록 **어떤 질문보다 먼저** 중단한다."""
+    assert re.search(r"\nSUBPROCESS_SESSIONS_SUPPORTED = False\b", SRC)
+    body = _body("main")
+    assert "SUBPROCESS_SESSIONS_SUPPORTED" in body
+    assert body.index("SUBPROCESS_SESSIONS_SUPPORTED") < body.index("require_change_confirmation(") < body.index("session_from_env(")

@@ -231,3 +231,14 @@ def test_the_old_data_is_checked_after_the_last_retention_reread_so_a_race_canno
     """보호선은 **쓰기 직전**에 확인한다: 오래된 기록이 있는 그룹은 어느 경합 순서에서도 put 호출 자체가 없다."""
     src = inspect.getsource(l2_leftovers.run_retention)
     assert src.index("_retention_of(logs, r.id)") < src.index("_holds_only_recent_data") < src.index("put_retention_policy")
+
+
+# ---- 정경님 리뷰(#50): 로그 그룹마다 승인 요청 ID가 달라야 승인·감사 기록을 구분할 수 있다 ----
+def test_every_log_group_gets_its_own_approval_request_id():
+    logs = Logs(streams={})
+    lines, problems, audit, _ = run([lg("/a", None), lg("/b", None), lg("/c", None)], logs)
+    asked = [e["request_id"] for e in audit.entries if e["event"] == "owner_asked"]
+    issued = [e["request_id"] for e in audit.entries if e["event"] == "approval_issued"]
+    assert len(asked) == 3 and len(set(asked)) == 3 and asked == issued                       # 한 그룹의 요청·승인·실행 기록이 같은 ID로 묶이고 다른 그룹과 섞이지 않는다
+    executed = [e["request_id"] for e in audit.entries if e["event"] == "executed"]
+    assert sorted(executed) == sorted(asked)

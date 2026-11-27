@@ -18,6 +18,7 @@ import getpass
 import os
 import re
 import secrets
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
@@ -54,20 +55,22 @@ class RealCallNotApproved(RuntimeError):
     """실제 AWS 호출 승인이 없다(DEC-006) — MFA 코드를 묻거나 AWS를 부르기 전에 중단했다."""
 
 
-def mark_verified_parent(*, env: Any = None, pid: int | None = None) -> str:
-    """A2A 부모 프로세스가 **실행별 y/N 확인과 정책 검사를 통과한 뒤** 자식(서비스)에게 물려줄 증표를 만든다(`<자기 PID>:<일회용 토큰>`)."""
+def mark_verified_parent(*, env: Any = None, pid: int | None = None, now: float | None = None) -> str:
+    """A2A 부모 프로세스가 **실행별 y/N 확인과 정책 검사를 통과한 뒤** 자식(서비스)에게 물려줄 증표를 만든다(`<자기 PID>:<일회용 토큰>:<발급 시각(초)>`)."""
     env = os.environ if env is None else env
-    value = f"{os.getpid() if pid is None else pid}:{secrets.token_hex(8)}"
+    value = f"{os.getpid() if pid is None else pid}:{secrets.token_hex(8)}:{int(time.time() if now is None else now)}"
     env[ENV_A2A_PARENT] = value
     return value
 
 
-def require_verified_parent(*, env: Mapping[str, str] | None = None, ppid: int | None = None) -> None:
-    """A2A 서비스(`--serve`)는 **증표를 만든 부모가 직접 띄운 경우에만** 시작한다. 증표가 없거나 형식이 틀리거나 직접 부모가 증표의 PID가 아니면(셸에서 직접 실행, 증표만 복사) 세션·AWS 호출보다 먼저 거부한다(자동 리뷰 #50)."""
+def require_verified_parent(*, env: Mapping[str, str] | None = None, ppid: int | None = None, now: float | None = None) -> None:
+    """A2A 서비스(`--serve`)는 **증표를 만든 부모가 직접 띄운 경우에만** 시작한다. 증표가 없거나 형식이 틀리거나 직접 부모가 증표의 PID가 아니면(셸에서 직접 실행, 증표만 복사) 세션·AWS 호출보다 먼저 거부한다.
+    증표는 **역할 세션의 최대 시간(`MAX_SESSION_SECONDS`) 안에서만** 유효하다 — 승인한 부모가 끝난 뒤 그 PID가 재사용돼도 오래된 증표로는 시작하지 못한다(정경님 리뷰 #50)."""
     env = os.environ if env is None else env
     ppid = os.getppid() if ppid is None else ppid
-    m = re.fullmatch(r"([0-9]{1,10}):([0-9a-f]{16})", env.get(ENV_A2A_PARENT, ""))
-    if not m or int(m.group(1)) != ppid:
+    now = time.time() if now is None else now
+    m = re.fullmatch(r"([0-9]{1,10}):([0-9a-f]{16}):([0-9]{1,12})", env.get(ENV_A2A_PARENT, ""))
+    if not m or int(m.group(1)) != ppid or not (-60 <= now - int(m.group(3)) <= MAX_SESSION_SECONDS):
         raise RealCallNotApproved("A2A 서비스(--serve)는 직접 실행하지 않는다 — 확인(y/N)과 정책 검사를 마친 a2a_aws 실행이 띄운 경우에만 시작한다(DEC-006)")
 
 

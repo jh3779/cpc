@@ -73,6 +73,7 @@ TOTAL_VOLUME_CAP = 30
 PER_RUN_CAP = 3
 SERVICE_POLL = 0.5
 OBSERVE_INTERVAL = 0.25
+SUBPROCESS_SESSIONS_SUPPORTED = False             # 하위 서비스 프로세스(`--serve`)는 stdin이 없어 MFA 코드를 입력받을 수 없어 세션을 만들지 못한다(정경님 리뷰 #50). 임시 자격증명을 환경 변수·인자로 넘기지 않기로 했으므로, 서비스를 부모 프로세스 안으로 옮기는 구조 변경 전에는 A2A AWS 시험을 실행하지 않는다(후속)
 OWNED_REQUEST_IDS: set[str] = set()                 # 이번 프로세스가 만든 작업 ID(`cleanup-request-id` 태그 값) — 마지막 정리는 이 ID의 볼륨만 지운다(자동 리뷰 #50)
 OK_STATES = ("available", "deleting", "deleted")      # 복원이 available 에 도달한 뒤의 상태들(삭제는 우리 서비스만, available 이후에만 한다)
 
@@ -823,6 +824,8 @@ def main() -> None:
         return
     conds = [c for c in a.conds.split(",") if c]
     assert all(c in CONDS for c in conds), f"알 수 없는 조건: {conds}"
+    if not SUBPROCESS_SESSIONS_SUPPORTED:                       # 0) 어떤 질문(승인·y/N·MFA)보다 먼저 — 사용자의 MFA 코드를 헛되이 쓰지 않는다
+        raise SystemExit("A2A AWS 시험은 지금 실행할 수 없다 — 하위 서비스 프로세스가 MFA 코드를 입력받을 수 없어 세션을 만들지 못한다. 서비스를 부모 프로세스 안으로 옮기는 구조 변경 뒤에 다시 연다(PR #50 리뷰, 후속).")
     require_a2a_approval(approve=a.approve_a2a)                 # 1) A2A 별도 승인 — 없으면 MFA를 묻기 전에 중단
     os.environ[ENV_ALLOW_A2A] = "1"                             # 이 프로세스가 띄우는 서비스(`--serve`)도 같은 승인을 본다
     require_change_confirmation("[A2A 복원 시험(a2a_aws)] 시험 계정에 임시 볼륨을 최대 30개(실행 1회당 3개) 만들고 이번 실행이 만든 볼륨만 지웁니다(실제 변경). 이 시험은 L2 실행기와 별개입니다.")   # 2) 실행마다 y/N

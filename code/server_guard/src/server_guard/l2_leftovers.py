@@ -74,11 +74,11 @@ def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: An
     (기록 줄, 문제 목록)을 돌려준다 — 설정 실패·확인값이 7이 아닌 것은 문제로 모은다. 이 함수는 예외를 내지 않는다."""
     lines: list[str] = []
     problems: list[str] = []
-    for r in groups:
+    for n, r in enumerate(groups, 1):
         if r.retention_days is not None:
             lines.append(f"{r.id}: 보존 기간 {r.retention_days}일이 이미 있어 변경하지 않음(줄이면 오래된 기록이 삭제된다)")
             continue
-        req = ApprovalRequest("req-ret-1", r.id, "set_retention_7d", "log_group_without_retention", (("retention_days", None),),
+        req = ApprovalRequest(f"req-ret-{n}", r.id, "set_retention_7d", "log_group_without_retention", (("retention_days", None),),
                               True, "해당 없음", clock.now(), clock.now() + timedelta(hours=3), False)
         audit.append("owner_asked", request_id=req.request_id, resource_id=r.id, code="set_retention_7d")
         chan.script[r.id] = (0, "approve", "owner"); chan.ask(req)
