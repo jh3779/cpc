@@ -63,6 +63,23 @@ class Snapshot(Resource):
 
 
 @dataclass
+class DbInstance(Resource):
+    """S0 5절: engine·instance_class·allocated_storage_gb는 허용값이 정해져 있다(gate.py에서 검사).
+    master_password 필드는 의도적으로 없다 — 관리형 비밀(ManageMasterUserPassword)로 만들고 어디에도 남기지 않는다."""
+    engine: str = ""  # postgres | mysql
+    instance_class: str = "db.t3.micro"
+    allocated_storage_gb: int = 20
+    publicly_accessible: bool = False
+    storage_encrypted: bool = True
+    multi_az: bool = False
+    state: str = "available"
+    security_group_ids: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.kind = "db_instance"
+
+
+@dataclass
 class LogGroup(Resource):
     retention_days: int | None = None  # None = 만료 없음
     stored_bytes: int = 0
@@ -118,7 +135,7 @@ class Function(Resource):
 @dataclass(frozen=True)
 class Event:
     time: datetime
-    name: str  # RunInstances, CreateVolume, CreateLogGroup, CreateRole, CreateSnapshot ...
+    name: str  # RunInstances, CreateVolume, CreateLogGroup, CreateRole, CreateSnapshot, CreateDBInstance ...
     resource_id: str
     actor: str
 
@@ -133,7 +150,7 @@ class RestoreCheck:
 @dataclass
 class ResourceSpec:
     """생성 요청 한 건. 시작 단계 템플릿(provision.py)이 만들고 CloudPort.create가 받는다.
-    kind: instance | volume | log_group | role | function. tags는 생성과 동시에 붙는다(나중에 붙이지 않는다)."""
+    kind: instance | volume | log_group | role | function | db_instance. tags는 생성과 동시에 붙는다(나중에 붙이지 않는다)."""
     kind: str
     name: str = ""
     tags: dict[str, str] = field(default_factory=dict)
