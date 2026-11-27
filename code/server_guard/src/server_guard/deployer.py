@@ -18,7 +18,7 @@ from typing import Any, Callable
 from .audit import AuditLog
 from .designer import DesignResult, design_to_plan
 from .gate import Approval, Ledger
-from .provision import (CreateIntentLog, FileIntentLog, IntentLogCorrupt, ProvisionPlan, ProvisionPolicy, ProvisionResult, ResumeResult, execute_provision, format_provision_request,
+from .provision import (CreateIntentLog, FileIntentLog, IntentLogCorrupt, ProvisionPlan, ProvisionPolicy, ProvisionResult, ResumeResult, confirm_not_created, execute_provision, format_provision_request,
                         plan_digest, resume_provision)
 
 REASON_AUDIT_LIMIT = 300            # 감사 기록에 남기는 LLM 설명의 최대 길이(승인 메시지·계획에는 싣지 않는다)

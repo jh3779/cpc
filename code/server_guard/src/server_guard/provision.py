@@ -612,6 +612,10 @@ class CreateIntentLog:
     def failed(self, plan_id: str, index: int) -> None:
         self._set(plan_id, index, "failed")
 
+    def confirm_failed(self, plan_id: str, index: int, confirmed_by: str, confirmed_at: str) -> None:
+        """**사람이** 콘솔에서 확인한 뒤 이 자원은 만들어지지 않았다고 확정한다(누가·언제를 기록에 남긴다)."""
+        self._set(plan_id, index, "failed", confirmed_by=confirmed_by, confirmed_at=confirmed_at)
+
     def finish(self, plan_id: str) -> None:
         """배포가 **확정됐다**(모든 자원이 확인·판정됐거나 확실히 만들어지지 않았다). 이 전까지 시작한 배포는 "진행 중"이라 새 배포를 막는다."""
         self._set(plan_id, -1, "finished")
@@ -763,6 +767,9 @@ class FileIntentLog(CreateIntentLog):
     def finish(self, plan_id: str) -> None:
         self._mutating(super().finish, plan_id)
 
+    def confirm_failed(self, plan_id: str, index: int, confirmed_by: str, confirmed_at: str) -> None:
+        self._mutating(super().confirm_failed, plan_id, index, confirmed_by, confirmed_at)
+
 
 @dataclass
 class ResumeResult:
@@ -782,8 +789,9 @@ def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now:
     """프로세스가 중간에 죽은 뒤 **확정만** 한다: 의도만 남은 자원은 클라우드를 읽어 **이 배포의 계획 ID 태그**가 붙은 자원이 있는지 보고, 있으면(또는 `created`로 남아 있으면) **저장해 둔 사양으로
     생성 뒤 재확인을 다시 한다** — 재확인을 통과해야 `verified`로 적는다(이탈은 `DEVIATION`, 읽지 못하면 `UNKNOWN`). 새로 만들지 않는다.
     남은(만들어지지 않은) 자원은 이 함수가 만들지 않는다 — 이미 쓰인 승인으로 같은 계획을 다시 만들면 만들어진 자원이 중복되므로, 필요하면 새 배포·새 승인으로 한다.
-    **목록 조회는 늦게 반영될 수 있다**(자동 리뷰): 의도를 적은 지 `settle`(기본 10분) 안이면 목록을 `polls`번까지 다시 읽고, 그래도 안 보이면 **"없음"으로 확정하지 않고 `UNKNOWN`**으로 둔다(실패로 확정하면
-    나중에 보이는 처음 자원과 새 배포의 자원이 두 벌이 된다). 창이 지난 뒤에 읽어도 안 보이면 그때 만들어지지 않은 것으로 확정한다. 모든 자원이 확정되면 배포를 끝낸 것으로 적는다(`finish`)."""
+    **목록 조회는 늦게 반영될 수 있다**(자동 리뷰): 의도를 적은 지 `settle`(기본 10분) 안이면 목록을 `polls`번까지 다시 읽는다(창은 **재조회 횟수만** 정한다 — 근거 없는 가정이라 판정에 쓰지 않는다).
+    그래도 안 보이면 **시간이 얼마나 지났든 "없음"으로 확정하지 않고 `UNKNOWN`**으로 둔다(실패로 확정하면 나중에 보이는 처음 자원과 새 배포의 자원이 두 벌이 된다). 미생성 확정은 **사람이
+    콘솔에서 확인한 뒤 `confirm_not_created`**로만 한다. 모든 자원이 확정되면 배포를 끝낸 것으로 적는다(`finish`)."""
     now = _aware(now if now is not None else datetime.now(timezone.utc))
     head = intents._entry(plan_id, -1)
     if head is None:
@@ -817,13 +825,9 @@ def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now:
             if mine is not None:
                 intents.created(plan_id, i, mine.id)
                 e = intents._entry(plan_id, i) or e
-            elif tagless or not listed or young:
-                unknown.append(i)                                           # 태그 없이 이름만 같음 / 목록을 못 읽음 / 일관성 창 안에서 안 보임: 만들어지지 않았다고 단정하지 않는다
-                continue
             else:
-                intents.failed(plan_id, i)                                  # 창이 지난 뒤에 읽어도 없다 → **만들어지지 않았음을 확인**했다 → 확정(이 기록이 새 배포를 계속 막지 않게)
-                missing.append(i)
-                continue
+                unknown.append(i)                                           # 안 보인다 ≠ 만들어지지 않았다(목록은 늦거나 누락될 수 있고, 일관성 창 10분은 근거 없는 가정이다) — 시간이 얼마나 지났든 빈 목록만으로 `failed`로 확정하지 않는다.
+                continue                                                    # 사람이 콘솔에서 확인한 뒤 `confirm_not_created`로 확정할 때까지 새 배포를 막는다(자동 리뷰 #53 10차)
         rid = e["resource_id"]
         if e["phase"] == "created":                                         # 반영은 알지만 재확인 전(죽은 뒤) → 저장해 둔 사양으로 다시 확인한다
             if "params" not in e:
@@ -849,6 +853,22 @@ def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now:
     if not unknown:
         intents.finish(plan_id)                                             # 모든 자원이 확정됐다 → 진행 중이 아니다(새 배포를 막지 않는다)
     return ResumeResult(status, created, missing, unknown, deviations)
+
+
+def confirm_not_created(intents: CreateIntentLog, *, plan_id: str, confirmed_by: str, at: datetime | None = None) -> list[int]:
+    """**사람이 클라우드 콘솔에서 확인한 뒤** 의도만 남은 자원(`intent`)이 만들어지지 않았다고 확정한다(누가·언제를 기록에 남김). 돌려주는 값은 확정한 자원 인덱스.
+    - `confirmed_by`가 비면 `ValueError`(아무것도 바꾸지 않는다). 이름 없는 확정은 허용하지 않는다.
+    - **이미 만들어진 것을 아는(`created`) 자원은 건드리지 않는다** — 그 자원은 재확인(`resume_provision`)으로만 확정한다. 남은 것이 없을 때만 배포를 끝낸 것으로 적는다.
+    - 확정한 뒤에 그 자원이 목록에 나타나도 다시 보지 않는다 — 확인은 사람의 책임이다(그래서 콘솔 확인 뒤에만 호출한다)."""
+    if not isinstance(confirmed_by, str) or not confirmed_by.strip():
+        raise ValueError("미생성 확정에는 확인한 사람의 이름이 필요하다")
+    stamp = (at if at is not None else datetime.now(timezone.utc)).isoformat()
+    done = [e["index"] for e in intents.to_list() if e["plan_id"] == plan_id and e["phase"] == "intent"]
+    for index in done:
+        intents.confirm_failed(plan_id, index, confirmed_by.strip(), stamp)
+    if intents.has(plan_id) and not any(e["plan_id"] == plan_id and e["phase"] in ("intent", "created") for e in intents.to_list()):
+        intents.finish(plan_id)
+    return done
 
 
 def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str], before: set[str] | None) -> str | None:
