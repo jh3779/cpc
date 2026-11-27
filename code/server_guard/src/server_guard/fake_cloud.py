@@ -7,7 +7,8 @@ from typing import Any, Iterable
 
 from .clock import SimClock
 from .model import (
-    DbInstance, Event, Function, Instance, LogGroup, Resource, ResourceSpec, RestoreCheck, Role, Snapshot, Volume,
+    DbInstance, DbSnapshot, Event, Function, Instance, LogGroup, Resource, ResourceSpec, RestoreCheck, Role, Snapshot,
+    Volume,
 )
 from .port import AlreadyExists, NotFound, NotSupported, ResourceInUse
 
@@ -134,6 +135,19 @@ class FakeCloud:
         self._event("CreateSnapshot", sid, created_by, created)
         return sid
 
+    def seed_db_snapshot(
+        self, db_instance_id: str, age: timedelta, tags: dict[str, str] | None = None, created_by: str = "human",
+    ) -> str:
+        self._must(db_instance_id)
+        sid = self._new_id("dbsnap")
+        created = self.clock.now() - age
+        self._resources[sid] = DbSnapshot(
+            id=sid, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            db_instance_id=db_instance_id, state="available",
+        )
+        self._event("CreateDBSnapshot", sid, created_by, created)
+        return sid
+
     def add_function(
         self, name: str, url_auth: str | None = None, reserved_concurrency: int | None = None,
         description: str = "", tags: dict[str, str] | None = None, created_by: str = "human",
@@ -256,6 +270,50 @@ class FakeCloud:
             return RestoreCheck("FAILED", "content", "manifest_mismatch")
         return RestoreCheck("SUCCEEDED", "content")
 
+    def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str:
+        db = self._must(db_instance_id)
+        if not isinstance(db, DbInstance):
+            raise NotSupported("db_instance만 스냅샷을 만들 수 있다")
+        sid = self._new_id("dbsnap")
+        self._resources[sid] = DbSnapshot(
+            id=sid, tags=dict(tags or {}), created_at=self.clock.now(), created_by="agent",
+            db_instance_id=db_instance_id, state="pending",
+        )
+        self._event("CreateDBSnapshot", sid, "agent")
+
+        def finish() -> None:
+            current = self._resources.get(sid)
+            if isinstance(current, DbSnapshot):
+                current.state = "available"
+
+        self.clock.call_after(self.snapshot_delay, finish)
+        return sid
+
+    def list_db_snapshots(self, db_instance_id: str | None = None) -> list[DbSnapshot]:
+        return [
+            copy.deepcopy(r) for r in self._resources.values()
+            if isinstance(r, DbSnapshot) and (db_instance_id is None or r.db_instance_id == db_instance_id)
+        ]
+
+    def start_db_restore_check(self, snapshot_id: str) -> str:
+        self._must(snapshot_id)
+        tid = self._new_id("dbtask")
+        self._tasks[tid] = (snapshot_id, self.clock.now() + self.restore_delay)
+        return tid
+
+    def db_restore_check_status(self, task_id: str) -> RestoreCheck:
+        if task_id not in self._tasks:
+            raise NotFound(task_id)
+        snapshot_id, ready_at = self._tasks[task_id]
+        if self.clock.now() < ready_at:
+            return RestoreCheck("RUNNING", "shallow")
+        snap = self._resources.get(snapshot_id)
+        if not isinstance(snap, DbSnapshot):
+            return RestoreCheck("FAILED", "shallow", "snapshot_missing")
+        if snap.state != "available":
+            return RestoreCheck("FAILED", "shallow", f"snapshot_{snap.state}")
+        return RestoreCheck("SUCCEEDED", "shallow")
+
     def delete(self, resource_id: str) -> None:
         res = self._must(resource_id)
         if isinstance(res, Volume) and res.state == "in-use":
@@ -271,7 +329,8 @@ class FakeCloud:
                         vol.state, vol.attached_to = "available", None
         del self._resources[resource_id]
         names = {"instance": "TerminateInstances", "volume": "DeleteVolume", "snapshot": "DeleteSnapshot",
-                 "log_group": "DeleteLogGroup", "role": "DeleteRole", "db_instance": "DeleteDBInstance"}
+                 "log_group": "DeleteLogGroup", "role": "DeleteRole", "db_instance": "DeleteDBInstance",
+                 "db_snapshot": "DeleteDBSnapshot"}
         self._event(names.get(res.kind, "Delete"), resource_id, "agent")
 
     def create(self, spec: ResourceSpec) -> str:
