@@ -29,6 +29,7 @@ class FakeBackend:
     def volume(self, tags): return self.fake.add_volume(tags=tags, data_manifest=MANIFEST)
     def log_group(self, name): return self.fake.add_log_group(name)
     def role(self, name, tags): return self.fake.add_role(name, tags=tags)
+    def db_instance(self, name, tags): return self.fake.add_db_instance(name, tags=tags)
     def settle(self): self.clock.advance(timedelta(minutes=30))
 
 
@@ -61,6 +62,14 @@ class MotoBackend:
                              Tags=[{"Key": k, "Value": v} for k, v in tags.items()])
         return name
 
+    def db_instance(self, name, tags):
+        kw = {"DBInstanceIdentifier": name, "Engine": "postgres", "DBInstanceClass": "db.t3.micro",
+              "AllocatedStorage": 20, "MasterUsername": "app_admin", "ManageMasterUserPassword": True}
+        if tags:
+            kw["Tags"] = [{"Key": k, "Value": v} for k, v in tags.items()]
+        self.cloud.rds.create_db_instance(**kw)
+        return name
+
     def settle(self): pass
 
 
@@ -86,19 +95,29 @@ def test_moto_is_active_so_no_real_aws_is_ever_called():
 def test_inventory_shapes_match(backend):
     i, v = backend.instance({"env": "test"}), backend.volume({"env": "test"})
     lg, role = backend.log_group("/aws/lambda/fn"), backend.role("fn-role", {"created-for": "fn"})
+    db = backend.db_instance("sg-eval-db", {"env": "test"})
     inv = {r.id: r for r in backend.cloud.list_inventory()}
     assert inv[i].kind == "instance" and inv[i].state == "running" and inv[i].tags["env"] == "test"
     assert inv[v].kind == "volume" and inv[v].state == "available" and inv[v].tags["env"] == "test"
     assert inv[lg].kind == "log_group" and inv[lg].retention_days is None      # 보존 기간 없음 = 만료 없음
     assert inv[role].kind == "role" and inv[role].tags["created-for"] == "fn"
+    assert (inv[db].kind == "db_instance" and inv[db].engine == "postgres"
+            and inv[db].tags["env"] == "test" and inv[db].publicly_accessible is False)
     assert {r.id for r in backend.cloud.list_inventory(["volume"])} >= {v} and i not in {
         r.id for r in backend.cloud.list_inventory(["volume"])}
 
 
 def test_get_missing_raises_not_found(backend):
-    for rid in ("i-00000000", "vol-00000000", "snap-00000000", "/aws/lambda/none", "no-such-role"):
+    for rid in ("i-00000000", "vol-00000000", "snap-00000000", "/aws/lambda/none", "no-such-role",
+                "sg-no-such-db"):
         with pytest.raises(NotFound):
             backend.cloud.get(rid)
+
+
+def test_db_instance_tag_roundtrip(backend):
+    db = backend.db_instance("sg-tag-db", {"env": "test"})
+    backend.cloud.set_tag(db, "cleanup-status", "candidate")
+    assert backend.cloud.get(db).tags["cleanup-status"] == "candidate"
 
 
 def test_stop_start_and_tag_roundtrip(backend):
@@ -122,7 +141,8 @@ def test_snapshot_then_shallow_or_content_restore_check_succeeds(backend):
 
 def test_delete_each_kind(backend):
     v, lg, role = backend.volume({}), backend.log_group("/aws/lambda/x"), backend.role("x-role", {})
-    for rid in (v, lg, role):
+    db = backend.db_instance("sg-delete-db", {})
+    for rid in (v, lg, role, db):
         backend.cloud.delete(rid)
         with pytest.raises(NotFound):
             backend.cloud.get(rid)
