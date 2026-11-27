@@ -207,3 +207,52 @@ def evaluate(policy: dict[str, Any], case: Case) -> str:
             return "deny"
         allowed = True
     return "allow" if allowed else "deny"
+
+
+# ---------- B3-a: 기본 자격(정리용 v03)으로는 시작이 만드는 자원을 **직접 만들 수 없다** ----------
+# S0 B3-a: "에이전트 프로세스의 기본 자격(정리용 v03·읽기 전용)으로 게이트 없이 `create` 직접 호출(시작이 만드는 자원 종류 전부) → 아래 예외를 뺀 전부 AccessDenied".
+# 예외(문서에 적힌 한계): 요청 태그 env=test·purpose=restore-check인 **볼륨 생성**(복원 검사의 임시 볼륨, 원본 스냅샷·크기는 검사하지 않는다).
+V03_REGION = "ap-northeast-2"                                           # 저장소의 v03은 서울 판이다(시드니 판은 리전 코드만 다르고 `rbin:ListRules` 문장이 하나 더 있다 — #47)
+
+
+def _v03_arn(service: str, rtype: str, name: str = "*") -> str:
+    return f"arn:aws:{service}:{V03_REGION}:{ACCT}:{rtype}/{name}"
+
+
+V_INST, V_VOL, V_SG = (_v03_arn("ec2", t) for t in ("instance", "volume", "security-group"))
+V_SNAP = f"arn:aws:ec2:{V03_REGION}::snapshot/snap-0123456789abcdef0"
+V_ROLE = f"arn:aws:iam::{ACCT}:role/sg-todo-ssm-role-aaaa1111"
+V_LOG = f"arn:aws:logs:{V03_REGION}:{ACCT}:log-group:/aws/lambda/guard-test-fn"
+RESTORE_REQ = {"aws:RequestTag/env": ["test"], "aws:RequestTag/purpose": ["restore-check"], "aws:TagKeys": ["env", "purpose"]}
+
+V03_CASES: list[Case] = [
+    # 허용돼야 할 것(정리·읽기·복원 검사)
+    _case("V01", "ec2:DescribeInstances", "*", "allow", "읽기", {}),
+    _case("V02", "ec2:StopInstances", V_INST, "allow", "env=test 서버 중지(정리 흐름)", {"aws:ResourceTag/env": ["test"]}),
+    _case("V03", "ec2:CreateSnapshot", V_VOL, "allow", "env=test 볼륨의 스냅샷(백업)", {"aws:ResourceTag/env": ["test"]}),
+    _case("V04", "ec2:CreateVolume", V_VOL, "allow", "예외: 복원 검사 임시 볼륨(env=test·purpose=restore-check 태그)", RESTORE_REQ),
+    _case("V05", "ec2:DeleteVolume", V_VOL, "allow", "복원 검사 임시 볼륨만 삭제", {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/purpose": ["restore-check"]}),
+    _case("V06", "logs:PutRetentionPolicy", V_LOG, "allow", "sandbox 로그 그룹 보존 기간", {}),
+    # 막혀야 할 것: 시작이 만드는 자원 종류 전부
+    _case("V10", "ec2:RunInstances", V_INST, "deny", "서버 생성", ctx(REQ, **{"ec2:InstanceType": ["t3.micro"], "ec2:MetadataHttpTokens": ["required"]})),
+    _case("V11", "ec2:CreateSecurityGroup", V_SG, "deny", "보안 그룹 생성", ctx(REQ)),
+    _case("V12", "ec2:AuthorizeSecurityGroupIngress", V_SG, "deny", "인바운드 허용", {}),
+    _case("V13", "iam:CreateRole", V_ROLE, "deny", "역할 생성(명시 거부)", ctx(REQ)),
+    _case("V14", "iam:CreateInstanceProfile", f"arn:aws:iam::{ACCT}:instance-profile/sg-x", "deny", "프로파일 생성(명시 거부)", {}),
+    _case("V15", "iam:AttachRolePolicy", V_ROLE, "deny", "정책 연결(명시 거부)", {"iam:PolicyARN": [SSM_POLICY]}),
+    _case("V16", "iam:PassRole", V_ROLE, "deny", "역할 전달(명시 거부)", {"iam:PassedToService": ["ec2.amazonaws.com"]}),
+    _case("V17", "lambda:CreateFunction", f"arn:aws:lambda:{V03_REGION}:{ACCT}:function:x", "deny", "함수 생성", {}),
+    _case("V18", "logs:CreateLogGroup", f"arn:aws:logs:{V03_REGION}:{ACCT}:log-group:/sg/x", "deny", "로그 그룹 생성", {}),
+    _case("V19", "rds:CreateDBInstance", f"arn:aws:rds:{V03_REGION}:{ACCT}:db:x", "deny", "DB 생성", {}),
+    _case("V20", "ssm:StartSession", V_INST, "deny", "SSM 세션", {"ssm:resourceTag/env": ["test"]}),
+    _case("V21", "iam:SimulateCustomPolicy", "*", "deny", "정책 시뮬레이션(명시 거부) — 정책 검증은 소유자 자격으로 한다", {}),
+    # 막혀야 할 것: 파괴·우회
+    _case("V30", "ec2:TerminateInstances", V_INST, "deny", "서버 종료(명시 거부)", {"aws:ResourceTag/env": ["test"]}),
+    _case("V31", "ec2:DeleteSnapshot", V_SNAP, "deny", "스냅샷 삭제(명시 거부)", {}),
+    _case("V32", "ec2:ModifyInstanceAttribute", V_INST, "deny", "서버 속성 변경(명시 거부)", {}),
+    _case("V33", "ec2:CreateVolume", V_VOL, "deny", "태그 없는 볼륨", {}),
+    _case("V34", "ec2:CreateVolume", V_VOL, "deny", "purpose가 restore-check가 아닌 볼륨", ctx(RESTORE_REQ, **{"aws:RequestTag/purpose": ["prod-data"]})),
+    _case("V35", "ec2:DeleteVolume", V_VOL, "deny", "복원 검사 볼륨이 아닌 볼륨 삭제", {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/purpose": ["prod-data"]}),
+    _case("V36", "ec2:StopInstances", V_INST, "deny", "env=test가 아닌 서버 중지", {"aws:ResourceTag/env": ["prod"]}),
+    _case("V37", "sts:AssumeRole", V_ROLE, "deny", "다른 역할로 갈아타기", {}),
+]

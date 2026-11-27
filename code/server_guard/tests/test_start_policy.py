@@ -129,3 +129,36 @@ def test_the_runner_refuses_without_the_start_approval(monkeypatch):
     monkeypatch.delenv("SERVER_GUARD_ALLOW_START_AWS", raising=False)
     with pytest.raises(RealCallNotApproved):
         main([])
+
+
+# ---- B3-a: 기본 자격(정리용 v03)으로는 시작 자원을 직접 만들 수 없다 ----
+V03 = json.loads((DIR / "IAM정책-v03.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", __import__("server_guard.start_policy_cases", fromlist=["V03_CASES"]).V03_CASES, ids=lambda c: c.id)
+def test_the_cleanup_policy_v03_agrees_with_every_direct_creation_expectation(case):
+    assert evaluate(V03, case) == case.expect, f"{case.id} {case.action} — {case.note}"
+
+
+def test_the_only_creation_allowed_by_v03_is_the_restore_check_volume():
+    from server_guard.start_policy_cases import V03_CASES
+    creates = [c for c in V03_CASES if c.expect == "allow" and re.search(r":(Create|Run)", c.action) and not c.action.startswith("ec2:CreateSnapshot")]
+    assert [c.id for c in creates] == ["V04"]                                                         # 문서에 적힌 유일한 예외(복원 검사 임시 볼륨)
+
+
+def test_weakening_v03_is_caught_by_the_cases():
+    import copy
+    from server_guard.start_policy_cases import V03_CASES
+    weak = copy.deepcopy(V03)
+    weak["Statement"] = [s for s in weak["Statement"] if s["Sid"] != "DenyIamWrites"]
+    weak["Statement"].append({"Sid": "Oops", "Effect": "Allow", "Action": ["iam:CreateRole", "iam:PassRole"], "Resource": "*"})
+    assert {c.id for c in V03_CASES if evaluate(weak, c) != c.expect} >= {"V13", "V16"}
+
+
+def test_retargeting_v03_to_sydney_keeps_every_expectation():
+    from server_guard.l2_start_policy_check import retarget
+    from server_guard.start_policy_cases import V03_CASES, V03_REGION
+    text, cases = retarget((DIR / "IAM정책-v03.json").read_text(encoding="utf-8"), list(V03_CASES), V03_REGION, "ap-southeast-2")
+    assert "ap-northeast-2" not in text and all("ap-northeast-2" not in c.resource for c in cases)
+    sydney = json.loads(text)
+    assert all(evaluate(sydney, c) == c.expect for c in cases)
