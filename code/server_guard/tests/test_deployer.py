@@ -526,7 +526,7 @@ def _prepared(world: World, run_id="aaaa1111"):
 
 def _run(world: World, dep, appr, cloud, intents):
     return run_deployment(dep, cloud=cloud, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, now=world.clock.now(),
-                          policy_version=world.policy_version, approvers=world.approvers, intents=intents)
+                          policy_version=world.policy_version, approvers=world.approvers, intents=intents, clock=world.clock.now)   # 의도 시각도 모의 시계로(재시작 시험의 `now`와 같은 시간축)
 
 
 def _restored(intents):
@@ -1012,3 +1012,41 @@ def test_after_the_consistency_window_an_empty_list_settles_as_not_created(world
     old = world.clock.now() + timedelta(hours=1)
     out = recover_deployments(_file_log(path), cloud=world.cloud, now=old, sleep=lambda s: None)
     assert out[dep.plan.plan_id].status == "NOT_CREATED" and _file_log(path).unresolved() == []
+
+
+# ---- 자동 리뷰(#53 8차): 의도 시각은 **자원마다 실제 호출 직전**에 적는다(긴 배포의 뒤쪽 자원이 오래된 요청으로 오인되지 않게) ----
+class Tick:
+    """호출할 때마다 6분씩 흐르는 시계(긴 배포 — 자원 하나를 만드는 데 몇 분이 걸린다)."""
+    def __init__(self, start):
+        self.t, self.start = start, start
+
+    def __call__(self):
+        from datetime import timedelta as td
+        self.t = self.t + td(minutes=6)
+        return self.t
+
+
+def test_each_intent_records_its_own_call_time_not_the_time_the_deployment_started(world: World, tmp_path):
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    clock = Tick(world.clock.now())
+    out = run_deployment(dep, cloud=world.cloud, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, now=world.clock.now(),
+                         policy_version=world.policy_version, approvers=world.approvers, intents=_file_log(path), clock=clock)
+    assert out.status == "CREATED"
+    ats = [e["at"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] >= 0]                 # 자원 항목만(시작 항목 제외)
+    assert len(ats) == 2 and ats[0] != ats[1] and ats == sorted(ats)                         # 게이트 시각 하나가 아니라 호출 직전마다 다르다
+
+
+def test_a_late_resource_of_a_long_deployment_is_not_mistaken_for_an_old_request(world: World, tmp_path):
+    """게이트 시각을 모든 자원에 적으면, 두 번째 자원을 만들 때쯤엔 이미 창(10분)이 지난 요청처럼 보여 목록이 늦은 것을 '없음'으로 확정해 버린다."""
+    from server_guard.deployer import resume_deployment
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    t0 = world.clock.now()
+    clock = Tick(t0)
+    with pytest.raises(Crash):                                                               # 서버(첫 자원)는 만들어졌고 두 번째 자원의 요청을 보내기 전에 죽는다
+        run_deployment(dep, cloud=CrashingCloud(world.cloud, at=2, mode="before"), ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, now=t0,
+                       policy_version=world.policy_version, approvers=world.approvers, intents=_file_log(path), clock=clock)
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=t0 + timedelta(minutes=13), sleep=lambda s: None)
+    # 두 번째 자원의 의도는 t0+12분, 지금은 t0+13분 → 1분밖에 안 됐다: 창 안이므로 "없음"으로 확정하지 않는다
+    assert res.status == "UNKNOWN" and res.unknown == [1]

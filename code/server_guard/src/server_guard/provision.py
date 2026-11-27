@@ -901,10 +901,11 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
 def execute_provision(
     *, cloud: Any, ledger: Ledger, audit: AuditLog, approval: Approval | None, plan: ProvisionPlan, now: datetime,
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
-    profile: Any = None, design: Any = None, intents: CreateIntentLog | None = None,
+    profile: Any = None, design: Any = None, intents: CreateIntentLog | None = None, clock: Callable[[], datetime] | None = None,
 ) -> ProvisionResult:
     """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다. 실행 직전에 내용 지문을 다시 계산해 승인과 맞춘다.
     입구에서 계획·프로필·설계서를 **복사본으로 고정**하고, 지문 검사·정책 검사·개수 계산·실제 생성 모두 그 복사본만 쓴다(검사한 것과 만든 것이 같아야 한다).
+    `clock`(기본: 실제 현재 시각)은 **자원마다 호출 직전의 시각**을 의도 기록에 적는 데 쓴다 — 게이트 시각 하나를 모든 자원에 적으면 오래 걸리는 배포의 뒤쪽 자원이 생성 직후에도 오래된 요청으로 보인다.
     `intents`를 주면 생성 호출 **전에** 의도를 먼저 적는다 — 프로세스가 죽은 뒤 `resume_provision`이 기록과 클라우드를 대조해 확정한다(S0 C2)."""
     if approval is None:                                                # 승인이 없다는 것이 가장 근본적인 이유 — 복사 가능 여부보다 먼저 거부한다(복사도 하지 않는다)
         d = _deny("no_approval")
@@ -936,7 +937,7 @@ def execute_provision(
     deviations: list[str] = []
     for index, spec in enumerate(plan.specs):
         if intents is not None:
-            intents.record(plan.plan_id, index, spec, now)                          # 호출 **전에** 적는다(호출 직후 죽어도 무엇을 만들려 했는지·재확인할 사양이 남는다)
+            intents.record(plan.plan_id, index, spec, clock() if clock is not None else datetime.now(timezone.utc))                          # 호출 **전에** 적는다(호출 직후 죽어도 무엇을 만들려 했는지·재확인할 사양이 남는다)
         try:
             new_id = cloud.create(spec)
         except CloudTimeout:                                # 반영됐는지 모른다 → 다시 조회해 확인

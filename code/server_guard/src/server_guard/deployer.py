@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from .audit import AuditLog
 from .designer import DesignResult, design_to_plan
@@ -83,13 +83,13 @@ def make_approval(deployment: Deployment, *, request_id: str, approver: str, pol
 
 def run_deployment(deployment: Deployment, *, cloud: Any, ledger: Ledger, audit: AuditLog, approval: Approval | None, now: datetime,
                    policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
-                   intents: CreateIntentLog | None = None) -> ProvisionResult:
+                   intents: CreateIntentLog | None = None, clock: Callable[[], datetime] | None = None) -> ProvisionResult:
     """승인을 받은 배포를 실행한다. 게이트가 승인(지문 포함)·계획 규칙·한도를 다시 검사하고, 만든 뒤 값을 재확인한다.
     기본 정책은 DB·보안 그룹·인스턴스 프로파일을 아직 받지 않는다(`kind_not_supported`) — 어댑터가 준비되면 `ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 연다.
     `intents`(생성 의도 기록)를 주면 게이트 허용 뒤 첫 생성 전에 **검사와 시작 등록을 한 번에(`claim`)** 하고(이미 시작한 계획·확정 못 한 이전 배포가 있으면 `HELD`), 호출 전에 의도를 적는다. 프로세스가 중간에 죽으면 기록을 저장해 두었다가 `resume_deployment`로 확정한다."""
     return execute_provision(cloud=cloud, ledger=ledger, audit=audit, approval=approval, plan=deployment.plan, now=now,
                              policy_version=policy_version, approvers=approvers, policy=policy, profile=deployment.profile,
-                             design=deployment.design, intents=intents)
+                             design=deployment.design, intents=intents, clock=clock)
 
 
 def recover_deployments(intents: CreateIntentLog, *, cloud: Any, **kw: Any) -> dict[str, ResumeResult]:
