@@ -630,6 +630,11 @@ class CreateIntentLog:
         """배포가 **확정됐다**(모든 자원이 확인·판정됐거나 확실히 만들어지지 않았다). 이 전까지 시작한 배포는 "진행 중"이라 새 배포를 막는다."""
         self._set(plan_id, -1, "finished")
 
+    @contextlib.contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """이 안에서는 **다른 실행이 이 기록을 바꾸지 못한다**(복구가 클라우드를 읽고 결과를 적는 동안 사람의 미생성 확정·새 배포 시작이 끼어들지 못하게). 메모리 기록은 하나의 실행만 쓰므로 아무 일도 하지 않는다."""
+        yield
+
     def has(self, plan_id: str) -> bool:
         """이 계획의 기록이 있는가(시작했다면 같은 계획·같은 승인으로 다시 실행하지 않는다)."""
         return any(e["plan_id"] == plan_id for e in self.entries)
@@ -694,6 +699,14 @@ class FileIntentLog(CreateIntentLog):
                 self._held = False
         finally:
             os.close(fd)                                                        # 닫으면 잠금이 풀린다
+
+    @contextlib.contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """파일 잠금을 **끝까지 쥔다**: 안에서 하는 읽기·바꾸기는 모두 이 잠금 안에서 일어나고(재진입), 다른 프로세스의 확정·시작 등록·복구는 이 블록이 끝날 때까지 기다린다.
+        복구가 클라우드를 읽고 `created`를 적기 전에 사람의 미생성 확정이 끼어들어 계획이 `finished`가 되고 새 배포가 시작되는 틈을 없앤다(자동 리뷰 #53 12차)."""
+        with self._locked(True):
+            self._load()
+            yield
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -802,6 +815,14 @@ def _aware(dt: datetime) -> datetime:
 
 def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now: datetime | None = None, settle: timedelta = SETTLE_WINDOW,
                      polls: int = RESUME_POLLS, poll_seconds: float = RESUME_POLL_SECONDS, sleep: Callable[[float], None] = time.sleep) -> ResumeResult:
+    """복구(`_resume_provision`)를 **기록의 배타 잠금 안에서** 한다 — 클라우드를 읽는 동안과 결과를 적을 때까지 사람의 `confirm_not_created`·새 배포의 `claim`이 기다린다(조회와 기록 사이의 틈 없음).
+    잠금을 쥔 채 클라우드를 읽으므로 조회가 오래 걸리면 다른 실행도 그만큼 기다린다(어댑터의 조회 시간 제한이 상한이다)."""
+    with intents.exclusive():
+        return _resume_provision(cloud=cloud, plan_id=plan_id, intents=intents, now=now, settle=settle, polls=polls, poll_seconds=poll_seconds, sleep=sleep)
+
+
+def _resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now: datetime | None, settle: timedelta,
+                      polls: int, poll_seconds: float, sleep: Callable[[float], None]) -> ResumeResult:
     """프로세스가 중간에 죽은 뒤 **확정만** 한다: 의도만 남은 자원은 클라우드를 읽어 **이 배포의 계획 ID 태그**가 붙은 자원이 있는지 보고, 있으면(또는 `created`로 남아 있으면) **저장해 둔 사양으로
     생성 뒤 재확인을 다시 한다** — 재확인을 통과해야 `verified`로 적는다(이탈은 `DEVIATION`, 읽지 못하면 `UNKNOWN`). 새로 만들지 않는다.
     남은(만들어지지 않은) 자원은 이 함수가 만들지 않는다 — 이미 쓰인 승인으로 같은 계획을 다시 만들면 만들어진 자원이 중복되므로, 필요하면 새 배포·새 승인으로 한다.

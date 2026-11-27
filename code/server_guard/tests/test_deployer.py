@@ -1151,3 +1151,59 @@ def test_confirming_not_created_changes_only_what_is_still_intent_and_finishes_w
     assert next(e for e in rows if e["index"] == 0)["phase"] == "failed"
     assert next(e for e in rows if e["index"] == -1)["phase"] == "finished"     # 남은 것이 없으니 끝난 것으로 적는다
     assert _file_log(path).unresolved() == []
+
+
+# ---- 자동 리뷰(#53 12차): 복구는 **클라우드를 읽는 동안과 결과를 적을 때까지** 기록을 놓지 않는다(사람의 확정·새 배포가 그 사이에 끼어들지 못한다) ----
+def test_recovery_holds_the_record_while_it_reads_the_cloud_so_a_confirmation_and_a_new_deployment_wait_for_it(world: World, tmp_path):
+    import threading
+    from server_guard.deployer import confirm_not_created, resume_deployment
+    path = tmp_path / "intents.json"
+    dep = _crashed_after_the_request_landed(world, path)                                     # 서버는 만들어졌고 기록에는 의도만 남았다
+    plan_id = dep.plan.plan_id
+    entered, release = threading.Event(), threading.Event()
+
+    class BlockingList:
+        def __init__(self, cloud):
+            self.cloud = cloud
+
+        def __getattr__(self, name):
+            return getattr(self.cloud, name)
+
+        def list_inventory(self, kinds=None):
+            entered.set()                                                                      # 복구가 클라우드를 읽는 중이다
+            assert release.wait(10)
+            return self.cloud.list_inventory(kinds)
+
+    out: dict[str, object] = {}
+    threads = {
+        "resume": threading.Thread(target=lambda: out.update(resume=resume_deployment(
+            plan_id, cloud=BlockingList(world.cloud), intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None))),
+        "confirm": threading.Thread(target=lambda: out.update(confirm=confirm_not_created(_file_log(path), plan_id=plan_id, confirmed_by="jh3779"))),
+        "claim": threading.Thread(target=lambda: out.update(claim=_file_log(path).claim("plan-other-0000", 1))),
+    }
+    threads["resume"].start()
+    assert entered.wait(10)
+    threads["confirm"].start()
+    threads["claim"].start()
+    for name in ("confirm", "claim"):
+        threads[name].join(0.5)
+        assert threads[name].is_alive(), name                                                  # 복구가 끝나기 전에는 둘 다 기다린다(기록이 잠겨 있다)
+    release.set()
+    for t in threads.values():
+        t.join(10)
+        assert not t.is_alive()
+    assert out["resume"].status == "PARTIAL" and len(out["resume"].created) == 1              # 복구가 자원을 찾아 적었다
+    assert out["confirm"] == []                                                                # 그 뒤에 들어온 확정은 이미 `created`인 자원을 건드리지 않는다
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    rows = [e for e in entries if e["plan_id"] == plan_id and e["index"] == 0]
+    assert rows[-1]["phase"] in ("created", "verified") and rows[-1].get("resource_id")
+    assert next(e for e in entries if e["plan_id"] == plan_id and e["index"] == -1)["phase"] == "finished"   # 복구가 계획을 확정한 **뒤에** 새 배포가 들어갔다
+    assert out["claim"] is None and entries.index(next(e for e in entries if e["plan_id"] == "plan-other-0000")) > entries.index(rows[-1])   # (기다렸다가 통과 — 끼어들지 못했다)
+
+
+def test_the_in_memory_record_has_a_no_op_exclusive_block():
+    from server_guard.provision import CreateIntentLog
+    log = CreateIntentLog()
+    with log.exclusive():
+        log.begin("p", 1)
+    assert log.has("p")
