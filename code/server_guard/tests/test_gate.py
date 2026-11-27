@@ -156,6 +156,59 @@ def test_log_group_prefix_does_not_widen_scope_for_other_names_or_other_kinds():
         assert d.code == "out_of_scope", rid
 
 
+# ---- db_instance 삭제 게이트: 스냅샷·복원 확인 뒤 승인(S0 삭제 게이트 확장) ----
+def good_db_world():
+    w = World()
+    db = w.fake.add_db_instance("sg-gate-db", tags={"env": "test"})
+    w.db_backup(db)
+    return w, db
+
+
+def test_db_all_conditions_met_allows():
+    w, db = good_db_world()
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.ALLOW, "ok")
+
+
+def test_db_no_backup_is_denied():
+    w = World()
+    db = w.fake.add_db_instance("sg-nobackup-db", tags={"env": "test"})
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.DENY, "no_backup")
+
+
+def test_db_backup_exists_but_restore_check_not_run_is_held():
+    w = World()
+    db = w.fake.add_db_instance("sg-pending-db", tags={"env": "test"})
+    w.db_backup(db, verify=False)
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "restore_pending")
+
+
+def test_db_stale_backup_is_held_not_denied():
+    w = World()
+    db = w.fake.add_db_instance("sg-stale-db", tags={"env": "test"})
+    w.db_backup(db, age=timedelta(days=5))
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "backup_stale")
+
+
+def test_db_out_of_scope():
+    w = World()
+    db = w.fake.add_db_instance("sg-scope-db", tags={"env": "keep"})
+    w.db_backup(db)
+    assert run(w, w.approval(db), db).code == "out_of_scope"
+
+
+def test_db_without_verifier_is_kind_not_supported():
+    """호출자가 db_verifier를 안 넘기면(예: 볼륨 전용으로 짠 기존 호출부) db_instance는 여전히 거부된다 — 조용히 허용되지 않는다."""
+    w, db = good_db_world()
+    kwargs = w.gate(w.approval(db), db)
+    kwargs.pop("db_verifier")
+    d = evaluate_delete(cloud=w.cloud, ledger=w.ledger, **kwargs)
+    assert d.code == "kind_not_supported"
+
+
 def test_log_group_prefix_is_empty_string_safe_and_tag_scope_still_works():
     w = World()
     w.fake.add_log_group("/aws/lambda/x", tags={"env": "test"})
