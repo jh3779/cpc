@@ -854,3 +854,44 @@ def test_without_a_spec_tag_several_candidates_of_the_same_kind_stay_unknown(wor
     world.fake.create(res.plan.specs[0])                                                        # 서버 + 서버의 8GB 볼륨(같은 계획 ID 태그)
     world.fake.create(ResourceSpec("volume", tags=dict(res.plan.specs[1].tags), params={"size_gb": 30}))
     assert _find_created(world.cloud, res.plan, res.plan.specs[1], []) is None                  # 후보가 둘 → 모른다
+
+
+# ---- 자동 리뷰(#52 14차, 후속 PR): 식별 태그를 **게이트도** 검사한다(누락·중복·순번 불일치는 거부) ----
+def _tagged_server_and_volume(world: World):
+    res = convert({"project": "todo-app", "ttl_days": 7, "access": "none",
+                   "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False, "imds": "required"}},
+                                 {"kind": "volume", "params": {"size_gb": 30}}]})
+    assert res.plan is not None, res
+    return res
+
+
+def test_a_plan_whose_volume_copies_the_servers_spec_tag_is_refused_by_the_gate_and_cannot_be_mistaken_on_recovery(world: World):
+    """리뷰어 재현: 별도 볼륨의 식별 태그를 서버의 것으로 복사하고 새 지문으로 승인받으면 기존에는 승인됐고, 응답 유실 뒤 서버의 8GB 볼륨을 30GB로 오인해 `CREATED`가 나왔다."""
+    res = _tagged_server_and_volume(world)
+    res.plan.specs[1].tags[SPEC_TAG] = res.plan.specs[0].tags[SPEC_TAG]                         # 중복
+    dec = judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "spec_tag_invalid", (dec.verdict, dec.code)
+    world.cloud.inject("create", "timeout_before", times=1, skip=1)
+    out = _execute(world, res.plan, profile(), res.design, approval(world, res.plan, profile(), res.design))
+    assert out.status == "DENIED" and sorted(r.size_gb for r in world.fake.list_inventory(["volume"])) == []      # 아무것도 만들지 않았다
+
+
+@pytest.mark.parametrize("how", ["missing", "wrong_index", "other_plan", "blank"])
+def test_the_gate_refuses_a_spec_tag_that_is_missing_or_does_not_match_its_position_in_this_plan(world: World, how):
+    res = _tagged_server_and_volume(world)
+    tag = res.plan.specs[1].tags
+    if how == "missing":
+        tag.pop(SPEC_TAG)
+    elif how == "wrong_index":
+        tag[SPEC_TAG] = f"{res.plan.plan_id}/7"
+    elif how == "other_plan":
+        tag[SPEC_TAG] = "plan-other-202611270900/1"
+    else:
+        tag[SPEC_TAG] = " "
+    dec = judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "spec_tag_invalid", (how, dec.code)
+
+
+def test_a_plan_converted_from_a_design_passes_the_spec_tag_check(world: World):
+    res = _tagged_server_and_volume(world)
+    assert judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy()).verdict is Verdict.ALLOW

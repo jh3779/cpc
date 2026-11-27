@@ -545,6 +545,10 @@ def _evaluate_on_snapshot(
     if any(sp.kind == "function" and not (isinstance(sp.params.get("role"), str) and sp.params["role"] in fn_roles) for sp in plan.specs):
         return _deny("function_requires_role", "function_requires_role")        # 함수는 **같은 계획의 실행 역할을 가리켜야** 한다(역할 자원이 있다는 것만으로는 부족 — 함수가 그 역할을 쓰지 않으면 역할 없는 함수가 만들어진다). 자원별 검사 뒤에 둬서 더 구체적인 사유가 먼저 나온다
 
+    for i, sp in enumerate(plan.specs):                                          # 자원마다 식별 태그가 **있고, 이 계획의 자기 순번과 같아야** 한다 — 응답이 유실됐을 때 복구가 같은 계획의 다른 자원(서버의 데이터 볼륨 등)을
+        if sp.tags.get(SPEC_TAG) != f"{plan.plan_id}/{i}":                       # 이번 요청의 결과로 오인하지 않게 하는 근거다(누락·중복·순번 불일치를 새 지문으로 승인받는 빈틈, 자동 리뷰 #52 14차). 자원별 검사 뒤에 둬서 더 구체적인 사유가 먼저 나온다
+            return _deny("spec_tag_invalid", f"spec_tag_invalid:{i}")
+
     # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
     try:
         existing = [r for r in cloud.list_inventory() if r.tags.get(policy.scope[0]) == policy.scope[1]]
