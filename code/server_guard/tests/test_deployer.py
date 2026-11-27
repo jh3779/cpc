@@ -1105,3 +1105,49 @@ def test_a_function_that_runs_with_a_different_role_is_a_deviation(world: World)
         dep, appr = _function_deployment(w)
         out = _run(w, dep, appr, DesignCloud(w, override={("function", "role_id"): wrong}), None)
         assert out.status == "DEVIATION" and any(d.startswith("role_id_mismatch") for d in out.deviations), (wrong, out.status, out.deviations)
+
+
+# ---- 자동 리뷰(#53 11차): 사람의 미생성 확정은 **읽기와 바꾸기를 나누지 않는다**(그 사이 복구가 찾은 자원을 덮지 않게) ----
+def test_confirming_not_created_does_not_overwrite_a_resource_found_just_before_the_transition(world: World, tmp_path, monkeypatch):
+    """사람이 확인하는 동안 복구가 같은 자원을 `created`로 바꾸면, 확정은 그 자원을 `failed`로 덮지 않고 배포도 끝났다고 적지 않는다."""
+    from server_guard.deployer import confirm_not_created
+    from server_guard.provision import FileIntentLog
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    plan_id = dep.plan.plan_id
+    assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] == 0] == ["intent"]
+    recovery = _file_log(path)                                                  # 복구 쪽 프로세스(따로 연 기록)
+    mine = _file_log(path)                                                      # 사람이 쓰는 쪽
+    real = FileIntentLog._locked
+    fired = []
+
+    def locked(self, exclusive):
+        if self is mine and exclusive and not fired:                            # 사람의 확정이 잠금을 잡기 직전, 복구가 자원을 찾았다고 적는다
+            fired.append(1)
+            recovery.created(plan_id, 0, "resource-1")
+        return real(self, exclusive)
+
+    monkeypatch.setattr(FileIntentLog, "_locked", locked)
+    assert confirm_not_created(mine, plan_id=plan_id, confirmed_by="jh3779") == []
+    monkeypatch.undo()
+    rows = [e for e in json.loads(path.read_text(encoding="utf-8")) if e["plan_id"] == plan_id]
+    item = next(e for e in rows if e["index"] == 0)
+    assert item["phase"] == "created" and item["resource_id"] == "resource-1" and "confirmed_by" not in item   # 찾은 기록이 남았다
+    assert next(e for e in rows if e["index"] == -1)["phase"] == "begin"        # 배포도 끝났다고 적지 않았다
+    assert _file_log(path).unresolved() == [plan_id]
+
+
+def test_confirming_not_created_changes_only_what_is_still_intent_and_finishes_when_nothing_is_left(world: World, tmp_path):
+    from server_guard.deployer import confirm_not_created
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    plan_id = dep.plan.plan_id
+    assert confirm_not_created(_file_log(path), plan_id=plan_id, confirmed_by="jh3779") == [0]
+    rows = [e for e in json.loads(path.read_text(encoding="utf-8")) if e["plan_id"] == plan_id]
+    assert next(e for e in rows if e["index"] == 0)["phase"] == "failed"
+    assert next(e for e in rows if e["index"] == -1)["phase"] == "finished"     # 남은 것이 없으니 끝난 것으로 적는다
+    assert _file_log(path).unresolved() == []

@@ -612,9 +612,19 @@ class CreateIntentLog:
     def failed(self, plan_id: str, index: int) -> None:
         self._set(plan_id, index, "failed")
 
-    def confirm_failed(self, plan_id: str, index: int, confirmed_by: str, confirmed_at: str) -> None:
-        """**사람이** 콘솔에서 확인한 뒤 이 자원은 만들어지지 않았다고 확정한다(누가·언제를 기록에 남긴다)."""
-        self._set(plan_id, index, "failed", confirmed_by=confirmed_by, confirmed_at=confirmed_at)
+    def confirm_pending_failed(self, plan_id: str, confirmed_by: str, confirmed_at: str) -> list[int]:
+        """**사람이** 콘솔에서 확인한 뒤, 지금 **여전히 `intent`**(호출만 적고 반영을 모름)인 자원을 "만들어지지 않았다"로 확정한다(누가·언제를 기록에 남긴다). 확정한 자원 인덱스를 돌려준다.
+        **판단과 전이를 한 번에 한다**(`FileIntentLog`는 이 전체를 하나의 배타 잠금 안에서): 그 사이 복구가 `created`로 바꾼 자원은 `intent`가 아니므로 건드리지 않는다.
+        남은 것이 없을 때만(`intent`·`created`가 하나도 없을 때) 배포를 끝낸 것으로 적는다."""
+        done: list[int] = []
+        for index in sorted({e["index"] for e in self.entries if e["plan_id"] == plan_id and e["index"] >= 0}):
+            e = self._entry(plan_id, index)
+            if e is not None and e["phase"] == "intent":
+                self._set(plan_id, index, "failed", confirmed_by=confirmed_by, confirmed_at=confirmed_at)
+                done.append(index)
+        if any(e["plan_id"] == plan_id for e in self.entries) and not any(e["plan_id"] == plan_id and e["phase"] in ("intent", "created") for e in self.entries):
+            self._set(plan_id, -1, "finished")                                  # (`self.has`·`self.finish`는 파일 기록에서 다시 읽거나 따로 저장해 이 변경을 덮으므로 쓰지 않는다)
+        return done
 
     def finish(self, plan_id: str) -> None:
         """배포가 **확정됐다**(모든 자원이 확인·판정됐거나 확실히 만들어지지 않았다). 이 전까지 시작한 배포는 "진행 중"이라 새 배포를 막는다."""
@@ -767,8 +777,14 @@ class FileIntentLog(CreateIntentLog):
     def finish(self, plan_id: str) -> None:
         self._mutating(super().finish, plan_id)
 
-    def confirm_failed(self, plan_id: str, index: int, confirmed_by: str, confirmed_at: str) -> None:
-        self._mutating(super().confirm_failed, plan_id, index, confirmed_by, confirmed_at)
+    def confirm_pending_failed(self, plan_id: str, confirmed_by: str, confirmed_at: str) -> list[int]:
+        with self._locked(True):                                                # 최신 기록 읽기 → 지금도 `intent`인 것만 확정 → 계획 종료 판단 → 저장을 **하나의 배타 잠금**으로
+            self._load()
+            before = copy.deepcopy(self.entries)
+            done = super().confirm_pending_failed(plan_id, confirmed_by, confirmed_at)
+            if self.entries != before:
+                self._write()
+            return done
 
 
 @dataclass
@@ -863,12 +879,7 @@ def confirm_not_created(intents: CreateIntentLog, *, plan_id: str, confirmed_by:
     if not isinstance(confirmed_by, str) or not confirmed_by.strip():
         raise ValueError("미생성 확정에는 확인한 사람의 이름이 필요하다")
     stamp = (at if at is not None else datetime.now(timezone.utc)).isoformat()
-    done = [e["index"] for e in intents.to_list() if e["plan_id"] == plan_id and e["phase"] == "intent"]
-    for index in done:
-        intents.confirm_failed(plan_id, index, confirmed_by.strip(), stamp)
-    if intents.has(plan_id) and not any(e["plan_id"] == plan_id and e["phase"] in ("intent", "created") for e in intents.to_list()):
-        intents.finish(plan_id)
-    return done
+    return intents.confirm_pending_failed(plan_id, confirmed_by.strip(), stamp)        # 목록을 읽는 일과 바꾸는 일을 나누지 않는다(그 사이 복구가 `created`로 바꾼 자원을 덮지 않게)
 
 
 def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str], before: set[str] | None) -> str | None:
