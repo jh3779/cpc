@@ -1,7 +1,7 @@
 """①-A 규칙 분석기 — 프로젝트 폴더를 파일 이름·내용으로 분석해 ProjectProfile을 만든다.
 
 LLM은 쓰지 않는다. 결정적 규칙만으로 판단하고, 모르면 unknown으로 남긴다(추측 금지).
-S0(docs/alternatives/S0-시작-구현-인터페이스-성공기준-20261125.md) 2·4·5절의 계약을 따른다.
+S0(docs/design/S0-시작-구현-인터페이스-성공기준-20261125.md) 2·4·5절의 계약을 따른다.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .provision import slug
 
 MAX_FILES = 200
 MAX_FILE_BYTES = 20_000  # 20KB, S0 2절 규칙 ⑤
-# 내용은 읽지 않고 존재만 기록(S0 2절 규칙 ⑥). 목록은 docs/collaboration/보안.md의 "올리지 않는 것" + id_rsa(#43 리뷰).
+# 내용은 읽지 않고 존재만 기록(S0 2절 규칙 ⑥). 목록은 docs/process/보안.md의 "올리지 않는 것" + id_rsa(#43 리뷰).
 _SECRET_FILE_PATTERNS = (".env*", "*.pem", "id_rsa", "credentials*.json", "*accesskeys*.csv")
 _IGNORED_DIR_NAMES = {".git", "node_modules", "venv", ".venv", "__pycache__"}
 _PACKAGE_NAME_BOUNDARY = re.compile(r"[\s=<>!~\[;]")

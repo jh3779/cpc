@@ -18,11 +18,11 @@ _갱신: 2026-11-26(목) 00:48 (`date`로 잰 외부 상태 조회 시각 — �
 ## Completed
 - (11-25(수) #18까지, 상세는 SESSION_LOG·git history) 기획서·결정 D-001~D-015·코드 이전·lefthook·역할 배정 초안·하네스 6요소 대조·열린 PR #25~#32 병합·새 문서 4종 main 반영.
 - 2026-11-25(수) **제출 6개 항목 PPT 12장**: Malgun 스타일본·팀 덱 디자인본·**팀 덱 합본 19장**(팀 슬라이드 1~8 도형 단위 동일 확인, 쪽번호 09~19, 합본 6쪽 163건→223건). Desktop `~/Desktop/server-guard-산출물-20261124/`, 저장소 미반영. **합본의 223건은 11-25(수) 오전 직접 실행 값이고 현재 시험은 330건(223 → 하네스 E 반영 289 → 최초 응답 검증 반영 330)이라 발표 자료 숫자는 다시 맞춰야 한다 ⬜.**
-- 2026-11-25(수) **S0 재작업·확정**과 **PR #34 병합**(`f8c1d59`): S0 문서 `docs/alternatives/S0-시작-구현-인터페이스-성공기준-20261125.md`(확정 결정 11건, 성공 기준 A·B·C·R, 후퇴선), 결정 D-016, PLAN 9·11절·역할과 일정·가이드·시나리오 문구. 확인 ✅: 정리용 정책 `IAM정책-v03.json`이 `RunInstances`·IAM 쓰기를 명시 Deny(184~188·201~204·228행)라 확장 불가, moto 5.2.5(임시 환경)에서 보안 그룹·프로파일·IMDSv2·RDS 가능·관리형 정책 연결 실패·SSM `start_session` 미구현.
+- 2026-11-25(수) **S0 재작업·확정**과 **PR #34 병합**(`f8c1d59`): S0 문서 `docs/design/S0-시작-구현-인터페이스-성공기준-20261125.md`(확정 결정 11건, 성공 기준 A·B·C·R, 후퇴선), 결정 D-016, PLAN 9·11절·역할과 일정·가이드·시나리오 문구. 확인 ✅: 정리용 정책 `IAM정책-v03.json`이 `RunInstances`·IAM 쓰기를 명시 Deny(184~188·201~204·228행)라 확장 불가, moto 5.2.5(임시 환경)에서 보안 그룹·프로파일·IMDSv2·RDS 가능·관리형 정책 연결 실패·SSM `start_session` 미구현.
 - 2026-11-25(수) **PR #35~#37 생성·자동 리뷰 루프·병합**(리뷰어 지정·`@멘션` 없음, 사용자 "세 브랜치 전부 PR 올려주고 … 필수 보완사항 없을때까지", "35병합해줘", "다 병합해줘"):
   - **#35** `064c7d5`(21:05) code-tests를 모든 PR(초안 제외)에서 실행, `timeout-minutes: 5`, CI 안내·비용 계산 동기화(D-017) — 자동 리뷰 3회. 병합 직후 **보호 규칙에 `pytest` 추가**(`contexts = ["checks","pytest"]`, 재조회 ✅, `enforce_admins` 켜짐).
   - **#36** `9489842`(21:29) S0 자동 리뷰 지적 반영 — 자동 리뷰 5회: 승인 내용 지문(`plan_digest`, 생성 승인 필수) 계약, B3-a/B3-b 분리, C4 합격선, 공인 IP 문구, **v03 볼륨 생성 허용이 태그 조건뿐이라 원본·크기 미검사(알려진 한계)**.
-  - **#37** `a4fad70`(21:30) **하네스 E 최소 구현**(`reproposal.py`, `LLMProposer(max_reproposals)`, 기본 꺼짐, 상한 2 고정, 통과한 제안 고정, 중복·형식 오류 응답은 판정 전체 거부) — 자동 리뷰 5회(상한·중복·필드 누락·혼합 근거·빈 비목록 근거), 시험 66건(변조 8종), **전체 289 통과·4 건너뜀**, main `code-tests` 성공(`a4fad70`) ✅. 성공 기준을 코드 전에 커밋(`docs/alternatives/하네스-E-재제안-루프-설계-20261125.md`).
+  - **#37** `a4fad70`(21:30) **하네스 E 최소 구현**(`reproposal.py`, `LLMProposer(max_reproposals)`, 기본 꺼짐, 상한 2 고정, 통과한 제안 고정, 중복·형식 오류 응답은 판정 전체 거부) — 자동 리뷰 5회(상한·중복·필드 누락·혼합 근거·빈 비목록 근거), 시험 66건(변조 8종), **전체 289 통과·4 건너뜀**, main `code-tests` 성공(`a4fad70`) ✅. 성공 기준을 코드 전에 커밋(`docs/design/하네스-E-재제안-루프-설계-20261125.md`).
   - 충돌: #35 병합 뒤 결정 기록 D-017·D-018이 같은 위치라 #37·#38에서 충돌 → 둘 다 살리고 D-018 → D-017 순서로 해소.
 - 2026-11-25(수) **PR #38 생성·자동 리뷰 2회·병합**(`299612e`, 22:16): 필수 검사 적용 완료(D-017)를 문서에 ✅ 반영. 1차 리뷰 필수 보완 1건(`.agent/HANDOFF.md`·D-017·`CI와-훅.md`의 미적용 표현 → 적용 완료로 정합화), 2차 리뷰 지적 0건. 병합 뒤 이 체크포인트 브랜치에서 `HANDOFF` 충돌(#38이 main의 낡은 `HANDOFF`를 부분 수정)을 체크포인트 내용으로 해소.
 - 2026-11-25(수) **권한 설정 시도**: 푸시 확인창의 원인이 전역 `~/.claude/settings.json`의 `ask`(`git commit*`·`git push*`)임을 확인, 프로젝트 `.claude/settings.local.json`에 허용·force push 차단 규칙을 넣었으나 전역 `ask`가 이겨 효과 없음, 훅으로 우회하는 연결은 **자동 모드 분류기가 사용자 승인("2로가자")에도 두 번 거부** → 더 시도하지 않고 사용자 직접 설정을 안내(메모리 `feedback-commit-without-asking`, DEC-001 보탬).
@@ -57,7 +57,7 @@ _갱신: 2026-11-26(목) 00:48 (`date`로 잰 외부 상태 조회 시각 — �
 - 사용자 몫 대기: 강사님 질문 발송, GCP 공지·IAM, 청구액 확인, 이슈 #4 낡은 문장, 제출 PPT 선택, `~/Desktop/2026-11-25 녹음.txt` 미열람, **디스코드 메시지 게시(PR #34~#37·D-016~D-018·후퇴선·담당 확인 포함 여부)**, 실제 API 키 출처·한도 확인, 푸시 확인창 설정.
 
 ## Important Decisions
-- 프로젝트(기획) 결정 원본: `docs/collaboration/결정-기록.md`(main: **D-013~D-018** 모두 팀 합의 ⬜, #34~#38 모두 팀원 응답 없이 병합).
+- 프로젝트(기획) 결정 원본: `docs/process/결정-기록.md`(main: **D-013~D-018** 모두 팀 합의 ⬜, #34~#38 모두 팀원 응답 없이 병합).
 - 에이전트 권한·검증 습관: [DEC-001](DECISIONS.md)(**보탬: 커밋·푸시는 묻지 않고, PR 생성·병합·설정·외부 게시는 지시 범위만, 확인창 원인·우회 금지**) · [DEC-002](DECISIONS.md)(**보탬 ④: 정책 JSON Allow 전수 대조**) · [DEC-003](DECISIONS.md) · [DEC-004](DECISIONS.md)(일부 대체됨 DEC-007) · [DEC-005](DECISIONS.md)(보탬 4건) · [DEC-006](DECISIONS.md) · [DEC-007](DECISIONS.md) · [DEC-008](DECISIONS.md)(시작 구현 범위, DEC-010으로 확대) · [DEC-009](DECISIONS.md)(담당 배정 원칙·에이전트 표기 금지) · [DEC-010](DECISIONS.md)(S0 범위·시작용 IAM 분리·후퇴선, main 반영) · **[DEC-011](DECISIONS.md)(신규: LLM 응답 경계 검증 원칙)**.
 - 이번 구간에 사용자가 지시해 한 외부 동작: PR 생성 #35·#36·#37·#38, 병합 #35·#36·#37·#38, **보호 규칙에 `pytest` 필수 검사 추가(사용자 "code-tests도 병합 필수 검사로 지정하자", "35병합해줘" 뒤 적용·재조회 확인)**, 브랜치 push 다수. 리뷰어 지정·`@멘션`은 하지 않았다(DEC-001).
 
@@ -109,13 +109,13 @@ _갱신: 2026-11-26(목) 00:48 (`date`로 잰 외부 상태 조회 시각 — �
 45. **필수 검사를 지정하면 지정 전에 올라온 PR이 그 검사 미보고로 BLOCKED.** 설정 전에 열린 PR 목록을 확인하고, 새 push로 한 번 돌릴 계획을 세운다(#36은 main 병합 푸시로 해결).
 
 ## Relevant Files
-- 이슈·일정: 이슈 #4·#21·#22·#24, `docs/collaboration/역할과-일정.md`(배정 초안·1-2절·후퇴선), `결정-기록.md`(D-013~D-018)
-- **S0·설계·시나리오(main)**: `docs/alternatives/S0-시작-구현-인터페이스-성공기준-20261125.md`, **`하네스-E-재제안-루프-설계-20261125.md`**(성공 기준 E1~E8·R2, 재평가 기록 9절), `에이전트-아키텍처-설계-20261125.md`, `대표-시나리오-v3-20261125.md`, `서비스-시나리오-20261125.md`, `하네스-6요소-대조-20261125.md`, `위임-경계-20261120.md`, `IAM정책-v03.json`(정리용, **변경 금지**)
+- 이슈·일정: 이슈 #4·#21·#22·#24, `docs/process/역할과-일정.md`(배정 초안·1-2절·후퇴선), `결정-기록.md`(D-013~D-018)
+- **S0·설계·시나리오(main)**: `docs/design/S0-시작-구현-인터페이스-성공기준-20261125.md`, **`하네스-E-재제안-루프-설계-20261125.md`**(성공 기준 E1~E8·R2, 재평가 기록 9절), `에이전트-아키텍처-설계-20261125.md`, `대표-시나리오-v3-20261125.md`, `서비스-시나리오-20261125.md`, `하네스-6요소-대조-20261125.md`, `위임-경계-20261120.md`, `IAM정책-v03.json`(정리용, **변경 금지**)
 - **코드(main)**: `code/server_guard/src/server_guard/` — **신규 `reproposal.py`**, `pipeline.py`(`_parse_evidence`·`_llm_item`·`_first_response_ok`·`_first_response_items`·`LLMProposer`), `detectors.py`(`check_evidence`), `demo.py`(`--reproposals`), `provision.py`·`wrappers.py`·`boto3_cloud.py`·`gate.py`(S0 계약의 근거 줄), `tests/test_reproposal.py`(107건, #37 때 66건)
-- **CI·협업**: `.github/workflows/code-tests.yml`(모든 PR·초안 제외·5분 제한), `ci.yml`, `docs/collaboration/CI와-훅.md`·`코드-협업-가이드-20261125.md`, `CONTRIBUTING.md`, `lefthook.yml`
+- **CI·협업**: `.github/workflows/code-tests.yml`(모든 PR·초안 제외·5분 제한), `ci.yml`, `docs/process/CI와-훅.md`·`코드-협업-가이드-20261125.md`, `CONTRIBUTING.md`, `lefthook.yml`
 - **main에 없는 것**: `docs/alternatives/시작-템플릿-설계-20261124.md`(`docs/start-entry-lite`·`feat/import-server-guard-code`에만), GCP 시제품(`research/shared-role-gate-test`, 로컬 전용)
 - 저장소 밖(로컬): Desktop `~/Desktop/server-guard-산출물-20261124/`(S0 초안 v1·v2 md/pdf, **6항목 PPT 3종·합본·PDF**, 관점별 시나리오·배정·디스코드 초안 등), Downloads `5조_Server Guard .pptx`(**수정 금지**), `~/Desktop/2026-11-25 녹음.txt`(미열람), `~/.claude/hooks/allow-git-commit-push.py`(미연결), 메모리 `~/.claude/projects/-Users-jihun-Developer-server-guard/memory/`(리뷰 요청·기준선·에이전트 이름 금지·커밋·푸시 자율)
-- 규칙: `CONTRIBUTING.md`, `docs/collaboration/문서-규칙.md`, `리뷰-가이드.md`
+- 규칙: `CONTRIBUTING.md`, `docs/process/문서-규칙.md`, `리뷰-가이드.md`
 
 ## Next Action
 1. **팀에 알리고 응답 받기(기한 11-26(목))**: 디스코드에 "PR #34~#37·#40 병합(S0 범위 확대·하네스 E·필수 검사·최초 응답 검증), 결정 D-016~D-018, 후퇴선, 담당 분할 초안·가능 여부 확인 요청". 메시지 초안은 새로 써야 한다(이전 초안은 PR #25~#32 기준). 응답은 **본인이 말한 대로만** 반영(합의 ✅는 응답 근거가 있을 때만).
