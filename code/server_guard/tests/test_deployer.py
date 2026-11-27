@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -542,7 +542,7 @@ def test_a_restart_after_the_first_resource_landed_confirms_it_and_never_creates
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="after"), intents)
     assert _made(world) == ["instance"]                                                   # 서버는 이미 만들어졌다(기록은 못 남김)
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents), audit=_aud())
     assert res.status == "PARTIAL" and len(res.created) == 1 and res.missing == [1] and res.unknown == []
     assert _made(world) == ["instance"]                                                   # 확정만 하고 다시 만들지 않는다
 
@@ -554,7 +554,7 @@ def test_a_restart_after_every_resource_landed_reports_created(world: World):
     intents = CreateIntentLog()
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=2, mode="after"), intents)
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents), audit=_aud())
     assert res.status == "CREATED" and len(res.created) == 2 and res.missing == []
     assert _made(world) == ["instance", "log_group"]                                       # 중복 없이 각 1개
 
@@ -566,7 +566,7 @@ def test_a_restart_cannot_tell_whether_the_request_was_sent_and_never_guesses(wo
     intents = CreateIntentLog()
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), intents)
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents), audit=_aud())
     assert res.status == "UNKNOWN" and res.created == [] and res.unknown == [0] and res.missing == [1]      # 요청을 보냈는지 모른다 → 만들어지지 않았다고 단정하지 않는다
     assert world.fake.list_inventory() == []
 
@@ -579,7 +579,7 @@ def test_a_restart_never_guesses_when_the_resource_list_cannot_be_read(world: Wo
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="after"), intents)
     flaky = DesignCloud(world, fail_list_on=1)                                           # 첫 목록 조회가 실패하는 클라우드
-    res = resume_deployment(dep.plan.plan_id, cloud=flaky, intents=_restored(intents))
+    res = resume_deployment(dep.plan.plan_id, cloud=flaky, intents=_restored(intents), audit=_aud())
     assert res.status == "UNKNOWN" and res.unknown == [0] and res.created == []         # 못 읽었으면 "만들어지지 않았다"고 추정하지 않는다
 
 
@@ -593,7 +593,7 @@ def test_resume_does_not_claim_a_resource_that_belongs_to_another_deployment(wor
     intents_b = CreateIntentLog()
     with pytest.raises(Crash):
         _run(world, dep_b, appr_b, CrashingCloud(world.cloud, at=1, mode="before"), intents_b)
-    res = resume_deployment(dep_b.plan.plan_id, cloud=world.cloud, intents=_restored(intents_b))
+    res = resume_deployment(dep_b.plan.plan_id, cloud=world.cloud, intents=_restored(intents_b), audit=_aud())
     assert res.status == "UNKNOWN" and res.created == []                                 # A의 서버·로그 그룹을 B의 것으로 오인하지 않는다(그렇다고 만들어지지 않았다고 단정하지도 않는다)
 
 
@@ -604,11 +604,16 @@ def test_a_completed_run_is_confirmed_from_its_own_record(world: World):
     intents = CreateIntentLog()
     done = _run(world, dep, appr, world.cloud, intents)
     assert done.status == "CREATED"
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents))
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_restored(intents), audit=_aud())
     assert res.status == "CREATED" and res.created == done.created and res.missing == []
 
 
 # ---- 의도 기록의 파일 저장과 재시작 연결(#53 3차 후속): 저장은 호출자 몫이 아니다 ----
+def _aud():
+    """복구·확정 함수는 감사 기록(`audit`)을 필수로 받는다 — 결과 확인이 목적이 아닌 시험은 고정 시계의 새 기록을 넘긴다."""
+    return AuditLog(lambda: datetime(2026, 11, 27, 9, 0))
+
+
 def _file_log(path):
     from server_guard.provision import FileIntentLog
     return FileIntentLog(path)
@@ -623,7 +628,7 @@ def test_the_file_log_holds_each_intent_before_the_cloud_is_called_and_survives_
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert [e["phase"] for e in saved] == ["begin", "intent"] and saved[1]["kind"] == "instance"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["intents.json", "intents.json.lock"]   # 임시 파일이 남지 않는다(잠금 파일만 있다)
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path))   # 새 프로세스처럼 파일에서 다시 읽는다
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), audit=_aud())   # 새 프로세스처럼 파일에서 다시 읽는다
     assert res.status == "UNKNOWN" and _made(world) == []
 
 
@@ -633,9 +638,9 @@ def test_recover_deployments_settles_every_unfinished_deployment_from_the_file(w
     dep, appr = _prepared(world)
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="after"), _file_log(path))
-    out = recover_deployments(_file_log(path), cloud=world.cloud)
+    out = recover_deployments(_file_log(path), cloud=world.cloud, audit=_aud())
     assert list(out) == [dep.plan.plan_id] and out[dep.plan.plan_id].status == "PARTIAL"
-    assert recover_deployments(_file_log(path), cloud=world.cloud) == {}                    # 확정한 것은 다시 다루지 않는다(파일에 결과가 저장됨)
+    assert recover_deployments(_file_log(path), cloud=world.cloud, audit=_aud()) == {}                    # 확정한 것은 다시 다루지 않는다(파일에 결과가 저장됨)
     assert _made(world) == ["instance"]                                                     # 확정은 새로 만들지 않는다
 
 
@@ -661,9 +666,9 @@ def test_a_new_deployment_waits_while_an_earlier_one_is_unsettled(world: World, 
     blocked = _run(world, dep_b, appr_b, world.cloud, _file_log(path))
     assert blocked.status == "HELD" and blocked.detail == "unresolved_deployment" and _made(world) == ["instance"]
     flaky = DesignCloud(world, fail_list_on=1)                                              # 목록을 못 읽으면 확정하지 못한다 → 계속 막힌다
-    assert recover_deployments(_file_log(path), cloud=flaky)[dep_a.plan.plan_id].status == "UNKNOWN"
+    assert recover_deployments(_file_log(path), cloud=flaky, audit=_aud())[dep_a.plan.plan_id].status == "UNKNOWN"
     assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).detail == "unresolved_deployment"
-    recover_deployments(_file_log(path), cloud=world.cloud)                                 # 확정하면
+    recover_deployments(_file_log(path), cloud=world.cloud, audit=_aud())                                 # 확정하면
     done = _run(world, dep_b, appr_b, world.cloud, _file_log(path))
     assert done.status == "CREATED" and _made(world) == ["instance", "instance", "log_group"]   # 이제 새 배포가 진행된다
 
@@ -696,10 +701,10 @@ def test_a_deployment_that_may_not_have_reached_the_cloud_blocks_new_ones_until_
         _run(world, dep_a, appr_a, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))      # 요청을 보내기 전에 죽음(그러나 기록만으로는 알 수 없다)
     dep_b, appr_b = _prepared(world, "bbbb2222")
     assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).detail == "unresolved_deployment"
-    assert recover_deployments(_file_log(path), cloud=world.cloud)[dep_a.plan.plan_id].status == "UNKNOWN"
+    assert recover_deployments(_file_log(path), cloud=world.cloud, audit=_aud())[dep_a.plan.plan_id].status == "UNKNOWN"
     assert _file_log(path).unresolved() == [dep_a.plan.plan_id]                                              # 복구해도 새 배포를 계속 막는다
     assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).detail == "unresolved_deployment"
-    assert confirm_not_created(_file_log(path), plan_id=dep_a.plan.plan_id, confirmed_by="jh3779") == [0]    # 사람이 콘솔에서 확인한 뒤 확정
+    assert confirm_not_created(_file_log(path), plan_id=dep_a.plan.plan_id, confirmed_by="jh3779", audit=_aud()) == [0]    # 사람이 콘솔에서 확인한 뒤 확정
     assert _file_log(path).unresolved() == []
     assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).status == "CREATED"
 
@@ -736,10 +741,10 @@ def test_a_resource_saved_before_its_after_check_is_checked_again_on_restart_and
     path = tmp_path / "intents.json"
     dep = _crash_before_the_after_check(world, path, monkeypatch)
     bad = DesignCloud(world, override={("instance", "imds"): "optional"})                    # 어댑터가 IMDSv2를 강제하지 않고 만들었다
-    res = resume_deployment(dep.plan.plan_id, cloud=bad, intents=_file_log(path))
+    res = resume_deployment(dep.plan.plan_id, cloud=bad, intents=_file_log(path), audit=_aud())
     assert res.status == "DEVIATION" and any(d.startswith("imds_not_required") for d in res.deviations)
     assert len(res.created) == 1                                                             # 만들어진 자원은 알려 주되 정상으로 세지 않는다
-    again = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path))  # 이탈은 기록에 저장돼 다시 읽지 않아도 같다
+    again = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), audit=_aud())  # 이탈은 기록에 저장돼 다시 읽지 않아도 같다
     assert again.status == "DEVIATION"
 
 
@@ -748,10 +753,10 @@ def test_a_resource_saved_before_its_after_check_becomes_verified_only_after_the
     path = tmp_path / "intents.json"
     dep = _crash_before_the_after_check(world, path, monkeypatch)
     assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8"))][-1] == "created"      # 검증 전이라 아직 "완료"가 아니다
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path))
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), audit=_aud())
     assert res.status == "PARTIAL" and res.deviations == [] and res.missing == [1]
     assert any(e["phase"] == "verified" for e in json.loads(path.read_text(encoding="utf-8")))
-    later = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path))   # 검증된 것은 다시 읽지 않는다
+    later = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path), audit=_aud())   # 검증된 것은 다시 읽지 않는다
     assert later.status == "PARTIAL"
 
 
@@ -759,7 +764,7 @@ def test_a_resource_that_cannot_be_checked_again_is_unknown_not_assumed_fine(wor
     from server_guard.deployer import resume_deployment
     path = tmp_path / "intents.json"
     dep = _crash_before_the_after_check(world, path, monkeypatch)
-    res = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path))
+    res = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path), audit=_aud())
     assert res.status == "UNKNOWN" and res.unknown == [0]
     assert _file_log(path).unresolved() == [dep.plan.plan_id]                                # 확정하지 못했으니 새 배포를 계속 막는다
 
@@ -770,7 +775,7 @@ def test_a_deviation_found_during_the_run_is_stored_and_reported_again_after_a_r
     dep, appr = _prepared(world)
     out = _run(world, dep, appr, DesignCloud(world, override={("instance", "imds"): "optional"}), _file_log(path))
     assert out.status == "DEVIATION"
-    res = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path))
+    res = resume_deployment(dep.plan.plan_id, cloud=GetFails(world.cloud), intents=_file_log(path), audit=_aud())
     assert res.status == "DEVIATION" and res.deviations == out.deviations                    # 다시 읽지 않고 기록으로 같은 결과
     assert _file_log(path).unresolved() == []                                                # 이탈은 확정된 상태(태그·만료일로 정리 흐름이 잡는다)
 
@@ -876,9 +881,9 @@ def test_a_held_claim_does_not_spend_the_approval(world: World, tmp_path):
     kw = dict(cloud=world.cloud, ledger=ledger, audit=AuditLog(world.clock.now), approval=appr_b, now=world.clock.now(),
               policy_version=world.policy_version, approvers=world.approvers, intents=_file_log(path))
     assert run_deployment(dep_b, **kw).detail == "unresolved_deployment" and appr_b.request_id not in ledger.spent
-    recover_deployments(_file_log(path), cloud=world.cloud)                                  # 복구만으로는 열리지 않는다(요청이 닿지 않았는지는 알 수 없다)
+    recover_deployments(_file_log(path), cloud=world.cloud, audit=_aud())                                  # 복구만으로는 열리지 않는다(요청이 닿지 않았는지는 알 수 없다)
     assert run_deployment(dep_b, **kw).detail == "unresolved_deployment" and appr_b.request_id not in ledger.spent
-    confirm_not_created(_file_log(path), plan_id=dep_a.plan.plan_id, confirmed_by="jh3779")   # 사람이 콘솔에서 확인한 뒤
+    confirm_not_created(_file_log(path), plan_id=dep_a.plan.plan_id, confirmed_by="jh3779", audit=_aud())   # 사람이 콘솔에서 확인한 뒤
     assert run_deployment(dep_b, **kw).status == "CREATED"                                   # 같은 승인으로 이제 진행
 
 
@@ -958,7 +963,7 @@ def test_a_crash_right_after_the_claim_is_still_an_unfinished_deployment_until_r
     assert _file_log(path).unresolved() == [dep_a.plan.plan_id]                              # 의도 기록이 없어도 진행 중으로 보인다
     dep_b, appr_b = _prepared(world, "bbbb2222")
     assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).detail == "unresolved_deployment"
-    out = recover_deployments(_file_log(path), cloud=world.cloud)
+    out = recover_deployments(_file_log(path), cloud=world.cloud, audit=_aud())
     assert out[dep_a.plan.plan_id].status == "NOT_CREATED" and _file_log(path).unresolved() == []
     assert _run(world, dep_b, appr_b, world.cloud, _file_log(path)).status == "CREATED"
 
@@ -988,7 +993,7 @@ def test_a_resource_that_shows_up_in_the_list_late_is_found_by_the_repeated_look
     path = tmp_path / "intents.json"
     dep = _crashed_after_the_request_landed(world, path)
     cloud = LaggyList(world.cloud, hide=2)                                                   # 처음 두 번은 안 보인다
-    res = resume_deployment(dep.plan.plan_id, cloud=cloud, intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None)
+    res = resume_deployment(dep.plan.plan_id, cloud=cloud, intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None, audit=_aud())
     assert res.status == "PARTIAL" and len(res.created) == 1 and res.missing == [1] and res.unknown == []
     assert cloud.calls >= 3                                                                  # 한 번 보고 포기하지 않았다
 
@@ -998,11 +1003,11 @@ def test_an_empty_list_inside_the_consistency_window_is_unknown_never_not_create
     path = tmp_path / "intents.json"
     dep = _crashed_after_the_request_landed(world, path)
     young = world.clock.now() + timedelta(minutes=1)
-    res = resume_deployment(dep.plan.plan_id, cloud=LaggyList(world.cloud, hide=99), intents=_file_log(path), now=young, sleep=lambda s: None)
+    res = resume_deployment(dep.plan.plan_id, cloud=LaggyList(world.cloud, hide=99), intents=_file_log(path), now=young, sleep=lambda s: None, audit=_aud())
     assert res.status == "UNKNOWN" and res.unknown == [0] and res.missing == [1]
     assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] == 0] == ["intent"]      # 실패로 확정하지 않았다
     assert _file_log(path).unresolved() == [dep.plan.plan_id]                                # 새 배포를 계속 막는다
-    late = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=young, sleep=lambda s: None)
+    late = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=young, sleep=lambda s: None, audit=_aud())
     assert late.status == "PARTIAL" and len(late.created) == 1                               # 나중에 보이면 이번 배포의 것으로 확정한다(두 벌이 되지 않는다)
 
 
@@ -1014,10 +1019,10 @@ def test_an_empty_list_never_settles_as_not_created_however_long_ago_the_request
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
     for later in (timedelta(minutes=1), timedelta(hours=1), timedelta(days=30)):
-        out = recover_deployments(_file_log(path), cloud=world.cloud, now=world.clock.now() + later, sleep=lambda s: None)
+        out = recover_deployments(_file_log(path), cloud=world.cloud, now=world.clock.now() + later, sleep=lambda s: None, audit=_aud())
         assert out[dep.plan.plan_id].status == "UNKNOWN" and out[dep.plan.plan_id].unknown == [0], later
     assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] == 0] == ["intent"]   # 한 번도 실패로 바뀌지 않았다
-    late = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=world.clock.now() + timedelta(days=30), sleep=lambda s: None)
+    late = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=world.clock.now() + timedelta(days=30), sleep=lambda s: None, audit=_aud())
     assert late.status == "UNKNOWN"
 
 
@@ -1029,12 +1034,12 @@ def test_confirming_not_created_needs_a_name_and_leaves_a_record(world: World, t
         _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
     for blank in ("", "   ", None):
         with pytest.raises(ValueError):
-            confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by=blank)
+            confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by=blank, audit=_aud())
     assert _file_log(path).unresolved() == [dep.plan.plan_id]                                                  # 이름 없이는 아무것도 바뀌지 않는다
-    assert confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", at=world.clock.now()) == [0]
+    assert confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", at=world.clock.now(), audit=_aud()) == [0]
     e = next(x for x in json.loads(path.read_text(encoding="utf-8")) if x["index"] == 0)
     assert e["phase"] == "failed" and e["confirmed_by"] == "jh3779" and e["confirmed_at"] == world.clock.now().isoformat()
-    assert confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779") == []        # 다시 불러도 바뀌는 것이 없다
+    assert confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", audit=_aud()) == []        # 다시 불러도 바뀌는 것이 없다
 
 
 def test_confirming_not_created_does_not_touch_a_resource_that_exists_but_is_unchecked(world: World, tmp_path, monkeypatch):
@@ -1042,7 +1047,7 @@ def test_confirming_not_created_does_not_touch_a_resource_that_exists_but_is_unc
     from server_guard.deployer import confirm_not_created
     path = tmp_path / "intents.json"
     dep = _crash_before_the_after_check(world, path, monkeypatch)
-    assert confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779") == []
+    assert confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", audit=_aud()) == []
     assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] == 0] == ["created"]
     assert _file_log(path).unresolved() == [dep.plan.plan_id]
 
@@ -1080,7 +1085,7 @@ def test_a_late_resource_of_a_long_deployment_is_not_mistaken_for_an_old_request
     with pytest.raises(Crash):                                                               # 서버(첫 자원)는 만들어졌고 두 번째 자원의 요청을 보내기 전에 죽는다
         run_deployment(dep, cloud=CrashingCloud(world.cloud, at=2, mode="before"), ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, now=t0,
                        policy_version=world.policy_version, approvers=world.approvers, intents=_file_log(path), clock=clock)
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=t0 + timedelta(minutes=13), sleep=lambda s: None)
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=t0 + timedelta(minutes=13), sleep=lambda s: None, audit=_aud())
     # 두 번째 자원의 의도는 t0+12분, 지금은 t0+13분 → 1분밖에 안 됐다: 창 안이므로 "없음"으로 확정하지 않는다
     assert res.status == "UNKNOWN" and res.unknown == [1]
 
@@ -1130,7 +1135,7 @@ def test_confirming_not_created_does_not_overwrite_a_resource_found_just_before_
         return real(self, exclusive)
 
     monkeypatch.setattr(FileIntentLog, "_locked", locked)
-    assert confirm_not_created(mine, plan_id=plan_id, confirmed_by="jh3779") == []
+    assert confirm_not_created(mine, plan_id=plan_id, confirmed_by="jh3779", audit=_aud()) == []
     monkeypatch.undo()
     rows = [e for e in json.loads(path.read_text(encoding="utf-8")) if e["plan_id"] == plan_id]
     item = next(e for e in rows if e["index"] == 0)
@@ -1146,7 +1151,7 @@ def test_confirming_not_created_changes_only_what_is_still_intent_and_finishes_w
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
     plan_id = dep.plan.plan_id
-    assert confirm_not_created(_file_log(path), plan_id=plan_id, confirmed_by="jh3779") == [0]
+    assert confirm_not_created(_file_log(path), plan_id=plan_id, confirmed_by="jh3779", audit=_aud()) == [0]
     rows = [e for e in json.loads(path.read_text(encoding="utf-8")) if e["plan_id"] == plan_id]
     assert next(e for e in rows if e["index"] == 0)["phase"] == "failed"
     assert next(e for e in rows if e["index"] == -1)["phase"] == "finished"     # 남은 것이 없으니 끝난 것으로 적는다
@@ -1177,8 +1182,8 @@ def test_recovery_holds_the_record_while_it_reads_the_cloud_so_a_confirmation_an
     out: dict[str, object] = {}
     threads = {
         "resume": threading.Thread(target=lambda: out.update(resume=resume_deployment(
-            plan_id, cloud=BlockingList(world.cloud), intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None))),
-        "confirm": threading.Thread(target=lambda: out.update(confirm=confirm_not_created(_file_log(path), plan_id=plan_id, confirmed_by="jh3779"))),
+            plan_id, cloud=BlockingList(world.cloud), intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None, audit=_aud()))),
+        "confirm": threading.Thread(target=lambda: out.update(confirm=confirm_not_created(_file_log(path), plan_id=plan_id, confirmed_by="jh3779", audit=_aud()))),
         "claim": threading.Thread(target=lambda: out.update(claim=_file_log(path).claim("plan-other-0000", 1))),
     }
     threads["resume"].start()
@@ -1226,7 +1231,7 @@ def test_a_restart_does_not_mistake_the_servers_data_volume_for_the_separate_vol
     dep, appr = _server_and_volume_deployment(world)
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=2, mode="before"), _file_log(path))
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=world.clock.now() + timedelta(days=1), sleep=lambda s: None)
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=world.clock.now() + timedelta(days=1), sleep=lambda s: None, audit=_aud())
     assert res.status == "UNKNOWN" and res.unknown == [1], (res.status, res.unknown, res.created)           # 별도 볼륨은 만들어졌다고 단정하지 않는다
     assert [e["phase"] for e in json.loads(path.read_text(encoding="utf-8")) if e["index"] == 1] == ["intent"]
     assert sorted(r.size_gb for r in world.fake.list_inventory(["volume"])) == [8]
@@ -1238,7 +1243,84 @@ def test_a_restart_finds_the_separate_volume_itself_when_only_the_response_was_l
     dep, appr = _server_and_volume_deployment(world)
     with pytest.raises(Crash):
         _run(world, dep, appr, CrashingCloud(world.cloud, at=2, mode="after"), _file_log(path))            # 별도 볼륨은 만들어졌고 응답·기록을 못 받았다
-    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None)
+    res = resume_deployment(dep.plan.plan_id, cloud=world.cloud, intents=_file_log(path), now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None, audit=_aud())
     sizes = {r.id: r.size_gb for r in world.fake.list_inventory(["volume"])}
     assert res.status in ("CREATED", "PARTIAL"), (res.status, res.unknown)
     assert any(sizes[rid] == 30 for rid in res.created if rid in sizes), (res.created, sizes)                # 찾은 것은 30GB 볼륨이다(서버의 8GB 볼륨이 아니다)
+
+
+# ---- 정경님 리뷰(#53): ① 분석 결과(`profile`)도 준비 시점에 복사해 고정 ② 복구·확정은 감사 기록(해시 체인)에 남긴다 ----
+def test_the_profile_is_snapshotted_at_prepare_so_a_later_edit_by_the_caller_does_not_invalidate_the_approval(world: World):
+    """호출자가 준비 뒤에 같은 분석 결과 객체를 고쳐도(재사용) 승인된 배포의 지문은 그대로이고 실행이 된다(수정 전에는 `design_not_in_plan`으로 거부됐다)."""
+    prof = profile()
+    prep = prepare_deployment(prof, _simple_design(), now=world.clock.now(), owner="a", purpose="p", run_id="aaaa1111")
+    assert prep.ok
+    assert prep.deployment.profile is not prof and prep.deployment.profile == prof             # 복사본(처음 값 그대로)
+    appr = make_approval(prep.deployment, request_id="req-aaaa1111", approver="owner", policy_version=world.policy_version)
+    prof["needs"]["storage"] = "object"                                                       # 호출자가 준비 뒤에 같은 객체를 고친다
+    out = _run(world, prep.deployment, appr, world.cloud, None)
+    assert out.status == "CREATED", (out.status, out.decision)
+    assert prep.deployment.profile["needs"]["storage"] != "object"                             # 고정된 복사본은 영향이 없다
+
+
+def test_a_profile_that_cannot_be_copied_is_not_requested_and_the_rejection_is_audited(world: World):
+    import threading
+    audit = AuditLog(world.clock.now)
+    bad = profile()
+    bad["handle"] = threading.Lock()                                                           # 복사할 수 없는 값(지문도 보장할 수 없다)
+    prep = prepare_deployment(bad, _simple_design(), now=world.clock.now(), owner="a", purpose="p", audit=audit, run_id="aaaa1111")
+    assert not prep.ok and prep.code == "digest_uncomputable" and prep.deployment is None
+    assert [e["code"] for e in audit.entries] == ["design_rejected:digest_uncomputable"]
+
+
+def test_a_human_confirmation_of_not_created_is_audited_with_who_when_and_which_resources(world: World, tmp_path):
+    from server_guard.deployer import confirm_not_created
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    audit = AuditLog(world.clock.now)
+    at = world.clock.now()
+    assert confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", audit=audit, at=at) == [0]
+    (e,) = audit.entries
+    assert (e["event"], e["actor"], e["code"], e["resource_id"]) == ("resumed", "jh3779", "confirm_not_created", dep.plan.plan_id)
+    assert e["details"] == {"confirmed_indexes": [0], "confirmed_at": at.isoformat()}
+    assert audit.verify() == []                                                                 # 해시 체인이 이상 없다
+    again = confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="jh3779", audit=audit)
+    assert again == [] and audit.entries[-1]["details"]["confirmed_indexes"] == []              # 아무것도 바뀌지 않아도 확정 시도는 남는다
+
+
+def test_a_confirmation_without_a_name_is_refused_and_leaves_no_audit_record(world: World, tmp_path):
+    from server_guard.deployer import confirm_not_created
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world)
+    with pytest.raises(Crash):
+        _run(world, dep, appr, CrashingCloud(world.cloud, at=1, mode="before"), _file_log(path))
+    audit = AuditLog(world.clock.now)
+    with pytest.raises(ValueError):
+        confirm_not_created(_file_log(path), plan_id=dep.plan.plan_id, confirmed_by="  ", audit=audit)
+    assert audit.entries == []
+
+
+def test_recovery_results_are_audited_one_record_per_deployment(world: World, tmp_path):
+    from server_guard.deployer import recover_deployments, resume_deployment
+    path = tmp_path / "intents.json"
+    dep = _crashed_after_the_request_landed(world, path)                                       # 서버는 만들어졌고 기록에는 의도만 남았다
+    audit = AuditLog(world.clock.now)
+    out = recover_deployments(_file_log(path), cloud=world.cloud, audit=audit, now=world.clock.now() + timedelta(minutes=1), sleep=lambda s: None)
+    res = out[dep.plan.plan_id]
+    (e,) = audit.entries
+    assert (e["event"], e["code"], e["resource_id"]) == ("resumed", f"resume:{res.status}", dep.plan.plan_id)
+    assert e["details"]["created"] == res.created and e["details"]["missing"] == res.missing and e["details"]["unknown"] == res.unknown
+    assert audit.verify() == []
+    none = resume_deployment("plan-unknown-0000", cloud=world.cloud, intents=_file_log(path), audit=audit)
+    assert none.status == "NO_RECORD" and audit.entries[-1]["code"] == "resume:NO_RECORD"       # 기록이 없다는 사실도 남는다
+
+
+def test_the_recovery_and_confirmation_functions_require_an_audit_log():
+    import inspect
+    from server_guard.deployer import recover_deployments, resume_deployment
+    from server_guard.provision import confirm_not_created, resume_provision
+    for fn in (confirm_not_created, resume_provision, recover_deployments, resume_deployment):
+        p = inspect.signature(fn).parameters["audit"]
+        assert p.default is inspect.Parameter.empty and p.kind is inspect.Parameter.KEYWORD_ONLY, fn.__name__   # 기본값 없이 필수

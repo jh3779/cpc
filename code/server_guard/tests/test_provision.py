@@ -1,4 +1,4 @@
-"""시작 단계 템플릿(provision.py) 시험 — server-guard 저장소 docs/alternatives/시작-템플릿-설계-20261124.md 4절의 성공 기준 P1~P8.
+"""시작 단계 템플릿(provision.py) 시험 — `시작-템플릿-설계-20261124.md` 4절의 성공 기준 P1~P8(이 문서는 main에 없고 `docs/start-entry-lite`·`feat/import-server-guard-code` 브랜치에만 있다 — 후속에서 S0 문서로 옮길지 정한다 ⬜).
 시험 입력은 우리가 직접 쓴 사례다(자작·소규모). 통과해도 '코드가 의도대로 막고 만든다'까지만 입증하며 사용자가 시작을 쉽게 느끼는지는 측정하지 않는다."""
 from __future__ import annotations
 

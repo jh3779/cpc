@@ -10,6 +10,7 @@ LLM은 이 경로에 없다. 설계서를 제안하는 호출은 호출자의 �
 """
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -26,7 +27,7 @@ REASON_AUDIT_LIMIT = 300            # 감사 기록에 남기는 LLM 설명의 �
 
 @dataclass(frozen=True)
 class Deployment:
-    """승인을 받을 한 묶음: 계획과, 그 지문을 만든 분석 결과·설계서(복사본). 실행할 때 셋을 그대로 게이트에 넘겨야 같은 지문이 나온다."""
+    """승인을 받을 한 묶음: 계획과, 그 지문을 만든 분석 결과·설계서(**둘 다 `prepare_deployment`가 진입 시 깊은 복사한 것** — 호출자가 준비 뒤에 원본을 고쳐도 지문이 바뀌지 않는다). 실행할 때 셋을 그대로 게이트에 넘겨야 같은 지문이 나온다."""
     plan: ProvisionPlan
     profile: Any
     design: Any
@@ -52,6 +53,16 @@ def prepare_deployment(profile: Any, design: Any, *, now: datetime, owner: str, 
     """설계서를 검사·변환하고 승인 요청문을 만든다. 거부되면 계획은 없고 사유 코드만 돌려준다(거부도 감사 기록에 남긴다).
     **배포마다 고유한 `run_id`**(기본: 무작위 12자리)를 계획 ID·`provision-id` 태그에 넣는다 — 같은 프로젝트를 같은 분에 동시에 배포해도 서로의 자원을 응답 유실 복구 결과로 오인하지 않게 한다.
     시험에서 값을 고정하려면 `run_id`를 직접 넘긴다."""
+    try:
+        profile = copy.deepcopy(profile)                              # **분석 결과도 진입 시 복사해 고정**한다(설계서는 변환기가 복사한다): 호출자가 준비 뒤에 같은 객체를 고쳐도 승인된 지문이 어긋나지 않게(정경님 리뷰 #53)
+        profile_ok = True
+    except Exception:                                                 # 복사할 수 없는 분석 결과는 지문을 보장할 수 없다 → 요청하지 않는다
+        profile_ok = False
+    if not profile_ok:
+        if audit is not None:
+            audit.append("proposed", request_id="design", resource_id="", code="design_rejected:digest_uncomputable",
+                         details={"reasons": ["digest_uncomputable"], "reason_text": None, "kinds": []})
+        return PrepareResult("digest_uncomputable", None, ("digest_uncomputable",))
     res: DesignResult = design_to_plan(profile, design, now=now, owner=owner, purpose=purpose, run_id=run_id or uuid.uuid4().hex[:12])
     reason = design.get("reason") if isinstance(design, dict) else None
     digest, code = "", res.code
@@ -92,14 +103,14 @@ def run_deployment(deployment: Deployment, *, cloud: Any, ledger: Ledger, audit:
                              design=deployment.design, intents=intents, clock=clock)
 
 
-def recover_deployments(intents: CreateIntentLog, *, cloud: Any, **kw: Any) -> dict[str, ResumeResult]:
+def recover_deployments(intents: CreateIntentLog, *, cloud: Any, audit: AuditLog, **kw: Any) -> dict[str, ResumeResult]:
     """**프로세스 시작 때, 새 배포를 준비하기 전에** 부른다: 기록에 확정하지 못한 배포가 있으면 모두 클라우드와 대조해 확정한다(새로 만들지 않는다). 계획 ID별 결과를 돌려준다.
     확정하지 못한(`UNKNOWN`) 배포가 남으면 `run_deployment`가 새 배포를 보류한다. `kw`(`now`·`settle`·`polls`·`poll_seconds`·`sleep`)는 `resume_provision`에 그대로 전달한다 — 생성 직후 목록 조회가 늦을 수 있어
-    의도를 적은 지 `settle`(기본 10분) 안에는 "없음"으로 확정하지 않는다."""
-    return {pid: resume_provision(cloud=cloud, plan_id=pid, intents=intents, **kw) for pid in intents.unresolved()}
+    의도를 적은 지 `settle`(기본 10분) 안에는 "없음"으로 확정하지 않는다. **복구 결과는 `audit`(해시 체인)에 남는다**(배포마다 `resumed` 한 건 — 평문 기록 파일만으로는 누가·언제 확정했는지 검증할 수 없다)."""
+    return {pid: resume_provision(cloud=cloud, plan_id=pid, intents=intents, audit=audit, **kw) for pid in intents.unresolved()}
 
 
-def resume_deployment(plan_id: str, *, cloud: Any, intents: CreateIntentLog, **kw: Any) -> ResumeResult:
+def resume_deployment(plan_id: str, *, cloud: Any, intents: CreateIntentLog, audit: AuditLog, **kw: Any) -> ResumeResult:
     """재시작 뒤 **확정만** 한다(새로 만들지 않는다). 의도 기록과 클라우드를 대조해 이 배포의 계획 ID 태그가 붙은 자원만 이번 것으로 인정하고, 읽지 못하면 `UNKNOWN`으로 남긴다.
-    만들어지지 않은 자원이 있으면(`missing`) 같은 승인으로 다시 만들지 말고 새 배포·새 승인으로 진행한다(중복 생성 방지)."""
-    return resume_provision(cloud=cloud, plan_id=plan_id, intents=intents, **kw)
+    만들어지지 않은 자원이 있으면(`missing`) 같은 승인으로 다시 만들지 말고 새 배포·새 승인으로 진행한다(중복 생성 방지). 결과는 `audit`에 남는다."""
+    return resume_provision(cloud=cloud, plan_id=plan_id, intents=intents, audit=audit, **kw)

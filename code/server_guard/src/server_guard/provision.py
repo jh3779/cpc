@@ -828,12 +828,16 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now: datetime | None = None, settle: timedelta = SETTLE_WINDOW,
+def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, audit: AuditLog, now: datetime | None = None, settle: timedelta = SETTLE_WINDOW,
                      polls: int = RESUME_POLLS, poll_seconds: float = RESUME_POLL_SECONDS, sleep: Callable[[float], None] = time.sleep) -> ResumeResult:
     """복구(`_resume_provision`)를 **기록의 배타 잠금 안에서** 한다 — 클라우드를 읽는 동안과 결과를 적을 때까지 사람의 `confirm_not_created`·새 배포의 `claim`이 기다린다(조회와 기록 사이의 틈 없음).
-    잠금을 쥔 채 클라우드를 읽으므로 조회가 오래 걸리면 다른 실행도 그만큼 기다린다(어댑터의 조회 시간 제한이 상한이다)."""
+    잠금을 쥔 채 클라우드를 읽으므로 조회가 오래 걸리면 다른 실행도 그만큼 기다린다(어댑터의 조회 시간 제한이 상한이다).
+    **결과는 `audit`에 `resumed` 한 건으로 남긴다**(코드 `resume:<상태>`, 자원 ID·계획 인덱스 목록 포함) — 평문 `CreateIntentLog` 파일은 나중에 고쳐져도 알 수 없으므로 해시 체인 기록이 필요하다(정경님 리뷰 #53)."""
     with intents.exclusive():
-        return _resume_provision(cloud=cloud, plan_id=plan_id, intents=intents, now=now, settle=settle, polls=polls, poll_seconds=poll_seconds, sleep=sleep)
+        res = _resume_provision(cloud=cloud, plan_id=plan_id, intents=intents, now=now, settle=settle, polls=polls, poll_seconds=poll_seconds, sleep=sleep)
+    audit.append("resumed", resource_id=plan_id, code=f"resume:{res.status}",
+                 details={"created": list(res.created), "missing": list(res.missing), "unknown": list(res.unknown), "deviations": list(res.deviations)})
+    return res
 
 
 def _resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now: datetime | None, settle: timedelta,
@@ -908,15 +912,19 @@ def _resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now
     return ResumeResult(status, created, missing, unknown, deviations)
 
 
-def confirm_not_created(intents: CreateIntentLog, *, plan_id: str, confirmed_by: str, at: datetime | None = None) -> list[int]:
+def confirm_not_created(intents: CreateIntentLog, *, plan_id: str, confirmed_by: str, audit: AuditLog, at: datetime | None = None) -> list[int]:
     """**사람이 클라우드 콘솔에서 확인한 뒤** 의도만 남은 자원(`intent`)이 만들어지지 않았다고 확정한다(누가·언제를 기록에 남김). 돌려주는 값은 확정한 자원 인덱스.
     - `confirmed_by`가 비면 `ValueError`(아무것도 바꾸지 않는다). 이름 없는 확정은 허용하지 않는다.
     - **이미 만들어진 것을 아는(`created`) 자원은 건드리지 않는다** — 그 자원은 재확인(`resume_provision`)으로만 확정한다. 남은 것이 없을 때만 배포를 끝낸 것으로 적는다.
-    - 확정한 뒤에 그 자원이 목록에 나타나도 다시 보지 않는다 — 확인은 사람의 책임이다(그래서 콘솔 확인 뒤에만 호출한다)."""
+    - 확정한 뒤에 그 자원이 목록에 나타나도 다시 보지 않는다 — 확인은 사람의 책임이다(그래서 콘솔 확인 뒤에만 호출한다).
+    - **누가·언제 확정했는지를 `audit`(해시 체인)에 `resumed` 한 건으로 남긴다**(`actor` = 확인한 사람, 코드 `confirm_not_created`, 확정한 인덱스) — 평문 기록 파일만으로는 사후에 검증할 수 없다(정경님 리뷰 #53)."""
     if not isinstance(confirmed_by, str) or not confirmed_by.strip():
         raise ValueError("미생성 확정에는 확인한 사람의 이름이 필요하다")
     stamp = (at if at is not None else datetime.now(timezone.utc)).isoformat()
-    return intents.confirm_pending_failed(plan_id, confirmed_by.strip(), stamp)        # 목록을 읽는 일과 바꾸는 일을 나누지 않는다(그 사이 복구가 `created`로 바꾼 자원을 덮지 않게)
+    done = intents.confirm_pending_failed(plan_id, confirmed_by.strip(), stamp)        # 목록을 읽는 일과 바꾸는 일을 나누지 않는다(그 사이 복구가 `created`로 바꾼 자원을 덮지 않게)
+    audit.append("resumed", resource_id=plan_id, actor=confirmed_by.strip(), code="confirm_not_created",
+                 details={"confirmed_indexes": list(done), "confirmed_at": stamp})                         # 확정한 사람·시각·인덱스(아무것도 바뀌지 않았어도 사람이 확정을 시도했다는 사실은 남긴다)
+    return done
 
 
 def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str], before: set[str] | None) -> str | None:
