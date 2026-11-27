@@ -97,7 +97,7 @@ def build_cases(s: Any, region: str, snapshot_id: str | None, probe_state: dict[
         Case("보존 기간 설정: 접두어 안(없는 그룹)", "ALLOW", lambda: logs.put_retention_policy(logGroupName=log_in, retentionInDays=7)),
         Case("볼륨 생성 dry-run: 올바른 태그", "ALLOW", volume_dry_run(ec2, az, OK_TAGS)),
         Case("IAM 사용자 생성", "DENY", create_probe_user),
-        Case("IAM 정책 연결", "DENY", lambda: iam.attach_user_policy(UserName="sg-policy-probe-nouser", PolicyArn="arn:aws:iam::aws:policy/ReadOnlyAccess")),
+        Case("IAM 정책 연결", "DENY", lambda: iam.attach_user_policy(UserName=f"sg-policy-probe-nouser-{uid}", PolicyArn="arn:aws:iam::aws:policy/ReadOnlyAccess")),
         Case("IAM 연결 정책 조회(사용자 sg-tester)", "DENY", lambda: iam.list_attached_user_policies(UserName="sg-tester")),
         Case("로그 그룹 삭제", "DENY", lambda: logs.delete_log_group(logGroupName=log_in)),
         Case("함수 삭제", "DENY", lambda: lam.delete_function(FunctionName=fn_name)),
