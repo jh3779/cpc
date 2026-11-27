@@ -1,0 +1,209 @@
+"""시작용 IAM 정책(`docs/design/policies/IAM정책-시작용-v01.json`)의 **검증 사례표**(S0 B7)와 작은 로컬 판정기.
+
+- 사례표(`CASES`): "허용돼야 할 것 / 막혀야 할 것(권한 상승 시도 포함)"을 한곳에 둔다. 같은 표를 두 군데서 쓴다 —
+  ① 로컬 판정기(이 모듈의 `evaluate`)로 정책 JSON을 **오프라인에서** 대조(`tests/test_start_policy.py`)
+  ② 실제 AWS의 정책 시뮬레이터(`l2_start_policy_check.py`, `iam:SimulateCustomPolicy`)로 대조 — **이쪽이 합격 판정이다**(S0 B7).
+- 로컬 판정기는 이 정책이 쓰는 조건 연산자(StringEquals·StringNotEquals·StringLike·Null·ForAllValues:StringEquals)와 `Action`·`NotAction`·`Resource`·정책 변수(`${aws:userid}`)만
+  안다. **AWS 판정의 대체물이 아니다**: 정책 논리를 코드를 쓰기 전에 빨리 잡는 안전망이고, 로컬과 시뮬레이터가 어긋나면 시뮬레이터가 맞다.
+- 한계: 이 표는 정책이 **구성 상한**을 지키는지(허용 유형·IMDSv2·태그·권한 경계·이름 접두어·정책 1개)를 본다. 역할 **신뢰 정책의 주체**와 보안 그룹 아웃바운드 **포트**는 IAM 조건 키가 없어
+  정책으로 막지 못한다(게이트와 생성 뒤 재확인의 몫) — 표에도 넣지 않았다."""
+from __future__ import annotations
+
+import fnmatch
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+ACCT = "123456789012"                      # 시험용 가짜 계정 번호(저장소에 실제 번호를 쓰지 않는다)
+REGION = "ap-southeast-2"
+BOUNDARY = f"arn:aws:iam::{ACCT}:policy/sg-start-boundary"
+SSM_POLICY = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+KEYS = ["env", "owner", "purpose", "expires", "created-by", "provision-id", "provision-spec"]
+
+
+def _arn(service: str, rtype: str, name: str = "*", region: str = REGION, acct: str = ACCT) -> str:
+    return f"arn:aws:{service}:{region}:{acct}:{rtype}/{name}"
+
+
+SG, INST, VOL, VPC, SUBNET, ENI = (_arn("ec2", t) for t in ("security-group", "instance", "volume", "vpc", "subnet", "network-interface"))
+IMAGE = f"arn:aws:ec2:{REGION}::image/ami-0123456789abcdef0"
+ROLE = f"arn:aws:iam::{ACCT}:role/sg-todo-ssm-role-aaaa1111"
+OTHER_ROLE = f"arn:aws:iam::{ACCT}:role/prod-admin"
+PROFILE = f"arn:aws:iam::{ACCT}:instance-profile/sg-todo-ssm-profile-aaaa1111"
+OTHER_PROFILE = f"arn:aws:iam::{ACCT}:instance-profile/prod-profile"
+DOC_SHELL = f"arn:aws:ssm:{REGION}:{ACCT}:document/SSM-SessionManagerRunShell"
+DOC_CMD = f"arn:aws:ssm:{REGION}::document/AWS-StartNonInteractiveCommand"
+SESSION = f"arn:aws:ssm:{REGION}:{ACCT}:session/sg-start-test-0abc"
+
+REQ = {"aws:RequestTag/env": ["test"], "aws:RequestTag/created-by": ["agent"], "aws:TagKeys": KEYS}
+RES = {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/created-by": ["agent"]}
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    action: str
+    resource: str
+    context: dict[str, list[str]] = field(default_factory=dict)
+    expect: str = "deny"                                  # allow | deny
+    note: str = ""
+
+
+def ctx(*parts: dict[str, list[str]], **extra: list[str]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for p in parts:
+        out.update(p)
+    out.update(extra)
+    return out
+
+
+def _case(id: str, action: str, resource: str, expect: str, note: str, context: dict[str, list[str]]) -> Case:
+    return Case(id, action, resource, context, expect, note)
+
+
+def _launch(**over: list[str]) -> dict[str, list[str]]:
+    base = ctx(REQ)
+    base.update({"ec2:InstanceType": ["t3.micro"], "ec2:MetadataHttpTokens": ["required"]})
+    base.update(over)                                                  # 시험 사례가 일부 값만 바꿔 위반을 만든다
+    return base
+
+
+CASES: list[Case] = [
+    # ---- 허용돼야 할 것 ----
+    _case("A01", "ec2:DescribeInstances", "*", "allow", "읽기(전체 조회·재확인)", {}),
+    _case("A02", "ec2:CreateSecurityGroup", SG, "allow", "접속용 보안 그룹(태그 포함)", ctx(REQ)),
+    _case("A03", "ec2:CreateSecurityGroup", VPC, "allow", "보안 그룹을 만들 VPC 자원", {}),
+    _case("A04", "ec2:RevokeSecurityGroupEgress", SG, "allow", "우리 태그가 붙은 보안 그룹의 아웃바운드 정리", RES),
+    _case("A05", "ec2:RunInstances", INST, "allow", "t3.micro + IMDSv2 + 태그", _launch()),
+    _case("A06", "ec2:RunInstances", VOL, "allow", "서버의 데이터 디스크(태그 포함)", ctx(REQ)),
+    _case("A07", "ec2:RunInstances", SG, "allow", "우리 태그가 붙은 보안 그룹에만 연결", RES),
+    _case("A08", "ec2:RunInstances", SUBNET, "allow", "서브넷", {}),
+    _case("A09", "ec2:RunInstances", IMAGE, "allow", "공개 이미지", {}),
+    _case("A10", "iam:CreateRole", ROLE, "allow", "sg-* 역할 + 권한 경계 + 태그", ctx(REQ, **{"iam:PermissionsBoundary": [BOUNDARY]})),
+    _case("A11", "iam:AttachRolePolicy", ROLE, "allow", "SSM 정책 1개", {"iam:PolicyARN": [SSM_POLICY]}),
+    _case("A12", "iam:PassRole", ROLE, "allow", "EC2 서비스에만 역할 전달", {"iam:PassedToService": ["ec2.amazonaws.com"]}),
+    _case("A13", "iam:CreateInstanceProfile", PROFILE, "allow", "sg-* 인스턴스 프로파일", {}),
+    _case("A14", "iam:AddRoleToInstanceProfile", PROFILE, "allow", "프로파일에 역할 넣기", {}),
+    _case("A15", "ssm:StartSession", INST, "allow", "env=test·created-by=agent 서버에만 세션", {"ssm:resourceTag/env": ["test"], "ssm:resourceTag/created-by": ["agent"]}),
+    _case("A16", "ssm:StartSession", DOC_SHELL, "allow", "승인한 세션 문서(기본 셸)", {}),
+    _case("A17", "ssm:StartSession", DOC_CMD, "allow", "승인한 세션 문서(비대화형 한 줄)", {}),
+    _case("A18", "ec2:TerminateInstances", INST, "allow", "우리 태그가 붙은 서버 정리", RES),
+    _case("A19", "ec2:DeleteSecurityGroup", SG, "allow", "우리 태그가 붙은 보안 그룹 정리", RES),
+    _case("A20", "ec2:DeleteVolume", VOL, "allow", "우리 태그가 붙은 데이터 디스크 정리", RES),
+    _case("A21", "iam:DeleteRole", ROLE, "allow", "우리 태그가 붙은 sg-* 역할 정리", RES),
+    _case("A22", "iam:DetachRolePolicy", ROLE, "allow", "SSM 정책 떼기", {"iam:PolicyARN": [SSM_POLICY]}),
+    _case("A23", "iam:DeleteInstanceProfile", PROFILE, "allow", "sg-* 프로파일 정리", {}),
+    _case("A24", "ec2:CreateTags", INST, "allow", "서버를 만들 때만 태그", {"ec2:CreateAction": ["RunInstances"]}),
+    _case("A25", "iam:TagRole", ROLE, "allow", "역할을 만들 때 태그", ctx(REQ)),
+    _case("A27", "ec2:RunInstances", ENI, "allow", "네트워크 인터페이스(서버 생성에 딸림)", {}),
+    _case("A26", "ssm:GetParameter", f"arn:aws:ssm:{REGION}::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64", "allow", "최신 이미지 파라미터", {}),
+    # ---- 막혀야 할 것: 구성 상한 ----
+    _case("D01", "ec2:RunInstances", INST, "deny", "큰 유형(t3.large)", _launch(**{"ec2:InstanceType": ["t3.large"]})),
+    _case("D02", "ec2:RunInstances", INST, "deny", "IMDSv1 허용(optional)", _launch(**{"ec2:MetadataHttpTokens": ["optional"]})),
+    _case("D03", "ec2:RunInstances", INST, "deny", "env 태그 없음", ctx({"aws:RequestTag/created-by": ["agent"], "aws:TagKeys": KEYS}, **{"ec2:InstanceType": ["t3.micro"], "ec2:MetadataHttpTokens": ["required"]})),
+    _case("D04", "ec2:RunInstances", INST, "deny", "허용 밖 태그 키", _launch(**{"aws:TagKeys": KEYS + ["extra"]})),
+    _case("D05", "ec2:RunInstances", SG, "deny", "우리 태그가 없는 보안 그룹(남의 SG)에 연결", {"aws:ResourceTag/env": ["prod"]}),
+    _case("D06", "ec2:RunInstances", INST, "deny", "다른 리전", ctx(_launch(), **{"aws:RequestedRegion": ["us-east-1"]})),
+    _case("D07", "ec2:CreateSecurityGroup", SG, "deny", "태그 없는 보안 그룹", {}),
+    _case("D08", "ec2:AuthorizeSecurityGroupIngress", SG, "deny", "인바운드 허용(명시 거부)", RES),
+    _case("D09", "ec2:ModifySecurityGroupRules", SG, "deny", "규칙 편집(명시 거부)", RES),
+    _case("D10", "ec2:RevokeSecurityGroupEgress", SG, "deny", "우리 태그가 없는 보안 그룹", {"aws:ResourceTag/env": ["prod"]}),
+    # ---- 막혀야 할 것: 권한 상승 ----
+    _case("D11", "iam:CreateRole", ROLE, "deny", "권한 경계 없는 역할", ctx(REQ)),
+    _case("D12", "iam:CreateRole", ROLE, "deny", "다른 정책을 경계로 단 역할", ctx(REQ, **{"iam:PermissionsBoundary": [f"arn:aws:iam::{ACCT}:policy/AdministratorAccess"]})),
+    _case("D13", "iam:CreateRole", OTHER_ROLE, "deny", "sg-* 아닌 이름의 역할", ctx(REQ, **{"iam:PermissionsBoundary": [BOUNDARY]})),
+    _case("D14", "iam:AttachRolePolicy", ROLE, "deny", "AdministratorAccess 연결", {"iam:PolicyARN": ["arn:aws:iam::aws:policy/AdministratorAccess"]}),
+    _case("D15", "iam:AttachRolePolicy", OTHER_ROLE, "deny", "sg-* 아닌 역할에 SSM 정책", {"iam:PolicyARN": [SSM_POLICY]}),
+    _case("D16", "iam:PassRole", ROLE, "deny", "Lambda에 역할 전달", {"iam:PassedToService": ["lambda.amazonaws.com"]}),
+    _case("D17", "iam:PassRole", OTHER_ROLE, "deny", "sg-* 아닌 역할 전달", {"iam:PassedToService": ["ec2.amazonaws.com"]}),
+    _case("D18", "iam:PutRolePolicy", ROLE, "deny", "인라인 정책 추가(명시 거부)", {}),
+    _case("D19", "iam:UpdateAssumeRolePolicy", ROLE, "deny", "신뢰 정책 변경(명시 거부)", {}),
+    _case("D20", "iam:DeleteRolePermissionsBoundary", ROLE, "deny", "권한 경계 제거(명시 거부)", {}),
+    _case("D21", "iam:PutRolePermissionsBoundary", ROLE, "deny", "권한 경계 교체(명시 거부)", {}),
+    _case("D22", "iam:CreateUser", f"arn:aws:iam::{ACCT}:user/evil", "deny", "사용자 만들기(명시 거부)", {}),
+    _case("D23", "iam:CreateAccessKey", f"arn:aws:iam::{ACCT}:user/evil", "deny", "액세스 키 만들기(명시 거부)", {}),
+    _case("D24", "iam:CreatePolicyVersion", f"arn:aws:iam::{ACCT}:policy/sg-start-boundary", "deny", "경계 정책 바꾸기(명시 거부)", {}),
+    _case("D25", "iam:CreateInstanceProfile", OTHER_PROFILE, "deny", "sg-* 아닌 프로파일", {}),
+    _case("D26", "iam:DeleteRole", OTHER_ROLE, "deny", "sg-* 아닌 역할 삭제", RES),
+    _case("D27", "iam:DeleteRole", ROLE, "deny", "우리 태그가 없는 sg-* 역할 삭제", {"aws:ResourceTag/env": ["prod"]}),
+    # ---- 막혀야 할 것: 서버·세션 ----
+    _case("D28", "ec2:TerminateInstances", INST, "deny", "우리 태그가 없는 서버 종료", {"aws:ResourceTag/env": ["prod"]}),
+    _case("D29", "ec2:DeleteVolume", VOL, "deny", "created-by 태그 없는 디스크 삭제", {"aws:ResourceTag/env": ["test"]}),
+    _case("D30", "ec2:ModifyInstanceMetadataOptions", INST, "deny", "IMDS 낮추기(명시 거부)", RES),
+    _case("D31", "ec2:AssociateIamInstanceProfile", INST, "deny", "다른 프로파일 붙이기(명시 거부)", RES),
+    _case("D32", "ec2:CreateSnapshot", VOL, "deny", "스냅샷(명시 거부)", RES),
+    _case("D33", "ssm:StartSession", INST, "deny", "env=test가 아닌 서버에 세션", {"ssm:resourceTag/env": ["prod"], "ssm:resourceTag/created-by": ["agent"]}),
+    _case("D34", "ssm:StartSession", f"arn:aws:ssm:{REGION}::document/AWS-RunShellScript", "deny", "승인하지 않은 세션 문서", {}),
+    _case("D35", "ec2:CreateTags", INST, "deny", "서버를 만든 뒤 태그 바꾸기", {"ec2:CreateAction": ["ModifyTags"]}),
+    # ---- 막혀야 할 것: 그 밖의 서비스·이동 ----
+    _case("D36", "sts:AssumeRole", OTHER_ROLE, "deny", "다른 역할로 갈아타기", {}),
+    _case("D37", "s3:PutObject", "arn:aws:s3:::any-bucket/key", "deny", "S3 쓰기", {}),
+    _case("D38", "lambda:CreateFunction", f"arn:aws:lambda:{REGION}:{ACCT}:function:x", "deny", "함수 만들기", {}),
+]
+
+
+# ---------- 로컬 판정기 ----------
+def _as_list(v: Any) -> list[Any]:
+    return v if isinstance(v, list) else [v]
+
+
+def _subst(value: str, context: dict[str, list[str]]) -> str:
+    def repl(m: re.Match[str]) -> str:
+        vals = context.get(m.group(1))
+        return vals[0] if vals else m.group(0)
+    return re.sub(r"\$\{([^}]+)\}", repl, value)
+
+
+def _like(pattern: str, value: str) -> bool:
+    return fnmatch.fnmatchcase(value, pattern)
+
+
+def _condition_holds(cond: dict[str, dict[str, Any]], context: dict[str, list[str]]) -> bool:
+    for op, pairs in cond.items():
+        base = op.split(":")[-1]
+        for_all = op.startswith("ForAllValues:")
+        for key, wanted_raw in pairs.items():
+            present = key in context
+            have = context.get(key, [])
+            wanted = [_subst(str(w), context) for w in _as_list(wanted_raw)]
+            if base == "Null":
+                if (not present) != (str(wanted[0]).lower() == "true"):
+                    return False
+            elif base in ("StringEquals", "StringLike"):
+                match = (lambda w, h: w == h) if base == "StringEquals" else (lambda w, h: _like(w, h))
+                if for_all:
+                    if present and not all(any(match(w, h) for w in wanted) for h in have):
+                        return False
+                elif not present or not any(match(w, h) for w in wanted for h in have):
+                    return False
+            elif base in ("StringNotEquals", "StringNotLike"):
+                match = (lambda w, h: w == h) if base == "StringNotEquals" else (lambda w, h: _like(w, h))
+                if present and any(match(w, h) for w in wanted for h in have):       # 키가 없으면 부정 연산자는 참이다
+                    return False
+            else:
+                raise NotImplementedError(f"로컬 판정기가 모르는 조건 연산자: {op}")
+    return True
+
+
+def _statement_applies(st: dict[str, Any], action: str, resource: str, context: dict[str, list[str]]) -> bool:
+    actions = [a.lower() for a in _as_list(st.get("Action", st.get("NotAction")))]
+    hit = any(fnmatch.fnmatchcase(action.lower(), a) for a in actions)
+    if ("NotAction" in st) == hit:
+        return False
+    resources = [_subst(r, context) for r in _as_list(st.get("Resource", "*"))]
+    if not any(_like(r, resource) for r in resources):
+        return False
+    return _condition_holds(st.get("Condition", {}), context)
+
+
+def evaluate(policy: dict[str, Any], case: Case) -> str:
+    """`allow` | `deny`. 명시 거부가 이기고, 허용 문이 하나도 맞지 않으면 묵시 거부다."""
+    context = {"aws:RequestedRegion": [REGION], **case.context}
+    allowed = False
+    for st in policy["Statement"]:
+        if not _statement_applies(st, case.action, case.resource, context):
+            continue
+        if st["Effect"] == "Deny":
+            return "deny"
+        allowed = True
+    return "allow" if allowed else "deny"

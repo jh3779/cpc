@@ -31,6 +31,8 @@ class Instance(Resource):
     image_id: str = ""
     security_group_ids: list[str] = field(default_factory=list)
     imds: str | None = None                # IMDSv2 강제 여부: "required"(강제) / "optional"(IMDSv1 허용) / None = 알 수 없음(읽지 못함). 생성 뒤 재확인이 읽는다
+    instance_profile: str | None = None    # 붙은 인스턴스 프로파일 **이름**(없으면 None). 생성 뒤 재확인이 계획의 `instance_profile`과 비교한다
+    security_group_names: list[str] | None = None   # 붙은 보안 그룹 **이름**(정렬). None = 알 수 없음(읽지 못함)
 
     def __post_init__(self) -> None:
         self.kind = "instance"
@@ -72,9 +74,30 @@ class LogGroup(Resource):
 @dataclass
 class Role(Resource):
     attached_policies: list[str] = field(default_factory=list)
+    trust_service: str | None = None                      # 신뢰 정책의 서비스(예: ec2.amazonaws.com). None = 알 수 없음(읽지 못함·여러 주체)
+    managed_policy_arns: list[str] | None = None          # 붙은 관리형 정책 ARN(정렬). None = 알 수 없음(읽지 못함)
 
     def __post_init__(self) -> None:
         self.kind = "role"
+
+
+@dataclass
+class SecurityGroup(Resource):
+    """접속용 보안 그룹(S0 3절): 인바운드 0개, 아웃바운드는 지정한 포트(443)만. 생성 뒤 재확인이 이 속성 이름으로 읽는다(S0 9절 어댑터 속성 계약)."""
+    ingress: list[Any] | None = None                      # 인바운드 규칙 목록(비어 있어야 한다). None = 알 수 없음
+    egress_ports: list[int] | None = None                 # 아웃바운드가 허용하는 tcp 포트(정렬). 전체 허용(-1)이면 [-1]. None = 알 수 없음
+    vpc_id: str = ""
+
+    def __post_init__(self) -> None:
+        self.kind = "security_group"
+
+
+@dataclass
+class InstanceProfile(Resource):
+    role: str | None = None                               # 프로파일에 들어 있는 역할 이름(정확히 하나여야 한다). None = 비어 있음·알 수 없음
+
+    def __post_init__(self) -> None:
+        self.kind = "instance_profile"
 
 
 @dataclass

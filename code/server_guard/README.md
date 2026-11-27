@@ -16,6 +16,9 @@
 | `designer.py` | **② 구성 설계**(S0 3·4절, 팀 합의 ⬜): LLM이 제안한 설계서(JSON)를 **결정적 코드로 검사해 생성 계획으로 변환**(`design_to_plan`). 허용 값 밖(알 수 없는 필드·비밀번호 필드·다른 프로젝트·t3.micro 밖·디스크 30GB 초과·IMDSv2 아님·공개 접근·DB 엔진 불일치 등)은 고치지 않고 **사유 코드로 거부**. `access: ssm`이면 접속용 보안 그룹(인바운드 0개)·역할(SSM 정책 1개 고정)·프로파일은 **코드만 덧붙인다**(LLM은 못 씀). 설계서의 `reason`은 계획·승인 메시지에 넣지 않음. 게이트(`provision.py`)는 변환 결과를 같은 규칙으로 **다시** 검사(변조된 계획도 거부). DB·보안 그룹·프로파일은 어댑터가 만들 수 있게 되기 전까지 **기본 정책이 거부**(`ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 열림) |
 | `analyzer_rules.py` | **①-A 규칙 분석기**(시작 구현 S0 2·5절, 팀 합의 ⬜): 프로젝트 폴더를 파일 이름·내용으로 읽어 `ProjectProfile`(종류·런타임·프레임워크·진입점·포트·DB 필요 여부) 생성. `requirements.txt`·`package.json`·`pyproject.toml`·`Dockerfile`(`EXPOSE`)에서 규칙으로만 판단하고 모르면 `unknown`(추측 금지), `.env` 등 키 파일은 존재만 기록. LLM은 쓰지 않는다. 시험: `tests/test_analyzer_rules.py` |
 | `deployer.py` | **③ 설계 기반 배포**(S0 1절 ③, 팀 합의 ⬜): `prepare_deployment`(설계서 검사·변환 → 계획 + 내용 지문 + 쉬운 말 승인 요청문, LLM의 `reason`은 **감사 기록에만**) → `make_approval`(지문을 담은 생성 승인) → `run_deployment`(게이트가 승인·지문·규칙을 다시 검사하고 만든 뒤 값 재확인). 접속 자원 → 서버 → DB 순으로 만들고, 중간에 실패하면 만든 자원은 태그·만료일이 있어 정리 흐름이 잡는다. **생성 뒤 재확인**(`provision._post_check`)은 새 종류까지 확장: 보안 그룹 인바운드 0개·DB 비공개·암호화·단일 AZ·엔진·클래스·접속용 역할 정책/신뢰·프로파일 역할·IMDSv2를 읽어 계획과 다르면 `DEVIATION`(**이탈을 발견한 자원에서 생성을 멈춤**, 뒤 자원은 `not_created`로 기록), **어댑터가 속성을 노출하지 않으면 정상으로 보지 않고** `post_check_unavailable`로 기록. 새 종류를 만드는 어댑터는 팀원 몫이라 시험은 속성 계약을 따르는 대역으로 돌림 |
+| `boto3_cloud.py` 접속용 자원 확장 | **접속용 자원(보안 그룹 인바운드 0·아웃바운드 443, EC2용 역할+SSM 정책 1개+권한 경계, 인스턴스 프로파일)과 서버에 붙이기**(S0 3·9절, 팀 합의 ⬜). 새 종류는 기본 전체 조회에 넣지 않고 요청 시에만 읽는다. moto 시험(`tests/test_boto3_access_resources.py`)만 했고 **실제 AWS는 확인하지 않았다 ⬜** |
+| `l2_start_check.py` | **시작 시험 C4 실행기**(S0 6절): 설계→승인→생성→재확인→SSM 세션 1회→인바운드 0 재확인→정리, **시작용 역할·별도 승인 표시**(`aws_session`)로만 실행. `--dry-run` 리허설. **실제 AWS 미실행 ⬜**, 절차는 [시작 시험 실행 가이드](../../docs/process/guides/시작-시험-실행-가이드-20261127.md) |
+| `l2_start_policy_check.py` · `start_policy_cases.py` | **시작용 IAM 정책 검증(S0 B7)**: 사례표를 로컬 판정기(오프라인)와 실제 AWS 정책 시뮬레이터(읽기 전용, 합격 판정)로 대조. 정책은 `docs/design/policies/IAM정책-시작용-v01.json` |
 | `backup.py` · `gate.py` | 백업 검증기와 **삭제 게이트**(7-2절 판정표, 승인 바인딩 포함) |
 | `executor.py` | 의도 기록·재조회·멱등 중지·스냅샷 중복 방지·재시작 복구(`resume`) |
 | `detectors.py` | 규칙 기준선(B0): 방치 인스턴스·잔존 자원 탐지, **근거 인용 검증**, 역순 정리 계획 |
@@ -47,11 +50,11 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0
-PYTHONPATH=src python -m pytest                           # 기대: 1003 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포 포함, 2026-11-27(금) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 1116 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포 포함, 2026-11-27(금) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
-- 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **1003 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 182건 = 670 → 자동 리뷰 반영 새 시험 4건 = 674 → ①-A 분석기 새 시험 15건 = 689 → MFA 역할 세션·L2 실행기 새 시험 208건 = 897 → 식별 태그 게이트 검사 새 시험 6건 = 903 → ③ 설계 기반 배포 새 시험 100건 = 1003)은 2026-11-27(금) 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
+- 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **1116 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 182건 = 670 → 자동 리뷰 반영 새 시험 4건 = 674 → ①-A 분석기 새 시험 15건 = 689 → MFA 역할 세션·L2 실행기 새 시험 208건 = 897 → 식별 태그 게이트 검사 새 시험 6건 = 903 → ③ 설계 기반 배포 새 시험 100건 = 1003 → 접속용 자원 어댑터·시작용 정책·시작 시험 실행기 새 시험 113건 = 1116)은 2026-11-27(금) 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
 
 ### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 시드니 실행 완료: 읽기 점검·정책 23/23·암호화 통합 흐름 1회)
 

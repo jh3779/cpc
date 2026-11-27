@@ -1,0 +1,131 @@
+"""시작용 IAM 정책(`IAM정책-시작용-v01.json`) 오프라인 검증 — S0 B7의 **사전 점검**. 실제 AWS를 호출하지 않는다.
+
+확인하는 것: 사례표(`start_policy_cases.CASES`)의 허용/거부 기대가 로컬 판정기에서 전부 맞는지, 정책 모양이 결정 9의 원칙을 지키는지(와일드카드 허용 없음·IAM 쓰기는 sg-* 이름 한정·권한 경계·정책 1개 고정),
+정리용 정책 v03이 **한 글자도 바뀌지 않았는지**(해시), 정책 크기가 역할 인라인 한도 안인지.
+한계(정직하게): 로컬 판정기는 AWS 판정이 아니다 — **합격 판정은 정책 시뮬레이터(`l2_start_policy_check`)**이고, 그것은 소유자 승인 뒤 실제 AWS에서만 돈다 ⬜."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from server_guard.start_policy_cases import CASES, evaluate
+
+DIR = Path(__file__).resolve().parents[3] / "docs" / "design" / "policies"
+POLICY = json.loads((DIR / "IAM정책-시작용-v01.json").read_text(encoding="utf-8"))
+BOUNDARY = json.loads((DIR / "IAM정책-시작용-경계-v01.json").read_text(encoding="utf-8"))
+V03_SHA256 = "fef38dd7be869b8c1ca52f20000fc9a709d5211e63e37a7ccb00c76a67db8f6a"   # 정리용 v03의 해시(2026-11-27(금) 기준 — v03은 바꾸지 않는다, 결정 9). 바뀌면 이 시험이 실패한다
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
+def test_the_local_evaluator_agrees_with_every_expectation(case):
+    assert evaluate(POLICY, case) == case.expect, f"{case.id} {case.action} {case.resource} — {case.note}"
+
+
+def test_the_case_table_covers_allowed_denied_and_escalation_attempts():
+    allow = [c for c in CASES if c.expect == "allow"]
+    deny = [c for c in CASES if c.expect == "deny"]
+    assert len(allow) >= 20 and len(deny) >= 30
+    assert len({c.id for c in CASES}) == len(CASES)                                                  # 번호 중복 없음
+    for needle in ("PermissionsBoundary", "AttachRolePolicy", "PassRole", "UpdateAssumeRolePolicy", "CreateUser", "MetadataHttpTokens", "AuthorizeSecurityGroupIngress"):
+        assert any(needle in c.action or needle in json.dumps(c.context) for c in CASES), needle     # 결정 9의 권한 상승 방어를 사례가 겨냥한다
+
+
+def test_no_allow_statement_grants_a_wildcard_action_or_all_resources_for_writes():
+    for st in POLICY["Statement"]:
+        if st["Effect"] != "Allow":
+            continue
+        acts = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
+        assert not any(a == "*" or a.endswith(":*") for a in acts), st["Sid"]
+        writes = [a for a in acts if not re.match(r"[a-z0-9]+:(Describe|Get|List)", a, re.I)]
+        if writes:
+            assert st["Resource"] != "*", f"쓰기 허용이 모든 자원에 열려 있다: {st['Sid']}"
+
+
+def test_every_iam_write_is_limited_to_sg_prefixed_names():
+    for st in POLICY["Statement"]:
+        if st["Effect"] != "Allow":
+            continue
+        acts = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
+        if any(a.startswith("iam:") and not re.match(r"iam:(Get|List)", a) for a in acts):
+            res = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
+            assert all(re.search(r":(role|instance-profile)/sg-\*$", r) for r in res), (st["Sid"], res)
+
+
+def test_role_creation_requires_the_permissions_boundary_and_only_the_ssm_policy_can_be_attached():
+    by_sid = {s["Sid"]: s for s in POLICY["Statement"]}
+    assert by_sid["CreateAccessRoleWithBoundary"]["Condition"]["StringLike"]["iam:PermissionsBoundary"].endswith(":policy/sg-start-boundary")
+    assert by_sid["AttachOrDetachOnlyTheSsmPolicy"]["Condition"]["StringEquals"]["iam:PolicyARN"] == "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+    assert by_sid["PassOnlySgRolesToEc2"]["Condition"]["StringEquals"]["iam:PassedToService"] == "ec2.amazonaws.com"
+
+
+def test_the_policy_fits_the_inline_role_policy_limit_but_not_the_managed_policy_limit():
+    size = len("".join(json.dumps(POLICY).split()))
+    assert size <= 10240, size                       # 역할 인라인 정책 한도(공백 제외)
+    assert size > 6144, size                         # 관리형 정책 한도를 넘으므로 **인라인으로 붙인다**(가이드에 적는다). 줄여서 이 아래로 내려가면 이 시험을 고친다
+
+
+def test_the_boundary_has_only_ssm_core_style_actions_and_no_iam_or_data_access():
+    acts = [a for st in BOUNDARY["Statement"] for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])]
+    assert acts and all(a.split(":")[0] in ("ssm", "ssmmessages", "ec2messages") for a in acts)
+    assert not any(a.endswith(":*") or a == "*" for a in acts)
+
+
+def test_the_cleanup_policy_v03_is_unchanged():
+    digest = hashlib.sha256((DIR / "IAM정책-v03.json").read_bytes()).hexdigest()
+    assert digest == V03_SHA256, "정리용 정책 v03이 바뀌었다 — 시작용 정책은 v03을 바꾸지 않고 따로 둔다(S0 결정 9)"
+
+
+# ---- 시뮬레이터 대조 실행기(`l2_start_policy_check`) — 실제 AWS 없이 가짜 시뮬레이터로 ----
+def _fake_simulator(policy, flip: set[str] | None = None):
+    flip = flip or set()
+
+    def simulate(case):
+        got = evaluate(policy, case)
+        if case.id in flip:
+            got = "allow" if got == "deny" else "deny"
+        return "allowed" if got == "allow" else "implicitDeny"
+    return simulate
+
+
+def test_the_simulator_runner_reports_a_full_match_as_a_pass():
+    from server_guard.l2_start_policy_check import report_markdown, run_cases
+    from datetime import datetime, timezone
+    outcomes = run_cases(_fake_simulator(POLICY))
+    assert all(o.ok for o in outcomes) and len(outcomes) == len(CASES)
+    assert "합격 ✅" in report_markdown(outcomes, started=datetime.now(timezone.utc))
+
+
+def test_one_mismatch_makes_the_whole_run_not_a_pass():
+    from server_guard.l2_start_policy_check import report_markdown, run_cases
+    from datetime import datetime, timezone
+    outcomes = run_cases(_fake_simulator(POLICY, flip={"D02"}))
+    assert [o.case.id for o in outcomes if not o.ok] == ["D02"]
+    assert "합격 아님 ❌" in report_markdown(outcomes, started=datetime.now(timezone.utc))
+
+
+def test_an_api_error_is_a_mismatch_not_a_silent_pass():
+    from botocore.exceptions import ClientError
+    from server_guard.l2_start_policy_check import run_cases
+    def boom(case):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "SimulateCustomPolicy")
+    outcomes = run_cases(boom, CASES[:3])
+    assert [o.ok for o in outcomes] == [False] * 3 and outcomes[0].decision == "error:AccessDenied"
+
+
+def test_the_context_entries_carry_the_region_and_list_typed_tag_keys():
+    from server_guard.l2_start_policy_check import to_context_entries
+    entries = {e["ContextKeyName"]: e for e in to_context_entries({"aws:TagKeys": ["env"], "ec2:InstanceType": ["t3.micro"]})}
+    assert entries["aws:RequestedRegion"]["ContextKeyValues"] == ["ap-southeast-2"]
+    assert entries["aws:TagKeys"]["ContextKeyType"] == "stringList" and entries["ec2:InstanceType"]["ContextKeyType"] == "string"
+
+
+def test_the_runner_refuses_without_the_start_approval(monkeypatch):
+    from server_guard.aws_session import RealCallNotApproved
+    from server_guard.l2_start_policy_check import main
+    monkeypatch.delenv("SERVER_GUARD_ALLOW_START_AWS", raising=False)
+    with pytest.raises(RealCallNotApproved):
+        main([])

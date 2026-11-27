@@ -1,0 +1,342 @@
+"""L2 C4 — 실제 AWS 접속 1회(S0 6절 C4): 설계 → 승인 → 생성(접속용 자원 포함) → 생성 뒤 재확인 → **SSM 세션 1회** → 인바운드 0 재확인 → 정리까지.
+
+**소유자 명시 승인 뒤에만 실행한다**(DEC-006 보탬 — 정리용 역할 `sg-cleanup-test`가 아니라 **시작용 역할 `sg-start-test`**를 쓴다).
+- 승인 표시: `SERVER_GUARD_ALLOW_START_AWS=1`(또는 `--approve`). 정리용 승인(`SERVER_GUARD_ALLOW_REAL_AWS`)으로는 열리지 않는다.
+- 역할·MFA·계정: `SERVER_GUARD_START_ROLE_ARN`·`SERVER_GUARD_MFA_SERIAL`·`SERVER_GUARD_ACCOUNT_ID`·`SERVER_GUARD_REGION`(시드니). 권한 경계 정책: `SERVER_GUARD_START_BOUNDARY_ARN`.
+- MFA 코드는 실행할 때 사람이 입력한다. 키·MFA 코드·계정 번호는 출력·기록하지 않는다(계정 번호는 `<ACCT>`로 가린다).
+- 바꾸는 단계는 실행마다 y/N 확인(DEC-006 ⑤). **이번 실행이 만든 자원만**(태그 `provision-id` = 이번 계획 ID) 정리하고 그 밖의 자원은 건드리지 않는다.
+
+실행: PYTHONPATH=src python -m server_guard.l2_start_check [--dry-run] [--approve] [--keep] [--no-plugin]
+- `--dry-run`: AWS에 연결하지 않고 계획·승인 요청문·설정 점검표만 보여 준다(리허설).
+- `--keep`: 정리하지 않고 남긴다(디버깅용 — 남은 자원 목록과 직접 정리 방법을 출력한다. 과금이 이어지므로 평소에는 쓰지 않는다).
+- `--no-plugin`: `session-manager-plugin`이 있어도 터미널 입출력 확인을 건너뛴다.
+
+**합격 판정**(S0 C4): 생성 뒤 재확인 이탈 0 · SSM 관리형 노드가 `Online` · **세션 시작 API 성공** · 인바운드 0 · 아웃바운드 443만 · **정리 뒤 남은 자원 0**.
+세션 시작 API 성공은 "Session Manager가 에이전트 연결을 승인했다"까지이고, 실제 터미널 입출력은 `session-manager-plugin`이 있을 때만 추가로 확인한다(없으면 "미확인"으로 적는다).
+모의 환경(moto)은 SSM 세션을 구현하지 않으므로 이 흐름의 SSM 부분은 **실제 AWS에서만** 확인된다. 여기 시험은 대역(가짜 SSM)으로 흐름과 정리 로직만 확인한다."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+from .audit import AuditLog
+from .aws_session import (ENV_START_BOUNDARY, ChangeNotConfirmed, create_session, require_change_confirmation, result_suffix,
+                          start_config_from_env)
+from .boto3_cloud import Boto3Cloud
+from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
+from .gate import Ledger
+from .l2_demo import mask
+from .port import CloudError, NotFound, ResourceInUse
+from .provision import DESIGN_KINDS, FileIntentLog, ProvisionPolicy
+
+UTC = timezone.utc
+PROJECT = "start-check"
+RUN_KINDS = ("instance", "volume", "instance_profile", "role", "security_group")     # 정리 대상 종류(이번 계획 ID 태그가 붙은 것만)
+ECHO_MARK = "server-guard-ok"
+
+
+class StartCheckFailed(RuntimeError):
+    """시작 시험이 합격하지 못했다. 결과는 기록했지만 성공으로 끝내지 않는다."""
+
+
+@dataclass
+class StartCheckReport:
+    plan_id: str = ""
+    deployment_status: str = ""
+    created: list[str] = field(default_factory=list)
+    deviations: list[str] = field(default_factory=list)
+    inbound_zero: bool | None = None
+    egress_443_only: bool | None = None
+    ssm_online: bool | None = None
+    ssm_online_seconds: float | None = None
+    session_started: bool | None = None
+    plugin_check: bool | None = None                  # None = 하지 않았다(플러그인 없음·`--no-plugin`)
+    left_over: list[str] = field(default_factory=list)
+    teardown_skipped: bool = False
+    teardown_errors: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    log: list[str] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        return (self.deployment_status == "CREATED" and not self.deviations and self.inbound_zero is True and self.egress_443_only is True
+                and self.ssm_online is True and self.session_started is True and not self.left_over and not self.teardown_skipped and not self.problems)
+
+
+def build_deployment(now: datetime, *, run_id: str, owner: str = "owner", audit: AuditLog | None = None):
+    """시험용 배포: SSM 접속 서버 한 대(t3.micro, 데이터 디스크 최소, IMDSv2). 분석 결과·설계서는 자작 값이다(LLM은 이 경로에 없다)."""
+    profile = {"project": PROJECT, "kind": "web_app", "runtime": "python", "framework": "unknown", "entry": "unknown", "port": "unknown",
+               "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}}
+    design = {"project": PROJECT, "ttl_days": 1, "access": "ssm",
+              "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 1, "public_ip": True, "imds": "required"}}]}
+    return prepare_deployment(profile, design, now=now, owner=owner, purpose="ssm-connect-check", audit=audit, run_id=run_id)
+
+
+# ---------- SSM ----------
+def wait_ssm_online(ssm: Any, instance_id: str, *, timeout: float, poll: float, sleep: Callable[[float], None], monotonic: Callable[[], float]) -> tuple[bool, float]:
+    """SSM 관리형 노드 목록에서 이 서버의 `PingStatus`가 `Online`이 될 때까지 기다린다(에이전트 등록·연결에 수 분 걸릴 수 있다)."""
+    start = monotonic()
+    while True:
+        info = ssm.describe_instance_information(Filters=[{"Key": "InstanceIds", "Values": [instance_id]}]).get("InstanceInformationList", [])
+        if info and info[0].get("PingStatus") == "Online":
+            return True, monotonic() - start
+        if monotonic() - start >= timeout:
+            return False, monotonic() - start
+        sleep(poll)
+
+
+def start_and_end_session(ssm: Any, instance_id: str) -> str:
+    """세션 시작 API가 성공하는지 본다(연결 토큰·스트림 주소는 기록하지 않는다). 바로 종료한다."""
+    resp = ssm.start_session(Target=instance_id)
+    sid = resp["SessionId"]
+    ssm.terminate_session(SessionId=sid)
+    return sid
+
+
+def make_plugin_check(session: Any, region: str) -> Callable[[str], bool] | None:
+    """`aws`와 `session-manager-plugin`이 모두 있으면, 서버에서 한 줄을 실행하는 비대화형 세션으로 **터미널 입출력까지** 확인하는 함수를 돌려준다(없으면 None).
+    임시 자격은 하위 프로세스의 환경 변수로만 넘기고 어디에도 출력하지 않는다."""
+    aws, plugin = shutil.which("aws"), shutil.which("session-manager-plugin")
+    if not aws or not plugin:
+        return None
+    creds = session.get_credentials().get_frozen_credentials()
+
+    def run(instance_id: str) -> bool:
+        env = {**os.environ, "AWS_ACCESS_KEY_ID": creds.access_key, "AWS_SECRET_ACCESS_KEY": creds.secret_key, "AWS_SESSION_TOKEN": creds.token,
+               "AWS_DEFAULT_REGION": region, "AWS_PAGER": ""}
+        env.pop("AWS_PROFILE", None)
+        try:
+            out = subprocess.run([aws, "ssm", "start-session", "--target", instance_id, "--document-name", "AWS-StartNonInteractiveCommand",
+                                  "--parameters", json.dumps({"command": [f"echo {ECHO_MARK}"]}), "--region", region],
+                                 env=env, capture_output=True, text=True, timeout=90)
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        return out.returncode == 0 and ECHO_MARK in out.stdout
+
+    return run
+
+
+# ---------- 정리(이번 실행이 만든 것만) ----------
+def _mine(cloud: Any, plan_id: str) -> list[Any]:
+    """이번 계획 ID 태그가 붙은 자원(종류 지정 조회 — 접속용 자원은 기본 전체 조회에 없다). 이미 종료된 서버는 어댑터가 건너뛴다."""
+    return [r for r in cloud.list_inventory(list(RUN_KINDS)) if r.tags.get("provision-id") == plan_id]
+
+
+def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monotonic: Callable[[], float], wait: float = 300.0, poll: float = 10.0) -> tuple[list[str], list[str]]:
+    """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. 지우지 못한 것은 `ResourceInUse`면 `wait`초까지 다시 시도한다.
+    돌려주는 값 = (끝내 남은 자원 ID, 오류 메모). **태그가 이 계획 ID가 아닌 자원은 보지도 않는다.**"""
+    errors: list[str] = []
+
+    def delete_kind(kind: str) -> None:
+        start = monotonic()
+        pending = [r for r in _mine(cloud, plan_id) if r.kind == kind]
+        while pending:
+            retry: list[Any] = []
+            for r in pending:
+                try:
+                    cloud.delete(r.id)
+                except ResourceInUse:
+                    retry.append(r)                                   # 아직 쓰는 중(서버 종료·디스크 분리 대기)
+                except NotFound:
+                    pass
+                except (CloudError, ClientError, BotoCoreError) as exc:
+                    errors.append(f"{kind}:{r.id}:{type(exc).__name__}")
+            if not retry:
+                break
+            if monotonic() - start >= wait:
+                errors.append(f"{kind}:{','.join(x.id for x in retry)}:timeout")
+                break
+            sleep(poll)
+            pending = [r for r in _mine(cloud, plan_id) if r.kind == kind]
+
+    delete_kind("instance")
+    start = monotonic()
+    while any(r.kind == "instance" for r in _mine(cloud, plan_id)):      # 종료가 끝나야 디스크·보안 그룹을 지울 수 있다
+        if monotonic() - start >= wait:
+            errors.append("instance:termination_timeout")
+            break
+        sleep(poll)
+    for kind in ("volume", "instance_profile", "role", "security_group"):
+        delete_kind(kind)
+    return [r.id for r in _mine(cloud, plan_id)], errors
+
+
+# ---------- 본 흐름 ----------
+def run_check(*, cloud: Any, ssm: Any, deployment: Deployment, approval: Any, audit: AuditLog, intents: Any, now: datetime, policy: ProvisionPolicy,
+              plugin_check: Callable[[str], bool] | None = None, keep: bool = False, sleep: Callable[[float], None] = time.sleep,
+              monotonic: Callable[[], float] = time.monotonic, online_timeout: float = 600.0, poll: float = 10.0, note: Callable[[str], None] = print) -> StartCheckReport:
+    """생성 → 재확인 → SSM 확인 → 정리. **어떤 경우에도 정리를 시도한다**(`keep`이 아니면): 중간에 실패해도 이번 계획 ID 태그가 붙은 자원이 남지 않게 한다."""
+    rep = StartCheckReport(plan_id=deployment.plan.plan_id)
+
+    def say(msg: str) -> None:
+        line = f"[{datetime.now(UTC):%H:%M:%S}] {mask(msg)}"
+        rep.log.append(line)
+        note(line)
+
+    try:
+        say(f"생성 시작: 계획 {rep.plan_id}")
+        res = run_deployment(deployment, cloud=cloud, ledger=Ledger(), audit=audit, approval=approval, now=now, policy_version="l2-start",
+                             approvers=frozenset({"owner"}), policy=policy, intents=intents)
+        rep.deployment_status, rep.created, rep.deviations = res.status, list(res.created), list(res.deviations)
+        say(f"생성 결과: {res.status} {res.detail} 만든 자원 {len(res.created)}개")
+        if res.status != "CREATED":
+            rep.problems.append(f"배포가 정상 완료되지 않았다: {res.status}")
+            return rep
+        kinds = [s.kind for s in deployment.plan.specs]
+        by_kind = dict(zip(kinds, res.created))
+        sg = cloud.get(by_kind["security_group"])
+        rep.inbound_zero = sg.ingress == []
+        rep.egress_443_only = sg.egress_ports == [443]
+        say(f"보안 그룹 재확인: 인바운드 {len(sg.ingress or [])}개, 아웃바운드 포트 {sg.egress_ports}")
+        iid = by_kind["instance"]
+        say("SSM 관리형 노드 등록 대기")
+        rep.ssm_online, secs = wait_ssm_online(ssm, iid, timeout=online_timeout, poll=poll, sleep=sleep, monotonic=monotonic)
+        rep.ssm_online_seconds = round(secs, 1)
+        say(f"SSM 상태: {'Online' if rep.ssm_online else '시간 초과(Online 아님)'} ({rep.ssm_online_seconds}초)")
+        if not rep.ssm_online:
+            rep.problems.append("SSM 관리형 노드가 시간 안에 Online이 되지 않았다")
+            return rep
+        try:
+            sid = start_and_end_session(ssm, iid)
+            rep.session_started = True
+            say(f"SSM 세션 시작·종료 성공(세션 {sid})")
+        except (ClientError, BotoCoreError) as exc:
+            rep.session_started = False
+            code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else type(exc).__name__
+            rep.problems.append(f"SSM 세션 시작 실패: {code}")
+            say(f"SSM 세션 시작 실패: {code}")
+            return rep
+        if plugin_check is not None:
+            rep.plugin_check = plugin_check(iid)
+            say(f"터미널 입출력 확인(플러그인): {'성공' if rep.plugin_check else '실패'}")
+            if not rep.plugin_check:
+                rep.problems.append("플러그인으로 한 줄 실행을 확인하지 못했다(세션 시작 API는 성공)")
+        else:
+            say("터미널 입출력 확인: 하지 않음(session-manager-plugin 없음 또는 --no-plugin) — 세션 시작 API 성공까지만 확인")
+        return rep
+    except Exception as exc:                                        # 어떤 예외든 정리는 아래에서 한다
+        rep.problems.append(f"실행 중 예외: {type(exc).__name__}")
+        say(f"실행 중 예외: {type(exc).__name__}")
+        return rep
+    finally:
+        if keep:
+            rep.teardown_skipped = True
+            rep.left_over = [r.id for r in _mine(cloud, rep.plan_id)]
+            say(f"--keep: 정리하지 않았다. 남은 자원 {rep.left_over}")
+        else:
+            say("정리 시작(이번 계획 ID 태그가 붙은 자원만)")
+            rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll)
+            say(f"정리 결과: 남은 자원 {len(rep.left_over)}개, 오류 {len(rep.teardown_errors)}건")
+            if rep.left_over:
+                rep.problems.append(f"정리 뒤 남은 자원이 있다: {rep.left_over}")
+
+
+def report_markdown(rep: StartCheckReport, *, region: str, started: datetime) -> str:
+    def yn(v: bool | None) -> str:
+        return "—(하지 않음)" if v is None else ("✅" if v else "❌")
+    rows = [
+        ("생성(승인된 계획대로) 상태", rep.deployment_status or "—"),
+        ("생성 뒤 재확인 이탈", f"{len(rep.deviations)}건 {rep.deviations}" if rep.deviations else "0건 ✅"),
+        ("인바운드 규칙 0개", yn(rep.inbound_zero)),
+        ("아웃바운드 443만", yn(rep.egress_443_only)),
+        ("SSM 관리형 노드 Online", f"{yn(rep.ssm_online)} ({rep.ssm_online_seconds}초)" if rep.ssm_online_seconds is not None else yn(rep.ssm_online)),
+        ("SSM 세션 시작 API 성공(C4 기능 합격선)", yn(rep.session_started)),
+        ("터미널 입출력 확인(플러그인, 선택)", yn(rep.plugin_check)),
+        ("정리 뒤 남은 자원", "0개 ✅" if not rep.left_over and not rep.teardown_skipped else f"{rep.left_over}"),
+    ]
+    out = ["# L2 C4 — 실제 AWS 접속 1회 (시작용 역할, 시드니)", "",
+           f"실행 {started:%Y-%m-%d %H:%M}(UTC), 리전 {region}. 키·MFA 코드는 기록하지 않았고 계정 번호는 `<ACCT>`로 가렸다.", "",
+           f"**결과: {'합격 ✅' if rep.passed else '합격 아님 ❌'}**", "", "| 항목 | 결과 |", "|---|---|", *[f"| {a} | {b} |" for a, b in rows], ""]
+    if rep.problems:
+        out += ["## 문제점", "", *[f"- {mask(p)}" for p in rep.problems], ""]
+    if rep.teardown_errors:
+        out += ["## 정리 중 오류", "", *[f"- {mask(e)}" for e in rep.teardown_errors], ""]
+    out += ["## 타임라인", "", "```", *rep.log, "```", "",
+            "## 한계", "",
+            "- 세션 시작 API 성공은 Session Manager가 에이전트 연결을 승인했다는 뜻이다. 터미널 입출력은 `session-manager-plugin`이 있을 때만 추가로 확인한다.",
+            "- 한 번의 실행이다(반복·다른 리전·다른 이미지는 확인하지 않았다). 요금은 단가를 확인하지 못해 금액으로 말하지 않는다 ⬜.", ""]
+    return "\n".join(out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="L2 C4 — 실제 AWS SSM 접속 1회(시작용 역할, 소유자 승인 뒤에만)")
+    ap.add_argument("--dry-run", action="store_true", help="AWS에 연결하지 않고 계획·승인 요청문·점검표만 보인다")
+    ap.add_argument("--approve", action="store_true", help="시작 시험 승인 표시(SERVER_GUARD_ALLOW_START_AWS=1과 같다)")
+    ap.add_argument("--keep", action="store_true", help="정리하지 않고 남긴다(과금이 이어진다)")
+    ap.add_argument("--no-plugin", action="store_true", help="터미널 입출력 확인을 건너뛴다")
+    ap.add_argument("--online-timeout", type=float, default=600.0, help="SSM Online 대기 시간(초)")
+    args = ap.parse_args(argv)
+
+    started = datetime.now(UTC)
+    run_id = uuid.uuid4().hex[:8]
+    audit = AuditLog(lambda: datetime.now(UTC))
+    prep = build_deployment(started, run_id=run_id, audit=audit)
+    if not prep.ok:
+        print(f"계획을 만들지 못했다: {prep.code} {prep.reasons}")
+        return 2
+    dep = prep.deployment
+    assert dep is not None
+    print("=" * 70, "\n승인 요청문(승인하면 아래 계획 그대로만 만든다)\n" + "=" * 70)
+    print(mask(dep.request_text))
+    config = start_config_from_env()
+    boundary = os.environ.get(ENV_START_BOUNDARY)
+    print("\n설정 점검(값은 출력하지 않는다): "
+          f"시작용 역할 {'있음' if config.role_arn else '없음'} · MFA {'있음' if config.mfa_serial else '없음'} · 계정 {'있음' if config.expected_account else '없음'} · "
+          f"리전 {config.region} · 권한 경계 {'있음' if boundary else '없음'} · 승인 표시 {'있음' if (args.approve or os.environ.get('SERVER_GUARD_ALLOW_START_AWS') == '1') else '없음'}")
+    if args.dry_run:
+        print("\n--dry-run: AWS에 연결하지 않았다. 위 점검표에서 '없음'을 채운 뒤 --dry-run 없이 실행한다(docs/process/guides/시작-시험-실행-가이드-20261127.md).")
+        return 0
+    if not boundary:
+        print(f"{ENV_START_BOUNDARY}(권한 경계 정책 ARN)가 필요하다 — 시작용 정책은 권한 경계 없는 역할 생성을 거부한다. 실행하지 않았다.")
+        return 2
+    try:
+        require_change_confirmation(
+            "[시작 시험(l2_start_check)] 위 계획대로 **실제 AWS(시드니)에 서버 1대·보안 그룹·IAM 역할·프로파일·데이터 디스크 1GB를 만들고**, SSM 세션을 1회 시작한 뒤, "
+            "**이번에 만든 자원을 모두 지웁니다**(태그가 이번 계획 ID인 것만). 요금은 단가를 확인하지 못했고 서버는 몇 분 동안 켜집니다.")
+    except ChangeNotConfirmed as exc:
+        print(exc)
+        return 1
+    aws = create_session(config, allow_real_calls=True if args.approve else None, purpose="start")
+    aws.require_valid()
+    cloud = Boto3Cloud(aws.region, session=aws.session, role_permissions_boundary=boundary)
+    ssm = cloud.ssm
+    try:                                                         # 변경 전 사전 점검(읽기만): 신원·기본 VPC·서브넷·이미지 파라미터. 하나라도 안 되면 아무것도 만들지 않고 멈춘다
+        arn = aws.session.client("sts").get_caller_identity()["Arn"]
+        if "assumed-role/sg-start-test/" not in arn:
+            print("맡은 역할이 시작용 역할(sg-start-test)이 아니다 — 실행하지 않았다")
+            return 2
+        cloud._default_vpc()
+        cloud._default_subnet()
+        cloud._latest_image()
+    except (CloudError, ClientError, BotoCoreError) as exc:
+        print(mask(f"사전 점검에 실패해 아무것도 만들지 않았다: {type(exc).__name__} {exc}"))
+        return 2
+    out_dir = Path("results")
+    out_dir.mkdir(exist_ok=True)
+    intents = FileIntentLog(out_dir / f"l2_start_intents_{run_id}.json")
+    approval = make_approval(dep, request_id=f"req-{run_id}", approver="owner", policy_version="l2-start", now=started)
+    plugin = None if args.no_plugin else make_plugin_check(aws.session, aws.region)
+    rep = run_check(cloud=cloud, ssm=ssm, deployment=dep, approval=approval, audit=audit, intents=intents, now=datetime.now(UTC),   # 승인 뒤 시간이 흘렀으므로 지금 시각으로 게이트를 본다
+                    policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), plugin_check=plugin, keep=args.keep, online_timeout=args.online_timeout)
+    suffix = result_suffix(aws.region)
+    (out_dir / f"l2_start{suffix}.md").write_text(report_markdown(rep, region=aws.region, started=started), encoding="utf-8")
+    (out_dir / f"l2_start_audit{suffix}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
+    print(f"\n결과 기록: results/l2_start{suffix}.md — {'합격' if rep.passed else '합격 아님'}")
+    if not rep.passed:
+        raise StartCheckFailed("시작 시험이 합격하지 못했다 — results/l2_start*.md의 '문제점'을 확인한다")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

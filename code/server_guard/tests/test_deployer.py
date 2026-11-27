@@ -48,6 +48,7 @@ class DesignCloud:
     def __init__(self, world: World, override=None, fail_on=None, lose_response_on=None, drop_request=False, fail_list_on=None, during_drop=None):
         self.w, self.base = world, world.cloud
         self.store: dict[str, SimpleNamespace] = {}
+        self.attach: dict[str, dict] = {}                                        # 서버 id → 실제로 붙은 접속 자원(이름). 어댑터 속성 계약: `instance_profile`·`security_group_names`
         self.override, self.fail_on, self.lose_response_on = override or {}, fail_on, lose_response_on
         self.create_calls: list[str] = []
         self.n = 0
@@ -69,6 +70,7 @@ class DesignCloud:
 
     def _view(self, res):
         attrs = dict(vars(res)) if not isinstance(res, SimpleNamespace) else dict(res.__dict__)
+        attrs.update(self.attach.get(attrs.get("id"), {}))
         for (kind, attr), value in self.override.items():
             if attrs.get("kind") == kind:
                 if value is self.MISSING:
@@ -95,6 +97,9 @@ class DesignCloud:
                 raise CloudTimeout("응답 유실")
             return rid
         rid = self.base.create(spec)
+        if spec.kind == "instance":
+            self.attach[rid] = {"instance_profile": spec.params.get("instance_profile"),
+                                "security_group_names": [spec.params["security_group"]] if spec.params.get("security_group") else None}
         if self.lose_response_on == len(self.create_calls):
             raise CloudTimeout("응답 유실")
         return rid

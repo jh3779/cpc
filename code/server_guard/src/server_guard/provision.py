@@ -999,6 +999,16 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
             out.append(f"post_check_unavailable:instance.imds:{new_id}")
         elif current != "required":
             out.append(f"imds_not_required:{new_id}")
+    want_profile = spec.params.get("instance_profile")                                 # 접속용 프로파일·보안 그룹이 **실제로 붙었는지**(계획의 이름과 같은지) 재확인한다 — 이름만 계획에 있고 서버에 안 붙은 채 통과하지 않게
+    if want_profile is not None and getattr(res, "instance_profile", None) != want_profile:
+        out.append(f"instance_profile_mismatch:{new_id}")
+    want_sg = spec.params.get("security_group")
+    if want_sg is not None:
+        names = getattr(res, "security_group_names", None)
+        if names is None:
+            out.append(f"post_check_unavailable:instance.security_group_names:{new_id}")
+        elif list(names) != [want_sg]:
+            out.append(f"security_group_mismatch:{new_id}")
     return out
 
 
