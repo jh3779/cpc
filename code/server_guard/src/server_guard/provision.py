@@ -835,7 +835,7 @@ _AUDIT_PAIRS = ((RESUME_STARTED, "resume:"), (CONFIRM_REQUESTED, "confirm_not_cr
 
 def audit_incomplete(audit: AuditLog) -> list[str]:
     """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID — 상태를 바꾼 뒤(또는 바꾸는 중) 감사 기록 단계에서 죽은 것이다.
-    시작할 때 부르면 "누가·언제 확정했는지 체인에 없는" 확정을 찾아 사람이 다시 확인할 수 있다. (이 체인은 메모리 객체라 호출자가 파일로 저장한 체인을 다시 읽어 넣어야 이전 실행의 불일치가 보인다.)"""
+    시작할 때 부르면 "누가·언제 확정했는지 체인에 없는" 확정을 찾아 사람이 다시 확인할 수 있다. **이전 실행의 불일치를 보려면 `audit.FileAuditLog`(append마다 디스크에 저장)를 쓴다** — 메모리 `AuditLog`는 프로세스가 죽으면 시작 기록도 사라져 이 함수가 아무것도 찾지 못한다(자동 리뷰 #53 15차)."""
     pending: dict[tuple[str, str], int] = {}
     for e in audit.entries:
         if e["event"] != "resumed":
