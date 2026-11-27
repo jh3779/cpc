@@ -16,7 +16,9 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
 from .aws_session import DEFAULT_REGION
-from .model import Event, Function, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume
+from .model import (
+    DbInstance, Event, Function, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume,
+)
 from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, ResourceInUse
 
 
@@ -35,6 +37,7 @@ class Boto3Cloud:
         self.ssm = s.client("ssm")
         self.lam = s.client("lambda")
         self.rbin = s.client("rbin")
+        self.rds = s.client("rds")
         self.activity_cpu_threshold, self.activity_lookback = activity_cpu_threshold, activity_lookback
         self._checks: dict[str, RestoreCheck] = {}
 
@@ -163,11 +166,37 @@ class Boto3Cloud:
                 out.append(Role(id=r["RoleName"], tags=tags, created_at=r["CreateDate"]))
         return out
 
+    def _db_instances(self) -> list[DbInstance]:
+        out: list[DbInstance] = []
+        for page in self.rds.get_paginator("describe_db_instances").paginate():
+            for d in page["DBInstances"]:
+                tags = self._tags(self.rds.list_tags_for_resource(ResourceName=d["DBInstanceArn"]).get("TagList"))
+                out.append(DbInstance(
+                    id=d["DBInstanceIdentifier"], tags=tags, created_at=d["InstanceCreateTime"],
+                    engine=d.get("Engine", ""), instance_class=d.get("DBInstanceClass", ""),
+                    allocated_storage_gb=d.get("AllocatedStorage", 0),
+                    publicly_accessible=d.get("PubliclyAccessible", False),
+                    storage_encrypted=d.get("StorageEncrypted", False),
+                    multi_az=d.get("MultiAZ", False), state=d.get("DBInstanceStatus", ""),
+                ))
+        return out
+
+    def _db_instance_arn(self, resource_id: str) -> str | None:
+        """RDS 식별자는 EC2처럼 접두어로 종류를 구분할 수 없어 존재 여부를 직접 조회한다."""
+        try:
+            r = self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)
+            return r["DBInstances"][0]["DBInstanceArn"]
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "DBInstanceNotFound":
+                return None
+            raise
+
     # ---- CloudPort ----
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
         wanted = set(kinds) if kinds is not None else None
         parts = {"instance": self._instances, "volume": self._volumes, "snapshot": self._snapshots,
-                 "log_group": self._log_groups, "role": self._roles, "function": self._functions}
+                 "log_group": self._log_groups, "role": self._roles, "function": self._functions,
+                 "db_instance": self._db_instances}
         out: list[Resource] = []
         for kind, fn in parts.items():
             # 함수 목록은 **요청했을 때만** 읽는다(기본 전체 조회에 넣으면 `lambda:ListFunctions`가 없는 자격의 `get`이 모두 깨진다)
@@ -194,10 +223,14 @@ class Boto3Cloud:
     def set_tag(self, resource_id: str, key: str, value: str) -> None:
         if resource_id.startswith(("i-", "vol-", "snap-")):
             self.ec2.create_tags(Resources=[resource_id], Tags=[{"Key": key, "Value": value}])
-        elif not resource_id.startswith("/"):
-            self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
-        else:
+        elif resource_id.startswith("/"):
             raise NotSupported("로그 그룹 태그는 이 어댑터에서 다루지 않는다")
+        else:
+            arn = self._db_instance_arn(resource_id)
+            if arn is not None:
+                self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
+            else:
+                self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
 
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
         kw: dict[str, Any] = {"VolumeId": volume_id}
@@ -245,6 +278,8 @@ class Boto3Cloud:
             self.ec2.delete_snapshot(SnapshotId=resource_id)
         elif resource_id.startswith("/"):
             self.logs.delete_log_group(logGroupName=resource_id)
+        elif self._db_instance_arn(resource_id) is not None:
+            self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
         else:
             for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
                 self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
@@ -288,6 +323,22 @@ class Boto3Cloud:
                                                              "Action": "sts:AssumeRole"}]}
             self.iam.create_role(RoleName=spec.name, AssumeRolePolicyDocument=json.dumps(trust), Tags=tags)
             return spec.name
+        if spec.kind == "db_instance":
+            if not spec.name:
+                raise NotSupported("db_instance에는 이름이 필요하다")
+            kw: dict[str, Any] = {
+                "DBInstanceIdentifier": spec.name, "Engine": p.get("engine", ""),
+                "DBInstanceClass": p.get("instance_class", "db.t3.micro"),
+                "AllocatedStorage": int(p.get("allocated_storage_gb", 20)),
+                "PubliclyAccessible": bool(p.get("publicly_accessible", False)),
+                "StorageEncrypted": bool(p.get("storage_encrypted", True)),
+                "MultiAZ": bool(p.get("multi_az", False)),
+                # 관리형 비밀(ManageMasterUserPassword) — 비밀번호는 어디에도 남기지 않는다(S0 5절)
+                "MasterUsername": "app_admin", "ManageMasterUserPassword": True,
+            }
+            if tags:
+                kw["Tags"] = tags
+            return self.rds.create_db_instance(**kw)["DBInstance"]["DBInstanceIdentifier"]
         raise NotSupported(f"{spec.kind} 생성은 이 어댑터에서 다루지 않는다")
 
     _AL2023_PARAM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
@@ -311,8 +362,10 @@ class Boto3Cloud:
 
 _DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess", "AuthFailure"}
 _BUSY = {"VolumeInUse", "DependencyViolation", "DeleteConflict", "ResourceInUseException", "IncorrectState",
-         "IncorrectInstanceState", "InvalidInstanceID.NotFound_state"}   # 상태가 맞지 않아 조치할 수 없음(예: 이미 종료 중)
-_EXISTS = {"ResourceAlreadyExistsException", "EntityAlreadyExists", "EntityAlreadyExistsException"}
+         "IncorrectInstanceState", "InvalidInstanceID.NotFound_state",
+         "InvalidDBInstanceState"}   # 상태가 맞지 않아 조치할 수 없음(예: 이미 종료 중)
+_EXISTS = {"ResourceAlreadyExistsException", "EntityAlreadyExists", "EntityAlreadyExistsException",
+           "DBInstanceAlreadyExists"}
 _THROTTLE = {"Throttling", "ThrottlingException", "RequestLimitExceeded", "ServiceUnavailable", "InternalError",
              "InternalFailure", "RequestThrottled", "LimitExceededException"}
 
@@ -329,7 +382,9 @@ def _translate(exc: Exception) -> Exception | None:
             return AlreadyExists(code)
         if code in _THROTTLE:
             return CloudUnavailable(code)
-        if code.endswith((".NotFound", "NotFoundException")) or code in ("NoSuchEntity", "ResourceNotFoundException"):
+        if code.endswith((".NotFound", "NotFoundException")) or code in (
+            "NoSuchEntity", "ResourceNotFoundException", "DBInstanceNotFound",
+        ):
             return NotFound(code)
         return None
     if isinstance(exc, ReadTimeoutError):
