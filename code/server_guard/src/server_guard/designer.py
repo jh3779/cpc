@@ -13,10 +13,10 @@ import copy
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Mapping
+from typing import Any
 
 from .model import ResourceSpec
-from .provision import (DB_CLASSES, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
+from .provision import (DB_CLASSES, DB_PARAMS, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
                         ProvisionPlan, profile_get, slug)
 
 DEFAULT_TTL_DAYS = 7
@@ -33,7 +33,7 @@ PARAM_FIELDS: dict[str, frozenset[str]] = {          # 설계서에서 LLM이 �
     "log_group": frozenset({"retention_days"}),
     "role": frozenset(),
     "function": frozenset({"url_auth"}),
-    "db_instance": frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"}),
+    "db_instance": DB_PARAMS,                           # 게이트와 같은 집합을 쓴다(따로 정의하면 어긋날 수 있다)
 }
 _MAX_DEPTH = 6
 _MAX_NODES = 500
@@ -170,6 +170,8 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
         if isinstance(built, DesignResult):
             return built
         specs.append(built)
+    if "function" in seen and "role" not in seen:                    # 자원별 검사(공개 노출 등) 뒤에 둬서 더 구체적인 사유가 먼저 나온다
+        return _reject("function_requires_role")                     # 함수는 실행 역할이 있어야 한다(고정 템플릿은 항상 role+function+log_group)
     return DesignResult("ok", ProvisionPlan(plan_id, DESIGN_TEMPLATE_ID, name, tags, specs, now), ("ok",), design)
 
 
