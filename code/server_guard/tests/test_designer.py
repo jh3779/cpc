@@ -95,7 +95,7 @@ def test_function_design_matches_the_fixed_template_shape():
     res = convert(d)
     assert res.ok
     assert [(s.kind, s.name) for s in res.plan.specs] == [("role", "sg-todo-app-fn-role"), ("function", "sg-todo-app-fn"), ("log_group", "/sg/todo-app/app")]
-    assert spec_of(res.plan, "function").params == {"url_auth": "AWS_IAM", "reserved_concurrency": 5}
+    assert spec_of(res.plan, "function").params == {"url_auth": "AWS_IAM", "reserved_concurrency": 5, "role": "sg-todo-app-fn-role"}      # 함수가 쓰는 실행 역할(같은 계획의 role)
 
 
 def test_profile_can_be_an_object_with_attributes_not_only_a_dict():
@@ -728,3 +728,76 @@ def test_a_function_needs_a_role_in_the_design_and_in_the_gate(world: World):
     res.plan.specs[:] = [s for s in res.plan.specs if s.kind != "role"]                      # 변조: role을 뺀다
     dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
     assert dec.verdict is Verdict.DENY and dec.code == "function_requires_role"              # 게이트도 같은 규칙
+
+
+# ---- 자동 리뷰(#52 9차): 함수는 **실제로 쓰는 역할**을 가리켜야 하고, 접속 자원은 서버가 실제로 써야 하며, 설계서 입력은 크기·모양이 제한된다 ----
+_FN_DESIGN = {"project": "todo-app", "resources": [{"kind": "role"}, {"kind": "function"}, {"kind": "log_group"}]}
+
+
+def test_a_function_spec_names_the_role_it_runs_with_in_the_design_and_the_fixed_template(world: World):
+    from server_guard.provision import ProvisionRequest, build_plan
+    for rid in (None, "aaaa1111"):
+        res = design_to_plan(profile(), _FN_DESIGN, now=NOW, owner="a", purpose="p", run_id=rid)
+        assert res.ok
+        assert spec_of(res.plan, "function").params["role"] == spec_of(res.plan, "role").name         # 함수가 쓰는 역할 이름(실행 ID 접미사 포함)
+    plan = build_plan(ProvisionRequest("serverless_function", "booking-app", owner="a", purpose="p"), world.clock.now())
+    assert spec_of(plan, "function").params["role"] == spec_of(plan, "role").name                    # 고정 템플릿도 같다
+
+
+def test_the_gate_refuses_a_function_that_does_not_point_at_a_role_of_the_plan(world: World):
+    for bad in (None, "no-such-role", 7, ["x"], ""):
+        res = convert(_FN_DESIGN)
+        fn = spec_of(res.plan, "function")
+        if bad is None:
+            fn.params.pop("role")
+        else:
+            fn.params["role"] = bad
+        dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+        assert dec.verdict is Verdict.DENY and dec.code == "function_requires_role", (bad, dec.code)
+    res = convert(design_a())                                                                        # EC2 접속용 역할은 함수의 실행 역할이 될 수 없다
+    res.plan.specs.append(ResourceSpec("function", "sg-todo-app-fn", dict(res.plan.tags), {"url_auth": "AWS_IAM", "reserved_concurrency": 5, "role": spec_of(res.plan, "role").name}))
+    dec = _fresh_judge(world, res.plan, profile(), res.design, policy=OPEN)
+    assert dec.verdict is Verdict.DENY and dec.code == "function_requires_role"
+    ok = convert(_FN_DESIGN)
+    assert _fresh_judge(world, ok.plan, profile(), ok.design, policy=ProvisionPolicy()).verdict is Verdict.ALLOW
+
+
+def test_an_executed_function_really_runs_with_the_planned_role(world: World):
+    res = convert(_FN_DESIGN)
+    out = _execute(world, res.plan, profile(), res.design, approval(world, res.plan, profile(), res.design))
+    assert out.status == "CREATED"
+    fn_id = next(i for i in out.created if i == spec_of(res.plan, "function").name)
+    assert world.fake.get(fn_id).role_id == spec_of(res.plan, "role").name                           # 이전에는 role_id가 None이었다
+
+
+@pytest.mark.parametrize("drop", [("security_group",), ("instance_profile",), ("security_group", "instance_profile")])
+def test_access_resources_must_actually_be_used_by_the_server(world: World, drop):
+    """서버에서 참조를 지우면 보안 그룹·프로파일·역할이 아무 데도 붙지 않은 채 승인되던 경우."""
+    d = design_a()
+    d["resources"][0]["params"]["public_ip"] = False                                                 # 공인 IP 사유(`public_exposure`)가 먼저 나오지 않게 이 규칙만 따로 본다
+    res = convert(d)
+    assert res.ok
+    for key in drop:
+        spec_of(res.plan, "instance").params.pop(key)
+    dec = _fresh_judge(world, res.plan, profile(), res.design, policy=OPEN)
+    assert dec.verdict is Verdict.DENY and dec.code == "ssm_access_invalid", dec.code
+
+
+@pytest.mark.parametrize("bad", [123, ["문장"], {"a": 1}, None, 1.5])
+def test_the_reason_must_be_text(bad):
+    d = _simple_design()
+    d["reason"] = bad
+    res = convert(d)
+    assert not res.ok and res.code == "bad_design_shape"
+
+
+def test_one_oversized_string_anywhere_in_a_design_is_refused():
+    for put in (lambda d: d.__setitem__("reason", "가" * 5000),
+                lambda d: d["resources"][0]["params"].__setitem__("instance_type", "t" * 5000),
+                lambda d: d.__setitem__("x" * 5000, 1)):
+        d = _simple_design()
+        put(d)
+        assert convert(d).code in ("bad_design_shape", "unknown_field"), put
+    d = _simple_design()
+    d["reason"] = "가" * 1500                                                                          # 상한 안의 긴 설명은 허용
+    assert convert(d).ok

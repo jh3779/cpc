@@ -37,6 +37,7 @@ PARAM_FIELDS: dict[str, frozenset[str]] = {          # 설계서에서 LLM이 �
 }
 _MAX_DEPTH = 6
 _MAX_NODES = 500
+_MAX_STR = 2000              # 문자열 하나의 길이 상한(LLM 출력은 신뢰하지 않는다 — 한 필드에 거대한 문자열을 실어 감사 기록·승인 요청을 부풀리지 못하게)
 
 
 @dataclass(frozen=True)
@@ -61,12 +62,14 @@ def _jsonish(value: Any, depth: int = 0, budget: list[int] | None = None) -> boo
     budget[0] += 1
     if depth > _MAX_DEPTH or budget[0] > _MAX_NODES:
         return False
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if isinstance(value, str):
+        return len(value) <= _MAX_STR
+    if value is None or isinstance(value, (bool, int, float)):
         return True
     if isinstance(value, list):
         return all(_jsonish(v, depth + 1, budget) for v in value)
     if isinstance(value, dict):
-        return all(isinstance(k, str) and _jsonish(v, depth + 1, budget) for k, v in value.items())
+        return all(isinstance(k, str) and len(k) <= _MAX_STR and _jsonish(v, depth + 1, budget) for k, v in value.items())
     return False
 
 
@@ -102,6 +105,8 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
     for key in sorted(design):
         if key not in TOP_FIELDS:
             return _reject("unknown_field", key)                     # 예: approved, account, region
+    if "reason" in design and not isinstance(design["reason"], str):
+        return _reject("bad_design_shape", "reason")                 # LLM의 설명은 문장(문자열)이어야 한다(감사 기록에 그대로 남는다)
     project = _pget(profile, "project")
     if not isinstance(project, str) or not project or design.get("project") != project:
         return _reject("project_mismatch")
@@ -211,7 +216,7 @@ def _build_spec(kind: str, p: dict[str, Any], profile: Any, access: str, name: s
     if kind == "function":
         if p.get("url_auth", "AWS_IAM") != "AWS_IAM":
             return _reject("public_exposure", "function_url_auth")
-        return ResourceSpec("function", f"sg-{name}-fn{sfx}", t, {"url_auth": "AWS_IAM", "reserved_concurrency": 5})
+        return ResourceSpec("function", f"sg-{name}-fn{sfx}", t, {"url_auth": "AWS_IAM", "reserved_concurrency": 5, "role": f"sg-{name}-fn-role{sfx}"})      # 함수가 실제로 쓰는 실행 역할(같은 계획의 role 자원 이름)
     # db_instance
     engine = p.get("engine")
     if not isinstance(engine, str) or engine not in DB_ENGINES:
