@@ -677,3 +677,54 @@ def test_every_name_fits_its_service_limit_with_the_longest_project_and_run_id()
                 assert len(s.name) <= limits[s.kind], (s.kind, s.name, len(s.name), len(longest))
                 checked += 1
     assert checked >= 8
+
+
+# ---- 정경님 리뷰(#52): 게이트도 변환기와 같은 규칙을 다시 검사한다("변환기를 거치지 않은 계획·새 지문으로 승인된 계획도 같은 규칙") ----
+def test_the_gate_rechecks_that_the_plan_and_the_design_belong_to_the_analysed_project(world: World):
+    res = convert(_simple_design())                                                          # 프로젝트 todo-app
+    dec = _fresh_judge(world, res.plan, profile("other-app"), res.design, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "project_mismatch"                    # 다른 프로젝트의 분석 결과로 새 지문을 만들어 승인
+    other_design = {**res.design, "project": "other-app"}
+    dec = _fresh_judge(world, res.plan, profile(), other_design, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "project_mismatch"                    # 설계서가 말하는 프로젝트가 분석 결과와 다름
+    res2 = convert(_simple_design())
+    res2.plan.project = "forged-app"
+    dec = _fresh_judge(world, res2.plan, profile(), res2.design, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "project_mismatch"                    # 계획에 적힌 프로젝트가 분석 결과와 다름
+    for prof in ({"needs": {}}, {"project": "", "needs": {}}, {"project": 7}):                # 분석이 프로젝트를 모르면 만들지 않는다
+        res3 = convert(_simple_design())
+        dec = _fresh_judge(world, res3.plan, prof, res3.design, policy=ProvisionPolicy())
+        assert dec.verdict is Verdict.DENY and dec.code == "project_mismatch", prof
+    ok = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+    assert ok.verdict is Verdict.ALLOW                                                       # 같은 프로젝트면 그대로 통과
+
+
+def test_the_gate_refuses_access_resources_when_there_is_no_server_to_attach_them_to(world: World):
+    """보안 그룹·EC2 신뢰 역할·인스턴스 프로파일만 있고 서버가 없는 계획은 각각은 규칙을 통과해도 아무 데도 붙지 않은 IAM·네트워크 자원을 만든다."""
+    res = convert(design_a())
+    res.plan.specs[:] = [s for s in res.plan.specs if s.kind in ("security_group", "role", "instance_profile")]
+    assert [s.kind for s in res.plan.specs] == ["security_group", "role", "instance_profile"]
+    dec = _fresh_judge(world, res.plan, profile(), res.design, policy=OPEN)
+    assert dec.verdict is Verdict.DENY and dec.code == "access_requires_instance"
+
+
+def test_the_gate_refuses_unknown_fields_on_every_resource_kind_not_only_the_new_ones(world: World):
+    cases = {"log_group": _simple_design(),
+             "volume": {"project": "todo-app", "resources": [{"kind": "volume"}]},
+             "function": {"project": "todo-app", "resources": [{"kind": "role"}, {"kind": "function"}]}}
+    for kind, design in cases.items():
+        res = convert(design)
+        assert res.ok, (kind, res.code)
+        spec_of(res.plan, kind).params["secret"] = "x"                                       # 변조된 스펙에 실린 임의의 추가 키
+        dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+        assert dec.verdict is Verdict.DENY and dec.code == "unknown_field" and kind in " ".join(dec.reasons), (kind, dec.code)
+
+
+def test_a_function_needs_a_role_in_the_design_and_in_the_gate(world: World):
+    res = convert({"project": "todo-app", "resources": [{"kind": "function"}]})
+    assert not res.ok and res.code == "function_requires_role"                               # 변환기: role 없는 function 단독 설계서
+    res = convert({"project": "todo-app", "resources": [{"kind": "role"}, {"kind": "function"}, {"kind": "log_group"}]})
+    assert res.ok
+    res.plan.specs[:] = [s for s in res.plan.specs if s.kind != "role"]                      # 변조: role을 뺀다
+    dec = _fresh_judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy())
+    assert dec.verdict is Verdict.DENY and dec.code == "function_requires_role"              # 게이트도 같은 규칙

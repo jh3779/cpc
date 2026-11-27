@@ -50,6 +50,11 @@ DB_CLASSES = frozenset({"db.t3.micro"})
 DB_STORAGE_GB = (20, 30)                         # RDS 최소 20 가정 ⬜(S0 3절)
 INSTANCE_ALWAYS_FORBIDDEN = frozenset({"security_group_id"})          # 어느 계획에서도 서버에 직접 둘 수 없는 키(설계 계획의 접속은 코드가 만든 보안 그룹만)
 INSTANCE_FORBIDDEN_PARAMS = frozenset({"security_group_id", "image_id", "subnet_id"})   # 어댑터가 읽어 서버의 네트워크·이미지를 바꾸는 키 — 설계서가 금지한 필드라 계획에도 둘 수 없다(비용 추정치 같은 무해한 메타데이터는 허용)
+PLAN_PARAM_FIELDS: dict[str, frozenset[str]] = {      # 설계서가 만들 수 있는 나머지 종류의 계획 필드 허용 목록(변환기의 `PARAM_FIELDS` + 코드가 더하는 값). 이 밖의 키는 게이트가 거부한다
+    "volume": frozenset({"size_gb"}),
+    "log_group": frozenset({"retention_days"}),
+    "function": frozenset({"url_auth", "reserved_concurrency"}),
+}
 DB_PARAMS = frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"})
 ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
 MAX_DESIGN_RESOURCES = 5            # 설계서의 자원 수 상한(코드가 덧붙이는 접속용 자원은 따로 계산) 🟡 — 변환기와 게이트가 같은 값을 쓴다
@@ -81,6 +86,8 @@ def _check_designed_plan(plan: "ProvisionPlan") -> Decision | None:
     dup = next((k for k in kinds if kinds.count(k) > 1), None) or next((k for k in access_kinds if access_kinds.count(k) > 1), None)
     if dup is not None:
         return _deny("duplicate_resource", f"duplicate_resource:{dup}")
+    if access_kinds and not any(s.kind == "instance" for s in plan.specs):      # 접속용 자원(보안 그룹·EC2 신뢰 역할·프로파일)은 붙일 서버가 있어야 한다(변환기의 `access_requires_instance`와 같은 규칙)
+        return _deny("access_requires_instance", "access_requires_instance")
     return None
 
 
@@ -367,6 +374,11 @@ def _ssm_only_access(instance: ResourceSpec, plan: ProvisionPlan) -> bool:
 def _check_design_kind(s: ResourceSpec, plan: ProvisionPlan, profile: Any = None) -> Decision | None:
     """설계서의 새 자원 종류(DB·보안 그룹·접속용 역할·인스턴스 프로파일) 검사. 해당 없는 종류·값이 없는 기존 계획은 그대로 통과시킨다."""
     p = s.params
+    allowed = PLAN_PARAM_FIELDS.get(s.kind)
+    if allowed is not None:                                                  # volume·log_group·function도 허용 목록 밖의 키는 거부(새 종류만 검사하던 불균일)
+        for key in sorted(p):
+            if key not in allowed:
+                return _deny("unknown_field", f"unknown_field:{s.kind}.{key}")
     if s.kind == "db_instance":
         for key in sorted(p):
             if key not in DB_PARAMS:                                         # 예: master_password — 비밀번호는 계획 어디에도 있을 수 없다(관리형 비밀 사용)
@@ -475,6 +487,10 @@ def _evaluate_on_snapshot(
         return _deny("approval_expired")
     if plan.template_id == DESIGN_TEMPLATE_ID and (design is None or profile is None):
         return _deny("design_required", "design_required")                # 설계서에서 만든 계획은 설계서·분석 결과와 함께 승인·실행해야 한다(지문이 둘을 포함한다)
+    if plan.template_id == DESIGN_TEMPLATE_ID:                             # 계획·설계서·분석 결과가 **같은 프로젝트**여야 한다(변환기의 `project_mismatch`를 게이트도 다시 검사 — 변조된 계획이 다른 프로젝트의 분석 결과로 새 지문을 받아 승인되던 빈틈)
+        pname = profile_get(profile, "project")
+        if not isinstance(pname, str) or not pname or profile_get(design, "project") != pname or plan.project != slug(pname):
+            return _deny("project_mismatch", "project_mismatch")
     digest_denial = _check_digest(approval, plan, profile, design)     # 승인은 계획 ID **와** 내용 지문에 묶인다(둘 다 맞아야 함)
     if digest_denial is not None:
         return digest_denial
@@ -534,6 +550,9 @@ def _evaluate_on_snapshot(
         design_denial = _check_design_kind(s, plan, profile)
         if design_denial is not None:
             return design_denial
+
+    if any(sp.kind == "function" for sp in plan.specs) and not any(sp.kind == "role" and not _is_access_spec(sp) for sp in plan.specs):
+        return _deny("function_requires_role", "function_requires_role")        # 함수는 실행 역할이 있어야 한다(고정 템플릿은 항상 role+function+log_group). 자원별 검사(공개 노출 등) 뒤에 두어 더 구체적인 사유가 먼저 나온다
 
     # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
     try:
