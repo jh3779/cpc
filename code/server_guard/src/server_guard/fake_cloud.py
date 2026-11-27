@@ -7,7 +7,7 @@ from typing import Any, Iterable
 
 from .clock import SimClock
 from .model import (
-    Event, Function, Instance, LogGroup, Resource, ResourceSpec, RestoreCheck, Role, Snapshot, Volume,
+    DbInstance, Event, Function, Instance, LogGroup, Resource, ResourceSpec, RestoreCheck, Role, Snapshot, Volume,
 )
 from .port import AlreadyExists, NotFound, NotSupported, ResourceInUse
 
@@ -98,6 +98,21 @@ class FakeCloud:
             id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
         )
         self._event("CreateRole", name, created_by, created)
+        return name
+
+    def add_db_instance(
+        self, name: str, engine: str = "postgres", instance_class: str = "db.t3.micro",
+        allocated_storage_gb: int = 20, publicly_accessible: bool = False, storage_encrypted: bool = True,
+        multi_az: bool = False, tags: dict[str, str] | None = None, created_by: str = "human",
+        age: timedelta = timedelta(0),
+    ) -> str:
+        created = self.clock.now() - age
+        self._resources[name] = DbInstance(
+            id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            engine=engine, instance_class=instance_class, allocated_storage_gb=allocated_storage_gb,
+            publicly_accessible=publicly_accessible, storage_encrypted=storage_encrypted, multi_az=multi_az,
+        )
+        self._event("CreateDBInstance", name, created_by, created)
         return name
 
     def seed_snapshot(
@@ -256,7 +271,7 @@ class FakeCloud:
                         vol.state, vol.attached_to = "available", None
         del self._resources[resource_id]
         names = {"instance": "TerminateInstances", "volume": "DeleteVolume", "snapshot": "DeleteSnapshot",
-                 "log_group": "DeleteLogGroup", "role": "DeleteRole"}
+                 "log_group": "DeleteLogGroup", "role": "DeleteRole", "db_instance": "DeleteDBInstance"}
         self._event(names.get(res.kind, "Delete"), resource_id, "agent")
 
     def create(self, spec: ResourceSpec) -> str:
@@ -303,5 +318,20 @@ class FakeCloud:
                                                       reserved_concurrency=p.get("reserved_concurrency"),
                                                       role_id=p.get("role"))
                 self._event("CreateFunction", spec.name, "agent")
+            return spec.name
+        if spec.kind == "db_instance":
+            if not spec.name:
+                raise NotSupported("db_instance에는 이름이 필요하다")
+            if spec.name in self._resources:
+                raise AlreadyExists(spec.name)
+            self._resources[spec.name] = DbInstance(
+                id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent",
+                engine=str(p.get("engine", "")), instance_class=str(p.get("instance_class", "db.t3.micro")),
+                allocated_storage_gb=int(p.get("allocated_storage_gb", 20)),
+                publicly_accessible=bool(p.get("publicly_accessible", False)),
+                storage_encrypted=bool(p.get("storage_encrypted", True)),
+                multi_az=bool(p.get("multi_az", False)),
+            )
+            self._event("CreateDBInstance", spec.name, "agent")
             return spec.name
         raise NotSupported(f"{spec.kind}는 만들 수 없다")
