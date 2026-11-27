@@ -159,10 +159,22 @@ def test_snapshot_then_shallow_or_content_restore_check_succeeds(backend):
     assert check.status == "SUCCEEDED" and check.level in ("content", "shallow")
 
 
+def test_db_snapshot_then_shallow_restore_check_succeeds(backend):
+    db = backend.db_instance("sg-dbsnap-db", {"env": "test"})
+    sid = backend.cloud.create_db_snapshot(db, {"request-id": "r1"})
+    backend.settle()
+    snaps = backend.cloud.list_db_snapshots(db)
+    assert [s.id for s in snaps] == [sid] and snaps[0].state == "available" and snaps[0].tags["request-id"] == "r1"
+    task = backend.cloud.start_db_restore_check(sid); backend.settle()
+    check = backend.cloud.db_restore_check_status(task)
+    assert (check.status, check.level) == ("SUCCEEDED", "shallow")
+
+
 def test_delete_each_kind(backend):
     v, lg, role = backend.volume({}), backend.log_group("/aws/lambda/x"), backend.role("x-role", {})
     db = backend.db_instance("sg-delete-db", {})
-    for rid in (v, lg, role, db):
+    dbsnap = backend.cloud.create_db_snapshot(db); backend.settle()
+    for rid in (v, lg, role, dbsnap, db):
         backend.cloud.delete(rid)
         with pytest.raises(NotFound):
             backend.cloud.get(rid)

@@ -17,7 +17,8 @@ from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError,
 
 from .aws_session import DEFAULT_REGION
 from .model import (
-    DbInstance, Event, Function, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume,
+    DbInstance, DbSnapshot, Event, Function, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot,
+    Volume,
 )
 from .port import (
     METHODS, AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
@@ -194,12 +195,26 @@ class Boto3Cloud:
                 return None
             raise
 
+    def _db_snapshots(self, db_instance_id: str | None = None) -> list[DbSnapshot]:
+        kw: dict[str, Any] = {"SnapshotType": "manual"}   # 자동 백업(예약 스냅샷)은 이 어댑터가 모르는 것으로 두고 뺀다
+        if db_instance_id is not None:
+            kw["DBInstanceIdentifier"] = db_instance_id
+        out: list[DbSnapshot] = []
+        for page in self.rds.get_paginator("describe_db_snapshots").paginate(**kw):
+            for s in page["DBSnapshots"]:
+                tags = self._tags(self.rds.list_tags_for_resource(ResourceName=s["DBSnapshotArn"]).get("TagList"))
+                status = s.get("Status", "")
+                state = status if status in ("available", "failed") else "pending"  # RDS는 creating·deleting 등 더 세분화하지만 게이트는 이 셋만 본다
+                out.append(DbSnapshot(id=s["DBSnapshotIdentifier"], tags=tags, created_at=s["SnapshotCreateTime"],
+                                      db_instance_id=s["DBInstanceIdentifier"], state=state))
+        return out
+
     # ---- CloudPort ----
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
         wanted = set(kinds) if kinds is not None else None
         parts = {"instance": self._instances, "volume": self._volumes, "snapshot": self._snapshots,
                  "log_group": self._log_groups, "role": self._roles, "function": self._functions,
-                 "db_instance": self._db_instances}
+                 "db_instance": self._db_instances, "db_snapshot": self._db_snapshots}
         out: list[Resource] = []
         for kind, fn in parts.items():
             # 함수 목록은 **요청했을 때만** 읽는다(기본 전체 조회에 넣으면 `lambda:ListFunctions`가 없는 자격의 `get`이 모두 깨진다)
@@ -232,6 +247,9 @@ class Boto3Cloud:
             self.ec2.create_tags(Resources=[resource_id], Tags=[{"Key": key, "Value": value}])
         elif resource_id.startswith("/"):
             raise NotSupported("로그 그룹 태그는 이 어댑터에서 다루지 않는다")
+        elif resource_id.startswith("sg-dbsnap-"):
+            arn = self.rds.describe_db_snapshots(DBSnapshotIdentifier=resource_id)["DBSnapshots"][0]["DBSnapshotArn"]
+            self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
         else:
             # get()과 같은 판정을 재사용한다 — 독자적으로 종류를 추측하면 게이트가 확인한 자원과 어긋날 수 있다
             res = self.get(resource_id)
@@ -278,6 +296,47 @@ class Boto3Cloud:
             raise NotFound(task_id)
         return self._checks[task_id]
 
+    def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str:
+        sid = f"sg-dbsnap-{uuid.uuid4().hex[:8]}"
+        kw: dict[str, Any] = {"DBInstanceIdentifier": db_instance_id, "DBSnapshotIdentifier": sid}
+        if tags:
+            kw["Tags"] = [{"Key": k, "Value": v} for k, v in tags.items()]
+        self.rds.create_db_snapshot(**kw)
+        return sid
+
+    def list_db_snapshots(self, db_instance_id: str | None = None) -> list[DbSnapshot]:
+        return self._db_snapshots(db_instance_id)
+
+    def start_db_restore_check(self, snapshot_id: str) -> str:
+        """얕은 검증: 스냅샷에서 임시 DB 인스턴스를 복원해 상태를 확인하고 지운다.
+        **실제 AWS 권한은 아직 확인되지 않았다**(정리용 IAM 정책 v03에는 이 작업이 없다 ⬜, 모의 환경에서만 확인했다)."""
+        tid = f"dbtask-{uuid.uuid4().hex[:8]}"
+        try:
+            snaps = self.rds.describe_db_snapshots(DBSnapshotIdentifier=snapshot_id)["DBSnapshots"]
+        except ClientError as exc:
+            self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
+            return tid
+        if not snaps or snaps[0]["Status"] != "available":
+            self._checks[tid] = RestoreCheck("FAILED", "shallow", "snapshot_not_available")
+            return tid
+        temp_id = f"sg-restore-{uuid.uuid4().hex[:8]}"
+        try:
+            self.rds.restore_db_instance_from_db_snapshot(
+                DBInstanceIdentifier=temp_id, DBSnapshotIdentifier=snapshot_id, PubliclyAccessible=False,
+                Tags=[{"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"}])
+            state = self.rds.describe_db_instances(DBInstanceIdentifier=temp_id)["DBInstances"][0]["DBInstanceStatus"]
+            self.rds.delete_db_instance(DBInstanceIdentifier=temp_id, SkipFinalSnapshot=True)
+            ok = state in ("available", "creating")
+            self._checks[tid] = RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"db_{state}")
+        except ClientError as exc:
+            self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
+        return tid
+
+    def db_restore_check_status(self, task_id: str) -> RestoreCheck:
+        if task_id not in self._checks:
+            raise NotFound(task_id)
+        return self._checks[task_id]
+
     def delete(self, resource_id: str) -> None:
         if resource_id.startswith("i-"):
             self.ec2.terminate_instances(InstanceIds=[resource_id])
@@ -287,6 +346,8 @@ class Boto3Cloud:
             self.ec2.delete_snapshot(SnapshotId=resource_id)
         elif resource_id.startswith("/"):
             self.logs.delete_log_group(logGroupName=resource_id)
+        elif resource_id.startswith("sg-dbsnap-"):
+            self.rds.delete_db_snapshot(DBSnapshotIdentifier=resource_id)
         else:
             # get()과 같은 판정을 재사용한다 — 독자적으로 RDS 존재부터 확인하면(이전 방식) 게이트가 확인한 자원과
             # 실제로 지워지는 자원이 어긋날 수 있다(예: 같은 이름의 IAM 역할과 DB)
@@ -376,9 +437,9 @@ class Boto3Cloud:
 _DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess", "AuthFailure"}
 _BUSY = {"VolumeInUse", "DependencyViolation", "DeleteConflict", "ResourceInUseException", "IncorrectState",
          "IncorrectInstanceState", "InvalidInstanceID.NotFound_state",
-         "InvalidDBInstanceState"}   # 상태가 맞지 않아 조치할 수 없음(예: 이미 종료 중)
+         "InvalidDBInstanceState", "InvalidDBSnapshotState"}   # 상태가 맞지 않아 조치할 수 없음(예: 이미 종료 중)
 _EXISTS = {"ResourceAlreadyExistsException", "EntityAlreadyExists", "EntityAlreadyExistsException",
-           "DBInstanceAlreadyExists"}
+           "DBInstanceAlreadyExists", "DBSnapshotAlreadyExists"}
 _THROTTLE = {"Throttling", "ThrottlingException", "RequestLimitExceeded", "ServiceUnavailable", "InternalError",
              "InternalFailure", "RequestThrottled", "LimitExceededException"}
 
@@ -396,7 +457,7 @@ def _translate(exc: Exception) -> Exception | None:
         if code in _THROTTLE:
             return CloudUnavailable(code)
         if code.endswith((".NotFound", "NotFoundException")) or code in (
-            "NoSuchEntity", "ResourceNotFoundException", "DBInstanceNotFound",
+            "NoSuchEntity", "ResourceNotFoundException", "DBInstanceNotFound", "DBSnapshotNotFound",
         ):
             return NotFound(code)
         return None
