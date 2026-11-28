@@ -242,11 +242,18 @@ class Boto3Cloud:
                     permissions_boundary=boundary, trust_policy_clean=self._trust_is_clean(r.get("AssumeRolePolicyDocument"), trust))
 
     def _inline_policies(self, name: str) -> list[str] | None:
-        """인라인 정책 이름(모든 페이지). `ListRolePolicies`는 이름 문자열 목록을 돌려준다."""
+        """인라인 정책 이름(모든 페이지). `ListRolePolicies`는 이름 문자열 목록을 돌려준다.
+        **이 권한이 없으면(정리용 v03 자격이 그렇다) 예외를 내지 않고 None(알 수 없음)을 돌려준다** — 시작 기능이 추가한 이 조회가 기존 정리 기능(`get`·게이트·근거 재검증)을 깨면 안 된다
+        (리뷰 #64 재검토 2-1). 값을 쓰는 쪽(시작용 생성 뒤 재확인)은 None을 정상으로 보지 않고 확인 불가로 처리한다. 다른 오류는 그대로 올린다."""
         out: list[str] = []
         marker: str | None = None
         for _ in range(50):
-            resp = self.iam.list_role_policies(RoleName=name, **({"Marker": marker} if marker else {}))
+            try:
+                resp = self.iam.list_role_policies(RoleName=name, **({"Marker": marker} if marker else {}))
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in _DENIED:
+                    return None
+                raise
             out.extend(resp.get("PolicyNames", []))
             if not resp.get("IsTruncated"):
                 return sorted(out)

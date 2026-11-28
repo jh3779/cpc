@@ -318,8 +318,15 @@ def test_dropping_the_session_owner_condition_is_caught_by_the_termination_cases
 
 # ---------- 자동 리뷰 #64: 시뮬레이터는 저장소 JSON을 계산할 뿐이라, 역할에 실제로 붙은 정책과의 동일성을 따로 본다 ----------
 class _FakeIam:
-    def __init__(self, doc=None, error=None):
+    def __init__(self, doc=None, error=None, names=None, list_error=None):
         self.doc, self.error, self.calls = doc, error, []
+        self.names, self.list_error = (["sg-start-v02"] if names is None else names), list_error
+
+    def list_role_policies(self, RoleName, Marker=None):
+        if self.list_error:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": self.list_error, "Message": "x"}}, "ListRolePolicies")
+        return {"PolicyNames": list(self.names), "IsTruncated": False}
 
     def get_role_policy(self, RoleName, PolicyName):
         self.calls.append((RoleName, PolicyName))
@@ -334,6 +341,22 @@ def test_an_attached_policy_identical_to_the_repository_file_passes():
     iam = _FakeIam(doc=json.loads(json.dumps(POLICY)))
     a = check_attachment(POLICY, iam=iam)
     assert a.ok and a.status == "same" and a.detail == [] and iam.calls == [("sg-start-test", "sg-start-v02")]   # 승인한 역할·정책 이름만 읽는다
+
+
+def test_another_inline_policy_attached_next_to_the_approved_one_is_not_a_pass():
+    """리뷰 #64 재검토 권고: 본문이 같아도 다른 인라인 정책(예: 옛 v01)이 함께 붙어 있으면 허용이 합쳐진다 — 같은 정책 하나만 있어야 같다."""
+    from server_guard.l2_start_policy_check import check_attachment
+    a = check_attachment(POLICY, iam=_FakeIam(doc=json.loads(json.dumps(POLICY)), names=["sg-start-v02", "sg-start-testPolicy"]))
+    assert not a.ok and a.status == "different" and any("sg-start-testPolicy" in d for d in a.detail), a
+    only_old = check_attachment(POLICY, iam=_FakeIam(doc=json.loads(json.dumps(POLICY)), names=["sg-start-testPolicy"]))
+    assert not only_old.ok
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "Throttling"])
+def test_when_the_inline_policy_list_cannot_be_read_the_attachment_is_unverified_and_not_a_pass(code):
+    from server_guard.l2_start_policy_check import check_attachment
+    a = check_attachment(POLICY, iam=_FakeIam(doc=json.loads(json.dumps(POLICY)), list_error=code))
+    assert a.status == "unreadable" and not a.ok and "iam:ListRolePolicies" in a.detail[0] and code in a.detail[0]
 
 
 def test_key_order_whitespace_and_one_item_lists_do_not_make_policies_differ_but_content_does():
@@ -452,3 +475,15 @@ def test_every_iam_and_ec2_read_the_adapter_actually_makes_is_allowed_by_the_sta
     assert "iam:ListRolePolicies" in reads, reads                                       # 시험이 실제로 그 호출을 잡았다(빈 검사 방지)
     denied = [a for a in reads if evaluate(POLICY, Case("R", a, "*", {}, "allow", "")) != "allow"]
     assert denied == [], f"정책이 허용하지 않는 읽기 호출: {denied}"
+
+
+def test_the_replacement_guide_removes_the_old_policy_before_attaching_the_new_one_because_both_cannot_fit():
+    """리뷰 #64 재검토 2-2: 인라인 정책 한도는 역할에 붙은 정책 **합계**에 적용된다. 옛 v01과 새 v02를 합치면 한도를 넘으므로, 가이드는 먼저 떼고 붙여야 한다."""
+    size = lambda p: len("".join(json.dumps(json.loads((DIR / p).read_text(encoding="utf-8"))).split()))
+    v01, v02 = size("IAM정책-시작용-v01.json"), size("IAM정책-시작용-v02.json")
+    assert v01 <= 10240 and v02 <= 10240 and v01 + v02 > 10240, (v01, v02)             # 둘 다 따로는 들어가지만 함께는 못 들어간다
+    guide = (DIR.parents[1] / "process" / "guides" / "시작-시험-실행-가이드-20261127.md").read_text(encoding="utf-8")
+    section = guide[guide.index("**2-2-1."):guide.index("**2-3.")]
+    assert section.index("delete-role-policy") < section.index("put-role-policy --role-name $ROLE --policy-name sg-start-v02")   # 떼고 → 붙인다
+    assert "sg-start-testPolicy" in section and "백업" in section and "list-role-policies" in section and "복구" in section
+    assert "sg-start-v01" not in guide.split("**2-2-1.")[1].split("**2-3.")[0].replace("`sg-start-v01`이 아니다", "")             # 실제 이름이 아닌 옛 가정 이름을 명령에 쓰지 않는다

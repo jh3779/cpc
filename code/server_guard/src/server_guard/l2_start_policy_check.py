@@ -108,6 +108,25 @@ def fetch_attached_policy(iam: Any, role: str, name: str) -> Attachment | dict[s
         return Attachment("unreadable", [f"적용된 정책을 읽지 못했다({code}) — iam:GetRolePolicy 권한을 받거나 계정 관리자의 get-role-policy 결과 파일(--attached-policy-file)로 비교한다"], "get_role_policy")
 
 
+def _other_inline_policies(iam: Any, role: str, name: str) -> list[str] | Attachment:
+    """역할에 붙은 인라인 정책 이름 중 `name`이 아닌 것(모든 페이지). 읽지 못하면 `Attachment(unreadable)` — 있는지 없는지 모르는 채로 통과시키지 않는다."""
+    names: list[str] = []
+    marker: str | None = None
+    try:
+        for _ in range(50):
+            resp = iam.list_role_policies(RoleName=role, **({"Marker": marker} if marker else {}))
+            names += list(resp.get("PolicyNames", []))
+            if not resp.get("IsTruncated"):
+                return sorted(n for n in names if n != name) + ([] if name in names else [f"(승인한 정책 {name}이 목록에 없다)"])
+            marker = resp.get("Marker")
+            if not marker:
+                break
+    except (ClientError, BotoCoreError) as exc:
+        code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else type(exc).__name__
+        return Attachment("unreadable", [f"역할에 다른 인라인 정책이 있는지 읽지 못했다({code}) — iam:ListRolePolicies 권한을 받거나, 계정 관리자가 list-role-policies 결과가 정책 하나({name})뿐임을 확인한다"], "get_role_policy")
+    return Attachment("unreadable", ["인라인 정책 목록을 끝까지 읽지 못했다(다음 쪽 표시 없음)"], "get_role_policy")
+
+
 def _from_admin_file(text: str, role: str, name: str) -> dict[str, Any]:
     """관리자가 준 `get-role-policy` 결과 파일. 정책 문서만 있는 파일은 어느 역할·정책의 것인지 알 수 없어 받지 않는다."""
     data = json.loads(text)
@@ -130,7 +149,15 @@ def check_attachment(local: dict[str, Any], *, iam: Any | None = None, file: str
         except OSError as exc:
             return Attachment("unreadable", [f"파일을 읽지 못했다({type(exc).__name__})"], "file")
     got = fetch_attached_policy(iam, role, name)
-    return got if isinstance(got, Attachment) else compare_policies(local, got, "get_role_policy")
+    if isinstance(got, Attachment):
+        return got
+    result = compare_policies(local, got, "get_role_policy")
+    extra = _other_inline_policies(iam, role, name)
+    if isinstance(extra, Attachment):                             # 목록을 읽지 못했다 — 다른 정책이 있는지 모르니 합격으로 넘기지 않는다
+        return extra
+    if extra:                                                     # 본문이 같아도 다른 인라인 정책이 함께 붙어 있으면 허용이 합쳐진다(리뷰 #64 재검토 권고)
+        return Attachment("different", [*result.detail, f"다른 인라인 정책이 함께 연결되어 있다: {extra}"], "get_role_policy")
+    return result
 
 
 @dataclass(frozen=True)
@@ -185,7 +212,7 @@ def report_markdown(outcomes: list[Outcome], *, started: datetime, title: str | 
     att_lines: list[str] = []
     if attachment is not None:
         label = {"same": "일치 ✅", "different": "다름 ❌", "unreadable": "확인하지 못함 ⬜(합격 아님)"}[attachment.status]
-        snap = ["- 출처는 **관리자가 제공한 `get-role-policy` 결과(스냅샷)** 이다 — 받은 시점 이후에 정책이 바뀌었는지는 확인하지 못했다 ⬜"] if attachment.source == "file" else []
+        snap = ["- 출처는 **관리자가 제공한 `get-role-policy` 결과(스냅샷)** 이다 — 받은 시점 이후에 정책이 바뀌었는지, **다른 인라인 정책이 함께 붙어 있는지**는 확인하지 못했다 ⬜ — 관리자가 `aws iam list-role-policies` 결과가 정책 하나뿐임을 따로 확인한다"] if attachment.source == "file" else []
         att_lines = ["", f"**적용된 정책과의 동일성(`{START_POLICY_NAME}` @ `{APPROVED_START_ROLE_NAME}`, 출처 {attachment.source}): {label}**", *snap, *[f"- {d}" for d in attachment.detail], ""]
     rows = [f"| {o.case.id} | `{o.case.action}` | {o.case.expect} | {o.decision} | {'✅' if o.ok else '❌'} | {o.case.note} |" for o in outcomes]
     return "\n".join([
