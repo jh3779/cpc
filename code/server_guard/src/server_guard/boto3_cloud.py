@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import functools
 
@@ -16,15 +18,21 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
 from .aws_session import DEFAULT_REGION
-from .model import Event, Function, Instance, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, Snapshot, Volume
-from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, ResourceInUse
+from .model import (Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, SecurityGroup, Snapshot,
+                    Volume)
+from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, PartiallyCreated, ResourceInUse
 
 
 class Boto3Cloud:
     def __init__(self, region: str = DEFAULT_REGION, session: Any | None = None,
                  activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
-                 function_regions: Iterable[str] | None = None) -> None:
+                 function_regions: Iterable[str] | None = None, role_permissions_boundary: str | None = None,
+                 iam_wait_seconds: float = 60.0, sleep: Callable[[float], None] = time.sleep) -> None:
         s = session or boto3.Session(region_name=region)
+        # 접속용 역할 생성에 붙일 **권한 경계 정책 ARN**(시작용 IAM 정책이 요구한다, S0 0절 권한 상승 방어). 없으면 붙이지 않는다.
+        self.role_permissions_boundary = role_permissions_boundary
+        # 새 인스턴스 프로파일은 IAM 전파가 늦어 서버 생성이 "Invalid IAM Instance Profile"로 실패할 수 있다 — 이 시간(초)까지 다시 시도한다(실제 AWS 확인 ⬜)
+        self.iam_wait_seconds, self._sleep = iam_wait_seconds, sleep
         self._session = s
         self.region = region
         # 역할 사용처 확인이 함수를 찾아볼 리전. 기본은 이 어댑터의 리전 하나(**다른 리전의 함수가 같은 역할을 쓰는 것은 확인하지 못한다**).
@@ -98,11 +106,14 @@ class Boto3Cloud:
                     last = self._last_activity(i["InstanceId"], i["LaunchTime"]) if state == "running" else None
                     sgs = sorted({g["GroupId"] for g in i.get("SecurityGroups", [])}
                                  | {g["GroupId"] for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])})
+                    sg_names = sorted({g.get("GroupName", "") for g in i.get("SecurityGroups", [])} | {g.get("GroupName", "") for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])} - {""})
+                    prof_arn = (i.get("IamInstanceProfile") or {}).get("Arn", "")
                     out.append(Instance(id=i["InstanceId"], tags=self._tags(i.get("Tags")),
                                         created_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last,
                                         instance_type=i.get("InstanceType", ""), public_ip="PublicIpAddress" in i,
                                         image_id=i.get("ImageId", ""), security_group_ids=sgs,
-                                        imds=i.get("MetadataOptions", {}).get("HttpTokens")))       # 응답에 없으면 None(알 수 없음)
+                                        imds=i.get("MetadataOptions", {}).get("HttpTokens"),         # 응답에 없으면 None(알 수 없음)
+                                        instance_profile=prof_arn.rsplit("/", 1)[-1] if prof_arn else None, security_group_names=sg_names))
         return out
 
     def _volumes(self) -> list[Volume]:
@@ -164,19 +175,137 @@ class Boto3Cloud:
                 out.append(Role(id=r["RoleName"], tags=tags, created_at=r["CreateDate"]))
         return out
 
+    # ---- 접속용 자원(보안 그룹·인스턴스 프로파일·역할 상세): 생성 뒤 재확인이 S0 9절 속성 이름으로 읽는다 ----
+    _SG_ID = re.compile(r"sg-[0-9a-f]{8}(?:[0-9a-f]{9})?")      # 실제 보안 그룹 ID(우리 자원 이름은 `sg-<프로젝트>-…`라 이 모양이 아니다)
+
+    def _sg_from(self, g: dict[str, Any]) -> SecurityGroup:
+        tags = self._tags(g.get("Tags"))
+        ports: set[int] = set()
+        for perm in g.get("IpPermissionsEgress", []):
+            if perm.get("IpProtocol") == "-1":
+                ports.add(-1)                                    # 전체 허용
+            elif perm.get("IpProtocol") == "tcp" and perm.get("FromPort") == perm.get("ToPort"):
+                ports.add(int(perm["FromPort"]))
+            else:
+                ports.add(-2)                                    # 포트 범위·다른 프로토콜 — 계획의 `[443]`과 다르게 보이도록 표시
+        ingress = [{"protocol": x.get("IpProtocol"), "from": x.get("FromPort"), "to": x.get("ToPort")} for x in g.get("IpPermissions", [])]
+        return SecurityGroup(id=g["GroupId"], tags=tags, created_at=datetime.now(timezone.utc), created_by=tags.get("created-by", "human"),
+                             ingress=ingress, egress_ports=sorted(ports), vpc_id=g.get("VpcId", ""))
+
+    def _security_groups(self, ids: list[str] | None = None) -> list[SecurityGroup]:
+        kw: dict[str, Any] = {"GroupIds": ids} if ids else {}
+        out: list[SecurityGroup] = []
+        for page in self.ec2.get_paginator("describe_security_groups").paginate(**kw):
+            out.extend(self._sg_from(g) for g in page["SecurityGroups"] if g.get("GroupName") != "default")
+        return out
+
+    def _paged(self, call: Callable[..., dict[str, Any]], items_key: str, name_key: str, **kw: Any) -> list[str] | None:
+        """IAM 목록을 **모든 페이지** 읽어 이름(또는 ARN) 목록을 돌려준다. 목록이 잘렸는데(`IsTruncated`) 다음 쪽 표시(`Marker`)가 없거나 쪽이 너무 많으면 None(알 수 없음) —
+        일부만 읽고 '정상'으로 보지 않는다."""
+        out: list[str] = []
+        marker: str | None = None
+        for _ in range(50):
+            resp = call(**kw, **({"Marker": marker} if marker else {}))
+            out.extend(x[name_key] for x in resp.get(items_key, []))
+            if not resp.get("IsTruncated"):
+                return sorted(out)
+            marker = resp.get("Marker")
+            if not marker:
+                return None
+        return None
+
+    @staticmethod
+    def _trust_is_clean(doc: Any, service: str | None) -> bool | None:
+        """신뢰 정책이 `Allow` + `sts:AssumeRole` + 단일 `Service` 주체 하나(= `service`)뿐인가. 조건·다른 주체(AWS·Federated)·다른 동작·여러 문장이 있으면 False. 읽지 못하면 None."""
+        sts = _statements(doc)
+        if not sts:
+            return None
+        if len(sts) != 1 or service is None:
+            return False
+        st = sts[0]
+        acts = st.get("Action")
+        acts = [acts] if isinstance(acts, str) else acts
+        pr = st.get("Principal")
+        return (st.get("Effect") == "Allow" and acts == ["sts:AssumeRole"] and "Condition" not in st and "NotPrincipal" not in st
+                and isinstance(pr, dict) and set(pr) == {"Service"} and _services(st) == [service])
+
+    def _role_detail(self, name: str) -> Role:
+        r = self.iam.get_role(RoleName=name)["Role"]
+        tags = self._tags(self.iam.list_role_tags(RoleName=name).get("Tags"))
+        arns = self._paged(self.iam.list_attached_role_policies, "AttachedPolicies", "PolicyArn", RoleName=name)
+        inline = self._inline_policies(name)
+        services = {pr for st in _statements(r.get("AssumeRolePolicyDocument")) for pr in _services(st)}
+        trust = next(iter(services)) if len(services) == 1 else None
+        boundary = (r.get("PermissionsBoundary") or {}).get("PermissionsBoundaryArn")
+        return Role(id=name, tags=tags, created_at=r["CreateDate"], created_by=tags.get("created-by", "human"),
+                    attached_policies=list(arns or []), trust_service=trust, managed_policy_arns=arns, inline_policies=inline,
+                    permissions_boundary=boundary, trust_policy_clean=self._trust_is_clean(r.get("AssumeRolePolicyDocument"), trust))
+
+    def _inline_policies(self, name: str) -> list[str] | None:
+        """인라인 정책 이름(모든 페이지). `ListRolePolicies`는 이름 문자열 목록을 돌려준다.
+        **이 권한이 없으면(정리용 v03 자격이 그렇다) 예외를 내지 않고 None(알 수 없음)을 돌려준다** — 시작 기능이 추가한 이 조회가 기존 정리 기능(`get`·게이트·근거 재검증)을 깨면 안 된다
+        (리뷰 #64 재검토 2-1). 값을 쓰는 쪽(시작용 생성 뒤 재확인)은 None을 정상으로 보지 않고 확인 불가로 처리한다. 다른 오류는 그대로 올린다."""
+        out: list[str] = []
+        marker: str | None = None
+        for _ in range(50):
+            try:
+                resp = self.iam.list_role_policies(RoleName=name, **({"Marker": marker} if marker else {}))
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in _DENIED:
+                    return None
+                raise
+            out.extend(resp.get("PolicyNames", []))
+            if not resp.get("IsTruncated"):
+                return sorted(out)
+            marker = resp.get("Marker")
+            if not marker:
+                return None
+        return None
+
+    def _profile_detail(self, name: str) -> InstanceProfile:
+        p = self.iam.get_instance_profile(InstanceProfileName=name)["InstanceProfile"]
+        tags = self._tags(p.get("Tags"))                          # `GetInstanceProfile` 응답에 태그가 들어 있다(별도 `ListInstanceProfileTags` 권한·호출이 필요 없다)
+        roles = [x["RoleName"] for x in p.get("Roles", [])]
+        return InstanceProfile(id=name, tags=tags, created_at=p["CreateDate"], created_by=tags.get("created-by", "human"),
+                               role=roles[0] if len(roles) == 1 else None)
+
+    def _instance_profiles(self) -> list[InstanceProfile]:
+        return [self._profile_detail(p["InstanceProfileName"])
+                for page in self.iam.get_paginator("list_instance_profiles").paginate() for p in page["InstanceProfiles"]]
+
     # ---- CloudPort ----
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
         wanted = set(kinds) if kinds is not None else None
         parts = {"instance": self._instances, "volume": self._volumes, "snapshot": self._snapshots,
-                 "log_group": self._log_groups, "role": self._roles, "function": self._functions}
+                 "log_group": self._log_groups, "role": self._roles, "function": self._functions,
+                 "security_group": self._security_groups, "instance_profile": self._instance_profiles}
         out: list[Resource] = []
         for kind, fn in parts.items():
-            # 함수 목록은 **요청했을 때만** 읽는다(기본 전체 조회에 넣으면 `lambda:ListFunctions`가 없는 자격의 `get`이 모두 깨진다)
-            if (wanted is None and kind != "function") or (wanted is not None and kind in wanted):
+            # 함수·접속용 자원(보안 그룹·인스턴스 프로파일)은 **요청했을 때만** 읽는다(기본 전체 조회에 넣으면 해당 권한이 없는 자격의 `get`이 모두 깨진다
+            # — 정리용 v03에는 `lambda:ListFunctions`·`iam:ListInstanceProfiles` 같은 권한이 없다)
+            if (wanted is None and kind not in _ON_REQUEST_ONLY) or (wanted is not None and kind in wanted):
                 out.extend(fn())
         return out
 
     def get(self, resource_id: str) -> Resource:
+        """한 자원을 읽는다. 보안 그룹·인스턴스 프로파일·역할은 **직접 조회**한다(전체 목록을 읽지 않는다 — 접속용 자원은 기본 목록에 없고, 역할은 상세 속성이 필요하다)."""
+        if self._SG_ID.fullmatch(resource_id):
+            found = self._security_groups([resource_id])
+            if found:
+                return found[0]
+            raise NotFound(resource_id)
+        if resource_id.startswith("sg-"):                         # `sg-<프로젝트>-…` 이름: 역할 → 인스턴스 프로파일 순으로 찾는다(우리 계획은 두 이름이 서로 다르다)
+            try:
+                return self._role_detail(resource_id)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") != "NoSuchEntity":
+                    raise
+            try:
+                return self._profile_detail(resource_id)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
+                    raise NotFound(resource_id) from exc
+                raise
         for r in self.list_inventory():
             if r.id == resource_id:
                 return r
@@ -246,10 +375,38 @@ class Boto3Cloud:
             self.ec2.delete_snapshot(SnapshotId=resource_id)
         elif resource_id.startswith("/"):
             self.logs.delete_log_group(logGroupName=resource_id)
+        elif self._SG_ID.fullmatch(resource_id):
+            self.ec2.delete_security_group(GroupId=resource_id)             # 서버가 아직 쓰는 동안은 `DependencyViolation` → `ResourceInUse`(호출자가 종료를 기다린다)
+        elif self._is_instance_profile(resource_id):
+            for x in self.iam.get_instance_profile(InstanceProfileName=resource_id)["InstanceProfile"].get("Roles", []):
+                self.iam.remove_role_from_instance_profile(InstanceProfileName=resource_id, RoleName=x["RoleName"])
+            self.iam.delete_instance_profile(InstanceProfileName=resource_id)
         else:
             for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
                 self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
             self.iam.delete_role(RoleName=resource_id)
+
+    def _is_instance_profile(self, name: str) -> bool:
+        """이 이름이 인스턴스 프로파일인가(역할 삭제와 구분). 우리 계획의 두 이름은 서로 다르므로 프로파일이 있으면 프로파일이다."""
+        try:
+            self.iam.get_instance_profile(InstanceProfileName=name)
+            return True
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
+                return False
+            raise
+
+    def _default_vpc(self) -> str:
+        vpcs = self.ec2.describe_vpcs(Filters=[{"Name": "is-default", "Values": ["true"]}])["Vpcs"]
+        if not vpcs:
+            raise NotSupported("기본 VPC가 없다. 보안 그룹을 만들 VPC를 알 수 없다")
+        return vpcs[0]["VpcId"]
+
+    def _sg_id_by_name(self, name: str) -> str:
+        found = self.ec2.describe_security_groups(Filters=[{"Name": "group-name", "Values": [name]}])["SecurityGroups"]
+        if len(found) != 1:
+            raise NotFound(f"security_group:{name}")                  # 같은 이름이 둘이거나 없으면 어느 것인지 알 수 없다 — 추측해서 붙이지 않는다
+        return found[0]["GroupId"]
 
     def create(self, spec: ResourceSpec) -> str:
         """시작 단계 템플릿이 쓰는 생성(L1). 태그는 생성과 동시에 붙인다.
@@ -271,6 +428,8 @@ class Boto3Cloud:
                                    "SubnetId": p.get("subnet_id") or self._default_subnet()}
             if p.get("security_group_id"):
                 nic["Groups"] = [p["security_group_id"]]
+            elif p.get("security_group"):                                    # 계획 안의 보안 그룹 **이름** → 이번에 만든 실제 ID(같은 이름이 하나일 때만)
+                nic["Groups"] = [self._sg_id_by_name(p["security_group"])]
             kw: dict[str, Any] = {"ImageId": p.get("image_id") or self._latest_image(),
                                   "InstanceType": p.get("instance_type", "t3.micro"), "MinCount": 1,
                                   "MaxCount": 1, "MetadataOptions": {"HttpTokens": "required"}, "NetworkInterfaces": [nic],
@@ -278,18 +437,82 @@ class Boto3Cloud:
             if p.get("data_volume_gb"):
                 kw["BlockDeviceMappings"] = [{"DeviceName": "/dev/sdf", "Ebs": {
                     "VolumeSize": int(p["data_volume_gb"]), "VolumeType": "gp3", "DeleteOnTermination": False}}]
-            return self.ec2.run_instances(**kw)["Instances"][0]["InstanceId"]
+            if p.get("instance_profile"):
+                kw["IamInstanceProfile"] = {"Name": p["instance_profile"]}
+            return self._run_instances(kw)
         if spec.kind == "log_group":
             self.logs.create_log_group(logGroupName=spec.name, **({"tags": spec.tags} if spec.tags else {}))
             if p.get("retention_days"):
                 self.logs.put_retention_policy(logGroupName=spec.name, retentionInDays=int(p["retention_days"]))
             return spec.name
         if spec.kind == "role":
-            trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"},
-                                                             "Action": "sts:AssumeRole"}]}
-            self.iam.create_role(RoleName=spec.name, AssumeRolePolicyDocument=json.dumps(trust), Tags=tags)
+            service = p.get("trust_service", "lambda.amazonaws.com")        # 고정 템플릿의 함수용 역할은 인자가 없어 lambda, 접속용 역할은 ec2
+            trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": service}, "Action": "sts:AssumeRole"}]}
+            kw_role: dict[str, Any] = {"RoleName": spec.name, "AssumeRolePolicyDocument": json.dumps(trust), "Tags": tags}
+            if spec.params.get("trust_service"):                           # 접속용 역할만 경로 이름공간에 만든다(고정 템플릿의 함수용 역할은 기존대로 루트 경로)
+                kw_role["Path"] = IAM_PATH
+            if self.role_permissions_boundary:
+                kw_role["PermissionsBoundary"] = self.role_permissions_boundary
+            self.iam.create_role(**kw_role)
+            try:
+                for arn in p.get("managed_policy_arns", []):                  # 정책은 게이트가 고정한 ARN(SSM 1개)만 온다 — 여기서 더 걸러 내지는 않는다(게이트의 몫)
+                    self.iam.attach_role_policy(RoleName=spec.name, PolicyArn=arn)
+            except Exception as exc:
+                self._undo(spec.name, exc, lambda: self.iam.delete_role(RoleName=spec.name))   # 반쯤 만든 역할을 남기지 않는다 — 되돌리기까지 실패하면 만들어진 ID를 담아 PartiallyCreated
+                raise
+            return spec.name
+        if spec.kind == "security_group":
+            if spec.name.lower().startswith("sg-"):                       # AWS가 예약한 접두어 — 실제 AWS는 거부하고 moto는 받아들이므로 호출 전에 막는다(시험으로 못 잡는 결함, #47 Moreumi 님 지적)
+                raise NotSupported("보안 그룹 이름은 `sg-`로 시작할 수 없다(AWS 예약 접두어)")
+            sg = self.ec2.create_security_group(GroupName=spec.name, Description="server-guard access (no inbound)", VpcId=self._default_vpc(),
+                                                TagSpecifications=tag_spec("security-group"))["GroupId"]
+            try:
+                # 새 보안 그룹은 인바운드 0개이고 아웃바운드는 전체 허용이다 → 전체 허용을 지우고 지정한 tcp 포트(기본 443)만 연다
+                self.ec2.revoke_security_group_egress(GroupId=sg, IpPermissions=[{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}])
+                ports = [int(x) for x in p.get("egress_ports", [443])]
+                if ports:
+                    self.ec2.authorize_security_group_egress(GroupId=sg, IpPermissions=[
+                        {"IpProtocol": "tcp", "FromPort": x, "ToPort": x, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]} for x in ports])
+            except Exception as exc:
+                self._undo(sg, exc, lambda: self.ec2.delete_security_group(GroupId=sg))
+                raise
+            return sg
+        if spec.kind == "instance_profile":
+            self.iam.create_instance_profile(InstanceProfileName=spec.name, Path=IAM_PATH, Tags=tags)
+            try:
+                self.iam.add_role_to_instance_profile(InstanceProfileName=spec.name, RoleName=p["role"])
+            except Exception as exc:
+                self._undo(spec.name, exc, lambda: self.iam.delete_instance_profile(InstanceProfileName=spec.name))
+                raise
             return spec.name
         raise NotSupported(f"{spec.kind} 생성은 이 어댑터에서 다루지 않는다")
+
+    @staticmethod
+    def _undo(resource_id: str, cause: Exception, rollback: Callable[[], Any]) -> None:
+        """뒤 설정이 실패한 뒤 방금 만든 자원을 되돌린다. 되돌리기가 **성공하거나 이미 없으면** 아무것도 하지 않는다(호출한 곳이 원래 오류를 다시 올린다).
+        되돌리기까지 실패하면(어떤 이유든) 자원이 남았을 수 있으므로 **만든 ID를 담은 `PartiallyCreated`**를 올린다 — 원래 오류로 덮어 '만들어지지 않았다'로 오인하지 않게."""
+        try:
+            rollback()
+        except Exception as exc:                                              # noqa: BLE001 — 되돌리기 실패의 모든 이유(거부·장애·시간 초과)를 같은 상태로 다룬다
+            if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") in ("NoSuchEntity", "InvalidGroup.NotFound", "InvalidGroupId.NotFound"):
+                return                                                        # 이미 없다 = 남은 것이 없다
+            code = cause.response.get("Error", {}).get("Code", "") if isinstance(cause, ClientError) else type(cause).__name__
+            raise PartiallyCreated(resource_id, code or "unknown") from cause
+
+    def _run_instances(self, kw: dict[str, Any]) -> str:
+        """서버를 만든다. 방금 만든 인스턴스 프로파일은 IAM 전파가 늦어 "Invalid IAM Instance Profile"로 거부될 수 있으므로 `iam_wait_seconds`까지 다시 시도한다
+        (실제 AWS 확인 ⬜ — moto는 바로 받아들인다). 다른 오류는 그대로 올린다."""
+        waited = 0.0
+        while True:
+            try:
+                return self.ec2.run_instances(**kw)["Instances"][0]["InstanceId"]
+            except ClientError as exc:
+                err = exc.response.get("Error", {})
+                retryable = err.get("Code") == "InvalidParameterValue" and "Invalid IAM Instance Profile" in err.get("Message", "")
+                if not retryable or waited >= self.iam_wait_seconds:
+                    raise
+                self._sleep(5.0)
+                waited += 5.0
 
     _AL2023_PARAM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 
@@ -308,6 +531,29 @@ class Boto3Cloud:
         if not subs:
             raise NotSupported("기본 서브넷이 없다. params.subnet_id가 필요하다")
         return sorted(s["SubnetId"] for s in subs)[0]
+
+
+_ON_REQUEST_ONLY = frozenset({"function", "security_group", "instance_profile"})   # 기본 전체 조회에서 빼는 종류(요청했을 때만 읽는다)
+
+
+def _statements(doc: Any) -> list[dict[str, Any]]:
+    """역할 신뢰 정책 문서(boto3는 이미 dict로 돌려준다, 문자열이면 파싱)의 Statement 목록."""
+    if isinstance(doc, str):
+        try:
+            doc = json.loads(doc)
+        except ValueError:
+            return []
+    st = doc.get("Statement", []) if isinstance(doc, dict) else []
+    return [st] if isinstance(st, dict) else [x for x in st if isinstance(x, dict)]
+
+
+def _services(statement: dict[str, Any]) -> list[str]:
+    pr = statement.get("Principal", {})
+    sv = pr.get("Service") if isinstance(pr, dict) else None
+    return [sv] if isinstance(sv, str) else [x for x in (sv or []) if isinstance(x, str)]
+
+
+IAM_PATH = "/server-guard/"       # 접속용 역할·인스턴스 프로파일이 사는 경로 이름공간 — 시작용 정책 v02가 이 경로의 자원만 다룬다(이미 있던 같은 이름 모양의 자원을 건드리지 못하게, 리뷰 #64 3-1)
 
 
 _DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess", "AuthFailure"}
