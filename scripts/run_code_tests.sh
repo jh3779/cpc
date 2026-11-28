@@ -6,7 +6,8 @@
 #       bash scripts/run_code_tests.sh --if-code-changed   → 현재 브랜치(HEAD)가 code/ 아래를 바꿨을 때만(수동 실행용)
 #       bash scripts/run_code_tests.sh --if-code-changed --from-push-stdin
 #                                                           → pre-push 훅이 쓴다: 훅이 stdin으로 주는 **실제로 올라가는 ref와 SHA**를 보고, 그중 하나라도 code/ 아래를 바꾸면 시험한다
-#                                                             (다른 브랜치를 push해도 현재 브랜치만 보고 건너뛰지 않는다. 읽지 못하거나 비교할 수 없으면 시험한다 — 자동 리뷰 #74)
+#                                                             (다른 브랜치를 push해도 현재 브랜치만 보고 건너뛰지 않는다. 읽지 못하거나 비교할 수 없으면 시험한다 — 자동 리뷰 #74.
+#                                                             시험은 체크아웃된 코드를 돌리므로, 올라가는 SHA가 HEAD가 아니거나 code/에 저장하지 않은 변경이 있으면 시험하지 않고 멈춘다 — 자동 리뷰 #81)
 # 환경: SG_PYTHON=/경로/python   시험용 파이썬(없으면 .venv → python3.12 → python3.11 → python3 순서로 pytest·moto가 있는 것을 찾는다)
 #       SG_SKIP_TESTS=1          이번 push만 건너뛴다(권장하지 않음 — 건너뛰면 PR 본문에 이유를 적는다)
 # 준비(한 번): cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
@@ -23,27 +24,31 @@ main_base() {
   return 1
 }
 
-# pre-push가 stdin으로 주는 줄("<로컬 ref> <로컬 sha> <원격 ref> <원격 sha>")을 보고 code/ 변경이 하나라도 있으면 0(시험한다), 없으면 1.
-# 줄이 없거나 비교할 수 없으면 0(시험한다) — 확신이 없으면 시험한다.
-push_changes_code() {
-  local zero="0000000000000000000000000000000000000000" lref lsha rref rsha base seen=0
+# pre-push가 stdin으로 주는 줄("<로컬 ref> <로컬 sha> <원격 ref> <원격 sha>")을 보고, **code/ 아래를 바꾸는(또는 확신이 없는) push의 올라가는 SHA**를 한 줄씩 출력한다.
+# 아무것도 출력하지 않으면 시험할 코드가 없는 push다. 줄이 없으면 "HEAD"를 출력한다 — 확신이 없으면 시험한다.
+push_code_shas() {
+  local zero="0000000000000000000000000000000000000000" lref lsha rref rsha base changed seen=0
   while read -r lref lsha rref rsha; do
     [ -z "${lsha:-}" ] && continue
     seen=1
     [ "$lsha" = "$zero" ] && continue                                    # 원격 브랜치 삭제 push — 올라가는 코드가 없다
     if [ -n "${rsha:-}" ] && [ "$rsha" != "$zero" ] && git cat-file -e "${rsha}^{commit}" 2>/dev/null; then base="$rsha"
-    else base="$(main_base "$lsha")" || return 0; fi                     # 새 브랜치이거나 원격 커밋이 로컬에 없다 → main 기준, 그것도 못 구하면 시험
-    [ -z "$base" ] && return 0
-    git diff --name-only "$base" "$lsha" 2>/dev/null | grep -q '^code/' && return 0
-    [ "${PIPESTATUS[0]}" -ne 0 ] && return 0                             # diff 자체가 실패하면 시험
+    else base="$(main_base "$lsha")" || { echo "$lsha"; continue; }; fi  # 새 브랜치이거나 원격 커밋이 로컬에 없다 → main 기준, 그것도 못 구하면 시험
+    [ -z "$base" ] && { echo "$lsha"; continue; }
+    changed="$(git diff --name-only "$base" "$lsha" 2>/dev/null)" || { echo "$lsha"; continue; }   # diff 자체가 실패하면 시험
+    if printf '%s\n' "$changed" | grep -q '^code/'; then echo "$lsha"; fi
   done
-  [ "$seen" = "0" ] && return 0
-  return 1
+  [ "$seen" = "0" ] && echo "HEAD"
+  return 0
 }
+
+# 시험은 **현재 작업 트리**(체크아웃된 코드)를 돌린다. 올라가는 SHA가 HEAD가 아니거나 code/에 저장하지 않은 변경이 있으면 시험한 코드와 올라가는 코드가 달라지므로 멈춘다(자동 리뷰 #81).
+PUSH_TARGETS=""
 
 if [ "${1:-}" = "--if-code-changed" ]; then
   if [ "${2:-}" = "--from-push-stdin" ]; then
-    if ! push_changes_code; then
+    PUSH_TARGETS="$(push_code_shas)"
+    if [ -z "$PUSH_TARGETS" ]; then
       echo "[code-tests] 올라가는 ref에 code/ 아래 변경이 없어 건너뜁니다."
       exit 0
     fi
@@ -59,6 +64,31 @@ fi
 if [ "${SG_SKIP_TESTS:-}" = "1" ]; then
   echo "[code-tests] ⚠️ SG_SKIP_TESTS=1 — 코드 시험을 건너뜁니다. PR 본문에 건너뛴 이유를 적어 주세요."
   exit 0
+fi
+
+if [ -n "$PUSH_TARGETS" ]; then
+  head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
+  while read -r target; do
+    [ -z "$target" ] && continue
+    [ "$target" = "HEAD" ] && continue
+    if [ "$(git rev-parse "$target" 2>/dev/null || echo "$target")" != "$head_sha" ]; then
+      cat >&2 <<'MSG'
+[code-tests] ❌ 올라가는 브랜치가 지금 체크아웃된 브랜치(HEAD)가 아니라서, 올라가는 코드를 시험할 수 없습니다.
+  이 훅은 체크아웃된 코드를 시험하므로, 현재 브랜치의 시험이 통과해도 다른 브랜치의 실패 코드가 그대로 올라갈 수 있습니다.
+  올라갈 브랜치를 체크아웃(git switch <브랜치>)한 뒤 다시 push 해 주세요.
+  지금 꼭 건너뛰어야 하면: SG_SKIP_TESTS=1 git push ...   (PR 본문에 이유를 적어 주세요)
+MSG
+      exit 1
+    fi
+  done <<< "$PUSH_TARGETS"
+  if [ -n "$(git status --porcelain -- code 2>/dev/null)" ]; then
+    cat >&2 <<'MSG'
+[code-tests] ❌ code/ 아래에 저장하지 않은 변경이 있어, 시험한 코드와 올라가는 커밋이 달라질 수 있습니다.
+  커밋하거나(git commit) 치운 뒤(git stash) 다시 push 해 주세요.
+  지금 꼭 건너뛰어야 하면: SG_SKIP_TESTS=1 git push ...   (PR 본문에 이유를 적어 주세요)
+MSG
+    exit 1
+  fi
 fi
 
 PY=""

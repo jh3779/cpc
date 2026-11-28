@@ -79,10 +79,40 @@ def hook(repo, lines, fake_python):
     return run(["bash", "scripts/run_code_tests.sh", "--if-code-changed", "--from-push-stdin"], repo, env, "\n".join(lines) + "\n")
 
 
-def test_pushing_a_code_branch_runs_the_tests_even_when_the_current_branch_only_changed_docs(repo, fake_python):
+def test_pushing_a_code_branch_that_is_checked_out_runs_the_tests(repo, fake_python):
+    git(repo, "switch", "-q", "code-branch")                                                              # 올라가는 브랜치를 체크아웃했다 → 시험한 코드 = 올라가는 코드
     line = f"refs/heads/code-branch {sha(repo, 'code-branch')} refs/heads/code-branch {ZERO}"
     r = hook(repo, [line], fake_python)
-    assert r.returncode == 0 and "시험 시작" in r.stdout and "건너뜁니다" not in r.stdout, r.stdout + r.stderr          # 현재 브랜치(docs-branch)만 봤다면 건너뛰었을 것이다
+    assert r.returncode == 0 and "시험 시작" in r.stdout and "건너뜁니다" not in r.stdout, r.stdout + r.stderr
+
+
+def test_pushing_a_code_branch_that_is_not_checked_out_is_refused_not_tested_against_the_wrong_tree(repo, fake_python):
+    line = f"refs/heads/code-branch {sha(repo, 'code-branch')} refs/heads/code-branch {ZERO}"           # 현재 브랜치는 docs-branch
+    r = hook(repo, [line], fake_python)
+    assert r.returncode != 0 and "체크아웃" in r.stderr and "시험 시작" not in r.stdout, r.stdout + r.stderr   # docs-branch 시험이 통과했다고 code-branch를 올리지 않는다
+
+
+def test_a_pushed_code_change_with_unsaved_code_edits_is_refused(repo, fake_python):
+    git(repo, "switch", "-q", "code-branch")
+    (repo / "code" / "server_guard" / "x.py").write_text("x = 2\n", encoding="utf-8")                     # 커밋하지 않은 변경 — 시험은 이 코드를 돌리지만 올라가는 것은 커밋이다
+    line = f"refs/heads/code-branch {sha(repo, 'code-branch')} refs/heads/code-branch {ZERO}"
+    r = hook(repo, [line], fake_python)
+    assert r.returncode != 0 and "저장하지 않은 변경" in r.stderr and "시험 시작" not in r.stdout, r.stdout + r.stderr
+
+
+def test_unsaved_docs_edits_do_not_block_a_code_push(repo, fake_python):
+    git(repo, "switch", "-q", "code-branch")
+    (repo / "README.md").write_text("scratch notes\n", encoding="utf-8")                                  # code/ 밖의 변경은 시험 대상 코드와 무관하다
+    line = f"refs/heads/code-branch {sha(repo, 'code-branch')} refs/heads/code-branch {ZERO}"
+    r = hook(repo, [line], fake_python)
+    assert r.returncode == 0 and "시험 시작" in r.stdout, r.stdout + r.stderr
+
+
+def test_the_skip_switch_still_lets_a_non_checked_out_branch_through(repo, fake_python):
+    line = f"refs/heads/code-branch {sha(repo, 'code-branch')} refs/heads/code-branch {ZERO}"
+    env = {**os.environ, "SG_PYTHON": fake_python, "SG_SKIP_TESTS": "1"}
+    r = run(["bash", "scripts/run_code_tests.sh", "--if-code-changed", "--from-push-stdin"], repo, env, line + "\n")
+    assert r.returncode == 0 and "SG_SKIP_TESTS=1" in r.stdout, r.stdout + r.stderr
 
 
 def test_pushing_only_a_docs_branch_skips_the_tests(repo, fake_python):
@@ -92,6 +122,7 @@ def test_pushing_only_a_docs_branch_skips_the_tests(repo, fake_python):
 
 
 def test_any_code_change_among_several_pushed_refs_runs_the_tests(repo, fake_python):
+    git(repo, "switch", "-q", "code-branch")
     lines = [f"refs/heads/docs-branch {sha(repo, 'docs-branch')} refs/heads/docs-branch {ZERO}",
              f"refs/heads/code-branch {sha(repo, 'code-branch')} refs/heads/code-branch {ZERO}"]
     r = hook(repo, lines, fake_python)
@@ -179,6 +210,7 @@ def test_these_tests_survive_the_git_environment_a_pre_push_hook_exports(repo, f
     decoy = tmp_path_factory.mktemp("decoy") / "decoy.git"
     subprocess.run(["git", "init", "-q", "--bare", str(decoy)], check=True, env=clean_env())
     before = (decoy / "config").read_text(encoding="utf-8")
+    git(repo, "switch", "-q", "code-branch")                                                              # 올라가는 브랜치를 체크아웃해 둔다(아니면 훅이 멈춘다)
     monkeypatch.setenv("GIT_DIR", str(decoy))
     monkeypatch.setenv("GIT_INDEX_FILE", str(decoy / "index"))
     line = f"refs/heads/code-branch {sha(repo, 'code-branch')} refs/heads/code-branch {ZERO}"
