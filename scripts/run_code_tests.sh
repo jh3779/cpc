@@ -3,7 +3,10 @@
 # GitHub Actions 사용량이 모자랄 때 CI 대신 각자 push 전에 돌리는 용도다(2026-11-28(토) 임시 운영, 이슈 참고).
 #
 # 사용: bash scripts/run_code_tests.sh                     → 전체 시험(코어가 여럿이면 병렬)
-#       bash scripts/run_code_tests.sh --if-code-changed   → code/ 아래를 바꾼 push일 때만(훅이 쓴다: 문서만 바꾼 push는 건너뛴다)
+#       bash scripts/run_code_tests.sh --if-code-changed   → 현재 브랜치(HEAD)가 code/ 아래를 바꿨을 때만(수동 실행용)
+#       bash scripts/run_code_tests.sh --if-code-changed --from-push-stdin
+#                                                           → pre-push 훅이 쓴다: 훅이 stdin으로 주는 **실제로 올라가는 ref와 SHA**를 보고, 그중 하나라도 code/ 아래를 바꾸면 시험한다
+#                                                             (다른 브랜치를 push해도 현재 브랜치만 보고 건너뛰지 않는다. 읽지 못하거나 비교할 수 없으면 시험한다 — 자동 리뷰 #74)
 # 환경: SG_PYTHON=/경로/python   시험용 파이썬(없으면 .venv → python3.12 → python3.11 → python3 순서로 pytest·moto가 있는 것을 찾는다)
 #       SG_SKIP_TESTS=1          이번 push만 건너뛴다(권장하지 않음 — 건너뛰면 PR 본문에 이유를 적는다)
 # 준비(한 번): cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
@@ -11,14 +14,45 @@ set -u
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT" || exit 1
 
-if [ "${1:-}" = "--if-code-changed" ]; then
-  base=""
+# main 기준 병합 기점(origin/main 우선). 없으면 빈 문자열.
+main_base() {
+  local ref
   for ref in origin/main main; do
-    if git rev-parse --verify -q "$ref" >/dev/null; then base="$(git merge-base "$ref" HEAD 2>/dev/null)" && break; fi
+    if git rev-parse --verify -q "$ref" >/dev/null; then git merge-base "$ref" "$1" 2>/dev/null && return 0; fi
   done
-  if [ -n "$base" ] && ! git diff --name-only "$base" HEAD | grep -q '^code/'; then
-    echo "[code-tests] code/ 아래 변경이 없어 건너뜁니다."
-    exit 0
+  return 1
+}
+
+# pre-push가 stdin으로 주는 줄("<로컬 ref> <로컬 sha> <원격 ref> <원격 sha>")을 보고 code/ 변경이 하나라도 있으면 0(시험한다), 없으면 1.
+# 줄이 없거나 비교할 수 없으면 0(시험한다) — 확신이 없으면 시험한다.
+push_changes_code() {
+  local zero="0000000000000000000000000000000000000000" lref lsha rref rsha base seen=0
+  while read -r lref lsha rref rsha; do
+    [ -z "${lsha:-}" ] && continue
+    seen=1
+    [ "$lsha" = "$zero" ] && continue                                    # 원격 브랜치 삭제 push — 올라가는 코드가 없다
+    if [ -n "${rsha:-}" ] && [ "$rsha" != "$zero" ] && git cat-file -e "${rsha}^{commit}" 2>/dev/null; then base="$rsha"
+    else base="$(main_base "$lsha")" || return 0; fi                     # 새 브랜치이거나 원격 커밋이 로컬에 없다 → main 기준, 그것도 못 구하면 시험
+    [ -z "$base" ] && return 0
+    git diff --name-only "$base" "$lsha" 2>/dev/null | grep -q '^code/' && return 0
+    [ "${PIPESTATUS[0]}" -ne 0 ] && return 0                             # diff 자체가 실패하면 시험
+  done
+  [ "$seen" = "0" ] && return 0
+  return 1
+}
+
+if [ "${1:-}" = "--if-code-changed" ]; then
+  if [ "${2:-}" = "--from-push-stdin" ]; then
+    if ! push_changes_code; then
+      echo "[code-tests] 올라가는 ref에 code/ 아래 변경이 없어 건너뜁니다."
+      exit 0
+    fi
+  else
+    base="$(main_base HEAD)" || base=""
+    if [ -n "$base" ] && ! git diff --name-only "$base" HEAD | grep -q '^code/'; then
+      echo "[code-tests] code/ 아래 변경이 없어 건너뜁니다."
+      exit 0
+    fi
   fi
 fi
 
