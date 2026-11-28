@@ -179,12 +179,31 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
             sleep(poll)
             pending = [r for r in mine() if r.kind == kind]
 
-    def wait_instances_gone() -> None:
+    def note(msg: str) -> None:
+        if msg not in errors:                                            # 반복 중 같은 오류를 계속 쌓지 않는다
+            errors.append(msg)
+
+    def drain_instances() -> None:
+        """서버가 **사라질 때까지** 종료 요청과 조회를 상태 기반으로 반복한다(전체 제한 시간 `wait`). 조회가 일시적으로 실패했다가 회복돼도 다음 반복에서 종료 요청을 다시 보낸다.
+        서버가 사라진 뒤에만 디스크·프로파일·역할·보안 그룹으로 간다(서버가 쓰는 중에는 못 지운다). 제한 시간이 지나면 오류를 남기고 나머지는 최선으로 이어 간다."""
         start = monotonic()
-        while any(r.kind == "instance" for r in mine()):                 # 종료가 끝나야 디스크·보안 그룹을 지울 수 있다
+        while True:
+            try:
+                servers: list[Any] | None = [r for r in mine() if r.kind == "instance"]
+            except Exception as exc:                                     # 조회 실패 — 이번 반복은 건너뛰고 다시 시도한다
+                servers, last_error = None, type(exc).__name__
+            if servers == []:
+                return
+            for r in servers or []:
+                try:
+                    cloud.delete(r.id)                                   # 종료 요청은 여러 번 보내도 안전하다(이미 종료 중이면 그대로)
+                except (ResourceInUse, NotFound):
+                    pass
+                except (CloudError, ClientError, BotoCoreError) as exc:
+                    note(f"instance:{r.id}:{type(exc).__name__}")
             if monotonic() - start >= wait:
-                errors.append("instance:termination_timeout")
-                break
+                note("instance:termination_timeout" if servers else f"instance:list:{last_error}")
+                return
             sleep(poll)
 
     def step(label: str, fn: Callable[[], None]) -> None:
@@ -193,8 +212,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
         except Exception as exc:                                         # 한 단계의 실패가 다음 단계를 막지 않는다
             errors.append(f"{label}:{type(exc).__name__}")
 
-    step("instance", lambda: delete_kind("instance"))
-    step("instance_wait", wait_instances_gone)
+    step("instance", drain_instances)
     for kind in ("volume", "instance_profile", "role", "security_group"):
         step(kind, lambda k=kind: delete_kind(k))
     try:

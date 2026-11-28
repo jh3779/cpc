@@ -303,21 +303,53 @@ def test_when_the_attached_policy_cannot_be_read_it_is_unverified_and_not_a_pass
     assert "합격 아님 ❌" in text and "확인하지 못함" in text
 
 
-def test_an_admin_exported_file_can_be_compared_in_the_cli_shape_or_as_a_bare_document(tmp_path):
+def test_an_admin_exported_get_role_policy_result_can_be_compared_and_is_labeled_a_snapshot(tmp_path):
+    from datetime import datetime, timezone
     from urllib.parse import quote
-    from server_guard.l2_start_policy_check import check_attachment
+    from server_guard.l2_start_policy_check import check_attachment, report_markdown, run_cases
     cli = tmp_path / "cli.json"
     cli.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": POLICY}), encoding="utf-8")
+    encoded = tmp_path / "enc.json"
+    encoded.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": quote(json.dumps(POLICY))}), encoding="utf-8")   # URL 인코딩된 문서
+    for f in (cli, encoded):
+        a = check_attachment(POLICY, file=str(f))
+        assert a.ok and a.source == "file", f.name
+    text = report_markdown(run_cases(_fake_simulator(POLICY)), started=datetime.now(timezone.utc), attachment=check_attachment(POLICY, file=str(cli)))
+    assert "스냅샷" in text and "확인하지 못했다 ⬜" in text                              # 직접 읽은 것이 아니라 관리자 제공 스냅샷임을 결과에 남긴다
+
+
+def test_a_policy_document_alone_a_wrong_role_or_policy_name_or_the_repository_file_itself_is_refused(tmp_path):
+    """자동 리뷰 #64(2차): 정책 본문만 받으면 저장소 파일을 다시 넘겨도 합격한다 — 역할·정책 이름이 있는 CLI 결과만 받고 저장소 파일 자체는 거부한다."""
+    from server_guard.l2_start_policy_check import check_attachment
     bare = tmp_path / "bare.json"
     bare.write_text(json.dumps(POLICY), encoding="utf-8")
-    encoded = tmp_path / "enc.json"
-    encoded.write_text(quote(json.dumps(POLICY)), encoding="utf-8")                  # URL 인코딩된 문서(콘솔·일부 CLI 출력)
-    for f in (cli, bare, encoded):
-        assert check_attachment(POLICY, file=str(f)).ok, f.name
+    wrong_role = tmp_path / "wrong_role.json"
+    wrong_role.write_text(json.dumps({"RoleName": "sg-cleanup-test", "PolicyName": "sg-start-v01", "PolicyDocument": POLICY}), encoding="utf-8")
+    wrong_name = tmp_path / "wrong_name.json"
+    wrong_name.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "other", "PolicyDocument": POLICY}), encoding="utf-8")
+    for f in (bare, wrong_role, wrong_name):
+        a = check_attachment(POLICY, file=str(f))
+        assert a.status == "unreadable" and not a.ok, f.name
+    assert "정책 문서만" in check_attachment(POLICY, file=str(bare)).detail[0]
+    repo_copy = tmp_path / "IAM정책-시작용-v01.json"
+    repo_copy.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": POLICY}), encoding="utf-8")
+    same = check_attachment(POLICY, file=str(repo_copy), local_path=repo_copy)       # 비교할 파일이 저장소 정책 파일 자체
+    assert same.status == "unreadable" and "자기 자신" in same.detail[0]
     broken = tmp_path / "broken.json"
     broken.write_text("{not json", encoding="utf-8")
     assert check_attachment(POLICY, file=str(broken)).status == "unreadable"
     assert check_attachment(POLICY, file=str(tmp_path / "missing.json")).status == "unreadable"
+
+
+def test_a_cli_result_whose_document_differs_from_the_repository_file_is_not_a_pass(tmp_path):
+    import copy
+    from server_guard.l2_start_policy_check import check_attachment
+    old = copy.deepcopy(POLICY)
+    old["Statement"] = [s for s in old["Statement"] if s["Sid"] != "DenyTouchingOperationalRoles"]
+    f = tmp_path / "old.json"
+    f.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": old}), encoding="utf-8")
+    a = check_attachment(POLICY, file=str(f))
+    assert a.status == "different" and not a.ok and "저장소에만 있는 문: DenyTouchingOperationalRoles" in a.detail
 
 
 def test_the_report_without_an_attachment_check_keeps_the_old_pass_wording_for_the_v03_set():

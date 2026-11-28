@@ -235,13 +235,42 @@ def test_a_persistent_listing_failure_never_escapes_marks_the_leftovers_unknown_
     assert rep.created and all(i in text for i in rep.created[:1])
 
 
-def test_one_failed_cleanup_step_does_not_stop_the_later_steps(cloud):
-    _failing_cleanup_listing(cloud, times=3)                                         # 첫 단계(서버)의 조회가 재시도까지 모두 실패, 이후는 성공
+def test_a_listing_outage_longer_than_the_retries_is_recovered_by_later_passes_and_the_server_is_still_deleted(cloud):
+    """자동 리뷰 #64(2차): 조회가 세 번 연속 실패하고 그 뒤 회복돼도, 서버 종료 요청을 다시 보내지 않고 사라지기만 기다리면 서버·디스크가 남는다."""
+    _failing_cleanup_listing(cloud, times=3)                                         # 첫 조회가 재시도(3회)까지 모두 실패한 뒤 회복
     rep, _, _ = go(cloud)
-    assert any(e.startswith("instance:CloudUnavailable") for e in rep.teardown_errors)
+    assert left(cloud, rep.plan_id) == []                                            # 서버·디스크·프로파일·역할·보안 그룹이 모두 지워졌다
+    assert rep.passed, (rep.problems, rep.teardown_errors)
+
+
+def test_the_instance_is_terminated_again_on_every_pass_until_it_is_gone(cloud):
+    """종료 요청이 한 번 거부돼도(일시 오류) 다음 반복에서 다시 보낸다 — 대기만 하지 않는다."""
+    real, calls = cloud.delete, {"n": 0}
+
+    def flaky(rid):
+        if rid.startswith("i-"):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise CloudUnavailable("RequestLimitExceeded")
+        return real(rid)
+    cloud.delete = flaky
+    rep, _, _ = go(cloud)
+    assert calls["n"] >= 3 and left(cloud, rep.plan_id) == [] and rep.passed, (rep.problems, rep.teardown_errors)
+
+
+def test_when_the_server_can_never_be_deleted_the_later_steps_still_run_and_the_failure_is_recorded(cloud):
+    real = cloud.delete
+
+    def stubborn(rid):
+        if rid.startswith("i-"):
+            raise CloudUnavailable("AccessDenied")
+        return real(rid)
+    cloud.delete = stubborn
+    rep, _, _ = go(cloud)
+    assert not rep.passed and any(e.startswith("instance:i-") for e in rep.teardown_errors)
     remaining = {r.kind for r in cloud.list_inventory(list(mod.RUN_KINDS)) if r.tags.get("provision-id") == rep.plan_id}
-    assert "instance" in remaining                                                   # 서버는 지우지 못했고(그 단계가 실패) 붙어 있는 디스크도 남는다
-    assert not ({"instance_profile", "role"} & remaining)                            # 그래도 뒤 단계(프로파일·역할)는 계속 진행해 지웠다
+    assert "instance" in remaining                                                   # 서버는 못 지웠다
+    assert not ({"instance_profile", "role"} & remaining)                            # 그래도 제한 시간 뒤 나머지는 최선으로 정리했다
 
 
 def test_an_exception_raised_by_the_cleanup_itself_is_recorded_not_raised(cloud, monkeypatch):

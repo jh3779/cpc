@@ -9,7 +9,9 @@
 
 - **적용된 정책과의 동일성(자동 리뷰 #64)**: 시뮬레이터는 저장소 JSON을 계산하므로, 역할 `sg-start-test`에 **실제로 붙은 정책이 이 JSON과 같은지**를 따로 확인해야 B7이 의미가 있다.
   `--set start`는 소유자 자격으로 `iam:GetRolePolicy`(`sg-start-test`/`sg-start-v01`)를 읽어 정규화해 비교한다. 이 권한이 없거나 읽지 못하면 **합격이 아니다**(미확인) —
-  계정 관리자가 `aws iam get-role-policy`로 받은 결과를 파일로 주면 `--attached-policy-file`로 같은 비교를 한다. 비교하지 않고 합격으로 넘어가는 방법은 없다.
+  계정 관리자가 `aws iam get-role-policy --role-name sg-start-test --policy-name sg-start-v01`로 받은 **결과 전체**(RoleName·PolicyName·PolicyDocument)를 파일로 주면 `--attached-policy-file`로 같은 비교를 한다.
+  파일은 역할·정책 이름이 맞는 CLI 결과만 받고(정책 문서만 있는 파일·저장소 정책 파일 자체는 거부), 결과에 "관리자 제공 스냅샷 기준"이라고 표시한다(받은 시점 이후의 변경은 모른다 ⬜).
+  비교하지 않고 합격으로 넘어가는 방법은 없다.
 
 실행: PYTHONPATH=src python -m server_guard.l2_start_policy_check [--approve] [--set start|v03] [--policy 경로] [--attached-policy-file 경로]
 - `--set v03`(S0 B3-a): 정리용 v03(기본 자격)으로 시작이 만드는 자원(서버·보안 그룹·역할·프로파일·함수·DB 등)을 **직접 만들 수 없는지** 대조한다. 예외는 복원 검사 임시 볼륨뿐(문서의 알려진 한계)."""
@@ -106,11 +108,26 @@ def fetch_attached_policy(iam: Any, role: str, name: str) -> Attachment | dict[s
         return Attachment("unreadable", [f"적용된 정책을 읽지 못했다({code}) — iam:GetRolePolicy 권한을 받거나 계정 관리자의 get-role-policy 결과 파일(--attached-policy-file)로 비교한다"], "get_role_policy")
 
 
-def check_attachment(local: dict[str, Any], *, iam: Any | None = None, file: str | None = None, role: str = APPROVED_START_ROLE_NAME, name: str = START_POLICY_NAME) -> Attachment:
+def _from_admin_file(text: str, role: str, name: str) -> dict[str, Any]:
+    """관리자가 준 `get-role-policy` 결과 파일. 정책 문서만 있는 파일은 어느 역할·정책의 것인지 알 수 없어 받지 않는다."""
+    data = json.loads(text)
+    if not (isinstance(data, dict) and "PolicyDocument" in data):
+        raise ValueError("get-role-policy 결과 전체(RoleName·PolicyName·PolicyDocument)가 아니다 — 정책 문서만 있는 파일은 받지 않는다")
+    if data.get("RoleName") != role or data.get("PolicyName") != name:
+        raise ValueError(f"역할·정책 이름이 {role}/{name}이 아니다")
+    return _as_policy(data["PolicyDocument"])
+
+
+def check_attachment(local: dict[str, Any], *, iam: Any | None = None, file: str | None = None, role: str = APPROVED_START_ROLE_NAME, name: str = START_POLICY_NAME,
+                     local_path: str | Path | None = None) -> Attachment:
     if file:
         try:
-            return compare_policies(local, _as_policy(Path(file).read_text(encoding="utf-8")), "file")
-        except (OSError, ValueError) as exc:
+            if local_path is not None and Path(file).resolve() == Path(local_path).resolve():
+                raise ValueError("비교할 파일이 저장소 정책 파일 자체다 — 자기 자신과 비교하면 아무것도 확인되지 않는다")
+            return compare_policies(local, _from_admin_file(Path(file).read_text(encoding="utf-8"), role, name), "file")
+        except ValueError as exc:                                     # 우리가 만든 사유 문장(비밀값 없음) 또는 JSON 오류
+            return Attachment("unreadable", [f"파일을 쓸 수 없다: {exc}"], "file")
+        except OSError as exc:
             return Attachment("unreadable", [f"파일을 읽지 못했다({type(exc).__name__})"], "file")
     got = fetch_attached_policy(iam, role, name)
     return got if isinstance(got, Attachment) else compare_policies(local, got, "get_role_policy")
@@ -168,7 +185,8 @@ def report_markdown(outcomes: list[Outcome], *, started: datetime, title: str | 
     att_lines: list[str] = []
     if attachment is not None:
         label = {"same": "일치 ✅", "different": "다름 ❌", "unreadable": "확인하지 못함 ⬜(합격 아님)"}[attachment.status]
-        att_lines = ["", f"**적용된 정책과의 동일성(`{START_POLICY_NAME}` @ `{APPROVED_START_ROLE_NAME}`, 출처 {attachment.source}): {label}**", *[f"- {d}" for d in attachment.detail], ""]
+        snap = ["- 출처는 **관리자가 제공한 `get-role-policy` 결과(스냅샷)** 이다 — 받은 시점 이후에 정책이 바뀌었는지는 확인하지 못했다 ⬜"] if attachment.source == "file" else []
+        att_lines = ["", f"**적용된 정책과의 동일성(`{START_POLICY_NAME}` @ `{APPROVED_START_ROLE_NAME}`, 출처 {attachment.source}): {label}**", *snap, *[f"- {d}" for d in attachment.detail], ""]
     rows = [f"| {o.case.id} | `{o.case.action}` | {o.case.expect} | {o.decision} | {'✅' if o.ok else '❌'} | {o.case.note} |" for o in outcomes]
     return "\n".join([
         f"# {title or '시작용 IAM 정책 검증 — 정책 시뮬레이터 (S0 B7)'}", "",
@@ -185,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="start: 시작용 정책(B7, 기본) / v03: 정리용 v03이 시작 자원을 직접 못 만드는지(B3-a, 저장소 v03은 서울 판이라 리전 코드를 바꿔 대조)")
     ap.add_argument("--policy", default=None, help="정책 파일(기본: --set에 맞는 파일)")
     ap.add_argument("--attached-policy-file", default=None,
-                    help="계정 관리자가 `aws iam get-role-policy`로 받은 결과(또는 정책 문서) 파일 — iam:GetRolePolicy 권한이 없을 때 적용된 정책과의 동일성 비교에 쓴다(--set start)")
+                    help="계정 관리자가 `aws iam get-role-policy`로 받은 결과 전체(RoleName·PolicyName·PolicyDocument) 파일 — iam:GetRolePolicy 권한이 없을 때 쓴다(--set start). 스냅샷 기준으로 표시된다")
     args = ap.parse_args(argv)
     if not (args.approve or os.environ.get(ENV_ALLOW_START) == "1"):
         raise RealCallNotApproved(f"실제 AWS(읽기 전용 정책 계산) 호출이다 — 소유자의 명시 승인 뒤 {ENV_ALLOW_START}=1(또는 --approve)로 실행한다")
@@ -203,7 +221,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SessionConfigError("호출자 계정이 승인한 시험 계정과 다르다 — 프로파일 설정을 확인한다")
     started = datetime.now(timezone.utc)
     outcomes = run_cases(make_simulator(session.client("iam"), policy), cases)
-    attachment = None if args.set == "v03" else check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file)   # v03은 관리형 정책이라 이번 범위 밖(⬜)
+    attachment = None if args.set == "v03" else check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file,
+                                                                local_path=args.policy or DEFAULT_POLICY)   # v03은 관리형 정책이라 이번 범위 밖(⬜)
     out = Path("results")
     out.mkdir(exist_ok=True)
     name = "l2_start_policy_v03.md" if args.set == "v03" else "l2_start_policy.md"
