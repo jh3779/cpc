@@ -36,6 +36,9 @@ OTHER_PROFILE = f"arn:aws:iam::{ACCT}:instance-profile/prod-profile"
 DOC_SHELL = f"arn:aws:ssm:{REGION}:{ACCT}:document/SSM-SessionManagerRunShell"
 DOC_CMD = f"arn:aws:ssm:{REGION}::document/AWS-StartNonInteractiveCommand"
 SESSION = f"arn:aws:ssm:{REGION}:{ACCT}:session/sg-start-test-0abc"
+USERID = "AROAEXAMPLEROLEID:l2-start-session"        # 맡은 역할 세션의 `aws:userid`(역할 ID:세션 이름 모양, 시험용 가짜 값)
+OTHER_USERID = "AROAOTHERROLEID:someone-else"
+SESSION_TAG = "ssm:resourceTag/aws:ssmmessages:session-id"
 
 REQ = {"aws:RequestTag/env": ["test"], "aws:RequestTag/created-by": ["agent"], "aws:TagKeys": KEYS}
 RES = {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/created-by": ["agent"]}
@@ -79,6 +82,7 @@ CASES: list[Case] = [
     _case("A05", "ec2:RunInstances", INST, "allow", "t3.micro + IMDSv2 + 태그", _launch()),
     _case("A06", "ec2:RunInstances", VOL, "allow", "서버의 데이터 디스크(태그 포함, 30GB 이하)", ctx(REQ, **{"ec2:VolumeSize": ["8"]})),
     _case("A28", "ec2:RunInstances", VOL, "allow", "상한 경계(30GB)", ctx(REQ, **{"ec2:VolumeSize": ["30"]})),
+    _case("A29", "ssm:TerminateSession", SESSION, "allow", "내가 시작한 세션만 종료(실행기가 세션 시작 직후 호출)", {"aws:userid": [USERID], SESSION_TAG: [USERID]}),
     _case("A07", "ec2:RunInstances", SG, "allow", "우리 태그가 붙은 보안 그룹에만 연결", RES),
     _case("A08", "ec2:RunInstances", SUBNET, "allow", "서브넷", {}),
     _case("A09", "ec2:RunInstances", IMAGE, "allow", "공개 이미지", {}),
@@ -139,6 +143,8 @@ CASES: list[Case] = [
     _case("D46", "iam:AddRoleToInstanceProfile", f"arn:aws:iam::{ACCT}:instance-profile/sg-cleanup-profile", "deny", "접속용 이름 모양이 아닌 프로파일", {}),
     _case("D47", "ec2:RunInstances", VOL, "deny", "500GB 디스크", ctx(REQ, **{"ec2:VolumeSize": ["500"]})),
     _case("D48", "ec2:RunInstances", VOL, "deny", "상한 바로 위(31GB)", ctx(REQ, **{"ec2:VolumeSize": ["31"]})),
+    _case("D49", "ssm:TerminateSession", SESSION, "deny", "다른 사용자가 시작한 세션 종료", {"aws:userid": [USERID], SESSION_TAG: [OTHER_USERID]}),
+    _case("D50", "ssm:TerminateSession", SESSION, "deny", "세션 태그가 없는(소유 확인이 안 되는) 세션 종료", {"aws:userid": [USERID]}),
     # ---- 막혀야 할 것: 서버·세션 ----
     _case("D28", "ec2:TerminateInstances", INST, "deny", "우리 태그가 없는 서버 종료", {"aws:ResourceTag/env": ["prod"]}),
     _case("D29", "ec2:DeleteVolume", VOL, "deny", "created-by 태그 없는 디스크 삭제", {"aws:ResourceTag/env": ["test"]}),

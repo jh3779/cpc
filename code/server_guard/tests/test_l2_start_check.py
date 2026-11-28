@@ -14,7 +14,7 @@ from server_guard import l2_start_check as mod
 from server_guard.audit import AuditLog
 from server_guard.deployer import make_approval
 from server_guard.model import ResourceSpec
-from server_guard.port import ResourceInUse
+from server_guard.port import CloudUnavailable, ResourceInUse
 from server_guard.provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
 from test_boto3_access_resources import IamWithManagedPolicies, TAGS
 from test_provision import moto_world  # noqa: F401  (moto 시험 환경)
@@ -200,3 +200,73 @@ def test_the_plan_is_a_single_small_ssm_server_with_the_access_resources(cloud):
     inst = dep.plan.specs[-1].params
     assert inst["instance_type"] == "t3.micro" and inst["imds"] == "required" and inst["data_volume_gb"] == 1
     assert dep.plan.specs[1].params["managed_policy_arns"] == ["arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"]
+
+
+# ---------- 자동 리뷰 #64 지적: 정리 중 조회 오류가 나도 기록과 후속 정리가 남아야 한다 ----------
+def _failing_cleanup_listing(cloud, times):
+    """정리 단계의 종류 지정 조회(`list_inventory(RUN_KINDS)`)만 `times`번 일시 장애로 실패시킨다(게이트의 전체 조회는 건드리지 않는다)."""
+    real, calls = cloud.list_inventory, {"n": 0}
+
+    def flaky(kinds=None):
+        if kinds is not None and list(kinds) == list(mod.RUN_KINDS):
+            calls["n"] += 1
+            if times is None or calls["n"] <= times:
+                raise CloudUnavailable("Throttling")
+        return real(kinds) if kinds is not None else real()
+    cloud.list_inventory = flaky
+    return calls
+
+
+def test_a_transient_listing_failure_during_cleanup_is_retried_and_the_run_still_passes(cloud):
+    calls = _failing_cleanup_listing(cloud, times=2)                                 # 두 번 실패하고 세 번째에 성공(재시도 3회 안)
+    rep, _, _ = go(cloud)
+    assert rep.passed, rep.problems
+    assert calls["n"] >= 3 and rep.left_over == []
+
+
+def test_a_persistent_listing_failure_never_escapes_marks_the_leftovers_unknown_and_keeps_the_report(cloud):
+    _failing_cleanup_listing(cloud, times=None)                                      # 정리 단계 조회가 계속 실패
+    rep, _, _ = go(cloud)                                                            # 예외가 밖으로 나오지 않아야 한다
+    assert not rep.passed
+    assert rep.left_over == [mod.UNKNOWN_LEFT_OVER] and rep.teardown_errors
+    assert any("확인하지 못했다" in p for p in rep.problems)
+    text = mod.report_markdown(rep, region="ap-southeast-2", started=datetime.now(timezone.utc))
+    assert "수동 정리 안내" in text and rep.plan_id in text                          # 서버가 남았을 수 있으니 직접 지우는 방법과 계획 ID가 보고서에 있다
+    assert rep.created and all(i in text for i in rep.created[:1])
+
+
+def test_one_failed_cleanup_step_does_not_stop_the_later_steps(cloud):
+    _failing_cleanup_listing(cloud, times=3)                                         # 첫 단계(서버)의 조회가 재시도까지 모두 실패, 이후는 성공
+    rep, _, _ = go(cloud)
+    assert any(e.startswith("instance:CloudUnavailable") for e in rep.teardown_errors)
+    remaining = {r.kind for r in cloud.list_inventory(list(mod.RUN_KINDS)) if r.tags.get("provision-id") == rep.plan_id}
+    assert "instance" in remaining                                                   # 서버는 지우지 못했고(그 단계가 실패) 붙어 있는 디스크도 남는다
+    assert not ({"instance_profile", "role"} & remaining)                            # 그래도 뒤 단계(프로파일·역할)는 계속 진행해 지웠다
+
+
+def test_an_exception_raised_by_the_cleanup_itself_is_recorded_not_raised(cloud, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("정리 도중 예상 밖 오류")
+    monkeypatch.setattr(mod, "sweep_run", boom)
+    rep, _, _ = go(cloud)                                                            # 밖으로 나오면 이 줄에서 시험이 실패한다
+    assert not rep.passed and any("정리 중 예외" in p for p in rep.problems) and rep.left_over == [mod.UNKNOWN_LEFT_OVER]
+
+
+def test_the_caller_can_hand_in_the_report_so_it_survives_an_interruption(cloud):
+    """main()은 미리 만든 보고서를 넘기고 try/finally로 파일을 쓴다 — 중간에 끊겨도 같은 객체에 만든 자원 목록이 남는다."""
+    from datetime import datetime as dt
+    now = dt.now(timezone.utc)
+    dep, approval, audit = prepared(now)
+    rep = mod.StartCheckReport()
+    class Interrupted(BaseException):
+        pass
+    class InterruptingSsm(FakeSsm):
+        def describe_instance_information(self, Filters):
+            raise Interrupted()                                                      # Ctrl+C처럼 Exception이 아닌 중단
+    clock = Clock()
+    with pytest.raises(Interrupted):
+        mod.run_check(cloud=cloud, ssm=InterruptingSsm(), deployment=dep, approval=approval, audit=audit, intents=CreateIntentLog(), now=now,
+                      policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), sleep=clock.sleep, monotonic=clock.monotonic, note=lambda m: None, poll=5.0, report=rep)
+    assert rep.plan_id == dep.plan.plan_id and rep.created                           # 같은 객체에 기록이 남아 있다
+    assert left(cloud, rep.plan_id) == []                                            # 중단돼도 finally에서 정리했다
+

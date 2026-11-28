@@ -44,6 +44,8 @@ UTC = timezone.utc
 PROJECT = "start-check"
 RUN_KINDS = ("instance", "volume", "instance_profile", "role", "security_group")     # 정리 대상 종류(이번 계획 ID 태그가 붙은 것만)
 ECHO_MARK = "server-guard-ok"
+LIST_TRIES = 3                                                                     # 조회가 일시 장애(제한·서비스 오류)로 실패하면 이만큼까지 다시 시도한다
+UNKNOWN_LEFT_OVER = "(조회 실패 — 남은 자원을 확인하지 못했다)"                        # 정리 뒤 남은 자원을 끝내 조회하지 못했을 때 남은 목록 자리에 적는다(비어 있지 않아 합격이 되지 않는다)
 
 
 class StartCheckFailed(RuntimeError):
@@ -133,14 +135,31 @@ def _mine(cloud: Any, plan_id: str) -> list[Any]:
     return [r for r in cloud.list_inventory(list(RUN_KINDS)) if r.tags.get("provision-id") == plan_id]
 
 
+def _mine_retry(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], poll: float = 2.0, tries: int = LIST_TRIES) -> list[Any]:
+    """`_mine`을 일시 장애에 대비해 몇 번 다시 시도한다. 끝내 안 되면 마지막 오류를 그대로 올린다(호출하는 쪽이 기록하고 다음 단계로 간다)."""
+    for i in range(tries):
+        try:
+            return _mine(cloud, plan_id)
+        except (CloudError, ClientError, BotoCoreError):
+            if i == tries - 1:
+                raise
+            sleep(poll * (i + 1))
+    raise AssertionError("unreachable")
+
+
 def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monotonic: Callable[[], float], wait: float = 300.0, poll: float = 10.0) -> tuple[list[str], list[str]]:
     """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. 지우지 못한 것은 `ResourceInUse`면 `wait`초까지 다시 시도한다.
-    돌려주는 값 = (끝내 남은 자원 ID, 오류 메모). **태그가 이 계획 ID가 아닌 자원은 보지도 않는다.**"""
+    돌려주는 값 = (끝내 남은 자원 ID, 오류 메모). **태그가 이 계획 ID가 아닌 자원은 보지도 않는다.**
+    **한 단계가 실패해도(조회 제한 등) 오류로 기록하고 다음 단계로 간다** — 서버 조회 한 번의 실패가 뒤 자원 정리를 막지 않게 한다. 끝내 남은 자원을 조회하지 못하면
+    남은 목록에 `UNKNOWN_LEFT_OVER`를 적어 합격이 되지 않게 한다. 이 함수는 예외를 밖으로 내지 않는다(`KeyboardInterrupt` 제외)."""
     errors: list[str] = []
+
+    def mine() -> list[Any]:
+        return _mine_retry(cloud, plan_id, sleep=sleep, poll=min(poll, 5.0))
 
     def delete_kind(kind: str) -> None:
         start = monotonic()
-        pending = [r for r in _mine(cloud, plan_id) if r.kind == kind]
+        pending = [r for r in mine() if r.kind == kind]
         while pending:
             retry: list[Any] = []
             for r in pending:
@@ -158,26 +177,41 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
                 errors.append(f"{kind}:{','.join(x.id for x in retry)}:timeout")
                 break
             sleep(poll)
-            pending = [r for r in _mine(cloud, plan_id) if r.kind == kind]
+            pending = [r for r in mine() if r.kind == kind]
 
-    delete_kind("instance")
-    start = monotonic()
-    while any(r.kind == "instance" for r in _mine(cloud, plan_id)):      # 종료가 끝나야 디스크·보안 그룹을 지울 수 있다
-        if monotonic() - start >= wait:
-            errors.append("instance:termination_timeout")
-            break
-        sleep(poll)
+    def wait_instances_gone() -> None:
+        start = monotonic()
+        while any(r.kind == "instance" for r in mine()):                 # 종료가 끝나야 디스크·보안 그룹을 지울 수 있다
+            if monotonic() - start >= wait:
+                errors.append("instance:termination_timeout")
+                break
+            sleep(poll)
+
+    def step(label: str, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as exc:                                         # 한 단계의 실패가 다음 단계를 막지 않는다
+            errors.append(f"{label}:{type(exc).__name__}")
+
+    step("instance", lambda: delete_kind("instance"))
+    step("instance_wait", wait_instances_gone)
     for kind in ("volume", "instance_profile", "role", "security_group"):
-        delete_kind(kind)
-    return [r.id for r in _mine(cloud, plan_id)], errors
+        step(kind, lambda k=kind: delete_kind(k))
+    try:
+        return [r.id for r in mine()], errors
+    except Exception as exc:
+        errors.append(f"final_list:{type(exc).__name__}")
+        return [UNKNOWN_LEFT_OVER], errors
 
 
 # ---------- 본 흐름 ----------
 def run_check(*, cloud: Any, ssm: Any, deployment: Deployment, approval: Any, audit: AuditLog, intents: Any, now: datetime, policy: ProvisionPolicy,
               plugin_check: Callable[[str], bool] | None = None, keep: bool = False, sleep: Callable[[float], None] = time.sleep,
-              monotonic: Callable[[], float] = time.monotonic, online_timeout: float = 600.0, poll: float = 10.0, note: Callable[[str], None] = print) -> StartCheckReport:
+              monotonic: Callable[[], float] = time.monotonic, online_timeout: float = 600.0, poll: float = 10.0, note: Callable[[str], None] = print,
+              report: StartCheckReport | None = None) -> StartCheckReport:
     """생성 → 재확인 → SSM 확인 → 정리. **어떤 경우에도 정리를 시도한다**(`keep`이 아니면): 중간에 실패해도 이번 계획 ID 태그가 붙은 자원이 남지 않게 한다."""
-    rep = StartCheckReport(plan_id=deployment.plan.plan_id)
+    rep = report if report is not None else StartCheckReport()
+    rep.plan_id = deployment.plan.plan_id                           # 호출하는 쪽이 `report`를 미리 만들어 넘기면 중간에 끊겨도 같은 객체로 보고서를 쓸 수 있다
 
     def say(msg: str) -> None:
         line = f"[{datetime.now(UTC):%H:%M:%S}] {mask(msg)}"
@@ -230,16 +264,26 @@ def run_check(*, cloud: Any, ssm: Any, deployment: Deployment, approval: Any, au
         say(f"실행 중 예외: {type(exc).__name__}")
         return rep
     finally:
-        if keep:
-            rep.teardown_skipped = True
-            rep.left_over = [r.id for r in _mine(cloud, rep.plan_id)]
-            say(f"--keep: 정리하지 않았다. 남은 자원 {rep.left_over}")
-        else:
-            say("정리 시작(이번 계획 ID 태그가 붙은 자원만)")
-            rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll)
-            say(f"정리 결과: 남은 자원 {len(rep.left_over)}개, 오류 {len(rep.teardown_errors)}건")
-            if rep.left_over:
+        try:
+            if keep:
+                rep.teardown_skipped = True
+                try:
+                    rep.left_over = [r.id for r in _mine_retry(cloud, rep.plan_id, sleep=sleep, poll=min(poll, 5.0))]
+                except Exception as exc:
+                    rep.left_over = [UNKNOWN_LEFT_OVER]
+                    rep.teardown_errors.append(f"list:{type(exc).__name__}")
+                say(f"--keep: 정리하지 않았다. 남은 자원 {rep.left_over}")
+            else:
+                say("정리 시작(이번 계획 ID 태그가 붙은 자원만)")
+                rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll)
+                say(f"정리 결과: 남은 자원 {len(rep.left_over)}개, 오류 {len(rep.teardown_errors)}건")
+            if rep.left_over == [UNKNOWN_LEFT_OVER]:
+                rep.problems.append("정리 뒤 남은 자원을 확인하지 못했다(조회 실패) — 보고서의 수동 정리 안내로 직접 확인한다")
+            elif rep.left_over:
                 rep.problems.append(f"정리 뒤 남은 자원이 있다: {rep.left_over}")
+        except Exception as exc:                                        # 정리 자체가 예외를 내도 보고서는 남긴다
+            rep.problems.append(f"정리 중 예외: {type(exc).__name__} — 자원이 남았을 수 있다")
+            rep.left_over = rep.left_over or [UNKNOWN_LEFT_OVER]
 
 
 def report_markdown(rep: StartCheckReport, *, region: str, started: datetime) -> str:
@@ -262,6 +306,11 @@ def report_markdown(rep: StartCheckReport, *, region: str, started: datetime) ->
         out += ["## 문제점", "", *[f"- {mask(p)}" for p in rep.problems], ""]
     if rep.teardown_errors:
         out += ["## 정리 중 오류", "", *[f"- {mask(e)}" for e in rep.teardown_errors], ""]
+    if rep.left_over or rep.teardown_errors or rep.teardown_skipped or (rep.created and not rep.passed):
+        out += ["## 수동 정리 안내(이번 실행의 자원)", "",
+                f"- 이번 계획 ID: `{rep.plan_id}` — 태그 `provision-id`가 이 값인 자원만 지운다(다른 자원은 건드리지 않는다).",
+                f"- 만든 자원: {mask(', '.join(rep.created)) if rep.created else '(기록 없음 — 위 태그로 찾는다)'}",
+                "- 지우는 순서와 명령은 `docs/process/guides/시작-시험-실행-가이드-20261127.md` 6절을 따른다(서버 → 디스크 → 프로파일 → 역할 → 보안 그룹).", ""]
     out += ["## 타임라인", "", "```", *rep.log, "```", "",
             "## 한계", "",
             "- 세션 시작 API 성공은 Session Manager가 에이전트 연결을 승인했다는 뜻이다. 터미널 입출력은 `session-manager-plugin`이 있을 때만 추가로 확인한다.",
@@ -327,11 +376,17 @@ def main(argv: list[str] | None = None) -> int:
     intents = FileIntentLog(out_dir / f"l2_start_intents_{run_id}.json")
     approval = make_approval(dep, request_id=f"req-{run_id}", approver="owner", policy_version="l2-start", now=started)
     plugin = None if args.no_plugin else make_plugin_check(aws.session, aws.region)
-    rep = run_check(cloud=cloud, ssm=ssm, deployment=dep, approval=approval, audit=audit, intents=intents, now=datetime.now(UTC),   # 승인 뒤 시간이 흘렀으므로 지금 시각으로 게이트를 본다
-                    policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), plugin_check=plugin, keep=args.keep, online_timeout=args.online_timeout)
     suffix = result_suffix(aws.region)
-    (out_dir / f"l2_start{suffix}.md").write_text(report_markdown(rep, region=aws.region, started=started), encoding="utf-8")
-    (out_dir / f"l2_start_audit{suffix}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
+    rep = StartCheckReport(plan_id=dep.plan.plan_id)
+    try:
+        run_check(cloud=cloud, ssm=ssm, deployment=dep, approval=approval, audit=audit, intents=intents, now=datetime.now(UTC),   # 승인 뒤 시간이 흘렀으므로 지금 시각으로 게이트를 본다
+                  policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), plugin_check=plugin, keep=args.keep, online_timeout=args.online_timeout, report=rep)
+    except BaseException:                                           # Ctrl+C 같은 중단에도 만든 자원 목록이 보고서에 남게 한다
+        rep.problems.append("실행이 중단되었다(정리가 끝나지 않았을 수 있다)")
+        raise
+    finally:
+        (out_dir / f"l2_start{suffix}.md").write_text(report_markdown(rep, region=aws.region, started=started), encoding="utf-8")
+        (out_dir / f"l2_start_audit{suffix}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
     print(f"\n결과 기록: results/l2_start{suffix}.md — {'합격' if rep.passed else '합격 아님'}")
     if not rep.passed:
         raise StartCheckFailed("시작 시험이 합격하지 못했다 — results/l2_start*.md의 '문제점'을 확인한다")

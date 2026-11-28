@@ -233,3 +233,95 @@ def test_the_evaluator_denies_a_forged_boundary_arn_with_the_arn_operator_but_no
     cond = next(s for s in old["Statement"] if s["Sid"] == "CreateAccessRoleWithBoundary")["Condition"]
     cond["StringLike"] = cond.pop("ArnLike")
     assert evaluate(old, case) == "allow"
+
+
+def test_terminating_a_session_is_allowed_only_for_the_callers_own_session():
+    """자동 리뷰 #64: 실행기는 세션 시작 직후 `ssm:TerminateSession`을 반드시 부르는데 사례표에 없었다. 허용 1건·거부 2건을 넣었다."""
+    by_id = {c.id: c for c in CASES}
+    assert by_id["A29"].expect == "allow" and by_id["D49"].expect == "deny" and by_id["D50"].expect == "deny"
+    assert all(c.action == "ssm:TerminateSession" for c in (by_id["A29"], by_id["D49"], by_id["D50"]))
+
+
+def test_dropping_the_session_owner_condition_is_caught_by_the_termination_cases():
+    import copy
+    weak = copy.deepcopy(POLICY)
+    st = next(s for s in weak["Statement"] if s["Sid"] == "TerminateOnlyOwnSessions")
+    st.pop("Condition")                                                              # 소유 조건이 빠지면 남의 세션도 끊을 수 있다
+    assert {c.id for c in CASES if evaluate(weak, c) != c.expect} >= {"D49", "D50"}
+
+
+# ---------- 자동 리뷰 #64: 시뮬레이터는 저장소 JSON을 계산할 뿐이라, 역할에 실제로 붙은 정책과의 동일성을 따로 본다 ----------
+class _FakeIam:
+    def __init__(self, doc=None, error=None):
+        self.doc, self.error, self.calls = doc, error, []
+
+    def get_role_policy(self, RoleName, PolicyName):
+        self.calls.append((RoleName, PolicyName))
+        if self.error:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": self.error, "Message": "x"}}, "GetRolePolicy")
+        return {"RoleName": RoleName, "PolicyName": PolicyName, "PolicyDocument": self.doc}
+
+
+def test_an_attached_policy_identical_to_the_repository_file_passes():
+    from server_guard.l2_start_policy_check import check_attachment
+    iam = _FakeIam(doc=json.loads(json.dumps(POLICY)))
+    a = check_attachment(POLICY, iam=iam)
+    assert a.ok and a.status == "same" and a.detail == [] and iam.calls == [("sg-start-test", "sg-start-v01")]   # 승인한 역할·정책 이름만 읽는다
+
+
+def test_key_order_whitespace_and_one_item_lists_do_not_make_policies_differ_but_content_does():
+    from server_guard.l2_start_policy_check import compare_policies
+    a = {"Version": "2012-10-17", "Statement": [{"Sid": "S", "Effect": "Allow", "Action": ["ec2:Describe*"], "Resource": "*"}]}
+    b = {"Statement": [{"Resource": ["*"], "Action": "ec2:Describe*", "Sid": "S", "Effect": "Allow"}], "Version": "2012-10-17"}
+    assert compare_policies(a, b, "file").ok
+    c = {"Version": "2012-10-17", "Statement": [{"Sid": "S", "Effect": "Allow", "Action": ["ec2:*"], "Resource": "*"}]}
+    assert not compare_policies(a, c, "file").ok
+
+
+def test_an_older_or_weakened_attached_policy_is_reported_by_statement_name_and_is_not_a_pass():
+    """운영 역할 보호 Deny가 빠진 옛 판이 붙어 있어도 저장소 JSON만 계산하는 시뮬레이터는 합격을 낸다 — 동일성 비교가 이를 잡아야 한다."""
+    import copy
+    from datetime import datetime, timezone
+    from server_guard.l2_start_policy_check import check_attachment, report_markdown, run_cases
+    old = copy.deepcopy(POLICY)
+    old["Statement"] = [s for s in old["Statement"] if s["Sid"] != "DenyTouchingOperationalRoles"]
+    a = check_attachment(POLICY, iam=_FakeIam(doc=old))
+    assert not a.ok and a.status == "different" and "저장소에만 있는 문: DenyTouchingOperationalRoles" in a.detail
+    outcomes = run_cases(_fake_simulator(POLICY))                                    # 사례는 전부 맞아도
+    text = report_markdown(outcomes, started=datetime.now(timezone.utc), attachment=a)
+    assert "합격 아님 ❌" in text and "다름 ❌" in text and "DenyTouchingOperationalRoles" in text
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "NoSuchEntity", "Throttling"])
+def test_when_the_attached_policy_cannot_be_read_it_is_unverified_and_not_a_pass(code):
+    from datetime import datetime, timezone
+    from server_guard.l2_start_policy_check import check_attachment, report_markdown, run_cases
+    a = check_attachment(POLICY, iam=_FakeIam(error=code))
+    assert a.status == "unreadable" and not a.ok and code in a.detail[0] and "--attached-policy-file" in a.detail[0]
+    text = report_markdown(run_cases(_fake_simulator(POLICY)), started=datetime.now(timezone.utc), attachment=a)
+    assert "합격 아님 ❌" in text and "확인하지 못함" in text
+
+
+def test_an_admin_exported_file_can_be_compared_in_the_cli_shape_or_as_a_bare_document(tmp_path):
+    from urllib.parse import quote
+    from server_guard.l2_start_policy_check import check_attachment
+    cli = tmp_path / "cli.json"
+    cli.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": POLICY}), encoding="utf-8")
+    bare = tmp_path / "bare.json"
+    bare.write_text(json.dumps(POLICY), encoding="utf-8")
+    encoded = tmp_path / "enc.json"
+    encoded.write_text(quote(json.dumps(POLICY)), encoding="utf-8")                  # URL 인코딩된 문서(콘솔·일부 CLI 출력)
+    for f in (cli, bare, encoded):
+        assert check_attachment(POLICY, file=str(f)).ok, f.name
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert check_attachment(POLICY, file=str(broken)).status == "unreadable"
+    assert check_attachment(POLICY, file=str(tmp_path / "missing.json")).status == "unreadable"
+
+
+def test_the_report_without_an_attachment_check_keeps_the_old_pass_wording_for_the_v03_set():
+    from datetime import datetime, timezone
+    from server_guard.l2_start_policy_check import report_markdown, run_cases
+    assert "합격 ✅" in report_markdown(run_cases(_fake_simulator(POLICY)), started=datetime.now(timezone.utc))
+
