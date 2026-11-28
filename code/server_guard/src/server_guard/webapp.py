@@ -1,0 +1,462 @@
+"""프로젝트 적용 화면(로컬 웹) — 폴더를 고르면 **분석 → 설계서 → 계획·승인 요청문·게이트 판정**을 보고, 가짜 AWS(moto)에서 만들고 정리하는 것까지 해 본다.
+
+안전 경계(이 화면이 하지 않는 것):
+- **LLM을 부르지 않는다.** 분석은 규칙 분석기(①-A)뿐이고 비밀 파일(`.env` 등)은 열지 않는다. 설계서는 규칙으로 만든 제안이며 직접 고칠 수 있다(S0 3-1: 외부 API로는 합성 샘플만).
+- **실제 AWS를 부르지 않는다.** '모의 실행'은 moto(메모리 안의 가짜 AWS) 안에서만 돈다. 실제 적용은 소유자가 DEC-006 절차로 한다 — 이 화면은 거기에 연결돼 있지 않다.
+- **내 컴퓨터(127.0.0.1)에서만 열린다.** 자바스크립트·외부 자원 없음(CSP), 모든 값은 `html.escape`, POST는 CSRF 토큰·같은 출처·Host 검사를 통과해야 한다.
+
+실행: PYTHONPATH=src python -m server_guard.webapp [--port 8765]   (이어서 브라우저에서 출력된 주소를 연다)
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import html
+import json
+import os
+import secrets
+import threading
+import urllib.parse
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from .analyzer_rules import analyze_rules
+from .audit import AuditLog
+from .clock import SimClock
+from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
+from .fake_cloud import FakeCloud
+from .gate import Ledger
+from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy, evaluate_provision
+
+HOST = "127.0.0.1"
+MAX_BODY = 64 * 1024
+MAX_PATH = 1024
+MOCK_REGION = "ap-northeast-2"
+POLICY_VERSION = "web-preview"
+
+KIND_KO = {"web_app": "웹 앱", "function": "함수", "static_site": "정적 사이트", "unknown": "알 수 없음"}
+REJECT_KO = {
+    "profile_kind_unresolved": "분석이 프로젝트 종류(웹 앱·함수·정적 사이트)를 알아내지 못해 계획을 만들지 않습니다. 추측하지 않는 것이 규칙입니다.",
+    "project_mismatch": "설계서의 프로젝트 이름이 분석 결과와 다릅니다.",
+    "db_engine_mismatch": "설계서의 DB 엔진이 분석이 알아낸 엔진과 다릅니다(분석이 모르면 DB를 만들지 않습니다).",
+    "db_engine_not_allowed": "허용하지 않는 DB 엔진입니다(postgres·mysql만).",
+    "bad_design_shape": "설계서 모양이 올바르지 않습니다(JSON 객체여야 합니다).",
+    "unknown_field": "설계서에 허용되지 않은 항목이 있습니다.",
+    "empty_design": "설계서에 자원이 하나도 없습니다.",
+    "access_not_supported": "access는 none 또는 ssm만 가능합니다.",
+    "ttl_too_long": "사용 기한(ttl_days)이 상한을 넘었습니다.",
+    "resource_count_exceeded": "자원 개수가 상한을 넘었습니다.",
+    "kind_not_supported": "지원하지 않는 자원 종류입니다.",
+    "digest_uncomputable": "내용 지문을 계산할 수 없는 값이 들어 있습니다.",
+}
+CSS = ("body{font:15px/1.6 -apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;max-width:920px;margin:24px auto;padding:0 16px;color:#1b1f23}"
+       "h1{font-size:22px}h2{font-size:17px;margin-top:28px;border-bottom:1px solid #d0d7de;padding-bottom:4px}"
+       "table{border-collapse:collapse;width:100%;margin:8px 0}td,th{border:1px solid #d0d7de;padding:4px 8px;text-align:left;vertical-align:top}"
+       "th{background:#f6f8fa}pre,textarea{font:13px/1.5 ui-monospace,Menlo,monospace;background:#f6f8fa;border:1px solid #d0d7de;padding:8px;"
+       "width:100%;box-sizing:border-box;white-space:pre-wrap}input[type=text]{width:100%;padding:6px;box-sizing:border-box}"
+       ".ok{color:#1a7f37;font-weight:600}.bad{color:#cf222e;font-weight:600}.warn{color:#9a6700;font-weight:600}"
+       ".box{background:#fff8c5;border:1px solid #d4a72c;padding:8px 12px;margin:12px 0}button{padding:6px 14px;margin-top:8px}"
+       ".muted{color:#57606a;font-size:13px}")
+
+
+# ---------- 순수 함수: 폴더 검사 · 설계서 제안 · 거부 사유 ----------
+def check_folder(raw: str) -> tuple[Path | None, str]:
+    """사용자가 적은 경로가 분석해도 되는 폴더인가. 쓸 수 없으면 (None, 사유)."""
+    text = (raw or "").strip()
+    if not text or "\x00" in text or len(text) > MAX_PATH:
+        return None, "폴더 경로를 입력해 주세요(최대 1024자)."
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        return None, "절대 경로(예: /Users/이름/projects/my-app) 또는 ~로 시작하는 경로를 입력해 주세요."
+    try:
+        info = path.lstat()
+    except OSError:
+        return None, "그 경로를 찾을 수 없습니다."
+    if path.is_symlink() or (info.st_mode & 0o170000) == 0o120000:
+        return None, "심볼릭 링크 폴더는 받지 않습니다(분석 범위를 벗어날 수 있습니다)."
+    if not path.is_dir():
+        return None, "폴더가 아닙니다."
+    root = path.resolve()
+    if len(root.parts) <= 2:
+        return None, "너무 상위 폴더입니다. 프로젝트 폴더 하나를 가리켜 주세요."
+    return root, ""
+
+
+def suggest_design(profile: dict[str, Any], ttl_days: int = 7) -> dict[str, Any] | None:
+    """분석 결과로 규칙에 따라 설계서를 제안한다(LLM 아님). 종류를 모르면 제안하지 않는다(None)."""
+    kind = profile.get("kind")
+    if kind not in ("web_app", "function", "static_site"):
+        return None
+    resources: list[dict[str, Any]]
+    if kind == "function":
+        resources = [{"kind": "function", "params": {"url_auth": "AWS_IAM"}}]
+    else:
+        resources = [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": True, "imds": "required"}}]
+    needs = profile.get("needs") or {}
+    if kind == "web_app" and needs.get("db") == "sql" and needs.get("db_engine") in ("postgres", "mysql"):
+        resources.append({"kind": "db_instance", "params": {"engine": needs["db_engine"], "instance_class": "db.t3.micro", "allocated_storage_gb": 20,
+                                                           "publicly_accessible": False, "storage_encrypted": True, "multi_az": False}})
+    resources.append({"kind": "log_group", "params": {"retention_days": 14}})
+    design: dict[str, Any] = {"project": profile["project"], "ttl_days": ttl_days, "resources": resources}
+    if kind != "function":
+        design["access"] = "ssm"                                 # 접속은 SSM만(인바운드 0개)
+    return design
+
+
+def explain_rejection(code: str) -> str:
+    return REJECT_KO.get(code, f"거부 사유 코드 `{code}` — S0의 거부 사유 표에서 뜻을 확인합니다.")
+
+
+# ---------- 화면에 쓰는 결과 묶음 ----------
+@dataclass
+class Prepared:
+    ok: bool
+    code: str
+    deployment: Deployment | None = None
+    gate_verdict: str = ""
+    gate_code: str = ""
+    gate_reasons: tuple[str, ...] = ()
+
+
+@dataclass
+class MockResult:
+    status: str = ""
+    created: list[str] = field(default_factory=list)
+    deviations: list[str] = field(default_factory=list)
+    left_over: list[str] = field(default_factory=list)
+    teardown_errors: list[str] = field(default_factory=list)
+    detail: str = ""                                   # 생성이 끝까지 가지 못한 사유(예: 어댑터가 아직 지원하지 않는 종류)
+    error: str = ""
+
+
+def prepare_preview(profile: dict[str, Any], design_text: str, *, owner: str, purpose: str, now: datetime) -> tuple[Prepared | None, str]:
+    """설계서 문장을 검사·변환해 계획·승인 요청문·내용 지문을 만들고, 가짜 환경에서 게이트 판정을 미리 본다. (결과, 입력 오류 문장)."""
+    try:
+        design = json.loads(design_text)
+    except ValueError:
+        return None, "설계서가 올바른 JSON이 아닙니다."
+    res = prepare_deployment(profile, design, now=now, owner=owner.strip() or "owner", purpose=purpose.strip() or "외부 프로젝트 적용 시험", audit=AuditLog(lambda: now))
+    if not res.ok:
+        return Prepared(False, res.code), ""
+    dep = res.deployment
+    approval = make_approval(dep, request_id=f"web-{dep.plan.plan_id}", approver="owner", policy_version=POLICY_VERSION, now=now)
+    dec = evaluate_provision(cloud=FakeCloud(SimClock()), ledger=Ledger(), approval=approval, plan=dep.plan, now=now, policy_version=POLICY_VERSION,
+                             approvers=frozenset({"owner"}), policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), profile=dep.profile, design=dep.design)
+    return Prepared(True, "ok", dep, dec.verdict.value, dec.code, tuple(dec.reasons)), ""
+
+
+class _MotoIam:
+    """moto의 IAM은 AWS 관리형 정책 연결을 받지 못한다 — 연결 호출만 기록하고 나머지는 moto로 보낸다(시험 대역과 같은 방식)."""
+    def __init__(self, inner: Any) -> None:
+        self._inner, self._attached = inner, {}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def attach_role_policy(self, RoleName: str, PolicyArn: str) -> None:
+        self._attached.setdefault(RoleName, []).append(PolicyArn)
+
+    def list_attached_role_policies(self, RoleName: str, **_: Any) -> dict[str, Any]:
+        return {"AttachedPolicies": [{"PolicyName": a.rsplit("/", 1)[-1], "PolicyArn": a} for a in self._attached.get(RoleName, [])]}
+
+    def detach_role_policy(self, RoleName: str, PolicyArn: str) -> None:
+        self._attached[RoleName].remove(PolicyArn)
+
+
+_DUMMY_ENV = {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing", "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": MOCK_REGION,
+              "AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull}
+
+
+def run_mock(dep: Deployment, now: datetime) -> MockResult:
+    """moto 안에서 승인 → 생성 → 재확인 → 정리까지 해 본다. **실제 AWS 자격·설정은 쓰지 않는다**(가짜 키를 환경 변수에 넣고 끝나면 되돌린다)."""
+    try:
+        from moto import mock_aws
+    except ImportError:
+        return MockResult(error="moto가 설치되어 있지 않아 모의 실행을 할 수 없습니다(requirements.txt의 moto[...] 설치).")
+    from .boto3_cloud import Boto3Cloud
+    from .l2_start_check import sweep_run
+    saved = {k: os.environ.get(k) for k in (*_DUMMY_ENV, "AWS_PROFILE")}
+    os.environ.pop("AWS_PROFILE", None)
+    os.environ.update(_DUMMY_ENV)
+    try:
+        with mock_aws():
+            cloud = Boto3Cloud(MOCK_REGION)
+            cloud.iam = _MotoIam(cloud.iam)
+            audit = AuditLog(lambda: now)
+            approval = make_approval(dep, request_id=f"web-{dep.plan.plan_id}", approver="owner", policy_version=POLICY_VERSION, now=now)
+            res = run_deployment(dep, cloud=cloud, ledger=Ledger(), audit=audit, approval=approval, now=now, policy_version=POLICY_VERSION,
+                                 approvers=frozenset({"owner"}), policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), intents=CreateIntentLog())
+            for rid in [r for r in res.created if r.startswith("/")]:         # 로그 그룹은 시작 시험의 정리 대상 종류가 아니라 여기서 직접 지운다(만든 ID로)
+                try:
+                    cloud.delete(rid)
+                except Exception:                                              # 못 지우면 아래 남은 자원 확인에 그대로 나타난다
+                    pass
+            tick = [0.0]
+
+            def monotonic() -> float:
+                tick[0] += 1.0
+                return tick[0]
+            left, errors = sweep_run(cloud, dep.plan.plan_id, sleep=lambda s: None, monotonic=monotonic, poll=1.0, created_ids=list(res.created))
+            return MockResult(res.status, list(res.created), list(res.deviations), list(left), list(errors), res.detail)
+    except Exception as exc:                                    # 화면이 죽지 않게: 어떤 오류든 사유로 보여 준다
+        return MockResult(error=f"모의 실행 중 오류: {type(exc).__name__}")
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+# ---------- 화면(HTML) ----------
+def esc(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _rows(pairs: list[tuple[str, Any]]) -> str:
+    return "<table>" + "".join(f"<tr><th>{esc(a)}</th><td>{b}</td></tr>" for a, b in pairs) + "</table>"
+
+
+@dataclass
+class State:
+    folder: str = ""
+    profile: dict[str, Any] | None = None
+    design_text: str = ""
+    owner: str = "owner"
+    purpose: str = "외부 프로젝트 적용 시험"
+    prepared: Prepared | None = None
+    mock: MockResult | None = None
+    message: str = ""
+
+
+def render_page(state: State, token: str) -> str:
+    out = [f"<!doctype html><html lang='ko'><head><meta charset='utf-8'><title>프로젝트 적용 화면</title><style>{CSS}</style></head><body>",
+           "<h1>프로젝트 적용 화면 (server-guard)</h1>",
+           "<div class='box'>이 화면은 <b>내 컴퓨터에서만</b> 열립니다. <b>LLM을 부르지 않고</b>, <b>실제 AWS를 건드리지 않습니다</b>. "
+           "'모의 실행'은 가짜 AWS(moto) 안에서만 돌아가며, 실제 적용은 소유자가 승인 절차(DEC-006)로 따로 합니다.</div>"]
+    if state.message:
+        out.append(f"<p class='bad'>{esc(state.message)}</p>")
+    out.append("<h2>1. 프로젝트 폴더</h2>")
+    out.append(f"<form method='post' action='/analyze'><input type='hidden' name='token' value='{esc(token)}'>"
+               f"<input type='text' name='folder' placeholder='/Users/이름/projects/my-app' value='{esc(state.folder)}'>"
+               "<button>분석하기</button> <span class='muted'>규칙으로만 분석합니다. .env 같은 비밀 파일은 열지 않고, 파일 내용은 어디로도 보내지 않습니다.</span></form>")
+    if state.profile is not None:
+        out.append(_render_profile(state, token))
+    if state.prepared is not None:
+        out.append(_render_prepared(state, token))
+    if state.mock is not None:
+        out.append(_render_mock(state.mock))
+    out.append("<h2>이 화면이 하지 않는 것</h2><ul class='muted'><li>실제 AWS 호출·변경 (모의 실행은 가짜 AWS 안에서만)</li>"
+               "<li>LLM 호출 (분석·설계 제안 모두 규칙 기반, LLM 설계 평가는 합성 샘플로만 — S0 3-1)</li>"
+               "<li>외부 프로젝트의 실제 AWS 적용 — 아직 연결돼 있지 않습니다(시험 실행기 `l2_start_check`는 고정 샘플만 만듭니다)</li></ul>")
+    out.append("<form method='post' action='/reset'><input type='hidden' name='token' value='" + esc(token) + "'><button>처음부터 다시</button></form></body></html>")
+    return "".join(out)
+
+
+def _render_profile(state: State, token: str) -> str:
+    p = state.profile or {}
+    needs = p.get("needs") or {}
+    kind = p.get("kind", "unknown")
+    pairs: list[tuple[str, Any]] = [
+        ("프로젝트", esc(p.get("project"))),
+        ("종류", f"<span class='{'ok' if kind != 'unknown' else 'bad'}'>{esc(KIND_KO.get(kind, kind))}</span> ({esc(kind)})"),
+        ("런타임 / 프레임워크", f"{esc(p.get('runtime'))} / {esc(p.get('framework'))}"),
+        ("진입 파일 / 포트", f"{esc(p.get('entry'))} / {esc(p.get('port'))}"),
+        ("DB / 엔진 / 저장소", f"{esc(needs.get('db'))} / {esc(needs.get('db_engine'))} / {esc(needs.get('storage'))}")]
+    ev = "".join(f"<tr><td>{esc(e.get('field'))}</td><td>{esc(e.get('path'))}</td><td>{esc(e.get('value'))}</td><td>{esc(e.get('source'))}</td></tr>"
+                 for e in (p.get("evidence") or [])) or "<tr><td colspan='4'>근거 없음</td></tr>"
+    out = ["<h2>2. 분석 결과</h2>", _rows(pairs),
+           f"<table><tr><th>항목</th><th>파일</th><th>값</th><th>출처</th></tr>{ev}</table>"]
+    if kind == "unknown":
+        out.append("<p class='bad'>종류를 알 수 없어 <b>계획을 만들 수 없습니다</b>(`profile_kind_unresolved`). 파일 구성이 모호하면 추측하지 않습니다.</p>")
+    out.append("<h2>3. 설계서 → 계획</h2><p class='muted'>아래 설계서는 <b>규칙으로 만든 제안</b>입니다(LLM 아님). 고쳐도 되고, 허용 범위 밖이면 계획이 거부됩니다.</p>")
+    out.append(f"<form method='post' action='/prepare'><input type='hidden' name='token' value='{esc(token)}'>"
+               f"<textarea name='design' rows='16'>{esc(state.design_text)}</textarea>"
+               f"<table><tr><th>책임자(owner)</th><td><input type='text' name='owner' value='{esc(state.owner)}'></td></tr>"
+               f"<tr><th>용도(purpose)</th><td><input type='text' name='purpose' value='{esc(state.purpose)}'></td></tr></table>"
+               "<button>계획 만들기·게이트 판정 보기</button></form>")
+    return "".join(out)
+
+
+def _render_prepared(state: State, token: str) -> str:
+    pr = state.prepared
+    assert pr is not None
+    if not pr.ok:
+        return f"<h2>4. 결과</h2><p class='bad'>계획이 거부되었습니다: <code>{esc(pr.code)}</code></p><p>{esc(explain_rejection(pr.code))}</p>"
+    dep = pr.deployment
+    assert dep is not None
+    specs = "".join(f"<tr><td>{esc(s.kind)}</td><td>{esc(s.name or '')}</td><td>{esc(', '.join(f'{k}={v}' for k, v in s.params.items()))}</td></tr>" for s in dep.plan.specs)
+    verdict_cls = {"ALLOW": "ok", "HOLD": "warn", "DENY": "bad"}.get(pr.gate_verdict, "warn")
+    out = ["<h2>4. 계획과 승인 요청문</h2>",
+           f"<table><tr><th>종류</th><th>이름</th><th>인자</th></tr>{specs}</table>",
+           f"<p>계획 ID <code>{esc(dep.plan.plan_id)}</code> · 내용 확인 코드 <code>{esc(dep.digest[:8])}</code></p>",
+           f"<pre>{esc(dep.request_text)}</pre>",
+           f"<p>게이트 미리 판정(가짜 환경): <span class='{verdict_cls}'>{esc(pr.gate_verdict)}</span> <code>{esc(pr.gate_code)}</code> {esc(', '.join(pr.gate_reasons))}</p>"]
+    if pr.gate_verdict == "ALLOW":
+        out.append(f"<form method='post' action='/mock-run'><input type='hidden' name='token' value='{esc(token)}'>"
+                   "<button>모의 환경에서 실행(가짜 AWS)</button> <span class='muted'>만들고 → 계획과 같은지 재확인하고 → 모두 정리합니다. 실제 AWS는 호출하지 않습니다.</span></form>")
+    else:
+        out.append("<p class='muted'>게이트가 허용하지 않아 모의 실행 버튼을 보이지 않습니다.</p>")
+    return "".join(out)
+
+
+def _render_mock(m: MockResult) -> str:
+    if m.error:
+        return f"<h2>5. 모의 실행 결과</h2><p class='bad'>{esc(m.error)}</p>"
+    clean = not m.left_over and not m.teardown_errors
+    return ("<h2>5. 모의 실행 결과 (가짜 AWS)</h2>" + _rows([
+        ("생성 상태", f"<span class='{'ok' if m.status == 'CREATED' else 'bad'}'>{esc(m.status)}</span>"),
+        ("만든 자원", esc(", ".join(m.created) or "없음")),
+        ("계획과 다른 점", esc(", ".join(m.deviations) or "없음")),
+        ("끝까지 가지 못한 사유", esc(m.detail + (" — 어댑터가 아직 만들 수 없는 종류가 있습니다(DB는 #58 병합 전, 함수는 이 어댑터에서 시험하지 않음)" if "NotSupported" in m.detail else "")) if m.detail else "없음"),
+        ("정리 뒤 남은 자원", f"<span class='{'ok' if clean else 'bad'}'>{esc(', '.join(m.left_over) or '0개')}</span>"),
+        ("정리 중 오류", esc(", ".join(m.teardown_errors) or "없음"))]) +
+        "<p class='muted'>가짜 환경에서의 결과입니다. 실제 AWS의 IAM 전파·SSM 연결 등은 이 결과로 알 수 없습니다.</p>")
+
+
+# ---------- 서버 ----------
+class WebApp:
+    """상태(한 사람이 쓰는 로컬 화면이라 하나)와 동작. HTTP와 분리해 시험한다."""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+        self.token = secrets.token_urlsafe(24)
+        self.state = State()
+        self.lock = threading.Lock()
+
+    def allowed_hosts(self) -> set[str]:
+        return {f"{HOST}:{self.port}", f"localhost:{self.port}"}
+
+    def analyze(self, folder: str) -> None:
+        self.state = State(folder=folder.strip())
+        root, err = check_folder(folder)
+        if root is None:
+            self.state.message = err
+            return
+        try:
+            profile = dataclasses.asdict(analyze_rules(root))
+        except Exception as exc:                                # 분석기가 어떤 이유로든 못 읽으면 사유만 보여 준다
+            self.state.message = f"분석하지 못했습니다({type(exc).__name__})."
+            return
+        self.state.profile = profile
+        design = suggest_design(profile)
+        self.state.design_text = json.dumps(design, ensure_ascii=False, indent=2) if design else json.dumps(
+            {"project": profile["project"], "ttl_days": 7, "access": "ssm", "resources": [{"kind": "log_group", "params": {"retention_days": 14}}]},
+            ensure_ascii=False, indent=2)
+
+    def prepare(self, design_text: str, owner: str, purpose: str) -> None:
+        st = self.state
+        if st.profile is None:
+            st.message = "먼저 프로젝트 폴더를 분석해 주세요."
+            return
+        st.design_text, st.owner, st.purpose, st.mock, st.message = design_text, owner, purpose, None, ""
+        prepared, err = prepare_preview(st.profile, design_text, owner=owner, purpose=purpose, now=datetime.now(timezone.utc))
+        st.prepared = prepared
+        st.message = err
+
+    def mock_run(self) -> None:
+        st = self.state
+        if st.prepared is None or not st.prepared.ok or st.prepared.gate_verdict != "ALLOW" or st.prepared.deployment is None:
+            st.message = "게이트가 허용한 계획이 있을 때만 모의 실행을 할 수 있습니다."
+            return
+        st.mock = run_mock(st.prepared.deployment, datetime.now(timezone.utc))
+
+    def reset(self) -> None:
+        self.state = State()
+
+
+def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "server-guard-web"
+
+        def log_message(self, *args: Any) -> None:           # 요청 본문·경로를 기록하지 않는다
+            return
+
+        def _send(self, status: int, body: str, ctype: str = "text/html; charset=utf-8") -> None:
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _host_ok(self) -> bool:
+            return self.headers.get("Host", "") in app.allowed_hosts()
+
+        def do_GET(self) -> None:
+            if not self._host_ok():
+                return self._send(403, "허용하지 않는 Host입니다.", "text/plain; charset=utf-8")
+            if self.path.split("?")[0] != "/":
+                return self._send(404, "없는 주소입니다.", "text/plain; charset=utf-8")
+            with app.lock:
+                self._send(200, render_page(app.state, app.token))
+
+        def do_POST(self) -> None:
+            if not self._host_ok():
+                return self._send(403, "허용하지 않는 Host입니다.", "text/plain; charset=utf-8")
+            origin = self.headers.get("Origin")
+            if origin is not None and origin not in {f"http://{h}" for h in app.allowed_hosts()}:
+                return self._send(403, "같은 출처의 요청만 받습니다.", "text/plain; charset=utf-8")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self._send(400, "요청 길이가 올바르지 않습니다.", "text/plain; charset=utf-8")
+            if length < 0 or length > MAX_BODY:
+                return self._send(413, "요청이 너무 큽니다.", "text/plain; charset=utf-8")
+            form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"), keep_blank_values=True)
+            field_of = lambda k: (form.get(k) or [""])[0]
+            if not secrets.compare_digest(field_of("token"), app.token):
+                return self._send(403, "화면 토큰이 맞지 않습니다. 처음 화면에서 다시 시도해 주세요.", "text/plain; charset=utf-8")
+            route = self.path.split("?")[0]
+            with app.lock:
+                if route == "/analyze":
+                    app.analyze(field_of("folder"))
+                elif route == "/prepare":
+                    app.prepare(field_of("design"), field_of("owner"), field_of("purpose"))
+                elif route == "/mock-run":
+                    app.mock_run()
+                elif route == "/reset":
+                    app.reset()
+                else:
+                    return self._send(404, "없는 주소입니다.", "text/plain; charset=utf-8")
+            self.send_response(303)                           # 새로고침해도 같은 동작을 다시 하지 않게 처음 화면으로 돌린다
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    return Handler
+
+
+def make_server(port: int = 8765, host: str = HOST) -> tuple[ThreadingHTTPServer, WebApp]:
+    if host != HOST:
+        raise ValueError("이 화면은 127.0.0.1에서만 열 수 있습니다(외부에서 접근할 수 없게)")
+    srv = ThreadingHTTPServer((HOST, port), BaseHTTPRequestHandler)
+    app = WebApp(srv.server_address[1])                       # port 0이면 운영체제가 정한 번호를 쓴다
+    srv.RequestHandlerClass = make_handler(app)
+    return srv, app
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="프로젝트 적용 화면(로컬 웹, 127.0.0.1 전용, LLM·실제 AWS 호출 없음)")
+    ap.add_argument("--port", type=int, default=8765)
+    args = ap.parse_args(argv)
+    srv, app = make_server(args.port)
+    print(f"프로젝트 적용 화면: http://{HOST}:{app.port}/  (끝내려면 Ctrl+C) — 내 컴퓨터에서만 열립니다")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
