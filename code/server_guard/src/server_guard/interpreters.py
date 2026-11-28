@@ -31,12 +31,32 @@ def _next_weekday(today: date, wd: int, force_next_week: bool = False) -> date:
     return today + timedelta(days=delta)
 
 
+def _has_batchim(ch: str) -> bool:
+    return "가" <= ch <= "힣" and (ord(ch) - 0xAC00) % 28 != 0
+
+
+def _strip_particle(word: str, after_batchim: tuple[str, ...], after_vowel: tuple[str, ...], min_stem: int) -> str:
+    """단어 끝의 조사를 뗀다. 받침 규칙을 지켜야만 조사로 본다(이·은·을은 받침 뒤, 가·는·를은 받침 없는 글자 뒤).
+    그래서 `작가`(줄기 '작'은 받침이 있어 '가'가 붙을 수 없다)·`음악가`는 그대로 둔다. 영문·숫자 뒤는 받침을 알 수 없어 둘 다 허용한다.
+    `min_stem`보다 줄기가 짧으면 떼지 않는다(`놀이`·`아이`). 알려진 한계: `고양이`처럼 규칙에 맞는 명사는 조사로 본다."""
+    if len(word) <= min_stem:
+        return word
+    stem, tail = word[:-1], word[-1]
+    if tail not in after_batchim and tail not in after_vowel:
+        return word
+    last = stem[-1]
+    if "가" <= last <= "힣" and (tail in after_batchim) != _has_batchim(last):
+        return word
+    return stem
+
+
 class RuleInterpreter:
     """결정적 규칙(요일·'~까지'·'끝나면'·'남겨')만 쓴다. 부정문·겹친 조건 같은 모호한 문장은 일부러 처리하지 않는다."""
 
     def interpret(self, text: str, today: date) -> Reply:
         t = text.strip()
-        preserve = tuple(m.group(1) for m in re.finditer(r"([가-힣A-Za-z0-9]+)(?: 파일| 데이터)?(?:은|는|을|를)?\s*(?:지우지\s*말|남겨)", t))
+        preserve = tuple(_strip_particle(m.group(1), ("은", "을"), ("는", "를"), 1)
+                         for m in re.finditer(r"([가-힣A-Za-z0-9]+)(?: 파일| 데이터)?(?:은|는|을|를)?\s*(?:지우지\s*말|남겨)", t))
         days = [d for d in re.findall(r"([월화수목금토일])요일", t)]
         keep_until: date | None = None
         if "오늘" in t and ("까지" in t):
@@ -52,9 +72,9 @@ class RuleInterpreter:
             keep_until = today + timedelta(days=d + (7 if nxt and d < 7 and today.weekday() <= wd else 0) if nxt else d)
         if re.search(r"(몰라|모르겠|나중에|글쎄)", t) and keep_until is None:
             return Reply("unclear")
-        ev = re.search(r"([가-힣A-Za-z]+)\s*(?:이|가)?\s*끝나면", t)
+        ev = re.search(r"([가-힣A-Za-z]+)(?:\s+(?:이|가))?\s*끝나면", t)
         if ev:
-            return Reply("stop_after_event", keep_until, f"{ev.group(1)} 종료", preserve)
+            return Reply("stop_after_event", keep_until, f"{_strip_particle(ev.group(1), ('이',), ('가',), 2)} 종료", preserve)
         if re.search(r"(지금|바로)\s*(꺼|끄|중지)", t):
             return Reply("stop_now", None, None, preserve)
         if re.search(r"(꺼도|끄도|꺼\s*줘|꺼\s*주)", t) and keep_until is None:
