@@ -200,6 +200,15 @@ def test_db_out_of_scope():
     assert run(w, w.approval(db), db).code == "out_of_scope"
 
 
+def test_db_access_denied_during_backup_check_is_held_not_crashed(monkeypatch):
+    """PR #60 리뷰 필수 수정 1번: DbBackupVerifier.status()의 AccessDenied가 보류로 처리되는지(#58 수정을 리베이스로 상속)."""
+    from server_guard.port import AccessDenied
+    w, db = good_db_world()
+    monkeypatch.setattr(w.db_verifier, "status", lambda rid: (_ for _ in ()).throw(AccessDenied("rds:DescribeDBSnapshots")))
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
+
+
 def test_db_without_verifier_is_kind_not_supported():
     """호출자가 db_verifier를 안 넘기면(예: 볼륨 전용으로 짠 기존 호출부) db_instance는 여전히 거부된다 — 조용히 허용되지 않는다."""
     w, db = good_db_world()
