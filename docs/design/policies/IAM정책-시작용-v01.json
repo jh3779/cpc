@@ -252,7 +252,7 @@
           "aws:RequestTag/env": "test",
           "aws:RequestTag/created-by": "agent"
         },
-        "StringLike": {
+        "ArnLike": {
           "iam:PermissionsBoundary": "arn:aws:iam::*:policy/sg-start-boundary"
         }
       }

@@ -3,7 +3,7 @@
 - 사례표(`CASES`): "허용돼야 할 것 / 막혀야 할 것(권한 상승 시도 포함)"을 한곳에 둔다. 같은 표를 두 군데서 쓴다 —
   ① 로컬 판정기(이 모듈의 `evaluate`)로 정책 JSON을 **오프라인에서** 대조(`tests/test_start_policy.py`)
   ② 실제 AWS의 정책 시뮬레이터(`l2_start_policy_check.py`, `iam:SimulateCustomPolicy`)로 대조 — **이쪽이 합격 판정이다**(S0 B7).
-- 로컬 판정기는 이 정책이 쓰는 조건 연산자(StringEquals·StringNotEquals·StringLike·Null·ForAllValues:StringEquals)와 `Action`·`NotAction`·`Resource`·정책 변수(`${aws:userid}`)만
+- 로컬 판정기는 이 정책이 쓰는 조건 연산자(StringEquals·StringNotEquals·StringLike·ArnLike·Null·Numeric*·ForAllValues:StringEquals)와 `Action`·`NotAction`·`Resource`·정책 변수(`${aws:userid}`)만
   안다. **AWS 판정의 대체물이 아니다**: 정책 논리를 코드를 쓰기 전에 빨리 잡는 안전망이고, 로컬과 시뮬레이터가 어긋나면 시뮬레이터가 맞다.
 - 한계: 이 표는 정책이 **구성 상한**을 지키는지(허용 유형·IMDSv2·태그·권한 경계·이름 접두어·정책 1개)를 본다. 역할 **신뢰 정책의 주체**와 보안 그룹 아웃바운드 **포트**는 IAM 조건 키가 없어
   정책으로 막지 못한다(게이트와 생성 뒤 재확인의 몫) — 표에도 넣지 않았다."""
@@ -171,6 +171,12 @@ def _like(pattern: str, value: str) -> bool:
     return fnmatch.fnmatchcase(value, pattern)
 
 
+def _arn_like(pattern: str, value: str) -> bool:
+    """ARN 연산자는 콜론으로 나눈 여섯 칸을 칸마다 따로 비교한다(와일드카드는 칸을 넘지 못한다). 문자열 연산자는 `*`가 콜론도 삼킨다."""
+    p, v = pattern.split(":", 5), value.split(":", 5)
+    return len(p) == 6 and len(v) == 6 and all(fnmatch.fnmatchcase(vs, ps) for ps, vs in zip(p, v))
+
+
 def _condition_holds(cond: dict[str, dict[str, Any]], context: dict[str, list[str]]) -> bool:
     for op, pairs in cond.items():
         base = op.split(":")[-1]
@@ -182,15 +188,15 @@ def _condition_holds(cond: dict[str, dict[str, Any]], context: dict[str, list[st
             if base == "Null":
                 if (not present) != (str(wanted[0]).lower() == "true"):
                     return False
-            elif base in ("StringEquals", "StringLike"):
-                match = (lambda w, h: w == h) if base == "StringEquals" else (lambda w, h: _like(w, h))
+            elif base in ("StringEquals", "StringLike", "ArnEquals", "ArnLike"):
+                match = (lambda w, h: w == h) if base == "StringEquals" else (lambda w, h: _arn_like(w, h)) if base.startswith("Arn") else (lambda w, h: _like(w, h))
                 if for_all:
                     if present and not all(any(match(w, h) for w in wanted) for h in have):
                         return False
                 elif not present or not any(match(w, h) for w in wanted for h in have):
                     return False
-            elif base in ("StringNotEquals", "StringNotLike"):
-                match = (lambda w, h: w == h) if base == "StringNotEquals" else (lambda w, h: _like(w, h))
+            elif base in ("StringNotEquals", "StringNotLike", "ArnNotEquals", "ArnNotLike"):
+                match = (lambda w, h: w == h) if base == "StringNotEquals" else (lambda w, h: _arn_like(w, h)) if base.startswith("Arn") else (lambda w, h: _like(w, h))
                 if present and any(match(w, h) for w in wanted for h in have):       # 키가 없으면 부정 연산자는 참이다
                     return False
             elif base in ("NumericLessThanEquals", "NumericLessThan", "NumericGreaterThanEquals", "NumericGreaterThan", "NumericEquals"):

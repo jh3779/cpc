@@ -57,7 +57,7 @@ def test_every_iam_write_is_limited_to_the_access_resource_name_shapes():
 
 def test_role_creation_requires_the_permissions_boundary_and_only_the_ssm_policy_can_be_attached():
     by_sid = {s["Sid"]: s for s in POLICY["Statement"]}
-    assert by_sid["CreateAccessRoleWithBoundary"]["Condition"]["StringLike"]["iam:PermissionsBoundary"].endswith(":policy/sg-start-boundary")
+    assert by_sid["CreateAccessRoleWithBoundary"]["Condition"]["ArnLike"]["iam:PermissionsBoundary"].endswith(":policy/sg-start-boundary")
     assert by_sid["AttachOrDetachOnlyTheSsmPolicy"]["Condition"]["StringEquals"]["iam:PolicyARN"] == "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
     assert by_sid["PassOnlySgRolesToEc2"]["Condition"]["StringEquals"]["iam:PassedToService"] == "ec2.amazonaws.com"
 
@@ -198,3 +198,38 @@ def test_the_volume_size_cap_matches_the_designer_limit():
     from server_guard.designer import MAX_DISK_GB
     cond = next(s for s in POLICY["Statement"] if s["Sid"] == "RunInstancesDataVolumeWithTags")["Condition"]
     assert cond["NumericLessThanEquals"]["ec2:VolumeSize"] == str(MAX_DISK_GB)                                                            # 코드 게이트의 디스크 상한과 같은 값
+
+
+def test_arn_valued_condition_keys_use_arn_operators_not_string_like_operators():
+    """AWS Access Analyzer 정책 검사 STRING_LIKE_OPERATOR_WITH_ARN_CONDITION_KEYS(보안 경고, Moreumi 님이 콘솔에서 발견, #47):
+    ARN 값을 비교하는 조건 키에 StringLike를 쓰면 `*`가 콜론 칸을 넘어 의도보다 넓게 맞는다. ArnLike를 쓴다."""
+    arn_keys = {"iam:PermissionsBoundary", "iam:PolicyARN"}
+    bad = [(st["Sid"], op, key) for st in POLICY["Statement"] for op, pairs in (st.get("Condition") or {}).items()
+           if op.split(":")[-1] in ("StringLike", "StringNotLike") for key in pairs if key in arn_keys]
+    assert bad == []
+
+
+def test_arn_like_compares_the_six_arn_segments_separately_so_a_wildcard_cannot_cross_a_colon():
+    from server_guard.start_policy_cases import _arn_like, _like
+    pattern = "arn:aws:iam::*:policy/sg-start-boundary"
+    real = "arn:aws:iam::123456789012:policy/sg-start-boundary"
+    forged = "arn:aws:iam::123456789012:evil:policy/sg-start-boundary"   # 계정 칸에 콜론이 낀 값(실제 AWS가 만들 값은 아니다 — 연산자 의미 차이만 보인다)
+    assert _arn_like(pattern, real) and _like(pattern, real)
+    assert _like(pattern, forged) is True       # 문자열 연산자는 `*`가 콜론을 삼켜 맞는다
+    assert _arn_like(pattern, forged) is False  # ARN 연산자는 칸 수·칸 내용이 다르면 맞지 않는다
+    assert not _arn_like(pattern, "arn:aws:iam::123456789012:policy/AdministratorAccess")
+    assert not _arn_like(pattern, "not-an-arn")
+
+
+def test_the_evaluator_denies_a_forged_boundary_arn_with_the_arn_operator_but_not_with_the_string_operator():
+    import copy
+    from server_guard.start_policy_cases import Case
+    forged = "arn:aws:iam::123456789012:evil:policy/sg-start-boundary"
+    role = "arn:aws:iam::123456789012:role/sg-todo-app-ssm-role"
+    ctx = {"aws:RequestTag/env": ["test"], "aws:RequestTag/created-by": ["agent"], "iam:PermissionsBoundary": [forged]}
+    case = Case("T1", "iam:CreateRole", role, ctx, "deny", "가짜 경계 ARN")
+    assert evaluate(POLICY, case) == "deny"
+    old = copy.deepcopy(POLICY)   # 문자열 연산자로 되돌리면 같은 입력이 허용되어 버린다(연산자를 되돌리는 변경을 이 시험이 잡는다)
+    cond = next(s for s in old["Statement"] if s["Sid"] == "CreateAccessRoleWithBoundary")["Condition"]
+    cond["StringLike"] = cond.pop("ArnLike")
+    assert evaluate(old, case) == "allow"
