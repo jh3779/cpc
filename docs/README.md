@@ -6,7 +6,7 @@
 | 폴더 | 무엇이 있나 | 대표 문서 |
 |---|---|---|
 | [`overview/`](overview/) | 기획·개요: 주제 제안서(v01~v03), 문제 정의, 초기 기획안, 쉬운 용어 사전 | [주제 제안 v03](overview/주제-제안-v03-20261120.md) · [용어 사전](overview/용어-사전.md) |
-| [`research/`](research/) | 조사·근거: 타당성 조사(`validity/`), 인터뷰, 기성 도구 비교, 강사 피드백·멘토링, GCP 자료, 시험하지 않은 실험 목록 | [타당성 종합](research/validity/00-타당성-종합-20261120.md) |
+| [`research/`](research/) | 조사·근거: 타당성 조사(`research/validity/`), 인터뷰, 기성 도구 비교, 강사 피드백·멘토링, GCP 자료, 시험하지 않은 실험 목록 | [타당성 종합](research/validity/00-타당성-종합-20261120.md) |
 | [`design/`](design/) | 설계·사양: 시작 구현 S0, 에이전트 아키텍처, 위임 경계, 승인 피로, 하네스, 시나리오, D4 자율 수준. 최소 권한 정책 JSON은 `policies/` | [S0](design/S0-시작-구현-인터페이스-성공기준-20261125.md) · [위임 경계](design/위임-경계-20261120.md) |
 | [`experiments/`](experiments/) | 시험 기록: GCP 실행 시험, 게이트·공유 역할 시험 (자동 실측 결과는 저장소 루트의 [`evidence/measurements/`](../evidence/measurements/)) | [GCP 실행 시험 기록](experiments/GCP-실행시험-기록-20261123.md) |
 | [`process/`](process/) | 협업 규칙: 브랜치·리뷰·문서 작성·결정 기록·역할과 일정·보안·CI·웹 사용법. 실행·협업 가이드는 `guides/` | [결정 기록](process/결정-기록.md) · [역할과 일정](process/역할과-일정.md) |

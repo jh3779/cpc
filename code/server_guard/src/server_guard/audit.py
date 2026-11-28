@@ -2,12 +2,20 @@
 비밀값(키·토큰·비밀번호)은 기록 전에 걸러 낸다. 저장소는 호출자가 정한다(여기서는 줄 목록 입출력만)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+try:
+    import fcntl                                  # 파일 잠금(POSIX). 없으면 FileAuditLog를 쓰지 않는다
+except ImportError:                               # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 EVENTS = ("proposed", "approval_issued", "gate_decision", "intent", "executed", "held", "denied", "unknown",
           "resumed", "human_deletion_detected", "owner_asked", "owner_no_response", "stopped", "provisioned")
@@ -70,3 +78,77 @@ class AuditLog:
 
     def for_request(self, request_id: str) -> list[dict[str, Any]]:
         return [e for e in self.entries if e["request_id"] == request_id]
+
+
+class AuditLogCorrupt(ValueError):
+    """감사 기록 파일을 읽을 수 없거나 해시 체인이 맞지 않는다. 무시하고 새로 시작하면 이전 이력이 사라지므로 **멈춘다**(사람이 확인한다)."""
+
+
+class FileAuditLog(AuditLog):
+    """`AuditLog`를 파일에 **한 건씩 즉시** 저장한다(자동 리뷰 #53 15차): `append`는 줄을 쓰고 `fsync`한 **뒤에야** 돌아오므로, 프로세스가 죽어도 돌아온 기록은 디스크에 있다.
+    열 때 기존 줄을 읽어 해시 체인을 검증하고(이어 쓴다), 다른 프로세스가 이어 쓴 내용 위에서 쓰도록 쓸 때마다 파일 잠금 안에서 다시 읽는다. 저장하지 못하면(`OSError`) 메모리에도 넣지 않고 예외를 올린다.
+    쓰다가 죽어 마지막 줄이 반쯤 남은 경우는 완성되지 못한 기록이므로 건너뛰고 다음 기록이 그 위에 이어 쓴다. 중간 줄이 깨졌거나 체인이 맞지 않으면 `AuditLogCorrupt`로 멈춘다.
+    복구·확정(`resume_provision`·`confirm_not_created`)에는 이것을 넘긴다 — 메모리 `AuditLog`는 죽으면 쓰기 전 기록(`audit_incomplete`)도 사라진다."""
+
+    def __init__(self, path: str | os.PathLike[str], now: Callable[[], datetime]) -> None:
+        super().__init__(now)
+        if fcntl is None:
+            raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 FileAuditLog를 쓸 수 없다")
+        self.path = Path(path)
+        self._lock_path = Path(str(path) + ".lock")
+        self._good_bytes = 0
+        with self._locked():
+            self._reload()
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)                                                       # 닫으면 잠금이 풀린다
+
+    def _reload(self) -> None:
+        raw = self.path.read_bytes() if self.path.exists() else b""
+        cut = raw.rfind(b"\n") + 1                                             # 줄바꿈으로 끝난 부분까지만 완성된 기록이다(마지막 줄이 반쯤 남았으면 그 뒤는 버린다)
+        entries: list[dict[str, Any]] = []
+        for n, line in enumerate(raw[:cut].decode("utf-8", errors="replace").split("\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                entries.append(json.loads(line))
+            except ValueError as exc:
+                raise AuditLogCorrupt(f"감사 기록 {n}번째 줄을 읽을 수 없다: {self.path}") from exc
+        self.entries, self._good_bytes = entries, cut
+        problems = AuditLog.verify(self)
+        if problems:
+            raise AuditLogCorrupt(f"감사 기록 체인이 맞지 않는다: {problems[0]}")
+
+    def append(self, event: str, **kw: Any) -> dict[str, Any]:                 # type: ignore[override]
+        with self._locked():
+            self._reload()                                                     # 다른 프로세스가 이어 쓴 것 위에서 잇는다
+            entry = super().append(event, **kw)
+            try:
+                existed = self.path.exists()
+                with open(self.path, "ab") as fh:
+                    fh.truncate(self._good_bytes) if fh.tell() != self._good_bytes else None      # 반쯤 남은 마지막 줄을 잘라 낸다
+                    fh.seek(self._good_bytes)
+                    fh.write((json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+                    fh.flush()
+                    os.fsync(fh.fileno())                                      # 돌아오기 전에 디스크에 있다
+                if not existed:                                                # 새 파일이면 폴더 항목도 디스크에 반영한다(가능한 경우)
+                    with contextlib.suppress(OSError):
+                        dfd = os.open(self.path.parent, os.O_RDONLY)
+                        try:
+                            os.fsync(dfd)
+                        finally:
+                            os.close(dfd)
+            except BaseException:
+                self.entries.pop()                                             # 저장하지 못한 기록은 메모리에도 두지 않는다
+                with contextlib.suppress(OSError):                             # 파일에 일부라도 써졌다면 되돌린다(디스크에 반영됐는지 모르는 줄을 남기지 않는다)
+                    if self.path.exists():
+                        os.truncate(self.path, self._good_bytes)
+                raise
+            self._good_bytes += len((json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+            return entry
