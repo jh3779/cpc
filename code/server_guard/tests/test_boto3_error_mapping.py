@@ -103,3 +103,24 @@ def test_db_restore_temp_instance_delete_failure_is_tracked_separately_from_verd
     check = cloud.db_restore_check_status(task)
     assert check.status == "SUCCEEDED"             # 판정은 상태로만 정한다
     assert len(cloud.stuck_restore_dbs) == 1         # 지우지 못한 임시 DB는 별도로 남는다
+
+
+def test_db_restore_temp_instance_has_owner_and_expires_tags(cloud):
+    """삭제가 실패해 stuck_restore_dbs에 남아도, 기존 만료 정리(find_expired)가 expires 태그로 잡을 수 있어야 한다."""
+    sid = _db_snapshot_for_restore(cloud)
+    cloud.start_db_restore_check(sid)
+    temp = next(d for d in cloud.rds.describe_db_instances()["DBInstances"] if d["DBInstanceIdentifier"] != "src-db")
+    tags = {t["Key"]: t["Value"] for t in cloud.rds.list_tags_for_resource(ResourceName=temp["DBInstanceArn"])["TagList"]}
+    assert tags.get("owner") == "server-guard"
+    assert tags.get("expires")
+
+
+# ---- `sg-dbsnap-` 접두어는 AWS가 강제하는 형식이 아니다 — DB 이름이 우연히 같은 모양이어도 틀리면 안 된다(자동 리뷰, #60) ----
+def test_db_instance_named_like_snapshot_prefix_is_still_identified_correctly(cloud):
+    cloud.rds.create_db_instance(DBInstanceIdentifier="sg-dbsnap-prod", Engine="postgres", DBInstanceClass="db.t3.micro",
+                                 AllocatedStorage=20, MasterUsername="app_admin", ManageMasterUserPassword=True)
+    assert cloud.get("sg-dbsnap-prod").kind == "db_instance"
+    cloud.set_tag("sg-dbsnap-prod", "env", "test")
+    cloud.delete("sg-dbsnap-prod")
+    with pytest.raises(NotFound):
+        cloud.get("sg-dbsnap-prod")

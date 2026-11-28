@@ -249,13 +249,14 @@ class Boto3Cloud:
             self.ec2.create_tags(Resources=[resource_id], Tags=[{"Key": key, "Value": value}])
         elif resource_id.startswith("/"):
             raise NotSupported("로그 그룹 태그는 이 어댑터에서 다루지 않는다")
-        elif resource_id.startswith("sg-dbsnap-"):
-            arn = self.rds.describe_db_snapshots(DBSnapshotIdentifier=resource_id)["DBSnapshots"][0]["DBSnapshotArn"]
-            self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
         else:
-            # get()과 같은 판정을 재사용한다 — 독자적으로 종류를 추측하면 게이트가 확인한 자원과 어긋날 수 있다
+            # get()과 같은 판정을 재사용한다 — `sg-dbsnap-` 같은 우리 쪽이 고른 접두어는 AWS가 강제하는 형식이
+            # 아니라서(i-·vol-·snap-와 다름), DB 인스턴스 이름이 우연히 그렇게 시작하면 접두어만으로는 틀릴 수 있다
             res = self.get(resource_id)
-            if isinstance(res, DbInstance):
+            if isinstance(res, DbSnapshot):
+                arn = self.rds.describe_db_snapshots(DBSnapshotIdentifier=resource_id)["DBSnapshots"][0]["DBSnapshotArn"]
+                self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
+            elif isinstance(res, DbInstance):
                 arn = self._db_instance_arn(resource_id)
                 self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
             else:
@@ -325,10 +326,14 @@ class Boto3Cloud:
             self._checks[tid] = RestoreCheck("FAILED", "shallow", "snapshot_not_available")
             return tid
         temp_id = f"sg-restore-{uuid.uuid4().hex[:8]}"
+        # expires를 붙여둔다 — db_restore_check_status가 삭제에 실패해 stuck_restore_dbs에 남아도,
+        # 기존 만료 정리 흐름(find_expired)이 expires 태그로 이 임시 DB를 잡아 과금이 무한정 이어지지 않게 한다
+        expires = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
         try:
             self.rds.restore_db_instance_from_db_snapshot(
                 DBInstanceIdentifier=temp_id, DBSnapshotIdentifier=snapshot_id, PubliclyAccessible=False,
-                Tags=[{"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"}])
+                Tags=[{"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"},
+                      {"Key": "owner", "Value": "server-guard"}, {"Key": "expires", "Value": expires}])
         except ClientError as exc:
             self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
             return tid
@@ -369,13 +374,14 @@ class Boto3Cloud:
             self.ec2.delete_snapshot(SnapshotId=resource_id)
         elif resource_id.startswith("/"):
             self.logs.delete_log_group(logGroupName=resource_id)
-        elif resource_id.startswith("sg-dbsnap-"):
-            self.rds.delete_db_snapshot(DBSnapshotIdentifier=resource_id)
         else:
-            # get()과 같은 판정을 재사용한다 — 독자적으로 RDS 존재부터 확인하면(이전 방식) 게이트가 확인한 자원과
-            # 실제로 지워지는 자원이 어긋날 수 있다(예: 같은 이름의 IAM 역할과 DB)
+            # get()과 같은 판정을 재사용한다 — `sg-dbsnap-` 같은 우리 쪽이 고른 접두어는 AWS가 강제하는 형식이
+            # 아니라서(i-·vol-·snap-와 다름), DB 인스턴스 이름이 우연히 그렇게 시작하면 접두어만으로는 틀릴 수 있다.
+            # 독자적으로 RDS 존재부터 확인하던 이전 방식도 같은 이유로 게이트가 확인한 자원과 어긋날 수 있었다
             res = self.get(resource_id)
-            if isinstance(res, DbInstance):
+            if isinstance(res, DbSnapshot):
+                self.rds.delete_db_snapshot(DBSnapshotIdentifier=resource_id)
+            elif isinstance(res, DbInstance):
                 self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
             else:
                 for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
