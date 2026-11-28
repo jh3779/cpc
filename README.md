@@ -42,7 +42,7 @@
 ```
 PLAN.md                     정리된 기획서
 CONTRIBUTING.md             협업 가이드(핵심 규칙 8개, 작업 흐름)
-.github/                    PR·이슈 템플릿, CI(ci.yml)·릴리스(release.yml)·dependabot
+.github/                    PR·이슈 템플릿, CI(ci.yml)·릴리스(release.yml)·dependabot(D-024로 임시 중단)
 lefthook.yml                로컬 훅(pre-commit·commit-msg·pre-push)
 scripts/                    검사 스크립트(비밀값·링크·브랜치 이름·커밋 메시지)
 docs/                       문서 지도는 docs/README.md
