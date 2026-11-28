@@ -231,8 +231,8 @@ def test_a_persistent_listing_failure_never_escapes_marks_the_leftovers_unknown_
     assert rep.left_over == [mod.UNKNOWN_LEFT_OVER] and rep.teardown_errors
     assert any("확인하지 못했다" in p for p in rep.problems)
     text = mod.report_markdown(rep, region="ap-southeast-2", started=datetime.now(timezone.utc))
-    assert "수동 정리 안내" in text and rep.plan_id in text                          # 서버가 남았을 수 있으니 직접 지우는 방법과 계획 ID가 보고서에 있다
-    assert rep.created and all(i in text for i in rep.created[:1])
+    assert "수동 정리 안내" in text and mod.mask(rep.plan_id) in text                          # 서버가 남았을 수 있으니 직접 지우는 방법과 계획 ID가 보고서에 있다
+    assert rep.created and all(mod.mask(i) in text for i in rep.created[:1])            # 보고서는 계정 번호처럼 보이는 12자리 숫자를 가린다 — 가려진 모양으로 비교한다(ID가 우연히 12자리 숫자를 품어도 흔들리지 않게)
 
 
 def test_a_listing_outage_longer_than_the_retries_is_recovered_by_later_passes_and_the_server_is_still_deleted(cloud):
@@ -275,7 +275,7 @@ def test_when_the_server_can_never_be_deleted_its_dependent_resources_are_kept_a
     assert {"volume", "instance_profile", "role", "security_group"} == {e.split(":")[1] for e in held}
     assert all(e.endswith(":server_not_terminated") for e in held)
     text = mod.report_markdown(rep, region="ap-southeast-2", started=datetime.now(timezone.utc))
-    assert "정리 보류" in text and rep.plan_id in text                                              # 왜 남겼는지·다음에 무엇을 할지가 보고서에 있다
+    assert "정리 보류" in text and mod.mask(rep.plan_id) in text                                              # 왜 남겼는지·다음에 무엇을 할지가 보고서에 있다
 
 
 def test_when_the_listing_never_recovers_the_dependent_resources_are_not_deleted_either(cloud):
@@ -430,3 +430,11 @@ def test_every_iam_and_ec2_read_of_a_whole_run_including_the_preflight_is_allowe
         if a in acts:
             acts.remove(a)
             assert not allowed(weak, a), a
+
+
+def test_the_report_masks_twelve_digit_runs_even_inside_an_id_so_tests_must_compare_the_masked_form():
+    """CI에서 실제로 났던 흔들림(2026-11-28(토)): 무작위 보안 그룹 ID `sg-688484504878df29d`가 12자리 숫자를 품어 보고서에서 계정 번호로 가려졌다.
+    가림은 의도된 동작(비밀·계정 번호를 기록하지 않는다)이므로, 시험이 원문 ID를 찾으면 우연에 따라 실패한다 — 가려진 모양과 비교한다."""
+    rep = mod.StartCheckReport(plan_id="plan-x-1", created=["sg-688484504878df29d"], left_over=["sg-688484504878df29d"])
+    text = mod.report_markdown(rep, region="ap-southeast-2", started=datetime.now(timezone.utc))
+    assert "688484504878" not in text and mod.mask("sg-688484504878df29d") in text

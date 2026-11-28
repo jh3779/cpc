@@ -348,7 +348,7 @@ def report_markdown(rep: StartCheckReport, *, region: str, started: datetime) ->
         ("SSM 관리형 노드 Online", f"{yn(rep.ssm_online)} ({rep.ssm_online_seconds}초)" if rep.ssm_online_seconds is not None else yn(rep.ssm_online)),
         ("SSM 세션 시작 API 성공(C4 기능 합격선)", yn(rep.session_started)),
         ("터미널 입출력 확인(플러그인, 선택)", yn(rep.plugin_check)),
-        ("정리 뒤 남은 자원", "0개 ✅" if not rep.left_over and not rep.teardown_skipped else f"{rep.left_over}"),
+        ("정리 뒤 남은 자원", "0개 ✅" if not rep.left_over and not rep.teardown_skipped else mask(f"{rep.left_over}")),   # 다른 줄과 같이 계정 번호 모양을 가린다
     ]
     out = ["# L2 C4 — 실제 AWS 접속 1회 (시작용 역할, 시드니)", "",
            f"실행 {started:%Y-%m-%d %H:%M}(UTC), 리전 {region}. 키·MFA 코드는 기록하지 않았고 계정 번호는 `<ACCT>`로 가렸다.", "",
