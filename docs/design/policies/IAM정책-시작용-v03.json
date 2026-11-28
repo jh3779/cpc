@@ -1,0 +1,518 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadInventoryAndRecheck",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeTags",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs",
+        "logs:DescribeLogGroups",
+        "iam:ListRoles",
+        "iam:GetRole",
+        "iam:ListRoleTags",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies",
+        "iam:GetInstanceProfile",
+        "iam:ListInstanceProfiles",
+        "iam:ListInstanceProfilesForRole",
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics",
+        "ssm:DescribeInstanceInformation",
+        "ssm:DescribeSessions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadPublicImageParameter",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter"
+      ],
+      "Resource": "arn:aws:ssm:ap-southeast-2::parameter/aws/service/ami-amazon-linux-latest/*"
+    },
+    {
+      "Sid": "CreateAccessSecurityGroupWithTags",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSecurityGroup"
+      ],
+      "Resource": "arn:aws:ec2:ap-southeast-2:*:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id",
+            "provision-spec"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CreateAccessSecurityGroupInVpc",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateSecurityGroup"
+      ],
+      "Resource": "arn:aws:ec2:ap-southeast-2:*:vpc/*"
+    },
+    {
+      "Sid": "ChangeOnlyOutboundOfOwnSecurityGroups",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:AuthorizeSecurityGroupEgress"
+      ],
+      "Resource": "arn:aws:ec2:ap-southeast-2:*:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/created-by": "agent"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnCreateOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:*:security-group/*",
+        "arn:aws:ec2:ap-southeast-2:*:instance/*",
+        "arn:aws:ec2:ap-southeast-2:*:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": [
+            "CreateSecurityGroup",
+            "RunInstances"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RunSmallImdsV2TaggedInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "arn:aws:ec2:ap-southeast-2:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent",
+          "ec2:InstanceType": "t3.micro",
+          "ec2:MetadataHttpTokens": "required"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id",
+            "provision-spec"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesDataVolumeWithTags",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "arn:aws:ec2:ap-southeast-2:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "owner",
+            "purpose",
+            "expires",
+            "created-by",
+            "provision-id",
+            "provision-spec"
+          ]
+        },
+        "NumericLessThanEquals": {
+          "ec2:VolumeSize": "30"
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesOnlyInOwnSecurityGroups",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "arn:aws:ec2:ap-southeast-2:*:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/created-by": "agent"
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesNetworkAndPublicImages",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:*:subnet/*",
+        "arn:aws:ec2:ap-southeast-2:*:network-interface/*",
+        "arn:aws:ec2:ap-southeast-2::image/*"
+      ]
+    },
+    {
+      "Sid": "TerminateOnlyOwnTaggedInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:TerminateInstances"
+      ],
+      "Resource": "arn:aws:ec2:ap-southeast-2:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/created-by": "agent"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteOnlyOwnTaggedVolumesAndSecurityGroups",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteVolume",
+        "ec2:DeleteSecurityGroup"
+      ],
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:*:volume/*",
+        "arn:aws:ec2:ap-southeast-2:*:security-group/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/created-by": "agent"
+        }
+      }
+    },
+    {
+      "Sid": "PassOnlySgRolesToEc2",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/server-guard/sg-*-ssm-role*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ec2.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "CreateAccessRoleWithBoundary",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/server-guard/sg-*-ssm-role*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent"
+        },
+        "ArnLike": {
+          "iam:PermissionsBoundary": "arn:aws:iam::*:policy/sg-start-boundary"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyOwnRolesWithRequestTags",
+      "Effect": "Allow",
+      "Action": [
+        "iam:TagRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/server-guard/sg-*-ssm-role*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/created-by": "agent"
+        }
+      }
+    },
+    {
+      "Sid": "AttachOrDetachOnlyTheSsmPolicy",
+      "Effect": "Allow",
+      "Action": [
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy"
+      ],
+      "Resource": "arn:aws:iam::*:role/server-guard/sg-*-ssm-role*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PolicyARN": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteOnlyOwnTaggedSgRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:DeleteRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/server-guard/sg-*-ssm-role*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/created-by": "agent"
+        }
+      }
+    },
+    {
+      "Sid": "ManageSgInstanceProfiles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateInstanceProfile",
+        "iam:TagInstanceProfile",
+        "iam:AddRoleToInstanceProfile",
+        "iam:RemoveRoleFromInstanceProfile",
+        "iam:DeleteInstanceProfile"
+      ],
+      "Resource": "arn:aws:iam::*:instance-profile/server-guard/sg-*-ssm-profile*"
+    },
+    {
+      "Sid": "StartSessionOnlyOnEnvTestInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:StartSession"
+      ],
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:*:instance/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ssm:resourceTag/env": "test",
+          "ssm:resourceTag/created-by": "agent"
+        }
+      }
+    },
+    {
+      "Sid": "StartSessionOnlyWithApprovedDocuments",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:StartSession"
+      ],
+      "Resource": [
+        "arn:aws:ssm:ap-southeast-2:*:document/SSM-SessionManagerRunShell",
+        "arn:aws:ssm:ap-southeast-2::document/AWS-StartNonInteractiveCommand"
+      ]
+    },
+    {
+      "Sid": "TerminateOnlyOwnSessions",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:TerminateSession"
+      ],
+      "Resource": "arn:aws:ssm:*:*:session/*",
+      "Condition": {
+        "StringLike": {
+          "ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyOtherRunsResources",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSecurityGroup",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "iam:DeleteRole",
+        "iam:DetachRolePolicy"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyWithoutRunSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSecurityGroup",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "iam:DeleteRole",
+        "iam:DetachRolePolicy"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/provision-id": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyInboundAndRuleEdits",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:ModifySecurityGroupRules",
+        "ec2:UpdateSecurityGroupRuleDescriptionsIngress"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyWeakeningAfterLaunch",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:AssociateIamInstanceProfile",
+        "ec2:ReplaceIamInstanceProfileAssociation",
+        "ec2:CreateSnapshot",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteTags"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyIdentityEscalation",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateUser",
+        "iam:CreateAccessKey",
+        "iam:CreateLoginProfile",
+        "iam:UpdateLoginProfile",
+        "iam:PutRolePolicy",
+        "iam:PutUserPolicy",
+        "iam:PutGroupPolicy",
+        "iam:AttachUserPolicy",
+        "iam:AttachGroupPolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:CreatePolicy",
+        "iam:CreatePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion",
+        "iam:Simulate*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyTouchingOperationalRoles",
+      "Effect": "Deny",
+      "Action": [
+        "iam:PassRole",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:DeleteRole",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::*:role/sg-cleanup-test",
+        "arn:aws:iam::*:role/sg-start-test"
+      ]
+    },
+    {
+      "Sid": "DenyRetaggingRolesOfOtherEnvironments",
+      "Effect": "Deny",
+      "Action": [
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/env": "false"
+        },
+        "StringNotEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "DenyRetaggingRolesOfOtherEnvironmentsIam",
+      "Effect": "Deny",
+      "Action": [
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/*",
+      "Condition": {
+        "Null": {
+          "iam:ResourceTag/env": "false"
+        },
+        "StringNotEquals": {
+          "iam:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "DenyOtherRegionsForRegionalServices",
+      "Effect": "Deny",
+      "NotAction": [
+        "iam:*",
+        "sts:*",
+        "organizations:*",
+        "support:*",
+        "budgets:*",
+        "ce:*",
+        "cloudfront:*",
+        "route53:*"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": "ap-southeast-2"
+        }
+      }
+    }
+  ]
+}

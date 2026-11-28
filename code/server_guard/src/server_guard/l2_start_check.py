@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .audit import AuditLog, AuditLogCorrupt, FileAuditLog
-from .aws_session import (ENV_START_BOUNDARY, ChangeNotConfirmed, create_session, require_change_confirmation, result_suffix,
+from .aws_session import (ENV_START_BOUNDARY, SESSION_TAG_KEY, ChangeNotConfirmed, SessionConfigError, create_session, require_change_confirmation, result_suffix,
                           start_config_from_env)
 from .boto3_cloud import Boto3Cloud
 from .deployer import Deployment, make_approval, prepare_deployment, recover_deployments, run_deployment
@@ -516,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     except ChangeNotConfirmed as exc:
         print(exc)
         return 1
-    aws = create_session(config, allow_real_calls=True if args.approve else None, purpose="start")
+    aws = create_session(config, allow_real_calls=True if args.approve else None, purpose="start", session_tags={SESSION_TAG_KEY: dep.plan.plan_id})   # 세션 태그: 정책 v03이 이 계획 ID의 자원만 종료·삭제하게 한다
     aws.require_valid()
     cloud = Boto3Cloud(aws.region, session=aws.session, role_permissions_boundary=boundary)
     ssm = cloud.ssm
@@ -558,7 +558,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         failed = False
         for p in previous:
-            left, errors = sweep_run(cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic, created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)])
+            try:                                                 # 정책 v03: 종료·삭제는 **세션 태그 == 자원의 계획 ID**일 때만 되므로, 이전 계획마다 그 계획 ID로 역할을 다시 맡는다(MFA 코드를 계획마다 묻는다)
+                p_aws = create_session(config, allow_real_calls=True if args.approve else None, purpose="start", session_tags={SESSION_TAG_KEY: p.plan_id})
+                p_aws.require_valid()
+            except SessionConfigError as exc:
+                print(mask(f"계획 {p.plan_id}: 정리용 세션을 만들지 못했다 — {exc}"))
+                failed = True
+                continue
+            p_cloud = Boto3Cloud(p_aws.region, session=p_aws.session, role_permissions_boundary=boundary)
+            left, errors = sweep_run(p_cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic, created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)])
             audit.append("executed", resource_id=p.plan_id, code="cleanup_previous:left" if left else "cleanup_previous:clean", details={"left": list(left), "errors": list(errors)})
             print(mask(f"계획 {p.plan_id}: 남은 자원 {', '.join(left) if left else '없음'}" + (f" · 오류 {', '.join(errors)}" if errors else "")))
             failed = failed or bool(left)

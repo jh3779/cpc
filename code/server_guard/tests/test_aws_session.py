@@ -415,3 +415,36 @@ def test_the_start_config_reads_only_the_start_role_variable_and_never_the_clean
     assert got.role_arn == START_ROLE and got.mfa_serial == MFA and got.expected_account == ACCT
     with pytest.raises(SessionConfigError):
         start_config_from_env({**env, ENV_START_ROLE_ARN: "not-an-arn"})
+
+
+# ---- 시작용 세션 태그(#64 후속): 실행별 provision-id로 종료·삭제 범위를 이번 실행으로 제한 ----
+PLAN_ID = "plan-start-check-202611290000-aaaa1111"
+
+
+def test_a_start_session_passes_the_plan_id_as_the_only_session_tag():
+    sts = FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
+    create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=Prompt(), allow_real_calls=True, purpose="start", session_tags={"provision-id": PLAN_ID})
+    assert sts.calls[0]["Tags"] == [{"Key": "provision-id", "Value": PLAN_ID}]
+    assert "TransitiveTagKeys" not in sts.calls[0]                                              # 다른 역할로 이어지지 않는다
+
+
+def test_without_session_tags_no_tags_are_sent_so_existing_sessions_are_unchanged():
+    sts = FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
+    create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=Prompt(), allow_real_calls=True, purpose="start")
+    assert "Tags" not in sts.calls[0]
+
+
+@pytest.mark.parametrize("tags", [{"env": "test"}, {"provision-id": "x"}, {"provision-id": "plan-x y"}, {"provision-id": PLAN_ID, "env": "test"},
+                                  {"provision-id": "plan-" + "a" * 250}, {"provision-id": 5}])
+def test_bad_session_tags_are_refused_before_the_mfa_code_is_asked(tags):
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(SessionConfigError):
+        create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=prompt, allow_real_calls=True, purpose="start", session_tags=tags)
+    assert sts.calls == [] and prompt.calls == 0
+
+
+def test_session_tags_are_for_the_start_purpose_only():
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(SessionConfigError):
+        create_session(cfg(), sts=sts, token_provider=prompt, allow_real_calls=True, purpose="cleanup", session_tags={"provision-id": PLAN_ID})
+    assert sts.calls == [] and prompt.calls == 0
