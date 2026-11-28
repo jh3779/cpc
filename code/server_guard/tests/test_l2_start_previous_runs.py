@@ -18,11 +18,11 @@ from test_l2_start_check import Clock, FakeSsm, cloud, prepared   # noqa: F401  
 from test_provision import moto_world  # noqa: F401
 
 
-def _run(cloud, tmp_path, *, keep: bool, name: str = None, run_id: str = "aaaa1111"):
+def _run(cloud, tmp_path, *, keep: bool, name: str = None, run_id: str = "aaaa1111", audit_name: str = "audit.jsonl"):
     """이전 실행 하나를 공유 의도 기록(파일)과 감사 기록(파일)으로 돌린다."""
     now = datetime.now(timezone.utc)
     dep, approval, _ = prepared(now, run_id=run_id)
-    audit = FileAuditLog(tmp_path / "audit.jsonl", lambda: now)
+    audit = FileAuditLog(tmp_path / audit_name, lambda: now)
     intents = FileIntentLog(tmp_path / (name or f"{mod.INTENTS_STEM}.json"))
     clock = Clock()
     mod.run_check(cloud=cloud, ssm=FakeSsm(), deployment=dep, approval=approval, audit=audit, intents=intents, now=now, policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS),
@@ -178,3 +178,110 @@ def test_declining_or_dry_run_writes_no_files(cloud, tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "create_session", lambda *a, **k: pytest.fail("거절하면 세션을 만들지 않는다"))
     assert mod.main([]) == 1 and mod.main(["--dry-run"]) == 0
     assert list(tmp_path.iterdir()) == []
+
+
+# ---- 자동 리뷰 #77 필수 보완 ----
+def _cleanup_prompts(monkeypatch):
+    prompts: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": prompts.append(prompt) or "y")
+    return prompts
+
+
+def test_cleanup_previous_still_runs_when_the_creation_preflight_fails_and_never_asks_the_creation_question(cloud, tmp_path, monkeypatch):
+    """정리 명령이 새 서버용 사전 점검(기본 VPC·서브넷·이미지)에 막혀 과금 중인 자원을 못 지우던 문제."""
+    calls = _wire_main(monkeypatch, cloud, tmp_path)
+    prompts = _cleanup_prompts(monkeypatch)
+    plan_id, _ = _run(cloud, tmp_path / "results", keep=True)
+
+    def broken(c):
+        raise CloudUnavailable("subnet lookup failed")
+    monkeypatch.setattr(mod, "preflight", broken)
+    assert mod.main(["--approve", "--cleanup-previous"]) == 0
+    assert [r.id for r in cloud.list_inventory(list(mod.RUN_KINDS)) if r.tags.get("provision-id") == plan_id] == []
+    assert prompts and not any("서버 1대" in p for p in prompts)                                      # 생성 확인 문구를 묻지 않았다(정리 확인만)
+
+
+def test_a_new_run_is_still_stopped_by_a_failing_preflight(cloud, tmp_path, monkeypatch, capsys):
+    _wire_main(monkeypatch, cloud, tmp_path)
+    _cleanup_prompts(monkeypatch)
+
+    def broken(c):
+        raise CloudUnavailable("subnet lookup failed")
+    monkeypatch.setattr(mod, "preflight", broken)
+    before = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
+    assert mod.main(["--approve"]) == 2
+    assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before and "사전 점검에 실패" in capsys.readouterr().out
+
+
+def test_resources_that_lost_their_tags_are_not_deleted_automatically_but_reported_for_manual_cleanup(cloud, tmp_path, monkeypatch, capsys):
+    """태그가 사라진 보안 그룹·역할·프로파일은 정리가 발견만 하고 지우지 못한다 — 약속을 좁히고 수동 정리 대상으로 알린다(서버는 기록한 ID로 계속 정리)."""
+    _wire_main(monkeypatch, cloud, tmp_path)
+    _cleanup_prompts(monkeypatch)
+    plan_id, _ = _run(cloud, tmp_path / "results", keep=True)
+    log = FileIntentLog(tmp_path / "results" / f"{mod.INTENTS_STEM}.json")
+    ids = {e["resource_id"] for e in log.to_list() if e.get("resource_id")}
+    sg = next(i for i in ids if i.startswith("sg-") and not i.startswith("sg-start"))
+    role = next(i for i in ids if "ssm-role" in i)
+    profile = next(i for i in ids if "ssm-profile" in i)
+    server = next(i for i in ids if i.startswith("i-"))
+    keys = ["provision-id", "env", "created-by", "owner", "purpose", "expires", "provision-spec"]
+    cloud.ec2.delete_tags(Resources=[sg, server], Tags=[{"Key": k} for k in keys])
+    cloud.iam.untag_role(RoleName=role, TagKeys=["provision-id", "env", "created-by", "owner", "purpose", "expires", "provision-spec"])
+    cloud.iam.untag_instance_profile(InstanceProfileName=profile, TagKeys=["provision-id", "env", "created-by", "owner", "purpose", "expires", "provision-spec"])
+    runs = _inspect(cloud, tmp_path / "results")
+    assert {sg, role, profile} <= set(runs[0].untagged) and server in runs[0].untagged
+    assert mod.main(["--approve", "--cleanup-previous"]) == 2                                         # 수동 정리가 남았으므로 성공으로 끝내지 않는다
+    out = capsys.readouterr().out
+    assert "수동 정리 필요" in out and "자동으로 지우지 않음" in out
+    still = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
+    assert server not in still                                                                         # 서버는 기록한 ID로 정리됐다
+    assert {sg} <= still or sg in {r.id for r in cloud.list_inventory(["security_group"])}             # 태그 없는 나머지는 그대로 남아 있다(다른 자원을 잘못 지우지 않았다)
+
+
+def _gap(tmp_path, plan_id):
+    """복구 상태를 바꾼 뒤 감사 기록 단계에서 죽은 흔적: 쓰기 전 기록만 있고 끝 기록이 없다."""
+    now = datetime.now(timezone.utc)
+    FileAuditLog(tmp_path / "audit.jsonl", lambda: now).append("resumed", resource_id=plan_id, code="resume:started")
+
+
+def test_an_unfinished_recovery_record_in_the_audit_log_blocks_the_next_run_and_the_automatic_cleanup(cloud, tmp_path, monkeypatch, capsys):
+    """`audit_incomplete`가 운영 흐름에서 쓰이지 않아, 복구 도중 죽은 흔적을 다음 실행이 지나치던 문제."""
+    plan_id, _ = _run(cloud, tmp_path, keep=False)
+    _gap(tmp_path, plan_id)
+    runs = _inspect(cloud, tmp_path)
+    assert runs[0].audit_gap and runs[0].blocking and runs[0].leftovers == []                         # 자원은 남지 않았어도 막는다
+    assert "--acknowledge-audit-gap" in mod.previous_runs_message(runs)
+
+
+def test_a_gap_only_in_the_audit_log_still_blocks(cloud, tmp_path):
+    _gap(tmp_path, "plan-start-check-202611290000-ffff9999")
+    runs = _inspect(cloud, tmp_path)
+    assert [r.plan_id for r in runs] == ["plan-start-check-202611290000-ffff9999"] and runs[0].blocking and runs[0].status == "AUDIT_INCOMPLETE"
+
+
+def test_main_skips_the_automatic_cleanup_of_a_plan_with_an_unfinished_audit_record_until_a_person_acknowledges(cloud, tmp_path, monkeypatch, capsys):
+    _wire_main(monkeypatch, cloud, tmp_path)
+    _cleanup_prompts(monkeypatch)
+    results = tmp_path / "results"
+    plan_id, _ = _run(cloud, results, keep=True, audit_name="l2_start_audit.jsonl")
+    now = datetime.now(timezone.utc)
+    FileAuditLog(results / "l2_start_audit.jsonl", lambda: now).append("resumed", resource_id=plan_id, code="resume:started")
+    before = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
+    assert mod.main(["--approve", "--cleanup-previous"]) == 2
+    assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before and "자동 정리를 건너뜀" in capsys.readouterr().out
+    assert mod.main(["--acknowledge-audit-gap", plan_id]) == 0                                          # 사람이 확인했다고 표시한다(AWS에 연결하지 않는다)
+    assert mod.main(["--approve", "--cleanup-previous"]) == 0
+    assert [r.id for r in cloud.list_inventory(list(mod.RUN_KINDS)) if r.tags.get("provision-id") == plan_id] == []
+
+
+def test_acknowledging_writes_nothing_unless_there_is_an_unfinished_record_and_the_person_says_yes(tmp_path):
+    now = datetime.now(timezone.utc)
+    path = tmp_path / "audit.jsonl"
+    assert mod.acknowledge_audit_gap(path, "plan-x", lambda: now, ask=lambda p: "y") == 2               # 감사 기록 자체가 없다
+    FileAuditLog(path, lambda: now).append("resumed", resource_id="plan-x", code="resume:started")
+    assert mod.acknowledge_audit_gap(path, "plan-other", lambda: now, ask=lambda p: "y") == 2           # 그 계획에는 끝나지 않은 기록이 없다
+    assert mod.acknowledge_audit_gap(path, "plan-x", lambda: now, ask=lambda p: "n") == 1               # 사람이 거절했다
+    assert len(FileAuditLog(path, lambda: now).entries) == 1
+    assert mod.acknowledge_audit_gap(path, "plan-x", lambda: now, ask=lambda p: "y") == 0
+    from server_guard.provision import audit_incomplete
+    assert audit_incomplete(FileAuditLog(path, lambda: now)) == []
