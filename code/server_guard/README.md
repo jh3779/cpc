@@ -1,6 +1,6 @@
 # server_guard — 측정 환경(L0 FakeCloud · L1 moto)과 삭제 게이트
 
-기획서 [7-1 측정 환경 설계 · 7-2 삭제 실행 범위(B안)](../../docs/overview/비운영자-기획-v01-20261119.md)를 코드로 옮긴 **시험 장치**다.
+기획서 [7-1 측정 환경 설계 · 7-2 삭제 실행 범위(B안)](../../docs/00_project-overview/비운영자-기획-v01-20261119.md)를 코드로 옮긴 **시험 장치**다.
 **자동 시험(`pytest`)은 실제 AWS를 호출하지 않는다**(자격증명 없음, 가짜 자격증명 + moto 안에서만 돈다). 실제 AWS를 호출하는 L2 스크립트(`l2_*.py`)는 소유자의 명시 승인(DEC-006) 뒤에 별도로 실행한다.
 
 ## 구성
@@ -29,7 +29,7 @@
 | `discord_channel.py` · `dashboard.py` | **Discord 승인 채널**(반응 기반, 모의 전송기로만 시험)과 **읽기 전용 대시보드 HTML** → `results/discord_dashboard.md`, `results/dashboard_demo.html` |
 | `a2a_extra.py` | A2A 추가: DB 저장소(sqlite)·지연·API 키·클라우드 쪽 복원 작업 → `results/a2a_extra.md` |
 | `l2_demo.py` | **L2 실제 AWS**: 최소 권한 키로 시험 볼륨 1개의 통합 흐름(백업→복원 검사→승인→게이트→삭제), 허용 밖 호출 거부, CloudTrail 지연 → `results/l2_run.md`·`l2_t1.md` |
-| `l2_run_all.py` | **L2 실행기**: MFA 코드를 **한 번만** 입력하고 읽기 점검 → 정책 23건 → 통합 흐름(선택: 잔존물·방치)을 한 세션으로 이어서 실행. 승인 표시 없으면 코드를 묻기 전에 중단, 실제 변경 시험 앞에서 y/N 확인, 실패하면 이후 중단. 설정·사용법은 [L2 실행기 설정 가이드](../../docs/process/guides/L2-실행기-설정-가이드-20261126.md). 시험 `tests/test_l2_run_all.py`(AWS 호출 없음) |
+| `l2_run_all.py` | **L2 실행기**: MFA 코드를 **한 번만** 입력하고 읽기 점검 → 정책 23건 → 통합 흐름(선택: 잔존물·방치)을 한 세션으로 이어서 실행. 승인 표시 없으면 코드를 묻기 전에 중단, 실제 변경 시험 앞에서 y/N 확인, 실패하면 이후 중단. 설정·사용법은 [L2 실행기 설정 가이드](../../docs/05_execution/guides/L2-실행기-설정-가이드-20261126.md). 시험 `tests/test_l2_run_all.py`(AWS 호출 없음) |
 | `l2_policy_check.py` | **정책 23건 재구성(L2 T1)**: 정책의 리전별 판이 실제 AWS에서 허용 13·거부 10을 기대대로 하는지 확인(스냅샷 삭제는 DryRun, IAM 쓰기는 없는 이름 대상). 서울 11-19 원본 스크립트가 저장소에 없어 결과표를 보고 다시 구현했다. 시험 `tests/test_l2_policy_check.py`(AWS 호출 없음) → `results/l2_policy_check.md` |
 | `aws_session.py` | **리전·세션 생성(실제 AWS 스크립트 공통)**: 리전은 설정(`SERVER_GUARD_REGION`, 기본 서울), 시험 역할은 **MFA로 역할 맡기**(임시 자격 최대 1시간), 키·MFA 코드는 읽거나 저장하거나 출력하지 않음, 역할 맡기는 **소유자 승인 표시 없이는 MFA 코드를 묻기 전에 중단**. 시험 `tests/test_aws_session.py`(가짜 STS, AWS 호출 없음) |
 | `a2a_aws.py` | **A2A + 실제 AWS 복원 작업**: 작업 상태를 볼륨 태그에서 읽는 서비스, 재시작 비교 → `results/a2a_aws.md` (`lg_cns` 환경, boto3는 별도 경로) |
@@ -41,7 +41,7 @@
 
 ## 실행
 
-> **2026-11-25(수)부터 이 폴더(`code/server_guard`)가 작업 위치다**(기획 저장소 안, [코드 협업 가이드](../../docs/process/guides/코드-협업-가이드-20261125.md)). 학습 저장소의 원본 폴더는 더 이상 고치지 않는다.
+> **2026-11-25(수)부터 이 폴더(`code/server_guard`)가 작업 위치다**(기획 저장소 안, [코드 협업 가이드](../../docs/05_execution/guides/코드-협업-가이드-20261125.md)). 학습 저장소의 원본 폴더는 더 이상 고치지 않는다.
 
 ```bash
 cd code/server_guard
@@ -68,7 +68,7 @@ export SERVER_GUARD_ALLOW_REAL_AWS=1                     # 소유자의 명시 �
 PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코드 6자리를 입력하라고 묻는다(화면에 안 보임). 가상환경(python3 -m venv .venv · source .venv/bin/activate · pip install -r requirements.txt)이 먼저 필요하다
 ```
 
-- **한 번에 실행**: `cp l2_env.example.sh l2_env.sh`(ACCT 수정) → `source l2_env.sh` → `PYTHONPATH=src python -m server_guard.l2_run_all --approve --encrypted`(MFA 코드 한 번). 설정법·문제 해결은 [L2 실행기 설정 가이드](../../docs/process/guides/L2-실행기-설정-가이드-20261126.md).
+- **한 번에 실행**: `cp l2_env.example.sh l2_env.sh`(ACCT 수정) → `source l2_env.sh` → `PYTHONPATH=src python -m server_guard.l2_run_all --approve --encrypted`(MFA 코드 한 번). 설정법·문제 해결은 [L2 실행기 설정 가이드](../../docs/05_execution/guides/L2-실행기-설정-가이드-20261126.md).
 - **시험 순서(제안)**: ① `l2_survey`(읽기, 2026-11-26(목) 시드니 성공) → ② `python -m server_guard.l2_policy_check`(정책 23건, 읽기·DryRun·거부 시도 중심. **정상 정책에서는 변경 없음**, `CreateUser`가 잘못 허용돼 있으면 임시 IAM 사용자 `sg-policy-probe-user-<16자리>`를 만들고 바로 지운다. 도중에 강제 종료됐다면 IAM 콘솔에서 이 이름 형식의 사용자가 남았는지 확인해 직접 삭제한다) → ③ `python -m server_guard.l2_demo --encrypted`(시험 볼륨 1개를 **암호화해서** 만들고 백업·복원 검사·승인·게이트·삭제까지, 실제 변경) → ④ `l2_leftovers`·`l2_idle`. 각 단계는 소유자의 명시 승인 뒤에 한다.
 - MFA 코드는 환경 변수·파일·인자로 받지 않고 실행할 때 사람이 입력한다. 임시 자격은 1시간 안에 만료되며, 긴 시험은 시작 전에 남은 시간을 확인한다.
 - `a2a_aws.py`의 복원 원본은 계정마다 다르므로 `SERVER_GUARD_SNAPSHOT_ID`로 바꾼다(형식 `snap-<16진수>`, 기본값은 서울 계정의 이전 시험 스냅샷).
