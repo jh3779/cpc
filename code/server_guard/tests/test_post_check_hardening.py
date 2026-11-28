@@ -118,3 +118,26 @@ def test_a_requested_public_ip_that_is_not_attached_is_a_deviation(cloud, monkey
     got = Instance(id="i-1", tags=dict(TAGS), created_at=datetime.now(timezone.utc), instance_type="t3.micro", public_ip=False)
     monkeypatch.setattr(cloud, "get", lambda rid: got)
     assert any(d.startswith("public_ip_missing") for d in _post_check(cloud, s, "i-1"))
+
+
+# ---- 어댑터가 태그를 읽지 않는 종류(로그 그룹·함수)는 필수 태그 대조에서 '없음'으로 오판하면 안 된다 ----
+def test_a_log_group_created_by_the_adapter_passes_the_recheck_although_the_adapter_does_not_read_its_tags(cloud):
+    """웹 화면 모의 실행에서 드러난 결함: L1 어댑터는 로그 그룹 태그를 읽지 않아(`tags={}`) 필수 태그 대조가 `tag_missing`으로 이탈 처리했다."""
+    s = ResourceSpec("log_group", "/sg/web-demo-run0001/app", dict(TAGS), {"retention_days": 14})
+    rid = cloud.create(s)
+    assert cloud.get(rid).tags == {}                                                       # 전제: 어댑터는 로그 그룹 태그를 읽지 않는다
+    assert _post_check(cloud, s, rid) == []
+
+
+def test_a_function_whose_tags_the_adapter_does_not_read_is_not_reported_as_missing_tags(cloud, monkeypatch):
+    from server_guard.model import Function
+    s = ResourceSpec("function", "sg-demo-fn", dict(TAGS), {})
+    monkeypatch.setattr(cloud, "get", lambda rid: Function(id="sg-demo-fn", tags={}, created_at=datetime.now(timezone.utc), role_id=None))
+    assert _post_check(cloud, s, "sg-demo-fn") == []
+
+
+def test_kinds_whose_tags_are_read_still_report_missing_tags(cloud):
+    """대조 대상을 줄인 것이 읽을 수 있는 종류의 검사까지 약하게 만들지 않는다."""
+    s = make_role(cloud)
+    cloud.iam.untag_role(RoleName=ROLE, TagKeys=["owner"])
+    assert any(d.startswith("tag_missing:owner") for d in _post_check(cloud, s, ROLE))
