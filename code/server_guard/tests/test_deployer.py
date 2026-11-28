@@ -180,7 +180,7 @@ def test_a_non_dict_design_is_rejected_without_an_exception(world: World):
 
 
 def test_an_unhashable_profile_value_means_no_request_is_made(world: World):
-    res = prepare_deployment({"project": "todo-app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(),
+    res = prepare_deployment({"project": "todo-app", "kind": "web_app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(),
                              now=world.clock.now(), owner="a", purpose="p")
     assert not res.ok and res.code == "digest_uncomputable" and res.deployment is None
 
@@ -412,7 +412,7 @@ def test_the_real_adapter_reads_imds_from_the_instance_metadata_options(moto_wor
 def test_a_digest_that_cannot_be_computed_is_audited_as_a_rejection_not_as_a_good_design(world: World):
     """자동 리뷰: 지문을 못 만든 요청이 감사 기록에는 design_ok로 남던 문제."""
     audit = AuditLog(world.clock.now)
-    res = prepare_deployment({"project": "todo-app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(), now=world.clock.now(),
+    res = prepare_deployment({"project": "todo-app", "kind": "web_app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(), now=world.clock.now(),
                              owner="a", purpose="p", audit=audit)
     assert not res.ok and res.code == "digest_uncomputable"
     e = audit.entries[-1]

@@ -60,6 +60,16 @@ ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
 MAX_DESIGN_RESOURCES = 5            # 설계서의 자원 수 상한(코드가 덧붙이는 접속용 자원은 따로 계산) 🟡 — 변환기와 게이트가 같은 값을 쓴다
 
 
+# 분석이 종류를 **알아낸** 경우만 계획을 만든다(#59 B-2). `unknown`·없음·허용값 밖은 확인할 수 없으므로 허용하지 않는다. `static_site`는 막지 않는다(S0 A2).
+PROFILE_KINDS_RESOLVED = frozenset({"web_app", "function", "static_site"})
+
+
+def profile_kind_resolved(profile: Any) -> bool:
+    """분석 결과의 `kind`가 알려진 종류인가. 설계 변환기와 게이트가 **같은 함수**를 쓴다(한쪽만 고쳐 어긋나지 않게)."""
+    kind = profile_get(profile, "kind")
+    return isinstance(kind, str) and kind in PROFILE_KINDS_RESOLVED
+
+
 def profile_get(obj: Any, *path: str) -> Any:
     """분석 결과(ProjectProfile 또는 같은 모양의 딕셔너리)에서 값을 읽는다. 없으면 None. 분석기 구현에 묶이지 않도록 속성·키를 모두 받는다."""
     for key in path:
@@ -492,6 +502,8 @@ def _evaluate_on_snapshot(
         pname = profile_get(profile, "project")
         if not isinstance(pname, str) or not pname or profile_get(design, "project") != pname or plan.project != slug(pname):
             return _deny("project_mismatch", "project_mismatch")
+        if not profile_kind_resolved(profile):                         # 분석이 종류를 모르면(unknown·없음) 계획을 만들지 않는다 — 변환기의 `profile_kind_unresolved`를 게이트도 다시 검사(변환을 거치지 않고 직접 넘겨도 막힌다)
+            return _deny("profile_kind_unresolved", "profile_kind_unresolved")
     digest_denial = _check_digest(approval, plan, profile, design)     # 승인은 계획 ID **와** 내용 지문에 묶인다(둘 다 맞아야 함)
     if digest_denial is not None:
         return digest_denial
