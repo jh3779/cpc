@@ -108,8 +108,8 @@ def fetch_attached_policy(iam: Any, role: str, name: str) -> Attachment | dict[s
         return Attachment("unreadable", [f"적용된 정책을 읽지 못했다({code}) — iam:GetRolePolicy 권한을 받거나 계정 관리자의 get-role-policy 결과 파일(--attached-policy-file)로 비교한다"], "get_role_policy")
 
 
-def _other_inline_policies(iam: Any, role: str, name: str) -> list[str] | Attachment:
-    """역할에 붙은 인라인 정책 이름 중 `name`이 아닌 것(모든 페이지). 읽지 못하면 `Attachment(unreadable)` — 있는지 없는지 모르는 채로 통과시키지 않는다."""
+def _inline_policy_names(iam: Any, role: str, name: str) -> list[str] | Attachment:
+    """역할에 붙은 인라인 정책 이름 전부(모든 페이지). 읽지 못하면 `Attachment(unreadable)` — 있는지 없는지 모르는 채로 통과시키지 않는다."""
     names: list[str] = []
     marker: str | None = None
     try:
@@ -117,7 +117,7 @@ def _other_inline_policies(iam: Any, role: str, name: str) -> list[str] | Attach
             resp = iam.list_role_policies(RoleName=role, **({"Marker": marker} if marker else {}))
             names += list(resp.get("PolicyNames", []))
             if not resp.get("IsTruncated"):
-                return sorted(n for n in names if n != name) + ([] if name in names else [f"(승인한 정책 {name}이 목록에 없다)"])
+                return names
             marker = resp.get("Marker")
             if not marker:
                 break
@@ -125,6 +125,20 @@ def _other_inline_policies(iam: Any, role: str, name: str) -> list[str] | Attach
         code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else type(exc).__name__
         return Attachment("unreadable", [f"역할에 다른 인라인 정책이 있는지 읽지 못했다({code}) — iam:ListRolePolicies 권한을 받거나, 계정 관리자가 list-role-policies 결과가 정책 하나({name})뿐임을 확인한다"], "get_role_policy")
     return Attachment("unreadable", ["인라인 정책 목록을 끝까지 읽지 못했다(다음 쪽 표시 없음)"], "get_role_policy")
+
+
+def _inline_problems(names: list[str], name: str) -> list[str]:
+    """인라인 정책 이름 목록이 **승인한 정책 하나뿐**인지 본다(직접 조회와 관리자 제공 목록이 같은 판정을 쓴다, 자동 리뷰 #64 6차).
+    승인한 정책이 없거나(비었거나 다른 이름뿐) 둘 이상이거나 다른 정책이 함께 있으면 문제다."""
+    out: list[str] = []
+    if name not in names:
+        out.append(f"승인한 정책 {name}이 역할의 인라인 정책 목록에 없다(목록: {sorted(names)})")
+    elif names.count(name) > 1:
+        out.append(f"승인한 정책 {name}이 목록에 {names.count(name)}번 나온다 — 정책 하나뿐이어야 한다")
+    extra = sorted(n for n in names if n != name)
+    if extra:
+        out.append(f"다른 인라인 정책이 함께 연결되어 있다: {extra}")
+    return out
 
 
 def _attached_managed_policies(iam: Any, role: str) -> list[str] | Attachment:
@@ -178,9 +192,8 @@ def check_attachment(local: dict[str, Any], *, iam: Any | None = None, file: str
             if not (inline_file and managed_file):                  # 본문만으로는 다른 정책이 함께 붙어 있는지 모른다 — 세 결과가 모두 있어야 성공한다(자동 리뷰 #64 5차)
                 miss = [n for n, f in (("list-role-policies", inline_file), ("list-attached-role-policies", managed_file)) if not f]
                 return Attachment("unreadable", [f"관리자 제공 방식은 get-role-policy 결과 외에 {', '.join(miss)} 결과 파일도 필요하다(--inline-policies-file·--managed-policies-file) — 다른 인라인·관리형 정책이 함께 붙어 있으면 허용이 합쳐진다"], "file")
-            extra = [n for n in _read_admin_list(inline_file, "PolicyNames") if n != name]
             managed = [p.get("PolicyName") or p.get("PolicyArn", "?") for p in _read_admin_list(managed_file, "AttachedPolicies")]
-            problems = ([f"다른 인라인 정책이 함께 연결되어 있다: {sorted(extra)}"] if extra else []) + ([f"관리형 정책이 연결되어 있다: {sorted(managed)}"] if managed else [])
+            problems = _inline_problems(_read_admin_list(inline_file, "PolicyNames"), name) + ([f"관리형 정책이 연결되어 있다: {sorted(managed)}"] if managed else [])
             return Attachment("different", problems, "file") if problems else body
         except ValueError as exc:                                     # 우리가 만든 사유 문장(비밀값 없음) 또는 JSON 오류
             return Attachment("unreadable", [f"파일을 쓸 수 없다: {exc}"], "file")
@@ -190,14 +203,14 @@ def check_attachment(local: dict[str, Any], *, iam: Any | None = None, file: str
     if isinstance(got, Attachment):
         return got
     result = compare_policies(local, got, "get_role_policy")
-    extra = _other_inline_policies(iam, role, name)
-    if isinstance(extra, Attachment):                             # 목록을 읽지 못했다 — 다른 정책이 있는지 모르니 합격으로 넘기지 않는다
-        return extra
+    names = _inline_policy_names(iam, role, name)
+    if isinstance(names, Attachment):                             # 목록을 읽지 못했다 — 다른 정책이 있는지 모르니 합격으로 넘기지 않는다
+        return names
     managed = _attached_managed_policies(iam, role)
     if isinstance(managed, Attachment):                           # 관리형 정책 목록도 마찬가지다(자동 리뷰 #64 5차)
         return managed
-    problems = ([f"다른 인라인 정책이 함께 연결되어 있다: {extra}"] if extra else []) + ([f"관리형 정책이 연결되어 있다: {managed}"] if managed else [])
-    if problems:                                                  # 본문이 같아도 인라인·관리형 정책이 더 붙어 있으면 허용이 합쳐진다
+    problems = _inline_problems(names, name) + ([f"관리형 정책이 연결되어 있다: {managed}"] if managed else [])
+    if problems:                                                  # 본문이 같아도 인라인·관리형 정책이 더 붙어 있거나 승인 정책이 없으면 합격이 아니다
         return Attachment("different", [*result.detail, *problems], "get_role_policy")
     return result
 
@@ -265,6 +278,11 @@ def report_markdown(outcomes: list[Outcome], *, started: datetime, title: str | 
         "한계: 보안 그룹 아웃바운드 포트(443)와 역할 신뢰 정책의 주체는 IAM 조건 키가 없어 이 표가 다루지 않는다(게이트·생성 뒤 재확인의 몫).", ""])
 
 
+def exit_code(bad: list[Any], attachment: Attachment | None) -> int:
+    """사례가 하나라도 어긋나거나, 적용된 정책 동일성이 합격이 아니면(다름·확인 불가) 실패 종료 코드다."""
+    return 0 if not bad and (attachment is None or attachment.ok) else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="시작용 IAM 정책을 정책 시뮬레이터로 검증(읽기 전용, 소유자 승인 뒤에만)")
     ap.add_argument("--approve", action="store_true", help=f"{ENV_ALLOW_START}=1과 같은 승인 표시")
@@ -306,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         print(mask(f"적용된 정책과의 동일성: {attachment.status} (출처 {attachment.source})"))
         for d in attachment.detail:
             print(mask(f"  {d}"))
-    return 0 if not bad and (attachment is None or attachment.ok) else 1
+    return exit_code(bad, attachment)
 
 
 if __name__ == "__main__":

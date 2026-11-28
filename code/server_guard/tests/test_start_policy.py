@@ -561,3 +561,33 @@ def test_the_admin_file_method_needs_all_three_results_and_checks_the_two_lists(
     shape = tmp_path / "shape.json"
     shape.write_text(json.dumps({"unexpected": []}), encoding="utf-8")
     assert check_attachment(POLICY, file=str(body), inline_file=str(shape), managed_file=managed_ok).status == "unreadable"
+
+
+def test_the_admin_file_method_is_not_a_pass_when_the_approved_policy_is_missing_from_the_role_list(tmp_path):
+    """자동 리뷰 #64 6차: 관리자가 예전에 받은 정상 `get-role-policy` 파일과, 정책이 지워진 뒤 받은 `PolicyNames=[]` 목록을 함께 주면 '다른 정책 없음'으로만 읽혀 합격했다.
+    승인한 정책이 목록에 **정확히 하나** 있어야 한다."""
+    from server_guard.l2_start_policy_check import check_attachment
+    body = tmp_path / "body.json"
+    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    _, managed_ok = _admin_lists(tmp_path)
+    for names in ([], ["sg-start-testPolicy"]):                                                    # 승인한 정책이 없다(비었거나 다른 이름뿐)
+        sub = tmp_path / f"n{len(names)}"
+        sub.mkdir()
+        inline_f, _ = _admin_lists(sub, inline=tuple(names))
+        a = check_attachment(POLICY, file=str(body), inline_file=inline_f, managed_file=managed_ok)
+        assert a.status == "different" and not a.ok and any("sg-start-v02" in d and "없다" in d for d in a.detail), (names, a)
+    sub = tmp_path / "dup"
+    sub.mkdir()
+    inline_f, _ = _admin_lists(sub, inline=("sg-start-v02", "sg-start-v02"))                       # 같은 이름이 두 번 — 정확히 하나가 아니다
+    assert not check_attachment(POLICY, file=str(body), inline_file=inline_f, managed_file=managed_ok).ok
+
+
+def test_the_exit_code_fails_when_the_approved_policy_is_missing_even_if_every_case_matches(tmp_path):
+    from server_guard.l2_start_policy_check import check_attachment, exit_code
+    body = tmp_path / "body.json"
+    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    inline_f, managed_f = _admin_lists(tmp_path, inline=())                                       # 정책이 지워진 뒤 받은 빈 목록
+    assert exit_code([], check_attachment(POLICY, file=str(body), inline_file=inline_f, managed_file=managed_f)) == 1
+    inline_ok, managed_ok = _admin_lists(tmp_path / "ok" if (tmp_path / "ok").mkdir() is None else tmp_path)
+    assert exit_code([], check_attachment(POLICY, file=str(body), inline_file=inline_ok, managed_file=managed_ok)) == 0
+    assert exit_code(["어긋난 사례"], None) == 1
