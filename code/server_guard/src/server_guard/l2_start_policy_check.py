@@ -127,6 +127,35 @@ def _other_inline_policies(iam: Any, role: str, name: str) -> list[str] | Attach
     return Attachment("unreadable", ["인라인 정책 목록을 끝까지 읽지 못했다(다음 쪽 표시 없음)"], "get_role_policy")
 
 
+def _attached_managed_policies(iam: Any, role: str) -> list[str] | Attachment:
+    """역할에 붙은 관리형 정책 이름(모든 페이지). 있으면 허용이 합쳐지므로 시작용 역할에는 없어야 한다. 읽지 못하면 `Attachment(unreadable)` — 모른 채로 통과시키지 않는다."""
+    names: list[str] = []
+    marker: str | None = None
+    try:
+        for _ in range(50):
+            resp = iam.list_attached_role_policies(RoleName=role, **({"Marker": marker} if marker else {}))
+            names += [p.get("PolicyName") or p.get("PolicyArn", "?") for p in resp.get("AttachedPolicies", [])]
+            if not resp.get("IsTruncated"):
+                return sorted(names)
+            marker = resp.get("Marker")
+            if not marker:
+                break
+    except (ClientError, BotoCoreError) as exc:
+        code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else type(exc).__name__
+        return Attachment("unreadable", [f"역할에 관리형 정책이 붙어 있는지 읽지 못했다({code}) — iam:ListAttachedRolePolicies 권한을 받거나, 계정 관리자가 list-attached-role-policies 결과가 비어 있음을 확인한다"], "get_role_policy")
+    return Attachment("unreadable", ["관리형 정책 목록을 끝까지 읽지 못했다(다음 쪽 표시 없음)"], "get_role_policy")
+
+
+def _read_admin_list(path: str, key: str) -> list[Any]:
+    """관리자가 받은 `list-role-policies`·`list-attached-role-policies` 결과 파일에서 `key`의 목록을 읽는다. 모양이 다르거나 잘린 결과면 ValueError."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get(key), list):
+        raise ValueError(f"{Path(path).name}: `{key}` 목록이 있는 CLI 결과 전체가 아니다")
+    if data.get("IsTruncated"):
+        raise ValueError(f"{Path(path).name}: 결과가 잘렸다(IsTruncated) — 전체를 받아 다시 준다")
+    return data[key]
+
+
 def _from_admin_file(text: str, role: str, name: str) -> dict[str, Any]:
     """관리자가 준 `get-role-policy` 결과 파일. 정책 문서만 있는 파일은 어느 역할·정책의 것인지 알 수 없어 받지 않는다."""
     data = json.loads(text)
@@ -137,13 +166,22 @@ def _from_admin_file(text: str, role: str, name: str) -> dict[str, Any]:
     return _as_policy(data["PolicyDocument"])
 
 
-def check_attachment(local: dict[str, Any], *, iam: Any | None = None, file: str | None = None, role: str = APPROVED_START_ROLE_NAME, name: str = START_POLICY_NAME,
-                     local_path: str | Path | None = None) -> Attachment:
+def check_attachment(local: dict[str, Any], *, iam: Any | None = None, file: str | None = None, inline_file: str | None = None, managed_file: str | None = None,
+                     role: str = APPROVED_START_ROLE_NAME, name: str = START_POLICY_NAME, local_path: str | Path | None = None) -> Attachment:
     if file:
         try:
             if local_path is not None and Path(file).resolve() == Path(local_path).resolve():
                 raise ValueError("비교할 파일이 저장소 정책 파일 자체다 — 자기 자신과 비교하면 아무것도 확인되지 않는다")
-            return compare_policies(local, _from_admin_file(Path(file).read_text(encoding="utf-8"), role, name), "file")
+            body = compare_policies(local, _from_admin_file(Path(file).read_text(encoding="utf-8"), role, name), "file")
+            if not body.ok:
+                return body
+            if not (inline_file and managed_file):                  # 본문만으로는 다른 정책이 함께 붙어 있는지 모른다 — 세 결과가 모두 있어야 성공한다(자동 리뷰 #64 5차)
+                miss = [n for n, f in (("list-role-policies", inline_file), ("list-attached-role-policies", managed_file)) if not f]
+                return Attachment("unreadable", [f"관리자 제공 방식은 get-role-policy 결과 외에 {', '.join(miss)} 결과 파일도 필요하다(--inline-policies-file·--managed-policies-file) — 다른 인라인·관리형 정책이 함께 붙어 있으면 허용이 합쳐진다"], "file")
+            extra = [n for n in _read_admin_list(inline_file, "PolicyNames") if n != name]
+            managed = [p.get("PolicyName") or p.get("PolicyArn", "?") for p in _read_admin_list(managed_file, "AttachedPolicies")]
+            problems = ([f"다른 인라인 정책이 함께 연결되어 있다: {sorted(extra)}"] if extra else []) + ([f"관리형 정책이 연결되어 있다: {sorted(managed)}"] if managed else [])
+            return Attachment("different", problems, "file") if problems else body
         except ValueError as exc:                                     # 우리가 만든 사유 문장(비밀값 없음) 또는 JSON 오류
             return Attachment("unreadable", [f"파일을 쓸 수 없다: {exc}"], "file")
         except OSError as exc:
@@ -155,8 +193,12 @@ def check_attachment(local: dict[str, Any], *, iam: Any | None = None, file: str
     extra = _other_inline_policies(iam, role, name)
     if isinstance(extra, Attachment):                             # 목록을 읽지 못했다 — 다른 정책이 있는지 모르니 합격으로 넘기지 않는다
         return extra
-    if extra:                                                     # 본문이 같아도 다른 인라인 정책이 함께 붙어 있으면 허용이 합쳐진다(리뷰 #64 재검토 권고)
-        return Attachment("different", [*result.detail, f"다른 인라인 정책이 함께 연결되어 있다: {extra}"], "get_role_policy")
+    managed = _attached_managed_policies(iam, role)
+    if isinstance(managed, Attachment):                           # 관리형 정책 목록도 마찬가지다(자동 리뷰 #64 5차)
+        return managed
+    problems = ([f"다른 인라인 정책이 함께 연결되어 있다: {extra}"] if extra else []) + ([f"관리형 정책이 연결되어 있다: {managed}"] if managed else [])
+    if problems:                                                  # 본문이 같아도 인라인·관리형 정책이 더 붙어 있으면 허용이 합쳐진다
+        return Attachment("different", [*result.detail, *problems], "get_role_policy")
     return result
 
 
@@ -212,7 +254,7 @@ def report_markdown(outcomes: list[Outcome], *, started: datetime, title: str | 
     att_lines: list[str] = []
     if attachment is not None:
         label = {"same": "일치 ✅", "different": "다름 ❌", "unreadable": "확인하지 못함 ⬜(합격 아님)"}[attachment.status]
-        snap = ["- 출처는 **관리자가 제공한 `get-role-policy` 결과(스냅샷)** 이다 — 받은 시점 이후에 정책이 바뀌었는지, **다른 인라인 정책이 함께 붙어 있는지**는 확인하지 못했다 ⬜ — 관리자가 `aws iam list-role-policies` 결과가 정책 하나뿐임을 따로 확인한다"] if attachment.source == "file" else []
+        snap = ["- 출처는 **관리자가 제공한 `get-role-policy` 결과(스냅샷)** 이다 — 받은 시점 이후에 정책이 바뀌었는지는 확인하지 못했다 ⬜ — 다른 인라인·관리형 정책이 함께 붙어 있는지도 관리자가 준 `list-role-policies`·`list-attached-role-policies` 결과 파일(그 시점의 스냅샷)로만 확인했다"] if attachment.source == "file" else []
         att_lines = ["", f"**적용된 정책과의 동일성(`{START_POLICY_NAME}` @ `{APPROVED_START_ROLE_NAME}`, 출처 {attachment.source}): {label}**", *snap, *[f"- {d}" for d in attachment.detail], ""]
     rows = [f"| {o.case.id} | `{o.case.action}` | {o.case.expect} | {o.decision} | {'✅' if o.ok else '❌'} | {o.case.note} |" for o in outcomes]
     return "\n".join([
@@ -231,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--policy", default=None, help="정책 파일(기본: --set에 맞는 파일)")
     ap.add_argument("--attached-policy-file", default=None,
                     help="계정 관리자가 `aws iam get-role-policy`로 받은 결과 전체(RoleName·PolicyName·PolicyDocument) 파일 — iam:GetRolePolicy 권한이 없을 때 쓴다(--set start). 스냅샷 기준으로 표시된다")
+    ap.add_argument("--inline-policies-file", default=None, help="관리자가 `aws iam list-role-policies --role-name sg-start-test`로 받은 결과 파일(--attached-policy-file과 함께 필요)")
+    ap.add_argument("--managed-policies-file", default=None, help="관리자가 `aws iam list-attached-role-policies --role-name sg-start-test`로 받은 결과 파일(--attached-policy-file과 함께 필요)")
     args = ap.parse_args(argv)
     if not (args.approve or os.environ.get(ENV_ALLOW_START) == "1"):
         raise RealCallNotApproved(f"실제 AWS(읽기 전용 정책 계산) 호출이다 — 소유자의 명시 승인 뒤 {ENV_ALLOW_START}=1(또는 --approve)로 실행한다")
@@ -248,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SessionConfigError("호출자 계정이 승인한 시험 계정과 다르다 — 프로파일 설정을 확인한다")
     started = datetime.now(timezone.utc)
     outcomes = run_cases(make_simulator(session.client("iam"), policy), cases)
-    attachment = None if args.set == "v03" else check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file,
+    attachment = None if args.set == "v03" else check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
                                                                 local_path=args.policy or DEFAULT_POLICY)   # v03은 관리형 정책이라 이번 범위 밖(⬜)
     out = Path("results")
     out.mkdir(exist_ok=True)

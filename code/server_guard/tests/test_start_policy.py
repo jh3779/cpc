@@ -318,9 +318,19 @@ def test_dropping_the_session_owner_condition_is_caught_by_the_termination_cases
 
 # ---------- 자동 리뷰 #64: 시뮬레이터는 저장소 JSON을 계산할 뿐이라, 역할에 실제로 붙은 정책과의 동일성을 따로 본다 ----------
 class _FakeIam:
-    def __init__(self, doc=None, error=None, names=None, list_error=None):
+    def __init__(self, doc=None, error=None, names=None, list_error=None, managed=None, managed_error=None, managed_pages=None):
         self.doc, self.error, self.calls = doc, error, []
         self.names, self.list_error = (["sg-start-v02"] if names is None else names), list_error
+        self.managed, self.managed_error, self.managed_pages = (managed or []), managed_error, managed_pages
+
+    def list_attached_role_policies(self, RoleName, Marker=None):
+        if self.managed_error:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": self.managed_error, "Message": "x"}}, "ListAttachedRolePolicies")
+        if self.managed_pages is not None:                                              # 쪽 나눔 흉내: [(정책들, 다음 쪽 표시 또는 None, 잘렸나)]
+            items, marker, truncated = self.managed_pages[0 if Marker is None else int(Marker)]
+            return {"AttachedPolicies": [{"PolicyName": n, "PolicyArn": f"arn:aws:iam::aws:policy/{n}"} for n in items], "IsTruncated": truncated, **({"Marker": marker} if marker else {})}
+        return {"AttachedPolicies": [{"PolicyName": n, "PolicyArn": f"arn:aws:iam::aws:policy/{n}"} for n in self.managed], "IsTruncated": False}
 
     def list_role_policies(self, RoleName, Marker=None):
         if self.list_error:
@@ -392,6 +402,14 @@ def test_when_the_attached_policy_cannot_be_read_it_is_unverified_and_not_a_pass
     assert "합격 아님 ❌" in text and "확인하지 못함" in text
 
 
+def _admin_lists(tmp_path, inline=("sg-start-v02",), managed=()):
+    """계정 관리자가 `aws iam list-role-policies`·`list-attached-role-policies`로 받은 결과 파일 두 개."""
+    a, b = tmp_path / "inline.json", tmp_path / "managed.json"
+    a.write_text(json.dumps({"PolicyNames": list(inline)}), encoding="utf-8")
+    b.write_text(json.dumps({"AttachedPolicies": [{"PolicyName": n, "PolicyArn": f"arn:aws:iam::aws:policy/{n}"} for n in managed]}), encoding="utf-8")
+    return str(a), str(b)
+
+
 def test_an_admin_exported_get_role_policy_result_can_be_compared_and_is_labeled_a_snapshot(tmp_path):
     from datetime import datetime, timezone
     from urllib.parse import quote
@@ -400,10 +418,11 @@ def test_an_admin_exported_get_role_policy_result_can_be_compared_and_is_labeled
     cli.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
     encoded = tmp_path / "enc.json"
     encoded.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": quote(json.dumps(POLICY))}), encoding="utf-8")   # URL 인코딩된 문서
+    inline_f, managed_f = _admin_lists(tmp_path)
     for f in (cli, encoded):
-        a = check_attachment(POLICY, file=str(f))
+        a = check_attachment(POLICY, file=str(f), inline_file=inline_f, managed_file=managed_f)
         assert a.ok and a.source == "file", f.name
-    text = report_markdown(run_cases(_fake_simulator(POLICY)), started=datetime.now(timezone.utc), attachment=check_attachment(POLICY, file=str(cli)))
+    text = report_markdown(run_cases(_fake_simulator(POLICY)), started=datetime.now(timezone.utc), attachment=check_attachment(POLICY, file=str(cli), inline_file=inline_f, managed_file=managed_f))
     assert "스냅샷" in text and "확인하지 못했다 ⬜" in text                              # 직접 읽은 것이 아니라 관리자 제공 스냅샷임을 결과에 남긴다
 
 
@@ -487,3 +506,58 @@ def test_the_replacement_guide_removes_the_old_policy_before_attaching_the_new_o
     assert section.index("delete-role-policy") < section.index("put-role-policy --role-name $ROLE --policy-name sg-start-v02")   # 떼고 → 붙인다
     assert "sg-start-testPolicy" in section and "백업" in section and "list-role-policies" in section and "복구" in section
     assert "sg-start-v01" not in guide.split("**2-2-1.")[1].split("**2-3.")[0].replace("`sg-start-v01`이 아니다", "")             # 실제 이름이 아닌 옛 가정 이름을 명령에 쓰지 않는다
+
+
+# ---------- 자동 리뷰 #64(5차): 역할에 붙은 **관리형 정책**도 허용을 합친다 — 인라인 정책만 보면 추가 관리형 정책이 있어도 합격한다 ----
+def _same_doc():
+    return json.loads(json.dumps(POLICY))
+
+
+def test_an_extra_managed_policy_next_to_the_approved_inline_policy_is_not_a_pass():
+    from server_guard.l2_start_policy_check import check_attachment
+    a = check_attachment(POLICY, iam=_FakeIam(doc=_same_doc(), managed=["AmazonRDSFullAccess"]))
+    assert not a.ok and a.status == "different" and any("AmazonRDSFullAccess" in d and "관리형" in d for d in a.detail), a
+
+
+def test_managed_policies_on_a_later_page_are_not_missed():
+    from server_guard.l2_start_policy_check import check_attachment
+    a = check_attachment(POLICY, iam=_FakeIam(doc=_same_doc(), managed_pages=[([], "1", True), (["AdministratorAccess"], None, False)]))
+    assert not a.ok and any("AdministratorAccess" in d for d in a.detail), a
+
+
+def test_a_truncated_managed_policy_list_without_a_next_page_marker_is_unverified():
+    from server_guard.l2_start_policy_check import check_attachment
+    a = check_attachment(POLICY, iam=_FakeIam(doc=_same_doc(), managed_pages=[([], None, True)]))
+    assert a.status == "unreadable" and not a.ok
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "Throttling"])
+def test_when_the_managed_policy_list_cannot_be_read_the_attachment_is_unverified(code):
+    from server_guard.l2_start_policy_check import check_attachment
+    a = check_attachment(POLICY, iam=_FakeIam(doc=_same_doc(), managed_error=code))
+    assert a.status == "unreadable" and not a.ok and "iam:ListAttachedRolePolicies" in a.detail[0] and code in a.detail[0]
+
+
+def test_a_clean_role_with_exactly_the_approved_inline_policy_and_no_managed_policy_passes():
+    from server_guard.l2_start_policy_check import check_attachment
+    assert check_attachment(POLICY, iam=_FakeIam(doc=_same_doc())).ok
+
+
+def test_the_admin_file_method_needs_all_three_results_and_checks_the_two_lists(tmp_path):
+    """관리자 제공 방식도 `get-role-policy`·`list-role-policies`·`list-attached-role-policies` 세 결과가 모두 있어야 성공한다(권고 반영)."""
+    from server_guard.l2_start_policy_check import check_attachment
+    body = tmp_path / "body.json"
+    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    inline_ok, managed_ok = _admin_lists(tmp_path)
+    missing = check_attachment(POLICY, file=str(body))                                             # 목록 두 개가 없다
+    assert missing.status == "unreadable" and "list-role-policies" in missing.detail[0] and "list-attached-role-policies" in missing.detail[0]
+    assert check_attachment(POLICY, file=str(body), inline_file=inline_ok).status == "unreadable"       # 하나만 있어도 부족하다
+    assert check_attachment(POLICY, file=str(body), inline_file=inline_ok, managed_file=managed_ok).ok
+    inline_bad, managed_bad = _admin_lists(tmp_path / "x" if (tmp_path / "x").mkdir() is None else tmp_path, inline=("sg-start-v02", "sg-start-testPolicy"), managed=("AmazonRDSFullAccess",))
+    a = check_attachment(POLICY, file=str(body), inline_file=inline_bad, managed_file=managed_ok)
+    assert a.status == "different" and any("sg-start-testPolicy" in d for d in a.detail)
+    b = check_attachment(POLICY, file=str(body), inline_file=inline_ok, managed_file=managed_bad)
+    assert b.status == "different" and any("AmazonRDSFullAccess" in d for d in b.detail)
+    shape = tmp_path / "shape.json"
+    shape.write_text(json.dumps({"unexpected": []}), encoding="utf-8")
+    assert check_attachment(POLICY, file=str(body), inline_file=str(shape), managed_file=managed_ok).status == "unreadable"
