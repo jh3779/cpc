@@ -30,6 +30,7 @@ class Instance(Resource):
     public_ip: bool | None = None          # None = 알 수 없음(읽지 못함). 템플릿이 만든 인스턴스는 False여야 한다
     image_id: str = ""
     security_group_ids: list[str] = field(default_factory=list)
+    imds: str | None = None                # IMDSv2 강제 여부: "required"(강제) / "optional"(IMDSv1 허용) / None = 알 수 없음(읽지 못함). 생성 뒤 재확인이 읽는다
 
     def __post_init__(self) -> None:
         self.kind = "instance"

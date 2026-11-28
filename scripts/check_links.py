@@ -19,6 +19,7 @@ ALLOW = ROOT / "scripts" / "link-allowlist.txt"
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FENCE = re.compile(r"```.*?```", re.S)
 INLINE = re.compile(r"`[^`\n]*`")
+INLINE_PATH = re.compile(r"`((?:\.{1,2}/)+[^\s`]+\.(?:md|json)|docs/[^\s`]+\.(?:md|json))`")      # 인라인 코드로 적은 **명시적 문서 경로**(`../x.md`·`docs/…/x.md`)만 본다. 폴더 약칭(`validity/`)은 보지 않는다
 
 
 def tracked_md() -> list[Path]:
@@ -38,6 +39,18 @@ def broken_links(md: Path) -> list[str]:
             continue
         if not (md.parent / path).resolve().exists():
             bad.append(target)
+    return bad
+
+
+def broken_inline_paths(md: Path) -> list[str]:
+    """인라인 코드로 적힌 명시적 문서 경로 중 **존재하지 않는 것**. 링크가 아니라 코드로 적은 경로는 링크 검사가 건너뛰어, 폴더를 옮긴 뒤 옛 경로가 남아도 CI가 못 잡았다."""
+    text = FENCE.sub("", md.read_text(encoding="utf-8"))
+    bad = []
+    for m in INLINE_PATH.finditer(text):
+        token = m.group(1).split("#", 1)[0]
+        base = ROOT if token.startswith("docs/") else md.parent
+        if not (base / token).resolve().exists():
+            bad.append(m.group(1))
     return bad
 
 
@@ -70,7 +83,7 @@ def main(argv: list[str]) -> int:
     for md in files:
         if md.suffix != ".md" or not md.exists():
             continue
-        for t in broken_links(md):
+        for t in broken_links(md) + broken_inline_paths(md):
             found.append(f"{md.relative_to(ROOT).as_posix()}|{t}")
     if "--write-allowlist" in flags:
         ALLOW.write_text("# 알려진 깨진 링크(학습 저장소 문서·코드 경로). 새로 깨진 링크는 실패한다. 파일|링크대상\n" + "\n".join(sorted(set(found))) + "\n", encoding="utf-8")

@@ -278,7 +278,7 @@ class FakeCloud:
             self._resources[iid] = Instance(id=iid, tags=dict(spec.tags), created_at=now, created_by="agent",
                                             volume_ids=vids, instance_type=str(p.get("instance_type", "t3.micro")),
                                             public_ip=bool(p.get("public_ip", False)), image_id=str(p.get("image_id", "")),
-                                            security_group_ids=[sg] if sg else [])
+                                            security_group_ids=[sg] if sg else [], imds="required")      # 실제 어댑터는 항상 IMDSv2를 강제해 만든다(boto3_cloud.create)
             for vid in vids:
                 vol = self._must(vid)
                 assert isinstance(vol, Volume)
