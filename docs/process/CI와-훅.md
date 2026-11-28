@@ -55,10 +55,56 @@ lefthook run pre-commit   # 저장하지 않고 검사만 해 보기
 |---|---|
 | **저장(commit) 직전** | ① `main`에서 바로 저장하려 하지 않는지, 작업 칸 이름이 규칙인지 ② 비밀번호 모양의 글자 ③ 고친 문서의 링크 |
 | **저장 메시지를 쓸 때** | 첫 줄이 비어 있지 않은지, **72자 이하**인지, `WIP`(작업 중)로 시작하지 않는지 |
-| **올리기(push) 직전** | 전체 비밀값 검사와 전체 링크 검사 |
+| **올리기(push) 직전** | 전체 비밀값 검사와 전체 링크 검사, 그리고 **`code/` 아래를 바꾼 push라면 코드 시험(pytest)** (2026-11-28(토) 추가, 아래 2-1) |
 
 - 실패하면 **고치는 방법이 화면에 나옵니다.** 의도한 깨진 링크는 `scripts/link-allowlist.txt`에 한 줄(`파일|링크`) 추가합니다. 지금 있는 10개는 학습 저장소 문서를 가리키던 것이라 이미 허용되어 있습니다.
 - 급하게 건너뛰기(권장하지 않음): `LEFTHOOK=0 git commit ...` — 어차피 GitHub 검사에서 다시 걸립니다.
+
+
+### 2-1. GitHub Actions 사용량이 모자랄 때 — 내 컴퓨터에서 같은 검사 돌리기 (임시 운영, 2026-11-28(토))
+이번 달 GitHub Actions 무료 사용량을 다 쓰면 `checks`·`pytest`가 돌지 않아 PR이 병합 필수 검사에서 멈춥니다. 그동안은 **각자 push 전에 같은 검사를 내 컴퓨터에서** 돌립니다.
+
+**한 번만 준비** (lefthook 설치는 위 2절, 시험용 파이썬은 아래)
+```bash
+cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && cd ../..
+lefthook install        # 이미 했다면 생략
+```
+- `code/server_guard/.venv`는 훅이 자동으로 찾습니다(추적하지 않는 폴더). 다른 곳에 만들었다면 `SG_PYTHON=/경로/python`으로 알려 주세요.
+
+**평소에는** 아무것도 안 해도 됩니다. `git push`를 하면 훅이 알아서 돕니다.
+- 문서만 바꾼 push → 비밀값·링크 검사만(몇 초)
+- `code/` 아래를 바꾼 push → 위에 더해 **코드 시험 전체**(약 1~2분, 실제 AWS·GCP는 부르지 않는 가짜 자격증명으로만)
+- 시험이 하나라도 실패하면 push가 멈추고 실패 내용이 화면에 나옵니다.
+
+**PR 올리기 전에 한 번에 확인**(CI와 같은 검사 + PR 본문에 붙일 한 줄):
+```bash
+bash scripts/local_ci.sh              # 문서 검사 + 코드 시험 전체
+bash scripts/local_ci.sh --docs-only  # 문서만 바꿨을 때(빠름)
+```
+마지막에 나오는 **"로컬 검증 … 코드 시험 N passed" 한 줄을 PR 본문에 붙여 주세요.** 리뷰어는 이 줄이 있는지, 본인 컴퓨터에서 의심되는 부분을 다시 돌려 볼 수 있는지 확인합니다.
+
+**건너뛰어야 한다면**: `SG_SKIP_TESTS=1 git push ...`(코드 시험만 건너뜀). 건너뛴 이유를 PR 본문에 적어 주세요. `LEFTHOOK=0`은 비밀값·링크 검사까지 끄므로 쓰지 마세요.
+
+**알아 둘 점**
+- 이 임시 운영 동안은 **자동 검사가 병합을 막아 주지 않습니다.** 사람(작성자·리뷰어)이 위 한 줄과 시험 결과를 확인하는 것이 유일한 방어선입니다.
+- 훅은 내 컴퓨터에서만 돕니다. 설치하지 않았거나 `--no-verify`로 건너뛰면 아무도 모릅니다 — PR 본문의 한 줄로 확인합니다.
+- Actions 사용량이 돌아오면(다음 달 초) 아래 복구 절차로 필수 검사를 되돌립니다. 훅은 그대로 둬도 됩니다.
+
+**소유자 전용: 필수 검사 임시 해제와 복구** (보호 규칙 변경은 소유자만. 해제 전 설정은 기록해 둡니다)
+```bash
+# 임시 해제 — 필수 검사 두 개만 빼고(승인 1명·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
+gh api repos/jh3779/server-guard/branches/main/protection > ~/protection-backup.json   # 해제 전 설정 보관
+gh api -X DELETE repos/jh3779/server-guard/branches/main/protection/required_status_checks
+gh workflow disable ci && gh workflow disable code-tests
+# 복구 — 필수 검사(checks·pytest)를 되돌리고 워크플로를 다시 켠다
+gh workflow enable ci && gh workflow enable code-tests
+gh api -X PUT repos/jh3779/server-guard/branches/main/protection --input - <<'JSON'
+{"required_status_checks":{"strict":false,"contexts":["checks","pytest"]},"enforce_admins":false,
+ "required_pull_request_reviews":{"required_approving_review_count":1,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
+ "restrictions":null,"required_linear_history":true,"required_conversation_resolution":true,"allow_force_pushes":false,"allow_deletions":false}
+JSON
+```
+- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 그대로 옮긴 것입니다. 복구 뒤 `gh api repos/jh3779/server-guard/branches/main/protection`으로 같은지 확인하세요.
 
 ## 3. 릴리스(발표용 스냅샷 남기기)
 이 저장소의 "완성품"은 **기획서와 근거 문서 묶음**입니다. 발표 직전에 **그 순간의 모습을 도장 찍어 보관**합니다.

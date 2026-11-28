@@ -28,3 +28,5 @@ pre-push:
       run: bash scripts/check_secrets.sh
     links-all:
       run: python3 scripts/check_links.py --all
+    code-tests:                       # GitHub Actions 사용량이 모자랄 때(2026-11-28(토) 임시 운영)를 위해 코드 시험도 push 전에 돌린다. code/ 아래를 바꾼 push만, 약 1~2분
+      run: bash scripts/run_code_tests.sh --if-code-changed
