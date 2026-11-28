@@ -1,0 +1,120 @@
+"""리뷰 #64(3-3) — 생성 뒤 재확인이 **실제로 읽은 값**을 승인된 구성과 대조하는지: 신뢰 정책 전체·인라인 정책·정책 목록 페이지·권한 경계·필수 태그·인스턴스 유형·공인 IP.
+확인할 수 없는 값은 정상으로 보지 않는다(`post_check_unavailable`). moto 안에서만 돈다 — 실제 AWS에서는 확인하지 않았다 ⬜."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from server_guard.model import Instance, ResourceSpec
+from server_guard.provision import SSM_POLICY_ARN, _post_check
+from test_boto3_access_resources import IamWithManagedPolicies, PROFILE, ROLE, SG, TAGS, spec  # noqa: F401
+from test_provision import moto_world  # noqa: F401
+
+BOUNDARY = "arn:aws:iam::123456789012:policy/sg-start-boundary"
+
+
+@pytest.fixture
+def cloud(moto_world):
+    moto_world.iam = IamWithManagedPolicies(moto_world.iam)
+    return moto_world
+
+
+def make_role(cloud):
+    s = spec("role", ROLE, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN])
+    cloud.create(s)
+    return s
+
+
+def trust(*statements):
+    return json.dumps({"Version": "2012-10-17", "Statement": list(statements)})
+
+
+EC2 = {"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}
+
+
+def test_a_clean_role_passes_the_recheck(cloud):
+    s = make_role(cloud)
+    assert _post_check(cloud, s, ROLE) == []
+
+
+def test_an_extra_aws_principal_in_the_trust_policy_is_a_deviation(cloud):
+    s = make_role(cloud)
+    cloud.iam.update_assume_role_policy(RoleName=ROLE, PolicyDocument=trust(EC2, {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::123456789012:root"}, "Action": "sts:AssumeRole"}))
+    assert any(d.startswith("trust_policy_clean_mismatch") for d in _post_check(cloud, s, ROLE))
+
+
+def test_a_trust_policy_condition_or_extra_action_is_a_deviation(cloud):
+    s = make_role(cloud)
+    cloud.iam.update_assume_role_policy(RoleName=ROLE, PolicyDocument=trust({**EC2, "Action": ["sts:AssumeRole", "sts:TagSession"]}))
+    assert any(d.startswith("trust_policy_clean_mismatch") for d in _post_check(cloud, s, ROLE))
+
+
+def test_an_unexpected_inline_policy_is_a_deviation(cloud):
+    s = make_role(cloud)
+    cloud.iam.put_role_policy(RoleName=ROLE, PolicyName="extra", PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:*", "Resource": "*"}]}))
+    assert any(d.startswith("inline_policies_mismatch") for d in _post_check(cloud, s, ROLE))
+
+
+def test_a_second_page_of_attached_policies_is_read(cloud):
+    s = make_role(cloud)
+    inner = cloud.iam
+
+    class Paged:
+        def __getattr__(self, n):
+            return getattr(inner, n)
+
+        def list_attached_role_policies(self, RoleName, Marker=None):
+            if Marker is None:
+                return {"AttachedPolicies": [{"PolicyName": "AmazonSSMManagedInstanceCore", "PolicyArn": SSM_POLICY_ARN}], "IsTruncated": True, "Marker": "m2"}
+            return {"AttachedPolicies": [{"PolicyName": "AdministratorAccess", "PolicyArn": "arn:aws:iam::aws:policy/AdministratorAccess"}], "IsTruncated": False}
+    cloud.iam = Paged()
+    assert any(d.startswith("managed_policy_arns_mismatch") for d in _post_check(cloud, s, ROLE))
+
+
+def test_a_truncated_policy_list_without_a_marker_is_unknown_not_clean(cloud):
+    s = make_role(cloud)
+    inner = cloud.iam
+
+    class Broken:
+        def __getattr__(self, n):
+            return getattr(inner, n)
+
+        def list_attached_role_policies(self, RoleName, Marker=None):
+            return {"AttachedPolicies": [{"PolicyName": "AmazonSSMManagedInstanceCore", "PolicyArn": SSM_POLICY_ARN}], "IsTruncated": True}
+    cloud.iam = Broken()
+    out = _post_check(cloud, s, ROLE)
+    assert out                                                                         # 정상으로 통과하지 않는다(이탈 또는 확인 불가)
+
+
+def test_a_missing_permissions_boundary_is_a_deviation_when_the_adapter_requires_one(cloud):
+    s = make_role(cloud)                                                              # 경계 없이 만들어졌다
+    cloud.role_permissions_boundary = BOUNDARY                                        # 승인된 구성은 경계가 있어야 한다
+    assert any(d.startswith("permissions_boundary_mismatch") for d in _post_check(cloud, s, ROLE))
+
+
+@pytest.mark.parametrize("op", ["missing", "changed"])
+def test_a_required_tag_that_is_missing_or_different_is_a_deviation(cloud, op):
+    s = make_role(cloud)
+    if op == "missing":
+        cloud.iam.untag_role(RoleName=ROLE, TagKeys=["owner"])
+        want = "tag_missing:owner"
+    else:
+        cloud.iam.tag_role(RoleName=ROLE, Tags=[{"Key": "owner", "Value": "someone-else"}])
+        want = "tag_mismatch:owner"
+    assert any(d.startswith(want) for d in _post_check(cloud, s, ROLE))
+
+
+def test_an_unreadable_instance_type_is_not_treated_as_normal(cloud, monkeypatch):
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro"})
+    got = Instance(id="i-1", tags=dict(TAGS), created_at=datetime.now(timezone.utc), instance_type="", public_ip=False)
+    monkeypatch.setattr(cloud, "get", lambda rid: got)
+    assert any(d.startswith("post_check_unavailable:instance.instance_type") for d in _post_check(cloud, s, "i-1"))
+
+
+def test_a_requested_public_ip_that_is_not_attached_is_a_deviation(cloud, monkeypatch):
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    got = Instance(id="i-1", tags=dict(TAGS), created_at=datetime.now(timezone.utc), instance_type="t3.micro", public_ip=False)
+    monkeypatch.setattr(cloud, "get", lambda rid: got)
+    assert any(d.startswith("public_ip_missing") for d in _post_check(cloud, s, "i-1"))
