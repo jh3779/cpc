@@ -373,6 +373,14 @@ def report_markdown(rep: StartCheckReport, *, region: str, started: datetime) ->
     return "\n".join(out)
 
 
+def preflight(cloud: Any) -> None:
+    """서버를 만들기 **전에** 하는 읽기 점검: 기본 VPC·기본 서브넷·이미지 파라미터. 하나라도 안 되면 예외 — 호출하는 쪽이 아무것도 만들지 않고 멈춘다.
+    따로 함수로 둔 이유: 시험이 이 호출들도 정책의 읽기 권한과 대조해, 권한 누락을 실제 실행 전에 CI가 잡게 한다(자동 리뷰 #64 4차)."""
+    cloud._default_vpc()
+    cloud._default_subnet()
+    cloud._latest_image()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="L2 C4 — 실제 AWS SSM 접속 1회(시작용 역할, 소유자 승인 뒤에만)")
     ap.add_argument("--dry-run", action="store_true", help="AWS에 연결하지 않고 계획·승인 요청문·점검표만 보인다")
@@ -420,9 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         if "assumed-role/sg-start-test/" not in arn:
             print("맡은 역할이 시작용 역할(sg-start-test)이 아니다 — 실행하지 않았다")
             return 2
-        cloud._default_vpc()
-        cloud._default_subnet()
-        cloud._latest_image()
+        preflight(cloud)
     except (CloudError, ClientError, BotoCoreError) as exc:
         print(mask(f"사전 점검에 실패해 아무것도 만들지 않았다: {type(exc).__name__} {exc}"))
         return 2

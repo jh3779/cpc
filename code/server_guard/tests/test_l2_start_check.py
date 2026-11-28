@@ -396,3 +396,37 @@ def test_a_server_without_its_tag_that_cannot_be_terminated_keeps_its_dependents
     assert dependents and all(i in remaining for i in dependents)                                 # 서버가 남았으니 역할·프로파일은 지워지지 않았다
     assert any(e.startswith("held:") for e in rep.teardown_errors) and not rep.passed
     assert any(i.startswith("i-") for i in rep.left_over)                                        # 남은 서버가 보고서에 있다(태그 없이도 기록한 ID로 찾았다)
+
+
+def test_every_iam_and_ec2_read_of_a_whole_run_including_the_preflight_is_allowed_by_the_start_policy(cloud):
+    """자동 리뷰 #64 4차: 권한 수집 시험이 서버 생성 전 사전 점검(기본 VPC·서브넷)과 서버 생성·재확인·정리까지 **한 번의 실행 전체**를 보지 않으면 `ec2:DescribeSubnets` 같은
+    누락을 CI가 놓친다. 실행 전체의 IAM·EC2 읽기 호출을 모아 정책과 대조하고, 모은 읽기 권한을 하나씩 빼면 정책 검사가 **실제로 실패하는지**(빈 검사가 아닌지)도 본다."""
+    import copy
+    import json
+    from pathlib import Path
+    from server_guard.start_policy_cases import Case, evaluate
+    from botocore.exceptions import ClientError as CE
+    from server_guard.port import CloudError
+    policy = json.loads((Path(__file__).resolve().parents[3] / "docs/design/policies/IAM정책-시작용-v02.json").read_text(encoding="utf-8"))
+    seen: set[str] = set()
+
+    def record(model, **kw):
+        seen.add(f"{model.service_model.endpoint_prefix}:{model.name}")
+    cloud.iam._inner.meta.events.register("before-call.iam", record)
+    cloud.ec2.meta.events.register("before-call.ec2", record)
+    try:
+        mod.preflight(cloud)                                                                   # main()이 서버를 만들기 전에 하는 읽기 점검(이미지 파라미터는 moto에 없을 수 있다)
+    except (CloudError, CE):
+        pass
+    rep, _, _ = go(cloud)
+    assert rep.passed, (rep.problems, rep.teardown_errors)
+    reads = sorted(a for a in seen if a.split(":")[0] in ("iam", "ec2") and a.split(":")[1].startswith(("Get", "List", "Describe")))
+    assert {"ec2:DescribeSubnets", "ec2:DescribeVpcs", "iam:ListRolePolicies", "ec2:DescribeInstances"} <= set(reads), reads        # 사전 점검과 재확인·정리 읽기를 실제로 잡았다
+    allowed = lambda pol, a: evaluate(pol, Case("R", a, "*", {}, "allow", "")) == "allow"
+    assert [a for a in reads if not allowed(policy, a)] == []
+    for a in reads:                                                                            # 변조: 이 읽기 권한을 정책에서 빼면 검사가 실패해야 한다
+        weak = copy.deepcopy(policy)
+        acts = weak["Statement"][0]["Action"]
+        if a in acts:
+            acts.remove(a)
+            assert not allowed(weak, a), a
