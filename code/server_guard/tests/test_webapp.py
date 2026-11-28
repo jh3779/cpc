@@ -63,7 +63,7 @@ def test_the_suggested_design_follows_the_analysis_and_never_invents_a_db(tmp_pa
     assert "db_instance" not in [r["kind"] for r in w.suggest_design(prof2)["resources"]]       # DB를 모르면 만들지 않는다
     assert w.suggest_design({"project": "x", "kind": "unknown"}) is None                          # 종류를 모르면 제안하지 않는다
     fn = w.suggest_design({"project": "fn", "kind": "function", "needs": {}})
-    assert [r["kind"] for r in fn["resources"]] == ["function", "log_group"] and "access" not in fn
+    assert [r["kind"] for r in fn["resources"]] == ["role", "function", "log_group"] and "access" not in fn          # 함수는 실행 역할이 먼저
 
 
 # ---- 계획·게이트 ----
@@ -231,3 +231,46 @@ def test_the_whole_flow_works_over_http(server, plain_project):
 def html_unescape(s):
     import html
     return html.unescape(s)
+
+
+# ---- 자동 리뷰 #72: 제안한 설계서가 그대로 계획으로 이어지는가 ----
+@pytest.mark.parametrize("profile", [
+    {"project": "web-db", "kind": "web_app", "needs": {"db": "sql", "db_engine": "postgres", "storage": "none"}},
+    {"project": "web-nodb", "kind": "web_app", "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}},
+    {"project": "static-one", "kind": "static_site", "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}},
+    {"project": "fn-app", "kind": "function", "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}},
+], ids=["web_app+db", "web_app", "static_site", "function"])
+def test_the_suggested_design_of_every_kind_becomes_an_allowed_plan_without_edits(profile):
+    """제안만 검사하면 함수 프로젝트의 기본 제안이 계획 단계에서 항상 거부되는 결함(`function_requires_role`)을 놓친다 — 제안 → 계획 → 게이트까지 이어서 본다."""
+    design = w.suggest_design(profile)
+    prepared, err = w.prepare_preview(profile, json.dumps(design), owner="o", purpose="p", now=NOW)
+    assert err == "" and prepared.ok, (profile["kind"], prepared.code)
+    assert prepared.gate_verdict == "ALLOW", (profile["kind"], prepared.gate_code, prepared.gate_reasons)
+
+
+def test_a_function_design_lists_its_role_before_the_function():
+    kinds = [r["kind"] for r in w.suggest_design({"project": "fn", "kind": "function", "needs": {}})["resources"]]
+    assert kinds.index("role") < kinds.index("function")
+
+
+def test_every_rejection_a_user_can_reach_by_editing_the_design_has_a_korean_explanation():
+    from server_guard.designer import design_to_plan
+    prof = {"project": "x", "kind": "function", "needs": {"db": "none", "db_engine": "unknown"}}
+    base = {"project": "x", "ttl_days": 7, "resources": [{"kind": "function", "params": {"url_auth": "AWS_IAM"}}]}
+    r = design_to_plan(prof, base, now=NOW.replace(tzinfo=None), owner="o", purpose="p")
+    assert r.code == "function_requires_role" and r.code in w.REJECT_KO                        # 역할 없는 함수
+    for code in ("duplicate_resource", "bad_param_type", "bad_param_range", "public_exposure"):
+        assert code in w.REJECT_KO, code
+
+
+# ---- 자동 리뷰 #72: 읽지 못한 태그를 '다른 점 없음'으로 보이게 하지 않는다 ----
+def test_the_mock_result_says_which_kinds_tags_were_not_verified(plain_project):
+    pytest.importorskip("moto")
+    app = prepared_for(plain_project)
+    assert any(s.kind == "log_group" for s in app.state.prepared.deployment.plan.specs)           # 기본 설계에는 로그 그룹이 들어 있다
+    app.mock_run()
+    m = app.state.mock
+    assert m.status == "CREATED" and m.unverified_tags == ["log_group"], (m.status, m.unverified_tags)
+    page = w.render_page(app.state, app.token)
+    assert "태그를 확인하지 못한 종류" in page and "log_group" in page
+    assert "계획과 다른 점" in page and "없음(단," in page                                         # '없음'만 보이지 않는다

@@ -29,7 +29,7 @@ from .clock import SimClock
 from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
 from .fake_cloud import FakeCloud
 from .gate import Ledger
-from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy, evaluate_provision
+from .provision import _TAGS_NOT_READ, DESIGN_KINDS, CreateIntentLog, ProvisionPolicy, evaluate_provision
 
 HOST = "127.0.0.1"
 MAX_BODY = 64 * 1024
@@ -51,6 +51,11 @@ REJECT_KO = {
     "resource_count_exceeded": "자원 개수가 상한을 넘었습니다.",
     "kind_not_supported": "지원하지 않는 자원 종류입니다.",
     "digest_uncomputable": "내용 지문을 계산할 수 없는 값이 들어 있습니다.",
+    "function_requires_role": "함수에는 실행 역할이 필요합니다. 설계서의 함수보다 앞에 {\"kind\": \"role\", \"params\": {}}를 넣어 주세요.",
+    "duplicate_resource": "같은 종류의 자원이 둘 이상 들어 있습니다(종류마다 하나만 허용).",
+    "bad_param_type": "인자의 값 형식이 올바르지 않습니다(숫자는 따옴표 없는 정수여야 합니다).",
+    "bad_param_range": "인자의 값이 허용 범위 밖입니다.",
+    "public_exposure": "외부에서 접근할 수 있는 구성입니다. 공인 IP는 접속을 SSM으로만 하고 인바운드가 없을 때만 허용합니다.",
 }
 CSS = ("body{font:15px/1.6 -apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;max-width:920px;margin:24px auto;padding:0 16px;color:#1b1f23}"
        "h1{font-size:22px}h2{font-size:17px;margin-top:28px;border-bottom:1px solid #d0d7de;padding-bottom:4px}"
@@ -92,7 +97,7 @@ def suggest_design(profile: dict[str, Any], ttl_days: int = 7) -> dict[str, Any]
         return None
     resources: list[dict[str, Any]]
     if kind == "function":
-        resources = [{"kind": "function", "params": {"url_auth": "AWS_IAM"}}]
+        resources = [{"kind": "role", "params": {}}, {"kind": "function", "params": {"url_auth": "AWS_IAM"}}]      # 함수는 실행 역할이 있어야 한다 — 역할을 함수보다 먼저
     else:
         resources = [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": True, "imds": "required"}}]
     needs = profile.get("needs") or {}
@@ -129,6 +134,7 @@ class MockResult:
     left_over: list[str] = field(default_factory=list)
     teardown_errors: list[str] = field(default_factory=list)
     detail: str = ""                                   # 생성이 끝까지 가지 못한 사유(예: 어댑터가 아직 지원하지 않는 종류)
+    unverified_tags: list[str] = field(default_factory=list)   # 어댑터가 태그를 읽지 않아 재확인하지 못한 종류(만들었어도 '확인 완료'가 아니다)
     error: str = ""
 
 
@@ -200,7 +206,8 @@ def run_mock(dep: Deployment, now: datetime) -> MockResult:
                 tick[0] += 1.0
                 return tick[0]
             left, errors = sweep_run(cloud, dep.plan.plan_id, sleep=lambda s: None, monotonic=monotonic, poll=1.0, created_ids=list(res.created))
-            return MockResult(res.status, list(res.created), list(res.deviations), list(left), list(errors), res.detail)
+            unverified = sorted({s.kind for s in dep.plan.specs if s.kind in _TAGS_NOT_READ})
+            return MockResult(res.status, list(res.created), list(res.deviations), list(left), list(errors), res.detail, unverified)
     except Exception as exc:                                    # 화면이 죽지 않게: 어떤 오류든 사유로 보여 준다
         return MockResult(error=f"모의 실행 중 오류: {type(exc).__name__}")
     finally:
@@ -310,7 +317,8 @@ def _render_mock(m: MockResult) -> str:
     return ("<h2>5. 모의 실행 결과 (가짜 AWS)</h2>" + _rows([
         ("생성 상태", f"<span class='{'ok' if m.status == 'CREATED' else 'bad'}'>{esc(m.status)}</span>"),
         ("만든 자원", esc(", ".join(m.created) or "없음")),
-        ("계획과 다른 점", esc(", ".join(m.deviations) or "없음")),
+        ("계획과 다른 점", esc(", ".join(m.deviations) or ("없음(단, 아래 종류의 태그는 확인하지 못함)" if m.unverified_tags else "없음"))),
+        ("태그를 확인하지 못한 종류", esc(", ".join(m.unverified_tags) + " — 어댑터가 이 종류의 태그를 읽지 않아 재확인하지 못했습니다(만든 뒤의 태그는 미확인)") if m.unverified_tags else "없음"),
         ("끝까지 가지 못한 사유", esc(m.detail + (" — 어댑터가 아직 만들 수 없는 종류가 있습니다(DB는 #58 병합 전, 함수는 이 어댑터에서 시험하지 않음)" if "NotSupported" in m.detail else "")) if m.detail else "없음"),
         ("정리 뒤 남은 자원", f"<span class='{'ok' if clean else 'bad'}'>{esc(', '.join(m.left_over) or '0개')}</span>"),
         ("정리 중 오류", esc(", ".join(m.teardown_errors) or "없음"))]) +
