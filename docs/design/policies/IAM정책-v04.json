@@ -246,6 +246,12 @@
       "Resource": "*"
     },
     {
+      "Sid": "ReadRecycleBinRules",
+      "Effect": "Allow",
+      "Action": "rbin:ListRules",
+      "Resource": "*"
+    },
+    {
       "Sid": "DbSnapshotOfEnvTestDb",
       "Effect": "Allow",
       "Action": "rds:CreateDBSnapshot",
@@ -257,16 +263,33 @@
       }
     },
     {
-      "Sid": "DbSnapshotWithEnvTestTag",
+      "Sid": "DbSnapshotNamedSgDbsnap",
       "Effect": "Allow",
-      "Action": [
-        "rds:CreateDBSnapshot",
-        "rds:AddTagsToResource"
-      ],
+      "Action": "rds:CreateDBSnapshot",
       "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "cleanup-request-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagNewDbSnapshotOnCreate",
+      "Effect": "Allow",
+      "Action": "rds:AddTagsToResource",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:ResourceTag/env": "true"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
@@ -299,10 +322,7 @@
     {
       "Sid": "RestoreCheckTempDb",
       "Effect": "Allow",
-      "Action": [
-        "rds:RestoreDBInstanceFromDBSnapshot",
-        "rds:AddTagsToResource"
-      ],
+      "Action": "rds:RestoreDBInstanceFromDBSnapshot",
       "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-*",
       "Condition": {
         "StringEquals": {
@@ -311,6 +331,29 @@
         },
         "Bool": {
           "rds:PubliclyAccessible": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "purpose",
+            "owner",
+            "expires"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagNewRestoreCheckDbOnCreate",
+      "Effect": "Allow",
+      "Action": "rds:AddTagsToResource",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/purpose": "restore-check"
+        },
+        "Null": {
+          "aws:ResourceTag/env": "true"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [

@@ -319,6 +319,7 @@ DBSNAP = f"arn:aws:rds:{V03_REGION}:{ACCT}:snapshot:"
 SNAP_TAGS = {"aws:RequestTag/env": ["test"], "aws:TagKeys": ["env", "cleanup-request-id"]}
 TEMP_DB_TAGS = {"aws:RequestTag/env": ["test"], "aws:RequestTag/purpose": ["restore-check"], "aws:TagKeys": ["env", "purpose", "owner", "expires"],
                 "rds:PubliclyAccessible": ["false"]}
+TEMP_DB_ADD_TAGS = {k: v for k, v in TEMP_DB_TAGS.items() if k != "rds:PubliclyAccessible"}   # AddTagsToResource 요청에는 공개 접근 여부 키가 없다
 TEMP_DB_RES = {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/purpose": ["restore-check"]}
 TEST_RES = {"aws:ResourceTag/env": ["test"]}
 
@@ -329,14 +330,15 @@ V04_CASES: list[Case] = [
     _case("W03", "rds:ListTagsForResource", DB + "app-db", "allow", "읽기: DB 태그", {}),
     _case("W04", "rds:CreateDBSnapshot", DB + "app-db", "allow", "env=test DB의 스냅샷(백업) — 원본 쪽", TEST_RES),
     _case("W05", "rds:CreateDBSnapshot", DBSNAP + "sg-dbsnap-0abc1234", "allow", "스냅샷 객체: sg-dbsnap-* 이름·env=test 태그·허용 키만", SNAP_TAGS),
-    _case("W06", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "allow", "스냅샷에 생성 태그 붙이기(만들면서 Tags를 줄 때 필요 — 실제 AWS 확인 ⬜)", SNAP_TAGS),
+    _case("W06", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "allow", "스냅샷에 생성 태그 붙이기(만들면서 Tags를 줄 때 필요 — 실제 AWS 확인 ⬜). 아직 env 태그가 없는 새 자원일 때만", SNAP_TAGS),
     _case("W07", "rds:AddTagsToResource", DB + "app-db", "allow", "env=test DB에 정리 표시 태그만", ctx(TEST_RES, **{"aws:TagKeys": ["cleanup-status"]})),
     _case("W08", "rds:RestoreDBInstanceFromDBSnapshot", DB + "sg-restore-0abc1234", "allow", "복원 확인 임시 DB: sg-restore-* 이름·태그·비공개", TEMP_DB_TAGS),
-    _case("W09", "rds:AddTagsToResource", DB + "sg-restore-0abc1234", "allow", "임시 DB에 생성 태그(만들면서 Tags를 줄 때 필요 — 실제 AWS 확인 ⬜)", TEMP_DB_TAGS),
+    _case("W09", "rds:AddTagsToResource", DB + "sg-restore-0abc1234", "allow", "임시 DB에 생성 태그(만들면서 Tags를 줄 때 필요 — 실제 AWS 확인 ⬜). 아직 env 태그가 없는 새 자원일 때만", TEMP_DB_ADD_TAGS),
     _case("W10", "rds:RestoreDBInstanceFromDBSnapshot", DBSNAP + "sg-dbsnap-0abc1234", "allow", "원본 스냅샷은 env=test 표시가 있어야 읽을 수 있다", TEST_RES),
     _case("W11", "rds:RestoreDBInstanceFromDBSnapshot", f"arn:aws:rds:{V03_REGION}:{ACCT}:subgrp:default", "allow", "복원이 요구하는 서브넷 그룹(기본값은 태그가 없어 조건을 걸 수 없다)", {}),
     _case("W12", "rds:RestoreDBInstanceFromDBSnapshot", f"arn:aws:rds:{V03_REGION}:{ACCT}:pg:default.mysql8.0", "allow", "복원이 요구하는 파라미터 그룹", {}),
     _case("W13", "rds:RestoreDBInstanceFromDBSnapshot", f"arn:aws:rds:{V03_REGION}:{ACCT}:og:default:mysql-8-0", "allow", "복원이 요구하는 옵션 그룹", {}),
+    _case("W15", "rbin:ListRules", "*", "allow", "읽기: 휴지통 규칙(시드니 판 v03에 있던 문장 — 정리 점검이 부른다)", {}),
     _case("W14", "rds:DeleteDBInstance", DB + "sg-restore-0abc1234", "allow", "복원 확인 임시 DB만 삭제", TEMP_DB_RES),
     # 막혀야 할 것
     _case("X01", "rds:CreateDBSnapshot", DB + "prod-db", "deny", "env=test가 아닌 DB의 스냅샷", {"aws:ResourceTag/env": ["prod"]}),
@@ -359,4 +361,11 @@ V04_CASES: list[Case] = [
     _case("X18", "rds:AddTagsToResource", DB + "prod-db", "deny", "운영 DB에 env=test 붙이기(표시 위조)", {"aws:ResourceTag/env": ["prod"], "aws:TagKeys": ["env"], "aws:RequestTag/env": ["test"]}),
     _case("X19", "rds:AddTagsToResource", DB + "app-db", "deny", "env=test DB라도 정리 표시 키 밖의 태그(env 바꾸기)", ctx(TEST_RES, **{"aws:TagKeys": ["env"]})),
     _case("X20", "rds:RestoreDBInstanceToPointInTime", DB + "sg-restore-0abc1234", "deny", "시점 복원은 열지 않는다", TEMP_DB_TAGS),
+    # 자동 리뷰 #76(위험도 상): 기존 스냅샷·DB의 env 재분류(표시 위조)로 복원·삭제 제한을 우회하지 못한다
+    _case("X21", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "deny", "이미 env=prod 태그가 있는 스냅샷에 env=test를 덮어쓰기(운영 스냅샷 재분류)", ctx(SNAP_TAGS, **{"aws:ResourceTag/env": ["prod"]})),
+    _case("X22", "rds:AddTagsToResource", DB + "sg-restore-0abc1234", "deny", "이미 env=prod 태그가 있는 DB에 임시 DB 표시(env=test·purpose=restore-check)를 붙이기 — 삭제 허용문을 여는 위조", ctx(TEMP_DB_ADD_TAGS, **{"aws:ResourceTag/env": ["prod"]})),
+    _case("X23", "rds:AddTagsToResource", DBSNAP + "manual-1", "deny", "우리 이름(sg-dbsnap-*)이 아닌 스냅샷에 env=test 붙이기", SNAP_TAGS),
+    _case("X24", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "deny", "스냅샷에 env=test 외의 값(prod)을 붙이기", ctx(SNAP_TAGS, **{"aws:RequestTag/env": ["prod"]})),
+    # 알려진 잔여 위험(허용으로 남는 것을 숨기지 않는다): env 태그가 아예 없는 기존 sg-dbsnap-* 스냅샷은 새 자원과 구별할 수 없어 재분류할 수 있다 → 이 이름공간은 이 도구 전용이어야 한다(운영 전제, 문서 3절)
+    _case("K01", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "allow", "⚠️ 알려진 잔여 위험: env 태그가 없는 기존 sg-dbsnap-* 스냅샷(새 자원과 구별 불가) — 이름공간 전용 전제로 막는다", SNAP_TAGS),
 ]

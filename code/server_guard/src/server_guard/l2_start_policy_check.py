@@ -29,7 +29,7 @@ from typing import Any, Callable
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .aws_session import (APPROVED_START_ROLE_NAME, ENV_ACCOUNT, ENV_ALLOW_START, ENV_PROFILE, RealCallNotApproved, SessionConfigError,
+from .aws_session import (APPROVED_ROLE_NAME, APPROVED_START_ROLE_NAME, ENV_ACCOUNT, ENV_ALLOW_START, ENV_PROFILE, RealCallNotApproved, SessionConfigError,
                           resolve_region)
 from .l2_demo import mask
 from dataclasses import replace
@@ -40,6 +40,8 @@ DEFAULT_POLICY = Path("docs/design/policies/IAM정책-시작용-v02.json")
 V03_POLICY = Path("docs/design/policies/IAM정책-v03.json")
 V04_POLICY = Path("docs/design/policies/IAM정책-v04.json")
 LIST_KEYS = frozenset({"aws:TagKeys"})            # 목록 형식으로 넘기는 문맥 키
+BOOL_KEYS = frozenset({"rds:PubliclyAccessible"})  # 불리언 형식으로 넘기는 문맥 키 — 정책의 `Bool` 조건과 자료형이 맞아야 시뮬레이터가 정확히 판정한다(자동 리뷰 #76)
+CLEANUP_POLICY_NAME = "sg-cleanup-v04"            # 정리용 역할 `sg-cleanup-test`에 붙이는 인라인 정책 이름(v04, docs/design/정리용-정책-v04-RDS-20261129.md)
 START_POLICY_NAME = "sg-start-v02"                # 역할 `sg-start-test`에 붙이는 인라인 정책 이름(가이드 2절)
 
 
@@ -225,7 +227,7 @@ class Outcome:
 
 def to_context_entries(context: dict[str, list[str]]) -> list[dict[str, Any]]:
     ctx = {"aws:RequestedRegion": [REGION], **context}
-    return [{"ContextKeyName": k, "ContextKeyValues": list(v), "ContextKeyType": "stringList" if k in LIST_KEYS else "string"} for k, v in ctx.items()]
+    return [{"ContextKeyName": k, "ContextKeyValues": list(v), "ContextKeyType": "stringList" if k in LIST_KEYS else "boolean" if k in BOOL_KEYS else "string"} for k, v in ctx.items()]
 
 
 def run_cases(simulate: Callable[[Case], str], cases: list[Case] = CASES) -> list[Outcome]:
@@ -262,14 +264,15 @@ def make_simulator(iam: Any, policy: dict[str, Any]) -> Callable[[Case], str]:
     return simulate
 
 
-def report_markdown(outcomes: list[Outcome], *, started: datetime, title: str | None = None, attachment: Attachment | None = None) -> str:
+def report_markdown(outcomes: list[Outcome], *, started: datetime, title: str | None = None, attachment: Attachment | None = None,
+                    label: tuple[str, str] | None = None) -> str:
     bad = [o for o in outcomes if not o.ok]
     passed = not bad and (attachment is None or attachment.ok)
     att_lines: list[str] = []
     if attachment is not None:
-        label = {"same": "일치 ✅", "different": "다름 ❌", "unreadable": "확인하지 못함 ⬜(합격 아님)"}[attachment.status]
+        status_label = {"same": "일치 ✅", "different": "다름 ❌", "unreadable": "확인하지 못함 ⬜(합격 아님)"}[attachment.status]
         snap = ["- 출처는 **관리자가 제공한 `get-role-policy` 결과(스냅샷)** 이다 — 받은 시점 이후에 정책이 바뀌었는지는 확인하지 못했다 ⬜ — 다른 인라인·관리형 정책이 함께 붙어 있는지도 관리자가 준 `list-role-policies`·`list-attached-role-policies` 결과 파일(그 시점의 스냅샷)로만 확인했다"] if attachment.source == "file" else []
-        att_lines = ["", f"**적용된 정책과의 동일성(`{START_POLICY_NAME}` @ `{APPROVED_START_ROLE_NAME}`, 출처 {attachment.source}): {label}**", *snap, *[f"- {d}" for d in attachment.detail], ""]
+        att_lines = ["", f"**적용된 정책과의 동일성(`{(label or (START_POLICY_NAME, APPROVED_START_ROLE_NAME))[0]}` @ `{(label or (START_POLICY_NAME, APPROVED_START_ROLE_NAME))[1]}`, 출처 {attachment.source}): {status_label}**", *snap, *[f"- {d}" for d in attachment.detail], ""]
     rows = [f"| {o.case.id} | `{o.case.action}` | {o.case.expect} | {o.decision} | {'✅' if o.ok else '❌'} | {o.case.note} |" for o in outcomes]
     return "\n".join([
         f"# {title or '시작용 IAM 정책 검증 — 정책 시뮬레이터 (S0 B7)'}", "",
@@ -311,13 +314,20 @@ def main(argv: list[str] | None = None) -> int:
         raise SessionConfigError("호출자 계정이 승인한 시험 계정과 다르다 — 프로파일 설정을 확인한다")
     started = datetime.now(timezone.utc)
     outcomes = run_cases(make_simulator(session.client("iam"), policy), cases)
-    attachment = None if args.set in ("v03", "v04") else check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
-                                                                local_path=args.policy or DEFAULT_POLICY)   # v03은 관리형 정책이라 이번 범위 밖(⬜)
+    if args.set == "v03":
+        attachment = None                                              # 옛 v03은 관리형 정책이라 이번 범위 밖(⬜)
+    elif args.set == "v04":                                            # 정리용 역할에 **승인한 v04 하나만**(다른 인라인·관리형 정책 없이) 붙었는지 — 시뮬레이터 합격만으로는 실제 역할의 권한을 모른다(자동 리뷰 #76)
+        attachment = check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
+                                      role=APPROVED_ROLE_NAME, name=CLEANUP_POLICY_NAME, local_path=args.policy or V04_POLICY)
+    else:
+        attachment = check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
+                                      local_path=args.policy or DEFAULT_POLICY)
     out = Path("results")
     out.mkdir(exist_ok=True)
     name = {"v03": "l2_start_policy_v03.md", "v04": "l2_cleanup_policy_v04.md"}.get(args.set, "l2_start_policy.md")
     title = {"v03": "정리용 v03의 직접 생성 차단 — 정책 시뮬레이터 (S0 B3-a)", "v04": "정리용 v04의 RDS 허용·거부 — 정책 시뮬레이터"}.get(args.set)
-    (out / name).write_text(report_markdown(outcomes, started=started, title=title, attachment=attachment), encoding="utf-8")
+    label = (CLEANUP_POLICY_NAME, APPROVED_ROLE_NAME) if args.set == "v04" else (START_POLICY_NAME, APPROVED_START_ROLE_NAME)
+    (out / name).write_text(report_markdown(outcomes, started=started, title=title, attachment=attachment, label=label), encoding="utf-8")
     bad = [o for o in outcomes if not o.ok]
     print(mask(f"{len(outcomes) - len(bad)}/{len(outcomes)} 일치 → results/{name}"))
     for o in bad:

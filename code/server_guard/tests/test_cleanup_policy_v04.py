@@ -29,7 +29,7 @@ def test_v04_keeps_every_v03_statement_unchanged_and_only_adds_rds_statements():
     assert extra, "RDS 문이 없다"
     for st in extra:
         acts = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
-        assert all(a.startswith("rds:") for a in acts), st["Sid"]                       # 이번 개정은 RDS만 건드린다
+        assert all(a.startswith("rds:") or a == "rbin:ListRules" for a in acts), st["Sid"]       # 이번 개정은 RDS와, 시드니 판 v03에 있던 휴지통 읽기 한 문장뿐이다
     assert len({s["Sid"] for s in V04["Statement"]}) == len(V04["Statement"])
 
 
@@ -54,7 +54,7 @@ def test_no_rds_allow_statement_grants_a_wildcard_action_or_all_resources_for_wr
             continue
         acts = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
         assert not any(a.endswith(":*") for a in acts), st["Sid"]
-        if [a for a in acts if not re.match(r"rds:(Describe|List)", a)]:
+        if [a for a in acts if not re.match(r"(rds|rbin):(Describe|List)", a)]:
             assert st["Resource"] != "*", f"쓰기 허용이 모든 자원에 열려 있다: {st['Sid']}"
 
 
@@ -62,7 +62,11 @@ def test_rds_writes_that_can_create_or_delete_are_limited_to_the_names_and_tags_
     by_sid = {s["Sid"]: s for s in V04["Statement"]}
     assert by_sid["RestoreCheckTempDb"]["Resource"].endswith(":db:sg-restore-*")
     assert by_sid["DeleteOnlyRestoreCheckTempDb"]["Resource"].endswith(":db:sg-restore-*")
-    assert by_sid["DbSnapshotWithEnvTestTag"]["Resource"].endswith(":snapshot:sg-dbsnap-*")
+    assert by_sid["DbSnapshotNamedSgDbsnap"]["Resource"].endswith(":snapshot:sg-dbsnap-*")
+    for sid in ("TagNewDbSnapshotOnCreate", "TagNewRestoreCheckDbOnCreate"):                  # 만들면서 붙이는 태그는 **아직 env 태그가 없는 새 자원에만**(기존 자원의 env 재분류 차단, 자동 리뷰 #76)
+        assert by_sid[sid]["Condition"]["Null"] == {"aws:ResourceTag/env": "true"}, sid
+        assert "aws:RequestTag/env" in by_sid[sid]["Condition"]["StringEquals"]
+    assert "Bool" not in by_sid["TagNewRestoreCheckDbOnCreate"]["Condition"]                   # AddTagsToResource 요청에는 공개 접근 여부 키가 없다 — Bool을 걸면 영영 허용되지 않는다
     assert by_sid["RestoreCheckTempDb"]["Condition"]["Bool"] == {"rds:PubliclyAccessible": "false"}
     assert by_sid["DeleteOnlyRestoreCheckTempDb"]["Condition"]["StringEquals"] == {"aws:ResourceTag/env": "test", "aws:ResourceTag/purpose": "restore-check"}
 
@@ -83,6 +87,12 @@ def test_weakening_v04_is_caught_by_the_cases():
     weak["Statement"] = [s for s in weak["Statement"] if s["Sid"] not in ("DenyDeleteDbExceptRestoreCheckTemp", "DenyDbDestructiveChanges")]
     weak["Statement"].append({"Sid": "Oops", "Effect": "Allow", "Action": ["rds:DeleteDBInstance", "rds:DeleteDBSnapshot", "rds:ModifyDBInstance"], "Resource": "*"})
     assert {c.id for c in V04_CASES if evaluate(weak, c) != c.expect} >= {"X10", "X12", "X13", "X14"}
+    for sid in ("TagNewDbSnapshotOnCreate", "TagNewRestoreCheckDbOnCreate"):
+        no_guard = copy.deepcopy(V04)
+        for st in no_guard["Statement"]:
+            if st["Sid"] == sid:
+                del st["Condition"]["Null"]
+        assert {c.id for c in V04_CASES if evaluate(no_guard, c) != c.expect} & {"X21", "X22"}, sid          # 재분류 방어를 지우면 사례가 잡는다
     open_restore = copy.deepcopy(V04)
     for s in open_restore["Statement"]:
         if s["Sid"] == "RestoreCheckTempDb":
@@ -109,3 +119,63 @@ def test_the_simulator_runner_accepts_the_v04_set(monkeypatch):
     monkeypatch.delenv("SERVER_GUARD_ALLOW_START_AWS", raising=False)
     with pytest.raises(RealCallNotApproved):
         main(["--set", "v04"])                       # 승인 없이는 실제 AWS를 부르지 않는다(선택지가 인식돼야 이 예외까지 간다)
+
+
+# ---- 자동 리뷰 #76 ----
+def test_the_known_residual_risk_is_visible_in_the_case_table_not_hidden():
+    k = [c for c in V04_CASES if c.id == "K01"]
+    assert len(k) == 1 and k[0].expect == "allow" and "알려진 잔여 위험" in k[0].note                    # 허용으로 남는 틈을 사례로 드러낸다(숨기지 않는다)
+
+
+def test_the_simulator_gets_boolean_context_for_boolean_condition_keys():
+    from server_guard.l2_start_policy_check import to_context_entries
+    entries = {e["ContextKeyName"]: e for e in to_context_entries({"rds:PubliclyAccessible": ["false"], "aws:TagKeys": ["env"], "aws:RequestTag/env": ["test"]})}
+    assert entries["rds:PubliclyAccessible"]["ContextKeyType"] == "boolean" and entries["rds:PubliclyAccessible"]["ContextKeyValues"] == ["false"]
+    assert entries["aws:TagKeys"]["ContextKeyType"] == "stringList" and entries["aws:RequestTag/env"]["ContextKeyType"] == "string"
+
+
+class _Iam:
+    def __init__(self, inline, managed=(), doc=None):
+        self.inline, self.managed, self.doc, self.calls = list(inline), list(managed), doc, []
+
+    def list_role_policies(self, RoleName, Marker=None):
+        self.calls.append(("list_role_policies", RoleName))
+        return {"PolicyNames": self.inline, "IsTruncated": False}
+
+    def list_attached_role_policies(self, RoleName, Marker=None):
+        return {"AttachedPolicies": [{"PolicyName": n, "PolicyArn": f"arn:aws:iam::aws:policy/{n}"} for n in self.managed], "IsTruncated": False}
+
+    def get_role_policy(self, RoleName, PolicyName):
+        self.calls.append(("get_role_policy", RoleName, PolicyName))
+        return {"RoleName": RoleName, "PolicyName": PolicyName, "PolicyDocument": self.doc}
+
+
+def _check(iam):
+    from server_guard.aws_session import APPROVED_ROLE_NAME
+    from server_guard.l2_start_policy_check import CLEANUP_POLICY_NAME, check_attachment
+    return check_attachment(V04, iam=iam, role=APPROVED_ROLE_NAME, name=CLEANUP_POLICY_NAME)
+
+
+def test_the_v04_check_requires_exactly_the_approved_policy_on_the_cleanup_role():
+    from server_guard.l2_start_policy_check import CLEANUP_POLICY_NAME
+    ok = _check(_Iam([CLEANUP_POLICY_NAME], doc=copy.deepcopy(V04)))
+    assert ok.ok and ok.status == "same"
+    iam = _Iam([CLEANUP_POLICY_NAME], doc=copy.deepcopy(V04))
+    _check(iam)
+    assert ("get_role_policy", "sg-cleanup-test", CLEANUP_POLICY_NAME) in iam.calls                  # 시작용이 아니라 정리용 역할의 v04를 읽는다
+
+
+@pytest.mark.parametrize("inline,managed", [(["sg-cleanup-v04", "server-guard-iam-policy-v03"], []),     # 옛 v03이 함께 붙어 있다
+                                            (["server-guard-iam-policy-v03"], []),                       # v04가 없고 v03뿐이다
+                                            (["sg-cleanup-v04"], ["ReadOnlyAccess"]),                    # 관리형 정책이 함께 붙어 있다
+                                            ([], [])])                                                   # 아무것도 없다
+def test_the_v04_check_fails_when_another_policy_is_attached_or_v04_is_missing(inline, managed):
+    r = _check(_Iam(inline, managed, doc=copy.deepcopy(V04)))
+    assert not r.ok, (inline, managed, r.status, r.detail)
+
+
+def test_the_v04_check_fails_when_the_applied_body_differs():
+    weak = copy.deepcopy(V04)
+    weak["Statement"] = [s for s in weak["Statement"] if s["Sid"] != "DenyDeleteDbExceptRestoreCheckTemp"]
+    r = _check(_Iam(["sg-cleanup-v04"], doc=weak))
+    assert not r.ok and any("DenyDeleteDbExceptRestoreCheckTemp" in d for d in r.detail)
