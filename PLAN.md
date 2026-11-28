@@ -143,4 +143,4 @@ AWS(빌려 쓰는 컴퓨터)에서 연습용 서버를 쓰다가 ① 켜 둔 채
 
 ## 12. 문서 지도
 
-`README.md` 읽는 순서 참조. 협업 규칙은 `CONTRIBUTING.md`와 `docs/process/`, 근거는 `docs/`·`evidence/`에 있다.
+`README.md` 읽는 순서 참조. 협업 규칙은 `CONTRIBUTING.md`와 `docs/05_execution/`, 근거는 `docs/`·`evidence/`에 있다(폴더 구성은 [문서 허브](docs/README.md)).

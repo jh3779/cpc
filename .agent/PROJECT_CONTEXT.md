@@ -33,7 +33,7 @@
   → 인용 근거를 수집값과 대조
   → (삭제 시) 백업·복원 검사 → 승인 요청 → 게이트 재검사(DENY/HOLD/ALLOW) → 실행 → 감사 기록(해시 체인)
 ```
-문서 근거 체계: `PLAN.md`(정리본, 충돌하면 근거 문서가 우선) → `docs/07_research/validity/`(타당성 조사) → `docs/design/`(설계 원본) → `evidence/measurements/`(시험 결과).
+문서 근거 체계: `PLAN.md`(정리본, 충돌하면 근거 문서가 우선) → `docs/07_research/validity/`(타당성 조사) → `docs/01_canonical/`·`docs/02_technical-design/`·`docs/03_safety-systems/`(설계 원본) → `evidence/measurements/`(시험 결과).
 
 ## Tech Stack
 - 이 저장소: Markdown 문서, GitHub(PR·이슈 템플릿·Actions), lefthook, Python 3 검사 스크립트(`scripts/`), bash.
@@ -46,12 +46,15 @@ CONTRIBUTING.md         협업 가이드
 .github/                PR·이슈 템플릿, ci.yml, release.yml, dependabot
 lefthook.yml            pre-commit(브랜치명·비밀값·링크)·commit-msg·pre-push
 scripts/                check_branch_name.sh · check_commit_msg.py · check_links.py · check_secrets.sh
-docs/00_project-overview/          기획·개요(제안서 v01~v03·용어 사전·문제 정의·초기 기획안)
-docs/07_research/          조사·근거(인터뷰·기성 도구·강사 피드백·멘토링·GCP 자료), validity/(타당성 조사 00~08)
-docs/design/            설계·사양(S0·아키텍처·위임 경계·하네스·시나리오), policies/(최소 권한 정책 JSON v01~v03)
-docs/06_qa-release/       시험 기록(GCP 실행 시험·게이트 공유 역할 시험)
-docs/process/           브랜치·리뷰·문서 작성·결정 기록·역할과 일정·보안·CI·웹 가이드, guides/(L2 설정·코드 협업)
-docs/05_execution/           날짜별 체크포인트(팀용 쉬운 말 보고서)·발표 대본
+docs/00_project-overview/    기획·개요(제안서 v03·용어 사전·문제 정의 v03·기획안)
+docs/01_canonical/           충돌하면 우선하는 기준(S0 계약·결정 기록·보안)
+docs/02_technical-design/    기술 설계(아키텍처·C파트), policies/(최소 권한 정책 JSON v01~v03)
+docs/03_safety-systems/      안전 시스템(위임 경계·승인 피로·D4 자율 수준·하네스)
+docs/04_scenarios/           시나리오(대표·서비스·이야기)
+docs/05_execution/           협업·운영(브랜치·리뷰·문서 규칙·역할과 일정·CI·웹), guides/(L2 설정·코드 협업), 체크포인트·발표 대본
+docs/06_qa-release/          시험 기록(GCP 실행 시험·게이트 공유 역할 시험)
+docs/07_research/            조사·근거(인터뷰·기성 도구·강사 피드백·멘토링·GCP 자료), validity/(타당성 조사 00~08)
+docs/99_archive/deprecated/  상위 판이 있는 옛 판(문제 정의 v02·주제 제안 v01~v02·테스트서버 정리 기획 v01)
 evidence/measurements/  시험 결과 스냅샷
 ```
 
