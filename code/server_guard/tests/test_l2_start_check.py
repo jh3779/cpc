@@ -14,7 +14,7 @@ from server_guard import l2_start_check as mod
 from server_guard.audit import AuditLog
 from server_guard.deployer import make_approval
 from server_guard.model import ResourceSpec
-from server_guard.port import CloudUnavailable, ResourceInUse
+from server_guard.port import CloudUnavailable, PartiallyCreated, ResourceInUse
 from server_guard.provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
 from test_boto3_access_resources import IamWithManagedPolicies, TAGS
 from test_provision import moto_world  # noqa: F401  (moto 시험 환경)
@@ -258,7 +258,8 @@ def test_the_instance_is_terminated_again_on_every_pass_until_it_is_gone(cloud):
     assert calls["n"] >= 3 and left(cloud, rep.plan_id) == [] and rep.passed, (rep.problems, rep.teardown_errors)
 
 
-def test_when_the_server_can_never_be_deleted_the_later_steps_still_run_and_the_failure_is_recorded(cloud):
+def test_when_the_server_can_never_be_deleted_its_dependent_resources_are_kept_and_the_hold_is_recorded(cloud):
+    """리뷰 #64(3-2): 서버가 계속 남아 있거나 종료를 확인하지 못하면, 서버가 쓰는 프로파일·역할·보안 그룹·디스크를 지우지 않는다(실행 중인 서버의 SSM 접근이 끊긴다)."""
     real = cloud.delete
 
     def stubborn(rid):
@@ -269,8 +270,23 @@ def test_when_the_server_can_never_be_deleted_the_later_steps_still_run_and_the_
     rep, _, _ = go(cloud)
     assert not rep.passed and any(e.startswith("instance:i-") for e in rep.teardown_errors)
     remaining = {r.kind for r in cloud.list_inventory(list(mod.RUN_KINDS)) if r.tags.get("provision-id") == rep.plan_id}
-    assert "instance" in remaining                                                   # 서버는 못 지웠다
-    assert not ({"instance_profile", "role"} & remaining)                            # 그래도 제한 시간 뒤 나머지는 최선으로 정리했다
+    assert {"instance", "instance_profile", "role", "security_group", "volume"} <= remaining       # 서버뿐 아니라 의존 자원도 그대로 남았다
+    held = [e for e in rep.teardown_errors if e.startswith("held:")]
+    assert {"volume", "instance_profile", "role", "security_group"} == {e.split(":")[1] for e in held}
+    assert all(e.endswith(":server_not_terminated") for e in held)
+    text = mod.report_markdown(rep, region="ap-southeast-2", started=datetime.now(timezone.utc))
+    assert "정리 보류" in text and rep.plan_id in text                                              # 왜 남겼는지·다음에 무엇을 할지가 보고서에 있다
+
+
+def test_when_the_listing_never_recovers_the_dependent_resources_are_not_deleted_either(cloud):
+    """종료를 '확인하지 못한' 경우도 종료 실패와 같다 — 조회가 끝내 안 되면 의존 자원 삭제를 시도하지 않는다(삭제 호출 0)."""
+    _failing_cleanup_listing(cloud, times=None)
+    real, deleted = cloud.delete, []
+    cloud.delete = lambda rid: (deleted.append(rid), real(rid))[1]
+    rep, _, _ = go(cloud)
+    assert not rep.passed and rep.left_over == [mod.UNKNOWN_LEFT_OVER]
+    assert not any(r.startswith(("sg-", "vol-")) or "ssm" in r for r in deleted)                  # 보안 그룹·디스크·역할·프로파일 삭제 호출이 없다
+    assert any(e.startswith("held:") for e in rep.teardown_errors)
 
 
 def test_an_exception_raised_by_the_cleanup_itself_is_recorded_not_raised(cloud, monkeypatch):
@@ -299,3 +315,43 @@ def test_the_caller_can_hand_in_the_report_so_it_survives_an_interruption(cloud)
     assert rep.plan_id == dep.plan.plan_id and rep.created                           # 같은 객체에 기록이 남아 있다
     assert left(cloud, rep.plan_id) == []                                            # 중단돼도 finally에서 정리했다
 
+def test_a_partially_created_resource_keeps_its_id_in_the_result_the_intent_log_and_the_audit(cloud, monkeypatch):
+    """리뷰 #64(3-4): 첫 생성 성공 뒤 설정·되돌리기가 함께 실패하면, '만들어지지 않았다'로 끝내지 않고 만들어진 ID를 결과·의도 기록·감사에 남긴다."""
+    real = cloud.create
+
+    def create(spec_):
+        if spec_.kind == "role":
+            real(spec_)                                                                   # 역할은 실제로 만들어졌다
+            raise PartiallyCreated(spec_.name, "AccessDenied")                           # 뒤 설정과 되돌리기가 모두 실패했다
+        return real(spec_)
+    cloud.create = create
+    now = datetime.now(timezone.utc)
+    dep, approval, audit = prepared(now)
+    intents = CreateIntentLog()
+    res = mod.run_deployment(dep, cloud=cloud, ledger=mod.Ledger(), audit=audit, approval=approval, now=now, policy_version="l2-start",
+                             approvers=frozenset({"owner"}), policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), intents=intents)
+    assert res.status == "DEVIATION" and any(d.startswith("partial_create:") for d in res.deviations)
+    role_name = next(s.name for s in dep.plan.specs if s.kind == "role")
+    assert role_name in res.created                                                       # 만들어진 ID가 결과에 있다
+    entry = next(e for e in intents.entries if e["kind"] == "role" and e["index"] >= 0)
+    assert entry["phase"] == "deviated" and entry["resource_id"] == role_name             # 의도 기록에도 ID가 남았다(실패로 끝내지 않았다)
+    assert any(e["code"] == "create_partial" for e in audit.entries)                         # 감사 기록에 복구가 필요한 상태로 남았다
+
+
+
+def test_a_created_resource_that_lost_its_tag_is_still_reported_as_left_over_by_its_recorded_id(cloud):
+    """리뷰 #64(3-3): 태그만으로 잔존을 찾으면, 태그가 빠진 자원은 '남은 것 0'으로 보인다. 생성 때 기록한 ID로도 확인한다."""
+    from test_boto3_access_resources import ROLE, spec
+    from server_guard.provision import SSM_POLICY_ARN
+    cloud.create(spec("role", ROLE, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN]))
+    cloud.iam.untag_role(RoleName=ROLE, TagKeys=["provision-id", "env", "created-by"])          # 태그가 사라졌다(누군가 지웠거나 생성 때 빠졌다)
+    clock = Clock()
+    left_ids, errors = mod.sweep_run(cloud, "plan-x-1", sleep=clock.sleep, monotonic=clock.monotonic, poll=5.0, created_ids=[ROLE])
+    assert ROLE in left_ids                                                                      # 태그 조회로는 안 보이지만 기록한 ID로 찾았다
+    assert [r.id for r in cloud.list_inventory(["role"])] == [ROLE]                              # 태그가 없는 자원을 우리가 임의로 지우지는 않았다
+
+
+def test_an_id_that_is_really_gone_is_not_reported(cloud):
+    clock = Clock()
+    left_ids, errors = mod.sweep_run(cloud, "plan-x-1", sleep=clock.sleep, monotonic=clock.monotonic, poll=5.0, created_ids=["sg-todo-ssm-role-gone"])
+    assert left_ids == [] and not errors

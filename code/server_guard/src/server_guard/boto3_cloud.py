@@ -20,7 +20,7 @@ from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError,
 from .aws_session import DEFAULT_REGION
 from .model import (Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, SecurityGroup, Snapshot,
                     Volume)
-from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, ResourceInUse
+from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, PartiallyCreated, ResourceInUse
 
 
 class Boto3Cloud:
@@ -199,14 +199,61 @@ class Boto3Cloud:
             out.extend(self._sg_from(g) for g in page["SecurityGroups"] if g.get("GroupName") != "default")
         return out
 
+    def _paged(self, call: Callable[..., dict[str, Any]], items_key: str, name_key: str, **kw: Any) -> list[str] | None:
+        """IAM 목록을 **모든 페이지** 읽어 이름(또는 ARN) 목록을 돌려준다. 목록이 잘렸는데(`IsTruncated`) 다음 쪽 표시(`Marker`)가 없거나 쪽이 너무 많으면 None(알 수 없음) —
+        일부만 읽고 '정상'으로 보지 않는다."""
+        out: list[str] = []
+        marker: str | None = None
+        for _ in range(50):
+            resp = call(**kw, **({"Marker": marker} if marker else {}))
+            out.extend(x[name_key] for x in resp.get(items_key, []))
+            if not resp.get("IsTruncated"):
+                return sorted(out)
+            marker = resp.get("Marker")
+            if not marker:
+                return None
+        return None
+
+    @staticmethod
+    def _trust_is_clean(doc: Any, service: str | None) -> bool | None:
+        """신뢰 정책이 `Allow` + `sts:AssumeRole` + 단일 `Service` 주체 하나(= `service`)뿐인가. 조건·다른 주체(AWS·Federated)·다른 동작·여러 문장이 있으면 False. 읽지 못하면 None."""
+        sts = _statements(doc)
+        if not sts:
+            return None
+        if len(sts) != 1 or service is None:
+            return False
+        st = sts[0]
+        acts = st.get("Action")
+        acts = [acts] if isinstance(acts, str) else acts
+        pr = st.get("Principal")
+        return (st.get("Effect") == "Allow" and acts == ["sts:AssumeRole"] and "Condition" not in st and "NotPrincipal" not in st
+                and isinstance(pr, dict) and set(pr) == {"Service"} and _services(st) == [service])
+
     def _role_detail(self, name: str) -> Role:
         r = self.iam.get_role(RoleName=name)["Role"]
         tags = self._tags(self.iam.list_role_tags(RoleName=name).get("Tags"))
-        arns = sorted(p["PolicyArn"] for p in self.iam.list_attached_role_policies(RoleName=name)["AttachedPolicies"])
+        arns = self._paged(self.iam.list_attached_role_policies, "AttachedPolicies", "PolicyArn", RoleName=name)
+        inline = self._inline_policies(name)
         services = {pr for st in _statements(r.get("AssumeRolePolicyDocument")) for pr in _services(st)}
         trust = next(iter(services)) if len(services) == 1 else None
+        boundary = (r.get("PermissionsBoundary") or {}).get("PermissionsBoundaryArn")
         return Role(id=name, tags=tags, created_at=r["CreateDate"], created_by=tags.get("created-by", "human"),
-                    attached_policies=list(arns), trust_service=trust, managed_policy_arns=arns)
+                    attached_policies=list(arns or []), trust_service=trust, managed_policy_arns=arns, inline_policies=inline,
+                    permissions_boundary=boundary, trust_policy_clean=self._trust_is_clean(r.get("AssumeRolePolicyDocument"), trust))
+
+    def _inline_policies(self, name: str) -> list[str] | None:
+        """인라인 정책 이름(모든 페이지). `ListRolePolicies`는 이름 문자열 목록을 돌려준다."""
+        out: list[str] = []
+        marker: str | None = None
+        for _ in range(50):
+            resp = self.iam.list_role_policies(RoleName=name, **({"Marker": marker} if marker else {}))
+            out.extend(resp.get("PolicyNames", []))
+            if not resp.get("IsTruncated"):
+                return sorted(out)
+            marker = resp.get("Marker")
+            if not marker:
+                return None
+        return None
 
     def _profile_detail(self, name: str) -> InstanceProfile:
         p = self.iam.get_instance_profile(InstanceProfileName=name)["InstanceProfile"]
@@ -395,14 +442,16 @@ class Boto3Cloud:
             service = p.get("trust_service", "lambda.amazonaws.com")        # 고정 템플릿의 함수용 역할은 인자가 없어 lambda, 접속용 역할은 ec2
             trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": service}, "Action": "sts:AssumeRole"}]}
             kw_role: dict[str, Any] = {"RoleName": spec.name, "AssumeRolePolicyDocument": json.dumps(trust), "Tags": tags}
+            if spec.params.get("trust_service"):                           # 접속용 역할만 경로 이름공간에 만든다(고정 템플릿의 함수용 역할은 기존대로 루트 경로)
+                kw_role["Path"] = IAM_PATH
             if self.role_permissions_boundary:
                 kw_role["PermissionsBoundary"] = self.role_permissions_boundary
             self.iam.create_role(**kw_role)
             try:
                 for arn in p.get("managed_policy_arns", []):                  # 정책은 게이트가 고정한 ARN(SSM 1개)만 온다 — 여기서 더 걸러 내지는 않는다(게이트의 몫)
                     self.iam.attach_role_policy(RoleName=spec.name, PolicyArn=arn)
-            except Exception:
-                self._best_effort(lambda: self.iam.delete_role(RoleName=spec.name))   # 반쯤 만든 역할을 남기지 않는다(못 지우면 남은 채 예외가 나가고 정리 흐름이 태그로 잡는다)
+            except Exception as exc:
+                self._undo(spec.name, exc, lambda: self.iam.delete_role(RoleName=spec.name))   # 반쯤 만든 역할을 남기지 않는다 — 되돌리기까지 실패하면 만들어진 ID를 담아 PartiallyCreated
                 raise
             return spec.name
         if spec.kind == "security_group":
@@ -417,26 +466,31 @@ class Boto3Cloud:
                 if ports:
                     self.ec2.authorize_security_group_egress(GroupId=sg, IpPermissions=[
                         {"IpProtocol": "tcp", "FromPort": x, "ToPort": x, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]} for x in ports])
-            except Exception:
-                self._best_effort(lambda: self.ec2.delete_security_group(GroupId=sg))
+            except Exception as exc:
+                self._undo(sg, exc, lambda: self.ec2.delete_security_group(GroupId=sg))
                 raise
             return sg
         if spec.kind == "instance_profile":
-            self.iam.create_instance_profile(InstanceProfileName=spec.name, Tags=tags)
+            self.iam.create_instance_profile(InstanceProfileName=spec.name, Path=IAM_PATH, Tags=tags)
             try:
                 self.iam.add_role_to_instance_profile(InstanceProfileName=spec.name, RoleName=p["role"])
-            except Exception:
-                self._best_effort(lambda: self.iam.delete_instance_profile(InstanceProfileName=spec.name))
+            except Exception as exc:
+                self._undo(spec.name, exc, lambda: self.iam.delete_instance_profile(InstanceProfileName=spec.name))
                 raise
             return spec.name
         raise NotSupported(f"{spec.kind} 생성은 이 어댑터에서 다루지 않는다")
 
     @staticmethod
-    def _best_effort(fn: Callable[[], Any]) -> None:
+    def _undo(resource_id: str, cause: Exception, rollback: Callable[[], Any]) -> None:
+        """뒤 설정이 실패한 뒤 방금 만든 자원을 되돌린다. 되돌리기가 **성공하거나 이미 없으면** 아무것도 하지 않는다(호출한 곳이 원래 오류를 다시 올린다).
+        되돌리기까지 실패하면(어떤 이유든) 자원이 남았을 수 있으므로 **만든 ID를 담은 `PartiallyCreated`**를 올린다 — 원래 오류로 덮어 '만들어지지 않았다'로 오인하지 않게."""
         try:
-            fn()
-        except Exception:
-            pass
+            rollback()
+        except Exception as exc:                                              # noqa: BLE001 — 되돌리기 실패의 모든 이유(거부·장애·시간 초과)를 같은 상태로 다룬다
+            if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") in ("NoSuchEntity", "InvalidGroup.NotFound", "InvalidGroupId.NotFound"):
+                return                                                        # 이미 없다 = 남은 것이 없다
+            code = cause.response.get("Error", {}).get("Code", "") if isinstance(cause, ClientError) else type(cause).__name__
+            raise PartiallyCreated(resource_id, code or "unknown") from cause
 
     def _run_instances(self, kw: dict[str, Any]) -> str:
         """서버를 만든다. 방금 만든 인스턴스 프로파일은 IAM 전파가 늦어 "Invalid IAM Instance Profile"로 거부될 수 있으므로 `iam_wait_seconds`까지 다시 시도한다
@@ -490,6 +544,9 @@ def _services(statement: dict[str, Any]) -> list[str]:
     pr = statement.get("Principal", {})
     sv = pr.get("Service") if isinstance(pr, dict) else None
     return [sv] if isinstance(sv, str) else [x for x in (sv or []) if isinstance(x, str)]
+
+
+IAM_PATH = "/server-guard/"       # 접속용 역할·인스턴스 프로파일이 사는 경로 이름공간 — 시작용 정책 v02가 이 경로의 자원만 다룬다(이미 있던 같은 이름 모양의 자원을 건드리지 못하게, 리뷰 #64 3-1)
 
 
 _DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess", "AuthFailure"}

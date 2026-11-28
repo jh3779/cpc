@@ -75,7 +75,10 @@ class LogGroup(Resource):
 class Role(Resource):
     attached_policies: list[str] = field(default_factory=list)
     trust_service: str | None = None                      # 신뢰 정책의 서비스(예: ec2.amazonaws.com). None = 알 수 없음(읽지 못함·여러 주체)
-    managed_policy_arns: list[str] | None = None          # 붙은 관리형 정책 ARN(정렬). None = 알 수 없음(읽지 못함)
+    managed_policy_arns: list[str] | None = None          # 붙은 관리형 정책 ARN(정렬, **모든 페이지**). None = 알 수 없음(읽지 못함·목록이 잘렸는데 다음 쪽 표시가 없음)
+    inline_policies: list[str] | None = None              # 붙은 인라인 정책 이름(정렬, 모든 페이지). None = 알 수 없음. 접속용 역할은 비어 있어야 한다
+    permissions_boundary: str | None = None               # 실제로 붙은 권한 경계 정책 ARN(없으면 None)
+    trust_policy_clean: bool | None = None                # 신뢰 정책이 **정확히** `Allow` + `sts:AssumeRole` + 단일 `Service` 주체 하나뿐이고 조건·다른 주체·다른 동작이 없다. None = 읽지 못함
 
     def __post_init__(self) -> None:
         self.kind = "role"

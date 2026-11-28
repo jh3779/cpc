@@ -1,4 +1,4 @@
-"""시작용 IAM 정책(`docs/design/policies/IAM정책-시작용-v01.json`)의 **검증 사례표**(S0 B7)와 작은 로컬 판정기.
+"""시작용 IAM 정책(`docs/design/policies/IAM정책-시작용-v02.json`)의 **검증 사례표**(S0 B7)와 작은 로컬 판정기.
 
 - 사례표(`CASES`): "허용돼야 할 것 / 막혀야 할 것(권한 상승 시도 포함)"을 한곳에 둔다. 같은 표를 두 군데서 쓴다 —
   ① 로컬 판정기(이 모듈의 `evaluate`)로 정책 JSON을 **오프라인에서** 대조(`tests/test_start_policy.py`)
@@ -27,11 +27,14 @@ def _arn(service: str, rtype: str, name: str = "*", region: str = REGION, acct: 
 
 SG, INST, VOL, VPC, SUBNET, ENI = (_arn("ec2", t) for t in ("security-group", "instance", "volume", "vpc", "subnet", "network-interface"))
 IMAGE = f"arn:aws:ec2:{REGION}::image/ami-0123456789abcdef0"
-ROLE = f"arn:aws:iam::{ACCT}:role/sg-todo-ssm-role-aaaa1111"
+IAM_PATH = "/server-guard/"                          # 접속용 역할·프로파일이 사는 경로 이름공간(리뷰 #64 3-1) — 이 경로 밖의 같은 이름 모양 자원은 정책이 건드리지 못한다
+ROLE = f"arn:aws:iam::{ACCT}:role{IAM_PATH}sg-todo-ssm-role-aaaa1111"
+LEGACY_ROLE = f"arn:aws:iam::{ACCT}:role/sg-legacy-ssm-role-0001"           # 이름은 접속용 모양이지만 경로 밖(이미 있던 역할) — 보호 대상
+LEGACY_PROFILE = f"arn:aws:iam::{ACCT}:instance-profile/sg-legacy-ssm-profile-0001"
 OTHER_ROLE = f"arn:aws:iam::{ACCT}:role/prod-admin"
 CLEANUP_ROLE = f"arn:aws:iam::{ACCT}:role/sg-cleanup-test"                      # 기존 정리용 역할 — 시작용 정책이 건드리면 안 된다
 START_ROLE = f"arn:aws:iam::{ACCT}:role/sg-start-test"
-PROFILE = f"arn:aws:iam::{ACCT}:instance-profile/sg-todo-ssm-profile-aaaa1111"
+PROFILE = f"arn:aws:iam::{ACCT}:instance-profile{IAM_PATH}sg-todo-ssm-profile-aaaa1111"
 OTHER_PROFILE = f"arn:aws:iam::{ACCT}:instance-profile/prod-profile"
 DOC_SHELL = f"arn:aws:ssm:{REGION}:{ACCT}:document/SSM-SessionManagerRunShell"
 DOC_CMD = f"arn:aws:ssm:{REGION}::document/AWS-StartNonInteractiveCommand"
@@ -100,6 +103,7 @@ CASES: list[Case] = [
     _case("A21", "iam:DeleteRole", ROLE, "allow", "우리 태그가 붙은 sg-* 역할 정리", RES),
     _case("A22", "iam:DetachRolePolicy", ROLE, "allow", "SSM 정책 떼기", {"iam:PolicyARN": [SSM_POLICY]}),
     _case("A23", "iam:DeleteInstanceProfile", PROFILE, "allow", "sg-* 프로파일 정리", {}),
+    _case("A30", "iam:RemoveRoleFromInstanceProfile", PROFILE, "allow", "경로 안 프로파일에서 역할 빼기(정리 흐름)", {}),
     _case("A24", "ec2:CreateTags", INST, "allow", "서버를 만들 때만 태그", {"ec2:CreateAction": ["RunInstances"]}),
     _case("A25", "iam:TagRole", ROLE, "allow", "역할을 만들 때 태그", ctx(REQ)),
     _case("A27", "ec2:RunInstances", ENI, "allow", "네트워크 인터페이스(서버 생성에 딸림)", {}),
@@ -145,6 +149,18 @@ CASES: list[Case] = [
     _case("D48", "ec2:RunInstances", VOL, "deny", "상한 바로 위(31GB)", ctx(REQ, **{"ec2:VolumeSize": ["31"]})),
     _case("D49", "ssm:TerminateSession", SESSION, "deny", "다른 사용자가 시작한 세션 종료", {"aws:userid": [USERID], SESSION_TAG: [OTHER_USERID]}),
     _case("D50", "ssm:TerminateSession", SESSION, "deny", "세션 태그가 없는(소유 확인이 안 되는) 세션 종료", {"aws:userid": [USERID]}),
+    # ---- 막혀야 할 것: 이미 있던 IAM 역할·프로파일 보호 (#64 Moreumi 님 실제 시뮬레이터 지적, 정책 v02) ----
+    _case("D51", "iam:TagRole", LEGACY_ROLE, "deny", "이름이 접속용 모양인 기존(경로 밖) 역할에 우리 태그 달기", ctx(REQ)),
+    _case("D52", "iam:PassRole", LEGACY_ROLE, "deny", "기존(경로 밖) 역할을 EC2에 전달", {"iam:PassedToService": ["ec2.amazonaws.com"]}),
+    _case("D53", "iam:AttachRolePolicy", LEGACY_ROLE, "deny", "기존(경로 밖) 역할에 SSM 정책 연결", {"iam:PolicyARN": [SSM_POLICY]}),
+    _case("D54", "iam:DetachRolePolicy", LEGACY_ROLE, "deny", "기존(경로 밖) 역할의 정책 떼기", {"iam:PolicyARN": [SSM_POLICY]}),
+    _case("D55", "iam:DeleteRole", LEGACY_ROLE, "deny", "기존(경로 밖) 역할 삭제(태그가 일치해도)", RES),
+    _case("D56", "iam:RemoveRoleFromInstanceProfile", LEGACY_PROFILE, "deny", "기존(경로 밖) 프로파일에서 역할 빼기", {}),
+    _case("D57", "iam:DeleteInstanceProfile", LEGACY_PROFILE, "deny", "기존(경로 밖) 프로파일 삭제", {}),
+    _case("D58", "iam:AddRoleToInstanceProfile", LEGACY_PROFILE, "deny", "기존(경로 밖) 프로파일에 역할 넣기", {}),
+    _case("D59", "iam:TagRole", ROLE, "deny", "이미 다른 환경(env=prod) 태그가 붙은 역할을 우리 태그로 덮어쓰기(aws: 키)", ctx(REQ, **{"aws:ResourceTag/env": ["prod"]})),
+    _case("D60", "iam:TagRole", ROLE, "deny", "이미 다른 환경(env=prod) 태그가 붙은 역할을 우리 태그로 덮어쓰기(iam: 키)", ctx(REQ, **{"iam:ResourceTag/env": ["prod"]})),
+    _case("D61", "iam:UntagRole", ROLE, "deny", "다른 환경 역할의 태그 지우기", {"aws:ResourceTag/env": ["prod"]}),
     # ---- 막혀야 할 것: 서버·세션 ----
     _case("D28", "ec2:TerminateInstances", INST, "deny", "우리 태그가 없는 서버 종료", {"aws:ResourceTag/env": ["prod"]}),
     _case("D29", "ec2:DeleteVolume", VOL, "deny", "created-by 태그 없는 디스크 삭제", {"aws:ResourceTag/env": ["test"]}),

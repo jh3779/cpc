@@ -11,7 +11,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from server_guard.model import ResourceSpec
-from server_guard.port import NotFound
+from server_guard.port import NotFound, PartiallyCreated
 from server_guard.provision import SSM_POLICY_ARN
 from test_provision import moto_world  # noqa: F401  (moto 시험 환경)
 
@@ -239,3 +239,59 @@ def test_the_designer_never_names_the_security_group_with_the_reserved_prefix_bu
                              now=_dt(2026, 11, 27, 9, 0), owner="a", purpose="p", run_id=run_id)
         names = {s.kind: s.name for s in res.plan.specs if s.name}
         assert not names["security_group"].lower().startswith("sg-") and names["role"].startswith("sg-") and names["instance_profile"].startswith("sg-")
+
+# ---- 리뷰 #64(3-4): 첫 생성은 성공했는데 뒤 설정과 되돌리기가 함께 실패하면 '만들어진 자원 ID'를 잃지 않는다 ----
+def _ce(code, op):
+    return ClientError({"Error": {"Code": code, "Message": "x"}}, op)
+
+
+def test_a_role_whose_policy_attach_and_rollback_both_fail_is_reported_as_partially_created_with_its_id(cloud, monkeypatch):
+    def attach_denied(**kw):
+        raise _ce("AccessDenied", "AttachRolePolicy")
+    def delete_denied(**kw):
+        raise _ce("AccessDenied", "DeleteRole")
+    monkeypatch.setattr(cloud.iam, "attach_role_policy", attach_denied)
+    monkeypatch.setattr(cloud.iam, "delete_role", delete_denied)
+    with pytest.raises(PartiallyCreated) as e:
+        cloud.create(spec("role", ROLE, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN]))
+    assert e.value.resource_id == ROLE and e.value.cause == "AccessDenied"
+    assert [r.id for r in cloud.list_inventory(["role"])] == [ROLE]                  # 실제로 남아 있다(숨기지 않았다)
+
+
+def test_a_security_group_whose_egress_setup_and_rollback_both_fail_is_reported_as_partially_created_with_its_id(cloud, monkeypatch):
+    def boom(**kw):
+        raise _ce("InvalidParameterValue", "AuthorizeSecurityGroupEgress")
+    def delete_denied(**kw):
+        raise _ce("UnauthorizedOperation", "DeleteSecurityGroup")
+    monkeypatch.setattr(cloud.ec2, "authorize_security_group_egress", boom)
+    monkeypatch.setattr(cloud.ec2, "delete_security_group", delete_denied)
+    with pytest.raises(PartiallyCreated) as e:
+        cloud.create(spec("security_group", SG, egress_ports=[443]))
+    assert e.value.resource_id.startswith("sg-") and e.value.cause == "InvalidParameterValue"
+    assert [r.id for r in cloud.list_inventory(["security_group"])] == [e.value.resource_id]
+
+
+def test_a_profile_whose_role_attach_and_rollback_both_fail_is_reported_as_partially_created_with_its_id(cloud, monkeypatch):
+    cloud.create(spec("role", ROLE, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN]))
+    def add_denied(**kw):
+        raise _ce("AccessDenied", "AddRoleToInstanceProfile")
+    def delete_denied(**kw):
+        raise _ce("AccessDenied", "DeleteInstanceProfile")
+    monkeypatch.setattr(cloud.iam, "add_role_to_instance_profile", add_denied)
+    monkeypatch.setattr(cloud.iam, "delete_instance_profile", delete_denied)
+    with pytest.raises(PartiallyCreated) as e:
+        cloud.create(spec("instance_profile", PROFILE, role=ROLE))
+    assert e.value.resource_id == PROFILE
+    assert [r.id for r in cloud.list_inventory(["instance_profile"])] == [PROFILE]
+
+
+def test_when_the_rollback_succeeds_the_original_error_is_raised_and_nothing_is_marked_partial(cloud, monkeypatch):
+    """되돌리기가 성공하면(남은 것 없음) 기존처럼 원래 오류만 나간다 — 부분 생성으로 오인하지 않는다."""
+    def attach_denied(**kw):
+        raise _ce("AccessDenied", "AttachRolePolicy")
+    monkeypatch.setattr(cloud.iam, "attach_role_policy", attach_denied)
+    from server_guard.port import AccessDenied
+    with pytest.raises(AccessDenied):
+        cloud.create(spec("role", ROLE, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN]))
+    assert cloud.list_inventory(["role"]) == []
+

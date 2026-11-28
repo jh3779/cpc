@@ -92,6 +92,9 @@ class DesignCloud:
             self.n += 1
             rid = spec.name or f"{spec.kind}-{self.n}"
             attrs = {k: copy.deepcopy(v) for k, v in spec.params.items()}
+            if spec.kind == "role" and "trust_service" in spec.params:      # 어댑터 속성 계약(리뷰 #64 3-3): 접속용 역할은 신뢰 정책이 깨끗하고 인라인 정책이 없는 채로 읽힌다
+                attrs.setdefault("trust_policy_clean", True)
+                attrs.setdefault("inline_policies", [])
             self.store[rid] = SimpleNamespace(id=rid, kind=spec.kind, tags=dict(spec.tags), created_by="agent", **attrs)
             if self.lose_response_on == len(self.create_calls):
                 raise CloudTimeout("응답 유실")
@@ -288,6 +291,7 @@ def test_a_resource_created_differently_from_the_plan_is_reported_as_a_deviation
 @pytest.mark.parametrize("key", [("security_group", "ingress"), ("db_instance", "publicly_accessible"), ("db_instance", "storage_encrypted"),
                                  ("db_instance", "multi_az"), ("db_instance", "engine"), ("db_instance", "instance_class"),
                                  ("role", "trust_service"), ("role", "managed_policy_arns"), ("instance_profile", "role"),
+                                 ("role", "trust_policy_clean"), ("role", "inline_policies"),
                                  ("security_group", "egress_ports"), ("instance", "imds")])
 def test_an_attribute_the_adapter_does_not_expose_is_never_treated_as_fine(world: World, key):
     dep = prepare(world).deployment

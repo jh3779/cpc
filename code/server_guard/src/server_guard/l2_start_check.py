@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -147,7 +147,8 @@ def _mine_retry(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], pol
     raise AssertionError("unreachable")
 
 
-def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monotonic: Callable[[], float], wait: float = 300.0, poll: float = 10.0) -> tuple[list[str], list[str]]:
+def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monotonic: Callable[[], float], wait: float = 300.0, poll: float = 10.0,
+              created_ids: Iterable[str] = ()) -> tuple[list[str], list[str]]:
     """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. 지우지 못한 것은 `ResourceInUse`면 `wait`초까지 다시 시도한다.
     돌려주는 값 = (끝내 남은 자원 ID, 오류 메모). **태그가 이 계획 ID가 아닌 자원은 보지도 않는다.**
     **한 단계가 실패해도(조회 제한 등) 오류로 기록하고 다음 단계로 간다** — 서버 조회 한 번의 실패가 뒤 자원 정리를 막지 않게 한다. 끝내 남은 자원을 조회하지 못하면
@@ -183,9 +184,10 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
         if msg not in errors:                                            # 반복 중 같은 오류를 계속 쌓지 않는다
             errors.append(msg)
 
-    def drain_instances() -> None:
+    def drain_instances() -> bool:
         """서버가 **사라질 때까지** 종료 요청과 조회를 상태 기반으로 반복한다(전체 제한 시간 `wait`). 조회가 일시적으로 실패했다가 회복돼도 다음 반복에서 종료 요청을 다시 보낸다.
-        서버가 사라진 뒤에만 디스크·프로파일·역할·보안 그룹으로 간다(서버가 쓰는 중에는 못 지운다). 제한 시간이 지나면 오류를 남기고 나머지는 최선으로 이어 간다."""
+        **서버가 사라진 것을 확인했을 때만 True**를 돌려준다. 제한 시간이 지났거나(종료 실패) 조회가 끝내 안 돼 확인하지 못했으면 False — 호출하는 쪽이 서버가 쓰는
+        자원(디스크·프로파일·역할·보안 그룹)을 지우지 않고 보류한다(실행 중인 서버에서 역할·프로파일을 떼면 SSM 접근이 끊긴다)."""
         start = monotonic()
         while True:
             try:
@@ -193,7 +195,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
             except Exception as exc:                                     # 조회 실패 — 이번 반복은 건너뛰고 다시 시도한다
                 servers, last_error = None, type(exc).__name__
             if servers == []:
-                return
+                return True
             for r in servers or []:
                 try:
                     cloud.delete(r.id)                                   # 종료 요청은 여러 번 보내도 안전하다(이미 종료 중이면 그대로)
@@ -203,7 +205,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
                     note(f"instance:{r.id}:{type(exc).__name__}")
             if monotonic() - start >= wait:
                 note("instance:termination_timeout" if servers else f"instance:list:{last_error}")
-                return
+                return False
             sleep(poll)
 
     def step(label: str, fn: Callable[[], None]) -> None:
@@ -212,14 +214,34 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
         except Exception as exc:                                         # 한 단계의 실패가 다음 단계를 막지 않는다
             errors.append(f"{label}:{type(exc).__name__}")
 
-    step("instance", drain_instances)
+    gone = {"ok": False}                                                 # 서버 종료를 **확인한** 경우에만 True — 예외·시간 초과·조회 불가는 모두 False(fail-closed)
+
+    def drain_step() -> None:
+        gone["ok"] = drain_instances()
+
+    step("instance", drain_step)
     for kind in ("volume", "instance_profile", "role", "security_group"):
-        step(kind, lambda k=kind: delete_kind(k))
+        if gone["ok"]:
+            step(kind, lambda k=kind: delete_kind(k))
+        else:
+            note(f"held:{kind}:server_not_terminated")                   # 서버가 남았거나 종료를 확인하지 못했다 — 의존 자원은 지우지 않고 남긴다
     try:
-        return [r.id for r in mine()], errors
+        left = [r.id for r in mine()]
     except Exception as exc:
         errors.append(f"final_list:{type(exc).__name__}")
         return [UNKNOWN_LEFT_OVER], errors
+    for rid in created_ids:                                              # 태그 조회만 믿지 않는다: 생성 때 기록한 ID가 아직 있으면(태그가 빠진 자원 포함) 남은 자원이다 — 지우지는 않고 알린다
+        if rid in left:
+            continue
+        try:
+            cloud.get(rid)
+            left.append(rid)
+        except NotFound:
+            pass
+        except Exception as exc:                                         # 있는지 없는지 모르면 정상으로 보지 않는다
+            errors.append(f"final_get:{rid}:{type(exc).__name__}")
+            return [*left, UNKNOWN_LEFT_OVER], errors
+    return left, errors
 
 
 # ---------- 본 흐름 ----------
@@ -293,7 +315,7 @@ def run_check(*, cloud: Any, ssm: Any, deployment: Deployment, approval: Any, au
                 say(f"--keep: 정리하지 않았다. 남은 자원 {rep.left_over}")
             else:
                 say("정리 시작(이번 계획 ID 태그가 붙은 자원만)")
-                rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll)
+                rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll, created_ids=list(rep.created))
                 say(f"정리 결과: 남은 자원 {len(rep.left_over)}개, 오류 {len(rep.teardown_errors)}건")
             if rep.left_over == [UNKNOWN_LEFT_OVER]:
                 rep.problems.append("정리 뒤 남은 자원을 확인하지 못했다(조회 실패) — 보고서의 수동 정리 안내로 직접 확인한다")
@@ -324,6 +346,10 @@ def report_markdown(rep: StartCheckReport, *, region: str, started: datetime) ->
         out += ["## 문제점", "", *[f"- {mask(p)}" for p in rep.problems], ""]
     if rep.teardown_errors:
         out += ["## 정리 중 오류", "", *[f"- {mask(e)}" for e in rep.teardown_errors], ""]
+    if any(e.startswith("held:") for e in rep.teardown_errors):
+        out += ["## 정리 보류(서버 종료를 확인하지 못함)", "",
+                "- 서버가 아직 실행 중이거나 종료를 확인하지 못해, 서버가 쓰는 **디스크·인스턴스 프로파일·역할·보안 그룹은 지우지 않고 남겼다**(떼면 실행 중인 서버의 SSM 접근이 끊긴다).",
+                "- 다음 순서: ① 콘솔·CLI에서 이 계획 ID 태그의 서버가 `terminated`인지 확인(필요하면 직접 종료) → ② 아래 수동 정리 안내의 순서대로 디스크 → 프로파일 → 역할 → 보안 그룹을 지운다.", ""]
     if rep.left_over or rep.teardown_errors or rep.teardown_skipped or (rep.created and not rep.passed):
         out += ["## 수동 정리 안내(이번 실행의 자원)", "",
                 f"- 이번 계획 ID: `{rep.plan_id}` — 태그 `provision-id`가 이 값인 자원만 지운다(다른 자원은 건드리지 않는다).",

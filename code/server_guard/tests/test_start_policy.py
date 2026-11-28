@@ -1,4 +1,4 @@
-"""시작용 IAM 정책(`IAM정책-시작용-v01.json`) 오프라인 검증 — S0 B7의 **사전 점검**. 실제 AWS를 호출하지 않는다.
+"""시작용 IAM 정책(`IAM정책-시작용-v02.json`) 오프라인 검증 — S0 B7의 **사전 점검**. 실제 AWS를 호출하지 않는다.
 
 확인하는 것: 사례표(`start_policy_cases.CASES`)의 허용/거부 기대가 로컬 판정기에서 전부 맞는지, 정책 모양이 결정 9의 원칙을 지키는지(와일드카드 허용 없음·IAM 쓰기는 sg-* 이름 한정·권한 경계·정책 1개 고정),
 정리용 정책 v03이 **한 글자도 바뀌지 않았는지**(해시), 정책 크기가 역할 인라인 한도 안인지.
@@ -15,7 +15,7 @@ import pytest
 from server_guard.start_policy_cases import CASES, evaluate
 
 DIR = Path(__file__).resolve().parents[3] / "docs" / "design" / "policies"
-POLICY = json.loads((DIR / "IAM정책-시작용-v01.json").read_text(encoding="utf-8"))
+POLICY = json.loads((DIR / "IAM정책-시작용-v02.json").read_text(encoding="utf-8"))
 BOUNDARY = json.loads((DIR / "IAM정책-시작용-경계-v01.json").read_text(encoding="utf-8"))
 V03_SHA256 = "fef38dd7be869b8c1ca52f20000fc9a709d5211e63e37a7ccb00c76a67db8f6a"   # 정리용 v03의 해시(2026-11-27(금) 기준 — v03은 바꾸지 않는다, 결정 9). 바뀌면 이 시험이 실패한다
 
@@ -52,7 +52,7 @@ def test_every_iam_write_is_limited_to_the_access_resource_name_shapes():
         acts = st["Action"] if isinstance(st["Action"], list) else [st["Action"]]
         if any(a.startswith("iam:") and not re.match(r"iam:(Get|List)", a) for a in acts):
             res = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
-            assert all(re.search(r":(role/sg-\*-ssm-role\*|instance-profile/sg-\*-ssm-profile\*)$", r) for r in res), (st["Sid"], res)   # 접속용 이름 모양만(`sg-cleanup-test`가 걸리지 않게)
+            assert all(re.search(r":(role/server-guard/sg-\*-ssm-role\*|instance-profile/server-guard/sg-\*-ssm-profile\*)$", r) for r in res), (st["Sid"], res)   # 접속용 이름 모양 **+ `/server-guard/` 경로만**(`sg-cleanup-test`와 이미 있던 같은 이름 모양 자원이 걸리지 않게, 리뷰 #64 3-1)
 
 
 def test_role_creation_requires_the_permissions_boundary_and_only_the_ssm_policy_can_be_attached():
@@ -72,6 +72,37 @@ def test_the_boundary_has_only_ssm_core_style_actions_and_no_iam_or_data_access(
     acts = [a for st in BOUNDARY["Statement"] for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])]
     assert acts and all(a.split(":")[0] in ("ssm", "ssmmessages", "ec2messages") for a in acts)
     assert not any(a.endswith(":*") or a == "*" for a in acts)
+
+
+# 승인된 권한 경계 동작 목록(AmazonSSMManagedInstanceCore 기반 25개). 리뷰 #64(3-3): 접두어·와일드카드 여부만 보면 `ssm:SendCommand` 같은 동작이 끼어도 통과한다 → 정확한 목록과 비교한다.
+# 이 목록을 바꾸는 것은 권한 경계를 바꾸는 일이다 — 계정 관리자 검토(실제 경계 정책 새 버전 적용)와 함께 이 목록을 고친다.
+APPROVED_BOUNDARY_ACTIONS = frozenset({
+    "ssm:DescribeAssociation", "ssm:GetDeployablePatchSnapshotForInstance", "ssm:GetDocument", "ssm:DescribeDocument", "ssm:GetManifest", "ssm:GetParameter",
+    "ssm:GetParameters", "ssm:ListAssociations", "ssm:ListInstanceAssociations", "ssm:PutInventory", "ssm:PutComplianceItems", "ssm:PutConfigurePackageResult",
+    "ssm:UpdateAssociationStatus", "ssm:UpdateInstanceAssociationStatus", "ssm:UpdateInstanceInformation",
+    "ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel",
+    "ec2messages:AcknowledgeMessage", "ec2messages:DeleteMessage", "ec2messages:FailMessage", "ec2messages:GetEndpoint", "ec2messages:GetMessages", "ec2messages:SendReply"})
+
+
+def _boundary_actions(doc) -> list[str]:
+    return [a for st in doc["Statement"] if st.get("Effect") == "Allow" for a in (st["Action"] if isinstance(st["Action"], list) else [st["Action"]])]
+
+
+def test_the_boundary_allows_exactly_the_approved_actions_with_no_extras_no_deny_gaps_and_no_duplicates():
+    acts = _boundary_actions(BOUNDARY)
+    assert len(acts) == len(set(acts)), "중복 동작"
+    assert set(acts) == APPROVED_BOUNDARY_ACTIONS, (sorted(set(acts) - APPROVED_BOUNDARY_ACTIONS), sorted(APPROVED_BOUNDARY_ACTIONS - set(acts)))
+    assert [st["Effect"] for st in BOUNDARY["Statement"]] == ["Allow"] and BOUNDARY["Statement"][0].get("Resource") == "*"
+    assert "Condition" not in BOUNDARY["Statement"][0] and "NotAction" not in BOUNDARY["Statement"][0]
+
+
+def test_an_extra_boundary_action_is_detected_by_the_exact_list_even_though_the_prefix_check_passes():
+    import copy
+    tampered = copy.deepcopy(BOUNDARY)
+    tampered["Statement"][0]["Action"].append("ssm:SendCommand")                               # 같은 서비스 접두어라 접두어 검사는 통과한다
+    acts = _boundary_actions(tampered)
+    assert all(a.split(":")[0] in ("ssm", "ssmmessages", "ec2messages") for a in acts)          # 기존 검사는 못 잡는다
+    assert set(acts) != APPROVED_BOUNDARY_ACTIONS                                                # 정확한 목록 비교는 잡는다
 
 
 def test_the_cleanup_policy_v03_is_unchanged():
@@ -174,10 +205,14 @@ def test_the_names_the_code_creates_match_the_policy_resource_patterns_and_never
     role_pattern = next(s["Resource"] for s in POLICY["Statement"] if s["Sid"] == "CreateAccessRoleWithBoundary")
     prof_pattern = next(s["Resource"][0] if isinstance(s["Resource"], list) else s["Resource"] for s in POLICY["Statement"] if s["Sid"] == "ManageSgInstanceProfiles")
     role_pattern = role_pattern[0] if isinstance(role_pattern, list) else role_pattern
-    assert fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:role/{names['role']}", role_pattern), (names["role"], role_pattern)             # 코드가 만든 이름은 정책이 허용한다
-    assert fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:instance-profile/{names['instance_profile']}", prof_pattern), (names["instance_profile"], prof_pattern)
+    assert fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:role/server-guard/{names['role']}", role_pattern), (names["role"], role_pattern)             # 코드가 만든 이름은 정책이 허용한다
+    assert fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:instance-profile/server-guard/{names['instance_profile']}", prof_pattern), (names["instance_profile"], prof_pattern)
     for operational in ("sg-cleanup-test", "sg-start-test"):                                                                              # 운영 역할은 이 모양에 걸리지 않는다
         assert not fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:role/{operational}", role_pattern)
+    assert not fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:role/{names['role']}", role_pattern)                                         # 같은 이름이라도 경로 밖(이미 있던 자원)이면 걸리지 않는다
+    assert not fnmatch.fnmatchcase(f"arn:aws:iam::123456789012:instance-profile/{names['instance_profile']}", prof_pattern)
+    from server_guard.boto3_cloud import IAM_PATH
+    assert IAM_PATH == "/server-guard/" and f"role{IAM_PATH}" in role_pattern                                                              # 어댑터가 만드는 경로와 정책의 경로가 같다
     assert not names["security_group"].lower().startswith("sg-")                                                                          # 보안 그룹 이름은 AWS 예약 접두어가 아니다
 
 
@@ -188,10 +223,40 @@ def test_widening_the_role_pattern_back_to_sg_star_is_caught_by_the_operational_
     for st in weak["Statement"]:
         if st["Effect"] == "Allow":
             res = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
-            res = [r.replace("role/sg-*-ssm-role*", "role/sg-*").replace("instance-profile/sg-*-ssm-profile*", "instance-profile/sg-*") for r in res]
+            res = [r.replace("role/server-guard/sg-*-ssm-role*", "role/sg-*").replace("instance-profile/server-guard/sg-*-ssm-profile*", "instance-profile/sg-*") for r in res]
             st["Resource"] = res if isinstance(st["Resource"], list) else res[0]
     weak["Statement"] = [s for s in weak["Statement"] if s["Sid"] != "DenyTouchingOperationalRoles"]
     assert {c.id for c in CASES if evaluate(weak, c) != c.expect} >= {"D40", "D41", "D42", "D45", "D46"}
+
+
+def test_dropping_the_path_namespace_is_caught_by_the_existing_resource_cases():
+    """리뷰 #64 3-1: 정책에서 `/server-guard/` 경로를 빼면(v01 모양으로 돌아가면) 이미 있던 같은 이름 모양의 역할·프로파일이 다시 건드려진다 — 사례표가 잡아야 한다."""
+    import copy
+    from server_guard.start_policy_cases import CASES
+    weak = copy.deepcopy(POLICY)
+    for st in weak["Statement"]:
+        if st["Effect"] == "Allow":
+            res = st["Resource"] if isinstance(st["Resource"], list) else [st["Resource"]]
+            res = [r.replace("/server-guard/", "/") for r in res]
+            st["Resource"] = res if isinstance(st["Resource"], list) else res[0]
+    caught = {c.id for c in CASES if evaluate(weak, c) != c.expect}
+    assert caught >= {"D51", "D52", "D53", "D54", "D55", "D56", "D57", "D58"}, caught
+
+
+def test_removing_the_retag_denies_is_caught_by_the_other_environment_cases():
+    """다른 환경(env=prod) 태그가 이미 붙은 역할의 태그 덮어쓰기·지우기를 막는 Deny를 빼면 사례표가 잡는다(경로 안 자원이라 경로만으로는 막히지 않는 경우)."""
+    import copy
+    from server_guard.start_policy_cases import CASES
+    weak = copy.deepcopy(POLICY)
+    weak["Statement"] = [s for s in weak["Statement"] if not s["Sid"].startswith("DenyRetaggingRolesOfOtherEnvironments")]
+    caught = {c.id for c in CASES if evaluate(weak, c) != c.expect}
+    assert caught >= {"D59", "D60"}, caught                                                   # D61(태그 지우기)은 허용 문장이 없어 어차피 거부 — 사례로만 둔다
+
+
+def test_the_previous_start_policy_v01_file_is_kept_unchanged_as_the_record_of_what_was_applied():
+    import hashlib
+    digest = hashlib.sha256((DIR / "IAM정책-시작용-v01.json").read_bytes()).hexdigest()
+    assert digest.startswith("26da8175fc1a"), "v01은 이미 적용된 버전의 기록이다 — 고치지 말고 새 버전(v02~)을 만든다"
 
 
 def test_the_volume_size_cap_matches_the_designer_limit():
@@ -225,7 +290,7 @@ def test_the_evaluator_denies_a_forged_boundary_arn_with_the_arn_operator_but_no
     import copy
     from server_guard.start_policy_cases import Case
     forged = "arn:aws:iam::123456789012:evil:policy/sg-start-boundary"
-    role = "arn:aws:iam::123456789012:role/sg-todo-app-ssm-role"
+    role = "arn:aws:iam::123456789012:role/server-guard/sg-todo-app-ssm-role"
     ctx = {"aws:RequestTag/env": ["test"], "aws:RequestTag/created-by": ["agent"], "iam:PermissionsBoundary": [forged]}
     case = Case("T1", "iam:CreateRole", role, ctx, "deny", "가짜 경계 ARN")
     assert evaluate(POLICY, case) == "deny"
@@ -267,7 +332,7 @@ def test_an_attached_policy_identical_to_the_repository_file_passes():
     from server_guard.l2_start_policy_check import check_attachment
     iam = _FakeIam(doc=json.loads(json.dumps(POLICY)))
     a = check_attachment(POLICY, iam=iam)
-    assert a.ok and a.status == "same" and a.detail == [] and iam.calls == [("sg-start-test", "sg-start-v01")]   # 승인한 역할·정책 이름만 읽는다
+    assert a.ok and a.status == "same" and a.detail == [] and iam.calls == [("sg-start-test", "sg-start-v02")]   # 승인한 역할·정책 이름만 읽는다
 
 
 def test_key_order_whitespace_and_one_item_lists_do_not_make_policies_differ_but_content_does():
@@ -308,9 +373,9 @@ def test_an_admin_exported_get_role_policy_result_can_be_compared_and_is_labeled
     from urllib.parse import quote
     from server_guard.l2_start_policy_check import check_attachment, report_markdown, run_cases
     cli = tmp_path / "cli.json"
-    cli.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": POLICY}), encoding="utf-8")
+    cli.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
     encoded = tmp_path / "enc.json"
-    encoded.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": quote(json.dumps(POLICY))}), encoding="utf-8")   # URL 인코딩된 문서
+    encoded.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": quote(json.dumps(POLICY))}), encoding="utf-8")   # URL 인코딩된 문서
     for f in (cli, encoded):
         a = check_attachment(POLICY, file=str(f))
         assert a.ok and a.source == "file", f.name
@@ -324,15 +389,15 @@ def test_a_policy_document_alone_a_wrong_role_or_policy_name_or_the_repository_f
     bare = tmp_path / "bare.json"
     bare.write_text(json.dumps(POLICY), encoding="utf-8")
     wrong_role = tmp_path / "wrong_role.json"
-    wrong_role.write_text(json.dumps({"RoleName": "sg-cleanup-test", "PolicyName": "sg-start-v01", "PolicyDocument": POLICY}), encoding="utf-8")
+    wrong_role.write_text(json.dumps({"RoleName": "sg-cleanup-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
     wrong_name = tmp_path / "wrong_name.json"
     wrong_name.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "other", "PolicyDocument": POLICY}), encoding="utf-8")
     for f in (bare, wrong_role, wrong_name):
         a = check_attachment(POLICY, file=str(f))
         assert a.status == "unreadable" and not a.ok, f.name
     assert "정책 문서만" in check_attachment(POLICY, file=str(bare)).detail[0]
-    repo_copy = tmp_path / "IAM정책-시작용-v01.json"
-    repo_copy.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": POLICY}), encoding="utf-8")
+    repo_copy = tmp_path / "IAM정책-시작용-v02.json"
+    repo_copy.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
     same = check_attachment(POLICY, file=str(repo_copy), local_path=repo_copy)       # 비교할 파일이 저장소 정책 파일 자체
     assert same.status == "unreadable" and "자기 자신" in same.detail[0]
     broken = tmp_path / "broken.json"
@@ -347,7 +412,7 @@ def test_a_cli_result_whose_document_differs_from_the_repository_file_is_not_a_p
     old = copy.deepcopy(POLICY)
     old["Statement"] = [s for s in old["Statement"] if s["Sid"] != "DenyTouchingOperationalRoles"]
     f = tmp_path / "old.json"
-    f.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v01", "PolicyDocument": old}), encoding="utf-8")
+    f.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": old}), encoding="utf-8")
     a = check_attachment(POLICY, file=str(f))
     assert a.status == "different" and not a.ok and "저장소에만 있는 문: DenyTouchingOperationalRoles" in a.detail
 
