@@ -99,7 +99,7 @@ def test_function_design_matches_the_fixed_template_shape():
 
 
 def test_profile_can_be_an_object_with_attributes_not_only_a_dict():
-    prof = SimpleNamespace(project="todo-app", needs=SimpleNamespace(db_engine="postgres"))
+    prof = SimpleNamespace(project="todo-app", kind="web_app", needs=SimpleNamespace(db_engine="postgres"))
     assert convert(design_a(), prof).ok
 
 
@@ -209,7 +209,8 @@ def test_public_ip_without_ssm_is_public_exposure():
 def test_db_engine_must_match_the_analysis_and_unknown_analysis_creates_no_db():
     assert convert(design_a(), profile(engine="mysql")).code == "db_engine_mismatch"
     assert convert(design_a(), profile(engine="unknown")).code == "db_engine_mismatch"
-    assert convert(design_a(), {"project": "todo-app"}).code == "db_engine_mismatch"
+    assert convert(design_a(), {"project": "todo-app", "kind": "web_app"}).code == "db_engine_mismatch"            # kind는 알지만 DB 엔진을 모르는 분석
+    assert convert(design_a(), {"project": "todo-app"}).code == "profile_kind_unresolved"                           # kind를 모르면 그 이유로 먼저 거부한다(#59 B-2)
 
 
 @pytest.mark.parametrize("design", [None, [], "x", 3, {"project": "todo-app", "resources": [{"kind": "instance"}], "extra": object()},
@@ -427,7 +428,7 @@ def test_the_ssm_security_group_needs_outbound_443_both_for_itself_and_for_the_p
 
 def test_the_engine_check_needs_the_analysis_value_and_refuses_when_it_is_missing(world: World):
     res = convert(design_a())
-    for prof in (None, {"project": "todo-app"}, {"project": "todo-app", "needs": {"db_engine": "unknown"}}, {"project": "todo-app", "needs": {"db_engine": "mysql"}}):
+    for prof in (None, {"project": "todo-app", "kind": "web_app"}, {"project": "todo-app", "kind": "web_app", "needs": {"db_engine": "unknown"}}, {"project": "todo-app", "kind": "web_app", "needs": {"db_engine": "mysql"}}):
         dec = _fresh_judge(world, copy.deepcopy(res.plan), prof, res.design)
         assert dec.verdict is Verdict.DENY and dec.code == ("design_required" if prof is None else "db_engine_mismatch"), prof      # 분석 결과가 아예 없으면 설계 계획 자체를 거부
 
