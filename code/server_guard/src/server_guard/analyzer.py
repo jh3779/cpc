@@ -507,8 +507,8 @@ _EXPECTED_SKIP_REASONS = {"secret_file", "ignored_directory", "unsupported_file_
 
 
 def _incomplete_input(result: SuggestionResult, *, allow_readme_decode_error: bool = False) -> bool:
-    # D6: only DB adoption may ignore README.md decoding failures.
-    # Preserve the existing kind policy and all other unexpected errors.
+    # Only DB adoption (needs.db and needs.db_engine) may ignore README.md decoding failures.
+    # Kind adoption and other unexpected errors remain subject to the incomplete-input policy.
     return any(
         reason not in _EXPECTED_SKIP_REASONS
         and not (allow_readme_decode_error and reason == "UnicodeDecodeError"

@@ -295,7 +295,11 @@ def _profile_values(profile: ProjectProfile) -> tuple:
 
 def _build_prompt(rule_profile: ProjectProfile, target_fields: list[str],
                   safe_files: list[dict[str, str]]) -> str:
-    """Build a deterministic prompt; no I/O, no secrets/evidence metadata."""
+    """Build a deterministic prompt without I/O.
+
+    File contents may contain embedded secrets; this function does
+    not detect or redact them.
+    """
     if not target_fields or len(set(target_fields)) != len(target_fields) or not set(target_fields) <= set(_select_unknown_fields(rule_profile)):
         raise ValueError("invalid_target_fields")
     targets = [f for f in ALLOWED_FIELDS if f in target_fields]
@@ -339,7 +343,12 @@ class SuggestionResult:
 
 def suggest_profile(project_dir: str | Path, rule_profile: ProjectProfile,
                     llm: Callable[[str], object]) -> SuggestionResult:
-    """Inject one logical LLM call. Only approved synthetic data may use external API."""
+    """Inject one logical LLM call when eligible inputs exist.
+
+    External API use is restricted by policy to owner-approved,
+    secret-free synthetic projects and owner-operated calls.
+    This function does not enforce that operational restriction.
+    """
     baseline = _profile_values(rule_profile)
     targets = tuple(_select_unknown_fields(rule_profile))
     if not targets:
