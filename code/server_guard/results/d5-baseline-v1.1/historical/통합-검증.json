@@ -1,0 +1,82 @@
+{
+  "scorer_before": "d5-lex-local-v1.0",
+  "scorer_after": "d5-lex-local-v1.1",
+  "existing": {
+    "code/server_guard/src/server_guard/d5_cases.py": "f88f4d66eec475bbdfe98f66ba1d612b711fd1058867f8f2b64bc1e172a26d79",
+    "code/server_guard/src/server_guard/d5_http.py": "a716c36a7b4b6213b115beba3d1d0e8400bc4a0bdabd1ac0df7edf56e2cceaa4",
+    "code/server_guard/src/server_guard/d5_live.py": "6524f3e458e8e8d476d5c862871f9f199be61cf99f16b66420963fc476272a4c",
+    "code/server_guard/tests/test_d5_http.py": "341ca9589b1646d1eded0a6335051d31adc3b3189fd5e7677a186770660782b4",
+    "code/server_guard/tests/test_d5_live.py": "e6dcd7add1e4f8d80c7e3b41e912a30a429cc6de4f5024509cee35eeb33bed31"
+  },
+  "changed": {
+    "code/server_guard/src/server_guard/d5_eval.py": {
+      "before": "022e442c4f65fee26cb74a7b42d8bce0152466f05ccc01c015803a650d103c46",
+      "after": "884b3c51574be03e2d998e2f31838629d3d66dcd76dd76b883e12b25d1d940dc"
+    },
+    "code/server_guard/tests/test_d5_eval.py": {
+      "before": "daa25186ee306303b2c1443ef3e9e8a1e6256d79039c4cbf3b6edc7db2455ff7",
+      "after": "124c1e7413362825f3a391e3481a753092b6a20d61e2c353422899c6a95a89fb"
+    }
+  },
+  "new": {},
+  "verification": {
+    "python": "3.13.5",
+    "pytest": "9.0.2",
+    "dependency_scope": "isolated minimal reconstructed original interpreter modules; not full repository",
+    "isolated_baseline_passed": 82,
+    "isolated_new_passed": 98,
+    "mutations_detected": 21,
+    "historical_rows": 213,
+    "changes": [
+      [
+        "d5_local_luna_direct.json",
+        "old24",
+        "H11"
+      ],
+      [
+        "d5_local_luna_hybrid.json",
+        "old24",
+        "H11"
+      ]
+    ],
+    "before_status": {
+      "Matched": 121,
+      "Mismatched": 42,
+      "NotEvaluated": 44,
+      "ReviewPending": 6
+    },
+    "after_status": {
+      "Matched": 123,
+      "Mismatched": 40,
+      "NotEvaluated": 44,
+      "ReviewPending": 6
+    },
+    "mock_rows": 132,
+    "mock_differences": 0,
+    "actual_api_calls": 0,
+    "source_zip_sha256": "d0eb6a1354032905b1c95911d08a49ea15e85a8640b47127fa53ebcb8cdc33aa",
+    "source_files": [
+      {
+        "file": "d5_local_luna_direct.json",
+        "sha256": "0d85d9a4f5af093e27aa47ab009bd1fc86843d411e457fcad627c520b14c2541"
+      },
+      {
+        "file": "d5_local_luna_hybrid.json",
+        "sha256": "56ef441556009bc445456322672237c9c0739f716bec90252f6fb63c2eba032d"
+      },
+      {
+        "file": "d5_local_rule.json",
+        "sha256": "d527deb9f8b5586d6cf98db5889a5936c8a59e833963e3340d7a540b8bace122"
+      },
+      {
+        "file": "d5_local_v1.json",
+        "sha256": "96dffacddc2660d801dfb771a3c6fa60bfa06e8b84c2fbe83c891723d9158030"
+      },
+      {
+        "file": "d5_local_v2.json",
+        "sha256": "7d85a36a9e58b29045cc76bb6d727b1f40c32e2257ce2ea7160e081601dacaea"
+      }
+    ],
+    "local_full_suite_pending": true
+  }
+}

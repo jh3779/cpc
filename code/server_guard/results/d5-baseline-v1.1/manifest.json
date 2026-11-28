@@ -1,0 +1,290 @@
+{
+  "scope": "D5 evidence-first intermediate submission, no production code change",
+  "date": "2026-11-28",
+  "reviewed_main": "c8025d35f6770997e23c8f4299a2a9415e32a4bd",
+  "pr63_head": "12e7a68f20bba0e837b2e8ab292f774a641f9eb9",
+  "original_archives_sha256": {
+    "D5_INT01_Integrated_v1.1.zip": "122b8df3d57fc324b73dcb79ae2032008727db3555d06078547d82fe8a5f99b6",
+    "D5_STEP06_A_20261127_141450.zip": "d0eb6a1354032905b1c95911d08a49ea15e85a8640b47127fa53ebcb8cdc33aa",
+    "D5_G07_Actual_Evaluation.zip": "b1bb9a033b8dd13ecd27a7b486221afdf058fb27c91c5501a3faf97ce73e3a64",
+    "D5_A04_Safety_Review_12e7a68.zip": "b6caf8c9d7fe3ad0828e9f9f249a6327a372707bd24bea0121b1094ba6d53e92"
+  },
+  "dataset_fingerprints": {
+    "old15": "a1255fb730bd1aa3ede8f80e60bce239b653343cc5515e693bebd4f2cccc08fe",
+    "old24": "87ab9e48458ec5bfc5586f9b2637210459e7f67adeead19860582483e3275fb5",
+    "new16": "4f2dcc41059951d922295c94ddd29b037f63774f85bb94679836d737b0e4146c",
+    "trackB": "f48c05983a918e36feeb05115558b5d3f0638f26c05082ffd65b8a97ca8f769b"
+  },
+  "files": [
+    {
+      "path": "D5-러너-스냅샷-v01-20261128.zip",
+      "bytes": 42595,
+      "sha256": "cdc8c6f65785fc829e7135b02fa989e7073129915fb2ab396c0ab76f75a00e11",
+      "source": "INT01 seven files + three pinned interpreter source files, see snapshot_files"
+    },
+    {
+      "path": "D5-시험데이터-v01-20261128.json",
+      "bytes": 26569,
+      "sha256": "5bfab3bc0c7f498bb6c0bccff7904b6f5e2fa9dac9eeb10d4f592c4cd5efcbf2",
+      "source": "Export of frozen d5_cases.py via dataclasses.asdict; exact dataset fingerprint checked"
+    },
+    {
+      "path": "D5-평가기준-v01-20261128.md",
+      "bytes": 4554,
+      "sha256": "97fdcdc68db8224ba32a97b948f39a1415690c73cb1f7864252b3b29bf78f9b2",
+      "source": "Existing approved local scoring code and evaluation criteria; documentation"
+    },
+    {
+      "path": "README.md",
+      "bytes": 9767,
+      "sha256": "6bc1d1c6a9dee5fc6da3694334fecb65f22114879e8644d28db22cf8ed71f8e4",
+      "source": "SUB-02 documentation; SUB-03 pinned replay result updated 2026-11-28"
+    },
+    {
+      "path": "g07/성공-기록.json",
+      "bytes": 815317,
+      "sha256": "2d21954a5becf720807b654ab27e243fcea760475a982ee665eab6548b5afffc",
+      "source": "D5_G07_Actual_Evaluation.zip:d5_g07_live_attempt2/live_result.json"
+    },
+    {
+      "path": "g07/실행-계획.json",
+      "bytes": 75512,
+      "sha256": "c3247cd20c5b34e732dd0b02e67821de1a591e3f6dd84d8ae55ca081efdb531c",
+      "source": "D5_G07_Actual_Evaluation.zip:d5_g07_live_attempt2/plan.json"
+    },
+    {
+      "path": "g07/최초-실패-기록.json",
+      "bytes": 570291,
+      "sha256": "8f874edacd1c398a05c348acf54d1e653e5a9f53bb592bd74419c367a3ce7334",
+      "source": "D5_G07_Actual_Evaluation.zip:d5_g07_live/live_result.json"
+    },
+    {
+      "path": "historical/기존-v1.json",
+      "bytes": 48441,
+      "sha256": "96dffacddc2660d801dfb771a3c6fa60bfa06e8b84c2fbe83c891723d9158030",
+      "source": "D5_STEP06_A_20261127_141450.zip:code/server_guard/results/d5_local_v1.json"
+    },
+    {
+      "path": "historical/기존-v2.json",
+      "bytes": 47815,
+      "sha256": "7d85a36a9e58b29045cc76bb6d727b1f40c32e2257ce2ea7160e081601dacaea",
+      "source": "D5_STEP06_A_20261127_141450.zip:code/server_guard/results/d5_local_v2.json"
+    },
+    {
+      "path": "historical/기존-규칙.json",
+      "bytes": 138806,
+      "sha256": "d527deb9f8b5586d6cf98db5889a5936c8a59e833963e3340d7a540b8bace122",
+      "source": "D5_STEP06_A_20261127_141450.zip:code/server_guard/results/d5_local_rule.json"
+    },
+    {
+      "path": "historical/기존-루나-직접.json",
+      "bytes": 149145,
+      "sha256": "0d85d9a4f5af093e27aa47ab009bd1fc86843d411e457fcad627c520b14c2541",
+      "source": "D5_STEP06_A_20261127_141450.zip:code/server_guard/results/d5_local_luna_direct.json"
+    },
+    {
+      "path": "historical/기존-루나-혼합.json",
+      "bytes": 152613,
+      "sha256": "56ef441556009bc445456322672237c9c0739f716bec90252f6fb63c2eba032d",
+      "source": "D5_STEP06_A_20261127_141450.zip:code/server_guard/results/d5_local_luna_hybrid.json"
+    },
+    {
+      "path": "historical/재채점-v10.json",
+      "bytes": 648497,
+      "sha256": "bc259a1309cd772d600c6b8f86adf15b95393706540f28c4d19ade254457ef02",
+      "source": "D5_INT01_Integrated_v1.1.zip:evidence/before.json"
+    },
+    {
+      "path": "historical/재채점-v11.json",
+      "bytes": 648343,
+      "sha256": "34ad14679bb8faba0f10595523ddd97f1f711239db42bc0a6755b837f26d8fc7",
+      "source": "D5_INT01_Integrated_v1.1.zip:evidence/after.json"
+    },
+    {
+      "path": "historical/통합-검증.json",
+      "bytes": 2872,
+      "sha256": "ed288f8bb44f4bcb0745043053961651bd35c775882e684536a334fd852c5c19",
+      "source": "D5_INT01_Integrated_v1.1.zip:verification_int01.json"
+    }
+  ],
+  "snapshot_files": [
+    {
+      "path": "code/server_guard/src/server_guard/d5_cases.py",
+      "bytes": 4583,
+      "sha256": "f88f4d66eec475bbdfe98f66ba1d612b711fd1058867f8f2b64bc1e172a26d79",
+      "source": "INT01 v1.1 exact bytes"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/d5_eval.py",
+      "bytes": 22481,
+      "sha256": "884b3c51574be03e2d998e2f31838629d3d66dcd76dd76b883e12b25d1d940dc",
+      "source": "INT01 v1.1 exact bytes"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/d5_http.py",
+      "bytes": 3773,
+      "sha256": "a716c36a7b4b6213b115beba3d1d0e8400bc4a0bdabd1ac0df7edf56e2cceaa4",
+      "source": "INT01 v1.1 exact bytes"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/d5_live.py",
+      "bytes": 18724,
+      "sha256": "6524f3e458e8e8d476d5c862871f9f199be61cf99f16b66420963fc476272a4c",
+      "source": "INT01 v1.1 exact bytes"
+    },
+    {
+      "path": "code/server_guard/tests/test_d5_eval.py",
+      "bytes": 19839,
+      "sha256": "124c1e7413362825f3a391e3481a753092b6a20d61e2c353422899c6a95a89fb",
+      "source": "INT01 v1.1 exact bytes"
+    },
+    {
+      "path": "code/server_guard/tests/test_d5_http.py",
+      "bytes": 8047,
+      "sha256": "341ca9589b1646d1eded0a6335051d31adc3b3189fd5e7677a186770660782b4",
+      "source": "INT01 v1.1 exact bytes"
+    },
+    {
+      "path": "code/server_guard/tests/test_d5_live.py",
+      "bytes": 4287,
+      "sha256": "e6dcd7add1e4f8d80c7e3b41e912a30a429cc6de4f5024509cee35eeb33bed31",
+      "source": "INT01 v1.1 exact bytes"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/interpreters.py",
+      "bytes": 7926,
+      "sha256": "c98182d8bc76eb254fcbcf9f2049eb96d1ad8d962a60ce27eeef228e86f4095d",
+      "source": "Pinned G07 byte identity; interpreters.py recovered from reviewed PR diff, original Git blob verified"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/llm_arm.py",
+      "bytes": 11015,
+      "sha256": "a1a29039d54f7dfce0ae32592fa09b78148e7fb150badd30232d479221c2136e",
+      "source": "Reviewed source archive; G07 byte identity verified"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/llm_arm2.py",
+      "bytes": 19647,
+      "sha256": "fa0c7e5e26817afcde507d05ee7f164c1428da40cccc575006dc97dd5b461728",
+      "source": "Reviewed source archive; G07 byte identity verified"
+    }
+  ],
+  "root_readme_change": {
+    "path": "README.md",
+    "base_blob": "f8e72811b22fef39ca12d36d3b7cd974daf2a066",
+    "operation": "add one link after reading order item 14; separate delivery patch, recheck before staging"
+  },
+  "validation": {
+    "scope": "Reconstructed local Git checkout, actual historical HEAD not available; separate raw conversion and score comparison, not recheck_saved success",
+    "python": "3.13.5",
+    "pytest": "9.0.2",
+    "local_head": "00786699a105fbb0bb3107c2452d49b5b240a290",
+    "historical_head": "2225d21debae65fa9439c4f2cf3b780acc2b999a",
+    "source_hash_matches": 7,
+    "plan_job_matches": 132,
+    "plan_difference_keys": [
+      "code"
+    ],
+    "g07": {
+      "성공-기록": {
+        "rows": 132,
+        "checked": 132,
+        "skipped": 0,
+        "differences": [],
+        "status_counts": {
+          "Mismatched": 18,
+          "Matched": 78,
+          "ReviewPending": 36
+        },
+        "exact_recheck_rejected": "Saved plan or current source identity changed"
+      },
+      "최초-실패-기록": {
+        "rows": 132,
+        "checked": 0,
+        "skipped": 132,
+        "differences": [],
+        "status_counts": {
+          "ExecutionError": 1,
+          "NotEvaluated": 131
+        },
+        "exact_recheck_rejected": "Saved plan or current source identity changed"
+      }
+    },
+    "historical": {
+      "total": 213,
+      "status_counts": {
+        "Matched": 123,
+        "Mismatched": 40,
+        "NotEvaluated": 44,
+        "ReviewPending": 6
+      },
+      "raw_conversion": 108,
+      "rule_reexecution": 61,
+      "not_evaluated": 44,
+      "gold_case_ids": 61,
+      "differences": []
+    },
+    "pytest_exit": 0,
+    "guard_blocks": [],
+    "permitted_local_operations": {
+      "git_rev_parse_head": 93,
+      "null_device_open": 93
+    }
+  },
+  "historical_notes": "INT01 verification original retains historical local_full_suite_pending at creation; later PC full suite 586 passed/4 skipped reported, not rerun here. Original approval files excluded. No new API calls.",
+  "pinned_replay_validation": {
+    "date": "2026-11-28",
+    "source_archive": "D5_SUB03_Pinned_Replay_20261128_113906_061100Z.zip",
+    "source_archive_sha256": "46a289a0d6648451db1c749cb836522a840680684315b5777a29ae09a4a2f532",
+    "verified_manifest_entries": 6,
+    "source_report_sha256": "1e955b9dfa0864281bed71fdb08eaf8881df6923eff9168f3b5ce976a5963648",
+    "runner_sha256": "2773dbf528767fc75f18859f314feb3c82fd06aa4175ec0ce7d68534dab41cb6",
+    "tested_package_sha256": "672182ed53e1ade021b0db0914ba955becf30721f0fdf4b9b8fc4f44ee4d00c7",
+    "report": {
+      "status": "PASS",
+      "actual_api_calls": 0,
+      "scope": "original recheck_saved only; no live or mock requests",
+      "identity": {
+        "checkout_commit": "2225d21debae65fa9439c4f2cf3b780acc2b999a",
+        "reference_commit": "190cdf8eaa2b3917c2a09539316d5481610d1bf8",
+        "file_sha256": {
+          "interpreters.py": "c98182d8bc76eb254fcbcf9f2049eb96d1ad8d962a60ce27eeef228e86f4095d",
+          "llm_arm.py": "a1a29039d54f7dfce0ae32592fa09b78148e7fb150badd30232d479221c2136e",
+          "llm_arm2.py": "fa0c7e5e26817afcde507d05ee7f164c1428da40cccc575006dc97dd5b461728",
+          "d5_cases.py": "f88f4d66eec475bbdfe98f66ba1d612b711fd1058867f8f2b64bc1e172a26d79",
+          "d5_eval.py": "884b3c51574be03e2d998e2f31838629d3d66dcd76dd76b883e12b25d1d940dc",
+          "d5_live.py": "6524f3e458e8e8d476d5c862871f9f199be61cf99f16b66420963fc476272a4c",
+          "d5_http.py": "a716c36a7b4b6213b115beba3d1d0e8400bc4a0bdabd1ac0df7edf56e2cceaa4"
+        }
+      },
+      "plan_sha256": "7dca99caec7df211d4fffc38f760121dc6eaac2da33ccdbee996a68451e9f7cc",
+      "jobs": 132,
+      "results": {
+        "success": {
+          "checked": 132,
+          "skipped": 0,
+          "differences": [],
+          "scope": "exact retained parsed JSON, same local code; no API calls"
+        },
+        "initial_failure": {
+          "checked": 0,
+          "skipped": 132,
+          "differences": [],
+          "scope": "exact retained parsed JSON, same local code; no API calls"
+        }
+      },
+      "guard_blocks": [],
+      "permitted_local_operations": {
+        "git_rev_parse_head": 4,
+        "null_device_open": 4
+      },
+      "python": "3.12.10"
+    },
+    "original_rechecked": true,
+    "original_snapshot_equal": true,
+    "clone_rechecked": true,
+    "worker_exit": 0,
+    "offline_user_confirmation": true,
+    "limitations": "User PC execution evidence verified; original Python audit guard and user offline confirmation, not independent OS isolation or network telemetry. Other team PC/whole CI not tested. Only README/manifest delivery documentation changed after replay."
+  }
+}
