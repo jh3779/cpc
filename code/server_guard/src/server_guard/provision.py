@@ -7,16 +7,26 @@ LLM은 이 경로에 없다. 인식·계획·판정은 모두 결정적 코드�
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import hmac
 import json
 import math
+import os
 import re
+import tempfile
+import time
 from dataclasses import dataclass, field, fields, is_dataclass
+from pathlib import Path
 from types import SimpleNamespace
-from datetime import date, datetime, timedelta
-from typing import Any, Iterable
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Iterable, Iterator
+
+try:
+    import fcntl                                  # 파일 잠금(POSIX). 없으면 FileIntentLog를 쓰지 않는다
+except ImportError:                             # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 from .audit import AuditLog
 from .detectors import Finding
@@ -32,6 +42,9 @@ SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
 DESIGN_KINDS = SUPPORTED_KINDS + ("db_instance", "security_group", "instance_profile")
 DESIGN_TEMPLATE_ID = "designed_config"          # 설계서에서 만든 계획의 템플릿 ID(고정 템플릿 2개와 구분)
 SSM_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # 접속용 역할에 붙일 수 있는 유일한 정책(S0 3절)
+SETTLE_WINDOW = timedelta(minutes=10)          # 생성 직후 목록 조회에 새 자원이 안 보일 수 있는 시간(결과 일관성)에 대한 **보수적 가정** ⬜ — 근거 문서 미확인. 의도 기록 뒤 이 시간 안에는 "없음"으로 확정하지 않는다
+RESUME_POLLS = 3                                  # 창 안에서 목록을 다시 읽는 횟수
+RESUME_POLL_SECONDS = 2.0
 DB_ENGINES = frozenset({"postgres", "mysql"})
 DB_CLASSES = frozenset({"db.t3.micro"})
 DB_STORAGE_GB = (20, 30)                         # RDS 최소 20 가정 ⬜(S0 3절)
@@ -578,15 +591,380 @@ def tag_specs(plan_id: str, specs: list[ResourceSpec]) -> None:
         s.tags[SPEC_TAG] = f"{plan_id}/{i}"
 
 
-def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str]) -> str | None:
+@dataclass
+class CreateIntentLog:
+    """생성 호출 **전에** 의도를 먼저 적는다(프로세스가 죽은 뒤 확정하기 위한 기록, S0 C2). 정리 쪽 `executor.IntentLog`와 같은 방식 — 영속화는 `FileIntentLog`가 한다.
+    자원마다 단계: `intent`(호출 전) → `created`(클라우드에 반영된 것을 확인, **아직 재확인 전**) → `verified`(생성 뒤 재확인 통과) 또는 `deviated`(재확인에서 계획과 다름).
+    확실히 만들어지지 않았으면 `failed`. **재확인을 통과하기 전에는 완료로 적지 않는다** — 재시작 뒤 `created` 자원은 저장해 둔 사양으로 다시 검사한다."""
+    entries: list[dict[str, Any]] = field(default_factory=list)
+
+    def begin(self, plan_id: str, total: int) -> None:
+        self.entries.append({"plan_id": plan_id, "index": -1, "kind": "plan", "name": "", "phase": "begin", "total": total, "resource_id": ""})
+
+    def record(self, plan_id: str, index: int, spec: ResourceSpec, at: datetime | None = None) -> None:
+        self.entries.append({"plan_id": plan_id, "index": index, "kind": spec.kind, "name": spec.name, "params": copy.deepcopy(spec.params),
+                             "phase": "intent", "resource_id": "", "at": at.isoformat() if at is not None else "",
+                             "spec_tag": spec.tags.get(SPEC_TAG)})       # `at`: 호출 직전 시각(재시작 뒤 조회 지연과 구분하는 데 쓴다)
+
+    def _entry(self, plan_id: str, index: int) -> dict[str, Any] | None:
+        return next((e for e in reversed(self.entries) if e["plan_id"] == plan_id and e["index"] == index), None)
+
+    def _set(self, plan_id: str, index: int, phase: str, **extra: Any) -> None:
+        e = self._entry(plan_id, index)
+        if e is not None:
+            e["phase"] = phase
+            e.update(extra)
+
+    def created(self, plan_id: str, index: int, resource_id: str) -> None:
+        self._set(plan_id, index, "created", resource_id=resource_id)
+
+    def verified(self, plan_id: str, index: int) -> None:
+        self._set(plan_id, index, "verified")
+
+    def deviated(self, plan_id: str, index: int, deviations: list[str]) -> None:
+        self._set(plan_id, index, "deviated", deviations=list(deviations))
+
+    def failed(self, plan_id: str, index: int) -> None:
+        self._set(plan_id, index, "failed")
+
+    def confirm_pending_failed(self, plan_id: str, confirmed_by: str, confirmed_at: str) -> list[int]:
+        """**사람이** 콘솔에서 확인한 뒤, 지금 **여전히 `intent`**(호출만 적고 반영을 모름)인 자원을 "만들어지지 않았다"로 확정한다(누가·언제를 기록에 남긴다). 확정한 자원 인덱스를 돌려준다.
+        **판단과 전이를 한 번에 한다**(`FileIntentLog`는 이 전체를 하나의 배타 잠금 안에서): 그 사이 복구가 `created`로 바꾼 자원은 `intent`가 아니므로 건드리지 않는다.
+        남은 것이 없을 때만(`intent`·`created`가 하나도 없을 때) 배포를 끝낸 것으로 적는다."""
+        done: list[int] = []
+        for index in sorted({e["index"] for e in self.entries if e["plan_id"] == plan_id and e["index"] >= 0}):
+            e = self._entry(plan_id, index)
+            if e is not None and e["phase"] == "intent":
+                self._set(plan_id, index, "failed", confirmed_by=confirmed_by, confirmed_at=confirmed_at)
+                done.append(index)
+        if any(e["plan_id"] == plan_id for e in self.entries) and not any(e["plan_id"] == plan_id and e["phase"] in ("intent", "created") for e in self.entries):
+            self._set(plan_id, -1, "finished")                                  # (`self.has`·`self.finish`는 파일 기록에서 다시 읽거나 따로 저장해 이 변경을 덮으므로 쓰지 않는다)
+        return done
+
+    def finish(self, plan_id: str) -> None:
+        """배포가 **확정됐다**(모든 자원이 확인·판정됐거나 확실히 만들어지지 않았다). 이 전까지 시작한 배포는 "진행 중"이라 새 배포를 막는다."""
+        self._set(plan_id, -1, "finished")
+
+    @contextlib.contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """이 안에서는 **다른 실행이 이 기록을 바꾸지 못한다**(복구가 클라우드를 읽고 결과를 적는 동안 사람의 미생성 확정·새 배포 시작이 끼어들지 못하게). 메모리 기록은 하나의 실행만 쓰므로 아무 일도 하지 않는다."""
+        yield
+
+    def has(self, plan_id: str) -> bool:
+        """이 계획의 기록이 있는가(시작했다면 같은 계획·같은 승인으로 다시 실행하지 않는다)."""
+        return any(e["plan_id"] == plan_id for e in self.entries)
+
+    def claim(self, plan_id: str, total: int) -> str | None:
+        """**검사와 시작 등록을 한 번에** 한다: 이미 시작한 계획이면 `already_started`, 확정하지 못한 다른 배포가 있으면 `unresolved_deployment`를 돌려주고(등록하지 않음),
+        아니면 시작을 등록(`begin`)하고 None을 돌려준다. `FileIntentLog`는 이 전체를 하나의 배타 잠금 안에서 해 두 실행이 동시에 들어와도 하나만 통과한다."""
+        if self.has(plan_id):
+            return "already_started"
+        if self.unresolved(exclude=plan_id):
+            return "unresolved_deployment"
+        self.begin(plan_id, total)
+        return None
+
+    def unresolved(self, exclude: str | None = None) -> list[str]:
+        """**끝나지 않았거나 확정하지 못한** 배포의 계획 ID(기록 순서, 중복 없음) — 시작만 하고 끝나지 않았거나(`begin`, 실행 중이거나 죽음), 호출만 적고 반영을 모르거나(`intent`), 반영은 알지만 재확인 전(`created`)이다.
+        이것이 있으면 새 배포를 시작하지 않는다(서로 다른 계획이 동시에 개수 상한을 함께 넘지 않게)."""
+        out: list[str] = []
+        for e in self.entries:
+            if e["phase"] in ("begin", "intent", "created") and e["plan_id"] != exclude and e["plan_id"] not in out:      # `begin`: 시작은 했지만 아직 끝나지 않은(첫 의도 기록 전 포함) 배포
+                out.append(e["plan_id"])
+        return out
+
+    def to_list(self) -> list[dict[str, Any]]:
+        return [copy.deepcopy(e) for e in self.entries]
+
+    @classmethod
+    def from_list(cls, data: list[dict[str, Any]]) -> "CreateIntentLog":
+        return cls([copy.deepcopy(e) for e in data])
+
+
+class IntentLogCorrupt(ValueError):
+    """의도 기록 파일을 읽을 수 없다. 무시하고 새로 시작하면 중복 생성을 막을 근거가 사라지므로 **멈춘다**(사람이 확인한다)."""
+
+
+class FileIntentLog(CreateIntentLog):
+    """`CreateIntentLog`를 파일에 **바꿀 때마다** 저장한다(의도는 클라우드 호출 전에 디스크에 있다). 임시 파일에 쓰고 `fsync` 뒤 `os.replace`로 바꿔 쓰다 죽어도 반쯤 쓰인 파일이 남지 않는다.
+    **여러 프로세스가 같은 파일을 써도 서로의 기록을 지우지 않는다**: 바꿀 때마다 파일 잠금(`<경로>.lock`, `flock`) 안에서 **최신 내용을 다시 읽고 → 바꾸고 → 저장**하며, 읽을 때도 최신 내용을 본다.
+    한 객체는 한 스레드에서만 쓴다(스레드마다 따로 연다). 저장하지 못하면(`OSError`) 예외가 그대로 나가 클라우드를 부르기 전에 멈춘다. 읽을 수 없으면 `IntentLogCorrupt`."""
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        super().__init__()
+        if fcntl is None:
+            raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 FileIntentLog를 쓸 수 없다")
+        self.path = Path(path)
+        self._lock_path = Path(str(path) + ".lock")
+        self._held = False
+        self._refresh()
+
+    @contextlib.contextmanager
+    def _locked(self, exclusive: bool) -> Iterator[None]:
+        if self._held:                                                          # 이미 잠금 안(바꾸는 동안 내부 조회)
+            yield
+            return
+        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            self._held = True
+            try:
+                yield
+            finally:
+                self._held = False
+        finally:
+            os.close(fd)                                                        # 닫으면 잠금이 풀린다
+
+    @contextlib.contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """파일 잠금을 **끝까지 쥔다**: 안에서 하는 읽기·바꾸기는 모두 이 잠금 안에서 일어나고(재진입), 다른 프로세스의 확정·시작 등록·복구는 이 블록이 끝날 때까지 기다린다.
+        복구가 클라우드를 읽고 `created`를 적기 전에 사람의 미생성 확정이 끼어들어 계획이 `finished`가 되고 새 배포가 시작되는 틈을 없앤다(자동 리뷰 #53 12차)."""
+        with self._locked(True):
+            self._load()
+            yield
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            self.entries = []
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not all(isinstance(e, dict) and {"plan_id", "index", "phase"} <= set(e) for e in data):
+                raise ValueError("목록이 아니거나 항목 모양이 다르다")
+        except (OSError, ValueError) as exc:
+            raise IntentLogCorrupt(f"의도 기록을 읽을 수 없다: {self.path}") from exc
+        self.entries = data
+
+    def _refresh(self) -> None:
+        with self._locked(False):
+            self._load()
+
+    def _write(self) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.entries, fh, ensure_ascii=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _mutating(self, fn: Any, *args: Any) -> None:
+        with self._locked(True):
+            self._load()                                                        # 다른 프로세스가 쓴 최신 내용 위에서 바꾼다
+            fn(*args)
+            self._write()
+
+    # 읽기: 항상 최신 파일 내용을 본다
+    def _entry(self, plan_id: str, index: int) -> dict[str, Any] | None:
+        if not self._held:
+            self._refresh()
+        return super()._entry(plan_id, index)
+
+    def has(self, plan_id: str) -> bool:
+        self._refresh()
+        return super().has(plan_id)
+
+    def unresolved(self, exclude: str | None = None) -> list[str]:
+        self._refresh()
+        return super().unresolved(exclude)
+
+    def to_list(self) -> list[dict[str, Any]]:
+        self._refresh()
+        return super().to_list()
+
+    # 쓰기: 잠금 안에서 읽고-바꾸고-저장
+    def claim(self, plan_id: str, total: int) -> str | None:
+        with self._locked(True):                                                # 최신 기록 읽기 → 시작·미확정 검사 → 시작 저장을 **하나의 배타 잠금**으로(다른 실행이 사이에 끼어들 수 없다)
+            self._load()
+            return super().claim(plan_id, total)
+
+    def begin(self, plan_id: str, total: int) -> None:
+        self._mutating(super().begin, plan_id, total)
+
+    def record(self, plan_id: str, index: int, spec: ResourceSpec, at: datetime | None = None) -> None:
+        self._mutating(super().record, plan_id, index, spec, at)
+
+    def created(self, plan_id: str, index: int, resource_id: str) -> None:
+        self._mutating(super().created, plan_id, index, resource_id)
+
+    def verified(self, plan_id: str, index: int) -> None:
+        self._mutating(super().verified, plan_id, index)
+
+    def deviated(self, plan_id: str, index: int, deviations: list[str]) -> None:
+        self._mutating(super().deviated, plan_id, index, deviations)
+
+    def failed(self, plan_id: str, index: int) -> None:
+        self._mutating(super().failed, plan_id, index)
+
+    def finish(self, plan_id: str) -> None:
+        self._mutating(super().finish, plan_id)
+
+    def confirm_pending_failed(self, plan_id: str, confirmed_by: str, confirmed_at: str) -> list[int]:
+        with self._locked(True):                                                # 최신 기록 읽기 → 지금도 `intent`인 것만 확정 → 계획 종료 판단 → 저장을 **하나의 배타 잠금**으로
+            self._load()
+            before = copy.deepcopy(self.entries)
+            done = super().confirm_pending_failed(plan_id, confirmed_by, confirmed_at)
+            if self.entries != before:
+                self._write()
+            return done
+
+
+@dataclass
+class ResumeResult:
+    status: str                                                            # CREATED | PARTIAL | NOT_CREATED | DEVIATION | UNKNOWN | NO_RECORD
+    created: list[str] = field(default_factory=list)                       # 클라우드에 있는 것으로 확인된 자원 ID(계획 순서) — 이탈·확인 불가인 것도 포함(있다는 사실과 정상이라는 판정은 다르다)
+    missing: list[int] = field(default_factory=list)                       # 만들어지지 않은 것으로 **확인된** 자원의 계획 인덱스(시도하지 않았거나 요청이 반영되지 않음)
+    unknown: list[int] = field(default_factory=list)                       # 반영 여부 또는 재확인 결과를 알 수 없는 자원 — 만들어지지 않았다고도, 정상이라고도 추정하지 않는다
+    deviations: list[str] = field(default_factory=list)                    # 생성 뒤 재확인에서 계획과 다르다고 나온 항목
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+RESUME_STARTED = "resume:started"
+CONFIRM_REQUESTED = "confirm_not_created:requested"
+_AUDIT_PAIRS = ((RESUME_STARTED, "resume:"), (CONFIRM_REQUESTED, "confirm_not_created"))     # (쓰기 전 기록 코드, 끝 기록 코드의 접두어)
+
+
+def audit_incomplete(audit: AuditLog) -> list[str]:
+    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID — 상태를 바꾼 뒤(또는 바꾸는 중) 감사 기록 단계에서 죽은 것이다.
+    시작할 때 부르면 "누가·언제 확정했는지 체인에 없는" 확정을 찾아 사람이 다시 확인할 수 있다. **이전 실행의 불일치를 보려면 `audit.FileAuditLog`(append마다 디스크에 저장)를 쓴다** — 메모리 `AuditLog`는 프로세스가 죽으면 시작 기록도 사라져 이 함수가 아무것도 찾지 못한다(자동 리뷰 #53 15차)."""
+    pending: dict[tuple[str, str], int] = {}
+    for e in audit.entries:
+        if e["event"] != "resumed":
+            continue
+        for start, done_prefix in _AUDIT_PAIRS:
+            key = (start, e["resource_id"])
+            if e["code"] == start:
+                pending[key] = pending.get(key, 0) + 1
+            elif e["code"].startswith(done_prefix) and e["code"] != start and pending.get(key, 0) > 0 and (start != CONFIRM_REQUESTED or e["code"] == "confirm_not_created"):
+                pending[key] -= 1
+    return sorted({rid for (_, rid), n in pending.items() if n > 0})
+
+
+def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, audit: AuditLog, now: datetime | None = None, settle: timedelta = SETTLE_WINDOW,
+                     polls: int = RESUME_POLLS, poll_seconds: float = RESUME_POLL_SECONDS, sleep: Callable[[float], None] = time.sleep) -> ResumeResult:
+    """복구(`_resume_provision`)를 **기록의 배타 잠금 안에서** 한다 — 클라우드를 읽는 동안과 결과를 적을 때까지 사람의 `confirm_not_created`·새 배포의 `claim`이 기다린다(조회와 기록 사이의 틈 없음).
+    잠금을 쥔 채 클라우드를 읽으므로 조회가 오래 걸리면 다른 실행도 그만큼 기다린다(어댑터의 조회 시간 제한이 상한이다).
+    **감사 기록은 쓰기 전 기록(write-ahead)이다**(정경님 리뷰 #53, 자동 리뷰 14차): 상태를 바꾸기 **전에** `resumed`/`resume:started`를 남기고, 끝난 뒤 `resumed`/`resume:<상태>`(자원 ID·계획 인덱스 목록 포함)를 남긴다.
+    시작 기록이 실패하면 아무것도 바꾸지 않고 예외가 나가며, 상태를 바꾼 뒤 죽으면 **시작만 있고 끝이 없는 불일치**가 체인에 남아 `audit_incomplete`로 찾을 수 있다(조용히 사라지지 않는다)."""
+    audit.append("resumed", resource_id=plan_id, code=RESUME_STARTED, details={})
+    with intents.exclusive():
+        res = _resume_provision(cloud=cloud, plan_id=plan_id, intents=intents, now=now, settle=settle, polls=polls, poll_seconds=poll_seconds, sleep=sleep)
+    audit.append("resumed", resource_id=plan_id, code=f"resume:{res.status}",
+                 details={"created": list(res.created), "missing": list(res.missing), "unknown": list(res.unknown), "deviations": list(res.deviations)})
+    return res
+
+
+def _resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, now: datetime | None, settle: timedelta,
+                      polls: int, poll_seconds: float, sleep: Callable[[float], None]) -> ResumeResult:
+    """프로세스가 중간에 죽은 뒤 **확정만** 한다: 의도만 남은 자원은 클라우드를 읽어 **이 배포의 계획 ID 태그**가 붙은 자원이 있는지 보고, 있으면(또는 `created`로 남아 있으면) **저장해 둔 사양으로
+    생성 뒤 재확인을 다시 한다** — 재확인을 통과해야 `verified`로 적는다(이탈은 `DEVIATION`, 읽지 못하면 `UNKNOWN`). 새로 만들지 않는다.
+    남은(만들어지지 않은) 자원은 이 함수가 만들지 않는다 — 이미 쓰인 승인으로 같은 계획을 다시 만들면 만들어진 자원이 중복되므로, 필요하면 새 배포·새 승인으로 한다.
+    **목록 조회는 늦게 반영될 수 있다**(자동 리뷰): 의도를 적은 지 `settle`(기본 10분) 안이면 목록을 `polls`번까지 다시 읽는다(창은 **재조회 횟수만** 정한다 — 근거 없는 가정이라 판정에 쓰지 않는다).
+    그래도 안 보이면 **시간이 얼마나 지났든 "없음"으로 확정하지 않고 `UNKNOWN`**으로 둔다(실패로 확정하면 나중에 보이는 처음 자원과 새 배포의 자원이 두 벌이 된다). 미생성 확정은 **사람이
+    콘솔에서 확인한 뒤 `confirm_not_created`**로만 한다. 모든 자원이 확정되면 배포를 끝낸 것으로 적는다(`finish`)."""
+    now = _aware(now if now is not None else datetime.now(timezone.utc))
+    head = intents._entry(plan_id, -1)
+    if head is None:
+        return ResumeResult("NO_RECORD")
+    created: list[str] = []
+    missing: list[int] = []
+    unknown: list[int] = []
+    deviations: list[str] = []
+    for i in range(int(head["total"])):
+        e = intents._entry(plan_id, i)
+        if e is None or e["phase"] == "failed":                             # 시도하지 않았거나 확실히 만들어지지 않았다
+            missing.append(i)
+            continue
+        if e["phase"] == "intent":                                          # 호출만 적고 반영을 모른다 → 읽어서 확인
+            at = datetime.fromisoformat(e["at"]) if e.get("at") else None
+            young = at is None or (now - _aware(at)) < settle                  # 시각을 모르면 창 안으로 본다(단정하지 않는다)
+            mine = None
+            listed = tagless = False
+            for attempt in range(polls if young else 1):
+                if attempt:
+                    sleep(poll_seconds)
+                try:
+                    found = [r for r in cloud.list_inventory([e["kind"]]) if r.id not in created]
+                except (CloudTimeout, CloudUnavailable):
+                    continue
+                listed = True
+                own = [r for r in found if r.tags.get("provision-id") == plan_id and (e.get("spec_tag") is None or r.tags.get(SPEC_TAG) == e["spec_tag"])]
+                mine = own[0] if len(own) == 1 else None                    # 식별 태그(`provision-spec`)가 같은 후보가 **정확히 하나**일 때만 이번 요청의 결과로 인정한다(서버의 데이터 볼륨을 별도 볼륨으로 오인하지 않게, 후보가 여럿이면 모름)
+                tagless = bool(e["name"]) and any(r.id == e["name"] and "provision-id" not in r.tags for r in found)
+                if mine is not None or tagless:
+                    break
+            if mine is not None:
+                intents.created(plan_id, i, mine.id)
+                e = intents._entry(plan_id, i) or e
+            else:
+                unknown.append(i)                                           # 안 보인다 ≠ 만들어지지 않았다(목록은 늦거나 누락될 수 있고, 일관성 창 10분은 근거 없는 가정이다) — 시간이 얼마나 지났든 빈 목록만으로 `failed`로 확정하지 않는다.
+                continue                                                    # 사람이 콘솔에서 확인한 뒤 `confirm_not_created`로 확정할 때까지 새 배포를 막는다(자동 리뷰 #53 10차)
+        rid = e["resource_id"]
+        if e["phase"] == "created":                                         # 반영은 알지만 재확인 전(죽은 뒤) → 저장해 둔 사양으로 다시 확인한다
+            if "params" not in e:
+                created.append(rid)
+                unknown.append(i)
+                continue
+            found_dev = _post_check(cloud, ResourceSpec(e["kind"], e["name"], {}, copy.deepcopy(e["params"])), rid)
+            if not found_dev:
+                intents.verified(plan_id, i)
+            elif any(d.startswith("post_check_unavailable") for d in found_dev):
+                created.append(rid)
+                unknown.append(i)
+                continue
+            else:
+                intents.deviated(plan_id, i, found_dev)
+                created.append(rid)
+                deviations.extend(found_dev)
+                continue
+        created.append(rid)
+        if e["phase"] == "deviated":
+            deviations.extend(e.get("deviations", []))
+    status = "UNKNOWN" if unknown else "DEVIATION" if deviations else "CREATED" if not missing else "NOT_CREATED" if not created else "PARTIAL"
+    if not unknown:
+        intents.finish(plan_id)                                             # 모든 자원이 확정됐다 → 진행 중이 아니다(새 배포를 막지 않는다)
+    return ResumeResult(status, created, missing, unknown, deviations)
+
+
+def confirm_not_created(intents: CreateIntentLog, *, plan_id: str, confirmed_by: str, audit: AuditLog, at: datetime | None = None) -> list[int]:
+    """**사람이 클라우드 콘솔에서 확인한 뒤** 의도만 남은 자원(`intent`)이 만들어지지 않았다고 확정한다(누가·언제를 기록에 남김). 돌려주는 값은 확정한 자원 인덱스.
+    - `confirmed_by`가 비면 `ValueError`(아무것도 바꾸지 않는다). 이름 없는 확정은 허용하지 않는다.
+    - **이미 만들어진 것을 아는(`created`) 자원은 건드리지 않는다** — 그 자원은 재확인(`resume_provision`)으로만 확정한다. 남은 것이 없을 때만 배포를 끝낸 것으로 적는다.
+    - 확정한 뒤에 그 자원이 목록에 나타나도 다시 보지 않는다 — 확인은 사람의 책임이다(그래서 콘솔 확인 뒤에만 호출한다).
+    - **누가·언제 확정했는지를 `audit`(해시 체인)에 쓰기 전 기록으로 남긴다**(`actor` = 확인한 사람): 상태를 바꾸기 **전에** `confirm_not_created:requested`를, 바꾼 뒤 `confirm_not_created`(확정한 인덱스)를 남긴다.
+      요청 기록이 실패하면 아무것도 바꾸지 않고 예외가 나가며, 바꾼 뒤 죽으면 요청만 있고 완료가 없는 불일치가 체인에 남아 `audit_incomplete`로 찾을 수 있다 — 평문 기록 파일만으로는 사후 검증이 안 된다(정경님 리뷰 #53)."""
+    if not isinstance(confirmed_by, str) or not confirmed_by.strip():
+        raise ValueError("미생성 확정에는 확인한 사람의 이름이 필요하다")
+    stamp = (at if at is not None else datetime.now(timezone.utc)).isoformat()
+    audit.append("resumed", resource_id=plan_id, actor=confirmed_by.strip(), code=CONFIRM_REQUESTED, details={"confirmed_at": stamp})   # **바꾸기 전에** 먼저 남긴다 — 이 기록이 실패하면 상태는 그대로다
+    done = intents.confirm_pending_failed(plan_id, confirmed_by.strip(), stamp)        # 목록을 읽는 일과 바꾸는 일을 나누지 않는다(그 사이 복구가 `created`로 바꾼 자원을 덮지 않게)
+    audit.append("resumed", resource_id=plan_id, actor=confirmed_by.strip(), code="confirm_not_created",
+                 details={"confirmed_indexes": list(done), "confirmed_at": stamp})                         # 확정한 사람·시각·인덱스(아무것도 바뀌지 않았어도 사람이 확정을 시도했다는 사실은 남긴다)
+    return done
+
+
+def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str], before: set[str] | None) -> str | None:
     """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다).
+    **이번 실행이 만들기 전에 이미 있던 자원은 인정하지 않는다**(`before` = 생성 직전의 자원 ID 집합): 계획 ID는 프로젝트 이름과 분 단위 시각이라 같은 분에 다시 배포하면 이전 배포의
+    자원이 같은 계획 ID를 가진다 — 그것을 이번 요청의 결과로 오인하면 만들어지지 않은 자원을 `CREATED`로 보고한다. `before`를 알 수 없으면(None) 구분할 수 없으므로 찾지 않는다.
     **후보가 정확히 하나일 때만** 이번 요청의 결과로 인정한다 — 자원에 식별 태그(`provision-spec`)가 있으면 그것까지 같아야 하고(서버의 데이터 볼륨은 서버의 태그를 달고 있어 별도 볼륨과 구별된다),
     식별 태그가 없는 계획(손으로 쓴 계획)에서 같은 종류의 후보가 둘 이상이면 어느 것이 이번 요청의 결과인지 알 수 없으므로 `None`(모름 → `UNKNOWN`)이다."""
+    if before is None:
+        return None
     spec_tag = spec.tags.get(SPEC_TAG)
     found: list[str] = []
     try:
         for r in cloud.list_inventory([spec.kind]):
-            if r.id in known:
+            if r.id in known or r.id in before:
                 continue
             owner_tag = r.tags.get("provision-id")
             if owner_tag is not None:                                   # 태그를 읽을 수 있으면 **계획 ID가 같을 때만** 이번 배포의 것이다(이름이 같아도 다른 배포의 자원은 인정하지 않는다)
@@ -600,30 +978,64 @@ def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: li
     return found[0] if len(found) == 1 else None
 
 
+# 생성 뒤 값 재확인에서 새 자원 종류가 **갖춰야 하는 속성**(어댑터가 만든 자원 객체의 속성 이름 = 계획 인자 이름).
+# 어댑터(DB·보안 그룹·접속용 역할·프로파일)는 아래 속성을 읽을 수 있게 만들어야 한다 — 읽을 수 없으면 `post_check_unavailable`로 기록(확인하지 못한 것을 정상으로 보지 않는다).
+def _expected_attrs(spec: ResourceSpec) -> dict[str, Any]:
+    p = spec.params
+    if spec.kind == "security_group":
+        return {"ingress": [], "egress_ports": [443]}                                   # 아웃바운드 443만(SSM 접속 경로)이 실제로 적용됐는지도 읽는다
+    if spec.kind == "db_instance":
+        return {"engine": p.get("engine"), "instance_class": p.get("instance_class"), "publicly_accessible": False,
+                "storage_encrypted": True, "multi_az": False}
+    if spec.kind == "role":
+        return {k: p[k] for k in ("trust_service", "managed_policy_arns") if k in p}      # 고정 템플릿의 함수용 역할은 인자가 없어 확인할 속성도 없다
+    if spec.kind == "instance_profile":
+        return {"role": p.get("role")}
+    if spec.kind == "function":
+        return {"role_id": p["role"]} if "role" in p else {}              # 함수가 **실제로 쓰는 실행 역할**(속성 이름은 자원 모델의 `role_id`, 계획 인자는 `role`) — 역할 없는 함수·다른 역할의 함수를 이탈로 잡는다
+    return {}
+
+
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     """만든 뒤 실제 값을 다시 읽어 계획과 비교한다(어댑터가 설정을 빠뜨려도 잡힌다). 읽지 못하면 확인 불가로 적는다."""
-    if spec.kind != "instance":
+    expected = _expected_attrs(spec)
+    if spec.kind != "instance" and not expected:
         return []
     try:
         res = cloud.get(new_id)
     except Exception:
         return [f"post_check_unavailable:{new_id}"]
     out: list[str] = []
+    for attr, want in expected.items():                                  # 새 종류: 속성이 없거나 값이 다르면 이탈(없는 속성을 정상으로 보지 않는다)
+        if not hasattr(res, attr):
+            out.append(f"post_check_unavailable:{spec.kind}.{attr}:{new_id}")
+        elif getattr(res, attr) != want:
+            out.append(f"{attr}_mismatch:{new_id}")
+    if spec.kind != "instance":
+        return out
     if getattr(res, "public_ip", None) is True and not spec.params.get("public_ip"):
         out.append(f"public_ip_on:{new_id}")
-    want = spec.params.get("instance_type", "t3.micro")
-    if getattr(res, "instance_type", want) not in ("", want):
+    want_type = spec.params.get("instance_type", "t3.micro")
+    if getattr(res, "instance_type", want_type) not in ("", want_type):
         out.append(f"instance_type_mismatch:{new_id}")
+    if spec.params.get("imds") == "required":                                          # IMDSv2 강제를 재확인한다 — 값을 읽지 못하면(None·속성 없음) 정상으로 보지 않는다
+        current = getattr(res, "imds", None)
+        if current is None:
+            out.append(f"post_check_unavailable:instance.imds:{new_id}")
+        elif current != "required":
+            out.append(f"imds_not_required:{new_id}")
     return out
 
 
 def execute_provision(
     *, cloud: Any, ledger: Ledger, audit: AuditLog, approval: Approval | None, plan: ProvisionPlan, now: datetime,
     policy_version: str, approvers: frozenset[str], policy: ProvisionPolicy = ProvisionPolicy(),
-    profile: Any = None, design: Any = None,
+    profile: Any = None, design: Any = None, intents: CreateIntentLog | None = None, clock: Callable[[], datetime] | None = None,
 ) -> ProvisionResult:
     """생성은 항상 이 함수의 게이트 뒤에서만 일어난다. 승인은 한 번만 쓰인다. 실행 직전에 내용 지문을 다시 계산해 승인과 맞춘다.
-    입구에서 계획·프로필·설계서를 **복사본으로 고정**하고, 지문 검사·정책 검사·개수 계산·실제 생성 모두 그 복사본만 쓴다(검사한 것과 만든 것이 같아야 한다)."""
+    입구에서 계획·프로필·설계서를 **복사본으로 고정**하고, 지문 검사·정책 검사·개수 계산·실제 생성 모두 그 복사본만 쓴다(검사한 것과 만든 것이 같아야 한다).
+    `clock`(기본: 실제 현재 시각)은 **자원마다 호출 직전의 시각**을 의도 기록에 적는 데 쓴다 — 게이트 시각 하나를 모든 자원에 적으면 오래 걸리는 배포의 뒤쪽 자원이 생성 직후에도 오래된 요청으로 보인다.
+    `intents`를 주면 생성 호출 **전에** 의도를 먼저 적는다 — 프로세스가 죽은 뒤 `resume_provision`이 기록과 클라우드를 대조해 확정한다(S0 C2)."""
     if approval is None:                                                # 승인이 없다는 것이 가장 근본적인 이유 — 복사 가능 여부보다 먼저 거부한다(복사도 하지 않는다)
         d = _deny("no_approval")
         _audit_gate_decision(audit, d, approval, getattr(plan, "plan_id", ""))
@@ -640,34 +1052,65 @@ def execute_provision(
     if d.verdict is not Verdict.ALLOW:
         return ProvisionResult("DENIED" if d.verdict is Verdict.DENY else "HELD", d)
     assert approval is not None
+    if intents is not None:                                                     # 게이트가 허용한 뒤 **첫 생성 호출 전에** 검사·시작 등록을 한 번에(승인은 아직 쓰지 않는다 — 보류되면 같은 승인으로 다시 시도)
+        held = intents.claim(plan.plan_id, len(plan.specs))
+        if held is not None:
+            audit.append("held", request_id=rid, resource_id=pid, code=held, details={"unresolved": intents.unresolved(exclude=plan.plan_id)})
+            return ProvisionResult("HELD", d, [], held)
     ledger.spent.add(approval.request_id)
+    try:
+        before: set[str] | None = {r.id for r in cloud.list_inventory()}      # 생성 직전의 자원 ID 집합(응답 유실 복구가 이전 자원을 이번 결과로 오인하지 않게)
+    except (CloudTimeout, CloudUnavailable):
+        before = None
     created: list[str] = []
     deviations: list[str] = []
-    for spec in plan.specs:
+    for index, spec in enumerate(plan.specs):
+        if intents is not None:
+            intents.record(plan.plan_id, index, spec, clock() if clock is not None else datetime.now(timezone.utc))                          # 호출 **전에** 적는다(호출 직후 죽어도 무엇을 만들려 했는지·재확인할 사양이 남는다)
         try:
             new_id = cloud.create(spec)
         except CloudTimeout:                                # 반영됐는지 모른다 → 다시 조회해 확인
-            new_id = _find_created(cloud, plan, spec, created)
+            new_id = _find_created(cloud, plan, spec, created, before)
             if new_id is None:
                 audit.append("unknown", request_id=rid, resource_id=pid, code="create_unknown")
                 return ProvisionResult("UNKNOWN", d, created, spec.kind)
         except AccessDenied:
+            if intents is not None:
+                intents.failed(plan.plan_id, index)
+                intents.finish(plan.plan_id)                                # 확실히 만들어지지 않았다 → 이 배포는 끝났다
             audit.append("denied", request_id=rid, resource_id=pid, code="create_denied",
                          details={"kind": spec.kind})
             return ProvisionResult("DENIED", d, created, "create_denied")
         except (CloudUnavailable, AlreadyExists, NotSupported) as exc:
             code = type(exc).__name__
+            if intents is not None and not isinstance(exc, CloudUnavailable):      # 사용 불가는 반영 여부가 모호하다(의도만 남겨 확정 때 읽는다 — 끝내지 않는다). 나머지는 확실히 만들어지지 않았다
+                intents.failed(plan.plan_id, index)
+                intents.finish(plan.plan_id)
             audit.append("held", request_id=rid, resource_id=pid, code=f"create_failed:{code}",
                          details={"kind": spec.kind, "created_so_far": list(created)})
             return ProvisionResult("FAILED", d, created, code)
+        if intents is not None:
+            intents.created(plan.plan_id, index, new_id)                    # 반영 확인(**아직 재확인 전** — 완료로 적지 않는다)
         created.append(new_id)
         audit.append("provisioned", request_id=rid, resource_id=new_id, code=spec.kind,
                      details={"plan_id": pid, "expires": spec.tags.get("expires")})
-        deviations.extend(_post_check(cloud, spec, new_id))
+        found = _post_check(cloud, spec, new_id)
+        if intents is not None:                                    # 재확인 **결과**를 적는다: 통과해야 verified, 아니면 deviated
+            (intents.deviated(plan.plan_id, index, found) if found else intents.verified(plan.plan_id, index))
+        deviations.extend(found)
+        if found:                                                  # 계획과 다르게 만들어졌다 — 다음 자원(예: 그 보안 그룹을 쓸 서버)을 만들지 않고 멈춘다. 만든 것은 태그·만료일로 정리 흐름이 잡는다
+            skipped = [s.kind for s in plan.specs[len(created):]]
+            break
+    else:
+        skipped = []
     if deviations:
         audit.append("held", request_id=rid, resource_id=pid, code="post_check_failed",
-                     details={"deviations": list(deviations), "created": list(created)})
+                     details={"deviations": list(deviations), "created": list(created), "not_created": skipped})
+        if intents is not None:
+            intents.finish(plan.plan_id)
         return ProvisionResult("DEVIATION", d, created, ",".join(deviations), list(deviations))
+    if intents is not None:
+        intents.finish(plan.plan_id)                                        # 모든 자원이 재확인까지 끝났다 → 진행 중이 아니다
     return ProvisionResult("CREATED", d, created)
 
 

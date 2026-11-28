@@ -853,7 +853,7 @@ def test_without_a_spec_tag_several_candidates_of_the_same_kind_stay_unknown(wor
         s.tags.pop("provision-spec", None)
     world.fake.create(res.plan.specs[0])                                                        # 서버 + 서버의 8GB 볼륨(같은 계획 ID 태그)
     world.fake.create(ResourceSpec("volume", tags=dict(res.plan.specs[1].tags), params={"size_gb": 30}))
-    assert _find_created(world.cloud, res.plan, res.plan.specs[1], []) is None                  # 후보가 둘 → 모른다
+    assert _find_created(world.cloud, res.plan, res.plan.specs[1], [], set()) is None                  # 후보가 둘 → 모른다
 
 
 # ---- 자동 리뷰(#52 14차, 후속 PR): 식별 태그를 **게이트도** 검사한다(누락·중복·순번 불일치는 거부) ----
