@@ -17,7 +17,7 @@ from typing import Any
 
 from .model import ResourceSpec
 from .provision import (DB_CLASSES, tag_specs, DB_PARAMS, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
-                        ProvisionPlan, profile_get, slug)
+                        ProvisionPlan, profile_get, profile_kind_resolved, slug)
 
 DEFAULT_TTL_DAYS = 7
 MAX_TTL_DAYS = 14
@@ -93,7 +93,7 @@ _RUN_ID = re.compile(r"[a-z0-9]{4,12}")                       # 이름 끝에 �
 def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str, run_id: str | None = None) -> DesignResult:
     """설계서를 검사해 계획으로 바꾼다. 거부하면 `DesignResult.code`에 사유가 있고 `plan`은 None이다.
 
-    - `profile`: 분석 결과(`project`, `needs.db_engine` 등을 읽는다)
+    - `profile`: 분석 결과(`project`, `kind`, `needs.db_engine` 등을 읽는다). **`kind`가 `unknown`·없음이면 `profile_kind_unresolved`로 거부한다**(게이트도 다시 검사)
     - `design`: LLM이 제안한 설계서(JSON 딕셔너리) — 호출자의 원본을 바꾸지 않는다(복사본으로 검사·변환한다)
     - `owner`·`purpose`: 승인 요청에 보이는 책임자·용도(코드 쪽 입력이며 설계서에서 받지 않는다)
     - `run_id`: 배포마다 다른 식별자(영문 소문자·숫자 4~12자). 있으면 계획 ID·`provision-id` 태그 끝에 붙는다 — 같은 프로젝트를 같은 분에 동시에 배포해도 서로의 자원을 구분하려는 것이다
@@ -110,6 +110,8 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
     project = _pget(profile, "project")
     if not isinstance(project, str) or not project or design.get("project") != project:
         return _reject("project_mismatch")
+    if not profile_kind_resolved(profile):                           # 분석이 종류를 모르면(unknown·없음·허용값 밖) 계획을 만들지 않는다(#59 B-2). static_site는 막지 않는다
+        return _reject("profile_kind_unresolved", str(_pget(profile, "kind"))[:40])
 
     ttl = design.get("ttl_days")
     if "ttl_days" in design:
@@ -162,7 +164,8 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
             "created-by": "agent", "provision-id": plan_id}
     # 접속용 자원 이름은 **서로 달라야 한다**: 어댑터가 자원 ID를 이름으로 쓰면(모의 환경의 로그 그룹·역할·함수처럼) 같은 이름의 역할과 프로파일이 서로를 덮어쓴다. 접두어 `sg-<project>-ssm`은 S0 3절 그대로.
     sfx = f"-{run_id}" if run_id else ""                              # 이름 있는 자원도 배포마다 달라야 한다(같은 프로젝트의 두 배포가 이름 충돌로 실패하거나 서로의 자원을 오인하지 않게)
-    sg_name, role_name, profile_name = f"sg-{name}-ssm-sg{sfx}", f"sg-{name}-ssm-role{sfx}", f"sg-{name}-ssm-profile{sfx}"
+    # **보안 그룹 이름은 `sg-`로 시작할 수 없다**(AWS가 예약한 접두어 — 실제 AWS에서만 거부되고 moto는 검사하지 않는다, Moreumi 님이 서울 환경에서 겪고 #47에서 지적). 역할·프로파일은 IAM 이름이라 `sg-`가 괜찮다.
+    sg_name, role_name, profile_name = f"server-guard-{name}-ssm-sg{sfx}", f"sg-{name}-ssm-role{sfx}", f"sg-{name}-ssm-profile{sfx}"
 
     specs: list[ResourceSpec] = []
     if access == "ssm":                                              # 접속용 자원은 코드가 덧붙인다(의존 순서: 보안 그룹 → 역할 → 프로파일, 그 다음 서버)

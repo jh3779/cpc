@@ -48,6 +48,7 @@ class DesignCloud:
     def __init__(self, world: World, override=None, fail_on=None, lose_response_on=None, drop_request=False, fail_list_on=None, during_drop=None):
         self.w, self.base = world, world.cloud
         self.store: dict[str, SimpleNamespace] = {}
+        self.attach: dict[str, dict] = {}                                        # 서버 id → 실제로 붙은 접속 자원(이름). 어댑터 속성 계약: `instance_profile`·`security_group_names`
         self.override, self.fail_on, self.lose_response_on = override or {}, fail_on, lose_response_on
         self.create_calls: list[str] = []
         self.n = 0
@@ -69,6 +70,7 @@ class DesignCloud:
 
     def _view(self, res):
         attrs = dict(vars(res)) if not isinstance(res, SimpleNamespace) else dict(res.__dict__)
+        attrs.update(self.attach.get(attrs.get("id"), {}))
         for (kind, attr), value in self.override.items():
             if attrs.get("kind") == kind:
                 if value is self.MISSING:
@@ -90,11 +92,17 @@ class DesignCloud:
             self.n += 1
             rid = spec.name or f"{spec.kind}-{self.n}"
             attrs = {k: copy.deepcopy(v) for k, v in spec.params.items()}
+            if spec.kind == "role" and "trust_service" in spec.params:      # 어댑터 속성 계약(리뷰 #64 3-3): 접속용 역할은 신뢰 정책이 깨끗하고 인라인 정책이 없는 채로 읽힌다
+                attrs.setdefault("trust_policy_clean", True)
+                attrs.setdefault("inline_policies", [])
             self.store[rid] = SimpleNamespace(id=rid, kind=spec.kind, tags=dict(spec.tags), created_by="agent", **attrs)
             if self.lose_response_on == len(self.create_calls):
                 raise CloudTimeout("응답 유실")
             return rid
         rid = self.base.create(spec)
+        if spec.kind == "instance":
+            self.attach[rid] = {"instance_profile": spec.params.get("instance_profile"),
+                                "security_group_names": [spec.params["security_group"]] if spec.params.get("security_group") else None}
         if self.lose_response_on == len(self.create_calls):
             raise CloudTimeout("응답 유실")
         return rid
@@ -172,7 +180,7 @@ def test_a_non_dict_design_is_rejected_without_an_exception(world: World):
 
 
 def test_an_unhashable_profile_value_means_no_request_is_made(world: World):
-    res = prepare_deployment({"project": "todo-app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(),
+    res = prepare_deployment({"project": "todo-app", "kind": "web_app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(),
                              now=world.clock.now(), owner="a", purpose="p")
     assert not res.ok and res.code == "digest_uncomputable" and res.deployment is None
 
@@ -283,6 +291,7 @@ def test_a_resource_created_differently_from_the_plan_is_reported_as_a_deviation
 @pytest.mark.parametrize("key", [("security_group", "ingress"), ("db_instance", "publicly_accessible"), ("db_instance", "storage_encrypted"),
                                  ("db_instance", "multi_az"), ("db_instance", "engine"), ("db_instance", "instance_class"),
                                  ("role", "trust_service"), ("role", "managed_policy_arns"), ("instance_profile", "role"),
+                                 ("role", "trust_policy_clean"), ("role", "inline_policies"),
                                  ("security_group", "egress_ports"), ("instance", "imds")])
 def test_an_attribute_the_adapter_does_not_expose_is_never_treated_as_fine(world: World, key):
     dep = prepare(world).deployment
@@ -403,7 +412,7 @@ def test_the_real_adapter_reads_imds_from_the_instance_metadata_options(moto_wor
 def test_a_digest_that_cannot_be_computed_is_audited_as_a_rejection_not_as_a_good_design(world: World):
     """자동 리뷰: 지문을 못 만든 요청이 감사 기록에는 design_ok로 남던 문제."""
     audit = AuditLog(world.clock.now)
-    res = prepare_deployment({"project": "todo-app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(), now=world.clock.now(),
+    res = prepare_deployment({"project": "todo-app", "kind": "web_app", "needs": {"db_engine": "postgres"}, "handle": object()}, design_a(), now=world.clock.now(),
                              owner="a", purpose="p", audit=audit)
     assert not res.ok and res.code == "digest_uncomputable"
     e = audit.entries[-1]

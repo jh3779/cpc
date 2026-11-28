@@ -33,7 +33,7 @@ from .detectors import Finding
 from .gate import Approval, Decision, Ledger, Verdict
 from .model import ResourceSpec
 from .pipeline import Item
-from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotSupported
+from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotSupported, PartiallyCreated
 
 LOG_PREFIX = "/sg/"                     # 템플릿이 만드는 로그 그룹 이름 접두어(태그를 못 읽는 환경에서도 범위를 정한다)
 SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
@@ -58,6 +58,16 @@ PLAN_PARAM_FIELDS: dict[str, frozenset[str]] = {      # 설계서가 만들 수 
 DB_PARAMS = frozenset({"engine", "instance_class", "allocated_storage_gb", "publicly_accessible", "storage_encrypted", "multi_az"})
 ROLE_TRUST_SERVICES = frozenset({"lambda.amazonaws.com", "ec2.amazonaws.com"})
 MAX_DESIGN_RESOURCES = 5            # 설계서의 자원 수 상한(코드가 덧붙이는 접속용 자원은 따로 계산) 🟡 — 변환기와 게이트가 같은 값을 쓴다
+
+
+# 분석이 종류를 **알아낸** 경우만 계획을 만든다(#59 B-2). `unknown`·없음·허용값 밖은 확인할 수 없으므로 허용하지 않는다. `static_site`는 막지 않는다(S0 A2).
+PROFILE_KINDS_RESOLVED = frozenset({"web_app", "function", "static_site"})
+
+
+def profile_kind_resolved(profile: Any) -> bool:
+    """분석 결과의 `kind`가 알려진 종류인가. 설계 변환기와 게이트가 **같은 함수**를 쓴다(한쪽만 고쳐 어긋나지 않게)."""
+    kind = profile_get(profile, "kind")
+    return isinstance(kind, str) and kind in PROFILE_KINDS_RESOLVED
 
 
 def profile_get(obj: Any, *path: str) -> Any:
@@ -492,6 +502,8 @@ def _evaluate_on_snapshot(
         pname = profile_get(profile, "project")
         if not isinstance(pname, str) or not pname or profile_get(design, "project") != pname or plan.project != slug(pname):
             return _deny("project_mismatch", "project_mismatch")
+        if not profile_kind_resolved(profile):                         # 분석이 종류를 모르면(unknown·없음) 계획을 만들지 않는다 — 변환기의 `profile_kind_unresolved`를 게이트도 다시 검사(변환을 거치지 않고 직접 넘겨도 막힌다)
+            return _deny("profile_kind_unresolved", "profile_kind_unresolved")
     digest_denial = _check_digest(approval, plan, profile, design)     # 승인은 계획 ID **와** 내용 지문에 묶인다(둘 다 맞아야 함)
     if digest_denial is not None:
         return digest_denial
@@ -988,7 +1000,11 @@ def _expected_attrs(spec: ResourceSpec) -> dict[str, Any]:
         return {"engine": p.get("engine"), "instance_class": p.get("instance_class"), "publicly_accessible": False,
                 "storage_encrypted": True, "multi_az": False}
     if spec.kind == "role":
-        return {k: p[k] for k in ("trust_service", "managed_policy_arns") if k in p}      # 고정 템플릿의 함수용 역할은 인자가 없어 확인할 속성도 없다
+        want = {k: p[k] for k in ("trust_service", "managed_policy_arns") if k in p}      # 고정 템플릿의 함수용 역할은 인자가 없어 확인할 속성도 없다
+        if "trust_service" in p:                                                           # 접속용 역할: 신뢰 정책 전체가 정확히 하나(Allow·AssumeRole·단일 Service)이고 인라인 정책이 없어야 한다(리뷰 #64 3-3)
+            want["trust_policy_clean"] = True
+            want["inline_policies"] = []
+        return want
     if spec.kind == "instance_profile":
         return {"role": p.get("role")}
     if spec.kind == "function":
@@ -996,27 +1012,56 @@ def _expected_attrs(spec: ResourceSpec) -> dict[str, Any]:
     return {}
 
 
+_NONE_IS_UNKNOWN = frozenset({"inline_policies", "trust_policy_clean"})
+_TAGS_NOT_READ = frozenset({"log_group", "function"})       # L1 어댑터가 태그를 읽지 않는 종류(`tags={}`로 돌려준다) — 필수 태그 대조에서 '없음'으로 오판하지 않는다. 이 종류의 태그는 재확인하지 못한다 ⬜
+
+
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
-    """만든 뒤 실제 값을 다시 읽어 계획과 비교한다(어댑터가 설정을 빠뜨려도 잡힌다). 읽지 못하면 확인 불가로 적는다."""
+    """만든 뒤 실제 값을 다시 읽어 계획과 비교한다(어댑터가 설정을 빠뜨려도 잡힌다). 읽지 못하면 확인 불가로 적는다.
+    비교 대상: 종류별 속성(위 `_expected_attrs`), **계획의 필수 태그 전부**(없거나 다르면 이탈 — 태그가 빠지면 정리 흐름이 자원을 못 찾는다), 역할의 **실제 권한 경계**(어댑터에 승인된 경계가 설정돼 있으면 같아야 한다)."""
     expected = _expected_attrs(spec)
-    if spec.kind != "instance" and not expected:
-        return []
     try:
         res = cloud.get(new_id)
     except Exception:
         return [f"post_check_unavailable:{new_id}"]
     out: list[str] = []
     for attr, want in expected.items():                                  # 새 종류: 속성이 없거나 값이 다르면 이탈(없는 속성을 정상으로 보지 않는다)
-        if not hasattr(res, attr):
+        if not hasattr(res, attr) or (attr in _NONE_IS_UNKNOWN and getattr(res, attr) is None):          # 값이 None인 것이 '읽지 못함'을 뜻하는 속성은 확인 불가로 본다(다른 속성의 None은 값 불일치)
             out.append(f"post_check_unavailable:{spec.kind}.{attr}:{new_id}")
         elif getattr(res, attr) != want:
             out.append(f"{attr}_mismatch:{new_id}")
+    got_tags = getattr(res, "tags", None)
+    if spec.kind in _TAGS_NOT_READ:
+        pass                                                          # 읽지 않은 값을 '없음'으로 보지 않는다(재확인 대상에서 뺀다)
+    elif isinstance(got_tags, dict):
+        for k, v in spec.tags.items():
+            if k not in got_tags:
+                out.append(f"tag_missing:{k}:{new_id}")
+            elif got_tags[k] != v:
+                out.append(f"tag_mismatch:{k}:{new_id}")
+    else:
+        out.append(f"post_check_unavailable:{spec.kind}.tags:{new_id}")
+    if spec.kind == "role":
+        approved = getattr(cloud, "role_permissions_boundary", None)
+        if approved:                                                      # 어댑터가 권한 경계를 요구하도록 설정돼 있으면, 실제로 그 경계가 붙어 있어야 한다
+            if not hasattr(res, "permissions_boundary"):
+                out.append(f"post_check_unavailable:role.permissions_boundary:{new_id}")
+            elif getattr(res, "permissions_boundary") != approved:
+                out.append(f"permissions_boundary_mismatch:{new_id}")
     if spec.kind != "instance":
         return out
-    if getattr(res, "public_ip", None) is True and not spec.params.get("public_ip"):
+    ip = getattr(res, "public_ip", None)
+    if ip is None:
+        out.append(f"post_check_unavailable:instance.public_ip:{new_id}")             # 공인 IP 여부를 읽지 못했다 — 정상으로 보지 않는다
+    elif ip is True and not spec.params.get("public_ip"):
         out.append(f"public_ip_on:{new_id}")
+    elif ip is False and spec.params.get("public_ip"):
+        out.append(f"public_ip_missing:{new_id}")                                      # 계획이 요청한 공인 IP가 실제로 붙지 않았다
     want_type = spec.params.get("instance_type", "t3.micro")
-    if getattr(res, "instance_type", want_type) not in ("", want_type):
+    cur_type = getattr(res, "instance_type", None)
+    if not cur_type:
+        out.append(f"post_check_unavailable:instance.instance_type:{new_id}")        # 실제 유형을 읽지 못했다 — 빈 값을 정상으로 보지 않는다
+    elif cur_type != want_type:
         out.append(f"instance_type_mismatch:{new_id}")
     if spec.params.get("imds") == "required":                                          # IMDSv2 강제를 재확인한다 — 값을 읽지 못하면(None·속성 없음) 정상으로 보지 않는다
         current = getattr(res, "imds", None)
@@ -1024,6 +1069,16 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
             out.append(f"post_check_unavailable:instance.imds:{new_id}")
         elif current != "required":
             out.append(f"imds_not_required:{new_id}")
+    want_profile = spec.params.get("instance_profile")                                 # 접속용 프로파일·보안 그룹이 **실제로 붙었는지**(계획의 이름과 같은지) 재확인한다 — 이름만 계획에 있고 서버에 안 붙은 채 통과하지 않게
+    if want_profile is not None and getattr(res, "instance_profile", None) != want_profile:
+        out.append(f"instance_profile_mismatch:{new_id}")
+    want_sg = spec.params.get("security_group")
+    if want_sg is not None:
+        names = getattr(res, "security_group_names", None)
+        if names is None:
+            out.append(f"post_check_unavailable:instance.security_group_names:{new_id}")
+        elif list(names) != [want_sg]:
+            out.append(f"security_group_mismatch:{new_id}")
     return out
 
 
@@ -1074,6 +1129,16 @@ def execute_provision(
             if new_id is None:
                 audit.append("unknown", request_id=rid, resource_id=pid, code="create_unknown")
                 return ProvisionResult("UNKNOWN", d, created, spec.kind)
+        except PartiallyCreated as exc:                     # 첫 생성은 됐는데 뒤 설정·되돌리기가 모두 실패 — '만들어지지 않았다'가 아니다. 만든 ID를 잃지 않고 복구가 필요한 상태로 남긴다(리뷰 #64 3-4)
+            partial = f"partial_create:{spec.kind}:{exc.cause}"
+            if intents is not None:
+                intents.created(plan.plan_id, index, exc.resource_id)
+                intents.deviated(plan.plan_id, index, [partial])
+                intents.finish(plan.plan_id)                                # 자원은 태그(provision-id)로 정리 흐름이 잡는다 — 확정된 상태(이탈)로 적는다
+            created.append(exc.resource_id)
+            audit.append("held", request_id=rid, resource_id=exc.resource_id, code="create_partial",
+                         details={"kind": spec.kind, "cause": exc.cause, "created": list(created), "needs_recovery": True})
+            return ProvisionResult("DEVIATION", d, created, partial, [partial])
         except AccessDenied:
             if intents is not None:
                 intents.failed(plan.plan_id, index)
