@@ -34,10 +34,11 @@ from .aws_session import (APPROVED_START_ROLE_NAME, ENV_ACCOUNT, ENV_ALLOW_START
 from .l2_demo import mask
 from dataclasses import replace
 
-from .start_policy_cases import CASES, REGION, V03_CASES, V03_REGION, Case
+from .start_policy_cases import CASES, REGION, V03_CASES, V03_REGION, V04_CASES, Case
 
 DEFAULT_POLICY = Path("docs/design/policies/IAM정책-시작용-v02.json")
 V03_POLICY = Path("docs/design/policies/IAM정책-v03.json")
+V04_POLICY = Path("docs/design/policies/IAM정책-v04.json")
 LIST_KEYS = frozenset({"aws:TagKeys"})            # 목록 형식으로 넘기는 문맥 키
 START_POLICY_NAME = "sg-start-v02"                # 역할 `sg-start-test`에 붙이는 인라인 정책 이름(가이드 2절)
 
@@ -286,8 +287,8 @@ def exit_code(bad: list[Any], attachment: Attachment | None) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="시작용 IAM 정책을 정책 시뮬레이터로 검증(읽기 전용, 소유자 승인 뒤에만)")
     ap.add_argument("--approve", action="store_true", help=f"{ENV_ALLOW_START}=1과 같은 승인 표시")
-    ap.add_argument("--set", choices=("start", "v03"), default="start",
-                    help="start: 시작용 정책(B7, 기본) / v03: 정리용 v03이 시작 자원을 직접 못 만드는지(B3-a, 저장소 v03은 서울 판이라 리전 코드를 바꿔 대조)")
+    ap.add_argument("--set", choices=("start", "v03", "v04"), default="start",
+                    help="start: 시작용 정책(B7, 기본) / v03: 정리용 v03이 시작 자원을 직접 못 만드는지(B3-a, 저장소 v03은 서울 판이라 리전 코드를 바꿔 대조) / v04: 정리용 v04의 RDS 허용·거부 사례(서울 판 리전 코드를 바꿔 대조)")
     ap.add_argument("--policy", default=None, help="정책 파일(기본: --set에 맞는 파일)")
     ap.add_argument("--attached-policy-file", default=None,
                     help="계정 관리자가 `aws iam get-role-policy`로 받은 결과 전체(RoleName·PolicyName·PolicyDocument) 파일 — iam:GetRolePolicy 권한이 없을 때 쓴다(--set start). 스냅샷 기준으로 표시된다")
@@ -300,9 +301,9 @@ def main(argv: list[str] | None = None) -> int:
     if not account or not account.isdigit() or len(account) != 12:
         raise SessionConfigError(f"{ENV_ACCOUNT}(승인한 시험 계정 번호 12자리)가 필요하다")
     region = resolve_region()
-    cases = list(V03_CASES if args.set == "v03" else CASES)
-    policy_text = Path(args.policy or (V03_POLICY if args.set == "v03" else DEFAULT_POLICY)).read_text(encoding="utf-8")
-    if args.set == "v03":
+    cases = list(V04_CASES if args.set == "v04" else V03_CASES if args.set == "v03" else CASES)
+    policy_text = Path(args.policy or (V04_POLICY if args.set == "v04" else V03_POLICY if args.set == "v03" else DEFAULT_POLICY)).read_text(encoding="utf-8")
+    if args.set in ("v03", "v04"):
         policy_text, cases = retarget(policy_text, cases, V03_REGION, region)
     policy = json.loads(policy_text)
     session = boto3.Session(profile_name=os.environ.get(ENV_PROFILE) or None, region_name=region)
@@ -310,12 +311,13 @@ def main(argv: list[str] | None = None) -> int:
         raise SessionConfigError("호출자 계정이 승인한 시험 계정과 다르다 — 프로파일 설정을 확인한다")
     started = datetime.now(timezone.utc)
     outcomes = run_cases(make_simulator(session.client("iam"), policy), cases)
-    attachment = None if args.set == "v03" else check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
+    attachment = None if args.set in ("v03", "v04") else check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
                                                                 local_path=args.policy or DEFAULT_POLICY)   # v03은 관리형 정책이라 이번 범위 밖(⬜)
     out = Path("results")
     out.mkdir(exist_ok=True)
-    name = "l2_start_policy_v03.md" if args.set == "v03" else "l2_start_policy.md"
-    (out / name).write_text(report_markdown(outcomes, started=started, title="정리용 v03의 직접 생성 차단 — 정책 시뮬레이터 (S0 B3-a)" if args.set == "v03" else None, attachment=attachment), encoding="utf-8")
+    name = {"v03": "l2_start_policy_v03.md", "v04": "l2_cleanup_policy_v04.md"}.get(args.set, "l2_start_policy.md")
+    title = {"v03": "정리용 v03의 직접 생성 차단 — 정책 시뮬레이터 (S0 B3-a)", "v04": "정리용 v04의 RDS 허용·거부 — 정책 시뮬레이터"}.get(args.set)
+    (out / name).write_text(report_markdown(outcomes, started=started, title=title, attachment=attachment), encoding="utf-8")
     bad = [o for o in outcomes if not o.ok]
     print(mask(f"{len(outcomes) - len(bad)}/{len(outcomes)} 일치 → results/{name}"))
     for o in bad:

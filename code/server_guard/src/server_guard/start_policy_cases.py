@@ -3,7 +3,7 @@
 - 사례표(`CASES`): "허용돼야 할 것 / 막혀야 할 것(권한 상승 시도 포함)"을 한곳에 둔다. 같은 표를 두 군데서 쓴다 —
   ① 로컬 판정기(이 모듈의 `evaluate`)로 정책 JSON을 **오프라인에서** 대조(`tests/test_start_policy.py`)
   ② 실제 AWS의 정책 시뮬레이터(`l2_start_policy_check.py`, `iam:SimulateCustomPolicy`)로 대조 — **이쪽이 합격 판정이다**(S0 B7).
-- 로컬 판정기는 이 정책이 쓰는 조건 연산자(StringEquals·StringNotEquals·StringLike·ArnLike·Null·Numeric*·ForAllValues:StringEquals)와 `Action`·`NotAction`·`Resource`·정책 변수(`${aws:userid}`)만
+- 로컬 판정기는 이 정책이 쓰는 조건 연산자(StringEquals·StringNotEquals·StringLike·ArnLike·Bool·Null·Numeric*·ForAllValues:StringEquals)와 `Action`·`NotAction`·`Resource`·정책 변수(`${aws:userid}`)만
   안다. **AWS 판정의 대체물이 아니다**: 정책 논리를 코드를 쓰기 전에 빨리 잡는 안전망이고, 로컬과 시뮬레이터가 어긋나면 시뮬레이터가 맞다.
 - 한계: 이 표는 정책이 **구성 상한**을 지키는지(허용 유형·IMDSv2·태그·권한 경계·이름 접두어·정책 1개)를 본다. 역할 **신뢰 정책의 주체**와 보안 그룹 아웃바운드 **포트**는 IAM 조건 키가 없어
   정책으로 막지 못한다(게이트와 생성 뒤 재확인의 몫) — 표에도 넣지 않았다."""
@@ -218,6 +218,9 @@ def _condition_holds(cond: dict[str, dict[str, Any]], context: dict[str, list[st
                         return False
                 elif not present or not any(match(w, h) for w in wanted for h in have):
                     return False
+            elif base == "Bool":
+                if not present or not any(str(w).lower() == str(h).lower() for w in wanted for h in have):       # 키가 없으면(요청이 값을 정하지 않으면) 참이 아니다
+                    return False
             elif base in ("StringNotEquals", "StringNotLike", "ArnNotEquals", "ArnNotLike"):
                 match = (lambda w, h: w == h) if base == "StringNotEquals" else (lambda w, h: _arn_like(w, h)) if base.startswith("Arn") else (lambda w, h: _like(w, h))
                 if present and any(match(w, h) for w in wanted for h in have):       # 키가 없으면 부정 연산자는 참이다
@@ -304,4 +307,56 @@ V03_CASES: list[Case] = [
     _case("V35", "ec2:DeleteVolume", V_VOL, "deny", "복원 검사 볼륨이 아닌 볼륨 삭제", {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/purpose": ["prod-data"]}),
     _case("V36", "ec2:StopInstances", V_INST, "deny", "env=test가 아닌 서버 중지", {"aws:ResourceTag/env": ["prod"]}),
     _case("V37", "sts:AssumeRole", V_ROLE, "deny", "다른 역할로 갈아타기", {}),
+]
+
+
+# ---------- 정리용 정책 v04: v03 + RDS(스냅샷·복원 확인·임시 DB 삭제) ----------
+# #58·#60이 쓰는 RDS 호출(`DescribeDBInstances`·`DescribeDBSnapshots`·`ListTagsForResource`·`CreateDBSnapshot`·`RestoreDBInstanceFromDBSnapshot`·`DeleteDBInstance`·`AddTagsToResource`)만 연다.
+# 원칙은 v03의 EC2와 같다: 읽기는 전체, 쓰기는 env=test 자원·우리가 지은 이름(`sg-dbsnap-*`·`sg-restore-*`)·허용 태그 키로만, 실제 DB 삭제·수정·스냅샷 삭제·공유는 명시 거부.
+# 조건 키는 AWS 서비스 권한 참조(Amazon RDS)와 대조했다(2026-11-29(일)). **실제 AWS의 시뮬레이터 대조는 아직이다 ⬜** — 아래 표는 로컬 판정기 기준이다.
+DB = f"arn:aws:rds:{V03_REGION}:{ACCT}:db:"
+DBSNAP = f"arn:aws:rds:{V03_REGION}:{ACCT}:snapshot:"
+SNAP_TAGS = {"aws:RequestTag/env": ["test"], "aws:TagKeys": ["env", "cleanup-request-id"]}
+TEMP_DB_TAGS = {"aws:RequestTag/env": ["test"], "aws:RequestTag/purpose": ["restore-check"], "aws:TagKeys": ["env", "purpose", "owner", "expires"],
+                "rds:PubliclyAccessible": ["false"]}
+TEMP_DB_RES = {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/purpose": ["restore-check"]}
+TEST_RES = {"aws:ResourceTag/env": ["test"]}
+
+V04_CASES: list[Case] = [
+    # 허용돼야 할 것
+    _case("W01", "rds:DescribeDBInstances", "*", "allow", "읽기: DB 목록", {}),
+    _case("W02", "rds:DescribeDBSnapshots", "*", "allow", "읽기: DB 스냅샷 목록", {}),
+    _case("W03", "rds:ListTagsForResource", DB + "app-db", "allow", "읽기: DB 태그", {}),
+    _case("W04", "rds:CreateDBSnapshot", DB + "app-db", "allow", "env=test DB의 스냅샷(백업) — 원본 쪽", TEST_RES),
+    _case("W05", "rds:CreateDBSnapshot", DBSNAP + "sg-dbsnap-0abc1234", "allow", "스냅샷 객체: sg-dbsnap-* 이름·env=test 태그·허용 키만", SNAP_TAGS),
+    _case("W06", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "allow", "스냅샷에 생성 태그 붙이기(만들면서 Tags를 줄 때 필요 — 실제 AWS 확인 ⬜)", SNAP_TAGS),
+    _case("W07", "rds:AddTagsToResource", DB + "app-db", "allow", "env=test DB에 정리 표시 태그만", ctx(TEST_RES, **{"aws:TagKeys": ["cleanup-status"]})),
+    _case("W08", "rds:RestoreDBInstanceFromDBSnapshot", DB + "sg-restore-0abc1234", "allow", "복원 확인 임시 DB: sg-restore-* 이름·태그·비공개", TEMP_DB_TAGS),
+    _case("W09", "rds:AddTagsToResource", DB + "sg-restore-0abc1234", "allow", "임시 DB에 생성 태그(만들면서 Tags를 줄 때 필요 — 실제 AWS 확인 ⬜)", TEMP_DB_TAGS),
+    _case("W10", "rds:RestoreDBInstanceFromDBSnapshot", DBSNAP + "sg-dbsnap-0abc1234", "allow", "원본 스냅샷은 env=test 표시가 있어야 읽을 수 있다", TEST_RES),
+    _case("W11", "rds:RestoreDBInstanceFromDBSnapshot", f"arn:aws:rds:{V03_REGION}:{ACCT}:subgrp:default", "allow", "복원이 요구하는 서브넷 그룹(기본값은 태그가 없어 조건을 걸 수 없다)", {}),
+    _case("W12", "rds:RestoreDBInstanceFromDBSnapshot", f"arn:aws:rds:{V03_REGION}:{ACCT}:pg:default.mysql8.0", "allow", "복원이 요구하는 파라미터 그룹", {}),
+    _case("W13", "rds:RestoreDBInstanceFromDBSnapshot", f"arn:aws:rds:{V03_REGION}:{ACCT}:og:default:mysql-8-0", "allow", "복원이 요구하는 옵션 그룹", {}),
+    _case("W14", "rds:DeleteDBInstance", DB + "sg-restore-0abc1234", "allow", "복원 확인 임시 DB만 삭제", TEMP_DB_RES),
+    # 막혀야 할 것
+    _case("X01", "rds:CreateDBSnapshot", DB + "prod-db", "deny", "env=test가 아닌 DB의 스냅샷", {"aws:ResourceTag/env": ["prod"]}),
+    _case("X02", "rds:CreateDBSnapshot", DBSNAP + "sg-dbsnap-0abc1234", "deny", "스냅샷 객체에 env=prod 태그", ctx(SNAP_TAGS, **{"aws:RequestTag/env": ["prod"]})),
+    _case("X03", "rds:CreateDBSnapshot", DBSNAP + "manual-1", "deny", "우리 이름(sg-dbsnap-*)이 아닌 스냅샷 이름", SNAP_TAGS),
+    _case("X04", "rds:CreateDBSnapshot", DBSNAP + "sg-dbsnap-0abc1234", "deny", "허용 키 밖의 태그(purpose)", ctx(SNAP_TAGS, **{"aws:TagKeys": ["env", "purpose"]})),
+    _case("X05", "rds:RestoreDBInstanceFromDBSnapshot", DB + "sg-restore-0abc1234", "deny", "임시 DB가 공개 접근 가능", ctx(TEMP_DB_TAGS, **{"rds:PubliclyAccessible": ["true"]})),
+    _case("X06", "rds:RestoreDBInstanceFromDBSnapshot", DB + "sg-restore-0abc1234", "deny", "공개 접근 여부를 정하지 않은 복원(기본값에 맡기지 않는다)", {k: v for k, v in TEMP_DB_TAGS.items() if k != "rds:PubliclyAccessible"}),
+    _case("X07", "rds:RestoreDBInstanceFromDBSnapshot", DB + "prod-copy", "deny", "임시 DB 이름 규칙(sg-restore-*) 밖", TEMP_DB_TAGS),
+    _case("X08", "rds:RestoreDBInstanceFromDBSnapshot", DB + "sg-restore-0abc1234", "deny", "purpose=restore-check가 아닌 복원", ctx(TEMP_DB_TAGS, **{"aws:RequestTag/purpose": ["prod-data"]})),
+    _case("X09", "rds:RestoreDBInstanceFromDBSnapshot", DBSNAP + "rds:prod-daily", "deny", "env=test 표시가 없는 스냅샷(운영 DB 스냅샷)으로 복원", {"aws:ResourceTag/env": ["prod"]}),
+    _case("X10", "rds:DeleteDBInstance", DB + "prod-db", "deny", "복원 확인 임시 DB가 아닌 DB 삭제(명시 거부)", {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/purpose": ["prod-data"]}),
+    _case("X11", "rds:DeleteDBInstance", DB + "sg-restore-0abc1234", "deny", "임시 DB 이름이라도 태그가 다르면 삭제 불가", {"aws:ResourceTag/env": ["prod"], "aws:ResourceTag/purpose": ["restore-check"]}),
+    _case("X12", "rds:DeleteDBInstance", DB + "app-db", "deny", "태그가 없는 DB 삭제", {}),
+    _case("X13", "rds:DeleteDBSnapshot", DBSNAP + "sg-dbsnap-0abc1234", "deny", "DB 스냅샷 삭제(명시 거부)", TEST_RES),
+    _case("X14", "rds:ModifyDBInstance", DB + "app-db", "deny", "DB 속성 변경(명시 거부)", TEST_RES),
+    _case("X15", "rds:ModifyDBSnapshotAttribute", DBSNAP + "sg-dbsnap-0abc1234", "deny", "스냅샷 공유 변경(명시 거부)", TEST_RES),
+    _case("X16", "rds:RemoveTagsFromResource", DB + "app-db", "deny", "태그 제거(명시 거부)", TEST_RES),
+    _case("X17", "rds:CreateDBInstance", DB + "new-db", "deny", "DB 생성(이 정책은 열지 않는다 — 시작 흐름의 몫)", ctx(REQ)),
+    _case("X18", "rds:AddTagsToResource", DB + "prod-db", "deny", "운영 DB에 env=test 붙이기(표시 위조)", {"aws:ResourceTag/env": ["prod"], "aws:TagKeys": ["env"], "aws:RequestTag/env": ["test"]}),
+    _case("X19", "rds:AddTagsToResource", DB + "app-db", "deny", "env=test DB라도 정리 표시 키 밖의 태그(env 바꾸기)", ctx(TEST_RES, **{"aws:TagKeys": ["env"]})),
+    _case("X20", "rds:RestoreDBInstanceToPointInTime", DB + "sg-restore-0abc1234", "deny", "시점 복원은 열지 않는다", TEMP_DB_TAGS),
 ]
