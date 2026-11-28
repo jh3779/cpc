@@ -56,6 +56,17 @@ REJECT_KO = {
     "bad_param_type": "인자의 값 형식이 올바르지 않습니다(숫자는 따옴표 없는 정수여야 합니다).",
     "bad_param_range": "인자의 값이 허용 범위 밖입니다.",
     "public_exposure": "외부에서 접근할 수 있는 구성입니다. 공인 IP는 접속을 SSM으로만 하고 인바운드가 없을 때만 허용합니다.",
+    "access_requires_instance": "access를 ssm으로 하려면 설계서에 서버(instance)가 있어야 합니다. 서버를 넣거나 access를 none으로 바꿔 주세요.",
+    "bad_identifier": "계획 식별자(run_id)가 허용된 모양이 아닙니다.",
+    "db_class_not_allowed": "허용하지 않는 DB 크기입니다(db.t3.micro만).",
+    "db_multi_az": "DB 다중 가용 영역(multi_az)은 허용하지 않습니다. false로 두세요(비용 상한).",
+    "db_no_ttl": "DB는 비용이 크므로 사용 기한(ttl_days)을 설계서에 직접 적어야 합니다(기본값 없음).",
+    "db_not_encrypted": "DB 저장소 암호화(storage_encrypted)를 끌 수 없습니다. true로 두세요.",
+    "db_public": "DB를 외부에 공개(publicly_accessible)할 수 없습니다. false로 두세요.",
+    "disk_too_large": "데이터 디스크 크기가 상한(30GB)을 넘었습니다.",
+    "db_storage_too_large": "DB 저장 공간이 허용 범위(20~30GB) 밖입니다.",
+    "imds_not_required": "서버의 메타데이터 보호(imds)는 required만 허용합니다.",
+    "instance_type_not_allowed": "허용하지 않는 서버 유형입니다(t3.micro만).",
 }
 CSS = ("body{font:15px/1.6 -apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;max-width:920px;margin:24px auto;padding:0 16px;color:#1b1f23}"
        "h1{font-size:22px}h2{font-size:17px;margin-top:28px;border-bottom:1px solid #d0d7de;padding-bottom:4px}"
@@ -206,7 +217,8 @@ def run_mock(dep: Deployment, now: datetime) -> MockResult:
                 tick[0] += 1.0
                 return tick[0]
             left, errors = sweep_run(cloud, dep.plan.plan_id, sleep=lambda s: None, monotonic=monotonic, poll=1.0, created_ids=list(res.created))
-            unverified = sorted({s.kind for s in dep.plan.specs if s.kind in _TAGS_NOT_READ})
+            made = dep.plan.specs[:len(res.created)]                # 생성은 계획 순서대로 가다 멈추므로, 실제로 만든 것은 앞에서부터 만든 개수만큼이다(만들지 못한 종류는 '태그 미확인'이 아니다)
+            unverified = sorted({s.kind for s in made if s.kind in _TAGS_NOT_READ})
             return MockResult(res.status, list(res.created), list(res.deviations), list(left), list(errors), res.detail, unverified)
     except Exception as exc:                                    # 화면이 죽지 않게: 어떤 오류든 사유로 보여 준다
         return MockResult(error=f"모의 실행 중 오류: {type(exc).__name__}")
