@@ -20,7 +20,10 @@ from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError,
 from .aws_session import DEFAULT_REGION
 from .model import (DbInstance, Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, SecurityGroup,
                     Snapshot, Volume)
-from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, PartiallyCreated, ResourceInUse
+from .port import (
+    METHODS, AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
+    PartiallyCreated, ResourceInUse,
+)
 
 
 class Boto3Cloud:
@@ -316,7 +319,9 @@ class Boto3Cloud:
         return out
 
     def get(self, resource_id: str) -> Resource:
-        """한 자원을 읽는다. 보안 그룹·인스턴스 프로파일·역할은 **직접 조회**한다(전체 목록을 읽지 않는다 — 접속용 자원은 기본 목록에 없고, 역할은 상세 속성이 필요하다)."""
+        """한 자원을 읽는다. 보안 그룹·인스턴스 프로파일·역할은 **직접 조회**한다(전체 목록을 읽지 않는다 — 접속용 자원은 기본 목록에 없고, 역할은 상세 속성이 필요하다).
+        IAM 역할 이름과 RDS 식별자는 서로 다른 네임스페이스라 같은 문자열일 수 있다 — **첫 일치**를 돌려주면
+        게이트가 본 자원과 delete()·set_tag()가 실제로 조치하는 자원이 어긋날 수 있어, 모호하면 추측하지 않고 실패한다."""
         if self._SG_ID.fullmatch(resource_id):
             found = self._security_groups([resource_id])
             if found:
@@ -334,10 +339,12 @@ class Boto3Cloud:
                 if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
                     raise NotFound(resource_id) from exc
                 raise
-        for r in self.list_inventory():
-            if r.id == resource_id:
-                return r
-        raise NotFound(resource_id)
+        matches = [r for r in self.list_inventory() if r.id == resource_id]
+        if len(matches) > 1:
+            raise AmbiguousResource(resource_id)
+        if not matches:
+            raise NotFound(resource_id)
+        return matches[0]
 
     def lookup_events(self, since: datetime, until: datetime | None = None,
                       names: Iterable[str] | None = None) -> list[Event]:
@@ -355,8 +362,10 @@ class Boto3Cloud:
         elif resource_id.startswith("/"):
             raise NotSupported("로그 그룹 태그는 이 어댑터에서 다루지 않는다")
         else:
-            arn = self._db_instance_arn(resource_id)
-            if arn is not None:
+            # get()과 같은 판정을 재사용한다 — 독자적으로 종류를 추측하면 게이트가 확인한 자원과 어긋날 수 있다
+            res = self.get(resource_id)
+            if isinstance(res, DbInstance):
+                arn = self._db_instance_arn(resource_id)
                 self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
             else:
                 self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
@@ -413,12 +422,16 @@ class Boto3Cloud:
             for x in self.iam.get_instance_profile(InstanceProfileName=resource_id)["InstanceProfile"].get("Roles", []):
                 self.iam.remove_role_from_instance_profile(InstanceProfileName=resource_id, RoleName=x["RoleName"])
             self.iam.delete_instance_profile(InstanceProfileName=resource_id)
-        elif self._db_instance_arn(resource_id) is not None:
-            self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
         else:
-            for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
-                self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
-            self.iam.delete_role(RoleName=resource_id)
+            # get()과 같은 판정을 재사용한다 — 독자적으로 RDS 존재부터 확인하면(이전 방식) 게이트가 확인한 자원과
+            # 실제로 지워지는 자원이 어긋날 수 있다(예: 같은 이름의 IAM 역할과 DB)
+            res = self.get(resource_id)
+            if isinstance(res, DbInstance):
+                self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
+            else:
+                for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
+                    self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
+                self.iam.delete_role(RoleName=resource_id)
 
     def _is_instance_profile(self, name: str) -> bool:
         """이 이름이 인스턴스 프로파일인가(역할 삭제와 구분). 우리 계획의 두 이름은 서로 다르므로 프로파일이 있으면 프로파일이다."""

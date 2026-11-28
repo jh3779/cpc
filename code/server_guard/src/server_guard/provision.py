@@ -577,7 +577,7 @@ def _evaluate_on_snapshot(
     # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
     try:
         existing = [r for r in cloud.list_inventory() if r.tags.get(policy.scope[0]) == policy.scope[1]]
-    except (CloudTimeout, CloudUnavailable):
+    except (CloudTimeout, CloudUnavailable, AccessDenied):
         return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
     if len(existing) + len(plan.specs) > policy.max_in_scope:
         return _deny("quota_exceeded", f"quota_exceeded:{len(existing)}+{len(plan.specs)}>{policy.max_in_scope}")

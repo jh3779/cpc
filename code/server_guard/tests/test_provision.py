@@ -134,6 +134,15 @@ def test_p2_bad_plans_are_denied(world, code, reason, mutate):
     assert [r for r in world.fake.list_inventory() if r.created_by == "agent"] == []
 
 
+def test_quota_check_access_denied_is_held_not_bypassed(world, monkeypatch):
+    """목록 조회가 권한 거부로 실패하면 쿼터 검사가 "기존 자원 0개"로 읽어 조용히 허용해선 안 된다(자동 리뷰 #58)."""
+    plan = plan_for(world)
+    monkeypatch.setattr(world.cloud, "list_inventory",
+                        lambda kinds=None: (_ for _ in ()).throw(AccessDenied("rds:DescribeDBInstances")))
+    d = verdict(world, plan, approval_for(world, plan))
+    assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
+
+
 @pytest.mark.parametrize("code,make", APPROVAL_CASES)
 def test_p2_bad_approvals_are_denied(world, code, make):
     plan = plan_for(world)

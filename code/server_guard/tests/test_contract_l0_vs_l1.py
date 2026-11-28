@@ -12,7 +12,7 @@ from moto import mock_aws
 from server_guard.boto3_cloud import Boto3Cloud
 from server_guard.clock import SimClock
 from server_guard.fake_cloud import FakeCloud
-from server_guard.port import NotFound, NotSupported
+from server_guard.port import AmbiguousResource, NotFound, NotSupported
 from conftest import MANIFEST
 
 TRUST = json.dumps({"Version": "2012-10-17", "Statement": [
@@ -105,6 +105,26 @@ def test_inventory_shapes_match(backend):
             and inv[db].tags["env"] == "test" and inv[db].publicly_accessible is False)
     assert {r.id for r in backend.cloud.list_inventory(["volume"])} >= {v} and i not in {
         r.id for r in backend.cloud.list_inventory(["volume"])}
+
+
+def test_l1_same_id_across_kinds_is_ambiguous_not_first_match(monkeypatch):
+    """L0(FakeCloud)는 자원을 ID 하나짜리 dict에 저장해 이 충돌이 날 수 없다 — L1(moto)에서만 재현되는 차이다.
+    IAM 역할 이름과 RDS 식별자는 서로 다른 네임스페이스라 같은 문자열일 수 있는데, get()이 첫 일치를 돌려주면
+    게이트가 확인한 자원과 delete()·set_tag()가 실제로 조치하는 자원이 어긋날 수 있다(자동 리뷰, #58)."""
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+                 "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": "ap-northeast-2",
+                 "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        m = MotoBackend()
+        m.role("shared-name", {"env": "test"})
+        m.db_instance("shared-name", {"env": "prod"})
+        with pytest.raises(AmbiguousResource):
+            m.cloud.get("shared-name")
+        with pytest.raises(AmbiguousResource):
+            m.cloud.delete("shared-name")
+        with pytest.raises(AmbiguousResource):
+            m.cloud.set_tag("shared-name", "k", "v")
 
 
 def test_get_missing_raises_not_found(backend):

@@ -8,7 +8,7 @@ from typing import Any
 
 from .backup import BackupVerifier
 from .model import Function, Instance, LogGroup, Role, Volume
-from .port import CloudTimeout, CloudUnavailable, NotFound
+from .port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound
 
 
 class Verdict(str, Enum):
@@ -107,7 +107,9 @@ def evaluate_delete(
         res = cloud.get(resource_id)
     except NotFound:
         return _deny("target_missing")
-    except (CloudTimeout, CloudUnavailable):
+    except AmbiguousResource:
+        return _hold("resource_ambiguous")              # 같은 ID가 둘 이상의 종류에 걸쳐 있어 어느 자원인지 모른다 — 추측하지 않고 보류
+    except (CloudTimeout, CloudUnavailable, AccessDenied):
         return _hold("collection_failed")
     if not in_scope(res, scope, scope_prefixes):
         return _deny("out_of_scope")
@@ -147,7 +149,7 @@ def evaluate_delete(
                 denies.append(f"restore_failed:{vid}")
             elif st.age > max_backup_age:
                 holds.append(f"backup_stale:{vid}")
-    except (CloudTimeout, CloudUnavailable):
+    except (CloudTimeout, CloudUnavailable, AccessDenied):
         return _hold("collection_failed")
     if denies:
         return Decision(Verdict.DENY, denies[0].split(":")[0], tuple(denies + holds))
