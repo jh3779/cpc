@@ -327,7 +327,7 @@ class Boto3Cloud:
             if found:
                 return found[0]
             raise NotFound(resource_id)
-        if resource_id.startswith("sg-"):                         # `sg-<프로젝트>-…` 이름: 역할 → 인스턴스 프로파일 순으로 찾는다(우리 계획은 두 이름이 서로 다르다)
+        if resource_id.startswith("sg-"):                         # `sg-<프로젝트>-…` 이름: 역할 → 인스턴스 프로파일 순으로 먼저 찾는다(우리 계획은 두 이름이 서로 다르다)
             try:
                 return self._role_detail(resource_id)
             except ClientError as exc:
@@ -336,9 +336,10 @@ class Boto3Cloud:
             try:
                 return self._profile_detail(resource_id)
             except ClientError as exc:
-                if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
-                    raise NotFound(resource_id) from exc
-                raise
+                if exc.response.get("Error", {}).get("Code") != "NoSuchEntity":
+                    raise
+            # 둘 다 아니면 역할·프로파일이 아니다 — 바로 NotFound로 끝내지 않고 아래 일반 조회로 넘어간다.
+            # DB 인스턴스 이름도 `sg-<프로젝트>-db` 형태라(designer.py), 여기서 끝내면 모든 DB가 영원히 못 찾아진다
         matches = [r for r in self.list_inventory() if r.id == resource_id]
         if len(matches) > 1:
             raise AmbiguousResource(resource_id)

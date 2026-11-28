@@ -127,6 +127,24 @@ def test_l1_same_id_across_kinds_is_ambiguous_not_first_match(monkeypatch):
             m.cloud.set_tag("shared-name", "k", "v")
 
 
+def test_l1_db_instance_named_with_project_sg_prefix_is_still_found(monkeypatch):
+    """L1(moto)에서만 재현되는 문제다. `get()`은 `sg-`로 시작하는 이름을 역할·인스턴스 프로파일로만 먼저 찾는데(#64),
+    둘 다 아니면 바로 NotFound로 끝났다. 그런데 `designer.py`가 짓는 DB 인스턴스 이름이 항상 `sg-<프로젝트>-db` 형태라,
+    고치지 않으면 시작 에이전트가 만든 DB는 생성된 뒤 다시는 get()·delete()·set_tag()로 찾을 수 없었다(자동 리뷰, #58)."""
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+                 "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": "ap-northeast-2",
+                 "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        m = MotoBackend()
+        db = m.db_instance("sg-myproject-db", {"env": "test"})
+        assert m.cloud.get(db).kind == "db_instance"
+        m.cloud.set_tag(db, "env", "test")
+        m.cloud.delete(db)
+        with pytest.raises(NotFound):
+            m.cloud.get(db)
+
+
 def test_get_missing_raises_not_found(backend):
     for rid in ("i-00000000", "vol-00000000", "snap-00000000", "/aws/lambda/none", "no-such-role",
                 "sg-no-such-db"):
