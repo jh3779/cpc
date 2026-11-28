@@ -44,6 +44,8 @@ class Boto3Cloud:
         self.rds = s.client("rds")
         self.activity_cpu_threshold, self.activity_lookback = activity_cpu_threshold, activity_lookback
         self._checks: dict[str, RestoreCheck] = {}
+        self._db_restore_tasks: dict[str, str] = {}   # db 복원 확인 task_id -> 아직 지우지 않은 임시 DB id(끝나면 _checks로 옮기고 지운다)
+        self.stuck_restore_dbs: set[str] = set()       # 판정과 별도 추적: 임시 DB 삭제가 실패해 남아 과금 중인 것(정리 흐름이 따로 봐야 한다)
 
     # ---- 삭제 취소 기능(EBS Recycle Bin) 규칙 조회: 승인 요청에 "삭제하면 복구 가능한가"를 근거로 보이기 위한 읽기 전용 조회 ----
     def recycle_bin_rules(self) -> list[dict[str, Any]]:
@@ -308,7 +310,10 @@ class Boto3Cloud:
         return self._db_snapshots(db_instance_id)
 
     def start_db_restore_check(self, snapshot_id: str) -> str:
-        """얕은 검증: 스냅샷에서 임시 DB 인스턴스를 복원해 상태를 확인하고 지운다.
+        """얕은 검증: 스냅샷에서 임시 DB 인스턴스 복원을 **요청**한다. RDS 복원은 수 분 걸리고 요청 직후 상태는 대개
+        creating이라, 여기서 바로 판정하면 "요청이 접수됐는지"만 보고 "실제로 복원이 됐는지"는 보지 못한다
+        (암호화 키 접근 상실 등 복원이 끝난 뒤에야 드러나는 실패를 놓친다). 최종 판정은 `db_restore_check_status`가
+        실제 상태를 반복 조회해 내린다(디스크 쪽과 달리 RDS는 creating을 성공으로 볼 근거가 없다).
         **실제 AWS 권한은 아직 확인되지 않았다**(정리용 IAM 정책 v03에는 이 작업이 없다 ⬜, 모의 환경에서만 확인했다)."""
         tid = f"dbtask-{uuid.uuid4().hex[:8]}"
         try:
@@ -324,17 +329,35 @@ class Boto3Cloud:
             self.rds.restore_db_instance_from_db_snapshot(
                 DBInstanceIdentifier=temp_id, DBSnapshotIdentifier=snapshot_id, PubliclyAccessible=False,
                 Tags=[{"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"}])
-            state = self.rds.describe_db_instances(DBInstanceIdentifier=temp_id)["DBInstances"][0]["DBInstanceStatus"]
-            self.rds.delete_db_instance(DBInstanceIdentifier=temp_id, SkipFinalSnapshot=True)
-            ok = state in ("available", "creating")
-            self._checks[tid] = RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"db_{state}")
         except ClientError as exc:
             self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
+            return tid
+        self._db_restore_tasks[tid] = temp_id   # 아직 끝나지 않았다 — db_restore_check_status가 완료될 때까지 RUNNING을 돌려준다
         return tid
 
+    _DB_RESTORE_PENDING = {"creating", "backing-up", "configuring-enhanced-monitoring", "modifying", "starting"}
+
     def db_restore_check_status(self, task_id: str) -> RestoreCheck:
-        if task_id not in self._checks:
+        if task_id in self._checks:          # 이미 끝났다(성공·실패 모두) — 임시 DB는 이미 지웠다
+            return self._checks[task_id]
+        temp_id = self._db_restore_tasks.get(task_id)
+        if temp_id is None:
             raise NotFound(task_id)
+        try:
+            state = self.rds.describe_db_instances(DBInstanceIdentifier=temp_id)["DBInstances"][0]["DBInstanceStatus"]
+        except ClientError as exc:
+            self._checks[task_id] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
+            del self._db_restore_tasks[task_id]
+            return self._checks[task_id]
+        if state in self._DB_RESTORE_PENDING:
+            return RestoreCheck("RUNNING", "shallow")   # 아직 끝나지 않았다 — 임시 DB는 그대로 두고 다음에 다시 물어본다
+        try:
+            self.rds.delete_db_instance(DBInstanceIdentifier=temp_id, SkipFinalSnapshot=True)
+        except ClientError:
+            self.stuck_restore_dbs.add(temp_id)   # 판정과 별도로 추적한다(복원 성공·실패와 무관하게 과금이 이어질 수 있다)
+        ok = state == "available"
+        self._checks[task_id] = RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"db_{state}")
+        del self._db_restore_tasks[task_id]
         return self._checks[task_id]
 
     def delete(self, resource_id: str) -> None:

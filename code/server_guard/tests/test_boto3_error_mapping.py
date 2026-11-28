@@ -56,3 +56,50 @@ def test_stop_on_instance_in_wrong_state_is_unknown_not_a_crash(cloud, monkeypat
     monkeypatch.setattr(cloud.ec2, "stop_instances", boom("IncorrectInstanceState"))
     monkeypatch.setattr(cloud, "get", lambda rid: type("I", (), {"state": "running"})())
     assert execute_stop(cloud, "i-0123") == "UNKNOWN"
+
+
+# ---- DB 복원 확인은 "요청 접수"가 아니라 "실제 복원 성공"을 봐야 한다(자동 리뷰, #60) ----
+def _db_snapshot_for_restore(cloud):
+    cloud.rds.create_db_instance(DBInstanceIdentifier="src-db", Engine="postgres", DBInstanceClass="db.t3.micro",
+                                 AllocatedStorage=20, MasterUsername="app_admin", ManageMasterUserPassword=True)
+    return cloud.create_db_snapshot("src-db")
+
+
+def _describe_returning(cloud, states):
+    real = cloud.rds.describe_db_instances
+    it = iter(states)
+    def fake(**kw):
+        resp = real(**kw)
+        resp["DBInstances"][0]["DBInstanceStatus"] = next(it)
+        return resp
+    return fake
+
+
+def test_db_restore_check_stays_running_until_actually_available(cloud, monkeypatch):
+    """복원 요청이 접수된 직후 상태(creating)만 보고 바로 성공 처리하면 안 된다 — 실제로 available이 될 때까지 RUNNING이어야 한다."""
+    sid = _db_snapshot_for_restore(cloud)
+    task = cloud.start_db_restore_check(sid)
+    monkeypatch.setattr(cloud.rds, "describe_db_instances", _describe_returning(cloud, ["creating", "available"]))
+    first = cloud.db_restore_check_status(task)
+    assert first.status == "RUNNING"
+    second = cloud.db_restore_check_status(task)
+    assert second.status == "SUCCEEDED"
+
+
+def test_db_restore_check_fails_on_actual_failure_not_just_accepted_request(cloud, monkeypatch):
+    """요청이 접수돼도 복원이 끝난 뒤 실패로 드러나면 FAILED여야 한다(암호화 키 접근 상실 등)."""
+    sid = _db_snapshot_for_restore(cloud)
+    task = cloud.start_db_restore_check(sid)
+    monkeypatch.setattr(cloud.rds, "describe_db_instances", _describe_returning(cloud, ["failed"]))
+    check = cloud.db_restore_check_status(task)
+    assert (check.status, check.reason) == ("FAILED", "db_failed")
+
+
+def test_db_restore_temp_instance_delete_failure_is_tracked_separately_from_verdict(cloud, monkeypatch):
+    """임시 DB 삭제 실패는 복원 판정(성공/실패)과 별도로 추적해야 한다 — 안 그러면 조용히 과금이 이어진다."""
+    sid = _db_snapshot_for_restore(cloud)
+    task = cloud.start_db_restore_check(sid)
+    monkeypatch.setattr(cloud.rds, "delete_db_instance", boom("InternalFailure"))
+    check = cloud.db_restore_check_status(task)
+    assert check.status == "SUCCEEDED"             # 판정은 상태로만 정한다
+    assert len(cloud.stuck_restore_dbs) == 1         # 지우지 못한 임시 DB는 별도로 남는다
