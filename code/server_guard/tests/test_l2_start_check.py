@@ -355,3 +355,44 @@ def test_an_id_that_is_really_gone_is_not_reported(cloud):
     clock = Clock()
     left_ids, errors = mod.sweep_run(cloud, "plan-x-1", sleep=clock.sleep, monotonic=clock.monotonic, poll=5.0, created_ids=["sg-todo-ssm-role-gone"])
     assert left_ids == [] and not errors
+
+
+def _strip_server_tag_after_creation(cloud):
+    """서버가 만들어진 직후 식별 태그(`provision-id`)가 사라진 상황(누군가 지웠거나 생성 때 빠졌다)을 만든다."""
+    real = cloud.create
+
+    def create(spec_):
+        rid = real(spec_)
+        if spec_.kind == "instance":
+            cloud.ec2.delete_tags(Resources=[rid], Tags=[{"Key": "provision-id"}])
+        return rid
+    cloud.create = create
+
+
+def test_a_server_that_lost_its_identifying_tag_is_still_terminated_by_its_recorded_id_before_its_dependents_are_deleted(cloud):
+    """자동 리뷰 #64 3차: 서버를 태그로만 찾으면 태그가 빠진 서버는 '없다'로 보여, 서버가 실행 중인데 역할·프로파일이 먼저 지워진다. 생성 때 기록한 ID도 함께 본다."""
+    _strip_server_tag_after_creation(cloud)
+    order, real = [], cloud.delete
+    cloud.delete = lambda rid: (order.append(rid), real(rid))[1]
+    rep, _, _ = go(cloud)
+    instance_id = next(i for i in rep.created if i.startswith("i-"))
+    assert instance_id in order, order                                                           # 태그가 없어도 기록한 ID로 종료를 시도했다
+    first_dependent = next(i for i, r in enumerate(order) if not r.startswith("i-"))
+    assert order.index(instance_id) < first_dependent                                            # 서버 종료가 의존 자원 삭제보다 먼저다
+
+
+def test_a_server_without_its_tag_that_cannot_be_terminated_keeps_its_dependents(cloud):
+    _strip_server_tag_after_creation(cloud)
+    real = cloud.delete
+
+    def stubborn(rid):
+        if rid.startswith("i-"):
+            raise CloudUnavailable("AccessDenied")                                               # 태그가 없으면 실제 AWS 정책도 종료를 거부한다
+        return real(rid)
+    cloud.delete = stubborn
+    rep, _, _ = go(cloud)
+    remaining = {r.id for r in cloud.list_inventory(["role", "instance_profile", "instance"])}
+    dependents = [i for i in rep.created if "-ssm-role-" in i or "-ssm-profile-" in i]
+    assert dependents and all(i in remaining for i in dependents)                                 # 서버가 남았으니 역할·프로파일은 지워지지 않았다
+    assert any(e.startswith("held:") for e in rep.teardown_errors) and not rep.passed
+    assert any(i.startswith("i-") for i in rep.left_over)                                        # 남은 서버가 보고서에 있다(태그 없이도 기록한 ID로 찾았다)

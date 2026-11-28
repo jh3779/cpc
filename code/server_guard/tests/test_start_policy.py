@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from server_guard.start_policy_cases import CASES, evaluate
+from test_provision import moto_world  # noqa: F401  (moto 시험 환경 — 읽기 호출 수집 시험이 쓴다)
 
 DIR = Path(__file__).resolve().parents[3] / "docs" / "design" / "policies"
 POLICY = json.loads((DIR / "IAM정책-시작용-v02.json").read_text(encoding="utf-8"))
@@ -422,3 +423,32 @@ def test_the_report_without_an_attachment_check_keeps_the_old_pass_wording_for_t
     from server_guard.l2_start_policy_check import report_markdown, run_cases
     assert "합격 ✅" in report_markdown(run_cases(_fake_simulator(POLICY)), started=datetime.now(timezone.utc))
 
+
+
+def test_every_iam_and_ec2_read_the_adapter_actually_makes_is_allowed_by_the_start_policy(moto_world):
+    """자동 리뷰 #64 3차: 재확인이 `iam:ListRolePolicies`를 부르는데 시작용 정책에 없어, 실제 AWS에서는 역할을 만든 직후 멈춘다(moto는 권한을 검사하지 않아 못 잡는다).
+    어댑터가 접속용 자원을 만들고·읽고·재확인하고·정리하면서 **실제로 부르는** IAM·EC2 읽기 동작(Get/List/Describe)을 모두 모아 정책과 대조한다."""
+    from server_guard.model import ResourceSpec
+    from server_guard.provision import SSM_POLICY_ARN, _post_check
+    from server_guard.start_policy_cases import Case
+    from test_boto3_access_resources import PROFILE as P_NAME, ROLE as R_NAME, SG as S_NAME, IamWithManagedPolicies, spec
+    cloud = moto_world
+    seen: set[str] = set()
+
+    def record(model, **kw):
+        seen.add(f"{model.service_model.endpoint_prefix}:{model.name}")
+    cloud.iam.meta.events.register("before-call.iam", record)
+    cloud.ec2.meta.events.register("before-call.ec2", record)
+    cloud.iam = IamWithManagedPolicies(cloud.iam)
+    specs = [spec("security_group", S_NAME, ingress=[], egress_ports=[443]),
+             spec("role", R_NAME, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN]),
+             spec("instance_profile", P_NAME, role=R_NAME)]
+    ids = [cloud.create(s) for s in specs]
+    for s, rid in zip(specs, ids):
+        cloud.get(rid)
+        _post_check(cloud, s, rid)
+    cloud.list_inventory(["security_group", "instance_profile", "role", "instance", "volume"])
+    reads = sorted(a for a in seen if a.split(":")[0] in ("iam", "ec2") and a.split(":")[1].startswith(("Get", "List", "Describe")))
+    assert "iam:ListRolePolicies" in reads, reads                                       # 시험이 실제로 그 호출을 잡았다(빈 검사 방지)
+    denied = [a for a in reads if evaluate(POLICY, Case("R", a, "*", {}, "allow", "")) != "allow"]
+    assert denied == [], f"정책이 허용하지 않는 읽기 호출: {denied}"

@@ -154,6 +154,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
     **한 단계가 실패해도(조회 제한 등) 오류로 기록하고 다음 단계로 간다** — 서버 조회 한 번의 실패가 뒤 자원 정리를 막지 않게 한다. 끝내 남은 자원을 조회하지 못하면
     남은 목록에 `UNKNOWN_LEFT_OVER`를 적어 합격이 되지 않게 한다. 이 함수는 예외를 밖으로 내지 않는다(`KeyboardInterrupt` 제외)."""
     errors: list[str] = []
+    created_ids = list(created_ids)                                      # 두 곳에서 읽으므로 한 번만 펼친다(제너레이터를 받아도 비지 않게)
 
     def mine() -> list[Any]:
         return _mine_retry(cloud, plan_id, sleep=sleep, poll=min(poll, 5.0))
@@ -184,6 +185,16 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
         if msg not in errors:                                            # 반복 중 같은 오류를 계속 쌓지 않는다
             errors.append(msg)
 
+    recorded_servers = [i for i in created_ids if str(i).startswith("i-")]      # 생성 때 기록한 서버 ID — 식별 태그가 빠진 서버도 찾는다(자동 리뷰 #64 3차)
+
+    def find_servers() -> list[Any]:
+        """이번 실행의 서버: 계획 ID 태그가 붙은 것 + **기록한 ID**로 아직 남아 있는 것(태그가 없어도). 태그만 보면 태그가 빠진 서버를 '없다'로 오인해 실행 중인 서버의 역할·프로파일을 먼저 지운다."""
+        found = [r for r in mine() if r.kind == "instance"]
+        if recorded_servers:
+            known = {r.id for r in found}
+            found += [r for r in cloud.list_inventory(["instance"]) if r.id in recorded_servers and r.id not in known]
+        return found
+
     def drain_instances() -> bool:
         """서버가 **사라질 때까지** 종료 요청과 조회를 상태 기반으로 반복한다(전체 제한 시간 `wait`). 조회가 일시적으로 실패했다가 회복돼도 다음 반복에서 종료 요청을 다시 보낸다.
         **서버가 사라진 것을 확인했을 때만 True**를 돌려준다. 제한 시간이 지났거나(종료 실패) 조회가 끝내 안 돼 확인하지 못했으면 False — 호출하는 쪽이 서버가 쓰는
@@ -191,7 +202,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
         start = monotonic()
         while True:
             try:
-                servers: list[Any] | None = [r for r in mine() if r.kind == "instance"]
+                servers: list[Any] | None = find_servers()
             except Exception as exc:                                     # 조회 실패 — 이번 반복은 건너뛰고 다시 시도한다
                 servers, last_error = None, type(exc).__name__
             if servers == []:

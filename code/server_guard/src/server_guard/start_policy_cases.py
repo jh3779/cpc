@@ -104,6 +104,7 @@ CASES: list[Case] = [
     _case("A22", "iam:DetachRolePolicy", ROLE, "allow", "SSM 정책 떼기", {"iam:PolicyARN": [SSM_POLICY]}),
     _case("A23", "iam:DeleteInstanceProfile", PROFILE, "allow", "sg-* 프로파일 정리", {}),
     _case("A30", "iam:RemoveRoleFromInstanceProfile", PROFILE, "allow", "경로 안 프로파일에서 역할 빼기(정리 흐름)", {}),
+    _case("A31", "iam:ListRolePolicies", ROLE, "allow", "생성 뒤 재확인이 역할의 인라인 정책 목록을 읽는다(자동 리뷰 #64 3차)", {}),
     _case("A24", "ec2:CreateTags", INST, "allow", "서버를 만들 때만 태그", {"ec2:CreateAction": ["RunInstances"]}),
     _case("A25", "iam:TagRole", ROLE, "allow", "역할을 만들 때 태그", ctx(REQ)),
     _case("A27", "ec2:RunInstances", ENI, "allow", "네트워크 인터페이스(서버 생성에 딸림)", {}),

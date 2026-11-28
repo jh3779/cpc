@@ -18,6 +18,7 @@
         "iam:GetRole",
         "iam:ListRoleTags",
         "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies",
         "iam:GetInstanceProfile",
         "iam:ListInstanceProfiles",
         "iam:ListInstanceProfilesForRole",
