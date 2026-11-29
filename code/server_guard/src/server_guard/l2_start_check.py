@@ -327,11 +327,15 @@ def run_check(*, cloud: Any, ssm: Any, deployment: Deployment, approval: Any, au
         try:
             if keep:
                 rep.teardown_skipped = True
-                try:
-                    rep.left_over = [r.id for r in _mine_retry(cloud, rep.plan_id, sleep=sleep, poll=min(poll, 5.0))]
-                except Exception as exc:
-                    rep.left_over = [UNKNOWN_LEFT_OVER]
-                    rep.teardown_errors.append(f"list:{type(exc).__name__}")
+                left_items: list[str] = []
+                saw_unknown_kind = False
+                for kind in RUN_KINDS:                               # 종류별로 따로 조회 — 한 종류가 안 되더라도 다른 종류의 실제 결과를 버리지 않는다(sweep_run과 같은 이유, #58 리뷰 R04)
+                    try:
+                        left_items += [r.id for r in _mine_retry(cloud, rep.plan_id, kinds=[kind], sleep=sleep, poll=min(poll, 5.0))]
+                    except Exception as exc:
+                        rep.teardown_errors.append(f"list:{kind}:{type(exc).__name__}")
+                        saw_unknown_kind = True
+                rep.left_over = [*left_items, UNKNOWN_LEFT_OVER] if saw_unknown_kind else left_items
                 say(f"--keep: 정리하지 않았다. 남은 자원 {rep.left_over}")
             else:
                 say("정리 시작(이번 계획 ID 태그가 붙은 자원만)")
