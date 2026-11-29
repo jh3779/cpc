@@ -1035,7 +1035,12 @@ def _expected_attrs(spec: ResourceSpec) -> dict[str, Any]:
 
 
 _NONE_IS_UNKNOWN = frozenset({"inline_policies", "trust_policy_clean"})
-_TAGS_NOT_READ = frozenset({"log_group", "function"})       # L1 어댑터가 태그를 읽지 않는 종류(`tags={}`로 돌려준다) — 필수 태그 대조에서 '없음'으로 오판하지 않는다. 이 종류의 태그는 재확인하지 못한다 ⬜
+
+
+def tags_not_read(cloud: Any) -> frozenset[str]:
+    """이 어댑터가 **태그를 읽지 않는** 종류(`tags={}`로 돌려준다). 어댑터가 `TAGS_NOT_READ`로 직접 선언한다 — 읽지 않는다는 것은 종류가 아니라 **어댑터의 속성**이라, 종류 이름만으로 모든 어댑터의 검사를 끄면
+    태그를 읽는 어댑터(가짜 클라우드 등)에서도 태그 누락을 놓친다(자동 리뷰 #71). 선언이 없으면 모든 종류의 태그를 읽는다고 본다(검사를 켠다). 선언된 종류의 태그는 재확인하지 못한다 ⬜"""
+    return frozenset(getattr(cloud, "TAGS_NOT_READ", frozenset()))
 
 
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
@@ -1053,8 +1058,8 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
         elif getattr(res, attr) != want:
             out.append(f"{attr}_mismatch:{new_id}")
     got_tags = getattr(res, "tags", None)
-    if spec.kind in _TAGS_NOT_READ:
-        pass                                                          # 읽지 않은 값을 '없음'으로 보지 않는다(재확인 대상에서 뺀다)
+    if spec.kind in tags_not_read(cloud):
+        pass                                                          # 이 어댑터가 읽지 않는다고 선언한 종류만: 읽지 않은 값을 '없음'으로 보지 않는다(재확인 대상에서 뺀다)
     elif isinstance(got_tags, dict):
         for k, v in spec.tags.items():
             if k not in got_tags:

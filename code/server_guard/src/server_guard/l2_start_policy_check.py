@@ -36,8 +36,8 @@ from dataclasses import replace
 
 from .start_policy_cases import CASES, REGION, V03_CASES, V03_REGION, Case
 
-DEFAULT_POLICY = Path("docs/design/policies/IAM정책-시작용-v02.json")
-V03_POLICY = Path("docs/design/policies/IAM정책-v03.json")
+DEFAULT_POLICY = Path("docs/02_technical-design/policies/IAM정책-시작용-v02.json")
+V03_POLICY = Path("docs/02_technical-design/policies/IAM정책-v03.json")
 LIST_KEYS = frozenset({"aws:TagKeys"})            # 목록 형식으로 넘기는 문맥 키
 START_POLICY_NAME = "sg-start-v02"                # 역할 `sg-start-test`에 붙이는 인라인 정책 이름(가이드 2절)
 
