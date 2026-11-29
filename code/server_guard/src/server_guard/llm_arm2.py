@@ -1,10 +1,11 @@
 """LLM 구성 2차 — ① 혼합 구조(LLM은 표현만 뽑고 날짜는 코드가 계산) ② 반복 실행·여러 모델 ③ 정리 판정 확대(60자원).
 1차(llm_arm.py)에서 LLM의 날짜 계산 오류가 드러나 만든 구조다. 1차의 15문장은 프롬프트를 고치며 본 것이라 오염됐으므로,
 **프롬프트를 쓰기 전에 만든 새 문장 24개(HELD_OUT)** 를 주 평가로 쓴다. 정답은 작성자 초안이다(팀 확정 전).
-실행: PYTHONPATH=src python -m server_guard.llm_arm2 --env <.env> [--quick]"""
+실행: OPENAI_API_KEY=... PYTHONPATH=src python -m server_guard.llm_arm2 [--quick]   (옛 방식 --env <.env>는 환경 변수가 없을 때만 쓴다)"""
 from __future__ import annotations
 
 import argparse
+import os
 import calendar
 import json
 import random
@@ -18,7 +19,7 @@ from .clock import SimClock
 from .detectors import Finding, find_idle_instances, find_leftovers, verify_evidence
 from .fake_cloud import FakeCloud
 from .interpreters import GOLD_DRAFT, MON, Reply, RuleInterpreter, llm_prompt, score
-from .llm_arm import Chat, INJECTION, _facts, _reply, load_key
+from .llm_arm import AUDIT_LOG_ENV, MAX_CALLS_ENV, Chat, INJECTION, _facts, _reply, load_key
 
 WED, FRI = date(2026, 11, 25), date(2026, 11, 27)
 HELD_OUT: list[tuple[str, date, Reply]] = [
@@ -255,14 +256,19 @@ def judge_only(key: str, out: str) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--env", required=True)
+    ap.add_argument("--env", default="", help="(옛 방식) OPENAI_API_KEY가 있는 .env 경로 — 환경 변수가 없을 때만 쓴다")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--only-model", default="")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--judge-only", action="store_true", help="정리 판정만 다시(프롬프트 v2: 방치 기준 12시간 명시)")
     ap.add_argument("--out", default="results/llm_arm2.json")
+    ap.add_argument("--max-calls", type=int, default=None, help="소유자가 승인한 실제 호출 상한(프로세스 전체, 없으면 환경 변수 SG_LLM_MAX_CALLS, 둘 다 없으면 상한 없음)")
+    ap.add_argument("--audit-log", default=None, help="호출마다 바로 덧붙이는 감사 기록 파일(없으면 환경 변수 SG_LLM_AUDIT_LOG, 둘 다 없으면 results/llm_audit2.jsonl)")
     a = ap.parse_args()
-    key = load_key(a.env)
+    if a.max_calls is not None:
+        os.environ[MAX_CALLS_ENV] = str(a.max_calls)       # 이 프로세스가 만드는 모든 Chat에 같은 상한이 적용된다
+    os.environ[AUDIT_LOG_ENV] = a.audit_log or os.environ.get(AUDIT_LOG_ENV) or "results/llm_audit2.jsonl"       # 모든 Chat이 같은 감사 기록 파일에 덧붙인다
+    key = load_key(a.env or None)
     if a.judge_only:
         return judge_only(key, a.out)
     plan = [("gpt-4o-mini", 2 if a.quick else 5), ("gpt-4o", 1 if a.quick else 3), ("gpt-4.1-mini", 1 if a.quick else 3)]
