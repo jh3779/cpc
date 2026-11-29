@@ -574,14 +574,19 @@ def _evaluate_on_snapshot(
         if sp.tags.get(SPEC_TAG) != f"{plan.plan_id}/{i}":                       # 이번 요청의 결과로 오인하지 않게 하는 근거다(누락·중복·순번 불일치를 새 지문으로 승인받는 빈틈, 자동 리뷰 #52 14차). 자원별 검사 뒤에 둬서 더 구체적인 사유가 먼저 나온다
             return _deny("spec_tag_invalid", f"spec_tag_invalid:{i}")
 
-    # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
+    return _quota_decision(cloud, plan, policy) or Decision(Verdict.ALLOW, "ok", ("ok",))
+
+
+def _quota_decision(cloud: Any, plan: ProvisionPlan, policy: ProvisionPolicy) -> Decision | None:
+    """개수 상한 검사(현재 목록 조회가 실패하면 모른다 → 보류). 통과하면 None. **게이트 때와 시작 등록(`claim`) 뒤에 두 번** 부른다 — 게이트 때의 목록은 낡을 수 있다(다른 배포가 그 사이에 끝나면
+    그 자원이 빠진 채 통과한다, 동시 시작 시험의 간헐 실패로 드러남)."""
     try:
         existing = [r for r in cloud.list_inventory() if r.tags.get(policy.scope[0]) == policy.scope[1]]
     except (CloudTimeout, CloudUnavailable):
         return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
     if len(existing) + len(plan.specs) > policy.max_in_scope:
         return _deny("quota_exceeded", f"quota_exceeded:{len(existing)}+{len(plan.specs)}>{policy.max_in_scope}")
-    return Decision(Verdict.ALLOW, "ok", ("ok",))
+    return None
 
 
 # ---------- 4. 실행 ----------
@@ -1112,6 +1117,11 @@ def execute_provision(
         if held is not None:
             audit.append("held", request_id=rid, resource_id=pid, code=held, details={"unresolved": intents.unresolved(exclude=plan.plan_id)})
             return ProvisionResult("HELD", d, [], held)
+        recheck = _quota_decision(cloud, plan, policy)                          # 시작 등록으로 "끝나지 않은 다른 배포"가 없음이 확정된 지금 상한을 다시 본다(게이트 때의 목록은 그 사이 끝난 배포의 자원을 몰랐을 수 있다)
+        if recheck is not None:
+            intents.finish(plan.plan_id)                                        # 아무것도 만들지 않았다 → 방금 등록한 시작이 다른 배포를 막지 않게 끝낸다(승인은 쓰지 않았지만 이 계획은 이미 시작한 것으로 남으니 새 계획·새 승인으로 다시 한다)
+            _audit_gate_decision(audit, recheck, approval, plan.plan_id)
+            return ProvisionResult("DENIED" if recheck.verdict is Verdict.DENY else "HELD", recheck)
     ledger.spent.add(approval.request_id)
     try:
         before: set[str] | None = {r.id for r in cloud.list_inventory()}      # 생성 직전의 자원 ID 집합(응답 유실 복구가 이전 자원을 이번 결과로 오인하지 않게)

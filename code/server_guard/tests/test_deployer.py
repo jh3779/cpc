@@ -943,9 +943,42 @@ def test_two_different_plans_starting_at_once_cannot_both_get_past_the_cap(world
     dep_a, appr_a = _prepared(world, "aaaa1111")
     dep_b, appr_b = _prepared(world, "bbbb2222")
     results = _race_different_plans(world, [(dep_a, appr_a), (dep_b, appr_b)], tmp_path / "intents.json", ProvisionPolicy(max_in_scope=2))
-    assert sorted(r.status for r in results) == ["CREATED", "HELD"]
-    assert next(r for r in results if r.status == "HELD").detail == "unresolved_deployment"
+    # 두 번째 실행이 들어오는 시점에 따라 막는 장치가 다르다: 첫 실행이 아직 끝나지 않았으면 시작 등록이 `unresolved_deployment`로 보류하고,
+    # 그 사이 끝났으면 시작 등록 뒤의 상한 재검사가 `quota_exceeded`로 거부한다(예전에는 이 경우 둘 다 만들어졌고, 병렬 전체 실행에서 약 8% 간헐 실패했다).
+    statuses = sorted(r.status for r in results)
+    assert statuses in (["CREATED", "HELD"], ["CREATED", "DENIED"]), statuses
+    blocked = next(r for r in results if r.status != "CREATED")
+    assert (blocked.detail or blocked.decision.code) in ("unresolved_deployment", "quota_exceeded"), (blocked.detail, blocked.decision)
     assert _made(world) == ["instance", "log_group"]                                         # 한 배포의 서버·로그 그룹뿐(두 배포였다면 4개)
+
+
+def test_a_cap_check_made_stale_by_another_deployment_finishing_is_checked_again_after_the_claim(world: World, tmp_path):
+    """결정적 재현: 둘째 배포의 게이트가 목록을 읽은 **직후**(낡은 값을 든 채) 첫 배포가 끝까지 끝난다. 예전에는 둘째가 그대로 통과해 상한(2)을 넘어 4개를 만들었다."""
+    path = tmp_path / "intents.json"
+    dep_a, appr_a = _prepared(world, "aaaa1111")
+    dep_b, appr_b = _prepared(world, "bbbb2222")
+    policy = ProvisionPolicy(max_in_scope=2)
+
+    class StaleOnce:
+        def __init__(self, cloud):
+            self.cloud, self.fired = cloud, False
+
+        def __getattr__(self, name):
+            return getattr(self.cloud, name)
+
+        def list_inventory(self, *a, **k):
+            inventory = self.cloud.list_inventory(*a, **k)                                   # 낡을 값을 먼저 읽고
+            if not self.fired:
+                self.fired = True
+                first = run_deployment(dep_a, cloud=world.cloud, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr_a, now=world.clock.now(),
+                                       policy_version=world.policy_version, approvers=world.approvers, policy=policy, intents=_file_log(path), clock=world.clock.now)
+                assert first.status == "CREATED"                                              # 그 사이 첫 배포가 끝까지 끝난다
+            return inventory
+    second = run_deployment(dep_b, cloud=StaleOnce(world.cloud), ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr_b, now=world.clock.now(),
+                            policy_version=world.policy_version, approvers=world.approvers, policy=policy, intents=_file_log(path), clock=world.clock.now)
+    assert second.status == "DENIED" and second.decision.code == "quota_exceeded", (second.status, second.decision)
+    assert _made(world) == ["instance", "log_group"]
+    assert not any(e["phase"] in ("begin", "intent", "created") for e in json.loads(path.read_text(encoding="utf-8")))       # 거부된 둘째의 시작 등록이 다른 배포를 영영 막지 않는다
 
 
 def test_a_finished_deployment_no_longer_blocks_a_different_plan(world: World, tmp_path):
