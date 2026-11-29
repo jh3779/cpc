@@ -1,5 +1,5 @@
 """통합 흐름 시연 — 한 번의 실행으로 수집 → 판정 → 백업·복원 검사 → 승인 → 중지·삭제 → 기록을 보여 준다(모의 환경).
-실행: PYTHONPATH=src python -m server_guard.demo [--llm <.env 경로>] [--out results]"""
+실행: PYTHONPATH=src python -m server_guard.demo [--llm [<.env 경로>]] [--out results]   (--llm만 쓰면 환경 변수 OPENAI_API_KEY)"""
 from __future__ import annotations
 
 import argparse
@@ -52,7 +52,7 @@ def script_for(names: dict[str, str]) -> dict[str, tuple[int, str, str]]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--llm", default="", help="OPENAI_API_KEY가 있는 .env 경로(주면 gpt-6-luna가 판정을 제안)")
+    ap.add_argument("--llm", nargs="?", const="env", default="", help="주면 gpt-6-luna가 판정을 제안. 값 없이 쓰면 환경 변수 OPENAI_API_KEY, 경로를 주면 옛 방식(.env, 환경 변수가 없을 때만)")
     ap.add_argument("--reproposals", type=int, default=0, choices=[0, 1, 2], help="(--llm과 함께) 근거가 어긋난 정리 제안을 최대 N회(0~2) 재제안받는다(하네스 E, 기본 0=꺼짐)")
     ap.add_argument("--out", default="results")
     a = ap.parse_args()
@@ -66,7 +66,7 @@ def main() -> None:
     if a.llm:
         from .llm_arm import Chat, load_key
         from .pipeline import LLMProposer
-        proposer = LLMProposer(Chat(load_key(a.llm), "gpt-6-luna"), max_reproposals=a.reproposals)
+        proposer = LLMProposer(Chat(load_key(None if a.llm == "env" else a.llm), "gpt-6-luna"), max_reproposals=a.reproposals)
     kw = {"proposer": proposer} if proposer else {}
     # 시연은 시나리오 ②(무응답 → 사전 동의 중지)를 보이기 위해 사전 옵트인(자율 수준 2)을 명시한다. 파이프라인의 기본값은 승인 후 실행이다.
     pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=verifier, active_functions=set(), auto_stop_on_timeout=True, **kw)
