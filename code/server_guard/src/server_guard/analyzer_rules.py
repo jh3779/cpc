@@ -16,6 +16,7 @@ from .provision import slug
 
 MAX_FILES = 200
 MAX_FILE_BYTES = 20_000  # 20KB, S0 2절 규칙 ⑤
+MAX_DIRS = 2000          # 방문하는 폴더 수 상한 — 파일이 하나도 없는 프로젝트에서는 파일 상한(200)이 작동하지 않는다(자동 리뷰 #72)
 # 내용은 읽지 않고 존재만 기록(S0 2절 규칙 ⑥). 목록은 docs/process/보안.md의 "올리지 않는 것" + id_rsa(#43 리뷰).
 _SECRET_FILE_PATTERNS = (".env*", "*.pem", "id_rsa", "credentials*.json", "*accesskeys*.csv")
 _IGNORED_DIR_NAMES = {".git", "node_modules", "venv", ".venv", "__pycache__"}
@@ -85,28 +86,41 @@ def analyze_rules(project_dir: str | Path) -> ProjectProfile:
 
 
 def _list_files(root: Path) -> list[Path]:
-    """상한(파일 200개)까지, 얕은 경로부터 넓이 우선으로 모은다(S0 2절 규칙 ⑤).
+    """상한(파일 200개·폴더 2000개)까지, 얕은 경로부터 넓이 우선으로 모은다(S0 2절 규칙 ⑤).
 
     `.git`·`node_modules` 같은 폴더는 순회에서 건너뛰고, 상한에 닿으면 바로 멈춘다.
+    **링크(심볼릭 링크·정션)로 된 폴더는 따라가지 않는다** — 순환 링크로 끝나지 않거나 분석 루트 밖을 읽는 것을 막는다(DEC-011, 자동 리뷰 #72).
+    이미 방문한 실제 경로도 다시 넣지 않는다.
     """
     if not root.is_dir():
         return []
     files: list[Path] = []
     queue: deque[Path] = deque([root])
-    while queue and len(files) < MAX_FILES:
+    visited: set[Path] = set()
+    dirs_seen = 0
+    while queue and len(files) < MAX_FILES and dirs_seen < MAX_DIRS:
         current = queue.popleft()
+        dirs_seen += 1
         try:
             entries = sorted(current.iterdir(), key=lambda p: p.name.lower())
         except OSError:
             continue
         for entry in entries:
-            if entry.is_dir():
-                if entry.name not in _IGNORED_DIR_NAMES:
+            try:
+                if entry.is_dir():
+                    if entry.is_symlink() or entry.name in _IGNORED_DIR_NAMES:
+                        continue                                   # 링크로 된 폴더는 따라가지 않는다
+                    real = entry.resolve()
+                    if real in visited:
+                        continue
+                    visited.add(real)
                     queue.append(entry)
-            elif entry.is_file():
-                files.append(entry)
-                if len(files) >= MAX_FILES:
-                    break
+                elif entry.is_file():
+                    files.append(entry)                            # 링크된 파일은 읽을 때 루트 밖이면 거부한다(`_read_text`)
+                    if len(files) >= MAX_FILES:
+                        break
+            except OSError:
+                continue
     return files[:MAX_FILES]
 
 
