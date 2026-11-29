@@ -20,6 +20,7 @@ from typing import Any
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .detectors import find_leftovers
+from .ops_status import OpsReport, render_ops_section_html
 from .pipeline import Pipeline, ScriptedChannel, StepResult
 
 KIND_KO = {"instance": "서버", "volume": "볼륨", "log_group": "로그 그룹", "role": "역할", "function": "함수",
@@ -368,18 +369,21 @@ footer{margin:2em 0 1em;color:var(--muted);font-size:.85rem}
 
 
 def render_dashboard(pl: Pipeline, before: WorldSnapshot, *, title: str = "server_guard 점검 결과",
-                     notes: dict[str, str] | None = None) -> str:
-    """끝난 Pipeline 실행을 읽기 전용 HTML 한 장으로. notes = {자원 ID: 시나리오 설명}(선택)."""
+                     notes: dict[str, str] | None = None, ops: OpsReport | None = None) -> str:
+    """끝난 Pipeline 실행을 읽기 전용 HTML 한 장으로. notes = {자원 ID: 시나리오 설명}(선택).
+    ops = 운영 현황(읽기 전용, D-049, 선택) — 있으면 '운영 현황' 구역을 맨 앞에 더한다."""
     notes = notes or {}
+    ops_nav = '<li><a href="#ops">운영 현황</a></li>' if ops is not None else ""
+    ops_section = render_ops_section_html(ops) + "\n" if ops is not None else ""
     body = f"""<div class="wrap">
 <header><h1>{_e(title)}</h1>
 <p class="banner">모의 환경(L0) 결과를 읽기만 하는 화면입니다. 이 화면에서는 승인하거나 지울 수 없습니다 — 승인은 승인 채널에서만 합니다.
 기준 시각(모의 시계) {_e(f'{pl.clock.now():%m-%d %H:%M}')} · 정책 {_e(pl.policy_version)}</p>
 {_summary(pl, before)}
-<nav aria-label="구역 이동"><ul><li><a href="#resources">자원·판정</a></li><li><a href="#backup">백업</a></li><li><a href="#outcomes">승인·결과</a></li>
+<nav aria-label="구역 이동"><ul>{ops_nav}<li><a href="#resources">자원·판정</a></li><li><a href="#backup">백업</a></li><li><a href="#outcomes">승인·결과</a></li>
 <li><a href="#audit">감사 타임라인</a></li><li><a href="#leftover">잔존 자원</a></li><li><a href="#exposure">노출 경고</a></li></ul></nav></header>
 <main>
-<section id="resources"><h2>1. 자원 목록과 판정</h2>{_resource_cards(pl, before, notes)}</section>
+{ops_section}<section id="resources"><h2>1. 자원 목록과 판정</h2>{_resource_cards(pl, before, notes)}</section>
 <section id="backup"><h2>2. 백업 상태</h2><p class="muted">삭제는 복원 검사가 통과한 최신 백업이 있을 때만 게이트를 지날 수 있습니다.</p>{_backup_rows(pl, before)}</section>
 <section id="outcomes"><h2>3. 승인 대기열과 결과</h2><p class="muted">응답이 없으면 삭제는 아무것도 하지 않고, 중지는 사전 동의가 있을 때만 실행합니다.</p>{_outcome_rows(pl)}</section>
 <section id="audit"><h2>4. 감사 타임라인</h2>{_timeline(pl)}</section>
@@ -412,7 +416,9 @@ def run_demo_flow() -> tuple[Pipeline, WorldSnapshot, dict[str, str]]:
 
 def build_demo_html() -> str:
     pl, before, names = run_demo_flow()
-    return render_dashboard(pl, before, title="server_guard 시연 결과 (모의 환경)", notes=names)
+    from .ops_status import collect_ops_status
+    return render_dashboard(pl, before, title="server_guard 시연 결과 (모의 환경)", notes=names,
+                            ops=collect_ops_status(pl.cloud, pl.clock.now()))
 
 
 def main() -> None:

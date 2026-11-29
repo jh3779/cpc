@@ -30,6 +30,7 @@
 | `pipeline.py` · `demo.py` | **통합 흐름**: 수집 → 판정(규칙/LLM) → 백업·복원 검사 → 승인 채널 → 중지·삭제(게이트) → 감사 기록. `python -m server_guard.demo`로 11개 자원 시연 → `results/demo_run.md` |
 | `mcp_server.py` · `graph.py` | **MCP 서버**(승인 도구는 별도 승인자 서버에만)와 **LangGraph**(`interrupt()` 승인 대기·재시작 후 재개). `lg_cns` 환경에서 `tests/test_mcp_langgraph.py` 직접 실행 → `results/mcp_langgraph.md` |
 | `discord_channel.py` · `dashboard.py` | **Discord 승인 채널**(반응 기반, 모의 전송기로만 시험)과 **읽기 전용 대시보드 HTML** → `results/discord_dashboard.md`, `results/dashboard_demo.html` |
+| `ops_status.py` | **운영 현황(읽기 전용, D-049)**: 범위 안 자원의 상태·마지막 활동(CPU)·방치 후보(기존 `detectors.py` 규칙 재사용)·만료일과 남은 일수를 한 번에 보여 주고, 조회가 실패하면 "없다"가 아니라 "확인하지 못했다"로 표시한다. 읽기만 하며 알림·비용 추정·Discord 봇은 없다. 어댑터가 태그를 읽지 않는 종류(실제 AWS 로그 그룹)는 "범위 밖"이 아니라 "확인하지 못함"으로 표시한다 → `python -m server_guard.ops_status`(모의 환경), 대시보드 "운영 현황" 구역 |
 | `a2a_extra.py` | A2A 추가: DB 저장소(sqlite)·지연·API 키·클라우드 쪽 복원 작업 → `results/a2a_extra.md` |
 | `l2_demo.py` | **L2 실제 AWS**: 최소 권한 키로 시험 볼륨 1개의 통합 흐름(백업→복원 검사→승인→게이트→삭제), 허용 밖 호출 거부, CloudTrail 지연 → `results/l2_run.md`·`l2_t1.md` |
 | `l2_run_all.py` | **L2 실행기**: MFA 코드를 **한 번만** 입력하고 읽기 점검 → 정책 23건 → 통합 흐름(선택: 잔존물·방치)을 한 세션으로 이어서 실행. 승인 표시 없으면 코드를 묻기 전에 중단, 실제 변경 시험 앞에서 y/N 확인, 실패하면 이후 중단. 설정·사용법은 [L2 실행기 설정 가이드](../../docs/05_execution/guides/L2-실행기-설정-가이드-20261126.md). 시험 `tests/test_l2_run_all.py`(AWS 호출 없음) |
@@ -50,12 +51,13 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0
-PYTHONPATH=src python -m pytest                           # 기대: 1599 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포 포함, 2026-11-29(일) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 1617 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포 포함, 2026-11-29(일) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
 - 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **1591 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 182건 = 670 → 자동 리뷰 반영 새 시험 4건 = 674 → ①-A 분석기 새 시험 15건 = 689 → MFA 역할 세션·L2 실행기 새 시험 208건 = 897 → 식별 태그 게이트 검사 새 시험 6건 = 903 → ③ 설계 기반 배포 새 시험 115건 = 1018 → 접속용 자원 어댑터·시작용 정책·시작 시험 실행기 새 시험 157건 = 1175 → 시작용 정책 ARN 연산자 새 시험 3건 = 1178 → #64 자동 리뷰 반영 새 시험 18건 = 1196 → #64 자동 리뷰 2차 반영 새 시험 4건 = 1200, 그 뒤 1591까지의 증가 이력은 [PLAN.md](../../PLAN.md) 평가(V) 행에 있다)은 1200건까지 2026-11-27(금), 1591건 전체는 2026-11-29(일) 각각 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
 - #68 독립 시험 8개를 포함해 2026-11-29(일) WSL 가상환경(Python 3.12.3)에서 **1599 통과·4 건너뜀**을 직접 확인했다 ✅.
+- 운영 현황(읽기 전용) 새 시험 18개를 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1617 통과·4 건너뜀**을 직접 확인했다 ✅(17개 시점에 1616·89.7초).
 
 ### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 시드니 실행 완료: 읽기 점검·정책 23/23·암호화 통합 흐름 1회)
 
