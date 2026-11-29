@@ -85,7 +85,6 @@ class _CreationSafetySupport:
             ],
         }
 
-
     def direct_plan(self, now):
         """Construct a designed_config plan WITHOUT calling the designer.
         Match the baseline conversion contract; the positive control checks equivalence.
@@ -103,11 +102,9 @@ class _CreationSafetySupport:
         tag_specs(pid, specs)
         return ProvisionPlan(pid, DESIGN_TEMPLATE_ID, self.PROJECT, tags, specs, now)
 
-
     @staticmethod
     def inventory(world):
         return sorted([asdict(r) for r in world.fake.list_inventory()], key=lambda r: (r["kind"], r["id"]))
-
 
     @staticmethod
     def record(case, **observations):
