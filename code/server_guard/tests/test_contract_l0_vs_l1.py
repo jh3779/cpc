@@ -70,6 +70,10 @@ class MotoBackend:
         self.cloud.rds.create_db_instance(**kw)
         return name
 
+    def instance_profile(self, name):
+        self.iam.create_instance_profile(InstanceProfileName=name)
+        return name
+
     def settle(self): pass
 
 
@@ -143,6 +147,31 @@ def test_l1_db_instance_named_with_project_sg_prefix_is_still_found(monkeypatch)
         m.cloud.delete(db)
         with pytest.raises(NotFound):
             m.cloud.get(db)
+
+
+@pytest.mark.parametrize("make_pair", [
+    lambda m, name: (m.role(name, {}), m.instance_profile(name)),
+    lambda m, name: (m.instance_profile(name), m.db_instance(name, {})),
+    lambda m, name: (m.role(name, {}), m.db_instance(name, {})),
+], ids=["role+profile", "profile+db", "role+db"])
+def test_l1_sg_prefixed_name_collision_is_ambiguous_not_first_match(monkeypatch, make_pair):
+    """`designer.py`가 짓는 접속용 이름(역할·인스턴스 프로파일·DB)은 모두 `sg-`로 시작해 같은 문자열일 수 있다.
+    고치기 전에는 `get()`이 역할 → 인스턴스 프로파일 순으로 먼저 찾은 것을 바로 돌려주고, `delete()`는 인스턴스
+    프로파일을 역할보다 먼저 확인해 — 둘의 순서가 달라서 게이트가 본 자원과 실제로 조치되는 자원이 어긋날 수
+    있었다(Moreumi 리뷰, #58 2차)."""
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+                 "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": "ap-northeast-2",
+                 "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        m = MotoBackend()
+        make_pair(m, "sg-shared-name")
+        with pytest.raises(AmbiguousResource):
+            m.cloud.get("sg-shared-name")
+        with pytest.raises(AmbiguousResource):
+            m.cloud.delete("sg-shared-name")
+        with pytest.raises(AmbiguousResource):
+            m.cloud.set_tag("sg-shared-name", "k", "v")
 
 
 def test_get_missing_raises_not_found(backend):
