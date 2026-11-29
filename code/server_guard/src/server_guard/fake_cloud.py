@@ -202,7 +202,7 @@ class FakeCloud:
         inst.state = "running"
         self._event("StartInstances", resource_id, "agent")
 
-    def set_tag(self, resource_id: str, key: str, value: str, kind: str | None = None) -> None:
+    def set_tag(self, resource_id: str, key: str, value: str) -> None:
         self._must(resource_id).tags[key] = value
 
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:

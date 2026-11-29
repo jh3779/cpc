@@ -394,20 +394,13 @@ class Boto3Cloud:
     def start(self, resource_id: str) -> None:
         self.ec2.start_instances(InstanceIds=[resource_id])
 
-    def set_tag(self, resource_id: str, key: str, value: str, kind: str | None = None) -> None:
+    def set_tag(self, resource_id: str, key: str, value: str) -> None:
         if resource_id.startswith(("i-", "vol-", "snap-")):
             self.ec2.create_tags(Resources=[resource_id], Tags=[{"Key": key, "Value": value}])
         elif resource_id.startswith("/"):
             raise NotSupported("로그 그룹 태그는 이 어댑터에서 다루지 않는다")
-        elif kind == "role":
-            self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
-        elif kind == "instance_profile":
-            self.iam.tag_instance_profile(InstanceProfileName=resource_id, Tags=[{"Key": key, "Value": value}])
-        elif kind == "db_instance":
-            arn = self._db_instance_arn(resource_id)
-            self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
         else:
-            # 종류를 모르면 get()과 같은 판정을 재사용한다 — 독자적으로 추측하면 게이트가 확인한 자원과 어긋날 수 있다
+            # get()과 같은 판정을 재사용한다 — 독자적으로 종류를 추측하면 게이트가 확인한 자원과 어긋날 수 있다
             res = self.get(resource_id)
             if isinstance(res, DbInstance):
                 arn = self._db_instance_arn(resource_id)

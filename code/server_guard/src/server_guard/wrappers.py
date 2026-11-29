@@ -50,12 +50,12 @@ class PolicyEnforcedCloud:
             raise self._deny("start", resource_id)
         self._inner.start(resource_id)
 
-    def set_tag(self, resource_id: str, key: str, value: str, kind: str | None = None) -> None:
+    def set_tag(self, resource_id: str, key: str, value: str) -> None:
         res = self._inner.get(resource_id)
         if (not isinstance(res, Instance) or not self._in_scope(resource_id)
                 or key not in self.policy.allowed_tag_keys):
             raise self._deny("create_tags", resource_id)
-        self._inner.set_tag(resource_id, key, value, kind)
+        self._inner.set_tag(resource_id, key, value)
 
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
         if not self.policy.allow_snapshot or not self._in_scope(volume_id):
