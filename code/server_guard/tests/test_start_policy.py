@@ -501,7 +501,7 @@ def test_the_replacement_guide_removes_the_old_policy_before_attaching_the_new_o
     size = lambda p: len("".join(json.dumps(json.loads((DIR / p).read_text(encoding="utf-8"))).split()))
     v02, v03 = size("IAM정책-시작용-v02.json"), size("IAM정책-시작용-v03.json")
     assert v02 <= 10240 and v03 <= 10240 and v02 + v03 > 10240, (v02, v03)             # 둘 다 따로는 들어가지만 함께는 못 들어간다
-    guide = (DIR.parents[1] / "process" / "guides" / "시작-시험-실행-가이드-20261127.md").read_text(encoding="utf-8")
+    guide = (DIR.parents[1] / "05_execution" / "guides" / "시작-시험-실행-가이드-20261127.md").read_text(encoding="utf-8")
     section = guide[guide.index("**2-2-1."):guide.index("**2-3.")]
     assert section.index("delete-role-policy") < section.index("put-role-policy --role-name $ROLE --policy-name sg-start-v03")   # 떼고 → 붙인다
     assert "sg-start-testPolicy" in section and "백업" in section and "list-role-policies" in section and "복구" in section

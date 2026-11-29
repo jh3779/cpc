@@ -15,20 +15,23 @@ import pytest
 
 from server_guard.start_policy_cases import CASES, RUN_GUARDED, START_V03_CASES, evaluate
 
-DIR = Path(__file__).resolve().parents[3] / "docs" / "design" / "policies"
+DIR = Path(__file__).resolve().parents[3] / "docs" / "02_technical-design" / "policies"
 V02 = json.loads((DIR / "IAM정책-시작용-v02.json").read_text(encoding="utf-8"))
 V03 = json.loads((DIR / "IAM정책-시작용-v03.json").read_text(encoding="utf-8"))
 TRUST_V01 = json.loads((DIR / "IAM신뢰정책-시작용-v01.json").read_text(encoding="utf-8"))
 TRUST_V02 = json.loads((DIR / "IAM신뢰정책-시작용-v02.json").read_text(encoding="utf-8"))
 
 
-def test_v03_keeps_every_v02_statement_unchanged_and_only_adds_the_two_run_scope_denies():
+def test_v03_keeps_every_v02_statement_unchanged_and_only_adds_the_run_scope_denies():
     old = {s["Sid"]: s for s in V02["Statement"]}
     new = {s["Sid"]: s for s in V03["Statement"]}
     assert all(new[sid] == st for sid, st in old.items())
-    assert set(new) - set(old) == {"DenyOtherRunsResources", "DenyWithoutRunSessionTag"}
+    assert set(new) - set(old) == {"DenyOtherRunsResources", "DenyWithoutRunSessionTag", "DenyTaggingWithAnotherRunId"}
     for sid in ("DenyOtherRunsResources", "DenyWithoutRunSessionTag"):
         assert new[sid]["Effect"] == "Deny" and sorted(new[sid]["Action"]) == sorted(RUN_GUARDED)
+    tag_guard = new["DenyTaggingWithAnotherRunId"]                 # 자동 리뷰 #78 2차: 세션은 자기 실행 ID로만 태그를 쓴다
+    assert tag_guard["Effect"] == "Deny" and sorted(tag_guard["Action"]) == ["ec2:CreateTags", "iam:TagInstanceProfile", "iam:TagRole"]
+    assert tag_guard["Condition"] == {"Null": {"aws:RequestTag/provision-id": "false"}, "StringNotEquals": {"aws:RequestTag/provision-id": "${aws:PrincipalTag/provision-id}"}}
 
 
 @pytest.mark.parametrize("case", START_V03_CASES, ids=[c.id for c in START_V03_CASES])
@@ -44,7 +47,7 @@ def test_every_v02_expectation_still_holds_when_the_session_belongs_to_the_resou
 
 def test_v02_itself_would_allow_the_cross_run_cases_which_is_why_v03_exists():
     cross = [c for c in START_V03_CASES if c.id.startswith("R") and c.id[-1] in "abc"]
-    assert len(cross) == 21
+    assert len(cross) == 33                                          # 11개 동작(종료·삭제·분리·규칙 변경·역할 태그·정책 연결·프로파일 변경) × 3종류
     assert all(evaluate(V02, c) == "allow" for c in cross)     # v02는 세 종류 모두(다른 실행·세션 태그 없음·자원 태그 없음) 통과시켰다 — v03은 모두 막는다
     assert all(evaluate(V03, c) == "deny" for c in cross)
 
@@ -79,3 +82,25 @@ def test_the_trust_policy_v02_keeps_v01_and_adds_tag_session_for_the_run_id_tag_
 def test_the_size_is_within_the_role_inline_limit():
     size = len(re.sub(r"\s", "", json.dumps(V03)))
     assert size <= 10240 and size > 6144, size            # 역할 인라인 한도 안, 관리형 한도(6144)는 넘으므로 인라인으로 붙인다(v02와 같다)
+
+
+def test_retagging_another_runs_role_with_my_run_id_is_refused_which_v02_allowed():
+    """자동 리뷰 #78 2차: A 세션이 B 역할을 A 값으로 다시 태그하면 태그가 같아져 정책 분리·삭제가 열렸다. 이제 다시 태그 자체가 거부된다."""
+    byid = {c.id: c for c in START_V03_CASES}
+    for cid in ("T01", "T02", "T04", "T05"):
+        assert evaluate(V02, byid[cid]) == "allow" and evaluate(V03, byid[cid]) == "deny", cid
+    for cid in ("T03", "T06"):
+        assert evaluate(V03, byid[cid]) == "allow", cid                      # 자기 실행 ID로 태그하는 정상 경로는 그대로 된다
+    assert evaluate(V03, byid["T07"]) == "deny"
+
+
+def test_removing_the_new_run_scope_denies_is_caught_by_the_retag_cases():
+    import copy
+    weak = copy.deepcopy(V03)
+    weak["Statement"] = [s for s in weak["Statement"] if s["Sid"] != "DenyTaggingWithAnotherRunId"]
+    assert {c.id for c in START_V03_CASES if evaluate(weak, c) != c.expect} >= {"T02", "T04", "T05"}
+    weak2 = copy.deepcopy(V03)
+    for s in weak2["Statement"]:
+        if s["Sid"] == "DenyOtherRunsResources":
+            s["Action"] = [a for a in s["Action"] if a != "iam:TagRole"]
+    assert "T01" in {c.id for c in START_V03_CASES if evaluate(weak2, c) != c.expect}

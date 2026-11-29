@@ -362,7 +362,11 @@
         "ec2:RevokeSecurityGroupEgress",
         "ec2:AuthorizeSecurityGroupEgress",
         "iam:DeleteRole",
-        "iam:DetachRolePolicy"
+        "iam:DetachRolePolicy",
+        "iam:TagRole",
+        "iam:AttachRolePolicy",
+        "iam:RemoveRoleFromInstanceProfile",
+        "iam:DeleteInstanceProfile"
       ],
       "Resource": "*",
       "Condition": {
@@ -381,12 +385,34 @@
         "ec2:RevokeSecurityGroupEgress",
         "ec2:AuthorizeSecurityGroupEgress",
         "iam:DeleteRole",
-        "iam:DetachRolePolicy"
+        "iam:DetachRolePolicy",
+        "iam:TagRole",
+        "iam:AttachRolePolicy",
+        "iam:RemoveRoleFromInstanceProfile",
+        "iam:DeleteInstanceProfile"
       ],
       "Resource": "*",
       "Condition": {
         "Null": {
           "aws:PrincipalTag/provision-id": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyTaggingWithAnotherRunId",
+      "Effect": "Deny",
+      "Action": [
+        "iam:TagRole",
+        "iam:TagInstanceProfile",
+        "ec2:CreateTags"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:RequestTag/provision-id": "false"
+        },
+        "StringNotEquals": {
+          "aws:RequestTag/provision-id": "${aws:PrincipalTag/provision-id}"
         }
       }
     },

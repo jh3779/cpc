@@ -36,7 +36,7 @@ from dataclasses import replace
 
 from .start_policy_cases import CASES, REGION, START_V03_CASES, V03_CASES, V03_REGION, Case
 
-DEFAULT_POLICY = Path("docs/design/policies/IAM정책-시작용-v03.json")      # v02는 그대로 두고(해시·시험), 실행별 세션 태그 범위 제한이 더해진 v03을 적용 대상으로 한다(#64 후속)
+DEFAULT_POLICY = Path("docs/02_technical-design/policies/IAM정책-시작용-v03.json")      # v02는 그대로 두고(해시·시험), 실행별 세션 태그 범위 제한이 더해진 v03을 적용 대상으로 한다(#64 후속)
 V03_POLICY = Path("docs/02_technical-design/policies/IAM정책-v03.json")
 LIST_KEYS = frozenset({"aws:TagKeys"})            # 목록 형식으로 넘기는 문맥 키
 START_POLICY_NAME = "sg-start-v03"                # 역할 `sg-start-test`에 붙이는 인라인 정책 이름(가이드 2절)
