@@ -47,7 +47,7 @@ def test_every_v02_expectation_still_holds_when_the_session_belongs_to_the_resou
 
 def test_v02_itself_would_allow_the_cross_run_cases_which_is_why_v03_exists():
     cross = [c for c in START_V03_CASES if c.id.startswith("R") and c.id[-1] in "abc"]
-    assert len(cross) == 33                                          # 11개 동작(종료·삭제·분리·규칙 변경·역할 태그·정책 연결·프로파일 변경) × 3종류
+    assert len(cross) == 36                                          # 12개 동작(종료·삭제·분리·규칙 변경·역할 태그·정책 연결·프로파일 태그·제거·삭제) × 3종류
     assert all(evaluate(V02, c) == "allow" for c in cross)     # v02는 세 종류 모두(다른 실행·세션 태그 없음·자원 태그 없음) 통과시켰다 — v03은 모두 막는다
     assert all(evaluate(V03, c) == "deny" for c in cross)
 
@@ -87,7 +87,7 @@ def test_the_size_is_within_the_role_inline_limit():
 def test_retagging_another_runs_role_with_my_run_id_is_refused_which_v02_allowed():
     """자동 리뷰 #78 2차: A 세션이 B 역할을 A 값으로 다시 태그하면 태그가 같아져 정책 분리·삭제가 열렸다. 이제 다시 태그 자체가 거부된다."""
     byid = {c.id: c for c in START_V03_CASES}
-    for cid in ("T01", "T02", "T04", "T05"):
+    for cid in ("T01", "T02", "T04", "T05", "T08"):
         assert evaluate(V02, byid[cid]) == "allow" and evaluate(V03, byid[cid]) == "deny", cid
     for cid in ("T03", "T06"):
         assert evaluate(V03, byid[cid]) == "allow", cid                      # 자기 실행 ID로 태그하는 정상 경로는 그대로 된다
@@ -99,6 +99,11 @@ def test_removing_the_new_run_scope_denies_is_caught_by_the_retag_cases():
     weak = copy.deepcopy(V03)
     weak["Statement"] = [s for s in weak["Statement"] if s["Sid"] != "DenyTaggingWithAnotherRunId"]
     assert {c.id for c in START_V03_CASES if evaluate(weak, c) != c.expect} >= {"T02", "T04", "T05"}
+    weak3 = copy.deepcopy(V03)
+    for s in weak3["Statement"]:
+        if s["Sid"] == "DenyOtherRunsResources":
+            s["Action"] = [a for a in s["Action"] if a != "iam:TagInstanceProfile"]
+    assert "T08" in {c.id for c in START_V03_CASES if evaluate(weak3, c) != c.expect}
     weak2 = copy.deepcopy(V03)
     for s in weak2["Statement"]:
         if s["Sid"] == "DenyOtherRunsResources":

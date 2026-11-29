@@ -312,7 +312,7 @@ V03_CASES: list[Case] = [
 # 종료·삭제·보안 그룹 규칙 변경·정책 분리를 `자원의 provision-id 태그 == 세션 태그`일 때만 허용한다(세션 태그가 없으면 명시 거부). 사례표는 v02 표(`CASES`)를 그대로 두고 **이번 실행의 자원임을 상황에 더한 것**
 # + 다른 실행·세션 태그 없음·자원 태그 없음 사례를 보탠다. 한계: 인스턴스 프로파일은 자원 태그 조건이 아니라 이름 모양으로만 제한된다(이 문에 넣지 않았다).
 RUN_GUARDED = ("ec2:TerminateInstances", "ec2:DeleteVolume", "ec2:DeleteSecurityGroup", "ec2:RevokeSecurityGroupEgress", "ec2:AuthorizeSecurityGroupEgress", "iam:DeleteRole", "iam:DetachRolePolicy",
-              "iam:TagRole", "iam:AttachRolePolicy", "iam:RemoveRoleFromInstanceProfile", "iam:DeleteInstanceProfile")
+              "iam:TagRole", "iam:AttachRolePolicy", "iam:RemoveRoleFromInstanceProfile", "iam:DeleteInstanceProfile", "iam:TagInstanceProfile")
 RUN_ID = "plan-start-check-202611290000-aaaa1111"
 OTHER_RUN_ID = "plan-start-check-202611290000-bbbb2222"
 OWN_RUN = {"aws:PrincipalTag/provision-id": [RUN_ID], "aws:ResourceTag/provision-id": [RUN_ID]}
@@ -328,7 +328,7 @@ _RUN_TARGETS = {"ec2:TerminateInstances": _arn("ec2", "instance"), "ec2:DeleteVo
                 "ec2:RevokeSecurityGroupEgress": _arn("ec2", "security-group"), "ec2:AuthorizeSecurityGroupEgress": _arn("ec2", "security-group"),
                 "iam:DeleteRole": ROLE, "iam:DetachRolePolicy": ROLE,
                 "iam:TagRole": ROLE, "iam:AttachRolePolicy": ROLE,                 # 자동 리뷰 #78 2차: 다른 실행의 역할을 자기 값으로 다시 태그한 뒤 지우는 경로 차단
-                "iam:RemoveRoleFromInstanceProfile": PROFILE, "iam:DeleteInstanceProfile": PROFILE}
+                "iam:RemoveRoleFromInstanceProfile": PROFILE, "iam:DeleteInstanceProfile": PROFILE, "iam:TagInstanceProfile": PROFILE}
 _BASE_TAGS = {"aws:ResourceTag/env": ["test"], "aws:ResourceTag/created-by": ["agent"]}
 
 
@@ -336,7 +336,7 @@ def _run_cases() -> list[Case]:
     out: list[Case] = []
     for n, (action, res) in enumerate(_RUN_TARGETS.items(), 1):
         extra = {"iam:PolicyARN": [SSM_POLICY]} if action in ("iam:DetachRolePolicy", "iam:AttachRolePolicy") else {}
-        if action == "iam:TagRole":
+        if action in ("iam:TagRole", "iam:TagInstanceProfile"):
             extra = {"aws:RequestTag/env": ["test"], "aws:RequestTag/created-by": ["agent"]}
         out.append(_case(f"R{n:02d}a", action, res, "deny", "다른 실행(provision-id가 다른)의 자원 — 같은 env·created-by 태그여도 막는다",
                          ctx(_BASE_TAGS, extra, **{"aws:PrincipalTag/provision-id": [RUN_ID], "aws:ResourceTag/provision-id": [OTHER_RUN_ID]})))
@@ -359,6 +359,8 @@ def _retag_cases() -> list[Case]:
               ctx(_BASE_TAGS, req, **{"aws:PrincipalTag/provision-id": [RUN_ID], "aws:ResourceTag/provision-id": [RUN_ID], "aws:RequestTag/provision-id": [OTHER_RUN_ID]})),
         _case("T03", "iam:TagRole", ROLE, "allow", "자기 실행(A)의 역할에 자기 실행 ID(A)로 태그",
               ctx(_BASE_TAGS, req, **{"aws:PrincipalTag/provision-id": [RUN_ID], "aws:ResourceTag/provision-id": [RUN_ID], "aws:RequestTag/provision-id": [RUN_ID]})),
+        _case("T08", "iam:TagInstanceProfile", PROFILE, "deny", "다른 실행(B)의 프로파일을 자기 실행(A) 값으로 다시 태그(요청 provision-id=A) — 재태그 뒤 역할 제거·삭제를 여는 위조(자동 리뷰 #78 3차)",
+              ctx(req, **{"aws:PrincipalTag/provision-id": [RUN_ID], "aws:ResourceTag/provision-id": [OTHER_RUN_ID], "aws:RequestTag/provision-id": [RUN_ID]})),
         _case("T04", "iam:TagInstanceProfile", PROFILE, "deny", "자기 실행(A)의 프로파일에 다른 실행 ID(B)를 써 넣기",
               ctx(**{"aws:PrincipalTag/provision-id": [RUN_ID], "aws:ResourceTag/provision-id": [RUN_ID], "aws:RequestTag/provision-id": [OTHER_RUN_ID]})),
         _case("T05", "ec2:CreateTags", _arn("ec2", "instance"), "deny", "생성 시 태그에 다른 실행 ID(B)를 써 넣기(세션은 A)",

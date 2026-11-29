@@ -366,7 +366,8 @@
         "iam:TagRole",
         "iam:AttachRolePolicy",
         "iam:RemoveRoleFromInstanceProfile",
-        "iam:DeleteInstanceProfile"
+        "iam:DeleteInstanceProfile",
+        "iam:TagInstanceProfile"
       ],
       "Resource": "*",
       "Condition": {
@@ -389,7 +390,8 @@
         "iam:TagRole",
         "iam:AttachRolePolicy",
         "iam:RemoveRoleFromInstanceProfile",
-        "iam:DeleteInstanceProfile"
+        "iam:DeleteInstanceProfile",
+        "iam:TagInstanceProfile"
       ],
       "Resource": "*",
       "Condition": {
