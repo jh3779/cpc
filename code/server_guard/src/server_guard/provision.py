@@ -574,14 +574,19 @@ def _evaluate_on_snapshot(
         if sp.tags.get(SPEC_TAG) != f"{plan.plan_id}/{i}":                       # 이번 요청의 결과로 오인하지 않게 하는 근거다(누락·중복·순번 불일치를 새 지문으로 승인받는 빈틈, 자동 리뷰 #52 14차). 자원별 검사 뒤에 둬서 더 구체적인 사유가 먼저 나온다
             return _deny("spec_tag_invalid", f"spec_tag_invalid:{i}")
 
-    # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류)
+    return _quota_decision(cloud, plan, policy) or Decision(Verdict.ALLOW, "ok", ("ok",))
+
+
+def _quota_decision(cloud: Any, plan: ProvisionPlan, policy: ProvisionPolicy) -> Decision | None:
+    """개수 상한 검사(현재 목록 조회가 실패하면 모른다 → 보류). 통과하면 None. **게이트 때와 시작 등록(`claim`) 뒤에 두 번** 부른다 — 게이트 때의 목록은 낡을 수 있다(다른 배포가 그 사이에 끝나면
+    그 자원이 빠진 채 통과한다, 동시 시작 시험의 간헐 실패로 드러남)."""
     try:
         existing = [r for r in cloud.list_inventory() if r.tags.get(policy.scope[0]) == policy.scope[1]]
     except (CloudTimeout, CloudUnavailable):
         return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
     if len(existing) + len(plan.specs) > policy.max_in_scope:
         return _deny("quota_exceeded", f"quota_exceeded:{len(existing)}+{len(plan.specs)}>{policy.max_in_scope}")
-    return Decision(Verdict.ALLOW, "ok", ("ok",))
+    return None
 
 
 # ---------- 4. 실행 ----------
@@ -657,6 +662,15 @@ class CreateIntentLog:
     def finish(self, plan_id: str) -> None:
         """배포가 **확정됐다**(모든 자원이 확인·판정됐거나 확실히 만들어지지 않았다). 이 전까지 시작한 배포는 "진행 중"이라 새 배포를 막는다."""
         self._set(plan_id, -1, "finished")
+
+    def release(self, plan_id: str) -> bool:
+        """시작 등록(`begin`)만 있고 **자원 의도를 하나도 적지 않은** 계획의 등록을 **취소**한다(아무것도 만들지 않았다 → 같은 계획·같은 승인으로 다시 시도할 수 있다). 자원 기록이 하나라도 있으면
+        취소하지 않고 False를 돌려준다(생성이 시작됐을 수 있다). 상한 재검사가 일시적 조회 실패(`HOLD`)나 상한 초과(`DENY`)로 멈출 때 쓴다 — `finish`는 계획을 '이미 시작함'으로 남겨 재시도를 막는다."""
+        mine = [e for e in self.entries if e["plan_id"] == plan_id]
+        if not mine or any(e["index"] != -1 or e["phase"] != "begin" for e in mine):
+            return False
+        self.entries[:] = [e for e in self.entries if e["plan_id"] != plan_id]
+        return True
 
     @contextlib.contextmanager
     def exclusive(self) -> Iterator[None]:
@@ -821,6 +835,14 @@ class FileIntentLog(CreateIntentLog):
 
     def finish(self, plan_id: str) -> None:
         self._mutating(super().finish, plan_id)
+
+    def release(self, plan_id: str) -> bool:
+        with self._locked(True):
+            self._load()
+            changed = super().release(plan_id)
+            if changed:
+                self._write()
+            return changed
 
     def confirm_pending_failed(self, plan_id: str, confirmed_by: str, confirmed_at: str) -> list[int]:
         with self._locked(True):                                                # 최신 기록 읽기 → 지금도 `intent`인 것만 확정 → 계획 종료 판단 → 저장을 **하나의 배타 잠금**으로
@@ -1132,6 +1154,11 @@ def execute_provision(
         if held is not None:
             audit.append("held", request_id=rid, resource_id=pid, code=held, details={"unresolved": intents.unresolved(exclude=plan.plan_id)})
             return ProvisionResult("HELD", d, [], held)
+        recheck = _quota_decision(cloud, plan, policy)                          # 시작 등록으로 "끝나지 않은 다른 배포"가 없음이 확정된 지금 상한을 다시 본다(게이트 때의 목록은 그 사이 끝난 배포의 자원을 몰랐을 수 있다)
+        if recheck is not None:
+            intents.release(plan.plan_id)                                       # 아무것도 만들지 않았다 → 방금 한 시작 등록을 **취소**한다(다른 배포를 막지 않고, 승인도 쓰지 않았으니 같은 계획·승인으로 다시 시도할 수 있다 — 자동 리뷰 #85)
+            _audit_gate_decision(audit, recheck, approval, plan.plan_id)
+            return ProvisionResult("DENIED" if recheck.verdict is Verdict.DENY else "HELD", recheck)
     ledger.spent.add(approval.request_id)
     try:
         before: set[str] | None = {r.id for r in cloud.list_inventory()}      # 생성 직전의 자원 ID 집합(응답 유실 복구가 이전 자원을 이번 결과로 오인하지 않게)
