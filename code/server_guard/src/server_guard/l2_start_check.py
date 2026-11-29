@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -30,15 +31,21 @@ from typing import Any, Callable, Iterable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .audit import AuditLog
+try:
+    import fcntl
+except ImportError:                                              # Windows 등: 실행 잠금을 쓸 수 없다(시작 시험은 파일 잠금이 있는 환경에서만 한다)
+    fcntl = None  # type: ignore[assignment]
+
+from .audit import AuditLog, AuditLogCorrupt, FileAuditLog
 from .aws_session import (ENV_START_BOUNDARY, ChangeNotConfirmed, create_session, require_change_confirmation, result_suffix,
                           start_config_from_env)
 from .boto3_cloud import Boto3Cloud
-from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
+from .deployer import Deployment, make_approval, prepare_deployment, recover_deployments, run_deployment
 from .gate import Ledger
 from .l2_demo import mask
 from .port import CloudError, NotFound, ResourceInUse
-from .provision import DESIGN_KINDS, FileIntentLog, ProvisionPolicy
+from .provision import (DESIGN_KINDS, RESUME_STARTED, FileIntentLog, IntentLogCorrupt, ProvisionPolicy, audit_incomplete,
+                        audit_incomplete_detail)
 
 UTC = timezone.utc
 PROJECT = "start-check"
@@ -381,19 +388,208 @@ def preflight(cloud: Any) -> None:
     cloud._latest_image()
 
 
+# ---------- 이전 실행 점검(#64 후속: 강제 종료 뒤 재실행) ----------
+INTENTS_STEM = "l2_start_intents"        # 모든 시작 실행이 **같은** 의도 기록을 쓴다(`<STEM><리전 꼬리표>.json`). 실행마다 새 파일을 열면 죽은 실행의 기록을 다음 실행이 볼 수 없다
+
+
+def intent_log_paths(out_dir: Path, suffix: str = "") -> list[Path]:
+    """점검할 의도 기록 파일: 공유 기록 + **이전 방식의 실행별 기록**(`l2_start_intents_<run_id>.json`, 이전 실행이 남긴 것이 있을 수 있다)."""
+    shared = out_dir / f"{INTENTS_STEM}{suffix}.json"
+    legacy = [p for p in sorted(out_dir.glob(f"{INTENTS_STEM}_*.json")) if p != shared and not p.name.endswith(".lock")]
+    return ([shared] if shared.exists() else []) + legacy
+
+
+@dataclass
+class PreviousRun:
+    plan_id: str
+    log_path: str
+    status: str                                   # 복구 결과(CREATED·PARTIAL·NOT_CREATED·DEVIATION·UNKNOWN) 또는 FINISHED(이미 확정돼 있었다)
+    created_ids: list[str] = field(default_factory=list)
+    leftovers: list[str] = field(default_factory=list)      # 클라우드에 아직 남은 자원 ID(조회하지 못했으면 `UNKNOWN_LEFT_OVER`)
+    untagged: list[str] = field(default_factory=list)       # 남은 자원 중 **계획 ID 태그 없이 기록한 ID로만** 찾은 것(서버는 자동 정리 대상, 그 밖의 종류는 수동 정리)
+    audit_gap: bool = False                                 # 감사 기록에 쓰기 전 기록(`resume:started` 등)만 있고 끝 기록이 없다 — 복구 상태를 바꾼 뒤 감사 단계에서 죽었을 수 있다
+
+    @property
+    def blocking(self) -> bool:
+        """새 실행을 막는가: 생성 여부를 확정하지 못했거나(`UNKNOWN`), 이전 실행의 자원이 남아 있거나(조회하지 못한 경우 포함), 감사 기록이 끝나지 않았다."""
+        return self.status == "UNKNOWN" or bool(self.leftovers) or self.audit_gap
+
+
+def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: datetime, sleep: Callable[[float], None] = time.sleep,
+                          suffix: str = "", note: Callable[[str], None] = lambda m: None) -> list[PreviousRun]:
+    """**새 계획을 만들기 전에** 이전 실행이 남긴 의도 기록을 모두 열어, ① 확정하지 못한 배포를 클라우드와 대조해 확정하고(`recover_deployments` — 새로 만들지 않는다, 결과는 감사 기록에 남는다)
+    ② 이전 실행의 자원(계획 ID 태그 또는 기록한 ID)이 아직 남아 있는지 본다. 돌려주는 목록에서 `blocking`인 것이 하나라도 있으면 호출하는 쪽은 **새 서버를 만들지 않는다**(중복 과금 방지).
+    기록 파일이 깨졌으면 `IntentLogCorrupt`가 그대로 나간다(무시하고 새로 시작하지 않는다). 클라우드를 읽지 못하면 그 계획은 `UNKNOWN`/남은 자원 `UNKNOWN_LEFT_OVER`로 막는다(정상으로 보지 않는다)."""
+    runs: list[PreviousRun] = []
+    gaps = set(audit_incomplete(audit))                        # **복구를 하기 전에** 본다 — 이번 실행의 복구가 새 쌍을 더하기 전의 이전 실행 불일치(리뷰 #77)
+    for path in intent_log_paths(out_dir, suffix):
+        log = FileIntentLog(path)
+        pending = log.unresolved()
+        try:
+            results = recover_deployments(log, cloud=cloud, audit=audit, now=now, sleep=sleep)
+            status_by = {pid: res.status for pid, res in results.items()}
+        except (CloudError, ClientError, BotoCoreError) as exc:
+            note(f"이전 실행 복구 중 조회 실패({type(exc).__name__}) — 확정하지 못한 것으로 둔다")
+            status_by = {pid: "UNKNOWN" for pid in pending}
+        entries = log.to_list()
+        for pid in dict.fromkeys(e["plan_id"] for e in entries):
+            ids = [e["resource_id"] for e in entries if e["plan_id"] == pid and e.get("resource_id")]
+            runs.append(PreviousRun(pid, path.name, status_by.get(pid, "FINISHED"), ids, audit_gap=pid in gaps))
+    for pid in sorted(gaps - {r.plan_id for r in runs}):      # 의도 기록에는 없고 감사 기록에만 불일치가 남은 계획도 막는다
+        runs.append(PreviousRun(pid, "(감사 기록)", "AUDIT_INCOMPLETE", audit_gap=True))
+    if not runs:
+        return runs
+    known = {r.plan_id for r in runs}
+    try:
+        tagged = [r for r in _list_run_kinds(cloud, sleep=sleep) if r.tags.get("provision-id") in known]
+    except (CloudError, ClientError, BotoCoreError) as exc:
+        note(f"이전 실행의 남은 자원 조회 실패({type(exc).__name__}) — 남아 있는지 확인하지 못했다")
+        for run in runs:
+            run.leftovers = [UNKNOWN_LEFT_OVER]
+        return runs
+    for run in runs:
+        run.leftovers = [r.id for r in tagged if r.tags.get("provision-id") == run.plan_id]
+        for rid in run.created_ids:                                        # 태그가 빠진 자원도 기록한 ID로 찾는다(서버는 정리가 지우고, 그 밖의 종류는 수동 정리로 알린다)
+            if rid in run.leftovers:
+                continue
+            try:
+                cloud.get(rid)
+                run.leftovers.append(rid)
+                run.untagged.append(rid)
+            except NotFound:
+                pass
+            except (CloudError, ClientError, BotoCoreError):
+                run.leftovers.append(UNKNOWN_LEFT_OVER)
+                break
+    return runs
+
+
+def _list_run_kinds(cloud: Any, *, sleep: Callable[[float], None], tries: int = LIST_TRIES) -> list[Any]:
+    for i in range(tries):
+        try:
+            return list(cloud.list_inventory(list(RUN_KINDS)))
+        except (CloudError, ClientError, BotoCoreError):
+            if i == tries - 1:
+                raise
+            sleep(2.0 * (i + 1))
+    raise AssertionError("unreachable")
+
+
+def acknowledge_audit_gap(audit_path: Path, plan_id: str, clock: Callable[[], datetime], ask: Callable[[str], str] | None = None) -> int:
+    """감사 기록의 끝나지 않은 복구·확정(`audit_incomplete`)을 **사람이 콘솔에서 확인한 뒤** 닫는다: `resume:acknowledged` 끝 기록을 하나 남긴다(AWS에 연결하지 않는다).
+    그 계획이 목록에 없으면 아무것도 쓰지 않는다. 확인 질문에 y가 아니면 쓰지 않는다."""
+    if not audit_path.exists():
+        print(f"감사 기록이 없다({audit_path.name}) — 확인할 것이 없다.")
+        return 2
+    try:
+        audit = FileAuditLog(audit_path, clock)
+    except AuditLogCorrupt as exc:
+        print(mask(f"감사 기록을 읽을 수 없어 아무것도 쓰지 않았다: {exc}"))
+        return 2
+    pending = audit_incomplete_detail(audit).get(plan_id)
+    if not pending:
+        print(f"계획 {plan_id}은 감사 기록에 끝나지 않은 복구·확정이 없다 — 아무것도 쓰지 않았다.")
+        return 2
+    kinds = ", ".join(f"{k} {n}건" for k, n in pending.items())
+    if (ask or input)(f"계획 {plan_id}의 자원 상태를 콘솔에서 직접 확인했습니까? 끝나지 않은 기록({kinds})에 확인 표시를 감사 기록에 남깁니다 (y/N): ").strip().lower() not in ("y", "yes"):
+        print("확인 표시를 남기지 않았다.")
+        return 1
+    for start, n in pending.items():                              # 종류마다 그 종류를 닫는 끝 기록을 남긴다: 복구 시작은 `resume:acknowledged`, 미생성 확정 요청은 `confirm_not_created`(감사 검사가 요구하는 정확한 코드)
+        for _ in range(n):
+            code = "resume:acknowledged" if start == RESUME_STARTED else "confirm_not_created"
+            audit.append("resumed", resource_id=plan_id, actor="owner", code=code, details={"acknowledged_start": start, "by": "owner"})
+    if plan_id in audit_incomplete(audit):                        # 닫혔는지 다시 확인한다 — 닫히지 않았으면 성공으로 돌려주지 않는다
+        print(f"계획 {plan_id}: 확인 표시를 남겼지만 감사 기록이 아직 끝나지 않은 것으로 보인다 — 기록 파일을 직접 확인한다.")
+        return 2
+    print(f"계획 {plan_id}: 확인 표시를 감사 기록에 남겼다({kinds}).")
+    return 0
+
+
+class RunLock:
+    """리전(결과 접미어)별 **전체 실행 잠금**의 손잡이. 프로세스가 끝나면(죽어도) 운영체제가 잠금을 풀어 준다."""
+
+    def __init__(self, fd: int, path: Path) -> None:
+        self.fd, self.path = fd, path
+
+    def release(self) -> None:
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)                                # 닫으면 잠금이 풀린다
+            finally:
+                self.fd = -1
+
+
+def acquire_run_lock(path: str | os.PathLike[str]) -> RunLock | None:
+    """시작 실행 전체를 감싸는 배타 잠금을 **기다리지 않고** 잡는다. 이미 다른 실행이 잡고 있으면 None. 정상 배포는 `claim`·`record`에서만 의도 기록을 짧게 잠그므로, 이 잠금이 없으면
+    두 번째 명령이 **아직 동작 중인 첫 번째 실행**을 '중단된 이전 실행'으로 보고 복구·정리할 수 있다(자동 리뷰 #77 3차). 잡은 쪽은 이전 실행 점검부터 새 계획·이전 자원 정리가 끝날 때까지 쥔다."""
+    if fcntl is None:
+        raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 시작 실행을 할 수 없다")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    os.ftruncate(fd, 0)
+    os.write(fd, f"pid={os.getpid()}\n".encode())                # 누가 쥐었는지 사람이 볼 수 있게(잠금 자체는 flock이 판단한다)
+    return RunLock(fd, Path(path))
+
+
+def _audit_gap_guard(audit_path: Path, clock: Callable[[], datetime]) -> Callable[[], str | None]:
+    """새 계획의 시작 등록(`claim`)이 **공유 의도 기록의 배타 잠금 안에서** 감사 기록의 끝나지 않은 복구·확정을 **최신 파일로 다시** 보게 한다 — 시작 때 한 번 본 뒤 다른 프로세스가 `resume:started`를
+    남기고 의도 기록을 끝낸 채 죽으면, 메모리의 낡은 감사 기록과 완료된 의도 기록만으로는 이 틈을 놓친다(자동 리뷰 #77 2차). 읽지 못하면 모른다 → 막는다."""
+    def guard() -> str | None:
+        try:
+            return "audit_incomplete" if audit_incomplete(FileAuditLog(audit_path, clock)) else None
+        except AuditLogCorrupt:
+            return "audit_unreadable"
+    return guard
+
+
+def previous_runs_message(blocking: list[PreviousRun]) -> str:
+    lines = ["이전 시작 실행이 끝나지 않았거나 자원이 남아 있어 새 서버를 만들지 않았다(중복 생성·과금 방지):"]
+    for p in blocking:
+        left = ", ".join(p.leftovers) if p.leftovers else "없음"
+        manual = [i for i in p.untagged if not i.startswith("i-")]
+        lines.append(f"  - 계획 {p.plan_id} (기록 {p.log_path}) — 복구 결과 {p.status}, 남은 자원: {left}" + (f" · 태그 없음(수동 정리): {', '.join(manual)}" if manual else ""))
+    if any(p.status == "UNKNOWN" for p in blocking):
+        lines.append("  · 생성 여부를 확정하지 못한 계획(UNKNOWN)은 **사람이 콘솔에서 확인한 뒤** `confirm_not_created`로만 닫는다(기록의 계획 ID 태그 `provision-id`로 찾는다).")
+    if any(p.leftovers for p in blocking):
+        lines.append("  · 남은 자원은 `--cleanup-previous`(승인·확인 필요)로 정리하거나 콘솔에서 직접 지운 뒤 다시 실행한다. 자동으로 지우는 것은 **계획 ID 태그가 붙은 자원과 기록한 서버 ID**뿐이고, "
+                     "태그가 없는 볼륨·보안 그룹·역할·프로파일은 수동 정리 대상이다.")
+    if any(p.audit_gap for p in blocking):
+        lines.append("  · 감사 기록에 끝나지 않은 복구·확정 기록이 있는 계획(AUDIT_INCOMPLETE)은 상태를 바꾼 뒤 감사 단계에서 죽었을 수 있다 — **콘솔에서 확인한 뒤** "
+                     "`--acknowledge-audit-gap <계획ID>`로 확인 표시를 남기기 전에는 새 서버도 자동 정리도 하지 않는다.")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
+    with contextlib.ExitStack() as stack:                        # 실행 잠금은 어떤 경로로 끝나도(반환·예외) 풀린다
+        return _main(argv, stack)
+
+
+def _main(argv: list[str] | None, stack: contextlib.ExitStack) -> int:
     ap = argparse.ArgumentParser(description="L2 C4 — 실제 AWS SSM 접속 1회(시작용 역할, 소유자 승인 뒤에만)")
     ap.add_argument("--dry-run", action="store_true", help="AWS에 연결하지 않고 계획·승인 요청문·점검표만 보인다")
     ap.add_argument("--approve", action="store_true", help="시작 시험 승인 표시(SERVER_GUARD_ALLOW_START_AWS=1과 같다)")
     ap.add_argument("--keep", action="store_true", help="정리하지 않고 남긴다(과금이 이어진다)")
     ap.add_argument("--no-plugin", action="store_true", help="터미널 입출력 확인을 건너뛴다")
+    ap.add_argument("--cleanup-previous", action="store_true", help="이전 실행이 남긴 자원만 정리하고 끝낸다(새 서버는 만들지 않는다 — 정리 뒤 다시 실행한다)")
+    ap.add_argument("--acknowledge-audit-gap", metavar="PLAN_ID", default=None,
+                    help="감사 기록에 끝나지 않은 복구·확정 기록이 있는 계획을 사람이 콘솔에서 확인한 뒤 확인 표시를 남긴다(AWS에 연결하지 않는다)")
     ap.add_argument("--online-timeout", type=float, default=600.0, help="SSM Online 대기 시간(초)")
     args = ap.parse_args(argv)
 
     started = datetime.now(UTC)
     run_id = uuid.uuid4().hex[:8]
-    audit = AuditLog(lambda: datetime.now(UTC))
-    prep = build_deployment(started, run_id=run_id, audit=audit)
+    config = start_config_from_env()
+    suffix = result_suffix(config.region)
+    out_dir = Path("results")
+    clock = lambda: datetime.now(UTC)
+    if args.acknowledge_audit_gap:
+        return acknowledge_audit_gap(out_dir / f"l2_start_audit{suffix}.jsonl", args.acknowledge_audit_gap, clock)
+    plan_audit = AuditLog(clock)                                  # 계획 단계의 기록(파일은 확인·연결이 끝난 뒤에야 만든다 — 거절·점검 실패에 파일을 남기지 않는다)
+    prep = build_deployment(started, run_id=run_id, audit=plan_audit)
     if not prep.ok:
         print(f"계획을 만들지 못했다: {prep.code} {prep.reasons}")
         return 2
@@ -401,7 +597,6 @@ def main(argv: list[str] | None = None) -> int:
     assert dep is not None
     print("=" * 70, "\n승인 요청문(승인하면 아래 계획 그대로만 만든다)\n" + "=" * 70)
     print(mask(dep.request_text))
-    config = start_config_from_env()
     boundary = os.environ.get(ENV_START_BOUNDARY)
     print("\n설정 점검(값은 출력하지 않는다): "
           f"시작용 역할 {'있음' if config.role_arn else '없음'} · MFA {'있음' if config.mfa_serial else '없음'} · 계정 {'있음' if config.expected_account else '없음'} · "
@@ -412,32 +607,87 @@ def main(argv: list[str] | None = None) -> int:
     if not boundary:
         print(f"{ENV_START_BOUNDARY}(권한 경계 정책 ARN)가 필요하다 — 시작용 정책은 권한 경계 없는 역할 생성을 거부한다. 실행하지 않았다.")
         return 2
-    try:
-        require_change_confirmation(
-            "[시작 시험(l2_start_check)] 위 계획대로 **실제 AWS(시드니)에 서버 1대·보안 그룹·IAM 역할·프로파일·데이터 디스크 1GB를 만들고**, SSM 세션을 1회 시작한 뒤, "
-            "**이번에 만든 자원을 모두 지웁니다**(태그가 이번 계획 ID인 것만). 요금은 단가를 확인하지 못했고 서버는 몇 분 동안 켜집니다.")
-    except ChangeNotConfirmed as exc:
-        print(exc)
-        return 1
+    if not args.cleanup_previous:                                # 정리 모드는 아무것도 만들지 않는다 — 생성 확인 문구를 묻지 않고, 아래에서 지울 목록을 보여 준 뒤 정리 확인만 묻는다
+        try:
+            require_change_confirmation(
+                "[시작 시험(l2_start_check)] 위 계획대로 **실제 AWS(시드니)에 서버 1대·보안 그룹·IAM 역할·프로파일·데이터 디스크 1GB를 만들고**, SSM 세션을 1회 시작한 뒤, "
+                "**이번에 만든 자원을 모두 지웁니다**(태그가 이번 계획 ID인 것만). 요금은 단가를 확인하지 못했고 서버는 몇 분 동안 켜집니다.")
+        except ChangeNotConfirmed as exc:
+            print(exc)
+            return 1
     aws = create_session(config, allow_real_calls=True if args.approve else None, purpose="start")
     aws.require_valid()
     cloud = Boto3Cloud(aws.region, session=aws.session, role_permissions_boundary=boundary)
     ssm = cloud.ssm
-    try:                                                         # 변경 전 사전 점검(읽기만): 신원·기본 VPC·서브넷·이미지 파라미터. 하나라도 안 되면 아무것도 만들지 않고 멈춘다
+    try:                                                         # 신원 확인(읽기만): 시작용 역할이 아니면 아무것도 하지 않고 멈춘다 — 정리 모드에도 필요하다
         arn = aws.session.client("sts").get_caller_identity()["Arn"]
         if "assumed-role/sg-start-test/" not in arn:
             print("맡은 역할이 시작용 역할(sg-start-test)이 아니다 — 실행하지 않았다")
             return 2
-        preflight(cloud)
     except (CloudError, ClientError, BotoCoreError) as exc:
-        print(mask(f"사전 점검에 실패해 아무것도 만들지 않았다: {type(exc).__name__} {exc}"))
+        print(mask(f"신원 확인에 실패해 아무것도 하지 않았다: {type(exc).__name__} {exc}"))
         return 2
-    out_dir = Path("results")
+    if not args.cleanup_previous:                                # 생성 전제(기본 VPC·서브넷·이미지) 점검은 **새 서버를 만들 때만** 한다 — 정리는 이것이 막혀도 해야 한다(과금 중인 자원이 남는다, 자동 리뷰 #77)
+        try:
+            preflight(cloud)
+        except (CloudError, ClientError, BotoCoreError) as exc:
+            print(mask(f"사전 점검에 실패해 아무것도 만들지 않았다: {type(exc).__name__} {exc}"))
+            return 2
     out_dir.mkdir(exist_ok=True)
-    intents = FileIntentLog(out_dir / f"l2_start_intents_{run_id}.json")
+    lock = acquire_run_lock(out_dir / f"l2_start_run{suffix}.lock")      # 이전 실행 점검부터 끝까지 쥔다 — 다른 시작 실행이 동작 중이면 복구·정리·새 생성을 하지 않는다(자동 리뷰 #77 3차)
+    if lock is None:
+        print(mask("다른 시작 실행이 진행 중이라 아무것도 하지 않았다(이전 실행 복구·정리·새 서버 생성 모두 보류) — 그 실행이 끝난 뒤 다시 실행한다. "
+                   f"잠금 파일: {out_dir.name}/l2_start_run{suffix}.lock"))
+        return 2
+    stack.callback(lock.release)
+    try:                                                         # 감사 기록은 **한 건씩 바로 디스크에**(강제 종료돼도 남는다 — 실행이 끝날 때 한 번에 쓰던 이전 방식은 죽으면 사라졌다). 계획 단계의 기록도 옮겨 적는다
+        audit: AuditLog = FileAuditLog(out_dir / f"l2_start_audit{suffix}.jsonl", clock)
+        for e in plan_audit.entries:
+            audit.append(e["event"], request_id=e["request_id"], resource_id=e["resource_id"], actor=e["actor"], code=e["code"], details=e["details"])
+    except AuditLogCorrupt as exc:
+        print(mask(f"감사 기록을 읽을 수 없어 아무것도 만들지 않았다(무시하고 새로 시작하지 않는다): {exc}"))
+        return 2
+    try:                                                         # 새 계획 전에 이전 실행을 본다: 확정하지 못했거나 자원이 남아 있으면 새 서버를 만들지 않는다(#64 후속, 자동 리뷰)
+        previous = [p for p in inspect_previous_runs(cloud, out_dir, audit=audit, now=datetime.now(UTC), suffix=suffix, note=lambda m: print(mask(m)))
+                    if p.blocking]
+    except (IntentLogCorrupt, AuditLogCorrupt) as exc:
+        print(mask(f"이전 실행 기록을 읽을 수 없어 아무것도 만들지 않았다(무시하고 새로 시작하지 않는다): {exc}"))
+        return 2
+    except (CloudError, ClientError, BotoCoreError) as exc:
+        print(mask(f"이전 실행을 확인하지 못해 아무것도 만들지 않았다: {type(exc).__name__} {exc}"))
+        return 2
+    if args.cleanup_previous:
+        if not previous:
+            print("정리할 이전 실행이 없다.")
+            return 0
+        print(mask(previous_runs_message(previous)))
+        try:
+            require_change_confirmation("[이전 시작 실행 정리] 위 목록의 이전 실행이 남긴 자원을 **지웁니다**: **계획 ID 태그가 붙은 자원**과 **기록한 서버 ID**(태그가 빠져도). "
+                                        "태그가 없는 볼륨·보안 그룹·역할·프로파일은 **자동으로 지우지 않고** 수동 정리 대상으로 알립니다. 감사 기록이 끝나지 않은 계획은 건너뜁니다. 새 서버는 만들지 않습니다.")
+        except ChangeNotConfirmed as exc:
+            print(exc)
+            return 1
+        failed = False
+        for p in previous:
+            if p.audit_gap:                                      # 상태를 바꾼 뒤 감사 기록 단계에서 죽었을 수 있다 — 사람이 확인하기 전에는 자동 정리도 하지 않는다
+                print(mask(f"계획 {p.plan_id}: 감사 기록이 끝나지 않아 자동 정리를 건너뜀 — 콘솔에서 확인한 뒤 --acknowledge-audit-gap {p.plan_id}"))
+                failed = True
+                continue
+            left, errors = sweep_run(cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic, created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)])
+            audit.append("executed", resource_id=p.plan_id, code="cleanup_previous:left" if left else "cleanup_previous:clean", details={"left": list(left), "errors": list(errors)})
+            manual = [i for i in left if i in p.untagged and not i.startswith("i-")]
+            print(mask(f"계획 {p.plan_id}: 남은 자원 {', '.join(left) if left else '없음'}" + (f" · 오류 {', '.join(errors)}" if errors else "")))
+            if manual:
+                print(mask(f"  수동 정리 필요(태그가 없어 자동으로 지우지 않음): {', '.join(manual)} — 콘솔에서 이 계획의 자원이 맞는지 확인한 뒤 직접 지운다"))
+            failed = failed or bool(left)
+        return 2 if failed else 0
+    if previous:
+        print(mask(previous_runs_message(previous)))
+        return 2
+    intents = FileIntentLog(out_dir / f"{INTENTS_STEM}{suffix}.json")
+    intents.claim_guard = _audit_gap_guard(out_dir / f"l2_start_audit{suffix}.jsonl", clock)
     approval = make_approval(dep, request_id=f"req-{run_id}", approver="owner", policy_version="l2-start", now=started)
     plugin = None if args.no_plugin else make_plugin_check(aws.session, aws.region)
-    suffix = result_suffix(aws.region)
     rep = StartCheckReport(plan_id=dep.plan.plan_id)
     try:
         run_check(cloud=cloud, ssm=ssm, deployment=dep, approval=approval, audit=audit, intents=intents, now=datetime.now(UTC),   # 승인 뒤 시간이 흘렀으므로 지금 시각으로 게이트를 본다
@@ -447,7 +697,6 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         (out_dir / f"l2_start{suffix}.md").write_text(report_markdown(rep, region=aws.region, started=started), encoding="utf-8")
-        (out_dir / f"l2_start_audit{suffix}.jsonl").write_text("\n".join(audit.to_lines()) + "\n", encoding="utf-8")
     print(f"\n결과 기록: results/l2_start{suffix}.md — {'합격' if rep.passed else '합격 아님'}")
     if not rep.passed:
         raise StartCheckFailed("시작 시험이 합격하지 못했다 — results/l2_start*.md의 '문제점'을 확인한다")
