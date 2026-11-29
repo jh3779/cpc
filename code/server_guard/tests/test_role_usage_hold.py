@@ -17,7 +17,7 @@ from server_guard import gate
 from server_guard.backup import BackupVerifier
 from server_guard.executor import IntentLog, execute_delete
 from server_guard.gate import Approval, Ledger, Verdict, evaluate_delete
-from server_guard.model import Function, ResourceSpec
+from server_guard.model import Function, InstanceProfile, ResourceSpec
 from server_guard.port import AccessDenied, CloudUnavailable
 
 from conftest import World
@@ -211,8 +211,12 @@ def test_role_used_only_by_an_instance_profile_is_still_allowed_known_limitation
     b = moto_b
     b.role("profile-only-role", {"env": "test"})
     b.cloud.create(ResourceSpec("instance_profile", "profile-only-profile", {"env": "test"}, {"role": "profile-only-role"}))
+    profiles = [p for p in b.cloud.list_inventory(["instance_profile"]) if isinstance(p, InstanceProfile)]
+    assert [(p.id, p.role) for p in profiles] == [("profile-only-profile", "profile-only-role")]  # 전제: 프로파일이 이 역할을 실제로 가리킴
     d = evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "profile-only-role"))
-    assert d.verdict is Verdict.ALLOW                      # 한계: 인스턴스 프로파일의 참조는 역할 사용처 확인에 들어가지 않는다
+    # 한계: 인스턴스 프로파일의 참조는 역할 사용처 확인에 들어가지 않는다(role_users()는 함수만 봄) — 사용처 확인을
+    # 인스턴스 프로파일까지 보도록 넓히면 이 ALLOW는 HOLD로 바뀌어야 하며, 그때 이 시험의 기대값도 함께 고쳐야 한다.
+    assert d.verdict is Verdict.ALLOW
 
 
 def test_moto_explicit_function_listing_returns_role_names(moto_b):
