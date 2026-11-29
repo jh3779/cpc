@@ -174,7 +174,8 @@ class FakeCloud:
         wanted = set(kinds) if kinds is not None else None
         return [copy.deepcopy(r) for r in self._resources.values() if wanted is None or r.kind in wanted]
 
-    def get(self, resource_id: str) -> Resource:
+    def get(self, resource_id: str, kind: str | None = None) -> Resource:
+        """`kind`는 L1(Boto3Cloud)에서만 쓰는 조회 범위 힌트다 — L0는 ID 하나짜리 dict라 종류가 겹칠 수 없어 그냥 받고 무시한다."""
         return copy.deepcopy(self._must(resource_id))
 
     def lookup_events(

@@ -63,7 +63,7 @@ class DesignCloud:
         extra = [r for r in self.store.values() if kinds is None or r.kind in list(kinds)]
         return list(base) + extra
 
-    def get(self, rid):
+    def get(self, rid, kind=None):
         if rid in self.store:
             return self._view(self.store[rid])
         return self._view(self.base.get(rid))
@@ -313,10 +313,10 @@ def test_a_failed_read_after_creation_is_reported_as_unavailable_not_as_fine(wor
     cloud = DesignCloud(world)
     orig = cloud.get
 
-    def flaky(rid):
+    def flaky(rid, kind=None):
         if rid in cloud.store and cloud.store[rid].kind == "db_instance":
             raise CloudTimeout("읽기 실패")
-        return orig(rid)
+        return orig(rid, kind)
     cloud.get = flaky
     res, _ = deploy(world, dep, cloud)
     assert res.status == "DEVIATION" and any(x.startswith("post_check_unavailable:") and "db" in x for x in res.deviations)
@@ -727,7 +727,7 @@ class GetFails:
     def __getattr__(self, name):
         return getattr(self.cloud, name)
 
-    def get(self, rid):
+    def get(self, rid, kind=None):
         raise CloudUnavailable("상세 조회 실패")
 
 

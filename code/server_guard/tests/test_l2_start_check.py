@@ -202,13 +202,35 @@ def test_the_plan_is_a_single_small_ssm_server_with_the_access_resources(cloud):
     assert dep.plan.specs[1].params["managed_policy_arns"] == ["arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"]
 
 
+# ---------- #58 리뷰 R01: 역할·인스턴스 프로파일 재확인이 RDS 권한과 무관해야 한다 ----------
+def test_post_check_of_role_and_profile_does_not_need_rds_permission(cloud, monkeypatch):
+    """이 플랜은 DB를 안 쓰는데(`security_group`·`role`·`instance_profile`·`instance`뿐), RDS 단일 조회(`describe_db_instances`에
+    `DBInstanceIdentifier`를 주는 모양 — `_identify_named`·`_db_instance_detail`이 쓴다)가 거부돼도, 역할·인스턴스 프로파일의
+    **생성 뒤 재확인**이 `post_check_unavailable`로 끝나면 안 된다(#58 리뷰 R01). `_post_check`가 `get(new_id, kind=spec.kind)`로
+    힌트를 주면 역할/프로파일 확인은 RDS를 전혀 안 부른다.
+
+    (알려진 남은 문제, 이번 수정 범위 밖: `delete()`의 일반 경로는 이 힌트가 없어 **정리** 단계의 역할·프로파일 삭제는 여전히
+    RDS를 확인한다 — 그래서 이 시험은 생성·재확인 결과만 보고, 정리 뒤 전체 합격 여부(`rep.passed`)는 보지 않는다.)"""
+    real_describe = cloud.rds.describe_db_instances
+
+    def denied(*a, **k):
+        if k.get("DBInstanceIdentifier") is not None:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "DescribeDBInstances")
+        return real_describe(*a, **k)
+    monkeypatch.setattr(cloud.rds, "describe_db_instances", denied)
+    rep, _, _ = go(cloud)
+    assert rep.deployment_status == "CREATED" and rep.deviations == []
+    assert not any("post_check_unavailable" in p for p in rep.problems)
+
+
 # ---------- 자동 리뷰 #64 지적: 정리 중 조회 오류가 나도 기록과 후속 정리가 남아야 한다 ----------
 def _failing_cleanup_listing(cloud, times):
-    """정리 단계의 종류 지정 조회(`list_inventory(RUN_KINDS)`)만 `times`번 일시 장애로 실패시킨다(게이트의 전체 조회는 건드리지 않는다)."""
+    """정리 단계의 종류별 조회(`list_inventory([kind])` — #58 리뷰 R04로 종류마다 따로 묻게 바뀌었다)를 `times`번 일시 장애로 실패시킨다
+    (게이트가 쓰는, 종류를 안 좁힌 전체 조회는 건드리지 않는다)."""
     real, calls = cloud.list_inventory, {"n": 0}
 
     def flaky(kinds=None):
-        if kinds is not None and list(kinds) == list(mod.RUN_KINDS):
+        if kinds is not None:
             calls["n"] += 1
             if times is None or calls["n"] <= times:
                 raise CloudUnavailable("Throttling")
@@ -287,6 +309,27 @@ def test_when_the_listing_never_recovers_the_dependent_resources_are_not_deleted
     assert not rep.passed and rep.left_over == [mod.UNKNOWN_LEFT_OVER]
     assert not any(r.startswith(("sg-", "vol-")) or "ssm" in r for r in deleted)                  # 보안 그룹·디스크·역할·프로파일 삭제 호출이 없다
     assert any(e.startswith("held:") for e in rep.teardown_errors)
+
+
+# ---------- #58 리뷰 R04: db_instance 조회 거부가 무관한 종류의 정리까지 막아선 안 된다 ----------
+def test_a_db_instance_listing_denial_does_not_block_cleanup_of_other_kinds(cloud):
+    """이 "시작 시험" 플랜은 DB를 쓰지 않는다(`security_group`·`role`·`instance_profile`·`instance`뿐). `db_instance` 종류의 조회만(RDS 권한이
+    없다고 가정) 거부돼도, 그와 무관한 volume·role·instance_profile·security_group·instance는 정상적으로 지워져야 한다 — db_instance의
+    불확실함이 다른 종류의 실제 결과를 삼키면 안 된다. 전체 판정은 db_instance 상태를 모르는 채로 여전히 '합격 아님'이다(fail-closed 유지,
+    RDS 권한 없이도 '깨끗하게 통과'하게 만들지는 않는다)."""
+    real = cloud.list_inventory
+
+    def deny_db_only(kinds=None):
+        if kinds is not None and list(kinds) == ["db_instance"]:
+            raise CloudUnavailable("AccessDenied")
+        return real(kinds) if kinds is not None else real()
+    cloud.list_inventory = deny_db_only
+    rep, _, _ = go(cloud)
+    assert not rep.passed and rep.left_over == [mod.UNKNOWN_LEFT_OVER]
+    assert any(e.startswith("final_list:db_instance:") for e in rep.teardown_errors)
+    assert not any(e.startswith("held:") for e in rep.teardown_errors)                           # 서버는 정상 종료됐으니 의존 자원도 보류 없이 삭제가 시도됐다
+    other_kinds = [k for k in mod.RUN_KINDS if k != "db_instance"]
+    assert cloud.list_inventory(other_kinds) == []                                               # db_instance 말고는 전부 실제로 지워졌다(격리 확인)
 
 
 def test_an_exception_raised_by_the_cleanup_itself_is_recorded_not_raised(cloud, monkeypatch):

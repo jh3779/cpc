@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from server_guard.boto3_cloud import Boto3Cloud
@@ -172,6 +173,41 @@ def test_l1_sg_prefixed_name_collision_is_ambiguous_not_first_match(monkeypatch,
             m.cloud.delete("sg-shared-name")
         with pytest.raises(AmbiguousResource):
             m.cloud.set_tag("sg-shared-name", "k", "v")
+
+
+def test_kind_hint_skips_the_other_two_namespaces_entirely(monkeypatch):
+    """`get(id, kind=...)`은 이미 종류를 아는 호출자(예: 생성 뒤 재확인)를 위한 지름길이다 — 같은 이름으로 다른 종류가
+    있어도 힌트로 준 종류만 보고 바로 돌려준다(모호성 검사 없이, 그래서 DB를 전혀 안 물어 RDS가 막혀도 성공한다). 생성 직후
+    호출자는 **정확히 뭘 만들었는지** 이미 알고 있어서 안전하다 — delete()·set_tag()가 쓰는 힌트 없는 경로(모호하면
+    AmbiguousResource로 보류)와는 다른 용도다(#58 리뷰 R01)."""
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+                 "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": "ap-northeast-2",
+                 "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        m = MotoBackend()
+        m.role("sg-shared-name", {"env": "test"})
+        m.db_instance("sg-shared-name", {"env": "prod"})
+        profile = m.instance_profile("sg-profile-x")
+        db = m.db_instance("sg-db-x", {})
+        real_describe_db = m.cloud.rds.describe_db_instances
+        real_get_role = m.cloud.iam.get_role
+
+        def rds_denied(*a, **k):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "DescribeDBInstances")
+        monkeypatch.setattr(m.cloud.rds, "describe_db_instances", rds_denied)
+        assert m.cloud.get("sg-shared-name", kind="role").kind == "role"          # DB를 전혀 안 묻고 바로 역할을 돌려준다(RDS가 막혀도 성공)
+        assert m.cloud.get(profile, kind="instance_profile").kind == "instance_profile"
+
+        monkeypatch.setattr(m.cloud.rds, "describe_db_instances", real_describe_db)   # 복구 — 이 아래 모호성 검사는 RDS가 실제로 동작해야 한다
+        with pytest.raises(AmbiguousResource):
+            m.cloud.get("sg-shared-name")                                        # 힌트가 없으면 여전히 모호성 검사(기존 동작 그대로)
+
+        def iam_denied(*a, **k):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "GetRole")
+        monkeypatch.setattr(m.cloud.iam, "get_role", iam_denied)
+        assert m.cloud.get(db, kind="db_instance").kind == "db_instance"          # IAM이 막혀도 db_instance 힌트는 역할·프로파일을 전혀 안 묻는다
+        monkeypatch.setattr(m.cloud.iam, "get_role", real_get_role)
 
 
 def test_get_missing_raises_not_found(backend):

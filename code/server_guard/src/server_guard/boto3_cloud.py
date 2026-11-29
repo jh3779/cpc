@@ -353,10 +353,23 @@ class Boto3Cloud:
                 out.extend(fn())
         return out
 
-    def get(self, resource_id: str) -> Resource:
+    def get(self, resource_id: str, kind: str | None = None) -> Resource:
         """한 자원을 읽는다. 보안 그룹·인스턴스 프로파일·역할은 **직접 조회**한다(전체 목록을 읽지 않는다 — 접속용 자원은 기본 목록에 없고, 역할은 상세 속성이 필요하다).
         IAM 역할 이름과 RDS 식별자는 서로 다른 네임스페이스라 같은 문자열일 수 있다 — **첫 일치**를 돌려주면
-        게이트가 본 자원과 delete()·set_tag()가 실제로 조치하는 자원이 어긋날 수 있어, 모호하면 추측하지 않고 실패한다."""
+        게이트가 본 자원과 delete()·set_tag()가 실제로 조치하는 자원이 어긋날 수 있어, 모호하면 추측하지 않고 실패한다.
+
+        `kind`는 호출하는 쪽이 종류를 이미 알 때 쓰는 힌트다(예: 생성 직후 재확인 — 방금 만든 게 뭔지는 호출한 쪽이 안다).
+        role·instance_profile·db_instance 중 하나를 넘기면 그 종류만 직접 조회해 **다른 두 종류는 아예 묻지 않는다**(#58 리뷰 R01 —
+        역할/프로파일만 확인하면 되는데 DB까지 조회해 RDS 권한이 없으면 깨지던 문제). 모르면(기본값 `None`) 기존처럼 셋 다 맞춰 본다."""
+        if kind == "role":
+            return self._role_detail(resource_id)
+        if kind == "instance_profile":
+            return self._profile_detail(resource_id)
+        if kind == "db_instance":
+            db = self._db_instance_detail(resource_id)
+            if db is None:
+                raise NotFound(resource_id)
+            return db
         if self._SG_ID.fullmatch(resource_id):
             found = self._security_groups([resource_id])
             if found:

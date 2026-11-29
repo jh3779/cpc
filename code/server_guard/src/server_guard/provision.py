@@ -1026,7 +1026,7 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     비교 대상: 종류별 속성(위 `_expected_attrs`), **계획의 필수 태그 전부**(없거나 다르면 이탈 — 태그가 빠지면 정리 흐름이 자원을 못 찾는다), 역할의 **실제 권한 경계**(어댑터에 승인된 경계가 설정돼 있으면 같아야 한다)."""
     expected = _expected_attrs(spec)
     try:
-        res = cloud.get(new_id)
+        res = cloud.get(new_id, kind=spec.kind)                       # 이미 아는 종류를 힌트로 넘겨, 무관한 종류(예: DB)까지 조회해 깨지지 않게 한다(#58 리뷰 R01)
     except Exception:
         return [f"post_check_unavailable:{new_id}"]
     out: list[str] = []

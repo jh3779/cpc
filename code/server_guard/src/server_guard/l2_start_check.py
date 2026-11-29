@@ -130,16 +130,18 @@ def make_plugin_check(session: Any, region: str) -> Callable[[str], bool] | None
 
 
 # ---------- 정리(이번 실행이 만든 것만) ----------
-def _mine(cloud: Any, plan_id: str) -> list[Any]:
-    """이번 계획 ID 태그가 붙은 자원(종류 지정 조회 — 접속용 자원은 기본 전체 조회에 없다). 이미 종료된 서버는 어댑터가 건너뛴다."""
-    return [r for r in cloud.list_inventory(list(RUN_KINDS)) if r.tags.get("provision-id") == plan_id]
+def _mine(cloud: Any, plan_id: str, kinds: Iterable[str] = RUN_KINDS) -> list[Any]:
+    """이번 계획 ID 태그가 붙은 자원(종류 지정 조회 — 접속용 자원은 기본 전체 조회에 없다). 이미 종료된 서버는 어댑터가 건너뛴다.
+    `kinds`를 좁혀서 넘기면 그 종류만 조회한다 — 한 종류(예: `db_instance`)의 조회 권한이 없어도 다른 종류의 정리가 같이 막히지 않게 하는 핵심(#58 리뷰 R04)."""
+    return [r for r in cloud.list_inventory(list(kinds)) if r.tags.get("provision-id") == plan_id]
 
 
-def _mine_retry(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], poll: float = 2.0, tries: int = LIST_TRIES) -> list[Any]:
+def _mine_retry(cloud: Any, plan_id: str, *, kinds: Iterable[str] = RUN_KINDS, sleep: Callable[[float], None], poll: float = 2.0,
+                tries: int = LIST_TRIES) -> list[Any]:
     """`_mine`을 일시 장애에 대비해 몇 번 다시 시도한다. 끝내 안 되면 마지막 오류를 그대로 올린다(호출하는 쪽이 기록하고 다음 단계로 간다)."""
     for i in range(tries):
         try:
-            return _mine(cloud, plan_id)
+            return _mine(cloud, plan_id, kinds)
         except (CloudError, ClientError, BotoCoreError):
             if i == tries - 1:
                 raise
@@ -157,12 +159,12 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
     errors: list[str] = []
     created_ids = list(created_ids)                                      # 두 곳에서 읽으므로 한 번만 펼친다(제너레이터를 받아도 비지 않게)
 
-    def mine() -> list[Any]:
-        return _mine_retry(cloud, plan_id, sleep=sleep, poll=min(poll, 5.0))
+    def mine(kinds: Iterable[str] = RUN_KINDS) -> list[Any]:
+        return _mine_retry(cloud, plan_id, kinds=kinds, sleep=sleep, poll=min(poll, 5.0))
 
     def delete_kind(kind: str) -> None:
         start = monotonic()
-        pending = [r for r in mine() if r.kind == kind]
+        pending = mine([kind])                                        # 이 종류만 조회 — 다른 종류의 권한·장애와 무관하게 동작한다
         while pending:
             retry: list[Any] = []
             for r in pending:
@@ -180,7 +182,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
                 errors.append(f"{kind}:{','.join(x.id for x in retry)}:timeout")
                 break
             sleep(poll)
-            pending = [r for r in mine() if r.kind == kind]
+            pending = mine([kind])
 
     def note(msg: str) -> None:
         if msg not in errors:                                            # 반복 중 같은 오류를 계속 쌓지 않는다
@@ -190,7 +192,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
 
     def find_servers() -> list[Any]:
         """이번 실행의 서버: 계획 ID 태그가 붙은 것 + **기록한 ID**로 아직 남아 있는 것(태그가 없어도). 태그만 보면 태그가 빠진 서버를 '없다'로 오인해 실행 중인 서버의 역할·프로파일을 먼저 지운다."""
-        found = [r for r in mine() if r.kind == "instance"]
+        found = mine(["instance"])
         if recorded_servers:
             known = {r.id for r in found}
             found += [r for r in cloud.list_inventory(["instance"]) if r.id in recorded_servers and r.id not in known]
@@ -238,11 +240,16 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
             step(kind, lambda k=kind: delete_kind(k))
         else:
             note(f"held:{kind}:server_not_terminated")                   # 서버가 남았거나 종료를 확인하지 못했다 — 의존 자원은 지우지 않고 남긴다
-    try:
-        left = [r.id for r in mine()]
-    except Exception as exc:
-        errors.append(f"final_list:{type(exc).__name__}")
-        return [UNKNOWN_LEFT_OVER], errors
+    left: list[str] = []
+    saw_unknown_kind = False
+    for kind in RUN_KINDS:                                            # 종류별로 따로 조회한다 — 한 종류(예: db_instance)가 안 되더라도 다른 종류의 실제 결과를 버리지 않는다(#58 리뷰 R04)
+        try:
+            left += [r.id for r in mine([kind])]
+        except Exception as exc:
+            errors.append(f"final_list:{kind}:{type(exc).__name__}")
+            saw_unknown_kind = True                                    # 이 종류는 남았는지 모른다 — 비었다고 보지 않는다(fail-closed, 아래에서 표시)
+    if saw_unknown_kind:
+        return [*left, UNKNOWN_LEFT_OVER], errors                      # 확인되지 않은 종류가 있으면(기존과 같이) 태그 빠진 자원 추가 확인 없이 바로 반환 — 이미 확인된 다른 종류의 결과는 버리지 않는다
     for rid in created_ids:                                              # 태그 조회만 믿지 않는다: 생성 때 기록한 ID가 아직 있으면(태그가 빠진 자원 포함) 남은 자원이다 — 지우지는 않고 알린다
         if rid in left:
             continue
