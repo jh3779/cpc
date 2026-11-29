@@ -35,10 +35,10 @@ jobs:
       - name: 필수 문서 존재 확인 (참고)
         run: |
           for f in PLAN.md README.md CONTRIBUTING.md \
-                   docs/process/브랜치-규칙.md docs/process/리뷰-가이드.md \
-                   docs/process/문서-규칙.md docs/process/결정-기록.md \
-                   docs/process/보안.md docs/process/CI와-훅.md \
-                   docs/research/validity/00-타당성-종합-20261120.md; do
+                   docs/05_execution/브랜치-규칙.md docs/05_execution/리뷰-가이드.md \
+                   docs/05_execution/문서-규칙.md docs/01_canonical/결정-기록.md \
+                   docs/01_canonical/보안.md docs/05_execution/CI와-훅.md \
+                   docs/07_research/validity/00-타당성-종합-20261120.md; do
             [ -f "$f" ] || echo "::warning::필수 문서 없음: $f"
           done
       - name: 브랜치 이름·PR 제목 규칙 (참고)
@@ -50,7 +50,7 @@ jobs:
         run: |
           [ "$ACTOR" = "dependabot[bot]" ] && exit 0
           echo "$BRANCH" | grep -Eq '^(docs|research|feat|fix|chore|decision)/[a-z0-9][a-z0-9._-]*$' \
-            || echo "::warning::브랜치 이름 규칙 위반: $BRANCH (docs/process/브랜치-규칙.md)"
+            || echo "::warning::브랜치 이름 규칙 위반: $BRANCH (docs/05_execution/브랜치-규칙.md)"
           echo "$TITLE" | grep -Eq '^\[(docs|research|feat|fix|chore|decision)\] .+' \
             || echo "::warning::PR 제목 규칙 위반: '$TITLE' → [종류] 한 줄 요약"
           exit 0

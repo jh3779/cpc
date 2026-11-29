@@ -141,3 +141,29 @@ def test_kinds_whose_tags_are_read_still_report_missing_tags(cloud):
     s = make_role(cloud)
     cloud.iam.untag_role(RoleName=ROLE, TagKeys=["owner"])
     assert any(d.startswith("tag_missing:owner") for d in _post_check(cloud, s, ROLE))
+
+
+# ---- 자동 리뷰 #71 후속: "읽지 않는다"는 어댑터의 속성이다 — 종류 이름만으로 모든 어댑터의 태그 검사를 끄면 안 된다 ----
+def test_an_adapter_that_reads_log_group_tags_is_still_checked_for_missing_tags():
+    """L0(가짜 클라우드)는 로그 그룹 태그를 읽어 돌려준다. 그런 어댑터에서는 태그가 빠진 로그 그룹을 이탈로 잡아야 한다(이전에는 종류만 보고 건너뛰었다)."""
+    from server_guard.clock import SimClock
+    from server_guard.fake_cloud import FakeCloud
+    fake = FakeCloud(SimClock(datetime.now(timezone.utc)))
+    s = ResourceSpec("log_group", "/sg/web-demo-run0001/app", dict(TAGS), {"retention_days": 14})
+    rid = fake.create(s)
+    assert getattr(fake, "TAGS_NOT_READ", frozenset()) == frozenset()                    # 전제: 이 어댑터는 모든 종류의 태그를 읽는다
+    fake.set_tag(rid, "owner", "someone-else")
+    assert any(d.startswith("tag_mismatch:owner") for d in _post_check(fake, s, rid))
+
+
+def test_an_adapter_that_reads_function_tags_reports_a_function_with_no_tags(cloud, monkeypatch):
+    from server_guard.model import Function
+    s = ResourceSpec("function", "sg-demo-fn", dict(TAGS), {})
+    monkeypatch.setattr(type(cloud), "TAGS_NOT_READ", frozenset(), raising=False)         # 태그를 읽는 어댑터라고 선언하면 '없음'은 '없음'이다
+    monkeypatch.setattr(cloud, "get", lambda rid: Function(id="sg-demo-fn", tags={}, created_at=datetime.now(timezone.utc), role_id=None))
+    assert any(d.startswith("tag_missing:") for d in _post_check(cloud, s, "sg-demo-fn"))
+
+
+def test_the_boto3_adapter_declares_the_kinds_whose_tags_it_does_not_read():
+    from server_guard.boto3_cloud import Boto3Cloud
+    assert Boto3Cloud.TAGS_NOT_READ == frozenset({"log_group", "function"})
