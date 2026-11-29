@@ -15,7 +15,7 @@ class _Stop(Exception):
 
 def _fake_chat(seen):
     class FakeChat:
-        def __init__(self, key, model):
+        def __init__(self, key, model, max_calls=None):
             seen.append(key)
             raise _Stop
 
@@ -90,3 +90,93 @@ def test_demo_llm_flag_without_a_value_uses_the_variable(monkeypatch, tmp_path):
     with pytest.raises(_Stop):
         demo.main()
     assert seen == [KEY]
+
+
+# ── 호출 감사 기록과 승인 상한(D-026: 건수·모델·버전·시각·프롬프트 해시 기록, 상한 초과는 중단) ──
+import hashlib
+import io
+import json
+from datetime import datetime
+
+
+class _FakeResp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _fake_urlopen(calls, model_actual="gpt-4o-mini-2024-07-18"):
+    def urlopen(req, timeout=0):
+        calls.append(req)
+        body = {"model": model_actual, "choices": [{"message": {"content": json.dumps({"ok": True})}}], "usage": {"total_tokens": 3}}
+        return _FakeResp(json.dumps(body).encode())
+    return urlopen
+
+
+@pytest.fixture
+def fresh_counter(monkeypatch):
+    monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
+    monkeypatch.delenv("SG_LLM_MAX_CALLS", raising=False)
+
+
+def test_each_call_records_utc_time_models_and_prompt_hash(monkeypatch, fresh_counter):
+    sent = []
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    chat = llm_arm.Chat(KEY, "gpt-4o-mini")
+    assert chat.json_call("합성 문장") == {"ok": True}
+    r = chat.record[0]
+    assert r["prompt_sha256"] == hashlib.sha256("합성 문장".encode("utf-8")).hexdigest()
+    assert (r["model_requested"], r["model_actual"]) == ("gpt-4o-mini", "gpt-4o-mini-2024-07-18")
+    assert datetime.fromisoformat(r["ts"]).utcoffset().total_seconds() == 0
+    assert chat.calls == 1 and KEY not in json.dumps(chat.record)             # 키는 기록에 남지 않는다
+
+
+def test_call_limit_stops_before_the_next_call_and_counts_across_chats(monkeypatch, fresh_counter):
+    sent = []
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    a, b = llm_arm.Chat(KEY, "m", max_calls=2), llm_arm.Chat(KEY, "m", max_calls=2)
+    a.json_call("1"); b.json_call("2")                                         # 서로 다른 Chat이어도 프로세스 합산
+    with pytest.raises(SystemExit) as e:
+        a.json_call("3")
+    assert "상한 2회" in str(e.value.code) and "재승인" in str(e.value.code)
+    assert len(sent) == 2                                                      # 상한에 닿은 뒤에는 네트워크 요청이 나가지 않는다
+
+
+def test_call_limit_can_come_from_the_environment_and_must_be_an_integer(monkeypatch, fresh_counter):
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    monkeypatch.setenv("SG_LLM_MAX_CALLS", "1")
+    chat = llm_arm.Chat(KEY, "m")
+    chat.json_call("1")
+    with pytest.raises(SystemExit):
+        chat.json_call("2")
+    monkeypatch.setenv("SG_LLM_MAX_CALLS", "일흔여덟")
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m")
+
+
+def test_without_a_limit_nothing_is_enforced(monkeypatch, fresh_counter):
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    chat = llm_arm.Chat(KEY, "m")
+    for i in range(5):
+        chat.json_call(str(i))
+    assert chat.calls == 5
+
+
+def test_llm_arm2_cli_limit_applies_to_every_chat_it_creates(monkeypatch, tmp_path, fresh_counter):
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setattr(sys, "argv", ["llm_arm2", "--judge-only", "--max-calls", "7", "--out", str(tmp_path / "o.json")])
+    seen = []
+
+    def fake_chat(key, model):
+        seen.append(llm_arm.Chat(key, model).max_calls)
+        raise _Stop
+    monkeypatch.setattr(llm_arm2, "Chat", fake_chat)
+    try:
+        with pytest.raises(_Stop):
+            llm_arm2.main()
+    finally:
+        import os
+        os.environ.pop("SG_LLM_MAX_CALLS", None)                              # main()이 이 프로세스에 심은 값을 다른 시험으로 넘기지 않는다
+    assert seen == [7]

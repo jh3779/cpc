@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import calendar
 import json
 import random
@@ -18,7 +19,7 @@ from .clock import SimClock
 from .detectors import Finding, find_idle_instances, find_leftovers, verify_evidence
 from .fake_cloud import FakeCloud
 from .interpreters import GOLD_DRAFT, MON, Reply, RuleInterpreter, llm_prompt, score
-from .llm_arm import Chat, INJECTION, _facts, _reply, load_key
+from .llm_arm import MAX_CALLS_ENV, Chat, INJECTION, _facts, _reply, load_key
 
 WED, FRI = date(2026, 11, 25), date(2026, 11, 27)
 HELD_OUT: list[tuple[str, date, Reply]] = [
@@ -261,7 +262,10 @@ def main() -> None:
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--judge-only", action="store_true", help="정리 판정만 다시(프롬프트 v2: 방치 기준 12시간 명시)")
     ap.add_argument("--out", default="results/llm_arm2.json")
+    ap.add_argument("--max-calls", type=int, default=None, help="소유자가 승인한 실제 호출 상한(프로세스 전체, 없으면 환경 변수 SG_LLM_MAX_CALLS, 둘 다 없으면 상한 없음)")
     a = ap.parse_args()
+    if a.max_calls is not None:
+        os.environ[MAX_CALLS_ENV] = str(a.max_calls)       # 이 프로세스가 만드는 모든 Chat에 같은 상한이 적용된다
     key = load_key(a.env or None)
     if a.judge_only:
         return judge_only(key, a.out)

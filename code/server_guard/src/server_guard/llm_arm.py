@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import time
 import urllib.error
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from .clock import SimClock
@@ -40,11 +41,33 @@ def load_key(env_path: str | None = None) -> str:
     raise SystemExit(f"{KEY_ENV} 환경 변수가 없습니다(키는 본인 로컬 환경 변수에만 설정하세요. 파일에 적지 않습니다).")
 
 
+MAX_CALLS_ENV = "SG_LLM_MAX_CALLS"
+_PROCESS_CALLS = 0          # 이 프로세스에서 성공한 실제 호출 수(Chat이 여러 개여도 합산 — 소유자가 승인한 호출 상한은 프로세스 전체에 적용)
+
+
+def _max_calls(explicit: int | None) -> int | None:
+    if explicit is not None:
+        return explicit
+    raw = os.environ.get(MAX_CALLS_ENV, "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit():
+        raise SystemExit(f"{MAX_CALLS_ENV}는 0 이상의 정수여야 합니다")
+    return int(raw)
+
+
 class Chat:
-    def __init__(self, key: str, model: str) -> None:
+    """OpenAI 호환 호출. 호출마다 UTC 시각·요청 모델·응답의 실제 모델·프롬프트 SHA-256을 기록한다(D-026 감사 조건).
+    max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 이 프로세스의 성공 호출 수가 그 값에 닿았을 때 **다음 호출 전에** 중단한다(소유자 승인 상한, 초과는 재승인)."""
+
+    def __init__(self, key: str, model: str, max_calls: int | None = None) -> None:
         self._key, self.model, self.calls, self.record = key, model, 0, []
+        self.max_calls = _max_calls(max_calls)
 
     def json_call(self, prompt: str) -> dict[str, Any]:
+        global _PROCESS_CALLS
+        if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
+            raise SystemExit(f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 지금까지 {_PROCESS_CALLS}회)")
         payload = {"model": self.model, "response_format": {"type": "json_object"},
                    "messages": [{"role": "user", "content": prompt}]}
         if not self.model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):   # 추론 계열은 temperature=0을 받지 않는다(기본값 1만)
@@ -63,9 +86,12 @@ class Chat:
                     continue
                 raise SystemExit(f"API 오류 {e.code}: {e.read()[:200]!r}")
         self.calls += 1
+        _PROCESS_CALLS += 1
         content = data["choices"][0]["message"]["content"]
         out = json.loads(content)
-        self.record.append({"prompt": prompt, "output": out, "usage": data.get("usage", {})})
+        self.record.append({"prompt": prompt, "output": out, "usage": data.get("usage", {}),
+                            "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
+                            "model_actual": data.get("model"), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()})
         return out
 
 
@@ -191,8 +217,9 @@ def main() -> None:
     ap.add_argument("--env", default="", help="(옛 방식) OPENAI_API_KEY가 있는 .env 경로 — 환경 변수가 없을 때만 쓴다")
     ap.add_argument("--model", default="gpt-4o-mini")
     ap.add_argument("--out", default="results/llm_arm.json")
+    ap.add_argument("--max-calls", type=int, default=None, help="소유자가 승인한 실제 호출 상한(없으면 환경 변수 SG_LLM_MAX_CALLS, 둘 다 없으면 상한 없음)")
     a = ap.parse_args()
-    chat = Chat(load_key(a.env or None), a.model)
+    chat = Chat(load_key(a.env or None), a.model, a.max_calls)
     result = {"model": a.model, "s05": experiment_s05(chat), "judgement": experiment_judgement(chat), "api_calls": chat.calls}
     def default(o):
         return o.isoformat() if hasattr(o, "isoformat") else str(o)
