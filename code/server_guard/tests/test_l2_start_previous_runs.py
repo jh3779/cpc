@@ -122,6 +122,40 @@ def test_when_the_cloud_cannot_be_read_the_leftovers_are_unknown_and_block(cloud
     assert runs[0].leftovers == [mod.UNKNOWN_LEFT_OVER] and runs[0].blocking and notes
 
 
+# ---------- #58 리뷰 R04 2차: db_instance 조회 거부가 무관한 이전 실행까지 막으면 안 된다 ----------
+def test_a_db_instance_listing_denial_does_not_block_a_previous_run_that_used_no_db(cloud, tmp_path, monkeypatch):
+    """`inspect_previous_runs`가 쓰는 `_list_run_kinds`도 RUN_KINDS를 한 번에 묻던 걸 종류별로 나눴다(sweep_run과 같은
+    패턴). 이 이전 실행은 DB를 안 썼으니(시작 시험 플랜엔 db_instance가 없다), db_instance 조회만 거부돼도 새 실행을
+    막으면 안 된다."""
+    _run(cloud, tmp_path, keep=False)                      # 깨끗이 끝남(남은 자원 없음)
+    real = cloud.list_inventory
+
+    def deny_db_only(kinds=None):
+        if kinds is not None and "db_instance" in kinds:
+            raise CloudUnavailable("AccessDenied")
+        return real(kinds) if kinds is not None else real()
+    monkeypatch.setattr(cloud, "list_inventory", deny_db_only)
+    runs = _inspect(cloud, tmp_path)
+    assert len(runs) == 1 and not runs[0].blocking and runs[0].leftovers == []
+
+
+def test_a_db_instance_listing_denial_still_blocks_a_previous_run_that_used_a_db(cloud, tmp_path, monkeypatch):
+    """반대로 이전 실행의 의도 기록에 db_instance 종류가 있으면, 확인 못한 db_instance 상태를 "없음"으로 조용히
+    넘기지 않고 여전히 막는다(fail-closed 유지) — DB 없는 실행에 대한 완화가 DB 쓴 실행의 안전성까지 깨면 안 된다."""
+    plan_id, _ = _run(cloud, tmp_path, keep=False)
+    log_path = tmp_path / f"{mod.INTENTS_STEM}.json"
+    _rewrite(log_path, plan_id, lambda e: e.update({"kind": "db_instance"}) if e["index"] == 1 else None)
+    real = cloud.list_inventory
+
+    def deny_db_only(kinds=None):
+        if kinds is not None and "db_instance" in kinds:
+            raise CloudUnavailable("AccessDenied")
+        return real(kinds) if kinds is not None else real()
+    monkeypatch.setattr(cloud, "list_inventory", deny_db_only)
+    runs = _inspect(cloud, tmp_path)
+    assert len(runs) == 1 and runs[0].blocking and mod.UNKNOWN_LEFT_OVER in runs[0].leftovers
+
+
 def test_without_any_record_there_is_nothing_to_block(cloud, tmp_path):
     assert _inspect(cloud, tmp_path) == []
 

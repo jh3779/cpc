@@ -431,6 +431,7 @@ class PreviousRun:
     leftovers: list[str] = field(default_factory=list)      # 클라우드에 아직 남은 자원 ID(조회하지 못했으면 `UNKNOWN_LEFT_OVER`)
     untagged: list[str] = field(default_factory=list)       # 남은 자원 중 **계획 ID 태그 없이 기록한 ID로만** 찾은 것(서버는 자동 정리 대상, 그 밖의 종류는 수동 정리)
     audit_gap: bool = False                                 # 감사 기록에 쓰기 전 기록(`resume:started` 등)만 있고 끝 기록이 없다 — 복구 상태를 바꾼 뒤 감사 단계에서 죽었을 수 있다
+    kinds: set[str] = field(default_factory=set)             # 의도 기록에 적힌 종류(모르면 빈 집합) — 정리할 때 db_instance를 실제로 썼는지 판단하는 데 쓴다(#58 리뷰 R04)
 
     @property
     def blocking(self) -> bool:
@@ -457,21 +458,25 @@ def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: da
         entries = log.to_list()
         for pid in dict.fromkeys(e["plan_id"] for e in entries):
             ids = [e["resource_id"] for e in entries if e["plan_id"] == pid and e.get("resource_id")]
-            runs.append(PreviousRun(pid, path.name, status_by.get(pid, "FINISHED"), ids, audit_gap=pid in gaps))
-    for pid in sorted(gaps - {r.plan_id for r in runs}):      # 의도 기록에는 없고 감사 기록에만 불일치가 남은 계획도 막는다
+            kinds = {e["kind"] for e in entries if e["plan_id"] == pid}
+            runs.append(PreviousRun(pid, path.name, status_by.get(pid, "FINISHED"), ids, audit_gap=pid in gaps, kinds=kinds))
+    for pid in sorted(gaps - {r.plan_id for r in runs}):      # 의도 기록에는 없고 감사 기록에만 불일치가 남은 계획도 막는다(종류를 모르니 kinds는 빈 채로 둔다 — db_instance를 썼다고 안전하게 본다)
         runs.append(PreviousRun(pid, "(감사 기록)", "AUDIT_INCOMPLETE", audit_gap=True))
     if not runs:
         return runs
     known = {r.plan_id for r in runs}
     try:
-        tagged = [r for r in _list_run_kinds(cloud, sleep=sleep) if r.tags.get("provision-id") in known]
+        found, db_unknown = _list_run_kinds(cloud, sleep=sleep)
     except (CloudError, ClientError, BotoCoreError) as exc:
         note(f"이전 실행의 남은 자원 조회 실패({type(exc).__name__}) — 남아 있는지 확인하지 못했다")
         for run in runs:
             run.leftovers = [UNKNOWN_LEFT_OVER]
         return runs
+    tagged = [r for r in found if r.tags.get("provision-id") in known]
     for run in runs:
         run.leftovers = [r.id for r in tagged if r.tags.get("provision-id") == run.plan_id]
+        if db_unknown and (not run.kinds or "db_instance" in run.kinds):  # 종류를 모르면(의도 기록 없는 AUDIT_INCOMPLETE) 안전하게 "DB를 썼다"로 본다
+            run.leftovers.append(UNKNOWN_LEFT_OVER)                        # 이 계획은 DB를 썼는데 확인을 못했다 — fail-closed로 막는다(#58 D-048과 같은 원칙)
         for rid in run.created_ids:                                        # 태그가 빠진 자원도 기록한 ID로 찾는다(서버는 정리가 지우고, 그 밖의 종류는 수동 정리로 알린다)
             if rid in run.leftovers:
                 continue
@@ -487,15 +492,26 @@ def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: da
     return runs
 
 
-def _list_run_kinds(cloud: Any, *, sleep: Callable[[float], None], tries: int = LIST_TRIES) -> list[Any]:
-    for i in range(tries):
-        try:
-            return list(cloud.list_inventory(list(RUN_KINDS)))
-        except (CloudError, ClientError, BotoCoreError):
-            if i == tries - 1:
-                raise
-            sleep(2.0 * (i + 1))
-    raise AssertionError("unreachable")
+def _list_run_kinds(cloud: Any, *, sleep: Callable[[float], None], tries: int = LIST_TRIES) -> tuple[list[Any], bool]:
+    """RUN_KINDS를 종류별로 따로 조회한다(한 번에 묶어 물으면 db_instance 하나의 권한 공백이 전혀 무관한 이전 실행까지
+    전부 '확인 못함'으로 막아버린다 — #58 리뷰 R04와 같은 패턴). 돌려주는 값 = (찾은 자원, db_instance를 확인하지
+    못했는가). db_instance 말고 다른 종류가 끝내 안 되면 그대로 예외를 올린다(그건 격리해도 의미가 없다 — 어차피
+    그 종류를 쓴 계획인지 몰라도 결과 자체를 신뢰할 수 없다)."""
+    out: list[Any] = []
+    db_unknown = False
+    for kind in RUN_KINDS:
+        for i in range(tries):
+            try:
+                out.extend(cloud.list_inventory([kind]))
+                break
+            except (CloudError, ClientError, BotoCoreError):
+                if i < tries - 1:
+                    sleep(2.0 * (i + 1))
+                    continue
+                if kind != "db_instance":
+                    raise
+                db_unknown = True
+    return out, db_unknown
 
 
 def acknowledge_audit_gap(audit_path: Path, plan_id: str, clock: Callable[[], datetime], ask: Callable[[str], str] | None = None) -> int:
@@ -710,7 +726,9 @@ def _main(argv: list[str] | None, stack: contextlib.ExitStack) -> int:
                 failed = True
                 continue
             p_cloud = Boto3Cloud(p_aws.region, session=p_aws.session, role_permissions_boundary=boundary)
-            left, errors = sweep_run(p_cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic, created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)])
+            left, errors = sweep_run(p_cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic,
+                                     created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)],
+                                     plan_kinds=p.kinds or None)                   # 종류를 모르면(p.kinds가 비어 있으면) None으로 넘겨 sweep_run이 안전하게 "DB를 쓴다"로 본다
             audit.append("executed", resource_id=p.plan_id, code="cleanup_previous:left" if left else "cleanup_previous:clean", details={"left": list(left), "errors": list(errors)})
             manual = [i for i in left if i in p.untagged and not i.startswith("i-")]
             print(mask(f"계획 {p.plan_id}: 남은 자원 {', '.join(left) if left else '없음'}" + (f" · 오류 {', '.join(errors)}" if errors else "")))
