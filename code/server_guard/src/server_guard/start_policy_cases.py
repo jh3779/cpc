@@ -1,4 +1,4 @@
-"""시작용 IAM 정책(`docs/design/policies/IAM정책-시작용-v02.json`)의 **검증 사례표**(S0 B7)와 작은 로컬 판정기.
+"""시작용 IAM 정책(`docs/02_technical-design/policies/IAM정책-시작용-v02.json`)의 **검증 사례표**(S0 B7)와 작은 로컬 판정기.
 
 - 사례표(`CASES`): "허용돼야 할 것 / 막혀야 할 것(권한 상승 시도 포함)"을 한곳에 둔다. 같은 표를 두 군데서 쓴다 —
   ① 로컬 판정기(이 모듈의 `evaluate`)로 정책 JSON을 **오프라인에서** 대조(`tests/test_start_policy.py`)

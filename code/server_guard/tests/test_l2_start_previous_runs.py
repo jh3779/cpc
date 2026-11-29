@@ -371,3 +371,68 @@ def test_main_gives_the_shared_intent_log_the_audit_guard(cloud, tmp_path, monke
     except mod.StartCheckFailed:                                                                       # 가짜 점검은 보고서를 채우지 않아 합격하지 못한다 — 여기서는 넘겨진 기록만 본다
         pass
     assert seen and seen[0].claim_guard is not None
+
+
+# ---- 자동 리뷰 #77 3차: 전체 실행 잠금 ----
+def _hold_run_lock(path):
+    """다른 프로세스가 시작 실행 잠금을 쥐고 있는 상태를 만든다(동작 중인 첫 번째 실행). 잠금을 쥔 것을 확인한 뒤 돌려준다."""
+    import subprocess, sys, os
+    from pathlib import Path
+    code = ("import sys, time\nfrom server_guard.l2_start_check import acquire_run_lock\n"
+            "lock = acquire_run_lock(sys.argv[1])\nprint('held' if lock else 'busy', flush=True)\ntime.sleep(120)\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(mod.__file__).resolve().parents[1])}
+    proc = subprocess.Popen([sys.executable, "-c", code, str(path)], stdout=subprocess.PIPE, text=True, env=env)
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def _release(proc):
+    proc.terminate()
+    proc.wait(timeout=10)
+
+
+def test_the_run_lock_is_exclusive_and_released_when_the_holder_ends(tmp_path):
+    path = tmp_path / "l2_start_run.lock"
+    holder = _hold_run_lock(path)
+    try:
+        assert mod.acquire_run_lock(path) is None                                                    # 다른 프로세스가 쥐고 있다
+    finally:
+        _release(holder)
+    mine = mod.acquire_run_lock(path)                                                                # 프로세스가 끝나면(죽어도) 풀린다
+    assert mine is not None
+    assert mod.acquire_run_lock(path) is None                                                        # 같은 프로세스의 다른 시도도 막힌다(한 번에 한 실행)
+    mine.release()
+    again = mod.acquire_run_lock(path)
+    assert again is not None
+    again.release()
+
+
+def test_a_second_command_does_nothing_while_another_start_run_is_alive(cloud, tmp_path, monkeypatch, capsys):
+    """A가 `claim`만 저장한 직후(자원 의도 기록 전)에 B가 들어와도, B는 A를 중단된 실행으로 보고 복구·정리·새 생성을 하면 안 된다."""
+    _wire_main(monkeypatch, cloud, tmp_path)
+    _cleanup_prompts(monkeypatch)
+    results = tmp_path / "results"
+    log = FileIntentLog(results / f"{mod.INTENTS_STEM}.json")
+    assert log.claim("plan-start-check-202611290000-aaaa1111", 4) is None                          # A: 시작 등록만 하고 멈춤
+    before_file = (results / f"{mod.INTENTS_STEM}.json").read_text(encoding="utf-8")
+    before_cloud = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
+    holder = _hold_run_lock(results / "l2_start_run.lock")
+    try:
+        for argv in (["--approve"], ["--approve", "--cleanup-previous"]):
+            assert mod.main(argv) == 2
+            assert "다른 시작 실행이 진행 중" in capsys.readouterr().out
+    finally:
+        _release(holder)
+    assert (results / f"{mod.INTENTS_STEM}.json").read_text(encoding="utf-8") == before_file       # A의 시작 등록을 끝내지(`finished`) 않았다
+    assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before_cloud               # 새로 만들지도 지우지도 않았다
+    assert not (results / "l2_start_audit.jsonl").exists() or "resumed" not in (results / "l2_start_audit.jsonl").read_text(encoding="utf-8")   # 복구 기록도 남기지 않았다
+
+
+def test_the_run_lock_is_released_when_main_ends_so_the_next_command_can_run(cloud, tmp_path, monkeypatch):
+    _wire_main(monkeypatch, cloud, tmp_path)
+    _cleanup_prompts(monkeypatch)
+    results = tmp_path / "results"
+    assert mod.main(["--approve", "--cleanup-previous"]) == 0                                       # 정리할 것이 없어 정상 종료
+    after = mod.acquire_run_lock(results / "l2_start_run.lock")                                     # main이 끝났으니 잠금이 풀려 있다
+    assert after is not None
+    after.release()

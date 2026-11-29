@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -29,6 +30,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from botocore.exceptions import BotoCoreError, ClientError
+
+try:
+    import fcntl
+except ImportError:                                              # Windows 등: 실행 잠금을 쓸 수 없다(시작 시험은 파일 잠금이 있는 환경에서만 한다)
+    fcntl = None  # type: ignore[assignment]
 
 from .audit import AuditLog, AuditLogCorrupt, FileAuditLog
 from .aws_session import (ENV_START_BOUNDARY, SESSION_TAG_KEY, ChangeNotConfirmed, SessionConfigError, create_session, require_change_confirmation, result_suffix,
@@ -366,7 +372,7 @@ def report_markdown(rep: StartCheckReport, *, region: str, started: datetime) ->
         out += ["## 수동 정리 안내(이번 실행의 자원)", "",
                 f"- 이번 계획 ID: `{rep.plan_id}` — 태그 `provision-id`가 이 값인 자원만 지운다(다른 자원은 건드리지 않는다).",
                 f"- 만든 자원: {mask(', '.join(rep.created)) if rep.created else '(기록 없음 — 위 태그로 찾는다)'}",
-                "- 지우는 순서와 명령은 `docs/process/guides/시작-시험-실행-가이드-20261127.md` 6절을 따른다(서버 → 디스크 → 프로파일 → 역할 → 보안 그룹).", ""]
+                "- 지우는 순서와 명령은 `docs/05_execution/guides/시작-시험-실행-가이드-20261127.md` 6절을 따른다(서버 → 디스크 → 프로파일 → 역할 → 보안 그룹).", ""]
     out += ["## 타임라인", "", "```", *rep.log, "```", "",
             "## 한계", "",
             "- 세션 시작 API 성공은 Session Manager가 에이전트 연결을 승인했다는 뜻이다. 터미널 입출력은 `session-manager-plugin`이 있을 때만 추가로 확인한다.",
@@ -499,6 +505,36 @@ def acknowledge_audit_gap(audit_path: Path, plan_id: str, clock: Callable[[], da
     return 0
 
 
+class RunLock:
+    """리전(결과 접미어)별 **전체 실행 잠금**의 손잡이. 프로세스가 끝나면(죽어도) 운영체제가 잠금을 풀어 준다."""
+
+    def __init__(self, fd: int, path: Path) -> None:
+        self.fd, self.path = fd, path
+
+    def release(self) -> None:
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)                                # 닫으면 잠금이 풀린다
+            finally:
+                self.fd = -1
+
+
+def acquire_run_lock(path: str | os.PathLike[str]) -> RunLock | None:
+    """시작 실행 전체를 감싸는 배타 잠금을 **기다리지 않고** 잡는다. 이미 다른 실행이 잡고 있으면 None. 정상 배포는 `claim`·`record`에서만 의도 기록을 짧게 잠그므로, 이 잠금이 없으면
+    두 번째 명령이 **아직 동작 중인 첫 번째 실행**을 '중단된 이전 실행'으로 보고 복구·정리할 수 있다(자동 리뷰 #77 3차). 잡은 쪽은 이전 실행 점검부터 새 계획·이전 자원 정리가 끝날 때까지 쥔다."""
+    if fcntl is None:
+        raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 시작 실행을 할 수 없다")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    os.ftruncate(fd, 0)
+    os.write(fd, f"pid={os.getpid()}\n".encode())                # 누가 쥐었는지 사람이 볼 수 있게(잠금 자체는 flock이 판단한다)
+    return RunLock(fd, Path(path))
+
+
 def _audit_gap_guard(audit_path: Path, clock: Callable[[], datetime]) -> Callable[[], str | None]:
     """새 계획의 시작 등록(`claim`)이 **공유 의도 기록의 배타 잠금 안에서** 감사 기록의 끝나지 않은 복구·확정을 **최신 파일로 다시** 보게 한다 — 시작 때 한 번 본 뒤 다른 프로세스가 `resume:started`를
     남기고 의도 기록을 끝낸 채 죽으면, 메모리의 낡은 감사 기록과 완료된 의도 기록만으로는 이 틈을 놓친다(자동 리뷰 #77 2차). 읽지 못하면 모른다 → 막는다."""
@@ -528,6 +564,11 @@ def previous_runs_message(blocking: list[PreviousRun]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    with contextlib.ExitStack() as stack:                        # 실행 잠금은 어떤 경로로 끝나도(반환·예외) 풀린다
+        return _main(argv, stack)
+
+
+def _main(argv: list[str] | None, stack: contextlib.ExitStack) -> int:
     ap = argparse.ArgumentParser(description="L2 C4 — 실제 AWS SSM 접속 1회(시작용 역할, 소유자 승인 뒤에만)")
     ap.add_argument("--dry-run", action="store_true", help="AWS에 연결하지 않고 계획·승인 요청문·점검표만 보인다")
     ap.add_argument("--approve", action="store_true", help="시작 시험 승인 표시(SERVER_GUARD_ALLOW_START_AWS=1과 같다)")
@@ -561,7 +602,7 @@ def main(argv: list[str] | None = None) -> int:
           f"시작용 역할 {'있음' if config.role_arn else '없음'} · MFA {'있음' if config.mfa_serial else '없음'} · 계정 {'있음' if config.expected_account else '없음'} · "
           f"리전 {config.region} · 권한 경계 {'있음' if boundary else '없음'} · 승인 표시 {'있음' if (args.approve or os.environ.get('SERVER_GUARD_ALLOW_START_AWS') == '1') else '없음'}")
     if args.dry_run:
-        print("\n--dry-run: AWS에 연결하지 않았다. 위 점검표에서 '없음'을 채운 뒤 --dry-run 없이 실행한다(docs/process/guides/시작-시험-실행-가이드-20261127.md).")
+        print("\n--dry-run: AWS에 연결하지 않았다. 위 점검표에서 '없음'을 채운 뒤 --dry-run 없이 실행한다(docs/05_execution/guides/시작-시험-실행-가이드-20261127.md).")
         return 0
     if not boundary:
         print(f"{ENV_START_BOUNDARY}(권한 경계 정책 ARN)가 필요하다 — 시작용 정책은 권한 경계 없는 역할 생성을 거부한다. 실행하지 않았다.")
@@ -593,6 +634,12 @@ def main(argv: list[str] | None = None) -> int:
             print(mask(f"사전 점검에 실패해 아무것도 만들지 않았다: {type(exc).__name__} {exc}"))
             return 2
     out_dir.mkdir(exist_ok=True)
+    lock = acquire_run_lock(out_dir / f"l2_start_run{suffix}.lock")      # 이전 실행 점검부터 끝까지 쥔다 — 다른 시작 실행이 동작 중이면 복구·정리·새 생성을 하지 않는다(자동 리뷰 #77 3차)
+    if lock is None:
+        print(mask("다른 시작 실행이 진행 중이라 아무것도 하지 않았다(이전 실행 복구·정리·새 서버 생성 모두 보류) — 그 실행이 끝난 뒤 다시 실행한다. "
+                   f"잠금 파일: {out_dir.name}/l2_start_run{suffix}.lock"))
+        return 2
+    stack.callback(lock.release)
     try:                                                         # 감사 기록은 **한 건씩 바로 디스크에**(강제 종료돼도 남는다 — 실행이 끝날 때 한 번에 쓰던 이전 방식은 죽으면 사라졌다). 계획 단계의 기록도 옮겨 적는다
         audit: AuditLog = FileAuditLog(out_dir / f"l2_start_audit{suffix}.jsonl", clock)
         for e in plan_audit.entries:
