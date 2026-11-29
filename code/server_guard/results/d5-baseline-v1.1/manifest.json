@@ -36,8 +36,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 17012,
-      "sha256": "21c043c39be2c8b8e8b1ea6ba8fd68a4fc5a1c490a382006cc9e3049359f4dcf",
+      "bytes": 18984,
+      "sha256": "51dadba7295728107964e8be2cfaeb791f7624f2c1d6be8b4a352f2826ee7372",
       "source": "SUB-02 documentation; SUB-03 pinned replay result updated 2026-11-28; RV-06 review draft 2026-11-29"
     },
     {
@@ -346,6 +346,49 @@
     "owner_approval_recorded_date": "2026-11-29",
     "owner_approval_url": "https://github.com/jh3779/server-guard/pull/75#issuecomment-7247798555",
     "pre_execution_approval_status": "unconfirmed in repository records",
-    "pr_review_approval_status": "final approval pending"
+    "pr_review_approval_status": "final approval pending",
+    "historical_alias_review": {
+      "source_candidate": "8e18bccc15cfb45683e9a9e3f53c492529422a4b",
+      "historical_rows": 213,
+      "scored_rows": 163,
+      "unevaluated_rows": 44,
+      "qualitative_rows": 6,
+      "matched_by_condition": {
+        "T1": 120,
+        "T2": 122,
+        "T3": 123
+      },
+      "recorded_matched": {
+        "v1.0": 121,
+        "v1.1": 123
+      },
+      "reply_changes": {
+        "T1_to_T2": [
+          "H11 Direct",
+          "H11 Hybrid"
+        ],
+        "T2_to_T3": [
+          "G02 Hybrid"
+        ],
+        "v1.0_to_v1.1": [
+          "H11 Direct",
+          "H11 Hybrid"
+        ]
+      },
+      "cases": [
+        "G02",
+        "A06",
+        "A13"
+      ],
+      "evidence_files": [
+        "historical/기존-루나-혼합.json",
+        "historical/재채점-v10.json",
+        "historical/재채점-v11.json",
+        "historical/통합-검증.json",
+        "D5-시험데이터-v01-20261128.json"
+      ],
+      "follow_up_proposal_url": "https://github.com/jh3779/server-guard/issues/65#issuecomment-7256960430",
+      "follow_up_status": "team consensus pending"
+    }
   }
 }

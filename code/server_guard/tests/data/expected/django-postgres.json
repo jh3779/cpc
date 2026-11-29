@@ -1,0 +1,12 @@
+{
+  "kind": "web_app",
+  "runtime": "python",
+  "framework": "django",
+  "entry": "manage.py",
+  "port": "unknown",
+  "needs": {
+    "db": "sql",
+    "db_engine": "postgres",
+    "storage": "unknown"
+  }
+}

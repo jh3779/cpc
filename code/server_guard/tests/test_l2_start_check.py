@@ -407,7 +407,7 @@ def test_every_iam_and_ec2_read_of_a_whole_run_including_the_preflight_is_allowe
     from server_guard.start_policy_cases import Case, evaluate
     from botocore.exceptions import ClientError as CE
     from server_guard.port import CloudError
-    policy = json.loads((Path(__file__).resolve().parents[3] / "docs/design/policies/IAM정책-시작용-v02.json").read_text(encoding="utf-8"))
+    policy = json.loads((Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/IAM정책-시작용-v02.json").read_text(encoding="utf-8"))
     seen: set[str] = set()
 
     def record(model, **kw):
