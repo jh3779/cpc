@@ -428,6 +428,18 @@ def test_a_start_session_passes_the_plan_id_as_the_only_session_tag():
     assert "TransitiveTagKeys" not in sts.calls[0]                                              # 다른 역할로 이어지지 않는다
 
 
+def test_the_public_start_session_entry_point_requires_a_plan_id_and_sends_it_as_the_session_tag():
+    """공용 진입점이 계획 ID 없이 세션을 만들면 v03이 보안 그룹 규칙 변경·삭제를 거부해 잔여물이 남는다(자동 리뷰 #78)."""
+    from server_guard.aws_session import ENV_START_ROLE_ARN, start_session_from_env
+    env = {ENV_START_ROLE_ARN: START_ROLE, "SERVER_GUARD_MFA_SERIAL": MFA, "SERVER_GUARD_ACCOUNT_ID": ACCT, "SERVER_GUARD_REGION": "ap-southeast-2",
+           "SERVER_GUARD_ALLOW_START_AWS": "1"}
+    with pytest.raises(TypeError):
+        start_session_from_env(env=env)                                                              # 계획 ID가 없으면 만들 수 없다
+    sts = FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
+    start_session_from_env(plan_id=PLAN_ID, env=env, sts=sts, token_provider=Prompt())
+    assert sts.calls[0]["Tags"] == [{"Key": "provision-id", "Value": PLAN_ID}]
+
+
 def test_without_session_tags_no_tags_are_sent_so_existing_sessions_are_unchanged():
     sts = FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
     create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=Prompt(), allow_real_calls=True, purpose="start")

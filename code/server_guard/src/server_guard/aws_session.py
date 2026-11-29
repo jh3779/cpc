@@ -256,10 +256,12 @@ def start_config_from_env(env: Mapping[str, str] | None = None, *, region: str |
     return SessionConfig(region=base.region, profile=base.profile, role_arn=role, mfa_serial=base.mfa_serial, expected_account=base.expected_account)
 
 
-def start_session_from_env(*, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
+def start_session_from_env(*, plan_id: str, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
                            env: Mapping[str, str] | None = None) -> AwsSession:
-    """시작 시험(`l2_start_check`)의 진입점: **시작용 역할**과 **시작 시험의 별도 승인 표시**(`SERVER_GUARD_ALLOW_START_AWS`)로 세션을 만든다."""
-    return create_session(start_config_from_env(env, region=region), token_provider=token_provider, sts=sts, env=env, purpose="start")
+    """시작 시험(`l2_start_check`)의 진입점: **시작용 역할**과 **시작 시험의 별도 승인 표시**(`SERVER_GUARD_ALLOW_START_AWS`)로 세션을 만든다.
+    **`plan_id`(승인한 계획 ID)가 필수다** — 시작용 정책 v03은 세션 태그(`provision-id`)가 없으면 보안 그룹 규칙 변경·종료·삭제를 거부하므로, 태그 없는 세션은 보안 그룹만 만들고 실패해 잔여물을 남긴다(자동 리뷰 #78)."""
+    return create_session(start_config_from_env(env, region=region), token_provider=token_provider, sts=sts, env=env, purpose="start",
+                          session_tags={SESSION_TAG_KEY: plan_id})
 
 
 def session_from_env(*, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None) -> AwsSession:
