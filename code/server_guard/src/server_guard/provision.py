@@ -662,6 +662,15 @@ class CreateIntentLog:
         """배포가 **확정됐다**(모든 자원이 확인·판정됐거나 확실히 만들어지지 않았다). 이 전까지 시작한 배포는 "진행 중"이라 새 배포를 막는다."""
         self._set(plan_id, -1, "finished")
 
+    def release(self, plan_id: str) -> bool:
+        """시작 등록(`begin`)만 있고 **자원 의도를 하나도 적지 않은** 계획의 등록을 **취소**한다(아무것도 만들지 않았다 → 같은 계획·같은 승인으로 다시 시도할 수 있다). 자원 기록이 하나라도 있으면
+        취소하지 않고 False를 돌려준다(생성이 시작됐을 수 있다). 상한 재검사가 일시적 조회 실패(`HOLD`)나 상한 초과(`DENY`)로 멈출 때 쓴다 — `finish`는 계획을 '이미 시작함'으로 남겨 재시도를 막는다."""
+        mine = [e for e in self.entries if e["plan_id"] == plan_id]
+        if not mine or any(e["index"] != -1 or e["phase"] != "begin" for e in mine):
+            return False
+        self.entries[:] = [e for e in self.entries if e["plan_id"] != plan_id]
+        return True
+
     @contextlib.contextmanager
     def exclusive(self) -> Iterator[None]:
         """이 안에서는 **다른 실행이 이 기록을 바꾸지 못한다**(복구가 클라우드를 읽고 결과를 적는 동안 사람의 미생성 확정·새 배포 시작이 끼어들지 못하게). 메모리 기록은 하나의 실행만 쓰므로 아무 일도 하지 않는다."""
@@ -821,6 +830,14 @@ class FileIntentLog(CreateIntentLog):
 
     def finish(self, plan_id: str) -> None:
         self._mutating(super().finish, plan_id)
+
+    def release(self, plan_id: str) -> bool:
+        with self._locked(True):
+            self._load()
+            changed = super().release(plan_id)
+            if changed:
+                self._write()
+            return changed
 
     def confirm_pending_failed(self, plan_id: str, confirmed_by: str, confirmed_at: str) -> list[int]:
         with self._locked(True):                                                # 최신 기록 읽기 → 지금도 `intent`인 것만 확정 → 계획 종료 판단 → 저장을 **하나의 배타 잠금**으로
@@ -1119,7 +1136,7 @@ def execute_provision(
             return ProvisionResult("HELD", d, [], held)
         recheck = _quota_decision(cloud, plan, policy)                          # 시작 등록으로 "끝나지 않은 다른 배포"가 없음이 확정된 지금 상한을 다시 본다(게이트 때의 목록은 그 사이 끝난 배포의 자원을 몰랐을 수 있다)
         if recheck is not None:
-            intents.finish(plan.plan_id)                                        # 아무것도 만들지 않았다 → 방금 등록한 시작이 다른 배포를 막지 않게 끝낸다(승인은 쓰지 않았지만 이 계획은 이미 시작한 것으로 남으니 새 계획·새 승인으로 다시 한다)
+            intents.release(plan.plan_id)                                       # 아무것도 만들지 않았다 → 방금 한 시작 등록을 **취소**한다(다른 배포를 막지 않고, 승인도 쓰지 않았으니 같은 계획·승인으로 다시 시도할 수 있다 — 자동 리뷰 #85)
             _audit_gate_decision(audit, recheck, approval, plan.plan_id)
             return ProvisionResult("DENIED" if recheck.verdict is Verdict.DENY else "HELD", recheck)
     ledger.spent.add(approval.request_id)

@@ -979,6 +979,45 @@ def test_a_cap_check_made_stale_by_another_deployment_finishing_is_checked_again
     assert second.status == "DENIED" and second.decision.code == "quota_exceeded", (second.status, second.decision)
     assert _made(world) == ["instance", "log_group"]
     assert not any(e["phase"] in ("begin", "intent", "created") for e in json.loads(path.read_text(encoding="utf-8")))       # 거부된 둘째의 시작 등록이 다른 배포를 영영 막지 않는다
+    assert not _file_log(path).has(dep_b.plan.plan_id)                                                                       # 등록이 취소돼 같은 계획·같은 승인으로 다시 시도할 수 있다
+
+
+def test_a_transient_listing_failure_on_the_recheck_can_be_retried_with_the_same_plan_and_approval(world: World, tmp_path):
+    """자동 리뷰 #85: 첫 상한 조회·claim은 성공하고 재검사 조회만 일시 실패해 `HELD`를 받았는데, 같은 계획이 `already_started`로 영영 막히던 문제."""
+    from server_guard.port import CloudUnavailable
+    path = tmp_path / "intents.json"
+    dep, appr = _prepared(world, "aaaa1111")
+    policy = ProvisionPolicy(max_in_scope=2)
+
+    class FlakySecondListing:
+        def __init__(self, cloud):
+            self.cloud, self.calls = cloud, 0
+
+        def __getattr__(self, name):
+            return getattr(self.cloud, name)
+
+        def list_inventory(self, *a, **k):
+            self.calls += 1
+            if self.calls == 2:                                                              # 게이트의 조회(1)는 성공, 시작 등록 뒤 재검사의 조회(2)만 실패
+                raise CloudUnavailable("transient")
+            return self.cloud.list_inventory(*a, **k)
+    flaky = FlakySecondListing(world.cloud)
+    first = run_deployment(dep, cloud=flaky, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, now=world.clock.now(),
+                           policy_version=world.policy_version, approvers=world.approvers, policy=policy, intents=_file_log(path), clock=world.clock.now)
+    assert first.status == "HELD" and first.decision.code == "collection_failed" and _made(world) == []
+    second = run_deployment(dep, cloud=world.cloud, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, now=world.clock.now(),
+                            policy_version=world.policy_version, approvers=world.approvers, policy=policy, intents=_file_log(path), clock=world.clock.now)
+    assert second.status == "CREATED"                                                        # 같은 계획·같은 승인으로 다시 해서 만들어졌다(승인은 쓰지 않았다)
+
+
+def test_release_only_cancels_a_registration_that_has_not_started_creating(world: World, tmp_path):
+    path = tmp_path / "intents.json"
+    log = _file_log(path)
+    assert log.claim("plan-a", 2) is None and log.release("plan-a") is True and not log.has("plan-a")
+    assert log.release("plan-a") is False                                                    # 없는 계획
+    dep, appr = _prepared(world, "bbbb2222")
+    assert _run(world, dep, appr, world.cloud, log).status == "CREATED"
+    assert log.release(dep.plan.plan_id) is False                                            # 끝난(생성한) 계획의 기록은 취소하지 않는다
 
 
 def test_a_finished_deployment_no_longer_blocks_a_different_plan(world: World, tmp_path):
