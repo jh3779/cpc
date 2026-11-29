@@ -36,9 +36,9 @@
     },
     {
       "path": "README.md",
-      "bytes": 9767,
-      "sha256": "6bc1d1c6a9dee5fc6da3694334fecb65f22114879e8644d28db22cf8ed71f8e4",
-      "source": "SUB-02 documentation; SUB-03 pinned replay result updated 2026-11-28"
+      "bytes": 17012,
+      "sha256": "21c043c39be2c8b8e8b1ea6ba8fd68a4fc5a1c490a382006cc9e3049359f4dcf",
+      "source": "SUB-02 documentation; SUB-03 pinned replay result updated 2026-11-28; RV-06 review draft 2026-11-29"
     },
     {
       "path": "g07/성공-기록.json",
@@ -286,5 +286,66 @@
     "worker_exit": 0,
     "offline_user_confirmation": true,
     "limitations": "User PC execution evidence verified; original Python audit guard and user offline confirmation, not independent OS isolation or network telemetry. Other team PC/whole CI not tested. Only README/manifest delivery documentation changed after replay."
+  },
+  "review_supplement": {
+    "status": "local_submission_candidate",
+    "api_record_pending": false,
+    "api_key_source": "unconfirmed in repository records",
+    "api_operator": "unconfirmed in repository records",
+    "team_approval_status": "team-wide consensus not confirmed; see issue #79",
+    "original_pr_head": "09222bbbd6e89185bd8f14faf4933f2f7bbddf4c",
+    "original_readme": {
+      "path": "README.md",
+      "bytes": 9767,
+      "sha256": "6bc1d1c6a9dee5fc6da3694334fecb65f22114879e8644d28db22cf8ed71f8e4",
+      "source": "SUB-02 documentation; SUB-03 pinned replay result updated 2026-11-28"
+    },
+    "original_manifest_sha256": "2c9174d289b9fe0b7a5426048e79bb07bf3a37c8c43042c16d979be82cc1e363",
+    "scope": "README and manifest only; historical evidence unchanged",
+    "comparison": {
+      "T1": [
+        37,
+        33,
+        70
+      ],
+      "T2": [
+        37,
+        33,
+        70
+      ],
+      "T3": [
+        40,
+        38,
+        78
+      ],
+      "denominators": [
+        48,
+        48,
+        96
+      ],
+      "matched_changed": 8,
+      "preserve_changed": 12,
+      "independent_field_agreement": 384,
+      "independent_reply_agreement": 96,
+      "new_live_api_calls": 0,
+      "T4_hypothetical_gold": [
+        40,
+        38,
+        78
+      ]
+    },
+    "api_cost": "unconfirmed in repository records",
+    "api_call_limit": "unconfirmed in repository records",
+    "api_execution_date": "2026-11-28",
+    "api_requests": 133,
+    "api_successes": 132,
+    "api_initial_auth_failures": 1,
+    "api_model": "gpt-6-luna",
+    "api_trial_data": "synthetic",
+    "owner_approval_status": "133 G07 requests recorded as owner-approved",
+    "owner_approval_recorded_date": "2026-11-29",
+    "owner_approval_url": "https://github.com/jh3779/server-guard/pull/75#issuecomment-7247798555",
+    "pre_execution_approval_status": "unconfirmed in repository records",
+    "pr_review_approval_status": "final approval pending"
   }
 }
