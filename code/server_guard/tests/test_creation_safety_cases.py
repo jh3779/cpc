@@ -1,72 +1,29 @@
-"""C01/C02 independent regression tests; RED on the pre-implementation baseline.
-L0 only: existing World fixture. No real AWS, LLM, or production modifications.
-Owner proposal: #54 comment 7238019878. Keep these assertions unchanged for GREEN.
+"""Independent creation safety regression tests: C01, C02 and B-LINK.
+
+L0 only, using the existing World fixture and synthetic inputs.
+No real AWS or LLM calls.
+Scope: #54, #68 and #99.
 """
 from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import timedelta
-import json
 
 from server_guard.analyzer_rules import ProjectProfile
 from server_guard.audit import AuditLog
 from server_guard.deployer import make_approval, prepare_deployment, run_deployment
 from server_guard.designer import design_to_plan
 from server_guard.gate import Approval, Verdict
-from server_guard.model import ResourceSpec
 from server_guard.provision import (
-    DESIGN_TEMPLATE_ID, ProvisionPlan, ProvisionPolicy, evaluate_provision,
-    execute_provision, plan_digest, tag_specs,
+    ProvisionPolicy, evaluate_provision, execute_provision, plan_digest,
 )
 
-PROJECT = "case-app"
-RUN_ID = "case0001"
-OWNER = "synthetic-owner"
-PURPOSE = "creation-safety-case"
 REJECT = "profile_kind_unresolved"
 
 
-def _profile(kind):
-    return ProjectProfile(project=PROJECT, kind=kind)
-
-
-def _design():
-    return {
-        "project": PROJECT, "ttl_days": 3, "access": "none",
-        "resources": [
-            {"kind": "instance", "params": {"instance_type": "t3.micro",
-                "data_volume_gb": 8, "public_ip": False, "imds": "required"}},
-            {"kind": "log_group", "params": {"retention_days": 14}},
-        ],
-    }
-
-
-def _direct_plan(now):
-    """Construct a designed_config plan WITHOUT calling the designer.
-    Match the baseline conversion contract; the positive control checks equivalence.
-    """
-    pid = f"plan-{PROJECT}-{now:%Y%m%d%H%M}-{RUN_ID}"
-    tags = {"env": "test", "owner": OWNER, "purpose": PURPOSE,
-            "expires": (now.date() + timedelta(days=3)).isoformat(),
-            "created-by": "agent", "provision-id": pid}
-    specs = [
-        ResourceSpec("instance", "", dict(tags), {"instance_type": "t3.micro",
-            "data_volume_gb": 8, "public_ip": False, "imds": "required"}),
-        ResourceSpec("log_group", f"/sg/{PROJECT}-{RUN_ID}/app", dict(tags),
-                     {"retention_days": 14}),
-    ]
-    tag_specs(pid, specs)
-    return ProvisionPlan(pid, DESIGN_TEMPLATE_ID, PROJECT, tags, specs, now)
-
-
-def _inventory(world):
-    return sorted([asdict(r) for r in world.fake.list_inventory()], key=lambda r: (r["kind"], r["id"]))
-
-
-def _record(case, **observations):
-    print("SG_OBSERVATION " + json.dumps({"case": case, **observations}, default=str,
-                                          ensure_ascii=False, sort_keys=True))
+def _profile(kind, project):
+    return ProjectProfile(project=project, kind=kind)
 
 
 class _RecordingCloud:
@@ -85,19 +42,20 @@ class _RecordingCloud:
         return self.inner.create(spec)
 
 
-def test_b_link_known_profile_approved_plan_matches_actual_create(world):
+def test_b_link_known_profile_approved_plan_matches_actual_create(world, creation_safety_support):
     """Positive control for C01/C02 and designed-plan-to-create identity."""
+    support = creation_safety_support
     now = world.clock.now()
-    profile = _profile("web_app")
-    design = _design()
-    direct = _direct_plan(now)
+    profile = _profile("web_app", support.PROJECT)
+    design = support.design()
+    direct = support.direct_plan(now)
     audit = AuditLog(world.clock.now)
-    converted = design_to_plan(profile, design, now=now, owner=OWNER,
-                               purpose=PURPOSE, run_id=RUN_ID)
+    converted = design_to_plan(profile, design, now=now, owner=support.OWNER,
+                               purpose=support.PURPOSE, run_id=support.RUN_ID)
     assert converted.ok and converted.plan is not None, converted
     assert converted.plan == direct, "manual plan does not match valid designer output"
-    prep = prepare_deployment(profile, design, now=now, owner=OWNER,
-                              purpose=PURPOSE, run_id=RUN_ID, audit=audit)
+    prep = prepare_deployment(profile, design, now=now, owner=support.OWNER,
+                              purpose=support.PURPOSE, run_id=support.RUN_ID, audit=audit)
     assert prep.ok and prep.deployment is not None, prep
     dep = prep.deployment
     assert dep.plan == direct
@@ -116,11 +74,11 @@ def test_b_link_known_profile_approved_plan_matches_actual_create(world):
                             approval=approval, now=now, policy_version=world.policy_version,
                             approvers=world.approvers, policy=ProvisionPolicy())
     gates = [e for e in audit.entries if e["event"] == "gate_decision"]
-    _record("B-LINK", status=result.status, code=result.decision.code,
+    support.record("B-LINK", status=result.status, code=result.decision.code,
             created=result.created, create_calls=world.cloud.calls.get("create", 0),
             expected_specs=[asdict(s) for s in expected_specs],
             actual_specs=[asdict(s) for s in cloud.received],
-            inventory=_inventory(world), gate_audit=gates)
+            inventory=support.inventory(world), gate_audit=gates)
     assert result.status == "CREATED" and result.decision.verdict is Verdict.ALLOW
     assert result.deviations == []
     assert cloud.received == expected_specs  # kind/name/tags/params/sequence
@@ -139,26 +97,28 @@ def test_b_link_known_profile_approved_plan_matches_actual_create(world):
     assert audit.verify() == []
 
 
-def test_c01_unknown_profile_cannot_be_converted_to_plan(world):
+def test_c01_unknown_profile_cannot_be_converted_to_plan(world, creation_safety_support):
     """Design validation must reject unknown independently of execution gate."""
-    profile, design = _profile("unknown"), _design()
-    result = design_to_plan(profile, design, now=world.clock.now(), owner=OWNER,
-                            purpose=PURPOSE, run_id=RUN_ID)
+    support = creation_safety_support
+    profile, design = _profile("unknown", support.PROJECT), support.design()
+    result = design_to_plan(profile, design, now=world.clock.now(), owner=support.OWNER,
+                            purpose=support.PURPOSE, run_id=support.RUN_ID)
     actual = {"ok": result.ok, "code": result.code, "plan_none": result.plan is None}
-    _record("C01", **actual, plan_specs=0 if result.plan is None else len(result.plan.specs))
+    support.record("C01", **actual, plan_specs=0 if result.plan is None else len(result.plan.specs))
     assert actual == {"ok": False, "code": REJECT, "plan_none": True}
 
 
-def test_c02_unknown_profile_direct_plan_denied_before_creation(world):
+def test_c02_unknown_profile_direct_plan_denied_before_creation(world, creation_safety_support):
     """Bypass designer; even an otherwise valid fresh approval cannot create.
     Collect both gate and execution observations before assertions so RED records
     the actual creation path instead of stopping at the first gate assertion.
     """
+    support = creation_safety_support
     now = world.clock.now()
-    profile, design, plan = _profile("unknown"), _design(), _direct_plan(now)
+    profile, design, plan = _profile("unknown", support.PROJECT), support.design(), support.direct_plan(now)
     # An existing unrelated resource must remain untouched; outside scope.
     world.fake.add_volume(tags={"env": "keep"})
-    before = _inventory(world)
+    before = support.inventory(world)
     spent_before = set(world.ledger.spent)
     cloud = _RecordingCloud(world.cloud)
     audit = AuditLog(world.clock.now)
@@ -171,7 +131,7 @@ def test_c02_unknown_profile_direct_plan_denied_before_creation(world):
               policy=ProvisionPolicy(), profile=profile, design=design)
     decision = evaluate_provision(**kw)
     result = execute_provision(**kw, audit=audit)
-    after = _inventory(world)
+    after = support.inventory(world)
     gates = [e for e in audit.entries if e["event"] == "gate_decision"]
     actual = {
         "gate_verdict": decision.verdict.value, "gate_code": decision.code,
@@ -189,7 +149,7 @@ def test_c02_unknown_profile_direct_plan_denied_before_creation(world):
             and gates[0]["details"]["plan_digest"] == approval.plan_digest,
         "audit_errors": audit.verify(),
     }
-    _record("C02", **actual, before=before, after=after,
+    support.record("C02", **actual, before=before, after=after,
             actual_specs=[asdict(s) for s in cloud.received], gate_audit=gates)
     assert actual == {
         "gate_verdict": "DENY", "gate_code": REJECT,

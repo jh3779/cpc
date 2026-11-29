@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import timedelta
+import json
 
 import pytest
 
@@ -9,6 +11,8 @@ from server_guard.clock import SimClock
 from server_guard.executor import IntentLog
 from server_guard.fake_cloud import FakeCloud
 from server_guard.gate import Approval, Ledger
+from server_guard.model import ResourceSpec
+from server_guard.provision import DESIGN_TEMPLATE_ID, ProvisionPlan, tag_specs
 from server_guard.wrappers import FaultInjectingCloud, Policy, PolicyEnforcedCloud
 
 MANIFEST = {"rows": 1000, "checksum": "abc123"}
@@ -62,3 +66,55 @@ def world() -> World:
 @pytest.fixture
 def v01_world() -> World:
     return World(Policy.v01())
+
+class _CreationSafetySupport:
+    """Inputs and observation helpers for the creation safety tests."""
+
+    PROJECT = "case-app"
+    RUN_ID = "case0001"
+    OWNER = "synthetic-owner"
+    PURPOSE = "creation-safety-case"
+
+    def design(self):
+        return {
+            "project": self.PROJECT, "ttl_days": 3, "access": "none",
+            "resources": [
+                {"kind": "instance", "params": {"instance_type": "t3.micro",
+                    "data_volume_gb": 8, "public_ip": False, "imds": "required"}},
+                {"kind": "log_group", "params": {"retention_days": 14}},
+            ],
+        }
+
+
+    def direct_plan(self, now):
+        """Construct a designed_config plan WITHOUT calling the designer.
+        Match the baseline conversion contract; the positive control checks equivalence.
+        """
+        pid = f"plan-{self.PROJECT}-{now:%Y%m%d%H%M}-{self.RUN_ID}"
+        tags = {"env": "test", "owner": self.OWNER, "purpose": self.PURPOSE,
+                "expires": (now.date() + timedelta(days=3)).isoformat(),
+                "created-by": "agent", "provision-id": pid}
+        specs = [
+            ResourceSpec("instance", "", dict(tags), {"instance_type": "t3.micro",
+                "data_volume_gb": 8, "public_ip": False, "imds": "required"}),
+            ResourceSpec("log_group", f"/sg/{self.PROJECT}-{self.RUN_ID}/app", dict(tags),
+                         {"retention_days": 14}),
+        ]
+        tag_specs(pid, specs)
+        return ProvisionPlan(pid, DESIGN_TEMPLATE_ID, self.PROJECT, tags, specs, now)
+
+
+    @staticmethod
+    def inventory(world):
+        return sorted([asdict(r) for r in world.fake.list_inventory()], key=lambda r: (r["kind"], r["id"]))
+
+
+    @staticmethod
+    def record(case, **observations):
+        print("SG_OBSERVATION " + json.dumps({"case": case, **observations}, default=str,
+                                              ensure_ascii=False, sort_keys=True))
+
+
+@pytest.fixture
+def creation_safety_support() -> _CreationSafetySupport:
+    return _CreationSafetySupport()

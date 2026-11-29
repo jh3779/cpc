@@ -1,8 +1,9 @@
-"""C07: approval binds the actual project kind; L0 only.
-Separate from frozen C01/C02/B-LINK RED file. Owner proposal #54.
+"""C07: verify that approval binds the actual project kind.
+
+Synthetic inputs, L0 only.
+Scope: #54, #68 and #99.
 """
 from dataclasses import asdict, replace
-from copy import deepcopy
 import json
 
 from server_guard.analyzer_rules import ProjectProfile
@@ -12,7 +13,8 @@ from server_guard.gate import Verdict
 from server_guard.provision import evaluate_provision, plan_digest, ProvisionPolicy
 
 
-def test_c07_changed_approved_profile_kind_denied_before_create(world):
+def test_c07_changed_approved_profile_kind_denied_before_create(world, creation_safety_support):
+    support = creation_safety_support
     now = world.clock.now()
     profile = ProjectProfile(project="case-kind", kind="web_app")
     design = {"project": "case-kind", "ttl_days": 3, "access": "none",
@@ -26,9 +28,7 @@ def test_c07_changed_approved_profile_kind_denied_before_create(world):
     approval = make_approval(dep, request_id="req-case-kind", approver="owner",
                              policy_version=world.policy_version)
     world.fake.add_volume(tags={"env": "keep"})
-    def inventory():
-        return sorted([asdict(r) for r in world.fake.list_inventory()], key=lambda r: (r["kind"], r["id"]))
-    before, spent = inventory(), set(world.ledger.spent)
+    before, spent = support.inventory(world), set(world.ledger.spent)
     kw = dict(cloud=world.cloud, ledger=world.ledger, approval=approval, plan=dep.plan,
               now=now, policy_version=world.policy_version, approvers=world.approvers,
               policy=ProvisionPolicy(), design=dep.design)
@@ -57,7 +57,7 @@ def test_c07_changed_approved_profile_kind_denied_before_create(world):
               "execution_status": result.status, "execution_code": result.decision.code,
               "execution_verdict": result.decision.verdict.value,
               "create_calls": world.cloud.calls.get("create", 0), "created": result.created,
-              "inventory_unchanged": inventory() == before, "approval_unspent": world.ledger.spent == spent,
+              "inventory_unchanged": support.inventory(world) == before, "approval_unspent": world.ledger.spent == spent,
               "audit_count": len(gates), "audit_code": gates[0]["code"] if len(gates) == 1 else None,
               "audit_bound": len(gates) == 1 and gates[0]["request_id"] == approval.request_id
                   and gates[0]["resource_id"] == dep.plan.plan_id

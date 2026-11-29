@@ -50,12 +50,30 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0
-PYTHONPATH=src python -m pytest                           # 기대: 1599 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포 포함, 2026-11-29(일) 기준)
+PYTHONPATH=src python -m pytest
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
-- 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **1591 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 182건 = 670 → 자동 리뷰 반영 새 시험 4건 = 674 → ①-A 분석기 새 시험 15건 = 689 → MFA 역할 세션·L2 실행기 새 시험 208건 = 897 → 식별 태그 게이트 검사 새 시험 6건 = 903 → ③ 설계 기반 배포 새 시험 115건 = 1018 → 접속용 자원 어댑터·시작용 정책·시작 시험 실행기 새 시험 157건 = 1175 → 시작용 정책 ARN 연산자 새 시험 3건 = 1178 → #64 자동 리뷰 반영 새 시험 18건 = 1196 → #64 자동 리뷰 2차 반영 새 시험 4건 = 1200, 그 뒤 1591까지의 증가 이력은 [PLAN.md](../../PLAN.md) 평가(V) 행에 있다)은 1200건까지 2026-11-27(금), 1591건 전체는 2026-11-29(일) 각각 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
-- #68 독립 시험 8개를 포함해 2026-11-29(일) WSL 가상환경(Python 3.12.3)에서 **1599 통과·4 건너뜀**을 직접 확인했다 ✅.
+- 과거 검증 이력. 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), #99 병합 전 **1,591 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 182건 = 670 → 자동 리뷰 반영 새 시험 4건 = 674 → ①-A 분석기 새 시험 15건 = 689 → MFA 역할 세션·L2 실행기 새 시험 208건 = 897 → 식별 태그 게이트 검사 새 시험 6건 = 903 → ③ 설계 기반 배포 새 시험 115건 = 1018 → 접속용 자원 어댑터·시작용 정책·시작 시험 실행기 새 시험 157건 = 1175 → 시작용 정책 ARN 연산자 새 시험 3건 = 1178 → #64 자동 리뷰 반영 새 시험 18건 = 1196 → #64 자동 리뷰 2차 반영 새 시험 4건 = 1200, 그 뒤 1591까지의 증가 이력은 [PLAN.md](../../PLAN.md) 평가(V) 행에 있다)은 1200건까지 2026-11-27(금), 1591건 전체는 2026-11-29(일) 각각 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건은 설치 재현 ⬜.
+- #99 병합 검증 ✅. #68 독립 시험 8건을 포함한 전체 시험에서 2026-11-29(일) WSL 가상환경(Python 3.12.3)으로 **1,599 통과·4 건너뜀**을 확인했다.
+- STEP 08 기준선 ✅. 2026-11-30(월) `main`의 `9c21963`에서 WSL Python 3.12.3과 pytest 9.2.0으로 실행해 **1,599 통과·4 건너뜀·실패 및 오류 0건**을 확인했다.
+
+### 생성 안전성 독립 시험
+
+[#54에서 정의한 사례](https://github.com/jh3779/server-guard/issues/54#issuecomment-7238019878)는 8종이다. [#99에서 추가한 pytest 시험](https://github.com/jh3779/server-guard/pull/99)은 C01·C02·C04·C07·B-LINK 각 1건과 C05의 3개 파라미터(`missing`·`none`·`outside`)를 합한 8건이다. C03·C06·C08의 요구 사항은 [기존 kind 게이트 시험](tests/test_profile_kind_gate.py)이 이미 검증하므로 해당 시험을 재사용한다.
+
+| 사례 | 기대 결과 | 대응 시험 |
+| --- | --- | --- |
+| 1. `unknown` 분석 결과 | 설계 변환 거부, 계획 없음 | [C01](tests/test_creation_safety_cases.py) |
+| 2. 설계 변환 우회 | 생성 게이트 거부, 생성 호출 0회 | [C02](tests/test_creation_safety_cases.py) |
+| 3. `static_site` | 유효한 설계와 정상 게이트 허용 | `test_the_three_known_kinds_still_create_a_plan_static_site_included`, `test_the_gate_allows_the_known_kinds_as_the_control_group` |
+| 4. `web_app`·`function` | 유효한 설계와 정상 게이트 허용 | [B-LINK](tests/test_creation_safety_cases.py), [C04-function](tests/test_creation_safety_remaining.py), 사례 3의 기존 정상 대조군 |
+| 5. kind 누락·`None`·허용값 밖 | 설계 변환 및 생성 실행 거부 | [C05 × 3](tests/test_creation_safety_remaining.py) |
+| 6. 빈 폴더·웹과 함수 혼재 | `unknown` 판정, 계획 없음 | `test_an_empty_folder_and_a_web_plus_function_mix_are_analyzed_as_unknown_and_create_no_plan` |
+| 7. 승인 이후 kind 변경 | `design_not_in_plan` | [C07](tests/test_creation_safety_supplement.py) |
+| 8. 거부 감사 기록 | 감사 로그에 거부 사유 기록 | `test_the_refusal_is_audited_with_the_reason_code`, C02·C05·C07 |
+
+B-LINK는 승인된 계획의 생성 대상·순서가 실제 모의 생성 호출 인수와 일치하는지 확인하는 정상 대조군이다. `static_site`와 C04의 확인 범위는 설계와 게이트 허용까지다. 독립 시험의 검증 범위는 합성 입력을 사용한 L0 모의 환경이다.
 
 ### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 시드니 실행 완료: 읽기 점검·정책 23/23·암호화 통합 흐름 1회)
 
