@@ -1,0 +1,6 @@
+net:[4026532221]
+lo               DOWN           00:00:00:00:00:00 <LOOPBACK>
+network isolation verified: loopback only; no IPv4 route or IPv6 default route
+........................................................................ [ 73%]
+..........................                                               [100%]
+98 passed in 1.29s

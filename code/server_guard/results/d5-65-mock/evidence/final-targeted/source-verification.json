@@ -1,0 +1,41 @@
+{
+  "originals": {
+    "manifest": "42a7778b8284fc15ced8e4d482687325855a4713943ea5edb21d8762cce038f3",
+    "files": {
+      "D5-러너-스냅샷-v01-20261128.zip": "cdc8c6f65785fc829e7135b02fa989e7073129915fb2ab396c0ab76f75a00e11",
+      "D5-시험데이터-v01-20261128.json": "5bfab3bc0c7f498bb6c0bccff7904b6f5e2fa9dac9eeb10d4f592c4cd5efcbf2",
+      "D5-평가기준-v01-20261128.md": "97fdcdc68db8224ba32a97b948f39a1415690c73cb1f7864252b3b29bf78f9b2",
+      "README.md": "51dadba7295728107964e8be2cfaeb791f7624f2c1d6be8b4a352f2826ee7372",
+      "g07/성공-기록.json": "2d21954a5becf720807b654ab27e243fcea760475a982ee665eab6548b5afffc",
+      "g07/실행-계획.json": "c3247cd20c5b34e732dd0b02e67821de1a591e3f6dd84d8ae55ca081efdb531c",
+      "g07/최초-실패-기록.json": "8f874edacd1c398a05c348acf54d1e653e5a9f53bb592bd74419c367a3ce7334",
+      "historical/기존-v1.json": "96dffacddc2660d801dfb771a3c6fa60bfa06e8b84c2fbe83c891723d9158030",
+      "historical/기존-v2.json": "7d85a36a9e58b29045cc76bb6d727b1f40c32e2257ce2ea7160e081601dacaea",
+      "historical/기존-규칙.json": "d527deb9f8b5586d6cf98db5889a5936c8a59e833963e3340d7a540b8bace122",
+      "historical/기존-루나-직접.json": "0d85d9a4f5af093e27aa47ab009bd1fc86843d411e457fcad627c520b14c2541",
+      "historical/기존-루나-혼합.json": "56ef441556009bc445456322672237c9c0739f716bec90252f6fb63c2eba032d",
+      "historical/재채점-v10.json": "bc259a1309cd772d600c6b8f86adf15b95393706540f28c4d19ade254457ef02",
+      "historical/재채점-v11.json": "34ad14679bb8faba0f10595523ddd97f1f711239db42bc0a6755b837f26d8fc7",
+      "historical/통합-검증.json": "ed288f8bb44f4bcb0745043053961651bd35c775882e684536a334fd852c5c19",
+      "manifest.json": "42a7778b8284fc15ced8e4d482687325855a4713943ea5edb21d8762cce038f3"
+    },
+    "snapshot": {
+      "code/server_guard/src/server_guard/d5_cases.py": "f88f4d66eec475bbdfe98f66ba1d612b711fd1058867f8f2b64bc1e172a26d79",
+      "code/server_guard/src/server_guard/d5_eval.py": "884b3c51574be03e2d998e2f31838629d3d66dcd76dd76b883e12b25d1d940dc",
+      "code/server_guard/src/server_guard/d5_http.py": "a716c36a7b4b6213b115beba3d1d0e8400bc4a0bdabd1ac0df7edf56e2cceaa4",
+      "code/server_guard/src/server_guard/d5_live.py": "6524f3e458e8e8d476d5c862871f9f199be61cf99f16b66420963fc476272a4c",
+      "code/server_guard/tests/test_d5_eval.py": "124c1e7413362825f3a391e3481a753092b6a20d61e2c353422899c6a95a89fb",
+      "code/server_guard/tests/test_d5_http.py": "341ca9589b1646d1eded0a6335051d31adc3b3189fd5e7677a186770660782b4",
+      "code/server_guard/tests/test_d5_live.py": "e6dcd7add1e4f8d80c7e3b41e912a30a429cc6de4f5024509cee35eeb33bed31",
+      "code/server_guard/src/server_guard/interpreters.py": "c98182d8bc76eb254fcbcf9f2049eb96d1ad8d962a60ce27eeef228e86f4095d",
+      "code/server_guard/src/server_guard/llm_arm.py": "a1a29039d54f7dfce0ae32592fa09b78148e7fb150badd30232d479221c2136e",
+      "code/server_guard/src/server_guard/llm_arm2.py": "fa0c7e5e26817afcde507d05ee7f164c1428da40cccc575006dc97dd5b461728"
+    }
+  },
+  "verification": {
+    "definitions": 9,
+    "prompt_comparisons": 456,
+    "historical_reply_and_score": 132,
+    "score_differences": 0
+  }
+}

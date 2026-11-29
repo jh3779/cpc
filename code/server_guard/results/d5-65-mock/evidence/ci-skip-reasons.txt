@@ -1,0 +1,4 @@
+- tests.test_a2a_aws — ('$HOME/server-guard-d5-65-local/repo/code/server_guard/tests/test_a2a_aws.py', 11, "Skipped: could not import 'a2a': No module named 'a2a'")
+- tests.test_a2a_extra — ('$HOME/server-guard-d5-65-local/repo/code/server_guard/tests/test_a2a_extra.py', 15, "Skipped: could not import 'a2a': No module named 'a2a'")
+- tests.test_a2a_real — ('$HOME/server-guard-d5-65-local/repo/code/server_guard/tests/test_a2a_real.py', 10, "Skipped: could not import 'a2a': No module named 'a2a'")
+- tests.test_mcp_langgraph — ('$HOME/server-guard-d5-65-local/repo/code/server_guard/tests/test_mcp_langgraph.py', 27, "Skipped: could not import 'mcp': No module named 'mcp'")

@@ -1,0 +1,8 @@
+b8dbee281d57373402c938764d2d2892e3967c35
+2befd03f25e85352685477aa45c96de55fcbfc74
+271fe33f100386f74d56a00ac719975ae1af7954
+## feat/d5-65-mock-evaluation
+A	code/server_guard/results/d5-65-mock/README.md
+M	code/server_guard/results/d5-65-mock/ledger.py
+M	code/server_guard/results/d5-65-mock/runner.py
+M	code/server_guard/results/d5-65-mock/test_ledger.py

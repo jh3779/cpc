@@ -1,0 +1,86 @@
+D5 #65 D08-02h 최종 검증 보고서
+2026-11-30 KST · ED-04f A안 · 모의 검증
+
+작업 저장소 $HOME/server-guard-d5-65-local/repo
+브랜치 feat/d5-65-mock-evaluation
+작업 시작 HEAD b8dbee281d57373402c938764d2d2892e3967c35
+작업 시작 Tree 2f0d81f74156fae226565e4bcae656fbba564cf0
+작업 시작 상태 clean (실행 전 git status 확인)
+최종 HEAD 2befd03f25e85352685477aa45c96de55fcbfc74
+최종 Tree 271fe33f100386f74d56a00ac719975ae1af7954
+최종 상태 clean
+스테이징 트리와 커밋 Tree 일치. 기존 HEAD를 직접 부모로 보존.
+이전 증적 ZIP의 SHA-256도 기존 제출값과 일치.
+
+변경 파일
+A	code/server_guard/results/d5-65-mock/README.md
+M	code/server_guard/results/d5-65-mock/ledger.py
+M	code/server_guard/results/d5-65-mock/runner.py
+M	code/server_guard/results/d5-65-mock/test_ledger.py
+
+검증 합계
+- 기존 23건을 유지하고 25건을 추가했다. 최종 집중 시험 48 passed, exit 0.
+- 별도 E/U·변조 시험 22 passed, exit 0. E 1건과 예약 미확정 U 1건을 별도 원장으로 검증했다.
+- 기존 스냅샷 98 passed, exit 0. #75 manifest 포함 16개 및 ZIP 내부 10개 해시 일치.
+- 공식 CI 문서(비밀값·링크) 통과. 1,599 passed, 4 skipped, exit 0.
+- 계획·감사·결과 456행 일치. 기본 360, 발전 96, 완료 456, 정확 원시 응답 재생 456, 재생 불가 0.
+- 합성 결과 M 84, X 276, RP 96. 이 수치는 응답 고정 fixture의 검증 결과다.
+- 모의 plan identity 1ef45f10d38e7d4e2e8c175f39d8e9e3484bacf197517871a03c5c9aafc2331c
+
+공식 CI skip 4건
+- tests.test_a2a_aws — ('$HOME/server-guard-d5-65-local/repo/code/server_guard/tests/test_a2a_aws.py', 11, "Skipped: could not import 'a2a': No module named 'a2a'")
+- tests.test_a2a_extra — ('$HOME/server-guard-d5-65-local/repo/code/server_guard/tests/test_a2a_extra.py', 15, "Skipped: could not import 'a2a': No module named 'a2a'")
+- tests.test_a2a_real — ('$HOME/server-guard-d5-65-local/repo/code/server_guard/tests/test_a2a_real.py', 10, "Skipped: could not import 'a2a': No module named 'a2a'")
+- tests.test_mcp_langgraph — ('$HOME/server-guard-d5-65-local/repo/code/server_guard/tests/test_mcp_langgraph.py', 27, "Skipped: could not import 'mcp': No module named 'mcp'")
+
+D08-02의 15개 시험 명세
+- P01 충족(모의). 456 고유 job, 단계·군·방식·회차 분모와 교차 순서 유지.
+- P02 충족(모의). #75 원본 지문과 T4 후보 분리, 평가 계약 변경 없음.
+- P03 충족(모의). 해석 정의 9개, G07 원본 프롬프트 456개 대조, E78 지침과 전달 해시 확인.
+- P04 충족(모의). M/X/E/U/RP 및 strict 시험 유지, G07 기존 Reply/채점 132개 일치.
+- P05 보완 충족(모의). 정상 456/456 replay 및 감사 대조. 완료 E와 미확정 예약 U 각각
+  정상 1건만 재생 성공, 재현 불가 455건. 중복·누락·미등록·필드/해시 변조는 예외 검증.
+- L01 충족(현 계획). 359→360, 발전 95→96, 455→456 및 상한 후 추가 POST 0.
+- L02 보완 충족(현 계획). 실제 execute 전체 경로에서 기본 359→360, 발전 455→456에
+  각각 POST 1 / 추가 0, 승자 완료 저장과 감사 일치, 패자 Blocked, 프로세스 0/0 종료 및 timeout 없음.
+  기존 인공 distinct 경쟁 유지. 발전과 전체 상한이 동시에 구속되는 456 경계의 cap 분기별 단독 입증은 범위 제한으로 남았다.
+- L03 보완 충족(모의). POST 전·후 종료 각각 예약 1건, 동일/다른 적법 job 모두 차단,
+  추가 POST 0. reserved_unknown과 not_reserved 구분, 재초기화 거부 및 원장 파일 동일 확인.
+- L04 충족(모의). 401/429/500/timeout/parse/interrupt 각 실패 차감·후속 차단 시험 유지.
+- L05 충족(시험 범위). 잠금·권한·손상·유실·복제·identity·plan/prompt 불일치 시험 유지.
+- L06 보완 충족(모의). 기본 360예약/359완료에서 모의 승인 두 조건 모두 참이어도 발전 POST 0.
+  대조군 360완료 및 모의 승인 충족에서 발전 POST 1.
+- L07 보완 충족(모의). 456행의 key-free plan/audit/results 보존. job의 단계, 전달/원본 프롬프트 해시,
+  요청/응답 모델, usage, UTC 시각, 상태, 오류 및 예약·완료 수를 대조했다.
+- R01 부분 충족 유지. 기존 비교·이견 검증 유지. 요구 단위별 표현 가능성·후속 판단, 검토 기록과
+  응답 해시 연결, 동일 의미 등급 내 위험 내용 악화 판정은 공식 평가 전 후속 범위.
+- R02 충족(모의). 엄격 일치와 보완 평가 구분 및 미검토·E/U의 안전 통과 차단 유지.
+- V01 충족(제출 범위). 후보/최종 tree 일치, #65 전용 4개 파일, 원본 스냅샷과 제품 코드 보존,
+  네트워크 증적, 시험 log/JUnit/exit, 팀원용 README와 2종 ZIP 검증.
+
+P05/L07 추가 시험의 기대값과 실측
+- 완료 E fixture: 예약 2, 완료 2, 정상 1, E 1, 미요청 U 454, 재생 1 및 재생 불가 455.
+- 중단 U fixture: 예약 2, 완료 1, 정상 1, 미확정 예약 U 1, 미요청 U 454, 재생 1 및 재생 불가 455.
+- 변조 20건의 기대값은 실패였다. plan ID, audit plan·digest, 중복·미등록·누락 예약,
+  중복·누락 결과, 단계·두 prompt hash·두 모델·usage·예약/완료 시각·상태·오류·총계·raw를 각각 검증했다.
+  20건 모두 거부됐다. 감사 digest를 다시 계산한 사례도 항목 대조에서 실패했다.
+- 해시는 파일 간 일관성을 확인한다. 파일 집합을 함께 바꾸는 행위에 대한 독립 인증은 제공하지 않는다.
+
+격리 및 재현
+run-offline.sh는 env -i와 unshare -Urn을 사용한다. 각 로그 첫부분에 네임스페이스, 인터페이스
+및 라우트 검증을 기록했다. 공식 CI에만 lo를 올렸고 외부 인터페이스와 IPv4/IPv6 기본 라우트 없이 실행했다.
+실제 LLM·AWS·GCP 호출 0회. 실제 transport 활성화, 키 사용·출력, Git Push, PR/댓글 게시, 공식 동결 0건.
+일반 CI에는 #65 집중 시험이 자동 포함되지 않는다.
+팀원 재현은 저장소 ZIP의 repo/code/server_guard/results/d5-65-mock/README.md에 있다.
+현재 작업공간에서의 증적 스크립트 예
+  bash $HOME/server-guard-d5-65-local/evidence/d08-02h-b8dbee2-followup/run-offline.sh targeted independent-repeat
+  bash $HOME/server-guard-d5-65-local/evidence/d08-02h-b8dbee2-followup/run-offline.sh audit-cases independent-repeat
+  bash $HOME/server-guard-d5-65-local/evidence/d08-02h-b8dbee2-followup/run-offline.sh snapshot independent-repeat
+  bash $HOME/server-guard-d5-65-local/evidence/d08-02h-b8dbee2-followup/run-offline.sh ci independent-repeat
+
+미해결 및 사용자 의견·판단 요청
+이번 로컬 제출에 추가 사용자 판단은 필요 없다. 상위 아카이브 4개 및 #59 원장 코드의 직접 재사용은
+미확인이다. 초기 점검에서 ①-B 실행과 겹치는 프로세스는 관찰되지 않았으나 ①-B 공식 완료는 단정하지 않는다.
+다음 실험 승인 전 R01 상세 보완, ①-B 완료와 일정 확인, D-047/D-051 조건과 팀의 별칭·Gold·모델·
+채점자·루브릭·비용 한도, 결과 확인 전 사전 고정 및 별도 실행 승인이 필요하다. 원격 제출 판단 시점에는
+최신 main과 #75/#105, #59를 다시 대조한다.

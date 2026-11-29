@@ -1,0 +1,37 @@
+net:[4026532287]
+lo               DOWN           00:00:00:00:00:00 <LOOPBACK>
+network isolation verified: loopback only; no IPv4 route or IPv6 default route
+.........stage='base' distinct=True reserved=359->360 fake_POST=1 extra_POST=0
+.stage='dev' distinct=True reserved=455->456 fake_POST=1 extra_POST=0
+.stage='dev' distinct=False reserved=455->456 fake_POST=1 extra_POST=0
+.L03 after_post=False reserved=1 duplicate=blocked other=blocked extra_POST=0
+.L03 after_post=True reserved=1 duplicate=blocked other=blocked extra_POST=0
+..........L02 execute stage='base' reserved=359->360 fake_POST=1 extra_POST=0 winner=saved loser=Blocked exits=0,0 timeout=0
+.L02 execute stage='dev' reserved=455->456 fake_POST=1 extra_POST=0 winner=saved loser=Blocked exits=0,0 timeout=0
+.L06 base=360/359 dev_POST=0; base=360/360 dev_POST=1
+.P05/L07 fixture pending=False {'planned': 456, 'reserved': 2, 'completed': 2, 'states': {'completed_normal': 1, 'completed_E': 1, 'reserved_unknown': 0, 'not_reserved': 454}, 'checked': 1, 'unavailable': 455}
+.P05/L07 fixture pending=True {'planned': 456, 'reserved': 2, 'completed': 1, 'states': {'completed_normal': 1, 'completed_E': 0, 'reserved_unknown': 1, 'not_reserved': 454}, 'checked': 1, 'unavailable': 455}
+.P05/L07 rejected plan
+.P05/L07 rejected audit_plan
+.P05/L07 rejected audit_hash
+.P05/L07 rejected duplicate
+.P05/L07 rejected unknown_job
+.P05/L07 rejected omitted_reservation
+.P05/L07 rejected omitted_result
+.P05/L07 rejected duplicate_result
+.P05/L07 rejected stage
+.P05/L07 rejected original_prompt_sha256
+.P05/L07 rejected sent_prompt_sha256
+.P05/L07 rejected requested_model
+.P05/L07 rejected returned_model
+.P05/L07 rejected usage
+.P05/L07 rejected reserved
+.P05/L07 rejected completed
+.P05/L07 rejected state
+.P05/L07 rejected error_code
+.P05/L07 rejected total
+.P05/L07 rejected raw
+.
+48 passed in 139.46s (0:02:19)
+{"checked":456,"unavailable":0}
+{"checked":456,"completed":456,"planned":456,"reserved":456,"states":{"completed_E":0,"completed_normal":456,"not_reserved":0,"reserved_unknown":0},"unavailable":0}
