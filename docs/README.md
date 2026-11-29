@@ -34,6 +34,8 @@ docs/
 7. [`05_execution/guides/코드-협업-가이드-20261125.md`](05_execution/guides/코드-협업-가이드-20261125.md) — 코드 담당·인터페이스
 8. [`07_research/validity/00-타당성-종합-20261120.md`](07_research/validity/00-타당성-종합-20261120.md) — 근거와 한계
 
+9. [B-4·B-5 사용자 경험 및 서비스 한계](05_execution/사용자-경험-및-서비스-한계-v01-20261129.md) — 발표·시연용 설명 초안 및 검증 범위
+
 ## 3) 폴더 목적
 
 - [`00_project-overview/`](00_project-overview/): 기획·개요 — 주제 제안서(현재판 v03), 문제 정의 v03, 기획안, 쉬운 용어 사전
