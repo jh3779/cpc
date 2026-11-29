@@ -1,0 +1,26 @@
+{
+  "commit": "0af8a898843e0e6d72fd54de2bb59e0f45ac70a4",
+  "concatenated_sha256": "ca858a3a194d8c4f6e29ef62ed0ff3e06219b393c6b569d4c97d548c7c92083b",
+  "files": {
+    "ambiguous-both-signals.json": "0898a38ee971e77828068fa566268c346d5508f4b358182bc4f9883d9df013b9",
+    "django-postgres.json": "abe6cf47d0bf47adc5cce111d1f96391f54e4a139a8ab1ff9b89c688bd16016b",
+    "empty-folder.json": "0898a38ee971e77828068fa566268c346d5508f4b358182bc4f9883d9df013b9",
+    "express-mongo.json": "792f997fdebfe6616193ab5753240c6f518a83b49d3547ae7a814d95ca96b960",
+    "express-mysql.json": "8bf69ae0f88fb7d1512af9c5cb2c8efbecc68b303979bc3fab4283ac8c6cb4f5",
+    "express-postgres-pg.json": "3bcbc5165b715131f510b5d1a723d764152ce295d8cf435456a0af69ea3314db",
+    "fastapi-nodb-docker.json": "38b5420bd5b31a1b8fbf8a3530df8b97e18b817afcf73d98c1bb99d271cad199",
+    "flask-mysql-dockerfile.json": "7193b835582fce4cf175eafa98bfc5c7fa13657cd8ac21c16e877278a7221097",
+    "flask-nodb-wsgi.json": "d4da5a4598085e8751dd1c0bffc1214a93d09040159ebc6085558118ae1ad6b1",
+    "flask-postgres-basic.json": "f2115902dcf1b6d47d4d9ed1bbdca0ff13b4e17788d5f1314f5a52aa770ca04c",
+    "lambda-basic.json": "3eaef86043f0b07273ceb82f55bd6eb0ce87d025b503ef53eac4949f0be3113c",
+    "lambda-with-deps.json": "7afcda002d6ca275ce05181010d10b2d01e1e6845b2bb8102b69081d84f4270b",
+    "node-lambda.json": "fb7cf519a8538af630317e4dc292015a0edc7141e33097233aa253adda39c128",
+    "partial-web-no-entry.json": "0898a38ee971e77828068fa566268c346d5508f4b358182bc4f9883d9df013b9",
+    "serverless-handler.json": "250bb7efd2eb95501813b3d0f3d5ac80cf4d7b3216982d32124753dc5d3d7e81",
+    "serverless-yml-node.json": "a8209d0d2393d7643aa9b5f2fd6f0c4c986dec602946b932194378bbacb0c2a4",
+    "static-many-pages.json": "5144783d56af07e4d3c6ea497e8d029e132bc0954f9062410ebe7c9a814c7740",
+    "static-plain-html.json": "5144783d56af07e4d3c6ea497e8d029e132bc0954f9062410ebe7c9a814c7740",
+    "static-with-favicon.json": "5144783d56af07e4d3c6ea497e8d029e132bc0954f9062410ebe7c9a814c7740",
+    "unrecognized-misc.json": "0898a38ee971e77828068fa566268c346d5508f4b358182bc4f9883d9df013b9"
+  }
+}

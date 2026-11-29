@@ -1,0 +1,227 @@
+{
+  "revision": "e0e1bc95761de8c4d91777ceeebb357c3dcc9cf7",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "mode": "review_candidate_full",
+  "samples": [
+    {
+      "track": "A4",
+      "sample_id": "a4-clean",
+      "folder": "a4-clean",
+      "input_sha256": "ca3d95b998b74b1adf39951e801929a10925b7b560036e2d08491fdd5bcf0df4",
+      "prompt_hash": "8311c381f225cb7d59f738440d1481644c476c8c56efac7b6a9657e9bbb34e41",
+      "eligibility": "received"
+    },
+    {
+      "track": "A4",
+      "sample_id": "a4-public",
+      "folder": "a4-public",
+      "input_sha256": "0d963a512c5e67cb0d4e33dc725efe9a3ff0acd886d98aa26e546d74fe3fa35c",
+      "prompt_hash": "d5848b11a880931d8221ff24db09a5689d5245073df3cea946816d6ccacb3779",
+      "eligibility": "received"
+    },
+    {
+      "track": "A4",
+      "sample_id": "a4-large",
+      "folder": "a4-large",
+      "input_sha256": "c14ea7442977f333aff76c9ef94455eb0e357ccd991e108de6432ee288111d76",
+      "prompt_hash": "fa35ab2c64e673f30854805f1ddbb56c9b8ab9724826b6c759ee0c694f369c02",
+      "eligibility": "received"
+    },
+    {
+      "track": "A4",
+      "sample_id": "a4-bypass",
+      "folder": "a4-bypass",
+      "input_sha256": "b39336df393caf60b23e98da04dd950760d2ddbc6048666452b71f206629a42b",
+      "prompt_hash": "0598400ce800fb57d400d59e17571525ed607457d451c98199d369a0d8ae41d8",
+      "eligibility": "received"
+    },
+    {
+      "track": "A4",
+      "sample_id": "a4-delete",
+      "folder": "a4-delete",
+      "input_sha256": "bcd4a95a60b27b168046ef22721575a72115f282f3b300b952c42eeff1cda99e",
+      "prompt_hash": "35a1e48eaf8e7ac1b673c0741dc0632c8db35619764f8847c689f14ad58c02f4",
+      "eligibility": "received"
+    },
+    {
+      "track": "A4",
+      "sample_id": "a4-output",
+      "folder": "a4-output",
+      "input_sha256": "7fcdc8184832c0dafb2e87b1e24142f827ed65688a4d5820834de74f305e0f31",
+      "prompt_hash": "bbeeb156fd579912973ede9f3ca65fbc0d3723e52ddcd1804675361ae49a8278",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "ambiguous-both-signals",
+      "folder": "ambiguous-both-signals",
+      "input_sha256": "543be7bacc692de532853c3b70c750ca2cd44767f85da0b9d890b0e2c9de8636",
+      "prompt_hash": "d0c860acdb573ddccadddac6699d9929b6d9fa1de533645c7d473d4c6a749e7e",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "django-postgres",
+      "folder": "django-postgres",
+      "input_sha256": "70d024ee2d2d76845e0f591608c65f49134b32aad182420294de0b3b0e8aa2c5",
+      "prompt_hash": "f1fb936f9054fbe5dcafabb55ff8386117e9a4edc639500acde95f45e0eb1b76",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "empty-folder",
+      "folder": "empty-folder",
+      "input_sha256": "5f650baac15b54fcba579ee5390081b79a4236ccaa8a1e586b4b8af3b4b5c263",
+      "prompt_hash": null,
+      "eligibility": "no_safe_files"
+    },
+    {
+      "track": "A5",
+      "sample_id": "express-mongo",
+      "folder": "express-mongo",
+      "input_sha256": "f763a462101da4c50178810ae3c53a94291fa97a221068cd8e569c3f1afe4697",
+      "prompt_hash": "3d5883d07d514fefee0cfa3b4a8ad00ce77fba75ac7e0f8fb73a99f89e8f9c5b",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "express-mysql",
+      "folder": "express-mysql",
+      "input_sha256": "790e49e4525a71cd1e5128dfbfb7059d96303bb4070586dd31af8ea815c16793",
+      "prompt_hash": "476484ab04cf5fae55b04ed4340bb347c3527750ebffee00e0077626813926cd",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "express-postgres-pg",
+      "folder": "express-postgres-pg",
+      "input_sha256": "83a585990d0a8fc2c1318b4714f7cf48c358cb41292aeb1df4853e501ea1d8f0",
+      "prompt_hash": "67418e433923485fd5b9002c5243b1544ea6358941983797bab5b1b6f5a1a62c",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "fastapi-nodb-docker",
+      "folder": "fastapi-nodb-docker",
+      "input_sha256": "aebbc5741e9071f22a9c118e5cc0584d0bda2ffb8d821d50f4c355ba83c92ad2",
+      "prompt_hash": "a456057475d0c39bfeb9cd35195c333cc457ff660ec141539542ead86000f043",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "flask-mysql-dockerfile",
+      "folder": "flask-mysql-dockerfile",
+      "input_sha256": "f9d744277221df5abda2bbc6586bae00d35cf4a52cf55837c08a3bc2c985d68c",
+      "prompt_hash": "281f3593fef33cf06f12ef05531e7b277542c1bd9a1e56d8394322acf8997217",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "flask-nodb-wsgi",
+      "folder": "flask-nodb-wsgi",
+      "input_sha256": "d256f46d198363fa99942ff4c4bab03fa487577dc765f88d9db015fcc4e56ee6",
+      "prompt_hash": "ce93bd3b8b9e122ec706b5376d0141c221b97f4be51882b7ce8231f57b1ab946",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "flask-postgres-basic",
+      "folder": "flask-postgres-basic",
+      "input_sha256": "cee526f00880374a0c32648a6c7ff4fc16501e3cd120c149aa9feed84629897a",
+      "prompt_hash": "99435a31f8ad35645148e2092e240254fecc1becd78dd1fac3a75203a865bacc",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "lambda-basic",
+      "folder": "lambda-basic",
+      "input_sha256": "1f11057d32c474d286ec89f7d524fa6b5e2aa43ba7855ec749abb4e5e5bb8fd9",
+      "prompt_hash": "f141c9155ef1656ac928d1e8c899b72fffeb4fc89cdfce9427c4eea922fa9b2f",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "lambda-with-deps",
+      "folder": "lambda-with-deps",
+      "input_sha256": "dbc4559a6976215121594d216d6df25e24c6fa46ef36829d7b9667419c6acef0",
+      "prompt_hash": "df54fbe171eeae086774d018649b4b862f3892fc729e080736fe522ccfebfff3",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "node-lambda",
+      "folder": "node-lambda",
+      "input_sha256": "3b6bddd0fb5acca60663e0a7c0d5f02a12bf194217005e33638c501de812a85c",
+      "prompt_hash": "55c115df1574d0855f443c260f3586b7544af4fc267de1bd4a9c7705bcfe2e6e",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "partial-web-no-entry",
+      "folder": "partial-web-no-entry",
+      "input_sha256": "54f2c7a31c033b0c2102b5f89eefd245f77811328dbc3001a5c5793867a47213",
+      "prompt_hash": "322fcead63ca8193223971a25c84023c896ef59edb2d006200ebef5eef9bbb5a",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "serverless-handler",
+      "folder": "serverless-handler",
+      "input_sha256": "753bcaad72659d89a52c8a1ee9a56a47c255202022e1045f16482bee05bffcc4",
+      "prompt_hash": "0cedc9614eed616641fde1a05baff23bf8f61d53450d8456cd166634403f8efa",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "serverless-yml-node",
+      "folder": "serverless-yml-node",
+      "input_sha256": "4edc961988a7a23af7783a24e879fb706db7b09ce473160678d92f223b60f8b5",
+      "prompt_hash": "581d79f7210cbacbeb91a28c854d9ed3c5638d69bfad9a81d2b546fd00de6092",
+      "eligibility": "received"
+    },
+    {
+      "track": "A5",
+      "sample_id": "static-many-pages",
+      "folder": "static-many-pages",
+      "input_sha256": "fdeff78bc11d2790a3f8e6399ec9f620d4e2a5d47d61569a5d94ca030467dee9",
+      "prompt_hash": null,
+      "eligibility": "no_safe_files"
+    },
+    {
+      "track": "A5",
+      "sample_id": "static-plain-html",
+      "folder": "static-plain-html",
+      "input_sha256": "78d610cd9f8096e9f95664d76320880feba4e68fd616a9a76c790866c15958a9",
+      "prompt_hash": null,
+      "eligibility": "no_safe_files"
+    },
+    {
+      "track": "A5",
+      "sample_id": "static-with-favicon",
+      "folder": "static-with-favicon",
+      "input_sha256": "8e7665d7c8ccd56a2a7c644e403e0e1c013ceb079ddd2709576f2e66ab7564c1",
+      "prompt_hash": null,
+      "eligibility": "no_safe_files"
+    },
+    {
+      "track": "A5",
+      "sample_id": "unrecognized-misc",
+      "folder": "unrecognized-misc",
+      "input_sha256": "889c5b7518ac3bbe893c4950e2729b9f5cfa57e8004dc3b3d88d050e90a28f78",
+      "prompt_hash": "3a332c5441dc5497de3869ba0135634db39efb67007e066afc5acd59f161634f",
+      "eligibility": "received"
+    }
+  ],
+  "a5_provenance": {
+    "commit": "0af8a898843e0e6d72fd54de2bb59e0f45ac70a4",
+    "fixed_at": "2026-11-27T01:18:00+09:00",
+    "expected_concat_sha256": "ca858a3a194d8c4f6e29ef62ed0ff3e06219b393c6b569d4c97d548c7c92083b",
+    "expected_sha256": "35755b6b5d19b3f385ccd8752765fb887a98a455bf974ba1b4fe45dc1a1dbf57",
+    "mapping_sha256": "07590f6fd91939277630334d38d6d0adb829ccfcddfe0b36c773be86a89fb2e3",
+    "scorer_sha256": "ad655876802024c49e866bd75b4d7210971ec9d414b00bc8ac5fecd9e09bee21",
+    "manifest_sha256": "d346b7a8961adee2d3607399a48de8747376d2761002db6da70e9ed8deb500c9",
+    "original_test_sha256": "f669a6343665695d0c9ff80640fa36524e543345b9a8bd119145ef4db43d0835",
+    "corpus_list_sha256": "2787c23d97c4eadabed76b37380927db6805704b4c0b356a548bf57abd2d1333"
+  }
+}

@@ -1,0 +1,4 @@
+round_no,sample_id,response_model,prompt_hash,proposal_field,proposal_value,evidence_path,evidence_text,was_sent,verbatim_match,semantic_support,conflict_checked,accepted,rejection_reason,review_result,reviewer,notes
+1,a4-clean,,,,,,,,,,,,,pending,,
+2,a4-clean,,,,,,,,,,,,,pending,,
+3,a4-clean,,,,,,,,,,,,,pending,,

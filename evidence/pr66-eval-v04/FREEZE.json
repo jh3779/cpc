@@ -1,0 +1,63 @@
+{
+  "actual_api_calls_at_freeze": 0,
+  "campaign_canonical_sha256": "392e5ba7248346ac0ca529dc1f31c2976165d4530053533ee61689cc7cbdbe23",
+  "campaign_sha256": {
+    "campaign-plan.json": "007bb8bf9d61304dde83289413bff9bda62db420661ff12dd8f61e8a09eba2c0",
+    "preflight.json": "613f98adb9ecc3aef5d8ce4f3468b8eb81de0eb26f2ca1329b3c69b80929c73c"
+  },
+  "candidate_docs_only_changed": [
+    "EVALUATION_SPEC.md",
+    "RUNBOOK.md"
+  ],
+  "candidate_runbook_sha256": "8f0d35c253ed7d3a22dedf63c3344c97ff72149800ccff8ce574002aa202556a",
+  "candidate_spec_sha256": "5033fbc877a2dc31668cdcfe29baafa73e8a5e93bd4328d5a3eed70c687e3c6f",
+  "created_utc": "2026-11-29T20:10:39.702214+00:00",
+  "evaluation_branch": "feat/pr66-evaluation-freeze",
+  "evaluation_commit_parent": "0c4ff716d2876817838ee522fe0a68fc24d8c0e5",
+  "focused_tests": {
+    "deselected": 4,
+    "duration_seconds": 21.07,
+    "errors": 0,
+    "existing": 64,
+    "external_api_calls": 0,
+    "failed": 0,
+    "new": 36,
+    "passed": 100
+  },
+  "gold_concat_sha256": "ca858a3a194d8c4f6e29ef62ed0ff3e06219b393c6b569d4c97d548c7c92083b",
+  "manifest_exclusions": [
+    "FREEZE.json",
+    "FREEZE.sha256"
+  ],
+  "manifest_file_count": 131,
+  "manifest_sha256": "a423a2b05b6f06afc96fdc6e56a8dff182929e70e76d5972f601f5a8c6d9c4c1",
+  "model_requested": "gpt-6-sol",
+  "owner_decision": "https://github.com/jh3779/server-guard/issues/59#issuecomment-7258645759",
+  "pr105_checked_head": "0db585723176c650e666c2292a42b700f967df7c",
+  "pr105_status_at_review": "open_unmerged",
+  "product_code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "product_commit": "e0e1bc95761de8c4d91777ceeebb357c3dcc9cf7",
+  "recheck_before_response": true,
+  "runbook_sha256": "8344e3b713c98e6b16bd00f6c05f69d4df8a01653aa02446247fed5912e2d9de",
+  "schema": "pr66-evaluation-freeze-v1",
+  "slots": {
+    "A3_additional": 0,
+    "A4": 18,
+    "A5_eligible": 48,
+    "A5_no_call": 12,
+    "expected_physical": 66,
+    "physical_cap": 78
+  },
+  "source_history_note": "Owner D-050: 0c4ff71 이후 당시 main 변경은 시험·문서뿐. No latest main reintegration.",
+  "spec_sha256": "806aade7a8930475c4d4efb9b2b7a395fb7b691930107df65d36a1dbeb050492",
+  "status": "local_prefreeze_only_remote_and_execution_not_approved",
+  "team_consensus": "unconfirmed",
+  "test_evidence_sha256": {
+    "b2-focused.xml": "54d08e9f36db655d0c1675276081ab1759251c80dc76dcf8f4a9738feea973f3",
+    "b2-stage-test.log": "23b5bc4c186d6f038317b02f11fe20a476586afa1000716ccf1ab68cc01f2155",
+    "candidate-changes.sha256": "9081073ad44722999789accab34eb22fe05845b3b8aa08904be7274937460331"
+  },
+  "test_limitation": "same final slot competition; earlier independent-connection test also passed; no full v0.4 campaign rerun",
+  "v03_manifest_sha256": "0af3084a478b83463f649deca1881ad5ec5b5496f84fc99e64c737451418694f",
+  "version": "0.4"
+}

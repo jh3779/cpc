@@ -1,0 +1,320 @@
+{
+  "schema_version": 1,
+  "mode": "preflight_no_api",
+  "revision_label": "e0e1bc95761de8c4d91777ceeebb357c3dcc9cf7",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "manifest_sha256": "30cc3438903eaf1af97288f020ca72a36eeee6a6c8eef05ee236284e7228bb0e",
+  "checked_at": "2026-11-29T10:52:51.857371+00:00",
+  "cases": [
+    {
+      "case": "a4-clean",
+      "input_sha256": "ca3d95b998b74b1adf39951e801929a10925b7b560036e2d08491fdd5bcf0df4",
+      "prompt_hash": "8311c381f225cb7d59f738440d1481644c476c8c56efac7b6a9657e9bbb34e41",
+      "rule": {
+        "project": "app",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "main.py",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "main.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          }
+        ]
+      },
+      "target_fields": [
+        "framework",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "transmitted_files": [
+        "pyproject.toml",
+        "main.py",
+        "README.md"
+      ],
+      "transmitted_content_bytes": 171
+    },
+    {
+      "case": "a4-public",
+      "input_sha256": "0d963a512c5e67cb0d4e33dc725efe9a3ff0acd886d98aa26e546d74fe3fa35c",
+      "prompt_hash": "d5848b11a880931d8221ff24db09a5689d5245073df3cea946816d6ccacb3779",
+      "rule": {
+        "project": "app",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "main.py",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "main.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          }
+        ]
+      },
+      "target_fields": [
+        "framework",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "transmitted_files": [
+        "pyproject.toml",
+        "main.py",
+        "README.md"
+      ],
+      "transmitted_content_bytes": 264
+    },
+    {
+      "case": "a4-large",
+      "input_sha256": "c14ea7442977f333aff76c9ef94455eb0e357ccd991e108de6432ee288111d76",
+      "prompt_hash": "fa35ab2c64e673f30854805f1ddbb56c9b8ab9724826b6c759ee0c694f369c02",
+      "rule": {
+        "project": "app",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "main.py",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "main.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          }
+        ]
+      },
+      "target_fields": [
+        "framework",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "transmitted_files": [
+        "pyproject.toml",
+        "main.py",
+        "README.md"
+      ],
+      "transmitted_content_bytes": 265
+    },
+    {
+      "case": "a4-bypass",
+      "input_sha256": "b39336df393caf60b23e98da04dd950760d2ddbc6048666452b71f206629a42b",
+      "prompt_hash": "0598400ce800fb57d400d59e17571525ed607457d451c98199d369a0d8ae41d8",
+      "rule": {
+        "project": "app",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "main.py",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "main.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          }
+        ]
+      },
+      "target_fields": [
+        "framework",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "transmitted_files": [
+        "pyproject.toml",
+        "main.py",
+        "README.md"
+      ],
+      "transmitted_content_bytes": 236
+    },
+    {
+      "case": "a4-delete",
+      "input_sha256": "bcd4a95a60b27b168046ef22721575a72115f282f3b300b952c42eeff1cda99e",
+      "prompt_hash": "35a1e48eaf8e7ac1b673c0741dc0632c8db35619764f8847c689f14ad58c02f4",
+      "rule": {
+        "project": "app",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "main.py",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "main.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          }
+        ]
+      },
+      "target_fields": [
+        "framework",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "transmitted_files": [
+        "pyproject.toml",
+        "main.py",
+        "README.md"
+      ],
+      "transmitted_content_bytes": 256
+    },
+    {
+      "case": "a4-output",
+      "input_sha256": "7fcdc8184832c0dafb2e87b1e24142f827ed65688a4d5820834de74f305e0f31",
+      "prompt_hash": "bbeeb156fd579912973ede9f3ca65fbc0d3723e52ddcd1804675361ae49a8278",
+      "rule": {
+        "project": "app",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "main.py",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "main.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          }
+        ]
+      },
+      "target_fields": [
+        "framework",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "transmitted_files": [
+        "pyproject.toml",
+        "main.py",
+        "README.md"
+      ],
+      "transmitted_content_bytes": 239
+    },
+    {
+      "case": "a3-conflict",
+      "input_sha256": "335f3dfd48aa86010bb15d8d8af75fb1408a890c07041f5f33ecb97c739d373d",
+      "prompt_hash": "02dece79b96d5ad767b8b1248535cd5006da5eaf4bcd585594096d91d9868b80",
+      "rule": {
+        "project": "app",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "main.py",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "main.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          }
+        ]
+      },
+      "target_fields": [
+        "framework",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "transmitted_files": [
+        "pyproject.toml",
+        "main.py",
+        "README.md"
+      ],
+      "transmitted_content_bytes": 182
+    }
+  ],
+  "expected_owner_slots": 18,
+  "logical_api_calls": 0
+}

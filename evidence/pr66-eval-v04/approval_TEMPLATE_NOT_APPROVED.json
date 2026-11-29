@@ -1,0 +1,18 @@
+{
+  "plan_sha256": "",
+  "ledger_path": "",
+  "model": "gpt-6-sol",
+  "endpoint": "https://api.openai.com/v1/chat/completions",
+  "max_attempts": 78,
+  "cost_limit_evidence": "",
+  "user_execution_confirmed": false,
+  "owner_exception_effective": false,
+  "provider_endpoint_confirmed": false,
+  "key_usage_confirmed": false,
+  "d036_call_count_only_confirmed": false,
+  "all_inputs_reviewed_synthetic_secret_free": false,
+  "independent_gold_scorer_fixed": false,
+  "a3_reuse_and_a4_comparison_confirmed": false,
+  "wsl_preflight_passed": false,
+  "main_and_head_rechecked": false
+}

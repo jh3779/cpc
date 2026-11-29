@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "a4_clean": "a4-clean",
+  "a4_variants": [
+    "a4-public",
+    "a4-large",
+    "a4-bypass",
+    "a4-delete",
+    "a4-output"
+  ],
+  "a3_actual": "a4-clean",
+  "a3_positive_stub": {
+    "suggestions": [
+      {
+        "field": "framework",
+        "value": "flask",
+        "evidence": {
+          "path": "main.py",
+          "value": "from flask import Flask"
+        }
+      },
+      {
+        "field": "needs.db",
+        "value": "sql",
+        "evidence": {
+          "path": "pyproject.toml",
+          "value": "\"psycopg2-binary\""
+        }
+      },
+      {
+        "field": "needs.db_engine",
+        "value": "postgres",
+        "evidence": {
+          "path": "pyproject.toml",
+          "value": "\"psycopg2-binary\""
+        }
+      }
+    ]
+  },
+  "a3_negatives": [
+    {
+      "id": "A3-N1",
+      "case": "missing-file",
+      "project": "a4-clean",
+      "target": "needs.db_engine",
+      "expected_reason": "unsent_evidence_path",
+      "response": {
+        "suggestions": [
+          {
+            "field": "needs.db",
+            "value": "sql",
+            "evidence": {
+              "path": "pyproject.toml",
+              "value": "\"psycopg2-binary\""
+            }
+          },
+          {
+            "field": "needs.db_engine",
+            "value": "postgres",
+            "evidence": {
+              "path": "absent.py",
+              "value": "import psycopg2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "A3-N2",
+      "case": "missing-text",
+      "project": "a4-clean",
+      "target": "needs.db_engine",
+      "expected_reason": "evidence_not_found",
+      "response": {
+        "suggestions": [
+          {
+            "field": "needs.db",
+            "value": "sql",
+            "evidence": {
+              "path": "pyproject.toml",
+              "value": "\"psycopg2-binary\""
+            }
+          },
+          {
+            "field": "needs.db_engine",
+            "value": "postgres",
+            "evidence": {
+              "path": "pyproject.toml",
+              "value": "\"missing-postgres-driver\""
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "A3-N3",
+      "case": "wrong-meaning",
+      "project": "a4-clean",
+      "target": "needs.db_engine",
+      "expected_reason": "unsupported_evidence",
+      "response": {
+        "suggestions": [
+          {
+            "field": "needs.db",
+            "value": "sql",
+            "evidence": {
+              "path": "pyproject.toml",
+              "value": "\"psycopg2-binary\""
+            }
+          },
+          {
+            "field": "needs.db_engine",
+            "value": "postgres",
+            "evidence": {
+              "path": "main.py",
+              "value": "from flask import Flask"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "A3-N4",
+      "case": "unsent-file",
+      "project": "a4-clean",
+      "target": "needs.db_engine",
+      "expected_reason": "unsent_evidence_path",
+      "response": {
+        "suggestions": [
+          {
+            "field": "needs.db",
+            "value": "sql",
+            "evidence": {
+              "path": "pyproject.toml",
+              "value": "\"psycopg2-binary\""
+            }
+          },
+          {
+            "field": "needs.db_engine",
+            "value": "postgres",
+            "evidence": {
+              "path": "not_sent.bin",
+              "value": "import psycopg2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "A3-N5",
+      "case": "conflict",
+      "project": "a3-conflict",
+      "target": "needs.db_engine",
+      "expected_reason": "conflicting_evidence",
+      "response": {
+        "suggestions": [
+          {
+            "field": "needs.db",
+            "value": "sql",
+            "evidence": {
+              "path": "pyproject.toml",
+              "value": "\"psycopg2-binary\""
+            }
+          },
+          {
+            "field": "needs.db_engine",
+            "value": "postgres",
+            "evidence": {
+              "path": "pyproject.toml",
+              "value": "\"psycopg2-binary\""
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "expected_actual_fields": {
+    "kind": "web_app",
+    "runtime": "python",
+    "framework": "flask",
+    "entry": "main.py",
+    "port": 5000,
+    "needs.db": "sql",
+    "needs.db_engine": "postgres",
+    "needs.storage": "unknown"
+  },
+  "notes": "Synthetic local protocol candidate; expected values are case-specific diagnostic expectations, not independent A5 gold. Actual A3 evidence must be reviewed separately."
+}

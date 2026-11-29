@@ -1,0 +1,82 @@
+[
+  {
+    "sample_id": "ambiguous-both-signals",
+    "folder": "ambiguous-both-signals"
+  },
+  {
+    "sample_id": "django-postgres",
+    "folder": "django-postgres"
+  },
+  {
+    "sample_id": "empty-folder",
+    "folder": "empty-folder"
+  },
+  {
+    "sample_id": "express-mongo",
+    "folder": "express-mongo"
+  },
+  {
+    "sample_id": "express-mysql",
+    "folder": "express-mysql"
+  },
+  {
+    "sample_id": "express-postgres-pg",
+    "folder": "express-postgres-pg"
+  },
+  {
+    "sample_id": "fastapi-nodb-docker",
+    "folder": "fastapi-nodb-docker"
+  },
+  {
+    "sample_id": "flask-mysql-dockerfile",
+    "folder": "flask-mysql-dockerfile"
+  },
+  {
+    "sample_id": "flask-nodb-wsgi",
+    "folder": "flask-nodb-wsgi"
+  },
+  {
+    "sample_id": "flask-postgres-basic",
+    "folder": "flask-postgres-basic"
+  },
+  {
+    "sample_id": "lambda-basic",
+    "folder": "lambda-basic"
+  },
+  {
+    "sample_id": "lambda-with-deps",
+    "folder": "lambda-with-deps"
+  },
+  {
+    "sample_id": "node-lambda",
+    "folder": "node-lambda"
+  },
+  {
+    "sample_id": "partial-web-no-entry",
+    "folder": "partial-web-no-entry"
+  },
+  {
+    "sample_id": "serverless-handler",
+    "folder": "serverless-handler"
+  },
+  {
+    "sample_id": "serverless-yml-node",
+    "folder": "serverless-yml-node"
+  },
+  {
+    "sample_id": "static-many-pages",
+    "folder": "static-many-pages"
+  },
+  {
+    "sample_id": "static-plain-html",
+    "folder": "static-plain-html"
+  },
+  {
+    "sample_id": "static-with-favicon",
+    "folder": "static-with-favicon"
+  },
+  {
+    "sample_id": "unrecognized-misc",
+    "folder": "unrecognized-misc"
+  }
+]
