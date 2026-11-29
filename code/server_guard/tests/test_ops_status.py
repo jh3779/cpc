@@ -159,3 +159,26 @@ def test_dashboard_page_contains_the_ops_section():
     from server_guard import dashboard
     page = dashboard.build_demo_html()
     assert 'id="ops"' in page and "운영 현황 (읽기 전용)" in page and 'href="#ops"' in page
+
+class _TagsNotRead:
+    """실제 AWS 어댑터처럼 특정 종류의 태그를 읽지 않는다고 선언하는 감싸개(`Boto3Cloud.TAGS_NOT_READ`)."""
+    TAGS_NOT_READ = frozenset({"log_group"})
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.queried = []
+
+    def list_inventory(self, kinds=None):
+        self.queried.append(tuple(kinds or ()))
+        return self._inner.list_inventory(kinds)
+
+
+def test_a_kind_whose_tags_the_adapter_does_not_read_is_unchecked_not_out_of_scope(world):
+    world.fake.add_log_group("/aws/lambda/demo", tags={"env": "test", "owner": "alice"})            # 실제 AWS에서는 태그가 빈 채로 온다
+    world.fake.add_volume(tags=_tags())
+    cloud = _TagsNotRead(world.cloud)
+    r = ops.collect_ops_status(cloud, world.clock.now())
+    assert any(k == "log_group" and why.startswith("TagsNotRead") for k, why in r.unchecked)       # "확인하지 못함"으로 표시
+    assert r.out_of_scope == 0 and [i.kind for i in r.items] == ["volume"]                         # "범위 밖"으로 세거나 조용히 빼지 않는다
+    assert ("log_group",) not in cloud.queried                                                     # 태그를 못 읽는 종류는 조회하지도 않는다
+    assert "log_group: TagsNotRead" in ops.render_ops_text(r)

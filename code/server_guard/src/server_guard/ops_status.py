@@ -3,6 +3,7 @@
 - **읽기만 한다**: 클라우드에는 `list_inventory`만 부른다. 생성·중지·삭제·태그 변경은 하지 않는다.
 - **종류별로 따로 조회한다**: 한 종류의 조회가 실패해도 다른 종류의 결과를 버리지 않는다(#58 R04와 같은 이유).
 - **조회가 실패하면 "없다"가 아니라 "확인하지 못했다"로 표시한다**(fail-closed). 활동 신호가 없는 서버도 "활동 없음"이 아니라 "알 수 없음"이다.
+  어댑터가 태그를 읽지 않는 종류(`TAGS_NOT_READ`, 실제 AWS의 로그 그룹)는 범위를 판단할 수 없어 "범위 밖"이 아니라 "확인하지 못함"으로 표시한다.
 - 방치 후보는 `detectors.find_idle_instances`를 그대로 쓴다(규칙을 따로 만들지 않는다). 방치 기준 12시간은 시험용 값이며 현장 근거가 없다.
 - 알림·비용 추정·장애 원인 분석·성능 최적화·트래픽 관리·Discord 봇은 포함하지 않는다(D-049).
 - 같은 입력이면 같은 출력(`now`를 호출자가 넣는다).
@@ -84,7 +85,11 @@ def collect_ops_status(
     items: list[OpsItem] = []
     unchecked: list[tuple[str, str]] = []
     out_of_scope = 0
+    tags_not_read = getattr(cloud, "TAGS_NOT_READ", frozenset())       # 어댑터가 태그를 읽지 않는 종류(실제 AWS의 로그 그룹 등 — `boto3_cloud.py`)
     for kind in OPS_KINDS:
+        if kind in tags_not_read:
+            unchecked.append((kind, "TagsNotRead(이 어댑터는 이 종류의 태그를 읽지 않아 범위를 판단하지 못함)"))   # 읽지 못한 태그를 "범위 밖"으로 읽지 않는다
+            continue
         try:
             resources = cloud.list_inventory([kind])
         except CloudError as exc:
