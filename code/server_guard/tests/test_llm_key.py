@@ -129,6 +129,7 @@ def _fake_urlopen(calls, model_actual="gpt-4o-mini-2024-07-18"):
 @pytest.fixture
 def fresh_counter(monkeypatch):
     monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
+    monkeypatch.setattr(llm_arm, "_AUDIT_BASE_LOADED", set())
     _isolate_cli_env(monkeypatch)                       # 이 시험들은 실제 감사 파일을 쓰지 않는다(필요한 시험이 직접 경로를 준다)
 
 
@@ -286,3 +287,85 @@ def test_cli_audit_log_prefers_the_flag_then_the_variable_then_the_default(monke
             llm_arm2.main()
         got.append(__import__("os").environ["SG_LLM_AUDIT_LOG"])
     assert got == ["a.jsonl", "env.jsonl", "results/llm_audit2.jsonl"]
+
+
+# ── 상한은 감사 기록의 기존 호출 수부터 이어 센다 / 과금된 오류도 사용량을 남긴다(자동 리뷰 #95) ──
+def _restart(monkeypatch):
+    """프로그램을 새로 실행한 것과 같게: 프로세스 안의 호출 수와 '이미 읽은 감사 기록' 표시를 비운다."""
+    monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
+    monkeypatch.setattr(llm_arm, "_AUDIT_BASE_LOADED", set())
+
+
+def test_the_cap_continues_from_the_calls_already_in_the_audit_file(monkeypatch, tmp_path, fresh_counter):
+    sent, log = [], tmp_path / "e65.jsonl"
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    first = llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log))
+    for i in range(3):
+        first.json_call(str(i))
+    _restart(monkeypatch)                                                        # 중단 뒤 다시 시작하거나 실험군을 따로 실행한 경우
+    again = llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log))
+    again.json_call("4"); again.json_call("5")                                   # 남은 2회만 허용된다
+    with pytest.raises(SystemExit) as e:
+        again.json_call("6")
+    assert "누적 5회" in str(e.value.code) and len(sent) == 5                     # 456회 상한이 재실행마다 0에서 다시 시작하지 않는다
+
+
+def test_prior_calls_count_successes_billed_errors_and_broken_lines_but_not_unbilled_errors(monkeypatch, tmp_path, fresh_counter):
+    log = tmp_path / "mix.jsonl"
+    log.write_text("\n".join([
+        json.dumps({"status": "ok", "prompt": "a"}),
+        json.dumps({"status": "error", "billed": False, "detail": "API 오류 400"}),      # 응답이 없던 호출 — 세지 않는다
+        json.dumps({"status": "error", "billed": True, "usage": {"total_tokens": 9}}),    # 과금된 오류 — 센다
+        '{"status": "ok", "prompt": "쓰다가 끊긴 줄',                                   # 깨진 줄 — 호출이 있었다고 보고 센다(보수적)
+        "",
+    ]) + "\n", encoding="utf-8")
+    assert llm_arm._prior_calls(str(log)) == 3
+    assert llm_arm._prior_calls(str(tmp_path / "없는-파일.jsonl")) == 0
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    chat = llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log))
+    chat.json_call("하나")                                                         # 3 + 1 = 4
+    with pytest.raises(SystemExit):
+        chat.json_call("둘")
+
+
+def test_the_existing_calls_are_added_once_per_file_even_with_several_chats(monkeypatch, tmp_path, fresh_counter):
+    log = tmp_path / "two.jsonl"
+    log.write_text("\n".join(json.dumps({"status": "ok"}) for _ in range(2)) + "\n", encoding="utf-8")
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    a, b = llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log)), llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log))
+    a.json_call("1"); b.json_call("2")                                           # 2 + 1 + 1 = 4 (기존 2회를 두 번 더하지 않는다)
+    with pytest.raises(SystemExit):
+        a.json_call("3")
+
+
+def test_an_audit_file_that_cannot_be_read_stops_the_run_instead_of_guessing(monkeypatch, tmp_path, fresh_counter):
+    unreadable = tmp_path / "is-a-folder.jsonl"
+    unreadable.mkdir()                                                           # 파일이 아니라 폴더 — 이전 호출 수를 알 수 없다
+    sent = []
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    with pytest.raises(SystemExit) as e:
+        llm_arm.Chat(KEY, "m", max_calls=10, audit_path=str(unreadable)).json_call("x")
+    assert "읽지 못해" in str(e.value.code) and sent == []                        # 네트워크 요청이 나가지 않았다
+
+
+def test_without_a_cap_prior_calls_are_not_counted(monkeypatch, tmp_path, fresh_counter):
+    log = tmp_path / "many.jsonl"
+    log.write_text("\n".join(json.dumps({"status": "ok"}) for _ in range(500)) + "\n", encoding="utf-8")
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    chat = llm_arm.Chat(KEY, "m", audit_path=str(log))                           # 상한이 없으면 기록 수와 무관하다
+    assert chat.json_call("x") == {"ok": True}
+
+
+def test_a_billed_call_whose_answer_cannot_be_read_keeps_its_usage_and_model_in_the_error_line(monkeypatch, tmp_path, fresh_counter):
+    log = tmp_path / "usage.jsonl"
+
+    def not_json(req, timeout=0):
+        body = {"model": "gpt-4o-mini-2024-07-18", "choices": [{"message": {"content": "JSON이 아님"}}], "usage": {"total_tokens": 3, "prompt_tokens": 2}}
+        return _FakeResp(json.dumps(body).encode())
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", not_json)
+    chat = llm_arm.Chat(KEY, "gpt-4o-mini", max_calls=1, audit_path=str(log))
+    with pytest.raises(json.JSONDecodeError):
+        chat.json_call("p")
+    line = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    assert line["status"] == "error" and line["billed"] is True
+    assert line["usage"] == {"total_tokens": 3, "prompt_tokens": 2} and line["model_actual"] == "gpt-4o-mini-2024-07-18"   # 사후 합계가 실제보다 작아지지 않는다
