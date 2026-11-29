@@ -1,0 +1,39 @@
+# ①-C 평가 세트 — 정답 고정
+
+S0(`docs/01_canonical/S0-시작-구현-인터페이스-성공기준-20261125.md`) 결정 6·측정 규칙에 따라,
+①-B(LLM) 결과를 보기 전에 아래 20개 샘플의 `expected.json`을 고정한다.
+
+**고정 시각: 2026-11-27(금) 01:18 KST** (jeonggyoungkim, ①-A 구현 완료 뒤·①-B 착수 전)
+
+이후 바꾸면 "재평가"로 기록한다(결정 기록에 남길 것).
+
+## 샘플 목록 (20개, 후퇴선 12개)
+
+| # | 폴더명 | kind | 비고 |
+|---|---|---|---|
+| 1 | `flask-postgres-basic` | web_app | 코드에 `app.run(port=...)`로 포트 직접 지정 |
+| 2 | `flask-mysql-dockerfile` | web_app | 포트는 `Dockerfile EXPOSE`로만 |
+| 3 | `django-postgres` | web_app | `manage.py` 진입, 포트 불명(장고 기본 포트 추측 금지) |
+| 4 | `fastapi-nodb-docker` | web_app | 포트는 `Dockerfile EXPOSE` |
+| 5 | `flask-nodb-wsgi` | web_app | `wsgi.py` 진입, 포트 불명 |
+| 6 | `express-mysql` | web_app | `server.js` + `app.listen(4000)` |
+| 7 | `express-mongo` | web_app | `mongoose` 의존성(nosql) |
+| 8 | `express-postgres-pg` | web_app | **알고 넣은 빈틈**: `pg` 드라이버는 현재 분석기가 postgres로 인식하지 못함 |
+| 9 | `lambda-basic` | function | `lambda_function.py` + `lambda_handler` |
+| 10 | `lambda-with-deps` | function | 함수인데 `requirements.txt`에 psycopg2(RDS 붙는 람다) |
+| 11 | `serverless-handler` | function | `handler.py` |
+| 12 | `serverless-yml-node` | function | **알고 넣은 빈틈**: `serverless.yml`의 `runtime: nodejs20.x`를 읽지 않아 runtime이 unknown으로 나옴 |
+| 13 | `node-lambda` | function | **알고 넣은 빈틈**: 함수 신호 목록이 `.py`/`.yml`만 가정해 node 람다(`index.js`)를 아예 인식하지 못함 |
+| 14 | `static-plain-html` | static_site | html·css만 |
+| 15 | `static-with-favicon` | static_site | html·css + `favicon.ico` |
+| 16 | `static-many-pages` | static_site | html 여러 개 |
+| 17 | `empty-folder` | unknown | 빈 폴더 |
+| 18 | `ambiguous-both-signals` | unknown | 웹앱·함수 신호 동시 존재 |
+| 19 | `unrecognized-misc` | unknown | `.md`·`.txt`만, 아무 신호 없음 |
+| 20 | `partial-web-no-entry` | unknown | `requirements.txt`만 있고 진입 파일 없음 |
+
+DB 사용 샘플: 1·3·6·7·8·10번(6개, 결정 6의 "3개 이상" 충족).
+A2(모호·미지원 100% unknown) 대상: 17·18·19·20번.
+
+8·12·13번은 현재 `analyzer_rules.py`가 틀리게 답할 것을 알고도 넣은 샘플이다 — A1 실제 정확도를
+정직하게 재려고 의도적으로 포함했다(채점 결과가 틀리게 나오는 게 이 샘플들의 목적이다).

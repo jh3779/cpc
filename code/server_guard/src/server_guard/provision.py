@@ -578,10 +578,17 @@ def _evaluate_on_snapshot(
         if sp.tags.get(SPEC_TAG) != f"{plan.plan_id}/{i}":                       # 이번 요청의 결과로 오인하지 않게 하는 근거다(누락·중복·순번 불일치를 새 지문으로 승인받는 빈틈, 자동 리뷰 #52 14차). 자원별 검사 뒤에 둬서 더 구체적인 사유가 먼저 나온다
             return _deny("spec_tag_invalid", f"spec_tag_invalid:{i}")
 
-    # 개수 상한(현재 목록 조회가 실패하면 모른다 → 보류). 기본 전체 조회에는 db_instance가 포함돼 있다(정리 파이프라인·탐지·
-    # 만료 찾기 등 다른 많은 호출부가 DB를 놓치지 않으려고 의존하는 동작이라 _ON_REQUEST_ONLY는 그대로 둔다 — 여기서만 좁힌다).
-    # RDS 조회가 막혀도 **이번 계획이 DB를 안 쓰면** 상한 확인이 멈추지 않게, DB를 뺀 조회로 한 번 더 시도한다
-    # (#58 리뷰 R01 잔여, jh3779 제안 — 전역이 아니라 이 함수 범위로 좁힘). 이번 계획이 DB를 쓰면 여전히 fail-closed로 보류한다.
+    return _quota_decision(cloud, plan, policy) or Decision(Verdict.ALLOW, "ok", ("ok",))
+
+
+def _quota_decision(cloud: Any, plan: ProvisionPlan, policy: ProvisionPolicy) -> Decision | None:
+    """개수 상한 검사(현재 목록 조회가 실패하면 모른다 → 보류). 통과하면 None. **게이트 때와 시작 등록(`claim`) 뒤에 두 번** 부른다 — 게이트 때의 목록은 낡을 수 있다(다른 배포가 그 사이에 끝나면
+    그 자원이 빠진 채 통과한다, 동시 시작 시험의 간헐 실패로 드러남).
+
+    기본 전체 조회에는 db_instance가 포함돼 있다(정리 파이프라인·탐지·만료 찾기 등 다른 많은 호출부가 DB를 놓치지 않으려고
+    의존하는 동작이라 _ON_REQUEST_ONLY는 그대로 두고 여기서만 좁힌다). RDS 조회가 막혀도 **이번 계획이 DB를 안 쓰면** 상한
+    확인이 멈추지 않게, DB를 뺀 조회로 한 번 더 시도한다(#58 리뷰 R01 잔여, jh3779 제안 — 전역이 아니라 이 함수 범위로 좁힘).
+    이번 계획이 DB를 쓰면 여전히 fail-closed로 보류한다."""
     try:
         existing = [r for r in cloud.list_inventory() if r.tags.get(policy.scope[0]) == policy.scope[1]]
     except (CloudTimeout, CloudUnavailable, AccessDenied):
@@ -594,7 +601,7 @@ def _evaluate_on_snapshot(
             return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
     if len(existing) + len(plan.specs) > policy.max_in_scope:
         return _deny("quota_exceeded", f"quota_exceeded:{len(existing)}+{len(plan.specs)}>{policy.max_in_scope}")
-    return Decision(Verdict.ALLOW, "ok", ("ok",))
+    return None
 
 
 # ---------- 4. 실행 ----------
@@ -622,6 +629,7 @@ class CreateIntentLog:
     자원마다 단계: `intent`(호출 전) → `created`(클라우드에 반영된 것을 확인, **아직 재확인 전**) → `verified`(생성 뒤 재확인 통과) 또는 `deviated`(재확인에서 계획과 다름).
     확실히 만들어지지 않았으면 `failed`. **재확인을 통과하기 전에는 완료로 적지 않는다** — 재시작 뒤 `created` 자원은 저장해 둔 사양으로 다시 검사한다."""
     entries: list[dict[str, Any]] = field(default_factory=list)
+    claim_guard: Callable[[], str | None] | None = field(default=None, compare=False, repr=False)      # `claim`이 시작 등록 직전에 부르는 추가 검사: 막아야 하면 보류 코드, 아니면 None
 
     def begin(self, plan_id: str, total: int) -> None:
         self.entries.append({"plan_id": plan_id, "index": -1, "kind": "plan", "name": "", "phase": "begin", "total": total, "resource_id": ""})
@@ -670,6 +678,15 @@ class CreateIntentLog:
         """배포가 **확정됐다**(모든 자원이 확인·판정됐거나 확실히 만들어지지 않았다). 이 전까지 시작한 배포는 "진행 중"이라 새 배포를 막는다."""
         self._set(plan_id, -1, "finished")
 
+    def release(self, plan_id: str) -> bool:
+        """시작 등록(`begin`)만 있고 **자원 의도를 하나도 적지 않은** 계획의 등록을 **취소**한다(아무것도 만들지 않았다 → 같은 계획·같은 승인으로 다시 시도할 수 있다). 자원 기록이 하나라도 있으면
+        취소하지 않고 False를 돌려준다(생성이 시작됐을 수 있다). 상한 재검사가 일시적 조회 실패(`HOLD`)나 상한 초과(`DENY`)로 멈출 때 쓴다 — `finish`는 계획을 '이미 시작함'으로 남겨 재시도를 막는다."""
+        mine = [e for e in self.entries if e["plan_id"] == plan_id]
+        if not mine or any(e["index"] != -1 or e["phase"] != "begin" for e in mine):
+            return False
+        self.entries[:] = [e for e in self.entries if e["plan_id"] != plan_id]
+        return True
+
     @contextlib.contextmanager
     def exclusive(self) -> Iterator[None]:
         """이 안에서는 **다른 실행이 이 기록을 바꾸지 못한다**(복구가 클라우드를 읽고 결과를 적는 동안 사람의 미생성 확정·새 배포 시작이 끼어들지 못하게). 메모리 기록은 하나의 실행만 쓰므로 아무 일도 하지 않는다."""
@@ -686,6 +703,10 @@ class CreateIntentLog:
             return "already_started"
         if self.unresolved(exclude=plan_id):
             return "unresolved_deployment"
+        if self.claim_guard is not None:                                        # 호출자가 정한 추가 검사(예: 감사 기록의 끝나지 않은 복구·확정) — `FileIntentLog`에서는 **이 잠금 안에서** 최신 상태로 본다
+            blocked = self.claim_guard()
+            if blocked is not None:
+                return blocked
         self.begin(plan_id, total)
         return None
 
@@ -830,6 +851,14 @@ class FileIntentLog(CreateIntentLog):
     def finish(self, plan_id: str) -> None:
         self._mutating(super().finish, plan_id)
 
+    def release(self, plan_id: str) -> bool:
+        with self._locked(True):
+            self._load()
+            changed = super().release(plan_id)
+            if changed:
+                self._write()
+            return changed
+
     def confirm_pending_failed(self, plan_id: str, confirmed_by: str, confirmed_at: str) -> list[int]:
         with self._locked(True):                                                # 최신 기록 읽기 → 지금도 `intent`인 것만 확정 → 계획 종료 판단 → 저장을 **하나의 배타 잠금**으로
             self._load()
@@ -858,9 +887,9 @@ CONFIRM_REQUESTED = "confirm_not_created:requested"
 _AUDIT_PAIRS = ((RESUME_STARTED, "resume:"), (CONFIRM_REQUESTED, "confirm_not_created"))     # (쓰기 전 기록 코드, 끝 기록 코드의 접두어)
 
 
-def audit_incomplete(audit: AuditLog) -> list[str]:
-    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID — 상태를 바꾼 뒤(또는 바꾸는 중) 감사 기록 단계에서 죽은 것이다.
-    시작할 때 부르면 "누가·언제 확정했는지 체인에 없는" 확정을 찾아 사람이 다시 확인할 수 있다. **이전 실행의 불일치를 보려면 `audit.FileAuditLog`(append마다 디스크에 저장)를 쓴다** — 메모리 `AuditLog`는 프로세스가 죽으면 시작 기록도 사라져 이 함수가 아무것도 찾지 못한다(자동 리뷰 #53 15차)."""
+def audit_incomplete_detail(audit: AuditLog) -> dict[str, dict[str, int]]:
+    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID와, 그 계획에서 **끝나지 않은 시작 기록의 종류별 개수** — 상태를 바꾼 뒤(또는 바꾸는 중)
+    감사 기록 단계에서 죽은 것이다. 사람의 확인(`--acknowledge-audit-gap`)이 종류마다 알맞은 끝 기록을 남기려면 종류와 개수를 알아야 한다(자동 리뷰 #77 2차)."""
     pending: dict[tuple[str, str], int] = {}
     for e in audit.entries:
         if e["event"] != "resumed":
@@ -871,7 +900,17 @@ def audit_incomplete(audit: AuditLog) -> list[str]:
                 pending[key] = pending.get(key, 0) + 1
             elif e["code"].startswith(done_prefix) and e["code"] != start and pending.get(key, 0) > 0 and (start != CONFIRM_REQUESTED or e["code"] == "confirm_not_created"):
                 pending[key] -= 1
-    return sorted({rid for (_, rid), n in pending.items() if n > 0})
+    out: dict[str, dict[str, int]] = {}
+    for (start, rid), n in sorted(pending.items()):
+        if n > 0:
+            out.setdefault(rid, {})[start] = n
+    return out
+
+
+def audit_incomplete(audit: AuditLog) -> list[str]:
+    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID — 상태를 바꾼 뒤(또는 바꾸는 중) 감사 기록 단계에서 죽은 것이다.
+    시작할 때 부르면 "누가·언제 확정했는지 체인에 없는" 확정을 찾아 사람이 다시 확인할 수 있다. **이전 실행의 불일치를 보려면 `audit.FileAuditLog`(append마다 디스크에 저장)를 쓴다** — 메모리 `AuditLog`는 프로세스가 죽으면 시작 기록도 사라져 이 함수가 아무것도 찾지 못한다(자동 리뷰 #53 15차)."""
+    return sorted(audit_incomplete_detail(audit))
 
 
 def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, audit: AuditLog, now: datetime | None = None, settle: timedelta = SETTLE_WINDOW,
@@ -1130,6 +1169,11 @@ def execute_provision(
         if held is not None:
             audit.append("held", request_id=rid, resource_id=pid, code=held, details={"unresolved": intents.unresolved(exclude=plan.plan_id)})
             return ProvisionResult("HELD", d, [], held)
+        recheck = _quota_decision(cloud, plan, policy)                          # 시작 등록으로 "끝나지 않은 다른 배포"가 없음이 확정된 지금 상한을 다시 본다(게이트 때의 목록은 그 사이 끝난 배포의 자원을 몰랐을 수 있다)
+        if recheck is not None:
+            intents.release(plan.plan_id)                                       # 아무것도 만들지 않았다 → 방금 한 시작 등록을 **취소**한다(다른 배포를 막지 않고, 승인도 쓰지 않았으니 같은 계획·승인으로 다시 시도할 수 있다 — 자동 리뷰 #85)
+            _audit_gate_decision(audit, recheck, approval, plan.plan_id)
+            return ProvisionResult("DENIED" if recheck.verdict is Verdict.DENY else "HELD", recheck)
     ledger.spent.add(approval.request_id)
     try:
         before: set[str] | None = {r.id for r in cloud.list_inventory()}      # 생성 직전의 자원 ID 집합(응답 유실 복구가 이전 자원을 이번 결과로 오인하지 않게)

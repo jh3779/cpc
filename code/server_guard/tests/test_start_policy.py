@@ -320,7 +320,7 @@ def test_dropping_the_session_owner_condition_is_caught_by_the_termination_cases
 class _FakeIam:
     def __init__(self, doc=None, error=None, names=None, list_error=None, managed=None, managed_error=None, managed_pages=None):
         self.doc, self.error, self.calls = doc, error, []
-        self.names, self.list_error = (["sg-start-v02"] if names is None else names), list_error
+        self.names, self.list_error = (["sg-start-v03"] if names is None else names), list_error
         self.managed, self.managed_error, self.managed_pages = (managed or []), managed_error, managed_pages
 
     def list_attached_role_policies(self, RoleName, Marker=None):
@@ -350,13 +350,13 @@ def test_an_attached_policy_identical_to_the_repository_file_passes():
     from server_guard.l2_start_policy_check import check_attachment
     iam = _FakeIam(doc=json.loads(json.dumps(POLICY)))
     a = check_attachment(POLICY, iam=iam)
-    assert a.ok and a.status == "same" and a.detail == [] and iam.calls == [("sg-start-test", "sg-start-v02")]   # 승인한 역할·정책 이름만 읽는다
+    assert a.ok and a.status == "same" and a.detail == [] and iam.calls == [("sg-start-test", "sg-start-v03")]   # 승인한 역할·정책 이름만 읽는다
 
 
 def test_another_inline_policy_attached_next_to_the_approved_one_is_not_a_pass():
     """리뷰 #64 재검토 권고: 본문이 같아도 다른 인라인 정책(예: 옛 v01)이 함께 붙어 있으면 허용이 합쳐진다 — 같은 정책 하나만 있어야 같다."""
     from server_guard.l2_start_policy_check import check_attachment
-    a = check_attachment(POLICY, iam=_FakeIam(doc=json.loads(json.dumps(POLICY)), names=["sg-start-v02", "sg-start-testPolicy"]))
+    a = check_attachment(POLICY, iam=_FakeIam(doc=json.loads(json.dumps(POLICY)), names=["sg-start-v03", "sg-start-testPolicy"]))
     assert not a.ok and a.status == "different" and any("sg-start-testPolicy" in d for d in a.detail), a
     only_old = check_attachment(POLICY, iam=_FakeIam(doc=json.loads(json.dumps(POLICY)), names=["sg-start-testPolicy"]))
     assert not only_old.ok
@@ -402,7 +402,7 @@ def test_when_the_attached_policy_cannot_be_read_it_is_unverified_and_not_a_pass
     assert "합격 아님 ❌" in text and "확인하지 못함" in text
 
 
-def _admin_lists(tmp_path, inline=("sg-start-v02",), managed=()):
+def _admin_lists(tmp_path, inline=("sg-start-v03",), managed=()):
     """계정 관리자가 `aws iam list-role-policies`·`list-attached-role-policies`로 받은 결과 파일 두 개."""
     a, b = tmp_path / "inline.json", tmp_path / "managed.json"
     a.write_text(json.dumps({"PolicyNames": list(inline)}), encoding="utf-8")
@@ -415,9 +415,9 @@ def test_an_admin_exported_get_role_policy_result_can_be_compared_and_is_labeled
     from urllib.parse import quote
     from server_guard.l2_start_policy_check import check_attachment, report_markdown, run_cases
     cli = tmp_path / "cli.json"
-    cli.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    cli.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v03", "PolicyDocument": POLICY}), encoding="utf-8")
     encoded = tmp_path / "enc.json"
-    encoded.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": quote(json.dumps(POLICY))}), encoding="utf-8")   # URL 인코딩된 문서
+    encoded.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v03", "PolicyDocument": quote(json.dumps(POLICY))}), encoding="utf-8")   # URL 인코딩된 문서
     inline_f, managed_f = _admin_lists(tmp_path)
     for f in (cli, encoded):
         a = check_attachment(POLICY, file=str(f), inline_file=inline_f, managed_file=managed_f)
@@ -432,7 +432,7 @@ def test_a_policy_document_alone_a_wrong_role_or_policy_name_or_the_repository_f
     bare = tmp_path / "bare.json"
     bare.write_text(json.dumps(POLICY), encoding="utf-8")
     wrong_role = tmp_path / "wrong_role.json"
-    wrong_role.write_text(json.dumps({"RoleName": "sg-cleanup-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    wrong_role.write_text(json.dumps({"RoleName": "sg-cleanup-test", "PolicyName": "sg-start-v03", "PolicyDocument": POLICY}), encoding="utf-8")
     wrong_name = tmp_path / "wrong_name.json"
     wrong_name.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "other", "PolicyDocument": POLICY}), encoding="utf-8")
     for f in (bare, wrong_role, wrong_name):
@@ -440,7 +440,7 @@ def test_a_policy_document_alone_a_wrong_role_or_policy_name_or_the_repository_f
         assert a.status == "unreadable" and not a.ok, f.name
     assert "정책 문서만" in check_attachment(POLICY, file=str(bare)).detail[0]
     repo_copy = tmp_path / "IAM정책-시작용-v02.json"
-    repo_copy.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    repo_copy.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v03", "PolicyDocument": POLICY}), encoding="utf-8")
     same = check_attachment(POLICY, file=str(repo_copy), local_path=repo_copy)       # 비교할 파일이 저장소 정책 파일 자체
     assert same.status == "unreadable" and "자기 자신" in same.detail[0]
     broken = tmp_path / "broken.json"
@@ -455,7 +455,7 @@ def test_a_cli_result_whose_document_differs_from_the_repository_file_is_not_a_p
     old = copy.deepcopy(POLICY)
     old["Statement"] = [s for s in old["Statement"] if s["Sid"] != "DenyTouchingOperationalRoles"]
     f = tmp_path / "old.json"
-    f.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": old}), encoding="utf-8")
+    f.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v03", "PolicyDocument": old}), encoding="utf-8")
     a = check_attachment(POLICY, file=str(f))
     assert a.status == "different" and not a.ok and "저장소에만 있는 문: DenyTouchingOperationalRoles" in a.detail
 
@@ -499,11 +499,11 @@ def test_every_iam_and_ec2_read_the_adapter_actually_makes_is_allowed_by_the_sta
 def test_the_replacement_guide_removes_the_old_policy_before_attaching_the_new_one_because_both_cannot_fit():
     """리뷰 #64 재검토 2-2: 인라인 정책 한도는 역할에 붙은 정책 **합계**에 적용된다. 옛 v01과 새 v02를 합치면 한도를 넘으므로, 가이드는 먼저 떼고 붙여야 한다."""
     size = lambda p: len("".join(json.dumps(json.loads((DIR / p).read_text(encoding="utf-8"))).split()))
-    v01, v02 = size("IAM정책-시작용-v01.json"), size("IAM정책-시작용-v02.json")
-    assert v01 <= 10240 and v02 <= 10240 and v01 + v02 > 10240, (v01, v02)             # 둘 다 따로는 들어가지만 함께는 못 들어간다
+    v02, v03 = size("IAM정책-시작용-v02.json"), size("IAM정책-시작용-v03.json")
+    assert v02 <= 10240 and v03 <= 10240 and v02 + v03 > 10240, (v02, v03)             # 둘 다 따로는 들어가지만 함께는 못 들어간다
     guide = (DIR.parents[1] / "05_execution" / "guides" / "시작-시험-실행-가이드-20261127.md").read_text(encoding="utf-8")
     section = guide[guide.index("**2-2-1."):guide.index("**2-3.")]
-    assert section.index("delete-role-policy") < section.index("put-role-policy --role-name $ROLE --policy-name sg-start-v02")   # 떼고 → 붙인다
+    assert section.index("delete-role-policy") < section.index("put-role-policy --role-name $ROLE --policy-name sg-start-v03")   # 떼고 → 붙인다
     assert "sg-start-testPolicy" in section and "백업" in section and "list-role-policies" in section and "복구" in section
     assert "sg-start-v01" not in guide.split("**2-2-1.")[1].split("**2-3.")[0].replace("`sg-start-v01`이 아니다", "")             # 실제 이름이 아닌 옛 가정 이름을 명령에 쓰지 않는다
 
@@ -547,13 +547,13 @@ def test_the_admin_file_method_needs_all_three_results_and_checks_the_two_lists(
     """관리자 제공 방식도 `get-role-policy`·`list-role-policies`·`list-attached-role-policies` 세 결과가 모두 있어야 성공한다(권고 반영)."""
     from server_guard.l2_start_policy_check import check_attachment
     body = tmp_path / "body.json"
-    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v03", "PolicyDocument": POLICY}), encoding="utf-8")
     inline_ok, managed_ok = _admin_lists(tmp_path)
     missing = check_attachment(POLICY, file=str(body))                                             # 목록 두 개가 없다
     assert missing.status == "unreadable" and "list-role-policies" in missing.detail[0] and "list-attached-role-policies" in missing.detail[0]
     assert check_attachment(POLICY, file=str(body), inline_file=inline_ok).status == "unreadable"       # 하나만 있어도 부족하다
     assert check_attachment(POLICY, file=str(body), inline_file=inline_ok, managed_file=managed_ok).ok
-    inline_bad, managed_bad = _admin_lists(tmp_path / "x" if (tmp_path / "x").mkdir() is None else tmp_path, inline=("sg-start-v02", "sg-start-testPolicy"), managed=("AmazonRDSFullAccess",))
+    inline_bad, managed_bad = _admin_lists(tmp_path / "x" if (tmp_path / "x").mkdir() is None else tmp_path, inline=("sg-start-v03", "sg-start-testPolicy"), managed=("AmazonRDSFullAccess",))
     a = check_attachment(POLICY, file=str(body), inline_file=inline_bad, managed_file=managed_ok)
     assert a.status == "different" and any("sg-start-testPolicy" in d for d in a.detail)
     b = check_attachment(POLICY, file=str(body), inline_file=inline_ok, managed_file=managed_bad)
@@ -568,24 +568,24 @@ def test_the_admin_file_method_is_not_a_pass_when_the_approved_policy_is_missing
     승인한 정책이 목록에 **정확히 하나** 있어야 한다."""
     from server_guard.l2_start_policy_check import check_attachment
     body = tmp_path / "body.json"
-    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v03", "PolicyDocument": POLICY}), encoding="utf-8")
     _, managed_ok = _admin_lists(tmp_path)
     for names in ([], ["sg-start-testPolicy"]):                                                    # 승인한 정책이 없다(비었거나 다른 이름뿐)
         sub = tmp_path / f"n{len(names)}"
         sub.mkdir()
         inline_f, _ = _admin_lists(sub, inline=tuple(names))
         a = check_attachment(POLICY, file=str(body), inline_file=inline_f, managed_file=managed_ok)
-        assert a.status == "different" and not a.ok and any("sg-start-v02" in d and "없다" in d for d in a.detail), (names, a)
+        assert a.status == "different" and not a.ok and any("sg-start-v03" in d and "없다" in d for d in a.detail), (names, a)
     sub = tmp_path / "dup"
     sub.mkdir()
-    inline_f, _ = _admin_lists(sub, inline=("sg-start-v02", "sg-start-v02"))                       # 같은 이름이 두 번 — 정확히 하나가 아니다
+    inline_f, _ = _admin_lists(sub, inline=("sg-start-v03", "sg-start-v03"))                       # 같은 이름이 두 번 — 정확히 하나가 아니다
     assert not check_attachment(POLICY, file=str(body), inline_file=inline_f, managed_file=managed_ok).ok
 
 
 def test_the_exit_code_fails_when_the_approved_policy_is_missing_even_if_every_case_matches(tmp_path):
     from server_guard.l2_start_policy_check import check_attachment, exit_code
     body = tmp_path / "body.json"
-    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v02", "PolicyDocument": POLICY}), encoding="utf-8")
+    body.write_text(json.dumps({"RoleName": "sg-start-test", "PolicyName": "sg-start-v03", "PolicyDocument": POLICY}), encoding="utf-8")
     inline_f, managed_f = _admin_lists(tmp_path, inline=())                                       # 정책이 지워진 뒤 받은 빈 목록
     assert exit_code([], check_attachment(POLICY, file=str(body), inline_file=inline_f, managed_file=managed_f)) == 1
     inline_ok, managed_ok = _admin_lists(tmp_path / "ok" if (tmp_path / "ok").mkdir() is None else tmp_path)

@@ -1,0 +1,12 @@
+{
+  "kind": "web_app",
+  "runtime": "python",
+  "framework": "flask",
+  "entry": "wsgi.py",
+  "port": "unknown",
+  "needs": {
+    "db": "none",
+    "db_engine": "unknown",
+    "storage": "unknown"
+  }
+}

@@ -1,0 +1,7 @@
+service: my-node-fn
+provider:
+  name: aws
+  runtime: nodejs20.x
+functions:
+  hello:
+    handler: index.handler
