@@ -367,5 +367,13 @@ V04_CASES: list[Case] = [
     _case("X23", "rds:AddTagsToResource", DBSNAP + "manual-1", "deny", "우리 이름(sg-dbsnap-*)이 아닌 스냅샷에 env=test 붙이기", SNAP_TAGS),
     _case("X24", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "deny", "스냅샷에 env=test 외의 값(prod)을 붙이기", ctx(SNAP_TAGS, **{"aws:RequestTag/env": ["prod"]})),
     # 알려진 잔여 위험(허용으로 남는 것을 숨기지 않는다): env 태그가 아예 없는 기존 sg-dbsnap-* 스냅샷은 새 자원과 구별할 수 없어 재분류할 수 있다 → 이 이름공간은 이 도구 전용이어야 한다(운영 전제, 문서 3절)
-    _case("K01", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "allow", "⚠️ 알려진 잔여 위험: env 태그가 없는 기존 sg-dbsnap-* 스냅샷(새 자원과 구별 불가) — 이름공간 전용 전제로 막는다", SNAP_TAGS),
+    _case("K01", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-0abc1234", "allow", "⚠️ 알려진 잔여 위험: env 태그가 없는 기존 sg-dbsnap-????????(접두어+8자) 스냅샷(새 자원과 구별 불가) — 이름공간 전용 전제로 막는다", SNAP_TAGS),
+    # 같은 틈의 이어지는 경로(자동 리뷰 #76 2차): 태그 없는 sg-restore-????????(접두어+8자) DB에 임시 DB 표시를 붙인 **뒤** 삭제 — 두 요청이 각각 허용된다. IAM은 "만들면서 주는 태그"와
+    # "나중에 붙이는 태그"를 구별하지 못한다(둘 다 같은 동작, 아직 env가 없는 자원) → 만들면서 태그를 주려면 이 동작이 필요하다(실제 AWS 확인 ⬜). 그래서 이름공간 전용 전제 + 적용 전 점검(태그 없는 자원 없음)로 막는다
+    _case("K02a", "rds:AddTagsToResource", DB + "sg-restore-legacy01", "allow", "⚠️ 알려진 잔여 위험(1/2): env 태그가 없는 기존 sg-restore-????????(접두어+8자) DB에 임시 DB 표시를 붙임", TEMP_DB_ADD_TAGS),
+    _case("K02b", "rds:DeleteDBInstance", DB + "sg-restore-legacy01", "allow", "⚠️ 알려진 잔여 위험(2/2): 위에서 표시가 붙은 뒤에는 삭제가 허용된다(K02a와 이어진 경로)", TEMP_DB_RES),
+    # 이름 패턴을 접두어+8자(`????????`, 어댑터의 `sg-restore-<hex8>`·`sg-dbsnap-<hex8>`)로 좁혀 **우연히 겹치는 이름은 열리지 않는다**
+    _case("X25", "rds:DeleteDBInstance", DB + "sg-restore-check-db-0123456789ab", "deny", "프로젝트 DB 이름(sg-{프로젝트}-db-…)이 sg-restore-로 시작해도 8자 형식이 아니면 삭제 허용문에 걸리지 않는다", TEMP_DB_RES),
+    _case("X26", "rds:AddTagsToResource", DB + "sg-restore-check-db-0123456789ab", "deny", "같은 이름에 임시 DB 표시를 붙이는 것도 허용문에 걸리지 않는다", TEMP_DB_ADD_TAGS),
+    _case("X27", "rds:AddTagsToResource", DBSNAP + "sg-dbsnap-manual-backup", "deny", "sg-dbsnap-로 시작하지만 8자 형식이 아닌 스냅샷에는 표시를 붙일 수 없다", SNAP_TAGS),
 ]

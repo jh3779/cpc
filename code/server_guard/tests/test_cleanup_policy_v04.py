@@ -60,9 +60,11 @@ def test_no_rds_allow_statement_grants_a_wildcard_action_or_all_resources_for_wr
 
 def test_rds_writes_that_can_create_or_delete_are_limited_to_the_names_and_tags_the_code_uses():
     by_sid = {s["Sid"]: s for s in V04["Statement"]}
-    assert by_sid["RestoreCheckTempDb"]["Resource"].endswith(":db:sg-restore-*")
-    assert by_sid["DeleteOnlyRestoreCheckTempDb"]["Resource"].endswith(":db:sg-restore-*")
-    assert by_sid["DbSnapshotNamedSgDbsnap"]["Resource"].endswith(":snapshot:sg-dbsnap-*")
+    assert by_sid["RestoreCheckTempDb"]["Resource"].endswith(":db:sg-restore-????????")                  # 접두어 + 정확히 8자(어댑터가 만드는 `sg-restore-<hex8>`) — 우연히 겹치는 이름은 열리지 않는다
+    assert by_sid["DeleteOnlyRestoreCheckTempDb"]["Resource"].endswith(":db:sg-restore-????????")
+    assert by_sid["DbSnapshotNamedSgDbsnap"]["Resource"].endswith(":snapshot:sg-dbsnap-????????")
+    for sid in ("TagNewDbSnapshotOnCreate", "TagNewRestoreCheckDbOnCreate"):
+        assert by_sid[sid]["Resource"].endswith("????????"), sid
     for sid in ("TagNewDbSnapshotOnCreate", "TagNewRestoreCheckDbOnCreate"):                  # 만들면서 붙이는 태그는 **아직 env 태그가 없는 새 자원에만**(기존 자원의 env 재분류 차단, 자동 리뷰 #76)
         assert by_sid[sid]["Condition"]["Null"] == {"aws:ResourceTag/env": "true"}, sid
         assert "aws:RequestTag/env" in by_sid[sid]["Condition"]["StringEquals"]
@@ -123,8 +125,20 @@ def test_the_simulator_runner_accepts_the_v04_set(monkeypatch):
 
 # ---- 자동 리뷰 #76 ----
 def test_the_known_residual_risk_is_visible_in_the_case_table_not_hidden():
-    k = [c for c in V04_CASES if c.id == "K01"]
-    assert len(k) == 1 and k[0].expect == "allow" and "알려진 잔여 위험" in k[0].note                    # 허용으로 남는 틈을 사례로 드러낸다(숨기지 않는다)
+    k = [c for c in V04_CASES if c.id.startswith("K")]
+    assert {c.id for c in k} == {"K01", "K02a", "K02b"} and all(c.expect == "allow" and "알려진 잔여 위험" in c.note for c in k)   # 허용으로 남는 틈을 사례로 드러낸다(숨기지 않는다)
+
+
+def test_the_tag_then_delete_path_on_an_untagged_legacy_db_is_recorded_as_two_allowed_requests():
+    """자동 리뷰 #76 2차: 태그 없는 기존 sg-restore-???????? DB에 표시를 붙인 뒤 지우는 경로. IAM만으로는 막지 못하므로(만들면서 주는 태그와 같은 동작) 사례로 남기고 운영 전제로 막는다."""
+    a = next(c for c in V04_CASES if c.id == "K02a")
+    b = next(c for c in V04_CASES if c.id == "K02b")
+    assert a.resource == b.resource and evaluate(V04, a) == "allow" and evaluate(V04, b) == "allow"
+
+
+def test_names_that_only_look_alike_are_not_opened_by_the_narrowed_patterns():
+    """프로젝트 DB 이름(`sg-{프로젝트}-db-…`)이 `sg-restore-`로 시작해도(프로젝트명이 restore…) 삭제·표시 붙이기 허용문에 걸리지 않는다(#58 의견의 이름 겹침)."""
+    assert {c.id: evaluate(V04, c) for c in V04_CASES if c.id in ("X25", "X26", "X27")} == {"X25": "deny", "X26": "deny", "X27": "deny"}
 
 
 def test_the_simulator_gets_boolean_context_for_boolean_condition_keys():

@@ -266,7 +266,7 @@
       "Sid": "DbSnapshotNamedSgDbsnap",
       "Effect": "Allow",
       "Action": "rds:CreateDBSnapshot",
-      "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-*",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-????????",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test"
@@ -283,7 +283,7 @@
       "Sid": "TagNewDbSnapshotOnCreate",
       "Effect": "Allow",
       "Action": "rds:AddTagsToResource",
-      "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-*",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-????????",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test"
@@ -305,7 +305,7 @@
       "Action": "rds:AddTagsToResource",
       "Resource": [
         "arn:aws:rds:ap-northeast-2:*:db:*",
-        "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-*"
+        "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-????????"
       ],
       "Condition": {
         "StringEquals": {
@@ -323,7 +323,7 @@
       "Sid": "RestoreCheckTempDb",
       "Effect": "Allow",
       "Action": "rds:RestoreDBInstanceFromDBSnapshot",
-      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-*",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-????????",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test",
@@ -346,7 +346,7 @@
       "Sid": "TagNewRestoreCheckDbOnCreate",
       "Effect": "Allow",
       "Action": "rds:AddTagsToResource",
-      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-*",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-????????",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/env": "test",
@@ -390,7 +390,7 @@
       "Sid": "DeleteOnlyRestoreCheckTempDb",
       "Effect": "Allow",
       "Action": "rds:DeleteDBInstance",
-      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-*",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-????????",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/env": "test",
