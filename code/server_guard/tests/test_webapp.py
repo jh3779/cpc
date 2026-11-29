@@ -157,7 +157,8 @@ def server():
 
 
 def req(app, method, path, body=None, headers=None):
-    conn = http.client.HTTPConnection(w.HOST, app.port, timeout=10)
+    # 대기 한도 10초는 CPU가 붐비는 전체 병렬 실행에서 /mock-run(요청 안에서 moto로 모의 배포)이 넘기곤 했다(11-29(일), Moreumi 님 보고 #68). 시험이 재려는 것은 속도가 아니라 흐름이라 넉넉히 둔다.
+    conn = http.client.HTTPConnection(w.HOST, app.port, timeout=120)
     h = {"Host": f"{w.HOST}:{app.port}", **(headers or {})}
     if body is not None:
         body = urllib.parse.urlencode(body)
