@@ -42,7 +42,7 @@ from .provision import DESIGN_KINDS, FileIntentLog, ProvisionPolicy
 
 UTC = timezone.utc
 PROJECT = "start-check"
-RUN_KINDS = ("instance", "volume", "instance_profile", "role", "security_group")     # 정리 대상 종류(이번 계획 ID 태그가 붙은 것만)
+RUN_KINDS = ("instance", "volume", "instance_profile", "role", "security_group", "db_instance")     # 정리 대상 종류(이번 계획 ID 태그가 붙은 것만)
 ECHO_MARK = "server-guard-ok"
 LIST_TRIES = 3                                                                     # 조회가 일시 장애(제한·서비스 오류)로 실패하면 이만큼까지 다시 시도한다
 UNKNOWN_LEFT_OVER = "(조회 실패 — 남은 자원을 확인하지 못했다)"                        # 정리 뒤 남은 자원을 끝내 조회하지 못했을 때 남은 목록 자리에 적는다(비어 있지 않아 합격이 되지 않는다)
@@ -149,7 +149,8 @@ def _mine_retry(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], pol
 
 def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monotonic: Callable[[], float], wait: float = 300.0, poll: float = 10.0,
               created_ids: Iterable[str] = ()) -> tuple[list[str], list[str]]:
-    """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. 지우지 못한 것은 `ResourceInUse`면 `wait`초까지 다시 시도한다.
+    """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. DB 인스턴스는 서버 종료와 무관하므로(보안 그룹만 같이
+    쓴다) 서버 상태와 상관없이 먼저 지운다. 지우지 못한 것은 `ResourceInUse`면 `wait`초까지 다시 시도한다.
     돌려주는 값 = (끝내 남은 자원 ID, 오류 메모). **태그가 이 계획 ID가 아닌 자원은 보지도 않는다.**
     **한 단계가 실패해도(조회 제한 등) 오류로 기록하고 다음 단계로 간다** — 서버 조회 한 번의 실패가 뒤 자원 정리를 막지 않게 한다. 끝내 남은 자원을 조회하지 못하면
     남은 목록에 `UNKNOWN_LEFT_OVER`를 적어 합격이 되지 않게 한다. 이 함수는 예외를 밖으로 내지 않는다(`KeyboardInterrupt` 제외)."""
@@ -231,6 +232,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
         gone["ok"] = drain_instances()
 
     step("instance", drain_step)
+    step("db_instance", lambda: delete_kind("db_instance"))     # EC2 서버와 직접 의존하지 않는다(보안 그룹만 같이 쓴다) — 서버가 안 지워져도 먼저 지운다
     for kind in ("volume", "instance_profile", "role", "security_group"):
         if gone["ok"]:
             step(kind, lambda k=kind: delete_kind(k))
