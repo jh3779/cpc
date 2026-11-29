@@ -143,29 +143,33 @@ class _Aws:
 
 
 def _wire_main(monkeypatch, cloud, tmp_path):
+    calls: list[dict] = []
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(mod.ENV_START_BOUNDARY, "arn:aws:iam::123456789012:policy/sg-start-boundary")
     monkeypatch.setattr("builtins.input", lambda prompt="": "y")
-    monkeypatch.setattr(mod, "create_session", lambda *a, **k: _Aws())
+    monkeypatch.setattr(mod, "create_session", lambda *a, **k: calls.append(k) or _Aws())
     monkeypatch.setattr(mod, "Boto3Cloud", lambda *a, **k: cloud)
     monkeypatch.setattr(mod, "preflight", lambda c: None)
     monkeypatch.setattr(mod.time, "sleep", lambda s: None)
     (tmp_path / "results").mkdir()
+    return calls
 
 
 def test_main_refuses_to_create_a_new_server_while_the_previous_run_left_one(cloud, tmp_path, monkeypatch, capsys):
-    _wire_main(monkeypatch, cloud, tmp_path)
+    calls = _wire_main(monkeypatch, cloud, tmp_path)
     _run(cloud, tmp_path / "results", keep=True)
     before = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
     assert mod.main(["--approve"]) == 2
     assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before          # 아무것도 새로 만들지 않았다
     assert "새 서버를 만들지 않았다" in capsys.readouterr().out
+    assert len(calls) == 1 and calls[0]["session_tags"]["provision-id"].startswith("plan-start-check-")      # 이번 계획 ID로 세션 태그를 붙여 역할을 맡는다(이전 계획의 ID가 아니다)
 
 
 def test_cleanup_previous_removes_only_the_previous_runs_resources_and_creates_nothing(cloud, tmp_path, monkeypatch):
-    _wire_main(monkeypatch, cloud, tmp_path)
+    calls = _wire_main(monkeypatch, cloud, tmp_path)
     plan_id, _ = _run(cloud, tmp_path / "results", keep=True)
     assert mod.main(["--approve", "--cleanup-previous"]) == 0
+    assert [c["session_tags"]["provision-id"] for c in calls][1:] == [plan_id]                       # 정리는 **이전 계획의 ID로** 다시 맡은 세션으로 한다(정책 v03은 같은 ID의 자원만 지우게 한다)
     assert [r.id for r in cloud.list_inventory(list(mod.RUN_KINDS)) if r.tags.get("provision-id") == plan_id] == []
     runs = _inspect(cloud, tmp_path / "results")
     assert not any(r.blocking for r in runs)
@@ -230,12 +234,29 @@ def test_resources_that_lost_their_tags_are_not_deleted_automatically_but_report
     cloud.iam.untag_instance_profile(InstanceProfileName=profile, TagKeys=["provision-id", "env", "created-by", "owner", "purpose", "expires", "provision-spec"])
     runs = _inspect(cloud, tmp_path / "results")
     assert {sg, role, profile} <= set(runs[0].untagged) and server in runs[0].untagged
+    before = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
     assert mod.main(["--approve", "--cleanup-previous"]) == 2                                         # 수동 정리가 남았으므로 성공으로 끝내지 않는다
     out = capsys.readouterr().out
-    assert "수동 정리 필요" in out and "자동으로 지우지 않음" in out
-    still = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
-    assert server not in still                                                                         # 서버는 기록한 ID로 정리됐다
-    assert {sg} <= still or sg in {r.id for r in cloud.list_inventory(["security_group"])}             # 태그 없는 나머지는 그대로 남아 있다(다른 자원을 잘못 지우지 않았다)
+    assert "수동 정리 필요" in out and "자동으로 지우지 않음" in out and server in out                    # 서버도 수동 정리 목록에 나온다(자동 종료는 v03이 거부한다 — 자동 리뷰 #78)
+    assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before                         # 아무것도 지우지 않았다(서버가 남은 채 의존 자원만 지우지 않는다)
+    assert sg in {r.id for r in cloud.list_inventory(["security_group"])}
+
+
+def test_one_server_that_lost_its_tag_stops_the_automatic_cleanup_of_the_whole_plan(cloud, tmp_path, monkeypatch, capsys):
+    """서버만 태그가 빠졌고 나머지는 태그가 있어도, 서버가 남은 채 보안 그룹·역할·프로파일만 지우면 실패·잔여가 생기므로 그 계획은 통째로 수동 정리다."""
+    _wire_main(monkeypatch, cloud, tmp_path)
+    _cleanup_prompts(monkeypatch)
+    plan_id, _ = _run(cloud, tmp_path / "results", keep=True)
+    log = FileIntentLog(tmp_path / "results" / f"{mod.INTENTS_STEM}.json")
+    server = next(e["resource_id"] for e in log.to_list() if e.get("resource_id", "").startswith("i-"))
+    cloud.ec2.delete_tags(Resources=[server], Tags=[{"Key": k} for k in ["provision-id", "env", "created-by", "owner", "purpose", "expires", "provision-spec"]])
+    before = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
+    assert any(r.tags.get("provision-id") == plan_id for r in cloud.list_inventory(list(mod.RUN_KINDS)))        # 태그가 붙은 나머지가 있다
+    assert mod.main(["--approve", "--cleanup-previous"]) == 2
+    out = capsys.readouterr().out
+    assert server in out and "수동 정리 필요" in out
+    assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before                         # 태그가 붙은 보안 그룹·역할·프로파일도 지우지 않았다
+    assert "cleanup_previous:manual" in (tmp_path / "results" / "l2_start_audit.jsonl").read_text(encoding="utf-8")
 
 
 def _gap(tmp_path, plan_id):

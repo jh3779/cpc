@@ -37,7 +37,7 @@ except ImportError:                                              # Windows 등: 
     fcntl = None  # type: ignore[assignment]
 
 from .audit import AuditLog, AuditLogCorrupt, FileAuditLog
-from .aws_session import (ENV_START_BOUNDARY, ChangeNotConfirmed, create_session, require_change_confirmation, result_suffix,
+from .aws_session import (ENV_START_BOUNDARY, SESSION_TAG_KEY, ChangeNotConfirmed, SessionConfigError, create_session, require_change_confirmation, result_suffix,
                           start_config_from_env)
 from .boto3_cloud import Boto3Cloud
 from .deployer import Deployment, make_approval, prepare_deployment, recover_deployments, run_deployment
@@ -550,12 +550,12 @@ def previous_runs_message(blocking: list[PreviousRun]) -> str:
     lines = ["이전 시작 실행이 끝나지 않았거나 자원이 남아 있어 새 서버를 만들지 않았다(중복 생성·과금 방지):"]
     for p in blocking:
         left = ", ".join(p.leftovers) if p.leftovers else "없음"
-        manual = [i for i in p.untagged if not i.startswith("i-")]
+        manual = list(p.untagged)                                          # 서버도 포함: 태그가 빠진 서버는 시작용 정책(v03)이 종료를 거부하므로 수동 정리다
         lines.append(f"  - 계획 {p.plan_id} (기록 {p.log_path}) — 복구 결과 {p.status}, 남은 자원: {left}" + (f" · 태그 없음(수동 정리): {', '.join(manual)}" if manual else ""))
     if any(p.status == "UNKNOWN" for p in blocking):
         lines.append("  · 생성 여부를 확정하지 못한 계획(UNKNOWN)은 **사람이 콘솔에서 확인한 뒤** `confirm_not_created`로만 닫는다(기록의 계획 ID 태그 `provision-id`로 찾는다).")
     if any(p.leftovers for p in blocking):
-        lines.append("  · 남은 자원은 `--cleanup-previous`(승인·확인 필요)로 정리하거나 콘솔에서 직접 지운 뒤 다시 실행한다. 자동으로 지우는 것은 **계획 ID 태그가 붙은 자원과 기록한 서버 ID**뿐이고, "
+        lines.append("  · 남은 자원은 `--cleanup-previous`(승인·확인 필요)로 정리하거나 콘솔에서 직접 지운 뒤 다시 실행한다. 자동으로 지우는 것은 **계획 ID 태그가 붙은 자원**뿐이고, 태그가 빠진 서버·볼륨·보안 그룹·역할·프로파일이 하나라도 있는 계획은 "
                      "태그가 없는 볼륨·보안 그룹·역할·프로파일은 수동 정리 대상이다.")
     if any(p.audit_gap for p in blocking):
         lines.append("  · 감사 기록에 끝나지 않은 복구·확정 기록이 있는 계획(AUDIT_INCOMPLETE)은 상태를 바꾼 뒤 감사 단계에서 죽었을 수 있다 — **콘솔에서 확인한 뒤** "
@@ -615,7 +615,7 @@ def _main(argv: list[str] | None, stack: contextlib.ExitStack) -> int:
         except ChangeNotConfirmed as exc:
             print(exc)
             return 1
-    aws = create_session(config, allow_real_calls=True if args.approve else None, purpose="start")
+    aws = create_session(config, allow_real_calls=True if args.approve else None, purpose="start", session_tags={SESSION_TAG_KEY: dep.plan.plan_id})   # 세션 태그: 정책 v03이 이 계획 ID의 자원만 종료·삭제하게 한다
     aws.require_valid()
     cloud = Boto3Cloud(aws.region, session=aws.session, role_permissions_boundary=boundary)
     ssm = cloud.ssm
@@ -662,8 +662,8 @@ def _main(argv: list[str] | None, stack: contextlib.ExitStack) -> int:
             return 0
         print(mask(previous_runs_message(previous)))
         try:
-            require_change_confirmation("[이전 시작 실행 정리] 위 목록의 이전 실행이 남긴 자원을 **지웁니다**: **계획 ID 태그가 붙은 자원**과 **기록한 서버 ID**(태그가 빠져도). "
-                                        "태그가 없는 볼륨·보안 그룹·역할·프로파일은 **자동으로 지우지 않고** 수동 정리 대상으로 알립니다. 감사 기록이 끝나지 않은 계획은 건너뜁니다. 새 서버는 만들지 않습니다.")
+            require_change_confirmation("[이전 시작 실행 정리] 위 목록의 이전 실행이 남긴 자원을 **지웁니다**: **계획 ID 태그가 붙은 자원**만. "
+                                        "**태그가 빠진 서버·볼륨·보안 그룹·역할·프로파일이 하나라도 있는 계획은 그 계획의 자원을 하나도 자동으로 지우지 않고**(시작용 정책이 종료·삭제를 거부하고, 서버가 남은 채 의존 자원만 지우면 안 된다) 전체 목록을 수동 정리 대상으로 알립니다. 감사 기록이 끝나지 않은 계획은 건너뜁니다. 새 서버는 만들지 않습니다.")
         except ChangeNotConfirmed as exc:
             print(exc)
             return 1
@@ -673,7 +673,21 @@ def _main(argv: list[str] | None, stack: contextlib.ExitStack) -> int:
                 print(mask(f"계획 {p.plan_id}: 감사 기록이 끝나지 않아 자동 정리를 건너뜀 — 콘솔에서 확인한 뒤 --acknowledge-audit-gap {p.plan_id}"))
                 failed = True
                 continue
-            left, errors = sweep_run(cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic, created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)])
+            if p.untagged:                                       # 태그가 빠진 자원이 있으면 이 계획은 자동으로 지우지 않는다 — v03은 세션 태그와 자원의 계획 ID가 다르면 종료·삭제를 거부하고(자동 리뷰 #78), 서버가 남은 채 의존 자원만 지우면 실패·잔여가 생긴다
+                listed = [i for i in p.leftovers if i != UNKNOWN_LEFT_OVER]
+                audit.append("executed", resource_id=p.plan_id, code="cleanup_previous:manual", details={"left": list(listed), "untagged": list(p.untagged)})
+                print(mask(f"계획 {p.plan_id}: 태그가 빠진 자원이 있어 이 계획의 자원을 자동으로 지우지 않음 — 수동 정리 필요: {', '.join(listed)} (태그 없음: {', '.join(p.untagged)}) — 콘솔에서 이 계획의 자원이 맞는지 확인한 뒤 직접 지운다"))
+                failed = True
+                continue
+            try:                                                 # 정책 v03: 종료·삭제는 **세션 태그 == 자원의 계획 ID**일 때만 되므로, 이전 계획마다 그 계획 ID로 역할을 다시 맡는다(MFA 코드를 계획마다 묻는다)
+                p_aws = create_session(config, allow_real_calls=True if args.approve else None, purpose="start", session_tags={SESSION_TAG_KEY: p.plan_id})
+                p_aws.require_valid()
+            except SessionConfigError as exc:
+                print(mask(f"계획 {p.plan_id}: 정리용 세션을 만들지 못했다 — {exc}"))
+                failed = True
+                continue
+            p_cloud = Boto3Cloud(p_aws.region, session=p_aws.session, role_permissions_boundary=boundary)
+            left, errors = sweep_run(p_cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic, created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)])
             audit.append("executed", resource_id=p.plan_id, code="cleanup_previous:left" if left else "cleanup_previous:clean", details={"left": list(left), "errors": list(errors)})
             manual = [i for i in left if i in p.untagged and not i.startswith("i-")]
             print(mask(f"계획 {p.plan_id}: 남은 자원 {', '.join(left) if left else '없음'}" + (f" · 오류 {', '.join(errors)}" if errors else "")))
