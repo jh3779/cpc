@@ -609,6 +609,7 @@ class CreateIntentLog:
     자원마다 단계: `intent`(호출 전) → `created`(클라우드에 반영된 것을 확인, **아직 재확인 전**) → `verified`(생성 뒤 재확인 통과) 또는 `deviated`(재확인에서 계획과 다름).
     확실히 만들어지지 않았으면 `failed`. **재확인을 통과하기 전에는 완료로 적지 않는다** — 재시작 뒤 `created` 자원은 저장해 둔 사양으로 다시 검사한다."""
     entries: list[dict[str, Any]] = field(default_factory=list)
+    claim_guard: Callable[[], str | None] | None = field(default=None, compare=False, repr=False)      # `claim`이 시작 등록 직전에 부르는 추가 검사: 막아야 하면 보류 코드, 아니면 None
 
     def begin(self, plan_id: str, total: int) -> None:
         self.entries.append({"plan_id": plan_id, "index": -1, "kind": "plan", "name": "", "phase": "begin", "total": total, "resource_id": ""})
@@ -673,6 +674,10 @@ class CreateIntentLog:
             return "already_started"
         if self.unresolved(exclude=plan_id):
             return "unresolved_deployment"
+        if self.claim_guard is not None:                                        # 호출자가 정한 추가 검사(예: 감사 기록의 끝나지 않은 복구·확정) — `FileIntentLog`에서는 **이 잠금 안에서** 최신 상태로 본다
+            blocked = self.claim_guard()
+            if blocked is not None:
+                return blocked
         self.begin(plan_id, total)
         return None
 
@@ -845,9 +850,9 @@ CONFIRM_REQUESTED = "confirm_not_created:requested"
 _AUDIT_PAIRS = ((RESUME_STARTED, "resume:"), (CONFIRM_REQUESTED, "confirm_not_created"))     # (쓰기 전 기록 코드, 끝 기록 코드의 접두어)
 
 
-def audit_incomplete(audit: AuditLog) -> list[str]:
-    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID — 상태를 바꾼 뒤(또는 바꾸는 중) 감사 기록 단계에서 죽은 것이다.
-    시작할 때 부르면 "누가·언제 확정했는지 체인에 없는" 확정을 찾아 사람이 다시 확인할 수 있다. **이전 실행의 불일치를 보려면 `audit.FileAuditLog`(append마다 디스크에 저장)를 쓴다** — 메모리 `AuditLog`는 프로세스가 죽으면 시작 기록도 사라져 이 함수가 아무것도 찾지 못한다(자동 리뷰 #53 15차)."""
+def audit_incomplete_detail(audit: AuditLog) -> dict[str, dict[str, int]]:
+    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID와, 그 계획에서 **끝나지 않은 시작 기록의 종류별 개수** — 상태를 바꾼 뒤(또는 바꾸는 중)
+    감사 기록 단계에서 죽은 것이다. 사람의 확인(`--acknowledge-audit-gap`)이 종류마다 알맞은 끝 기록을 남기려면 종류와 개수를 알아야 한다(자동 리뷰 #77 2차)."""
     pending: dict[tuple[str, str], int] = {}
     for e in audit.entries:
         if e["event"] != "resumed":
@@ -858,7 +863,17 @@ def audit_incomplete(audit: AuditLog) -> list[str]:
                 pending[key] = pending.get(key, 0) + 1
             elif e["code"].startswith(done_prefix) and e["code"] != start and pending.get(key, 0) > 0 and (start != CONFIRM_REQUESTED or e["code"] == "confirm_not_created"):
                 pending[key] -= 1
-    return sorted({rid for (_, rid), n in pending.items() if n > 0})
+    out: dict[str, dict[str, int]] = {}
+    for (start, rid), n in sorted(pending.items()):
+        if n > 0:
+            out.setdefault(rid, {})[start] = n
+    return out
+
+
+def audit_incomplete(audit: AuditLog) -> list[str]:
+    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID — 상태를 바꾼 뒤(또는 바꾸는 중) 감사 기록 단계에서 죽은 것이다.
+    시작할 때 부르면 "누가·언제 확정했는지 체인에 없는" 확정을 찾아 사람이 다시 확인할 수 있다. **이전 실행의 불일치를 보려면 `audit.FileAuditLog`(append마다 디스크에 저장)를 쓴다** — 메모리 `AuditLog`는 프로세스가 죽으면 시작 기록도 사라져 이 함수가 아무것도 찾지 못한다(자동 리뷰 #53 15차)."""
+    return sorted(audit_incomplete_detail(audit))
 
 
 def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, audit: AuditLog, now: datetime | None = None, settle: timedelta = SETTLE_WINDOW,

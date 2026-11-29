@@ -38,7 +38,8 @@ from .deployer import Deployment, make_approval, prepare_deployment, recover_dep
 from .gate import Ledger
 from .l2_demo import mask
 from .port import CloudError, NotFound, ResourceInUse
-from .provision import DESIGN_KINDS, FileIntentLog, IntentLogCorrupt, ProvisionPolicy, audit_incomplete
+from .provision import (DESIGN_KINDS, RESUME_STARTED, FileIntentLog, IntentLogCorrupt, ProvisionPolicy, audit_incomplete,
+                        audit_incomplete_detail)
 
 UTC = timezone.utc
 PROJECT = "start-check"
@@ -479,15 +480,34 @@ def acknowledge_audit_gap(audit_path: Path, plan_id: str, clock: Callable[[], da
     except AuditLogCorrupt as exc:
         print(mask(f"감사 기록을 읽을 수 없어 아무것도 쓰지 않았다: {exc}"))
         return 2
-    if plan_id not in audit_incomplete(audit):
+    pending = audit_incomplete_detail(audit).get(plan_id)
+    if not pending:
         print(f"계획 {plan_id}은 감사 기록에 끝나지 않은 복구·확정이 없다 — 아무것도 쓰지 않았다.")
         return 2
-    if (ask or input)(f"계획 {plan_id}의 자원 상태를 콘솔에서 직접 확인했습니까? 확인 표시를 감사 기록에 남깁니다 (y/N): ").strip().lower() not in ("y", "yes"):
+    kinds = ", ".join(f"{k} {n}건" for k, n in pending.items())
+    if (ask or input)(f"계획 {plan_id}의 자원 상태를 콘솔에서 직접 확인했습니까? 끝나지 않은 기록({kinds})에 확인 표시를 감사 기록에 남깁니다 (y/N): ").strip().lower() not in ("y", "yes"):
         print("확인 표시를 남기지 않았다.")
         return 1
-    audit.append("resumed", resource_id=plan_id, code="resume:acknowledged", details={"by": "owner"})
-    print(f"계획 {plan_id}: 확인 표시를 감사 기록에 남겼다.")
+    for start, n in pending.items():                              # 종류마다 그 종류를 닫는 끝 기록을 남긴다: 복구 시작은 `resume:acknowledged`, 미생성 확정 요청은 `confirm_not_created`(감사 검사가 요구하는 정확한 코드)
+        for _ in range(n):
+            code = "resume:acknowledged" if start == RESUME_STARTED else "confirm_not_created"
+            audit.append("resumed", resource_id=plan_id, actor="owner", code=code, details={"acknowledged_start": start, "by": "owner"})
+    if plan_id in audit_incomplete(audit):                        # 닫혔는지 다시 확인한다 — 닫히지 않았으면 성공으로 돌려주지 않는다
+        print(f"계획 {plan_id}: 확인 표시를 남겼지만 감사 기록이 아직 끝나지 않은 것으로 보인다 — 기록 파일을 직접 확인한다.")
+        return 2
+    print(f"계획 {plan_id}: 확인 표시를 감사 기록에 남겼다({kinds}).")
     return 0
+
+
+def _audit_gap_guard(audit_path: Path, clock: Callable[[], datetime]) -> Callable[[], str | None]:
+    """새 계획의 시작 등록(`claim`)이 **공유 의도 기록의 배타 잠금 안에서** 감사 기록의 끝나지 않은 복구·확정을 **최신 파일로 다시** 보게 한다 — 시작 때 한 번 본 뒤 다른 프로세스가 `resume:started`를
+    남기고 의도 기록을 끝낸 채 죽으면, 메모리의 낡은 감사 기록과 완료된 의도 기록만으로는 이 틈을 놓친다(자동 리뷰 #77 2차). 읽지 못하면 모른다 → 막는다."""
+    def guard() -> str | None:
+        try:
+            return "audit_incomplete" if audit_incomplete(FileAuditLog(audit_path, clock)) else None
+        except AuditLogCorrupt:
+            return "audit_unreadable"
+    return guard
 
 
 def previous_runs_message(blocking: list[PreviousRun]) -> str:
@@ -618,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
         print(mask(previous_runs_message(previous)))
         return 2
     intents = FileIntentLog(out_dir / f"{INTENTS_STEM}{suffix}.json")
+    intents.claim_guard = _audit_gap_guard(out_dir / f"l2_start_audit{suffix}.jsonl", clock)
     approval = make_approval(dep, request_id=f"req-{run_id}", approver="owner", policy_version="l2-start", now=started)
     plugin = None if args.no_plugin else make_plugin_check(aws.session, aws.region)
     rep = StartCheckReport(plan_id=dep.plan.plan_id)

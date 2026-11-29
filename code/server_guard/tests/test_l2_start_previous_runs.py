@@ -285,3 +285,68 @@ def test_acknowledging_writes_nothing_unless_there_is_an_unfinished_record_and_t
     assert mod.acknowledge_audit_gap(path, "plan-x", lambda: now, ask=lambda p: "y") == 0
     from server_guard.provision import audit_incomplete
     assert audit_incomplete(FileAuditLog(path, lambda: now)) == []
+
+
+# ---- 자동 리뷰 #77 2차 필수 보완 ----
+def test_acknowledging_closes_a_lone_confirm_not_created_request_too(tmp_path):
+    """확인 명령이 `resume:acknowledged`만 남기면 `confirm_not_created:requested` 단독 불일치는 닫히지 않아 계획이 계속 막혔다."""
+    from server_guard.provision import audit_incomplete
+    now = datetime.now(timezone.utc)
+    path = tmp_path / "audit.jsonl"
+    FileAuditLog(path, lambda: now).append("resumed", resource_id="plan-x", actor="alice", code="confirm_not_created:requested", details={})
+    assert audit_incomplete(FileAuditLog(path, lambda: now)) == ["plan-x"]
+    assert mod.acknowledge_audit_gap(path, "plan-x", lambda: now, ask=lambda p: "y") == 0
+    assert audit_incomplete(FileAuditLog(path, lambda: now)) == []                                     # 실제로 닫혔다
+
+
+def test_acknowledging_closes_every_kind_and_every_count_for_the_plan_but_not_other_plans(tmp_path):
+    from server_guard.provision import audit_incomplete
+    now = datetime.now(timezone.utc)
+    path = tmp_path / "audit.jsonl"
+    log = FileAuditLog(path, lambda: now)
+    for code in ("resume:started", "confirm_not_created:requested", "resume:started"):
+        log.append("resumed", resource_id="plan-x", code=code, details={})
+    log.append("resumed", resource_id="plan-y", code="resume:started", details={})
+    asked: list[str] = []
+    assert mod.acknowledge_audit_gap(path, "plan-x", lambda: now, ask=lambda p: asked.append(p) or "y") == 0
+    assert audit_incomplete(FileAuditLog(path, lambda: now)) == ["plan-y"]                              # 다른 계획은 그대로
+    assert "resume:started 2건" in asked[0] and "confirm_not_created:requested 1건" in asked[0]          # 무엇을 닫는지 묻는 말에 나온다
+
+
+def test_the_claim_sees_an_unfinished_audit_record_written_after_the_startup_check(tmp_path):
+    """시작 때 감사 기록이 깨끗했어도, 그 뒤 다른 프로세스가 `resume:started`를 남기고 의도 기록을 끝낸 채 죽으면 새 계획의 시작 등록이 최신 파일로 다시 보고 막아야 한다."""
+    now = datetime.now(timezone.utc)
+    audit_path = tmp_path / "l2_start_audit.jsonl"
+    stale_view = FileAuditLog(audit_path, lambda: now)                                                  # 시작 때 본 (깨끗한) 감사 기록 객체
+    intents = FileIntentLog(tmp_path / "intents.json")
+    intents.claim_guard = mod._audit_gap_guard(audit_path, lambda: now)
+    FileAuditLog(audit_path, lambda: now).append("resumed", resource_id="plan-other", code="resume:started", details={})      # 다른 프로세스가 그 뒤에 남긴 기록
+    from server_guard.provision import audit_incomplete
+    assert audit_incomplete(stale_view) == []                                                           # 낡은 객체는 못 본다(예전 방식이 놓치던 틈)
+    assert intents.claim("plan-new", 2) == "audit_incomplete"                                           # 시작 등록은 최신 파일을 본다
+    assert not intents.has("plan-new")                                                                  # 등록하지 않았다
+
+
+def test_the_claim_guard_lets_a_clean_audit_through_and_blocks_an_unreadable_one(tmp_path):
+    now = datetime.now(timezone.utc)
+    audit_path = tmp_path / "audit.jsonl"
+    intents = FileIntentLog(tmp_path / "intents.json")
+    intents.claim_guard = mod._audit_gap_guard(audit_path, lambda: now)
+    assert intents.claim("plan-a", 1) is None                                                           # 기록이 없거나 깨끗하면 통과
+    intents.finish("plan-a")                                                                            # (끝나지 않은 배포가 있으면 `unresolved_deployment`가 먼저 막는다)
+    audit_path.write_text("this is not a hash chain\n", encoding="utf-8")
+    assert intents.claim("plan-b", 1) == "audit_unreadable"                                             # 읽을 수 없으면 모른다 → 막는다
+
+
+def test_main_gives_the_shared_intent_log_the_audit_guard(cloud, tmp_path, monkeypatch):
+    _wire_main(monkeypatch, cloud, tmp_path)
+    seen = []
+
+    def fake_run_check(**kw):
+        seen.append(kw["intents"])
+    monkeypatch.setattr(mod, "run_check", fake_run_check)
+    try:
+        mod.main(["--approve"])
+    except mod.StartCheckFailed:                                                                       # 가짜 점검은 보고서를 채우지 않아 합격하지 못한다 — 여기서는 넘겨진 기록만 본다
+        pass
+    assert seen and seen[0].claim_guard is not None
