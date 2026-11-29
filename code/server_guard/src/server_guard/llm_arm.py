@@ -46,6 +46,32 @@ MAX_CALLS_ENV = "SG_LLM_MAX_CALLS"
 AUDIT_LOG_ENV = "SG_LLM_AUDIT_LOG"
 _PROCESS_CALLS = 0          # 이 프로세스에서 **예약했거나 끝난** 실제 호출 수(Chat이 여러 개여도 합산 — 소유자가 승인한 호출 상한은 프로세스 전체에 적용)
 _CALL_LOCK = threading.Lock()   # 상한 확인과 예약을 한 번에(병렬 호출이 둘 다 통과해 상한을 넘지 않게)
+_AUDIT_BASE_LOADED: set[str] = set()   # 기존 호출 수를 이미 더한 감사 기록 파일(프로세스당 파일마다 한 번만)
+
+
+def _prior_calls(path: str) -> int:
+    """감사 기록 파일에 **이미 있는** 호출 수(성공 + 과금된 오류). 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
+    파일이 없으면 0. 읽지 못하면 이전 호출 수를 알 수 없으므로 **중단**한다. 깨진 줄(쓰는 도중 종료 등)은 호출이 있었다고 보고 센다(보수적)."""
+    n = 0
+    try:
+        f = open(path, "r", encoding="utf-8")
+    except FileNotFoundError:
+        return 0
+    except OSError as e:
+        raise SystemExit(f"감사 기록 {path}을 읽지 못해 이전 호출 수를 알 수 없어 중단합니다: {e}")
+    with f:
+        for line in f:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                d = json.loads(s)
+            except ValueError:
+                n += 1
+                continue
+            if not isinstance(d, dict) or d.get("status") == "ok" or (d.get("status") == "error" and d.get("billed") is True):
+                n += 1
+    return n
 
 
 def _max_calls(explicit: int | None) -> int | None:
@@ -60,7 +86,11 @@ def _max_calls(explicit: int | None) -> int | None:
 
 
 class _Billed(Exception):
-    """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다."""
+    """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다. 받은 응답의 사용량·실제 모델을 함께 들고 가 오류 기록에도 남긴다."""
+
+    def __init__(self, orig: BaseException, usage: Any = None, model_actual: Any = None) -> None:
+        super().__init__(orig)
+        self.usage, self.model_actual = (usage if isinstance(usage, dict) else {}), model_actual
 
 
 def _append_audit(path: str | None, entry: dict[str, Any]) -> None:
@@ -77,7 +107,7 @@ def _append_audit(path: str | None, entry: dict[str, Any]) -> None:
 
 class Chat:
     """OpenAI 호환 호출. 호출마다 UTC 시각·요청 모델·응답의 실제 모델·프롬프트 SHA-256을 기록한다(D-026 감사 조건).
-    max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 이 프로세스의 호출 수가 그 값에 닿았을 때 **다음 호출 전에** 중단한다(소유자 승인 상한, 초과는 재승인).
+    max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 호출 수가 그 값에 닿았을 때 **다음 호출 전에** 중단한다(소유자 승인 상한, 초과는 재승인). audit_path가 함께 있으면 **그 파일에 이미 있는 호출 수부터 이어 센다**.
     상한 확인과 호출 예약은 잠금 안에서 한 번에 하고, 호출이 실패하면 예약을 돌려준다. audit_path(없으면 환경 변수 SG_LLM_AUDIT_LOG)를 주면 호출마다
     기록(프롬프트·출력·메타, 실패는 status=error)을 그 파일에 한 줄씩 바로 덧붙인다 — 상한 중단·오류 종료에도 지금까지의 호출 기록이 남는다."""
 
@@ -89,8 +119,13 @@ class Chat:
     def json_call(self, prompt: str) -> dict[str, Any]:
         global _PROCESS_CALLS
         with _CALL_LOCK:
+            if self.max_calls is not None and self.audit_path:                  # 상한은 감사 기록 파일의 기존 호출 수부터 이어 센다(재실행·실험군 분할에도 합계가 유지된다)
+                key = os.path.abspath(self.audit_path)
+                if key not in _AUDIT_BASE_LOADED:
+                    _PROCESS_CALLS += _prior_calls(key)
+                    _AUDIT_BASE_LOADED.add(key)
             if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
-                raise SystemExit(f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 지금까지 {_PROCESS_CALLS}회)")
+                raise SystemExit(f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 이 감사 기록을 포함한 누적 {_PROCESS_CALLS}회)")
             _PROCESS_CALLS += 1                                  # 예약 — 확인과 증가 사이에 다른 호출이 끼어들지 못한다
         try:
             return self._call(prompt)
@@ -100,8 +135,11 @@ class Chat:
             if not billed:
                 with _CALL_LOCK:
                     _PROCESS_CALLS -= 1                          # 응답을 받지 못한 호출은 상한에서 돌려준다(재시도 가능)
-            _append_audit(self.audit_path, {"status": "error", "billed": billed, "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                                            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "detail": str(err)[:200]})
+            line = {"status": "error", "billed": billed, "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
+                    "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "detail": str(err)[:200]}
+            if billed:                                           # 과금된 호출은 받은 응답의 사용량·실제 모델을 남겨 사후 합계가 실제보다 작아지지 않게 한다
+                line["usage"], line["model_actual"] = exc.usage, exc.model_actual
+            _append_audit(self.audit_path, line)
             if billed:
                 raise err from None
             raise
@@ -128,7 +166,7 @@ class Chat:
             content = data["choices"][0]["message"]["content"]
             out = json.loads(content)
         except Exception as e:
-            raise _Billed(e)
+            raise _Billed(e, data.get("usage") if isinstance(data, dict) else None, data.get("model") if isinstance(data, dict) else None)
         entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
                  "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
                  "model_actual": data.get("model"), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
