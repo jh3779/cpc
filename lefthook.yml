@@ -1,5 +1,5 @@
 # lefthook — 커밋·푸시 전에 로컬에서 같은 검사를 돌린다(CI와 같은 스크립트를 쓴다).
-# 설치: brew install lefthook && lefthook install        (자세히: docs/process/CI와-훅.md)
+# 설치: brew install lefthook && lefthook install        (자세히: docs/05_execution/CI와-훅.md)
 # 건너뛰기는 권장하지 않는다. 긴급할 때만: LEFTHOOK=0 git commit ...   (CI가 같은 검사를 다시 한다)
 min_version: 1.6.0
 output:
@@ -29,4 +29,5 @@ pre-push:
     links-all:
       run: python3 scripts/check_links.py --all
     code-tests:                       # GitHub Actions 사용량이 모자랄 때(2026-11-28(토) 임시 운영)를 위해 코드 시험도 push 전에 돌린다. code/ 아래를 바꾼 push만, 약 1~2분
-      run: bash scripts/run_code_tests.sh --if-code-changed
+      run: bash scripts/run_code_tests.sh --if-code-changed --from-push-stdin   # 현재 브랜치가 아니라 **실제로 올라가는 ref**를 본다(stdin으로 받는다)
+      use_stdin: true
