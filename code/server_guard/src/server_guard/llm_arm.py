@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -42,7 +43,9 @@ def load_key(env_path: str | None = None) -> str:
 
 
 MAX_CALLS_ENV = "SG_LLM_MAX_CALLS"
-_PROCESS_CALLS = 0          # 이 프로세스에서 성공한 실제 호출 수(Chat이 여러 개여도 합산 — 소유자가 승인한 호출 상한은 프로세스 전체에 적용)
+AUDIT_LOG_ENV = "SG_LLM_AUDIT_LOG"
+_PROCESS_CALLS = 0          # 이 프로세스에서 **예약했거나 끝난** 실제 호출 수(Chat이 여러 개여도 합산 — 소유자가 승인한 호출 상한은 프로세스 전체에 적용)
+_CALL_LOCK = threading.Lock()   # 상한 확인과 예약을 한 번에(병렬 호출이 둘 다 통과해 상한을 넘지 않게)
 
 
 def _max_calls(explicit: int | None) -> int | None:
@@ -56,18 +59,54 @@ def _max_calls(explicit: int | None) -> int | None:
     return int(raw)
 
 
+class _Billed(Exception):
+    """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다."""
+
+
+def _append_audit(path: str | None, entry: dict[str, Any]) -> None:
+    """감사 기록을 호출마다 한 줄씩 **바로** 덧붙인다(중단·종료돼도 이미 한 호출의 기록은 남는다)."""
+    if not path:
+        return
+    with _CALL_LOCK:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+
 class Chat:
     """OpenAI 호환 호출. 호출마다 UTC 시각·요청 모델·응답의 실제 모델·프롬프트 SHA-256을 기록한다(D-026 감사 조건).
-    max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 이 프로세스의 성공 호출 수가 그 값에 닿았을 때 **다음 호출 전에** 중단한다(소유자 승인 상한, 초과는 재승인)."""
+    max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 이 프로세스의 호출 수가 그 값에 닿았을 때 **다음 호출 전에** 중단한다(소유자 승인 상한, 초과는 재승인).
+    상한 확인과 호출 예약은 잠금 안에서 한 번에 하고, 호출이 실패하면 예약을 돌려준다. audit_path(없으면 환경 변수 SG_LLM_AUDIT_LOG)를 주면 호출마다
+    기록(프롬프트·출력·메타, 실패는 status=error)을 그 파일에 한 줄씩 바로 덧붙인다 — 상한 중단·오류 종료에도 지금까지의 호출 기록이 남는다."""
 
-    def __init__(self, key: str, model: str, max_calls: int | None = None) -> None:
+    def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None) -> None:
         self._key, self.model, self.calls, self.record = key, model, 0, []
         self.max_calls = _max_calls(max_calls)
+        self.audit_path = audit_path or os.environ.get(AUDIT_LOG_ENV, "").strip() or None
 
     def json_call(self, prompt: str) -> dict[str, Any]:
         global _PROCESS_CALLS
-        if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
-            raise SystemExit(f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 지금까지 {_PROCESS_CALLS}회)")
+        with _CALL_LOCK:
+            if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
+                raise SystemExit(f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 지금까지 {_PROCESS_CALLS}회)")
+            _PROCESS_CALLS += 1                                  # 예약 — 확인과 증가 사이에 다른 호출이 끼어들지 못한다
+        try:
+            return self._call(prompt)
+        except BaseException as exc:
+            billed = isinstance(exc, _Billed)
+            err = exc.args[0] if billed else exc
+            if not billed:
+                with _CALL_LOCK:
+                    _PROCESS_CALLS -= 1                          # 응답을 받지 못한 호출은 상한에서 돌려준다(재시도 가능)
+            _append_audit(self.audit_path, {"status": "error", "billed": billed, "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
+                                            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "detail": str(err)[:200]})
+            if billed:
+                raise err from None
+            raise
+
+    def _call(self, prompt: str) -> dict[str, Any]:
         payload = {"model": self.model, "response_format": {"type": "json_object"},
                    "messages": [{"role": "user", "content": prompt}]}
         if not self.model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):   # 추론 계열은 temperature=0을 받지 않는다(기본값 1만)
@@ -85,13 +124,17 @@ class Chat:
                     time.sleep(2 ** attempt)
                     continue
                 raise SystemExit(f"API 오류 {e.code}: {e.read()[:200]!r}")
+        try:
+            content = data["choices"][0]["message"]["content"]
+            out = json.loads(content)
+        except Exception as e:
+            raise _Billed(e)
+        entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
+                 "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
+                 "model_actual": data.get("model"), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
         self.calls += 1
-        _PROCESS_CALLS += 1
-        content = data["choices"][0]["message"]["content"]
-        out = json.loads(content)
-        self.record.append({"prompt": prompt, "output": out, "usage": data.get("usage", {}),
-                            "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                            "model_actual": data.get("model"), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()})
+        self.record.append(entry)
+        _append_audit(self.audit_path, {"status": "ok", **entry})
         return out
 
 
@@ -218,8 +261,9 @@ def main() -> None:
     ap.add_argument("--model", default="gpt-4o-mini")
     ap.add_argument("--out", default="results/llm_arm.json")
     ap.add_argument("--max-calls", type=int, default=None, help="소유자가 승인한 실제 호출 상한(없으면 환경 변수 SG_LLM_MAX_CALLS, 둘 다 없으면 상한 없음)")
+    ap.add_argument("--audit-log", default=None, help="호출마다 바로 덧붙이는 감사 기록 파일(없으면 환경 변수 SG_LLM_AUDIT_LOG, 둘 다 없으면 results/llm_audit.jsonl)")
     a = ap.parse_args()
-    chat = Chat(load_key(a.env or None), a.model, a.max_calls)
+    chat = Chat(load_key(a.env or None), a.model, a.max_calls, a.audit_log or os.environ.get(AUDIT_LOG_ENV) or "results/llm_audit.jsonl")
     result = {"model": a.model, "s05": experiment_s05(chat), "judgement": experiment_judgement(chat), "api_calls": chat.calls}
     def default(o):
         return o.isoformat() if hasattr(o, "isoformat") else str(o)

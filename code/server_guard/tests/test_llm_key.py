@@ -9,13 +9,20 @@ from server_guard import demo, llm_arm, llm_arm2
 KEY = "sk-test-not-a-real-key"
 
 
+def _isolate_cli_env(monkeypatch):
+    """main()이 프로세스 환경 변수에 심는 값(SG_LLM_*)이 다른 시험으로 새지 않게, 시험이 끝나면 원래대로 되돌린다."""
+    for name in ("SG_LLM_MAX_CALLS", "SG_LLM_AUDIT_LOG"):
+        monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(name)
+
+
 class _Stop(Exception):
     pass
 
 
 def _fake_chat(seen):
     class FakeChat:
-        def __init__(self, key, model, max_calls=None):
+        def __init__(self, key, model, max_calls=None, audit_path=None):
             seen.append(key)
             raise _Stop
 
@@ -54,6 +61,7 @@ def test_missing_or_blank_key_stops_with_a_message_that_has_no_key(monkeypatch, 
 
 
 def test_llm_arm_starts_with_the_variable_alone(monkeypatch, tmp_path):
+    _isolate_cli_env(monkeypatch)
     seen = []
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     monkeypatch.setattr(llm_arm, "Chat", _fake_chat(seen))
@@ -64,6 +72,7 @@ def test_llm_arm_starts_with_the_variable_alone(monkeypatch, tmp_path):
 
 
 def test_llm_arm2_starts_with_the_variable_alone(monkeypatch, tmp_path):
+    _isolate_cli_env(monkeypatch)
     seen = []
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     monkeypatch.setattr(llm_arm2, "Chat", _fake_chat(seen))
@@ -75,6 +84,7 @@ def test_llm_arm2_starts_with_the_variable_alone(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("mod,argv", [(llm_arm, ["llm_arm"]), (llm_arm2, ["llm_arm2"])])
 def test_without_key_or_file_the_run_stops_with_our_message_not_an_argument_error(monkeypatch, mod, argv):
+    _isolate_cli_env(monkeypatch)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit) as e:
@@ -83,6 +93,7 @@ def test_without_key_or_file_the_run_stops_with_our_message_not_an_argument_erro
 
 
 def test_demo_llm_flag_without_a_value_uses_the_variable(monkeypatch, tmp_path):
+    _isolate_cli_env(monkeypatch)
     seen = []
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     monkeypatch.setattr("server_guard.llm_arm.Chat", _fake_chat(seen))
@@ -118,7 +129,7 @@ def _fake_urlopen(calls, model_actual="gpt-4o-mini-2024-07-18"):
 @pytest.fixture
 def fresh_counter(monkeypatch):
     monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
-    monkeypatch.delenv("SG_LLM_MAX_CALLS", raising=False)
+    _isolate_cli_env(monkeypatch)                       # 이 시험들은 실제 감사 파일을 쓰지 않는다(필요한 시험이 직접 경로를 준다)
 
 
 def test_each_call_records_utc_time_models_and_prompt_hash(monkeypatch, fresh_counter):
@@ -165,6 +176,7 @@ def test_without_a_limit_nothing_is_enforced(monkeypatch, fresh_counter):
 
 
 def test_llm_arm2_cli_limit_applies_to_every_chat_it_creates(monkeypatch, tmp_path, fresh_counter):
+    _isolate_cli_env(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     monkeypatch.setattr(sys, "argv", ["llm_arm2", "--judge-only", "--max-calls", "7", "--out", str(tmp_path / "o.json")])
     seen = []
@@ -173,10 +185,104 @@ def test_llm_arm2_cli_limit_applies_to_every_chat_it_creates(monkeypatch, tmp_pa
         seen.append(llm_arm.Chat(key, model).max_calls)
         raise _Stop
     monkeypatch.setattr(llm_arm2, "Chat", fake_chat)
-    try:
+    with pytest.raises(_Stop):
+        llm_arm2.main()
+    assert seen == [7]
+
+
+# ── 병렬 호출의 원자적 상한, 중단·오류에도 남는 감사 기록(자동 리뷰 #84 3차) ──
+import threading
+import time
+import urllib.error
+
+
+def test_parallel_calls_never_pass_the_limit(monkeypatch, fresh_counter):
+    sent = []
+
+    def slow(req, timeout=0):
+        time.sleep(0.02)                                                       # 확인과 증가 사이에 다른 호출이 끼어들 틈을 크게 만든다
+        return _fake_urlopen(sent)(req, timeout)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", slow)
+    chats = [llm_arm.Chat(KEY, "m", max_calls=5) for _ in range(12)]
+    outcome = []
+
+    def run(c):
+        try:
+            c.json_call("x"); outcome.append("ok")
+        except SystemExit:
+            outcome.append("stopped")
+    ts = [threading.Thread(target=run, args=(c,)) for c in chats]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert outcome.count("ok") == 5 and outcome.count("stopped") == 7
+    assert len(sent) == 5                                                      # 네트워크 요청도 정확히 5번
+
+
+def test_every_call_is_appended_to_the_audit_file_even_when_the_run_is_stopped(monkeypatch, tmp_path, fresh_counter):
+    sent, log = [], tmp_path / "sub" / "audit.jsonl"
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    chat = llm_arm.Chat(KEY, "gpt-4o-mini", max_calls=2, audit_path=str(log))
+    chat.json_call("하나"); chat.json_call("둘")
+    with pytest.raises(SystemExit):
+        chat.json_call("셋")                                                   # 상한에 닿아 중단 — 기록 파일은 이미 두 호출을 갖고 있다
+    lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+    assert [l["status"] for l in lines] == ["ok", "ok"]
+    assert [l["prompt_sha256"] for l in lines] == [hashlib.sha256(p.encode()).hexdigest() for p in ("하나", "둘")]
+    assert all(l["model_actual"] == "gpt-4o-mini-2024-07-18" and l["ts"] and l["prompt"] and KEY not in json.dumps(l) for l in lines)
+
+
+def test_audit_file_can_come_from_the_environment(monkeypatch, tmp_path, fresh_counter):
+    log = tmp_path / "env.jsonl"
+    monkeypatch.setenv("SG_LLM_AUDIT_LOG", str(log))
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    llm_arm.Chat(KEY, "m").json_call("p")
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_a_failed_call_gives_the_slot_back_and_leaves_an_error_line(monkeypatch, tmp_path, fresh_counter):
+    log = tmp_path / "a.jsonl"
+
+    def boom(req, timeout=0):
+        raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b"no"))
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", boom)
+    chat = llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log))
+    with pytest.raises(SystemExit):
+        chat.json_call("p")
+    assert llm_arm._PROCESS_CALLS == 0                                          # 응답이 없던 호출은 상한을 쓰지 않는다
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    assert chat.json_call("p") == {"ok": True}                                  # 그래서 같은 상한 안에서 다시 시도할 수 있다
+    kinds = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+    assert [(k["status"], k.get("billed")) for k in kinds] == [("error", False), ("ok", None)]
+
+
+def test_a_billed_call_whose_answer_cannot_be_read_keeps_its_slot(monkeypatch, tmp_path, fresh_counter):
+    log = tmp_path / "b.jsonl"
+
+    def not_json(req, timeout=0):
+        body = {"model": "m", "choices": [{"message": {"content": "이건 JSON이 아님"}}], "usage": {}}
+        return _FakeResp(json.dumps(body).encode())
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", not_json)
+    chat = llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log))
+    with pytest.raises(json.JSONDecodeError):
+        chat.json_call("p")
+    assert llm_arm._PROCESS_CALLS == 1                                          # 과금된 호출은 상한에서 돌려주지 않는다
+    with pytest.raises(SystemExit):
+        chat.json_call("p")
+    assert json.loads(log.read_text(encoding="utf-8").splitlines()[0])["billed"] is True
+
+
+def test_cli_audit_log_prefers_the_flag_then_the_variable_then_the_default(monkeypatch, tmp_path, fresh_counter):
+    _isolate_cli_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setattr(llm_arm2, "Chat", _fake_chat([]))
+    monkeypatch.chdir(tmp_path)
+    got = []
+    for extra, env in ((["--audit-log", "a.jsonl"], "env.jsonl"), ([], "env.jsonl"), ([], None)):
+        if env:
+            monkeypatch.setenv("SG_LLM_AUDIT_LOG", env)
+        else:
+            monkeypatch.delenv("SG_LLM_AUDIT_LOG", raising=False)
+        monkeypatch.setattr(sys, "argv", ["llm_arm2", "--judge-only", *extra])
         with pytest.raises(_Stop):
             llm_arm2.main()
-    finally:
-        import os
-        os.environ.pop("SG_LLM_MAX_CALLS", None)                              # main()이 이 프로세스에 심은 값을 다른 시험으로 넘기지 않는다
-    assert seen == [7]
+        got.append(__import__("os").environ["SG_LLM_AUDIT_LOG"])
+    assert got == ["a.jsonl", "env.jsonl", "results/llm_audit2.jsonl"]
