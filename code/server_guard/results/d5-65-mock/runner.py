@@ -2,7 +2,7 @@
 import argparse
 import json
 from collections import Counter
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ledger import Blocked, Ledger
@@ -174,6 +174,101 @@ def replay(bundle, saved):
     return dict(checked=checked, unavailable=len(rows) - checked)
 
 
+def utc_time(value):
+    if not isinstance(value, str):
+        raise ValueError("invalid audit UTC timestamp")
+    stamp = datetime.fromisoformat(value)
+    if stamp.utcoffset() != timedelta(0):
+        raise ValueError("invalid audit UTC timestamp")
+    return stamp
+
+
+def verify_export(bundle, plan, audit, saved):
+    """Check consistency of independent export views, then replay exact raw responses."""
+    if plan != dict(plan=bundle.plan, identity=bundle.identity):
+        raise ValueError("export plan identity mismatch")
+    if (audit.get("mock") is not True or audit.get("plan") != bundle.identity or
+        not audit.get("ledger_id") or audit["ledger_id"] != saved.get("ledger_id") or
+        digest(audit) != saved.get("audit_sha256")):
+        raise ValueError("audit identity mismatch")
+    replay_counts = replay(bundle, saved)
+    rows = saved["rows"]
+    for row in rows:
+        if not row.get("raw_replayable") and any(row.get(k) is not None for k in
+                                                 ("raw", "reply", "reply_sha256", "fields")):
+            raise ValueError("unavailable result contains replay output")
+    if "summary" in saved and canonical(saved["summary"]) != canonical(summarize(rows)):
+        raise ValueError("result summary mismatch")
+    by_job = {row["job_id"]: row for row in rows}
+    calls = audit["calls"]
+    created = utc_time(audit["created"])
+    visited = set()
+    states = Counter()
+    reserved = Counter()
+    stops = []
+    previous = created
+    for seq, call in enumerate(calls, 1):
+        jid = call["job"]
+        if jid not in by_job or jid in visited or type(call["seq"]) is not int or call["seq"] != seq:
+            raise ValueError("invalid or duplicate audit job")
+        visited.add(jid)
+        row = by_job[jid]
+        for key in ("stage", "original_prompt_sha256", "sent_prompt_sha256", "requested_model",
+                    "reserved", "completed", "returned_model", "usage", "raw_sha256"):
+            if canonical(call[key]) != canonical(row.get(key)):
+                raise ValueError(f"audit/result field mismatch: {key}")
+        if call["requested_model"] != bundle.plan["model"]:
+            raise ValueError("audit requested model mismatch")
+        stamp = utc_time(call["reserved"])
+        if stamp < previous:
+            raise ValueError("audit reservation time out of sequence")
+        previous = stamp
+        reserved[call["stage"]] += 1
+        if call["state"] == "unknown":
+            if (row["status"] != "U" or row["error_code"] != "reserved_unknown" or
+                any(call[key] is not None for key in
+                    ("completed", "returned_model", "usage", "raw_sha256", "error_code"))):
+                raise ValueError("invalid unresolved reservation")
+            states["reserved_unknown"] += 1
+            continue
+        if (call["state"] not in {"M", "X", "RP", "E"} or call["state"] != row["status"] or
+            call["error_code"] != row.get("error_code") or utc_time(call["completed"]) < stamp):
+            raise ValueError("invalid completed reservation")
+        if call["state"] == "E":
+            if not call["error_code"]:
+                raise ValueError("completed error missing its code")
+            stops.append(call["error_code"])
+            states["completed_E"] += 1
+        else:
+            if call["error_code"] is not None or call["returned_model"] != bundle.plan["model"]:
+                raise ValueError("invalid successful completion")
+            states["completed_normal"] += 1
+    for row in rows:
+        if row["job_id"] in visited:
+            continue
+        if (row["status"] != "U" or row.get("error_code") != "not_reserved" or
+            any(row.get(key) is not None for key in ("requested_model", "reserved", "completed",
+                                                   "returned_model", "usage", "raw_sha256"))):
+            raise ValueError("result missing its audit reservation")
+        states["not_reserved"] += 1
+
+    limits = bundle.plan["caps"]
+    expected_reserved = {stage: reserved[stage] for stage in limits}
+    posts = saved.get("fake_posts")
+    completed = states["completed_normal"] + states["completed_E"]
+    if (canonical(audit["total"]) != canonical(len(calls)) or
+        canonical(audit["reserved"]) != canonical(expected_reserved) or
+        canonical(audit["unknown_usage"]) != canonical(sum(c["usage"] is None for c in calls)) or
+        any(reserved[stage] > limit for stage, limit in limits.items()) or
+        (audit["stop"] is None and stops or audit["stop"] is not None and stops != [audit["stop"]]) or
+        (posts is not None and (type(posts) is not int or not completed <= posts <= len(calls)))):
+        raise ValueError("audit aggregate mismatch")
+    return dict(planned=len(rows), reserved=len(calls), completed=completed,
+                states={k: states[k] for k in ("completed_normal", "completed_E",
+                                               "reserved_unknown", "not_reserved")},
+                **replay_counts)
+
+
 def write_new(path, value):
     with path.open("x", encoding="utf-8") as f:
         f.write(canonical(value) + "\n")
@@ -181,7 +276,7 @@ def write_new(path, value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("plan", "mock", "replay", "review"))
+    parser.add_argument("command", choices=("plan", "mock", "replay", "verify", "review"))
     parser.add_argument("path", type=Path)
     args = parser.parse_args()
     bundle = build_plan()
@@ -189,6 +284,10 @@ def main():
         write_new(args.path, dict(plan=bundle.plan, identity=bundle.identity))
     elif args.command == "replay":
         print(canonical(replay(bundle, json.loads(args.path.read_bytes()))))
+    elif args.command == "verify":
+        records = [json.loads((args.path / name).read_bytes()) for name in
+                   ("plan.json", "audit.json", "results.json")]
+        print(canonical(verify_export(bundle, *records)))
     elif args.command == "review":
         from review import adoption, requirements, review_summary
         saved = json.loads((args.path / "results.json").read_bytes())
@@ -213,8 +312,10 @@ def main():
         from review import packets, requirements
         units = requirements(bundle)
         mapping, blinded = packets(rows, bundle.cases, units)
-        write_new(args.path / "audit.json", ledger.export())
+        audit = ledger.export()
+        write_new(args.path / "audit.json", audit)
         write_new(args.path / "results.json", dict(mock=True, plan=bundle.identity, rows=rows,
+                                                   ledger_id=ledger.ledger_id, audit_sha256=digest(audit),
                                                    review_map_sha256=digest(mapping),
                                                    summary=summarize(rows), fake_posts=mock.count))
         write_new(args.path / "plan.json", dict(plan=bundle.plan, identity=bundle.identity))

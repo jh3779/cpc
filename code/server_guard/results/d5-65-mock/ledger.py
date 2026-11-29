@@ -165,8 +165,19 @@ class Ledger:
 
     def results(self):
         with self.transaction() as (db, _):
-            saved = {row["job"]: row["result"] for row in db.execute("SELECT job,result FROM calls")}
-        return [dict(job, expected_reply=self.bundle.cases[job["case_id"]]["expected"], **(json.loads(saved[job["job_id"]]) if saved.get(job["job_id"]) else
-                            dict(status="U", error_code=("reserved_unknown" if job["job_id"] in saved
-                                                         else "not_reserved"))))
-                for job in self.bundle.plan["jobs"]]
+            saved = {row["job"]: dict(row) for row in db.execute(
+                "SELECT job, requested_model, reserved, completed, result FROM calls")}
+        rows = []
+        for job in self.bundle.plan["jobs"]:
+            record = saved.get(job["job_id"])
+            if record is None:
+                outcome = dict(status="U", error_code="not_reserved")
+                metadata = dict(requested_model=None, reserved=None, completed=None)
+            else:
+                response = record.pop("result")
+                outcome = json.loads(response) if response is not None else dict(
+                    status="U", error_code="reserved_unknown")
+                metadata = {key: record[key] for key in ("requested_model", "reserved", "completed")}
+            rows.append(dict(job, expected_reply=self.bundle.cases[job["case_id"]]["expected"],
+                             **metadata, **outcome))
+        return rows
