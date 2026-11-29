@@ -29,7 +29,7 @@ from .clock import SimClock
 from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
 from .fake_cloud import FakeCloud
 from .gate import Ledger
-from .provision import _TAGS_NOT_READ, DESIGN_KINDS, CreateIntentLog, ProvisionPolicy, evaluate_provision
+from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy, evaluate_provision, tags_not_read
 
 HOST = "127.0.0.1"
 MAX_BODY = 64 * 1024
@@ -218,7 +218,7 @@ def run_mock(dep: Deployment, now: datetime) -> MockResult:
                 return tick[0]
             left, errors = sweep_run(cloud, dep.plan.plan_id, sleep=lambda s: None, monotonic=monotonic, poll=1.0, created_ids=list(res.created))
             made = dep.plan.specs[:len(res.created)]                # 생성은 계획 순서대로 가다 멈추므로, 실제로 만든 것은 앞에서부터 만든 개수만큼이다(만들지 못한 종류는 '태그 미확인'이 아니다)
-            unverified = sorted({s.kind for s in made if s.kind in _TAGS_NOT_READ})
+            unverified = sorted({s.kind for s in made if s.kind in tags_not_read(cloud)})        # 태그를 읽지 않는다는 선언은 종류가 아니라 어댑터의 속성이다(#80)
             return MockResult(res.status, list(res.created), list(res.deviations), list(left), list(errors), res.detail, unverified)
     except Exception as exc:                                    # 화면이 죽지 않게: 어떤 오류든 사유로 보여 준다
         return MockResult(error=f"모의 실행 중 오류: {type(exc).__name__}")
