@@ -1,0 +1,12 @@
+{
+  "kind": "web_app",
+  "runtime": "python",
+  "framework": "flask",
+  "entry": "app.py",
+  "port": 8080,
+  "needs": {
+    "db": "sql",
+    "db_engine": "mysql",
+    "storage": "unknown"
+  }
+}
