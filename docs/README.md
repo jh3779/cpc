@@ -44,7 +44,7 @@ docs/
 - [`05_execution/`](05_execution/): 협업·운영 — 브랜치·리뷰·문서 작성 규칙, 역할과 일정, CI와 훅, 웹 사용법, 체크포인트, 발표 대본. 실행·협업 가이드는 `guides/`
 - [`06_qa-release/`](06_qa-release/): 시험 기록 — GCP 실행 시험, 게이트·공유 역할 시험 (자동 실측 결과는 저장소 루트의 [`evidence/measurements/`](../evidence/measurements/))
 - [`07_research/`](07_research/): 조사·근거 — 인터뷰, 기성 도구 비교, 강사 피드백·멘토링, GCP 자료, 시험하지 않은 실험 목록. 타당성 조사는 `validity/`
-- [`99_archive/deprecated/`](99_archive/deprecated/): 상위 판이 있어 직접 쓰지 않는 옛 판(문제 정의 v02, 주제 제안 v01·v02, 테스트서버 정리 기획 v01). 지우지 않고 보존합니다
+- [`99_archive/deprecated/`](99_archive/deprecated/): 상위 판이 있어 직접 쓰지 않는 옛 판(문제 정의 v02, 주제 제안 v01·v02, 테스트서버 정리 기획 v01, **D4 자율 수준 정의 1.0판**(현행은 `03_safety-systems/`의 v02)). 지우지 않고 보존합니다
 
 ## 4) 파일명 불변 원칙
 
@@ -72,7 +72,7 @@ docs/
 
 | 이전 | 새 위치 |
 |---|---|
-| `overview/` | `00_project-overview/` (옛 판 4개는 `99_archive/deprecated/`) |
+| `overview/` | `00_project-overview/` (옛 판 4개는 `99_archive/deprecated/`, D4 1.0판도 같은 곳) |
 | `design/` | `01_canonical/`(S0) · `02_technical-design/`(아키텍처·C파트·`policies/`) · `03_safety-systems/`(위임 경계·승인 피로·D4·하네스) · `04_scenarios/`(시나리오 3종) |
 | `process/` | `01_canonical/`(결정 기록·보안) · `05_execution/`(규칙·일정·CI·웹 사용법), `guides/`는 `05_execution/guides/` |
 | `reports/` | `05_execution/` |

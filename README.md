@@ -45,13 +45,16 @@ CONTRIBUTING.md             협업 가이드(핵심 규칙 8개, 작업 흐름)
 .github/                    PR·이슈 템플릿, CI(ci.yml)·릴리스(release.yml)·dependabot
 lefthook.yml                로컬 훅(pre-commit·commit-msg·pre-push)
 scripts/                    검사 스크립트(비밀값·링크·브랜치 이름·커밋 메시지)
-docs/                       문서 지도는 docs/README.md
-  overview/                 기획·개요: 제안서·기획서(v03이 최신, 이전 판은 지우지 않고 보관), 문제 정의, 초기 기획안, 쉬운 용어 사전
-  research/                 조사·근거: 인터뷰·기성 도구 매트릭스·강사 피드백·멘토링·GCP 자료, validity/(타당성 조사 00~08)
-  design/                   설계·사양: S0(시작 구현), 에이전트 아키텍처, 위임 경계, 승인 피로, 하네스 문서, 시나리오, policies/(최소 권한 정책 v01~v03 JSON)
-  experiments/              시험 기록(GCP 실행 시험, 게이트·공유 역할 시험)
-  process/                  협업 규칙: 브랜치·리뷰·문서 작성·결정 기록·역할과 일정·보안·CI, guides/(L2 실행기 설정·코드 협업 가이드)
-  reports/                  체크포인트와 발표 대본
+docs/                       문서 허브는 docs/README.md(번호 폴더)
+  00_project-overview/      기획·개요: 주제 제안서(현재판 v03)·기획안·문제 정의·쉬운 용어 사전
+  01_canonical/             충돌이 생기면 우선하는 기준: S0 계약·결정 기록·보안
+  02_technical-design/      설계·사양: 에이전트 아키텍처, policies/(최소 권한 정책 JSON)
+  03_safety-systems/        안전 장치: 위임 경계·승인 피로·자율 수준(D4 v02)·하네스 문서
+  04_scenarios/             시나리오: 대표 시나리오·서비스 시나리오·이야기
+  05_execution/             협업 규칙·일정·CI·브랜치·리뷰, guides/(실행기 설정·코드 협업 가이드)
+  06_qa-release/            시험·릴리스 기록(GCP 실행 시험, 게이트·공유 역할 시험)
+  07_research/              조사·근거: 인터뷰·기성 도구 매트릭스·멘토링, validity/(타당성 조사)
+  99_archive/deprecated/    상위 판이 있어 직접 쓰지 않는 옛 판(지우지 않고 보존)
 evidence/measurements/      시험 결과 스냅샷(모의 시연, 실제 AWS L2, LLM 비교, MCP·LangGraph·Discord·대시보드)
 ```
 
