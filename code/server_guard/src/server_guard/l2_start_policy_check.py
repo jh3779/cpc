@@ -8,8 +8,8 @@
 - 기대와 어긋난 사례가 하나라도 있으면 합격이 아니다 — 정책을 고치고 다시 돌린다(기준을 낮추지 않는다).
 
 - **적용된 정책과의 동일성(자동 리뷰 #64)**: 시뮬레이터는 저장소 JSON을 계산하므로, 역할 `sg-start-test`에 **실제로 붙은 정책이 이 JSON과 같은지**를 따로 확인해야 B7이 의미가 있다.
-  `--set start`는 소유자 자격으로 `iam:GetRolePolicy`(`sg-start-test`/`sg-start-v02`)를 읽어 정규화해 비교한다. 이 권한이 없거나 읽지 못하면 **합격이 아니다**(미확인) —
-  계정 관리자가 `aws iam get-role-policy --role-name sg-start-test --policy-name sg-start-v02`로 받은 **결과 전체**(RoleName·PolicyName·PolicyDocument)를 파일로 주면 `--attached-policy-file`로 같은 비교를 한다.
+  `--set start`는 소유자 자격으로 `iam:GetRolePolicy`(`sg-start-test`/`sg-start-v03`)를 읽어 정규화해 비교한다. 이 권한이 없거나 읽지 못하면 **합격이 아니다**(미확인) —
+  계정 관리자가 `aws iam get-role-policy --role-name sg-start-test --policy-name sg-start-v03`로 받은 **결과 전체**(RoleName·PolicyName·PolicyDocument)를 파일로 주면 `--attached-policy-file`로 같은 비교를 한다.
   파일은 역할·정책 이름이 맞는 CLI 결과만 받고(정책 문서만 있는 파일·저장소 정책 파일 자체는 거부), 결과에 "관리자 제공 스냅샷 기준"이라고 표시한다(받은 시점 이후의 변경은 모른다 ⬜).
   비교하지 않고 합격으로 넘어가는 방법은 없다.
 
@@ -34,12 +34,12 @@ from .aws_session import (APPROVED_START_ROLE_NAME, ENV_ACCOUNT, ENV_ALLOW_START
 from .l2_demo import mask
 from dataclasses import replace
 
-from .start_policy_cases import CASES, REGION, V03_CASES, V03_REGION, Case
+from .start_policy_cases import CASES, REGION, START_V03_CASES, V03_CASES, V03_REGION, Case
 
-DEFAULT_POLICY = Path("docs/design/policies/IAM정책-시작용-v02.json")
-V03_POLICY = Path("docs/design/policies/IAM정책-v03.json")
+DEFAULT_POLICY = Path("docs/02_technical-design/policies/IAM정책-시작용-v03.json")      # v02는 그대로 두고(해시·시험), 실행별 세션 태그 범위 제한이 더해진 v03을 적용 대상으로 한다(#64 후속)
+V03_POLICY = Path("docs/02_technical-design/policies/IAM정책-v03.json")
 LIST_KEYS = frozenset({"aws:TagKeys"})            # 목록 형식으로 넘기는 문맥 키
-START_POLICY_NAME = "sg-start-v02"                # 역할 `sg-start-test`에 붙이는 인라인 정책 이름(가이드 2절)
+START_POLICY_NAME = "sg-start-v03"                # 역할 `sg-start-test`에 붙이는 인라인 정책 이름(가이드 2절)
 
 
 @dataclass(frozen=True)
@@ -300,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     if not account or not account.isdigit() or len(account) != 12:
         raise SessionConfigError(f"{ENV_ACCOUNT}(승인한 시험 계정 번호 12자리)가 필요하다")
     region = resolve_region()
-    cases = list(V03_CASES if args.set == "v03" else CASES)
+    cases = list(V03_CASES if args.set == "v03" else START_V03_CASES)
     policy_text = Path(args.policy or (V03_POLICY if args.set == "v03" else DEFAULT_POLICY)).read_text(encoding="utf-8")
     if args.set == "v03":
         policy_text, cases = retarget(policy_text, cases, V03_REGION, region)
