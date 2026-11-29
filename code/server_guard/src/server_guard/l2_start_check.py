@@ -150,12 +150,17 @@ def _mine_retry(cloud: Any, plan_id: str, *, kinds: Iterable[str] = RUN_KINDS, s
 
 
 def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monotonic: Callable[[], float], wait: float = 300.0, poll: float = 10.0,
-              created_ids: Iterable[str] = ()) -> tuple[list[str], list[str]]:
+              created_ids: Iterable[str] = (), plan_kinds: Iterable[str] | None = None) -> tuple[list[str], list[str]]:
     """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. DB 인스턴스는 서버 종료와 무관하므로(보안 그룹만 같이
     쓴다) 서버 상태와 상관없이 먼저 지운다. 지우지 못한 것은 `ResourceInUse`면 `wait`초까지 다시 시도한다.
     돌려주는 값 = (끝내 남은 자원 ID, 오류 메모). **태그가 이 계획 ID가 아닌 자원은 보지도 않는다.**
     **한 단계가 실패해도(조회 제한 등) 오류로 기록하고 다음 단계로 간다** — 서버 조회 한 번의 실패가 뒤 자원 정리를 막지 않게 한다. 끝내 남은 자원을 조회하지 못하면
-    남은 목록에 `UNKNOWN_LEFT_OVER`를 적어 합격이 되지 않게 한다. 이 함수는 예외를 밖으로 내지 않는다(`KeyboardInterrupt` 제외)."""
+    남은 목록에 `UNKNOWN_LEFT_OVER`를 적어 합격이 되지 않게 한다. 이 함수는 예외를 밖으로 내지 않는다(`KeyboardInterrupt` 제외).
+
+    `plan_kinds`는 이번 **계획**이 실제로 만드는 종류 목록이다(호출하는 쪽이 넘긴다). 여기 `db_instance`가 없으면, 최종 확인에서
+    db_instance 조회가 실패해도 경고만 남기고 합격을 막지 않는다 — 이 실행이 원래 DB를 안 썼으니 확인 못해도 괜찮다는 뜻이다
+    (D-048 C안, Moreumi 4차 재검증 — RDS 권한이 없어도 DB 없는 시작이 끝까지 통과해야 한다). `plan_kinds`를 안 넘기거나
+    거기에 `db_instance`가 있으면 기존처럼 fail-closed로 보류한다(모르면 안전하게 "DB를 쓴다"로 본다)."""
     errors: list[str] = []
     created_ids = list(created_ids)                                      # 두 곳에서 읽으므로 한 번만 펼친다(제너레이터를 받아도 비지 않게)
 
@@ -169,7 +174,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
             retry: list[Any] = []
             for r in pending:
                 try:
-                    cloud.delete(r.id)
+                    cloud.delete(r.id, kind=kind)                        # 이미 아는 종류를 힌트로 넘겨, 삭제도 무관한 종류(예: DB) 확인 없이 되게 한다(#58 리뷰 R04 잔여)
                 except ResourceInUse:
                     retry.append(r)                                   # 아직 쓰는 중(서버 종료·디스크 분리 대기)
                 except NotFound:
@@ -240,6 +245,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
             step(kind, lambda k=kind: delete_kind(k))
         else:
             note(f"held:{kind}:server_not_terminated")                   # 서버가 남았거나 종료를 확인하지 못했다 — 의존 자원은 지우지 않고 남긴다
+    plan_uses_db = plan_kinds is None or "db_instance" in plan_kinds   # 모르면(안 넘기면) 안전하게 "DB를 쓴다"로 본다
     left: list[str] = []
     saw_unknown_kind = False
     for kind in RUN_KINDS:                                            # 종류별로 따로 조회한다 — 한 종류(예: db_instance)가 안 되더라도 다른 종류의 실제 결과를 버리지 않는다(#58 리뷰 R04)
@@ -247,7 +253,10 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
             left += [r.id for r in mine([kind])]
         except Exception as exc:
             errors.append(f"final_list:{kind}:{type(exc).__name__}")
-            saw_unknown_kind = True                                    # 이 종류는 남았는지 모른다 — 비었다고 보지 않는다(fail-closed, 아래에서 표시)
+            if kind == "db_instance" and not plan_uses_db:
+                pass                                                   # 이 실행은 원래 DB를 안 썼다 — 확인 못해도 경고만 남기고 합격을 막지 않는다(D-048 C안)
+            else:
+                saw_unknown_kind = True                                # 이 종류는 남았는지 모른다 — 비었다고 보지 않는다(fail-closed, 아래에서 표시)
     if saw_unknown_kind:
         return [*left, UNKNOWN_LEFT_OVER], errors                      # 확인되지 않은 종류가 있으면(기존과 같이) 태그 빠진 자원 추가 확인 없이 바로 반환 — 이미 확인된 다른 종류의 결과는 버리지 않는다
     for rid in created_ids:                                              # 태그 조회만 믿지 않는다: 생성 때 기록한 ID가 아직 있으면(태그가 빠진 자원 포함) 남은 자원이다 — 지우지는 않고 알린다
@@ -339,7 +348,8 @@ def run_check(*, cloud: Any, ssm: Any, deployment: Deployment, approval: Any, au
                 say(f"--keep: 정리하지 않았다. 남은 자원 {rep.left_over}")
             else:
                 say("정리 시작(이번 계획 ID 태그가 붙은 자원만)")
-                rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll, created_ids=list(rep.created))
+                rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll,
+                                                                created_ids=list(rep.created), plan_kinds=[s.kind for s in deployment.plan.specs])
                 say(f"정리 결과: 남은 자원 {len(rep.left_over)}개, 오류 {len(rep.teardown_errors)}건")
             if rep.left_over == [UNKNOWN_LEFT_OVER]:
                 rep.problems.append("정리 뒤 남은 자원을 확인하지 못했다(조회 실패) — 보고서의 수동 정리 안내로 직접 확인한다")

@@ -143,6 +143,27 @@ def test_quota_check_access_denied_is_held_not_bypassed(world, monkeypatch):
     assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
 
 
+def test_quota_check_without_db_in_the_plan_is_not_held_when_only_the_combined_listing_fails(world, monkeypatch):
+    """전체 조회(기본, db_instance 포함)가 RDS 쪽 때문에 막혀도, 이번 계획이 DB를 안 쓰면 DB를 뺀 조회로 다시 세어
+    생성을 막지 않는다(#58 리뷰 R01 잔여, Moreumi 4차 재검증 — DB 없는 시작 계획도 생성 전에 보류되던 문제)."""
+    plan = plan_for(world)
+    assert not any(s.kind == "db_instance" for s in plan.specs)                  # 전제: 이 플랜은 DB를 안 쓴다
+    real = world.cloud.list_inventory
+
+    def flaky(kinds=None):
+        if kinds is None:                                                        # 종류를 안 좁힌 전체 조회(DB 포함)만 거부한다
+            raise AccessDenied("rds:DescribeDBInstances")
+        return real(kinds)
+    monkeypatch.setattr(world.cloud, "list_inventory", flaky)
+    d = verdict(world, plan, approval_for(world, plan))
+    assert d.verdict is Verdict.ALLOW, (d.verdict, d.code, d.reasons)
+
+
+# (DB가 포함된 계획에서는 조회 실패가 여전히 HOLD(collection_failed)로 fail-closed 유지되는지는
+# test_designer.py::test_quota_check_with_db_in_the_plan_is_still_held_when_listing_fails에서 확인한다 —
+# 여기 고정 템플릿(plan_for)은 db_instance를 지원하지 않아 설계된 계획(DESIGN_KINDS)이 필요하다.
+
+
 @pytest.mark.parametrize("code,make", APPROVAL_CASES)
 def test_p2_bad_approvals_are_denied(world, code, make):
     plan = plan_for(world)

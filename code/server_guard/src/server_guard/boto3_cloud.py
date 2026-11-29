@@ -394,13 +394,20 @@ class Boto3Cloud:
     def start(self, resource_id: str) -> None:
         self.ec2.start_instances(InstanceIds=[resource_id])
 
-    def set_tag(self, resource_id: str, key: str, value: str) -> None:
+    def set_tag(self, resource_id: str, key: str, value: str, kind: str | None = None) -> None:
         if resource_id.startswith(("i-", "vol-", "snap-")):
             self.ec2.create_tags(Resources=[resource_id], Tags=[{"Key": key, "Value": value}])
         elif resource_id.startswith("/"):
             raise NotSupported("로그 그룹 태그는 이 어댑터에서 다루지 않는다")
+        elif kind == "role":
+            self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
+        elif kind == "instance_profile":
+            self.iam.tag_instance_profile(InstanceProfileName=resource_id, Tags=[{"Key": key, "Value": value}])
+        elif kind == "db_instance":
+            arn = self._db_instance_arn(resource_id)
+            self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
         else:
-            # get()과 같은 판정을 재사용한다 — 독자적으로 종류를 추측하면 게이트가 확인한 자원과 어긋날 수 있다
+            # 종류를 모르면 get()과 같은 판정을 재사용한다 — 독자적으로 추측하면 게이트가 확인한 자원과 어긋날 수 있다
             res = self.get(resource_id)
             if isinstance(res, DbInstance):
                 arn = self._db_instance_arn(resource_id)
@@ -447,7 +454,17 @@ class Boto3Cloud:
             raise NotFound(task_id)
         return self._checks[task_id]
 
-    def delete(self, resource_id: str) -> None:
+    def _delete_instance_profile(self, resource_id: str) -> None:
+        for x in self.iam.get_instance_profile(InstanceProfileName=resource_id)["InstanceProfile"].get("Roles", []):
+            self.iam.remove_role_from_instance_profile(InstanceProfileName=resource_id, RoleName=x["RoleName"])
+        self.iam.delete_instance_profile(InstanceProfileName=resource_id)
+
+    def _delete_role(self, resource_id: str) -> None:
+        for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
+            self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
+        self.iam.delete_role(RoleName=resource_id)
+
+    def delete(self, resource_id: str, kind: str | None = None) -> None:
         if resource_id.startswith("i-"):
             self.ec2.terminate_instances(InstanceIds=[resource_id])
         elif resource_id.startswith("vol-"):
@@ -458,21 +475,23 @@ class Boto3Cloud:
             self.logs.delete_log_group(logGroupName=resource_id)
         elif self._SG_ID.fullmatch(resource_id):
             self.ec2.delete_security_group(GroupId=resource_id)             # 서버가 아직 쓰는 동안은 `DependencyViolation` → `ResourceInUse`(호출자가 종료를 기다린다)
+        elif kind == "role":
+            self._delete_role(resource_id)
+        elif kind == "instance_profile":
+            self._delete_instance_profile(resource_id)
+        elif kind == "db_instance":
+            self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
         else:
-            # get()과 같은 판정(sg- 이름은 _identify_named)을 재사용한다 — 독자적으로 먼저 종류를 추측하면(이전 방식:
-            # 인스턴스 프로파일을 역할보다 먼저 확인) 게이트가 확인한 자원과 실제로 지워지는 자원이 어긋날 수 있다
+            # 종류를 모르면 get()과 같은 판정(sg- 이름은 _identify_named)을 재사용한다 — 독자적으로 먼저 종류를 추측하면(이전
+            # 방식: 인스턴스 프로파일을 역할보다 먼저 확인) 게이트가 확인한 자원과 실제로 지워지는 자원이 어긋날 수 있다
             # (예: 같은 이름의 역할·인스턴스 프로파일, 역할·DB — #58 리뷰)
             res = self.get(resource_id)
             if isinstance(res, DbInstance):
                 self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
             elif isinstance(res, InstanceProfile):
-                for x in self.iam.get_instance_profile(InstanceProfileName=resource_id)["InstanceProfile"].get("Roles", []):
-                    self.iam.remove_role_from_instance_profile(InstanceProfileName=resource_id, RoleName=x["RoleName"])
-                self.iam.delete_instance_profile(InstanceProfileName=resource_id)
+                self._delete_instance_profile(resource_id)
             else:
-                for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
-                    self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
-                self.iam.delete_role(RoleName=resource_id)
+                self._delete_role(resource_id)
 
     def _default_vpc(self) -> str:
         vpcs = self.ec2.describe_vpcs(Filters=[{"Name": "is-default", "Values": ["true"]}])["Vpcs"]

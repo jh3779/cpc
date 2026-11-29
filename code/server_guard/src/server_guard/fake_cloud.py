@@ -202,7 +202,7 @@ class FakeCloud:
         inst.state = "running"
         self._event("StartInstances", resource_id, "agent")
 
-    def set_tag(self, resource_id: str, key: str, value: str) -> None:
+    def set_tag(self, resource_id: str, key: str, value: str, kind: str | None = None) -> None:
         self._must(resource_id).tags[key] = value
 
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
@@ -257,7 +257,7 @@ class FakeCloud:
             return RestoreCheck("FAILED", "content", "manifest_mismatch")
         return RestoreCheck("SUCCEEDED", "content")
 
-    def delete(self, resource_id: str) -> None:
+    def delete(self, resource_id: str, kind: str | None = None) -> None:
         res = self._must(resource_id)
         if isinstance(res, Volume) and res.state == "in-use":
             raise ResourceInUse(resource_id)

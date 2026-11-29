@@ -15,6 +15,7 @@ from conftest import World
 from server_guard.designer import MAX_DESIGN_RESOURCES, design_to_plan
 from server_guard.gate import Approval, Verdict
 from server_guard.model import ResourceSpec
+from server_guard.port import AccessDenied
 from server_guard.provision import (DESIGN_KINDS, SPEC_TAG, SSM_POLICY_ARN, ProvisionPolicy, evaluate_provision, format_provision_request, plan_digest)
 
 NOW = datetime(2026, 11, 27, 9, 0)
@@ -231,6 +232,17 @@ def test_a_converted_plan_passes_the_gate_when_the_new_kinds_are_enabled(world: 
     res = convert(design_a())
     d = judge(world, res.plan, profile(), res.design)
     assert d.verdict is Verdict.ALLOW and d.code == "ok"
+
+
+def test_quota_check_with_db_in_the_plan_is_still_held_when_listing_fails(world: World, monkeypatch):
+    """계획이 DB를 쓰면, RDS 조회 실패를 "DB 없음"으로 조용히 넘기지 않고 여전히 보류한다 — DB 없는 계획에 대한
+    완화(#58 리뷰 R01 잔여, provision.py의 생성 상한 확인)가 DB 있는 계획의 fail-closed 안전성까지 깨면 안 된다."""
+    res = convert(design_a())
+    assert any(s.kind == "db_instance" for s in res.plan.specs)
+    monkeypatch.setattr(world.cloud, "list_inventory",
+                        lambda kinds=None: (_ for _ in ()).throw(AccessDenied("rds:DescribeDBInstances")))
+    d = judge(world, res.plan, profile(), res.design)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
 
 
 def test_the_default_policy_still_refuses_new_resource_kinds_until_adapters_exist(world: World):

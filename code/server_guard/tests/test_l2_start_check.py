@@ -144,10 +144,10 @@ def test_the_cleanup_touches_only_resources_tagged_with_this_plan_id(cloud):
 
 def test_a_cleanup_failure_is_reported_not_hidden(cloud, monkeypatch):
     real = cloud.delete
-    def stubborn(rid):
+    def stubborn(rid, kind=None):
         if cloud._SG_ID.fullmatch(rid):
             raise ResourceInUse("DependencyViolation")                                  # 실제 어댑터는 이 오류를 `ResourceInUse`로 번역해 올린다(`_wrap`)
-        return real(rid)
+        return real(rid, kind)
     monkeypatch.setattr(cloud, "delete", stubborn)
     rep, _, _ = go(cloud)
     assert not rep.passed and rep.left_over and any("정리 뒤 남은 자원" in p for p in rep.problems)
@@ -269,12 +269,12 @@ def test_the_instance_is_terminated_again_on_every_pass_until_it_is_gone(cloud):
     """종료 요청이 한 번 거부돼도(일시 오류) 다음 반복에서 다시 보낸다 — 대기만 하지 않는다."""
     real, calls = cloud.delete, {"n": 0}
 
-    def flaky(rid):
+    def flaky(rid, kind=None):
         if rid.startswith("i-"):
             calls["n"] += 1
             if calls["n"] <= 2:
                 raise CloudUnavailable("RequestLimitExceeded")
-        return real(rid)
+        return real(rid, kind)
     cloud.delete = flaky
     rep, _, _ = go(cloud)
     assert calls["n"] >= 3 and left(cloud, rep.plan_id) == [] and rep.passed, (rep.problems, rep.teardown_errors)
@@ -284,10 +284,10 @@ def test_when_the_server_can_never_be_deleted_its_dependent_resources_are_kept_a
     """리뷰 #64(3-2): 서버가 계속 남아 있거나 종료를 확인하지 못하면, 서버가 쓰는 프로파일·역할·보안 그룹·디스크를 지우지 않는다(실행 중인 서버의 SSM 접근이 끊긴다)."""
     real = cloud.delete
 
-    def stubborn(rid):
+    def stubborn(rid, kind=None):
         if rid.startswith("i-"):
             raise CloudUnavailable("AccessDenied")
-        return real(rid)
+        return real(rid, kind)
     cloud.delete = stubborn
     rep, _, _ = go(cloud)
     assert not rep.passed and any(e.startswith("instance:i-") for e in rep.teardown_errors)
@@ -304,7 +304,7 @@ def test_when_the_listing_never_recovers_the_dependent_resources_are_not_deleted
     """종료를 '확인하지 못한' 경우도 종료 실패와 같다 — 조회가 끝내 안 되면 의존 자원 삭제를 시도하지 않는다(삭제 호출 0)."""
     _failing_cleanup_listing(cloud, times=None)
     real, deleted = cloud.delete, []
-    cloud.delete = lambda rid: (deleted.append(rid), real(rid))[1]
+    cloud.delete = lambda rid, kind=None: (deleted.append(rid), real(rid, kind))[1]
     rep, _, _ = go(cloud)
     assert not rep.passed and rep.left_over == [mod.UNKNOWN_LEFT_OVER]
     assert not any(r.startswith(("sg-", "vol-")) or "ssm" in r for r in deleted)                  # 보안 그룹·디스크·역할·프로파일 삭제 호출이 없다
@@ -315,21 +315,37 @@ def test_when_the_listing_never_recovers_the_dependent_resources_are_not_deleted
 def test_a_db_instance_listing_denial_does_not_block_cleanup_of_other_kinds(cloud):
     """이 "시작 시험" 플랜은 DB를 쓰지 않는다(`security_group`·`role`·`instance_profile`·`instance`뿐). `db_instance` 종류의 조회만(RDS 권한이
     없다고 가정) 거부돼도, 그와 무관한 volume·role·instance_profile·security_group·instance는 정상적으로 지워져야 한다 — db_instance의
-    불확실함이 다른 종류의 실제 결과를 삼키면 안 된다. 전체 판정은 db_instance 상태를 모르는 채로 여전히 '합격 아님'이다(fail-closed 유지,
-    RDS 권한 없이도 '깨끗하게 통과'하게 만들지는 않는다)."""
+    불확실함이 다른 종류의 실제 결과를 삼키면 안 된다. 이 실행은 원래 DB를 안 썼으므로(`plan_kinds`에 db_instance가 없다), db_instance를
+    확인 못한 건 경고로만 남고 전체 합격을 막지 않는다(D-048 C안, Moreumi 4차 재검증 — #58 리뷰 R04 2차)."""
     real = cloud.list_inventory
 
     def deny_db_only(kinds=None):
-        if kinds is not None and list(kinds) == ["db_instance"]:
+        if kinds is not None and "db_instance" in kinds:                  # 단독이든 다른 종류와 섞여 와도(합쳐 묻는 호출로 바뀌어도) 잡는다
             raise CloudUnavailable("AccessDenied")
         return real(kinds) if kinds is not None else real()
     cloud.list_inventory = deny_db_only
     rep, _, _ = go(cloud)
-    assert not rep.passed and rep.left_over == [mod.UNKNOWN_LEFT_OVER]
-    assert any(e.startswith("final_list:db_instance:") for e in rep.teardown_errors)
-    assert not any(e.startswith("held:") for e in rep.teardown_errors)                           # 서버는 정상 종료됐으니 의존 자원도 보류 없이 삭제가 시도됐다
-    other_kinds = [k for k in mod.RUN_KINDS if k != "db_instance"]
-    assert cloud.list_inventory(other_kinds) == []                                               # db_instance 말고는 전부 실제로 지워졌다(격리 확인)
+    assert rep.passed, (rep.problems, rep.teardown_errors)
+    assert rep.left_over == []
+    assert any(e.startswith("final_list:db_instance:") for e in rep.teardown_errors)   # 경고는 남지만(확인은 못 했다) 합격을 막지는 않는다
+
+
+def test_a_db_instance_listing_denial_still_blocks_a_run_that_actually_used_a_db(cloud, monkeypatch):
+    """이 실행이 DB를 썼다면(`plan_kinds`에 db_instance가 있다), db_instance 확인 실패를 경고로 넘기지 않고 여전히
+    `UNKNOWN_LEFT_OVER`로 보류한다 — DB 없는 실행에 대한 완화가 DB 쓴 실행의 fail-closed 안전성까지 깨면 안 된다.
+    `sweep_run()`을 직접 불러 확인한다(`go()`의 고정 플랜은 db_instance를 안 써서 이 경로를 못 탄다)."""
+    real = cloud.list_inventory
+
+    def deny_db_only(kinds=None):
+        if kinds is not None and "db_instance" in kinds:
+            raise CloudUnavailable("AccessDenied")
+        return real(kinds) if kinds is not None else real()
+    monkeypatch.setattr(cloud, "list_inventory", deny_db_only)
+    clock = Clock()
+    left, errors = mod.sweep_run(cloud, "plan-with-db-0001", sleep=clock.sleep, monotonic=clock.monotonic, poll=1.0,
+                                 plan_kinds=["instance", "db_instance"])
+    assert left == [mod.UNKNOWN_LEFT_OVER]
+    assert any(e.startswith("final_list:db_instance:") for e in errors)
 
 
 def test_an_exception_raised_by_the_cleanup_itself_is_recorded_not_raised(cloud, monkeypatch):
@@ -416,7 +432,7 @@ def test_a_server_that_lost_its_identifying_tag_is_still_terminated_by_its_recor
     """자동 리뷰 #64 3차: 서버를 태그로만 찾으면 태그가 빠진 서버는 '없다'로 보여, 서버가 실행 중인데 역할·프로파일이 먼저 지워진다. 생성 때 기록한 ID도 함께 본다."""
     _strip_server_tag_after_creation(cloud)
     order, real = [], cloud.delete
-    cloud.delete = lambda rid: (order.append(rid), real(rid))[1]
+    cloud.delete = lambda rid, kind=None: (order.append(rid), real(rid, kind))[1]
     rep, _, _ = go(cloud)
     instance_id = next(i for i in rep.created if i.startswith("i-"))
     assert instance_id in order, order                                                           # 태그가 없어도 기록한 ID로 종료를 시도했다
@@ -428,10 +444,10 @@ def test_a_server_without_its_tag_that_cannot_be_terminated_keeps_its_dependents
     _strip_server_tag_after_creation(cloud)
     real = cloud.delete
 
-    def stubborn(rid):
+    def stubborn(rid, kind=None):
         if rid.startswith("i-"):
             raise CloudUnavailable("AccessDenied")                                               # 태그가 없으면 실제 AWS 정책도 종료를 거부한다
-        return real(rid)
+        return real(rid, kind)
     cloud.delete = stubborn
     rep, _, _ = go(cloud)
     remaining = {r.id for r in cloud.list_inventory(["role", "instance_profile", "instance"])}
