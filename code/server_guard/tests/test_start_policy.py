@@ -15,7 +15,7 @@ import pytest
 from server_guard.start_policy_cases import CASES, evaluate
 from test_provision import moto_world  # noqa: F401  (moto 시험 환경 — 읽기 호출 수집 시험이 쓴다)
 
-DIR = Path(__file__).resolve().parents[3] / "docs" / "design" / "policies"
+DIR = Path(__file__).resolve().parents[3] / "docs" / "02_technical-design" / "policies"
 POLICY = json.loads((DIR / "IAM정책-시작용-v02.json").read_text(encoding="utf-8"))
 BOUNDARY = json.loads((DIR / "IAM정책-시작용-경계-v01.json").read_text(encoding="utf-8"))
 V03_SHA256 = "fef38dd7be869b8c1ca52f20000fc9a709d5211e63e37a7ccb00c76a67db8f6a"   # 정리용 v03의 해시(2026-11-27(금) 기준 — v03은 바꾸지 않는다, 결정 9). 바뀌면 이 시험이 실패한다
@@ -501,7 +501,7 @@ def test_the_replacement_guide_removes_the_old_policy_before_attaching_the_new_o
     size = lambda p: len("".join(json.dumps(json.loads((DIR / p).read_text(encoding="utf-8"))).split()))
     v01, v02 = size("IAM정책-시작용-v01.json"), size("IAM정책-시작용-v02.json")
     assert v01 <= 10240 and v02 <= 10240 and v01 + v02 > 10240, (v01, v02)             # 둘 다 따로는 들어가지만 함께는 못 들어간다
-    guide = (DIR.parents[1] / "process" / "guides" / "시작-시험-실행-가이드-20261127.md").read_text(encoding="utf-8")
+    guide = (DIR.parents[1] / "05_execution" / "guides" / "시작-시험-실행-가이드-20261127.md").read_text(encoding="utf-8")
     section = guide[guide.index("**2-2-1."):guide.index("**2-3.")]
     assert section.index("delete-role-policy") < section.index("put-role-policy --role-name $ROLE --policy-name sg-start-v02")   # 떼고 → 붙인다
     assert "sg-start-testPolicy" in section and "백업" in section and "list-role-policies" in section and "복구" in section

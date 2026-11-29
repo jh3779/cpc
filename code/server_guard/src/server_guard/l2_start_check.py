@@ -366,7 +366,7 @@ def report_markdown(rep: StartCheckReport, *, region: str, started: datetime) ->
         out += ["## 수동 정리 안내(이번 실행의 자원)", "",
                 f"- 이번 계획 ID: `{rep.plan_id}` — 태그 `provision-id`가 이 값인 자원만 지운다(다른 자원은 건드리지 않는다).",
                 f"- 만든 자원: {mask(', '.join(rep.created)) if rep.created else '(기록 없음 — 위 태그로 찾는다)'}",
-                "- 지우는 순서와 명령은 `docs/process/guides/시작-시험-실행-가이드-20261127.md` 6절을 따른다(서버 → 디스크 → 프로파일 → 역할 → 보안 그룹).", ""]
+                "- 지우는 순서와 명령은 `docs/05_execution/guides/시작-시험-실행-가이드-20261127.md` 6절을 따른다(서버 → 디스크 → 프로파일 → 역할 → 보안 그룹).", ""]
     out += ["## 타임라인", "", "```", *rep.log, "```", "",
             "## 한계", "",
             "- 세션 시작 API 성공은 Session Manager가 에이전트 연결을 승인했다는 뜻이다. 터미널 입출력은 `session-manager-plugin`이 있을 때만 추가로 확인한다.",
@@ -561,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
           f"시작용 역할 {'있음' if config.role_arn else '없음'} · MFA {'있음' if config.mfa_serial else '없음'} · 계정 {'있음' if config.expected_account else '없음'} · "
           f"리전 {config.region} · 권한 경계 {'있음' if boundary else '없음'} · 승인 표시 {'있음' if (args.approve or os.environ.get('SERVER_GUARD_ALLOW_START_AWS') == '1') else '없음'}")
     if args.dry_run:
-        print("\n--dry-run: AWS에 연결하지 않았다. 위 점검표에서 '없음'을 채운 뒤 --dry-run 없이 실행한다(docs/process/guides/시작-시험-실행-가이드-20261127.md).")
+        print("\n--dry-run: AWS에 연결하지 않았다. 위 점검표에서 '없음'을 채운 뒤 --dry-run 없이 실행한다(docs/05_execution/guides/시작-시험-실행-가이드-20261127.md).")
         return 0
     if not boundary:
         print(f"{ENV_START_BOUNDARY}(권한 경계 정책 ARN)가 필요하다 — 시작용 정책은 권한 경계 없는 역할 생성을 거부한다. 실행하지 않았다.")

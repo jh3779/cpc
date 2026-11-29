@@ -24,6 +24,7 @@ from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnava
 
 
 class Boto3Cloud:
+    TAGS_NOT_READ = frozenset({"log_group", "function"})    # 이 어댑터는 이 종류의 태그를 읽지 않는다(`_log_groups`·`_functions`가 `tags={}`) — 생성 뒤 재확인이 '없음'으로 오판하지 않는다(`provision.tags_not_read`). 읽으려면 `logs:ListTagsForLogGroup`·`lambda:ListTags` 권한이 필요하다 ⬜
     def __init__(self, region: str = DEFAULT_REGION, session: Any | None = None,
                  activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
                  function_regions: Iterable[str] | None = None, role_permissions_boundary: str | None = None,
