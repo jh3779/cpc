@@ -11,7 +11,7 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT" || exit 1
 sha="$(git rev-parse --short HEAD)"
 branch="$(git rev-parse --abbrev-ref HEAD)"
-dirty=""; [ -n "$(git status --porcelain)" ] && dirty=" (⚠️ 저장하지 않은 변경이 있음)"
+dirty=""; [ -n "$(git status --porcelain)" ] && dirty=" (⚠️ 저장하지 않은 변경이 있음 — 이 줄은 무효, 커밋 뒤 다시 실행)"
 fail=0
 docs_fail=0
 

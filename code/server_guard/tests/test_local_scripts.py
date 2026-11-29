@@ -100,6 +100,27 @@ def test_a_pushed_code_change_with_unsaved_code_edits_is_refused(repo, fake_pyth
     assert r.returncode != 0 and "저장하지 않은 변경" in r.stderr and "시험 시작" not in r.stdout, r.stdout + r.stderr
 
 
+def test_unsaved_edits_to_the_check_scripts_or_hook_config_are_refused_too(repo, fake_python):
+    """시험이 복사해 쓰는 `scripts/`·`lefthook.yml`의 미저장 수정은 커밋에 없는 정상 버전으로 시험을 통과시킬 수 있다(자동 리뷰 #81)."""
+    git(repo, "switch", "-q", "code-branch")
+    (repo / "scripts" / "run_code_tests.sh").write_text((repo / "scripts" / "run_code_tests.sh").read_text(encoding="utf-8") + "\n# local edit\n", encoding="utf-8")
+    line = f"refs/heads/code-branch {sha(repo, 'code-branch')} refs/heads/code-branch {ZERO}"
+    r = hook(repo, [line], fake_python)
+    assert r.returncode != 0 and "저장하지 않은 변경" in r.stderr and "시험 시작" not in r.stdout, r.stdout + r.stderr
+
+
+def test_the_local_ci_line_says_it_is_void_when_there_are_unsaved_changes(repo, fake_python, tmp_path):
+    for name in ("local_ci.sh", "check_secrets.sh", "check_links.py"):
+        shutil.copy(SCRIPTS / name, repo / "scripts" / name)
+    git(repo, "add", "-A"); git(repo, "commit", "-q", "-m", "scripts")
+    (repo / "README.md").write_text("edited but not committed\n", encoding="utf-8")
+    env = {**os.environ, "SG_PYTHON": fake_python}
+    env.pop("SG_SKIP_TESTS", None)
+    r = run(["bash", "scripts/local_ci.sh", "--docs-only"], repo, env)
+    last = [l for l in r.stdout.splitlines() if l.startswith("로컬 검증")][-1]
+    assert "저장하지 않은 변경이 있음" in last and "이 줄은 무효" in last, last
+
+
 def test_unsaved_docs_edits_do_not_block_a_code_push(repo, fake_python):
     git(repo, "switch", "-q", "code-branch")
     (repo / "README.md").write_text("scratch notes\n", encoding="utf-8")                                  # code/ 밖의 변경은 시험 대상 코드와 무관하다

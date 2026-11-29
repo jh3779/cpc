@@ -7,7 +7,7 @@
 #       bash scripts/run_code_tests.sh --if-code-changed --from-push-stdin
 #                                                           → pre-push 훅이 쓴다: 훅이 stdin으로 주는 **실제로 올라가는 ref와 SHA**를 보고, 그중 하나라도 code/ 아래를 바꾸면 시험한다
 #                                                             (다른 브랜치를 push해도 현재 브랜치만 보고 건너뛰지 않는다. 읽지 못하거나 비교할 수 없으면 시험한다 — 자동 리뷰 #74.
-#                                                             시험은 체크아웃된 코드를 돌리므로, 올라가는 SHA가 HEAD가 아니거나 code/에 저장하지 않은 변경이 있으면 시험하지 않고 멈춘다 — 자동 리뷰 #81)
+#                                                             시험은 체크아웃된 코드를 돌리므로, 올라가는 SHA가 HEAD가 아니거나 code/·scripts/·lefthook.yml에 저장하지 않은 변경이 있으면 시험하지 않고 멈춘다 — 자동 리뷰 #81)
 # 환경: SG_PYTHON=/경로/python   시험용 파이썬(없으면 .venv → python3.12 → python3.11 → python3 순서로 pytest·moto가 있는 것을 찾는다)
 #       SG_SKIP_TESTS=1          이번 push만 건너뛴다(권장하지 않음 — 건너뛰면 PR 본문에 이유를 적는다)
 # 준비(한 번): cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
@@ -42,7 +42,7 @@ push_code_shas() {
   return 0
 }
 
-# 시험은 **현재 작업 트리**(체크아웃된 코드)를 돌린다. 올라가는 SHA가 HEAD가 아니거나 code/에 저장하지 않은 변경이 있으면 시험한 코드와 올라가는 코드가 달라지므로 멈춘다(자동 리뷰 #81).
+# 시험은 **현재 작업 트리**(체크아웃된 코드)를 돌린다. 올라가는 SHA가 HEAD가 아니거나 code/·scripts/·lefthook.yml에 저장하지 않은 변경이 있으면 시험한 코드와 올라가는 코드가 달라지므로 멈춘다(자동 리뷰 #81).
 PUSH_TARGETS=""
 
 if [ "${1:-}" = "--if-code-changed" ]; then
@@ -81,9 +81,9 @@ MSG
       exit 1
     fi
   done <<< "$PUSH_TARGETS"
-  if [ -n "$(git status --porcelain -- code 2>/dev/null)" ]; then
+  if [ -n "$(git status --porcelain -- code scripts lefthook.yml 2>/dev/null)" ]; then
     cat >&2 <<'MSG'
-[code-tests] ❌ code/ 아래에 저장하지 않은 변경이 있어, 시험한 코드와 올라가는 커밋이 달라질 수 있습니다.
+[code-tests] ❌ code/·scripts/·lefthook.yml에 저장하지 않은 변경이 있어, 시험한 코드(와 이 검사 스크립트)가 올라가는 커밋과 달라질 수 있습니다.
   커밋하거나(git commit) 치운 뒤(git stash) 다시 push 해 주세요.
   지금 꼭 건너뛰어야 하면: SG_SKIP_TESTS=1 git push ...   (PR 본문에 이유를 적어 주세요)
 MSG
