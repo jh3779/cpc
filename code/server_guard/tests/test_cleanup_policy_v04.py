@@ -16,7 +16,7 @@ import pytest
 
 from server_guard.start_policy_cases import V03_CASES, V03_REGION, V04_CASES, evaluate
 
-DIR = Path(__file__).resolve().parents[3] / "docs" / "design" / "policies"
+DIR = Path(__file__).resolve().parents[3] / "docs" / "02_technical-design" / "policies"
 V03 = json.loads((DIR / "IAM정책-v03.json").read_text(encoding="utf-8"))
 V04 = json.loads((DIR / "IAM정책-v04.json").read_text(encoding="utf-8"))
 V04_SHA256_PREFIX = None   # v04를 소유자가 적용한 뒤 해시를 고정한다(적용 전에는 문서 개정이 가능하다)
