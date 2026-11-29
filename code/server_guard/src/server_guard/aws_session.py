@@ -176,14 +176,34 @@ def _prompt_token() -> str:
     return getpass.getpass("MFA 코드(6자리, 화면에 보이지 않음): ")
 
 
+SESSION_TAG_KEY = "provision-id"                                         # 시작용 세션 태그의 키(승인한 계획 ID) — 정책 v03이 `자원의 같은 태그 == 세션 태그`일 때만 종료·삭제를 허용한다(#64 후속)
+_SESSION_TAG_VALUE = re.compile(r"plan-[A-Za-z0-9_.-]{1,200}")
+
+
+def validate_session_tags(session_tags: Mapping[str, str] | None, purpose: str) -> list[dict[str, str]]:
+    """세션 태그를 `AssumeRole`의 `Tags` 모양으로 바꾼다. **시작용 세션만**, 키는 `provision-id` 하나, 값은 계획 ID 모양일 때만 받는다(MFA 코드를 묻기 전에 걸러낸다)."""
+    if not session_tags:
+        return []
+    if purpose != "start":
+        raise SessionConfigError("세션 태그는 시작용 세션에서만 쓴다")
+    if set(session_tags) != {SESSION_TAG_KEY}:
+        raise SessionConfigError(f"세션 태그 키는 {SESSION_TAG_KEY} 하나만 허용한다")
+    value = session_tags[SESSION_TAG_KEY]
+    if not isinstance(value, str) or not _SESSION_TAG_VALUE.fullmatch(value):
+        raise SessionConfigError("세션 태그 값이 계획 ID 모양이 아니다")
+    return [{"Key": SESSION_TAG_KEY, "Value": value}]
+
+
 def create_session(config: SessionConfig, *, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
-                   allow_real_calls: bool | None = None, env: Mapping[str, str] | None = None, purpose: str = "cleanup") -> AwsSession:
+                   allow_real_calls: bool | None = None, env: Mapping[str, str] | None = None, purpose: str = "cleanup",
+                   session_tags: Mapping[str, str] | None = None) -> AwsSession:
     """실제 AWS 호출용 세션을 만든다. 순서: ① **승인 표시** 없으면 중단 ② **역할 ARN·MFA 시리얼이 모두 있어야 한다**(기본 프로파일 자격으로는 만들지 않는다 —
     잘못된 계정의 자원을 건드리는 것을 막는다) ③ MFA로 역할을 맡고, 돌려받은 **계정이 역할 ARN의 계정과 같은지 확인**한 뒤 임시 자격 세션을 돌려준다.
-    `sts`는 시험용(가짜 클라이언트)이다."""
+    `sts`는 시험용(가짜 클라이언트)이다. `session_tags`(시작용만): 역할을 맡을 때 세션 태그를 붙인다 — 신뢰 정책 v02가 `sts:TagSession`을 허용해야 한다(없으면 맡기 단계에서 거부된다)."""
     env = os.environ if env is None else env
     if purpose not in ("cleanup", "start"):
         raise SessionConfigError("세션 목적이 올바르지 않다")
+    tags = validate_session_tags(session_tags, purpose)
     approval_env, role_name = (ENV_ALLOW_START, APPROVED_START_ROLE_NAME) if purpose == "start" else (ENV_ALLOW_REAL, APPROVED_ROLE_NAME)   # 시작 시험은 **자기 승인 표시·자기 역할**만 쓴다
     approved = allow_real_calls if allow_real_calls is not None else env.get(approval_env) == "1"
     if not approved:
@@ -210,8 +230,9 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
     base = boto3.Session(profile_name=config.profile, region_name=config.region)
     client = sts if sts is not None else base.client("sts")
     try:
+        extra: dict[str, Any] = {"Tags": tags} if tags else {}
         resp = client.assume_role(RoleArn=config.role_arn, RoleSessionName=SESSION_NAME, DurationSeconds=MAX_SESSION_SECONDS,
-                                  SerialNumber=config.mfa_serial, TokenCode=token)
+                                  SerialNumber=config.mfa_serial, TokenCode=token, **extra)
     except ClientError as exc:
         raise SessionConfigError(f"역할 맡기 실패: {exc.response.get('Error', {}).get('Code', 'unknown')}") from None
     except BotoCoreError as exc:
@@ -235,10 +256,12 @@ def start_config_from_env(env: Mapping[str, str] | None = None, *, region: str |
     return SessionConfig(region=base.region, profile=base.profile, role_arn=role, mfa_serial=base.mfa_serial, expected_account=base.expected_account)
 
 
-def start_session_from_env(*, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
+def start_session_from_env(*, plan_id: str, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
                            env: Mapping[str, str] | None = None) -> AwsSession:
-    """시작 시험(`l2_start_check`)의 진입점: **시작용 역할**과 **시작 시험의 별도 승인 표시**(`SERVER_GUARD_ALLOW_START_AWS`)로 세션을 만든다."""
-    return create_session(start_config_from_env(env, region=region), token_provider=token_provider, sts=sts, env=env, purpose="start")
+    """시작 시험(`l2_start_check`)의 진입점: **시작용 역할**과 **시작 시험의 별도 승인 표시**(`SERVER_GUARD_ALLOW_START_AWS`)로 세션을 만든다.
+    **`plan_id`(승인한 계획 ID)가 필수다** — 시작용 정책 v03은 세션 태그(`provision-id`)가 없으면 보안 그룹 규칙 변경·종료·삭제를 거부하므로, 태그 없는 세션은 보안 그룹만 만들고 실패해 잔여물을 남긴다(자동 리뷰 #78)."""
+    return create_session(start_config_from_env(env, region=region), token_provider=token_provider, sts=sts, env=env, purpose="start",
+                          session_tags={SESSION_TAG_KEY: plan_id})
 
 
 def session_from_env(*, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None) -> AwsSession:
