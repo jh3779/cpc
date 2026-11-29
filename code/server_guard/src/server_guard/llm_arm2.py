@@ -1,7 +1,7 @@
 """LLM 구성 2차 — ① 혼합 구조(LLM은 표현만 뽑고 날짜는 코드가 계산) ② 반복 실행·여러 모델 ③ 정리 판정 확대(60자원).
 1차(llm_arm.py)에서 LLM의 날짜 계산 오류가 드러나 만든 구조다. 1차의 15문장은 프롬프트를 고치며 본 것이라 오염됐으므로,
 **프롬프트를 쓰기 전에 만든 새 문장 24개(HELD_OUT)** 를 주 평가로 쓴다. 정답은 작성자 초안이다(팀 확정 전).
-실행: PYTHONPATH=src python -m server_guard.llm_arm2 --env <.env> [--quick]"""
+실행: OPENAI_API_KEY=... PYTHONPATH=src python -m server_guard.llm_arm2 [--quick]   (옛 방식 --env <.env>는 환경 변수가 없을 때만 쓴다)"""
 from __future__ import annotations
 
 import argparse
@@ -255,14 +255,14 @@ def judge_only(key: str, out: str) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--env", required=True)
+    ap.add_argument("--env", default="", help="(옛 방식) OPENAI_API_KEY가 있는 .env 경로 — 환경 변수가 없을 때만 쓴다")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--only-model", default="")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--judge-only", action="store_true", help="정리 판정만 다시(프롬프트 v2: 방치 기준 12시간 명시)")
     ap.add_argument("--out", default="results/llm_arm2.json")
     a = ap.parse_args()
-    key = load_key(a.env)
+    key = load_key(a.env or None)
     if a.judge_only:
         return judge_only(key, a.out)
     plan = [("gpt-4o-mini", 2 if a.quick else 5), ("gpt-4o", 1 if a.quick else 3), ("gpt-4.1-mini", 1 if a.quick else 3)]

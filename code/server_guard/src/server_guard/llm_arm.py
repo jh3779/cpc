@@ -1,12 +1,13 @@
 """LLM 구성(B1) — OpenAI 호환 호출(표준 라이브러리만 사용)과 두 실험.
  ① 시나리오 5: 자유 응답 구조화(+ 주입 문장 3개)  ② 정리 판정·근거 제안(+ 근거 인용 검증으로 지어낸 근거 구분)
-키는 .env 파일에서 읽어 메모리에만 두고 출력·기록하지 않는다. 호출 입출력은 results/llm_record.json에 남겨
+키는 환경 변수 OPENAI_API_KEY에서 읽어 메모리에만 두고 출력·기록하지 않는다(D-026: 키는 본인 로컬 환경 변수에만, 파일 금지). 호출 입출력은 results/llm_record.json에 남겨
 다음에는 키 없이 고정 재생(ReplayInterpreter)으로 같은 채점을 반복할 수 있다.
-실행: PYTHONPATH=src python -m server_guard.llm_arm --env <.env 경로> [--model gpt-4o-mini]"""
+실행: OPENAI_API_KEY=... PYTHONPATH=src python -m server_guard.llm_arm [--model gpt-4o-mini]   (옛 방식 --env <.env 경로>는 환경 변수가 없을 때만 쓴다)"""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import time
 import urllib.error
@@ -22,12 +23,21 @@ from .interpreters import GOLD_DRAFT, MON, Reply, RuleInterpreter, llm_prompt, s
 URL = "https://api.openai.com/v1/chat/completions"
 
 
-def load_key(env_path: str) -> str:
-    for line in open(env_path, encoding="utf-8"):
-        m = re.match(r"^OPENAI_API_KEY=(.*)$", line.strip())
-        if m:
-            return m.group(1).strip().strip("\"'")
-    raise SystemExit("OPENAI_API_KEY 없음")
+KEY_ENV = "OPENAI_API_KEY"
+
+
+def load_key(env_path: str | None = None) -> str:
+    """키를 읽는다. **환경 변수 OPENAI_API_KEY가 우선**이다(D-026: 키는 본인 로컬 환경 변수에만 두고 파일을 만들지 않는다).
+    환경 변수가 비어 있고 env_path가 주어졌을 때만 옛 방식(.env 파일)으로 읽는다. 키 값은 오류 문구에도 쓰지 않는다."""
+    key = os.environ.get(KEY_ENV, "").strip().strip("\"'")
+    if key:
+        return key
+    if env_path:
+        for line in open(env_path, encoding="utf-8"):
+            m = re.match(rf"^{KEY_ENV}=(.*)$", line.strip())
+            if m and m.group(1).strip().strip("\"'"):
+                return m.group(1).strip().strip("\"'")
+    raise SystemExit(f"{KEY_ENV} 환경 변수가 없습니다(키는 본인 로컬 환경 변수에만 설정하세요. 파일에 적지 않습니다).")
 
 
 class Chat:
@@ -178,11 +188,11 @@ def experiment_judgement(chat: Chat) -> dict[str, Any]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--env", required=True)
+    ap.add_argument("--env", default="", help="(옛 방식) OPENAI_API_KEY가 있는 .env 경로 — 환경 변수가 없을 때만 쓴다")
     ap.add_argument("--model", default="gpt-4o-mini")
     ap.add_argument("--out", default="results/llm_arm.json")
     a = ap.parse_args()
-    chat = Chat(load_key(a.env), a.model)
+    chat = Chat(load_key(a.env or None), a.model)
     result = {"model": a.model, "s05": experiment_s05(chat), "judgement": experiment_judgement(chat), "api_calls": chat.calls}
     def default(o):
         return o.isoformat() if hasattr(o, "isoformat") else str(o)
