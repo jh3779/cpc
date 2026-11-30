@@ -198,6 +198,25 @@ def test_posts_without_the_page_token_or_from_another_origin_are_refused(server)
     assert req(app, "POST", "/reset", {"token": app.token})[0] == 303
 
 
+def test_a_post_from_the_page_itself_is_accepted_with_the_origin_a_browser_sends(server):
+    # 2026-11-30(월) 실제 Chrome에서 이 화면의 버튼(POST)이 모두 "같은 출처의 요청만 받습니다"(403)로 거부되는 것을 재현했다.
+    # 원인: 응답 헤더 `Referrer-Policy: no-referrer`이면 Chrome이 폼 POST의 `Origin`을 **'null'로 보낸다**(같은 조건에서 정책이 없으면 실제 출처를 보낸다).
+    # 위의 시험은 `Origin`을 직접 적어 보내서 이 상호작용을 한 번도 재현하지 못했다. 브라우저는 응답 헤더가 정한 모양으로 `Origin`을 보내므로,
+    # (1) 응답의 정책이 브라우저가 실제 출처를 보내게 하는 값이고 (2) 그 실제 출처의 POST는 통과하는지를 함께 본다.
+    srv, app = server
+    _, headers, _ = req(app, "GET", "/")
+    assert headers["Referrer-Policy"] == "same-origin", headers["Referrer-Policy"]     # no-referrer면 Chrome이 Origin: null을 보낸다 → 모든 버튼이 막힌다
+    real_origin = f"http://{w.HOST}:{app.port}"
+    assert req(app, "POST", "/reset", {"token": app.token}, headers={"Origin": real_origin})[0] == 303
+
+
+def test_an_opaque_null_origin_is_still_refused(server):
+    # 위 수정은 헤더를 고친 것이지 출처 검사를 느슨하게 한 것이 아니다 — 'null' 출처(샌드박스 iframe·다른 출처에서 넘어온 요청 등)는 여전히 거부한다.
+    srv, app = server
+    assert req(app, "POST", "/reset", {"token": app.token}, headers={"Origin": "null"})[0] == 403
+    assert req(app, "POST", "/analyze", {"token": app.token, "folder": "/tmp"}, headers={"Origin": "null"})[0] == 403
+
+
 def test_oversized_bodies_and_unknown_routes_are_refused(server):
     srv, app = server
     assert req(app, "POST", "/analyze", {"token": app.token, "folder": "a" * (w.MAX_BODY + 10)})[0] == 413
