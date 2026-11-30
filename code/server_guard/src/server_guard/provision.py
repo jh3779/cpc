@@ -1100,7 +1100,8 @@ def _await_public_ip(cloud: Any, spec: ResourceSpec, new_id: str, res: Any) -> t
     **기다리는 것은 상태가 `pending`일 때뿐**이다 — `running`인데 IP가 없으면 기다리지 않고 바로 이탈이다. 끝내 안 보이면(약 60초) 마지막으로 읽은 값을 그대로 돌려줘 이탈로 남는다.
     **다시 읽다가 오류가 나면**(요청 제한·연결 실패 등, #133 자동 리뷰) 직전 값은 낡았으므로 이탈로 판정하지 않고 남은 횟수 안에서 다시 시도한다.
     돌려주는 값 = (마지막으로 읽은 자원, **최신 상태를 읽었는가**). 끝내 최신 상태를 읽지 못했으면 False — 호출하는 쪽이 「IP 누락」이 아니라 「읽지 못함」으로 기록한다.
-    **상한은 횟수와 실제 경과 시간(`_IP_WAIT_TOTAL`, 조회 시간 포함) 둘 다다.** 한 번의 조회 자체가 오래 걸리는 경우(네트워크 지연)는 어댑터의 클라이언트 설정(연결·읽기 제한)에 달려 있다 ⬜."""
+    **상한은 횟수와 실제 경과 시간(`_IP_WAIT_TOTAL`) 둘 다다: 60초가 지난 뒤에는 새 대기도 새 조회도 시작하지 않고, 대기는 남은 시간을 넘지 않는다.**
+    **이미 시작한 조회 한 번은 어댑터의 클라이언트 설정(연결·읽기 제한)을 따르므로 그 호출이 상한을 넘길 수 있다 ⬜** — 계약은 「새 재시도를 60초 뒤에 시작하지 않는다」이지 「호출이 60초 안에 반환된다」가 아니다."""
     if spec.kind != "instance" or not spec.params.get("public_ip"):
         return res, True
     fresh = True                                                           # 지금 `res`가 마지막 읽기의 결과인가(다시 읽다 실패했으면 False — 낡은 값)
@@ -1108,9 +1109,12 @@ def _await_public_ip(cloud: Any, spec: ResourceSpec, new_id: str, res: Any) -> t
     for _ in range(_IP_WAIT_TRIES):
         if fresh and (getattr(res, "public_ip", None) is not False or getattr(res, "state", None) != "pending"):
             return res, True
-        if _monotonic() >= deadline:                                       # 시간이 다 됐다 — 더 읽지 않는다
+        remaining = deadline - _monotonic()
+        if remaining <= 0:                                                 # 시간이 다 됐다 — 새 대기·조회를 시작하지 않는다
             break
-        _sleep(_IP_WAIT_POLL)
+        _sleep(min(_IP_WAIT_POLL, remaining))                              # 남은 시간보다 오래 기다리지 않는다
+        if _monotonic() >= deadline:                                       # 대기로 시간이 다 찼다 — 새 조회는 시작하지 않는다(#133 4차 리뷰)
+            break
         try:
             res = cloud.get(new_id, kind=spec.kind)
             fresh = True

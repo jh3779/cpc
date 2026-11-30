@@ -295,6 +295,7 @@ def _slow_world(monkeypatch, per_call: float):
 
     class Slow:
         calls = 0
+        started: list[float] = []
 
         def __init__(self, outcome):
             self.outcome = outcome
@@ -302,6 +303,7 @@ def _slow_world(monkeypatch, per_call: float):
         def get(self, rid, kind=None):
             Slow.calls += 1
             if Slow.calls > 1:                                             # 첫 조회는 재확인 시작 전의 읽기라 시간이 안 걸린다고 본다
+                Slow.started.append(clock[0])                              # 이 조회가 **시작된** 시각(상한 안에서만 시작해야 한다)
                 clock[0] += per_call
             if isinstance(self.outcome, Exception) and Slow.calls > 1:
                 raise self.outcome
@@ -317,7 +319,8 @@ def test_the_wait_is_bounded_by_elapsed_time_including_slow_lookups(monkeypatch)
     out = _post_check(stub, s, "i-1")
     assert any(d.startswith("public_ip_missing") for d in out), out         # 마지막으로 읽은 값이 최신(pending·IP 없음)이라 이탈
     assert Slow.calls <= 5, Slow.calls                                        # 12번 읽지 않았다
-    assert clock[0] <= 60 + 20 + 5, clock[0]                                  # 상한 + 마지막 조회 한 번 + 한 번의 대기 이내
+    assert all(t < 60 for t in Slow.started), Slow.started                    # 새 조회는 60초 안에서만 시작했다(#133 4차 리뷰)
+    assert clock[0] <= 60 + 20, clock[0]                                      # 진행 중이던 조회 한 번만 상한을 넘길 수 있다(어댑터 제한을 따른다)
 
 
 def test_a_slow_lookup_that_fails_at_the_deadline_is_unavailable_not_missing(monkeypatch):
@@ -327,4 +330,22 @@ def test_a_slow_lookup_that_fails_at_the_deadline_is_unavailable_not_missing(mon
     out = _post_check(stub, s, "i-1")
     assert any(d.startswith("post_check_unavailable:instance.public_ip") for d in out), out
     assert not any(d.startswith("public_ip_missing") for d in out), out
-    assert clock[0] <= 60 + 25 + 5, clock[0]
+    assert all(t < 60 for t in Slow.started), Slow.started
+    assert clock[0] <= 60 + 25, clock[0]
+
+
+def test_the_last_wait_is_cut_to_the_remaining_time_and_no_lookup_starts_after_the_deadline(monkeypatch):
+    """#133 4차 리뷰: 종료 시각 1초 전에도 5초를 다 기다린 뒤 새 조회를 시작하던 문제. 대기는 남은 시간까지만이고, 대기로 시간이 차면 새 조회를 시작하지 않는다."""
+    clock, Slow = _slow_world(monkeypatch, per_call=0.0)
+    waits: list[float] = []
+    from server_guard import provision
+    real_sleep = provision._sleep
+    monkeypatch.setattr(provision, "_sleep", lambda s: (waits.append(s), real_sleep(s)))
+    Slow.started.clear()
+    Slow.calls = 0
+    clock[0] = 0.0
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    _post_check(Slow(None), s, "i-1")
+    assert waits and max(waits) <= 5.0 and sum(waits) <= 60.0 + 1e-9, (waits, sum(waits))
+    assert all(t < 60 for t in Slow.started), Slow.started
+    assert clock[0] <= 60.0 + 1e-9, clock[0]
