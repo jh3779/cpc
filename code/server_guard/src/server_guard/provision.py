@@ -33,6 +33,7 @@ from .detectors import Finding
 from .gate import Approval, Decision, Ledger, Verdict
 from .model import ResourceSpec
 from .pipeline import Item
+from .port import DB_KINDS as _DB_KINDS
 from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotSupported, PartiallyCreated
 
 LOG_PREFIX = "/sg/"                     # 템플릿이 만드는 로그 그룹 이름 접두어(태그를 못 읽는 환경에서도 범위를 정한다)
@@ -41,10 +42,7 @@ SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
 # 검사 규칙은 미리 갖춰 두고, 어댑터가 준비되면 `ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 연다.
 DESIGN_KINDS = SUPPORTED_KINDS + ("db_instance", "security_group", "instance_profile")
 DESIGN_TEMPLATE_ID = "designed_config"          # 설계서에서 만든 계획의 템플릿 ID(고정 템플릿 2개와 구분)
-# 어댑터 기본 전체 조회(`list_inventory()`, `_ON_REQUEST_ONLY` 제외분)와 같은 종류에서 db_instance만 뺀 목록.
-# 생성 상한 확인이 RDS 권한 없이도 DB를 안 쓰는 계획에서 막히지 않도록 다시 시도할 때만 쓴다(#58 리뷰 R01 잔여) —
-# _ON_REQUEST_ONLY 자체를 바꾸면 정리 파이프라인·탐지·만료 찾기 등 db_instance를 기본 조회로 보는 다른 호출부가 전부 영향을 받는다.
-_QUOTA_SCAN_KINDS_WITHOUT_DB = ("instance", "volume", "snapshot", "log_group", "role")
+# DB 종류(`port.DB_KINDS`)는 어댑터 기본 전체 조회에서 빠져 있다(`boto3_cloud._ON_REQUEST_ONLY`, #114) — DB가 필요한 호출부(생성 상한·생성 직전 ID 집합·만료 탐지)가 이 종류를 명시해서 읽는다.
 SSM_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # 접속용 역할에 붙일 수 있는 유일한 정책(S0 3절)
 SETTLE_WINDOW = timedelta(minutes=10)          # 생성 직후 목록 조회에 새 자원이 안 보일 수 있는 시간(결과 일관성)에 대한 **보수적 가정** ⬜ — 근거 문서 미확인. 의도 기록 뒤 이 시간 안에는 "없음"으로 확정하지 않는다
 RESUME_POLLS = 3                                  # 창 안에서 목록을 다시 읽는 횟수
@@ -585,19 +583,20 @@ def _quota_decision(cloud: Any, plan: ProvisionPlan, policy: ProvisionPolicy) ->
     """개수 상한 검사(현재 목록 조회가 실패하면 모른다 → 보류). 통과하면 None. **게이트 때와 시작 등록(`claim`) 뒤에 두 번** 부른다 — 게이트 때의 목록은 낡을 수 있다(다른 배포가 그 사이에 끝나면
     그 자원이 빠진 채 통과한다, 동시 시작 시험의 간헐 실패로 드러남).
 
-    기본 전체 조회에는 db_instance가 포함돼 있다(정리 파이프라인·탐지·만료 찾기 등 다른 많은 호출부가 DB를 놓치지 않으려고
-    의존하는 동작이라 _ON_REQUEST_ONLY는 그대로 두고 여기서만 좁힌다). RDS 조회가 막혀도 **이번 계획이 DB를 안 쓰면** 상한
-    확인이 멈추지 않게, DB를 뺀 조회로 한 번 더 시도한다(#58 리뷰 R01 잔여, jh3779 제안 — 전역이 아니라 이 함수 범위로 좁힘).
-    이번 계획이 DB를 쓰면 여전히 fail-closed로 보류한다."""
+    DB(`_DB_KINDS`)는 어댑터 기본 전체 조회에 없다(#114) — **따로 읽어** 센다. DB를 못 읽으면: 이번 계획이 DB를 쓰면 상한을 확인할 수 없으므로 보류(fail-closed),
+    DB를 안 쓰면 DB 개수를 세지 못한 채 계속한다(RDS 읽기 권한이 없는 자격에서도 DB 없는 계획이 막히지 않게 — #58 리뷰 R01 잔여, jh3779 제안). 어댑터가 DB를
+    기본 조회에도 돌려주면(FakeCloud) 같은 자원을 두 번 세지 않도록 **(종류, ID)**로 합친다 — IAM 역할 이름과 RDS 식별자처럼 종류가 다르면 ID가 같을 수 있어(L1 계약 시험),
+    ID만으로 합치면 서로 다른 자원을 하나로 세어 상한을 넘긴다(자동 리뷰 #124)."""
+    def in_scope(r: Any) -> bool:
+        return r.tags.get(policy.scope[0]) == policy.scope[1]
     try:
-        existing = [r for r in cloud.list_inventory() if r.tags.get(policy.scope[0]) == policy.scope[1]]
+        existing = {(r.kind, r.id): r for r in cloud.list_inventory() if in_scope(r)}
+    except (CloudTimeout, CloudUnavailable, AccessDenied):
+        return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
+    try:
+        existing.update({(r.kind, r.id): r for r in cloud.list_inventory(list(_DB_KINDS)) if in_scope(r)})
     except (CloudTimeout, CloudUnavailable, AccessDenied):
         if any(s.kind == "db_instance" for s in plan.specs):
-            return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
-        try:
-            existing = [r for r in cloud.list_inventory(_QUOTA_SCAN_KINDS_WITHOUT_DB)
-                       if r.tags.get(policy.scope[0]) == policy.scope[1]]
-        except (CloudTimeout, CloudUnavailable, AccessDenied):
             return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
     if len(existing) + len(plan.specs) > policy.max_in_scope:
         return _deny("quota_exceeded", f"quota_exceeded:{len(existing)}+{len(plan.specs)}>{policy.max_in_scope}")
@@ -1016,6 +1015,21 @@ def confirm_not_created(intents: CreateIntentLog, *, plan_id: str, confirmed_by:
     return done
 
 
+def _ids_before_create(cloud: Any, plan: ProvisionPlan) -> set[str] | None:
+    """생성 직전의 자원 ID 집합. 모르면 None(복구가 아무것도 인정하지 않고 UNKNOWN). DB(`_DB_KINDS`)는 기본 조회에 없으므로(#114) **이번 계획이 DB를 만들 때만**
+    따로 읽는다 — 이전 배포의 DB를 이번 요청의 결과로 오인하지 않게. DB를 쓰지 않는 계획은 RDS 읽기 권한이 없어도 영향이 없다."""
+    try:
+        ids = {r.id for r in cloud.list_inventory()}
+    except (CloudTimeout, CloudUnavailable):
+        return None
+    if any(s.kind == "db_instance" for s in plan.specs):
+        try:
+            ids |= {r.id for r in cloud.list_inventory(["db_instance"])}
+        except (CloudTimeout, CloudUnavailable, AccessDenied):
+            return None                                                       # DB 계획인데 DB를 못 읽으면 '모름' — 복구가 DB를 찾지 않는다
+    return ids
+
+
 def _find_created(cloud: Any, plan: ProvisionPlan, spec: ResourceSpec, known: list[str], before: set[str] | None) -> str | None:
     """응답이 유실됐을 때 반영 여부를 다시 조회한다(같은 계획 ID 태그 또는 이름으로 찾는다).
     **이번 실행이 만들기 전에 이미 있던 자원은 인정하지 않는다**(`before` = 생성 직전의 자원 ID 집합): 계획 ID는 프로젝트 이름과 분 단위 시각이라 같은 분에 다시 배포하면 이전 배포의
@@ -1175,10 +1189,7 @@ def execute_provision(
             _audit_gate_decision(audit, recheck, approval, plan.plan_id)
             return ProvisionResult("DENIED" if recheck.verdict is Verdict.DENY else "HELD", recheck)
     ledger.spent.add(approval.request_id)
-    try:
-        before: set[str] | None = {r.id for r in cloud.list_inventory()}      # 생성 직전의 자원 ID 집합(응답 유실 복구가 이전 자원을 이번 결과로 오인하지 않게)
-    except (CloudTimeout, CloudUnavailable):
-        before = None
+    before: set[str] | None = _ids_before_create(cloud, plan)                 # 생성 직전의 자원 ID 집합(응답 유실 복구가 이전 자원을 이번 결과로 오인하지 않게)
     created: list[str] = []
     deviations: list[str] = []
     for index, spec in enumerate(plan.specs):
@@ -1242,10 +1253,19 @@ def execute_provision(
 
 
 # ---------- 5. 만료 탐지와 정리 흐름 연결 ----------
-def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "test")) -> list[Finding]:
-    """사용 기한(expires 태그, 그날까지 포함)이 지난 자원. keep=true·태그가 읽히지 않는 환경의 자원은 대상이 아니다."""
+def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "test"), *, unchecked: list[str] | None = None) -> list[Finding]:
+    """사용 기한(expires 태그, 그날까지 포함)이 지난 자원. keep=true·태그가 읽히지 않는 환경의 자원은 대상이 아니다.
+    DB(`_DB_KINDS`)는 어댑터 기본 전체 조회에 없어(#114) 따로 읽는다. **DB를 못 읽으면 조용히 빼지 않는다**: `unchecked`를 넘기면 못 읽은 종류를 거기에 담고 DB 아닌
+    만료는 그대로 돌려주며(RDS 읽기 권한이 없는 자격에서도 다른 만료를 찾는다), 넘기지 않으면 예외를 그대로 올린다."""
     out: list[Finding] = []
-    for r in cloud.list_inventory():
+    resources = {(r.kind, r.id): r for r in cloud.list_inventory()}                 # (종류, ID)로 합친다 — 종류가 다르면 ID가 같을 수 있다(자동 리뷰 #124)
+    try:
+        resources.update({(r.kind, r.id): r for r in cloud.list_inventory(list(_DB_KINDS))})
+    except (CloudTimeout, CloudUnavailable, AccessDenied):
+        if unchecked is None:
+            raise
+        unchecked.extend(_DB_KINDS)
+    for r in resources.values():
         raw = r.tags.get("expires")
         if not raw or r.tags.get(scope[0]) != scope[1] or r.tags.get("keep") == "true":
             continue
@@ -1266,9 +1286,12 @@ class ExpiryProposer:
 
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
         out: list[Item] = []
-        for f in sorted(find_expired(cloud, now), key=lambda f: (_RANK.get(f.kind, 9), f.resource_id)):
+        unchecked: list[str] = []
+        for f in sorted(find_expired(cloud, now, unchecked=unchecked), key=lambda f: (_RANK.get(f.kind, 9), f.resource_id)):
             if f.kind == "function":
                 out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_function_manual", f.evidence))
             else:
                 out.append(Item(f.resource_id, f.kind, "cleanup", "delete", "expired", f.evidence))
+        if unchecked:                                  # DB를 못 읽었다 — 조용히 빼지 않고 알림 항목으로 남긴다(자원을 건드리지 않는다, `warn`은 알리기만 한다)
+            out.append(Item("rds-unchecked", "db_instance", "warn", "none", "expired_db_unchecked", (("unchecked_kinds", ",".join(unchecked)),)))
         return out
