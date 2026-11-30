@@ -13,9 +13,9 @@
 | `wrappers.py` | 권한(`Policy.v01()` = 시험 C 실측 정책, `Policy.sandbox()` = 모의 전용)과 장애 주입(응답 유실·반영 전 실패·요청 유실) |
 | `boto3_cloud.py` | **L1** boto3 어댑터(시험은 moto 안에서만). 복원 검사는 L2와 같은 **얕은 검증** |
 | `provision.py` | **시작 단계 템플릿**(11-24 시도, 팀 합의 ⬜): 규칙 인식 → 소유자·용도·만료 태그가 붙은 생성 계획 → 생성 게이트(삭제 게이트와 같은 승인 구조, **승인은 `plan_id`와 내용 지문 `plan_digest`에 묶임** — 지문 없는 생성 승인은 거부) → 만료 탐지 → 기존 정리 흐름. 구성: 인스턴스 유형·데이터 볼륨·IMDSv2·**공인 IP 끄기(명시)**·SSM 최신 이미지·기본 서브넷·보안 그룹 지정, 생성 후 값 재확인. 모의 환경(L0·moto)에서만 시험했고 실제 AWS 생성은 하지 않았다. 시험: `tests/test_provision.py` |
-| `designer.py` | **② 구성 설계**(S0 3·4절, 팀 합의 ⬜): LLM이 제안한 설계서(JSON)를 **결정적 코드로 검사해 생성 계획으로 변환**(`design_to_plan`). 허용 값 밖(알 수 없는 필드·비밀번호 필드·다른 프로젝트·t3.micro 밖·디스크 30GB 초과·IMDSv2 아님·공개 접근·DB 엔진 불일치 등)은 고치지 않고 **사유 코드로 거부**. `access: ssm`이면 접속용 보안 그룹(인바운드 0개)·역할(SSM 정책 1개 고정)·프로파일은 **코드만 덧붙인다**(LLM은 못 씀). 설계서의 `reason`은 계획·승인 메시지에 넣지 않음. 게이트(`provision.py`)는 변환 결과를 같은 규칙으로 **다시** 검사(변조된 계획도 거부). DB·보안 그룹·프로파일은 어댑터가 만들 수 있게 되기 전까지 **기본 정책이 거부**(`ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 열림) |
+| `designer.py` | **② 구성 설계**(S0 3·4절, 팀 합의 ⬜): LLM이 제안한 설계서(JSON)를 **결정적 코드로 검사해 생성 계획으로 변환**(`design_to_plan`). 허용 값 밖(알 수 없는 필드·비밀번호 필드·다른 프로젝트·t3.micro 밖·디스크 30GB 초과·IMDSv2 아님·공개 접근·DB 엔진 불일치 등)은 고치지 않고 **사유 코드로 거부**. `access: ssm`이면 접속용 보안 그룹(인바운드 0개)·역할(SSM 정책 1개 고정)·프로파일은 **코드만 덧붙인다**(LLM은 못 씀). 설계서의 `reason`은 계획·승인 메시지에 넣지 않음. 게이트(`provision.py`)는 변환 결과를 같은 규칙으로 **다시** 검사(변조된 계획도 거부). DB·보안 그룹·프로파일은 어댑터(L0·L1)가 만들 수 있지만 **기본 `ProvisionPolicy()`는 여전히 이 종류를 허용하지 않는다**(`ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 열림, 실제 AWS 미확인 ⬜) |
 | `analyzer_rules.py` | **①-A 규칙 분석기**(시작 구현 S0 2·5절, 팀 합의 ⬜): 프로젝트 폴더를 파일 이름·내용으로 읽어 `ProjectProfile`(종류·런타임·프레임워크·진입점·포트·DB 필요 여부) 생성. `requirements.txt`·`package.json`·`pyproject.toml`·`Dockerfile`(`EXPOSE`)에서 규칙으로만 판단하고 모르면 `unknown`(추측 금지), `.env` 등 키 파일은 존재만 기록. LLM은 쓰지 않는다. 시험: `tests/test_analyzer_rules.py`. ①-C 평가(샘플 20개 `tests/data/projects/`, 정답 `tests/data/expected/`, 고정 시각은 `MANIFEST.md`): A1(필드 일치율 ≥90%) 실측 95.8%(115/120), A2(모호 샘플 100% unknown) 실측 100% — `tests/test_analyzer_eval.py` |
-| `deployer.py` | **③ 설계 기반 배포**(S0 1절 ③, 팀 합의 ⬜): `prepare_deployment`(설계서 검사·변환 → 계획 + 내용 지문 + 쉬운 말 승인 요청문, LLM의 `reason`은 **감사 기록에만**) → `make_approval`(지문을 담은 생성 승인) → `run_deployment`(게이트가 승인·지문·규칙을 다시 검사하고 만든 뒤 값 재확인). 접속 자원 → 서버 → DB 순으로 만들고, 중간에 실패하면 만든 자원은 태그·만료일이 있어 정리 흐름이 잡는다. **생성 뒤 재확인**(`provision._post_check`)은 새 종류까지 확장: 보안 그룹 인바운드 0개·DB 비공개·암호화·단일 AZ·엔진·클래스·접속용 역할 정책/신뢰·프로파일 역할·IMDSv2를 읽어 계획과 다르면 `DEVIATION`(**이탈을 발견한 자원에서 생성을 멈춤**, 뒤 자원은 `not_created`로 기록), **어댑터가 속성을 노출하지 않으면 정상으로 보지 않고** `post_check_unavailable`로 기록. 새 종류를 만드는 어댑터는 팀원 몫이라 시험은 속성 계약을 따르는 대역으로 돌림 |
+| `deployer.py` | **③ 설계 기반 배포**(S0 1절 ③, 팀 합의 ⬜): `prepare_deployment`(설계서 검사·변환 → 계획 + 내용 지문 + 쉬운 말 승인 요청문, LLM의 `reason`은 **감사 기록에만**) → `make_approval`(지문을 담은 생성 승인) → `run_deployment`(게이트가 승인·지문·규칙을 다시 검사하고 만든 뒤 값 재확인). 접속 자원 → 서버 → DB 순으로 만들고, 중간에 실패하면 만든 자원은 태그·만료일이 있어 정리 흐름이 잡는다. **생성 뒤 재확인**(`provision._post_check`)은 새 종류까지 확장: 보안 그룹 인바운드 0개·DB 비공개·암호화·단일 AZ·엔진·클래스·접속용 역할 정책/신뢰·프로파일 역할·IMDSv2를 읽어 계획과 다르면 `DEVIATION`(**이탈을 발견한 자원에서 생성을 멈춤**, 뒤 자원은 `not_created`로 기록), **어댑터가 속성을 노출하지 않으면 정상으로 보지 않고** `post_check_unavailable`로 기록. 새 종류 어댑터(L0·L1)가 생긴 뒤에도 이 파일의 시험은 속성 계약을 따르는 대역으로 돌고, 실제 어댑터(moto)로 같은 설계를 끝까지 돌리는 시험은 `tests/test_boto3_access_resources.py`·`tests/test_contract_access_kinds.py`에 있다 |
 | `boto3_cloud.py` 접속용 자원 확장 | **접속용 자원(보안 그룹 인바운드 0·아웃바운드 443, EC2용 역할+SSM 정책 1개+권한 경계, 인스턴스 프로파일)과 서버에 붙이기**(S0 3·9절, 팀 합의 ⬜). 새 종류는 기본 전체 조회에 넣지 않고 요청 시에만 읽는다. moto 시험(`tests/test_boto3_access_resources.py`)만 했고 **실제 AWS는 확인하지 않았다 ⬜** |
 | `l2_start_check.py` | **시작 시험 C4 실행기**(S0 6절): 설계→승인→생성→재확인→SSM 세션 1회→인바운드 0 재확인→정리, **시작용 역할·별도 승인 표시**(`aws_session`)로만 실행. `--dry-run` 리허설. **실제 AWS 미실행 ⬜**, 절차는 [시작 시험 실행 가이드](../../docs/05_execution/guides/시작-시험-실행-가이드-20261127.md) |
 | `l2_start_policy_check.py` · `start_policy_cases.py` | **시작용 IAM 정책 검증(S0 B7)**: 사례표를 로컬 판정기(오프라인)와 실제 AWS 정책 시뮬레이터(읽기 전용, 합격 판정)로 대조. 정책은 `docs/02_technical-design/policies/IAM정책-시작용-v02.json` |
@@ -51,7 +51,7 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패)
-PYTHONPATH=src python -m pytest                           # 기대: 1841 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회 포함, 2026-11-30(월) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 1885 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회·③ 접속용 자원 L0·계약 포함, 2026-11-30(월) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
@@ -59,7 +59,7 @@ PYTHONPATH=src python -m pytest                           # 기대: 1841 통과,
 - #68 독립 시험 8개를 포함해 2026-11-29(일) WSL 가상환경(Python 3.12.3)에서 **1599 통과·4 건너뜀**을 직접 확인했다 ✅.
 - 운영 현황(읽기 전용) 새 시험 18개를 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1617 통과·4 건너뜀**을 직접 확인했다 ✅(17개 시점에 1616·89.7초).
 - ①-B 분석기(#66) 새 시험 146개와 D2 시험 1개를 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1764 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `cdadc3d` 기준 10:39, 91.13초).
-- DB 자원 종류(#58, 새 시험 22개)·DB 삭제 게이트(#60, 17개)·확인용 시험(#115, 1개)·시작용 권한 묶음 템플릿(#118, 15개)·웹 화면 Origin 수정(#123, 2개)·DB 종류 요청 시 조회(#114, 20개)를 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1841 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `7346167`에 이 변경을 합친 트리 기준 15:39, 병렬 16.79초, Python 3.15.2).
+- DB 자원 종류(#58, 새 시험 22개)·DB 삭제 게이트(#60, 17개)·확인용 시험(#115, 1개)·시작용 권한 묶음 템플릿(#118, 15개)·웹 화면 Origin 수정(#123, 2개)·DB 종류 요청 시 조회(#114, 20개)·③ 접속용 자원 L0·계약 시험(#125, 44개)을 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1885 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `6cc99c6`에 #125를 합친 트리 기준 16:2x, 직렬 97.15초, Python 3.15.2).
 
 ### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 시드니 실행 완료: 읽기 점검·정책 23/23·암호화 통합 흐름 1회)
 
@@ -110,6 +110,7 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 - 복원 검사는 L0·L1 모두 `SUCCEEDED`를 내지만 **L0는 내용 검증, L1(과 L2)은 얕은 검증**이다.
 - moto는 빈 `TagSpecifications`를 거부한다(어댑터는 태그가 없으면 항목을 뺀다). 실제 AWS의 동작은 확인하지 않았다.
 - moto에서는 스냅샷이 즉시 `completed`이고, L0에서는 모의 시계로 지연시킨다.
+- **접속용 자원(보안 그룹·인스턴스 프로파일·접속용 역할)**: L0도 이 종류를 만들고, `tests/test_contract_access_kinds.py`가 같은 시나리오를 L0·L1에 돌린다(D-040 ③). 갈라지는 곳 3개는 `known_gap` 시험으로 고정했다 — ① 보안 그룹 **중복 이름**: L0 `AlreadyExists`, L1은 `InvalidGroup.Duplicate`가 botocore `ClientError`로 그대로 올라온다(L1 어댑터 결함 후보) ② **사용 중 보안 그룹 삭제**: L0 `ResourceInUse`, moto는 그냥 지운다(실제 AWS 동작은 확인하지 않았다 ⬜) ③ **같은 포트를 두 번**: L0는 합치고 L1은 `InvalidPermission.Duplicate`로 실패한 뒤 되돌린다. 두 쪽 모두 모의 환경이라 **실제 AWS에서는 확인하지 않았다 ⬜**.
 
 ## 코드가 확인해 준 것
 
