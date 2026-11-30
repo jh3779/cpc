@@ -169,6 +169,13 @@ def test_quota_is_held_when_the_non_db_listing_itself_fails():
     assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
 
 
+def test_quota_counts_resources_of_different_kinds_that_share_an_id_separately():
+    # 자동 리뷰 #124 필수 보완: IAM 역할 이름과 RDS 식별자처럼 **종류가 다르면 ID가 같을 수 있다**(L1 계약 시험이 재현한다). ID만으로 합치면 둘을 하나로 세어 상한을 넘긴다.
+    cloud = SplitCloud([vol("shared-name")], [db("shared-name")])                                  # 실제 기존 자원 2개
+    d = pv._quota_decision(cloud, plan_with("volume"), pv.ProvisionPolicy(max_in_scope=2))         # 2 + 새 1 = 3 > 2
+    assert d is not None and d.code == "quota_exceeded"
+
+
 # -- 생성 직전 ID 집합(`before`): DB를 만드는 계획만 DB를 읽는다
 def test_ids_before_create_include_existing_dbs_when_the_plan_creates_a_db():
     cloud = SplitCloud([vol("v1")], [db("d1")])
@@ -189,6 +196,17 @@ def test_ids_before_create_are_unknown_when_a_db_plan_cannot_read_dbs():
 def test_find_expired_includes_expired_dbs():
     cloud = SplitCloud([vol("v-old", "2026-11-01"), vol("v-new", "2026-12-31")], [db("d-old", "2026-11-01")])
     assert {f.resource_id for f in pv.find_expired(cloud, NOW)} == {"v-old", "d-old"}
+
+
+def test_find_expired_does_not_lose_an_expired_resource_to_a_db_that_shares_its_id():
+    # 자동 리뷰 #124: 만료된 볼륨과 만료 전 DB가 같은 ID를 가지면, ID만으로 합칠 때 DB가 볼륨을 덮어써 만료된 자원이 정리 후보에서 사라진다.
+    cloud = SplitCloud([vol("shared-name", "2026-11-01")], [db("shared-name", "2026-12-31")])
+    assert [(f.resource_id, f.kind) for f in pv.find_expired(cloud, NOW)] == [("shared-name", "volume")]
+
+
+def test_find_expired_lists_both_when_resources_of_different_kinds_share_an_expired_id():
+    cloud = SplitCloud([vol("shared-name", "2026-11-01")], [db("shared-name", "2026-11-01")])
+    assert {(f.resource_id, f.kind) for f in pv.find_expired(cloud, NOW)} == {("shared-name", "volume"), ("shared-name", "db_instance")}
 
 
 def test_find_expired_reports_dbs_it_could_not_read_instead_of_dropping_them():

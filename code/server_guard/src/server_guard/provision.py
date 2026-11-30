@@ -585,15 +585,16 @@ def _quota_decision(cloud: Any, plan: ProvisionPlan, policy: ProvisionPolicy) ->
 
     DB(`_DB_KINDS`)는 어댑터 기본 전체 조회에 없다(#114) — **따로 읽어** 센다. DB를 못 읽으면: 이번 계획이 DB를 쓰면 상한을 확인할 수 없으므로 보류(fail-closed),
     DB를 안 쓰면 DB 개수를 세지 못한 채 계속한다(RDS 읽기 권한이 없는 자격에서도 DB 없는 계획이 막히지 않게 — #58 리뷰 R01 잔여, jh3779 제안). 어댑터가 DB를
-    기본 조회에도 돌려주면(FakeCloud) 같은 자원을 두 번 세지 않도록 ID로 합친다."""
+    기본 조회에도 돌려주면(FakeCloud) 같은 자원을 두 번 세지 않도록 **(종류, ID)**로 합친다 — IAM 역할 이름과 RDS 식별자처럼 종류가 다르면 ID가 같을 수 있어(L1 계약 시험),
+    ID만으로 합치면 서로 다른 자원을 하나로 세어 상한을 넘긴다(자동 리뷰 #124)."""
     def in_scope(r: Any) -> bool:
         return r.tags.get(policy.scope[0]) == policy.scope[1]
     try:
-        existing = {r.id: r for r in cloud.list_inventory() if in_scope(r)}
+        existing = {(r.kind, r.id): r for r in cloud.list_inventory() if in_scope(r)}
     except (CloudTimeout, CloudUnavailable, AccessDenied):
         return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
     try:
-        existing.update({r.id: r for r in cloud.list_inventory(list(_DB_KINDS)) if in_scope(r)})
+        existing.update({(r.kind, r.id): r for r in cloud.list_inventory(list(_DB_KINDS)) if in_scope(r)})
     except (CloudTimeout, CloudUnavailable, AccessDenied):
         if any(s.kind == "db_instance" for s in plan.specs):
             return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
@@ -1257,9 +1258,9 @@ def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "te
     DB(`_DB_KINDS`)는 어댑터 기본 전체 조회에 없어(#114) 따로 읽는다. **DB를 못 읽으면 조용히 빼지 않는다**: `unchecked`를 넘기면 못 읽은 종류를 거기에 담고 DB 아닌
     만료는 그대로 돌려주며(RDS 읽기 권한이 없는 자격에서도 다른 만료를 찾는다), 넘기지 않으면 예외를 그대로 올린다."""
     out: list[Finding] = []
-    resources = {r.id: r for r in cloud.list_inventory()}
+    resources = {(r.kind, r.id): r for r in cloud.list_inventory()}                 # (종류, ID)로 합친다 — 종류가 다르면 ID가 같을 수 있다(자동 리뷰 #124)
     try:
-        resources.update({r.id: r for r in cloud.list_inventory(list(_DB_KINDS))})
+        resources.update({(r.kind, r.id): r for r in cloud.list_inventory(list(_DB_KINDS))})
     except (CloudTimeout, CloudUnavailable, AccessDenied):
         if unchecked is None:
             raise
