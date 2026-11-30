@@ -43,6 +43,10 @@ class FakeCloud:
     def _event(self, name: str, resource_id: str, actor: str, when: datetime | None = None) -> None:
         self._events.append(Event(when or self.clock.now(), name, resource_id, actor))
 
+    def _forget_sg_name(self, sg_id: str) -> None:
+        """지워진 보안 그룹의 이름표를 지운다 — 어떤 삭제 경로(CloudPort·사람의 콘솔 삭제)든 같이 써서, 없는 ID를 이름으로 붙이거나 이름 재사용이 막히지 않게 한다."""
+        self._sg_names = {n: i for n, i in self._sg_names.items() if i != sg_id}
+
     def _must(self, resource_id: str) -> Resource:
         res = self._resources.get(resource_id)
         if res is None:
@@ -179,6 +183,8 @@ class FakeCloud:
                         self._event("DeleteVolume", vid, actor)
                     else:
                         vol.state, vol.attached_to = "available", None
+        if isinstance(res, SecurityGroup):
+            self._forget_sg_name(resource_id)
         del self._resources[resource_id]
         names = {"instance": "TerminateInstances", "volume": "DeleteVolume"}
         self._event(names.get(res.kind, "Delete"), resource_id, actor)
@@ -326,10 +332,12 @@ class FakeCloud:
         res = self._must(resource_id)
         if isinstance(res, Volume) and res.state == "in-use":
             raise ResourceInUse(resource_id)
+        if isinstance(res, Role) and any(isinstance(r, InstanceProfile) and r.role == resource_id for r in self._resources.values()):
+            raise ResourceInUse(resource_id)                       # 프로파일이 아직 담고 있는 동안은 지울 수 없다(L1/moto도 `DeleteConflict` → `ResourceInUse`, 프로파일을 먼저 지운다)
         if isinstance(res, SecurityGroup):
             if any(isinstance(r, Instance) and resource_id in r.security_group_ids for r in self._resources.values()):
                 raise ResourceInUse(resource_id)                   # 서버가 아직 쓰는 동안은 지울 수 없다(어댑터는 DependencyViolation → ResourceInUse로 옮긴다, 실제 AWS 동작은 ⬜)
-            self._sg_names = {n: i for n, i in self._sg_names.items() if i != resource_id}
+            self._forget_sg_name(resource_id)
         if isinstance(res, Instance):
             for vid in res.volume_ids:
                 vol = self._resources.get(vid)
@@ -357,9 +365,6 @@ class FakeCloud:
             self._event("CreateVolume", vid, "agent")
             return vid
         if spec.kind == "instance":
-            vids: list[str] = []
-            if p.get("data_volume_gb"):
-                vids.append(self.create(ResourceSpec("volume", tags=spec.tags, params={"size_gb": p["data_volume_gb"]})))
             sg, sg_names = p.get("security_group_id"), None
             if not sg and p.get("security_group"):                # 계획 안의 보안 그룹 **이름** → 이번에 만든 ID(실제 어댑터와 같이, 없으면 추측하지 않고 NotFound)
                 sg = self._sg_names.get(p["security_group"])
@@ -371,6 +376,9 @@ class FakeCloud:
             profile = p.get("instance_profile")
             if profile and not isinstance(self._resources.get(profile), InstanceProfile):
                 raise NotFound(f"instance_profile:{profile}")      # 없는 프로파일을 붙이지 않는다(실제 어댑터의 run_instances도 거부한다)
+            vids: list[str] = []                                  # 참조(보안 그룹·프로파일)를 **모두 확인한 뒤에** 데이터 볼륨을 만든다 — 거절된 서버 요청이 과금 자원을 남기지 않게(자동 리뷰 #125)
+            if p.get("data_volume_gb"):
+                vids.append(self.create(ResourceSpec("volume", tags=spec.tags, params={"size_gb": p["data_volume_gb"]})))
             iid = self._new_id("i")
             self._resources[iid] = Instance(id=iid, tags=dict(spec.tags), created_at=now, created_by="agent",
                                             volume_ids=vids, instance_type=str(p.get("instance_type", "t3.micro")),

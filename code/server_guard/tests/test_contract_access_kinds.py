@@ -9,7 +9,7 @@
 **실제 AWS에서는 확인하지 않았다 ⬜.**"""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import boto3
 import pytest
@@ -134,6 +134,26 @@ def test_cleanup_removes_each_kind_and_it_is_gone(cloud):
     assert cloud.list_inventory(["security_group", "instance_profile", "role"]) == []
 
 
+def test_a_role_still_held_by_a_profile_cannot_be_deleted_until_the_profile_is_gone(cloud):
+    """정리 순서(프로파일 → 역할)를 잘못 바꾼 코드가 L0에서만 통과하지 않게, 두 쪽 모두 거부한다(자동 리뷰 #125)."""
+    _, role, prof = make_access(cloud)
+    with pytest.raises(ResourceInUse):
+        cloud.delete(role, kind="role")
+    assert cloud.get(prof, kind="instance_profile").role == ROLE and cloud.get(role).id == ROLE       # 거부됐으면 둘 다 그대로
+    cloud.delete(prof, kind="instance_profile")
+    cloud.delete(role, kind="role")
+    with pytest.raises(NotFound):
+        cloud.get(role)
+
+
+def test_a_refused_instance_creation_leaves_no_data_volume_behind(cloud):
+    """데이터 디스크가 있는 서버 요청이 없는 보안 그룹 이름 때문에 거절돼도 먼저 만든 디스크가 남지 않는다(과금 자원, 자동 리뷰 #125)."""
+    make_access(cloud)
+    with pytest.raises(NotFound):
+        cloud.create(spec("instance", "", instance_type="t3.micro", data_volume_gb=8, security_group="no-such-group", instance_profile=PROFILE))
+    assert cloud.list_inventory(["volume", "instance"]) == []
+
+
 # ---- 같은 설계를 두 쪽에서 끝까지(설계 → 승인 → 생성 → 생성 뒤 재확인) ----
 def test_a_design_with_ssm_access_is_created_and_passes_the_recheck_on_both_backends(cloud):
     prep, out = _deploy(cloud, datetime.now(timezone.utc))
@@ -203,6 +223,27 @@ def test_l0_refuses_an_unknown_profile_on_an_instance():
     fake = FakeCloud(SimClock())
     with pytest.raises(NotFound):
         fake.create(spec("instance", "", instance_type="t3.micro", instance_profile="no-such-profile"))
+
+
+def test_l0_an_unknown_profile_refusal_also_leaves_no_data_volume_or_event():
+    fake = FakeCloud(SimClock())
+    make_access(fake)
+    with pytest.raises(NotFound):
+        fake.create(spec("instance", "", instance_type="t3.micro", data_volume_gb=8, security_group=SG, instance_profile="no-such-profile"))
+    assert fake.list_inventory(["volume", "instance"]) == []
+    assert not fake.lookup_events(since=fake.clock.now() - timedelta(days=1), names=["CreateVolume", "RunInstances"])
+
+
+def test_l0_a_security_group_deleted_by_a_human_frees_its_name_and_is_never_attached_afterwards():
+    """콘솔에서 사람이 지운 보안 그룹의 이름표가 남아 있으면 옛 ID를 정상 그룹으로 붙이거나 이름 재사용이 `AlreadyExists`로 막힌다(자동 리뷰 #125)."""
+    fake = FakeCloud(SimClock())
+    old = fake.create(spec("security_group", SG))
+    fake.human_delete(old)
+    with pytest.raises(NotFound):
+        fake.create(spec("instance", "", instance_type="t3.micro", security_group=SG))      # 옛 ID를 붙이지 않고 없는 이름으로 거부한다
+    new = fake.create(spec("security_group", SG))                                          # 같은 이름을 다시 쓸 수 있다
+    iid = fake.create(spec("instance", "", instance_type="t3.micro", security_group=SG))
+    assert new != old and fake.get(iid).security_group_ids == [new]
 
 
 def test_l0_security_group_ids_look_like_real_ones_and_names_are_reusable_after_delete():
