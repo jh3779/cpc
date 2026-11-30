@@ -1,0 +1,7 @@
+{
+  "name": "holdout-express-pg-promise",
+  "dependencies": {
+    "express": "^4.19.0",
+    "pg-promise": "^11.5.0"
+  }
+}
