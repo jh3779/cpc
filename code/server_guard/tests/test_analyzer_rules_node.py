@@ -255,3 +255,70 @@ def test_review5_a_block_string_nested_in_a_function_does_not_hide_the_functions
     body = "service: s\nfunctions:\n  hello:\n    description: |\n      runtime: python3.9\n    runtime: nodejs18.x\n"
     p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
     assert (p.kind, p.runtime) == ("function", "node")
+
+
+# ---- 자동 리뷰 대응(#135, 대상 7a289f0, 3차): 필수 보완 2건 ----
+HANDLER_FILES = ["index.js", "index.mjs", "handler.js", "handler.mjs"]          # 함수 후보 파일 네 개 모두 같은 규칙을 따라야 한다
+
+
+def _handler_code(name: str) -> str:
+    return "export const handler = async () => ({});\n" if name.endswith(".mjs") else "exports.handler = async () => ({});\n"
+
+
+@pytest.mark.parametrize("name", HANDLER_FILES)
+@pytest.mark.parametrize("extra", [
+    "require('http').createServer(() => {}).listen(8080);\n",                                                # 같은 파일에서 서버를 연다
+    "const s = require('x');\ns.listen(3000);\n",
+])
+def test_review6_a_handler_file_that_also_opens_a_server_is_ambiguous_whatever_its_name(tmp_path, name, extra):
+    """`handler.js`·`handler.mjs`는 웹 진입 파일 목록에 없어 웹 신호 검사가 아예 돌지 않았다 — 핸들러 파일 자체의 `.listen(`·`createServer(`도 웹 신호다(자동 리뷰 #135 3차)."""
+    p = analyze_rules(put(tmp_path, {"package.json": WEB_FREE_DEPS, name: _handler_code(name) + extra}))
+    assert (p.kind, p.runtime, p.entry) == ("unknown", "unknown", "unknown")
+
+
+@pytest.mark.parametrize("name", HANDLER_FILES)
+def test_review6_a_web_framework_dependency_with_a_handler_in_any_candidate_file_stays_unknown(tmp_path, name):
+    p = analyze_rules(put(tmp_path, {"package.json": json.dumps({"name": "x", "dependencies": {"express": "^4.0.0"}}), name: _handler_code(name)}))
+    assert (p.kind, p.runtime, p.entry) == ("unknown", "unknown", "unknown")
+
+
+@pytest.mark.parametrize("name", HANDLER_FILES)
+def test_review6_a_handler_file_without_any_web_signal_is_still_a_function(tmp_path, name):
+    p = analyze_rules(put(tmp_path, {"package.json": WEB_FREE_DEPS, name: _handler_code(name)}))
+    assert (p.kind, p.runtime, p.entry) == ("function", "node", name)
+
+
+@pytest.mark.parametrize("name", HANDLER_FILES)
+@pytest.mark.parametrize("noise", [
+    "// server.listen(3000);\n",                                                                            # 주석 속 문구는 웹 신호가 아니다
+    "const note = 'app.listen(3000)';\n",                                                                    # 문자열 속 문구도 아니다
+    "/* require('http').createServer() */\n",
+])
+def test_review6_web_words_in_comments_or_strings_of_the_handler_file_are_not_web_signals(tmp_path, name, noise):
+    p = analyze_rules(put(tmp_path, {"package.json": WEB_FREE_DEPS, name: _handler_code(name) + noise}))
+    assert (p.kind, p.runtime, p.entry) == ("function", "node", name)
+
+
+def test_review6_a_server_in_the_entry_file_with_a_handler_in_another_file_is_ambiguous_even_without_package_json(tmp_path):
+    p = analyze_rules(put(tmp_path, {"server.js": "require('http').createServer(() => {}).listen(3000);\n", "handler.js": "exports.handler = async () => ({});\n"}))
+    assert (p.kind, p.runtime, p.entry) == ("unknown", "unknown", "unknown")
+
+
+@pytest.mark.parametrize("marker", ["&doc |", "!!str |", "&doc !!str >-", "!!str &doc |", "!<tag:yaml.org,2002:str> |", "&doc >2", "&doc |+ # 설명"])
+def test_review7_an_anchored_or_tagged_yaml_block_string_is_skipped_like_a_plain_one(tmp_path, marker):
+    """블록 표시(`|`·`>`) 앞에 앵커(`&이름`)·태그(`!!str`)가 붙어도 블록 문자열이다 — 그 안의 가짜 `provider:`를 구조로 읽지 않는다(자동 리뷰 #135 3차)."""
+    body = f"service: s\ndescription: {marker}\n  provider:\n    runtime: python3.12\n"
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert p.kind == "function" and p.runtime == "unknown" and not any(e.field == "runtime" for e in p.evidence)
+
+
+def test_review7_the_real_provider_after_an_anchored_block_string_is_still_read(tmp_path):
+    body = "service: s\ndescription: &doc |\n  provider:\n    runtime: python3.12\nprovider:\n  name: aws\n  runtime: nodejs20.x\n"
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert (p.kind, p.runtime) == ("function", "node")
+
+
+def test_review7_an_anchor_on_a_plain_value_does_not_start_a_block(tmp_path):
+    body = "service: s\nprovider:\n  name: &n aws\n  runtime: nodejs20.x\n"                                # 앵커가 붙은 평범한 값 뒤의 진짜 설정은 읽는다
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert (p.kind, p.runtime) == ("function", "node")

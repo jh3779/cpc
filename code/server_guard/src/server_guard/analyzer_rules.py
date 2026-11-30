@@ -44,7 +44,7 @@ _NODE_HANDLER_EXPORT = re.compile(r"^[ \t]*(?:exports\.handler|module\.exports\.
 _YAML_KEY = re.compile(r"^(?P<indent> *)(?P<key>[A-Za-z0-9_.\-]+):(?P<rest>.*)$")           # `키: 값` 줄(들여쓰기는 공백만 — YAML은 탭을 허용하지 않는다)
 # Node 웹 신호: 웹 진입 코드. 웹 프레임워크 의존성(express)은 `_detect_kind_and_runtime`에서 따로 본다.
 _NODE_WEB_ENTRY_CODE = re.compile(r"\.listen\(|createServer\(")
-_YAML_BLOCK_SCALAR = re.compile(r"^[|>][+-]?[0-9]?[+-]?$")                                      # 블록 문자열 표시: `|`·`>`·`|-`·`>-`·`|+`·`>2` …
+_YAML_BLOCK_SCALAR = re.compile(r"^(?:[&!]\S*\s+)*[|>][+-]?[0-9]?[+-]?$")                         # 블록 문자열 표시: `|`·`>`·`|-`·`>-`·`|+`·`>2` … 앞에 앵커(`&이름`)·태그(`!!str`)가 붙어도 같다
 
 
 @dataclass(frozen=True)
@@ -185,9 +185,10 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     py_dep, py_entry = _find_first(by_name, _PY_DEP_FILES), _find_first(by_name, _ENTRY_FILES["python"])
     node_dep, node_entry = _find_first(by_name, _NODE_DEP_FILES), _find_first(by_name, _ENTRY_FILES["node"])
     web_entry = py_entry if (py_dep and py_entry) else (node_entry if (node_dep and node_entry) else None)
-    if web_entry is not None and web_entry == node_entry and _find_node_handler_file(root, by_name) is not None:
-        if _has_node_web_signal(root, node_dep, node_entry):
-            return              # 핸들러 내보내기와 웹 신호가 **함께** 있으면 함수인지 웹 서버인지 모른다 → unknown(함수 파일 + 웹 진입점 = 모호 규칙과 같다, 자동 리뷰 #135 2차)
+    node_fn = _find_node_handler_file(root, by_name)
+    if node_fn is not None and (web_entry is None or web_entry == node_entry):
+        if _has_node_web_signal(root, node_dep, node_entry, node_fn[0]):
+            return              # 핸들러 내보내기와 웹 신호가 **함께** 있으면 함수인지 웹 서버인지 모른다 → unknown. 핸들러 파일 이름(`index.js`·`handler.mjs` …)과 상관없이 같다(자동 리뷰 #135 2차·3차)
         web_entry = None        # `package.json`+`index.js`만으로 웹 앱을 확정하지 않는다: 웹 신호 없이 핸들러를 내보내면 아래에서 Node 람다로 본다(자동 리뷰 #135)
 
     if fn_file and web_entry:
@@ -215,8 +216,7 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.evidence.append(Evidence("kind", _rel(root, web_entry), web_entry.name))
         return
 
-    node_fn = _find_node_handler_file(root, by_name)                # 함수 파일도 웹 진입점도 없을 때만 Node 람다를 본다(웹 신호가 있으면 위에서 이미 끝났다)
-    if node_fn is not None:
+    if node_fn is not None:                                         # 함수 파일도 웹 진입점도 없을 때만 Node 람다를 본다(웹 신호가 있으면 위에서 이미 끝났다)
         path, line = node_fn
         profile.kind, profile.runtime, profile.entry = "function", "node", _rel(root, path)
         profile.evidence.append(Evidence("kind", _rel(root, path), line))
@@ -227,11 +227,11 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.kind = "static_site"
 
 
-def _has_node_web_signal(root: Path, dep_file: Path | None, entry: Path | None) -> bool:
-    """Node 프로젝트에 웹 신호가 있는가: 웹 프레임워크 의존성(`express`) 또는 진입 파일의 `.listen(`·`createServer(`."""
+def _has_node_web_signal(root: Path, dep_file: Path | None, entry: Path | None, handler: Path | None = None) -> bool:
+    """Node 프로젝트에 웹 신호가 있는가: 웹 프레임워크 의존성(`express`) 또는 **진입 파일·핸들러 파일**의 `.listen(`·`createServer(`(주석·문자열 속 문구는 제외)."""
     if dep_file is not None and _find_line(_read_text(dep_file, root), "express") is not None:
         return True
-    return entry is not None and _NODE_WEB_ENTRY_CODE.search(_mask_js_noncode(_read_text(entry, root))) is not None
+    return any(f is not None and _NODE_WEB_ENTRY_CODE.search(_mask_js_noncode(_read_text(f, root))) is not None for f in (entry, handler))
 
 
 def _mask_js_noncode(text: str) -> str:
