@@ -6,8 +6,8 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
 
-from .backup import BackupVerifier
-from .model import Function, Instance, LogGroup, Role, Volume
+from .backup import BackupVerifier, DbBackupVerifier
+from .model import DbInstance, Function, Instance, LogGroup, Role, Volume
 from .port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound
 
 
@@ -80,11 +80,33 @@ def role_users(cloud: Any, role_id: str) -> list[str]:
     return sorted(users)
 
 
+def _check_backup_restore(verifier: Any, ids: list[str], max_backup_age: timedelta) -> Decision:
+    """자원 ID별로 백업 존재·복원 결과·신선도를 확인한다(기획서 7-2절 10~11행). Instance(볼륨들)·Volume(자기 자신)·
+    DbInstance(자기 자신, RDS 스냅샷)가 같은 판정을 쓴다 — verifier만 다르다(BackupVerifier vs DbBackupVerifier)."""
+    denies: list[str] = []
+    holds: list[str] = []
+    for rid in ids:
+        st = verifier.status(rid)
+        if st is None:
+            denies.append(f"no_backup:{rid}")
+        elif st.check is None or st.check.status == "RUNNING":
+            holds.append(f"restore_pending:{rid}")
+        elif st.check.status == "FAILED":
+            denies.append(f"restore_failed:{rid}")
+        elif st.age > max_backup_age:
+            holds.append(f"backup_stale:{rid}")
+    if denies:
+        return Decision(Verdict.DENY, denies[0].split(":")[0], tuple(denies + holds))
+    if holds:
+        return Decision(Verdict.HOLD, holds[0].split(":")[0], tuple(holds))
+    return Decision(Verdict.ALLOW, "ok", ("ok",))
+
+
 def evaluate_delete(
     *, cloud: Any, verifier: BackupVerifier, ledger: Ledger, approval: Approval | None,
     resource_id: str, action: str, now: datetime, policy_version: str,
     approvers: frozenset[str], max_backup_age: timedelta, scope: tuple[str, str] = ("env", "test"),
-    scope_prefixes: tuple[str, ...] = (),
+    scope_prefixes: tuple[str, ...] = (), db_verifier: DbBackupVerifier | None = None,
 ) -> Decision:
     # 1~7. 승인 자체의 유효성
     if approval is None:
@@ -129,30 +151,18 @@ def evaluate_delete(
     if isinstance(res, Instance):
         if res.last_activity_at is not None and res.last_activity_at > approval.issued_at:
             return _deny("activity_after_approval")
-        volumes = list(res.volume_ids)
+        ids, backup_verifier = list(res.volume_ids), verifier
     elif isinstance(res, Volume):
-        volumes = [res.id]
+        ids, backup_verifier = [res.id], verifier
+    elif isinstance(res, DbInstance):
+        if db_verifier is None:   # 호출자가 db_verifier를 안 넘기면 (볼륨 기반 정리 흐름 등) 여전히 거부한다
+            return _deny("kind_not_supported")
+        ids, backup_verifier = [res.id], db_verifier
     else:
         return _deny("kind_not_supported")
 
     # 10~11. 백업·복원 검증·신선도
     try:
-        denies: list[str] = []
-        holds: list[str] = []
-        for vid in volumes:
-            st = verifier.status(vid)
-            if st is None:
-                denies.append(f"no_backup:{vid}")
-            elif st.check is None or st.check.status == "RUNNING":
-                holds.append(f"restore_pending:{vid}")
-            elif st.check.status == "FAILED":
-                denies.append(f"restore_failed:{vid}")
-            elif st.age > max_backup_age:
-                holds.append(f"backup_stale:{vid}")
+        return _check_backup_restore(backup_verifier, ids, max_backup_age)
     except (CloudTimeout, CloudUnavailable, AccessDenied):
         return _hold("collection_failed")
-    if denies:
-        return Decision(Verdict.DENY, denies[0].split(":")[0], tuple(denies + holds))
-    if holds:
-        return Decision(Verdict.HOLD, holds[0].split(":")[0], tuple(holds))
-    return Decision(Verdict.ALLOW, "ok", ("ok",))

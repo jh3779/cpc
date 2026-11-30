@@ -67,6 +67,16 @@ class PolicyEnforcedCloud:
             raise self._deny("restore_check", snapshot_id)
         return self._inner.start_restore_check(snapshot_id)
 
+    def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str:
+        if not self.policy.allow_snapshot or not self._in_scope(db_instance_id):
+            raise self._deny("create_db_snapshot", db_instance_id)
+        return self._inner.create_db_snapshot(db_instance_id, tags)
+
+    def start_db_restore_check(self, snapshot_id: str) -> str:
+        if not self.policy.allow_snapshot:
+            raise self._deny("db_restore_check", snapshot_id)
+        return self._inner.start_db_restore_check(snapshot_id)
+
     def delete(self, resource_id: str, kind: str | None = None) -> None:
         if not self.policy.allow_delete or not self._in_scope(resource_id):
             raise self._deny("delete", resource_id)

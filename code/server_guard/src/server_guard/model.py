@@ -80,6 +80,16 @@ class DbInstance(Resource):
 
 
 @dataclass
+class DbSnapshot(Resource):
+    """RDS 스냅샷. 볼륨 스냅샷(Snapshot)과 달리 내용 기준값(manifest)이 없다 — 복원 검사는 항상 얕은 검증이다(gate.py)."""
+    db_instance_id: str = ""
+    state: str = "pending"  # pending | available | failed  (RDS 용어, EBS의 completed/error와 다름)
+
+    def __post_init__(self) -> None:
+        self.kind = "db_snapshot"
+
+
+@dataclass
 class LogGroup(Resource):
     retention_days: int | None = None  # None = 만료 없음
     stored_bytes: int = 0
@@ -135,7 +145,7 @@ class Function(Resource):
 @dataclass(frozen=True)
 class Event:
     time: datetime
-    name: str  # RunInstances, CreateVolume, CreateLogGroup, CreateRole, CreateSnapshot, CreateDBInstance ...
+    name: str  # RunInstances, CreateVolume, CreateLogGroup, CreateRole, CreateSnapshot, CreateDBInstance, CreateDBSnapshot ...
     resource_id: str
     actor: str
 

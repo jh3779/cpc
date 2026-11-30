@@ -112,6 +112,43 @@ def test_db_instance_delete_records_delete_dbinstance_event():
     assert "DeleteDBInstance" in names
 
 
+def test_db_snapshot_is_pending_until_delay_then_create_rejects_non_db_instance():
+    clock = SimClock(); fake = FakeCloud(clock)
+    did = fake.add_db_instance("sg-dbsnap-src")
+    sid = fake.create_db_snapshot(did, tags={"request-id": "r1"})
+    assert fake.list_db_snapshots(did)[0].state == "pending"
+    clock.advance(timedelta(minutes=9)); assert fake.list_db_snapshots(did)[0].state == "pending"
+    clock.advance(timedelta(minutes=2))
+    snap = fake.list_db_snapshots(did)[0]
+    assert snap.id == sid and snap.state == "available" and snap.tags["request-id"] == "r1"
+    with pytest.raises(NotSupported):
+        fake.create_db_snapshot(fake.add_volume())
+
+
+def test_db_restore_check_running_then_succeeded():
+    clock = SimClock(); fake = FakeCloud(clock)
+    did = fake.add_db_instance("sg-dbrestore-src")
+    sid = fake.seed_db_snapshot(did, timedelta(hours=1))
+    task = fake.start_db_restore_check(sid)
+    check = fake.db_restore_check_status(task)
+    assert (check.status, check.level) == ("RUNNING", "shallow")
+    clock.advance(timedelta(minutes=21))
+    assert fake.db_restore_check_status(task).status == "SUCCEEDED"
+
+
+def test_db_snapshot_delete_records_event_and_list_filters_by_db():
+    clock = SimClock(); fake = FakeCloud(clock)
+    db1, db2 = fake.add_db_instance("sg-dbsnap-a"), fake.add_db_instance("sg-dbsnap-b")
+    s1, s2 = fake.seed_db_snapshot(db1, timedelta(hours=1)), fake.seed_db_snapshot(db2, timedelta(hours=1))
+    assert {s.id for s in fake.list_db_snapshots(db1)} == {s1}
+    assert {s.id for s in fake.list_db_snapshots()} == {s1, s2}
+    fake.delete(s1)
+    with pytest.raises(NotFound):
+        fake.get(s1)
+    names = {e.name for e in fake.lookup_events(clock.now() - timedelta(hours=1))}
+    assert "DeleteDBSnapshot" in names
+
+
 def test_lookup_events_by_window_and_name():
     clock = SimClock(); fake = FakeCloud(clock)
     fake.add_volume(created_by="alice", age=timedelta(hours=3))
