@@ -142,6 +142,18 @@ def test_the_cleanup_touches_only_resources_tagged_with_this_plan_id(cloud):
     assert {decoy_sg, "sg-decoy-ssm-role-zzzz", "sg-decoy-ssm-profile-zzzz", untagged} <= survivors
 
 
+def test_cleanup_passes_the_known_kind_to_delete(cloud):
+    """sweep_run의 delete_kind(kind)가 cloud.delete(r.id, kind=kind)로 실제로 종류 힌트를 넘기는지 직접 확인한다 —
+    kind=kind를 지워도 통과하는 시험만 있으면 이 힌트가 빠져도 아무도 모르고 지나간다(jh3779 리뷰, #58)."""
+    seen = {}
+    real = cloud.delete
+    cloud.delete = lambda rid, kind=None: (seen.__setitem__(rid, kind), real(rid, kind))[1]
+    rep, _, _ = go(cloud)
+    assert rep.passed, rep.problems
+    hinted = {rid: kind for rid, kind in seen.items() if not rid.startswith("i-")}   # instance는 drain_instances가 지워서 힌트가 없다(이미 i- 접두어로 모호함이 없다)
+    assert hinted and all(kind is not None for kind in hinted.values())
+
+
 def test_a_cleanup_failure_is_reported_not_hidden(cloud, monkeypatch):
     real = cloud.delete
     def stubborn(rid, kind=None):
