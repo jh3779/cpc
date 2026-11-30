@@ -102,12 +102,13 @@ def test_inventory_shapes_match(backend):
     lg, role = backend.log_group("/aws/lambda/fn"), backend.role("fn-role", {"created-for": "fn"})
     db = backend.db_instance("sg-eval-db", {"env": "test"})
     inv = {r.id: r for r in backend.cloud.list_inventory()}
+    dbs = {r.id: r for r in backend.cloud.list_inventory(["db_instance"])}    # DB는 요청해서 읽는다 — L1 기본 조회에는 없다(#114, 함수·접속용 자원과 같은 처리)
     assert inv[i].kind == "instance" and inv[i].state == "running" and inv[i].tags["env"] == "test"
     assert inv[v].kind == "volume" and inv[v].state == "available" and inv[v].tags["env"] == "test"
     assert inv[lg].kind == "log_group" and inv[lg].retention_days is None      # 보존 기간 없음 = 만료 없음
     assert inv[role].kind == "role" and inv[role].tags["created-for"] == "fn"
-    assert (inv[db].kind == "db_instance" and inv[db].engine == "postgres"
-            and inv[db].tags["env"] == "test" and inv[db].publicly_accessible is False)
+    assert (dbs[db].kind == "db_instance" and dbs[db].engine == "postgres"
+            and dbs[db].tags["env"] == "test" and dbs[db].publicly_accessible is False)
     assert {r.id for r in backend.cloud.list_inventory(["volume"])} >= {v} and i not in {
         r.id for r in backend.cloud.list_inventory(["volume"])}
 

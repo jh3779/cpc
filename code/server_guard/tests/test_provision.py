@@ -143,15 +143,15 @@ def test_quota_check_access_denied_is_held_not_bypassed(world, monkeypatch):
     assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
 
 
-def test_quota_check_without_db_in_the_plan_is_not_held_when_only_the_combined_listing_fails(world, monkeypatch):
-    """전체 조회(기본, db_instance 포함)가 RDS 쪽 때문에 막혀도, 이번 계획이 DB를 안 쓰면 DB를 뺀 조회로 다시 세어
-    생성을 막지 않는다(#58 리뷰 R01 잔여, Moreumi 4차 재검증 — DB 없는 시작 계획도 생성 전에 보류되던 문제)."""
+def test_quota_check_without_db_in_the_plan_is_not_held_when_only_the_db_read_fails(world, monkeypatch):
+    """DB를 요청한 읽기가 RDS 쪽 때문에 막혀도(기본 조회는 DB를 읽지 않는다, #114), 이번 계획이 DB를 안 쓰면
+    DB 개수를 세지 못한 채 계속해 생성을 막지 않는다(#58 리뷰 R01 잔여, Moreumi 4차 재검증 — DB 없는 시작 계획도 생성 전에 보류되던 문제)."""
     plan = plan_for(world)
     assert not any(s.kind == "db_instance" for s in plan.specs)                  # 전제: 이 플랜은 DB를 안 쓴다
     real = world.cloud.list_inventory
 
     def flaky(kinds=None):
-        if kinds is None:                                                        # 종류를 안 좁힌 전체 조회(DB 포함)만 거부한다
+        if kinds is not None and {"db_instance", "db_snapshot"} & set(kinds):  # DB를 요청한 읽기만 거부한다(RDS 읽기 권한이 없는 자격)
             raise AccessDenied("rds:DescribeDBInstances")
         return real(kinds)
     monkeypatch.setattr(world.cloud, "list_inventory", flaky)
