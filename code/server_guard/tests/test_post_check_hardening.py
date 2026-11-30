@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+from botocore.exceptions import ClientError
 
 from server_guard.model import Instance, ResourceSpec
 from server_guard.provision import SSM_POLICY_ARN, _post_check
@@ -167,3 +168,16 @@ def test_an_adapter_that_reads_function_tags_reports_a_function_with_no_tags(clo
 def test_the_boto3_adapter_declares_the_kinds_whose_tags_it_does_not_read():
     from server_guard.boto3_cloud import Boto3Cloud
     assert Boto3Cloud.TAGS_NOT_READ == frozenset({"log_group", "function"})
+
+
+# ---------- (확인용, 새 코드 아님) #58 R01: DB 쪽은 조회 실패를 자원 부재로 처리하지 않는 기존 동작이 그대로다 ----------
+def test_a_db_instance_post_check_still_reports_unavailable_when_rds_is_denied(cloud, monkeypatch):
+    """역할·인스턴스 프로파일은 `get(new_id, kind=spec.kind)` 힌트로 RDS 의존을 없앴지만(R01), `kind="db_instance"`는
+    당연히 그대로 RDS를 묻는다 — DB 생성의 재확인은 RDS 조회가 막히면 여전히 `post_check_unavailable`로 끝나야 한다
+    (조회 실패를 자원 부재로 처리하지 않는다는 원칙은 DB 쪽에서는 그대로 유지된다)."""
+    s = ResourceSpec("db_instance", "sg-demo-db", dict(TAGS), {"engine": "postgres"})
+
+    def denied(*a, **k):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "DescribeDBInstances")
+    monkeypatch.setattr(cloud.rds, "describe_db_instances", denied)
+    assert any(d.startswith("post_check_unavailable") for d in _post_check(cloud, s, "sg-demo-db"))
