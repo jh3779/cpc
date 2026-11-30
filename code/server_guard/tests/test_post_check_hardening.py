@@ -192,6 +192,8 @@ def _ip_stub(sequence):
         def get(self, rid, kind=None):
             got = sequence[min(self.calls, len(sequence) - 1)]
             self.calls += 1
+            if isinstance(got, Exception):
+                raise got
             return got
     return Stub()
 
@@ -246,3 +248,39 @@ def test_an_unrequested_public_ip_that_appears_is_still_a_deviation(monkeypatch)
     s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": False})
     out = _post_check(_ip_stub([_srv("running", True)]), s, "i-1")
     assert any(d.startswith("public_ip_on") for d in out)
+
+
+def test_a_failed_reread_is_not_reported_as_a_missing_ip_and_is_retried_within_the_wait(monkeypatch):
+    """#133 자동 리뷰: 다시 읽다가 일시 오류가 나면 직전(`pending`·IP 없음) 값으로 「IP가 안 붙었다」고 판정하던 결함. 이제는 남은 횟수 안에서 다시 시도하고,
+    그 사이 `running`·IP가 보이면 정상이다."""
+    from server_guard import provision
+    sleeps: list[float] = []
+    monkeypatch.setattr(provision, "_sleep", lambda s: sleeps.append(s))
+    stub = _ip_stub([_srv("pending", False), RuntimeError("Throttling"), _srv("running", True)])
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    out = _post_check(stub, s, "i-1")
+    assert not any(d.startswith(("public_ip_missing", "post_check_unavailable")) for d in out), out
+    assert len(sleeps) == 2 and stub.calls == 3
+
+
+def test_a_reread_that_keeps_failing_is_unavailable_not_a_missing_ip(monkeypatch):
+    """끝내 최신 상태를 읽지 못하면 「읽지 못함」(`post_check_unavailable:instance.public_ip`)이다 — 낡은 값으로 `public_ip_missing`이라고 잘못 말하지 않는다. 대기는 유한하다."""
+    from server_guard import provision
+    sleeps: list[float] = []
+    monkeypatch.setattr(provision, "_sleep", lambda s: sleeps.append(s))
+    stub = _ip_stub([_srv("pending", False), RuntimeError("Throttling")])
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    out = _post_check(stub, s, "i-1")
+    assert any(d.startswith("post_check_unavailable:instance.public_ip") for d in out), out
+    assert not any(d.startswith("public_ip_missing") for d in out), out
+    assert 1 <= len(sleeps) <= 24 and sum(sleeps) <= 150
+
+
+def test_a_reread_error_after_a_fresh_pending_read_still_ends_as_missing_only_if_the_last_read_was_fresh(monkeypatch):
+    """마지막으로 성공한 읽기가 최신(`pending`·IP 없음이 계속)이고 시간만 다 지났다면 기존처럼 이탈이다 — 오류가 끼었다 해도 마지막 읽기가 성공이면 판정한다."""
+    from server_guard import provision
+    monkeypatch.setattr(provision, "_sleep", lambda s: None)
+    stub = _ip_stub([_srv("pending", False)] * 4 + [RuntimeError("x")] + [_srv("pending", False)] * 20)
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    out = _post_check(stub, s, "i-1")
+    assert any(d.startswith("public_ip_missing") for d in out), out

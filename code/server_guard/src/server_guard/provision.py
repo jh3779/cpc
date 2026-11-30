@@ -1092,21 +1092,25 @@ _IP_WAIT_TRIES = 12                                  # 공인 IP를 기다리는
 _IP_WAIT_POLL = 5.0
 
 
-def _await_public_ip(cloud: Any, spec: ResourceSpec, new_id: str, res: Any) -> Any:
+def _await_public_ip(cloud: Any, spec: ResourceSpec, new_id: str, res: Any) -> tuple[Any, bool]:
     """공인 IP를 요청한 서버가 아직 `pending`이면 `running`이 될 때까지 짧게 기다리며 다시 읽는다 — AWS는 `pending` 동안 공인 IP를 아직 안 보여 주는 경우가 있다.
     2026-11-30 22:20 KST 실제 AWS 첫 C4 실행에서 만든 지 0.3초 뒤에 읽어 `public_ip_missing`으로 보류됐다(모의 환경은 즉시 보여 줘서 못 잡았다).
-    **기다리는 것은 상태가 `pending`일 때뿐**이다 — `running`인데 IP가 없으면 기다리지 않고 바로 이탈이다. 끝내 안 보이면(약 60초) 마지막으로 읽은 값을 그대로 돌려줘 이탈로 남는다."""
+    **기다리는 것은 상태가 `pending`일 때뿐**이다 — `running`인데 IP가 없으면 기다리지 않고 바로 이탈이다. 끝내 안 보이면(약 60초) 마지막으로 읽은 값을 그대로 돌려줘 이탈로 남는다.
+    **다시 읽다가 오류가 나면**(요청 제한·연결 실패 등, #133 자동 리뷰) 직전 값은 낡았으므로 이탈로 판정하지 않고 남은 횟수 안에서 다시 시도한다.
+    돌려주는 값 = (마지막으로 읽은 자원, **최신 상태를 읽었는가**). 끝내 최신 상태를 읽지 못했으면 False — 호출하는 쪽이 「IP 누락」이 아니라 「읽지 못함」으로 기록한다."""
     if spec.kind != "instance" or not spec.params.get("public_ip"):
-        return res
+        return res, True
+    fresh = True                                                           # 지금 `res`가 마지막 읽기의 결과인가(다시 읽다 실패했으면 False — 낡은 값)
     for _ in range(_IP_WAIT_TRIES):
-        if getattr(res, "public_ip", None) is not False or getattr(res, "state", None) != "pending":
-            return res
+        if fresh and (getattr(res, "public_ip", None) is not False or getattr(res, "state", None) != "pending"):
+            return res, True
         _sleep(_IP_WAIT_POLL)
         try:
             res = cloud.get(new_id, kind=spec.kind)
+            fresh = True
         except Exception:
-            return res                                                     # 다시 못 읽으면 직전 값으로 판정한다(이탈 또는 확인 불가)
-    return res
+            fresh = False
+    return res, fresh
 
 
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
@@ -1117,7 +1121,7 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
         res = cloud.get(new_id, kind=spec.kind)                       # 이미 아는 종류를 힌트로 넘겨, 무관한 종류(예: DB)까지 조회해 깨지지 않게 한다(#58 리뷰 R01)
     except Exception:
         return [f"post_check_unavailable:{new_id}"]
-    res = _await_public_ip(cloud, spec, new_id, res)
+    res, ip_fresh = _await_public_ip(cloud, spec, new_id, res)
     out: list[str] = []
     for attr, want in expected.items():                                  # 새 종류: 속성이 없거나 값이 다르면 이탈(없는 속성을 정상으로 보지 않는다)
         if not hasattr(res, attr) or (attr in _NONE_IS_UNKNOWN and getattr(res, attr) is None):          # 값이 None인 것이 '읽지 못함'을 뜻하는 속성은 확인 불가로 본다(다른 속성의 None은 값 불일치)
@@ -1145,8 +1149,8 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     if spec.kind != "instance":
         return out
     ip = getattr(res, "public_ip", None)
-    if ip is None:
-        out.append(f"post_check_unavailable:instance.public_ip:{new_id}")             # 공인 IP 여부를 읽지 못했다 — 정상으로 보지 않는다
+    if ip is None or not ip_fresh:
+        out.append(f"post_check_unavailable:instance.public_ip:{new_id}")             # 공인 IP 여부를 읽지 못했다(또는 최신 상태를 끝내 못 읽었다) — 정상으로도, 「IP 누락」으로도 보지 않는다
     elif ip is True and not spec.params.get("public_ip"):
         out.append(f"public_ip_on:{new_id}")
     elif ip is False and spec.params.get("public_ip"):
