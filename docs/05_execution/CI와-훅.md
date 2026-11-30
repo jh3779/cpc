@@ -24,7 +24,7 @@ PR을 올리면 1~2분 안에 **검사 두 개**가 돕니다: **`checks`**(문�
 | 필수 문서 | 꼭 있어야 하는 문서(PLAN·README·협업 규칙 등)가 **빠지지 않았는지** | 노란 **경고만**(반영 가능) | 참고 |
 | 이름 규칙 | **작업 칸 이름**과 **PR 제목**이 규칙(`종류/…`, `[종류] 요약`)을 따르는지 | 노란 **경고만**(반영 가능) | 참고 |
 
-> 승인이 있어도(필수 1명, D-019) **`checks`가 ✅여야만**(`checks`와 `pytest` **둘 다 ✅여야만**, D-017 — 2026-11-25(수) 21:06 적용) 반영됩니다(필수 두 단계 중 하나라도 실패하면 ❌). 그래서 "비밀번호가 든 수정"이 실수로 원본에 들어갈 일이 없습니다(**단, 소유자가 관리자 병합으로 우회하면 이 검사도 함께 건너뛰므로**, 우회 전에 `checks`·`pytest`의 ✅를 직접 확인합니다). 참고 단계의 **노란 경고**는 PR의 `Summary` 화면(`Annotations`)에서 볼 수 있고 반영을 막지 않습니다.
+> 승인이 있어도(승인은 필수가 아님 — D-054로 0명, 이전 D-019는 1명) **`checks`가 ✅여야만**(`checks`와 `pytest` **둘 다 ✅여야만**, D-017 — 2026-11-25(수) 21:06 적용) 반영됩니다(필수 두 단계 중 하나라도 실패하면 ❌). 그래서 "비밀번호가 든 수정"이 실수로 원본에 들어갈 일이 없습니다(**단, 소유자가 관리자 병합으로 우회하면 이 검사도 함께 건너뛰므로**, 우회 전에 `checks`·`pytest`의 ✅를 직접 확인합니다). 참고 단계의 **노란 경고**는 PR의 `Summary` 화면(`Annotations`)에서 볼 수 있고 반영을 막지 않습니다.
 
 ### ❌ 빨간 X가 떴을 때 (증상 → 해결)
 PR 아래 `checks` 오른쪽 **`Details`** 를 눌러 **빨간 X가 붙은 단계**의 로그 끝을 보세요.
@@ -98,7 +98,7 @@ bash scripts/local_ci.sh --docs-only  # 문서만 바꿨을 때(빠름)
 
 **소유자 전용: 필수 검사 임시 해제와 복구** (보호 규칙 변경은 소유자만. 해제 전 설정은 기록해 둡니다. 결정·범위·복구 책임: [결정 기록 D-022](../01_canonical/결정-기록.md))
 ```bash
-# 임시 해제 — 필수 검사 두 개만 빼고(승인 1명·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
+# 임시 해제 — 필수 검사 두 개만 빼고(승인 0명(D-054)·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
 gh api repos/jh3779/server-guard/branches/main/protection > ~/protection-backup.json   # 해제 전 설정 보관
 gh api -X DELETE repos/jh3779/server-guard/branches/main/protection/required_status_checks
 gh workflow disable ci && gh workflow disable code-tests
@@ -106,11 +106,11 @@ gh workflow disable ci && gh workflow disable code-tests
 gh workflow enable ci && gh workflow enable code-tests
 gh api -X PUT repos/jh3779/server-guard/branches/main/protection --input - <<'JSON'
 {"required_status_checks":{"strict":false,"contexts":["checks","pytest"]},"enforce_admins":false,
- "required_pull_request_reviews":{"required_approving_review_count":1,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
+ "required_pull_request_reviews":{"required_approving_review_count":0,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
  "restrictions":null,"required_linear_history":true,"required_conversation_resolution":true,"allow_force_pushes":false,"allow_deletions":false}
 JSON
 ```
-- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 그대로 옮긴 것입니다. 복구 뒤 `gh api repos/jh3779/server-guard/branches/main/protection`으로 같은지 확인하세요.
+- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명 → **복구 값은 2026-11-30(월) D-054의 0명**, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 옮긴 것이며 **승인 수만 현재 값(0명)으로 바꿨습니다**(1로 두면 복구하면서 D-054가 되돌려집니다). 복구 뒤 `gh api repos/jh3779/server-guard/branches/main/protection`으로 같은지 확인하세요.
 
 ## 3. 릴리스(발표용 스냅샷 남기기)
 이 저장소의 "완성품"은 **기획서와 근거 문서 묶음**입니다. 발표 직전에 **그 순간의 모습을 도장 찍어 보관**합니다.
