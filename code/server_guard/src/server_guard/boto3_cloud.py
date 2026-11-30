@@ -576,6 +576,16 @@ class Boto3Cloud:
         self.iam.delete_instance_profile(InstanceProfileName=resource_id)
 
     def _delete_role(self, resource_id: str) -> None:
+        # 프로파일이 아직 이 역할을 담고 있으면 **정책을 떼기 전에** 거부한다 — 먼저 떼고 `DeleteConflict`가 나면 역할이 SSM 정책 없이 남는다(자동 리뷰 #125).
+        # `iam:ListInstanceProfilesForRole`은 시작용 정책 v03이 이미 허용한다(`ReadInventoryAndRecheck`). 읽을 권한이 없으면 확인하지 못한 채 기존 순서로 간다.
+        try:
+            held = self.iam.list_instance_profiles_for_role(RoleName=resource_id).get("InstanceProfiles", [])
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") not in _DENIED:
+                raise
+            held = []
+        if held:
+            raise ResourceInUse(resource_id)
         for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
             self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
         self.iam.delete_role(RoleName=resource_id)

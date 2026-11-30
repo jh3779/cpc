@@ -140,7 +140,21 @@ def test_a_role_still_held_by_a_profile_cannot_be_deleted_until_the_profile_is_g
     with pytest.raises(ResourceInUse):
         cloud.delete(role, kind="role")
     assert cloud.get(prof, kind="instance_profile").role == ROLE and cloud.get(role).id == ROLE       # 거부됐으면 둘 다 그대로
+    assert cloud.get(role).managed_policy_arns == [SSM_POLICY_ARN]                                    # 정책도 그대로(거부 전에 SSM 정책을 떼면 역할이 망가진다, 자동 리뷰 #125 2차)
     cloud.delete(prof, kind="instance_profile")
+    cloud.delete(role, kind="role")
+    with pytest.raises(NotFound):
+        cloud.get(role)
+
+
+@pytest.mark.parametrize("cloud", ["moto"], indirect=True)                           # L1(어댑터) 전용 — L0는 이 호출이 없다
+def test_l1_role_deletion_still_proceeds_when_the_profile_lookup_is_not_permitted(cloud, monkeypatch):
+    """`iam:ListInstanceProfilesForRole`을 읽을 권한이 없으면 확인하지 못한 채 기존 순서(정책 떼기 → 삭제)로 간다(시작용 v03은 이 읽기를 허용하므로 실제로는 드문 경우)."""
+    role = cloud.create(spec("role", ROLE, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN]))
+
+    def denied(**kw):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "ListInstanceProfilesForRole")
+    monkeypatch.setattr(cloud.iam, "list_instance_profiles_for_role", denied)
     cloud.delete(role, kind="role")
     with pytest.raises(NotFound):
         cloud.get(role)
