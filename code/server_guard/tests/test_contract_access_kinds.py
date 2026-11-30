@@ -20,7 +20,7 @@ from server_guard.boto3_cloud import Boto3Cloud
 from server_guard.clock import SimClock
 from server_guard.fake_cloud import FakeCloud
 from server_guard.model import ResourceSpec
-from server_guard.port import AlreadyExists, NotFound, NotSupported, ResourceInUse
+from server_guard.port import AccessDenied, AlreadyExists, NotFound, NotSupported, ResourceInUse
 from server_guard.provision import SSM_POLICY_ARN
 from test_boto3_access_resources import IamWithManagedPolicies, _deploy, sg_name  # noqa: F401  (moto가 못 하는 관리형 정책 연결 대역·배포 도우미를 그대로 쓴다)
 
@@ -148,16 +148,19 @@ def test_a_role_still_held_by_a_profile_cannot_be_deleted_until_the_profile_is_g
 
 
 @pytest.mark.parametrize("cloud", ["moto"], indirect=True)                           # L1(어댑터) 전용 — L0는 이 호출이 없다
-def test_l1_role_deletion_still_proceeds_when_the_profile_lookup_is_not_permitted(cloud, monkeypatch):
-    """`iam:ListInstanceProfilesForRole`을 읽을 권한이 없으면 확인하지 못한 채 기존 순서(정책 떼기 → 삭제)로 간다(시작용 v03은 이 읽기를 허용하므로 실제로는 드문 경우)."""
+def test_l1_role_deletion_stops_without_touching_anything_when_the_profile_lookup_is_not_permitted(cloud, monkeypatch):
+    """`iam:ListInstanceProfilesForRole`을 읽을 권한이 없으면 프로파일이 담고 있는지 알 수 없으므로 **정책을 떼기 전에** `AccessDenied`로 멈춘다 —
+    모른 채 진행하면 `DeleteConflict` 거부 뒤에도 역할이 SSM 정책을 잃는다(자동 리뷰 #125 3차). 시작용 v03은 이 읽기를 허용하므로 실제로는 드문 경우다."""
     role = cloud.create(spec("role", ROLE, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN]))
+    prof = cloud.create(spec("instance_profile", PROFILE, role=ROLE))
 
     def denied(**kw):
         raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "ListInstanceProfilesForRole")
     monkeypatch.setattr(cloud.iam, "list_instance_profiles_for_role", denied)
-    cloud.delete(role, kind="role")
-    with pytest.raises(NotFound):
-        cloud.get(role)
+    with pytest.raises(AccessDenied):
+        cloud.delete(role, kind="role")
+    assert cloud.get(role).managed_policy_arns == [SSM_POLICY_ARN]                                   # 정책이 그대로
+    assert cloud.get(prof, kind="instance_profile").role == ROLE                                      # 프로파일도 그대로
 
 
 def test_a_refused_instance_creation_leaves_no_data_volume_behind(cloud):
