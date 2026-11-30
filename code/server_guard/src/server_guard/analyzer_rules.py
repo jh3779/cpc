@@ -38,6 +38,9 @@ _DB_ENGINE_MARKERS = {
 _NOSQL_MARKERS = ("pymongo", "redis", "mongoose")
 # Node 전용 DB 드라이버(package.json에서만 본다). **위 `_DB_ENGINE_MARKERS`는 ①-B 검증기(analyzer.py)가 공유하므로 건드리지 않는다** — requirements.txt의 `pg`를 Postgres로 추측하지 않기 위해서이기도 하다.
 _NODE_ONLY_DB_MARKERS = {"postgres": ("pg", "pg-promise")}
+# Node 람다: 웹 신호가 없을 때 이 파일 이름들에서 핸들러 내보내기를 본다. 줄 맨 앞(공백만 허용)에서 시작해야 하므로 주석·문자열 속 문구는 맞지 않는다. `handlerFoo` 같은 이름은 `\b`로 거른다.
+_NODE_FUNCTION_FILES = ("index.js", "index.mjs", "handler.js", "handler.mjs")
+_NODE_HANDLER_EXPORT = re.compile(r"^[ \t]*(?:exports\.handler|module\.exports\.handler|export[ \t]+(?:const|async[ \t]+function|function)[ \t]+handler)\b[^\n]*", re.MULTILINE)
 _SERVERLESS_RUNTIME = re.compile(r"^[ \t]*runtime:[ \t]*([^\s#]+)[^\n]*", re.MULTILINE)      # 주석(`# runtime:`)은 줄 맨 앞이 `#`이라 맞지 않는다
 
 
@@ -205,9 +208,28 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.evidence.append(Evidence("kind", _rel(root, web_entry), web_entry.name))
         return
 
+    node_fn = _find_node_handler_file(root, by_name)                # 함수 파일도 웹 진입점도 없을 때만 Node 람다를 본다(웹 신호가 있으면 위에서 이미 끝났다)
+    if node_fn is not None:
+        path, line = node_fn
+        profile.kind, profile.runtime, profile.entry = "function", "node", _rel(root, path)
+        profile.evidence.append(Evidence("kind", _rel(root, path), line))
+        return
+
     names = set(by_name)
     if names and all(n.endswith(_STATIC_EXT) or n == "favicon.ico" for n in names):
         profile.kind = "static_site"
+
+
+def _find_node_handler_file(root: Path, by_name: dict[str, Path]) -> tuple[Path, str] | None:
+    """`index.js`·`index.mjs`·`handler.js`·`handler.mjs` 중 핸들러를 내보내는 첫 파일과 그 줄. 없으면 None(추측하지 않는다)."""
+    for name in _NODE_FUNCTION_FILES:
+        path = by_name.get(name)
+        if path is None:
+            continue
+        match = _NODE_HANDLER_EXPORT.search(_read_text(path, root))
+        if match:
+            return path, match.group(0).strip()
+    return None
 
 
 def _serverless_runtime(text: str) -> tuple[str, str]:

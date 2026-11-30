@@ -15,3 +15,5 @@
 
 한계: 합성 샘플 7개라 일반 프로젝트의 결과로 읽을 수 없고, 개선 대상 4개는 고친 규칙과 같은 계열(Node·serverless)이다. 정답은 작성자(에이전트) 초안이며 팀 확정 전이다(⬜).
 재현: `python3 scripts/report_rule_improvement.py` (code/server_guard 안에서) — 개선 전 커밋에서 돌리면 기준선, 개선 뒤 커밋에서 돌리면 개선 결과가 나온다.
+
+사후 발견(2026-11-30(월) 밤, 정답은 바꾸지 않음): `holdout-web-and-handler-export`의 웹 진입점이 `server.js`인데 이 파일은 Node 람다 후보 파일 목록(`index.js`·`index.mjs`·`handler.js`·`handler.mjs`)에 없어서, **이 모호 대조군은 우리가 보호하려던 분기를 지나지 않는 약한 대조군**이다. 같은 경우를 `index.js`로 바꾼 단위 시험(`tests/test_analyzer_rules_node.py`)으로 보강했다.
