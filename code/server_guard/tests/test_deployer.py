@@ -99,7 +99,11 @@ class DesignCloud:
             if self.lose_response_on == len(self.create_calls):
                 raise CloudTimeout("응답 유실")
             return rid
-        rid = self.base.create(spec)
+        if spec.kind == "instance":                                          # 이 대역은 접속 자원을 자기 저장소에 두므로, 모의 환경(L0)에는 그 이름을 넘기지 않는다(L0가 보안 그룹 이름·프로파일을 직접 확인하게 된 뒤에도 이 시험의 대상은 그대로다)
+            base_spec = ResourceSpec(spec.kind, spec.name, spec.tags, {k: v for k, v in spec.params.items() if k not in ("security_group", "instance_profile")})
+        else:
+            base_spec = spec
+        rid = self.base.create(base_spec)
         if spec.kind == "instance":
             self.attach[rid] = {"instance_profile": spec.params.get("instance_profile"),
                                 "security_group_names": [spec.params["security_group"]] if spec.params.get("security_group") else None}

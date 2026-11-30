@@ -7,10 +7,15 @@ from typing import Any, Iterable
 
 from .clock import SimClock
 from .model import (
-    DbInstance, DbSnapshot, Event, Function, Instance, LogGroup, Resource, ResourceSpec, RestoreCheck, Role, Snapshot,
-    Volume,
+    DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, Resource, ResourceSpec, RestoreCheck, Role,
+    SecurityGroup, Snapshot, Volume,
 )
 from .port import AlreadyExists, NotFound, NotSupported, ResourceInUse
+
+
+# L1(Boto3Cloud._ON_REQUEST_ONLY)와 같은 이유로 접속용 종류는 기본 전체 조회에서 뺀다 — 요청했을 때만 보인다.
+# (`function`은 L0가 기존부터 기본 조회에 넣어 왔고 L1은 뺀다 — 이번 범위가 아니라 그대로 둔다.)
+_ACCESS_KINDS = frozenset({"security_group", "instance_profile"})
 
 
 class FakeCloud:
@@ -27,6 +32,7 @@ class FakeCloud:
         self._events: list[Event] = []
         self._tasks: dict[str, tuple[str, datetime]] = {}  # task_id -> (snapshot_id, ready_at)
         self._counters: dict[str, int] = {}
+        self._sg_names: dict[str, str] = {}   # 보안 그룹 이름 -> ID (L1이 describe_security_groups의 group-name 필터로 찾는 것에 해당)
 
     # ---- 내부 도우미 ----
     def _new_id(self, prefix: str) -> str:
@@ -186,7 +192,8 @@ class FakeCloud:
     # ---- CloudPort ----
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
         wanted = set(kinds) if kinds is not None else None
-        return [copy.deepcopy(r) for r in self._resources.values() if wanted is None or r.kind in wanted]
+        return [copy.deepcopy(r) for r in self._resources.values()
+                if (wanted is None and r.kind not in _ACCESS_KINDS) or (wanted is not None and r.kind in wanted)]
 
     def get(self, resource_id: str, kind: str | None = None) -> Resource:
         """`kind`는 L1(Boto3Cloud)에서만 쓰는 조회 범위 힌트다 — L0는 ID 하나짜리 dict라 종류가 겹칠 수 없어 그냥 받고 무시한다."""
@@ -319,6 +326,10 @@ class FakeCloud:
         res = self._must(resource_id)
         if isinstance(res, Volume) and res.state == "in-use":
             raise ResourceInUse(resource_id)
+        if isinstance(res, SecurityGroup):
+            if any(isinstance(r, Instance) and resource_id in r.security_group_ids for r in self._resources.values()):
+                raise ResourceInUse(resource_id)                   # 서버가 아직 쓰는 동안은 지울 수 없다(어댑터는 DependencyViolation → ResourceInUse로 옮긴다, 실제 AWS 동작은 ⬜)
+            self._sg_names = {n: i for n, i in self._sg_names.items() if i != resource_id}
         if isinstance(res, Instance):
             for vid in res.volume_ids:
                 vol = self._resources.get(vid)
@@ -331,7 +342,8 @@ class FakeCloud:
         del self._resources[resource_id]
         names = {"instance": "TerminateInstances", "volume": "DeleteVolume", "snapshot": "DeleteSnapshot",
                  "log_group": "DeleteLogGroup", "role": "DeleteRole", "db_instance": "DeleteDBInstance",
-                 "db_snapshot": "DeleteDBSnapshot"}
+                 "db_snapshot": "DeleteDBSnapshot", "security_group": "DeleteSecurityGroup",
+                 "instance_profile": "DeleteInstanceProfile"}
         self._event(names.get(res.kind, "Delete"), resource_id, "agent")
 
     def create(self, spec: ResourceSpec) -> str:
@@ -348,12 +360,23 @@ class FakeCloud:
             vids: list[str] = []
             if p.get("data_volume_gb"):
                 vids.append(self.create(ResourceSpec("volume", tags=spec.tags, params={"size_gb": p["data_volume_gb"]})))
+            sg, sg_names = p.get("security_group_id"), None
+            if not sg and p.get("security_group"):                # 계획 안의 보안 그룹 **이름** → 이번에 만든 ID(실제 어댑터와 같이, 없으면 추측하지 않고 NotFound)
+                sg = self._sg_names.get(p["security_group"])
+                if sg is None:
+                    raise NotFound(f"security_group:{p['security_group']}")
+                sg_names = [p["security_group"]]
+            elif sg:
+                sg_names = [n for n, i in self._sg_names.items() if i == sg] or None   # ID만 받았으면 이름은 아는 만큼만(모르면 None=알 수 없음)
+            profile = p.get("instance_profile")
+            if profile and not isinstance(self._resources.get(profile), InstanceProfile):
+                raise NotFound(f"instance_profile:{profile}")      # 없는 프로파일을 붙이지 않는다(실제 어댑터의 run_instances도 거부한다)
             iid = self._new_id("i")
-            sg = p.get("security_group_id")
             self._resources[iid] = Instance(id=iid, tags=dict(spec.tags), created_at=now, created_by="agent",
                                             volume_ids=vids, instance_type=str(p.get("instance_type", "t3.micro")),
                                             public_ip=bool(p.get("public_ip", False)), image_id=str(p.get("image_id", "")),
-                                            security_group_ids=[sg] if sg else [], imds="required")      # 실제 어댑터는 항상 IMDSv2를 강제해 만든다(boto3_cloud.create)
+                                            security_group_ids=[sg] if sg else [], imds="required",      # 실제 어댑터는 항상 IMDSv2를 강제해 만든다(boto3_cloud.create)
+                                            instance_profile=profile or None, security_group_names=sg_names)
             for vid in vids:
                 vol = self._must(vid)
                 assert isinstance(vol, Volume)
@@ -370,7 +393,12 @@ class FakeCloud:
                                                       retention_days=p.get("retention_days"))
                 self._event("CreateLogGroup", spec.name, "agent")
             elif spec.kind == "role":
-                self._resources[spec.name] = Role(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent")
+                role = Role(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent")
+                if p.get("trust_service"):                         # 접속용 역할(L1과 같이 trust_service가 있을 때만): 신뢰 서비스 하나, 관리형 정책은 계획 그대로, 인라인 없음, 경계 없음
+                    arns = sorted(p.get("managed_policy_arns", []))
+                    role.trust_service, role.attached_policies, role.managed_policy_arns = p["trust_service"], list(arns), list(arns)
+                    role.inline_policies, role.permissions_boundary, role.trust_policy_clean = [], None, True
+                self._resources[spec.name] = role
                 self._event("CreateRole", spec.name, "agent")
             else:
                 self._resources[spec.name] = Function(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent",
@@ -378,6 +406,34 @@ class FakeCloud:
                                                       reserved_concurrency=p.get("reserved_concurrency"),
                                                       role_id=p.get("role"))
                 self._event("CreateFunction", spec.name, "agent")
+            return spec.name
+        if spec.kind == "security_group":
+            if not spec.name:
+                raise NotSupported("security_group에는 이름이 필요하다")
+            if spec.name.lower().startswith("sg-"):                # 실제 AWS가 예약한 접두어 — 어댑터(L1)와 같이 거부한다
+                raise NotSupported("보안 그룹 이름은 `sg-`로 시작할 수 없다(AWS 예약 접두어)")
+            if spec.name in self._sg_names:
+                raise AlreadyExists(spec.name)
+            sgid = f"sg-{self._counters.get('sgid', 0) + 1:08x}"      # 실제 ID 모양(sg-<16진 8자>)을 따른다
+            self._counters["sgid"] = self._counters.get("sgid", 0) + 1
+            ports = sorted({int(x) for x in p.get("egress_ports", [443])})   # 인바운드는 항상 0개(주어도 무시 — 어댑터와 같다), 아웃바운드는 지정한 tcp 포트만(기본 443)
+            self._resources[sgid] = SecurityGroup(id=sgid, tags=dict(spec.tags), created_at=now, created_by="agent",
+                                                  ingress=[], egress_ports=ports, vpc_id="vpc-fake")
+            self._sg_names[spec.name] = sgid
+            self._event("CreateSecurityGroup", sgid, "agent")
+            return sgid
+        if spec.kind == "instance_profile":
+            if not spec.name:
+                raise NotSupported("instance_profile에는 이름이 필요하다")
+            if not p.get("role"):
+                raise NotSupported("instance_profile에는 role이 필요하다")
+            if spec.name in self._resources:
+                raise AlreadyExists(spec.name)
+            if not isinstance(self._resources.get(p["role"]), Role):
+                raise NotFound(p["role"])                          # 없는 역할을 넣지 않는다 — 어댑터와 같이 반쯤 만든 프로파일도 남기지 않는다(등록 전에 확인)
+            self._resources[spec.name] = InstanceProfile(id=spec.name, tags=dict(spec.tags), created_at=now,
+                                                         created_by="agent", role=p["role"])
+            self._event("CreateInstanceProfile", spec.name, "agent")
             return spec.name
         if spec.kind == "db_instance":
             if not spec.name:
