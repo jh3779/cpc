@@ -31,8 +31,9 @@ GUIDE = "docs/05_execution/guides/시작-시험-실행-가이드-20261127.md"
 ROLE_NAME = "sg-start-test"                 # aws_session.APPROVED_START_ROLE_NAME과 같아야 한다(시험이 대조)
 BOUNDARY_NAME = "sg-start-boundary"         # 정책 v03이 이 이름의 경계만 허용한다
 INLINE_POLICY_NAME = "sg-start-v03"         # l2_start_policy_check.START_POLICY_NAME과 같아야 한다(시험이 대조)
-PRINCIPAL_PLACEHOLDER = "arn:aws:iam::<ACCT>:user/sg-tester"
-PRINCIPAL_SUB = "arn:aws:iam::${AWS::AccountId}:user/${TesterUserName}"
+TESTER_USER = "sg-tester"                   # 승인된 계약: 신뢰 정책 원본·가이드(MFA·프로파일)가 이 이름으로 고정이다 — **입력(매개변수)으로 받지 않는다**(자동 리뷰 #118 지적 1)
+PRINCIPAL_PLACEHOLDER = f"arn:aws:iam::<ACCT>:user/{TESTER_USER}"
+PRINCIPAL_SUB = f"arn:aws:iam::${{AWS::AccountId}}:user/{TESTER_USER}"
 CONTEXT = "com.aws.cloudformation.Context"
 
 
@@ -67,19 +68,12 @@ def build() -> dict[str, Any]:
             "must": [
                 "정책 본문 = 저장소 정책 JSON(생성기가 복사) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 --write",
                 "고정 이름(sg-start-test·sg-start-boundary·sg-start-v03)은 정책·코드가 참조 — 바꾸지 말 것(계정당 스택 1개)",
-                "테스터 사용자는 스택 생성 전에 이미 있어야 함(신뢰 정책이 사용자 ARN을 검사) — MFA 장치 등록은 사람이 한다",
+                "테스터 사용자 sg-tester는 승인된 계약으로 고정(입력으로 받지 않는다) — 스택 생성 전에 이미 있어야 함(신뢰 정책이 사용자 ARN을 검사), MFA 장치 등록은 사람이 한다",
+                "IAM 자원의 Description은 라틴 문자만(한글이면 스택 생성이 실패한다) — cfn-lint 시험이 잡는다",
             ],
             "ref": [GUIDE, f"docs/02_technical-design/policies/{TRUST_FILE}", f"docs/02_technical-design/policies/{INLINE_FILE}",
                     f"docs/02_technical-design/policies/{BOUNDARY_FILE}", "code/server_guard/scripts/build_cfn_start_template.py"],
         }},
-        "Parameters": {
-            "TesterUserName": {
-                "Type": "String",
-                "Default": "sg-tester",
-                "AllowedPattern": "[\\w+=,.@-]{1,64}",
-                "ConstraintDescription": "IAM 사용자 이름(영문·숫자·+=,.@_- , 최대 64자)",
-                "Description": "시작용 역할을 맡을 이미 있는 IAM 사용자 이름(MFA 장치 등록 완료). 가이드 2-3의 sg-tester",
-            }},
         "Resources": {
             "StartBoundaryPolicy": {
                 "Type": "AWS::IAM::ManagedPolicy",
@@ -89,7 +83,7 @@ def build() -> dict[str, Any]:
                 }},
                 "Properties": {
                     "ManagedPolicyName": BOUNDARY_NAME,
-                    "Description": "server-guard 시작용 접속 역할의 권한 경계(SSM 코어만)",
+                    "Description": "server-guard start access-role permissions boundary (SSM core only)",       # IAM은 라틴 문자만 받는다(한글이면 스택 생성 실패, cfn-lint E3031)
                     "PolicyDocument": boundary,
                 },
             },
@@ -105,7 +99,7 @@ def build() -> dict[str, Any]:
                 }},
                 "Properties": {
                     "RoleName": ROLE_NAME,
-                    "Description": "server-guard 시작용 역할(MFA 필수)",
+                    "Description": "server-guard start role (MFA required)",                               # IAM은 라틴 문자만 받는다(한글이면 스택 생성 실패, cfn-lint E3031)
                     "MaxSessionDuration": 3600,
                     "AssumeRolePolicyDocument": trust,
                     "Policies": [{"PolicyName": INLINE_POLICY_NAME, "PolicyDocument": inline}],
@@ -119,7 +113,7 @@ def build() -> dict[str, Any]:
                 }},
                 "Properties": {
                     "PolicyName": "sg-start-tester",
-                    "Users": [{"Ref": "TesterUserName"}],
+                    "Users": [TESTER_USER],
                     "PolicyDocument": {"Version": "2012-10-17", "Statement": [
                         {"Sid": "AssumeStartRole", "Effect": "Allow", "Action": "sts:AssumeRole", "Resource": role_arn},
                         {"Sid": "SimulateForPolicyCheck", "Effect": "Allow", "Action": "iam:SimulateCustomPolicy", "Resource": "*"},
