@@ -1,0 +1,7 @@
+service: my-py-fn
+provider:
+  name: aws
+  runtime: python3.12
+functions:
+  hello:
+    handler: app.handler

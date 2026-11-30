@@ -1,0 +1,17 @@
+# 보류 세트(holdout) — ①-A 규칙 분석기 개선의 전후 비교용
+
+**이 7개 샘플과 정답은 규칙 분석기(`analyzer_rules.py`)를 고치기 전에 만들고 고정했다**(2026-11-30(월) 밤, 개선 전 기준선 커밋). 정답은 코드를 보고 맞춘 것이 아니라 먼저 적었다.
+①-C 20개(`tests/data/projects/`)는 개선할 빈틈을 찾는 데 쓴 세트라 **조정에 사용한 세트**이고, 이 보류 세트는 **조정에 쓰지 않은** 세트다. 둘을 따로 보고한다.
+
+| 샘플 | 역할 | 보는 것 |
+|---|---|---|
+| holdout-express-mysql2 | 대조군(이미 맞음) | 개선 뒤에도 그대로 맞아야 한다(회귀 감시) |
+| holdout-express-pg-promise | 개선 대상 | `pg`가 아닌 다른 Postgres 드라이버(`pg-promise`) |
+| holdout-esm-lambda | 개선 대상 | ESM 문법 `export const handler` (`index.mjs`) |
+| holdout-node-lambda-handlerjs | 개선 대상 | 다른 파일 이름·내보내기 `module.exports.handler` (`handler.js`) |
+| holdout-serverless-python-yml | 개선 대상 | `serverless.yml`의 `runtime: python3.12` |
+| holdout-node-script-no-handler | 음성 대조군 | 핸들러가 없으면 함수로 **추측하지 않는다**(추측 채움 0건) |
+| holdout-web-and-handler-export | 모호 대조군 | 웹 신호가 있으면 함수로 바꾸지 않는다 |
+
+한계: 합성 샘플 7개라 일반 프로젝트의 결과로 읽을 수 없고, 개선 대상 4개는 고친 규칙과 같은 계열(Node·serverless)이다. 정답은 작성자(에이전트) 초안이며 팀 확정 전이다(⬜).
+재현: `python3 scripts/report_rule_improvement.py` (code/server_guard 안에서) — 개선 전 커밋에서 돌리면 기준선, 개선 뒤 커밋에서 돌리면 개선 결과가 나온다.
