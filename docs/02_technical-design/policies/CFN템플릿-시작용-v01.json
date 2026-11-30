@@ -695,18 +695,20 @@
       }
     },
     "TesterPermissions": {
-      "Type": "AWS::IAM::Policy",
+      "Type": "AWS::IAM::ManagedPolicy",
       "Metadata": {
         "com.aws.cloudformation.Context": {
-          "why": "테스터 사용자가 역할을 맡고 점검 CLI(정책 동일성·시뮬레이터)를 돌리는 데 필요한 권한(가이드 2-3)",
+          "why": "테스터 사용자가 역할을 맡고 점검 CLI(정책 동일성·시뮬레이터)를 돌리는 데 필요한 권한(가이드 2-3). 사용자에게 직접 붙이는 인라인 정책(AWS::IAM::Policy)이 아니라 관리형 정책으로 만든다 — 인라인은 같은 이름이 있으면 덮어쓰고 스택 삭제 때 지워진다(자동 리뷰 #118)",
           "must": [
             "쓰기 권한을 넣지 말 것(읽기·시뮬레이션·역할 맡기뿐)",
-            "iam:SimulateCustomPolicy만 Resource * — 자원 수준 제한이 불가능한 동작"
+            "iam:SimulateCustomPolicy만 Resource * — 자원 수준 제한이 불가능한 동작",
+            "AWS::IAM::Policy(인라인)로 되돌리지 말 것 — 기존 사용자 정책을 조용히 덮어쓸 수 있다(시험이 잡는다)"
           ]
         }
       },
       "Properties": {
-        "PolicyName": "sg-start-tester",
+        "ManagedPolicyName": "sg-start-tester",
+        "Description": "server-guard start tester permissions (assume role, read applied policy, simulate)",
         "Users": [
           "sg-tester"
         ],

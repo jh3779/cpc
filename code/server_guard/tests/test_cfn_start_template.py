@@ -114,7 +114,19 @@ def test_the_template_holds_no_account_number_or_placeholder_and_asks_for_no_sec
     assert "<ACCT>" not in body and not re.search(r"(?<!\d)\d{12}(?!\d)", body)               # 계정 번호는 스택이 채운다(AWS::AccountId)
     assert "Parameters" not in template                                                       # 입력을 받지 않는다 — 사용자 이름을 바꿔 승인 범위를 넓히는 길이 없다(자동 리뷰 #118 지적 1)
     assert set(template["Resources"]) == {"StartBoundaryPolicy", "StartRole", "TesterPermissions"}
-    assert {r["Type"] for r in template["Resources"].values()} == {"AWS::IAM::ManagedPolicy", "AWS::IAM::Role", "AWS::IAM::Policy"}   # IAM 외 자원(과금 대상)이 없다
+    assert {r["Type"] for r in template["Resources"].values()} == {"AWS::IAM::ManagedPolicy", "AWS::IAM::Role"}   # IAM 외 자원(과금 대상)이 없다
+
+
+def test_no_resource_can_silently_overwrite_an_existing_iam_policy(template):
+    # 자동 리뷰 #118(8bcf690) 필수 보완: 사용자에게 직접 붙이는 인라인 정책(AWS::IAM::Policy)은 PutUserPolicy로 만들어지며, 같은 이름이 이미 있으면 **덮어쓴다**
+    # (AWS API 문서: 만들거나 덮어쓴다). 스택을 지우면 그 이름의 정책이 사라져 사용자가 원래 권한을 잃을 수 있다.
+    # 그래서 이 스택은 이름이 겹치면 생성이 실패하는 자원(관리형 정책·역할)만 쓴다.
+    types = {rid: r["Type"] for rid, r in template["Resources"].items()}
+    assert types == {"StartBoundaryPolicy": "AWS::IAM::ManagedPolicy", "StartRole": "AWS::IAM::Role", "TesterPermissions": "AWS::IAM::ManagedPolicy"}, types
+    assert not {t for t in types.values() if t in {"AWS::IAM::Policy", "AWS::IAM::UserPolicy", "AWS::IAM::GroupPolicy"}}
+    name_key = {"StartBoundaryPolicy": "ManagedPolicyName", "StartRole": "RoleName", "TesterPermissions": "ManagedPolicyName"}
+    assert all(template["Resources"][rid]["Properties"].get(key) for rid, key in name_key.items())       # 충돌이 '실패'가 되는 지점은 고정 이름이다
+    assert template["Resources"]["TesterPermissions"]["Properties"]["ManagedPolicyName"] == "sg-start-tester"
 
 
 def test_the_generator_refuses_an_unexpected_placeholder_instead_of_guessing(gen, monkeypatch):

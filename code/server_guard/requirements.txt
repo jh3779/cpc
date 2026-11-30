@@ -3,7 +3,7 @@ moto[ec2,logs,iam,ssm,cloudwatch,rbin,rds]==5.2.5
 boto3==1.44.5
 pytest==9.2.0
 pytest-xdist==3.8.0      # 시험 병렬 실행(CI의 `-n auto`, 2026-11-26(목) 로컬 672건 통과 확인 ✅). 로컬에서는 `pytest -n auto`로 써도 되고 안 써도 된다
-cfn-lint==1.60.1         # CloudFormation 템플릿 오프라인 규칙 검사(`tests/test_cfn_start_template.py`, PR #118). 2026-11-30(월) 로컬 Python 3.15.2에서 설치·통과 확인 ✅(requires_python <3.16,>=3.11), CI 파이썬 3.12 설치는 아직 확인 못 함 ⬜. 기존 패키지(boto3·moto·pytest)는 바뀌지 않았다(dry-run 확인)
+cfn-lint==1.60.1         # CloudFormation 템플릿 오프라인 규칙 검사(`tests/test_cfn_start_template.py`, PR #118). 2026-11-30(월) Python 3.15.2와 3.11.15 두 곳에서 `requirements.txt` 전체 설치·`pip check`·전체 시험(1818 통과) 확인 ✅(cfn-lint `requires_python <3.16,>=3.11`의 양 끝), CI의 3.12는 직접 설치해 보지 못함 ⬜(두 끝 사이 버전). 기존 패키지(boto3·moto·pytest)는 바뀌지 않았다(dry-run 확인)
 
 # 선택: 아래가 없으면 해당 시험 4건이 '건너뜀'으로 처리된다. 설치·통과 재현은 아직 하지 않았다 ⬜
 # a2a-sdk   # a2a_service.py 주석 기준 1.3.0
