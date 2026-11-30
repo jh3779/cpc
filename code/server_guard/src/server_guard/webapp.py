@@ -3,6 +3,8 @@
 안전 경계(이 화면이 하지 않는 것):
 - **LLM을 부르지 않는다.** 분석은 규칙 분석기(①-A)뿐이고 비밀 파일(`.env` 등)은 열지 않는다. 설계서는 규칙으로 만든 제안이며 직접 고칠 수 있다(S0 3-1: 외부 API로는 합성 샘플만).
 - **실제 AWS를 부르지 않는다.** '모의 실행'은 moto(메모리 안의 가짜 AWS) 안에서만 돈다. 실제 적용은 소유자가 DEC-006 절차로 한다 — 이 화면은 거기에 연결돼 있지 않다.
+- **시작용 IAM 템플릿 화면(`/start-template`)은 템플릿을 만들어 보여 주고 내려받게 할 뿐이다.** AWS를 부르지 않고, 관리자 자격을 받지 않고, 스택을 대신 만들지 않는다(스택 생성의 승인 체크는 계정 관리자가 직접 한다).
+- **정리(모의) 결과 화면(`/cleanup`)은 읽기 전용이다.** 모의 환경에서 실제 정리 파이프라인을 돌린 결과를 보여 줄 뿐, 누르거나 보낼 곳이 없고 승인은 시연용 가짜 응답기가 대신한다(`cleanup_demo.py`).
 - **내 컴퓨터(127.0.0.1)에서만 열린다.** 자바스크립트·외부 자원 없음(CSP), 모든 값은 `html.escape`, POST는 CSRF 토큰·같은 출처·Host 검사를 통과해야 한다.
 
 실행: PYTHONPATH=src python -m server_guard.webapp [--port 8765]   (이어서 브라우저에서 출력된 주소를 연다)
@@ -12,6 +14,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import html
+import importlib.util
 import json
 import os
 import secrets
@@ -25,6 +28,7 @@ from typing import Any
 
 from .analyzer_rules import analyze_rules
 from .audit import AuditLog
+from .cleanup_demo import CleanupDemo, run_cleanup_demo
 from .clock import SimClock
 from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
 from .fake_cloud import FakeCloud
@@ -256,7 +260,9 @@ def render_page(state: State, token: str) -> str:
     out = [f"<!doctype html><html lang='ko'><head><meta charset='utf-8'><title>프로젝트 적용 화면</title><style>{CSS}</style></head><body>",
            "<h1>프로젝트 적용 화면 (server-guard)</h1>",
            "<div class='box'>이 화면은 <b>내 컴퓨터에서만</b> 열립니다. <b>LLM을 부르지 않고</b>, <b>실제 AWS를 건드리지 않습니다</b>. "
-           "'모의 실행'은 가짜 AWS(moto) 안에서만 돌아가며, 실제 적용은 소유자가 승인 절차(DEC-006)로 따로 합니다.</div>"]
+           "'모의 실행'은 가짜 AWS(moto) 안에서만 돌아가며, 실제 적용은 소유자가 승인 절차(DEC-006)로 따로 합니다.</div>",
+           "<p class='muted'>정리 흐름이 궁금하다면: <a href='/cleanup'>정리(모의) 결과 보기</a> — 가짜 AWS에서 실제 정리 파이프라인을 돌린 결과를 읽기만 합니다. "
+           "AWS 연결이 필요하다면: <a href='/start-template'>시작용 IAM 설정 템플릿</a> — 만들어 보여 주고 내려받게 할 뿐 AWS를 부르지 않습니다.</p>"]
     if state.message:
         out.append(f"<p class='bad'>{esc(state.message)}</p>")
     out.append("<h2>1. 프로젝트 폴더</h2>")
@@ -338,6 +344,122 @@ def _render_mock(m: MockResult) -> str:
         "<p class='muted'>가짜 환경에서의 결과입니다. 실제 AWS의 IAM 전파·SSM 연결 등은 이 결과로 알 수 없습니다.</p>")
 
 
+# ---------- 정리(모의) 결과 화면 — 읽기 전용 ----------
+ACTION_KO = {"stop": "중지", "delete": "삭제"}
+REASON_KO = {"idle": "12시간 넘게 활동이 없는 서버", "detached_volume_idle": "서버에 붙어 있지 않고 방치된 볼륨",
+             "function_gone_log_group_remains": "함수가 사라졌는데 남아 있는 로그 그룹"}
+CODE_KO = {"ok": "게이트 통과", "EXECUTED": "실행됨",
+           "log_data_needs_decision": "로그 그룹에 데이터가 있어 사람이 정해야 합니다 — 삭제하지 않았습니다",
+           "restore_failed": "복원 검사가 실패해 승인을 묻지 않고 거부했습니다 — 삭제하지 않았습니다"}
+
+
+def _outcome_ko(item: Any) -> str:
+    verb = ACTION_KO.get(item.action, item.action)
+    if item.outcome == "EXECUTED":
+        return f"{verb}됨"
+    return {"HELD": "보류(실행하지 않음)", "DENIED": "거부(실행하지 않음)"}.get(item.outcome, item.outcome)
+
+
+def _asked(demo: CleanupDemo, rid: str) -> tuple[bool, bool]:
+    ev = [e for e in demo.events if e.get("resource_id") == rid]
+    return any(e["event"] == "owner_asked" for e in ev), any(e["event"] == "approval_issued" for e in ev)
+
+
+def render_cleanup(ok: CleanupDemo, bad: CleanupDemo) -> str:
+    """읽기 전용 화면. 문장은 `Pipeline`이 모의 환경에서 낸 결과(`ok`: 정상, `bad`: 복원 검사가 실패하는 세계)에서만 나온다 — 누르거나 보낼 곳이 없다."""
+    out = [f"<!doctype html><html lang='ko'><head><meta charset='utf-8'><title>정리(모의) 결과</title><style>{CSS}</style></head><body>",
+           "<h1>정리(모의) 결과 (server-guard)</h1>",
+           "<div class='box'>모의 환경(가짜 AWS)에서 <b>실제 정리 파이프라인</b>을 돌린 결과를 보여 주는 <b>읽기 전용</b> 화면입니다. 실제 AWS를 건드리지 않고, "
+           "이 화면에서는 승인하거나 지울 수 없습니다. 승인은 <b>시연용 가짜 응답기</b>가 대신했을 뿐이며, 실제 승인은 승인 채널에서만 합니다.</div>"]
+    rows = "".join(f"<tr><td>{esc(i.label)}</td><td>{esc(ACTION_KO.get(i.action, i.action))}</td>"
+                   f"<td>{esc(REASON_KO.get(i.reason, i.reason))} <span class='muted'>(<code>{esc(i.reason)}</code>)</span></td></tr>" for i in ok.items)
+    out.append("<h2>1. 무엇을 판정했나</h2><table><tr><th>자원</th><th>제안</th><th>이유</th></tr>" + rows +
+               f"<tr><td>{esc('서버에 붙은 원본 볼륨')}</td><td>제안 없음</td><td>서버에 붙어 있어 정리 후보가 아닙니다</td></tr></table>")
+    out.append("<p class='muted'>방치 서버는 <b>삭제하지 않고 중지</b>합니다(되돌릴 수 있음). 규칙 제안자가 서버를 중지로만 제안합니다.</p>")
+    brows = "".join(f"<tr><td>{esc(i.label)}</td><td>{('<code>' + esc(i.backup_note) + '</code>') if i.backup_note else ('백업 없음 — 중지는 되돌릴 수 있습니다' if i.action == 'stop' else '검사 기록 없음')}</td></tr>"
+                    for i in ok.items)
+    out.append("<h2>2. 백업·복원 검사</h2><p class='muted'>삭제는 복원 검사가 통과한 최신 백업이 있을 때만 게이트를 지날 수 있습니다.</p>"
+               "<table><tr><th>자원</th><th>검사 결과</th></tr>" + brows + "</table>")
+    arows = ""
+    for i in ok.items:
+        asked, approved = _asked(ok, i.resource_id)
+        arows += f"<tr><td>{esc(i.label)}</td><td>{'물음' if asked else '묻지 않음'}</td><td>{'승인됨(시연용 가짜 응답)' if approved else '승인 없음'}</td></tr>"
+    out.append("<h2>3. 승인(모의)</h2><table><tr><th>자원</th><th>승인 요청</th><th>응답</th></tr>" + arows + "</table>")
+    orows = "".join(f"<tr><td>{esc(i.label)}</td><td><b>{esc(_outcome_ko(i))}</b></td>"
+                    f"<td>{esc(CODE_KO.get(i.code, i.code))} <span class='muted'>(<code>{esc(i.code)}</code>)</span></td></tr>" for i in ok.items)
+    out.append("<h2>4. 결과</h2><table><tr><th>자원</th><th>결과</th><th>설명</th></tr>" + orows + "</table>")
+    left = "".join(f"<li>{esc(k)} — {esc(v)}</li>" for k, v in ok.remaining.items()) or "<li>없음</li>"
+    out.append(f"<p>끝난 뒤 남은 자원(서버 상태: <b>{esc(ok.server_state)}</b>, 만들어진 백업: {ok.snapshots}개):</p><ul>{left}</ul>")
+    vol = next((i for i in bad.items if i.label == "서버에 안 붙은 방치 볼륨"), None)
+    if vol is not None:
+        asked, _ = _asked(bad, vol.resource_id)
+        out.append("<h2>5. 복원 검사가 실패하면</h2><p class='muted'>같은 파이프라인에서 방치 볼륨의 최신 스냅샷이 깨진 세계를 따로 돌렸습니다.</p>"
+                   f"<table><tr><th>자원</th><th>결과</th><th>승인 요청</th><th>설명</th></tr><tr><td>{esc(vol.label)}</td><td><b>{esc(_outcome_ko(vol))}</b></td>"
+                   f"<td>{'물음' if asked else '묻지 않음'}</td><td>{esc(CODE_KO.get(vol.code, vol.code))} <span class='muted'>(<code>{esc(vol.code)}</code>)</span></td></tr></table>"
+                   f"<p>이 볼륨은 {'남아 있습니다' if vol.label in bad.remaining else '지워졌습니다'}.</p>")
+    out.append("<h2>이 화면의 한계</h2><ul class='muted'><li>모의 환경(<code>FakeCloud</code>) 결과입니다. 실제 AWS의 스냅샷 소요 시간·복원 검사·삭제 게이트 동작은 이 결과로 알 수 없습니다.</li>"
+               "<li>승인은 시연용 가짜 응답기가 모두 승인한 것입니다. 사람이 승인하는 화면이 아닙니다.</li>"
+               "<li>Figma 화면설계(CPC) 시안과 같지 않습니다. 시안은 서버를 삭제하지만 실제 정리 규칙은 방치 서버를 <b>중지</b>합니다.</li></ul>")
+    out.append("<p><a href='/'>← 처음 화면</a></p></body></html>")
+    return "".join(out)
+
+
+# ---------- AWS 연결(시작) 화면: 시작용 IAM 권한 템플릿 — 읽기 전용 ----------
+REPO_ROOT = Path(__file__).resolve().parents[4]
+START_TEMPLATE_GENERATOR = REPO_ROOT / "code" / "server_guard" / "scripts" / "build_cfn_start_template.py"
+START_TEMPLATE_FILENAME = "sg-start-permissions-template.json"        # 헤더에 들어가므로 ASCII만
+START_STACK_NAME = "sg-start-permissions"                              # 가이드 2-0의 CLI 예와 같다
+START_REGION = "ap-southeast-2"                                        # D-059: 시작 시험의 승인 범위는 시드니 한 리전
+
+
+def generate_start_template() -> str:
+    """저장소의 생성기(`scripts/build_cfn_start_template.py`)가 정책 JSON 3개에서 **지금** 만든 템플릿(JSON 문자열). AWS를 부르지 않는다.
+    생성기를 못 찾거나 정책 파일이 어긋나면 예외가 난다(호출하는 쪽이 사유 종류만 보여 준다)."""
+    spec = importlib.util.spec_from_file_location("_sg_build_cfn_start_template", START_TEMPLATE_GENERATOR)
+    if spec is None or spec.loader is None:
+        raise FileNotFoundError("generator")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return str(mod.render())
+
+
+def render_start_template(template: dict[str, Any]) -> str:
+    """읽기 전용 화면. 자원·출력 목록은 템플릿에서 그대로 읽는다(글자를 미리 박아 두지 않는다)."""
+    res = template.get("Resources") or {}
+    only_iam = bool(res) and all(str(v.get("Type", "")).startswith("AWS::IAM::") for v in res.values())
+    rows = ""
+    for lid, v in res.items():
+        props = v.get("Properties") or {}
+        rows += (f"<tr><td><code>{esc(lid)}</code></td><td><code>{esc(v.get('Type'))}</code></td>"
+                 f"<td><code>{esc(props.get('RoleName') or props.get('ManagedPolicyName') or '')}</code></td><td>{esc(props.get('Description', ''))}</td></tr>")
+    outs = "".join(f"<tr><td><code>{esc(k)}</code></td><td>{esc((v or {}).get('Description', ''))}</td></tr>" for k, v in (template.get("Outputs") or {}).items())
+    cli = (f"aws cloudformation create-stack --stack-name {START_STACK_NAME} \\\n  --template-body file://{START_TEMPLATE_FILENAME} \\\n"
+           f"  --capabilities CAPABILITY_NAMED_IAM --region {START_REGION}")
+    out = [f"<!doctype html><html lang='ko'><head><meta charset='utf-8'><title>AWS 연결 — 시작용 IAM 템플릿</title><style>{CSS}</style></head><body>",
+           "<h1>AWS 연결 — 시작용 IAM 설정 템플릿 (server-guard)</h1>",
+           "<div class='box'>이 화면은 시작용 IAM 권한 템플릿을 <b>만들어 보여 주고 내려받게</b> 할 뿐입니다. <b>AWS를 부르지 않고, 관리자 자격을 받지 않으며, 스택을 대신 만들지 않습니다.</b> "
+           "스택 생성 화면의 <b>\"IAM 리소스를 만들 수 있음을 승인합니다\"</b> 체크는 계정 관리자가 직접 합니다. "
+           "<b>수동 절차(가이드 2-1~2-3)가 기본</b>이고 이 템플릿은 같은 결과를 만드는 선택 경로입니다(D-055).</div>",
+           "<h2>1. 이 템플릿이 만드는 것</h2><table><tr><th>논리 이름</th><th>종류</th><th>이름</th><th>설명</th></tr>" + rows + "</table>"]
+    out.append("<p>" + ("모두 IAM 자원입니다 — <b>과금 자원 없음</b>." if only_iam else "<span class='warn'>IAM이 아닌 자원이 들어 있습니다 — 내용을 확인하세요.</span>") + "</p>")
+    out.append("<h2>2. 먼저 있어야 하는 것</h2><ul>"
+               "<li><b>테스터 IAM 사용자 <code>sg-tester</code>가 먼저 있어야 합니다</b> — 신뢰 정책이 이 사용자 ARN을 검사하므로 없으면 스택이 실패합니다. 사용자 이름은 고정이며 입력이 없습니다.</li>"
+               "<li>IAM 리소스를 만들 수 있는 <b>계정 관리자 권한</b>(이 도구와 에이전트는 그 자격을 받지 않습니다).</li>"
+               "<li>같은 이름이 이미 있으면 스택이 실패합니다(이름 고정, 계정당 스택 1개). 가이드 2-1~2-3을 손으로 이미 했다면 이 템플릿을 쓰지 마세요.</li></ul>")
+    out.append("<h2>3. 빠르게 하는 방법</h2><ol>"
+               f"<li><a href='/start-template.json'>템플릿 내려받기</a> (<code>{esc(START_TEMPLATE_FILENAME)}</code>)</li>"
+               "<li>콘솔: CloudFormation → 스택 생성 → 새 리소스 사용 → <b>템플릿 파일 업로드</b>(입력할 매개변수 없음) → <b>\"IAM 리소스를 만들 수 있음을 승인합니다\"에 체크</b> → 스택 생성</li>"
+               f"<li>또는 명령(계정 관리자가 본인 자격으로 실행, 리전은 D-059의 시드니):<pre>{esc(cli)}</pre></li></ol>")
+    out.append("<h2>4. 끝난 뒤</h2><p>스택 출력 두 값을 로컬 설정에 넣습니다.</p><table><tr><th>출력</th><th>쓰는 곳</th></tr>" + outs + "</table>")
+    out.append("<h2>이 화면의 한계</h2><ul class='muted'>"
+               "<li>✅ 소유자 개인 계정(시드니)에서 이 템플릿으로 <b>실제 스택 생성에 성공</b>했습니다(2026-11-30 밤, 정책 검증 147/147·C4 2차 합격에 쓰임). ⬜ <code>validate-template</code>·<code>cfn-guard</code>는 따로 실행하지 않았고, 팀 계정에서의 생성은 확인하지 못했습니다.</li>"
+               "<li>⬜ 같은 이름이 이미 있을 때 실제로 생성이 거부되는지, <code>cfn-guard</code> 규칙 검사는 확인하지 못했습니다.</li>"
+               "<li><b>원클릭 링크는 없습니다</b> — 콘솔의 퀵 생성 링크는 템플릿이 S3에 있어야 하는데 그 위치가 아직 정해지지 않았습니다(소유자 결정).</li>"
+               "<li>정리용 역할(<code>sg-cleanup-test</code>)은 이 템플릿 범위 밖입니다.</li></ul>")
+    out.append("<p><a href='/'>← 처음 화면</a></p></body></html>")
+    return "".join(out)
+
+
 # ---------- 서버 ----------
 class WebApp:
     """상태(한 사람이 쓰는 로컬 화면이라 하나)와 동작. HTTP와 분리해 시험한다."""
@@ -396,10 +518,12 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
         def log_message(self, *args: Any) -> None:           # 요청 본문·경로를 기록하지 않는다
             return
 
-        def _send(self, status: int, body: str, ctype: str = "text/html; charset=utf-8") -> None:
+        def _send(self, status: int, body: str, ctype: str = "text/html; charset=utf-8", extra: dict[str, str] | None = None) -> None:
             data = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", ctype)
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -416,7 +540,19 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             if not self._host_ok():
                 return self._send(403, "허용하지 않는 Host입니다.", "text/plain; charset=utf-8")
-            if self.path.split("?")[0] != "/":
+            route = self.path.split("?")[0]
+            if route == "/cleanup":                                  # 읽기 전용: 상태를 바꾸지 않아 POST·토큰이 필요 없다(Host 검사는 위에서 이미 했다)
+                return self._send(200, render_cleanup(run_cleanup_demo(), run_cleanup_demo(corrupt_backup=True)))
+            if route in ("/start-template", "/start-template.json"):    # 읽기 전용: AWS를 부르지 않고 상태를 바꾸지 않는다(Host 검사는 위에서 이미 했다)
+                try:
+                    text = generate_start_template()
+                    template = json.loads(text)
+                except Exception as exc:                                 # 생성기·정책 파일이 어긋나면 종류만 말한다(경로·내용은 말하지 않는다)
+                    return self._send(500, f"템플릿을 만들지 못했습니다({type(exc).__name__}).", "text/plain; charset=utf-8")
+                if route == "/start-template.json":
+                    return self._send(200, text, "application/json; charset=utf-8", {"Content-Disposition": f'attachment; filename="{START_TEMPLATE_FILENAME}"'})
+                return self._send(200, render_start_template(template))
+            if route != "/":
                 return self._send(404, "없는 주소입니다.", "text/plain; charset=utf-8")
             with app.lock:
                 self._send(200, render_page(app.state, app.token))
