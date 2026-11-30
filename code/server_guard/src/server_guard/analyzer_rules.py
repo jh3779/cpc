@@ -44,6 +44,7 @@ _NODE_HANDLER_EXPORT = re.compile(r"^[ \t]*(?:exports\.handler|module\.exports\.
 _YAML_KEY = re.compile(r"^(?P<indent> *)(?P<key>[A-Za-z0-9_.\-]+):(?P<rest>.*)$")           # `키: 값` 줄(들여쓰기는 공백만 — YAML은 탭을 허용하지 않는다)
 # Node 웹 신호: 웹 진입 코드. 웹 프레임워크 의존성(express)은 `_detect_kind_and_runtime`에서 따로 본다.
 _NODE_WEB_ENTRY_CODE = re.compile(r"\.listen\(|createServer\(")
+_YAML_BLOCK_SCALAR = re.compile(r"^[|>][+-]?[0-9]?[+-]?$")                                      # 블록 문자열 표시: `|`·`>`·`|-`·`>-`·`|+`·`>2` …
 
 
 @dataclass(frozen=True)
@@ -184,8 +185,9 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     py_dep, py_entry = _find_first(by_name, _PY_DEP_FILES), _find_first(by_name, _ENTRY_FILES["python"])
     node_dep, node_entry = _find_first(by_name, _NODE_DEP_FILES), _find_first(by_name, _ENTRY_FILES["node"])
     web_entry = py_entry if (py_dep and py_entry) else (node_entry if (node_dep and node_entry) else None)
-    if web_entry is not None and web_entry == node_entry and not _has_node_web_signal(root, node_dep, node_entry) \
-            and _find_node_handler_file(root, by_name) is not None:
+    if web_entry is not None and web_entry == node_entry and _find_node_handler_file(root, by_name) is not None:
+        if _has_node_web_signal(root, node_dep, node_entry):
+            return              # 핸들러 내보내기와 웹 신호가 **함께** 있으면 함수인지 웹 서버인지 모른다 → unknown(함수 파일 + 웹 진입점 = 모호 규칙과 같다, 자동 리뷰 #135 2차)
         web_entry = None        # `package.json`+`index.js`만으로 웹 앱을 확정하지 않는다: 웹 신호 없이 핸들러를 내보내면 아래에서 Node 람다로 본다(자동 리뷰 #135)
 
     if fn_file and web_entry:
@@ -289,7 +291,12 @@ def _serverless_runtime(text: str) -> tuple[str, str]:
     값이 없거나 모르는 값이거나 서로 다른 런타임이 섞이면 unknown(추측하지 않는다). 지원하지 않는 구조(리스트 항목 등)는 읽지 않는다."""
     stack: list[tuple[int, str]] = []
     found: list[tuple[str, str]] = []
+    skip_indent: int | None = None                                    # 블록 문자열(`|`·`>`) 안의 들여쓴 줄은 값일 뿐 YAML 구조가 아니다
     for raw in text.splitlines():
+        if skip_indent is not None:
+            if not raw.strip() or len(raw) - len(raw.lstrip(" ")) > skip_indent:
+                continue
+            skip_indent = None
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
         m = _YAML_KEY.match(raw)
@@ -298,6 +305,9 @@ def _serverless_runtime(text: str) -> tuple[str, str]:
         indent, key, rest = len(m["indent"]), m["key"], m["rest"].split("#", 1)[0].strip()
         while stack and stack[-1][0] >= indent:
             stack.pop()
+        if rest and _YAML_BLOCK_SCALAR.match(rest):
+            skip_indent = indent
+            continue
         path = [k for _, k in stack]
         if key == "runtime" and rest and (path == ["provider"] or (len(path) == 2 and path[0] == "functions")):
             found.append((rest.strip("'\"").lower(), raw.strip()))

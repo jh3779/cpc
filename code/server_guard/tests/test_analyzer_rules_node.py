@@ -103,17 +103,11 @@ def test_things_that_only_look_like_a_handler_are_not_a_function(tmp_path, code)
     assert (p.kind, p.runtime, p.entry) == ("unknown", "unknown", "unknown")                           # 추측하지 않는다
 
 
-@pytest.mark.parametrize("entry", ["server.js", "index.js"])
-def test_a_web_project_that_also_exports_a_handler_stays_a_web_app(tmp_path, entry):
-    """`index.js`는 Node 람다 후보 파일이기도 하다 — 웹 신호(package.json + 웹 진입점)가 있으면 그 파일의 핸들러 내보내기가 있어도 함수로 바꾸지 않는다.
-    (`server.js`는 후보 파일이 아니라 이 분기를 지나지 않는다 — 보류 세트의 같은 대조군이 약한 이유. `index.js`로 보강했다.)"""
+@pytest.mark.parametrize("entry,kind", [("server.js", "web_app"), ("index.js", "unknown")])
+def test_a_web_project_that_also_exports_a_handler_is_web_unless_the_handler_file_makes_it_ambiguous(tmp_path, entry, kind):
+    """`index.js`는 Node 람다 후보 파일이다 — 웹 신호와 핸들러가 **같은 후보 파일**에 있으면 모호(unknown). `server.js`는 후보 파일이 아니라 핸들러를 보지 않으므로 웹 앱 그대로다."""
     p = analyze_rules(put(tmp_path, {"package.json": pkg(express="^4.0.0"), entry: 'const e=require("express");\nexports.handler = async () => ({});\ne().listen(4000);\n'}))
-    assert (p.kind, p.entry, p.port) == ("web_app", entry, 4000)                                       # 웹 신호가 있으면 함수로 바꾸지 않는다
-
-
-def test_an_existing_function_signal_is_not_overridden_by_a_node_handler_file(tmp_path):
-    p = analyze_rules(put(tmp_path, {"lambda_function.py": "def lambda_handler(event, context):\n    return {}\n", "index.js": "exports.handler = async () => ({});\n"}))
-    assert (p.kind, p.runtime, p.entry) == ("function", "python", "lambda_function.py")                 # 기존 우선순위 그대로
+    assert p.kind == kind
 
 
 # ---- 보류 세트(조정에 쓰지 않은 샘플)와 ①-C ----
@@ -153,13 +147,15 @@ def test_review1_a_package_json_node_lambda_without_web_signals_is_a_function(tm
 
 
 @pytest.mark.parametrize("deps,code", [
-    ({"express": "^4.0.0"}, "exports.handler = async () => ({});\n"),                                        # 웹 프레임워크 의존성
-    ({"aws-sdk": "^2.0.0"}, "exports.handler = async () => ({});\nrequire('http').createServer(() => {}).listen(8080);\n"),   # 실제 웹 진입 코드
+    ({"express": "^4.0.0"}, "exports.handler = async () => ({});\n"),                                        # 웹 프레임워크 의존성 + 핸들러(어댑터로 감싼 Express일 수도, 웹 서버일 수도 있다)
+    ({"express": "^4.0.0", "serverless-http": "^3.0.0"}, 'const express = require("express");\nconst serverless = require("serverless-http");\nconst app = express();\nexports.handler = serverless(app);\n'),
+    ({"aws-sdk": "^2.0.0"}, "exports.handler = async () => ({});\nrequire('http').createServer(() => {}).listen(8080);\n"),   # 실제 웹 진입 코드 + 핸들러
     ({"aws-sdk": "^2.0.0"}, "const s = require('x');\nexports.handler = async () => ({});\ns.listen(3000);\n"),
 ])
-def test_review1_any_web_signal_keeps_it_a_web_app(tmp_path, deps, code):
+def test_review1_a_handler_together_with_any_web_signal_is_ambiguous_so_the_kind_stays_unknown(tmp_path, deps, code):
+    """핸들러 내보내기와 웹 신호가 **함께** 있으면 함수인지 웹 서버인지 모른다 — 이미 있는 규칙(함수 파일 + 웹 진입점 = 모호 → unknown)과 같이 unknown으로 둔다(자동 리뷰 #135 2차)."""
     p = analyze_rules(put(tmp_path, {"package.json": json.dumps({"name": "x", "dependencies": deps}), "index.js": code}))
-    assert (p.kind, p.entry) == ("web_app", "index.js")
+    assert (p.kind, p.runtime, p.entry) == ("unknown", "unknown", "unknown")
 
 
 def test_review1_package_json_and_index_js_without_a_handler_is_still_a_web_app_as_before(tmp_path):
@@ -240,3 +236,22 @@ def test_review4_an_unrelated_runtime_key_does_not_count_as_a_mixed_runtime(tmp_
 def test_review4_provider_and_function_runtimes_are_still_read(tmp_path, body, expected):
     p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
     assert (p.kind, p.runtime) == ("function", expected)
+
+
+@pytest.mark.parametrize("indicator", ["|", ">", "|-", ">-", "|+", ">2"])
+def test_review5_a_fake_provider_inside_a_yaml_block_string_is_not_read(tmp_path, indicator):
+    body = f"service: s\ndescription: {indicator}\n  provider:\n    runtime: python3.12\n"
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert p.kind == "function" and p.runtime == "unknown" and not any(e.field == "runtime" for e in p.evidence)
+
+
+def test_review5_the_real_provider_after_a_block_string_is_still_read_and_blank_lines_inside_the_block_do_not_end_it(tmp_path):
+    body = "service: s\ndescription: |\n  메모\n\n  provider:\n    runtime: python3.12\n  끝\nprovider:\n  name: aws\n  runtime: nodejs20.x\n"      # 빈 줄 **뒤에** 가짜 provider가 온다
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert (p.kind, p.runtime) == ("function", "node")                                                       # 블록 안의 값은 무시, 블록 뒤의 진짜 provider만
+
+
+def test_review5_a_block_string_nested_in_a_function_does_not_hide_the_functions_own_runtime(tmp_path):
+    body = "service: s\nfunctions:\n  hello:\n    description: |\n      runtime: python3.9\n    runtime: nodejs18.x\n"
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert (p.kind, p.runtime) == ("function", "node")

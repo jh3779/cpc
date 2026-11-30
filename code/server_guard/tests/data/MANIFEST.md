@@ -18,12 +18,12 @@ S0(`docs/01_canonical/S0-시작-구현-인터페이스-성공기준-20261125.md`
 | 5 | `flask-nodb-wsgi` | web_app | `wsgi.py` 진입, 포트 불명 |
 | 6 | `express-mysql` | web_app | `server.js` + `app.listen(4000)` |
 | 7 | `express-mongo` | web_app | `mongoose` 의존성(nosql) |
-| 8 | `express-postgres-pg` | web_app | **알고 넣은 빈틈**: `pg` 드라이버는 현재 분석기가 postgres로 인식하지 못함 |
+| 8 | `express-postgres-pg` | web_app | **알고 넣은 빈틈**(고정 당시): `pg` 드라이버를 분석기가 postgres로 인식하지 못했다 — D-062 1단계로 해소, 지금은 회귀 fixture |
 | 9 | `lambda-basic` | function | `lambda_function.py` + `lambda_handler` |
 | 10 | `lambda-with-deps` | function | 함수인데 `requirements.txt`에 psycopg2(RDS 붙는 람다) |
 | 11 | `serverless-handler` | function | `handler.py` |
-| 12 | `serverless-yml-node` | function | **알고 넣은 빈틈**: `serverless.yml`의 `runtime: nodejs20.x`를 읽지 않아 runtime이 unknown으로 나옴 |
-| 13 | `node-lambda` | function | **알고 넣은 빈틈**: 함수 신호 목록이 `.py`/`.yml`만 가정해 node 람다(`index.js`)를 아예 인식하지 못함 |
+| 12 | `serverless-yml-node` | function | **알고 넣은 빈틈**(고정 당시): `serverless.yml`의 `runtime: nodejs20.x`를 읽지 않아 runtime이 unknown으로 나왔다 — D-062 2단계로 해소 |
+| 13 | `node-lambda` | function | **알고 넣은 빈틈**(고정 당시): 함수 신호 목록이 `.py`/`.yml`만 가정해 node 람다(`index.js`)를 아예 인식하지 못했다 — D-062 3단계로 해소 |
 | 14 | `static-plain-html` | static_site | html·css만 |
 | 15 | `static-with-favicon` | static_site | html·css + `favicon.ico` |
 | 16 | `static-many-pages` | static_site | html 여러 개 |
@@ -35,5 +35,6 @@ S0(`docs/01_canonical/S0-시작-구현-인터페이스-성공기준-20261125.md`
 DB 사용 샘플: 1·3·6·7·8·10번(6개, 결정 6의 "3개 이상" 충족).
 A2(모호·미지원 100% unknown) 대상: 17·18·19·20번.
 
-8·12·13번은 현재 `analyzer_rules.py`가 틀리게 답할 것을 알고도 넣은 샘플이다 — A1 실제 정확도를
-정직하게 재려고 의도적으로 포함했다(채점 결과가 틀리게 나오는 게 이 샘플들의 목적이다).
+8·12·13번은 **정답을 고정한 당시** `analyzer_rules.py`가 틀리게 답할 것을 알고도 넣은 샘플이다 — A1 실제 정확도를
+정직하게 재려고 의도적으로 포함했다(채점 결과가 틀리게 나오는 게 이 샘플들의 목적이었다).
+**2026-11-30(월) 밤 D-062의 규칙 개선으로 현재 분석기는 이 세 샘플을 맞힌다**(①-C 115/120 → 120/120) — 지금은 회귀 fixture이고, 개선 전 수치(95.8%)는 개선 전 커밋 `379663c`의 기록이다. 정답 파일은 바꾸지 않았다.
