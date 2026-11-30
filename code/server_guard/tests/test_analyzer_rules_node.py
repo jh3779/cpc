@@ -139,3 +139,104 @@ def test_every_holdout_sample_matches_its_pre_fixed_answer_and_nothing_is_guesse
             ok += _val(prof, f) == _exp(exp, f)
             guesses += _exp(exp, f) == "unknown" and _val(prof, f) != "unknown"
     assert len(_holdout()) == 7 and (ok, total) == (42, 42) and guesses == 0
+
+
+# ---- 자동 리뷰 대응(#135, 대상 8f46d43): 필수 보완 4건 ----
+WEB_FREE_DEPS = json.dumps({"name": "fn", "dependencies": {"aws-sdk": "^2.0.0"}})
+
+
+def test_review1_a_package_json_node_lambda_without_web_signals_is_a_function(tmp_path):
+    """의존성을 적은 `package.json`이 있어도 웹 신호(웹 프레임워크 의존성·`.listen(`·`createServer(`)가 없고 핸들러를 내보내면 함수다."""
+    p = analyze_rules(put(tmp_path, {"package.json": WEB_FREE_DEPS, "index.js": "exports.handler = async () => ({ statusCode: 200 });\n"}))
+    assert (p.kind, p.runtime, p.entry) == ("function", "node", "index.js")
+    assert any(e.field == "kind" and e.path == "index.js" for e in p.evidence)
+
+
+@pytest.mark.parametrize("deps,code", [
+    ({"express": "^4.0.0"}, "exports.handler = async () => ({});\n"),                                        # 웹 프레임워크 의존성
+    ({"aws-sdk": "^2.0.0"}, "exports.handler = async () => ({});\nrequire('http').createServer(() => {}).listen(8080);\n"),   # 실제 웹 진입 코드
+    ({"aws-sdk": "^2.0.0"}, "const s = require('x');\nexports.handler = async () => ({});\ns.listen(3000);\n"),
+])
+def test_review1_any_web_signal_keeps_it_a_web_app(tmp_path, deps, code):
+    p = analyze_rules(put(tmp_path, {"package.json": json.dumps({"name": "x", "dependencies": deps}), "index.js": code}))
+    assert (p.kind, p.entry) == ("web_app", "index.js")
+
+
+def test_review1_package_json_and_index_js_without_a_handler_is_still_a_web_app_as_before(tmp_path):
+    """핸들러도 웹 신호도 없으면 기존 동작(웹 앱)을 그대로 둔다 — 이번 개선의 범위는 핸들러를 내보내는 경우뿐이다."""
+    p = analyze_rules(put(tmp_path, {"package.json": WEB_FREE_DEPS, "index.js": "console.log('hello');\n"}))
+    assert (p.kind, p.entry) == ("web_app", "index.js")
+
+
+def test_review1_package_json_with_a_handler_in_a_non_entry_file_is_a_function(tmp_path):
+    p = analyze_rules(put(tmp_path, {"package.json": WEB_FREE_DEPS, "handler.js": "module.exports.handler = async () => ({});\n"}))
+    assert (p.kind, p.runtime, p.entry) == ("function", "node", "handler.js")
+
+
+@pytest.mark.parametrize("code", [
+    "/*\n exports.handler = async () => 1;\n*/\nconsole.log(1);\n",                                          # 여러 줄 블록 주석
+    "const doc = `\nexports.handler = async () => 1;\n`;\nconsole.log(doc);\n",                              # 여러 줄 템플릿 문자열
+    "/* 설명\n * export const handler = async () => 1;\n */\n",                                              # 별표가 붙은 주석 줄
+    'const s = "a\\\nexports.handler = 1";\nconsole.log(s);\n',                                             # 줄 이음이 있는 문자열
+])
+def test_review2_multiline_comments_and_template_strings_are_not_handlers(tmp_path, code):
+    p = analyze_rules(put(tmp_path, {"index.js": code}))
+    assert (p.kind, p.runtime, p.entry) == ("unknown", "unknown", "unknown")
+
+
+@pytest.mark.parametrize("code,line", [
+    ("/* 설명 */\nexports.handler = async () => 1;\n", "exports.handler = async () => 1;"),                    # 주석 뒤의 진짜 핸들러
+    ("/* a */ exports.handler = async () => 1;\n", "/* a */ exports.handler = async () => 1;"),             # 같은 줄에서 주석 뒤 — 근거는 원문 줄 그대로(주석 포함)
+    ("const t = `x`;\nexport const handler = async () => 1;\n", "export const handler = async () => 1;"),   # 문자열 뒤의 진짜 핸들러
+])
+def test_review2_a_real_handler_after_comments_and_strings_is_still_found_with_its_original_line(tmp_path, code, line):
+    name = "index.mjs" if code.lstrip().startswith(("export", "const t")) else "index.js"
+    p = analyze_rules(put(tmp_path, {name: code}))
+    assert (p.kind, p.entry) == ("function", name)
+    assert next(e for e in p.evidence if e.field == "kind").value == line                                    # 근거는 원문 그대로
+
+
+@pytest.mark.parametrize("files", [
+    {"package.json": json.dumps({"name": "x", "dependencies": {"pg": "8", "mysql2": "3"}}), "server.js": 'const e=require("express");\ne().listen(3000);\n'},
+    {"requirements.txt": "flask\npsycopg2-binary\npymysql\n", "app.py": "from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)\n"},
+])
+def test_review3_two_sql_engines_are_not_guessed_the_db_is_sql_and_the_engine_stays_unknown(tmp_path, files):
+    p = analyze_rules(put(tmp_path, files))
+    assert (p.needs.db, p.needs.db_engine) == ("sql", "unknown")
+    assert not any(e.field == "needs.db_engine" for e in p.evidence)                                        # 엔진 근거를 남기지 않는다
+    assert any(e.field == "needs.db" for e in p.evidence)                                                   # SQL을 쓴다는 근거는 남긴다
+
+
+def test_review3_a_single_engine_is_still_recognised(tmp_path):
+    p = analyze_rules(put(tmp_path, {"package.json": json.dumps({"name": "x", "dependencies": {"express": "4", "pg": "8"}}), "server.js": 'const e=require("express");\ne().listen(3000);\n'}))
+    assert (p.needs.db, p.needs.db_engine) == ("sql", "postgres")
+
+
+@pytest.mark.parametrize("body", [
+    "service: s\ncustom:\n  runtime: python3.12\n",                                                         # custom 아래의 무관한 키
+    "service: s\nruntime: python3.12\n",                                                                    # 최상위 runtime
+    "service: s\nfunctions:\n  f:\n    environment:\n      runtime: python3.12\n",                          # 함수 환경 변수 이름이 runtime
+    "service: s\nplugins:\n  - x\ncustom:\n  runtime:\n    runtime: nodejs20.x\n",
+])
+def test_review4_runtime_keys_outside_provider_and_function_settings_are_ignored(tmp_path, body):
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert p.kind == "function" and p.runtime == "unknown" and not any(e.field == "runtime" for e in p.evidence)
+
+
+def test_review4_an_unrelated_runtime_key_does_not_count_as_a_mixed_runtime(tmp_path):
+    body = "service: s\nprovider:\n  name: aws\n  runtime: nodejs20.x\ncustom:\n  runtime: python3.12\n"
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert (p.kind, p.runtime) == ("function", "node")                                                      # custom의 값은 무시, provider 값만
+
+
+@pytest.mark.parametrize("body,expected", [
+    ("service: s\nprovider:\n    name: aws\n    runtime: python3.12\n", "python"),                         # 4칸 들여쓰기
+    ('service: s\nprovider:\n  name: aws\n  runtime: "nodejs20.x"\n', "node"),                              # 따옴표
+    ("service: s\nfunctions:\n  hello:\n    handler: app.handler\n    runtime: python3.11\n", "python"),   # 함수별 런타임
+    ("service: s\nprovider:\n  runtime: nodejs20.x # 기본\n", "node"),                                      # 줄 끝 주석
+    ("service: s\nprovider: # AWS 설정\n  name: aws\n  runtime: nodejs20.x\n", "node"),                    # 값 없는 부모 키 뒤의 주석
+    ("service: s\nfunctions: # 함수 목록\n  hello: # 첫 함수\n    runtime: python3.12\n", "python"),
+])
+def test_review4_provider_and_function_runtimes_are_still_read(tmp_path, body, expected):
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert (p.kind, p.runtime) == ("function", expected)

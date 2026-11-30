@@ -41,7 +41,9 @@ _NODE_ONLY_DB_MARKERS = {"postgres": ("pg", "pg-promise")}
 # Node 람다: 웹 신호가 없을 때 이 파일 이름들에서 핸들러 내보내기를 본다. 줄 맨 앞(공백만 허용)에서 시작해야 하므로 주석·문자열 속 문구는 맞지 않는다. `handlerFoo` 같은 이름은 `\b`로 거른다.
 _NODE_FUNCTION_FILES = ("index.js", "index.mjs", "handler.js", "handler.mjs")
 _NODE_HANDLER_EXPORT = re.compile(r"^[ \t]*(?:exports\.handler|module\.exports\.handler|export[ \t]+(?:const|async[ \t]+function|function)[ \t]+handler)\b[^\n]*", re.MULTILINE)
-_SERVERLESS_RUNTIME = re.compile(r"^[ \t]*runtime:[ \t]*([^\s#]+)[^\n]*", re.MULTILINE)      # 주석(`# runtime:`)은 줄 맨 앞이 `#`이라 맞지 않는다
+_YAML_KEY = re.compile(r"^(?P<indent> *)(?P<key>[A-Za-z0-9_.\-]+):(?P<rest>.*)$")           # `키: 값` 줄(들여쓰기는 공백만 — YAML은 탭을 허용하지 않는다)
+# Node 웹 신호: 웹 진입 코드. 웹 프레임워크 의존성(express)은 `_detect_kind_and_runtime`에서 따로 본다.
+_NODE_WEB_ENTRY_CODE = re.compile(r"\.listen\(|createServer\(")
 
 
 @dataclass(frozen=True)
@@ -182,6 +184,9 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     py_dep, py_entry = _find_first(by_name, _PY_DEP_FILES), _find_first(by_name, _ENTRY_FILES["python"])
     node_dep, node_entry = _find_first(by_name, _NODE_DEP_FILES), _find_first(by_name, _ENTRY_FILES["node"])
     web_entry = py_entry if (py_dep and py_entry) else (node_entry if (node_dep and node_entry) else None)
+    if web_entry is not None and web_entry == node_entry and not _has_node_web_signal(root, node_dep, node_entry) \
+            and _find_node_handler_file(root, by_name) is not None:
+        web_entry = None        # `package.json`+`index.js`만으로 웹 앱을 확정하지 않는다: 웹 신호 없이 핸들러를 내보내면 아래에서 Node 람다로 본다(자동 리뷰 #135)
 
     if fn_file and web_entry:
         return  # 웹앱·함수 신호가 함께 있으면 모호 → kind=unknown 유지(추측 금지)
@@ -220,21 +225,84 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.kind = "static_site"
 
 
+def _has_node_web_signal(root: Path, dep_file: Path | None, entry: Path | None) -> bool:
+    """Node 프로젝트에 웹 신호가 있는가: 웹 프레임워크 의존성(`express`) 또는 진입 파일의 `.listen(`·`createServer(`."""
+    if dep_file is not None and _find_line(_read_text(dep_file, root), "express") is not None:
+        return True
+    return entry is not None and _NODE_WEB_ENTRY_CODE.search(_mask_js_noncode(_read_text(entry, root))) is not None
+
+
+def _mask_js_noncode(text: str) -> str:
+    """JavaScript 주석(`//`·`/* */`)과 문자열(`'`·`"`·템플릿 `` ` ``)의 **내용을 공백으로 바꾼 같은 길이의 글**을 돌려준다(줄바꿈은 남긴다).
+    그 안의 `exports.handler` 같은 문구를 실제 코드로 읽지 않기 위해서다. 정규식 리터럴·템플릿 안의 `${}`는 다루지 않는다 — 헷갈리면 코드를 가려 핸들러를 놓치는 쪽(unknown)으로 기운다."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and text[i:i + 2] == "//":
+            j = text.find("\n", i)
+            j = n if j == -1 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        elif c == "/" and text[i:i + 2] == "/*":
+            j = text.find("*/", i + 2)
+            j = n if j == -1 else j + 2
+            for k in range(i, j):
+                if text[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif c in "'\"`":
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == c or (c != "`" and text[j] == "\n"):      # 작은·큰따옴표 문자열은 줄이 바뀌면 끝난 것으로 본다(이어 쓰기 `\\` 줄 제외)
+                    break
+                j += 1
+            end = min(j + 1, n)
+            for k in range(i, end):
+                if text[k] != "\n":
+                    out[k] = " "
+            i = end
+        else:
+            i += 1
+    return "".join(out)
+
+
 def _find_node_handler_file(root: Path, by_name: dict[str, Path]) -> tuple[Path, str] | None:
-    """`index.js`·`index.mjs`·`handler.js`·`handler.mjs` 중 핸들러를 내보내는 첫 파일과 그 줄. 없으면 None(추측하지 않는다)."""
+    """`index.js`·`index.mjs`·`handler.js`·`handler.mjs` 중 핸들러를 내보내는 첫 파일과 그 줄(원문). 주석·문자열 속 문구는 맞지 않는다. 없으면 None(추측하지 않는다)."""
     for name in _NODE_FUNCTION_FILES:
         path = by_name.get(name)
         if path is None:
             continue
-        match = _NODE_HANDLER_EXPORT.search(_read_text(path, root))
+        source = _read_text(path, root)
+        match = _NODE_HANDLER_EXPORT.search(_mask_js_noncode(source))
         if match:
-            return path, match.group(0).strip()
+            return path, source[match.start():match.end()].strip()
     return None
 
 
 def _serverless_runtime(text: str) -> tuple[str, str]:
-    """`serverless.yml`의 `runtime:` 줄들로 런타임을 정한다. 줄이 없거나 모르는 값이거나 서로 다른 런타임이 섞이면 unknown(추측하지 않는다)."""
-    found = [(m.group(1).lower(), m.group(0).strip()) for m in _SERVERLESS_RUNTIME.finditer(text)]
+    """`serverless.yml`의 **`provider.runtime`과 `functions.<이름>.runtime`만** 읽어 런타임을 정한다(들여쓰기로 부모 키를 따라간다 — `custom.`·최상위·함수 환경 변수 같은 무관한 `runtime` 키는 무시).
+    값이 없거나 모르는 값이거나 서로 다른 런타임이 섞이면 unknown(추측하지 않는다). 지원하지 않는 구조(리스트 항목 등)는 읽지 않는다."""
+    stack: list[tuple[int, str]] = []
+    found: list[tuple[str, str]] = []
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        m = _YAML_KEY.match(raw)
+        if m is None:
+            continue
+        indent, key, rest = len(m["indent"]), m["key"], m["rest"].split("#", 1)[0].strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        path = [k for _, k in stack]
+        if key == "runtime" and rest and (path == ["provider"] or (len(path) == 2 and path[0] == "functions")):
+            found.append((rest.strip("'\"").lower(), raw.strip()))
+        if not rest:
+            stack.append((indent, key))                               # 값이 없는 키만 부모가 된다
     kinds = {"node" if v.startswith("nodejs") else "python" if v.startswith("python") else "other" for v, _ in found}
     if len(kinds) == 1 and kinds != {"other"}:
         return kinds.pop(), found[0][1]
@@ -282,14 +350,23 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile) ->
         return
     text = _read_text(dep_file, root)
     node_only = _NODE_ONLY_DB_MARKERS if dep_file.name.lower() in _NODE_DEP_FILES else {}
+    found: dict[str, str] = {}
     for engine, markers in _DB_ENGINE_MARKERS.items():
         for marker in markers + node_only.get(engine, ()):
             line = _find_line(text, marker)
             if line is not None:
-                profile.needs.db, profile.needs.db_engine = "sql", engine
-                profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
-                profile.evidence.append(Evidence("needs.db_engine", _rel(root, dep_file), line))
-                return
+                found.setdefault(engine, line)
+                break
+    if len(found) == 1:                                                # 정확히 한 엔진만 있을 때만 확정한다
+        (engine, line), = found.items()
+        profile.needs.db, profile.needs.db_engine = "sql", engine
+        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
+        profile.evidence.append(Evidence("needs.db_engine", _rel(root, dep_file), line))
+        return
+    if len(found) > 1:                                                 # 둘 이상이면 SQL은 맞지만 어느 엔진인지는 모른다(추측 금지, ①-B 검증기의 conflicting_evidence와 같은 원칙)
+        profile.needs.db = "sql"
+        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), next(iter(found.values()))))
+        return
     for marker in _NOSQL_MARKERS:
         line = _find_line(text, marker)
         if line is not None:
