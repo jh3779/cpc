@@ -452,7 +452,7 @@ def render_start_template(template: dict[str, Any]) -> str:
                f"<li>또는 명령(계정 관리자가 본인 자격으로 실행, 리전은 D-059의 시드니):<pre>{esc(cli)}</pre></li></ol>")
     out.append("<h2>4. 끝난 뒤</h2><p>스택 출력 두 값을 로컬 설정에 넣습니다.</p><table><tr><th>출력</th><th>쓰는 곳</th></tr>" + outs + "</table>")
     out.append("<h2>이 화면의 한계</h2><ul class='muted'>"
-               "<li>⬜ AWS가 이 템플릿으로 <b>실제 스택</b>을 만들 수 있는지는 확인하지 못했습니다(<code>validate-template</code>·스택 생성을 실행하지 않았습니다). 첫 실제 사용이 첫 검증입니다.</li>"
+               "<li>✅ 소유자 개인 계정(시드니)에서 이 템플릿으로 <b>실제 스택 생성에 성공</b>했습니다(2026-11-30 밤, 정책 검증 147/147·C4 2차 합격에 쓰임). ⬜ <code>validate-template</code>·<code>cfn-guard</code>는 따로 실행하지 않았고, 팀 계정에서의 생성은 확인하지 못했습니다.</li>"
                "<li>⬜ 같은 이름이 이미 있을 때 실제로 생성이 거부되는지, <code>cfn-guard</code> 규칙 검사는 확인하지 못했습니다.</li>"
                "<li><b>원클릭 링크는 없습니다</b> — 콘솔의 퀵 생성 링크는 템플릿이 S3에 있어야 하는데 그 위치가 아직 정해지지 않았습니다(소유자 결정).</li>"
                "<li>정리용 역할(<code>sg-cleanup-test</code>)은 이 템플릿 범위 밖입니다.</li></ul>")

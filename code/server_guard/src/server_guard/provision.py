@@ -1087,6 +1087,42 @@ def tags_not_read(cloud: Any) -> frozenset[str]:
     return frozenset(getattr(cloud, "TAGS_NOT_READ", frozenset()))
 
 
+_sleep: Callable[[float], None] = time.sleep       # 시험이 바꿔 끼운다(기다리는 시간을 실제로 쓰지 않게)
+_monotonic: Callable[[], float] = time.monotonic   # 경과 시간 측정(시험이 가짜 시계로 바꿔 끼운다)
+_IP_WAIT_TRIES = 12                                  # 공인 IP를 기다리는 최대 횟수(5초 × 12)
+_IP_WAIT_POLL = 5.0
+_IP_WAIT_TOTAL = 60.0                                # **실제 경과 시간**의 상한 — 조회(`cloud.get`) 시간도 포함한다(#133 리뷰). 횟수만 세면 느린 조회가 겹칠 때 정리 시작이 늦어진다
+
+
+def _await_public_ip(cloud: Any, spec: ResourceSpec, new_id: str, res: Any) -> tuple[Any, bool]:
+    """공인 IP를 요청한 서버가 아직 `pending`이면 `running`이 될 때까지 짧게 기다리며 다시 읽는다 — AWS는 `pending` 동안 공인 IP를 아직 안 보여 주는 경우가 있다.
+    2026-11-30 22:20 KST 실제 AWS 첫 C4 실행에서 만든 지 0.3초 뒤에 읽어 `public_ip_missing`으로 보류됐다(모의 환경은 즉시 보여 줘서 못 잡았다).
+    **기다리는 것은 상태가 `pending`일 때뿐**이다 — `running`인데 IP가 없으면 기다리지 않고 바로 이탈이다. 끝내 안 보이면(약 60초) 마지막으로 읽은 값을 그대로 돌려줘 이탈로 남는다.
+    **다시 읽다가 오류가 나면**(요청 제한·연결 실패 등, #133 자동 리뷰) 직전 값은 낡았으므로 이탈로 판정하지 않고 남은 횟수 안에서 다시 시도한다.
+    돌려주는 값 = (마지막으로 읽은 자원, **최신 상태를 읽었는가**). 끝내 최신 상태를 읽지 못했으면 False — 호출하는 쪽이 「IP 누락」이 아니라 「읽지 못함」으로 기록한다.
+    **상한은 횟수와 실제 경과 시간(`_IP_WAIT_TOTAL`) 둘 다다: 60초가 지난 뒤에는 새 대기도 새 조회도 시작하지 않고, 대기는 남은 시간을 넘지 않는다.**
+    **이미 시작한 조회 한 번은 어댑터의 클라이언트 설정(연결·읽기 제한)을 따르므로 그 호출이 상한을 넘길 수 있다 ⬜** — 계약은 「새 재시도를 60초 뒤에 시작하지 않는다」이지 「호출이 60초 안에 반환된다」가 아니다."""
+    if spec.kind != "instance" or not spec.params.get("public_ip"):
+        return res, True
+    fresh = True                                                           # 지금 `res`가 마지막 읽기의 결과인가(다시 읽다 실패했으면 False — 낡은 값)
+    deadline = _monotonic() + _IP_WAIT_TOTAL
+    for _ in range(_IP_WAIT_TRIES):
+        if fresh and (getattr(res, "public_ip", None) is not False or getattr(res, "state", None) != "pending"):
+            return res, True
+        remaining = deadline - _monotonic()
+        if remaining <= 0:                                                 # 시간이 다 됐다 — 새 대기·조회를 시작하지 않는다
+            break
+        _sleep(min(_IP_WAIT_POLL, remaining))                              # 남은 시간보다 오래 기다리지 않는다
+        if _monotonic() >= deadline:                                       # 대기로 시간이 다 찼다 — 새 조회는 시작하지 않는다(#133 4차 리뷰)
+            break
+        try:
+            res = cloud.get(new_id, kind=spec.kind)
+            fresh = True
+        except Exception:
+            fresh = False
+    return res, fresh
+
+
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     """만든 뒤 실제 값을 다시 읽어 계획과 비교한다(어댑터가 설정을 빠뜨려도 잡힌다). 읽지 못하면 확인 불가로 적는다.
     비교 대상: 종류별 속성(위 `_expected_attrs`), **계획의 필수 태그 전부**(없거나 다르면 이탈 — 태그가 빠지면 정리 흐름이 자원을 못 찾는다), 역할의 **실제 권한 경계**(어댑터에 승인된 경계가 설정돼 있으면 같아야 한다)."""
@@ -1095,6 +1131,7 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
         res = cloud.get(new_id, kind=spec.kind)                       # 이미 아는 종류를 힌트로 넘겨, 무관한 종류(예: DB)까지 조회해 깨지지 않게 한다(#58 리뷰 R01)
     except Exception:
         return [f"post_check_unavailable:{new_id}"]
+    res, ip_fresh = _await_public_ip(cloud, spec, new_id, res)
     out: list[str] = []
     for attr, want in expected.items():                                  # 새 종류: 속성이 없거나 값이 다르면 이탈(없는 속성을 정상으로 보지 않는다)
         if not hasattr(res, attr) or (attr in _NONE_IS_UNKNOWN and getattr(res, attr) is None):          # 값이 None인 것이 '읽지 못함'을 뜻하는 속성은 확인 불가로 본다(다른 속성의 None은 값 불일치)
@@ -1122,8 +1159,8 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     if spec.kind != "instance":
         return out
     ip = getattr(res, "public_ip", None)
-    if ip is None:
-        out.append(f"post_check_unavailable:instance.public_ip:{new_id}")             # 공인 IP 여부를 읽지 못했다 — 정상으로 보지 않는다
+    if ip is None or not ip_fresh:
+        out.append(f"post_check_unavailable:instance.public_ip:{new_id}")             # 공인 IP 여부를 읽지 못했다(또는 최신 상태를 끝내 못 읽었다) — 정상으로도, 「IP 누락」으로도 보지 않는다
     elif ip is True and not spec.params.get("public_ip"):
         out.append(f"public_ip_on:{new_id}")
     elif ip is False and spec.params.get("public_ip"):
