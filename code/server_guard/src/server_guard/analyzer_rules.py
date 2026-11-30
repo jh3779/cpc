@@ -36,6 +36,8 @@ _DB_ENGINE_MARKERS = {
     "mysql": ("pymysql", "mysqlclient", "mysql-connector-python", "mysql2", "mysql"),
 }
 _NOSQL_MARKERS = ("pymongo", "redis", "mongoose")
+# Node 전용 DB 드라이버(package.json에서만 본다). **위 `_DB_ENGINE_MARKERS`는 ①-B 검증기(analyzer.py)가 공유하므로 건드리지 않는다** — requirements.txt의 `pg`를 Postgres로 추측하지 않기 위해서이기도 하다.
+_NODE_ONLY_DB_MARKERS = {"postgres": ("pg", "pg-promise")}
 
 
 @dataclass(frozen=True)
@@ -242,8 +244,9 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile) ->
     if dep_file is None:
         return
     text = _read_text(dep_file, root)
+    node_only = _NODE_ONLY_DB_MARKERS if dep_file.name.lower() in _NODE_DEP_FILES else {}
     for engine, markers in _DB_ENGINE_MARKERS.items():
-        for marker in markers:
+        for marker in markers + node_only.get(engine, ()):
             line = _find_line(text, marker)
             if line is not None:
                 profile.needs.db, profile.needs.db_engine = "sql", engine
