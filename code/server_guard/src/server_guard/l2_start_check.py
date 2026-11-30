@@ -20,6 +20,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -156,6 +157,23 @@ def _mine_retry(cloud: Any, plan_id: str, *, kinds: Iterable[str] = RUN_KINDS, s
     raise AssertionError("unreachable")
 
 
+_SG_ID = re.compile(r"sg-[0-9a-f]{8}(?:[0-9a-f]{9})?")      # 실제 보안 그룹 ID — 우리 역할·프로파일 이름(`sg-start-check-…`)은 이 모양이 아니다
+
+
+def _is_named_access_id(rid: str) -> bool:
+    """종류를 이름만으로는 알 수 없는 접속용 자원(역할·인스턴스 프로파일)의 이름인가. `sg-`로 시작하지만 실제 보안 그룹 ID 모양이 아닌 것."""
+    return isinstance(rid, str) and rid.startswith("sg-") and not _SG_ID.fullmatch(rid)
+
+
+def _exists(cloud: Any, rid: str, *, kind: str) -> bool:
+    """그 종류의 자원이 있으면 True, 없으면(NotFound) False. 다른 오류(조회 거부·장애)는 그대로 올린다 — 있는지 모르면 호출하는 쪽이 정상으로 보지 않는다(fail-closed)."""
+    try:
+        cloud.get(rid, kind=kind)
+        return True
+    except NotFound:
+        return False
+
+
 def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monotonic: Callable[[], float], wait: float = 300.0, poll: float = 10.0,
               created_ids: Iterable[str] = (), plan_kinds: Iterable[str] | None = None) -> tuple[list[str], list[str]]:
     """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. DB 인스턴스는 서버 종료와 무관하므로(보안 그룹만 같이
@@ -270,6 +288,12 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
         if rid in left:
             continue
         try:
+            if not plan_uses_db and _is_named_access_id(rid):
+                # `sg-…` 이름의 역할·프로파일은 종류를 몰라 `get(id)`가 DB 인스턴스까지 조회한다 — RDS 읽기 권한이 없는 시작용 역할에서는 AccessDenied로 끝나
+                # 「남은 자원을 모름」이 됐다(2026-11-30 22:20 KST 실제 AWS 첫 C4 실행). 이 계획은 DB를 안 쓰므로 역할·프로파일로 좁혀 직접 확인한다(둘 중 하나라도 있으면 남은 자원).
+                if any(_exists(cloud, rid, kind=k) for k in ("role", "instance_profile")):
+                    left.append(rid)
+                continue
             cloud.get(rid)
             left.append(rid)
         except NotFound:
