@@ -99,9 +99,10 @@ class Boto3Cloud:
         floor = max(launch, now - self.activity_lookback)
         return max(active) if active else floor
 
-    def _instances(self) -> list[Instance]:
+    def _instances(self, ids: list[str] | None = None) -> list[Instance]:
         out: list[Instance] = []
-        for page in self.ec2.get_paginator("describe_instances").paginate():
+        kw: dict[str, Any] = {"InstanceIds": ids} if ids else {}
+        for page in self.ec2.get_paginator("describe_instances").paginate(**kw):
             for rsv in page["Reservations"]:
                 for i in rsv["Instances"]:
                     if i["State"]["Name"] == "terminated":
@@ -121,9 +122,10 @@ class Boto3Cloud:
                                         instance_profile=prof_arn.rsplit("/", 1)[-1] if prof_arn else None, security_group_names=sg_names))
         return out
 
-    def _volumes(self) -> list[Volume]:
+    def _volumes(self, ids: list[str] | None = None) -> list[Volume]:
         out: list[Volume] = []
-        for page in self.ec2.get_paginator("describe_volumes").paginate():
+        kw: dict[str, Any] = {"VolumeIds": ids} if ids else {}
+        for page in self.ec2.get_paginator("describe_volumes").paginate(**kw):
             for v in page["Volumes"]:
                 att = v.get("Attachments") or []
                 out.append(Volume(id=v["VolumeId"], tags=self._tags(v.get("Tags")), created_at=v["CreateTime"],
@@ -131,10 +133,12 @@ class Boto3Cloud:
                                   attached_to=att[0]["InstanceId"] if att else None))
         return out
 
-    def _snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
+    def _snapshots(self, volume_id: str | None = None, ids: list[str] | None = None) -> list[Snapshot]:
         kw: dict[str, Any] = {"OwnerIds": ["self"]}
         if volume_id:
             kw["Filters"] = [{"Name": "volume-id", "Values": [volume_id]}]
+        if ids:
+            kw["SnapshotIds"] = ids
         out: list[Snapshot] = []
         for s in self.ec2.describe_snapshots(**kw)["Snapshots"]:
             out.append(Snapshot(id=s["SnapshotId"], tags=self._tags(s.get("Tags")), created_at=s["StartTime"],
@@ -142,10 +146,13 @@ class Boto3Cloud:
                                 state="completed" if s["State"] == "completed" else "pending"))
         return out
 
-    def _log_groups(self) -> list[LogGroup]:
+    def _log_groups(self, name: str | None = None) -> list[LogGroup]:
         out: list[LogGroup] = []
-        for page in self.logs.get_paginator("describe_log_groups").paginate():
+        kw: dict[str, Any] = {"logGroupNamePrefix": name} if name else {}     # 정확히 하나만 찾을 때도 접두어 일치라 아래서 이름을 다시 맞춰본다
+        for page in self.logs.get_paginator("describe_log_groups").paginate(**kw):
             for g in page["logGroups"]:
+                if name and g["logGroupName"] != name:
+                    continue
                 out.append(LogGroup(id=g["logGroupName"], tags={},
                                     created_at=datetime.fromtimestamp(g["creationTime"] / 1000, tz=timezone.utc),
                                     retention_days=g.get("retentionInDays"), stored_bytes=g.get("storedBytes", 0)))
@@ -377,7 +384,21 @@ class Boto3Cloud:
             raise NotFound(resource_id)
         if resource_id.startswith("sg-"):                         # `sg-<프로젝트>-…` 이름: 역할·인스턴스 프로파일·DB 인스턴스가 같은 이름일 수 있다
             return self._identify_named(resource_id)
-        matches = [r for r in self.list_inventory() if r.id == resource_id]
+        # 접두어로 종류가 **명확한** 나머지(인스턴스·볼륨·스냅샷·로그 그룹)는 어댑터에 그 자원 하나만 직접 묻는다(list_inventory를
+        # 거치지 않는다) — 종류를 안 좁힌 전체 조회로 떨어지면 db_instance까지 내부적으로 묻게 돼, RDS 권한이 없으면 이
+        # 자원들의 존재 확인마저 깨진다(자체 2차 리뷰로 발견 — `inspect_previous_runs`가 기록한 서버 ID를 이 경로로
+        # 재확인하다 드러났다).
+        if resource_id.startswith("i-"):
+            found = self._instances([resource_id])
+        elif resource_id.startswith("vol-"):
+            found = self._volumes([resource_id])
+        elif resource_id.startswith("snap-"):
+            found = self._snapshots(ids=[resource_id])
+        elif resource_id.startswith("/"):
+            found = self._log_groups(resource_id)
+        else:
+            found = [r for r in self.list_inventory() if r.id == resource_id]   # 그 외(예: 함수)는 종류를 좁힐 근거가 없어 기존처럼 전체를 본다
+        matches = [r for r in found if r.id == resource_id]
         if len(matches) > 1:
             raise AmbiguousResource(resource_id)
         if not matches:

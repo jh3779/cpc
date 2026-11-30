@@ -126,14 +126,19 @@ def test_when_the_cloud_cannot_be_read_the_leftovers_are_unknown_and_block(cloud
 def test_a_db_instance_listing_denial_does_not_block_a_previous_run_that_used_no_db(cloud, tmp_path, monkeypatch):
     """`inspect_previous_runs`가 쓰는 `_list_run_kinds`도 RUN_KINDS를 한 번에 묻던 걸 종류별로 나눴다(sweep_run과 같은
     패턴). 이 이전 실행은 DB를 안 썼으니(시작 시험 플랜엔 db_instance가 없다), db_instance 조회만 거부돼도 새 실행을
-    막으면 안 된다."""
+    막으면 안 된다.
+
+    **종류를 안 좁힌 기본 전체 조회(`kinds=None`)도 db_instance를 포함하므로 똑같이 거부한다** — 실제로는 RDS가
+    막히면 이것도 함께 막힌다. 이렇게 해야 태그가 빠진 자원을 기록한 ID로 재확인하는 `cloud.get(rid)` 경로(힌트 없이
+    부르면 내부적으로 기본 전체 조회를 탄다)가 종류 힌트 없이 불리면 이 시험이 실제로 잡아낸다(자체 2차 리뷰로 발견—
+    이전 버전은 `kinds=None` 호출을 그냥 통과시켜서 이 경로의 결함을 놓쳤다)."""
     _run(cloud, tmp_path, keep=False)                      # 깨끗이 끝남(남은 자원 없음)
     real = cloud.list_inventory
 
     def deny_db_only(kinds=None):
-        if kinds is not None and "db_instance" in kinds:
+        if kinds is None or "db_instance" in kinds:        # 기본 전체 조회(db_instance 포함)나 db_instance를 직접 묻는 호출을 거부
             raise CloudUnavailable("AccessDenied")
-        return real(kinds) if kinds is not None else real()
+        return real(kinds)
     monkeypatch.setattr(cloud, "list_inventory", deny_db_only)
     runs = _inspect(cloud, tmp_path)
     assert len(runs) == 1 and not runs[0].blocking and runs[0].leftovers == []

@@ -445,6 +445,7 @@ def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: da
     ② 이전 실행의 자원(계획 ID 태그 또는 기록한 ID)이 아직 남아 있는지 본다. 돌려주는 목록에서 `blocking`인 것이 하나라도 있으면 호출하는 쪽은 **새 서버를 만들지 않는다**(중복 과금 방지).
     기록 파일이 깨졌으면 `IntentLogCorrupt`가 그대로 나간다(무시하고 새로 시작하지 않는다). 클라우드를 읽지 못하면 그 계획은 `UNKNOWN`/남은 자원 `UNKNOWN_LEFT_OVER`로 막는다(정상으로 보지 않는다)."""
     runs: list[PreviousRun] = []
+    id_kind_by_pid: dict[str, dict[str, str]] = {}             # 계획마다 자원 ID → 종류(의도 기록의 kind) — get()에 힌트로 넘겨 db_instance를 안 묻게 한다(#58 리뷰, 자체 2차 발견)
     gaps = set(audit_incomplete(audit))                        # **복구를 하기 전에** 본다 — 이번 실행의 복구가 새 쌍을 더하기 전의 이전 실행 불일치(리뷰 #77)
     for path in intent_log_paths(out_dir, suffix):
         log = FileIntentLog(path)
@@ -457,8 +458,10 @@ def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: da
             status_by = {pid: "UNKNOWN" for pid in pending}
         entries = log.to_list()
         for pid in dict.fromkeys(e["plan_id"] for e in entries):
-            ids = [e["resource_id"] for e in entries if e["plan_id"] == pid and e.get("resource_id")]
-            kinds = {e["kind"] for e in entries if e["plan_id"] == pid}
+            mine = [e for e in entries if e["plan_id"] == pid]
+            ids = [e["resource_id"] for e in mine if e.get("resource_id")]
+            kinds = {e.get("kind") for e in mine if e.get("kind")}
+            id_kind_by_pid[pid] = {e["resource_id"]: e.get("kind") for e in mine if e.get("resource_id")}
             runs.append(PreviousRun(pid, path.name, status_by.get(pid, "FINISHED"), ids, audit_gap=pid in gaps, kinds=kinds))
     for pid in sorted(gaps - {r.plan_id for r in runs}):      # 의도 기록에는 없고 감사 기록에만 불일치가 남은 계획도 막는다(종류를 모르니 kinds는 빈 채로 둔다 — db_instance를 썼다고 안전하게 본다)
         runs.append(PreviousRun(pid, "(감사 기록)", "AUDIT_INCOMPLETE", audit_gap=True))
@@ -481,7 +484,7 @@ def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: da
             if rid in run.leftovers:
                 continue
             try:
-                cloud.get(rid)
+                cloud.get(rid, kind=id_kind_by_pid.get(run.plan_id, {}).get(rid))   # 아는 종류를 힌트로 넘겨, DB 아닌 자원 확인이 db_instance까지 묻지 않게 한다
                 run.leftovers.append(rid)
                 run.untagged.append(rid)
             except NotFound:
