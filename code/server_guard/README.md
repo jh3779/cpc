@@ -50,8 +50,8 @@
 ```bash
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
-pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0
-PYTHONPATH=src python -m pytest                           # 기대: 1804 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트 포함, 2026-11-30(월) 기준)
+pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패)
+PYTHONPATH=src python -m pytest                           # 기대: 1821 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정 포함, 2026-11-30(월) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
@@ -59,7 +59,7 @@ PYTHONPATH=src python -m pytest                           # 기대: 1804 통과,
 - #68 독립 시험 8개를 포함해 2026-11-29(일) WSL 가상환경(Python 3.12.3)에서 **1599 통과·4 건너뜀**을 직접 확인했다 ✅.
 - 운영 현황(읽기 전용) 새 시험 18개를 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1617 통과·4 건너뜀**을 직접 확인했다 ✅(17개 시점에 1616·89.7초).
 - ①-B 분석기(#66) 새 시험 146개와 D2 시험 1개를 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1764 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `cdadc3d` 기준 10:39, 91.13초).
-- DB 자원 종류(#58, 새 시험 22개)·DB 삭제 게이트(#60, 17개)·확인용 시험(#115, 1개)을 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1804 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `9d79f04` 기준 11:49, 87.28초).
+- DB 자원 종류(#58, 새 시험 22개)·DB 삭제 게이트(#60, 17개)·확인용 시험(#115, 1개)·시작용 권한 묶음 템플릿(#118, 15개)·웹 화면 Origin 수정(#123, 2개)을 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1821 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `880840f`에 #122 문서 변경을 합친 트리 기준 14:4x, 병렬 12.57초, Python 3.15.2).
 
 ### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 시드니 실행 완료: 읽기 점검·정책 23/23·암호화 통합 흐름 1회)
 
