@@ -591,3 +591,61 @@ def test_the_exit_code_fails_when_the_approved_policy_is_missing_even_if_every_c
     inline_ok, managed_ok = _admin_lists(tmp_path / "ok" if (tmp_path / "ok").mkdir() is None else tmp_path)
     assert exit_code([], check_attachment(POLICY, file=str(body), inline_file=inline_ok, managed_file=managed_ok)) == 0
     assert exit_code(["어긋난 사례"], None) == 1
+
+
+# ---- #130 자동 리뷰: 전용 프로파일·호출자 확인(정책 시뮬레이터는 호출자 자격을 그대로 쓰므로 관리자 자격이면 권한 없이도 통과한다) ----
+def _policy_main_env(monkeypatch, *, profile, identity):
+    """실제 AWS 없이 `main`의 앞부분만 돌린다 — 세션 생성·STS 응답을 가짜로 바꾸고, 어디까지 갔는지(`seen`)를 돌려준다."""
+    from server_guard import l2_start_policy_check as m
+    seen = {"profiles": [], "iam_called": False}
+
+    class _Sts:
+        def get_caller_identity(self):
+            return identity
+
+    class _Session:
+        def __init__(self, profile_name=None, region_name=None):
+            seen["profiles"].append(profile_name)
+
+        def client(self, name):
+            if name == "sts":
+                return _Sts()
+            seen["iam_called"] = True
+            raise AssertionError("호출자 확인 전에 IAM을 부르면 안 된다")
+
+    monkeypatch.setattr(m.boto3, "Session", _Session)
+    monkeypatch.setattr(m, "DEFAULT_POLICY", DIR / "IAM정책-시작용-v03.json")   # 실행 위치와 무관하게 정책 파일을 찾는다
+    monkeypatch.setenv("SERVER_GUARD_ALLOW_START_AWS", "1")
+    monkeypatch.setenv("SERVER_GUARD_ACCOUNT_ID", "123456789012")
+    monkeypatch.setenv("SERVER_GUARD_REGION", "ap-southeast-2")
+    if profile is None:
+        monkeypatch.delenv("SERVER_GUARD_AWS_PROFILE", raising=False)
+    else:
+        monkeypatch.setenv("SERVER_GUARD_AWS_PROFILE", profile)
+    return m, seen
+
+
+def test_the_policy_check_refuses_without_a_dedicated_profile_before_creating_any_session(monkeypatch):
+    from server_guard.aws_session import SessionConfigError
+    for missing in (None, ""):
+        m, seen = _policy_main_env(monkeypatch, profile=missing, identity={"Account": "123456789012", "Arn": "arn:aws:iam::123456789012:user/sg-tester"})
+        with pytest.raises(SessionConfigError, match="SERVER_GUARD_AWS_PROFILE"):
+            m.main(["--approve"])
+        assert seen["profiles"] == [] and not seen["iam_called"]        # 세션도 만들지 않았다(AWS 호출 없음)
+
+
+def test_the_policy_check_refuses_a_caller_that_is_not_the_tester_user_even_in_the_right_account(monkeypatch):
+    from server_guard.aws_session import SessionConfigError
+    for arn in ("arn:aws:iam::123456789012:user/admin", "arn:aws:iam::123456789012:root", "arn:aws:sts::123456789012:assumed-role/sg-start-test/x"):
+        m, seen = _policy_main_env(monkeypatch, profile="sg-tester", identity={"Account": "123456789012", "Arn": arn})
+        with pytest.raises(SessionConfigError, match="시험 사용자"):
+            m.main(["--approve"])
+        assert seen["profiles"] == ["sg-tester"] and not seen["iam_called"]   # 정책 시뮬레이터(IAM)를 부르기 전에 멈췄다
+
+
+def test_the_policy_check_still_refuses_a_different_account_first(monkeypatch):
+    from server_guard.aws_session import SessionConfigError
+    m, seen = _policy_main_env(monkeypatch, profile="sg-tester", identity={"Account": "999999999999", "Arn": "arn:aws:iam::999999999999:user/sg-tester"})
+    with pytest.raises(SessionConfigError, match="계정"):
+        m.main(["--approve"])
+    assert not seen["iam_called"]

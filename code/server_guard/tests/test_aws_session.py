@@ -35,9 +35,23 @@ class FakeSts:
 
 
 def cfg(**over):
-    base = dict(region="ap-southeast-2", profile=None, role_arn=ROLE, mfa_serial=MFA, expected_account=ACCT)
+    base = dict(region="ap-southeast-2", profile="sg-tester", role_arn=ROLE, mfa_serial=MFA, expected_account=ACCT)
     base.update(over)
     return SessionConfig(**base)
+
+
+@pytest.fixture(autouse=True)
+def profiles_requested(monkeypatch):
+    """프로파일 이름을 **기록만** 하고 실제 `~/.aws` 설정은 읽지 않는다 — 훅·CI는 AWS 설정 파일이 없는 환경(`AWS_CONFIG_FILE=/nonexistent`)이라, 이름이 있는 프로파일을
+    실제로 열면 `ProfileNotFound`가 난다. 반환값은 `boto3.Session(profile_name=…)`으로 요청된 이름 목록이다."""
+    real, seen = aws.boto3.Session, []
+
+    def fake(*args, profile_name=None, **kwargs):
+        if profile_name is not None:
+            seen.append(profile_name)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(aws.boto3, "Session", fake)
+    return seen
 
 
 class Prompt:
@@ -125,6 +139,12 @@ def test_the_assumed_role_account_must_match_the_approved_account():
     assert s.role_arn == ROLE
 
 
+def test_the_dedicated_profile_name_is_what_boto3_is_asked_to_open(profiles_requested):
+    """프로파일이 있어도 이름이 boto3에 전달되지 않으면 기본 자격 체인으로 돌 수 있다 — 설정한 이름 그대로 요청한다."""
+    create_session(cfg(profile="sg-tester"), token_provider=Prompt(), allow_real_calls=True, sts=FakeSts())
+    assert profiles_requested == ["sg-tester"]
+
+
 # ---- 역할 맡기 ----
 def test_assume_role_passes_role_mfa_and_a_one_hour_cap_then_builds_a_temporary_session():
     sts, prompt = FakeSts(), Prompt("654321")
@@ -207,9 +227,8 @@ def test_require_valid_rejects_a_session_about_to_expire():
 # ---- 환경 변수 진입점 ----
 def test_session_from_env_uses_the_environment_settings(monkeypatch):
     for k, v in {"SERVER_GUARD_REGION": "ap-southeast-2", "SERVER_GUARD_ROLE_ARN": ROLE, "SERVER_GUARD_MFA_SERIAL": MFA,
-                 "SERVER_GUARD_ACCOUNT_ID": ACCT, "SERVER_GUARD_ALLOW_REAL_AWS": "1"}.items():
+                 "SERVER_GUARD_ACCOUNT_ID": ACCT, "SERVER_GUARD_ALLOW_REAL_AWS": "1", "SERVER_GUARD_AWS_PROFILE": "sg-tester"}.items():
         monkeypatch.setenv(k, v)
-    monkeypatch.delenv("SERVER_GUARD_AWS_PROFILE", raising=False)
     sts = FakeSts()
     s = session_from_env(token_provider=Prompt(), sts=sts)
     assert s.region == "ap-southeast-2" and sts.calls[0]["RoleArn"] == ROLE
@@ -432,7 +451,7 @@ def test_the_public_start_session_entry_point_requires_a_plan_id_and_sends_it_as
     """공용 진입점이 계획 ID 없이 세션을 만들면 v03이 보안 그룹 규칙 변경·삭제를 거부해 잔여물이 남는다(자동 리뷰 #78)."""
     from server_guard.aws_session import ENV_START_ROLE_ARN, start_session_from_env
     env = {ENV_START_ROLE_ARN: START_ROLE, "SERVER_GUARD_MFA_SERIAL": MFA, "SERVER_GUARD_ACCOUNT_ID": ACCT, "SERVER_GUARD_REGION": "ap-southeast-2",
-           "SERVER_GUARD_ALLOW_START_AWS": "1"}
+           "SERVER_GUARD_ALLOW_START_AWS": "1", "SERVER_GUARD_AWS_PROFILE": "sg-tester"}
     with pytest.raises(TypeError):
         start_session_from_env(env=env)                                                              # 계획 ID가 없으면 만들 수 없다
     sts = FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
@@ -460,3 +479,48 @@ def test_session_tags_are_for_the_start_purpose_only():
     with pytest.raises(SessionConfigError):
         create_session(cfg(), sts=sts, token_provider=prompt, allow_real_calls=True, purpose="cleanup", session_tags={"provision-id": PLAN_ID})
     assert sts.calls == [] and prompt.calls == 0
+
+
+# ---- 전용 프로파일 필수·호출자 확인(#130 자동 리뷰) ----
+def test_a_session_without_a_dedicated_profile_is_refused_before_the_mfa_prompt_and_any_aws_call(monkeypatch):
+    """프로파일이 없으면 boto3가 기본 자격 체인(환경 변수 키 등)으로 넘어가 다른 사용자로 실행된다 — MFA 코드를 묻기 전에, STS·세션 생성 없이 멈춘다."""
+    built = []
+    monkeypatch.setattr(aws.boto3, "Session", lambda *a, **k: built.append(1))
+    sts, prompt = FakeSts(), Prompt()
+    for missing in (None, ""):
+        for purpose in ("cleanup", "start"):
+            role = ROLE if purpose == "cleanup" else ROLE.replace("sg-cleanup-test", "sg-start-test")
+            with pytest.raises(SessionConfigError, match="SERVER_GUARD_AWS_PROFILE"):
+                create_session(cfg(profile=missing, role_arn=role), sts=sts, token_provider=prompt, allow_real_calls=True, purpose=purpose)
+    assert built == [] and sts.calls == [] and prompt.calls == 0
+
+
+def test_the_profile_requirement_comes_from_the_environment_helper_too():
+    """환경 변수에서 읽는 경로도 프로파일이 비어 있으면 설정이 비게 되고, 그 설정으로는 세션이 만들어지지 않는다."""
+    c = config_from_env({"SERVER_GUARD_REGION": "ap-southeast-2", "SERVER_GUARD_ROLE_ARN": ROLE, "SERVER_GUARD_MFA_SERIAL": MFA, "SERVER_GUARD_ACCOUNT_ID": ACCT})
+    assert c.profile is None
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(SessionConfigError, match="프로파일"):
+        create_session(c, sts=sts, token_provider=prompt, allow_real_calls=True)
+    assert sts.calls == [] and prompt.calls == 0
+
+
+def test_require_profile_returns_the_name_and_never_echoes_it_on_failure():
+    assert aws.require_profile("sg-tester") == "sg-tester"
+    with pytest.raises(SessionConfigError) as e:
+        aws.require_profile(None)
+    assert "sg-tester" in str(e.value)            # 시험 사용자 **이름**(승인된 계약)은 안내로 보이지만 프로파일 값이나 계정 번호는 없다
+    assert ACCT not in str(e.value)
+
+
+def test_the_caller_must_be_exactly_the_approved_tester_user_of_the_approved_account():
+    ok = f"arn:aws:iam::{ACCT}:user/sg-tester"
+    aws.verify_tester_identity(ok, ACCT)
+    for bad in (f"arn:aws:iam::{ACCT}:user/admin",                                  # 같은 계정의 다른 사용자(관리자)
+                f"arn:aws:iam::{ACCT}:user/sg-tester-2", f"arn:aws:iam::{ACCT}:user/team/sg-tester",
+                f"arn:aws:iam::{ACCT}:root", f"arn:aws:sts::{ACCT}:assumed-role/sg-start-test/x",
+                "arn:aws:iam::999999999999:user/sg-tester",                          # 다른 계정의 같은 이름
+                "", "sg-tester"):
+        with pytest.raises(SessionConfigError, match="시험 사용자") as e:
+            aws.verify_tester_identity(bad, ACCT)
+        assert ACCT not in str(e.value) and "999999999999" not in str(e.value)

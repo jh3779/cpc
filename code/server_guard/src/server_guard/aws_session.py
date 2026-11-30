@@ -43,6 +43,7 @@ APPROVED_ROLE_NAME = "sg-cleanup-test"        # 소유자가 승인한 역할 �
 APPROVED_REGIONS = frozenset({"ap-southeast-2"})    # 승인한 리전(시드니, 이슈 #47)
 MAX_SESSION_SECONDS = 3600            # 시험용 역할의 최대 세션(이슈 #47)
 SESSION_NAME = "server-guard-l2"      # 감사 기록(CloudTrail)에 남는 역할 세션 이름
+TESTER_USER_NAME = "sg-tester"         # 전용 시험 IAM 사용자 이름 — 신뢰 정책·CloudFormation 템플릿이 이 이름으로 고정이다(승인된 계약)
 
 _REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
 _ROLE_ARN = re.compile(r"arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]{1,512}")
@@ -53,6 +54,20 @@ _ACCOUNT = re.compile(r"[0-9]{12}")
 
 class SessionConfigError(ValueError):
     """설정이 틀렸다(리전 형식·ARN 형식·MFA 코드 형식·역할 맡기 실패). 메시지에 키·코드 값은 넣지 않는다."""
+
+
+def require_profile(profile: str | None) -> str:
+    """실제 AWS 호출에는 **전용 프로파일**이 필요하다 — 비어 있으면 AWS를 부르기 전에 중단한다. 프로파일을 안 주면 boto3가 기본 자격 체인(환경 변수 키·`default` 프로파일 등)으로
+    넘어가 다른 사용자(예: 같은 계정의 관리자 자격)로 실행되고, 계정 번호 검사는 통과해 버린다(#130 자동 리뷰). 프로파일 이름 값은 메시지에 싣지 않는다."""
+    if not profile:
+        raise SessionConfigError(f"실제 AWS 호출에는 {ENV_PROFILE}(시험 사용자 `{TESTER_USER_NAME}` 전용 프로파일 이름)가 필요하다 — 기본 AWS 자격으로는 실행하지 않는다")
+    return profile
+
+
+def verify_tester_identity(arn: str, account: str) -> None:
+    """호출자 ARN이 승인 계정의 `user/sg-tester` **하나뿐**이어야 한다 — 같은 계정의 다른 사용자(관리자 등)로 정책 시뮬레이터가 성공해 `sg-tester`에게 필요한 권한이 있는 것처럼 기록되는 것을 막는다."""
+    if arn != f"arn:aws:iam::{account}:user/{TESTER_USER_NAME}":
+        raise SessionConfigError(f"호출자가 승인한 시험 사용자({TESTER_USER_NAME})가 아니다 — 프로파일 설정을 확인한다")
 
 
 class RealCallNotApproved(RuntimeError):
@@ -216,6 +231,7 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
         raise SessionConfigError(f"실제 AWS 호출 세션에는 {ENV_ACCOUNT}(승인한 시험 계정 번호 12자리)가 필요하다 — 역할 ARN과 별도로 고정해, 다른 계정의 역할을 잘못 복사한 경우를 막는다")
     if not _ACCOUNT.fullmatch(config.expected_account):
         raise SessionConfigError("승인 계정 번호 형식이 올바르지 않다(숫자 12자리)")
+    require_profile(config.profile)                                          # 전용 프로파일이 없으면 기본 자격 체인으로 넘어간다 — MFA 코드를 묻기 전에 멈춘다
     if _account_of(config.role_arn) != config.expected_account:             # MFA 코드를 묻기 전에, 맡기 전에 멈춘다(번호는 메시지에 싣지 않는다)
         raise SessionConfigError("역할 ARN의 계정이 승인한 시험 계정과 다르다 — 역할 ARN 설정을 확인한다")
     if config.role_arn.rsplit("/", 1)[-1] != role_name:                      # 승인 범위(DEC-006 ⑤): 같은 계정이라도 승인하지 않은 역할로는 시작하지 않는다(정리용 역할로 시작 시험을, 시작용 역할로 정리 시험을 하지 못한다)
