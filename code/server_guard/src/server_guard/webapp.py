@@ -403,7 +403,9 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
+            # `no-referrer`로 두면 Chrome이 폼 POST의 `Origin`을 'null'로 보내 아래 출처 검사가 **모든 버튼을 거부**한다(2026-11-30(월) 실제 Chrome으로 재현).
+            # `same-origin`은 같은 출처에는 `Origin`·`Referer`를 보내고 다른 출처에는 `Referer`를 보내지 않는다 — 이 화면은 외부 링크·자원이 없어 누출되는 것은 같다.
+            self.send_header("Referrer-Policy", "same-origin")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
