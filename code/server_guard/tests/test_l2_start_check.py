@@ -509,3 +509,49 @@ def test_the_report_masks_twelve_digit_runs_even_inside_an_id_so_tests_must_comp
     rep = mod.StartCheckReport(plan_id="plan-x-1", created=["sg-688484504878df29d"], left_over=["sg-688484504878df29d"])
     text = mod.report_markdown(rep, region="ap-southeast-2", started=datetime.now(timezone.utc))
     assert "688484504878" not in text and mod.mask("sg-688484504878df29d") in text
+
+
+# ---------- 실제 AWS 첫 C4 실행(2026-11-30 22:20 KST)에서 드러난 결함: RDS 읽기 권한이 없을 때 지운 뒤 확인이 「모름」으로 끝났다 ----------
+def _deny_rds_describe(cloud):
+    """시작용 역할은 RDS 읽기 권한이 없다 — `describe_db_instances`가 AccessDenied로 거부되는 상황. moto는 이 권한 검사를 하지 않아 기존 시험이 못 잡았다."""
+    def denied(*a, **k):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "not authorized to perform: rds:DescribeDBInstances"}}, "DescribeDBInstances")
+    cloud.rds.describe_db_instances = denied
+    cloud.rds.get_paginator = lambda name: (_ for _ in ()).throw(ClientError({"Error": {"Code": "AccessDenied", "Message": "rds"}}, "DescribeDBInstances"))
+
+
+def test_the_final_check_of_deleted_roles_and_profiles_does_not_ask_rds_when_the_plan_has_no_db(cloud):
+    """지운 뒤 「생성 때 기록한 ID가 아직 있는가」를 `get(id)`로 확인하는데, `sg-…` 이름의 역할·프로파일은 종류를 몰라 DB까지 조회했다.
+    RDS 권한이 없으면 AccessDenied → 「남은 자원을 모름」(`UNKNOWN_LEFT_OVER`)으로 보류돼 정리가 끝났는데도 합격하지 못했다."""
+    _deny_rds_describe(cloud)
+    rep, _, _ = go(cloud)
+    assert not any(e.startswith("final_get:") for e in rep.teardown_errors), rep.teardown_errors
+    assert mod.UNKNOWN_LEFT_OVER not in rep.left_over
+    assert rep.left_over == []
+    assert rep.passed, (rep.problems, rep.teardown_errors)
+
+
+def test_a_role_or_profile_that_is_still_there_is_still_reported_when_the_plan_has_no_db(cloud, monkeypatch):
+    """종류 힌트로 DB 조회를 피해도 **실제로 남은 자원은 여전히 잡는다**(fail-closed 유지). 지우지 못한 태그 없는 역할을 가정해 남은 자원으로 보고되는지 본다."""
+    _deny_rds_describe(cloud)
+    rep, dep, _ = go(cloud, keep=True)                       # 정리하지 않고 남긴다 → 만든 역할·프로파일이 모두 남아 있다
+    created = list(rep.created)
+    clock = Clock()
+    left_ids, errors = mod.sweep_run(cloud, "no-such-plan-id", sleep=clock.sleep, monotonic=clock.monotonic, poll=1.0,
+                                     created_ids=created, plan_kinds=["security_group", "role", "instance_profile", "instance"])
+    named = [i for i in created if i.startswith("sg-") and not i.startswith(("sg-0", "sg-1", "sg-2", "sg-3", "sg-4", "sg-5", "sg-6", "sg-7", "sg-8", "sg-9", "sg-a", "sg-b", "sg-c", "sg-d", "sg-e", "sg-f"))] \
+        or [i for i in created if "role" in i or "profile" in i]
+    assert named, created
+    assert all(i in left_ids for i in named), (named, left_ids, errors)       # 이름만 있는 역할·프로파일이 남아 있으면 모두 남은 자원으로 보고
+    assert mod.UNKNOWN_LEFT_OVER not in left_ids
+
+
+def test_a_plan_that_uses_a_db_still_asks_everything_when_checking_what_is_left(cloud):
+    """DB를 쓰는(또는 모르는) 계획은 이름 충돌을 피하려고 종류를 가리지 않고 확인한다 — RDS가 거부되면 여전히 모름(fail-closed)."""
+    _deny_rds_describe(cloud)
+    cloud.create(ResourceSpec("role", "sg-dbuse-ssm-role-aaaa1111", dict(TAGS, **{"provision-id": "plan-db-1"}),
+                              {"trust_service": "ec2.amazonaws.com"}))
+    clock = Clock()
+    left_ids, errors = mod.sweep_run(cloud, "plan-db-1", sleep=clock.sleep, monotonic=clock.monotonic, poll=1.0,
+                                     created_ids=["sg-dbuse-ssm-role-aaaa1111"], plan_kinds=["role", "db_instance"])
+    assert left_ids == [mod.UNKNOWN_LEFT_OVER] or "sg-dbuse-ssm-role-aaaa1111" in left_ids

@@ -1087,6 +1087,28 @@ def tags_not_read(cloud: Any) -> frozenset[str]:
     return frozenset(getattr(cloud, "TAGS_NOT_READ", frozenset()))
 
 
+_sleep: Callable[[float], None] = time.sleep       # 시험이 바꿔 끼운다(기다리는 시간을 실제로 쓰지 않게)
+_IP_WAIT_TRIES = 12                                  # 공인 IP를 기다리는 최대 횟수 × 간격 = 최대 60초
+_IP_WAIT_POLL = 5.0
+
+
+def _await_public_ip(cloud: Any, spec: ResourceSpec, new_id: str, res: Any) -> Any:
+    """공인 IP를 요청한 서버가 아직 `pending`이면 `running`이 될 때까지 짧게 기다리며 다시 읽는다 — AWS는 `pending` 동안 공인 IP를 아직 안 보여 주는 경우가 있다.
+    2026-11-30 22:20 KST 실제 AWS 첫 C4 실행에서 만든 지 0.3초 뒤에 읽어 `public_ip_missing`으로 보류됐다(모의 환경은 즉시 보여 줘서 못 잡았다).
+    **기다리는 것은 상태가 `pending`일 때뿐**이다 — `running`인데 IP가 없으면 기다리지 않고 바로 이탈이다. 끝내 안 보이면(약 60초) 마지막으로 읽은 값을 그대로 돌려줘 이탈로 남는다."""
+    if spec.kind != "instance" or not spec.params.get("public_ip"):
+        return res
+    for _ in range(_IP_WAIT_TRIES):
+        if getattr(res, "public_ip", None) is not False or getattr(res, "state", None) != "pending":
+            return res
+        _sleep(_IP_WAIT_POLL)
+        try:
+            res = cloud.get(new_id, kind=spec.kind)
+        except Exception:
+            return res                                                     # 다시 못 읽으면 직전 값으로 판정한다(이탈 또는 확인 불가)
+    return res
+
+
 def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     """만든 뒤 실제 값을 다시 읽어 계획과 비교한다(어댑터가 설정을 빠뜨려도 잡힌다). 읽지 못하면 확인 불가로 적는다.
     비교 대상: 종류별 속성(위 `_expected_attrs`), **계획의 필수 태그 전부**(없거나 다르면 이탈 — 태그가 빠지면 정리 흐름이 자원을 못 찾는다), 역할의 **실제 권한 경계**(어댑터에 승인된 경계가 설정돼 있으면 같아야 한다)."""
@@ -1095,6 +1117,7 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
         res = cloud.get(new_id, kind=spec.kind)                       # 이미 아는 종류를 힌트로 넘겨, 무관한 종류(예: DB)까지 조회해 깨지지 않게 한다(#58 리뷰 R01)
     except Exception:
         return [f"post_check_unavailable:{new_id}"]
+    res = _await_public_ip(cloud, spec, new_id, res)
     out: list[str] = []
     for attr, want in expected.items():                                  # 새 종류: 속성이 없거나 값이 다르면 이탈(없는 속성을 정상으로 보지 않는다)
         if not hasattr(res, attr) or (attr in _NONE_IS_UNKNOWN and getattr(res, attr) is None):          # 값이 None인 것이 '읽지 못함'을 뜻하는 속성은 확인 불가로 본다(다른 속성의 None은 값 불일치)

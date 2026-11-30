@@ -181,3 +181,68 @@ def test_a_db_instance_post_check_still_reports_unavailable_when_rds_is_denied(c
         raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "DescribeDBInstances")
     monkeypatch.setattr(cloud.rds, "describe_db_instances", denied)
     assert any(d.startswith("post_check_unavailable") for d in _post_check(cloud, s, "sg-demo-db"))
+
+
+# ---- 실제 AWS 첫 C4 실행(2026-11-30 22:20 KST): 만든 지 0.3초 뒤에 공인 IP를 읽어 `public_ip_missing` — `pending` 상태에는 아직 안 보인다 ----
+def _ip_stub(sequence):
+    """get()이 돌려줄 인스턴스 상태 순서를 정해 둔 가짜 어댑터. 마지막 값을 반복한다."""
+    class Stub:
+        calls = 0
+
+        def get(self, rid, kind=None):
+            got = sequence[min(self.calls, len(sequence) - 1)]
+            self.calls += 1
+            return got
+    return Stub()
+
+
+def _srv(state, ip):
+    return Instance(id="i-1", tags=dict(TAGS), created_at=datetime.now(timezone.utc), instance_type="t3.micro", public_ip=ip, state=state)
+
+
+def test_a_pending_instance_gets_time_to_show_its_public_ip(monkeypatch):
+    from server_guard import provision
+    sleeps: list[float] = []
+    monkeypatch.setattr(provision, "_sleep", lambda s: sleeps.append(s))
+    stub = _ip_stub([_srv("pending", False), _srv("pending", False), _srv("running", True)])
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    out = _post_check(stub, s, "i-1")
+    assert not any(d.startswith("public_ip_missing") for d in out), out
+    assert len(sleeps) == 2 and stub.calls == 3
+
+
+def test_a_pending_instance_that_never_shows_an_ip_is_still_a_deviation_after_a_bounded_wait(monkeypatch):
+    from server_guard import provision
+    sleeps: list[float] = []
+    monkeypatch.setattr(provision, "_sleep", lambda s: sleeps.append(s))
+    stub = _ip_stub([_srv("pending", False)])
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    out = _post_check(stub, s, "i-1")
+    assert any(d.startswith("public_ip_missing") for d in out), out
+    assert 1 <= len(sleeps) <= 24 and sum(sleeps) <= 150           # 끝없이 기다리지 않는다
+
+
+def test_a_running_instance_without_the_requested_ip_is_a_deviation_without_waiting(monkeypatch):
+    from server_guard import provision
+    sleeps: list[float] = []
+    monkeypatch.setattr(provision, "_sleep", lambda s: sleeps.append(s))
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    out = _post_check(_ip_stub([_srv("running", False)]), s, "i-1")
+    assert any(d.startswith("public_ip_missing") for d in out) and sleeps == []
+
+
+def test_an_ip_nobody_asked_for_is_never_waited_for(monkeypatch):
+    from server_guard import provision
+    sleeps: list[float] = []
+    monkeypatch.setattr(provision, "_sleep", lambda s: sleeps.append(s))
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro"})
+    _post_check(_ip_stub([_srv("pending", False)]), s, "i-1")
+    assert sleeps == []
+
+
+def test_an_unrequested_public_ip_that_appears_is_still_a_deviation(monkeypatch):
+    from server_guard import provision
+    monkeypatch.setattr(provision, "_sleep", lambda s: None)
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": False})
+    out = _post_check(_ip_stub([_srv("running", True)]), s, "i-1")
+    assert any(d.startswith("public_ip_on") for d in out)
