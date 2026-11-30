@@ -110,6 +110,7 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 - 복원 검사는 L0·L1 모두 `SUCCEEDED`를 내지만 **L0는 내용 검증, L1(과 L2)은 얕은 검증**이다.
 - moto는 빈 `TagSpecifications`를 거부한다(어댑터는 태그가 없으면 항목을 뺀다). 실제 AWS의 동작은 확인하지 않았다.
 - moto에서는 스냅샷이 즉시 `completed`이고, L0에서는 모의 시계로 지연시킨다.
+- **접속용 자원(보안 그룹·인스턴스 프로파일·접속용 역할)**: L0도 이 종류를 만들고, `tests/test_contract_access_kinds.py`가 같은 시나리오를 L0·L1에 돌린다(D-040 ③). 갈라지는 곳 3개는 `known_gap` 시험으로 고정했다 — ① 보안 그룹 **중복 이름**: L0 `AlreadyExists`, L1은 `InvalidGroup.Duplicate`가 botocore `ClientError`로 그대로 올라온다(L1 어댑터 결함 후보) ② **사용 중 보안 그룹 삭제**: L0 `ResourceInUse`, moto는 그냥 지운다(실제 AWS 동작은 확인하지 않았다 ⬜) ③ **같은 포트를 두 번**: L0는 합치고 L1은 `InvalidPermission.Duplicate`로 실패한 뒤 되돌린다. 두 쪽 모두 모의 환경이라 **실제 AWS에서는 확인하지 않았다 ⬜**.
 
 ## 코드가 확인해 준 것
 
