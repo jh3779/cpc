@@ -18,9 +18,12 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
 from .aws_session import DEFAULT_REGION
-from .model import (Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, SecurityGroup, Snapshot,
-                    Volume)
-from .port import METHODS, AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotFound, NotSupported, PartiallyCreated, ResourceInUse
+from .model import (DbInstance, Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role, SecurityGroup,
+                    Snapshot, Volume)
+from .port import (
+    METHODS, AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
+    PartiallyCreated, ResourceInUse,
+)
 
 
 class Boto3Cloud:
@@ -44,6 +47,7 @@ class Boto3Cloud:
         self.ssm = s.client("ssm")
         self.lam = s.client("lambda")
         self.rbin = s.client("rbin")
+        self.rds = s.client("rds")
         self.activity_cpu_threshold, self.activity_lookback = activity_cpu_threshold, activity_lookback
         self._checks: dict[str, RestoreCheck] = {}
 
@@ -95,9 +99,10 @@ class Boto3Cloud:
         floor = max(launch, now - self.activity_lookback)
         return max(active) if active else floor
 
-    def _instances(self) -> list[Instance]:
+    def _instances(self, ids: list[str] | None = None) -> list[Instance]:
         out: list[Instance] = []
-        for page in self.ec2.get_paginator("describe_instances").paginate():
+        kw: dict[str, Any] = {"InstanceIds": ids} if ids else {}
+        for page in self.ec2.get_paginator("describe_instances").paginate(**kw):
             for rsv in page["Reservations"]:
                 for i in rsv["Instances"]:
                     if i["State"]["Name"] == "terminated":
@@ -117,9 +122,10 @@ class Boto3Cloud:
                                         instance_profile=prof_arn.rsplit("/", 1)[-1] if prof_arn else None, security_group_names=sg_names))
         return out
 
-    def _volumes(self) -> list[Volume]:
+    def _volumes(self, ids: list[str] | None = None) -> list[Volume]:
         out: list[Volume] = []
-        for page in self.ec2.get_paginator("describe_volumes").paginate():
+        kw: dict[str, Any] = {"VolumeIds": ids} if ids else {}
+        for page in self.ec2.get_paginator("describe_volumes").paginate(**kw):
             for v in page["Volumes"]:
                 att = v.get("Attachments") or []
                 out.append(Volume(id=v["VolumeId"], tags=self._tags(v.get("Tags")), created_at=v["CreateTime"],
@@ -127,10 +133,12 @@ class Boto3Cloud:
                                   attached_to=att[0]["InstanceId"] if att else None))
         return out
 
-    def _snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
+    def _snapshots(self, volume_id: str | None = None, ids: list[str] | None = None) -> list[Snapshot]:
         kw: dict[str, Any] = {"OwnerIds": ["self"]}
         if volume_id:
             kw["Filters"] = [{"Name": "volume-id", "Values": [volume_id]}]
+        if ids:
+            kw["SnapshotIds"] = ids
         out: list[Snapshot] = []
         for s in self.ec2.describe_snapshots(**kw)["Snapshots"]:
             out.append(Snapshot(id=s["SnapshotId"], tags=self._tags(s.get("Tags")), created_at=s["StartTime"],
@@ -138,10 +146,13 @@ class Boto3Cloud:
                                 state="completed" if s["State"] == "completed" else "pending"))
         return out
 
-    def _log_groups(self) -> list[LogGroup]:
+    def _log_groups(self, name: str | None = None) -> list[LogGroup]:
         out: list[LogGroup] = []
-        for page in self.logs.get_paginator("describe_log_groups").paginate():
+        kw: dict[str, Any] = {"logGroupNamePrefix": name} if name else {}     # 정확히 하나만 찾을 때도 접두어 일치라 아래서 이름을 다시 맞춰본다
+        for page in self.logs.get_paginator("describe_log_groups").paginate(**kw):
             for g in page["logGroups"]:
+                if name and g["logGroupName"] != name:
+                    continue
                 out.append(LogGroup(id=g["logGroupName"], tags={},
                                     created_at=datetime.fromtimestamp(g["creationTime"] / 1000, tz=timezone.utc),
                                     retention_days=g.get("retentionInDays"), stored_bytes=g.get("storedBytes", 0)))
@@ -274,12 +285,73 @@ class Boto3Cloud:
         return [self._profile_detail(p["InstanceProfileName"])
                 for page in self.iam.get_paginator("list_instance_profiles").paginate() for p in page["InstanceProfiles"]]
 
+    def _db_instance_from(self, d: dict[str, Any]) -> DbInstance:
+        tags = self._tags(self.rds.list_tags_for_resource(ResourceName=d["DBInstanceArn"]).get("TagList"))
+        return DbInstance(
+            id=d["DBInstanceIdentifier"], tags=tags, created_at=d["InstanceCreateTime"],
+            engine=d.get("Engine", ""), instance_class=d.get("DBInstanceClass", ""),
+            allocated_storage_gb=d.get("AllocatedStorage", 0),
+            publicly_accessible=d.get("PubliclyAccessible", False),
+            storage_encrypted=d.get("StorageEncrypted", False),
+            multi_az=d.get("MultiAZ", False), state=d.get("DBInstanceStatus", ""),
+        )
+
+    def _db_instances(self) -> list[DbInstance]:
+        out: list[DbInstance] = []
+        for page in self.rds.get_paginator("describe_db_instances").paginate():
+            out.extend(self._db_instance_from(d) for d in page["DBInstances"])
+        return out
+
+    def _db_instance_detail(self, resource_id: str) -> DbInstance | None:
+        try:
+            r = self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "DBInstanceNotFound":
+                return None
+            raise
+        return self._db_instance_from(r["DBInstances"][0])
+
+    def _identify_named(self, resource_id: str) -> Resource:
+        """`sg-`로 시작하는 이름을 역할·인스턴스 프로파일·DB 인스턴스 중 하나로 식별한다. 하나씩 먼저 찾은 것을 바로 돌려주면
+        get()이 고른 종류와 delete()·set_tag()가 실제로 조치하는 종류가 어긋날 수 있어(#58 리뷰), 셋 다 찾아보고
+        정확히 하나만 일치할 때만 돌려준다. 둘 이상 겹치면 추측하지 않고 AmbiguousResource로 보류한다."""
+        found: list[Resource] = []
+        try:
+            found.append(self._role_detail(resource_id))
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchEntity":
+                raise
+        try:
+            found.append(self._profile_detail(resource_id))
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchEntity":
+                raise
+        db = self._db_instance_detail(resource_id)
+        if db is not None:
+            found.append(db)
+        if len(found) > 1:
+            raise AmbiguousResource(resource_id)
+        if not found:
+            raise NotFound(resource_id)
+        return found[0]
+
+    def _db_instance_arn(self, resource_id: str) -> str | None:
+        """RDS 식별자는 EC2처럼 접두어로 종류를 구분할 수 없어 존재 여부를 직접 조회한다."""
+        try:
+            r = self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)
+            return r["DBInstances"][0]["DBInstanceArn"]
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "DBInstanceNotFound":
+                return None
+            raise
+
     # ---- CloudPort ----
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
         wanted = set(kinds) if kinds is not None else None
         parts = {"instance": self._instances, "volume": self._volumes, "snapshot": self._snapshots,
                  "log_group": self._log_groups, "role": self._roles, "function": self._functions,
-                 "security_group": self._security_groups, "instance_profile": self._instance_profiles}
+                 "security_group": self._security_groups, "instance_profile": self._instance_profiles,
+                 "db_instance": self._db_instances}
         out: list[Resource] = []
         for kind, fn in parts.items():
             # 함수·접속용 자원(보안 그룹·인스턴스 프로파일)은 **요청했을 때만** 읽는다(기본 전체 조회에 넣으면 해당 권한이 없는 자격의 `get`이 모두 깨진다
@@ -288,29 +360,50 @@ class Boto3Cloud:
                 out.extend(fn())
         return out
 
-    def get(self, resource_id: str) -> Resource:
-        """한 자원을 읽는다. 보안 그룹·인스턴스 프로파일·역할은 **직접 조회**한다(전체 목록을 읽지 않는다 — 접속용 자원은 기본 목록에 없고, 역할은 상세 속성이 필요하다)."""
+    def get(self, resource_id: str, kind: str | None = None) -> Resource:
+        """한 자원을 읽는다. 보안 그룹·인스턴스 프로파일·역할은 **직접 조회**한다(전체 목록을 읽지 않는다 — 접속용 자원은 기본 목록에 없고, 역할은 상세 속성이 필요하다).
+        IAM 역할 이름과 RDS 식별자는 서로 다른 네임스페이스라 같은 문자열일 수 있다 — **첫 일치**를 돌려주면
+        게이트가 본 자원과 delete()·set_tag()가 실제로 조치하는 자원이 어긋날 수 있어, 모호하면 추측하지 않고 실패한다.
+
+        `kind`는 호출하는 쪽이 종류를 이미 알 때 쓰는 힌트다(예: 생성 직후 재확인 — 방금 만든 게 뭔지는 호출한 쪽이 안다).
+        role·instance_profile·db_instance 중 하나를 넘기면 그 종류만 직접 조회해 **다른 두 종류는 아예 묻지 않는다**(#58 리뷰 R01 —
+        역할/프로파일만 확인하면 되는데 DB까지 조회해 RDS 권한이 없으면 깨지던 문제). 모르면(기본값 `None`) 기존처럼 셋 다 맞춰 본다."""
+        if kind == "role":
+            return self._role_detail(resource_id)
+        if kind == "instance_profile":
+            return self._profile_detail(resource_id)
+        if kind == "db_instance":
+            db = self._db_instance_detail(resource_id)
+            if db is None:
+                raise NotFound(resource_id)
+            return db
         if self._SG_ID.fullmatch(resource_id):
             found = self._security_groups([resource_id])
             if found:
                 return found[0]
             raise NotFound(resource_id)
-        if resource_id.startswith("sg-"):                         # `sg-<프로젝트>-…` 이름: 역할 → 인스턴스 프로파일 순으로 찾는다(우리 계획은 두 이름이 서로 다르다)
-            try:
-                return self._role_detail(resource_id)
-            except ClientError as exc:
-                if exc.response.get("Error", {}).get("Code") != "NoSuchEntity":
-                    raise
-            try:
-                return self._profile_detail(resource_id)
-            except ClientError as exc:
-                if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
-                    raise NotFound(resource_id) from exc
-                raise
-        for r in self.list_inventory():
-            if r.id == resource_id:
-                return r
-        raise NotFound(resource_id)
+        if resource_id.startswith("sg-"):                         # `sg-<프로젝트>-…` 이름: 역할·인스턴스 프로파일·DB 인스턴스가 같은 이름일 수 있다
+            return self._identify_named(resource_id)
+        # 접두어로 종류가 **명확한** 나머지(인스턴스·볼륨·스냅샷·로그 그룹)는 어댑터에 그 자원 하나만 직접 묻는다(list_inventory를
+        # 거치지 않는다) — 종류를 안 좁힌 전체 조회로 떨어지면 db_instance까지 내부적으로 묻게 돼, RDS 권한이 없으면 이
+        # 자원들의 존재 확인마저 깨진다(자체 2차 리뷰로 발견 — `inspect_previous_runs`가 기록한 서버 ID를 이 경로로
+        # 재확인하다 드러났다).
+        if resource_id.startswith("i-"):
+            found = self._instances([resource_id])
+        elif resource_id.startswith("vol-"):
+            found = self._volumes([resource_id])
+        elif resource_id.startswith("snap-"):
+            found = self._snapshots(ids=[resource_id])
+        elif resource_id.startswith("/"):
+            found = self._log_groups(resource_id)
+        else:
+            found = [r for r in self.list_inventory() if r.id == resource_id]   # 그 외(예: 함수)는 종류를 좁힐 근거가 없어 기존처럼 전체를 본다
+        matches = [r for r in found if r.id == resource_id]
+        if len(matches) > 1:
+            raise AmbiguousResource(resource_id)
+        if not matches:
+            raise NotFound(resource_id)
+        return matches[0]
 
     def lookup_events(self, since: datetime, until: datetime | None = None,
                       names: Iterable[str] | None = None) -> list[Event]:
@@ -325,10 +418,18 @@ class Boto3Cloud:
     def set_tag(self, resource_id: str, key: str, value: str) -> None:
         if resource_id.startswith(("i-", "vol-", "snap-")):
             self.ec2.create_tags(Resources=[resource_id], Tags=[{"Key": key, "Value": value}])
-        elif not resource_id.startswith("/"):
-            self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
-        else:
+        elif resource_id.startswith("/"):
             raise NotSupported("로그 그룹 태그는 이 어댑터에서 다루지 않는다")
+        else:
+            # get()과 같은 판정을 재사용한다 — 독자적으로 종류를 추측하면 게이트가 확인한 자원과 어긋날 수 있다
+            res = self.get(resource_id)
+            if isinstance(res, DbInstance):
+                arn = self._db_instance_arn(resource_id)
+                self.rds.add_tags_to_resource(ResourceName=arn, Tags=[{"Key": key, "Value": value}])
+            elif isinstance(res, InstanceProfile):
+                self.iam.tag_instance_profile(InstanceProfileName=resource_id, Tags=[{"Key": key, "Value": value}])
+            else:
+                self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
 
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
         kw: dict[str, Any] = {"VolumeId": volume_id}
@@ -367,7 +468,17 @@ class Boto3Cloud:
             raise NotFound(task_id)
         return self._checks[task_id]
 
-    def delete(self, resource_id: str) -> None:
+    def _delete_instance_profile(self, resource_id: str) -> None:
+        for x in self.iam.get_instance_profile(InstanceProfileName=resource_id)["InstanceProfile"].get("Roles", []):
+            self.iam.remove_role_from_instance_profile(InstanceProfileName=resource_id, RoleName=x["RoleName"])
+        self.iam.delete_instance_profile(InstanceProfileName=resource_id)
+
+    def _delete_role(self, resource_id: str) -> None:
+        for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
+            self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
+        self.iam.delete_role(RoleName=resource_id)
+
+    def delete(self, resource_id: str, kind: str | None = None) -> None:
         if resource_id.startswith("i-"):
             self.ec2.terminate_instances(InstanceIds=[resource_id])
         elif resource_id.startswith("vol-"):
@@ -378,24 +489,23 @@ class Boto3Cloud:
             self.logs.delete_log_group(logGroupName=resource_id)
         elif self._SG_ID.fullmatch(resource_id):
             self.ec2.delete_security_group(GroupId=resource_id)             # 서버가 아직 쓰는 동안은 `DependencyViolation` → `ResourceInUse`(호출자가 종료를 기다린다)
-        elif self._is_instance_profile(resource_id):
-            for x in self.iam.get_instance_profile(InstanceProfileName=resource_id)["InstanceProfile"].get("Roles", []):
-                self.iam.remove_role_from_instance_profile(InstanceProfileName=resource_id, RoleName=x["RoleName"])
-            self.iam.delete_instance_profile(InstanceProfileName=resource_id)
+        elif kind == "role":
+            self._delete_role(resource_id)
+        elif kind == "instance_profile":
+            self._delete_instance_profile(resource_id)
+        elif kind == "db_instance":
+            self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
         else:
-            for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
-                self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
-            self.iam.delete_role(RoleName=resource_id)
-
-    def _is_instance_profile(self, name: str) -> bool:
-        """이 이름이 인스턴스 프로파일인가(역할 삭제와 구분). 우리 계획의 두 이름은 서로 다르므로 프로파일이 있으면 프로파일이다."""
-        try:
-            self.iam.get_instance_profile(InstanceProfileName=name)
-            return True
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
-                return False
-            raise
+            # 종류를 모르면 get()과 같은 판정(sg- 이름은 _identify_named)을 재사용한다 — 독자적으로 먼저 종류를 추측하면(이전
+            # 방식: 인스턴스 프로파일을 역할보다 먼저 확인) 게이트가 확인한 자원과 실제로 지워지는 자원이 어긋날 수 있다
+            # (예: 같은 이름의 역할·인스턴스 프로파일, 역할·DB — #58 리뷰)
+            res = self.get(resource_id)
+            if isinstance(res, DbInstance):
+                self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
+            elif isinstance(res, InstanceProfile):
+                self._delete_instance_profile(resource_id)
+            else:
+                self._delete_role(resource_id)
 
     def _default_vpc(self) -> str:
         vpcs = self.ec2.describe_vpcs(Filters=[{"Name": "is-default", "Values": ["true"]}])["Vpcs"]
@@ -486,6 +596,22 @@ class Boto3Cloud:
                 self._undo(spec.name, exc, lambda: self.iam.delete_instance_profile(InstanceProfileName=spec.name))
                 raise
             return spec.name
+        if spec.kind == "db_instance":
+            if not spec.name:
+                raise NotSupported("db_instance에는 이름이 필요하다")
+            kw: dict[str, Any] = {
+                "DBInstanceIdentifier": spec.name, "Engine": p.get("engine", ""),
+                "DBInstanceClass": p.get("instance_class", "db.t3.micro"),
+                "AllocatedStorage": int(p.get("allocated_storage_gb", 20)),
+                "PubliclyAccessible": bool(p.get("publicly_accessible", False)),
+                "StorageEncrypted": bool(p.get("storage_encrypted", True)),
+                "MultiAZ": bool(p.get("multi_az", False)),
+                # 관리형 비밀(ManageMasterUserPassword) — 비밀번호는 어디에도 남기지 않는다(S0 5절)
+                "MasterUsername": "app_admin", "ManageMasterUserPassword": True,
+            }
+            if tags:
+                kw["Tags"] = tags
+            return self.rds.create_db_instance(**kw)["DBInstance"]["DBInstanceIdentifier"]
         raise NotSupported(f"{spec.kind} 생성은 이 어댑터에서 다루지 않는다")
 
     @staticmethod
@@ -559,8 +685,10 @@ IAM_PATH = "/server-guard/"       # 접속용 역할·인스턴스 프로파일�
 
 _DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess", "AuthFailure"}
 _BUSY = {"VolumeInUse", "DependencyViolation", "DeleteConflict", "ResourceInUseException", "IncorrectState",
-         "IncorrectInstanceState", "InvalidInstanceID.NotFound_state"}   # 상태가 맞지 않아 조치할 수 없음(예: 이미 종료 중)
-_EXISTS = {"ResourceAlreadyExistsException", "EntityAlreadyExists", "EntityAlreadyExistsException"}
+         "IncorrectInstanceState", "InvalidInstanceID.NotFound_state",
+         "InvalidDBInstanceState"}   # 상태가 맞지 않아 조치할 수 없음(예: 이미 종료 중)
+_EXISTS = {"ResourceAlreadyExistsException", "EntityAlreadyExists", "EntityAlreadyExistsException",
+           "DBInstanceAlreadyExists"}
 _THROTTLE = {"Throttling", "ThrottlingException", "RequestLimitExceeded", "ServiceUnavailable", "InternalError",
              "InternalFailure", "RequestThrottled", "LimitExceededException"}
 
@@ -577,7 +705,9 @@ def _translate(exc: Exception) -> Exception | None:
             return AlreadyExists(code)
         if code in _THROTTLE:
             return CloudUnavailable(code)
-        if code.endswith((".NotFound", "NotFoundException")) or code in ("NoSuchEntity", "ResourceNotFoundException"):
+        if code.endswith((".NotFound", "NotFoundException")) or code in (
+            "NoSuchEntity", "ResourceNotFoundException", "DBInstanceNotFound",
+        ):
             return NotFound(code)
         return None
     if isinstance(exc, ReadTimeoutError):

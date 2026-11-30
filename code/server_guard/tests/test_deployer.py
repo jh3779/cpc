@@ -63,7 +63,7 @@ class DesignCloud:
         extra = [r for r in self.store.values() if kinds is None or r.kind in list(kinds)]
         return list(base) + extra
 
-    def get(self, rid):
+    def get(self, rid, kind=None):
         if rid in self.store:
             return self._view(self.store[rid])
         return self._view(self.base.get(rid))
@@ -313,10 +313,10 @@ def test_a_failed_read_after_creation_is_reported_as_unavailable_not_as_fine(wor
     cloud = DesignCloud(world)
     orig = cloud.get
 
-    def flaky(rid):
+    def flaky(rid, kind=None):
         if rid in cloud.store and cloud.store[rid].kind == "db_instance":
             raise CloudTimeout("읽기 실패")
-        return orig(rid)
+        return orig(rid, kind)
     cloud.get = flaky
     res, _ = deploy(world, dep, cloud)
     assert res.status == "DEVIATION" and any(x.startswith("post_check_unavailable:") and "db" in x for x in res.deviations)
@@ -727,7 +727,7 @@ class GetFails:
     def __getattr__(self, name):
         return getattr(self.cloud, name)
 
-    def get(self, rid):
+    def get(self, rid, kind=None):
         raise CloudUnavailable("상세 조회 실패")
 
 
@@ -998,8 +998,8 @@ def test_a_transient_listing_failure_on_the_recheck_can_be_retried_with_the_same
 
         def list_inventory(self, *a, **k):
             self.calls += 1
-            if self.calls == 2:                                                              # 게이트의 조회(1)는 성공, 시작 등록 뒤 재검사의 조회(2)만 실패
-                raise CloudUnavailable("transient")
+            if self.calls in (2, 3):                                                          # 게이트의 조회(1)는 성공, 시작 등록 뒤 재검사는 실패(2) — 이 계획은 DB를 안 써서
+                raise CloudUnavailable("transient")                                           # #58 R01의 DB 뺀 재시도(3)도 일어나는데, 같은 일시 장애라 그것도 실패한다(진짜 전역 장애를 흉내)
             return self.cloud.list_inventory(*a, **k)
     flaky = FlakySecondListing(world.cloud)
     first = run_deployment(dep, cloud=flaky, ledger=world.ledger, audit=AuditLog(world.clock.now), approval=appr, now=world.clock.now(),

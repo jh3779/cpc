@@ -109,14 +109,14 @@ def test_a_required_tag_that_is_missing_or_different_is_a_deviation(cloud, op):
 def test_an_unreadable_instance_type_is_not_treated_as_normal(cloud, monkeypatch):
     s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro"})
     got = Instance(id="i-1", tags=dict(TAGS), created_at=datetime.now(timezone.utc), instance_type="", public_ip=False)
-    monkeypatch.setattr(cloud, "get", lambda rid: got)
+    monkeypatch.setattr(cloud, "get", lambda rid, kind=None: got)
     assert any(d.startswith("post_check_unavailable:instance.instance_type") for d in _post_check(cloud, s, "i-1"))
 
 
 def test_a_requested_public_ip_that_is_not_attached_is_a_deviation(cloud, monkeypatch):
     s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
     got = Instance(id="i-1", tags=dict(TAGS), created_at=datetime.now(timezone.utc), instance_type="t3.micro", public_ip=False)
-    monkeypatch.setattr(cloud, "get", lambda rid: got)
+    monkeypatch.setattr(cloud, "get", lambda rid, kind=None: got)
     assert any(d.startswith("public_ip_missing") for d in _post_check(cloud, s, "i-1"))
 
 
@@ -132,7 +132,7 @@ def test_a_log_group_created_by_the_adapter_passes_the_recheck_although_the_adap
 def test_a_function_whose_tags_the_adapter_does_not_read_is_not_reported_as_missing_tags(cloud, monkeypatch):
     from server_guard.model import Function
     s = ResourceSpec("function", "sg-demo-fn", dict(TAGS), {})
-    monkeypatch.setattr(cloud, "get", lambda rid: Function(id="sg-demo-fn", tags={}, created_at=datetime.now(timezone.utc), role_id=None))
+    monkeypatch.setattr(cloud, "get", lambda rid, kind=None: Function(id="sg-demo-fn", tags={}, created_at=datetime.now(timezone.utc), role_id=None))
     assert _post_check(cloud, s, "sg-demo-fn") == []
 
 
@@ -160,7 +160,7 @@ def test_an_adapter_that_reads_function_tags_reports_a_function_with_no_tags(clo
     from server_guard.model import Function
     s = ResourceSpec("function", "sg-demo-fn", dict(TAGS), {})
     monkeypatch.setattr(type(cloud), "TAGS_NOT_READ", frozenset(), raising=False)         # 태그를 읽는 어댑터라고 선언하면 '없음'은 '없음'이다
-    monkeypatch.setattr(cloud, "get", lambda rid: Function(id="sg-demo-fn", tags={}, created_at=datetime.now(timezone.utc), role_id=None))
+    monkeypatch.setattr(cloud, "get", lambda rid, kind=None: Function(id="sg-demo-fn", tags={}, created_at=datetime.now(timezone.utc), role_id=None))
     assert any(d.startswith("tag_missing:") for d in _post_check(cloud, s, "sg-demo-fn"))
 
 

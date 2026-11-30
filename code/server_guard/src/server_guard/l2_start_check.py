@@ -49,7 +49,7 @@ from .provision import (DESIGN_KINDS, RESUME_STARTED, FileIntentLog, IntentLogCo
 
 UTC = timezone.utc
 PROJECT = "start-check"
-RUN_KINDS = ("instance", "volume", "instance_profile", "role", "security_group")     # 정리 대상 종류(이번 계획 ID 태그가 붙은 것만)
+RUN_KINDS = ("instance", "volume", "instance_profile", "role", "security_group", "db_instance")     # 정리 대상 종류(이번 계획 ID 태그가 붙은 것만)
 ECHO_MARK = "server-guard-ok"
 LIST_TRIES = 3                                                                     # 조회가 일시 장애(제한·서비스 오류)로 실패하면 이만큼까지 다시 시도한다
 UNKNOWN_LEFT_OVER = "(조회 실패 — 남은 자원을 확인하지 못했다)"                        # 정리 뒤 남은 자원을 끝내 조회하지 못했을 때 남은 목록 자리에 적는다(비어 있지 않아 합격이 되지 않는다)
@@ -137,16 +137,18 @@ def make_plugin_check(session: Any, region: str) -> Callable[[str], bool] | None
 
 
 # ---------- 정리(이번 실행이 만든 것만) ----------
-def _mine(cloud: Any, plan_id: str) -> list[Any]:
-    """이번 계획 ID 태그가 붙은 자원(종류 지정 조회 — 접속용 자원은 기본 전체 조회에 없다). 이미 종료된 서버는 어댑터가 건너뛴다."""
-    return [r for r in cloud.list_inventory(list(RUN_KINDS)) if r.tags.get("provision-id") == plan_id]
+def _mine(cloud: Any, plan_id: str, kinds: Iterable[str] = RUN_KINDS) -> list[Any]:
+    """이번 계획 ID 태그가 붙은 자원(종류 지정 조회 — 접속용 자원은 기본 전체 조회에 없다). 이미 종료된 서버는 어댑터가 건너뛴다.
+    `kinds`를 좁혀서 넘기면 그 종류만 조회한다 — 한 종류(예: `db_instance`)의 조회 권한이 없어도 다른 종류의 정리가 같이 막히지 않게 하는 핵심(#58 리뷰 R04)."""
+    return [r for r in cloud.list_inventory(list(kinds)) if r.tags.get("provision-id") == plan_id]
 
 
-def _mine_retry(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], poll: float = 2.0, tries: int = LIST_TRIES) -> list[Any]:
+def _mine_retry(cloud: Any, plan_id: str, *, kinds: Iterable[str] = RUN_KINDS, sleep: Callable[[float], None], poll: float = 2.0,
+                tries: int = LIST_TRIES) -> list[Any]:
     """`_mine`을 일시 장애에 대비해 몇 번 다시 시도한다. 끝내 안 되면 마지막 오류를 그대로 올린다(호출하는 쪽이 기록하고 다음 단계로 간다)."""
     for i in range(tries):
         try:
-            return _mine(cloud, plan_id)
+            return _mine(cloud, plan_id, kinds)
         except (CloudError, ClientError, BotoCoreError):
             if i == tries - 1:
                 raise
@@ -155,25 +157,31 @@ def _mine_retry(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], pol
 
 
 def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monotonic: Callable[[], float], wait: float = 300.0, poll: float = 10.0,
-              created_ids: Iterable[str] = ()) -> tuple[list[str], list[str]]:
-    """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. 지우지 못한 것은 `ResourceInUse`면 `wait`초까지 다시 시도한다.
+              created_ids: Iterable[str] = (), plan_kinds: Iterable[str] | None = None) -> tuple[list[str], list[str]]:
+    """이번 실행이 만든 자원을 의존 순서로 지운다: 서버 → (종료 대기) → 데이터 디스크 → 프로파일 → 역할 → 보안 그룹. DB 인스턴스는 서버 종료와 무관하므로(보안 그룹만 같이
+    쓴다) 서버 상태와 상관없이 먼저 지운다. 지우지 못한 것은 `ResourceInUse`면 `wait`초까지 다시 시도한다.
     돌려주는 값 = (끝내 남은 자원 ID, 오류 메모). **태그가 이 계획 ID가 아닌 자원은 보지도 않는다.**
     **한 단계가 실패해도(조회 제한 등) 오류로 기록하고 다음 단계로 간다** — 서버 조회 한 번의 실패가 뒤 자원 정리를 막지 않게 한다. 끝내 남은 자원을 조회하지 못하면
-    남은 목록에 `UNKNOWN_LEFT_OVER`를 적어 합격이 되지 않게 한다. 이 함수는 예외를 밖으로 내지 않는다(`KeyboardInterrupt` 제외)."""
+    남은 목록에 `UNKNOWN_LEFT_OVER`를 적어 합격이 되지 않게 한다. 이 함수는 예외를 밖으로 내지 않는다(`KeyboardInterrupt` 제외).
+
+    `plan_kinds`는 이번 **계획**이 실제로 만드는 종류 목록이다(호출하는 쪽이 넘긴다). 여기 `db_instance`가 없으면, 최종 확인에서
+    db_instance 조회가 실패해도 경고만 남기고 합격을 막지 않는다 — 이 실행이 원래 DB를 안 썼으니 확인 못해도 괜찮다는 뜻이다
+    (D-048 C안, Moreumi 4차 재검증 — RDS 권한이 없어도 DB 없는 시작이 끝까지 통과해야 한다). `plan_kinds`를 안 넘기거나
+    거기에 `db_instance`가 있으면 기존처럼 fail-closed로 보류한다(모르면 안전하게 "DB를 쓴다"로 본다)."""
     errors: list[str] = []
     created_ids = list(created_ids)                                      # 두 곳에서 읽으므로 한 번만 펼친다(제너레이터를 받아도 비지 않게)
 
-    def mine() -> list[Any]:
-        return _mine_retry(cloud, plan_id, sleep=sleep, poll=min(poll, 5.0))
+    def mine(kinds: Iterable[str] = RUN_KINDS) -> list[Any]:
+        return _mine_retry(cloud, plan_id, kinds=kinds, sleep=sleep, poll=min(poll, 5.0))
 
     def delete_kind(kind: str) -> None:
         start = monotonic()
-        pending = [r for r in mine() if r.kind == kind]
+        pending = mine([kind])                                        # 이 종류만 조회 — 다른 종류의 권한·장애와 무관하게 동작한다
         while pending:
             retry: list[Any] = []
             for r in pending:
                 try:
-                    cloud.delete(r.id)
+                    cloud.delete(r.id, kind=kind)                        # 이미 아는 종류를 힌트로 넘겨, 삭제도 무관한 종류(예: DB) 확인 없이 되게 한다(#58 리뷰 R04 잔여)
                 except ResourceInUse:
                     retry.append(r)                                   # 아직 쓰는 중(서버 종료·디스크 분리 대기)
                 except NotFound:
@@ -186,7 +194,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
                 errors.append(f"{kind}:{','.join(x.id for x in retry)}:timeout")
                 break
             sleep(poll)
-            pending = [r for r in mine() if r.kind == kind]
+            pending = mine([kind])
 
     def note(msg: str) -> None:
         if msg not in errors:                                            # 반복 중 같은 오류를 계속 쌓지 않는다
@@ -196,7 +204,7 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
 
     def find_servers() -> list[Any]:
         """이번 실행의 서버: 계획 ID 태그가 붙은 것 + **기록한 ID**로 아직 남아 있는 것(태그가 없어도). 태그만 보면 태그가 빠진 서버를 '없다'로 오인해 실행 중인 서버의 역할·프로파일을 먼저 지운다."""
-        found = [r for r in mine() if r.kind == "instance"]
+        found = mine(["instance"])
         if recorded_servers:
             known = {r.id for r in found}
             found += [r for r in cloud.list_inventory(["instance"]) if r.id in recorded_servers and r.id not in known]
@@ -238,16 +246,26 @@ def sweep_run(cloud: Any, plan_id: str, *, sleep: Callable[[float], None], monot
         gone["ok"] = drain_instances()
 
     step("instance", drain_step)
+    step("db_instance", lambda: delete_kind("db_instance"))     # EC2 서버와 직접 의존하지 않는다(보안 그룹만 같이 쓴다) — 서버가 안 지워져도 먼저 지운다
     for kind in ("volume", "instance_profile", "role", "security_group"):
         if gone["ok"]:
             step(kind, lambda k=kind: delete_kind(k))
         else:
             note(f"held:{kind}:server_not_terminated")                   # 서버가 남았거나 종료를 확인하지 못했다 — 의존 자원은 지우지 않고 남긴다
-    try:
-        left = [r.id for r in mine()]
-    except Exception as exc:
-        errors.append(f"final_list:{type(exc).__name__}")
-        return [UNKNOWN_LEFT_OVER], errors
+    plan_uses_db = plan_kinds is None or "db_instance" in plan_kinds   # 모르면(안 넘기면) 안전하게 "DB를 쓴다"로 본다
+    left: list[str] = []
+    saw_unknown_kind = False
+    for kind in RUN_KINDS:                                            # 종류별로 따로 조회한다 — 한 종류(예: db_instance)가 안 되더라도 다른 종류의 실제 결과를 버리지 않는다(#58 리뷰 R04)
+        try:
+            left += [r.id for r in mine([kind])]
+        except Exception as exc:
+            errors.append(f"final_list:{kind}:{type(exc).__name__}")
+            if kind == "db_instance" and not plan_uses_db:
+                pass                                                   # 이 실행은 원래 DB를 안 썼다 — 확인 못해도 경고만 남기고 합격을 막지 않는다(D-048 C안)
+            else:
+                saw_unknown_kind = True                                # 이 종류는 남았는지 모른다 — 비었다고 보지 않는다(fail-closed, 아래에서 표시)
+    if saw_unknown_kind:
+        return [*left, UNKNOWN_LEFT_OVER], errors                      # 확인되지 않은 종류가 있으면(기존과 같이) 태그 빠진 자원 추가 확인 없이 바로 반환 — 이미 확인된 다른 종류의 결과는 버리지 않는다
     for rid in created_ids:                                              # 태그 조회만 믿지 않는다: 생성 때 기록한 ID가 아직 있으면(태그가 빠진 자원 포함) 남은 자원이다 — 지우지는 않고 알린다
         if rid in left:
             continue
@@ -325,15 +343,20 @@ def run_check(*, cloud: Any, ssm: Any, deployment: Deployment, approval: Any, au
         try:
             if keep:
                 rep.teardown_skipped = True
-                try:
-                    rep.left_over = [r.id for r in _mine_retry(cloud, rep.plan_id, sleep=sleep, poll=min(poll, 5.0))]
-                except Exception as exc:
-                    rep.left_over = [UNKNOWN_LEFT_OVER]
-                    rep.teardown_errors.append(f"list:{type(exc).__name__}")
+                left_items: list[str] = []
+                saw_unknown_kind = False
+                for kind in RUN_KINDS:                               # 종류별로 따로 조회 — 한 종류가 안 되더라도 다른 종류의 실제 결과를 버리지 않는다(sweep_run과 같은 이유, #58 리뷰 R04)
+                    try:
+                        left_items += [r.id for r in _mine_retry(cloud, rep.plan_id, kinds=[kind], sleep=sleep, poll=min(poll, 5.0))]
+                    except Exception as exc:
+                        rep.teardown_errors.append(f"list:{kind}:{type(exc).__name__}")
+                        saw_unknown_kind = True
+                rep.left_over = [*left_items, UNKNOWN_LEFT_OVER] if saw_unknown_kind else left_items
                 say(f"--keep: 정리하지 않았다. 남은 자원 {rep.left_over}")
             else:
                 say("정리 시작(이번 계획 ID 태그가 붙은 자원만)")
-                rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll, created_ids=list(rep.created))
+                rep.left_over, rep.teardown_errors = sweep_run(cloud, rep.plan_id, sleep=sleep, monotonic=monotonic, poll=poll,
+                                                                created_ids=list(rep.created), plan_kinds=[s.kind for s in deployment.plan.specs])
                 say(f"정리 결과: 남은 자원 {len(rep.left_over)}개, 오류 {len(rep.teardown_errors)}건")
             if rep.left_over == [UNKNOWN_LEFT_OVER]:
                 rep.problems.append("정리 뒤 남은 자원을 확인하지 못했다(조회 실패) — 보고서의 수동 정리 안내로 직접 확인한다")
@@ -408,6 +431,7 @@ class PreviousRun:
     leftovers: list[str] = field(default_factory=list)      # 클라우드에 아직 남은 자원 ID(조회하지 못했으면 `UNKNOWN_LEFT_OVER`)
     untagged: list[str] = field(default_factory=list)       # 남은 자원 중 **계획 ID 태그 없이 기록한 ID로만** 찾은 것(서버는 자동 정리 대상, 그 밖의 종류는 수동 정리)
     audit_gap: bool = False                                 # 감사 기록에 쓰기 전 기록(`resume:started` 등)만 있고 끝 기록이 없다 — 복구 상태를 바꾼 뒤 감사 단계에서 죽었을 수 있다
+    kinds: set[str] = field(default_factory=set)             # 의도 기록에 적힌 종류(모르면 빈 집합) — 정리할 때 db_instance를 실제로 썼는지 판단하는 데 쓴다(#58 리뷰 R04)
 
     @property
     def blocking(self) -> bool:
@@ -421,6 +445,7 @@ def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: da
     ② 이전 실행의 자원(계획 ID 태그 또는 기록한 ID)이 아직 남아 있는지 본다. 돌려주는 목록에서 `blocking`인 것이 하나라도 있으면 호출하는 쪽은 **새 서버를 만들지 않는다**(중복 과금 방지).
     기록 파일이 깨졌으면 `IntentLogCorrupt`가 그대로 나간다(무시하고 새로 시작하지 않는다). 클라우드를 읽지 못하면 그 계획은 `UNKNOWN`/남은 자원 `UNKNOWN_LEFT_OVER`로 막는다(정상으로 보지 않는다)."""
     runs: list[PreviousRun] = []
+    id_kind_by_pid: dict[str, dict[str, str]] = {}             # 계획마다 자원 ID → 종류(의도 기록의 kind) — get()에 힌트로 넘겨 db_instance를 안 묻게 한다(#58 리뷰, 자체 2차 발견)
     gaps = set(audit_incomplete(audit))                        # **복구를 하기 전에** 본다 — 이번 실행의 복구가 새 쌍을 더하기 전의 이전 실행 불일치(리뷰 #77)
     for path in intent_log_paths(out_dir, suffix):
         log = FileIntentLog(path)
@@ -433,27 +458,33 @@ def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: da
             status_by = {pid: "UNKNOWN" for pid in pending}
         entries = log.to_list()
         for pid in dict.fromkeys(e["plan_id"] for e in entries):
-            ids = [e["resource_id"] for e in entries if e["plan_id"] == pid and e.get("resource_id")]
-            runs.append(PreviousRun(pid, path.name, status_by.get(pid, "FINISHED"), ids, audit_gap=pid in gaps))
-    for pid in sorted(gaps - {r.plan_id for r in runs}):      # 의도 기록에는 없고 감사 기록에만 불일치가 남은 계획도 막는다
+            mine = [e for e in entries if e["plan_id"] == pid]
+            ids = [e["resource_id"] for e in mine if e.get("resource_id")]
+            kinds = {e.get("kind") for e in mine if e.get("kind")}
+            id_kind_by_pid[pid] = {e["resource_id"]: e.get("kind") for e in mine if e.get("resource_id")}
+            runs.append(PreviousRun(pid, path.name, status_by.get(pid, "FINISHED"), ids, audit_gap=pid in gaps, kinds=kinds))
+    for pid in sorted(gaps - {r.plan_id for r in runs}):      # 의도 기록에는 없고 감사 기록에만 불일치가 남은 계획도 막는다(종류를 모르니 kinds는 빈 채로 둔다 — db_instance를 썼다고 안전하게 본다)
         runs.append(PreviousRun(pid, "(감사 기록)", "AUDIT_INCOMPLETE", audit_gap=True))
     if not runs:
         return runs
     known = {r.plan_id for r in runs}
     try:
-        tagged = [r for r in _list_run_kinds(cloud, sleep=sleep) if r.tags.get("provision-id") in known]
+        found, db_unknown = _list_run_kinds(cloud, sleep=sleep)
     except (CloudError, ClientError, BotoCoreError) as exc:
         note(f"이전 실행의 남은 자원 조회 실패({type(exc).__name__}) — 남아 있는지 확인하지 못했다")
         for run in runs:
             run.leftovers = [UNKNOWN_LEFT_OVER]
         return runs
+    tagged = [r for r in found if r.tags.get("provision-id") in known]
     for run in runs:
         run.leftovers = [r.id for r in tagged if r.tags.get("provision-id") == run.plan_id]
+        if db_unknown and (not run.kinds or "db_instance" in run.kinds):  # 종류를 모르면(의도 기록 없는 AUDIT_INCOMPLETE) 안전하게 "DB를 썼다"로 본다
+            run.leftovers.append(UNKNOWN_LEFT_OVER)                        # 이 계획은 DB를 썼는데 확인을 못했다 — fail-closed로 막는다(#58 D-048과 같은 원칙)
         for rid in run.created_ids:                                        # 태그가 빠진 자원도 기록한 ID로 찾는다(서버는 정리가 지우고, 그 밖의 종류는 수동 정리로 알린다)
             if rid in run.leftovers:
                 continue
             try:
-                cloud.get(rid)
+                cloud.get(rid, kind=id_kind_by_pid.get(run.plan_id, {}).get(rid))   # 아는 종류를 힌트로 넘겨, DB 아닌 자원 확인이 db_instance까지 묻지 않게 한다
                 run.leftovers.append(rid)
                 run.untagged.append(rid)
             except NotFound:
@@ -464,15 +495,26 @@ def inspect_previous_runs(cloud: Any, out_dir: Path, *, audit: AuditLog, now: da
     return runs
 
 
-def _list_run_kinds(cloud: Any, *, sleep: Callable[[float], None], tries: int = LIST_TRIES) -> list[Any]:
-    for i in range(tries):
-        try:
-            return list(cloud.list_inventory(list(RUN_KINDS)))
-        except (CloudError, ClientError, BotoCoreError):
-            if i == tries - 1:
-                raise
-            sleep(2.0 * (i + 1))
-    raise AssertionError("unreachable")
+def _list_run_kinds(cloud: Any, *, sleep: Callable[[float], None], tries: int = LIST_TRIES) -> tuple[list[Any], bool]:
+    """RUN_KINDS를 종류별로 따로 조회한다(한 번에 묶어 물으면 db_instance 하나의 권한 공백이 전혀 무관한 이전 실행까지
+    전부 '확인 못함'으로 막아버린다 — #58 리뷰 R04와 같은 패턴). 돌려주는 값 = (찾은 자원, db_instance를 확인하지
+    못했는가). db_instance 말고 다른 종류가 끝내 안 되면 그대로 예외를 올린다(그건 격리해도 의미가 없다 — 어차피
+    그 종류를 쓴 계획인지 몰라도 결과 자체를 신뢰할 수 없다)."""
+    out: list[Any] = []
+    db_unknown = False
+    for kind in RUN_KINDS:
+        for i in range(tries):
+            try:
+                out.extend(cloud.list_inventory([kind]))
+                break
+            except (CloudError, ClientError, BotoCoreError):
+                if i < tries - 1:
+                    sleep(2.0 * (i + 1))
+                    continue
+                if kind != "db_instance":
+                    raise
+                db_unknown = True
+    return out, db_unknown
 
 
 def acknowledge_audit_gap(audit_path: Path, plan_id: str, clock: Callable[[], datetime], ask: Callable[[str], str] | None = None) -> int:
@@ -687,7 +729,9 @@ def _main(argv: list[str] | None, stack: contextlib.ExitStack) -> int:
                 failed = True
                 continue
             p_cloud = Boto3Cloud(p_aws.region, session=p_aws.session, role_permissions_boundary=boundary)
-            left, errors = sweep_run(p_cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic, created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)])
+            left, errors = sweep_run(p_cloud, p.plan_id, sleep=time.sleep, monotonic=time.monotonic,
+                                     created_ids=[i for i in p.created_ids if i not in (UNKNOWN_LEFT_OVER,)],
+                                     plan_kinds=p.kinds or None)                   # 종류를 모르면(p.kinds가 비어 있으면) None으로 넘겨 sweep_run이 안전하게 "DB를 쓴다"로 본다
             audit.append("executed", resource_id=p.plan_id, code="cleanup_previous:left" if left else "cleanup_previous:clean", details={"left": list(left), "errors": list(errors)})
             manual = [i for i in left if i in p.untagged and not i.startswith("i-")]
             print(mask(f"계획 {p.plan_id}: 남은 자원 {', '.join(left) if left else '없음'}" + (f" · 오류 {', '.join(errors)}" if errors else "")))

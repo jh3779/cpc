@@ -277,19 +277,6 @@ def test_the_mock_result_says_which_kinds_tags_were_not_verified(plain_project):
     assert "계획과 다른 점" in page and "없음(단," in page                                         # '없음'만 보이지 않는다
 
 
-def test_a_run_that_stops_at_a_kind_the_adapter_cannot_create_does_not_mark_the_later_kinds_unverified(project):
-    """자동 리뷰 #72(2차): DB에서 멈추면 뒤의 로그 그룹은 만들어지지 않았는데도 '만든 뒤 태그 미확인'으로 나왔다."""
-    pytest.importorskip("moto")
-    app = prepared_for(project)                                                                  # DB가 있는 웹 앱 — 어댑터가 아직 db_instance를 만들지 못한다
-    kinds = [s.kind for s in app.state.prepared.deployment.plan.specs]
-    assert "db_instance" in kinds and kinds.index("log_group") > kinds.index("db_instance")
-    app.mock_run()
-    m = app.state.mock
-    assert m.status != "CREATED" and "log_group" not in m.unverified_tags and m.unverified_tags == [], (m.status, m.created, m.unverified_tags)
-    page = w.render_page(app.state, app.token)
-    assert "log_group — 어댑터가 이 종류의 태그를" not in page and "없음(단," not in page                  # 만들지 않은 종류를 '미확인'으로 적지 않는다
-
-
 def test_a_function_run_that_stops_at_the_function_lists_neither_the_function_nor_the_log_group():
     pytest.importorskip("moto")
     prof = {"project": "fn-app", "kind": "function", "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}}

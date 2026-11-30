@@ -41,6 +41,10 @@ SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
 # 검사 규칙은 미리 갖춰 두고, 어댑터가 준비되면 `ProvisionPolicy(supported_kinds=DESIGN_KINDS)`로 연다.
 DESIGN_KINDS = SUPPORTED_KINDS + ("db_instance", "security_group", "instance_profile")
 DESIGN_TEMPLATE_ID = "designed_config"          # 설계서에서 만든 계획의 템플릿 ID(고정 템플릿 2개와 구분)
+# 어댑터 기본 전체 조회(`list_inventory()`, `_ON_REQUEST_ONLY` 제외분)와 같은 종류에서 db_instance만 뺀 목록.
+# 생성 상한 확인이 RDS 권한 없이도 DB를 안 쓰는 계획에서 막히지 않도록 다시 시도할 때만 쓴다(#58 리뷰 R01 잔여) —
+# _ON_REQUEST_ONLY 자체를 바꾸면 정리 파이프라인·탐지·만료 찾기 등 db_instance를 기본 조회로 보는 다른 호출부가 전부 영향을 받는다.
+_QUOTA_SCAN_KINDS_WITHOUT_DB = ("instance", "volume", "snapshot", "log_group", "role")
 SSM_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"   # 접속용 역할에 붙일 수 있는 유일한 정책(S0 3절)
 SETTLE_WINDOW = timedelta(minutes=10)          # 생성 직후 목록 조회에 새 자원이 안 보일 수 있는 시간(결과 일관성)에 대한 **보수적 가정** ⬜ — 근거 문서 미확인. 의도 기록 뒤 이 시간 안에는 "없음"으로 확정하지 않는다
 RESUME_POLLS = 3                                  # 창 안에서 목록을 다시 읽는 횟수
@@ -579,11 +583,22 @@ def _evaluate_on_snapshot(
 
 def _quota_decision(cloud: Any, plan: ProvisionPlan, policy: ProvisionPolicy) -> Decision | None:
     """개수 상한 검사(현재 목록 조회가 실패하면 모른다 → 보류). 통과하면 None. **게이트 때와 시작 등록(`claim`) 뒤에 두 번** 부른다 — 게이트 때의 목록은 낡을 수 있다(다른 배포가 그 사이에 끝나면
-    그 자원이 빠진 채 통과한다, 동시 시작 시험의 간헐 실패로 드러남)."""
+    그 자원이 빠진 채 통과한다, 동시 시작 시험의 간헐 실패로 드러남).
+
+    기본 전체 조회에는 db_instance가 포함돼 있다(정리 파이프라인·탐지·만료 찾기 등 다른 많은 호출부가 DB를 놓치지 않으려고
+    의존하는 동작이라 _ON_REQUEST_ONLY는 그대로 두고 여기서만 좁힌다). RDS 조회가 막혀도 **이번 계획이 DB를 안 쓰면** 상한
+    확인이 멈추지 않게, DB를 뺀 조회로 한 번 더 시도한다(#58 리뷰 R01 잔여, jh3779 제안 — 전역이 아니라 이 함수 범위로 좁힘).
+    이번 계획이 DB를 쓰면 여전히 fail-closed로 보류한다."""
     try:
         existing = [r for r in cloud.list_inventory() if r.tags.get(policy.scope[0]) == policy.scope[1]]
-    except (CloudTimeout, CloudUnavailable):
-        return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
+    except (CloudTimeout, CloudUnavailable, AccessDenied):
+        if any(s.kind == "db_instance" for s in plan.specs):
+            return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
+        try:
+            existing = [r for r in cloud.list_inventory(_QUOTA_SCAN_KINDS_WITHOUT_DB)
+                       if r.tags.get(policy.scope[0]) == policy.scope[1]]
+        except (CloudTimeout, CloudUnavailable, AccessDenied):
+            return Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
     if len(existing) + len(plan.specs) > policy.max_in_scope:
         return _deny("quota_exceeded", f"quota_exceeded:{len(existing)}+{len(plan.specs)}>{policy.max_in_scope}")
     return None
@@ -1063,7 +1078,7 @@ def _post_check(cloud: Any, spec: ResourceSpec, new_id: str) -> list[str]:
     비교 대상: 종류별 속성(위 `_expected_attrs`), **계획의 필수 태그 전부**(없거나 다르면 이탈 — 태그가 빠지면 정리 흐름이 자원을 못 찾는다), 역할의 **실제 권한 경계**(어댑터에 승인된 경계가 설정돼 있으면 같아야 한다)."""
     expected = _expected_attrs(spec)
     try:
-        res = cloud.get(new_id)
+        res = cloud.get(new_id, kind=spec.kind)                       # 이미 아는 종류를 힌트로 넘겨, 무관한 종류(예: DB)까지 조회해 깨지지 않게 한다(#58 리뷰 R01)
     except Exception:
         return [f"post_check_unavailable:{new_id}"]
     out: list[str] = []
