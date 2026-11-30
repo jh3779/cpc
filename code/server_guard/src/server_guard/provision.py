@@ -1088,8 +1088,10 @@ def tags_not_read(cloud: Any) -> frozenset[str]:
 
 
 _sleep: Callable[[float], None] = time.sleep       # 시험이 바꿔 끼운다(기다리는 시간을 실제로 쓰지 않게)
-_IP_WAIT_TRIES = 12                                  # 공인 IP를 기다리는 최대 횟수 × 간격 = 최대 60초
+_monotonic: Callable[[], float] = time.monotonic   # 경과 시간 측정(시험이 가짜 시계로 바꿔 끼운다)
+_IP_WAIT_TRIES = 12                                  # 공인 IP를 기다리는 최대 횟수(5초 × 12)
 _IP_WAIT_POLL = 5.0
+_IP_WAIT_TOTAL = 60.0                                # **실제 경과 시간**의 상한 — 조회(`cloud.get`) 시간도 포함한다(#133 리뷰). 횟수만 세면 느린 조회가 겹칠 때 정리 시작이 늦어진다
 
 
 def _await_public_ip(cloud: Any, spec: ResourceSpec, new_id: str, res: Any) -> tuple[Any, bool]:
@@ -1097,13 +1099,17 @@ def _await_public_ip(cloud: Any, spec: ResourceSpec, new_id: str, res: Any) -> t
     2026-11-30 22:20 KST 실제 AWS 첫 C4 실행에서 만든 지 0.3초 뒤에 읽어 `public_ip_missing`으로 보류됐다(모의 환경은 즉시 보여 줘서 못 잡았다).
     **기다리는 것은 상태가 `pending`일 때뿐**이다 — `running`인데 IP가 없으면 기다리지 않고 바로 이탈이다. 끝내 안 보이면(약 60초) 마지막으로 읽은 값을 그대로 돌려줘 이탈로 남는다.
     **다시 읽다가 오류가 나면**(요청 제한·연결 실패 등, #133 자동 리뷰) 직전 값은 낡았으므로 이탈로 판정하지 않고 남은 횟수 안에서 다시 시도한다.
-    돌려주는 값 = (마지막으로 읽은 자원, **최신 상태를 읽었는가**). 끝내 최신 상태를 읽지 못했으면 False — 호출하는 쪽이 「IP 누락」이 아니라 「읽지 못함」으로 기록한다."""
+    돌려주는 값 = (마지막으로 읽은 자원, **최신 상태를 읽었는가**). 끝내 최신 상태를 읽지 못했으면 False — 호출하는 쪽이 「IP 누락」이 아니라 「읽지 못함」으로 기록한다.
+    **상한은 횟수와 실제 경과 시간(`_IP_WAIT_TOTAL`, 조회 시간 포함) 둘 다다.** 한 번의 조회 자체가 오래 걸리는 경우(네트워크 지연)는 어댑터의 클라이언트 설정(연결·읽기 제한)에 달려 있다 ⬜."""
     if spec.kind != "instance" or not spec.params.get("public_ip"):
         return res, True
     fresh = True                                                           # 지금 `res`가 마지막 읽기의 결과인가(다시 읽다 실패했으면 False — 낡은 값)
+    deadline = _monotonic() + _IP_WAIT_TOTAL
     for _ in range(_IP_WAIT_TRIES):
         if fresh and (getattr(res, "public_ip", None) is not False or getattr(res, "state", None) != "pending"):
             return res, True
+        if _monotonic() >= deadline:                                       # 시간이 다 됐다 — 더 읽지 않는다
+            break
         _sleep(_IP_WAIT_POLL)
         try:
             res = cloud.get(new_id, kind=spec.kind)

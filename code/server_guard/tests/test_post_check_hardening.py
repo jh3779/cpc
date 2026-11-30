@@ -284,3 +284,47 @@ def test_a_reread_error_after_a_fresh_pending_read_still_ends_as_missing_only_if
     s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
     out = _post_check(stub, s, "i-1")
     assert any(d.startswith("public_ip_missing") for d in out), out
+
+
+def _slow_world(monkeypatch, per_call: float):
+    """가짜 시계: `_sleep`과 `get()`이 시계를 진행시킨다 — 조회 한 번이 `per_call`초 걸리는 상황."""
+    from server_guard import provision
+    clock = [0.0]
+    monkeypatch.setattr(provision, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(provision, "_sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+    class Slow:
+        calls = 0
+
+        def __init__(self, outcome):
+            self.outcome = outcome
+
+        def get(self, rid, kind=None):
+            Slow.calls += 1
+            if Slow.calls > 1:                                             # 첫 조회는 재확인 시작 전의 읽기라 시간이 안 걸린다고 본다
+                clock[0] += per_call
+            if isinstance(self.outcome, Exception) and Slow.calls > 1:
+                raise self.outcome
+            return _srv("pending", False)
+    return clock, Slow
+
+
+def test_the_wait_is_bounded_by_elapsed_time_including_slow_lookups(monkeypatch):
+    """#133 리뷰: 5초 × 12회만 세면 조회가 20초씩 걸릴 때 5분 가까이 걸려 정리 시작이 늦어진다. 이제는 실제 경과 60초를 넘기면 더 읽지 않는다."""
+    clock, Slow = _slow_world(monkeypatch, per_call=20.0)
+    stub = Slow(None)
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    out = _post_check(stub, s, "i-1")
+    assert any(d.startswith("public_ip_missing") for d in out), out         # 마지막으로 읽은 값이 최신(pending·IP 없음)이라 이탈
+    assert Slow.calls <= 5, Slow.calls                                        # 12번 읽지 않았다
+    assert clock[0] <= 60 + 20 + 5, clock[0]                                  # 상한 + 마지막 조회 한 번 + 한 번의 대기 이내
+
+
+def test_a_slow_lookup_that_fails_at_the_deadline_is_unavailable_not_missing(monkeypatch):
+    clock, Slow = _slow_world(monkeypatch, per_call=25.0)
+    stub = Slow(RuntimeError("timeout"))
+    s = ResourceSpec("instance", "srv", dict(TAGS), {"instance_type": "t3.micro", "public_ip": True})
+    out = _post_check(stub, s, "i-1")
+    assert any(d.startswith("post_check_unavailable:instance.public_ip") for d in out), out
+    assert not any(d.startswith("public_ip_missing") for d in out), out
+    assert clock[0] <= 60 + 25 + 5, clock[0]
