@@ -35,6 +35,14 @@ class Prompt:
         return self.value
 
 
+@pytest.fixture(autouse=True)
+def _no_real_profile_lookup(monkeypatch):
+    """전용 프로파일 이름은 설정하되(#130) 실제 `~/.aws`는 읽지 않는다 — 훅·CI에는 AWS 설정 파일이 없어 이름 있는 프로파일을 열면 `ProfileNotFound`가 난다."""
+    import server_guard.aws_session as aws_mod
+    real = aws_mod.boto3.Session
+    monkeypatch.setattr(aws_mod.boto3, "Session", lambda *a, profile_name=None, **k: real(*a, **k))
+
+
 def env(monkeypatch, *, role=True):
     for k in ("SERVER_GUARD_REGION", "SERVER_GUARD_ROLE_ARN", "SERVER_GUARD_MFA_SERIAL", "SERVER_GUARD_ACCOUNT_ID", "SERVER_GUARD_AWS_PROFILE", "SERVER_GUARD_ALLOW_REAL_AWS"):
         monkeypatch.delenv(k, raising=False)
@@ -43,6 +51,7 @@ def env(monkeypatch, *, role=True):
         monkeypatch.setenv("SERVER_GUARD_ROLE_ARN", ROLE)
         monkeypatch.setenv("SERVER_GUARD_MFA_SERIAL", MFA)
         monkeypatch.setenv("SERVER_GUARD_ACCOUNT_ID", "123456789012")            # 승인한 시험 계정 번호(가짜) — 역할 ARN과 별도 설정
+        monkeypatch.setenv("SERVER_GUARD_AWS_PROFILE", "sg-tester")              # 전용 프로파일(#130 자동 리뷰) — 없으면 세션을 만들지 않는다
 
 
 def recorder(names, fail=None):

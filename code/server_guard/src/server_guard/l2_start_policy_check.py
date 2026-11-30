@@ -30,7 +30,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .aws_session import (APPROVED_START_ROLE_NAME, ENV_ACCOUNT, ENV_ALLOW_START, ENV_PROFILE, RealCallNotApproved, SessionConfigError,
-                          resolve_region)
+                          require_profile, resolve_region, verify_tester_identity)
 from .l2_demo import mask
 from dataclasses import replace
 
@@ -305,9 +305,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.set == "v03":
         policy_text, cases = retarget(policy_text, cases, V03_REGION, region)
     policy = json.loads(policy_text)
-    session = boto3.Session(profile_name=os.environ.get(ENV_PROFILE) or None, region_name=region)
-    if session.client("sts").get_caller_identity()["Account"] != account:
+    profile = require_profile(os.environ.get(ENV_PROFILE))                 # AWS를 부르기 전에: 프로파일 없이 기본 자격으로 돌면 관리자 자격으로 시뮬레이터가 성공할 수 있다
+    session = boto3.Session(profile_name=profile, region_name=region)
+    identity = session.client("sts").get_caller_identity()
+    if identity["Account"] != account:
         raise SessionConfigError("호출자 계정이 승인한 시험 계정과 다르다 — 프로파일 설정을 확인한다")
+    verify_tester_identity(identity.get("Arn", ""), account)             # 계정이 같아도 `user/sg-tester`가 아니면 중단한다
     started = datetime.now(timezone.utc)
     outcomes = run_cases(make_simulator(session.client("iam"), policy), cases)
     attachment = None if args.set == "v03" else check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
