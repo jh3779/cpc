@@ -38,6 +38,7 @@ _DB_ENGINE_MARKERS = {
 _NOSQL_MARKERS = ("pymongo", "redis", "mongoose")
 # Node 전용 DB 드라이버(package.json에서만 본다). **위 `_DB_ENGINE_MARKERS`는 ①-B 검증기(analyzer.py)가 공유하므로 건드리지 않는다** — requirements.txt의 `pg`를 Postgres로 추측하지 않기 위해서이기도 하다.
 _NODE_ONLY_DB_MARKERS = {"postgres": ("pg", "pg-promise")}
+_SERVERLESS_RUNTIME = re.compile(r"^[ \t]*runtime:[ \t]*([^\s#]+)[^\n]*", re.MULTILINE)      # 주석(`# runtime:`)은 줄 맨 앞이 `#`이라 맞지 않는다
 
 
 @dataclass(frozen=True)
@@ -185,6 +186,11 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     if fn_file:
         profile.kind, profile.entry = "function", _rel(root, fn_file)
         profile.runtime = "python" if fn_file.suffix == ".py" else "unknown"
+        if fn_file.name.lower() in ("serverless.yml", "serverless.yaml"):
+            runtime, line = _serverless_runtime(_read_text(fn_file, root))
+            profile.runtime = runtime
+            if runtime != "unknown":
+                profile.evidence.append(Evidence("runtime", _rel(root, fn_file), line))
         value = fn_file.name
         if fn_file.suffix == ".py":
             match = re.search(r"def\s+(lambda_handler|handler)\b[^\n]*", _read_text(fn_file, root))
@@ -202,6 +208,15 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     names = set(by_name)
     if names and all(n.endswith(_STATIC_EXT) or n == "favicon.ico" for n in names):
         profile.kind = "static_site"
+
+
+def _serverless_runtime(text: str) -> tuple[str, str]:
+    """`serverless.yml`의 `runtime:` 줄들로 런타임을 정한다. 줄이 없거나 모르는 값이거나 서로 다른 런타임이 섞이면 unknown(추측하지 않는다)."""
+    found = [(m.group(1).lower(), m.group(0).strip()) for m in _SERVERLESS_RUNTIME.finditer(text)]
+    kinds = {"node" if v.startswith("nodejs") else "python" if v.startswith("python") else "other" for v, _ in found}
+    if len(kinds) == 1 and kinds != {"other"}:
+        return kinds.pop(), found[0][1]
+    return "unknown", ""
 
 
 def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:

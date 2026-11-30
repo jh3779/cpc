@@ -52,3 +52,27 @@ def test_the_shared_marker_table_used_by_the_llm_verifier_is_unchanged():
     assert "pg" not in _DB_ENGINE_MARKERS["postgres"] and "pg-promise" not in _DB_ENGINE_MARKERS["postgres"]   # ①-B가 공유하는 표는 그대로
 
 
+# ---- ③ serverless.yml 런타임 ----
+@pytest.mark.parametrize("runtime,expected", [("nodejs20.x", "node"), ("nodejs18.x", "node"), ("python3.12", "python"), ("python3.9", "python")])
+def test_the_serverless_runtime_line_decides_the_runtime(tmp_path, runtime, expected):
+    p = analyze_rules(put(tmp_path, {"serverless.yml": f"service: s\nprovider:\n  name: aws\n  runtime: {runtime}\nfunctions:\n  f:\n    handler: app.handler\n"}))
+    assert (p.kind, p.runtime, p.entry) == ("function", expected, "serverless.yml")
+    assert any(e.field == "runtime" and e.path == "serverless.yml" and runtime in e.value for e in p.evidence)
+
+
+@pytest.mark.parametrize("body", [
+    "service: s\nprovider:\n  name: aws\n  runtime: provided.al2\n",                                  # 모르는 런타임
+    "service: s\nprovider:\n  name: aws\n  runtime: nodejs20.x\nfunctions:\n  f:\n    runtime: python3.12\n",   # 서로 다른 런타임이 섞임
+    "service: s\nprovider:\n  name: aws\n",                                                           # runtime 줄이 없음
+    "service: s\n# runtime: nodejs20.x\nprovider:\n  name: aws\n",                                      # 주석 속 runtime
+])
+def test_an_unknown_mixed_missing_or_commented_serverless_runtime_stays_unknown(tmp_path, body):
+    p = analyze_rules(put(tmp_path, {"serverless.yml": body}))
+    assert p.kind == "function" and p.runtime == "unknown"                                             # 함수는 맞지만 런타임은 추측하지 않는다
+
+
+def test_a_python_handler_file_still_decides_python_without_reading_serverless_yaml(tmp_path):
+    p = analyze_rules(put(tmp_path, {"handler.py": "def handler(event, context):\n    return {}\n", "serverless.yml": "provider:\n  runtime: nodejs20.x\n"}))
+    assert (p.kind, p.runtime, p.entry) == ("function", "python", "handler.py")                         # 기존 우선순위(.py 먼저)
+
+
