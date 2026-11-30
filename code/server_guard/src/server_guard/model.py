@@ -30,6 +30,9 @@ class Instance(Resource):
     public_ip: bool | None = None          # None = 알 수 없음(읽지 못함). 템플릿이 만든 인스턴스는 False여야 한다
     image_id: str = ""
     security_group_ids: list[str] = field(default_factory=list)
+    imds: str | None = None                # IMDSv2 강제 여부: "required"(강제) / "optional"(IMDSv1 허용) / None = 알 수 없음(읽지 못함). 생성 뒤 재확인이 읽는다
+    instance_profile: str | None = None    # 붙은 인스턴스 프로파일 **이름**(없으면 None). 생성 뒤 재확인이 계획의 `instance_profile`과 비교한다
+    security_group_names: list[str] | None = None   # 붙은 보안 그룹 **이름**(정렬). None = 알 수 없음(읽지 못함)
 
     def __post_init__(self) -> None:
         self.kind = "instance"
@@ -98,9 +101,33 @@ class LogGroup(Resource):
 @dataclass
 class Role(Resource):
     attached_policies: list[str] = field(default_factory=list)
+    trust_service: str | None = None                      # 신뢰 정책의 서비스(예: ec2.amazonaws.com). None = 알 수 없음(읽지 못함·여러 주체)
+    managed_policy_arns: list[str] | None = None          # 붙은 관리형 정책 ARN(정렬, **모든 페이지**). None = 알 수 없음(읽지 못함·목록이 잘렸는데 다음 쪽 표시가 없음)
+    inline_policies: list[str] | None = None              # 붙은 인라인 정책 이름(정렬, 모든 페이지). None = 알 수 없음. 접속용 역할은 비어 있어야 한다
+    permissions_boundary: str | None = None               # 실제로 붙은 권한 경계 정책 ARN(없으면 None)
+    trust_policy_clean: bool | None = None                # 신뢰 정책이 **정확히** `Allow` + `sts:AssumeRole` + 단일 `Service` 주체 하나뿐이고 조건·다른 주체·다른 동작이 없다. None = 읽지 못함
 
     def __post_init__(self) -> None:
         self.kind = "role"
+
+
+@dataclass
+class SecurityGroup(Resource):
+    """접속용 보안 그룹(S0 3절): 인바운드 0개, 아웃바운드는 지정한 포트(443)만. 생성 뒤 재확인이 이 속성 이름으로 읽는다(S0 9절 어댑터 속성 계약)."""
+    ingress: list[Any] | None = None                      # 인바운드 규칙 목록(비어 있어야 한다). None = 알 수 없음
+    egress_ports: list[int] | None = None                 # 아웃바운드가 허용하는 tcp 포트(정렬). 전체 허용(-1)이면 [-1]. None = 알 수 없음
+    vpc_id: str = ""
+
+    def __post_init__(self) -> None:
+        self.kind = "security_group"
+
+
+@dataclass
+class InstanceProfile(Resource):
+    role: str | None = None                               # 프로파일에 들어 있는 역할 이름(정확히 하나여야 한다). None = 비어 있음·알 수 없음
+
+    def __post_init__(self) -> None:
+        self.kind = "instance_profile"
 
 
 @dataclass

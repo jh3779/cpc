@@ -1,0 +1,12 @@
+{
+  "kind": "web_app",
+  "runtime": "python",
+  "framework": "fastapi",
+  "entry": "main.py",
+  "port": 8000,
+  "needs": {
+    "db": "none",
+    "db_engine": "unknown",
+    "storage": "unknown"
+  }
+}

@@ -1,4 +1,4 @@
-"""시작 단계 템플릿(provision.py) 시험 — server-guard 저장소 docs/alternatives/시작-템플릿-설계-20261124.md 4절의 성공 기준 P1~P8.
+"""시작 단계 템플릿(provision.py) 시험 — `시작-템플릿-설계-20261124.md` 4절의 성공 기준 P1~P8(이 문서는 main에 없고 `docs/start-entry-lite`·`feat/import-server-guard-code` 브랜치에만 있다 — 후속에서 S0 문서로 옮길지 정한다 ⬜).
 시험 입력은 우리가 직접 쓴 사례다(자작·소규모). 통과해도 '코드가 의도대로 막고 만든다'까지만 입증하며 사용자가 시작을 쉽게 느끼는지는 측정하지 않는다."""
 from __future__ import annotations
 
@@ -141,6 +141,27 @@ def test_quota_check_access_denied_is_held_not_bypassed(world, monkeypatch):
                         lambda kinds=None: (_ for _ in ()).throw(AccessDenied("rds:DescribeDBInstances")))
     d = verdict(world, plan, approval_for(world, plan))
     assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
+
+
+def test_quota_check_without_db_in_the_plan_is_not_held_when_only_the_combined_listing_fails(world, monkeypatch):
+    """전체 조회(기본, db_instance 포함)가 RDS 쪽 때문에 막혀도, 이번 계획이 DB를 안 쓰면 DB를 뺀 조회로 다시 세어
+    생성을 막지 않는다(#58 리뷰 R01 잔여, Moreumi 4차 재검증 — DB 없는 시작 계획도 생성 전에 보류되던 문제)."""
+    plan = plan_for(world)
+    assert not any(s.kind == "db_instance" for s in plan.specs)                  # 전제: 이 플랜은 DB를 안 쓴다
+    real = world.cloud.list_inventory
+
+    def flaky(kinds=None):
+        if kinds is None:                                                        # 종류를 안 좁힌 전체 조회(DB 포함)만 거부한다
+            raise AccessDenied("rds:DescribeDBInstances")
+        return real(kinds)
+    monkeypatch.setattr(world.cloud, "list_inventory", flaky)
+    d = verdict(world, plan, approval_for(world, plan))
+    assert d.verdict is Verdict.ALLOW, (d.verdict, d.code, d.reasons)
+
+
+# (DB가 포함된 계획에서는 조회 실패가 여전히 HOLD(collection_failed)로 fail-closed 유지되는지는
+# test_designer.py::test_quota_check_with_db_in_the_plan_is_still_held_when_listing_fails에서 확인한다 —
+# 여기 고정 템플릿(plan_for)은 db_instance를 지원하지 않아 설계된 계획(DESIGN_KINDS)이 필요하다.
 
 
 @pytest.mark.parametrize("code,make", APPROVAL_CASES)
@@ -449,7 +470,7 @@ def test_p13_post_check_reports_deviation_when_public_ip_is_on(world, monkeypatc
     assert res.status == "DEVIATION" and any(d.startswith("public_ip_on:") for d in res.deviations)
     held = [e for e in audit.entries if e["event"] == "held" and e["code"] == "post_check_failed"]
     assert held and held[0]["details"]["deviations"] == res.deviations
-    assert len(res.created) == 2                                                      # 만든 것은 태그·만료가 있어 정리 흐름이 잡는다
+    assert len(res.created) == 1 and held[0]["details"]["not_created"] == ["instance", "log_group"][1:]   # 이탈을 발견한 시점에 멈춘다 — 서버만 만들어졌고 로그 그룹은 만들지 않았다(만든 것은 태그·만료가 있어 정리 흐름이 잡는다)
 
 
 def test_p13_no_false_alarm_on_normal_creation(world):

@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from server_guard.boto3_cloud import Boto3Cloud
@@ -70,6 +71,10 @@ class MotoBackend:
         self.cloud.rds.create_db_instance(**kw)
         return name
 
+    def instance_profile(self, name):
+        self.iam.create_instance_profile(InstanceProfileName=name)
+        return name
+
     def settle(self): pass
 
 
@@ -125,6 +130,84 @@ def test_l1_same_id_across_kinds_is_ambiguous_not_first_match(monkeypatch):
             m.cloud.delete("shared-name")
         with pytest.raises(AmbiguousResource):
             m.cloud.set_tag("shared-name", "k", "v")
+
+
+def test_l1_db_instance_named_with_project_sg_prefix_is_still_found(monkeypatch):
+    """L1(moto)에서만 재현되는 문제다. `get()`은 `sg-`로 시작하는 이름을 역할·인스턴스 프로파일로만 먼저 찾는데(#64),
+    둘 다 아니면 바로 NotFound로 끝났다. 그런데 `designer.py`가 짓는 DB 인스턴스 이름이 항상 `sg-<프로젝트>-db` 형태라,
+    고치지 않으면 시작 에이전트가 만든 DB는 생성된 뒤 다시는 get()·delete()·set_tag()로 찾을 수 없었다(자동 리뷰, #58)."""
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+                 "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": "ap-northeast-2",
+                 "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        m = MotoBackend()
+        db = m.db_instance("sg-myproject-db", {"env": "test"})
+        assert m.cloud.get(db).kind == "db_instance"
+        m.cloud.set_tag(db, "env", "test")
+        m.cloud.delete(db)
+        with pytest.raises(NotFound):
+            m.cloud.get(db)
+
+
+@pytest.mark.parametrize("make_pair", [
+    lambda m, name: (m.role(name, {}), m.instance_profile(name)),
+    lambda m, name: (m.instance_profile(name), m.db_instance(name, {})),
+    lambda m, name: (m.role(name, {}), m.db_instance(name, {})),
+], ids=["role+profile", "profile+db", "role+db"])
+def test_l1_sg_prefixed_name_collision_is_ambiguous_not_first_match(monkeypatch, make_pair):
+    """`designer.py`가 짓는 접속용 이름(역할·인스턴스 프로파일·DB)은 모두 `sg-`로 시작해 같은 문자열일 수 있다.
+    고치기 전에는 `get()`이 역할 → 인스턴스 프로파일 순으로 먼저 찾은 것을 바로 돌려주고, `delete()`는 인스턴스
+    프로파일을 역할보다 먼저 확인해 — 둘의 순서가 달라서 게이트가 본 자원과 실제로 조치되는 자원이 어긋날 수
+    있었다(Moreumi 리뷰, #58 2차)."""
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+                 "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": "ap-northeast-2",
+                 "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        m = MotoBackend()
+        make_pair(m, "sg-shared-name")
+        with pytest.raises(AmbiguousResource):
+            m.cloud.get("sg-shared-name")
+        with pytest.raises(AmbiguousResource):
+            m.cloud.delete("sg-shared-name")
+        with pytest.raises(AmbiguousResource):
+            m.cloud.set_tag("sg-shared-name", "k", "v")
+
+
+def test_kind_hint_skips_the_other_two_namespaces_entirely(monkeypatch):
+    """`get(id, kind=...)`은 이미 종류를 아는 호출자(예: 생성 뒤 재확인)를 위한 지름길이다 — 같은 이름으로 다른 종류가
+    있어도 힌트로 준 종류만 보고 바로 돌려준다(모호성 검사 없이, 그래서 DB를 전혀 안 물어 RDS가 막혀도 성공한다). 생성 직후
+    호출자는 **정확히 뭘 만들었는지** 이미 알고 있어서 안전하다 — delete()·set_tag()가 쓰는 힌트 없는 경로(모호하면
+    AmbiguousResource로 보류)와는 다른 용도다(#58 리뷰 R01)."""
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing",
+                 "AWS_SESSION_TOKEN": "testing", "AWS_DEFAULT_REGION": "ap-northeast-2",
+                 "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        m = MotoBackend()
+        m.role("sg-shared-name", {"env": "test"})
+        m.db_instance("sg-shared-name", {"env": "prod"})
+        profile = m.instance_profile("sg-profile-x")
+        db = m.db_instance("sg-db-x", {})
+        real_describe_db = m.cloud.rds.describe_db_instances
+        real_get_role = m.cloud.iam.get_role
+
+        def rds_denied(*a, **k):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "DescribeDBInstances")
+        monkeypatch.setattr(m.cloud.rds, "describe_db_instances", rds_denied)
+        assert m.cloud.get("sg-shared-name", kind="role").kind == "role"          # DB를 전혀 안 묻고 바로 역할을 돌려준다(RDS가 막혀도 성공)
+        assert m.cloud.get(profile, kind="instance_profile").kind == "instance_profile"
+
+        monkeypatch.setattr(m.cloud.rds, "describe_db_instances", real_describe_db)   # 복구 — 이 아래 모호성 검사는 RDS가 실제로 동작해야 한다
+        with pytest.raises(AmbiguousResource):
+            m.cloud.get("sg-shared-name")                                        # 힌트가 없으면 여전히 모호성 검사(기존 동작 그대로)
+
+        def iam_denied(*a, **k):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "GetRole")
+        monkeypatch.setattr(m.cloud.iam, "get_role", iam_denied)
+        assert m.cloud.get(db, kind="db_instance").kind == "db_instance"          # IAM이 막혀도 db_instance 힌트는 역할·프로파일을 전혀 안 묻는다
+        monkeypatch.setattr(m.cloud.iam, "get_role", real_get_role)
 
 
 def test_get_missing_raises_not_found(backend):

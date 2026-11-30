@@ -1,7 +1,7 @@
 """D1 — 역할 사용처 확인: 살아 있는 함수가 쓰는 역할은 삭제를 **보류**하고, 쓰는 곳을 확인할 수 없어도 보류한다(fail-closed).
 
 배경: 이전 게이트는 역할을 승인·범위(`env=test`)만 보고 허용했다. 함수 하나가 지워져도 같은 역할을 쓰는 다른 함수가 살아 있으면 그 함수가
-실행 권한을 잃는다(2026-11-22(일) 가상 AWS 시험에서 재현, `docs/alternatives/게이트-공유역할-시험-20261122.md`).
+실행 권한을 잃는다(2026-11-22(일) 가상 AWS 시험에서 재현, `docs/06_qa-release/게이트-공유역할-시험-20261122.md`).
 이 시험은 모의 환경(L0 가짜 클라우드, L1 moto)에서만 돈다. 실제 AWS에서의 동작은 확인하지 않았다(⬜).
 """
 from datetime import datetime, timedelta, timezone
@@ -17,7 +17,7 @@ from server_guard import gate
 from server_guard.backup import BackupVerifier
 from server_guard.executor import IntentLog, execute_delete
 from server_guard.gate import Approval, Ledger, Verdict, evaluate_delete
-from server_guard.model import Function
+from server_guard.model import Function, InstanceProfile, ResourceSpec
 from server_guard.port import AccessDenied, CloudUnavailable
 
 from conftest import World
@@ -201,6 +201,22 @@ def test_moto_function_in_another_region_is_only_seen_when_that_region_is_config
     broken = Boto3Cloud("ap-northeast-2", function_regions=["ap-northeast-2", "nowhere-1"])
     kw = {**_moto_gate(b, "shared-role"), "verifier": BackupVerifier(broken, lambda: datetime.now(timezone.utc))}
     assert evaluate_delete(cloud=broken, ledger=Ledger(), **kw).code == "role_usage_unknown"
+
+
+def test_role_used_only_by_an_instance_profile_is_still_allowed_known_limitation(moto_b):
+    """사용처 확인은 **Lambda 함수만** 본다(`role_users`는 `list_inventory(["function"])`만 읽는다). 역할이 인스턴스 프로파일에만
+    붙어 있고 그 역할을 쓰는 함수가 없으면 게이트는 사용 중임을 보지 못하고 ALLOW한다 — 모르고 둔 빈칸이 아니라
+    PLAN.md 7절 ①-A·게이트 판정표에 적어 둔 **알려진 한계**(인스턴스 프로파일·액세스 키·정기 배치는 보지 않음)다.
+    이 시험은 그 한계를 고정해, 나중에 조용히 달라지면(예: 우연히 ALLOW가 아니게 바뀌면) 알 수 있게 한다."""
+    b = moto_b
+    b.role("profile-only-role", {"env": "test"})
+    b.cloud.create(ResourceSpec("instance_profile", "profile-only-profile", {"env": "test"}, {"role": "profile-only-role"}))
+    profiles = [p for p in b.cloud.list_inventory(["instance_profile"]) if isinstance(p, InstanceProfile)]
+    assert [(p.id, p.role) for p in profiles] == [("profile-only-profile", "profile-only-role")]  # 전제: 프로파일이 이 역할을 실제로 가리킴
+    d = evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "profile-only-role"))
+    # 한계: 인스턴스 프로파일의 참조는 역할 사용처 확인에 들어가지 않는다(role_users()는 함수만 봄) — 사용처 확인을
+    # 인스턴스 프로파일까지 보도록 넓히면 이 ALLOW는 HOLD로 바뀌어야 하며, 그때 이 시험의 기대값도 함께 고쳐야 한다.
+    assert d.verdict is Verdict.ALLOW
 
 
 def test_moto_explicit_function_listing_returns_role_names(moto_b):

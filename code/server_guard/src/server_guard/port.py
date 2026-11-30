@@ -35,6 +35,15 @@ class NotSupported(CloudError):
     pass
 
 
+class PartiallyCreated(CloudError):
+    """첫 생성은 성공했는데 뒤 설정이 실패했고 **되돌리기도 실패해** 자원이 남았을 수 있다. `resource_id`: 이미 만들어진 자원의 ID, `cause`: 뒤 설정의 오류 코드.
+    '만들어지지 않았다'가 아니다 — 호출하는 쪽은 이 ID를 잃지 않고 복구가 필요한 상태로 기록한다(리뷰 #64 3-4)."""
+
+    def __init__(self, resource_id: str, cause: str = "") -> None:
+        super().__init__(f"{resource_id}:{cause}")
+        self.resource_id, self.cause = resource_id, cause
+
+
 class AlreadyExists(CloudError):
     """같은 이름의 자원이 이미 있다(이름이 ID인 로그 그룹·역할·함수)."""
 
@@ -46,7 +55,7 @@ class AmbiguousResource(CloudError):
 
 class CloudPort(Protocol):
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]: ...
-    def get(self, resource_id: str) -> Resource: ...
+    def get(self, resource_id: str, kind: str | None = None) -> Resource: ...
     def lookup_events(
         self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None
     ) -> list[Event]: ...
@@ -61,7 +70,7 @@ class CloudPort(Protocol):
     def list_db_snapshots(self, db_instance_id: str | None = None) -> list[DbSnapshot]: ...
     def start_db_restore_check(self, snapshot_id: str) -> str: ...
     def db_restore_check_status(self, task_id: str) -> RestoreCheck: ...
-    def delete(self, resource_id: str) -> None: ...
+    def delete(self, resource_id: str, kind: str | None = None) -> None: ...
     def create(self, spec: ResourceSpec) -> str: ...
 
 

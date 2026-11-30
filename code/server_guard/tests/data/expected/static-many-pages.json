@@ -1,0 +1,12 @@
+{
+  "kind": "static_site",
+  "runtime": "unknown",
+  "framework": "unknown",
+  "entry": "unknown",
+  "port": "unknown",
+  "needs": {
+    "db": "none",
+    "db_engine": "unknown",
+    "storage": "unknown"
+  }
+}

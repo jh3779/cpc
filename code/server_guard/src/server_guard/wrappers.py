@@ -77,10 +77,10 @@ class PolicyEnforcedCloud:
             raise self._deny("db_restore_check", snapshot_id)
         return self._inner.start_db_restore_check(snapshot_id)
 
-    def delete(self, resource_id: str) -> None:
+    def delete(self, resource_id: str, kind: str | None = None) -> None:
         if not self.policy.allow_delete or not self._in_scope(resource_id):
             raise self._deny("delete", resource_id)
-        self._inner.delete(resource_id)
+        self._inner.delete(resource_id, kind)
 
     def create(self, spec: Any) -> str:
         """생성 시 태그 조건(실제 AWS의 aws:RequestTag 조건 모사): 허용 범위 태그 없이는 만들 수 없다.

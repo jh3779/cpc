@@ -361,3 +361,102 @@ def test_each_mark_makes_a_fresh_token():
     from server_guard.aws_session import mark_verified_parent
     a, b = {}, {}
     assert mark_verified_parent(env=a, pid=1, now=1.0) != mark_verified_parent(env=b, pid=1, now=1.0)
+
+
+# ---- 시작 시험(`l2_start_check`)의 세션: 정리용과 **승인 표시·역할이 분리**된다(DEC-006 보탬 승인 전에는 열리지 않는다) ----
+START_ROLE = "arn:aws:iam::123456789012:role/sg-start-test"
+
+
+def _start_sts():
+    return FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
+
+
+def test_a_start_session_needs_its_own_approval_flag_not_the_cleanup_one():
+    from server_guard.aws_session import ENV_ALLOW_REAL, ENV_ALLOW_START
+    prompt, sts = Prompt(), _start_sts()
+    with pytest.raises(RealCallNotApproved):
+        create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=prompt, env={}, purpose="start")
+    with pytest.raises(RealCallNotApproved):
+        create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=prompt, env={ENV_ALLOW_REAL: "1"}, purpose="start")     # 정리용 승인으로는 열리지 않는다
+    for bad in ("0", "true", " 1", ""):
+        with pytest.raises(RealCallNotApproved):
+            create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=prompt, env={ENV_ALLOW_START: bad}, purpose="start")
+    assert prompt.calls == 0 and sts.calls == []                                                   # 승인 전에는 MFA 코드를 묻지도 역할을 맡지도 않는다
+    s = create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=prompt, env={ENV_ALLOW_START: "1"}, purpose="start")
+    assert s.region == "ap-southeast-2" and prompt.calls == 1
+
+
+def test_the_start_approval_flag_does_not_open_a_cleanup_session():
+    from server_guard.aws_session import ENV_ALLOW_START
+    with pytest.raises(RealCallNotApproved):
+        create_session(cfg(), sts=FakeSts(), token_provider=Prompt(), env={ENV_ALLOW_START: "1"})
+
+
+def test_each_purpose_accepts_only_its_own_role_name():
+    from server_guard.aws_session import ENV_ALLOW_START
+    with pytest.raises(SessionConfigError):                                                         # 정리용 역할로 시작 시험을 할 수 없다
+        create_session(cfg(), sts=FakeSts(), token_provider=Prompt(), env={ENV_ALLOW_START: "1"}, purpose="start")
+    with pytest.raises(SessionConfigError):                                                         # 시작용 역할로 정리 시험을 할 수 없다
+        create_session(cfg(role_arn=START_ROLE), sts=_start_sts(), token_provider=Prompt(), allow_real_calls=True)
+    with pytest.raises(SessionConfigError):
+        create_session(cfg(role_arn="arn:aws:iam::123456789012:role/sg-start-test2"), sts=_start_sts(), token_provider=Prompt(), allow_real_calls=True, purpose="start")
+
+
+def test_an_unknown_purpose_is_refused():
+    with pytest.raises(SessionConfigError):
+        create_session(cfg(), sts=FakeSts(), token_provider=Prompt(), allow_real_calls=True, purpose="anything")
+
+
+def test_the_start_config_reads_only_the_start_role_variable_and_never_the_cleanup_role():
+    from server_guard.aws_session import ENV_ROLE_ARN, ENV_START_ROLE_ARN, start_config_from_env
+    env = {ENV_ROLE_ARN: ROLE, "SERVER_GUARD_MFA_SERIAL": MFA, "SERVER_GUARD_ACCOUNT_ID": ACCT, "SERVER_GUARD_REGION": "ap-southeast-2"}
+    assert start_config_from_env(env).role_arn is None                                             # 정리용 역할 ARN을 시작 시험에 쓰지 않는다
+    got = start_config_from_env({**env, ENV_START_ROLE_ARN: START_ROLE})
+    assert got.role_arn == START_ROLE and got.mfa_serial == MFA and got.expected_account == ACCT
+    with pytest.raises(SessionConfigError):
+        start_config_from_env({**env, ENV_START_ROLE_ARN: "not-an-arn"})
+
+
+# ---- 시작용 세션 태그(#64 후속): 실행별 provision-id로 종료·삭제 범위를 이번 실행으로 제한 ----
+PLAN_ID = "plan-start-check-202611290000-aaaa1111"
+
+
+def test_a_start_session_passes_the_plan_id_as_the_only_session_tag():
+    sts = FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
+    create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=Prompt(), allow_real_calls=True, purpose="start", session_tags={"provision-id": PLAN_ID})
+    assert sts.calls[0]["Tags"] == [{"Key": "provision-id", "Value": PLAN_ID}]
+    assert "TransitiveTagKeys" not in sts.calls[0]                                              # 다른 역할로 이어지지 않는다
+
+
+def test_the_public_start_session_entry_point_requires_a_plan_id_and_sends_it_as_the_session_tag():
+    """공용 진입점이 계획 ID 없이 세션을 만들면 v03이 보안 그룹 규칙 변경·삭제를 거부해 잔여물이 남는다(자동 리뷰 #78)."""
+    from server_guard.aws_session import ENV_START_ROLE_ARN, start_session_from_env
+    env = {ENV_START_ROLE_ARN: START_ROLE, "SERVER_GUARD_MFA_SERIAL": MFA, "SERVER_GUARD_ACCOUNT_ID": ACCT, "SERVER_GUARD_REGION": "ap-southeast-2",
+           "SERVER_GUARD_ALLOW_START_AWS": "1"}
+    with pytest.raises(TypeError):
+        start_session_from_env(env=env)                                                              # 계획 ID가 없으면 만들 수 없다
+    sts = FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
+    start_session_from_env(plan_id=PLAN_ID, env=env, sts=sts, token_provider=Prompt())
+    assert sts.calls[0]["Tags"] == [{"Key": "provision-id", "Value": PLAN_ID}]
+
+
+def test_without_session_tags_no_tags_are_sent_so_existing_sessions_are_unchanged():
+    sts = FakeSts(assumed_arn="arn:aws:sts::123456789012:assumed-role/sg-start-test/server-guard-l2")
+    create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=Prompt(), allow_real_calls=True, purpose="start")
+    assert "Tags" not in sts.calls[0]
+
+
+@pytest.mark.parametrize("tags", [{"env": "test"}, {"provision-id": "x"}, {"provision-id": "plan-x y"}, {"provision-id": PLAN_ID, "env": "test"},
+                                  {"provision-id": "plan-" + "a" * 250}, {"provision-id": 5}])
+def test_bad_session_tags_are_refused_before_the_mfa_code_is_asked(tags):
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(SessionConfigError):
+        create_session(cfg(role_arn=START_ROLE), sts=sts, token_provider=prompt, allow_real_calls=True, purpose="start", session_tags=tags)
+    assert sts.calls == [] and prompt.calls == 0
+
+
+def test_session_tags_are_for_the_start_purpose_only():
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(SessionConfigError):
+        create_session(cfg(), sts=sts, token_provider=prompt, allow_real_calls=True, purpose="cleanup", session_tags={"provision-id": PLAN_ID})
+    assert sts.calls == [] and prompt.calls == 0

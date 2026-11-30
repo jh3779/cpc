@@ -15,6 +15,7 @@ from conftest import World
 from server_guard.designer import MAX_DESIGN_RESOURCES, design_to_plan
 from server_guard.gate import Approval, Verdict
 from server_guard.model import ResourceSpec
+from server_guard.port import AccessDenied
 from server_guard.provision import (DESIGN_KINDS, SPEC_TAG, SSM_POLICY_ARN, ProvisionPolicy, evaluate_provision, format_provision_request, plan_digest)
 
 NOW = datetime(2026, 11, 27, 9, 0)
@@ -74,7 +75,7 @@ def test_example_a_becomes_a_plan_with_code_added_access_resources_first():
     assert db.params == {"engine": "postgres", "instance_class": "db.t3.micro", "allocated_storage_gb": 20,
                          "publicly_accessible": False, "storage_encrypted": True, "multi_az": False}
     assert log.name == "/sg/todo-app/app" and db.name == "sg-todo-app-db"
-    assert [sg.name, role.name, prof.name] == ["sg-todo-app-ssm-sg", "sg-todo-app-ssm-role", "sg-todo-app-ssm-profile"]
+    assert [sg.name, role.name, prof.name] == ["server-guard-todo-app-ssm-sg", "sg-todo-app-ssm-role", "sg-todo-app-ssm-profile"]
     assert len({s.name for s in plan.specs if s.name}) == len([s for s in plan.specs if s.name])               # 이름이 있는 자원끼리 이름이 겹치지 않는다(이름을 ID로 쓰는 어댑터에서 덮어쓰기 방지)
     for s in plan.specs:                                                                # 모든 자원에 같은 태그가 생성과 함께 붙는다
         assert {k: v for k, v in s.tags.items() if k != SPEC_TAG} == plan.tags                   # 자원마다 식별 태그(`provision-spec`) 하나가 더 붙는다
@@ -99,7 +100,7 @@ def test_function_design_matches_the_fixed_template_shape():
 
 
 def test_profile_can_be_an_object_with_attributes_not_only_a_dict():
-    prof = SimpleNamespace(project="todo-app", needs=SimpleNamespace(db_engine="postgres"))
+    prof = SimpleNamespace(project="todo-app", kind="web_app", needs=SimpleNamespace(db_engine="postgres"))
     assert convert(design_a(), prof).ok
 
 
@@ -209,7 +210,8 @@ def test_public_ip_without_ssm_is_public_exposure():
 def test_db_engine_must_match_the_analysis_and_unknown_analysis_creates_no_db():
     assert convert(design_a(), profile(engine="mysql")).code == "db_engine_mismatch"
     assert convert(design_a(), profile(engine="unknown")).code == "db_engine_mismatch"
-    assert convert(design_a(), {"project": "todo-app"}).code == "db_engine_mismatch"
+    assert convert(design_a(), {"project": "todo-app", "kind": "web_app"}).code == "db_engine_mismatch"            # kind는 알지만 DB 엔진을 모르는 분석
+    assert convert(design_a(), {"project": "todo-app"}).code == "profile_kind_unresolved"                           # kind를 모르면 그 이유로 먼저 거부한다(#59 B-2)
 
 
 @pytest.mark.parametrize("design", [None, [], "x", 3, {"project": "todo-app", "resources": [{"kind": "instance"}], "extra": object()},
@@ -230,6 +232,17 @@ def test_a_converted_plan_passes_the_gate_when_the_new_kinds_are_enabled(world: 
     res = convert(design_a())
     d = judge(world, res.plan, profile(), res.design)
     assert d.verdict is Verdict.ALLOW and d.code == "ok"
+
+
+def test_quota_check_with_db_in_the_plan_is_still_held_when_listing_fails(world: World, monkeypatch):
+    """계획이 DB를 쓰면, RDS 조회 실패를 "DB 없음"으로 조용히 넘기지 않고 여전히 보류한다 — DB 없는 계획에 대한
+    완화(#58 리뷰 R01 잔여, provision.py의 생성 상한 확인)가 DB 있는 계획의 fail-closed 안전성까지 깨면 안 된다."""
+    res = convert(design_a())
+    assert any(s.kind == "db_instance" for s in res.plan.specs)
+    monkeypatch.setattr(world.cloud, "list_inventory",
+                        lambda kinds=None: (_ for _ in ()).throw(AccessDenied("rds:DescribeDBInstances")))
+    d = judge(world, res.plan, profile(), res.design)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
 
 
 def test_the_default_policy_still_refuses_new_resource_kinds_until_adapters_exist(world: World):
@@ -427,7 +440,7 @@ def test_the_ssm_security_group_needs_outbound_443_both_for_itself_and_for_the_p
 
 def test_the_engine_check_needs_the_analysis_value_and_refuses_when_it_is_missing(world: World):
     res = convert(design_a())
-    for prof in (None, {"project": "todo-app"}, {"project": "todo-app", "needs": {"db_engine": "unknown"}}, {"project": "todo-app", "needs": {"db_engine": "mysql"}}):
+    for prof in (None, {"project": "todo-app", "kind": "web_app"}, {"project": "todo-app", "kind": "web_app", "needs": {"db_engine": "unknown"}}, {"project": "todo-app", "kind": "web_app", "needs": {"db_engine": "mysql"}}):
         dec = _fresh_judge(world, copy.deepcopy(res.plan), prof, res.design)
         assert dec.verdict is Verdict.DENY and dec.code == ("design_required" if prof is None else "db_engine_mismatch"), prof      # 분석 결과가 아예 없으면 설계 계획 자체를 거부
 
@@ -853,7 +866,7 @@ def test_without_a_spec_tag_several_candidates_of_the_same_kind_stay_unknown(wor
         s.tags.pop("provision-spec", None)
     world.fake.create(res.plan.specs[0])                                                        # 서버 + 서버의 8GB 볼륨(같은 계획 ID 태그)
     world.fake.create(ResourceSpec("volume", tags=dict(res.plan.specs[1].tags), params={"size_gb": 30}))
-    assert _find_created(world.cloud, res.plan, res.plan.specs[1], []) is None                  # 후보가 둘 → 모른다
+    assert _find_created(world.cloud, res.plan, res.plan.specs[1], [], set()) is None                  # 후보가 둘 → 모른다
 
 
 # ---- 자동 리뷰(#52 14차, 후속 PR): 식별 태그를 **게이트도** 검사한다(누락·중복·순번 불일치는 거부) ----

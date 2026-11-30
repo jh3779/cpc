@@ -188,7 +188,8 @@ class FakeCloud:
         wanted = set(kinds) if kinds is not None else None
         return [copy.deepcopy(r) for r in self._resources.values() if wanted is None or r.kind in wanted]
 
-    def get(self, resource_id: str) -> Resource:
+    def get(self, resource_id: str, kind: str | None = None) -> Resource:
+        """`kind`는 L1(Boto3Cloud)에서만 쓰는 조회 범위 힌트다 — L0는 ID 하나짜리 dict라 종류가 겹칠 수 없어 그냥 받고 무시한다."""
         return copy.deepcopy(self._must(resource_id))
 
     def lookup_events(
@@ -314,7 +315,7 @@ class FakeCloud:
             return RestoreCheck("FAILED", "shallow", f"snapshot_{snap.state}")
         return RestoreCheck("SUCCEEDED", "shallow")
 
-    def delete(self, resource_id: str) -> None:
+    def delete(self, resource_id: str, kind: str | None = None) -> None:
         res = self._must(resource_id)
         if isinstance(res, Volume) and res.state == "in-use":
             raise ResourceInUse(resource_id)
@@ -352,7 +353,7 @@ class FakeCloud:
             self._resources[iid] = Instance(id=iid, tags=dict(spec.tags), created_at=now, created_by="agent",
                                             volume_ids=vids, instance_type=str(p.get("instance_type", "t3.micro")),
                                             public_ip=bool(p.get("public_ip", False)), image_id=str(p.get("image_id", "")),
-                                            security_group_ids=[sg] if sg else [])
+                                            security_group_ids=[sg] if sg else [], imds="required")      # 실제 어댑터는 항상 IMDSv2를 강제해 만든다(boto3_cloud.create)
             for vid in vids:
                 vol = self._must(vid)
                 assert isinstance(vol, Volume)
