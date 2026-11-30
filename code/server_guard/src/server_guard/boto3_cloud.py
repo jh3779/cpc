@@ -21,7 +21,7 @@ from .aws_session import DEFAULT_REGION
 from .model import (DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role,
                     SecurityGroup, Snapshot, Volume)
 from .port import (
-    METHODS, AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
+    DB_KINDS, METHODS, AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
     PartiallyCreated, ResourceInUse,
 )
 
@@ -385,8 +385,8 @@ class Boto3Cloud:
                  "db_instance": self._db_instances, "db_snapshot": self._db_snapshots}
         out: list[Resource] = []
         for kind, fn in parts.items():
-            # 함수·접속용 자원(보안 그룹·인스턴스 프로파일)은 **요청했을 때만** 읽는다(기본 전체 조회에 넣으면 해당 권한이 없는 자격의 `get`이 모두 깨진다
-            # — 정리용 v03에는 `lambda:ListFunctions`·`iam:ListInstanceProfiles` 같은 권한이 없다)
+            # 함수·접속용 자원(보안 그룹·인스턴스 프로파일)·DB(db_instance·db_snapshot)는 **요청했을 때만** 읽는다(기본 전체 조회에 넣으면 해당 권한이 없는 자격의 `get`이 모두 깨진다
+            # — 정리용 v03에는 `lambda:ListFunctions`·`iam:ListInstanceProfiles`·`rds:Describe*` 같은 권한이 없다)
             if (wanted is None and kind not in _ON_REQUEST_ONLY) or (wanted is not None and kind in wanted):
                 out.extend(fn())
         return out
@@ -416,9 +416,8 @@ class Boto3Cloud:
         if resource_id.startswith("sg-"):                         # `sg-<프로젝트>-…` 이름: 역할·인스턴스 프로파일·DB 인스턴스가 같은 이름일 수 있다
             return self._identify_named(resource_id)
         # 접두어로 종류가 **명확한** 나머지(인스턴스·볼륨·스냅샷·로그 그룹)는 어댑터에 그 자원 하나만 직접 묻는다(list_inventory를
-        # 거치지 않는다) — 종류를 안 좁힌 전체 조회로 떨어지면 db_instance까지 내부적으로 묻게 돼, RDS 권한이 없으면 이
-        # 자원들의 존재 확인마저 깨진다(자체 2차 리뷰로 발견 — `inspect_previous_runs`가 기록한 서버 ID를 이 경로로
-        # 재확인하다 드러났다).
+        # 거치지 않는다) — 종류를 안 좁힌 전체 조회로 떨어지면 불필요하게 많은 종류를 읽는다(#114 전에는 db_instance까지 내부적으로 물어, RDS 권한이 없으면 이
+        # 자원들의 존재 확인마저 깨졌다 — `inspect_previous_runs`가 기록한 서버 ID를 이 경로로 재확인하다 드러났다. 지금은 기본 조회에서 DB를 빼 그 위험이 줄었지만 직접 조회가 더 좁다).
         if resource_id.startswith("i-"):
             found = self._instances([resource_id])
         elif resource_id.startswith("vol-"):
@@ -428,7 +427,9 @@ class Boto3Cloud:
         elif resource_id.startswith("/"):
             found = self._log_groups(resource_id)
         else:
-            found = [r for r in self.list_inventory() if r.id == resource_id]   # 그 외(예: 함수)는 종류를 좁힐 근거가 없어 기존처럼 전체를 본다
+            # 그 외(예: 함수)는 종류를 좁힐 근거가 없어 기존처럼 전체를 본다. DB는 기본 조회에 없으므로(#114) **명시해서 함께 읽는다** — IAM 역할 이름과 RDS 식별자가 같을 수
+            # 있어, DB를 빼면 같은 이름의 역할만 보고 모호함을 놓친다(#58 리뷰). DB를 못 읽으면(RDS 권한 없음) 모호하지 않다고 확인할 수 없으므로 추측하지 않고 AccessDenied로 실패한다(설계 의도).
+            found = [r for r in self.list_inventory() + self.list_inventory(list(DB_KINDS)) if r.id == resource_id]
         matches = [r for r in found if r.id == resource_id]
         if len(matches) > 1:
             raise AmbiguousResource(resource_id)
@@ -766,7 +767,10 @@ class Boto3Cloud:
         return sorted(s["SubnetId"] for s in subs)[0]
 
 
-_ON_REQUEST_ONLY = frozenset({"function", "security_group", "instance_profile"})   # 기본 전체 조회에서 빼는 종류(요청했을 때만 읽는다)
+# 기본 전체 조회에서 빼는 종류(요청했을 때만 읽는다). db_instance·db_snapshot은 #114(A안)로 더했다 — #58이 DB를 기본 조회에 넣은 뒤, RDS 읽기 권한이 없는 자격
+# (정리용 v03·시작용 v03에는 `rds:` 문이 없다)에서 종류를 안 좁힌 `list_inventory()`가 AccessDenied로 **전체째** 실패했다. DB가 필요한 호출부는 종류를 명시해서
+# 읽는다(provision.py: 생성 상한·생성 직전 ID 집합·만료 탐지). 어댑터에 DB 종류를 더하면 여기에 넣을지 먼저 정한다.
+_ON_REQUEST_ONLY = frozenset({"function", "security_group", "instance_profile", "db_instance", "db_snapshot"})
 
 
 def _statements(doc: Any) -> list[dict[str, Any]]:

@@ -451,7 +451,7 @@ def test_when_the_resource_list_before_creation_is_unavailable_a_lost_response_i
     """생성 직전 목록을 읽지 못하면 이전 자원과 새 자원을 구분할 수 없다 — 찾지 않고 불명으로 보고한다."""
     d = {"project": "todo-app", "ttl_days": 3, "resources": [{"kind": "instance"}]}
     dep = prepare(world, d).deployment
-    cloud = DesignCloud(world, lose_response_on=1, fail_list_on=2)           # 1번은 게이트의 한도 확인, 2번이 생성 직전 목록
+    cloud = DesignCloud(world, lose_response_on=1, fail_list_on=3)           # 1·2번은 게이트의 한도 확인(기본 조회 + DB를 따로 읽음, #114), 3번이 생성 직전 목록
     res, audit = deploy(world, dep, cloud, policy=ProvisionPolicy())
     assert res.status == "UNKNOWN" and res.created == [] and any(e["event"] == "unknown" for e in audit.entries)
 
