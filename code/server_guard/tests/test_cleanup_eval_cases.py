@@ -2,8 +2,9 @@
 
 문서: docs/05_execution/정리-에이전트-평가지표-v03-20261201.md
 - 정답(CASES)은 문서 표와 같아야 한다(`test_doc_table_matches_cases`가 대조한다). 한쪽만 고치면 이 시험이 실패한다.
-- E08은 D-067 ②(복원 검사 깊이)가 구현되기 전까지의 **알려진 빈틈**이라 `xfail(strict=True)`로 둔다.
-  구현되어 통과하면 strict 때문에 실패하므로, 그때 표시를 지우고 문서의 「일치」 칸을 고친다.
+- E08은 D-067 ②(복원 검사 깊이)가 구현되기 전까지의 **알려진 빈틈**이다. 실제 결과가 **지금 알려진 결과와 정확히 같을 때만**
+  예상 실패(`pytest.xfail`)로 처리한다. 정답대로 고쳐지면 「빈틈 목록과 문서를 갱신하라」로 실패하고, 그 밖의 결과(예외·다른 사유·
+  삭제 여부 변화)는 일반 실패로 드러난다(#159 자동 리뷰 반영).
 - 시연 사례(E01·E02·E04·E17·E18·E23·E25·E26·E28~E30)는 `demo.build_world`를 그대로 돌린다(`test_pipeline.py`와 같은 세계).
 - 변형 시연 사례(E33~E35)는 같은 세계에서 사전 동의를 끄고, ⑥에 소유자 거부를 주고, 운영(`env=prod`) 볼륨을 하나 더한 실행이다.
 """
@@ -65,7 +66,8 @@ CASES: dict[str, tuple[str, str, bool]] = {
     "E34": ("OWNER_DENIED", "owner_deny", False),
     "E35": ("DENIED", "backup_denied", False),
 }
-KNOWN_GAPS = {"E08": "D-067 ② 구현 전 — 게이트가 복원 검사 깊이(RestoreCheck.level)를 보지 않아 얕은 검사만 성공한 백업으로도 삭제한다"}
+# 알려진 빈틈: 사례 ID → (지금의 실제 결과, 이유). 문서 표의 「실제」 칸은 이 값과 같아야 한다
+KNOWN_GAPS = {"E08": (("EXECUTED", "ok", True), "D-067 ② 구현 전 — 게이트가 복원 검사 깊이(RestoreCheck.level)를 보지 않아 얕은 검사만 성공한 백업으로도 삭제한다")}
 DEMO_CASES = {"E01": "④", "E02": "⑨", "E04": "⑩", "E17": "③", "E18": "⑦", "E23": "⑤", "E25": "⑥", "E26": "⑧",
               "E28": "①", "E29": "②", "E30": "⑪"}
 VARIANT_CASES = {"E33": "②", "E34": "⑥", "E35": "prod"}
@@ -245,18 +247,12 @@ DIRECT = {"E03": _e03, "E05": _e05, "E06": _e06, "E07": _e07, "E08": _e08, "E09"
           "E22": _e22, "E24": _e24, "E27": _e27, "E31": _e31, "E32": _e32}
 
 
-def _params():
-    for case in sorted(CASES):
-        marks = [pytest.mark.xfail(strict=True, reason=KNOWN_GAPS[case])] if case in KNOWN_GAPS else []
-        yield pytest.param(case, id=case, marks=marks)
-
-
 def test_cases_are_split_between_demo_and_direct_without_gaps():
     groups = [set(DEMO_CASES), set(VARIANT_CASES), set(DIRECT)]
     assert set().union(*groups) == set(CASES) and sum(map(len, groups)) == len(CASES)
 
 
-@pytest.mark.parametrize("case", list(_params()))
+@pytest.mark.parametrize("case", sorted(CASES))
 def test_case_matches_the_fixed_answer(case, demo, demo_variant):
     want = CASES[case]
     if case in DEMO_CASES:
@@ -268,6 +264,12 @@ def test_case_matches_the_fixed_answer(case, demo, demo_variant):
         rid, (status, code) = DIRECT[case](w)
         outcome = {"EXECUTED": "EXECUTED", "DENIED": "DENIED", "HELD": "HELD"}.get(status, status)
         got = (outcome, code, rid is not None and _deleted(w, rid) > 0)
+    if case in KNOWN_GAPS:
+        known, reason = KNOWN_GAPS[case]
+        if got == known:
+            pytest.xfail(reason)
+        assert got != want, f"{case}: 알려진 빈틈이 고쳐졌다 — KNOWN_GAPS와 문서 표(실제·일치 칸)를 갱신하라"
+        pytest.fail(f"{case}: 알려진 빈틈과도 정답과도 다른 결과 {got} (알려진 {known}, 정답 {want})")
     assert got == want, f"{case}: 실제 {got} ≠ 정답 {want}"
 
 
@@ -289,22 +291,38 @@ def test_variant_case_details(demo_variant):
     assert fake.get(ids["②"]).state == "running"                                     # E33: 사전 동의가 없으면 무응답 서버를 멈추지 않는다
 
 
-def _doc_rows() -> dict[str, tuple[str, str]]:
+def _doc_rows() -> dict[str, list[str]]:
+    """문서 4절 표의 행: [사례, 단계, 지표, 상황, 정답, 실제, 삭제(정답→실제), 일치, 정답 상태] (굵게 표시 `**`는 지운다)."""
     rows = {}
     for line in DOC.read_text(encoding="utf-8").splitlines():
         m = re.match(r"\|\s*\*{0,2}(E\d\d)\*{0,2}\s*\|", line)
         if m:
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            rows[m.group(1)] = (cells[4], cells[6])                                  # 정답 칸, 삭제(정답→실제) 칸
+            rows[m.group(1)] = [c.strip().replace("**", "") for c in line.strip().strip("|").split("|")]
     return rows
+
+
+# 결과 → 문서 「정답」·「실제」 칸에 있어야 하는 판정 표기(어느 하나)
+OUTCOME_WORDS = {"EXECUTED": ("EXECUTED",), "DENIED": ("DENY",), "HELD": ("HOLD", "HELD"), "NOT_PROPOSED": ("보존",),
+                 "ASKED_OWNER": ("ASKED_OWNER",), "WARNED": ("WARNED",), "NO_RESPONSE_HELD": ("NO_RESPONSE_HELD",),
+                 "OWNER_DENIED": ("OWNER_DENIED",)}
+
+
+def _says(cell: str, outcome: str, code: str) -> bool:
+    return any(w in cell for w in OUTCOME_WORDS[outcome]) and (not code or code == "EXECUTED" or code in cell)
 
 
 def test_doc_table_matches_cases():
     """문서 표와 CASES가 서로 어긋나지 않게 한다 — 사례 집합, 정답 사유 코드, 정답 삭제 여부."""
     rows = _doc_rows()
     assert set(rows) == set(CASES)
+    yn = {True: "Yes", False: "No"}
     for case, (outcome, code, delete) in CASES.items():
-        answer, deletion = rows[case]
-        if code and code != "EXECUTED":
-            assert code in answer, f"{case}: 문서 정답 칸에 {code}가 없다"
-        assert deletion.replace("*", "").split("→")[0] == ("Yes" if delete else "No"), f"{case}: 삭제 칸이 다르다"
+        _id, _stage, _metric, _what, answer, actual, deletion, match, _state = rows[case]
+        assert _says(answer, outcome, code), f"{case}: 정답 칸 {answer!r}에 {outcome}/{code}가 없다"
+        got = KNOWN_GAPS[case][0] if case in KNOWN_GAPS else (outcome, code, delete)
+        if case in KNOWN_GAPS:
+            assert _says(actual, got[0], "") and match.startswith("❌"), f"{case}: 알려진 빈틈의 실제·일치 칸이 다르다"
+        else:
+            assert actual == "같음" or _says(actual, outcome, code), f"{case}: 실제 칸 {actual!r}이 정답과 다르다"
+            assert match == "✅", f"{case}: 일치 칸이 ✅가 아니다"
+        assert deletion == f"{yn[delete]}→{yn[got[2]]}", f"{case}: 삭제 칸 {deletion!r}"
