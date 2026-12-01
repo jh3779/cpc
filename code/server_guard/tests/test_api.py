@@ -155,3 +155,67 @@ def test_upload_ignores_path_traversal_in_filenames():
     res = client.post("/api/analyze/upload", files=files)
     assert res.status_code == 200          # 밖으로 못 나간 "../../etc/passwd"는 root/etc/passwd가 돼 분석에 영향 없다
     assert res.json()["profile"]["kind"] == "web_app"
+
+
+# ---- /api/cleanup/* (05 정리 화면 — 스텁, 메모리 상태만) ----
+
+def test_cleanup_plan_starts_idle_and_lists_resources():
+    res = client.get("/api/cleanup/plan-cleanup-01")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["backupState"] == "idle"
+    assert [r["name"] for r in body["resources"]] == [
+        "테스트 앱 서버 (EC2)", "프로젝트 DB (RDS)", "연결 디스크 (EBS)", "앱 로그",
+    ]
+
+
+def test_cleanup_backup_fails_first_then_succeeds_on_retry():
+    plan_id = "plan-cleanup-02"
+    first = client.post(f"/api/cleanup/{plan_id}/backup")
+    assert first.status_code == 200 and first.json()["backupState"] == "failed"
+    second = client.post(f"/api/cleanup/{plan_id}/backup")
+    assert second.status_code == 200 and second.json()["backupState"] == "done"
+    third = client.post(f"/api/cleanup/{plan_id}/backup")
+    assert third.status_code == 200 and third.json()["backupState"] == "done"
+
+
+def test_cleanup_approval_defaults_to_initial_context_and_not_held():
+    res = client.get("/api/cleanup/plan-cleanup-03/approval")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["held"] is False
+    assert body["deleteSection"][0]["label"] == "삭제"
+
+
+def test_cleanup_approval_retry_context_differs_from_initial():
+    initial = client.get("/api/cleanup/plan-cleanup-04/approval", params={"context": "initial"}).json()
+    retry = client.get("/api/cleanup/plan-cleanup-04/approval", params={"context": "retry"}).json()
+    assert initial["deleteSection"][0]["label"] == "삭제"
+    assert retry["deleteSection"][0]["label"] == "삭제 재시도"
+
+
+def test_cleanup_hold_then_resume_round_trips_through_held_flag():
+    plan_id = "plan-cleanup-05"
+    held = client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "hold"})
+    assert held.status_code == 200 and held.json()["held"] is True
+    resumed = client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "resume"})
+    assert resumed.status_code == 200 and resumed.json()["held"] is False
+
+
+def test_cleanup_approval_rejects_an_unknown_action():
+    res = client.post("/api/cleanup/plan-cleanup-06/approval", json={"action": "delete-everything"})
+    assert res.status_code == 400
+
+
+def test_cleanup_result_lists_rows_with_a_failure():
+    res = client.get("/api/cleanup/plan-cleanup-07/result")
+    assert res.status_code == 200
+    statuses = {row["resource"]: row["status"] for row in res.json()["rows"]}
+    assert "삭제 실패" in statuses["연결 디스크 (EBS)"]
+
+
+def test_cleanup_retry_review_lists_only_the_failed_resource():
+    res = client.get("/api/cleanup/plan-cleanup-08/retry-review")
+    assert res.status_code == 200
+    body = res.json()
+    assert [r["resource"] for r in body["retryRows"]] == ["연결 디스크 (EBS)"]
