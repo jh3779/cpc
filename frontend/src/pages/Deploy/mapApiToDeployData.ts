@@ -54,6 +54,9 @@ export function mapApiToApprovalRequest(
   const verdict: GateVerdict = (prepared.gate_verdict && VERDICT_MAP[prepared.gate_verdict]) || 'hold'
   const planId = inherited?.planId ?? prepared.plan_id ?? '(아직 없음 · 게이트가 거부함)'
   const digest = inherited?.digest ?? prepared.digest ?? ''
+  // 이어받은 지문과 이 화면이 방금 다시 분석해 얻은 지문이 다르면, 지금 보여주는 자원·게이트 판정은
+  // 승인 대상(이어받은 계획)의 것이 아니다 — 보이는 것과 승인하는 것이 어긋나므로 승인을 막아야 한다.
+  const digestMismatch = Boolean(inherited && prepared.digest !== inherited.digest)
   return {
     planId,
     digest,
@@ -80,5 +83,6 @@ export function mapApiToApprovalRequest(
       { label: 'IAM 역할 연결', value: 'AWS 연결에서' },
     ],
     gate: { verdict, message: gateMessage(prepared) },
+    digestMismatch,
   }
 }

@@ -323,7 +323,7 @@ function ApprovalRequest({
   const isSubmitting = submitStatus === 'submitting'
   const isSubmitted = submitStatus === 'submitted'
   const isHeld = submitStatus === 'held'
-  const canApprove = data.gate.verdict === 'allow'
+  const canApprove = data.gate.verdict === 'allow' && !data.digestMismatch
 
   return (
     <div className="ps-deploy-approval-layout">
@@ -401,7 +401,13 @@ function ApprovalRequest({
               <p className="ps-deploy-approval-user-title">사용자 승인 필요</p>
               <p className="ps-deploy-approval-user-sub">{data.expiresAtLabel}</p>
               <p className="ps-deploy-approval-user-question">이 요청서대로 AWS에 만들까요?</p>
-              {!canApprove && (
+              {data.digestMismatch && (
+                <p className="ps-deploy-error-text">
+                  설계 화면에서 검토한 계획과 이 화면이 지금 다시 분석한 계획이 달라요 — 보이는 자원·게이트
+                  판정을 승인할 수 없어요. 설계 화면으로 돌아가 다시 확인해 주세요.
+                </p>
+              )}
+              {!data.digestMismatch && data.gate.verdict !== 'allow' && (
                 <p className="ps-deploy-error-text">
                   게이트 판정이 "{GATE_VERDICT_LABEL[data.gate.verdict]}"이라 승인할 수 없어요 · {data.gate.message}
                 </p>

@@ -113,4 +113,5 @@ export const MOCK_APPROVAL_REQUEST: ApprovalRequestData = {
     message:
       '확인 코드 e360d37a는 같은 계획인지 알아보는 코드예요. 설계서가 바뀌면 코드도 달라지고 다시 승인해야 해요.',
   },
+  digestMismatch: false,
 }

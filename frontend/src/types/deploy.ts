@@ -84,4 +84,7 @@ export type ApprovalRequestData = {
     verdict: GateVerdict
     message: string
   }
+  /** 승인 대상(이어받은 지문)과 이 화면이 지금 보여주는 자원·게이트 판정(방금 다시 분석한 지문)이
+   * 다르면 true — 보이는 계획과 승인하는 계획이 다를 수 있다는 뜻이라 승인을 막아야 한다. */
+  digestMismatch: boolean
 }
