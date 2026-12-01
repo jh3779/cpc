@@ -22,7 +22,7 @@ from server_guard.demo import MANIFEST, build_world, script_for
 from server_guard.executor import execute_delete
 from server_guard.model import ResourceSpec
 from server_guard.pipeline import Pipeline, ScriptedChannel
-from server_guard.port import ResourceInUse
+from server_guard.port import AccessDenied, ResourceInUse
 
 from conftest import World
 
@@ -287,19 +287,21 @@ def test_demo_case_details(demo):
     assert audit.verify() == []                                                      # L2: 해시 체인 정상
 
 
-def test_e27_same_approval_runs_after_the_usage_is_removed():
-    """D-071: 「사용 중」 거부 뒤 승인은 쓰이지 않는다 — 쓰는 곳을 없앤 뒤 **같은 승인 객체(같은 요청 ID·원래 만료 시각)**로
-    다시 실행하면 게이트를 처음부터 다시 통과해 삭제가 정확히 1번 일어난다(만료 시각을 새로 만든 승인으로 흉내 내지 않는다)."""
+@pytest.mark.parametrize("refusal, code", [(ResourceInUse, "resource_in_use"), (AccessDenied, "access_denied")])
+def test_e27_same_approval_runs_after_the_usage_is_removed(refusal, code):
+    """D-071 ⓐ: 삭제가 일어나지 않았음이 확실한 실행 단계 거부(「사용 중」·권한 거부) 뒤 승인은 쓰이지 않는다 — 원인을 없앤 뒤
+    **같은 승인 객체(같은 요청 ID·원래 만료 시각)**로 다시 실행하면 게이트를 처음부터 다시 통과해 삭제가 정확히 1번 일어나고,
+    그 뒤에는 같은 승인을 다시 쓸 수 없다(만료 시각을 새로 만든 승인으로 흉내 내지 않는다)."""
     w = World()
     iid = _server(w)
     ap = w.approval(iid)
     original_delete = w.cloud.delete
 
     def refuse(resource_id, kind=None):
-        raise ResourceInUse(resource_id)
+        raise refusal(resource_id)
 
     w.cloud.delete = refuse
-    assert _run(w, ap, iid) == ("DENIED", "resource_in_use") and _deleted(w, iid) == 0
+    assert _run(w, ap, iid) == ("DENIED", code) and _deleted(w, iid) == 0
     w.cloud.delete = original_delete                                                 # 쓰는 곳을 없앴다
     w.clock.advance(timedelta(minutes=5))                                            # 원래 승인의 만료(1시간) 전
     assert _run(w, ap, iid) == ("EXECUTED", "ok")                                    # 같은 객체 ap — 만료 시각 그대로
