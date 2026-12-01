@@ -17,6 +17,7 @@ export default function DesignPageContainer({ onNavigate }: { onNavigate?: (step
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle')
   const [errorMessage, setErrorMessage] = useState('')
   const [data, setData] = useState<DesignDocumentData>(MOCK_DESIGN_DOCUMENT)
+  const [isExample, setIsExample] = useState(true)
 
   async function handleAnalyze() {
     if (!folder.trim()) return
@@ -26,6 +27,7 @@ export default function DesignPageContainer({ onNavigate }: { onNavigate?: (step
       const analyzed = await analyzeProject(folder.trim())
       const prepared = await prepareDesign(analyzed.profile, analyzed.design_text, 'owner', PURPOSE)
       setData(mapApiToDesignDocument(analyzed, prepared, PURPOSE))
+      setIsExample(false)
       setStatus('idle')
     } catch (err) {
       setErrorMessage(err instanceof ApiError ? err.message : '알 수 없는 오류가 발생했어요.')
@@ -52,7 +54,7 @@ export default function DesignPageContainer({ onNavigate }: { onNavigate?: (step
         </button>
         {status === 'error' && <span className="ps-design-server-error">{errorMessage}</span>}
       </div>
-      <DesignPage data={data} onNavigate={onNavigate} />
+      <DesignPage data={data} isExample={isExample} onNavigate={onNavigate} />
     </>
   )
 }

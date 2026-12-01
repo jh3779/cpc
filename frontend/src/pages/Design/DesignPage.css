@@ -89,6 +89,13 @@
   color: #526777;
 }
 
+.ps-design-doc-note {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: #8a6d1f;
+}
+
 .ps-design-section {
   display: flex;
   flex-direction: column;

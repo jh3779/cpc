@@ -7,7 +7,7 @@ import type { StepKey } from '../../components/Sidebar/Sidebar'
 import { MOCK_DESIGN_DOCUMENT } from './designDocument.mock'
 import './DesignPage.css'
 
-function DesignDocument({ data }: { data: DesignDocumentData }) {
+function DesignDocument({ data, isExample }: { data: DesignDocumentData; isExample: boolean }) {
   return (
     <div className="ps-design-doc">
       <div className="ps-design-doc-meta">
@@ -24,6 +24,9 @@ function DesignDocument({ data }: { data: DesignDocumentData }) {
           작성 {data.authoredBy} / 작성일 {data.createdAtLabel} / 판 초안 {data.draftVersion} / 책임자{' '}
           {data.operations.owner ?? '미정'}
         </p>
+        {isExample && (
+          <p className="ps-design-doc-note">화면 구성 시안 · 아직 실제 분석 전이에요(예시 설계서)</p>
+        )}
       </div>
       <div className="ps-design-divider" />
 
@@ -223,10 +226,11 @@ function DesignRail({ data }: { data: DesignDocumentData }) {
 
 type DesignPageProps = {
   data?: DesignDocumentData
+  isExample?: boolean
   onNavigate?: (step: StepKey) => void
 }
 
-export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, onNavigate }: DesignPageProps) {
+export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = true, onNavigate }: DesignPageProps) {
   const [iamOption, setIamOption] = useState<IamOptionId>('template')
 
   return (
@@ -238,7 +242,7 @@ export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, onNavigate }: 
     >
       <div className="ps-design-layout">
         <div className="ps-design-main">
-          <DesignDocument data={data} />
+          <DesignDocument data={data} isExample={isExample} />
           <IamDecision options={data.iamOptions} selected={iamOption} onSelect={setIamOption} />
         </div>
         <DesignRail data={data} />
