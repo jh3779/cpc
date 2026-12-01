@@ -301,6 +301,13 @@
   color: #526777;
 }
 
+.ps-cleanup-error-text {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: #b3261e;
+}
+
 /* Info rail */
 
 .ps-cleanup-rail {

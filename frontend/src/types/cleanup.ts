@@ -1,6 +1,8 @@
 // "정리" 화면(대상 확인·백업 → 사람 승인 → 결과 → 실패 항목 재검토·재승인)이 그리는 데이터 모양.
-// 지금은 컴포넌트·스타일만 먼저 만드는 단계라 전부 cleanup.mock.ts 값을 그대로 쓰고, 화면 안
-// 로컬 상태(useState)로 단계를 넘긴다. 서버 연동(hook·api)은 Deploy 화면처럼 다음 단계에서 붙인다.
+// api/cleanup.ts(진짜 fetch) + hooks/useCleanup.ts가 code/server_guard의 /api/cleanup/* 스텁에서
+// 이 모양대로 데이터를 받아온다. 컴포넌트는 훅이 주는 값만 그린다(Deploy 화면과 같은 구조).
+
+export type AsyncStatus = 'idle' | 'loading' | 'success' | 'error'
 
 export type CleanupSubStep = 'plan' | 'approval' | 'result' | 'reReview' | 'reApproval'
 
@@ -42,6 +44,9 @@ export type CleanupPlanData = {
 // --- 03 사람 승인 (최초 승인 · 재승인 공용) ---
 
 export type ApprovalBannerState = 'pending' | 'held'
+
+// 서버가 plan_id별로 기억하는 승인 진행 상태 — 새로고침·재진입 때 어느 화면으로 돌아갈지 이걸로 정한다.
+export type CleanupApprovalFlowState = 'pending' | 'held' | 'approved'
 
 export type CleanupApprovalResourceLine = {
   label: string

@@ -155,3 +155,147 @@ def test_upload_ignores_path_traversal_in_filenames():
     res = client.post("/api/analyze/upload", files=files)
     assert res.status_code == 200          # 밖으로 못 나간 "../../etc/passwd"는 root/etc/passwd가 돼 분석에 영향 없다
     assert res.json()["profile"]["kind"] == "web_app"
+
+
+# ---- /api/cleanup/* (05 정리 화면 — 스텁, 메모리 상태만) ----
+
+def test_cleanup_plan_starts_idle_and_lists_resources():
+    res = client.get("/api/cleanup/plan-cleanup-01")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["backupState"] == "idle"
+    assert body["approvalState"] == "pending"
+    assert [r["name"] for r in body["resources"]] == [
+        "테스트 앱 서버 (EC2)", "프로젝트 DB (RDS)", "연결 디스크 (EBS)", "앱 로그",
+    ]
+
+
+def test_cleanup_plan_reflects_approval_state_after_approving():
+    plan_id = "plan-cleanup-09"
+    client.post(f"/api/cleanup/{plan_id}/backup")  # idle -> failed
+    client.post(f"/api/cleanup/{plan_id}/backup")  # failed -> done
+    client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "approve", "checked": True})
+    res = client.get(f"/api/cleanup/{plan_id}")
+    body = res.json()
+    assert body["backupState"] == "done"
+    assert body["approvalState"] == "approved"
+
+
+def test_cleanup_approve_without_checking_the_checklist_is_rejected():
+    plan_id = "plan-cleanup-11"
+    res = client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "approve"})
+    assert res.status_code == 400
+    assert client.get(f"/api/cleanup/{plan_id}").json()["approvalState"] == "pending"
+
+    res_explicit_false = client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "approve", "checked": False})
+    assert res_explicit_false.status_code == 400
+
+
+def test_cleanup_backup_fails_first_then_succeeds_on_retry():
+    plan_id = "plan-cleanup-02"
+    first = client.post(f"/api/cleanup/{plan_id}/backup")
+    assert first.status_code == 200 and first.json()["backupState"] == "failed"
+    second = client.post(f"/api/cleanup/{plan_id}/backup")
+    assert second.status_code == 200 and second.json()["backupState"] == "done"
+    third = client.post(f"/api/cleanup/{plan_id}/backup")
+    assert third.status_code == 200 and third.json()["backupState"] == "done"
+
+
+def test_cleanup_approval_defaults_to_initial_context_and_not_held():
+    res = client.get("/api/cleanup/plan-cleanup-03/approval")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["held"] is False
+    assert body["deleteSection"][0]["label"] == "삭제"
+
+
+def test_cleanup_approval_retry_context_differs_from_initial():
+    initial = client.get("/api/cleanup/plan-cleanup-04/approval", params={"context": "initial"}).json()
+    retry = client.get("/api/cleanup/plan-cleanup-04/approval", params={"context": "retry"}).json()
+    assert initial["deleteSection"][0]["label"] == "삭제"
+    assert retry["deleteSection"][0]["label"] == "삭제 재시도"
+
+
+def test_cleanup_hold_then_resume_round_trips_through_held_flag():
+    plan_id = "plan-cleanup-05"
+    held = client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "hold"})
+    assert held.status_code == 200 and held.json()["held"] is True
+    resumed = client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "resume"})
+    assert resumed.status_code == 200 and resumed.json()["held"] is False
+
+
+def test_cleanup_approval_rejects_an_unknown_action():
+    res = client.post("/api/cleanup/plan-cleanup-06/approval", json={"action": "delete-everything"})
+    assert res.status_code == 400
+
+
+def test_cleanup_result_lists_rows_with_a_failure():
+    res = client.get("/api/cleanup/plan-cleanup-07/result")
+    assert res.status_code == 200
+    statuses = {row["resource"]: row["status"] for row in res.json()["rows"]}
+    assert "삭제 실패" in statuses["연결 디스크 (EBS)"]
+
+
+def test_cleanup_result_rds_confirms_after_enough_polls():
+    plan_id = "plan-cleanup-10"
+
+    def rds_status():
+        rows = client.get(f"/api/cleanup/{plan_id}/result").json()["rows"]
+        return next(r["status"] for r in rows if r["resource"] == "RDS")
+
+    assert rds_status() == "삭제 확인 중"
+    assert rds_status() == "삭제 확인 중"
+    assert rds_status() == "삭제 확인 완료"
+
+
+def test_cleanup_retry_review_lists_only_the_failed_resource():
+    res = client.get("/api/cleanup/plan-cleanup-08/retry-review")
+    assert res.status_code == 200
+    body = res.json()
+    assert [r["resource"] for r in body["retryRows"]] == ["연결 디스크 (EBS)"]
+
+
+def test_cleanup_ebs_resolves_only_after_a_retry_approval():
+    plan_id = "plan-cleanup-12"
+
+    def ebs_status():
+        rows = client.get(f"/api/cleanup/{plan_id}/result").json()["rows"]
+        return next(r["status"] for r in rows if r["resource"] == "연결 디스크 (EBS)")
+
+    before = ebs_status()
+    assert "삭제 실패" in before
+
+    retry_approve = client.post(
+        f"/api/cleanup/{plan_id}/approval", json={"action": "approve", "checked": True}, params={"context": "retry"},
+    )
+    assert retry_approve.status_code == 200
+
+    after = ebs_status()
+    assert after == "삭제 확인 완료"
+
+
+def test_cleanup_retry_context_text_reflects_rds_confirmation():
+    plan_id = "plan-cleanup-13"
+    before = client.get(f"/api/cleanup/{plan_id}/approval", params={"context": "retry"}).json()
+    excluded = next(line["value"] for line in before["deleteSection"] if line["label"] == "재시도 제외")
+    assert "RDS 확인 중" in excluded
+
+    for _ in range(3):
+        client.get(f"/api/cleanup/{plan_id}/result")
+
+    after = client.get(f"/api/cleanup/{plan_id}/approval", params={"context": "retry"}).json()
+    excluded_after = next(line["value"] for line in after["deleteSection"] if line["label"] == "재시도 제외")
+    assert "RDS 삭제 확인 완료" in excluded_after
+
+    review = client.get(f"/api/cleanup/{plan_id}/retry-review").json()
+    assert "RDS는 삭제 확인 완료라" in review["preserveNoteLines"][-1]
+
+
+# `/api/cleanup/*`는 모의 응답만 돌려주고 실제 삭제·삭제 확인은 하지 않는다(D-069 ①). 화면 문구가 스텁 응답을
+# 실제 처리처럼 읽히게 하지 않도록, 금지된 표현이 정리 화면 소스에 다시 들어오지 않는지 정적으로 고정한다.
+@pytest.mark.parametrize("phrase", ["실제 삭제 확인", "삭제가 실제로 끝났는지"])
+def test_cleanup_page_does_not_present_the_stub_as_a_real_deletion_check(phrase):
+    from pathlib import Path
+
+    page = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Cleanup" / "CleanupPage.tsx"
+    assert phrase not in page.read_text(encoding="utf-8")
