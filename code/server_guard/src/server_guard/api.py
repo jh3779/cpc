@@ -18,14 +18,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
 from .webapp import check_folder, prepare_preview, suggest_design
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite 개발 서버 기본 포트
+ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}                            # Host 헤더의 호스트 이름(포트 제외)만 본다
 MAX_UPLOAD_FILES = 500                                                     # 드래그&드롭 업로드 상한(분석기 자체 상한과는 별개)
 MAX_UPLOAD_TOTAL_BYTES = 20 * 1024 * 1024
 
@@ -36,6 +38,21 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _reject_disallowed_host_and_origin(request: Request, call_next):
+    """CORS는 브라우저가 응답을 읽지 못하게 막을 뿐, 서버가 요청을 처리하는 것 자체는 막지 않는다
+    (특히 multipart 업로드처럼 사전 요청 없이 보낼 수 있는 요청). `webapp.py`가 이미 하는 것과 같은
+    Host·Origin 검사를 여기서도 해서, 이 로컬 전용 서버가 다른 Host·출처의 요청을 처리하지 않게 한다."""
+    hostname = request.headers.get("host", "").split(":")[0]
+    if hostname not in ALLOWED_HOST_NAMES:
+        return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
+    if request.method == "POST":
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in ALLOWED_ORIGINS:
+            return JSONResponse({"detail": "같은 출처의 요청만 받습니다."}, status_code=403)
+    return await call_next(request)
 
 
 class AnalyzeRequest(BaseModel):

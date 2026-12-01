@@ -6,11 +6,14 @@ from __future__ import annotations
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
-from server_guard.api import app
+pytest.importorskip("fastapi")  # fastapi 미설치 환경에서는 이 파일만 건너뛴다(전체 수집을 깨뜨리지 않음)
 
-client = TestClient(app)
+from fastapi.testclient import TestClient  # noqa: E402
+
+from server_guard.api import app  # noqa: E402
+
+client = TestClient(app, base_url="http://127.0.0.1")  # Host 검사(api.py)를 통과하는 호스트로 맞춘다
 
 
 def make_web_project(root, name="shop-app", db=True):
@@ -32,6 +35,32 @@ def project(tmp_path):
 def test_health():
     res = client.get("/api/health")
     assert res.status_code == 200 and res.json() == {"status": "ok"}
+
+
+# ---- Host·Origin 검사(로컬 전용 서버가 다른 Host·출처의 요청을 처리하지 않게) ----
+
+def test_api_rejects_a_disallowed_host_header():
+    res = client.get("/api/health", headers={"Host": "evil.example"})
+    assert res.status_code == 403
+
+
+def test_api_rejects_a_disallowed_origin_on_post(project):
+    res = client.post(
+        "/api/analyze", json={"folder": str(project)}, headers={"Origin": "http://evil.example"},
+    )
+    assert res.status_code == 403
+
+
+def test_api_allows_the_configured_origin_on_post(project):
+    res = client.post(
+        "/api/analyze", json={"folder": str(project)}, headers={"Origin": "http://localhost:5173"},
+    )
+    assert res.status_code == 200
+
+
+def test_api_allows_a_post_with_no_origin_header(project):
+    res = client.post("/api/analyze", json={"folder": str(project)})
+    assert res.status_code == 200
 
 
 def test_analyze_rejects_a_bad_folder():
