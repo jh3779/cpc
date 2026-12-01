@@ -426,6 +426,11 @@ def test_session_with_an_intents_file_keeps_intents_on_disk_and_recovers_on_star
     s = GuardSession(intents_path=str(p))
     assert isinstance(s.intents, DurableIntentLog) and s.pl.intents is s.intents
     assert s.recovered == {"req-gone": "RECOVERED_EXECUTED"} and "req-gone" in s.ledger.spent
+    assert [(e["event"], e["code"]) for e in s.audit.entries if e.get("request_id") == "req-gone"] == [("resumed", "RECOVERED_EXECUTED")]
     assert DurableIntentLog(p).pending() == []
+    assert s.pl.request_prefix.startswith("req-") and s.pl.request_prefix != "req"   # 파일을 이어 쓰면 실행마다 다른 요청 ID
+    assert GuardSession(intents_path=str(p)).pl.request_prefix != s.pl.request_prefix
+    from server_guard.mcp_server import DEFAULT_INTENTS, parse_args
+    assert parse_args([]).intents == DEFAULT_INTENTS                                # 서버 실행은 기본으로 파일 기록(D-067 ①)
     plain = GuardSession()
     assert type(plain.intents) is IntentLog and plain.recovered == {}

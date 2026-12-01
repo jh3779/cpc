@@ -220,6 +220,9 @@ class Pipeline:
     active_functions: set[str] = field(default_factory=set)
     results: list[StepResult] = field(default_factory=list)
     request_seq: int = 0
+    # 요청 ID 앞부분. 의도 파일을 실행 사이에 이어 쓰는 경로(실제 AWS `l2_demo`, MCP `--intents`)는 실행마다 다른 값을 줘야
+    # 지난 실행의 `req-0001`과 새 요청이 겹쳐 `approval_reused`로 막히지 않는다(#161 자동 리뷰). 기본 "req"는 메모리 기록용.
+    request_prefix: str = "req"
 
     # -- 도우미 --
     def _rec(self, item: Item, outcome: str, code: str = "", detail: str = "") -> StepResult:
@@ -284,7 +287,7 @@ class Pipeline:
         for vid in self._volumes_of(item.resource_id, item.kind):
             if self.verifier.status(vid) is None:
                 self.request_seq += 1
-                ensure_snapshot(self.cloud, vid, f"bk-{self.request_seq}")
+                ensure_snapshot(self.cloud, vid, f"bk{self.request_prefix[3:]}-{self.request_seq}")
                 self._await(lambda: self.verifier.status(vid) is not None, self.backup_max_wait)   # 스냅샷 완료
             self.verifier.request(vid)
             self._await(lambda: (st := self.verifier.status(vid)) is not None and st.check is not None
@@ -296,7 +299,7 @@ class Pipeline:
         self.request_seq += 1
         now = self.clock.now()
         vols = self._volumes_of(item.resource_id, item.kind)
-        req = ApprovalRequest(f"req-{self.request_seq:04d}", item.resource_id, item.action, item.reason, item.evidence,
+        req = ApprovalRequest(f"{self.request_prefix}-{self.request_seq:04d}", item.resource_id, item.action, item.reason, item.evidence,
                               item.action == "stop", self._backup_note(vols), now, now + self.approval_ttl,
                               item.action == "stop" and self.auto_stop_on_timeout, self.policy_version)
         self.audit.append("owner_asked", request_id=req.request_id, resource_id=item.resource_id, code=item.action,
@@ -321,8 +324,7 @@ class Pipeline:
                                      **({"opinion_unverified": it.opinion} if it.opinion else {})})
         for it in items:
             self._handle(it)
-        for rid, out in resume(self.cloud, self.ledger, self.intents).items():             # 재시작·응답 유실 뒤 확정
-            self.audit.append("resumed", request_id=rid, code=out)
+        resume(self.cloud, self.ledger, self.intents, audit=self.audit)                   # 재시작·응답 유실 뒤 확정(감사 기록을 먼저 남긴다)
         return self.results
 
     def _handle(self, it: Item) -> None:

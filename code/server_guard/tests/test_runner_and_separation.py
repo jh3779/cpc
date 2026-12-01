@@ -38,3 +38,14 @@ def test_single_vs_separated_recovers_from_agent_restart_differently_and_outage_
     assert (rows[("agent_restart", "single")].minutes_to_allow, rows[("agent_restart", "single")].checks_started) == (25, 2)
     assert (rows[("agent_restart", "separated")].minutes_to_allow, rows[("agent_restart", "separated")].checks_started) == (20, 1)
     assert all(o.final == "ALLOW" and o.minutes_to_allow >= 20 for o in rows.values())   # 검사가 끝나기 전엔 어떤 구성도 허용하지 않는다
+
+
+
+def test_runner_keeps_intents_in_files_per_run_and_seed(tmp_path):
+    """D-067 ① — 대량 시뮬레이션도 삭제 의도·승인 선점을 파일에 남긴다(구성·시드별 파일). 결과는 메모리 때와 같다."""
+    import json
+    agg, totals = run_all(4, tmp_path)
+    files = sorted(p.name for p in tmp_path.glob("*.json"))
+    assert files and set(files) <= {f"full_gate-{s:04d}.json" for s in range(4)}  # 실행기를 거치는 구성만, 선점이 있었던 시드만 파일이 생긴다
+    done = sum(1 for f in tmp_path.glob("*.json") for e in json.loads(f.read_text(encoding="utf-8")) if e["phase"] == "done")
+    assert done == totals["full_gate"]["safe_executed"] + totals["full_gate"]["unsafe_deletes"] > 0

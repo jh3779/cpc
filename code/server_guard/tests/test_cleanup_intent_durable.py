@@ -197,3 +197,61 @@ def test_memory_intent_log_claim_rejects_a_known_request():
     assert log.claim("r1", "delete", "v") and not log.claim("r1", "delete", "v")
     log.release("r1")
     assert log.claim("r1", "delete", "v")
+
+
+# ---- #161 자동 리뷰: 실행 사이 요청 ID 충돌·복구의 감사 기록 ------------------------------------------------
+
+def _demo_run(intents, prefix):
+    from server_guard.audit import AuditLog
+    from server_guard.backup import BackupVerifier
+    from server_guard.demo import build_world, script_for
+    from server_guard.pipeline import Pipeline, ScriptedChannel
+    clock, fake, cloud, names = build_world()
+    ids = {v[0]: k for k, v in names.items() if k != "_ids"}
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, script_for(names)), audit=AuditLog(clock.now),
+                  verifier=BackupVerifier(cloud, clock.now), ledger=Ledger(), intents=intents, active_functions=set(),
+                  request_prefix=prefix)
+    return {r.resource_id: (r.outcome, r.code) for r in pl.run()}, ids
+
+
+def test_runs_sharing_an_intents_file_need_distinct_request_ids(tmp_path):
+    """의도 파일을 이어 쓰는 두 번째 실행이 같은 요청 번호(req-0001…)를 쓰면 지난 실행의 완료 기록과 겹쳐 정상 삭제가 막힌다.
+    실행마다 다른 앞부분(`request_prefix`)을 주면 두 실행 모두 삭제된다(실제 AWS `l2_demo`·MCP `--intents`가 이렇게 한다)."""
+    p = tmp_path / "intents.json"
+    first, ids = _demo_run(DurableIntentLog(p), "req-run1")
+    second, ids2 = _demo_run(DurableIntentLog(p), "req-run2")
+    assert first[ids["⑥"]][0] == "EXECUTED" and second[ids2["⑥"]][0] == "EXECUTED"
+    clash, ids3 = _demo_run(DurableIntentLog(p), "req-run1")                    # 같은 앞부분을 다시 쓰면 — 막힌다(원인 재현)
+    assert clash[ids3["⑥"]] == ("DENIED", "approval_reused")
+
+
+def test_resume_writes_the_audit_record_before_finishing_the_intent(tmp_path):
+    """복구는 `resumed`를 즉시 저장되는 감사 기록(`FileAuditLog`)에 **먼저** 남긴 뒤에만 의도를 확정한다 — 정확히 한 번."""
+    from server_guard.audit import FileAuditLog
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    assert DurableIntentLog(p).claim(ap.request_id, "delete", iid)
+    w.fake.delete(iid)                                                           # 삭제는 됐는데 기록 전에 죽었다
+    log = FileAuditLog(tmp_path / "recovery.jsonl", w.clock.now)
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=log) == {ap.request_id: "RECOVERED_EXECUTED"}
+    again = FileAuditLog(tmp_path / "recovery.jsonl", w.clock.now)               # 새 프로세스에서 다시 읽는다
+    assert [(e["event"], e["request_id"], e["code"]) for e in again.entries] == [("resumed", ap.request_id, "RECOVERED_EXECUTED")]
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=again) == {}      # 두 번째 복구는 남길 것이 없다
+    assert len(again.entries) == 1
+
+
+def test_resume_keeps_the_intent_when_the_audit_record_cannot_be_saved(tmp_path):
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    DurableIntentLog(p).claim(ap.request_id, "delete", iid)
+    w.fake.delete(iid)
+
+    class Broken:
+        def append(self, *a, **k):
+            raise OSError("disk full")
+
+    with pytest.raises(OSError):
+        resume(w.cloud, Ledger(), DurableIntentLog(p), audit=Broken())
+    assert [e["phase"] for e in json.loads(p.read_text(encoding="utf-8"))] == ["intent"]   # 확정하지 않았다 — 다음 시작에서 다시 한다

@@ -315,8 +315,7 @@ def build_graph(rt: GuardRuntime, checkpointer: Any):
 
     def finish(state: GState) -> dict[str, Any]:
         pl = hydrate(rt, state["agent"])
-        for rid, out in resume(pl.cloud, pl.ledger, pl.intents).items():                           # 재시작·응답 유실 뒤 확정
-            pl.audit.append("resumed", request_id=rid, code=out)
+        resume(pl.cloud, pl.ledger, pl.intents, audit=pl.audit)                                    # 재시작·응답 유실 뒤 확정(감사 기록 먼저)
         return {"agent": dehydrate(pl)}
 
     g = StateGraph(GState)

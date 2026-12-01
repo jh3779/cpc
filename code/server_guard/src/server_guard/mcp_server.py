@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import functools
 import secrets
+import uuid
+from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -66,12 +68,13 @@ class GuardSession:
         self.verifier = BackupVerifier(self.cloud, self.clock.now)
         self.ledger = Ledger()
         self.intents: IntentLog = DurableIntentLog(self.intents_path) if self.intents_path else IntentLog()
-        self.recovered: dict[str, str] = resume(self.cloud, self.ledger, self.intents) if self.intents_path else {}
+        self.recovered: dict[str, str] = resume(self.cloud, self.ledger, self.intents, audit=self.audit) if self.intents_path else {}
         # 기존 Pipeline의 도우미(근거 검증·백업 준비·요청 번호)를 그대로 재사용하기 위한 인스턴스. run()은 호출하지 않는다.
         self.pl = Pipeline(cloud=self.cloud, clock=self.clock, channel=_NullChannel(), audit=self.audit,
                            verifier=self.verifier, ledger=self.ledger, intents=self.intents,
                            proposer=RuleProposer(), approvers=self.approvers, policy_version=self.policy_version,
-                           max_backup_age=self.max_backup_age, active_functions=self.active_functions)
+                           max_backup_age=self.max_backup_age, active_functions=self.active_functions,
+                           request_prefix=f"req-{uuid.uuid4().hex[:8]}" if self.intents_path else "req")   # 파일을 이어 쓰면 실행마다 다른 요청 ID
         self.proposals: dict[str, Item] = {}
         self.requests: dict[str, RequestRecord] = {}
         self.tool_log: list[tuple[str, dict[str, Any]]] = []     # 시험용: 서버가 받은 도구 호출 기록
@@ -166,7 +169,7 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
     pl = session.pl
     pl.request_seq += 1
     now = session.clock.now()
-    req = ApprovalRequest(f"req-{pl.request_seq:04d}", resource_id, it.action, it.reason, it.evidence,
+    req = ApprovalRequest(f"{pl.request_prefix}-{pl.request_seq:04d}", resource_id, it.action, it.reason, it.evidence,
                           it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl, False,   # 무응답 자동 승인은 MCP 경로에 없다
                           session.policy_version)                                                # 요청 때의 정책 버전(보안-1)
     session.audit.append("owner_asked", request_id=req.request_id, resource_id=resource_id, code=it.action,
@@ -368,12 +371,21 @@ def build_server(session: GuardSession, role: str = "agent") -> MCPServer:
     return srv
 
 
-def main() -> None:
+DEFAULT_INTENTS = "results/mcp_cleanup_intents.json"     # 서버 실행의 기본 의도 기록 파일(D-067 ①, 작업 폴더 기준)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--role", default="agent", choices=["agent", "approver", "all"])
-    ap.add_argument("--intents", default=None, help="삭제 의도 기록 파일(주면 호출 전에 파일에 남기고 시작할 때 복구한다, D-067 ①)")
-    a = ap.parse_args()
-    session = GuardSession(intents_path=a.intents)
+    ap.add_argument("--intents", default=DEFAULT_INTENTS,
+                    help=f"삭제 의도·승인 선점 기록 파일(기본 {DEFAULT_INTENTS}). 호출 전에 파일에 남기고 시작할 때 남은 의도를 복구한다(D-067 ①)")
+    return ap.parse_args(argv)
+
+
+def main() -> None:
+    a = parse_args()
+    Path(a.intents).parent.mkdir(parents=True, exist_ok=True)
+    session = GuardSession(intents_path=a.intents)              # 서버는 항상 파일 기록(라이브러리로 쓸 때만 intents_path=None이 메모리)
     if a.role != "agent":                                        # 시연용: 자격 증명을 stderr로만 알려 준다
         import sys
         print(f"approver credentials: {session.approver_credentials}", file=sys.stderr)

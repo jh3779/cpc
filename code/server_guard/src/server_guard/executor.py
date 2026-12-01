@@ -275,21 +275,29 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     return ExecResult("EXECUTED", decision, audit)
 
 
-def resume(cloud: Any, ledger: Ledger, intents: IntentLog) -> dict[str, str]:
+def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
     """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면
-    **선점을 닫는다**(그 승인은 끝 — 삭제가 진행 중이었는지 알 수 없으므로 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①)."""
+    **선점을 닫는다**(그 승인은 끝 — 삭제가 진행 중이었는지 알 수 없으므로 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①).
+    `audit`(선택)을 주면 결과마다 `resumed`를 **먼저** 남기고, 기록이 저장된 뒤에만 의도를 확정한다(#161 자동 리뷰) —
+    `FileAuditLog`처럼 저장에 실패하면 예외를 올리는 기록을 주면, 저장하지 못한 복구는 의도로 남아 다음 시작에서 다시 확정된다."""
     outcome: dict[str, str] = {}
     for e in intents.pending():
+        rid = e["request_id"]
         try:
             cloud.get(e["resource_id"])
         except NotFound:
-            ledger.spent.add(e["request_id"])
-            intents.done(e["request_id"])
-            outcome[e["request_id"]] = "RECOVERED_EXECUTED"
+            result = "RECOVERED_EXECUTED"
         except (CloudTimeout, CloudUnavailable):
-            outcome[e["request_id"]] = "UNKNOWN"
+            result = "UNKNOWN"
         else:
-            ledger.spent.add(e["request_id"])
-            intents.close(e["request_id"])
-            outcome[e["request_id"]] = "NEW_APPROVAL_REQUIRED"
+            result = "NEW_APPROVAL_REQUIRED"
+        if audit is not None:
+            audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
+        if result == "RECOVERED_EXECUTED":
+            ledger.spent.add(rid)
+            intents.done(rid)
+        elif result == "NEW_APPROVAL_REQUIRED":
+            ledger.spent.add(rid)
+            intents.close(rid)
+        outcome[rid] = result
     return outcome
