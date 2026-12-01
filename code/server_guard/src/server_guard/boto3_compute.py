@@ -148,7 +148,10 @@ class _ComputeMixin:
                     r = self.ct.lookup_events(**kw)
                     for e in r.get("Events", []):
                         body = json.loads(e.get("CloudTrailEvent") or "{}")
-                        if (body.get("requestParameters") or {}).get(field) == resource_id:
+                        params = body.get("requestParameters") or {}
+                        if not isinstance(params, dict):
+                            raise TypeError("requestParameters")
+                        if params.get(field) == resource_id:
                             out.append(Event(e["EventTime"], name, resource_id, e.get("Username", "")))
                     token = r.get("NextToken")
                     if not token:
@@ -156,6 +159,10 @@ class _ComputeMixin:
         except ClientError as e:
             code = e.response.get("Error", {}).get("Code", "")
             raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
+        except BotoCoreError as e:                                # 연결·시간 초과 — 「접속 없음」이 아니라 「모름」(#162 자동 리뷰 4차)
+            raise CloudUnavailable(type(e).__name__) from e
+        except (ValueError, KeyError, TypeError, AttributeError) as e:   # 응답 형식이 예상과 다르다 — 읽은 척하지 않는다
+            raise CloudUnavailable(f"cloudtrail_unparseable:{type(e).__name__}") from e
         return out
 
     def _volumes(self, ids: list[str] | None = None) -> list[Volume]:

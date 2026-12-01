@@ -6,6 +6,7 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from server_guard.detectors import find_idle_instances
+from server_guard.port import CloudUnavailable
 from test_contract_l0_vs_l1 import MotoBackend
 
 
@@ -189,4 +190,25 @@ def test_unreadable_security_groups_or_cloudtrail_hold_the_stop(moto, monkeypatc
     assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unobservable"
     monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: deny())
     monkeypatch.setattr(moto.cloud.ec2, "get_paginator", real_paginator)
+    assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unknown"
+
+
+@pytest.mark.parametrize("failure", ["network", "not_json", "no_event_time", "params_not_object"])
+def test_a_broken_cloudtrail_response_holds_the_stop_instead_of_crashing(moto, monkeypatch, failure):
+    """CloudTrail 조회가 연결 오류이거나 응답 모양이 다르면 예외로 실행을 끊지 않고 「모름」으로 보류한다(#162 자동 리뷰 4차)."""
+    from botocore.exceptions import EndpointConnectionError
+    iid = quiet_instance(moto)
+    put_cpu_every_5min(moto, iid, range(1, 240, 5), lambda m: 1.0)
+    now = datetime.now(timezone.utc)
+    bad = {"not_json": {"EventTime": now, "CloudTrailEvent": "{not json"},
+           "no_event_time": {"CloudTrailEvent": '{"requestParameters": {"target": "%s"}}' % iid},
+           "params_not_object": {"EventTime": now, "CloudTrailEvent": '{"requestParameters": "x"}'}}
+
+    def lookup_events(**kw):
+        if failure == "network":
+            raise EndpointConnectionError(endpoint_url="https://cloudtrail.example")
+        return {"Events": [bad[failure]]}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lookup_events)
+    with pytest.raises(CloudUnavailable):
+        moto.cloud.access_events(iid, now - timedelta(minutes=40))
     assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unknown"

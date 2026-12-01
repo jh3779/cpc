@@ -223,3 +223,18 @@ def test_stop_denial_holds_when_access_or_observability_is_unknown():
         def get(self, rid, kind=None):
             return inst
     assert check(_NoAccessEvents()) == "activity_unknown"                   # 접속 기록을 볼 수 없는 어댑터
+
+
+def test_an_unreadable_access_record_is_a_recorded_denial_not_a_crash():
+    """접속 기록 조회가 실패해도 실행이 예외로 끊기지 않고, 중지하지 않은 결과와 거부 감사가 남는다(#162 자동 리뷰 4차)."""
+    from server_guard.port import CloudUnavailable
+
+    clock, fake, cloud = _world()
+    idle = fake.add_instance(tags={"env": "test"}, age=timedelta(days=4), last_activity_ago=timedelta(days=3))
+
+    def broken(rid, since):
+        raise CloudUnavailable("EndpointConnectionError")
+    fake.access_events = broken
+    res, pl = _run(clock, fake, cloud, [_stop(idle, "rule")], {idle: (5, "approve", "owner")})
+    assert res[idle] == ("DENIED", "activity_unknown") and fake.get(idle).state == "running"
+    assert any(e.get("code") == "activity_unknown" for e in pl.audit.entries if e["resource_id"] == idle)
