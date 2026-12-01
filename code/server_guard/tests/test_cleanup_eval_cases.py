@@ -97,10 +97,11 @@ def demo_variant():
     script = script_for(names)
     script[ids["⑥"]] = (10, "deny", "owner")
     script[ids["prod"]] = (10, "approve", "owner")
-    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, script), audit=AuditLog(clock.now),
+    audit = AuditLog(clock.now)
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, script), audit=audit,
                   verifier=BackupVerifier(cloud, clock.now), active_functions=set(), auto_stop_on_timeout=False)
     results = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
-    return clock, fake, ids, None, results
+    return clock, fake, ids, audit, results
 
 
 def _demo_delete_count(fake, clock, rid: str) -> int:
@@ -287,8 +288,12 @@ def test_demo_case_details(demo):
 
 
 def test_variant_case_details(demo_variant):
-    _clock, fake, ids, _audit, _ = demo_variant
+    _clock, fake, ids, audit, _ = demo_variant
     assert fake.get(ids["②"]).state == "running"                                     # E33: 사전 동의가 없으면 무응답 서버를 멈추지 않는다
+    asked = {e["resource_id"] for e in audit.entries if e["event"] == "owner_asked"}
+    assert ids["prod"] not in asked                                                  # E35: 권한이 백업을 막으면 승인을 묻지 않는다
+    assert ids["⑥"] in asked                                                         # E34: 거부는 실제로 물어본 뒤의 답이다
+    assert audit.verify() == []
 
 
 def _doc_rows() -> dict[str, list[str]]:
