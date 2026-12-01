@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -193,6 +194,47 @@ def ensure_snapshot(cloud: Any, volume_id: str, request_id: str, max_attempts: i
     if found:
         return found
     raise last or CloudUnavailable("ensure_snapshot")
+
+
+def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: frozenset[str], req_resource_id: str,
+                req_action: str, issued_at: datetime, expires_at: datetime, now: datetime, opt_in: bool = False,
+                scope: tuple[str, str] = ("env", "test"), max_unobserved: timedelta = timedelta(minutes=15)) -> str | None:
+    """중지 직전 재확인(보안-2, D-070 ②) — 거부 이유의 첫 코드(없으면 None). 중지는 삭제 게이트를 거치지 않으므로 여기서
+    승인자·대상·조치·만료·허용 범위·승인 뒤 활동을 다시 본다. 사전 동의 자동 중지(`opt_in`)는 승인자 검사만 건너뛴다."""
+    if not opt_in and approver not in approvers:
+        return "unauthorized_approver"
+    if req_resource_id != resource_id:
+        return "resource_mismatch"
+    if req_action != "stop":
+        return "action_mismatch"
+    if now >= expires_at:
+        return "approval_expired"
+    try:
+        res = cloud.get(resource_id)
+    except CloudError:
+        return "target_unavailable"
+    if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
+        return "out_of_scope"
+    last = getattr(res, "last_activity_at", None)
+    if last is None:                                              # 활동 시각을 읽지 못했다 — "활동 없음"으로 읽지 않는다(보류 쪽, #162 자동 리뷰)
+        return "activity_unknown"
+    if last > issued_at:
+        return "activity_after_approval"
+    try:                                                          # 승인 뒤 사람이 접속했다는 직접 신호(#162 자동 리뷰 3차)
+        if cloud.access_events(resource_id, issued_at):
+            return "activity_after_approval"
+    except (CloudError, AttributeError):                          # 조회 실패·지원하지 않는 어댑터 — 「접속 없음」으로 읽지 않는다
+        return "activity_unknown"
+    # 「승인 뒤 활동 없음」은 신호가 승인 요청 시각부터 지금 가까이까지 빈틈없이 덮을 때만 확정한다(#162 자동 리뷰 2차). 실제 AWS의 CPU 지표는
+    # 늦게 반영되고 빠질 수 있어, 덮지 못한 구간의 활동을 「없음」으로 읽으면 다시 쓰기 시작한 서버를 멈출 수 있다. 남는 위험: 마지막
+    # `max_unobserved`(기본 15분) 안의 활동은 지표 반영 지연 때문에 보지 못할 수 있다.
+    seen = getattr(res, "activity_observed", None)
+    if seen is None or seen[0] > issued_at or now - seen[1] > max_unobserved:
+        return "activity_unknown"
+    # CPU·접속 이벤트는 「안 썼다」를 증명하지 못한다 — 키 페어 SSH·앱 트래픽처럼 기록되지 않는 경로가 없는 서버만 「활동 없음」으로 확정한다.
+    if getattr(res, "activity_observable", None) is not True:
+        return "activity_unobservable"
+    return None
 
 
 def execute_stop(cloud: Any, instance_id: str) -> str:

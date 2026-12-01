@@ -52,6 +52,7 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
         self.function_regions = tuple(function_regions) if function_regions else (region,)
         self.ec2, self.logs, self.iam = s.client("ec2"), s.client("logs"), s.client("iam")
         self.cw = s.client("cloudwatch")
+        self.ct = s.client("cloudtrail")      # 접속 이벤트(Session Manager 등) 조회 — 정책 v03의 cloudtrail:LookupEvents
         self.ssm = s.client("ssm")
         self.lam = s.client("lambda")
         self.rbin = s.client("rbin")
