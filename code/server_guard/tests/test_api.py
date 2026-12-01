@@ -1,0 +1,157 @@
+"""프론트엔드용 JSON API(`api.py`) 시험 — 분석 → 설계서 거부/허용 → 게이트 판정까지 HTTP로.
+로직은 `webapp.py`와 같은 함수를 그대로 쓰므로(`test_webapp.py`에서 이미 시험됨), 여기서는
+HTTP 계층(요청·응답 모양, 상태 코드)만 확인한다."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+pytest.importorskip("fastapi")  # fastapi 미설치 환경에서는 이 파일만 건너뛴다(전체 수집을 깨뜨리지 않음)
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from server_guard import api as api_module  # noqa: E402
+from server_guard.api import app  # noqa: E402
+
+client = TestClient(
+    app, base_url="http://127.0.0.1", headers={"Origin": "http://localhost:5173"},
+)  # Host 검사(api.py)를 통과하는 호스트 + 실제 브라우저가 cross-origin POST에 늘 붙이는 Origin으로 맞춘다
+
+
+def make_web_project(root, name="shop-app", db=True):
+    p = root / name
+    p.mkdir()
+    (p / "requirements.txt").write_text("flask\n" + ("psycopg2-binary\n" if db else ""), encoding="utf-8")
+    (p / "app.py").write_text(
+        "from flask import Flask\napp = Flask(__name__)\nif __name__ == '__main__':\n    app.run(port=5000)\n",
+        encoding="utf-8",
+    )
+    return p
+
+
+@pytest.fixture
+def project(tmp_path):
+    return make_web_project(tmp_path)
+
+
+def test_health():
+    res = client.get("/api/health")
+    assert res.status_code == 200 and res.json() == {"status": "ok"}
+
+
+# ---- Host·Origin 검사(로컬 전용 서버가 다른 Host·출처의 요청을 처리하지 않게) ----
+
+def test_api_rejects_a_disallowed_host_header():
+    res = client.get("/api/health", headers={"Host": "evil.example"})
+    assert res.status_code == 403
+
+
+def test_api_rejects_a_disallowed_origin_on_post(project):
+    res = client.post(
+        "/api/analyze", json={"folder": str(project)}, headers={"Origin": "http://evil.example"},
+    )
+    assert res.status_code == 403
+
+
+def test_api_allows_the_configured_origin_on_post(project):
+    res = client.post(
+        "/api/analyze", json={"folder": str(project)}, headers={"Origin": "http://localhost:5173"},
+    )
+    assert res.status_code == 200
+
+
+def test_api_rejects_a_post_with_no_origin_header(project):
+    bare_client = TestClient(app, base_url="http://127.0.0.1")  # 기본 Origin 헤더를 안 붙인 별도 클라이언트
+    res = bare_client.post("/api/analyze", json={"folder": str(project)})
+    assert res.status_code == 403
+
+
+def test_analyze_rejects_a_bad_folder():
+    res = client.post("/api/analyze", json={"folder": "relative/path"})
+    assert res.status_code == 400
+
+
+def test_analyze_returns_profile_and_a_suggested_design(project):
+    res = client.post("/api/analyze", json={"folder": str(project)})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["profile"]["kind"] == "web_app"
+    assert body["profile"]["needs"]["db_engine"] == "postgres"
+    design = json.loads(body["design_text"])
+    assert [r["kind"] for r in design["resources"]] == ["instance", "db_instance", "log_group"]
+
+
+def test_prepare_allows_a_design_that_follows_the_suggestion(project):
+    analyzed = client.post("/api/analyze", json={"folder": str(project)}).json()
+    res = client.post("/api/design/prepare", json={
+        "profile": analyzed["profile"],
+        "design_text": analyzed["design_text"],
+        "owner": "owner",
+        "purpose": "시험",
+    })
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert body["gate_verdict"] == "ALLOW"
+    assert body["plan_id"] and body["digest"] and body["request_text"]
+    kinds = [s["kind"] for s in body["specs"]]
+    assert {"instance", "db_instance", "log_group"} <= set(kinds)      # access=ssm이 접속용 자원(보안 그룹 등)을 덧붙인다
+
+
+def test_prepare_rejects_a_design_outside_the_allowed_shape(project):
+    analyzed = client.post("/api/analyze", json={"folder": str(project)}).json()
+    res = client.post("/api/design/prepare", json={
+        "profile": analyzed["profile"],
+        "design_text": "{\"not\": \"a design\"}",
+        "owner": "owner",
+        "purpose": "시험",
+    })
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is False and body["code"]
+
+
+def test_prepare_rejects_malformed_json():
+    res = client.post("/api/design/prepare", json={
+        "profile": {"project": "x", "kind": "web_app"},
+        "design_text": "not json",
+    })
+    assert res.status_code == 400
+
+
+# ---- /api/analyze/upload (폴더 드래그&드롭 — 브라우저가 경로를 안 주므로 파일 내용을 올린다) ----
+def test_upload_analyzes_files_nested_under_one_dropped_folder():
+    files = [
+        ("files", ("my-app/requirements.txt", b"flask\npsycopg2-binary\n", "text/plain")),
+        ("files", ("my-app/app.py", b"from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)\n", "text/plain")),
+    ]
+    res = client.post("/api/analyze/upload", files=files)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["profile"]["project"] == "my-app"
+    assert body["profile"]["kind"] == "web_app"
+    assert body["profile"]["needs"]["db_engine"] == "postgres"
+
+
+def test_upload_rejects_no_files():
+    res = client.post("/api/analyze/upload", files=[])
+    assert res.status_code in (400, 422)
+
+
+def test_upload_rejects_when_total_size_exceeds_the_cap(monkeypatch):
+    monkeypatch.setattr(api_module, "MAX_UPLOAD_TOTAL_BYTES", 10)
+    files = [("files", ("my-app/app.py", b"x" * 100, "text/plain"))]
+    res = client.post("/api/analyze/upload", files=files)
+    assert res.status_code == 413
+
+
+def test_upload_ignores_path_traversal_in_filenames():
+    files = [
+        ("files", ("../../etc/passwd", b"evil\n", "text/plain")),
+        ("files", ("my-app/requirements.txt", b"flask\n", "text/plain")),
+        ("files", ("my-app/app.py", b"from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)\n", "text/plain")),
+    ]
+    res = client.post("/api/analyze/upload", files=files)
+    assert res.status_code == 200          # 밖으로 못 나간 "../../etc/passwd"는 root/etc/passwd가 돼 분석에 영향 없다
+    assert res.json()["profile"]["kind"] == "web_app"
