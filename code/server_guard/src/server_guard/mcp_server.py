@@ -23,7 +23,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
-from .audit import AuditLog
+from .audit import AuditLog, FileAuditLog
 from .backup import BackupVerifier
 from .demo import build_world
 from .executor import DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop as raw_execute_stop, resume
@@ -61,10 +61,13 @@ class GuardSession:
     max_backup_age: timedelta = timedelta(hours=24)
     active_functions: set[str] = field(default_factory=set)
     intents_path: str | None = None                        # 주면 삭제 의도를 이 파일에 남기고(D-067 ①) 시작할 때 남은 의도를 복구한다
+    audit_path: str | None = None                          # 감사 기록 파일. 의도 파일을 쓰는데 주지 않으면 `<의도 파일 이름>.audit.jsonl`(즉시 저장, 재시작 뒤에도 남음)
 
     def __post_init__(self) -> None:
         self.clock, self.fake, self.cloud, self.names = self.world or build_world()
-        self.audit = AuditLog(self.clock.now)
+        if self.intents_path and not self.audit_path:
+            self.audit_path = str(Path(self.intents_path).with_suffix(".audit.jsonl"))
+        self.audit: AuditLog = FileAuditLog(self.audit_path, self.clock.now) if self.audit_path else AuditLog(self.clock.now)
         self.verifier = BackupVerifier(self.cloud, self.clock.now)
         self.ledger = Ledger()
         self.intents: IntentLog = DurableIntentLog(self.intents_path) if self.intents_path else IntentLog()

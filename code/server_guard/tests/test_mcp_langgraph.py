@@ -434,3 +434,28 @@ def test_session_with_an_intents_file_keeps_intents_on_disk_and_recovers_on_star
     assert parse_args([]).intents == DEFAULT_INTENTS                                # 서버 실행은 기본으로 파일 기록(D-067 ①)
     plain = GuardSession()
     assert type(plain.intents) is IntentLog and plain.recovered == {}
+
+
+def test_session_recovery_audit_survives_a_restart_and_a_failed_save_keeps_the_intent(tmp_path, monkeypatch):
+    """MCP 세션의 복구 기록은 즉시 저장되는 감사 파일(`<의도 파일>.audit.jsonl`)에 남아 다음 세션에서도 읽힌다.
+    감사 기록을 저장하지 못하면 의도를 확정하지 않는다(#161 자동 리뷰)."""
+    from server_guard.audit import FileAuditLog
+    from server_guard.executor import DurableIntentLog
+    p = tmp_path / "intents.json"
+    DurableIntentLog(p).record("req-gone", "delete", "vol-already-gone")
+    s = GuardSession(intents_path=str(p))
+    assert s.audit_path == str(tmp_path / "intents.audit.jsonl")
+    again = GuardSession(intents_path=str(p))                                      # 서버 재시작
+    events = [(e["event"], e.get("request_id")) for e in again.audit.entries]
+    assert events.count(("resumed", "req-gone")) == 1
+
+    q = tmp_path / "other.json"
+    DurableIntentLog(q).record("req-x", "delete", "vol-also-gone")
+
+    def broken(self, *a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(FileAuditLog, "append", broken)
+    with pytest.raises(OSError):
+        GuardSession(intents_path=str(q))
+    assert [e["phase"] for e in DurableIntentLog(q).to_list()] == ["intent"]

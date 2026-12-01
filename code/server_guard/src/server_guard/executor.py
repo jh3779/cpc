@@ -218,7 +218,7 @@ def execute_stop(cloud: Any, instance_id: str) -> str:
 def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
     alog = gate.get("audit")
     result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, **gate)
-    notable = result.status in ("EXECUTED", "UNKNOWN") or (
+    notable = result.status == "UNKNOWN" or (                    # EXECUTED는 _execute_delete가 의도를 확정하기 **전에** 이미 남겼다
         result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use")
         and "approval_claimed" not in result.decision.reasons) or (
         result.status == "DENIED" and result.decision is not None and "approval_claimed" in result.decision.reasons)
@@ -269,6 +269,8 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
         intents.release(approval.request_id)                      # 삭제가 일어나지 않았음이 확실하다 — 선점을 풀어 승인은 쓰지 않는다(D-071, 같은 승인 재실행 가능)
         return ExecResult("DENIED", Decision(Verdict.DENY, "resource_in_use", ("resource_in_use",)), audit)
 
+    if alog is not None:                                          # 감사 기록을 **먼저** 남기고(즉시 저장되는 기록이면 디스크에) 그다음 의도를 확정한다
+        alog.append("executed", request_id=approval.request_id, resource_id=rid, code=decision.code)   # — 사이에서 죽으면 복구가 이 기록을 보고 중복 없이 마무리한다
     ledger.spent.add(approval.request_id)
     intents.done(approval.request_id)
     audit.append({"event": "executed", "request_id": approval.request_id, "resource_id": rid})
@@ -291,7 +293,9 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
             result = "UNKNOWN"
         else:
             result = "NEW_APPROVAL_REQUIRED"
-        if audit is not None:
+        already = audit is not None and result == "RECOVERED_EXECUTED" and any(
+            x.get("request_id") == rid and x.get("event") in ("executed", "resumed") for x in getattr(audit, "entries", []))
+        if audit is not None and not already:                     # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다
             audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
         if result == "RECOVERED_EXECUTED":
             ledger.spent.add(rid)

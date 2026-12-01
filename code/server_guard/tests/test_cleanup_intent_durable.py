@@ -255,3 +255,29 @@ def test_resume_keeps_the_intent_when_the_audit_record_cannot_be_saved(tmp_path)
     with pytest.raises(OSError):
         resume(w.cloud, Ledger(), DurableIntentLog(p), audit=Broken())
     assert [e["phase"] for e in json.loads(p.read_text(encoding="utf-8"))] == ["intent"]   # 확정하지 않았다 — 다음 시작에서 다시 한다
+
+
+
+def test_executed_is_audited_before_the_intent_is_finished_and_not_duplicated_on_recovery(tmp_path):
+    """삭제 성공 뒤 감사 기록(`executed`)을 **먼저** 저장하고 그다음 의도를 확정한다. 그 사이에 죽어도(의도는 아직 intent)
+    복구가 감사 기록의 `executed`를 보고 같은 사실을 다시 쓰지 않고 의도만 마무리한다(#161 자동 리뷰)."""
+    from server_guard.audit import FileAuditLog
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    log = DurableIntentLog(p)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+
+    def crash(request_id):
+        raise OSError("죽음: 의도 확정 직전")
+
+    log.done = crash                                                             # 감사 기록 뒤, 의도 확정 전에 죽는다
+    with pytest.raises(OSError):
+        execute_delete(cloud=w.cloud, ledger=w.ledger, intents=log, audit=audit, **w.gate(ap, iid))
+    assert len(_deletes(w, iid)) == 1
+    assert [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries][-1] == "executed"
+    restarted_audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    before = len(restarted_audit.entries)
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=restarted_audit) == {ap.request_id: "RECOVERED_EXECUTED"}
+    assert len(FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries) == before     # 중복 기록 없음
+    assert DurableIntentLog(p).pending() == []

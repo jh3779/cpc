@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import random
 import tempfile
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -145,8 +146,8 @@ def run_all(seeds: int, intents_dir: str | Path | None = None):
     if intents_dir is None:
         with tempfile.TemporaryDirectory(prefix="sg-runner-intents-") as d:
             return run_all(seeds, d)
-    base = Path(intents_dir)
-    base.mkdir(parents=True, exist_ok=True)
+    base = Path(intents_dir) / f"run-{uuid.uuid4().hex[:8]}"     # 같은 폴더를 다시 줘도 실행마다 따로 — 지난 실행의 승인 기록과 섞이지 않는다
+    base.mkdir(parents=True, exist_ok=False)
     agg = {c: defaultdict(lambda: [0, 0]) for c in CONFIGS}   # 구간 -> [요청 수, 실행 수]
     totals = {c: {"requests": 0, "unsafe_deletes": 0, "safe_requests": 0, "safe_executed": 0} for c in CONFIGS}
     for s in range(seeds):
