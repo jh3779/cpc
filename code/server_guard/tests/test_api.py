@@ -289,3 +289,13 @@ def test_cleanup_retry_context_text_reflects_rds_confirmation():
 
     review = client.get(f"/api/cleanup/{plan_id}/retry-review").json()
     assert "RDS는 삭제 확인 완료라" in review["preserveNoteLines"][-1]
+
+
+# `/api/cleanup/*`는 모의 응답만 돌려주고 실제 삭제·삭제 확인은 하지 않는다(D-069 ①). 화면 문구가 스텁 응답을
+# 실제 처리처럼 읽히게 하지 않도록, 금지된 표현이 정리 화면 소스에 다시 들어오지 않는지 정적으로 고정한다.
+@pytest.mark.parametrize("phrase", ["실제 삭제 확인", "삭제가 실제로 끝났는지"])
+def test_cleanup_page_does_not_present_the_stub_as_a_real_deletion_check(phrase):
+    from pathlib import Path
+
+    page = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Cleanup" / "CleanupPage.tsx"
+    assert phrase not in page.read_text(encoding="utf-8")
