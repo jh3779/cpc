@@ -272,6 +272,7 @@ class CleanupPlanOut(BaseModel):
     backupState: str
     backupName: str
     backupRetentionLabel: str
+    approvalState: str  # "pending" | "held" | "approved" — 새로고침·재진입 때 화면이 어디로 돌아가야 할지 이 값으로 정한다
 
 
 def _cleanup_plan_out(plan_id: str) -> CleanupPlanOut:
@@ -284,6 +285,7 @@ def _cleanup_plan_out(plan_id: str) -> CleanupPlanOut:
         backupState=state["backup"],
         backupName=_CLEANUP_BACKUP_NAME,
         backupRetentionLabel=_CLEANUP_BACKUP_RETENTION_LABEL,
+        approvalState=state["approval"],
     )
 
 

@@ -45,6 +45,9 @@ export type CleanupPlanData = {
 
 export type ApprovalBannerState = 'pending' | 'held'
 
+// 서버가 plan_id별로 기억하는 승인 진행 상태 — 새로고침·재진입 때 어느 화면으로 돌아갈지 이걸로 정한다.
+export type CleanupApprovalFlowState = 'pending' | 'held' | 'approved'
+
 export type CleanupApprovalResourceLine = {
   label: string
   value: string | string[]

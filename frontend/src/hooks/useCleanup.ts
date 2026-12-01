@@ -45,45 +45,6 @@ export function useCleanup(planId: string) {
   const [reReviewData, setReReviewData] = useState<CleanupReReviewData | null>(null)
   const [reReviewStatus, setReReviewStatus] = useState<AsyncStatus>('idle')
 
-  useEffect(() => {
-    let cancelled = false
-    fetchCleanupPlan(planId)
-      .then((data) => {
-        if (cancelled) return
-        setPlanData(data)
-        setPlanStatus('success')
-      })
-      .catch(() => {
-        if (!cancelled) setPlanStatus('error')
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [planId])
-
-  const loadPlan = useCallback(() => {
-    setPlanStatus('loading')
-    fetchCleanupPlan(planId)
-      .then((data) => {
-        setPlanData(data)
-        setPlanStatus('success')
-      })
-      .catch(() => setPlanStatus('error'))
-  }, [planId])
-
-  const createBackup = useCallback(async () => {
-    setBackupStatus('loading')
-    setBackupError(null)
-    try {
-      const data = await createCleanupBackup(planId)
-      setPlanData(data)
-      setBackupStatus('idle')
-    } catch (error) {
-      setBackupStatus('error')
-      setBackupError(messageOf(error, '백업 요청에 실패했어요.'))
-    }
-  }, [planId])
-
   const loadResult = useCallback(() => {
     setResultStatus('loading')
     fetchCleanupResult(planId)
@@ -117,6 +78,57 @@ export function useCleanup(planId: string) {
     },
     [planId],
   )
+
+  // 마운트·새로고침 때 항상 'plan'에서 시작하지 않고, 서버가 기억하는 이 plan의 실제 진행 단계
+  // (backupState·approvalState)를 보고 맞는 화면으로 바로 들어간다. 재시도(retry) 맥락까지는 서버가
+  // 따로 기억하지 않아, 승인 대기/보류 중에 새로고침하면 일단 최초 승인 화면으로 복원한다.
+  useEffect(() => {
+    let cancelled = false
+    fetchCleanupPlan(planId)
+      .then((data) => {
+        if (cancelled) return
+        setPlanData(data)
+        setPlanStatus('success')
+        if (data.backupState !== 'done') return
+        if (data.approvalState === 'approved') {
+          setSubStep('result')
+          loadResult()
+        } else {
+          setSubStep('approval')
+          loadApproval('initial')
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPlanStatus('error')
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planId])
+
+  const loadPlan = useCallback(() => {
+    setPlanStatus('loading')
+    fetchCleanupPlan(planId)
+      .then((data) => {
+        setPlanData(data)
+        setPlanStatus('success')
+      })
+      .catch(() => setPlanStatus('error'))
+  }, [planId])
+
+  const createBackup = useCallback(async () => {
+    setBackupStatus('loading')
+    setBackupError(null)
+    try {
+      const data = await createCleanupBackup(planId)
+      setPlanData(data)
+      setBackupStatus('idle')
+    } catch (error) {
+      setBackupStatus('error')
+      setBackupError(messageOf(error, '백업 요청에 실패했어요.'))
+    }
+  }, [planId])
 
   const goToPlan = useCallback(() => {
     setSubStep('plan')

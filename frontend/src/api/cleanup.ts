@@ -16,6 +16,7 @@ import { apiGet, apiPost, ApiError } from '../lib/apiClient'
 import type {
   BackupState,
   CleanupApprovalData,
+  CleanupApprovalFlowState,
   CleanupPlanData,
   CleanupReReviewData,
   CleanupResultData,
@@ -35,7 +36,10 @@ function toCleanupError(error: unknown, code: string): CleanupApiError {
   return new CleanupApiError(message, code)
 }
 
-export type CleanupPlanResponse = CleanupPlanData & { backupState: BackupState }
+export type CleanupPlanResponse = CleanupPlanData & {
+  backupState: BackupState
+  approvalState: CleanupApprovalFlowState
+}
 
 export async function fetchCleanupPlan(planId: string): Promise<CleanupPlanResponse> {
   try {

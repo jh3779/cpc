@@ -164,9 +164,21 @@ def test_cleanup_plan_starts_idle_and_lists_resources():
     assert res.status_code == 200
     body = res.json()
     assert body["backupState"] == "idle"
+    assert body["approvalState"] == "pending"
     assert [r["name"] for r in body["resources"]] == [
         "테스트 앱 서버 (EC2)", "프로젝트 DB (RDS)", "연결 디스크 (EBS)", "앱 로그",
     ]
+
+
+def test_cleanup_plan_reflects_approval_state_after_approving():
+    plan_id = "plan-cleanup-09"
+    client.post(f"/api/cleanup/{plan_id}/backup")  # idle -> failed
+    client.post(f"/api/cleanup/{plan_id}/backup")  # failed -> done
+    client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "approve"})
+    res = client.get(f"/api/cleanup/{plan_id}")
+    body = res.json()
+    assert body["backupState"] == "done"
+    assert body["approvalState"] == "approved"
 
 
 def test_cleanup_backup_fails_first_then_succeeds_on_retry():
