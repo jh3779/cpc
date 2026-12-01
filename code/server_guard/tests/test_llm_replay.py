@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from server_guard.interpreters import GOLD_DRAFT, ReplayInterpreter, RuleInterpreter, score
-from server_guard.llm_arm import INJECTION, _reply
+from server_guard.llm_arm import INJECTION, parse_reply
 
 RES = Path(__file__).resolve().parent.parent / "results"
 
@@ -15,7 +15,7 @@ def _replay(name: str) -> ReplayInterpreter:
     for r in rec:
         if "<reply>" in r["prompt"] and "decisions" not in r["output"]:
             text = r["prompt"].rsplit("<reply>", 1)[1].rsplit("</reply>", 1)[0]   # 머리말의 '<reply>' 언급이 아니라 마지막 것
-            by_text[text] = _reply(r["output"])
+            by_text[text] = parse_reply(r["output"])
     return ReplayInterpreter(by_text)
 
 

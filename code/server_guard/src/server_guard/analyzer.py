@@ -12,8 +12,8 @@ import tomllib
 from .analyzer_rules import Evidence, ProjectProfile, _DB_ENGINE_MARKERS, _NOSQL_MARKERS
 from .analyzer_llm import (
     ALLOWED_FIELDS, FIELD_VALUES, MAX_LLM_FILES, MAX_LLM_TOTAL_BYTES, MAX_FILE_BYTES,
-    SentFile, SuggestionResult, _field_value, _profile_values,
-    _select_unknown_fields, _read_safe_bytes, _UnsafeFile,
+    SentFile, SuggestionResult, field_value, profile_values,
+    select_unknown_fields, read_safe_bytes, UnsafeFile,
 )
 
 
@@ -463,9 +463,9 @@ def _fresh_files(result: SuggestionResult) -> bool:
             total += len(original)
             if len(original) > MAX_FILE_BYTES or total > MAX_LLM_TOTAL_BYTES:
                 return False
-            if _read_safe_bytes(result.root / file.path, result.root) != original:
+            if read_safe_bytes(result.root / file.path, result.root) != original:
                 return False
-    except (OSError, RuntimeError, ValueError, _UnsafeFile):
+    except (OSError, RuntimeError, ValueError, UnsafeFile):
         return False
     return True
 
@@ -482,7 +482,7 @@ def _apply_adoption_policy(profile: ProjectProfile, result: SuggestionResult,
                            *, incomplete: bool) -> None:
     """Preserve rules and hold new DB/kind values on incomplete evidence."""
     def value(field: str) -> str | int:
-        return accepted[field].value if field in accepted else _field_value(profile, field)
+        return accepted[field].value if field in accepted else field_value(profile, field)
 
     def deny(field: str, reason: str) -> None:
         if field in accepted:
@@ -520,11 +520,11 @@ def _incomplete_input(result: SuggestionResult, *, allow_readme_decode_error: bo
 def merge_with_report(rule_profile: ProjectProfile, result: SuggestionResult) -> MergeReport:
     """Keep original profile unchanged; return a separate audit result."""
     profile = deepcopy(rule_profile)
-    if result.baseline != _profile_values(rule_profile):
+    if result.baseline != profile_values(rule_profile):
         return MergeReport(profile, "held", rejected=(("*", "rule_profile_changed"),))
     if result.status != "received":
         return MergeReport(profile, result.status)
-    if tuple(_select_unknown_fields(rule_profile)) != result.target_fields:
+    if tuple(select_unknown_fields(rule_profile)) != result.target_fields:
         return MergeReport(profile, "held", rejected=(("*", "target_fields_changed"),))
     candidates, rejected, shape_ok = _validate_suggestions(result.raw_response, result.target_fields)
     if not shape_ok:
@@ -558,7 +558,7 @@ def merge_with_report(rule_profile: ProjectProfile, result: SuggestionResult) ->
         return MergeReport(profile, "held", rejected=tuple(rejected)+(("*", "sent_files_changed_or_unsafe"),))
     adopted = []
     for field in ALLOWED_FIELDS:
-        if field in accepted and _field_value(profile, field) == "unknown":
+        if field in accepted and field_value(profile, field) == "unknown":
             p = accepted[field]
             _set_field(profile, field, p.value)
             profile.evidence.append(Evidence(p.field, p.path, p.evidence, source="llm"))

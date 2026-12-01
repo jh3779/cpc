@@ -41,6 +41,13 @@
 | `runner.py` | **조건 비교(B5)**: no_gate / approval_only / full_gate를 같은 시드·장애로 비교 → `results/mass_run.md` |
 | `llm_arm2.py` | LLM 2차: 혼합 구조(날짜는 코드)·여러 모델 반복·55자원 판정 → `results/llm_arm2_summary.md` |
 | `a2a_service.py` · `a2a_real.py` | **실제 A2A**(a2a-sdk 1.3.0, localhost) 단일 vs 분리 → `results/a2a_real.md` (`lg_cns` 환경에서 실행) |
+| `provision_recognition.py` · `provision_plan.py` · `provision_intent.py` | **`provision.py`에서 분리한 부분**(2026-12-01(화) 구조 감사, 동작 불변): 규칙 인식(`Recognition`)·생성 요청·계획·결과 데이터 클래스·태그 규칙·**생성 의도 기록**(`CreateIntentLog`·`FileIntentLog`). `provision.py`가 같은 이름으로 다시 내보내므로 기존 `from server_guard.provision import …`는 그대로 동작한다. 게이트 평가·실행·복구·만료 탐지는 시험이 `provision`의 이름을 바꿔치기 때문에 `provision.py`에 남겼다 |
+| `boto3_common.py` · `boto3_compute.py` · `boto3_logs.py` · `boto3_access.py` · `boto3_db.py` | **`Boto3Cloud`를 자원 종류별 믹스인으로 나눈 부분**(동작 불변, 메서드 50개 본문 동일 확인): 공통 상수·태그(`common`), 인스턴스·볼륨·스냅샷·복원 검사(`compute`), 로그 그룹·함수(`logs`), 접속용 자원 — 보안 그룹·역할·인스턴스 프로파일(`access`), DB 인스턴스·스냅샷(`db`). 믹스인은 단독으로 쓰지 않고 `boto3_cloud.Boto3Cloud`가 합친다. `get`·`delete`·`create` 같은 여러 종류를 가로지르는 분기는 `boto3_cloud.py`에 남았다 |
+| `analyzer_llm.py` · `analyzer.py` | **①-B 분석 보조**(S0 2·5절, 팀 합의 ⬜): `analyzer_llm`은 규칙이 모르는 필드만 골라 LLM에 보낼 **안전한 입력**(비밀 파일·링크·큰 파일 제외)을 준비하고 제안을 받으며, `analyzer`는 제안을 **근거 줄로 검증해 규칙 결과에 병합**한다(규칙이 아는 값은 바꾸지 않음, 근거가 없거나 어긋나면 버림). `analyzer_llm`은 LLM 호출기를 **주입받아** 부르고 두 모듈 모두 AWS를 호출하지 않는다 |
+| `llm_prompts.py` | LLM 정리 판정의 **자원 사실표(`inventory_facts`)와 판정 프롬프트(`judgement_prompt`)** — 안전 핵심(`pipeline.LLMProposer`)과 측정 하네스(`llm_arm`·`llm_arm2`)가 같이 쓴다. 핵심이 실험 모듈을 거꾸로 import하던 것을 바로잡으려고 옮겼고 글자는 그대로다 |
+| `webapp.py` · `webapp_flow.py` · `webapp_render.py` · `cleanup_demo.py` | **프로젝트 적용 화면(로컬 웹, 읽기 위주)** — `webapp`은 HTTP 서버·라우팅만, `webapp_flow`는 분석→설계서→계획→모의 실행 흐름(HTML 없음), `webapp_render`는 HTML 렌더링(분리 전 `webapp.<이름>`은 그대로 동작): `/`(폴더 분석 → 설계서 → 계획·승인 요청문·게이트 판정 → 모의 실행)·`/cleanup`(정리(모의) 결과)·`/start-template`(시작용 IAM 템플릿 안내·내려받기). `cleanup_demo`는 모의 환경에서 실제 정리 파이프라인을 돌려 결과를 구조로 돌려주고 화면은 그것만 읽는다. 실제 AWS를 부르지 않는다 |
+| `a2a_common.py` · `a2a_sweep.py` | A2A 실험의 공통 서식(`fmt`)과 마지막 정리(이번 실행이 기록한 작업 ID와 일치하는 볼륨만 지움). 둘 다 `a2a-sdk` 없이 불러와진다 |
+| `l2_survey.py` | **읽기 전용 계정 점검**: 보존 기간 없는 로그 그룹·연결 안 된 볼륨·태그 없는 인스턴스 개수만 센다(describe·list만, 자원 ID는 기본으로 기록하지 않음). n=1 계정의 관찰이며 일반화하지 않는다 |
 | `separation.py` | **단일 vs 분리(B3·B4)** 비교 모델 → `results/single_vs_separated.md` |
 
 ## 실행
@@ -51,7 +58,7 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패)
-PYTHONPATH=src python -m pytest                           # 기대: 2029 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회·③ 접속용 자원 L0·계약·정리(모의) 화면·시작용 IAM 템플릿 화면·①-A Node·serverless 규칙 개선 포함, 2026-11-30(월) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 2070 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회·③ 접속용 자원 L0·계약·정리(모의) 화면·시작용 IAM 템플릿 화면·①-A Node·serverless 규칙 개선 포함, 2026-11-30(월) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
@@ -59,7 +66,7 @@ PYTHONPATH=src python -m pytest                           # 기대: 2029 통과,
 - #68 독립 시험 8개를 포함해 2026-11-29(일) WSL 가상환경(Python 3.12.3)에서 **1599 통과·4 건너뜀**을 직접 확인했다 ✅.
 - 운영 현황(읽기 전용) 새 시험 18개를 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1617 통과·4 건너뜀**을 직접 확인했다 ✅(17개 시점에 1616·89.7초).
 - ①-B 분석기(#66) 새 시험 146개와 D2 시험 1개를 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **1764 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `cdadc3d` 기준 10:39, 91.13초).
-- DB 자원 종류(#58, 새 시험 22개)·DB 삭제 게이트(#60, 17개)·확인용 시험(#115, 1개)·시작용 권한 묶음 템플릿(#118, 15개)·웹 화면 Origin 수정(#123, 2개)·DB 종류 요청 시 조회(#114, 20개)·③ 접속용 자원 L0·계약 시험(#125, 44개)·#130의 호출자 확인(8개, 건수 문서 미갱신분)·정리(모의) 화면(12개)·시작용 IAM 템플릿 화면(10개)·#133의 첫 C4 결함 수정(14개, 건수 문서 미갱신분)·①-A Node·serverless 규칙 개선(100개: 단계 27 + 자동 리뷰 대응 73)을 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **2029 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `db000f4`에 이 변경을 합친 트리 기준 12-01(화) 00:56, 병렬 20.29초, Python 3.15.2).
+- DB 자원 종류(#58, 새 시험 22개)·DB 삭제 게이트(#60, 17개)·확인용 시험(#115, 1개)·시작용 권한 묶음 템플릿(#118, 15개)·웹 화면 Origin 수정(#123, 2개)·DB 종류 요청 시 조회(#114, 20개)·③ 접속용 자원 L0·계약 시험(#125, 44개)·#130의 호출자 확인(8개, 건수 문서 미갱신분)·정리(모의) 화면(12개)·시작용 IAM 템플릿 화면(10개)·#133의 첫 C4 결함 수정(14개, 건수 문서 미갱신분)·①-A Node·serverless 규칙 개선(100개: 단계 27 + 자동 리뷰 대응 73)을 포함해 2026-11-30(월) 새 가상환경(Python 3.15)에서 **2029 통과·4 건너뜀**을 직접 확인했다 ✅(`main` `db000f4`에 이 변경을 합친 트리 기준 12-01(화) 00:56, 병렬 20.29초, Python 3.15.2). 구조 불변 시험(#139, 41개: 의존 방향·공개 이름·README 대조와 그 시험 자체)을 더한 구조 정리 브랜치에서는 12-01(화) 09시대 **2070 통과·4 건너뜀**을 직접 확인했다 ✅(병합 전).
 
 ### 실제 AWS(L2) 실행 설정 — 리전·MFA 역할 (2026-11-26(목) 시드니 실행 완료: 읽기 점검·정책 23/23·암호화 통합 흐름 1회)
 
