@@ -12,8 +12,8 @@ const PURPOSE = '외부 프로젝트 적용 시험'
 
 // DesignPage는 그릴 데이터만 받는 화면이고(데모·시험 모두에 그대로 쓸 수 있게), 서버에서 실제 데이터를
 // 받아오는 일은 이 컨테이너가 한다. 분석할 폴더가 없으면 평소처럼 mock으로 보인다.
-// 서버가 실제 plan_id·지문을 돌려주면 `onPlanIdReady`로 App.tsx에 올려서, 배포·운영 화면도 같은
-// plan_id·지문을 이어받게 한다(안 받으면 각 화면이 자기 mock 값을 그대로 쓴다).
+// 서버가 실제 plan_id·지문을 돌려주면 `onPlanIdReady`로 App.tsx에 올려서, 배포·운영·정리 화면도
+// 같은 plan_id·지문을 이어받게 한다(안 받으면 각 화면이 자기 mock 값을 그대로 쓴다).
 export default function DesignPageContainer({
   onNavigate,
   onPlanIdReady,
