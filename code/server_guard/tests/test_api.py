@@ -226,6 +226,18 @@ def test_cleanup_result_lists_rows_with_a_failure():
     assert "삭제 실패" in statuses["연결 디스크 (EBS)"]
 
 
+def test_cleanup_result_rds_confirms_after_enough_polls():
+    plan_id = "plan-cleanup-10"
+
+    def rds_status():
+        rows = client.get(f"/api/cleanup/{plan_id}/result").json()["rows"]
+        return next(r["status"] for r in rows if r["resource"] == "RDS")
+
+    assert rds_status() == "삭제 확인 중"
+    assert rds_status() == "삭제 확인 중"
+    assert rds_status() == "삭제 확인 완료"
+
+
 def test_cleanup_retry_review_lists_only_the_failed_resource():
     res = client.get("/api/cleanup/plan-cleanup-08/retry-review")
     assert res.status_code == 200

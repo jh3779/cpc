@@ -249,7 +249,7 @@ _cleanup_state: dict[str, dict[str, Any]] = {}
 
 
 def _cleanup_state_for(plan_id: str) -> dict[str, Any]:
-    return _cleanup_state.setdefault(plan_id, {"backup": "idle", "approval": "pending"})
+    return _cleanup_state.setdefault(plan_id, {"backup": "idle", "approval": "pending", "result_checks": 0})
 
 
 class CleanupResourceRowOut(BaseModel):
@@ -375,13 +375,30 @@ class CleanupResultOut(BaseModel):
     remainingCostLines: list[str]
 
 
+_CLEANUP_RDS_CONFIRM_AFTER_CHECKS = 3  # RDS 삭제 확인은 몇 번 더 물어봐야 끝나는 것처럼 흉내 낸다(폴링이 의미 있도록)
+
+
 @app.get("/api/cleanup/{plan_id}/result", response_model=CleanupResultOut)
 def cleanup_result(plan_id: str) -> CleanupResultOut:
+    """조회할 때마다 RDS 삭제 확인이 조금씩 진행되는 것처럼 흉내 낸다 — 화면이 한 번만 조회하지 않고
+    주기적으로 다시 물어봐야 하는 이유(폴링)를 보여주는 스텁이다. 실제로는 몇 번 조회했는지가 아니라
+    AWS가 실제 삭제를 확인해 줬는지로 판단해야 한다(executor.py 연동 때 바뀔 부분)."""
+    state = _cleanup_state_for(plan_id)
+    state["result_checks"] += 1
+    rds_confirmed = state["result_checks"] >= _CLEANUP_RDS_CONFIRM_AFTER_CHECKS
+
+    rows = [dict(r) for r in _CLEANUP_RESULT_ROWS]
+    if rds_confirmed:
+        for row in rows:
+            if row["resource"] == "RDS":
+                row["status"] = "삭제 확인 완료"
+                row["detail"] = "실제 삭제 확인"
+
     return CleanupResultOut(
         project=_CLEANUP_PROJECT_LABEL,
         approverName="김민수 · 예시",
         approvedAtLabel="2026.11.30 18:05 KST · 예시",
-        rows=[CleanupResultRowOut(**r) for r in _CLEANUP_RESULT_ROWS],
+        rows=[CleanupResultRowOut(**r) for r in rows],
         remainingCostLines=_CLEANUP_REMAINING_COST_LINES,
     )
 

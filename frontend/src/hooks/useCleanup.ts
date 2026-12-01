@@ -20,6 +20,8 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof CleanupApiError ? error.message : fallback
 }
 
+const RESULT_POLL_INTERVAL_MS = 3000
+
 /** "05 정리" 화면 전체(계획과 백업 → 사람 승인 → 결과 → 실패 항목 재검토·재승인)의 상태와 서버 호출을 묶는다.
  * 컴포넌트는 이 훅이 돌려주는 값만 그리고, 실제 API 연동은 `api/cleanup.ts` 안에서만 바뀐다. */
 export function useCleanup(planId: string) {
@@ -106,6 +108,22 @@ export function useCleanup(planId: string) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planId])
+
+  // 결과 화면이 떠 있는 동안, 아직 "확인 중"인 자원이 있으면 주기적으로 다시 물어본다 — 삭제 요청을
+  // 보냈다고 바로 완료로 보지 않고, 실제 확인 상태가 바뀔 때까지 화면을 최신으로 유지한다. 폴링은
+  // resultData가 바뀔 때마다 이 effect가 다시 평가해서, 더 이상 "확인 중"인 게 없으면 스스로 멈춘다.
+  useEffect(() => {
+    if (subStep !== 'result' || !resultData) return
+    if (!resultData.rows.some((row) => row.status.includes('확인 중'))) return
+
+    const timer = setTimeout(() => {
+      fetchCleanupResult(planId)
+        .then((data) => setResultData(data))
+        .catch(() => {}) // 폴링 실패는 조용히 다음 시도를 기다린다 — 화면을 에러로 덮지 않는다
+    }, RESULT_POLL_INTERVAL_MS)
+
+    return () => clearTimeout(timer)
+  }, [subStep, resultData, planId])
 
   const loadPlan = useCallback(() => {
     setPlanStatus('loading')
