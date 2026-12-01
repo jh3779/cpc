@@ -1,16 +1,29 @@
 import { useState } from 'react'
-import type { DragEvent } from 'react'
+import type { DragEvent, FormEvent } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
+import { analyzeFolder, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
+import type { AnalyzeResult } from '../../api/analyze'
+import { readDroppedFolder } from '../../lib/readDroppedFolder'
 import './ProjectStartPage.css'
 
 type Tab = 'source' | 'goal'
-type SourceType = 'manual' | 'file' | null
+type SourceType = 'manual' | 'folder' | null
 
-function formatFileSize(bytes: number) {
-  if (bytes < 1024) return `${bytes}B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`
+const KIND_KO: Record<string, string> = {
+  web_app: '웹 앱',
+  function: '함수',
+  static_site: '정적 사이트',
+  unknown: '알 수 없음',
+}
+
+const RESOURCE_KIND_KO: Record<string, string> = {
+  instance: 'EC2',
+  function: '함수',
+  role: 'IAM 역할',
+  db_instance: 'DB',
+  log_group: '로그 저장소',
+  volume: '디스크',
 }
 
 function ProgressTabs({
@@ -43,25 +56,55 @@ function ProgressTabs({
 }
 
 function SourceSelection({
-  selectedFile,
+  analyzeResult,
   onSelectManual,
-  onSelectFile,
-  onClearFile,
+  onAnalyzed,
+  onClearAnalysis,
   onContinue,
 }: {
-  selectedFile: File | null
+  analyzeResult: AnalyzeResult | null
   onSelectManual: () => void
-  onSelectFile: (file: File) => void
-  onClearFile: () => void
+  onAnalyzed: (result: AnalyzeResult) => void
+  onClearAnalysis: () => void
   onContinue: () => void
 }) {
+  const [folderPath, setFolderPath] = useState('')
+  const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [analyzeError, setAnalyzeError] = useState<string | null>(null)
   const [isDragOver, setIsDragOver] = useState(false)
 
-  function handleDrop(event: DragEvent<HTMLLabelElement>) {
+  async function handleAnalyze(event: FormEvent) {
+    event.preventDefault()
+    if (!folderPath.trim() || isAnalyzing) return
+    setIsAnalyzing(true)
+    setAnalyzeError(null)
+    try {
+      const result = await analyzeFolder(folderPath.trim())
+      onAnalyzed(result)
+    } catch (error) {
+      setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+    } finally {
+      setIsAnalyzing(false)
+    }
+  }
+
+  // 폴더를 통째로 드래그해서 놓으면 경로를 몰라도(브라우저가 알려주지 않는다) 바로 분석을 요청한다.
+  async function handleDropFolder(event: DragEvent<HTMLFormElement>) {
     event.preventDefault()
     setIsDragOver(false)
-    const file = event.dataTransfer.files[0]
-    if (file) onSelectFile(file)
+    if (isAnalyzing) return
+    const dropped = await readDroppedFolder(event.dataTransfer)
+    if (dropped.length === 0) return
+    setIsAnalyzing(true)
+    setAnalyzeError(null)
+    try {
+      const result = await analyzeUploadedFiles(dropped)
+      onAnalyzed(result)
+    } catch (error) {
+      setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+    } finally {
+      setIsAnalyzing(false)
+    }
   }
 
   return (
@@ -73,44 +116,56 @@ function SourceSelection({
             <span className="ps-source-option-title">GitHub</span>
             <span className="ps-source-option-sub">저장소로 시작</span>
           </button>
-          <label
-            className={`ps-source-option${selectedFile ? ' ps-source-option--selected' : ''}${isDragOver ? ' ps-source-option--drag-over' : ''}`}
+          <form
+            className={`ps-source-option${analyzeResult ? ' ps-source-option--selected' : ''}${isDragOver ? ' ps-source-option--drag-over' : ''}`}
+            onSubmit={handleAnalyze}
             onDragOver={(event) => {
               event.preventDefault()
-              setIsDragOver(true)
+              if (!isAnalyzing) setIsDragOver(true)
             }}
             onDragLeave={() => setIsDragOver(false)}
-            onDrop={handleDrop}
+            onDrop={handleDropFolder}
           >
-            <span className="ps-source-option-title">파일 업로드</span>
-            <span className="ps-source-option-sub">
-              {selectedFile
-                ? `${selectedFile.name} · ${formatFileSize(selectedFile.size)}`
-                : '파일로 시작 · 클릭하거나 끌어다 놓으세요'}
-            </span>
-            <input
-              type="file"
-              className="ps-source-file-input"
-              onChange={(event) => {
-                const file = event.target.files?.[0]
-                if (file) onSelectFile(file)
-              }}
-            />
-            {selectedFile && (
-              <button
-                type="button"
-                className="ps-source-file-clear"
-                aria-label="선택한 파일 지우기"
-                onClick={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  onClearFile()
-                }}
-              >
-                ×
-              </button>
+            <span className="ps-source-option-title">폴더 분석</span>
+            {analyzeResult ? (
+              <>
+                <span className="ps-source-option-sub">
+                  {analyzeResult.profile.project} · {KIND_KO[analyzeResult.profile.kind]}
+                </span>
+                <button
+                  type="button"
+                  className="ps-source-file-clear"
+                  aria-label="분석 결과 지우기"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setFolderPath('')
+                    onClearAnalysis()
+                  }}
+                >
+                  ×
+                </button>
+              </>
+            ) : (
+              <div className="ps-source-folder-row">
+                <input
+                  type="text"
+                  className="ps-source-folder-input"
+                  placeholder="/Users/me/projects/my-app"
+                  value={folderPath}
+                  onChange={(event) => setFolderPath(event.target.value)}
+                />
+                <button type="submit" className="ps-source-folder-submit" disabled={isAnalyzing}>
+                  {isAnalyzing ? '분석 중…' : '분석'}
+                </button>
+              </div>
             )}
-          </label>
+            {!analyzeResult && (
+              <span className="ps-source-option-sub">
+                {isDragOver ? '여기에 놓으면 바로 분석해요' : '또는 프로젝트 폴더를 여기로 끌어다 놓으세요'}
+              </span>
+            )}
+            {analyzeError && <span className="ps-source-folder-error">{analyzeError}</span>}
+          </form>
           <button
             type="button"
             className="ps-source-option ps-source-option--active"
@@ -121,13 +176,15 @@ function SourceSelection({
           </button>
         </div>
         <p className="ps-card-note">
-          직접 설명은 실제 입력 없이 목표 확인 예시로 이동하는 시연이에요.
+          직접 설명은 실제 입력 없이 목표 확인 예시로 이동하는 시연이에요. 폴더 분석은 로컬에서 실행 중인 API
+          서버로 실제 분석을 요청해요 — 경로를 입력하거나(`/api/analyze`) 폴더를 끌어다 놓으면(`/api/analyze/upload`)
+          둘 다 돼요. 끌어다 놓을 때는 브라우저가 경로를 알려주지 않아 파일 내용을 서버로 보내 분석해요.
         </p>
       </div>
       <button
         type="button"
         className="ps-next-collapsed"
-        disabled={!selectedFile}
+        disabled={!analyzeResult}
         onClick={onContinue}
       >
         <span>다음 · 목표 확인</span>
@@ -141,21 +198,55 @@ function SourceSelection({
 
 function GoalConfirmation({
   sourceType,
-  selectedFile,
+  analyzeResult,
   onBack,
 }: {
   sourceType: SourceType
-  selectedFile: File | null
+  analyzeResult: AnalyzeResult | null
   onBack: () => void
 }) {
-  const sourceSummary =
-    sourceType === 'file' && selectedFile
-      ? `선택한 소스 · 파일 업로드 · ${selectedFile.name}`
-      : '선택한 소스 · 직접 설명 (예시)'
+  if (sourceType === 'folder' && analyzeResult) {
+    const { profile, design } = analyzeResult
+    return (
+      <>
+        <div className="ps-source-summary">선택한 소스 · 폴더 분석 · {profile.project}</div>
+        <div className="ps-card ps-card--goal">
+          <p className="ps-card-title">분석 결과를 확인해 주세요</p>
+          <div className="ps-goal-fields">
+            <div className="ps-goal-field">
+              <p className="ps-goal-field-label">프로젝트 종류</p>
+              <div className="ps-goal-field-value">{KIND_KO[profile.kind]}</div>
+            </div>
+            <div className="ps-goal-field">
+              <p className="ps-goal-field-label">DB 필요</p>
+              <div className="ps-goal-field-value">
+                {profile.needs.db === 'sql' ? profile.needs.db_engine : '없음'}
+              </div>
+            </div>
+            <div className="ps-goal-field">
+              <p className="ps-goal-field-label">사용 기한</p>
+              <div className="ps-goal-field-value">{design.ttl_days}일</div>
+            </div>
+          </div>
+          <p className="ps-card-note">
+            제안 자원: {design.resources.map((r) => RESOURCE_KIND_KO[r.kind] ?? r.kind).join(' · ')} · 접속 방식{' '}
+            {design.access}. 규칙 분석기가 제안한 값이며 실제 생성·배포는 아직 하지 않아요.
+          </p>
+        </div>
+        <button type="button" className="ps-back-button" onClick={onBack}>
+          이전
+        </button>
+        <p className="ps-footnote">AWS 연결은 배포 전에 확인해요</p>
+        <p className="ps-footnote">
+          이 분석은 실제 로컬 API 서버 호출 결과예요. 자원 생성·배포는 아직 실행하지 않아요.
+        </p>
+      </>
+    )
+  }
 
   return (
     <>
-      <div className="ps-source-summary">{sourceSummary}</div>
+      <div className="ps-source-summary">선택한 소스 · 직접 설명 (예시)</div>
       <div className="ps-card ps-card--goal">
         <p className="ps-card-title">목표를 확인해 주세요</p>
         <div className="ps-goal-fields">
@@ -194,7 +285,7 @@ export default function ProjectStartPage({
 }) {
   const [activeTab, setActiveTab] = useState<Tab>('source')
   const [sourceType, setSourceType] = useState<SourceType>(null)
-  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(null)
 
   return (
     <AppLayout activeStep="start" onSelectStep={onNavigate}>
@@ -205,25 +296,25 @@ export default function ProjectStartPage({
       <ProgressTabs activeTab={activeTab} onSelect={setActiveTab} />
       {activeTab === 'source' ? (
         <SourceSelection
-          selectedFile={selectedFile}
+          analyzeResult={analyzeResult}
           onSelectManual={() => {
             setSourceType('manual')
             setActiveTab('goal')
           }}
-          onSelectFile={(file) => {
-            setSourceType('file')
-            setSelectedFile(file)
+          onAnalyzed={(result) => {
+            setSourceType('folder')
+            setAnalyzeResult(result)
           }}
-          onClearFile={() => {
+          onClearAnalysis={() => {
             setSourceType(null)
-            setSelectedFile(null)
+            setAnalyzeResult(null)
           }}
           onContinue={() => setActiveTab('goal')}
         />
       ) : (
         <GoalConfirmation
           sourceType={sourceType}
-          selectedFile={selectedFile}
+          analyzeResult={analyzeResult}
           onBack={() => setActiveTab('source')}
         />
       )}

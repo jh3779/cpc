@@ -142,8 +142,9 @@
   width: 100%;
 }
 
-label.ps-source-option {
+form.ps-source-option {
   position: relative;
+  cursor: default;
 }
 
 .ps-source-option--selected {
@@ -153,16 +154,49 @@ label.ps-source-option {
 
 .ps-source-option--drag-over {
   border-color: #4c91c3;
-  background: #ddeffc;
+  border-style: dashed;
+  background: #f1f9fe;
 }
 
-.ps-source-file-input {
-  position: absolute;
-  inset: 0;
+.ps-source-folder-row {
+  display: flex;
+  gap: 8px;
   width: 100%;
-  height: 100%;
-  opacity: 0;
+}
+
+.ps-source-folder-input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #c9dce9;
+  font: inherit;
+  font-size: 13px;
+  color: #10171f;
+}
+
+.ps-source-folder-submit {
+  flex-shrink: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: none;
+  background: #10171f;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
   cursor: pointer;
+}
+
+.ps-source-folder-submit:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.ps-source-folder-error {
+  font-size: 13px;
+  font-weight: 500;
+  color: #c0392b;
 }
 
 .ps-source-file-clear {

@@ -1,0 +1,68 @@
+// `code/server_guard/src/server_guard/api.py`의 응답 모양과 1:1로 맞춘 타입·호출 함수.
+// 백엔드 필드명(snake_case)을 그대로 쓴다 — 화면이 바로 쓰는 모양으로 바꾸는 건 각 화면의 adapter가 한다.
+import { apiPost } from './apiClient'
+
+export type Evidence = {
+  field: string
+  path: string
+  value: string
+  source: string
+}
+
+export type Needs = {
+  db: string
+  db_engine: string
+  storage: string
+}
+
+export type ProjectProfile = {
+  project: string
+  kind: string
+  runtime: string
+  framework: string
+  entry: string
+  port: number | string
+  needs: Needs
+  evidence: Evidence[]
+}
+
+export type AnalyzeResponse = {
+  profile: ProjectProfile
+  design_text: string
+}
+
+export function analyzeProject(folder: string): Promise<AnalyzeResponse> {
+  return apiPost<AnalyzeResponse>('/api/analyze', { folder })
+}
+
+export type ResourceSpecOut = {
+  kind: string
+  name: string | null
+  params: Record<string, unknown>
+}
+
+export type PrepareResponse = {
+  ok: boolean
+  code: string
+  plan_id: string | null
+  digest: string | null
+  request_text: string | null
+  specs: ResourceSpecOut[] | null
+  gate_verdict: 'ALLOW' | 'HOLD' | 'DENY' | null
+  gate_code: string | null
+  gate_reasons: string[] | null
+}
+
+export function prepareDesign(
+  profile: ProjectProfile,
+  designText: string,
+  owner: string,
+  purpose: string,
+): Promise<PrepareResponse> {
+  return apiPost<PrepareResponse>('/api/design/prepare', {
+    profile,
+    design_text: designText,
+    owner,
+    purpose,
+  })
+}
