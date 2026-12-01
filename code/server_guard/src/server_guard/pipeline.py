@@ -148,6 +148,9 @@ class ApprovalRequest:
     issued_at: datetime
     expires_at: datetime
     opt_in_stop: bool
+    # 요청을 만들 때의 정책 버전(보안-1, D-070 ①). 실행할 때 승인은 **이 값**으로 만든다 — 실행 시점의 현재 버전으로 다시 만들면
+    # 요청과 실행 사이에 정책이 바뀌어도 게이트의 policy_version_changed가 걸리지 않는다. 비어 있으면(옛 기록) 현재 버전과 달라 거부된다.
+    policy_version: str = ""
 
 
 def format_request(r: ApprovalRequest) -> str:
@@ -295,7 +298,7 @@ class Pipeline:
         vols = self._volumes_of(item.resource_id, item.kind)
         req = ApprovalRequest(f"req-{self.request_seq:04d}", item.resource_id, item.action, item.reason, item.evidence,
                               item.action == "stop", self._backup_note(vols), now, now + self.approval_ttl,
-                              item.action == "stop" and self.auto_stop_on_timeout)
+                              item.action == "stop" and self.auto_stop_on_timeout, self.policy_version)
         self.audit.append("owner_asked", request_id=req.request_id, resource_id=item.resource_id, code=item.action,
                           details={"reason": item.reason, "backup": req.backup_note})
         self.channel.ask(req)
@@ -372,7 +375,7 @@ class Pipeline:
                               resource_id=it.resource_id, code=out)
             self._rec(it, "EXECUTED" if out == "EXECUTED" else out, out); return
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
-                            req.issued_at, req.expires_at, self.policy_version)               # 5b. 삭제: 게이트 뒤에서만
+                            req.issued_at, req.expires_at, req.policy_version)                # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
         res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,
                              verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
                              now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,

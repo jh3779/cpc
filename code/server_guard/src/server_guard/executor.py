@@ -34,6 +34,25 @@ class IntentLog:
     def pending(self) -> list[dict[str, str]]:
         return [e for e in self.entries if e["phase"] == "intent"]
 
+    # ---- 승인 선점(D-067 ①) ----------------------------------------------------------------------------
+    # 「이 승인이 아직 쓰이지 않았는지 확인 + 선점 저장」을 한 번에 한다. 같은 요청 ID의 항목이 이미 있으면(진행 중 intent·
+    # 실행 끝 done·결과 불명으로 닫힘 closed) 선점하지 못한다 → 실행기는 approval_reused로 거부한다.
+    # 선점을 푸는(release) 것은 **삭제가 일어나지 않았음이 확실할 때뿐**이다(권한 거부·사용 중 거부 — D-071). 결과를 모른 채
+    # 남은 선점은 재시작 복구(resume)가 클라우드를 읽어 확정하고, 대상이 아직 있으면 닫는다(closed — 그 승인은 끝, 새 승인 필요).
+    def claim(self, request_id: str, action: str, resource_id: str) -> bool:
+        if any(e["request_id"] == request_id for e in self.entries):
+            return False
+        IntentLog.record(self, request_id, action, resource_id)          # 하위 클래스의 잠금 있는 record를 다시 부르지 않는다(이미 잠금 안)
+        return True
+
+    def release(self, request_id: str) -> None:
+        self.entries = [e for e in self.entries if not (e["request_id"] == request_id and e["phase"] == "intent")]
+
+    def close(self, request_id: str) -> None:
+        for e in self.entries:
+            if e["request_id"] == request_id and e["phase"] == "intent":
+                e["phase"] = "closed"
+
     def to_list(self) -> list[dict[str, str]]:
         return [dict(e) for e in self.entries]
 
@@ -114,6 +133,27 @@ class DurableIntentLog(IntentLog):
             super().done(request_id)
             self._write()
 
+    def claim(self, request_id: str, action: str, resource_id: str) -> bool:
+        """확인과 저장을 **같은 배타 잠금 안에서** 한다 — 두 프로세스·스레드가 같은 승인으로 동시에 와도 하나만 선점한다."""
+        with self._locked(True):
+            self._load()
+            if not IntentLog.claim(self, request_id, action, resource_id):
+                return False
+            self._write()
+            return True
+
+    def release(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().release(request_id)
+            self._write()
+
+    def close(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().close(request_id)
+            self._write()
+
     def pending(self) -> list[dict[str, str]]:
         self._refresh()
         return super().pending()
@@ -179,7 +219,9 @@ def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: An
     alog = gate.get("audit")
     result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, **gate)
     notable = result.status in ("EXECUTED", "UNKNOWN") or (
-        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use"))
+        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use")
+        and "approval_claimed" not in result.decision.reasons) or (
+        result.status == "DENIED" and result.decision is not None and "approval_claimed" in result.decision.reasons)
     if alog is not None and notable:   # 게이트 판정 자체는 _execute_delete가 이미 기록했다
         ap = gate.get("approval")
         alog.append({"EXECUTED": "executed", "UNKNOWN": "unknown", "DENIED": "denied"}[result.status],
@@ -204,7 +246,8 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
 
     assert approval is not None
     rid = gate["resource_id"]
-    intents.record(approval.request_id, "delete", rid)           # 호출 전에 의도 기록
+    if not intents.claim(approval.request_id, "delete", rid):     # 호출 전에 승인 선점 + 의도 기록(한 번에, D-067 ①)
+        return ExecResult("DENIED", Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)))  # 다른 실행이 먼저 썼거나 진행 중
     audit = [{"event": "intent", "request_id": approval.request_id, "resource_id": rid}]
     try:
         cloud.delete(rid)
@@ -220,9 +263,10 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     except CloudUnavailable:
         return ExecResult("UNKNOWN", decision, audit)
     except AccessDenied:
+        intents.release(approval.request_id)                      # 권한이 막아 삭제가 일어나지 않았음이 확실하다 — 선점을 푼다(승인은 쓰지 않음)
         return ExecResult("DENIED", Decision(Verdict.DENY, "access_denied", ("access_denied",)), audit)
     except ResourceInUse:                                         # 클라우드가 「아직 쓰는 중」이라 거부(예: 프로파일이 담은 역할, 붙어 있는 볼륨)
-        intents.done(approval.request_id)                         # 삭제가 일어나지 않았음이 확실하다 — 재시작 뒤 복구할 것이 없다. 승인은 쓰지 않는다
+        intents.release(approval.request_id)                      # 삭제가 일어나지 않았음이 확실하다 — 선점을 풀어 승인은 쓰지 않는다(D-071, 같은 승인 재실행 가능)
         return ExecResult("DENIED", Decision(Verdict.DENY, "resource_in_use", ("resource_in_use",)), audit)
 
     ledger.spent.add(approval.request_id)
@@ -232,7 +276,8 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
 
 
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog) -> dict[str, str]:
-    """재시작 뒤: 의도만 남은 요청은 실제 상태를 읽어 확정하고, 아직 남아 있으면 재게이트를 요구한다."""
+    """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면
+    **선점을 닫는다**(그 승인은 끝 — 삭제가 진행 중이었는지 알 수 없으므로 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①)."""
     outcome: dict[str, str] = {}
     for e in intents.pending():
         try:
@@ -244,5 +289,7 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog) -> dict[str, str]:
         except (CloudTimeout, CloudUnavailable):
             outcome[e["request_id"]] = "UNKNOWN"
         else:
-            outcome[e["request_id"]] = "REGATE_REQUIRED"
+            ledger.spent.add(e["request_id"])
+            intents.close(e["request_id"])
+            outcome[e["request_id"]] = "NEW_APPROVAL_REQUIRED"
     return outcome

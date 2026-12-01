@@ -7,12 +7,12 @@ from __future__ import annotations
 import argparse
 import random
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 from .backup import BackupVerifier
 from .clock import SimClock
-from .executor import IntentLog, execute_delete
+from .executor import IntentLog, execute_delete, resume
 from .fake_cloud import FakeCloud
 from .gate import Approval, Ledger
 from .port import CloudError
@@ -112,7 +112,7 @@ def run_one(seed: int, config: str):
     clock, fake, cloud, verifier, ledger, targets, approvals = build(seed)
     intents = IntentLog()
     for t in targets:
-        for _ in range(2):          # 장애가 나면 한 번 다시 시도한다(같은 승인으로)
+        for _ in range(2):          # 장애가 나면 한 번 다시 시도한다 — 결과 불명이면 복구 뒤 **새 승인**으로(D-067 ①: 남은 선점은 닫힌다)
             if t.rid not in {r.id for r in fake.list_inventory(["instance"])}:
                 break
             ap = approvals[t.rid]
@@ -124,9 +124,12 @@ def run_one(seed: int, config: str):
                         cloud.delete(t.rid)
                         ledger.spent.add(ap.request_id)
                 else:
-                    execute_delete(cloud=cloud, ledger=ledger, intents=intents, verifier=verifier, approval=ap,
-                                   resource_id=t.rid, action="delete", now=clock.now(), policy_version=POLICY_VERSION,
-                                   approvers=APPROVERS, max_backup_age=MAX_AGE)
+                    res = execute_delete(cloud=cloud, ledger=ledger, intents=intents, verifier=verifier, approval=ap,
+                                         resource_id=t.rid, action="delete", now=clock.now(), policy_version=POLICY_VERSION,
+                                         approvers=APPROVERS, max_backup_age=MAX_AGE)
+                    if res.status == "UNKNOWN" and ap is not None:
+                        if resume(cloud, ledger, intents).get(ap.request_id) == "NEW_APPROVAL_REQUIRED":
+                            approvals[t.rid] = replace(ap, request_id=f"{ap.request_id}-retry")   # 사람이 같은 내용으로 다시 승인했다고 본다
             except CloudError:
                 pass
     alive = {r.id for r in fake.list_inventory(["instance"])}

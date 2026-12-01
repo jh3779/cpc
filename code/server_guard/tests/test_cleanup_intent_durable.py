@@ -5,11 +5,15 @@
 이 시험은 **파일에서 새 객체로 다시 읽는** 실제 재시작 경로를 확인한다(모의 클라우드, 실제 AWS ⬜).
 """
 import json
+import multiprocessing
 import os
+import threading
+from datetime import timedelta
 
 import pytest
 
-from server_guard.executor import DurableIntentLog, IntentLogUnreadable, execute_delete, resume
+from server_guard.executor import DurableIntentLog, IntentLog, IntentLogUnreadable, execute_delete, resume
+from server_guard.port import AccessDenied, ResourceInUse
 from server_guard.gate import Ledger
 
 from conftest import World
@@ -106,3 +110,90 @@ def test_the_real_aws_cleanup_demo_uses_the_durable_log_and_resumes_first():
     src = inspect.getsource(l2_demo.main)
     assert "DurableIntentLog(" in src and "intents=intents" in src
     assert src.index("resume(") < src.index("pl.run()")
+
+
+# ---- 승인 선점(D-067 ①, D-071 상태 전이) ------------------------------------------------------------------
+
+def _claim_in_child(path, request_id, out):
+    out.put(DurableIntentLog(path).claim(request_id, "delete", "vol-x"))
+
+
+def test_claim_is_atomic_across_processes(tmp_path):
+    """별도 프로세스 두 개가 같은 승인을 동시에 선점하려 하면 정확히 하나만 성공한다(파일 잠금 안에서 확인 + 저장)."""
+    p = tmp_path / "intents.json"
+    ctx = multiprocessing.get_context("spawn")
+    out = ctx.Queue()
+    procs = [ctx.Process(target=_claim_in_child, args=(str(p), "req-same", out)) for _ in range(2)]
+    for pr in procs:
+        pr.start()
+    for pr in procs:
+        pr.join(30)
+        assert pr.exitcode == 0
+    results = sorted([out.get(timeout=5), out.get(timeout=5)])
+    assert results == [False, True]
+    assert [e["request_id"] for e in json.loads(p.read_text(encoding="utf-8"))] == ["req-same"]
+
+
+def test_two_threads_with_the_same_approval_delete_once(tmp_path):
+    """같은 승인으로 두 스레드가 동시에 삭제를 시도해도 삭제 호출은 1번 — 다른 하나는 approval_reused로 거부된다."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    logs = [DurableIntentLog(tmp_path / "intents.json") for _ in range(2)]   # 서로 다른 객체, 같은 파일(다른 프로세스와 같은 조건)
+    gate = w.gate(ap, iid)
+    start = threading.Barrier(2)
+    results = []
+
+    def go(log):
+        start.wait()
+        results.append(execute_delete(cloud=w.cloud, ledger=w.ledger, intents=log, **gate).status)
+
+    threads = [threading.Thread(target=go, args=(lg,)) for lg in logs]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(30)
+    assert sorted(results) == ["DENIED", "EXECUTED"] and len(_deletes(w, iid)) == 1
+
+
+def test_a_claim_left_by_a_crash_blocks_the_same_approval_and_resume_closes_it(tmp_path):
+    """선점 직후(삭제 호출 전) 프로세스가 죽었다: 새 프로세스에서 같은 승인은 거부되고, 복구는 대상이 남아 있으니 선점을 닫는다.
+    다시 하려면 새 승인을 받는다(D-067 ①)."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    assert DurableIntentLog(p).claim(ap.request_id, "delete", iid)               # 선점만 하고 죽음
+    restarted, ledger = DurableIntentLog(p), Ledger()
+    r = execute_delete(cloud=w.cloud, ledger=ledger, intents=restarted, **w.gate(ap, iid))
+    assert (r.status, r.decision.code) == ("DENIED", "approval_reused") and _deletes(w, iid) == []
+    assert resume(w.cloud, ledger, restarted) == {ap.request_id: "NEW_APPROVAL_REQUIRED"}
+    assert [e["phase"] for e in json.loads(p.read_text(encoding="utf-8"))] == ["closed"]
+    new = w.approval(iid, request_id="req-new")
+    assert execute_delete(cloud=w.cloud, ledger=ledger, intents=restarted, **w.gate(new, iid)).status == "EXECUTED"
+    assert len(_deletes(w, iid)) == 1
+
+
+@pytest.mark.parametrize("refusal", [ResourceInUse, AccessDenied])
+def test_refusals_that_surely_did_not_delete_release_the_claim_so_the_same_approval_can_run(tmp_path, refusal):
+    """삭제가 일어나지 않았음이 확실한 거부(사용 중·권한 거부)는 선점을 푼다(D-071 ⓐ) — 원인을 없앤 뒤 같은 승인 객체로 다시 실행된다."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    log = DurableIntentLog(tmp_path / "intents.json")
+    original = w.cloud.delete
+
+    def refuse(resource_id, kind=None):
+        raise refusal(resource_id)
+
+    w.cloud.delete = refuse
+    first = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=log, **w.gate(ap, iid))
+    assert first.status == "DENIED" and not log.pending() and ap.request_id not in w.ledger.spent
+    w.cloud.delete = original
+    w.clock.advance(timedelta(minutes=5))
+    assert execute_delete(cloud=w.cloud, ledger=w.ledger, intents=log, **w.gate(ap, iid)).status == "EXECUTED"
+    assert len(_deletes(w, iid)) == 1
+
+
+def test_memory_intent_log_claim_rejects_a_known_request():
+    log = IntentLog()
+    assert log.claim("r1", "delete", "v") and not log.claim("r1", "delete", "v")
+    log.release("r1")
+    assert log.claim("r1", "delete", "v")

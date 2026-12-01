@@ -167,7 +167,8 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
     pl.request_seq += 1
     now = session.clock.now()
     req = ApprovalRequest(f"req-{pl.request_seq:04d}", resource_id, it.action, it.reason, it.evidence,
-                          it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl, False)   # 무응답 자동 승인은 MCP 경로에 없다
+                          it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl, False,   # 무응답 자동 승인은 MCP 경로에 없다
+                          session.policy_version)                                                # 요청 때의 정책 버전(보안-1)
     session.audit.append("owner_asked", request_id=req.request_id, resource_id=resource_id, code=it.action,
                          details={"reason": it.reason, "backup": req.backup_note})
     session.requests[req.request_id] = RequestRecord(req)
@@ -217,7 +218,7 @@ def _tool_execute_delete(session: GuardSession, resource_id: str, request_id: st
     approval = None
     if rec is not None and rec.status == "approved":                                  # 사람이 승인한 요청만 게이트에 제시된다
         r = rec.req
-        approval = Approval(r.request_id, r.resource_id, r.action, rec.approver, r.issued_at, r.expires_at, session.policy_version)
+        approval = Approval(r.request_id, r.resource_id, r.action, rec.approver, r.issued_at, r.expires_at, r.policy_version)
     res = gated_execute_delete(cloud=session.cloud, ledger=session.ledger, intents=session.intents, audit=session.audit,
                                verifier=session.verifier, approval=approval, resource_id=resource_id, action="delete",
                                now=session.clock.now(), policy_version=session.policy_version, approvers=session.approvers,
