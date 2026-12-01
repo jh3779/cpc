@@ -1,38 +1,26 @@
-import { useState } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
+import { useCleanup } from '../../hooks/useCleanup'
+import type { ApprovalContext } from '../../api/cleanup'
+import type { CleanupApprovalResponse, CleanupPlanResponse } from '../../api/cleanup'
 import type {
+  AsyncStatus,
   BackupState,
-  CleanupApprovalData,
+  CleanupReReviewData,
+  CleanupResultData,
   CleanupStepTab,
   CleanupSubStep,
 } from '../../types/cleanup'
-import {
-  MOCK_CLEANUP_APPROVAL,
-  MOCK_CLEANUP_PLAN,
-  MOCK_CLEANUP_REREVIEW,
-  MOCK_CLEANUP_RESULT,
-  MOCK_CLEANUP_RETRY_APPROVAL,
-} from './cleanup.mock'
+import { MOCK_PLAN_ID } from '../Deploy/deploy.mock'
 import './CleanupPage.css'
 
 function computeStepTabs(subStep: CleanupSubStep, backupState: BackupState): CleanupStepTab[] {
   const pastPlan = subStep !== 'plan'
-  const targetDone = pastPlan || backupState === 'done'
   const backupCurrent = subStep === 'plan' && backupState === 'done'
-  const backupDone = pastPlan
 
   return [
-    {
-      key: 'target',
-      title: '01 대상 확인',
-      status: targetDone ? 'done' : 'current',
-    },
-    {
-      key: 'backup',
-      title: '02 백업',
-      status: backupDone ? 'done' : backupCurrent ? 'current' : 'upcoming',
-    },
+    { key: 'target', title: '01 대상 확인', status: pastPlan || backupState === 'done' ? 'done' : 'current' },
+    { key: 'backup', title: '02 백업', status: pastPlan ? 'done' : backupCurrent ? 'current' : 'upcoming' },
     {
       key: 'approval',
       title: '03 사람 승인',
@@ -43,11 +31,7 @@ function computeStepTabs(subStep: CleanupSubStep, backupState: BackupState): Cle
             ? 'done'
             : 'upcoming',
     },
-    {
-      key: 'result',
-      title: '04 결과',
-      status: subStep === 'result' ? 'current' : 'upcoming',
-    },
+    { key: 'result', title: '04 결과', status: subStep === 'result' ? 'current' : 'upcoming' },
   ]
 }
 
@@ -100,20 +84,31 @@ function InfoRail() {
   )
 }
 
+function LoadingOrError({ status, label }: { status: AsyncStatus; label: string }) {
+  return (
+    <div className="ps-cleanup-doc">
+      <p className="ps-cleanup-footnote">{status === 'error' ? `${label}을(를) 불러오지 못했어요.` : '불러오는 중…'}</p>
+    </div>
+  )
+}
+
 function PlanAndBackup({
   tabs,
-  backupState,
-  onCreateBackup,
-  onRetryBackup,
+  data,
+  backupActionStatus,
+  backupActionError,
+  onBackupAction,
   onContinueToApproval,
 }: {
   tabs: CleanupStepTab[]
-  backupState: BackupState
-  onCreateBackup: () => void
-  onRetryBackup: () => void
+  data: CleanupPlanResponse
+  backupActionStatus: AsyncStatus
+  backupActionError: string | null
+  onBackupAction: () => void
   onContinueToApproval: () => void
 }) {
-  const data = MOCK_CLEANUP_PLAN
+  const { backupState } = data
+  const isBusy = backupActionStatus === 'loading'
 
   return (
     <div className="ps-cleanup-doc">
@@ -189,20 +184,10 @@ function PlanAndBackup({
       </section>
 
       <div className="ps-cleanup-actions">
-        {backupState === 'idle' && (
+        {backupState !== 'done' && (
           <>
-            <button type="button" className="ps-cleanup-button-amber" onClick={onCreateBackup}>
-              백업 만들기
-            </button>
-            <button type="button" className="ps-cleanup-button-disabled" disabled>
-              삭제 전 최종 확인
-            </button>
-          </>
-        )}
-        {backupState === 'failed' && (
-          <>
-            <button type="button" className="ps-cleanup-button-amber" onClick={onRetryBackup}>
-              다시 시도
+            <button type="button" className="ps-cleanup-button-amber" disabled={isBusy} onClick={onBackupAction}>
+              {isBusy ? '백업 요청 중…' : backupState === 'failed' ? '다시 시도' : '백업 만들기'}
             </button>
             <button type="button" className="ps-cleanup-button-disabled" disabled>
               삭제 전 최종 확인
@@ -215,6 +200,7 @@ function PlanAndBackup({
           </button>
         )}
       </div>
+      {backupActionStatus === 'error' && <p className="ps-cleanup-error-text">{backupActionError}</p>}
       <p className="ps-cleanup-footnote">
         {backupState === 'done'
           ? '다음 화면에서 사람이 승인해야 삭제를 시작해요.'
@@ -229,7 +215,8 @@ function PlanAndBackup({
 function Approval({
   tabs,
   data,
-  held,
+  submitStatus,
+  submitError,
   checked,
   onToggleChecked,
   onApprove,
@@ -238,8 +225,9 @@ function Approval({
   onBack,
 }: {
   tabs: CleanupStepTab[]
-  data: CleanupApprovalData
-  held: boolean
+  data: CleanupApprovalResponse
+  submitStatus: AsyncStatus
+  submitError: string | null
   checked: boolean
   onToggleChecked: () => void
   onApprove: () => void
@@ -247,6 +235,8 @@ function Approval({
   onResumeReview: () => void
   onBack: () => void
 }) {
+  const isSubmitting = submitStatus === 'loading'
+
   return (
     <div className="ps-cleanup-doc">
       <p className="ps-cleanup-eyebrow">04 · 정리</p>
@@ -256,7 +246,7 @@ function Approval({
       <div className="ps-cleanup-divider" />
       <div className="ps-cleanup-banner">
         <p className="ps-cleanup-banner-title">
-          {held ? '보류 중 · 삭제를 시작하지 않았어요.' : '승인 대기 · 사람이 승인하면 삭제를 시작해요.'}
+          {data.held ? '보류 중 · 삭제를 시작하지 않았어요.' : '승인 대기 · 사람이 승인하면 삭제를 시작해요.'}
         </p>
       </div>
 
@@ -304,7 +294,7 @@ function Approval({
         ))}
       </div>
 
-      {!held ? (
+      {!data.held ? (
         <div className="ps-cleanup-approval-box">
           <label className="ps-cleanup-checkbox">
             <input type="checkbox" checked={checked} onChange={onToggleChecked} />
@@ -312,13 +302,18 @@ function Approval({
           </label>
           <p className="ps-cleanup-note">체크는 확인만 해요. 아래 최종 승인 버튼을 눌러야 시작해요.</p>
           <div className="ps-cleanup-actions">
-            <button type="button" className="ps-cleanup-button-primary" disabled={!checked} onClick={onApprove}>
-              승인하고 삭제 시작
+            <button
+              type="button"
+              className="ps-cleanup-button-primary"
+              disabled={!checked || isSubmitting}
+              onClick={onApprove}
+            >
+              {isSubmitting ? '처리 중…' : '승인하고 삭제 시작'}
             </button>
-            <button type="button" className="ps-cleanup-button-outline" onClick={onHold}>
+            <button type="button" className="ps-cleanup-button-outline" disabled={isSubmitting} onClick={onHold}>
               보류
             </button>
-            <button type="button" className="ps-cleanup-button-outline" onClick={onBack}>
+            <button type="button" className="ps-cleanup-button-outline" disabled={isSubmitting} onClick={onBack}>
               돌아가기
             </button>
           </div>
@@ -327,15 +322,16 @@ function Approval({
         <div className="ps-cleanup-approval-box">
           <p className="ps-cleanup-note">보류했어요. 승인 전까지 기다릴게요.</p>
           <div className="ps-cleanup-actions">
-            <button type="button" className="ps-cleanup-button-amber" onClick={onResumeReview}>
+            <button type="button" className="ps-cleanup-button-amber" disabled={isSubmitting} onClick={onResumeReview}>
               승인 검토 재개
             </button>
-            <button type="button" className="ps-cleanup-button-outline" onClick={onBack}>
+            <button type="button" className="ps-cleanup-button-outline" disabled={isSubmitting} onClick={onBack}>
               돌아가기
             </button>
           </div>
         </div>
       )}
+      {submitStatus === 'error' && <p className="ps-cleanup-error-text">{submitError}</p>}
       <p className="ps-cleanup-footnote">
         요청 내용이 바뀌면 다시 승인받아요. 응답하지 않으면 대기해요. 자동으로 삭제하지 않아요.
       </p>
@@ -343,9 +339,7 @@ function Approval({
   )
 }
 
-function Result({ onRetryFailed }: { onRetryFailed: () => void }) {
-  const data = MOCK_CLEANUP_RESULT
-
+function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFailed: () => void }) {
   return (
     <div className="ps-cleanup-doc">
       <p className="ps-cleanup-eyebrow">04 · 정리</p>
@@ -402,9 +396,15 @@ function Result({ onRetryFailed }: { onRetryFailed: () => void }) {
   )
 }
 
-function ReReview({ onGoToReApproval, onBackToResult }: { onGoToReApproval: () => void; onBackToResult: () => void }) {
-  const data = MOCK_CLEANUP_REREVIEW
-
+function ReReview({
+  data,
+  onGoToReApproval,
+  onBackToResult,
+}: {
+  data: CleanupReReviewData
+  onGoToReApproval: () => void
+  onBackToResult: () => void
+}) {
   return (
     <div className="ps-cleanup-doc">
       <p className="ps-cleanup-eyebrow">04 · 정리</p>
@@ -478,74 +478,70 @@ function ReReview({ onGoToReApproval, onBackToResult }: { onGoToReApproval: () =
   )
 }
 
-export default function CleanupPage({ onNavigate }: { onNavigate?: (step: StepKey) => void }) {
-  const [subStep, setSubStep] = useState<CleanupSubStep>('plan')
-  const [backupState, setBackupState] = useState<BackupState>('idle')
-  const [held, setHeld] = useState(false)
-  const [checked, setChecked] = useState(false)
-
-  const tabs = computeStepTabs(subStep, backupState)
+export default function CleanupPage({
+  planId = MOCK_PLAN_ID,
+  onNavigate,
+}: {
+  planId?: string
+  onNavigate?: (step: StepKey) => void
+}) {
+  const cleanup = useCleanup(planId)
+  const backupStateForTabs: BackupState = cleanup.plan.data?.backupState ?? 'idle'
+  const approvalContextForBack: ApprovalContext = cleanup.approval.context
 
   return (
-    <AppLayout
-      activeStep="cleanup"
-      completedSteps={['start', 'design', 'deploy']}
-      onSelectStep={onNavigate}
-    >
+    <AppLayout activeStep="cleanup" completedSteps={['start', 'design', 'deploy']} onSelectStep={onNavigate}>
       <div className="ps-cleanup-layout">
-        {subStep === 'plan' && (
-          <PlanAndBackup
-            tabs={tabs}
-            backupState={backupState}
-            onCreateBackup={() => setBackupState('failed')}
-            onRetryBackup={() => setBackupState('done')}
-            onContinueToApproval={() => {
-              setHeld(false)
-              setChecked(false)
-              setSubStep('approval')
-            }}
-          />
-        )}
-        {subStep === 'approval' && (
-          <Approval
-            tabs={tabs}
-            data={MOCK_CLEANUP_APPROVAL}
-            held={held}
-            checked={checked}
-            onToggleChecked={() => setChecked((v) => !v)}
-            onApprove={() => setSubStep('result')}
-            onHold={() => setHeld(true)}
-            onResumeReview={() => setHeld(false)}
-            onBack={() => {
-              setBackupState('done')
-              setSubStep('plan')
-            }}
-          />
-        )}
-        {subStep === 'result' && <Result onRetryFailed={() => setSubStep('reReview')} />}
-        {subStep === 'reReview' && (
-          <ReReview
-            onGoToReApproval={() => {
-              setHeld(false)
-              setChecked(false)
-              setSubStep('reApproval')
-            }}
-            onBackToResult={() => setSubStep('result')}
-          />
-        )}
-        {subStep === 'reApproval' && (
-          <Approval
-            tabs={tabs}
-            data={MOCK_CLEANUP_RETRY_APPROVAL}
-            held={held}
-            checked={checked}
-            onToggleChecked={() => setChecked((v) => !v)}
-            onApprove={() => setSubStep('result')}
-            onHold={() => setHeld(true)}
-            onResumeReview={() => setHeld(false)}
-            onBack={() => setSubStep('reReview')}
-          />
-        )}
+        {cleanup.subStep === 'plan' &&
+          (cleanup.plan.data ? (
+            <PlanAndBackup
+              tabs={computeStepTabs('plan', backupStateForTabs)}
+              data={cleanup.plan.data}
+              backupActionStatus={cleanup.backup.status}
+              backupActionError={cleanup.backup.error}
+              onBackupAction={cleanup.backup.create}
+              onContinueToApproval={() => cleanup.goToApproval('initial')}
+            />
+          ) : (
+            <LoadingOrError status={cleanup.plan.status} label="정리 계획" />
+          ))}
+
+        {(cleanup.subStep === 'approval' || cleanup.subStep === 'reApproval') &&
+          (cleanup.approval.data ? (
+            <Approval
+              tabs={computeStepTabs(cleanup.subStep, backupStateForTabs)}
+              data={cleanup.approval.data}
+              submitStatus={cleanup.approval.submitStatus}
+              submitError={cleanup.approval.submitError}
+              checked={cleanup.approval.checked}
+              onToggleChecked={cleanup.approval.toggleChecked}
+              onApprove={cleanup.approval.approve}
+              onHold={cleanup.approval.hold}
+              onResumeReview={cleanup.approval.resume}
+              onBack={approvalContextForBack === 'retry' ? cleanup.goToReReview : cleanup.goToPlan}
+            />
+          ) : (
+            <LoadingOrError status={cleanup.approval.status} label="승인 정보" />
+          ))}
+
+        {cleanup.subStep === 'result' &&
+          (cleanup.result.data ? (
+            <Result data={cleanup.result.data} onRetryFailed={cleanup.goToReReview} />
+          ) : (
+            <LoadingOrError status={cleanup.result.status} label="삭제 결과" />
+          ))}
+
+        {cleanup.subStep === 'reReview' &&
+          (cleanup.reReview.data ? (
+            <ReReview
+              data={cleanup.reReview.data}
+              onGoToReApproval={() => cleanup.goToApproval('retry')}
+              onBackToResult={cleanup.goToResult}
+            />
+          ) : (
+            <LoadingOrError status={cleanup.reReview.status} label="재검토 정보" />
+          ))}
+
         <InfoRail />
       </div>
     </AppLayout>
