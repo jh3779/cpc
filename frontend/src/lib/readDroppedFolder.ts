@@ -5,13 +5,15 @@ const IGNORED_DIR_NAMES = new Set(['.git', 'node_modules', 'venv', '.venv', '__p
 // 비밀 파일은 서버가 "존재만 기록"하지만(analyzer_rules.py), 그 전에 내용 자체를 올리지 않는다 —
 // 분석에 필요 없는 값을 보내지 않는다(데이터 최소화).
 const IGNORED_FILE_PATTERNS = [
-  /^\.env(\..+)?$/, // .env, .env.local, .env.production …
+  /^\.env(\..+)?$/, // .env, .env.local, .env.production … (아래 ALLOWED로 템플릿 파일은 예외)
   /\.pem$/,
   /\.key$/,
   /^id_rsa(\.pub)?$/,
   /^id_ed25519(\.pub)?$/,
   /^credentials(\.json)?$/,
 ]
+// 실제 값이 아니라 "어떤 변수가 필요한지" 보여주는 템플릿 파일 — 분석에 쓰여야 하므로 막지 않는다.
+const ALLOWED_ENV_TEMPLATE_NAMES = new Set(['.env.example', '.env.sample', '.env.template'])
 const MAX_FILES = 500 // 서버 업로드 상한(api.py의 MAX_UPLOAD_FILES)과 맞춘다 — 넘기면 어차피 413으로 거부된다
 
 export type DroppedFile = { file: File; relativePath: string }
@@ -50,6 +52,7 @@ function isIgnoredDir(entry: FileSystemEntryLike): boolean {
 
 function isIgnoredFile(entry: FileSystemEntryLike): boolean {
   const name = baseName(entry)
+  if (ALLOWED_ENV_TEMPLATE_NAMES.has(name)) return false
   return IGNORED_FILE_PATTERNS.some((pattern) => pattern.test(name))
 }
 
