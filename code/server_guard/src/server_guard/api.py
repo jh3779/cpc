@@ -30,7 +30,7 @@ ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite
 ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}                            # Host 헤더의 호스트 이름(포트 제외)만 본다
 MAX_UPLOAD_FILES = 500                                                     # 드래그&드롭 업로드 상한(분석기 자체 상한과는 별개)
 MAX_UPLOAD_TOTAL_BYTES = 20 * 1024 * 1024
-UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이 크기로 나눠 읽어, 한도를 넘으면 파일 전체를 읽기 전에 멈춘다
+UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이 크기로 나눠 받아, 한도를 넘는 양을 분석 폴더에 쓰지 않고 멈춘다 (FastAPI가 호출 전에 요청 본문을 이미 받아 두므로, "전체를 안 읽는다"는 뜻은 아니다)
 
 app = FastAPI(title="server-guard API", version="0.1.0")
 app.add_middleware(
@@ -120,7 +120,7 @@ async def analyze_upload(files: list[UploadFile] = File(...)) -> AnalyzeResponse
             with dest.open("wb") as out:
                 while chunk := await upload.read(UPLOAD_CHUNK_BYTES):
                     total += len(chunk)
-                    if total > MAX_UPLOAD_TOTAL_BYTES:             # 용량 한도를 넘는 즉시 멈춘다(파일 전체를 읽지 않음)
+                    if total > MAX_UPLOAD_TOTAL_BYTES:             # 넘는 양은 분석 폴더에 복사하지 않고 멈춘다(요청 자체는 Starlette가 이미 디스크에 받아 둠)
                         raise HTTPException(413, "업로드 용량이 너무 큽니다.")
                     out.write(chunk)
         entries = list(root.iterdir())
