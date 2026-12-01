@@ -1,0 +1,295 @@
+.ps-ops-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-size: 16px;
+  font-weight: 500;
+  color: #10171f;
+  white-space: nowrap;
+}
+
+.ps-ops-section-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+/* Header */
+
+.ps-ops-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-ops-header-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-ops-header-note {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: #526777;
+}
+
+.ps-ops-title {
+  margin: 0;
+  font-size: 38px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-subtitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+/* Status row */
+
+.ps-ops-status-row {
+  display: flex;
+  gap: 16px;
+  width: 100%;
+}
+
+.ps-ops-status-card {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 9px;
+  padding: 24px;
+  border-radius: 14px;
+  background: #f1f9fe;
+}
+
+.ps-ops-status-label {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+  color: #526777;
+}
+
+.ps-ops-status-value {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-status-note {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+/* Test address card */
+
+.ps-ops-address-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 18px 24px;
+  border: 1px solid #d8e7f0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.ps-ops-address-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-ops-address-title {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-address-url {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 500;
+  color: #10171f;
+}
+
+/* Resources row */
+
+.ps-ops-resources-row {
+  display: flex;
+  gap: 24px;
+  width: 100%;
+}
+
+.ps-ops-resource-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 380px;
+  flex-shrink: 0;
+}
+
+.ps-ops-resource-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 18px;
+  border: 1px solid #d8e7f0;
+  border-radius: 10px;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-ops-resource-item--selected {
+  border-color: #afd8f4;
+  background: #cee9fc;
+}
+
+.ps-ops-resource-name {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-resource-status {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-ops-resource-detail {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 15px;
+  padding: 24px;
+  border-radius: 14px;
+  background: #f1f9fe;
+}
+
+.ps-ops-resource-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-ops-resource-detail-title {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-resource-detail-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 7px;
+  background: #fff;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.ps-ops-resource-detail-row-label {
+  margin: 0;
+  color: #526777;
+}
+
+.ps-ops-resource-detail-row-value {
+  margin: 0;
+  color: #10171f;
+}
+
+/* CPC suggestion */
+
+.ps-ops-suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: #f1f9fe;
+}
+
+.ps-ops-suggestion-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-ops-suggestion-title {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-suggestion-message {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+  color: #10171f;
+}
+
+.ps-ops-suggestion-actions {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-ops-suggestion-action {
+  padding: 12px 18px;
+  border: 1px solid #b9cedd;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+  cursor: not-allowed;
+}
+
+/* Footnote */
+
+.ps-ops-footnote {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-ops-footnote p {
+  margin: 0;
+}
