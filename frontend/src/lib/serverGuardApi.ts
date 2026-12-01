@@ -1,6 +1,6 @@
 // `code/server_guard/src/server_guard/api.py`의 응답 모양과 1:1로 맞춘 타입·호출 함수.
 // 백엔드 필드명(snake_case)을 그대로 쓴다 — 화면이 바로 쓰는 모양으로 바꾸는 건 각 화면의 adapter가 한다.
-import { apiPost } from './apiClient'
+import { apiGet, apiPost } from './apiClient'
 
 export type Evidence = {
   field: string
@@ -88,4 +88,22 @@ export function submitDeployApproval(planId: string, feeConfirmed: boolean): Pro
     plan_id: planId,
     fee_confirmed: feeConfirmed,
   })
+}
+
+// 백엔드에 아직 없는 엔드포인트: /api/ops/status (위 두 함수와 같은 상황).
+// "04 운영" 화면이 보여주는 접속 확인·서버 상태·남은 기간은 모두 이 엔드포인트가 조회해 줘야 하는
+// 값이라, 백엔드가 추가되면 이 함수의 경로·모양이 그대로 맞도록 먼저 설계해 둔다.
+
+export type OpsServerState = 'running' | 'stopped' | 'unknown'
+
+export type OpsStatusResponse = {
+  reachable: boolean
+  server_state: OpsServerState
+  ttl_days: number
+  elapsed_days: number
+  test_url: string | null
+}
+
+export function getOpsStatus(planId: string): Promise<OpsStatusResponse> {
+  return apiGet<OpsStatusResponse>(`/api/ops/status?plan_id=${encodeURIComponent(planId)}`)
 }
