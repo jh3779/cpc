@@ -9,23 +9,29 @@ import './AppLayout.css'
 
 type AppLayoutProps = {
   activeStep: StepKey
+  completedSteps?: StepKey[]
+  activeStepSubtitle?: string
   children: ReactNode
 }
 
-export default function AppLayout({ activeStep, children }: AppLayoutProps) {
+export default function AppLayout(props: AppLayoutProps) {
   return (
     <AgentPanelProvider>
-      <AppLayoutContent activeStep={activeStep}>{children}</AppLayoutContent>
+      <AppLayoutContent {...props} />
     </AgentPanelProvider>
   )
 }
 
-function AppLayoutContent({ activeStep, children }: AppLayoutProps) {
+function AppLayoutContent({ activeStep, completedSteps, activeStepSubtitle, children }: AppLayoutProps) {
   const { isOpen, toggle, close } = useAgentPanel()
 
   return (
     <div className="ps-screen">
-      <Sidebar activeStep={activeStep} />
+      <Sidebar
+        activeStep={activeStep}
+        completedSteps={completedSteps}
+        activeStepSubtitle={activeStepSubtitle}
+      />
       <main className="ps-main">{children}</main>
       <AgentPanel isOpen={isOpen} onClose={close} />
       <AgentButton isOpen={isOpen} onClick={toggle} />

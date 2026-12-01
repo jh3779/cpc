@@ -1,3 +1,4 @@
+import stepCheckIcon from '../../assets/step-check-icon.svg'
 import './Sidebar.css'
 
 export type StepKey = 'start' | 'design' | 'deploy' | 'ops' | 'cleanup'
@@ -10,7 +11,13 @@ const STEPS: { key: StepKey; label: string; dotColor: string }[] = [
   { key: 'cleanup', label: '정리', dotColor: '#fbe8c6' },
 ]
 
-export default function Sidebar({ activeStep }: { activeStep: StepKey }) {
+type SidebarProps = {
+  activeStep: StepKey
+  completedSteps?: StepKey[]
+  activeStepSubtitle?: string
+}
+
+export default function Sidebar({ activeStep, completedSteps = [], activeStepSubtitle }: SidebarProps) {
   return (
     <aside className="ps-sidebar">
       <div className="ps-brand">
@@ -18,15 +25,24 @@ export default function Sidebar({ activeStep }: { activeStep: StepKey }) {
         <p className="ps-brand-sub">Cloud Pit Crew</p>
       </div>
       <nav className="ps-steps">
-        {STEPS.map((step) => (
-          <div
-            key={step.key}
-            className={`ps-step${step.key === activeStep ? ' ps-step--active' : ''}`}
-          >
-            <span className="ps-step-dot" style={{ backgroundColor: step.dotColor }} />
-            <span className="ps-step-label">{step.label}</span>
-          </div>
-        ))}
+        {STEPS.map((step) => {
+          const isActive = step.key === activeStep
+          const isDone = completedSteps.includes(step.key)
+          return (
+            <div key={step.key} className={`ps-step${isActive ? ' ps-step--active' : ''}`}>
+              <span className="ps-step-dot" style={{ backgroundColor: step.dotColor }} />
+              <div className="ps-step-text">
+                <span className="ps-step-row">
+                  <span className="ps-step-label">{step.label}</span>
+                  {isDone && <img src={stepCheckIcon} alt="완료" className="ps-step-check" />}
+                </span>
+                {isActive && activeStepSubtitle && (
+                  <span className="ps-step-subtitle">{activeStepSubtitle}</span>
+                )}
+              </div>
+            </div>
+          )
+        })}
       </nav>
       <div className="ps-tagline">
         <p className="ps-tagline-title">아이디어에서 운영까지</p>

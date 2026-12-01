@@ -1,7 +1,7 @@
-import ProjectStartPage from './pages/ProjectStart/ProjectStartPage'
+import DesignPage from './pages/Design/DesignPage'
 
 function App() {
-  return <ProjectStartPage />
+  return <DesignPage />
 }
 
 export default App
