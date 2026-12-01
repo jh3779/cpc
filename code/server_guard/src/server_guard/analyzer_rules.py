@@ -29,9 +29,13 @@ _NODE_DEP_FILES = ("package.json",)
 _ENTRY_FILES = {"python": ("app.py", "main.py", "manage.py", "wsgi.py"), "node": ("server.js", "index.js", "app.js")}
 _FUNCTION_FILES = ("lambda_function.py", "handler.py", "serverless.yml", "serverless.yaml")
 _STATIC_EXT = (".html", ".css")
+_STATIC_FRONTEND_ENTRY = "index.html"
 
-# 결정 3(S0 0절): python·node, 프레임워크 4개 안팎. 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
+# D-086(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
 _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi", "express": "express"}
+_JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
+_SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
+_SPRING_WEB_MARKER = "spring-boot-starter-web"
 # 결정 4(S0 0절): DB는 postgres·mysql만 엔진으로 인식한다.
 _DB_ENGINE_MARKERS = {
     "postgres": ("psycopg2-binary", "psycopg2", "psycopg", "asyncpg"),
@@ -224,7 +228,14 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     fn_file = _find_first(by_name, _FUNCTION_FILES)
     py_dep, py_entry = _find_first(by_name, _PY_DEP_FILES), _find_first(by_name, _ENTRY_FILES["python"])
     node_dep, node_entry = _find_first(by_name, _NODE_DEP_FILES), _find_first(by_name, _ENTRY_FILES["node"])
-    web_entry = py_entry if (py_dep and py_entry) else (node_entry if (node_dep and node_entry) else None)
+    java_dep = _find_first(by_name, _JAVA_DEP_FILES)
+    java_entry = _find_spring_boot_main_file(root, by_name) if java_dep else None  # 애너테이션이 둘 이상이면 모호해서 None(추측 금지)
+    web_entry = (
+        py_entry if (py_dep and py_entry)
+        else node_entry if (node_dep and node_entry)
+        else java_entry if (java_dep and java_entry)
+        else None
+    )
     node_fn = _find_node_handler_file(root, by_name)
     if node_fn is not None and (web_entry is None or web_entry == node_entry):
         if _has_node_web_signal(root, node_dep, node_entry, node_fn[0]):
@@ -252,7 +263,7 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
 
     if web_entry:
         profile.kind, profile.entry = "web_app", _rel(root, web_entry)
-        profile.runtime = "python" if py_dep else "node"
+        profile.runtime = "python" if (py_dep and py_entry) else "node" if (node_dep and node_entry) else "java"
         profile.evidence.append(Evidence("kind", _rel(root, web_entry), web_entry.name))
         return
 
@@ -260,6 +271,12 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         path, line = node_fn
         profile.kind, profile.runtime, profile.entry = "function", "node", _rel(root, path)
         profile.evidence.append(Evidence("kind", _rel(root, path), line))
+        return
+
+    if node_dep and _STATIC_FRONTEND_ENTRY in by_name:               # Vite류: package.json + index.html만 있고 Node 서버 진입점은 없음(D-086)
+        index_html = by_name[_STATIC_FRONTEND_ENTRY]
+        profile.kind, profile.runtime, profile.entry = "static_site", "node", _rel(root, index_html)
+        profile.evidence.append(Evidence("kind", _rel(root, index_html), _STATIC_FRONTEND_ENTRY))
         return
 
     names = set(by_name)
@@ -326,6 +343,13 @@ def _find_node_handler_file(root: Path, by_name: dict[str, Path]) -> tuple[Path,
     return None
 
 
+def _find_spring_boot_main_file(root: Path, by_name: dict[str, Path]) -> Path | None:
+    """`@SpringBootApplication` 애너테이션이 있는 `.java` 파일 하나를 찾는다(D-086). 주석·문자열 속 문구는 제외(`_mask_js_noncode`는 C 계열 주석·문자열에 공통으로 맞는다).
+    0개면 신호 없음, 2개 이상이면 모호해서 unknown(추측 금지)."""
+    matches = [p for p in by_name.values() if p.suffix == ".java" and _SPRING_BOOT_MAIN_ANNOTATION.search(_mask_js_noncode(_read_text(p, root)))]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _serverless_runtime(text: str) -> tuple[str, str]:
     """`serverless.yml`의 **`provider.runtime`과 `functions.<이름>.runtime`만** 읽어 런타임을 정한다(들여쓰기로 부모 키를 따라간다 — `custom.`·최상위·함수 환경 변수 같은 무관한 `runtime` 키는 무시).
     값이 없거나 모르는 값이거나 서로 다른 런타임이 섞이면 unknown(추측하지 않는다). 지원하지 않는 구조(리스트 항목 등)는 읽지 않는다."""
@@ -361,6 +385,16 @@ def _serverless_runtime(text: str) -> tuple[str, str]:
 
 def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
     """프레임워크 마커가 둘 이상 매칭되면 kind와 같은 원칙으로 unknown을 유지한다(추측 금지)."""
+    if profile.runtime == "java":                                   # D-086: Java는 의존성 줄 형식이 달라 별도로 본다(build.gradle·pom.xml은 패키지명이 한 줄이 아니다)
+        dep_file = _find_first(by_name, _JAVA_DEP_FILES)
+        if dep_file is None:
+            return
+        line = _find_line_containing(_read_text(dep_file, root), _SPRING_WEB_MARKER)
+        if line is not None:
+            profile.framework = "spring"
+            profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
+        return
+
     dep_file = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
     if dep_file is None:
         return
@@ -439,6 +473,14 @@ def _find_line(text: str, marker: str) -> str | None:
         return None
     for line in text.splitlines():
         if _package_name(line) == marker.lower():
+            return line.strip()
+    return None
+
+
+def _find_line_containing(text: str, marker: str) -> str | None:
+    """`build.gradle`·`pom.xml`처럼 한 줄에 패키지 이름만 있지 않은 파일에서, 마커 문자열이 들어간 첫 줄을 찾는다(D-086)."""
+    for line in text.splitlines():
+        if marker in line:
             return line.strip()
     return None
 
