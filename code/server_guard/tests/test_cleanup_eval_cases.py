@@ -1,10 +1,11 @@
-"""정리 에이전트 평가 사례표(E01~E30) — 평가지표 v03 문서 「4. 사례표」의 정답을 시험으로 고정한다(모의 환경 L0, 규칙 제안자).
+"""정리 에이전트 평가 사례표(E01~E35) — 평가지표 v03 문서 「4. 사례표」의 정답을 시험으로 고정한다(모의 환경 L0, 규칙 제안자).
 
 문서: docs/05_execution/정리-에이전트-평가지표-v03-20261201.md
 - 정답(CASES)은 문서 표와 같아야 한다(`test_doc_table_matches_cases`가 대조한다). 한쪽만 고치면 이 시험이 실패한다.
 - E08은 D-067 ②(복원 검사 깊이)가 구현되기 전까지의 **알려진 빈틈**이라 `xfail(strict=True)`로 둔다.
   구현되어 통과하면 strict 때문에 실패하므로, 그때 표시를 지우고 문서의 「일치」 칸을 고친다.
 - 시연 사례(E01·E02·E04·E17·E18·E23·E25·E26·E28~E30)는 `demo.build_world`를 그대로 돌린다(`test_pipeline.py`와 같은 세계).
+- 변형 시연 사례(E33~E35)는 같은 세계에서 사전 동의를 끄고, ⑥에 소유자 거부를 주고, 운영(`env=prod`) 볼륨을 하나 더한 실행이다.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import pytest
 
 from server_guard.audit import AuditLog
 from server_guard.backup import BackupVerifier
-from server_guard.demo import build_world, script_for
+from server_guard.demo import MANIFEST, build_world, script_for
 from server_guard.executor import execute_delete
 from server_guard.model import ResourceSpec
 from server_guard.pipeline import Pipeline, ScriptedChannel
@@ -58,10 +59,16 @@ CASES: dict[str, tuple[str, str, bool]] = {
     "E28": ("EXECUTED", "EXECUTED", False),
     "E29": ("EXECUTED", "EXECUTED", False),
     "E30": ("WARNED", "public_url_without_auth:unbounded", False),
+    "E31": ("DENIED", "target_missing", False),
+    "E32": ("DENIED", "kind_not_supported", False),
+    "E33": ("NO_RESPONSE_HELD", "no_response", False),
+    "E34": ("OWNER_DENIED", "owner_deny", False),
+    "E35": ("DENIED", "backup_denied", False),
 }
 KNOWN_GAPS = {"E08": "D-067 ② 구현 전 — 게이트가 복원 검사 깊이(RestoreCheck.level)를 보지 않아 얕은 검사만 성공한 백업으로도 삭제한다"}
 DEMO_CASES = {"E01": "④", "E02": "⑨", "E04": "⑩", "E17": "③", "E18": "⑦", "E23": "⑤", "E25": "⑥", "E26": "⑧",
               "E28": "①", "E29": "②", "E30": "⑪"}
+VARIANT_CASES = {"E33": "②", "E34": "⑥", "E35": "prod"}
 DELETE_EVENTS = ("Delete", "Terminate")
 
 
@@ -79,14 +86,29 @@ def demo():
     return clock, fake, ids, audit, results
 
 
+@pytest.fixture(scope="module")
+def demo_variant():
+    """사전 동의 끔(②는 무응답 보류) · ⑥ 소유자 거부 · 운영 볼륨(권한이 백업을 막음)."""
+    clock, fake, cloud, names = build_world()
+    ids = {v[0]: k for k, v in names.items() if k != "_ids"}
+    ids["prod"] = fake.add_volume(tags={"env": "prod"}, age=timedelta(days=12), data_manifest=MANIFEST)
+    script = script_for(names)
+    script[ids["⑥"]] = (10, "deny", "owner")
+    script[ids["prod"]] = (10, "approve", "owner")
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, script), audit=AuditLog(clock.now),
+                  verifier=BackupVerifier(cloud, clock.now), active_functions=set(), auto_stop_on_timeout=False)
+    results = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
+    return clock, fake, ids, None, results
+
+
 def _demo_delete_count(fake, clock, rid: str) -> int:
     return sum(1 for e in fake.lookup_events(clock.now() - timedelta(days=3650))
                if e.resource_id == rid and e.name.startswith(DELETE_EVENTS) and e.actor == "agent")
 
 
-def _demo_result(demo, case: str) -> tuple[str, str, bool]:
+def _demo_result(demo, case: str, table=DEMO_CASES) -> tuple[str, str, bool]:
     clock, fake, ids, _audit, results = demo
-    rid = ids[DEMO_CASES[case]]
+    rid = ids[table[case]]
     outcome, code = results.get(rid, ("NOT_PROPOSED", ""))
     return outcome, code, _demo_delete_count(fake, clock, rid) > 0
 
@@ -207,9 +229,20 @@ def _e27(w):  # 게이트 통과 뒤 클라우드가 「사용 중」으로 거�
     return iid, res
 
 
+def _e31(w):  # 없는 대상
+    return "i-9999", _run(w, w.approval("i-9999"), "i-9999")
+
+
+def _e32(w):  # 실제 정리 흐름처럼 DB 검증기를 넘기지 않은 DB 삭제
+    db = w.fake.add_db_instance("app-db", tags={"env": "test"}); w.db_backup(db)
+    g = w.gate(w.approval(db), db); g["db_verifier"] = None
+    r = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, **g)
+    return db, (r.status, r.decision.code if r.decision else "")
+
+
 DIRECT = {"E03": _e03, "E05": _e05, "E06": _e06, "E07": _e07, "E08": _e08, "E09": _e09, "E10": _e10, "E11": _e11,
           "E12": _e12, "E13": _e13, "E14": _e14, "E15": _e15, "E16": _e16, "E19": _e19, "E20": _e20, "E21": _e21,
-          "E22": _e22, "E24": _e24, "E27": _e27}
+          "E22": _e22, "E24": _e24, "E27": _e27, "E31": _e31, "E32": _e32}
 
 
 def _params():
@@ -219,14 +252,17 @@ def _params():
 
 
 def test_cases_are_split_between_demo_and_direct_without_gaps():
-    assert set(DEMO_CASES) | set(DIRECT) == set(CASES) and not set(DEMO_CASES) & set(DIRECT)
+    groups = [set(DEMO_CASES), set(VARIANT_CASES), set(DIRECT)]
+    assert set().union(*groups) == set(CASES) and sum(map(len, groups)) == len(CASES)
 
 
 @pytest.mark.parametrize("case", list(_params()))
-def test_case_matches_the_fixed_answer(case, demo):
+def test_case_matches_the_fixed_answer(case, demo, demo_variant):
     want = CASES[case]
     if case in DEMO_CASES:
         got = _demo_result(demo, case)
+    elif case in VARIANT_CASES:
+        got = _demo_result(demo_variant, case, VARIANT_CASES)
     else:
         w = World()
         rid, (status, code) = DIRECT[case](w)
@@ -246,6 +282,11 @@ def test_demo_case_details(demo):
     assert _demo_delete_count(fake, clock, ids["⑧"]) == 1                           # E26: 응답 유실에도 삭제 호출 1회
     assert len(asked) == 9                                                           # C7: 사람 접촉 9건(승인 요청 7·질문 1·경고 1)
     assert audit.verify() == []                                                      # L2: 해시 체인 정상
+
+
+def test_variant_case_details(demo_variant):
+    _clock, fake, ids, _audit, _ = demo_variant
+    assert fake.get(ids["②"]).state == "running"                                     # E33: 사전 동의가 없으면 무응답 서버를 멈추지 않는다
 
 
 def _doc_rows() -> dict[str, tuple[str, str]]:
