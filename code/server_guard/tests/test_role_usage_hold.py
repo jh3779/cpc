@@ -65,6 +65,32 @@ def test_profile_holding_another_role_does_not_block():
     assert _decide(w, rid).verdict is Verdict.ALLOW
 
 
+def test_profile_whose_role_is_unknown_holds_but_an_empty_profile_does_not():
+    """역할을 알 수 없는 프로파일(`role=None`)은 이 역할을 담았을 수 있으므로 보류한다. 빈 프로파일(`role=""`)은 이 역할을 담지 않는다."""
+    from server_guard.model import InstanceProfile
+    w, rid = _role_world()
+    real = w.fake.list_inventory
+
+    def with_profile(role):
+        def listing(kinds=None):
+            if kinds is not None and "instance_profile" in kinds:
+                return [InstanceProfile(id="prof-x", tags={"env": "test"}, created_at=w.clock.now(), created_by="human", role=role)]
+            return real(kinds)
+        return listing
+    w.fake.list_inventory = with_profile(None)
+    assert _decide(w, rid).code == "role_usage_unknown"
+    w.fake.list_inventory = with_profile("")
+    assert _decide(w, rid).verdict is Verdict.ALLOW
+
+
+def test_moto_empty_profile_reads_as_empty_not_unknown(moto_b):
+    """L1: 역할이 없는 프로파일은 어댑터가 빈 문자열로 돌려준다(이전에는 None이라 '알 수 없음'과 구분되지 않았다)."""
+    b = moto_b
+    b.iam.create_instance_profile(InstanceProfileName="empty-profile")
+    profiles = [p for p in b.cloud.list_inventory(["instance_profile"]) if isinstance(p, InstanceProfile)]
+    assert [(p.id, p.role) for p in profiles] == [("empty-profile", "")]
+
+
 def test_profile_lookup_failure_holds_as_unknown():
     """프로파일 목록을 읽지 못하면(예: 정리용 정책 v03에는 프로파일 조회 권한이 없다) 「쓰는 곳이 없다」로 읽지 않고 보류한다."""
     w, rid = _role_world()
