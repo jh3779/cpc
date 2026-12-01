@@ -15,9 +15,15 @@ type SidebarProps = {
   activeStep: StepKey
   completedSteps?: StepKey[]
   activeStepSubtitle?: string
+  onSelectStep?: (step: StepKey) => void
 }
 
-export default function Sidebar({ activeStep, completedSteps = [], activeStepSubtitle }: SidebarProps) {
+export default function Sidebar({
+  activeStep,
+  completedSteps = [],
+  activeStepSubtitle,
+  onSelectStep,
+}: SidebarProps) {
   return (
     <aside className="ps-sidebar">
       <div className="ps-brand">
@@ -29,7 +35,12 @@ export default function Sidebar({ activeStep, completedSteps = [], activeStepSub
           const isActive = step.key === activeStep
           const isDone = completedSteps.includes(step.key)
           return (
-            <div key={step.key} className={`ps-step${isActive ? ' ps-step--active' : ''}`}>
+            <button
+              key={step.key}
+              type="button"
+              className={`ps-step${isActive ? ' ps-step--active' : ''}`}
+              onClick={() => onSelectStep?.(step.key)}
+            >
               <span className="ps-step-dot" style={{ backgroundColor: step.dotColor }} />
               <div className="ps-step-text">
                 <span className="ps-step-row">
@@ -40,7 +51,7 @@ export default function Sidebar({ activeStep, completedSteps = [], activeStepSub
                   <span className="ps-step-subtitle">{activeStepSubtitle}</span>
                 )}
               </div>
-            </div>
+            </button>
           )
         })}
       </nav>

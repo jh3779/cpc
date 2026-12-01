@@ -11,6 +11,7 @@ type AppLayoutProps = {
   activeStep: StepKey
   completedSteps?: StepKey[]
   activeStepSubtitle?: string
+  onSelectStep?: (step: StepKey) => void
   children: ReactNode
 }
 
@@ -22,7 +23,13 @@ export default function AppLayout(props: AppLayoutProps) {
   )
 }
 
-function AppLayoutContent({ activeStep, completedSteps, activeStepSubtitle, children }: AppLayoutProps) {
+function AppLayoutContent({
+  activeStep,
+  completedSteps,
+  activeStepSubtitle,
+  onSelectStep,
+  children,
+}: AppLayoutProps) {
   const { isOpen, toggle, close } = useAgentPanel()
 
   return (
@@ -31,6 +38,7 @@ function AppLayoutContent({ activeStep, completedSteps, activeStepSubtitle, chil
         activeStep={activeStep}
         completedSteps={completedSteps}
         activeStepSubtitle={activeStepSubtitle}
+        onSelectStep={onSelectStep}
       />
       <main className="ps-main">{children}</main>
       <AgentPanel isOpen={isOpen} onClose={close} />

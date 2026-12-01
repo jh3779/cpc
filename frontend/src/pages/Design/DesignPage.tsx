@@ -3,6 +3,7 @@ import AppLayout from '../../layouts/AppLayout/AppLayout'
 import editableCheckIcon from '../../assets/editable-check-icon.svg'
 import lockedIcon from '../../assets/locked-icon.svg'
 import type { DesignDocumentData, IamOptionId } from '../../types/designDocument'
+import type { StepKey } from '../../components/Sidebar/Sidebar'
 import { MOCK_DESIGN_DOCUMENT } from './designDocument.mock'
 import './DesignPage.css'
 
@@ -222,13 +223,19 @@ function DesignRail({ data }: { data: DesignDocumentData }) {
 
 type DesignPageProps = {
   data?: DesignDocumentData
+  onNavigate?: (step: StepKey) => void
 }
 
-export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT }: DesignPageProps) {
+export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, onNavigate }: DesignPageProps) {
   const [iamOption, setIamOption] = useState<IamOptionId>('template')
 
   return (
-    <AppLayout activeStep="design" completedSteps={['start']} activeStepSubtitle="할 일 2">
+    <AppLayout
+      activeStep="design"
+      completedSteps={['start']}
+      activeStepSubtitle="할 일 2"
+      onSelectStep={onNavigate}
+    >
       <div className="ps-design-layout">
         <div className="ps-design-main">
           <DesignDocument data={data} />

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { DragEvent } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
+import type { StepKey } from '../../components/Sidebar/Sidebar'
 import './ProjectStartPage.css'
 
 type Tab = 'source' | 'goal'
@@ -186,13 +187,17 @@ function GoalConfirmation({
   )
 }
 
-export default function ProjectStartPage() {
+export default function ProjectStartPage({
+  onNavigate,
+}: {
+  onNavigate?: (step: StepKey) => void
+}) {
   const [activeTab, setActiveTab] = useState<Tab>('source')
   const [sourceType, setSourceType] = useState<SourceType>(null)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
 
   return (
-    <AppLayout activeStep="start">
+    <AppLayout activeStep="start" onSelectStep={onNavigate}>
       <div className="ps-header">
         <h1 className="ps-title">프로젝트 시작</h1>
         <div className="ps-summary-chip">팀 테스트 · 7일 · $10</div>
