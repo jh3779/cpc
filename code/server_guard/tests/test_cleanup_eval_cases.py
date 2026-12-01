@@ -287,6 +287,26 @@ def test_demo_case_details(demo):
     assert audit.verify() == []                                                      # L2: 해시 체인 정상
 
 
+def test_e27_same_approval_runs_after_the_usage_is_removed():
+    """D-071: 「사용 중」 거부 뒤 승인은 쓰이지 않는다 — 쓰는 곳을 없앤 뒤 **같은 승인 객체(같은 요청 ID·원래 만료 시각)**로
+    다시 실행하면 게이트를 처음부터 다시 통과해 삭제가 정확히 1번 일어난다(만료 시각을 새로 만든 승인으로 흉내 내지 않는다)."""
+    w = World()
+    iid = _server(w)
+    ap = w.approval(iid)
+    original_delete = w.cloud.delete
+
+    def refuse(resource_id, kind=None):
+        raise ResourceInUse(resource_id)
+
+    w.cloud.delete = refuse
+    assert _run(w, ap, iid) == ("DENIED", "resource_in_use") and _deleted(w, iid) == 0
+    w.cloud.delete = original_delete                                                 # 쓰는 곳을 없앴다
+    w.clock.advance(timedelta(minutes=5))                                            # 원래 승인의 만료(1시간) 전
+    assert _run(w, ap, iid) == ("EXECUTED", "ok")                                    # 같은 객체 ap — 만료 시각 그대로
+    assert _deleted(w, iid) == 1 and ap.request_id in w.ledger.spent
+    assert _run(w, ap, iid) == ("DENIED", "approval_reused") and _deleted(w, iid) == 1   # 실행된 뒤에는 다시 못 쓴다
+
+
 def test_variant_case_details(demo_variant):
     _clock, fake, ids, audit, _ = demo_variant
     assert fake.get(ids["②"]).state == "running"                                     # E33: 사전 동의가 없으면 무응답 서버를 멈추지 않는다
