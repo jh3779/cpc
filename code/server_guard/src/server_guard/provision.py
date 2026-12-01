@@ -29,10 +29,10 @@ except ImportError:                             # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
 from .audit import AuditLog
-from .detectors import Finding
+from .detectors import Finding  # noqa: F401  (만료 탐지가 `provision_expiry`로 옮겨 가도 `provision.Finding`은 그대로 접근된다)
 from .gate import Approval, Decision, Ledger, Verdict
 from .model import ResourceSpec
-from .pipeline import Item
+from .pipeline import Item  # noqa: F401  (위와 같다)
 from .port import DB_KINDS as _DB_KINDS
 from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotSupported, PartiallyCreated
 
@@ -43,6 +43,10 @@ from .provision_plan import ProvisionPlan, ProvisionRequest, ProvisionResult, Re
 from .provision_recognition import (  # noqa: F401
     _DEP_FILES, _ENTRY_FILES, _FUNCTION_FILES, _STATIC_EXT, Recognition, recognize,
 )
+from .provision_audit_gap import (  # noqa: F401
+    CONFIRM_REQUESTED, RESUME_STARTED, _AUDIT_PAIRS, audit_incomplete, audit_incomplete_detail,
+)
+from .provision_expiry import _RANK, ExpiryProposer, find_expired  # noqa: F401
 
 LOG_PREFIX = "/sg/"                     # 템플릿이 만드는 로그 그룹 이름 접두어(태그를 못 읽는 환경에서도 범위를 정한다)
 SUPPORTED_KINDS = ("instance", "volume", "log_group", "role", "function")
@@ -559,37 +563,6 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-RESUME_STARTED = "resume:started"
-CONFIRM_REQUESTED = "confirm_not_created:requested"
-_AUDIT_PAIRS = ((RESUME_STARTED, "resume:"), (CONFIRM_REQUESTED, "confirm_not_created"))     # (쓰기 전 기록 코드, 끝 기록 코드의 접두어)
-
-
-def audit_incomplete_detail(audit: AuditLog) -> dict[str, dict[str, int]]:
-    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID와, 그 계획에서 **끝나지 않은 시작 기록의 종류별 개수** — 상태를 바꾼 뒤(또는 바꾸는 중)
-    감사 기록 단계에서 죽은 것이다. 사람의 확인(`--acknowledge-audit-gap`)이 종류마다 알맞은 끝 기록을 남기려면 종류와 개수를 알아야 한다(자동 리뷰 #77 2차)."""
-    pending: dict[tuple[str, str], int] = {}
-    for e in audit.entries:
-        if e["event"] != "resumed":
-            continue
-        for start, done_prefix in _AUDIT_PAIRS:
-            key = (start, e["resource_id"])
-            if e["code"] == start:
-                pending[key] = pending.get(key, 0) + 1
-            elif e["code"].startswith(done_prefix) and e["code"] != start and pending.get(key, 0) > 0 and (start != CONFIRM_REQUESTED or e["code"] == "confirm_not_created"):
-                pending[key] -= 1
-    out: dict[str, dict[str, int]] = {}
-    for (start, rid), n in sorted(pending.items()):
-        if n > 0:
-            out.setdefault(rid, {})[start] = n
-    return out
-
-
-def audit_incomplete(audit: AuditLog) -> list[str]:
-    """쓰기 전 기록(`resume:started`·`confirm_not_created:requested`)은 있는데 **끝 기록이 없는** 계획 ID — 상태를 바꾼 뒤(또는 바꾸는 중) 감사 기록 단계에서 죽은 것이다.
-    시작할 때 부르면 "누가·언제 확정했는지 체인에 없는" 확정을 찾아 사람이 다시 확인할 수 있다. **이전 실행의 불일치를 보려면 `audit.FileAuditLog`(append마다 디스크에 저장)를 쓴다** — 메모리 `AuditLog`는 프로세스가 죽으면 시작 기록도 사라져 이 함수가 아무것도 찾지 못한다(자동 리뷰 #53 15차)."""
-    return sorted(audit_incomplete_detail(audit))
-
-
 def resume_provision(*, cloud: Any, plan_id: str, intents: CreateIntentLog, audit: AuditLog, now: datetime | None = None, settle: timedelta = SETTLE_WINDOW,
                      polls: int = RESUME_POLLS, poll_seconds: float = RESUME_POLL_SECONDS, sleep: Callable[[float], None] = time.sleep) -> ResumeResult:
     """복구(`_resume_provision`)를 **기록의 배타 잠금 안에서** 한다 — 클라우드를 읽는 동안과 결과를 적을 때까지 사람의 `confirm_not_created`·새 배포의 `claim`이 기다린다(조회와 기록 사이의 틈 없음).
@@ -965,48 +938,3 @@ def execute_provision(
     if intents is not None:
         intents.finish(plan.plan_id)                                        # 모든 자원이 재확인까지 끝났다 → 진행 중이 아니다
     return ProvisionResult("CREATED", d, created)
-
-
-# ---------- 5. 만료 탐지와 정리 흐름 연결 ----------
-def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "test"), *, unchecked: list[str] | None = None) -> list[Finding]:
-    """사용 기한(expires 태그, 그날까지 포함)이 지난 자원. keep=true·태그가 읽히지 않는 환경의 자원은 대상이 아니다.
-    DB(`_DB_KINDS`)는 어댑터 기본 전체 조회에 없어(#114) 따로 읽는다. **DB를 못 읽으면 조용히 빼지 않는다**: `unchecked`를 넘기면 못 읽은 종류를 거기에 담고 DB 아닌
-    만료는 그대로 돌려주며(RDS 읽기 권한이 없는 자격에서도 다른 만료를 찾는다), 넘기지 않으면 예외를 그대로 올린다."""
-    out: list[Finding] = []
-    resources = {(r.kind, r.id): r for r in cloud.list_inventory()}                 # (종류, ID)로 합친다 — 종류가 다르면 ID가 같을 수 있다(자동 리뷰 #124)
-    try:
-        resources.update({(r.kind, r.id): r for r in cloud.list_inventory(list(_DB_KINDS))})
-    except (CloudTimeout, CloudUnavailable, AccessDenied):
-        if unchecked is None:
-            raise
-        unchecked.extend(_DB_KINDS)
-    for r in resources.values():
-        raw = r.tags.get("expires")
-        if not raw or r.tags.get(scope[0]) != scope[1] or r.tags.get("keep") == "true":
-            continue
-        try:
-            if date.fromisoformat(raw) < now.date():
-                out.append(Finding(r.id, r.kind, "expired", (("tags.expires", raw),)))
-        except ValueError:
-            continue
-    return out
-
-
-_RANK = {"instance": 0, "volume": 1, "log_group": 2, "role": 3, "function": 4}
-
-
-class ExpiryProposer:
-    """만료된 자원을 정리 후보로 올리는 제안자(규칙). 삭제는 기존 파이프라인의 복원 시험→승인→게이트 재검사를 그대로 거친다.
-    함수는 삭제 게이트가 아직 다루지 않으므로(kind_not_supported) 삭제를 제안하지 않고 소유자에게 묻는다."""
-
-    def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
-        out: list[Item] = []
-        unchecked: list[str] = []
-        for f in sorted(find_expired(cloud, now, unchecked=unchecked), key=lambda f: (_RANK.get(f.kind, 9), f.resource_id)):
-            if f.kind == "function":
-                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_function_manual", f.evidence))
-            else:
-                out.append(Item(f.resource_id, f.kind, "cleanup", "delete", "expired", f.evidence))
-        if unchecked:                                  # DB를 못 읽었다 — 조용히 빼지 않고 알림 항목으로 남긴다(자원을 건드리지 않는다, `warn`은 알리기만 한다)
-            out.append(Item("rds-unchecked", "db_instance", "warn", "none", "expired_db_unchecked", (("unchecked_kinds", ",".join(unchecked)),)))
-        return out
