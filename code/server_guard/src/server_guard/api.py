@@ -30,6 +30,7 @@ ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite
 ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}                            # Host 헤더의 호스트 이름(포트 제외)만 본다
 MAX_UPLOAD_FILES = 500                                                     # 드래그&드롭 업로드 상한(분석기 자체 상한과는 별개)
 MAX_UPLOAD_TOTAL_BYTES = 20 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이 크기로 나눠 읽어, 한도를 넘으면 파일 전체를 읽기 전에 멈춘다
 
 app = FastAPI(title="server-guard API", version="0.1.0")
 app.add_middleware(
@@ -44,14 +45,15 @@ app.add_middleware(
 async def _reject_disallowed_host_and_origin(request: Request, call_next):
     """CORS는 브라우저가 응답을 읽지 못하게 막을 뿐, 서버가 요청을 처리하는 것 자체는 막지 않는다
     (특히 multipart 업로드처럼 사전 요청 없이 보낼 수 있는 요청). `webapp.py`가 이미 하는 것과 같은
-    Host·Origin 검사를 여기서도 해서, 이 로컬 전용 서버가 다른 Host·출처의 요청을 처리하지 않게 한다."""
+    Host·Origin 검사를 여기서도 해서, 이 로컬 전용 서버가 다른 Host·출처의 요청을 처리하지 않게 한다.
+    브라우저는 cross-origin POST에 Origin을 반드시 붙이므로(명시적 fetch·form 둘 다), Origin이 없는
+    POST까지 허용하면 Origin을 안 보내는 비-브라우저 요청으로 가장한 공격을 막지 못한다 — POST는
+    Origin이 있고 허용 목록에 있을 때만 통과시킨다(curl 등 수동 호출은 `-H "Origin: ..."`로 맞춘다)."""
     hostname = request.headers.get("host", "").split(":")[0]
     if hostname not in ALLOWED_HOST_NAMES:
         return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
-    if request.method == "POST":
-        origin = request.headers.get("origin")
-        if origin is not None and origin not in ALLOWED_ORIGINS:
-            return JSONResponse({"detail": "같은 출처의 요청만 받습니다."}, status_code=403)
+    if request.method == "POST" and request.headers.get("origin") not in ALLOWED_ORIGINS:
+        return JSONResponse({"detail": "같은 출처의 요청만 받습니다."}, status_code=403)
     return await call_next(request)
 
 
@@ -114,12 +116,13 @@ async def analyze_upload(files: list[UploadFile] = File(...)) -> AnalyzeResponse
             dest = root.joinpath(*parts).resolve()
             if dest != root and root not in dest.parents:
                 continue                                         # 경로 조작 방어(zip-slip과 같은 모양)
-            data = await upload.read()
-            total += len(data)
-            if total > MAX_UPLOAD_TOTAL_BYTES:
-                raise HTTPException(413, "업로드 용량이 너무 큽니다.")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
+            with dest.open("wb") as out:
+                while chunk := await upload.read(UPLOAD_CHUNK_BYTES):
+                    total += len(chunk)
+                    if total > MAX_UPLOAD_TOTAL_BYTES:             # 용량 한도를 넘는 즉시 멈춘다(파일 전체를 읽지 않음)
+                        raise HTTPException(413, "업로드 용량이 너무 큽니다.")
+                    out.write(chunk)
         entries = list(root.iterdir())
         analyze_root = entries[0] if len(entries) == 1 and entries[0].is_dir() else root
         profile = _profile_for(analyze_root)

@@ -11,9 +11,12 @@ pytest.importorskip("fastapi")  # fastapi 미설치 환경에서는 이 파일�
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from server_guard import api as api_module  # noqa: E402
 from server_guard.api import app  # noqa: E402
 
-client = TestClient(app, base_url="http://127.0.0.1")  # Host 검사(api.py)를 통과하는 호스트로 맞춘다
+client = TestClient(
+    app, base_url="http://127.0.0.1", headers={"Origin": "http://localhost:5173"},
+)  # Host 검사(api.py)를 통과하는 호스트 + 실제 브라우저가 cross-origin POST에 늘 붙이는 Origin으로 맞춘다
 
 
 def make_web_project(root, name="shop-app", db=True):
@@ -58,9 +61,10 @@ def test_api_allows_the_configured_origin_on_post(project):
     assert res.status_code == 200
 
 
-def test_api_allows_a_post_with_no_origin_header(project):
-    res = client.post("/api/analyze", json={"folder": str(project)})
-    assert res.status_code == 200
+def test_api_rejects_a_post_with_no_origin_header(project):
+    bare_client = TestClient(app, base_url="http://127.0.0.1")  # 기본 Origin 헤더를 안 붙인 별도 클라이언트
+    res = bare_client.post("/api/analyze", json={"folder": str(project)})
+    assert res.status_code == 403
 
 
 def test_analyze_rejects_a_bad_folder():
@@ -133,6 +137,13 @@ def test_upload_analyzes_files_nested_under_one_dropped_folder():
 def test_upload_rejects_no_files():
     res = client.post("/api/analyze/upload", files=[])
     assert res.status_code in (400, 422)
+
+
+def test_upload_rejects_when_total_size_exceeds_the_cap(monkeypatch):
+    monkeypatch.setattr(api_module, "MAX_UPLOAD_TOTAL_BYTES", 10)
+    files = [("files", ("my-app/app.py", b"x" * 100, "text/plain"))]
+    res = client.post("/api/analyze/upload", files=files)
+    assert res.status_code == 413
 
 
 def test_upload_ignores_path_traversal_in_filenames():
