@@ -1,0 +1,53 @@
+// AWS 연결 확인·승인 제출을 실제 서버(lib/serverGuardApi.ts)에 호출한다.
+// /api/deploy/aws/connect·/api/deploy/approval/submit는 api.py의 스텁(plan_id별 메모리 상태만,
+// gate.py·provision.py 실제 연동은 아직 아님)과 통신한다 — 요청·응답 모양은 실제 연동 때도 그대로 쓴다.
+
+import { ApiError } from '../../lib/apiClient'
+import { connectAwsRole as apiConnectAwsRole, submitDeployApproval } from '../../lib/serverGuardApi'
+import type { DeployApprovalAction } from '../../lib/serverGuardApi'
+import type { GateVerdict } from '../../types/deploy'
+
+export class DeployActionError extends Error {}
+
+const IAM_ROLE_ARN_PATTERN = /^arn:aws:iam::\d{12}:role\/.+$/
+
+export async function connectAwsRole(planId: string, arn: string): Promise<{ connected: true }> {
+  const trimmed = arn.trim()
+  if (!trimmed) {
+    throw new DeployActionError('ARN을 입력해 주세요.')
+  }
+  if (!IAM_ROLE_ARN_PATTERN.test(trimmed)) {
+    throw new DeployActionError('올바른 IAM 역할 ARN 형식이 아니에요.')
+  }
+  try {
+    await apiConnectAwsRole(planId, trimmed)
+    return { connected: true }
+  } catch (error) {
+    throw error instanceof ApiError ? new DeployActionError(error.message) : error
+  }
+}
+
+const VERDICT_MAP: Record<string, GateVerdict> = { ALLOW: 'allow', HOLD: 'hold', DENY: 'deny' }
+
+export type SubmitApprovalResult = { verdict: GateVerdict | null; held: boolean }
+
+export async function submitApproval(
+  planId: string,
+  action: DeployApprovalAction,
+  input: { digest: string; feeConfirmed: boolean },
+): Promise<SubmitApprovalResult> {
+  if (action === 'approve') {
+    if (!input.digest) {
+      throw new DeployActionError('계획 지문이 없어요 — 설계를 다시 준비해 주세요.')
+    }
+    if (!input.feeConfirmed) {
+      throw new DeployActionError('예상 요금 확인이 필요해요.')
+    }
+  }
+  try {
+    const result = await submitDeployApproval(planId, action, input.digest, input.feeConfirmed)
+    return { verdict: result.verdict ? (VERDICT_MAP[result.verdict] ?? 'hold') : null, held: result.held }
+  } catch (error) {
+    throw error instanceof ApiError ? new DeployActionError(error.message) : error
+  }
+}

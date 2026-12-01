@@ -46,6 +46,7 @@ export const MOCK_DEPLOY_OVERVIEW: DeployOverviewData = {
 
 export const MOCK_APPROVAL_REQUEST: ApprovalRequestData = {
   planId: MOCK_PLAN_ID,
+  digest: 'e360d37a9c1f4e8b2d6a0753f8c91ab4de02f716',
   statusLabel: '승인 대기',
   title: '생성 승인 요청서',
   basisLabel: '근거 확정된 설계서 v1',
@@ -112,4 +113,5 @@ export const MOCK_APPROVAL_REQUEST: ApprovalRequestData = {
     message:
       '확인 코드 e360d37a는 같은 계획인지 알아보는 코드예요. 설계서가 바뀌면 코드도 달라지고 다시 승인해야 해요.',
   },
+  digestMismatch: false,
 }

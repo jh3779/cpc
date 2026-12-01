@@ -4,6 +4,7 @@ HTTP 계층(요청·응답 모양, 상태 코드)만 확인한다."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -155,6 +156,109 @@ def test_upload_ignores_path_traversal_in_filenames():
     res = client.post("/api/analyze/upload", files=files)
     assert res.status_code == 200          # 밖으로 못 나간 "../../etc/passwd"는 root/etc/passwd가 돼 분석에 영향 없다
     assert res.json()["profile"]["kind"] == "web_app"
+
+
+# ---- /api/deploy/* (03 배포 화면 — 스텁, 메모리 상태만) ----
+
+GOOD_ARN = "arn:aws:iam::123456789012:role/CPC-Agent"
+
+
+def test_deploy_connect_aws_rejects_a_malformed_arn():
+    res = client.post("/api/deploy/aws/connect", json={"plan_id": "plan-deploy-01", "role_arn": "not-an-arn"})
+    assert res.status_code == 400
+
+
+def test_deploy_connect_aws_accepts_a_well_formed_arn():
+    res = client.post("/api/deploy/aws/connect", json={"plan_id": "plan-deploy-02", "role_arn": GOOD_ARN})
+    assert res.status_code == 200 and res.json()["connected"] is True
+
+
+def test_deploy_connect_aws_rejects_an_arn_with_trailing_junk_after_a_newline():
+    res = client.post(
+        "/api/deploy/aws/connect",
+        json={"plan_id": "plan-deploy-02b", "role_arn": GOOD_ARN + "\njunk-after-newline"},
+    )
+    assert res.status_code == 400
+
+
+def test_deploy_approval_requires_aws_connection_first():
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": "plan-deploy-03", "action": "approve", "digest": "abc123", "fee_confirmed": True},
+    )
+    assert res.status_code == 400
+
+
+def test_deploy_approval_requires_a_digest():
+    plan_id = "plan-deploy-04"
+    client.post("/api/deploy/aws/connect", json={"plan_id": plan_id, "role_arn": GOOD_ARN})
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": plan_id, "action": "approve", "digest": "", "fee_confirmed": True},
+    )
+    assert res.status_code == 400
+
+
+def test_deploy_approval_requires_fee_confirmed():
+    plan_id = "plan-deploy-05"
+    client.post("/api/deploy/aws/connect", json={"plan_id": plan_id, "role_arn": GOOD_ARN})
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": plan_id, "action": "approve", "digest": "abc123", "fee_confirmed": False},
+    )
+    assert res.status_code == 400
+
+
+def test_deploy_approval_allows_once_connected_digested_and_fee_confirmed():
+    plan_id = "plan-deploy-06"
+    client.post("/api/deploy/aws/connect", json={"plan_id": plan_id, "role_arn": GOOD_ARN})
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": plan_id, "action": "approve", "digest": "abc123", "fee_confirmed": True},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["verdict"] == "ALLOW" and body["held"] is False
+
+
+def test_deploy_hold_then_resume_round_trips():
+    plan_id = "plan-deploy-07"
+    held = client.post("/api/deploy/approval/submit", json={"plan_id": plan_id, "action": "hold"})
+    assert held.status_code == 200
+    body = held.json()
+    assert body["held"] is True and body["verdict"] is None
+
+    resumed = client.post("/api/deploy/approval/submit", json={"plan_id": plan_id, "action": "resume"})
+    assert resumed.status_code == 200
+    assert resumed.json()["held"] is False
+
+
+def test_deploy_approval_rejects_approve_while_held():
+    plan_id = "plan-deploy-07b"
+    client.post("/api/deploy/aws/connect", json={"plan_id": plan_id, "role_arn": GOOD_ARN})
+    client.post("/api/deploy/approval/submit", json={"plan_id": plan_id, "action": "hold"})
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": plan_id, "action": "approve", "digest": "abc123", "fee_confirmed": True},
+    )
+    assert res.status_code == 409
+
+
+def test_deploy_approval_rejects_an_unknown_action():
+    res = client.post("/api/deploy/approval/submit", json={"plan_id": "plan-deploy-08", "action": "delete-everything"})
+    assert res.status_code == 400
+
+
+# `/api/deploy/*`는 모의 응답(ALLOW·연결됨)만 돌려주고 실제 AWS 연결·게이트 실행은 하지 않는다(D-073).
+# 프론트엔드에 시험 도구가 없으니, 이 사실을 알리는 문구가 화면 세 자리(AWS 연결됨 · 승인 요청서 ·
+# 승인 완료)에 모두 있는지를 여기서 정적으로 고정한다(D-068 2차 리뷰).
+FRONTEND_DEPLOY_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Deploy" / "DeployPage.tsx"
+
+
+def test_deploy_page_discloses_the_mock_response_in_all_three_spots():
+    text = FRONTEND_DEPLOY_PAGE.read_text(encoding="utf-8")
+    disclosure = "모의 응답 · 실제 AWS 미연결 · 게이트 미실행"
+    assert text.count(disclosure) >= 3
 
 
 # ---- /api/cleanup/* (05 정리 화면 — 스텁, 메모리 상태만) ----

@@ -4,7 +4,7 @@
 import type { AnalyzeResponse, PrepareResponse, ResourceSpecOut } from '../../lib/serverGuardApi'
 import type { DesignDocumentData, GateVerdict, ResourceRow } from '../../types/designDocument'
 
-const KIND_KO: Record<string, string> = {
+export const KIND_KO: Record<string, string> = {
   instance: 'EC2',
   db_instance: 'RDS',
   log_group: 'CloudWatch Logs',

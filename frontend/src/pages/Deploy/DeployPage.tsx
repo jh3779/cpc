@@ -1,14 +1,17 @@
+import { useState } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
-import { useDeployment } from '../../hooks/useDeployment'
 import type {
   ApprovalRequestData,
-  ApprovalSubmitResult,
-  AsyncStatus,
+  ApprovalSubmitStatus,
+  AwsConnectionStatus,
   DeployOverviewData,
+  DeploySubStep,
   GateVerdict,
 } from '../../types/deploy'
-import { MOCK_IAM_ROLE_ARN, MOCK_PLAN_ID } from './deploy.mock'
+import { connectAwsRole, DeployActionError, submitApproval } from './deployActions'
+import type { DeployApprovalAction } from '../../lib/serverGuardApi'
+import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
 import './DeployPage.css'
 
 const GATE_VERDICT_LABEL: Record<GateVerdict, string> = {
@@ -20,19 +23,18 @@ const GATE_VERDICT_LABEL: Record<GateVerdict, string> = {
 function DeployOverview({
   data,
   awsStatus,
-  isAwsConnected,
   onGoToAws,
   onViewApproval,
   onBackToDesign,
 }: {
   data: DeployOverviewData
-  awsStatus: AsyncStatus
-  isAwsConnected: boolean
+  awsStatus: AwsConnectionStatus
   onGoToAws: () => void
   onViewApproval: () => void
   onBackToDesign: () => void
 }) {
-  const awsStatValue = isAwsConnected ? '연결됨' : awsStatus === 'loading' ? '연결 확인 중…' : '확인 전'
+  const awsStatValue =
+    awsStatus === 'connected' ? '연결됨' : awsStatus === 'connecting' ? '연결 확인 중…' : '확인 전'
 
   return (
     <>
@@ -57,6 +59,9 @@ function DeployOverview({
           <button type="button" className="ps-deploy-stat ps-deploy-stat--action" onClick={onGoToAws}>
             <p className="ps-deploy-stat-label">AWS 계정·권한</p>
             <p className="ps-deploy-stat-value">{awsStatValue}</p>
+            {awsStatus === 'connected' && (
+              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결 · 게이트 미실행</p>
+            )}
           </button>
           <div className="ps-deploy-stat">
             <p className="ps-deploy-stat-label">실제 예상 요금</p>
@@ -126,7 +131,6 @@ function AwsConnect({
   onArnChange,
   status,
   error,
-  isConnected,
   onAutoFill,
   onConnect,
   onBack,
@@ -134,15 +138,15 @@ function AwsConnect({
 }: {
   arn: string
   onArnChange: (value: string) => void
-  status: AsyncStatus
+  status: AwsConnectionStatus
   error: string | null
-  isConnected: boolean
   onAutoFill: () => void
   onConnect: () => void
   onBack: () => void
   onContinue: () => void
 }) {
-  const isConnecting = status === 'loading'
+  const isConnecting = status === 'connecting'
+  const isConnected = status === 'connected'
 
   return (
     <>
@@ -293,35 +297,33 @@ function AwsConnect({
 
 function ApprovalRequest({
   data,
-  status,
   feeConfirmed,
   onToggleFeeConfirmed,
   submitStatus,
   submitError,
-  submitResult,
+  submitVerdict,
+  isHoldResumeBusy,
   onSubmit,
+  onHold,
+  onResumeReview,
   onBackToDesign,
 }: {
-  data: ApprovalRequestData | null
-  status: AsyncStatus
+  data: ApprovalRequestData
   feeConfirmed: boolean
   onToggleFeeConfirmed: () => void
-  submitStatus: AsyncStatus
+  submitStatus: ApprovalSubmitStatus
   submitError: string | null
-  submitResult: ApprovalSubmitResult | null
+  submitVerdict: GateVerdict | null
+  isHoldResumeBusy: boolean
   onSubmit: () => void
+  onHold: () => void
+  onResumeReview: () => void
   onBackToDesign: () => void
 }) {
-  if (!data) {
-    return (
-      <p className="ps-deploy-header-note">
-        {status === 'error' ? '승인 요청서를 불러오지 못했어요.' : '승인 요청서를 불러오는 중…'}
-      </p>
-    )
-  }
-
-  const isSubmitting = submitStatus === 'loading'
-  const isSubmitted = submitStatus === 'success'
+  const isSubmitting = submitStatus === 'submitting'
+  const isSubmitted = submitStatus === 'submitted'
+  const isHeld = submitStatus === 'held'
+  const canApprove = data.gate.verdict === 'allow' && !data.digestMismatch
 
   return (
     <div className="ps-deploy-approval-layout">
@@ -340,6 +342,9 @@ function ApprovalRequest({
               계획 ID {data.planId}
             </p>
             <p className="ps-deploy-approval-doc-code">확인 코드 {data.confirmationCode}</p>
+            <p className="ps-deploy-header-note">
+              모의 응답 · 실제 AWS 미연결 · 게이트 미실행(승인 눌러도 실제로 만들지 않음)
+            </p>
           </div>
           <div className="ps-deploy-approval-divider" />
 
@@ -391,34 +396,74 @@ function ApprovalRequest({
         </div>
 
         <div className="ps-deploy-approval-user-card">
-          <p className="ps-deploy-approval-user-title">사용자 승인 필요</p>
-          <p className="ps-deploy-approval-user-sub">{data.expiresAtLabel}</p>
-          <p className="ps-deploy-approval-user-question">이 요청서대로 AWS에 만들까요?</p>
-          <label className="ps-deploy-approval-checkbox">
-            <input type="checkbox" checked={feeConfirmed} onChange={onToggleFeeConfirmed} />
-            <span>예상 요금을 확인했어요</span>
-          </label>
-          <div className="ps-deploy-approval-actions">
-            <button
-              type="button"
-              className="ps-deploy-primary-button"
-              disabled={!feeConfirmed || isSubmitting || isSubmitted}
-              onClick={onSubmit}
-            >
-              {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}
-            </button>
-            <button type="button" className="ps-deploy-secondary-button">
-              보류
-            </button>
-            <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
-              설계서 고치기
-            </button>
-          </div>
+          {!isHeld ? (
+            <>
+              <p className="ps-deploy-approval-user-title">사용자 승인 필요</p>
+              <p className="ps-deploy-approval-user-sub">{data.expiresAtLabel}</p>
+              <p className="ps-deploy-approval-user-question">이 요청서대로 AWS에 만들까요?</p>
+              {data.digestMismatch && (
+                <p className="ps-deploy-error-text">
+                  설계 화면에서 검토한 계획과 이 화면이 지금 다시 분석한 계획이 달라요 — 보이는 자원·게이트
+                  판정을 승인할 수 없어요. 설계 화면으로 돌아가 다시 확인해 주세요.
+                </p>
+              )}
+              {!data.digestMismatch && data.gate.verdict !== 'allow' && (
+                <p className="ps-deploy-error-text">
+                  게이트 판정이 "{GATE_VERDICT_LABEL[data.gate.verdict]}"이라 승인할 수 없어요 · {data.gate.message}
+                </p>
+              )}
+              <label className="ps-deploy-approval-checkbox">
+                <input type="checkbox" checked={feeConfirmed} onChange={onToggleFeeConfirmed} />
+                <span>예상 요금을 확인했어요</span>
+              </label>
+              <div className="ps-deploy-approval-actions">
+                <button
+                  type="button"
+                  className="ps-deploy-primary-button"
+                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted}
+                  onClick={onSubmit}
+                >
+                  {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}
+                </button>
+                <button
+                  type="button"
+                  className="ps-deploy-secondary-button"
+                  disabled={isSubmitting || isSubmitted || isHoldResumeBusy}
+                  onClick={onHold}
+                >
+                  보류
+                </button>
+                <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
+                  설계서 고치기
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="ps-deploy-approval-user-sub">보류했어요. 승인 전까지 기다릴게요.</p>
+              <div className="ps-deploy-approval-actions">
+                <button
+                  type="button"
+                  className="ps-deploy-primary-button"
+                  disabled={isHoldResumeBusy}
+                  onClick={onResumeReview}
+                >
+                  승인 검토 재개
+                </button>
+                <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
+                  설계서 고치기
+                </button>
+              </div>
+            </>
+          )}
           {submitError && <p className="ps-deploy-error-text">{submitError}</p>}
-          {isSubmitted && submitResult && (
-            <p className="ps-deploy-approval-user-sub">
-              승인을 완료했어요 · 게이트 판정 {GATE_VERDICT_LABEL[submitResult.verdict]}
-            </p>
+          {isSubmitted && submitVerdict && (
+            <>
+              <p className="ps-deploy-approval-user-sub">
+                승인을 완료했어요 · 게이트 판정 {GATE_VERDICT_LABEL[submitVerdict]}
+              </p>
+              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결 · 게이트 미실행</p>
+            </>
           )}
         </div>
       </div>
@@ -438,7 +483,7 @@ function ApprovalRequest({
           </div>
           <div className="ps-deploy-approval-check-item">
             <p className="ps-deploy-approval-check-label">사용자 승인</p>
-            <p className="ps-deploy-approval-check-value">{submitStatus === 'success' ? '✓' : '?'}</p>
+            <p className="ps-deploy-approval-check-value">{isSubmitted ? '✓' : '?'}</p>
           </div>
         </div>
         <div className="ps-deploy-approval-gate">
@@ -459,60 +504,109 @@ function ApprovalRequest({
 }
 
 export default function DeployPage({
-  planId = MOCK_PLAN_ID,
+  overviewData = MOCK_DEPLOY_OVERVIEW,
+  approvalData = MOCK_APPROVAL_REQUEST,
   onNavigate,
 }: {
-  planId?: string
+  overviewData?: DeployOverviewData
+  approvalData?: ApprovalRequestData
   onNavigate?: (step: StepKey) => void
 }) {
-  const deployment = useDeployment(planId)
+  const [subStep, setSubStep] = useState<DeploySubStep>('overview')
+
+  const [arn, setArn] = useState('')
+  const [awsStatus, setAwsStatus] = useState<AwsConnectionStatus>('idle')
+  const [awsError, setAwsError] = useState<string | null>(null)
+
+  const [feeConfirmed, setFeeConfirmed] = useState(false)
+  const [submitStatus, setSubmitStatus] = useState<ApprovalSubmitStatus>('idle')
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [submitVerdict, setSubmitVerdict] = useState<GateVerdict | null>(null)
+  const [isHoldResumeBusy, setIsHoldResumeBusy] = useState(false)
+
+  async function handleConnectAws() {
+    setAwsStatus('connecting')
+    setAwsError(null)
+    try {
+      await connectAwsRole(approvalData.planId, arn)
+      setAwsStatus('connected')
+    } catch (error) {
+      setAwsStatus('error')
+      setAwsError(error instanceof DeployActionError ? error.message : '연결에 실패했어요.')
+    }
+  }
+
+  async function handleApprovalAction(action: DeployApprovalAction) {
+    if (action === 'approve') {
+      setSubmitStatus('submitting')
+    } else {
+      setIsHoldResumeBusy(true)
+    }
+    setSubmitError(null)
+    try {
+      const result = await submitApproval(approvalData.planId, action, {
+        digest: approvalData.digest,
+        feeConfirmed,
+      })
+      if (action === 'approve') {
+        setSubmitVerdict(result.verdict)
+        setSubmitStatus('submitted')
+      } else if (action === 'hold') {
+        setSubmitStatus('held')
+      } else {
+        setSubmitStatus('idle')
+      }
+    } catch (error) {
+      setSubmitStatus('error')
+      setSubmitError(error instanceof DeployActionError ? error.message : '승인에 실패했어요.')
+    } finally {
+      if (action !== 'approve') setIsHoldResumeBusy(false)
+    }
+  }
+
+  const goToDesign = () => onNavigate?.('design')
 
   return (
     <AppLayout
       activeStep="deploy"
       completedSteps={['start', 'design']}
-      activeStepSubtitle={deployment.subStep === 'approval' ? '승인 대기' : undefined}
+      activeStepSubtitle={subStep === 'approval' ? '승인 대기' : undefined}
       onSelectStep={onNavigate}
     >
-      {deployment.subStep === 'overview' &&
-        (deployment.overview.data ? (
-          <DeployOverview
-            data={deployment.overview.data}
-            awsStatus={deployment.aws.status}
-            isAwsConnected={deployment.aws.isConnected}
-            onGoToAws={() => deployment.goTo('aws')}
-            onViewApproval={() => deployment.goTo('approval')}
-            onBackToDesign={() => onNavigate?.('design')}
-          />
-        ) : (
-          <p className="ps-deploy-header-note">
-            {deployment.overview.status === 'error' ? '배포 정보를 불러오지 못했어요.' : '불러오는 중…'}
-          </p>
-        ))}
-      {deployment.subStep === 'aws' && (
-        <AwsConnect
-          arn={deployment.aws.arn}
-          onArnChange={deployment.aws.setArn}
-          status={deployment.aws.status}
-          error={deployment.aws.error}
-          isConnected={deployment.aws.isConnected}
-          onAutoFill={() => deployment.aws.setArn(MOCK_IAM_ROLE_ARN)}
-          onConnect={deployment.aws.connect}
-          onBack={() => deployment.goTo('overview')}
-          onContinue={() => deployment.goTo('overview')}
+      {subStep === 'overview' && (
+        <DeployOverview
+          data={overviewData}
+          awsStatus={awsStatus}
+          onGoToAws={() => setSubStep('aws')}
+          onViewApproval={() => setSubStep('approval')}
+          onBackToDesign={goToDesign}
         />
       )}
-      {deployment.subStep === 'approval' && (
+      {subStep === 'aws' && (
+        <AwsConnect
+          arn={arn}
+          onArnChange={setArn}
+          status={awsStatus}
+          error={awsError}
+          onAutoFill={() => setArn(MOCK_IAM_ROLE_ARN)}
+          onConnect={handleConnectAws}
+          onBack={() => setSubStep('overview')}
+          onContinue={() => setSubStep('overview')}
+        />
+      )}
+      {subStep === 'approval' && (
         <ApprovalRequest
-          data={deployment.approvalRequest.data}
-          status={deployment.approvalRequest.status}
-          feeConfirmed={deployment.approval.feeConfirmed}
-          onToggleFeeConfirmed={deployment.approval.toggleFeeConfirmed}
-          submitStatus={deployment.approval.status}
-          submitError={deployment.approval.error}
-          submitResult={deployment.approval.result}
-          onSubmit={deployment.approval.submit}
-          onBackToDesign={() => onNavigate?.('design')}
+          data={approvalData}
+          feeConfirmed={feeConfirmed}
+          onToggleFeeConfirmed={() => setFeeConfirmed((value) => !value)}
+          submitStatus={submitStatus}
+          submitError={submitError}
+          submitVerdict={submitVerdict}
+          isHoldResumeBusy={isHoldResumeBusy}
+          onSubmit={() => handleApprovalAction('approve')}
+          onHold={() => handleApprovalAction('hold')}
+          onResumeReview={() => handleApprovalAction('resume')}
+          onBackToDesign={goToDesign}
         />
       )}
     </AppLayout>
