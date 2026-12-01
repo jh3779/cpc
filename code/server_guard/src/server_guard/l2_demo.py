@@ -16,7 +16,7 @@ from pathlib import Path
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .audit import AuditLog, FileAuditLog
+from .audit import FileAuditLog
 from .aws_session import ChangeNotConfirmed, region_az, require_change_confirmation, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
@@ -161,8 +161,10 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
 
         # 2. 통합 흐름: 판정(고정 제안) → 백업 → 복원 검사 → 승인 → 게이트 → 삭제 → 기록
         clock = RealClock()
-        audit = AuditLog(clock.now)
         run_tag = uuid.uuid4().hex[:8]                              # 요청 ID를 실행마다 다르게 — 의도 파일을 이어 써도 지난 실행의 승인과 겹치지 않는다
+        # 감사 기록은 처음부터 **즉시 저장되는 파일**(실행별 일지)에 남긴다 — 삭제 성공(`executed`)이 의도 확정보다 먼저 디스크에 있어야,
+        # 그 뒤 확인·결과 저장 중에 중단돼도 실제 삭제가 기록에서 빠지지 않는다(#161 자동 리뷰). 끝에 같은 내용을 l2_audit에도 쓴다.
+        audit = FileAuditLog(out / f"l2_audit_journal{result_suffix(region)}-{run_tag}.jsonl", clock.now)
         chan = ScriptedChannel(clock, {vid: (0, "approve", "owner")})
         item = Item(vid, "volume", "cleanup", "delete", "detached_volume_idle", (("state", "available"), ("tags.env", "test")), "rule")
         intents = DurableIntentLog(out / f"l2_cleanup_intents{result_suffix(region)}.json")   # 삭제 의도를 호출 전에 파일에 남긴다(D-067 ①, 리전별 한 파일)
