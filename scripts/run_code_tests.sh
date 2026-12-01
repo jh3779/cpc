@@ -120,11 +120,24 @@ DEP_CHANGED=0
 dep_base="$(main_base HEAD)" || dep_base=""
 if [ -n "$dep_base" ] && git diff --name-only "$dep_base" -- code/server_guard/pyproject.toml code/server_guard/uv.lock \
      code/server_guard/.python-version 'code/server_guard/requirements*.txt' | grep -q .; then DEP_CHANGED=1; fi
+# SDK 묶음(`uv sync --group sdk`)이 하나라도 깔린 환경은 그 묶음까지 넣어 대조한다 — 기본 묶음(dev)만 대조하면 SDK 쪽 간접 의존성이 낡아도 통과한다(#165 자동 리뷰 2차).
+UV_GROUPS=""
+SDK_INSTALLED="$("$PY" -c 'import re, sys, tomllib
+from importlib.metadata import PackageNotFoundError, version
+def has(n):
+    try:
+        version(n); return True
+    except PackageNotFoundError:
+        return False
+g = tomllib.load(open(sys.argv[1], "rb"))["dependency-groups"]["sdk"]
+print(1 if any(has(re.split(r"[\[=<>~!; ]", s, maxsplit=1)[0]) for s in g) else 0)' "$ROOT/code/server_guard/pyproject.toml" 2>/dev/null)"
+[ "$SDK_INSTALLED" = "1" ] && UV_GROUPS="--group sdk"
 if [ "$UV_ENV" = "1" ]; then
-  if ! (cd "$ROOT/code/server_guard" && VIRTUAL_ENV="" UV_PROJECT_ENVIRONMENT="$ENV_DIR" uv sync --locked --check --inexact -q); then
+  # shellcheck disable=SC2086
+  if ! (cd "$ROOT/code/server_guard" && VIRTUAL_ENV="" UV_PROJECT_ENVIRONMENT="$ENV_DIR" uv sync --locked --check --inexact $UV_GROUPS -q); then
     cat >&2 <<MSG
 [code-tests] ❌ 시험 환경($ENV_DIR)이 uv.lock과 다릅니다(또는 uv.lock이 pyproject.toml과 맞지 않습니다).
-  예전 패키지로 시험해 통과하지 않도록 먼저 맞춰 주세요:  cd code/server_guard && uv sync --locked
+  예전 패키지로 시험해 통과하지 않도록 먼저 맞춰 주세요:  cd code/server_guard && uv sync --locked ${UV_GROUPS}
 MSG
     exit 1
   fi
