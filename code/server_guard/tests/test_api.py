@@ -172,6 +172,14 @@ def test_deploy_connect_aws_accepts_a_well_formed_arn():
     assert res.status_code == 200 and res.json()["connected"] is True
 
 
+def test_deploy_connect_aws_rejects_an_arn_with_trailing_junk_after_a_newline():
+    res = client.post(
+        "/api/deploy/aws/connect",
+        json={"plan_id": "plan-deploy-02b", "role_arn": GOOD_ARN + "\njunk-after-newline"},
+    )
+    assert res.status_code == 400
+
+
 def test_deploy_approval_requires_aws_connection_first():
     res = client.post(
         "/api/deploy/approval/submit",

@@ -184,7 +184,7 @@ def health() -> dict[str, str]:
 # "스텁"이다(정리 화면과 같은 이유·같은 한계 — 상태는 프로세스 메모리에만 있다, 아래 주석 참고).
 # 승인은 Deploy의 feeConfirmed와 같은 원칙을 따른다: 체크박스는 화면에서만 막지 말고 서버도 다시 검사한다.
 
-IAM_ROLE_ARN_PATTERN = re.compile(r"^arn:aws:iam::\d{12}:role/.+")
+IAM_ROLE_ARN_PATTERN = re.compile(r"^arn:aws:iam::\d{12}:role/.+\Z")
 
 _deploy_state: dict[str, dict[str, Any]] = {}
 

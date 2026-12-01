@@ -9,7 +9,7 @@ import type { GateVerdict } from '../../types/deploy'
 
 export class DeployActionError extends Error {}
 
-const IAM_ROLE_ARN_PATTERN = /^arn:aws:iam::\d{12}:role\/.+/
+const IAM_ROLE_ARN_PATTERN = /^arn:aws:iam::\d{12}:role\/.+$/
 
 export async function connectAwsRole(planId: string, arn: string): Promise<{ connected: true }> {
   const trimmed = arn.trim()

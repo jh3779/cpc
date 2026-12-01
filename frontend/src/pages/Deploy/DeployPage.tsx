@@ -299,6 +299,7 @@ function ApprovalRequest({
   submitStatus,
   submitError,
   submitVerdict,
+  isHoldResumeBusy,
   onSubmit,
   onHold,
   onResumeReview,
@@ -310,6 +311,7 @@ function ApprovalRequest({
   submitStatus: ApprovalSubmitStatus
   submitError: string | null
   submitVerdict: GateVerdict | null
+  isHoldResumeBusy: boolean
   onSubmit: () => void
   onHold: () => void
   onResumeReview: () => void
@@ -417,7 +419,7 @@ function ApprovalRequest({
                 <button
                   type="button"
                   className="ps-deploy-secondary-button"
-                  disabled={isSubmitting || isSubmitted}
+                  disabled={isSubmitting || isSubmitted || isHoldResumeBusy}
                   onClick={onHold}
                 >
                   보류
@@ -431,7 +433,12 @@ function ApprovalRequest({
             <>
               <p className="ps-deploy-approval-user-sub">보류했어요. 승인 전까지 기다릴게요.</p>
               <div className="ps-deploy-approval-actions">
-                <button type="button" className="ps-deploy-primary-button" onClick={onResumeReview}>
+                <button
+                  type="button"
+                  className="ps-deploy-primary-button"
+                  disabled={isHoldResumeBusy}
+                  onClick={onResumeReview}
+                >
                   승인 검토 재개
                 </button>
                 <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
@@ -503,6 +510,7 @@ export default function DeployPage({
   const [submitStatus, setSubmitStatus] = useState<ApprovalSubmitStatus>('idle')
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitVerdict, setSubmitVerdict] = useState<GateVerdict | null>(null)
+  const [isHoldResumeBusy, setIsHoldResumeBusy] = useState(false)
 
   async function handleConnectAws() {
     setAwsStatus('connecting')
@@ -517,7 +525,11 @@ export default function DeployPage({
   }
 
   async function handleApprovalAction(action: DeployApprovalAction) {
-    setSubmitStatus(action === 'approve' ? 'submitting' : submitStatus)
+    if (action === 'approve') {
+      setSubmitStatus('submitting')
+    } else {
+      setIsHoldResumeBusy(true)
+    }
     setSubmitError(null)
     try {
       const result = await submitApproval(approvalData.planId, action, {
@@ -535,6 +547,8 @@ export default function DeployPage({
     } catch (error) {
       setSubmitStatus('error')
       setSubmitError(error instanceof DeployActionError ? error.message : '승인에 실패했어요.')
+    } finally {
+      if (action !== 'approve') setIsHoldResumeBusy(false)
     }
   }
 
@@ -576,6 +590,7 @@ export default function DeployPage({
           submitStatus={submitStatus}
           submitError={submitError}
           submitVerdict={submitVerdict}
+          isHoldResumeBusy={isHoldResumeBusy}
           onSubmit={() => handleApprovalAction('approve')}
           onHold={() => handleApprovalAction('hold')}
           onResumeReview={() => handleApprovalAction('resume')}
