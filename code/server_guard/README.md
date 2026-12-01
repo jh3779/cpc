@@ -21,6 +21,7 @@
 | `l2_start_policy_check.py` · `start_policy_cases.py` | **시작용 IAM 정책 검증(S0 B7)**: 사례표를 로컬 판정기(오프라인)와 실제 AWS 정책 시뮬레이터(읽기 전용, 합격 판정)로 대조. 정책은 `docs/02_technical-design/policies/IAM정책-시작용-v02.json` |
 | `backup.py` · `gate.py` | 백업 검증기와 **삭제 게이트**(7-2절 판정표, 승인 바인딩 포함) |
 | `executor.py` | 의도 기록·재조회·멱등 중지·스냅샷 중복 방지·재시작 복구(`resume`) |
+| `provider_profile.py` | 클라우드별 규칙 묶음(D-072): 역할을 쓰는 곳을 어디서 찾을지, 남은 로그 그룹의 이름 접두어. 기본 `AWS`, 게이트·탐지기는 묶음만 본다 |
 | `detectors.py` | 규칙 기준선(B0): 방치 인스턴스·잔존 자원 탐지, **근거 인용 검증**, 역순 정리 계획 |
 | `proposals.py` | 정리 요청→중지 제안(S02), 주입 문장을 데이터로만 취급(S09), 사람의 직접 삭제 사후 감지(S11), 공개 함수 URL 경고(S17) |
 | `interpreters.py` | 자유 응답 구조화(S05): 규칙 해석기·재생형 LLM 슬롯·채점기·정답 초안 12문장 |
@@ -58,7 +59,7 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패)
-PYTHONPATH=src python -m pytest                           # 기대: 2142 통과, 6 건너뜀(보안-1 시험 2건은 `langgraph`·`mcp`가 있어야 돌아 기본 환경에서는 2건 더 건너뜀), 1 예상 실패(xfail — 정리 평가 사례표 E08, D-067 ② 구현 전)(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1(인스턴스 프로파일 포함)·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회·③ 접속용 자원 L0·계약·정리(모의) 화면·시작용 IAM 템플릿 화면·①-A Node·serverless 규칙 개선·구조 불변 시험·삭제 거부(사용 중) 처리·정리 평가 사례표 포함, 2026-12-01(화) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 2147 통과, 6 건너뜀(보안-1 시험 2건은 `langgraph`·`mcp`가 있어야 돌아 기본 환경에서는 2건 더 건너뜀), 1 예상 실패(xfail — 정리 평가 사례표 E08, D-067 ② 구현 전)(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1(인스턴스 프로파일 포함)·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회·③ 접속용 자원 L0·계약·정리(모의) 화면·시작용 IAM 템플릿 화면·①-A Node·serverless 규칙 개선·구조 불변 시험·삭제 거부(사용 중) 처리·정리 평가 사례표 포함, 2026-12-01(화) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**

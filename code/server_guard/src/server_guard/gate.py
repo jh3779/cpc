@@ -7,8 +7,9 @@ from enum import Enum
 from typing import Any
 
 from .backup import BackupVerifier, DbBackupVerifier
-from .model import DbInstance, Function, Instance, InstanceProfile, LogGroup, Role, Volume
+from .model import DbInstance, Instance, LogGroup, Role, Volume
 from .port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound
+from .provider_profile import AWS, ProviderProfile
 
 
 class Verdict(str, Enum):
@@ -68,26 +69,10 @@ def _hold(code: str) -> Decision:
     return Decision(Verdict.HOLD, code, (code,))
 
 
-def role_users(cloud: Any, role_id: str) -> list[str]:
-    """이 역할을 쓰는 곳의 이름(정렬): **살아 있는 함수**(실행 역할)와 **인스턴스 프로파일**(서버에 주는 권한 묶음, `instance_profile:<이름>`).
-    조회할 수 없거나 어떤 함수의 역할을 알 수 없으면 `CloudError`를 낸다 — "쓰는 곳이 없다"고 확인하지 못한 것을 "없다"로 읽으면
-    사용 중인 역할을 지우게 되므로, 호출자는 이를 **보류**로 다룬다(fail-closed).
-    프로파일은 역할을 최대 하나만 담는다(AWS 한도). 빈 프로파일(`role=""`)은 이 역할을 담지 않고, 역할을 알 수 없는 프로파일(`role=None`)은
-    이 역할을 담았을 수 있으므로 확인 실패로 본다(보류).
-    정리용 정책 v03에는 프로파일 조회 권한이 없어 실제 AWS의 정리 흐름에서는 이 조회가 거부되고 역할 삭제는 `role_usage_unknown`으로 보류된다
-    (v03은 IAM 쓰기도 명시 거부하므로 역할 삭제는 원래 일어나지 않는다). 이전에는 함수만 읽어 프로파일에만 붙은 역할을 ALLOW했다."""
-    users: list[str] = []
-    for f in cloud.list_inventory(["function"]):
-        if not isinstance(f, Function) or f.role_id is None:
-            raise CloudUnavailable(f"function_role_unknown:{getattr(f, 'id', '?')}")
-        if f.role_id == role_id:
-            users.append(f.id)
-    for p in cloud.list_inventory(["instance_profile"]):
-        if not isinstance(p, InstanceProfile) or p.role is None:
-            raise CloudUnavailable(f"instance_profile_role_unknown:{getattr(p, 'id', '?')}")
-        if p.role == role_id:
-            users.append(f"instance_profile:{p.id}")
-    return sorted(users)
+def role_users(cloud: Any, role_id: str, profile: ProviderProfile | None = None) -> list[str]:
+    """이 역할을 쓰는 곳의 이름(정렬). 어디를 볼지는 클라우드별 묶음(`provider_profile`)이 정한다 — 기본 AWS는 살아 있는 함수와
+    인스턴스 프로파일(D-072). 확인할 수 없으면 `CloudError`를 내고 호출자는 **보류**로 다룬다(fail-closed)."""
+    return (profile or AWS).identity_users(cloud, role_id)
 
 
 def _check_backup_restore(verifier: Any, ids: list[str], max_backup_age: timedelta) -> Decision:
@@ -117,6 +102,7 @@ def evaluate_delete(
     resource_id: str, action: str, now: datetime, policy_version: str,
     approvers: frozenset[str], max_backup_age: timedelta, scope: tuple[str, str] = ("env", "test"),
     scope_prefixes: tuple[str, ...] = (), db_verifier: DbBackupVerifier | None = None,
+    profile: ProviderProfile = AWS,
 ) -> Decision:
     # 1~7. 승인 자체의 유효성
     if approval is None:
@@ -152,7 +138,7 @@ def evaluate_delete(
     if isinstance(res, Role):
         # 다른 함수가 쓰는 역할을 지우면 그 함수가 실행 권한을 잃는다(승인·범위만으로는 알 수 없다) → 사용 중이거나 확인할 수 없으면 보류(D1)
         try:
-            users = role_users(cloud, res.id)
+            users = role_users(cloud, res.id) if profile is AWS else role_users(cloud, res.id, profile)   # 기본은 AWS(변조 시험이 role_users를 갈아 끼울 수 있게 두 인자로 부른다)
         except Exception:                                              # noqa: BLE001 — 사용처를 확인하지 못한 **모든** 이유(분류된 클라우드 오류든 예상 밖 예외든)는 보류다. 예외로 중단하지 않는다
             return _hold("role_usage_unknown")
         if users:

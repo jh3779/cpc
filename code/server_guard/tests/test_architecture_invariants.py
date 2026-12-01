@@ -21,7 +21,7 @@ MODULES = sorted(p.stem for p in PKG.glob("*.py") if p.stem != "__init__")
 
 # 안전 핵심: 승인·게이트·백업·실행·모의 환경·감사. 이 모듈들은 아래 "바깥" 모듈을 알면 안 된다.
 CORE = {"model", "port", "clock", "audit", "backup", "gate", "detectors", "executor", "proposals", "reproposal",
-        "fake_cloud", "wrappers", "pipeline", "interpreters", "manifest",
+        "fake_cloud", "wrappers", "pipeline", "interpreters", "manifest", "provider_profile",
         "provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"}          # 생성 게이트도 안전 핵심(코드 협업 가이드)
 # 바깥: 측정 하네스·실험(LLM 구성·A2A·MCP·LangGraph·조건 비교)·UI·Discord·실제 AWS 스크립트
 OUTSIDE_PREFIXES = ("a2a_", "webapp", "boto3_", "l2_", "llm_arm")
