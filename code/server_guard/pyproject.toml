@@ -1,0 +1,32 @@
+# server_guard 의존성의 기준(D-074). 설치: `uv sync`(시험 도구 포함) · SDK 경로 시험까지: `uv sync --group sdk`.
+# `requirements.txt`·`requirements-sdk.txt`는 pip 사용자용으로 남기며, 두 파일의 고정 버전이 이 파일과 같은지
+# `tests/test_dependency_pins.py`가 확인한다(한쪽만 고치면 시험이 실패한다).
+[project]
+name = "server-guard"
+version = "0.0.0"
+description = "공유 시험 환경 정리·시작 승인 에이전트(모의·moto·실제 AWS 3층 시험). 패키지로 설치하지 않고 PYTHONPATH=src로 쓴다."
+requires-python = ">=3.11,<3.16"    # cfn-lint 1.60.1의 requires_python 범위(requirements.txt 주석 참고)
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "moto[ec2,logs,iam,ssm,cloudwatch,rbin,rds]==5.2.5",
+    "boto3==1.44.5",
+    "pytest==9.2.0",
+    "pytest-xdist==3.8.0",
+    "cfn-lint==1.60.1",
+]
+sdk = [
+    "a2a-sdk[sqlite]==1.3.0",
+    "mcp==2.3.0",
+    "langgraph==1.2.24",
+    "langgraph-checkpoint==4.3.2",
+    "langchain-core==1.8.5",
+    "SQLAlchemy==2.1.9",
+    "aiosqlite==0.22.1",
+    "greenlet==3.5.6",
+]
+
+[tool.uv]
+package = false              # 배포 패키지가 아니다 — 의존성만 맞추고 코드는 PYTHONPATH=src로 읽는다
+default-groups = ["dev"]

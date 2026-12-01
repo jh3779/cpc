@@ -10,7 +10,7 @@
 #                                                             시험은 체크아웃된 코드를 돌리므로, 올라가는 SHA가 HEAD가 아니거나 code/·scripts/·lefthook.yml에 저장하지 않은 변경이 있으면 시험하지 않고 멈춘다 — 자동 리뷰 #81)
 # 환경: SG_PYTHON=/경로/python   시험용 파이썬(없으면 .venv → python3.12 → python3.11 → python3 순서로 pytest·moto가 있는 것을 찾는다)
 #       SG_SKIP_TESTS=1          이번 push만 건너뛴다(권장하지 않음 — 건너뛰면 PR 본문에 이유를 적는다)
-# 준비(한 번): cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+# 준비(한 번): cd code/server_guard && uv sync   (uv가 없으면: python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt)
 set -u
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT" || exit 1
@@ -101,7 +101,8 @@ if [ -z "$PY" ]; then
   cat >&2 <<'MSG'
 [code-tests] ❌ 시험 도구(pytest·moto·boto3)가 있는 파이썬을 찾지 못했습니다.
   한 번만 준비하면 됩니다:
-    cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+    cd code/server_guard && uv sync
+  (uv가 없으면: cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt)
   (이 저장소 폴더 안의 .venv는 자동으로 찾습니다. 다른 곳에 있으면 SG_PYTHON=/경로/python 으로 알려 주세요.)
   지금 꼭 건너뛰어야 하면: SG_SKIP_TESTS=1 git push ...   (PR 본문에 이유를 적어 주세요)
 MSG
