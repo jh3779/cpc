@@ -24,12 +24,13 @@ CORE = {"model", "port", "clock", "audit", "backup", "gate", "detectors", "execu
         "fake_cloud", "wrappers", "pipeline", "interpreters", "manifest",
         "provision", "provision_recognition", "provision_plan", "provision_intent"}          # 생성 게이트도 안전 핵심(코드 협업 가이드)
 # 바깥: 측정 하네스·실험(LLM 구성·A2A·MCP·LangGraph·조건 비교)·UI·Discord·실제 AWS 스크립트
+OUTSIDE_PREFIXES = ("a2a_", "webapp", "boto3_", "l2_", "llm_arm")
 OUTSIDE = {"llm_arm", "llm_arm2", "runner", "separation", "mcp_server", "graph", "discord_channel", "dashboard",
            "webapp", "cleanup_demo", "ops_status", "demo", "l2_demo", "l2_run_all", "l2_idle", "l2_leftovers",
            "l2_policy_check", "l2_survey", "l2_start_check", "l2_start_policy_check", "start_policy_cases",
            "aws_session", "webapp_flow", "webapp_render",                                      # 실제 AWS 세션·UI 형제
            "boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db"} \
-          | {m for m in MODULES if m.startswith("a2a_")}              # 실제 AWS 어댑터(boto3_*)는 핵심이 아니라 바깥이다 — 핵심은 `CloudPort`로만 클라우드와 대화한다
+          | {m for m in MODULES if m.startswith(OUTSIDE_PREFIXES)}    # 접두어로 자동 포함: 새 형제 모듈(예: webapp_x)을 만들어도 목록에서 빠지지 않는다. 실제 AWS 어댑터(boto3_*)는 핵심이 아니라 바깥이다 — 핵심은 `CloudPort`로만 클라우드와 대화한다
 
 # 다른 모듈의 비공개 이름을 쓰는 예외. 값이 보호된 공유 표라서 이름을 바꾸지 않는다(변경하면 ①-B 검증기·고정된 평가 코드에 번진다).
 ALLOWED_PRIVATE_IMPORTS = {
