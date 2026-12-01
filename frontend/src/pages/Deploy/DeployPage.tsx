@@ -330,6 +330,9 @@ function ApprovalRequest({
               계획 ID {data.planId}
             </p>
             <p className="ps-deploy-approval-doc-code">확인 코드 {data.confirmationCode}</p>
+            <p className="ps-deploy-header-note">
+              화면 구성 시안 · 실제 승인·생성 엔드포인트는 아직 서버에 없어요(승인 눌러도 실제로 만들지 않음)
+            </p>
           </div>
           <div className="ps-deploy-approval-divider" />
 
