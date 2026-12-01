@@ -10,7 +10,7 @@
 #                                                             시험은 체크아웃된 코드를 돌리므로, 올라가는 SHA가 HEAD가 아니거나 code/·scripts/·lefthook.yml에 저장하지 않은 변경이 있으면 시험하지 않고 멈춘다 — 자동 리뷰 #81)
 # 환경: SG_PYTHON=/경로/python   시험용 파이썬(없으면 .venv → python3.12 → python3.11 → python3 순서로 pytest·moto가 있는 것을 찾는다)
 #       SG_SKIP_TESTS=1          이번 push만 건너뛴다(권장하지 않음 — 건너뛰면 PR 본문에 이유를 적는다)
-# 준비(한 번): cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+# 준비(한 번): cd code/server_guard && uv sync   (uv가 없으면: python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt)
 set -u
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT" || exit 1
@@ -101,9 +101,51 @@ if [ -z "$PY" ]; then
   cat >&2 <<'MSG'
 [code-tests] ❌ 시험 도구(pytest·moto·boto3)가 있는 파이썬을 찾지 못했습니다.
   한 번만 준비하면 됩니다:
-    cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+    cd code/server_guard && uv sync
+  (uv가 없으면: cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt)
   (이 저장소 폴더 안의 .venv는 자동으로 찾습니다. 다른 곳에 있으면 SG_PYTHON=/경로/python 으로 알려 주세요.)
   지금 꼭 건너뛰어야 하면: SG_SKIP_TESTS=1 git push ...   (PR 본문에 이유를 적어 주세요)
+MSG
+  exit 1
+fi
+
+# 시험 환경이 잠금과 같은지 확인한다(D-075, #165 자동 리뷰) — 예전 가상환경으로 시험해 통과하는 일을 막는다.
+#  · uv로 만든 환경이면(pyvenv.cfg의 `uv =` 줄) `uv sync --locked --check --inexact`로 잠금 전체(간접 의존성 포함)와 대조한다. 환경은 바꾸지 않는다.
+#  · 이 브랜치(작업 트리 포함)가 main 기준으로 의존성 파일을 바꿨으면 uv 환경에서만 시험한다 — pip 환경은 직접 의존성만 고정이라 새 잠금을 시험했다고 할 수 없다.
+#  · 직접 의존성의 고정 버전은 어느 환경이든 tests/test_dependency_pins.py가 시험 안에서 확인한다.
+ENV_DIR="$("$PY" -c 'import sys;print(sys.prefix)')"
+UV_ENV=0
+if [ -f "$ENV_DIR/pyvenv.cfg" ] && grep -q '^uv = ' "$ENV_DIR/pyvenv.cfg" && command -v uv >/dev/null 2>&1; then UV_ENV=1; fi
+DEP_CHANGED=0
+dep_base="$(main_base HEAD)" || dep_base=""
+if [ -n "$dep_base" ] && git diff --name-only "$dep_base" -- code/server_guard/pyproject.toml code/server_guard/uv.lock \
+     code/server_guard/.python-version 'code/server_guard/requirements*.txt' | grep -q .; then DEP_CHANGED=1; fi
+# SDK 묶음(`uv sync --group sdk`)이 하나라도 깔린 환경은 그 묶음까지 넣어 대조한다 — 기본 묶음(dev)만 대조하면 SDK 쪽 간접 의존성이 낡아도 통과한다(#165 자동 리뷰 2차).
+UV_GROUPS=""
+SDK_INSTALLED="$("$PY" -c 'import re, sys, tomllib
+from importlib.metadata import PackageNotFoundError, version
+def has(n):
+    try:
+        version(n); return True
+    except PackageNotFoundError:
+        return False
+g = tomllib.load(open(sys.argv[1], "rb"))["dependency-groups"]["sdk"]
+print(1 if any(has(re.split(r"[\[=<>~!; ]", s, maxsplit=1)[0]) for s in g) else 0)' "$ROOT/code/server_guard/pyproject.toml" 2>/dev/null)"
+[ "$SDK_INSTALLED" = "1" ] && UV_GROUPS="--group sdk"
+if [ "$UV_ENV" = "1" ]; then
+  # shellcheck disable=SC2086
+  if ! (cd "$ROOT/code/server_guard" && VIRTUAL_ENV="" UV_PROJECT_ENVIRONMENT="$ENV_DIR" uv sync --locked --check --inexact $UV_GROUPS -q); then
+    cat >&2 <<MSG
+[code-tests] ❌ 시험 환경($ENV_DIR)이 uv.lock과 다릅니다(또는 uv.lock이 pyproject.toml과 맞지 않습니다).
+  예전 패키지로 시험해 통과하지 않도록 먼저 맞춰 주세요:  cd code/server_guard && uv sync --locked ${UV_GROUPS}
+MSG
+    exit 1
+  fi
+elif [ "$DEP_CHANGED" = "1" ]; then
+  cat >&2 <<'MSG'
+[code-tests] ❌ 이 브랜치가 의존성 파일(pyproject.toml·uv.lock·.python-version·requirements*.txt)을 바꿨는데, 시험 환경이 uv로 만든 환경이 아니거나 uv가 없습니다.
+  바뀐 잠금 그대로 시험해야 하므로 uv 환경에서 돌려 주세요:  cd code/server_guard && uv sync --locked   (CI와 같은 uv 0.12.5 권장)
+  다른 곳의 uv 환경이면 SG_PYTHON=/경로/.venv/bin/python 으로 알려 주세요.
 MSG
   exit 1
 fi

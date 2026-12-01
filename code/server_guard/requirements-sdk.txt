@@ -1,3 +1,5 @@
+# pip 사용자용 사본이다. 의존성의 기준은 pyproject.toml(+ uv.lock)이고(D-075), 고정 버전이 같은지 tests/test_dependency_pins.py가 확인한다.
+# uv를 쓰면 이 파일 대신 `uv sync` --group sdk`를 쓴다.
 # server_guard SDK 경로 시험 환경(MCP·LangGraph·A2A) — 기본 환경에서 건너뛰던 시험 4개 파일이 실제로 실행된다.
 # 버전 출처: 2026-12-01(화) Python 3.14.7 가상환경에서 전체 시험 2106 통과·건너뜀 0(#147 머리 1fc03eb, 결정 기록 D-065 ④)을 측정한 환경의 버전을 옮겨 적었다.
 # 재현: 2026-12-01(화) 16:34 Python 3.14.7 **새 가상환경**에 이 파일만으로 설치해 `pip check` 이상 없음, 전체 시험 2106 통과·건너뜀 0 ✅(`main` `cd0756a` 기준). 다른 Python 버전은 확인하지 않았다 ⬜

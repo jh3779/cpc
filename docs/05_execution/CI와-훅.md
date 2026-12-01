@@ -70,7 +70,7 @@ lefthook run pre-commit   # 저장하지 않고 검사만 해 보기
 
 **한 번만 준비** (lefthook 설치는 위 2절, 시험용 파이썬은 아래)
 ```bash
-cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && cd ../..
+cd code/server_guard && uv sync && cd ../..   # 기준(D-075). uv가 없으면: python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 lefthook install        # 이미 했다면 생략
 ```
 - `code/server_guard/.venv`는 훅이 자동으로 찾습니다(추적하지 않는 폴더). 다른 곳에 만들었다면 `SG_PYTHON=/경로/python`으로 알려 주세요.

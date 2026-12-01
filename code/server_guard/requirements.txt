@@ -1,3 +1,5 @@
+# pip 사용자용 사본이다. 의존성의 기준은 pyproject.toml(+ uv.lock)이고(D-075), 고정 버전이 같은지 tests/test_dependency_pins.py가 확인한다.
+# uv를 쓰면 이 파일 대신 `uv sync``(시험 도구)를 쓴다.
 # server_guard 시험 환경 — 2026-11-25(수) 새 가상환경(Python 3.12)에서 설치 재현, 223 통과·4 건너뜀 ✅
 moto[ec2,logs,iam,ssm,cloudwatch,rbin,rds]==5.2.5
 boto3==1.44.5

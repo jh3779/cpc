@@ -239,3 +239,45 @@ def test_these_tests_survive_the_git_environment_a_pre_push_hook_exports(repo, f
     assert "시험 시작" in r.stdout, r.stdout + r.stderr
     assert (decoy / "config").read_text(encoding="utf-8") == before                                       # 설정이 바뀌지 않았다
     assert not any((decoy / "refs" / "heads").iterdir()) and not (decoy / "index").exists()                # 브랜치·인덱스가 생기지 않았다
+
+
+@pytest.fixture
+def uv_env(tmp_path_factory):
+    """uv로 만든 것처럼 보이는 가짜 가상환경(pyvenv.cfg에 `uv =` 줄)과, 받은 인자를 기록하는 가짜 `uv`. 실제 uv·네트워크는 쓰지 않는다."""
+    base = tmp_path_factory.mktemp("uvenv")
+    venv = base / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /x\nuv = 0.12.5\n", encoding="utf-8")
+    py = venv / "bin" / "python"
+    py.write_text("#!/bin/sh\ncase \"$1\" in\n  -c)\n    case \"$2\" in\n"
+                  "      *sys.prefix*) echo \"$(dirname \"$(dirname \"$0\")\")\" ;;\n"
+                  "      *dependency-groups*) echo \"${FAKE_SDK:-0}\" ;;\n    esac\n    exit 0 ;;\n"
+                  "  -m) echo '7 passed in 0.1s'; exit 0 ;;\nesac\nexit 0\n", encoding="utf-8")
+    uvbin = base / "bin"
+    uvbin.mkdir()
+    uv = uvbin / "uv"
+    uv.write_text("#!/bin/sh\necho \"$@\" >> \"$UV_LOG\"\nexit \"${FAKE_UV_EXIT:-0}\"\n", encoding="utf-8")
+    for f in (py, uv):
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    return {"python": str(py), "path": f"{uvbin}{os.pathsep}{os.environ.get('PATH', '')}", "log": base / "uv.log"}
+
+
+def _manual_run(repo, uv_env, sdk, uv_exit):
+    env = {**os.environ, "SG_PYTHON": uv_env["python"], "PATH": uv_env["path"], "UV_LOG": str(uv_env["log"]),
+           "FAKE_SDK": sdk, "FAKE_UV_EXIT": uv_exit}
+    env.pop("SG_SKIP_TESTS", None)
+    return run(["bash", "scripts/run_code_tests.sh"], repo, env)
+
+
+@pytest.mark.parametrize("sdk, group_flag", [("1", True), ("0", False)])
+def test_a_uv_environment_is_checked_against_the_lock_including_the_sdk_group_when_installed(repo, uv_env, sdk, group_flag):
+    """SDK 묶음이 깔린 uv 환경은 `--group sdk`까지 넣어 잠금과 대조한다 — 기본 묶음만 대조하면 SDK 쪽 간접 의존성이 낡아도 통과한다(#165 자동 리뷰 2차)."""
+    r = _manual_run(repo, uv_env, sdk, "0")
+    assert r.returncode == 0 and "7 passed" in r.stdout, r.stderr
+    args = uv_env["log"].read_text(encoding="utf-8")
+    assert "sync --locked --check --inexact" in args and ("--group sdk" in args) is group_flag
+
+
+def test_a_uv_environment_that_differs_from_the_lock_is_not_tested(repo, uv_env):
+    r = _manual_run(repo, uv_env, "1", "1")
+    assert r.returncode == 1 and "uv.lock과 다릅니다" in r.stderr and "passed" not in r.stdout
