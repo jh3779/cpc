@@ -66,3 +66,26 @@ export function prepareDesign(
     purpose,
   })
 }
+
+// 백엔드에 아직 없는 엔드포인트: /api/deploy/aws/connect, /api/deploy/approval/submit.
+// 백엔드에 추가되면 이 두 함수의 경로·모양은 그대로 맞는다(설계 당시 함께 정한 요청/응답 모양).
+
+export type AwsConnectResponse = { connected: boolean }
+
+export function connectAwsRole(planId: string, roleArn: string): Promise<AwsConnectResponse> {
+  return apiPost<AwsConnectResponse>('/api/deploy/aws/connect', { plan_id: planId, role_arn: roleArn })
+}
+
+export type ApprovalSubmitResponse = {
+  verdict: 'ALLOW' | 'HOLD' | 'DENY'
+  status: string
+  created: string[]
+  error: string | null
+}
+
+export function submitDeployApproval(planId: string, feeConfirmed: boolean): Promise<ApprovalSubmitResponse> {
+  return apiPost<ApprovalSubmitResponse>('/api/deploy/approval/submit', {
+    plan_id: planId,
+    fee_confirmed: feeConfirmed,
+  })
+}

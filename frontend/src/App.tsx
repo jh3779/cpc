@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import ProjectStartPage from './pages/ProjectStart/ProjectStartPage'
 import DesignPageContainer from './pages/Design/DesignPageContainer'
-import DeployPage from './pages/Deploy/DeployPage'
+import DeployPageContainer from './pages/Deploy/DeployPageContainer'
 import type { StepKey } from './components/Sidebar/Sidebar'
 
 const IMPLEMENTED_STEPS: StepKey[] = ['start', 'design', 'deploy']
@@ -14,7 +14,7 @@ function App() {
   }
 
   if (page === 'design') return <DesignPageContainer onNavigate={handleNavigate} />
-  if (page === 'deploy') return <DeployPage onNavigate={handleNavigate} />
+  if (page === 'deploy') return <DeployPageContainer onNavigate={handleNavigate} />
   return <ProjectStartPage onNavigate={handleNavigate} />
 }
 
