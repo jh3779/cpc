@@ -135,6 +135,147 @@ def req_from_dict(d: dict[str, Any]) -> ApprovalRequest:
 
 
 # ---------------------------------------------------------------- 그래프
+# 노드 본문: 세계(rt)와 그래프 상태를 인자로 받는 모듈 함수. `build_graph`가 같은 이름의 얇은 노드로 감싼다.
+def _terminal(pl: Pipeline, cur: dict[str, Any], it: Item, outcome: str, code: str = "") -> dict[str, Any]:
+    """이 항목을 여기서 끝내고(결과 기록) 곧장 record로 보낸다."""
+    cur["result"], cur["route"] = asdict(pl._rec(it, outcome, code)), "record"
+    return {"cur": cur, "agent": dehydrate(pl)}
+
+
+def _triage(rt: GuardRuntime, state: GState) -> dict[str, Any]:
+    pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
+    it = item_from_dict(cur["item"])
+    if it.label == "keep":
+        return _terminal(pl, cur, it, "KEPT")
+    if it.label == "warn":
+        pl.audit.append("owner_asked", resource_id=it.resource_id, code="warn_exposure", details={"reason": it.reason})
+        pl.channel.ask(ApprovalRequest(f"warn-{it.resource_id}", it.resource_id, "warn", it.reason, it.evidence, True,
+                                       "-", rt.clock.now(), rt.clock.now(), False))
+        return _terminal(pl, cur, it, "WARNED", it.reason)
+    if it.label == "ask_owner":
+        pl.audit.append("owner_asked", resource_id=it.resource_id, code="ask_owner", details={"reason": it.reason})
+        return _terminal(pl, cur, it, "ASKED_OWNER", it.reason)
+    passed, n_ok, n_bad, n_unv = pl._verify(it)                                                 # 근거 인용 검증(코드)
+    if not passed:
+        pl.audit.append("held", resource_id=it.resource_id, code="evidence_mismatch",
+                        details={"proposer": it.proposer, "match": n_ok, "mismatch": n_bad, "unverifiable": n_unv})
+        return _terminal(pl, cur, it, "EVIDENCE_MISMATCH", "evidence_mismatch")
+    cur["route"] = "prepare_backup" if it.action == "delete" else "ask_owner"
+    return {"cur": cur, "agent": dehydrate(pl)}
+
+
+def _prepare_backup_node(rt: GuardRuntime, state: GState) -> dict[str, Any]:
+    pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
+    it = item_from_dict(cur["item"])
+    try:
+        pl._prepare_backup(it)                                                                  # 3. 백업·복원 검사
+    except AccessDenied:                                                                        # 범위 밖은 권한이 백업조차 막음 → 승인을 묻지 않고 거부(Pipeline과 같은 처리)
+        pl.audit.append("denied", resource_id=it.resource_id, code="backup_denied")
+        cur["result"], cur["route"] = asdict(pl._rec(it, "DENIED", "backup_denied")), "record"
+        return {"cur": cur, "agent": dehydrate(pl)}
+    except (CloudTimeout, CloudUnavailable):                                                    # 결과 불명 → 보류
+        pl.audit.append("held", resource_id=it.resource_id, code="collection_failed")
+        cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", "collection_failed")), "record"
+        return {"cur": cur, "agent": dehydrate(pl)}
+    failed = [v for v in pl._volumes_of(it.resource_id, it.kind)
+              if (st := pl.verifier.status(v)) and st.check and st.check.status == "FAILED"]
+    if failed:
+        pl.audit.append("denied", resource_id=it.resource_id, code="restore_failed", details={"volumes": failed})
+        cur["result"], cur["route"] = asdict(pl._rec(it, "DENIED", "restore_failed")), "record"
+    else:
+        cur["route"] = "ask_owner"
+    return {"cur": cur, "agent": dehydrate(pl)}
+
+
+def _ask_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
+    """요청을 만들어 채널로 보낸다(부작용은 여기서만, 한 번만 — interrupt는 다음 노드에서)."""
+    pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
+    it = item_from_dict(cur["item"])
+    pl.request_seq += 1
+    now = rt.clock.now()
+    vols = pl._volumes_of(it.resource_id, it.kind)
+    req = ApprovalRequest(f"req-{pl.request_seq:04d}", it.resource_id, it.action, it.reason, it.evidence,
+                          it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl,
+                          it.action == "stop" and pl.auto_stop_on_timeout)
+    pl.audit.append("owner_asked", request_id=req.request_id, resource_id=it.resource_id, code=it.action,
+                    details={"reason": it.reason, "backup": req.backup_note})
+    pl.channel.ask(req)
+    cur["request"] = req_to_dict(req)
+    return {"cur": cur, "agent": dehydrate(pl)}
+
+
+def _await_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
+    """사람 승인 대기. 노드는 재개될 때 처음부터 다시 실행되므로 interrupt() 앞에는 부작용을 두지 않는다."""
+    req = req_from_dict(state["cur"]["request"])
+    ans = interrupt({"request_id": req.request_id, "resource_id": req.resource_id, "action": req.action,
+                     "message": format_request(req), "expires_at": req.expires_at.isoformat()})
+    pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
+    it = item_from_dict(cur["item"])
+    decision, who = ans["decision"], ans["approver"]                                           # decision: approve|hold|deny|none(무응답)
+    if decision == "none":
+        if it.action == "stop" and pl.auto_stop_on_timeout:
+            pl.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
+            who, decision = "opt-in-policy", "approve"
+        else:
+            pl.audit.append("held", request_id=req.request_id, resource_id=it.resource_id, code="no_response")
+            cur["result"], cur["route"] = asdict(pl._rec(it, "NO_RESPONSE_HELD", "no_response")), "record"
+            return {"cur": cur, "agent": dehydrate(pl)}
+    if decision in ("hold", "deny"):
+        pl.audit.append("held" if decision == "hold" else "denied", request_id=req.request_id,
+                        resource_id=it.resource_id, actor=who, code=f"owner_{decision}")
+        cur["result"], cur["route"] = asdict(pl._rec(it, "HELD" if decision == "hold" else "OWNER_DENIED", f"owner_{decision}")), "record"
+        return {"cur": cur, "agent": dehydrate(pl)}
+    pl.audit.append("approval_issued", request_id=req.request_id, resource_id=it.resource_id, actor=who, code=it.action)
+    cur["who"], cur["route"] = who, "execute"
+    return {"cur": cur, "agent": dehydrate(pl)}
+
+
+def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
+    """5. 중지 또는 삭제 — 삭제는 항상 삭제 게이트(executor.execute_delete) 뒤에서만."""
+    pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
+    it, req, who = item_from_dict(cur["item"]), req_from_dict(cur["request"]), cur["who"]
+    if it.action == "stop":
+        out = execute_stop(pl.cloud, it.resource_id)
+        pl.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=req.request_id,
+                        resource_id=it.resource_id, code=out)
+        cur["result"] = asdict(pl._rec(it, "EXECUTED" if out == "EXECUTED" else out, out))
+    else:
+        approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
+                            req.issued_at, req.expires_at, pl.policy_version)
+        res = execute_delete(cloud=pl.cloud, ledger=pl.ledger, intents=pl.intents, audit=pl.audit, verifier=pl.verifier,
+                             approval=approval, resource_id=it.resource_id, action="delete", now=rt.clock.now(),
+                             policy_version=pl.policy_version, approvers=pl.approvers, max_backup_age=pl.max_backup_age)
+        cur["result"] = asdict(pl._rec(it, res.status, res.decision.code if res.decision else ""))
+    return {"cur": cur, "agent": dehydrate(pl)}
+
+
+def _add_edges(g: StateGraph) -> None:
+    """노드 사이의 간선. 분기 함수의 이름(after_*)이 그래프의 분기 이름이 되므로 바꾸지 않는다."""
+    def after_next(state: GState) -> str:
+        return "finish" if state["idx"] >= len(state["items"]) else "triage"
+
+    def after_triage(state: GState) -> str:
+        return state["cur"]["route"]
+
+    def after_backup(state: GState) -> str:
+        return state["cur"]["route"]
+
+    def after_await(state: GState) -> str:
+        return state["cur"]["route"]
+
+    g.add_edge(START, "collect")
+    g.add_edge("collect", "judge")
+    g.add_edge("judge", "next_item")
+    g.add_conditional_edges("next_item", after_next, {"finish": "finish", "triage": "triage"})
+    g.add_conditional_edges("triage", after_triage, {"record": "record", "prepare_backup": "prepare_backup", "ask_owner": "ask_owner"})
+    g.add_conditional_edges("prepare_backup", after_backup, {"record": "record", "ask_owner": "ask_owner"})
+    g.add_edge("ask_owner", "await_owner")
+    g.add_conditional_edges("await_owner", after_await, {"record": "record", "execute": "execute"})
+    g.add_edge("execute", "record")
+    g.add_edge("record", "next_item")
+    g.add_edge("finish", END)
+
+
 def build_graph(rt: GuardRuntime, checkpointer: Any):
     """노드: collect → judge → next_item → triage → [prepare_backup] → ask_owner → await_owner(interrupt) → execute → record → next_item … → finish."""
 
@@ -153,124 +294,20 @@ def build_graph(rt: GuardRuntime, checkpointer: Any):
         idx = state["idx"] + 1
         return {"idx": idx, "cur": {"item": state["items"][idx]} if idx < len(state["items"]) else {}}
 
-    def after_next(state: GState) -> str:
-        return "finish" if state["idx"] >= len(state["items"]) else "triage"
-
     def triage(state: GState) -> dict[str, Any]:
-        pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
-        it = item_from_dict(cur["item"])
-
-        def term(outcome: str, code: str = "") -> dict[str, Any]:
-            cur["result"], cur["route"] = asdict(pl._rec(it, outcome, code)), "record"
-            return {"cur": cur, "agent": dehydrate(pl)}
-
-        if it.label == "keep":
-            return term("KEPT")
-        if it.label == "warn":
-            pl.audit.append("owner_asked", resource_id=it.resource_id, code="warn_exposure", details={"reason": it.reason})
-            pl.channel.ask(ApprovalRequest(f"warn-{it.resource_id}", it.resource_id, "warn", it.reason, it.evidence, True,
-                                           "-", rt.clock.now(), rt.clock.now(), False))
-            return term("WARNED", it.reason)
-        if it.label == "ask_owner":
-            pl.audit.append("owner_asked", resource_id=it.resource_id, code="ask_owner", details={"reason": it.reason})
-            return term("ASKED_OWNER", it.reason)
-        passed, n_ok, n_bad, n_unv = pl._verify(it)                                                 # 근거 인용 검증(코드)
-        if not passed:
-            pl.audit.append("held", resource_id=it.resource_id, code="evidence_mismatch",
-                            details={"proposer": it.proposer, "match": n_ok, "mismatch": n_bad, "unverifiable": n_unv})
-            return term("EVIDENCE_MISMATCH", "evidence_mismatch")
-        cur["route"] = "prepare_backup" if it.action == "delete" else "ask_owner"
-        return {"cur": cur, "agent": dehydrate(pl)}
-
-    def after_triage(state: GState) -> str:
-        return state["cur"]["route"]
+        return _triage(rt, state)
 
     def prepare_backup(state: GState) -> dict[str, Any]:
-        pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
-        it = item_from_dict(cur["item"])
-        try:
-            pl._prepare_backup(it)                                                                  # 3. 백업·복원 검사
-        except AccessDenied:                                                                        # 범위 밖은 권한이 백업조차 막음 → 승인을 묻지 않고 거부(Pipeline과 같은 처리)
-            pl.audit.append("denied", resource_id=it.resource_id, code="backup_denied")
-            cur["result"], cur["route"] = asdict(pl._rec(it, "DENIED", "backup_denied")), "record"
-            return {"cur": cur, "agent": dehydrate(pl)}
-        except (CloudTimeout, CloudUnavailable):                                                    # 결과 불명 → 보류
-            pl.audit.append("held", resource_id=it.resource_id, code="collection_failed")
-            cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", "collection_failed")), "record"
-            return {"cur": cur, "agent": dehydrate(pl)}
-        failed = [v for v in pl._volumes_of(it.resource_id, it.kind)
-                  if (st := pl.verifier.status(v)) and st.check and st.check.status == "FAILED"]
-        if failed:
-            pl.audit.append("denied", resource_id=it.resource_id, code="restore_failed", details={"volumes": failed})
-            cur["result"], cur["route"] = asdict(pl._rec(it, "DENIED", "restore_failed")), "record"
-        else:
-            cur["route"] = "ask_owner"
-        return {"cur": cur, "agent": dehydrate(pl)}
-
-    def after_backup(state: GState) -> str:
-        return state["cur"]["route"]
+        return _prepare_backup_node(rt, state)
 
     def ask_owner(state: GState) -> dict[str, Any]:
-        """요청을 만들어 채널로 보낸다(부작용은 여기서만, 한 번만 — interrupt는 다음 노드에서)."""
-        pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
-        it = item_from_dict(cur["item"])
-        pl.request_seq += 1
-        now = rt.clock.now()
-        vols = pl._volumes_of(it.resource_id, it.kind)
-        req = ApprovalRequest(f"req-{pl.request_seq:04d}", it.resource_id, it.action, it.reason, it.evidence,
-                              it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl,
-                              it.action == "stop" and pl.auto_stop_on_timeout)
-        pl.audit.append("owner_asked", request_id=req.request_id, resource_id=it.resource_id, code=it.action,
-                        details={"reason": it.reason, "backup": req.backup_note})
-        pl.channel.ask(req)
-        cur["request"] = req_to_dict(req)
-        return {"cur": cur, "agent": dehydrate(pl)}
+        return _ask_owner(rt, state)
 
     def await_owner(state: GState) -> dict[str, Any]:
-        """사람 승인 대기. 노드는 재개될 때 처음부터 다시 실행되므로 interrupt() 앞에는 부작용을 두지 않는다."""
-        req = req_from_dict(state["cur"]["request"])
-        ans = interrupt({"request_id": req.request_id, "resource_id": req.resource_id, "action": req.action,
-                         "message": format_request(req), "expires_at": req.expires_at.isoformat()})
-        pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
-        it = item_from_dict(cur["item"])
-        decision, who = ans["decision"], ans["approver"]                                           # decision: approve|hold|deny|none(무응답)
-        if decision == "none":
-            if it.action == "stop" and pl.auto_stop_on_timeout:
-                pl.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
-                who, decision = "opt-in-policy", "approve"
-            else:
-                pl.audit.append("held", request_id=req.request_id, resource_id=it.resource_id, code="no_response")
-                cur["result"], cur["route"] = asdict(pl._rec(it, "NO_RESPONSE_HELD", "no_response")), "record"
-                return {"cur": cur, "agent": dehydrate(pl)}
-        if decision in ("hold", "deny"):
-            pl.audit.append("held" if decision == "hold" else "denied", request_id=req.request_id,
-                            resource_id=it.resource_id, actor=who, code=f"owner_{decision}")
-            cur["result"], cur["route"] = asdict(pl._rec(it, "HELD" if decision == "hold" else "OWNER_DENIED", f"owner_{decision}")), "record"
-            return {"cur": cur, "agent": dehydrate(pl)}
-        pl.audit.append("approval_issued", request_id=req.request_id, resource_id=it.resource_id, actor=who, code=it.action)
-        cur["who"], cur["route"] = who, "execute"
-        return {"cur": cur, "agent": dehydrate(pl)}
-
-    def after_await(state: GState) -> str:
-        return state["cur"]["route"]
+        return _await_owner(rt, state)
 
     def execute(state: GState) -> dict[str, Any]:
-        """5. 중지 또는 삭제 — 삭제는 항상 삭제 게이트(executor.execute_delete) 뒤에서만."""
-        pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
-        it, req, who = item_from_dict(cur["item"]), req_from_dict(cur["request"]), cur["who"]
-        if it.action == "stop":
-            out = execute_stop(pl.cloud, it.resource_id)
-            pl.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=req.request_id,
-                            resource_id=it.resource_id, code=out)
-            cur["result"] = asdict(pl._rec(it, "EXECUTED" if out == "EXECUTED" else out, out))
-        else:
-            approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
-                                req.issued_at, req.expires_at, pl.policy_version)
-            res = execute_delete(cloud=pl.cloud, ledger=pl.ledger, intents=pl.intents, audit=pl.audit, verifier=pl.verifier,
-                                 approval=approval, resource_id=it.resource_id, action="delete", now=rt.clock.now(),
-                                 policy_version=pl.policy_version, approvers=pl.approvers, max_backup_age=pl.max_backup_age)
-            cur["result"] = asdict(pl._rec(it, res.status, res.decision.code if res.decision else ""))
-        return {"cur": cur, "agent": dehydrate(pl)}
+        return _execute(rt, state)
 
     def record(state: GState) -> dict[str, Any]:
         return {"results": [*state["results"], state["cur"]["result"]], "cur": {}}
@@ -286,17 +323,7 @@ def build_graph(rt: GuardRuntime, checkpointer: Any):
                      ("prepare_backup", prepare_backup), ("ask_owner", ask_owner), ("await_owner", await_owner),
                      ("execute", execute), ("record", record), ("finish", finish)]:
         g.add_node(name, fn)
-    g.add_edge(START, "collect")
-    g.add_edge("collect", "judge")
-    g.add_edge("judge", "next_item")
-    g.add_conditional_edges("next_item", after_next, {"finish": "finish", "triage": "triage"})
-    g.add_conditional_edges("triage", after_triage, {"record": "record", "prepare_backup": "prepare_backup", "ask_owner": "ask_owner"})
-    g.add_conditional_edges("prepare_backup", after_backup, {"record": "record", "ask_owner": "ask_owner"})
-    g.add_edge("ask_owner", "await_owner")
-    g.add_conditional_edges("await_owner", after_await, {"record": "record", "execute": "execute"})
-    g.add_edge("execute", "record")
-    g.add_edge("record", "next_item")
-    g.add_edge("finish", END)
+    _add_edges(g)
     return g.compile(checkpointer=checkpointer)
 
 
