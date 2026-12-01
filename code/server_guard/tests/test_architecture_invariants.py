@@ -22,7 +22,7 @@ MODULES = sorted(p.stem for p in PKG.glob("*.py") if p.stem != "__init__")
 # 안전 핵심: 승인·게이트·백업·실행·모의 환경·감사. 이 모듈들은 아래 "바깥" 모듈을 알면 안 된다.
 CORE = {"model", "port", "clock", "audit", "backup", "gate", "detectors", "executor", "proposals", "reproposal",
         "fake_cloud", "wrappers", "pipeline", "interpreters", "manifest",
-        "provision", "provision_recognition", "provision_plan", "provision_intent"}          # 생성 게이트도 안전 핵심(코드 협업 가이드)
+        "provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"}          # 생성 게이트도 안전 핵심(코드 협업 가이드)
 # 바깥: 측정 하네스·실험(LLM 구성·A2A·MCP·LangGraph·조건 비교)·UI·Discord·실제 AWS 스크립트
 OUTSIDE_PREFIXES = ("a2a_", "webapp", "boto3_", "l2_", "llm_arm")
 OUTSIDE = {"llm_arm", "llm_arm2", "runner", "separation", "mcp_server", "graph", "discord_channel", "dashboard",
@@ -41,7 +41,7 @@ ALLOWED_PRIVATE_IMPORTS = {
 
 # 한 모듈을 **크기 때문에 나눈** 형제 모듈은 서로의 비공개 이름을 공유해도 된다(같은 모듈의 부분이다). 가족 밖으로 새는 것만 막는다.
 SPLIT_FAMILIES = (
-    {"provision", "provision_recognition", "provision_plan", "provision_intent"},
+    {"provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"},
     {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db"},
     {"webapp", "webapp_flow", "webapp_render"},
 )
@@ -188,6 +188,6 @@ def test_an_outside_module_may_import_a_core_module_and_core_may_import_core():
 
 
 def test_provision_family_and_boto3_family_are_classified():
-    assert {"provision", "provision_recognition", "provision_plan", "provision_intent"} <= CORE        # 생성 게이트는 안전 핵심(코드 협업 가이드)
+    assert {"provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"} <= CORE        # 생성 게이트는 안전 핵심(코드 협업 가이드)
     assert {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db", "aws_session",
             "webapp_flow", "webapp_render"} <= OUTSIDE
