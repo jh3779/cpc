@@ -11,7 +11,7 @@ import stat
 
 from .analyzer_rules import (
     ProjectProfile, MAX_FILES, MAX_FILE_BYTES,
-    _IGNORED_DIR_NAMES, _is_secret_file,
+    IGNORED_DIR_NAMES, is_secret_file,
 )
 
 
@@ -27,7 +27,7 @@ ALLOWED_FIELDS = (
 )
 
 
-def _select_unknown_fields(
+def select_unknown_fields(
     rule_profile: ProjectProfile
 ) -> list[str]:
     """규칙 분석 결과 중 unknown인 필드를 선정한다."""
@@ -36,7 +36,7 @@ def _select_unknown_fields(
 
     for field_name in ALLOWED_FIELDS:
 
-        value = _field_value(rule_profile, field_name)
+        value = field_value(rule_profile, field_name)
 
         if value == "unknown":
             unknown_fields.append(field_name)
@@ -69,13 +69,13 @@ def _file_priority(entry: Path, target_fields: tuple[str, ...] | list[str] = ())
     return 4
 
 
-class _UnsafeFile(Exception):
+class UnsafeFile(Exception):
     """Only controlled reason codes, never raw file content or OS messages."""
 
 
 def _reason(error: Exception) -> str:
     """Expose only controlled reason codes or the exception type."""
-    return str(error) if isinstance(error, _UnsafeFile) else type(error).__name__
+    return str(error) if isinstance(error, UnsafeFile) else type(error).__name__
 
 
 def _is_link(info: os.stat_result) -> bool:
@@ -92,16 +92,16 @@ def _checked_stat(entry: Path, root: Path) -> os.stat_result:
     current = root
     info = root.lstat()
     if _is_link(info) or not stat.S_ISDIR(info.st_mode):
-        raise _UnsafeFile("unsafe_root")
+        raise UnsafeFile("unsafe_root")
     for part in relative.parts:
         current = current / part
-        if _is_secret_file(part.lower()):
-            raise _UnsafeFile("secret_file")
+        if is_secret_file(part.lower()):
+            raise UnsafeFile("secret_file")
         info = current.lstat()
         if _is_link(info):
-            raise _UnsafeFile("link_or_reparse_point")
+            raise UnsafeFile("link_or_reparse_point")
     if not entry.resolve(strict=True).is_relative_to(root):
-        raise _UnsafeFile("outside_root")
+        raise UnsafeFile("outside_root")
     return info
 
 
@@ -110,15 +110,15 @@ def _snapshot(info: os.stat_result) -> tuple[int, ...]:
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _read_safe_bytes(entry: Path, root: Path) -> bytes:
+def read_safe_bytes(entry: Path, root: Path) -> bytes:
     """Best-effort local read, bounded even if a file grows after stat()."""
     before = _checked_stat(entry, root)
     if not stat.S_ISREG(before.st_mode):
-        raise _UnsafeFile("not_regular_file")
+        raise UnsafeFile("not_regular_file")
     if before.st_nlink != 1:
-        raise _UnsafeFile("hardlink")
+        raise UnsafeFile("hardlink")
     if before.st_size > MAX_FILE_BYTES:
-        raise _UnsafeFile("file_too_large")
+        raise UnsafeFile("file_too_large")
     # O_NOFOLLOW/O_NONBLOCK where available; compare the opened descriptor
     # before reading. This does not make arbitrary hostile concurrent edits safe.
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -126,16 +126,16 @@ def _read_safe_bytes(entry: Path, root: Path) -> bytes:
     try:
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode) or _snapshot(opened) != _snapshot(before):
-            raise _UnsafeFile("file_changed")
+            raise UnsafeFile("file_changed")
         if _snapshot(_checked_stat(entry, root)) != _snapshot(opened):
-            raise _UnsafeFile("file_changed")
+            raise UnsafeFile("file_changed")
         # Unbuffered read: Python does not prefetch beyond the requested limit.
         with os.fdopen(fd, "rb", buffering=0, closefd=False) as f:
             content = f.read(MAX_FILE_BYTES)
         after = os.fstat(fd)
         if (len(content) != opened.st_size or _snapshot(after) != _snapshot(opened)
                 or _snapshot(_checked_stat(entry, root)) != _snapshot(opened)):
-            raise _UnsafeFile("file_changed")
+            raise UnsafeFile("file_changed")
         return content
     finally:
         os.close(fd)
@@ -146,7 +146,7 @@ def _resolve_project_root(project_dir: str | Path) -> Path:
     root = Path(project_dir)
     info = root.lstat()
     if _is_link(info) or not stat.S_ISDIR(info.st_mode):
-        raise _UnsafeFile("invalid_root")
+        raise UnsafeFile("invalid_root")
     return root.resolve(strict=True)
 
 
@@ -165,7 +165,7 @@ def _discover_candidates(root: Path, skip: Callable[[str, str], None]) -> list[P
         scanned_dirs += 1
         try:
             if not stat.S_ISDIR(_checked_stat(current, root).st_mode):
-                raise _UnsafeFile("not_directory")
+                raise UnsafeFile("not_directory")
             entries = []
             overflow = False
             with os.scandir(current) as iterator:
@@ -179,7 +179,7 @@ def _discover_candidates(root: Path, skip: Callable[[str, str], None]) -> list[P
                 # Discard the incomplete directory batch, not a random prefix.
                 skip(current_rel, "entry_scan_limit")
                 break
-        except (OSError, RuntimeError, _UnsafeFile) as error:
+        except (OSError, RuntimeError, UnsafeFile) as error:
             skip(current_rel, _reason(error))
             continue
         for entry in sorted(entries, key=lambda p: (p.name.lower(), p.name)):
@@ -190,12 +190,12 @@ def _discover_candidates(root: Path, skip: Callable[[str, str], None]) -> list[P
                     # Count excluded non-directory entries, not just accepted files.
                     discovered_files += 1
                 if _is_link(info):
-                    raise _UnsafeFile("link_or_reparse_point")
-                if _is_secret_file(entry.name.lower()):
-                    raise _UnsafeFile("secret_file")
+                    raise UnsafeFile("link_or_reparse_point")
+                if is_secret_file(entry.name.lower()):
+                    raise UnsafeFile("secret_file")
                 info = _checked_stat(entry, root)
                 if stat.S_ISDIR(info.st_mode):
-                    if entry.name.lower() in _IGNORED_DIR_NAMES:
+                    if entry.name.lower() in IGNORED_DIR_NAMES:
                         skip(path_string, "ignored_directory")
                     else:
                         directories.append(entry)
@@ -208,7 +208,7 @@ def _discover_candidates(root: Path, skip: Callable[[str, str], None]) -> list[P
                     skip(path_string, "unsupported_file_type")
                 else:
                     files.append(entry)
-            except (OSError, RuntimeError, _UnsafeFile) as error:
+            except (OSError, RuntimeError, UnsafeFile) as error:
                 skip(path_string, _reason(error))
             if discovered_files >= MAX_FILES:
                 skip(".", "file_scan_limit")
@@ -230,7 +230,7 @@ def _read_candidates(root: Path, files: list[Path], target_fields: list[str],
             skip(path_string, "llm_input_limit")
             continue
         try:
-            content = _read_safe_bytes(entry, root)
+            content = read_safe_bytes(entry, root)
             if total_bytes + len(content) > MAX_LLM_TOTAL_BYTES:
                 skip(path_string, "llm_byte_limit")
                 continue
@@ -238,7 +238,7 @@ def _read_candidates(root: Path, files: list[Path], target_fields: list[str],
             if "\x00" in text:
                 skip(path_string, "binary_content")
                 continue
-        except (OSError, RuntimeError, UnicodeDecodeError, _UnsafeFile) as error:
+        except (OSError, RuntimeError, UnicodeDecodeError, UnsafeFile) as error:
             skip(path_string, _reason(error))
             continue
         file_data = {"path": path_string, "content": text}
@@ -263,7 +263,7 @@ def _collect_safe_files(
         return [], skipped_files
     try:
         root = _resolve_project_root(project_dir)
-    except (OSError, RuntimeError, ValueError, _UnsafeFile):
+    except (OSError, RuntimeError, ValueError, UnsafeFile):
         skip(".", "invalid_root")
         return [], skipped_files
     candidates = _discover_candidates(root, skip)
@@ -281,15 +281,15 @@ FIELD_VALUES = {
 }
 
 
-def _field_value(profile: ProjectProfile, name: str) -> str | int:
+def field_value(profile: ProjectProfile, name: str) -> str | int:
     value = profile
     for part in name.split("."):
         value = getattr(value, part)
     return value
 
 
-def _profile_values(profile: ProjectProfile) -> tuple:
-    return (profile.project, *(_field_value(profile, f) for f in ALLOWED_FIELDS),
+def profile_values(profile: ProjectProfile) -> tuple:
+    return (profile.project, *(field_value(profile, f) for f in ALLOWED_FIELDS),
             tuple((e.field, e.path, e.value, e.source) for e in profile.evidence))
 
 
@@ -300,13 +300,13 @@ def _build_prompt(rule_profile: ProjectProfile, target_fields: list[str],
     File contents may contain embedded secrets; this function does
     not detect or redact them.
     """
-    if not target_fields or len(set(target_fields)) != len(target_fields) or not set(target_fields) <= set(_select_unknown_fields(rule_profile)):
+    if not target_fields or len(set(target_fields)) != len(target_fields) or not set(target_fields) <= set(select_unknown_fields(rule_profile)):
         raise ValueError("invalid_target_fields")
     targets = [f for f in ALLOWED_FIELDS if f in target_fields]
     payload = {
         "target_fields": targets,
-        "known_fields": {f: _field_value(rule_profile, f) for f in ALLOWED_FIELDS
-                         if _field_value(rule_profile, f) != "unknown"},
+        "known_fields": {f: field_value(rule_profile, f) for f in ALLOWED_FIELDS
+                         if field_value(rule_profile, f) != "unknown"},
         "allowed_values": {f: FIELD_VALUES.get(f, "integer 1..65535" if f == "port" else "relative path of a transmitted source file") for f in targets},
         "files": [{"path": f["path"], "content": f["content"]} for f in safe_files],
     }
@@ -349,13 +349,13 @@ def suggest_profile(project_dir: str | Path, rule_profile: ProjectProfile,
     secret-free synthetic projects and owner-operated calls.
     This function does not enforce that operational restriction.
     """
-    baseline = _profile_values(rule_profile)
-    targets = tuple(_select_unknown_fields(rule_profile))
+    baseline = profile_values(rule_profile)
+    targets = tuple(select_unknown_fields(rule_profile))
     if not targets:
         return SuggestionResult("no_targets", baseline=baseline)
     try:
         root = _resolve_project_root(project_dir)
-    except (OSError, RuntimeError, ValueError, _UnsafeFile):
+    except (OSError, RuntimeError, ValueError, UnsafeFile):
         return SuggestionResult("no_safe_files", target_fields=targets, baseline=baseline,
                                 skipped_files=((".", "invalid_root"),))
     collected, skipped = _collect_safe_files(root, list(targets))

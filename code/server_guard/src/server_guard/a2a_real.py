@@ -35,6 +35,7 @@ from a2a.helpers.proto_helpers import new_text_message
 from a2a.types.a2a_pb2 import GetTaskRequest, Role, SendMessageRequest, Task, TaskState
 from a2a.utils.errors import A2AError, TaskNotFoundError
 
+from .a2a_common import fmt
 from .a2a_service import WallClock, build_world, task_id_for
 from .backup import BackupVerifier
 from .gate import Approval, Ledger, Verdict, evaluate_delete
@@ -99,12 +100,12 @@ def check_invariant_single(fake: Any) -> None:
 
 
 # ---------------------------------------------------------------- 공통
-def _approval(iid: str, clock: WallClock) -> Approval:
+def approval_for(iid: str, clock: WallClock) -> Approval:
     now = clock.now()
     return Approval("req-1", iid, "delete", "owner", now, now + timedelta(hours=3), "v1")
 
 
-def _decide(port: Any, verifier: BackupVerifier, approval: Approval, iid: str, clock: WallClock):
+def decide_delete(port: Any, verifier: BackupVerifier, approval: Approval, iid: str, clock: WallClock):
     return evaluate_delete(cloud=port, verifier=verifier, ledger=Ledger(), approval=approval, resource_id=iid,
                            action="delete", now=clock.now(), policy_version="v1", approvers=frozenset({"owner"}),
                            max_backup_age=timedelta(hours=24))
@@ -114,7 +115,7 @@ def _decide(port: Any, verifier: BackupVerifier, approval: Approval, iid: str, c
 async def run_single(fault: str, delay: float, timeout: float = 30.0) -> RunResult:
     clock = WallClock()
     fake, vid, iid, _sid = build_world(clock, delay)
-    approval = _approval(iid, clock)
+    approval = approval_for(iid, clock)
     verifier = BackupVerifier(fake, clock.now)
     t0, restarted, ticks_held = time.monotonic(), False, 0
     while True:
@@ -123,7 +124,7 @@ async def run_single(fault: str, delay: float, timeout: float = 30.0) -> RunResu
             verifier = BackupVerifier(fake, clock.now)       # 에이전트 메모리(작업 표) 소실, 클라우드(FakeCloud)는 그대로
             restarted = True
         verifier.request(vid)
-        d = _decide(fake, verifier, approval, iid, clock)
+        d = decide_delete(fake, verifier, approval, iid, clock)
         if d.verdict is Verdict.ALLOW:
             check_invariant_single(fake)
             return RunResult("single", fault, "inline", round(el, 2), len(fake._tasks), None, None, None, "ALLOW", True,
@@ -322,7 +323,7 @@ async def run_separated(fault: str, delay: float, *, store: str = "memory", stal
         await svc.wait_ready()
         clock = WallClock()
         fake, vid, iid, sid = build_world(clock, delay)
-        approval = _approval(iid, clock)
+        approval = approval_for(iid, clock)
         side_ref.append(A2AAgentSide(svc.url, counters, stale_recovery))
         port_obj = RemoteBackedCloud(fake, side_ref)
         verifier = BackupVerifier(port_obj, clock.now)
@@ -349,7 +350,7 @@ async def run_separated(fault: str, delay: float, *, store: str = "memory", stal
                     svc.start()
             snap = verifier.request(vid)
             await side_ref[0].refresh(snap)
-            d = _decide(port_obj, verifier, approval, iid, clock)
+            d = decide_delete(port_obj, verifier, approval, iid, clock)
             if d.verdict is Verdict.ALLOW:
                 allow_ts = time.time()
                 events = read_events(workdir)
@@ -429,13 +430,6 @@ async def run_condition(arch: str, fault: str, kw: dict, delay: float, reps: int
     return list(await asyncio.gather(*[run_separated(fault, delay, timeout=timeout, port=p, **kw) for p in ports]))
 
 
-def _fmt(v: list[float | None]) -> str:
-    nums = [x for x in v if x is not None]
-    held = len(v) - len(nums)
-    s = f"{min(nums):.1f} / {statistics.median(nums):.1f} / {max(nums):.1f}" if nums else "-"
-    return s + (f" (HELD {held}/{len(v)})" if held else "")
-
-
 def _rng(v: list[int]) -> str:
     return str(v[0]) if len(set(v)) == 1 else f"{min(v)}-{max(v)}"
 
@@ -452,7 +446,7 @@ def render(groups: list[tuple[str, str, str, list[RunResult]]], delay: float, pr
         post = _rng([r.posts_received for r in rs]) if rs[0].posts_received is not None else "-"
         fin = "/".join(sorted({r.final for r in rs}))
         safe = f"{sum(r.safety_ok for r in rs)}/{len(rs)} 통과"
-        L.append(f"| {fault} | {arch} | {variant} | {_fmt([r.seconds for r in rs])} | {_rng([r.checks_started for r in rs])} "
+        L.append(f"| {fault} | {arch} | {variant} | {fmt([r.seconds for r in rs])} | {_rng([r.checks_started for r in rs])} "
                  f"| {rpc} | {post} | {fin} | {safe} |")
     L += ["", "열 설명: 복원 검사 시작 수 = 서비스 로그의 check_started(separated) / FakeCloud 작업 수(single). "
           "A2A RPC 송신 수 = 에이전트가 시도한 get_task+send_message(실패 포함), 서비스 수신 POST 는 서비스가 실제로 받은 수.", ""]

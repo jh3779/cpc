@@ -222,5 +222,5 @@ def test_no_targets_and_unknown_targets_do_not_open(tmp_path, monkeypatch):
 def test_rule_limits_reused():
     assert llm.MAX_FILES == rules.MAX_FILES == 200
     assert llm.MAX_FILE_BYTES == rules.MAX_FILE_BYTES == 20_000
-    assert llm._is_secret_file is rules._is_secret_file
-    assert llm._IGNORED_DIR_NAMES is rules._IGNORED_DIR_NAMES
+    assert llm.is_secret_file is rules.is_secret_file
+    assert llm.IGNORED_DIR_NAMES is rules.IGNORED_DIR_NAMES

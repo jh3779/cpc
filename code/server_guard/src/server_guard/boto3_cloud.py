@@ -5,28 +5,36 @@
 """
 from __future__ import annotations
 
-import json
-import re
+import json  # noqa: F401 — 분리 전 모듈 최상위 이름 보존(하위 호환)
+import re  # noqa: F401
 import time
-import uuid
-from datetime import datetime, timedelta, timezone
+import uuid  # noqa: F401
+from datetime import datetime, timedelta, timezone  # noqa: F401
 from typing import Any, Callable, Iterable
 
 import functools
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
+from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError  # noqa: F401
 
 from .aws_session import DEFAULT_REGION
-from .model import (DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role,
-                    SecurityGroup, Snapshot, Volume)
-from .port import (
+from .boto3_access import _AccessMixin
+from .boto3_common import (  # noqa: F401 — 공용 상수·헬퍼는 분리 전처럼 이 모듈에서도 보인다
+    IAM_PATH, _BUSY, _DENIED, _EXISTS, _THROTTLE, _CommonMixin, _services, _statements,
+)
+from .boto3_compute import _ComputeMixin
+from .boto3_db import _DbMixin
+from .boto3_logs import _LogsMixin
+from .model import (  # noqa: F401 — 분리 전 모듈 최상위 이름 보존(하위 호환)
+    DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role,
+    SecurityGroup, Snapshot, Volume)
+from .port import (  # noqa: F401
     DB_KINDS, METHODS, AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
     PartiallyCreated, ResourceInUse,
 )
 
 
-class Boto3Cloud:
+class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin):
     TAGS_NOT_READ = frozenset({"log_group", "function"})    # 이 어댑터는 이 종류의 태그를 읽지 않는다(`_log_groups`·`_functions`가 `tags={}`) — 생성 뒤 재확인이 '없음'으로 오판하지 않는다(`provision.tags_not_read`). 읽으려면 `logs:ListTagsForLogGroup`·`lambda:ListTags` 권한이 필요하다 ⬜
     def __init__(self, region: str = DEFAULT_REGION, session: Any | None = None,
                  activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
@@ -52,266 +60,6 @@ class Boto3Cloud:
         self._checks: dict[str, RestoreCheck] = {}
         self._db_restore_tasks: dict[str, str] = {}   # db 복원 확인 task_id -> 아직 지우지 않은 임시 DB id(끝나면 _checks로 옮기고 지운다)
         self.stuck_restore_dbs: set[str] = set()       # 판정과 별도 추적: 임시 DB 삭제가 실패해 남아 과금 중인 것(정리 흐름이 따로 봐야 한다)
-
-    # ---- 삭제 취소 기능(EBS Recycle Bin) 규칙 조회: 승인 요청에 "삭제하면 복구 가능한가"를 근거로 보이기 위한 읽기 전용 조회 ----
-    def recycle_bin_rules(self) -> list[dict[str, Any]]:
-        """계정의 Recycle Bin 보존 규칙(EBS_VOLUME·EBS_SNAPSHOT·EC2_IMAGE). 규칙이 없으면 삭제는 영구 삭제다. 조회가 거부되면 AccessDenied.
-        규칙은 태그 범위일 수 있으나 여기서는 범위 일치를 확인하지 않는다(⚠ 있다/없다만 안내)."""
-        out: list[dict[str, Any]] = []
-        try:
-            for rt in ("EBS_VOLUME", "EBS_SNAPSHOT", "EC2_IMAGE"):
-                token: str | None = None
-                while True:
-                    kw: dict[str, Any] = {"ResourceType": rt}
-                    if token:
-                        kw["NextToken"] = token
-                    r = self.rbin.list_rules(**kw)
-                    for rule in r.get("Rules", []):
-                        per = rule.get("RetentionPeriod", {})
-                        out.append({"resource_type": rt, "retention_days": per.get("RetentionPeriodValue"),
-                                    "unit": per.get("RetentionPeriodUnit", "DAYS")})
-                    token = r.get("NextToken")
-                    if not token:
-                        break
-        except ClientError as e:
-            code = e.response.get("Error", {}).get("Code", "")
-            raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
-        return out
-
-    # ---- 변환 ----
-    @staticmethod
-    def _tags(items: list[dict[str, str]] | None) -> dict[str, str]:
-        return {t["Key"]: t["Value"] for t in items or []}
-
-    def _last_activity(self, instance_id: str, launch: datetime) -> datetime | None:
-        """CloudWatch CPU로 마지막 활동 시각을 추정한다(방치 판정의 유일한 신호 — 정책 v03의 cloudwatch 조회 권한 필요).
-        - 지표 조회가 거부되거나 데이터포인트가 전혀 없으면 None(추정하지 않는다 → 탐지기가 후보로 올리지 않음)
-        - 임계값 이상인 가장 최근 구간의 시각 / 조회 기간 내 활동이 없으면 max(시작 시각, 조회 기간 시작)(= 적어도 그만큼 방치)"""
-        now = datetime.now(timezone.utc)
-        try:
-            r = self.cw.get_metric_statistics(
-                Namespace="AWS/EC2", MetricName="CPUUtilization", Dimensions=[{"Name": "InstanceId", "Value": instance_id}],
-                StartTime=now - self.activity_lookback, EndTime=now, Period=3600, Statistics=["Average"])
-        except ClientError:
-            return None
-        points = r.get("Datapoints", [])
-        if not points:
-            return None
-        active = [p["Timestamp"] for p in points if p["Average"] >= self.activity_cpu_threshold]
-        floor = max(launch, now - self.activity_lookback)
-        return max(active) if active else floor
-
-    def _instances(self, ids: list[str] | None = None) -> list[Instance]:
-        out: list[Instance] = []
-        kw: dict[str, Any] = {"InstanceIds": ids} if ids else {}
-        for page in self.ec2.get_paginator("describe_instances").paginate(**kw):
-            for rsv in page["Reservations"]:
-                for i in rsv["Instances"]:
-                    if i["State"]["Name"] == "terminated":
-                        continue
-                    vols = [b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b]
-                    state = i["State"]["Name"]
-                    last = self._last_activity(i["InstanceId"], i["LaunchTime"]) if state == "running" else None
-                    sgs = sorted({g["GroupId"] for g in i.get("SecurityGroups", [])}
-                                 | {g["GroupId"] for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])})
-                    sg_names = sorted({g.get("GroupName", "") for g in i.get("SecurityGroups", [])} | {g.get("GroupName", "") for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])} - {""})
-                    prof_arn = (i.get("IamInstanceProfile") or {}).get("Arn", "")
-                    out.append(Instance(id=i["InstanceId"], tags=self._tags(i.get("Tags")),
-                                        created_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last,
-                                        instance_type=i.get("InstanceType", ""), public_ip="PublicIpAddress" in i,
-                                        image_id=i.get("ImageId", ""), security_group_ids=sgs,
-                                        imds=i.get("MetadataOptions", {}).get("HttpTokens"),         # 응답에 없으면 None(알 수 없음)
-                                        instance_profile=prof_arn.rsplit("/", 1)[-1] if prof_arn else None, security_group_names=sg_names))
-        return out
-
-    def _volumes(self, ids: list[str] | None = None) -> list[Volume]:
-        out: list[Volume] = []
-        kw: dict[str, Any] = {"VolumeIds": ids} if ids else {}
-        for page in self.ec2.get_paginator("describe_volumes").paginate(**kw):
-            for v in page["Volumes"]:
-                att = v.get("Attachments") or []
-                out.append(Volume(id=v["VolumeId"], tags=self._tags(v.get("Tags")), created_at=v["CreateTime"],
-                                  size_gb=v["Size"], state=v["State"], az=v["AvailabilityZone"],
-                                  attached_to=att[0]["InstanceId"] if att else None))
-        return out
-
-    def _snapshots(self, volume_id: str | None = None, ids: list[str] | None = None) -> list[Snapshot]:
-        kw: dict[str, Any] = {"OwnerIds": ["self"]}
-        if volume_id:
-            kw["Filters"] = [{"Name": "volume-id", "Values": [volume_id]}]
-        if ids:
-            kw["SnapshotIds"] = ids
-        out: list[Snapshot] = []
-        for s in self.ec2.describe_snapshots(**kw)["Snapshots"]:
-            out.append(Snapshot(id=s["SnapshotId"], tags=self._tags(s.get("Tags")), created_at=s["StartTime"],
-                                volume_id=s.get("VolumeId", ""),
-                                state="completed" if s["State"] == "completed" else "pending"))
-        return out
-
-    def _log_groups(self, name: str | None = None) -> list[LogGroup]:
-        out: list[LogGroup] = []
-        kw: dict[str, Any] = {"logGroupNamePrefix": name} if name else {}     # 정확히 하나만 찾을 때도 접두어 일치라 아래서 이름을 다시 맞춰본다
-        for page in self.logs.get_paginator("describe_log_groups").paginate(**kw):
-            for g in page["logGroups"]:
-                if name and g["logGroupName"] != name:
-                    continue
-                out.append(LogGroup(id=g["logGroupName"], tags={},
-                                    created_at=datetime.fromtimestamp(g["creationTime"] / 1000, tz=timezone.utc),
-                                    retention_days=g.get("retentionInDays"), stored_bytes=g.get("storedBytes", 0)))
-        return out
-
-    def _functions(self) -> list[Function]:
-        """함수 목록과 각 함수가 쓰는 역할 이름(`lambda:ListFunctions`가 필요, 정리용 정책 v03에 있음). 역할 삭제 게이트의 사용처 확인이 쓴다."""
-        out: list[Function] = []
-        try:
-            for rg in self.function_regions:
-                client = self.lam if rg == self.region else self._session.client("lambda", region_name=rg)
-                for page in client.get_paginator("list_functions").paginate():
-                    for f in page["Functions"]:
-                        role_arn = f.get("Role") or ""
-                        try:
-                            created = datetime.strptime(f["LastModified"], "%Y-%m-%dT%H:%M:%S.%f%z")
-                        except (KeyError, ValueError):
-                            created = datetime.min.replace(tzinfo=timezone.utc)
-                        name = f["FunctionName"] if rg == self.region else f"{f['FunctionName']}@{rg}"   # 다른 리전의 같은 이름과 구분
-                        out.append(Function(id=name, tags={}, created_at=created,
-                                            role_id=role_arn.rsplit("/", 1)[-1] if "/" in role_arn else None))
-        except (ClientError, BotoCoreError) as exc:   # 변환표에 없는 코드도 포함해 모두 CloudError로 — 호출자(게이트)가 "확인 못 함 = 보류"로 다루게 한다
-            code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
-            raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code or type(exc).__name__)) from exc
-        return out
-
-    def _roles(self) -> list[Role]:
-        out: list[Role] = []
-        for page in self.iam.get_paginator("list_roles").paginate():
-            for r in page["Roles"]:
-                tags = self._tags(self.iam.list_role_tags(RoleName=r["RoleName"]).get("Tags"))
-                out.append(Role(id=r["RoleName"], tags=tags, created_at=r["CreateDate"]))
-        return out
-
-    # ---- 접속용 자원(보안 그룹·인스턴스 프로파일·역할 상세): 생성 뒤 재확인이 S0 9절 속성 이름으로 읽는다 ----
-    _SG_ID = re.compile(r"sg-[0-9a-f]{8}(?:[0-9a-f]{9})?")      # 실제 보안 그룹 ID(우리 자원 이름은 `sg-<프로젝트>-…`라 이 모양이 아니다)
-
-    def _sg_from(self, g: dict[str, Any]) -> SecurityGroup:
-        tags = self._tags(g.get("Tags"))
-        ports: set[int] = set()
-        for perm in g.get("IpPermissionsEgress", []):
-            if perm.get("IpProtocol") == "-1":
-                ports.add(-1)                                    # 전체 허용
-            elif perm.get("IpProtocol") == "tcp" and perm.get("FromPort") == perm.get("ToPort"):
-                ports.add(int(perm["FromPort"]))
-            else:
-                ports.add(-2)                                    # 포트 범위·다른 프로토콜 — 계획의 `[443]`과 다르게 보이도록 표시
-        ingress = [{"protocol": x.get("IpProtocol"), "from": x.get("FromPort"), "to": x.get("ToPort")} for x in g.get("IpPermissions", [])]
-        return SecurityGroup(id=g["GroupId"], tags=tags, created_at=datetime.now(timezone.utc), created_by=tags.get("created-by", "human"),
-                             ingress=ingress, egress_ports=sorted(ports), vpc_id=g.get("VpcId", ""))
-
-    def _security_groups(self, ids: list[str] | None = None) -> list[SecurityGroup]:
-        kw: dict[str, Any] = {"GroupIds": ids} if ids else {}
-        out: list[SecurityGroup] = []
-        for page in self.ec2.get_paginator("describe_security_groups").paginate(**kw):
-            out.extend(self._sg_from(g) for g in page["SecurityGroups"] if g.get("GroupName") != "default")
-        return out
-
-    def _paged(self, call: Callable[..., dict[str, Any]], items_key: str, name_key: str, **kw: Any) -> list[str] | None:
-        """IAM 목록을 **모든 페이지** 읽어 이름(또는 ARN) 목록을 돌려준다. 목록이 잘렸는데(`IsTruncated`) 다음 쪽 표시(`Marker`)가 없거나 쪽이 너무 많으면 None(알 수 없음) —
-        일부만 읽고 '정상'으로 보지 않는다."""
-        out: list[str] = []
-        marker: str | None = None
-        for _ in range(50):
-            resp = call(**kw, **({"Marker": marker} if marker else {}))
-            out.extend(x[name_key] for x in resp.get(items_key, []))
-            if not resp.get("IsTruncated"):
-                return sorted(out)
-            marker = resp.get("Marker")
-            if not marker:
-                return None
-        return None
-
-    @staticmethod
-    def _trust_is_clean(doc: Any, service: str | None) -> bool | None:
-        """신뢰 정책이 `Allow` + `sts:AssumeRole` + 단일 `Service` 주체 하나(= `service`)뿐인가. 조건·다른 주체(AWS·Federated)·다른 동작·여러 문장이 있으면 False. 읽지 못하면 None."""
-        sts = _statements(doc)
-        if not sts:
-            return None
-        if len(sts) != 1 or service is None:
-            return False
-        st = sts[0]
-        acts = st.get("Action")
-        acts = [acts] if isinstance(acts, str) else acts
-        pr = st.get("Principal")
-        return (st.get("Effect") == "Allow" and acts == ["sts:AssumeRole"] and "Condition" not in st and "NotPrincipal" not in st
-                and isinstance(pr, dict) and set(pr) == {"Service"} and _services(st) == [service])
-
-    def _role_detail(self, name: str) -> Role:
-        r = self.iam.get_role(RoleName=name)["Role"]
-        tags = self._tags(self.iam.list_role_tags(RoleName=name).get("Tags"))
-        arns = self._paged(self.iam.list_attached_role_policies, "AttachedPolicies", "PolicyArn", RoleName=name)
-        inline = self._inline_policies(name)
-        services = {pr for st in _statements(r.get("AssumeRolePolicyDocument")) for pr in _services(st)}
-        trust = next(iter(services)) if len(services) == 1 else None
-        boundary = (r.get("PermissionsBoundary") or {}).get("PermissionsBoundaryArn")
-        return Role(id=name, tags=tags, created_at=r["CreateDate"], created_by=tags.get("created-by", "human"),
-                    attached_policies=list(arns or []), trust_service=trust, managed_policy_arns=arns, inline_policies=inline,
-                    permissions_boundary=boundary, trust_policy_clean=self._trust_is_clean(r.get("AssumeRolePolicyDocument"), trust))
-
-    def _inline_policies(self, name: str) -> list[str] | None:
-        """인라인 정책 이름(모든 페이지). `ListRolePolicies`는 이름 문자열 목록을 돌려준다.
-        **이 권한이 없으면(정리용 v03 자격이 그렇다) 예외를 내지 않고 None(알 수 없음)을 돌려준다** — 시작 기능이 추가한 이 조회가 기존 정리 기능(`get`·게이트·근거 재검증)을 깨면 안 된다
-        (리뷰 #64 재검토 2-1). 값을 쓰는 쪽(시작용 생성 뒤 재확인)은 None을 정상으로 보지 않고 확인 불가로 처리한다. 다른 오류는 그대로 올린다."""
-        out: list[str] = []
-        marker: str | None = None
-        for _ in range(50):
-            try:
-                resp = self.iam.list_role_policies(RoleName=name, **({"Marker": marker} if marker else {}))
-            except ClientError as exc:
-                if exc.response.get("Error", {}).get("Code") in _DENIED:
-                    return None
-                raise
-            out.extend(resp.get("PolicyNames", []))
-            if not resp.get("IsTruncated"):
-                return sorted(out)
-            marker = resp.get("Marker")
-            if not marker:
-                return None
-        return None
-
-    def _profile_detail(self, name: str) -> InstanceProfile:
-        p = self.iam.get_instance_profile(InstanceProfileName=name)["InstanceProfile"]
-        tags = self._tags(p.get("Tags"))                          # `GetInstanceProfile` 응답에 태그가 들어 있다(별도 `ListInstanceProfileTags` 권한·호출이 필요 없다)
-        roles = [x["RoleName"] for x in p.get("Roles", [])]
-        return InstanceProfile(id=name, tags=tags, created_at=p["CreateDate"], created_by=tags.get("created-by", "human"),
-                               role=roles[0] if len(roles) == 1 else None)
-
-    def _instance_profiles(self) -> list[InstanceProfile]:
-        return [self._profile_detail(p["InstanceProfileName"])
-                for page in self.iam.get_paginator("list_instance_profiles").paginate() for p in page["InstanceProfiles"]]
-
-    def _db_instance_from(self, d: dict[str, Any]) -> DbInstance:
-        tags = self._tags(self.rds.list_tags_for_resource(ResourceName=d["DBInstanceArn"]).get("TagList"))
-        return DbInstance(
-            id=d["DBInstanceIdentifier"], tags=tags, created_at=d["InstanceCreateTime"],
-            engine=d.get("Engine", ""), instance_class=d.get("DBInstanceClass", ""),
-            allocated_storage_gb=d.get("AllocatedStorage", 0),
-            publicly_accessible=d.get("PubliclyAccessible", False),
-            storage_encrypted=d.get("StorageEncrypted", False),
-            multi_az=d.get("MultiAZ", False), state=d.get("DBInstanceStatus", ""),
-        )
-
-    def _db_instances(self) -> list[DbInstance]:
-        out: list[DbInstance] = []
-        for page in self.rds.get_paginator("describe_db_instances").paginate():
-            out.extend(self._db_instance_from(d) for d in page["DBInstances"])
-        return out
-
-    def _db_instance_detail(self, resource_id: str) -> DbInstance | None:
-        try:
-            r = self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") == "DBInstanceNotFound":
-                return None
-            raise
-        return self._db_instance_from(r["DBInstances"][0])
 
     def _identify_named(self, resource_id: str) -> Resource:
         """`sg-`로 시작하는 이름을 역할·인스턴스 프로파일·DB 인스턴스·DB 스냅샷 중 하나로 식별한다. 하나씩 먼저 찾은 것을 바로 돌려주면
@@ -339,42 +87,6 @@ class Boto3Cloud:
         if not found:
             raise NotFound(resource_id)
         return found[0]
-
-    def _db_instance_arn(self, resource_id: str) -> str | None:
-        """RDS 식별자는 EC2처럼 접두어로 종류를 구분할 수 없어 존재 여부를 직접 조회한다."""
-        try:
-            r = self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)
-            return r["DBInstances"][0]["DBInstanceArn"]
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") == "DBInstanceNotFound":
-                return None
-            raise
-
-    def _db_snapshots(self, db_instance_id: str | None = None) -> list[DbSnapshot]:
-        kw: dict[str, Any] = {"SnapshotType": "manual"}   # 자동 백업(예약 스냅샷)은 이 어댑터가 모르는 것으로 두고 뺀다
-        if db_instance_id is not None:
-            kw["DBInstanceIdentifier"] = db_instance_id
-        out: list[DbSnapshot] = []
-        for page in self.rds.get_paginator("describe_db_snapshots").paginate(**kw):
-            out.extend(self._db_snapshot_from(s) for s in page["DBSnapshots"])
-        return out
-
-    def _db_snapshot_from(self, s: dict[str, Any]) -> DbSnapshot:
-        tags = self._tags(self.rds.list_tags_for_resource(ResourceName=s["DBSnapshotArn"]).get("TagList"))
-        status = s.get("Status", "")
-        state = status if status in ("available", "failed") else "pending"  # RDS는 creating·deleting 등 더 세분화하지만 게이트는 이 셋만 본다
-        return DbSnapshot(id=s["DBSnapshotIdentifier"], tags=tags, created_at=s["SnapshotCreateTime"],
-                          db_instance_id=s["DBInstanceIdentifier"], state=state)
-
-    def _db_snapshot_detail(self, resource_id: str) -> DbSnapshot | None:
-        """DB 스냅샷 한 건을 이름으로 직접 읽는다(전체 목록을 읽지 않는다). 없으면 None."""
-        try:
-            r = self.rds.describe_db_snapshots(DBSnapshotIdentifier=resource_id)
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") == "DBSnapshotNotFound":
-                return None
-            raise
-        return self._db_snapshot_from(r["DBSnapshots"][0]) if r["DBSnapshots"] else None
 
     # ---- CloudPort ----
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
@@ -441,12 +153,6 @@ class Boto3Cloud:
                       names: Iterable[str] | None = None) -> list[Event]:
         raise NotSupported("moto에서는 CloudTrail 생성 이력을 시험하지 않는다(L2에서 실측 필요)")
 
-    def stop(self, resource_id: str) -> None:
-        self.ec2.stop_instances(InstanceIds=[resource_id])
-
-    def start(self, resource_id: str) -> None:
-        self.ec2.start_instances(InstanceIds=[resource_id])
-
     def set_tag(self, resource_id: str, key: str, value: str) -> None:
         if resource_id.startswith(("i-", "vol-", "snap-")):
             self.ec2.create_tags(Resources=[resource_id], Tags=[{"Key": key, "Value": value}])
@@ -466,124 +172,6 @@ class Boto3Cloud:
                 self.iam.tag_instance_profile(InstanceProfileName=resource_id, Tags=[{"Key": key, "Value": value}])
             else:
                 self.iam.tag_role(RoleName=resource_id, Tags=[{"Key": key, "Value": value}])
-
-    def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
-        kw: dict[str, Any] = {"VolumeId": volume_id}
-        if tags:   # 빈 태그 목록은 거부될 수 있어 태그가 있을 때만 넘긴다
-            kw["TagSpecifications"] = [{"ResourceType": "snapshot",
-                                        "Tags": [{"Key": k, "Value": v} for k, v in tags.items()]}]
-        return self.ec2.create_snapshot(**kw)["SnapshotId"]
-
-    def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
-        return self._snapshots(volume_id)
-
-    def start_restore_check(self, snapshot_id: str) -> str:
-        """얕은 검증(L2와 같은 수준): 스냅샷이 completed인지, 같은 크기 볼륨을 만들 수 있는지 확인하고 지운다."""
-        tid = f"task-{uuid.uuid4().hex[:8]}"
-        snaps = self.ec2.describe_snapshots(SnapshotIds=[snapshot_id])["Snapshots"]
-        if not snaps or snaps[0]["State"] != "completed":
-            self._checks[tid] = RestoreCheck("FAILED", "shallow", "snapshot_not_completed")
-            return tid
-        s = snaps[0]
-        az = f"{self.region}a"
-        try:
-            vol = self.ec2.create_volume(
-                SnapshotId=snapshot_id, AvailabilityZone=az, Size=s["VolumeSize"],
-                TagSpecifications=[{"ResourceType": "volume", "Tags": [   # 정책 v02: 태그 없이는 생성·삭제 모두 거부
-                    {"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"}]}])
-            state = self.ec2.describe_volumes(VolumeIds=[vol["VolumeId"]])["Volumes"][0]["State"]
-            self.ec2.delete_volume(VolumeId=vol["VolumeId"])
-            ok = state in ("available", "creating")
-            self._checks[tid] = RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"volume_{state}")
-        except ClientError as exc:
-            self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
-        return tid
-
-    def restore_check_status(self, task_id: str) -> RestoreCheck:
-        if task_id not in self._checks:
-            raise NotFound(task_id)
-        return self._checks[task_id]
-
-    def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str:
-        sid = f"sg-dbsnap-{uuid.uuid4().hex[:8]}"
-        kw: dict[str, Any] = {"DBInstanceIdentifier": db_instance_id, "DBSnapshotIdentifier": sid}
-        if tags:
-            kw["Tags"] = [{"Key": k, "Value": v} for k, v in tags.items()]
-        self.rds.create_db_snapshot(**kw)
-        return sid
-
-    def list_db_snapshots(self, db_instance_id: str | None = None) -> list[DbSnapshot]:
-        return self._db_snapshots(db_instance_id)
-
-    def start_db_restore_check(self, snapshot_id: str) -> str:
-        """얕은 검증: 스냅샷에서 임시 DB 인스턴스 복원을 **요청**한다. RDS 복원은 수 분 걸리고 요청 직후 상태는 대개
-        creating이라, 여기서 바로 판정하면 "요청이 접수됐는지"만 보고 "실제로 복원이 됐는지"는 보지 못한다
-        (암호화 키 접근 상실 등 복원이 끝난 뒤에야 드러나는 실패를 놓친다). 최종 판정은 `db_restore_check_status`가
-        실제 상태를 반복 조회해 내린다(디스크 쪽과 달리 RDS는 creating을 성공으로 볼 근거가 없다).
-        **실제 AWS 권한은 아직 확인되지 않았다**(정리용 IAM 정책 v03에는 이 작업이 없다 ⬜, 모의 환경에서만 확인했다)."""
-        tid = f"dbtask-{uuid.uuid4().hex[:8]}"
-        try:
-            snaps = self.rds.describe_db_snapshots(DBSnapshotIdentifier=snapshot_id)["DBSnapshots"]
-        except ClientError as exc:
-            self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
-            return tid
-        if not snaps or snaps[0]["Status"] != "available":
-            self._checks[tid] = RestoreCheck("FAILED", "shallow", "snapshot_not_available")
-            return tid
-        temp_id = f"sg-restore-{uuid.uuid4().hex[:8]}"
-        # expires를 붙여둔다 — db_restore_check_status가 삭제에 실패해 stuck_restore_dbs에 남아도,
-        # 기존 만료 정리 흐름(find_expired)이 expires 태그로 이 임시 DB를 잡아 과금이 무한정 이어지지 않게 한다
-        expires = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
-        try:
-            self.rds.restore_db_instance_from_db_snapshot(
-                DBInstanceIdentifier=temp_id, DBSnapshotIdentifier=snapshot_id, PubliclyAccessible=False,
-                Tags=[{"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"},
-                      {"Key": "owner", "Value": "server-guard"}, {"Key": "expires", "Value": expires}])
-        except ClientError as exc:
-            self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
-            return tid
-        self._db_restore_tasks[tid] = temp_id   # 아직 끝나지 않았다 — db_restore_check_status가 완료될 때까지 RUNNING을 돌려준다
-        return tid
-
-    _DB_RESTORE_PENDING = {"creating", "backing-up", "configuring-enhanced-monitoring", "modifying", "starting"}
-
-    def db_restore_check_status(self, task_id: str) -> RestoreCheck:
-        if task_id in self._checks:          # 이미 끝났다(성공·실패 모두) — 임시 DB는 이미 지웠다
-            return self._checks[task_id]
-        temp_id = self._db_restore_tasks.get(task_id)
-        if temp_id is None:
-            raise NotFound(task_id)
-        try:
-            state = self.rds.describe_db_instances(DBInstanceIdentifier=temp_id)["DBInstances"][0]["DBInstanceStatus"]
-        except ClientError as exc:
-            self._checks[task_id] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
-            del self._db_restore_tasks[task_id]
-            return self._checks[task_id]
-        if state in self._DB_RESTORE_PENDING:
-            return RestoreCheck("RUNNING", "shallow")   # 아직 끝나지 않았다 — 임시 DB는 그대로 두고 다음에 다시 물어본다
-        try:
-            self.rds.delete_db_instance(DBInstanceIdentifier=temp_id, SkipFinalSnapshot=True)
-        except ClientError:
-            self.stuck_restore_dbs.add(temp_id)   # 판정과 별도로 추적한다(복원 성공·실패와 무관하게 과금이 이어질 수 있다)
-        ok = state == "available"
-        self._checks[task_id] = RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"db_{state}")
-        del self._db_restore_tasks[task_id]
-        return self._checks[task_id]
-
-    def _delete_instance_profile(self, resource_id: str) -> None:
-        for x in self.iam.get_instance_profile(InstanceProfileName=resource_id)["InstanceProfile"].get("Roles", []):
-            self.iam.remove_role_from_instance_profile(InstanceProfileName=resource_id, RoleName=x["RoleName"])
-        self.iam.delete_instance_profile(InstanceProfileName=resource_id)
-
-    def _delete_role(self, resource_id: str) -> None:
-        # 프로파일이 아직 이 역할을 담고 있으면 **정책을 떼기 전에** 거부한다 — 먼저 떼고 `DeleteConflict`가 나면 역할이 SSM 정책 없이 남는다(자동 리뷰 #125).
-        # `iam:ListInstanceProfilesForRole`은 시작용 정책 v03이 이미 허용한다(`ReadInventoryAndRecheck`). **읽을 권한이 없으면 확인하지 못하므로 정책을 떼지 않고 그대로 실패한다**(AccessDenied) — 모른 채 진행하면 삭제가 `DeleteConflict`로 거부돼도 역할은 정책을 잃은 채 남는다(자동 리뷰 #125 3차).
-        held = self.iam.list_instance_profiles_for_role(RoleName=resource_id).get("InstanceProfiles", [])
-        if held:
-            raise ResourceInUse(resource_id)
-        for p in self.iam.list_attached_role_policies(RoleName=resource_id)["AttachedPolicies"]:
-            self.iam.detach_role_policy(RoleName=resource_id, PolicyArn=p["PolicyArn"])
-        self.iam.delete_role(RoleName=resource_id)
 
     def delete(self, resource_id: str, kind: str | None = None) -> None:
         if resource_id.startswith("i-"):
@@ -618,18 +206,6 @@ class Boto3Cloud:
                 self._delete_instance_profile(resource_id)
             else:
                 self._delete_role(resource_id)
-
-    def _default_vpc(self) -> str:
-        vpcs = self.ec2.describe_vpcs(Filters=[{"Name": "is-default", "Values": ["true"]}])["Vpcs"]
-        if not vpcs:
-            raise NotSupported("기본 VPC가 없다. 보안 그룹을 만들 VPC를 알 수 없다")
-        return vpcs[0]["VpcId"]
-
-    def _sg_id_by_name(self, name: str) -> str:
-        found = self.ec2.describe_security_groups(Filters=[{"Name": "group-name", "Values": [name]}])["SecurityGroups"]
-        if len(found) != 1:
-            raise NotFound(f"security_group:{name}")                  # 같은 이름이 둘이거나 없으면 어느 것인지 알 수 없다 — 추측해서 붙이지 않는다
-        return found[0]["GroupId"]
 
     def create(self, spec: ResourceSpec) -> str:
         """시작 단계 템플릿이 쓰는 생성(L1). 태그는 생성과 동시에 붙인다.
@@ -726,86 +302,11 @@ class Boto3Cloud:
             return self.rds.create_db_instance(**kw)["DBInstance"]["DBInstanceIdentifier"]
         raise NotSupported(f"{spec.kind} 생성은 이 어댑터에서 다루지 않는다")
 
-    @staticmethod
-    def _undo(resource_id: str, cause: Exception, rollback: Callable[[], Any]) -> None:
-        """뒤 설정이 실패한 뒤 방금 만든 자원을 되돌린다. 되돌리기가 **성공하거나 이미 없으면** 아무것도 하지 않는다(호출한 곳이 원래 오류를 다시 올린다).
-        되돌리기까지 실패하면(어떤 이유든) 자원이 남았을 수 있으므로 **만든 ID를 담은 `PartiallyCreated`**를 올린다 — 원래 오류로 덮어 '만들어지지 않았다'로 오인하지 않게."""
-        try:
-            rollback()
-        except Exception as exc:                                              # noqa: BLE001 — 되돌리기 실패의 모든 이유(거부·장애·시간 초과)를 같은 상태로 다룬다
-            if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") in ("NoSuchEntity", "InvalidGroup.NotFound", "InvalidGroupId.NotFound"):
-                return                                                        # 이미 없다 = 남은 것이 없다
-            code = cause.response.get("Error", {}).get("Code", "") if isinstance(cause, ClientError) else type(cause).__name__
-            raise PartiallyCreated(resource_id, code or "unknown") from cause
-
-    def _run_instances(self, kw: dict[str, Any]) -> str:
-        """서버를 만든다. 방금 만든 인스턴스 프로파일은 IAM 전파가 늦어 "Invalid IAM Instance Profile"로 거부될 수 있으므로 `iam_wait_seconds`까지 다시 시도한다
-        (실제 AWS 확인 ⬜ — moto는 바로 받아들인다). 다른 오류는 그대로 올린다."""
-        waited = 0.0
-        while True:
-            try:
-                return self.ec2.run_instances(**kw)["Instances"][0]["InstanceId"]
-            except ClientError as exc:
-                err = exc.response.get("Error", {})
-                retryable = err.get("Code") == "InvalidParameterValue" and "Invalid IAM Instance Profile" in err.get("Message", "")
-                if not retryable or waited >= self.iam_wait_seconds:
-                    raise
-                self._sleep(5.0)
-                waited += 5.0
-
-    _AL2023_PARAM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
-
-    def _latest_image(self) -> str:
-        """Amazon Linux 2023 최신 이미지(SSM 공개 파라미터). 못 읽으면 임의 이미지로 대신하지 않는다."""
-        try:
-            return self.ssm.get_parameter(Name=self._AL2023_PARAM)["Parameter"]["Value"]
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            if code in _DENIED:
-                raise AccessDenied(code) from exc
-            raise NotSupported(f"이미지 파라미터를 읽지 못해({code}) 이미지를 고를 수 없다. params.image_id가 필요하다") from exc
-
-    def _default_subnet(self) -> str:
-        subs = self.ec2.describe_subnets(Filters=[{"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
-        if not subs:
-            raise NotSupported("기본 서브넷이 없다. params.subnet_id가 필요하다")
-        return sorted(s["SubnetId"] for s in subs)[0]
-
 
 # 기본 전체 조회에서 빼는 종류(요청했을 때만 읽는다). db_instance·db_snapshot은 #114(A안)로 더했다 — #58이 DB를 기본 조회에 넣은 뒤, RDS 읽기 권한이 없는 자격
 # (정리용 v03·시작용 v03에는 `rds:` 문이 없다)에서 종류를 안 좁힌 `list_inventory()`가 AccessDenied로 **전체째** 실패했다. DB가 필요한 호출부는 종류를 명시해서
 # 읽는다(provision.py: 생성 상한·생성 직전 ID 집합·만료 탐지). 어댑터에 DB 종류를 더하면 여기에 넣을지 먼저 정한다.
 _ON_REQUEST_ONLY = frozenset({"function", "security_group", "instance_profile", "db_instance", "db_snapshot"})
-
-
-def _statements(doc: Any) -> list[dict[str, Any]]:
-    """역할 신뢰 정책 문서(boto3는 이미 dict로 돌려준다, 문자열이면 파싱)의 Statement 목록."""
-    if isinstance(doc, str):
-        try:
-            doc = json.loads(doc)
-        except ValueError:
-            return []
-    st = doc.get("Statement", []) if isinstance(doc, dict) else []
-    return [st] if isinstance(st, dict) else [x for x in st if isinstance(x, dict)]
-
-
-def _services(statement: dict[str, Any]) -> list[str]:
-    pr = statement.get("Principal", {})
-    sv = pr.get("Service") if isinstance(pr, dict) else None
-    return [sv] if isinstance(sv, str) else [x for x in (sv or []) if isinstance(x, str)]
-
-
-IAM_PATH = "/server-guard/"       # 접속용 역할·인스턴스 프로파일이 사는 경로 이름공간 — 시작용 정책 v02가 이 경로의 자원만 다룬다(이미 있던 같은 이름 모양의 자원을 건드리지 못하게, 리뷰 #64 3-1)
-
-
-_DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedAccess", "AuthFailure"}
-_BUSY = {"VolumeInUse", "DependencyViolation", "DeleteConflict", "ResourceInUseException", "IncorrectState",
-         "IncorrectInstanceState", "InvalidInstanceID.NotFound_state",
-         "InvalidDBInstanceState", "InvalidDBSnapshotState"}   # 상태가 맞지 않아 조치할 수 없음(예: 이미 종료 중)
-_EXISTS = {"ResourceAlreadyExistsException", "EntityAlreadyExists", "EntityAlreadyExistsException",
-           "DBInstanceAlreadyExists", "DBSnapshotAlreadyExists"}
-_THROTTLE = {"Throttling", "ThrottlingException", "RequestLimitExceeded", "ServiceUnavailable", "InternalError",
-             "InternalFailure", "RequestThrottled", "LimitExceededException"}
 
 
 def _translate(exc: Exception) -> Exception | None:

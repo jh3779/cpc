@@ -49,12 +49,13 @@ from a2a.server.tasks import InMemoryTaskStore
 from a2a.server.tasks.task_store import TaskStore
 from a2a.types.a2a_pb2 import ListTasksRequest, ListTasksResponse, Role, Task, TaskState, TaskStatus
 
+from .a2a_common import fmt
 from .a2a_extra import A2AAgentSideX, GuardMiddleware, ServiceProcX
 from .a2a_real import (
-    FAULT_AT, OUTAGE, TICK, Counters, RemoteBackedCloud, SafetyViolation, _approval, _decide, free_ports, read_events,
+    FAULT_AT, OUTAGE, TICK, Counters, RemoteBackedCloud, SafetyViolation, approval_for, decide_delete, free_ports, read_events,
     SRC_DIR,
 )
-from .a2a_service import RestoreCheckExecutor, SnapshotTaskIdBuilder, WallClock, _log, build_card, build_world, task_id_for
+from .a2a_service import RestoreCheckExecutor, SnapshotTaskIdBuilder, WallClock, log_event, build_card, build_world, task_id_for
 from .a2a_sweep import DENIED_CODES, error_code, sweep
 from .aws_session import (ENV_ALLOW_A2A, mark_verified_parent, region_az, require_a2a_approval, require_change_confirmation, require_verified_parent,
                           resolve_region, session_from_env)
@@ -205,9 +206,9 @@ class AwsBackedTaskStore(TaskStore):
         try:
             vols = await asyncio.to_thread(self.ops.find, task_id)
         except Exception as e:  # noqa: BLE001
-            _log(self.state_dir, ev="aws_error", where="store.get", code=error_code(e), msg=mask(e)[:200])
+            log_event(self.state_dir, ev="aws_error", where="store.get", code=error_code(e), msg=mask(e)[:200])
             if error_code(e) in DENIED_CODES:
-                _log(self.state_dir, ev="aws_denied", code=error_code(e), op="describe_volumes")
+                log_event(self.state_dir, ev="aws_denied", code=error_code(e), op="describe_volumes")
             raise
         st = derive_job_state(vols)
         if st.status == "NONE":
@@ -217,11 +218,11 @@ class AwsBackedTaskStore(TaskStore):
         if st.status == "SUCCEEDED":
             if st.vol_state == "available":                 # 성공 확인 → 임시 볼륨 삭제(조회가 부수효과를 가진다: 시험용 설계)
                 await asyncio.to_thread(_delete_logged, self.ops, self.state_dir, st.volume_id, "store.get")
-            _log(self.state_dir, ev="recovered_done", status="SUCCEEDED", aws_state=st.vol_state, volume=st.volume_id,
+            log_event(self.state_dir, ev="recovered_done", status="SUCCEEDED", aws_state=st.vol_state, volume=st.volume_id,
                  level="content")
             return synth_task(task_id, TaskState.TASK_STATE_COMPLETED,
                               json.dumps({"status": "SUCCEEDED", "level": "content", "reason": ""}))
-        _log(self.state_dir, ev="recovered_done", status="FAILED", aws_state=st.vol_state, volume=st.volume_id)
+        log_event(self.state_dir, ev="recovered_done", status="FAILED", aws_state=st.vol_state, volume=st.volume_id)
         return synth_task(task_id, TaskState.TASK_STATE_FAILED,
                           json.dumps({"status": "FAILED", "level": "content", "reason": st.reason}))
 
@@ -235,12 +236,12 @@ class AwsBackedTaskStore(TaskStore):
 def _delete_logged(ops: AwsOps, state_dir: Path, volume_id: str, where: str) -> None:
     try:
         ops.delete(volume_id)
-        _log(state_dir, ev="delete_volume", volume=volume_id, where=where)
+        log_event(state_dir, ev="delete_volume", volume=volume_id, where=where)
     except Exception as e:  # noqa: BLE001
         code = error_code(e)
-        _log(state_dir, ev="delete_error", volume=volume_id, code=code, msg=mask(e)[:200])
+        log_event(state_dir, ev="delete_error", volume=volume_id, code=code, msg=mask(e)[:200])
         if code in DENIED_CODES:
-            _log(state_dir, ev="aws_denied", code=code, op="delete_volume")
+            log_event(state_dir, ev="aws_denied", code=code, op="delete_volume")
         elif code != "InvalidVolume.NotFound":
             raise
 
@@ -258,11 +259,11 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
 
     async def _create(self, req_id: str) -> str | None:
         if self._creates_so_far() >= self.max_create:
-            _log(self.state_dir, ev="create_refused", reason="per_run_cap")
+            log_event(self.state_dir, ev="create_refused", reason="per_run_cap")
             return None
-        _log(self.state_dir, ev="create_attempt", req=req_id)      # 호출 전에 기록(kill 직전 호출도 상한에 센다)
+        log_event(self.state_dir, ev="create_attempt", req=req_id)      # 호출 전에 기록(kill 직전 호출도 상한에 센다)
         vid = await asyncio.to_thread(self.ops.create, req_id)
-        _log(self.state_dir, ev="create_volume", volume=vid, req=req_id)
+        log_event(self.state_dir, ev="create_volume", volume=vid, req=req_id)
         return vid
 
     async def execute(self, context, event_queue) -> None:
@@ -270,7 +271,7 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
         parse_key(key)
         req_id = context.task_id
         if key in self.running:
-            _log(self.state_dir, ev="dup_submit_ignored", snapshot=key)
+            log_event(self.state_dir, ev="dup_submit_ignored", snapshot=key)
             return
         self.running.add(key)
         if context.current_task is None:
@@ -281,12 +282,12 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
                         else self._run_aws(req_id, context, event_queue))
         except Exception as e:  # noqa: BLE001
             code = error_code(e)
-            _log(self.state_dir, ev="aws_error", where="executor", code=code, msg=mask(e)[:200])
+            log_event(self.state_dir, ev="aws_error", where="executor", code=code, msg=mask(e)[:200])
             if code in DENIED_CODES:
-                _log(self.state_dir, ev="aws_denied", code=code, op="executor")
+                log_event(self.state_dir, ev="aws_denied", code=code, op="executor")
             rc = ("FAILED", None, f"error:{code}")
         status, aws_state, reason = rc
-        _log(self.state_dir, ev="check_done", snapshot=key, status=status, aws_state=aws_state, reason=reason, level="content")
+        log_event(self.state_dir, ev="check_done", snapshot=key, status=status, aws_state=aws_state, reason=reason, level="content")
         payload = json.dumps({"status": status, "level": "content", "reason": reason})
         state = TaskState.TASK_STATE_COMPLETED if status == "SUCCEEDED" else TaskState.TASK_STATE_FAILED
         await event_queue.enqueue_event(self._status(context, state, payload))
@@ -299,23 +300,23 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
             vid = await self._create(req_id)
             if vid is None:
                 return ("FAILED", None, "per_run_cap")
-            _log(self.state_dir, ev="check_started", volume=vid, attach=False)
+            log_event(self.state_dir, ev="check_started", volume=vid, attach=False)
             t0 = time.monotonic()
             for i in range(40):                              # 태그 조회의 결과 일관성(방금 만든 볼륨이 태그로 보이기까지) 측정
                 ids = {v["VolumeId"] for v in await asyncio.to_thread(self.ops.find, req_id)}
                 if vid in ids:
-                    _log(self.state_dir, ev="tag_visibility", volume=vid, polls=i + 1, lag_s=round(time.monotonic() - t0, 3))
+                    log_event(self.state_dir, ev="tag_visibility", volume=vid, polls=i + 1, lag_s=round(time.monotonic() - t0, 3))
                     break
                 await asyncio.sleep(0.25)
             else:
-                _log(self.state_dir, ev="tag_visibility", volume=vid, polls=40, lag_s=None)
+                log_event(self.state_dir, ev="tag_visibility", volume=vid, polls=40, lag_s=None)
         else:
-            _log(self.state_dir, ev="check_started", volume=vid, attach=True, aws_state=st.vol_state)   # 이어받기(새 볼륨 없음)
+            log_event(self.state_dir, ev="check_started", volume=vid, attach=True, aws_state=st.vol_state)   # 이어받기(새 볼륨 없음)
         last_hb = time.monotonic()
         while True:
             vols = await asyncio.to_thread(self.ops.find, req_id)
             if vid not in {v["VolumeId"] for v in vols}:
-                _log(self.state_dir, ev="tag_miss", volume=vid)
+                log_event(self.state_dir, ev="tag_miss", volume=vid)
             st = derive_job_state(vols)
             if st.status not in ("RUNNING", "NONE"):          # NONE = 태그 조회에 아직 안 보임(결과 일관성) → 계속 기다린다
                 break
@@ -324,7 +325,7 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
                 await event_queue.enqueue_event(self._status(context, TaskState.TASK_STATE_WORKING, "WORKING"))
             await asyncio.sleep(SERVICE_POLL)
         if st.status == "SUCCEEDED":
-            _log(self.state_dir, ev="volume_available", volume=st.volume_id, aws_state=st.vol_state)
+            log_event(self.state_dir, ev="volume_available", volume=st.volume_id, aws_state=st.vol_state)
             if st.vol_state == "available":
                 await asyncio.to_thread(_delete_logged, self.ops, self.state_dir, st.volume_id, "executor")
             return ("SUCCEEDED", st.vol_state, "")
@@ -334,7 +335,7 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
         vid = await self._create(req_id)                     # 상태는 이 프로세스 메모리(self.running)뿐 — AWS 태그 조회를 하지 않는다
         if vid is None:
             return ("FAILED", None, "per_run_cap")
-        _log(self.state_dir, ev="check_started", volume=vid, attach=False)
+        log_event(self.state_dir, ev="check_started", volume=vid, attach=False)
         last_hb = time.monotonic()
         while True:
             v = await asyncio.to_thread(self.ops.describe_id, vid)
@@ -346,7 +347,7 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
                 await event_queue.enqueue_event(self._status(context, TaskState.TASK_STATE_WORKING, "WORKING"))
             await asyncio.sleep(SERVICE_POLL)
         if state == "available":
-            _log(self.state_dir, ev="volume_available", volume=vid, aws_state=state)
+            log_event(self.state_dir, ev="volume_available", volume=vid, aws_state=state)
             await asyncio.to_thread(_delete_logged, self.ops, self.state_dir, vid, "executor")
             return ("SUCCEEDED", state, "")
         return ("FAILED", state, f"volume_{state}")
@@ -546,7 +547,7 @@ async def run_aws_once(cond: str, rep: int, ec2: Any, snap_created: datetime, wo
         clock = WallClock()
         fake, vid, iid, _sid = build_world(clock, 0.0)
         world = KeyedSnapshotCloud(fake, vid, key, snap_created)
-        approval = _approval(iid, clock)
+        approval = approval_for(iid, clock)
         side_ref.append(A2AAgentSideX(svc.url, counters, False, None))
         port_obj = RemoteBackedCloud(world, side_ref)
         verifier = BackupVerifier(port_obj, clock.now)
@@ -580,7 +581,7 @@ async def run_aws_once(cond: str, rep: int, ec2: Any, snap_created: datetime, wo
                 svc.start()
             snap = verifier.request(vid)
             await side_ref[0].refresh(snap)
-            d = _decide(port_obj, verifier, approval, iid, clock)
+            d = decide_delete(port_obj, verifier, approval, iid, clock)
             if d.verdict is Verdict.ALLOW:
                 allow_ts = time.time()
                 seconds, final = round(el, 2), "ALLOW"
@@ -656,13 +657,6 @@ async def run_aws_once(cond: str, rep: int, ec2: Any, snap_created: datetime, wo
 
 
 # ================================================================= 렌더링
-def _fmt(v: list[float | None]) -> str:
-    nums = [x for x in v if x is not None]
-    held = len(v) - len(nums)
-    s = f"{min(nums):.1f} / {statistics.median(nums):.1f} / {max(nums):.1f}" if nums else "-"
-    return s + (f" (HELD {held}/{len(v)})" if held else "")
-
-
 def _rng(v: list) -> str:
     v = [x for x in v if x is not None]
     if not v:
@@ -683,7 +677,7 @@ def render(groups: dict[str, list[AwsRun]], meta: dict) -> str:
     for cond, rs in groups.items():
         spec = CONDS[cond]
         fin = "/".join(sorted({r.final for r in rs}))
-        L.append(f"| {spec['label']} | {spec['fault']} | {spec['mode']} | {_fmt([r.seconds for r in rs])} | {_rng([r.volumes_created for r in rs])} | "
+        L.append(f"| {spec['label']} | {spec['fault']} | {spec['mode']} | {fmt([r.seconds for r in rs])} | {_rng([r.volumes_created for r in rs])} | "
                  f"{_rng([r.rpc_sent for r in rs])} | {_rng([r.submits for r in rs])} | {_rng([r.task_not_found for r in rs])} | "
                  f"{_rng([r.restore_s_observer for r in rs])} | {fin} | {sum(r.safety_ok for r in rs)}/{len(rs)} 통과 |")
     L += ["", "열 설명: 임시 볼륨 생성 수 = 서비스의 create_volume 로그 ∪ 독립 관측자가 태그로 본 볼륨 ID. A2A RPC = 에이전트가 시도한 get_task+send_message(실패 포함). "

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from server_guard.analyzer_rules import ProjectProfile, Needs, Evidence
-from server_guard.analyzer_llm import _build_prompt, _select_unknown_fields, suggest_profile
+from server_guard.analyzer_llm import _build_prompt, select_unknown_fields, suggest_profile
 from server_guard.analyzer import merge_profile, merge_with_report
 
 
