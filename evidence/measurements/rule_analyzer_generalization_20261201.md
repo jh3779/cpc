@@ -25,14 +25,21 @@
 ## 결과 2 — 합성 프로젝트 7개(파이썬·Node, 샘플과 다른 배치)
 23/42(55%), 틀린 값 0, 나머지는 모두 unknown이었다.
 
-## 결과 3 — 다른 언어(Java·Go·Ruby·PHP·.NET·Rust 최소 구성 6개)
-**전부 전 필드 unknown**이다. Go 프로젝트에 Dockerfile `EXPOSE 9090`이 있어도 포트가 unknown이다. Java 백엔드 + React 프런트 저장소는 **`web_app / node / frontend/src/index.js`로 오판**했다.
+## 결과 3 — 다른 언어 8개(작성자가 만든 최소 구성)
+| # | 구성 | 결과 |
+|---|---|---|
+| 1~6 | Java(Spring)·Go(net/http)·Ruby(Rails)·PHP(Laravel)·.NET·Rust, 각각 매니페스트·진입 파일·DB 드라이버 포함 | **전부 전 필드 unknown**(6개 모두) |
+| 7 | Java 백엔드 + React 프런트(`package.json`·`src/index.js`)가 같은 저장소 | **`web_app / node / frontend/src/index.js`로 오판**(백엔드 언어를 놓치고 프런트를 앱으로 봄) |
+| 8 | Go + Dockerfile(`EXPOSE 9090`) | 전 필드 unknown — **Dockerfile의 포트도 읽지 않음** |
+
+합계 8개 중 인식 0개, 틀린 값 1개(7번), 정직한 unknown 7개.
 
 ## 원인 (코드로 확인)
 1. **웹 앱 오판**: `analyzer_rules.py`의 `web_entry = py_entry if (py_dep and py_entry) else (node_entry if (node_dep and node_entry) else None)` — 웹 프레임워크 확인 없이 의존성 파일과 `main.py`·`index.js` 같은 파일 이름만 있으면 웹 앱으로 확정한다. 20개 샘플에는 "프레임워크 없이 `main.py`만 있는 파이썬 프로젝트"가 없어 드러나지 않았다.
 2. **`pyproject.toml` 미파싱**: `_package_name`이 requirements 줄 형식으로 읽어 `"fastapi>=…",`의 따옴표 때문에 이름이 `"fastapi`가 된다. 문서는 `pyproject.toml` 지원을 말하지만 PEP 621 목록 형식(현대적 프로젝트의 일반 형식)에서는 프레임워크·DB를 놓친다.
 3. **종류가 unknown이면 나머지를 건너뜀**: `if profile.kind in ("web_app", "function"):` 안에서만 프레임워크·포트·DB를 찾는다(`analyzer_rules.py:88-93`).
 4. 규칙이 샘플에 나온 이름을 열거한다(`_NODE_ONLY_DB_MARKERS = {"postgres": ("pg", "pg-promise")}`, `_NOSQL_MARKERS`에 `mongodb` 없음 등).
+5. **S0 계약과의 간극**: S0 2절은 `evidence`가 "값마다 근거"라고 정했지만, 웹 앱 판정은 `kind` 근거만 남기고 `runtime`·`entry`의 근거는 따로 기록하지 않는다(`analyzer_rules.py:213-216`; `framework`·`port`·`needs.db`는 근거가 남음). 문서는 "판정에 쓴 근거를 표시"로 낮췄고, 계약을 지키려면 별도 코드 변경과 시험이 필요하다.
 
 ## 분석 결과가 설계에 쓰이는 범위
 분석 결과 중 설계(`suggest_design`)가 쓰는 것은 **`kind`와 DB(postgres·mysql)뿐**이다. 서버는 항상 `t3.micro`·8GB·SSM 접속 전용, DB는 `db.t3.micro`·20GB다. 언어 버전·시작 명령·compose 서비스 구성·스케줄러·마이그레이션·환경변수 이름·저장소(`needs.storage`는 채우는 코드가 없음)·서버 크기는 추출하지 않는다.
