@@ -155,3 +155,75 @@ def test_upload_ignores_path_traversal_in_filenames():
     res = client.post("/api/analyze/upload", files=files)
     assert res.status_code == 200          # 밖으로 못 나간 "../../etc/passwd"는 root/etc/passwd가 돼 분석에 영향 없다
     assert res.json()["profile"]["kind"] == "web_app"
+
+
+# ---- /api/deploy/* (03 배포 화면 — 스텁, 메모리 상태만) ----
+
+GOOD_ARN = "arn:aws:iam::123456789012:role/CPC-Agent"
+
+
+def test_deploy_connect_aws_rejects_a_malformed_arn():
+    res = client.post("/api/deploy/aws/connect", json={"plan_id": "plan-deploy-01", "role_arn": "not-an-arn"})
+    assert res.status_code == 400
+
+
+def test_deploy_connect_aws_accepts_a_well_formed_arn():
+    res = client.post("/api/deploy/aws/connect", json={"plan_id": "plan-deploy-02", "role_arn": GOOD_ARN})
+    assert res.status_code == 200 and res.json()["connected"] is True
+
+
+def test_deploy_approval_requires_aws_connection_first():
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": "plan-deploy-03", "action": "approve", "digest": "abc123", "fee_confirmed": True},
+    )
+    assert res.status_code == 400
+
+
+def test_deploy_approval_requires_a_digest():
+    plan_id = "plan-deploy-04"
+    client.post("/api/deploy/aws/connect", json={"plan_id": plan_id, "role_arn": GOOD_ARN})
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": plan_id, "action": "approve", "digest": "", "fee_confirmed": True},
+    )
+    assert res.status_code == 400
+
+
+def test_deploy_approval_requires_fee_confirmed():
+    plan_id = "plan-deploy-05"
+    client.post("/api/deploy/aws/connect", json={"plan_id": plan_id, "role_arn": GOOD_ARN})
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": plan_id, "action": "approve", "digest": "abc123", "fee_confirmed": False},
+    )
+    assert res.status_code == 400
+
+
+def test_deploy_approval_allows_once_connected_digested_and_fee_confirmed():
+    plan_id = "plan-deploy-06"
+    client.post("/api/deploy/aws/connect", json={"plan_id": plan_id, "role_arn": GOOD_ARN})
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": plan_id, "action": "approve", "digest": "abc123", "fee_confirmed": True},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["verdict"] == "ALLOW" and body["held"] is False
+
+
+def test_deploy_hold_then_resume_round_trips():
+    plan_id = "plan-deploy-07"
+    held = client.post("/api/deploy/approval/submit", json={"plan_id": plan_id, "action": "hold"})
+    assert held.status_code == 200
+    body = held.json()
+    assert body["held"] is True and body["verdict"] is None
+
+    resumed = client.post("/api/deploy/approval/submit", json={"plan_id": plan_id, "action": "resume"})
+    assert resumed.status_code == 200
+    assert resumed.json()["held"] is False
+
+
+def test_deploy_approval_rejects_an_unknown_action():
+    res = client.post("/api/deploy/approval/submit", json={"plan_id": "plan-deploy-08", "action": "delete-everything"})
+    assert res.status_code == 400

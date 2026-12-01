@@ -46,6 +46,7 @@ export const MOCK_DEPLOY_OVERVIEW: DeployOverviewData = {
 
 export const MOCK_APPROVAL_REQUEST: ApprovalRequestData = {
   planId: MOCK_PLAN_ID,
+  digest: 'e360d37a9c1f4e8b2d6a0753f8c91ab4de02f716',
   statusLabel: '승인 대기',
   title: '생성 승인 요청서',
   basisLabel: '근거 확정된 설계서 v1',

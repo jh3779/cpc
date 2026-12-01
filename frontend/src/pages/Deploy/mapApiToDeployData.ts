@@ -48,6 +48,7 @@ export function mapApiToApprovalRequest(prepared: PrepareResponse): ApprovalRequ
   const verdict: GateVerdict = (prepared.gate_verdict && VERDICT_MAP[prepared.gate_verdict]) || 'hold'
   return {
     planId: prepared.plan_id ?? '(아직 없음 · 게이트가 거부함)',
+    digest: prepared.digest ?? '',
     statusLabel: '승인 대기',
     title: '생성 승인 요청서',
     basisLabel: '서버가 방금 만든 설계서',

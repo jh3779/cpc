@@ -10,6 +10,7 @@ import type {
   GateVerdict,
 } from '../../types/deploy'
 import { connectAwsRole, DeployActionError, submitApproval } from './deployActions'
+import type { DeployApprovalAction } from '../../lib/serverGuardApi'
 import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
 import './DeployPage.css'
 
@@ -299,6 +300,8 @@ function ApprovalRequest({
   submitError,
   submitVerdict,
   onSubmit,
+  onHold,
+  onResumeReview,
   onBackToDesign,
 }: {
   data: ApprovalRequestData
@@ -308,10 +311,14 @@ function ApprovalRequest({
   submitError: string | null
   submitVerdict: GateVerdict | null
   onSubmit: () => void
+  onHold: () => void
+  onResumeReview: () => void
   onBackToDesign: () => void
 }) {
   const isSubmitting = submitStatus === 'submitting'
   const isSubmitted = submitStatus === 'submitted'
+  const isHeld = submitStatus === 'held'
+  const canApprove = data.gate.verdict === 'allow'
 
   return (
     <div className="ps-deploy-approval-layout">
@@ -384,29 +391,55 @@ function ApprovalRequest({
         </div>
 
         <div className="ps-deploy-approval-user-card">
-          <p className="ps-deploy-approval-user-title">사용자 승인 필요</p>
-          <p className="ps-deploy-approval-user-sub">{data.expiresAtLabel}</p>
-          <p className="ps-deploy-approval-user-question">이 요청서대로 AWS에 만들까요?</p>
-          <label className="ps-deploy-approval-checkbox">
-            <input type="checkbox" checked={feeConfirmed} onChange={onToggleFeeConfirmed} />
-            <span>예상 요금을 확인했어요</span>
-          </label>
-          <div className="ps-deploy-approval-actions">
-            <button
-              type="button"
-              className="ps-deploy-primary-button"
-              disabled={!feeConfirmed || isSubmitting || isSubmitted}
-              onClick={onSubmit}
-            >
-              {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}
-            </button>
-            <button type="button" className="ps-deploy-secondary-button">
-              보류
-            </button>
-            <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
-              설계서 고치기
-            </button>
-          </div>
+          {!isHeld ? (
+            <>
+              <p className="ps-deploy-approval-user-title">사용자 승인 필요</p>
+              <p className="ps-deploy-approval-user-sub">{data.expiresAtLabel}</p>
+              <p className="ps-deploy-approval-user-question">이 요청서대로 AWS에 만들까요?</p>
+              {!canApprove && (
+                <p className="ps-deploy-error-text">
+                  게이트 판정이 "{GATE_VERDICT_LABEL[data.gate.verdict]}"이라 승인할 수 없어요 · {data.gate.message}
+                </p>
+              )}
+              <label className="ps-deploy-approval-checkbox">
+                <input type="checkbox" checked={feeConfirmed} onChange={onToggleFeeConfirmed} />
+                <span>예상 요금을 확인했어요</span>
+              </label>
+              <div className="ps-deploy-approval-actions">
+                <button
+                  type="button"
+                  className="ps-deploy-primary-button"
+                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted}
+                  onClick={onSubmit}
+                >
+                  {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}
+                </button>
+                <button
+                  type="button"
+                  className="ps-deploy-secondary-button"
+                  disabled={isSubmitting || isSubmitted}
+                  onClick={onHold}
+                >
+                  보류
+                </button>
+                <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
+                  설계서 고치기
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="ps-deploy-approval-user-sub">보류했어요. 승인 전까지 기다릴게요.</p>
+              <div className="ps-deploy-approval-actions">
+                <button type="button" className="ps-deploy-primary-button" onClick={onResumeReview}>
+                  승인 검토 재개
+                </button>
+                <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
+                  설계서 고치기
+                </button>
+              </div>
+            </>
+          )}
           {submitError && <p className="ps-deploy-error-text">{submitError}</p>}
           {isSubmitted && submitVerdict && (
             <p className="ps-deploy-approval-user-sub">
@@ -483,13 +516,22 @@ export default function DeployPage({
     }
   }
 
-  async function handleSubmitApproval() {
-    setSubmitStatus('submitting')
+  async function handleApprovalAction(action: DeployApprovalAction) {
+    setSubmitStatus(action === 'approve' ? 'submitting' : submitStatus)
     setSubmitError(null)
     try {
-      const result = await submitApproval(approvalData.planId, { feeConfirmed })
-      setSubmitVerdict(result.verdict)
-      setSubmitStatus('submitted')
+      const result = await submitApproval(approvalData.planId, action, {
+        digest: approvalData.digest,
+        feeConfirmed,
+      })
+      if (action === 'approve') {
+        setSubmitVerdict(result.verdict)
+        setSubmitStatus('submitted')
+      } else if (action === 'hold') {
+        setSubmitStatus('held')
+      } else {
+        setSubmitStatus('idle')
+      }
     } catch (error) {
       setSubmitStatus('error')
       setSubmitError(error instanceof DeployActionError ? error.message : '승인에 실패했어요.')
@@ -534,7 +576,9 @@ export default function DeployPage({
           submitStatus={submitStatus}
           submitError={submitError}
           submitVerdict={submitVerdict}
-          onSubmit={handleSubmitApproval}
+          onSubmit={() => handleApprovalAction('approve')}
+          onHold={() => handleApprovalAction('hold')}
+          onResumeReview={() => handleApprovalAction('resume')}
           onBackToDesign={goToDesign}
         />
       )}

@@ -67,25 +67,34 @@ export function prepareDesign(
   })
 }
 
-// 백엔드에 아직 없는 엔드포인트: /api/deploy/aws/connect, /api/deploy/approval/submit.
-// 백엔드에 추가되면 이 두 함수의 경로·모양은 그대로 맞는다(설계 당시 함께 정한 요청/응답 모양).
-
 export type AwsConnectResponse = { connected: boolean }
 
 export function connectAwsRole(planId: string, roleArn: string): Promise<AwsConnectResponse> {
   return apiPost<AwsConnectResponse>('/api/deploy/aws/connect', { plan_id: planId, role_arn: roleArn })
 }
 
+export type DeployApprovalAction = 'approve' | 'hold' | 'resume'
+
 export type ApprovalSubmitResponse = {
-  verdict: 'ALLOW' | 'HOLD' | 'DENY'
+  verdict: 'ALLOW' | 'HOLD' | 'DENY' | null // hold·resume 응답에는 아직 판정이 없다
+  held: boolean
   status: string
   created: string[]
   error: string | null
 }
 
-export function submitDeployApproval(planId: string, feeConfirmed: boolean): Promise<ApprovalSubmitResponse> {
+// `digest`는 설계 준비 때 서버가 돌려준 지문 전체를 그대로 되돌려 보낸다 — 서버가 "승인 대상이 정말
+// 이 계획 내용인지" 확인할 수 있게 한다(앞 8자만 보내면 충돌 가능성을 배제할 수 없다).
+export function submitDeployApproval(
+  planId: string,
+  action: DeployApprovalAction,
+  digest: string,
+  feeConfirmed: boolean,
+): Promise<ApprovalSubmitResponse> {
   return apiPost<ApprovalSubmitResponse>('/api/deploy/approval/submit', {
     plan_id: planId,
+    action,
+    digest,
     fee_confirmed: feeConfirmed,
   })
 }

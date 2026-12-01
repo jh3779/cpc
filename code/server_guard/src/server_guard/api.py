@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -176,3 +177,73 @@ def prepare(req: PrepareRequest) -> PrepareResponse:
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+# ---- 03 배포(Deploy) — 스텁 ----
+# frontend/src/pages/Deploy/가 쓰는 JSON API. gate.py(evaluate)·provision.py에는 아직 연결하지 않은
+# "스텁"이다(정리 화면과 같은 이유·같은 한계 — 상태는 프로세스 메모리에만 있다, 아래 주석 참고).
+# 승인은 Deploy의 feeConfirmed와 같은 원칙을 따른다: 체크박스는 화면에서만 막지 말고 서버도 다시 검사한다.
+
+IAM_ROLE_ARN_PATTERN = re.compile(r"^arn:aws:iam::\d{12}:role/.+")
+
+_deploy_state: dict[str, dict[str, Any]] = {}
+
+
+def _deploy_state_for(plan_id: str) -> dict[str, Any]:
+    return _deploy_state.setdefault(plan_id, {"aws_connected": False, "approval": "pending"})
+
+
+class DeployAwsConnectIn(BaseModel):
+    plan_id: str
+    role_arn: str
+
+
+class DeployAwsConnectOut(BaseModel):
+    connected: bool
+
+
+@app.post("/api/deploy/aws/connect", response_model=DeployAwsConnectOut)
+def deploy_connect_aws(req: DeployAwsConnectIn) -> DeployAwsConnectOut:
+    if not IAM_ROLE_ARN_PATTERN.match(req.role_arn.strip()):
+        raise HTTPException(400, "올바른 IAM 역할 ARN 형식이 아니에요.")
+    _deploy_state_for(req.plan_id)["aws_connected"] = True
+    return DeployAwsConnectOut(connected=True)
+
+
+class DeployApprovalIn(BaseModel):
+    plan_id: str
+    action: str = "approve"  # "approve" | "hold" | "resume"
+    # 승인(approve)일 때만 본다 — 지문 전체를 보내게 해서(화면은 앞 8자만 보여줌) "이 계획 내용 그대로"
+    # 승인하는 것인지 확인한다. 실제 연동 시 gate.py가 저장된 설계서의 digest와 대조해야 한다
+    # (지금은 그 대조를 할 저장소가 없어 "비어 있지 않다"만 검사하는 스텁).
+    digest: str = ""
+    fee_confirmed: bool = False
+
+
+class DeployApprovalOut(BaseModel):
+    verdict: str | None  # "ALLOW" | "HOLD" | "DENY" | None(hold·resume 응답엔 판정이 없다)
+    held: bool
+    status: str
+    created: list[str]
+    error: str | None
+
+
+@app.post("/api/deploy/approval/submit", response_model=DeployApprovalOut)
+def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
+    if req.action not in ("approve", "hold", "resume"):
+        raise HTTPException(400, "모르는 action이에요.")
+    state = _deploy_state_for(req.plan_id)
+    if req.action == "hold":
+        state["approval"] = "held"
+        return DeployApprovalOut(verdict=None, held=True, status="held", created=[], error=None)
+    if req.action == "resume":
+        state["approval"] = "pending"
+        return DeployApprovalOut(verdict=None, held=False, status="pending", created=[], error=None)
+    if not state["aws_connected"]:
+        raise HTTPException(400, "AWS 연결이 필요해요.")
+    if not req.digest:
+        raise HTTPException(400, "계획 지문(digest)이 없어요 — 설계를 다시 준비해 주세요.")
+    if not req.fee_confirmed:
+        raise HTTPException(400, "예상 요금 확인이 필요해요.")
+    state["approval"] = "approved"
+    return DeployApprovalOut(verdict="ALLOW", held=False, status="approved", created=[], error=None)

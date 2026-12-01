@@ -13,7 +13,7 @@ export type DeploySubStep = 'overview' | 'aws' | 'approval'
 
 export type AwsConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error'
 
-export type ApprovalSubmitStatus = 'idle' | 'submitting' | 'submitted' | 'error'
+export type ApprovalSubmitStatus = 'idle' | 'submitting' | 'submitted' | 'held' | 'error'
 
 // --- 배포 전 확인(overview) ---
 
@@ -62,6 +62,10 @@ export type ApprovalPreCheckItem = {
 
 export type ApprovalRequestData = {
   planId: string
+  /** 설계서 지문(digest) 전체. 승인 제출 때 그대로 서버에 보내 "이 계획 내용 그대로"임을 증명한다
+   * (서버가 다른 내용으로 바뀐 계획을 승인된 것으로 착각하지 않게). 화면에는 `confirmationCode`(앞 8자)만
+   * 보여준다. */
+  digest: string
   statusLabel: string
   title: string
   basisLabel: string
