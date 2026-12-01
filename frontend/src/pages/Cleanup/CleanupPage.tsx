@@ -347,7 +347,7 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
   const bannerTitle = hasFailure
     ? '일부 삭제 완료 · 남은 자원을 확인해 주세요.'
     : isPending
-      ? '확인 중 · 삭제가 실제로 끝났는지 확인하고 있어요.'
+      ? '확인 중 · 삭제 확인을 기다리는 모의 응답이에요.'
       : '정리를 마쳤어요 · 남은 자원과 비용을 확인해 주세요.'
 
   return (
@@ -359,7 +359,7 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
       <div className="ps-cleanup-divider" />
       <div className="ps-cleanup-banner">
         <p className="ps-cleanup-banner-title">{bannerTitle}</p>
-        <p className="ps-cleanup-banner-desc">삭제 요청만으로 완료로 표시하지 않아요. 실제 삭제 확인 상태를 보여줘요.</p>
+        <p className="ps-cleanup-banner-desc">삭제 요청만으로 완료로 표시하지 않아요. 삭제 확인 상태를 보여줘요(모의 응답).</p>
       </div>
       <p className="ps-cleanup-note">
         승인자 {data.approverName} · 승인 시간 {data.approvedAtLabel}
