@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -193,6 +194,31 @@ def ensure_snapshot(cloud: Any, volume_id: str, request_id: str, max_attempts: i
     if found:
         return found
     raise last or CloudUnavailable("ensure_snapshot")
+
+
+def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: frozenset[str], req_resource_id: str,
+                req_action: str, issued_at: datetime, expires_at: datetime, now: datetime, opt_in: bool = False,
+                scope: tuple[str, str] = ("env", "test")) -> str | None:
+    """중지 직전 재확인(보안-2, D-070 ②) — 거부 이유의 첫 코드(없으면 None). 중지는 삭제 게이트를 거치지 않으므로 여기서
+    승인자·대상·조치·만료·허용 범위·승인 뒤 활동을 다시 본다. 사전 동의 자동 중지(`opt_in`)는 승인자 검사만 건너뛴다."""
+    if not opt_in and approver not in approvers:
+        return "unauthorized_approver"
+    if req_resource_id != resource_id:
+        return "resource_mismatch"
+    if req_action != "stop":
+        return "action_mismatch"
+    if now >= expires_at:
+        return "approval_expired"
+    try:
+        res = cloud.get(resource_id)
+    except CloudError:
+        return "target_unavailable"
+    if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
+        return "out_of_scope"
+    last = getattr(res, "last_activity_at", None)
+    if last is not None and last > issued_at:
+        return "activity_after_approval"
+    return None
 
 
 def execute_stop(cloud: Any, instance_id: str) -> str:

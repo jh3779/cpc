@@ -26,7 +26,7 @@ from mcp_types import ToolAnnotations
 from .audit import AuditLog, FileAuditLog
 from .backup import BackupVerifier
 from .demo import build_world
-from .executor import DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop as raw_execute_stop, resume
+from .executor import DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop as raw_execute_stop, resume, stop_denial
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, format_request
 from .port import AccessDenied, CloudError
@@ -189,21 +189,10 @@ def _stop_denial_code(session: GuardSession, resource_id: str, request_id: str) 
         code = "no_approval"
     elif request_id in session.ledger.spent:
         code = "approval_reused"
-    elif rec.approver not in session.approvers:
-        code = "unauthorized_approver"
-    elif rec.req.resource_id != resource_id:
-        code = "resource_mismatch"
-    elif rec.req.action != "stop":
-        code = "action_mismatch"
-    elif session.clock.now() >= rec.req.expires_at:
-        code = "approval_expired"
-    else:
-        try:
-            res = session.cloud.get(resource_id)
-        except CloudError:
-            res, code = None, "target_unavailable"
-        if res is not None and (res.kind != "instance" or res.tags.get("env") != "test"):
-            code = "out_of_scope"
+    else:                                                       # 나머지는 파이프라인·LangGraph와 같은 재확인(보안-2) — 승인 뒤 활동 재개도 본다
+        code = stop_denial(session.cloud, resource_id=resource_id, approver=rec.approver, approvers=session.approvers,
+                           req_resource_id=rec.req.resource_id, req_action=rec.req.action, issued_at=rec.req.issued_at,
+                           expires_at=rec.req.expires_at, now=session.clock.now())
     return code
 
 

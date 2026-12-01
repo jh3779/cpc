@@ -28,7 +28,7 @@ from langgraph.types import Command, interrupt
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
-from .executor import IntentLog, execute_delete, execute_stop, resume
+from .executor import IntentLog, execute_delete, execute_stop, resume, stop_denial
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, ScriptedChannel, format_request
 from .port import AccessDenied, CloudTimeout, CloudUnavailable
@@ -161,6 +161,9 @@ def _triage(rt: GuardRuntime, state: GState) -> dict[str, Any]:
         pl.audit.append("held", resource_id=it.resource_id, code="evidence_mismatch",
                         details={"proposer": it.proposer, "match": n_ok, "mismatch": n_bad, "unverifiable": n_unv})
         return _terminal(pl, cur, it, "EVIDENCE_MISMATCH", "evidence_mismatch")
+    if not pl._stop_corroborated(it):                                                           # LLM 중지 제안의 결정적 확인(보안-2)
+        pl.audit.append("held", resource_id=it.resource_id, code="stop_not_corroborated", details={"proposer": it.proposer})
+        return _terminal(pl, cur, it, "EVIDENCE_MISMATCH", "stop_not_corroborated")
     cur["route"] = "prepare_backup" if it.action == "delete" else "ask_owner"
     return {"cur": cur, "agent": dehydrate(pl)}
 
@@ -197,7 +200,8 @@ def _ask_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     vols = pl._volumes_of(it.resource_id, it.kind)
     req = ApprovalRequest(f"req-{pl.request_seq:04d}", it.resource_id, it.action, it.reason, it.evidence,
                           it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl,
-                          it.action == "stop" and pl.auto_stop_on_timeout, pl.policy_version)
+                          it.action == "stop" and pl.auto_stop_on_timeout and it.proposer == "rule",   # 사전 동의는 규칙 제안에만(보안-2)
+                          pl.policy_version)
     pl.audit.append("owner_asked", request_id=req.request_id, resource_id=it.resource_id, code=it.action,
                     details={"reason": it.reason, "backup": req.backup_note})
     pl.channel.ask(req)
@@ -214,7 +218,7 @@ def _await_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     it = item_from_dict(cur["item"])
     decision, who = ans["decision"], ans["approver"]                                           # decision: approve|hold|deny|none(무응답)
     if decision == "none":
-        if it.action == "stop" and pl.auto_stop_on_timeout:
+        if it.action == "stop" and pl.auto_stop_on_timeout and it.proposer == "rule":   # LLM 제안은 무응답이면 보류(보안-2)
             pl.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
             who, decision = "opt-in-policy", "approve"
         else:
@@ -236,6 +240,13 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
     it, req, who = item_from_dict(cur["item"]), req_from_dict(cur["request"]), cur["who"]
     if it.action == "stop":
+        code = stop_denial(pl.cloud, resource_id=it.resource_id, approver=who, approvers=pl.approvers,
+                           req_resource_id=req.resource_id, req_action=req.action, issued_at=req.issued_at,
+                           expires_at=req.expires_at, now=rt.clock.now(), opt_in=who == "opt-in-policy")   # 중지 직전 재확인(보안-2)
+        if code:
+            pl.audit.append("denied", request_id=req.request_id, resource_id=it.resource_id, code=code)
+            cur["result"] = asdict(pl._rec(it, "DENIED", code))
+            return {"cur": cur, "agent": dehydrate(pl)}
         out = execute_stop(pl.cloud, it.resource_id)
         pl.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=req.request_id,
                         resource_id=it.resource_id, code=out)
