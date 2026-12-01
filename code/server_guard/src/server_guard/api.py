@@ -239,6 +239,8 @@ def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
     if req.action == "resume":
         state["approval"] = "pending"
         return DeployApprovalOut(verdict=None, held=False, status="pending", created=[], error=None)
+    if state["approval"] == "held":
+        raise HTTPException(409, "보류 중이에요 — 먼저 검토를 다시 열어 주세요.")
     if not state["aws_connected"]:
         raise HTTPException(400, "AWS 연결이 필요해요.")
     if not req.digest:

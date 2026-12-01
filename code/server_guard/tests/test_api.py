@@ -232,6 +232,17 @@ def test_deploy_hold_then_resume_round_trips():
     assert resumed.json()["held"] is False
 
 
+def test_deploy_approval_rejects_approve_while_held():
+    plan_id = "plan-deploy-07b"
+    client.post("/api/deploy/aws/connect", json={"plan_id": plan_id, "role_arn": GOOD_ARN})
+    client.post("/api/deploy/approval/submit", json={"plan_id": plan_id, "action": "hold"})
+    res = client.post(
+        "/api/deploy/approval/submit",
+        json={"plan_id": plan_id, "action": "approve", "digest": "abc123", "fee_confirmed": True},
+    )
+    assert res.status_code == 409
+
+
 def test_deploy_approval_rejects_an_unknown_action():
     res = client.post("/api/deploy/approval/submit", json={"plan_id": "plan-deploy-08", "action": "delete-everything"})
     assert res.status_code == 400
