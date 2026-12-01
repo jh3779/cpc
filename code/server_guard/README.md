@@ -58,7 +58,7 @@
 cd code/server_guard
 python3.12 -m venv .venv && source .venv/bin/activate     # .venv는 추적하지 않는다
 pip install -r requirements.txt                           # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패)
-PYTHONPATH=src python -m pytest                           # 기대: 2079 통과, 4 건너뜀(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1(인스턴스 프로파일 포함)·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회·③ 접속용 자원 L0·계약·정리(모의) 화면·시작용 IAM 템플릿 화면·①-A Node·serverless 규칙 개선·구조 불변 시험·삭제 거부(사용 중) 처리 포함, 2026-12-01(화) 기준)
+PYTHONPATH=src python -m pytest                           # 기대: 2119 통과, 4 건너뜀, 1 예상 실패(xfail — 정리 평가 사례표 E08, D-067 ② 구현 전)(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1(인스턴스 프로파일 포함)·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회·③ 접속용 자원 L0·계약·정리(모의) 화면·시작용 IAM 템플릿 화면·①-A Node·serverless 규칙 개선·구조 불변 시험·삭제 거부(사용 중) 처리·정리 평가 사례표 포함, 2026-12-01(화) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
