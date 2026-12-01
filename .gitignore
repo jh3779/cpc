@@ -14,4 +14,4 @@ l2_env.sh
 
 # 시작 시험(C4) 실행 중에 생기는 상태 파일(실행 의도·잠금) — 결과 보고서·감사 기록과 달리 커밋하지 않는다
 code/server_guard/results/*.lock
-code/server_guard/results/l2_start_intents_*.json
+code/server_guard/results/l2_start_intents*.json*
