@@ -1,0 +1,614 @@
+import { useState } from 'react'
+import AppLayout from '../../layouts/AppLayout/AppLayout'
+import type { StepKey } from '../../components/Sidebar/Sidebar'
+import type {
+  ApprovalRequestData,
+  ApprovalSubmitStatus,
+  AwsConnectionStatus,
+  DeployOverviewData,
+  DeploySubStep,
+  GateVerdict,
+} from '../../types/deploy'
+import { connectAwsRole, DeployActionError, submitApproval } from './deployActions'
+import type { DeployApprovalAction } from '../../lib/serverGuardApi'
+import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
+import './DeployPage.css'
+
+const GATE_VERDICT_LABEL: Record<GateVerdict, string> = {
+  allow: '통과',
+  hold: '보류',
+  deny: '거부',
+}
+
+function DeployOverview({
+  data,
+  awsStatus,
+  onGoToAws,
+  onViewApproval,
+  onBackToDesign,
+}: {
+  data: DeployOverviewData
+  awsStatus: AwsConnectionStatus
+  onGoToAws: () => void
+  onViewApproval: () => void
+  onBackToDesign: () => void
+}) {
+  const awsStatValue =
+    awsStatus === 'connected' ? '연결됨' : awsStatus === 'connecting' ? '연결 확인 중…' : '확인 전'
+
+  return (
+    <>
+      <div className="ps-deploy-header">
+        <div className="ps-deploy-header-row">
+          <span className="ps-deploy-badge" style={{ background: '#f3e4fd' }}>
+            03 · 배포
+          </span>
+          <p className="ps-deploy-header-note">화면 구성 시안 · 실제 AWS 작업 없음</p>
+        </div>
+        <h1 className="ps-deploy-title">배포 전에 팀원 접속부터 확인해요</h1>
+        <p className="ps-deploy-subtitle">{data.summaryLine}</p>
+      </div>
+
+      <div className="ps-deploy-readiness">
+        <h2 className="ps-deploy-readiness-title">실제 배포는 아직 준비 중이에요</h2>
+        <div className="ps-deploy-readiness-stats">
+          <div className="ps-deploy-stat">
+            <p className="ps-deploy-stat-label">팀원 접속 방식</p>
+            <p className="ps-deploy-stat-value">확인 필요</p>
+          </div>
+          <button type="button" className="ps-deploy-stat ps-deploy-stat--action" onClick={onGoToAws}>
+            <p className="ps-deploy-stat-label">AWS 계정·권한</p>
+            <p className="ps-deploy-stat-value">{awsStatValue}</p>
+            {awsStatus === 'connected' && (
+              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결 · 게이트 미실행</p>
+            )}
+          </button>
+          <div className="ps-deploy-stat">
+            <p className="ps-deploy-stat-label">실제 예상 요금</p>
+            <p className="ps-deploy-stat-value">미산정</p>
+          </div>
+        </div>
+        <div className="ps-deploy-approval-gate-row">
+          <div className="ps-deploy-disabled-pill">실제 배포 승인 · 비활성</div>
+          <p className="ps-deploy-approval-gate-reason">
+            접속 범위·권한·예상 요금을 확인한 뒤에만 승인할 수 있어요.
+          </p>
+        </div>
+      </div>
+
+      <div className="ps-deploy-columns">
+        <div className="ps-deploy-resources">
+          <h2 className="ps-deploy-section-title">이번에 검토할 자원</h2>
+          {data.resources.map((resource) => (
+            <div className="ps-deploy-resource-card" key={resource.name}>
+              <p className="ps-deploy-resource-name">{resource.name}</p>
+              <p className="ps-deploy-resource-type">{resource.type}</p>
+              <p className="ps-deploy-resource-desc">{resource.description}</p>
+            </div>
+          ))}
+        </div>
+        <div className="ps-deploy-checklist">
+          <h2 className="ps-deploy-section-title">배포 검토 체크리스트</h2>
+          {data.checklist.map((item) => (
+            <div className="ps-deploy-checklist-item" key={item.id}>
+              <p className="ps-deploy-checklist-label">{item.label}</p>
+              <p className="ps-deploy-checklist-desc">{item.description}</p>
+            </div>
+          ))}
+          <div className="ps-deploy-checklist-condition">
+            <p className="ps-deploy-checklist-condition-title">실제 배포 승인 조건</p>
+            <p className="ps-deploy-checklist-condition-desc">
+              계정·권한 확인 + 팀 접속 범위 결정 + 예상 요금 확인 + 사용자의 명시적 승인
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="ps-deploy-footer">
+        <div className="ps-deploy-footer-row">
+          <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
+            설계로 돌아가기
+          </button>
+          <div className="ps-deploy-footer-spacer" />
+          <span className="ps-deploy-badge" style={{ background: '#f3e4fd' }}>
+            데모
+          </span>
+          <button type="button" className="ps-deploy-primary-button" onClick={onViewApproval}>
+            모의 배포 결과 보기
+          </button>
+        </div>
+        <p className="ps-deploy-footnote">
+          화면 흐름을 확인하는 시안이에요. 모의 결과 보기는 실제 배포 승인이나 AWS 리소스 생성을
+          실행하지 않아요.
+        </p>
+      </div>
+    </>
+  )
+}
+
+function AwsConnect({
+  arn,
+  onArnChange,
+  status,
+  error,
+  onAutoFill,
+  onConnect,
+  onBack,
+  onContinue,
+}: {
+  arn: string
+  onArnChange: (value: string) => void
+  status: AwsConnectionStatus
+  error: string | null
+  onAutoFill: () => void
+  onConnect: () => void
+  onBack: () => void
+  onContinue: () => void
+}) {
+  const isConnecting = status === 'connecting'
+  const isConnected = status === 'connected'
+
+  return (
+    <>
+      <div className="ps-deploy-header">
+        <div className="ps-deploy-header-row">
+          <span className="ps-deploy-badge" style={{ background: '#f3e4fd' }}>
+            03 · 배포
+          </span>
+          <p className="ps-deploy-header-note">AWS 연결 · 화면 구성 시안 · 실제 AWS 작업 없음</p>
+        </div>
+        <h1 className="ps-deploy-title">CPC가 내 AWS에서 일할 수 있게 연결해요</h1>
+        <p className="ps-deploy-subtitle">
+          접근키를 만들어 붙여넣지 않아도 돼요. CPC 전용 역할을 한 번 만들면 연결이 끝나요.
+        </p>
+      </div>
+
+      <div className="ps-deploy-aws-steps">
+        <div className="ps-deploy-aws-step ps-deploy-aws-step--1">1 AWS 계정 로그인</div>
+        <span className="ps-deploy-aws-arrow">→</span>
+        <div className="ps-deploy-aws-step ps-deploy-aws-step--2">2 CPC 역할 만들기</div>
+        <span className="ps-deploy-aws-arrow">→</span>
+        <div className="ps-deploy-aws-step ps-deploy-aws-step--3">3 연결 확인</div>
+      </div>
+
+      <div className="ps-deploy-aws-grid">
+        <div className="ps-deploy-aws-methods">
+          <h2 className="ps-deploy-section-title">어떻게 역할을 만들까요?</h2>
+          <div className="ps-deploy-aws-method ps-deploy-aws-method--recommended">
+            <div className="ps-deploy-aws-method-head">
+              <span className="ps-deploy-badge" style={{ background: '#ddeffc' }}>
+                추천
+              </span>
+              <p className="ps-deploy-aws-method-title">자동으로 만들기</p>
+            </div>
+            <p className="ps-deploy-aws-method-desc">
+              버튼을 누르면 AWS 콘솔이 열리고, CPC에 필요한 권한만 담긴 역할이 미리 채워져
+              있어요. "스택 생성"만 누르면 돼요.
+            </p>
+            <button type="button" className="ps-deploy-primary-button" onClick={onAutoFill}>
+              AWS 콘솔에서 역할 만들기 ↗
+            </button>
+          </div>
+          <div className="ps-deploy-aws-method">
+            <div className="ps-deploy-aws-method-head">
+              <span className="ps-deploy-badge" style={{ background: '#f7fafc' }}>
+                익숙한 분
+              </span>
+              <p className="ps-deploy-aws-method-title">직접 만들기</p>
+            </div>
+            <p className="ps-deploy-aws-method-desc">
+              IAM 콘솔에서 역할을 직접 만들고 싶다면 화면별 안내를 따라 하세요. 붙여넣을 정책
+              JSON을 함께 드려요.
+            </p>
+            <button type="button" className="ps-deploy-secondary-button">
+              단계별 안내 보기
+            </button>
+          </div>
+          <div className="ps-deploy-aws-arn">
+            <p className="ps-deploy-aws-arn-label">만든 역할의 ARN을 붙여넣어 주세요</p>
+            <div className="ps-deploy-aws-arn-row">
+              <input
+                className="ps-deploy-aws-arn-input"
+                placeholder={MOCK_IAM_ROLE_ARN}
+                value={arn}
+                onChange={(event) => onArnChange(event.target.value)}
+              />
+              <button
+                type="button"
+                className="ps-deploy-primary-button"
+                onClick={onConnect}
+                disabled={isConnecting}
+              >
+                {isConnecting ? '연결 확인 중…' : '연결 확인'}
+              </button>
+            </div>
+            {error ? (
+              <p className="ps-deploy-error-text">{error}</p>
+            ) : (
+              <p className="ps-deploy-aws-arn-hint">자동으로 만들었다면 이 칸은 저절로 채워져요.</p>
+            )}
+          </div>
+        </div>
+
+        <div className="ps-deploy-aws-permissions">
+          <h2 className="ps-deploy-section-title">CPC가 받는 권한</h2>
+          <div className="ps-deploy-aws-permission-box ps-deploy-aws-permission-box--allow">
+            <p className="ps-deploy-aws-permission-title">할 수 있는 것</p>
+            <p>✓ 설계에서 승인한 서버(EC2) 만들기·중지</p>
+            <p>✓ 오류 기록(CloudWatch Logs) 읽기</p>
+            <p>✓ 예상 요금·사용량 조회</p>
+          </div>
+          <div className="ps-deploy-aws-permission-box ps-deploy-aws-permission-box--deny">
+            <p className="ps-deploy-aws-permission-title">하지 않는 것</p>
+            <p>× 결제 정보·카드 보기</p>
+            <p>× 다른 사용자나 권한(IAM) 바꾸기</p>
+            <p>× 내 승인 없이 자원 삭제하기</p>
+          </div>
+          <p className="ps-deploy-aws-permission-note">
+            연결을 끊고 싶으면 AWS IAM에서 CPC-Agent 역할을 지우면 바로 끊겨요.
+          </p>
+        </div>
+      </div>
+
+      <div className="ps-deploy-glossary">
+        <p className="ps-deploy-glossary-title">처음이라면 · 용어 풀이</p>
+        <div className="ps-deploy-glossary-grid">
+          <div className="ps-deploy-glossary-item">
+            <p className="ps-deploy-glossary-term">IAM 역할</p>
+            <p className="ps-deploy-glossary-desc">
+              AWS에서 "누가 무엇을 할 수 있는지" 정한 출입증이에요. CPC는 이 출입증으로만 일해요.
+            </p>
+          </div>
+          <div className="ps-deploy-glossary-item">
+            <p className="ps-deploy-glossary-term">접근키(Access Key)</p>
+            <p className="ps-deploy-glossary-desc">
+              비밀번호처럼 유출되면 위험한 열쇠예요. CPC는 접근키를 받지 않아요.
+            </p>
+          </div>
+          <div className="ps-deploy-glossary-item">
+            <p className="ps-deploy-glossary-term">ARN</p>
+            <p className="ps-deploy-glossary-desc">AWS 자원마다 붙는 고유 주소예요. 역할을 찾을 때 써요.</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="ps-deploy-footer">
+        <div className="ps-deploy-footer-row">
+          <button type="button" className="ps-deploy-secondary-button" onClick={onBack}>
+            배포로 돌아가기
+          </button>
+          <div className="ps-deploy-footer-spacer" />
+          <button
+            type="button"
+            className="ps-deploy-primary-button"
+            disabled={!isConnected}
+            onClick={onContinue}
+          >
+            연결 후 배포 검토로
+          </button>
+        </div>
+        <p className="ps-deploy-footnote">
+          화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.
+        </p>
+      </div>
+    </>
+  )
+}
+
+function ApprovalRequest({
+  data,
+  feeConfirmed,
+  onToggleFeeConfirmed,
+  submitStatus,
+  submitError,
+  submitVerdict,
+  isHoldResumeBusy,
+  onSubmit,
+  onHold,
+  onResumeReview,
+  onBackToDesign,
+}: {
+  data: ApprovalRequestData
+  feeConfirmed: boolean
+  onToggleFeeConfirmed: () => void
+  submitStatus: ApprovalSubmitStatus
+  submitError: string | null
+  submitVerdict: GateVerdict | null
+  isHoldResumeBusy: boolean
+  onSubmit: () => void
+  onHold: () => void
+  onResumeReview: () => void
+  onBackToDesign: () => void
+}) {
+  const isSubmitting = submitStatus === 'submitting'
+  const isSubmitted = submitStatus === 'submitted'
+  const isHeld = submitStatus === 'held'
+  const canApprove = data.gate.verdict === 'allow' && !data.digestMismatch
+
+  return (
+    <div className="ps-deploy-approval-layout">
+      <div className="ps-deploy-approval-main">
+        <div className="ps-deploy-approval-doc">
+          <div className="ps-deploy-approval-doc-head">
+            <div className="ps-deploy-approval-doc-badges">
+              <p className="ps-deploy-approval-doc-step">03 · 배포</p>
+              <span className="ps-deploy-badge" style={{ background: '#fbe8c6' }}>
+                {data.statusLabel}
+              </span>
+            </div>
+            <h2 className="ps-deploy-approval-doc-title">{data.title}</h2>
+            <p className="ps-deploy-approval-doc-line">{data.basisLabel}</p>
+            <p className="ps-deploy-approval-doc-line ps-deploy-approval-doc-line--small">
+              계획 ID {data.planId}
+            </p>
+            <p className="ps-deploy-approval-doc-code">확인 코드 {data.confirmationCode}</p>
+            <p className="ps-deploy-header-note">
+              모의 응답 · 실제 AWS 미연결 · 게이트 미실행(승인 눌러도 실제로 만들지 않음)
+            </p>
+          </div>
+          <div className="ps-deploy-approval-divider" />
+
+          <section className="ps-deploy-approval-section">
+            <h3 className="ps-deploy-approval-section-title">1. 만들 것 {data.resourceRows.length}개</h3>
+            <div className="ps-deploy-approval-table">
+              <div className="ps-deploy-approval-row ps-deploy-approval-row--head">
+                <span>자원</span>
+                <span>사양</span>
+                <span>상태</span>
+              </div>
+              {data.resourceRows.map((row) => (
+                <div className="ps-deploy-approval-row" key={row.name}>
+                  <span className="ps-deploy-approval-cell-name">
+                    <strong>{row.name}</strong>
+                    <small>{row.sub}</small>
+                  </span>
+                  <span>{row.spec}</span>
+                  <span className="ps-deploy-approval-status">{row.statusLabel}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="ps-deploy-approval-section">
+            <h3 className="ps-deploy-approval-section-title">2. 예상 요금</h3>
+            <div className="ps-deploy-approval-fee-cards">
+              {data.fee.cards.map((card) => (
+                <div className="ps-deploy-approval-fee-card" key={card.label}>
+                  <p className="ps-deploy-approval-fee-label">{card.label}</p>
+                  <p className="ps-deploy-approval-fee-value">{card.value}</p>
+                </div>
+              ))}
+            </div>
+            <p className="ps-deploy-approval-fee-note">{data.fee.note}</p>
+          </section>
+
+          <section className="ps-deploy-approval-section">
+            <h3 className="ps-deploy-approval-section-title">3. 조건</h3>
+            <div className="ps-deploy-approval-conditions">
+              {data.conditions.map((condition) => (
+                <div className="ps-deploy-approval-condition-row" key={condition.label}>
+                  <p className="ps-deploy-approval-condition-label">{condition.label}</p>
+                  <p>{condition.value}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        <div className="ps-deploy-approval-user-card">
+          {!isHeld ? (
+            <>
+              <p className="ps-deploy-approval-user-title">사용자 승인 필요</p>
+              <p className="ps-deploy-approval-user-sub">{data.expiresAtLabel}</p>
+              <p className="ps-deploy-approval-user-question">이 요청서대로 AWS에 만들까요?</p>
+              {data.digestMismatch && (
+                <p className="ps-deploy-error-text">
+                  설계 화면에서 검토한 계획과 이 화면이 지금 다시 분석한 계획이 달라요 — 보이는 자원·게이트
+                  판정을 승인할 수 없어요. 설계 화면으로 돌아가 다시 확인해 주세요.
+                </p>
+              )}
+              {!data.digestMismatch && data.gate.verdict !== 'allow' && (
+                <p className="ps-deploy-error-text">
+                  게이트 판정이 "{GATE_VERDICT_LABEL[data.gate.verdict]}"이라 승인할 수 없어요 · {data.gate.message}
+                </p>
+              )}
+              <label className="ps-deploy-approval-checkbox">
+                <input type="checkbox" checked={feeConfirmed} onChange={onToggleFeeConfirmed} />
+                <span>예상 요금을 확인했어요</span>
+              </label>
+              <div className="ps-deploy-approval-actions">
+                <button
+                  type="button"
+                  className="ps-deploy-primary-button"
+                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted}
+                  onClick={onSubmit}
+                >
+                  {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}
+                </button>
+                <button
+                  type="button"
+                  className="ps-deploy-secondary-button"
+                  disabled={isSubmitting || isSubmitted || isHoldResumeBusy}
+                  onClick={onHold}
+                >
+                  보류
+                </button>
+                <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
+                  설계서 고치기
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="ps-deploy-approval-user-sub">보류했어요. 승인 전까지 기다릴게요.</p>
+              <div className="ps-deploy-approval-actions">
+                <button
+                  type="button"
+                  className="ps-deploy-primary-button"
+                  disabled={isHoldResumeBusy}
+                  onClick={onResumeReview}
+                >
+                  승인 검토 재개
+                </button>
+                <button type="button" className="ps-deploy-secondary-button" onClick={onBackToDesign}>
+                  설계서 고치기
+                </button>
+              </div>
+            </>
+          )}
+          {submitError && <p className="ps-deploy-error-text">{submitError}</p>}
+          {isSubmitted && submitVerdict && (
+            <>
+              <p className="ps-deploy-approval-user-sub">
+                승인을 완료했어요 · 게이트 판정 {GATE_VERDICT_LABEL[submitVerdict]}
+              </p>
+              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결 · 게이트 미실행</p>
+            </>
+          )}
+        </div>
+      </div>
+
+      <aside className="ps-deploy-approval-rail">
+        <div className="ps-deploy-approval-checks">
+          <h3 className="ps-deploy-approval-checks-title">배포 전 확인</h3>
+          {data.preChecks.map((check) => (
+            <div className="ps-deploy-approval-check-item" key={check.label}>
+              <p className="ps-deploy-approval-check-label">{check.label}</p>
+              <p className="ps-deploy-approval-check-value">{check.value}</p>
+            </div>
+          ))}
+          <div className="ps-deploy-approval-check-item">
+            <p className="ps-deploy-approval-check-label">예상 요금 확인</p>
+            <p className="ps-deploy-approval-check-value">{feeConfirmed ? '✓' : '?'}</p>
+          </div>
+          <div className="ps-deploy-approval-check-item">
+            <p className="ps-deploy-approval-check-label">사용자 승인</p>
+            <p className="ps-deploy-approval-check-value">{isSubmitted ? '✓' : '?'}</p>
+          </div>
+        </div>
+        <div className="ps-deploy-approval-gate">
+          <div className="ps-deploy-approval-gate-head">
+            <p className="ps-deploy-approval-gate-title">게이트 판정</p>
+            <span className="ps-deploy-badge" style={{ background: '#f3e4fd' }}>
+              {GATE_VERDICT_LABEL[data.gate.verdict]}
+            </span>
+          </div>
+          <p className="ps-deploy-approval-gate-text">{data.gate.message}</p>
+        </div>
+        <button type="button" className="ps-deploy-approval-back-link" onClick={onBackToDesign}>
+          ‹ 설계로 돌아가기
+        </button>
+      </aside>
+    </div>
+  )
+}
+
+export default function DeployPage({
+  overviewData = MOCK_DEPLOY_OVERVIEW,
+  approvalData = MOCK_APPROVAL_REQUEST,
+  onNavigate,
+}: {
+  overviewData?: DeployOverviewData
+  approvalData?: ApprovalRequestData
+  onNavigate?: (step: StepKey) => void
+}) {
+  const [subStep, setSubStep] = useState<DeploySubStep>('overview')
+
+  const [arn, setArn] = useState('')
+  const [awsStatus, setAwsStatus] = useState<AwsConnectionStatus>('idle')
+  const [awsError, setAwsError] = useState<string | null>(null)
+
+  const [feeConfirmed, setFeeConfirmed] = useState(false)
+  const [submitStatus, setSubmitStatus] = useState<ApprovalSubmitStatus>('idle')
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [submitVerdict, setSubmitVerdict] = useState<GateVerdict | null>(null)
+  const [isHoldResumeBusy, setIsHoldResumeBusy] = useState(false)
+
+  async function handleConnectAws() {
+    setAwsStatus('connecting')
+    setAwsError(null)
+    try {
+      await connectAwsRole(approvalData.planId, arn)
+      setAwsStatus('connected')
+    } catch (error) {
+      setAwsStatus('error')
+      setAwsError(error instanceof DeployActionError ? error.message : '연결에 실패했어요.')
+    }
+  }
+
+  async function handleApprovalAction(action: DeployApprovalAction) {
+    if (action === 'approve') {
+      setSubmitStatus('submitting')
+    } else {
+      setIsHoldResumeBusy(true)
+    }
+    setSubmitError(null)
+    try {
+      const result = await submitApproval(approvalData.planId, action, {
+        digest: approvalData.digest,
+        feeConfirmed,
+      })
+      if (action === 'approve') {
+        setSubmitVerdict(result.verdict)
+        setSubmitStatus('submitted')
+      } else if (action === 'hold') {
+        setSubmitStatus('held')
+      } else {
+        setSubmitStatus('idle')
+      }
+    } catch (error) {
+      setSubmitStatus('error')
+      setSubmitError(error instanceof DeployActionError ? error.message : '승인에 실패했어요.')
+    } finally {
+      if (action !== 'approve') setIsHoldResumeBusy(false)
+    }
+  }
+
+  const goToDesign = () => onNavigate?.('design')
+
+  return (
+    <AppLayout
+      activeStep="deploy"
+      completedSteps={['start', 'design']}
+      activeStepSubtitle={subStep === 'approval' ? '승인 대기' : undefined}
+      onSelectStep={onNavigate}
+    >
+      {subStep === 'overview' && (
+        <DeployOverview
+          data={overviewData}
+          awsStatus={awsStatus}
+          onGoToAws={() => setSubStep('aws')}
+          onViewApproval={() => setSubStep('approval')}
+          onBackToDesign={goToDesign}
+        />
+      )}
+      {subStep === 'aws' && (
+        <AwsConnect
+          arn={arn}
+          onArnChange={setArn}
+          status={awsStatus}
+          error={awsError}
+          onAutoFill={() => setArn(MOCK_IAM_ROLE_ARN)}
+          onConnect={handleConnectAws}
+          onBack={() => setSubStep('overview')}
+          onContinue={() => setSubStep('overview')}
+        />
+      )}
+      {subStep === 'approval' && (
+        <ApprovalRequest
+          data={approvalData}
+          feeConfirmed={feeConfirmed}
+          onToggleFeeConfirmed={() => setFeeConfirmed((value) => !value)}
+          submitStatus={submitStatus}
+          submitError={submitError}
+          submitVerdict={submitVerdict}
+          isHoldResumeBusy={isHoldResumeBusy}
+          onSubmit={() => handleApprovalAction('approve')}
+          onHold={() => handleApprovalAction('hold')}
+          onResumeReview={() => handleApprovalAction('resume')}
+          onBackToDesign={goToDesign}
+        />
+      )}
+    </AppLayout>
+  )
+}

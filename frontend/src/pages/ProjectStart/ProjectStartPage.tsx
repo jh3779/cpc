@@ -1,0 +1,323 @@
+import { useState } from 'react'
+import type { DragEvent, FormEvent } from 'react'
+import AppLayout from '../../layouts/AppLayout/AppLayout'
+import type { StepKey } from '../../components/Sidebar/Sidebar'
+import { analyzeFolder, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
+import type { AnalyzeResult } from '../../api/analyze'
+import { readDroppedFolder } from '../../lib/readDroppedFolder'
+import './ProjectStartPage.css'
+
+type Tab = 'source' | 'goal'
+type SourceType = 'manual' | 'folder' | null
+
+const KIND_KO: Record<string, string> = {
+  web_app: '웹 앱',
+  function: '함수',
+  static_site: '정적 사이트',
+  unknown: '알 수 없음',
+}
+
+const RESOURCE_KIND_KO: Record<string, string> = {
+  instance: 'EC2',
+  function: '함수',
+  role: 'IAM 역할',
+  db_instance: 'DB',
+  log_group: '로그 저장소',
+  volume: '디스크',
+}
+
+function ProgressTabs({
+  activeTab,
+  onSelect,
+}: {
+  activeTab: Tab
+  onSelect: (tab: Tab) => void
+}) {
+  return (
+    <div className="ps-progress">
+      <button
+        type="button"
+        className={`ps-progress-tab${activeTab === 'source' ? ' ps-progress-tab--active' : ''}`}
+        onClick={() => onSelect('source')}
+      >
+        <span className="ps-progress-label">소스 선택</span>
+        <span className="ps-progress-bar" />
+      </button>
+      <button
+        type="button"
+        className={`ps-progress-tab${activeTab === 'goal' ? ' ps-progress-tab--active' : ''}`}
+        onClick={() => onSelect('goal')}
+      >
+        <span className="ps-progress-label">목표 확인</span>
+        <span className="ps-progress-bar" />
+      </button>
+    </div>
+  )
+}
+
+function SourceSelection({
+  analyzeResult,
+  onSelectManual,
+  onAnalyzed,
+  onClearAnalysis,
+  onContinue,
+}: {
+  analyzeResult: AnalyzeResult | null
+  onSelectManual: () => void
+  onAnalyzed: (result: AnalyzeResult) => void
+  onClearAnalysis: () => void
+  onContinue: () => void
+}) {
+  const [folderPath, setFolderPath] = useState('')
+  const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [analyzeError, setAnalyzeError] = useState<string | null>(null)
+  const [isDragOver, setIsDragOver] = useState(false)
+
+  async function handleAnalyze(event: FormEvent) {
+    event.preventDefault()
+    if (!folderPath.trim() || isAnalyzing) return
+    setIsAnalyzing(true)
+    setAnalyzeError(null)
+    try {
+      const result = await analyzeFolder(folderPath.trim())
+      onAnalyzed(result)
+    } catch (error) {
+      setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+    } finally {
+      setIsAnalyzing(false)
+    }
+  }
+
+  // 폴더를 통째로 드래그해서 놓으면 경로를 몰라도(브라우저가 알려주지 않는다) 바로 분석을 요청한다.
+  async function handleDropFolder(event: DragEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setIsDragOver(false)
+    if (isAnalyzing) return
+    const dropped = await readDroppedFolder(event.dataTransfer)
+    if (dropped.length === 0) return
+    setIsAnalyzing(true)
+    setAnalyzeError(null)
+    try {
+      const result = await analyzeUploadedFiles(dropped)
+      onAnalyzed(result)
+    } catch (error) {
+      setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+    } finally {
+      setIsAnalyzing(false)
+    }
+  }
+
+  return (
+    <>
+      <div className="ps-card ps-card--source">
+        <p className="ps-card-title">프로젝트를 어떻게 알려줄까요?</p>
+        <div className="ps-source-options">
+          <button type="button" className="ps-source-option" disabled>
+            <span className="ps-source-option-title">GitHub</span>
+            <span className="ps-source-option-sub">저장소로 시작</span>
+          </button>
+          <form
+            className={`ps-source-option${analyzeResult ? ' ps-source-option--selected' : ''}${isDragOver ? ' ps-source-option--drag-over' : ''}`}
+            onSubmit={handleAnalyze}
+            onDragOver={(event) => {
+              event.preventDefault()
+              if (!isAnalyzing) setIsDragOver(true)
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={handleDropFolder}
+          >
+            <span className="ps-source-option-title">폴더 분석</span>
+            {analyzeResult ? (
+              <>
+                <span className="ps-source-option-sub">
+                  {analyzeResult.profile.project} · {KIND_KO[analyzeResult.profile.kind]}
+                </span>
+                <button
+                  type="button"
+                  className="ps-source-file-clear"
+                  aria-label="분석 결과 지우기"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setFolderPath('')
+                    onClearAnalysis()
+                  }}
+                >
+                  ×
+                </button>
+              </>
+            ) : (
+              <div className="ps-source-folder-row">
+                <input
+                  type="text"
+                  className="ps-source-folder-input"
+                  placeholder="/Users/me/projects/my-app"
+                  value={folderPath}
+                  onChange={(event) => setFolderPath(event.target.value)}
+                />
+                <button type="submit" className="ps-source-folder-submit" disabled={isAnalyzing}>
+                  {isAnalyzing ? '분석 중…' : '분석'}
+                </button>
+              </div>
+            )}
+            {!analyzeResult && (
+              <span className="ps-source-option-sub">
+                {isDragOver ? '여기에 놓으면 바로 분석해요' : '또는 프로젝트 폴더를 여기로 끌어다 놓으세요'}
+              </span>
+            )}
+            {analyzeError && <span className="ps-source-folder-error">{analyzeError}</span>}
+          </form>
+          <button
+            type="button"
+            className="ps-source-option ps-source-option--active"
+            onClick={onSelectManual}
+          >
+            <span className="ps-source-option-title">직접 설명</span>
+            <span className="ps-source-option-sub">예시로 목표 확인 →</span>
+          </button>
+        </div>
+        <p className="ps-card-note">
+          직접 설명은 실제 입력 없이 목표 확인 예시로 이동하는 시연이에요. 폴더 분석은 로컬에서 실행 중인 API
+          서버로 실제 분석을 요청해요 — 경로를 입력하거나(`/api/analyze`) 폴더를 끌어다 놓으면(`/api/analyze/upload`)
+          둘 다 돼요. 끌어다 놓을 때는 브라우저가 경로를 알려주지 않아 파일 내용을 서버로 보내 분석해요.
+        </p>
+      </div>
+      <button
+        type="button"
+        className="ps-next-collapsed"
+        disabled={!analyzeResult}
+        onClick={onContinue}
+      >
+        <span>다음 · 목표 확인</span>
+        <span className="ps-next-chevron">⌄</span>
+      </button>
+      <p className="ps-footnote">AWS 연결은 배포 전에 확인해요</p>
+      <p className="ps-footnote">GitHub는 아직 연결되지 않은 디자인 선택지예요.</p>
+    </>
+  )
+}
+
+function GoalConfirmation({
+  sourceType,
+  analyzeResult,
+  onBack,
+}: {
+  sourceType: SourceType
+  analyzeResult: AnalyzeResult | null
+  onBack: () => void
+}) {
+  if (sourceType === 'folder' && analyzeResult) {
+    const { profile, design } = analyzeResult
+    return (
+      <>
+        <div className="ps-source-summary">선택한 소스 · 폴더 분석 · {profile.project}</div>
+        <div className="ps-card ps-card--goal">
+          <p className="ps-card-title">분석 결과를 확인해 주세요</p>
+          <div className="ps-goal-fields">
+            <div className="ps-goal-field">
+              <p className="ps-goal-field-label">프로젝트 종류</p>
+              <div className="ps-goal-field-value">{KIND_KO[profile.kind]}</div>
+            </div>
+            <div className="ps-goal-field">
+              <p className="ps-goal-field-label">DB 필요</p>
+              <div className="ps-goal-field-value">
+                {profile.needs.db === 'sql' ? profile.needs.db_engine : '없음'}
+              </div>
+            </div>
+            <div className="ps-goal-field">
+              <p className="ps-goal-field-label">사용 기한</p>
+              <div className="ps-goal-field-value">{design.ttl_days}일</div>
+            </div>
+          </div>
+          <p className="ps-card-note">
+            제안 자원: {design.resources.map((r) => RESOURCE_KIND_KO[r.kind] ?? r.kind).join(' · ')} · 접속 방식{' '}
+            {design.access}. 규칙 분석기가 제안한 값이며 실제 생성·배포는 아직 하지 않아요.
+          </p>
+        </div>
+        <button type="button" className="ps-back-button" onClick={onBack}>
+          이전
+        </button>
+        <p className="ps-footnote">AWS 연결은 배포 전에 확인해요</p>
+        <p className="ps-footnote">
+          이 분석은 실제 로컬 API 서버 호출 결과예요. 자원 생성·배포는 아직 실행하지 않아요.
+        </p>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <div className="ps-source-summary">선택한 소스 · 직접 설명 (예시)</div>
+      <div className="ps-card ps-card--goal">
+        <p className="ps-card-title">목표를 확인해 주세요</p>
+        <div className="ps-goal-fields">
+          <div className="ps-goal-field">
+            <p className="ps-goal-field-label">목적</p>
+            <div className="ps-goal-field-value">팀 테스트</div>
+          </div>
+          <div className="ps-goal-field">
+            <p className="ps-goal-field-label">기간</p>
+            <div className="ps-goal-field-value">7일</div>
+          </div>
+          <div className="ps-goal-field">
+            <p className="ps-goal-field-label">희망 예산</p>
+            <div className="ps-goal-field-value">$10</div>
+          </div>
+        </div>
+        <p className="ps-card-note">
+          예시 목표예요. $10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요.
+        </p>
+      </div>
+      <button type="button" className="ps-back-button" onClick={onBack}>
+        이전
+      </button>
+      <p className="ps-footnote">AWS 연결은 배포 전에 확인해요</p>
+      <p className="ps-footnote">
+        화면 이동을 보여주는 예시이며 실제 입력·저장·서비스 연결은 실행하지 않아요.
+      </p>
+    </>
+  )
+}
+
+export default function ProjectStartPage({
+  onNavigate,
+}: {
+  onNavigate?: (step: StepKey) => void
+}) {
+  const [activeTab, setActiveTab] = useState<Tab>('source')
+  const [sourceType, setSourceType] = useState<SourceType>(null)
+  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(null)
+
+  return (
+    <AppLayout activeStep="start" onSelectStep={onNavigate}>
+      <div className="ps-header">
+        <h1 className="ps-title">프로젝트 시작</h1>
+        <div className="ps-summary-chip">팀 테스트 · 7일 · $10</div>
+      </div>
+      <ProgressTabs activeTab={activeTab} onSelect={setActiveTab} />
+      {activeTab === 'source' ? (
+        <SourceSelection
+          analyzeResult={analyzeResult}
+          onSelectManual={() => {
+            setSourceType('manual')
+            setActiveTab('goal')
+          }}
+          onAnalyzed={(result) => {
+            setSourceType('folder')
+            setAnalyzeResult(result)
+          }}
+          onClearAnalysis={() => {
+            setSourceType(null)
+            setAnalyzeResult(null)
+          }}
+          onContinue={() => setActiveTab('goal')}
+        />
+      ) : (
+        <GoalConfirmation
+          sourceType={sourceType}
+          analyzeResult={analyzeResult}
+          onBack={() => setActiveTab('source')}
+        />
+      )}
+    </AppLayout>
+  )
+}

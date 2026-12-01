@@ -2,14 +2,15 @@
 `Boto3Cloud`의 믹스인이다(`self.ec2` 등 클라이언트와 `self._tags`는 `Boto3Cloud`가 준다). `boto3_cloud`를 가져오지 않는다."""
 from __future__ import annotations
 
+import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .boto3_common import _DENIED
-from .model import Instance, RestoreCheck, Snapshot, Volume
+from .model import ACCESS_EVENTS, Event, Instance, RestoreCheck, Snapshot, Volume
 from .port import AccessDenied, CloudUnavailable, NotFound, NotSupported
 
 
@@ -39,23 +40,52 @@ class _ComputeMixin:
             raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
         return out
 
+    RECENT_ACTIVITY_PERIOD = timedelta(minutes=5)          # 기본 모니터링의 CPU 지표 간격
+    RECENT_ACTIVITY_WINDOW = timedelta(hours=6)             # 승인 유효 시간(기본 3시간)보다 넉넉하게
+
     def _last_activity(self, instance_id: str, launch: datetime) -> datetime | None:
-        """CloudWatch CPU로 마지막 활동 시각을 추정한다(방치 판정의 유일한 신호 — 정책 v03의 cloudwatch 조회 권한 필요).
+        return self._activity(instance_id, launch)[0]
+
+    def _activity(self, instance_id: str, launch: datetime) -> tuple[datetime | None, tuple[datetime, datetime] | None]:
+        """CloudWatch CPU로 (마지막 활동 시각, 활동 신호가 빈틈없이 덮는 구간)을 추정한다(정책 v03의 cloudwatch 조회 권한 필요).
+        마지막 활동 시각(방치 판정):
         - 지표 조회가 거부되거나 데이터포인트가 전혀 없으면 None(추정하지 않는다 → 탐지기가 후보로 올리지 않음)
-        - 임계값 이상인 가장 최근 구간의 시각 / 조회 기간 내 활동이 없으면 max(시작 시각, 조회 기간 시작)(= 적어도 그만큼 방치)"""
+        - 임계값 이상인 가장 최근 구간의 시각 / 조회 기간 내 활동이 없으면 max(시작 시각, 조회 기간 시작)(= 적어도 그만큼 방치)
+        승인 뒤 활동 재개(#162 자동 리뷰 2차): 1시간 **평균**은 승인 직후의 짧은 사용을 묻어 버리므로, 최근 구간을 5분 단위 **최댓값**으로
+        다시 본다. 임계값을 넘은 5분 구간은 그 구간의 **끝**을 활동 시각으로 잡고(승인 시각과 겹치면 승인 뒤로 본다), 마지막 데이터포인트부터
+        거꾸로 빈틈 없이 이어진 구간을 관측 구간으로 돌려준다 — 데이터가 늦거나 빠지면 관측 구간이 짧아져 중지 직전 재확인이 보류한다."""
         now = datetime.now(timezone.utc)
+        dims = [{"Name": "InstanceId", "Value": instance_id}]
         try:
             r = self.cw.get_metric_statistics(
-                Namespace="AWS/EC2", MetricName="CPUUtilization", Dimensions=[{"Name": "InstanceId", "Value": instance_id}],
+                Namespace="AWS/EC2", MetricName="CPUUtilization", Dimensions=dims,
                 StartTime=now - self.activity_lookback, EndTime=now, Period=3600, Statistics=["Average"])
         except ClientError:
-            return None
+            return None, None
         points = r.get("Datapoints", [])
-        if not points:
-            return None
-        active = [p["Timestamp"] for p in points if p["Average"] >= self.activity_cpu_threshold]
-        floor = max(launch, now - self.activity_lookback)
-        return max(active) if active else floor
+        last: datetime | None = None
+        if points:
+            active = [p["Timestamp"] for p in points if p["Average"] >= self.activity_cpu_threshold]
+            last = max(active) if active else max(launch, now - self.activity_lookback)
+        step = self.RECENT_ACTIVITY_PERIOD
+        try:
+            r2 = self.cw.get_metric_statistics(
+                Namespace="AWS/EC2", MetricName="CPUUtilization", Dimensions=dims, StartTime=now - self.RECENT_ACTIVITY_WINDOW,
+                EndTime=now, Period=int(step.total_seconds()), Statistics=["Maximum"])
+            recent = sorted(r2.get("Datapoints", []), key=lambda p: p["Timestamp"])
+        except ClientError:
+            recent = []                                           # 관측 구간을 모른다 → 중지 직전 재확인이 보류
+        if not recent:
+            return last, None
+        hot = [min(p["Timestamp"] + step, now) for p in recent if p["Maximum"] >= self.activity_cpu_threshold]
+        if hot:
+            last = max(hot) if last is None else max(last, max(hot))
+        start = recent[-1]["Timestamp"]
+        for p in reversed(recent[:-1]):
+            if start - p["Timestamp"] > step + timedelta(seconds=1):  # 빈틈 — 그 앞은 이어진 관측이 아니다
+                break
+            start = p["Timestamp"]
+        return last, (start, min(recent[-1]["Timestamp"] + step, now))
 
     def _instances(self, ids: list[str] | None = None) -> list[Instance]:
         out: list[Instance] = []
@@ -67,17 +97,72 @@ class _ComputeMixin:
                         continue
                     vols = [b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b]
                     state = i["State"]["Name"]
-                    last = self._last_activity(i["InstanceId"], i["LaunchTime"]) if state == "running" else None
+                    last, observed = self._activity(i["InstanceId"], i["LaunchTime"]) if state == "running" else (None, None)
                     sgs = sorted({g["GroupId"] for g in i.get("SecurityGroups", [])}
                                  | {g["GroupId"] for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])})
                     sg_names = sorted({g.get("GroupName", "") for g in i.get("SecurityGroups", [])} | {g.get("GroupName", "") for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])} - {""})
                     prof_arn = (i.get("IamInstanceProfile") or {}).get("Arn", "")
+                    key_name = i.get("KeyName") or None
                     out.append(Instance(id=i["InstanceId"], tags=self._tags(i.get("Tags")),
-                                        created_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last,
+                                        created_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last, activity_observed=observed,
                                         instance_type=i.get("InstanceType", ""), public_ip="PublicIpAddress" in i,
                                         image_id=i.get("ImageId", ""), security_group_ids=sgs,
                                         imds=i.get("MetadataOptions", {}).get("HttpTokens"),         # 응답에 없으면 None(알 수 없음)
-                                        instance_profile=prof_arn.rsplit("/", 1)[-1] if prof_arn else None, security_group_names=sg_names))
+                                        instance_profile=prof_arn.rsplit("/", 1)[-1] if prof_arn else None, security_group_names=sg_names,
+                                        key_name=key_name))
+        ingress = self._sg_ingress({g for inst in out for g in inst.security_group_ids})
+        for inst in out:
+            if inst.key_name:
+                inst.activity_observable = False                  # 키 페어 SSH는 기록되지 않는다
+            elif ingress is None or any(g not in ingress for g in inst.security_group_ids):
+                inst.activity_observable = None                   # 보안 그룹을 읽지 못했다 — 알 수 없음
+            else:
+                inst.activity_observable = not any(ingress[g] for g in inst.security_group_ids)
+        return out
+
+    def _sg_ingress(self, sg_ids: set[str]) -> dict[str, bool] | None:
+        """보안 그룹 ID → 인바운드 규칙이 하나라도 있는가. 조회가 거부·실패하면 None(정리용 정책 v03에는 `ec2:DescribeSecurityGroups`가 없다 ⬜)."""
+        if not sg_ids:
+            return {}
+        try:
+            out: dict[str, bool] = {}
+            for page in self.ec2.get_paginator("describe_security_groups").paginate(GroupIds=sorted(sg_ids)):
+                for g in page["SecurityGroups"]:
+                    out[g["GroupId"]] = bool(g.get("IpPermissions"))
+            return out
+        except (ClientError, BotoCoreError):
+            return None
+
+    def access_events(self, resource_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 서버에 대한 접속 이벤트(CloudTrail: Session Manager·EC2 Instance Connect·직렬 콘솔). 조회가 거부되면 AccessDenied,
+        그 밖의 실패는 CloudUnavailable — 부르는 쪽(중지 직전 재확인)은 둘 다 「모름」으로 보류한다. CloudTrail은 보통 몇 분 늦게 보인다 ⬜."""
+        out: list[Event] = []
+        try:
+            for name, field in ACCESS_EVENTS.items():
+                token: str | None = None
+                while True:
+                    kw: dict[str, Any] = {"LookupAttributes": [{"AttributeKey": "EventName", "AttributeValue": name}],
+                                          "StartTime": since, "EndTime": datetime.now(timezone.utc)}
+                    if token:
+                        kw["NextToken"] = token
+                    r = self.ct.lookup_events(**kw)
+                    for e in r.get("Events", []):
+                        body = json.loads(e.get("CloudTrailEvent") or "{}")
+                        params = body.get("requestParameters") or {}
+                        if not isinstance(params, dict):
+                            raise TypeError("requestParameters")
+                        if params.get(field) == resource_id:
+                            out.append(Event(e["EventTime"], name, resource_id, e.get("Username", "")))
+                    token = r.get("NextToken")
+                    if not token:
+                        break
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
+        except BotoCoreError as e:                                # 연결·시간 초과 — 「접속 없음」이 아니라 「모름」(#162 자동 리뷰 4차)
+            raise CloudUnavailable(type(e).__name__) from e
+        except (ValueError, KeyError, TypeError, AttributeError) as e:   # 응답 형식이 예상과 다르다 — 읽은 척하지 않는다
+            raise CloudUnavailable(f"cloudtrail_unparseable:{type(e).__name__}") from e
         return out
 
     def _volumes(self, ids: list[str] | None = None) -> list[Volume]:

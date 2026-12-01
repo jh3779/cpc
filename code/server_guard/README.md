@@ -47,6 +47,7 @@
 | `analyzer_llm.py` · `analyzer.py` | **①-B 분석 보조**(S0 2·5절, 팀 합의 ⬜): `analyzer_llm`은 규칙이 모르는 필드만 골라 LLM에 보낼 **안전한 입력**(비밀 파일·링크·큰 파일 제외)을 준비하고 제안을 받으며, `analyzer`는 제안을 **근거 줄로 검증해 규칙 결과에 병합**한다(규칙이 아는 값은 바꾸지 않음, 근거가 없거나 어긋나면 버림). `analyzer_llm`은 LLM 호출기를 **주입받아** 부르고 두 모듈 모두 AWS를 호출하지 않는다 |
 | `llm_prompts.py` | LLM 정리 판정의 **자원 사실표(`inventory_facts`)와 판정 프롬프트(`judgement_prompt`)** — 안전 핵심(`pipeline.LLMProposer`)과 측정 하네스(`llm_arm`·`llm_arm2`)가 같이 쓴다. 핵심이 실험 모듈을 거꾸로 import하던 것을 바로잡으려고 옮겼고 글자는 그대로다 |
 | `webapp.py` · `webapp_flow.py` · `webapp_render.py` · `cleanup_demo.py` | **프로젝트 적용 화면(로컬 웹, 읽기 위주)** — `webapp`은 HTTP 서버·라우팅만, `webapp_flow`는 분석→설계서→계획→모의 실행 흐름(HTML 없음), `webapp_render`는 HTML 렌더링(분리 전 `webapp.<이름>`은 그대로 동작): `/`(폴더 분석 → 설계서 → 계획·승인 요청문·게이트 판정 → 모의 실행)·`/cleanup`(정리(모의) 결과)·`/start-template`(시작용 IAM 템플릿 안내·내려받기). `cleanup_demo`는 모의 환경에서 실제 정리 파이프라인을 돌려 결과를 구조로 돌려주고 화면은 그것만 읽는다. 실제 AWS를 부르지 않는다 |
+| `api.py` | **프론트엔드(`frontend/`)용 JSON API**(FastAPI): `webapp.py`의 `check_folder`·`suggest_design`·`prepare_preview`를 그대로 가져와 화면이 아니라 JSON으로 돌려준다. `/api/analyze`(폴더 경로)·`/api/analyze/upload`(브라우저 드래그&드롭 — 경로를 알려주지 않는 브라우저 제약 때문에 파일 내용을 올림)·`/api/design/prepare`(계획·게이트 판정 미리보기)·`/api/health`. 안전 경계는 `webapp.py`와 같음(LLM·실제 AWS 호출 없음). 시험 `tests/test_api.py` |
 | `a2a_common.py` · `a2a_sweep.py` | A2A 실험의 공통 서식(`fmt`)과 마지막 정리(이번 실행이 기록한 작업 ID와 일치하는 볼륨만 지움). 둘 다 `a2a-sdk` 없이 불러와진다 |
 | `l2_survey.py` | **읽기 전용 계정 점검**: 보존 기간 없는 로그 그룹·연결 안 된 볼륨·태그 없는 인스턴스 개수만 센다(describe·list만, 자원 ID는 기본으로 기록하지 않음). n=1 계정의 관찰이며 일반화하지 않는다 |
 | `separation.py` | **단일 vs 분리(B3·B4)** 비교 모델 → `results/single_vs_separated.md` |
@@ -61,6 +62,7 @@ uv sync && source .venv/bin/activate                      # 기준(D-075): .pyth
 # uv 없이(pip): python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt   # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1 — 고정 버전은 pyproject.toml과 같다(tests/test_dependency_pins.py)
 PYTHONPATH=src python -m pytest                           # 기대: 2156 통과, 6 건너뜀(보안-1 시험 2건은 `langgraph`·`mcp`가 있어야 돌아 기본 환경에서는 2건 더 건너뜀), 1 예상 실패(xfail — 정리 평가 사례표 E08, D-067 ② 구현 전)(a2a·mcp 미설치, plan_digest(#46)·역할 사용처 보류 D1(인스턴스 프로파일 포함)·② 구성 설계·①-A 분석기·MFA 역할 세션·L2 실행기·③ 설계 기반 배포·운영 현황·①-B 분석기·DB 자원·DB 삭제 게이트·시작용 권한 묶음 템플릿·웹 화면 Origin 수정·DB 종류 요청 시 조회·③ 접속용 자원 L0·계약·정리(모의) 화면·시작용 IAM 템플릿 화면·①-A Node·serverless 규칙 개선·구조 불변 시험·삭제 거부(사용 중) 처리·정리 평가 사례표 포함, 2026-12-01(화) 기준)
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
+# 프론트엔드용 API 서버 실행: PYTHONPATH=src uvicorn server_guard.api:app --reload --port 8000 (127.0.0.1·localhost 외 Host는 403으로 거부됨)
 ```
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
 - **SDK 경로 시험(선택)**: `uv sync --group sdk`(또는 `pip install -r requirements-sdk.txt`)로 설치하면 기본 환경에서 건너뛰던 MCP·LangGraph·A2A 시험(4개 파일, 36개 시험)도 실행된다(a2a-sdk 1.3.0·mcp 2.3.0·langgraph 1.2.24 고정). 2026-12-01(화) Python 3.14.7 새 가상환경에서 이 파일만으로 설치해 **2106 통과·건너뜀 0**을 재현했다 ✅(`main` `cd0756a` 기준).

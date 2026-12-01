@@ -7,4 +7,10 @@ pytest==9.2.0
 pytest-xdist==3.8.0      # 시험 병렬 실행(CI의 `-n auto`, 2026-11-26(목) 로컬 672건 통과 확인 ✅). 로컬에서는 `pytest -n auto`로 써도 되고 안 써도 된다
 cfn-lint==1.60.1         # CloudFormation 템플릿 오프라인 규칙 검사(`tests/test_cfn_start_template.py`, PR #118). 2026-11-30(월) Python 3.15.2와 3.11.15 두 곳에서 `requirements.txt` 전체 설치·`pip check`·전체 시험(`8bcf690` 기준 1818 통과 — 이후 시험이 계속 늘었다, 현재 건수는 `code/server_guard/README.md`) 확인 ✅(cfn-lint `requires_python <3.16,>=3.11`의 양 끝), CI의 3.12는 직접 설치해 보지 못함 ⬜(두 끝 사이 버전). 기존 패키지(boto3·moto·pytest)는 바뀌지 않았다(dry-run 확인)
 
+# 프론트엔드(frontend/)용 JSON API — `api.py`, 2026-12-01(화) 로컬 설치·`test_api.py` 통과 확인 ✅
+fastapi==0.120.1
+uvicorn==0.38.0
+python-multipart==0.0.34 # `/api/analyze/upload`(폴더 드래그&드롭)가 씀 — fastapi의 전이 의존성으로 이미 설치돼 있었음
+httpx==0.28.1            # fastapi TestClient가 씀(시험에만 필요, API 서버 실행에는 불필요)
+
 # 선택: MCP·LangGraph·A2A 시험(기본 환경에서는 4개 파일·36개 시험이 '건너뜀')은 `requirements-sdk.txt`로 버전을 고정해 설치한다
