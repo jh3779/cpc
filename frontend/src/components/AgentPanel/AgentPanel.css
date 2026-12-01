@@ -1,0 +1,51 @@
+.ps-agent-panel {
+  position: absolute;
+  right: 24px;
+  bottom: 92px;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-height: 420px;
+  border-radius: 16px;
+  border: 1px solid #b7dffb;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(16, 23, 31, 0.12);
+  overflow: hidden;
+}
+
+.ps-agent-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px;
+  border-bottom: 1px solid #ededee;
+}
+
+.ps-agent-panel-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-agent-panel-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: none;
+  color: #5c6d7d;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ps-agent-panel-placeholder {
+  margin: 0;
+  padding: 18px;
+  font-size: 14px;
+  font-weight: 400;
+  color: #5c6d7d;
+}

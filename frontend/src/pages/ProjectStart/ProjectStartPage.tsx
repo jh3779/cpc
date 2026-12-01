@@ -1,9 +1,8 @@
 import { useState } from 'react'
 import type { DragEvent } from 'react'
-import agentIcon from './assets/agent-icon.svg'
+import AppLayout from '../../layouts/AppLayout/AppLayout'
 import './ProjectStartPage.css'
 
-type StepKey = 'start' | 'design' | 'deploy' | 'ops' | 'cleanup'
 type Tab = 'source' | 'goal'
 type SourceType = 'manual' | 'file' | null
 
@@ -11,43 +10,6 @@ function formatFileSize(bytes: number) {
   if (bytes < 1024) return `${bytes}B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`
-}
-
-const STEPS: { key: StepKey; label: string; dotColor: string }[] = [
-  { key: 'start', label: '프로젝트 시작', dotColor: '#10171f' },
-  { key: 'design', label: '설계', dotColor: '#ecebfd' },
-  { key: 'deploy', label: '배포', dotColor: '#f3e4fd' },
-  { key: 'ops', label: '운영', dotColor: '#cee9fc' },
-  { key: 'cleanup', label: '정리', dotColor: '#fbe8c6' },
-]
-
-function Sidebar() {
-  return (
-    <aside className="ps-sidebar">
-      <div className="ps-brand">
-        <p className="ps-brand-name">CPC</p>
-        <p className="ps-brand-sub">Cloud Pit Crew</p>
-      </div>
-      <nav className="ps-steps">
-        {STEPS.map((step) => (
-          <div
-            key={step.key}
-            className={`ps-step${step.key === 'start' ? ' ps-step--active' : ''}`}
-          >
-            <span
-              className="ps-step-dot"
-              style={{ backgroundColor: step.dotColor }}
-            />
-            <span className="ps-step-label">{step.label}</span>
-          </div>
-        ))}
-      </nav>
-      <div className="ps-tagline">
-        <p className="ps-tagline-title">아이디어에서 운영까지</p>
-        <p className="ps-tagline-sub">CPC가 함께 준비할게요.</p>
-      </div>
-    </aside>
-  )
 }
 
 function ProgressTabs({
@@ -230,43 +192,36 @@ export default function ProjectStartPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
 
   return (
-    <div className="ps-screen">
-      <Sidebar />
-      <main className="ps-main">
-        <div className="ps-header">
-          <h1 className="ps-title">프로젝트 시작</h1>
-          <div className="ps-summary-chip">팀 테스트 · 7일 · $10</div>
-        </div>
-        <ProgressTabs activeTab={activeTab} onSelect={setActiveTab} />
-        {activeTab === 'source' ? (
-          <SourceSelection
-            selectedFile={selectedFile}
-            onSelectManual={() => {
-              setSourceType('manual')
-              setActiveTab('goal')
-            }}
-            onSelectFile={(file) => {
-              setSourceType('file')
-              setSelectedFile(file)
-            }}
-            onClearFile={() => {
-              setSourceType(null)
-              setSelectedFile(null)
-            }}
-            onContinue={() => setActiveTab('goal')}
-          />
-        ) : (
-          <GoalConfirmation
-            sourceType={sourceType}
-            selectedFile={selectedFile}
-            onBack={() => setActiveTab('source')}
-          />
-        )}
-      </main>
-      <button type="button" className="ps-agent-button">
-        <img src={agentIcon} alt="" className="ps-agent-icon" />
-        <span>Agent</span>
-      </button>
-    </div>
+    <AppLayout activeStep="start">
+      <div className="ps-header">
+        <h1 className="ps-title">프로젝트 시작</h1>
+        <div className="ps-summary-chip">팀 테스트 · 7일 · $10</div>
+      </div>
+      <ProgressTabs activeTab={activeTab} onSelect={setActiveTab} />
+      {activeTab === 'source' ? (
+        <SourceSelection
+          selectedFile={selectedFile}
+          onSelectManual={() => {
+            setSourceType('manual')
+            setActiveTab('goal')
+          }}
+          onSelectFile={(file) => {
+            setSourceType('file')
+            setSelectedFile(file)
+          }}
+          onClearFile={() => {
+            setSourceType(null)
+            setSelectedFile(null)
+          }}
+          onContinue={() => setActiveTab('goal')}
+        />
+      ) : (
+        <GoalConfirmation
+          sourceType={sourceType}
+          selectedFile={selectedFile}
+          onBack={() => setActiveTab('source')}
+        />
+      )}
+    </AppLayout>
   )
 }
