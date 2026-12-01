@@ -85,6 +85,14 @@ def test_local_verification_line_without_a_sha_fails(gh):
     assert gh("로컬 검증 … @ abc12 · 짧은 SHA\n").returncode == 1                           # 7자리 미만은 SHA로 보지 않는다
 
 
+def test_a_last_line_without_a_sha_fails_even_if_an_earlier_line_matches(gh):
+    """자동 리뷰(#176)가 든 반례: 맞는 앞 줄 + SHA가 빠진 새 마지막 줄 → 마지막 줄이 기준이므로 앞 줄로 통과시키지 않는다."""
+    r = gh(f"{LINE_OK}\n\n로컬 검증 2026-12-02 05:00 · 문서 검사 ✅ 통과(SHA 빠짐)\n")
+    assert r.returncode == 1 and "SHA" in r.stdout and "없습니다" in r.stdout, out(r)
+    assert gh(f"{LINE_OLD}\n{LINE_OK}\n로컬 검증 … 마지막 줄\n").returncode == 1
+    assert gh(f"로컬 검증 … SHA 없는 앞 줄\n{LINE_OK}\n").returncode == 0                  # 반대: 앞 줄에 SHA가 없는 것은 상관없다(마지막 줄이 기준)
+
+
 def test_checkbox_forms_are_recognized(gh):
     body = f"- [x] 로컬 검증 줄의 SHA가 현재 PR 머리와 같음 — {LINE_OK}\n"
     assert gh(body).returncode == 0

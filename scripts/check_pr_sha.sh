@@ -7,7 +7,7 @@
 #       bash scripts/check_pr_sha.sh <PR번호> --merge-ready   → 위에 더해 OPEN · 초안 아님 · mergeStateStatus=CLEAN 일 때만 통과(병합 직전 점검용)
 # 환경: GH_BIN=/경로/gh   쓸 gh 실행 파일(기본: PATH의 gh). 시험에서 가짜 gh를 쓰려는 용도다.
 # 기준: 본문에서 「로컬 검증」으로 시작하는 줄(앞의 `- [x] `·`- [ ] ` 허용)의 **마지막 `@ <16진수 7~40자리>`** 를 본문 SHA로 본다.
-#       그런 줄이 여럿이면 **마지막 줄**이 기준이다. 「로컬 검증」으로 시작하지 않는 줄의 `@ SHA`(예: 옛 머리를 언급한 문장)는 보지 않는다. CRLF 본문도 된다.
+#       그런 줄이 여럿이면 **마지막 줄**이 기준이고(그 줄에 SHA가 없으면 앞 줄로 대신하지 않고 실패한다), 「로컬 검증」으로 시작하지 않는 줄의 `@ SHA`(예: 옛 머리를 언급한 문장)는 보지 않는다. CRLF 본문도 된다.
 #       그 줄에 `이 줄은 무효` 또는 `⚠️ 저장하지 않은 변경이 있음`이 들어 있으면(scripts/local_ci.sh가 커밋하지 않은 변경이 있을 때 붙이는 문구) 무효로 보고 실패한다.
 # 종료 코드: 0 일치(--merge-ready면 병합 가능까지) · 1 불일치·줄 없음·SHA 없음·무효·병합 불가 · 2 사용 오류 또는 gh 실패
 set -u
@@ -74,24 +74,27 @@ reasons=()          # 실패 이유(여럿일 수 있다)
 summary=""          # 한 줄 요약
 body_sha=""
 
-# 「로컬 검증」으로 시작하는 줄 중 `@ <hex 7~40>` 가 있는 줄만 후보로 삼는다. 마지막 후보 줄의 마지막 `@ SHA` 가 기준이다.
+# 「로컬 검증」으로 시작하는 줄 가운데 **마지막 줄**이 기준이다(SHA가 없는 줄도 센다 — 마지막 줄에 SHA가 없으면 앞 줄로 대신하지 않고 실패한다). 그 줄의 마지막 `@ <hex 7~40>` 가 본문 SHA다.
 sha_of_line() { printf '%s\n' "$1" | sed -nE 's/.*@ ([0-9A-Fa-f]{7,40})([^0-9A-Za-z].*)?$/\1/p'; }
 all_lines="$(printf '%s\n' "$body" | grep -E '^[[:space:]]*([-*][[:space:]]+\[[ xX]\][[:space:]]+)?로컬 검증' || true)"
 line=""
 others=()
 while IFS= read -r l; do
   [ -z "$l" ] && continue
-  s="$(sha_of_line "$l")"
-  [ -z "$s" ] && continue
-  [ -n "$line" ] && others+=("$(printf '%s' "$line_sha" | tr 'A-F' 'a-f')")
-  line="$l"; line_sha="$s"
+  if [ -n "$line" ]; then            # 앞 줄의 SHA는 낡은 값 경고에만 쓴다
+    prev_sha="$(sha_of_line "$line")"
+    [ -n "$prev_sha" ] && others+=("$(printf '%s' "$prev_sha" | tr 'A-F' 'a-f')")
+  fi
+  line="$l"
 done <<< "$all_lines"
+line_sha=""
+[ -n "$line" ] && line_sha="$(sha_of_line "$line")"
 
 if [ -z "$all_lines" ]; then
   summary="❌ #$pr 본문에 「로컬 검증」으로 시작하는 줄이 없습니다 — bash scripts/local_ci.sh 가 낸 「로컬 검증 …」 줄을 본문에 붙이세요"
   reasons+=("로컬 검증 줄 없음")
-elif [ -z "$line" ]; then
-  summary="❌ #$pr 본문 「로컬 검증」 줄에 \`@ <SHA>\`(7~40자리 16진수)가 없습니다 — local_ci.sh 가 낸 줄 그대로 붙이세요"
+elif [ -z "$line_sha" ]; then
+  summary="❌ #$pr 본문의 마지막 「로컬 검증」 줄에 \`@ <SHA>\`(7~40자리 16진수)가 없습니다 — local_ci.sh 가 낸 줄 그대로 붙이세요"
   reasons+=("로컬 검증 줄에 SHA 없음")
 elif printf '%s' "$line" | grep -Eq '이 줄은 무효|⚠️ 저장하지 않은 변경이 있음'; then
   summary="❌ #$pr 본문 「로컬 검증」 줄이 무효입니다(저장하지 않은 변경이 있었음) — 커밋 뒤 bash scripts/local_ci.sh 를 다시 돌려 줄을 갱신하세요"
