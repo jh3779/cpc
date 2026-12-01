@@ -1,0 +1,328 @@
+/* Page header */
+
+.ps-header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.ps-title {
+  flex: 1 1 0;
+  margin: 0;
+  font-size: 36px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-summary-chip {
+  flex-shrink: 0;
+  padding: 9px 14px;
+  border-radius: 8px;
+  background: #f1f9fe;
+  font-size: 16px;
+  font-weight: 500;
+  color: #10171f;
+  white-space: nowrap;
+}
+
+/* Progress tabs */
+
+.ps-progress {
+  display: flex;
+  gap: 8px;
+  padding: 14px 0 30px;
+  border-bottom: 1px solid #ededee;
+}
+
+.ps-progress-tab {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+}
+
+.ps-progress-label {
+  font-size: 20px;
+  line-height: 30px;
+  text-align: center;
+  font-weight: 400;
+  color: #6a6c70;
+}
+
+.ps-progress-tab--active .ps-progress-label {
+  font-weight: 500;
+  color: #1a1c1f;
+}
+
+.ps-progress-bar {
+  height: 6px;
+  width: 100%;
+  background: #f4f4f5;
+}
+
+.ps-progress-tab--active .ps-progress-bar {
+  background: #4c91c3;
+}
+
+/* Cards */
+
+.ps-card {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  padding: 28px;
+  border-radius: 16px;
+  background: #f1f9fe;
+}
+
+.ps-card-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-card-note {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  color: #5c6d7d;
+}
+
+/* Source selection */
+
+.ps-source-options {
+  display: flex;
+  gap: 14px;
+  width: 100%;
+}
+
+.ps-source-option {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 142px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  padding: 22px;
+  border-radius: 12px;
+  border: 1px solid #c9dce9;
+  background: #fff;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ps-source-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.ps-source-option-title {
+  font-size: 23px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-source-option-sub {
+  font-size: 14px;
+  font-weight: 500;
+  color: #5c6d7d;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
+}
+
+form.ps-source-option {
+  position: relative;
+  cursor: default;
+}
+
+.ps-source-option--selected {
+  border-color: #4c91c3;
+  background: #f1f9fe;
+}
+
+.ps-source-option--drag-over {
+  border-color: #4c91c3;
+  border-style: dashed;
+  background: #f1f9fe;
+}
+
+.ps-source-folder-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.ps-source-folder-input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #c9dce9;
+  font: inherit;
+  font-size: 13px;
+  color: #10171f;
+}
+
+.ps-source-folder-submit {
+  flex-shrink: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: none;
+  background: #10171f;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ps-source-folder-submit:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.ps-source-folder-error {
+  font-size: 13px;
+  font-weight: 500;
+  color: #c0392b;
+}
+
+.ps-source-file-clear {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid #c9dce9;
+  background: #fff;
+  color: #5c6d7d;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ps-source-option--active {
+  border: none;
+  background: #10171f;
+  cursor: pointer;
+  opacity: 1;
+}
+
+.ps-source-option--active .ps-source-option-title {
+  color: #fff;
+}
+
+.ps-source-option--active .ps-source-option-sub {
+  color: #ddeffc;
+}
+
+.ps-next-collapsed {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 20px;
+  border-radius: 10px;
+  border: 1px solid #d6e6f1;
+  background: #fff;
+  color: #5c6d7d;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ps-next-collapsed:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ps-next-collapsed span:first-child {
+  flex: 1 1 0;
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.ps-next-chevron {
+  font-size: 20px;
+}
+
+/* Goal confirmation */
+
+.ps-source-summary {
+  width: 100%;
+  padding: 18px;
+  border-radius: 10px;
+  background: #f1f9fe;
+  font-size: 16px;
+  font-weight: 500;
+  color: #10171f;
+}
+
+.ps-goal-fields {
+  display: flex;
+  gap: 14px;
+  width: 100%;
+}
+
+.ps-goal-field {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ps-goal-field-label {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: #5c6d7d;
+}
+
+.ps-goal-field-value {
+  padding: 16px;
+  border-radius: 9px;
+  border: 1px solid #c9dce9;
+  background: #fff;
+  font-size: 22px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-back-button {
+  align-self: flex-start;
+  padding: 15px 22px;
+  border-radius: 9px;
+  border: 1px solid #b9cedd;
+  background: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+  cursor: pointer;
+}
+
+/* Footnotes */
+
+.ps-footnote {
+  margin: 0;
+  width: 100%;
+  font-size: 14px;
+  font-weight: 400;
+  color: #5c6d7d;
+}
