@@ -1,4 +1,4 @@
-# server_guard 의존성의 기준(D-074). 설치: `uv sync`(시험 도구 포함) · SDK 경로 시험까지: `uv sync --group sdk`.
+# server_guard 의존성의 기준(D-075). 설치: `uv sync`(시험 도구 포함) · SDK 경로 시험까지: `uv sync --group sdk`.
 # `requirements.txt`·`requirements-sdk.txt`는 pip 사용자용으로 남기며, 두 파일의 고정 버전이 이 파일과 같은지
 # `tests/test_dependency_pins.py`가 확인한다(한쪽만 고치면 시험이 실패한다).
 [project]

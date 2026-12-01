@@ -109,6 +109,34 @@ MSG
   exit 1
 fi
 
+# 시험 환경이 잠금과 같은지 확인한다(D-075, #165 자동 리뷰) — 예전 가상환경으로 시험해 통과하는 일을 막는다.
+#  · uv로 만든 환경이면(pyvenv.cfg의 `uv =` 줄) `uv sync --locked --check --inexact`로 잠금 전체(간접 의존성 포함)와 대조한다. 환경은 바꾸지 않는다.
+#  · 이 브랜치(작업 트리 포함)가 main 기준으로 의존성 파일을 바꿨으면 uv 환경에서만 시험한다 — pip 환경은 직접 의존성만 고정이라 새 잠금을 시험했다고 할 수 없다.
+#  · 직접 의존성의 고정 버전은 어느 환경이든 tests/test_dependency_pins.py가 시험 안에서 확인한다.
+ENV_DIR="$("$PY" -c 'import sys;print(sys.prefix)')"
+UV_ENV=0
+if [ -f "$ENV_DIR/pyvenv.cfg" ] && grep -q '^uv = ' "$ENV_DIR/pyvenv.cfg" && command -v uv >/dev/null 2>&1; then UV_ENV=1; fi
+DEP_CHANGED=0
+dep_base="$(main_base HEAD)" || dep_base=""
+if [ -n "$dep_base" ] && git diff --name-only "$dep_base" -- code/server_guard/pyproject.toml code/server_guard/uv.lock \
+     code/server_guard/.python-version 'code/server_guard/requirements*.txt' | grep -q .; then DEP_CHANGED=1; fi
+if [ "$UV_ENV" = "1" ]; then
+  if ! (cd "$ROOT/code/server_guard" && VIRTUAL_ENV="" UV_PROJECT_ENVIRONMENT="$ENV_DIR" uv sync --locked --check --inexact -q); then
+    cat >&2 <<MSG
+[code-tests] ❌ 시험 환경($ENV_DIR)이 uv.lock과 다릅니다(또는 uv.lock이 pyproject.toml과 맞지 않습니다).
+  예전 패키지로 시험해 통과하지 않도록 먼저 맞춰 주세요:  cd code/server_guard && uv sync --locked
+MSG
+    exit 1
+  fi
+elif [ "$DEP_CHANGED" = "1" ]; then
+  cat >&2 <<'MSG'
+[code-tests] ❌ 이 브랜치가 의존성 파일(pyproject.toml·uv.lock·.python-version·requirements*.txt)을 바꿨는데, 시험 환경이 uv로 만든 환경이 아니거나 uv가 없습니다.
+  바뀐 잠금 그대로 시험해야 하므로 uv 환경에서 돌려 주세요:  cd code/server_guard && uv sync --locked   (CI와 같은 uv 0.12.5 권장)
+  다른 곳의 uv 환경이면 SG_PYTHON=/경로/.venv/bin/python 으로 알려 주세요.
+MSG
+  exit 1
+fi
+
 PAR=""
 if "$PY" -c "import xdist" >/dev/null 2>&1; then PAR="-n auto --dist worksteal"; fi
 echo "[code-tests] 시험 시작 ($("$PY" -c 'import sys;print(sys.version.split()[0])'), ${PAR:-순차}) — 약 1~2분"
