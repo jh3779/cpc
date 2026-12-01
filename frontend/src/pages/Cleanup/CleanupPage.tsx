@@ -341,8 +341,14 @@ function Approval({
 
 function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFailed: () => void }) {
   const hasFailure = data.rows.some((row) => row.status.includes('실패'))
+  const isPending = data.rows.some((row) => row.status.includes('확인 중'))
   const rdsRow = data.rows.find((row) => row.resource === 'RDS')
   const rdsNote = rdsRow?.status.includes('확인 중') ? 'RDS는 확인 중이에요.' : 'RDS는 삭제 확인 완료예요.'
+  const bannerTitle = hasFailure
+    ? '일부 삭제 완료 · 남은 자원을 확인해 주세요.'
+    : isPending
+      ? '확인 중 · 삭제가 실제로 끝났는지 확인하고 있어요.'
+      : '정리를 마쳤어요 · 남은 자원과 비용을 확인해 주세요.'
 
   return (
     <div className="ps-cleanup-doc">
@@ -352,9 +358,7 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
       <StepTabs tabs={computeStepTabs('result', 'done')} />
       <div className="ps-cleanup-divider" />
       <div className="ps-cleanup-banner">
-        <p className="ps-cleanup-banner-title">
-          {hasFailure ? '일부 삭제 완료 · 남은 자원을 확인해 주세요.' : '정리를 마쳤어요 · 남은 자원과 비용을 확인해 주세요.'}
-        </p>
+        <p className="ps-cleanup-banner-title">{bannerTitle}</p>
         <p className="ps-cleanup-banner-desc">삭제 요청만으로 완료로 표시하지 않아요. 실제 삭제 확인 상태를 보여줘요.</p>
       </div>
       <p className="ps-cleanup-note">
@@ -390,6 +394,8 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
         ))}
       </div>
 
+      {isPending && <p className="ps-cleanup-footnote">{rdsNote} 확인이 끝나면 자동으로 다시 조회해요.</p>}
+
       {hasFailure && (
         <>
           <div className="ps-cleanup-actions">
@@ -398,7 +404,7 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
             </button>
           </div>
           <p className="ps-cleanup-footnote">
-            실패한 자원만 다시 검토하고, 사람이 새로 승인해요. {rdsNote} 중복으로 삭제 요청하지 않아요.
+            실패한 자원만 다시 검토하고, 사람이 새로 승인해요. 중복으로 삭제 요청하지 않아요.
           </p>
         </>
       )}
