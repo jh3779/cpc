@@ -221,6 +221,7 @@ def _await_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
         if it.action == "stop" and pl.auto_stop_on_timeout and it.proposer == "rule":   # LLM 제안은 무응답이면 보류(보안-2)
             pl.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
             who, decision = "opt-in-policy", "approve"
+            cur["opt_in"] = True                                                                # 사전 동의 자동 승인은 이 분기만 정한다(이름으로 판단하지 않는다)
         else:
             pl.audit.append("held", request_id=req.request_id, resource_id=it.resource_id, code="no_response")
             cur["result"], cur["route"] = asdict(pl._rec(it, "NO_RESPONSE_HELD", "no_response")), "record"
@@ -242,7 +243,7 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     if it.action == "stop":
         code = stop_denial(pl.cloud, resource_id=it.resource_id, approver=who, approvers=pl.approvers,
                            req_resource_id=req.resource_id, req_action=req.action, issued_at=req.issued_at,
-                           expires_at=req.expires_at, now=rt.clock.now(), opt_in=who == "opt-in-policy")   # 중지 직전 재확인(보안-2)
+                           expires_at=req.expires_at, now=rt.clock.now(), opt_in=bool(cur.get("opt_in")))   # 중지 직전 재확인(보안-2)
         if code:
             pl.audit.append("denied", request_id=req.request_id, resource_id=it.resource_id, code=code)
             cur["result"] = asdict(pl._rec(it, "DENIED", code))

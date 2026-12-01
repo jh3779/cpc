@@ -371,10 +371,11 @@ class Pipeline:
                 self.audit.append("denied", resource_id=it.resource_id, code="restore_failed", details={"volumes": failed})
                 self._rec(it, "DENIED", "restore_failed"); return
         decision, who, req = self._ask_and_wait(it)                                          # 4. 승인
+        opted_in = False                                                                      # 사전 동의 자동 승인인지는 **이 분기**만 정한다(승인자 이름으로 판단하지 않는다)
         if decision == "none":
             if it.action == "stop" and self.auto_stop_on_timeout and it.proposer == "rule":   # LLM 제안은 무응답이면 보류(보안-2)
                 self.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
-                who, decision = "opt-in-policy", "approve"
+                who, decision, opted_in = "opt-in-policy", "approve", True
             else:
                 self.audit.append("held", request_id=req.request_id, resource_id=it.resource_id, code="no_response")
                 self._rec(it, "NO_RESPONSE_HELD", "no_response"); return
@@ -386,7 +387,7 @@ class Pipeline:
         if it.action == "stop":                                                              # 5a. 중지(되돌릴 수 있음)
             code = stop_denial(self.cloud, resource_id=it.resource_id, approver=who, approvers=self.approvers,
                                req_resource_id=req.resource_id, req_action=req.action, issued_at=req.issued_at,
-                               expires_at=req.expires_at, now=self.clock.now(), opt_in=who == "opt-in-policy")   # 중지 직전 재확인(보안-2)
+                               expires_at=req.expires_at, now=self.clock.now(), opt_in=opted_in)   # 중지 직전 재확인(보안-2)
             if code:
                 self.audit.append("denied", request_id=req.request_id, resource_id=it.resource_id, code=code)
                 self._rec(it, "DENIED", code); return

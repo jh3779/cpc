@@ -216,7 +216,9 @@ def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froze
     if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
         return "out_of_scope"
     last = getattr(res, "last_activity_at", None)
-    if last is not None and last > issued_at:
+    if last is None:                                              # 활동 시각을 읽지 못했다 — "활동 없음"으로 읽지 않는다(보류 쪽, #162 자동 리뷰)
+        return "activity_unknown"
+    if last > issued_at:
         return "activity_after_approval"
     return None
 

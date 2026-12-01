@@ -108,6 +108,7 @@ def test_stop_denial_checks_every_binding():
     assert stop_denial(cloud, **base) is None
     assert stop_denial(cloud, **{**base, "approver": "mallory"}) == "unauthorized_approver"
     assert stop_denial(cloud, **{**base, "approver": "opt-in-policy"}, opt_in=True) is None
+    assert stop_denial(cloud, **{**base, "approver": "opt-in-policy"}) == "unauthorized_approver"   # 이름만으로는 사전 동의가 아니다
     assert stop_denial(cloud, **{**base, "req_resource_id": "i-other"}) == "resource_mismatch"
     assert stop_denial(cloud, **{**base, "req_action": "delete"}) == "action_mismatch"
     assert stop_denial(cloud, **{**base, "now": now + timedelta(hours=2)}) == "approval_expired"
@@ -128,3 +129,20 @@ def test_mcp_stop_is_refused_when_the_server_became_active_after_approval():
     s.fake.touch(rid)                                                           # 승인 뒤 사용자가 다시 씀
     out = _tool_execute_stop(s, rid, req["request_id"])
     assert out == {"outcome": "DENIED", "code": "activity_after_approval"} and s.fake.get(rid).state == "running"
+
+
+
+def test_an_approver_merely_named_opt_in_policy_does_not_skip_the_approver_check():
+    """사전 동의 자동 승인은 무응답 분기만 정한다. 승인 채널에서 `opt-in-policy`라는 이름으로 답해도 승인자 검사를 건너뛰지 않는다(#162 자동 리뷰)."""
+    clock, fake, cloud = _world()
+    idle = fake.add_instance(tags={"env": "test"}, last_activity_ago=timedelta(days=3))
+    res, _ = _run(clock, fake, cloud, [_stop(idle, "rule")], {idle: (5, "approve", "opt-in-policy")}, auto_stop=False)
+    assert res[idle] == ("DENIED", "unauthorized_approver") and fake.get(idle).state == "running"
+
+
+def test_a_server_whose_activity_cannot_be_read_is_not_stopped():
+    """실행 직전 활동 시각을 읽지 못하면 「활동 없음」으로 보지 않고 중지하지 않는다(#162 자동 리뷰)."""
+    clock, fake, cloud = _world()
+    unknown = fake.add_instance(tags={"env": "test"}, last_activity_ago=None)
+    res, _ = _run(clock, fake, cloud, [_stop(unknown, "rule")], {unknown: (5, "approve", "owner")})
+    assert res[unknown] == ("DENIED", "activity_unknown") and fake.get(unknown).state == "running"
