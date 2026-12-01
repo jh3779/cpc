@@ -59,6 +59,9 @@ function DeployOverview({
           <button type="button" className="ps-deploy-stat ps-deploy-stat--action" onClick={onGoToAws}>
             <p className="ps-deploy-stat-label">AWS 계정·권한</p>
             <p className="ps-deploy-stat-value">{awsStatValue}</p>
+            {awsStatus === 'connected' && (
+              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결</p>
+            )}
           </button>
           <div className="ps-deploy-stat">
             <p className="ps-deploy-stat-label">실제 예상 요금</p>
@@ -340,7 +343,7 @@ function ApprovalRequest({
             </p>
             <p className="ps-deploy-approval-doc-code">확인 코드 {data.confirmationCode}</p>
             <p className="ps-deploy-header-note">
-              화면 구성 시안 · 실제 승인·생성 엔드포인트는 아직 서버에 없어요(승인 눌러도 실제로 만들지 않음)
+              모의 응답 · 실제 AWS 미연결 · 게이트 미실행(승인 눌러도 실제로 만들지 않음)
             </p>
           </div>
           <div className="ps-deploy-approval-divider" />
@@ -449,9 +452,12 @@ function ApprovalRequest({
           )}
           {submitError && <p className="ps-deploy-error-text">{submitError}</p>}
           {isSubmitted && submitVerdict && (
-            <p className="ps-deploy-approval-user-sub">
-              승인을 완료했어요 · 게이트 판정 {GATE_VERDICT_LABEL[submitVerdict]}
-            </p>
+            <>
+              <p className="ps-deploy-approval-user-sub">
+                승인을 완료했어요 · 게이트 판정 {GATE_VERDICT_LABEL[submitVerdict]}
+              </p>
+              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결 · 게이트 미실행</p>
+            </>
           )}
         </div>
       </div>
