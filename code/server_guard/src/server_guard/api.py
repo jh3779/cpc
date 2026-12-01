@@ -345,12 +345,18 @@ def cleanup_approval(plan_id: str, context: str = "initial") -> CleanupApprovalO
 
 class CleanupApprovalAction(BaseModel):
     action: str  # "approve" | "hold" | "resume"
+    # 사람이 "삭제 대상과 남는 백업을 확인했어요" 체크박스를 눌렀는지. 화면은 버튼을 비활성화해서 막지만,
+    # 그건 이 클라이언트 하나만의 방어선이라 서버도 같은 조건을 다시 검사한다(Deploy의 feeConfirmed와 같다) —
+    # 체크 없이 삭제를 승인하는 요청은 어떤 경로로 오든 거부한다.
+    checked: bool = False
 
 
 @app.post("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
 def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: str = "initial") -> CleanupApprovalOut:
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
+    if req.action == "approve" and not req.checked:
+        raise HTTPException(400, "삭제 대상과 남는 백업을 확인했다는 체크 없이는 승인할 수 없어요.")
     state = _cleanup_state_for(plan_id)
     if req.action == "hold":
         state["approval"] = "held"

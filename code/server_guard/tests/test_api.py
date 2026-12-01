@@ -174,11 +174,21 @@ def test_cleanup_plan_reflects_approval_state_after_approving():
     plan_id = "plan-cleanup-09"
     client.post(f"/api/cleanup/{plan_id}/backup")  # idle -> failed
     client.post(f"/api/cleanup/{plan_id}/backup")  # failed -> done
-    client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "approve"})
+    client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "approve", "checked": True})
     res = client.get(f"/api/cleanup/{plan_id}")
     body = res.json()
     assert body["backupState"] == "done"
     assert body["approvalState"] == "approved"
+
+
+def test_cleanup_approve_without_checking_the_checklist_is_rejected():
+    plan_id = "plan-cleanup-11"
+    res = client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "approve"})
+    assert res.status_code == 400
+    assert client.get(f"/api/cleanup/{plan_id}").json()["approvalState"] == "pending"
+
+    res_explicit_false = client.post(f"/api/cleanup/{plan_id}/approval", json={"action": "approve", "checked": False})
+    assert res_explicit_false.status_code == 400
 
 
 def test_cleanup_backup_fails_first_then_succeeds_on_retry():

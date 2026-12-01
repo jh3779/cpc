@@ -80,11 +80,12 @@ export async function submitCleanupApproval(
   planId: string,
   action: ApprovalAction,
   context: ApprovalContext,
+  checked: boolean,
 ): Promise<CleanupApprovalResponse> {
   try {
     return await apiPost<CleanupApprovalResponse>(
       `/api/cleanup/${encodeURIComponent(planId)}/approval?context=${context}`,
-      { action },
+      { action, checked },
     )
   } catch (error) {
     throw toCleanupError(error, 'approval_submit_failed')

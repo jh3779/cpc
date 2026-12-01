@@ -179,7 +179,7 @@ export function useCleanup(planId: string) {
       setSubmitStatus('loading')
       setSubmitError(null)
       try {
-        const data = await submitCleanupApproval(planId, action, approvalContext)
+        const data = await submitCleanupApproval(planId, action, approvalContext, checked)
         setApprovalData(data)
         setSubmitStatus('success')
         if (action === 'approve') {
@@ -191,7 +191,7 @@ export function useCleanup(planId: string) {
         setSubmitError(messageOf(error, '처리에 실패했어요.'))
       }
     },
-    [planId, approvalContext, loadResult],
+    [planId, approvalContext, checked, loadResult],
   )
 
   return {
