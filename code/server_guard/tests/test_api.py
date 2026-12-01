@@ -4,6 +4,7 @@ HTTP 계층(요청·응답 모양, 상태 코드)만 확인한다."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -246,3 +247,15 @@ def test_deploy_approval_rejects_approve_while_held():
 def test_deploy_approval_rejects_an_unknown_action():
     res = client.post("/api/deploy/approval/submit", json={"plan_id": "plan-deploy-08", "action": "delete-everything"})
     assert res.status_code == 400
+
+
+# `/api/deploy/*`는 모의 응답(ALLOW·연결됨)만 돌려주고 실제 AWS 연결·게이트 실행은 하지 않는다(D-073).
+# 프론트엔드에 시험 도구가 없으니, 이 사실을 알리는 문구가 화면 세 자리(AWS 연결됨 · 승인 요청서 ·
+# 승인 완료)에 모두 있는지를 여기서 정적으로 고정한다(D-068 2차 리뷰).
+FRONTEND_DEPLOY_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Deploy" / "DeployPage.tsx"
+
+
+def test_deploy_page_discloses_the_mock_response_in_all_three_spots():
+    text = FRONTEND_DEPLOY_PAGE.read_text(encoding="utf-8")
+    disclosure = "모의 응답 · 실제 AWS 미연결 · 게이트 미실행"
+    assert text.count(disclosure) >= 3

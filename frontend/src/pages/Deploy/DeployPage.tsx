@@ -60,7 +60,7 @@ function DeployOverview({
             <p className="ps-deploy-stat-label">AWS 계정·권한</p>
             <p className="ps-deploy-stat-value">{awsStatValue}</p>
             {awsStatus === 'connected' && (
-              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결</p>
+              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결 · 게이트 미실행</p>
             )}
           </button>
           <div className="ps-deploy-stat">
