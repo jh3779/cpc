@@ -24,7 +24,7 @@ from mcp_types import ToolAnnotations
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .demo import build_world
-from .executor import IntentLog, execute_delete as gated_execute_delete, execute_stop as raw_execute_stop
+from .executor import DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop as raw_execute_stop, resume
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, format_request
 from .port import AccessDenied, CloudError
@@ -58,12 +58,15 @@ class GuardSession:
     policy_version: str = "v1"
     max_backup_age: timedelta = timedelta(hours=24)
     active_functions: set[str] = field(default_factory=set)
+    intents_path: str | None = None                        # 주면 삭제 의도를 이 파일에 남기고(D-067 ①) 시작할 때 남은 의도를 복구한다
 
     def __post_init__(self) -> None:
         self.clock, self.fake, self.cloud, self.names = self.world or build_world()
         self.audit = AuditLog(self.clock.now)
         self.verifier = BackupVerifier(self.cloud, self.clock.now)
-        self.ledger, self.intents = Ledger(), IntentLog()
+        self.ledger = Ledger()
+        self.intents: IntentLog = DurableIntentLog(self.intents_path) if self.intents_path else IntentLog()
+        self.recovered: dict[str, str] = resume(self.cloud, self.ledger, self.intents) if self.intents_path else {}
         # 기존 Pipeline의 도우미(근거 검증·백업 준비·요청 번호)를 그대로 재사용하기 위한 인스턴스. run()은 호출하지 않는다.
         self.pl = Pipeline(cloud=self.cloud, clock=self.clock, channel=_NullChannel(), audit=self.audit,
                            verifier=self.verifier, ledger=self.ledger, intents=self.intents,
@@ -367,8 +370,9 @@ def build_server(session: GuardSession, role: str = "agent") -> MCPServer:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--role", default="agent", choices=["agent", "approver", "all"])
+    ap.add_argument("--intents", default=None, help="삭제 의도 기록 파일(주면 호출 전에 파일에 남기고 시작할 때 복구한다, D-067 ①)")
     a = ap.parse_args()
-    session = GuardSession()
+    session = GuardSession(intents_path=a.intents)
     if a.role != "agent":                                        # 시연용: 자격 증명을 stderr로만 알려 준다
         import sys
         print(f"approver credentials: {session.approver_credentials}", file=sys.stderr)

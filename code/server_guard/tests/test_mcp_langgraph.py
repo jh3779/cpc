@@ -416,3 +416,16 @@ def _run_all() -> int:
 
 if __name__ == "__main__":
     sys.exit(_run_all())
+
+
+def test_session_with_an_intents_file_keeps_intents_on_disk_and_recovers_on_start(tmp_path):
+    """D-067 ① — `--intents`(intents_path)를 주면 삭제 의도를 파일에 남기고, 시작할 때 남은 의도를 먼저 확정한다. 주지 않으면 이전처럼 메모리."""
+    from server_guard.executor import DurableIntentLog, IntentLog
+    p = tmp_path / "intents.json"
+    DurableIntentLog(p).record("req-gone", "delete", "vol-already-gone")        # 지난 프로세스가 삭제 도중 죽었다
+    s = GuardSession(intents_path=str(p))
+    assert isinstance(s.intents, DurableIntentLog) and s.pl.intents is s.intents
+    assert s.recovered == {"req-gone": "RECOVERED_EXECUTED"} and "req-gone" in s.ledger.spent
+    assert DurableIntentLog(p).pending() == []
+    plain = GuardSession()
+    assert type(plain.intents) is IntentLog and plain.recovered == {}

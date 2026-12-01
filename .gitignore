@@ -4,6 +4,8 @@
 *.pem
 *accessKeys*.csv
 credentials*.json
+# 정리 시연(l2_demo)이 실행 중에 남기는 삭제 의도 기록(D-067 ①) — 결과 보고서와 달리 커밋하지 않는다
+code/server_guard/results/l2_cleanup_intents*.json*
 __pycache__/
 *.pyc
 .venv/

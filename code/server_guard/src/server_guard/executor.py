@@ -1,8 +1,18 @@
 """실행기 — 게이트 통과 뒤 실제 호출. 응답 유실·재시작에도 중복 없이 이어지도록 의도 기록과 재조회를 쓴다."""
 from __future__ import annotations
 
+import contextlib
+import json
+import os
+import tempfile
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:                                               # pragma: no cover — 파일 잠금이 없는 환경(Windows)
+    fcntl = None  # type: ignore[assignment]
 
 from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
@@ -30,6 +40,87 @@ class IntentLog:
     @classmethod
     def from_list(cls, data: list[dict[str, str]]) -> "IntentLog":
         return cls([dict(e) for e in data])
+
+
+class IntentLogUnreadable(ValueError):
+    """정리 의도 기록 파일을 읽을 수 없다. 무시하고 새로 시작하면 이전 삭제 의도를 잃으므로 **멈춘다**(사람이 확인한다)."""
+
+
+class DurableIntentLog(IntentLog):
+    """`IntentLog`를 파일에 **바꿀 때마다** 저장한다(D-067 ①). `record`가 돌아오면 의도는 이미 디스크에 있다 — 임시 파일에 쓰고
+    `fsync` 뒤 `os.replace`로 바꿔, 쓰다 죽어도 반쯤 쓰인 파일이 남지 않는다. **저장하지 못하면(`OSError`) 예외가 그대로 나가
+    `execute_delete`는 클라우드를 부르지 않는다**(기록 없는 삭제를 만들지 않는다).
+    여러 객체·프로세스가 같은 파일을 써도 서로 지우지 않도록, 바꿀 때마다 파일 잠금(`<경로>.lock`, `flock`) 안에서 최신 내용을 다시 읽고 바꾼다.
+    시작 경로의 `provision_intent.FileIntentLog`와 같은 방식이다. 재시작 뒤에는 같은 경로로 새 객체를 열고 `resume`을 부른다."""
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        super().__init__()
+        if fcntl is None:
+            raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 DurableIntentLog를 쓸 수 없다")
+        self.path = Path(path)
+        self._lock_path = Path(str(path) + ".lock")
+        self._refresh()
+
+    @contextlib.contextmanager
+    def _locked(self, exclusive: bool) -> Iterator[None]:
+        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            yield
+        finally:
+            os.close(fd)                                                        # 닫으면 잠금이 풀린다
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            self.entries = []
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not all(
+                    isinstance(e, dict) and {"request_id", "action", "resource_id", "phase"} <= set(e) for e in data):
+                raise ValueError("목록이 아니거나 항목 모양이 다르다")
+        except (OSError, ValueError) as exc:
+            raise IntentLogUnreadable(f"정리 의도 기록을 읽을 수 없다: {self.path}") from exc
+        self.entries = data
+
+    def _refresh(self) -> None:
+        with self._locked(False):
+            self._load()
+
+    def _write(self) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.entries, fh, ensure_ascii=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def record(self, request_id: str, action: str, resource_id: str) -> None:
+        with self._locked(True):
+            self._load()                                                        # 다른 객체가 쓴 최신 내용 위에서 바꾼다
+            super().record(request_id, action, resource_id)
+            self._write()
+
+    def done(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().done(request_id)
+            self._write()
+
+    def pending(self) -> list[dict[str, str]]:
+        self._refresh()
+        return super().pending()
+
+    def to_list(self) -> list[dict[str, str]]:
+        self._refresh()
+        return super().to_list()
 
 
 @dataclass

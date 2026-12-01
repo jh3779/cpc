@@ -19,6 +19,8 @@ from .audit import AuditLog
 from .aws_session import ChangeNotConfirmed, region_az, require_change_confirmation, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
+from .executor import DurableIntentLog, resume
+from .gate import Ledger
 from .pipeline import Item, Pipeline, ScriptedChannel, messages_markdown
 
 UTC = timezone.utc
@@ -161,7 +163,13 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
         audit = AuditLog(clock.now)
         chan = ScriptedChannel(clock, {vid: (0, "approve", "owner")})
         item = Item(vid, "volume", "cleanup", "delete", "detached_volume_idle", (("state", "available"), ("tags.env", "test")), "rule")
+        intents = DurableIntentLog(out / f"l2_cleanup_intents{result_suffix(region)}.json")   # 삭제 의도를 호출 전에 파일에 남긴다(D-067 ①, 리전별 한 파일)
+        ledger = Ledger()
+        leftover = resume(cloud, ledger, intents)                  # 지난 실행이 삭제 도중 죽었으면 먼저 확정한다
+        if leftover:
+            note(f"지난 실행의 미완료 삭제 의도 확정: {leftover} — REGATE_REQUIRED·UNKNOWN은 콘솔에서 직접 확인한다")
         pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
+                      ledger=ledger, intents=intents,
                       proposer=FixedProposer([item]), backup_poll=timedelta(seconds=5), backup_max_wait=timedelta(minutes=10))
         t_pipe = datetime.now(UTC)
         results = pl.run()
