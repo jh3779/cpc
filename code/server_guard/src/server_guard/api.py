@@ -223,7 +223,7 @@ _CLEANUP_APPROVAL_BY_CONTEXT = {
 _CLEANUP_CHECKLIST_LABEL = "삭제 대상과 남는 백업을 확인했어요"
 
 _CLEANUP_RESULT_ROWS = [
-    {"resource": "EC2", "status": "삭제 확인 완료", "detail": "실제 삭제 확인"},
+    {"resource": "EC2", "status": "삭제 확인 완료", "detail": "삭제 확인(예시)"},
     {"resource": "RDS", "status": "삭제 확인 중", "detail": "완료로 보지 않아요"},
     {"resource": "DB 백업", "status": "보존 중", "detail": [_CLEANUP_BACKUP_NAME, "7일 · 12/07까지"]},
     {"resource": "연결 디스크 (EBS)", "status": "삭제 실패 · 자원 남아 있음", "detail": "삭제 권한 부족"},
@@ -239,17 +239,23 @@ _CLEANUP_RETRY_REVIEW = {
     "retryRows": [{"resource": "연결 디스크 (EBS)", "action": "삭제 재요청", "reason": "삭제 권한 부족"}],
     "permissionNoteLines": ["EBS 삭제 권한을 확인한 뒤 새 승인을 요청해요.", "남아 있는 동안 저장 비용이 계속 생겨요."],
     "preserveRow": {"name": _CLEANUP_BACKUP_NAME, "retention": "7일 · 12/07까지", "cost": "약 300원 / 7일"},
-    "preserveNoteLines": [
-        "DB 백업과 앱 로그는 그대로 남겨요.",
-        "EC2는 삭제 확인 완료, RDS는 확인 중이라 재시도에서 제외해요.",
-    ],
+    # preserveNoteLines는 RDS 확인 상태에 따라 cleanup_retry_review가 그때그때 만든다(아래 참고).
 }
 
 _cleanup_state: dict[str, dict[str, Any]] = {}
 
 
 def _cleanup_state_for(plan_id: str) -> dict[str, Any]:
-    return _cleanup_state.setdefault(plan_id, {"backup": "idle", "approval": "pending", "result_checks": 0})
+    return _cleanup_state.setdefault(
+        plan_id, {"backup": "idle", "approval": "pending", "result_checks": 0, "ebs_retried": False},
+    )
+
+
+_CLEANUP_RDS_CONFIRM_AFTER_CHECKS = 3  # RDS 삭제 확인은 몇 번 더 물어봐야 끝나는 것처럼 흉내 낸다(폴링이 의미 있도록)
+
+
+def _cleanup_rds_confirmed(state: dict[str, Any]) -> bool:
+    return state["result_checks"] >= _CLEANUP_RDS_CONFIRM_AFTER_CHECKS
 
 
 class CleanupResourceRowOut(BaseModel):
@@ -328,10 +334,16 @@ class CleanupApprovalOut(BaseModel):
 def _cleanup_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
     data = _CLEANUP_APPROVAL_BY_CONTEXT.get(context, _CLEANUP_APPROVAL_BY_CONTEXT["initial"])
     state = _cleanup_state_for(plan_id)
+    delete_section = [dict(line) for line in data["deleteSection"]]
+    if context == "retry":
+        rds_label = "RDS 삭제 확인 완료" if _cleanup_rds_confirmed(state) else "RDS 확인 중"
+        for line in delete_section:
+            if line["label"] == "재시도 제외":
+                line["value"] = f"EC2 삭제 확인 완료 · {rds_label}"
     return CleanupApprovalOut(
         project=_CLEANUP_PROJECT_LABEL,
         backupRow=CleanupBackupRowOut(**data["backupRow"]),
-        deleteSection=[CleanupApprovalLineOut(**line) for line in data["deleteSection"]],
+        deleteSection=[CleanupApprovalLineOut(**line) for line in delete_section],
         costNoteLines=data["costNoteLines"],
         checklistLabel=_CLEANUP_CHECKLIST_LABEL,
         held=state["approval"] == "held",
@@ -364,6 +376,8 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: s
         state["approval"] = "pending"
     elif req.action == "approve":
         state["approval"] = "approved"
+        if context == "retry":
+            state["ebs_retried"] = True
     return _cleanup_approval_out(plan_id, context)
 
 
@@ -381,29 +395,32 @@ class CleanupResultOut(BaseModel):
     remainingCostLines: list[str]
 
 
-_CLEANUP_RDS_CONFIRM_AFTER_CHECKS = 3  # RDS 삭제 확인은 몇 번 더 물어봐야 끝나는 것처럼 흉내 낸다(폴링이 의미 있도록)
-
-
 @app.get("/api/cleanup/{plan_id}/result", response_model=CleanupResultOut)
 def cleanup_result(plan_id: str) -> CleanupResultOut:
     """조회할 때마다 RDS 삭제 확인이 조금씩 진행되는 것처럼 흉내 낸다 — 화면이 한 번만 조회하지 않고
     주기적으로 다시 물어봐야 하는 이유(폴링)를 보여주는 스텁이다. 실제로는 몇 번 조회했는지가 아니라
-    AWS가 실제 삭제를 확인해 줬는지로 판단해야 한다(executor.py 연동 때 바뀔 부분)."""
+    AWS가 실제 삭제를 확인해 줬는지로 판단해야 한다(executor.py 연동 때 바뀔 부분). EBS는 재승인
+    (`context=retry`로 approve)이 끝나야 "삭제 확인 완료"로 바뀐다 — 재시도 승인 없이는 계속 실패로 남아,
+    재검토 화면이 실제로 할 일이 있다는 것을 보여준다."""
     state = _cleanup_state_for(plan_id)
     state["result_checks"] += 1
-    rds_confirmed = state["result_checks"] >= _CLEANUP_RDS_CONFIRM_AFTER_CHECKS
+    rds_confirmed = _cleanup_rds_confirmed(state)
 
     rows = [dict(r) for r in _CLEANUP_RESULT_ROWS]
-    if rds_confirmed:
-        for row in rows:
-            if row["resource"] == "RDS":
-                row["status"] = "삭제 확인 완료"
-                row["detail"] = "실제 삭제 확인"
+    for row in rows:
+        if row["resource"] == "RDS" and rds_confirmed:
+            row["status"] = "삭제 확인 완료"
+            row["detail"] = "삭제 확인(예시)"
+        if row["resource"] == "연결 디스크 (EBS)" and state["ebs_retried"]:
+            row["status"] = "삭제 확인 완료"
+            row["detail"] = "삭제 확인(예시)"
+
+    approved_at = "2026.11.30 18:12 KST · 재승인 예시" if state["ebs_retried"] else "2026.11.30 18:05 KST · 예시"
 
     return CleanupResultOut(
         project=_CLEANUP_PROJECT_LABEL,
         approverName="김민수 · 예시",
-        approvedAtLabel="2026.11.30 18:05 KST · 예시",
+        approvedAtLabel=approved_at,
         rows=[CleanupResultRowOut(**r) for r in rows],
         remainingCostLines=_CLEANUP_REMAINING_COST_LINES,
     )
@@ -425,10 +442,16 @@ class CleanupReReviewOut(BaseModel):
 
 @app.get("/api/cleanup/{plan_id}/retry-review", response_model=CleanupReReviewOut)
 def cleanup_retry_review(plan_id: str) -> CleanupReReviewOut:
+    state = _cleanup_state_for(plan_id)
+    rds_label = "RDS는 삭제 확인 완료라" if _cleanup_rds_confirmed(state) else "RDS는 확인 중이라"
+    preserve_note_lines = [
+        "DB 백업과 앱 로그는 그대로 남겨요.",
+        f"EC2는 삭제 확인 완료, {rds_label} 재시도에서 제외해요.",
+    ]
     return CleanupReReviewOut(
         project=_CLEANUP_PROJECT_LABEL,
         retryRows=[CleanupRetryRowOut(**r) for r in _CLEANUP_RETRY_REVIEW["retryRows"]],
         permissionNoteLines=_CLEANUP_RETRY_REVIEW["permissionNoteLines"],
         preserveRow=CleanupBackupRowOut(**_CLEANUP_RETRY_REVIEW["preserveRow"]),
-        preserveNoteLines=_CLEANUP_RETRY_REVIEW["preserveNoteLines"],
+        preserveNoteLines=preserve_note_lines,
     )

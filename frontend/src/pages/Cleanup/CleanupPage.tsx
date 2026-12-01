@@ -112,7 +112,7 @@ function PlanAndBackup({
 
   return (
     <div className="ps-cleanup-doc">
-      <p className="ps-cleanup-eyebrow">04 · 정리</p>
+      <p className="ps-cleanup-eyebrow">05 · 정리</p>
       <h1 className="ps-cleanup-title">계획과 백업</h1>
       <p className="ps-cleanup-subtitle">{data.project}</p>
       <div className="ps-cleanup-banner">
@@ -239,7 +239,7 @@ function Approval({
 
   return (
     <div className="ps-cleanup-doc">
-      <p className="ps-cleanup-eyebrow">04 · 정리</p>
+      <p className="ps-cleanup-eyebrow">05 · 정리</p>
       <h1 className="ps-cleanup-title">사람 승인</h1>
       <p className="ps-cleanup-subtitle">{data.project}</p>
       <StepTabs tabs={tabs} />
@@ -340,15 +340,21 @@ function Approval({
 }
 
 function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFailed: () => void }) {
+  const hasFailure = data.rows.some((row) => row.status.includes('실패'))
+  const rdsRow = data.rows.find((row) => row.resource === 'RDS')
+  const rdsNote = rdsRow?.status.includes('확인 중') ? 'RDS는 확인 중이에요.' : 'RDS는 삭제 확인 완료예요.'
+
   return (
     <div className="ps-cleanup-doc">
-      <p className="ps-cleanup-eyebrow">04 · 정리</p>
+      <p className="ps-cleanup-eyebrow">05 · 정리</p>
       <h1 className="ps-cleanup-title">삭제 결과</h1>
       <p className="ps-cleanup-subtitle">{data.project}</p>
       <StepTabs tabs={computeStepTabs('result', 'done')} />
       <div className="ps-cleanup-divider" />
       <div className="ps-cleanup-banner">
-        <p className="ps-cleanup-banner-title">일부 삭제 완료 · 남은 자원을 확인해 주세요.</p>
+        <p className="ps-cleanup-banner-title">
+          {hasFailure ? '일부 삭제 완료 · 남은 자원을 확인해 주세요.' : '정리를 마쳤어요 · 남은 자원과 비용을 확인해 주세요.'}
+        </p>
         <p className="ps-cleanup-banner-desc">삭제 요청만으로 완료로 표시하지 않아요. 실제 삭제 확인 상태를 보여줘요.</p>
       </div>
       <p className="ps-cleanup-note">
@@ -384,14 +390,18 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
         ))}
       </div>
 
-      <div className="ps-cleanup-actions">
-        <button type="button" className="ps-cleanup-button-amber" onClick={onRetryFailed}>
-          실패 항목 다시 시도
-        </button>
-      </div>
-      <p className="ps-cleanup-footnote">
-        실패한 EBS만 다시 검토하고, 사람이 새로 승인해요. RDS는 확인 중이에요. 중복으로 삭제 요청하지 않아요.
-      </p>
+      {hasFailure && (
+        <>
+          <div className="ps-cleanup-actions">
+            <button type="button" className="ps-cleanup-button-amber" onClick={onRetryFailed}>
+              실패 항목 다시 시도
+            </button>
+          </div>
+          <p className="ps-cleanup-footnote">
+            실패한 자원만 다시 검토하고, 사람이 새로 승인해요. {rdsNote} 중복으로 삭제 요청하지 않아요.
+          </p>
+        </>
+      )}
     </div>
   )
 }
@@ -407,7 +417,7 @@ function ReReview({
 }) {
   return (
     <div className="ps-cleanup-doc">
-      <p className="ps-cleanup-eyebrow">04 · 정리</p>
+      <p className="ps-cleanup-eyebrow">05 · 정리</p>
       <h1 className="ps-cleanup-title">실패 항목 재검토</h1>
       <p className="ps-cleanup-subtitle">{data.project}</p>
       <StepTabs tabs={computeStepTabs('reReview', 'done')} />

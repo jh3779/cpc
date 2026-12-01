@@ -253,3 +253,39 @@ def test_cleanup_retry_review_lists_only_the_failed_resource():
     assert res.status_code == 200
     body = res.json()
     assert [r["resource"] for r in body["retryRows"]] == ["연결 디스크 (EBS)"]
+
+
+def test_cleanup_ebs_resolves_only_after_a_retry_approval():
+    plan_id = "plan-cleanup-12"
+
+    def ebs_status():
+        rows = client.get(f"/api/cleanup/{plan_id}/result").json()["rows"]
+        return next(r["status"] for r in rows if r["resource"] == "연결 디스크 (EBS)")
+
+    before = ebs_status()
+    assert "삭제 실패" in before
+
+    retry_approve = client.post(
+        f"/api/cleanup/{plan_id}/approval", json={"action": "approve", "checked": True}, params={"context": "retry"},
+    )
+    assert retry_approve.status_code == 200
+
+    after = ebs_status()
+    assert after == "삭제 확인 완료"
+
+
+def test_cleanup_retry_context_text_reflects_rds_confirmation():
+    plan_id = "plan-cleanup-13"
+    before = client.get(f"/api/cleanup/{plan_id}/approval", params={"context": "retry"}).json()
+    excluded = next(line["value"] for line in before["deleteSection"] if line["label"] == "재시도 제외")
+    assert "RDS 확인 중" in excluded
+
+    for _ in range(3):
+        client.get(f"/api/cleanup/{plan_id}/result")
+
+    after = client.get(f"/api/cleanup/{plan_id}/approval", params={"context": "retry"}).json()
+    excluded_after = next(line["value"] for line in after["deleteSection"] if line["label"] == "재시도 제외")
+    assert "RDS 삭제 확인 완료" in excluded_after
+
+    review = client.get(f"/api/cleanup/{plan_id}/retry-review").json()
+    assert "RDS는 삭제 확인 완료라" in review["preserveNoteLines"][-1]
