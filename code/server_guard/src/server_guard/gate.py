@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Any
 
 from .backup import BackupVerifier, DbBackupVerifier
-from .model import DbInstance, Function, Instance, LogGroup, Role, Volume
+from .model import DbInstance, Function, Instance, InstanceProfile, LogGroup, Role, Volume
 from .port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound
 
 
@@ -69,14 +69,23 @@ def _hold(code: str) -> Decision:
 
 
 def role_users(cloud: Any, role_id: str) -> list[str]:
-    """이 역할을 실행 역할로 쓰는 **살아 있는 함수**의 이름(정렬). 조회할 수 없거나 어떤 함수의 역할을 알 수 없으면 `CloudError`를 낸다 —
-    "쓰는 곳이 없다"고 확인하지 못한 것을 "없다"로 읽으면 사용 중인 역할을 지우게 되므로, 호출자는 이를 **보류**로 다룬다(fail-closed)."""
+    """이 역할을 쓰는 곳의 이름(정렬): **살아 있는 함수**(실행 역할)와 **인스턴스 프로파일**(서버에 주는 권한 묶음, `instance_profile:<이름>`).
+    조회할 수 없거나 어떤 함수의 역할을 알 수 없으면 `CloudError`를 낸다 — "쓰는 곳이 없다"고 확인하지 못한 것을 "없다"로 읽으면
+    사용 중인 역할을 지우게 되므로, 호출자는 이를 **보류**로 다룬다(fail-closed).
+    프로파일은 역할을 최대 하나만 담는다(AWS 한도) — 어댑터가 주는 `role=None`은 빈 프로파일이라 이 역할을 담지 않는다.
+    정리용 정책 v03에는 프로파일 조회 권한이 없어 실제 AWS의 정리 흐름에서는 이 조회가 거부되고 역할 삭제는 `role_usage_unknown`으로 보류된다
+    (v03은 IAM 쓰기도 명시 거부하므로 역할 삭제는 원래 일어나지 않는다). 이전에는 함수만 읽어 프로파일에만 붙은 역할을 ALLOW했다."""
     users: list[str] = []
     for f in cloud.list_inventory(["function"]):
         if not isinstance(f, Function) or f.role_id is None:
             raise CloudUnavailable(f"function_role_unknown:{getattr(f, 'id', '?')}")
         if f.role_id == role_id:
             users.append(f.id)
+    for p in cloud.list_inventory(["instance_profile"]):
+        if not isinstance(p, InstanceProfile):
+            raise CloudUnavailable(f"instance_profile_unknown:{getattr(p, 'id', '?')}")
+        if p.role == role_id:
+            users.append(f"instance_profile:{p.id}")
     return sorted(users)
 
 

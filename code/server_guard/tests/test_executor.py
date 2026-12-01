@@ -4,7 +4,8 @@ from server_guard.executor import ExecResult, IntentLog, ensure_snapshot, execut
 from server_guard.gate import Ledger
 from datetime import timedelta
 
-from server_guard.port import AccessDenied, CloudUnavailable
+from server_guard.audit import AuditLog
+from server_guard.port import AccessDenied, CloudUnavailable, ResourceInUse
 from server_guard.wrappers import Policy
 
 from conftest import World
@@ -136,3 +137,29 @@ def test_request_lost_before_apply_is_unknown_never_success_for_delete_and_stop(
     w2 = World(); other = w2.fake.add_instance(tags={"env": "test"})
     w2.cloud.inject("stop", "timeout_before")
     assert execute_stop(w2.cloud, other) == "UNKNOWN" and w2.fake.get(other).state == "running"
+
+
+def _refuse_in_use(resource_id, kind=None):
+    raise ResourceInUse(resource_id)
+
+
+def test_delete_refused_as_in_use_is_denied_and_the_approval_is_not_spent():
+    """게이트가 허용해도 클라우드가 「아직 쓰는 중」으로 삭제를 거부하면(ResourceInUse — 예: 프로파일이 담은 역할, 붙어 있는 볼륨)
+    예외를 밖으로 흘리지 않고 거부로 돌려준다. 삭제는 일어나지 않았으므로 승인은 쓰지 않고 의도는 닫는다."""
+    w, iid = good_world()
+    ap = w.approval(iid)
+    w.cloud.delete = _refuse_in_use
+    r = run_delete(w, ap, iid)
+    assert (r.status, r.decision.code) == ("DENIED", "resource_in_use")
+    assert ap.request_id not in w.ledger.spent and not w.intents.pending()
+    assert delete_events(w, iid) == []
+
+
+def test_in_use_refusal_is_recorded_in_the_audit_log():
+    w, iid = good_world()
+    ap = w.approval(iid)
+    log = AuditLog(w.clock.now)
+    w.cloud.delete = _refuse_in_use
+    execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, audit=log, **w.gate(ap, iid))
+    assert [(e["event"], e.get("code")) for e in log.entries][-1] == ("denied", "resource_in_use")
+    assert log.verify() == []

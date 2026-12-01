@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete
-from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound
+from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
 
 
 @dataclass
@@ -88,7 +88,7 @@ def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: An
     alog = gate.get("audit")
     result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, **gate)
     notable = result.status in ("EXECUTED", "UNKNOWN") or (
-        result.status == "DENIED" and result.decision is not None and result.decision.code == "access_denied")
+        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use"))
     if alog is not None and notable:   # 게이트 판정 자체는 _execute_delete가 이미 기록했다
         ap = gate.get("approval")
         alog.append({"EXECUTED": "executed", "UNKNOWN": "unknown", "DENIED": "denied"}[result.status],
@@ -130,6 +130,9 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
         return ExecResult("UNKNOWN", decision, audit)
     except AccessDenied:
         return ExecResult("DENIED", Decision(Verdict.DENY, "access_denied", ("access_denied",)), audit)
+    except ResourceInUse:                                         # 클라우드가 「아직 쓰는 중」이라 거부(예: 프로파일이 담은 역할, 붙어 있는 볼륨)
+        intents.done(approval.request_id)                         # 삭제가 일어나지 않았음이 확실하다 — 재시작 뒤 복구할 것이 없다. 승인은 쓰지 않는다
+        return ExecResult("DENIED", Decision(Verdict.DENY, "resource_in_use", ("resource_in_use",)), audit)
 
     ledger.spent.add(approval.request_id)
     intents.done(approval.request_id)
