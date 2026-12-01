@@ -41,6 +41,11 @@
 | `runner.py` | **조건 비교(B5)**: no_gate / approval_only / full_gate를 같은 시드·장애로 비교 → `results/mass_run.md` |
 | `llm_arm2.py` | LLM 2차: 혼합 구조(날짜는 코드)·여러 모델 반복·55자원 판정 → `results/llm_arm2_summary.md` |
 | `a2a_service.py` · `a2a_real.py` | **실제 A2A**(a2a-sdk 1.3.0, localhost) 단일 vs 분리 → `results/a2a_real.md` (`lg_cns` 환경에서 실행) |
+| `analyzer_llm.py` · `analyzer.py` | **①-B 분석 보조**(S0 2·5절, 팀 합의 ⬜): `analyzer_llm`은 규칙이 모르는 필드만 골라 LLM에 보낼 **안전한 입력**(비밀 파일·링크·큰 파일 제외)을 준비하고 제안을 받으며, `analyzer`는 제안을 **근거 줄로 검증해 규칙 결과에 병합**한다(규칙이 아는 값은 바꾸지 않음, 근거가 없거나 어긋나면 버림). `analyzer_llm`은 LLM 호출기를 **주입받아** 부르고 두 모듈 모두 AWS를 호출하지 않는다 |
+| `llm_prompts.py` | LLM 정리 판정의 **자원 사실표(`inventory_facts`)와 판정 프롬프트(`judgement_prompt`)** — 안전 핵심(`pipeline.LLMProposer`)과 측정 하네스(`llm_arm`·`llm_arm2`)가 같이 쓴다. 핵심이 실험 모듈을 거꾸로 import하던 것을 바로잡으려고 옮겼고 글자는 그대로다 |
+| `webapp.py` · `cleanup_demo.py` | **프로젝트 적용 화면(로컬 웹, 읽기 위주)**: `/`(폴더 분석 → 설계서 → 계획·승인 요청문·게이트 판정 → 모의 실행)·`/cleanup`(정리(모의) 결과)·`/start-template`(시작용 IAM 템플릿 안내·내려받기). `cleanup_demo`는 모의 환경에서 실제 정리 파이프라인을 돌려 결과를 구조로 돌려주고 화면은 그것만 읽는다. 실제 AWS를 부르지 않는다 |
+| `a2a_common.py` · `a2a_sweep.py` | A2A 실험의 공통 서식(`fmt`)과 마지막 정리(이번 실행이 기록한 작업 ID와 일치하는 볼륨만 지움). 둘 다 `a2a-sdk` 없이 불러와진다 |
+| `l2_survey.py` | **읽기 전용 계정 점검**: 보존 기간 없는 로그 그룹·연결 안 된 볼륨·태그 없는 인스턴스 개수만 센다(describe·list만, 자원 ID는 기본으로 기록하지 않음). n=1 계정의 관찰이며 일반화하지 않는다 |
 | `separation.py` | **단일 vs 분리(B3·B4)** 비교 모델 → `results/single_vs_separated.md` |
 
 ## 실행

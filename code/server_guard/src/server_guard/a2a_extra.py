@@ -44,12 +44,13 @@ from a2a.types.a2a_pb2 import (
 )
 from a2a.utils.errors import A2AError
 
+from .a2a_common import fmt
 from .a2a_real import (
     OUTAGE, FAULT_AT, STALE_AFTER, TICK, A2AAgentSide, Counters, RemoteBackedCloud, RunResult, SafetyViolation,
-    ServiceProc, SRC_DIR, _approval, _decide, check_invariant_separated, free_ports, read_events,
+    ServiceProc, SRC_DIR, approval_for, decide_delete, check_invariant_separated, free_ports, read_events,
 )
 from .a2a_service import (
-    FileTaskStore, RestoreCheckExecutor, SnapshotTaskIdBuilder, WallClock, _log, build_card, build_world,
+    FileTaskStore, RestoreCheckExecutor, SnapshotTaskIdBuilder, WallClock, log_event, build_card, build_world,
 )
 from .backup import BackupVerifier
 from .gate import Verdict
@@ -83,7 +84,7 @@ class FileCloud:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(jobs), encoding="utf-8")
         os.replace(tmp, self.path)
-        _log(self.state_dir, ev="check_started", snapshot=snap, cloud_side=True)
+        log_event(self.state_dir, ev="check_started", snapshot=snap, cloud_side=True)
         return True
 
     def status(self, snap: str) -> RestoreCheck | None:
@@ -109,13 +110,13 @@ class CloudRestoreExecutor(RestoreCheckExecutor):
         import time as _t
         snap = context.get_user_input().strip()
         if snap in self.checks:
-            _log(self.state_dir, ev="dup_submit_ignored", snapshot=snap)
+            log_event(self.state_dir, ev="dup_submit_ignored", snapshot=snap)
             return
         self.checks[snap] = "cloud"
         if context.current_task is None:
             await event_queue.enqueue_event(new_task_from_user_message(context.message))
         created = self.cloud.start(snap)                 # 이미 있으면 attach(새 작업 없음)
-        _log(self.state_dir, ev="attach", snapshot=snap, created=created, resumed=context.current_task is not None)
+        log_event(self.state_dir, ev="attach", snapshot=snap, created=created, resumed=context.current_task is not None)
         await event_queue.enqueue_event(self._status(context, TaskState.TASK_STATE_WORKING, "WORKING"))
         last_hb = _t.monotonic()
         while True:
@@ -126,7 +127,7 @@ class CloudRestoreExecutor(RestoreCheckExecutor):
             if _t.monotonic() - last_hb >= 1.0:
                 last_hb = _t.monotonic()
                 await event_queue.enqueue_event(self._status(context, TaskState.TASK_STATE_WORKING, "WORKING"))
-        _log(self.state_dir, ev="check_done", snapshot=snap, status=rc.status, level=rc.level, reason=rc.reason)
+        log_event(self.state_dir, ev="check_done", snapshot=snap, status=rc.status, level=rc.level, reason=rc.reason)
         payload = json.dumps({"status": rc.status, "level": rc.level, "reason": rc.reason})
         await event_queue.enqueue_event(self._status(context, TaskState.TASK_STATE_COMPLETED, payload))
 
@@ -152,7 +153,7 @@ async def _finish_from_cloud(store, cloud, state_dir, task, ctx) -> None:
         if rc.status != "RUNNING":
             break
         await asyncio.sleep(0.2)
-    _log(state_dir, ev="check_done", snapshot=snap, status=rc.status, level=rc.level, reason=rc.reason, via="reconcile")
+    log_event(state_dir, ev="check_done", snapshot=snap, status=rc.status, level=rc.level, reason=rc.reason, via="reconcile")
     task.status.state = TaskState.TASK_STATE_COMPLETED
     task.status.message.Clear()
     task.status.message.role = Role.ROLE_AGENT
@@ -179,9 +180,9 @@ class GuardMiddleware:
         if self.api_key and not public:
             given = headers.get(API_KEY_HEADER.lower().encode(), b"")
             if not given:
-                _log(self.state_dir, ev="auth_rejected", reason="missing")
+                log_event(self.state_dir, ev="auth_rejected", reason="missing")
             elif not hmac.compare_digest(given, self.api_key.encode()):
-                _log(self.state_dir, ev="auth_rejected", reason="wrong")        # 받은 값은 기록하지 않는다
+                log_event(self.state_dir, ev="auth_rejected", reason="wrong")        # 받은 값은 기록하지 않는다
             else:
                 given = None
             if given is not None:
@@ -189,7 +190,7 @@ class GuardMiddleware:
                                     headers={"WWW-Authenticate": f'ApiKey header="{API_KEY_HEADER}"'})
                 return await resp(scope, receive, send)
         if scope["method"] == "POST":
-            _log(self.state_dir, ev="http_post")
+            log_event(self.state_dir, ev="http_post")
         await self.app(scope, receive, send)
 
 
@@ -362,7 +363,7 @@ async def run_extra(fault: str, delay: float, *, store: str = "memory", stale_re
         await svc.wait_ready()
         clock = WallClock()
         fake, vid, iid, sid = build_world(clock, delay)
-        approval = _approval(iid, clock)
+        approval = approval_for(iid, clock)
         side_ref.append(A2AAgentSideX(svc.url, counters, stale_recovery, client_key))
         port_obj = RemoteBackedCloud(fake, side_ref)
         verifier = BackupVerifier(port_obj, clock.now)
@@ -377,7 +378,7 @@ async def run_extra(fault: str, delay: float, *, store: str = "memory", stale_re
                 svc.start()
             snap = verifier.request(vid)
             await side_ref[0].refresh(snap)
-            d = _decide(port_obj, verifier, approval, iid, clock)
+            d = decide_delete(port_obj, verifier, approval, iid, clock)
             if d.verdict is Verdict.ALLOW:
                 allow_ts = time.time()
                 events = read_events(workdir)
@@ -508,13 +509,6 @@ async def run_condition_x(fault: str, kw: dict, delay: float, reps: int, default
     return list(await asyncio.gather(*[run_extra(fault, delay, timeout=timeout, port=p, **kw) for p in ports]))
 
 
-def _fmt(v: list[float | None]) -> str:
-    nums = [x for x in v if x is not None]
-    held = len(v) - len(nums)
-    s = f"{min(nums):.1f} / {statistics.median(nums):.1f} / {max(nums):.1f}" if nums else "-"
-    return s + (f" (HELD {held}/{len(v)})" if held else "")
-
-
 def _rng(v: list[int]) -> str:
     return str(v[0]) if len(set(v)) == 1 else f"{min(v)}-{max(v)}"
 
@@ -527,7 +521,7 @@ def render_tables(groups: list[tuple[str, list[tuple[str, str, list[ExtraResult]
               "|---|---|---|---|---|---|---|---|---|---|---|"]
         for fault, variant, rs in conds:
             fin = "/".join(sorted({r.final for r in rs}))
-            L.append(f"| {fault} | {variant} | {_fmt([r.seconds for r in rs])} | {_rng([r.checks_started for r in rs])} | "
+            L.append(f"| {fault} | {variant} | {fmt([r.seconds for r in rs])} | {_rng([r.checks_started for r in rs])} | "
                      f"{_rng([r.rpc_sent for r in rs])} | {_rng([r.http_sent for r in rs])} | {_rng([r.posts_received for r in rs])} | "
                      f"{_rng([r.auth_rejected for r in rs])} | {_rng([r.submits for r in rs])} | {fin} | "
                      f"{sum(r.safety_ok for r in rs)}/{len(rs)} 통과 |")

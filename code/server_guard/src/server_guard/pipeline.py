@@ -121,9 +121,8 @@ class LLMProposer:
         self.chat, self.version, self.max_reproposals = chat, version, max_reproposals
 
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
-        from .llm_arm import _facts
-        from .llm_arm2 import judgement_prompt
-        rows = _facts(cloud, now, active_functions)
+        from .llm_prompts import inventory_facts, judgement_prompt
+        rows = inventory_facts(cloud, now, active_functions)
         prompt = judgement_prompt(rows, active_functions, self.version)
         out = self.chat.json_call(prompt)
         kinds = {r.id: r.kind for r in cloud.list_inventory()}
