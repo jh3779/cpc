@@ -416,3 +416,46 @@ def _run_all() -> int:
 
 if __name__ == "__main__":
     sys.exit(_run_all())
+
+
+def test_session_with_an_intents_file_keeps_intents_on_disk_and_recovers_on_start(tmp_path):
+    """D-067 ① — `--intents`(intents_path)를 주면 삭제 의도를 파일에 남기고, 시작할 때 남은 의도를 먼저 확정한다. 주지 않으면 이전처럼 메모리."""
+    from server_guard.executor import DurableIntentLog, IntentLog
+    p = tmp_path / "intents.json"
+    DurableIntentLog(p).record("req-gone", "delete", "vol-already-gone")        # 지난 프로세스가 삭제 도중 죽었다
+    s = GuardSession(intents_path=str(p))
+    assert isinstance(s.intents, DurableIntentLog) and s.pl.intents is s.intents
+    assert s.recovered == {"req-gone": "RECOVERED_EXECUTED"} and "req-gone" in s.ledger.spent
+    assert [(e["event"], e["code"]) for e in s.audit.entries if e.get("request_id") == "req-gone"] == [("resumed", "RECOVERED_EXECUTED")]
+    assert DurableIntentLog(p).pending() == []
+    assert s.pl.request_prefix.startswith("req-") and s.pl.request_prefix != "req"   # 파일을 이어 쓰면 실행마다 다른 요청 ID
+    assert GuardSession(intents_path=str(p)).pl.request_prefix != s.pl.request_prefix
+    from server_guard.mcp_server import DEFAULT_INTENTS, parse_args
+    assert parse_args([]).intents == DEFAULT_INTENTS                                # 서버 실행은 기본으로 파일 기록(D-067 ①)
+    plain = GuardSession()
+    assert type(plain.intents) is IntentLog and plain.recovered == {}
+
+
+def test_session_recovery_audit_survives_a_restart_and_a_failed_save_keeps_the_intent(tmp_path, monkeypatch):
+    """MCP 세션의 복구 기록은 즉시 저장되는 감사 파일(`<의도 파일>.audit.jsonl`)에 남아 다음 세션에서도 읽힌다.
+    감사 기록을 저장하지 못하면 의도를 확정하지 않는다(#161 자동 리뷰)."""
+    from server_guard.audit import FileAuditLog
+    from server_guard.executor import DurableIntentLog
+    p = tmp_path / "intents.json"
+    DurableIntentLog(p).record("req-gone", "delete", "vol-already-gone")
+    s = GuardSession(intents_path=str(p))
+    assert s.audit_path == str(tmp_path / "intents.audit.jsonl")
+    again = GuardSession(intents_path=str(p))                                      # 서버 재시작
+    events = [(e["event"], e.get("request_id")) for e in again.audit.entries]
+    assert events.count(("resumed", "req-gone")) == 1
+
+    q = tmp_path / "other.json"
+    DurableIntentLog(q).record("req-x", "delete", "vol-also-gone")
+
+    def broken(self, *a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(FileAuditLog, "append", broken)
+    with pytest.raises(OSError):
+        GuardSession(intents_path=str(q))
+    assert [e["phase"] for e in DurableIntentLog(q).to_list()] == ["intent"]

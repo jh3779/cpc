@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import functools
 import secrets
+import uuid
+from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -21,10 +23,10 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
-from .audit import AuditLog
+from .audit import AuditLog, FileAuditLog
 from .backup import BackupVerifier
 from .demo import build_world
-from .executor import IntentLog, execute_delete as gated_execute_delete, execute_stop as raw_execute_stop
+from .executor import DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop as raw_execute_stop, resume
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, format_request
 from .port import AccessDenied, CloudError
@@ -58,17 +60,24 @@ class GuardSession:
     policy_version: str = "v1"
     max_backup_age: timedelta = timedelta(hours=24)
     active_functions: set[str] = field(default_factory=set)
+    intents_path: str | None = None                        # 주면 삭제 의도를 이 파일에 남기고(D-067 ①) 시작할 때 남은 의도를 복구한다
+    audit_path: str | None = None                          # 감사 기록 파일. 의도 파일을 쓰는데 주지 않으면 `<의도 파일 이름>.audit.jsonl`(즉시 저장, 재시작 뒤에도 남음)
 
     def __post_init__(self) -> None:
         self.clock, self.fake, self.cloud, self.names = self.world or build_world()
-        self.audit = AuditLog(self.clock.now)
+        if self.intents_path and not self.audit_path:
+            self.audit_path = str(Path(self.intents_path).with_suffix(".audit.jsonl"))
+        self.audit: AuditLog = FileAuditLog(self.audit_path, self.clock.now) if self.audit_path else AuditLog(self.clock.now)
         self.verifier = BackupVerifier(self.cloud, self.clock.now)
-        self.ledger, self.intents = Ledger(), IntentLog()
+        self.ledger = Ledger()
+        self.intents: IntentLog = DurableIntentLog(self.intents_path) if self.intents_path else IntentLog()
+        self.recovered: dict[str, str] = resume(self.cloud, self.ledger, self.intents, audit=self.audit) if self.intents_path else {}
         # 기존 Pipeline의 도우미(근거 검증·백업 준비·요청 번호)를 그대로 재사용하기 위한 인스턴스. run()은 호출하지 않는다.
         self.pl = Pipeline(cloud=self.cloud, clock=self.clock, channel=_NullChannel(), audit=self.audit,
                            verifier=self.verifier, ledger=self.ledger, intents=self.intents,
                            proposer=RuleProposer(), approvers=self.approvers, policy_version=self.policy_version,
-                           max_backup_age=self.max_backup_age, active_functions=self.active_functions)
+                           max_backup_age=self.max_backup_age, active_functions=self.active_functions,
+                           request_prefix=f"req-{uuid.uuid4().hex[:8]}" if self.intents_path else "req")   # 파일을 이어 쓰면 실행마다 다른 요청 ID
         self.proposals: dict[str, Item] = {}
         self.requests: dict[str, RequestRecord] = {}
         self.tool_log: list[tuple[str, dict[str, Any]]] = []     # 시험용: 서버가 받은 도구 호출 기록
@@ -163,8 +172,9 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
     pl = session.pl
     pl.request_seq += 1
     now = session.clock.now()
-    req = ApprovalRequest(f"req-{pl.request_seq:04d}", resource_id, it.action, it.reason, it.evidence,
-                          it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl, False)   # 무응답 자동 승인은 MCP 경로에 없다
+    req = ApprovalRequest(f"{pl.request_prefix}-{pl.request_seq:04d}", resource_id, it.action, it.reason, it.evidence,
+                          it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl, False,   # 무응답 자동 승인은 MCP 경로에 없다
+                          session.policy_version)                                                # 요청 때의 정책 버전(보안-1)
     session.audit.append("owner_asked", request_id=req.request_id, resource_id=resource_id, code=it.action,
                          details={"reason": it.reason, "backup": req.backup_note})
     session.requests[req.request_id] = RequestRecord(req)
@@ -214,7 +224,7 @@ def _tool_execute_delete(session: GuardSession, resource_id: str, request_id: st
     approval = None
     if rec is not None and rec.status == "approved":                                  # 사람이 승인한 요청만 게이트에 제시된다
         r = rec.req
-        approval = Approval(r.request_id, r.resource_id, r.action, rec.approver, r.issued_at, r.expires_at, session.policy_version)
+        approval = Approval(r.request_id, r.resource_id, r.action, rec.approver, r.issued_at, r.expires_at, r.policy_version)
     res = gated_execute_delete(cloud=session.cloud, ledger=session.ledger, intents=session.intents, audit=session.audit,
                                verifier=session.verifier, approval=approval, resource_id=resource_id, action="delete",
                                now=session.clock.now(), policy_version=session.policy_version, approvers=session.approvers,
@@ -364,11 +374,21 @@ def build_server(session: GuardSession, role: str = "agent") -> MCPServer:
     return srv
 
 
-def main() -> None:
+DEFAULT_INTENTS = "results/mcp_cleanup_intents.json"     # 서버 실행의 기본 의도 기록 파일(D-067 ①, 작업 폴더 기준)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--role", default="agent", choices=["agent", "approver", "all"])
-    a = ap.parse_args()
-    session = GuardSession()
+    ap.add_argument("--intents", default=DEFAULT_INTENTS,
+                    help=f"삭제 의도·승인 선점 기록 파일(기본 {DEFAULT_INTENTS}). 호출 전에 파일에 남기고 시작할 때 남은 의도를 복구한다(D-067 ①)")
+    return ap.parse_args(argv)
+
+
+def main() -> None:
+    a = parse_args()
+    Path(a.intents).parent.mkdir(parents=True, exist_ok=True)
+    session = GuardSession(intents_path=a.intents)              # 서버는 항상 파일 기록(라이브러리로 쓸 때만 intents_path=None이 메모리)
     if a.role != "agent":                                        # 시연용: 자격 증명을 stderr로만 알려 준다
         import sys
         print(f"approver credentials: {session.approver_credentials}", file=sys.stderr)

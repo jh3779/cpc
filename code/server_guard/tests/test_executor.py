@@ -78,14 +78,19 @@ def test_lost_response_on_delete_is_confirmed_by_rereading_state():
     assert r.status == "EXECUTED" and len(delete_events(w, iid)) == 1
 
 
-def test_failure_before_apply_is_unknown_not_success_then_resume_requires_regate_then_runs_once():
+def test_failure_before_apply_is_unknown_not_success_then_resume_closes_the_claim_and_a_new_approval_runs_once():
+    """결과를 모르는 채 선점이 남으면(D-067 ①·D-071 ⓒ) 그 승인은 끝이다 — 복구가 대상이 남아 있음을 확인하고 선점을 닫으며,
+    같은 승인은 다시 쓸 수 없고 **새 승인**으로 게이트를 처음부터 통과해야 한다. (12-01 전에는 같은 승인으로 재실행했다.)"""
     w, iid = good_world()
     ap = w.approval(iid)
     w.cloud.inject("delete", "fail_before")
     r = run_delete(w, ap, iid)
     assert r.status == "UNKNOWN" and ap.request_id not in w.ledger.spent
-    assert resume(w.cloud, w.ledger, w.intents) == {ap.request_id: "REGATE_REQUIRED"}
-    assert run_delete(w, ap, iid).status == "EXECUTED"
+    again = run_delete(w, ap, iid)                                       # 복구 전 같은 승인: 선점이 남아 있어 거부
+    assert (again.status, again.decision.code) == ("DENIED", "approval_reused")
+    assert resume(w.cloud, w.ledger, w.intents) == {ap.request_id: "NEW_APPROVAL_REQUIRED"}
+    assert run_delete(w, ap, iid).decision.code == "approval_reused"     # 복구 뒤에도 같은 승인은 끝
+    assert run_delete(w, w.approval(iid, request_id="req-new"), iid).status == "EXECUTED"
     assert len(delete_events(w, iid)) == 1
 
 

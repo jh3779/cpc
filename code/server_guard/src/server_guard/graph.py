@@ -125,13 +125,14 @@ def item_from_dict(d: dict[str, Any]) -> Item:
 def req_to_dict(r: ApprovalRequest) -> dict[str, Any]:
     return {"request_id": r.request_id, "resource_id": r.resource_id, "action": r.action, "reason": r.reason,
             "evidence": [list(e) for e in r.evidence], "reversible": r.reversible, "backup_note": r.backup_note,
-            "issued_at": r.issued_at.isoformat(), "expires_at": r.expires_at.isoformat(), "opt_in_stop": r.opt_in_stop}
+            "issued_at": r.issued_at.isoformat(), "expires_at": r.expires_at.isoformat(), "opt_in_stop": r.opt_in_stop,
+            "policy_version": r.policy_version}
 
 
 def req_from_dict(d: dict[str, Any]) -> ApprovalRequest:
     return ApprovalRequest(d["request_id"], d["resource_id"], d["action"], d["reason"], tuple((p, v) for p, v in d["evidence"]),
                            d["reversible"], d["backup_note"], datetime.fromisoformat(d["issued_at"]),
-                           datetime.fromisoformat(d["expires_at"]), d["opt_in_stop"])
+                           datetime.fromisoformat(d["expires_at"]), d["opt_in_stop"], d.get("policy_version", ""))   # 옛 기록(버전 없음)은 빈 값 → 게이트가 거부
 
 
 # ---------------------------------------------------------------- 그래프
@@ -196,7 +197,7 @@ def _ask_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     vols = pl._volumes_of(it.resource_id, it.kind)
     req = ApprovalRequest(f"req-{pl.request_seq:04d}", it.resource_id, it.action, it.reason, it.evidence,
                           it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl,
-                          it.action == "stop" and pl.auto_stop_on_timeout)
+                          it.action == "stop" and pl.auto_stop_on_timeout, pl.policy_version)
     pl.audit.append("owner_asked", request_id=req.request_id, resource_id=it.resource_id, code=it.action,
                     details={"reason": it.reason, "backup": req.backup_note})
     pl.channel.ask(req)
@@ -241,7 +242,7 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
         cur["result"] = asdict(pl._rec(it, "EXECUTED" if out == "EXECUTED" else out, out))
     else:
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
-                            req.issued_at, req.expires_at, pl.policy_version)
+                            req.issued_at, req.expires_at, req.policy_version)          # 요청 때의 정책 버전(보안-1)
         res = execute_delete(cloud=pl.cloud, ledger=pl.ledger, intents=pl.intents, audit=pl.audit, verifier=pl.verifier,
                              approval=approval, resource_id=it.resource_id, action="delete", now=rt.clock.now(),
                              policy_version=pl.policy_version, approvers=pl.approvers, max_backup_age=pl.max_backup_age)
@@ -314,8 +315,7 @@ def build_graph(rt: GuardRuntime, checkpointer: Any):
 
     def finish(state: GState) -> dict[str, Any]:
         pl = hydrate(rt, state["agent"])
-        for rid, out in resume(pl.cloud, pl.ledger, pl.intents).items():                           # 재시작·응답 유실 뒤 확정
-            pl.audit.append("resumed", request_id=rid, code=out)
+        resume(pl.cloud, pl.ledger, pl.intents, audit=pl.audit)                                    # 재시작·응답 유실 뒤 확정(감사 기록 먼저)
         return {"agent": dehydrate(pl)}
 
     g = StateGraph(GState)
