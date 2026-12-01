@@ -7,6 +7,7 @@ from typing import Any, Iterable
 
 from .clock import SimClock
 from .model import (
+    ACCESS_EVENTS,
     DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, Resource, ResourceSpec, RestoreCheck, Role,
     SecurityGroup, Snapshot, Volume,
 )
@@ -210,7 +211,12 @@ class FakeCloud:
         out = copy.deepcopy(res)
         if isinstance(out, Instance):
             out.activity_observed = (out.created_at, self.clock.now())
+            out.activity_observable = True                       # L0는 모든 활동을 `touch`·이벤트로 정확히 안다
         return out
+
+    def access_events(self, resource_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 서버에 대한 접속 이벤트(Session Manager 등, `ACCESS_EVENTS`). 시험이 `_event`로 넣는다."""
+        return [e for e in self._events if e.name in ACCESS_EVENTS and e.resource_id == resource_id and e.time >= since]
 
     def lookup_events(
         self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None

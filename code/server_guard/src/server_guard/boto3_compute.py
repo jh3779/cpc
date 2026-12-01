@@ -2,14 +2,15 @@
 `Boto3Cloud`의 믹스인이다(`self.ec2` 등 클라이언트와 `self._tags`는 `Boto3Cloud`가 준다). `boto3_cloud`를 가져오지 않는다."""
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .boto3_common import _DENIED
-from .model import Instance, RestoreCheck, Snapshot, Volume
+from .model import ACCESS_EVENTS, Event, Instance, RestoreCheck, Snapshot, Volume
 from .port import AccessDenied, CloudUnavailable, NotFound, NotSupported
 
 
@@ -101,12 +102,60 @@ class _ComputeMixin:
                                  | {g["GroupId"] for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])})
                     sg_names = sorted({g.get("GroupName", "") for g in i.get("SecurityGroups", [])} | {g.get("GroupName", "") for n in i.get("NetworkInterfaces", []) for g in n.get("Groups", [])} - {""})
                     prof_arn = (i.get("IamInstanceProfile") or {}).get("Arn", "")
+                    key_name = i.get("KeyName") or None
                     out.append(Instance(id=i["InstanceId"], tags=self._tags(i.get("Tags")),
                                         created_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last, activity_observed=observed,
                                         instance_type=i.get("InstanceType", ""), public_ip="PublicIpAddress" in i,
                                         image_id=i.get("ImageId", ""), security_group_ids=sgs,
                                         imds=i.get("MetadataOptions", {}).get("HttpTokens"),         # 응답에 없으면 None(알 수 없음)
-                                        instance_profile=prof_arn.rsplit("/", 1)[-1] if prof_arn else None, security_group_names=sg_names))
+                                        instance_profile=prof_arn.rsplit("/", 1)[-1] if prof_arn else None, security_group_names=sg_names,
+                                        key_name=key_name))
+        ingress = self._sg_ingress({g for inst in out for g in inst.security_group_ids})
+        for inst in out:
+            if inst.key_name:
+                inst.activity_observable = False                  # 키 페어 SSH는 기록되지 않는다
+            elif ingress is None or any(g not in ingress for g in inst.security_group_ids):
+                inst.activity_observable = None                   # 보안 그룹을 읽지 못했다 — 알 수 없음
+            else:
+                inst.activity_observable = not any(ingress[g] for g in inst.security_group_ids)
+        return out
+
+    def _sg_ingress(self, sg_ids: set[str]) -> dict[str, bool] | None:
+        """보안 그룹 ID → 인바운드 규칙이 하나라도 있는가. 조회가 거부·실패하면 None(정리용 정책 v03에는 `ec2:DescribeSecurityGroups`가 없다 ⬜)."""
+        if not sg_ids:
+            return {}
+        try:
+            out: dict[str, bool] = {}
+            for page in self.ec2.get_paginator("describe_security_groups").paginate(GroupIds=sorted(sg_ids)):
+                for g in page["SecurityGroups"]:
+                    out[g["GroupId"]] = bool(g.get("IpPermissions"))
+            return out
+        except (ClientError, BotoCoreError):
+            return None
+
+    def access_events(self, resource_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 서버에 대한 접속 이벤트(CloudTrail: Session Manager·EC2 Instance Connect·직렬 콘솔). 조회가 거부되면 AccessDenied,
+        그 밖의 실패는 CloudUnavailable — 부르는 쪽(중지 직전 재확인)은 둘 다 「모름」으로 보류한다. CloudTrail은 보통 몇 분 늦게 보인다 ⬜."""
+        out: list[Event] = []
+        try:
+            for name, field in ACCESS_EVENTS.items():
+                token: str | None = None
+                while True:
+                    kw: dict[str, Any] = {"LookupAttributes": [{"AttributeKey": "EventName", "AttributeValue": name}],
+                                          "StartTime": since, "EndTime": datetime.now(timezone.utc)}
+                    if token:
+                        kw["NextToken"] = token
+                    r = self.ct.lookup_events(**kw)
+                    for e in r.get("Events", []):
+                        body = json.loads(e.get("CloudTrailEvent") or "{}")
+                        if (body.get("requestParameters") or {}).get(field) == resource_id:
+                            out.append(Event(e["EventTime"], name, resource_id, e.get("Username", "")))
+                    token = r.get("NextToken")
+                    if not token:
+                        break
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
         return out
 
     def _volumes(self, ids: list[str] | None = None) -> list[Volume]:

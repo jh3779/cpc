@@ -64,6 +64,38 @@ def put_cpu_every_5min(b, iid, minutes_ago_range, value_at):
             "Timestamp": now - timedelta(minutes=m), "Value": value_at(m)}])
 
 
+def quiet_instance(b, key=False, ingress=False):
+    """키 페어·인바운드 규칙이 없는(접속이 CloudTrail에 남는 경로뿐인) 서버. `key`·`ingress`로 기록되지 않는 경로를 연다."""
+    import uuid
+    sg = b.ec2.create_security_group(GroupName=f"quiet-{uuid.uuid4().hex[:8]}", Description="no ingress")["GroupId"]
+    if ingress:
+        b.ec2.authorize_security_group_ingress(GroupId=sg, IpPermissions=[{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                                                                          "IpRanges": [{"CidrIp": "10.0.0.0/8"}]}])
+    kw = {}
+    if key:
+        b.ec2.create_key_pair(KeyName="k-" + sg)
+        kw["KeyName"] = "k-" + sg
+    ami = b.ec2.describe_images()["Images"][0]["ImageId"]
+    r = b.ec2.run_instances(ImageId=ami, MinCount=1, MaxCount=1, SecurityGroupIds=[sg],
+                            TagSpecifications=b._spec("instance", {"env": "test"}), **kw)
+    return r["Instances"][0]["InstanceId"]
+
+
+def cloudtrail(monkeypatch, b, events=()):
+    """moto는 CloudTrail `lookup_events`를 구현하지 않는다 — 실제 응답 모양(`CloudTrailEvent` JSON 문자열)으로 흉내 낸다."""
+    import json
+    calls = []
+
+    def lookup_events(**kw):
+        calls.append(kw)
+        name = kw["LookupAttributes"][0]["AttributeValue"]
+        return {"Events": [{"EventName": n, "EventTime": t, "Username": "alice",
+                            "CloudTrailEvent": json.dumps({"requestParameters": params})}
+                           for n, t, params in events if n == name and t >= kw["StartTime"]]}
+    monkeypatch.setattr(b.cloud.ct, "lookup_events", lookup_events)
+    return calls
+
+
 def stop_check(b, iid, monkeypatch, issued_ago):
     """실제 어댑터(`Boto3Cloud.get`)로 중지 직전 재확인을 돈다. moto의 서버는 방금 시작됐으므로 시작 시각만 이틀 전으로 돌린다."""
     from server_guard.executor import stop_denial
@@ -75,7 +107,8 @@ def stop_check(b, iid, monkeypatch, issued_ago):
 
 
 def test_a_short_burst_right_after_approval_blocks_the_stop_even_when_the_hourly_average_stays_low(moto, monkeypatch):
-    iid = moto.instance({"env": "test"})
+    iid = quiet_instance(moto)
+    cloudtrail(monkeypatch, moto)
     put_cpu_every_5min(moto, iid, range(1, 180, 5), lambda m: 30.0 if m == 31 else 1.0)     # 승인(40분 전) 뒤 31분 전에 한 번 30%
     hourly = moto.cloud.cw.get_metric_statistics(
         Namespace="AWS/EC2", MetricName="CPUUtilization", Dimensions=[{"Name": "InstanceId", "Value": iid}],
@@ -85,18 +118,75 @@ def test_a_short_burst_right_after_approval_blocks_the_stop_even_when_the_hourly
 
 
 def test_a_stop_is_held_while_the_metrics_since_approval_have_not_arrived(moto, monkeypatch):
-    iid = moto.instance({"env": "test"})
+    iid = quiet_instance(moto)
+    cloudtrail(monkeypatch, moto)
     put_cpu_every_5min(moto, iid, range(60, 240, 5), lambda m: 1.0)                          # 지표가 1시간 전까지만 들어왔다
     assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unknown"
 
 
-def test_a_stop_proceeds_when_the_metrics_cover_the_time_since_approval_and_show_no_use(moto, monkeypatch):
-    iid = moto.instance({"env": "test"})
+def test_a_stop_proceeds_only_for_a_server_whose_every_access_path_is_observed_and_unused(moto, monkeypatch):
+    iid = quiet_instance(moto)
+    calls = cloudtrail(monkeypatch, moto)
+    put_cpu_every_5min(moto, iid, range(1, 240, 5), lambda m: 1.0)
+    assert moto.cloud.get(iid).activity_observable is True
+    assert stop_check(moto, iid, monkeypatch, issued_ago=40) is None
+    assert {c["LookupAttributes"][0]["AttributeValue"] for c in calls} == {"StartSession", "SendSSHPublicKey", "SendSerialConsoleSSHPublicKey"}
+
+
+def test_a_gap_in_the_metrics_since_approval_holds_the_stop(moto, monkeypatch):
+    iid = quiet_instance(moto)
+    cloudtrail(monkeypatch, moto)
+    put_cpu_every_5min(moto, iid, [m for m in range(1, 240, 5) if not 20 <= m <= 35], lambda m: 1.0)   # 승인 뒤 구간에 빈틈
+    assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unknown"
+
+
+# ---- CPU는 「안 썼다」를 증명하지 못한다(#162 자동 리뷰 3차) — 접속 직접 신호와 기록되지 않는 접속 경로 ----
+
+@pytest.mark.parametrize("event, field", [("StartSession", "target"), ("SendSSHPublicKey", "instanceId")])
+def test_a_low_cpu_session_after_approval_blocks_the_stop(moto, monkeypatch, event, field):
+    """CPU가 계속 1%여도(편집 위주 SSH 등) 승인 뒤 Session Manager·EC2 Instance Connect 접속 기록이 있으면 중지하지 않는다."""
+    iid = quiet_instance(moto)
+    other = quiet_instance(moto)
+    now = datetime.now(timezone.utc)
+    cloudtrail(monkeypatch, moto, [(event, now - timedelta(minutes=20), {field: iid}),
+                                   (event, now - timedelta(minutes=20), {field: other})])
+    put_cpu_every_5min(moto, iid, range(1, 240, 5), lambda m: 1.0)
+    assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_after_approval"
+
+
+@pytest.mark.parametrize("ago, target", [(50, "self"), (20, "other")])
+def test_a_session_before_approval_or_on_another_server_does_not_count(moto, monkeypatch, ago, target):
+    iid = quiet_instance(moto)
+    other = quiet_instance(moto)
+    cloudtrail(monkeypatch, moto, [("StartSession", datetime.now(timezone.utc) - timedelta(minutes=ago),
+                                    {"target": iid if target == "self" else other})])
     put_cpu_every_5min(moto, iid, range(1, 240, 5), lambda m: 1.0)
     assert stop_check(moto, iid, monkeypatch, issued_ago=40) is None
 
 
-def test_a_gap_in_the_metrics_since_approval_holds_the_stop(moto, monkeypatch):
-    iid = moto.instance({"env": "test"})
-    put_cpu_every_5min(moto, iid, [m for m in range(1, 240, 5) if not 20 <= m <= 35], lambda m: 1.0)   # 승인 뒤 구간에 빈틈
+@pytest.mark.parametrize("key, ingress", [(True, False), (False, True)])
+def test_a_server_with_an_unrecorded_access_path_is_not_stopped_on_cpu_alone(moto, monkeypatch, key, ingress):
+    """키 페어 SSH·인바운드 트래픽은 CloudTrail에 남지 않는다 — 그런 경로가 열린 서버는 CPU가 낮아도 「활동 없음」을 확정하지 않는다."""
+    iid = quiet_instance(moto, key=key, ingress=ingress)
+    cloudtrail(monkeypatch, moto)
+    put_cpu_every_5min(moto, iid, range(1, 240, 5), lambda m: 1.0)
+    assert moto.cloud.get(iid).activity_observable is False
+    assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unobservable"
+
+
+def test_unreadable_security_groups_or_cloudtrail_hold_the_stop(moto, monkeypatch):
+    """정리용 정책 v03에는 `ec2:DescribeSecurityGroups`가 없다 — 읽지 못하면 관측 가능 여부를 모르는 것으로 보고 보류한다."""
+    iid = quiet_instance(moto)
+    put_cpu_every_5min(moto, iid, range(1, 240, 5), lambda m: 1.0)
+
+    def deny(*a, **kw):
+        raise ClientError({"Error": {"Code": "UnauthorizedOperation", "Message": "x"}}, "DescribeSecurityGroups")
+    cloudtrail(monkeypatch, moto)
+    real_paginator = moto.cloud.ec2.get_paginator
+    monkeypatch.setattr(moto.cloud.ec2, "get_paginator",
+                        lambda op: type("P", (), {"paginate": staticmethod(deny)})() if op == "describe_security_groups" else real_paginator(op))
+    assert moto.cloud.get(iid).activity_observable is None
+    assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unobservable"
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: deny())
+    monkeypatch.setattr(moto.cloud.ec2, "get_paginator", real_paginator)
     assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unknown"

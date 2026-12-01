@@ -164,6 +164,9 @@ def test_stop_denial_requires_the_activity_signal_to_cover_the_time_since_approv
         def get(self, rid, kind=None):
             return self.res
 
+        def access_events(self, rid, since):
+            return []
+
     def check(res):
         return stop_denial(_One(res), resource_id=iid, approver="owner", approvers=frozenset({"owner"}), req_resource_id=iid,
                            req_action="stop", issued_at=now - timedelta(minutes=40), expires_at=now + timedelta(hours=1), now=now)
@@ -173,3 +176,50 @@ def test_stop_denial_requires_the_activity_signal_to_cover_the_time_since_approv
     assert check(replace(inst, activity_observed=(now - timedelta(minutes=30), now))) == "activity_unknown"   # 승인 뒤부터만 관측
     assert check(replace(inst, activity_observed=(now - timedelta(hours=3), now - timedelta(minutes=16)))) == "activity_unknown"
     assert check(replace(inst, activity_observed=(now - timedelta(hours=3), now - timedelta(minutes=14)))) is None
+
+
+def test_a_session_after_approval_blocks_the_stop_even_without_cpu_activity():
+    """승인 뒤 Session Manager 접속 기록이 있으면 CPU 신호와 상관없이 중지하지 않는다(#162 자동 리뷰 3차)."""
+    clock, fake, cloud = _world()
+    idle = fake.add_instance(tags={"env": "test"}, age=timedelta(days=4), last_activity_ago=timedelta(days=3))
+    script = {idle: (5, "approve", "owner")}
+    chan = _Mutating(clock, script, fake, lambda f, rid: (clock.advance(timedelta(minutes=1)), f._event("StartSession", rid, "alice")))
+    res, _ = _run(clock, fake, cloud, [_stop(idle, "rule")], script, channel=chan)
+    assert res[idle] == ("DENIED", "activity_after_approval") and fake.get(idle).state == "running"
+
+
+def test_stop_denial_holds_when_access_or_observability_is_unknown():
+    from dataclasses import replace
+
+    from server_guard.port import CloudUnavailable
+
+    clock, fake, cloud = _world()
+    iid = fake.add_instance(tags={"env": "test"}, age=timedelta(days=4), last_activity_ago=timedelta(days=3))
+    now = clock.now()
+    inst = fake.get(iid)
+
+    class _One:
+        def __init__(self, res, events=None, fail=False):
+            self.res, self.events, self.fail = res, events or [], fail
+
+        def get(self, rid, kind=None):
+            return self.res
+
+        def access_events(self, rid, since):
+            if self.fail:
+                raise CloudUnavailable("ThrottlingException")
+            return self.events
+
+    def check(c):
+        return stop_denial(c, resource_id=iid, approver="owner", approvers=frozenset({"owner"}), req_resource_id=iid,
+                           req_action="stop", issued_at=now - timedelta(minutes=40), expires_at=now + timedelta(hours=1), now=now)
+
+    assert check(_One(inst)) is None
+    assert check(_One(inst, fail=True)) == "activity_unknown"
+    assert check(_One(replace(inst, activity_observable=False))) == "activity_unobservable"
+    assert check(_One(replace(inst, activity_observable=None))) == "activity_unobservable"
+
+    class _NoAccessEvents:
+        def get(self, rid, kind=None):
+            return inst
+    assert check(_NoAccessEvents()) == "activity_unknown"                   # 접속 기록을 볼 수 없는 어댑터

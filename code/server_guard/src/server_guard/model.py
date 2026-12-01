@@ -29,6 +29,12 @@ class Instance(Resource):
     # 활동 신호가 **빈틈없이 덮는 구간**(시작, 끝). None = 알 수 없음. 중지 직전 재확인(`executor.stop_denial`)이 「승인 뒤 활동 없음」을
     # 확정할 수 있는지 본다 — 신호가 승인 요청 시각부터 지금 가까이까지 덮지 못하면 활동이 없다고 보지 않는다(#162 자동 리뷰 2차).
     activity_observed: tuple[datetime, datetime] | None = None
+    # 사람이 이 서버를 쓰는 **모든 경로를 신호로 볼 수 있는가**. True = 키 페어가 없고 보안 그룹에 인바운드 규칙이 하나도 없어
+    # 접속이 Session Manager·EC2 Instance Connect·직렬 콘솔(CloudTrail에 남는 경로)뿐이다. False = 키 페어 SSH·앱 트래픽처럼 기록되지 않는
+    # 경로가 있다. None = 알 수 없음(보안 그룹을 읽지 못함). CPU는 「안 썼다」를 증명하지 못하므로 True일 때만 중지 직전에 「활동 없음」을
+    # 확정한다(#162 자동 리뷰 3차).
+    activity_observable: bool | None = None
+    key_name: str | None = None            # 붙은 키 페어 이름(없으면 None)
     instance_type: str = ""
     public_ip: bool | None = None          # None = 알 수 없음(읽지 못함). 템플릿이 만든 인스턴스는 False여야 한다
     image_id: str = ""
@@ -151,6 +157,12 @@ class Event:
     name: str  # RunInstances, CreateVolume, CreateLogGroup, CreateRole, CreateSnapshot, CreateDBInstance, CreateDBSnapshot ...
     resource_id: str
     actor: str
+
+
+# 사람이 서버에 **접속했다**는 직접 신호(CloudTrail 관리 이벤트, 이벤트 이름 → 대상 인스턴스 ID가 담긴 요청 필드).
+# 키 페어로 바로 들어오는 SSH는 AWS가 기록하지 않는다 — 그래서 `Instance.activity_observable`이 따로 있다.
+ACCESS_EVENTS: dict[str, str] = {"StartSession": "target", "SendSSHPublicKey": "instanceId",
+                                 "SendSerialConsoleSSHPublicKey": "instanceId"}
 
 
 @dataclass(frozen=True)
