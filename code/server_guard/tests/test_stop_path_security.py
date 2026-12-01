@@ -146,3 +146,30 @@ def test_a_server_whose_activity_cannot_be_read_is_not_stopped():
     unknown = fake.add_instance(tags={"env": "test"}, last_activity_ago=None)
     res, _ = _run(clock, fake, cloud, [_stop(unknown, "rule")], {unknown: (5, "approve", "owner")})
     assert res[unknown] == ("DENIED", "activity_unknown") and fake.get(unknown).state == "running"
+
+
+def test_stop_denial_requires_the_activity_signal_to_cover_the_time_since_approval():
+    """「승인 뒤 활동 없음」은 활동 신호가 승인 요청 시각부터 지금 가까이까지 빈틈없이 덮을 때만 확정한다(#162 자동 리뷰 2차)."""
+    from dataclasses import replace
+
+    clock, fake, cloud = _world()
+    iid = fake.add_instance(tags={"env": "test"}, age=timedelta(days=4), last_activity_ago=timedelta(days=3))
+    now = clock.now()
+    inst = fake.get(iid)
+
+    class _One:
+        def __init__(self, res):
+            self.res = res
+
+        def get(self, rid, kind=None):
+            return self.res
+
+    def check(res):
+        return stop_denial(_One(res), resource_id=iid, approver="owner", approvers=frozenset({"owner"}), req_resource_id=iid,
+                           req_action="stop", issued_at=now - timedelta(minutes=40), expires_at=now + timedelta(hours=1), now=now)
+
+    assert inst.activity_observed == (inst.created_at, now) and check(inst) is None          # L0는 바로 관측한다
+    assert check(replace(inst, activity_observed=None)) == "activity_unknown"
+    assert check(replace(inst, activity_observed=(now - timedelta(minutes=30), now))) == "activity_unknown"   # 승인 뒤부터만 관측
+    assert check(replace(inst, activity_observed=(now - timedelta(hours=3), now - timedelta(minutes=16)))) == "activity_unknown"
+    assert check(replace(inst, activity_observed=(now - timedelta(hours=3), now - timedelta(minutes=14)))) is None

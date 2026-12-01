@@ -26,6 +26,9 @@ class Instance(Resource):
     state: str = "running"
     volume_ids: list[str] = field(default_factory=list)
     last_activity_at: datetime | None = None
+    # 활동 신호가 **빈틈없이 덮는 구간**(시작, 끝). None = 알 수 없음. 중지 직전 재확인(`executor.stop_denial`)이 「승인 뒤 활동 없음」을
+    # 확정할 수 있는지 본다 — 신호가 승인 요청 시각부터 지금 가까이까지 덮지 못하면 활동이 없다고 보지 않는다(#162 자동 리뷰 2차).
+    activity_observed: tuple[datetime, datetime] | None = None
     instance_type: str = ""
     public_ip: bool | None = None          # None = 알 수 없음(읽지 못함). 템플릿이 만든 인스턴스는 False여야 한다
     image_id: str = ""

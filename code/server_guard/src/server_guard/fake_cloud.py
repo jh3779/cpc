@@ -198,12 +198,19 @@ class FakeCloud:
     # ---- CloudPort ----
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
         wanted = set(kinds) if kinds is not None else None
-        return [copy.deepcopy(r) for r in self._resources.values()
+        return [self._view(r) for r in self._resources.values()
                 if (wanted is None and r.kind not in _ACCESS_KINDS) or (wanted is not None and r.kind in wanted)]
 
     def get(self, resource_id: str, kind: str | None = None) -> Resource:
         """`kind`는 L1(Boto3Cloud)에서만 쓰는 조회 범위 힌트다 — L0는 ID 하나짜리 dict라 종류가 겹칠 수 없어 그냥 받고 무시한다."""
-        return copy.deepcopy(self._must(resource_id))
+        return self._view(self._must(resource_id))
+
+    def _view(self, res: Resource) -> Resource:
+        """돌려줄 사본. L0는 활동을 바로 관측하므로(`touch`가 즉시 반영) 서버의 활동 신호 관측 구간은 (생성 시각, 지금)이다."""
+        out = copy.deepcopy(res)
+        if isinstance(out, Instance):
+            out.activity_observed = (out.created_at, self.clock.now())
+        return out
 
     def lookup_events(
         self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None
