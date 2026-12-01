@@ -9,10 +9,15 @@ import type { GateVerdict } from '../../types/deploy'
 
 export class DeployActionError extends Error {}
 
+const IAM_ROLE_ARN_PATTERN = /^arn:aws:iam::\d{12}:role\/.+/
+
 export async function connectAwsRole(planId: string, arn: string): Promise<{ connected: true }> {
   const trimmed = arn.trim()
   if (!trimmed) {
     throw new DeployActionError('ARN을 입력해 주세요.')
+  }
+  if (!IAM_ROLE_ARN_PATTERN.test(trimmed)) {
+    throw new DeployActionError('올바른 IAM 역할 ARN 형식이 아니에요.')
   }
   try {
     await apiConnectAwsRole(planId, trimmed)
