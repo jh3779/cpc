@@ -114,7 +114,7 @@ class _AccessMixin:
         tags = self._tags(p.get("Tags"))                          # `GetInstanceProfile` 응답에 태그가 들어 있다(별도 `ListInstanceProfileTags` 권한·호출이 필요 없다)
         roles = [x["RoleName"] for x in p.get("Roles", [])]
         return InstanceProfile(id=name, tags=tags, created_at=p["CreateDate"], created_by=tags.get("created-by", "human"),
-                               role=roles[0] if len(roles) == 1 else None)
+                               role=roles[0] if len(roles) == 1 else ("" if not roles else None))   # 빈 프로파일과 알 수 없음을 구분한다
 
     def _instance_profiles(self) -> list[InstanceProfile]:
         return [self._profile_detail(p["InstanceProfileName"])

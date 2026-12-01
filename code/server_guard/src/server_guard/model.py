@@ -124,7 +124,7 @@ class SecurityGroup(Resource):
 
 @dataclass
 class InstanceProfile(Resource):
-    role: str | None = None                               # 프로파일에 들어 있는 역할 이름(정확히 하나여야 한다). None = 비어 있음·알 수 없음
+    role: str | None = None                               # 프로파일에 들어 있는 역할 이름(최대 하나). "" = 빈 프로파일, None = 알 수 없음(게이트는 보류)
 
     def __post_init__(self) -> None:
         self.kind = "instance_profile"
