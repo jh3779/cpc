@@ -44,15 +44,23 @@ export function mapApiToDeployOverview(analyzed: AnalyzeResponse, prepared: Prep
   }
 }
 
-export function mapApiToApprovalRequest(prepared: PrepareResponse): ApprovalRequestData {
+// inherited가 있으면(설계 화면에서 이어받은 plan_id·지문) 승인 대상을 그 값으로 못박는다 —
+// 이 컨테이너가 화면에 보여줄 자원·게이트 판정을 얻으려고 다시 분석·설계를 돌리더라도, 실제로
+// "승인"하는 대상은 사용자가 설계 화면에서 검토한 그 계획이어야 한다(다른 계획이 아님).
+export function mapApiToApprovalRequest(
+  prepared: PrepareResponse,
+  inherited?: { planId: string; digest: string },
+): ApprovalRequestData {
   const verdict: GateVerdict = (prepared.gate_verdict && VERDICT_MAP[prepared.gate_verdict]) || 'hold'
+  const planId = inherited?.planId ?? prepared.plan_id ?? '(아직 없음 · 게이트가 거부함)'
+  const digest = inherited?.digest ?? prepared.digest ?? ''
   return {
-    planId: prepared.plan_id ?? '(아직 없음 · 게이트가 거부함)',
-    digest: prepared.digest ?? '',
+    planId,
+    digest,
     statusLabel: '승인 대기',
     title: '생성 승인 요청서',
     basisLabel: '서버가 방금 만든 설계서',
-    confirmationCode: prepared.digest?.slice(0, 8) ?? '—',
+    confirmationCode: digest.slice(0, 8) || '—',
     expiresAtLabel: '서버 응답 기준 · 응답이 없으면 아무것도 만들지 않아요',
     resourceRows: (prepared.specs ?? []).map(resourceRow),
     fee: {
