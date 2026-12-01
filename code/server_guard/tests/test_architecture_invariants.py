@@ -35,6 +35,18 @@ ALLOWED_PRIVATE_IMPORTS = {
 }
 
 
+# 한 모듈을 **크기 때문에 나눈** 형제 모듈은 서로의 비공개 이름을 공유해도 된다(같은 모듈의 부분이다). 가족 밖으로 새는 것만 막는다.
+SPLIT_FAMILIES = (
+    {"provision", "provision_recognition", "provision_plan", "provision_intent"},
+    {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db"},
+    {"webapp", "webapp_flow", "webapp_render"},
+)
+
+
+def _same_family(a: str, b: str) -> bool:
+    return any(a in f and b in f for f in SPLIT_FAMILIES)
+
+
 def _imports() -> list[tuple[str, str, str, int]]:
     """(가져오는 모듈, 가져다 쓰는 모듈, 이름, 줄) — 패키지 안의 상대 import만. 함수 안의 import도 포함."""
     out = []
@@ -81,11 +93,13 @@ def test_the_safety_core_never_imports_experiments_ui_or_real_aws_scripts():
 
 def test_core_and_outside_lists_name_real_modules_only():
     assert (CORE | OUTSIDE) <= set(MODULES), sorted((CORE | OUTSIDE) - set(MODULES))     # 모듈 이름이 바뀌면 이 목록도 함께 고친다
+    assert set().union(*SPLIT_FAMILIES) <= set(MODULES), sorted(set().union(*SPLIT_FAMILIES) - set(MODULES))
     assert not (CORE & OUTSIDE)
 
 
 def test_no_module_uses_another_modules_private_names_except_the_documented_ones():
-    used = {(s, d, n) for s, d, n, _ in _imports() if n.startswith("_") and not n.startswith("__") and s != d}
+    used = {(s, d, n) for s, d, n, _ in _imports()
+            if n.startswith("_") and not n.startswith("__") and s != d and not _same_family(s, d)}
     assert used - ALLOWED_PRIVATE_IMPORTS == set(), sorted(used - ALLOWED_PRIVATE_IMPORTS)
     assert ALLOWED_PRIVATE_IMPORTS <= used, "예외 목록에 더 이상 쓰이지 않는 항목이 있다 — 지운다"
 
