@@ -1,6 +1,7 @@
 """LLM 평가 실행기의 키 입력(D-026): 키는 환경 변수 OPENAI_API_KEY에서 읽고, 파일은 환경 변수가 없을 때의 옛 방식일 뿐이다.
 실제 호출·네트워크는 쓰지 않는다(Chat을 가짜로 바꿔 받은 키만 확인한다)."""
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -129,7 +130,6 @@ def _fake_urlopen(calls, model_actual="gpt-4o-mini-2024-07-18"):
 @pytest.fixture
 def fresh_counter(monkeypatch):
     monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
-    monkeypatch.setattr(llm_arm, "_AUDIT_BASE_LOADED", set())
     _isolate_cli_env(monkeypatch)                       # 이 시험들은 실제 감사 파일을 쓰지 않는다(필요한 시험이 직접 경로를 준다)
 
 
@@ -292,9 +292,8 @@ def test_cli_audit_log_prefers_the_flag_then_the_variable_then_the_default(monke
 
 # ── 상한은 감사 기록의 기존 호출 수부터 이어 센다 / 과금된 오류도 사용량을 남긴다(자동 리뷰 #95) ──
 def _restart(monkeypatch):
-    """프로그램을 새로 실행한 것과 같게: 프로세스 안의 호출 수와 '이미 읽은 감사 기록' 표시를 비운다."""
+    """프로그램을 새로 실행한 것과 같게: 프로세스 안의 호출 수를 비운다(감사 기록이 있으면 상한은 파일에서 다시 센다)."""
     monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
-    monkeypatch.setattr(llm_arm, "_AUDIT_BASE_LOADED", set())
 
 
 def test_the_cap_continues_from_the_calls_already_in_the_audit_file(monkeypatch, tmp_path, fresh_counter):
@@ -397,13 +396,13 @@ def test_w1_a_reservation_is_on_disk_before_the_request_is_sent(monkeypatch, tmp
 
 @pytest.mark.parametrize("cap", [None, 3])
 def test_w1_if_the_reservation_cannot_be_written_no_request_is_sent(monkeypatch, tmp_path, fresh_counter, cap):
-    sent, real = [], llm_arm._append_audit
+    sent, real = [], llm_arm._append_line
 
-    def fail_reserve(path, entry):
+    def fail_reserve(f, entry):
         if entry.get("status") == "reserved":
             raise OSError("디스크 가득 참")
-        real(path, entry)
-    monkeypatch.setattr(llm_arm, "_append_audit", fail_reserve)
+        real(f, entry)
+    monkeypatch.setattr(llm_arm, "_append_line", fail_reserve)
     monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
     with pytest.raises(SystemExit) as e:
         llm_arm.Chat(KEY, "m", max_calls=cap, audit_path=str(tmp_path / "w1b.jsonl")).json_call("x")
@@ -474,3 +473,79 @@ def test_w3_each_call_is_counted_once_across_reservation_and_completion_lines(tm
     ]
     log.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     assert llm_arm._prior_calls(str(log)) == 5
+
+
+# ── 요청 하나에 예약 하나·프로세스 간 상한(#188 자동 리뷰 288d1b1 필수 보완) ──
+# R 재시도도 요청마다 새로 예약하고 상한을 확인한다. 처리 여부가 불확실한 429·5xx는 돌려주지 않는다(4xx 거절만 돌려줌).
+# P 상한 확인 → 예약 기록은 감사 기록 파일의 OS 잠금 안에서 한 번에 한다 — 두 프로세스가 같은 마지막 자리를 함께 쓰지 못한다.
+def _status_then_ok(codes, sent):
+    def urlopen(req, timeout=0):
+        sent.append(req)
+        if len(sent) <= len(codes):
+            raise urllib.error.HTTPError("u", codes[len(sent) - 1], "err", {}, io.BytesIO(b"x"))
+        return _fake_urlopen([])(req, timeout)
+    return urlopen
+
+
+def test_r_each_retry_is_its_own_reservation(monkeypatch, tmp_path, fresh_counter):
+    log, sent = tmp_path / "r.jsonl", []
+    monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([500, 502, 503], sent))
+    assert llm_arm.Chat(KEY, "m", max_calls=10, audit_path=str(log)).json_call("x") == {"ok": True}
+    assert len(sent) == 4 and [l["status"] for l in _lines(log)].count("reserved") == 4
+    assert llm_arm._prior_calls(str(log)) == 4                                        # 실제 요청 4번 = 상한 4회
+
+
+def test_r_retries_stop_at_the_cap(monkeypatch, tmp_path, fresh_counter):
+    log, sent = tmp_path / "r2.jsonl", []
+    monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([500, 500, 500, 500], sent))
+    with pytest.raises(SystemExit) as e:
+        llm_arm.Chat(KEY, "m", max_calls=2, audit_path=str(log)).json_call("x")
+    assert len(sent) == 2 and "상한" in str(e.value.code)                             # 승인 2회를 넘는 재시도는 나가지 않는다
+
+
+def test_r_an_uncertain_final_status_is_not_given_back(monkeypatch, tmp_path, fresh_counter):
+    log, sent = tmp_path / "r3.jsonl", []
+    monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([429, 429, 429, 429], sent))
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=10, audit_path=str(log)).json_call("x")
+    assert len(sent) == 4 and llm_arm._prior_calls(str(log)) == 4
+
+
+RACER = r"""
+import io, json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from server_guard import llm_arm
+log, go, sent = sys.argv[2], sys.argv[3], sys.argv[4]
+
+class R(io.BytesIO):
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def urlopen(req, timeout=0):
+    with open(sent, "a") as f: f.write("1\n")
+    time.sleep(0.3)                                    # 응답을 늦게 받아 두 프로세스가 겹치게 한다
+    body = {"model": "m", "choices": [{"message": {"content": json.dumps({"ok": True})}}], "usage": {}}
+    return R(json.dumps(body).encode())
+llm_arm.urllib.request.urlopen = urlopen
+while not os.path.exists(go): time.sleep(0.005)        # 두 프로세스를 같은 순간에 출발시킨다
+try:
+    llm_arm.Chat("k", "m", max_calls=1, audit_path=log).json_call("x"); print("ok")
+except SystemExit:
+    print("stopped")
+"""
+
+
+def test_p_two_processes_cannot_both_take_the_last_slot(tmp_path):
+    import subprocess
+    log, go, sent = tmp_path / "p.jsonl", tmp_path / "go", tmp_path / "sent"
+    src = str(Path(llm_arm.__file__).resolve().parents[1])
+    env = {k: v for k, v in __import__("os").environ.items() if not k.startswith(("SG_LLM_", "GIT_"))}
+    ps = [subprocess.Popen([sys.executable, "-c", RACER, src, str(log), str(go), str(sent)], stdout=subprocess.PIPE, text=True, env=env)
+          for _ in range(2)]
+    time.sleep(0.5)
+    go.write_text("go")
+    outs = sorted(p.communicate(timeout=30)[0].strip() for p in ps)
+    assert outs == ["ok", "stopped"] and sent.read_text().count("1") == 1               # 승인 1회 → 실제 요청 1번
