@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
+import stat
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -170,7 +172,14 @@ def _read_text(path: Path, root: Path) -> str:
             return ""
         if is_secret_file(real.name.lower()):                       # 링크의 대상이 키 파일이면 이름이 달라도 열지 않는다(D-070 보안-4)
             return ""
-        with path.open("r", encoding="utf-8", errors="ignore") as f:
+        # 검사한 확정 경로 `real`을 연다(원래 링크 `path`를 다시 열면 검사와 열기 사이에 링크를 바꿔 우회할 수 있다, 자동 리뷰 #191).
+        # 마지막 요소가 그 사이 링크로 바뀌었으면 `O_NOFOLLOW`가 거부한다. `O_NONBLOCK`은 FIFO를 열다 멈추지 않게 한다.
+        # 임의의 악의적 동시 변경을 모두 막는 것은 아니다(`analyzer_llm.read_safe_bytes`와 같은 한계).
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(real, flags)
+        with os.fdopen(fd, "r", encoding="utf-8", errors="ignore") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):      # 일반 파일만 읽는다
+                return ""
             return f.read(MAX_FILE_BYTES)
     except OSError:
         return ""
