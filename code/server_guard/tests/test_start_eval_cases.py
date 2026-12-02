@@ -113,8 +113,7 @@ def test_audit_log_accounts_for_1202_calls():
 def test_runner_stops_before_calling_when_cap_is_short(tmp_path):
     from llm_call import open_chat
     audit = tmp_path / "audit.jsonl"
-    audit.write_text('{"status":"ok"}
-' * 20, encoding="utf-8")
+    audit.write_text('{"status":"ok"}\n' * 20, encoding="utf-8")
     args = SimpleNamespace(audit_log=str(audit), max_calls=30, model="gpt-6-sol")
     with pytest.raises(SystemExit, match="호출 전에 중단"):                           # 20 + 15 > 30이면 키를 읽기 전에 멈춘다
         open_chat(args, planned_calls=15)
