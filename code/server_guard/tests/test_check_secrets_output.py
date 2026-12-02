@@ -339,3 +339,32 @@ def test_f_a_failing_name_listing_blocks_instead_of_passing(repo, tmp_path):
     (d / "cat").chmod(0o755)
     r = run_with(repo, {**env(), "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"})
     assert r.returncode == 1 and "통과" not in r.stdout
+
+
+# ── 검색 결과 파일을 열지 못한 1을 「걸린 것 없음」으로 받지 않는다(#187 자동 리뷰 95206d2 필수 보완) ──
+@pytest.mark.parametrize("blocked", ["hit", "lines"])
+def test_f_an_unwritable_search_output_is_not_taken_as_no_match(repo, tmp_path, blocked):
+    """bash는 결과 파일을 열지 못하면 명령을 실행하지 않고 1을 돌려준다 — git grep의 1(없음)과 같아 통과로 끝나면 안 된다.
+    가짜 mktemp가 임시 디렉터리 안 결과 파일 자리에 폴더를 미리 만들어 그 파일만 열 수 없게 한다."""
+    (repo / "s.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    real = shutil.which("mktemp")
+    d = tmp_path / f"mk-{blocked}"
+    d.mkdir()
+    (d / "mktemp").write_text(f'#!/usr/bin/env bash\nt=$("{real}" "$@") || exit 1\nmkdir "$t/{blocked}"\necho "$t"\n', encoding="utf-8")
+    (d / "mktemp").chmod(0o755)
+    r = run_with(repo, {**env(), "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"})
+    assert r.returncode == 1 and "통과" not in r.stdout
+
+
+def test_f_a_failing_result_sink_blocks_even_when_the_search_succeeds(repo, tmp_path):
+    """검색은 성공(0)했는데 결과를 받는 쪽(cat)이 입력을 다 읽고 실패해도 통과로 끝내지 않는다(검색 종료 코드만으로는 못 잡는 경우)."""
+    (repo / "s.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    real = shutil.which("cat")
+    d = tmp_path / "sinkcat"
+    d.mkdir()
+    (d / "cat").write_text(f'#!/usr/bin/env bash\n[ $# -eq 0 ] && {{ "{real}" > /dev/null; exit 1; }}\nexec "{real}" "$@"\n', encoding="utf-8")
+    (d / "cat").chmod(0o755)
+    r = run_with(repo, {**env(), "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"})
+    assert r.returncode == 1 and "통과" not in r.stdout

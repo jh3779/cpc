@@ -11,6 +11,11 @@ set -u -o pipefail
 # 검사 준비·검색이 실패하면 「걸린 것 없음」으로 끝내지 않고 막는다(종료 코드 1) — 이 검사가 push 전 유일한 방어선일 수 있다
 die() { echo "[비밀값 검사] $1 — 검사하지 못해 막습니다" >&2; exit 1; }
 top=$(git rev-parse --show-toplevel) && cd "$top" || die "저장소 최상위 폴더를 찾지 못했습니다"
+# 검색 결과를 파일에 받는다. 결과 파일을 열지 못하면 bash가 1을 돌려줘 git grep의 「없음(1)」과 섞이므로,
+# 결과는 별도 프로세스(cat)로 받아 검색 종료 코드와 쓰기 종료 코드를 따로 본다. 검색 종료 코드는 $rc에 남긴다(0 걸림 · 1 없음).
+search_to() { local file=$1; shift; "$@" 2>/dev/null | cat > "$file"; local st=("${PIPESTATUS[@]}"); rc=${st[0]}
+  [ "${st[1]}" -eq 0 ] && [ -f "$file" ] && [ -r "$file" ] || die "검색 결과를 쓰지 못했습니다($file)"; [ "$rc" -le 1 ] || die "git grep이 실패했습니다(종료 코드 $rc)"; }
+readable() { local x; for x in "$@"; do [ -f "$x" ] && [ -r "$x" ] || die "검사 중간 파일을 읽지 못했습니다($x)"; done; }   # 반복문 입력(< 파일)을 열지 못하면 반복이 조용히 건너뛰어지므로 먼저 확인
 gitq() { git -c core.quotePath=false -c color.grep=never "$@"; }   # 한글·특수 문자 이름을 따옴표로 감싸지 않게(감싸면 그 파일을 건너뛰었다)
 zero="0000000000000000000000000000000000000000"
 mode="all"
@@ -66,19 +71,18 @@ printf '%s\n' "$rules" > "$tmp/rules" || die "규칙 목록을 쓰지 못했습�
 pattern=$(cut -f2 "$tmp/rules" | paste -sd'|' -) && [ -n "$pattern" ] || die "규칙을 합치지 못했습니다"   # 모든 규칙을 합친 것 — 먼저 걸린 파일만 찾고, 그 파일만 규칙별로 다시 본다(속도)
 i=0
 : > "$tmp/hits" || die "결과 파일을 쓰지 못했습니다"
+readable "$tmp/sources" "$tmp/rules" "$tmp/hits"
 while IFS= read -r src; do                                                       # 바깥 셸에서 돈다(검색 실패를 여기서 잡는다)
   i=$((i+1)); list="$tmp/files.$i"
   [ -s "$list" ] || continue
-  gitq grep -I -l -z -E -e "$pattern" "$src" -- > "$tmp/hit" 2>/dev/null; rc=$?
-  [ "$rc" -le 1 ] || die "git grep이 실패했습니다($src, 종료 코드 $rc)"               # 0 걸림 · 1 없음 · 그 밖은 오류
+  search_to "$tmp/hit" gitq grep -I -l -z -E -e "$pattern" "$src" --
   while IFS= read -r -d '' f; do
     [ "$src" = "--cached" ] || f=${f#"$src":}                                   # 트리 검색 결과의 「출처:」 접두어를 뗀다
     grep -Fxq -- "$f" "$list"; rc=$?                                            # 그 출처에서 볼 파일만(1 = 아님, 2 이상 = 오류)
     [ "$rc" -le 1 ] || die "검사 대상 목록을 읽지 못했습니다"
     [ "$rc" -eq 0 ] || continue
     while IFS=$'\t' read -r name re; do
-      gitq grep -I -h -n -E -e "$re" "$src" -- ":(literal)$f" > "$tmp/lines" 2>/dev/null; rc=$?
-      [ "$rc" -le 1 ] || die "git grep이 실패했습니다($f, 종료 코드 $rc)"
+      search_to "$tmp/lines" gitq grep -I -h -n -E -e "$re" "$src" -- ":(literal)$f"
       cut -d: -f1 "$tmp/lines" | while read -r ln; do printf '%s:%s [%s]\n' "$f" "$ln" "$name"; done >> "$tmp/hits" \
         || die "검출 결과를 쓰지 못했습니다"                                      # 줄 번호만 남긴다(원문 버림)
     done < "$tmp/rules"
