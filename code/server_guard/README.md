@@ -49,7 +49,7 @@
 | `llm_prompts.py` | LLM 정리 판정의 **자원 사실표(`inventory_facts`)와 판정 프롬프트(`judgement_prompt`)** — 안전 핵심(`pipeline.LLMProposer`)과 측정 하네스(`llm_arm`·`llm_arm2`)가 같이 쓴다. 핵심이 실험 모듈을 거꾸로 import하던 것을 바로잡으려고 옮겼고 글자는 그대로다 |
 | `webapp.py` · `webapp_flow.py` · `webapp_render.py` · `cleanup_demo.py` | **프로젝트 적용 화면(로컬 웹, 읽기 위주)** — `webapp`은 HTTP 서버·라우팅만, `webapp_flow`는 분석→설계서→계획→모의 실행 흐름(HTML 없음), `webapp_render`는 HTML 렌더링(분리 전 `webapp.<이름>`은 그대로 동작): `/`(폴더 분석 → 설계서 → 계획·승인 요청문·게이트 판정 → 모의 실행)·`/cleanup`(정리(모의) 결과)·`/start-template`(시작용 IAM 템플릿 안내·내려받기). `cleanup_demo`는 모의 환경에서 실제 정리 파이프라인을 돌려 결과를 구조로 돌려주고 화면은 그것만 읽는다. 실제 AWS를 부르지 않는다 |
 | `api.py` | **프론트엔드(`frontend/`)용 JSON API**(FastAPI): `webapp.py`의 `check_folder`·`suggest_design`·`prepare_preview`를 그대로 가져와 화면이 아니라 JSON으로 돌려준다. `/api/analyze`(폴더 경로)·`/api/analyze/upload`(브라우저 드래그&드롭 — 경로를 알려주지 않는 브라우저 제약 때문에 파일 내용을 올림)·`/api/design/prepare`(계획·게이트 판정 미리보기)·`/api/health`. 안전 경계는 `webapp.py`와 같음(LLM·실제 AWS 호출 없음). 시험 `tests/test_api.py` |
-| `a2a_common.py` · `a2a_sweep.py` | A2A 실험의 공통 서식(`fmt`)과 마지막 정리(이번 실행이 기록한 작업 ID와 일치하는 볼륨만 지움). 둘 다 `a2a-sdk` 없이 불러와진다 |
+| `a2a_common.py` · `a2a_sweep.py` | A2A 모듈의 SDK 없는 도구 — 공통 서식(`fmt`)·작업 ID를 파일 경로로 바꿀 때의 경로 순회 방어(`safe_task_file`), 그리고 마지막 정리(이번 실행이 기록한 작업 ID와 일치하는 볼륨만 지움). 둘 다 `a2a-sdk` 없이 불러와진다 |
 | `l2_survey.py` | **읽기 전용 계정 점검**: 보존 기간 없는 로그 그룹·연결 안 된 볼륨·태그 없는 인스턴스 개수만 센다(describe·list만, 자원 ID는 기본으로 기록하지 않음). n=1 계정의 관찰이며 일반화하지 않는다 |
 | `separation.py` | **단일 vs 분리(B3·B4)** 비교 모델 → `results/single_vs_separated.md` |
 

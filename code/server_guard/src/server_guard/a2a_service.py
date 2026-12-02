@@ -37,6 +37,7 @@ from a2a.types.a2a_pb2 import (
 )
 from a2a.utils.constants import PROTOCOL_VERSION_1_0, TransportProtocol
 
+from .a2a_common import safe_task_file
 from .clock import UTC
 from .fake_cloud import FakeCloud
 
@@ -86,7 +87,7 @@ class FileTaskStore(TaskStore):
         self.dir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, task_id: str) -> Path:
-        return self.dir / f"{task_id}.json"
+        return safe_task_file(self.dir, task_id)                 # 작업 ID가 저장 디렉터리 밖을 가리키지 못하게(ValueError)
 
     async def save(self, task: Task, context: ServerCallContext) -> None:
         tmp = self._path(task.id).with_suffix(".tmp")
@@ -94,7 +95,10 @@ class FileTaskStore(TaskStore):
         os.replace(tmp, self._path(task.id))
 
     async def get(self, task_id: str, context: ServerCallContext) -> Task | None:
-        p = self._path(task_id)
+        try:
+            p = self._path(task_id)
+        except ValueError:                                       # 허용하지 않는 ID는 없는 작업으로 본다(파일을 열지 않는다)
+            return None
         if not p.exists():
             return None
         return json_format.Parse(p.read_text(encoding="utf-8"), Task())
@@ -104,7 +108,10 @@ class FileTaskStore(TaskStore):
         return ListTasksResponse(tasks=tasks, total_size=len(tasks))
 
     async def delete(self, task_id: str, context: ServerCallContext) -> None:
-        self._path(task_id).unlink(missing_ok=True)
+        try:
+            self._path(task_id).unlink(missing_ok=True)
+        except ValueError:                                       # 허용하지 않는 ID는 지울 것이 없다
+            return
 
 
 # ---------------------------------------------------------------- 결정적 작업 ID
