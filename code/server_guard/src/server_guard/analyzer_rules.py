@@ -165,7 +165,10 @@ def _read_text(path: Path, root: Path) -> str:
     if is_secret_file(path.name.lower()):
         return ""
     try:
-        if not path.resolve().is_relative_to(root.resolve()):
+        real = path.resolve()
+        if not real.is_relative_to(root.resolve()):
+            return ""
+        if is_secret_file(real.name.lower()):                       # 링크의 대상이 키 파일이면 이름이 달라도 열지 않는다(D-070 보안-4)
             return ""
         with path.open("r", encoding="utf-8", errors="ignore") as f:
             return f.read(MAX_FILE_BYTES)
