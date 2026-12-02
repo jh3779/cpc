@@ -14,11 +14,13 @@ zero="0000000000000000000000000000000000000000"
 mode="all"
 case "${1:-}" in --staged) mode="staged" ;; --from-push-stdin) mode="push" ;; esac
 fail=0
-# 검사할 (출처, 그 출처에서 볼 파일 목록) — 출처는 --cached(인덱스)·HEAD·커밋 SHA
-targets=""          # 줄마다 「출처」, 파일 목록은 $tmp/<번호>에 둔다
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# 검사 준비·검색이 실패하면 「걸린 것 없음」으로 끝내지 않고 막는다(종료 코드 1) — 이 검사가 push 전 유일한 방어선일 수 있다
+die() { echo "[비밀값 검사] $1 — 검사하지 못해 막습니다" >&2; exit 1; }
+# 검사할 (출처, 그 출처에서 볼 파일 목록) — 출처는 --cached(인덱스)·HEAD·커밋 SHA. 출처는 $tmp/sources에 줄마다, 파일 목록은 $tmp/files.<번호>
+tmp=$(mktemp -d) && [ -n "$tmp" ] && [ -d "$tmp" ] || die "임시 디렉터리를 만들지 못했습니다"
+trap 'rm -rf "$tmp"' EXIT
 n=0
-next_target() { n=$((n+1)); printf '%s\n' "$1" >> "$tmp/sources"; out="$tmp/files.$n"; }   # 바깥 셸에서 부른다(파이프 뒤에서 부르면 번호가 늘지 않는다)
+next_target() { n=$((n+1)); printf '%s\n' "$1" >> "$tmp/sources" || die "대상 목록을 쓰지 못했습니다"; out="$tmp/files.$n"; }   # 바깥 셸에서 부른다(파이프 뒤에서 부르면 번호가 늘지 않는다)
 if [ "$mode" = "push" ]; then
   seen=0
   while read -r lref lsha rref rsha; do
@@ -41,10 +43,10 @@ if [ "$mode" = "push" ]; then
   [ "$seen" = "0" ] && mode="all"                                                  # 줄이 없으면(수동 실행 등) 기본 검사
 fi
 if [ "$mode" = "staged" ]; then
-  next_target "--cached"; gitq diff --cached --name-only --diff-filter=ACM -z | tr '\0' '\n' > "$out"
+  next_target "--cached"; gitq diff --cached --name-only --diff-filter=ACM -z | tr '\0' '\n' > "$out" || die "스테이징된 파일 목록을 만들지 못했습니다"
 elif [ "$mode" = "all" ]; then
-  next_target "--cached"; gitq ls-files -z | tr '\0' '\n' > "$out"
-  if git rev-parse -q --verify HEAD >/dev/null; then next_target "HEAD"; gitq ls-tree -r --name-only -z HEAD | tr '\0' '\n' > "$out"; fi   # 지운 것을 스테이징만 해도 올라가는 커밋에는 남아 있다
+  next_target "--cached"; gitq ls-files -z | tr '\0' '\n' > "$out" || die "추적 중인 파일 목록을 만들지 못했습니다"
+  if git rev-parse -q --verify HEAD >/dev/null; then next_target "HEAD"; gitq ls-tree -r --name-only -z HEAD | tr '\0' '\n' > "$out" || die "HEAD 파일 목록을 만들지 못했습니다"; fi   # 지운 것을 스테이징만 해도 올라가는 커밋에는 남아 있다
 fi
 [ -s "$tmp/sources" ] || exit 0
 # 파일 이름
@@ -60,17 +62,23 @@ private-key	-----BEGIN [A-Z ]*PRIVATE KEY-----
 google-api-key	AIza[0-9A-Za-z_-]{30,}'
 pattern=$(echo "$rules" | cut -f2 | paste -sd'|' -)          # 모든 규칙을 합친 것 — 먼저 걸린 파일만 찾고, 그 파일만 규칙별로 다시 본다(속도)
 i=0
-hits=$(while IFS= read -r src; do
+: > "$tmp/hits" || die "결과 파일을 쓰지 못했습니다"
+while IFS= read -r src; do                                                       # 바깥 셸에서 돈다(검색 실패를 여기서 잡는다)
   i=$((i+1)); list="$tmp/files.$i"
   [ -s "$list" ] || continue
-  gitq grep -I -l -z -E -e "$pattern" "$src" -- 2>/dev/null | while IFS= read -r -d '' f; do
+  gitq grep -I -l -z -E -e "$pattern" "$src" -- > "$tmp/hit" 2>/dev/null; rc=$?
+  [ "$rc" -le 1 ] || die "git grep이 실패했습니다($src, 종료 코드 $rc)"               # 0 걸림 · 1 없음 · 그 밖은 오류
+  while IFS= read -r -d '' f; do
     [ "$src" = "--cached" ] || f=${f#"$src":}                                   # 트리 검색 결과의 「출처:」 접두어를 뗀다
     grep -Fxq -- "$f" "$list" || continue                                       # 그 출처에서 볼 파일만
-    echo "$rules" | while IFS=$'\t' read -r name re; do
-      gitq grep -I -h -n -E -e "$re" "$src" -- ":(literal)$f" 2>/dev/null | cut -d: -f1 | while read -r ln; do printf '%s:%s [%s]\n' "$f" "$ln" "$name"; done   # 줄 번호만 남긴다(원문 버림)
-    done
-  done
-done < "$tmp/sources" | sort -u)
+    while IFS=$'\t' read -r name re; do
+      gitq grep -I -h -n -E -e "$re" "$src" -- ":(literal)$f" > "$tmp/lines" 2>/dev/null; rc=$?
+      [ "$rc" -le 1 ] || die "git grep이 실패했습니다($f, 종료 코드 $rc)"
+      cut -d: -f1 "$tmp/lines" | while read -r ln; do printf '%s:%s [%s]\n' "$f" "$ln" "$name"; done >> "$tmp/hits"   # 줄 번호만 남긴다(원문 버림)
+    done <<< "$rules"
+  done < "$tmp/hit"
+done < "$tmp/sources"
+hits=$(sort -u "$tmp/hits") || die "결과를 정리하지 못했습니다"
 if [ -n "$hits" ]; then echo "[비밀값 의심 패턴]"; echo "$hits"; fail=1; fi
 if [ "$fail" -eq 0 ]; then echo "비밀값 검사 통과(패턴 기반, 완전하지 않음)"; fi
 exit "$fail"

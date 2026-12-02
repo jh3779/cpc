@@ -246,3 +246,62 @@ def test_p_the_pre_push_hook_passes_the_pushed_refs():
     text = (ROOT / "lefthook.yml").read_text(encoding="utf-8")
     block = text[text.index("secrets-all:"):text.index("links-all:")]
     assert "check_secrets.sh --from-push-stdin" in block and "use_stdin: true" in block
+
+
+# ── 검사 준비·검색이 실패하면 통과로 끝내지 않는다(#187 자동 리뷰 67165cd 필수 보완) ──
+# F 임시 디렉터리·검사 대상 목록·git grep 중 하나라도 실패하면 종료 코드 1(막음)이다 — 「걸린 것 없음」과 구별한다.
+def failing_git(tmp_path, sub):
+    """`sub` 하위 명령만 실패(128)하고 나머지는 진짜 git으로 넘기는 가짜 git이 든 PATH."""
+    real = shutil.which("git")
+    d = tmp_path / f"fakegit-{sub}"
+    d.mkdir()
+    (d / "git").write_text(f'#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = {sub} ] && {{ echo "fatal: {sub} 실패" >&2; exit 128; }}; done\nexec "{real}" "$@"\n',
+                           encoding="utf-8")
+    (d / "git").chmod(0o755)
+    return {**env(), "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"}
+
+
+def run_with(repo, e, *args):
+    return subprocess.run(["bash", "scripts/check_secrets.sh", *args], cwd=repo, env=e, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("mode", [[], ["--staged"]])
+def test_f_an_unusable_temp_dir_blocks_instead_of_passing(repo, tmp_path, mode):
+    (repo / "s.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    d = tmp_path / "fakemktemp"
+    d.mkdir()
+    (d / "mktemp").write_text('#!/bin/sh\necho "mktemp: 만들 수 없음" >&2\nexit 1\n', encoding="utf-8")   # 디스크 가득 참 등(macOS는 잘못된 TMPDIR이면 /tmp로 돌아가 이 방법으로 만든다)
+    (d / "mktemp").chmod(0o755)
+    r = run_with(repo, {**env(), "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"}, *mode)
+    assert r.returncode == 1 and "통과" not in r.stdout
+
+
+@pytest.mark.parametrize("mode", [[], ["--staged"]])
+def test_f_a_failing_git_grep_blocks_instead_of_passing(repo, tmp_path, mode):
+    (repo / "s.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    r = run_with(repo, failing_git(tmp_path, "grep"), *mode)
+    assert r.returncode == 1 and "통과" not in r.stdout
+
+
+def test_f_a_failing_file_listing_blocks_instead_of_passing(repo, tmp_path):
+    (repo / "s.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")                                                            # 인덱스에만 있음 — 목록을 못 만들면 놓친다
+    r = run_with(repo, failing_git(tmp_path, "ls-files"))
+    assert r.returncode == 1 and "통과" not in r.stdout
+
+
+def test_f_a_failing_line_lookup_blocks_instead_of_passing(repo, tmp_path):
+    """걸린 파일을 찾은 뒤 줄 번호를 찾는 두 번째 git grep(-h)만 실패해도 통과로 끝내지 않는다."""
+    (repo / "s.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    r = run_with(repo, failing_git(tmp_path, "-h"))
+    assert r.returncode == 1 and "통과" not in r.stdout
+
+
+def test_f_a_failing_staged_listing_blocks_instead_of_passing(repo, tmp_path):
+    (repo / "s.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    r = run_with(repo, failing_git(tmp_path, "diff"), "--staged")
+    assert r.returncode == 1 and "통과" not in r.stdout
