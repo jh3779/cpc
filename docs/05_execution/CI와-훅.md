@@ -111,35 +111,42 @@ bash scripts/check_pr_sha.sh <PR번호> --merge-ready   # 위에 더해 OPEN · 
 
 각 블록을 **통째로** 붙여 실행합니다(블록 하나가 별도 `bash`로 돌아, 중간에 멈춰도 터미널은 닫히지 않습니다). 대상 저장소는 이름 `jh3779/cpc`로 고정하고(현재 폴더의 원격·옛 이름 `server-guard`에 의존하지 않음, D-077 ④), GitHub가 알려 주는 실제 이름이 다르면 **아무것도 바꾸지 않고** 멈춥니다.
 ```bash
-# 임시 해제 — 필수 검사 두 개만 빼고(승인 0명(D-054)·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
+# 임시 해제 — 사용량을 더 쓰지 않도록 워크플로를 먼저 끄고, 꺼진 것을 확인한 뒤 마지막에 필수 검사 두 개만 뺀다(승인 0명(D-054)·선형 이력·대화 해결 규칙은 유지)
 bash -euo pipefail <<'SH'
+export GH_HOST=github.com                                          # 다른 GitHub 서버를 가리키는 설정이 있어도 github.com만
 REPO=jh3779/cpc
 [ "$(gh api "repos/$REPO" --jq .full_name)" = "$REPO" ] || { echo "대상이 ${REPO}가 아니거나 확인하지 못했습니다 — 아무것도 바꾸지 않고 멈춥니다" >&2; exit 1; }
 B="$HOME/protection-backup-cpc-$(date +%Y%m%d-%H%M%S).json"
 set -o noclobber                                                   # 이미 있는 보관 파일은 덮어쓰지 않는다(있으면 여기서 멈춤)
 gh api "repos/$REPO/branches/main/protection" > "$B"             # 해제 전 설정 보관 — 조회에 실패하면 여기서 멈춘다
 python3 -c 'import json,sys; c=(json.load(open(sys.argv[1])).get("required_status_checks") or {}).get("contexts"); sys.exit(0 if c else "필수 검사가 이미 없습니다(해제된 상태) — 바꾸지 않고 멈춥니다")' "$B"
-gh api -X DELETE "repos/$REPO/branches/main/protection/required_status_checks"
 for w in ci.yml code-tests.yml; do gh api -X PUT "repos/$REPO/actions/workflows/$w/disable"; done   # 이름으로 찾는 방식과 달리 이미 꺼져 있어도 같은 결과
+for w in ci.yml code-tests.yml; do
+  [ "$(gh api "repos/$REPO/actions/workflows/$w" --jq .state)" = disabled_manually ] || { echo "${w}가 꺼지지 않았습니다 — 필수 검사는 그대로 두고 멈춥니다" >&2; exit 1; }
+done
+gh api -X DELETE "repos/$REPO/branches/main/protection/required_status_checks"   # 마지막에 푼다 — 앞에서 멈추면 필수 검사가 걸린 그대로다
 echo "해제했습니다. 해제 전 설정: $B"
 SH
 ```
 ```bash
-# 복구 — 워크플로를 다시 켜고 필수 검사(checks·pytest)를 되돌린 뒤, 바뀐 설정을 다시 조회해 확인한다
+# 복구 — 필수 검사(checks·pytest)를 먼저 되돌리고 걸린 것을 확인한 뒤 워크플로를 켠다(중간에 멈추면 PR은 필수 검사로 막힌 채다)
 bash -euo pipefail <<'SH'
+export GH_HOST=github.com
 REPO=jh3779/cpc
 [ "$(gh api "repos/$REPO" --jq .full_name)" = "$REPO" ] || { echo "대상이 ${REPO}가 아니거나 확인하지 못했습니다 — 아무것도 바꾸지 않고 멈춥니다" >&2; exit 1; }
-for w in ci.yml code-tests.yml; do gh api -X PUT "repos/$REPO/actions/workflows/$w/enable"; done    # 이미 켜져 있어도 같은 결과
 gh api -X PUT "repos/$REPO/branches/main/protection" --input - <<'JSON'
 {"required_status_checks":{"strict":false,"contexts":["checks","pytest"]},"enforce_admins":false,
  "required_pull_request_reviews":{"required_approving_review_count":0,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
  "restrictions":null,"required_linear_history":true,"required_conversation_resolution":true,"allow_force_pushes":false,"allow_deletions":false}
 JSON
+[ "$(gh api "repos/$REPO/branches/main/protection" --jq '.required_status_checks.contexts | sort | join(",")')" = "checks,pytest" ] || { echo "필수 검사가 checks·pytest로 걸리지 않았습니다 — 워크플로는 켜지 않고 멈춥니다" >&2; exit 1; }
+for w in ci.yml code-tests.yml; do gh api -X PUT "repos/$REPO/actions/workflows/$w/enable"; done    # 이미 켜져 있어도 같은 결과
 gh api "repos/$REPO/branches/main/protection" --jq '{contexts: .required_status_checks.contexts, approvals: .required_pull_request_reviews.required_approving_review_count}'
 SH
 ```
 - 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명 → **복구 값은 2026-11-30(월) D-054의 0명**, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 옮긴 것이며 **승인 수만 현재 값(0명)으로 바꿨습니다**(1로 두면 복구하면서 D-054가 되돌려집니다). 복구 블록의 마지막 줄이 `contexts`에 `checks`·`pytest`, `approvals`에 `0`을 보여 주는지 확인하세요.
-- 해제 블록은 해제 전 설정을 `~/protection-backup-cpc-<시각>.json`에 **새 파일로** 남긴 뒤에만 해제합니다(조회 실패·필수 검사가 이미 없음·같은 이름의 파일이 이미 있음이면 바꾸지 않고 멈춤). 두 블록은 시험 `code/server_guard/tests/test_ci_hooks_protection_procedure.py`가 이 문서에서 그대로 꺼내 가짜 `gh`로 실행해 고정합니다(실제 GitHub 호출 없음).
+- 해제 블록은 해제 전 설정을 `~/protection-backup-cpc-<시각>.json`에 **새 파일로** 남긴 뒤에만 해제합니다(조회 실패·필수 검사가 이미 없음·같은 이름의 파일이 이미 있음이면 바꾸지 않고 멈춤).
+- **어느 호출에서 실패해도 PR은 필수 검사로 막힌 채 멈추거나 아무것도 바뀌지 않게** 순서를 정했습니다: 해제는 워크플로를 끄고 꺼진 것을 다시 조회한 뒤 마지막에 필수 검사를 풀고, 복구는 필수 검사를 먼저 걸고 확인한 뒤 워크플로를 켭니다. 모든 호출은 `GH_HOST=github.com`으로 고정합니다. 두 블록은 시험 `code/server_guard/tests/test_ci_hooks_protection_procedure.py`가 이 문서에서 그대로 꺼내 가짜 `gh`로 실행해 고정합니다(실제 GitHub 호출 없음).
 
 ## 3. 릴리스(발표용 스냅샷 남기기)
 이 저장소의 "완성품"은 **기획서와 근거 문서 묶음**입니다. 발표 직전에 **그 순간의 모습을 도장 찍어 보관**합니다.
