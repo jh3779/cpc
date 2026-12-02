@@ -1,0 +1,1 @@
+{"name":"catalog-node","scripts":{"start":"node server.js"},"dependencies":{"express":"^4.18.0","mysql2":"^3.0.0"}}
