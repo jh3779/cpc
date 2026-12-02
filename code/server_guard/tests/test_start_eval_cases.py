@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 
 import pytest
@@ -26,6 +27,8 @@ KEY = json.loads((EVAL / "fixtures" / "answer_key.json").read_text(encoding="utf
 DESIGN = json.loads((EVAL / "fixtures" / "design_cases.json").read_text(encoding="utf-8"))
 ANALYSIS_LLM = ROOT / "results" / "llm-evaluation-20261201T135804Z.jsonl"
 DESIGN_LLM = EVAL / "results" / "design-llm-evaluation-20261201T141437Z.jsonl"
+DESIGN_LLM_1202 = EVAL / "results" / "design-llm-evaluation-20261202T032941Z.jsonl"
+AUDIT = EVAL / "results" / "llm-audit.jsonl"
 
 
 def _rows(path: Path) -> list[dict]:
@@ -85,3 +88,32 @@ def test_design_llm_record_reproduces_doc_scores():
     rejected = [(r["case_id"], r["repeat"], r["validation_code"]) for r in rows if r["validation_status"] != "pass"]
     assert rejected == [("D04-resize-function", 3, "unknown_field")]
     assert sum(r["total_tokens"] for r in rows) == 7856
+
+
+# ── 12-02 기록 보완 재측정: 설계 15회와 감사 기록 ─────────────────────────────────────
+def test_design_llm_1202_record_reproduces_doc_scores():
+    rows = _rows(DESIGN_LLM_1202)
+    assert len(rows) == 15 and {r["model"] for r in rows} == {"gpt-6-sol"} and {r["model_actual"] for r in rows} == {"gpt-6-sol"}
+    assert sum(sum(r["scores"].values()) for r in rows) == 75
+    rejected = [(r["case_id"], r["repeat"], r["validation_code"]) for r in rows if r["validation_status"] != "pass"]
+    assert rejected == [("D02-catalog-node", 2, "unknown_field")]
+    assert sum(r["total_tokens"] for r in rows) == 7522
+
+
+def test_audit_log_accounts_for_1202_calls():
+    rows = _rows(AUDIT)
+    ok = [r for r in rows if r["status"] == "ok"]
+    errors = [r for r in rows if r["status"] == "error"]
+    assert len(ok) == 27 and len(errors) == 1 and errors[0]["billed"] is False       # 과금 호출 27회(분석 12 + 설계 15), 거절 1회는 과금 없음
+    assert {r["model_requested"] for r in rows} == {"gpt-6-sol"} and {r["model_actual"] for r in ok} == {"gpt-6-sol"}
+    assert all(r["prompt_sha256"] and r["ts"] for r in rows)
+    assert "sk-" not in AUDIT.read_text(encoding="utf-8")                              # 키가 기록에 없다
+
+
+def test_runner_stops_before_calling_when_cap_is_short(tmp_path):
+    from llm_call import open_chat
+    audit = tmp_path / "audit.jsonl"
+    audit.write_text('{"status":"ok"}\n' * 20, encoding="utf-8")
+    args = SimpleNamespace(audit_log=str(audit), max_calls=30, model="gpt-6-sol")
+    with pytest.raises(SystemExit, match="호출 전에 중단"):                           # 20 + 15 > 30이면 키를 읽기 전에 멈춘다
+        open_chat(args, planned_calls=15)
