@@ -28,7 +28,7 @@ export default function Sidebar({
     <aside className="ps-sidebar">
       <div className="ps-brand">
         <p className="ps-brand-name">CPC</p>
-        <p className="ps-brand-sub">Cloud Pit Crew</p>
+        <p className="ps-brand-sub">Claude Pit Crew</p>
       </div>
       <nav className="ps-steps">
         {STEPS.map((step) => {
