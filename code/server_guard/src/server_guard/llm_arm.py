@@ -153,6 +153,22 @@ def _append_audit(path: str | None, entry: dict[str, Any]) -> None:
             _append_line(f, entry)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """리다이렉트를 따라가지 않는다 — urllib 기본 처리기는 POST가 301~303을 받으면 새 요청을 만들어 따라가며 Authorization(키)까지 복사한다.
+    따라가면 예약 1회에 요청이 2번 나가고 키가 리다이렉트 대상에 전달되므로, 3xx는 HTTPError로 올려 「처리 여부를 알 수 없는 응답」으로 센다."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _open(req: Any, timeout: float) -> Any:
+    """외부 요청은 모두 여기로만 보낸다(리다이렉트를 따라가지 않는 opener). 시험은 이 함수를 가짜로 바꾼다."""
+    return _OPENER.open(req, timeout=timeout)
+
+
 class _Uncertain(Exception):
     """429·5xx 응답 — 서버가 처리했는지 알 수 없다. 예약을 돌려주지 않고, 남은 시도가 있으면 **새로 예약해** 다시 요청한다."""
 
@@ -251,7 +267,7 @@ class Chat:
         req = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with _open(req, timeout=60) as r:
                 data = json.load(r)
         except urllib.error.HTTPError as e:
             if 400 <= e.code < 500 and e.code not in (408, 429):        # 확실한 거절(4xx, 408·429 제외)만 예약을 돌려준다
