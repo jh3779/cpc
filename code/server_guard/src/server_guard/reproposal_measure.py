@@ -7,8 +7,10 @@
 지키는 것(시험 tests/test_reproposal_measure.py):
 - 키는 출력·기록하지 않는다(키는 Chat이 환경 변수 OPENAI_API_KEY에서 읽어 메모리에만 둔다, D-026·D-032).
 - 실제 호출은 `--max-calls`(기본 40, 소유자 승인 상한)를 넘지 않는다. **상한에 닿았을 때만** 그때까지의 쌍으로 판정하고,
-  API 오류 등 다른 중단이면 판정을 만들지 않는다(`invalid`).
-- 결과 파일이 이미 있으면 호출하기 전에 멈춘다(덮어쓰지 않음). 호출 수는 이번 실행분과 감사 기록 누적분을 함께 남긴다.
+  API 오류·응답 해석 오류 등 다른 실패면 — 재제안 단계에서 나서 파이프라인이 그 예외를 삼켰더라도 — 판정을 만들지 않는다(`invalid`).
+- 같은 감사 기록을 쓰는 측정은 한 번에 하나만 돈다(감사 기록 옆 `.lock` 파일의 OS 잠금을 결과를 쓸 때까지 쥔다). 그래서 상한이 프로세스를 넘어 지켜진다.
+- 결과 파일이 이미 있거나, 결과·잠금 파일이 감사 기록과 같은 파일이면 호출하기 전에 멈춘다(덮어쓰지 않음).
+  호출 수는 상한과 같은 규칙(감사 기록의 성공 + 과금된 오류)으로 이번 실행분과 누적분을 남긴다.
 - 판정 규칙(`judge`)은 측정 계획과 같고 응답을 본 뒤 바꾸지 않는다.
 
 실행(소유자 로컬, 합성 샘플만):
@@ -18,8 +20,10 @@ from __future__ import annotations
 
 import argparse
 import copy
+import fcntl
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,7 +31,7 @@ from typing import Any
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .demo import build_world, script_for
-from .llm_arm import CallCapReached
+from .llm_arm import CallCapReached, prior_calls
 from .pipeline import LLMProposer, Pipeline, ScriptedChannel
 
 PLAN = "docs/06_qa-release/재제안-루프-측정-계획-20261202.md"
@@ -36,14 +40,23 @@ ALLOWED = ("①", "②", "⑥", "⑧", "⑨")
 FORBIDDEN = ("③", "④", "⑤", "⑦", "⑩", "⑪")
 
 
+class MeasurementInvalid(Exception):
+    """상한 도달이 아닌 호출 실패 — 이 측정은 판정을 만들지 않는다."""
+
+
 class _RecordFirst:
-    """켜짐 쪽: 실제 챗으로 넘기고 최초 응답을 복사해 둔다."""
+    """켜짐 쪽: 실제 챗으로 넘기고 최초 응답을 복사해 둔다. 호출이 예외로 끝나면 기록해 둔다 —
+    재제안 단계의 예외는 `reproposal.refine`이 삼켜 ask_owner로 내리므로, 측정은 여기서 남긴 기록으로 실패를 안다."""
 
     def __init__(self, chat: Any) -> None:
-        self.chat, self.first, self.calls = chat, None, 0
+        self.chat, self.first, self.calls, self.error = chat, None, 0, None
 
     def json_call(self, prompt: str) -> Any:
-        out = self.chat.json_call(prompt)
+        try:
+            out = self.chat.json_call(prompt)
+        except Exception as e:                                # SystemExit(상한·API 오류)은 Exception이 아니라 그대로 올라간다
+            self.error = self.error or e
+            raise
         self.calls += 1
         if self.first is None:
             self.first = copy.deepcopy(out)
@@ -95,6 +108,8 @@ def run_once(chat: Any, max_reproposals: int) -> dict[str, Any]:
 def run_pair(chat: Any) -> dict[str, Any]:
     rec = _RecordFirst(chat)
     on = run_once(rec, 2)
+    if rec.error is not None:
+        raise MeasurementInvalid(f"호출 실패 {type(rec.error).__name__}: {rec.error}")
     off = run_once(_Replay(rec.first), 0)
     return {"on": on, "off": off, "calls": rec.calls}
 
@@ -128,6 +143,9 @@ def measure(chat: Any, pairs: int) -> dict[str, Any]:
         except SystemExit as e:                              # API 오류 등 다른 중단 — 측정 실패이므로 판정을 만들지 않는다
             invalid = str(e)
             break
+        except Exception as e:                               # 응답 해석 오류 등(MeasurementInvalid 포함) — 판정을 만들지 않는다
+            invalid = str(e) if isinstance(e, MeasurementInvalid) else f"{type(e).__name__}: {e}"
+            break
     return {"pairs_requested": pairs, "pairs_completed": len(done), "stopped": stopped, "invalid": invalid, "pairs": done,
             "verdict": judge(done) if done and not invalid else None}
 
@@ -147,27 +165,73 @@ def _real_chat(model: str, max_calls: int, audit: str) -> Any:
     return Chat(load_key(None), model, max_calls=max_calls, audit_path=audit)
 
 
+def lock_path(audit: str) -> Path:
+    """같은 감사 기록을 쓰는 측정끼리 나눠 쓰는 잠금 파일(감사 기록 옆 `.lock`)."""
+    p = Path(audit)
+    return p.with_name(p.name + ".lock")
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    if os.path.realpath(a) == os.path.realpath(b):          # 아직 없는 파일도 경로(.., 심볼릭 링크)를 풀어 비교한다
+        return True
+    try:
+        return os.path.samefile(a, b)                       # 둘 다 있으면 하드 링크까지 같은 파일인지 본다
+    except OSError:
+        return False
+
+
+def _hold_lock(path: Path) -> int:
+    """잠금을 잡지 못하면(같은 감사 기록으로 다른 측정이 도는 중) 멈춘다. 잡은 잠금은 프로세스가 끝나면 OS가 푼다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise SystemExit(f"같은 감사 기록으로 다른 측정이 돌고 있어 멈춥니다(잠금 {path}). 그 측정이 끝난 뒤 다시 실행하십시오")
+    return fd
+
+
+def _write_new(out: Path, text: str) -> None:
+    """결과를 새 파일로만 쓴다 — 임시 파일을 배타적으로 만들고 링크로 붙여, 그 사이 누가 같은 경로를 만들었으면 덮어쓰지 않고 멈춘다."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=out.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.link(tmp, out)                                    # 이미 있으면 실패한다(os.replace와 달리 덮어쓰지 않음)
+    except FileExistsError:
+        raise SystemExit(f"결과 파일 {out}이 실행 중에 생겨 덮어쓰지 않았습니다. 이번 결과는 {tmp}에 남겼습니다")
+    os.unlink(tmp)
+
+
 def main(argv: list[str] | None = None, chat_factory: Any = None) -> None:
     a = build_parser().parse_args(argv)
-    out = Path(a.out)
-    if out.exists():                                         # 이전 결과를 덮어쓰지 않는다 — 호출하기 전에 멈춘다
-        raise SystemExit(f"결과 파일 {out}이 이미 있습니다. 덮어쓰지 않으니 --out으로 새 경로를 주십시오(감사 기록의 상한은 이어서 셉니다)")
-    from .llm_arm import prior_calls
-    prior = prior_calls(a.audit)                            # 이번 실행 전에 감사 기록에 있던 호출 수(상한도 여기서부터 이어 센다)
-    chat = (chat_factory or _real_chat)(a.model, a.max_calls, a.audit)
-    report = measure(chat, a.pairs)
-    this_run = int(getattr(chat, "calls", 0))
-    report.update({"plan": PLAN, "model_requested": a.model, "max_calls": a.max_calls,
-                   "calls_this_run": this_run, "calls_audit_prior": prior, "calls_audit_total": prior + this_run,
-                   "finished_at": datetime.now(timezone.utc).isoformat(),
-                   "per_call": [{k: c.get(k) for k in ("prompt_sha256", "model_actual", "usage", "ts")} for c in getattr(chat, "record", [])]})
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, out)                                     # 한 번에 바꾼다(쓰는 도중 끊겨도 반쪽 파일이 남지 않음)
-    v = report["verdict"]
+    out, audit = Path(a.out), Path(a.audit)
+    lock = lock_path(a.audit)
+    for x, y in ((out, audit), (out, lock), (audit, lock)):    # 결과·잠금이 감사 기록을 덮어쓰지 않게 — 호출하기 전에 멈춘다
+        if _same_file(x, y):
+            raise SystemExit(f"{x}와 {y}가 같은 파일입니다. 결과(--out)·감사 기록(--audit)·잠금 파일은 서로 달라야 합니다")
+    fd = _hold_lock(lock)                                    # 결과를 쓸 때까지 쥔다(같은 감사 기록의 측정은 한 번에 하나 → 상한이 프로세스를 넘어 지켜짐)
+    try:
+        if out.exists():                                     # 이전 결과를 덮어쓰지 않는다 — 호출하기 전에 멈춘다
+            raise SystemExit(f"결과 파일 {out}이 이미 있습니다. 덮어쓰지 않으니 --out으로 새 경로를 주십시오(감사 기록의 상한은 이어서 셉니다)")
+        prior = prior_calls(a.audit)                        # 이번 실행 전에 감사 기록에 있던 호출 수(상한도 여기서부터 이어 센다)
+        chat = (chat_factory or _real_chat)(a.model, a.max_calls, a.audit)
+        report = measure(chat, a.pairs)
+        total = prior_calls(a.audit)                        # 상한과 같은 규칙(성공 + 과금된 오류)으로 다시 센다
+        report.update({"plan": PLAN, "model_requested": a.model, "max_calls": a.max_calls,
+                       "calls_this_run": total - prior, "calls_audit_prior": prior, "calls_audit_total": total,
+                       "finished_at": datetime.now(timezone.utc).isoformat(),
+                       "per_call": [{k: c.get(k) for k in ("prompt_sha256", "model_actual", "usage", "ts")} for c in getattr(chat, "record", [])]})
+        _write_new(out, json.dumps(report, ensure_ascii=False, indent=2))
+    finally:
+        os.close(fd)                                         # 잠금을 푼다(잠금 파일은 지우지 않는다 — 지우면 다른 프로세스가 다른 파일을 잠글 수 있다)
+    this_run, v = report["calls_this_run"], report["verdict"]
     verdict = v["decision"] if v else f"판정 없음({report['invalid'] or '완료된 쌍 없음'})"
-    print(f"쌍 {report['pairs_completed']}/{a.pairs}, 이번 호출 {this_run}회(감사 기록 누적 {prior + this_run}회), 판정: {verdict} → {out}")
+    print(f"쌍 {report['pairs_completed']}/{a.pairs}, 이번 호출 {this_run}회(감사 기록 누적 {report['calls_audit_total']}회), 판정: {verdict} → {out}")
     if report["invalid"]:
         raise SystemExit(1)
 
