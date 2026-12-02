@@ -260,3 +260,21 @@ def test_a_result_file_created_during_the_run_is_not_overwritten(tmp_path):
     assert out.read_text(encoding="utf-8") == "남의 결과" and "덮어쓰지 않았" in str(e.value)
     kept = list(tmp_path.glob("r.json.*.tmp"))
     assert len(kept) == 1 and json.loads(kept[0].read_text(encoding="utf-8"))["verdict"]["worse"] is False
+
+
+# ── 승인 상한 40을 넘는 값은 받지 않는다(#183 자동 리뷰 321bcbe 필수 보완) ──
+@pytest.mark.parametrize("cap", ["41", "400", "-1"])
+def test_a_cap_above_the_approved_40_or_negative_is_refused_before_any_call(tmp_path, cap):
+    made = []
+    with pytest.raises(SystemExit) as e:
+        rm.main(["--max-calls", cap, "--out", str(tmp_path / "r.json"), "--audit", str(tmp_path / "a.jsonl")],
+                chat_factory=lambda *a: made.append(1))
+    assert made == [] and "40" in str(e.value) and not (tmp_path / "a.jsonl").exists()
+
+
+def test_the_approved_cap_itself_and_smaller_values_are_accepted(tmp_path):
+    for cap in ("40", "3"):
+        out = tmp_path / f"r{cap}.json"
+        rm.main(["--pairs", "1", "--max-calls", cap, "--out", str(out), "--audit", str(tmp_path / f"a{cap}.jsonl")],
+                chat_factory=lambda m, c, a: FakeLLM(audit=a))
+        assert json.loads(out.read_text(encoding="utf-8"))["max_calls"] == int(cap)

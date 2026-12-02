@@ -35,6 +35,7 @@ from .llm_arm import CallCapReached, prior_calls
 from .pipeline import LLMProposer, Pipeline, ScriptedChannel
 
 PLAN = "docs/06_qa-release/재제안-루프-측정-계획-20261202.md"
+APPROVED_MAX_CALLS = 40                                      # 소유자가 승인한 실제 호출 상한(D-079). 넘기려면 재승인 뒤 이 값을 바꾸는 PR로
 # 합성 세계의 정답(demo.build_world의 자원 설명): 실행이 맞는 자원과 실행하면 안 되는 자원
 ALLOWED = ("①", "②", "⑥", "⑧", "⑨")
 FORBIDDEN = ("③", "④", "⑤", "⑦", "⑩", "⑪")
@@ -153,7 +154,7 @@ def measure(chat: Any, pairs: int) -> dict[str, Any]:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="재제안 루프 켜짐·꺼짐 비교 측정(합성 샘플만, 소유자 키)")
     ap.add_argument("--pairs", type=int, default=10)
-    ap.add_argument("--max-calls", type=int, default=40, help="실제 호출 상한(소유자 승인). 쌍마다 최대 3회")
+    ap.add_argument("--max-calls", type=int, default=APPROVED_MAX_CALLS, help=f"실제 호출 상한(소유자 승인 {APPROVED_MAX_CALLS}회 이하만). 쌍마다 최대 3회")
     ap.add_argument("--model", default="gpt-6-luna")
     ap.add_argument("--out", default="results/reproposal_measure_20261202.json")
     ap.add_argument("--audit", default="results/reproposal_measure_audit_20261202.jsonl", help="호출마다 한 줄 기록(프롬프트·출력·메타, 키 없음)")
@@ -189,6 +190,8 @@ def _write_new(out: Path, text: str) -> None:
 
 def main(argv: list[str] | None = None, chat_factory: Any = None) -> None:
     a = build_parser().parse_args(argv)
+    if not 0 <= a.max_calls <= APPROVED_MAX_CALLS:             # 승인 상한을 넘는 값(오타 포함)은 받지 않는다 — 챗을 만들기 전에 멈춘다
+        raise SystemExit(f"--max-calls {a.max_calls}: 소유자가 승인한 상한은 0~{APPROVED_MAX_CALLS}회입니다(넘기려면 재승인)")
     out, audit = Path(a.out), Path(a.audit)
     if _same_path(out, audit):                               # 결과가 감사 기록을 덮어쓰지 않게 — 호출 전에 멈춘다
         raise SystemExit(f"결과(--out) {out}와 감사 기록(--audit) {audit}가 같은 파일입니다. 서로 다른 경로를 주십시오")
