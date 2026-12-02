@@ -109,14 +109,15 @@ bash scripts/check_pr_sha.sh <PR번호> --merge-ready   # 위에 더해 OPEN · 
 
 **소유자 전용: 필수 검사 임시 해제와 복구** (보호 규칙 변경은 소유자만. 해제 전 설정은 기록해 둡니다. 결정·범위·복구 책임: [결정 기록 D-022](../01_canonical/결정-기록.md))
 ```bash
-# 저장소 이름이 바뀌어도(D-077) 명령이 옛 경로에 의존하지 않도록 현재 이름을 조회해서 쓴다
-REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)   # 예: jh3779/cpc
+# 저장소 이름이 바뀌어도(D-077) 명령이 옛 주소에 의존하지 않게: ① 이름을 바꾼 직후 origin부터 새 주소로 맞춘다(`git remote set-url origin https://github.com/jh3779/cpc.git`)
+# ② 대상 저장소를 조회해 눈으로 확인한다 — **jh3779/cpc가 아니면 아래 명령을 실행하지 않는다**(`git remote -v`로 origin부터 본다)
+REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); echo "대상: $REPO"
 # 임시 해제 — 필수 검사 두 개만 빼고(승인 0명(D-054)·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
 gh api repos/$REPO/branches/main/protection > ~/protection-backup.json   # 해제 전 설정 보관
 gh api -X DELETE repos/$REPO/branches/main/protection/required_status_checks
-gh workflow disable ci && gh workflow disable code-tests
+gh workflow disable ci -R "$REPO" && gh workflow disable code-tests -R "$REPO"
 # 복구 — 필수 검사(checks·pytest)를 되돌리고 워크플로를 다시 켠다
-gh workflow enable ci && gh workflow enable code-tests
+gh workflow enable ci -R "$REPO" && gh workflow enable code-tests -R "$REPO"
 gh api -X PUT repos/$REPO/branches/main/protection --input - <<'JSON'
 {"required_status_checks":{"strict":false,"contexts":["checks","pytest"]},"enforce_admins":false,
  "required_pull_request_reviews":{"required_approving_review_count":0,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
