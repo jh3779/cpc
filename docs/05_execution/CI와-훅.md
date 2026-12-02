@@ -109,14 +109,18 @@ bash scripts/check_pr_sha.sh <PR번호> --merge-ready   # 위에 더해 OPEN · 
 
 **소유자 전용: 필수 검사 임시 해제와 복구** (보호 규칙 변경은 소유자만. 해제 전 설정은 기록해 둡니다. 결정·범위·복구 책임: [결정 기록 D-022](../01_canonical/결정-기록.md))
 ```bash
-# 저장소 폴더에서 실행한다. 아래 스크립트는 하나라도 실패하면 멈추고, 대상이 jh3779/cpc가 아니면 시작하지 않는다.
-# 이름을 바꾼 직후 origin이 옛 주소여도 먼저 새 주소로 맞춘다(D-077 — 옛 주소 전달에 의존하지 않는다).
+# 이 저장소 폴더에서 실행한다. 아래 스크립트는 하나라도 실패하면 멈춘다. ① 이 폴더의 origin이 jh3779/server-guard 또는 jh3779/cpc가 아니면 아무것도 바꾸지 않고 중단 ②
+# 통과하면 origin을 새 주소로 맞추고 ③ 이후 원격 작업은 모두 저장소 이름(jh3779/cpc)을 명시한다(D-077 — 옛 주소 전달·현재 폴더의 origin에 의존하지 않는다).
 
 # 임시 해제 — 필수 검사 두 개만 빼고(승인 0명(D-054)·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
 bash -euo pipefail <<'SCRIPT'
+ORIGIN=$(git remote get-url origin)
+printf '%s\n' "$ORIGIN" | grep -Eq '^(https://github\.com/|git@github\.com:)jh3779/(server-guard|cpc)(\.git)?$' \
+  || { echo "중단: 이 폴더의 origin($ORIGIN)이 jh3779/server-guard·jh3779/cpc가 아니다 — 아무것도 바꾸지 않았다"; exit 1; }
 git remote set-url origin https://github.com/jh3779/cpc.git
-REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-[ "$REPO" = "jh3779/cpc" ] || { echo "중단: 대상이 jh3779/cpc가 아니다($REPO)"; exit 1; }
+REPO=jh3779/cpc
+[ "$(gh repo view "$REPO" --json nameWithOwner --jq .nameWithOwner)" = "$REPO" ] \
+  || { echo "중단: ${REPO}를 조회하지 못했거나 이름이 다르다"; exit 1; }
 gh api "repos/$REPO/branches/main/protection" > ~/protection-backup.json   # 해제 전 설정 보관
 gh api -X DELETE "repos/$REPO/branches/main/protection/required_status_checks"
 gh workflow disable ci -R "$REPO"
@@ -125,9 +129,13 @@ SCRIPT
 
 # 복구 — 필수 검사(checks·pytest)를 되돌리고 워크플로를 다시 켠다
 bash -euo pipefail <<'SCRIPT'
+ORIGIN=$(git remote get-url origin)
+printf '%s\n' "$ORIGIN" | grep -Eq '^(https://github\.com/|git@github\.com:)jh3779/(server-guard|cpc)(\.git)?$' \
+  || { echo "중단: 이 폴더의 origin($ORIGIN)이 jh3779/server-guard·jh3779/cpc가 아니다 — 아무것도 바꾸지 않았다"; exit 1; }
 git remote set-url origin https://github.com/jh3779/cpc.git
-REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-[ "$REPO" = "jh3779/cpc" ] || { echo "중단: 대상이 jh3779/cpc가 아니다($REPO)"; exit 1; }
+REPO=jh3779/cpc
+[ "$(gh repo view "$REPO" --json nameWithOwner --jq .nameWithOwner)" = "$REPO" ] \
+  || { echo "중단: ${REPO}를 조회하지 못했거나 이름이 다르다"; exit 1; }
 gh workflow enable ci -R "$REPO"
 gh workflow enable code-tests -R "$REPO"
 gh api -X PUT "repos/$REPO/branches/main/protection" --input - <<'JSON'
