@@ -52,6 +52,11 @@ _CALL_LOCK = threading.Lock()   # 한 프로세스 안의 상한 확인과 예�
 _RETRY_CODES = (429, 500, 502, 503)   # 다시 시도하는 응답 — 서버가 처리했는지 알 수 없어 상한에서 돌려주지 않는다
 
 
+class CallCapReached(SystemExit):
+    """승인한 실제 호출 상한에 닿아 **다음 호출 전에** 멈출 때만 쓰는 종료. SystemExit의 하위 클래스라 기존 동작(프로그램 중단)은 같고,
+    호출하는 쪽이 「상한 도달」과 「API 오류 등 다른 중단」을 구분할 수 있게 한다(재제안 측정의 부분 판정은 상한 도달일 때만, D-079)."""
+
+
 def _prior_calls(path: str) -> int:
     """감사 기록 파일에 **이미 있는** 호출 수. 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
     - 요청 전에 쓴 예약 줄(`status=reserved`, `call_id`)은 **서버가 HTTP 오류로 거절했다는 줄**(같은 `call_id`의 `billed=false`)이 없는 한 센다
@@ -92,6 +97,11 @@ def _prior_calls(path: str) -> int:
             else:
                 completed.add(cid)
     return n + len(reserved - released) + len(completed - reserved)
+
+
+def prior_calls(path: str) -> int:
+    """감사 기록 파일에 이미 있는 호출 수(공개 이름, 규칙은 `_prior_calls`와 같다). 재제안 측정이 이번 실행 전 누적 호출 수를 남길 때 쓴다."""
+    return _prior_calls(path)
 
 
 def _max_calls(explicit: int | None) -> int | None:
@@ -175,7 +185,7 @@ class Chat:
         with _CALL_LOCK:
             if not self.audit_path:
                 if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
-                    raise SystemExit(self._cap_message(_PROCESS_CALLS))
+                    raise CallCapReached(self._cap_message(_PROCESS_CALLS))
                 _PROCESS_CALLS += 1
                 return cid
             try:
@@ -188,7 +198,7 @@ class Chat:
                 if self.max_calls is not None:
                     used = _prior_calls(self.audit_path)         # 매번 파일에서 다시 센다(다른 프로세스의 예약 포함)
                     if used >= self.max_calls:
-                        raise SystemExit(self._cap_message(used))
+                        raise CallCapReached(self._cap_message(used))
                 try:
                     _append_line(f, {"status": "reserved", "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
                                      "model_requested": self.model, "prompt_sha256": sha})
