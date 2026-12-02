@@ -588,3 +588,14 @@ def test_n_result_lines_are_also_kept_on_their_own_line(tmp_path):
     log.write_text(BROKEN, encoding="utf-8")
     llm_arm._append_audit(str(log), {"status": "ok", "call_id": "y"})
     assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+# ── 거절로 돌려주는 응답은 「확실한 거절」(4xx, 408·429 제외)뿐(#188 자동 리뷰 b7aa011 선택 개선) ──
+@pytest.mark.parametrize("code", [504, 501, 599, 408])
+def test_r_other_server_errors_and_timeouts_are_not_given_back(monkeypatch, tmp_path, fresh_counter, code):
+    log, sent = tmp_path / f"s{code}.jsonl", []
+    monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([code], sent))
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log)).json_call("x")
+    assert len(sent) == 1 and llm_arm._prior_calls(str(log)) == 1                   # 처리됐을 수 있어 돌려주지 않는다(다시 시도도 하지 않음)
