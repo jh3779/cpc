@@ -73,7 +73,3 @@ evidence/measurements/      시험 결과 스냅샷(모의 시연, 실제 AWS L2
 - 복사한 문서 안의 상대 링크 중 학습 저장소의 다른 문서(`00-overview.md`, `candidates-comparison.md`, `team-meeting-2026-11-18.md`, `day-54.md`)와 코드 경로를 가리키는 10개는 이 저장소에서 열리지 않는다.
 - 공개 전환 전 점검을 했다(12-02(수), 패턴 기반 — 결정은 [D-078](docs/01_canonical/결정-기록.md)): 시험 결과의 계정 번호는 `<ACCT>`로 가렸고 키는 기록하지 않았으며, 이력 전체의 비밀값·계정 번호 패턴 검사에서 실제 값은 0건이다. 점검 결과와 남은 항목(팀원 동의 등)은 [`보안.md`](docs/01_canonical/보안.md)의 「공개 전환 전 점검」에 있다. 일부 문서에는 팀원의 GitHub 계정명과 수업 일정이 있다.
 
-## 라이선스
-- **코드**(`code/`·`frontend/`·`scripts/`·`.github/`): [MIT](LICENSE)
-- **문서**(`README.md`·`PLAN.md`·`docs/` 등): [CC BY 4.0](LICENSE-docs.md) — 저작자(CPC 팀)를 밝히면 자유롭게 쓸 수 있다.
-- 외부 자료의 인용·링크는 각 원저작자의 권리다. 팀원 동의와 수업 산출물 권리 규정 확인은 아직이다 ⬜.
