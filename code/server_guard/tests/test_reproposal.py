@@ -81,8 +81,8 @@ def llm_items(items):
     return {i.resource_id: i for i in items if i.proposer == "llm"}
 
 
-# ---------------- E7: 켜지 않으면 달라지지 않는다 ----------------
-def test_e7_default_off_calls_once_and_keeps_old_behavior():
+# ---------------- E7: 끄면(0) 달라지지 않는다 — 기본값은 D-079로 켜짐 ----------------
+def test_e7_explicit_zero_calls_once_and_keeps_old_behavior():
     clock, cloud, a, _ = make_world()
     chat = ScriptChat(D(BAD(a)))
     items = propose(chat, cloud, clock, 0)
@@ -156,14 +156,14 @@ def test_identical_duplicates_collapse_to_one_item():
     assert len(items) == 1 and (items[0].label, items[0].flags) == ("cleanup", ())
 
 
-def test_default_off_also_collapses_duplicates_and_sends_conflict_to_owner():
+def test_explicit_zero_also_collapses_duplicates_and_sends_conflict_to_owner():
     """재제안이 꺼져 있어도(기본값) 최초 응답의 같은 자원 중복은 한 건으로 줄고, 충돌하면 어느 쪽도 믿지 않고 사람에게 넘어간다."""
     clock, cloud, a, _ = make_world()
     items = [i for i in propose(ScriptChat(D(GOOD(a), BAD(a))), cloud, clock, 0) if i.proposer == "llm" and i.resource_id == a]
     assert [(i.label, i.action, i.reason) for i in items] == [("ask_owner", "none", "llm_duplicate_conflict")]
 
 
-def test_default_off_conflicting_verdicts_never_execute_even_with_approval():
+def test_explicit_zero_conflicting_verdicts_never_execute_even_with_approval():
     """승인 응답이 있어도 충돌 판정(cleanup+keep)이 중지로 이어지지 않는다(기본값 0)."""
     clock, cloud, a, _ = make_world()
     audit = AuditLog(clock.now)
@@ -503,3 +503,31 @@ def test_r2_mutants_are_caught(monkeypatch, name):
         repl = allow_missing
     monkeypatch.setattr(mod, attr, repl)
     assert scenario_suite() != []                                                         # 변조하면 시험이 잡는다
+
+
+# ---------------- D-079: 기본값 켜짐(재제안 최대 2회) ----------------
+def test_d079_default_is_two_reproposals_and_reproposes_a_mismatch():
+    """인자 없이 만든 LLMProposer는 재제안 2회(상한)로 켜져 있다. 근거가 어긋난 정리 제안을 다시 묻고, 바로잡히면 그 응답을 쓴다."""
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)), D(GOOD(a)))
+    proposer = LLMProposer(chat)                                                         # 기본값
+    assert proposer.max_reproposals == reproposal.MAX_ROUNDS == 2
+    items = proposer.propose(cloud, clock.now(), set())
+    assert len(chat.prompts) == 2 and "<recheck>" in chat.prompts[1]
+    it = llm_items(items)[a]
+    assert (it.label, it.flags) == ("cleanup", ("reproposed:1",))
+    assert check_evidence(cloud, a, it.evidence)[0]                                      # 바로잡힌 근거는 수집값과 맞는다
+
+
+def test_d079_explicit_zero_still_turns_the_loop_off():
+    """기본값이 켜짐이어도 max_reproposals=0을 주면 예전처럼 한 번만 부른다(되돌리는 방법 — D-079)."""
+    clock, cloud, a, _ = make_world()
+    chat = ScriptChat(D(BAD(a)), D(GOOD(a)))
+    LLMProposer(chat, max_reproposals=0).propose(cloud, clock.now(), set())
+    assert len(chat.prompts) == 1
+
+
+def test_d079_demo_cli_default_is_two():
+    from server_guard.demo import build_parser
+    assert build_parser().parse_args([]).reproposals == 2
+    assert build_parser().parse_args(["--reproposals", "0"]).reproposals == 0

@@ -50,12 +50,16 @@ def script_for(names: dict[str, str]) -> dict[str, tuple[int, str, str]]:
             by["⑨"]: (30, "approve", "owner"), by["⑩"]: (10, "approve", "owner")}   # ②는 응답 없음
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", nargs="?", const="env", default="", help="주면 gpt-6-luna가 판정을 제안. 값 없이 쓰면 환경 변수 OPENAI_API_KEY, 경로를 주면 옛 방식(.env, 환경 변수가 없을 때만)")
-    ap.add_argument("--reproposals", type=int, default=0, choices=[0, 1, 2], help="(--llm과 함께) 근거가 어긋난 정리 제안을 최대 N회(0~2) 재제안받는다(하네스 E, 기본 0=꺼짐)")
+    ap.add_argument("--reproposals", type=int, default=2, choices=[0, 1, 2], help="(--llm과 함께) 근거가 어긋난 정리 제안을 최대 N회(0~2) 재제안받는다(하네스 E, 기본 2 = 켜짐, D-079; 0이면 끔)")
     ap.add_argument("--out", default="results")
-    a = ap.parse_args()
+    return ap
+
+
+def main() -> None:
+    a = build_parser().parse_args()
     clock, fake, cloud, names = build_world()
     ids = {v[0]: k for k, v in names.items() if k != "_ids"}
     cloud.inject("delete", "drop_response", resource_id=ids["⑧"])               # 응답 유실을 겹쳐도 중복 삭제가 없어야 한다
