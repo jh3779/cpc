@@ -1,26 +1,54 @@
 #!/usr/bin/env bash
 # 비밀값·위험한 파일 이름 검사. 패턴 기반이라 전부를 잡지는 못한다(사람이 한 번 더 확인).
-# 사용: bash scripts/check_secrets.sh            → 추적 중인 파일 전체(인덱스와 HEAD의 내용 — pre-push·CI)
-#       bash scripts/check_secrets.sh --staged   → 스테이징된 변경만(인덱스의 내용 — pre-commit 훅)
+# 사용: bash scripts/check_secrets.sh                    → 추적 중인 파일 전체(인덱스와 HEAD의 내용 — CI·local_ci)
+#       bash scripts/check_secrets.sh --staged           → 스테이징된 변경만(인덱스의 내용 — pre-commit 훅)
+#       bash scripts/check_secrets.sh --from-push-stdin  → pre-push 훅이 stdin으로 주는 「<로컬 ref> <로컬 sha> <원격 ref> <원격 sha>」를 읽어
+#                                                          **원격에 새로 올라가는 모든 커밋**이 추가·수정한 파일을 검사한다(마지막 커밋에서 지웠어도 이력에 남으므로).
+#                                                          올라가는 범위를 계산하지 못하면 막는다. 줄이 없으면 기본 검사(인덱스·HEAD)를 한다.
 # 검사하는 것은 **커밋·푸시에 실제로 들어가는 내용**(git이 가진 사본)이다. 작업 폴더만 바꾼 내용은 보지 않는다.
 # 걸린 줄은 「파일:줄 [규칙 이름]」으로만 출력하고 **원문은 출력하지 않는다**(출력이 CI 로그에 남으므로 — docs/01_canonical/보안.md 공개 전환 점검의 Actions 로그 칸).
-set -u
+set -u -o pipefail
 cd "$(git rev-parse --show-toplevel)"
 gitq() { git -c core.quotePath=false -c color.grep=never "$@"; }   # 한글·특수 문자 이름을 따옴표로 감싸지 않게(감싸면 그 파일을 건너뛰었다)
-staged=0
-[ "${1:-}" = "--staged" ] && staged=1
-if [ "$staged" -eq 1 ]; then
-  files=$(gitq diff --cached --name-only --diff-filter=ACM -z | tr '\0' '\n')   # -z: 이름을 따옴표로 감싸지 않는다
-  sources="--cached"
-else
-  files=$(gitq ls-files -z | tr '\0' '\n')
-  sources="--cached"
-  git rev-parse -q --verify HEAD >/dev/null && sources="--cached HEAD"   # 커밋된 내용도 본다(지운 것을 스테이징만 해도 올라가는 커밋에는 남아 있다)
-fi
-[ -z "$files" ] && exit 0
+zero="0000000000000000000000000000000000000000"
+mode="all"
+case "${1:-}" in --staged) mode="staged" ;; --from-push-stdin) mode="push" ;; esac
 fail=0
+# 검사할 (출처, 그 출처에서 볼 파일 목록) — 출처는 --cached(인덱스)·HEAD·커밋 SHA
+targets=""          # 줄마다 「출처」, 파일 목록은 $tmp/<번호>에 둔다
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+n=0
+next_target() { n=$((n+1)); printf '%s\n' "$1" >> "$tmp/sources"; out="$tmp/files.$n"; }   # 바깥 셸에서 부른다(파이프 뒤에서 부르면 번호가 늘지 않는다)
+if [ "$mode" = "push" ]; then
+  seen=0
+  while read -r lref lsha rref rsha; do
+    [ -z "${lsha:-}" ] && continue
+    seen=1
+    [ "$lsha" = "$zero" ] && continue                                              # 원격 브랜치 삭제 — 올라가는 내용이 없다
+    if [ -n "${rsha:-}" ] && [ "$rsha" != "$zero" ] && git cat-file -e "${rsha}^{commit}" 2>/dev/null; then
+      commits=$(git rev-list "$rsha..$lsha" 2>/dev/null) || { echo "[비밀값 검사] 올라가는 범위($rsha..$lsha)를 계산하지 못해 막습니다" >&2; exit 1; }
+    else
+      commits=$(git rev-list "$lsha" --not --remotes 2>/dev/null) || { echo "[비밀값 검사] 올라가는 범위($lsha)를 계산하지 못해 막습니다" >&2; exit 1; }   # 새 브랜치·원격 커밋이 로컬에 없음 → 어느 원격에도 없는 커밋 전부
+    fi
+    for c in $commits; do
+      if git rev-parse -q --verify "${c}^1" >/dev/null; then
+        next_target "$c"; gitq diff --name-only -z --diff-filter=ACMRT "${c}^1" "$c" | tr '\0' '\n' > "$out" || { echo "[비밀값 검사] 커밋 $c의 변경 파일을 구하지 못해 막습니다" >&2; exit 1; }   # 첫 부모 대비 추가·수정한 파일(병합의 충돌 해결 포함)
+      else
+        next_target "$c"; gitq ls-tree -r --name-only -z "$c" | tr '\0' '\n' > "$out" || { echo "[비밀값 검사] 커밋 $c의 파일을 구하지 못해 막습니다" >&2; exit 1; }   # 첫 커밋은 전부
+      fi
+    done
+  done
+  [ "$seen" = "0" ] && mode="all"                                                  # 줄이 없으면(수동 실행 등) 기본 검사
+fi
+if [ "$mode" = "staged" ]; then
+  next_target "--cached"; gitq diff --cached --name-only --diff-filter=ACM -z | tr '\0' '\n' > "$out"
+elif [ "$mode" = "all" ]; then
+  next_target "--cached"; gitq ls-files -z | tr '\0' '\n' > "$out"
+  if git rev-parse -q --verify HEAD >/dev/null; then next_target "HEAD"; gitq ls-tree -r --name-only -z HEAD | tr '\0' '\n' > "$out"; fi   # 지운 것을 스테이징만 해도 올라가는 커밋에는 남아 있다
+fi
+[ -s "$tmp/sources" ] || exit 0
 # 파일 이름
-bad_names=$(echo "$files" | grep -E '(^|/)(\.env(\..*)?|.*\.pem|.*credentials.*\.json|.*accessKeys.*\.csv|id_rsa|serviceAccountKey.*|client_secret.*)$' || true)
+bad_names=$(cat "$tmp"/files.* | sort -u | grep -E '(^|/)(\.env(\..*)?|.*\.pem|.*credentials.*\.json|.*accessKeys.*\.csv|id_rsa|serviceAccountKey.*|client_secret.*)$' || true)
 if [ -n "$bad_names" ]; then echo "[위험한 파일 이름]"; echo "$bad_names"; fail=1; fi
 # 내용 패턴 — 규칙 이름과 정규식
 rules='aws-access-key	(AKIA|ASIA)[0-9A-Z]{16}
@@ -31,15 +59,18 @@ slack-token	xox[baprs]-[A-Za-z0-9-]{10,}
 private-key	-----BEGIN [A-Z ]*PRIVATE KEY-----
 google-api-key	AIza[0-9A-Za-z_-]{30,}'
 pattern=$(echo "$rules" | cut -f2 | paste -sd'|' -)          # 모든 규칙을 합친 것 — 먼저 걸린 파일만 찾고, 그 파일만 규칙별로 다시 본다(속도)
-hits=$(for src in $sources; do
-  gitq grep -I -l -z -E -e "$pattern" $src -- 2>/dev/null | while IFS= read -r -d '' f; do
-    [ "$src" = HEAD ] && f=${f#HEAD:}
-    if [ "$staged" -eq 1 ]; then printf '%s\n' "$files" | grep -Fxq -- "$f" || continue; fi   # --staged는 스테이징된 파일만
+i=0
+hits=$(while IFS= read -r src; do
+  i=$((i+1)); list="$tmp/files.$i"
+  [ -s "$list" ] || continue
+  gitq grep -I -l -z -E -e "$pattern" "$src" -- 2>/dev/null | while IFS= read -r -d '' f; do
+    [ "$src" = "--cached" ] || f=${f#"$src":}                                   # 트리 검색 결과의 「출처:」 접두어를 뗀다
+    grep -Fxq -- "$f" "$list" || continue                                       # 그 출처에서 볼 파일만
     echo "$rules" | while IFS=$'\t' read -r name re; do
-      gitq grep -I -h -n -E -e "$re" $src -- ":(literal)$f" 2>/dev/null | cut -d: -f1 | while read -r n; do printf '%s:%s [%s]\n' "$f" "$n" "$name"; done   # 줄 번호만 남긴다(원문 버림)
+      gitq grep -I -h -n -E -e "$re" "$src" -- ":(literal)$f" 2>/dev/null | cut -d: -f1 | while read -r ln; do printf '%s:%s [%s]\n' "$f" "$ln" "$name"; done   # 줄 번호만 남긴다(원문 버림)
     done
   done
-done | sort -u)
+done < "$tmp/sources" | sort -u)
 if [ -n "$hits" ]; then echo "[비밀값 의심 패턴]"; echo "$hits"; fail=1; fi
 if [ "$fail" -eq 0 ]; then echo "비밀값 검사 통과(패턴 기반, 완전하지 않음)"; fi
 exit "$fail"

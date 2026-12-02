@@ -171,3 +171,78 @@ def test_c3_files_with_non_ascii_or_quoted_names_are_scanned(repo, fname, mode):
     git(repo, "add", "-A")
     r = check(repo, *mode)
     assert r.returncode == 1 and f"{fname}:1 [google-api-key]" in r.stdout
+
+
+# ── pre-push: 올라가는 모든 커밋을 검사(#187 자동 리뷰 067284b 필수 보완) ──
+# P 원격에 새로 올라가는 커밋마다, 그 커밋이 추가·수정한 파일 내용에 비밀값이 있으면 막는다(마지막 커밋에서 지웠어도). 범위를 계산하지 못하면 막는다.
+ZERO = "0" * 40
+
+
+def head(repo):
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env(), capture_output=True, text=True, check=True).stdout.strip()
+
+
+def push_check(repo, lines):
+    return subprocess.run(["bash", "scripts/check_secrets.sh", "--from-push-stdin"], cwd=repo, env=env(), input="".join(l + "\n" for l in lines),
+                          capture_output=True, text=True, timeout=60)
+
+
+def secret_then_removed(repo, value=None):
+    value = value or FAKE["aws-access-key"]
+    (repo / "s.txt").write_text(value + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt"); git(repo, "commit", "-q", "-m", "add")
+    (repo / "s.txt").write_text("clean\n", encoding="utf-8")
+    git(repo, "add", "s.txt"); git(repo, "commit", "-q", "-m", "remove")
+    return value
+
+
+def test_p_a_secret_committed_then_removed_in_the_same_push_is_caught(repo):
+    base = head(repo)
+    value = secret_then_removed(repo)
+    assert check(repo).returncode == 0                                                   # 마지막 상태만 보면 통과한다
+    r = push_check(repo, [f"refs/heads/main {head(repo)} refs/heads/main {base}"])
+    assert r.returncode == 1 and "s.txt:1 [aws-access-key]" in r.stdout and not leaked(r.stdout + r.stderr, value)
+
+
+def test_p_a_new_branch_push_checks_every_commit_not_on_a_remote(repo):
+    secret_then_removed(repo)
+    r = push_check(repo, [f"refs/heads/main {head(repo)} refs/heads/main {ZERO}"])
+    assert r.returncode == 1 and "s.txt:1 [aws-access-key]" in r.stdout
+
+
+def test_p_a_branch_that_is_not_checked_out_is_checked(repo):
+    git(repo, "checkout", "-q", "-b", "other")
+    secret_then_removed(repo)
+    other = head(repo)
+    git(repo, "checkout", "-q", "-")
+    r = push_check(repo, [f"refs/heads/other {other} refs/heads/other {ZERO}"])
+    assert r.returncode == 1 and "s.txt:1 [aws-access-key]" in r.stdout
+
+
+def test_p_commits_already_on_the_remote_are_not_rechecked(repo):
+    secret_then_removed(repo)
+    already = head(repo)                                                                   # 이미 원격에 있는 지점(이번 push 범위 밖)
+    (repo / "n.txt").write_text("clean\n", encoding="utf-8")
+    git(repo, "add", "n.txt"); git(repo, "commit", "-q", "-m", "next")
+    assert push_check(repo, [f"refs/heads/main {head(repo)} refs/heads/main {already}"]).returncode == 0
+
+
+def test_p_a_branch_deletion_push_passes(repo):
+    assert push_check(repo, [f"(delete) {ZERO} refs/heads/gone {head(repo)}"]).returncode == 0
+
+
+def test_p_an_unknown_commit_fails_closed(repo):
+    r = push_check(repo, [f"refs/heads/main {'1' * 40} refs/heads/main {ZERO}"])
+    assert r.returncode == 1 and "범위" in (r.stdout + r.stderr)
+
+
+def test_p_without_push_lines_it_checks_the_index_and_head(repo):
+    (repo / "s.txt").write_text(FAKE["github-pat"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt"); git(repo, "commit", "-q", "-m", "x")
+    assert push_check(repo, []).returncode == 1
+
+
+def test_p_the_pre_push_hook_passes_the_pushed_refs():
+    text = (ROOT / "lefthook.yml").read_text(encoding="utf-8")
+    block = text[text.index("secrets-all:"):text.index("links-all:")]
+    assert "check_secrets.sh --from-push-stdin" in block and "use_stdin: true" in block
