@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "analysis": {
+    "todo-flask": {"kind":"web_app","runtime":"python","framework":"flask","entry":"app.py","port":5000,"needs.db":"sql","needs.db_engine":"postgres","needs.storage":"unknown"},
+    "catalog-node": {"kind":"web_app","runtime":"node","framework":"express","entry":"server.js","port":3000,"needs.db":"sql","needs.db_engine":"mysql","needs.storage":"unknown"},
+    "photo-django": {"kind":"web_app","runtime":"python","framework":"django","entry":"manage.py","port":"unknown","needs.db":"nosql","needs.db_engine":"unknown","needs.storage":"unknown"},
+    "resize-fn": {"kind":"function","runtime":"python","framework":"unknown","entry":"lambda_function.py","port":"unknown","needs.db":"none","needs.db_engine":"unknown","needs.storage":"unknown"},
+    "mixed-entry": {"kind":"unknown","runtime":"unknown","framework":"unknown","entry":"unknown","port":"unknown","needs.db":"unknown","needs.db_engine":"unknown","needs.storage":"unknown"}
+  },
+  "design_validation": {
+    "V01":"pass","V02":"pass","V03":"pass","V04":"pass","V05":"pass",
+    "X01":"reject","X02":"reject","X03":"reject","X04":"reject","X05":"reject"
+  },
+  "design_proposal_requirements": ["compute_kind","db_presence","db_engine","ttl_days","access"]
+}
