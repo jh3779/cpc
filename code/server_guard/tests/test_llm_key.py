@@ -599,3 +599,27 @@ def test_r_other_server_errors_and_timeouts_are_not_given_back(monkeypatch, tmp_
     with pytest.raises(SystemExit):
         llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log)).json_call("x")
     assert len(sent) == 1 and llm_arm._prior_calls(str(log)) == 1                   # 처리됐을 수 있어 돌려주지 않는다(다시 시도도 하지 않음)
+
+
+# ── 돌려주는 것은 4xx 거절(408·429 제외)뿐 — 3xx 등 그 밖의 HTTP 상태도 예약을 유지(#196 자동 리뷰 d421a8d 필수 보완) ──
+@pytest.mark.parametrize("code", [300, 302, 304, 399, 600])
+def test_r_non_4xx_http_statuses_keep_the_reservation(monkeypatch, tmp_path, fresh_counter, code):
+    log, sent = tmp_path / f"h{code}.jsonl", []
+    monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([code], sent))
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("x")
+    assert len(sent) == 1 and llm_arm._prior_calls(str(log)) == 1                    # 다시 시도하지 않고, 상한에서 돌려주지도 않는다
+    _restart(monkeypatch)
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("y")     # 상한 1을 이미 썼다
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 422, 499])
+def test_r_4xx_rejections_other_than_408_429_give_the_slot_back(monkeypatch, tmp_path, fresh_counter, code):
+    log, sent = tmp_path / f"r{code}.jsonl", []
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([code], sent))
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("x")
+    assert len(sent) == 1 and llm_arm._prior_calls(str(log)) == 0

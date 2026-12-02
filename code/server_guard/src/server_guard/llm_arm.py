@@ -167,7 +167,7 @@ class Chat:
     audit_path(없으면 환경 변수 SG_LLM_AUDIT_LOG)를 주면 상한은 **그 파일에 기록된 요청 수**로 세고, 요청마다(재시도 포함) 그 파일의 OS 잠금 안에서
     「상한 확인 → 예약 줄(status=reserved, call_id) 기록·디스크 확정」을 한 번에 한 뒤에만 요청한다 — 재실행·여러 프로세스에서도 합계가 유지된다.
     예약을 못 쓰면 요청하지 않고 멈춘다. 결과(프롬프트·출력·메타, 실패는 status=error)는 같은 call_id로 바로 덧붙인다.
-    예약은 서버가 4xx(408·429 제외)로 거절했을 때만 돌려준다 — 408·429·5xx·응답 뒤 기록 실패·시간 초과·연결 오류·강제 종료는 요청이 처리됐을 수 있어 계속 센다(재시작해도).
+    예약은 서버가 4xx(408·429 제외)로 거절했을 때만 돌려준다 — 그 밖의 HTTP 상태(408·429·5xx·3xx 등)·응답 뒤 기록 실패·시간 초과·연결 오류·강제 종료는 요청이 처리됐을 수 있어 계속 센다(재시작해도).
     감사 기록이 없으면 상한은 이 프로세스 안에서만 센다."""
 
     def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None) -> None:
@@ -254,9 +254,9 @@ class Chat:
             with urllib.request.urlopen(req, timeout=60) as r:
                 data = json.load(r)
         except urllib.error.HTTPError as e:
-            if e.code in _RETRY_CODES or e.code >= 500 or e.code == 408:   # 서버 오류·시간 초과는 처리 여부를 알 수 없다(다시 시도는 _RETRY_CODES만)
-                raise _Uncertain(e.code, repr(e.read()[:200]))
-            raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
+            if 400 <= e.code < 500 and e.code not in (408, 429):        # 확실한 거절(4xx, 408·429 제외)만 예약을 돌려준다
+                raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
+            raise _Uncertain(e.code, repr(e.read()[:200]))               # 그 밖(408·429·5xx·3xx 등)은 처리 여부를 알 수 없다 — 다시 시도는 _RETRY_CODES만
         try:
             content = data["choices"][0]["message"]["content"]
             out = json.loads(content)
