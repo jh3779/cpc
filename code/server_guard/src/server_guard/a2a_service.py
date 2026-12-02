@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -37,7 +36,7 @@ from a2a.types.a2a_pb2 import (
 )
 from a2a.utils.constants import PROTOCOL_VERSION_1_0, TransportProtocol
 
-from .a2a_common import safe_task_file
+from .a2a_common import list_task_files, safe_task_file, write_task_file
 from .clock import UTC
 from .fake_cloud import FakeCloud
 
@@ -90,9 +89,7 @@ class FileTaskStore(TaskStore):
         return safe_task_file(self.dir, task_id)                 # 작업 ID가 저장 디렉터리 밖을 가리키지 못하게(ValueError)
 
     async def save(self, task: Task, context: ServerCallContext) -> None:
-        tmp = self._path(task.id).with_suffix(".tmp")
-        tmp.write_text(json_format.MessageToJson(task), encoding="utf-8")
-        os.replace(tmp, self._path(task.id))
+        write_task_file(self.dir, task.id, json_format.MessageToJson(task))      # 검사한 경로에 예측할 수 없는 임시 파일로 원자적 교체
 
     async def get(self, task_id: str, context: ServerCallContext) -> Task | None:
         try:
@@ -104,7 +101,7 @@ class FileTaskStore(TaskStore):
         return json_format.Parse(p.read_text(encoding="utf-8"), Task())
 
     async def list(self, params: ListTasksRequest, context: ServerCallContext) -> ListTasksResponse:
-        tasks = [json_format.Parse(p.read_text(encoding="utf-8"), Task()) for p in sorted(self.dir.glob("*.json"))]
+        tasks = [json_format.Parse(p.read_text(encoding="utf-8"), Task()) for p in list_task_files(self.dir)]
         return ListTasksResponse(tasks=tasks, total_size=len(tasks))
 
     async def delete(self, task_id: str, context: ServerCallContext) -> None:
