@@ -121,7 +121,7 @@ class _ComputeMixin:
         return out
 
     def _sg_ingress(self, sg_ids: set[str]) -> dict[str, bool] | None:
-        """보안 그룹 ID → 인바운드 규칙이 하나라도 있는가. 조회가 거부·실패하면 None(정리용 정책 v03에는 `ec2:DescribeSecurityGroups`가 없다 ⬜)."""
+        """보안 그룹 ID → 인바운드 규칙이 하나라도 있는가. 조회가 거부·실패하면 None(정리용 정책 v03에는 `ec2:DescribeSecurityGroups`가 없고 `IAM정책-v03-r1.json`에 추가했다 — 계정 적용 전까지 보류 ⬜)."""
         if not sg_ids:
             return {}
         try:
