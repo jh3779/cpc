@@ -111,3 +111,63 @@ def test_file_names_with_shell_or_sed_special_characters_are_still_reported(repo
     git(repo, "add", "-A")
     r = check(repo)
     assert r.returncode == 1 and f"{fname}:1 [github-pat]" in r.stdout
+
+
+# ── 검사 대상 = 커밋·푸시에 들어가는 내용(#187 자동 리뷰 e00406d 필수 보완) ──
+# C1 --staged는 인덱스(다음 커밋에 들어갈 사본)를 검사한다 — 작업 폴더만 깨끗하게 바꿔도 통과하지 않는다. 반대로 작업 폴더에만 있는 값은 커밋되지 않으므로 막지 않는다.
+# C2 기본 모드(pre-push·CI)는 인덱스와 HEAD(커밋된 내용)를 검사한다.
+# C3 한글·특수 문자 이름의 파일도 내용을 검사한다(git이 이름을 따옴표로 감싸 내보내 건너뛰던 문제).
+def test_c1_staged_secret_with_a_cleaned_working_copy_is_caught(repo):
+    value = FAKE["github-token"]
+    (repo / "s.txt").write_text(f"{value}\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    (repo / "s.txt").write_text("clean\n", encoding="utf-8")                          # 작업 폴더만 지우고 다시 add하지 않음
+    r = check(repo, "--staged")
+    assert r.returncode == 1 and "s.txt:1 [github-token]" in r.stdout and not leaked(r.stdout + r.stderr, value)
+
+
+def test_c1_a_secret_only_in_the_working_copy_does_not_block_the_commit(repo):
+    (repo / "ok.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")       # 스테이징하지 않은 수정 — 커밋되지 않는다
+    (repo / "n.txt").write_text("clean\n", encoding="utf-8")
+    git(repo, "add", "n.txt")
+    assert check(repo, "--staged").returncode == 0
+
+
+def test_c2_committed_secret_with_a_cleaned_working_copy_is_caught_before_push(repo):
+    (repo / "s.txt").write_text(FAKE["aws-access-key"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    git(repo, "commit", "-q", "-m", "oops")
+    (repo / "s.txt").write_text("clean\n", encoding="utf-8")                          # 커밋 뒤 작업 폴더만 깨끗하게
+    r = check(repo)
+    assert r.returncode == 1 and "s.txt:1 [aws-access-key]" in r.stdout
+    assert "HEAD:" not in r.stdout and r.stdout.count("s.txt:1 [aws-access-key]") == 1   # 인덱스·HEAD에서 같은 줄은 한 번만, 이름은 그대로
+
+
+def test_c1_staged_mode_checks_only_the_staged_files(repo):
+    """pre-commit은 이번에 스테이징한 파일만 본다(이미 커밋된 다른 파일은 pre-push 전체 검사가 본다)."""
+    (repo / "old.txt").write_text(FAKE["aws-access-key"] + "\n", encoding="utf-8")
+    git(repo, "add", "old.txt")
+    git(repo, "commit", "-q", "-m", "old")
+    (repo / "n.txt").write_text("clean\n", encoding="utf-8")
+    git(repo, "add", "n.txt")
+    assert check(repo, "--staged").returncode == 0 and check(repo).returncode == 1
+
+
+def test_c2_committed_secret_with_a_staged_removal_is_still_caught(repo):
+    (repo / "s.txt").write_text(FAKE["aws-access-key"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    git(repo, "commit", "-q", "-m", "oops")
+    (repo / "s.txt").write_text("clean\n", encoding="utf-8")
+    git(repo, "add", "s.txt")                                                           # 지운 것을 스테이징만 하고 커밋은 안 함 — 올라가는 커밋에는 값이 있다
+    assert check(repo).returncode == 1
+
+
+@pytest.mark.parametrize("fname", ["비밀.txt", "문서/설명 파일.md", "q\"uote.txt"])
+@pytest.mark.parametrize("mode", [[], ["--staged"]])
+def test_c3_files_with_non_ascii_or_quoted_names_are_scanned(repo, fname, mode):
+    path = repo / fname
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(FAKE["google-api-key"] + "\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo, *mode)
+    assert r.returncode == 1 and f"{fname}:1 [google-api-key]" in r.stdout
