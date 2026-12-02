@@ -1,0 +1,39 @@
+{
+  "run_id": "20261202T032941Z-84c55c",
+  "created_at_utc": "2026-12-02T03:30:18.636272+00:00",
+  "mode": "reference_prompt_llm",
+  "model": "gpt-6-sol",
+  "cases": 5,
+  "repeats": 3,
+  "models_actual": [
+    "gpt-6-sol"
+  ],
+  "criterion_rows": 75,
+  "correct": 75,
+  "accuracy": 1.0,
+  "analysis_based": {
+    "correct": 45,
+    "count": 45
+  },
+  "user_requirements": {
+    "correct": 30,
+    "count": 30
+  },
+  "calls": 15,
+  "total_tokens": 7522,
+  "avg_latency_ms": 2500.07,
+  "design_validator": {
+    "correct": 14,
+    "count": 15,
+    "accuracy": 0.9333333333333333
+  },
+  "jsonl": "design-llm-evaluation-20261202T032941Z.jsonl",
+  "audit_log": "llm-audit.jsonl",
+  "max_calls": 30,
+  "limitations": [
+    "Evaluator-authored provisional answer key; independent review pending.",
+    "Reference prompt output is not the repository's product DesignProposal implementation.",
+    "Synthetic profiles only; no user project files are sent."
+  ],
+  "scorecard_csv": "design-llm-scorecard-20261202T032941Z.csv"
+}
