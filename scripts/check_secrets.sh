@@ -8,14 +8,14 @@
 # 검사하는 것은 **커밋·푸시에 실제로 들어가는 내용**(git이 가진 사본)이다. 작업 폴더만 바꾼 내용은 보지 않는다.
 # 걸린 줄은 「파일:줄 [규칙 이름]」으로만 출력하고 **원문은 출력하지 않는다**(출력이 CI 로그에 남으므로 — docs/01_canonical/보안.md 공개 전환 점검의 Actions 로그 칸).
 set -u -o pipefail
-cd "$(git rev-parse --show-toplevel)"
+# 검사 준비·검색이 실패하면 「걸린 것 없음」으로 끝내지 않고 막는다(종료 코드 1) — 이 검사가 push 전 유일한 방어선일 수 있다
+die() { echo "[비밀값 검사] $1 — 검사하지 못해 막습니다" >&2; exit 1; }
+top=$(git rev-parse --show-toplevel) && cd "$top" || die "저장소 최상위 폴더를 찾지 못했습니다"
 gitq() { git -c core.quotePath=false -c color.grep=never "$@"; }   # 한글·특수 문자 이름을 따옴표로 감싸지 않게(감싸면 그 파일을 건너뛰었다)
 zero="0000000000000000000000000000000000000000"
 mode="all"
 case "${1:-}" in --staged) mode="staged" ;; --from-push-stdin) mode="push" ;; esac
 fail=0
-# 검사 준비·검색이 실패하면 「걸린 것 없음」으로 끝내지 않고 막는다(종료 코드 1) — 이 검사가 push 전 유일한 방어선일 수 있다
-die() { echo "[비밀값 검사] $1 — 검사하지 못해 막습니다" >&2; exit 1; }
 # 검사할 (출처, 그 출처에서 볼 파일 목록) — 출처는 --cached(인덱스)·HEAD·커밋 SHA. 출처는 $tmp/sources에 줄마다, 파일 목록은 $tmp/files.<번호>
 tmp=$(mktemp -d) && [ -n "$tmp" ] && [ -d "$tmp" ] || die "임시 디렉터리를 만들지 못했습니다"
 trap 'rm -rf "$tmp"' EXIT
@@ -50,7 +50,9 @@ elif [ "$mode" = "all" ]; then
 fi
 [ -s "$tmp/sources" ] || exit 0
 # 파일 이름
-bad_names=$(cat "$tmp"/files.* | sort -u | grep -E '(^|/)(\.env(\..*)?|.*\.pem|.*credentials.*\.json|.*accessKeys.*\.csv|id_rsa|serviceAccountKey.*|client_secret.*)$' || true)
+cat "$tmp"/files.* > "$tmp/names" || die "파일 이름 목록을 읽지 못했습니다"
+bad_names=$(grep -E '(^|/)(\.env(\..*)?|.*\.pem|.*credentials.*\.json|.*accessKeys.*\.csv|id_rsa|serviceAccountKey.*|client_secret.*)$' "$tmp/names" | sort -u); rc=$?
+[ "$rc" -le 1 ] || die "위험한 파일 이름을 검사하지 못했습니다"                 # grep 1 = 해당 없음
 if [ -n "$bad_names" ]; then echo "[위험한 파일 이름]"; echo "$bad_names"; fail=1; fi
 # 내용 패턴 — 규칙 이름과 정규식
 rules='aws-access-key	(AKIA|ASIA)[0-9A-Z]{16}
@@ -60,7 +62,8 @@ github-pat	github_pat_[A-Za-z0-9_]{20,}
 slack-token	xox[baprs]-[A-Za-z0-9-]{10,}
 private-key	-----BEGIN [A-Z ]*PRIVATE KEY-----
 google-api-key	AIza[0-9A-Za-z_-]{30,}'
-pattern=$(echo "$rules" | cut -f2 | paste -sd'|' -)          # 모든 규칙을 합친 것 — 먼저 걸린 파일만 찾고, 그 파일만 규칙별로 다시 본다(속도)
+printf '%s\n' "$rules" > "$tmp/rules" || die "규칙 목록을 쓰지 못했습니다"     # 반복에 here-string(<<<)을 쓰지 않는다 — bash가 그 임시 파일을 못 만들면 조용히 건너뛴다
+pattern=$(cut -f2 "$tmp/rules" | paste -sd'|' -) && [ -n "$pattern" ] || die "규칙을 합치지 못했습니다"   # 모든 규칙을 합친 것 — 먼저 걸린 파일만 찾고, 그 파일만 규칙별로 다시 본다(속도)
 i=0
 : > "$tmp/hits" || die "결과 파일을 쓰지 못했습니다"
 while IFS= read -r src; do                                                       # 바깥 셸에서 돈다(검색 실패를 여기서 잡는다)
@@ -70,12 +73,15 @@ while IFS= read -r src; do                                                      
   [ "$rc" -le 1 ] || die "git grep이 실패했습니다($src, 종료 코드 $rc)"               # 0 걸림 · 1 없음 · 그 밖은 오류
   while IFS= read -r -d '' f; do
     [ "$src" = "--cached" ] || f=${f#"$src":}                                   # 트리 검색 결과의 「출처:」 접두어를 뗀다
-    grep -Fxq -- "$f" "$list" || continue                                       # 그 출처에서 볼 파일만
+    grep -Fxq -- "$f" "$list"; rc=$?                                            # 그 출처에서 볼 파일만(1 = 아님, 2 이상 = 오류)
+    [ "$rc" -le 1 ] || die "검사 대상 목록을 읽지 못했습니다"
+    [ "$rc" -eq 0 ] || continue
     while IFS=$'\t' read -r name re; do
       gitq grep -I -h -n -E -e "$re" "$src" -- ":(literal)$f" > "$tmp/lines" 2>/dev/null; rc=$?
       [ "$rc" -le 1 ] || die "git grep이 실패했습니다($f, 종료 코드 $rc)"
-      cut -d: -f1 "$tmp/lines" | while read -r ln; do printf '%s:%s [%s]\n' "$f" "$ln" "$name"; done >> "$tmp/hits"   # 줄 번호만 남긴다(원문 버림)
-    done <<< "$rules"
+      cut -d: -f1 "$tmp/lines" | while read -r ln; do printf '%s:%s [%s]\n' "$f" "$ln" "$name"; done >> "$tmp/hits" \
+        || die "검출 결과를 쓰지 못했습니다"                                      # 줄 번호만 남긴다(원문 버림)
+    done < "$tmp/rules"
   done < "$tmp/hit"
 done < "$tmp/sources"
 hits=$(sort -u "$tmp/hits") || die "결과를 정리하지 못했습니다"

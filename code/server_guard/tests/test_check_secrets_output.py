@@ -305,3 +305,37 @@ def test_f_a_failing_staged_listing_blocks_instead_of_passing(repo, tmp_path):
     git(repo, "add", "s.txt")
     r = run_with(repo, failing_git(tmp_path, "diff"), "--staged")
     assert r.returncode == 1 and "통과" not in r.stdout
+
+
+# ── 결과 기록·이름 검사·파일 고르기 실패도 막는다(#187 자동 리뷰 87e7f1d 필수 보완) ──
+def failing_tool(tmp_path, tool, when):
+    """`tool`을 인자에 `when`이 있을 때만 실패(2)시키고 나머지는 진짜 도구로 넘기는 PATH."""
+    real = shutil.which(tool)
+    d = tmp_path / f"fake-{tool}-{abs(hash(when))}"
+    d.mkdir()
+    (d / tool).write_text(f'#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = "{when}" ] && {{ echo "{tool}: 실패" >&2; exit 2; }}; done\nexec "{real}" "$@"\n',
+                          encoding="utf-8")
+    (d / tool).chmod(0o755)
+    return {**env(), "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"}
+
+
+@pytest.mark.parametrize("tool,when", [("cut", "-d:"), ("grep", "-Fxq")])
+def test_f_a_failing_result_or_selection_step_blocks_instead_of_passing(repo, tmp_path, tool, when):
+    """줄 번호 결과 기록(cut -d:) · 출처별 파일 고르기(grep -Fxq) · 이름 목록 정리(sort -u) 중 하나가 실패해도 통과로 끝내지 않는다."""
+    (repo / "s.txt").write_text(FAKE["github-token"] + "\n", encoding="utf-8")
+    git(repo, "add", "s.txt")
+    r = run_with(repo, failing_tool(tmp_path, tool, when))
+    assert r.returncode == 1 and "통과" not in r.stdout
+
+
+def test_f_a_failing_name_listing_blocks_instead_of_passing(repo, tmp_path):
+    """내용은 깨끗하고 위험한 이름(.env)만 있을 때, 이름 목록을 읽지 못하면 「해당 없음」으로 끝내지 않는다."""
+    (repo / ".env").write_text("X=1\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    real = shutil.which("cat")
+    d = tmp_path / "fakecat"
+    d.mkdir()
+    (d / "cat").write_text(f'#!/usr/bin/env bash\ncase "$*" in *files.*) echo "cat: 실패" >&2; exit 1;; esac\nexec "{real}" "$@"\n', encoding="utf-8")
+    (d / "cat").chmod(0o755)
+    r = run_with(repo, {**env(), "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"})
+    assert r.returncode == 1 and "통과" not in r.stdout
