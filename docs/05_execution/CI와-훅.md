@@ -109,43 +109,19 @@ bash scripts/check_pr_sha.sh <PR번호> --merge-ready   # 위에 더해 OPEN · 
 
 **소유자 전용: 필수 검사 임시 해제와 복구** (보호 규칙 변경은 소유자만. 해제 전 설정은 기록해 둡니다. 결정·범위·복구 책임: [결정 기록 D-022](../01_canonical/결정-기록.md))
 ```bash
-# 이 저장소 폴더에서 실행한다. 아래 스크립트는 하나라도 실패하면 멈춘다. ① 이 폴더의 origin이 jh3779/server-guard 또는 jh3779/cpc가 아니면 아무것도 바꾸지 않고 중단 ②
-# 통과하면 origin을 새 주소로 맞추고 ③ 이후 원격 작업은 모두 저장소 이름(jh3779/cpc)을 명시한다(D-077 — 옛 주소 전달·현재 폴더의 origin에 의존하지 않는다).
-
 # 임시 해제 — 필수 검사 두 개만 빼고(승인 0명(D-054)·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
-bash -euo pipefail <<'SCRIPT'
-ORIGIN=$(git remote get-url origin)
-printf '%s\n' "$ORIGIN" | grep -Eq '^(https://github\.com/|git@github\.com:)jh3779/(server-guard|cpc)(\.git)?$' \
-  || { echo "중단: 이 폴더의 origin($ORIGIN)이 jh3779/server-guard·jh3779/cpc가 아니다 — 아무것도 바꾸지 않았다"; exit 1; }
-git remote set-url origin https://github.com/jh3779/cpc.git
-REPO=jh3779/cpc
-[ "$(gh repo view "$REPO" --json nameWithOwner --jq .nameWithOwner)" = "$REPO" ] \
-  || { echo "중단: ${REPO}를 조회하지 못했거나 이름이 다르다"; exit 1; }
-gh api "repos/$REPO/branches/main/protection" > ~/protection-backup.json   # 해제 전 설정 보관
-gh api -X DELETE "repos/$REPO/branches/main/protection/required_status_checks"
-gh workflow disable ci -R "$REPO"
-gh workflow disable code-tests -R "$REPO"
-SCRIPT
-
+gh api repos/jh3779/server-guard/branches/main/protection > ~/protection-backup.json   # 해제 전 설정 보관
+gh api -X DELETE repos/jh3779/server-guard/branches/main/protection/required_status_checks
+gh workflow disable ci && gh workflow disable code-tests
 # 복구 — 필수 검사(checks·pytest)를 되돌리고 워크플로를 다시 켠다
-bash -euo pipefail <<'SCRIPT'
-ORIGIN=$(git remote get-url origin)
-printf '%s\n' "$ORIGIN" | grep -Eq '^(https://github\.com/|git@github\.com:)jh3779/(server-guard|cpc)(\.git)?$' \
-  || { echo "중단: 이 폴더의 origin($ORIGIN)이 jh3779/server-guard·jh3779/cpc가 아니다 — 아무것도 바꾸지 않았다"; exit 1; }
-git remote set-url origin https://github.com/jh3779/cpc.git
-REPO=jh3779/cpc
-[ "$(gh repo view "$REPO" --json nameWithOwner --jq .nameWithOwner)" = "$REPO" ] \
-  || { echo "중단: ${REPO}를 조회하지 못했거나 이름이 다르다"; exit 1; }
-gh workflow enable ci -R "$REPO"
-gh workflow enable code-tests -R "$REPO"
-gh api -X PUT "repos/$REPO/branches/main/protection" --input - <<'JSON'
+gh workflow enable ci && gh workflow enable code-tests
+gh api -X PUT repos/jh3779/server-guard/branches/main/protection --input - <<'JSON'
 {"required_status_checks":{"strict":false,"contexts":["checks","pytest"]},"enforce_admins":false,
  "required_pull_request_reviews":{"required_approving_review_count":0,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
  "restrictions":null,"required_linear_history":true,"required_conversation_resolution":true,"allow_force_pushes":false,"allow_deletions":false}
 JSON
-SCRIPT
 ```
-- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명 → **복구 값은 2026-11-30(월) D-054의 0명**, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 옮긴 것이며 **승인 수만 현재 값(0명)으로 바꿨습니다**(1로 두면 복구하면서 D-054가 되돌려집니다). 복구 뒤 `gh api repos/jh3779/cpc/branches/main/protection`으로 같은지 확인하세요.
+- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명 → **복구 값은 2026-11-30(월) D-054의 0명**, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 옮긴 것이며 **승인 수만 현재 값(0명)으로 바꿨습니다**(1로 두면 복구하면서 D-054가 되돌려집니다). 복구 뒤 `gh api repos/jh3779/server-guard/branches/main/protection`으로 같은지 확인하세요.
 
 ## 3. 릴리스(발표용 스냅샷 남기기)
 이 저장소의 "완성품"은 **기획서와 근거 문서 묶음**입니다. 발표 직전에 **그 순간의 모습을 도장 찍어 보관**합니다.
