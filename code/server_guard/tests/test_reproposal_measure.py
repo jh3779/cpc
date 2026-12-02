@@ -1,8 +1,10 @@
 """reproposal_measure — 측정 계획(docs/06_qa-release/재제안-루프-측정-계획-20261202.md)의 판정 규칙과 호출 수 보장.
 LLM은 가짜(키 없음). 실제 측정은 소유자가 로컬 키로 따로 돌린다(D-032)."""
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -151,8 +153,7 @@ def test_cli_reports_this_run_and_audit_cumulative_calls(tmp_path):
 
 # --- #183 자동 리뷰(223ae2b) 필수 보완 — 불변 조건을 먼저 고정한다 ---
 # I1 상한 도달이 아닌 호출 실패는 어느 단계(최초·재제안)에서 나든, 파이프라인이 그 예외를 삼키더라도 판정을 만들지 않는다.
-# I2 같은 감사 기록(파일 실체 기준 — 다른 이름·심볼릭 링크로 넘겨도)을 쓰는 측정은 한 번에 하나만 돈다
-#    — 잠금을 못 잡으면 챗을 만들기 전에 멈춘다(프로세스 간 상한).
+# I2 같은 감사 기록을 쓰는 측정이 동시에 돌아도 실제 요청 합계는 상한을 넘지 않는다(상한은 Chat이 감사 기록 파일 잠금으로 지킨다, #188).
 # I3 결과 파일은 감사 기록과 다른 파일이어야 한다 — 같으면 챗을 만들기 전에 멈추고 감사 기록을 건드리지 않는다.
 # I4 결과의 호출 수는 감사 기록(상한이 세는 것)과 같은 규칙으로 센다 — 과금된 오류 호출도 이번 실행 호출에 들어간다.
 
@@ -184,34 +185,48 @@ def test_i1_cli_writes_the_invalid_report_and_exits_1(tmp_path):
     assert rep["verdict"] is None and rep["invalid"]
 
 
-HOLD = """
-import fcntl, sys
-f = open(sys.argv[1], "a")
-fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-print("locked", flush=True)
-sys.stdin.read()
+MEASURER = r"""
+import io, json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from server_guard import llm_arm, reproposal_measure as rm
+audit, out, go, sent = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+
+class R(io.BytesIO):
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def urlopen(req, timeout=0):
+    with open(sent, "a") as f: f.write("1\n")
+    time.sleep(0.05)
+    body = {"model": "m", "choices": [{"message": {"content": json.dumps({"decisions": []})}}], "usage": {}}
+    return R(json.dumps(body).encode())
+llm_arm.urllib.request.urlopen = urlopen
+while not os.path.exists(go): time.sleep(0.005)
+rm.main(["--pairs", "10", "--max-calls", "3", "--out", out, "--audit", audit],
+        chat_factory=lambda m, c, a: llm_arm.Chat("k", m, max_calls=c, audit_path=a))
 """
 
 
-@pytest.mark.parametrize("via_symlink", [False, True])
-def test_i2_a_second_measurement_on_the_same_audit_log_stops_before_any_call(tmp_path, via_symlink):
-    real = tmp_path / "a.jsonl"
-    audit = real
-    if via_symlink:                                                                    # 같은 감사 기록을 다른 이름으로 넘겨도 같은 잠금이어야 한다
-        audit = tmp_path / "b.jsonl"
-        audit.symlink_to(real)
-    holder = subprocess.Popen([sys.executable, "-c", HOLD, str(real)],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def test_i2_two_measurements_on_the_same_audit_log_never_exceed_the_cap_together(tmp_path):
+    """상한은 실제 Chat이 감사 기록 파일의 잠금으로 지킨다(#188) — 측정 도구는 따로 잠그지 않는다(같은 프로세스에서 두 잠금이 서로 막지 않게).
+    같은 감사 기록으로 측정 두 개가 동시에 돌아도 실제 요청 합계는 상한 3회이고, 둘 다 멈추지 않고 끝난다."""
+    audit, go, sent = tmp_path / "a.jsonl", tmp_path / "go", tmp_path / "sent"
+    src = str(Path(rm.__file__).resolve().parents[1])
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("SG_LLM_", "GIT_", "OPENAI_"))}
+    ps = [subprocess.Popen([sys.executable, "-c", MEASURER, src, str(audit), str(tmp_path / f"r{i}.json"), str(go), str(sent)],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) for i in range(2)]
+    go.write_text("go")
     try:
-        assert holder.stdout.readline().strip() == "locked"                          # 다른 프로세스가 같은 감사 기록으로 측정 중
-        made = []
-        with pytest.raises(SystemExit) as e:
-            rm.main(["--out", str(tmp_path / "r.json"), "--audit", str(audit)], chat_factory=lambda *a: made.append(1))
-        assert made == [] and "다른 측정" in str(e.value) and not (tmp_path / "r.json").exists()
+        for p in ps:
+            p.communicate(timeout=60)                                                    # 잠금끼리 막혀 멈추면 여기서 시간 초과
     finally:
-        holder.communicate("")                                                        # 잡은 프로세스가 끝나면 잠금이 풀린다
-    rm.main(["--pairs", "1", "--out", str(tmp_path / "r.json"), "--audit", str(audit)], chat_factory=lambda m, c, a: FakeLLM(audit=a))
-    assert json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["verdict"]["worse"] is False
+        for p in ps:
+            if p.poll() is None:
+                p.kill()
+    assert sent.read_text().count("1") == 3
+    reps = [json.loads((tmp_path / f"r{i}.json").read_text(encoding="utf-8")) for i in range(2)]
+    assert all("상한" in r["stopped"] and not r["invalid"] for r in reps)
+    assert reps[0]["calls_audit_total"] <= 3 and reps[1]["calls_audit_total"] <= 3
 
 
 @pytest.mark.parametrize("out_name", ["sub/../a.jsonl", "lnk/a.jsonl"])

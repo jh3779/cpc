@@ -8,8 +8,8 @@
 - 키는 출력·기록하지 않는다(키는 Chat이 환경 변수 OPENAI_API_KEY에서 읽어 메모리에만 둔다, D-026·D-032).
 - 실제 호출은 `--max-calls`(기본 40, 소유자 승인 상한)를 넘지 않는다. **상한에 닿았을 때만** 그때까지의 쌍으로 판정하고,
   API 오류·응답 해석 오류 등 다른 실패면 — 재제안 단계에서 나서 파이프라인이 그 예외를 삼켰더라도 — 판정을 만들지 않는다(`invalid`).
-- 같은 감사 기록을 쓰는 측정은 한 번에 하나만 돈다(감사 기록 파일 자체의 OS 잠금을 결과를 쓸 때까지 쥔다 — 잠금은 파일 실체에 걸려
-  다른 이름·링크로 넘겨도 같다). 그래서 상한이 프로세스를 넘어 지켜진다.
+- 상한은 `Chat`이 요청마다 감사 기록 파일의 OS 잠금 안에서 확인·예약하므로(재시도 포함) 같은 감사 기록으로 측정이 여러 개 돌아도 합계가 상한을 넘지 않는다.
+  이 도구는 따로 잠그지 않는다(같은 프로세스에서 두 잠금이 서로 막지 않게). 동시에 돌리면 이번 실행 호출 수에 다른 측정의 호출이 섞일 수 있다.
 - 결과 파일이 이미 있거나 감사 기록과 같은 파일이면 호출하기 전에 멈춘다(덮어쓰지 않음).
   호출 수는 상한과 같은 규칙(감사 기록의 성공 + 과금된 오류)으로 이번 실행분과 누적분을 남긴다.
 - 판정 규칙(`judge`)은 측정 계획과 같고 응답을 본 뒤 바꾸지 않는다.
@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import fcntl
 import json
 import os
 import tempfile
@@ -171,19 +170,6 @@ def _same_path(a: Path, b: Path) -> bool:
     return os.path.realpath(a) == os.path.realpath(b)
 
 
-def _hold_lock(audit: Path) -> int:
-    """감사 기록 파일 자체를 잠근다(없으면 빈 파일로 만든다). OS 잠금은 파일 실체에 걸리므로 같은 감사 기록을 다른 이름·링크로
-    넘긴 측정도 같은 잠금을 다툰다. 잡지 못하면 멈춘다. 잡은 잠금은 프로세스가 끝나면 OS가 푼다."""
-    audit.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(audit, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)   # 내용은 건드리지 않는다(잘라 내지 않음)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        raise SystemExit(f"같은 감사 기록 {audit}으로 다른 측정이 돌고 있어 멈춥니다. 그 측정이 끝난 뒤 다시 실행하십시오")
-    return fd
-
-
 def _write_new(out: Path, text: str) -> None:
     """결과를 새 파일로만 쓴다 — 임시 파일을 배타적으로 만들고 링크로 붙여, 그 사이 누가 같은 경로를 만들었으면 덮어쓰지 않고 멈춘다."""
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -204,23 +190,19 @@ def _write_new(out: Path, text: str) -> None:
 def main(argv: list[str] | None = None, chat_factory: Any = None) -> None:
     a = build_parser().parse_args(argv)
     out, audit = Path(a.out), Path(a.audit)
-    if _same_path(out, audit):                               # 결과가 감사 기록을 덮어쓰지 않게 — 잠금(감사 기록 생성)·호출 전에 멈춘다
+    if _same_path(out, audit):                               # 결과가 감사 기록을 덮어쓰지 않게 — 호출 전에 멈춘다
         raise SystemExit(f"결과(--out) {out}와 감사 기록(--audit) {audit}가 같은 파일입니다. 서로 다른 경로를 주십시오")
-    fd = _hold_lock(audit)                                   # 결과를 쓸 때까지 쥔다(같은 감사 기록의 측정은 한 번에 하나 → 상한이 프로세스를 넘어 지켜짐)
-    try:
-        if out.exists():                                     # 이전 결과(감사 기록의 하드 링크 포함)를 덮어쓰지 않는다 — 호출하기 전에 멈춘다
-            raise SystemExit(f"결과 파일 {out}이 이미 있습니다. 덮어쓰지 않으니 --out으로 새 경로를 주십시오(감사 기록의 상한은 이어서 셉니다)")
-        prior = prior_calls(a.audit)                        # 이번 실행 전에 감사 기록에 있던 호출 수(상한도 여기서부터 이어 센다)
-        chat = (chat_factory or _real_chat)(a.model, a.max_calls, a.audit)
-        report = measure(chat, a.pairs)
-        total = prior_calls(a.audit)                        # 상한과 같은 규칙(성공 + 과금된 오류)으로 다시 센다
-        report.update({"plan": PLAN, "model_requested": a.model, "max_calls": a.max_calls,
-                       "calls_this_run": total - prior, "calls_audit_prior": prior, "calls_audit_total": total,
-                       "finished_at": datetime.now(timezone.utc).isoformat(),
-                       "per_call": [{k: c.get(k) for k in ("prompt_sha256", "model_actual", "usage", "ts")} for c in getattr(chat, "record", [])]})
-        _write_new(out, json.dumps(report, ensure_ascii=False, indent=2))
-    finally:
-        os.close(fd)                                         # 잠금을 푼다(잠금 파일은 지우지 않는다 — 지우면 다른 프로세스가 다른 파일을 잠글 수 있다)
+    if out.exists():                                     # 이전 결과(감사 기록의 하드 링크 포함)를 덮어쓰지 않는다 — 호출하기 전에 멈춘다
+        raise SystemExit(f"결과 파일 {out}이 이미 있습니다. 덮어쓰지 않으니 --out으로 새 경로를 주십시오(감사 기록의 상한은 이어서 셉니다)")
+    prior = prior_calls(a.audit)                        # 이번 실행 전에 감사 기록에 있던 호출 수(상한도 여기서부터 이어 센다)
+    chat = (chat_factory or _real_chat)(a.model, a.max_calls, a.audit)
+    report = measure(chat, a.pairs)
+    total = prior_calls(a.audit)                        # 상한과 같은 규칙(성공 + 과금된 오류)으로 다시 센다
+    report.update({"plan": PLAN, "model_requested": a.model, "max_calls": a.max_calls,
+                   "calls_this_run": total - prior, "calls_audit_prior": prior, "calls_audit_total": total,
+                   "finished_at": datetime.now(timezone.utc).isoformat(),
+                   "per_call": [{k: c.get(k) for k in ("prompt_sha256", "model_actual", "usage", "ts")} for c in getattr(chat, "record", [])]})
+    _write_new(out, json.dumps(report, ensure_ascii=False, indent=2))
     this_run, v = report["calls_this_run"], report["verdict"]
     verdict = v["decision"] if v else f"판정 없음({report['invalid'] or '완료된 쌍 없음'})"
     print(f"쌍 {report['pairs_completed']}/{a.pairs}, 이번 호출 {this_run}회(감사 기록 누적 {report['calls_audit_total']}회), 판정: {verdict} → {out}")
