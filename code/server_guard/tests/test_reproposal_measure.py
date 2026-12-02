@@ -151,8 +151,9 @@ def test_cli_reports_this_run_and_audit_cumulative_calls(tmp_path):
 
 # --- #183 자동 리뷰(223ae2b) 필수 보완 — 불변 조건을 먼저 고정한다 ---
 # I1 상한 도달이 아닌 호출 실패는 어느 단계(최초·재제안)에서 나든, 파이프라인이 그 예외를 삼키더라도 판정을 만들지 않는다.
-# I2 같은 감사 기록을 쓰는 측정은 한 번에 하나만 돈다 — 잠금을 못 잡으면 챗을 만들기 전에 멈춘다(프로세스 간 상한).
-# I3 결과·잠금 파일은 감사 기록과 다른 파일이어야 한다 — 같으면 챗을 만들기 전에 멈추고 감사 기록을 건드리지 않는다.
+# I2 같은 감사 기록(파일 실체 기준 — 다른 이름·심볼릭 링크로 넘겨도)을 쓰는 측정은 한 번에 하나만 돈다
+#    — 잠금을 못 잡으면 챗을 만들기 전에 멈춘다(프로세스 간 상한).
+# I3 결과 파일은 감사 기록과 다른 파일이어야 한다 — 같으면 챗을 만들기 전에 멈추고 감사 기록을 건드리지 않는다.
 # I4 결과의 호출 수는 감사 기록(상한이 세는 것)과 같은 규칙으로 센다 — 과금된 오류 호출도 이번 실행 호출에 들어간다.
 
 def mismatch_then(**kw):
@@ -192,9 +193,14 @@ sys.stdin.read()
 """
 
 
-def test_i2_a_second_measurement_on_the_same_audit_log_stops_before_any_call(tmp_path):
-    audit = tmp_path / "a.jsonl"
-    holder = subprocess.Popen([sys.executable, "-c", HOLD, str(rm.lock_path(str(audit)))],
+@pytest.mark.parametrize("via_symlink", [False, True])
+def test_i2_a_second_measurement_on_the_same_audit_log_stops_before_any_call(tmp_path, via_symlink):
+    real = tmp_path / "a.jsonl"
+    audit = real
+    if via_symlink:                                                                    # 같은 감사 기록을 다른 이름으로 넘겨도 같은 잠금이어야 한다
+        audit = tmp_path / "b.jsonl"
+        audit.symlink_to(real)
+    holder = subprocess.Popen([sys.executable, "-c", HOLD, str(real)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "locked"                          # 다른 프로세스가 같은 감사 기록으로 측정 중
@@ -208,26 +214,15 @@ def test_i2_a_second_measurement_on_the_same_audit_log_stops_before_any_call(tmp
     assert json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["verdict"]["worse"] is False
 
 
-@pytest.mark.parametrize("out_name", ["sub/../a.jsonl", "a.jsonl.lock"])
-def test_i3_result_path_equal_to_the_audit_log_or_its_lock_is_refused_before_any_call(tmp_path, out_name):
+@pytest.mark.parametrize("out_name", ["sub/../a.jsonl", "lnk/a.jsonl"])
+def test_i3_result_path_equal_to_the_audit_log_is_refused_before_any_call(tmp_path, out_name):
     (tmp_path / "sub").mkdir()
+    (tmp_path / "lnk").symlink_to(tmp_path, target_is_directory=True)
     audit = tmp_path / "a.jsonl"                                                       # 감사 기록이 아직 없어도(첫 실행) 같은 경로면 거부한다
     made = []
     with pytest.raises(SystemExit) as e:
         rm.main(["--out", str(tmp_path / out_name), "--audit", str(audit)], chat_factory=lambda *a: made.append(1))
     assert made == [] and "같은 파일" in str(e.value)
-
-
-def test_i3_a_hardlinked_existing_audit_log_is_refused(tmp_path):
-    audit = tmp_path / "a.jsonl"
-    audit.write_text('{"status": "ok"}\n', encoding="utf-8")
-    import os
-    os.link(audit, tmp_path / "a.jsonl.lock")                                          # 잠금 경로가 하드 링크로 감사 기록과 같은 파일(경로 문자열은 다름)
-    made = []
-    with pytest.raises(SystemExit) as e:
-        rm.main(["--out", str(tmp_path / "r.json"), "--audit", str(audit)], chat_factory=lambda *a: made.append(1))
-    assert made == [] and "같은 파일" in str(e.value)
-    assert audit.read_text(encoding="utf-8") == '{"status": "ok"}\n'
 
 
 def test_i4_billed_error_calls_count_in_this_run(tmp_path):

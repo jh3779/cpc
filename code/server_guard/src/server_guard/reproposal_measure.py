@@ -8,8 +8,9 @@
 - 키는 출력·기록하지 않는다(키는 Chat이 환경 변수 OPENAI_API_KEY에서 읽어 메모리에만 둔다, D-026·D-032).
 - 실제 호출은 `--max-calls`(기본 40, 소유자 승인 상한)를 넘지 않는다. **상한에 닿았을 때만** 그때까지의 쌍으로 판정하고,
   API 오류·응답 해석 오류 등 다른 실패면 — 재제안 단계에서 나서 파이프라인이 그 예외를 삼켰더라도 — 판정을 만들지 않는다(`invalid`).
-- 같은 감사 기록을 쓰는 측정은 한 번에 하나만 돈다(감사 기록 옆 `.lock` 파일의 OS 잠금을 결과를 쓸 때까지 쥔다). 그래서 상한이 프로세스를 넘어 지켜진다.
-- 결과 파일이 이미 있거나, 결과·잠금 파일이 감사 기록과 같은 파일이면 호출하기 전에 멈춘다(덮어쓰지 않음).
+- 같은 감사 기록을 쓰는 측정은 한 번에 하나만 돈다(감사 기록 파일 자체의 OS 잠금을 결과를 쓸 때까지 쥔다 — 잠금은 파일 실체에 걸려
+  다른 이름·링크로 넘겨도 같다). 그래서 상한이 프로세스를 넘어 지켜진다.
+- 결과 파일이 이미 있거나 감사 기록과 같은 파일이면 호출하기 전에 멈춘다(덮어쓰지 않음).
   호출 수는 상한과 같은 규칙(감사 기록의 성공 + 과금된 오류)으로 이번 실행분과 누적분을 남긴다.
 - 판정 규칙(`judge`)은 측정 계획과 같고 응답을 본 뒤 바꾸지 않는다.
 
@@ -165,30 +166,21 @@ def _real_chat(model: str, max_calls: int, audit: str) -> Any:
     return Chat(load_key(None), model, max_calls=max_calls, audit_path=audit)
 
 
-def lock_path(audit: str) -> Path:
-    """같은 감사 기록을 쓰는 측정끼리 나눠 쓰는 잠금 파일(감사 기록 옆 `.lock`)."""
-    p = Path(audit)
-    return p.with_name(p.name + ".lock")
+def _same_path(a: Path, b: Path) -> bool:
+    """아직 없는 파일도 경로(.., 심볼릭 링크)를 풀어 비교한다. 이미 있는 결과 경로는 main이 따로 거부한다."""
+    return os.path.realpath(a) == os.path.realpath(b)
 
 
-def _same_file(a: Path, b: Path) -> bool:
-    if os.path.realpath(a) == os.path.realpath(b):          # 아직 없는 파일도 경로(.., 심볼릭 링크)를 풀어 비교한다
-        return True
-    try:
-        return os.path.samefile(a, b)                       # 둘 다 있으면 하드 링크까지 같은 파일인지 본다
-    except OSError:
-        return False
-
-
-def _hold_lock(path: Path) -> int:
-    """잠금을 잡지 못하면(같은 감사 기록으로 다른 측정이 도는 중) 멈춘다. 잡은 잠금은 프로세스가 끝나면 OS가 푼다."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+def _hold_lock(audit: Path) -> int:
+    """감사 기록 파일 자체를 잠근다(없으면 빈 파일로 만든다). OS 잠금은 파일 실체에 걸리므로 같은 감사 기록을 다른 이름·링크로
+    넘긴 측정도 같은 잠금을 다툰다. 잡지 못하면 멈춘다. 잡은 잠금은 프로세스가 끝나면 OS가 푼다."""
+    audit.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(audit, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)   # 내용은 건드리지 않는다(잘라 내지 않음)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
-        raise SystemExit(f"같은 감사 기록으로 다른 측정이 돌고 있어 멈춥니다(잠금 {path}). 그 측정이 끝난 뒤 다시 실행하십시오")
+        raise SystemExit(f"같은 감사 기록 {audit}으로 다른 측정이 돌고 있어 멈춥니다. 그 측정이 끝난 뒤 다시 실행하십시오")
     return fd
 
 
@@ -204,19 +196,19 @@ def _write_new(out: Path, text: str) -> None:
         os.link(tmp, out)                                    # 이미 있으면 실패한다(os.replace와 달리 덮어쓰지 않음)
     except FileExistsError:
         raise SystemExit(f"결과 파일 {out}이 실행 중에 생겨 덮어쓰지 않았습니다. 이번 결과는 {tmp}에 남겼습니다")
+    except OSError as e:                                     # 링크를 못 만드는 파일 시스템 등 — 결과는 임시 파일에 남기고 멈춘다
+        raise SystemExit(f"결과를 {out}에 붙이지 못했습니다({e}). 이번 결과는 {tmp}에 남겼습니다")
     os.unlink(tmp)
 
 
 def main(argv: list[str] | None = None, chat_factory: Any = None) -> None:
     a = build_parser().parse_args(argv)
     out, audit = Path(a.out), Path(a.audit)
-    lock = lock_path(a.audit)
-    for x, y in ((out, audit), (out, lock), (audit, lock)):    # 결과·잠금이 감사 기록을 덮어쓰지 않게 — 호출하기 전에 멈춘다
-        if _same_file(x, y):
-            raise SystemExit(f"{x}와 {y}가 같은 파일입니다. 결과(--out)·감사 기록(--audit)·잠금 파일은 서로 달라야 합니다")
-    fd = _hold_lock(lock)                                    # 결과를 쓸 때까지 쥔다(같은 감사 기록의 측정은 한 번에 하나 → 상한이 프로세스를 넘어 지켜짐)
+    if _same_path(out, audit):                               # 결과가 감사 기록을 덮어쓰지 않게 — 잠금(감사 기록 생성)·호출 전에 멈춘다
+        raise SystemExit(f"결과(--out) {out}와 감사 기록(--audit) {audit}가 같은 파일입니다. 서로 다른 경로를 주십시오")
+    fd = _hold_lock(audit)                                   # 결과를 쓸 때까지 쥔다(같은 감사 기록의 측정은 한 번에 하나 → 상한이 프로세스를 넘어 지켜짐)
     try:
-        if out.exists():                                     # 이전 결과를 덮어쓰지 않는다 — 호출하기 전에 멈춘다
+        if out.exists():                                     # 이전 결과(감사 기록의 하드 링크 포함)를 덮어쓰지 않는다 — 호출하기 전에 멈춘다
             raise SystemExit(f"결과 파일 {out}이 이미 있습니다. 덮어쓰지 않으니 --out으로 새 경로를 주십시오(감사 기록의 상한은 이어서 셉니다)")
         prior = prior_calls(a.audit)                        # 이번 실행 전에 감사 기록에 있던 호출 수(상한도 여기서부터 이어 센다)
         chat = (chat_factory or _real_chat)(a.model, a.max_calls, a.audit)
