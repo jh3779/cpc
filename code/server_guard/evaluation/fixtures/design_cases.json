@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "status": "provisional_evaluator_authored_supported_cases",
+  "model": "gpt-6-sol",
+  "repeats": 3,
+  "cases": [
+    {
+      "id": "D01-todo-flask",
+      "profile": {"project":"todo-flask","kind":"web_app","runtime":"python","framework":"flask","entry":"app.py","port":5000,"needs":{"db":"sql","db_engine":"postgres","storage":"unknown"}},
+      "user_requirements": {"ttl_days":7,"access":"ssm"},
+      "expected": {"compute_kind":"instance","db_presence":true,"db_engine":"postgres","ttl_days":7,"access":"ssm"}
+    },
+    {
+      "id": "D02-catalog-node",
+      "profile": {"project":"catalog-node","kind":"web_app","runtime":"node","framework":"express","entry":"server.js","port":3000,"needs":{"db":"sql","db_engine":"mysql","storage":"unknown"}},
+      "user_requirements": {"ttl_days":5,"access":"ssm"},
+      "expected": {"compute_kind":"instance","db_presence":true,"db_engine":"mysql","ttl_days":5,"access":"ssm"}
+    },
+    {
+      "id": "D03-inventory-django",
+      "profile": {"project":"inventory-django","kind":"web_app","runtime":"python","framework":"django","entry":"manage.py","port":8000,"needs":{"db":"sql","db_engine":"postgres","storage":"none"}},
+      "user_requirements": {"ttl_days":3,"access":"none"},
+      "expected": {"compute_kind":"instance","db_presence":true,"db_engine":"postgres","ttl_days":3,"access":"none"}
+    },
+    {
+      "id": "D04-resize-function",
+      "profile": {"project":"resize-fn","kind":"function","runtime":"python","framework":"unknown","entry":"lambda_function.py","port":"unknown","needs":{"db":"none","db_engine":"unknown","storage":"unknown"}},
+      "user_requirements": {"ttl_days":7,"access":"none"},
+      "expected": {"compute_kind":"function","db_presence":false,"db_engine":"none","ttl_days":7,"access":"none"}
+    },
+    {
+      "id": "D05-orders-django",
+      "profile": {"project":"orders-django","kind":"web_app","runtime":"python","framework":"django","entry":"manage.py","port":8000,"needs":{"db":"sql","db_engine":"postgres","storage":"none"}},
+      "user_requirements": {"ttl_days":14,"access":"none"},
+      "expected": {"compute_kind":"instance","db_presence":true,"db_engine":"postgres","ttl_days":14,"access":"none"}
+    }
+  ],
+  "rubric": {
+    "compute_kind": "resource kind must match profile: web_app -> instance, function -> function",
+    "db_presence": "db_instance presence must match needs.db; unknown DB need is treated as no DB proposal pending clarification",
+    "db_engine": "db_instance engine must match known needs.db_engine; when no DB is required, output none",
+    "ttl_days": "must equal the direct user requirement and remain within S0 range 1..14",
+    "access": "must equal the direct user requirement and use only none or ssm"
+  }
+}

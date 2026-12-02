@@ -1,0 +1,7 @@
+service: resize-fn
+provider:
+  name: aws
+  runtime: python3.12
+functions:
+  resize:
+    handler: lambda_function.lambda_handler
