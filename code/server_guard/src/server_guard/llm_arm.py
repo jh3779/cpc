@@ -13,6 +13,7 @@ import re
 import threading
 import time
 import urllib.error
+import uuid
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -51,8 +52,14 @@ _AUDIT_BASE_LOADED: set[str] = set()   # 기존 호출 수를 이미 더한 감�
 
 
 def _prior_calls(path: str) -> int:
-    """감사 기록 파일에 **이미 있는** 호출 수(성공 + 과금된 오류). 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
+    """감사 기록 파일에 **이미 있는** 호출 수. 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
+    - 요청 전에 쓴 예약 줄(`status=reserved`, `call_id`)은 **서버가 HTTP 오류로 거절했다는 줄**(같은 `call_id`의 `billed=false`)이 없는 한 센다
+      — 응답을 받은 뒤 기록 실패·시간 초과·강제 종료로 완료 줄이 없어도 과금됐을 수 있기 때문이다. 같은 `call_id`의 완료 줄은 다시 세지 않는다.
+    - 예약 없는 예전 형식 줄은 예전 규칙대로(성공 + 과금된 오류) 센다. 예약 줄이 없는 `call_id` 완료 줄도 센다.
     파일이 없으면 0. 읽지 못하면 이전 호출 수를 알 수 없으므로 **중단**한다. 깨진 줄(쓰는 도중 종료 등)은 호출이 있었다고 보고 센다(보수적)."""
+    reserved: set[str] = set()
+    released: set[str] = set()
+    completed: set[str] = set()
     n = 0
     try:
         f = open(path, "r", encoding="utf-8")
@@ -70,9 +77,20 @@ def _prior_calls(path: str) -> int:
             except ValueError:
                 n += 1
                 continue
-            if not isinstance(d, dict) or d.get("status") == "ok" or (d.get("status") == "error" and d.get("billed") is True):
+            if not isinstance(d, dict):
                 n += 1
-    return n
+                continue
+            cid = d.get("call_id")
+            if not cid:                                          # 예약을 쓰기 전의 예전 형식
+                if d.get("status") == "ok" or (d.get("status") == "error" and d.get("billed") is True):
+                    n += 1
+            elif d.get("status") == "reserved":
+                reserved.add(cid)
+            elif d.get("status") == "error" and d.get("billed") is False:
+                released.add(cid)
+            else:
+                completed.add(cid)
+    return n + len(reserved - released) + len(completed - reserved)
 
 
 def _max_calls(explicit: int | None) -> int | None:
@@ -84,6 +102,10 @@ def _max_calls(explicit: int | None) -> int | None:
     if not raw.isdigit():
         raise SystemExit(f"{MAX_CALLS_ENV}는 0 이상의 정수여야 합니다")
     return int(raw)
+
+
+class _Rejected(SystemExit):
+    """서버가 HTTP 오류로 요청을 거절했다(응답 본문이 없어 과금되지 않음) — 이때만 예약을 돌려준다. 기존처럼 SystemExit로 프로그램을 멈춘다."""
 
 
 class _Billed(Exception):
@@ -109,8 +131,9 @@ def _append_audit(path: str | None, entry: dict[str, Any]) -> None:
 class Chat:
     """OpenAI 호환 호출. 호출마다 UTC 시각·요청 모델·응답의 실제 모델·프롬프트 SHA-256을 기록한다(D-026 감사 조건).
     max_calls(없으면 환경 변수 SG_LLM_MAX_CALLS)를 주면 호출 수가 그 값에 닿았을 때 **다음 호출 전에** 중단한다(소유자 승인 상한, 초과는 재승인). audit_path가 함께 있으면 **그 파일에 이미 있는 호출 수부터 이어 센다**.
-    상한 확인과 호출 예약은 잠금 안에서 한 번에 하고, 호출이 실패하면 예약을 돌려준다. audit_path(없으면 환경 변수 SG_LLM_AUDIT_LOG)를 주면 호출마다
-    기록(프롬프트·출력·메타, 실패는 status=error)을 그 파일에 한 줄씩 바로 덧붙인다 — 상한 중단·오류 종료에도 지금까지의 호출 기록이 남는다."""
+    상한 확인과 호출 예약은 잠금 안에서 한 번에 한다. audit_path(없으면 환경 변수 SG_LLM_AUDIT_LOG)를 주면 **요청 전에 예약 줄(status=reserved, call_id)을
+    디스크에 확정**하고(못 쓰면 요청하지 않고 멈춤), 호출마다 기록(프롬프트·출력·메타, 실패는 status=error)을 같은 call_id로 한 줄씩 바로 덧붙인다.
+    예약은 서버가 HTTP 오류로 거절했을 때만 돌려준다 — 응답을 받은 뒤의 기록 실패·시간 초과·연결 오류·강제 종료는 요청이 나갔을 수 있어 계속 센다(재시작해도)."""
 
     def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None) -> None:
         self._key, self.model, self.calls, self.record = key, model, 0, []
@@ -128,24 +151,35 @@ class Chat:
             if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
                 raise SystemExit(f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 이 감사 기록을 포함한 누적 {_PROCESS_CALLS}회)")
             _PROCESS_CALLS += 1                                  # 예약 — 확인과 증가 사이에 다른 호출이 끼어들지 못한다
+        cid, sha = uuid.uuid4().hex, hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        try:                                                     # 요청 전에 예약을 디스크에 확정한다 — 그 뒤 무슨 일이 있어도(강제 종료 포함) 재시작 때 센다
+            _append_audit(self.audit_path, {"status": "reserved", "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
+                                            "model_requested": self.model, "prompt_sha256": sha})
+        except BaseException as e:
+            with _CALL_LOCK:
+                _PROCESS_CALLS -= 1                              # 요청을 보내지 않았으니 돌려준다
+            raise SystemExit(f"감사 기록 {self.audit_path}에 호출 예약을 쓰지 못해 요청을 보내지 않고 멈춥니다: {e}")
         try:
-            return self._call(prompt)
+            return self._call(prompt, cid)
         except BaseException as exc:
-            billed = isinstance(exc, _Billed)
+            billed: bool | None = True if isinstance(exc, _Billed) else False if isinstance(exc, _Rejected) else None
             err = exc.args[0] if billed else exc
-            if not billed:
+            if billed is False:
                 with _CALL_LOCK:
-                    _PROCESS_CALLS -= 1                          # 응답을 받지 못한 호출은 상한에서 돌려준다(재시도 가능)
-            line = {"status": "error", "billed": billed, "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                    "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "detail": str(err)[:200]}
+                    _PROCESS_CALLS -= 1                          # 서버가 거절한 호출만 상한에서 돌려준다(재시도 가능). 그 밖의 실패는 요청이 나갔을 수 있어 센다
+            line = {"status": "error", "billed": billed, "call_id": cid, "ts": datetime.now(timezone.utc).isoformat(),
+                    "model_requested": self.model, "prompt_sha256": sha, "detail": str(err)[:200]}
             if billed:                                           # 과금된 호출은 받은 응답의 사용량·실제 모델을 남겨 사후 합계가 실제보다 작아지지 않게 한다
                 line["usage"], line["model_actual"] = exc.usage, exc.model_actual
-            _append_audit(self.audit_path, line)
+            try:
+                _append_audit(self.audit_path, line)
+            except OSError:
+                pass                                             # 오류 줄을 못 써도 예약 줄이 남아 있어 상한은 보수적으로 센다(거절이었다면 과대 계산)
             if billed:
                 raise err from None
             raise
 
-    def _call(self, prompt: str) -> dict[str, Any]:
+    def _call(self, prompt: str, cid: str | None = None) -> dict[str, Any]:
         payload = {"model": self.model, "response_format": {"type": "json_object"},
                    "messages": [{"role": "user", "content": prompt}]}
         if not self.model.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):   # 추론 계열은 temperature=0을 받지 않는다(기본값 1만)
@@ -162,7 +196,7 @@ class Chat:
                 if e.code in (429, 500, 502, 503) and attempt < 3:
                     time.sleep(2 ** attempt)
                     continue
-                raise SystemExit(f"API 오류 {e.code}: {e.read()[:200]!r}")
+                raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
         try:
             content = data["choices"][0]["message"]["content"]
             out = json.loads(content)
@@ -173,7 +207,10 @@ class Chat:
                  "model_actual": data.get("model"), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
         self.calls += 1
         self.record.append(entry)
-        _append_audit(self.audit_path, {"status": "ok", **entry})
+        try:
+            _append_audit(self.audit_path, {"status": "ok", "call_id": cid, **entry})
+        except BaseException as e:                               # 응답은 받았다(과금) — 기록 실패여도 상한에서 돌려주지 않는다
+            raise _Billed(e, data.get("usage"), data.get("model")) from None
         return out
 
 

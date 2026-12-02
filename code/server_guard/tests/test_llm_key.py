@@ -225,8 +225,9 @@ def test_every_call_is_appended_to_the_audit_file_even_when_the_run_is_stopped(m
     chat.json_call("하나"); chat.json_call("둘")
     with pytest.raises(SystemExit):
         chat.json_call("셋")                                                   # 상한에 닿아 중단 — 기록 파일은 이미 두 호출을 갖고 있다
-    lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
-    assert [l["status"] for l in lines] == ["ok", "ok"]
+    every = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+    assert [l["status"] for l in every] == ["reserved", "ok", "reserved", "ok"]        # 호출마다 요청 전 예약 → 완료(세 번째는 상한 전에 멈춰 예약도 없다)
+    lines = [l for l in every if l["status"] != "reserved"]
     assert [l["prompt_sha256"] for l in lines] == [hashlib.sha256(p.encode()).hexdigest() for p in ("하나", "둘")]
     assert all(l["model_actual"] == "gpt-4o-mini-2024-07-18" and l["ts"] and l["prompt"] and KEY not in json.dumps(l) for l in lines)
 
@@ -236,7 +237,7 @@ def test_audit_file_can_come_from_the_environment(monkeypatch, tmp_path, fresh_c
     monkeypatch.setenv("SG_LLM_AUDIT_LOG", str(log))
     monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
     llm_arm.Chat(KEY, "m").json_call("p")
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+    assert [json.loads(l)["status"] for l in log.read_text(encoding="utf-8").splitlines()] == ["reserved", "ok"]
 
 
 def test_a_failed_call_gives_the_slot_back_and_leaves_an_error_line(monkeypatch, tmp_path, fresh_counter):
@@ -252,7 +253,7 @@ def test_a_failed_call_gives_the_slot_back_and_leaves_an_error_line(monkeypatch,
     monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
     assert chat.json_call("p") == {"ok": True}                                  # 그래서 같은 상한 안에서 다시 시도할 수 있다
     kinds = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
-    assert [(k["status"], k.get("billed")) for k in kinds] == [("error", False), ("ok", None)]
+    assert [(k["status"], k.get("billed")) for k in kinds] == [("reserved", None), ("error", False), ("reserved", None), ("ok", None)]
 
 
 def test_a_billed_call_whose_answer_cannot_be_read_keeps_its_slot(monkeypatch, tmp_path, fresh_counter):
@@ -268,7 +269,7 @@ def test_a_billed_call_whose_answer_cannot_be_read_keeps_its_slot(monkeypatch, t
     assert llm_arm._PROCESS_CALLS == 1                                          # 과금된 호출은 상한에서 돌려주지 않는다
     with pytest.raises(SystemExit):
         chat.json_call("p")
-    assert json.loads(log.read_text(encoding="utf-8").splitlines()[0])["billed"] is True
+    assert json.loads(log.read_text(encoding="utf-8").splitlines()[1])["billed"] is True             # [0]은 요청 전 예약 줄
 
 
 def test_cli_audit_log_prefers_the_flag_then_the_variable_then_the_default(monkeypatch, tmp_path, fresh_counter):
@@ -366,6 +367,110 @@ def test_a_billed_call_whose_answer_cannot_be_read_keeps_its_usage_and_model_in_
     chat = llm_arm.Chat(KEY, "gpt-4o-mini", max_calls=1, audit_path=str(log))
     with pytest.raises(json.JSONDecodeError):
         chat.json_call("p")
-    line = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    line = json.loads(log.read_text(encoding="utf-8").splitlines()[1])                               # [0]은 요청 전 예약 줄
     assert line["status"] == "error" and line["billed"] is True
     assert line["usage"] == {"total_tokens": 3, "prompt_tokens": 2} and line["model_actual"] == "gpt-4o-mini-2024-07-18"   # 사후 합계가 실제보다 작아지지 않는다
+
+
+# ── 과금 호출의 영속 예약(#183 자동 리뷰 b7e4e63 필수 보완) ──
+# W1 감사 기록이 있으면 요청 전에 예약 줄을 쓰고 디스크에 확정한다. 예약을 쓰지 못하면 요청을 보내지 않는다.
+# W2 예약은 서버가 HTTP 오류로 확실히 거절했을 때만 풀린다. 응답을 받은 뒤 기록 실패·시간 초과·연결 오류(요청이 나갔을 수 있음)·강제 종료는 계속 센다.
+# W3 재시작 때 풀리지 않은 예약과 예전 형식(예약 없는) 기록을 함께 세되 한 호출을 두 번 세지 않는다.
+def _lines(log):
+    return [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def test_w1_a_reservation_is_on_disk_before_the_request_is_sent(monkeypatch, tmp_path, fresh_counter):
+    log, seen = tmp_path / "w1.jsonl", []
+
+    def look(req, timeout=0):
+        seen.append(_lines(log) if log.exists() else [])                           # 요청이 나가는 순간 파일에 무엇이 있었나
+        return _fake_urlopen([])(req, timeout)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", look)
+    llm_arm.Chat(KEY, "m", max_calls=3, audit_path=str(log)).json_call("하나")
+    (before,) = seen
+    assert [l["status"] for l in before] == ["reserved"] and before[0]["call_id"]
+    assert before[0]["prompt_sha256"] == hashlib.sha256("하나".encode()).hexdigest()
+    done = _lines(log)
+    assert [l["status"] for l in done] == ["reserved", "ok"] and done[1]["call_id"] == before[0]["call_id"]
+
+
+@pytest.mark.parametrize("cap", [None, 3])
+def test_w1_if_the_reservation_cannot_be_written_no_request_is_sent(monkeypatch, tmp_path, fresh_counter, cap):
+    sent, real = [], llm_arm._append_audit
+
+    def fail_reserve(path, entry):
+        if entry.get("status") == "reserved":
+            raise OSError("디스크 가득 참")
+        real(path, entry)
+    monkeypatch.setattr(llm_arm, "_append_audit", fail_reserve)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    with pytest.raises(SystemExit) as e:
+        llm_arm.Chat(KEY, "m", max_calls=cap, audit_path=str(tmp_path / "w1b.jsonl")).json_call("x")
+    assert sent == [] and "예약" in str(e.value.code)
+    assert llm_arm._PROCESS_CALLS == 0                                               # 나가지 않은 호출은 상한을 쓰지 않는다
+
+
+def test_w2_an_audit_write_failure_after_the_answer_keeps_the_call_counted_after_restart(monkeypatch, tmp_path, fresh_counter):
+    log, sent, real = tmp_path / "w2.jsonl", [], llm_arm._append_audit
+
+    def fail_ok(path, entry):
+        if entry.get("status") == "ok":
+            raise OSError("디스크 가득 참")                                        # 응답은 받았는데(과금) 성공 줄을 못 씀
+        real(path, entry)
+    monkeypatch.setattr(llm_arm, "_append_audit", fail_ok)
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    with pytest.raises(OSError):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("x")
+    assert llm_arm._PROCESS_CALLS == 1                                               # 같은 프로세스에서도 돌려주지 않는다
+    err = _lines(log)[-1]
+    assert err["status"] == "error" and err["billed"] is True and err["usage"] == {"total_tokens": 3}   # 과금으로 남겨 사후 합계가 맞다
+    _restart(monkeypatch)
+    monkeypatch.setattr(llm_arm, "_append_audit", real)
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("y")     # 재시작해도 상한 1회를 이미 썼다
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("exc", [TimeoutError("read timed out"), urllib.error.URLError("timed out"), KeyboardInterrupt()])
+def test_w2_a_failure_where_the_request_may_have_gone_out_stays_counted(monkeypatch, tmp_path, fresh_counter, exc):
+    log = tmp_path / "w2b.jsonl"
+
+    def boom(req, timeout=0):
+        raise exc
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", boom)
+    with pytest.raises(BaseException):
+        llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log)).json_call("x")
+    assert llm_arm._PROCESS_CALLS == 1
+    assert llm_arm._prior_calls(str(log)) == 1
+
+
+def test_w2_a_kill_after_the_request_leaves_only_the_reservation_and_it_is_counted(tmp_path):
+    log = tmp_path / "killed.jsonl"
+    log.write_text(json.dumps({"status": "reserved", "call_id": "c1"}) + "\n", encoding="utf-8")   # 예약 뒤 응답 기록 전에 강제 종료
+    assert llm_arm._prior_calls(str(log)) == 1
+
+
+def test_w2_an_http_rejection_still_releases_the_reservation_across_restart(monkeypatch, tmp_path, fresh_counter):
+    log = tmp_path / "w2c.jsonl"
+
+    def boom(req, timeout=0):
+        raise urllib.error.HTTPError("u", 401, "unauthorized", {}, io.BytesIO(b"no"))
+    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", boom)
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("x")
+    assert llm_arm._PROCESS_CALLS == 0 and llm_arm._prior_calls(str(log)) == 0
+
+
+def test_w3_each_call_is_counted_once_across_reservation_and_completion_lines(tmp_path):
+    log = tmp_path / "mix2.jsonl"
+    rows = [
+        {"status": "ok", "prompt": "예전 형식"},                                       # 예약 없는 예전 줄 — 1
+        {"status": "reserved", "call_id": "a"}, {"status": "ok", "call_id": "a"},      # 같은 호출 — 1
+        {"status": "reserved", "call_id": "b"}, {"status": "error", "billed": True, "call_id": "b"},   # 과금 오류 — 1
+        {"status": "reserved", "call_id": "c"}, {"status": "error", "billed": False, "call_id": "c"},  # 거절 — 0
+        {"status": "reserved", "call_id": "d"}, {"status": "error", "billed": None, "call_id": "d"},   # 알 수 없음 — 1
+        {"status": "ok", "call_id": "e"},                                               # 예약 줄이 없는 완료 — 1
+    ]
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    assert llm_arm._prior_calls(str(log)) == 5
