@@ -6,7 +6,9 @@
 
 지키는 것(시험 tests/test_reproposal_measure.py):
 - 키는 출력·기록하지 않는다(키는 Chat이 환경 변수 OPENAI_API_KEY에서 읽어 메모리에만 둔다, D-026·D-032).
-- 실제 호출은 `--max-calls`(기본 40, 소유자 승인 상한)를 넘지 않는다. 상한에 닿으면 그때까지의 쌍만 기록하고 멈춘다.
+- 실제 호출은 `--max-calls`(기본 40, 소유자 승인 상한)를 넘지 않는다. **상한에 닿았을 때만** 그때까지의 쌍으로 판정하고,
+  API 오류 등 다른 중단이면 판정을 만들지 않는다(`invalid`).
+- 결과 파일이 이미 있으면 호출하기 전에 멈춘다(덮어쓰지 않음). 호출 수는 이번 실행분과 감사 기록 누적분을 함께 남긴다.
 - 판정 규칙(`judge`)은 측정 계획과 같고 응답을 본 뒤 바꾸지 않는다.
 
 실행(소유자 로컬, 합성 샘플만):
@@ -17,6 +19,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +27,7 @@ from typing import Any
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .demo import build_world, script_for
+from .llm_arm import CallCapReached
 from .pipeline import LLMProposer, Pipeline, ScriptedChannel
 
 PLAN = "docs/06_qa-release/재제안-루프-측정-계획-20261202.md"
@@ -114,15 +118,18 @@ def judge(pairs: list[dict[str, Any]]) -> dict[str, Any]:
 
 def measure(chat: Any, pairs: int) -> dict[str, Any]:
     done: list[dict[str, Any]] = []
-    stopped = ""
+    stopped, invalid = "", ""
     for _ in range(pairs):
         try:
             done.append(run_pair(chat))
-        except SystemExit as e:                              # 호출 상한 등 — 그때까지의 쌍만 판정한다
+        except CallCapReached as e:                          # 승인한 상한 도달 — 그때까지 완료된 쌍만으로 판정한다
             stopped = str(e)
             break
-    return {"pairs_requested": pairs, "pairs_completed": len(done), "stopped": stopped, "pairs": done,
-            "verdict": judge(done) if done else None}
+        except SystemExit as e:                              # API 오류 등 다른 중단 — 측정 실패이므로 판정을 만들지 않는다
+            invalid = str(e)
+            break
+    return {"pairs_requested": pairs, "pairs_completed": len(done), "stopped": stopped, "invalid": invalid, "pairs": done,
+            "verdict": judge(done) if done and not invalid else None}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -135,19 +142,34 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def main() -> None:
-    a = build_parser().parse_args()
+def _real_chat(model: str, max_calls: int, audit: str) -> Any:
     from .llm_arm import Chat, load_key
-    chat = Chat(load_key(None), a.model, max_calls=a.max_calls, audit_path=a.audit)
-    report = measure(chat, a.pairs)
-    report.update({"plan": PLAN, "model_requested": a.model, "max_calls": a.max_calls, "calls_total": chat.calls,
-                   "finished_at": datetime.now(timezone.utc).isoformat(),
-                   "per_call": [{k: c.get(k) for k in ("prompt_sha256", "model_actual", "usage", "ts")} for c in chat.record]})
+    return Chat(load_key(None), model, max_calls=max_calls, audit_path=audit)
+
+
+def main(argv: list[str] | None = None, chat_factory: Any = None) -> None:
+    a = build_parser().parse_args(argv)
     out = Path(a.out)
+    if out.exists():                                         # 이전 결과를 덮어쓰지 않는다 — 호출하기 전에 멈춘다
+        raise SystemExit(f"결과 파일 {out}이 이미 있습니다. 덮어쓰지 않으니 --out으로 새 경로를 주십시오(감사 기록의 상한은 이어서 셉니다)")
+    from .llm_arm import prior_calls
+    prior = prior_calls(a.audit)                            # 이번 실행 전에 감사 기록에 있던 호출 수(상한도 여기서부터 이어 센다)
+    chat = (chat_factory or _real_chat)(a.model, a.max_calls, a.audit)
+    report = measure(chat, a.pairs)
+    this_run = int(getattr(chat, "calls", 0))
+    report.update({"plan": PLAN, "model_requested": a.model, "max_calls": a.max_calls,
+                   "calls_this_run": this_run, "calls_audit_prior": prior, "calls_audit_total": prior + this_run,
+                   "finished_at": datetime.now(timezone.utc).isoformat(),
+                   "per_call": [{k: c.get(k) for k in ("prompt_sha256", "model_actual", "usage", "ts")} for c in getattr(chat, "record", [])]})
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    v = report["verdict"] or {}
-    print(f"쌍 {report['pairs_completed']}/{a.pairs}, 실제 호출 {chat.calls}회, 판정: {v.get('decision', '쌍 없음')} → {out}")
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, out)                                     # 한 번에 바꾼다(쓰는 도중 끊겨도 반쪽 파일이 남지 않음)
+    v = report["verdict"]
+    verdict = v["decision"] if v else f"판정 없음({report['invalid'] or '완료된 쌍 없음'})"
+    print(f"쌍 {report['pairs_completed']}/{a.pairs}, 이번 호출 {this_run}회(감사 기록 누적 {prior + this_run}회), 판정: {verdict} → {out}")
+    if report["invalid"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

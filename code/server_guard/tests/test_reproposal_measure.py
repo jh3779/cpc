@@ -3,6 +3,7 @@ LLM은 가짜(키 없음). 실제 측정은 소유자가 로컬 키로 따로 �
 import json
 
 from server_guard import reproposal_measure as rm
+from server_guard.llm_arm import CallCapReached
 from server_guard.demo import build_world
 
 
@@ -19,12 +20,18 @@ class FakeLLM:
     """최초 응답은 모든 자원을 keep으로 답하되 first_over로 일부를 바꾼다. 재제안(<recheck>) 응답은 recheck 목록.
     fail_after번 부른 뒤에는 상한에 닿은 것처럼 SystemExit을 던진다(Chat의 상한 동작과 같다)."""
 
-    def __init__(self, first_over=None, recheck=None, fail_after=None):
+    def __init__(self, first_over=None, recheck=None, fail_after=None, fail_with=None):
         self.first_over, self.recheck, self.fail_after, self.prompts = first_over or {}, recheck or [], fail_after, []
+        self.fail_with = fail_with or CallCapReached("실제 호출 상한에 닿아 중단합니다")
+        self.record = []
+
+    @property
+    def calls(self):
+        return len(self.prompts)
 
     def json_call(self, prompt):
         if self.fail_after is not None and len(self.prompts) >= self.fail_after:
-            raise SystemExit("실제 호출 상한에 닿아 중단합니다")
+            raise self.fail_with
         self.prompts.append(prompt)
         if "<recheck>" in prompt:
             return {"decisions": list(self.recheck)}
@@ -100,3 +107,31 @@ def test_truth_lists_cover_every_demo_resource_once():
 def test_cli_defaults_match_the_plan():
     a = rm.build_parser().parse_args([])
     assert (a.pairs, a.max_calls) == (10, 40)
+
+
+def test_an_api_error_after_some_pairs_produces_no_verdict():
+    """상한이 아닌 중단(API 오류 등, Chat은 이것도 SystemExit로 올린다)이면 완료된 쌍이 있어도 판정을 만들지 않는다."""
+    chat = FakeLLM(fail_after=1, fail_with=SystemExit("API 오류 401: unauthorized"))
+    r = rm.measure(chat, pairs=3)
+    assert r["pairs_completed"] == 1 and r["verdict"] is None
+    assert "API 오류" in r["invalid"]
+
+
+def test_cli_refuses_to_overwrite_an_existing_result_before_any_call(tmp_path):
+    out = tmp_path / "result.json"
+    out.write_text("{}", encoding="utf-8")
+    made = []
+    with __import__("pytest").raises(SystemExit) as e:
+        rm.main(["--out", str(out), "--audit", str(tmp_path / "a.jsonl")], chat_factory=lambda *a, **k: made.append(1))
+    assert "이미" in str(e.value) and made == []                                         # 챗을 만들기 전(호출 0회)에 멈춘다
+    assert out.read_text(encoding="utf-8") == "{}"
+
+
+def test_cli_reports_this_run_and_audit_cumulative_calls(tmp_path):
+    audit = tmp_path / "a.jsonl"
+    audit.write_text('{"status": "ok"}\n{"status": "ok"}\n', encoding="utf-8")         # 이전 실행의 호출 2회
+    out = tmp_path / "result.json"
+    rm.main(["--pairs", "2", "--out", str(out), "--audit", str(audit)], chat_factory=lambda *a, **k: FakeLLM())
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert (rep["calls_this_run"], rep["calls_audit_prior"], rep["calls_audit_total"]) == (2, 2, 4)
+    assert rep["pairs_completed"] == 2 and rep["verdict"]["worse"] is False

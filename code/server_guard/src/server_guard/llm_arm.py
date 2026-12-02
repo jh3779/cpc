@@ -50,6 +50,11 @@ _CALL_LOCK = threading.Lock()   # 상한 확인과 예약을 한 번에(병렬 �
 _AUDIT_BASE_LOADED: set[str] = set()   # 기존 호출 수를 이미 더한 감사 기록 파일(프로세스당 파일마다 한 번만)
 
 
+class CallCapReached(SystemExit):
+    """승인한 실제 호출 상한에 닿아 **다음 호출 전에** 멈출 때만 쓰는 종료. SystemExit의 하위 클래스라 기존 동작(프로그램 중단)은 같고,
+    호출하는 쪽이 「상한 도달」과 「API 오류 등 다른 중단」을 구분할 수 있게 한다(재제안 측정의 부분 판정은 상한 도달일 때만, D-079)."""
+
+
 def _prior_calls(path: str) -> int:
     """감사 기록 파일에 **이미 있는** 호출 수(성공 + 과금된 오류). 이전 실행의 호출을 이어 세어, 프로그램을 다시 실행해도 승인한 상한이 0에서 다시 시작하지 않게 한다.
     파일이 없으면 0. 읽지 못하면 이전 호출 수를 알 수 없으므로 **중단**한다. 깨진 줄(쓰는 도중 종료 등)은 호출이 있었다고 보고 센다(보수적)."""
@@ -73,6 +78,11 @@ def _prior_calls(path: str) -> int:
             if not isinstance(d, dict) or d.get("status") == "ok" or (d.get("status") == "error" and d.get("billed") is True):
                 n += 1
     return n
+
+
+def prior_calls(path: str) -> int:
+    """감사 기록 파일에 이미 있는 호출 수(공개 이름, 규칙은 `_prior_calls`와 같다). 재제안 측정이 이번 실행 전 누적 호출 수를 남길 때 쓴다."""
+    return _prior_calls(path)
 
 
 def _max_calls(explicit: int | None) -> int | None:
@@ -126,7 +136,7 @@ class Chat:
                     _PROCESS_CALLS += _prior_calls(key)
                     _AUDIT_BASE_LOADED.add(key)
             if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
-                raise SystemExit(f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 이 감사 기록을 포함한 누적 {_PROCESS_CALLS}회)")
+                raise CallCapReached(f"실제 호출 상한 {self.max_calls}회에 닿아 중단합니다(초과는 소유자 재승인 필요, 이 감사 기록을 포함한 누적 {_PROCESS_CALLS}회)")
             _PROCESS_CALLS += 1                                  # 예약 — 확인과 증가 사이에 다른 호출이 끼어들지 못한다
         try:
             return self._call(prompt)
