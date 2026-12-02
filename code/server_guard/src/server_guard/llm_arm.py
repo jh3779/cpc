@@ -118,7 +118,15 @@ class _Billed(Exception):
 
 
 def _append_line(f: Any, entry: dict[str, Any]) -> None:
-    """열린 감사 기록 파일에 한 줄을 쓰고 디스크에 확정한다."""
+    """열린 감사 기록 파일에 한 줄을 쓰고 디스크에 확정한다(부르는 쪽이 파일 잠금을 쥔다).
+    마지막 바이트가 줄바꿈이 아니면(쓰는 도중 끊긴 줄) 줄바꿈부터 넣는다 — 새 줄이 깨진 줄에 합쳐져 두 호출이 한 줄(1회)로 세지지 않게."""
+    f.flush()
+    size = os.fstat(f.fileno()).st_size
+    if size:
+        with open(f.name, "rb") as r:
+            r.seek(size - 1)
+            if r.read(1) != b"\n":
+                f.write("\n")
     f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
     f.flush()
     os.fsync(f.fileno())
