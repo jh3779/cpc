@@ -109,19 +109,21 @@ bash scripts/check_pr_sha.sh <PR번호> --merge-ready   # 위에 더해 OPEN · 
 
 **소유자 전용: 필수 검사 임시 해제와 복구** (보호 규칙 변경은 소유자만. 해제 전 설정은 기록해 둡니다. 결정·범위·복구 책임: [결정 기록 D-022](../01_canonical/결정-기록.md))
 ```bash
+# 저장소 이름이 바뀌어도(D-077) 명령이 옛 경로에 의존하지 않도록 현재 이름을 조회해서 쓴다
+REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)   # 예: jh3779/cpc
 # 임시 해제 — 필수 검사 두 개만 빼고(승인 0명(D-054)·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
-gh api repos/jh3779/server-guard/branches/main/protection > ~/protection-backup.json   # 해제 전 설정 보관
-gh api -X DELETE repos/jh3779/server-guard/branches/main/protection/required_status_checks
+gh api repos/$REPO/branches/main/protection > ~/protection-backup.json   # 해제 전 설정 보관
+gh api -X DELETE repos/$REPO/branches/main/protection/required_status_checks
 gh workflow disable ci && gh workflow disable code-tests
 # 복구 — 필수 검사(checks·pytest)를 되돌리고 워크플로를 다시 켠다
 gh workflow enable ci && gh workflow enable code-tests
-gh api -X PUT repos/jh3779/server-guard/branches/main/protection --input - <<'JSON'
+gh api -X PUT repos/$REPO/branches/main/protection --input - <<'JSON'
 {"required_status_checks":{"strict":false,"contexts":["checks","pytest"]},"enforce_admins":false,
  "required_pull_request_reviews":{"required_approving_review_count":0,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
  "restrictions":null,"required_linear_history":true,"required_conversation_resolution":true,"allow_force_pushes":false,"allow_deletions":false}
 JSON
 ```
-- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명 → **복구 값은 2026-11-30(월) D-054의 0명**, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 옮긴 것이며 **승인 수만 현재 값(0명)으로 바꿨습니다**(1로 두면 복구하면서 D-054가 되돌려집니다). 복구 뒤 `gh api repos/jh3779/server-guard/branches/main/protection`으로 같은지 확인하세요.
+- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명 → **복구 값은 2026-11-30(월) D-054의 0명**, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 옮긴 것이며 **승인 수만 현재 값(0명)으로 바꿨습니다**(1로 두면 복구하면서 D-054가 되돌려집니다). 복구 뒤 `gh api repos/$REPO/branches/main/protection`으로 같은지 확인하세요.
 
 ## 3. 릴리스(발표용 스냅샷 남기기)
 이 저장소의 "완성품"은 **기획서와 근거 문서 묶음**입니다. 발표 직전에 **그 순간의 모습을 도장 찍어 보관**합니다.
