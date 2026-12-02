@@ -25,7 +25,8 @@ commit-msg:
 pre-push:
   commands:
     secrets-all:
-      run: bash scripts/check_secrets.sh
+      run: bash scripts/check_secrets.sh --from-push-stdin   # 실제로 올라가는 모든 커밋을 본다(마지막 커밋에서 지운 비밀값도 이력에 남는다)
+      use_stdin: true
     links-all:
       run: python3 scripts/check_links.py --all
     code-tests:                       # GitHub Actions 사용량이 모자랄 때(2026-11-28(토) 임시 운영)를 위해 코드 시험도 push 전에 돌린다. code/ 아래를 바꾼 push만, 약 1~2분
