@@ -311,7 +311,8 @@ RETENTION_DAYS = 7
 RETENTION_SAFETY_MARGIN = timedelta(days=1)     # 검사와 쓰기 사이에 시간이 흘러도 정책이 적용되는 순간 지워질 기록이 없게 — 정확히 7일 된 기록은 곧 삭제 대상이다
 RETENTION_SAFE_AGE = timedelta(days=RETENTION_DAYS) - RETENTION_SAFETY_MARGIN
 RETENTION_ACTION = f"set_retention_{RETENTION_DAYS}d"           # 승인은 이 기간에 묶인다 — 다른 기간의 설정에 쓸 수 없다
-RETENTION_SUMMARY = f"기록을 만드는 함수가 없고 {RETENTION_SAFE_AGE.days}일보다 오래된 기록이 없을 때만 실행하는 설정(되돌릴 수 없음)"
+RETENTION_SUMMARY = (f"기록을 만드는 함수가 없고 {RETENTION_SAFE_AGE.days}일보다 오래된 기록이 없을 때만 실행하는 설정 — 설정 뒤에는 지금 남은 기록도 "
+                     f"생긴 지 {RETENTION_DAYS}일이 지나면 지워지고 백업은 없음(되돌릴 수 없음)")   # 실행 조건과 함께 **설정 뒤의 효과**를 말한다(승인자가 「지금 기록은 남는다」고 오해하지 않게)
 OLDER_THAN_SAFE_AGE = f"older_than_{RETENTION_SAFE_AGE.days}_days"
 
 
@@ -443,7 +444,7 @@ _RETENTION_INTENT = Decision(Verdict.ALLOW, RETENTION_ACTION, (RETENTION_ACTION,
 def execute_set_retention(cloud: Any, *, approval: Approval, resource_id: str, approvers: frozenset[str], now: datetime,
                           policy_version: str, intents: IntentLog, audit: Any, scope: tuple[str, str] = ("env", "test"),
                           scope_prefixes: tuple[str, ...] = (), profile: ProviderProfile = AWS) -> ExecResult:
-    """로그 그룹 보존 기간을 `RETENTION_DAYS`로 정한다 — 「기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정(되돌릴 수 없음)」.
+    """로그 그룹 보존 기간을 `RETENTION_DAYS`로 정한다 — `RETENTION_SUMMARY`(실행 조건과 설정 뒤의 효과, 되돌릴 수 없음).
     쓰기 **직전에** `retention_denial`과 같은 재확인을 하고, 통과하면 요청 ID를 `intents`에 **선점**한 뒤(삭제 경로와 같은 `claim` —
     `DurableIntentLog`면 디스크에 즉시 저장된다) **한 번** 쓴다(다시 시도하지 않는다). 이미 쓰인 요청 ID(끝남·결과 불명·닫힘)는 `approval_reused`로 거부한다.
     이미 목표값이면 쓰지 않고 성공이다. 쓴 뒤 다시 읽어 목표값일 때만 EXECUTED, 다르면 UNKNOWN(`retention_unconfirmed`), 쓰기·재확인 결과를 모르면
