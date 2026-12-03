@@ -200,6 +200,7 @@ def _wire_main(monkeypatch, cloud, tmp_path):
     monkeypatch.setattr(mod, "Boto3Cloud", lambda *a, **k: cloud)
     monkeypatch.setattr(mod, "preflight", lambda c: None)
     monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None)              # 이 컴퓨터에 aws·session-manager-plugin이 있어도 실제 확인 함수를 만들지 않는다(가짜 세션에는 자격이 없다)
     (tmp_path / "results").mkdir()
     return calls
 
