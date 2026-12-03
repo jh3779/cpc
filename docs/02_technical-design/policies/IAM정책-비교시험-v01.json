@@ -16,7 +16,8 @@
         "backup:DescribeBackupJob",
         "backup:DescribeRestoreJob",
         "backup:ListRecoveryPointsByBackupVault",
-        "backup:GetRecoveryPointRestoreMetadata"
+        "backup:GetRecoveryPointRestoreMetadata",
+        "kms:DescribeKey"
       ],
       "Resource": "*",
       "Condition": {
@@ -230,6 +231,33 @@
         "backup:DeleteBackupVault"
       ],
       "Resource": "arn:aws:backup:ap-southeast-2:<ACCT>:backup-vault:sgcmp-*"
+    },
+    {
+      "Sid": "BackupVaultCreationNeedsStorageMountPermission",
+      "Effect": "Allow",
+      "Action": "backup-storage:MountCapsule",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "ap-southeast-2"
+        }
+      }
+    },
+    {
+      "Sid": "BackupVaultEncryptionKeyUseOnlyThroughBackup",
+      "Effect": "Allow",
+      "Action": [
+        "kms:CreateGrant",
+        "kms:GenerateDataKey",
+        "kms:Decrypt",
+        "kms:RetireGrant"
+      ],
+      "Resource": "arn:aws:kms:ap-southeast-2:<ACCT>:key/*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "backup.ap-southeast-2.amazonaws.com"
+        }
+      }
     },
     {
       "Sid": "BackupAndRestoreJobsAndRecoveryPoints",

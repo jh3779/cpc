@@ -98,7 +98,7 @@ PLANS: dict[str, StepPlan] = {
         "소액(1GiB 백업·복원 수 분)", 3600,
         ("우리 복원 검사는 동기식이고 볼륨 상태가 `creating`이어도 성공으로 친다(`boto3_compute.py`) — 소요 시간이 아니라 판정 깊이가 다르다. 그래서 「우리 판정 시간」과 「볼륨이 available이 되는 시간」을 둘 다 잰다",
          "손상된 백업을 판별하는 능력은 실제 AWS에서 손상 스냅샷을 만들 수 없어 이 시험으로는 못 잰다(모의 환경 결과 `mass_run.md`만 있다)"),
-        frozenset({"iam:PassRole"})),
+        frozenset({"iam:PassRole", "backup-storage:MountCapsule", "kms:CreateGrant", "kms:GenerateDataKey", "kms:Decrypt", "kms:RetireGrant", "kms:DescribeKey"})),
     "alarm_stop": StepPlan(
         "alarm_stop", "CloudWatch 알람 중지 지연 vs 우리 중지 호출", True,
         frozenset({"ssm:GetParameter", "ec2:RunInstances", "ec2:DescribeInstances", "ec2:StopInstances", "ec2:StartInstances", "ec2:TerminateInstances",

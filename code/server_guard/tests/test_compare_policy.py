@@ -36,6 +36,8 @@ EXEMPT_FROM_NARROWING = {
     "BackupAndRestoreJobsAndRecoveryPoints": "복구 지점·복원 대상은 AWS Backup이 이름을 정해 접두어로 좁힐 수 없다(금고는 접두어로 좁혔다)",
     "ResourceExplorerIndexAndViewOfThisComparison": "인덱스·보기는 AWS가 ID를 만들어 접두어로 좁힐 수 없다(이 계정·리전으로만 좁혔다)",
     "ReadPublicAmiParameter": "공개 AMI 파라미터 읽기(경로로 좁혔다)",
+    "BackupVaultCreationNeedsStorageMountPermission": "금고를 만들 때 AWS가 요구하는 행동으로 자원 종류가 없다(자원 `*`만 가능) — 리전 조건으로만 좁혔다. 실제 AWS 첫 실행에서 `CreateBackupVault`가 이 권한 없이 거부됐다",
+    "BackupVaultEncryptionKeyUseOnlyThroughBackup": "금고 암호화 키는 AWS가 정한다(기본 `aws/backup`, ID를 미리 모른다) — 이 계정·리전의 키로, 그리고 AWS Backup을 거치는 요청으로만 좁혔다",
 }
 
 
@@ -88,9 +90,23 @@ def test_the_only_iam_actions_are_the_service_linked_role_for_explorer_and_passi
 
 # ---- ② 좁힘
 def test_resource_star_is_only_ever_used_for_read_only_actions():
+    star_ok = {"BackupVaultCreationNeedsStorageMountPermission"}                 # 자원 종류가 없는 행동 하나(위 면제 사유) — 리전 조건이 있어야 한다
     for s in _allows():
         if "*" in _resources(s):
+            if s["Sid"] in star_ok:
+                assert _actions(s) == ["backup-storage:MountCapsule"] and s["Condition"]["StringEquals"]["aws:RequestedRegion"] == "ap-southeast-2"
+                continue
             assert all(a.split(":", 1)[1].startswith(READ_PREFIXES) for a in _actions(s)), (s["Sid"], _actions(s))
+
+
+def test_backup_vault_creation_has_the_storage_and_kms_permissions_real_aws_demanded():
+    """실제 AWS 첫 시도에서 `CreateBackupVault`가 「backup-storage와 KMS 권한이 필요하다」며 거부됐다(실행 57f6df97)."""
+    allowed = {a for s in _allows() for a in _actions(s)}
+    assert {"backup-storage:MountCapsule", "kms:CreateGrant", "kms:GenerateDataKey", "kms:Decrypt", "kms:RetireGrant", "kms:DescribeKey"} <= allowed
+    kms = next(s for s in _allows() if "kms:Decrypt" in _actions(s))
+    assert kms["Condition"]["StringEquals"]["kms:ViaService"] == "backup.ap-southeast-2.amazonaws.com"   # AWS Backup을 거칠 때만 키를 쓴다
+    assert _resources(kms) == ["arn:aws:kms:ap-southeast-2:<ACCT>:key/*"]                                 # 이 계정·리전의 키만
+    assert not any(a in _actions(kms) for a in ("kms:Encrypt", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:PutKeyPolicy", "kms:CreateKey"))
 
 
 def test_every_mutating_allow_is_narrowed_by_name_prefix_or_tag_or_has_a_documented_reason():
