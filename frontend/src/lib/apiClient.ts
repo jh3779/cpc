@@ -1,6 +1,7 @@
 // server_guard 백엔드(`code/server_guard/src/server_guard/api.py`, FastAPI)에 붙는 공통 fetch 래퍼.
-// 백엔드가 127.0.0.1에서만 열리는 로컬 전용 도구이므로 기본 주소도 로컬을 가리킨다.
-const BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://127.0.0.1:8000'
+// 기본은 같은 출처(`/api`): 개발 때는 Vite 프록시가 127.0.0.1:8000으로 넘기고, 배포 때는 같은 주소의 /api가 서버다.
+// 같은 출처여야 로그인 쿠키가 붙는다(vite.config.ts). 다른 주소를 쓰려면 VITE_API_BASE_URL을 준다(로그인을 켠 서버에서는 쓰지 않는다).
+const BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ''
 
 export class ApiError extends Error {
   status: number
