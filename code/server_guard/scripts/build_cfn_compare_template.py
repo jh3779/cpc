@@ -22,6 +22,8 @@ POLICY_DIR = REPO / "docs" / "02_technical-design" / "policies"
 TRUST_FILE = "IAM신뢰정책-비교시험-v01.json"
 POLICY_FILE = "IAM정책-비교시험-v01.json"
 OUT_FILE = POLICY_DIR / "CFN템플릿-비교시험-v01.json"
+OUT_FILE_TEAM = POLICY_DIR / "CFN템플릿-비교시험-팀-v01.json"      # 팀(공유) 계정용: 남의 것을 지울 수 있는 권한을 뺀·좁힌 판
+EXPLORER_INDEX_ACTIONS = ("resource-explorer-2:CreateIndex", "resource-explorer-2:DeleteIndex")
 GUIDE = "docs/06_qa-release/도구-비교-시험-계획-20261203.md"
 
 ROLE_NAME = "sg-compare-test"                # aws_session.APPROVED_COMPARE_ROLE_NAME과 같아야 한다(시험이 대조)
@@ -50,13 +52,42 @@ def substitute_account(node: Any) -> Any:
     return node
 
 
-def build() -> dict[str, Any]:
-    trust, policy = substitute_account(_load(TRUST_FILE)), substitute_account(_load(POLICY_FILE))
+def narrow_for_shared_account(policy: dict[str, Any]) -> dict[str, Any]:
+    """팀(공유) 계정용으로 **빼거나 좁히기만** 한다: ① Resource Explorer 인덱스 만들기·지우기와 그 서비스 연결 역할을 뺀다(하네스도 팀 계정에서는 인덱스를 만들지 않는다)
+    ② 보기는 이름 `sgcmp-`만 ③ AWS Backup 복구 지점 삭제는 태그 `purpose=tool-compare`가 있는 것만(태그가 복구 지점에 옮겨지지 않으면 삭제가 거부되어 남은 자원으로 보고된다 ⬜)."""
+    out: list[dict[str, Any]] = []
+    for stmt in policy["Statement"]:
+        st = json.loads(json.dumps(stmt))
+        sid = st["Sid"]
+        if sid == "ResourceExplorerMayCreateItsOwnServiceLinkedRole":
+            continue
+        if sid == "ReadOnlyInRegion":                              # 검색은 보기 ARN 단위다 — 남의 보기를 검색하지 못하게 아래 `sgcmp-` 보기 문장으로 옮긴다
+            st["Action"] = [a for a in st["Action"] if a != "resource-explorer-2:Search"]
+        if sid == "ResourceExplorerIndexAndViewOfThisComparison":
+            st["Sid"] = "ResourceExplorerViewsOfThisComparisonOnly"
+            st["Action"] = [a for a in st["Action"] if a not in EXPLORER_INDEX_ACTIONS] + ["resource-explorer-2:Search"]
+            st["Resource"] = ["arn:aws:resource-explorer-2:ap-southeast-2:<ACCT>:view/sgcmp-*/*"]
+        if sid == "BackupAndRestoreJobsAndRecoveryPoints":
+            st["Action"] = [a for a in st["Action"] if a != "backup:DeleteRecoveryPoint"]
+            out.append(st)
+            out.append({"Sid": "DeleteOnlyRecoveryPointsTaggedForThisComparison", "Effect": "Allow", "Action": "backup:DeleteRecoveryPoint",
+                        "Resource": ["arn:aws:backup:ap-southeast-2:<ACCT>:recovery-point:*", "arn:aws:ec2:ap-southeast-2::snapshot/*"],
+                        "Condition": {"StringEquals": {"aws:ResourceTag/purpose": "tool-compare", "aws:RequestedRegion": "ap-southeast-2"}}})
+            continue
+        out.append(st)
+    return {**policy, "Statement": out}
+
+
+def build(variant: str = "personal") -> dict[str, Any]:
+    source = _load(POLICY_FILE)
+    if variant == "team":
+        source = narrow_for_shared_account(source)
+    trust, policy = substitute_account(_load(TRUST_FILE)), substitute_account(source)
     for doc in (trust, policy):
         if PLACEHOLDER in json.dumps(doc, ensure_ascii=False):
             raise ValueError("처리하지 못한 <ACCT> 자리 표시가 남아 있다")
     compare_arn = {"Fn::GetAtt": ["CompareRole", "Arn"]}
-    return {
+    template = {
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": "server-guard tool comparison permissions - compare role (MFA required), AWS Backup service role, tester permission. Policy bodies equal the repository policy JSON.",
         "Metadata": {CONTEXT: {
@@ -113,8 +144,15 @@ def build() -> dict[str, Any]:
     }
 
 
-def render() -> str:
-    return json.dumps(build(), ensure_ascii=False, indent=2) + "\n"
+    if variant == "team":
+        template["Metadata"][CONTEXT]["must"] = [m for m in template["Metadata"][CONTEXT]["must"] if "D-081" not in m] + [
+            "팀(공유) 계정 전용 - D-086의 관리자 승인과 실행 상한이 승인 파일에 기록된 뒤에만 만든다. 시험이 끝나면 스택을 지운다"]
+        template["Description"] = "server-guard tool comparison permissions for a shared account - narrowed (no Resource Explorer index changes, tagged recovery point deletes only)."
+    return template
+
+
+def render(variant: str = "personal") -> str:
+    return json.dumps(build(variant), ensure_ascii=False, indent=2) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -123,12 +161,13 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--write", action="store_true")
     g.add_argument("--check", action="store_true")
     args = ap.parse_args(argv)
-    text = render()
+    targets = ((OUT_FILE, render()), (OUT_FILE_TEAM, render("team")))
     if args.write:
-        OUT_FILE.write_text(text, encoding="utf-8")
-        print(f"썼다: {OUT_FILE.relative_to(REPO)}")
+        for path, text in targets:
+            path.write_text(text, encoding="utf-8")
+            print(f"썼다: {path.relative_to(REPO)}")
         return 0
-    if not OUT_FILE.exists() or OUT_FILE.read_text(encoding="utf-8") != text:
+    if any(not path.exists() or path.read_text(encoding="utf-8") != text for path, text in targets):
         print("템플릿이 정책 JSON과 다르다 — --write로 다시 만든다")
         return 1
     print("템플릿이 최신이다")
