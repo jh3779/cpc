@@ -363,19 +363,28 @@ def _serverless_runtime(text: str) -> tuple[str, str]:
     return "unknown", ""
 
 
+def _dep_files(by_name: dict[str, Path], read_pep621: bool) -> list[Path]:
+    """근거로 읽을 의존성 파일. 기본은 우선순위가 가장 높은 한 파일(①-A 평가 기준선 그대로). `read_pep621`(웹)이면 Python 의존성 파일을
+    **모두** 읽는다 — `requirements.txt`에 개발 도구만 두고 실행 의존성은 `pyproject.toml`에 둔 흔한 구성을 놓치지 않게(#213 리뷰)."""
+    first = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
+    if first is None:
+        return []
+    if read_pep621 and first.name.lower() in _PY_DEP_FILES:
+        return [by_name[n] for n in _PY_DEP_FILES if n in by_name]
+    return [first]
+
+
 def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProfile, read_pep621: bool = False) -> None:
-    """프레임워크 마커가 둘 이상 매칭되면 kind와 같은 원칙으로 unknown을 유지한다(추측 금지)."""
-    dep_file = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
-    if dep_file is None:
-        return
-    text = _read_text(dep_file, root)
-    matches = []
-    for framework, marker in _FRAMEWORK_MARKERS.items():
-        line = _find_line(text, marker, read_pep621)
-        if line is not None:
-            matches.append((framework, line))
+    """프레임워크 마커가 둘 이상 매칭되면(여러 파일에 걸쳐도) kind와 같은 원칙으로 unknown을 유지한다(추측 금지)."""
+    matches: dict[str, tuple[Path, str]] = {}
+    for dep_file in _dep_files(by_name, read_pep621):
+        text = _read_text(dep_file, root)
+        for framework, marker in _FRAMEWORK_MARKERS.items():
+            line = _find_line(text, marker, read_pep621)
+            if line is not None:
+                matches.setdefault(framework, (dep_file, line))
     if len(matches) == 1:
-        framework, line = matches[0]
+        (framework, (dep_file, line)), = matches.items()
         profile.framework = framework
         profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
 
@@ -399,34 +408,34 @@ def _detect_port(root: Path, by_name: dict[str, Path], profile: ProjectProfile) 
 
 
 def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, read_pep621: bool = False) -> None:
-    dep_file = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
-    if dep_file is None:
-        return
-    text = _read_text(dep_file, root)
-    node_only = _NODE_ONLY_DB_MARKERS if dep_file.name.lower() in _NODE_DEP_FILES else {}
-    found: dict[str, str] = {}
-    for engine, markers in _DB_ENGINE_MARKERS.items():
-        for marker in markers + node_only.get(engine, ()):
-            line = _find_line(text, marker, read_pep621)
-            if line is not None:
-                found.setdefault(engine, line)
-                break
-    if len(found) == 1:                                                # 정확히 한 엔진만 있을 때만 확정한다
-        (engine, line), = found.items()
+    files = [(f, _read_text(f, root)) for f in _dep_files(by_name, read_pep621)]
+    found: dict[str, tuple[Path, str]] = {}
+    for dep_file, text in files:
+        node_only = _NODE_ONLY_DB_MARKERS if dep_file.name.lower() in _NODE_DEP_FILES else {}
+        for engine, markers in _DB_ENGINE_MARKERS.items():
+            for marker in markers + node_only.get(engine, ()):
+                line = _find_line(text, marker, read_pep621)
+                if line is not None:
+                    found.setdefault(engine, (dep_file, line))
+                    break
+    if len(found) == 1:                                                # 정확히 한 엔진만 있을 때만 확정한다(여러 파일에 걸쳐도)
+        (engine, (dep_file, line)), = found.items()
         profile.needs.db, profile.needs.db_engine = "sql", engine
         profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
         profile.evidence.append(Evidence("needs.db_engine", _rel(root, dep_file), line))
         return
     if len(found) > 1:                                                 # 둘 이상이면 SQL은 맞지만 어느 엔진인지는 모른다(추측 금지, ①-B 검증기의 conflicting_evidence와 같은 원칙)
         profile.needs.db = "sql"
-        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), next(iter(found.values()))))
+        dep_file, line = next(iter(found.values()))
+        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
         return
-    for marker in _NOSQL_MARKERS:
-        line = _find_line(text, marker, read_pep621)
-        if line is not None:
-            profile.needs.db = "nosql"
-            profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
-            return
+    for dep_file, text in files:
+        for marker in _NOSQL_MARKERS:
+            line = _find_line(text, marker, read_pep621)
+            if line is not None:
+                profile.needs.db = "nosql"
+                profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
+                return
 
 
 def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:
@@ -443,7 +452,7 @@ def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:
         return None
     for spec in _pep621_dependencies(text) if read_pep621 else []:   # 배열 항목은 따옴표로 감싸여 아래 줄 단위 검사에 걸리지 않는다
         if _package_name(spec) == marker.lower():
-            return next((line.strip() for line in text.splitlines() if spec in line and not line.lstrip().startswith("#")), spec)
+            return spec                                           # 근거는 의존성 항목 그 자체(같은 문구의 description 줄을 가리키지 않게)
     for line in text.splitlines():
         if _package_name(line) == marker.lower():
             return line.strip()
