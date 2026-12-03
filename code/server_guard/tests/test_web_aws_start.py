@@ -1,4 +1,4 @@
-"""웹 실제 배포 모드(aws-start, D-089 초안) — 가짜 STS·가짜 MFA 입력·가상 클라우드로만 시험한다(AWS를 부르지 않는다).
+"""웹 실제 배포 모드(aws-start, D-091 초안) — 가짜 STS·가짜 MFA 입력·가상 클라우드로만 시험한다(AWS를 부르지 않는다).
 
 지키는 것: ① 승인 표시·역할·계정·리전·권한 경계·승인 파일이 맞지 않으면 MFA를 묻기 전에 시작하지 않는다 ② MFA는 배포 승인 때 한 번,
 그 세션으로 운영 조회와 되돌리기를 한다 ③ 실행 상한(원장)을 넘지 못하고, 세션을 못 만든 시작만 되돌린다 ④ 붙여 넣은 역할이 서버의 시작용 역할과
@@ -58,7 +58,7 @@ def no_real_profiles(monkeypatch):
 
 
 def approval(tmp_path, **over):
-    body = {"decision": "D-089", "account": ACCT, "approved_by": "owner", "max_starts": 5}
+    body = {"decision": "D-091", "account": ACCT, "approved_by": "owner", "max_starts": 5}
     body.update(over)
     path = tmp_path / "cfg" / "web_deploy_approval.json"
     path.parent.mkdir(parents=True, exist_ok=True)
