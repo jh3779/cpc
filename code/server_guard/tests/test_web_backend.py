@@ -828,24 +828,26 @@ def test_an_interrupted_snapshot_call_is_resolved_from_its_request_tag_on_restar
 
 
 def test_an_interrupted_restore_check_tracks_only_its_own_temp_volumes_and_cleans_them_on_restart(tmp_path):
-    """복원 검사 호출 중 죽었다: 호출 전에 감사에 남긴 「이미 있던 임시 볼륨」과 비교해 **새로 생긴 것만** 우리 것으로 보고 정확한 ID로 지운다(#200 3차 ①)."""
-    from server_guard.audit import FileAuditLog
+    """복원 검사 호출 중 죽었다: 그 요청 ID가 태그로 달린 임시 볼륨만 우리 것으로 보고 정확한 ID로 지운다.
+    같은 공통 태그의 다른 임시 볼륨(이전 것·그 사이 다른 작업이 만든 것)은 건드리지 않는다(#200 3·4차)."""
     from server_guard.executor import DurableIntentLog
     cloud, clock = engine_world("p1")
     fake = cloud._inner
-    older = fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(days=1))    # 다른 실행이 남긴 것(우리 것 아님)
-    FileAuditLog(tmp_path / "web_audit.jsonl", clock.now).append("intent", request_id="web-p1-rc-snap-x-1", resource_id="snap-x",
-                                                                 code="backup_restore_check", details={"before": [older]})
-    DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-p1-rc-snap-x-1", "restore_check", "snap-x")
-    ours = fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(minutes=1))   # 호출이 만든 임시 볼륨, 지우기 전에 죽었다
+    rid = "web-p1-rc-snap-x-1"
+    older = fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(days=1))    # 요청 태그 없는 예전 임시 볼륨
+    DurableIntentLog(tmp_path / "web_backup_intents.json").claim(rid, "restore_check", "snap-x")
+    ours = fake.add_volume(tags={"env": "test", "purpose": "restore-check", "cleanup-request-id": rid}, age=timedelta(minutes=1))
+    theirs = fake.add_volume(tags={"env": "test", "purpose": "restore-check", "cleanup-request-id": "web-p2-rc-snap-y-1"},
+                             age=timedelta(minutes=1))                                                  # 그 사이 다른 계획이 만든 것
     cb, _ = watched_cleanup(tmp_path, tag="srv2")
     out = cb.recover(cloud)
-    assert out["web-p1-rc-snap-x-1"] == "TEMP_VOLUMES_TRACKED"
+    assert out[rid] == "TEMP_VOLUMES_TRACKED"
     with pytest.raises(NotFound):
         fake.get(ours)                                                # 정확한 ID로 지웠다
-    assert fake.get(older) is not None                                # 남의 임시 볼륨은 건드리지 않았다
+    assert fake.get(older) is not None and fake.get(theirs) is not None   # 남의 임시 볼륨은 건드리지 않았다
     assert DurableIntentLog(tmp_path / "web_backup_intents.json").pending() == []
-    assert ours in (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+    audit = (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+    assert ours in audit and theirs not in audit and older not in audit
 
 
 def test_an_unreadable_backup_record_keeps_new_work_blocked(tmp_path):
@@ -951,14 +953,22 @@ class LeakyRestoreCloud:
     """실제 어댑터처럼 복원 검사가 **새 임시 볼륨을 만들고**(호출마다 다른 ID), 그 삭제가 실패해 남는 경우를 재현한다.
     `delete_failures`번까지는 임시 볼륨 삭제(우리 정리 호출)도 실패한다."""
 
-    def __init__(self, inner, delete_failures=0):
+    supports_restore_request_tag = True                           # 실제 어댑터(`Boto3Cloud`)처럼 임시 볼륨에 요청 태그를 단다
+
+    def __init__(self, inner, delete_failures=0, concurrent_other=False):
         self.inner, self.fake = inner, inner._inner
         self.made: list[str] = []
+        self.others: list[str] = []
         self.delete_failures = delete_failures
+        self.concurrent_other = concurrent_other
 
-    def start_restore_check(self, snapshot_id):
-        tmp = self.fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(0))   # 지우지 못하고 남는다
+    def start_restore_check(self, snapshot_id, request_id=None):
+        tags = {"env": "test", "purpose": "restore-check", **({"cleanup-request-id": request_id} if request_id else {})}
+        tmp = self.fake.add_volume(tags=tags, age=timedelta(0))   # 지우지 못하고 남는다(호출마다 새 ID)
         self.made.append(tmp)
+        if self.concurrent_other:                                 # 그 사이 다른 계획의 복원 검사가 자기 임시 볼륨을 만들었다(같은 공통 태그, 다른 요청 태그)
+            self.others.append(self.fake.add_volume(tags={"env": "test", "purpose": "restore-check", "cleanup-request-id": "web-other-plan-rc-snap-9-1"},
+                                                    age=timedelta(0)))
         return self.inner.start_restore_check(snapshot_id)
 
     def delete(self, resource_id, kind=None):
@@ -972,13 +982,13 @@ class LeakyRestoreCloud:
         return getattr(self.inner, name)
 
 
-def leaky_cleanup(state_dir, delete_failures=0, tag="srv1"):
+def leaky_cleanup(state_dir, delete_failures=0, tag="srv1", concurrent_other=False):
     from server_guard.audit import FileAuditLog
     worlds = {}
 
     def world_for(pid):
         cloud, clock = engine_world(pid)
-        worlds[pid] = LeakyRestoreCloud(cloud, delete_failures)
+        worlds[pid] = LeakyRestoreCloud(cloud, delete_failures, concurrent_other)
         return worlds[pid], clock
     cb = CleanupBackend(world_for, audit=FileAuditLog(state_dir / "web_audit.jsonl", SimClock().now),
                         intents_path=state_dir / "web_cleanup_intents.json", backup_intents_path=state_dir / "web_backup_intents.json",
@@ -1113,7 +1123,7 @@ def test_if_the_temp_volumes_cannot_be_listed_after_the_call_the_restore_check_s
     def flaky(kinds=None):
         if kinds == ["volume"]:
             calls["n"] += 1
-            if calls["n"] >= 2:                                         # 호출 전 목록은 읽혔고, 호출 뒤 목록은 읽지 못한다
+            if calls["n"] >= 1:                                         # 호출 뒤 이 요청의 임시 볼륨 목록을 읽지 못한다
                 raise CloudUnavailable("x")
         return real(kinds)
     w.list_inventory = flaky
@@ -1121,3 +1131,99 @@ def test_if_the_temp_volumes_cannot_be_listed_after_the_call_the_restore_check_s
     pend = DurableIntentLog(tmp_path / "web_backup_intents.json").pending()
     assert [e["action"] for e in pend] == ["restore_check"]              # 남았는지 모르니 닫지 않는다
     assert cb.session("p1").backup == "failed"
+
+
+
+# ---------------------------------------------------------------- #200 4차 자동 리뷰 필수 보완(대상 dbc60377)
+def test_a_concurrent_restore_check_of_another_plan_is_never_taken_as_ours(tmp_path):
+    """복원 검사 도중 다른 계획이 같은 공통 태그(`env=test`·`purpose=restore-check`)의 임시 볼륨을 만들어도, 요청 태그로만 우리 것을 가린다."""
+    from server_guard.executor import DurableIntentLog
+    cb, worlds = leaky_cleanup(tmp_path, concurrent_other=True)
+    cb.backup("p1")
+    w = worlds["p1"]
+    assert len(w.made) == 1 and len(w.others) == 1 and w.made[0] != w.others[0]
+    with pytest.raises(NotFound):
+        w.fake.get(w.made[0])                                         # 우리 임시 볼륨은 지웠다
+    assert w.fake.get(w.others[0]) is not None                        # 다른 계획의 임시 볼륨은 그대로
+    audit = (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+    assert w.made[0] in audit and w.others[0] not in audit
+    assert DurableIntentLog(tmp_path / "web_backup_intents.json").pending() == []
+    assert cb.session("p1").backup == "done"
+
+
+def test_the_restore_check_request_id_is_passed_to_the_adapter_as_a_tag(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cb, worlds = leaky_cleanup(tmp_path, delete_failures=5)
+    cb.backup("p1")
+    w = worlds["p1"]
+    tags = w.fake.get(w.made[0]).tags
+    recorded = [e for e in DurableIntentLog(tmp_path / "web_backup_intents.json").to_list() if e["action"] == "restore_check"]
+    assert len(recorded) == 1 and tags.get("cleanup-request-id") == recorded[0]["request_id"]
+
+
+def test_a_volume_with_the_common_tags_but_another_request_tag_is_not_deleted(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cloud, clock = engine_world("p1")
+    fake = cloud._inner
+    vol = fake.add_volume(tags={"env": "test", "purpose": "restore-check", "cleanup-request-id": "web-p2-rc-snap-y-1"}, age=timedelta(0))
+    trid = "web-p1-rc-snap-x-1-tmp-" + vol                            # 기록은 p1 요청 것이라고 하지만 볼륨의 요청 태그는 p2
+    DurableIntentLog(tmp_path / "web_backup_intents.json").claim(trid, "restore_temp", vol)
+    cb, _ = watched_cleanup(tmp_path, tag="srv2")
+    assert cb.recover(cloud)[trid] == "TEMP_LEFT"
+    assert fake.get(vol) is not None and cb.blocked_reason() is not None
+
+
+def test_the_verifier_passes_the_request_id_only_to_adapters_that_can_tag():
+    from server_guard.backup import BackupVerifier
+
+    class Tagging:
+        supports_restore_request_tag = True
+
+        def __init__(self):
+            self.calls = []
+
+        def list_snapshots(self, volume_id=None):
+            from server_guard.model import Snapshot
+            return [Snapshot(id="snap-1", tags={}, created_at=SimClock().now(), volume_id="vol-1", state="completed")]
+
+        def start_restore_check(self, snapshot_id, request_id=None):
+            self.calls.append((snapshot_id, request_id))
+            return "task-1"
+
+    class Plain(Tagging):
+        supports_restore_request_tag = False
+
+        def start_restore_check(self, snapshot_id):                 # 옛 서명(요청 ID를 받지 않는 어댑터)
+            self.calls.append((snapshot_id, None))
+            return "task-1"
+    t, p = Tagging(), Plain()
+    BackupVerifier(t, SimClock().now).request("vol-1", request_id="r-1")
+    BackupVerifier(p, SimClock().now).request("vol-1", request_id="r-1")
+    BackupVerifier(Tagging(), SimClock().now).request("vol-1")
+    assert t.calls == [("snap-1", "r-1")] and p.calls == [("snap-1", None)]
+
+
+def test_the_boto3_adapter_tags_the_restore_check_volume_with_the_request_id(monkeypatch):
+    """실제 어댑터(moto): 요청 ID를 주면 임시 볼륨 생성 요청에 `cleanup-request-id` 태그가 실리고, 주지 않으면 지금까지와 같은 태그 두 개다(L2 경로 불변)."""
+    from moto import mock_aws
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing", "AWS_SESSION_TOKEN": "testing",
+                 "AWS_DEFAULT_REGION": "ap-northeast-2", "AWS_CONFIG_FILE": "/nonexistent", "AWS_SHARED_CREDENTIALS_FILE": "/nonexistent"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        from server_guard.boto3_cloud import Boto3Cloud
+        c = Boto3Cloud("ap-northeast-2")
+        vol = c.ec2.create_volume(AvailabilityZone="ap-northeast-2a", Size=1,
+                                  TagSpecifications=[{"ResourceType": "volume", "Tags": [{"Key": "env", "Value": "test"}]}])["VolumeId"]
+        sid = c.create_snapshot(vol, {"env": "test"})
+        seen = []
+        real = c.ec2.create_volume
+
+        def spy(**kw):
+            seen.append({t["Key"]: t["Value"] for t in kw["TagSpecifications"][0]["Tags"]})
+            return real(**kw)
+        c.ec2.create_volume = spy
+        assert c.supports_restore_request_tag is True
+        c.start_restore_check(sid, request_id="web-p1-rc-snap-1-1")
+        c.start_restore_check(sid)
+        assert seen == [{"env": "test", "purpose": "restore-check", "cleanup-request-id": "web-p1-rc-snap-1-1"},
+                        {"env": "test", "purpose": "restore-check"}]

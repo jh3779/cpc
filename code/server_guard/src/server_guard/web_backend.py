@@ -336,8 +336,7 @@ class CleanupBackend:
         """서버 시작 때(요청을 받기 전) 지난 실행이 남긴 의도를 클라우드와 대조해 확정한다.
         - 삭제 의도: `executor.resume`(사라졌으면 실행된 것, 남아 있으면 그 승인을 닫음, 읽지 못하면 `UNKNOWN`)
         - 스냅샷 호출: 요청 태그(`cleanup-request-id`)로 찾은 스냅샷 ID를 감사에 남기고 닫는다.
-        - 복원 검사 호출: 호출 전에 감사에 남긴 「이미 있던 임시 볼륨」과 지금을 비교해 **새로 생긴 임시 볼륨만** 우리 것으로 보고 각각 추적 기록을 남긴다
-          (`restore_temp`). 호출 전 감사가 없으면 호출하지 않은 것이다.
+        - 복원 검사 호출: 그 요청 ID가 태그(`cleanup-request-id`)로 달린 임시 볼륨만 우리 것으로 보고 각각 추적 기록을 남긴다(`restore_temp`).
         - 남은 임시 볼륨(`restore_temp`): 정확한 ID로 지우고, 클라우드에서 사라졌거나 삭제 중일 때만 닫는다. 못 지우면 남겨 새 실행을 막는다.
         읽지 못하면 의도를 남겨 새 실행을 막는다. 감사 기록을 먼저 쓰고 의도를 닫는다."""
         out: dict[str, str] = {}
@@ -355,14 +354,10 @@ class CleanupBackend:
                     details: dict[str, Any] = {"action": "snapshot", "snapshots": found}
                     result = "BACKUP_FOUND" if found else "BACKUP_NOT_FOUND"
                 else:
-                    before = self._before_of(rid)
-                    if before is None:
-                        details, result = {"action": "restore_check", "note": "호출 전 감사 없음 — 호출하지 않았다"}, "NOT_CALLED"
-                    else:
-                        new = sorted(self._temp_ids(cloud) - set(before))
-                        for t in new:
-                            self._track_temp(rid, t, self.audit)
-                        details, result = {"action": "restore_check", "temp_volumes": new}, "TEMP_VOLUMES_TRACKED"
+                    mine = sorted(self._temps_of(cloud, rid))                     # 이 요청의 태그가 달린 임시 볼륨만(다른 작업의 것은 목록에 있어도 보지 않는다)
+                    for t in mine:
+                        self._track_temp(rid, t, self.audit)
+                    details, result = {"action": "restore_check", "temp_volumes": mine}, "TEMP_VOLUMES_TRACKED"
             except CloudError:
                 out[rid] = "UNKNOWN"
                 self.unresolved.append(rid)
@@ -377,21 +372,13 @@ class CleanupBackend:
                 self.unresolved.append(e["request_id"])
         return out
 
-    def _before_of(self, rid: str) -> list[str] | None:
-        """복원 검사 호출 전에 감사에 남긴 「이미 있던 임시 볼륨」 목록. 감사가 없으면(호출 전에 죽음·메모리 기록) None."""
-        if self.audit is None:
-            return None
-        for x in reversed(self.audit.entries):
-            if x.get("event") == "intent" and x.get("request_id") == rid:
-                return list((x.get("details") or {}).get("before", []))
-        return None
-
     @staticmethod
-    def _temp_ids(cloud: Any) -> set[str]:
-        """복원 검사 임시 볼륨(`env=test`·`purpose=restore-check`) 중 지우는 중이 아닌 것."""
+    def _temps_of(cloud: Any, rid: str) -> set[str]:
+        """복원 검사 요청 `rid`가 만든 임시 볼륨(요청 태그 `cleanup-request-id`가 정확히 같고 `env=test`·`purpose=restore-check`) 중 지우는 중이 아닌 것.
+        목록 차이로 가리지 않는다 — 그 사이 다른 작업이 만든 임시 볼륨을 이 요청 것으로 보지 않게(#200 4차)."""
         return {r.id for r in cloud.list_inventory(["volume"])
-                if r.tags.get("purpose") == "restore-check" and r.tags.get(SCOPE_TAG[0]) == SCOPE_TAG[1]
-                and getattr(r, "state", "") not in ("deleting", "deleted")}
+                if r.tags.get("cleanup-request-id") == rid and r.tags.get("purpose") == "restore-check"
+                and r.tags.get(SCOPE_TAG[0]) == SCOPE_TAG[1] and getattr(r, "state", "") not in ("deleting", "deleted")}
 
     def _track_temp(self, rid: str, temp_id: str, audit: Any) -> str:
         """남은 임시 볼륨을 **실제 ID로** 추적 기록에 올린다(지워질 때까지 열려 있다)."""
@@ -416,7 +403,9 @@ class CleanupBackend:
                 result = "TEMP_GONE"
             else:
                 r = cloud.get(temp_id, "volume")
-                if r.tags.get("purpose") != "restore-check" or r.tags.get(SCOPE_TAG[0]) != SCOPE_TAG[1]:
+                owner = trid.rsplit("-tmp-", 1)[0]                         # 이 임시 볼륨을 만든 복원 검사 요청 ID
+                if (r.tags.get("cleanup-request-id") != owner or r.tags.get("purpose") != "restore-check"
+                        or r.tags.get(SCOPE_TAG[0]) != SCOPE_TAG[1]):            # 요청 태그까지 정확히 같아야 우리 것 — 아니면 지우지 않는다
                     if audit is not None:
                         audit.append("held", request_id=trid, resource_id=temp_id, code="restore_temp_not_ours")
                     return "TEMP_LEFT"
@@ -570,13 +559,12 @@ class CleanupBackend:
         if st is None:
             return False
         if st.check is None:                                  # 아직 요청하지 않았다 → 임시 볼륨을 만드는 호출이다
-            before = self._temp_ids(s.cloud)                  # 호출 전에 이미 있던 임시 볼륨(감사에 남겨 재시작 복구가 「새로 생긴 것」을 가린다)
-            rid = self._record(s, "restore_check", st.snapshot_id, {"before": sorted(before)})
-            v.request(vid)
+            rid = self._record(s, "restore_check", st.snapshot_id)
+            v.request(vid, request_id=rid)                    # 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
             try:
-                left = sorted(self._temp_ids(s.cloud) - before)   # 지우지 못하고 남은 임시 볼륨(실제 ID)
+                left = sorted(self._temps_of(s.cloud, rid))   # 지우지 못하고 남은 이 요청의 임시 볼륨(요청 태그로 찾은 실제 ID)
             except CloudError:
-                return False                                  # 남았는지 모른다 → 호출 의도를 열어 둔 채 실패(재시작 복구가 감사의 before로 가린다)
+                return False                                  # 남았는지 모른다 → 호출 의도를 열어 둔 채 실패(재시작 복구가 요청 태그로 다시 찾는다)
             tracked = [(self._track_temp(rid, t, s.pipeline.audit), t) for t in left]
             self._done(s, rid, "restore_check", st.snapshot_id, {"volume": vid, "leftover_temp_volumes": left})
             if any(self._resolve_temp(s.cloud, trid, t, s.pipeline.audit) == "TEMP_LEFT" for trid, t in tracked):
