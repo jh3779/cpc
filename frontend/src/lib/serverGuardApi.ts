@@ -213,7 +213,7 @@ export function getTeardown(planId: string): Promise<TeardownResponse> {
 }
 
 export type AppCheckResponse = {
-  status: 'ok' | 'starting' | 'failed' | 'no_plugin' | 'not_available' | 'no_app' | 'gone'
+  status: 'ok' | 'starting' | 'failed' | 'check_failed' | 'no_plugin' | 'not_available' | 'no_app' | 'gone' // check_failed: 확인 명령 자체가 실패(준비 중과 다름)
   service: string | null
   http: string | null
   message: string

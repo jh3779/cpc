@@ -7,6 +7,9 @@
 - 받는 저장소: `https://github.com/<계정>/<저장소>`(공개 저장소만 — 서버는 자격 증명 없이 받는다. 비공개면 받지 못해 앱이 뜨지 않는다).
   **승인한 커밋 하나에 고정**한다(`commit`, 40자리): 설계를 준비할 때 기본 브랜치의 지금 커밋을 확정해 지문·승인 화면에 넣고, 서버는 그 커밋만 받아
   `HEAD`가 같은지 확인한다 — 승인 뒤 저장소가 바뀌어도 검토하지 않은 코드를 실행하지 않는다(#223 리뷰).
+- **의존성도 승인한 커밋의 잠금 파일로만 설치한다**(`install`): Node는 `package-lock.json`(또는 `npm-shrinkwrap.json`)이 있어야 `npm ci`,
+  Python은 해시가 붙은 `requirements.txt`가 있어야 `pip --require-hashes`. 의존성 파일이 없으면 설치하지 않는다(`none`). 의존성 파일은 있는데 잠금·해시가
+  없으면 설치 시점의 다른 코드가 들어올 수 있으므로 앱 실행을 넣지 않는다 — 설계를 준비할 때 그 커밋의 파일로 판단한다(#223 리뷰).
 - 앱과 설치 과정(`cpcapp` 사용자)은 **인스턴스 메타데이터(IMDS)에 닿지 못한다**: 방화벽(nftables, 사용자 기준)과 systemd(`IPAddressDeny`)로
   169.254.169.254·fd00:ec2::254를 막는다 — 앱이나 의존성이 침해돼도 서버 역할의 임시 자격을 가져갈 수 없다(#223 리뷰). SSM 에이전트(root)는 그대로 닿는다.
 - 실행 방식: Node(`node <entry>`)·Python(`python <entry>`, `requirements.txt`가 있으면 가상환경에 설치)만. 패키지 설치는 저장소의 의존성 파일을 따른다.
@@ -21,7 +24,8 @@ import shlex
 from typing import Any
 
 RUNTIMES = ("node", "python")
-APP_FIELDS = frozenset({"source", "workdir", "runtime", "entry", "port", "commit"})
+APP_FIELDS = frozenset({"source", "workdir", "runtime", "entry", "port", "commit", "install"})
+INSTALL_MODES = {"node": ("npm-ci", "none"), "python": ("pip-hashes", "none")}
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 IMDS_V4, IMDS_V6 = "169.254.169.254", "fd00:ec2::254"
 _SOURCE = re.compile(r"https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100}?(?:\.git)?")
@@ -36,7 +40,7 @@ def validate_app(app: Any) -> str | None:
     """형식이 맞으면 None, 아니면 거부 사유 코드(`bad_app_*`). 변환기·게이트·스크립트 생성이 모두 이 함수를 쓴다."""
     if not isinstance(app, dict) or not app:
         return "bad_app_shape"
-    if set(app) - APP_FIELDS or not {"source", "runtime", "entry", "commit"} <= set(app):
+    if set(app) - APP_FIELDS or not {"source", "runtime", "entry", "commit", "install"} <= set(app):
         return "bad_app_fields"
     source, runtime, entry, workdir = app.get("source"), app.get("runtime"), app.get("entry"), app.get("workdir", "")
     if not isinstance(source, str) or not _SOURCE.fullmatch(source) or source.rstrip("/").endswith("/.git"):
@@ -56,10 +60,12 @@ def validate_app(app: Any) -> str | None:
         return "bad_app_port"
     if not isinstance(app.get("commit"), str) or not _COMMIT.fullmatch(app["commit"]):
         return "bad_app_commit"
+    if app.get("install") not in INSTALL_MODES[runtime]:
+        return "bad_app_install"
     return None
 
 
-def build_app(profile: dict[str, Any], source: str, commit: str | None = None) -> tuple[dict[str, Any] | None, str]:
+def build_app(profile: dict[str, Any], source: str, commit: str | None = None, install: str | None = None) -> tuple[dict[str, Any] | None, str]:
     """분석 결과(진입점·런타임·포트)·저장소 주소·**확정한 커밋**으로 `app`을 만든다. (app, 오류 문장). 분석이 모르는 값은 지어내지 않는다."""
     runtime, entry_path = profile.get("runtime"), profile.get("entry")
     if runtime not in RUNTIMES:
@@ -67,7 +73,7 @@ def build_app(profile: dict[str, Any], source: str, commit: str | None = None) -
     if not isinstance(entry_path, str) or entry_path in ("", "unknown"):
         return None, "분석이 앱의 시작 파일을 찾지 못해 앱 실행을 넣을 수 없어요."
     workdir, entry = posixpath.split(entry_path)
-    app: dict[str, Any] = {"source": source.strip(), "workdir": workdir, "runtime": runtime, "entry": entry, "commit": commit}
+    app: dict[str, Any] = {"source": source.strip(), "workdir": workdir, "runtime": runtime, "entry": entry, "commit": commit, "install": install}
     port = profile.get("port")
     if type(port) is int and 1024 <= port <= 65535:
         app["port"] = port
@@ -75,7 +81,8 @@ def build_app(profile: dict[str, Any], source: str, commit: str | None = None) -
     if code:
         return None, {"bad_app_source": "공개 GitHub 저장소 주소(https://github.com/계정/저장소)만 받아요.",
                       "bad_app_entry": f"시작 파일({entry})을 이 방식({runtime})으로 실행할 수 없어요.",
-                      "bad_app_commit": "저장소의 커밋을 확정하지 못했어요 — 공개 저장소인지 확인해 주세요."}.get(code, f"앱 실행 정보가 올바르지 않아요({code}).")
+                      "bad_app_commit": "저장소의 커밋을 확정하지 못했어요 — 공개 저장소인지 확인해 주세요.",
+                      "bad_app_install": "의존성 설치 방식을 정하지 못했어요."}.get(code, f"앱 실행 정보가 올바르지 않아요({code}).")
     return app, ""
 
 
@@ -90,12 +97,12 @@ def render_user_data(app: dict[str, Any]) -> str:
     port_line = f"Environment=PORT={app['port']}\n" if app.get("port") else ""
     if app["runtime"] == "node":
         install = f"dnf install -y git nftables nodejs npm\n"
-        deps = f"cd {q(work)}\nif [ -f package.json ]; then sudo -u cpcapp npm install --omit=dev --no-audit --no-fund; fi\n"
+        deps = f"cd {q(work)}\n" + ("sudo -u cpcapp npm ci --omit=dev --no-audit --no-fund\n" if app["install"] == "npm-ci" else "")
         start = f"/usr/bin/node {q(app['entry'])}"
     else:
         install = "dnf install -y git nftables python3 python3-pip\n"
         deps = (f"sudo -u cpcapp python3 -m venv {APP_DIR}/venv\ncd {q(work)}\n"
-                f"if [ -f requirements.txt ]; then sudo -u cpcapp {APP_DIR}/venv/bin/pip install --no-input -r requirements.txt; fi\n")
+                + (f"sudo -u cpcapp {APP_DIR}/venv/bin/pip install --no-input --require-hashes -r requirements.txt\n" if app["install"] == "pip-hashes" else ""))
         start = f"{APP_DIR}/venv/bin/python {q(app['entry'])}"
     return (
         "#!/bin/bash\n"
@@ -160,3 +167,46 @@ def resolve_commit(source: str, *, opener: Any = None, timeout: float = 15) -> s
     if not _COMMIT.fullmatch(sha):
         raise ValueError("GitHub가 커밋을 알려 주지 않았어요.")
     return sha
+
+
+def _github_file(owner_repo: str, path: str, commit: str, *, opener: Any, timeout: float, limit: int) -> bytes | None:
+    """그 커밋의 파일 내용(앞 `limit` 바이트). 없으면 None. 못 읽으면 `ValueError`."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    url = f"{GITHUB_API}/repos/{owner_repo}/contents/{urllib.parse.quote(path)}?ref={commit}"
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github.raw", "User-Agent": "cpc-web", "X-GitHub-Api-Version": "2022-11-28"})
+    try:
+        with (opener.open(req, timeout=timeout) if opener is not None else urllib.request.urlopen(req, timeout=timeout)) as res:  # noqa: S310 — 고정 주소
+            return res.read(limit)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise ValueError(f"저장소 파일을 확인하지 못했어요(HTTP {exc.code}).") from None
+    except (urllib.error.URLError, OSError) as exc:
+        raise ValueError(f"GitHub에 연결하지 못해 저장소 파일을 확인하지 못했어요({type(exc).__name__}).") from None
+
+
+def resolve_install(source: str, commit: str, workdir: str, runtime: str, *, opener: Any = None, timeout: float = 15) -> str:
+    """승인할 커밋의 파일로 의존성 설치 방식을 정한다: Node는 잠금 파일이 있으면 `npm-ci`, Python은 해시가 붙은 requirements면 `pip-hashes`,
+    의존성 파일이 없으면 `none`. 의존성 파일은 있는데 잠금·해시가 없으면 `ValueError`(설치 시점의 다른 코드가 들어올 수 있어 앱 실행을 넣지 않는다)."""
+    if not isinstance(source, str) or not _SOURCE.fullmatch(source) or not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+        raise ValueError("저장소 주소나 커밋이 올바르지 않아요.")
+    if runtime not in INSTALL_MODES or not isinstance(workdir, str) or (workdir and not all(_SEGMENT.fullmatch(p) for p in workdir.split("/"))):
+        raise ValueError("앱 위치나 실행 방식이 올바르지 않아요.")
+    owner_repo = source[len("https://github.com/"):].removesuffix(".git")
+    at = (lambda name: f"{workdir}/{name}" if workdir else name)
+    get = (lambda name, limit=1: _github_file(owner_repo, at(name), commit, opener=opener, timeout=timeout, limit=limit))
+    if runtime == "node":
+        if get("package-lock.json") is not None or get("npm-shrinkwrap.json") is not None:
+            return "npm-ci"
+        if get("package.json") is not None:
+            raise ValueError("package-lock.json이 없어 설치할 의존성을 고정할 수 없어요 — 잠금 파일을 커밋한 뒤 다시 준비해 주세요.")
+        return "none"
+    body = get("requirements.txt", 1024 * 1024)
+    if body is None:
+        return "none"
+    lines = [ln.strip() for ln in body.decode("utf-8", "replace").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if lines and "--hash=" in body.decode("utf-8", "replace"):
+        return "pip-hashes"
+    raise ValueError("requirements.txt에 해시가 없어 설치할 의존성을 고정할 수 없어요 — `pip-compile --generate-hashes`로 만든 파일을 커밋해 주세요.")
