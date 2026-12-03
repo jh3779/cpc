@@ -130,9 +130,10 @@ class DeployBackend:
                  disabled_reason: str = "이 서버 설정에서는 배포(생성)를 하지 않아요.", ledger: Any | None = None,
                  expected_role_arn: str | None = None, reader_for: Callable[[str], Any] | None = None,
                  sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
-                 supported_kinds: tuple[str, ...] = DESIGN_KINDS) -> None:
+                 supported_kinds: tuple[str, ...] = DESIGN_KINDS, app_checker: Callable[[str, str, str], dict[str, Any]] | None = None) -> None:
         self._cloud_for = cloud_for
-        self.supported_kinds = supported_kinds       # 게이트가 받는 자원 종류(aws-start는 시작용 권한 v03이 만들고 지울 수 있는 것만)                  # None = 이 모드에서는 배포(생성)를 하지 않는다
+        self.supported_kinds = supported_kinds       # 게이트가 받는 자원 종류(aws-start는 시작용 권한 v03이 만들고 지울 수 있는 것만)
+        self._app_checker = app_checker              # aws-start: (계획 ID, 서버 ID, 한 줄 명령) → 서버 안에서 SSM 비대화형 세션으로 실행한 결과                  # None = 이 모드에서는 배포(생성)를 하지 않는다
         self.run_ledger = ledger                     # aws-start: 실행 상한 원장(web_deploy.DeployLedger) — 세션을 만들기 전에 한 칸을 쓴다
         self.expected_role_arn = expected_role_arn   # aws-start: 이 서버가 맡는 시작용 역할 — 화면에 붙여 넣은 ARN을 이것과 대조한다
         self._reader_for = reader_for                # aws-start: 이미 만든 세션으로만 읽는다(새 MFA를 묻지 않는다)
@@ -324,7 +325,42 @@ class DeployBackend:
             executed_at = state.get("executed_at")
             return {"status": td.get("status", "not_started"), "left": list(td.get("left", [])), "errors": list(td.get("errors", [])),
                     "executed_at": executed_at.isoformat(timespec="seconds") if executed_at else None,
-                    "can_teardown": state.get("approval") == "executed"}
+                    "can_teardown": state.get("approval") == "executed", "has_app": self._app_of(plan_id) is not None}
+
+    def _app_of(self, plan_id: str) -> dict[str, Any] | None:
+        dep = self._plans.get(plan_id)
+        server = next((s for s in dep.plan.specs if s.kind == "instance"), None) if dep is not None else None
+        return server.params.get("app") if server is not None else None
+
+    # ---- 앱 응답 확인(R2): 서버 안에서 서비스 상태와 HTTP 응답을 한 번 본다(읽기만) ----
+    def app_check(self, plan_id: str) -> dict[str, Any]:
+        from .app_run import check_command
+        with self._lock:
+            state = dict(self._state.get(plan_id) or {})
+        app = self._app_of(plan_id)
+        if state.get("approval") != "executed":
+            raise WebActionError(409, "이 서버가 실행한 배포만 확인할 수 있어요.")
+        if app is None:
+            return {"status": "no_app", "service": None, "http": None, "message": "이 배포에는 앱 실행이 없어요(서버만 만들었어요)."}
+        if (state.get("teardown") or {}).get("status") in ("running", "done"):
+            return {"status": "gone", "service": None, "http": None, "message": "이미 되돌린 배포예요."}
+        server_id = next((c for c in state.get("created", []) if isinstance(c, str) and c.startswith("i-")), None)
+        if self._app_checker is None or server_id is None:
+            return {"status": "not_available", "service": None, "http": None, "message": "가상 환경에는 실제 서버가 없어 앱을 확인할 수 없어요."}
+        out = self._app_checker(plan_id, server_id, check_command(app))
+        if out.get("status") == "no_plugin":
+            return {"status": "no_plugin", "service": None, "http": None,
+                    "message": "이 컴퓨터에 session-manager-plugin이 없어 확인하지 못했어요 — `brew install --cask session-manager-plugin` 뒤 다시 눌러 주세요."}
+        text = str(out.get("stdout", ""))
+        service = (re.search(r"CPC-SERVICE=([a-z-]*)", text) or [None, None])[1]
+        http = (re.search(r"CPC-HTTP=([0-9]{3})", text) or [None, None])[1]
+        if service == "active" and (app.get("port") is None or (http is not None and http != "000")):
+            status, message = "ok", "앱이 실행 중이에요" + (f"(HTTP {http})" if http else "(포트를 몰라 HTTP 응답은 보지 않았어요)") + "."
+        elif service in ("activating", "inactive", None, ""):
+            status, message = "starting", "아직 준비 중이에요 — 설치에 몇 분 걸려요. 잠시 뒤 다시 눌러 주세요."
+        else:
+            status, message = "failed", f"앱 서비스 상태가 {service}예요 — 서버의 /var/log/cpc-app-setup.log를 확인해야 해요."
+        return {"status": status, "service": service, "http": http, "message": message}
 
     def reader(self, plan_id: str) -> Any:
         """aws-start 운영 조회: 이 계획을 배포할 때 만든 세션이 살아 있을 때만 읽는다(새 MFA를 묻지 않는다)."""
@@ -1076,7 +1112,29 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
             sessions[plan_id] = created
             return created
 
-    deploy = DeployBackend(lambda pid: make_cloud(session_for(pid, may_prompt=True)), audit=audit,
+    def app_checker(plan_id: str, server_id: str, command: str) -> dict[str, Any]:
+        """배포 때 만든 세션(새 MFA 없음)의 임시 자격으로 `aws ssm start-session --document-name AWS-StartNonInteractiveCommand`를 한 번 부른다.
+        시작용 정책 v03이 허용한 문서이고, 서버 태그(env=test·created-by=agent)가 맞을 때만 열린다. 임시 자격은 하위 프로세스 환경 변수로만 넘긴다."""
+        import json as _json
+        import shutil
+        import subprocess
+        aws_cli, plugin = shutil.which("aws"), shutil.which("session-manager-plugin")
+        if not aws_cli or not plugin:
+            return {"status": "no_plugin"}
+        session = session_for(plan_id, may_prompt=False)
+        creds = session.session.get_credentials().get_frozen_credentials()
+        run_env = {**os.environ, "AWS_ACCESS_KEY_ID": creds.access_key, "AWS_SECRET_ACCESS_KEY": creds.secret_key, "AWS_SESSION_TOKEN": creds.token,
+                   "AWS_DEFAULT_REGION": session.region, "AWS_PAGER": ""}
+        run_env.pop("AWS_PROFILE", None)
+        try:
+            out = subprocess.run([aws_cli, "ssm", "start-session", "--target", server_id, "--document-name", "AWS-StartNonInteractiveCommand",
+                                  "--parameters", _json.dumps({"command": [command]}), "--region", session.region],
+                                 env=run_env, capture_output=True, text=True, timeout=90)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {"status": "ran", "stdout": "", "error": type(exc).__name__}
+        return {"status": "ran", "stdout": out.stdout, "returncode": out.returncode}
+
+    deploy = DeployBackend(lambda pid: make_cloud(session_for(pid, may_prompt=True)), audit=audit, app_checker=app_checker,
                            intents_factory=lambda: FileIntentLog(intents_path), ledger=ledger, expected_role_arn=config.role_arn, supported_kinds=START_KINDS,
                            reader_for=lambda pid: make_cloud(session_for(pid, may_prompt=False)))
     pending = FileIntentLog(intents_path).unresolved()

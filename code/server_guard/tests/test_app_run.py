@@ -1,0 +1,188 @@
+"""앱 실행(R2) — 정해진 틀의 시작 스크립트, 값 검사, 설계서·게이트·어댑터·API 연결. AWS는 부르지 않는다(moto)."""
+from __future__ import annotations
+
+import base64
+import json
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from server_guard import app_run as ar
+
+GOOD = {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js"}
+
+
+def test_a_good_app_passes_and_renders_one_fixed_script():
+    assert ar.validate_app(GOOD) is None
+    script = ar.render_user_data({**GOOD, "port": 4000})
+    assert script.startswith("#!/bin/bash\n") and "git clone --depth 1 https://github.com/jh3779/Stutee /opt/cpc-app/src" in script
+    assert "WorkingDirectory=/opt/cpc-app/src/backend" in script and "ExecStart=/usr/bin/node server.js" in script and "Environment=PORT=4000" in script
+    py = ar.render_user_data({"source": "https://github.com/a/b.git", "workdir": "", "runtime": "python", "entry": "app.py"})
+    assert "/opt/cpc-app/venv/bin/python app.py" in py and "requirements.txt" in py
+
+
+@pytest.mark.parametrize("bad,code", [
+    ({**GOOD, "source": "http://github.com/a/b"}, "bad_app_source"),
+    ({**GOOD, "source": "https://gitlab.com/a/b"}, "bad_app_source"),
+    ({**GOOD, "source": "https://user:token@github.com/a/b"}, "bad_app_source"),
+    ({**GOOD, "source": "https://github.com/a/b/../../evil"}, "bad_app_source"),
+    ({**GOOD, "source": "https://github.com/a/b;rm -rf /"}, "bad_app_source"),
+    ({**GOOD, "source": "https://github.com/a/$(id)"}, "bad_app_source"),
+    ({**GOOD, "workdir": "../etc"}, "bad_app_workdir"),
+    ({**GOOD, "workdir": "a/$(id)"}, "bad_app_workdir"),
+    ({**GOOD, "workdir": "/abs"}, "bad_app_workdir"),
+    ({**GOOD, "entry": "server.js; curl evil"}, "bad_app_entry"),
+    ({**GOOD, "entry": "app.py"}, "bad_app_entry"),                  # node인데 .py
+    ({**GOOD, "runtime": "bash"}, "bad_app_runtime"),
+    ({**GOOD, "port": 22}, "bad_app_port"),
+    ({**GOOD, "port": "4000"}, "bad_app_port"),
+    ({**GOOD, "cmd": "curl evil | sh"}, "bad_app_fields"),
+    ({"source": GOOD["source"]}, "bad_app_fields"),
+    ("not a dict", "bad_app_shape"),
+])
+def test_anything_outside_the_fixed_shape_is_refused(bad, code):
+    assert ar.validate_app(bad) == code
+    with pytest.raises(ValueError):
+        ar.render_user_data(bad)
+
+
+def test_the_app_is_built_from_the_analysis_not_invented():
+    profile = {"runtime": "node", "entry": "backend/server.js", "port": "unknown"}
+    app, err = ar.build_app(profile, "https://github.com/jh3779/Stutee")
+    assert err == "" and app == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js"}
+    assert ar.build_app({"runtime": "unknown", "entry": "x.js"}, GOOD["source"])[0] is None
+    assert ar.build_app({"runtime": "node", "entry": "unknown"}, GOOD["source"])[0] is None
+    assert ar.build_app({"runtime": "node", "entry": "a.js", "port": 3000}, GOOD["source"])[0]["port"] == 3000
+
+
+# ---- 설계서 변환기·게이트 ----
+def _design(app):
+    return {"project": "shop", "ttl_days": 1, "access": "ssm",
+            "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": True, "imds": "required", "app": app}}]}
+
+
+PROFILE = {"project": "shop", "kind": "web_app", "runtime": "node", "framework": "express", "entry": "backend/server.js", "port": "unknown",
+           "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}, "evidence": []}
+
+
+def test_the_design_converter_takes_a_good_app_and_binds_it_into_the_digest():
+    from datetime import datetime, timezone
+    from server_guard.deployer import prepare_deployment
+    now = datetime.now(timezone.utc)
+    a = prepare_deployment(PROFILE, _design(GOOD), now=now, owner="o", purpose="p", run_id="aaaaaaaaaaaa")
+    b = prepare_deployment(PROFILE, _design({**GOOD, "source": "https://github.com/jh3779/Other"}), now=now, owner="o", purpose="p", run_id="aaaaaaaaaaaa")
+    assert a.ok and b.ok and a.deployment.digest != b.deployment.digest
+    inst = next(s for s in a.deployment.plan.specs if s.kind == "instance")
+    assert inst.params["app"] == GOOD
+    assert "https://github.com/jh3779/Stutee" in a.deployment.request_text                 # 승인 요청문에 무엇을 실행하는지 보인다
+
+
+def test_the_design_converter_refuses_a_bad_app():
+    from datetime import datetime, timezone
+    from server_guard.deployer import prepare_deployment
+    res = prepare_deployment(PROFILE, _design({**GOOD, "source": "https://evil.example/x"}), now=datetime.now(timezone.utc), owner="o", purpose="p")
+    assert not res.ok and res.code == "bad_app_spec"
+
+
+def test_the_gate_refuses_a_bad_app_even_if_it_reached_the_plan():
+    from datetime import datetime, timedelta, timezone
+    from server_guard.clock import SimClock
+    from server_guard.deployer import make_approval, prepare_deployment
+    from server_guard.fake_cloud import FakeCloud
+    from server_guard.gate import Ledger
+    from server_guard.provision import DESIGN_KINDS, ProvisionPolicy, evaluate_provision
+    now = datetime.now(timezone.utc)
+    dep = prepare_deployment(PROFILE, _design(GOOD), now=now, owner="o", purpose="p").deployment
+    inst = next(s for s in dep.plan.specs if s.kind == "instance")
+    inst.params["app"] = {**GOOD, "entry": "server.js; curl evil"}               # 계획이 만들어진 뒤 바뀐 경우 — 지문을 새로 맞춰 게이트의 앱 검사만 남긴다
+    from dataclasses import replace
+    from server_guard.provision import plan_digest
+    dep = replace(dep, digest=plan_digest(dep.plan, profile=dep.profile, design=dep.design))
+    approval = make_approval(dep, request_id="r", approver="owner", policy_version="v", now=now)
+    d = evaluate_provision(cloud=FakeCloud(SimClock()), ledger=Ledger(), approval=approval, plan=dep.plan, now=now, policy_version="v",
+                           approvers=frozenset({"owner"}), policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), profile=dep.profile, design=dep.design)
+    assert d.verdict.value == "DENY" and d.code == "bad_app_spec", d
+
+
+# ---- 어댑터: 실제 RunInstances에 시작 스크립트가 실린다(moto) ----
+@mock_aws
+def test_the_adapter_sends_the_script_as_user_data(monkeypatch):
+    for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(k, "testing")
+    from server_guard.boto3_cloud import Boto3Cloud
+    from server_guard.model import ResourceSpec
+    region = "ap-southeast-2"
+    ec2 = boto3.client("ec2", region_name=region)
+    image = ec2.describe_images(Owners=["amazon"])["Images"][0]["ImageId"]
+    cloud = Boto3Cloud(region)
+    iid = cloud.create(ResourceSpec("instance", tags={"env": "test"}, params={"instance_type": "t3.micro", "image_id": image, "app": {**GOOD, "port": 4000}}))
+    raw = ec2.describe_instance_attribute(InstanceId=iid, Attribute="userData")["UserData"]["Value"]
+    assert "git clone --depth 1 https://github.com/jh3779/Stutee" in base64.b64decode(raw).decode()
+
+
+# ---- API: 설계 준비에 저장소 주소를 주면 분석 결과로 app을 만든다 ----
+def test_prepare_with_a_repository_puts_the_app_into_the_plan(monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from server_guard import api, web_auth as wa, web_backend as wb
+    monkeypatch.setattr(api, "BACKEND", wb.make_backend({wb.ENV_WEB_BACKEND: "engine"}))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    files = [("files", ("shop/backend/package.json", b'{"dependencies":{"express":"^5"}}', "text/plain")),
+             ("files", ("shop/backend/server.js", b"require('express')().listen(4000)\n", "text/plain"))]
+    a = c.post("/api/analyze/upload", files=files).json()
+    ok = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/jh3779/Stutee"}).json()
+    inst = next(s for s in ok["specs"] if s["kind"] == "instance")
+    assert inst["params"]["app"] == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "port": 4000}
+    bad = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://gitlab.com/x/y"})
+    assert bad.status_code == 400 and "GitHub" in bad.json()["detail"]
+    plain = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    assert "app" not in next(s for s in plain["specs"] if s["kind"] == "instance")["params"]
+    assert json.loads(a["design_text"])                                       # 원래 설계서는 그대로
+
+
+# ---- 앱 응답 확인 ----
+def _engine_deploy(monkeypatch, checker=None, app=True):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from server_guard import api, web_auth as wa, web_backend as wb
+    backend = wb.make_backend({wb.ENV_WEB_BACKEND: "engine"})
+    if checker is not None:
+        backend.deploy._app_checker = checker
+    monkeypatch.setattr(api, "BACKEND", backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    files = [("files", ("shop/backend/package.json", b'{"dependencies":{"express":"^5"}}', "text/plain")),
+             ("files", ("shop/backend/server.js", b"require('express')().listen(4000)\n", "text/plain"))]
+    a = c.post("/api/analyze/upload", files=files).json()
+    body = {"profile": a["profile"], "design_text": a["design_text"]}
+    if app:
+        body["app_source"] = "https://github.com/jh3779/Stutee"
+    d = c.post("/api/design/prepare", json=body).json()
+    b = c.get("/api/backend").json()
+    c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": "arn:aws:iam::123456789012:role/x"})
+    assert c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                       "expected_mode": b["mode"], "server_instance": b["instance"]}).json()["verdict"] == "ALLOW"
+    return c, d["plan_id"], {"plan_id": d["plan_id"], "expected_mode": b["mode"], "server_instance": b["instance"]}
+
+
+@pytest.mark.parametrize("stdout,status", [("CPC-SERVICE=active\nCPC-HTTP=200\n", "ok"), ("CPC-SERVICE=activating\nCPC-HTTP=000\n", "starting"),
+                                           ("CPC-SERVICE=failed\nCPC-HTTP=000\n", "failed"), ("", "starting")])
+def test_the_app_check_reads_the_service_and_http_answer(monkeypatch, stdout, status):
+    seen = []
+    c, plan_id, guard = _engine_deploy(monkeypatch, checker=lambda pid, sid, cmd: seen.append((pid, sid, cmd)) or {"status": "ran", "stdout": stdout})
+    r = c.post("/api/deploy/app-check", json=guard).json()
+    assert r["status"] == status
+    assert seen and seen[0][0] == plan_id and seen[0][1].startswith("i-") and "systemctl is-active cpc-app" in seen[0][2] and "127.0.0.1:4000" in seen[0][2]
+    assert c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()["has_app"] is True
+
+
+def test_the_app_check_says_why_it_cannot_check(monkeypatch):
+    c, _, guard = _engine_deploy(monkeypatch, checker=lambda *a: {"status": "no_plugin"})
+    assert c.post("/api/deploy/app-check", json=guard).json()["status"] == "no_plugin"
+    c, _, guard = _engine_deploy(monkeypatch)                                  # 가상 환경: 실제 서버가 없다
+    assert c.post("/api/deploy/app-check", json=guard).json()["status"] == "not_available"
+    c, plan_id, guard = _engine_deploy(monkeypatch, checker=lambda *a: {"status": "ran", "stdout": "CPC-SERVICE=active"}, app=False)
+    assert c.post("/api/deploy/app-check", json=guard).json()["status"] == "no_app"
+    assert c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()["has_app"] is False

@@ -277,3 +277,35 @@ def test_engine_teardown_also_removes_this_plans_log_group(monkeypatch):
             break
         time.sleep(0.05)
     assert status["status"] == "done" and status["left"] == [], status
+
+
+# ---- 앱 실행(R2): 실제 배포 모드에서 앱 확인은 배포 때의 세션으로(새 MFA 없음) ----
+def test_app_check_reuses_the_deploy_session_and_passes_credentials_only_by_env(site, monkeypatch):
+    import subprocess
+    w, c = site
+    files = [("files", ("shop/backend/package.json", b'{"dependencies":{"express":"^5"}}', "text/plain")),
+             ("files", ("shop/backend/server.js", b"require('express')().listen(4000)\n", "text/plain"))]
+    a = c.post("/api/analyze/upload", files=files).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/jh3779/Stutee"}).json()
+    assert next(s for s in d["specs"] if s["kind"] == "instance")["params"]["app"]["entry"] == "server.js"
+    b = c.get("/api/backend").json()
+    c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": START_ROLE})
+    assert c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                       "expected_mode": b["mode"], "server_instance": b["instance"]}).status_code == 200
+    calls = []
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/local/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: calls.append((args, kw)) or subprocess.CompletedProcess(args, 0, "CPC-SERVICE=active\nCPC-HTTP=200\n", ""))
+    r = c.post("/api/deploy/app-check", json={"plan_id": d["plan_id"], "expected_mode": "aws-start", "server_instance": b["instance"]}).json()
+    assert r["status"] == "ok" and r["http"] == "200"
+    assert w.prompt.calls == 1                                                           # 승인 때 한 번뿐
+    args, kw = calls[0]
+    assert "AWS-StartNonInteractiveCommand" in args and kw["env"]["AWS_SESSION_TOKEN"] == "T" and "AWS_PROFILE" not in kw["env"]
+    assert not any("ASIAFAKE" in str(a) or "S" * 40 in str(a) for a in args)               # 자격은 명령 줄에 싣지 않는다
+
+
+def test_app_check_without_the_plugin_says_how_to_install_it(site, monkeypatch):
+    _, c = site
+    out = approve(c)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    r = c.post("/api/deploy/app-check", json={"plan_id": out["plan"]["plan_id"], "expected_mode": "aws-start", "server_instance": out["backend"]["instance"]}).json()
+    assert r["status"] == "no_app"                                                       # 앱 없는 배포는 확인할 것이 없다

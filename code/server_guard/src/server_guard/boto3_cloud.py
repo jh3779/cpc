@@ -239,6 +239,9 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
                     "VolumeSize": int(p["data_volume_gb"]), "VolumeType": "gp3", "DeleteOnTermination": False}}]
             if p.get("instance_profile"):
                 kw["IamInstanceProfile"] = {"Name": p["instance_profile"]}
+            if p.get("app"):                                                 # 앱 실행(R2): 정해진 틀의 시작 스크립트(값은 다시 검사한다)
+                from .app_run import render_user_data
+                kw["UserData"] = render_user_data(p["app"])
             return self._run_instances(kw)
         if spec.kind == "log_group":
             self.logs.create_log_group(logGroupName=spec.name, **({"tags": spec.tags} if spec.tags else {}))

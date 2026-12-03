@@ -1,6 +1,7 @@
 // 서버 응답(analyzeProject + prepareDesign)을 03 배포 화면이 바로 쓰는 DeployOverviewData·
 // ApprovalRequestData로 바꾼다. mapApiToDesignDocument.ts와 같은 원칙: 백엔드가 실제로 아는 값만
 // 그대로 옮기고, 백엔드가 모르는 서술형 항목(예상 요금 금액, 조건 문구)은 자리표시 값으로 둔다.
+import { formatParam } from '../../lib/formatParam'
 import { KIND_KO } from '../Design/mapApiToDesignDocument'
 import type { AnalyzeResponse, PrepareResponse, ResourceSpecOut } from '../../lib/serverGuardApi'
 import type { ApprovalRequestData, DeployOverviewData, GateVerdict } from '../../types/deploy'
@@ -16,7 +17,7 @@ function gateMessage(res: PrepareResponse): string {
 
 function resourceRow(spec: ResourceSpecOut): ApprovalRequestData['resourceRows'][number] {
   const params = Object.entries(spec.params)
-    .map(([key, value]) => `${key}=${String(value)}`)
+    .map(([key, value]) => formatParam(key, value))
     .join(' · ')
   return {
     name: KIND_KO[spec.kind] ?? spec.kind,

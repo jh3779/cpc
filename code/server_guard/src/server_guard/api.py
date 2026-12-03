@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
+from .app_run import build_app
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .web_backend import ACTION_KO, LABEL_KO, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
@@ -215,6 +216,7 @@ class PrepareRequest(BaseModel):
     design_text: str
     owner: str = "owner"
     purpose: str = "외부 프로젝트 적용 시험"
+    app_source: str | None = None      # 앱 실행(R2): 공개 GitHub 저장소 주소. 주면 분석 결과(시작 파일·런타임·포트)로 서버의 시작 스크립트를 설계에 넣는다
 
 
 class ResourceSpecOut(BaseModel):
@@ -235,6 +237,22 @@ class PrepareResponse(BaseModel):
     gate_reasons: list[str] | None = None
 
 
+def _with_app(profile: dict[str, Any], design_text: str, source: str) -> str:
+    """설계서의 서버에 앱 실행(R2)을 넣는다 — 값은 분석 결과에서만(지어내지 않는다). 넣을 수 없으면 400."""
+    app_spec, err = build_app(profile, source)
+    if app_spec is None:
+        raise HTTPException(400, err)
+    try:
+        design = json.loads(design_text)
+        servers = [r for r in design.get("resources", []) if isinstance(r, dict) and r.get("kind") == "instance"]
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(400, "설계서가 올바른 JSON이 아닙니다.") from None
+    if len(servers) != 1:
+        raise HTTPException(400, "앱을 실행할 서버(EC2)가 설계서에 하나 있어야 해요.")
+    servers[0].setdefault("params", {})["app"] = app_spec
+    return json.dumps(design, ensure_ascii=False, indent=2)
+
+
 @app.post("/api/design/prepare", response_model=PrepareResponse)
 def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     if BACKEND.mode == "aws-start":                              # 게이트도 막지만, 승인 화면까지 가기 전에 이유를 알린다
@@ -245,8 +263,11 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
         extra = sorted(k for k in kinds if k not in START_DESIGN_KINDS and isinstance(k, str))
         if extra:
             raise HTTPException(400, f"실제 배포 모드에서는 서버(EC2)만 만들 수 있어요 — {', '.join(extra)}는 시작용 권한(v03) 밖이라 만들지 않아요.")
+    design_text = req.design_text
+    if req.app_source:
+        design_text = _with_app(req.profile, design_text, req.app_source)
     prepared, err = prepare_preview(
-        req.profile, req.design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
+        req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
     )
     if prepared is None:
         raise HTTPException(400, err)
@@ -988,6 +1009,7 @@ class DeployTeardownOut(BaseModel):
     errors: list[str]
     executed_at: str | None
     can_teardown: bool
+    has_app: bool = False
     mode: str
 
 
@@ -1020,3 +1042,26 @@ def deploy_teardown_status(plan_id: str, request: Request) -> DeployTeardownOut:
         HISTORY.record("deploy", mode=BACKEND.mode, plan_id=plan_id, status=f"teardown_{out.status}", once=True,
                        detail={"action": "teardown", "left": len(out.left)}, github_id=_uid(request))
     return out
+
+
+class AppCheckOut(BaseModel):
+    status: str                 # ok | starting | failed | no_plugin | not_available | no_app | gone
+    service: str | None
+    http: str | None
+    message: str
+
+
+@app.post("/api/deploy/app-check", response_model=AppCheckOut)
+def deploy_app_check(req: DeployTeardownIn, request: Request) -> AppCheckOut:
+    """앱 응답 확인(R2, 읽기만): 배포 때 만든 세션으로 서버 안에서 서비스 상태·HTTP 응답을 한 번 본다. 새 MFA는 묻지 않는다."""
+    _own(request, req.plan_id)
+    _check_client(req.expected_mode, req.server_instance)
+    if BACKEND.deploy is None:
+        raise HTTPException(409, "모의(mock) 모드에는 확인할 배포가 없어요.")
+    try:
+        out = BACKEND.deploy.app_check(req.plan_id)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    HISTORY.record("deploy", mode=BACKEND.mode, plan_id=req.plan_id, status=f"app_{out['status']}", detail={"action": "app_check", "http": out.get("http")},
+                   github_id=_uid(request))
+    return AppCheckOut(**out)

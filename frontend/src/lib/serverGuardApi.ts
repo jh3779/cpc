@@ -58,12 +58,14 @@ export function prepareDesign(
   designText: string,
   owner: string,
   purpose: string,
+  appSource?: string, // 앱 실행(R2): 공개 GitHub 저장소 주소 — 주면 서버가 분석 결과로 서버의 시작 스크립트를 설계에 넣는다
 ): Promise<PrepareResponse> {
   return apiPost<PrepareResponse>('/api/design/prepare', {
     profile,
     design_text: designText,
     owner,
     purpose,
+    ...(appSource ? { app_source: appSource } : {}),
   })
 }
 
@@ -188,6 +190,7 @@ export type TeardownResponse = {
   errors: string[]
   executed_at: string | null
   can_teardown: boolean
+  has_app: boolean
   mode: string
 }
 
@@ -197,4 +200,15 @@ export function startTeardown(planId: string, guard: { expected_mode: string; se
 
 export function getTeardown(planId: string): Promise<TeardownResponse> {
   return apiGet<TeardownResponse>(`/api/deploy/teardown?plan_id=${encodeURIComponent(planId)}`)
+}
+
+export type AppCheckResponse = {
+  status: 'ok' | 'starting' | 'failed' | 'no_plugin' | 'not_available' | 'no_app' | 'gone'
+  service: string | null
+  http: string | null
+  message: string
+}
+
+export function checkApp(planId: string, guard: { expected_mode: string; server_instance: string }): Promise<AppCheckResponse> {
+  return apiPost<AppCheckResponse>('/api/deploy/app-check', { plan_id: planId, ...guard })
 }

@@ -35,3 +35,16 @@
   font-size: 12px;
   color: #cf222e;
 }
+
+.ps-design-app-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.ps-design-app-label {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+}
