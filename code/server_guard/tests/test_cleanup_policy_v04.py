@@ -76,9 +76,9 @@ def test_rds_writes_that_can_create_or_delete_are_limited_to_the_names_and_tags_
 def test_the_names_and_tags_in_the_policy_match_what_the_adapter_uses():
     """어댑터(#58·#60)가 쓰는 접두어·태그 키와 정책이 어긋나면(한쪽만 바뀌면) 실제 AWS에서만 AccessDenied가 난다 — 문자열을 코드에서 직접 읽어 대조한다."""
     import server_guard.boto3_cloud as m
-    src = Path(m.__file__).read_text(encoding="utf-8")
-    if "restore_db_instance_from_db_snapshot" not in src:
-        pytest.skip("RDS 어댑터(#58·#60)가 아직 병합되지 않았다 — 병합 뒤 이 대조가 켜진다")
+    # 어댑터는 종류별 믹스인(`boto3_db.py` 등)으로 나뉘었다 — 한 파일만 읽으면 RDS 코드를 못 보고 조용히 건너뛴다(12-03 main 합침에서 발견). 형제 파일 전부를 읽는다.
+    src = "\n".join(f.read_text(encoding="utf-8") for f in sorted(Path(m.__file__).parent.glob("boto3_*.py")))
+    assert "restore_db_instance_from_db_snapshot" in src, "RDS 어댑터(#58·#60)는 main에 병합돼 있다 — 못 찾으면 대조가 빠진 것이다"
     assert "sg-dbsnap-" in src and "sg-restore-" in src
     for tag in ("env", "purpose", "owner", "expires"):
         assert f'"Key": "{tag}"' in src
