@@ -309,6 +309,7 @@ export default function ProjectStartPage({
         <SourceSelection
           analyzeResult={analyzeResult}
           onSelectManual={() => {
+            onAnalysisChange?.(undefined)
             setSourceType('manual')
             setActiveTab('goal')
           }}
