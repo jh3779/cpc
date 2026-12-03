@@ -830,6 +830,8 @@ class CleanupBackend:
             r = run(p)
         except CloudError as exc:
             raise WebActionError(503, f"클라우드를 읽지 못했어요({type(exc).__name__}) — 결과를 확정하지 못했어요. 운영 현황을 다시 조회해 주세요.") from None
+        except OSError:                                        # 감사 기록 저장 실패(aws 모드 `FileAuditLog`) — 호출 전이면 실행하지 않았고, 뒤라면 결과를 확정하지 못했다
+            raise WebActionError(503, OPS_AUDIT_UNSAVED) from None
         finally:
             s.pipeline.request_seq = p.request_seq             # 요청 ID는 세션 하나의 순번을 이어 쓴다(정리 승인의 요청 ID와 겹치지 않게)
         if r is not None:
@@ -860,6 +862,7 @@ OPS_NOT_RESTART_TARGET = "다시 시작할 수 있는 서버가 아니에요 —
 OPS_RESTARTED_NOTE = "중지한 뒤 운영 화면에서 되돌림"
 ALREADY_STOPPED_LABEL = "이미 중지함(이번 승인 제외)"
 OPS_NOT_DONE_STATUS = "실행하지 않음"
+OPS_AUDIT_UNSAVED = "감사 기록을 저장하지 못했어요 — 결과를 확정하지 못했어요. 기록 폴더를 확인한 뒤 운영 현황을 다시 조회해 주세요."
 OPS_STATUS_NOT_OK = {"UNKNOWN": "결과 모름 · 확인 필요"}   # 결과를 모르면 「실행하지 않음」이라고도 단정하지 않는다
 OPS_CODE_KO = {                                        # 거부·보류 사유 코드의 화면 문구(판정은 실행기·파이프라인이 코드로 한다)
     "unauthorized_approver": "승인한 사람이 허용된 승인자가 아니에요.",

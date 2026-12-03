@@ -300,12 +300,18 @@ class PowerMark(Enum):
     """감사 기록으로 본 서버 하나의 마지막 중지·시작 기록."""
     STOPPED_BY_US = "stopped_by_us"          # 이 기록을 남긴 쪽이 중지를 실제로 요청했고 멈춘 것을 확인했다
     STOP_NOT_OURS = "stop_not_ours"          # 중지를 확인했지만 요청하지 않았다(이미 멈춰 있었음) 또는 호출 여부를 남기지 않은 옛 기록
-    STARTED = "started"                      # 이 기록이 시작을 시도했다(성공 또는 결과 불명) — 그 뒤의 멈춤은 우리 것이라고 할 수 없다
+    STARTED = "started"                      # 이 기록이 시작을 요청하려 했다(직전 의도 기록부터) — 그 뒤의 멈춤은 우리 것이라고 할 수 없다
 
 
 STOPPED_EVENT = "stopped"
+INTENT_EVENT, START_INTENT_CODE = "intent", "start"   # 시작 호출 **직전**의 의도 기록(다른 과금·삭제 호출 전 기록과 같은 이벤트 이름)
 START_AUDIT_EVENTS: dict[PowerOutcome, str] = {"EXECUTED": "started", "UNKNOWN": "start_unknown", "DENIED": "denied"}   # 시작 결과 → 감사 이벤트
 _START_ATTEMPTS = frozenset({START_AUDIT_EVENTS["EXECUTED"], START_AUDIT_EVENTS["UNKNOWN"]})   # 서버 상태를 바꿨을 수 있는 시작(거부는 아무것도 바꾸지 않았다)
+
+
+def _is_start_attempt(e: Mapping[str, Any]) -> bool:
+    """이 기록 뒤로는 서버가 켜졌을 수 있다: 시작 직전 의도 기록부터 센다 — 시작 뒤 결과 기록을 저장하지 못해도 「우리가 멈춘 서버」로 남지 않게(#222 자동 리뷰 ①)."""
+    return e.get("event") in _START_ATTEMPTS or (e.get("event") == INTENT_EVENT and e.get("code") == START_INTENT_CODE)
 
 
 def power_marks(entries: Iterable[Mapping[str, Any]]) -> dict[str, PowerMark]:
@@ -316,7 +322,7 @@ def power_marks(entries: Iterable[Mapping[str, Any]]) -> dict[str, PowerMark]:
         if event == STOPPED_EVENT:
             ours = e.get("code") == "EXECUTED" and (e.get("details") or {}).get("stop_called") is True
             marks[e["resource_id"]] = PowerMark.STOPPED_BY_US if ours else PowerMark.STOP_NOT_OURS
-        elif event in _START_ATTEMPTS:
+        elif _is_start_attempt(e):
             marks[e["resource_id"]] = PowerMark.STARTED
     return marks
 

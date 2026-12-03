@@ -55,6 +55,14 @@ def test_the_latest_power_record_wins():
     assert marks["i-d"] is not PowerMark.STOPPED_BY_US                     # 마지막 중지를 우리가 부르지 않았다
 
 
+def test_a_start_intent_alone_ends_the_mark_but_other_intents_do_not():
+    start_intent = {"event": "intent", "resource_id": "i-a", "code": "start", "details": {}}
+    other_intent = {"event": "intent", "resource_id": "i-b", "code": "backup_snapshot", "details": {}}
+    marks = power_marks([_stopped("i-a"), start_intent, _stopped("i-b"), other_intent])
+    assert marks["i-a"] is PowerMark.STARTED                               # 결과 기록이 없어도 시작을 부르려 했다
+    assert marks["i-b"] is PowerMark.STOPPED_BY_US                         # 백업 등 다른 호출 전 기록은 시작이 아니다
+
+
 def test_the_start_audit_events_are_allowed_audit_events():
     assert set(START_AUDIT_EVENTS) == {"EXECUTED", "UNKNOWN", "DENIED"}
     assert set(START_AUDIT_EVENTS.values()) <= set(EVENTS)
@@ -159,7 +167,7 @@ def test_the_pipeline_restarts_a_server_it_stopped_after_a_reversible_approval()
     asked = [msg for _, msg in pl.channel.sent if "조치: start" in msg]
     assert len(asked) == 1 and "되돌릴 수 있습니다" in asked[0]                 # 승인 요청에 되돌릴 수 있는 조치로 보인다
     events = [e["event"] for e in pl.audit.entries if e["resource_id"] == iid]
-    assert events[-3:] == ["owner_asked", "approval_issued", "started"]
+    assert events[-4:] == ["owner_asked", "approval_issued", "intent", "started"]           # 시작 호출 전에 의도를 먼저 남긴다
     assert [e["code"] for e in pl.audit.entries if e["event"] == "approval_issued"][-1] == "start"
     assert power_marks(pl.audit.entries)[iid] is PowerMark.STARTED
     again = pl.run_start(iid)                                             # 같은 기록으로 두 번째 되돌리기는 거부된다
@@ -187,3 +195,58 @@ def test_a_start_denied_right_before_execution_is_recorded_and_not_called():
     r = pl.run_start(iid)
     assert (r.outcome, r.code) == ("DENIED", "not_stopped") and cloud.calls.get("start", 0) == 0
     assert [e["event"] for e in pl.audit.entries][-1] == "denied"
+
+
+# ---------------------------------------------------------------- 5. 감사 기록을 저장하지 못할 때(#222 자동 리뷰 ①)
+class _FailingAudit(AuditLog):
+    """`FileAuditLog`처럼 저장하지 못한 기록은 남기지 않고 예외를 올린다. `fail_on`의 (이벤트, 코드)만 실패한다."""
+
+    def __init__(self, now, fail_on=()):
+        super().__init__(now)
+        self.fail_on = set(fail_on)
+
+    def append(self, event, **kw):
+        if (event, kw.get("code", "")) in self.fail_on:
+            raise OSError("disk full")
+        return super().append(event, **kw)
+
+
+def _stopped_with(audit_fail_on):
+    clock, fake, cloud, iid, pl = _stop_then_pipeline()
+    failing = _FailingAudit(clock.now, audit_fail_on)
+    failing.entries = pl.audit.entries
+    pl.audit = failing
+    return clock, fake, cloud, iid, pl
+
+
+def test_a_start_is_recorded_before_the_cloud_call_and_not_made_when_that_record_fails():
+    clock, fake, cloud, iid, pl = _stopped_with({("intent", "start")})
+    with pytest.raises(OSError):
+        pl.run_start(iid)
+    assert cloud.calls.get("start", 0) == 0 and fake.get(iid).state == "stopped"
+    assert power_marks(pl.audit.entries)[iid] is PowerMark.STOPPED_BY_US        # 아무것도 바꾸지 않았으니 근거는 그대로다
+
+
+def test_a_lost_start_result_record_never_leaves_the_server_marked_as_ours():
+    """시작은 됐는데 결과 기록(`started`) 저장이 실패해도, 호출 전에 남긴 의도 기록 때문에 그 서버는 더는 「우리가 멈춘 서버」가 아니다 —
+    그 뒤 남이 콘솔에서 멈춘 서버를 우리가 켜지 않는다."""
+    clock, fake, cloud, iid, pl = _stopped_with({("started", "EXECUTED")})
+    with pytest.raises(OSError):
+        pl.run_start(iid)
+    assert fake.get(iid).state == "running" and cloud.calls["start"] == 1
+    fake.stop(iid)                                                         # 남이 다시 멈췄다(감사 기록 없음)
+    assert power_marks(pl.audit.entries)[iid] is PowerMark.STARTED
+    assert start_target_denial(cloud, iid, power_marks(pl.audit.entries), scope=SCOPE) == "not_stopped_by_us"
+
+
+def test_a_lost_stop_record_fails_on_the_safe_side():
+    """중지 뒤 `stopped` 기록 저장이 실패하면 근거가 없어 되돌리기 대상이 되지 않는다 — 우리가 멈춘 서버를 켜지 못하는 쪽(안전 쪽)으로 실패한다."""
+    clock, fake, cloud = _world()
+    iid = fake.add_instance(tags={"env": "test"}, last_activity_ago=timedelta(days=3))
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, {iid: (1, "approve", "owner")}),
+                  audit=_FailingAudit(clock.now, {("stopped", "EXECUTED")}), verifier=BackupVerifier(cloud, clock.now),
+                  proposer=_Fixed([Item(iid, "instance", "cleanup", "stop", "idle", (("state", "running"),))]))
+    with pytest.raises(OSError):
+        pl.run()
+    assert fake.get(iid).state == "stopped" and iid not in power_marks(pl.audit.entries)
+    assert start_target_denial(cloud, iid, power_marks(pl.audit.entries), scope=SCOPE) == "not_stopped_by_us"

@@ -275,7 +275,7 @@ def test_only_a_server_this_backend_stopped_is_offered_and_restarted(monkeypatch
     r = act(c, "start", rid).json()
     assert (r["action"], r["outcome"], r["ok"], r["status"]) == ("start", "EXECUTED", True, "다시 시작됨")
     assert fake_of().get(rid).state == "running"
-    assert events_for(rid)[-3:] == [("owner_asked", "start"), ("approval_issued", "start"), ("started", "EXECUTED")]
+    assert events_for(rid)[-4:] == [("owner_asked", "start"), ("approval_issued", "start"), ("intent", "start"), ("started", "EXECUTED")]
     after = actions(c)
     assert after["restartable"] == [] and rid in ids(after["stoppable"])  # 되돌린 뒤에는 다시 중지 대상이다
     again = act(c, "start", rid)                                          # 같은 중지 기록으로 두 번 되돌리지 않는다
@@ -351,6 +351,28 @@ def test_an_unknown_start_is_not_reported_as_success(monkeypatch):
     body = act(c, "start", rid).json()
     assert (body["ok"], body["outcome"]) == (False, "UNKNOWN") and body["status"] == wb.OPS_STATUS_NOT_OK["UNKNOWN"]
     assert fake.get(rid).state == "stopped" and actions(c)["restartable"] == []   # 결과를 모르는 시작 뒤의 멈춤은 우리 것이라고 하지 않는다
+
+
+@pytest.mark.parametrize("fail_on, started", [(("intent", "start"), False), (("started", "EXECUTED"), True)])
+def test_an_unsaved_audit_record_is_reported_and_never_reopens_a_restart(monkeypatch, fail_on, started):
+    """감사 기록을 저장하지 못하면(aws 모드의 `FileAuditLog`처럼 예외) 결과를 확정했다고 말하지 않는다. 시작 전 기록이 실패하면 시작을 부르지 않고,
+    시작 뒤 결과 기록이 실패해도 그 서버는 다시 「우리가 멈춘 서버」가 되지 않는다(#222 자동 리뷰 ①)."""
+    c = client(monkeypatch)
+    rid = the_idle_server(c)
+    act(c, "stop", rid)
+    audit = session().pipeline.audit
+    real_append = audit.append
+
+    def append(event, **kw):
+        if (event, kw.get("code", "")) == fail_on:
+            raise OSError("disk full")
+        return real_append(event, **kw)
+    monkeypatch.setattr(audit, "append", append)
+    r = act(c, "start", rid)
+    assert r.status_code == 503 and r.json()["detail"] == wb.OPS_AUDIT_UNSAVED
+    assert (fake_of().get(rid).state == "running") is started
+    fake_of().stop(rid)                                                   # 그 뒤 남이 멈췄다
+    assert (actions(c)["restartable"] == []) is started                   # 시작을 부르지 않았으면 근거는 그대로, 불렀으면 근거가 닫힌다
 
 
 def test_restart_targets_survive_a_server_restart_with_the_durable_audit(tmp_path):

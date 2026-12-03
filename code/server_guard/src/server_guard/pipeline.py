@@ -13,8 +13,8 @@ from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import check_evidence, find_idle_instances, find_leftovers
-from .executor import (START_AUDIT_EVENTS, STOPPED_EVENT, IntentLog, ensure_snapshot, execute_delete, execute_start, execute_stop_traced, resume,
-                       start_denial, stop_denial)
+from .executor import (INTENT_EVENT, START_AUDIT_EVENTS, START_INTENT_CODE, STOPPED_EVENT, IntentLog, ensure_snapshot, execute_delete, execute_start,
+                       execute_stop_traced, resume, start_denial, stop_denial)
 from .gate import Approval, Ledger
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
@@ -400,8 +400,10 @@ class Pipeline:
                 self._rec(it, "DENIED", code); return
             call = execute_stop_traced(self.cloud, it.resource_id)
             out = call.outcome
+            # 되돌리기는 이 기록(우리가 요청한 중지)만 근거로 쓴다. 이 기록을 저장하지 못하면 근거가 없을 뿐이라 되돌리지 못하는 쪽(안전 쪽)으로 실패한다
+            # — 그래서 시작과 달리 호출 전 의도 기록을 두지 않는다(시험: test_start_path_security.test_a_lost_stop_record_fails_on_the_safe_side).
             self.audit.append(STOPPED_EVENT if out == "EXECUTED" else "unknown", request_id=req.request_id,
-                              resource_id=it.resource_id, code=out, details={"stop_called": call.called})   # 되돌리기는 우리가 요청한 중지만 근거로 쓴다
+                              resource_id=it.resource_id, code=out, details={"stop_called": call.called})
             self._rec(it, out, out); return
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
                             req.issued_at, req.expires_at, req.policy_version)                # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
@@ -422,7 +424,7 @@ class Pipeline:
 
     # -- 되돌리기(D-089) --
     def run_start(self, resource_id: str) -> StepResult:
-        """이 감사 기록이 중지한 서버 하나를 다시 시작한다: 승인 요청(되돌릴 수 있음) → 승인 → 시작 직전 재확인(`start_denial`) → 시작 → 기록.
+        """이 감사 기록이 중지한 서버 하나를 다시 시작한다: 승인 요청(되돌릴 수 있음) → 승인 → 시작 직전 재확인(`start_denial`) → 의도 기록 → 시작 → 결과 기록.
         사전 동의 자동 시작은 없다(무응답이면 보류). 중지 경로와 같은 순서로 감사 기록을 남긴다."""
         it = restore_item(resource_id)
         decision, who, req = self._ask_and_wait(it)
@@ -436,6 +438,8 @@ class Pipeline:
         if code:
             self.audit.append("denied", request_id=req.request_id, resource_id=resource_id, code=code)
             return self._rec(it, "DENIED", code)
+        # 호출 전에 의도를 먼저 남긴다: 저장하지 못하면 예외로 멈춰 시작하지 않고, 저장되면 그 뒤 결과 기록이 사라져도 이 서버는 「우리가 멈춘 서버」가 아니다
+        self.audit.append(INTENT_EVENT, request_id=req.request_id, resource_id=resource_id, code=START_INTENT_CODE)
         out = execute_start(self.cloud, resource_id)
         self.audit.append(START_AUDIT_EVENTS[out], request_id=req.request_id, resource_id=resource_id, code=out)
         return self._rec(it, out, out)
