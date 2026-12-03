@@ -37,6 +37,8 @@ _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi"
 _JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
 _SPRING_WEB_MARKER = "spring-boot-starter-web"
+_XML_COMMENT = re.compile(r"<!--.*?-->", re.S)                    # pom.xml
+_C_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)                 # build.gradle(.kts)
 # 결정 4(S0 0절): DB는 postgres·mysql만 엔진으로 인식한다.
 _DB_ENGINE_MARKERS = {
     "postgres": ("psycopg2-binary", "psycopg2", "psycopg", "asyncpg"),
@@ -277,8 +279,8 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.evidence.append(Evidence("kind", _rel(root, path), line))
         return
 
-    if node_dep and _STATIC_FRONTEND_ENTRY in by_name:               # Vite류: package.json + index.html만 있고 Node 서버 진입점은 없음(D-090)
-        index_html = by_name[_STATIC_FRONTEND_ENTRY]
+    index_html = _static_frontend_entry(root, node_dep, by_name) if node_dep else None
+    if index_html is not None:                                      # Vite류 정적 프론트(D-090) — Node 서버 진입점은 없음
         profile.kind, profile.runtime, profile.entry = "static_site", "node", _rel(root, index_html)
         profile.evidence.append(Evidence("kind", _rel(root, index_html), _STATIC_FRONTEND_ENTRY))
         return
@@ -286,6 +288,16 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     names = set(by_name)
     if names and all(n.endswith(_STATIC_EXT) or n == "favicon.ico" for n in names):
         profile.kind = "static_site"
+
+
+def _static_frontend_entry(root: Path, node_dep: Path, by_name: dict[str, Path]) -> Path | None:
+    """Vite류 정적 프론트의 `index.html`(D-090). `package.json`과 **같은 폴더**에 있고 웹 서버 신호(`express` 의존성)가 없을 때만 돌려준다.
+    `static_site` 판정은 LLM 보완을 모두 막으므로(analyzer.py `static_site_rule_protected`) 서버일 수 있으면 None(→ unknown)으로 남긴다 —
+    `public/index.html`을 내주는 Node 서버(진입 파일 이름이 규칙 목록 밖)를 정적 사이트로 단정하지 않기 위해서다."""
+    index_html = by_name.get(_STATIC_FRONTEND_ENTRY)
+    if index_html is None or index_html.parent != node_dep.parent:
+        return None
+    return None if _has_node_web_signal(root, node_dep, None) else index_html
 
 
 def _has_node_web_signal(root: Path, dep_file: Path | None, entry: Path | None, handler: Path | None = None) -> bool:
@@ -404,7 +416,7 @@ def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProf
         dep_file = _find_first(by_name, _JAVA_DEP_FILES)
         if dep_file is None:
             return
-        line = _find_line_containing(_read_text(dep_file, root), _SPRING_WEB_MARKER)
+        line = _find_build_dependency_line(_read_text(dep_file, root), _SPRING_WEB_MARKER, xml=dep_file.suffix == ".xml")
         if line is not None:
             profile.framework = "spring"
             profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
@@ -493,12 +505,22 @@ def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:
     return None
 
 
-def _find_line_containing(text: str, marker: str) -> str | None:
-    """`build.gradle`·`pom.xml`처럼 한 줄에 패키지 이름만 있지 않은 파일에서, 마커 문자열이 들어간 첫 줄을 찾는다(D-090)."""
-    for line in text.splitlines():
-        if marker in line:
-            return line.strip()
+def _find_build_dependency_line(text: str, marker: str, *, xml: bool) -> str | None:
+    """`build.gradle(.kts)`·`pom.xml`처럼 한 줄에 패키지 이름만 있지 않은 파일에서, 마커가 들어간 첫 **주석 밖** 줄을 원문 그대로(앞뒤 공백만 빼고) 돌려준다(D-090).
+    주석은 같은 길이의 공백으로 가려 줄 위치를 지킨다: XML은 `<!-- -->`, Gradle은 `/* */`와 `//`로 시작하는 줄. 줄 끝 `//` 주석은
+    URL(`https://`)과 구분하지 않으려고 가리지 않는다. 문자열 속 `/*`(예: `'**/*.java'`)는 주석으로 잘못 가려질 수 있는데, 그러면 신호를 놓치는 쪽(unknown)으로 기운다."""
+    visible = _blank_matches(text, _XML_COMMENT if xml else _C_BLOCK_COMMENT)
+    for original, seen in zip(text.split("\n"), visible.split("\n")):   # splitlines()는 가려진 폼피드·U+2028도 경계로 봐 두 글의 줄이 어긋난다
+        if not xml and seen.lstrip().startswith("//"):
+            continue
+        if marker in seen:
+            return original.strip()
     return None
+
+
+def _blank_matches(text: str, pattern: re.Pattern[str]) -> str:
+    """`pattern`에 맞은 부분을 줄바꿈만 남기고 공백으로 바꾼 같은 길이의 글(줄 번호가 원문과 맞는다)."""
+    return pattern.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
 
 
 def _pep621_dependencies(text: str) -> list[str]:

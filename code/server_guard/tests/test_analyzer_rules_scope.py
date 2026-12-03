@@ -101,3 +101,65 @@ def test_a_java_backend_alongside_a_vite_frontend_in_the_same_tree_is_recognised
         "frontend/index.html": "<html></html>",
     }))
     assert (p.kind, p.runtime, p.framework) == ("web_app", "java", "spring")
+
+
+# ---- 정적 판정의 경계(D-090 보완) — `static_site`는 LLM 보완을 모두 막으므로(analyzer.py `static_site_rule_protected`) 웹 서버 신호가 있으면 정적으로 단정하지 않는다 ----
+def test_an_index_html_in_a_subfolder_of_a_node_project_is_not_a_static_site(tmp_path):
+    """Vite는 `index.html`을 `package.json` 옆에 둔다. `public/index.html`만 있는 Node 서버(진입 파일 이름이 규칙 목록 밖,
+    규칙이 모르는 서버 의존성)를 정적으로 보지 않는다 — `express`가 없어 웹 신호 조건으로는 걸러지지 않는 경우다."""
+    p = analyze_rules(put(tmp_path, {
+        "package.json": pkg(koa="^2.15.0"),
+        "src/server.ts": 'import Koa from "koa";\nnew Koa().listen(3000);\n',
+        "public/index.html": "<html></html>",
+    }))
+    assert p.kind == "unknown"
+
+
+def test_an_express_dependency_next_to_a_root_index_html_is_not_a_static_site(tmp_path):
+    """웹 서버 의존성(`express`)은 서버 신호다 — `index.html`이 같은 폴더에 있어도 정적으로 단정하지 않는다."""
+    p = analyze_rules(put(tmp_path, {
+        "package.json": pkg(express="^4.19.0"),
+        "index.html": "<html></html>",
+        "src/server.ts": 'import express from "express";\nexpress().listen(3000);\n',
+    }))
+    assert p.kind == "unknown"
+
+
+def test_a_vite_frontend_in_a_subfolder_is_a_static_site_when_package_json_sits_beside_it(tmp_path):
+    """같은 폴더 조건은 저장소 루트가 아니라 `package.json`의 폴더 기준이다."""
+    p = analyze_rules(put(tmp_path, {"web/package.json": pkg(vite="^5.0.0"), "web/index.html": "<html></html>"}))
+    assert (p.kind, p.entry) == ("static_site", "web/index.html")
+
+
+# ---- Spring 의존성 줄의 주석(D-090 보완) ----
+def test_a_commented_out_spring_web_dependency_in_build_gradle_is_not_a_framework_signal(tmp_path):
+    gradle = "dependencies {\n    implementation 'org.springframework.boot:spring-boot-starter'\n    // implementation 'org.springframework.boot:spring-boot-starter-web'\n}\n"
+    p = analyze_rules(put(tmp_path, {"build.gradle": gradle, "src/main/java/a/App.java": SPRING_MAIN}))
+    assert (p.kind, p.runtime, p.framework) == ("web_app", "java", "unknown")
+
+
+def test_a_spring_web_dependency_inside_a_gradle_block_comment_is_not_a_framework_signal(tmp_path):
+    gradle = "dependencies {\n    /*\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n    */\n}\n"
+    p = analyze_rules(put(tmp_path, {"build.gradle.kts": gradle, "src/main/java/a/App.java": SPRING_MAIN}))
+    assert p.framework == "unknown"
+
+
+def test_a_spring_web_dependency_inside_an_xml_comment_in_pom_xml_is_not_a_framework_signal(tmp_path):
+    pom = "<project><dependencies>\n<!--\n<dependency><artifactId>spring-boot-starter-web</artifactId></dependency>\n-->\n</dependencies></project>\n"
+    p = analyze_rules(put(tmp_path, {"pom.xml": pom, "src/main/java/a/App.java": SPRING_MAIN}))
+    assert p.framework == "unknown"
+
+
+def test_the_framework_evidence_is_the_original_dependency_line(tmp_path):
+    """주석을 걷어내고 찾되, 근거 값은 파일에 적힌 원래 줄이다(앞뒤 공백만 뺀다)."""
+    gradle = "/* web starter below */\ndependencies {\n    implementation 'org.springframework.boot:spring-boot-starter-web' /* REST API */\n}\n"
+    p = analyze_rules(put(tmp_path, {"build.gradle": gradle, "src/main/java/a/App.java": SPRING_MAIN}))
+    assert p.framework == "spring"
+    assert [e.value for e in p.evidence if e.field == "framework"] == ["implementation 'org.springframework.boot:spring-boot-starter-web' /* REST API */"]
+
+
+def test_the_framework_evidence_stays_aligned_when_a_comment_holds_another_line_break_character(tmp_path):
+    """`str.splitlines()`가 줄 경계로 보는 문자(폼피드·U+2028)가 주석 안에 있어도 가린 글과 원문의 줄이 어긋나지 않는다 — 근거가 엉뚱한 줄을 가리키지 않게."""
+    gradle = "/* page\x0cbreak \u2028 note */\ndependencies {\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n}\n"
+    p = analyze_rules(put(tmp_path, {"build.gradle": gradle, "src/main/java/a/App.java": SPRING_MAIN}))
+    assert [e.value for e in p.evidence if e.field == "framework"] == ["implementation 'org.springframework.boot:spring-boot-starter-web'"]
