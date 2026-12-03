@@ -203,10 +203,43 @@ def resolve_install(source: str, commit: str, workdir: str, runtime: str, *, ope
         if get("package.json") is not None:
             raise ValueError("package-lock.json이 없어 설치할 의존성을 고정할 수 없어요 — 잠금 파일을 커밋한 뒤 다시 준비해 주세요.")
         return "none"
-    body = get("requirements.txt", 1024 * 1024)
+    body = get("requirements.txt", MAX_REQUIREMENTS_BYTES + 1)
     if body is None:
         return "none"
-    lines = [ln.strip() for ln in body.decode("utf-8", "replace").splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if lines and "--hash=" in body.decode("utf-8", "replace"):
-        return "pip-hashes"
-    raise ValueError("requirements.txt에 해시가 없어 설치할 의존성을 고정할 수 없어요 — `pip-compile --generate-hashes`로 만든 파일을 커밋해 주세요.")
+    if len(body) > MAX_REQUIREMENTS_BYTES:
+        raise ValueError("requirements.txt가 너무 커서 끝까지 확인하지 못했어요.")
+    reqs = pinned_requirements(body.decode("utf-8", "strict"))
+    return "pip-hashes" if reqs else "none"
+
+
+MAX_REQUIREMENTS_BYTES = 1024 * 1024
+_REQ_LINE = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[A-Za-z0-9,._ -]*\])?==(?P<ver>[A-Za-z0-9.!+_-]+)"
+                       r"(?:\s*;[^-]*?)?(?P<hashes>(?:\s+--hash=sha256:[0-9a-f]{64})+)")
+_UNLOCKED = "requirements.txt의 모든 의존성에 버전 고정(==)과 해시(--hash=sha256:)가 있어야 해요 — `pip-compile --generate-hashes`로 만든 파일을 커밋해 주세요"
+
+
+def pinned_requirements(text: str) -> list[str]:
+    """requirements.txt **전체**가 「버전 고정 + 해시」인지 본다(서버를 만들기 **전에**, #223 리뷰). 의존성 이름 목록을 돌려준다(없으면 빈 목록).
+    줄 끝 `\\`로 이어진 줄은 합치고 `#` 뒤는 주석으로 버린다(주석 안의 해시는 세지 않는다). 다른 파일을 끌어오거나 받을 곳을 바꾸는
+    옵션 줄(`-r`·`-c`·`-e`·`--index-url` 등)·잘린 줄·해시 없는 줄이 하나라도 있으면 `ValueError`."""
+    if text.rstrip("\n").endswith("\\"):
+        raise ValueError(f"requirements.txt가 이어지는 줄에서 끝나요(잘린 파일) — {_UNLOCKED}.")
+    logical, buf = [], ""
+    for raw in text.splitlines():
+        line = raw.split(" #", 1)[0].split("\t#", 1)[0]
+        if line.lstrip().startswith("#"):
+            line = ""
+        if line.rstrip().endswith("\\"):
+            buf += line.rstrip()[:-1] + " "
+            continue
+        buf += line
+        if buf.strip():
+            logical.append(" ".join(buf.split()))
+        buf = ""
+    names = []
+    for req in logical:
+        m = _REQ_LINE.fullmatch(req)
+        if req.startswith("-") or m is None:
+            raise ValueError(f"{_UNLOCKED}(확인하지 못한 줄: {req[:60]}).")
+        names.append(m["name"].lower())
+    return names
