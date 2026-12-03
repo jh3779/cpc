@@ -1,7 +1,9 @@
 """웹 GitHub 로그인(설계 v2) — 로그인한 허용 사용자만, 자기 계획·기록만. GitHub는 가짜로 대신한다(네트워크 없음)."""
 from __future__ import annotations
 
+import re
 import sqlite3
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -304,3 +306,43 @@ def test_logout_kills_the_session_on_the_server_not_just_the_cookie(site):
     c.post("/api/auth/logout")
     c.cookies.set(wa.SESSION_COOKIE, copied, domain="127.0.0.1", path="/api")
     assert c.get("/api/history").status_code == 401
+
+
+# ---- 공개 주소(#215 2차 리뷰): 설정한 주소의 Host·Origin을 받고, 로컬이 아니면 HTTPS만 ----
+def test_a_configured_public_https_address_is_served(tmp_path, monkeypatch):
+    gh = FakeGitHub()
+    env = _env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: "https://cpc.example.com"})
+    monkeypatch.setattr(api, "HISTORY", wh.HistoryStore.from_env(env))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env(env, github=gh))
+    c = TestClient(api.app, base_url="https://cpc.example.com", headers={"Origin": "https://cpc.example.com"}, follow_redirects=False)
+    state = urlparse(c.get("/api/auth/login").headers["location"])
+    r = c.get("/api/auth/callback", params={"code": gh.code_for(A), "state": parse_qs(state.query)["state"][0]})
+    assert r.status_code == 302 and r.headers["location"] == "https://cpc.example.com/"
+    assert c.get("/api/history").status_code == 200
+    assert c.post("/api/auth/logout").status_code == 200
+    other = TestClient(api.app, base_url="https://evil.example.com", headers={"Origin": "https://evil.example.com"})
+    assert other.get("/api/auth/me").status_code == 403                  # 설정하지 않은 주소는 여전히 받지 않는다
+
+
+def test_a_public_address_that_is_not_local_must_use_https(tmp_path):
+    with pytest.raises(wa.AuthConfigError):
+        wa.WebAuth.from_env(_env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: "http://cpc.example.com"}), github=FakeGitHub())
+
+
+def test_the_public_address_is_not_allowed_when_login_is_off():
+    c = TestClient(api.app, base_url="https://cpc.example.com")
+    assert c.get("/api/health").status_code == 403
+
+
+# ---- 같은 출처(#215 2차 리뷰): 화면은 /api를 상대 경로로 부르고 개발 서버가 API 서버로 넘긴다 ----
+FRONTEND = Path(__file__).resolve().parents[3] / "frontend"
+
+
+def test_the_screen_calls_the_api_on_the_same_origin():
+    vite = (FRONTEND / "vite.config.ts").read_text(encoding="utf-8")
+    assert re.search(r"proxy:\s*\{\s*'/api':\s*\{\s*target:\s*'http://127\.0\.0\.1:8000'", vite)
+    assert "host: '127.0.0.1'" in vite and "port: 5173" in vite
+    for rel in ("src/lib/apiClient.ts", "src/api/analyze.ts"):
+        text = (FRONTEND / rel).read_text(encoding="utf-8")
+        assert re.search(r"VITE_API_BASE_URL[^\n]*\?\?\s*''", text), rel             # 기본값은 같은 출처(빈 문자열)
+        assert "127.0.0.1:8000" not in re.sub(r"//[^\n]*", "", text), rel

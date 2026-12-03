@@ -43,6 +43,7 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
 USER_URL = "https://api.github.com/user"
 HTTP_TIMEOUT_S = 10
 
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _PUBLIC_URL = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS users (github_id INTEGER PRIMARY KEY, login TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)",
@@ -157,6 +158,8 @@ class WebAuth:
         public = env.get(ENV_PUBLIC_URL, "").strip().rstrip("/")
         if not _PUBLIC_URL.fullmatch(public):
             raise AuthConfigError(f"{ENV_PUBLIC_URL}는 http(s)://호스트[:포트] 형식이어야 한다(경로 없이)")
+        if urllib.parse.urlsplit(public).hostname not in LOCAL_HOSTS and not public.startswith("https://"):
+            raise AuthConfigError(f"{ENV_PUBLIC_URL}가 이 컴퓨터(127.0.0.1·localhost)가 아니면 https여야 한다(쿠키가 평문으로 오가지 않게)")
         db = env.get(ENV_WEB_DB, "").strip()
         if not db:
             raise AuthConfigError(f"로그인을 켜면 {ENV_WEB_DB}(세션·계획 주인을 둘 파일)가 필요하다")
@@ -166,6 +169,14 @@ class WebAuth:
     @property
     def callback_url(self) -> str:
         return f"{self.public_url}/api/auth/callback"
+
+    @property
+    def public_origin(self) -> str:
+        return self.public_url                                        # 경로 없는 scheme://host[:port] 형식만 받으므로 그대로 출처다
+
+    @property
+    def public_host(self) -> str:
+        return urllib.parse.urlsplit(self.public_url).hostname or ""
 
     @property
     def secure_cookies(self) -> bool:

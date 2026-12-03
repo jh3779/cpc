@@ -65,6 +65,15 @@ app.add_middleware(
 )
 
 
+def _allowed() -> tuple[set[str], set[str]]:
+    """받는 Host 이름과 POST Origin. 로그인을 켠 서버는 설정한 공개 주소(SERVER_GUARD_WEB_PUBLIC_URL) 하나를 더 받는다 — 그 밖의 주소는 여전히 거부."""
+    hosts, origins = set(ALLOWED_HOST_NAMES), set(ALLOWED_ORIGINS)
+    if AUTH.enabled:
+        hosts.add(AUTH.public_host)
+        origins.add(AUTH.public_origin)
+    return hosts, origins
+
+
 @app.middleware("http")
 async def _reject_disallowed_host_and_origin(request: Request, call_next):
     """CORS는 브라우저가 응답을 읽지 못하게 막을 뿐, 서버가 요청을 처리하는 것 자체는 막지 않는다
@@ -73,10 +82,11 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
     브라우저는 cross-origin POST에 Origin을 반드시 붙이므로(명시적 fetch·form 둘 다), Origin이 없는
     POST까지 허용하면 Origin을 안 보내는 비-브라우저 요청으로 가장한 공격을 막지 못한다 — POST는
     Origin이 있고 허용 목록에 있을 때만 통과시킨다(curl 등 수동 호출은 `-H "Origin: ..."`로 맞춘다)."""
+    hosts, origins = _allowed()
     hostname = request.headers.get("host", "").split(":")[0]
-    if hostname not in ALLOWED_HOST_NAMES:
+    if hostname not in hosts:
         return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
-    if request.method == "POST" and request.headers.get("origin") not in ALLOWED_ORIGINS:
+    if request.method == "POST" and request.headers.get("origin") not in origins:
         return JSONResponse({"detail": "같은 출처의 요청만 받습니다."}, status_code=403)
     if AUTH.enabled and request.method != "OPTIONS" and request.url.path not in PUBLIC_PATHS:   # 로그인을 켜면 공개 경로 밖은 모두 세션이 있어야 한다(새 경로도 기본으로 막힌다)
         try:
