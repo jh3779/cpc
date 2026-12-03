@@ -1021,6 +1021,8 @@ class DeployTeardownOut(BaseModel):
     can_teardown: bool
     has_app: bool = False
     mode: str
+    auto: bool = False                  # 서버가 정리 기한에 스스로 지웠는가(사람이 누른 것과 구분)
+    auto_teardown_at: str | None = None # 실제 배포 모드: 이 시각까지 안 지우면 서버가 지운다(만든 뒤 50분)
 
 
 def _teardown_out(plan_id: str) -> DeployTeardownOut:

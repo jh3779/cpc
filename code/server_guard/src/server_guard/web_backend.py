@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import re
 import secrets
@@ -113,6 +114,47 @@ class RealClock:
 
 
 # ---------------------------------------------------------------- 배포
+class SessionUnavailable(Exception):
+    """배포용 세션을 만들지 못했다(MFA 실패·만료·거부 등) — 이때만 실행 칸을 되돌린다. 세션을 만든 뒤의 실패는 칸을 쓴 것으로 남긴다(#221 리뷰)."""
+
+
+class DeployStateStore:
+    """실제 배포 모드: 이 서버가 실행한 배포의 기록(계획 ID·만든 자원 ID·종류·실행 시각·되돌리기 상태)을 파일 하나에 둔다.
+    서버를 다시 켜도 「이번 배포 되돌리기」와 자동 정리가 이어지게 한다(#221 리뷰). 임시 파일 → fsync → 이름 바꾸기로 원자적으로 쓴다.
+    계정 번호는 쓰지 않는다(자원 ID·상태만, 오류 문장은 가린 뒤)."""
+
+    VERSION = 1
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def load(self) -> dict[str, dict[str, Any]]:
+        """없으면 빈 기록. 읽을 수 없거나 형식이 틀리면 예외 — 무엇을 만들었는지 모르는 채로 새로 시작하지 않는다."""
+        if not self.path.exists():
+            return {}
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("version") != self.VERSION or not isinstance(data.get("plans"), dict):
+            raise ValueError("배포 기록 형식이 예상과 다르다")
+        return data["plans"]
+
+    def save(self, plans: dict[str, dict[str, Any]]) -> None:
+        body = json.dumps({"version": self.VERSION, "plans": plans}, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".deploy-state-")
+        try:
+            os.write(fd, body)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, self.path)
+
+
+def _timer(delay: float, fn: Callable[[], None]) -> Any:
+    t = threading.Timer(max(0.0, delay), fn)
+    t.daemon = True                                     # 기다리는 동안은 서버 종료를 막지 않는다(다시 켜면 기록에서 다시 건다). 지우는 일 자체는 종료를 기다린다
+    t.start()
+    return t
+
+
 @dataclass
 class DeployOutcome:
     verdict: str | None
@@ -130,10 +172,15 @@ class DeployBackend:
                  disabled_reason: str = "이 서버 설정에서는 배포(생성)를 하지 않아요.", ledger: Any | None = None,
                  expected_role_arn: str | None = None, reader_for: Callable[[str], Any] | None = None,
                  sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
-                 supported_kinds: tuple[str, ...] = DESIGN_KINDS, app_checker: Callable[[str, str, str], dict[str, Any]] | None = None) -> None:
+                 supported_kinds: tuple[str, ...] = DESIGN_KINDS, store: DeployStateStore | None = None,
+                 auto_teardown_after: timedelta | None = None, schedule: Callable[[float, Callable[[], None]], Any] = _timer,
+                 app_checker: Callable[[str, str, str], dict[str, Any]] | None = None) -> None:
         self._cloud_for = cloud_for
-        self.supported_kinds = supported_kinds       # 게이트가 받는 자원 종류(aws-start는 시작용 권한 v03이 만들고 지울 수 있는 것만)
-        self._app_checker = app_checker              # aws-start: (계획 ID, 서버 ID, 한 줄 명령) → 서버 안에서 SSM 비대화형 세션으로 실행한 결과                  # None = 이 모드에서는 배포(생성)를 하지 않는다
+        self._store = store                          # aws-start: 실행한 배포의 기록(재시작 뒤에도 되돌리기·자동 정리)
+        self.auto_teardown_after = auto_teardown_after   # aws-start: 만든 뒤 이 시간이 지나면 서버가 스스로 되돌린다(D-089의 1시간 안 정리)
+        self._schedule = schedule
+        self.supported_kinds = supported_kinds       # 게이트가 받는 자원 종류(aws-start는 시작용 권한 v03이 만들고 지울 수 있는 것만)                  # None = 이 모드에서는 배포(생성)를 하지 않는다
+        self._app_checker = app_checker              # aws-start: (계획 ID, 서버 ID, 한 줄 명령) → 서버 안에서 SSM 비대화형 세션으로 실행한 결과
         self.run_ledger = ledger                     # aws-start: 실행 상한 원장(web_deploy.DeployLedger) — 세션을 만들기 전에 한 칸을 쓴다
         self.expected_role_arn = expected_role_arn   # aws-start: 이 서버가 맡는 시작용 역할 — 화면에 붙여 넣은 ARN을 이것과 대조한다
         self._reader_for = reader_for                # aws-start: 이미 만든 세션으로만 읽는다(새 MFA를 묻지 않는다)
@@ -148,6 +195,14 @@ class DeployBackend:
         # 생성 의도 기록. aws 모드는 파일판(`FileIntentLog`)을 **요청마다 새로 연다**(파일판은 한 객체를 한 스레드에서만 쓴다) — 재시작 뒤 복구 근거
         shared = CreateIntentLog()
         self._intents_factory = intents_factory or (lambda: shared)
+        if store is not None:
+            for plan_id, rec in store.load().items():
+                td = dict(rec.get("teardown") or {})
+                if td.get("status") == "running":            # 지우는 도중에 서버가 멈췄다 — 결과를 모르므로 다시 지울 대상이다
+                    td = {"status": "failed", "left": [], "errors": ["서버가 정리 도중 멈춤 — 다시 지워요"], "auto": bool(td.get("auto"))}
+                self._state[plan_id] = {"connected": False, "approval": "executed", "created": list(rec.get("created", [])),
+                                        "kinds": list(rec.get("kinds", [])), "executed_at": datetime.fromisoformat(rec["executed_at"]),
+                                        "teardown": td or None, "app": rec.get("app")}
 
     @property
     def intents(self) -> CreateIntentLog:
@@ -170,7 +225,8 @@ class DeployBackend:
             self._plans.move_to_end(dep.plan.plan_id)
             while len(self._plans) > MAX_REMEMBERED_PLANS:
                 old, _ = self._plans.popitem(last=False)
-                self._state.pop(old, None)
+                if (self._state.get(old) or {}).get("approval") != "executed":   # 실행한 배포의 기록은 버리지 않는다(되돌리기·자동 정리 근거)
+                    self._state.pop(old, None)
 
     def _state_for(self, plan_id: str) -> dict[str, Any]:
         return self._state.setdefault(plan_id, {"connected": False, "approval": "pending"})
@@ -245,12 +301,15 @@ class DeployBackend:
                 raise WebActionError(503, f"실행 원장을 읽거나 쓰지 못했어요({exc}) — 몇 번 실행했는지 알 수 없어 아무것도 만들지 않았어요.") from None
         try:
             cloud = self._cloud_for(plan_id)
-        except Exception as exc:                            # 세션 생성 실패(MFA·만료 등) — 아무것도 만들지 않았다. 원문(값이 섞일 수 있음) 대신 종류만
+        except Exception as exc:                            # 아무것도 만들지 않았다. 원문(값이 섞일 수 있음) 대신 종류만
             with self._lock:
                 state["approval"] = "pending"
-            if self.run_ledger is not None:
-                self._ledger_quiet("release", plan_id, why=type(exc).__name__)
-            raise WebActionError(503, f"클라우드 연결을 만들지 못했어요({type(exc).__name__}) — 아무것도 만들지 않았어요.") from None
+            why = type(exc.__cause__ or exc).__name__ if isinstance(exc, SessionUnavailable) else type(exc).__name__
+            if self.run_ledger is not None and isinstance(exc, SessionUnavailable):   # 세션 자체를 못 만들었을 때만 칸을 되돌린다
+                self._ledger_quiet("release", plan_id, why=why)
+            elif self.run_ledger is not None:               # 세션은 만들었다(MFA를 썼다) — 칸은 쓴 것으로 남긴다
+                self._ledger_quiet("finish", plan_id, outcome="connect_failed")
+            raise WebActionError(503, f"클라우드 연결을 만들지 못했어요({why}) — 아무것도 만들지 않았어요.") from None
         run_now = self._now()                           # 세션 생성(aws: 사람의 MFA 입력)을 기다리는 동안 승인이 만료됐을 수 있다 — 실행 직전 시각으로 다시 본다
         if run_now >= dep.expires_at:
             with self._lock:
@@ -266,14 +325,20 @@ class DeployBackend:
                 state["approval"] = "executed"          # 실패해도 같은 승인으로 다시 실행하지 않는다(이미 만든 자원이 있을 수 있다)
                 state["kinds"] = [sp.kind for sp in dep.plan.specs]
                 state["executed_at"] = self._now()
+            self._persist()
+            self._arm_auto_teardown(plan_id)            # 일부만 만들었을 수 있다 — 자동 정리도 건다
             if self.run_ledger is not None:
                 self._ledger_quiet("finish", plan_id, outcome="error")
             raise
+        server = next((sp for sp in dep.plan.specs if sp.kind == "instance"), None)
         with self._lock:
             state["approval"] = "executed"
             state["created"] = list(res.created)
             state["kinds"] = [sp.kind for sp in dep.plan.specs]
             state["executed_at"] = self._now()
+            state["app"] = server.params.get("app") if server is not None else None
+        self._persist()
+        self._arm_auto_teardown(plan_id)
         if self.run_ledger is not None:
             self._ledger_quiet("finish", plan_id, outcome=str(res.status).lower(), created=len(res.created))
         verdict = res.decision.verdict.value if res.decision is not None else None
@@ -290,8 +355,61 @@ class DeployBackend:
         except LedgerError as exc:
             self.audit.append("held", resource_id=plan_id, code="deploy_ledger_write_failed", details={"event": kind, "error": str(exc)})
 
+    # ---- 실행한 배포의 기록·자동 정리(aws-start) ----
+    def _persist(self) -> None:
+        """실행한 배포의 기록을 파일에 쓴다. 쓰지 못하면 감사 기록에 남긴다(배포·정리 자체는 이미 일어났다 — 화면 응답을 바꾸지 않는다)."""
+        if self._store is None:
+            return
+        with self._lock:
+            plans = {pid: {"created": list(st.get("created", [])), "kinds": list(st.get("kinds", [])),
+                           "executed_at": st["executed_at"].isoformat(), "teardown": st.get("teardown"), "app": st.get("app")}
+                     for pid, st in self._state.items() if st.get("approval") == "executed" and st.get("executed_at")}
+        try:
+            self._store.save(plans)
+        except OSError as exc:
+            self.audit.append("held", resource_id="", code="deploy_state_write_failed", details={"error": type(exc).__name__})
+
+    def auto_teardown_at(self, plan_id: str) -> datetime | None:
+        with self._lock:
+            st = self._state.get(plan_id) or {}
+        if self.auto_teardown_after is None or not st.get("executed_at") or st.get("approval") != "executed":
+            return None
+        return st["executed_at"] + self.auto_teardown_after
+
+    def _arm_auto_teardown(self, plan_id: str) -> None:
+        at = self.auto_teardown_at(plan_id)
+        if at is not None:
+            self._schedule((at - self._now()).total_seconds(), lambda: self._auto_teardown(plan_id))
+
+    def _auto_teardown(self, plan_id: str) -> None:
+        """정리 기한이 됐다: 아직 지우지 않았으면 서버가 지운다. 사람이 이미 지웠거나 지우는 중이면 아무것도 하지 않는다."""
+        with self._lock:
+            td = ((self._state.get(plan_id) or {}).get("teardown") or {}).get("status")
+        if td in ("done", "running"):
+            return
+        self.audit.append("resumed", resource_id=plan_id, code="deploy_auto_teardown", details={"previous": td or "not_started"})
+        try:
+            self.teardown(plan_id, auto=True)
+        except WebActionError as exc:
+            self.audit.append("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
+
+    def resume(self) -> list[str]:
+        """서버를 다시 켰을 때: 지우지 않은 배포마다 — 기한이 지났거나 지우다 멈췄으면 바로, 아니면 기한에 — 정리를 건다. 건 계획 ID를 돌려준다."""
+        armed: list[str] = []
+        with self._lock:
+            pending = [(pid, (st.get("teardown") or {}).get("status")) for pid, st in self._state.items()
+                       if st.get("approval") == "executed" and (st.get("teardown") or {}).get("status") != "done"]
+        for pid, status in pending:
+            at = self.auto_teardown_at(pid)
+            if at is None:
+                continue
+            delay = 0.0 if status == "failed" else max(0.0, (at - self._now()).total_seconds())
+            self._schedule(delay, lambda pid=pid: self._auto_teardown(pid))
+            armed.append(pid)
+        return armed
+
     # ---- 이번 배포 되돌리기: 이 계획 ID 태그가 붙은 자원만, 의존 순서로(C4 시험의 sweep_run 그대로) ----
-    def teardown(self, plan_id: str) -> dict[str, Any]:
+    def teardown(self, plan_id: str, *, auto: bool = False) -> dict[str, Any]:
         """이 서버가 실행한 배포의 자원을 지운다. 태그가 이 계획 ID가 아닌 자원은 보지도 않는다.
         서버 종료를 기다리느라 시간이 걸리므로 백그라운드로 돌리고, 상태는 `teardown_status`로 본다."""
         if not self.enabled:
@@ -305,8 +423,9 @@ class DeployBackend:
                 raise WebActionError(409, "이미 되돌리는 중이에요.")
             if current.get("status") == "done":
                 raise WebActionError(409, "이미 되돌린 배포예요.")
-            state["teardown"] = {"status": "running", "left": [], "errors": []}
+            state["teardown"] = {"status": "running", "left": [], "errors": [], "auto": auto}
             created, kinds = list(state.get("created", [])), list(state.get("kinds", []))
+        self._persist()                                     # 지우기 **전에** 「지우는 중」을 남긴다 — 도중에 멈추면 다시 켤 때 이어서 지운다
 
         def work() -> None:
             from .l2_start_check import sweep_run
@@ -317,16 +436,19 @@ class DeployBackend:
                         if group.tags.get("provision-id") == plan_id:
                             cloud.delete(group.id, "log_group")
                 left, errors = sweep_run(cloud, plan_id, sleep=self._sleep, monotonic=self._monotonic, created_ids=created, plan_kinds=kinds)
-                result: dict[str, Any] = {"status": "done" if not left else "left", "left": list(left), "errors": [_mask_account(e) for e in errors]}
+                result: dict[str, Any] = {"status": "done" if not left else "left", "left": list(left),
+                                          "errors": [_mask_account(e) for e in errors], "auto": auto}
             except Exception as exc:                        # 세션을 만들지 못함 등 — 무엇이 남았는지 모른다
-                result = {"status": "failed", "left": [], "errors": [type(exc).__name__]}
+                result = {"status": "failed", "left": [], "errors": [type(exc.__cause__ or exc).__name__], "auto": auto}
             with self._lock:
                 state["teardown"] = result
+            self._persist()
             self.audit.append("executed" if result["status"] == "done" else "held", resource_id=plan_id, code=f"deploy_teardown_{result['status']}",
                               details={"left": len(result["left"])})
             if self.run_ledger is not None:
                 self._ledger_quiet("teardown", plan_id, outcome=result["status"], left=len(result["left"]))
-        threading.Thread(target=work, name=f"teardown-{plan_id}", daemon=True).start()
+        # 지우는 일은 데몬이 아니다 — 서버를 정상 종료(Ctrl-C)하면 끝날 때까지 기다린다. 강제로 죽으면 「지우는 중」 기록으로 다시 켤 때 이어서 지운다
+        threading.Thread(target=work, name=f"teardown-{plan_id}", daemon=False).start()
         return self.teardown_status(plan_id)
 
     def teardown_status(self, plan_id: str) -> dict[str, Any]:
@@ -334,11 +456,19 @@ class DeployBackend:
             state = self._state.get(plan_id) or {}
             td = state.get("teardown") or {}
             executed_at = state.get("executed_at")
-            return {"status": td.get("status", "not_started"), "left": list(td.get("left", [])), "errors": list(td.get("errors", [])),
-                    "executed_at": executed_at.isoformat(timespec="seconds") if executed_at else None,
-                    "can_teardown": state.get("approval") == "executed", "has_app": self._app_of(plan_id) is not None}
+            out = {"status": td.get("status", "not_started"), "left": list(td.get("left", [])), "errors": list(td.get("errors", [])),
+                   "executed_at": executed_at.isoformat(timespec="seconds") if executed_at else None,
+                   "can_teardown": state.get("approval") == "executed", "auto": bool(td.get("auto")), "has_app": False}
+        at = self.auto_teardown_at(plan_id)
+        out["auto_teardown_at"] = at.isoformat(timespec="seconds") if at else None
+        out["has_app"] = self._app_of(plan_id) is not None
+        return out
 
     def _app_of(self, plan_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            st = self._state.get(plan_id) or {}
+        if "app" in st:                                       # 실행한 배포는 기록에 남긴 값(서버를 다시 켜도 앱 확인이 된다)
+            return st["app"]
         dep = self._plans.get(plan_id)
         server = next((s for s in dep.plan.specs if s.kind == "instance"), None) if dep is not None else None
         return server.params.get("app") if server is not None else None
@@ -970,7 +1100,8 @@ def engine_world(plan_id: str) -> tuple[Any, Any]:
 
 
 def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
-                 recovery_cloud: Callable[[Any], Any] | None = None, start_cloud_factory: Callable[..., Any] | None = None) -> WebBackend:
+                 recovery_cloud: Callable[[Any], Any] | None = None, start_cloud_factory: Callable[..., Any] | None = None,
+                 deploy_options: Mapping[str, Any] | None = None) -> WebBackend:
     """서버 시작 때 한 번 부른다. 알 수 없는 모드는 `WebBackendConfigError`, aws 모드의 승인·설정 문제는 `aws_session`의 예외로 **세션을 만들기 전에** 멈춘다.
     `token_provider`·`sts`·`recovery_cloud`는 시험용(가짜 MFA 입력·가짜 STS·가짜 읽기 클라우드)이다."""
     env = os.environ if env is None else env
@@ -984,7 +1115,7 @@ def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callab
         wait = VirtualWait()
         return WebBackend("engine", DeployBackend(lambda _pid: deploy_cloud, sleep=wait.sleep, monotonic=wait.monotonic), CleanupBackend(engine_world))
     if mode == "aws-start":
-        return _make_aws_start_backend(env, token_provider=token_provider, sts=sts, cloud_factory=start_cloud_factory)
+        return _make_aws_start_backend(env, token_provider=token_provider, sts=sts, cloud_factory=start_cloud_factory, deploy_options=deploy_options or {})
     return _make_aws_backend(env, token_provider=token_provider, sts=sts, recovery_cloud=recovery_cloud)
 
 
@@ -1064,6 +1195,8 @@ DEPLOY_INTENTS_FILE = "web_deploy_intents.json"
 START_KINDS = ("instance", "security_group", "role", "instance_profile")
 START_DESIGN_KINDS = ("instance",)                                   # 설계서에 적을 수 있는 종류(접속용 3종은 코드가 덧붙인다)
 START_SESSION_MARGIN = timedelta(minutes=5)
+AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(약 1시간)이 살아 있는 동안, D-089의 「1시간 안 정리」보다 먼저
+DEPLOY_STATE_FILE = "web_deploy_state.json"
 
 
 class _ConfigChecked(Exception):
@@ -1074,12 +1207,16 @@ def _no_mfa() -> str:
     raise _ConfigChecked()
 
 
-def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, cloud_factory: Callable[..., Any] | None = None) -> WebBackend:
+def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, cloud_factory: Callable[..., Any] | None = None,
+                            deploy_options: Mapping[str, Any] | None = None) -> WebBackend:
     """aws-start 모드: **배포(생성)와 그 배포의 되돌리기만** 연다. 정리 화면은 닫는다(정리용 역할은 승인된 팀 계정에서만 열린다, D-084).
     - 서버를 시작할 때(MFA를 묻기 전에): 기록 폴더, 시작용 승인 표시·역할·MFA·계정·리전·권한 경계, 웹 배포 승인 파일(D-089)·실행 원장을 확인한다. 하나라도 틀리면 시작하지 않는다.
     - 승인할 때: 원장에 한 칸을 쓴 뒤 **그 계획 ID를 세션 태그로 단 시작용 세션**을 만든다(서버 터미널에서 MFA 입력). 세션은 계획별로 들고 있다가
       운영 조회와 되돌리기에 다시 쓴다 — 세션이 끝나는 시각(약 1시간)이 곧 정리 기한이다. 끝났으면 되돌리기는 MFA를 다시 묻는다.
-    - 서버를 다시 켰을 때 확정하지 못한 배포가 기록에 있으면, 새 배포를 받기 전에 그 계획의 세션(MFA)으로 대조해 확정한다. 확정하지 못하면 배포를 막는다."""
+    - 서버를 다시 켰을 때 확정하지 못한 배포가 기록에 있으면, 새 배포를 받기 전에 그 계획의 세션(MFA)으로 대조해 확정한다. 확정하지 못하면 배포를 막는다.
+    - 실행한 배포는 기록 파일(`DEPLOY_STATE_FILE`)에 남기고, 만든 뒤 `AUTO_TEARDOWN_AFTER`가 지나면 서버가 스스로 되돌린다(D-089의 1시간 안 정리).
+      다시 켰을 때 기한이 지났거나 지우다 멈춘 배포는 바로 이어서 지운다(그 계획의 세션이 없으면 MFA를 묻는다).
+    - `deploy_options`는 시험용(가상 시계·타이머)이다."""
     from . import aws_session as aws
     from .audit import FileAuditLog
     from .provision import FileIntentLog
@@ -1149,18 +1286,33 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
             return {"status": "ran", "stdout": "", "error": type(exc).__name__}
         return {"status": "ran", "stdout": out.stdout, "returncode": out.returncode}
 
-    deploy = DeployBackend(lambda pid: make_cloud(session_for(pid, may_prompt=True)), audit=audit, app_checker=app_checker,
+    def cloud_for(plan_id: str) -> Any:
+        try:
+            session = session_for(plan_id, may_prompt=True)
+        except Exception as exc:                                     # 세션 자체를 못 만들었다 — 이때만 실행 칸을 되돌린다
+            raise SessionUnavailable(type(exc).__name__) from exc
+        return make_cloud(session)                                   # 여기서 실패하면 세션(MFA)은 이미 썼다 — 칸은 쓴 것으로 남긴다
+
+    try:
+        store = DeployStateStore(state_dir / DEPLOY_STATE_FILE)
+        store.load()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise WebBackendConfigError(f"배포 기록({DEPLOY_STATE_FILE})을 읽지 못했다({type(exc).__name__}) — 무엇을 만들었는지 모른 채 시작하지 않는다") from None
+    deploy = DeployBackend(cloud_for, audit=audit, app_checker=app_checker,
                            intents_factory=lambda: FileIntentLog(intents_path), ledger=ledger, expected_role_arn=config.role_arn, supported_kinds=START_KINDS,
-                           reader_for=lambda pid: make_cloud(session_for(pid, may_prompt=False)))
+                           reader_for=lambda pid: make_cloud(session_for(pid, may_prompt=False)), store=store, auto_teardown_after=AUTO_TEARDOWN_AFTER,
+                           **dict(deploy_options or {}))
     pending = FileIntentLog(intents_path).unresolved()
     if pending:                                                      # 지난 실행이 확정하지 못한 배포 — 그 계획의 세션으로 대조해 확정한다(새로 만들지 않는다)
         try:
             recover_deployments(FileIntentLog(intents_path), cloud=make_cloud(session_for(sorted(pending)[0], may_prompt=True)), audit=audit)
         except Exception as exc:                                     # 확정하지 못하면 기록이 남아 있으므로 blocked_reason이 새 배포를 막는다
             audit.append("held", resource_id="", code="deploy_recovery_failed", details={"error": type(exc).__name__})
+    armed = deploy.resume()                                          # 지우지 않은 배포의 자동 정리를 다시 건다(기한이 지났거나 지우다 멈췄으면 바로)
     backend = WebBackend("aws-start")
     audit.append("resumed", resource_id="", code="web_server_started",
                  details={"instance": backend.instance, "mode": "aws-start", "deploy_enabled": True,
-                          "deploy_unresolved": len(FileIntentLog(intents_path).unresolved()), "starts_used": ledger.used(), "starts_limit": ledger.limit})
+                          "deploy_unresolved": len(FileIntentLog(intents_path).unresolved()), "starts_used": ledger.used(), "starts_limit": ledger.limit,
+                          "auto_teardown_armed": len(armed)})
     backend.deploy = deploy
     return backend

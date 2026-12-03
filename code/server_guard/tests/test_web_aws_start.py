@@ -74,18 +74,35 @@ def start_env(tmp_path, **over):
     return {k: v for k, v in env.items() if v is not None}
 
 
+class Timers:
+    """자동 정리 타이머 대신: 건 것을 모아 두었다가 시험이 직접 울린다(실제로 기다리지 않는다)."""
+
+    def __init__(self):
+        self.pending: list[tuple[float, object]] = []
+
+    def __call__(self, delay, fn):
+        self.pending.append((delay, fn))
+
+    def fire(self) -> list[float]:
+        items, self.pending = self.pending, []
+        for _, fn in items:
+            fn()
+        return [d for d, _ in items]
+
+
 class World:
-    def __init__(self, tmp_path, *, sts=None, **over):
+    def __init__(self, tmp_path, *, sts=None, fake=None, **over):
         self.prompt, self.sts = Prompt(), sts or FakeSts()
-        self.fake = FakeCloud(SimClock())
+        self.fake = fake or FakeCloud(SimClock())
         self.boundaries: list[str] = []
+        self.timers = Timers()
 
         def factory(*, session, boundary):
             self.boundaries.append(boundary)
             return self.fake
-        self.backend = wb.make_backend(start_env(tmp_path, **over), token_provider=self.prompt, sts=self.sts, start_cloud_factory=factory)
         wait = wb.VirtualWait()                                              # 실제 AWS는 실제로 기다리지만 시험은 가상 시계로
-        self.backend.deploy._sleep, self.backend.deploy._monotonic = wait.sleep, wait.monotonic
+        self.backend = wb.make_backend(start_env(tmp_path, **over), token_provider=self.prompt, sts=self.sts, start_cloud_factory=factory,
+                                       deploy_options={"sleep": wait.sleep, "monotonic": wait.monotonic, "schedule": self.timers})
 
 
 @pytest.fixture
@@ -345,3 +362,168 @@ def test_modes_without_a_fixed_role_refuse_the_server_role_shortcut(monkeypatch,
 def test_without_the_shortcut_an_arn_is_still_required(site):
     _, c = site
     assert c.post("/api/deploy/aws/connect", json={"plan_id": "plan-x"}).status_code == 400
+
+
+# ---- ⑦ 1시간 안 정리를 서버가 지킨다: 자동 정리·재시작 뒤 이어서·지우다 멈춤·실행 칸(#221 리뷰) ----
+def wait_teardown(backend, plan_id: str) -> dict:
+    for _ in range(200):
+        status = backend.deploy.teardown_status(plan_id)
+        if status["status"] != "running":
+            return status
+        time.sleep(0.02)
+    raise AssertionError("되돌리기가 끝나지 않았다")
+
+
+def state_file(tmp_path):
+    return tmp_path / "state" / wb.DEPLOY_STATE_FILE
+
+
+def test_the_server_tears_the_deploy_down_by_itself_before_the_hour(site):
+    w, c = site
+    plan_id = approve(c)["plan"]["plan_id"]
+    assert mine(w.fake, plan_id)
+    [(delay, _)] = w.timers.pending
+    assert 49 * 60 <= delay <= 50 * 60                                       # 만든 뒤 50분(1시간보다 먼저, 배포 세션이 살아 있는 동안)
+    status = c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()
+    assert status["auto_teardown_at"] and status["status"] == "not_started"
+    w.timers.fire()
+    done = wait_teardown(w.backend, plan_id)
+    assert done["status"] == "done" and done["auto"] is True and mine(w.fake, plan_id) == []
+    assert w.prompt.calls == 1                                               # 배포 때의 세션으로 지웠다
+
+
+def test_a_manual_teardown_first_makes_the_timer_do_nothing(site):
+    w, c = site
+    out = approve(c)
+    plan_id = out["plan"]["plan_id"]
+    assert c.post("/api/deploy/teardown", json={"plan_id": plan_id, "expected_mode": "aws-start",
+                                                "server_instance": out["backend"]["instance"]}).status_code == 200
+    assert wait_teardown(w.backend, plan_id)["status"] == "done"
+    w.timers.fire()
+    status = wait_teardown(w.backend, plan_id)
+    assert status["status"] == "done" and status["auto"] is False
+
+
+def test_a_restart_keeps_a_finished_deploy_reversible(tmp_path):
+    first = World(tmp_path)
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    api_backend = api.BACKEND
+    try:
+        api.BACKEND, api.AUTH = first.backend, wa.WebAuth.from_env({})
+        plan_id = approve(c)["plan"]["plan_id"]
+    finally:
+        api.BACKEND = api_backend
+    assert ACCT not in state_file(tmp_path).read_text(encoding="utf-8")
+    second = World(tmp_path, fake=first.fake)                                # 서버를 다시 켰다(메모리 상태는 없다)
+    assert second.prompt.calls == 0                                          # 시작할 때 MFA를 묻지 않는다(기한 전)
+    status = second.backend.deploy.teardown_status(plan_id)
+    assert status["can_teardown"] and status["executed_at"]
+    [(delay, _)] = second.timers.pending                                     # 자동 정리를 다시 걸었다(남은 시간만큼)
+    assert 0 < delay <= 50 * 60
+    second.backend.deploy.teardown(plan_id)
+    assert wait_teardown(second.backend, plan_id)["status"] == "done" and mine(first.fake, plan_id) == []
+    assert second.prompt.calls == 1                                          # 새 서버라 세션이 없다 — MFA를 한 번 묻는다
+
+
+def _restart_with(tmp_path, first, edit):
+    raw = json.loads(state_file(tmp_path).read_text(encoding="utf-8"))
+    for rec in raw["plans"].values():
+        edit(rec)
+    state_file(tmp_path).write_text(json.dumps(raw), encoding="utf-8")
+    return World(tmp_path, fake=first.fake)
+
+
+def _deployed(tmp_path):
+    first = World(tmp_path)
+    keep = api.BACKEND, api.AUTH
+    try:
+        api.BACKEND, api.AUTH = first.backend, wa.WebAuth.from_env({})
+        plan_id = approve(TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"}))["plan"]["plan_id"]
+    finally:
+        api.BACKEND, api.AUTH = keep
+    return first, plan_id
+
+
+def test_after_the_deadline_a_restart_tears_down_at_once(tmp_path):
+    first, plan_id = _deployed(tmp_path)
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    second = _restart_with(tmp_path, first, lambda rec: rec.update(executed_at=old))
+    assert [d for d, _ in second.timers.pending] == [0.0]
+    second.timers.fire()
+    assert wait_teardown(second.backend, plan_id)["status"] == "done" and mine(first.fake, plan_id) == []
+
+
+def test_a_teardown_cut_off_by_a_crash_resumes_on_restart(tmp_path):
+    first, plan_id = _deployed(tmp_path)
+    second = _restart_with(tmp_path, first, lambda rec: rec.update(teardown={"status": "running", "left": [], "errors": []}))
+    assert second.backend.deploy.teardown_status(plan_id)["status"] == "failed"   # 「지우는 중」으로 멈춘 것은 결과를 모른다 — 다시 지울 대상
+    assert [d for d, _ in second.timers.pending] == [0.0]
+    second.timers.fire()
+    assert wait_teardown(second.backend, plan_id)["status"] == "done" and mine(first.fake, plan_id) == []
+
+
+def test_the_record_says_running_before_anything_is_deleted(site, tmp_path, monkeypatch):
+    w, c = site
+    plan_id = approve(c)["plan"]["plan_id"]
+    seen = []
+    import server_guard.l2_start_check as l2
+    real = l2.sweep_run
+
+    def spy(*a, **k):
+        seen.append(json.loads(state_file(tmp_path).read_text(encoding="utf-8"))["plans"][plan_id]["teardown"]["status"])
+        return real(*a, **k)
+    monkeypatch.setattr(l2, "sweep_run", spy)
+    w.backend.deploy.teardown(plan_id)
+    assert wait_teardown(w.backend, plan_id)["status"] == "done"
+    assert seen == ["running"]
+    assert json.loads(state_file(tmp_path).read_text(encoding="utf-8"))["plans"][plan_id]["teardown"]["status"] == "done"
+
+
+def test_a_broken_record_file_stops_the_server_before_mfa(tmp_path):
+    state_file(tmp_path).parent.mkdir(parents=True)
+    state_file(tmp_path).write_text("{not json", encoding="utf-8")
+    prompt, sts = Prompt(), FakeSts()
+    with pytest.raises(wb.WebBackendConfigError):
+        wb.make_backend(start_env(tmp_path), token_provider=prompt, sts=sts)
+    assert prompt.calls == 0 and sts.calls == []
+
+
+def test_a_session_that_worked_keeps_the_start_counted_even_if_the_connection_fails(tmp_path, monkeypatch):
+    def broken(**kw):
+        raise RuntimeError("adapter")
+    backend = wb.make_backend(start_env(tmp_path), token_provider=Prompt(), sts=FakeSts(), start_cloud_factory=broken)
+    monkeypatch.setattr(api, "BACKEND", backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    r = approve(TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"}))["response"]
+    assert r.status_code == 503 and "아무것도 만들지 않았어요" in r.json()["detail"]
+    assert backend.deploy.run_ledger.used() == 1                             # 세션(MFA)은 만들었다 — 칸을 되돌리지 않는다
+
+
+def test_a_finished_deploy_is_not_forgotten_when_many_plans_are_prepared(site, monkeypatch):
+    w, c = site
+    plan_id = approve(c)["plan"]["plan_id"]
+    monkeypatch.setattr(wb, "MAX_REMEMBERED_PLANS", 1)
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    for _ in range(3):
+        c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]})
+    assert w.backend.deploy.teardown_status(plan_id)["can_teardown"]
+
+
+def test_after_a_restart_the_app_check_still_knows_the_deploy_had_an_app(tmp_path):
+    first = World(tmp_path)
+    keep = api.BACKEND, api.AUTH
+    try:
+        api.BACKEND, api.AUTH = first.backend, wa.WebAuth.from_env({})
+        c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+        files = [("files", ("shop/package.json", b'{"dependencies":{"express":"^5"}}', "text/plain")),
+                 ("files", ("shop/server.js", b"require('express')().listen(4000)\n", "text/plain"))]
+        a = c.post("/api/analyze/upload", files=files).json()
+        d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/jh3779/Stutee"}).json()
+        b = c.get("/api/backend").json()
+        c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "use_server_role": True})
+        assert c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                           "expected_mode": b["mode"], "server_instance": b["instance"]}).status_code == 200
+    finally:
+        api.BACKEND, api.AUTH = keep
+    second = World(tmp_path, fake=first.fake)
+    assert second.backend.deploy.teardown_status(d["plan_id"])["has_app"] is True
