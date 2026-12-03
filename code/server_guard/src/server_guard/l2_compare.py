@@ -85,7 +85,9 @@ PLANS: dict[str, StepPlan] = {
         ("남은 볼륨", "남은 스냅샷", "남은 로그 그룹"),
         "거의 무료(1GiB 볼륨 3개·스냅샷 수 분)", 1800,
         ("스택 삭제 뒤 남는 자원 수·저장 용량을 센다(Retain·Snapshot의 문서 설명을 실제로 확인)",
-         "우리 규칙은 `/aws/lambda/` 접두어·7일 이상 방치 볼륨만 잔존물로 본다 — 기본값 결과와 시험용 완화값 결과를 둘 다 기록한다")),
+         "우리 규칙은 `/aws/lambda/` 접두어·7일 이상 방치 볼륨만 잔존물로 본다 — 기본값 결과와 시험용 완화값 결과를 둘 다 기록한다",
+         "CloudFormation은 스택 태그를 로그 그룹에도 붙이므로 `logs:TagResource`·`logs:ListTagsForResource`가 필요할 수 있다(추정 ⬜ — 첫 실행의 스택 생성 실패 원인 후보)"),
+        frozenset({"logs:TagResource", "logs:ListTagsForResource"})),
     "backup_restore": StepPlan(
         "backup_restore", "AWS Backup 복원 작업 vs 우리 스냅샷·복원 검사", True,
         frozenset(_EC2_FIXTURE | {"backup:CreateBackupVault", "backup:DeleteBackupVault", "backup:StartBackupJob", "backup:DescribeBackupJob",

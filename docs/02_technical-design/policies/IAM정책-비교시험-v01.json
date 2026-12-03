@@ -50,7 +50,7 @@
       ],
       "Resource": [
         "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*",
-        "arn:aws:ec2:ap-southeast-2:<ACCT>:snapshot/*"
+        "arn:aws:ec2:ap-southeast-2::snapshot/*"
       ],
       "Condition": {
         "StringEquals": {
@@ -59,6 +59,22 @@
         },
         "Null": {
           "aws:RequestTag/compare-run-id": "false"
+        }
+      }
+    },
+    {
+      "Sid": "CreateRestoreCheckVolumesTheWayOurOwnCheckDoes",
+      "Effect": "Allow",
+      "Action": "ec2:CreateVolume",
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*",
+        "arn:aws:ec2:ap-southeast-2::snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/purpose": "restore-check",
+          "aws:RequestTag/env": "test",
+          "aws:RequestedRegion": "ap-southeast-2"
         }
       }
     },
@@ -106,17 +122,21 @@
       "Action": "ec2:CreateTags",
       "Resource": [
         "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*",
-        "arn:aws:ec2:ap-southeast-2:<ACCT>:snapshot/*",
+        "arn:aws:ec2:ap-southeast-2::snapshot/*",
         "arn:aws:ec2:ap-southeast-2:<ACCT>:instance/*"
       ],
       "Condition": {
         "StringEquals": {
-          "aws:RequestTag/purpose": "tool-compare"
+          "aws:RequestTag/purpose": [
+            "tool-compare",
+            "restore-check"
+          ]
         },
         "ForAllValues:StringLike": {
           "aws:TagKeys": [
             "purpose",
             "compare-run-id",
+            "env",
             "aws:cloudformation:*"
           ]
         }
@@ -134,12 +154,15 @@
       ],
       "Resource": [
         "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*",
-        "arn:aws:ec2:ap-southeast-2:<ACCT>:snapshot/*",
+        "arn:aws:ec2:ap-southeast-2::snapshot/*",
         "arn:aws:ec2:ap-southeast-2:<ACCT>:instance/*"
       ],
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/purpose": "tool-compare",
+          "aws:ResourceTag/purpose": [
+            "tool-compare",
+            "restore-check"
+          ],
           "aws:RequestedRegion": "ap-southeast-2"
         }
       }
@@ -149,7 +172,9 @@
       "Effect": "Allow",
       "Action": [
         "logs:CreateLogGroup",
-        "logs:DeleteLogGroup"
+        "logs:DeleteLogGroup",
+        "logs:TagResource",
+        "logs:ListTagsForResource"
       ],
       "Resource": "arn:aws:logs:ap-southeast-2:<ACCT>:log-group:/sgcmp-*"
     },
@@ -199,6 +224,7 @@
       "Resource": [
         "arn:aws:backup:ap-southeast-2:<ACCT>:backup-vault:sgcmp-*",
         "arn:aws:backup:ap-southeast-2:<ACCT>:recovery-point:*",
+        "arn:aws:ec2:ap-southeast-2::snapshot/*",
         "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*"
       ]
     },

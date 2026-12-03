@@ -118,9 +118,7 @@
                     {
                       "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
                     },
-                    {
-                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:snapshot/*"
-                    }
+                    "arn:aws:ec2:ap-southeast-2::snapshot/*"
                   ],
                   "Condition": {
                     "StringEquals": {
@@ -129,6 +127,24 @@
                     },
                     "Null": {
                       "aws:RequestTag/compare-run-id": "false"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateRestoreCheckVolumesTheWayOurOwnCheckDoes",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateVolume",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                    },
+                    "arn:aws:ec2:ap-southeast-2::snapshot/*"
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/purpose": "restore-check",
+                      "aws:RequestTag/env": "test",
+                      "aws:RequestedRegion": "ap-southeast-2"
                     }
                   }
                 },
@@ -190,21 +206,23 @@
                     {
                       "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
                     },
-                    {
-                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:snapshot/*"
-                    },
+                    "arn:aws:ec2:ap-southeast-2::snapshot/*",
                     {
                       "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:instance/*"
                     }
                   ],
                   "Condition": {
                     "StringEquals": {
-                      "aws:RequestTag/purpose": "tool-compare"
+                      "aws:RequestTag/purpose": [
+                        "tool-compare",
+                        "restore-check"
+                      ]
                     },
                     "ForAllValues:StringLike": {
                       "aws:TagKeys": [
                         "purpose",
                         "compare-run-id",
+                        "env",
                         "aws:cloudformation:*"
                       ]
                     }
@@ -224,16 +242,17 @@
                     {
                       "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
                     },
-                    {
-                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:snapshot/*"
-                    },
+                    "arn:aws:ec2:ap-southeast-2::snapshot/*",
                     {
                       "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:instance/*"
                     }
                   ],
                   "Condition": {
                     "StringEquals": {
-                      "aws:ResourceTag/purpose": "tool-compare",
+                      "aws:ResourceTag/purpose": [
+                        "tool-compare",
+                        "restore-check"
+                      ],
                       "aws:RequestedRegion": "ap-southeast-2"
                     }
                   }
@@ -243,7 +262,9 @@
                   "Effect": "Allow",
                   "Action": [
                     "logs:CreateLogGroup",
-                    "logs:DeleteLogGroup"
+                    "logs:DeleteLogGroup",
+                    "logs:TagResource",
+                    "logs:ListTagsForResource"
                   ],
                   "Resource": {
                     "Fn::Sub": "arn:aws:logs:ap-southeast-2:${AWS::AccountId}:log-group:/sgcmp-*"
@@ -307,6 +328,7 @@
                     {
                       "Fn::Sub": "arn:aws:backup:ap-southeast-2:${AWS::AccountId}:recovery-point:*"
                     },
+                    "arn:aws:ec2:ap-southeast-2::snapshot/*",
                     {
                       "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
                     }

@@ -114,7 +114,7 @@ def test_the_exemptions_name_real_statements_only():
 
 def test_the_tag_and_prefix_in_the_policy_are_the_ones_the_harness_uses():
     text = json.dumps(POLICY)
-    assert f'"aws:RequestTag/{lc.PURPOSE_TAG[0]}": "{lc.PURPOSE_TAG[1]}"' in text and f"{lc.NAME_PREFIX}-" in text
+    assert lc.PURPOSE_TAG[1] in text and f"aws:RequestTag/{lc.PURPOSE_TAG[0]}" in text and f"{lc.NAME_PREFIX}-" in text
     assert f"aws:RequestTag/{lc.RUN_TAG_KEY}" in text
     assert all("ap-southeast-2" in json.dumps(s) for s in _allows() if "Condition" in s and "RequestedRegion" in json.dumps(s["Condition"]))
     assert "ec2:InstanceType" in text and '"t3.micro"' in text                    # 서버는 t3.micro만
@@ -224,3 +224,44 @@ def test_cloudformation_may_add_its_own_system_tags_when_it_creates_a_tagged_vol
     keys = next(v for k, v in stmt["Condition"].items() if k.startswith("ForAllValues:")).get("aws:TagKeys")
     assert "purpose" in keys and "compare-run-id" in keys and "aws:cloudformation:*" in keys
     assert next(k for k in stmt["Condition"] if k.startswith("ForAllValues:")) == "ForAllValues:StringLike"      # 와일드카드를 쓰려면 StringLike여야 한다
+
+
+# ---- 실제 AWS 둘째 실행이 드러낸 결함의 회귀 시험(2026-12-03(목) 실행 7955008b: CreateSnapshot UnauthorizedOperation) ----
+ACCOUNTLESS_EC2 = ("snapshot", "image")                              # 계정 번호가 ARN에 들어가지 않는 EC2 자원 유형
+ACCOUNTFUL_EC2 = ("volume", "instance", "subnet", "security-group", "network-interface")
+
+
+def _ec2_arns():
+    return [(s["Sid"], r) for s in _allows() for r in _resources(s) if r.startswith("arn:aws:ec2:")]
+
+
+def test_ec2_snapshot_and_image_arns_have_no_account_but_volume_and_instance_arns_do():
+    """EBS 스냅샷·AMI의 ARN은 `arn:aws:ec2:리전::snapshot/…`처럼 계정 칸이 **비어 있다**. 계정 번호를 넣으면 어떤 자원과도 일치하지 않아 항상 거부된다."""
+    bad = []
+    for sid, arn in _ec2_arns():
+        parts = arn.split(":", 5)                                      # arn : aws : ec2 : region : account : resource
+        rtype = parts[5].split("/", 1)[0]
+        if rtype in ACCOUNTLESS_EC2 and parts[4] != "":
+            bad.append((sid, arn, "계정 칸이 비어 있어야 한다"))
+        if rtype in ACCOUNTFUL_EC2 and parts[4] != "<ACCT>":
+            bad.append((sid, arn, "계정 칸이 <ACCT>여야 한다"))
+    assert bad == [], bad
+
+
+def test_the_policy_lets_our_own_restore_check_create_and_delete_its_tagged_volume():
+    """우리 복원 검사(`Boto3Cloud.start_restore_check`)는 `env=test`·`purpose=restore-check` 태그의 볼륨을 만들고 지운다. 정책이 그 태그를 허용하지 않으면
+    비교 시험의 「우리 쪽」 측정이 AccessDenied로 실패하고 볼륨이 남는다."""
+    create = [s for s in _allows() if "ec2:CreateVolume" in _actions(s) and "restore-check" in json.dumps(s.get("Condition", {}))]
+    assert create, "restore-check 태그의 CreateVolume을 허용하는 문장이 없다"
+    delete = next(s for s in _allows() if "ec2:DeleteVolume" in _actions(s))
+    assert "restore-check" in json.dumps(delete["Condition"])
+    tag = next(s for s in _allows() if "ec2:CreateTags" in _actions(s))
+    keys = next(v for k, v in tag["Condition"].items() if k.startswith("ForAllValues:"))["aws:TagKeys"]
+    assert "env" in keys                                                 # 복원 검사가 붙이는 env 태그
+
+
+def test_creating_a_volume_from_a_snapshot_is_allowed_on_the_snapshot_resource_too():
+    vol = next(s for s in _allows() if s["Sid"] == "CreateTaggedVolumesAndSnapshotsOnly")
+    assert "arn:aws:ec2:ap-southeast-2::snapshot/*" in _resources(vol)
+    backup = next(s for s in _allows() if s["Sid"] == "BackupAndRestoreJobsAndRecoveryPoints")
+    assert "arn:aws:ec2:ap-southeast-2::snapshot/*" in _resources(backup)       # EBS 복구 지점의 ARN은 스냅샷 ARN이다
