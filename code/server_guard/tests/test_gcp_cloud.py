@@ -232,6 +232,23 @@ def test_run_labels_go_on_snapshots_and_restore_disks():
     assert fake.disks[task]["labels"]["sg-run"] == "abcd1234"
 
 
+def test_names_are_announced_before_the_create_call():
+    fake = FakeGcp()
+    fake.disk("sg-ok", {"env": "test"})
+    order = []
+
+    def transport(method, url, body, token, timeout):
+        if method == "POST" and (url.endswith("/createSnapshot") or url.endswith("/disks")):
+            order.append(("call", body["name"]))
+        return fake(method, url, body, token, timeout)
+    cloud = GcpCloud(config_from_env(PROJ, ENV), transport=transport, token=lambda: "tok",
+                     before_create=lambda kind, name: order.append(("note", name)))
+    from server_guard.executor import ensure_snapshot
+    snap = ensure_snapshot(cloud, "sg-ok", "req-1")
+    task = cloud.start_restore_check(snap)
+    assert order == [("note", snap), ("call", snap), ("note", task), ("call", task)]
+
+
 def test_repr_does_not_reveal_project_or_account():
     cloud, _ = make()
     assert PROJ not in repr(cloud) and SA not in repr(cloud) and PROJ not in repr(cloud.cfg)

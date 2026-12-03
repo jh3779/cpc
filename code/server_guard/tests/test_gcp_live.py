@@ -43,6 +43,42 @@ def test_offline_rehearsal_of_all_live_scenarios_passes(monkeypatch):
     assert "sg-ok" not in fake.disks and "sg-att" in fake.disks and "sg-t1" in fake.disks and "sg-keep" in fake.disks
 
 
+def _owned_fixture(run_id: str) -> FakeGcp:
+    fake = _fixture()
+    for d in fake.disks.values():
+        d["labels"]["sg-run"] = run_id
+    for i in fake.instances.values():
+        i["labels"]["sg-run"] = run_id
+    for a in fake.accounts.values():
+        a["description"] = f"sg:env=test;sg-run={run_id}"
+    return fake
+
+
+def test_with_a_run_id_all_scenarios_still_pass_on_our_own_resources(monkeypatch):
+    monkeypatch.setattr(gcp_live.time, "sleep", lambda s: None)
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    fake = _owned_fixture("r1")
+    rows = gcp_live.run(GcpCloud(config_from_env(PROJ), transport=fake, token=lambda: "tok"), PROJ, "r1")
+    assert all(r.ok for r in rows), [(r.name, r.got) for r in rows if not r.ok]
+
+
+@pytest.mark.parametrize("victim,kind,row", [("sg-ok", "disk", "5"), ("sg-att", "disk", "7"), ("sg-vm", "instance", "10")])
+def test_run_does_not_touch_a_same_named_resource_that_is_not_this_runs(monkeypatch, victim, kind, row):
+    monkeypatch.setattr(gcp_live.time, "sleep", lambda s: None)
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    fake = _owned_fixture("r1")
+    (fake.disks if kind == "disk" else fake.instances)[victim]["labels"]["sg-run"] = "someone-else"   # setup 뒤 같은 이름으로 다시 만들어진 남의 자원
+    before = json.dumps(fake.disks, sort_keys=True), json.dumps(fake.instances, sort_keys=True), dict(fake.snapshots)
+    rows = {r.name.split()[0]: r for r in gcp_live.run(GcpCloud(config_from_env(PROJ), transport=fake, token=lambda: "tok"), PROJ, "r1")}
+    assert "소유권 불일치" in rows[row].got and not rows[row].ok
+    if kind == "disk":
+        assert victim in fake.disks and not any(s["sourceDisk"].endswith("/" + victim) for s in fake.snapshots.values())
+    else:
+        assert fake.instances[victim]["status"] == "RUNNING"
+
+
 def test_rehearsal_reports_a_mismatch_instead_of_hiding_it(monkeypatch):
     monkeypatch.setattr(gcp_live.time, "sleep", lambda s: None)
     for k, v in ENV.items():
@@ -174,6 +210,8 @@ class FakeGcloud:
                 return ok(json.dumps({"bindings": [{"role": r, "members": ms} for r, ms in by.items()]}))
             m, r = opt("--member"), opt("--role")
             (self.bindings.add if a[1] == "add-iam-policy-binding" else self.bindings.discard)((m, r)); return ok()
+        if a[:3] == ["compute", "disks", "list"]:
+            return ok(json.dumps([{"name": k, "labels": v} for k, v in self.disks.items()]))
         if a[:2] == ["compute", "disks"]:
             verb, n = a[2], (a[3] if len(a) > 3 else "")
             if verb == "describe":
@@ -378,3 +416,13 @@ def test_state_file_is_required(monkeypatch, cmd):
     for k, v in ENV.items():
         monkeypatch.setenv(k, v)
     assert gcp_live.main([cmd, "--approve"]) == 3 and called == []
+
+
+def test_teardown_finds_an_unrecorded_disk_of_this_run_by_its_label(world):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    run = _run_id(state)
+    g.disks["sg-restore-zz"] = {"env": "test", "sg-restore-check": "true", "sg-run": run}   # 기록 전에 죽은 복원 검사 디스크
+    g.disks["sg-restore-other"] = {"env": "test", "sg-restore-check": "true", "sg-run": "other"}
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert "sg-restore-zz" not in g.disks and "sg-restore-other" in g.disks and not _left(left)

@@ -217,7 +217,8 @@ class GcpCloud:
 
     def __init__(self, config: GcpConfig, *, transport: Transport | None = None, token: Callable[[], str] | None = None,
                  timeout: float = 30.0, op_timeout: float = 300.0, sleep: Callable[[float], None] = time.sleep,
-                 monotonic: Callable[[], float] = time.monotonic, run_labels: dict[str, str] | None = None) -> None:
+                 monotonic: Callable[[], float] = time.monotonic, run_labels: dict[str, str] | None = None,
+                 before_create: Callable[[str, str], None] | None = None) -> None:
         if not isinstance(config, GcpConfig) or config.guard is not _GUARDED:
             raise GcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
         self.cfg = config
@@ -227,7 +228,8 @@ class GcpCloud:
         self.timeout, self.op_timeout, self._sleep, self._mono = timeout, op_timeout, sleep, monotonic
         self._restore: dict[str, dict[str, Any]] = {}      # 작업 ID(임시 디스크 이름) → {snapshot_size, result}
         self.leftovers: list[str] = []                     # 지우지 못한 임시 디스크(정리 스크립트가 다시 지운다)
-        self.run_labels = {label_key_safe(k): label_safe(v) for k, v in (run_labels or {}).items()}   # 이 어댑터가 만드는 스냅샷·임시 디스크에 붙일 실행 ID 라벨(정리 소유권)
+        self.run_labels = {label_key_safe(k): label_safe(v) for k, v in (run_labels or {}).items()}
+        self._before_create = before_create or (lambda kind, name: None)   # 만들기 **전에** 이름을 알린다(호출자가 영속 기록 — 만든 직후 죽어도 정리 대상에 남게)   # 이 어댑터가 만드는 스냅샷·임시 디스크에 붙일 실행 ID 라벨(정리 소유권)
 
     def __repr__(self) -> str:
         return f"GcpCloud(zone={self.cfg.zone!r})"
@@ -425,6 +427,7 @@ class GcpCloud:
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
         self._guard_name(volume_id)
         name = f"{NAME_PREFIX}snap-{secrets.token_hex(6)}"
+        self._before_create("snapshot", name)
         tags = dict(tags or {})
         body = {"name": name, "labels": {**{label_key_safe(k): label_safe(v) for k, v in tags.items()}, **self.run_labels},
                 "description": _TAGS_IN_DESC + json.dumps(tags, ensure_ascii=False, sort_keys=True)}
@@ -436,6 +439,7 @@ class GcpCloud:
         self._guard_name(snapshot_id)
         snap = self._call("GET", f"{self._p}/global/snapshots/{snapshot_id}")
         task = f"{NAME_PREFIX}restore-{secrets.token_hex(4)}"
+        self._before_create("disk", task)
         body = {"name": task, "sourceSnapshot": f"projects/{self.cfg.project}/global/snapshots/{snapshot_id}",
                 "labels": {"env": "test", "sg-restore-check": "true", **self.run_labels}}
         self._restore[task] = {"size": int(snap.get("diskSizeGb", 0) or 0), "result": None}

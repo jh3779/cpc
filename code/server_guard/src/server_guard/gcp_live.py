@@ -263,6 +263,10 @@ def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> di
         if not _owned(d.get("labels"), run):
             skipped.append(f"snapshot:{n}"); continue
         _gcloud(["compute", "snapshots", "delete", n], project, what=f"스냅샷 {n} 삭제")
+    found = [str(d.get("name")) for d in _lookup(["compute", "disks", "list", f"--zones={DEFAULT_ZONE}"], project, "디스크 목록") or []
+             if _owned(d.get("labels"), run) and str(d.get("name")) not in st["disks"] + st["restore_disks"]]
+    if found:                                                       # 기록 전에 멈춘 실행의 디스크(실행 ID 라벨로 찾는다)
+        _note(state_path, st, "restore_disks", *found)
     for n in st["disks"] + st["restore_disks"]:
         d = _lookup(["compute", "disks", "describe", n, zone], project, f"디스크 {n}")
         if d is None:
@@ -349,7 +353,9 @@ def _backup(cloud: GcpCloud, rid: str, now: Callable[[], datetime], wait: float 
         time.sleep(5)
 
 
-def run(cloud: GcpCloud, project: str) -> list[Row]:
+def run(cloud: GcpCloud, project: str, run_id: str | None = None) -> list[Row]:
+    """`run_id`를 주면 바꾸는 시나리오마다 **직전에** 대상의 실행 ID 라벨을 다시 확인한다 — setup 뒤 같은 이름으로 다시 만들어진 남의 자원은
+    건드리지 않는다(#199 리뷰 3차). 확인에 실패한 시나리오는 그 행의 결과(소유권 불일치)로 남고 다음으로 간다."""
     rows: list[Row] = []
     now = lambda: datetime.now(timezone.utc)                       # noqa: E731
 
@@ -383,8 +389,16 @@ def run(cloud: GcpCloud, project: str) -> list[Row]:
         d = evaluate_delete(ledger=Ledger(), **{k: v for k, v in kw.items()})
         return f"{d.verdict.value}:{d.code}"
 
+    def mine(rid: str, kind: str) -> None:
+        if run_id is None:
+            return
+        if cloud.get(rid, kind).tags.get(RUN_LABEL) != run_id:
+            raise LiveError(f"소유권 불일치: {rid}")
+
     def success_path() -> str:
+        mine("sg-ok", "volume")
         v = _backup(cloud, "sg-ok", now)
+        mine("sg-ok", "volume")
         r = execute_delete(ledger=Ledger(), intents=IntentLog(), **_gate_kw(cloud, v, "sg-ok", now(), timedelta(hours=24)))
         try:
             cloud.get("sg-ok", "volume")
@@ -395,12 +409,15 @@ def run(cloud: GcpCloud, project: str) -> list[Row]:
         return f"{r.status}:{gone}:{kept}"
 
     def stale() -> str:
+        mine("sg-stale", "volume")
         v = _backup(cloud, "sg-stale", now)
         time.sleep(2)
         return decide("sg-stale", v, max_age=timedelta(seconds=1))
 
     def attached() -> str:
+        mine("sg-att", "volume")
         v = _backup(cloud, "sg-att", now)
+        mine("sg-att", "volume")
         ledger = Ledger()
         r = execute_delete(ledger=ledger, intents=IntentLog(), **_gate_kw(cloud, v, "sg-att", now(), timedelta(hours=24)))
         cloud.get("sg-att", "volume")
@@ -408,12 +425,14 @@ def run(cloud: GcpCloud, project: str) -> list[Row]:
 
     def sa_unused_second_layer() -> str:
         rid = _sa(SA_UNUSED, project)
+        mine(rid, "role")
         v = BackupVerifier(cloud, now)
         r = execute_delete(ledger=Ledger(), intents=IntentLog(), profile=GCP, **_gate_kw(cloud, v, rid, now(), timedelta(hours=24)))
         cloud.get(rid, "role")
         return f"{r.status}:{r.decision.code if r.decision else ''}"
 
     def stop_path() -> str:
+        mine(VM, "instance")
         t0 = now()
         pre = stop_denial(cloud, resource_id=VM, approver="owner", approvers=frozenset({"owner"}), req_resource_id=VM, req_action="stop",
                           issued_at=t0 - timedelta(minutes=1), expires_at=t0 + timedelta(hours=1), now=t0)
@@ -424,6 +443,7 @@ def run(cloud: GcpCloud, project: str) -> list[Row]:
         return f"{pre}:{a}:{s1}:{s2}"
 
     def direct_sa_delete() -> str:
+        mine(_sa(SA_UNUSED, project), "role")
         try:
             cloud.delete(_sa(SA_UNUSED, project), "role")            # 게이트를 거치지 않은 직접 호출 — 2겹째(IAM)가 막아야 한다(대상은 시험 자원)
         except AccessDenied:
@@ -481,9 +501,11 @@ def main(argv: list[str] | None = None) -> int:
             _say("읽기 확인: " + json.dumps(counts, ensure_ascii=False) + f" · 켜진 서비스 {len(cloud.enabled_services())}개")
             return 0
         st = _state_load(a.state, project)                         # run 전에 상태 파일이 이 프로젝트의 것인지 확인
-        cloud = GcpCloud(config_from_env(project), run_labels={RUN_LABEL: st["run"]})   # 만드는 스냅샷·임시 디스크에 실행 ID 라벨
+        def note_created(kind: str, name: str) -> None:                # 만들기 전에 상태 파일에 적는다(#199 리뷰 3차)
+            _note(a.state, st, "snapshots" if kind == "snapshot" else "restore_disks", name)
+        cloud = GcpCloud(config_from_env(project), run_labels={RUN_LABEL: st["run"]}, before_create=note_created)   # 만드는 스냅샷·임시 디스크에 실행 ID 라벨
         try:
-            rows = run(cloud, project)
+            rows = run(cloud, project, st["run"])
         finally:
             record_run_snapshots(cloud, a.state, project)           # 중간에 멈춰도 만든 스냅샷·임시 디스크를 정리 기록에 남긴다
         if a.out:
