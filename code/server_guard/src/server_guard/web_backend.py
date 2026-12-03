@@ -344,11 +344,13 @@ class DeployBackend:
                                  policy_version=POLICY_VERSION, approvers=frozenset({approver}),
                                  policy=ProvisionPolicy(supported_kinds=self.supported_kinds), intents=self._intents_factory(), clock=self._now)
         except BaseException:
+            unconfirmed = self._unconfirmed(plan_id)        # 잠금 밖에서 먼저 읽고, 아래에서 「실행함」과 **같은 잠금 안에서** 함께 바꾼다(#227 리뷰)
             with self._lock:
                 state["approval"] = "executed"          # 실패해도 같은 승인으로 다시 실행하지 않는다(이미 만든 자원이 있을 수 있다)
                 state["phase"] = "executed"
                 state["executed_at"] = self._now()
-            self._mark_unconfirmed(plan_id, state)
+                if unconfirmed:
+                    state["unknown"] = sorted({str(x) for x in (state.get("unknown") or [])} | {UNCONFIRMED_MARK})
             if self._persist():
                 self._arm_auto_teardown(plan_id)        # 일부만 만들었을 수 있다 — 자동 정리도 건다
             else:
@@ -357,13 +359,15 @@ class DeployBackend:
                 self._ledger_quiet("finish", plan_id, outcome="error")
             raise
         server = next((sp for sp in dep.plan.specs if sp.kind == "instance"), None)
+        unconfirmed = self._unconfirmed(plan_id)
         with self._lock:
             state["approval"] = "executed"
             state["phase"] = "executed"
             state["created"] = list(res.created)
             state["executed_at"] = self._now()
             state["app"] = server.params.get("app") if server is not None else None
-        self._mark_unconfirmed(plan_id, state)
+            if unconfirmed:
+                state["unknown"] = sorted({str(x) for x in (state.get("unknown") or [])} | {UNCONFIRMED_MARK})
         if not self._persist():                         # 기록 없이 성공이라고 답하지 않는다 — 방금 만든 것을 바로 지우기 시작한다
             self._store_failed_after_run(plan_id)
             if self.run_ledger is not None:
@@ -410,18 +414,15 @@ class DeployBackend:
             self.audit.append("held", resource_id="", code="deploy_state_write_failed", details={"error": type(exc).__name__})
             return False
 
-    def _mark_unconfirmed(self, plan_id: str, state: dict[str, Any]) -> None:
-        """실행이 끝났는데 이 계획의 생성 의도가 아직 확정 전이면(응답을 잃음 등) 「확정 못 한 자원」으로 표시한다 — 정리가 지우기 전에 다시 대조해
-        찾은 것을 지우고 의도 기록을 확정할 때까지 「완료」로 닫지 않는다(서버를 다시 켜지 않은 경우도, #227 리뷰). 대조할 수단이 없는 모드는 하지 않는다."""
+    def _unconfirmed(self, plan_id: str) -> bool:
+        """이 계획의 생성 의도가 아직 확정 전인가(응답을 잃음 등). 그렇다면 정리가 지우기 전에 다시 대조해 찾은 것을 지우고 의도 기록을 확정할 때까지
+        「완료」로 닫지 않는다(서버를 다시 켜지 않은 경우도, #227 리뷰). 대조할 수단이 없는 모드는 늘 거짓. 의도 기록을 못 읽으면 참(닫지 않는 쪽)."""
         if self._recheck_unknown is None:
-            return
+            return False
         try:
-            pending = plan_id in self._intents_factory().unresolved()
-        except Exception:                                    # 의도 기록을 못 읽으면 모르는 것으로 본다(닫지 않는 쪽)
-            pending = True
-        if pending:
-            with self._lock:
-                state["unknown"] = sorted(set(state.get("unknown") or []) | {"생성 결과 확인 전"})
+            return plan_id in self._intents_factory().unresolved()
+        except Exception:
+            return True
 
     def _forget_start(self, plan_id: str, state: dict[str, Any]) -> None:
         """클라우드를 부르기 전에 멈췄다(세션 실패·승인 만료·기록 실패) — 시작 기록을 거두고 승인 전 상태로 돌린다."""
@@ -450,7 +451,7 @@ class DeployBackend:
                                                                "auto": True}})
             st["created"] = sorted(set(st.get("created", [])) | set(created))
             st["kinds"] = sorted(set(st.get("kinds", [])) | set(kinds))
-            st["unknown"] = list(unknown)                # 확정 못 한 자원 — 정리 뒤에도 다시 대조해 확정될 때까지 「완료」로 닫지 않는다(#221 리뷰)
+            st["unknown"] = [str(x) for x in unknown]    # 확정 못 한 자원 — 정리 뒤에도 다시 대조해 확정될 때까지 「완료」로 닫지 않는다(#221 리뷰)
         self._persist()
 
     def pending_teardowns(self) -> list[str]:
@@ -528,7 +529,10 @@ class DeployBackend:
                             cloud.delete(group.id, "log_group")
                 pre_errors: list[str] = []
                 ids = list(created)                          # 이번 정리가 지울 자원 ID(재확인에서 찾은 것을 더한다)
+                unconfirmed_now = self._unconfirmed(plan_id)   # 정리를 시작할 때 의도 기록을 직접 다시 본다 — 승인과 겹쳐 표시가 늦어도 건너뛰지 않게(#227 리뷰)
                 with self._lock:
+                    if unconfirmed_now:
+                        state["unknown"] = sorted({str(x) for x in (state.get("unknown") or [])} | {UNCONFIRMED_MARK})
                     unknown = list(state.get("unknown") or [])
                 if unknown and self._recheck_unknown is not None:   # 복구에서 확정 못 한 자원: **지우기 전에** 다시 대조해 찾은 것은 이번에 함께 지운다(#221 리뷰)
                     try:
@@ -1325,6 +1329,7 @@ DEPLOY_INTENTS_FILE = "web_deploy_intents.json"
 START_KINDS = ("instance", "security_group", "role", "instance_profile")
 START_DESIGN_KINDS = ("instance",)                                   # 설계서에 적을 수 있는 종류(접속용 3종은 코드가 덧붙인다)
 START_SESSION_MARGIN = timedelta(minutes=5)
+UNCONFIRMED_MARK = "생성 결과 확인 전"           # 의도 기록이 확정 전인 배포에 붙이는 「확정 못 한 자원」 표시
 AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(약 1시간)이 살아 있는 동안, D-089의 「1시간 안 정리」보다 먼저
 DEPLOY_STATE_FILE = "web_deploy_state.json"
 APP_SETUP_GRACE = timedelta(minutes=10)        # 앱 설치에 넉넉히 주는 시간 — 지나도 꺼져 있으면 「준비 중」이 아니라 실패로 본다
