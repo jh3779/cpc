@@ -42,7 +42,7 @@ _갱신: 2026-12-04(금) 07:46 KST — **체크포인트 #39**(#38 이후: 운�
 - **실제 자원 상태**: AWS 개인 계정 v04 적용분(`sg-cleanup-test`·`sg-deny-untagged-sg-rds`·`sg-tester` 인라인) — **소유자의 `v04-personal.sh teardown` 미실행**(스크립트 `…/8690631e-…/scratchpad/v04-personal.sh`). 비교 시험 자원 0건(12-03 15:47). GCP 0개. 이 세션은 AWS·GCP를 부르지 않았다.
 - **실행 조건(D-084 ⑤′)**: 정리 세션은 저장소 밖 승인 팀 계정 번호 파일과 설정 계정이 같아야 연다.
 - **병합 규칙**: 리뷰 대상 커밋 = 머리 · 「머지 전 필수 보완: 없음」 · CLEAN·초안 아님 · `bash scripts/check_pr_sha.sh <번호> --merge-ready` · 병합 바로 앞 `git fetch` 뒤 `git merge-base --is-ancestor origin/main <머리 40자>`(DEC-020) · `gh pr merge --squash --match-head-commit <40자>`. 푸시는 그 브랜치의 작업 트리에서 `SG_PYTHON=<메인 체크아웃>/code/server_guard/.venv/bin/python`. 본문 「로컬 검증」 줄 시각은 `date`·커밋 시각으로(어림 금지).
-- **소유자 권한 지시(12-04)**: 푸시·PR 본문 수정·새 PR 생성은 묻지 않고 진행, 댓글·리뷰 게시·이슈 생성은 여전히 사전 승인. 병합은 병합 대상으로 지정된 PR만(이번 구간: #217·#219·#220·#222·#224·#225·#228).
+- **권한(정본: [DEC-001](DECISIONS.md) 2026-12-04 보탬 · `PROJECT_CONTEXT.md` Agent Permissions)**: 푸시·새 PR 생성·본문 수정은 묻지 않고(안전 절차 유지), 이 세션이 만든 PR·병합 대상으로 지정된 PR은 병합 조건을 채우면 병합, 댓글·리뷰 게시·이슈 생성은 사전 승인. 이번 구간에 병합한 PR: #217·#219·#220·#222·#224·#225·#228.
 
 ## Open Issues
 - **열린 이슈 14건**: #184 · #170 · #121 · #117 · #116 · #114 · #109 · #104 · #79 · #73 · #68 · #65 · #59 · #54.
