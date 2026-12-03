@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DragEvent, FormEvent } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
-import { analyzeFolder, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
+import { analyzeFolder, analyzeUploadedFiles, AnalyzeError, toAnalyzeResult } from '../../api/analyze'
 import type { AnalyzeResult } from '../../api/analyze'
+import type { AnalyzeResponse } from '../../lib/serverGuardApi'
 import { readDroppedFolder } from '../../lib/readDroppedFolder'
 import HistoryPanel from '../../components/HistoryPanel/HistoryPanel'
 import './ProjectStartPage.css'
@@ -63,18 +64,23 @@ function ProgressTabs({
   )
 }
 
+// 분석 요청 하나. 새 요청·지우기·직접 설명·화면 떠남이 생기면 isCurrent()가 false가 되고 진행 중 요청은 취소된다.
+type AnalysisRequest = { signal: AbortSignal; isCurrent: () => boolean }
+
 function SourceSelection({
   analyzeResult,
   onSelectManual,
   onAnalyzed,
   onClearAnalysis,
   onContinue,
+  beginRequest,
 }: {
   analyzeResult: AnalyzeResult | null
   onSelectManual: () => void
   onAnalyzed: (result: AnalyzeResult) => void
   onClearAnalysis: () => void
   onContinue: () => void
+  beginRequest: () => AnalysisRequest
 }) {
   const [folderPath, setFolderPath] = useState('')
   const [isAnalyzing, setIsAnalyzing] = useState(false)
@@ -84,15 +90,16 @@ function SourceSelection({
   async function handleAnalyze(event: FormEvent) {
     event.preventDefault()
     if (!folderPath.trim() || isAnalyzing) return
+    const req = beginRequest()
     setIsAnalyzing(true)
     setAnalyzeError(null)
     try {
-      const result = await analyzeFolder(folderPath.trim())
-      onAnalyzed(result)
+      const result = await analyzeFolder(folderPath.trim(), req.signal)
+      if (req.isCurrent()) onAnalyzed(result)
     } catch (error) {
-      setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+      if (req.isCurrent()) setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
-      setIsAnalyzing(false)
+      setIsAnalyzing(false) // 취소된 요청도 끝나면 분석 중 표시를 푼다 — 결과는 위에서 이미 걸렀다
     }
   }
 
@@ -101,17 +108,25 @@ function SourceSelection({
     event.preventDefault()
     setIsDragOver(false)
     if (isAnalyzing) return
-    const dropped = await readDroppedFolder(event.dataTransfer)
-    if (dropped.length === 0) return
+    // 요청 번호를 폴더를 읽기 **전에** 받는다 — 큰 폴더를 읽는 동안 직접 설명·지우기·화면 이동이 오면 그 읽기도 취소된 요청이다(#218 리뷰).
+    // (readDroppedFolder는 첫 줄에서 dataTransfer를 동기적으로 읽으므로 이벤트가 끝나기 전에 부른다.)
+    const req = beginRequest()
     setIsAnalyzing(true)
     setAnalyzeError(null)
     try {
-      const result = await analyzeUploadedFiles(dropped)
-      onAnalyzed(result)
+      const dropped = await readDroppedFolder(event.dataTransfer)
+      if (!req.isCurrent()) return
+      if (dropped.length === 0) {
+        onClearAnalysis()
+        setAnalyzeError('놓은 폴더에서 분석할 파일을 찾지 못했어요.')
+        return
+      }
+      const result = await analyzeUploadedFiles(dropped, req.signal)
+      if (req.isCurrent()) onAnalyzed(result)
     } catch (error) {
-      setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+      if (req.isCurrent()) setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
-      setIsAnalyzing(false)
+      setIsAnalyzing(false) // 취소된 요청도 끝나면 분석 중 표시를 푼다 — 결과는 위에서 이미 걸렀다
     }
   }
 
@@ -288,14 +303,35 @@ function GoalConfirmation({
 
 export default function ProjectStartPage({
   onNavigate,
-  onProjectChange,
+  onAnalysisChange,
+  current,
 }: {
   onNavigate?: (step: StepKey) => void
-  onProjectChange?: () => void // 새 분석·지우기·직접 설명 선택 — 앞서 준비한 설계 계획을 버리게 알린다
+  onAnalysisChange?: (raw: AnalyzeResponse | undefined) => void
+  current?: AnalyzeResponse // App이 들고 있는 지금 작업의 분석 — 다시 들어오면 그대로 보여 준다(화면과 승인 대상이 어긋나지 않게, #216 리뷰)
 }) {
   const [activeTab, setActiveTab] = useState<Tab>('source')
-  const [sourceType, setSourceType] = useState<SourceType>(null)
-  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(null)
+  const [sourceType, setSourceType] = useState<SourceType>(() => (current ? 'folder' : null))
+  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(() => (current ? toAnalyzeResult(current) : null))
+
+  // 진행 중인 분석 요청은 하나뿐이다. 새로 시작·지우기·직접 설명·화면 떠남이면 앞 요청을 취소하고 그 응답은 버린다 —
+  // 취소한 프로젝트가 늦게 도착해 다시 승인 대상이 되지 않게(#216 리뷰). 새 분석을 시작하면 앞 계획도 바로 내려놓는다.
+  const requestSeq = useRef(0)
+  const inflight = useRef<AbortController | null>(null)
+  function cancelRequest() {
+    requestSeq.current += 1
+    inflight.current?.abort()
+    inflight.current = null
+  }
+  function beginRequest(): AnalysisRequest {
+    cancelRequest()
+    const n = requestSeq.current
+    const controller = new AbortController()
+    inflight.current = controller
+    onAnalysisChange?.(undefined)
+    return { signal: controller.signal, isCurrent: () => requestSeq.current === n }
+  }
+  useEffect(() => cancelRequest, [])
 
   return (
     <AppLayout activeStep="start" onSelectStep={onNavigate}>
@@ -307,20 +343,23 @@ export default function ProjectStartPage({
       {activeTab === 'source' ? (
         <SourceSelection
           analyzeResult={analyzeResult}
+          beginRequest={beginRequest}
           onSelectManual={() => {
-            onProjectChange?.()
+            cancelRequest()
+            onAnalysisChange?.(undefined)
             setSourceType('manual')
             setActiveTab('goal')
           }}
           onAnalyzed={(result) => {
             setSourceType('folder')
             setAnalyzeResult(result)
-            onProjectChange?.()
+            onAnalysisChange?.(result.raw)
           }}
           onClearAnalysis={() => {
+            cancelRequest()
             setSourceType(null)
             setAnalyzeResult(null)
-            onProjectChange?.()
+            onAnalysisChange?.(undefined)
           }}
           onContinue={() => setActiveTab('goal')}
         />

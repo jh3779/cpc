@@ -17,9 +17,11 @@ const PURPOSE = '외부 프로젝트 적용 시험'
 // 승인 대상은 여전히 이어받은 계획이고, 지문이 다르면 승인을 막는다(mapApiToApprovalRequest의 digestMismatch).
 export default function DeployPageContainer({
   design,
+  preparing = false,
   onNavigate,
 }: {
   design?: DesignResult
+  preparing?: boolean // 새 계획을 준비하는 중(분석·설계 준비 응답 대기) — 그동안은 어떤 계획도 승인하지 않는다
   onNavigate?: (step: StepKey) => void
 }) {
   const inherited = design ? { planId: design.planId, digest: design.digest } : undefined
@@ -64,7 +66,12 @@ export default function DeployPageContainer({
         </button>
         {status === 'error' && <span className="ps-deploy-server-error">{errorMessage}</span>}
       </div>
-      <DeployPage overviewData={overviewData} approvalData={approvalData} onNavigate={onNavigate} />
+      <DeployPage
+        overviewData={overviewData}
+        approvalData={approvalData}
+        onNavigate={onNavigate}
+        approveBlockedReason={preparing ? '새 계획을 준비하고 있어요 — 준비가 끝나면 이 화면이 새 계획으로 바뀌어요.' : null}
+      />
     </>
   )
 }
