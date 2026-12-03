@@ -37,7 +37,7 @@ function overviewCopy(backend: BackendModeState): { title: string; pill: string;
       title: '실제 AWS에 만들 수 있어요 — 역할 연결과 승인 뒤에만',
       pill: '승인은 요청서에서',
       reason: '역할 연결 → 요청서·예상 요금 확인 → 승인. 승인하면 서버를 띄운 터미널이 MFA 코드를 물어요.',
-      footnote: '승인하면 실제 AWS에 자원을 만들어요(요금이 생겨요). 만든 뒤 1시간 안에 「이번 배포가 만든 자원 지우기」로 정리해 주세요.',
+      footnote: '승인하면 실제 AWS에 자원을 만들어요(요금이 생겨요). 만든 뒤 50분이 되면 서버가 스스로 지우고, 만든 서버(EC2)도 50분에 스스로 꺼지고 종료돼요.',
     }
   }
   if (backend.mode === 'engine') {

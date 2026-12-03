@@ -95,12 +95,22 @@ export default function Teardown({ planId }: { planId: string }) {
         {state.auto && state.status !== 'not_started' ? ' · 정리 기한이 되어 서버가 지웠어요' : ''}
       </p>
       {state.left.length > 0 && <p className="ps-teardown-note">남은 자원: {state.left.join(', ')}</p>}
+      {state.next_retry_at && state.status !== 'done' && (
+        <p className="ps-teardown-note">
+          서버가 {new Date(state.next_retry_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}에 다시 지워요(지금까지{' '}
+          {state.attempts ?? 0}번 시도).
+        </p>
+      )}
       {(state.status === 'not_started' || state.status === 'failed') && (
         <button type="button" className="ps-teardown-button" disabled={busy} onClick={onTeardown}>
           {busy ? '시작하는 중…' : '이번 배포가 만든 자원 지우기'}
         </button>
       )}
-      {realAws && <p className="ps-teardown-note">배포 때 만든 AWS 세션이 끝났다면 서버를 띄운 터미널에서 MFA 코드를 다시 물어요.</p>}
+      {realAws && (
+        <p className="ps-teardown-note">
+          배포 때 만든 AWS 세션이 끝났다면 서버를 띄운 터미널에서 MFA 코드를 다시 물어요. 만든 서버(EC2)는 켜진 뒤 50분에 스스로 꺼지고 종료돼요.
+        </p>
+      )}
       {error && <p className="ps-teardown-error">{error}</p>}
     </div>
   )
