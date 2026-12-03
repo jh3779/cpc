@@ -9,7 +9,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutError
+from botocore.exceptions import ClientError, ConnectTimeoutError, NoCredentialsError, ReadTimeoutError
 from moto import mock_aws
 
 from server_guard import boto3_logs
@@ -17,7 +17,7 @@ from server_guard.audit import AuditLog
 from server_guard.executor import RETENTION_ACTION, RETENTION_DAYS, IntentLog, RetentionCode, execute_set_retention
 from server_guard.gate import Approval
 from server_guard.model import FIRST_EVENT_TIME_UNKNOWN, TOO_MANY_STREAMS, OldestLogEvent
-from server_guard.port import AccessDenied, CloudUnavailable, NotFound
+from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotFound
 from test_contract_l0_vs_l1 import MotoBackend
 
 GROUP = "/aws/lambda/guard-test-fn"
@@ -139,6 +139,28 @@ def test_write_errors_are_translated_by_the_port_wrapper(cloud, monkeypatch, cod
         cloud.set_log_retention(GROUP, RETENTION_DAYS)
 
 
+
+@pytest.mark.parametrize("error", [client_error("SomeUnmappedServiceException"), NoCredentialsError()], ids=["client_error", "botocore_error"])
+def test_an_unmapped_write_error_is_reported_as_an_unknown_result(cloud, monkeypatch, error):
+    """변환표에 없는 SDK 오류도 날것으로 새지 않는다 — 되돌릴 수 없는 쓰기라 「반영됐는지 모름」(CloudTimeout)으로 바꿔 실행기가 다시 읽어 확정하게 한다."""
+    monkeypatch.setattr(cloud.logs, "put_retention_policy", raises(error))
+    with pytest.raises(CloudTimeout):
+        cloud.set_log_retention(GROUP, RETENTION_DAYS)
+
+
+
+def test_a_non_sdk_error_in_the_write_is_not_turned_into_an_unknown_result(cloud, monkeypatch):
+    """SDK 오류가 아닌 예외(코드 결함 등)는 「결과 모름」으로 삼키지 않고 그대로 낸다."""
+    monkeypatch.setattr(cloud.logs, "put_retention_policy", raises(ValueError("bug")))
+    with pytest.raises(ValueError):
+        cloud.set_log_retention(GROUP, RETENTION_DAYS)
+
+def test_an_unmapped_read_error_elsewhere_is_still_raised_as_is(cloud, monkeypatch):
+    """결과 불명 변환은 보존 기간 쓰기에만 한다 — 다른 포트 메서드는 지금처럼 변환표에 없는 오류를 그대로 낸다."""
+    monkeypatch.setattr(cloud.logs, "get_paginator", raises(client_error("SomeUnmappedServiceException")))
+    with pytest.raises(ClientError):
+        cloud.get(GROUP)
+
 # ---- 실행기 + 어댑터(moto) ----
 def execute(cloud):
     now = datetime.now(timezone.utc)
@@ -168,6 +190,18 @@ def test_end_to_end_a_denied_stream_read_never_writes(cloud, monkeypatch):
     res = execute(cloud)
     assert (res.status, res.decision.code) == ("DENIED", RetentionCode.GUARD_DENIED) and put == []
 
+
+
+def test_end_to_end_an_unmapped_write_error_ends_unknown_with_an_audit_record(cloud, monkeypatch):
+    stream(cloud, "a", DAY_MS)
+    monkeypatch.setattr(cloud.logs, "put_retention_policy", raises(client_error("SomeUnmappedServiceException")))
+    now = datetime.now(timezone.utc)
+    approval = Approval("req-ret-1", GROUP, RETENTION_ACTION, "owner", now, now + timedelta(hours=1), "v1")
+    audit = AuditLog(lambda: now)
+    res = execute_set_retention(cloud, approval=approval, resource_id=GROUP, approvers=frozenset({"owner"}), now=now,
+                                policy_version="v1", scope_prefixes=("/aws/lambda/guard-test-",), intents=IntentLog(), audit=audit)
+    assert (res.status, res.decision.code) == ("UNKNOWN", RetentionCode.UNKNOWN)
+    assert [e["event"] for e in audit.entries] == ["intent", "unknown"]
 
 def live_function(cloud, name):
     """moto에 같은 이름의 Lambda 함수를 만든다(호출은 하지 않는다)."""

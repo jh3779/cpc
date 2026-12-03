@@ -56,7 +56,8 @@ class _LogsMixin:
             raise _read_error(exc) from exc
 
     def set_log_retention(self, group: str, days: int) -> None:
-        """`logs:PutRetentionPolicy`. 실패는 포트 공통 변환(`boto3_cloud._translate`)이 바꾼다 — 응답 유실은 CloudTimeout이라 실행기가 다시 읽어 확정한다."""
+        """`logs:PutRetentionPolicy`. 실패는 포트 공통 변환(`boto3_cloud._translate`)이 바꾼다 — 응답 유실과 변환표에 없는 SDK 오류는 CloudTimeout이라
+        실행기가 다시 읽어 확정한다(`boto3_cloud._UNKNOWN_ON_UNMAPPED`)."""
         self.logs.put_retention_policy(logGroupName=group, retentionInDays=days)
 
     def _log_groups(self, name: str | None = None) -> list[LogGroup]:

@@ -659,6 +659,13 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     return ExecResult("EXECUTED", decision, audit)
 
 
+def _records_success(entry: Mapping[str, Any]) -> bool:
+    """이 감사 기록이 실행 성공을 이미 적었는가. 복구 기록(`resumed`)은 성공 코드일 때만 — 결과 불명(`UNKNOWN`)을 성공으로 읽으면
+    다음 재시작의 성공을 적지 않고 의도를 닫아 최종 결과가 감사 기록에서 사라진다(#220 자동 리뷰)."""
+    event = entry.get("event")
+    return event in ("executed", "retention_set") or (event == "resumed" and entry.get("code") == "RECOVERED_EXECUTED")
+
+
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
     """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면
     **선점을 닫는다**(그 승인은 끝 — 삭제가 진행 중이었는지 알 수 없으므로 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①).
@@ -671,7 +678,7 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
         confirm = _resume_retention if e["action"] == RETENTION_ACTION else _resume_delete   # 보존 기간 의도는 「사라졌는가」가 아니라 「값이 목표인가」로 본다
         result = confirm(cloud, e["resource_id"])
         already = audit is not None and result == "RECOVERED_EXECUTED" and any(
-            x.get("request_id") == rid and x.get("event") in ("executed", "retention_set", "resumed") for x in getattr(audit, "entries", []))
+            x.get("request_id") == rid and _records_success(x) for x in getattr(audit, "entries", []))
         if audit is not None and not already:                     # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다
             audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
         if result == "RECOVERED_EXECUTED":

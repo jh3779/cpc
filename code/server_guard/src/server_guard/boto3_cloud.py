@@ -334,13 +334,20 @@ def _translate(exc: Exception) -> Exception | None:
     return None
 
 
-def _wrap(fn):
+# 쓴 뒤 다시 읽어 확정하는 되돌릴 수 없는 쓰기. 변환표에 없는 SDK 오류도 「반영됐는지 모름」(CloudTimeout)으로 바꿔 실행기가 재확인과
+# 결과 불명 감사를 거치게 한다 — 날것의 예외로 새면 의도 기록만 남고 결과 기록이 빠진다(#220 자동 리뷰). 다른 메서드는 그대로 낸다.
+_UNKNOWN_ON_UNMAPPED = frozenset({"set_log_retention"})
+
+
+def _wrap(fn, *, unmapped_is_unknown: bool = False):
     @functools.wraps(fn)
     def inner(self, *a, **kw):
         try:
             return fn(self, *a, **kw)
         except Exception as exc:
             mapped = _translate(exc)
+            if mapped is None and unmapped_is_unknown and isinstance(exc, (ClientError, BotoCoreError)):
+                mapped = CloudTimeout(f"unmapped:{type(exc).__name__}")
             if mapped is None:
                 raise
             raise mapped from exc
@@ -349,4 +356,4 @@ def _wrap(fn):
 
 for _name in METHODS:
     if hasattr(Boto3Cloud, _name):
-        setattr(Boto3Cloud, _name, _wrap(getattr(Boto3Cloud, _name)))
+        setattr(Boto3Cloud, _name, _wrap(getattr(Boto3Cloud, _name), unmapped_is_unknown=_name in _UNKNOWN_ON_UNMAPPED))

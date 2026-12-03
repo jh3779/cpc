@@ -486,6 +486,20 @@ def test_restart_leaves_the_intent_pending_when_the_state_cannot_be_read(tmp_pat
     assert [e["phase"] for e in DurableIntentLog(path).to_list()] == ["intent"]
 
 
+
+def test_a_restart_that_succeeds_after_an_unknown_one_still_records_the_success(tmp_path):
+    """첫 재시작이 상태를 못 읽어 `resumed/UNKNOWN`만 남긴 뒤, 같은 감사 기록으로 다음 재시작이 목표값을 확인하면 성공(`RECOVERED_EXECUTED`)도 남는다 —
+    결과 불명 기록을 「이미 성공을 적었다」로 읽어 최종 결과를 빠뜨리지 않는다(#220 자동 리뷰)."""
+    w = world_with_group(retention=RETENTION_DAYS)
+    approval = w.approval(GROUP, action=RETENTION_ACTION)
+    path = pending_retention(approval, tmp_path)
+    audit = AuditLog(w.clock.now)
+    w.cloud.inject("get", "fail_before")
+    assert resume(w.cloud, Ledger(), DurableIntentLog(path), audit=audit) == {approval.request_id: "UNKNOWN"}
+    assert resume(w.cloud, Ledger(), DurableIntentLog(path), audit=audit) == {approval.request_id: "RECOVERED_EXECUTED"}
+    assert [(e["event"], e["code"]) for e in audit.entries] == [("resumed", "UNKNOWN"), ("resumed", "RECOVERED_EXECUTED")]
+    assert [e["phase"] for e in DurableIntentLog(path).to_list()] == ["done"]
+
 def test_restart_still_confirms_delete_intents_the_old_way_next_to_retention_intents(tmp_path):
     w = world_with_group(retention=RETENTION_DAYS)
     vid = w.fake.add_volume(tags={"env": "test"})
