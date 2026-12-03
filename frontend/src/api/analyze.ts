@@ -1,4 +1,6 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
+import type { AnalyzeResponse, ProjectProfile } from '../lib/serverGuardApi'
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '' // 같은 출처(`/api`) — lib/apiClient.ts 참고
 
 export type ProfileKind = 'web_app' | 'function' | 'static_site' | 'unknown'
 
@@ -31,6 +33,8 @@ export type SuggestedDesign = {
 export type AnalyzeResult = {
   profile: AnalyzeProfile
   design: SuggestedDesign
+  // 서버 응답 그대로(분석 근거 포함) — 설계 화면이 이 결과로 바로 설계를 준비한다(경로를 다시 입력하지 않게).
+  raw: AnalyzeResponse
 }
 
 export class AnalyzeError extends Error {}
@@ -44,6 +48,7 @@ async function parseAnalyzeResponse(res: Response): Promise<AnalyzeResult> {
   return {
     profile: body.profile as AnalyzeProfile,
     design: JSON.parse(body.design_text) as SuggestedDesign,
+    raw: { profile: body.profile as ProjectProfile, design_text: body.design_text as string },
   }
 }
 

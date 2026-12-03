@@ -4,6 +4,7 @@ import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import { analyzeFolder, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
 import type { AnalyzeResult } from '../../api/analyze'
+import type { AnalyzeResponse } from '../../lib/serverGuardApi'
 import { readDroppedFolder } from '../../lib/readDroppedFolder'
 import HistoryPanel from '../../components/HistoryPanel/HistoryPanel'
 import './ProjectStartPage.css'
@@ -288,8 +289,10 @@ function GoalConfirmation({
 
 export default function ProjectStartPage({
   onNavigate,
+  onAnalysisChange,
 }: {
   onNavigate?: (step: StepKey) => void
+  onAnalysisChange?: (raw: AnalyzeResponse | undefined) => void
 }) {
   const [activeTab, setActiveTab] = useState<Tab>('source')
   const [sourceType, setSourceType] = useState<SourceType>(null)
@@ -312,10 +315,12 @@ export default function ProjectStartPage({
           onAnalyzed={(result) => {
             setSourceType('folder')
             setAnalyzeResult(result)
+            onAnalysisChange?.(result.raw)
           }}
           onClearAnalysis={() => {
             setSourceType(null)
             setAnalyzeResult(null)
+            onAnalysisChange?.(undefined)
           }}
           onContinue={() => setActiveTab('goal')}
         />
