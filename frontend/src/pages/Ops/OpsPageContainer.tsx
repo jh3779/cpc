@@ -4,6 +4,7 @@ import OpsActionPanel from './OpsActionPanel'
 import { fetchOpsStatus, OpsActionError } from './opsActions'
 import { mapOpsStatusToOverview } from './mapApiToOpsData'
 import { useBackendMode } from '../../hooks/useBackendMode'
+import Teardown from '../../components/Teardown/Teardown'
 import type { OpsOverviewData } from '../../types/ops'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import './OpsPageContainer.css'
@@ -34,7 +35,7 @@ export default function OpsPageContainer({
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle')
   const [errorMessage, setErrorMessage] = useState('')
   const [live, setLive] = useState<{ key: string; data: OpsOverviewData } | null>(null)
-  const isLive = backend.mode === 'engine' || backend.mode === 'aws'
+  const isLive = backend.mode === 'engine' || backend.mode === 'aws' || backend.mode === 'aws-start'
 
   async function handleLoad() {
     setStatus('loading')
@@ -62,6 +63,12 @@ export default function OpsPageContainer({
         </button>
         {status === 'error' && <span className="ps-ops-server-error">{errorMessage}</span>}
       </div>
+      {planId && (
+        <div className="ps-ops-teardown">
+          {/* 배포 화면을 떠나도 되돌릴 수 있게: 이 서버가 실행한 배포일 때만 보인다(Teardown이 스스로 숨는다) */}
+          <Teardown planId={planId} />
+        </div>
+      )}
       <OpsPage
         key={live?.key ?? 'empty'}
         data={live?.data ?? emptyOverview(backend.label)}

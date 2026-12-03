@@ -30,6 +30,10 @@ export const BACKEND_MODE_NOTE: Record<BackendMode | 'unknown', { title: string;
     desc: '실제 게이트·백업 검사·실행기가 가상 환경에서 돌아요. 실제 AWS 작업은 없어요. 비용은 계산하지 않아요.',
   },
   aws: { title: '실제 AWS 작업', desc: '승인하면 시험 태그(env=test) 자원이 실제로 바뀌어요. 비용은 계산하지 않아요.' },
+  'aws-start': {
+    title: '실제 AWS 배포 모드',
+    desc: '이 서버는 배포와 「이번 배포 되돌리기」만 해요. 정리 화면은 쓰지 않아요 — 배포 화면에서 되돌려 주세요.',
+  },
   unknown: { title: '실행 모드 확인 전', desc: '서버의 실행 모드를 확인하지 못했어요 — 승인하기 전에 서버 설정을 확인해 주세요.' },
 }
 

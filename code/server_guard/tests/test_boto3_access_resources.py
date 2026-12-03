@@ -295,3 +295,37 @@ def test_when_the_rollback_succeeds_the_original_error_is_raised_and_nothing_is_
         cloud.create(spec("role", ROLE, trust_service="ec2.amazonaws.com", managed_policy_arns=[SSM_POLICY_ARN]))
     assert cloud.list_inventory(["role"]) == []
 
+
+
+def test_in_real_deploy_mode_the_server_turns_itself_off_and_terminates(moto_world):
+    from server_guard.boto3_cloud import Boto3Cloud
+    moto_world.iam = IamWithManagedPolicies(moto_world.iam)
+    timed = Boto3Cloud(moto_world.region, session=moto_world._session, self_terminate_minutes=50)
+    timed.iam = moto_world.iam
+    make_access(timed)
+    iid = timed.create(spec("instance", "", instance_type="t3.micro", imds="required", security_group=SG, instance_profile=PROFILE))
+    beh = timed.ec2.describe_instance_attribute(InstanceId=iid, Attribute="instanceInitiatedShutdownBehavior")
+    assert beh["InstanceInitiatedShutdownBehavior"]["Value"] == "terminate"
+    import base64
+    data = timed.ec2.describe_instance_attribute(InstanceId=iid, Attribute="userData")["UserData"]["Value"]
+    assert "shutdown -h +50" in base64.b64decode(data).decode()
+
+
+@pytest.mark.parametrize("minutes", [0, 4, 241, "50", True])
+def test_a_wrong_self_terminate_time_is_refused(moto_world, minutes):
+    from server_guard.boto3_cloud import Boto3Cloud
+    with pytest.raises(ValueError):
+        Boto3Cloud(moto_world.region, session=moto_world._session, self_terminate_minutes=minutes)
+
+
+@pytest.mark.parametrize("timed,expected", [(None, False), (50, True)])
+def test_a_self_terminating_server_takes_its_data_disk_with_it(moto_world, timed, expected):
+    from server_guard.boto3_cloud import Boto3Cloud
+    moto_world.iam = IamWithManagedPolicies(moto_world.iam)
+    c = Boto3Cloud(moto_world.region, session=moto_world._session, self_terminate_minutes=timed)
+    c.iam = moto_world.iam
+    make_access(c)
+    iid = c.create(spec("instance", "", instance_type="t3.micro", imds="required", data_volume_gb=8, security_group=SG, instance_profile=PROFILE))
+    maps = c.ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0]["BlockDeviceMappings"]
+    data = [m for m in maps if m["DeviceName"] == "/dev/sdf"]
+    assert data and data[0]["Ebs"]["DeleteOnTermination"] is expected      # 스스로 꺼지는 서버는 데이터 디스크도 같이 지운다(남아 과금되지 않게)

@@ -35,3 +35,8 @@
   font-size: 12px;
   color: #cf222e;
 }
+
+.ps-ops-teardown {
+  max-width: 640px;
+  margin: 12px 0 0 256px;
+}
