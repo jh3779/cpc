@@ -1,0 +1,14 @@
+52ec8a792d10e8ec479461ac0c3bb5e1f63d7c635c4af3efb69ca33e9de50e80  ./HUMAN_REVIEW.md
+5afb56bddc5f33cd748930f6aeef6775638c761a04bad196b6c38da01658a7cb  ./RESULTS.md
+28afe4802a9e93bf44856824f1e118527cd50df991f4f8ea088d65d8f0f45c1c  ./a4-review-draft.json
+f754c502dcd324716cbeb54dcb3fe9d43dbaa8360242f31b2cbf92d3bf243560  ./a5-actual-replay/a3_reuse_candidates.json
+50f895bf31c7fa76b6c5296bbe5fdf37a6071f3a9f25694c4c8ab413d3e63f06  ./a5-actual-replay/a5_diagnostics.json
+7c0413e6d462f7bcb2519f9a46b454c039a5e35bef52fc07620d7994f7f08887  ./a5-actual-replay/a5_profiles.json
+0812bf669bb66aa828232631f0c6d2e1eb2889dba23daec0625735088ccddf4e  ./a5-pr91-score.json
+303e7ddec7735a4b9f480d05bbcdc119c67121376d50c1b7ab4fc01ce1f60c0d  ./approval.json
+4b88ad5d8520e97f0cbcfbb4244cee1e62b4fdd4ef96469a78587d98c1f501d9  ./export/a4_records.json
+91f001b40810e0a244f2e5921199fb2270ba152a78f2a046c06c5499078a2cfe  ./export/a5_records.json
+15468c9fff578fdd53d7a3e6c3bef85c77e23cab8bd36c30a992b822f193fef6  ./export/counts.json
+02bbb4cf05039e8188ae99eeab11cfb4077cd2f33afb3504c22f5019dd95296a  ./logs/slot-a4-clean-r1.log
+d5bb920a62d06f28765bb8636e5dda5e1f5c874949b6cc36e2b7a59e2d25e65a  ./logs/slots-rest.log
+418c1325b4765716976fd5b398258a6fd01d4cebe2cffe815b08ddba9042a6b9  (local only) ledger.sqlite
