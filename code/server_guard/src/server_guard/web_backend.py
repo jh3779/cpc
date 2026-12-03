@@ -36,7 +36,7 @@ from typing import Any, Callable, Mapping
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
-from .deployer import Deployment, make_approval, recover_deployments, run_deployment
+from .deployer import Deployment, make_approval, recover_deployments, resume_deployment, run_deployment
 from .gate import Ledger
 from .ops_status import OpsReport, collect_ops_status
 from .executor import DurableIntentLog, IntentLog, ensure_snapshot, resume
@@ -174,8 +174,10 @@ class DeployBackend:
                  sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
                  supported_kinds: tuple[str, ...] = DESIGN_KINDS, store: DeployStateStore | None = None,
                  auto_teardown_after: timedelta | None = None, schedule: Callable[[float, Callable[[], None]], Any] = _timer,
+                 recheck_unknown: Callable[[str, Any], list[Any]] | None = None,
                  app_checker: Callable[[str, str, str], dict[str, Any]] | None = None) -> None:
         self._cloud_for = cloud_for
+        self._recheck_unknown = recheck_unknown      # aws-start: 복구에서 확정 못 한(unknown) 자원을 의도 기록·클라우드와 다시 대조한다(남은 것 목록)
         self._store = store                          # aws-start: 실행한 배포의 기록(재시작 뒤에도 되돌리기·자동 정리)
         self.auto_teardown_after = auto_teardown_after   # aws-start: 만든 뒤 이 시간이 지나면 서버가 스스로 되돌린다(D-089의 1시간 안 정리)
         self._schedule = schedule
@@ -209,7 +211,7 @@ class DeployBackend:
                 self._state[plan_id] = {"connected": False, "approval": "executed", "created": list(rec.get("created", [])),
                                         "kinds": list(rec.get("kinds", [])), "started_at": started, "phase": "executed",
                                         "executed_at": datetime.fromisoformat(rec["executed_at"]) if rec.get("executed_at") else started,
-                                        "teardown": td or None, "app": rec.get("app")}
+                                        "teardown": td or None, "unknown": list(rec.get("unknown") or []), "app": rec.get("app")}
 
     @property
     def intents(self) -> CreateIntentLog:
@@ -295,6 +297,12 @@ class DeployBackend:
             blocked = self.blocked_reason()
             if blocked:
                 raise WebActionError(409, f"{blocked} — 확정한 뒤 다시 승인해 주세요. 아무것도 만들지 않았어요.")
+            if self.auto_teardown_after is not None:        # 실제 배포 모드: 한 번에 서버 한 대(D-089) — 지우지 않은 다른 배포가 있으면 받지 않는다(#221 리뷰)
+                others = sorted(pid for pid, st in self._state.items() if pid != plan_id and st.get("approval") == "executed"
+                                and (st.get("teardown") or {}).get("status") != "done")
+                if others:
+                    raise WebActionError(409, f"지우지 않은 배포({others[0]})가 있어요 — 「이번 배포 되돌리기」로 지운 뒤 다시 승인해 주세요"
+                                              "(한 번에 서버 한 대). 아무것도 만들지 않았어요.")
             state["approval"] = "executing"             # 같은 계획의 두 번째 승인이 동시에 들어와도 한 번만 실행한다
         if self.run_ledger is not None:                     # 실행 상한: 세션(MFA)을 만들기 **전에** 한 칸을 쓴다(D-089)
             from .web_deploy import LedgerError, LedgerLimit
@@ -390,7 +398,8 @@ class DeployBackend:
         with self._lock:
             plans = {pid: {"created": list(st.get("created", [])), "kinds": list(st.get("kinds", [])),
                            "started_at": st["started_at"].isoformat(), "phase": st.get("phase", "executed"),
-                           "executed_at": st["executed_at"].isoformat() if st.get("executed_at") else None, "teardown": st.get("teardown"), "app": st.get("app")}
+                           "executed_at": st["executed_at"].isoformat() if st.get("executed_at") else None, "teardown": st.get("teardown"),
+                           "unknown": list(st.get("unknown") or []), "app": st.get("app")}
                      for pid, st in self._state.items() if st.get("started_at")}
         try:
             self._store.save(plans)
@@ -416,7 +425,7 @@ class DeployBackend:
         except WebActionError as exc:
             self.audit.append("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
 
-    def adopt_recovered(self, plan_id: str, created: list[str], kinds: list[str]) -> None:
+    def adopt_recovered(self, plan_id: str, created: list[str], kinds: list[str], unknown: list[Any] = ()) -> None:
         """다시 켤 때 의도 기록에서 확정한 배포(만든 자원 ID)를 실행 기록에 넣는다 — 기록이 없던 배포도 되돌리기·자동 정리 대상이 된다(#221 리뷰)."""
         now = self._now()
         with self._lock:
@@ -426,6 +435,7 @@ class DeployBackend:
                                                                "auto": True}})
             st["created"] = sorted(set(st.get("created", [])) | set(created))
             st["kinds"] = sorted(set(st.get("kinds", [])) | set(kinds))
+            st["unknown"] = list(unknown)                # 확정 못 한 자원 — 정리 뒤에도 다시 대조해 확정될 때까지 「완료」로 닫지 않는다(#221 리뷰)
         self._persist()
 
     def pending_teardowns(self) -> list[str]:
@@ -502,7 +512,19 @@ class DeployBackend:
                         if group.tags.get("provision-id") == plan_id:
                             cloud.delete(group.id, "log_group")
                 left, errors = sweep_run(cloud, plan_id, sleep=self._sleep, monotonic=self._monotonic, created_ids=created, plan_kinds=kinds)
-                result: dict[str, Any] = {"status": "done" if not left else "left", "left": list(left),
+                left, errors = list(left), list(errors)
+                with self._lock:
+                    unknown = list(state.get("unknown") or [])
+                if unknown and self._recheck_unknown is not None:   # 복구에서 확정 못 한 자원: 지운 뒤에도 다시 대조해 확정될 때까지 닫지 않는다(#221 리뷰)
+                    try:
+                        unknown = list(self._recheck_unknown(plan_id, cloud))
+                    except Exception as exc:
+                        errors.append(f"확정 못 한 자원 재확인 실패({type(exc).__name__})")
+                    with self._lock:
+                        state["unknown"] = unknown
+                if unknown:
+                    left.append(f"확정 못 한 자원 {len(unknown)}건 — 다시 확인해요")
+                result: dict[str, Any] = {"status": "done" if not left else "left", "left": left,
                                           "errors": [_mask_account(e) for e in errors], "auto": auto}
             except Exception as exc:                        # 세션을 만들지 못함 등 — 무엇이 남았는지 모른다
                 result = {"status": "failed", "left": [], "errors": [type(exc.__cause__ or exc).__name__], "auto": auto}
@@ -1393,14 +1415,16 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
     deploy = DeployBackend(cloud_for, audit=audit, app_checker=app_checker,
                            intents_factory=lambda: FileIntentLog(intents_path), ledger=ledger, expected_role_arn=config.role_arn, supported_kinds=START_KINDS,
                            reader_for=lambda pid: make_cloud(session_for(pid, may_prompt=False)), store=store, auto_teardown_after=AUTO_TEARDOWN_AFTER,
-                           **dict(deploy_options or {}))
+                           **{"recheck_unknown": lambda pid, cloud: list(resume_deployment(pid, cloud=cloud, intents=FileIntentLog(intents_path),
+                                                                                          audit=audit).unknown),
+                              **dict(deploy_options or {})})
     pending = FileIntentLog(intents_path).unresolved()
     if pending:                                                      # 지난 실행이 확정하지 못한 배포 — 그 계획의 세션으로 대조해 확정한다(새로 만들지 않는다)
         try:
             recovered = recover_deployments(FileIntentLog(intents_path), cloud=make_cloud(session_for(sorted(pending)[0], may_prompt=True)), audit=audit)
             for pid, res in recovered.items():               # 확정한 결과를 실행 기록으로 옮긴다 — 되돌리기·자동 정리 대상이 된다(#221 리뷰)
                 if res.created or res.unknown:
-                    deploy.adopt_recovered(pid, list(res.created), [])
+                    deploy.adopt_recovered(pid, list(res.created), [], unknown=list(res.unknown))
         except Exception as exc:                                     # 확정하지 못하면 기록이 남아 있으므로 blocked_reason이 새 배포를 막는다
             audit.append("held", resource_id="", code="deploy_recovery_failed", details={"error": type(exc).__name__})
     for pid in deploy.pending_teardowns():                           # 지우지 않은 배포가 있으면 **시작할 때** 그 계획의 세션을 만든다(MFA) — 못 만들면 시작하지 않는다

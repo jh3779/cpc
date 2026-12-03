@@ -97,7 +97,7 @@ class Timers:
 
 
 class World:
-    def __init__(self, tmp_path, *, sts=None, fake=None, **over):
+    def __init__(self, tmp_path, *, sts=None, fake=None, options=None, **over):
         self.prompt, self.sts = Prompt(), sts or FakeSts()
         self.fake = fake or FakeCloud(SimClock())
         self.boundaries: list[str] = []
@@ -108,7 +108,7 @@ class World:
             return self.fake
         wait = wb.VirtualWait()                                              # 실제 AWS는 실제로 기다리지만 시험은 가상 시계로
         self.backend = wb.make_backend(start_env(tmp_path, **over), token_provider=self.prompt, sts=self.sts, start_cloud_factory=factory,
-                                       deploy_options={"sleep": wait.sleep, "monotonic": wait.monotonic, "schedule": self.timers})
+                                       deploy_options={"sleep": wait.sleep, "monotonic": wait.monotonic, "schedule": self.timers, **(options or {})})
 
 
 @pytest.fixture
@@ -218,7 +218,10 @@ def test_the_start_limit_holds_and_a_failed_session_gives_the_start_back(tmp_pat
     assert approve(c)["response"].status_code == 503                         # MFA 실패: 아무것도 만들지 않았고 시작 칸은 되돌린다
     assert backend.deploy.run_ledger.used() == 0
     bad.fail = False
-    assert approve(c)["response"].status_code == 200
+    second = approve(c)
+    assert second["response"].status_code == 200
+    backend.deploy.teardown(second["plan"]["plan_id"])                        # 한 번에 한 대 — 지운 뒤에 다음 승인을 본다
+    wait_teardown(backend, second["plan"]["plan_id"])
     third = approve(c)["response"]
     assert third.status_code == 409 and "상한" in third.text
     assert backend.deploy.run_ledger.used() == 1 and len(bad.calls) == 2
@@ -672,3 +675,54 @@ def test_a_slow_older_save_cannot_overwrite_a_newer_record(site, tmp_path, monke
     w.backend.deploy._persist()                                               # 나중 상태를 저장
     t.join()
     assert json.loads(state_file(tmp_path).read_text(encoding="utf-8"))["plans"][plan_id]["teardown"]["status"] == "done"
+
+
+
+# ---- ⑨ #221 리뷰 3차: 확정 못 한 자원은 닫지 않는다 · 한 번에 서버 한 대 ----
+def test_resources_recovery_could_not_confirm_keep_the_cleanup_open_until_confirmed(tmp_path):
+    from server_guard.provision import FileIntentLog
+    from server_guard.model import ResourceSpec
+    pid = "plan-left-202612040000-abcdef123456"
+    tags = {"env": "test", "owner": "o", "purpose": "p", "expires": "2099-01-01", "created-by": "agent", "provision-id": pid}
+    state = tmp_path / "state"
+    state.mkdir()
+    log = FileIntentLog(state / wb.DEPLOY_INTENTS_FILE)
+    assert log.claim(pid, 1) is None
+    log.record(pid, 0, ResourceSpec("security_group", name="server-guard-left-ssm-sg", tags=tags, params={"egress_ports": [443]}),
+               at=datetime.now(timezone.utc))                                 # 방금 기록 — 조회에 아직 안 보여도 「없음」으로 확정하지 않는다
+    answers = [["sg"], []]
+    w = World(tmp_path, options={"recheck_unknown": lambda plan, cloud: answers.pop(0)})
+    assert pid in w.backend.deploy.pending_teardowns()
+    w.timers.fire()
+    first = wait_teardown(w.backend, pid)
+    assert first["status"] == "left" and any("확정 못 한" in x for x in first["left"])   # 지울 것이 안 보여도 「완료」로 닫지 않는다
+    assert [d for d, _ in w.timers.pending] == [wb.TEARDOWN_RETRY_SECONDS]
+    w.timers.fire()
+    assert wait_teardown(w.backend, pid)["status"] == "done"                  # 다시 대조해 확정되자 닫는다
+
+
+def test_a_second_deploy_waits_until_the_first_is_deleted(site):
+    w, c = site
+    first = approve(c)["plan"]["plan_id"]
+    r = approve(c)["response"]
+    assert r.status_code == 409 and first in r.json()["detail"] and "아무것도 만들지 않았어요" in r.json()["detail"]
+    assert w.backend.deploy.run_ledger.used() == 1                            # 거절은 실행 칸을 쓰지 않는다
+    w.backend.deploy.teardown(first)
+    wait_teardown(w.backend, first)
+    assert approve(c)["response"].status_code == 200
+
+
+def test_by_default_the_recheck_uses_the_intent_log_and_stays_open_inside_the_settle_window(tmp_path):
+    from server_guard.provision import FileIntentLog
+    from server_guard.model import ResourceSpec
+    pid = "plan-left-202612040000-abcdef123456"
+    tags = {"env": "test", "owner": "o", "purpose": "p", "expires": "2099-01-01", "created-by": "agent", "provision-id": pid}
+    state = tmp_path / "state"
+    state.mkdir()
+    log = FileIntentLog(state / wb.DEPLOY_INTENTS_FILE)
+    assert log.claim(pid, 1) is None
+    log.record(pid, 0, ResourceSpec("security_group", name="server-guard-left-ssm-sg", tags=tags, params={"egress_ports": [443]}), at=datetime.now(timezone.utc))
+    w = World(tmp_path)
+    w.timers.fire()
+    assert wait_teardown(w.backend, pid)["status"] == "left"                  # 의도 기록과 다시 대조해도 아직 확정 못 함 → 열어 둔다
+    assert FileIntentLog(state / wb.DEPLOY_INTENTS_FILE).unresolved()         # 의도 기록도 닫지 않았다(새 배포도 막힌다)
