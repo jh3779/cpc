@@ -1,0 +1,677 @@
+"""L2 도구 비교 시험(D-081 초안) — AWS 도구와 우리 구현을 **같은 시나리오·같은 지표**로 재고, 결과를 표로 남긴다.
+
+잴 수 있는 네 가지만 한다(나머지 도구는 이유와 함께 문서로 비교, `docs/06_qa-release/도구-비교-시험-계획-20261203.md`):
+  explorer        Resource Explorer 조회 지연·누락  vs  우리 수집(`Boto3Cloud.list_inventory`)
+  cfn_delete      CloudFormation 스택 삭제(Retain·Snapshot) 뒤 남는 자원  vs  우리 잔존물 탐지 규칙(기본값과 시험용 완화값 둘 다)
+  backup_restore  AWS Backup 백업·복원 작업 소요  vs  우리 스냅샷·복원 검사(우리 판정 시간과 볼륨이 available이 되는 시간 둘 다)
+  alarm_stop      CloudWatch 알람 중지 지연  vs  우리 중지 호출(승인 대기는 뺀 기계 지연만)
+
+**이 모듈은 AWS를 스스로 부르지 않는다.** 기본은 드라이런(계획·필요 설정·예상 비용만 출력)이고, 실제 실행은 소유자가 `--approve`와 MFA 코드·단계별 y/N으로 직접 한다
+(DEC-006·D-059, 에이전트는 AWS를 조작하지 않는다). 안전 장치:
+- 비교용 역할(`sg-compare-test`)·자기 승인 표시·시드니 리전만 쓴다(`aws_session.compare_session_from_env`).
+- **단계마다 선언한 API 호출만 허용한다**: 세션에 `before-call` 훅을 걸어 단계 계획에 없는 호출은 AWS로 나가기 전에 막는다(`ActionGuard`). 계획의 행동 목록은 비교용 IAM 정책과 같아야 한다(시험이 대조).
+- 읽기·소액 단계부터 순서대로, 하나가 실패하면 그 뒤는 하지 않는다. 시간 상한(`--max-minutes`)과 단계별 시간 제한이 있어 무한정 기다리지 않는다.
+- 만든 것은 **이번 실행의 이름 접두어(`sgcmp-<실행 번호>`)와 태그**로만 지우고, 끝에 남은 자원이 있으면 이름과 수동 정리 방법을 출력한다. 처음부터 있던 Resource Explorer 인덱스는 건드리지 않는다.
+- 키·MFA 코드·계정 번호는 기록하거나 출력하지 않는다.
+
+사용(드라이런): PYTHONPATH=src python -m server_guard.l2_compare [--steps explorer,cfn_delete,backup_restore,alarm_stop]
+사용(실제): SERVER_GUARD_ALLOW_COMPARE_AWS=1 SERVER_GUARD_COMPARE_ROLE_ARN=... SERVER_GUARD_COMPARE_BACKUP_ROLE_ARN=... (그 밖의 SERVER_GUARD_* 설정은 `aws_session.py`) python -m server_guard.l2_compare --approve
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from botocore.exceptions import ClientError
+
+from .aws_session import (ENV_ALLOW_COMPARE, SessionConfigError, compare_session_from_env, region_az, require_change_confirmation,
+                          resolve_region, result_suffix)
+
+ENV_BACKUP_ROLE_ARN = "SERVER_GUARD_COMPARE_BACKUP_ROLE_ARN"     # AWS Backup이 맡을 서비스 역할(설정 스택이 만든다, `iam:PassRole`은 이 역할 하나에만 허용)
+PURPOSE_TAG = ("purpose", "tool-compare")
+RUN_TAG_KEY = "compare-run-id"
+NAME_PREFIX = "sgcmp"
+STEPS = ("explorer", "cfn_delete", "backup_restore", "alarm_stop")       # 읽기·소액 → 변경·대기가 긴 순서
+AL2023_PARAM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+ALWAYS_ALLOWED = frozenset({"sts:GetCallerIdentity"})              # 권한이 필요 없는 호출(계정 확인)
+
+_ROLE_ARN = re.compile(r"arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]{1,512}")
+
+
+# ------------------------------------------------------------------ 단계 계획(드라이런·정책 대조·호출 허용 목록의 근거)
+@dataclass(frozen=True)
+class StepPlan:
+    name: str
+    title: str
+    changes: bool                      # 실제 자원을 만들거나 바꾸는가(드라이런이 아닌 실행에서 단계마다 y/N)
+    actions: frozenset[str]            # 이 단계가 부르는 IAM 행동(`서비스:행동`) — 우리 구현(Boto3Cloud)이 부르는 것도 포함
+    creates: tuple[str, ...]
+    cleanup: tuple[str, ...]
+    est_cost: str
+    timeout_s: int
+    notes: tuple[str, ...] = ()
+    policy_only: frozenset[str] = frozenset()       # 호출은 AWS 서비스가 대신 하지만 정책에는 있어야 하는 행동(예: 서비스 연결 역할 생성, 역할 전달)
+
+
+_EC2_FIXTURE = {"ec2:CreateVolume", "ec2:CreateTags", "ec2:DeleteVolume", "ec2:DescribeVolumes", "ec2:CreateSnapshot", "ec2:DeleteSnapshot", "ec2:DescribeSnapshots"}
+
+PLANS: dict[str, StepPlan] = {
+    "explorer": StepPlan(
+        "explorer", "Resource Explorer 조회 지연·누락 vs 우리 수집", True,
+        frozenset(_EC2_FIXTURE | {"logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DescribeLogGroups",
+                                  "resource-explorer-2:ListIndexes", "resource-explorer-2:CreateIndex", "resource-explorer-2:GetIndex",
+                                  "resource-explorer-2:DeleteIndex", "resource-explorer-2:CreateView", "resource-explorer-2:DeleteView",
+                                  "resource-explorer-2:Search"}),
+        ("EBS 볼륨 1GiB", "그 스냅샷 1개", "로그 그룹 1개", "Resource Explorer 인덱스·보기(없을 때만)"),
+        ("보기·인덱스(이번 실행이 만든 것만)", "로그 그룹", "스냅샷", "볼륨"),
+        "거의 무료(1GiB 볼륨·스냅샷 수 분)", 1800,
+        ("이미 이 리전에 인덱스가 있으면 이 단계를 건너뛴다(처음부터 있던 것은 건드리지 않음)", "조회 질의는 `resourcetype:<유형>`(태그 질의 문법 대신 유형 검색 후 우리 ARN 대조)"),
+        frozenset({"iam:CreateServiceLinkedRole"})),
+    "cfn_delete": StepPlan(
+        "cfn_delete", "CloudFormation 삭제 뒤 남는 자원 vs 우리 잔존물 탐지", True,
+        frozenset(_EC2_FIXTURE | {"logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DescribeLogGroups",
+                                  "cloudformation:CreateStack", "cloudformation:DeleteStack", "cloudformation:DescribeStacks",
+                                  "cloudformation:DescribeStackResources", "cloudformation:DescribeStackEvents"}),
+        ("스택 1개(볼륨 Retain·Snapshot·Delete 각 1GiB, 로그 그룹 Retain)",),
+        ("남은 볼륨", "남은 스냅샷", "남은 로그 그룹"),
+        "거의 무료(1GiB 볼륨 3개·스냅샷 수 분)", 1800,
+        ("스택 삭제 뒤 남는 자원 수·저장 용량을 센다(Retain·Snapshot의 문서 설명을 실제로 확인)",
+         "우리 규칙은 `/aws/lambda/` 접두어·7일 이상 방치 볼륨만 잔존물로 본다 — 기본값 결과와 시험용 완화값 결과를 둘 다 기록한다")),
+    "backup_restore": StepPlan(
+        "backup_restore", "AWS Backup 복원 작업 vs 우리 스냅샷·복원 검사", True,
+        frozenset(_EC2_FIXTURE | {"backup:CreateBackupVault", "backup:DeleteBackupVault", "backup:StartBackupJob", "backup:DescribeBackupJob",
+                                  "backup:GetRecoveryPointRestoreMetadata", "backup:StartRestoreJob", "backup:DescribeRestoreJob",
+                                  "backup:DeleteRecoveryPoint", "backup:ListRecoveryPointsByBackupVault"}),
+        ("EBS 볼륨 1GiB", "백업 금고 1개·복구 지점 1개", "복원된 볼륨 1개", "스냅샷 1개", "검사용 볼륨 1개"),
+        ("복원된 볼륨", "복구 지점", "백업 금고", "스냅샷", "원본 볼륨"),
+        "소액(1GiB 백업·복원 수 분)", 3600,
+        ("우리 복원 검사는 동기식이고 볼륨 상태가 `creating`이어도 성공으로 친다(`boto3_compute.py`) — 소요 시간이 아니라 판정 깊이가 다르다. 그래서 「우리 판정 시간」과 「볼륨이 available이 되는 시간」을 둘 다 잰다",
+         "손상된 백업을 판별하는 능력은 실제 AWS에서 손상 스냅샷을 만들 수 없어 이 시험으로는 못 잰다(모의 환경 결과 `mass_run.md`만 있다)"),
+        frozenset({"iam:PassRole"})),
+    "alarm_stop": StepPlan(
+        "alarm_stop", "CloudWatch 알람 중지 지연 vs 우리 중지 호출", True,
+        frozenset({"ssm:GetParameter", "ec2:RunInstances", "ec2:DescribeInstances", "ec2:StopInstances", "ec2:StartInstances", "ec2:TerminateInstances",
+                   "ec2:CreateTags", "cloudwatch:PutMetricAlarm", "cloudwatch:DescribeAlarms", "cloudwatch:DeleteAlarms"}),
+        ("t3.micro 서버 1대", "CloudWatch 알람 1개"),
+        ("알람", "서버(종료)"),
+        "소액(t3.micro 수십 분)", 3000,
+        ("알람 쪽은 「알람 생성 → ALARM 상태 → 서버 중지」, 우리 쪽은 「중지 호출 → 중지됨」을 잰다(우리 방치 판정은 활동 기록이 쌓여야 하므로 이 단계에서 재지 않는다)",
+         "폴링 간격(15초)이 해상도이다")),
+}
+
+
+def iam_action(service: str, operation: str) -> str:
+    """botocore 서비스 이름·작업 이름(`CreateVolume`)을 IAM 행동(`ec2:CreateVolume`)으로 바꾼다."""
+    return f"{service}:{operation}"
+
+
+def required_actions(steps: Iterable[str]) -> frozenset[str]:
+    return frozenset(a for s in steps for a in PLANS[s].actions | PLANS[s].policy_only)
+
+
+def render_plan(steps: Iterable[str]) -> str:
+    out = ["도구 비교 시험 계획(드라이런 — AWS를 부르지 않았다)", ""]
+    for name in steps:
+        p = PLANS[name]
+        out += [f"## {name} — {p.title}", f"- 만드는 것: {', '.join(p.creates)}", f"- 지우는 것: {', '.join(p.cleanup)}", f"- 예상 비용: {p.est_cost}",
+                f"- 단계 시간 제한: {p.timeout_s // 60}분", f"- 부르는 AWS 행동({len(p.actions)}개): {', '.join(sorted(p.actions))}"]
+        if p.policy_only:
+            out.append(f"- 서비스가 대신 부르지만 정책에 필요한 행동: {', '.join(sorted(p.policy_only))}")
+        out += [f"- 참고: {n}" for n in p.notes] + [""]
+    return "\n".join(out)
+
+
+class UndeclaredApiCall(RuntimeError):
+    """단계 계획에 없는 AWS 호출 — 호출이 AWS로 나가기 전에 막았다."""
+
+
+class ActionGuard:
+    """boto3 세션의 `before-call` 훅: 현재 단계가 선언한 행동만 AWS로 보낸다. 선언에 없는 호출은 예외로 막는다."""
+
+    def __init__(self) -> None:
+        self.allowed: frozenset[str] = ALWAYS_ALLOWED
+        self.calls: dict[str, int] = {}
+
+    def set_step(self, name: str | None) -> None:
+        self.allowed = ALWAYS_ALLOWED if name is None else ALWAYS_ALLOWED | PLANS[name].actions
+
+    def attach(self, session: Any) -> None:
+        session.events.register("before-call", self._hook)
+
+    def _hook(self, model: Any, **_kw: Any) -> None:
+        action = iam_action(model.service_model.service_name, model.name)
+        if action not in self.allowed:
+            raise UndeclaredApiCall(f"선언하지 않은 AWS 호출을 막았다: {action}")
+        self.calls[action] = self.calls.get(action, 0) + 1
+
+
+# ------------------------------------------------------------------ 공통 도구
+class Timeout(RuntimeError):
+    pass
+
+
+@dataclass
+class Clock:
+    monotonic: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+
+
+def poll(fn: Callable[[], Any], *, clock: Clock, timeout: float, interval: float, what: str) -> tuple[Any, float]:
+    """`fn()`이 참 값을 돌려줄 때까지 기다린다(시간 상한 있음). (값, 걸린 초)."""
+    start = clock.monotonic()
+    while True:
+        value = fn()
+        now = clock.monotonic()
+        if value:
+            return value, now - start
+        if now - start >= timeout:
+            raise Timeout(f"{what}: {int(timeout)}초 안에 끝나지 않았다")
+        clock.sleep(interval)
+
+
+@dataclass
+class StepResult:
+    name: str
+    ok: bool = False
+    skipped: str = ""
+    metrics: dict[str, Any] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    leftovers: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+@dataclass
+class Ctx:
+    clients: Callable[[str], Any]
+    region: str
+    run_id: str
+    clock: Clock
+    log: Callable[[str], None]
+    account: str = ""
+    backup_role_arn: str = ""
+    cloud_factory: Callable[[], Any] | None = None          # 우리 쪽 측정용 Boto3Cloud(세션이 같다)
+    _cleanup: list[tuple[str, Callable[[], None]]] = field(default_factory=list)
+
+    @property
+    def prefix(self) -> str:
+        return f"{NAME_PREFIX}-{self.run_id}"
+
+    @property
+    def az(self) -> str:
+        return region_az(self.region)
+
+    def tags(self) -> list[dict[str, str]]:
+        return [{"Key": PURPOSE_TAG[0], "Value": PURPOSE_TAG[1]}, {"Key": RUN_TAG_KEY, "Value": self.run_id}]
+
+    def tag_spec(self, resource_type: str) -> list[dict[str, Any]]:
+        return [{"ResourceType": resource_type, "Tags": self.tags()}]
+
+    def on_cleanup(self, label: str, fn: Callable[[], None]) -> None:
+        self._cleanup.append((label, fn))
+
+    def run_cleanup(self) -> list[str]:
+        """등록의 반대 순서로 정리한다. 실패한 것의 이름을 돌려준다(남은 자원으로 보고한다)."""
+        failed: list[str] = []
+        while self._cleanup:
+            label, fn = self._cleanup.pop()
+            try:
+                fn()
+                self.log(f"정리: {label}")
+            except Exception as exc:                          # 정리는 하나가 실패해도 나머지를 계속한다
+                code = exc.response.get("Error", {}).get("Code", type(exc).__name__) if isinstance(exc, ClientError) else type(exc).__name__
+                failed.append(f"{label} ({code})")
+                self.log(f"정리 실패: {label} ({code})")
+        return failed
+
+
+def _code(exc: ClientError) -> str:
+    return exc.response.get("Error", {}).get("Code", "")
+
+
+def _wait_gone(ctx: Ctx, exists: Callable[[], bool], what: str, timeout: float = 300.0) -> None:
+    poll(lambda: not exists(), clock=ctx.clock, timeout=timeout, interval=5.0, what=what)
+
+
+def _create_volume(ctx: Ctx, size: int = 1) -> str:
+    ec2 = ctx.clients("ec2")
+    vid = ec2.create_volume(AvailabilityZone=ctx.az, Size=size, VolumeType="gp3", TagSpecifications=ctx.tag_spec("volume"))["VolumeId"]
+    ctx.on_cleanup(f"볼륨 {vid}", lambda: _delete_volume(ctx, vid))
+    poll(lambda: ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]["State"] == "available", clock=ctx.clock, timeout=300, interval=5, what=f"볼륨 {vid} available")
+    return vid
+
+
+def _delete_volume(ctx: Ctx, vid: str) -> None:
+    ec2 = ctx.clients("ec2")
+    try:
+        ec2.delete_volume(VolumeId=vid)
+    except ClientError as exc:
+        if _code(exc) == "InvalidVolume.NotFound":
+            return
+        raise
+
+
+def _create_snapshot(ctx: Ctx, vid: str) -> tuple[str, float]:
+    ec2 = ctx.clients("ec2")
+    t0 = ctx.clock.monotonic()
+    sid = ec2.create_snapshot(VolumeId=vid, TagSpecifications=ctx.tag_spec("snapshot"))["SnapshotId"]
+    ctx.on_cleanup(f"스냅샷 {sid}", lambda: _delete_snapshot(ctx, sid))
+    poll(lambda: ec2.describe_snapshots(SnapshotIds=[sid])["Snapshots"][0]["State"] == "completed", clock=ctx.clock, timeout=900, interval=10, what=f"스냅샷 {sid} completed")
+    return sid, ctx.clock.monotonic() - t0
+
+
+def _delete_snapshot(ctx: Ctx, sid: str) -> None:
+    try:
+        ctx.clients("ec2").delete_snapshot(SnapshotId=sid)
+    except ClientError as exc:
+        if _code(exc) == "InvalidSnapshot.NotFound":
+            return
+        raise
+
+
+def _create_log_group(ctx: Ctx, name: str) -> None:
+    logs = ctx.clients("logs")
+    logs.create_log_group(logGroupName=name)
+    ctx.on_cleanup(f"로그 그룹 {name}", lambda: _delete_log_group(ctx, name))
+
+
+def _delete_log_group(ctx: Ctx, name: str) -> None:
+    try:
+        ctx.clients("logs").delete_log_group(logGroupName=name)
+    except ClientError as exc:
+        if _code(exc) == "ResourceNotFoundException":
+            return
+        raise
+
+
+# ------------------------------------------------------------------ 1) Resource Explorer
+def step_explorer(ctx: Ctx) -> StepResult:
+    res = StepResult("explorer")
+    rex = ctx.clients("resource-explorer-2")
+    if any(ix.get("Region") == ctx.region for ix in rex.list_indexes().get("Indexes", [])):
+        res.skipped = "이 리전에 Resource Explorer 인덱스가 이미 있다 — 처음부터 있던 것은 건드리지 않는다"
+        return res
+    t0 = ctx.clock.monotonic()
+    rex.create_index()
+    ctx.on_cleanup("Resource Explorer 인덱스", lambda: _delete_index(ctx))
+    poll(lambda: rex.get_index().get("State") == "ACTIVE", clock=ctx.clock, timeout=600, interval=10, what="인덱스 ACTIVE")
+    res.metrics["index_ready_s"] = round(ctx.clock.monotonic() - t0, 1)
+    view = rex.create_view(ViewName=f"{ctx.prefix}-view", Filters={"FilterString": ""}, IncludedProperties=[{"Name": "tags"}])["View"]["ViewArn"]
+    ctx.on_cleanup("Resource Explorer 보기", lambda: rex.delete_view(ViewArn=view))
+
+    created: dict[str, tuple[str, float]] = {}                       # 유형 → (식별자 일부, 만든 시각)
+    vid = _create_volume(ctx)
+    created["ec2:volume"] = (vid, ctx.clock.monotonic())
+    sid, _ = _create_snapshot(ctx, vid)
+    created["ec2:snapshot"] = (sid, ctx.clock.monotonic())
+    lg = f"/{ctx.prefix}/explorer"
+    _create_log_group(ctx, lg)
+    created["logs:log-group"] = (lg, ctx.clock.monotonic())
+
+    def visible(rtype: str, ident: str) -> bool:
+        token = None
+        while True:
+            kw: dict[str, Any] = {"QueryString": f"resourcetype:{rtype}", "ViewArn": view, "MaxResults": 100}
+            if token:
+                kw["NextToken"] = token
+            page = rex.search(**kw)
+            if any(ident in r.get("Arn", "") for r in page.get("Resources", [])):
+                return True
+            token = page.get("NextToken")
+            if not token:
+                return False
+
+    pending = dict(created)
+    deadline = ctx.clock.monotonic() + 900                           # 15분
+    seen: dict[str, float | None] = {k: None for k in created}
+    while pending and ctx.clock.monotonic() < deadline:
+        for rtype, (ident, born) in list(pending.items()):
+            if visible(rtype, ident):
+                seen[rtype] = round(ctx.clock.monotonic() - born, 1)
+                del pending[rtype]
+        if pending:
+            ctx.clock.sleep(15.0)
+    res.metrics["explorer_visible_s"] = seen                          # None = 15분 안에 안 보임(누락 후보)
+    res.metrics["explorer_missing"] = sorted(k for k, v in seen.items() if v is None)
+
+    cloud = ctx.cloud_factory() if ctx.cloud_factory else None
+    if cloud is not None:
+        t1 = ctx.clock.monotonic()
+        inv = cloud.list_inventory(["volume", "snapshot", "log_group"])
+        ids = {r.id for r in inv}
+        res.metrics["ours_list_s"] = round(ctx.clock.monotonic() - t1, 2)
+        res.metrics["ours_found"] = {rt: (ident in ids) for rt, (ident, _) in created.items()}
+    res.ok = True
+    return res
+
+
+def _delete_index(ctx: Ctx) -> None:
+    rex = ctx.clients("resource-explorer-2")
+    rex.delete_index(Arn=rex.get_index()["Arn"])
+
+
+# ------------------------------------------------------------------ 2) CloudFormation 삭제 뒤 남는 자원
+def build_template(az: str, run_id: str) -> str:
+    vol = lambda policy: {"Type": "AWS::EC2::Volume", **({"DeletionPolicy": policy} if policy else {}),
+                          "Properties": {"AvailabilityZone": az, "Size": 1, "VolumeType": "gp3"}}
+    return json.dumps({"AWSTemplateFormatVersion": "2010-09-09", "Description": f"server-guard tool comparison {run_id}",
+                       "Resources": {"VolRetain": vol("Retain"), "VolSnapshot": vol("Snapshot"), "VolDelete": vol(None),
+                                     "LogRetain": {"Type": "AWS::Logs::LogGroup", "DeletionPolicy": "Retain",
+                                                   "Properties": {"LogGroupName": f"/{NAME_PREFIX}-{run_id}/cfn-retained"}}}},
+                      ensure_ascii=False)
+
+
+def _stack_exists(cf: Any, name: str) -> tuple[bool, str]:
+    try:
+        st = cf.describe_stacks(StackName=name)["Stacks"][0]["StackStatus"]
+        return st != "DELETE_COMPLETE", st
+    except ClientError as exc:
+        if _code(exc) == "ValidationError":
+            return False, "DELETE_COMPLETE"
+        raise
+
+
+def step_cfn_delete(ctx: Ctx) -> StepResult:
+    res = StepResult("cfn_delete")
+    cf, ec2, logs = ctx.clients("cloudformation"), ctx.clients("ec2"), ctx.clients("logs")
+    name = f"{ctx.prefix}-stack"
+    t0 = ctx.clock.monotonic()
+    cf.create_stack(StackName=name, TemplateBody=build_template(ctx.az, ctx.run_id), Tags=ctx.tags())
+    ctx.on_cleanup(f"스택 {name}", lambda: _force_delete_stack(ctx, name))
+    status = poll(lambda: (lambda ex_st: ex_st[1] if ex_st[1].endswith(("_COMPLETE", "_FAILED")) else None)(_stack_exists(cf, name)),
+                  clock=ctx.clock, timeout=600, interval=10, what="스택 생성")[0]
+    res.metrics["stack_create_s"] = round(ctx.clock.monotonic() - t0, 1)
+    if status != "CREATE_COMPLETE":
+        raise RuntimeError(f"스택 생성이 {status}로 끝났다")
+    phys = {r["LogicalResourceId"]: r.get("PhysicalResourceId", "") for r in cf.describe_stack_resources(StackName=name)["StackResources"]}
+    for lid in ("VolRetain", "VolSnapshot", "VolDelete"):
+        ctx.on_cleanup(f"볼륨 {phys[lid]}({lid})", lambda v=phys[lid]: _delete_volume(ctx, v))
+    log_name = phys["LogRetain"]
+    ctx.on_cleanup(f"로그 그룹 {log_name}", lambda: _delete_log_group(ctx, log_name))
+
+    t1 = ctx.clock.monotonic()
+    cf.delete_stack(StackName=name)
+    poll(lambda: not _stack_exists(cf, name)[0], clock=ctx.clock, timeout=900, interval=10, what="스택 삭제")
+    res.metrics["stack_delete_s"] = round(ctx.clock.monotonic() - t1, 1)
+
+    left: dict[str, Any] = {}
+    for lid in ("VolRetain", "VolSnapshot", "VolDelete"):
+        try:
+            vols = ec2.describe_volumes(VolumeIds=[phys[lid]])["Volumes"]
+        except ClientError as exc:
+            if _code(exc) != "InvalidVolume.NotFound":
+                raise
+            vols = []
+        left[f"volume_{lid}"] = bool(vols)
+    snaps = ec2.describe_snapshots(Filters=[{"Name": "volume-id", "Values": [phys["VolSnapshot"]]}], OwnerIds=["self"])["Snapshots"]
+    for s in snaps:
+        ctx.on_cleanup(f"스냅샷 {s['SnapshotId']}", lambda sid=s["SnapshotId"]: _delete_snapshot(ctx, sid))
+    left["snapshots_of_VolSnapshot"] = len(snaps)
+    left["log_group_retained"] = bool(logs.describe_log_groups(logGroupNamePrefix=log_name).get("logGroups"))
+    res.metrics["after_delete"] = left
+    res.metrics["leftover_count"] = sum(1 for k, v in left.items() if k.startswith(("volume_", "log_")) and v) + left["snapshots_of_VolSnapshot"]
+    res.metrics["leftover_storage_gib"] = sum(1 for k in ("volume_VolRetain", "volume_VolSnapshot", "volume_VolDelete") if left[k]) + sum(s.get("VolumeSize", 0) for s in snaps)
+
+    cloud = ctx.cloud_factory() if ctx.cloud_factory else None
+    if cloud is not None:
+        leftover_ids = {phys["VolRetain"], log_name} | {s["SnapshotId"] for s in snaps}               # 실제로 남은 자원(이미 지워진 볼륨은 뺀다)
+        res.metrics["ours_detect"] = _ours_detect(ctx, cloud, ids=leftover_ids, log_prefix=f"/{NAME_PREFIX}-{ctx.run_id}/")
+    res.ok = True
+    return res
+
+
+def _force_delete_stack(ctx: Ctx, name: str) -> None:
+    cf = ctx.clients("cloudformation")
+    if _stack_exists(cf, name)[0]:
+        cf.delete_stack(StackName=name)
+        poll(lambda: not _stack_exists(cf, name)[0], clock=ctx.clock, timeout=900, interval=10, what="스택 삭제(정리)")
+
+
+def _ours_detect(ctx: Ctx, cloud: Any, *, ids: set[str], log_prefix: str) -> dict[str, Any]:
+    """우리 잔존물 탐지 규칙(`detectors.find_leftovers`)을 남은 자원에 돌린다. 기본값과 시험용 완화값(7일 → 0일, 접두어 → 이번 실행 것) 둘 다."""
+    from .detectors import find_leftovers
+
+    class Restricted:                                              # 이 시험 계정에는 역할이 없어도 되도록 role 조회는 뺀다(권한을 늘리지 않는다)
+        def list_inventory(self, kinds=None):
+            return cloud.list_inventory([k for k in (kinds or ["log_group", "volume"]) if k != "role"])
+    now = datetime.now(timezone.utc)
+    out: dict[str, Any] = {}
+    for label, kw in (("default", {}), ("relaxed", {"volume_min_age": timedelta(0), "log_prefixes": (log_prefix,)})):
+        t = ctx.clock.monotonic()
+        found = find_leftovers(Restricted(), now, set(), **kw)
+        out[label] = {"flagged": sorted(f.resource_id for f in found if f.resource_id in ids), "seconds": round(ctx.clock.monotonic() - t, 2)}
+        out[label]["recall"] = f"{len(out[label]['flagged'])}/{len(ids)}"                                 # 우리 규칙은 스냅샷을 잔존물로 보지 않으므로 최대 (전체 − 스냅샷 수)/전체다
+    return out
+
+
+# ------------------------------------------------------------------ 3) AWS Backup 복원 vs 우리 복원 검사
+def step_backup_restore(ctx: Ctx) -> StepResult:
+    res = StepResult("backup_restore")
+    if not _ROLE_ARN.fullmatch(ctx.backup_role_arn or ""):
+        raise SessionConfigError(f"{ENV_BACKUP_ROLE_ARN}(AWS Backup 서비스 역할 ARN)이 필요하다")
+    ec2, backup = ctx.clients("ec2"), ctx.clients("backup")
+    vid = _create_volume(ctx)
+    vault = f"{ctx.prefix}-vault"
+    backup.create_backup_vault(BackupVaultName=vault)
+    ctx.on_cleanup(f"백업 금고 {vault}", lambda: _delete_vault(ctx, vault))
+    arn = f"arn:aws:ec2:{ctx.region}:{ctx.account}:volume/{vid}"
+
+    t0 = ctx.clock.monotonic()
+    job = backup.start_backup_job(BackupVaultName=vault, ResourceArn=arn, IamRoleArn=ctx.backup_role_arn, IdempotencyToken=ctx.run_id)["BackupJobId"]
+    desc = poll(lambda: _final(backup.describe_backup_job(BackupJobId=job), "State"), clock=ctx.clock, timeout=1800, interval=15, what="백업 작업")[0]
+    res.metrics["aws_backup_job_s"] = round(ctx.clock.monotonic() - t0, 1)
+    if desc["State"] != "COMPLETED":
+        raise RuntimeError(f"백업 작업이 {desc['State']}로 끝났다")
+    rp = desc["RecoveryPointArn"]
+    ctx.on_cleanup("복구 지점", lambda: _delete_recovery_points(ctx, vault))
+
+    meta = backup.get_recovery_point_restore_metadata(BackupVaultName=vault, RecoveryPointArn=rp)
+    md = dict(meta.get("RestoreMetadata", {}))
+    md["availabilityZone"] = ctx.az
+    t1 = ctx.clock.monotonic()
+    rj = backup.start_restore_job(RecoveryPointArn=rp, Metadata=md, IamRoleArn=ctx.backup_role_arn, ResourceType=meta.get("ResourceType", "EBS"),
+                                  IdempotencyToken=f"r{ctx.run_id}")["RestoreJobId"]
+    rdesc = poll(lambda: _final(backup.describe_restore_job(RestoreJobId=rj), "Status"), clock=ctx.clock, timeout=1800, interval=15, what="복원 작업")[0]
+    res.metrics["aws_restore_job_s"] = round(ctx.clock.monotonic() - t1, 1)
+    if rdesc["Status"] != "COMPLETED":
+        raise RuntimeError(f"복원 작업이 {rdesc['Status']}로 끝났다")
+    restored = rdesc.get("CreatedResourceArn", "").rsplit("/", 1)[-1]
+    if restored:
+        ctx.on_cleanup(f"복원된 볼륨 {restored}", lambda: _delete_volume(ctx, restored))
+        ec2.create_tags(Resources=[restored], Tags=ctx.tags())
+    res.metrics["aws_total_s"] = round(res.metrics["aws_backup_job_s"] + res.metrics["aws_restore_job_s"], 1)
+
+    cloud = ctx.cloud_factory() if ctx.cloud_factory else None
+    if cloud is not None:
+        sid, snap_s = _create_snapshot(ctx, vid)                               # 같은 볼륨에서 우리 방식: 스냅샷 → 복원 검사
+        res.metrics["ours_snapshot_s"] = round(snap_s, 1)
+        t2 = ctx.clock.monotonic()
+        task = cloud.start_restore_check(sid)
+        verdict = cloud.restore_check_status(task)
+        res.metrics["ours_check_verdict_s"] = round(ctx.clock.monotonic() - t2, 2)
+        res.metrics["ours_check_verdict"] = f"{verdict.status}/{verdict.level}"
+        t3 = ctx.clock.monotonic()                                             # 같은 깊이로 맞추려고: 스냅샷에서 볼륨을 만들어 available까지 기다린다
+        v2 = ec2.create_volume(SnapshotId=sid, AvailabilityZone=ctx.az, TagSpecifications=ctx.tag_spec("volume"))["VolumeId"]
+        ctx.on_cleanup(f"검사용 볼륨 {v2}", lambda: _delete_volume(ctx, v2))
+        poll(lambda: ec2.describe_volumes(VolumeIds=[v2])["Volumes"][0]["State"] == "available", clock=ctx.clock, timeout=600, interval=5, what="검사용 볼륨 available")
+        res.metrics["ours_restore_available_s"] = round(ctx.clock.monotonic() - t3, 1)
+        res.metrics["ours_total_s"] = round(snap_s + res.metrics["ours_restore_available_s"], 1)
+    res.ok = True
+    return res
+
+
+def _final(desc: dict[str, Any], key: str) -> dict[str, Any] | None:
+    return desc if desc.get(key) in ("COMPLETED", "FAILED", "ABORTED", "EXPIRED") else None
+
+
+def _delete_recovery_points(ctx: Ctx, vault: str) -> None:
+    backup = ctx.clients("backup")
+    for rp in backup.list_recovery_points_by_backup_vault(BackupVaultName=vault).get("RecoveryPoints", []):
+        backup.delete_recovery_point(BackupVaultName=vault, RecoveryPointArn=rp["RecoveryPointArn"])
+    poll(lambda: not backup.list_recovery_points_by_backup_vault(BackupVaultName=vault).get("RecoveryPoints"), clock=ctx.clock, timeout=900, interval=15, what="복구 지점 삭제")
+
+
+def _delete_vault(ctx: Ctx, vault: str) -> None:
+    ctx.clients("backup").delete_backup_vault(BackupVaultName=vault)
+
+
+# ------------------------------------------------------------------ 4) CloudWatch 알람 중지 vs 우리 중지
+def step_alarm_stop(ctx: Ctx) -> StepResult:
+    res = StepResult("alarm_stop")
+    ec2, cw, ssm = ctx.clients("ec2"), ctx.clients("cloudwatch"), ctx.clients("ssm")
+    image = ssm.get_parameter(Name=AL2023_PARAM)["Parameter"]["Value"]
+    t0 = ctx.clock.monotonic()
+    iid = ec2.run_instances(ImageId=image, InstanceType="t3.micro", MinCount=1, MaxCount=1, MetadataOptions={"HttpTokens": "required"},
+                            InstanceInitiatedShutdownBehavior="stop", TagSpecifications=ctx.tag_spec("instance") + ctx.tag_spec("volume"))["Instances"][0]["InstanceId"]
+    ctx.on_cleanup(f"서버 {iid}", lambda: _terminate(ctx, iid))
+    poll(lambda: _state(ec2, iid) == "running", clock=ctx.clock, timeout=600, interval=10, what="서버 running")
+    res.metrics["instance_running_s"] = round(ctx.clock.monotonic() - t0, 1)
+
+    alarm = f"{ctx.prefix}-idle"
+    t1 = ctx.clock.monotonic()
+    cw.put_metric_alarm(AlarmName=alarm, Namespace="AWS/EC2", MetricName="CPUUtilization", Dimensions=[{"Name": "InstanceId", "Value": iid}],
+                        Statistic="Average", Period=300, EvaluationPeriods=1, Threshold=50.0, ComparisonOperator="LessThanThreshold",
+                        TreatMissingData="notBreaching", AlarmActions=[f"arn:aws:automate:{ctx.region}:ec2:stop"])
+    ctx.on_cleanup(f"알람 {alarm}", lambda: cw.delete_alarms(AlarmNames=[alarm]))
+    poll(lambda: cw.describe_alarms(AlarmNames=[alarm])["MetricAlarms"][0]["StateValue"] == "ALARM", clock=ctx.clock, timeout=1200, interval=15, what="알람 ALARM")
+    t_alarm = ctx.clock.monotonic()
+    res.metrics["alarm_fire_s"] = round(t_alarm - t1, 1)
+    poll(lambda: _state(ec2, iid) == "stopped", clock=ctx.clock, timeout=600, interval=15, what="서버 stopped")
+    res.metrics["alarm_to_stopped_s"] = round(ctx.clock.monotonic() - t_alarm, 1)
+    res.metrics["alarm_total_s"] = round(ctx.clock.monotonic() - t1, 1)
+    cw.delete_alarms(AlarmNames=[alarm])                                      # 우리 쪽 측정 전에 알람부터 지운다(다시 켜자마자 중지되지 않게)
+
+    cloud = ctx.cloud_factory() if ctx.cloud_factory else None
+    if cloud is not None:
+        ec2.start_instances(InstanceIds=[iid])
+        poll(lambda: _state(ec2, iid) == "running", clock=ctx.clock, timeout=600, interval=10, what="서버 running(재시작)")
+        t2 = ctx.clock.monotonic()
+        cloud.stop(iid)
+        res.metrics["ours_call_s"] = round(ctx.clock.monotonic() - t2, 2)
+        poll(lambda: _state(ec2, iid) == "stopped", clock=ctx.clock, timeout=600, interval=5, what="서버 stopped(우리 호출)")
+        res.metrics["ours_stop_s"] = round(ctx.clock.monotonic() - t2, 1)
+    res.ok = True
+    return res
+
+
+def _state(ec2: Any, iid: str) -> str:
+    return ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0]["State"]["Name"]
+
+
+def _terminate(ctx: Ctx, iid: str) -> None:
+    ec2 = ctx.clients("ec2")
+    ec2.terminate_instances(InstanceIds=[iid])
+    poll(lambda: _state(ec2, iid) == "terminated", clock=ctx.clock, timeout=600, interval=10, what="서버 terminated")
+
+
+RUNNERS: dict[str, Callable[[Ctx], StepResult]] = {"explorer": step_explorer, "cfn_delete": step_cfn_delete, "backup_restore": step_backup_restore, "alarm_stop": step_alarm_stop}
+
+
+# ------------------------------------------------------------------ 실행·보고
+def run_steps(ctx: Ctx, steps: Iterable[str], *, guard: ActionGuard | None = None, confirm: Callable[[str, StepPlan], None] | None = None,
+              max_seconds: float = 5400.0) -> list[StepResult]:
+    """읽기·소액부터 차례로 실행한다. 단계마다 확인(`confirm`)을 받고, 한 단계라도 실패하면 정리하고 그 뒤는 하지 않는다. 끝에 남은 자원을 `leftovers`로 보고한다."""
+    results: list[StepResult] = []
+    started = ctx.clock.monotonic()
+    for name in steps:
+        plan = PLANS[name]
+        if ctx.clock.monotonic() - started >= max_seconds:
+            results.append(StepResult(name, skipped="전체 시간 상한(--max-minutes)에 닿아 실행하지 않았다"))
+            continue
+        if confirm:
+            confirm(name, plan)
+        if guard:
+            guard.set_step(name)
+        ctx.log(f"== {name} 시작 ==")
+        try:
+            r = RUNNERS[name](ctx)
+        except Exception as exc:
+            r = StepResult(name, ok=False, error=f"{type(exc).__name__}: {str(exc)[:200]}")
+        r.leftovers = ctx.run_cleanup()
+        results.append(r)
+        if not r.ok and not r.skipped:
+            ctx.log(f"{name} 실패 — 이후 단계는 실행하지 않는다")
+            break
+    if guard:
+        guard.set_step(None)
+    return results
+
+
+def report_markdown(results: list[StepResult], *, region: str, started: datetime, run_id: str) -> str:
+    lines = [f"# L2 도구 비교 시험 — 실제 AWS(소유자 개인 계정, {region}) 실행 {started:%Y-%m-%d %H:%M}(UTC)", "",
+             f"실행 번호 `{run_id}`. 키·계정 번호는 기록하지 않았다. 아래 값은 **1회 실행**이며 반복·다른 리전은 확인하지 않았다 ⬜.", "",
+             "| 단계 | 결과 | 남은 자원 |", "|---|---|---|"]
+    for r in results:
+        state = "건너뜀: " + r.skipped if r.skipped else ("✅" if r.ok else f"❌ {r.error}")
+        lines.append(f"| {r.name} | {state} | {', '.join(r.leftovers) or '없음 ✅'} |")
+    for r in results:
+        if r.metrics:
+            lines += ["", f"## {r.name} 측정", "```json", json.dumps(r.metrics, ensure_ascii=False, indent=2, sort_keys=True), "```"]
+        lines += [f"- {n}" for n in r.notes]
+    lines += ["", "표기: 폴링 간격이 해상도이다(15초 단위 값은 ±15초). 우리 쪽 시간은 승인 대기를 뺀 기계 지연이다."]
+    return "\n".join(lines) + "\n"
+
+
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="도구 비교 시험(드라이런이 기본)")
+    ap.add_argument("--steps", default=",".join(STEPS), help=f"쉼표로 구분한 단계(기본 전부): {', '.join(STEPS)}")
+    ap.add_argument("--approve", action="store_true", help="실제 AWS 실행(소유자 승인·MFA 코드 입력 필요). 없으면 드라이런")
+    ap.add_argument("--out-dir", default="results")
+    ap.add_argument("--max-minutes", type=int, default=90)
+    return ap
+
+
+def main(argv: list[str] | None = None, *, session_factory: Callable[..., Any] | None = None, confirm: Callable[[str, StepPlan], None] | None = None,
+         clock: Clock | None = None, env: dict[str, str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    steps = [s.strip() for s in args.steps.split(",") if s.strip()]
+    bad = [s for s in steps if s not in PLANS]
+    if bad or not steps:
+        print(f"알 수 없는 단계: {bad or '(없음)'}")
+        return 2
+    steps = [s for s in STEPS if s in steps]                         # 항상 읽기·소액 → 변경 순서
+    env = os.environ if env is None else env
+    if not args.approve:
+        print(render_plan(steps))
+        print(f"필요한 설정(실제 실행 시): {ENV_ALLOW_COMPARE}=1(소유자 승인 뒤), SERVER_GUARD_COMPARE_ROLE_ARN, {ENV_BACKUP_ROLE_ARN}, "
+              "SERVER_GUARD_MFA_SERIAL, SERVER_GUARD_ACCOUNT_ID, SERVER_GUARD_AWS_PROFILE — 실제 실행은 `--approve`를 붙인다. (AWS 호출 없음)")
+        return 0
+    region = resolve_region(None, env)
+    run_env = {**env, ENV_ALLOW_COMPARE: "1"}
+    session = (session_factory or compare_session_from_env)(region=region, env=run_env)
+    guard = ActionGuard()
+    boto_session = getattr(session, "session", session)
+    guard.attach(boto_session)
+    clock = clock or Clock()
+    run_id = secrets.token_hex(4)
+    started = datetime.now(timezone.utc)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    from .boto3_cloud import Boto3Cloud
+    ctx = Ctx(clients=lambda n: boto_session.client(n), region=region, run_id=run_id, clock=clock, log=print,
+              backup_role_arn=env.get(ENV_BACKUP_ROLE_ARN, ""), cloud_factory=lambda: Boto3Cloud(region=region, session=boto_session))
+    guard.set_step(None)
+    ctx.account = boto_session.client("sts").get_caller_identity()["Account"]
+    confirm = confirm or (lambda name, plan: require_change_confirmation(f"[{name}] {plan.title} — 만드는 것: {', '.join(plan.creates)} (실제 변경, {plan.est_cost})"))
+    results = run_steps(ctx, steps, guard=guard, confirm=confirm, max_seconds=args.max_minutes * 60)
+    md = report_markdown(results, region=region, started=started, run_id=run_id)
+    path = out_dir / f"tool_compare{result_suffix(region)}_{started:%Y%m%dT%H%M%SZ}.md"
+    path.write_text(md, encoding="utf-8")
+    print(md)
+    left = [x for r in results for x in r.leftovers]
+    if left:
+        print("⚠️ 남은 자원이 있다 — 아래를 콘솔에서 직접 지운다(이름 접두어·태그로 찾는다): " + f"{NAME_PREFIX}-{run_id}, 태그 {RUN_TAG_KEY}={run_id}")
+        return 3
+    return 0 if all(r.ok or r.skipped for r in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,276 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadOnlyInRegion",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeInstances",
+        "logs:DescribeLogGroups",
+        "cloudwatch:DescribeAlarms",
+        "resource-explorer-2:ListIndexes",
+        "resource-explorer-2:GetIndex",
+        "resource-explorer-2:Search",
+        "backup:DescribeBackupJob",
+        "backup:DescribeRestoreJob",
+        "backup:ListRecoveryPointsByBackupVault",
+        "backup:GetRecoveryPointRestoreMetadata"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "ap-southeast-2"
+        }
+      }
+    },
+    {
+      "Sid": "ReadStacksOfThisComparison",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:DescribeStacks",
+        "cloudformation:DescribeStackResources",
+        "cloudformation:DescribeStackEvents"
+      ],
+      "Resource": "arn:aws:cloudformation:ap-southeast-2:<ACCT>:stack/sgcmp-*/*"
+    },
+    {
+      "Sid": "ReadPublicAmiParameter",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:ap-southeast-2::parameter/aws/service/ami-amazon-linux-latest/*"
+    },
+    {
+      "Sid": "CreateTaggedVolumesAndSnapshotsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateVolume",
+        "ec2:CreateSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:snapshot/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/purpose": "tool-compare",
+          "aws:RequestedRegion": "ap-southeast-2"
+        },
+        "Null": {
+          "aws:RequestTag/compare-run-id": "false"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSnapshotFromAnyVolumeSource",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshot",
+      "Resource": "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "ap-southeast-2"
+        }
+      }
+    },
+    {
+      "Sid": "RunOneSmallTaggedServerOnly",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:instance/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/purpose": "tool-compare",
+          "ec2:InstanceType": "t3.micro",
+          "aws:RequestedRegion": "ap-southeast-2"
+        }
+      }
+    },
+    {
+      "Sid": "RunInstancesNeedsTheseOtherResources",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2::image/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:subnet/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:security-group/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:network-interface/*"
+      ]
+    },
+    {
+      "Sid": "TagOnlyAtCreationWithTheTwoRunTags",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:snapshot/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:instance/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/purpose": "tool-compare"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "purpose",
+            "compare-run-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ChangeOrDeleteOnlyWhatIsTaggedForThisComparison",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteVolume",
+        "ec2:DeleteSnapshot",
+        "ec2:StopInstances",
+        "ec2:StartInstances",
+        "ec2:TerminateInstances"
+      ],
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:snapshot/*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:instance/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/purpose": "tool-compare",
+          "aws:RequestedRegion": "ap-southeast-2"
+        }
+      }
+    },
+    {
+      "Sid": "LogGroupsWithTheComparisonPrefixOnly",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:DeleteLogGroup"
+      ],
+      "Resource": "arn:aws:logs:ap-southeast-2:<ACCT>:log-group:/sgcmp-*"
+    },
+    {
+      "Sid": "StacksWithTheComparisonPrefixAndTagOnly",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:CreateStack",
+        "cloudformation:DeleteStack"
+      ],
+      "Resource": "arn:aws:cloudformation:ap-southeast-2:<ACCT>:stack/sgcmp-*/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/purpose": "tool-compare"
+        }
+      }
+    },
+    {
+      "Sid": "AlarmsWithTheComparisonPrefixOnly",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:PutMetricAlarm",
+        "cloudwatch:DeleteAlarms"
+      ],
+      "Resource": "arn:aws:cloudwatch:ap-southeast-2:<ACCT>:alarm:sgcmp-*"
+    },
+    {
+      "Sid": "BackupVaultsWithTheComparisonPrefixOnly",
+      "Effect": "Allow",
+      "Action": [
+        "backup:CreateBackupVault",
+        "backup:DeleteBackupVault"
+      ],
+      "Resource": "arn:aws:backup:ap-southeast-2:<ACCT>:backup-vault:sgcmp-*"
+    },
+    {
+      "Sid": "BackupAndRestoreJobsAndRecoveryPoints",
+      "Effect": "Allow",
+      "Action": [
+        "backup:StartBackupJob",
+        "backup:StartRestoreJob",
+        "backup:DeleteRecoveryPoint"
+      ],
+      "Resource": [
+        "arn:aws:backup:ap-southeast-2:<ACCT>:backup-vault:sgcmp-*",
+        "arn:aws:backup:ap-southeast-2:<ACCT>:recovery-point:*",
+        "arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*"
+      ]
+    },
+    {
+      "Sid": "ResourceExplorerIndexAndViewOfThisComparison",
+      "Effect": "Allow",
+      "Action": [
+        "resource-explorer-2:CreateIndex",
+        "resource-explorer-2:DeleteIndex",
+        "resource-explorer-2:CreateView",
+        "resource-explorer-2:DeleteView"
+      ],
+      "Resource": [
+        "arn:aws:resource-explorer-2:ap-southeast-2:<ACCT>:index/*",
+        "arn:aws:resource-explorer-2:ap-southeast-2:<ACCT>:view/*"
+      ]
+    },
+    {
+      "Sid": "ResourceExplorerMayCreateItsOwnServiceLinkedRole",
+      "Effect": "Allow",
+      "Action": "iam:CreateServiceLinkedRole",
+      "Resource": "arn:aws:iam::<ACCT>:role/aws-service-role/resource-explorer-2.amazonaws.com/AWSServiceRoleForResourceExplorer",
+      "Condition": {
+        "StringEquals": {
+          "iam:AWSServiceName": "resource-explorer-2.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "PassOnlyTheBackupServiceRoleToBackup",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::<ACCT>:role/sg-compare-backup",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "backup.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "DenyEverythingOutsideTheApprovedRegionExceptGlobalServices",
+      "Effect": "Deny",
+      "NotAction": [
+        "iam:*",
+        "sts:*",
+        "cloudformation:Describe*",
+        "route53:*",
+        "support:*"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": "ap-southeast-2"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDestructiveCalls",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:DeleteSecurityGroup",
+        "ec2:DeleteVpc",
+        "ec2:DeleteSubnet",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:DisableEbsEncryptionByDefault",
+        "iam:DeleteRole",
+        "iam:DeletePolicy",
+        "iam:AttachRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:CreateRole",
+        "iam:CreateUser",
+        "iam:CreateAccessKey",
+        "organizations:*",
+        "s3:*"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

@@ -1,0 +1,480 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "server-guard tool comparison permissions - compare role (MFA required), AWS Backup service role, tester permission. Policy bodies equal the repository policy JSON.",
+  "Metadata": {
+    "com.aws.cloudformation.Context": {
+      "arch": "비교용 역할 1(인라인 정책) + AWS Backup 서비스 역할 1 + 테스터 사용자 권한 1. 도구는 비교용 역할을 MFA로 맡아 이름 접두어 sgcmp·태그 purpose=tool-compare 자원만 만들고 지운다",
+      "must": [
+        "정책 본문 = 저장소 정책 JSON(생성기가 복사) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 --write",
+        "고정 이름(sg-compare-test·sg-compare-backup·sg-compare-v01)은 코드·정책이 참조 — 바꾸지 말 것(계정당 스택 1개)",
+        "테스터 사용자 sg-tester는 승인된 계약으로 고정 — 스택 생성 전에 이미 있어야 함, MFA 장치 등록은 사람이 한다",
+        "IAM 자원의 Description은 라틴 문자만(한글이면 스택 생성이 실패한다) — cfn-lint 시험이 잡는다",
+        "이 스택은 소유자가 비교 시험 범위를 결정 기록(D-081)으로 승인한 뒤에만 만든다. 시험이 끝나면 스택을 지운다(권한을 남기지 않는다)"
+      ],
+      "ref": [
+        "docs/06_qa-release/도구-비교-시험-계획-20261203.md",
+        "docs/02_technical-design/policies/IAM신뢰정책-비교시험-v01.json",
+        "docs/02_technical-design/policies/IAM정책-비교시험-v01.json",
+        "code/server_guard/scripts/build_cfn_compare_template.py"
+      ]
+    }
+  },
+  "Resources": {
+    "CompareRole": {
+      "Type": "AWS::IAM::Role",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "도구가 MFA로 맡는 비교용 역할",
+          "must": [
+            "신뢰 = 테스터 사용자 + MFA 1시간 이내",
+            "인라인 정책 이름 sg-compare-v01 고정",
+            "다른 정책을 붙이지 말 것"
+          ]
+        }
+      },
+      "Properties": {
+        "RoleName": "sg-compare-test",
+        "Description": "server-guard tool comparison role (MFA required)",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "OwnerWithMfaOnly",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:user/sg-tester"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "Bool": {
+                  "aws:MultiFactorAuthPresent": "true"
+                },
+                "NumericLessThan": {
+                  "aws:MultiFactorAuthAge": "3600"
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "sg-compare-v01",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadOnlyInRegion",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:DescribeVolumes",
+                    "ec2:DescribeSnapshots",
+                    "ec2:DescribeInstances",
+                    "logs:DescribeLogGroups",
+                    "cloudwatch:DescribeAlarms",
+                    "resource-explorer-2:ListIndexes",
+                    "resource-explorer-2:GetIndex",
+                    "resource-explorer-2:Search",
+                    "backup:DescribeBackupJob",
+                    "backup:DescribeRestoreJob",
+                    "backup:ListRecoveryPointsByBackupVault",
+                    "backup:GetRecoveryPointRestoreMetadata"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    }
+                  }
+                },
+                {
+                  "Sid": "ReadStacksOfThisComparison",
+                  "Effect": "Allow",
+                  "Action": [
+                    "cloudformation:DescribeStacks",
+                    "cloudformation:DescribeStackResources",
+                    "cloudformation:DescribeStackEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:cloudformation:ap-southeast-2:${AWS::AccountId}:stack/sgcmp-*/*"
+                  }
+                },
+                {
+                  "Sid": "ReadPublicAmiParameter",
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": "arn:aws:ssm:ap-southeast-2::parameter/aws/service/ami-amazon-linux-latest/*"
+                },
+                {
+                  "Sid": "CreateTaggedVolumesAndSnapshotsOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:CreateVolume",
+                    "ec2:CreateSnapshot"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:snapshot/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/purpose": "tool-compare",
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    },
+                    "Null": {
+                      "aws:RequestTag/compare-run-id": "false"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateSnapshotFromAnyVolumeSource",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateSnapshot",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    }
+                  }
+                },
+                {
+                  "Sid": "RunOneSmallTaggedServerOnly",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/purpose": "tool-compare",
+                      "ec2:InstanceType": "t3.micro",
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    }
+                  }
+                },
+                {
+                  "Sid": "RunInstancesNeedsTheseOtherResources",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    "arn:aws:ec2:ap-southeast-2::image/*",
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:subnet/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:security-group/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:network-interface/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "TagOnlyAtCreationWithTheTwoRunTags",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateTags",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:snapshot/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:instance/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/purpose": "tool-compare"
+                    },
+                    "ForAllValues:StringEquals": {
+                      "aws:TagKeys": [
+                        "purpose",
+                        "compare-run-id"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Sid": "ChangeOrDeleteOnlyWhatIsTaggedForThisComparison",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:DeleteVolume",
+                    "ec2:DeleteSnapshot",
+                    "ec2:StopInstances",
+                    "ec2:StartInstances",
+                    "ec2:TerminateInstances"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:snapshot/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:instance/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/purpose": "tool-compare",
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    }
+                  }
+                },
+                {
+                  "Sid": "LogGroupsWithTheComparisonPrefixOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogGroup",
+                    "logs:DeleteLogGroup"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:logs:ap-southeast-2:${AWS::AccountId}:log-group:/sgcmp-*"
+                  }
+                },
+                {
+                  "Sid": "StacksWithTheComparisonPrefixAndTagOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "cloudformation:CreateStack",
+                    "cloudformation:DeleteStack"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:cloudformation:ap-southeast-2:${AWS::AccountId}:stack/sgcmp-*/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/purpose": "tool-compare"
+                    }
+                  }
+                },
+                {
+                  "Sid": "AlarmsWithTheComparisonPrefixOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "cloudwatch:PutMetricAlarm",
+                    "cloudwatch:DeleteAlarms"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:cloudwatch:ap-southeast-2:${AWS::AccountId}:alarm:sgcmp-*"
+                  }
+                },
+                {
+                  "Sid": "BackupVaultsWithTheComparisonPrefixOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "backup:CreateBackupVault",
+                    "backup:DeleteBackupVault"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:backup:ap-southeast-2:${AWS::AccountId}:backup-vault:sgcmp-*"
+                  }
+                },
+                {
+                  "Sid": "BackupAndRestoreJobsAndRecoveryPoints",
+                  "Effect": "Allow",
+                  "Action": [
+                    "backup:StartBackupJob",
+                    "backup:StartRestoreJob",
+                    "backup:DeleteRecoveryPoint"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:backup:ap-southeast-2:${AWS::AccountId}:backup-vault:sgcmp-*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:backup:ap-southeast-2:${AWS::AccountId}:recovery-point:*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "ResourceExplorerIndexAndViewOfThisComparison",
+                  "Effect": "Allow",
+                  "Action": [
+                    "resource-explorer-2:CreateIndex",
+                    "resource-explorer-2:DeleteIndex",
+                    "resource-explorer-2:CreateView",
+                    "resource-explorer-2:DeleteView"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:resource-explorer-2:ap-southeast-2:${AWS::AccountId}:index/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:resource-explorer-2:ap-southeast-2:${AWS::AccountId}:view/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "ResourceExplorerMayCreateItsOwnServiceLinkedRole",
+                  "Effect": "Allow",
+                  "Action": "iam:CreateServiceLinkedRole",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/aws-service-role/resource-explorer-2.amazonaws.com/AWSServiceRoleForResourceExplorer"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:AWSServiceName": "resource-explorer-2.amazonaws.com"
+                    }
+                  }
+                },
+                {
+                  "Sid": "PassOnlyTheBackupServiceRoleToBackup",
+                  "Effect": "Allow",
+                  "Action": "iam:PassRole",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/sg-compare-backup"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:PassedToService": "backup.amazonaws.com"
+                    }
+                  }
+                },
+                {
+                  "Sid": "DenyEverythingOutsideTheApprovedRegionExceptGlobalServices",
+                  "Effect": "Deny",
+                  "NotAction": [
+                    "iam:*",
+                    "sts:*",
+                    "cloudformation:Describe*",
+                    "route53:*",
+                    "support:*"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringNotEquals": {
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    }
+                  }
+                },
+                {
+                  "Sid": "DenyDestructiveCalls",
+                  "Effect": "Deny",
+                  "Action": [
+                    "ec2:DeleteSecurityGroup",
+                    "ec2:DeleteVpc",
+                    "ec2:DeleteSubnet",
+                    "ec2:ModifyInstanceAttribute",
+                    "ec2:DisableEbsEncryptionByDefault",
+                    "iam:DeleteRole",
+                    "iam:DeletePolicy",
+                    "iam:AttachRolePolicy",
+                    "iam:PutRolePolicy",
+                    "iam:CreateRole",
+                    "iam:CreateUser",
+                    "iam:CreateAccessKey",
+                    "organizations:*",
+                    "s3:*"
+                  ],
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "BackupServiceRole": {
+      "Type": "AWS::IAM::Role",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "AWS Backup이 백업·복원 작업에 쓰는 서비스 역할 — 비교용 역할은 이 역할 하나만 서비스에 넘길 수 있다(iam:PassRole)"
+        }
+      },
+      "Properties": {
+        "RoleName": "sg-compare-backup",
+        "Description": "server-guard tool comparison AWS Backup service role",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "backup.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
+          "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores"
+        ]
+      }
+    },
+    "TesterMayAssumeCompareRole": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "테스터 사용자가 비교용 역할을 맡는 권한 — 관리형 정책(인라인은 같은 이름이 있으면 덮어쓴다)",
+          "must": [
+            "역할 맡기 외의 권한을 넣지 말 것"
+          ]
+        }
+      },
+      "Properties": {
+        "ManagedPolicyName": "sg-compare-tester",
+        "Description": "server-guard tool comparison tester permission (assume compare role only)",
+        "Users": [
+          "sg-tester"
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AssumeCompareRole",
+              "Effect": "Allow",
+              "Action": "sts:AssumeRole",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "CompareRole",
+                  "Arn"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "CompareRoleArn": {
+      "Description": "SERVER_GUARD_COMPARE_ROLE_ARN에 넣는 값",
+      "Value": {
+        "Fn::GetAtt": [
+          "CompareRole",
+          "Arn"
+        ]
+      }
+    },
+    "BackupRoleArn": {
+      "Description": "SERVER_GUARD_COMPARE_BACKUP_ROLE_ARN에 넣는 값",
+      "Value": {
+        "Fn::GetAtt": [
+          "BackupServiceRole",
+          "Arn"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,196 @@
+"""도구 비교 시험용 IAM 정책·신뢰 정책·설정 스택(`IAM정책-비교시험-v01.json` 외, D-081 초안) 시험 — AWS를 호출하지 않는다.
+
+이 시험이 보장하는 것: ① 정책이 허용하는 행동이 하네스 계획(`l2_compare.PLANS`)이 선언한 행동과 **정확히 같다**(넘치게 열어 두지도, 모자라 실행이 막히지도 않는다)
+② 바꾸는 행동은 이름 접두어(`sgcmp`)나 태그(`purpose=tool-compare`)로 좁혀져 있고, 자원 `*`는 읽기뿐이다 ③ 템플릿이 정책 JSON·코드 상수와 어긋나지 않는다
+④ cfn-lint 오류·경고가 없고 인라인 정책 크기 한도 안이다.
+이 시험이 보장하지 못하는 것: AWS가 이 정책·스택을 **실제로 받아들이는지**와 조건 키가 의도대로 평가되는지(⬜) — 적용 전에 IAM 정책 시뮬레이터로 확인한다.
+"""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from server_guard import l2_compare as lc
+from server_guard.aws_session import APPROVED_COMPARE_ROLE_NAME
+
+try:
+    from cfnlint.api import lint_all
+except ImportError:                                     # pragma: no cover
+    lint_all = None
+
+REPO = Path(__file__).resolve().parents[3]
+POLICY_DIR = REPO / "docs" / "02_technical-design" / "policies"
+POLICY = json.loads((POLICY_DIR / "IAM정책-비교시험-v01.json").read_text(encoding="utf-8"))
+TRUST = json.loads((POLICY_DIR / "IAM신뢰정책-비교시험-v01.json").read_text(encoding="utf-8"))
+
+READ_PREFIXES = ("Describe", "List", "Get", "Search")
+# 자원을 접두어·태그로 좁히지 못하는 허용(이유와 함께): 실행 중 AWS가 요구하는 부수 자원, 원본 볼륨 읽기 권한
+EXEMPT_FROM_NARROWING = {
+    "RunInstancesNeedsTheseOtherResources": "RunInstances는 이미지·서브넷·보안 그룹·네트워크 인터페이스에도 권한을 요구한다(태그 조건을 걸 수 없는 자원)",
+    "CreateSnapshotFromAnyVolumeSource": "스냅샷을 만들 때 원본 볼륨에 대한 권한이 필요하다(새 스냅샷은 다른 문장이 태그로 좁힌다)",
+    "BackupAndRestoreJobsAndRecoveryPoints": "복구 지점·복원 대상은 AWS Backup이 이름을 정해 접두어로 좁힐 수 없다(금고는 접두어로 좁혔다)",
+    "ResourceExplorerIndexAndViewOfThisComparison": "인덱스·보기는 AWS가 ID를 만들어 접두어로 좁힐 수 없다(이 계정·리전으로만 좁혔다)",
+    "ReadPublicAmiParameter": "공개 AMI 파라미터 읽기(경로로 좁혔다)",
+}
+
+
+@pytest.fixture(scope="module")
+def gen():
+    spec = importlib.util.spec_from_file_location("build_cfn_compare_template", REPO / "code" / "server_guard" / "scripts" / "build_cfn_compare_template.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _actions(stmt) -> list[str]:
+    a = stmt.get("Action", [])
+    return [a] if isinstance(a, str) else list(a)
+
+
+def _allows():
+    return [s for s in POLICY["Statement"] if s["Effect"] == "Allow"]
+
+
+def _denies():
+    return [s for s in POLICY["Statement"] if s["Effect"] == "Deny"]
+
+
+def _resources(stmt) -> list[str]:
+    r = stmt.get("Resource", [])
+    return [r] if isinstance(r, str) else list(r)
+
+
+# ---- ① 정책 ↔ 계획
+def test_the_policy_allows_exactly_the_actions_the_plans_declare():
+    allowed = {a for s in _allows() for a in _actions(s)}
+    declared = lc.required_actions(lc.STEPS)
+    assert allowed - declared == set(), f"계획에 없는 행동을 허용한다(넘치게 열었다): {sorted(allowed - declared)}"
+    assert declared - allowed == set(), f"계획의 행동을 정책이 허용하지 않는다(실행이 막힌다): {sorted(declared - allowed)}"
+
+
+def test_no_allowed_action_is_denied_by_the_policys_own_deny_statements():
+    allowed = {a for s in _allows() for a in _actions(s)}
+    for stmt in _denies():
+        denied = set(_actions(stmt))
+        clash = {a for a in allowed if a in denied or any(d.endswith("*") and a.startswith(d[:-1]) for d in denied)}
+        assert not clash, (stmt["Sid"], sorted(clash))
+
+
+def test_the_only_iam_actions_are_the_service_linked_role_for_explorer_and_passing_the_backup_role():
+    iam = {a for s in _allows() for a in _actions(s) if a.startswith("iam:")}
+    assert iam == {"iam:CreateServiceLinkedRole", "iam:PassRole"}
+
+
+# ---- ② 좁힘
+def test_resource_star_is_only_ever_used_for_read_only_actions():
+    for s in _allows():
+        if "*" in _resources(s):
+            assert all(a.split(":", 1)[1].startswith(READ_PREFIXES) for a in _actions(s)), (s["Sid"], _actions(s))
+
+
+def test_every_mutating_allow_is_narrowed_by_name_prefix_or_tag_or_has_a_documented_reason():
+    bad = []
+    for s in _allows():
+        acts = _actions(s)
+        if all(a.split(":", 1)[1].startswith(READ_PREFIXES) for a in acts):
+            continue
+        cond = json.dumps(s.get("Condition", {}))
+        narrowed = ("RequestTag/purpose" in cond or "ResourceTag/purpose" in cond or any("sgcmp-" in r or "sgcmp" in r for r in _resources(s))
+                    or s["Sid"] in EXEMPT_FROM_NARROWING or any("role/sg-compare-backup" in r or "aws-service-role/resource-explorer" in r for r in _resources(s)))
+        if not narrowed:
+            bad.append(s["Sid"])
+    assert bad == [], f"접두어·태그로 좁히지 않은 변경 허용: {bad}"
+
+
+def test_the_exemptions_name_real_statements_only():
+    sids = {s["Sid"] for s in _allows()}
+    assert set(EXEMPT_FROM_NARROWING) <= sids
+
+
+def test_the_tag_and_prefix_in_the_policy_are_the_ones_the_harness_uses():
+    text = json.dumps(POLICY)
+    assert f'"aws:RequestTag/{lc.PURPOSE_TAG[0]}": "{lc.PURPOSE_TAG[1]}"' in text and f"{lc.NAME_PREFIX}-" in text
+    assert f"aws:RequestTag/{lc.RUN_TAG_KEY}" in text
+    assert all("ap-southeast-2" in json.dumps(s) for s in _allows() if "Condition" in s and "RequestedRegion" in json.dumps(s["Condition"]))
+    assert "ec2:InstanceType" in text and '"t3.micro"' in text                    # 서버는 t3.micro만
+
+
+def test_the_policy_has_a_region_deny_and_a_destructive_deny():
+    sids = {s["Sid"] for s in _denies()}
+    assert {"DenyEverythingOutsideTheApprovedRegionExceptGlobalServices", "DenyDestructiveCalls"} <= sids
+
+
+# ---- ③ 신뢰 정책·상수
+def test_the_trust_policy_lets_only_the_tester_in_and_only_with_mfa():
+    assert len(TRUST["Statement"]) == 1
+    st = TRUST["Statement"][0]
+    assert st["Principal"] == {"AWS": "arn:aws:iam::<ACCT>:user/sg-tester"} and st["Action"] == "sts:AssumeRole"
+    assert st["Condition"]["Bool"]["aws:MultiFactorAuthPresent"] == "true" and st["Condition"]["NumericLessThan"]["aws:MultiFactorAuthAge"] == "3600"
+
+
+def test_the_role_names_in_code_policy_and_template_agree(gen):
+    assert gen.ROLE_NAME == APPROVED_COMPARE_ROLE_NAME == "sg-compare-test"
+    pass_role = next(s for s in _allows() if "iam:PassRole" in _actions(s))
+    assert _resources(pass_role) == [f"arn:aws:iam::<ACCT>:role/{gen.BACKUP_ROLE_NAME}"]
+    assert pass_role["Condition"]["StringEquals"]["iam:PassedToService"] == "backup.amazonaws.com"
+
+
+# ---- ③ 템플릿
+def test_the_checked_in_template_equals_what_the_generator_builds(gen):
+    assert gen.OUT_FILE.read_text(encoding="utf-8") == gen.render()
+    assert gen.main(["--check"]) == 0
+
+
+def test_the_template_contains_no_placeholder_no_account_number_and_no_extra_resources(gen):
+    text = gen.OUT_FILE.read_text(encoding="utf-8")
+    assert "<ACCT>" not in text and not re.search(r"(?<!\d)\d{12}(?!\d)", text)
+    tpl = json.loads(text)
+    assert {k: v["Type"] for k, v in tpl["Resources"].items()} == {
+        "CompareRole": "AWS::IAM::Role", "BackupServiceRole": "AWS::IAM::Role", "TesterMayAssumeCompareRole": "AWS::IAM::ManagedPolicy"}
+    role = tpl["Resources"]["CompareRole"]["Properties"]
+    assert role["RoleName"] == "sg-compare-test" and role["MaxSessionDuration"] == 3600 and len(role["Policies"]) == 1 and "ManagedPolicyArns" not in role
+    assert tpl["Resources"]["BackupServiceRole"]["Properties"]["ManagedPolicyArns"] == gen.BACKUP_MANAGED
+    assert tpl["Resources"]["TesterMayAssumeCompareRole"]["Properties"]["Users"] == ["sg-tester"]            # 인라인(AWS::IAM::Policy)로 덮어쓰지 않는다
+
+
+def test_the_account_placeholder_becomes_a_template_variable_not_a_literal(gen):
+    tpl = json.loads(gen.OUT_FILE.read_text(encoding="utf-8"))
+    doc = tpl["Resources"]["CompareRole"]["Properties"]["Policies"][0]["PolicyDocument"]
+    flat = json.dumps(doc)
+    assert "${AWS::AccountId}" in flat and "Fn::Sub" in flat
+
+
+# ---- ④ cfn-lint·크기
+def _need_lint():
+    if lint_all is None:
+        pytest.fail("cfn-lint가 필요하다(requirements.txt에 고정된 의존성) — `pip install -r code/server_guard/requirements.txt`")
+
+
+def _problems(body: str):
+    return [m for m in lint_all(body) if not m.rule.id.startswith("I")]
+
+
+def test_cfn_lint_finds_no_errors_or_warnings_in_the_template(gen):
+    _need_lint()
+    found = [(m.rule.id, m.linenumber, m.message[:90]) for m in _problems(gen.OUT_FILE.read_text(encoding="utf-8"))]
+    assert found == [], found
+
+
+def test_cfn_lint_really_flags_what_aws_would_refuse(gen):
+    _need_lint()
+    bad = json.loads(gen.OUT_FILE.read_text(encoding="utf-8"))
+    bad = copy.deepcopy(bad)
+    bad["Resources"]["CompareRole"]["Properties"]["Description"] = "비교 역할"
+    bad["Resources"]["CompareRole"]["Properties"]["Bogus"] = 1
+    ids = {m.rule.id for m in _problems(json.dumps(bad, ensure_ascii=False))}
+    assert ids, "cfn-lint가 아무것도 못 잡는다 — 위 시험이 의미가 없다"
+
+
+def test_the_inline_policy_fits_the_cloudformation_inline_size_limit():
+    compact = re.sub(r"\s+", "", json.dumps(POLICY, ensure_ascii=False))
+    assert len(compact) <= 10_240, len(compact)                                  # 역할 인라인 정책 한도(공백 제외)

@@ -39,6 +39,9 @@ ENV_ACCOUNT = "SERVER_GUARD_ACCOUNT_ID"   # 소유자가 승인한 시험 계정
 ENV_START_ROLE_ARN = "SERVER_GUARD_START_ROLE_ARN"   # **시작 시험**(`l2_start_check`)용 역할 ARN — 정리용 역할(`ENV_ROLE_ARN`)과 따로 둔다(권한 분리, S0 결정 9)
 ENV_ALLOW_START = "SERVER_GUARD_ALLOW_START_AWS"   # 시작 시험의 **별도** 승인 표시. DEC-006이 승인한 역할은 정리용뿐이라 시작용 역할은 소유자가 DEC-006 보탬으로 승인한 **뒤에만** 1로 둔다(`ENV_ALLOW_REAL`로는 열리지 않는다)
 ENV_START_BOUNDARY = "SERVER_GUARD_START_BOUNDARY_ARN"   # 시작용 정책이 접속용 역할 생성에 요구하는 권한 경계 정책 ARN
+ENV_COMPARE_ROLE_ARN = "SERVER_GUARD_COMPARE_ROLE_ARN"   # **도구 비교 시험**(`l2_compare`, D-081 초안)용 역할 ARN — 정리용·시작용과 따로 둔다(권한 분리)
+ENV_ALLOW_COMPARE = "SERVER_GUARD_ALLOW_COMPARE_AWS"   # 비교 시험의 **별도** 승인 표시. 소유자가 비교 시험 범위를 결정 기록(D-081)으로 승인한 **뒤에만** 1로 둔다(다른 승인 표시로는 열리지 않는다)
+APPROVED_COMPARE_ROLE_NAME = "sg-compare-test"   # 비교 시험용 역할 이름(승인 전에는 이 값이 있어도 `ENV_ALLOW_COMPARE` 없이는 쓰이지 않는다)
 APPROVED_START_ROLE_NAME = "sg-start-test"     # 시작 시험용 역할 이름(소유자 승인 전에는 이 값이 있어도 `ENV_ALLOW_START` 없이는 쓰이지 않는다)
 APPROVED_ROLE_NAME = "sg-cleanup-test"        # 소유자가 승인한 역할 이름(DEC-006 ⑤). 승인 범위를 넓히면 결정 기록을 먼저 고치고 이 값을 바꾼다
 APPROVED_REGIONS = frozenset({"ap-southeast-2"})    # 승인한 리전(시드니, 이슈 #47)
@@ -196,6 +199,13 @@ SESSION_TAG_KEY = "provision-id"                                         # 시�
 _SESSION_TAG_VALUE = re.compile(r"plan-[A-Za-z0-9_.-]{1,200}")
 
 
+_PURPOSES = {                                                              # 세션 목적 → (승인 표시 환경 변수, 승인한 역할 이름)
+    "cleanup": (ENV_ALLOW_REAL, APPROVED_ROLE_NAME),
+    "start": (ENV_ALLOW_START, APPROVED_START_ROLE_NAME),
+    "compare": (ENV_ALLOW_COMPARE, APPROVED_COMPARE_ROLE_NAME),
+}
+
+
 def validate_session_tags(session_tags: Mapping[str, str] | None, purpose: str) -> list[dict[str, str]]:
     """세션 태그를 `AssumeRole`의 `Tags` 모양으로 바꾼다. **시작용 세션만**, 키는 `provision-id` 하나, 값은 계획 ID 모양일 때만 받는다(MFA 코드를 묻기 전에 걸러낸다)."""
     if not session_tags:
@@ -234,13 +244,13 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
     잘못된 계정의 자원을 건드리는 것을 막는다) ③ MFA로 역할을 맡고, 돌려받은 **계정이 역할 ARN의 계정과 같은지 확인**한 뒤 임시 자격 세션을 돌려준다.
     `sts`는 시험용(가짜 클라이언트)이다. `session_tags`(시작용만): 역할을 맡을 때 세션 태그를 붙인다 — 신뢰 정책 v02가 `sts:TagSession`을 허용해야 한다(없으면 맡기 단계에서 거부된다)."""
     env = os.environ if env is None else env
-    if purpose not in ("cleanup", "start"):
+    if purpose not in _PURPOSES:
         raise SessionConfigError("세션 목적이 올바르지 않다")
     tags = validate_session_tags(session_tags, purpose)
-    approval_env, role_name = (ENV_ALLOW_START, APPROVED_START_ROLE_NAME) if purpose == "start" else (ENV_ALLOW_REAL, APPROVED_ROLE_NAME)   # 시작 시험은 **자기 승인 표시·자기 역할**만 쓴다
+    approval_env, role_name = _PURPOSES[purpose]                            # 시작·비교 시험은 **자기 승인 표시·자기 역할**만 쓴다(서로 열어 주지 않는다)
     approved = allow_real_calls if allow_real_calls is not None else env.get(approval_env) == "1"
     if not approved:
-        raise RealCallNotApproved(f"이 세션은 실제 AWS 호출로 이어진다 — 소유자의 명시 승인(DEC-006{' 보탬' if purpose == 'start' else ''}) 뒤 {approval_env}=1(또는 --approve)로 실행한다")
+        raise RealCallNotApproved(f"이 세션은 실제 AWS 호출로 이어진다 — 소유자의 명시 승인(DEC-006{' 보탬' if purpose != 'cleanup' else ''}) 뒤 {approval_env}=1(또는 --approve)로 실행한다")
     if not config.role_arn or not config.mfa_serial:
         raise SessionConfigError(f"실제 AWS 호출 세션에는 {ENV_ROLE_ARN}·{ENV_MFA_SERIAL} 설정(시험 계정의 MFA 역할)이 필요하다 — 기본 AWS 자격으로는 실행하지 않는다")
     if not _ROLE_ARN.fullmatch(config.role_arn) or not _MFA_SERIAL.fullmatch(config.mfa_serial):
@@ -298,6 +308,22 @@ def start_session_from_env(*, plan_id: str, region: str | None = None, token_pro
     **`plan_id`(승인한 계획 ID)가 필수다** — 시작용 정책 v03은 세션 태그(`provision-id`)가 없으면 보안 그룹 규칙 변경·종료·삭제를 거부하므로, 태그 없는 세션은 보안 그룹만 만들고 실패해 잔여물을 남긴다(자동 리뷰 #78)."""
     return create_session(start_config_from_env(env, region=region), token_provider=token_provider, sts=sts, env=env, purpose="start",
                           session_tags={SESSION_TAG_KEY: plan_id})
+
+
+def compare_config_from_env(env: Mapping[str, str] | None = None, *, region: str | None = None) -> SessionConfig:
+    """비교 시험용 설정: 역할 ARN만 `SERVER_GUARD_COMPARE_ROLE_ARN`에서 읽고 나머지(MFA·계정·프로파일·리전)는 정리용과 같다. 정리용·시작용 역할 ARN은 읽지 않는다."""
+    env = os.environ if env is None else env
+    base = config_from_env(env, region=region)
+    role = env.get(ENV_COMPARE_ROLE_ARN) or None
+    if role is not None and not _ROLE_ARN.fullmatch(role):
+        raise SessionConfigError("비교용 역할 ARN 형식이 올바르지 않다")
+    return SessionConfig(region=base.region, profile=base.profile, role_arn=role, mfa_serial=base.mfa_serial, expected_account=base.expected_account)
+
+
+def compare_session_from_env(*, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
+                             env: Mapping[str, str] | None = None) -> AwsSession:
+    """도구 비교 시험(`l2_compare`)의 진입점: **비교용 역할**과 **비교 시험의 별도 승인 표시**(`SERVER_GUARD_ALLOW_COMPARE_AWS`)로 세션을 만든다. 세션 태그는 쓰지 않는다."""
+    return create_session(compare_config_from_env(env, region=region), token_provider=token_provider, sts=sts, env=env, purpose="compare")
 
 
 def session_from_env(*, region: str | None = None, token_provider: Callable[[], str] | None = None, sts: Any | None = None) -> AwsSession:
