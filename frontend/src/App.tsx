@@ -1,4 +1,8 @@
 import { useState } from 'react'
+import { StepGuardContext } from './context/stepGuardContext'
+import { stepBlockedReason } from './lib/stepGuard'
+import type { DeployRecord } from './lib/stepGuard'
+import { useBackendMode } from './hooks/useBackendMode'
 import ProjectStartPage from './pages/ProjectStart/ProjectStartPage'
 import DesignPageContainer from './pages/Design/DesignPageContainer'
 import DeployPageContainer from './pages/Deploy/DeployPageContainer'
@@ -15,18 +19,29 @@ function App() {
   // 아직 없으면(분석 없이 넘어온 경우) undefined로 두고, 각 화면이 자기 mock 값을 쓴다.
   const { work, design, setAnalysis, analyzePath } = useCurrentWork()
   const planId = design?.planId
+  const { mode } = useBackendMode()
+  // 마지막 배포 실행 결과(계획 ID·상태). 운영 단계는 이 계획이 「만들기 완료」일 때만 열린다(lib/stepGuard).
+  const [deploy, setDeploy] = useState<DeployRecord | undefined>(undefined)
+  const guard = (step: StepKey) => stepBlockedReason(step, { design, deploy, mode })
 
+  // 사이드바·「다음」 버튼 어느 쪽에서 오든 같은 조건으로 막는다(화면이 막혀 있어도 여기서 한 번 더).
   function handleNavigate(step: StepKey) {
-    if (IMPLEMENTED_STEPS.includes(step)) setPage(step)
+    if (IMPLEMENTED_STEPS.includes(step) && guard(step) === null) setPage(step)
   }
 
+  let screen
   if (page === 'design') {
-    return <DesignPageContainer work={work} onAnalyzePath={analyzePath} onNavigate={handleNavigate} />
+    screen = <DesignPageContainer work={work} onAnalyzePath={analyzePath} onNavigate={handleNavigate} />
+  } else if (page === 'deploy') {
+    screen = <DeployPageContainer design={design} onNavigate={handleNavigate} onDeployResult={setDeploy} />
+  } else if (page === 'ops') {
+    screen = <OpsPageContainer planId={planId} onNavigate={handleNavigate} />
+  } else if (page === 'cleanup') {
+    screen = <CleanupPage planId={planId} onNavigate={handleNavigate} />
+  } else {
+    screen = <ProjectStartPage onNavigate={handleNavigate} onAnalysisChange={setAnalysis} />
   }
-  if (page === 'deploy') return <DeployPageContainer design={design} onNavigate={handleNavigate} />
-  if (page === 'ops') return <OpsPageContainer planId={planId} onNavigate={handleNavigate} />
-  if (page === 'cleanup') return <CleanupPage planId={planId} onNavigate={handleNavigate} />
-  return <ProjectStartPage onNavigate={handleNavigate} onAnalysisChange={setAnalysis} />
+  return <StepGuardContext.Provider value={guard}>{screen}</StepGuardContext.Provider>
 }
 
 export default App

@@ -1,5 +1,8 @@
 import stepCheckIcon from '../../assets/step-check-icon.svg'
+import { useState } from 'react'
 import { useAuth } from '../../context/authContext'
+import { useStepGuard } from '../../context/stepGuardContext'
+import { ApiError } from '../../lib/apiClient'
 import './Sidebar.css'
 
 export type StepKey = 'start' | 'design' | 'deploy' | 'ops' | 'cleanup'
@@ -26,6 +29,26 @@ export default function Sidebar({
   onSelectStep,
 }: SidebarProps) {
   const { user, logout } = useAuth()
+  const guard = useStepGuard() // 「다음」 버튼과 같은 조건(lib/stepGuard)으로 막는다
+  const [notice, setNotice] = useState<string | null>(null)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
+
+  function select(step: StepKey) {
+    const reason = guard(step)
+    setNotice(reason)
+    if (reason === null) onSelectStep?.(step)
+  }
+
+  function handleLogout() {
+    setLoggingOut(true)
+    setLogoutError(null)
+    logout().catch((err: unknown) => {
+      setLoggingOut(false)
+      setLogoutError(err instanceof ApiError ? err.message : '로그아웃하지 못했어요. 서버 연결을 확인해 주세요.')
+    })
+  }
+
   return (
     <aside className="ps-sidebar">
       <div className="ps-brand">
@@ -36,12 +59,15 @@ export default function Sidebar({
         {STEPS.map((step) => {
           const isActive = step.key === activeStep
           const isDone = completedSteps.includes(step.key)
+          const blocked = !isActive && guard(step.key) !== null
           return (
             <button
               key={step.key}
               type="button"
-              className={`ps-step${isActive ? ' ps-step--active' : ''}`}
-              onClick={() => onSelectStep?.(step.key)}
+              className={`ps-step${isActive ? ' ps-step--active' : ''}${blocked ? ' ps-step--blocked' : ''}`}
+              aria-disabled={blocked}
+              title={blocked ? (guard(step.key) ?? undefined) : undefined}
+              onClick={() => select(step.key)}
             >
               <span className="ps-step-dot" style={{ backgroundColor: step.dotColor }} />
               <div className="ps-step-text">
@@ -57,18 +83,30 @@ export default function Sidebar({
           )
         })}
       </nav>
-      {user && (
-        <div className="ps-account">
-          <p className="ps-account-label">내 계정</p>
-          <p className="ps-account-name">@{user.login}</p>
-          <button type="button" className="ps-account-logout" onClick={logout}>
-            로그아웃
-          </button>
-        </div>
+      {notice && (
+        <p className="ps-step-notice" role="status">
+          {notice}
+        </p>
       )}
-      <div className="ps-tagline">
-        <p className="ps-tagline-title">아이디어에서 운영까지</p>
-        <p className="ps-tagline-sub">CPC가 함께 준비할게요.</p>
+      <div className="ps-sidebar-bottom">
+        {user && (
+          <div className="ps-account">
+            <p className="ps-account-label">내 계정</p>
+            <p className="ps-account-name">@{user.login}</p>
+            <button type="button" className="ps-account-logout" disabled={loggingOut} onClick={handleLogout}>
+              {loggingOut ? '로그아웃 중…' : logoutError ? '로그아웃 다시 시도' : '로그아웃'}
+            </button>
+            {logoutError && (
+              <p className="ps-account-error" role="alert">
+                {logoutError}
+              </p>
+            )}
+          </div>
+        )}
+        <div className="ps-tagline">
+          <p className="ps-tagline-title">아이디어에서 운영까지</p>
+          <p className="ps-tagline-sub">CPC가 함께 준비할게요.</p>
+        </div>
       </div>
     </aside>
   )
