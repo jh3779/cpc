@@ -146,6 +146,7 @@ def test_an_ops_stop_goes_through_the_pipeline_and_reports_the_reread_state(monk
     assert fake_of().get(rid).state == "stopped"
     assert events_for(rid)[-3:] == [("owner_asked", "stop"), ("approval_issued", "stop"), ("stopped", "EXECUTED")]
     assert [e["details"] for e in session().pipeline.audit.entries if e["event"] == "stopped"] == [{"stop_called": True}]
+    assert [e["actor"] for e in session().pipeline.audit.entries if e["event"] == "approval_issued"] == [wb.WEB_APPROVER]   # 로그인을 끈 기본: 소유자 본인
     assert session().pipeline.audit.verify() == []                       # 세션의 감사 체인에 그대로 이어진다
     again = act(c, "stop", rid)
     assert again.status_code == 409 and again.json()["detail"] == wb.OPS_ALREADY_STOPPED

@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
-from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, WEB_APPROVER, OpsOutcome, OpsTarget, WebActionError, WebBackend, make_backend
+from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_history import HistoryStore
@@ -992,19 +992,22 @@ class OpsActionOut(BaseModel):
     detail: str
 
 
-def _ops_plan(plan_id: str) -> None:
-    """운영 조치 경로가 계획 ID를 받는 한 곳. 로그인을 켠 서버의 「계획 주인만」 검사도 여기에 붙인다."""
+def _ops_plan(request: Request, plan_id: str) -> None:
+    """운영 조치 경로가 계획 ID를 받는 한 곳: 형식(400) → 로그인을 켠 서버면 이 사람의 계획인지(`_own`, 남의 계획·없는 계획은 같은 404).
+    계획을 통과한 뒤 그 계획 안에서 대상이 아닌 자원 ID는 백엔드가 409로 답한다 — 계획 소유 거절과 섞지 않는다."""
     if not _OPS_PLAN_ID.fullmatch(plan_id):
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    _own(request, plan_id)
 
 
-def _ops_guard(plan_id: str, req: OpsActionIn) -> str:
-    """운영 조치 요청을 받는 한 곳: 계획 ID → 지금 이 서버의 모드·인스턴스 → 확인 체크. 승인자를 돌려준다(로그인을 켠 서버는 로그인 사용자로 바꾼다)."""
-    _ops_plan(plan_id)
+def _ops_guard(request: Request, plan_id: str, req: OpsActionIn) -> str:
+    """운영 조치 요청을 받는 한 곳: 계획(형식·주인) → 지금 이 서버의 모드·인스턴스 → 확인 체크. 승인자를 돌려준다
+    (로그인을 켠 서버는 로그인 사용자, 끈 서버는 지금처럼 소유자 본인 — `_approver`)."""
+    _ops_plan(request, plan_id)
     _check_client(req.expected_mode, req.server_instance)
     if not req.checked:
         raise HTTPException(400, "이 서버에 대한 조치를 확인했다는 체크 없이는 실행할 수 없어요.")
-    return WEB_APPROVER
+    return _approver(request)[0]
 
 
 def _targets_out(targets: Iterable[OpsTarget]) -> list[OpsTargetOut]:
@@ -1017,9 +1020,9 @@ def _ops_action_out(o: OpsOutcome) -> OpsActionOut:
 
 
 @app.get("/api/ops/{plan_id}/actions", response_model=OpsActionsOut)
-def ops_actions(plan_id: str) -> OpsActionsOut:
+def ops_actions(plan_id: str, request: Request) -> OpsActionsOut:
     """운영 화면의 조치 대상(읽기만). 정리 화면과 같은 계획 세션의 제안에서 고른다."""
-    _ops_plan(plan_id)
+    _ops_plan(request, plan_id)
     try:
         acts = BACKEND.ops_actions(plan_id)
     except WebActionError as exc:
@@ -1031,9 +1034,9 @@ def ops_actions(plan_id: str) -> OpsActionsOut:
 
 
 @app.post("/api/ops/{plan_id}/stop", response_model=OpsActionOut)
-def ops_stop(plan_id: str, req: OpsActionIn) -> OpsActionOut:
+def ops_stop(plan_id: str, req: OpsActionIn, request: Request) -> OpsActionOut:
     """서버 하나 중지. 대상은 이 계획의 정리 제안 중 중지 항목뿐이고, 정리와 같은 파이프라인(승인 → 중지 직전 재확인 → 실행기 → 감사)을 거친다."""
-    approver = _ops_guard(plan_id, req)
+    approver = _ops_guard(request, plan_id, req)
     try:
         out = BACKEND.ops_stop(plan_id, req.resource_id, approver)
     except WebActionError as exc:
@@ -1042,9 +1045,9 @@ def ops_stop(plan_id: str, req: OpsActionIn) -> OpsActionOut:
 
 
 @app.post("/api/ops/{plan_id}/start", response_model=OpsActionOut)
-def ops_start(plan_id: str, req: OpsActionIn) -> OpsActionOut:
+def ops_start(plan_id: str, req: OpsActionIn, request: Request) -> OpsActionOut:
     """되돌리기: 이 백엔드가 중지한 서버 하나 다시 시작. 근거는 이 백엔드의 감사 기록이고, 시작 경로(승인 → 시작 직전 재확인 → 실행기 → 감사)를 거친다."""
-    approver = _ops_guard(plan_id, req)
+    approver = _ops_guard(request, plan_id, req)
     try:
         out = BACKEND.ops_start(plan_id, req.resource_id, approver)
     except WebActionError as exc:
