@@ -36,6 +36,7 @@ from .backup import BackupVerifier
 from .clock import SimClock
 from .deployer import Deployment, make_approval, run_deployment
 from .gate import Ledger
+from .ops_status import OpsReport, collect_ops_status
 from .executor import DurableIntentLog, IntentLog, ensure_snapshot, resume
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult
 from .port import CloudError, NotFound
@@ -462,6 +463,15 @@ class CleanupBackend:
             self._sessions[plan_id] = s
             return s
 
+    def read_world(self, plan_id: str) -> tuple[Any, Any]:
+        """운영 현황(읽기 전용)이 볼 클라우드와 시계. 이 계획의 정리 세션이 있으면 같은 것을 본다(승인 결과가 바로 보이게). 세션은 새로 만들지 않는다."""
+        self._guard()
+        with self._lock:
+            s = self._sessions.get(plan_id)
+        if s is not None:
+            return s.cloud, s.pipeline.clock
+        return self._world_for(plan_id)
+
     def _guard(self) -> None:
         try:
             self._before_call()
@@ -731,6 +741,18 @@ class WebBackend:
     @property
     def deploy_blocked_reason(self) -> str | None:
         return None if self.deploy_enabled else self.deploy.disabled_reason  # type: ignore[union-attr]
+
+    def ops_report(self, plan_id: str) -> OpsReport:
+        """운영 현황(D-049, 읽기 전용). mock은 보여 줄 실제 값이 없으므로 지어내지 않고 거절한다."""
+        if self.cleanup is None:
+            raise WebActionError(409, "모의(mock) 모드에는 운영 현황이 없어요 — engine 또는 aws 모드의 서버에서 조회해 주세요.")
+        try:
+            cloud, clock = self.cleanup.read_world(plan_id)
+            return collect_ops_status(cloud, clock.now(), scope=SCOPE_TAG)
+        except WebActionError:
+            raise
+        except Exception as exc:                                    # 원문에는 계정 번호가 든 ARN이 있을 수 있어 종류만 알린다
+            raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
 
     def check_client(self, expected_mode: str | None, server_instance: str | None) -> None:
         """위험 작업(배포 승인·정리 백업·정리 승인)의 요청이 **지금 이 서버**의 모드·인스턴스를 보고 보낸 것인지 확인한다.

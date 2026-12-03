@@ -29,11 +29,11 @@ EXPIRING_WITHIN = timedelta(days=2)
 
 # 표시 순서(위쪽일수록 먼저 봐야 한다)와 한국어 이름
 _FLAG_ORDER = ("expired", "idle_candidate", "expiring_soon", "activity_unknown", "bad_expiry_tag", "no_expiry_tag", "keep")
-_FLAG_KO = {
+FLAG_KO = {
     "expired": "만료 지남", "idle_candidate": "방치 후보", "expiring_soon": "만료 임박", "activity_unknown": "활동 알 수 없음",
     "bad_expiry_tag": "만료 태그 형식 오류", "no_expiry_tag": "만료일 없음", "keep": "보존 표시(keep)",
 }
-_KIND_KO = {"instance": "서버", "volume": "디스크", "log_group": "로그 그룹", "role": "IAM 역할"}
+KIND_KO = {"instance": "서버", "volume": "디스크", "log_group": "로그 그룹", "role": "IAM 역할"}
 
 
 @dataclass(frozen=True)
@@ -142,17 +142,17 @@ def collect_ops_status(
 
 # ---------- 보여 주기 ----------
 def _item_line(i: OpsItem) -> str:
-    parts = [f"{i.id} ({_KIND_KO.get(i.kind, i.kind)}, {i.state})"]
+    parts = [f"{i.id} ({KIND_KO.get(i.kind, i.kind)}, {i.state})"]
     if i.kind == "instance":
         parts.append(f"마지막 활동 {i.idle_hours}시간 전" if i.idle_hours is not None else "마지막 활동 알 수 없음(권한 거부 또는 데이터 없음)")
     if i.expires is not None and i.days_left is not None:
         parts.append(f"만료 {i.expires:%m-%d}" + (f"(남은 {i.days_left}일)" if i.days_left >= 0 else f"({-i.days_left}일 지남)"))
     parts.append(f"소유자 {i.owner}")
-    shown = [_FLAG_KO[f] for f in i.flags if f != "keep"]
+    shown = [FLAG_KO[f] for f in i.flags if f != "keep"]
     if len(shown) > 1:                                          # 한 자원에 표시가 여럿이면 모두 적는다(요약 개수와 줄이 어긋나 보이지 않게)
         parts.append("표시: " + ", ".join(shown))
     if "keep" in i.flags:
-        parts.append(_FLAG_KO["keep"])
+        parts.append(FLAG_KO["keep"])
     return " · ".join(parts)
 
 
@@ -169,7 +169,7 @@ def render_ops_text(report: OpsReport) -> str:
         group = [i for i in report.items if (f in i.flags) and not any(g in i.flags for g in _FLAG_ORDER[:_FLAG_ORDER.index(f)] if g != "keep")]
         if not group or f == "keep":
             continue
-        lines.append(f"[{_FLAG_KO[f]}] {len(group)}개")
+        lines.append(f"[{FLAG_KO[f]}] {len(group)}개")
         lines += [f"  - {_item_line(i)}" for i in group]
     ok = [i for i in report.items if not any(f != "keep" for f in i.flags)]
     if ok:
@@ -191,10 +191,10 @@ def render_ops_section_html(report: OpsReport) -> str:
     c = report.counts()
     rows = []
     for i in report.items:
-        flags = ", ".join(_FLAG_KO[f] for f in i.flags) or "이상 없음"
+        flags = ", ".join(FLAG_KO[f] for f in i.flags) or "이상 없음"
         act = (f"{i.idle_hours}시간 전" if i.idle_hours is not None else "알 수 없음(권한 거부 또는 데이터 없음)") if i.kind == "instance" else "-"
         exp = (f"{i.expires:%m-%d}(남은 {i.days_left}일)" if (i.days_left or 0) >= 0 else f"{i.expires:%m-%d}({-(i.days_left or 0)}일 지남)") if i.expires else "-"
-        rows.append(f"<tr><td>{e(i.id)}</td><td>{e(_KIND_KO.get(i.kind, i.kind))}</td><td>{e(i.state)}</td><td>{e(act)}</td>"
+        rows.append(f"<tr><td>{e(i.id)}</td><td>{e(KIND_KO.get(i.kind, i.kind))}</td><td>{e(i.state)}</td><td>{e(act)}</td>"
                     f"<td>{e(exp)}</td><td>{e(i.owner)}</td><td>{e(flags)}</td></tr>")
     table = ("<table><thead><tr><th>자원</th><th>종류</th><th>상태</th><th>마지막 활동</th><th>만료</th><th>소유자</th><th>표시</th></tr></thead>"
              f"<tbody>{''.join(rows)}</tbody></table>") if rows else "<p class=\"muted\">표시할 자원이 없습니다.</p>"

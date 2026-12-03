@@ -1,0 +1,5015 @@
+{
+  "mode": "a5_profile_export_not_official_score",
+  "plan_sha256": "392e5ba7248346ac0ca529dc1f31c2976165d4530053533ee61689cc7cbdbe23",
+  "provenance": {
+    "commit": "0af8a898843e0e6d72fd54de2bb59e0f45ac70a4",
+    "fixed_at": "2026-11-27T01:18:00+09:00",
+    "expected_concat_sha256": "ca858a3a194d8c4f6e29ef62ed0ff3e06219b393c6b569d4c97d548c7c92083b",
+    "expected_sha256": "35755b6b5d19b3f385ccd8752765fb887a98a455bf974ba1b4fe45dc1a1dbf57",
+    "mapping_sha256": "07590f6fd91939277630334d38d6d0adb829ccfcddfe0b36c773be86a89fb2e3",
+    "scorer_sha256": "ad655876802024c49e866bd75b4d7210971ec9d414b00bc8ac5fecd9e09bee21",
+    "manifest_sha256": "d346b7a8961adee2d3607399a48de8747376d2761002db6da70e9ed8deb500c9",
+    "original_test_sha256": "f669a6343665695d0c9ff80640fa36524e543345b9a8bd119145ef4db43d0835",
+    "corpus_list_sha256": "2787c23d97c4eadabed76b37380927db6805704b4c0b356a548bf57abd2d1333"
+  },
+  "record_origin": "owner_api",
+  "model_version": "gpt-6-sol",
+  "rows": [
+    {
+      "sample_id": "ambiguous-both-signals",
+      "round_no": 1,
+      "rule": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "llm"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [
+        "port"
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [
+        {
+          "field": "port",
+          "value": 5000,
+          "path": "app.py",
+          "evidence": "app.run(port=5000)"
+        }
+      ],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "framework",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "ambiguous-both-signals",
+      "round_no": 2,
+      "rule": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "llm"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [
+        "port"
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [
+        {
+          "field": "port",
+          "value": 5000,
+          "path": "app.py",
+          "evidence": "app.run(port=5000)"
+        }
+      ],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "framework",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "ambiguous-both-signals",
+      "round_no": 3,
+      "rule": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "flask",
+        "entry": "unknown",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "framework",
+            "path": "app.py",
+            "value": "from flask import Flask",
+            "source": "llm"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "llm"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [
+        "framework",
+        "port"
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "entry",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [
+        {
+          "field": "framework",
+          "value": "flask",
+          "path": "app.py",
+          "evidence": "from flask import Flask"
+        },
+        {
+          "field": "port",
+          "value": 5000,
+          "path": "app.py",
+          "evidence": "app.run(port=5000)"
+        }
+      ],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "django-postgres",
+      "round_no": 1,
+      "rule": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "manage.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "django-postgres",
+      "round_no": 2,
+      "rule": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "manage.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "django-postgres",
+      "round_no": 3,
+      "rule": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "manage.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "empty-folder",
+      "round_no": 1,
+      "rule": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": ".gitkeep",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "empty-folder",
+      "round_no": 2,
+      "rule": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": ".gitkeep",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "empty-folder",
+      "round_no": 3,
+      "rule": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": ".gitkeep",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-mongo",
+      "round_no": 1,
+      "rule": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-mongo",
+      "round_no": 2,
+      "rule": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-mongo",
+      "round_no": 3,
+      "rule": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-mysql",
+      "round_no": 1,
+      "rule": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-mysql",
+      "round_no": 2,
+      "rule": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-mysql",
+      "round_no": 3,
+      "rule": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-postgres-pg",
+      "round_no": 1,
+      "rule": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-postgres-pg",
+      "round_no": 2,
+      "rule": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "express-postgres-pg",
+      "round_no": 3,
+      "rule": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "fastapi-nodb-docker",
+      "round_no": 1,
+      "rule": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "main.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "fastapi-nodb-docker",
+      "round_no": 2,
+      "rule": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "main.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "fastapi-nodb-docker",
+      "round_no": 3,
+      "rule": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "main.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-mysql-dockerfile",
+      "round_no": 1,
+      "rule": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-mysql-dockerfile",
+      "round_no": 2,
+      "rule": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-mysql-dockerfile",
+      "round_no": 3,
+      "rule": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-nodb-wsgi",
+      "round_no": 1,
+      "rule": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "wsgi.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-nodb-wsgi",
+      "round_no": 2,
+      "rule": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "wsgi.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-nodb-wsgi",
+      "round_no": 3,
+      "rule": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "wsgi.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-postgres-basic",
+      "round_no": 1,
+      "rule": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-postgres-basic",
+      "round_no": 2,
+      "rule": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "flask-postgres-basic",
+      "round_no": 3,
+      "rule": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "lambda-basic",
+      "round_no": 1,
+      "rule": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "lambda-basic",
+      "round_no": 2,
+      "rule": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "lambda-basic",
+      "round_no": 3,
+      "rule": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "lambda-with-deps",
+      "round_no": 1,
+      "rule": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "lambda-with-deps",
+      "round_no": 2,
+      "rule": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "lambda-with-deps",
+      "round_no": 3,
+      "rule": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "node-lambda",
+      "round_no": 1,
+      "rule": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "kind",
+          "unsupported_evidence"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "entry",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "node-lambda",
+      "round_no": 2,
+      "rule": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "kind",
+          "unsupported_evidence"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "entry",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "node-lambda",
+      "round_no": 3,
+      "rule": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "kind",
+          "unsupported_evidence"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "entry",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "partial-web-no-entry",
+      "round_no": 1,
+      "rule": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "partial-web-no-entry",
+      "round_no": 2,
+      "rule": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "partial-web-no-entry",
+      "round_no": 3,
+      "rule": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "serverless-handler",
+      "round_no": 1,
+      "rule": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "handler.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "serverless-handler",
+      "round_no": 2,
+      "rule": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "handler.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "serverless-handler",
+      "round_no": 3,
+      "rule": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "handler.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "serverless-yml-node",
+      "round_no": 1,
+      "rule": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js",
+        "serverless.yml"
+      ],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "serverless-yml-node",
+      "round_no": 2,
+      "rule": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js",
+        "serverless.yml"
+      ],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "serverless-yml-node",
+      "round_no": 3,
+      "rule": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js",
+        "serverless.yml"
+      ],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ]
+    },
+    {
+      "sample_id": "static-many-pages",
+      "round_no": 1,
+      "rule": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "about.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "contact.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "static-many-pages",
+      "round_no": 2,
+      "rule": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "about.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "contact.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "static-many-pages",
+      "round_no": 3,
+      "rule": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "about.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "contact.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "static-plain-html",
+      "round_no": 1,
+      "rule": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "static-plain-html",
+      "round_no": 2,
+      "rule": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "static-plain-html",
+      "round_no": 3,
+      "rule": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "static-with-favicon",
+      "round_no": 1,
+      "rule": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "favicon.ico",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "static-with-favicon",
+      "round_no": 2,
+      "rule": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "favicon.ico",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "static-with-favicon",
+      "round_no": 3,
+      "rule": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "no_call:no_safe_files",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "favicon.ico",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "unrecognized-misc",
+      "round_no": 1,
+      "rule": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "notes.txt",
+        "README.md"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "unrecognized-misc",
+      "round_no": 2,
+      "rule": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "notes.txt",
+        "README.md"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    },
+    {
+      "sample_id": "unrecognized-misc",
+      "round_no": 3,
+      "rule": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "replay_status": "replayed",
+      "known_changed": [],
+      "unknown_filled": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "notes.txt",
+        "README.md"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "accepted": [],
+      "rejected": []
+    }
+  ],
+  "coverage_complete": true,
+  "official_score": null
+}

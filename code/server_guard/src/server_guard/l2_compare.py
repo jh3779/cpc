@@ -1,4 +1,4 @@
-"""L2 도구 비교 시험(D-081 초안) — AWS 도구와 우리 구현을 **같은 시나리오·같은 지표**로 재고, 결과를 표로 남긴다.
+"""L2 도구 비교 시험(D-081) — AWS 도구와 우리 구현을 **같은 시나리오·같은 지표**로 재고, 결과를 표로 남긴다.
 
 잴 수 있는 네 가지만 한다(나머지 도구는 이유와 함께 문서로 비교, `docs/06_qa-release/도구-비교-시험-계획-20261203.md`):
   explorer        Resource Explorer 조회 지연·누락  vs  우리 수집(`Boto3Cloud.list_inventory`)
@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -32,8 +33,8 @@ from typing import Any, Callable, Iterable
 
 from botocore.exceptions import ClientError, ParamValidationError
 
-from .aws_session import (ENV_ALLOW_COMPARE, RealCallNotApproved, SessionConfigError, SessionExpired, compare_session_from_env, region_az, require_change_confirmation,
-                          resolve_region, result_suffix)
+from .aws_session import (ENV_ACCOUNT, ENV_ALLOW_COMPARE, RealCallNotApproved, SessionConfigError, SessionExpired, compare_session_from_env, region_az,
+                          read_approved_team_account, require_approved_team_account, require_change_confirmation, resolve_region, result_suffix)
 
 ENV_BACKUP_ROLE_ARN = "SERVER_GUARD_COMPARE_BACKUP_ROLE_ARN"     # AWS Backup이 맡을 서비스 역할(설정 스택이 만든다, `iam:PassRole`은 이 역할 하나에만 허용)
 PURPOSE_TAG = ("purpose", "tool-compare")
@@ -148,12 +149,26 @@ class UndeclaredApiCall(RuntimeError):
     """단계 계획에 없는 AWS 호출 — 호출이 AWS로 나가기 전에 막았다."""
 
 
+class LedgerWriteError(RuntimeError):
+    """실행 원장에 기록하지 못해 새로 만들거나 켜는 호출을 AWS로 나가기 전에 막았다."""
+
+
+_UNRECORDED_VERBS = ("Describe", "List", "Get", "Search", "Delete", "Terminate")
+_UNRECORDED_ACTIONS = frozenset({"ec2:StopInstances", "ec2:CreateTags"})        # 중지는 비용을 줄인다. 태그는 복원된 볼륨(태그 없음)을 지우기 전에 붙여야 한다
+
+
+def may_run_unrecorded(action: str) -> bool:
+    """원장이 고장 난 뒤에도 보내는 호출: 조회와 정리. 이것까지 막으면 만든 자원이 계정에 남는다. 그 밖(모르는 호출 포함)은 막는다."""
+    return action in _UNRECORDED_ACTIONS or action.partition(":")[2].startswith(_UNRECORDED_VERBS)
+
+
 class ActionGuard:
     """boto3 세션의 `before-call` 훅: 현재 단계가 선언한 행동만 AWS로 보낸다. 선언에 없는 호출은 예외로 막는다."""
 
     def __init__(self) -> None:
         self.allowed: frozenset[str] = ALWAYS_ALLOWED
         self.calls: dict[str, int] = {}
+        self.ledger: "TeamRunLedger | None" = None                    # 팀 계정 실행: 호출을 보내기 전에 원장에 한 줄씩 쓴다
 
     def set_step(self, name: str | None) -> None:
         self.allowed = ALWAYS_ALLOWED if name is None else ALWAYS_ALLOWED | PLANS[name].actions
@@ -165,6 +180,10 @@ class ActionGuard:
         action = iam_action(model.service_model.service_name, model.name)
         if action not in self.allowed:
             raise UndeclaredApiCall(f"선언하지 않은 AWS 호출을 막았다: {action}")
+        if self.ledger is not None:
+            optional = may_run_unrecorded(action)
+            if (self.ledger.broken and not optional) or (not self.ledger.record_call(action) and not optional):
+                raise LedgerWriteError(f"실행 원장에 기록하지 못해 이 호출을 보내지 않았다: {action}")
         self.calls[action] = self.calls.get(action, 0) + 1
 
 
@@ -211,7 +230,7 @@ _UNANSWERED_CODES = frozenset({"RequestTimeout", "RequestTimeoutException", "Req
 
 def _definitely_rejected(exc: BaseException) -> bool:
     """요청이 **분명히 처리되지 않았는가**(보내지 않았거나 AWS가 4xx로 거절, 408·429와 처리 여부를 말해 주지 않는 오류 코드 제외). 그 밖의 실패(응답 시간 초과·5xx·중단)는 만들어졌을 수 있다."""
-    if isinstance(exc, (UndeclaredApiCall, ParamValidationError)):
+    if isinstance(exc, (UndeclaredApiCall, LedgerWriteError, ParamValidationError)):
         return True
     if isinstance(exc, ClientError):
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
@@ -291,6 +310,7 @@ class Ctx:
     intents: IntentLog = field(default_factory=IntentLog)
     deadline: float | None = None                            # 단계 실행 중에만: 전체 시간 상한(monotonic)
     interrupted: bool = False                                # 정리 중에 중단 요청이 있었다
+    shared_account: bool = False                             # 팀(공유) 계정 — 계정 전체에 영향을 주는 자원(Resource Explorer 인덱스)은 만들지 않는다
     current: "StepResult | None" = None                      # 실행 중인 단계의 결과(실패해도 그때까지 잰 값을 보고서에 남기려고 쥐고 있다)
 
     def begin(self, name: str) -> "StepResult":
@@ -471,6 +491,9 @@ def step_explorer(ctx: Ctx) -> StepResult:
     res = ctx.begin("explorer")
     rex = ctx.clients("resource-explorer-2")
     existing = any(ix.get("Region") == ctx.region for ix in rex.list_indexes().get("Indexes", []))
+    if not existing and ctx.shared_account:                            # 아무것도 만들기 전에 멈춘다
+        res.skipped = "공유(팀) 계정에는 Resource Explorer 인덱스를 만들지 않는다 — 이 리전에 인덱스가 없어 측정하지 않았다"
+        return res
     if existing:                                                       # 처음부터 있던 인덱스는 그대로 쓴다 — 만들지도 지우지도 않고, 이번 실행의 보기·자원만 만들고 지운다
         res.metrics["index_existing"] = True
         res.notes.append("이 리전에 Resource Explorer 인덱스가 이미 있어 그대로 썼다(만들지도 지우지도 않음). 이번 실행이 만든 것은 보기와 시험 자원뿐이다.")
@@ -987,8 +1010,11 @@ def run_steps(ctx: Ctx, steps: Iterable[str], *, guard: ActionGuard | None = Non
     return results
 
 
-def report_markdown(results: list[StepResult], *, region: str, started: datetime, run_id: str) -> str:
-    lines = [f"# L2 도구 비교 시험 — 실제 AWS(소유자 개인 계정, {region}) 실행 {started:%Y-%m-%d %H:%M}(UTC)", "",
+ACCOUNT_LABELS = {"personal": "소유자 개인 계정", "team": "팀 시험 계정"}
+
+
+def report_markdown(results: list[StepResult], *, region: str, started: datetime, run_id: str, account: str = "personal") -> str:
+    lines = [f"# L2 도구 비교 시험 — 실제 AWS({ACCOUNT_LABELS[account]}, {region}) 실행 {started:%Y-%m-%d %H:%M}(UTC)", "",
              f"실행 번호 `{run_id}`. 키·계정 번호는 기록하지 않았다. 아래 값은 **1회 실행**이며 반복·다른 리전은 확인하지 않았다 ⬜.", "",
              "| 단계 | 결과 | 남은 자원 |", "|---|---|---|"]
     for r in results:
@@ -1005,6 +1031,7 @@ def report_markdown(results: list[StepResult], *, region: str, started: datetime
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="도구 비교 시험(드라이런이 기본)")
     ap.add_argument("--steps", default=",".join(STEPS), help=f"쉼표로 구분한 단계(기본 전부): {', '.join(STEPS)}")
+    ap.add_argument("--account", choices=sorted(ACCOUNT_LABELS), help="실제 실행에 필수: 설정 계정의 종류. 보고서에 적고, 저장소 밖 승인 팀 계정 번호 파일과 대조한다")
     ap.add_argument("--approve", action="store_true", help="실제 AWS 실행(소유자 승인·MFA 코드 입력 필요). 없으면 드라이런")
     ap.add_argument("--out-dir", default="results")
     ap.add_argument("--max-minutes", type=int, default=90, help="전체 시간 상한 — 넘으면 측정 대기와 새 생성을 멈춘다(정리는 끝까지 하므로 더 걸릴 수 있다)")
@@ -1025,8 +1052,16 @@ def main(argv: list[str] | None = None, *, session_factory: Callable[..., Any] |
     if not args.approve:
         print(render_plan(steps))
         print(f"필요한 설정(실제 실행 시): {ENV_ALLOW_COMPARE}=1(소유자 승인 뒤), SERVER_GUARD_COMPARE_ROLE_ARN, {ENV_BACKUP_ROLE_ARN}, "
-              "SERVER_GUARD_MFA_SERIAL, SERVER_GUARD_ACCOUNT_ID, SERVER_GUARD_AWS_PROFILE — 실제 실행은 `--approve`를 붙인다. (AWS 호출 없음)")
+              "SERVER_GUARD_MFA_SERIAL, SERVER_GUARD_ACCOUNT_ID, SERVER_GUARD_AWS_PROFILE — 실제 실행은 `--approve --account personal|team`을 붙인다. (AWS 호출 없음)")
         return 0
+    if not args.account:
+        print("시작하지 않는다(AWS 호출 없음): --account personal 또는 --account team을 붙인다(보고서 표기와 계정 대조에 쓴다)")
+        return 2
+    try:
+        _check_account_kind(args.account, env)                    # MFA 코드를 묻기 전, AWS를 부르기 전에
+    except SessionConfigError as exc:
+        print(f"시작하지 않는다(AWS 호출 없음): {exc}")
+        return 2
     lock = _lock_run(Path(args.out_dir))                          # 같은 결과 폴더의 실행은 하나만 — 의도 기록을 서로 닫거나 남의 자원을 만지지 않게
     if lock is None:
         print("시작하지 않는다(AWS 호출 없음): 같은 결과 폴더에서 다른 실행이 진행 중이다")
@@ -1035,6 +1070,104 @@ def main(argv: list[str] | None = None, *, session_factory: Callable[..., Any] |
         return _approved_run(args, steps, env, session_factory=session_factory, confirm=confirm, clock=clock)
     finally:
         lock.close()
+
+
+ENV_TEAM_APPROVAL = "SERVER_GUARD_TEAM_COMPARE_APPROVAL_FILE"       # 팀 계정 비교 시험 승인 파일(저장소 밖) — 기본 ~/.config/server-guard/team_compare_approval.json
+TEAM_DECISION = "D-086"
+TEAM_MAX_STARTS = 5                                                 # D-086: 총 3회 + 실패 재시도 최대 2회. 코드는 「시작 횟수」로 막는다(재시도 구분은 사람이)
+TEAM_LEDGER = "team_compare_ledger.jsonl"                           # 승인 파일과 같은 폴더 — 결과 폴더를 바꿔도 같은 원장
+
+
+def _team_approval(env: Any, account: str) -> tuple[int, Path]:
+    """승인 파일의 (허용 시작 횟수, 원장 경로). 없거나 읽지 못하거나 내용이 맞지 않으면 예외. 계정 번호는 메시지에 싣지 않는다."""
+    path = Path(env.get(ENV_TEAM_APPROVAL) or os.environ.get(ENV_TEAM_APPROVAL) or Path.home() / ".config/server-guard/team_compare_approval.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        decision, approved_account, by, starts = data["decision"], data["account"], data["approved_by"], data["max_starts"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SessionConfigError(f"팀 계정 승인 파일을 읽지 못했다({type(exc).__name__}) — {ENV_TEAM_APPROVAL} 또는 ~/.config/server-guard/team_compare_approval.json (계획 문서 10절)") from None
+    if decision != TEAM_DECISION or approved_account != account or not (isinstance(by, str) and by.strip()):
+        raise SessionConfigError(f"팀 계정 승인 파일의 내용이 맞지 않다 — decision은 {TEAM_DECISION}, account는 설정 계정, approved_by(승인한 사람)가 있어야 한다")
+    if type(starts) is not int or not 1 <= starts <= TEAM_MAX_STARTS:
+        raise SessionConfigError(f"팀 계정 승인 파일의 max_starts는 1~{TEAM_MAX_STARTS}의 정수여야 한다({TEAM_DECISION}의 승인 상한)")
+    return starts, path.parent / TEAM_LEDGER
+
+
+class TeamRunLedger:
+    """팀 계정 실행의 내구성 있는 원장. **세션을 만들기 전에** 시작 한 칸을 쓰고, 실행하는 동안 파일 잠금을 쥔다(다른 결과 폴더·다른 프로세스도 겹치지 않는다).
+    세션을 만들지 못한 시작(AWS 자원 없음)만 되돌린다. 계정 번호는 쓰지 않는다."""
+
+    def __init__(self, handle: Any, run_id: str, number: int, limit: int):
+        self.handle, self.run_id, self.number, self.limit = handle, run_id, number, limit
+        self.broken = False                                           # 한 번이라도 못 썼으면 이 실행은 끝까지 고장으로 본다
+
+    @classmethod
+    def reserve(cls, env: Any, account: str, run_id: str) -> "TeamRunLedger":
+        import fcntl
+        limit, path = _team_approval(env, account)
+        try:
+            handle = path.open("a+", encoding="utf-8")
+        except OSError as exc:
+            raise SessionConfigError(f"팀 계정 실행 원장을 열지 못했다({type(exc).__name__})") from None
+        try:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise SessionConfigError("다른 팀 계정 실행이 진행 중이다") from None
+            try:
+                handle.seek(0)
+                events = [json.loads(line)["event"] for line in handle.read().splitlines() if line.strip()]
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise SessionConfigError(f"팀 계정 실행 원장을 읽지 못해 몇 번 실행했는지 알 수 없다({type(exc).__name__}) — {path}을 확인한다") from None
+            used = events.count("start") - events.count("released")
+            if used >= limit:
+                raise SessionConfigError(f"팀 계정 실행 상한({limit}회 시작)에 닿았다 — 더 실행하려면 새 승인이 필요하다")
+            ledger = cls(handle, run_id, used + 1, limit)
+            try:
+                ledger._write("start")
+            except (OSError, ValueError) as exc:
+                raise SessionConfigError(f"팀 계정 실행 원장에 쓰지 못했다({type(exc).__name__}) — {path}을 확인한다") from None
+        except BaseException:
+            with contextlib.suppress(OSError):
+                handle.close()
+            raise
+        return ledger
+
+    def _write(self, event: str, **info: Any) -> None:
+        self.handle.write(json.dumps({"event": event, "run": self.run_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **info}, ensure_ascii=False) + "\n")
+        self.handle.flush()
+        os.fsync(self.handle.fileno())
+
+    def record_call(self, action: str) -> bool:
+        """AWS에 보내기 **전에** 호출 한 줄을 디스크에 쓴다. 프로세스가 죽거나 마지막 줄을 못 써도 무엇을 불렀는지 남는다. 못 쓰면 False."""
+        try:
+            self._write("call", action=action)
+            return True
+        except (OSError, ValueError) as exc:
+            if not self.broken:
+                print(f"⚠️ 실행 원장에 쓰지 못했다({type(exc).__name__}) — 새로 만들거나 켜는 호출은 막고 조회·정리만 보낸다")
+            self.broken = True
+            return False
+
+    def close(self, event: str, **info: Any) -> None:
+        try:
+            self._write(event, **info)
+        finally:
+            self.handle.close()
+
+
+def _check_account_kind(kind: str, env: Any) -> None:
+    """선언한 계정 종류가 설정 계정(`SERVER_GUARD_ACCOUNT_ID`)과 맞아야 한다 — 결과가 다른 계정의 것으로 적히지 않게.
+    team = 승인 팀 계정 번호 파일과 정확히 같아야 한다. personal = 그 파일의 계정이면 안 된다. 세션은 맡은 역할의 계정이 설정 계정과 같은지 따로 확인한다."""
+    configured = str(env.get(ENV_ACCOUNT, "")).strip()
+    if kind == "team":
+        require_approved_team_account(configured, env)
+        return
+    team = read_approved_team_account(env)                          # 파일이 없거나 깨졌으면 개인 계정이라고 단정하지 않고 멈춘다
+    if not re.fullmatch(r"[0-9]{12}", configured):
+        raise SessionConfigError("설정 계정(SERVER_GUARD_ACCOUNT_ID)이 없거나 형식이 틀려 개인 계정인지 확인할 수 없다")
+    if configured == team:
+        raise SessionConfigError("--account personal인데 설정 계정이 승인된 팀 계정이다 — 설정을 확인하거나 --account team을 쓴다")
 
 
 def _lock_run(out_dir: Path) -> Any:
@@ -1068,25 +1201,63 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
             return 3
         for item in pending:
             IntentLog(journal).close(item["id"], "소유자 확인(--ack-open-intents)")
-    region = resolve_region(None, env)
+    run_id = secrets.token_hex(4)
+    ledger: TeamRunLedger | None = None
+    if args.account == "team":                                    # 승인 파일 확인·실행 한 칸 예약을 **세션(MFA) 전에**
+        try:
+            ledger = TeamRunLedger.reserve(env, str(env.get(ENV_ACCOUNT, "")).strip(), run_id)
+        except SessionConfigError as exc:
+            print(f"시작하지 않는다(AWS 호출 없음): {exc}")
+            return 2
+    # 세션이 생기기 전에는 AWS 자원을 만들 수 없다 — 그 전에 어떻게 실패해도 시작 칸을 되돌린다. 세션이 생긴 뒤에는 어떻게 끝나도 호출 집계를 남긴다
+    state: dict[str, Any] = {"event": "released", "outcome": "세션을 만들지 못함", "calls": {}}
+    rc, recorded = 1, True
+    try:
+        rc = _run_session(args, steps, env, journal, run_id, ledger, state, session_factory=session_factory, confirm=confirm, clock=clock)
+    finally:
+        if ledger is not None:
+            recorded = _close_ledger(ledger, state)
+    return rc if recorded or rc != 0 else 1
+
+
+def _close_ledger(ledger: TeamRunLedger, state: dict[str, Any]) -> bool:
+    """원장의 마지막 줄을 쓴다. 이 실행에서 한 번이라도 못 썼으면 호출 집계를 화면에 남기고 False."""
+    event = state.pop("event")
+    if ledger.broken:
+        state["ledger_incomplete"] = True
+    try:
+        ledger.close(event, **state)
+    except (OSError, ValueError):
+        ledger.broken = True
+    if not ledger.broken:
+        return True
+    print(f"⚠️ 실행 원장의 기록이 빠졌을 수 있다 — 아래 호출 집계를 따로 보관하고 원장 파일을 확인한다: {json.dumps(state.get('calls', {}), ensure_ascii=False)}")
+    return False
+
+
+def _run_session(args: argparse.Namespace, steps: list[str], env: Any, journal: Path, run_id: str, ledger: "TeamRunLedger | None", state: dict[str, Any], *,
+                 session_factory: Callable[..., Any] | None, confirm: Callable[[str, StepPlan], None] | None, clock: Clock | None) -> int:
     run_env = {**env, ENV_ALLOW_COMPARE: "1"}
     try:
+        region = resolve_region(None, env)
         session = (session_factory or compare_session_from_env)(region=region, env=run_env)
     except (SessionConfigError, RealCallNotApproved) as exc:      # 설정·승인 문제는 한 줄로 알린다(AWS 호출 전에 멈춘 것이다)
         print(f"세션을 만들지 않았다(AWS 호출 없음): {exc}")
         return 2
+    state.update(event="finish", outcome="error")
     guard = ActionGuard()
+    guard.ledger = ledger
+    state["calls"] = guard.calls                                   # 같은 객체를 쥔다: 예상 못 한 예외·저장 실패에도 원장에 호출 집계가 남는다
     boto_session = getattr(session, "session", session)
     guard.attach(boto_session)
     clock = clock or Clock()
-    run_id = secrets.token_hex(4)
     started = datetime.now(timezone.utc)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     from .boto3_cloud import Boto3Cloud
     ctx = Ctx(clients=lambda n: boto_session.client(n), region=region, run_id=run_id, clock=clock, log=print,
-              intents=IntentLog(journal), backup_role_arn=env.get(ENV_BACKUP_ROLE_ARN, ""), cloud_factory=lambda: Boto3Cloud(region=region, session=boto_session))
+              intents=IntentLog(journal), shared_account=args.account == "team", backup_role_arn=env.get(ENV_BACKUP_ROLE_ARN, ""), cloud_factory=lambda: Boto3Cloud(region=region, session=boto_session))
     guard.set_step(None)
     ctx.account = boto_session.client("sts").get_caller_identity()["Account"]
     confirm = confirm or (lambda name, plan: require_change_confirmation(f"[{name}] {plan.title} — 만드는 것: {', '.join(plan.creates)} (실제 변경, {plan.est_cost})"))
@@ -1095,17 +1266,27 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
         results = run_steps(ctx, steps, guard=guard, confirm=confirm, max_seconds=args.max_minutes * 60,
                             before_step=(lambda: require_valid(margin=MIN_SESSION_MARGIN)) if require_valid else None)
     except KeyboardInterrupt:                                     # 정리는 run_steps가 이미 시도했다(위 로그의 「남은 자원」을 확인한다)
+        state.update(outcome="interrupted")
         print(f"\n중단했다. 남은 자원이 있으면 이름 접두어 {NAME_PREFIX}-{run_id}·태그 {RUN_TAG_KEY}={run_id}로 콘솔에서 찾아 지운다.")
         return 130
-    md = report_markdown(results, region=region, started=started, run_id=run_id)
-    path = out_dir / f"tool_compare{result_suffix(region)}_{started:%Y%m%dT%H%M%SZ}.md"
-    path.write_text(md, encoding="utf-8")
-    print(md)
+    md = report_markdown(results, region=region, started=started, run_id=run_id, account=args.account)
+    if ledger is not None:
+        md += f"\n팀 계정 실행 원장: 시작 {ledger.number}/{ledger.limit}번째.\n"
     left = [x for r in results for x in r.leftovers]
+    state.update(outcome="leftovers" if left else ("ok" if all(r.ok or r.skipped for r in results) else "failed"))     # 보고서를 저장하기 **전에** 결과를 적는다
+    path = out_dir / f"tool_compare{result_suffix(region)}_{started:%Y%m%dT%H%M%SZ}.md"
+    print(md)
+    saved = True
+    try:
+        path.write_text(md, encoding="utf-8")
+    except OSError as exc:
+        saved = False
+        state["outcome"] = f"report_write_failed({state['outcome']})"
+        print(f"⚠️ 보고서를 저장하지 못했다({type(exc).__name__}) — 위 출력을 직접 보관한다")
     if left:
         print("⚠️ 남은 자원이 있다 — 아래를 콘솔에서 직접 지운다(이름 접두어·태그로 찾는다): " + f"{NAME_PREFIX}-{run_id}, 태그 {RUN_TAG_KEY}={run_id}")
         return 3
-    return 0 if all(r.ok or r.skipped for r in results) else 1
+    return 0 if saved and all(r.ok or r.skipped for r in results) else 1
 
 
 if __name__ == "__main__":

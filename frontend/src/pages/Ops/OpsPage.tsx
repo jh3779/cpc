@@ -7,10 +7,11 @@ import './OpsPage.css'
 
 type OpsPageProps = {
   data?: OpsOverviewData
+  headerNote?: string // 기본은 모의 화면의 안내. 서버가 읽은 값을 보일 때는 서버의 모드 표기를 넣는다
   onNavigate?: (step: StepKey) => void
 }
 
-export default function OpsPage({ data = MOCK_OPS_OVERVIEW, onNavigate }: OpsPageProps) {
+export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면 구성 시안 · 모든 운영 값은 모의 데이터', onNavigate }: OpsPageProps) {
   const [selectedResourceId, setSelectedResourceId] = useState(data.resources[0]?.id)
   const selectedDetail =
     data.resourceDetails.find((detail) => detail.id === selectedResourceId) ?? data.resourceDetails[0]
@@ -22,7 +23,7 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, onNavigate }: OpsPag
           <span className="ps-ops-badge" style={{ background: '#cee9fc' }}>
             04 · 운영
           </span>
-          <p className="ps-ops-header-note">화면 구성 시안 · 모든 운영 값은 모의 데이터</p>
+          <p className="ps-ops-header-note">{headerNote}</p>
         </div>
         <h1 className="ps-ops-title">팀이 앱을 사용할 수 있는지 확인해요</h1>
         <p className="ps-ops-subtitle">{data.summaryLine}</p>

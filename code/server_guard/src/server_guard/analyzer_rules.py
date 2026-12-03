@@ -31,7 +31,7 @@ _FUNCTION_FILES = ("lambda_function.py", "handler.py", "serverless.yml", "server
 _STATIC_EXT = (".html", ".css")
 _STATIC_FRONTEND_ENTRY = "index.html"
 
-# D-086(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
+# D-088(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
 _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi", "express": "express"}
 _JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
@@ -273,7 +273,7 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.evidence.append(Evidence("kind", _rel(root, path), line))
         return
 
-    if node_dep and _STATIC_FRONTEND_ENTRY in by_name:               # Vite류: package.json + index.html만 있고 Node 서버 진입점은 없음(D-086)
+    if node_dep and _STATIC_FRONTEND_ENTRY in by_name:               # Vite류: package.json + index.html만 있고 Node 서버 진입점은 없음(D-088)
         index_html = by_name[_STATIC_FRONTEND_ENTRY]
         profile.kind, profile.runtime, profile.entry = "static_site", "node", _rel(root, index_html)
         profile.evidence.append(Evidence("kind", _rel(root, index_html), _STATIC_FRONTEND_ENTRY))
@@ -344,7 +344,7 @@ def _find_node_handler_file(root: Path, by_name: dict[str, Path]) -> tuple[Path,
 
 
 def _find_spring_boot_main_file(root: Path, by_name: dict[str, Path]) -> Path | None:
-    """`@SpringBootApplication` 애너테이션이 있는 `.java` 파일 하나를 찾는다(D-086). 주석·문자열 속 문구는 제외(`_mask_js_noncode`는 C 계열 주석·문자열에 공통으로 맞는다).
+    """`@SpringBootApplication` 애너테이션이 있는 `.java` 파일 하나를 찾는다(D-088). 주석·문자열 속 문구는 제외(`_mask_js_noncode`는 C 계열 주석·문자열에 공통으로 맞는다).
     0개면 신호 없음, 2개 이상이면 모호해서 unknown(추측 금지)."""
     matches = [p for p in by_name.values() if p.suffix == ".java" and _SPRING_BOOT_MAIN_ANNOTATION.search(_mask_js_noncode(_read_text(p, root)))]
     return matches[0] if len(matches) == 1 else None
@@ -385,7 +385,7 @@ def _serverless_runtime(text: str) -> tuple[str, str]:
 
 def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
     """프레임워크 마커가 둘 이상 매칭되면 kind와 같은 원칙으로 unknown을 유지한다(추측 금지)."""
-    if profile.runtime == "java":                                   # D-086: Java는 의존성 줄 형식이 달라 별도로 본다(build.gradle·pom.xml은 패키지명이 한 줄이 아니다)
+    if profile.runtime == "java":                                   # D-088: Java는 의존성 줄 형식이 달라 별도로 본다(build.gradle·pom.xml은 패키지명이 한 줄이 아니다)
         dep_file = _find_first(by_name, _JAVA_DEP_FILES)
         if dep_file is None:
             return
@@ -478,7 +478,7 @@ def _find_line(text: str, marker: str) -> str | None:
 
 
 def _find_line_containing(text: str, marker: str) -> str | None:
-    """`build.gradle`·`pom.xml`처럼 한 줄에 패키지 이름만 있지 않은 파일에서, 마커 문자열이 들어간 첫 줄을 찾는다(D-086)."""
+    """`build.gradle`·`pom.xml`처럼 한 줄에 패키지 이름만 있지 않은 파일에서, 마커 문자열이 들어간 첫 줄을 찾는다(D-088)."""
     for line in text.splitlines():
         if marker in line:
             return line.strip()

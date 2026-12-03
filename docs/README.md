@@ -39,16 +39,17 @@ docs/
 9. [B-4·B-5 사용자 경험 및 서비스 한계](05_execution/사용자-경험-및-서비스-한계-v01-20261129.md) — 발표·시연용 설명 초안 및 검증 범위
 10. [정리 에이전트 평가지표 v03](05_execution/정리-에이전트-평가지표-v03-20261201.md) — 백업·승인·삭제 단계별 지표, 에이전트 운영 비용, 지표를 실제로 재 본 모의 사례표 35건(정답은 시험으로 고정)(초안, [v02](05_execution/정리-에이전트-평가지표-v02-20261201.md)는 사례표 이전 판, [v01](05_execution/정리-에이전트-평가지표-v01-20261201.md)은 비용 절 이전 판)
 11. [시작 에이전트 평가지표 v01](05_execution/시작-에이전트-평가지표-v01-20261202.md) — 분석·설계 단계별 지표, 합성 시험지(분석 5개·설계 제안 5개·설계 검증 10개), 2026-12-01 측정 결과와 해석(정답·기록 결과는 시험으로 고정)(초안)
+12. [실제 AWS 시험 절차](06_qa-release/실제환경-시험-절차-20261203.md) — 가상 전용 시나리오를 실제 AWS(시드니)에서 돌리는 준비 문서
 
 ## 3) 폴더 목적
 
 - [`00_project-overview/`](00_project-overview/): 기획·개요 — 주제 제안서(현재판 v03), 문제 정의 v03, 기획안, 쉬운 용어 사전
 - [`01_canonical/`](01_canonical/): **충돌이 생기면 우선하는 기준 문서** — 시작 구현 S0 계약, 결정 기록, 보안
-- [`02_technical-design/`](02_technical-design/): 기술 설계 — 에이전트 아키텍처, C파트 설계, [CPC 화면설계(Figma 링크)](02_technical-design/CPC-화면설계-20261130.md). 최소 권한 정책 JSON은 `policies/`
+- [`02_technical-design/`](02_technical-design/): 기술 설계 — 에이전트 아키텍처, C파트 설계, [CPC 화면설계(Figma 링크)](02_technical-design/CPC-화면설계-20261130.md), [정리용 정책 v04(RDS)](02_technical-design/정리용-정책-v04-RDS-20261129.md). 최소 권한 정책 JSON은 `policies/`
 - [`03_safety-systems/`](03_safety-systems/): 안전 시스템 설계 — 위임 경계, 승인 피로, D4 자율 수준 정의, 하네스 6요소·재제안 루프
 - [`04_scenarios/`](04_scenarios/): 시나리오 — 대표 시나리오, 서비스 시나리오, 시나리오 이야기
 - [`05_execution/`](05_execution/): 협업·운영 — 브랜치·리뷰·문서 작성 규칙, 역할과 일정, CI와 훅, 웹 사용법, 체크포인트, 발표 대본. 실행·협업 가이드는 `guides/`
-- [`06_qa-release/`](06_qa-release/): 시험 기록 — GCP 실행 시험, 게이트·공유 역할 시험, [시험 건수 기준선 사슬](06_qa-release/시험-건수-기준선-사슬-20261202.md) (자동 실측 결과는 저장소 루트의 [`evidence/measurements/`](../evidence/measurements/))
+- [`06_qa-release/`](06_qa-release/): 시험 기록 — GCP 실행 시험(1·2차), 게이트·공유 역할 시험, 실제 AWS 시험 절차, 도구 비교 시험, LLM 평가 결과, 팀 내 10분 시험, 재제안 루프 측정 계획, [시험 건수 기준선 사슬](06_qa-release/시험-건수-기준선-사슬-20261202.md) (자동 실측 결과는 저장소 루트의 [`evidence/measurements/`](../evidence/measurements/))
 - [`07_research/`](07_research/): 조사·근거 — 인터뷰, 기성 도구 비교, 강사 피드백·멘토링, GCP 자료, 시험하지 않은 실험 목록. 타당성 조사는 `validity/`
 - [`99_archive/deprecated/`](99_archive/deprecated/): 상위 판이 있어 직접 쓰지 않는 옛 판(문제 정의 v02, 주제 제안 v01·v02, 테스트서버 정리 기획 v01, **D4 자율 수준 정의 1.0판**(현행은 `03_safety-systems/`의 v02)). 지우지 않고 보존합니다
 
