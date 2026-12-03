@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from server_guard.analyzer_rules import MAX_FILES, analyze_rules
 
 SPRING_MAIN = (
@@ -194,6 +196,22 @@ def test_a_non_express_node_server_framework_beside_vite_blocks_the_static_verdi
     }))
     assert p.kind == "unknown"
 
+
+@pytest.mark.parametrize("manifest", ["requirements.txt", "pyproject.toml", "Pipfile", "build.gradle", "build.gradle.kts", "pom.xml",
+                                      "go.mod", "Gemfile", "composer.json", "Cargo.toml"])
+def test_every_other_runtime_manifest_at_the_root_blocks_the_static_verdict(tmp_path, manifest):
+    """막는 매니페스트 목록의 항목마다 — 목록에서 하나를 지우면 이 시험이 실패한다(목록이 곧 명세)."""
+    p = analyze_rules(put(tmp_path, {manifest: "x\n", "package.json": dev_pkg(vite="^5.0.0"), "index.html": "<html></html>"}))
+    assert p.kind == "unknown"
+
+
+@pytest.mark.parametrize("server_dep", ["express", "fastify", "koa", "hono", "@nestjs/core", "@hapi/hapi"])
+def test_every_node_server_framework_beside_vite_blocks_the_static_verdict(tmp_path, server_dep):
+    p = analyze_rules(put(tmp_path, {
+        "package.json": json.dumps({"name": "x", "dependencies": {server_dep: "1.0.0"}, "devDependencies": {"vite": "^5.0.0"}}),
+        "index.html": "<html></html>",
+    }))
+    assert p.kind == "unknown"
 
 def test_a_file_listing_cut_at_the_cap_blocks_the_static_verdict(tmp_path):
     """목록이 파일 상한에서 잘리면 목록 밖에 서버(`server/package.json` 등)가 있을 수 있다 — 「없다」를 확정하지 않는다."""
