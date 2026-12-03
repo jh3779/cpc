@@ -554,3 +554,27 @@ def test_the_deadline_counts_from_the_start_record_not_from_when_the_deploy_fini
     second = _restart_with(tmp_path, first, lambda rec: rec.update(started_at=(now - timedelta(minutes=30)).isoformat(), executed_at=now.isoformat()))
     [(delay, _)] = second.timers.pending
     assert 19 * 60 <= delay <= 20 * 60                                        # 시작 기록 + 50분 = 지금부터 약 20분(끝난 시각 기준이면 50분)
+
+
+def test_a_slow_older_save_cannot_overwrite_a_newer_record(site, tmp_path, monkeypatch):
+    import threading
+    w, c = site
+    plan_id = approve(c)["plan"]["plan_id"]
+    store = w.backend.deploy._store
+    real = store.save
+    first = {"slow": True}
+
+    def save(plans):
+        if first["slow"]:
+            first["slow"] = False
+            time.sleep(0.3)                                                   # 먼저 시작한 저장이 늦게 끝난다
+        return real(plans)
+    monkeypatch.setattr(store, "save", save)
+    t = threading.Thread(target=w.backend.deploy._persist)
+    t.start()
+    time.sleep(0.05)
+    with w.backend.deploy._lock:
+        w.backend.deploy._state[plan_id]["teardown"] = {"status": "done", "left": [], "errors": [], "auto": False}
+    w.backend.deploy._persist()                                               # 나중 상태를 저장
+    t.join()
+    assert json.loads(state_file(tmp_path).read_text(encoding="utf-8"))["plans"][plan_id]["teardown"]["status"] == "done"

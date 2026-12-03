@@ -246,7 +246,9 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
                                   "TagSpecifications": tag_spec("instance") + tag_spec("volume")}
             if p.get("data_volume_gb"):
                 kw["BlockDeviceMappings"] = [{"DeviceName": "/dev/sdf", "Ebs": {
-                    "VolumeSize": int(p["data_volume_gb"]), "VolumeType": "gp3", "DeleteOnTermination": False}}]
+                    "VolumeSize": int(p["data_volume_gb"]), "VolumeType": "gp3",
+                    # 보통은 서버를 지워도 데이터 디스크를 남긴다(정리·백업 판단 대상). 스스로 꺼지는 서버(실제 배포 모드)는 같이 지운다 — 남아 과금되지 않게(#221 리뷰)
+                    "DeleteOnTermination": self.self_terminate_minutes is not None}}]
             if p.get("instance_profile"):
                 kw["IamInstanceProfile"] = {"Name": p["instance_profile"]}
             if self.self_terminate_minutes is not None:
