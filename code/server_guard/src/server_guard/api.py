@@ -29,6 +29,7 @@ from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
+from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, LABEL_KO, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .webapp import check_folder, prepare_preview, suggest_design
@@ -230,6 +231,27 @@ class OpsItemOut(BaseModel):
     flags: list[str]
 
 
+class OpsAttentionReasonOut(BaseModel):
+    code: str                             # ops_status.AttentionCode 값
+    label: str
+    detail: str
+
+
+class OpsAttentionOut(BaseModel):
+    target: str                           # 자원 ID, 또는 종류 전체를 읽지 못했으면 종류 이름(whole_kind)
+    kind: str
+    kind_label: str
+    whole_kind: bool
+    reasons: list[OpsAttentionReasonOut]
+
+
+def _ops_attention_out(report: OpsReport) -> list[OpsAttentionOut]:
+    return [OpsAttentionOut(target=e.target, kind=e.kind, kind_label=OPS_KIND_KO.get(e.kind, e.kind), whole_kind=e.whole_kind,
+                            reasons=[OpsAttentionReasonOut(code=r.code.value, label=OPS_ATTENTION_KO[r.code],
+                                                           detail=describe_ops_attention(r, report.idle_for)) for r in e.reasons])
+            for e in report.attention]
+
+
 class OpsStatusOut(BaseModel):
     mode: str
     label: str
@@ -244,6 +266,8 @@ class OpsStatusOut(BaseModel):
     items: list[OpsItemOut]
     unchecked: list[str]                  # 「없음」이 아니라 「확인하지 못함」
     out_of_scope: int
+    attention: list[OpsAttentionOut]      # 먼저 볼 것 — 급한 것부터(ops_status.ATTENTION_ORDER)
+    attention_counts: dict[str, int]      # total과 사유별 건수
 
 
 @app.get("/api/ops/status", response_model=OpsStatusOut)
@@ -267,6 +291,7 @@ def ops_status(plan_id: str = "ops-view") -> OpsStatusOut:
     return OpsStatusOut(
         mode=BACKEND.mode, label=BACKEND.label, taken_at=report.taken_at.isoformat(timespec="seconds"), scope="=".join(report.scope),
         server_state=server_state, out_of_scope=report.out_of_scope,
+        attention=_ops_attention_out(report), attention_counts=report.attention_counts(),
         items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
                           flags=[OPS_FLAG_KO[f] for f in i.flags]) for i in report.items],
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])

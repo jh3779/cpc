@@ -24,6 +24,15 @@ export const MOCK_OPS_OVERVIEW: OpsOverviewData = {
     badgeLabel: '예시 주소 · 실제 앱 아님',
     url: 'https://team-test.example/app',
   },
+  attention: {
+    received: true,
+    countLabel: '2건 (모의)',
+    note: '모의 예시예요. 실제 자원을 조회한 결과가 아니에요.',
+    entries: [
+      { id: 'app-server', wholeKind: false, name: '앱 실행 서버', reasons: [{ label: '만료 임박', detail: '남은 2일 (모의 일정)' }] },
+      { id: 'error-log', wholeKind: false, name: '오류 확인 기록', reasons: [{ label: '확인하지 못함', detail: '실제 로그 그룹 조회 전' }] },
+    ],
+  },
   resources: [
     { id: 'app-server', name: '앱 실행 서버', statusLabel: 'EC2 · 모의 실행 중' },
     { id: 'error-log', name: '오류 확인 기록', statusLabel: 'CloudWatch Logs · 수집 미확인' },
@@ -35,6 +44,7 @@ export const MOCK_OPS_OVERVIEW: OpsOverviewData = {
       name: '앱 실행 서버',
       statusLabel: '선택됨',
       rows: [
+        { label: '먼저 볼 것', value: '만료 임박 — 남은 2일 (모의 일정)' },
         { label: '서비스 / 앱', value: 'EC2 / Flask · 포트 5000' },
         { label: '접속 확인', value: '모의 확인 완료 · 실제 네트워크 미검증' },
         { label: '접속 범위', value: '팀원 접속 방식 확인 필요' },
@@ -46,6 +56,7 @@ export const MOCK_OPS_OVERVIEW: OpsOverviewData = {
       name: '오류 확인 기록',
       statusLabel: '선택됨',
       rows: [
+        { label: '먼저 볼 것', value: '확인하지 못함 — 실제 로그 그룹 조회 전' },
         { label: '서비스 / 앱', value: 'CloudWatch Logs' },
         { label: '수집 상태', value: '수집 미확인 · 실제 로그 그룹 조회 전' },
         { label: '접속 범위', value: '책임자만 조회 (계획)' },

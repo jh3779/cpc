@@ -118,6 +118,21 @@ export type OpsItem = {
   flags: string[]
 }
 
+// 「먼저 볼 것(주의)」 한 건 — 서버(ops_status.build_attention)가 급한 것부터 정렬해 보낸다.
+export type OpsAttentionReason = {
+  code: 'expired' | 'expiring_soon' | 'idle_candidate' | 'unchecked' | 'retention_unset'
+  label: string
+  detail: string
+}
+
+export type OpsAttention = {
+  target: string
+  kind: string
+  kind_label: string
+  whole_kind: boolean // true면 target은 종류 이름이다(그 종류를 통째로 읽지 못함)
+  reasons: OpsAttentionReason[]
+}
+
 // 서버(api.py `GET /api/ops/status`)는 읽기 전용이고, 모르는 값(접속 확인·시험 기간·접속 주소)은 비워 보낸다. mock 모드는 409로 거절한다.
 export type OpsStatusResponse = {
   mode: 'engine' | 'aws'
@@ -133,6 +148,7 @@ export type OpsStatusResponse = {
   items: OpsItem[]
   unchecked: string[]
   out_of_scope: number
+  attention?: OpsAttention[] | null // 이 필드가 없는 이전 서버도 있다 — 없으면 「주의 없음」이 아니라 「확인 못 함」으로 보인다
 }
 
 export function getOpsStatus(planId: string): Promise<OpsStatusResponse> {

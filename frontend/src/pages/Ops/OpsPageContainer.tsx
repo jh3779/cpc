@@ -14,6 +14,7 @@ function emptyOverview(label: string): OpsOverviewData {
     summaryLine: `${label} · 아직 조회하지 않았어요`,
     statusCards: [{ label: '서버 상태', value: '조회 전', note: '위의 「현재 상태 조회」를 눌러 주세요.' }],
     testAddress: { badgeLabel: '확인 안 함', url: '조회 전' },
+    attention: { received: false, countLabel: '조회 전', note: '조회하기 전에는 주의 목록이 없어요.', entries: [] },
     resources: [],
     resourceDetails: [],
     suggestion: { badgeLabel: '읽기 전용', message: '조회는 자원을 바꾸지 않아요.', actions: [] },

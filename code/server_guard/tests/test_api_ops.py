@@ -132,3 +132,44 @@ def test_the_operations_and_cleanup_screens_fall_back_to_the_same_plan_id(monkey
     c.post(f"/api/cleanup/{pid}/backup", json=guard, headers=ORIGIN)
     c.post(f"/api/cleanup/{pid}/approval?context=initial", json={**guard, "action": "approve", "checked": True}, headers=ORIGIN)
     assert c.get("/api/ops/status", params={"plan_id": pid}).json()["server_state"] == "stopped"
+
+
+# ---- 「먼저 볼 것(주의)」 — engine 모드는 사유·순서·개수를 싣고, mock 모드는 그대로 409다
+ATTENTION_RANK = ["expired", "expiring_soon", "idle_candidate", "unchecked", "retention_unset"]
+
+
+def test_the_engine_mode_returns_attention_reasons_most_urgent_first(monkeypatch):
+    body = client(monkeypatch).get("/api/ops/status", params={"plan_id": "plan-demo"}).json()
+    entries = body["attention"]
+    assert entries and body["attention_counts"]["total"] == len(entries)
+    assert all(set(e) == {"target", "kind", "kind_label", "whole_kind", "reasons"} for e in entries)
+    assert all(set(r) == {"code", "label", "detail"} for e in entries for r in e["reasons"])
+    ranks = [ATTENTION_RANK.index(e["reasons"][0]["code"]) for e in entries]
+    assert ranks == sorted(ranks)
+    reasons = {r["code"]: r for e in entries for r in e["reasons"]}
+    assert reasons["idle_candidate"]["label"] == "방치 후보" and "시험용 값" in reasons["idle_candidate"]["detail"]
+    assert reasons["retention_unset"]["label"].startswith("보존 기간 미설정")          # 시드의 로그 그룹은 보존 기간이 없다
+
+
+def test_a_kind_that_cannot_be_read_appears_in_attention_as_unchecked(monkeypatch):
+    c = client(monkeypatch)
+    real = api.BACKEND.cleanup._world_for
+
+    def broken(pid):
+        cloud, clock = real(pid)
+        inner = cloud.list_inventory
+
+        def list_inventory(kinds=None):
+            if kinds == ["volume"]:
+                raise AccessDenied("ec2:DescribeVolumes")
+            return inner(kinds)
+        cloud.list_inventory = list_inventory
+        return cloud, clock
+    api.BACKEND.cleanup._world_for = broken
+    entry = next(e for e in c.get("/api/ops/status").json()["attention"] if e["whole_kind"])
+    assert entry["kind"] == "volume" and entry["reasons"][0]["code"] == "unchecked" and "조회 실패" in entry["reasons"][0]["detail"]
+
+
+def test_the_mock_mode_still_refuses_without_attention(monkeypatch):
+    r = client(monkeypatch, "mock").get("/api/ops/status")
+    assert r.status_code == 409 and "attention" not in r.text
