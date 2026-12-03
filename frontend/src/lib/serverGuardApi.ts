@@ -218,6 +218,8 @@ export type TeardownResponse = {
   mode: string
   auto?: boolean // 서버가 정리 기한에 스스로 지웠다
   auto_teardown_at?: string | null // 실제 배포 모드: 이 시각까지 안 지우면 서버가 지운다
+  next_retry_at?: string | null // 다 지우지 못했으면 서버가 다시 시도할 시각
+  attempts?: number
 }
 
 export function startTeardown(planId: string, guard: { expected_mode: string; server_instance: string }): Promise<TeardownResponse> {

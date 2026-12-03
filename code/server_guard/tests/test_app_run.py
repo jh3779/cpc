@@ -10,15 +10,27 @@ from moto import mock_aws
 
 from server_guard import app_run as ar
 
-GOOD = {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js"}
+SHA = "0123456789abcdef0123456789abcdef01234567"
+GOOD = {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "commit": SHA}
+
+
+@pytest.fixture(autouse=True)
+def fixed_commit(monkeypatch):
+    """설계 준비가 GitHub에서 커밋을 확정하는 대신 정해진 커밋을 받는다(네트워크 없음)."""
+    try:
+        from server_guard import api
+    except ImportError:
+        return
+    monkeypatch.setattr(api, "COMMIT_RESOLVER", lambda source: SHA)
 
 
 def test_a_good_app_passes_and_renders_one_fixed_script():
     assert ar.validate_app(GOOD) is None
     script = ar.render_user_data({**GOOD, "port": 4000})
-    assert script.startswith("#!/bin/bash\n") and "git clone --depth 1 https://github.com/jh3779/Stutee /opt/cpc-app/src" in script
+    assert script.startswith("#!/bin/bash\n") and "git -C /opt/cpc-app/src remote add origin https://github.com/jh3779/Stutee" in script
+    assert f"fetch -q --depth 1 origin {SHA}" in script and f'rev-parse HEAD)" = {SHA}' in script and "git clone" not in script
     assert "WorkingDirectory=/opt/cpc-app/src/backend" in script and "ExecStart=/usr/bin/node server.js" in script and "Environment=PORT=4000" in script
-    py = ar.render_user_data({"source": "https://github.com/a/b.git", "workdir": "", "runtime": "python", "entry": "app.py"})
+    py = ar.render_user_data({"source": "https://github.com/a/b.git", "workdir": "", "runtime": "python", "entry": "app.py", "commit": SHA})
     assert "/opt/cpc-app/venv/bin/python app.py" in py and "requirements.txt" in py
 
 
@@ -49,11 +61,12 @@ def test_anything_outside_the_fixed_shape_is_refused(bad, code):
 
 def test_the_app_is_built_from_the_analysis_not_invented():
     profile = {"runtime": "node", "entry": "backend/server.js", "port": "unknown"}
-    app, err = ar.build_app(profile, "https://github.com/jh3779/Stutee")
-    assert err == "" and app == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js"}
+    app, err = ar.build_app(profile, "https://github.com/jh3779/Stutee", SHA)
+    assert err == "" and app == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "commit": SHA}
     assert ar.build_app({"runtime": "unknown", "entry": "x.js"}, GOOD["source"])[0] is None
     assert ar.build_app({"runtime": "node", "entry": "unknown"}, GOOD["source"])[0] is None
-    assert ar.build_app({"runtime": "node", "entry": "a.js", "port": 3000}, GOOD["source"])[0]["port"] == 3000
+    assert ar.build_app({"runtime": "node", "entry": "a.js", "port": 3000}, GOOD["source"], SHA)[0]["port"] == 3000
+    assert ar.build_app({"runtime": "node", "entry": "a.js"}, GOOD["source"], None)[0] is None              # 커밋을 모르면 넣지 않는다
 
 
 # ---- 설계서 변환기·게이트 ----
@@ -118,7 +131,12 @@ def test_the_adapter_sends_the_script_as_user_data(monkeypatch):
     cloud = Boto3Cloud(region)
     iid = cloud.create(ResourceSpec("instance", tags={"env": "test"}, params={"instance_type": "t3.micro", "image_id": image, "app": {**GOOD, "port": 4000}}))
     raw = ec2.describe_instance_attribute(InstanceId=iid, Attribute="userData")["UserData"]["Value"]
-    assert "git clone --depth 1 https://github.com/jh3779/Stutee" in base64.b64decode(raw).decode()
+    assert f"fetch -q --depth 1 origin {SHA}" in base64.b64decode(raw).decode()
+    timed = Boto3Cloud(region, self_terminate_minutes=50)                      # 실제 배포 모드: 종료 예약을 먼저, 그 뒤 앱 스크립트(한 스크립트)
+    iid = timed.create(ResourceSpec("instance", tags={"env": "test"}, params={"instance_type": "t3.micro", "image_id": image, "app": {**GOOD, "port": 4000}}))
+    script = base64.b64decode(ec2.describe_instance_attribute(InstanceId=iid, Attribute="userData")["UserData"]["Value"]).decode()
+    assert script.count("#!/bin/bash") == 1 and script.index("shutdown -h +50") < script.index("nft add table") < script.index(f"origin {SHA}")
+    assert ec2.describe_instance_attribute(InstanceId=iid, Attribute="instanceInitiatedShutdownBehavior")["InstanceInitiatedShutdownBehavior"]["Value"] == "terminate"
 
 
 # ---- API: 설계 준비에 저장소 주소를 주면 분석 결과로 app을 만든다 ----
@@ -134,7 +152,8 @@ def test_prepare_with_a_repository_puts_the_app_into_the_plan(monkeypatch):
     a = c.post("/api/analyze/upload", files=files).json()
     ok = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/jh3779/Stutee"}).json()
     inst = next(s for s in ok["specs"] if s["kind"] == "instance")
-    assert inst["params"]["app"] == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "port": 4000}
+    assert inst["params"]["app"] == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "port": 4000,
+                                     "commit": SHA}
     bad = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://gitlab.com/x/y"})
     assert bad.status_code == 400 and "GitHub" in bad.json()["detail"]
     plain = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
@@ -168,7 +187,7 @@ def _engine_deploy(monkeypatch, checker=None, app=True):
 
 
 @pytest.mark.parametrize("stdout,status", [("CPC-SERVICE=active\nCPC-HTTP=200\n", "ok"), ("CPC-SERVICE=activating\nCPC-HTTP=000\n", "starting"),
-                                           ("CPC-SERVICE=failed\nCPC-HTTP=000\n", "failed"), ("", "starting")])
+                                           ("CPC-SERVICE=failed\nCPC-HTTP=000\n", "failed"), ("", "check_failed")])
 def test_the_app_check_reads_the_service_and_http_answer(monkeypatch, stdout, status):
     seen = []
     c, plan_id, guard = _engine_deploy(monkeypatch, checker=lambda pid, sid, cmd: seen.append((pid, sid, cmd)) or {"status": "ran", "stdout": stdout})
@@ -186,3 +205,99 @@ def test_the_app_check_says_why_it_cannot_check(monkeypatch):
     c, plan_id, guard = _engine_deploy(monkeypatch, checker=lambda *a: {"status": "ran", "stdout": "CPC-SERVICE=active"}, app=False)
     assert c.post("/api/deploy/app-check", json=guard).json()["status"] == "no_app"
     assert c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()["has_app"] is False
+
+
+
+# ---- #223 리뷰: 커밋 고정·메타데이터 차단·확인 실패 구분 ----
+@pytest.mark.parametrize("commit", [None, "", "main", "0123456", "Z" * 40, SHA + "0", SHA.upper(), "$(id)" + "0" * 35])
+def test_an_app_without_an_exact_commit_is_refused(commit):
+    app = {**GOOD, "commit": commit}
+    if commit is None:
+        app.pop("commit")
+    assert ar.validate_app(app) in ("bad_app_commit", "bad_app_fields")
+    with pytest.raises(ValueError):
+        ar.render_user_data(app)
+
+
+def test_the_app_user_cannot_reach_instance_metadata():
+    script = ar.render_user_data({**GOOD, "port": 4000})
+    assert "meta skuid cpcapp ip daddr 169.254.169.254 reject" in script and "meta skuid cpcapp ip6 daddr fd00:ec2::254 reject" in script
+    assert "IPAddressDeny=169.254.169.254 fd00:ec2::254" in script
+    first_app_user_step = script.index("sudo -u cpcapp")
+    assert script.index("nft add rule inet cpc out meta skuid cpcapp ip daddr") < first_app_user_step   # 앱 사용자가 무엇이든 하기 전에 막는다
+
+
+class _Res:
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def read(self, n=-1):
+        return self.body[:n] if n >= 0 else self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _Opener:
+    def __init__(self, body=b"", error=None):
+        self.body, self.error, self.urls = body, error, []
+
+    def open(self, req, timeout=None):
+        self.urls.append(req.full_url)
+        if self.error:
+            raise self.error
+        return _Res(self.body)
+
+
+def test_the_commit_is_resolved_from_github_only():
+    op = _Opener(SHA.encode())
+    assert ar.resolve_commit("https://github.com/jh3779/Stutee.git", opener=op) == SHA
+    assert op.urls == ["https://api.github.com/repos/jh3779/Stutee/commits/HEAD"]
+    with pytest.raises(ValueError):
+        ar.resolve_commit("https://gitlab.com/a/b", opener=op)
+    with pytest.raises(ValueError):
+        ar.resolve_commit("https://github.com/a/b", opener=_Opener(b"<html>"))
+    import urllib.error
+    with pytest.raises(ValueError, match="HTTP 404"):
+        ar.resolve_commit("https://github.com/a/b", opener=_Opener(error=urllib.error.HTTPError("u", 404, "x", None, None)))
+
+
+def test_prepare_refuses_the_app_when_the_commit_cannot_be_resolved(monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from server_guard import api, web_auth as wa, web_backend as wb
+
+    def fail(source):
+        raise ValueError("저장소의 커밋을 확인하지 못했어요(HTTP 404)")
+    monkeypatch.setattr(api, "COMMIT_RESOLVER", fail)
+    monkeypatch.setattr(api, "BACKEND", wb.make_backend({wb.ENV_WEB_BACKEND: "engine"}))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    files = [("files", ("shop/package.json", b'{"dependencies":{"express":"^5"}}', "text/plain")),
+             ("files", ("shop/server.js", b"require('express')().listen(4000)\n", "text/plain"))]
+    a = c.post("/api/analyze/upload", files=files).json()
+    r = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/a/b"})
+    assert r.status_code == 400 and "커밋" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("out,status", [({"status": "ran", "stdout": "", "error": "TimeoutExpired"}, "check_failed"),
+                                        ({"status": "ran", "stdout": "", "returncode": 255}, "check_failed"),
+                                        ({"status": "ran", "stdout": "garbage", "returncode": 0}, "check_failed"),
+                                        ({"status": "ran", "stdout": "CPC-SERVICE=activating\n", "error": "TimeoutExpired"}, "check_failed"),
+                                        ({"status": "ran", "stdout": "CPC-SERVICE=activating\n", "returncode": 1}, "check_failed"),
+                                        ({"status": "ran", "stdout": "CPC-SERVICE=inactive\n", "returncode": 0}, "starting")])
+def test_a_failed_check_is_not_shown_as_still_starting(monkeypatch, out, status):
+    c, _, guard = _engine_deploy(monkeypatch, checker=lambda *a: out)
+    assert c.post("/api/deploy/app-check", json=guard).json()["status"] == status
+
+
+def test_an_app_still_off_long_after_the_deploy_is_a_failure(monkeypatch):
+    from server_guard import api
+    c, plan_id, guard = _engine_deploy(monkeypatch, checker=lambda *a: {"status": "ran", "stdout": "CPC-SERVICE=inactive\n", "returncode": 0})
+    st = api.BACKEND.deploy._state[plan_id]
+    st["executed_at"] = st["executed_at"] - __import__("datetime").timedelta(minutes=30)
+    r = c.post("/api/deploy/app-check", json=guard).json()
+    assert r["status"] == "failed" and "30" not in r["message"] and "10분" in r["message"]
