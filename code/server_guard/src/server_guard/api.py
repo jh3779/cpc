@@ -89,7 +89,7 @@ def _design_text_for(profile: dict[str, Any]) -> str:
 
 def _profile_for(root: Path) -> dict[str, Any]:
     try:
-        return dataclasses.asdict(analyze_rules(root))
+        return dataclasses.asdict(analyze_rules(root, read_pep621=True))
     except Exception as exc:                                    # 분석기가 어떤 이유로든 못 읽으면 종류만 알려준다
         raise HTTPException(500, f"분석하지 못했습니다({type(exc).__name__}).") from exc
 
