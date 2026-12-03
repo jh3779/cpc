@@ -34,6 +34,7 @@ export type OpsAttentionReasonLine = {
 
 export type OpsAttentionItem = {
   id: string
+  kind: string // 종류가 다르면 같은 ID가 있을 수 있어(port.py AmbiguousResource) 자원은 (kind, id)로 찾는다
   wholeKind: boolean // true면 id는 종류 이름이다(그 종류를 통째로 읽지 못함) — 자원 ID와 섞어 찾지 않는다
   name: string
   reasons: OpsAttentionReasonLine[]

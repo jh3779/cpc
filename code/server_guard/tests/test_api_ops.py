@@ -173,3 +173,9 @@ def test_a_kind_that_cannot_be_read_appears_in_attention_as_unchecked(monkeypatc
 def test_the_mock_mode_still_refuses_without_attention(monkeypatch):
     r = client(monkeypatch, "mock").get("/api/ops/status")
     assert r.status_code == 409 and "attention" not in r.text
+
+
+def test_the_attention_counts_carry_every_reason_the_screen_reads(monkeypatch):
+    """화면의 「확인하지 못한 것」 카드는 `attention_counts.unchecked`를 읽는다(없으면 「확인 못 함」) — 키가 빠지면 화면이 이전 서버로 오인한다."""
+    counts = client(monkeypatch).get("/api/ops/status").json()["attention_counts"]
+    assert set(counts) == {"total", *ATTENTION_RANK} and all(isinstance(v, int) for v in counts.values())

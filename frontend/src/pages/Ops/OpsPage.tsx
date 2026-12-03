@@ -46,7 +46,7 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
         </div>
         <p className="ps-ops-attention-note">{data.attention.note}</p>
         {data.attention.entries.map((entry) => (
-          <div className="ps-ops-attention-item" key={`${entry.wholeKind ? 'kind' : 'resource'}-${entry.id}`}>
+          <div className="ps-ops-attention-item" key={`${entry.wholeKind ? 'kind' : 'resource'}-${entry.kind}-${entry.id}`}>
             <p className="ps-ops-attention-name">{entry.name}</p>
             <ul className="ps-ops-attention-reasons">
               {entry.reasons.map((reason) => (

@@ -29,8 +29,8 @@ export const MOCK_OPS_OVERVIEW: OpsOverviewData = {
     countLabel: '2건 (모의)',
     note: '모의 예시예요. 실제 자원을 조회한 결과가 아니에요.',
     entries: [
-      { id: 'app-server', wholeKind: false, name: '앱 실행 서버', reasons: [{ label: '만료 임박', detail: '남은 2일 (모의 일정)' }] },
-      { id: 'error-log', wholeKind: false, name: '오류 확인 기록', reasons: [{ label: '확인하지 못함', detail: '실제 로그 그룹 조회 전' }] },
+      { id: 'app-server', kind: 'instance', wholeKind: false, name: '앱 실행 서버', reasons: [{ label: '만료 임박', detail: '남은 2일 (모의 일정)' }] },
+      { id: 'error-log', kind: 'log_group', wholeKind: false, name: '오류 확인 기록', reasons: [{ label: '확인하지 못함', detail: '실제 로그 그룹 조회 전' }] },
     ],
   },
   resources: [

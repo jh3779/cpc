@@ -125,6 +125,9 @@ export type OpsAttentionReason = {
   detail: string
 }
 
+// 사유별 건수(api.py `OpsStatusOut.attention_counts`). unchecked는 자원 단위와 종류 단위 「확인하지 못함」을 모두 센다.
+export type OpsAttentionCounts = Partial<Record<OpsAttentionReason['code'] | 'total', number>>
+
 export type OpsAttention = {
   target: string
   kind: string
@@ -149,6 +152,7 @@ export type OpsStatusResponse = {
   unchecked: string[]
   out_of_scope: number
   attention?: OpsAttention[] | null // 이 필드가 없는 이전 서버도 있다 — 없으면 「주의 없음」이 아니라 「확인 못 함」으로 보인다
+  attention_counts?: OpsAttentionCounts | null
 }
 
 export function getOpsStatus(planId: string): Promise<OpsStatusResponse> {
