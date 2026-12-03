@@ -6,28 +6,28 @@ import { analyzeProject, prepareDesign } from '../../lib/serverGuardApi'
 import { ApiError } from '../../lib/apiClient'
 import type { ApprovalRequestData, DeployOverviewData } from '../../types/deploy'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
+import type { DesignResult } from '../../types/designResult'
 import './DeployPageContainer.css'
 
 const PURPOSE = '외부 프로젝트 적용 시험'
 
 // DeployPage는 그릴 데이터만 받는 화면이고, 서버에서 실제 데이터를 받아오는 일은 이 컨테이너가 한다.
 // DesignPageContainer와 같은 패턴: 분석할 폴더가 없으면 평소처럼 mock으로 보인다.
-// `planId`/`digest`가 있으면(설계 화면에서 이어받음) 이 화면이 자체로 다시 분석·설계해도, 실제
-// 승인 대상은 그 값으로 못박는다 — App.tsx의 onPlanIdReady 참고.
+// `design`이 있으면(설계 화면에서 이어받음) 다시 분석하지 않고 그 계획을 그대로 보여 주고 승인한다. 이 화면에서 따로 분석하면
+// 승인 대상은 여전히 이어받은 계획이고, 지문이 다르면 승인을 막는다(mapApiToApprovalRequest의 digestMismatch).
 export default function DeployPageContainer({
-  planId,
-  digest,
+  design,
   onNavigate,
 }: {
-  planId?: string
-  digest?: string
+  design?: DesignResult
   onNavigate?: (step: StepKey) => void
 }) {
+  const inherited = design ? { planId: design.planId, digest: design.digest } : undefined
   const [folder, setFolder] = useState('')
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle')
   const [errorMessage, setErrorMessage] = useState('')
-  const [overviewData, setOverviewData] = useState<DeployOverviewData>(MOCK_DEPLOY_OVERVIEW)
-  const [approvalData, setApprovalData] = useState<ApprovalRequestData>(MOCK_APPROVAL_REQUEST)
+  const [overviewData, setOverviewData] = useState<DeployOverviewData>(() => (design ? mapApiToDeployOverview(design.analyzed, design.prepared) : MOCK_DEPLOY_OVERVIEW))
+  const [approvalData, setApprovalData] = useState<ApprovalRequestData>(() => (design ? mapApiToApprovalRequest(design.prepared, inherited) : MOCK_APPROVAL_REQUEST))
 
   async function handleAnalyze() {
     if (!folder.trim()) return
@@ -36,7 +36,6 @@ export default function DeployPageContainer({
     try {
       const analyzed = await analyzeProject(folder.trim())
       const prepared = await prepareDesign(analyzed.profile, analyzed.design_text, 'owner', PURPOSE)
-      const inherited = planId && digest ? { planId, digest } : undefined
       setOverviewData(mapApiToDeployOverview(analyzed, prepared))
       setApprovalData(mapApiToApprovalRequest(prepared, inherited))
       setStatus('idle')
