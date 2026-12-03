@@ -123,7 +123,8 @@ def test_a_broken_history_file_does_not_change_the_screen_response(web, tmp_path
 
 
 # ---- #214 리뷰 보완 ----
-@pytest.mark.parametrize("plan_id", [f"plan-{ACCOUNT}", f"plan-x-{ACCOUNT}-abcdef123456", f"plan-{ARN}", f"plan-x-209999999999-abcdef123456"])
+@pytest.mark.parametrize("plan_id", [f"plan-{ACCOUNT}", f"plan-x-{ACCOUNT}-abcdef123456", f"plan-{ARN}", f"plan-x-209999999999-abcdef123456",
+                                     f"plan-{ACCOUNT}-202612031259-abcdef123456"])
 def test_values_that_only_look_like_plan_ids_are_still_masked(tmp_path, plan_id):
     path = tmp_path / "h.db"
     store = wh.HistoryStore(path)
@@ -172,3 +173,9 @@ def test_a_missed_write_stays_reported_after_later_writes_succeed(tmp_path, monk
     store.record("design", mode="engine", project="a")                     # 다음은 성공
     assert len(store.recent()) == 1
     assert "1건" in store.write_error and store.read_error == ""
+
+
+def test_a_real_plan_id_keeps_its_time_and_run_id_but_not_an_account_in_the_name(tmp_path):
+    store = wh.HistoryStore(tmp_path / "h.db")
+    store.record("design", mode="engine", plan_id=f"plan-{ACCOUNT}-202612031259-abcdef123456")
+    assert store.recent()[0]["plan_id"] == "plan-<ACCT>-202612031259-abcdef123456"
