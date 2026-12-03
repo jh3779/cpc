@@ -298,6 +298,7 @@ def test_a_failed_check_is_not_shown_as_still_starting(monkeypatch, out, status)
 
 
 def test_an_app_still_off_long_after_the_deploy_is_a_failure(monkeypatch):
+    pytest.importorskip("fastapi")                    # `api`를 `_engine_deploy`보다 먼저 불러오므로 여기서 건너뛴다(fastapi 없는 환경)
     from server_guard import api
     c, plan_id, guard = _engine_deploy(monkeypatch, checker=lambda *a: {"status": "ran", "stdout": "CPC-SERVICE=inactive\n", "returncode": 0})
     st = api.BACKEND.deploy._state[plan_id]
