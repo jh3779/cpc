@@ -12,7 +12,9 @@ SDK 없는 헬퍼로 빼서 같은 검사를 받게 했다.
 그다음 자동 리뷰(#192, 대상 906ffd83)가 ④ **작업 디렉터리 자체**가 링크로 바뀌는 틈을 짚었다 — 저장소가 경로 문자열만 들고 매번 `resolve()`하면,
 실행 중 `tasks`를 옮기고 그 자리에 외부 디렉터리 링크를 두었을 때 외부 `<id>.json`을 덮어쓰고 읽고 지운다. 그래서 디렉터리를 초기화 때 한 번 열어
 `TaskDir`(디렉터리 핸들과 st_dev·st_ino)로 고정하고, 읽기·쓰기·삭제를 모두 그 핸들 기준(`dir_fd`)으로 한다. `dir_fd`를 못 쓰면 매 작업 전에 경로가
-고정한 디렉터리와 같은지 확인하고 다르면 실패로 닫는다(`TaskDirChanged`).
+고정한 디렉터리와 같은지 확인하고 다르면 실패로 닫았다 — 그러나 자동 리뷰(#192, 대상 61e915ea)가 ⑤ 그 재확인 직후의 바꿔치기도 짚었다
+(`mkstemp(dir=경로)`·`os.replace(경로)`가 외부 링크를 따른다). 그래서 경로 방식 대체를 없애고, 핸들 기준 연산을 다 쓸 수 없으면 `TaskDir`를
+시작 단계에서 거부한다(`TaskDirUnsupported`).
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from server_guard.a2a_common import (
-    TaskDir, TaskDirChanged, delete_task_file, read_task_file, read_task_files, safe_task_file, write_task_file,
+    TaskDir, TaskDirUnsupported, delete_task_file, read_task_file, read_task_files, safe_task_file, write_task_file,
 )
 
 SERVICE = Path(__file__).resolve().parents[1] / "src" / "server_guard" / "a2a_service.py"
@@ -293,13 +295,8 @@ def test_the_file_store_reads_only_through_the_no_follow_readers():
 
 # ---- 자동 리뷰 #192(대상 906ffd83) 후속: 작업 디렉터리 자체가 외부 링크로 바뀌어도 밖의 파일을 만들거나 덮거나 읽거나 지우지 않는다 ----
 # 불변 조건: `TaskDir`로 고정한 뒤에는 그 경로가 무엇으로 바뀌든(외부 디렉터리 링크·다른 실제 디렉터리) save·get·list·delete가 외부 파일에 닿지 않는다.
-# dir_fd 방식은 고정한 핸들(옮겨진 원래 디렉터리)에서 계속 일하고, 경로 방식(dir_fd 없는 플랫폼)은 바뀐 것을 알아채고 `TaskDirChanged`로 멈춘다.
-MODES = ["dir_fd", "path"]
-
-
-def _pinned_then_swapped(tmp_path, monkeypatch, mode):
-    if mode == "path":
-        monkeypatch.setattr(common, "_USE_DIR_FD", False)
+# 고정한 핸들(옮겨진 원래 디렉터리)에서 계속 일한다. dir_fd 없는 플랫폼은 아래(대상 61e915ea 후속)처럼 시작 단계에서 거부된다.
+def _pinned_then_swapped(tmp_path):
     store = tmp_path / "tasks"
     tasks = TaskDir(store)                                      # FileTaskStore.__init__과 같이 시작할 때 한 번 고정
     write_task_file(tasks, "t1", '{"id": "t1"}')
@@ -321,73 +318,50 @@ def _outside_state(outside):
     return {p.name: p.read_text(encoding="utf-8") for p in sorted(outside.iterdir())}
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_after_the_task_directory_is_swapped_for_an_outside_link_save_neither_overwrites_nor_creates_outside_files(tmp_path, monkeypatch, mode):
-    tasks, outside, moved = _pinned_then_swapped(tmp_path, monkeypatch, mode)
+def test_after_the_task_directory_is_swapped_for_an_outside_link_save_neither_overwrites_nor_creates_outside_files(tmp_path):
+    tasks, outside, moved = _pinned_then_swapped(tmp_path)
     before = _outside_state(outside)
     for task_id in ("victim", "brand-new"):
-        if mode == "path":
-            with pytest.raises(TaskDirChanged):
-                write_task_file(tasks, task_id, "NEW")
-        else:
-            write_task_file(tasks, task_id, "NEW")
-            assert (moved / f"{task_id}.json").read_text(encoding="utf-8") == "NEW"   # 고정한 원래 디렉터리에 쓴다
+        write_task_file(tasks, task_id, "NEW")
+        assert (moved / f"{task_id}.json").read_text(encoding="utf-8") == "NEW"       # 고정한 원래 디렉터리에 쓴다
     assert _outside_state(outside) == before
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_after_the_task_directory_is_swapped_for_an_outside_link_get_does_not_read_outside(tmp_path, monkeypatch, mode):
-    tasks, outside, _ = _pinned_then_swapped(tmp_path, monkeypatch, mode)
-    if mode == "path":
-        with pytest.raises(TaskDirChanged):
-            read_task_file(tasks, "t1")
-    else:
-        assert read_task_file(tasks, "t1") == '{"id": "t1"}'
+def test_after_the_task_directory_is_swapped_for_an_outside_link_get_does_not_read_outside(tmp_path):
+    tasks, outside, _ = _pinned_then_swapped(tmp_path)
+    assert read_task_file(tasks, "t1") == '{"id": "t1"}'
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_after_the_task_directory_is_swapped_for_an_outside_link_list_does_not_read_outside(tmp_path, monkeypatch, mode):
-    tasks, outside, _ = _pinned_then_swapped(tmp_path, monkeypatch, mode)
-    if mode == "path":
-        with pytest.raises(TaskDirChanged):
-            read_task_files(tasks)
-    else:
-        assert read_task_files(tasks) == [("only-inside", "{}"), ("t1", '{"id": "t1"}'), ("victim", '{"id": "victim"}')]
+def test_after_the_task_directory_is_swapped_for_an_outside_link_list_does_not_read_outside(tmp_path):
+    tasks, outside, _ = _pinned_then_swapped(tmp_path)
+    assert read_task_files(tasks) == [("only-inside", "{}"), ("t1", '{"id": "t1"}'), ("victim", '{"id": "victim"}')]
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_after_the_task_directory_is_swapped_for_an_outside_link_delete_does_not_remove_outside_files(tmp_path, monkeypatch, mode):
-    tasks, outside, moved = _pinned_then_swapped(tmp_path, monkeypatch, mode)
+def test_after_the_task_directory_is_swapped_for_an_outside_link_delete_does_not_remove_outside_files(tmp_path):
+    tasks, outside, moved = _pinned_then_swapped(tmp_path)
     before = _outside_state(outside)
-    if mode == "path":
-        with pytest.raises(TaskDirChanged):
-            delete_task_file(tasks, "victim")
-    else:
-        delete_task_file(tasks, "victim")
-        assert not (moved / "victim.json").exists()
+    delete_task_file(tasks, "victim")
+    assert not (moved / "victim.json").exists()
     assert _outside_state(outside) == before
 
 
-def test_on_the_path_fallback_a_different_real_directory_at_the_same_path_is_also_refused(tmp_path, monkeypatch):
-    """링크가 아니라 다른 실제 디렉터리로 바뀐 경우도 고정한 st_dev·st_ino와 달라 멈춘다(링크 여부만 보면 놓친다)."""
-    monkeypatch.setattr(common, "_USE_DIR_FD", False)
+def test_a_different_real_directory_at_the_same_path_is_not_touched_either(tmp_path):
+    """링크가 아니라 다른 실제 디렉터리로 바뀐 경우도, 고정한 핸들(옮겨진 원래 디렉터리)에서만 읽고 쓰고 지운다."""
     store = tmp_path / "tasks"
     tasks = TaskDir(store)
     write_task_file(tasks, "t1", "{}")
     os.rename(store, tmp_path / "moved")
     store.mkdir()
     (store / "t1.json").write_text(SECRET, encoding="utf-8")
-    for op in (lambda: read_task_file(tasks, "t1"), lambda: read_task_files(tasks),
-               lambda: write_task_file(tasks, "t1", "NEW"), lambda: delete_task_file(tasks, "t1")):
-        with pytest.raises(TaskDirChanged):
-            op()
+    assert read_task_file(tasks, "t1") == "{}" and read_task_files(tasks) == [("t1", "{}")]
+    write_task_file(tasks, "t1", "NEW")
+    delete_task_file(tasks, "t1")
+    assert sorted(p.name for p in store.iterdir()) == ["t1.json"]
     assert (store / "t1.json").read_text(encoding="utf-8") == SECRET
+    assert list((tmp_path / "moved").iterdir()) == []
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_an_unswapped_task_directory_works_normally_in_both_modes(tmp_path, monkeypatch, mode):
-    if mode == "path":
-        monkeypatch.setattr(common, "_USE_DIR_FD", False)
+def test_an_unswapped_task_directory_works_normally(tmp_path):
     tasks = TaskDir(tmp_path / "tasks")
     write_task_file(tasks, "t1", "a")
     write_task_file(tasks, "t1", "b")
@@ -412,3 +386,78 @@ def test_the_file_store_pins_the_directory_once_and_never_rebuilds_it_per_call()
     methods = _store_methods()
     for name in ("save", "get", "list", "delete"):
         assert "TaskDir" not in _calls(methods[name]), f"{name}이 매번 디렉터리를 다시 연다(경로를 다시 resolve)"
+
+
+# ---- 자동 리뷰 #192(대상 61e915ea) 후속: 핸들 기준 연산을 못 쓰는 플랫폼에서는 시작 단계에서 거부한다 ----
+# 불변 조건: dir_fd 기준 연산을 다 쓸 수 없으면 `TaskDir`는 만들어지지 않고(디렉터리도 만들지 않는다) 어떤 읽기·쓰기·삭제도 일어나지 않는다.
+# 경로를 다시 확인하는 대체 방식은 확인 직후의 바꿔치기를 막지 못한다(`mkstemp(dir=경로)`·`os.replace(경로)`가 외부 링크를 따른다).
+def test_without_dir_fd_support_the_task_directory_is_refused_at_start_and_nothing_is_created(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "_USE_DIR_FD", False)
+    with pytest.raises(OSError) as e:
+        TaskDir(tmp_path / "tasks")
+    assert type(e.value).__name__ == "TaskDirUnsupported"
+    assert not (tmp_path / "tasks").exists()
+
+
+@pytest.mark.parametrize("op", ["save-overwrite", "save-create", "get", "list", "delete"])
+def test_without_dir_fd_a_swap_right_after_the_path_recheck_never_touches_outside_files(tmp_path, monkeypatch, op):
+    """경로 재확인(`_check_path`)이 끝난 직후 디렉터리를 외부 링크로 바꿔도 외부 파일이 변하거나 읽히지 않는다.
+    고친 뒤에는 `TaskDir`가 아예 만들어지지 않으므로 이 걸이는 걸 곳이 없다 — 그래도 외부 파일은 그대로여야 한다."""
+    store = tmp_path / "tasks"
+    tasks = TaskDir(store)                                       # dir_fd로 정상 고정해 작업을 준비해 둔다
+    write_task_file(tasks, "t1", '{"id": "t1"}')
+    write_task_file(tasks, "victim", '{"id": "victim"}')
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "t1.json").write_text(SECRET, encoding="utf-8")
+    (outside / "victim.json").write_text("ORIGINAL", encoding="utf-8")
+    before = _outside_state(outside)
+
+    monkeypatch.setattr(common, "_USE_DIR_FD", False)
+    orig = getattr(TaskDir, "_check_path", None)
+    if orig is not None:                                          # 61e915e의 경로 방식: 재확인 직후 바꿔치기
+        def hooked(self):
+            orig(self)
+            if not store.is_symlink():
+                os.rename(store, tmp_path / "moved")
+                os.symlink(outside, store, target_is_directory=True)
+        monkeypatch.setattr(TaskDir, "_check_path", hooked)
+    got = None
+    try:
+        fallback = TaskDir(store)
+        if op == "save-overwrite":
+            write_task_file(fallback, "victim", "NEW")
+        elif op == "save-create":
+            write_task_file(fallback, "brand-new", "NEW")
+        elif op == "get":
+            got = read_task_file(fallback, "t1")
+        elif op == "list":
+            got = [t for _, t in read_task_files(fallback)]
+        else:
+            delete_task_file(fallback, "victim")
+    except OSError:
+        pass                                                      # 거부되면 아무것도 하지 않은 것이다
+    assert _outside_state(outside) == before
+    assert got != SECRET and SECRET not in (got or [])
+
+
+def test_the_task_helpers_have_no_path_based_fallback_left():
+    """경로를 다시 확인하는 대체 분기가 다시 생기지 않는다: 작업 파일 연산은 모두 고정한 디렉터리 핸들 기준(dir_fd)이다.
+    예외는 `TaskDir.__init__`이 디렉터리 자체를 여는 한 곳뿐이다."""
+    src_path = SERVICE.with_name("a2a_common.py")
+    src = src_path.read_text(encoding="utf-8")
+    for banned in ("mkstemp", "_check_path", "os.path.join", "TaskDirChanged", "is None:", "dir_fd=None", "import tempfile"):
+        assert banned not in src, banned
+    tree = ast.parse(src)
+    init = next(f for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "TaskDir"
+                for f in c.body if isinstance(f, ast.FunctionDef) and f.name == "__init__")
+    in_init = {id(n) for n in ast.walk(init)}
+    fs_ops = {"open", "stat", "unlink", "replace", "rename", "listdir", "remove", "rmdir", "mkdir"}
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os" and node.func.attr in fs_ops and id(node) not in in_init):
+            kws = {k.arg for k in node.keywords}
+            fd_arg = node.func.attr == "listdir" and ast.unparse(node.args[0]) == "tasks._dfd"
+            assert fd_arg or kws & {"dir_fd", "src_dir_fd"}, f"핸들 기준이 아닌 파일 연산: {ast.unparse(node)}"
+            if node.func.attr in ("replace", "rename"):
+                assert {"src_dir_fd", "dst_dir_fd"} <= kws, ast.unparse(node)
