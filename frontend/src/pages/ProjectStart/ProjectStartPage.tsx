@@ -334,6 +334,9 @@ export default function ProjectStartPage({
     const controller = new AbortController()
     inflight.current = controller
     onAnalysisChange?.(undefined)
+    // 앞 결과 표시도 바로 내린다 — 새 분석이 실패해도 옛 폴더가 지금 선택처럼 남아 보이지 않게(#216 리뷰 선택 개선)
+    setAnalyzeResult(null)
+    setSourceType(null)
     return { signal: controller.signal, isCurrent: () => requestSeq.current === n }
   }
   useEffect(() => cancelRequest, [])
