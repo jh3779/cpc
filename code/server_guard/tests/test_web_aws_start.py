@@ -366,6 +366,10 @@ def test_without_the_shortcut_an_arn_is_still_required(site):
 
 # ---- ⑦ 1시간 안 정리를 서버가 지킨다: 자동 정리·재시작 뒤 이어서·지우다 멈춤·실행 칸(#221 리뷰) ----
 def wait_teardown(backend, plan_id: str) -> dict:
+    """되돌리기 작업 스레드가 **끝날 때까지**(기록 파일 쓰기까지) 기다린다 — 메모리 상태만 보면 파일 쓰기 전에 끝난 것으로 보일 수 있다."""
+    import threading
+    for t in [t for t in threading.enumerate() if t.name == f"teardown-{plan_id}"]:
+        t.join(timeout=10)
     for _ in range(200):
         status = backend.deploy.teardown_status(plan_id)
         if status["status"] != "running":
