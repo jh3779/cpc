@@ -36,9 +36,10 @@ from dataclasses import replace
 
 from .start_policy_cases import CASES, REGION, START_V03_CASES, V03_CASES, V03_REGION, V04_CASES, Case
 
-DEFAULT_POLICY = Path("docs/02_technical-design/policies/IAM정책-시작용-v03.json")      # v02는 그대로 두고(해시·시험), 실행별 세션 태그 범위 제한이 더해진 v03
-V03_POLICY = Path("docs/02_technical-design/policies/IAM정책-v03.json")
-V04_POLICY = Path("docs/02_technical-design/policies/IAM정책-v04.json")
+REPO_ROOT = Path(__file__).resolve().parents[4]                     # code/server_guard/src/server_guard/이 파일 → 저장소 루트(실행 위치와 무관하게 정책 파일을 찾는다, 12-03 개인 계정 v04 검사)
+DEFAULT_POLICY = REPO_ROOT / "docs/02_technical-design/policies/IAM정책-시작용-v03.json"      # v02는 그대로 두고(해시·시험), 실행별 세션 태그 범위 제한이 더해진 v03
+V03_POLICY = REPO_ROOT / "docs/02_technical-design/policies/IAM정책-v03.json"
+V04_POLICY = REPO_ROOT / "docs/02_technical-design/policies/IAM정책-v04.json"
 LIST_KEYS = frozenset({"aws:TagKeys"})            # 목록 형식으로 넘기는 문맥 키
 BOOL_KEYS = frozenset({"rds:PubliclyAccessible"})  # 불리언 형식으로 넘기는 문맥 키 — 정책의 `Bool` 조건과 자료형이 맞아야 시뮬레이터가 정확히 판정한다(자동 리뷰 #76)
 CLEANUP_POLICY_NAME = "sg-cleanup-v04"            # 정리용 역할 `sg-cleanup-test`에 붙이는 인라인 정책 이름(v04, docs/02_technical-design/정리용-정책-v04-RDS-20261129.md)
