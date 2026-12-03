@@ -13,7 +13,9 @@ from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import check_evidence, find_idle_instances, find_leftovers
-from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, resume, stop_denial
+from .executor import (
+    RETENTION_ACTION, RETENTION_SUMMARY, IntentLog, ensure_snapshot, execute_delete, execute_stop, resume, stop_denial,
+)
 from .gate import Approval, Ledger
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
@@ -151,6 +153,18 @@ class ApprovalRequest:
     # 요청을 만들 때의 정책 버전(보안-1, D-070 ①). 실행할 때 승인은 **이 값**으로 만든다 — 실행 시점의 현재 버전으로 다시 만들면
     # 요청과 실행 사이에 정책이 바뀌어도 게이트의 policy_version_changed가 걸리지 않는다. 비어 있으면(옛 기록) 현재 버전과 달라 거부된다.
     policy_version: str = ""
+
+
+# 되돌릴 수 있는 조치. 여기 없는 조치(삭제·보존 기간 설정 등)의 승인 요청은 「되돌릴 수 없습니다」로 표시된다.
+REVERSIBLE_ACTIONS = frozenset({"stop"})
+
+
+def retention_request(request_id: str, resource_id: str, now: datetime, ttl: timedelta, policy_version: str = "") -> ApprovalRequest:
+    """로그 그룹 보존 기간 설정의 승인 요청. 보존 기간을 정하면 그보다 오래된 기록이 지워지므로 **되돌릴 수 없는 조치로** 표시하고,
+    백업 칸에 「기존 로그를 지우지 않을 때만 실행하는 설정(되돌릴 수 없음)」을 적는다. 무응답 자동 실행은 없다(`opt_in_stop=False`).
+    실행은 `executor.execute_set_retention`이 승인을 다시 확인한 뒤에만 한다."""
+    return ApprovalRequest(request_id, resource_id, RETENTION_ACTION, "log_group_without_retention", (("retention_days", None),),
+                           RETENTION_ACTION in REVERSIBLE_ACTIONS, RETENTION_SUMMARY, now, now + ttl, False, policy_version)
 
 
 def format_request(r: ApprovalRequest) -> str:
@@ -308,7 +322,7 @@ class Pipeline:
         now = self.clock.now()
         vols = self._volumes_of(item.resource_id, item.kind)
         req = ApprovalRequest(f"{self.request_prefix}-{self.request_seq:04d}", item.resource_id, item.action, item.reason, item.evidence,
-                              item.action == "stop", self._backup_note(vols), now, now + self.approval_ttl,
+                              item.action in REVERSIBLE_ACTIONS, self._backup_note(vols), now, now + self.approval_ttl,
                               item.action == "stop" and self.auto_stop_on_timeout and item.proposer == "rule",   # 사전 동의 자동 중지는 규칙 제안에만(보안-2)
                               self.policy_version)
         self.audit.append("owner_asked", request_id=req.request_id, resource_id=item.resource_id, code=item.action,

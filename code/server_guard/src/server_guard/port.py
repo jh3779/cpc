@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Iterable, Protocol
 
-from .model import DbSnapshot, Event, ResourceSpec, RestoreCheck, Resource, Snapshot
+from .model import DbSnapshot, Event, OldestLogEvent, ResourceSpec, RestoreCheck, Resource, Snapshot
 
 
 class CloudError(Exception):
@@ -77,11 +77,14 @@ class CloudPort(Protocol):
     def db_restore_check_status(self, task_id: str) -> RestoreCheck: ...
     def delete(self, resource_id: str, kind: str | None = None) -> None: ...
     def create(self, spec: ResourceSpec) -> str: ...
+    # 로그 그룹 보존 기간(되돌릴 수 없는 설정 — 그보다 오래된 기록이 지워진다). 실행은 `executor.execute_set_retention`만 한다.
+    def oldest_log_event(self, group: str) -> OldestLogEvent: ...
+    def set_log_retention(self, group: str, days: int) -> None: ...
 
 
 METHODS = (
     "list_inventory", "get", "lookup_events", "stop", "start", "set_tag",
     "create_snapshot", "list_snapshots", "start_restore_check", "restore_check_status",
     "create_db_snapshot", "list_db_snapshots", "start_db_restore_check", "db_restore_check_status",
-    "delete", "create",
+    "delete", "create", "oldest_log_event", "set_log_retention",
 )

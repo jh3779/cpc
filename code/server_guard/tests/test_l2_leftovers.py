@@ -242,3 +242,17 @@ def test_every_log_group_gets_its_own_approval_request_id():
     assert len(asked) == 3 and len(set(asked)) == 3 and asked == issued                       # 한 그룹의 요청·승인·실행 기록이 같은 ID로 묶이고 다른 그룹과 섞이지 않는다
     executed = [e["request_id"] for e in audit.entries if e["event"] == "executed"]
     assert sorted(executed) == sorted(asked)
+
+
+# ---- 제품 경로(executor.execute_set_retention)와 같은 기준: 되돌릴 수 없는 설정, 같은 상수 ----
+def test_the_retention_request_is_marked_irreversible_and_shares_the_product_constants():
+    from server_guard import executor
+
+    class RecordingChan(Chan):
+        def ask(self, req):
+            self.asked.append(req)
+
+    logs, chan = Logs(current={"/a": None}), RecordingChan()
+    run_retention([lg("/a")], logs, chan, AuditLog(Clock().now), Clock())
+    assert [(r.action, r.reversible) for r in chan.asked] == [("set_retention_7d", False)]                # 예전에는 되돌릴 수 있다고 표시했다
+    assert l2_leftovers.RETENTION_DAYS is executor.RETENTION_DAYS and logs.put_calls == [("/a", executor.RETENTION_DAYS)]

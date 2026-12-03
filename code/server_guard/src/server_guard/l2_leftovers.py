@@ -18,8 +18,10 @@ from .audit import AuditLog
 from .aws_session import ChangeNotConfirmed, require_change_confirmation, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
+from .boto3_logs import oldest_first_event
+from .executor import RETENTION_ACTION, RETENTION_DAYS, retention_data_risk
 from .l2_demo import FixedProposer, RealClock, mask
-from .pipeline import ApprovalRequest, Pipeline, RuleProposer, ScriptedChannel, messages_markdown
+from .pipeline import Pipeline, RuleProposer, ScriptedChannel, messages_markdown, retention_request
 from .detectors import Finding, verify_evidence
 
 UTC = timezone.utc
@@ -30,9 +32,6 @@ class LeftoversIncompleteError(RuntimeError):
     """잔존물 시험의 변경(보존 기간 설정)이 끝까지 정상으로 가지 못했다. 결과는 기록했지만 성공으로 끝내지 않아 실행기가 완료로 표시하지 않는다."""
 
 
-RETENTION_DAYS = 7
-
-
 def _retention_of(logs: Any, name: str) -> int | None:
     """로그 그룹의 현재 보존 기간(일). 이름이 **정확히 같은** 그룹만 본다(접두어 조회는 비슷한 이름의 다른 그룹도 돌려준다). 없거나 무기한이면 None."""
     groups = logs.describe_log_groups(logGroupNamePrefix=name).get("logGroups", [])
@@ -40,33 +39,15 @@ def _retention_of(logs: Any, name: str) -> int | None:
     return None if match is None else match.get("retentionInDays")
 
 
-SAFETY_MARGIN = timedelta(days=1)       # 7일 경계에 하루 여유: 검사와 쓰기 사이에 시간이 흘러도 정책이 적용되는 순간 지워질 기록이 없게 한다(자동 리뷰: 정확히 7일 된 기록은 곧 삭제 대상이 된다)
-MAX_STREAM_PAGES = 5                    # 스트림 목록은 한 쪽에 50개 — 250개를 넘으면 다 확인하지 않고 변경하지 않는다(끝없이 읽지 않는다)
-
-
 def _holds_only_recent_data(logs: Any, name: str, now: datetime) -> tuple[bool, str]:
-    """이 그룹에 **6일(7일에서 하루 여유)보다 오래된 기록이 없는지** 스트림의 첫 기록 시각(`firstEventTimestamp`)으로 확인한다. 스트림이 없거나 모두 7일 이내면 True. 첫 기록 시각이 없는 스트림이 하나라도 있으면 False.
+    """이 그룹에 **6일(7일에서 하루 여유)보다 오래된 기록이 없는지** 스트림의 첫 기록 시각(`firstEventTimestamp`)으로 확인한다. 스트림이 없거나 모두 6일 이내면 True.
+    첫 기록 시각이 없는 스트림이 있거나 스트림이 너무 많아 끝까지 확인하지 못하면 False — 시각을 알 수 없으면 안전하지 않은 것으로 본다.
     7일로 줄여도 **그 시점에 지워질 기록이 없다** — 다른 주체가 같은 순간에 값을 정하는 경합이 나도 기존 기록은 사라지지 않는다(자동 리뷰: 재조회와 쓰기 사이의 틈).
-    저장 용량(`storedBytes`)은 갱신이 늦어 '비었다'는 근거로 쓰지 않는다. 시각을 알 수 없거나 너무 많으면 안전하지 않은 것으로 본다."""
+    판정 규칙은 제품 경로와 같은 `executor.retention_data_risk`, 스트림 읽기는 어댑터와 같은 `boto3_logs.oldest_first_event`다(botocore 예외는 그대로 낸다)."""
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
-    cutoff_ms = int((now - (timedelta(days=RETENTION_DAYS) - SAFETY_MARGIN)).timestamp() * 1000)          # 6일 이내의 기록만 안전
-    token: str | None = None
-    for _ in range(MAX_STREAM_PAGES):
-        kw: dict[str, Any] = {"logGroupName": name}
-        if token:
-            kw["nextToken"] = token
-        resp = logs.describe_log_streams(**kw)
-        for st in resp.get("logStreams", []):
-            ts = st.get("firstEventTimestamp")                      # 스트림 생성 시각으로 대체하지 않는다 — 생성 시각은 그 안에 든 기록의 시각이 아니다(자동 리뷰)
-            if ts is None:
-                return False, "first_event_time_unknown"
-            if ts < cutoff_ms:
-                return False, "older_than_6_days"
-        token = resp.get("nextToken")
-        if not token:
-            return True, "recent_or_empty"
-    return False, "too_many_streams"
+    risk = retention_data_risk(oldest_first_event(logs, name), now)
+    return (True, "recent_or_empty") if risk is None else (False, risk)
 
 
 def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: Any) -> tuple[list[str], list[str]]:
@@ -78,12 +59,11 @@ def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: An
         if r.retention_days is not None:
             lines.append(f"{r.id}: 보존 기간 {r.retention_days}일이 이미 있어 변경하지 않음(줄이면 오래된 기록이 삭제된다)")
             continue
-        req = ApprovalRequest(f"req-ret-{n}", r.id, "set_retention_7d", "log_group_without_retention", (("retention_days", None),),
-                              True, "해당 없음", clock.now(), clock.now() + timedelta(hours=3), False)
-        audit.append("owner_asked", request_id=req.request_id, resource_id=r.id, code="set_retention_7d")
+        req = retention_request(f"req-ret-{n}", r.id, clock.now(), timedelta(hours=3))        # 되돌릴 수 없는 설정으로 표시한다
+        audit.append("owner_asked", request_id=req.request_id, resource_id=r.id, code=RETENTION_ACTION)
         chan.script[r.id] = (0, "approve", "owner"); chan.ask(req)
         ans = chan.answer(req.request_id)
-        audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code="set_retention_7d")
+        audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code=RETENTION_ACTION)
         try:
             now_days = _retention_of(logs, r.id)                        # 변경 **직전에** 현재 값을 다시 읽는다 — 수집 뒤 다른 주체가 보존 기간을 정했다면 7일로 줄이지 않는다
             if now_days is not None:
@@ -181,7 +161,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     for r in results:
         note(f"파이프라인: {r.resource_id} → {r.outcome} ({r.code})")
 
-    # 4. T4: 보존 기간 설정 — 승인 후 실행(삭제가 아니라 되돌릴 수 있는 조치)
+    # 4. T4: 보존 기간 설정 — 승인 후 실행(되돌릴 수 없는 설정이라 지워질 기록이 없는 그룹에만)
     retention_log, problems = run_retention(lg_before, logs, chan, audit, clock)
     for line in retention_log:
         note(line)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 
 @dataclass
@@ -105,6 +105,22 @@ class LogGroup(Resource):
 
     def __post_init__(self) -> None:
         self.kind = "log_group"
+
+
+# 로그 그룹의 기록을 끝까지 확인하지 못한 이유(`OldestLogEvent.incomplete`).
+FIRST_EVENT_TIME_UNKNOWN = "first_event_time_unknown"   # 첫 기록 시각이 없는 스트림이 있다(기록이 없는 스트림 포함 — 비었다는 증거가 아니다)
+TOO_MANY_STREAMS = "too_many_streams"                   # 읽기 상한을 넘었다(끝없이 읽지 않는다)
+LogScanGap = Literal["", "first_event_time_unknown", "too_many_streams"]
+
+
+@dataclass(frozen=True)
+class OldestLogEvent:
+    """로그 그룹에 든 가장 오래된 기록의 시각 — 스트림마다의 첫 기록 시각(`firstEventTimestamp`) 중 가장 이른 값.
+    보존 기간 설정이 「지워질 기록이 없다」를 확인할 때 쓴다(`executor.retention_data_risk`).
+    `at`: 읽은 스트림 중 가장 이른 첫 기록 시각(읽은 스트림이 없으면 None). `incomplete`가 비어 있으면 모든 스트림을 읽었다는 뜻이고,
+    비어 있지 않으면 끝까지 확인하지 못했다 — 실제로 가장 오래된 기록은 `at`보다 **이르거나 같고**, 얼마나 이른지는 모른다."""
+    at: datetime | None = None
+    incomplete: LogScanGap = ""
 
 
 @dataclass
