@@ -38,6 +38,9 @@ _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi"
 _JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
 _SPRING_WEB_MARKER = "spring-boot-starter-web"
+# 정적 판정(D-090)을 막는 신호 — 이 중 하나라도 있으면 서버가 섞였을 수 있다. 다른 런타임은 매니페스트 파일 이름(소문자), Node 서버는 의존성 이름.
+_OTHER_RUNTIME_MANIFESTS = _PY_DEP_FILES + _JAVA_DEP_FILES + ("go.mod", "gemfile", "composer.json", "cargo.toml")
+_NODE_SERVER_DEPS = ("express", "fastify", "koa", "hono", "@nestjs/core", "@hapi/hapi")
 _XML_COMMENT = re.compile(r"<!--.*?-->", re.S)                    # pom.xml
 _C_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)                 # build.gradle(.kts)
 # 결정 4(S0 0절): DB는 postgres·mysql만 엔진으로 인식한다.
@@ -293,20 +296,27 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
 
 
 def _static_frontend_entry(root: Path, node_dep: Path, by_name: dict[str, Path], paths: list[Path]) -> Path | None:
-    """Vite류 정적 프론트의 `index.html`(D-090). `static_site` 판정은 ①-B 보완 제안을 모두 막으므로(analyzer.py `static_site_rule_protected`)
-    서버가 섞였을 수 있으면 None(→ unknown)으로 남기고, **순수 프론트라는 근거가 모두 있을 때만** 돌려준다:
-    트리의 유일한 `package.json`이 `vite`를 의존성으로 두고, `index.html`이 그 옆에 있으며, 웹 서버 신호(`express`)도
-    다른 런타임(Python·Java)의 의존성 파일도 없다."""
+    """**분석 루트 자체가 순수 Vite 프로젝트**일 때 그 `index.html`을 돌려준다(D-090). `static_site` 판정은 ①-B 보완 제안을 모두 막으므로
+    (analyzer.py `static_site_rule_protected`) 근거가 하나라도 빠지면 None(→ unknown)으로 남긴다:
+    루트에 `package.json`과 `index.html`이 함께 있고, 그 `package.json`이 트리에서 유일하며 `vite`를 의존성으로 두고 Node 서버 프레임워크는 없으며,
+    다른 런타임의 매니페스트도 없다. 하위 폴더 프론트는 모노레포(백엔드가 다른 언어)일 수 있어 보지 않는다.
+    `paths`는 상한까지만 모은 목록이라, 상한에 닿았으면 목록 밖에 서버가 있을 수 있어 「없다」를 확정하지 않는다
+    (폴더 상한으로 잘린 경우는 파일이 거의 없는 폴더가 2000개 넘는 트리라 따지지 않는다)."""
     index_html = by_name.get(_STATIC_FRONTEND_ENTRY)
-    if index_html is None or index_html.parent != node_dep.parent:
+    if index_html is None or node_dep.parent != root or index_html.parent != root:
         return None
-    if _find_first(by_name, _PY_DEP_FILES + _JAVA_DEP_FILES) is not None:
+    if len(paths) >= MAX_FILES:
+        return None
+    if _find_first(by_name, _OTHER_RUNTIME_MANIFESTS) is not None:
         return None
     if sum(1 for p in paths if p.name.lower() in _NODE_DEP_FILES) != 1:
         return None
-    if _find_line(_read_text(node_dep, root), _STATIC_FRONTEND_BUILD_TOOL) is None:
+    manifest = _read_text(node_dep, root)
+    if _find_line(manifest, _STATIC_FRONTEND_BUILD_TOOL) is None:
         return None
-    return None if _has_node_web_signal(root, node_dep, None) else index_html
+    if any(_find_line(manifest, dep) is not None for dep in _NODE_SERVER_DEPS):
+        return None
+    return index_html
 
 
 def _has_node_web_signal(root: Path, dep_file: Path | None, entry: Path | None, handler: Path | None = None) -> bool:
