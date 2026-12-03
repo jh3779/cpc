@@ -42,6 +42,27 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
         ))}
       </div>
 
+      <section className="ps-ops-attention" aria-label="먼저 볼 것">
+        <div className="ps-ops-attention-head">
+          <h2 className="ps-ops-section-title">먼저 볼 것(주의)</h2>
+          <span className="ps-ops-badge ps-ops-attention-count">{data.attention.countLabel}</span>
+        </div>
+        <p className="ps-ops-attention-note">{data.attention.note}</p>
+        {data.attention.entries.map((entry) => (
+          <div className="ps-ops-attention-item" key={`${entry.wholeKind ? 'kind' : 'resource'}-${entry.kind}-${entry.id}`}>
+            <p className="ps-ops-attention-name">{entry.name}</p>
+            <ul className="ps-ops-attention-reasons">
+              {entry.reasons.map((reason) => (
+                <li key={`${reason.label}-${reason.detail}`}>
+                  <span className="ps-ops-badge ps-ops-attention-reason">{reason.label}</span>
+                  <span className="ps-ops-attention-detail">{reason.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </section>
+
       <div className="ps-ops-address-card">
         <div className="ps-ops-address-head">
           <p className="ps-ops-address-title">팀원용 테스트 주소</p>
