@@ -2,6 +2,9 @@
 서버가 모르는 것(접속 확인·시험 기간·접속 주소)은 확인하지 않았다고 말하고, 조회하지 못한 종류는 「없음」이 아니라 「확인 못 함」이다."""
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -108,3 +111,24 @@ def test_an_unexpected_failure_says_so_without_leaking_account_numbers(monkeypat
 @pytest.mark.parametrize("bad", ["a" * 200, "x y", "../etc", "p;q"])
 def test_a_strange_plan_id_is_refused(monkeypatch, bad):
     assert client(monkeypatch).get("/api/ops/status", params={"plan_id": bad}).status_code == 400
+
+
+# ---- #208 자동 리뷰: 계획 없이 화면을 옮겨도 정리 화면과 운영 화면은 같은 계획(같은 가상 환경)을 봐야 한다
+FRONTEND = Path(__file__).resolve().parents[3] / "frontend" / "src"
+
+
+def test_the_operations_and_cleanup_screens_fall_back_to_the_same_plan_id(monkeypatch):
+    """설계를 거치지 않으면 `App.tsx`는 두 화면에 계획 ID를 주지 않는다. 각 화면의 기본값이 다르면 engine 모드에서 정리 화면이 중지한 서버가
+    운영 화면에는 「실행 중」으로 보인다. 화면 시험 도구가 없어 소스의 기본값을 읽고, 그 ID로 서버 흐름을 끝까지 돌린다."""
+    cleanup_src = (FRONTEND / "pages" / "Cleanup" / "CleanupPage.tsx").read_text(encoding="utf-8")
+    ops_src = (FRONTEND / "pages" / "Ops" / "opsActions.ts").read_text(encoding="utf-8")
+    cleanup_default = re.search(r"planId = (\w+),", cleanup_src).group(1)
+    ops_default = re.search(r"getOpsStatus\(planId (?:\|\||\?\?) ([^)]+)\)", ops_src).group(1).strip()
+    assert ops_default == cleanup_default == "MOCK_PLAN_ID"
+    pid = re.search(r"export const MOCK_PLAN_ID = '([^']+)'", (FRONTEND / "pages" / "Deploy" / "deploy.mock.ts").read_text(encoding="utf-8")).group(1)
+    c = client(monkeypatch)
+    c.get(f"/api/cleanup/{pid}")
+    guard = {"expected_mode": "engine", "server_instance": api.BACKEND.instance}
+    c.post(f"/api/cleanup/{pid}/backup", json=guard, headers=ORIGIN)
+    c.post(f"/api/cleanup/{pid}/approval?context=initial", json={**guard, "action": "approve", "checked": True}, headers=ORIGIN)
+    assert c.get("/api/ops/status", params={"plan_id": pid}).json()["server_state"] == "stopped"
