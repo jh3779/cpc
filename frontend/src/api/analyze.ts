@@ -1,4 +1,4 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '' // 같은 출처(`/api`) — lib/apiClient.ts 참고
 
 export type ProfileKind = 'web_app' | 'function' | 'static_site' | 'unknown'
 

@@ -24,13 +24,14 @@ from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .web_backend import ACTION_KO, LABEL_KO, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
+from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_history import HistoryStore
 from .webapp import check_folder, prepare_preview, suggest_design
 
@@ -43,6 +44,17 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이
 # 실행 백엔드(모드)는 서버 시작 때 한 번 정한다. 알 수 없는 모드·aws 모드의 승인·설정 문제면 여기서 예외가 나 서버가 뜨지 않는다(fail-closed).
 BACKEND: WebBackend = make_backend()
 HISTORY = HistoryStore.from_env()                                            # 로컬 SQLite 작업 기록(설정했을 때만). 열지 못하면 여기서 멈춘다
+AUTH = WebAuth.from_env()                                                    # GitHub 로그인(설정했을 때만, web_auth 머리글). 설정이 틀리면 여기서 멈춘다
+PUBLIC_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/callback", "/api/auth/me", "/api/auth/logout"})
+
+
+def check_startup(auth: WebAuth, mode: str) -> None:
+    """로그인을 켠 서버(여러 사람이 쓰는 서버)는 실제 AWS 모드로 띄우지 않는다 — 서버를 띄운 사람의 AWS 권한을 다른 사람이 쓰게 된다."""
+    if auth.enabled and mode == "aws":
+        raise AuthConfigError("로그인을 켠 서버는 aws 모드로 시작하지 않는다(사용자별 AWS 연결은 아직 없다)")
+
+
+check_startup(AUTH, BACKEND.mode)
 
 app = FastAPI(title="server-guard API", version="0.1.0")
 app.add_middleware(
@@ -53,6 +65,15 @@ app.add_middleware(
 )
 
 
+def _allowed() -> tuple[set[str], set[str]]:
+    """받는 Host 이름과 POST Origin. 로그인을 켠 서버는 설정한 공개 주소(SERVER_GUARD_WEB_PUBLIC_URL) 하나를 더 받는다 — 그 밖의 주소는 여전히 거부."""
+    hosts, origins = set(ALLOWED_HOST_NAMES), set(ALLOWED_ORIGINS)
+    if AUTH.enabled:
+        hosts.add(AUTH.public_host)
+        origins.add(AUTH.public_origin)
+    return hosts, origins
+
+
 @app.middleware("http")
 async def _reject_disallowed_host_and_origin(request: Request, call_next):
     """CORS는 브라우저가 응답을 읽지 못하게 막을 뿐, 서버가 요청을 처리하는 것 자체는 막지 않는다
@@ -61,12 +82,50 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
     브라우저는 cross-origin POST에 Origin을 반드시 붙이므로(명시적 fetch·form 둘 다), Origin이 없는
     POST까지 허용하면 Origin을 안 보내는 비-브라우저 요청으로 가장한 공격을 막지 못한다 — POST는
     Origin이 있고 허용 목록에 있을 때만 통과시킨다(curl 등 수동 호출은 `-H "Origin: ..."`로 맞춘다)."""
+    hosts, origins = _allowed()
     hostname = request.headers.get("host", "").split(":")[0]
-    if hostname not in ALLOWED_HOST_NAMES:
+    if hostname not in hosts:
         return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
-    if request.method == "POST" and request.headers.get("origin") not in ALLOWED_ORIGINS:
+    if request.method == "POST" and request.headers.get("origin") not in origins:
         return JSONResponse({"detail": "같은 출처의 요청만 받습니다."}, status_code=403)
+    if AUTH.enabled and request.method != "OPTIONS" and request.url.path not in PUBLIC_PATHS:   # 로그인을 켜면 공개 경로 밖은 모두 세션이 있어야 한다(새 경로도 기본으로 막힌다)
+        try:
+            user = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
+        except AuthStoreError:
+            return JSONResponse({"detail": "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요."}, status_code=503)
+        if user is None:
+            return JSONResponse({"detail": "로그인이 필요해요."}, status_code=401)
+        if request.url.path == "/api/analyze":
+            return JSONResponse({"detail": "여러 사람이 쓰는 서버에서는 서버 폴더 경로 분석을 쓰지 않아요 — 폴더를 끌어다 놓아 주세요."}, status_code=403)
+        request.state.user = user
     return await call_next(request)
+
+
+def _user(request: Request) -> User | None:
+    return getattr(request.state, "user", None)
+
+
+def _uid(request: Request) -> int | None:
+    user = _user(request)
+    return user.github_id if user else None
+
+
+def _own(request: Request, plan_id: str) -> None:
+    """로그인을 켠 서버: 이 사람이 설계한 계획만. 남의 계획과 없는 계획은 똑같이 404(있는지 알려 주지 않는다)."""
+    user = _user(request)
+    if not AUTH.enabled:
+        return
+    try:
+        mine = user is not None and AUTH.owns(user, plan_id)
+    except AuthStoreError:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
+    if not mine:
+        raise HTTPException(404, "이 계정의 계획이 아니에요.")
+
+
+def _approver(request: Request) -> tuple[str, str]:
+    user = _user(request)
+    return (user.approver, f"@{user.login}") if user else ("owner", "owner")
 
 
 class AnalyzeRequest(BaseModel):
@@ -96,24 +155,24 @@ def _profile_for(root: Path) -> dict[str, Any]:
         raise HTTPException(500, f"분석하지 못했습니다({type(exc).__name__}).") from exc
 
 
-def _record_analysis(profile: dict[str, Any], source: str) -> None:
+def _record_analysis(profile: dict[str, Any], source: str, uid: int | None) -> None:
     """분석 결과의 요약만 남긴다 — 폴더 경로와 근거 문장(파일 원문)은 남기지 않는다."""
     HISTORY.record("analysis", mode=BACKEND.mode, project=profile["project"], status=profile["kind"],
-                   detail={"source": source, **{k: profile[k] for k in ("runtime", "framework", "port")}, "db": profile["needs"]["db"], "db_engine": profile["needs"]["db_engine"]})
+                   detail={"source": source, **{k: profile[k] for k in ("runtime", "framework", "port")}, "db": profile["needs"]["db"], "db_engine": profile["needs"]["db_engine"]}, github_id=uid)
 
 
 @app.post("/api/analyze", response_model=AnalyzeResponse)
-def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
+def analyze(req: AnalyzeRequest, request: Request) -> AnalyzeResponse:
     root, err = check_folder(req.folder)
     if root is None:
         raise HTTPException(400, err)
     profile = _profile_for(root)
-    _record_analysis(profile, "path")
+    _record_analysis(profile, "path", _uid(request))
     return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile))
 
 
 @app.post("/api/analyze/upload", response_model=AnalyzeResponse)
-async def analyze_upload(files: list[UploadFile] = File(...)) -> AnalyzeResponse:
+async def analyze_upload(request: Request, files: list[UploadFile] = File(...)) -> AnalyzeResponse:
     """브라우저에서 폴더를 드래그&드롭해 올린 파일들로 분석한다.
 
     브라우저는 보안상 드롭한 폴더의 **실제 로컬 경로를 알려주지 않는다** — 그래서 `/api/analyze`(경로 문자열)와는
@@ -145,7 +204,7 @@ async def analyze_upload(files: list[UploadFile] = File(...)) -> AnalyzeResponse
         entries = list(root.iterdir())
         analyze_root = entries[0] if len(entries) == 1 and entries[0].is_dir() else root
         profile = _profile_for(analyze_root)
-    _record_analysis(profile, "upload")
+    _record_analysis(profile, "upload", _uid(request))
     return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile))
 
 
@@ -175,22 +234,28 @@ class PrepareResponse(BaseModel):
 
 
 @app.post("/api/design/prepare", response_model=PrepareResponse)
-def prepare(req: PrepareRequest) -> PrepareResponse:
+def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     prepared, err = prepare_preview(
         req.profile, req.design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
     )
     if prepared is None:
         raise HTTPException(400, err)
     if not prepared.ok:
-        HISTORY.record("design", mode=BACKEND.mode, project=str(req.profile.get("project", "")), status="rejected", detail={"code": prepared.code})
+        HISTORY.record("design", mode=BACKEND.mode, project=str(req.profile.get("project", "")), status="rejected", detail={"code": prepared.code}, github_id=_uid(request))
         return PrepareResponse(ok=False, code=prepared.code)
     dep = prepared.deployment
     assert dep is not None
+    user = _user(request)
+    if user is not None:                                         # 로그인을 켠 서버: 이 계획의 주인을 먼저 남긴다(못 남기면 계획을 돌려주지 않는다)
+        try:
+            AUTH.set_owner(dep.plan.plan_id, user)
+        except AuthStoreError:
+            raise HTTPException(503, "계획의 주인을 기록하지 못했어요. 잠시 뒤 다시 시도해 주세요.") from None
     if BACKEND.deploy is not None:                               # engine·aws: 승인 때 지문을 대조할 수 있게 서버가 계획을 기억한다
         BACKEND.deploy.remember(dep)
     specs = [ResourceSpecOut(kind=s.kind, name=s.name, params=s.params) for s in dep.plan.specs]
     HISTORY.record("design", mode=BACKEND.mode, project=str(req.profile.get("project", "")), plan_id=dep.plan.plan_id, status=prepared.gate_verdict or "",
-                   detail={"gate_code": prepared.gate_code, "resources": [{"kind": s.kind, "name": s.name} for s in specs]})
+                   detail={"gate_code": prepared.gate_code, "resources": [{"kind": s.kind, "name": s.name} for s in specs]}, github_id=_uid(request))
     return PrepareResponse(
         ok=True, code="ok", plan_id=dep.plan.plan_id, digest=dep.digest, request_text=dep.request_text,
         specs=specs, gate_verdict=prepared.gate_verdict, gate_code=prepared.gate_code,
@@ -260,9 +325,10 @@ class OpsStatusOut(BaseModel):
 
 
 @app.get("/api/ops/status", response_model=OpsStatusOut)
-def ops_status(plan_id: str = "ops-view") -> OpsStatusOut:
+def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
     if not _OPS_PLAN_ID.fullmatch(plan_id):
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    _own(request, plan_id)
     try:
         report = BACKEND.ops_report(plan_id)
     except WebActionError as exc:
@@ -310,7 +376,8 @@ class DeployAwsConnectOut(BaseModel):
 
 
 @app.post("/api/deploy/aws/connect", response_model=DeployAwsConnectOut)
-def deploy_connect_aws(req: DeployAwsConnectIn) -> DeployAwsConnectOut:
+def deploy_connect_aws(req: DeployAwsConnectIn, request: Request) -> DeployAwsConnectOut:
+    _own(request, req.plan_id)
     if not IAM_ROLE_ARN_PATTERN.match(req.role_arn.strip()):
         raise HTTPException(400, "올바른 IAM 역할 ARN 형식이 아니에요.")
     if BACKEND.deploy is not None:
@@ -345,31 +412,32 @@ class DeployApprovalOut(BaseModel):
     mode: str = "mock"
 
 
-def _recorded_deploy(req: DeployApprovalIn, out: DeployApprovalOut) -> DeployApprovalOut:
+def _recorded_deploy(req: DeployApprovalIn, out: DeployApprovalOut, uid: int | None) -> DeployApprovalOut:
     HISTORY.record("deploy", mode=BACKEND.mode, plan_id=req.plan_id, status=out.verdict or out.status,
-                   detail={"action": req.action, "status": out.status, "created": out.created, "error": out.error})
+                   detail={"action": req.action, "status": out.status, "created": out.created, "error": out.error}, github_id=uid)
     return out
 
 
 @app.post("/api/deploy/approval/submit", response_model=DeployApprovalOut)
-def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
+def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApprovalOut:
+    _own(request, req.plan_id)
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
     if req.action == "approve":
         _check_client(req.expected_mode, req.server_instance)
     if BACKEND.deploy is not None:                               # engine·aws: 보관한 계획의 지문과 대조한 뒤 게이트로 실행(web_backend.DeployBackend)
         try:
-            out = BACKEND.deploy.submit(req.plan_id, req.action, req.digest, req.fee_confirmed)
+            out = BACKEND.deploy.submit(req.plan_id, req.action, req.digest, req.fee_confirmed, approver=_approver(request)[0])
         except WebActionError as exc:
             raise _http(exc) from None
-        return _recorded_deploy(req, DeployApprovalOut(verdict=out.verdict, held=out.held, status=out.status, created=out.created, error=out.error, mode=BACKEND.mode))
+        return _recorded_deploy(req, DeployApprovalOut(verdict=out.verdict, held=out.held, status=out.status, created=out.created, error=out.error, mode=BACKEND.mode), _uid(request))
     state = _deploy_state_for(req.plan_id)
     if req.action == "hold":
         state["approval"] = "held"
-        return _recorded_deploy(req, DeployApprovalOut(verdict=None, held=True, status="held", created=[], error=None))
+        return _recorded_deploy(req, DeployApprovalOut(verdict=None, held=True, status="held", created=[], error=None), _uid(request))
     if req.action == "resume":
         state["approval"] = "pending"
-        return _recorded_deploy(req, DeployApprovalOut(verdict=None, held=False, status="pending", created=[], error=None))
+        return _recorded_deploy(req, DeployApprovalOut(verdict=None, held=False, status="pending", created=[], error=None), _uid(request))
     if state["approval"] == "held":
         raise HTTPException(409, "보류 중이에요 — 먼저 검토를 다시 열어 주세요.")
     if not state["aws_connected"]:
@@ -379,7 +447,7 @@ def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
     if not req.fee_confirmed:
         raise HTTPException(400, "예상 요금 확인이 필요해요.")
     state["approval"] = "approved"
-    return _recorded_deploy(req, DeployApprovalOut(verdict="ALLOW", held=False, status="approved", created=[], error=None))
+    return _recorded_deploy(req, DeployApprovalOut(verdict="ALLOW", held=False, status="approved", created=[], error=None), _uid(request))
 
 
 # ---- 05 정리(Cleanup) 화면 — 스텁 ----
@@ -562,7 +630,8 @@ def _engine_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
 
 
 @app.get("/api/cleanup/{plan_id}", response_model=CleanupPlanOut)
-def cleanup_plan(plan_id: str) -> CleanupPlanOut:
+def cleanup_plan(plan_id: str, request: Request) -> CleanupPlanOut:
+    _own(request, plan_id)
     if BACKEND.cleanup is not None:
         return _engine_plan_out(plan_id)
     return _cleanup_plan_out(plan_id)
@@ -576,25 +645,26 @@ class CleanupClientIn(BaseModel):
     server_instance: str | None = None
 
 
-def _recorded_backup(plan_id: str, out: CleanupPlanOut) -> CleanupPlanOut:
+def _recorded_backup(plan_id: str, out: CleanupPlanOut, uid: int | None) -> CleanupPlanOut:
     HISTORY.record("cleanup_backup", mode=BACKEND.mode, plan_id=plan_id, status=out.backupState,
-                   detail={"snapshots": out.backupName, "targets": [t.target for t in out.backupTargets]})
+                   detail={"snapshots": out.backupName, "targets": [t.target for t in out.backupTargets]}, github_id=uid)
     return out
 
 
 @app.post("/api/cleanup/{plan_id}/backup", response_model=CleanupPlanOut)
-def cleanup_create_backup(plan_id: str, req: CleanupClientIn | None = None) -> CleanupPlanOut:
+def cleanup_create_backup(plan_id: str, request: Request, req: CleanupClientIn | None = None) -> CleanupPlanOut:
     """mock: 백업을 한 번 시도한다 — 첫 시도는 실패, 다시 시도하면 성공으로 둔다(스텁). engine·aws: 삭제 대상의 스냅샷·복원 검사를 실제로 한다."""
+    _own(request, plan_id)
     _check_client(req.expected_mode if req else None, req.server_instance if req else None)
     if BACKEND.cleanup is not None:
         try:
             BACKEND.cleanup.backup(plan_id)
         except WebActionError as exc:
             raise _http(exc) from None
-        return _recorded_backup(plan_id, _engine_plan_out(plan_id))
+        return _recorded_backup(plan_id, _engine_plan_out(plan_id), _uid(request))
     state = _cleanup_state_for(plan_id)
     state["backup"] = _CLEANUP_BACKUP_NEXT[state["backup"]]
-    return _recorded_backup(plan_id, _cleanup_plan_out(plan_id))
+    return _recorded_backup(plan_id, _cleanup_plan_out(plan_id), _uid(request))
 
 
 class CleanupBackupRowOut(BaseModel):
@@ -637,7 +707,8 @@ def _cleanup_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
 
 
 @app.get("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
-def cleanup_approval(plan_id: str, context: str = "initial") -> CleanupApprovalOut:
+def cleanup_approval(plan_id: str, request: Request, context: str = "initial") -> CleanupApprovalOut:
+    _own(request, plan_id)
     if BACKEND.cleanup is not None:
         return _engine_approval_out(plan_id, context)
     return _cleanup_approval_out(plan_id, context)
@@ -653,14 +724,15 @@ class CleanupApprovalAction(BaseModel):
     server_instance: str | None = None
 
 
-def _recorded_cleanup_approval(plan_id: str, action: str, context: str, out: CleanupApprovalOut) -> CleanupApprovalOut:
+def _recorded_cleanup_approval(plan_id: str, action: str, context: str, out: CleanupApprovalOut, uid: int | None) -> CleanupApprovalOut:
     HISTORY.record("cleanup_approval", mode=BACKEND.mode, plan_id=plan_id, status=action,
-                   detail={"context": context, "sections": [line.model_dump() for line in out.deleteSection]})
+                   detail={"context": context, "sections": [line.model_dump() for line in out.deleteSection]}, github_id=uid)
     return out
 
 
 @app.post("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
-def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: str = "initial") -> CleanupApprovalOut:
+def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, request: Request, context: str = "initial") -> CleanupApprovalOut:
+    _own(request, plan_id)
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
     if req.action == "approve" and not req.checked:
@@ -669,10 +741,11 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: s
         _check_client(req.expected_mode, req.server_instance)
     if BACKEND.cleanup is not None:                              # engine·aws: 웹 승인 → 파이프라인(게이트·실행기). 승인은 화면에 보인 대상에만
         try:
-            BACKEND.cleanup.submit(plan_id, req.action, req.checked, context)
+            approver, label = _approver(request)
+            BACKEND.cleanup.submit(plan_id, req.action, req.checked, context, approver=approver, approver_label=label)
         except WebActionError as exc:
             raise _http(exc) from None
-        return _recorded_cleanup_approval(plan_id, req.action, context, _engine_approval_out(plan_id, context))
+        return _recorded_cleanup_approval(plan_id, req.action, context, _engine_approval_out(plan_id, context), _uid(request))
     state = _cleanup_state_for(plan_id)
     if req.action == "hold":
         state["approval"] = "held"
@@ -682,7 +755,7 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: s
         state["approval"] = "approved"
         if context == "retry":
             state["ebs_retried"] = True
-    return _recorded_cleanup_approval(plan_id, req.action, context, _cleanup_approval_out(plan_id, context))
+    return _recorded_cleanup_approval(plan_id, req.action, context, _cleanup_approval_out(plan_id, context), _uid(request))
 
 
 class CleanupResultRowOut(BaseModel):
@@ -701,28 +774,29 @@ class CleanupResultOut(BaseModel):
     running: bool = False  # 백그라운드(aws) 실행이 아직 끝나지 않았다 — 화면은 이 값이 참인 동안 결과를 다시 묻는다
 
 
-def _record_cleanup_result(plan_id: str, out: CleanupResultOut) -> None:
+def _record_cleanup_result(plan_id: str, out: CleanupResultOut, uid: int | None) -> None:
     HISTORY.record("cleanup_result", mode=BACKEND.mode, plan_id=plan_id, status="recorded", once=True,
-                   detail={"rows": [r.model_dump() for r in out.rows]})
+                   detail={"rows": [r.model_dump() for r in out.rows]}, github_id=uid)
 
 
 @app.get("/api/cleanup/{plan_id}/result", response_model=CleanupResultOut)
-def cleanup_result(plan_id: str) -> CleanupResultOut:
+def cleanup_result(plan_id: str, request: Request) -> CleanupResultOut:
     """조회할 때마다 RDS 삭제 확인이 조금씩 진행되는 것처럼 흉내 낸다 — 화면이 한 번만 조회하지 않고
     주기적으로 다시 물어봐야 하는 이유(폴링)를 보여주는 스텁이다. 실제로는 몇 번 조회했는지가 아니라
     AWS가 실제 삭제를 확인해 줬는지로 판단해야 한다(executor.py 연동 때 바뀔 부분). EBS는 재승인
     (`context=retry`로 approve)이 끝나야 "삭제 확인 완료"로 바뀐다 — 재시도 승인 없이는 계속 실패로 남아,
     재검토 화면이 실제로 할 일이 있다는 것을 보여준다.
     engine·aws 모드는 조회 횟수가 아니라 클라우드 재조회로 「삭제 확인 완료」를 정한다(web_backend.CleanupBackend.result_rows)."""
+    _own(request, plan_id)
     if BACKEND.cleanup is not None:
         cb = BACKEND.cleanup
         s = _cleanup_session(plan_id)
         out = CleanupResultOut(project=f"{plan_id} · 시험 태그(env=test) 자원",
-                               approverName=f"{'owner · 웹 승인' if s.approved_at else '-'}", approvedAtLabel=cb.approved_at_label(s),
+                               approverName=f"{s.approved_by or 'owner'} · 웹 승인" if s.approved_at else "-", approvedAtLabel=cb.approved_at_label(s),
                                rows=[CleanupResultRowOut(**r) for r in cb.result_rows(s)], remainingCostLines=cb.remaining_lines(s), mode=BACKEND.mode,
                                running=cb.is_running(s))
         if s.approved_at and not out.running:
-            _record_cleanup_result(plan_id, out)
+            _record_cleanup_result(plan_id, out, _uid(request))
         return out
     state = _cleanup_state_for(plan_id)
     state["result_checks"] += 1
@@ -747,7 +821,7 @@ def cleanup_result(plan_id: str) -> CleanupResultOut:
         remainingCostLines=_CLEANUP_REMAINING_COST_LINES,
     )
     if state["approval"] == "approved":
-        _record_cleanup_result(plan_id, out)
+        _record_cleanup_result(plan_id, out, _uid(request))
     return out
 
 
@@ -766,7 +840,8 @@ class CleanupReReviewOut(BaseModel):
 
 
 @app.get("/api/cleanup/{plan_id}/retry-review", response_model=CleanupReReviewOut)
-def cleanup_retry_review(plan_id: str) -> CleanupReReviewOut:
+def cleanup_retry_review(plan_id: str, request: Request) -> CleanupReReviewOut:
+    _own(request, plan_id)
     if BACKEND.cleanup is not None:
         cb = BACKEND.cleanup
         s = _cleanup_session(plan_id)
@@ -813,7 +888,66 @@ class HistoryOut(BaseModel):
 
 
 @app.get("/api/history", response_model=HistoryOut)
-def history(limit: int = 50) -> HistoryOut:
+def history(request: Request, limit: int = 50) -> HistoryOut:
     """보여 주기용 작업 기록. 감사 로그가 아니며 승인·정리 판정은 이 기록을 읽지 않는다(web_history 머리글)."""
-    items = HISTORY.recent(limit)
+    items = HISTORY.recent(limit, owner=_uid(request), owned_only=AUTH.enabled)
     return HistoryOut(enabled=HISTORY.enabled, error=HISTORY.last_error, items=[HistoryItemOut(**i) for i in items])
+
+
+# ---- GitHub 로그인(web_auth) ----
+def _no_auth() -> HTTPException:
+    return HTTPException(404, "이 서버는 로그인을 쓰지 않아요.")
+
+
+@app.get("/api/auth/login")
+def auth_login() -> RedirectResponse:
+    if not AUTH.enabled:
+        raise _no_auth()
+    try:
+        state, url = AUTH.start_login()
+    except AuthStoreError:
+        raise HTTPException(503, "로그인을 시작하지 못했어요.") from None
+    res = RedirectResponse(url, status_code=302)
+    res.set_cookie(STATE_COOKIE, state, max_age=int(STATE_TTL.total_seconds()), path="/api/auth", httponly=True, samesite="lax", secure=AUTH.secure_cookies)
+    return res
+
+
+@app.get("/api/auth/callback")
+def auth_callback(request: Request, code: str = "", state: str = "") -> RedirectResponse:
+    """GitHub에서 돌아오는 곳. 결과와 상관없이 고정된 화면 주소로만 보낸다(돌아갈 주소를 요청에서 받지 않는다)."""
+    if not AUTH.enabled:
+        raise _no_auth()
+    try:
+        _, token = AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""))
+    except LoginFailed as exc:
+        res = RedirectResponse(f"{AUTH.public_url}/?login={exc.reason}", status_code=302)
+    except AuthStoreError:
+        res = RedirectResponse(f"{AUTH.public_url}/?login=failed", status_code=302)
+    else:
+        res = RedirectResponse(f"{AUTH.public_url}/", status_code=302)
+        res.set_cookie(SESSION_COOKIE, token, max_age=int(SESSION_TTL.total_seconds()), path="/api", httponly=True, samesite="lax", secure=AUTH.secure_cookies)
+    res.delete_cookie(STATE_COOKIE, path="/api/auth")
+    return res
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> dict[str, Any]:
+    if not AUTH.enabled:
+        return {"enabled": False, "user": None}
+    try:
+        user = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
+    return {"enabled": True, "user": {"github_id": user.github_id, "login": user.login} if user else None}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request) -> JSONResponse:
+    if AUTH.enabled:
+        try:
+            AUTH.logout(request.cookies.get(SESSION_COOKIE))
+        except AuthStoreError:
+            raise HTTPException(503, "로그아웃을 기록하지 못했어요.") from None
+    res = JSONResponse({"ok": True})
+    res.delete_cookie(SESSION_COOKIE, path="/api")
+    return res
