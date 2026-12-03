@@ -1,5 +1,7 @@
 .ps-auth {
   min-height: 100vh;
+  font-family: 'Noto Sans KR', system-ui, sans-serif; /* 앱 화면(AppLayout)과 같은 글꼴 */
+  color: #10171f;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -43,26 +45,4 @@
   color: #fff;
   font-weight: 600;
   text-decoration: none;
-}
-
-.ps-auth-account {
-  position: fixed;
-  top: 40px; /* 설계·배포 화면 맨 위의 경로 입력 줄(약 32px)을 가리지 않게 */
-  right: 16px;
-  z-index: 20;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 6px 10px;
-  border: 1px solid #e3edf5;
-  border-radius: 999px;
-  background: #fff;
-  font-size: 13px;
-}
-
-.ps-auth-account button {
-  border: 0;
-  background: none;
-  color: #3b6ea5;
-  cursor: pointer;
 }

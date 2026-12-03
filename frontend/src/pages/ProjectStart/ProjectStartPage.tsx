@@ -7,6 +7,7 @@ import type { AnalyzeResult } from '../../api/analyze'
 import type { AnalyzeResponse } from '../../lib/serverGuardApi'
 import { readDroppedFolder } from '../../lib/readDroppedFolder'
 import HistoryPanel from '../../components/HistoryPanel/HistoryPanel'
+import NextStep from '../../components/NextStep/NextStep'
 import './ProjectStartPage.css'
 
 type Tab = 'source' | 'goal'
@@ -223,10 +224,12 @@ function GoalConfirmation({
   sourceType,
   analyzeResult,
   onBack,
+  onNavigate,
 }: {
   sourceType: SourceType
   analyzeResult: AnalyzeResult | null
   onBack: () => void
+  onNavigate?: (step: StepKey) => void
 }) {
   if (sourceType === 'folder' && analyzeResult) {
     const { profile, design } = analyzeResult
@@ -256,6 +259,7 @@ function GoalConfirmation({
             {design.access}. 규칙 분석기가 제안한 값이며 실제 생성·배포는 아직 하지 않아요.
           </p>
         </div>
+        <NextStep label="다음 · 설계서 보기" onClick={() => onNavigate?.('design')} />
         <button type="button" className="ps-back-button" onClick={onBack}>
           이전
         </button>
@@ -290,6 +294,7 @@ function GoalConfirmation({
           예시 목표예요. $10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요.
         </p>
       </div>
+      <NextStep label="다음 · 설계서 예시 보기" onClick={() => onNavigate?.('design')} />
       <button type="button" className="ps-back-button" onClick={onBack}>
         이전
       </button>
@@ -368,6 +373,7 @@ export default function ProjectStartPage({
           sourceType={sourceType}
           analyzeResult={analyzeResult}
           onBack={() => setActiveTab('source')}
+          onNavigate={onNavigate}
         />
       )}
       <HistoryPanel refreshKey={analyzeResult} />
