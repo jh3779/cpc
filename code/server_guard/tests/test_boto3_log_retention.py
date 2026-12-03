@@ -2,7 +2,10 @@
 moto 위에서 돌리고, moto가 흉내 내지 못하는 실패(권한 거부·제한·시간 초과)는 클라이언트 메서드를 바꿔 끼워 만든다. 실제 AWS를 쓰지 않는다."""
 from __future__ import annotations
 
+import io
+import json
 import time
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -10,7 +13,8 @@ from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutErr
 from moto import mock_aws
 
 from server_guard import boto3_logs
-from server_guard.executor import RETENTION_ACTION, RETENTION_DAYS, RetentionCode, execute_set_retention
+from server_guard.audit import AuditLog
+from server_guard.executor import RETENTION_ACTION, RETENTION_DAYS, IntentLog, RetentionCode, execute_set_retention
 from server_guard.gate import Approval
 from server_guard.model import FIRST_EVENT_TIME_UNKNOWN, TOO_MANY_STREAMS, OldestLogEvent
 from server_guard.port import AccessDenied, CloudUnavailable, NotFound
@@ -98,7 +102,7 @@ def test_pagination_passes_the_token_and_reads_at_most_the_page_limit(cloud, mon
 
 
 def raises(exc):
-    def f(**kw):
+    def f(*a, **kw):
         raise exc
     return f
 
@@ -140,7 +144,8 @@ def execute(cloud):
     now = datetime.now(timezone.utc)
     approval = Approval("req-ret-1", GROUP, RETENTION_ACTION, "owner", now, now + timedelta(hours=1), "v1")
     return execute_set_retention(cloud, approval=approval, resource_id=GROUP, approvers=frozenset({"owner"}), now=now,
-                                 policy_version="v1", scope_prefixes=("/aws/lambda/guard-test-",))
+                                 policy_version="v1", scope_prefixes=("/aws/lambda/guard-test-",), intents=IntentLog(),
+                                 audit=AuditLog(lambda: now))
 
 
 def test_end_to_end_a_recent_group_is_set_and_confirmed(cloud):
@@ -162,3 +167,27 @@ def test_end_to_end_a_denied_stream_read_never_writes(cloud, monkeypatch):
     monkeypatch.setattr(cloud.logs, "put_retention_policy", lambda **kw: put.append(kw))
     res = execute(cloud)
     assert (res.status, res.decision.code) == ("DENIED", RetentionCode.GUARD_DENIED) and put == []
+
+
+def live_function(cloud, name):
+    """moto에 같은 이름의 Lambda 함수를 만든다(호출은 하지 않는다)."""
+    trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
+    arn = cloud.iam.create_role(RoleName=f"{name}-role", AssumeRolePolicyDocument=json.dumps(trust))["Role"]["Arn"]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("h.py", "def h(e, c):\n    return 1\n")
+    cloud.lam.create_function(FunctionName=name, Runtime="python3.12", Role=arn, Handler="h.h", Code={"ZipFile": buf.getvalue()})
+
+
+def test_end_to_end_a_group_whose_function_still_exists_is_held_and_not_written(cloud):
+    stream(cloud, "a", DAY_MS)
+    live_function(cloud, "guard-test-fn")
+    res = execute(cloud)
+    assert (res.status, res.decision.code) == ("HELD", RetentionCode.PRODUCER_ACTIVE) and cloud.get(GROUP).retention_days is None
+
+
+def test_end_to_end_a_function_list_that_cannot_be_read_holds(cloud, monkeypatch):
+    stream(cloud, "a", DAY_MS)
+    monkeypatch.setattr(cloud.lam, "get_paginator", raises(client_error("AccessDeniedException")))
+    res = execute(cloud)
+    assert (res.status, res.decision.code) == ("HELD", RetentionCode.PRODUCER_UNKNOWN) and cloud.get(GROUP).retention_days is None

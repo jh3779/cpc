@@ -1,19 +1,22 @@
 """로그 그룹 보존 기간 설정(되돌릴 수 없음) — 제품 경로의 승인·재확인·실행 시험. 모의 환경(FakeCloud + 권한 래퍼 + 장애 주입)만 쓴다.
 
-지키는 것: 보존 기간을 정하면 AWS가 그보다 오래된 기록을 지운다. 그래서 **보존 기간이 없고**, **모든 기록이 (보존 기간 − 하루)보다 새로운**
-범위 안 로그 그룹에만, **승인이 맞을 때만**, **한 번만** 쓴다. 쓴 뒤 다시 읽어 목표값일 때만 성공이다."""
+지키는 것: 보존 기간을 정하면 AWS가 그보다 오래된 기록을 지운다. 그래서 **보존 기간이 없고**, **기록을 만드는 함수가 없고**, **모든 기록이
+(보존 기간 − 하루)보다 새로운** 범위 안 로그 그룹에만, **승인이 맞을 때만**, 요청 ID를 **즉시 저장되는 의도 기록에 선점한 뒤 한 번만** 쓴다.
+쓴 뒤 다시 읽어 목표값일 때만 성공이다. 같은 요청 ID는 끝났든 결과를 모르든 다시 쓰지 못한다."""
 from __future__ import annotations
 
+import inspect
+import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from server_guard.audit import EVENTS, AuditLog
 from server_guard.executor import (
-    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, RETENTION_SAFETY_MARGIN, RETENTION_SUMMARY, RetentionCode,
-    execute_set_retention, retention_data_risk, retention_denial,
+    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, RETENTION_SAFETY_MARGIN, RETENTION_SUMMARY, DurableIntentLog, IntentLog,
+    RetentionCode, execute_set_retention, resume, retention_data_risk, retention_denial,
 )
-from server_guard.gate import Verdict
+from server_guard.gate import Ledger, Verdict
 from server_guard.model import FIRST_EVENT_TIME_UNKNOWN, TOO_MANY_STREAMS, OldestLogEvent
 from server_guard.pipeline import REVERSIBLE_ACTIONS, format_request, retention_request
 from server_guard.port import METHODS, AccessDenied, NotSupported
@@ -34,9 +37,11 @@ def world_with_group(retention=None, stream_ages=(DAY,), tags=None, policy=None,
     return w
 
 
-def run(w, rid=GROUP, approval=None, audit=None, cloud=None, **kw):
+def run(w, rid=GROUP, approval=None, audit=None, cloud=None, intents=None, **kw):
     return execute_set_retention(cloud or w.cloud, approval=approval or w.approval(rid, action=RETENTION_ACTION), resource_id=rid,
-                                 approvers=w.approvers, now=w.clock.now(), policy_version=w.policy_version, audit=audit, **kw)
+                                 approvers=w.approvers, now=w.clock.now(), policy_version=w.policy_version,
+                                 intents=w.intents if intents is None else intents,
+                                 audit=AuditLog(w.clock.now) if audit is None else audit, **kw)
 
 
 def writes(w):
@@ -247,11 +252,11 @@ class Recorder:
         return call
 
 
-def test_the_write_comes_only_after_both_guard_reads_and_is_followed_by_a_reread():
+def test_the_write_comes_only_after_all_guard_reads_and_is_followed_by_a_reread():
     w = world_with_group()
     rec = Recorder(w.cloud)
     run(w, cloud=rec)
-    assert rec.order == ["get", "oldest_log_event", "set_log_retention", "get"]
+    assert rec.order == ["get", "list_inventory", "oldest_log_event", "set_log_retention", "get"]   # 대상 → 생산자(함수) → 기록 나이 → 쓰기 → 확인
 
 
 class FailingAudit(AuditLog):
@@ -320,8 +325,8 @@ def test_the_retention_approval_request_is_marked_irreversible_and_says_why():
     assert (req.action, req.reversible, req.opt_in_stop, req.policy_version) == (RETENTION_ACTION, False, False, "v1")
     assert req.expires_at == NOW + timedelta(hours=3) and RETENTION_ACTION not in REVERSIBLE_ACTIONS and "stop" in REVERSIBLE_ACTIONS
     text = format_request(req)
-    assert "되돌릴 수 없습니다" in text and RETENTION_SUMMARY in text
-    assert RETENTION_SUMMARY == "기존 로그를 지우지 않을 때만 실행하는 설정(되돌릴 수 없음)"
+    assert "되돌릴 수 없습니다" in text and RETENTION_SUMMARY in text and "응답이 없으면 아무것도 하지 않습니다" in text
+    assert RETENTION_SUMMARY == "기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정(되돌릴 수 없음)"
 
 
 # ---- 모의 환경과 권한 래퍼 ----
@@ -370,3 +375,160 @@ def test_the_policy_wrapper_refuses_retention_on_a_non_log_group():
 
 def test_both_new_port_methods_are_in_the_method_list_so_faults_and_error_translation_apply():
     assert {"oldest_log_event", "set_log_retention"} <= set(METHODS)
+
+
+# ---- 자동 리뷰 #220 ①: 감사·의도 기록은 필수, 의도는 쓰기 전에 디스크에 ----
+@pytest.mark.parametrize("name", ["audit", "intents"])
+def test_the_audit_log_and_the_intent_store_are_required_arguments(name):
+    assert inspect.signature(execute_set_retention).parameters[name].default is inspect.Parameter.empty
+
+
+class ChecksDiskBeforeWrite:
+    """쓰기 순간에 의도 파일을 **새로 열어** 이 요청의 의도가 이미 디스크에 있는지 본다."""
+    def __init__(self, inner, path, request_id):
+        self.inner, self.path, self.request_id, self.seen = inner, path, request_id, None
+
+    def set_log_retention(self, group, days):
+        self.seen = [e["phase"] for e in DurableIntentLog(self.path).to_list() if e["request_id"] == self.request_id]
+        return self.inner.set_log_retention(group, days)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def test_the_intent_is_on_disk_before_the_write_and_marked_done_after_confirmation(tmp_path):
+    w = world_with_group()
+    path = tmp_path / "intents.json"
+    approval = w.approval(GROUP, action=RETENTION_ACTION)
+    cloud = ChecksDiskBeforeWrite(w.cloud, path, approval.request_id)
+    assert run(w, cloud=cloud, approval=approval, intents=DurableIntentLog(path)).status == "EXECUTED"
+    assert cloud.seen == ["intent"]
+    assert [(e["action"], e["phase"]) for e in DurableIntentLog(path).to_list()] == [(RETENTION_ACTION, "done")]
+
+
+# ---- 자동 리뷰 #220 ②: 같은 승인(요청 ID)은 한 번만 ----
+@pytest.mark.parametrize("first_outcome", ["EXECUTED", "UNKNOWN", "EXECUTED_WITHOUT_WRITE"])
+def test_the_same_request_id_cannot_be_used_again_after_success_or_an_unknown_result(first_outcome):
+    w = world_with_group(retention=RETENTION_DAYS if first_outcome == "EXECUTED_WITHOUT_WRITE" else None)
+    if first_outcome == "UNKNOWN":
+        w.cloud.inject("set_log_retention", "timeout_before")
+    approval = w.approval(GROUP, action=RETENTION_ACTION)
+    assert run(w, approval=approval).status == first_outcome.split("_")[0]
+    before = writes(w)
+    again = run(w, approval=approval)
+    assert (again.status, again.decision.code) == ("DENIED", RetentionCode.APPROVAL_REUSED) and writes(w) == before
+
+
+def test_a_write_refused_by_permission_releases_the_claim_because_nothing_was_written():
+    w = world_with_group(policy=Policy.v01())
+    approval = w.approval(GROUP, action=RETENTION_ACTION)
+    assert run(w, approval=approval).decision.code == RetentionCode.WRITE_DENIED and w.intents.entries == []
+    assert run(w, approval=approval).decision.code == RetentionCode.WRITE_DENIED      # 쓰이지 않았으므로 같은 승인은 아직 쓰지 않은 것이다(삭제 경로 D-071과 같다)
+
+
+class GuardBarrier:
+    """두 실행이 모두 재확인을 통과한 뒤에야 선점으로 넘어가게 붙잡는다(가장 나쁜 경합 순서를 만든다)."""
+    def __init__(self, inner, barrier):
+        self.inner, self.barrier = inner, barrier
+
+    def oldest_log_event(self, group):
+        out = self.inner.oldest_log_event(group)
+        self.barrier.wait(timeout=10)
+        return out
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def test_two_parallel_runs_with_the_same_approval_write_only_once(tmp_path):
+    w = world_with_group()
+    approval, path, barrier, results = w.approval(GROUP, action=RETENTION_ACTION), tmp_path / "intents.json", threading.Barrier(2), []
+
+    def one():
+        results.append(run(w, cloud=GuardBarrier(w.cloud, barrier), approval=approval, intents=DurableIntentLog(path)))
+    threads = [threading.Thread(target=one) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    assert sorted((r.status, r.decision.code) for r in results) == [("DENIED", RetentionCode.APPROVAL_REUSED), ("EXECUTED", RetentionCode.SET)]
+    assert writes(w) == 1
+
+
+# ---- 자동 리뷰 #220 ①: 재시작 복구 — 남은 보존 기간 의도는 상태만 읽어 확정 ----
+def pending_retention(approval, tmp_path):
+    """쓰기 직후 프로세스가 죽은 것처럼: 의도는 디스크에 있고 끝 기록이 없다."""
+    path = tmp_path / "intents.json"
+    DurableIntentLog(path).claim(approval.request_id, RETENTION_ACTION, GROUP)
+    return path
+
+
+@pytest.mark.parametrize("state,outcome,phase", [(RETENTION_DAYS, "RECOVERED_EXECUTED", "done"), (None, "NEW_APPROVAL_REQUIRED", "closed"),
+                                                 (14, "NEW_APPROVAL_REQUIRED", "closed")])
+def test_restart_confirms_a_leftover_retention_intent_only_by_reading_the_state(tmp_path, state, outcome, phase):
+    w = world_with_group(retention=state)
+    approval = w.approval(GROUP, action=RETENTION_ACTION)
+    path = pending_retention(approval, tmp_path)
+    audit = AuditLog(w.clock.now)
+    assert resume(w.cloud, Ledger(), DurableIntentLog(path), audit=audit) == {approval.request_id: outcome}
+    assert [e["phase"] for e in DurableIntentLog(path).to_list()] == [phase] and writes(w) == 0       # 복구는 쓰지 않는다
+    assert [(e["event"], e["code"]) for e in audit.entries] == [("resumed", outcome)]
+    again = run(w, approval=approval, intents=DurableIntentLog(path))
+    assert again.decision.code == RetentionCode.APPROVAL_REUSED and writes(w) == 0                    # 복구 뒤에도 같은 승인은 다시 못 쓴다
+
+
+def test_restart_leaves_the_intent_pending_when_the_state_cannot_be_read(tmp_path):
+    w = world_with_group()
+    approval = w.approval(GROUP, action=RETENTION_ACTION)
+    path = pending_retention(approval, tmp_path)
+    w.cloud.inject("get", "fail_before")
+    assert resume(w.cloud, Ledger(), DurableIntentLog(path)) == {approval.request_id: "UNKNOWN"}
+    assert [e["phase"] for e in DurableIntentLog(path).to_list()] == ["intent"]
+
+
+def test_restart_still_confirms_delete_intents_the_old_way_next_to_retention_intents(tmp_path):
+    w = world_with_group(retention=RETENTION_DAYS)
+    vid = w.fake.add_volume(tags={"env": "test"})
+    intents = IntentLog()
+    intents.claim("req-del", "delete", vid)
+    intents.claim("req-ret", RETENTION_ACTION, GROUP)
+    w.fake.human_delete(vid)
+    assert resume(w.cloud, Ledger(), intents) == {"req-del": "RECOVERED_EXECUTED", "req-ret": "RECOVERED_EXECUTED"}
+
+
+# ---- 자동 리뷰 #220 ③: 기록을 만드는 쪽(생산자)이 없는 로그 그룹만 ----
+def test_a_group_whose_function_still_exists_is_held_without_reading_or_writing():
+    w = world_with_group()
+    w.fake.add_function("guard-test-fn")
+    res = run(w)
+    assert (res.status, res.decision.code) == ("HELD", RetentionCode.PRODUCER_ACTIVE)
+    assert writes(w) == 0 and w.cloud.calls.get("oldest_log_event", 0) == 0
+
+
+def test_a_function_of_a_similar_name_is_not_mistaken_for_the_producer():
+    w = world_with_group()
+    w.fake.add_function("guard-test-fn2")
+    assert run(w).status == "EXECUTED"
+
+
+@pytest.mark.parametrize("name", ["/sg/todo-app/app", "/aws/lambda/a/b", "/aws/lambda/us-east-1.guard-test-fn", "/aws/lambda/", "/custom/group"])
+def test_a_group_whose_producer_cannot_be_named_is_held(name):
+    w = world_with_group(name=name)
+    res = run(w, rid=name)
+    assert (res.status, res.decision.code) == ("HELD", RetentionCode.PRODUCER_UNKNOWN) and writes(w) == 0
+
+
+@pytest.mark.parametrize("kind", ["fail_before", "timeout_before"])
+def test_a_function_list_that_cannot_be_read_holds(kind):
+    w = world_with_group()
+    w.cloud.inject("list_inventory", kind)
+    res = run(w)
+    assert (res.status, res.decision.code) == ("HELD", RetentionCode.PRODUCER_UNKNOWN) and writes(w) == 0
+
+
+def test_the_producer_check_is_part_of_the_recheck_right_before_the_write():
+    w = world_with_group()
+    kw = dict(resource_id=GROUP, approvers=w.approvers, now=w.clock.now(), policy_version=w.policy_version)
+    assert retention_denial(w.cloud, approval=w.approval(GROUP, action=RETENTION_ACTION), **kw) is None
+    w.fake.add_function("guard-test-fn")                                                          # 미리 보기 뒤에 함수가 다시 생겼다
+    assert run(w).decision.code == RetentionCode.PRODUCER_ACTIVE and writes(w) == 0

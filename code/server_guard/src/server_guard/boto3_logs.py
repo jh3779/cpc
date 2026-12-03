@@ -19,7 +19,7 @@ def oldest_first_event(logs: Any, group: str) -> OldestLogEvent:
     """로그 그룹의 스트림을 쪽마다 읽어 가장 이른 첫 기록 시각(`firstEventTimestamp`)을 찾는다(`logs:DescribeLogStreams`).
     첫 기록 시각이 없는 스트림을 만나면 거기서 멈추고, `MAX_STREAM_PAGES`쪽을 넘으면 더 읽지 않는다 — 둘 다 「끝까지 확인 못 함」이다.
     저장 용량(`storedBytes`)은 갱신이 늦어 「비었다」는 근거로 쓰지 않는다.
-    botocore 예외는 바꾸지 않고 그대로 낸다 — 어댑터 메서드(`oldest_log_event`)는 CloudPort 예외로 바꾸고, 시험 도구(`l2_leftovers`)는 원래 코드를 기록한다."""
+    botocore 예외는 바꾸지 않고 그대로 낸다 — 어댑터 메서드(`oldest_log_event`)가 CloudPort 예외로 바꾼다."""
     oldest: datetime | None = None
     token: str | None = None
     for _ in range(MAX_STREAM_PAGES):
