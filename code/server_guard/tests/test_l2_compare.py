@@ -263,6 +263,7 @@ class FakeRex:
     def create_index(self):
         self.index_born = self.fc.t
         self.index_arn = "arn:aws:resource-explorer-2:ap-southeast-2:123456789012:index/x"
+        return {"Arn": self.index_arn}
 
     def get_index(self):
         return {"Arn": self.index_arn, "State": "ACTIVE" if self.fc.t - (self.index_born or 0) >= 30 else "CREATING"}
@@ -275,6 +276,7 @@ class FakeRex:
 
     def delete_index(self, Arn):
         self.deleted.append("index")
+        self.deleted_index_arn = Arn
 
     def search(self, QueryString, ViewArn, MaxResults, NextToken=None):
         rtype = QueryString.split(":", 1)[1]
@@ -872,7 +874,8 @@ def test_the_intent_is_on_disk_before_the_restore_job_is_requested(tmp_path):
     real = bk.start_restore_job
     bk.start_restore_job = lambda **kw: (seen.extend(lc.IntentLog.read_open(tmp_path / "i.jsonl")), real(**kw))[1]
     lc.step_backup_restore(_backup_ctx(fc, ec2, bk, intents=lc.IntentLog(tmp_path / "i.jsonl")))
-    assert [x["kind"] for x in seen] == ["backup_job", "restore_job"] and "job_id" not in seen[1]
+    jobs = [x for x in seen if x["kind"].endswith("_job")]
+    assert [x["kind"] for x in jobs] == ["backup_job", "restore_job"] and "job_id" not in jobs[1]
 
 
 @pytest.mark.parametrize("failure,left_open", [(TimeoutError("read timeout"), True), (rejected("InvalidParameterValueException"), False)])
@@ -954,3 +957,105 @@ def test_an_unreadable_intent_file_stops_the_run(tmp_path, capsys):
     (tmp_path / "compare_intents.jsonl").write_text("{broken\n", encoding="utf-8")
     assert lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: None) == 3
     assert "읽지 못" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ #203 2차 리뷰: 생성 성공 직후의 중단·프로세스 종료, 남의 인덱스
+class Torn(dict):
+    """AWS는 성공했는데 응답에서 ID를 꺼내는 순간 중단된 것처럼 군다."""
+    def __getitem__(self, key):
+        raise KeyboardInterrupt
+
+
+def test_an_interrupt_between_a_successful_create_and_reading_its_id_is_still_reported(tmp_path):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+    real = ec2.create_volume
+    ec2.create_volume = lambda **kw: Torn(real(**kw))                          # type: ignore[method-assign]
+    ctx = _backup_ctx(fc, ec2, FakeBackup(fc, ec2), intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    with pytest.raises(KeyboardInterrupt):
+        lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None)
+    assert any("정리 실패: 생성 여부 확인 필요" in m and "ab12cd34" in m for m in ctx.logs)
+    (left,) = lc.IntentLog.read_open(tmp_path / "i.jsonl")
+    assert left["kind"] == "volume" and left["run_id"] == "ab12cd34"
+
+
+def _step_world(step, fc, tmp_path):
+    ec2, logs = FakeEc2(fc, snap_ready=0), FakeLogs()
+    if step == "backup_restore":
+        ctx = _backup_ctx(fc, ec2, FakeBackup(fc, ec2), FakeCloud(ec2, logs, fc), intents=lc.IntentLog(tmp_path / "i.jsonl"))
+        return ctx, {"volume", "backup_vault", "backup_job", "restore_job", "snapshot", "restore_check"}
+    if step == "explorer":
+        rex = FakeRex(fc, ec2, logs)
+        ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex}, intents=lc.IntentLog(tmp_path / "i.jsonl"))
+        return ctx, {"explorer_index", "explorer_view", "volume", "log_group", "snapshot"}
+    ctx = make_ctx(fc, {"cloudformation": FakeCf(fc, ec2, logs), "ec2": ec2, "logs": logs}, intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    return ctx, {"stack"}
+
+
+@pytest.mark.parametrize("step", ["explorer", "cfn_delete", "backup_restore"])
+def test_everything_a_step_creates_is_on_disk_until_its_cleanup_is_confirmed(step, tmp_path):
+    """프로세스가 죽으면 정리는 돌지 않는다 — 그때 남는 것은 디스크의 의도 기록뿐이다."""
+    fc = FakeClock()
+    ctx, kinds = _step_world(step, fc, tmp_path)
+    lc.RUNNERS[step](ctx)                                                      # 정리를 부르지 않는다 = 여기서 프로세스가 죽었다
+    assert {x["kind"] for x in lc.IntentLog.read_open(tmp_path / "i.jsonl")} == kinds
+    assert ctx.run_cleanup() == [] and lc.IntentLog.read_open(tmp_path / "i.jsonl") == []
+
+
+def test_the_alarm_step_records_the_server_and_the_alarm_before_asking_for_them(tmp_path):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+    seen = []
+    real = ec2.run_instances
+    ec2.run_instances = lambda **kw: (seen.extend(x["kind"] for x in lc.IntentLog.read_open(tmp_path / "i.jsonl")), real(**kw))[1]
+
+    class Cw:
+        def put_metric_alarm(self, **kw):
+            seen.extend(x["kind"] for x in lc.IntentLog.read_open(tmp_path / "i.jsonl"))
+            raise TimeoutError("read timeout")
+
+        def delete_alarms(self, AlarmNames):
+            return {}
+    ssm = SimpleNamespace(get_parameter=lambda Name: {"Parameter": {"Value": "ami-1"}})
+    ctx = make_ctx(fc, {"ec2": ec2, "cloudwatch": Cw(), "ssm": ssm}, intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    (r,) = lc.run_steps(ctx, ["alarm_stop"], confirm=lambda n, p: None)
+    assert seen == ["instance", "instance", "alarm"] and not r.ok and r.leftovers == []
+    assert lc.IntentLog.read_open(tmp_path / "i.jsonl") == []
+
+
+def test_an_unanswered_index_request_never_deletes_an_index_someone_else_made(tmp_path):
+    fc = FakeClock()
+    ec2, logs = FakeEc2(fc), FakeLogs()
+    rex = FakeRex(fc, ec2, logs)
+
+    def timeout_while_someone_else_creates():
+        rex.index_born, rex.index_arn = fc.t, "arn:aws:resource-explorer-2:ap-southeast-2:123456789012:index/someone-else"
+        raise TimeoutError("read timeout")
+    rex.create_index = timeout_while_someone_else_creates                      # type: ignore[method-assign]
+    ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex}, intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    (r,) = lc.run_steps(ctx, ["explorer"], confirm=lambda n, p: None)
+    assert "index" not in rex.deleted and any("확인 필요" in x and "인덱스" in x for x in r.leftovers)
+    assert [x["kind"] for x in lc.IntentLog.read_open(tmp_path / "i.jsonl")] == ["explorer_index"]
+
+
+def test_only_the_index_arn_from_our_own_response_is_deleted():
+    fc = FakeClock()
+    ec2, logs = FakeEc2(fc), FakeLogs()
+    rex = FakeRex(fc, ec2, logs)
+    ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex})
+    lc.step_explorer(ctx)
+    mine, rex.index_arn = rex.index_arn, "arn:aws:resource-explorer-2:ap-southeast-2:123456789012:index/later"
+    assert ctx.run_cleanup() == [] and rex.deleted_index_arn == mine
+
+
+def test_a_second_run_in_the_same_folder_is_refused_while_one_is_running(tmp_path, capsys):
+    import fcntl
+    with (tmp_path / "compare.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def boom(**_kw):
+            raise AssertionError("세션을 만들었다")
+        assert lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], session_factory=boom) == 3
+    assert "다른 실행" in capsys.readouterr().out
+    with pytest.raises(AssertionError, match="세션"):                              # 끝난 뒤에는 다시 실행할 수 있다
+        lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom)
