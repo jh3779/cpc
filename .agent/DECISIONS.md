@@ -195,3 +195,12 @@
 - **관련**: HANDOFF Failed Attempts 99, `docs/01_canonical/` 계정 번호 금지 규칙(`CONTRIBUTING.md`).
 - **되돌리는 방법**: 이 항목을 `Superseded`로 바꾼다.
 
+
+## DEC-020: 푸시 직전과 병합 직전에 최신 `main`이 PR 머리에 들어 있는지 확인한다(최선 노력 — 서버가 보장하지 않는 짧은 경쟁 구간이 남는다)
+- **Decision**: 리뷰를 받을 커밋을 푸시하기 바로 전에 에이전트는 `git fetch` 뒤 `git log HEAD..origin/main`을 확인한다. 비어 있지 않으면(다른 세션이 병합함) 먼저 `main`을 합치고(DEC-018 ②) 시험 건수를 다시 재 README 정본 줄을 맞춘 뒤 푸시한다. 리뷰 대기 중 `main`이 움직여 PR이 `DIRTY`/`BEHIND`가 되면, 받은 리뷰가 「필수 보완 없음」이어도 합친 커밋을 다시 리뷰받아야 하므로 그 사실과 예상 지연을 사용자에게 먼저 알린다. **병합 직전**(`check_pr_sha.sh --merge-ready` 뒤, `gh pr merge` 바로 앞)에 다시 `git fetch` 하고 `git merge-base --is-ancestor origin/main <PR 머리 40자>`로 최신 `main`이 머리에 들어 있는지 확인한다 — 아니면(리뷰 뒤 `main`이 움직임) 병합하지 않고 `main`을 합쳐 다시 리뷰받는다. **한계**: 이 확인과 병합 명령 사이의 몇 초 동안 다른 PR이 병합되면 리뷰하지 않은 조합이 병합될 수 있다(`--match-head-commit`은 PR 머리만 고정하고 base는 고정하지 않으며, 필수 자동 검사는 D-022로 해제 중). 서버가 보장하게 하려면 보호 규칙의 「병합 전 최신 base 요구」나 merge queue가 필요하고, 이는 저장소 설정이라 소유자 결정이다 ⬜.
+- **Reason**: 2026-12-03(목) 오후 두 세션이 병행하며 `main`이 #203·#206·#207·#208로 연달아 움직였고, #192는 두 번, #209는 한 번 리뷰를 통과한 뒤에도 충돌로 다시 합치고 다시 리뷰받았다(HANDOFF Failed Attempts 102). 매번 README 건수 줄 충돌이었다.
+- **Alternatives**: 리뷰 통과 뒤에만 합침 — 합친 커밋에 리뷰가 다시 필요해 라운드가 늘어 기각. 병합 순서를 세션끼리 맞춤 — 세션 사이 통신 수단이 없어 보조로만. 보호 규칙(최신 base 요구)·merge queue — 경쟁 구간을 없애지만 저장소 설정 변경이라 소유자 결정으로 남김.
+- **Status**: **Proposed**(에이전트 작업 습관, 소유자 확인 ⬜).
+- **Date**: 2026-12-03
+- **관련**: DEC-018(충돌은 양쪽 변경 대조), HANDOFF Failed Attempts 96(건수 줄 정본 하나).
+- **되돌리는 방법**: 이 항목을 `Superseded`로 바꾼다.
