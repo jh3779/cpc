@@ -1,0 +1,49 @@
+{
+  "mode": "d043_a4_clean_reuse",
+  "record_origin": "owner_api",
+  "rounds": [
+    {
+      "round_no": 1,
+      "matches": [
+        {
+          "track": "A4",
+          "sample_id": "a4-clean",
+          "round_no": 1,
+          "record_sha256": "feedfcbe064995a2b6a94f3192288248e62ff659518e5b1380b957f56976c8a9"
+        }
+      ],
+      "reason": null,
+      "manual_review_required": true
+    },
+    {
+      "round_no": 2,
+      "matches": [
+        {
+          "track": "A4",
+          "sample_id": "a4-clean",
+          "round_no": 2,
+          "record_sha256": "4d0abeb4a59a42644eabe1193e5dd38df6ffe772301ff24ccd88f6e7c45d0355"
+        }
+      ],
+      "reason": null,
+      "manual_review_required": true
+    },
+    {
+      "round_no": 3,
+      "matches": [
+        {
+          "track": "A4",
+          "sample_id": "a4-clean",
+          "round_no": 3,
+          "record_sha256": "f93e30332b1b0efeb7282aaf273864fc5d937d141f1268b18b6470706d71c7bd"
+        }
+      ],
+      "reason": null,
+      "manual_review_required": true
+    }
+  ],
+  "all_rounds_matched": true,
+  "scope": "one_synthetic_project",
+  "official_a3": null,
+  "additional_calls": 0
+}
