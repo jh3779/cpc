@@ -36,7 +36,7 @@ from a2a.types.a2a_pb2 import (
 )
 from a2a.utils.constants import PROTOCOL_VERSION_1_0, TransportProtocol
 
-from .a2a_common import list_task_files, safe_task_file, write_task_file
+from .a2a_common import read_task_file, read_task_files, safe_task_file, write_task_file
 from .clock import UTC
 from .fake_cloud import FakeCloud
 
@@ -93,15 +93,15 @@ class FileTaskStore(TaskStore):
 
     async def get(self, task_id: str, context: ServerCallContext) -> Task | None:
         try:
-            p = self._path(task_id)
+            text = read_task_file(self.dir, task_id)             # 검사·열기·읽기를 한 번에(링크를 따르지 않고 fstat 대조, 경로를 다시 열지 않는다)
         except ValueError:                                       # 허용하지 않는 ID는 없는 작업으로 본다(파일을 열지 않는다)
             return None
-        if not p.exists():
+        if text is None:                                         # 없거나, 링크·바꿔치기 등으로 안전하게 읽을 수 없다
             return None
-        return json_format.Parse(p.read_text(encoding="utf-8"), Task())
+        return json_format.Parse(text, Task())
 
     async def list(self, params: ListTasksRequest, context: ServerCallContext) -> ListTasksResponse:
-        tasks = [json_format.Parse(p.read_text(encoding="utf-8"), Task()) for p in list_task_files(self.dir)]
+        tasks = [json_format.Parse(text, Task()) for _, text in read_task_files(self.dir)]   # 경로가 아니라 검사 뒤 읽은 내용을 받는다
         return ListTasksResponse(tasks=tasks, total_size=len(tasks))
 
     async def delete(self, task_id: str, context: ServerCallContext) -> None:
