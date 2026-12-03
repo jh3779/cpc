@@ -70,3 +70,12 @@ def world() -> World:
 @pytest.fixture
 def v01_world() -> World:
     return World(Policy.v01())
+
+
+@pytest.fixture(autouse=True)
+def _approved_team_account_file(tmp_path_factory, monkeypatch):
+    """정리 세션은 저장소 밖 「승인된 팀 계정 번호」 파일과 정확히 같아야 열린다(#201, D-084). 시험은 모두 가짜 번호 123456789012를 쓰므로
+    그 번호를 담은 임시 파일을 가리킨다 — 실제 홈 폴더의 파일은 읽지 않는다. 이 검사 자체는 tests/test_aws_session_team_account.py가 따로 겨눈다."""
+    f = tmp_path_factory.mktemp("team-acct") / "approved_team_account_id"
+    f.write_text("123456789012\n")
+    monkeypatch.setenv("SERVER_GUARD_APPROVED_TEAM_ACCOUNT_FILE", str(f))

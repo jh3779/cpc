@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import getpass
+from pathlib import Path
 import os
 import re
 import secrets
@@ -209,6 +210,23 @@ def validate_session_tags(session_tags: Mapping[str, str] | None, purpose: str) 
     return [{"Key": SESSION_TAG_KEY, "Value": value}]
 
 
+ENV_APPROVED_TEAM_ACCOUNT_FILE = "SERVER_GUARD_APPROVED_TEAM_ACCOUNT_FILE"   # 승인된 팀 시험 계정 번호 파일(저장소 밖, 설정 파일과 따로) — 기본 ~/.config/server-guard/approved_team_account_id
+
+
+def require_approved_team_account(expected_account: str, env: Mapping[str, str]) -> None:
+    """정리 세션의 계정이 **저장소 밖에 따로 둔 승인 팀 계정 번호**와 정확히 같아야 한다 — 설정(`SERVER_GUARD_ACCOUNT_ID`)과 역할 ARN이 서로 맞기만 하면
+    통과하던 것을 막는다(개인 계정·승인되지 않은 다른 계정). 파일이 없거나 형식이 틀리거나 다르면 MFA 코드를 묻기 전에 멈춘다. 번호는 메시지에 싣지 않는다."""
+    path = Path(env.get(ENV_APPROVED_TEAM_ACCOUNT_FILE) or os.environ.get(ENV_APPROVED_TEAM_ACCOUNT_FILE) or Path.home() / ".config/server-guard/approved_team_account_id")   # 호스트 설정이라 넘겨받은 env에 없으면 프로세스 환경에서도 찾는다
+    try:
+        approved = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        raise SessionConfigError(f"승인된 팀 계정 번호 파일이 없다({ENV_APPROVED_TEAM_ACCOUNT_FILE} 또는 ~/.config/server-guard/approved_team_account_id) — 정리 시험은 승인된 팀 계정에서만 한다(D-084)") from None
+    if not _ACCOUNT.fullmatch(approved):
+        raise SessionConfigError("승인된 팀 계정 번호 파일의 형식이 올바르지 않다(숫자 12자리 한 줄)")
+    if approved != expected_account:
+        raise SessionConfigError("설정 계정이 승인된 팀 계정이 아니다 — 개인 계정·다른 계정에서는 정리 시험을 하지 않는다(D-084)")
+
+
 def create_session(config: SessionConfig, *, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
                    allow_real_calls: bool | None = None, env: Mapping[str, str] | None = None, purpose: str = "cleanup",
                    session_tags: Mapping[str, str] | None = None) -> AwsSession:
@@ -238,6 +256,8 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
         raise SessionConfigError(f"승인한 역할({role_name})이 아니다 — 역할 ARN 설정을 확인한다")
     if config.region not in APPROVED_REGIONS:                                # 승인 범위: 시드니 리전뿐(다른 리전의 자원은 승인 대상이 아니다)
         raise SessionConfigError(f"승인한 리전({', '.join(sorted(APPROVED_REGIONS))})이 아니다 — SERVER_GUARD_REGION 설정을 확인한다")
+    if purpose == "cleanup":                                                 # 정리 세션은 **승인된 팀 계정**에서만(D-084: 개인 계정에도 같은 이름 역할이 있다, #201 자동 리뷰 4차)
+        require_approved_team_account(config.expected_account, env)
 
     token = (token_provider or _prompt_token)()
     if not isinstance(token, str) or not _TOKEN.fullmatch(token):
