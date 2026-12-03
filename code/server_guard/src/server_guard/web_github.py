@@ -25,7 +25,8 @@ from typing import Any, Protocol
 API_ROOT = "https://api.github.com"
 ARCHIVE_HOST = "codeload.github.com"
 HTTP_TIMEOUT_S = 20
-MAX_REPOS = 100                                  # 목록은 최근에 바뀐 순서로 100개까지(한 쪽)
+MAX_REPOS = 100                                  # GitHub 한 쪽에 받는 수(최대값)
+MAX_PAGES = 5                                    # 목록은 최근에 바뀐 순서로 최대 500개까지 — 넘으면 「잘렸다」고 알리고 이름 직접 입력을 안내한다
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 30 * 1024 * 1024             # 받는 압축 파일 상한
 MAX_EXTRACT_FILES = 5000
@@ -43,6 +44,12 @@ class RepoError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status, self.message = status, message
+
+
+@dataclass(frozen=True)
+class RepoList:
+    repos: list["Repo"]
+    truncated: bool                                   # 최대 쪽 수까지 다 찼다 — 더 있을 수 있다(화면이 알리고 직접 입력을 안내한다)
 
 
 @dataclass(frozen=True)
@@ -94,7 +101,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class RepoSource(Protocol):
-    def list_repos(self, *, token: str | None, user: str | None) -> list[Repo]: ...
+    def list_repos(self, *, token: str | None, user: str | None) -> RepoList: ...
 
     def repo(self, full_name: str, *, token: str | None) -> Repo: ...
 
@@ -142,18 +149,25 @@ class UrllibRepoSource:
         except ValueError:
             raise RepoError(502, "GitHub 응답을 읽지 못했어요.") from None
 
-    def list_repos(self, *, token: str | None, user: str | None) -> list[Repo]:
+    def list_repos(self, *, token: str | None, user: str | None) -> RepoList:
+        """최근에 바뀐 순서로 쪽을 넘기며 받는다(최대 `MAX_PAGES`쪽). 쪽이 덜 찼으면 끝이고, 마지막 쪽까지 다 찼으면 잘린 것으로 알린다."""
         if token:
-            url = f"{API_ROOT}/user/repos?per_page={MAX_REPOS}&sort=updated"
+            base = f"{API_ROOT}/user/repos?per_page={MAX_REPOS}&sort=updated"
         elif valid_login(user):
-            url = f"{API_ROOT}/users/{user}/repos?per_page={MAX_REPOS}&sort=updated&type=owner"
+            base = f"{API_ROOT}/users/{user}/repos?per_page={MAX_REPOS}&sort=updated&type=owner"
         else:
             raise RepoError(400, "GitHub 계정 이름을 넣어 주세요(영문·숫자·하이픈).")
-        data = self._json(url, token)
-        if not isinstance(data, list):
-            raise RepoError(502, "GitHub 응답 형식이 예상과 달라요.")
-        repos = [r for r in (_repo_from(item) for item in data) if r is not None]
-        return repos if token else [r for r in repos if not r.private]
+        repos: list[Repo] = []
+        truncated = True
+        for page in range(1, MAX_PAGES + 1):
+            data = self._json(f"{base}&page={page}", token)
+            if not isinstance(data, list):
+                raise RepoError(502, "GitHub 응답 형식이 예상과 달라요.")
+            repos += [r for r in (_repo_from(item) for item in data) if r is not None]
+            if len(data) < MAX_REPOS:
+                truncated = False
+                break
+        return RepoList(repos if token else [r for r in repos if not r.private], truncated)
 
     def repo(self, full_name: str, *, token: str | None) -> Repo:
         if not valid_full_name(full_name):

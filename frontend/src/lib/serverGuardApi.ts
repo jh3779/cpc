@@ -41,7 +41,7 @@ export type GithubRepo = {
   description: string
 }
 
-export type GithubRepoList = { signed_in: boolean; repos: GithubRepo[] }
+export type GithubRepoList = { signed_in: boolean; repos: GithubRepo[]; truncated?: boolean }
 
 // 로그인했으면 그 사람이 접근할 수 있는 저장소(비공개 포함), 아니면 계정 이름의 공개 저장소(D-090 초안).
 export function listGithubRepos(user?: string): Promise<GithubRepoList> {

@@ -6,6 +6,9 @@ import { ApiError } from '../../lib/apiClient'
 import { useAuth } from '../../context/authContext'
 import './GithubPicker.css'
 
+// 서버(web_github.valid_full_name)와 같은 모양만 보낸다 — 최종 검사는 서버가 한다.
+const FULL_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/
+
 // GitHub 저장소 고르기(D-090 초안). 로그인했으면 내 저장소(비공개 포함)를 바로 불러오고,
 // 로그인을 쓰지 않는 로컬 서버면 계정 이름으로 공개 저장소를 불러온다. 고른 저장소는 서버가 받아 분석한다.
 export default function GithubPicker({
@@ -25,6 +28,8 @@ export default function GithubPicker({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
+  const [truncated, setTruncated] = useState(false)
+  const [direct, setDirect] = useState('')
 
   // 응답이 오면 목록을 바꾼다. 늦게 온 옛 응답은 버린다(계정 이름을 바꿔 다시 불러온 경우).
   const latest = useRef(0)
@@ -35,6 +40,7 @@ export default function GithubPicker({
         if (latest.current !== n) return
         setRepos(list.repos)
         setSignedIn(list.signed_in)
+        setTruncated(list.truncated === true)
         setLoadError(null)
         setLoading(false)
       },
@@ -145,6 +151,27 @@ export default function GithubPicker({
           )}
         </>
       )}
+      {truncated && (
+        <p className="ps-gh-note">최근에 바뀐 저장소 500개까지만 불러왔어요. 목록에 없으면 아래에 「계정/저장소」를 직접 넣어 주세요.</p>
+      )}
+      <form
+        className="ps-gh-account"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (FULL_NAME.test(direct.trim()) && !busy) onPick(direct.trim())
+        }}
+      >
+        <input
+          className="ps-gh-input"
+          placeholder="계정/저장소 직접 입력(예: jh3779/Stutee)"
+          value={direct}
+          onChange={(event) => setDirect(event.target.value)}
+          aria-label="저장소 이름 직접 입력"
+        />
+        <button type="submit" className="ps-gh-button" disabled={!FULL_NAME.test(direct.trim()) || busy}>
+          이름으로 분석
+        </button>
+      </form>
       {error && <p className="ps-gh-error">{error}</p>}
     </div>
   )

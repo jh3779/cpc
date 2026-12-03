@@ -104,7 +104,7 @@ function SourceSelection({
     } catch (error) {
       if (req.isCurrent()) setGithubError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
-      if (req.isCurrent()) setIsAnalyzing(false)
+      setIsAnalyzing(false) // 취소된 요청도 끝나면 분석 중 표시를 푼다(같은 화면에서 다시 분석할 수 있게, #227 리뷰) — 결과는 위에서 이미 걸렀다
     }
   }
 
@@ -120,7 +120,7 @@ function SourceSelection({
     } catch (error) {
       if (req.isCurrent()) setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
-      if (req.isCurrent()) setIsAnalyzing(false)
+      setIsAnalyzing(false) // 취소된 요청도 끝나면 분석 중 표시를 푼다(같은 화면에서 다시 분석할 수 있게, #227 리뷰) — 결과는 위에서 이미 걸렀다
     }
   }
 
@@ -140,7 +140,7 @@ function SourceSelection({
     } catch (error) {
       if (req.isCurrent()) setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
-      if (req.isCurrent()) setIsAnalyzing(false)
+      setIsAnalyzing(false) // 취소된 요청도 끝나면 분석 중 표시를 푼다(같은 화면에서 다시 분석할 수 있게, #227 리뷰) — 결과는 위에서 이미 걸렀다
     }
   }
 

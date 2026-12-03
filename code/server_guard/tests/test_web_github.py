@@ -49,12 +49,13 @@ class FakeRepos:
     def __init__(self) -> None:
         self.items: dict[str, tuple[bool, bytes]] = {}
         self.tokens: list[str | None] = []
+        self.truncated = False
 
     def list_repos(self, *, token, user):
         self.tokens.append(token)
         if token is None and not wg.valid_login(user):
             raise wg.RepoError(400, "계정 이름")
-        return [repo(n, p) for n, (p, _) in self.items.items() if token or not p]
+        return wg.RepoList([repo(n, p) for n, (p, _) in self.items.items() if token or not p], self.truncated)
 
     def repo(self, full_name, *, token):
         self.tokens.append(token)
@@ -211,15 +212,16 @@ def _http_error(code: int, **headers) -> urllib.error.HTTPError:
 def test_listing_without_login_uses_the_public_endpoint_and_drops_private_items():
     body = b'[{"full_name":"jh/a","private":false},{"full_name":"jh/b","private":true},{"full_name":"../x","private":false},{"bad":1}]'
     op = FakeOpener(body)
-    repos = wg.UrllibRepoSource(json_opener=op).list_repos(token=None, user="jh")
-    assert [r.full_name for r in repos] == ["jh/a"] and repos[0].html_url == "https://github.com/jh/a"
-    assert op.urls == ["https://api.github.com/users/jh/repos?per_page=100&sort=updated&type=owner"]
+    listed = wg.UrllibRepoSource(json_opener=op).list_repos(token=None, user="jh")
+    repos = listed.repos
+    assert [r.full_name for r in repos] == ["jh/a"] and repos[0].html_url == "https://github.com/jh/a" and listed.truncated is False
+    assert op.urls == ["https://api.github.com/users/jh/repos?per_page=100&sort=updated&type=owner&page=1"]
 
 
 def test_listing_with_login_uses_the_users_token_endpoint():
     op = FakeOpener(b'[{"full_name":"jh/b","private":true}]')
-    repos = wg.UrllibRepoSource(json_opener=op).list_repos(token="ghu_x", user="ignored")
-    assert [r.private for r in repos] == [True] and op.urls == ["https://api.github.com/user/repos?per_page=100&sort=updated"]
+    repos = wg.UrllibRepoSource(json_opener=op).list_repos(token="ghu_x", user="ignored").repos
+    assert [r.private for r in repos] == [True] and op.urls == ["https://api.github.com/user/repos?per_page=100&sort=updated&page=1"]
 
 
 def test_a_bad_account_name_never_reaches_github():
@@ -343,3 +345,61 @@ def test_after_a_server_restart_the_user_is_asked_to_log_in_again(signed, monkey
 
 def test_login_off_never_hands_out_a_token():
     assert wa.WebAuth(enabled=False).github_token_for("anything") is None
+
+
+# ---- ⑥ #227 리뷰: 토큰은 그 세션으로 다시 오지 않아도 지운다 · 100개 넘는 목록 · 잘림 안내 ----
+def test_an_expired_sessions_token_is_dropped_even_if_nobody_asks_for_it(signed, monkeypatch):
+    c = client()
+    login(c)
+    assert len(api.AUTH._gh_tokens) == 1
+    later = wa.datetime.now(wa.timezone.utc) + wa.SESSION_TTL + wa.timedelta(seconds=1)
+    monkeypatch.setattr(wa, "_now", lambda: later)
+    other = client()
+    login(other)                                                                  # 다른 사람(같은 허용 ID)이 새로 로그인만 했다
+    assert len(api.AUTH._gh_tokens) == 1                                          # 옛 세션의 토큰은 사라지고 새 것 하나만
+    assert api.AUTH.github_token_for(other.cookies[wa.SESSION_COOKIE]) == "ghu_secret_c1"
+
+
+def test_removing_someone_from_the_allow_list_drops_their_token_on_the_next_request(signed, monkeypatch):
+    c = client()
+    login(c)
+    monkeypatch.setattr(api.AUTH, "allowed", frozenset())
+    assert c.get("/api/history").status_code == 401
+    assert api.AUTH._gh_tokens == {}
+
+
+class SeqOpener:
+    def __init__(self, bodies: list[bytes]):
+        self.bodies, self.urls = list(bodies), []
+
+    def open(self, req, timeout=None):
+        self.urls.append(req.full_url)
+        return _Res(self.bodies.pop(0))
+
+
+def _page(n: int, start: int = 0) -> bytes:
+    import json as _j
+    return _j.dumps([{"full_name": f"jh/r{start + i}", "private": False} for i in range(n)]).encode()
+
+
+def test_more_than_one_page_is_followed_until_a_short_page(monkeypatch):
+    monkeypatch.setattr(wg, "MAX_REPOS", 3)
+    op = SeqOpener([_page(3), _page(2, 3)])
+    listed = wg.UrllibRepoSource(json_opener=op).list_repos(token="ghu_x", user=None)
+    assert [r.full_name for r in listed.repos] == [f"jh/r{i}" for i in range(5)] and listed.truncated is False
+    assert [u.rsplit("&page=", 1)[1] for u in op.urls] == ["1", "2"]
+
+
+def test_hitting_the_page_limit_is_reported_as_truncated(monkeypatch):
+    monkeypatch.setattr(wg, "MAX_REPOS", 2)
+    monkeypatch.setattr(wg, "MAX_PAGES", 2)
+    op = SeqOpener([_page(2), _page(2, 2)])
+    listed = wg.UrllibRepoSource(json_opener=op).list_repos(token=None, user="jh")
+    assert len(listed.repos) == 4 and listed.truncated is True and len(op.urls) == 2
+
+
+def test_the_api_passes_the_truncated_flag_to_the_screen(local):
+    local.items = {"jh/shop": (False, tgz(NODE_APP))}
+    local.truncated = True
+    r = client().get("/api/github/repos", params={"user": "jh"})
+    assert r.status_code == 200 and r.json()["truncated"] is True

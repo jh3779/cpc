@@ -225,6 +225,7 @@ class RepoOut(BaseModel):
 class RepoListOut(BaseModel):
     signed_in: bool                    # True면 로그인한 사람의 토큰으로 본 목록(비공개 포함), False면 계정 이름의 공개 저장소
     repos: list[RepoOut]
+    truncated: bool = False            # 최대 개수까지 받아 더 있을 수 있다 — 화면이 알리고 「계정/저장소」 직접 입력을 안내한다
 
 
 class GithubAnalyzeRequest(BaseModel):
@@ -246,11 +247,12 @@ def github_repos(request: Request, user: str | None = None) -> RepoListOut:
     if AUTH.enabled and token is None:
         raise HTTPException(401, "GitHub 저장소를 보려면 다시 로그인해 주세요(서버가 다시 시작되면 로그인이 필요해요).")
     try:
-        repos = REPOS.list_repos(token=token, user=None if token else user)
+        listed = REPOS.list_repos(token=token, user=None if token else user)
     except RepoError as exc:
         raise HTTPException(exc.status, exc.message) from None
     return RepoListOut(signed_in=token is not None, repos=[RepoOut(full_name=r.full_name, private=r.private, html_url=r.html_url,
-                                                                   updated_at=r.updated_at, description=r.description) for r in repos])
+                                                                   updated_at=r.updated_at, description=r.description) for r in listed.repos],
+                       truncated=listed.truncated)
 
 
 @app.post("/api/analyze/github", response_model=AnalyzeResponse)
