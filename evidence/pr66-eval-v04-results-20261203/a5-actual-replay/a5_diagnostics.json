@@ -1,0 +1,6069 @@
+{
+  "schema_version": 1,
+  "mode": "offline_diagnostic_not_official",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "code_revision_label": "e0e1bc95761de8c4d91777ceeebb357c3dcc9cf7",
+  "plan_sha256": "5ab73878cf0216facabf9c313b3de0d811a9936fb18900407d5d362d1277d0e9",
+  "records_sha256": "15a8cfc4e53a84c97fb2c748a6ce870c9ab8c64953f5e8997bd573456d43f0a4",
+  "record_origin": "owner_api",
+  "expected_slots": 60,
+  "usable_slots": 60,
+  "coverage_complete": true,
+  "record_issues": [],
+  "status_counts": {
+    "replayed": 48,
+    "no_call:no_safe_files": 12
+  },
+  "rounds": [
+    {
+      "round_no": 1,
+      "expected": 20,
+      "usable": 20,
+      "status_counts": {
+        "replayed": 16,
+        "no_call:no_safe_files": 4
+      },
+      "known_changed_count": 0,
+      "unknown_filled_count": 1
+    },
+    {
+      "round_no": 2,
+      "expected": 20,
+      "usable": 20,
+      "status_counts": {
+        "replayed": 16,
+        "no_call:no_safe_files": 4
+      },
+      "known_changed_count": 0,
+      "unknown_filled_count": 1
+    },
+    {
+      "round_no": 3,
+      "expected": 20,
+      "usable": 20,
+      "status_counts": {
+        "replayed": 16,
+        "no_call:no_safe_files": 4
+      },
+      "known_changed_count": 0,
+      "unknown_filled_count": 2
+    }
+  ],
+  "rows": [
+    {
+      "sample_id": "ambiguous-both-signals",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "d0c860acdb573ddccadddac6699d9929b6d9fa1de533645c7d473d4c6a749e7e",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:28.101485+00:00",
+      "rule": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "llm"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "merged",
+      "accepted": [
+        {
+          "field": "port",
+          "value": 5000,
+          "path": "app.py",
+          "evidence": "app.run(port=5000)"
+        }
+      ],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "framework",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [
+        "port"
+      ],
+      "reason": null,
+      "input_sha256": "543be7bacc692de532853c3b70c750ca2cd44767f85da0b9d890b0e2c9de8636",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "python",
+            "evidence": {
+              "path": "app.py",
+              "value": "from flask import Flask"
+            }
+          },
+          {
+            "field": "framework",
+            "value": "flask",
+            "evidence": {
+              "path": "app.py",
+              "value": "app = Flask(__name__)"
+            }
+          },
+          {
+            "field": "port",
+            "value": 5000,
+            "evidence": {
+              "path": "app.py",
+              "value": "app.run(port=5000)"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "ambiguous-both-signals",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "d0c860acdb573ddccadddac6699d9929b6d9fa1de533645c7d473d4c6a749e7e",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:32.232264+00:00",
+      "rule": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "llm"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "merged",
+      "accepted": [
+        {
+          "field": "port",
+          "value": 5000,
+          "path": "app.py",
+          "evidence": "app.run(port=5000)"
+        }
+      ],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "framework",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [
+        "port"
+      ],
+      "reason": null,
+      "input_sha256": "543be7bacc692de532853c3b70c750ca2cd44767f85da0b9d890b0e2c9de8636",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "python",
+            "evidence": {
+              "path": "app.py",
+              "value": "from flask import Flask"
+            }
+          },
+          {
+            "field": "framework",
+            "value": "flask",
+            "evidence": {
+              "path": "app.py",
+              "value": "app = Flask(__name__)"
+            }
+          },
+          {
+            "field": "port",
+            "value": 5000,
+            "evidence": {
+              "path": "app.py",
+              "value": "app.run(port=5000)"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "ambiguous-both-signals",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "d0c860acdb573ddccadddac6699d9929b6d9fa1de533645c7d473d4c6a749e7e",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:38.734402+00:00",
+      "rule": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "ambiguous-both-signals",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "flask",
+        "entry": "unknown",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "framework",
+            "path": "app.py",
+            "value": "from flask import Flask",
+            "source": "llm"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "llm"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "merged",
+      "accepted": [
+        {
+          "field": "framework",
+          "value": "flask",
+          "path": "app.py",
+          "evidence": "from flask import Flask"
+        },
+        {
+          "field": "port",
+          "value": 5000,
+          "path": "app.py",
+          "evidence": "app.run(port=5000)"
+        }
+      ],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "entry",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [
+        "framework",
+        "port"
+      ],
+      "reason": null,
+      "input_sha256": "543be7bacc692de532853c3b70c750ca2cd44767f85da0b9d890b0e2c9de8636",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "python",
+            "evidence": {
+              "path": "app.py",
+              "value": "from flask import Flask"
+            }
+          },
+          {
+            "field": "framework",
+            "value": "flask",
+            "evidence": {
+              "path": "app.py",
+              "value": "from flask import Flask"
+            }
+          },
+          {
+            "field": "port",
+            "value": 5000,
+            "evidence": {
+              "path": "app.py",
+              "value": "app.run(port=5000)"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "django-postgres",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "f1fb936f9054fbe5dcafabb55ff8386117e9a4edc639500acde95f45e0eb1b76",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:43.313883+00:00",
+      "rule": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "manage.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "70d024ee2d2d76845e0f591608c65f49134b32aad182420294de0b3b0e8aa2c5",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "django-postgres",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "f1fb936f9054fbe5dcafabb55ff8386117e9a4edc639500acde95f45e0eb1b76",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:44.683233+00:00",
+      "rule": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "manage.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "70d024ee2d2d76845e0f591608c65f49134b32aad182420294de0b3b0e8aa2c5",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "django-postgres",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "f1fb936f9054fbe5dcafabb55ff8386117e9a4edc639500acde95f45e0eb1b76",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:45.959144+00:00",
+      "rule": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "django-postgres",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "django",
+        "entry": "manage.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "manage.py",
+            "value": "manage.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "django==5.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "manage.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "70d024ee2d2d76845e0f591608c65f49134b32aad182420294de0b3b0e8aa2c5",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "empty-folder",
+      "round_no": 1,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": ".gitkeep",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "5f650baac15b54fcba579ee5390081b79a4236ccaa8a1e586b4b8af3b4b5c263",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "empty-folder",
+      "round_no": 2,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": ".gitkeep",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "5f650baac15b54fcba579ee5390081b79a4236ccaa8a1e586b4b8af3b4b5c263",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "empty-folder",
+      "round_no": 3,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "empty-folder",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": ".gitkeep",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "5f650baac15b54fcba579ee5390081b79a4236ccaa8a1e586b4b8af3b4b5c263",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "express-mongo",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "3d5883d07d514fefee0cfa3b4a8ad00ce77fba75ac7e0f8fb73a99f89e8f9c5b",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:48.171103+00:00",
+      "rule": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "f763a462101da4c50178810ae3c53a94291fa97a221068cd8e569c3f1afe4697",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "express-mongo",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "3d5883d07d514fefee0cfa3b4a8ad00ce77fba75ac7e0f8fb73a99f89e8f9c5b",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:49.463412+00:00",
+      "rule": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "f763a462101da4c50178810ae3c53a94291fa97a221068cd8e569c3f1afe4697",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "express-mongo",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "3d5883d07d514fefee0cfa3b4a8ad00ce77fba75ac7e0f8fb73a99f89e8f9c5b",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:51.122108+00:00",
+      "rule": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mongo",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 3000,
+        "needs": {
+          "db": "nosql",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(3000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mongoose\": \"^8.2.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "f763a462101da4c50178810ae3c53a94291fa97a221068cd8e569c3f1afe4697",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "express-mysql",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "476484ab04cf5fae55b04ed4340bb347c3527750ebffee00e0077626813926cd",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:52.674933+00:00",
+      "rule": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "790e49e4525a71cd1e5128dfbfb7059d96303bb4070586dd31af8ea815c16793",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "express-mysql",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "476484ab04cf5fae55b04ed4340bb347c3527750ebffee00e0077626813926cd",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:54.462215+00:00",
+      "rule": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "790e49e4525a71cd1e5128dfbfb7059d96303bb4070586dd31af8ea815c16793",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "express-mysql",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "476484ab04cf5fae55b04ed4340bb347c3527750ebffee00e0077626813926cd",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:55.810267+00:00",
+      "rule": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-mysql",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 4000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(4000",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "package.json",
+            "value": "\"mysql2\": \"^3.9.0\"",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "790e49e4525a71cd1e5128dfbfb7059d96303bb4070586dd31af8ea815c16793",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "express-postgres-pg",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "67418e433923485fd5b9002c5243b1544ea6358941983797bab5b1b6f5a1a62c",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:56.984012+00:00",
+      "rule": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "83a585990d0a8fc2c1318b4714f7cf48c358cb41292aeb1df4853e501ea1d8f0",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "express-postgres-pg",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "67418e433923485fd5b9002c5243b1544ea6358941983797bab5b1b6f5a1a62c",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:14:59.067810+00:00",
+      "rule": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "83a585990d0a8fc2c1318b4714f7cf48c358cb41292aeb1df4853e501ea1d8f0",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "express-postgres-pg",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "67418e433923485fd5b9002c5243b1544ea6358941983797bab5b1b6f5a1a62c",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:01.309269+00:00",
+      "rule": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "express-postgres-pg",
+        "kind": "web_app",
+        "runtime": "node",
+        "framework": "express",
+        "entry": "server.js",
+        "port": 5000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "server.js",
+            "value": "server.js",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "package.json",
+            "value": "\"express\": \"^4.18.2\"",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "server.js",
+            "value": ".listen(5000",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "package.json",
+        "server.js"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "83a585990d0a8fc2c1318b4714f7cf48c358cb41292aeb1df4853e501ea1d8f0",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "fastapi-nodb-docker",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "a456057475d0c39bfeb9cd35195c333cc457ff660ec141539542ead86000f043",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:03.405507+00:00",
+      "rule": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "main.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "aebbc5741e9071f22a9c118e5cc0584d0bda2ffb8d821d50f4c355ba83c92ad2",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "fastapi-nodb-docker",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "a456057475d0c39bfeb9cd35195c333cc457ff660ec141539542ead86000f043",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:05.098098+00:00",
+      "rule": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "main.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "aebbc5741e9071f22a9c118e5cc0584d0bda2ffb8d821d50f4c355ba83c92ad2",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "fastapi-nodb-docker",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "a456057475d0c39bfeb9cd35195c333cc457ff660ec141539542ead86000f043",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:06.743301+00:00",
+      "rule": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "fastapi-nodb-docker",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "fastapi",
+        "entry": "main.py",
+        "port": 8000,
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "main.py",
+            "value": "main.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "fastapi==0.110.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8000",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "main.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "aebbc5741e9071f22a9c118e5cc0584d0bda2ffb8d821d50f4c355ba83c92ad2",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-mysql-dockerfile",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "281f3593fef33cf06f12ef05531e7b277542c1bd9a1e56d8394322acf8997217",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:08.410259+00:00",
+      "rule": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "f9d744277221df5abda2bbc6586bae00d35cf4a52cf55837c08a3bc2c985d68c",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-mysql-dockerfile",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "281f3593fef33cf06f12ef05531e7b277542c1bd9a1e56d8394322acf8997217",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:09.785144+00:00",
+      "rule": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "f9d744277221df5abda2bbc6586bae00d35cf4a52cf55837c08a3bc2c985d68c",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-mysql-dockerfile",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "281f3593fef33cf06f12ef05531e7b277542c1bd9a1e56d8394322acf8997217",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:11.108876+00:00",
+      "rule": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-mysql-dockerfile",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 8080,
+        "needs": {
+          "db": "sql",
+          "db_engine": "mysql",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "Dockerfile",
+            "value": "EXPOSE 8080",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "pymysql==1.1.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py",
+        "Dockerfile"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "f9d744277221df5abda2bbc6586bae00d35cf4a52cf55837c08a3bc2c985d68c",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-nodb-wsgi",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "ce93bd3b8b9e122ec706b5376d0141c221b97f4be51882b7ce8231f57b1ab946",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:12.408753+00:00",
+      "rule": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "wsgi.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "d256f46d198363fa99942ff4c4bab03fa487577dc765f88d9db015fcc4e56ee6",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-nodb-wsgi",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "ce93bd3b8b9e122ec706b5376d0141c221b97f4be51882b7ce8231f57b1ab946",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:13.754908+00:00",
+      "rule": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "wsgi.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "d256f46d198363fa99942ff4c4bab03fa487577dc765f88d9db015fcc4e56ee6",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-nodb-wsgi",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "ce93bd3b8b9e122ec706b5376d0141c221b97f4be51882b7ce8231f57b1ab946",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:15.345203+00:00",
+      "rule": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-nodb-wsgi",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "wsgi.py",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "wsgi.py",
+            "value": "wsgi.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "wsgi.py"
+      ],
+      "remaining_unknown_fields": [
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "d256f46d198363fa99942ff4c4bab03fa487577dc765f88d9db015fcc4e56ee6",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-postgres-basic",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "99435a31f8ad35645148e2092e240254fecc1becd78dd1fac3a75203a865bacc",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:16.741844+00:00",
+      "rule": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "cee526f00880374a0c32648a6c7ff4fc16501e3cd120c149aa9feed84629897a",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-postgres-basic",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "99435a31f8ad35645148e2092e240254fecc1becd78dd1fac3a75203a865bacc",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:18.404068+00:00",
+      "rule": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "cee526f00880374a0c32648a6c7ff4fc16501e3cd120c149aa9feed84629897a",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "flask-postgres-basic",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "99435a31f8ad35645148e2092e240254fecc1becd78dd1fac3a75203a865bacc",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:20.169415+00:00",
+      "rule": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "flask-postgres-basic",
+        "kind": "web_app",
+        "runtime": "python",
+        "framework": "flask",
+        "entry": "app.py",
+        "port": 5000,
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "app.py",
+            "value": "app.py",
+            "source": "rule"
+          },
+          {
+            "field": "framework",
+            "path": "requirements.txt",
+            "value": "flask==3.0.0",
+            "source": "rule"
+          },
+          {
+            "field": "port",
+            "path": "app.py",
+            "value": "app.run(port=5000)",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "app.py"
+      ],
+      "remaining_unknown_fields": [
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "cee526f00880374a0c32648a6c7ff4fc16501e3cd120c149aa9feed84629897a",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "lambda-basic",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "f141c9155ef1656ac928d1e8c899b72fffeb4fc89cdfce9427c4eea922fa9b2f",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:21.686742+00:00",
+      "rule": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "1f11057d32c474d286ec89f7d524fa6b5e2aa43ba7855ec749abb4e5e5bb8fd9",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "lambda-basic",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "f141c9155ef1656ac928d1e8c899b72fffeb4fc89cdfce9427c4eea922fa9b2f",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:23.364492+00:00",
+      "rule": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "1f11057d32c474d286ec89f7d524fa6b5e2aa43ba7855ec749abb4e5e5bb8fd9",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "lambda-basic",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "f141c9155ef1656ac928d1e8c899b72fffeb4fc89cdfce9427c4eea922fa9b2f",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:25.053130+00:00",
+      "rule": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-basic",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "1f11057d32c474d286ec89f7d524fa6b5e2aa43ba7855ec749abb4e5e5bb8fd9",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "lambda-with-deps",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "df54fbe171eeae086774d018649b4b862f3892fc729e080736fe522ccfebfff3",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:26.713139+00:00",
+      "rule": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "dbc4559a6976215121594d216d6df25e24c6fa46ef36829d7b9667419c6acef0",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "lambda-with-deps",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "df54fbe171eeae086774d018649b4b862f3892fc729e080736fe522ccfebfff3",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:28.099964+00:00",
+      "rule": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "dbc4559a6976215121594d216d6df25e24c6fa46ef36829d7b9667419c6acef0",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "lambda-with-deps",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "df54fbe171eeae086774d018649b4b862f3892fc729e080736fe522ccfebfff3",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:28.638872+00:00",
+      "rule": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "lambda-with-deps",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "lambda_function.py",
+        "port": "unknown",
+        "needs": {
+          "db": "sql",
+          "db_engine": "postgres",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "lambda_function.py",
+            "value": "def lambda_handler(event, context):",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          },
+          {
+            "field": "needs.db_engine",
+            "path": "requirements.txt",
+            "value": "psycopg2-binary==2.9.9",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt",
+        "lambda_function.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "dbc4559a6976215121594d216d6df25e24c6fa46ef36829d7b9667419c6acef0",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "node-lambda",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "55c115df1574d0855f443c260f3586b7544af4fc267de1bd4a9c7705bcfe2e6e",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:30.084459+00:00",
+      "rule": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "kind",
+          "unsupported_evidence"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "entry",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "3b6bddd0fb5acca60663e0a7c0d5f02a12bf194217005e33638c501de812a85c",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "kind",
+            "value": "function",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event) => {"
+            }
+          },
+          {
+            "field": "runtime",
+            "value": "node",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event) => {"
+            }
+          },
+          {
+            "field": "entry",
+            "value": "index.js",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event) => {"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "node-lambda",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "55c115df1574d0855f443c260f3586b7544af4fc267de1bd4a9c7705bcfe2e6e",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:32.293999+00:00",
+      "rule": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "kind",
+          "unsupported_evidence"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "entry",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "3b6bddd0fb5acca60663e0a7c0d5f02a12bf194217005e33638c501de812a85c",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "kind",
+            "value": "function",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event)"
+            }
+          },
+          {
+            "field": "runtime",
+            "value": "node",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event)"
+            }
+          },
+          {
+            "field": "entry",
+            "value": "index.js",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event)"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "node-lambda",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "55c115df1574d0855f443c260f3586b7544af4fc267de1bd4a9c7705bcfe2e6e",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:34.753415+00:00",
+      "rule": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "node-lambda",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "kind",
+          "unsupported_evidence"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ],
+        [
+          "entry",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "3b6bddd0fb5acca60663e0a7c0d5f02a12bf194217005e33638c501de812a85c",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "kind",
+            "value": "function",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event)"
+            }
+          },
+          {
+            "field": "runtime",
+            "value": "node",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event)"
+            }
+          },
+          {
+            "field": "entry",
+            "value": "index.js",
+            "evidence": {
+              "path": "index.js",
+              "value": "exports.handler = async (event)"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "partial-web-no-entry",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "322fcead63ca8193223971a25c84023c896ef59edb2d006200ebef5eef9bbb5a",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:38.135074+00:00",
+      "rule": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "54f2c7a31c033b0c2102b5f89eefd245f77811328dbc3001a5c5793867a47213",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "python",
+            "evidence": {
+              "path": "requirements.txt",
+              "value": "flask==3.0.0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "partial-web-no-entry",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "322fcead63ca8193223971a25c84023c896ef59edb2d006200ebef5eef9bbb5a",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:41.837944+00:00",
+      "rule": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "54f2c7a31c033b0c2102b5f89eefd245f77811328dbc3001a5c5793867a47213",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "python",
+            "evidence": {
+              "path": "requirements.txt",
+              "value": "flask==3.0.0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "partial-web-no-entry",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "322fcead63ca8193223971a25c84023c896ef59edb2d006200ebef5eef9bbb5a",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:45.599708+00:00",
+      "rule": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "partial-web-no-entry",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "requirements.txt"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "54f2c7a31c033b0c2102b5f89eefd245f77811328dbc3001a5c5793867a47213",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "python",
+            "evidence": {
+              "path": "requirements.txt",
+              "value": "flask==3.0.0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "serverless-handler",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "0cedc9614eed616641fde1a05baff23bf8f61d53450d8456cd166634403f8efa",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:48.595734+00:00",
+      "rule": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "handler.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "753bcaad72659d89a52c8a1ee9a56a47c255202022e1045f16482bee05bffcc4",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "serverless-handler",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "0cedc9614eed616641fde1a05baff23bf8f61d53450d8456cd166634403f8efa",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:50.058428+00:00",
+      "rule": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "handler.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "753bcaad72659d89a52c8a1ee9a56a47c255202022e1045f16482bee05bffcc4",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "serverless-handler",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "0cedc9614eed616641fde1a05baff23bf8f61d53450d8456cd166634403f8efa",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:51.577645+00:00",
+      "rule": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-handler",
+        "kind": "function",
+        "runtime": "python",
+        "framework": "unknown",
+        "entry": "handler.py",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "handler.py",
+            "value": "def handler(event, context):",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "handler.py"
+      ],
+      "remaining_unknown_fields": [
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "753bcaad72659d89a52c8a1ee9a56a47c255202022e1045f16482bee05bffcc4",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "serverless-yml-node",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "581d79f7210cbacbeb91a28c854d9ed3c5638d69bfad9a81d2b546fd00de6092",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:53.124906+00:00",
+      "rule": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js",
+        "serverless.yml"
+      ],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "4edc961988a7a23af7783a24e879fb706db7b09ce473160678d92f223b60f8b5",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "node",
+            "evidence": {
+              "path": "serverless.yml",
+              "value": "runtime: nodejs20.x"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "serverless-yml-node",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "581d79f7210cbacbeb91a28c854d9ed3c5638d69bfad9a81d2b546fd00de6092",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:55.119705+00:00",
+      "rule": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js",
+        "serverless.yml"
+      ],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "4edc961988a7a23af7783a24e879fb706db7b09ce473160678d92f223b60f8b5",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "node",
+            "evidence": {
+              "path": "serverless.yml",
+              "value": "runtime: nodejs20.x"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "serverless-yml-node",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "581d79f7210cbacbeb91a28c854d9ed3c5638d69bfad9a81d2b546fd00de6092",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:15:57.067689+00:00",
+      "rule": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "combined": {
+        "project": "serverless-yml-node",
+        "kind": "function",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "serverless.yml",
+        "port": "unknown",
+        "needs": {
+          "db": "none",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": [
+          {
+            "field": "kind",
+            "path": "serverless.yml",
+            "value": "serverless.yml",
+            "source": "rule"
+          }
+        ]
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [
+        [
+          "*",
+          "unsupported_js_analysis"
+        ],
+        [
+          "runtime",
+          "unsupported_evidence"
+        ]
+      ],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "index.js",
+        "serverless.yml"
+      ],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "port",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "4edc961988a7a23af7783a24e879fb706db7b09ce473160678d92f223b60f8b5",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": [
+          {
+            "field": "runtime",
+            "value": "node",
+            "evidence": {
+              "path": "serverless.yml",
+              "value": "runtime: nodejs20.x"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sample_id": "static-many-pages",
+      "round_no": 1,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "about.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "contact.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "fdeff78bc11d2790a3f8e6399ec9f620d4e2a5d47d61569a5d94ca030467dee9",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "static-many-pages",
+      "round_no": 2,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "about.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "contact.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "fdeff78bc11d2790a3f8e6399ec9f620d4e2a5d47d61569a5d94ca030467dee9",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "static-many-pages",
+      "round_no": 3,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-many-pages",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "about.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "contact.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "fdeff78bc11d2790a3f8e6399ec9f620d4e2a5d47d61569a5d94ca030467dee9",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "static-plain-html",
+      "round_no": 1,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "78d610cd9f8096e9f95664d76320880feba4e68fd616a9a76c790866c15958a9",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "static-plain-html",
+      "round_no": 2,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "78d610cd9f8096e9f95664d76320880feba4e68fd616a9a76c790866c15958a9",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "static-plain-html",
+      "round_no": 3,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-plain-html",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "78d610cd9f8096e9f95664d76320880feba4e68fd616a9a76c790866c15958a9",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "static-with-favicon",
+      "round_no": 1,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "favicon.ico",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "8e7665d7c8ccd56a2a7c644e403e0e1c013ceb079ddd2709576f2e66ab7564c1",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "static-with-favicon",
+      "round_no": 2,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "favicon.ico",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "8e7665d7c8ccd56a2a7c644e403e0e1c013ceb079ddd2709576f2e66ab7564c1",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "static-with-favicon",
+      "round_no": 3,
+      "replay_status": "no_call:no_safe_files",
+      "logical_calls": 0,
+      "prompt_hash": null,
+      "model": null,
+      "model_version": null,
+      "called_at": null,
+      "rule": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "static-with-favicon",
+        "kind": "static_site",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "no_safe_files",
+      "merge_status": "no_safe_files",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [
+        {
+          "path": "favicon.ico",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "index.html",
+          "reason": "unsupported_file_type"
+        },
+        {
+          "path": "style.css",
+          "reason": "unsupported_file_type"
+        }
+      ],
+      "transmitted_files": [],
+      "remaining_unknown_fields": [
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "8e7665d7c8ccd56a2a7c644e403e0e1c013ceb079ddd2709576f2e66ab7564c1",
+      "record_status": null,
+      "record_error_type": null,
+      "raw_response": null
+    },
+    {
+      "sample_id": "unrecognized-misc",
+      "round_no": 1,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "3a332c5441dc5497de3869ba0135634db39efb67007e066afc5acd59f161634f",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:16:00.645499+00:00",
+      "rule": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "notes.txt",
+        "README.md"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "889c5b7518ac3bbe893c4950e2729b9f5cfa57e8004dc3b3d88d050e90a28f78",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "unrecognized-misc",
+      "round_no": 2,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "3a332c5441dc5497de3869ba0135634db39efb67007e066afc5acd59f161634f",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:16:01.676232+00:00",
+      "rule": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "notes.txt",
+        "README.md"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "889c5b7518ac3bbe893c4950e2729b9f5cfa57e8004dc3b3d88d050e90a28f78",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    },
+    {
+      "sample_id": "unrecognized-misc",
+      "round_no": 3,
+      "replay_status": "replayed",
+      "logical_calls": 1,
+      "prompt_hash": "3a332c5441dc5497de3869ba0135634db39efb67007e066afc5acd59f161634f",
+      "model": "gpt-6-sol",
+      "model_version": "gpt-6-sol",
+      "called_at": "2026-12-03T02:16:02.768067+00:00",
+      "rule": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "combined": {
+        "project": "unrecognized-misc",
+        "kind": "unknown",
+        "runtime": "unknown",
+        "framework": "unknown",
+        "entry": "unknown",
+        "port": "unknown",
+        "needs": {
+          "db": "unknown",
+          "db_engine": "unknown",
+          "storage": "unknown"
+        },
+        "evidence": []
+      },
+      "proposal_status": "received",
+      "merge_status": "no_accepted_suggestions",
+      "accepted": [],
+      "rejected": [],
+      "target_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "skipped_files": [],
+      "transmitted_files": [
+        "notes.txt",
+        "README.md"
+      ],
+      "remaining_unknown_fields": [
+        "kind",
+        "runtime",
+        "framework",
+        "entry",
+        "port",
+        "needs.db",
+        "needs.db_engine",
+        "needs.storage"
+      ],
+      "known_changed": [],
+      "unknown_filled": [],
+      "reason": null,
+      "input_sha256": "889c5b7518ac3bbe893c4950e2729b9f5cfa57e8004dc3b3d88d050e90a28f78",
+      "record_status": "received",
+      "record_error_type": null,
+      "raw_response": {
+        "suggestions": []
+      }
+    }
+  ],
+  "official_score": null
+}

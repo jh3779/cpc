@@ -1,0 +1,2 @@
+{"origin": "owner_api", "logical_slots_reserved": 1, "http_attempts_reserved": 1, "request_boundary_entries": 1, "provider_responses": 1, "usage_observations": 1, "tracks": {"A4": 1, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=feedfcbe064995a2b6a94f3192288248e62ff659518e5b1380b957f56976c8a9
