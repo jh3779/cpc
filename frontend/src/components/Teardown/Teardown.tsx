@@ -5,7 +5,7 @@ import type { AppCheckResponse, TeardownResponse } from '../../lib/serverGuardAp
 import { freshBackendGuard, useBackendMode } from '../../hooks/useBackendMode'
 import './Teardown.css'
 
-const CLEANUP_WITHIN_MINUTES = 60 // D-089: 만든 뒤 1시간 안에 정리
+const CLEANUP_WITHIN_MINUTES = 60 // D-091: 만든 뒤 1시간 안에 정리
 const STATUS_KO: Record<TeardownResponse['status'], string> = {
   not_started: '아직 되돌리지 않았어요',
   running: '되돌리는 중이에요(서버 종료를 기다려요, 몇 분 걸려요)',

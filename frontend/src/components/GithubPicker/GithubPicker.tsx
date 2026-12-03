@@ -9,7 +9,7 @@ import './GithubPicker.css'
 // 서버(web_github.valid_full_name)와 같은 모양만 보낸다 — 최종 검사는 서버가 한다.
 const FULL_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/
 
-// GitHub 저장소 고르기(D-090 초안). 로그인했으면 내 저장소(비공개 포함)를 바로 불러오고,
+// GitHub 저장소 고르기(D-092 초안). 로그인했으면 내 저장소(비공개 포함)를 바로 불러오고,
 // 로그인을 쓰지 않는 로컬 서버면 계정 이름으로 공개 저장소를 불러온다. 고른 저장소는 서버가 받아 분석한다.
 export default function GithubPicker({
   busy,

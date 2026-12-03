@@ -96,7 +96,7 @@ export async function analyzeUploadedFiles(files: { file: File; relativePath: st
   return parseAnalyzeResponse(res)
 }
 
-// GitHub에서 고른 저장소(기본 브랜치)를 서버가 받아 임시 폴더에서 분석한다(D-090 초안). 공개 저장소면 응답에 주소가 온다.
+// GitHub에서 고른 저장소(기본 브랜치)를 서버가 받아 임시 폴더에서 분석한다(D-092 초안). 공개 저장소면 응답에 주소가 온다.
 export async function analyzeGithubRepo(fullName: string, signal?: AbortSignal): Promise<AnalyzeResult> {
   let res: Response
   try {

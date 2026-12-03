@@ -1,4 +1,4 @@
-"""GitHub 저장소로 시작(D-090 초안) — 목록·받기·압축 풀기·토큰 취급. GitHub는 가짜로 대신한다(네트워크 없음)."""
+"""GitHub 저장소로 시작(D-092 초안) — 목록·받기·압축 풀기·토큰 취급. GitHub는 가짜로 대신한다(네트워크 없음)."""
 from __future__ import annotations
 
 import io

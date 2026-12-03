@@ -4,7 +4,7 @@
 없거나 형식이 틀리면 **서버를 시작하지 않는다**: 앱의 Client ID·Client secret, 허용할 GitHub 숫자 ID 목록, 공개 주소, 기록 DB 파일.
 
 - 로그인: state를 **DB(해시, 10분, 1회용)와 브라우저 쿠키 양쪽**에 두고 콜백에서 대조한다(남의 로그인을 끝내게 하는 위조 방지).
-- 토큰 교환·사용자 조회는 표준 라이브러리로 GitHub를 부른다. GitHub 토큰은 **DB·파일에 쓰지 않는다** — 저장소 목록(D-090 초안)을 위해
+- 토큰 교환·사용자 조회는 표준 라이브러리로 GitHub를 부른다. GitHub 토큰은 **DB·파일에 쓰지 않는다** — 저장소 목록(D-092 초안)을 위해
   서버 **메모리에만** 세션별로 두고, 로그아웃·세션 만료·허용 목록 제외·서버 재시작 때 사라진다.
 - 세션: 무작위 값을 `HttpOnly`·`SameSite=Lax` 쿠키로 주고 DB에는 SHA-256 해시만 둔다. 절대 만료 12시간.
 - 판단은 바뀌지 않는 **숫자 ID**로 한다(계정 이름은 표시용).
@@ -148,7 +148,7 @@ class WebAuth:
     def __init__(self, *, enabled: bool, db_path: Path | None = None, client_id: str = "", allowed: frozenset[int] = frozenset(),
                  public_url: str = "", github: GitHubClient | None = None):
         self.enabled, self.path, self.client_id, self.allowed, self.public_url, self.github = enabled, db_path, client_id, allowed, public_url, github
-        self._gh_tokens: dict[str, tuple[str, int, datetime]] = {}   # 세션 해시 → (GitHub 토큰, 숫자 ID, 세션 만료 시각) — 메모리에만(D-090 초안)
+        self._gh_tokens: dict[str, tuple[str, int, datetime]] = {}   # 세션 해시 → (GitHub 토큰, 숫자 ID, 세션 만료 시각) — 메모리에만(D-092 초안)
         self._gh_lock = threading.Lock()
         if not enabled:
             return
