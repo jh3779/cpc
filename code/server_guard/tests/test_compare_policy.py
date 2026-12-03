@@ -36,6 +36,7 @@ EXEMPT_FROM_NARROWING = {
     "BackupAndRestoreJobsAndRecoveryPoints": "복구 지점·복원 대상은 AWS Backup이 이름을 정해 접두어로 좁힐 수 없다(금고는 접두어로 좁혔다)",
     "ResourceExplorerIndexAndViewOfThisComparison": "인덱스·보기는 AWS가 ID를 만들어 접두어로 좁힐 수 없다(이 계정·리전으로만 좁혔다)",
     "ReadPublicAmiParameter": "공개 AMI 파라미터 읽기(경로로 좁혔다)",
+    "CloudWatchMayCreateItsOwnServiceLinkedRoleForAlarmActions": "알람의 EC2 중지 동작이 쓰는 AWS 서비스 연결 역할 하나(경로·서비스 이름으로 좁혔다)",
     "BackupVaultCreationNeedsStorageMountPermission": "금고를 만들 때 AWS가 요구하는 행동으로 자원 종류가 없다(자원 `*`만 가능) — 리전 조건으로만 좁혔다. 실제 AWS 첫 실행에서 `CreateBackupVault`가 이 권한 없이 거부됐다",
     "BackupVaultEncryptionKeyUseOnlyThroughBackup": "금고 암호화 키는 AWS가 정한다(기본 `aws/backup`, ID를 미리 모른다) — 이 계정·리전의 키로, 그리고 AWS Backup을 거치는 요청으로만 좁혔다",
 }
@@ -288,6 +289,22 @@ def test_creating_a_volume_from_a_snapshot_is_allowed_on_the_snapshot_resource_b
             assert not any("::snapshot/" in r for r in _resources(s)), s["Sid"]
     backup = next(s for s in _allows() if s["Sid"] == "BackupAndRestoreJobsAndRecoveryPoints")
     assert "arn:aws:ec2:ap-southeast-2::snapshot/*" in _resources(backup)       # EBS 복구 지점의 ARN은 스냅샷 ARN이다
+
+
+def test_running_the_server_is_allowed_on_the_instance_and_on_its_root_volume_separately():
+    """`ec2:InstanceType` 키는 **인스턴스 자원에만** 있다. 한 문장에 인스턴스와 볼륨을 같이 넣고 서버 크기 조건을 걸면 볼륨 쪽이 일치하지 않아 `RunInstances`가 거부된다
+    (스냅샷 원본 `CreateVolume`과 같은 부류 — 실행 전에 코드로 점검해 고쳤고, 실제 AWS 확인은 ⬜)."""
+    sized = [s for s in _allows() if "ec2:RunInstances" in _actions(s) and "ec2:InstanceType" in json.dumps(s.get("Condition", {}))]
+    assert sized and all(":instance/" in r for s in sized for r in _resources(s))
+    vol = next(s for s in _allows() if s["Sid"] == "RunOneSmallTaggedServerItsRootVolume")
+    assert _resources(vol) == ["arn:aws:ec2:ap-southeast-2:<ACCT>:volume/*"]
+    assert vol["Condition"]["StringEquals"]["aws:RequestTag/purpose"] == "tool-compare" and "ec2:InstanceType" not in json.dumps(vol)
+
+
+def test_the_alarm_may_only_create_the_cloudwatch_service_linked_role():
+    slr = next(s for s in _allows() if s["Sid"] == "CloudWatchMayCreateItsOwnServiceLinkedRoleForAlarmActions")
+    assert _actions(slr) == ["iam:CreateServiceLinkedRole"] and slr["Condition"]["StringEquals"]["iam:AWSServiceName"] == "events.amazonaws.com"
+    assert _resources(slr) == ["arn:aws:iam::<ACCT>:role/aws-service-role/events.amazonaws.com/AWSServiceRoleForCloudWatchEvents"]
 
 
 # ---- 실제 AWS 셋째 실행이 드러낸 결함(실행 a1dadd77: 스택 삭제가 DELETE_FAILED로 멈춘 정황) ----

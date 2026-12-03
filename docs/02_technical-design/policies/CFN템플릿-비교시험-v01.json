@@ -72,6 +72,7 @@
                     "ec2:DescribeVolumes",
                     "ec2:DescribeSnapshots",
                     "ec2:DescribeInstances",
+                    "ec2:DescribeInstanceStatus",
                     "logs:DescribeLogGroups",
                     "cloudwatch:DescribeAlarms",
                     "resource-explorer-2:ListIndexes",
@@ -200,15 +201,26 @@
                   "Resource": [
                     {
                       "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:instance/*"
-                    },
-                    {
-                      "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
                     }
                   ],
                   "Condition": {
                     "StringEquals": {
                       "aws:RequestTag/purpose": "tool-compare",
                       "ec2:InstanceType": "t3.micro",
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    }
+                  }
+                },
+                {
+                  "Sid": "RunOneSmallTaggedServerItsRootVolume",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/purpose": "tool-compare",
                       "aws:RequestedRegion": "ap-southeast-2"
                     }
                   }
@@ -423,6 +435,19 @@
                   "Condition": {
                     "StringEquals": {
                       "iam:AWSServiceName": "resource-explorer-2.amazonaws.com"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CloudWatchMayCreateItsOwnServiceLinkedRoleForAlarmActions",
+                  "Effect": "Allow",
+                  "Action": "iam:CreateServiceLinkedRole",
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/aws-service-role/events.amazonaws.com/AWSServiceRoleForCloudWatchEvents"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:AWSServiceName": "events.amazonaws.com"
                     }
                   }
                 },

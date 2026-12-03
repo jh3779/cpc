@@ -107,7 +107,9 @@ PLANS: dict[str, StepPlan] = {
         ("알람", "서버(종료)"),
         "소액(t3.micro 수십 분)", 3000,
         ("알람 쪽은 「알람 생성 → ALARM 상태 → 서버 중지」, 우리 쪽은 「중지 호출 → 중지됨」을 잰다(우리 방치 판정은 활동 기록이 쌓여야 하므로 이 단계에서 재지 않는다)",
-         "폴링 간격(15초)이 해상도이다")),
+         "폴링 간격(15초)이 해상도이다",
+         "EC2 중지 동작이 있는 알람은 CloudWatch의 서비스 연결 역할이 필요하다(처음 만들 때 `iam:CreateServiceLinkedRole`) — 실제 AWS 확인 ⬜"),
+        frozenset({"iam:CreateServiceLinkedRole", "ec2:DescribeInstanceStatus"})),
 }
 
 
