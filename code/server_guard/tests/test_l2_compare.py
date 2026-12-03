@@ -659,10 +659,10 @@ def test_the_cfn_template_declares_the_three_deletion_behaviours_and_a_retained_
 
 
 @pytest.mark.parametrize("exc", [lc.SessionConfigError("설정이 틀렸다"), lc.RealCallNotApproved("승인이 없다")])
-def test_a_failed_session_is_reported_as_one_clear_line_not_a_traceback(capsys, exc):
+def test_a_failed_session_is_reported_as_one_clear_line_not_a_traceback(capsys, exc, tmp_path):
     def factory(**_kw):
         raise exc
-    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer"], session_factory=factory) == 2
+    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer"], env=_personal_env(tmp_path), session_factory=factory) == 2
     out = capsys.readouterr().out
     assert str(exc) in out and "Traceback" not in out and "AWS 호출 없음" in out
 
@@ -717,7 +717,7 @@ def test_main_checks_the_session_expiry_with_a_margin_before_every_step(monkeypa
     sess.session = Boto()
     monkeypatch.setitem(lc.RUNNERS, "explorer", lambda c: lc.StepResult("explorer", ok=True))
     monkeypatch.setattr("server_guard.boto3_cloud.Boto3Cloud", lambda **kw: None)
-    rc = lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: sess, confirm=lambda n, p: None,
+    rc = lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], env=_personal_env(tmp_path), session_factory=lambda **kw: sess, confirm=lambda n, p: None,
                  clock=FakeClock().clock())
     assert rc == 0 and seen and seen[0] >= lc.MIN_SESSION_MARGIN
 
@@ -730,7 +730,7 @@ def test_main_reports_an_interrupt_in_one_line_with_how_to_find_leftovers(monkey
             return SimpleNamespace(get_caller_identity=lambda: {"Account": "123456789012"})
     monkeypatch.setitem(lc.RUNNERS, "explorer", lambda c: (_ for _ in ()).throw(KeyboardInterrupt()))
     monkeypatch.setattr("server_guard.boto3_cloud.Boto3Cloud", lambda **kw: None)
-    rc = lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: SimpleNamespace(session=Boto()),
+    rc = lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], env=_personal_env(tmp_path), session_factory=lambda **kw: SimpleNamespace(session=Boto()),
                  confirm=lambda n, p: None, clock=FakeClock().clock())
     out = capsys.readouterr().out
     assert rc == 130 and "sgcmp-" in out and "compare-run-id" in out and "Traceback" not in out
@@ -945,17 +945,17 @@ def test_main_refuses_a_new_run_while_an_earlier_job_is_unaccounted_for(tmp_path
 
     def boom(**_kw):
         raise AssertionError("세션을 만들었다")
-    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom) == 3
+    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], env=_personal_env(tmp_path), session_factory=boom) == 3
     out = capsys.readouterr().out
     assert "job-123" in out and "deadbeef" in out and "--ack-open-intents" in out
     with pytest.raises(AssertionError, match="세션"):                              # 사람이 확인했다고 하면 닫고 진행한다
-        lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], session_factory=boom)
+        lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], env=_personal_env(tmp_path), session_factory=boom)
     assert lc.IntentLog.read_open(tmp_path / "compare_intents.jsonl") == []
 
 
 def test_an_unreadable_intent_file_stops_the_run(tmp_path, capsys):
     (tmp_path / "compare_intents.jsonl").write_text("{broken\n", encoding="utf-8")
-    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: None) == 3
+    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], env=_personal_env(tmp_path), session_factory=lambda **kw: None) == 3
     assert "읽지 못" in capsys.readouterr().out
 
 
@@ -1055,10 +1055,10 @@ def test_a_second_run_in_the_same_folder_is_refused_while_one_is_running(tmp_pat
 
         def boom(**_kw):
             raise AssertionError("세션을 만들었다")
-        assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], session_factory=boom) == 3
+        assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], env=_personal_env(tmp_path), session_factory=boom) == 3
     assert "다른 실행" in capsys.readouterr().out
     with pytest.raises(AssertionError, match="세션"):                              # 끝난 뒤에는 다시 실행할 수 있다
-        lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom)
+        lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], env=_personal_env(tmp_path), session_factory=boom)
 
 
 # ------------------------------------------------------------------ #203 3차 리뷰(선택): 400번대라도 처리 여부를 모르는 오류 코드는 거절로 치지 않는다
@@ -1084,11 +1084,20 @@ def test_a_400_that_does_not_say_whether_the_request_was_processed_keeps_the_rec
 TEAM, OTHER = "1" * 12, "2" * 12
 
 
-def _team_env(tmp_path, configured, approved=TEAM):
+def _team_env(tmp_path, configured, approved=TEAM, approval="default"):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     f = tmp_path / "approved_team_account_id"
     if approved is not None:
         f.write_text(approved + "\n", encoding="utf-8")
-    return {"SERVER_GUARD_ACCOUNT_ID": configured, "SERVER_GUARD_APPROVED_TEAM_ACCOUNT_FILE": str(f)}
+    a = tmp_path / "team_compare_approval.json"
+    if approval is not None:
+        body = {"decision": "D-086", "account": TEAM, "approved_by": "owner", "max_starts": 5} if approval == "default" else approval
+        a.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
+    return {"SERVER_GUARD_ACCOUNT_ID": configured, "SERVER_GUARD_APPROVED_TEAM_ACCOUNT_FILE": str(f), "SERVER_GUARD_TEAM_COMPARE_APPROVAL_FILE": str(a)}
+
+
+def _personal_env(tmp_path):
+    return _team_env(tmp_path / "cfg", OTHER)
 
 
 def _no_session(**_kw):
@@ -1135,3 +1144,70 @@ def test_in_a_shared_account_the_explorer_step_never_creates_an_index():
     ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex}, shared_account=True)
     r = lc.step_explorer(ctx)
     assert r.skipped and "인덱스" in r.skipped and ec2.vols == {} and logs.groups == set() and ctx.run_cleanup() == []
+
+
+# ------------------------------------------------------------------ #210 자동 리뷰: 계정 종류·승인·횟수 상한은 실패하면 닫힌다
+@pytest.mark.parametrize("approved,configured", [(None, TEAM), ("abc", TEAM), (TEAM, "")])
+def test_a_personal_run_is_refused_unless_the_team_account_file_proves_it_is_another_account(approved, configured, tmp_path, capsys):
+    rc = lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path / "o")], session_factory=_no_session,
+                 env=_team_env(tmp_path, configured, approved))
+    assert rc == 2 and "AWS 호출 없음" in capsys.readouterr().out
+
+
+def _team_run(tmp_path, monkeypatch, *, out="o", approval="default", factory=None, runner=None):
+    class Boto:
+        events = SimpleNamespace(register=lambda *a, **k: None)
+
+        def client(self, name):
+            return SimpleNamespace(get_caller_identity=lambda: {"Account": TEAM})
+    monkeypatch.setitem(lc.RUNNERS, "explorer", runner or (lambda c: lc.StepResult("explorer", ok=True)))
+    monkeypatch.setattr("server_guard.boto3_cloud.Boto3Cloud", lambda **kw: None)
+    return lc.main(["--approve", "--account", "team", "--steps", "explorer", "--out-dir", str(tmp_path / out)],
+                   session_factory=factory or (lambda **kw: SimpleNamespace(session=Boto())), confirm=lambda n, p: None, clock=FakeClock().clock(),
+                   env=_team_env(tmp_path, TEAM, approval=approval))
+
+
+@pytest.mark.parametrize("approval", [None, "{broken", {"decision": "D-081", "account": TEAM, "approved_by": "owner", "max_starts": 5},
+                                      {"decision": "D-086", "account": OTHER, "approved_by": "owner", "max_starts": 5},
+                                      {"decision": "D-086", "account": TEAM, "approved_by": " ", "max_starts": 5},
+                                      {"decision": "D-086", "account": TEAM, "approved_by": "owner", "max_starts": 6},
+                                      {"decision": "D-086", "account": TEAM, "approved_by": "owner", "max_starts": True}])
+def test_a_team_run_needs_the_recorded_approval(approval, tmp_path, monkeypatch, capsys):
+    assert _team_run(tmp_path, monkeypatch, approval=approval, factory=_no_session) == 2
+    out = capsys.readouterr().out
+    assert "승인" in out and TEAM not in out
+
+
+def test_the_team_start_limit_survives_restarts_and_other_result_folders(tmp_path, monkeypatch, capsys):
+    two = {"decision": "D-086", "account": TEAM, "approved_by": "owner", "max_starts": 2}
+    assert _team_run(tmp_path, monkeypatch, out="a", approval=two) == 0 and _team_run(tmp_path, monkeypatch, out="b", approval=two) == 0
+    assert _team_run(tmp_path, monkeypatch, out="c", approval=two, factory=_no_session) == 2
+    assert "상한" in capsys.readouterr().out
+    ledger = [json.loads(x) for x in (tmp_path / "team_compare_ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [x["event"] for x in ledger] == ["start", "finish", "start", "finish"] and TEAM not in json.dumps(ledger)
+
+
+def test_a_session_that_never_opened_does_not_use_up_a_start_but_an_interrupt_does(tmp_path, monkeypatch):
+    one = {"decision": "D-086", "account": TEAM, "approved_by": "owner", "max_starts": 1}
+
+    def bad_mfa(**_kw):
+        raise lc.SessionConfigError("MFA 코드가 올바르지 않다")
+    assert _team_run(tmp_path, monkeypatch, approval=one, factory=bad_mfa) == 2
+
+    def interrupted(c):
+        raise KeyboardInterrupt
+    assert _team_run(tmp_path, monkeypatch, approval=one, runner=interrupted) == 130
+    assert _team_run(tmp_path, monkeypatch, out="again", approval=one, factory=_no_session) == 2
+    last = json.loads((tmp_path / "team_compare_ledger.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert last["event"] == "finish" and last["outcome"] == "interrupted"
+
+
+def test_two_team_runs_cannot_overlap_and_a_broken_ledger_stops_them(tmp_path, monkeypatch, capsys):
+    import fcntl
+    ledger = tmp_path / "team_compare_ledger.jsonl"
+    with ledger.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert _team_run(tmp_path, monkeypatch, factory=_no_session) == 2
+    ledger.write_text("{broken\n", encoding="utf-8")
+    assert _team_run(tmp_path, monkeypatch, factory=_no_session) == 2
+    assert "원장" in capsys.readouterr().out

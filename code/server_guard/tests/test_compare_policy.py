@@ -356,3 +356,19 @@ def test_cfn_lint_finds_no_errors_or_warnings_in_the_team_template(gen):
     _need_lint()
     found = [(m.rule.id, m.linenumber, m.message[:90]) for m in _problems(gen.OUT_FILE_TEAM.read_text(encoding="utf-8"))]
     assert found == [], found
+
+
+def test_the_team_role_can_search_only_this_comparisons_views(gen):
+    searching = [s for s in _team_statements(gen) if s["Effect"] == "Allow" and "resource-explorer-2:Search" in _actions(s)]
+    assert searching and all(":view/sgcmp-" in json.dumps(r) and ":index/" not in json.dumps(r) for s in searching for r in _resources(s))   # 템플릿의 ARN은 Fn::Sub 객체다
+    assert not any("resource-explorer-2:Search" in _actions(s) and _resources(s) == ["*"] for s in _team_statements(gen) if s["Effect"] == "Allow")
+
+
+def test_the_team_template_says_it_needs_the_d086_approval(gen):
+    meta = json.dumps(gen.build("team")["Metadata"], ensure_ascii=False)
+    assert "D-086" in meta and "D-081)으로 승인한 뒤에만" not in meta
+
+
+def test_the_readme_tells_team_accounts_to_use_the_team_template():
+    row = next(l for l in (REPO / "code" / "server_guard" / "README.md").read_text(encoding="utf-8").splitlines() if l.startswith("| `l2_compare.py`"))
+    assert "CFN템플릿-비교시험-팀-v01.json" in row and "팀 계정에 개인용 템플릿을 쓰지 않는다" in row

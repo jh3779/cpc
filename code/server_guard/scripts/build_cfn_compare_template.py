@@ -61,9 +61,11 @@ def narrow_for_shared_account(policy: dict[str, Any]) -> dict[str, Any]:
         sid = st["Sid"]
         if sid == "ResourceExplorerMayCreateItsOwnServiceLinkedRole":
             continue
+        if sid == "ReadOnlyInRegion":                              # 검색은 보기 ARN 단위다 — 남의 보기를 검색하지 못하게 아래 `sgcmp-` 보기 문장으로 옮긴다
+            st["Action"] = [a for a in st["Action"] if a != "resource-explorer-2:Search"]
         if sid == "ResourceExplorerIndexAndViewOfThisComparison":
             st["Sid"] = "ResourceExplorerViewsOfThisComparisonOnly"
-            st["Action"] = [a for a in st["Action"] if a not in EXPLORER_INDEX_ACTIONS]
+            st["Action"] = [a for a in st["Action"] if a not in EXPLORER_INDEX_ACTIONS] + ["resource-explorer-2:Search"]
             st["Resource"] = ["arn:aws:resource-explorer-2:ap-southeast-2:<ACCT>:view/sgcmp-*/*"]
         if sid == "BackupAndRestoreJobsAndRecoveryPoints":
             st["Action"] = [a for a in st["Action"] if a != "backup:DeleteRecoveryPoint"]
@@ -143,6 +145,8 @@ def build(variant: str = "personal") -> dict[str, Any]:
 
 
     if variant == "team":
+        template["Metadata"][CONTEXT]["must"] = [m for m in template["Metadata"][CONTEXT]["must"] if "D-081" not in m] + [
+            "팀(공유) 계정 전용 - D-086의 관리자 승인과 실행 상한이 승인 파일에 기록된 뒤에만 만든다. 시험이 끝나면 스택을 지운다"]
         template["Description"] = "server-guard tool comparison permissions for a shared account - narrowed (no Resource Explorer index changes, tagged recovery point deletes only)."
     return template
 

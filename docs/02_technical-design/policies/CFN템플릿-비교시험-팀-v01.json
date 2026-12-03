@@ -9,7 +9,7 @@
         "고정 이름(sg-compare-test·sg-compare-backup·sg-compare-v01)은 코드·정책이 참조 — 바꾸지 말 것(계정당 스택 1개)",
         "테스터 사용자 sg-tester는 승인된 계약으로 고정 — 스택 생성 전에 이미 있어야 함, MFA 장치 등록은 사람이 한다",
         "IAM 자원의 Description은 라틴 문자만(한글이면 스택 생성이 실패한다) — cfn-lint 시험이 잡는다",
-        "이 스택은 소유자가 비교 시험 범위를 결정 기록(D-081)으로 승인한 뒤에만 만든다. 시험이 끝나면 스택을 지운다(권한을 남기지 않는다)"
+        "팀(공유) 계정 전용 - D-086의 관리자 승인과 실행 상한이 승인 파일에 기록된 뒤에만 만든다. 시험이 끝나면 스택을 지운다"
       ],
       "ref": [
         "docs/06_qa-release/도구-비교-시험-계획-20261203.md",
@@ -77,7 +77,6 @@
                     "cloudwatch:DescribeAlarms",
                     "resource-explorer-2:ListIndexes",
                     "resource-explorer-2:GetIndex",
-                    "resource-explorer-2:Search",
                     "backup:DescribeBackupJob",
                     "backup:DescribeRestoreJob",
                     "backup:ListRecoveryPointsByBackupVault",
@@ -428,7 +427,8 @@
                   "Effect": "Allow",
                   "Action": [
                     "resource-explorer-2:CreateView",
-                    "resource-explorer-2:DeleteView"
+                    "resource-explorer-2:DeleteView",
+                    "resource-explorer-2:Search"
                   ],
                   "Resource": [
                     {

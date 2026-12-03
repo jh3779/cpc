@@ -33,7 +33,7 @@ from typing import Any, Callable, Iterable
 from botocore.exceptions import ClientError, ParamValidationError
 
 from .aws_session import (ENV_ACCOUNT, ENV_ALLOW_COMPARE, RealCallNotApproved, SessionConfigError, SessionExpired, compare_session_from_env, region_az,
-                          require_approved_team_account, require_change_confirmation, resolve_region, result_suffix)
+                          read_approved_team_account, require_approved_team_account, require_change_confirmation, resolve_region, result_suffix)
 
 ENV_BACKUP_ROLE_ARN = "SERVER_GUARD_COMPARE_BACKUP_ROLE_ARN"     # AWS Backup이 맡을 서비스 역할(설정 스택이 만든다, `iam:PassRole`은 이 역할 하나에만 허용)
 PURPOSE_TAG = ("purpose", "tool-compare")
@@ -1053,6 +1053,74 @@ def main(argv: list[str] | None = None, *, session_factory: Callable[..., Any] |
         lock.close()
 
 
+ENV_TEAM_APPROVAL = "SERVER_GUARD_TEAM_COMPARE_APPROVAL_FILE"       # 팀 계정 비교 시험 승인 파일(저장소 밖) — 기본 ~/.config/server-guard/team_compare_approval.json
+TEAM_DECISION = "D-086"
+TEAM_MAX_STARTS = 5                                                 # D-086: 총 3회 + 실패 재시도 최대 2회. 코드는 「시작 횟수」로 막는다(재시도 구분은 사람이)
+TEAM_LEDGER = "team_compare_ledger.jsonl"                           # 승인 파일과 같은 폴더 — 결과 폴더를 바꿔도 같은 원장
+
+
+def _team_approval(env: Any, account: str) -> tuple[int, Path]:
+    """승인 파일의 (허용 시작 횟수, 원장 경로). 없거나 읽지 못하거나 내용이 맞지 않으면 예외. 계정 번호는 메시지에 싣지 않는다."""
+    path = Path(env.get(ENV_TEAM_APPROVAL) or os.environ.get(ENV_TEAM_APPROVAL) or Path.home() / ".config/server-guard/team_compare_approval.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        decision, approved_account, by, starts = data["decision"], data["account"], data["approved_by"], data["max_starts"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SessionConfigError(f"팀 계정 승인 파일을 읽지 못했다({type(exc).__name__}) — {ENV_TEAM_APPROVAL} 또는 ~/.config/server-guard/team_compare_approval.json (계획 문서 10절)") from None
+    if decision != TEAM_DECISION or approved_account != account or not (isinstance(by, str) and by.strip()):
+        raise SessionConfigError(f"팀 계정 승인 파일의 내용이 맞지 않다 — decision은 {TEAM_DECISION}, account는 설정 계정, approved_by(승인한 사람)가 있어야 한다")
+    if type(starts) is not int or not 1 <= starts <= TEAM_MAX_STARTS:
+        raise SessionConfigError(f"팀 계정 승인 파일의 max_starts는 1~{TEAM_MAX_STARTS}의 정수여야 한다({TEAM_DECISION}의 승인 상한)")
+    return starts, path.parent / TEAM_LEDGER
+
+
+class TeamRunLedger:
+    """팀 계정 실행의 내구성 있는 원장. **세션을 만들기 전에** 시작 한 칸을 쓰고, 실행하는 동안 파일 잠금을 쥔다(다른 결과 폴더·다른 프로세스도 겹치지 않는다).
+    세션을 만들지 못한 시작(AWS 자원 없음)만 되돌린다. 계정 번호는 쓰지 않는다."""
+
+    def __init__(self, handle: Any, run_id: str, number: int, limit: int):
+        self.handle, self.run_id, self.number, self.limit = handle, run_id, number, limit
+
+    @classmethod
+    def reserve(cls, env: Any, account: str, run_id: str) -> "TeamRunLedger":
+        import fcntl
+        limit, path = _team_approval(env, account)
+        try:
+            handle = path.open("a+", encoding="utf-8")
+        except OSError as exc:
+            raise SessionConfigError(f"팀 계정 실행 원장을 열지 못했다({type(exc).__name__})") from None
+        try:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise SessionConfigError("다른 팀 계정 실행이 진행 중이다") from None
+            try:
+                handle.seek(0)
+                events = [json.loads(line)["event"] for line in handle.read().splitlines() if line.strip()]
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise SessionConfigError(f"팀 계정 실행 원장을 읽지 못해 몇 번 실행했는지 알 수 없다({type(exc).__name__}) — {path}을 확인한다") from None
+            used = events.count("start") - events.count("released")
+            if used >= limit:
+                raise SessionConfigError(f"팀 계정 실행 상한({limit}회 시작)에 닿았다 — 더 실행하려면 새 승인이 필요하다")
+            ledger = cls(handle, run_id, used + 1, limit)
+            ledger._write("start")
+        except BaseException:
+            handle.close()
+            raise
+        return ledger
+
+    def _write(self, event: str, **info: Any) -> None:
+        self.handle.write(json.dumps({"event": event, "run": self.run_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **info}, ensure_ascii=False) + "\n")
+        self.handle.flush()
+        os.fsync(self.handle.fileno())
+
+    def close(self, event: str, **info: Any) -> None:
+        try:
+            self._write(event, **info)
+        finally:
+            self.handle.close()
+
+
 def _check_account_kind(kind: str, env: Any) -> None:
     """선언한 계정 종류가 설정 계정(`SERVER_GUARD_ACCOUNT_ID`)과 맞아야 한다 — 결과가 다른 계정의 것으로 적히지 않게.
     team = 승인 팀 계정 번호 파일과 정확히 같아야 한다. personal = 그 파일의 계정이면 안 된다. 세션은 맡은 역할의 계정이 설정 계정과 같은지 따로 확인한다."""
@@ -1060,11 +1128,11 @@ def _check_account_kind(kind: str, env: Any) -> None:
     if kind == "team":
         require_approved_team_account(configured, env)
         return
-    try:
-        require_approved_team_account(configured, env)
-    except SessionConfigError:
-        return
-    raise SessionConfigError("--account personal인데 설정 계정이 승인된 팀 계정이다 — 설정을 확인하거나 --account team을 쓴다")
+    team = read_approved_team_account(env)                          # 파일이 없거나 깨졌으면 개인 계정이라고 단정하지 않고 멈춘다
+    if not re.fullmatch(r"[0-9]{12}", configured):
+        raise SessionConfigError("설정 계정(SERVER_GUARD_ACCOUNT_ID)이 없거나 형식이 틀려 개인 계정인지 확인할 수 없다")
+    if configured == team:
+        raise SessionConfigError("--account personal인데 설정 계정이 승인된 팀 계정이다 — 설정을 확인하거나 --account team을 쓴다")
 
 
 def _lock_run(out_dir: Path) -> Any:
@@ -1098,18 +1166,36 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
             return 3
         for item in pending:
             IntentLog(journal).close(item["id"], "소유자 확인(--ack-open-intents)")
+    run_id = secrets.token_hex(4)
+    ledger: TeamRunLedger | None = None
+    if args.account == "team":                                    # 승인 파일 확인·실행 한 칸 예약을 **세션(MFA) 전에**
+        try:
+            ledger = TeamRunLedger.reserve(env, str(env.get(ENV_ACCOUNT, "")).strip(), run_id)
+        except SessionConfigError as exc:
+            print(f"시작하지 않는다(AWS 호출 없음): {exc}")
+            return 2
+    state: dict[str, Any] = {"event": "finish", "outcome": "error", "calls": {}}
+    try:
+        return _run_session(args, steps, env, journal, run_id, ledger, state, session_factory=session_factory, confirm=confirm, clock=clock)
+    finally:
+        if ledger is not None:
+            ledger.close(state.pop("event"), **state)
+
+
+def _run_session(args: argparse.Namespace, steps: list[str], env: Any, journal: Path, run_id: str, ledger: "TeamRunLedger | None", state: dict[str, Any], *,
+                 session_factory: Callable[..., Any] | None, confirm: Callable[[str, StepPlan], None] | None, clock: Clock | None) -> int:
     region = resolve_region(None, env)
     run_env = {**env, ENV_ALLOW_COMPARE: "1"}
     try:
         session = (session_factory or compare_session_from_env)(region=region, env=run_env)
     except (SessionConfigError, RealCallNotApproved) as exc:      # 설정·승인 문제는 한 줄로 알린다(AWS 호출 전에 멈춘 것이다)
         print(f"세션을 만들지 않았다(AWS 호출 없음): {exc}")
+        state.update(event="released", outcome="세션을 만들지 못함")       # 자원을 만들 수 없었으므로 시작 칸을 되돌린다
         return 2
     guard = ActionGuard()
     boto_session = getattr(session, "session", session)
     guard.attach(boto_session)
     clock = clock or Clock()
-    run_id = secrets.token_hex(4)
     started = datetime.now(timezone.utc)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1125,13 +1211,17 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
         results = run_steps(ctx, steps, guard=guard, confirm=confirm, max_seconds=args.max_minutes * 60,
                             before_step=(lambda: require_valid(margin=MIN_SESSION_MARGIN)) if require_valid else None)
     except KeyboardInterrupt:                                     # 정리는 run_steps가 이미 시도했다(위 로그의 「남은 자원」을 확인한다)
+        state.update(outcome="interrupted", calls=dict(guard.calls))
         print(f"\n중단했다. 남은 자원이 있으면 이름 접두어 {NAME_PREFIX}-{run_id}·태그 {RUN_TAG_KEY}={run_id}로 콘솔에서 찾아 지운다.")
         return 130
     md = report_markdown(results, region=region, started=started, run_id=run_id, account=args.account)
+    if ledger is not None:
+        md += f"\n팀 계정 실행 원장: 시작 {ledger.number}/{ledger.limit}번째.\n"
     path = out_dir / f"tool_compare{result_suffix(region)}_{started:%Y%m%dT%H%M%SZ}.md"
     path.write_text(md, encoding="utf-8")
     print(md)
     left = [x for r in results for x in r.leftovers]
+    state.update(outcome="leftovers" if left else ("ok" if all(r.ok or r.skipped for r in results) else "failed"), calls=dict(guard.calls))
     if left:
         print("⚠️ 남은 자원이 있다 — 아래를 콘솔에서 직접 지운다(이름 접두어·태그로 찾는다): " + f"{NAME_PREFIX}-{run_id}, 태그 {RUN_TAG_KEY}={run_id}")
         return 3
