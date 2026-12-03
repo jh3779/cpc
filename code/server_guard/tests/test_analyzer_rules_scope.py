@@ -1,4 +1,4 @@
-"""D-088(결정-기록.md): ①-A 규칙 분석기 범위 확장 시험 — ① Vite류 정적 프론트(`package.json`+`index.html`) ② Java/Spring Boot(`build.gradle`/`pom.xml`+`@SpringBootApplication`).
+"""D-090(결정-기록.md): ①-A 규칙 분석기 범위 확장 시험 — ① Vite류 정적 프론트(`package.json`+`index.html`) ② Java/Spring Boot(`build.gradle`/`pom.xml`+`@SpringBootApplication`).
 
 원칙은 그대로다: 결정적 규칙만, 모르면 unknown, 추측 금지."""
 from __future__ import annotations
@@ -93,7 +93,7 @@ def test_a_commented_out_spring_boot_annotation_is_not_a_main_class(tmp_path):
 
 # ---- 모노레포(Java 백엔드 + Vite 프론트) ----
 def test_a_java_backend_alongside_a_vite_frontend_in_the_same_tree_is_recognised_as_the_web_app(tmp_path):
-    """같은 폴더 안에 Java 백엔드와 Vite 프론트가 함께 있으면, 실제로 서버를 올리는 백엔드 쪽을 web_app으로 판정한다(우선순위: python>node 서버>java). 프론트는 별도 자원으로 다루지 않는다(범위 밖, D-088)."""
+    """같은 폴더 안에 Java 백엔드와 Vite 프론트가 함께 있으면, 실제로 서버를 올리는 백엔드 쪽을 web_app으로 판정한다(우선순위: python>node 서버>java). 프론트는 별도 자원으로 다루지 않는다(범위 밖, D-090)."""
     p = analyze_rules(put(tmp_path, {
         "backend/build.gradle": SPRING_WEB_BUILD_GRADLE,
         "backend/src/main/java/com/example/demo/DemoApplication.java": SPRING_MAIN,

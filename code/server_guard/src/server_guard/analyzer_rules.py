@@ -10,6 +10,7 @@ import json
 import os
 import re
 import stat
+import tomllib
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +32,7 @@ _FUNCTION_FILES = ("lambda_function.py", "handler.py", "serverless.yml", "server
 _STATIC_EXT = (".html", ".css")
 _STATIC_FRONTEND_ENTRY = "index.html"
 
-# D-088(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
+# D-090(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
 _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi", "express": "express"}
 _JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
@@ -80,8 +81,11 @@ class ProjectProfile:
     evidence: list[Evidence] = field(default_factory=list)
 
 
-def analyze_rules(project_dir: str | Path) -> ProjectProfile:
+def analyze_rules(project_dir: str | Path, *, read_pep621: bool = False) -> ProjectProfile:
     """project_dir을 분석해 ProjectProfile을 돌려준다.
+
+    `read_pep621`: pyproject.toml의 `[project].dependencies`도 프레임워크·DB의 근거로 읽는다(웹 API가 켠다). 기본은 끔 —
+    ①-A 평가의 기준선과, 규칙이 비운 값을 ①-B가 채우는 구도를 바꾸지 않는다.
 
     프로젝트 파일 속 문장(README·주석 등)은 데이터로만 읽는다(명령으로 실행하지 않음, S0 2절 규칙 ④).
     """
@@ -92,11 +96,11 @@ def analyze_rules(project_dir: str | Path) -> ProjectProfile:
 
     _detect_kind_and_runtime(root, by_name, profile)
     if profile.kind in ("web_app", "function"):
-        _detect_framework(root, by_name, profile)
+        _detect_framework(root, by_name, profile, read_pep621)
         _detect_port(root, by_name, profile)
         if profile.kind == "function":
             profile.needs.db = "none"
-        _detect_db(root, by_name, profile)
+        _detect_db(root, by_name, profile, read_pep621)
     return profile
 
 
@@ -273,7 +277,7 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.evidence.append(Evidence("kind", _rel(root, path), line))
         return
 
-    if node_dep and _STATIC_FRONTEND_ENTRY in by_name:               # Vite류: package.json + index.html만 있고 Node 서버 진입점은 없음(D-088)
+    if node_dep and _STATIC_FRONTEND_ENTRY in by_name:               # Vite류: package.json + index.html만 있고 Node 서버 진입점은 없음(D-090)
         index_html = by_name[_STATIC_FRONTEND_ENTRY]
         profile.kind, profile.runtime, profile.entry = "static_site", "node", _rel(root, index_html)
         profile.evidence.append(Evidence("kind", _rel(root, index_html), _STATIC_FRONTEND_ENTRY))
@@ -344,7 +348,7 @@ def _find_node_handler_file(root: Path, by_name: dict[str, Path]) -> tuple[Path,
 
 
 def _find_spring_boot_main_file(root: Path, by_name: dict[str, Path]) -> Path | None:
-    """`@SpringBootApplication` 애너테이션이 있는 `.java` 파일 하나를 찾는다(D-088). 주석·문자열 속 문구는 제외(`_mask_js_noncode`는 C 계열 주석·문자열에 공통으로 맞는다).
+    """`@SpringBootApplication` 애너테이션이 있는 `.java` 파일 하나를 찾는다(D-090). 주석·문자열 속 문구는 제외(`_mask_js_noncode`는 C 계열 주석·문자열에 공통으로 맞는다).
     0개면 신호 없음, 2개 이상이면 모호해서 unknown(추측 금지)."""
     matches = [p for p in by_name.values() if p.suffix == ".java" and _SPRING_BOOT_MAIN_ANNOTATION.search(_mask_js_noncode(_read_text(p, root)))]
     return matches[0] if len(matches) == 1 else None
@@ -383,9 +387,20 @@ def _serverless_runtime(text: str) -> tuple[str, str]:
     return "unknown", ""
 
 
-def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
-    """프레임워크 마커가 둘 이상 매칭되면 kind와 같은 원칙으로 unknown을 유지한다(추측 금지)."""
-    if profile.runtime == "java":                                   # D-088: Java는 의존성 줄 형식이 달라 별도로 본다(build.gradle·pom.xml은 패키지명이 한 줄이 아니다)
+def _dep_files(by_name: dict[str, Path], read_pep621: bool) -> list[Path]:
+    """근거로 읽을 의존성 파일. 기본은 우선순위가 가장 높은 한 파일(①-A 평가 기준선 그대로). `read_pep621`(웹)이면 Python 의존성 파일을
+    **모두** 읽는다 — `requirements.txt`에 개발 도구만 두고 실행 의존성은 `pyproject.toml`에 둔 흔한 구성을 놓치지 않게(#213 리뷰)."""
+    first = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
+    if first is None:
+        return []
+    if read_pep621 and first.name.lower() in _PY_DEP_FILES:
+        return [by_name[n] for n in _PY_DEP_FILES if n in by_name]
+    return [first]
+
+
+def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProfile, read_pep621: bool = False) -> None:
+    """프레임워크 마커가 둘 이상 매칭되면(여러 파일에 걸쳐도) kind와 같은 원칙으로 unknown을 유지한다(추측 금지)."""
+    if profile.runtime == "java":                                   # D-090: Java는 의존성 줄 형식이 달라 별도로 본다(build.gradle·pom.xml은 패키지명이 한 줄이 아니다)
         dep_file = _find_first(by_name, _JAVA_DEP_FILES)
         if dep_file is None:
             return
@@ -395,17 +410,15 @@ def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProf
             profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
         return
 
-    dep_file = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
-    if dep_file is None:
-        return
-    text = _read_text(dep_file, root)
-    matches = []
-    for framework, marker in _FRAMEWORK_MARKERS.items():
-        line = _find_line(text, marker)
-        if line is not None:
-            matches.append((framework, line))
+    matches: dict[str, tuple[Path, str]] = {}
+    for dep_file in _dep_files(by_name, read_pep621):
+        text = _read_text(dep_file, root)
+        for framework, marker in _FRAMEWORK_MARKERS.items():
+            line = _find_line(text, marker, read_pep621)
+            if line is not None:
+                matches.setdefault(framework, (dep_file, line))
     if len(matches) == 1:
-        framework, line = matches[0]
+        (framework, (dep_file, line)), = matches.items()
         profile.framework = framework
         profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
 
@@ -428,38 +441,38 @@ def _detect_port(root: Path, by_name: dict[str, Path], profile: ProjectProfile) 
         profile.evidence.append(Evidence("port", _rel(root, dockerfile), match.group(0).strip()))
 
 
-def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
-    dep_file = _find_first(by_name, _PY_DEP_FILES + _NODE_DEP_FILES)
-    if dep_file is None:
-        return
-    text = _read_text(dep_file, root)
-    node_only = _NODE_ONLY_DB_MARKERS if dep_file.name.lower() in _NODE_DEP_FILES else {}
-    found: dict[str, str] = {}
-    for engine, markers in _DB_ENGINE_MARKERS.items():
-        for marker in markers + node_only.get(engine, ()):
-            line = _find_line(text, marker)
-            if line is not None:
-                found.setdefault(engine, line)
-                break
-    if len(found) == 1:                                                # 정확히 한 엔진만 있을 때만 확정한다
-        (engine, line), = found.items()
+def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, read_pep621: bool = False) -> None:
+    files = [(f, _read_text(f, root)) for f in _dep_files(by_name, read_pep621)]
+    found: dict[str, tuple[Path, str]] = {}
+    for dep_file, text in files:
+        node_only = _NODE_ONLY_DB_MARKERS if dep_file.name.lower() in _NODE_DEP_FILES else {}
+        for engine, markers in _DB_ENGINE_MARKERS.items():
+            for marker in markers + node_only.get(engine, ()):
+                line = _find_line(text, marker, read_pep621)
+                if line is not None:
+                    found.setdefault(engine, (dep_file, line))
+                    break
+    if len(found) == 1:                                                # 정확히 한 엔진만 있을 때만 확정한다(여러 파일에 걸쳐도)
+        (engine, (dep_file, line)), = found.items()
         profile.needs.db, profile.needs.db_engine = "sql", engine
         profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
         profile.evidence.append(Evidence("needs.db_engine", _rel(root, dep_file), line))
         return
     if len(found) > 1:                                                 # 둘 이상이면 SQL은 맞지만 어느 엔진인지는 모른다(추측 금지, ①-B 검증기의 conflicting_evidence와 같은 원칙)
         profile.needs.db = "sql"
-        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), next(iter(found.values()))))
+        dep_file, line = next(iter(found.values()))
+        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
         return
-    for marker in _NOSQL_MARKERS:
-        line = _find_line(text, marker)
-        if line is not None:
-            profile.needs.db = "nosql"
-            profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
-            return
+    for dep_file, text in files:
+        for marker in _NOSQL_MARKERS:
+            line = _find_line(text, marker, read_pep621)
+            if line is not None:
+                profile.needs.db = "nosql"
+                profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
+                return
 
 
-def _find_line(text: str, marker: str) -> str | None:
+def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:
     """package.json은 JSON으로, 그 외는 줄 단위로 찾아 원문 그대로 근거 값을 돌려준다."""
     try:
         data = json.loads(text)
@@ -471,6 +484,9 @@ def _find_line(text: str, marker: str) -> str | None:
             if marker in deps:
                 return f'"{marker}": "{deps[marker]}"'
         return None
+    for spec in _pep621_dependencies(text) if read_pep621 else []:   # 배열 항목은 따옴표로 감싸여 아래 줄 단위 검사에 걸리지 않는다
+        if _package_name(spec) == marker.lower():
+            return spec                                           # 근거는 의존성 항목 그 자체(같은 문구의 description 줄을 가리키지 않게)
     for line in text.splitlines():
         if _package_name(line) == marker.lower():
             return line.strip()
@@ -478,11 +494,21 @@ def _find_line(text: str, marker: str) -> str | None:
 
 
 def _find_line_containing(text: str, marker: str) -> str | None:
-    """`build.gradle`·`pom.xml`처럼 한 줄에 패키지 이름만 있지 않은 파일에서, 마커 문자열이 들어간 첫 줄을 찾는다(D-088)."""
+    """`build.gradle`·`pom.xml`처럼 한 줄에 패키지 이름만 있지 않은 파일에서, 마커 문자열이 들어간 첫 줄을 찾는다(D-090)."""
     for line in text.splitlines():
         if marker in line:
             return line.strip()
     return None
+
+
+def _pep621_dependencies(text: str) -> list[str]:
+    """`[project].dependencies`(실행에 필요한 의존성)만 돌려준다. 개발·선택 의존성은 실행 환경의 근거가 아니다. TOML이 아니면 빈 목록."""
+    try:
+        project = tomllib.loads(text).get("project")
+    except (ValueError, RecursionError):
+        return []
+    deps = project.get("dependencies") if isinstance(project, dict) else None
+    return [d for d in deps if isinstance(d, str)] if isinstance(deps, list) else []
 
 
 def _package_name(line: str) -> str | None:
