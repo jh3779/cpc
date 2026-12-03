@@ -346,3 +346,28 @@ def test_the_screen_calls_the_api_on_the_same_origin():
         text = (FRONTEND / rel).read_text(encoding="utf-8")
         assert re.search(r"VITE_API_BASE_URL[^\n]*\?\?\s*''", text), rel             # 기본값은 같은 출처(빈 문자열)
         assert "127.0.0.1:8000" not in re.sub(r"//[^\n]*", "", text), rel
+
+
+# ---- #215 3차 리뷰: 공개 주소를 브라우저와 같은 출처로 정규화한다 ----
+@pytest.mark.parametrize("configured", ["https://cpc.example.com:443", "https://CPC.Example.com", "HTTPS://cpc.example.com:443/"])
+def test_a_public_address_is_normalised_like_a_browser_origin(tmp_path, monkeypatch, configured):
+    gh = FakeGitHub()
+    env = _env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: configured})
+    monkeypatch.setattr(api, "HISTORY", wh.HistoryStore.from_env(env))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env(env, github=gh))
+    assert api.AUTH.public_url == "https://cpc.example.com" and api.AUTH.callback_url == "https://cpc.example.com/api/auth/callback"
+    c = TestClient(api.app, base_url="https://cpc.example.com", headers={"Origin": "https://cpc.example.com"}, follow_redirects=False)
+    state = parse_qs(urlparse(c.get("/api/auth/login").headers["location"]).query)["state"][0]
+    assert c.get("/api/auth/callback", params={"code": gh.code_for(A), "state": state}).status_code == 302
+    assert c.post("/api/auth/logout").status_code == 200
+
+
+def test_a_non_default_port_is_kept(tmp_path):
+    auth = wa.WebAuth.from_env(_env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: "https://cpc.example.com:8443"}), github=FakeGitHub())
+    assert auth.public_url == "https://cpc.example.com:8443"
+
+
+@pytest.mark.parametrize("bad", ["https://cpc.example.com:0", "https://cpc.example.com:99999"])
+def test_an_impossible_port_stops_the_server(tmp_path, bad):
+    with pytest.raises(wa.AuthConfigError):
+        wa.WebAuth.from_env(_env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: bad}), github=FakeGitHub())
