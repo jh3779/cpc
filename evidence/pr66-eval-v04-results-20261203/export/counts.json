@@ -1,0 +1,15 @@
+{
+  "origin": "owner_api",
+  "logical_slots_reserved": 78,
+  "http_attempts_reserved": 66,
+  "request_boundary_entries": 66,
+  "provider_responses": 66,
+  "usage_observations": 66,
+  "tracks": {
+    "A4": 18,
+    "A5": 48
+  },
+  "pending": 0,
+  "failed": 0,
+  "no_call": 12
+}

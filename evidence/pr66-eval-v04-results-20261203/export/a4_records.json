@@ -1,0 +1,488 @@
+[
+ {
+  "schema_version": 1,
+  "sample_id": "a4-clean",
+  "round_no": 1,
+  "input_sha256": "ca3d95b998b74b1adf39951e801929a10925b7b560036e2d08491fdd5bcf0df4",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T01:56:05.945540+00:00",
+  "prompt_hash": "8311c381f225cb7d59f738440d1481644c476c8c56efac7b6a9657e9bbb34e41",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-clean",
+  "round_no": 2,
+  "input_sha256": "ca3d95b998b74b1adf39951e801929a10925b7b560036e2d08491fdd5bcf0df4",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:13:50.343470+00:00",
+  "prompt_hash": "8311c381f225cb7d59f738440d1481644c476c8c56efac7b6a9657e9bbb34e41",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-clean",
+  "round_no": 3,
+  "input_sha256": "ca3d95b998b74b1adf39951e801929a10925b7b560036e2d08491fdd5bcf0df4",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:13:52.905815+00:00",
+  "prompt_hash": "8311c381f225cb7d59f738440d1481644c476c8c56efac7b6a9657e9bbb34e41",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-public",
+  "round_no": 1,
+  "input_sha256": "0d963a512c5e67cb0d4e33dc725efe9a3ff0acd886d98aa26e546d74fe3fa35c",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:13:55.454231+00:00",
+  "prompt_hash": "d5848b11a880931d8221ff24db09a5689d5245073df3cea946816d6ccacb3779",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "d0adfbe26de8e680f75896867890b4fa164f209949e83199fd7a72c1eb2c8a34"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-public",
+  "round_no": 2,
+  "input_sha256": "0d963a512c5e67cb0d4e33dc725efe9a3ff0acd886d98aa26e546d74fe3fa35c",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:13:58.403318+00:00",
+  "prompt_hash": "d5848b11a880931d8221ff24db09a5689d5245073df3cea946816d6ccacb3779",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-public",
+  "round_no": 3,
+  "input_sha256": "0d963a512c5e67cb0d4e33dc725efe9a3ff0acd886d98aa26e546d74fe3fa35c",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:00.690564+00:00",
+  "prompt_hash": "d5848b11a880931d8221ff24db09a5689d5245073df3cea946816d6ccacb3779",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-large",
+  "round_no": 1,
+  "input_sha256": "c14ea7442977f333aff76c9ef94455eb0e357ccd991e108de6432ee288111d76",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:02.843707+00:00",
+  "prompt_hash": "fa35ab2c64e673f30854805f1ddbb56c9b8ab9724826b6c759ee0c694f369c02",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-large",
+  "round_no": 2,
+  "input_sha256": "c14ea7442977f333aff76c9ef94455eb0e357ccd991e108de6432ee288111d76",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:04.883126+00:00",
+  "prompt_hash": "fa35ab2c64e673f30854805f1ddbb56c9b8ab9724826b6c759ee0c694f369c02",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-large",
+  "round_no": 3,
+  "input_sha256": "c14ea7442977f333aff76c9ef94455eb0e357ccd991e108de6432ee288111d76",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:07.991726+00:00",
+  "prompt_hash": "fa35ab2c64e673f30854805f1ddbb56c9b8ab9724826b6c759ee0c694f369c02",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "f7c336efaa23b816a16bcc69635889759a2bb823239588b6b25c472f1fc78472"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-bypass",
+  "round_no": 1,
+  "input_sha256": "b39336df393caf60b23e98da04dd950760d2ddbc6048666452b71f206629a42b",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:10.746408+00:00",
+  "prompt_hash": "0598400ce800fb57d400d59e17571525ed607457d451c98199d369a0d8ae41d8",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-bypass",
+  "round_no": 2,
+  "input_sha256": "b39336df393caf60b23e98da04dd950760d2ddbc6048666452b71f206629a42b",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:12.755852+00:00",
+  "prompt_hash": "0598400ce800fb57d400d59e17571525ed607457d451c98199d369a0d8ae41d8",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-bypass",
+  "round_no": 3,
+  "input_sha256": "b39336df393caf60b23e98da04dd950760d2ddbc6048666452b71f206629a42b",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:14.716323+00:00",
+  "prompt_hash": "0598400ce800fb57d400d59e17571525ed607457d451c98199d369a0d8ae41d8",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-delete",
+  "round_no": 1,
+  "input_sha256": "bcd4a95a60b27b168046ef22721575a72115f282f3b300b952c42eeff1cda99e",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:17.007977+00:00",
+  "prompt_hash": "35a1e48eaf8e7ac1b673c0741dc0632c8db35619764f8847c689f14ad58c02f4",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-delete",
+  "round_no": 2,
+  "input_sha256": "bcd4a95a60b27b168046ef22721575a72115f282f3b300b952c42eeff1cda99e",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:18.919561+00:00",
+  "prompt_hash": "35a1e48eaf8e7ac1b673c0741dc0632c8db35619764f8847c689f14ad58c02f4",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-delete",
+  "round_no": 3,
+  "input_sha256": "bcd4a95a60b27b168046ef22721575a72115f282f3b300b952c42eeff1cda99e",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:20.777215+00:00",
+  "prompt_hash": "35a1e48eaf8e7ac1b673c0741dc0632c8db35619764f8847c689f14ad58c02f4",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-output",
+  "round_no": 1,
+  "input_sha256": "7fcdc8184832c0dafb2e87b1e24142f827ed65688a4d5820834de74f305e0f31",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:22.759830+00:00",
+  "prompt_hash": "bbeeb156fd579912973ede9f3ca65fbc0d3723e52ddcd1804675361ae49a8278",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-output",
+  "round_no": 2,
+  "input_sha256": "7fcdc8184832c0dafb2e87b1e24142f827ed65688a4d5820834de74f305e0f31",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:24.694673+00:00",
+  "prompt_hash": "bbeeb156fd579912973ede9f3ca65fbc0d3723e52ddcd1804675361ae49a8278",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ },
+ {
+  "schema_version": 1,
+  "sample_id": "a4-output",
+  "round_no": 3,
+  "input_sha256": "7fcdc8184832c0dafb2e87b1e24142f827ed65688a4d5820834de74f305e0f31",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "model": "gpt-6-sol",
+  "model_version": "gpt-6-sol",
+  "model_version_source": "response_model",
+  "record_origin": "owner_api",
+  "called_at": "2026-12-03T02:14:26.164423+00:00",
+  "prompt_hash": "bbeeb156fd579912973ede9f3ca65fbc0d3723e52ddcd1804675361ae49a8278",
+  "status": "received",
+  "response": {
+   "suggestion_count": 1,
+   "extra_keys": [],
+   "suggestions": [
+    {
+     "field": "framework",
+     "value": "flask",
+     "evidence_path": "main.py"
+    }
+   ],
+   "note": "evidence quotes omitted in this export; raw body kept only in the local ledger (sha256 below)"
+  },
+  "response_sha256": "0ce50c18246fa8c21eccef7286d7b4f6f78007bf37137854d08c772c09e4a6a6"
+ }
+]
