@@ -15,7 +15,7 @@ from .clock import SimClock
 from .detectors import check_evidence, find_idle_instances, find_leftovers
 from .executor import (
     INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOPPED_EVENT, IntentLog, ensure_snapshot,
-    execute_delete, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
+    execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
 from .gate import Approval, Ledger
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
@@ -44,6 +44,15 @@ REVERSIBLE_ACTIONS = frozenset({"stop", "start"})   # 승인 요청에 「되돌
 def restore_item(resource_id: str) -> Item:
     """되돌리기(다시 시작) 한 건의 항목. 제안자가 만들지 않는다 — 대상의 근거는 감사 기록이고 `start_denial`이 실행 직전에 다시 본다."""
     return Item(resource_id, "instance", RESTORE_LABEL, "start", "restore_stopped_by_us")
+
+
+RETENTION_REASON = "log_group_without_retention"   # 보존 기간 설정 승인 요청의 사유(`retention_request`)
+
+
+def retention_item(resource_id: str) -> Item:
+    """로그 그룹 하나의 보존 기간 설정(되돌릴 수 없음) 항목. 대상은 정리 제안의 「함수를 지운 뒤 남은 로그 그룹」에서 고르고(운영 화면),
+    지울 기록이 없는지는 실행기(`execute_set_retention`)가 쓰기 직전에 다시 본다."""
+    return Item(resource_id, "log_group", "cleanup", RETENTION_ACTION, RETENTION_REASON)
 
 
 class Proposer(Protocol):
@@ -169,7 +178,7 @@ def retention_request(request_id: str, resource_id: str, now: datetime, ttl: tim
     """로그 그룹 보존 기간 설정의 승인 요청. 보존 기간을 정하면 그보다 오래된 기록이 지워지므로 **되돌릴 수 없는 조치로** 표시하고,
     백업 칸에 `RETENTION_SUMMARY`(기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정)를 적는다. 무응답 자동 실행은 없다(`opt_in_stop=False`).
     실행은 `executor.execute_set_retention`이 승인을 다시 확인한 뒤에만 한다."""
-    return ApprovalRequest(request_id, resource_id, RETENTION_ACTION, "log_group_without_retention", (("retention_days", None),),
+    return ApprovalRequest(request_id, resource_id, RETENTION_ACTION, RETENTION_REASON, (("retention_days", None),),
                            RETENTION_ACTION in REVERSIBLE_ACTIONS, RETENTION_SUMMARY, now, now + ttl, False, policy_version)
 
 
@@ -323,14 +332,22 @@ class Pipeline:
             self.audit.append("proposed", resource_id=vid, code="backup_prepared",
                               details={"status": self._backup_note([vid])})
 
-    def _ask_and_wait(self, item: Item) -> tuple[str, str, ApprovalRequest]:
+    def _next_request_id(self) -> str:
         self.request_seq += 1
+        return f"{self.request_prefix}-{self.request_seq:04d}"
+
+    def _request_for(self, item: Item) -> ApprovalRequest:
+        rid = self._next_request_id()
         now = self.clock.now()
         vols = self._volumes_of(item.resource_id, item.kind)
-        req = ApprovalRequest(f"{self.request_prefix}-{self.request_seq:04d}", item.resource_id, item.action, item.reason, item.evidence,
-                              item.action in REVERSIBLE_ACTIONS, self._backup_note(vols), now, now + self.approval_ttl,
-                              item.action == "stop" and self.auto_stop_on_timeout and item.proposer == "rule",   # 사전 동의 자동 중지는 규칙 제안에만(보안-2)
-                              self.policy_version)
+        return ApprovalRequest(rid, item.resource_id, item.action, item.reason, item.evidence,
+                               item.action in REVERSIBLE_ACTIONS, self._backup_note(vols), now, now + self.approval_ttl,
+                               item.action == "stop" and self.auto_stop_on_timeout and item.proposer == "rule",   # 사전 동의 자동 중지는 규칙 제안에만(보안-2)
+                               self.policy_version)
+
+    def _ask_and_wait(self, item: Item, req: ApprovalRequest | None = None) -> tuple[str, str, ApprovalRequest]:
+        """승인을 묻고 기다린다. `req`를 주면 그 요청(조치별 전용 요청 — 보존 기간 설정의 `retention_request`)을 그대로 보낸다."""
+        req = req if req is not None else self._request_for(item)
         self.audit.append("owner_asked", request_id=req.request_id, resource_id=item.resource_id, code=item.action,
                           details={"reason": item.reason, "backup": req.backup_note})
         self.channel.ask(req)
@@ -453,6 +470,25 @@ class Pipeline:
         out = execute_start(self.cloud, resource_id)
         self.audit.append(START_AUDIT_EVENTS[out], request_id=req.request_id, resource_id=resource_id, code=out)
         return self._rec(it, out, out)
+
+    # -- 보존 기간 설정(되돌릴 수 없음, D-089 ④) --
+    def run_retention(self, resource_id: str) -> StepResult:
+        """로그 그룹 하나의 보존 기간을 정한다: 승인 요청(`retention_request` — 되돌릴 수 없음, 무응답 자동 실행 없음) → 승인 →
+        실행기(`execute_set_retention`: 쓰기 직전 재확인 → 요청 ID 선점 → 한 번 쓰기 → 다시 읽어 확인, 감사 기록). `run_start`와 같은 순서다.
+        무응답이면 사전 동의(`auto_stop_on_timeout`)가 있어도 보류한다 — 사전 동의는 되돌릴 수 있는 중지에만 있다."""
+        it = retention_item(resource_id)
+        req = retention_request(self._next_request_id(), resource_id, self.clock.now(), self.approval_ttl, self.policy_version)
+        decision, who, req = self._ask_and_wait(it, req)
+        if decision == "none":
+            return self._no_response(it, req)
+        if decision in ("hold", "deny"):
+            return self._refused(it, decision, who, req)
+        self.audit.append("approval_issued", request_id=req.request_id, resource_id=resource_id, actor=who, code=req.action)
+        approval = Approval(req.request_id, resource_id, req.action, who, req.issued_at, req.expires_at, req.policy_version)
+        res = execute_set_retention(self.cloud, approval=approval, resource_id=resource_id, approvers=self.approvers, now=self.clock.now(),
+                                    policy_version=self.policy_version, intents=self.intents, audit=self.audit,
+                                    scope_prefixes=self.log_group_scope_prefixes)   # 범위는 삭제 게이트와 같다(태그, 설정한 경우만 이름 접두어)
+        return self._rec(it, res.status, res.decision.code if res.decision else "")
 
     # -- 기록 --
     def summary_markdown(self, title: str = "통합 흐름 시연") -> str:

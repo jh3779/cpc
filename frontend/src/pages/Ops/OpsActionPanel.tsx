@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { fetchOpsActions, OpsApiError, runOpsAction } from '../../api/ops'
 import { useBackendMode } from '../../hooks/useBackendMode'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
-import type { OpsActionResult, OpsActionsData, OpsActionVerb, OpsTarget } from '../../types/opsActions'
+import type { OpsActionResult, OpsActionsData, OpsActionVerb, OpsRetention, OpsTarget } from '../../types/opsActions'
 import './OpsActionPanel.css'
 
 type OpsActionPanelProps = {
@@ -19,19 +19,34 @@ type Loaded = { key: string } & ({ ok: true; data: OpsActionsData } | { ok: fals
 // 마지막 조치의 결과. 성공은 서버가 준 `ok`로만 말한다(거부·결과 불명을 성공처럼 보이지 않는다).
 type Notice = { name: string } & ({ result: OpsActionResult } | { error: string })
 
-const VERB_TEXT: Record<OpsActionVerb, { title: string; note: string; confirm: string; button: string }> = {
+type VerbText = { title: string; note: string; confirm: string; button: string; irreversible: boolean }
+
+const VERB_TEXT: Record<Exclude<OpsActionVerb, 'retention'>, VerbText> = {
   stop: {
     title: '서버 하나 중지',
     note: '정리 제안의 방치 서버만 보여요. 실행 직전에 서버가 사용 흔적·권한을 다시 확인하고, 확인하지 못하면 중지하지 않아요.',
     confirm: '이 서버를 중지해도 된다는 것을 확인했어요',
     button: '중지 요청',
+    irreversible: false,
   },
   start: {
     title: '중지한 서버 다시 시작(되돌리기)',
     note: '이 서버(백엔드)가 중지한 서버만 보여요. 다른 사람이 멈춘 서버는 여기서 켜지 않아요.',
     confirm: '이 서버를 다시 시작해도 된다는 것을 확인했어요',
     button: '다시 시작',
+    irreversible: false,
   },
+}
+
+// 보존 기간 설정은 되돌릴 수 없다. 기간과 실행 조건(「되돌릴 수 없음」 포함)은 서버가 준 문구를 그대로 보인다 — 화면에 따로 적지 않는다.
+function retentionText(retention: OpsRetention): VerbText {
+  return {
+    title: `로그 그룹 보존 기간 ${retention.days}일 설정`,
+    note: retention.summary,
+    confirm: '이 로그 그룹의 보존 기간을 정해도 된다는 것을 확인했어요',
+    button: '보존 기간 설정',
+    irreversible: true,
+  }
 }
 
 function errorMessage(err: unknown): string {
@@ -51,17 +66,16 @@ function TargetList({ targets, empty }: { targets: OpsTarget[]; empty: string })
 
 function ActionRow({
   target,
-  verb,
+  text,
   disabled,
   onRun,
 }: {
   target: OpsTarget
-  verb: OpsActionVerb
+  text: VerbText
   disabled: boolean
   onRun: (target: OpsTarget, checked: boolean) => void
 }) {
   const [checked, setChecked] = useState(false)
-  const text = VERB_TEXT[verb]
   return (
     <li className="ps-ops-actions-row">
       <span className="ps-ops-actions-row-name">{target.name}</span>
@@ -78,22 +92,23 @@ function ActionRow({
 
 function ActionSection({
   verb,
+  text,
   targets,
   blockedReason,
   busy,
   onRun,
 }: {
   verb: OpsActionVerb
+  text: VerbText
   targets: OpsTarget[]
   blockedReason: string | null
   busy: boolean
   onRun: (verb: OpsActionVerb, target: OpsTarget, checked: boolean) => void
 }) {
-  const text = VERB_TEXT[verb]
   return (
     <>
       <h3 className="ps-ops-actions-subtitle">{text.title}</h3>
-      <p className="ps-ops-actions-note">{text.note}</p>
+      <p className={text.irreversible ? 'ps-ops-actions-irreversible' : 'ps-ops-actions-note'}>{text.note}</p>
       {blockedReason && <p className="ps-ops-actions-error">{blockedReason}</p>}
       {targets.length === 0 ? (
         <p className="ps-ops-actions-empty">지금은 대상이 없어요.</p>
@@ -103,7 +118,7 @@ function ActionSection({
             <ActionRow
               key={target.id}
               target={target}
-              verb={verb}
+              text={text}
               disabled={busy || blockedReason !== null}
               onRun={(t, checked) => onRun(verb, t, checked)}
             />
@@ -180,14 +195,32 @@ export default function OpsActionPanel({ planId, onNavigate, refreshKey }: OpsAc
                   <TargetList targets={data.expiryNotProposed} empty="" />
                 </>
               )}
-              <ActionSection verb="stop" targets={data.stoppable} blockedReason={data.stopBlockedReason} busy={busy} onRun={handleRun} />
+              <ActionSection
+                verb="stop"
+                text={VERB_TEXT.stop}
+                targets={data.stoppable}
+                blockedReason={data.stopBlockedReason}
+                busy={busy}
+                onRun={handleRun}
+              />
               <ActionSection
                 verb="start"
+                text={VERB_TEXT.start}
                 targets={data.restartable}
                 blockedReason={data.startBlockedReason}
                 busy={busy}
                 onRun={handleRun}
               />
+              {data.retention && (
+                <ActionSection
+                  verb="retention"
+                  text={retentionText(data.retention)}
+                  targets={data.retention.targets}
+                  blockedReason={data.retention.blockedReason}
+                  busy={busy}
+                  onRun={handleRun}
+                />
+              )}
             </>
           )}
         </>

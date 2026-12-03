@@ -23,6 +23,14 @@
   color: #526777;
 }
 
+/* 되돌릴 수 없는 조치(보존 기간 설정)의 실행 조건 — 일반 안내보다 눈에 띄게 */
+.ps-ops-actions-irreversible {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #9a6700;
+}
+
 .ps-ops-actions-error {
   margin: 0;
   font-size: 14px;
