@@ -27,8 +27,10 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS history (
     project TEXT NOT NULL, plan_id TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL)"""
 
 _ARN = re.compile(r"arn:aws[a-z-]*:[^\s\"',]*")
-# 서버가 만든 계획 ID에는 12자리 시각이 들어 있다 — 그것은 남기고, 그 밖의 12자리 숫자는 계정 번호로 보고 가린다
-_PLAN_ID_OR_ACCOUNT = re.compile(r"(plan-[A-Za-z0-9-]*?-20[0-9]{10}-[0-9a-f]{6,})|(?<![0-9])[0-9]{12}(?![0-9])")
+# 서버가 만든 계획 ID(`plan-<이름>-<YYYYMMDDhhmm>-<16진수>`)의 12자리 시각만 남기고, 그 밖의 12자리 숫자는 계정 번호로 보고 가린다.
+# 시각은 실제 날짜·시각 범위여야 한다(월 01~12, 일 01~31, 시 00~23, 분 00~59) — `plan-`만 붙인 임의 값은 남기지 않는다(#214 리뷰).
+_STAMP = r"20[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])(?:[01][0-9]|2[0-3])[0-5][0-9]"
+_PLAN_ID_OR_ACCOUNT = re.compile(rf"(plan-[a-z0-9-]*?-{_STAMP}-[0-9a-f]{{6,}})|(?<![0-9])[0-9]{{12}}(?![0-9])")
 
 
 class HistoryConfigError(RuntimeError):
@@ -42,7 +44,9 @@ def mask(text: str) -> str:
 class HistoryStore:
     def __init__(self, path: Path | None = None):
         self.path = path
-        self.last_error = ""
+        self.read_error = ""                                          # 마지막 읽기 실패(다음 읽기가 성공하면 지운다)
+        self.missed_writes = 0                                        # 놓친 기록 수 — 뒤 기록이 성공해도 지우지 않는다(서버를 다시 켤 때까지 알린다)
+        self._last_write_error = ""
         if path is None:
             return
         try:
@@ -62,8 +66,18 @@ class HistoryStore:
     def enabled(self) -> bool:
         return self.path is not None
 
+    _factory: type[sqlite3.Connection] = sqlite3.Connection           # 시험이 느린 연결로 바꿔 끼운다
+
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=5)                      # 요청마다 새로 연다(요청은 여러 스레드에서 온다)
+        return sqlite3.connect(self.path, timeout=5, factory=self._factory)   # 요청마다 새로 연다(요청은 여러 스레드에서 온다)
+
+    @property
+    def write_error(self) -> str:
+        return f"기록 {self.missed_writes}건을 저장하지 못했다(마지막: {self._last_write_error}) — 서버를 다시 켜기 전까지 이 알림은 남는다" if self.missed_writes else ""
+
+    @property
+    def last_error(self) -> str:
+        return " · ".join(e for e in (self.write_error, self.read_error) if e)
 
     def record(self, kind: str, *, mode: str, project: str = "", plan_id: str = "", status: str = "",
                detail: Mapping[str, Any] | None = None, once: bool = False) -> None:
@@ -73,27 +87,35 @@ class HistoryStore:
         if not self.enabled:
             return
         try:
-            row = (kind, mask(mode), mask(project), mask(plan_id) if not plan_id.startswith("plan-") else plan_id, mask(status),
+            row = (kind, mask(mode), mask(project), mask(plan_id), mask(status),
                    mask(json.dumps(dict(detail or {}), ensure_ascii=False, sort_keys=True, default=str)))
-            with contextlib.closing(self._connect()) as db, db:
-                if once and db.execute("SELECT 1 FROM history WHERE kind=? AND mode=? AND project=? AND plan_id=? AND status=? AND detail=? LIMIT 1", row).fetchone():
-                    return
-                db.execute("INSERT INTO history (at, kind, mode, project, plan_id, status, detail) VALUES (?,?,?,?,?,?,?)",
-                           (datetime.now(timezone.utc).isoformat(timespec="seconds"), *row))
-            self.last_error = ""
+            with contextlib.closing(self._connect()) as db:
+                db.isolation_level = None
+                db.execute("BEGIN IMMEDIATE")                         # 확인과 쓰기를 한 번에: 같은 결과를 동시에 조회해도 한 줄만 남는다
+                try:
+                    if not (once and db.execute("SELECT 1 FROM history WHERE kind=? AND mode=? AND project=? AND plan_id=? AND status=? AND detail=? LIMIT 1",
+                                                row).fetchone()):
+                        db.execute("INSERT INTO history (at, kind, mode, project, plan_id, status, detail) VALUES (?,?,?,?,?,?,?)",
+                                   (datetime.now(timezone.utc).isoformat(timespec="seconds"), *row))
+                    db.execute("COMMIT")
+                except BaseException:
+                    db.execute("ROLLBACK")
+                    raise
         except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
-            self.last_error = f"기록을 저장하지 못했다({type(exc).__name__})"
-            print(f"⚠️ 웹 {self.last_error}: {kind}")
+            self.missed_writes += 1
+            self._last_write_error = type(exc).__name__
+            print(f"⚠️ 웹 기록을 저장하지 못했다({type(exc).__name__}): {kind}")
 
     def recent(self, limit: int = 50) -> list[dict[str, Any]]:
-        """최근 것부터. 읽지 못하면 빈 목록과 `last_error`."""
+        """최근 것부터. 읽지 못하면 빈 목록과 `read_error`."""
         if not self.enabled:
             return []
         try:
             with contextlib.closing(self._connect()) as db:
                 rows = db.execute("SELECT id, at, kind, mode, project, plan_id, status, detail FROM history ORDER BY id DESC LIMIT ?",
                                   (max(1, min(limit, MAX_LIMIT)),)).fetchall()
+            self.read_error = ""
             return [{"id": r[0], "at": r[1], "kind": r[2], "mode": r[3], "project": r[4], "plan_id": r[5], "status": r[6], "detail": json.loads(r[7])} for r in rows]
         except (OSError, sqlite3.Error, ValueError) as exc:
-            self.last_error = f"기록을 읽지 못했다({type(exc).__name__})"
+            self.read_error = f"기록을 읽지 못했다({type(exc).__name__})"
             return []
