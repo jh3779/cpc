@@ -4,6 +4,7 @@ import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import type { OpsOverviewData } from '../../types/ops'
 import { MOCK_OPS_OVERVIEW } from './ops.mock'
+import NextStep from '../../components/NextStep/NextStep'
 import './OpsPage.css'
 
 type OpsPageProps = {
@@ -106,6 +107,7 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
 
       {actionPanel}
 
+      <NextStep label="정리 단계로" onClick={() => onNavigate?.('cleanup')} />
       <div className="ps-ops-footnote">
         {data.footnoteLines.map((line) => (
           <p key={line}>{line}</p>
