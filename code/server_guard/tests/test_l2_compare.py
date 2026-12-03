@@ -37,6 +37,11 @@ def err(code: str) -> ClientError:
     return ClientError({"Error": {"Code": code, "Message": code}}, "Op")
 
 
+def rejected(code: str) -> ClientError:
+    """AWS가 **분명히 거절한** 응답(4xx) — 자원이 만들어지지 않았다."""
+    return ClientError({"Error": {"Code": code, "Message": code}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "Op")
+
+
 def make_ctx(fc: FakeClock, clients: dict, **kw) -> lc.Ctx:
     logs: list[str] = []
     ctx = lc.Ctx(clients=lambda n: clients[n], region="ap-southeast-2", run_id="ab12cd34", clock=fc.clock(), log=logs.append, account="123456789012", **kw)
@@ -132,6 +137,7 @@ class FakeEc2:
     def __init__(self, fc: FakeClock, *, vol_ready=10.0, snap_ready=60.0):
         self.fc, self.vol_ready, self.snap_ready = fc, vol_ready, snap_ready
         self.vols: dict[str, float] = {}
+        self.meta: dict[str, dict] = {}
         self.snaps: dict[str, tuple[float, str]] = {}
         self.deleted: list[str] = []
         self.n = 0
@@ -145,9 +151,21 @@ class FakeEc2:
     def create_volume(self, **kw):
         v = self._id("vol")
         self.vols[v] = self.fc.t
+        self.meta[v] = kw
         return {"VolumeId": v}
 
-    def describe_volumes(self, VolumeIds=None, **_kw):
+    def _matches(self, v, f):
+        kw = self.meta.get(v, {})
+        if f["Name"] == "snapshot-id":
+            return kw.get("SnapshotId") in f["Values"]
+        key = f["Name"].split(":", 1)[1]
+        return any(t["Key"] == key and t["Value"] in f["Values"] for spec in kw.get("TagSpecifications", []) for t in spec["Tags"])
+
+    def describe_volumes(self, VolumeIds=None, Filters=None, **_kw):
+        if Filters:
+            VolumeIds = [v for v in self.vols if all(self._matches(v, f) for f in Filters)]
+            if not VolumeIds:
+                return {"Volumes": []}
         vols = []
         for v in VolumeIds or list(self.vols):
             if v not in self.vols:
@@ -413,9 +431,8 @@ class FakeCf:
                 return {"Stacks": [{"StackStatus": "DELETE_FAILED"}]}                  # 자원 하나가 못 지워져 멈춘다(재시도 전까지 그대로)
             if self.fc.t - self.stack["deleting"] >= 60:
                 phys = self.stack["phys"]
-                self.ec2.delete_volume(phys["VolDelete"])                         # Delete 정책만 지워진다
-                self.ec2.create_snapshot(phys["VolSnapshot"])                      # Snapshot 정책은 스냅샷을 남기고
-                self.ec2.delete_volume(phys["VolSnapshot"])                        # 볼륨은 지운다
+                self.ec2.vols.pop(phys["VolDelete"], None)                        # Delete 정책만 지워진다(이미 없어도 실패하지 않는다)
+                self.ec2.vols.pop(phys["VolSnapshot"], None)                      # Snapshot 정책의 볼륨은 지운다(스냅샷은 삭제를 시작할 때 뜬다)
                 self.stack = None
                 raise err("ValidationError")
             return {"Stacks": [{"StackStatus": "DELETE_IN_PROGRESS"}]}
@@ -432,10 +449,15 @@ class FakeCf:
             {"LogicalResourceId": "VolDelete", "ResourceType": "AWS::EC2::Volume", "ResourceStatus": "DELETE_COMPLETE"}]}
 
     def describe_stack_resources(self, StackName):
+        if self.stack is None:
+            raise err("ValidationError")
         return {"StackResources": [{"LogicalResourceId": k, "PhysicalResourceId": v} for k, v in self.stack["phys"].items()]}
 
     def delete_stack(self, StackName):
         if self.stack:
+            vid = self.stack["phys"]["VolSnapshot"]
+            if self.stack["deleting"] is None and vid in self.ec2.vols and not self.fail_delete:
+                self.ec2.create_snapshot(vid)                                  # 실제 CloudFormation처럼 삭제를 시작하면서 스냅샷을 뜬다
             self.stack["deleting"] = self.fc.t
 
 
@@ -533,7 +555,7 @@ def test_a_failure_after_the_aws_backup_timings_keeps_those_timings_in_the_repor
 
     def deny_from_snapshot(**kw):
         if "SnapshotId" in kw:
-            raise RuntimeError("UnauthorizedOperation: CreateVolume on snapshot")
+            raise rejected("UnauthorizedOperation")
         return real_create(**kw)
     ec2.create_volume = deny_from_snapshot                                   # type: ignore[method-assign]
     bk = FakeBackup(fc, ec2)
@@ -752,3 +774,183 @@ def test_the_failure_reason_prefers_the_resource_level_event_over_the_stack_summ
     cf = FakeCf(fc, FakeEc2(fc), FakeLogs())
     reason = lc._stack_reason(cf, "sgcmp-x-stack")
     assert "VolSnapshot" in reason and "ec2:CreateSnapshot" in reason and "The following resource(s) failed" not in reason.split("|")[0]
+
+
+# ------------------------------------------------------------------ #203 자동 리뷰: 어디서 실패·중단돼도 「정리했다」 아니면 「남았다」고 말한다
+def _backup_ctx(fc, ec2, bk, cloud=None, **kw):
+    return make_ctx(fc, {"ec2": ec2, "backup": bk}, backup_role_arn="arn:aws:iam::123456789012:role/sg-compare-backup",
+                    cloud_factory=(lambda: cloud) if cloud else None, **kw)
+
+
+class LeakyCloud(FakeCloud):
+    """`Boto3Cloud.start_restore_check`처럼: 임시 볼륨을 만든 뒤 삭제에 실패하면 오류를 삼키고 FAILED만 남긴다(볼륨 ID는 버린다)."""
+    def __init__(self, ec2, logs, fc, *, raises=None):
+        super().__init__(ec2, logs, fc)
+        self.raises = raises
+        self.leaked = None
+
+    def start_restore_check(self, snapshot_id):
+        self.leaked = self.ec2.create_volume(SnapshotId=snapshot_id, TagSpecifications=[{"ResourceType": "volume", "Tags": [{"Key": "purpose", "Value": "restore-check"}]}])["VolumeId"]
+        if self.raises:
+            raise self.raises
+        return "task-1"
+
+    def restore_check_status(self, task_id):
+        return SimpleNamespace(status="FAILED", level="shallow", reason="RequestLimitExceeded")
+
+
+def test_a_temporary_volume_our_restore_check_failed_to_delete_is_removed_and_the_step_fails():
+    fc = FakeClock()
+    ec2 = FakeEc2(fc, snap_ready=30)
+    cloud = LeakyCloud(ec2, FakeLogs(), fc)
+    (r,) = lc.run_steps(_backup_ctx(fc, ec2, FakeBackup(fc, ec2), cloud), ["backup_restore"], confirm=lambda n, p: None)
+    assert not r.ok and "RequestLimitExceeded" in r.error and r.leftovers == []
+    assert cloud.leaked not in ec2.vols and ec2.vols == {}
+
+
+def test_a_temporary_restore_check_volume_that_cannot_be_deleted_is_reported_with_its_id():
+    fc = FakeClock()
+    ec2 = FakeEc2(fc, snap_ready=30)
+    cloud = LeakyCloud(ec2, FakeLogs(), fc)
+    real = ec2.delete_volume
+
+    def stubborn(VolumeId):
+        if VolumeId == cloud.leaked:
+            raise rejected("UnauthorizedOperation")
+        return real(VolumeId=VolumeId)
+    ec2.delete_volume = stubborn                                             # type: ignore[method-assign]
+    (r,) = lc.run_steps(_backup_ctx(fc, ec2, FakeBackup(fc, ec2), cloud), ["backup_restore"], confirm=lambda n, p: None)
+    assert not r.ok and any(cloud.leaked in x for x in r.leftovers)
+
+
+def test_an_interrupt_inside_our_restore_check_still_removes_its_temporary_volume():
+    fc = FakeClock()
+    ec2 = FakeEc2(fc, snap_ready=30)
+    cloud = LeakyCloud(ec2, FakeLogs(), fc, raises=KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        lc.run_steps(_backup_ctx(fc, ec2, FakeBackup(fc, ec2), cloud), ["backup_restore"], confirm=lambda n, p: None)
+    assert ec2.vols == {}
+
+
+@pytest.mark.parametrize("which", ["describe_backup_job", "describe_restore_job"])
+def test_an_interrupt_while_an_aws_backup_job_is_running_waits_for_it_and_removes_what_it_made(which, tmp_path):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+    bk = FakeBackup(fc, ec2)
+    real, hit = getattr(bk, which), []
+
+    def interrupt_once(**kw):
+        if not hit:
+            hit.append(1)
+            raise KeyboardInterrupt
+        return real(**kw)
+    setattr(bk, which, interrupt_once)
+    ctx = _backup_ctx(fc, ec2, bk, intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    with pytest.raises(KeyboardInterrupt):
+        lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None)
+    assert ec2.vols == {} and bk.vaults == {}                                  # 나중에 생긴 복구 지점·복원 볼륨까지 지웠다
+    assert lc.IntentLog.read_open(tmp_path / "i.jsonl") == []
+
+
+def test_a_restore_job_that_never_finishes_is_reported_by_its_job_id_and_stays_recorded(tmp_path):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+    bk = FakeBackup(fc, ec2)
+    bk.describe_restore_job = lambda RestoreJobId: {"Status": "RUNNING"}
+    ctx = _backup_ctx(fc, ec2, bk, intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    (r,) = lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None, max_seconds=100000)
+    assert not r.ok and any("복원 작업과 복원된 볼륨 r (" in x for x in r.leftovers)
+    (left,) = lc.IntentLog.read_open(tmp_path / "i.jsonl")
+    assert left["kind"] == "restore_job" and left["job_id"] == "r" and left["token"] == "rab12cd34"
+
+
+def test_the_intent_is_on_disk_before_the_restore_job_is_requested(tmp_path):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+    bk = FakeBackup(fc, ec2)
+    seen = []
+    real = bk.start_restore_job
+    bk.start_restore_job = lambda **kw: (seen.extend(lc.IntentLog.read_open(tmp_path / "i.jsonl")), real(**kw))[1]
+    lc.step_backup_restore(_backup_ctx(fc, ec2, bk, intents=lc.IntentLog(tmp_path / "i.jsonl")))
+    assert [x["kind"] for x in seen] == ["backup_job", "restore_job"] and "job_id" not in seen[1]
+
+
+@pytest.mark.parametrize("failure,left_open", [(TimeoutError("read timeout"), True), (rejected("InvalidParameterValueException"), False)])
+def test_a_job_request_without_an_answer_is_reported_but_a_clear_rejection_is_not(failure, left_open, tmp_path):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+    bk = FakeBackup(fc, ec2)
+
+    def fail(**kw):
+        raise failure
+    bk.start_restore_job = fail
+    ctx = _backup_ctx(fc, ec2, bk, intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    (r,) = lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None)
+    assert not r.ok and bool(r.leftovers) is left_open
+    assert bool(lc.IntentLog.read_open(tmp_path / "i.jsonl")) is left_open
+
+
+@pytest.mark.parametrize("failure,reported", [(TimeoutError("read timeout"), True), (rejected("UnauthorizedOperation"), False)])
+def test_a_create_call_without_an_answer_is_never_reported_as_nothing_left(failure, reported):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+
+    def fail(**kw):
+        raise failure
+    ec2.create_volume = fail                                                 # type: ignore[method-assign]
+    (r,) = lc.run_steps(_backup_ctx(fc, ec2, FakeBackup(fc, ec2)), ["backup_restore"], confirm=lambda n, p: None)
+    assert any("확인 필요" in x and "ab12cd34" in x for x in r.leftovers) is reported
+
+
+@pytest.mark.parametrize("interrupt_at", ["create", "delete"])
+def test_an_interrupted_stack_leaves_none_of_its_retained_resources_or_its_snapshot(interrupt_at):
+    fc = FakeClock()
+    ec2, logs = FakeEc2(fc, snap_ready=0), FakeLogs()
+    cf = FakeCf(fc, ec2, logs)
+    real, hit = cf.describe_stacks, []
+
+    def interrupt_once(StackName):
+        wanted = cf.stack is not None and (cf.stack["deleting"] is not None) == (interrupt_at == "delete")
+        if wanted and not hit:
+            hit.append(1)
+            raise KeyboardInterrupt
+        return real(StackName=StackName)
+    cf.describe_stacks = interrupt_once                                      # type: ignore[method-assign]
+    ctx = make_ctx(fc, {"cloudformation": cf, "ec2": ec2, "logs": logs})
+    with pytest.raises(KeyboardInterrupt):
+        lc.run_steps(ctx, ["cfn_delete"], confirm=lambda n, p: None)
+    assert ec2.vols == {} and ec2.snaps == {} and logs.groups == set()
+
+
+def test_the_total_time_cap_stops_waiting_and_creating_inside_a_step_but_still_cleans_up(tmp_path):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+    bk = FakeBackup(fc, ec2)                                                  # 백업 작업은 150초가 걸린다
+    restores = []
+    bk.start_restore_job = lambda **kw: restores.append(1)
+    ctx = _backup_ctx(fc, ec2, bk, intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    (r,) = lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None, max_seconds=60)
+    assert not r.ok and "상한" in r.error and restores == []                     # 상한 뒤에는 새로 만들지 않는다
+    assert r.leftovers == [] and ec2.vols == {} and bk.vaults == {}             # 정리는 상한을 넘겨서라도 끝까지 한다
+    assert 150 <= fc.t < 400                                                   # 측정 대기는 60초에서 끊기고, 그 뒤는 정리가 작업 완료를 기다린 시간이다
+
+
+def test_main_refuses_a_new_run_while_an_earlier_job_is_unaccounted_for(tmp_path, capsys):
+    log = lc.IntentLog(tmp_path / "compare_intents.jsonl")
+    iid = log.open("restore_job", run_id="deadbeef", token="rdeadbeef")
+    log.update(iid, job_id="job-123")
+
+    def boom(**_kw):
+        raise AssertionError("세션을 만들었다")
+    assert lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom) == 3
+    out = capsys.readouterr().out
+    assert "job-123" in out and "deadbeef" in out and "--ack-open-intents" in out
+    with pytest.raises(AssertionError, match="세션"):                              # 사람이 확인했다고 하면 닫고 진행한다
+        lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], session_factory=boom)
+    assert lc.IntentLog.read_open(tmp_path / "compare_intents.jsonl") == []
+
+
+def test_an_unreadable_intent_file_stops_the_run(tmp_path, capsys):
+    (tmp_path / "compare_intents.jsonl").write_text("{broken\n", encoding="utf-8")
+    assert lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: None) == 3
+    assert "읽지 못" in capsys.readouterr().out
