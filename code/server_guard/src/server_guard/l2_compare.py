@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterable
 
 from botocore.exceptions import ClientError
 
-from .aws_session import (ENV_ALLOW_COMPARE, RealCallNotApproved, SessionConfigError, compare_session_from_env, region_az, require_change_confirmation,
+from .aws_session import (ENV_ALLOW_COMPARE, RealCallNotApproved, SessionConfigError, SessionExpired, compare_session_from_env, region_az, require_change_confirmation,
                           resolve_region, result_suffix)
 
 ENV_BACKUP_ROLE_ARN = "SERVER_GUARD_COMPARE_BACKUP_ROLE_ARN"     # AWS Backup이 맡을 서비스 역할(설정 스택이 만든다, `iam:PassRole`은 이 역할 하나에만 허용)
@@ -42,6 +42,7 @@ NAME_PREFIX = "sgcmp"
 STEPS = ("explorer", "cfn_delete", "backup_restore", "alarm_stop")       # 읽기·소액 → 변경·대기가 긴 순서
 AL2023_PARAM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 ALWAYS_ALLOWED = frozenset({"sts:GetCallerIdentity"})              # 권한이 필요 없는 호출(계정 확인)
+MIN_SESSION_MARGIN = timedelta(minutes=20)                          # 단계를 시작하려면 임시 자격이 이만큼 이상 남아 있어야 한다(정리 중 만료로 자원이 남는 것을 막는다)
 
 _ROLE_ARN = re.compile(r"arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]{1,512}")
 
@@ -576,8 +577,10 @@ RUNNERS: dict[str, Callable[[Ctx], StepResult]] = {"explorer": step_explorer, "c
 
 # ------------------------------------------------------------------ 실행·보고
 def run_steps(ctx: Ctx, steps: Iterable[str], *, guard: ActionGuard | None = None, confirm: Callable[[str, StepPlan], None] | None = None,
-              max_seconds: float = 5400.0) -> list[StepResult]:
-    """읽기·소액부터 차례로 실행한다. 단계마다 확인(`confirm`)을 받고, 한 단계라도 실패하면 정리하고 그 뒤는 하지 않는다. 끝에 남은 자원을 `leftovers`로 보고한다."""
+              max_seconds: float = 5400.0, before_step: Callable[[], None] | None = None) -> list[StepResult]:
+    """읽기·소액부터 차례로 실행한다. 단계마다 확인(`confirm`)을 받고, 한 단계라도 실패하면 정리하고 그 뒤는 하지 않는다. 끝에 남은 자원을 `leftovers`로 보고한다.
+    `before_step`은 단계를 시작하기 전에 부른다(임시 자격 만료 임박 확인) — `SessionExpired`면 그 단계부터 실행하지 않고 새 세션으로 다시 하라고 알린다.
+    Ctrl-C 같은 중단도 만든 것을 정리한 뒤 다시 올린다."""
     results: list[StepResult] = []
     started = ctx.clock.monotonic()
     for name in steps:
@@ -585,6 +588,13 @@ def run_steps(ctx: Ctx, steps: Iterable[str], *, guard: ActionGuard | None = Non
         if ctx.clock.monotonic() - started >= max_seconds:
             results.append(StepResult(name, skipped="전체 시간 상한(--max-minutes)에 닿아 실행하지 않았다"))
             continue
+        if before_step:
+            try:
+                before_step()
+            except SessionExpired as exc:
+                results.append(StepResult(name, skipped=f"임시 자격이 곧 만료되어 시작하지 않았다(새 MFA 세션으로 다시 실행) — {exc}"))
+                ctx.log(f"{name}: 임시 자격 만료 임박 — 시작하지 않는다")
+                break
         if confirm:
             confirm(name, plan)
         if guard:
@@ -594,6 +604,10 @@ def run_steps(ctx: Ctx, steps: Iterable[str], *, guard: ActionGuard | None = Non
             r = RUNNERS[name](ctx)
         except Exception as exc:
             r = StepResult(name, ok=False, error=f"{type(exc).__name__}: {str(exc)[:200]}")
+        except BaseException:                                      # Ctrl-C 등: 만든 것을 정리하고 중단을 그대로 올린다
+            left = ctx.run_cleanup()
+            ctx.log("중단됨 — 정리를 시도했다" + (f"; 남은 자원: {', '.join(left)}" if left else "; 남은 자원 없음"))
+            raise
         r.leftovers = ctx.run_cleanup()
         results.append(r)
         if not r.ok and not r.skipped:
@@ -665,7 +679,13 @@ def main(argv: list[str] | None = None, *, session_factory: Callable[..., Any] |
     guard.set_step(None)
     ctx.account = boto_session.client("sts").get_caller_identity()["Account"]
     confirm = confirm or (lambda name, plan: require_change_confirmation(f"[{name}] {plan.title} — 만드는 것: {', '.join(plan.creates)} (실제 변경, {plan.est_cost})"))
-    results = run_steps(ctx, steps, guard=guard, confirm=confirm, max_seconds=args.max_minutes * 60)
+    require_valid = getattr(session, "require_valid", None)
+    try:
+        results = run_steps(ctx, steps, guard=guard, confirm=confirm, max_seconds=args.max_minutes * 60,
+                            before_step=(lambda: require_valid(margin=MIN_SESSION_MARGIN)) if require_valid else None)
+    except KeyboardInterrupt:                                     # 정리는 run_steps가 이미 시도했다(위 로그의 「남은 자원」을 확인한다)
+        print(f"\n중단했다. 남은 자원이 있으면 이름 접두어 {NAME_PREFIX}-{run_id}·태그 {RUN_TAG_KEY}={run_id}로 콘솔에서 찾아 지운다.")
+        return 130
     md = report_markdown(results, region=region, started=started, run_id=run_id)
     path = out_dir / f"tool_compare{result_suffix(region)}_{started:%Y%m%dT%H%M%SZ}.md"
     path.write_text(md, encoding="utf-8")

@@ -541,3 +541,72 @@ def test_a_failed_session_is_reported_as_one_clear_line_not_a_traceback(capsys, 
     assert lc.main(["--approve", "--steps", "explorer"], session_factory=factory) == 2
     out = capsys.readouterr().out
     assert str(exc) in out and "Traceback" not in out and "AWS 호출 없음" in out
+
+
+# ------------------------------------------------------------------ 실행 중 안전 장치(만료·중단)
+def test_an_interrupt_still_runs_the_cleanup_and_then_propagates(monkeypatch):
+    fc = FakeClock()
+    ctx = make_ctx(fc, {})
+    cleaned: list[str] = []
+
+    def runner(c):
+        c.on_cleanup("볼륨 vol-1", lambda: cleaned.append("vol-1"))
+        raise KeyboardInterrupt
+    monkeypatch.setitem(lc.RUNNERS, "explorer", runner)
+    with pytest.raises(KeyboardInterrupt):
+        lc.run_steps(ctx, ["explorer"], confirm=lambda n, p: None)
+    assert cleaned == ["vol-1"]                                               # Ctrl-C로 멈춰도 만든 것은 지운다
+
+
+def test_a_step_is_not_started_when_the_session_is_about_to_expire(monkeypatch):
+    fc = FakeClock()
+    ctx = make_ctx(fc, {})
+    started: list[str] = []
+    monkeypatch.setitem(lc.RUNNERS, "explorer", lambda c: (started.append("explorer"), lc.StepResult("explorer", ok=True))[1])
+    monkeypatch.setitem(lc.RUNNERS, "cfn_delete", lambda c: (started.append("cfn_delete"), lc.StepResult("cfn_delete", ok=True))[1])
+    calls = {"n": 0}
+
+    def check():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise lc.SessionExpired("임시 자격이 곧 만료된다")
+    results = lc.run_steps(ctx, ["explorer", "cfn_delete"], confirm=lambda n, p: None, before_step=check)
+    assert started == ["explorer"] and results[0].ok
+    assert results[1].skipped and "만료" in results[1].skipped                 # 만료 임박이면 시작하지 않고 새 세션으로 다시 하라고 알린다
+
+
+def test_main_checks_the_session_expiry_with_a_margin_before_every_step(monkeypatch, tmp_path):
+    seen: list = []
+
+    class Sess:
+        session = None
+
+        def require_valid(self, *, margin, now=None):
+            seen.append(margin)
+
+    class Boto:
+        events = SimpleNamespace(register=lambda *a, **k: None)
+
+        def client(self, name):
+            return SimpleNamespace(get_caller_identity=lambda: {"Account": "123456789012"})
+    sess = Sess()
+    sess.session = Boto()
+    monkeypatch.setitem(lc.RUNNERS, "explorer", lambda c: lc.StepResult("explorer", ok=True))
+    monkeypatch.setattr("server_guard.boto3_cloud.Boto3Cloud", lambda **kw: None)
+    rc = lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: sess, confirm=lambda n, p: None,
+                 clock=FakeClock().clock())
+    assert rc == 0 and seen and seen[0] >= lc.MIN_SESSION_MARGIN
+
+
+def test_main_reports_an_interrupt_in_one_line_with_how_to_find_leftovers(monkeypatch, tmp_path, capsys):
+    class Boto:
+        events = SimpleNamespace(register=lambda *a, **k: None)
+
+        def client(self, name):
+            return SimpleNamespace(get_caller_identity=lambda: {"Account": "123456789012"})
+    monkeypatch.setitem(lc.RUNNERS, "explorer", lambda c: (_ for _ in ()).throw(KeyboardInterrupt()))
+    monkeypatch.setattr("server_guard.boto3_cloud.Boto3Cloud", lambda **kw: None)
+    rc = lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: SimpleNamespace(session=Boto()),
+                 confirm=lambda n, p: None, clock=FakeClock().clock())
+    out = capsys.readouterr().out
+    assert rc == 130 and "sgcmp-" in out and "compare-run-id" in out and "Traceback" not in out
