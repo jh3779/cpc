@@ -22,6 +22,7 @@ export type CleanupResourceRow = {
   name: string
   plan: string
   status: string
+  id?: string | null // 자원 ID(engine·aws) — 운영 화면의 대상과 맞춰 보는 데 쓴다. 모의 응답·예전 서버에는 없다
 }
 
 export type CleanupBackupTargetRow = {
