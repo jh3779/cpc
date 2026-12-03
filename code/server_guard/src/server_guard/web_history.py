@@ -30,7 +30,8 @@ _ARN = re.compile(r"arn:aws[a-z-]*:[^\s\"',]*")
 # 서버가 만든 계획 ID(`plan-<이름>-<YYYYMMDDhhmm>-<16진수>`)의 12자리 시각만 남기고, 그 밖의 12자리 숫자는 계정 번호로 보고 가린다.
 # 시각은 실제 날짜·시각 범위여야 한다(월 01~12, 일 01~31, 시 00~23, 분 00~59) — `plan-`만 붙인 임의 값은 남기지 않는다(#214 리뷰).
 _STAMP = r"20[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])(?:[01][0-9]|2[0-3])[0-5][0-9]"
-_PLAN_ID_OR_ACCOUNT = re.compile(rf"(plan-[a-z0-9-]*?-{_STAMP}-[0-9a-f]{{6,}})|(?<![0-9])[0-9]{{12}}(?![0-9])")
+_PLAN_ID_OR_ACCOUNT = re.compile(rf"plan-(?P<name>[a-z0-9-]*?)-(?P<tail>{_STAMP}-[0-9a-f]{{6,}})|(?<![0-9])[0-9]{{12}}(?![0-9])")
+_ACCOUNT_ONLY = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
 
 
 class HistoryConfigError(RuntimeError):
@@ -38,7 +39,11 @@ class HistoryConfigError(RuntimeError):
 
 
 def mask(text: str) -> str:
-    return _PLAN_ID_OR_ACCOUNT.sub(lambda m: m[1] or "<ACCT>", _ARN.sub("<ARN>", text))
+    def keep(m: re.Match[str]) -> str:
+        if m["tail"] is None:
+            return "<ACCT>"
+        return f"plan-{_ACCOUNT_ONLY.sub('<ACCT>', m['name'])}-{m['tail']}"      # 시각·실행 ID만 남기고, 이름 부분의 12자리 숫자는 가린다(#214 리뷰)
+    return _PLAN_ID_OR_ACCOUNT.sub(keep, _ARN.sub("<ARN>", text))
 
 
 class HistoryStore:
