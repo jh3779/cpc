@@ -191,3 +191,13 @@ export type HistoryResponse = { enabled: boolean; error: string; items: HistoryI
 export function getHistory(limit: number): Promise<HistoryResponse> {
   return apiGet<HistoryResponse>(`/api/history?limit=${limit}`)
 }
+
+export type MeResponse = { enabled: boolean; user: { github_id: number; login: string } | null }
+
+export function getMe(): Promise<MeResponse> {
+  return apiGet<MeResponse>('/api/auth/me')
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+  return apiPost<{ ok: boolean }>('/api/auth/logout', {})
+}
