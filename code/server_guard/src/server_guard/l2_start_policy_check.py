@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import urllib.parse
@@ -371,7 +372,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SessionConfigError(f"{ENV_ACCOUNT}(승인한 시험 계정 번호 12자리)가 필요하다")
     region = resolve_region()
     cases = list(V04_CASES if args.set == "v04" else V03_CASES if args.set == "v03" else START_V03_CASES)
-    policy_text = Path(args.policy or (V04_POLICY if args.set == "v04" else V03_POLICY if args.set == "v03" else DEFAULT_POLICY)).read_text(encoding="utf-8")
+    policy_path = Path(args.policy or (V04_POLICY if args.set == "v04" else V03_POLICY if args.set == "v03" else DEFAULT_POLICY))
+    if args.set == "v04" and hashlib.sha256(policy_path.read_bytes()).hexdigest() != V04_SHA256:   # 정식 합격 기록은 고정한 v04로만(#201 자동 리뷰 3차)
+        raise SessionConfigError("v04 정책 파일이 적용·검증한 고정본(V04_SHA256)과 다르다 — 정책을 바꾸려면 새 버전·재적용·재검증이 먼저다")
+    policy_text = policy_path.read_text(encoding="utf-8")
     if args.set in ("v03", "v04"):
         policy_text, cases = retarget(policy_text, cases, V03_REGION, region)
     policy = json.loads(policy_text)

@@ -115,3 +115,23 @@ def test_a_role_file_from_another_account_or_without_an_arn_is_not_accepted(tmp_
 
 def test_a_live_role_from_another_account_is_not_a_pass():
     assert not m.check_trust(iam=FakeIam(GOOD, arn_account="999999999999"), account=ACCT).ok
+
+
+@pytest.mark.parametrize("how", ["altered", "copy"])
+def test_v04_runs_only_on_the_pinned_policy_bytes(tmp_path, monkeypatch, how):
+    """`--set v04`의 정식 합격 기록은 고정한 v04 바이트로만 만든다 — 다른 파일이면 AWS를 부르기 전에 멈춘다(#201 자동 리뷰 3차)."""
+    src = m.V04_POLICY.read_bytes()
+    f = tmp_path / "v04.json"
+    f.write_bytes(src.replace(b'"Version"', b'"Version" ', 1) if how == "altered" else src)
+    monkeypatch.setenv("SERVER_GUARD_ALLOW_START_AWS", "1")
+    monkeypatch.setenv("SERVER_GUARD_ACCOUNT_ID", ACCT)
+    monkeypatch.setenv("SERVER_GUARD_AWS_PROFILE", "sg-tester")
+    called = []
+    monkeypatch.setattr(m.boto3, "Session", lambda *a, **k: called.append(1) or (_ for _ in ()).throw(RuntimeError("세션까지 왔다")))
+    if how == "altered":
+        with pytest.raises(m.SessionConfigError):
+            m.main(["--set", "v04", "--policy", str(f)])
+        assert called == []
+    else:
+        with pytest.raises(RuntimeError):                                  # 같은 바이트면 해시 검사를 지나 세션 단계까지 간다
+            m.main(["--set", "v04", "--policy", str(f)])
