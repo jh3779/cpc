@@ -1,4 +1,4 @@
-"""도구 비교 시험용 권한 묶음 CloudFormation 템플릿 생성기(D-081 초안) — 정책 JSON 2개에서 템플릿 한 장을 만든다.
+"""도구 비교 시험용 권한 묶음 CloudFormation 템플릿 생성기(D-081) — 정책 JSON 2개에서 템플릿 한 장을 만든다.
 
 소유자가 자기 계정 콘솔에서 이 템플릿으로 스택을 만들면 ① 비교용 역할 `sg-compare-test`(MFA 필수, 인라인 정책 `sg-compare-v01`)
 ② AWS Backup이 맡을 서비스 역할 `sg-compare-backup`(AWS 관리형 정책 2개) ③ 테스터 사용자 `sg-tester`가 비교용 역할을 맡을 권한이 한 번에 생긴다.
