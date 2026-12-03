@@ -33,6 +33,7 @@ from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .web_backend import ACTION_KO, LABEL_KO, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
+from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import HistoryStore
 from .webapp import check_folder, prepare_preview, suggest_design
 
@@ -45,6 +46,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이
 # 실행 백엔드(모드)는 서버 시작 때 한 번 정한다. 알 수 없는 모드·aws 모드의 승인·설정 문제면 여기서 예외가 나 서버가 뜨지 않는다(fail-closed).
 BACKEND: WebBackend = make_backend()
 HISTORY = HistoryStore.from_env()                                            # 로컬 SQLite 작업 기록(설정했을 때만). 열지 못하면 여기서 멈춘다
+REPOS: RepoSource = UrllibRepoSource()                                       # GitHub 저장소 목록·압축 파일(web_github 머리글, 시험에서 바꿔 끼운다)
 AUTH = WebAuth.from_env()                                                    # GitHub 로그인(설정했을 때만, web_auth 머리글). 설정이 틀리면 여기서 멈춘다
 PUBLIC_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/callback", "/api/auth/me", "/api/auth/logout"})
 
@@ -136,6 +138,7 @@ class AnalyzeRequest(BaseModel):
 class AnalyzeResponse(BaseModel):
     profile: dict[str, Any]
     design_text: str
+    source_url: str | None = None      # GitHub로 시작했고 공개 저장소면 그 주소(설계 화면의 앱 실행 칸에 미리 채운다 — 넣는 것은 사람이 누를 때)
 
 
 def _design_text_for(profile: dict[str, Any]) -> str:
@@ -209,6 +212,68 @@ async def analyze_upload(request: Request, files: list[UploadFile] = File(...)) 
         profile = _profile_for(analyze_root)
     _record_analysis(profile, "upload", _uid(request))
     return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile))
+
+
+class RepoOut(BaseModel):
+    full_name: str
+    private: bool
+    html_url: str
+    updated_at: str
+    description: str
+
+
+class RepoListOut(BaseModel):
+    signed_in: bool                    # True면 로그인한 사람의 토큰으로 본 목록(비공개 포함), False면 계정 이름의 공개 저장소
+    repos: list[RepoOut]
+
+
+class GithubAnalyzeRequest(BaseModel):
+    full_name: str
+
+
+def _github_token(request: Request) -> str | None:
+    """로그인한 사람의 GitHub 토큰(메모리). 로그인을 끈 서버·로그인하지 않은 요청은 None — 공개 저장소만 다룬다."""
+    try:
+        return AUTH.github_token_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:
+        raise HTTPException(503, "로그인 기록을 읽지 못했어요.") from None
+
+
+@app.get("/api/github/repos", response_model=RepoListOut)
+def github_repos(request: Request, user: str | None = None) -> RepoListOut:
+    """고를 수 있는 저장소 목록. 로그인했으면 그 사람이 접근할 수 있는 저장소, 아니면 `user`의 공개 저장소."""
+    token = _github_token(request)
+    if AUTH.enabled and token is None:
+        raise HTTPException(401, "GitHub 저장소를 보려면 다시 로그인해 주세요(서버가 다시 시작되면 로그인이 필요해요).")
+    try:
+        repos = REPOS.list_repos(token=token, user=None if token else user)
+    except RepoError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    return RepoListOut(signed_in=token is not None, repos=[RepoOut(full_name=r.full_name, private=r.private, html_url=r.html_url,
+                                                                   updated_at=r.updated_at, description=r.description) for r in repos])
+
+
+@app.post("/api/analyze/github", response_model=AnalyzeResponse)
+def analyze_github(req: GithubAnalyzeRequest, request: Request) -> AnalyzeResponse:
+    """고른 저장소의 기본 브랜치를 받아 임시 폴더에서 분석하고 지운다(업로드 분석과 같은 방식)."""
+    token = _github_token(request)
+    if AUTH.enabled and token is None:
+        raise HTTPException(401, "GitHub 저장소를 받으려면 다시 로그인해 주세요.")
+    try:
+        repo = REPOS.repo(req.full_name, token=token)
+        with tempfile.TemporaryDirectory(prefix="sg-github-") as tmp:
+            archive = Path(tmp) / "repo.tar.gz"
+            REPOS.download(repo.full_name, archive, token=token)
+            root = Path(tmp) / repo_folder_name(repo.full_name)
+            root.mkdir()
+            if extract_archive(archive, root) == 0:
+                raise HTTPException(400, "저장소에 분석할 파일이 없어요.")
+            archive.unlink()
+            profile = _profile_for(root)
+    except RepoError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    _record_analysis(profile, "github", _uid(request))
+    return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile), source_url=None if repo.private else repo.html_url)
 
 
 class PrepareRequest(BaseModel):

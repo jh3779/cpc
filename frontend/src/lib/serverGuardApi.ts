@@ -29,6 +29,23 @@ export type ProjectProfile = {
 export type AnalyzeResponse = {
   profile: ProjectProfile
   design_text: string
+  source_url?: string | null // GitHub로 시작한 공개 저장소의 주소(설계 화면의 앱 실행 칸에 미리 채운다)
+}
+
+export type GithubRepo = {
+  full_name: string
+  private: boolean
+  html_url: string
+  updated_at: string
+  description: string
+}
+
+export type GithubRepoList = { signed_in: boolean; repos: GithubRepo[] }
+
+// 로그인했으면 그 사람이 접근할 수 있는 저장소(비공개 포함), 아니면 계정 이름의 공개 저장소(D-090 초안).
+export function listGithubRepos(user?: string): Promise<GithubRepoList> {
+  const query = user ? `?user=${encodeURIComponent(user)}` : ''
+  return apiGet<GithubRepoList>(`/api/github/repos${query}`)
 }
 
 export function analyzeProject(folder: string): Promise<AnalyzeResponse> {

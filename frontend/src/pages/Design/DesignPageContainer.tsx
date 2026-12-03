@@ -22,7 +22,8 @@ export default function DesignPageContainer({
   onNavigate?: (step: StepKey) => void
 }) {
   const [folder, setFolder] = useState('')
-  const [appInput, setAppInput] = useState(work.appSource ?? '')
+  // GitHub로 시작한 공개 저장소면 그 주소를 미리 채워 둔다 — 설계에 넣는 것은 사람이 「설계에 넣기」를 누를 때다.
+  const [appInput, setAppInput] = useState(work.appSource ?? work.analysis?.source_url ?? '')
   const real = work.analysis && work.prepared ? mapApiToDesignDocument(work.analysis, work.prepared, DESIGN_PURPOSE) : null
 
   return (

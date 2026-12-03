@@ -4,7 +4,8 @@
 없거나 형식이 틀리면 **서버를 시작하지 않는다**: 앱의 Client ID·Client secret, 허용할 GitHub 숫자 ID 목록, 공개 주소, 기록 DB 파일.
 
 - 로그인: state를 **DB(해시, 10분, 1회용)와 브라우저 쿠키 양쪽**에 두고 콜백에서 대조한다(남의 로그인을 끝내게 하는 위조 방지).
-- 토큰 교환·사용자 조회는 표준 라이브러리로 GitHub를 부른다. GitHub 토큰은 **사용자 ID를 확인한 뒤 버린다**(저장하지 않는다).
+- 토큰 교환·사용자 조회는 표준 라이브러리로 GitHub를 부른다. GitHub 토큰은 **DB·파일에 쓰지 않는다** — 저장소 목록(D-090 초안)을 위해
+  서버 **메모리에만** 세션별로 두고, 로그아웃·세션 만료·허용 목록 제외·서버 재시작 때 사라진다.
 - 세션: 무작위 값을 `HttpOnly`·`SameSite=Lax` 쿠키로 주고 DB에는 SHA-256 해시만 둔다. 절대 만료 12시간.
 - 판단은 바뀌지 않는 **숫자 ID**로 한다(계정 이름은 표시용).
 - 인증 DB를 읽지 못하면 로그인이 필요한 요청은 모두 거부한다(fail-closed).
@@ -18,6 +19,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -146,6 +148,8 @@ class WebAuth:
     def __init__(self, *, enabled: bool, db_path: Path | None = None, client_id: str = "", allowed: frozenset[int] = frozenset(),
                  public_url: str = "", github: GitHubClient | None = None):
         self.enabled, self.path, self.client_id, self.allowed, self.public_url, self.github = enabled, db_path, client_id, allowed, public_url, github
+        self._gh_tokens: dict[str, str] = {}          # 세션 해시 → GitHub 토큰(메모리에만, D-090 초안)
+        self._gh_lock = threading.Lock()
         if not enabled:
             return
         try:
@@ -230,7 +234,8 @@ class WebAuth:
             raise LoginFailed("failed")
         assert self.github is not None
         try:
-            uid, login = self.github.user(self.github.exchange(code, self.callback_url))   # 토큰은 이 줄을 벗어나지 않는다
+            gh_token = self.github.exchange(code, self.callback_url)
+            uid, login = self.github.user(gh_token)
         except GitHubError:
             raise LoginFailed("failed") from None
         if uid not in self.allowed:
@@ -244,6 +249,8 @@ class WebAuth:
                        (uid, login, now.isoformat(), now.isoformat()))
             db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (_hash(token), uid, (now + SESSION_TTL).isoformat()))
         self._run(save)
+        with self._gh_lock:
+            self._gh_tokens[_hash(token)] = gh_token     # 메모리에만 — DB에는 세션 해시만 있다
         return User(uid, login), token
 
     def user_for(self, token: str | None) -> User | None:
@@ -256,8 +263,22 @@ class WebAuth:
             return None
         return User(row[0], row[2])
 
+    def github_token_for(self, token: str | None) -> str | None:
+        """세션의 GitHub 토큰(메모리). 세션이 없거나 만료됐거나 허용 목록에서 빠졌으면 지우고 None. 로그인을 끈 서버는 늘 None."""
+        if not self.enabled or not token:
+            return None
+        key = _hash(token)
+        if self.user_for(token) is None:
+            with self._gh_lock:
+                self._gh_tokens.pop(key, None)
+            return None
+        with self._gh_lock:
+            return self._gh_tokens.get(key)
+
     def logout(self, token: str | None) -> None:
         if token:
+            with self._gh_lock:
+                self._gh_tokens.pop(_hash(token), None)
             self._run(lambda db: db.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash(token),)))
 
     # ---- 계획 주인 ----

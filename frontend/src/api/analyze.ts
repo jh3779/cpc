@@ -48,7 +48,11 @@ async function parseAnalyzeResponse(res: Response): Promise<AnalyzeResult> {
   return {
     profile: body.profile as AnalyzeProfile,
     design: JSON.parse(body.design_text) as SuggestedDesign,
-    raw: { profile: body.profile as ProjectProfile, design_text: body.design_text as string },
+    raw: {
+      profile: body.profile as ProjectProfile,
+      design_text: body.design_text as string,
+      source_url: typeof body.source_url === 'string' ? body.source_url : null,
+    },
   }
 }
 
@@ -77,6 +81,25 @@ export async function analyzeUploadedFiles(files: { file: File; relativePath: st
     res = await fetch(`${API_BASE_URL}/api/analyze/upload`, { method: 'POST', body: formData })
   } catch {
     throw new AnalyzeError('서버에 연결하지 못했어요. 로컬 API 서버가 실행 중인지 확인해 주세요.')
+  }
+  return parseAnalyzeResponse(res)
+}
+
+// GitHub에서 고른 저장소(기본 브랜치)를 서버가 받아 임시 폴더에서 분석한다(D-090 초안). 공개 저장소면 응답에 주소가 온다.
+export async function analyzeGithubRepo(fullName: string): Promise<AnalyzeResult> {
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE_URL}/api/analyze/github`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ full_name: fullName }),
+    })
+  } catch {
+    throw new AnalyzeError('서버에 연결하지 못했어요. 로컬 API 서버가 실행 중인지 확인해 주세요.')
+  }
+  if (res.status === 404) {
+    const body = await res.clone().json().catch(() => null)
+    if (typeof body?.detail !== 'string' || body.detail === 'Not Found') throw new AnalyzeError('이 서버에는 아직 GitHub 분석 기능이 없어요.')
   }
   return parseAnalyzeResponse(res)
 }

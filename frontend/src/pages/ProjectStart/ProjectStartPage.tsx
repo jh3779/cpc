@@ -2,16 +2,17 @@ import { useState } from 'react'
 import type { DragEvent, FormEvent } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
-import { analyzeFolder, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
+import { analyzeFolder, analyzeGithubRepo, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
 import type { AnalyzeResult } from '../../api/analyze'
 import type { AnalyzeResponse } from '../../lib/serverGuardApi'
 import { readDroppedFolder } from '../../lib/readDroppedFolder'
 import HistoryPanel from '../../components/HistoryPanel/HistoryPanel'
 import NextStep from '../../components/NextStep/NextStep'
+import GithubPicker from '../../components/GithubPicker/GithubPicker'
 import './ProjectStartPage.css'
 
 type Tab = 'source' | 'goal'
-type SourceType = 'manual' | 'folder' | null
+type SourceType = 'manual' | 'folder' | 'github' | null
 
 const KIND_KO: Record<string, string> = {
   web_app: '웹 앱',
@@ -67,6 +68,7 @@ function ProgressTabs({
 
 function SourceSelection({
   analyzeResult,
+  sourceType,
   onSelectManual,
   onAnalyzed,
   onAnalysisStart,
@@ -74,8 +76,9 @@ function SourceSelection({
   onContinue,
 }: {
   analyzeResult: AnalyzeResult | null
+  sourceType: SourceType
   onSelectManual: () => void
-  onAnalyzed: (result: AnalyzeResult) => void
+  onAnalyzed: (result: AnalyzeResult, from: 'folder' | 'github') => void
   onAnalysisStart: () => void // 요청을 보내기 전에: 앞서 준비한 계획을 버린다(실패하거나 기다리는 동안에도 옛 계획이 승인 대상으로 남지 않게)
   onClearAnalysis: () => void
   onContinue: () => void
@@ -84,6 +87,22 @@ function SourceSelection({
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [analyzeError, setAnalyzeError] = useState<string | null>(null)
   const [isDragOver, setIsDragOver] = useState(false)
+  const [githubOpen, setGithubOpen] = useState(sourceType === 'github')
+  const [githubError, setGithubError] = useState<string | null>(null)
+
+  async function handleGithubPick(fullName: string) {
+    if (isAnalyzing) return
+    onAnalysisStart()
+    setIsAnalyzing(true)
+    setGithubError(null)
+    try {
+      onAnalyzed(await analyzeGithubRepo(fullName), 'github')
+    } catch (error) {
+      setGithubError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+    } finally {
+      setIsAnalyzing(false)
+    }
+  }
 
   async function handleAnalyze(event: FormEvent) {
     event.preventDefault()
@@ -93,7 +112,7 @@ function SourceSelection({
     setAnalyzeError(null)
     try {
       const result = await analyzeFolder(folderPath.trim())
-      onAnalyzed(result)
+      onAnalyzed(result, 'folder')
     } catch (error) {
       setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
@@ -113,7 +132,7 @@ function SourceSelection({
     setAnalyzeError(null)
     try {
       const result = await analyzeUploadedFiles(dropped)
-      onAnalyzed(result)
+      onAnalyzed(result, 'folder')
     } catch (error) {
       setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
@@ -126,12 +145,23 @@ function SourceSelection({
       <div className="ps-card ps-card--source">
         <p className="ps-card-title">프로젝트를 어떻게 알려줄까요?</p>
         <div className="ps-source-options">
-          <button type="button" className="ps-source-option" disabled>
+          <button
+            type="button"
+            className={`ps-source-option${githubOpen || sourceType === 'github' ? ' ps-source-option--selected' : ''}`}
+            aria-expanded={githubOpen}
+            onClick={() => setGithubOpen((open) => !open)}
+          >
             <span className="ps-source-option-title">GitHub</span>
-            <span className="ps-source-option-sub">저장소로 시작</span>
+            <span className="ps-source-option-sub">
+              {sourceType === 'github' && analyzeResult
+                ? `${analyzeResult.profile.project} · ${KIND_KO[analyzeResult.profile.kind]}`
+                : githubOpen
+                  ? '아래에서 저장소를 고르세요'
+                  : '저장소로 시작'}
+            </span>
           </button>
           <form
-            className={`ps-source-option${analyzeResult ? ' ps-source-option--selected' : ''}${isDragOver ? ' ps-source-option--drag-over' : ''}`}
+            className={`ps-source-option${analyzeResult && sourceType === 'folder' ? ' ps-source-option--selected' : ''}${isDragOver ? ' ps-source-option--drag-over' : ''}`}
             onSubmit={handleAnalyze}
             onDragOver={(event) => {
               event.preventDefault()
@@ -141,7 +171,7 @@ function SourceSelection({
             onDrop={handleDropFolder}
           >
             <span className="ps-source-option-title">폴더 분석</span>
-            {analyzeResult ? (
+            {analyzeResult && sourceType === 'folder' ? (
               <>
                 <span className="ps-source-option-sub">
                   {analyzeResult.profile.project} · {KIND_KO[analyzeResult.profile.kind]}
@@ -173,7 +203,7 @@ function SourceSelection({
                 </button>
               </div>
             )}
-            {!analyzeResult && (
+            {!(analyzeResult && sourceType === 'folder') && (
               <span className="ps-source-option-sub">
                 {isDragOver ? '여기에 놓으면 바로 분석해요' : '또는 프로젝트 폴더를 여기로 끌어다 놓으세요'}
               </span>
@@ -189,10 +219,12 @@ function SourceSelection({
             <span className="ps-source-option-sub">예시로 목표 확인 →</span>
           </button>
         </div>
+        {githubOpen && <GithubPicker busy={isAnalyzing} error={githubError} onPick={handleGithubPick} />}
         <p className="ps-card-note">
           직접 설명은 실제 입력 없이 목표 확인 예시로 이동하는 시연이에요. 폴더 분석은 로컬에서 실행 중인 API
           서버로 실제 분석을 요청해요 — 경로를 입력하거나(`/api/analyze`) 폴더를 끌어다 놓으면(`/api/analyze/upload`)
-          둘 다 돼요. 끌어다 놓을 때는 브라우저가 경로를 알려주지 않아 파일 내용을 서버로 보내 분석해요.
+          둘 다 돼요. 끌어다 놓을 때는 브라우저가 경로를 알려주지 않아 파일 내용을 서버로 보내 분석해요. GitHub는 고른
+          저장소의 기본 브랜치를 서버가 받아 같은 방식으로 분석하고 지워요(`/api/analyze/github`).
         </p>
       </div>
       <button
@@ -205,7 +237,6 @@ function SourceSelection({
         <span className="ps-next-chevron">⌄</span>
       </button>
       <p className="ps-footnote">AWS 연결은 배포 전에 확인해요</p>
-      <p className="ps-footnote">GitHub는 아직 연결되지 않은 디자인 선택지예요.</p>
     </>
   )
 }
@@ -221,11 +252,13 @@ function GoalConfirmation({
   onBack: () => void
   onNavigate?: (step: StepKey) => void
 }) {
-  if (sourceType === 'folder' && analyzeResult) {
+  if ((sourceType === 'folder' || sourceType === 'github') && analyzeResult) {
     const { profile, design } = analyzeResult
     return (
       <>
-        <div className="ps-source-summary">선택한 소스 · 폴더 분석 · {profile.project}</div>
+        <div className="ps-source-summary">
+          선택한 소스 · {sourceType === 'github' ? 'GitHub 저장소' : '폴더 분석'} · {profile.project}
+        </div>
         <div className="ps-card ps-card--goal">
           <p className="ps-card-title">분석 결과를 확인해 주세요</p>
           <div className="ps-goal-fields">
@@ -317,14 +350,15 @@ export default function ProjectStartPage({
       {activeTab === 'source' ? (
         <SourceSelection
           analyzeResult={analyzeResult}
+          sourceType={sourceType}
           onSelectManual={() => {
             onAnalysisChange?.(undefined)
             setSourceType('manual')
             setActiveTab('goal')
           }}
           onAnalysisStart={() => onAnalysisChange?.(undefined)}
-          onAnalyzed={(result) => {
-            setSourceType('folder')
+          onAnalyzed={(result, from) => {
+            setSourceType(from)
             setAnalyzeResult(result)
             onAnalysisChange?.(result.raw)
           }}
