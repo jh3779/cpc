@@ -348,3 +348,20 @@ def test_the_real_aws_run_keeps_intents_and_audit_on_disk_and_recovers_first():
     src = inspect.getsource(l2_leftovers.main)
     assert "DurableIntentLog(" in src and "FileAuditLog(" in src and "audit = AuditLog(" not in src
     assert src.index("resume(") < src.index("pl.run()") < src.index("run_retention(")                 # 지난 실행이 남긴 의도를 먼저 확정한다
+
+
+# ---- 자동 리뷰 #220 2차: 결과를 모르는 지난 의도가 있으면 새 실제 변경을 하지 않는다 ----
+@pytest.mark.parametrize("outcome", [{"req-old": "UNKNOWN"}, {"req-a": "RECOVERED_EXECUTED", "req-b": "UNKNOWN"}])
+def test_an_unresolved_previous_intent_stops_the_run_before_any_new_change(outcome):
+    with pytest.raises(l2_leftovers.LeftoversIncompleteError, match="req-"):
+        l2_leftovers.stop_if_unresolved(outcome)
+
+
+@pytest.mark.parametrize("outcome", [{}, {"req-a": "RECOVERED_EXECUTED"}, {"req-a": "NEW_APPROVAL_REQUIRED"}])
+def test_resolved_previous_intents_let_the_run_continue(outcome):
+    l2_leftovers.stop_if_unresolved(outcome)
+
+
+def test_the_real_aws_run_checks_unresolved_intents_before_the_pipeline_and_the_retention_writes():
+    src = inspect.getsource(l2_leftovers.main)
+    assert src.index("resume(") < src.index("stop_if_unresolved(") < src.index("pl.run()") < src.index("run_retention(")

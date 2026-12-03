@@ -87,6 +87,19 @@ def run_retention(groups: list[Any], cloud: Any, chan: Any, audit: Any, intents:
     return lines, problems
 
 
+UNRESOLVED = "UNKNOWN"                                         # `resume`이 결과를 확정하지 못한 의도(적용됐는지 모름)
+
+
+def stop_if_unresolved(outcome: dict[str, str]) -> None:
+    """지난 실행이 남긴 의도 중 결과를 확정하지 못한 것(`UNKNOWN`)이 있으면 새 실제 변경 전에 멈춘다.
+    적용 여부를 모르는 호출을 둔 채 같은 자원·다른 자원에 되돌릴 수 없는 변경을 이어 하지 않는다(#220 자동 리뷰) —
+    콘솔에서 확인해 의도를 정리한 뒤 다시 실행한다. 확정된 결과(실행됨·새 승인 필요)는 막지 않는다."""
+    unresolved = sorted(rid for rid, result in outcome.items() if result == UNRESOLVED)
+    if unresolved:
+        raise LeftoversIncompleteError("지난 실행의 결과를 확정하지 못한 의도가 남아 새 변경을 하지 않는다 — " + ", ".join(unresolved)
+                                       + ". 콘솔에서 상태를 확인하고 의도 파일을 정리한 뒤 다시 실행한다")
+
+
 def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     out = Path("results"); out.mkdir(exist_ok=True)
@@ -135,6 +148,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     leftover = resume(cloud, ledger, intents, audit=FileAuditLog(out / f"l2_leftovers_recovery{sfx}.jsonl", clock.now))
     if leftover:
         note(f"지난 실행의 미완료 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN은 콘솔에서 직접 확인한다")
+    stop_if_unresolved(leftover)                                  # 결과를 모르는 의도가 있으면 파이프라인·보존 기간 쓰기 전에 멈춘다
     script = {i.resource_id: (0, "approve", "owner") for i in items}
     chan = ScriptedChannel(clock, script)
     pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now), ledger=ledger, intents=intents,
