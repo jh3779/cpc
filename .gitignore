@@ -19,3 +19,8 @@ l2_env.sh
 # 시작 시험(C4) 실행 중에 생기는 상태 파일(실행 의도·잠금) — 결과 보고서·감사 기록과 달리 커밋하지 않는다
 code/server_guard/results/*.lock
 code/server_guard/results/l2_start_intents*.json*
+
+# 도구 비교 시험의 실제 AWS 실행 보고서(오류 문구에 계정 번호가 섞일 수 있다) — 값은 계획 문서에 옮겨 적는다
+code/server_guard/results/tool_compare_*.md
+code/server_guard/results/compare_intents.jsonl
+code/server_guard/results/compare.lock
