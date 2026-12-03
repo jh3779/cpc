@@ -325,6 +325,7 @@ function AwsConnect({
 
 function ApprovalRequest({
   data,
+  approveBlockedReason,
   feeConfirmed,
   onToggleFeeConfirmed,
   submitStatus,
@@ -339,6 +340,7 @@ function ApprovalRequest({
   onGoToOps,
 }: {
   data: ApprovalRequestData
+  approveBlockedReason: string | null
   feeConfirmed: boolean
   onToggleFeeConfirmed: () => void
   submitStatus: ApprovalSubmitStatus
@@ -355,7 +357,7 @@ function ApprovalRequest({
   const isSubmitting = submitStatus === 'submitting'
   const isSubmitted = submitStatus === 'submitted'
   const isHeld = submitStatus === 'held'
-  const canApprove = data.gate.verdict === 'allow' && !data.digestMismatch
+  const canApprove = data.gate.verdict === 'allow' && !data.digestMismatch && !approveBlockedReason
   const backend = useBackendMode() // 승인 요청서·승인 판정 옆 표기도 서버의 실제 실행 모드에서 온다
   const guard = useStepGuard()
   // 운영으로 넘어가는 조건은 사이드바와 같은 함수(lib/stepGuard)에서 온다. 화면 단독일 때도 실행 결과로 한 번 더 막는다.
@@ -440,6 +442,7 @@ function ApprovalRequest({
               <p className="ps-deploy-approval-user-title">사용자 승인 필요</p>
               <p className="ps-deploy-approval-user-sub">{data.expiresAtLabel}</p>
               <p className="ps-deploy-approval-user-question">이 요청서대로 AWS에 만들까요?</p>
+              {approveBlockedReason && <p className="ps-deploy-error-text">{approveBlockedReason}</p>}
               {data.digestMismatch && (
                 <p className="ps-deploy-error-text">
                   설계 화면에서 검토한 계획과 이 화면이 지금 다시 분석한 계획이 달라요 — 보이는 자원·게이트
@@ -566,7 +569,9 @@ export default function DeployPage({
   approvalData = MOCK_APPROVAL_REQUEST,
   onNavigate,
   onDeployResult,
+  approveBlockedReason = null,
 }: {
+  approveBlockedReason?: string | null
   overviewData?: DeployOverviewData
   approvalData?: ApprovalRequestData
   onNavigate?: (step: StepKey) => void
@@ -660,6 +665,7 @@ export default function DeployPage({
       {subStep === 'approval' && (
         <ApprovalRequest
           data={approvalData}
+          approveBlockedReason={approveBlockedReason}
           feeConfirmed={feeConfirmed}
           onToggleFeeConfirmed={() => setFeeConfirmed((value) => !value)}
           submitStatus={submitStatus}
