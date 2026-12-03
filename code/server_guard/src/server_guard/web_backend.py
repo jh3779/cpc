@@ -335,6 +335,7 @@ class DeployBackend:
                 state["approval"] = "executed"          # 실패해도 같은 승인으로 다시 실행하지 않는다(이미 만든 자원이 있을 수 있다)
                 state["phase"] = "executed"
                 state["executed_at"] = self._now()
+            self._mark_unconfirmed(plan_id, state)
             if self._persist():
                 self._arm_auto_teardown(plan_id)        # 일부만 만들었을 수 있다 — 자동 정리도 건다
             else:
@@ -347,6 +348,7 @@ class DeployBackend:
             state["phase"] = "executed"
             state["created"] = list(res.created)
             state["executed_at"] = self._now()
+        self._mark_unconfirmed(plan_id, state)
         if not self._persist():                         # 기록 없이 성공이라고 답하지 않는다 — 방금 만든 것을 바로 지우기 시작한다
             self._store_failed_after_run(plan_id)
             if self.run_ledger is not None:
@@ -392,6 +394,19 @@ class DeployBackend:
         except OSError as exc:
             self.audit.append("held", resource_id="", code="deploy_state_write_failed", details={"error": type(exc).__name__})
             return False
+
+    def _mark_unconfirmed(self, plan_id: str, state: dict[str, Any]) -> None:
+        """실행이 끝났는데 이 계획의 생성 의도가 아직 확정 전이면(응답을 잃음 등) 「확정 못 한 자원」으로 표시한다 — 정리가 지우기 전에 다시 대조해
+        찾은 것을 지우고 의도 기록을 확정할 때까지 「완료」로 닫지 않는다(서버를 다시 켜지 않은 경우도, #227 리뷰). 대조할 수단이 없는 모드는 하지 않는다."""
+        if self._recheck_unknown is None:
+            return
+        try:
+            pending = plan_id in self._intents_factory().unresolved()
+        except Exception:                                    # 의도 기록을 못 읽으면 모르는 것으로 본다(닫지 않는 쪽)
+            pending = True
+        if pending:
+            with self._lock:
+                state["unknown"] = sorted(set(state.get("unknown") or []) | {"생성 결과 확인 전"})
 
     def _forget_start(self, plan_id: str, state: dict[str, Any]) -> None:
         """클라우드를 부르기 전에 멈췄다(세션 실패·승인 만료·기록 실패) — 시작 기록을 거두고 승인 전 상태로 돌린다."""
