@@ -117,11 +117,13 @@ function DeployOverview({
             설계로 돌아가기
           </button>
           <div className="ps-deploy-footer-spacer" />
-          <span className="ps-deploy-badge" style={{ background: '#f3e4fd' }}>
-            데모
-          </span>
+          {(backend.mode === 'mock' || backend.mode === null) && (
+            <span className="ps-deploy-badge" style={{ background: '#f3e4fd' }}>
+              데모
+            </span>
+          )}
           <button type="button" className="ps-deploy-primary-button" onClick={onViewApproval}>
-            모의 배포 결과 보기
+            {backend.mode === 'mock' || backend.mode === null ? '모의 배포 결과 보기' : '배포 승인 요청서 보기'}
           </button>
         </div>
         <p className="ps-deploy-footnote">

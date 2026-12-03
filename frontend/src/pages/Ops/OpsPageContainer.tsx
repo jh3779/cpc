@@ -3,6 +3,7 @@ import OpsPage from './OpsPage'
 import { fetchOpsStatus, OpsActionError } from './opsActions'
 import { mapOpsStatusToOverview } from './mapApiToOpsData'
 import { useBackendMode } from '../../hooks/useBackendMode'
+import Teardown from '../../components/Teardown/Teardown'
 import type { OpsOverviewData } from '../../types/ops'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import './OpsPageContainer.css'
@@ -58,6 +59,12 @@ export default function OpsPageContainer({
         </button>
         {status === 'error' && <span className="ps-ops-server-error">{errorMessage}</span>}
       </div>
+      {planId && (
+        <div className="ps-ops-teardown">
+          {/* 배포 화면을 떠나도 되돌릴 수 있게: 이 서버가 실행한 배포일 때만 보인다(Teardown이 스스로 숨는다) */}
+          <Teardown planId={planId} />
+        </div>
+      )}
       <OpsPage
         key={live?.key ?? 'empty'}
         data={live?.data ?? emptyOverview(backend.label)}
