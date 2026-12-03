@@ -17,7 +17,7 @@ from server_guard import gate
 from server_guard.backup import BackupVerifier
 from server_guard.executor import IntentLog, execute_delete
 from server_guard.gate import Approval, Ledger, Verdict, evaluate_delete
-from server_guard.model import Function
+from server_guard.model import Function, InstanceProfile, ResourceSpec
 from server_guard.port import AccessDenied, CloudUnavailable
 
 from conftest import World
@@ -38,6 +38,71 @@ def _decide(w, rid):
 
 
 # ---- L0: 판정 ----
+
+def _hold_with_profile(w, role, profile="prof-a"):
+    """인스턴스 프로파일 `profile`이 역할 `role`을 담는다(서버를 띄울 때 쓰는 권한 묶음)."""
+    w.fake.create(ResourceSpec("instance_profile", profile, {"env": "test"}, {"role": role}))
+
+
+def test_role_held_by_an_instance_profile_is_held_with_the_profile_name():
+    """인스턴스 프로파일이 담고 있는 역할도 사용 중이다 — 함수만 보던 이전 판정은 이 경우 ALLOW했다(이전 「알려진 한계」 시험)."""
+    w, rid = _role_world()
+    _hold_with_profile(w, rid)
+    d = _decide(w, rid)
+    assert (d.verdict, d.code, d.reasons) == (Verdict.HOLD, "role_in_use", ("role_in_use:instance_profile:prof-a",))
+
+
+def test_functions_and_profiles_are_listed_together_sorted():
+    w, rid = _role_world(users=[("fn-b", "shared-role")])
+    _hold_with_profile(w, rid)
+    assert _decide(w, rid).reasons == ("role_in_use:fn-b", "role_in_use:instance_profile:prof-a")
+
+
+def test_profile_holding_another_role_does_not_block():
+    w, rid = _role_world()
+    w.fake.add_role("another-role", tags={"env": "test"})
+    _hold_with_profile(w, "another-role")
+    assert _decide(w, rid).verdict is Verdict.ALLOW
+
+
+def test_profile_whose_role_is_unknown_holds_but_an_empty_profile_does_not():
+    """역할을 알 수 없는 프로파일(`role=None`)은 이 역할을 담았을 수 있으므로 보류한다. 빈 프로파일(`role=""`)은 이 역할을 담지 않는다."""
+    from server_guard.model import InstanceProfile
+    w, rid = _role_world()
+    real = w.fake.list_inventory
+
+    def with_profile(role):
+        def listing(kinds=None):
+            if kinds is not None and "instance_profile" in kinds:
+                return [InstanceProfile(id="prof-x", tags={"env": "test"}, created_at=w.clock.now(), created_by="human", role=role)]
+            return real(kinds)
+        return listing
+    w.fake.list_inventory = with_profile(None)
+    assert _decide(w, rid).code == "role_usage_unknown"
+    w.fake.list_inventory = with_profile("")
+    assert _decide(w, rid).verdict is Verdict.ALLOW
+
+
+def test_moto_empty_profile_reads_as_empty_not_unknown(moto_b):
+    """L1: 역할이 없는 프로파일은 어댑터가 빈 문자열로 돌려준다(이전에는 None이라 '알 수 없음'과 구분되지 않았다)."""
+    b = moto_b
+    b.iam.create_instance_profile(InstanceProfileName="empty-profile")
+    profiles = [p for p in b.cloud.list_inventory(["instance_profile"]) if isinstance(p, InstanceProfile)]
+    assert [(p.id, p.role) for p in profiles] == [("empty-profile", "")]
+
+
+def test_profile_lookup_failure_holds_as_unknown():
+    """프로파일 목록을 읽지 못하면(예: 정리용 정책 v03에는 프로파일 조회 권한이 없다) 「쓰는 곳이 없다」로 읽지 않고 보류한다."""
+    w, rid = _role_world()
+    real = w.fake.list_inventory
+
+    def no_profiles(kinds=None):
+        if kinds is not None and "instance_profile" in kinds:
+            raise AccessDenied("iam:ListInstanceProfiles")
+        return real(kinds)
+    w.fake.list_inventory = no_profiles
+    assert _decide(w, rid).code == "role_usage_unknown"
+
 
 def test_role_used_by_a_live_function_is_held_with_the_function_name():
     w, rid = _role_world(users=[("fn-b", "shared-role")])
@@ -203,6 +268,18 @@ def test_moto_function_in_another_region_is_only_seen_when_that_region_is_config
     assert evaluate_delete(cloud=broken, ledger=Ledger(), **kw).code == "role_usage_unknown"
 
 
+def test_role_used_only_by_an_instance_profile_is_held(moto_b):
+    """역할이 인스턴스 프로파일에만 붙어 있고 그 역할을 쓰는 함수가 없어도 사용 중으로 보고 보류한다(L1 moto).
+    이전에는 `role_users`가 함수만 읽어 이 경우를 ALLOW했고, 이 시험이 그 한계를 고정하고 있었다."""
+    b = moto_b
+    b.role("profile-only-role", {"env": "test"})
+    b.cloud.create(ResourceSpec("instance_profile", "profile-only-profile", {"env": "test"}, {"role": "profile-only-role"}))
+    profiles = [p for p in b.cloud.list_inventory(["instance_profile"]) if isinstance(p, InstanceProfile)]
+    assert [(p.id, p.role) for p in profiles] == [("profile-only-profile", "profile-only-role")]  # 전제: 프로파일이 이 역할을 실제로 가리킴
+    d = evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "profile-only-role"))
+    assert (d.verdict, d.code, d.reasons) == (Verdict.HOLD, "role_in_use", ("role_in_use:instance_profile:profile-only-profile",))
+
+
 def test_moto_explicit_function_listing_returns_role_names(moto_b):
     b = moto_b
     b.role("r1", {"env": "test"})
@@ -282,6 +359,9 @@ def scenario_failures() -> list[str]:
         raise RuntimeError("예상 밖")
     w6.fake.list_inventory = _boom
     check("unexpected_error_holds", lambda: _decide(w6, rid6).code == "role_usage_unknown")
+    w7, rid7 = _role_world()
+    _hold_with_profile(w7, rid7)
+    check("profile_holder_is_held", lambda: _decide(w7, rid7).code == "role_in_use")
     return bad
 
 
@@ -310,12 +390,24 @@ def _block_everything(cloud, role_id):
     return sorted(f.id for f in cloud.list_inventory(["function"]))                      # 변조: 역할을 보지 않고 모든 함수를 사용처로 셈
 
 
+def _functions_only(cloud, role_id):
+    """변조: 이전 구현 — 함수만 보고 인스턴스 프로파일은 보지 않는다."""
+    users = []
+    for f in cloud.list_inventory(["function"]):
+        if not isinstance(f, Function) or f.role_id is None:
+            raise CloudUnavailable("function_role_unknown")
+        if f.role_id == role_id:
+            users.append(f.id)
+    return sorted(users)
+
+
 MUTANTS = {
     "항상 사용처 없음": lambda real: (lambda cloud, role_id: []),
     "확인 실패를 없음으로 읽음(fail-open)": _swallow_errors,
     "부분 문자열 비교": lambda real: _substring_match,
     "역할을 모르는 함수 건너뜀": lambda real: _ignore_unknown,
     "역할을 보지 않고 전부 사용처로 셈": lambda real: _block_everything,
+    "인스턴스 프로파일을 보지 않음(이전 구현)": lambda real: _functions_only,
 }
 
 

@@ -1,0 +1,6 @@
+{
+  "name": "holdout-web-and-handler-export",
+  "dependencies": {
+    "express": "^4.19.0"
+  }
+}

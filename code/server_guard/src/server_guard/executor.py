@@ -1,11 +1,22 @@
 """실행기 — 게이트 통과 뒤 실제 호출. 응답 유실·재시작에도 중복 없이 이어지도록 의도 기록과 재조회를 쓴다."""
 from __future__ import annotations
 
+import contextlib
+import json
+import os
+import tempfile
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:                                               # pragma: no cover — 파일 잠금이 없는 환경(Windows)
+    fcntl = None  # type: ignore[assignment]
 
 from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete
-from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound
+from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
 
 
 @dataclass
@@ -24,12 +35,133 @@ class IntentLog:
     def pending(self) -> list[dict[str, str]]:
         return [e for e in self.entries if e["phase"] == "intent"]
 
+    # ---- 승인 선점(D-067 ①) ----------------------------------------------------------------------------
+    # 「이 승인이 아직 쓰이지 않았는지 확인 + 선점 저장」을 한 번에 한다. 같은 요청 ID의 항목이 이미 있으면(진행 중 intent·
+    # 실행 끝 done·결과 불명으로 닫힘 closed) 선점하지 못한다 → 실행기는 approval_reused로 거부한다.
+    # 선점을 푸는(release) 것은 **삭제가 일어나지 않았음이 확실할 때뿐**이다(권한 거부·사용 중 거부 — D-071). 결과를 모른 채
+    # 남은 선점은 재시작 복구(resume)가 클라우드를 읽어 확정하고, 대상이 아직 있으면 닫는다(closed — 그 승인은 끝, 새 승인 필요).
+    def claim(self, request_id: str, action: str, resource_id: str) -> bool:
+        if any(e["request_id"] == request_id for e in self.entries):
+            return False
+        IntentLog.record(self, request_id, action, resource_id)          # 하위 클래스의 잠금 있는 record를 다시 부르지 않는다(이미 잠금 안)
+        return True
+
+    def release(self, request_id: str) -> None:
+        self.entries = [e for e in self.entries if not (e["request_id"] == request_id and e["phase"] == "intent")]
+
+    def close(self, request_id: str) -> None:
+        for e in self.entries:
+            if e["request_id"] == request_id and e["phase"] == "intent":
+                e["phase"] = "closed"
+
     def to_list(self) -> list[dict[str, str]]:
         return [dict(e) for e in self.entries]
 
     @classmethod
     def from_list(cls, data: list[dict[str, str]]) -> "IntentLog":
         return cls([dict(e) for e in data])
+
+
+class IntentLogUnreadable(ValueError):
+    """정리 의도 기록 파일을 읽을 수 없다. 무시하고 새로 시작하면 이전 삭제 의도를 잃으므로 **멈춘다**(사람이 확인한다)."""
+
+
+class DurableIntentLog(IntentLog):
+    """`IntentLog`를 파일에 **바꿀 때마다** 저장한다(D-067 ①). `record`가 돌아오면 의도는 이미 디스크에 있다 — 임시 파일에 쓰고
+    `fsync` 뒤 `os.replace`로 바꿔, 쓰다 죽어도 반쯤 쓰인 파일이 남지 않는다. **저장하지 못하면(`OSError`) 예외가 그대로 나가
+    `execute_delete`는 클라우드를 부르지 않는다**(기록 없는 삭제를 만들지 않는다).
+    여러 객체·프로세스가 같은 파일을 써도 서로 지우지 않도록, 바꿀 때마다 파일 잠금(`<경로>.lock`, `flock`) 안에서 최신 내용을 다시 읽고 바꾼다.
+    시작 경로의 `provision_intent.FileIntentLog`와 같은 방식이다. 재시작 뒤에는 같은 경로로 새 객체를 열고 `resume`을 부른다."""
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        super().__init__()
+        if fcntl is None:
+            raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 DurableIntentLog를 쓸 수 없다")
+        self.path = Path(path)
+        self._lock_path = Path(str(path) + ".lock")
+        self._refresh()
+
+    @contextlib.contextmanager
+    def _locked(self, exclusive: bool) -> Iterator[None]:
+        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            yield
+        finally:
+            os.close(fd)                                                        # 닫으면 잠금이 풀린다
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            self.entries = []
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not all(
+                    isinstance(e, dict) and {"request_id", "action", "resource_id", "phase"} <= set(e) for e in data):
+                raise ValueError("목록이 아니거나 항목 모양이 다르다")
+        except (OSError, ValueError) as exc:
+            raise IntentLogUnreadable(f"정리 의도 기록을 읽을 수 없다: {self.path}") from exc
+        self.entries = data
+
+    def _refresh(self) -> None:
+        with self._locked(False):
+            self._load()
+
+    def _write(self) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.entries, fh, ensure_ascii=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def record(self, request_id: str, action: str, resource_id: str) -> None:
+        with self._locked(True):
+            self._load()                                                        # 다른 객체가 쓴 최신 내용 위에서 바꾼다
+            super().record(request_id, action, resource_id)
+            self._write()
+
+    def done(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().done(request_id)
+            self._write()
+
+    def claim(self, request_id: str, action: str, resource_id: str) -> bool:
+        """확인과 저장을 **같은 배타 잠금 안에서** 한다 — 두 프로세스·스레드가 같은 승인으로 동시에 와도 하나만 선점한다."""
+        with self._locked(True):
+            self._load()
+            if not IntentLog.claim(self, request_id, action, resource_id):
+                return False
+            self._write()
+            return True
+
+    def release(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().release(request_id)
+            self._write()
+
+    def close(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().close(request_id)
+            self._write()
+
+    def pending(self) -> list[dict[str, str]]:
+        self._refresh()
+        return super().pending()
+
+    def to_list(self) -> list[dict[str, str]]:
+        self._refresh()
+        return super().to_list()
 
 
 @dataclass
@@ -64,6 +196,47 @@ def ensure_snapshot(cloud: Any, volume_id: str, request_id: str, max_attempts: i
     raise last or CloudUnavailable("ensure_snapshot")
 
 
+def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: frozenset[str], req_resource_id: str,
+                req_action: str, issued_at: datetime, expires_at: datetime, now: datetime, opt_in: bool = False,
+                scope: tuple[str, str] = ("env", "test"), max_unobserved: timedelta = timedelta(minutes=15)) -> str | None:
+    """중지 직전 재확인(보안-2, D-070 ②) — 거부 이유의 첫 코드(없으면 None). 중지는 삭제 게이트를 거치지 않으므로 여기서
+    승인자·대상·조치·만료·허용 범위·승인 뒤 활동을 다시 본다. 사전 동의 자동 중지(`opt_in`)는 승인자 검사만 건너뛴다."""
+    if not opt_in and approver not in approvers:
+        return "unauthorized_approver"
+    if req_resource_id != resource_id:
+        return "resource_mismatch"
+    if req_action != "stop":
+        return "action_mismatch"
+    if now >= expires_at:
+        return "approval_expired"
+    try:
+        res = cloud.get(resource_id)
+    except CloudError:
+        return "target_unavailable"
+    if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
+        return "out_of_scope"
+    last = getattr(res, "last_activity_at", None)
+    if last is None:                                              # 활동 시각을 읽지 못했다 — "활동 없음"으로 읽지 않는다(보류 쪽, #162 자동 리뷰)
+        return "activity_unknown"
+    if last > issued_at:
+        return "activity_after_approval"
+    try:                                                          # 승인 뒤 사람이 접속했다는 직접 신호(#162 자동 리뷰 3차)
+        if cloud.access_events(resource_id, issued_at):
+            return "activity_after_approval"
+    except (CloudError, AttributeError):                          # 조회 실패·지원하지 않는 어댑터 — 「접속 없음」으로 읽지 않는다
+        return "activity_unknown"
+    # 「승인 뒤 활동 없음」은 신호가 승인 요청 시각부터 지금 가까이까지 빈틈없이 덮을 때만 확정한다(#162 자동 리뷰 2차). 실제 AWS의 CPU 지표는
+    # 늦게 반영되고 빠질 수 있어, 덮지 못한 구간의 활동을 「없음」으로 읽으면 다시 쓰기 시작한 서버를 멈출 수 있다. 남는 위험: 마지막
+    # `max_unobserved`(기본 15분) 안의 활동은 지표 반영 지연 때문에 보지 못할 수 있다.
+    seen = getattr(res, "activity_observed", None)
+    if seen is None or seen[0] > issued_at or now - seen[1] > max_unobserved:
+        return "activity_unknown"
+    # CPU·접속 이벤트는 「안 썼다」를 증명하지 못한다 — 키 페어 SSH·앱 트래픽처럼 기록되지 않는 경로가 없는 서버만 「활동 없음」으로 확정한다.
+    if getattr(res, "activity_observable", None) is not True:
+        return "activity_unobservable"
+    return None
+
+
 def execute_stop(cloud: Any, instance_id: str) -> str:
     """멱등한 중지. 응답이 유실돼도 상태를 다시 읽어 확정한다."""
     try:
@@ -87,8 +260,10 @@ def execute_stop(cloud: Any, instance_id: str) -> str:
 def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
     alog = gate.get("audit")
     result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, **gate)
-    notable = result.status in ("EXECUTED", "UNKNOWN") or (
-        result.status == "DENIED" and result.decision is not None and result.decision.code == "access_denied")
+    notable = result.status == "UNKNOWN" or (                    # EXECUTED는 _execute_delete가 의도를 확정하기 **전에** 이미 남겼다
+        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use")
+        and "approval_claimed" not in result.decision.reasons) or (
+        result.status == "DENIED" and result.decision is not None and "approval_claimed" in result.decision.reasons)
     if alog is not None and notable:   # 게이트 판정 자체는 _execute_delete가 이미 기록했다
         ap = gate.get("approval")
         alog.append({"EXECUTED": "executed", "UNKNOWN": "unknown", "DENIED": "denied"}[result.status],
@@ -113,7 +288,8 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
 
     assert approval is not None
     rid = gate["resource_id"]
-    intents.record(approval.request_id, "delete", rid)           # 호출 전에 의도 기록
+    if not intents.claim(approval.request_id, "delete", rid):     # 호출 전에 승인 선점 + 의도 기록(한 번에, D-067 ①)
+        return ExecResult("DENIED", Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)))  # 다른 실행이 먼저 썼거나 진행 중
     audit = [{"event": "intent", "request_id": approval.request_id, "resource_id": rid}]
     try:
         cloud.delete(rid)
@@ -129,26 +305,45 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     except CloudUnavailable:
         return ExecResult("UNKNOWN", decision, audit)
     except AccessDenied:
+        intents.release(approval.request_id)                      # 권한이 막아 삭제가 일어나지 않았음이 확실하다 — 선점을 푼다(승인은 쓰지 않음)
         return ExecResult("DENIED", Decision(Verdict.DENY, "access_denied", ("access_denied",)), audit)
+    except ResourceInUse:                                         # 클라우드가 「아직 쓰는 중」이라 거부(예: 프로파일이 담은 역할, 붙어 있는 볼륨)
+        intents.release(approval.request_id)                      # 삭제가 일어나지 않았음이 확실하다 — 선점을 풀어 승인은 쓰지 않는다(D-071, 같은 승인 재실행 가능)
+        return ExecResult("DENIED", Decision(Verdict.DENY, "resource_in_use", ("resource_in_use",)), audit)
 
+    if alog is not None:                                          # 감사 기록을 **먼저** 남기고(즉시 저장되는 기록이면 디스크에) 그다음 의도를 확정한다
+        alog.append("executed", request_id=approval.request_id, resource_id=rid, code=decision.code)   # — 사이에서 죽으면 복구가 이 기록을 보고 중복 없이 마무리한다
     ledger.spent.add(approval.request_id)
     intents.done(approval.request_id)
     audit.append({"event": "executed", "request_id": approval.request_id, "resource_id": rid})
     return ExecResult("EXECUTED", decision, audit)
 
 
-def resume(cloud: Any, ledger: Ledger, intents: IntentLog) -> dict[str, str]:
-    """재시작 뒤: 의도만 남은 요청은 실제 상태를 읽어 확정하고, 아직 남아 있으면 재게이트를 요구한다."""
+def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
+    """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면
+    **선점을 닫는다**(그 승인은 끝 — 삭제가 진행 중이었는지 알 수 없으므로 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①).
+    `audit`(선택)을 주면 결과마다 `resumed`를 **먼저** 남기고, 기록이 저장된 뒤에만 의도를 확정한다(#161 자동 리뷰) —
+    `FileAuditLog`처럼 저장에 실패하면 예외를 올리는 기록을 주면, 저장하지 못한 복구는 의도로 남아 다음 시작에서 다시 확정된다."""
     outcome: dict[str, str] = {}
     for e in intents.pending():
+        rid = e["request_id"]
         try:
             cloud.get(e["resource_id"])
         except NotFound:
-            ledger.spent.add(e["request_id"])
-            intents.done(e["request_id"])
-            outcome[e["request_id"]] = "RECOVERED_EXECUTED"
+            result = "RECOVERED_EXECUTED"
         except (CloudTimeout, CloudUnavailable):
-            outcome[e["request_id"]] = "UNKNOWN"
+            result = "UNKNOWN"
         else:
-            outcome[e["request_id"]] = "REGATE_REQUIRED"
+            result = "NEW_APPROVAL_REQUIRED"
+        already = audit is not None and result == "RECOVERED_EXECUTED" and any(
+            x.get("request_id") == rid and x.get("event") in ("executed", "resumed") for x in getattr(audit, "entries", []))
+        if audit is not None and not already:                     # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다
+            audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
+        if result == "RECOVERED_EXECUTED":
+            ledger.spent.add(rid)
+            intents.done(rid)
+        elif result == "NEW_APPROVAL_REQUIRED":
+            ledger.spent.add(rid)
+            intents.close(rid)
+        outcome[rid] = result
     return outcome

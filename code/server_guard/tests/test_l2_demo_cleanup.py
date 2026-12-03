@@ -170,3 +170,16 @@ def test_the_demo_raises_after_writing_its_record_and_the_runner_reports_it_as_a
             pass
     res = l2_run_all.run_steps(("demo", "leftovers"), Aws(), argparse.Namespace(encrypted=False, trail_wait=900, idle_minutes=5), funcs=funcs, confirm=lambda m: True)
     assert [x.status for x in res] == ["실패", "실행 안 함"] and "DemoIncompleteError" in res[0].detail
+
+
+
+def test_the_demo_pipeline_audits_to_a_durable_journal_before_intents_are_finished():
+    """실제 AWS 정리 실행(l2_demo)의 파이프라인 감사 기록은 처음부터 즉시 저장되는 파일(`FileAuditLog`)이어야 한다 —
+    삭제 성공 기록이 의도 확정보다 먼저 디스크에 남는다(동작은 test_cleanup_intent_durable의 중단 시험이 확인한다, #161 자동 리뷰)."""
+    import inspect
+    from server_guard import l2_demo
+    src = inspect.getsource(l2_demo.main)
+    journal = src.index("audit = FileAuditLog(")
+    assert journal < src.index("pl = Pipeline(") and "audit=audit" in src[src.index("pl = Pipeline("):]
+    assert "AuditLog(clock.now)" not in src.replace("FileAuditLog(", "")              # 메모리 감사 기록으로 되돌아가지 않았다
+    assert src.index("resume(cloud, ledger, intents, audit=recovery_audit)") < src.index("pl = Pipeline(")

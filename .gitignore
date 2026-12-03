@@ -4,6 +4,10 @@
 *.pem
 *accessKeys*.csv
 credentials*.json
+# 정리 시연(l2_demo)이 실행 중에 남기는 삭제 의도 기록(D-067 ①) — 결과 보고서와 달리 커밋하지 않는다
+code/server_guard/results/l2_cleanup_intents*.json*
+code/server_guard/results/mcp_cleanup_intents*.json*
+code/server_guard/results/l2_audit_journal*.jsonl*
 __pycache__/
 *.pyc
 .venv/
@@ -11,3 +15,7 @@ __pycache__/
 
 # L2 실행 설정(계정 번호가 들어가는 개인 파일)
 l2_env.sh
+
+# 시작 시험(C4) 실행 중에 생기는 상태 파일(실행 의도·잠금) — 결과 보고서·감사 기록과 달리 커밋하지 않는다
+code/server_guard/results/*.lock
+code/server_guard/results/l2_start_intents*.json*

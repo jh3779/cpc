@@ -4,7 +4,8 @@ import pytest
 
 from server_guard.clock import SimClock
 from server_guard.fake_cloud import FakeCloud
-from server_guard.port import NotFound, NotSupported, ResourceInUse
+from server_guard.model import ResourceSpec
+from server_guard.port import AlreadyExists, NotFound, NotSupported, ResourceInUse
 
 from conftest import MANIFEST
 
@@ -83,6 +84,69 @@ def test_delete_semantics_in_use_volume_and_instance_termination():
     assert fake.get(data).state == "available"
     with pytest.raises(NotFound):
         fake.delete(iid)
+
+
+def test_db_instance_seed_defaults_then_create_via_spec_rejects_duplicate_name():
+    clock = SimClock(); fake = FakeCloud(clock)
+    seeded = fake.add_db_instance("sg-seed-db", engine="mysql")
+    seeded_r = fake.get(seeded)
+    assert (seeded_r.kind, seeded_r.engine, seeded_r.publicly_accessible, seeded_r.storage_encrypted) == (
+        "db_instance", "mysql", False, True)
+
+    created = fake.create(ResourceSpec("db_instance", name="sg-new-db", tags={"env": "test"},
+                                       params={"engine": "postgres", "allocated_storage_gb": 30}))
+    created_r = fake.get(created)
+    assert created_r.engine == "postgres" and created_r.allocated_storage_gb == 30 and created_r.created_by == "agent"
+
+    with pytest.raises(AlreadyExists):
+        fake.create(ResourceSpec("db_instance", name="sg-new-db"))
+
+
+def test_db_instance_delete_records_delete_dbinstance_event():
+    clock = SimClock(); fake = FakeCloud(clock)
+    did = fake.add_db_instance("sg-del-db")
+    fake.delete(did)
+    with pytest.raises(NotFound):
+        fake.get(did)
+    names = {e.name for e in fake.lookup_events(clock.now() - timedelta(hours=1))}
+    assert "DeleteDBInstance" in names
+
+
+def test_db_snapshot_is_pending_until_delay_then_create_rejects_non_db_instance():
+    clock = SimClock(); fake = FakeCloud(clock)
+    did = fake.add_db_instance("sg-dbsnap-src")
+    sid = fake.create_db_snapshot(did, tags={"request-id": "r1"})
+    assert fake.list_db_snapshots(did)[0].state == "pending"
+    clock.advance(timedelta(minutes=9)); assert fake.list_db_snapshots(did)[0].state == "pending"
+    clock.advance(timedelta(minutes=2))
+    snap = fake.list_db_snapshots(did)[0]
+    assert snap.id == sid and snap.state == "available" and snap.tags["request-id"] == "r1"
+    with pytest.raises(NotSupported):
+        fake.create_db_snapshot(fake.add_volume())
+
+
+def test_db_restore_check_running_then_succeeded():
+    clock = SimClock(); fake = FakeCloud(clock)
+    did = fake.add_db_instance("sg-dbrestore-src")
+    sid = fake.seed_db_snapshot(did, timedelta(hours=1))
+    task = fake.start_db_restore_check(sid)
+    check = fake.db_restore_check_status(task)
+    assert (check.status, check.level) == ("RUNNING", "shallow")
+    clock.advance(timedelta(minutes=21))
+    assert fake.db_restore_check_status(task).status == "SUCCEEDED"
+
+
+def test_db_snapshot_delete_records_event_and_list_filters_by_db():
+    clock = SimClock(); fake = FakeCloud(clock)
+    db1, db2 = fake.add_db_instance("sg-dbsnap-a"), fake.add_db_instance("sg-dbsnap-b")
+    s1, s2 = fake.seed_db_snapshot(db1, timedelta(hours=1)), fake.seed_db_snapshot(db2, timedelta(hours=1))
+    assert {s.id for s in fake.list_db_snapshots(db1)} == {s1}
+    assert {s.id for s in fake.list_db_snapshots()} == {s1, s2}
+    fake.delete(s1)
+    with pytest.raises(NotFound):
+        fake.get(s1)
+    names = {e.name for e in fake.lookup_events(clock.now() - timedelta(hours=1))}
+    assert "DeleteDBSnapshot" in names
 
 
 def test_lookup_events_by_window_and_name():

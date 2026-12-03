@@ -26,6 +26,15 @@ class Instance(Resource):
     state: str = "running"
     volume_ids: list[str] = field(default_factory=list)
     last_activity_at: datetime | None = None
+    # 활동 신호가 **빈틈없이 덮는 구간**(시작, 끝). None = 알 수 없음. 중지 직전 재확인(`executor.stop_denial`)이 「승인 뒤 활동 없음」을
+    # 확정할 수 있는지 본다 — 신호가 승인 요청 시각부터 지금 가까이까지 덮지 못하면 활동이 없다고 보지 않는다(#162 자동 리뷰 2차).
+    activity_observed: tuple[datetime, datetime] | None = None
+    # 사람이 이 서버를 쓰는 **모든 경로를 신호로 볼 수 있는가**. True = 키 페어가 없고 보안 그룹에 인바운드 규칙이 하나도 없어
+    # 접속이 Session Manager·EC2 Instance Connect·직렬 콘솔(CloudTrail에 남는 경로)뿐이다. False = 키 페어 SSH·앱 트래픽처럼 기록되지 않는
+    # 경로가 있다. None = 알 수 없음(보안 그룹을 읽지 못함). CPU는 「안 썼다」를 증명하지 못하므로 True일 때만 중지 직전에 「활동 없음」을
+    # 확정한다(#162 자동 리뷰 3차).
+    activity_observable: bool | None = None
+    key_name: str | None = None            # 붙은 키 페어 이름(없으면 None)
     instance_type: str = ""
     public_ip: bool | None = None          # None = 알 수 없음(읽지 못함). 템플릿이 만든 인스턴스는 False여야 한다
     image_id: str = ""
@@ -63,6 +72,33 @@ class Snapshot(Resource):
 
 
 @dataclass
+class DbInstance(Resource):
+    """S0 5절: engine·instance_class·allocated_storage_gb는 허용값이 정해져 있다(gate.py에서 검사).
+    master_password 필드는 의도적으로 없다 — 관리형 비밀(ManageMasterUserPassword)로 만들고 어디에도 남기지 않는다."""
+    engine: str = ""  # postgres | mysql
+    instance_class: str = "db.t3.micro"
+    allocated_storage_gb: int = 20
+    publicly_accessible: bool = False
+    storage_encrypted: bool = True
+    multi_az: bool = False
+    state: str = "available"
+    security_group_ids: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.kind = "db_instance"
+
+
+@dataclass
+class DbSnapshot(Resource):
+    """RDS 스냅샷. 볼륨 스냅샷(Snapshot)과 달리 내용 기준값(manifest)이 없다 — 복원 검사는 항상 얕은 검증이다(gate.py)."""
+    db_instance_id: str = ""
+    state: str = "pending"  # pending | available | failed  (RDS 용어, EBS의 completed/error와 다름)
+
+    def __post_init__(self) -> None:
+        self.kind = "db_snapshot"
+
+
+@dataclass
 class LogGroup(Resource):
     retention_days: int | None = None  # None = 만료 없음
     stored_bytes: int = 0
@@ -97,7 +133,7 @@ class SecurityGroup(Resource):
 
 @dataclass
 class InstanceProfile(Resource):
-    role: str | None = None                               # 프로파일에 들어 있는 역할 이름(정확히 하나여야 한다). None = 비어 있음·알 수 없음
+    role: str | None = None                               # 프로파일에 들어 있는 역할 이름(최대 하나). "" = 빈 프로파일, None = 알 수 없음(게이트는 보류)
 
     def __post_init__(self) -> None:
         self.kind = "instance_profile"
@@ -118,9 +154,15 @@ class Function(Resource):
 @dataclass(frozen=True)
 class Event:
     time: datetime
-    name: str  # RunInstances, CreateVolume, CreateLogGroup, CreateRole, CreateSnapshot ...
+    name: str  # RunInstances, CreateVolume, CreateLogGroup, CreateRole, CreateSnapshot, CreateDBInstance, CreateDBSnapshot ...
     resource_id: str
     actor: str
+
+
+# 사람이 서버에 **접속했다**는 직접 신호(CloudTrail 관리 이벤트, 이벤트 이름 → 대상 인스턴스 ID가 담긴 요청 필드).
+# 키 페어로 바로 들어오는 SSH는 AWS가 기록하지 않는다 — 그래서 `Instance.activity_observable`이 따로 있다.
+ACCESS_EVENTS: dict[str, str] = {"StartSession": "target", "SendSSHPublicKey": "instanceId",
+                                 "SendSerialConsoleSSHPublicKey": "instanceId"}
 
 
 @dataclass(frozen=True)
@@ -133,7 +175,7 @@ class RestoreCheck:
 @dataclass
 class ResourceSpec:
     """생성 요청 한 건. 시작 단계 템플릿(provision.py)이 만들고 CloudPort.create가 받는다.
-    kind: instance | volume | log_group | role | function. tags는 생성과 동시에 붙는다(나중에 붙이지 않는다)."""
+    kind: instance | volume | log_group | role | function | db_instance. tags는 생성과 동시에 붙는다(나중에 붙이지 않는다)."""
     kind: str
     name: str = ""
     tags: dict[str, str] = field(default_factory=dict)

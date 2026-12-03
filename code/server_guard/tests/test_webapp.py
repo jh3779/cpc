@@ -157,7 +157,8 @@ def server():
 
 
 def req(app, method, path, body=None, headers=None):
-    conn = http.client.HTTPConnection(w.HOST, app.port, timeout=10)
+    # 대기 한도 10초는 CPU가 붐비는 전체 병렬 실행에서 /mock-run(요청 안에서 moto로 모의 배포)이 넘기곤 했다(11-29(일), Moreumi 님 보고 #68). 시험이 재려는 것은 속도가 아니라 흐름이라 넉넉히 둔다.
+    conn = http.client.HTTPConnection(w.HOST, app.port, timeout=120)
     h = {"Host": f"{w.HOST}:{app.port}", **(headers or {})}
     if body is not None:
         body = urllib.parse.urlencode(body)
@@ -195,6 +196,25 @@ def test_posts_without_the_page_token_or_from_another_origin_are_refused(server)
     assert req(app, "POST", "/reset", {"token": "wrong"})[0] == 403
     assert req(app, "POST", "/reset", {"token": app.token}, headers={"Origin": "http://evil.example"})[0] == 403
     assert req(app, "POST", "/reset", {"token": app.token})[0] == 303
+
+
+def test_a_post_from_the_page_itself_is_accepted_with_the_origin_a_browser_sends(server):
+    # 2026-11-30(월) 실제 Chrome에서 이 화면의 버튼(POST)이 모두 "같은 출처의 요청만 받습니다"(403)로 거부되는 것을 재현했다.
+    # 원인: 응답 헤더 `Referrer-Policy: no-referrer`이면 Chrome이 폼 POST의 `Origin`을 **'null'로 보낸다**(같은 조건에서 정책이 없으면 실제 출처를 보낸다).
+    # 위의 시험은 `Origin`을 직접 적어 보내서 이 상호작용을 한 번도 재현하지 못했다. 브라우저는 응답 헤더가 정한 모양으로 `Origin`을 보내므로,
+    # (1) 응답의 정책이 브라우저가 실제 출처를 보내게 하는 값이고 (2) 그 실제 출처의 POST는 통과하는지를 함께 본다.
+    srv, app = server
+    _, headers, _ = req(app, "GET", "/")
+    assert headers["Referrer-Policy"] == "same-origin", headers["Referrer-Policy"]     # no-referrer면 Chrome이 Origin: null을 보낸다 → 모든 버튼이 막힌다
+    real_origin = f"http://{w.HOST}:{app.port}"
+    assert req(app, "POST", "/reset", {"token": app.token}, headers={"Origin": real_origin})[0] == 303
+
+
+def test_an_opaque_null_origin_is_still_refused(server):
+    # 위 수정은 헤더를 고친 것이지 출처 검사를 느슨하게 한 것이 아니다 — 'null' 출처(샌드박스 iframe·다른 출처에서 넘어온 요청 등)는 여전히 거부한다.
+    srv, app = server
+    assert req(app, "POST", "/reset", {"token": app.token}, headers={"Origin": "null"})[0] == 403
+    assert req(app, "POST", "/analyze", {"token": app.token, "folder": "/tmp"}, headers={"Origin": "null"})[0] == 403
 
 
 def test_oversized_bodies_and_unknown_routes_are_refused(server):
@@ -274,19 +294,6 @@ def test_the_mock_result_says_which_kinds_tags_were_not_verified(plain_project):
     page = w.render_page(app.state, app.token)
     assert "태그를 확인하지 못한 종류" in page and "log_group" in page
     assert "계획과 다른 점" in page and "없음(단," in page                                         # '없음'만 보이지 않는다
-
-
-def test_a_run_that_stops_at_a_kind_the_adapter_cannot_create_does_not_mark_the_later_kinds_unverified(project):
-    """자동 리뷰 #72(2차): DB에서 멈추면 뒤의 로그 그룹은 만들어지지 않았는데도 '만든 뒤 태그 미확인'으로 나왔다."""
-    pytest.importorskip("moto")
-    app = prepared_for(project)                                                                  # DB가 있는 웹 앱 — 어댑터가 아직 db_instance를 만들지 못한다
-    kinds = [s.kind for s in app.state.prepared.deployment.plan.specs]
-    assert "db_instance" in kinds and kinds.index("log_group") > kinds.index("db_instance")
-    app.mock_run()
-    m = app.state.mock
-    assert m.status != "CREATED" and "log_group" not in m.unverified_tags and m.unverified_tags == [], (m.status, m.created, m.unverified_tags)
-    page = w.render_page(app.state, app.token)
-    assert "log_group — 어댑터가 이 종류의 태그를" not in page and "없음(단," not in page                  # 만들지 않은 종류를 '미확인'으로 적지 않는다
 
 
 def test_a_function_run_that_stops_at_the_function_lists_neither_the_function_nor_the_log_group():

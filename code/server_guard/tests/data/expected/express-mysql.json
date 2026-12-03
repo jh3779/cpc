@@ -1,0 +1,12 @@
+{
+  "kind": "web_app",
+  "runtime": "node",
+  "framework": "express",
+  "entry": "server.js",
+  "port": 4000,
+  "needs": {
+    "db": "sql",
+    "db_engine": "mysql",
+    "storage": "unknown"
+  }
+}

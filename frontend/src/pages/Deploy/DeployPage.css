@@ -1,0 +1,900 @@
+/* Shared bits */
+
+.ps-deploy-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-size: 16px;
+  font-weight: 500;
+  color: #10171f;
+  white-space: nowrap;
+}
+
+.ps-deploy-section-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-primary-button {
+  padding: 16px 22px;
+  border-radius: 9px;
+  border: none;
+  background: #10171f;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+  cursor: pointer;
+}
+
+.ps-deploy-primary-button:disabled {
+  background: #dfe6eb;
+  color: #7b8b98;
+  cursor: not-allowed;
+}
+
+.ps-deploy-secondary-button {
+  padding: 16px 22px;
+  border-radius: 9px;
+  border: 1px solid #b9cedd;
+  background: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+  cursor: pointer;
+}
+
+.ps-deploy-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+
+.ps-deploy-footer-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+}
+
+.ps-deploy-footer-spacer {
+  flex: 1 1 0;
+}
+
+.ps-deploy-footnote {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-error-text {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: #b3261e;
+}
+
+/* Header */
+
+.ps-deploy-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-deploy-header-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-deploy-header-note {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: #526777;
+}
+
+.ps-deploy-title {
+  margin: 0;
+  font-size: 38px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-subtitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+/* Readiness card */
+
+.ps-deploy-readiness {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  padding: 24px 26px;
+  border-radius: 16px;
+  background: #f1f9fe;
+}
+
+.ps-deploy-readiness-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-readiness-stats {
+  display: flex;
+  gap: 20px;
+  width: 100%;
+}
+
+.ps-deploy-stat {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px;
+  border-radius: 10px;
+  background: #fff;
+  border: none;
+  text-align: left;
+  font: inherit;
+}
+
+.ps-deploy-stat--action {
+  cursor: pointer;
+}
+
+.ps-deploy-stat-label {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: #526777;
+}
+
+.ps-deploy-stat-value {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-gate-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-deploy-disabled-pill {
+  flex-shrink: 0;
+  padding: 16px 22px;
+  border-radius: 9px;
+  background: #dfe6eb;
+  font-size: 17px;
+  font-weight: 700;
+  color: #617483;
+}
+
+.ps-deploy-approval-gate-reason {
+  margin: 0;
+  flex: 1 1 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+/* Resources + checklist columns */
+
+.ps-deploy-columns {
+  display: flex;
+  gap: 24px;
+  width: 100%;
+}
+
+.ps-deploy-resources {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ps-deploy-resource-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid #d8e7f0;
+  background: #fff;
+}
+
+.ps-deploy-resource-name {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-resource-type {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: #526777;
+}
+
+.ps-deploy-resource-desc {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #10171f;
+}
+
+.ps-deploy-checklist {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 20px;
+  padding: 24px;
+  border-radius: 14px;
+  background: #f1f9fe;
+}
+
+.ps-deploy-checklist-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.ps-deploy-checklist-label {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-checklist-desc {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-checklist-condition {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  padding: 18px;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.ps-deploy-checklist-condition-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-checklist-condition-desc {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #10171f;
+}
+
+/* AWS connect — step pills */
+
+.ps-deploy-aws-steps {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-deploy-aws-step {
+  flex: 1 1 0;
+  padding: 14px 16px;
+  border-radius: 10px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-aws-step--1 {
+  background: #cee9fc;
+}
+
+.ps-deploy-aws-step--2 {
+  background: #ddeffc;
+  font-weight: 500;
+  color: #526777;
+}
+
+.ps-deploy-aws-step--3 {
+  background: #f1f9fe;
+  font-weight: 500;
+  color: #526777;
+}
+
+.ps-deploy-aws-arrow {
+  font-size: 18px;
+  font-weight: 500;
+  color: #526777;
+}
+
+/* AWS connect — methods + permissions */
+
+.ps-deploy-aws-grid {
+  display: flex;
+  gap: 24px;
+  width: 100%;
+}
+
+.ps-deploy-aws-methods {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px;
+  border-radius: 16px;
+  background: #f1f9fe;
+}
+
+.ps-deploy-aws-method {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid #d8e7f0;
+  background: #fff;
+}
+
+.ps-deploy-aws-method--recommended {
+  border: 2px solid #10171f;
+}
+
+.ps-deploy-aws-method-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ps-deploy-aws-method-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-aws-method-desc {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-aws-arn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.ps-deploy-aws-arn-label {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-aws-arn-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-deploy-aws-arn-input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 9px;
+  border: 1px solid #b9cedd;
+  background: #fff;
+  font-size: 15px;
+  color: #10171f;
+}
+
+.ps-deploy-aws-arn-input::placeholder {
+  color: #8a9aa8;
+}
+
+.ps-deploy-aws-arn-hint {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-aws-permissions {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 440px;
+  flex-shrink: 0;
+  padding: 24px;
+  border-radius: 16px;
+  border: 1px solid #d8e7f0;
+  background: #fff;
+}
+
+.ps-deploy-aws-permission-title {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-aws-permission-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 16px;
+  border-radius: 10px;
+  color: #10171f;
+  font-size: 15px;
+}
+
+.ps-deploy-aws-permission-box p {
+  margin: 0;
+}
+
+.ps-deploy-aws-permission-box--allow {
+  background: #f1f9fe;
+}
+
+.ps-deploy-aws-permission-box--deny {
+  background: #fbe8c6;
+}
+
+.ps-deploy-aws-permission-note {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  color: #526777;
+}
+
+/* AWS connect — glossary */
+
+.ps-deploy-glossary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 20px 24px;
+  border-radius: 14px;
+  background: #ecebfd;
+}
+
+.ps-deploy-glossary-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-glossary-grid {
+  display: flex;
+  gap: 24px;
+  width: 100%;
+}
+
+.ps-deploy-glossary-item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-deploy-glossary-term {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-glossary-desc {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  color: #526777;
+}
+
+/* Approval screen layout */
+
+.ps-deploy-approval-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+  width: 100%;
+}
+
+.ps-deploy-approval-main {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.ps-deploy-approval-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 260px;
+  flex-shrink: 0;
+}
+
+.ps-deploy-approval-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  width: 100%;
+  padding: 28px;
+  border-radius: 12px;
+  border: 1px solid #dce8f0;
+  background: #fff;
+}
+
+.ps-deploy-approval-doc-head {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ps-deploy-approval-doc-badges {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ps-deploy-approval-doc-step {
+  flex: 1 1 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-doc-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-doc-line {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-approval-doc-line--small {
+  font-size: 14px;
+}
+
+.ps-deploy-approval-doc-code {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-divider {
+  height: 3px;
+  width: 100%;
+  background: #10171f;
+}
+
+.ps-deploy-approval-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+}
+
+.ps-deploy-approval-section-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+/* Approval — resource table */
+
+.ps-deploy-approval-table {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border: 1px solid #dce8f0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ps-deploy-approval-row {
+  display: grid;
+  grid-template-columns: 1fr 250px 90px;
+  align-items: start;
+  gap: 16px;
+  width: 100%;
+  padding: 14px;
+  border-top: 1px solid #dce8f0;
+  font-size: 15px;
+  color: #10171f;
+  overflow-wrap: anywhere;
+}
+
+.ps-deploy-approval-row--head {
+  border-top: none;
+  background: #f1f9fe;
+  font-weight: 700;
+}
+
+.ps-deploy-approval-cell-name {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ps-deploy-approval-cell-name strong {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.ps-deploy-approval-cell-name small {
+  font-size: 14px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-approval-status {
+  color: #526777;
+}
+
+/* Approval — fee cards */
+
+.ps-deploy-approval-fee-cards {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+}
+
+.ps-deploy-approval-fee-card {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 8px;
+  background: #f1f9fe;
+}
+
+.ps-deploy-approval-fee-label {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-approval-fee-value {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-fee-note {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+/* Approval — conditions */
+
+.ps-deploy-approval-conditions {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border: 1px solid #dce8f0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ps-deploy-approval-condition-row {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  gap: 20px;
+  width: 100%;
+  padding: 14px;
+  font-size: 16px;
+  color: #10171f;
+}
+
+.ps-deploy-approval-condition-row + .ps-deploy-approval-condition-row {
+  border-top: 1px solid #dce8f0;
+}
+
+.ps-deploy-approval-condition-row p {
+  margin: 0;
+}
+
+.ps-deploy-approval-condition-label {
+  font-weight: 700;
+}
+
+/* Approval — user approval card */
+
+.ps-deploy-approval-user-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  padding: 28px;
+  border-radius: 12px;
+  border: 1px solid #dce8f0;
+  background: #fff;
+}
+
+.ps-deploy-approval-user-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-user-sub {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-approval-user-question {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 400;
+  color: #10171f;
+  cursor: pointer;
+}
+
+.ps-deploy-approval-checkbox input {
+  width: 22px;
+  height: 22px;
+  accent-color: #10171f;
+}
+
+.ps-deploy-approval-actions {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+}
+
+/* Approval — right rail */
+
+.ps-deploy-approval-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px solid #dce8f0;
+  background: #fff;
+}
+
+.ps-deploy-approval-checks-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-check-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  font-size: 16px;
+}
+
+.ps-deploy-approval-check-item p {
+  margin: 0;
+}
+
+.ps-deploy-approval-check-label {
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-check-value {
+  color: #526777;
+}
+
+.ps-deploy-approval-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px solid #dce8f0;
+  background: #fff;
+}
+
+.ps-deploy-approval-gate-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ps-deploy-approval-gate-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-deploy-approval-gate-text {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-deploy-approval-back-link {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 16px;
+  font-weight: 700;
+  color: #2f709f;
+  cursor: pointer;
+}

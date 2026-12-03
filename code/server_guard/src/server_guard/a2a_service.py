@@ -70,7 +70,7 @@ def task_id_for(snapshot_id: str) -> str:
     return f"restore-{snapshot_id}"
 
 
-def _log(state_dir: Path, **ev: Any) -> None:
+def log_event(state_dir: Path, **ev: Any) -> None:
     ev["ts"] = time.time()
     with open(state_dir / "events.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(ev) + "\n")
@@ -136,13 +136,13 @@ class RestoreCheckExecutor(AgentExecutor):
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         snap = context.get_user_input().strip()
         if snap in self.checks:                 # 같은 스냅샷이 이 프로세스에서 이미 검사 중 → 새 검사를 만들지 않는다
-            _log(self.state_dir, ev="dup_submit_ignored", snapshot=snap)
+            log_event(self.state_dir, ev="dup_submit_ignored", snapshot=snap)
             return
         if context.current_task is None:
             await event_queue.enqueue_event(new_task_from_user_message(context.message))
         ftid = self.cloud.start_restore_check(snap)
         self.checks[snap] = ftid
-        _log(self.state_dir, ev="check_started", snapshot=snap, fake_task=ftid,
+        log_event(self.state_dir, ev="check_started", snapshot=snap, fake_task=ftid,
              resumed=context.current_task is not None)
         await event_queue.enqueue_event(self._status(context, TaskState.TASK_STATE_WORKING, "WORKING"))
         last_hb = time.monotonic()
@@ -154,7 +154,7 @@ class RestoreCheckExecutor(AgentExecutor):
             if time.monotonic() - last_hb >= HEARTBEAT_SECONDS:   # 하트비트: 상태 타임스탬프가 계속 갱신된다
                 last_hb = time.monotonic()
                 await event_queue.enqueue_event(self._status(context, TaskState.TASK_STATE_WORKING, "WORKING"))
-        _log(self.state_dir, ev="check_done", snapshot=snap, status=rc.status, level=rc.level, reason=rc.reason)
+        log_event(self.state_dir, ev="check_done", snapshot=snap, status=rc.status, level=rc.level, reason=rc.reason)
         payload = json.dumps({"status": rc.status, "level": rc.level, "reason": rc.reason})
         state = TaskState.TASK_STATE_COMPLETED if rc.status == "SUCCEEDED" else TaskState.TASK_STATE_FAILED
         await event_queue.enqueue_event(self._status(context, state, payload))
@@ -196,7 +196,7 @@ def build_app(port: int, state_dir: Path, store: str, restore_seconds: float) ->
 
     async def counting_app(scope, receive, send):           # 서비스 측에서 실제로 받은 POST(=A2A RPC) 수를 센다
         if scope["type"] == "http" and scope["method"] == "POST":
-            _log(state_dir, ev="http_post")
+            log_event(state_dir, ev="http_post")
         await inner(scope, receive, send)
 
     return counting_app  # type: ignore[return-value]

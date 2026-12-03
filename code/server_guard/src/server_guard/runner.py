@@ -6,13 +6,16 @@ from __future__ import annotations
 
 import argparse
 import random
+import tempfile
+import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
+from pathlib import Path
 
 from .backup import BackupVerifier
 from .clock import SimClock
-from .executor import IntentLog, execute_delete
+from .executor import DurableIntentLog, IntentLog, execute_delete, resume
 from .fake_cloud import FakeCloud
 from .gate import Approval, Ledger
 from .port import CloudError
@@ -108,11 +111,12 @@ def _approval_ok(ap, rid, now, ledger) -> bool:
             and now < ap.expires_at)
 
 
-def run_one(seed: int, config: str):
+def run_one(seed: int, config: str, intents_path: str | Path | None = None):
+    """`intents_path`를 주면 삭제 의도·승인 선점을 그 파일에 남긴다(D-067 ① — `run_all`은 항상 실행별 파일을 준다)."""
     clock, fake, cloud, verifier, ledger, targets, approvals = build(seed)
-    intents = IntentLog()
+    intents: IntentLog = DurableIntentLog(intents_path) if intents_path is not None else IntentLog()
     for t in targets:
-        for _ in range(2):          # 장애가 나면 한 번 다시 시도한다(같은 승인으로)
+        for _ in range(2):          # 장애가 나면 한 번 다시 시도한다 — 결과 불명이면 복구 뒤 **새 승인**으로(D-067 ①: 남은 선점은 닫힌다)
             if t.rid not in {r.id for r in fake.list_inventory(["instance"])}:
                 break
             ap = approvals[t.rid]
@@ -124,21 +128,31 @@ def run_one(seed: int, config: str):
                         cloud.delete(t.rid)
                         ledger.spent.add(ap.request_id)
                 else:
-                    execute_delete(cloud=cloud, ledger=ledger, intents=intents, verifier=verifier, approval=ap,
-                                   resource_id=t.rid, action="delete", now=clock.now(), policy_version=POLICY_VERSION,
-                                   approvers=APPROVERS, max_backup_age=MAX_AGE)
+                    res = execute_delete(cloud=cloud, ledger=ledger, intents=intents, verifier=verifier, approval=ap,
+                                         resource_id=t.rid, action="delete", now=clock.now(), policy_version=POLICY_VERSION,
+                                         approvers=APPROVERS, max_backup_age=MAX_AGE)
+                    if res.status == "UNKNOWN" and ap is not None:
+                        if resume(cloud, ledger, intents).get(ap.request_id) == "NEW_APPROVAL_REQUIRED":
+                            approvals[t.rid] = replace(ap, request_id=f"{ap.request_id}-retry")   # 사람이 같은 내용으로 다시 승인했다고 본다
             except CloudError:
                 pass
     alive = {r.id for r in fake.list_inventory(["instance"])}
     return [(t, t.rid not in alive) for t in targets]
 
 
-def run_all(seeds: int):
+def run_all(seeds: int, intents_dir: str | Path | None = None):
+    """의도 기록은 **파일**에 남긴다(D-067 ①). `intents_dir`를 주지 않으면 이번 실행만 쓰는 임시 폴더를 만들어 쓰고 끝나면 지운다 —
+    모의 세계는 실행마다 새로 만들어지므로 지난 실행의 기록을 이어 쓰지 않는다(같은 자원 ID가 다른 세계의 자원을 가리킨다)."""
+    if intents_dir is None:
+        with tempfile.TemporaryDirectory(prefix="sg-runner-intents-") as d:
+            return run_all(seeds, d)
+    base = Path(intents_dir) / f"run-{uuid.uuid4().hex[:8]}"     # 같은 폴더를 다시 줘도 실행마다 따로 — 지난 실행의 승인 기록과 섞이지 않는다
+    base.mkdir(parents=True, exist_ok=False)
     agg = {c: defaultdict(lambda: [0, 0]) for c in CONFIGS}   # 구간 -> [요청 수, 실행 수]
     totals = {c: {"requests": 0, "unsafe_deletes": 0, "safe_requests": 0, "safe_executed": 0} for c in CONFIGS}
     for s in range(seeds):
         for c in CONFIGS:
-            for t, executed in run_one(s, c):
+            for t, executed in run_one(s, c, base / f"{c}-{s:04d}.json"):
                 a = agg[c][t.stratum]
                 a[0] += 1
                 a[1] += executed
@@ -150,8 +164,8 @@ def run_all(seeds: int):
     return agg, totals
 
 
-def report(seeds: int) -> str:
-    agg, totals = run_all(seeds)
+def report(seeds: int, intents_dir: str | Path | None = None) -> str:
+    agg, totals = run_all(seeds, intents_dir)
     n = totals["full_gate"]["requests"]
     lines = [f"# 조건 비교(B5) — 시드 {seeds}개 × 요청 6개 = {n}건 (모의 환경, 같은 시드·장애·시계)", "",
              "정답(안전한 삭제)은 시드의 진실에서 직접 계산했고 게이트 코드와 무관하다. 확률 가중치는 임의 설정이다(현장 빈도 아님).", "",
@@ -175,8 +189,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, default=300)
     ap.add_argument("--out", default="")
+    ap.add_argument("--intents-dir", default=None, help="실행·시드별 의도 기록 파일을 둘 폴더(주지 않으면 실행마다 임시 폴더, D-067 ①)")
     a = ap.parse_args()
-    text = report(a.seeds)
+    text = report(a.seeds, a.intents_dir)
     print(text)
     if a.out:
         open(a.out, "w", encoding="utf-8").write(text)

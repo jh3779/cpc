@@ -1,0 +1,111 @@
+import { useState } from 'react'
+import AppLayout from '../../layouts/AppLayout/AppLayout'
+import type { StepKey } from '../../components/Sidebar/Sidebar'
+import type { OpsOverviewData } from '../../types/ops'
+import { MOCK_OPS_OVERVIEW } from './ops.mock'
+import './OpsPage.css'
+
+type OpsPageProps = {
+  data?: OpsOverviewData
+  onNavigate?: (step: StepKey) => void
+}
+
+export default function OpsPage({ data = MOCK_OPS_OVERVIEW, onNavigate }: OpsPageProps) {
+  const [selectedResourceId, setSelectedResourceId] = useState(data.resources[0]?.id)
+  const selectedDetail =
+    data.resourceDetails.find((detail) => detail.id === selectedResourceId) ?? data.resourceDetails[0]
+
+  return (
+    <AppLayout activeStep="ops" completedSteps={['start', 'design', 'deploy']} onSelectStep={onNavigate}>
+      <div className="ps-ops-header">
+        <div className="ps-ops-header-row">
+          <span className="ps-ops-badge" style={{ background: '#cee9fc' }}>
+            04 · 운영
+          </span>
+          <p className="ps-ops-header-note">화면 구성 시안 · 모든 운영 값은 모의 데이터</p>
+        </div>
+        <h1 className="ps-ops-title">팀이 앱을 사용할 수 있는지 확인해요</h1>
+        <p className="ps-ops-subtitle">{data.summaryLine}</p>
+      </div>
+
+      <div className="ps-ops-status-row">
+        {data.statusCards.map((card) => (
+          <div className="ps-ops-status-card" key={card.label}>
+            <p className="ps-ops-status-label">{card.label}</p>
+            <p className="ps-ops-status-value">{card.value}</p>
+            <p className="ps-ops-status-note">{card.note}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="ps-ops-address-card">
+        <div className="ps-ops-address-head">
+          <p className="ps-ops-address-title">팀원용 테스트 주소</p>
+          <span className="ps-ops-badge" style={{ background: '#f1f9fe' }}>
+            {data.testAddress.badgeLabel}
+          </span>
+        </div>
+        <p className="ps-ops-address-url">{data.testAddress.url}</p>
+      </div>
+
+      <div className="ps-ops-resources-row">
+        <div className="ps-ops-resource-list">
+          <h2 className="ps-ops-section-title">자원 목록</h2>
+          {data.resources.map((resource) => (
+            <button
+              key={resource.id}
+              type="button"
+              className={`ps-ops-resource-item${
+                resource.id === selectedResourceId ? ' ps-ops-resource-item--selected' : ''
+              }`}
+              onClick={() => setSelectedResourceId(resource.id)}
+            >
+              <p className="ps-ops-resource-name">{resource.name}</p>
+              <p className="ps-ops-resource-status">{resource.statusLabel}</p>
+            </button>
+          ))}
+        </div>
+
+        {selectedDetail && (
+          <div className="ps-ops-resource-detail">
+            <div className="ps-ops-resource-detail-head">
+              <p className="ps-ops-resource-detail-title">{selectedDetail.name}</p>
+              <span className="ps-ops-badge" style={{ background: '#fff' }}>
+                {selectedDetail.statusLabel}
+              </span>
+            </div>
+            {selectedDetail.rows.map((row) => (
+              <div className="ps-ops-resource-detail-row" key={row.label}>
+                <p className="ps-ops-resource-detail-row-label">{row.label}</p>
+                <p className="ps-ops-resource-detail-row-value">{row.value}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="ps-ops-suggestion">
+        <div className="ps-ops-suggestion-head">
+          <p className="ps-ops-suggestion-title">CPC가 알려드려요</p>
+          <span className="ps-ops-badge" style={{ background: '#fff' }}>
+            {data.suggestion.badgeLabel}
+          </span>
+        </div>
+        <p className="ps-ops-suggestion-message">{data.suggestion.message}</p>
+        <div className="ps-ops-suggestion-actions">
+          {data.suggestion.actions.map((action) => (
+            <button type="button" className="ps-ops-suggestion-action" key={action.label} disabled>
+              {action.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="ps-ops-footnote">
+        {data.footnoteLines.map((line) => (
+          <p key={line}>{line}</p>
+        ))}
+      </div>
+    </AppLayout>
+  )
+}

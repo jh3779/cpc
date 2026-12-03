@@ -1,4 +1,4 @@
-"""B6 — CloudPort 메서드 12개가 moto 위의 Boto3Cloud에서 각각 동작하는지 점검한다. 지원 안 되는 곳이 L1로 알 수 없는 범위다."""
+"""B6 — CloudPort 메서드들이 moto 위의 Boto3Cloud에서 각각 동작하는지 점검한다. 지원 안 되는 곳이 L1로 알 수 없는 범위다."""
 import pytest
 from moto import mock_aws
 
@@ -16,10 +16,13 @@ def test_moto_support_matrix(monkeypatch):
     with mock_aws():
         b = MotoBackend(); c: Boto3Cloud = b.cloud
         i, v = b.instance({"env": "test"}), b.volume({"env": "test"})
+        db = b.db_instance("sg-matrix-db", {"env": "test"})
         from datetime import datetime, timezone, timedelta
         now = datetime.now(timezone.utc)
         sid = c.create_snapshot(v, {"env": "test"})
         task = c.start_restore_check(sid)
+        dbsid = c.create_db_snapshot(db, {"env": "test"})
+        dbtask = c.start_db_restore_check(dbsid)
         calls = {
             "list_inventory": lambda: c.list_inventory(["instance", "volume"]),
             "get": lambda: c.get(i),
@@ -30,6 +33,10 @@ def test_moto_support_matrix(monkeypatch):
             "list_snapshots": lambda: c.list_snapshots(v),
             "start_restore_check": lambda: c.start_restore_check(sid),
             "restore_check_status": lambda: c.restore_check_status(task),
+            "create_db_snapshot": lambda: c.create_db_snapshot(db, {"env": "test"}),
+            "list_db_snapshots": lambda: c.list_db_snapshots(db),
+            "start_db_restore_check": lambda: c.start_db_restore_check(dbsid),
+            "db_restore_check_status": lambda: c.db_restore_check_status(dbtask),
             "delete": lambda: c.delete(v) if False else c.delete(sid),
             "create": lambda: c.create(ResourceSpec("log_group", "/sg/matrix/app", {"env": "test"})),
         }

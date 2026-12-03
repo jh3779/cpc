@@ -18,6 +18,16 @@ from test_l2_start_check import Clock, FakeSsm, cloud, prepared   # noqa: F401  
 from test_provision import moto_world  # noqa: F401
 
 
+@pytest.fixture(params=["random", "twelve_digit_instance_id"])
+def server_id_shape(request, monkeypatch):
+    """moto는 서버(인스턴스) ID를 무작위로 만든다. 그 17자리 안에 **숫자 12자리 연속**이 우연히 들어가면(예: `i-d3c8b605603559557`) 출력의 `mask()`가 그 부분을 `<ACCT>`로 가려,
+    출력에서 ID를 원문 그대로 찾는 단언이 **간혹** 어긋났다(푸시 훅에서 간헐 실패, 11-29(일)). 그래서 출력과 비교하는 시험은 마스킹된 값(`mod.mask`)으로 비교하고,
+    이 fixture로 그 경우를 **매번 한 번씩 돌려** 간헐적으로만 드러나지 않게 한다. 반드시 `cloud`가 서버를 만들기 **전에** 적용돼야 한다(시험 인자로 받는다)."""
+    if request.param == "twelve_digit_instance_id":
+        monkeypatch.setattr("moto.ec2.models.instances.random_instance_id", lambda: "i-d3c8b605603559557")
+    return request.param
+
+
 def _run(cloud, tmp_path, *, keep: bool, name: str = None, run_id: str = "aaaa1111", audit_name: str = "audit.jsonl"):
     """이전 실행 하나를 공유 의도 기록(파일)과 감사 기록(파일)으로 돌린다."""
     now = datetime.now(timezone.utc)
@@ -110,6 +120,45 @@ def test_when_the_cloud_cannot_be_read_the_leftovers_are_unknown_and_block(cloud
     notes: list[str] = []
     runs = _inspect(cloud, tmp_path, note=notes.append)
     assert runs[0].leftovers == [mod.UNKNOWN_LEFT_OVER] and runs[0].blocking and notes
+
+
+# ---------- #58 리뷰 R04 2차: db_instance 조회 거부가 무관한 이전 실행까지 막으면 안 된다 ----------
+def test_a_db_instance_listing_denial_does_not_block_a_previous_run_that_used_no_db(cloud, tmp_path, monkeypatch):
+    """`inspect_previous_runs`가 쓰는 `_list_run_kinds`도 RUN_KINDS를 한 번에 묻던 걸 종류별로 나눴다(sweep_run과 같은
+    패턴). 이 이전 실행은 DB를 안 썼으니(시작 시험 플랜엔 db_instance가 없다), db_instance 조회만 거부돼도 새 실행을
+    막으면 안 된다.
+
+    **종류를 안 좁힌 기본 전체 조회(`kinds=None`)도 db_instance를 포함하므로 똑같이 거부한다** — 실제로는 RDS가
+    막히면 이것도 함께 막힌다. 이렇게 해야 태그가 빠진 자원을 기록한 ID로 재확인하는 `cloud.get(rid)` 경로(힌트 없이
+    부르면 내부적으로 기본 전체 조회를 탄다)가 종류 힌트 없이 불리면 이 시험이 실제로 잡아낸다(자체 2차 리뷰로 발견—
+    이전 버전은 `kinds=None` 호출을 그냥 통과시켜서 이 경로의 결함을 놓쳤다)."""
+    _run(cloud, tmp_path, keep=False)                      # 깨끗이 끝남(남은 자원 없음)
+    real = cloud.list_inventory
+
+    def deny_db_only(kinds=None):
+        if kinds is None or "db_instance" in kinds:        # 기본 전체 조회(db_instance 포함)나 db_instance를 직접 묻는 호출을 거부
+            raise CloudUnavailable("AccessDenied")
+        return real(kinds)
+    monkeypatch.setattr(cloud, "list_inventory", deny_db_only)
+    runs = _inspect(cloud, tmp_path)
+    assert len(runs) == 1 and not runs[0].blocking and runs[0].leftovers == []
+
+
+def test_a_db_instance_listing_denial_still_blocks_a_previous_run_that_used_a_db(cloud, tmp_path, monkeypatch):
+    """반대로 이전 실행의 의도 기록에 db_instance 종류가 있으면, 확인 못한 db_instance 상태를 "없음"으로 조용히
+    넘기지 않고 여전히 막는다(fail-closed 유지) — DB 없는 실행에 대한 완화가 DB 쓴 실행의 안전성까지 깨면 안 된다."""
+    plan_id, _ = _run(cloud, tmp_path, keep=False)
+    log_path = tmp_path / f"{mod.INTENTS_STEM}.json"
+    _rewrite(log_path, plan_id, lambda e: e.update({"kind": "db_instance"}) if e["index"] == 1 else None)
+    real = cloud.list_inventory
+
+    def deny_db_only(kinds=None):
+        if kinds is not None and "db_instance" in kinds:
+            raise CloudUnavailable("AccessDenied")
+        return real(kinds) if kinds is not None else real()
+    monkeypatch.setattr(cloud, "list_inventory", deny_db_only)
+    runs = _inspect(cloud, tmp_path)
+    assert len(runs) == 1 and runs[0].blocking and mod.UNKNOWN_LEFT_OVER in runs[0].leftovers
 
 
 def test_without_any_record_there_is_nothing_to_block(cloud, tmp_path):
@@ -217,7 +266,7 @@ def test_a_new_run_is_still_stopped_by_a_failing_preflight(cloud, tmp_path, monk
     assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before and "사전 점검에 실패" in capsys.readouterr().out
 
 
-def test_resources_that_lost_their_tags_are_not_deleted_automatically_but_reported_for_manual_cleanup(cloud, tmp_path, monkeypatch, capsys):
+def test_resources_that_lost_their_tags_are_not_deleted_automatically_but_reported_for_manual_cleanup(cloud, tmp_path, monkeypatch, capsys, server_id_shape):
     """태그가 사라진 보안 그룹·역할·프로파일은 정리가 발견만 하고 지우지 못한다 — 약속을 좁히고 수동 정리 대상으로 알린다(서버는 기록한 ID로 계속 정리)."""
     _wire_main(monkeypatch, cloud, tmp_path)
     _cleanup_prompts(monkeypatch)
@@ -237,12 +286,12 @@ def test_resources_that_lost_their_tags_are_not_deleted_automatically_but_report
     before = {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))}
     assert mod.main(["--approve", "--cleanup-previous"]) == 2                                         # 수동 정리가 남았으므로 성공으로 끝내지 않는다
     out = capsys.readouterr().out
-    assert "수동 정리 필요" in out and "자동으로 지우지 않음" in out and server in out                    # 서버도 수동 정리 목록에 나온다(자동 종료는 v03이 거부한다 — 자동 리뷰 #78)
+    assert "수동 정리 필요" in out and "자동으로 지우지 않음" in out and mod.mask(server) in out                    # 서버도 수동 정리 목록에 나온다(자동 종료는 v03이 거부한다 — 자동 리뷰 #78)
     assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before                         # 아무것도 지우지 않았다(서버가 남은 채 의존 자원만 지우지 않는다)
     assert sg in {r.id for r in cloud.list_inventory(["security_group"])}
 
 
-def test_one_server_that_lost_its_tag_stops_the_automatic_cleanup_of_the_whole_plan(cloud, tmp_path, monkeypatch, capsys):
+def test_one_server_that_lost_its_tag_stops_the_automatic_cleanup_of_the_whole_plan(cloud, tmp_path, monkeypatch, capsys, server_id_shape):
     """서버만 태그가 빠졌고 나머지는 태그가 있어도, 서버가 남은 채 보안 그룹·역할·프로파일만 지우면 실패·잔여가 생기므로 그 계획은 통째로 수동 정리다."""
     _wire_main(monkeypatch, cloud, tmp_path)
     _cleanup_prompts(monkeypatch)
@@ -254,7 +303,7 @@ def test_one_server_that_lost_its_tag_stops_the_automatic_cleanup_of_the_whole_p
     assert any(r.tags.get("provision-id") == plan_id for r in cloud.list_inventory(list(mod.RUN_KINDS)))        # 태그가 붙은 나머지가 있다
     assert mod.main(["--approve", "--cleanup-previous"]) == 2
     out = capsys.readouterr().out
-    assert server in out and "수동 정리 필요" in out
+    assert mod.mask(server) in out and "수동 정리 필요" in out         # 출력은 숫자 12자리 연속을 <ACCT>로 가린다 — 같은 규칙으로 비교한다
     assert {r.id for r in cloud.list_inventory(list(mod.RUN_KINDS))} == before                         # 태그가 붙은 보안 그룹·역할·프로파일도 지우지 않았다
     assert "cleanup_previous:manual" in (tmp_path / "results" / "l2_start_audit.jsonl").read_text(encoding="utf-8")
 

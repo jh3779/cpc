@@ -1,0 +1,23 @@
+{
+  "run_id": "20261201T134648Z-52529d",
+  "created_at_utc": "2026-12-01T13:46:48.799742+00:00",
+  "mode": "offline_deterministic_no_llm_calls",
+  "suites": {
+    "design_validation": {
+      "correct": 10,
+      "count": 10,
+      "accuracy": 1.0
+    },
+    "analysis_rules": {
+      "correct": 40,
+      "count": 40,
+      "accuracy": 1.0
+    }
+  },
+  "csv": "evaluation-20261201T134648Z-52529d.csv",
+  "limitations": [
+    "DesignProposal generation is not implemented in this code path; suite ③ not executed.",
+    "Suite ④ evaluates deterministic design_to_plan only, not a separate LLM judge.",
+    "Fixture A-E answer key needs human review before results are treated as benchmark truth."
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "kind": "function",
+  "runtime": "node",
+  "framework": "unknown",
+  "entry": "serverless.yml",
+  "port": "unknown",
+  "needs": {
+    "db": "none",
+    "db_engine": "unknown",
+    "storage": "unknown"
+  }
+}

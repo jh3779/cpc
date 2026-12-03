@@ -1,0 +1,12 @@
+{
+  "kind": "function",
+  "runtime": "python",
+  "framework": "unknown",
+  "entry": "lambda_function.py",
+  "port": "unknown",
+  "needs": {
+    "db": "none",
+    "db_engine": "unknown",
+    "storage": "unknown"
+  }
+}

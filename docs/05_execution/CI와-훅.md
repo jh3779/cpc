@@ -24,7 +24,7 @@ PR을 올리면 1~2분 안에 **검사 두 개**가 돕니다: **`checks`**(문�
 | 필수 문서 | 꼭 있어야 하는 문서(PLAN·README·협업 규칙 등)가 **빠지지 않았는지** | 노란 **경고만**(반영 가능) | 참고 |
 | 이름 규칙 | **작업 칸 이름**과 **PR 제목**이 규칙(`종류/…`, `[종류] 요약`)을 따르는지 | 노란 **경고만**(반영 가능) | 참고 |
 
-> 승인이 있어도(필수 1명, D-019) **`checks`가 ✅여야만**(`checks`와 `pytest` **둘 다 ✅여야만**, D-017 — 2026-11-25(수) 21:06 적용) 반영됩니다(필수 두 단계 중 하나라도 실패하면 ❌). 그래서 "비밀번호가 든 수정"이 실수로 원본에 들어갈 일이 없습니다(**단, 소유자가 관리자 병합으로 우회하면 이 검사도 함께 건너뛰므로**, 우회 전에 `checks`·`pytest`의 ✅를 직접 확인합니다). 참고 단계의 **노란 경고**는 PR의 `Summary` 화면(`Annotations`)에서 볼 수 있고 반영을 막지 않습니다.
+> 승인이 있어도(승인은 필수가 아님 — D-054로 0명, 이전 D-019는 1명) **`checks`가 ✅여야만**(`checks`와 `pytest` **둘 다 ✅여야만**, D-017 — 2026-11-25(수) 21:06 적용) 반영됩니다(필수 두 단계 중 하나라도 실패하면 ❌). 그래서 "비밀번호가 든 수정"이 실수로 원본에 들어갈 일이 없습니다(**단, 소유자가 관리자 병합으로 우회하면 이 검사도 함께 건너뛰므로**, 우회 전에 `checks`·`pytest`의 ✅를 직접 확인합니다). 참고 단계의 **노란 경고**는 PR의 `Summary` 화면(`Annotations`)에서 볼 수 있고 반영을 막지 않습니다.
 
 ### ❌ 빨간 X가 떴을 때 (증상 → 해결)
 PR 아래 `checks` 오른쪽 **`Details`** 를 눌러 **빨간 X가 붙은 단계**의 로그 끝을 보세요.
@@ -70,7 +70,7 @@ lefthook run pre-commit   # 저장하지 않고 검사만 해 보기
 
 **한 번만 준비** (lefthook 설치는 위 2절, 시험용 파이썬은 아래)
 ```bash
-cd code/server_guard && python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && cd ../..
+cd code/server_guard && uv sync && cd ../..   # 기준(D-075). uv가 없으면: python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 lefthook install        # 이미 했다면 생략
 ```
 - `code/server_guard/.venv`는 훅이 자동으로 찾습니다(추적하지 않는 폴더). 다른 곳에 만들었다면 `SG_PYTHON=/경로/python`으로 알려 주세요.
@@ -96,21 +96,57 @@ bash scripts/local_ci.sh --docs-only  # 문서만 바꿨을 때(빠름)
 - **검증 줄은 마지막 push와 묶어서 봅니다.** 병합 직전에 "로컬 검증 … @ <SHA>"의 SHA가 **현재 PR 머리와 같아야** 하고, 승인·검증 뒤에 새 커밋을 push했다면 **검증 줄을 다시 붙이고 승인한 사람에게 다시 봐 달라고** 합니다. (보호 규칙의 `require_last_push_approval`을 켜면 서버가 강제하지만 설정 변경이라 소유자가 정합니다 ⬜.)
 - Actions 사용량이 돌아오면(다음 달 초) 아래 복구 절차로 필수 검사를 되돌립니다. 훅은 그대로 둬도 됩니다.
 
-**소유자 전용: 필수 검사 임시 해제와 복구** (보호 규칙 변경은 소유자만. 해제 전 설정은 기록해 둡니다. 결정·범위·복구 책임: [결정 기록 D-022](../01_canonical/결정-기록.md))
+**병합 직전: PR 머리와 본문 검증 줄의 SHA 대조** (Actions 중단 중의 방어선, 이슈 #170 6번 — 재정렬(리베이스·`main` 합치기)로 머리가 바뀔 때마다 본문 SHA가 옛 값으로 남는 일이 PR마다 반복돼 눈으로 대조하던 것을 스크립트로 옮겼습니다)
 ```bash
-# 임시 해제 — 필수 검사 두 개만 빼고(승인 1명·선형 이력·대화 해결 규칙은 유지), 사용량을 더 쓰지 않도록 워크플로를 끈다
-gh api repos/jh3779/server-guard/branches/main/protection > ~/protection-backup.json   # 해제 전 설정 보관
-gh api -X DELETE repos/jh3779/server-guard/branches/main/protection/required_status_checks
-gh workflow disable ci && gh workflow disable code-tests
-# 복구 — 필수 검사(checks·pytest)를 되돌리고 워크플로를 다시 켠다
-gh workflow enable ci && gh workflow enable code-tests
-gh api -X PUT repos/jh3779/server-guard/branches/main/protection --input - <<'JSON'
+bash scripts/check_pr_sha.sh <PR번호>                 # 머리 SHA = 본문 「로컬 검증」 줄의 SHA 인지
+bash scripts/check_pr_sha.sh <PR번호> --merge-ready   # 위에 더해 OPEN · 초안 아님 · mergeStateStatus=CLEAN 일 때만 통과(병합 직전 점검)
+```
+- 읽기 전용입니다(`gh pr view`만 부름 — 본문·댓글·PR을 고치지 않습니다). `gh`가 로그인되어 있어야 합니다. 쓸 `gh`를 바꾸려면 `GH_BIN=/경로/gh`.
+- 본문에서 **「로컬 검증」으로 시작하는 줄**(`- [x] `·`- [ ] ` 허용)의 마지막 `@ <SHA 7~40자리>`만 봅니다. 줄이 여럿이면 마지막 줄이 기준이고, 「로컬 검증」으로 시작하지 않는 줄의 `@ SHA`(옛 머리를 언급한 문장 등)는 보지 않습니다.
+- 종료 코드: **0** 일치(`--merge-ready`면 병합 가능까지) · **1** 불일치 · 줄 또는 SHA 없음 · 줄에 `이 줄은 무효`/`⚠️ 저장하지 않은 변경이 있음`이 있음 · 병합 불가 · **2** 사용 오류 또는 `gh` 실패(판정 못 함 — 통과로 보지 마세요).
+- 실패하면 `❌ … 머리 X ≠ 본문 Y — 본문 「로컬 검증」 줄을 머리 SHA로 갱신하세요`가 나옵니다. 본문을 고치는 것(`gh pr edit` 등)은 사람이 직접 합니다. 이 검사는 **SHA가 같다는 것만** 보며, 그 줄의 검증 내용(건수·통과 여부)과 리뷰 지적 해결 여부는 사람이 따로 확인합니다.
+- 시험: `code/server_guard/tests/test_check_pr_sha.py`(가짜 `gh` 사용, 실제 GitHub 호출 없음).
+
+**소유자 전용: 필수 검사 임시 해제와 복구** (보호 규칙 변경은 소유자만. 해제 전 설정은 기록해 둡니다. 결정·범위·복구 책임: [결정 기록 D-022](../01_canonical/결정-기록.md))
+
+각 블록을 **통째로** 붙여 실행합니다(블록 하나가 별도 `bash`로 돌아, 중간에 멈춰도 터미널은 닫히지 않습니다). 대상 저장소는 이름 `jh3779/cpc`로 고정하고(현재 폴더의 원격·옛 이름 `server-guard`에 의존하지 않음, D-077 ④), GitHub가 알려 주는 실제 이름이 다르면 **아무것도 바꾸지 않고** 멈춥니다.
+```bash
+# 임시 해제 — 사용량을 더 쓰지 않도록 워크플로를 먼저 끄고, 꺼진 것을 확인한 뒤 마지막에 필수 검사 두 개만 뺀다(승인 0명(D-054)·선형 이력·대화 해결 규칙은 유지)
+bash -euo pipefail <<'SH'
+export GH_HOST=github.com                                          # 다른 GitHub 서버를 가리키는 설정이 있어도 github.com만
+REPO=jh3779/cpc
+[ "$(gh api "repos/$REPO" --jq .full_name)" = "$REPO" ] || { echo "대상이 ${REPO}가 아니거나 확인하지 못했습니다 — 아무것도 바꾸지 않고 멈춥니다" >&2; exit 1; }
+B="$HOME/protection-backup-cpc-$(date +%Y%m%d-%H%M%S).json"
+set -o noclobber                                                   # 이미 있는 보관 파일은 덮어쓰지 않는다(있으면 여기서 멈춤)
+gh api "repos/$REPO/branches/main/protection" > "$B"             # 해제 전 설정 보관 — 조회에 실패하면 여기서 멈춘다
+python3 -c 'import json,sys; c=(json.load(open(sys.argv[1])).get("required_status_checks") or {}).get("contexts"); sys.exit(0 if c else "필수 검사가 이미 없습니다(해제된 상태) — 바꾸지 않고 멈춥니다")' "$B"
+for w in ci.yml code-tests.yml; do gh api -X PUT "repos/$REPO/actions/workflows/$w/disable"; done   # 이름으로 찾는 방식과 달리 이미 꺼져 있어도 같은 결과
+for w in ci.yml code-tests.yml; do
+  [ "$(gh api "repos/$REPO/actions/workflows/$w" --jq .state)" = disabled_manually ] || { echo "${w}가 꺼지지 않았습니다 — 필수 검사는 그대로 두고 멈춥니다" >&2; exit 1; }
+done
+gh api -X DELETE "repos/$REPO/branches/main/protection/required_status_checks"   # 마지막에 푼다 — 앞에서 멈추면 필수 검사가 걸린 그대로다
+echo "해제했습니다. 해제 전 설정: $B"
+SH
+```
+```bash
+# 복구 — 필수 검사(checks·pytest)를 먼저 되돌리고 걸린 것을 확인한 뒤 워크플로를 켠다(중간에 멈추면 PR은 필수 검사로 막힌 채다)
+bash -euo pipefail <<'SH'
+export GH_HOST=github.com
+REPO=jh3779/cpc
+[ "$(gh api "repos/$REPO" --jq .full_name)" = "$REPO" ] || { echo "대상이 ${REPO}가 아니거나 확인하지 못했습니다 — 아무것도 바꾸지 않고 멈춥니다" >&2; exit 1; }
+gh api -X PUT "repos/$REPO/branches/main/protection" --input - <<'JSON'
 {"required_status_checks":{"strict":false,"contexts":["checks","pytest"]},"enforce_admins":false,
- "required_pull_request_reviews":{"required_approving_review_count":1,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
+ "required_pull_request_reviews":{"required_approving_review_count":0,"dismiss_stale_reviews":false,"require_code_owner_reviews":false,"require_last_push_approval":false},
  "restrictions":null,"required_linear_history":true,"required_conversation_resolution":true,"allow_force_pushes":false,"allow_deletions":false}
 JSON
+[ "$(gh api "repos/$REPO/branches/main/protection" --jq '.required_status_checks.contexts | sort | join(",")')" = "checks,pytest" ] || { echo "필수 검사가 checks·pytest로 걸리지 않았습니다 — 워크플로는 켜지 않고 멈춥니다" >&2; exit 1; }
+for w in ci.yml code-tests.yml; do gh api -X PUT "repos/$REPO/actions/workflows/$w/enable"; done    # 이미 켜져 있어도 같은 결과
+gh api "repos/$REPO/branches/main/protection" --jq '{contexts: .required_status_checks.contexts, approvals: .required_pull_request_reviews.required_approving_review_count}'
+SH
 ```
-- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 그대로 옮긴 것입니다. 복구 뒤 `gh api repos/jh3779/server-guard/branches/main/protection`으로 같은지 확인하세요.
+- 위 복구 값은 2026-11-28(토) 해제 직전 설정(필수 검사 `checks`·`pytest`, `strict=false`, 승인 1명 → **복구 값은 2026-11-30(월) D-054의 0명**, 관리자 우회 가능(`enforce_admins=false`), 선형 이력, 대화 해결 필수)을 옮긴 것이며 **승인 수만 현재 값(0명)으로 바꿨습니다**(1로 두면 복구하면서 D-054가 되돌려집니다). 복구 블록의 마지막 줄이 `contexts`에 `checks`·`pytest`, `approvals`에 `0`을 보여 주는지 확인하세요.
+- 해제 블록은 해제 전 설정을 `~/protection-backup-cpc-<시각>.json`에 **새 파일로** 남긴 뒤에만 해제합니다(조회 실패·필수 검사가 이미 없음·같은 이름의 파일이 이미 있음이면 바꾸지 않고 멈춤).
+- **어느 호출에서 실패해도 PR은 필수 검사로 막힌 채 멈추거나 아무것도 바뀌지 않게** 순서를 정했습니다: 해제는 워크플로를 끄고 꺼진 것을 다시 조회한 뒤 마지막에 필수 검사를 풀고, 복구는 필수 검사를 먼저 걸고 확인한 뒤 워크플로를 켭니다. 모든 호출은 `GH_HOST=github.com`으로 고정합니다. 두 블록은 시험 `code/server_guard/tests/test_ci_hooks_protection_procedure.py`가 이 문서에서 그대로 꺼내 가짜 `gh`로 실행해 고정합니다(실제 GitHub 호출 없음).
 
 ## 3. 릴리스(발표용 스냅샷 남기기)
 이 저장소의 "완성품"은 **기획서와 근거 문서 묶음**입니다. 발표 직전에 **그 순간의 모습을 도장 찍어 보관**합니다.

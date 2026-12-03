@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Iterable, Protocol
 
-from .model import Event, ResourceSpec, RestoreCheck, Resource, Snapshot
+from .model import DbSnapshot, Event, ResourceSpec, RestoreCheck, Resource, Snapshot
 
 
 class CloudError(Exception):
@@ -48,9 +48,19 @@ class AlreadyExists(CloudError):
     """같은 이름의 자원이 이미 있다(이름이 ID인 로그 그룹·역할·함수)."""
 
 
+class AmbiguousResource(CloudError):
+    """같은 ID가 둘 이상의 종류에 걸쳐 있어 어느 자원을 가리키는지 알 수 없다(예: IAM 역할과 RDS 식별자가 같은 문자열).
+    게이트가 확인한 자원과 실제로 조치되는 자원이 어긋나는 것을 막기 위해, 추측하지 않고 실패한다(fail-closed)."""
+
+
+# DB 종류. 어댑터가 종류를 안 좁힌 전체 조회에서 이 종류를 빼는 것이 정상이다(`boto3_cloud._ON_REQUEST_ONLY`, #114) — RDS 읽기 권한이 없는 자격에서도 기본 조회가 깨지지 않게.
+# DB가 필요한 호출부는 이 종류를 **명시해서** 읽는다(생성 상한·생성 직전 ID 집합·만료 탐지·`get()`의 마지막 대안). FakeCloud는 종류 미지정에도 DB를 돌려주므로 ID로 합쳐 중복을 거른다.
+DB_KINDS: tuple[str, ...] = ("db_instance", "db_snapshot")
+
+
 class CloudPort(Protocol):
     def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]: ...
-    def get(self, resource_id: str) -> Resource: ...
+    def get(self, resource_id: str, kind: str | None = None) -> Resource: ...
     def lookup_events(
         self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None
     ) -> list[Event]: ...
@@ -61,12 +71,17 @@ class CloudPort(Protocol):
     def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]: ...
     def start_restore_check(self, snapshot_id: str) -> str: ...
     def restore_check_status(self, task_id: str) -> RestoreCheck: ...
-    def delete(self, resource_id: str) -> None: ...
+    def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str: ...
+    def list_db_snapshots(self, db_instance_id: str | None = None) -> list[DbSnapshot]: ...
+    def start_db_restore_check(self, snapshot_id: str) -> str: ...
+    def db_restore_check_status(self, task_id: str) -> RestoreCheck: ...
+    def delete(self, resource_id: str, kind: str | None = None) -> None: ...
     def create(self, spec: ResourceSpec) -> str: ...
 
 
 METHODS = (
     "list_inventory", "get", "lookup_events", "stop", "start", "set_tag",
-    "create_snapshot", "list_snapshots", "start_restore_check", "restore_check_status", "delete",
-    "create",
+    "create_snapshot", "list_snapshots", "start_restore_check", "restore_check_status",
+    "create_db_snapshot", "list_db_snapshots", "start_db_restore_check", "db_restore_check_status",
+    "delete", "create",
 )

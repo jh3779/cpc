@@ -156,6 +156,68 @@ def test_log_group_prefix_does_not_widen_scope_for_other_names_or_other_kinds():
         assert d.code == "out_of_scope", rid
 
 
+# ---- db_instance 삭제 게이트: 스냅샷·복원 확인 뒤 승인(S0 삭제 게이트 확장) ----
+def good_db_world():
+    w = World()
+    db = w.fake.add_db_instance("sg-gate-db", tags={"env": "test"})
+    w.db_backup(db)
+    return w, db
+
+
+def test_db_all_conditions_met_allows():
+    w, db = good_db_world()
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.ALLOW, "ok")
+
+
+def test_db_no_backup_is_denied():
+    w = World()
+    db = w.fake.add_db_instance("sg-nobackup-db", tags={"env": "test"})
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.DENY, "no_backup")
+
+
+def test_db_backup_exists_but_restore_check_not_run_is_held():
+    w = World()
+    db = w.fake.add_db_instance("sg-pending-db", tags={"env": "test"})
+    w.db_backup(db, verify=False)
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "restore_pending")
+
+
+def test_db_stale_backup_is_held_not_denied():
+    w = World()
+    db = w.fake.add_db_instance("sg-stale-db", tags={"env": "test"})
+    w.db_backup(db, age=timedelta(days=5))
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "backup_stale")
+
+
+def test_db_out_of_scope():
+    w = World()
+    db = w.fake.add_db_instance("sg-scope-db", tags={"env": "keep"})
+    w.db_backup(db)
+    assert run(w, w.approval(db), db).code == "out_of_scope"
+
+
+def test_db_access_denied_during_backup_check_is_held_not_crashed(monkeypatch):
+    """PR #60 리뷰 필수 수정 1번: DbBackupVerifier.status()의 AccessDenied가 보류로 처리되는지(#58 수정을 리베이스로 상속)."""
+    from server_guard.port import AccessDenied
+    w, db = good_db_world()
+    monkeypatch.setattr(w.db_verifier, "status", lambda rid: (_ for _ in ()).throw(AccessDenied("rds:DescribeDBSnapshots")))
+    d = run(w, w.approval(db), db)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
+
+
+def test_db_without_verifier_is_kind_not_supported():
+    """호출자가 db_verifier를 안 넘기면(예: 볼륨 전용으로 짠 기존 호출부) db_instance는 여전히 거부된다 — 조용히 허용되지 않는다."""
+    w, db = good_db_world()
+    kwargs = w.gate(w.approval(db), db)
+    kwargs.pop("db_verifier")
+    d = evaluate_delete(cloud=w.cloud, ledger=w.ledger, **kwargs)
+    assert d.code == "kind_not_supported"
+
+
 def test_log_group_prefix_is_empty_string_safe_and_tag_scope_still_works():
     w = World()
     w.fake.add_log_group("/aws/lambda/x", tags={"env": "test"})
@@ -163,3 +225,40 @@ def test_log_group_prefix_is_empty_string_safe_and_tag_scope_still_works():
     assert d.verdict.value == "ALLOW"                                              # 태그 범위는 그대로
     w.fake.add_log_group("/aws/lambda/y", tags={})
     assert evaluate_delete(cloud=w.cloud, ledger=w.ledger, scope_prefixes=("",), **w.gate(w.approval("/aws/lambda/y"), "/aws/lambda/y")).code == "out_of_scope"   # 빈 접두어가 전부를 허용하지 않는다
+
+
+# ---- 권한 거부·식별 모호는 조용히 통과하지 않고 보류한다(자동 리뷰, #58) ----
+def test_access_denied_during_target_lookup_is_held_not_crashed(monkeypatch):
+    from server_guard.port import AccessDenied
+    w, iid, _ = good_world()
+    monkeypatch.setattr(w.cloud, "get", lambda rid: (_ for _ in ()).throw(AccessDenied("rds:DescribeDBInstances")))
+    d = run(w, w.approval(iid), iid)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")               # 크래시도, 조용한 ALLOW도 아니다
+
+
+def test_access_denied_during_backup_check_is_held_not_crashed(monkeypatch):
+    from server_guard.port import AccessDenied
+    w, iid, vid = good_world()
+    monkeypatch.setattr(w.verifier, "status", lambda vid: (_ for _ in ()).throw(AccessDenied("rds:DescribeDBSnapshots")))
+    d = run(w, w.approval(iid), iid)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "collection_failed")
+
+
+def test_access_denied_during_role_usage_check_is_held_not_allowed(monkeypatch):
+    from server_guard.port import AccessDenied
+    w = World()
+    role = w.fake.add_role("r1", tags={"env": "test"})
+    monkeypatch.setattr(w.cloud, "list_inventory",
+                        lambda kinds=None: (_ for _ in ()).throw(AccessDenied("lambda:ListFunctions")))
+    d = run(w, w.approval(role), role)
+    assert d.code == "role_usage_unknown"                                           # "사용처 모름"을 "사용처 없음"으로 읽지 않는다
+
+
+def test_same_id_across_kinds_is_held_as_ambiguous_not_first_match(monkeypatch):
+    """게이트가 확인한 자원과 실제 조치 대상이 어긋나는 것을 막는다 — get()이 모호함을 알리면 보류한다(자동 리뷰 #58)."""
+    from server_guard.port import AmbiguousResource
+    w = World()
+    role = w.fake.add_role("shared-name", tags={"env": "test"})
+    monkeypatch.setattr(w.cloud, "get", lambda rid: (_ for _ in ()).throw(AmbiguousResource(rid)))
+    d = run(w, w.approval(role), role)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "resource_ambiguous")

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .model import Instance, LogGroup, Role, Volume
+from .provider_profile import AWS
 
 
 @dataclass(frozen=True)
@@ -33,10 +34,11 @@ def find_idle_instances(
 
 def find_leftovers(
     cloud: Any, now: datetime, active_functions: set[str], volume_min_age: timedelta = timedelta(days=7),
+    log_prefixes: tuple[str, ...] = AWS.leftover_log_prefixes,
 ) -> list[Finding]:
     out: list[Finding] = []
     for r in cloud.list_inventory(["log_group", "role", "volume"]):
-        if isinstance(r, LogGroup) and r.id.startswith("/aws/lambda/"):
+        if isinstance(r, LogGroup) and any(r.id.startswith(p) for p in log_prefixes):   # 접두어는 클라우드별 묶음이 정한다(D-072)
             fn = r.id.rsplit("/", 1)[-1]
             if fn not in active_functions:
                 out.append(Finding(r.id, "log_group", "function_gone_log_group_remains",

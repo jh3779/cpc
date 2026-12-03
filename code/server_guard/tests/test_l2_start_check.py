@@ -142,12 +142,24 @@ def test_the_cleanup_touches_only_resources_tagged_with_this_plan_id(cloud):
     assert {decoy_sg, "sg-decoy-ssm-role-zzzz", "sg-decoy-ssm-profile-zzzz", untagged} <= survivors
 
 
+def test_cleanup_passes_the_known_kind_to_delete(cloud):
+    """sweep_run의 delete_kind(kind)가 cloud.delete(r.id, kind=kind)로 실제로 종류 힌트를 넘기는지 직접 확인한다 —
+    kind=kind를 지워도 통과하는 시험만 있으면 이 힌트가 빠져도 아무도 모르고 지나간다(jh3779 리뷰, #58)."""
+    seen = {}
+    real = cloud.delete
+    cloud.delete = lambda rid, kind=None: (seen.__setitem__(rid, kind), real(rid, kind))[1]
+    rep, _, _ = go(cloud)
+    assert rep.passed, rep.problems
+    hinted = {rid: kind for rid, kind in seen.items() if not rid.startswith("i-")}   # instance는 drain_instances가 지워서 힌트가 없다(이미 i- 접두어로 모호함이 없다)
+    assert hinted and all(kind is not None for kind in hinted.values())
+
+
 def test_a_cleanup_failure_is_reported_not_hidden(cloud, monkeypatch):
     real = cloud.delete
-    def stubborn(rid):
+    def stubborn(rid, kind=None):
         if cloud._SG_ID.fullmatch(rid):
             raise ResourceInUse("DependencyViolation")                                  # 실제 어댑터는 이 오류를 `ResourceInUse`로 번역해 올린다(`_wrap`)
-        return real(rid)
+        return real(rid, kind)
     monkeypatch.setattr(cloud, "delete", stubborn)
     rep, _, _ = go(cloud)
     assert not rep.passed and rep.left_over and any("정리 뒤 남은 자원" in p for p in rep.problems)
@@ -202,13 +214,35 @@ def test_the_plan_is_a_single_small_ssm_server_with_the_access_resources(cloud):
     assert dep.plan.specs[1].params["managed_policy_arns"] == ["arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"]
 
 
+# ---------- #58 리뷰 R01: 역할·인스턴스 프로파일 재확인이 RDS 권한과 무관해야 한다 ----------
+def test_post_check_of_role_and_profile_does_not_need_rds_permission(cloud, monkeypatch):
+    """이 플랜은 DB를 안 쓰는데(`security_group`·`role`·`instance_profile`·`instance`뿐), RDS 단일 조회(`describe_db_instances`에
+    `DBInstanceIdentifier`를 주는 모양 — `_identify_named`·`_db_instance_detail`이 쓴다)가 거부돼도, 역할·인스턴스 프로파일의
+    **생성 뒤 재확인**이 `post_check_unavailable`로 끝나면 안 된다(#58 리뷰 R01). `_post_check`가 `get(new_id, kind=spec.kind)`로
+    힌트를 주면 역할/프로파일 확인은 RDS를 전혀 안 부른다.
+
+    (알려진 남은 문제, 이번 수정 범위 밖: `delete()`의 일반 경로는 이 힌트가 없어 **정리** 단계의 역할·프로파일 삭제는 여전히
+    RDS를 확인한다 — 그래서 이 시험은 생성·재확인 결과만 보고, 정리 뒤 전체 합격 여부(`rep.passed`)는 보지 않는다.)"""
+    real_describe = cloud.rds.describe_db_instances
+
+    def denied(*a, **k):
+        if k.get("DBInstanceIdentifier") is not None:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "x"}}, "DescribeDBInstances")
+        return real_describe(*a, **k)
+    monkeypatch.setattr(cloud.rds, "describe_db_instances", denied)
+    rep, _, _ = go(cloud)
+    assert rep.deployment_status == "CREATED" and rep.deviations == []
+    assert not any("post_check_unavailable" in p for p in rep.problems)
+
+
 # ---------- 자동 리뷰 #64 지적: 정리 중 조회 오류가 나도 기록과 후속 정리가 남아야 한다 ----------
 def _failing_cleanup_listing(cloud, times):
-    """정리 단계의 종류 지정 조회(`list_inventory(RUN_KINDS)`)만 `times`번 일시 장애로 실패시킨다(게이트의 전체 조회는 건드리지 않는다)."""
+    """정리 단계의 종류별 조회(`list_inventory([kind])` — #58 리뷰 R04로 종류마다 따로 묻게 바뀌었다)를 `times`번 일시 장애로 실패시킨다
+    (게이트가 쓰는, 종류를 안 좁힌 전체 조회는 건드리지 않는다)."""
     real, calls = cloud.list_inventory, {"n": 0}
 
     def flaky(kinds=None):
-        if kinds is not None and list(kinds) == list(mod.RUN_KINDS):
+        if kinds is not None:
             calls["n"] += 1
             if times is None or calls["n"] <= times:
                 raise CloudUnavailable("Throttling")
@@ -247,12 +281,12 @@ def test_the_instance_is_terminated_again_on_every_pass_until_it_is_gone(cloud):
     """종료 요청이 한 번 거부돼도(일시 오류) 다음 반복에서 다시 보낸다 — 대기만 하지 않는다."""
     real, calls = cloud.delete, {"n": 0}
 
-    def flaky(rid):
+    def flaky(rid, kind=None):
         if rid.startswith("i-"):
             calls["n"] += 1
             if calls["n"] <= 2:
                 raise CloudUnavailable("RequestLimitExceeded")
-        return real(rid)
+        return real(rid, kind)
     cloud.delete = flaky
     rep, _, _ = go(cloud)
     assert calls["n"] >= 3 and left(cloud, rep.plan_id) == [] and rep.passed, (rep.problems, rep.teardown_errors)
@@ -262,10 +296,10 @@ def test_when_the_server_can_never_be_deleted_its_dependent_resources_are_kept_a
     """리뷰 #64(3-2): 서버가 계속 남아 있거나 종료를 확인하지 못하면, 서버가 쓰는 프로파일·역할·보안 그룹·디스크를 지우지 않는다(실행 중인 서버의 SSM 접근이 끊긴다)."""
     real = cloud.delete
 
-    def stubborn(rid):
+    def stubborn(rid, kind=None):
         if rid.startswith("i-"):
             raise CloudUnavailable("AccessDenied")
-        return real(rid)
+        return real(rid, kind)
     cloud.delete = stubborn
     rep, _, _ = go(cloud)
     assert not rep.passed and any(e.startswith("instance:i-") for e in rep.teardown_errors)
@@ -282,11 +316,48 @@ def test_when_the_listing_never_recovers_the_dependent_resources_are_not_deleted
     """종료를 '확인하지 못한' 경우도 종료 실패와 같다 — 조회가 끝내 안 되면 의존 자원 삭제를 시도하지 않는다(삭제 호출 0)."""
     _failing_cleanup_listing(cloud, times=None)
     real, deleted = cloud.delete, []
-    cloud.delete = lambda rid: (deleted.append(rid), real(rid))[1]
+    cloud.delete = lambda rid, kind=None: (deleted.append(rid), real(rid, kind))[1]
     rep, _, _ = go(cloud)
     assert not rep.passed and rep.left_over == [mod.UNKNOWN_LEFT_OVER]
     assert not any(r.startswith(("sg-", "vol-")) or "ssm" in r for r in deleted)                  # 보안 그룹·디스크·역할·프로파일 삭제 호출이 없다
     assert any(e.startswith("held:") for e in rep.teardown_errors)
+
+
+# ---------- #58 리뷰 R04: db_instance 조회 거부가 무관한 종류의 정리까지 막아선 안 된다 ----------
+def test_a_db_instance_listing_denial_does_not_block_cleanup_of_other_kinds(cloud):
+    """이 "시작 시험" 플랜은 DB를 쓰지 않는다(`security_group`·`role`·`instance_profile`·`instance`뿐). `db_instance` 종류의 조회만(RDS 권한이
+    없다고 가정) 거부돼도, 그와 무관한 volume·role·instance_profile·security_group·instance는 정상적으로 지워져야 한다 — db_instance의
+    불확실함이 다른 종류의 실제 결과를 삼키면 안 된다. 이 실행은 원래 DB를 안 썼으므로(`plan_kinds`에 db_instance가 없다), db_instance를
+    확인 못한 건 경고로만 남고 전체 합격을 막지 않는다(D-048 C안, Moreumi 4차 재검증 — #58 리뷰 R04 2차)."""
+    real = cloud.list_inventory
+
+    def deny_db_only(kinds=None):
+        if kinds is not None and "db_instance" in kinds:                  # 단독이든 다른 종류와 섞여 와도(합쳐 묻는 호출로 바뀌어도) 잡는다
+            raise CloudUnavailable("AccessDenied")
+        return real(kinds) if kinds is not None else real()
+    cloud.list_inventory = deny_db_only
+    rep, _, _ = go(cloud)
+    assert rep.passed, (rep.problems, rep.teardown_errors)
+    assert rep.left_over == []
+    assert any(e.startswith("final_list:db_instance:") for e in rep.teardown_errors)   # 경고는 남지만(확인은 못 했다) 합격을 막지는 않는다
+
+
+def test_a_db_instance_listing_denial_still_blocks_a_run_that_actually_used_a_db(cloud, monkeypatch):
+    """이 실행이 DB를 썼다면(`plan_kinds`에 db_instance가 있다), db_instance 확인 실패를 경고로 넘기지 않고 여전히
+    `UNKNOWN_LEFT_OVER`로 보류한다 — DB 없는 실행에 대한 완화가 DB 쓴 실행의 fail-closed 안전성까지 깨면 안 된다.
+    `sweep_run()`을 직접 불러 확인한다(`go()`의 고정 플랜은 db_instance를 안 써서 이 경로를 못 탄다)."""
+    real = cloud.list_inventory
+
+    def deny_db_only(kinds=None):
+        if kinds is not None and "db_instance" in kinds:
+            raise CloudUnavailable("AccessDenied")
+        return real(kinds) if kinds is not None else real()
+    monkeypatch.setattr(cloud, "list_inventory", deny_db_only)
+    clock = Clock()
+    left, errors = mod.sweep_run(cloud, "plan-with-db-0001", sleep=clock.sleep, monotonic=clock.monotonic, poll=1.0,
+                                 plan_kinds=["instance", "db_instance"])
+    assert left == [mod.UNKNOWN_LEFT_OVER]
+    assert any(e.startswith("final_list:db_instance:") for e in errors)
 
 
 def test_an_exception_raised_by_the_cleanup_itself_is_recorded_not_raised(cloud, monkeypatch):
@@ -373,7 +444,7 @@ def test_a_server_that_lost_its_identifying_tag_is_still_terminated_by_its_recor
     """자동 리뷰 #64 3차: 서버를 태그로만 찾으면 태그가 빠진 서버는 '없다'로 보여, 서버가 실행 중인데 역할·프로파일이 먼저 지워진다. 생성 때 기록한 ID도 함께 본다."""
     _strip_server_tag_after_creation(cloud)
     order, real = [], cloud.delete
-    cloud.delete = lambda rid: (order.append(rid), real(rid))[1]
+    cloud.delete = lambda rid, kind=None: (order.append(rid), real(rid, kind))[1]
     rep, _, _ = go(cloud)
     instance_id = next(i for i in rep.created if i.startswith("i-"))
     assert instance_id in order, order                                                           # 태그가 없어도 기록한 ID로 종료를 시도했다
@@ -385,10 +456,10 @@ def test_a_server_without_its_tag_that_cannot_be_terminated_keeps_its_dependents
     _strip_server_tag_after_creation(cloud)
     real = cloud.delete
 
-    def stubborn(rid):
+    def stubborn(rid, kind=None):
         if rid.startswith("i-"):
             raise CloudUnavailable("AccessDenied")                                               # 태그가 없으면 실제 AWS 정책도 종료를 거부한다
-        return real(rid)
+        return real(rid, kind)
     cloud.delete = stubborn
     rep, _, _ = go(cloud)
     remaining = {r.id for r in cloud.list_inventory(["role", "instance_profile", "instance"])}
@@ -438,3 +509,49 @@ def test_the_report_masks_twelve_digit_runs_even_inside_an_id_so_tests_must_comp
     rep = mod.StartCheckReport(plan_id="plan-x-1", created=["sg-688484504878df29d"], left_over=["sg-688484504878df29d"])
     text = mod.report_markdown(rep, region="ap-southeast-2", started=datetime.now(timezone.utc))
     assert "688484504878" not in text and mod.mask("sg-688484504878df29d") in text
+
+
+# ---------- 실제 AWS 첫 C4 실행(2026-11-30 22:20 KST)에서 드러난 결함: RDS 읽기 권한이 없을 때 지운 뒤 확인이 「모름」으로 끝났다 ----------
+def _deny_rds_describe(cloud):
+    """시작용 역할은 RDS 읽기 권한이 없다 — `describe_db_instances`가 AccessDenied로 거부되는 상황. moto는 이 권한 검사를 하지 않아 기존 시험이 못 잡았다."""
+    def denied(*a, **k):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "not authorized to perform: rds:DescribeDBInstances"}}, "DescribeDBInstances")
+    cloud.rds.describe_db_instances = denied
+    cloud.rds.get_paginator = lambda name: (_ for _ in ()).throw(ClientError({"Error": {"Code": "AccessDenied", "Message": "rds"}}, "DescribeDBInstances"))
+
+
+def test_the_final_check_of_deleted_roles_and_profiles_does_not_ask_rds_when_the_plan_has_no_db(cloud):
+    """지운 뒤 「생성 때 기록한 ID가 아직 있는가」를 `get(id)`로 확인하는데, `sg-…` 이름의 역할·프로파일은 종류를 몰라 DB까지 조회했다.
+    RDS 권한이 없으면 AccessDenied → 「남은 자원을 모름」(`UNKNOWN_LEFT_OVER`)으로 보류돼 정리가 끝났는데도 합격하지 못했다."""
+    _deny_rds_describe(cloud)
+    rep, _, _ = go(cloud)
+    assert not any(e.startswith("final_get:") for e in rep.teardown_errors), rep.teardown_errors
+    assert mod.UNKNOWN_LEFT_OVER not in rep.left_over
+    assert rep.left_over == []
+    assert rep.passed, (rep.problems, rep.teardown_errors)
+
+
+def test_a_role_or_profile_that_is_still_there_is_still_reported_when_the_plan_has_no_db(cloud, monkeypatch):
+    """종류 힌트로 DB 조회를 피해도 **실제로 남은 자원은 여전히 잡는다**(fail-closed 유지). 지우지 못한 태그 없는 역할을 가정해 남은 자원으로 보고되는지 본다."""
+    _deny_rds_describe(cloud)
+    rep, dep, _ = go(cloud, keep=True)                       # 정리하지 않고 남긴다 → 만든 역할·프로파일이 모두 남아 있다
+    created = list(rep.created)
+    clock = Clock()
+    left_ids, errors = mod.sweep_run(cloud, "no-such-plan-id", sleep=clock.sleep, monotonic=clock.monotonic, poll=1.0,
+                                     created_ids=created, plan_kinds=["security_group", "role", "instance_profile", "instance"])
+    named = [i for i in created if i.startswith("sg-") and not i.startswith(("sg-0", "sg-1", "sg-2", "sg-3", "sg-4", "sg-5", "sg-6", "sg-7", "sg-8", "sg-9", "sg-a", "sg-b", "sg-c", "sg-d", "sg-e", "sg-f"))] \
+        or [i for i in created if "role" in i or "profile" in i]
+    assert named, created
+    assert all(i in left_ids for i in named), (named, left_ids, errors)       # 이름만 있는 역할·프로파일이 남아 있으면 모두 남은 자원으로 보고
+    assert mod.UNKNOWN_LEFT_OVER not in left_ids
+
+
+def test_a_plan_that_uses_a_db_still_asks_everything_when_checking_what_is_left(cloud):
+    """DB를 쓰는(또는 모르는) 계획은 이름 충돌을 피하려고 종류를 가리지 않고 확인한다 — RDS가 거부되면 여전히 모름(fail-closed)."""
+    _deny_rds_describe(cloud)
+    cloud.create(ResourceSpec("role", "sg-dbuse-ssm-role-aaaa1111", dict(TAGS, **{"provision-id": "plan-db-1"}),
+                              {"trust_service": "ec2.amazonaws.com"}))
+    clock = Clock()
+    left_ids, errors = mod.sweep_run(cloud, "plan-db-1", sleep=clock.sleep, monotonic=clock.monotonic, poll=1.0,
+                                     created_ids=["sg-dbuse-ssm-role-aaaa1111"], plan_kinds=["role", "db_instance"])
+    assert left_ids == [mod.UNKNOWN_LEFT_OVER] or "sg-dbuse-ssm-role-aaaa1111" in left_ids

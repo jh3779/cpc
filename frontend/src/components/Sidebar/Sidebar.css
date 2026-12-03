@@ -1,0 +1,117 @@
+.ps-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  width: 232px;
+  flex-shrink: 0;
+  padding: 38px 20px 28px;
+  background: #f8fcff;
+  border-right: 1px solid #deebf3;
+}
+
+.ps-brand {
+  padding: 8px;
+}
+
+.ps-brand-name {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-brand-sub {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: #5c6d7d;
+}
+
+.ps-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ps-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-step--active {
+  background: #ddeffc;
+}
+
+.ps-step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.ps-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ps-step-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ps-step-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: #5c6d7d;
+}
+
+.ps-step--active .ps-step-label {
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-step-check {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.ps-step-subtitle {
+  font-size: 13px;
+  font-weight: 400;
+  color: #526777;
+}
+
+.ps-tagline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  margin-top: auto;
+}
+
+.ps-tagline-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #10171f;
+}
+
+.ps-tagline-sub {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 400;
+  color: #5c6d7d;
+}

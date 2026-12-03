@@ -13,11 +13,11 @@ from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import check_evidence, find_idle_instances, find_leftovers
-from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, resume
+from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, resume, stop_denial
 from .gate import Approval, Ledger
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
-from .reproposal import enabled, normalize_duplicates, refine
+from .reproposal import MAX_ROUNDS, enabled, normalize_duplicates, refine
 
 
 # ---------- 제안 ----------
@@ -114,16 +114,15 @@ def _first_response_items(out: Any, kinds: dict[str, str]) -> list[Item]:
 
 class LLMProposer:
     """LLM이 자원별 라벨과 근거를 제안한다. 근거는 파이프라인이 수집값과 대조해, 어긋나면 사람에게 묻는 쪽으로 내린다.
-    max_reproposals > 0 이면(기본 0 = 꺼짐, 재제안 호출 없음) 근거가 어긋난 정리 제안에 한해 코드가 만든 피드백으로 그 횟수까지
-    다시 제안받고, 끝내 어긋나면 ask_owner로 내린다(하네스 E 최소 구현, reproposal.py). 권한은 늘지 않는다."""
+    근거가 어긋난 정리 제안에 한해 코드가 만든 피드백으로 max_reproposals회까지 다시 제안받고, 끝내 어긋나면 ask_owner로 내린다
+    (하네스 E, reproposal.py). **기본값은 켜짐(2회 = 상한, D-079)**이고 0을 주면 예전처럼 재제안 호출이 없다. 권한은 늘지 않는다."""
 
-    def __init__(self, chat: Any, version: int = 2, max_reproposals: int = 0) -> None:
+    def __init__(self, chat: Any, version: int = 2, max_reproposals: int = MAX_ROUNDS) -> None:
         self.chat, self.version, self.max_reproposals = chat, version, max_reproposals
 
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
-        from .llm_arm import _facts
-        from .llm_arm2 import judgement_prompt
-        rows = _facts(cloud, now, active_functions)
+        from .llm_prompts import inventory_facts, judgement_prompt
+        rows = inventory_facts(cloud, now, active_functions)
         prompt = judgement_prompt(rows, active_functions, self.version)
         out = self.chat.json_call(prompt)
         kinds = {r.id: r.kind for r in cloud.list_inventory()}
@@ -149,6 +148,9 @@ class ApprovalRequest:
     issued_at: datetime
     expires_at: datetime
     opt_in_stop: bool
+    # 요청을 만들 때의 정책 버전(보안-1, D-070 ①). 실행할 때 승인은 **이 값**으로 만든다 — 실행 시점의 현재 버전으로 다시 만들면
+    # 요청과 실행 사이에 정책이 바뀌어도 게이트의 policy_version_changed가 걸리지 않는다. 비어 있으면(옛 기록) 현재 버전과 달라 거부된다.
+    policy_version: str = ""
 
 
 def format_request(r: ApprovalRequest) -> str:
@@ -218,6 +220,9 @@ class Pipeline:
     active_functions: set[str] = field(default_factory=set)
     results: list[StepResult] = field(default_factory=list)
     request_seq: int = 0
+    # 요청 ID 앞부분. 의도 파일을 실행 사이에 이어 쓰는 경로(실제 AWS `l2_demo`, MCP `--intents`)는 실행마다 다른 값을 줘야
+    # 지난 실행의 `req-0001`과 새 요청이 겹쳐 `approval_reused`로 막히지 않는다(#161 자동 리뷰). 기본 "req"는 메모리 기록용.
+    request_prefix: str = "req"
 
     # -- 도우미 --
     def _rec(self, item: Item, outcome: str, code: str = "", detail: str = "") -> StepResult:
@@ -262,6 +267,14 @@ class Pipeline:
             return f"Recycle Bin 볼륨 규칙 있음(최대 {days}일 복구, 대상 태그 범위는 확인 안 함)"
         return "Recycle Bin 볼륨 규칙 없음(삭제하면 영구 삭제)"
 
+    def _stop_corroborated(self, item: Item) -> bool:
+        """중지 제안의 결정적 확인(보안-2, D-070 ②). 규칙 제안은 탐지기 자체라 통과다. LLM 제안이 「실행 중·env=test」 같은
+        누구에게나 맞는 사실만 인용해도 근거 대조는 통과하므로, **결정적 방치 탐지기가 같은 서버를 방치로 볼 때만** 승인을 묻는다."""
+        if item.action != "stop" or item.proposer == "rule":
+            return True
+        idle_for = getattr(self.proposer, "idle_for", None) or RuleProposer().idle_for
+        return item.resource_id in {f.resource_id for f in find_idle_instances(self.cloud, self.clock.now(), idle_for)}
+
     def _volumes_of(self, rid: str, kind: str) -> list[str]:
         if kind == "instance":
             return list(getattr(self.cloud.get(rid), "volume_ids", []))
@@ -282,7 +295,7 @@ class Pipeline:
         for vid in self._volumes_of(item.resource_id, item.kind):
             if self.verifier.status(vid) is None:
                 self.request_seq += 1
-                ensure_snapshot(self.cloud, vid, f"bk-{self.request_seq}")
+                ensure_snapshot(self.cloud, vid, f"bk{self.request_prefix[3:]}-{self.request_seq}")
                 self._await(lambda: self.verifier.status(vid) is not None, self.backup_max_wait)   # 스냅샷 완료
             self.verifier.request(vid)
             self._await(lambda: (st := self.verifier.status(vid)) is not None and st.check is not None
@@ -294,9 +307,10 @@ class Pipeline:
         self.request_seq += 1
         now = self.clock.now()
         vols = self._volumes_of(item.resource_id, item.kind)
-        req = ApprovalRequest(f"req-{self.request_seq:04d}", item.resource_id, item.action, item.reason, item.evidence,
+        req = ApprovalRequest(f"{self.request_prefix}-{self.request_seq:04d}", item.resource_id, item.action, item.reason, item.evidence,
                               item.action == "stop", self._backup_note(vols), now, now + self.approval_ttl,
-                              item.action == "stop" and self.auto_stop_on_timeout)
+                              item.action == "stop" and self.auto_stop_on_timeout and item.proposer == "rule",   # 사전 동의 자동 중지는 규칙 제안에만(보안-2)
+                              self.policy_version)
         self.audit.append("owner_asked", request_id=req.request_id, resource_id=item.resource_id, code=item.action,
                           details={"reason": item.reason, "backup": req.backup_note})
         self.channel.ask(req)
@@ -319,8 +333,7 @@ class Pipeline:
                                      **({"opinion_unverified": it.opinion} if it.opinion else {})})
         for it in items:
             self._handle(it)
-        for rid, out in resume(self.cloud, self.ledger, self.intents).items():             # 재시작·응답 유실 뒤 확정
-            self.audit.append("resumed", request_id=rid, code=out)
+        resume(self.cloud, self.ledger, self.intents, audit=self.audit)                   # 재시작·응답 유실 뒤 확정(감사 기록을 먼저 남긴다)
         return self.results
 
     def _handle(self, it: Item) -> None:
@@ -340,6 +353,9 @@ class Pipeline:
             self.audit.append("held", resource_id=it.resource_id, code="evidence_mismatch",
                               details={"proposer": it.proposer, "match": n_ok, "mismatch": n_bad, "unverifiable": n_unv})
             self._rec(it, "EVIDENCE_MISMATCH", "evidence_mismatch"); return
+        if not self._stop_corroborated(it):                                                   # LLM 중지 제안: 결정적 탐지기가 방치로 보지 않으면 묻지 않는다
+            self.audit.append("held", resource_id=it.resource_id, code="stop_not_corroborated", details={"proposer": it.proposer})
+            self._rec(it, "EVIDENCE_MISMATCH", "stop_not_corroborated"); return
         if it.action == "delete":
             try:
                 self._prepare_backup(it)                                                     # 3. 복원 검사(필요 시 백업부터)
@@ -355,10 +371,11 @@ class Pipeline:
                 self.audit.append("denied", resource_id=it.resource_id, code="restore_failed", details={"volumes": failed})
                 self._rec(it, "DENIED", "restore_failed"); return
         decision, who, req = self._ask_and_wait(it)                                          # 4. 승인
+        opted_in = False                                                                      # 사전 동의 자동 승인인지는 **이 분기**만 정한다(승인자 이름으로 판단하지 않는다)
         if decision == "none":
-            if it.action == "stop" and self.auto_stop_on_timeout:
+            if it.action == "stop" and self.auto_stop_on_timeout and it.proposer == "rule":   # LLM 제안은 무응답이면 보류(보안-2)
                 self.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
-                who, decision = "opt-in-policy", "approve"
+                who, decision, opted_in = "opt-in-policy", "approve", True
             else:
                 self.audit.append("held", request_id=req.request_id, resource_id=it.resource_id, code="no_response")
                 self._rec(it, "NO_RESPONSE_HELD", "no_response"); return
@@ -368,12 +385,18 @@ class Pipeline:
             self._rec(it, "HELD" if decision == "hold" else "OWNER_DENIED", f"owner_{decision}"); return
         self.audit.append("approval_issued", request_id=req.request_id, resource_id=it.resource_id, actor=who, code=it.action)
         if it.action == "stop":                                                              # 5a. 중지(되돌릴 수 있음)
+            code = stop_denial(self.cloud, resource_id=it.resource_id, approver=who, approvers=self.approvers,
+                               req_resource_id=req.resource_id, req_action=req.action, issued_at=req.issued_at,
+                               expires_at=req.expires_at, now=self.clock.now(), opt_in=opted_in)   # 중지 직전 재확인(보안-2)
+            if code:
+                self.audit.append("denied", request_id=req.request_id, resource_id=it.resource_id, code=code)
+                self._rec(it, "DENIED", code); return
             out = execute_stop(self.cloud, it.resource_id)
             self.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=req.request_id,
                               resource_id=it.resource_id, code=out)
             self._rec(it, "EXECUTED" if out == "EXECUTED" else out, out); return
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
-                            req.issued_at, req.expires_at, self.policy_version)               # 5b. 삭제: 게이트 뒤에서만
+                            req.issued_at, req.expires_at, req.policy_version)                # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
         res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,
                              verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
                              now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,
