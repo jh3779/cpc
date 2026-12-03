@@ -1059,3 +1059,22 @@ def test_a_second_run_in_the_same_folder_is_refused_while_one_is_running(tmp_pat
     assert "다른 실행" in capsys.readouterr().out
     with pytest.raises(AssertionError, match="세션"):                              # 끝난 뒤에는 다시 실행할 수 있다
         lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom)
+
+
+# ------------------------------------------------------------------ #203 3차 리뷰(선택): 400번대라도 처리 여부를 모르는 오류 코드는 거절로 치지 않는다
+def _http400(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": code}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "Op")
+
+
+@pytest.mark.parametrize("code,left_open", [("RequestTimeout", True), ("RequestTimeoutException", True), ("RequestExpired", True),
+                                            ("InternalError", True), ("InvalidParameterValue", False)])
+def test_a_400_that_does_not_say_whether_the_request_was_processed_keeps_the_record_open(code, left_open, tmp_path):
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+
+    def fail(**kw):
+        raise _http400(code)
+    ec2.create_volume = fail                                                 # type: ignore[method-assign]
+    ctx = _backup_ctx(fc, ec2, FakeBackup(fc, ec2), intents=lc.IntentLog(tmp_path / "i.jsonl"))
+    (r,) = lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None)
+    assert bool(r.leftovers) is left_open and bool(lc.IntentLog.read_open(tmp_path / "i.jsonl")) is left_open

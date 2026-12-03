@@ -204,13 +204,18 @@ class IntentLogError(RuntimeError):
     """의도 기록을 읽지 못한다 — 끝나지 않은 작업이 있는지 알 수 없으므로 새 실행을 시작하지 않는다."""
 
 
+# 400번대로 와도 AWS가 요청을 처리했는지 알 수 없는 오류 코드 — 의도 기록을 닫지 않는다(남은 자원을 놓치는 것보다 확인 요청이 낫다)
+_UNANSWERED_CODES = frozenset({"RequestTimeout", "RequestTimeoutException", "RequestExpired", "PriorRequestNotComplete",
+                               "InternalError", "InternalFailure", "ServiceUnavailable"})
+
+
 def _definitely_rejected(exc: BaseException) -> bool:
-    """요청이 **분명히 처리되지 않았는가**(보내지 않았거나 AWS가 4xx로 거절, 408·429 제외). 그 밖의 실패(응답 시간 초과·5xx·중단)는 만들어졌을 수 있다."""
+    """요청이 **분명히 처리되지 않았는가**(보내지 않았거나 AWS가 4xx로 거절, 408·429와 처리 여부를 말해 주지 않는 오류 코드 제외). 그 밖의 실패(응답 시간 초과·5xx·중단)는 만들어졌을 수 있다."""
     if isinstance(exc, (UndeclaredApiCall, ParamValidationError)):
         return True
     if isinstance(exc, ClientError):
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-        return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)
+        return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429) and _code(exc) not in _UNANSWERED_CODES
     return False
 
 
