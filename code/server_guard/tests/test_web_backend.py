@@ -1073,3 +1073,51 @@ def test_the_backend_reports_whether_deploy_is_open_and_why_not():
     assert make_backend({wb.ENV_WEB_BACKEND: "engine"}).deploy_enabled is True
     b = make_backend(aws_env(), token_provider=Prompt(), sts=FakeSts())
     assert b.deploy_enabled is False and "복구" in (b.deploy_blocked_reason or "")
+
+
+def test_a_delete_call_that_returns_but_leaves_the_temp_volume_keeps_it_tracked(tmp_path):
+    """삭제 호출이 오류 없이 돌아와도 클라우드에 그대로 남아 있으면(지워지지 않음) 닫지 않는다 — 호출 성공이 아니라 재조회로 확정한다."""
+    from server_guard.executor import DurableIntentLog
+    cb, worlds = leaky_cleanup(tmp_path)
+    cb.session("p1")
+    w = worlds["p1"]
+    w.delete = lambda resource_id, kind=None: None                    # 조용히 아무것도 하지 않는 삭제
+    cb.backup("p1")
+    tmp = w.made[0]
+    assert w.fake.get(tmp) is not None
+    assert [e["resource_id"] for e in DurableIntentLog(tmp_path / "web_backup_intents.json").pending()] == [tmp]
+    assert cb.session("p1").backup == "failed"
+
+
+def test_a_tracked_volume_that_is_no_longer_a_restore_check_temp_is_not_deleted(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cloud, clock = engine_world("p1")
+    fake = cloud._inner
+    vol = fake.add_volume(tags={"env": "test"}, age=timedelta(days=1))   # 같은 ID가 임시 볼륨 태그가 아니다(우리 것이 아님)
+    DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-x-rc-snap-1-tmp-" + vol, "restore_temp", vol)
+    cb, _ = watched_cleanup(tmp_path, tag="srv2")
+    out = cb.recover(cloud)
+    assert out["web-x-rc-snap-1-tmp-" + vol] == "TEMP_LEFT"
+    assert fake.get(vol) is not None and cb.blocked_reason() is not None
+
+
+def test_if_the_temp_volumes_cannot_be_listed_after_the_call_the_restore_check_stays_open(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    from server_guard.port import CloudUnavailable
+    cb, worlds = leaky_cleanup(tmp_path)
+    cb.session("p1")
+    w = worlds["p1"]
+    real = w.inner.list_inventory
+    calls = {"n": 0}
+
+    def flaky(kinds=None):
+        if kinds == ["volume"]:
+            calls["n"] += 1
+            if calls["n"] >= 2:                                         # 호출 전 목록은 읽혔고, 호출 뒤 목록은 읽지 못한다
+                raise CloudUnavailable("x")
+        return real(kinds)
+    w.list_inventory = flaky
+    cb.backup("p1")
+    pend = DurableIntentLog(tmp_path / "web_backup_intents.json").pending()
+    assert [e["action"] for e in pend] == ["restore_check"]              # 남았는지 모르니 닫지 않는다
+    assert cb.session("p1").backup == "failed"

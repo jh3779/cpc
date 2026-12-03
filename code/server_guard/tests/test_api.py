@@ -662,4 +662,5 @@ def test_the_deploy_screen_follows_the_deploy_contract():
     connect_disabled = page.split("onClick={onConnect}", 1)[0].rsplit("disabled=", 1)[1]
     assert "!backend.deployEnabled" in connect_disabled
     assert "승인하면 실제 AWS에 만들어요" not in page or "deployEnabled" in page.split("승인하면 실제 AWS에 만들어요", 1)[0].rsplit("{", 2)[-2]
-    assert "backend.deployBlockedReason" in page
+    readiness = page.split('className="ps-deploy-readiness-title"', 1)[1].split('className="ps-deploy-readiness-stats"', 1)[0]
+    assert "backend.deployBlockedReason &&" in readiness                 # 첫 화면(준비 상태)에서 닫힌 이유를 보인다
