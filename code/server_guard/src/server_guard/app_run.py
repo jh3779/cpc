@@ -236,6 +236,8 @@ def pinned_requirements(text: str) -> list[str]:
         if buf.strip():
             logical.append(" ".join(buf.split()))
         buf = ""
+    if buf.strip():                                   # 마지막 줄이 이어지는 줄로 끝났다(줄 끝 형식·뒤 공백과 상관없이) — 잘린 파일(#223 리뷰)
+        raise ValueError(f"requirements.txt가 이어지는 줄에서 끝나요(잘린 파일) — {_UNLOCKED}.")
     names = []
     for req in logical:
         m = _REQ_LINE.fullmatch(req)
