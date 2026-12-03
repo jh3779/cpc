@@ -284,7 +284,7 @@ class FakeCloud:
         return "task-1"
 
     def restore_check_status(self, task_id):
-        return SimpleNamespace(status="SUCCEEDED", level="shallow")
+        return SimpleNamespace(status="SUCCEEDED", level="shallow", reason="")
 
     def stop(self, iid):
         self.ec2.stop_instances([iid])
@@ -481,9 +481,51 @@ def test_the_backup_step_times_aws_jobs_and_both_depths_of_our_restore_check():
     assert r.ok and 150 <= m["aws_backup_job_s"] < 180 and 90 <= m["aws_restore_job_s"] < 120
     assert m["aws_total_s"] == pytest.approx(m["aws_backup_job_s"] + m["aws_restore_job_s"], abs=0.2)
     assert m["ours_check_verdict_s"] < 10 and m["ours_check_verdict"] == "SUCCEEDED/shallow"   # 우리 판정은 빠르지만 얕다
+    assert m["ours_check_reason"] == ""
     assert m["ours_restore_available_s"] >= 10 and m["ours_total_s"] == pytest.approx(m["ours_snapshot_s"] + m["ours_restore_available_s"], abs=0.2)
     assert ctx.run_cleanup() == [] and bk.vaults == {} and bk.deleted_rp == 1
     assert ec2.vols == {} and ec2.snaps == {}
+
+
+def test_a_failure_after_the_aws_backup_timings_keeps_those_timings_in_the_report():
+    """실제 AWS 일곱째 실행(09666828): AWS Backup 백업·복원 시간은 이미 쟀는데 그 뒤 우리 쪽 볼륨 생성이 거부되어 **잰 값이 보고서에서 사라졌다**(실패 때 새 결과를 만들었다)."""
+    fc = FakeClock()
+    ec2 = FakeEc2(fc, snap_ready=30)
+    real_create = ec2.create_volume
+
+    def deny_from_snapshot(**kw):
+        if "SnapshotId" in kw:
+            raise RuntimeError("UnauthorizedOperation: CreateVolume on snapshot")
+        return real_create(**kw)
+    ec2.create_volume = deny_from_snapshot                                   # type: ignore[method-assign]
+    bk = FakeBackup(fc, ec2)
+    ctx = make_ctx(fc, {"ec2": ec2, "backup": bk}, backup_role_arn="arn:aws:iam::123456789012:role/sg-compare-backup", cloud_factory=lambda: FakeCloud(ec2, FakeLogs(), fc))
+    (r,) = lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None)
+    assert not r.ok and "UnauthorizedOperation" in r.error
+    assert 150 <= r.metrics["aws_backup_job_s"] < 180 and 90 <= r.metrics["aws_restore_job_s"] < 120 and "aws_total_s" in r.metrics
+    assert any("부분 값" in n for n in r.notes)
+    assert r.leftovers == [] and ec2.vols == {} and ec2.snaps == {}           # 정리는 그대로 된다
+
+
+def test_the_error_text_in_the_report_hides_account_numbers():
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+
+    def deny(**kw):
+        raise RuntimeError("User: arn:aws:sts::123456789012:assumed-role/sg-compare-test/x is not authorized on arn:aws:ec2:ap-southeast-2::snapshot/snap-0123456789ab")
+    ec2.create_volume = deny                                                 # type: ignore[method-assign]
+    ctx = make_ctx(fc, {"ec2": ec2, "backup": FakeBackup(fc, ec2)}, backup_role_arn="arn:aws:iam::123456789012:role/sg-compare-backup")
+    (r,) = lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None)
+    assert "123456789012" not in r.error and "<ACCT>" in r.error and "snap-0123456789ab" in r.error      # 자원 이름·ID는 남긴다
+    assert lc.mask_account("a 1234567890123 b") == "a 1234567890123 b"       # 13자리 이상 숫자는 건드리지 않는다
+
+
+def test_a_step_that_fails_before_measuring_anything_has_no_partial_note():
+    fc = FakeClock()
+    ec2 = FakeEc2(fc)
+    ctx = make_ctx(fc, {"ec2": ec2, "backup": FakeBackup(fc, ec2)}, backup_role_arn="")
+    (r,) = lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None)
+    assert not r.ok and r.metrics == {} and r.notes == []
 
 
 def test_the_backup_step_needs_the_service_role_before_it_creates_anything():

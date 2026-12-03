@@ -111,6 +111,14 @@ PLANS: dict[str, StepPlan] = {
 }
 
 
+_ACCOUNT_NUMBER = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
+
+
+def mask_account(text: str) -> str:
+    """AWS 오류 문구에는 역할·자원 ARN과 함께 계정 번호가 들어 있다 — 보고서가 저장소로 옮겨지기 쉬우므로 12자리 숫자를 가린다(계정 번호는 어디에도 적지 않는다)."""
+    return _ACCOUNT_NUMBER.sub("<ACCT>", text)
+
+
 def iam_action(service: str, operation: str) -> str:
     """botocore 서비스 이름·작업 이름(`CreateVolume`)을 IAM 행동(`ec2:CreateVolume`)으로 바꾼다."""
     return f"{service}:{operation}"
@@ -202,6 +210,11 @@ class Ctx:
     backup_role_arn: str = ""
     cloud_factory: Callable[[], Any] | None = None          # 우리 쪽 측정용 Boto3Cloud(세션이 같다)
     _cleanup: list[tuple[str, Callable[[], None]]] = field(default_factory=list)
+    current: "StepResult | None" = None                      # 실행 중인 단계의 결과(실패해도 그때까지 잰 값을 보고서에 남기려고 쥐고 있다)
+
+    def begin(self, name: str) -> "StepResult":
+        self.current = StepResult(name)
+        return self.current
 
     @property
     def prefix(self) -> str:
@@ -296,7 +309,7 @@ def _delete_log_group(ctx: Ctx, name: str) -> None:
 
 # ------------------------------------------------------------------ 1) Resource Explorer
 def step_explorer(ctx: Ctx) -> StepResult:
-    res = StepResult("explorer")
+    res = ctx.begin("explorer")
     rex = ctx.clients("resource-explorer-2")
     existing = any(ix.get("Region") == ctx.region for ix in rex.list_indexes().get("Indexes", []))
     if existing:                                                       # 처음부터 있던 인덱스는 그대로 쓴다 — 만들지도 지우지도 않고, 이번 실행의 보기·자원만 만들고 지운다
@@ -403,7 +416,7 @@ def _stack_reason(cf: Any, name: str) -> str:
 
 
 def step_cfn_delete(ctx: Ctx) -> StepResult:
-    res = StepResult("cfn_delete")
+    res = ctx.begin("cfn_delete")
     cf, ec2, logs = ctx.clients("cloudformation"), ctx.clients("ec2"), ctx.clients("logs")
     name = f"{ctx.prefix}-stack"
     t0 = ctx.clock.monotonic()
@@ -479,7 +492,7 @@ def _ours_detect(ctx: Ctx, cloud: Any, *, ids: set[str], log_prefix: str) -> dic
 
 # ------------------------------------------------------------------ 3) AWS Backup 복원 vs 우리 복원 검사
 def step_backup_restore(ctx: Ctx) -> StepResult:
-    res = StepResult("backup_restore")
+    res = ctx.begin("backup_restore")
     if not _ROLE_ARN.fullmatch(ctx.backup_role_arn or ""):
         raise SessionConfigError(f"{ENV_BACKUP_ROLE_ARN}(AWS Backup 서비스 역할 ARN)이 필요하다")
     ec2, backup = ctx.clients("ec2"), ctx.clients("backup")
@@ -523,6 +536,7 @@ def step_backup_restore(ctx: Ctx) -> StepResult:
         verdict = cloud.restore_check_status(task)
         res.metrics["ours_check_verdict_s"] = round(ctx.clock.monotonic() - t2, 2)
         res.metrics["ours_check_verdict"] = f"{verdict.status}/{verdict.level}"
+        res.metrics["ours_check_reason"] = verdict.reason                      # 실패 사유(AWS 오류 코드)도 남긴다 — 구현이 삼킨 오류가 보이도록
         t3 = ctx.clock.monotonic()                                             # 같은 깊이로 맞추려고: 스냅샷에서 볼륨을 만들어 available까지 기다린다
         v2 = ec2.create_volume(SnapshotId=sid, AvailabilityZone=ctx.az, TagSpecifications=ctx.tag_spec("volume"))["VolumeId"]
         ctx.on_cleanup(f"검사용 볼륨 {v2}", lambda: _delete_volume(ctx, v2))
@@ -550,7 +564,7 @@ def _delete_vault(ctx: Ctx, vault: str) -> None:
 
 # ------------------------------------------------------------------ 4) CloudWatch 알람 중지 vs 우리 중지
 def step_alarm_stop(ctx: Ctx) -> StepResult:
-    res = StepResult("alarm_stop")
+    res = ctx.begin("alarm_stop")
     ec2, cw, ssm = ctx.clients("ec2"), ctx.clients("cloudwatch"), ctx.clients("ssm")
     image = ssm.get_parameter(Name=AL2023_PARAM)["Parameter"]["Value"]
     t0 = ctx.clock.monotonic()
@@ -625,10 +639,15 @@ def run_steps(ctx: Ctx, steps: Iterable[str], *, guard: ActionGuard | None = Non
         if guard:
             guard.set_step(name)
         ctx.log(f"== {name} 시작 ==")
+        ctx.current = None
         try:
             r = RUNNERS[name](ctx)
         except Exception as exc:
-            r = StepResult(name, ok=False, error=f"{type(exc).__name__}: {str(exc)[:700]}")      # 거부된 동작·자원이 보이도록 충분히 길게 둔다
+            part = ctx.current if ctx.current is not None and ctx.current.name == name else StepResult(name)
+            part.ok, part.error = False, mask_account(f"{type(exc).__name__}: {str(exc)[:700]}")                # 거부된 동작·자원이 보이도록 충분히 길게 둔다
+            if part.metrics:
+                part.notes.append("이 단계는 실패했다 — 위 측정값은 실패 전까지 잰 부분 값이다")
+            r = part
         except BaseException:                                      # Ctrl-C 등: 만든 것을 정리하고 중단을 그대로 올린다
             left = ctx.run_cleanup()
             ctx.log("중단됨 — 정리를 시도했다" + (f"; 남은 자원: {', '.join(left)}" if left else "; 남은 자원 없음"))

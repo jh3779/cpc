@@ -276,9 +276,16 @@ def test_the_policy_lets_our_own_restore_check_create_and_delete_its_tagged_volu
     assert "env" in keys                                                 # 복원 검사가 붙이는 env 태그
 
 
-def test_creating_a_volume_from_a_snapshot_is_allowed_on_the_snapshot_resource_too():
-    vol = next(s for s in _allows() if s["Sid"] == "CreateTaggedVolumesAndSnapshotsOnly")
-    assert "arn:aws:ec2:ap-southeast-2::snapshot/*" in _resources(vol)
+def test_creating_a_volume_from_a_snapshot_is_allowed_on_the_snapshot_resource_by_the_snapshots_own_tag():
+    """실제 AWS 일곱째 실행(09666828): 스냅샷에서 볼륨을 만드는 `CreateVolume`이 **스냅샷 자원**에서 거부됐다. 만드는 쪽 태그 조건(`aws:RequestTag/*`)은 새로 만들어지는 볼륨에만
+    걸리고, 원본으로 읽히는 스냅샷 자원에는 걸리지 않는다(스냅샷 자원 항목을 태그 요청 조건 문장에 넣어 둬도 일치하지 않았다). 원본 스냅샷은 **그 스냅샷의 태그**로 좁힌다."""
+    src = next(s for s in _allows() if s["Sid"] == "CreateVolumesOnlyFromSnapshotsTaggedForThisComparison")
+    assert _actions(src) == ["ec2:CreateVolume"] and _resources(src) == ["arn:aws:ec2:ap-southeast-2::snapshot/*"]
+    assert src["Condition"]["StringEquals"]["aws:ResourceTag/purpose"] == "tool-compare"        # 우리 스냅샷에서만 만든다
+    assert "RequestTag" not in json.dumps(src["Condition"])                                        # 이 자원에는 요청 태그 키가 없다
+    for s in _allows():                                                                            # 요청 태그로 거는 CreateVolume 문장은 스냅샷 자원을 쓰지 않는다(일치하지 않는다)
+        if "ec2:CreateVolume" in _actions(s) and "RequestTag" in json.dumps(s.get("Condition", {})) and s["Sid"] != "CreateTaggedVolumesAndSnapshotsOnly":
+            assert not any("::snapshot/" in r for r in _resources(s)), s["Sid"]
     backup = next(s for s in _allows() if s["Sid"] == "BackupAndRestoreJobsAndRecoveryPoints")
     assert "arn:aws:ec2:ap-southeast-2::snapshot/*" in _resources(backup)       # EBS 복구 지점의 ARN은 스냅샷 ARN이다
 

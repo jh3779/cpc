@@ -138,13 +138,24 @@
                   "Resource": [
                     {
                       "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
-                    },
-                    "arn:aws:ec2:ap-southeast-2::snapshot/*"
+                    }
                   ],
                   "Condition": {
                     "StringEquals": {
                       "aws:RequestTag/purpose": "restore-check",
                       "aws:RequestTag/env": "test",
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateVolumesOnlyFromSnapshotsTaggedForThisComparison",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateVolume",
+                  "Resource": "arn:aws:ec2:ap-southeast-2::snapshot/*",
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/purpose": "tool-compare",
                       "aws:RequestedRegion": "ap-southeast-2"
                     }
                   }
