@@ -46,7 +46,8 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     )
   }
   return (
-    <AuthContext.Provider value={{ user: me.user, logout: () => void logout().finally(() => window.location.assign('/?login=out')) }}>
+    // 서버가 세션을 지웠을 때만 로그아웃 안내로 떠난다 — 실패(예: 기록 DB 잠김 503)면 세션이 남아 있으므로 이 화면에 남아 재시도하게 한다(#218 리뷰).
+    <AuthContext.Provider value={{ user: me.user, logout: () => logout().then(() => window.location.assign('/?login=out')) }}>
       {children}
     </AuthContext.Provider>
   )
