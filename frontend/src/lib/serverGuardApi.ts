@@ -174,3 +174,20 @@ export type BackendModeResponse = {
 export function getBackendMode(): Promise<BackendModeResponse> {
   return apiGet<BackendModeResponse>('/api/backend')
 }
+
+export type HistoryItem = {
+  id: number
+  at: string
+  kind: string
+  mode: string
+  project: string
+  plan_id: string
+  status: string
+  detail: Record<string, unknown>
+}
+
+export type HistoryResponse = { enabled: boolean; error: string; items: HistoryItem[] }
+
+export function getHistory(limit: number): Promise<HistoryResponse> {
+  return apiGet<HistoryResponse>(`/api/history?limit=${limit}`)
+}
