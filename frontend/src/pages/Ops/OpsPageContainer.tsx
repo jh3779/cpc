@@ -32,7 +32,7 @@ export default function OpsPageContainer({
   const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle')
   const [errorMessage, setErrorMessage] = useState('')
   const [live, setLive] = useState<{ key: string; data: OpsOverviewData } | null>(null)
-  const isLive = backend.mode === 'engine' || backend.mode === 'aws'
+  const isLive = backend.mode === 'engine' || backend.mode === 'aws' || backend.mode === 'aws-start'
 
   async function handleLoad() {
     setStatus('loading')

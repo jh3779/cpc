@@ -69,12 +69,14 @@ function SourceSelection({
   analyzeResult,
   onSelectManual,
   onAnalyzed,
+  onAnalysisStart,
   onClearAnalysis,
   onContinue,
 }: {
   analyzeResult: AnalyzeResult | null
   onSelectManual: () => void
   onAnalyzed: (result: AnalyzeResult) => void
+  onAnalysisStart: () => void // 요청을 보내기 전에: 앞서 준비한 계획을 버린다(실패하거나 기다리는 동안에도 옛 계획이 승인 대상으로 남지 않게)
   onClearAnalysis: () => void
   onContinue: () => void
 }) {
@@ -86,6 +88,7 @@ function SourceSelection({
   async function handleAnalyze(event: FormEvent) {
     event.preventDefault()
     if (!folderPath.trim() || isAnalyzing) return
+    onAnalysisStart()
     setIsAnalyzing(true)
     setAnalyzeError(null)
     try {
@@ -105,6 +108,7 @@ function SourceSelection({
     if (isAnalyzing) return
     const dropped = await readDroppedFolder(event.dataTransfer)
     if (dropped.length === 0) return
+    onAnalysisStart()
     setIsAnalyzing(true)
     setAnalyzeError(null)
     try {
@@ -318,6 +322,7 @@ export default function ProjectStartPage({
             setSourceType('manual')
             setActiveTab('goal')
           }}
+          onAnalysisStart={() => onAnalysisChange?.(undefined)}
           onAnalyzed={(result) => {
             setSourceType('folder')
             setAnalyzeResult(result)

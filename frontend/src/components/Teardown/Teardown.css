@@ -1,0 +1,47 @@
+.ps-teardown {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid #f3c7a5;
+  border-radius: 12px;
+  background: #fff8f1;
+}
+
+.ps-teardown-title {
+  margin: 0 0 6px;
+  font-weight: 700;
+}
+
+.ps-teardown-deadline {
+  margin: 0 0 6px;
+  color: #b4541b;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.ps-teardown-status,
+.ps-teardown-note {
+  margin: 0 0 8px;
+  color: #4b5563;
+  font-size: 13px;
+}
+
+.ps-teardown-error {
+  margin: 8px 0 0;
+  color: #b23b3b;
+  font-size: 13px;
+}
+
+.ps-teardown-button {
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: #b4541b;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ps-teardown-button:disabled {
+  background: #d7dee6;
+  color: #66768a;
+}

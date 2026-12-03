@@ -141,7 +141,7 @@ export function getOpsStatus(planId: string): Promise<OpsStatusResponse> {
 
 // 서버의 실행 모드(`SERVER_GUARD_WEB_BACKEND`) — 배포·정리 화면의 「모의 응답인지·실제 게이트인지·실제 AWS인지」 표기는
 // 화면이 짐작하지 않고 이 응답의 `label`을 그대로 보여준다(api.py `/api/backend`, web_backend.MODE_LABELS).
-export type BackendMode = 'mock' | 'engine' | 'aws'
+export type BackendMode = 'mock' | 'engine' | 'aws' | 'aws-start'
 
 export type BackendModeResponse = {
   mode: BackendMode
@@ -180,4 +180,21 @@ export function getMe(): Promise<MeResponse> {
 
 export function logout(): Promise<{ ok: boolean }> {
   return apiPost<{ ok: boolean }>('/api/auth/logout', {})
+}
+
+export type TeardownResponse = {
+  status: 'not_started' | 'running' | 'done' | 'left' | 'failed'
+  left: string[]
+  errors: string[]
+  executed_at: string | null
+  can_teardown: boolean
+  mode: string
+}
+
+export function startTeardown(planId: string, guard: { expected_mode: string; server_instance: string }): Promise<TeardownResponse> {
+  return apiPost<TeardownResponse>('/api/deploy/teardown', { plan_id: planId, ...guard })
+}
+
+export function getTeardown(planId: string): Promise<TeardownResponse> {
+  return apiGet<TeardownResponse>(`/api/deploy/teardown?plan_id=${encodeURIComponent(planId)}`)
 }

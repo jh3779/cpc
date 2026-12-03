@@ -1,0 +1,279 @@
+"""웹 실제 배포 모드(aws-start, D-089 초안) — 가짜 STS·가짜 MFA 입력·가상 클라우드로만 시험한다(AWS를 부르지 않는다).
+
+지키는 것: ① 승인 표시·역할·계정·리전·권한 경계·승인 파일이 맞지 않으면 MFA를 묻기 전에 시작하지 않는다 ② MFA는 배포 승인 때 한 번,
+그 세션으로 운영 조회와 되돌리기를 한다 ③ 실행 상한(원장)을 넘지 못하고, 세션을 못 만든 시작만 되돌린다 ④ 붙여 넣은 역할이 서버의 시작용 역할과
+같아야 한다 ⑤ 되돌리기는 이 계획 태그의 자원만 지운다 ⑥ 정리 화면은 닫혀 있다(모의 값을 실제처럼 보이지 않는다)."""
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from server_guard import api, aws_session as aws, web_auth as wa, web_backend as wb, web_deploy as wd  # noqa: E402
+from server_guard.clock import SimClock  # noqa: E402
+from server_guard.fake_cloud import FakeCloud  # noqa: E402
+
+ACCT = "123456789012"
+START_ROLE = f"arn:aws:iam::{ACCT}:role/sg-start-test"
+MFA = f"arn:aws:iam::{ACCT}:mfa/sg-tester"
+BOUNDARY = f"arn:aws:iam::{ACCT}:policy/sg-start-boundary"
+
+
+class FakeSts:
+    def __init__(self, fail: bool = False):
+        self.calls: list[dict] = []
+        self.fail = fail
+
+    def assume_role(self, **kw):
+        self.calls.append(kw)
+        if self.fail:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "MultiFactorAuthentication failed"}}, "AssumeRole")
+        return {"Credentials": {"AccessKeyId": "ASIAFAKE", "SecretAccessKey": "S" * 40, "SessionToken": "T",
+                                "Expiration": datetime.now(timezone.utc) + timedelta(hours=1)},
+                "AssumedRoleUser": {"Arn": f"arn:aws:sts::{ACCT}:assumed-role/sg-start-test/server-guard-l2"}}
+
+
+class Prompt:
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return "123456"
+
+
+@pytest.fixture(autouse=True)
+def no_real_profiles(monkeypatch):
+    real = aws.boto3.Session
+
+    def fake(*args, profile_name=None, **kwargs):
+        return real(*args, **kwargs)
+    monkeypatch.setattr(aws.boto3, "Session", fake)
+
+
+def approval(tmp_path, **over):
+    body = {"decision": "D-089", "account": ACCT, "approved_by": "owner", "max_starts": 5}
+    body.update(over)
+    path = tmp_path / "cfg" / "web_deploy_approval.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def start_env(tmp_path, **over):
+    env = {wb.ENV_WEB_BACKEND: "aws-start", aws.ENV_ALLOW_START: "1", aws.ENV_START_ROLE_ARN: START_ROLE, aws.ENV_MFA_SERIAL: MFA,
+           aws.ENV_ACCOUNT: ACCT, aws.ENV_PROFILE: "sg-tester", aws.ENV_REGION: "ap-southeast-2", wb.ENV_WEB_STATE_DIR: str(tmp_path / "state"),
+           aws.ENV_START_BOUNDARY: BOUNDARY, wd.ENV_DEPLOY_APPROVAL: str(approval(tmp_path))}
+    env.update(over)
+    return {k: v for k, v in env.items() if v is not None}
+
+
+class World:
+    def __init__(self, tmp_path, *, sts=None, **over):
+        self.prompt, self.sts = Prompt(), sts or FakeSts()
+        self.fake = FakeCloud(SimClock())
+        self.boundaries: list[str] = []
+
+        def factory(*, session, boundary):
+            self.boundaries.append(boundary)
+            return self.fake
+        self.backend = wb.make_backend(start_env(tmp_path, **over), token_provider=self.prompt, sts=self.sts, start_cloud_factory=factory)
+        wait = wb.VirtualWait()                                              # 실제 AWS는 실제로 기다리지만 시험은 가상 시계로
+        self.backend.deploy._sleep, self.backend.deploy._monotonic = wait.sleep, wait.monotonic
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    monkeypatch.setattr(api, "BACKEND", w.backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    return w, TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+
+
+UPLOAD = [("files", ("shop/requirements.txt", b"flask\n", "text/plain")),
+          ("files", ("shop/app.py", b"from flask import Flask\napp = Flask(__name__)\n", "text/plain"))]
+
+
+def approve(c: TestClient) -> dict:
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    b = c.get("/api/backend").json()
+    assert c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": START_ROLE}).status_code == 200
+    r = c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                    "expected_mode": b["mode"], "server_instance": b["instance"]})
+    return {"plan": d, "backend": b, "response": r}
+
+
+def mine(fake: FakeCloud, plan_id: str) -> list:
+    return [r for r in fake.list_inventory() if r.tags.get("provision-id") == plan_id]
+
+
+# ---- ① 시작 전 검사 ----
+@pytest.mark.parametrize("over", [{aws.ENV_ALLOW_START: None}, {aws.ENV_START_BOUNDARY: None}, {aws.ENV_START_ROLE_ARN: None},
+                                  {aws.ENV_START_ROLE_ARN: f"arn:aws:iam::{ACCT}:role/sg-cleanup-test"}, {aws.ENV_REGION: "ap-northeast-2"},
+                                  {aws.ENV_ACCOUNT: "999999999999"}, {wb.ENV_WEB_STATE_DIR: None}])
+def test_wrong_settings_stop_the_server_before_any_mfa_prompt(tmp_path, over):
+    prompt, sts = Prompt(), FakeSts()
+    with pytest.raises((aws.RealCallNotApproved, aws.SessionConfigError, wb.WebBackendConfigError)):
+        wb.make_backend(start_env(tmp_path, **over), token_provider=prompt, sts=sts)
+    assert prompt.calls == 0 and sts.calls == []
+
+
+@pytest.mark.parametrize("over", [{"decision": "D-086"}, {"account": "999999999999"}, {"approved_by": " "}, {"max_starts": 6}, {"max_starts": True}])
+def test_a_missing_or_wrong_deploy_approval_stops_the_server(tmp_path, over):
+    prompt, sts = Prompt(), FakeSts()
+    approval(tmp_path, **over)
+    env = start_env(tmp_path)
+    approval(tmp_path, **over)                                              # start_env가 기본값으로 다시 쓰므로 한 번 더
+    with pytest.raises(wb.WebBackendConfigError):
+        wb.make_backend(env, token_provider=prompt, sts=sts)
+    assert prompt.calls == 0 and sts.calls == []
+
+
+def test_a_valid_setup_starts_without_asking_for_mfa(tmp_path):
+    w = World(tmp_path)
+    assert w.prompt.calls == 0 and w.sts.calls == []
+    assert w.backend.mode == "aws-start" and w.backend.deploy_enabled and w.backend.cleanup is None
+
+
+# ---- ②⑤ 승인 → 조회 → 되돌리기 ----
+def test_mfa_once_per_deploy_then_ops_and_teardown_reuse_that_session(site):
+    w, c = site
+    out = approve(c)
+    plan_id = out["plan"]["plan_id"]
+    assert out["response"].status_code == 200 and out["response"].json()["verdict"] == "ALLOW", out["response"].text
+    assert w.prompt.calls == 1 and w.sts.calls[0]["RoleArn"] == START_ROLE
+    assert {"Key": "provision-id", "Value": plan_id} in w.sts.calls[0]["Tags"]                 # 세션 태그 = 승인한 계획 ID
+    assert w.boundaries and set(w.boundaries) == {BOUNDARY}
+    other = w.fake.add_volume(tags={"env": "test"})                                            # 이 계획이 만들지 않은 자원
+    assert mine(w.fake, plan_id)
+    assert c.get(f"/api/ops/status?plan_id={plan_id}").status_code == 200
+    r = c.post("/api/deploy/teardown", json={"plan_id": plan_id, "expected_mode": "aws-start", "server_instance": out["backend"]["instance"]})
+    assert r.status_code == 200, r.text
+    for _ in range(100):
+        status = c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()
+        if status["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert status["status"] == "done" and status["left"] == []
+    assert mine(w.fake, plan_id) == [] and any(r.id == other for r in w.fake.list_inventory())
+    assert w.prompt.calls == 1                                                                 # 조회·되돌리기는 같은 세션
+    assert c.post("/api/deploy/teardown", json={"plan_id": plan_id, "expected_mode": "aws-start",
+                                                "server_instance": out["backend"]["instance"]}).status_code == 409
+
+
+def test_ops_needs_a_live_deploy_session_and_never_prompts(site):
+    w, c = site
+    assert c.get("/api/ops/status?plan_id=plan-never-deployed").status_code == 409
+    assert w.prompt.calls == 0
+
+
+def test_a_pasted_role_must_be_the_servers_start_role(site):
+    _, c = site
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    r = c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": f"arn:aws:iam::{ACCT}:role/someone-else"})
+    assert r.status_code == 400 and ACCT not in r.text
+
+
+# ---- ③ 실행 상한 ----
+def test_the_start_limit_holds_and_a_failed_session_gives_the_start_back(tmp_path, monkeypatch):
+    approval(tmp_path, max_starts=1)
+    env = start_env(tmp_path)
+    approval(tmp_path, max_starts=1)
+    bad = FakeSts(fail=True)
+    backend = wb.make_backend(env, token_provider=Prompt(), sts=bad, start_cloud_factory=lambda **kw: FakeCloud(SimClock()))
+    monkeypatch.setattr(api, "BACKEND", backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    assert approve(c)["response"].status_code == 503                         # MFA 실패: 아무것도 만들지 않았고 시작 칸은 되돌린다
+    assert backend.deploy.run_ledger.used() == 0
+    bad.fail = False
+    assert approve(c)["response"].status_code == 200
+    third = approve(c)["response"]
+    assert third.status_code == 409 and "상한" in third.text
+    assert backend.deploy.run_ledger.used() == 1 and len(bad.calls) == 2
+
+
+def test_the_ledger_holds_no_account_numbers(site, tmp_path):
+    w, c = site
+    approve(c)
+    raw = (tmp_path / "cfg" / wd.LEDGER_NAME).read_text(encoding="utf-8")
+    assert ACCT not in raw and '"start"' in raw and '"finish"' in raw
+
+
+# ---- ⑥ 정리 화면 닫힘 · 로그인과 함께 쓰지 않음 ----
+@pytest.mark.parametrize("method,path", [("GET", "/api/cleanup/p1"), ("POST", "/api/cleanup/p1/backup"), ("GET", "/api/cleanup/p1/approval"),
+                                         ("POST", "/api/cleanup/p1/approval"), ("GET", "/api/cleanup/p1/result"), ("GET", "/api/cleanup/p1/retry-review")])
+def test_cleanup_screens_are_closed_instead_of_showing_example_data(site, method, path):
+    _, c = site
+    r = c.request(method, path, json={"action": "hold"} if method == "POST" else None)
+    assert r.status_code == 409 and "되돌리기" in r.json()["detail"]
+
+
+def test_login_cannot_be_combined_with_real_deploys(tmp_path):
+    env = {wa.ENV_AUTH: "github", wa.ENV_CLIENT_ID: "Iv1.x", wa.ENV_CLIENT_SECRET: "s" * 30, wa.ENV_ALLOWED: "1",
+           wa.ENV_PUBLIC_URL: "http://127.0.0.1:5173", "SERVER_GUARD_WEB_DB": str(tmp_path / "w.db")}
+    with pytest.raises(wa.AuthConfigError):
+        api.check_startup(wa.WebAuth.from_env(env), "aws-start")
+
+
+# ---- 재시작 복구 ----
+def test_a_restart_with_an_unfinished_deploy_confirms_it_before_taking_new_ones(tmp_path):
+    from server_guard.provision import FileIntentLog
+    from server_guard.model import ResourceSpec
+    state = tmp_path / "state"
+    state.mkdir()
+    log = FileIntentLog(state / wb.DEPLOY_INTENTS_FILE)
+    assert log.claim("plan-left-202612040000-abcdef123456", 1) is None
+    log.record("plan-left-202612040000-abcdef123456", 0, ResourceSpec("log_group", name="/sg/left", tags={"provision-id": "plan-left-202612040000-abcdef123456"}),
+               at=datetime.now(timezone.utc) - timedelta(hours=1))
+    w = World(tmp_path)
+    assert w.prompt.calls == 1                                                # 그 계획의 세션으로 대조했다(새로 만들지 않는다)
+    assert w.sts.calls[0]["Tags"] == [{"Key": "provision-id", "Value": "plan-left-202612040000-abcdef123456"}]
+    audit = (state / wb.AUDIT_FILE).read_text(encoding="utf-8")
+    assert "resumed" in audit
+
+
+# ---- 시작용 권한(v03) 밖의 종류는 만들지 않는다 ----
+def test_the_suggested_design_holds_only_what_the_start_role_can_make_and_delete(site):
+    _, c = site
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    assert [r["kind"] for r in json.loads(a["design_text"])["resources"]] == ["instance"]
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    assert sorted(s["kind"] for s in d["specs"]) == ["instance", "instance_profile", "role", "security_group"]
+
+
+@pytest.mark.parametrize("extra", [{"kind": "log_group", "params": {"retention_days": 14}}, {"kind": "db_instance", "params": {"engine": "postgres"}}])
+def test_a_design_with_kinds_outside_the_start_role_is_refused(site, extra):
+    _, c = site
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    design = json.loads(a["design_text"])
+    design["resources"].append(extra)
+    r = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": json.dumps(design)})
+    assert r.status_code == 400 and extra["kind"] in r.json()["detail"]
+
+
+# ---- 가상 환경(engine)의 되돌리기: 설계에 있는 로그 그룹까지 이 계획 것만 지운다 ----
+def test_engine_teardown_also_removes_this_plans_log_group(monkeypatch):
+    backend = wb.make_backend({wb.ENV_WEB_BACKEND: "engine"})
+    monkeypatch.setattr(api, "BACKEND", backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    out = approve(c)
+    plan_id = out["plan"]["plan_id"]
+    assert "log_group" in [s["kind"] for s in out["plan"]["specs"]]
+    r = c.post("/api/deploy/teardown", json={"plan_id": plan_id, "expected_mode": "engine", "server_instance": out["backend"]["instance"]})
+    assert r.status_code == 200
+    for _ in range(100):
+        status = c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()
+        if status["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert status["status"] == "done" and status["left"] == [], status

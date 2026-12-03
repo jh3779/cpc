@@ -1,0 +1,76 @@
+import { useEffect, useState } from 'react'
+import { ApiError } from '../../lib/apiClient'
+import { getTeardown, startTeardown } from '../../lib/serverGuardApi'
+import type { TeardownResponse } from '../../lib/serverGuardApi'
+import { freshBackendGuard, useBackendMode } from '../../hooks/useBackendMode'
+import './Teardown.css'
+
+const CLEANUP_WITHIN_MINUTES = 60 // D-089: 만든 뒤 1시간 안에 정리
+const STATUS_KO: Record<TeardownResponse['status'], string> = {
+  not_started: '아직 되돌리지 않았어요',
+  running: '되돌리는 중이에요(서버 종료를 기다려요, 몇 분 걸려요)',
+  done: '이번 배포가 만든 자원을 모두 지웠어요',
+  left: '지우지 못한 자원이 남았어요 — 콘솔에서 확인해 주세요',
+  failed: '되돌리지 못했어요 — 무엇이 남았는지 확인하지 못했어요. 콘솔에서 확인해 주세요',
+}
+
+// 배포 승인 뒤: 이번 배포가 만든 자원만(이 계획 ID 태그) 지운다. 실제 배포 모드에서는 정리 기한(만든 뒤 1시간)을 보여 준다.
+export default function Teardown({ planId }: { planId: string }) {
+  const backend = useBackendMode()
+  const [state, setState] = useState<TeardownResponse | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const poll = () =>
+      getTeardown(planId)
+        .then((next) => {
+          if (!alive) return
+          setState(next)
+          if (next.status === 'running') timer = setTimeout(poll, 3000)
+        })
+        .catch(() => undefined)
+    poll()
+    return () => {
+      alive = false
+      if (timer) clearTimeout(timer)
+    }
+  }, [planId, busy])
+
+  async function onTeardown() {
+    setBusy(true)
+    setError(null)
+    try {
+      setState(await startTeardown(planId, await freshBackendGuard()))
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '되돌리기를 시작하지 못했어요.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!state || !state.can_teardown) return null
+  const deadline = state.executed_at ? new Date(new Date(state.executed_at).getTime() + CLEANUP_WITHIN_MINUTES * 60_000) : null
+  const realAws = backend.mode === 'aws-start'
+  return (
+    <div className="ps-teardown">
+      <p className="ps-teardown-title">이번 배포 되돌리기</p>
+      {realAws && deadline && (
+        <p className="ps-teardown-deadline">
+          정리 기한 {deadline.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}까지 — 실제 AWS 요금이 나가고 있어요.
+        </p>
+      )}
+      <p className="ps-teardown-status">{STATUS_KO[state.status]}</p>
+      {state.left.length > 0 && <p className="ps-teardown-note">남은 자원: {state.left.join(', ')}</p>}
+      {(state.status === 'not_started' || state.status === 'failed') && (
+        <button type="button" className="ps-teardown-button" disabled={busy} onClick={onTeardown}>
+          {busy ? '시작하는 중…' : '이번 배포가 만든 자원 지우기'}
+        </button>
+      )}
+      {realAws && <p className="ps-teardown-note">배포 때 만든 AWS 세션이 끝났다면 서버를 띄운 터미널에서 MFA 코드를 다시 물어요.</p>}
+      {error && <p className="ps-teardown-error">{error}</p>}
+    </div>
+  )
+}

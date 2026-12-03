@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
-from .web_backend import ACTION_KO, LABEL_KO, WebActionError, WebBackend, make_backend
+from .web_backend import ACTION_KO, LABEL_KO, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_history import HistoryStore
@@ -50,7 +50,7 @@ PUBLIC_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/callback"
 
 def check_startup(auth: WebAuth, mode: str) -> None:
     """로그인을 켠 서버(여러 사람이 쓰는 서버)는 실제 AWS 모드로 띄우지 않는다 — 서버를 띄운 사람의 AWS 권한을 다른 사람이 쓰게 된다."""
-    if auth.enabled and mode == "aws":
+    if auth.enabled and mode in ("aws", "aws-start"):
         raise AuthConfigError("로그인을 켠 서버는 aws 모드로 시작하지 않는다(사용자별 AWS 연결은 아직 없다)")
 
 
@@ -139,6 +139,8 @@ class AnalyzeResponse(BaseModel):
 
 def _design_text_for(profile: dict[str, Any]) -> str:
     design = suggest_design(profile)
+    if design and BACKEND.mode == "aws-start":                   # 실제 배포 모드: 시작용 권한(v03)이 만들고 지울 수 있는 서버만 제안한다(로그 그룹·DB는 권한 밖)
+        design["resources"] = [r for r in design["resources"] if r.get("kind") in START_DESIGN_KINDS]
     if design:
         return json.dumps(design, ensure_ascii=False, indent=2)
     return json.dumps(
@@ -235,6 +237,14 @@ class PrepareResponse(BaseModel):
 
 @app.post("/api/design/prepare", response_model=PrepareResponse)
 def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
+    if BACKEND.mode == "aws-start":                              # 게이트도 막지만, 승인 화면까지 가기 전에 이유를 알린다
+        try:
+            kinds = {r.get("kind") for r in json.loads(req.design_text).get("resources", [])}
+        except (ValueError, AttributeError, TypeError):
+            kinds = set()
+        extra = sorted(k for k in kinds if k not in START_DESIGN_KINDS and isinstance(k, str))
+        if extra:
+            raise HTTPException(400, f"실제 배포 모드에서는 서버(EC2)만 만들 수 있어요 — {', '.join(extra)}는 시작용 권한(v03) 밖이라 만들지 않아요.")
     prepared, err = prepare_preview(
         req.profile, req.design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
     )
@@ -573,6 +583,12 @@ _ENGINE_BACKUP_RETENTION = "직접 지울 때까지 보존(자동 삭제 없음)
 _ENGINE_COST_UNKNOWN = "계산하지 않음"
 
 
+def _cleanup_open() -> None:
+    """aws-start(실제 배포 전용) 모드에는 정리 화면이 없다 — 정리용 세션이 없으므로 모의 값을 실제처럼 보여 주지 않고 거절한다."""
+    if BACKEND.mode == "aws-start":
+        raise HTTPException(409, "이 서버(실제 배포 모드)에는 정리 화면이 없어요 — 배포 화면의 「이번 배포 되돌리기」로 이번 배포가 만든 자원을 지워 주세요.")
+
+
 def _cleanup_session(plan_id: str):
     assert BACKEND.cleanup is not None
     try:
@@ -631,6 +647,7 @@ def _engine_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
 
 @app.get("/api/cleanup/{plan_id}", response_model=CleanupPlanOut)
 def cleanup_plan(plan_id: str, request: Request) -> CleanupPlanOut:
+    _cleanup_open()
     _own(request, plan_id)
     if BACKEND.cleanup is not None:
         return _engine_plan_out(plan_id)
@@ -653,6 +670,7 @@ def _recorded_backup(plan_id: str, out: CleanupPlanOut, uid: int | None) -> Clea
 
 @app.post("/api/cleanup/{plan_id}/backup", response_model=CleanupPlanOut)
 def cleanup_create_backup(plan_id: str, request: Request, req: CleanupClientIn | None = None) -> CleanupPlanOut:
+    _cleanup_open()
     """mock: 백업을 한 번 시도한다 — 첫 시도는 실패, 다시 시도하면 성공으로 둔다(스텁). engine·aws: 삭제 대상의 스냅샷·복원 검사를 실제로 한다."""
     _own(request, plan_id)
     _check_client(req.expected_mode if req else None, req.server_instance if req else None)
@@ -708,6 +726,7 @@ def _cleanup_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
 
 @app.get("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
 def cleanup_approval(plan_id: str, request: Request, context: str = "initial") -> CleanupApprovalOut:
+    _cleanup_open()
     _own(request, plan_id)
     if BACKEND.cleanup is not None:
         return _engine_approval_out(plan_id, context)
@@ -732,6 +751,7 @@ def _recorded_cleanup_approval(plan_id: str, action: str, context: str, out: Cle
 
 @app.post("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
 def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, request: Request, context: str = "initial") -> CleanupApprovalOut:
+    _cleanup_open()
     _own(request, plan_id)
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
@@ -781,6 +801,7 @@ def _record_cleanup_result(plan_id: str, out: CleanupResultOut, uid: int | None)
 
 @app.get("/api/cleanup/{plan_id}/result", response_model=CleanupResultOut)
 def cleanup_result(plan_id: str, request: Request) -> CleanupResultOut:
+    _cleanup_open()
     """조회할 때마다 RDS 삭제 확인이 조금씩 진행되는 것처럼 흉내 낸다 — 화면이 한 번만 조회하지 않고
     주기적으로 다시 물어봐야 하는 이유(폴링)를 보여주는 스텁이다. 실제로는 몇 번 조회했는지가 아니라
     AWS가 실제 삭제를 확인해 줬는지로 판단해야 한다(executor.py 연동 때 바뀔 부분). EBS는 재승인
@@ -841,6 +862,7 @@ class CleanupReReviewOut(BaseModel):
 
 @app.get("/api/cleanup/{plan_id}/retry-review", response_model=CleanupReReviewOut)
 def cleanup_retry_review(plan_id: str, request: Request) -> CleanupReReviewOut:
+    _cleanup_open()
     _own(request, plan_id)
     if BACKEND.cleanup is not None:
         cb = BACKEND.cleanup
@@ -951,3 +973,50 @@ def auth_logout(request: Request) -> JSONResponse:
     res = JSONResponse({"ok": True})
     res.delete_cookie(SESSION_COOKIE, path="/api")
     return res
+
+
+# ---- 이번 배포 되돌리기(engine·aws-start): 이 계획이 만든 자원만 ----
+class DeployTeardownIn(BaseModel):
+    plan_id: str
+    expected_mode: str | None = None
+    server_instance: str | None = None
+
+
+class DeployTeardownOut(BaseModel):
+    status: str                 # not_started | running | done | left | failed
+    left: list[str]
+    errors: list[str]
+    executed_at: str | None
+    can_teardown: bool
+    mode: str
+
+
+def _teardown_out(plan_id: str) -> DeployTeardownOut:
+    assert BACKEND.deploy is not None
+    return DeployTeardownOut(**BACKEND.deploy.teardown_status(plan_id), mode=BACKEND.mode)
+
+
+@app.post("/api/deploy/teardown", response_model=DeployTeardownOut)
+def deploy_teardown(req: DeployTeardownIn, request: Request) -> DeployTeardownOut:
+    _own(request, req.plan_id)
+    _check_client(req.expected_mode, req.server_instance)
+    if BACKEND.deploy is None:
+        raise HTTPException(409, "모의(mock) 모드에는 되돌릴 배포가 없어요.")
+    try:
+        BACKEND.deploy.teardown(req.plan_id)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    HISTORY.record("deploy", mode=BACKEND.mode, plan_id=req.plan_id, status="teardown_started", detail={"action": "teardown"}, github_id=_uid(request))
+    return _teardown_out(req.plan_id)
+
+
+@app.get("/api/deploy/teardown", response_model=DeployTeardownOut)
+def deploy_teardown_status(plan_id: str, request: Request) -> DeployTeardownOut:
+    _own(request, plan_id)
+    if BACKEND.deploy is None:
+        raise HTTPException(409, "모의(mock) 모드에는 되돌릴 배포가 없어요.")
+    out = _teardown_out(plan_id)
+    if out.status in ("done", "left", "failed"):
+        HISTORY.record("deploy", mode=BACKEND.mode, plan_id=plan_id, status=f"teardown_{out.status}", once=True,
+                       detail={"action": "teardown", "left": len(out.left)}, github_id=_uid(request))
+    return out
