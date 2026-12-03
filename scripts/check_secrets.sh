@@ -66,7 +66,8 @@ github-token	ghp_[A-Za-z0-9]{30,}
 github-pat	github_pat_[A-Za-z0-9_]{20,}
 slack-token	xox[baprs]-[A-Za-z0-9-]{10,}
 private-key	-----BEGIN [A-Z ]*PRIVATE KEY-----
-google-api-key	AIza[0-9A-Za-z_-]{30,}'
+google-api-key	AIza[0-9A-Za-z_-]{30,}
+aws-account-in-arn	arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:'
 printf '%s\n' "$rules" > "$tmp/rules" || die "규칙 목록을 쓰지 못했습니다"     # 반복에 here-string(<<<)을 쓰지 않는다 — bash가 그 임시 파일을 못 만들면 조용히 건너뛴다
 pattern=$(cut -f2 "$tmp/rules" | paste -sd'|' -) && [ -n "$pattern" ] || die "규칙을 합치지 못했습니다"   # 모든 규칙을 합친 것 — 먼저 걸린 파일만 찾고, 그 파일만 규칙별로 다시 본다(속도)
 i=0
@@ -83,6 +84,11 @@ while IFS= read -r src; do                                                      
     [ "$rc" -eq 0 ] || continue
     while IFS=$'\t' read -r name re; do
       search_to "$tmp/lines" gitq grep -I -h -n -E -e "$re" "$src" -- ":(literal)$f"
+      if [ "$name" = "aws-account-in-arn" ]; then                                  # 자리 표시 번호(123456789012·999999999999·000000000000)의 ARN은 지우고 다시 본다
+        sed -E 's/:(123456789012|999999999999|000000000000):/:placeholder:/g' "$tmp/lines" | cat > "$tmp/real"; st=("${PIPESTATUS[@]}")
+        [ "${st[0]}" -eq 0 ] && [ "${st[1]}" -eq 0 ] && [ -f "$tmp/real" ] && [ -r "$tmp/real" ] || die "계정 번호 검사 중간 파일을 만들지 못했습니다"
+        search_to "$tmp/lines" grep -E -e "$re" "$tmp/real"
+      fi
       cut -d: -f1 "$tmp/lines" | while read -r ln; do printf '%s:%s [%s]\n' "$f" "$ln" "$name"; done >> "$tmp/hits" \
         || die "검출 결과를 쓰지 못했습니다"                                      # 줄 번호만 남긴다(원문 버림)
     done < "$tmp/rules"
