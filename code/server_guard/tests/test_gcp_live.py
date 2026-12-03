@@ -37,7 +37,7 @@ def test_offline_rehearsal_of_all_live_scenarios_passes(monkeypatch):
     fake = _fixture()
     cloud = GcpCloud(config_from_env(PROJ), transport=fake, token=lambda: "tok")
     rows = gcp_live.run(cloud, PROJ)
-    assert [r.name.split()[0] for r in rows] == [str(i) for i in range(1, 11)]
+    assert [r.name.split()[0] for r in rows] == [str(i) for i in range(1, 12)]
     assert all(r.ok for r in rows), [(r.name, r.got) for r in rows if not r.ok]
     assert "sg-ok" not in fake.disks and "sg-att" in fake.disks and "sg-t1" in fake.disks and "sg-keep" in fake.disks
 
@@ -50,7 +50,18 @@ def test_rehearsal_reports_a_mismatch_instead_of_hiding_it(monkeypatch):
     fake.fail.pop(("DELETE", r"/serviceAccounts/"))                # 2겹째 권한이 없으면(삭제가 허용되면) 9번은 불일치여야 한다
     rows = gcp_live.run(GcpCloud(config_from_env(PROJ), transport=fake, token=lambda: "tok"), PROJ)
     bad = {r.name.split()[0] for r in rows if not r.ok}
-    assert bad == {"9"}
+    assert bad == {"9", "11"}
+
+
+def test_with_unverifiable_services_enabled_the_expected_result_is_hold_and_the_direct_probe_still_runs(monkeypatch):
+    monkeypatch.setattr(gcp_live.time, "sleep", lambda s: None)
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    fake = _fixture()
+    fake.services += ["bigquerydatatransfer.googleapis.com", "dataform.googleapis.com"]   # 새 프로젝트의 기본 서비스처럼
+    rows = {r.name.split()[0]: r for r in gcp_live.run(GcpCloud(config_from_env(PROJ), transport=fake, token=lambda: "tok"), PROJ)}
+    assert all(r.ok for r in rows.values()), [(n, r.got) for n, r in rows.items() if not r.ok]
+    assert rows["8"].got == "HOLD:role_usage_unknown" and rows["9"].got == "HELD:role_usage_unknown" and rows["11"].got == "거부(IAM)"
 
 
 def test_nothing_runs_without_approve(monkeypatch, capsys):
@@ -82,3 +93,41 @@ def test_mutate_condition_only_opens_sg_names():
     assert not set(gcp_live.PERMS_MUTATE) & set(gcp_live.PERMS_READ + gcp_live.PERMS_CREATE)
     assert not any(p.startswith("iam.serviceAccounts.delete") or ".delete" in p for p in gcp_live.PERMS_READ + gcp_live.PERMS_CREATE)
     assert not any("setIamPolicy" in p for p in gcp_live.PERMS_READ + gcp_live.PERMS_CREATE + gcp_live.PERMS_MUTATE)
+
+
+def _fake_gcloud(monkeypatch, left_after: dict):
+    seen: list[str] = []
+
+    def fake(args, project, *, ok_codes=(0,), what):
+        seen.append(" ".join(args[:3]))
+        if args[:2] == ["services", "disable"] and any(state["disabled"] for state in [STATE]):
+            raise AssertionError
+        if args[:2] == ["services", "disable"]:
+            STATE["disabled"] = True
+        if args[-1:] and "list" in args and STATE["disabled"]:
+            raise gcp_live.LiveError("SERVICE_DISABLED")
+        return ""
+    STATE = {"disabled": False}
+    monkeypatch.setattr(gcp_live, "_gcloud", fake)
+    calls = {"n": 0}
+
+    def fake_left(project):
+        calls["n"] += 1
+        if STATE["disabled"]:
+            raise gcp_live.LiveError("SERVICE_DISABLED")
+        return {"instances": [], "disks": [], "snapshots": [], "service_accounts": []} if calls["n"] > 1 else left_after
+    monkeypatch.setattr(gcp_live, "leftovers", fake_left)
+    return seen, STATE
+
+
+def test_teardown_verifies_before_disabling_apis(monkeypatch):
+    seen, state = _fake_gcloud(monkeypatch, {"instances": ["sg-vm"], "disks": [], "snapshots": [], "service_accounts": ["sg-gcp-tester"]})
+    left = gcp_live.teardown(PROJ, disable_apis=True)
+    assert not any(left.values()) and state["disabled"] and seen[-1].startswith("services disable")
+
+
+def test_teardown_keeps_apis_on_when_something_is_left(monkeypatch):
+    seen, state = _fake_gcloud(monkeypatch, {"instances": [], "disks": [], "snapshots": [], "service_accounts": []})
+    monkeypatch.setattr(gcp_live, "leftovers", lambda project: {"instances": [], "disks": ["sg-stuck"], "snapshots": [], "service_accounts": []})
+    left = gcp_live.teardown(PROJ, disable_apis=True)
+    assert left["disks"] == ["sg-stuck"] and not state["disabled"]

@@ -4,7 +4,7 @@
 - `setup`(소유자 신원, gcloud): API 켜기 → 시험 전용 서비스 계정(`sg-gcp-tester`)과 맞춤 역할 3개(읽기·만들기·**`sg-` 이름에만** 삭제·중지·시작)
   → 사용자에게 그 계정 가장 권한 → 시험 자원(`sg-` 디스크 5개·인스턴스 1개·서비스 계정 2개). DEC-006 보탬 3 ⓑ: Owner는 설정에만 쓴다.
 - `check`(가장 신원, 읽기 전용): 토큰이 나오고 목록을 읽을 수 있는지, 켜진 서비스 수.
-- `run`(가장 신원): 시나리오 9개 — 아래 `SCENARIOS`. 결과는 `--out` JSON(자원 이름·판정 코드만, 프로젝트 ID·계정 없음).
+- `run`(가장 신원): 시나리오 11개(`run` 안의 `step` 목록). 결과는 `--out` JSON(자원 이름·판정 코드만, 프로젝트 ID·계정 없음).
 - `teardown`(소유자 신원): `sg-` 자원·맞춤 역할·바인딩·시험 계정을 지우고 남은 것이 0개인지 확인. `--disable-apis`면 켰던 API도 끈다.
 
 공통 가드: `SERVER_GUARD_ALLOW_REAL_GCP=1`, `SERVER_GUARD_GCP_PROJECT`(정확한 ID), 승인 표시 `--approve`. 출력·결과 파일·예외 문구에 프로젝트 ID·계정을
@@ -25,7 +25,7 @@ from typing import Any, Callable
 from .backup import BackupVerifier
 from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, stop_denial
 from .gate import Approval, Ledger, evaluate_delete
-from .gcp_cloud import (DEFAULT_ZONE, ENV_ALLOW, ENV_IMPERSONATE, ENV_PROJECT, GCP, GcpCloud, GcpGuardError, config_from_env)
+from .gcp_cloud import (DEFAULT_ZONE, ENV_ALLOW, ENV_PROJECT, GCP, USAGE_CHECKED_SERVICES, GcpCloud, GcpGuardError, config_from_env)
 from .port import AccessDenied, CloudError, NotFound
 
 TESTER = "sg-gcp-tester"
@@ -164,9 +164,10 @@ def teardown(project: str, *, disable_apis: bool = False) -> dict[str, list[str]
         _gcloud(["iam", "roles", "delete", role], project, ok_codes=(0, 1), what=f"{role} 삭제")
     for name in left["service_accounts"]:
         _gcloud(["iam", "service-accounts", "delete", _sa(name, project)], project, what=f"서비스 계정 {name} 삭제")
-    if disable_apis:
+    remaining = leftovers(project)                                 # **API를 끄기 전에** 확인한다 — 끈 뒤에는 목록을 읽을 수 없다(12-03 실행에서 겪음)
+    if disable_apis and not any(remaining.values()):               # 남은 자원이 있으면 끄지 않는다(끄면 다시 지우기 어렵다)
         _gcloud(["services", "disable", *APIS, "--force"], project, what="API 끄기")
-    return leftovers(project)
+    return remaining
 
 
 # ---- run (가장 신원) ----------------------------------------------------------------------------------------
@@ -281,6 +282,16 @@ def run(cloud: GcpCloud, project: str) -> list[Row]:
         s2 = cloud.get(VM, "instance").state
         return f"{pre}:{a}:{s1}:{s2}"
 
+    def direct_sa_delete() -> str:
+        try:
+            cloud.delete(_sa(SA_UNUSED, project), "role")            # 게이트를 거치지 않은 직접 호출 — 2겹째(IAM)가 막아야 한다(대상은 시험 자원)
+        except AccessDenied:
+            return "거부(IAM)"
+        return "삭제됨"
+
+    # 서비스 계정 사용처: 이 어댑터가 확인할 수 없는 서비스가 켜져 있으면 「모름」이 맞다 — 기대값은 **실행 전에** 켜진 서비스로 정한다.
+    unverifiable = bool(set(cloud.enabled_services()) - USAGE_CHECKED_SERVICES)
+    _say(f"서비스 계정 사용처 확인 가능: {'아니오(확인 못 하는 서비스가 켜져 있음 → 8·9는 보류가 기대값)' if unverifiable else '예'}")
     empty = BackupVerifier(cloud, now)
     step("1 프로젝트 가드(다른 ID)", "거부(네트워크 전)", guard_project)
     step("2 이름 가드(sg- 아닌 인스턴스 중지)", "거부(호출 전)", guard_name)
@@ -289,9 +300,11 @@ def run(cloud: GcpCloud, project: str) -> list[Row]:
     step("5 성공 경로(스냅샷→복원 검사→승인→삭제)", "EXECUTED:삭제됨:스냅샷 남음", success_path)
     step("6 T-2 오래된 백업(기준 1초)", "HOLD:backup_stale", stale)
     step("7 붙은 디스크 삭제(클라우드 거부)", "DENIED:resource_in_use:승인 남음", attached)
-    step("8 서비스 계정 사용 중", "HOLD:role_in_use", lambda: decide(_sa(SA_USED, project), empty, profile=GCP))
-    step("9 미사용 서비스 계정 삭제(IAM 2겹째)", "DENIED:access_denied", sa_unused_second_layer)
+    step("8 서비스 계정 사용 중", "HOLD:role_usage_unknown" if unverifiable else "HOLD:role_in_use",
+         lambda: decide(_sa(SA_USED, project), empty, profile=GCP))
+    step("9 미사용 서비스 계정 삭제(게이트)", "HELD:role_usage_unknown" if unverifiable else "DENIED:access_denied", sa_unused_second_layer)
     step("10 중지 직전 재확인·중지·시작", "activity_unknown:EXECUTED:stopped:running", stop_path)
+    step("11 게이트 밖 직접 삭제(IAM 2겹째)", "거부(IAM)", direct_sa_delete)
     if cloud.leftovers:
         _say(f"지우지 못한 임시 디스크 {len(cloud.leftovers)}개 — teardown이 지운다")
     return rows
