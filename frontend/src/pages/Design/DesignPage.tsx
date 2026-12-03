@@ -193,7 +193,13 @@ function IamDecision({
   )
 }
 
-function DesignRail({ data }: { data: DesignDocumentData }) {
+function DesignRail({ data, isExample, onNavigate }: { data: DesignDocumentData; isExample: boolean; onNavigate?: (step: StepKey) => void }) {
+  // 실제 분석으로 만든 설계서이고 게이트가 통과시켰을 때만 배포로 넘어간다(예시·보류·거부는 이유를 보여 준다).
+  const blocked = isExample
+    ? '시작 화면에서 프로젝트를 분석하면 그 설계서로 넘어갈 수 있어요.'
+    : data.gate.verdict !== 'allow'
+      ? `게이트가 통과시키지 않았어요 · ${data.gate.message}`
+      : null
   return (
     <aside className="ps-design-rail">
       <div className="ps-design-toc">
@@ -216,9 +222,10 @@ function DesignRail({ data }: { data: DesignDocumentData }) {
       <div className="ps-design-todo">
         <p className="ps-design-todo-title">할 일 {data.todo.remainingCount}개 남음</p>
         <p className="ps-design-text">{data.todo.message}</p>
-        <button type="button" className="ps-design-confirm-button" disabled>
-          이 설계서로 확정
+        <button type="button" className="ps-design-confirm-button" disabled={Boolean(blocked)} onClick={() => onNavigate?.('deploy')}>
+          이 설계서로 배포 준비 →
         </button>
+        {blocked && <p className="ps-design-text">{blocked}</p>}
       </div>
     </aside>
   )
@@ -245,7 +252,7 @@ export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = tr
           <DesignDocument data={data} isExample={isExample} />
           <IamDecision options={data.iamOptions} selected={iamOption} onSelect={setIamOption} />
         </div>
-        <DesignRail data={data} />
+        <DesignRail data={data} isExample={isExample} onNavigate={onNavigate} />
       </div>
     </AppLayout>
   )

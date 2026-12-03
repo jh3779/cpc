@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { getMe, logout } from '../../lib/serverGuardApi'
 import type { MeResponse } from '../../lib/serverGuardApi'
+import { AuthContext } from '../../context/authContext'
 import './AuthGate.css'
 
 const LOGIN_MESSAGE: Record<string, string> = {
   denied: '이 GitHub 계정은 아직 허용되지 않았어요. 관리자에게 숫자 ID 등록을 요청해 주세요.',
   failed: '로그인을 끝내지 못했어요. 다시 시도해 주세요.',
+  out: '로그아웃했어요. 이 브라우저의 세션은 서버에서도 지웠어요.',
 }
 
 // 서버가 로그인을 켰을 때만(GET /api/auth/me의 enabled) 로그인 화면을 보여 준다. 꺼져 있으면 지금처럼 바로 화면을 연다.
@@ -33,7 +35,9 @@ export default function AuthGate({ children }: { children: ReactNode }) {
           <p className="ps-auth-brand">CPC</p>
           <h1 className="ps-auth-title">로그인이 필요해요</h1>
           <p className="ps-auth-note">허용된 GitHub 계정으로만 쓸 수 있어요. 저장소 권한은 요청하지 않아요.</p>
-          {reason && LOGIN_MESSAGE[reason] && <p className="ps-auth-note ps-auth-note--error">{LOGIN_MESSAGE[reason]}</p>}
+          {reason && LOGIN_MESSAGE[reason] && (
+            <p className={`ps-auth-note${reason === 'out' ? '' : ' ps-auth-note--error'}`}>{LOGIN_MESSAGE[reason]}</p>
+          )}
           <a className="ps-auth-button" href="/api/auth/login">
             GitHub로 로그인
           </a>
@@ -42,19 +46,8 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     )
   }
   return (
-    <>
-      <div className="ps-auth-account">
-        <span>@{me.user.login}</span>
-        <button
-          type="button"
-          onClick={() => {
-            logout().finally(() => window.location.assign('/'))
-          }}
-        >
-          로그아웃
-        </button>
-      </div>
+    <AuthContext.Provider value={{ user: me.user, logout: () => void logout().finally(() => window.location.assign('/?login=out')) }}>
       {children}
-    </>
+    </AuthContext.Provider>
   )
 }

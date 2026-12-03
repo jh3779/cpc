@@ -1,4 +1,5 @@
 import stepCheckIcon from '../../assets/step-check-icon.svg'
+import { useAuth } from '../../context/authContext'
 import './Sidebar.css'
 
 export type StepKey = 'start' | 'design' | 'deploy' | 'ops' | 'cleanup'
@@ -24,6 +25,7 @@ export default function Sidebar({
   activeStepSubtitle,
   onSelectStep,
 }: SidebarProps) {
+  const { user, logout } = useAuth()
   return (
     <aside className="ps-sidebar">
       <div className="ps-brand">
@@ -55,6 +57,15 @@ export default function Sidebar({
           )
         })}
       </nav>
+      {user && (
+        <div className="ps-account">
+          <p className="ps-account-label">내 계정</p>
+          <p className="ps-account-name">@{user.login}</p>
+          <button type="button" className="ps-account-logout" onClick={logout}>
+            로그아웃
+          </button>
+        </div>
+      )}
       <div className="ps-tagline">
         <p className="ps-tagline-title">아이디어에서 운영까지</p>
         <p className="ps-tagline-sub">CPC가 함께 준비할게요.</p>

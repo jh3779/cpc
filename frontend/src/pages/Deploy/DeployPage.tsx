@@ -13,6 +13,7 @@ import { connectAwsRole, DeployActionError, submitApproval } from './deployActio
 import type { DeployApprovalAction } from '../../lib/serverGuardApi'
 import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
 import { useBackendMode } from '../../hooks/useBackendMode'
+import NextStep from '../../components/NextStep/NextStep'
 import './DeployPage.css'
 
 const GATE_VERDICT_LABEL: Record<GateVerdict, string> = {
@@ -316,6 +317,7 @@ function ApprovalRequest({
   onHold,
   onResumeReview,
   onBackToDesign,
+  onGoToOps,
 }: {
   data: ApprovalRequestData
   feeConfirmed: boolean
@@ -328,6 +330,7 @@ function ApprovalRequest({
   onHold: () => void
   onResumeReview: () => void
   onBackToDesign: () => void
+  onGoToOps: () => void
 }) {
   const isSubmitting = submitStatus === 'submitting'
   const isSubmitted = submitStatus === 'submitted'
@@ -475,6 +478,7 @@ function ApprovalRequest({
                 승인을 완료했어요 · 게이트 판정 {GATE_VERDICT_LABEL[submitVerdict]}
               </p>
               <p className="ps-deploy-header-note">{backend.label}</p>
+              {submitVerdict === 'allow' && <NextStep label="운영 화면에서 확인하기" onClick={onGoToOps} />}
             </>
           )}
         </div>
@@ -619,6 +623,7 @@ export default function DeployPage({
           onHold={() => handleApprovalAction('hold')}
           onResumeReview={() => handleApprovalAction('resume')}
           onBackToDesign={goToDesign}
+          onGoToOps={() => onNavigate?.('ops')}
         />
       )}
     </AppLayout>

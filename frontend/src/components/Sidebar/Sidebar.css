@@ -115,3 +115,31 @@
   font-weight: 400;
   color: #5c6d7d;
 }
+
+.ps-account {
+  margin-top: auto;
+  padding: 12px;
+  border: 1px solid #e3edf5;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.ps-account-label {
+  margin: 0;
+  color: #66768a;
+  font-size: 12px;
+}
+
+.ps-account-name {
+  margin: 4px 0 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ps-account-logout {
+  padding: 6px 10px;
+  border: 1px solid #d7dee6;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
