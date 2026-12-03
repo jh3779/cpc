@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -148,12 +149,26 @@ class UndeclaredApiCall(RuntimeError):
     """단계 계획에 없는 AWS 호출 — 호출이 AWS로 나가기 전에 막았다."""
 
 
+class LedgerWriteError(RuntimeError):
+    """실행 원장에 기록하지 못해 새로 만들거나 켜는 호출을 AWS로 나가기 전에 막았다."""
+
+
+_UNRECORDED_VERBS = ("Describe", "List", "Get", "Search", "Delete", "Terminate")
+_UNRECORDED_ACTIONS = frozenset({"ec2:StopInstances", "ec2:CreateTags"})        # 중지는 비용을 줄인다. 태그는 복원된 볼륨(태그 없음)을 지우기 전에 붙여야 한다
+
+
+def may_run_unrecorded(action: str) -> bool:
+    """원장이 고장 난 뒤에도 보내는 호출: 조회와 정리. 이것까지 막으면 만든 자원이 계정에 남는다. 그 밖(모르는 호출 포함)은 막는다."""
+    return action in _UNRECORDED_ACTIONS or action.partition(":")[2].startswith(_UNRECORDED_VERBS)
+
+
 class ActionGuard:
     """boto3 세션의 `before-call` 훅: 현재 단계가 선언한 행동만 AWS로 보낸다. 선언에 없는 호출은 예외로 막는다."""
 
     def __init__(self) -> None:
         self.allowed: frozenset[str] = ALWAYS_ALLOWED
         self.calls: dict[str, int] = {}
+        self.ledger: "TeamRunLedger | None" = None                    # 팀 계정 실행: 호출을 보내기 전에 원장에 한 줄씩 쓴다
 
     def set_step(self, name: str | None) -> None:
         self.allowed = ALWAYS_ALLOWED if name is None else ALWAYS_ALLOWED | PLANS[name].actions
@@ -165,6 +180,10 @@ class ActionGuard:
         action = iam_action(model.service_model.service_name, model.name)
         if action not in self.allowed:
             raise UndeclaredApiCall(f"선언하지 않은 AWS 호출을 막았다: {action}")
+        if self.ledger is not None:
+            optional = may_run_unrecorded(action)
+            if (self.ledger.broken and not optional) or (not self.ledger.record_call(action) and not optional):
+                raise LedgerWriteError(f"실행 원장에 기록하지 못해 이 호출을 보내지 않았다: {action}")
         self.calls[action] = self.calls.get(action, 0) + 1
 
 
@@ -211,7 +230,7 @@ _UNANSWERED_CODES = frozenset({"RequestTimeout", "RequestTimeoutException", "Req
 
 def _definitely_rejected(exc: BaseException) -> bool:
     """요청이 **분명히 처리되지 않았는가**(보내지 않았거나 AWS가 4xx로 거절, 408·429와 처리 여부를 말해 주지 않는 오류 코드 제외). 그 밖의 실패(응답 시간 초과·5xx·중단)는 만들어졌을 수 있다."""
-    if isinstance(exc, (UndeclaredApiCall, ParamValidationError)):
+    if isinstance(exc, (UndeclaredApiCall, LedgerWriteError, ParamValidationError)):
         return True
     if isinstance(exc, ClientError):
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
@@ -1080,6 +1099,7 @@ class TeamRunLedger:
 
     def __init__(self, handle: Any, run_id: str, number: int, limit: int):
         self.handle, self.run_id, self.number, self.limit = handle, run_id, number, limit
+        self.broken = False                                           # 한 번이라도 못 썼으면 이 실행은 끝까지 고장으로 본다
 
     @classmethod
     def reserve(cls, env: Any, account: str, run_id: str) -> "TeamRunLedger":
@@ -1103,9 +1123,13 @@ class TeamRunLedger:
             if used >= limit:
                 raise SessionConfigError(f"팀 계정 실행 상한({limit}회 시작)에 닿았다 — 더 실행하려면 새 승인이 필요하다")
             ledger = cls(handle, run_id, used + 1, limit)
-            ledger._write("start")
+            try:
+                ledger._write("start")
+            except (OSError, ValueError) as exc:
+                raise SessionConfigError(f"팀 계정 실행 원장에 쓰지 못했다({type(exc).__name__}) — {path}을 확인한다") from None
         except BaseException:
-            handle.close()
+            with contextlib.suppress(OSError):
+                handle.close()
             raise
         return ledger
 
@@ -1113,6 +1137,17 @@ class TeamRunLedger:
         self.handle.write(json.dumps({"event": event, "run": self.run_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **info}, ensure_ascii=False) + "\n")
         self.handle.flush()
         os.fsync(self.handle.fileno())
+
+    def record_call(self, action: str) -> bool:
+        """AWS에 보내기 **전에** 호출 한 줄을 디스크에 쓴다. 프로세스가 죽거나 마지막 줄을 못 써도 무엇을 불렀는지 남는다. 못 쓰면 False."""
+        try:
+            self._write("call", action=action)
+            return True
+        except (OSError, ValueError) as exc:
+            if not self.broken:
+                print(f"⚠️ 실행 원장에 쓰지 못했다({type(exc).__name__}) — 새로 만들거나 켜는 호출은 막고 조회·정리만 보낸다")
+            self.broken = True
+            return False
 
     def close(self, event: str, **info: Any) -> None:
         try:
@@ -1176,11 +1211,28 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
             return 2
     # 세션이 생기기 전에는 AWS 자원을 만들 수 없다 — 그 전에 어떻게 실패해도 시작 칸을 되돌린다. 세션이 생긴 뒤에는 어떻게 끝나도 호출 집계를 남긴다
     state: dict[str, Any] = {"event": "released", "outcome": "세션을 만들지 못함", "calls": {}}
+    rc, recorded = 1, True
     try:
-        return _run_session(args, steps, env, journal, run_id, ledger, state, session_factory=session_factory, confirm=confirm, clock=clock)
+        rc = _run_session(args, steps, env, journal, run_id, ledger, state, session_factory=session_factory, confirm=confirm, clock=clock)
     finally:
         if ledger is not None:
-            ledger.close(state.pop("event"), **state)
+            recorded = _close_ledger(ledger, state)
+    return rc if recorded or rc != 0 else 1
+
+
+def _close_ledger(ledger: TeamRunLedger, state: dict[str, Any]) -> bool:
+    """원장의 마지막 줄을 쓴다. 이 실행에서 한 번이라도 못 썼으면 호출 집계를 화면에 남기고 False."""
+    event = state.pop("event")
+    if ledger.broken:
+        state["ledger_incomplete"] = True
+    try:
+        ledger.close(event, **state)
+    except (OSError, ValueError):
+        ledger.broken = True
+    if not ledger.broken:
+        return True
+    print(f"⚠️ 실행 원장의 기록이 빠졌을 수 있다 — 아래 호출 집계를 따로 보관하고 원장 파일을 확인한다: {json.dumps(state.get('calls', {}), ensure_ascii=False)}")
+    return False
 
 
 def _run_session(args: argparse.Namespace, steps: list[str], env: Any, journal: Path, run_id: str, ledger: "TeamRunLedger | None", state: dict[str, Any], *,
@@ -1194,6 +1246,7 @@ def _run_session(args: argparse.Namespace, steps: list[str], env: Any, journal: 
         return 2
     state.update(event="finish", outcome="error")
     guard = ActionGuard()
+    guard.ledger = ledger
     state["calls"] = guard.calls                                   # 같은 객체를 쥔다: 예상 못 한 예외·저장 실패에도 원장에 호출 집계가 남는다
     boto_session = getattr(session, "session", session)
     guard.attach(boto_session)

@@ -1272,3 +1272,97 @@ def test_the_ledger_keeps_the_aws_calls_when_the_run_crashes_unexpectedly(tmp_pa
         _team_run(tmp_path, monkeypatch, factory=lambda **kw: SimpleNamespace(session=Boto()))
     last = _ledger(tmp_path)[-1]
     assert last["event"] == "finish" and last["outcome"] == "error" and last["calls"] == {"ec2:CreateVolume": 2}
+
+
+# ------------------------------------------------------------------ 원장의 호출 줄: 보내기 전에 쓰고, 못 쓰면 새로 만들지 않는다
+def _model(action):
+    service, operation = action.split(":")
+    return SimpleNamespace(service_model=SimpleNamespace(service_name=service), name=operation)
+
+
+def _hooked_run(tmp_path, monkeypatch, body, **kw):
+    """팀 실행 안에서 `send("ec2:CreateVolume")`이 가드의 before-call 훅을 그대로 지난다."""
+    hooks = []
+
+    class Boto:
+        events = SimpleNamespace(register=lambda name, fn: hooks.append(fn))
+
+        def client(self, name):
+            return SimpleNamespace(get_caller_identity=lambda: {"Account": TEAM})
+
+    def runner(c):
+        body(lambda action: hooks[0](model=_model(action)))
+        return lc.StepResult("explorer", ok=True)
+    return _team_run(tmp_path, monkeypatch, runner=runner, factory=lambda **_: SimpleNamespace(session=Boto()), **kw)
+
+
+def test_each_aws_call_is_on_disk_before_it_is_sent(tmp_path, monkeypatch):
+    seen = []
+
+    def body(send):
+        send("ec2:CreateVolume")
+        seen.extend(_ledger(tmp_path))                                      # 훅이 돌아온 시점 = 요청이 나가기 직전
+    assert _hooked_run(tmp_path, monkeypatch, body) == 0
+    assert seen[-1]["event"] == "call" and seen[-1]["action"] == "ec2:CreateVolume" and TEAM not in json.dumps(seen)
+
+
+@pytest.mark.parametrize("broken", ["write", "fsync"])
+def test_a_broken_ledger_stops_new_resources_but_not_the_cleanup(broken, tmp_path, monkeypatch, capsys):
+    def full(*a, **k):
+        raise OSError("No space left on device")
+
+    def body(send):
+        with monkeypatch.context() as m:
+            if broken == "write":
+                m.setattr(lc.TeamRunLedger, "_write", full)
+            else:
+                m.setattr(lc.os, "fsync", full)
+            with pytest.raises(lc.LedgerWriteError):
+                send("ec2:CreateVolume")
+            for action in ("ec2:DescribeVolumes", "ec2:DeleteVolume", "ec2:CreateTags"):
+                send(action)
+        with pytest.raises(lc.LedgerWriteError):                            # 디스크가 돌아와도 이 실행에서는 다시 만들지 않는다
+            send("ec2:CreateVolume")
+    assert _hooked_run(tmp_path, monkeypatch, body) != 0
+    out = capsys.readouterr().out
+    assert "원장" in out and '"ec2:DeleteVolume": 1' in out
+    last = _ledger(tmp_path)[-1]
+    assert last["event"] == "finish" and last["ledger_incomplete"] is True
+    assert last["calls"] == {"ec2:DescribeVolumes": 1, "ec2:DeleteVolume": 1, "ec2:CreateTags": 1}
+
+
+def test_a_failing_last_ledger_line_prints_the_calls_and_fails_the_run(tmp_path, monkeypatch, capsys):
+    real = lc.TeamRunLedger._write
+
+    def no_finish(self, event, **info):
+        if event == "finish":
+            raise OSError("I/O error")
+        real(self, event, **info)
+    monkeypatch.setattr(lc.TeamRunLedger, "_write", no_finish)
+    assert _hooked_run(tmp_path, monkeypatch, lambda send: send("ec2:CreateVolume")) != 0
+    assert '"ec2:CreateVolume": 1' in capsys.readouterr().out
+    assert [e["event"] for e in _ledger(tmp_path)] == ["start", "call"]
+
+
+def test_a_team_run_does_not_start_when_the_ledger_cannot_be_written(tmp_path, monkeypatch, capsys):
+    def full(*a, **k):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(lc.TeamRunLedger, "_write", full)
+    assert _team_run(tmp_path, monkeypatch, factory=_no_session) == 2
+    assert "원장" in capsys.readouterr().out
+
+
+def test_call_lines_are_not_counted_as_starts(tmp_path, monkeypatch):
+    two = {"decision": "D-086", "account": TEAM, "approved_by": "owner", "max_starts": 2}
+    body = lambda send: [send("ec2:CreateVolume") for _ in range(3)]
+    assert [_hooked_run(tmp_path, monkeypatch, body, out=o, approval=two) for o in "ab"] == [0, 0]
+    assert _team_run(tmp_path, monkeypatch, out="c", approval=two, factory=_no_session) == 2
+
+
+def test_only_reads_deletes_stops_and_cleanup_tags_may_go_out_unrecorded():
+    blocked = {a for p in lc.PLANS.values() for a in p.actions if not lc.may_run_unrecorded(a)}
+    assert blocked == {"backup:CreateBackupVault", "backup:StartBackupJob", "backup:StartRestoreJob", "cloudformation:CreateStack", "cloudwatch:PutMetricAlarm",
+                       "ec2:CreateSnapshot", "ec2:CreateVolume", "ec2:RunInstances", "ec2:StartInstances", "logs:CreateLogGroup",
+                       "resource-explorer-2:CreateIndex", "resource-explorer-2:CreateView"}
+    assert not lc.may_run_unrecorded("ec2:SomethingNew")                    # 모르는 호출은 막는 쪽
+    assert lc._definitely_rejected(lc.LedgerWriteError("x"))                # 보내지 않았으므로 의도 기록을 닫는다
