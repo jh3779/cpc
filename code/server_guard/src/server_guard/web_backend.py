@@ -190,6 +190,7 @@ class DeployBackend:
         self._plans: OrderedDict[str, Deployment] = OrderedDict()
         self._state: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
+        self._persist_lock = threading.Lock()        # 기록 쓰기는 한 번에 하나 — 먼저 찍은 상태가 늦게 써져 나중 상태를 덮지 않게(#221 리뷰)
         self.ledger = Ledger()
         self.audit = audit if audit is not None else AuditLog(self._now)
         # 생성 의도 기록. aws 모드는 파일판(`FileIntentLog`)을 **요청마다 새로 연다**(파일판은 한 객체를 한 스레드에서만 쓴다) — 재시작 뒤 복구 근거
@@ -381,6 +382,11 @@ class DeployBackend:
         """시작했거나 실행한 배포의 기록을 파일에 쓴다. 성공하면 True. 쓰지 못하면 감사 기록에 남기고 False(호출한 쪽이 실패로 다룬다)."""
         if self._store is None:
             return True
+        with self._persist_lock:                     # 상태 찍기와 파일 쓰기를 한 묶음으로: 찍은 순서 = 쓴 순서
+            return self._persist_locked()
+
+    def _persist_locked(self) -> bool:
+        assert self._store is not None
         with self._lock:
             plans = {pid: {"created": list(st.get("created", [])), "kinds": list(st.get("kinds", [])),
                            "started_at": st["started_at"].isoformat(), "phase": st.get("phase", "executed"),
