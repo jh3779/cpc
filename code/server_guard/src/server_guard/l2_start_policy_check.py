@@ -40,6 +40,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]                     # code/serve
 DEFAULT_POLICY = REPO_ROOT / "docs/02_technical-design/policies/IAM정책-시작용-v03.json"      # v02는 그대로 두고(해시·시험), 실행별 세션 태그 범위 제한이 더해진 v03
 V03_POLICY = REPO_ROOT / "docs/02_technical-design/policies/IAM정책-v03.json"
 V04_POLICY = REPO_ROOT / "docs/02_technical-design/policies/IAM정책-v04.json"
+V04_SHA256 = "00efcb1fdcf61dc766e76686606d9f7fa82a7cf34d4121353dc8dbf181c117a9"   # 개인 계정에 적용·검증한 v04(서울 원본) 바이트(D-084) — 바꾸려면 새 버전·재적용·재검증
 LIST_KEYS = frozenset({"aws:TagKeys"})            # 목록 형식으로 넘기는 문맥 키
 BOOL_KEYS = frozenset({"rds:PubliclyAccessible"})  # 불리언 형식으로 넘기는 문맥 키 — 정책의 `Bool` 조건과 자료형이 맞아야 시뮬레이터가 정확히 판정한다(자동 리뷰 #76)
 CLEANUP_POLICY_NAME = "sg-cleanup-v04"            # 정리용 역할 `sg-cleanup-test`에 붙이는 인라인 정책 이름(v04, docs/02_technical-design/정리용-정책-v04-RDS-20261129.md)
@@ -266,14 +267,17 @@ def make_simulator(iam: Any, policy: dict[str, Any]) -> Callable[[Case], str]:
 
 
 def report_markdown(outcomes: list[Outcome], *, started: datetime, title: str | None = None, attachment: Attachment | None = None,
-                    label: tuple[str, str] | None = None) -> str:
+                    label: tuple[str, str] | None = None, trust: Attachment | None = None) -> str:
     bad = [o for o in outcomes if not o.ok]
-    passed = not bad and (attachment is None or attachment.ok)
+    passed = not bad and (attachment is None or attachment.ok) and (trust is None or trust.ok)
     att_lines: list[str] = []
     if attachment is not None:
         status_label = {"same": "일치 ✅", "different": "다름 ❌", "unreadable": "확인하지 못함 ⬜(합격 아님)"}[attachment.status]
         snap = ["- 출처는 **관리자가 제공한 `get-role-policy` 결과(스냅샷)** 이다 — 받은 시점 이후에 정책이 바뀌었는지는 확인하지 못했다 ⬜ — 다른 인라인·관리형 정책이 함께 붙어 있는지도 관리자가 준 `list-role-policies`·`list-attached-role-policies` 결과 파일(그 시점의 스냅샷)로만 확인했다"] if attachment.source == "file" else []
         att_lines = ["", f"**적용된 정책과의 동일성(`{(label or (START_POLICY_NAME, APPROVED_START_ROLE_NAME))[0]}` @ `{(label or (START_POLICY_NAME, APPROVED_START_ROLE_NAME))[1]}`, 출처 {attachment.source}): {status_label}**", *snap, *[f"- {d}" for d in attachment.detail], ""]
+    if trust is not None:
+        t_label = {"same": "합격 ✅(같은 계정의 `user/sg-tester` 하나 · `sts:AssumeRole`만 · MFA 필수)", "different": "합격 아님 ❌", "unreadable": "확인하지 못함 ⬜(합격 아님)"}[trust.status]
+        att_lines += [f"**역할 신뢰 정책(출처 {trust.source}): {t_label}**", *[f"- {d}" for d in trust.detail], ""]
     rows = [f"| {o.case.id} | `{o.case.action}` | {o.case.expect} | {o.decision} | {'✅' if o.ok else '❌'} | {o.case.note} |" for o in outcomes]
     return "\n".join([
         f"# {title or '시작용 IAM 정책 검증 — 정책 시뮬레이터 (S0 B7)'}", "",
@@ -283,9 +287,64 @@ def report_markdown(outcomes: list[Outcome], *, started: datetime, title: str | 
         "한계: 보안 그룹 아웃바운드 포트(443)와 역할 신뢰 정책의 주체는 IAM 조건 키가 없어 이 표가 다루지 않는다(게이트·생성 뒤 재확인의 몫).", ""])
 
 
-def exit_code(bad: list[Any], attachment: Attachment | None) -> int:
-    """사례가 하나라도 어긋나거나, 적용된 정책 동일성이 합격이 아니면(다름·확인 불가) 실패 종료 코드다."""
-    return 0 if not bad and (attachment is None or attachment.ok) else 1
+def exit_code(bad: list[Any], attachment: Attachment | None, trust: Attachment | None = None) -> int:
+    """사례가 하나라도 어긋나거나, 적용된 정책 동일성·신뢰 정책 검사가 합격이 아니면(다름·확인 불가) 실패 종료 코드다."""
+    return 0 if not bad and (attachment is None or attachment.ok) and (trust is None or trust.ok) else 1
+
+
+def _one(v: Any) -> Any:
+    return v[0] if isinstance(v, list) and len(v) == 1 else v
+
+
+def trust_problems(doc: Any, account: str, user: str = "sg-tester") -> list[str]:
+    """정리용 역할의 신뢰 정책이 **같은 계정의 `user/sg-tester` 하나가 MFA로만** `sts:AssumeRole`할 수 있게 하는지(#201 자동 리뷰). 문제 문장 목록(빈 목록 = 합격)."""
+    try:
+        pol = _as_policy(doc)
+    except (ValueError, TypeError):
+        return ["신뢰 정책을 해석하지 못했다"]
+    sts = pol.get("Statement")
+    sts = [sts] if isinstance(sts, dict) else sts
+    if not isinstance(sts, list) or len(sts) != 1:
+        return [f"문장이 정확히 1개가 아니다({len(sts) if isinstance(sts, list) else '?'}개) — 다른 문장이 다른 주체를 허용할 수 있다"]
+    st = sts[0]
+    out: list[str] = []
+    if st.get("Effect") != "Allow":
+        out.append("Effect가 Allow가 아니다")
+    if any(k in st for k in ("NotPrincipal", "NotAction")):
+        out.append("NotPrincipal·NotAction을 쓰면 허용 범위를 확정할 수 없다")
+    if _one(st.get("Action")) != "sts:AssumeRole":
+        out.append(f"동작이 `sts:AssumeRole` 하나가 아니다({st.get('Action')!r})")
+    principal = st.get("Principal")
+    want = f"arn:aws:iam::{account}:user/{user}"
+    if not (isinstance(principal, dict) and set(principal) == {"AWS"} and _one(principal["AWS"]) == want):
+        out.append("주체가 같은 계정의 `user/sg-tester` 하나가 아니다(계정 전체·와일드카드·다른 계정·여러 주체·서비스 주체 금지)")
+    mfa = ((st.get("Condition") or {}).get("Bool") or {}).get("aws:MultiFactorAuthPresent")
+    if str(_one(mfa)).lower() != "true":
+        out.append("`Bool aws:MultiFactorAuthPresent = true` 조건이 없다(BoolIfExists는 키가 없을 때 통과하므로 인정하지 않는다)")
+    return out
+
+
+def check_trust(*, iam: Any | None = None, role_file: str | None = None, account: str, role: str = APPROVED_ROLE_NAME) -> Attachment:
+    """실제 역할의 신뢰 정책을 읽어(`iam:GetRole`, 또는 관리자가 준 `aws iam get-role` 결과 파일) `trust_problems`로 판정한다. 읽지 못하면 합격이 아니다."""
+    if role_file:
+        try:
+            data = json.loads(Path(role_file).read_text(encoding="utf-8"))
+            r = data.get("Role") if isinstance(data, dict) else None
+            if not isinstance(r, dict) or "AssumeRolePolicyDocument" not in r:
+                raise ValueError("`aws iam get-role` 결과 전체(Role·AssumeRolePolicyDocument)가 아니다 — 문서만 있는 파일은 어느 역할 것인지 모른다")
+            if r.get("RoleName") != role:
+                raise ValueError(f"역할 이름이 {role}이 아니다")
+            doc, source = r["AssumeRolePolicyDocument"], "file"
+        except (ValueError, OSError) as exc:
+            return Attachment("unreadable", [f"역할 파일을 쓸 수 없다: {exc if isinstance(exc, ValueError) else type(exc).__name__}"], "file")
+    else:
+        try:
+            doc, source = iam.get_role(RoleName=role)["Role"]["AssumeRolePolicyDocument"], "get_role"
+        except (ClientError, BotoCoreError, KeyError, TypeError) as exc:
+            code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else type(exc).__name__
+            return Attachment("unreadable", [f"신뢰 정책을 읽지 못했다({code}) — iam:GetRole 권한을 받거나, 관리자가 `aws iam get-role --role-name {role}` 결과를 --role-file로 준다"], "get_role")
+    problems = trust_problems(doc, account)
+    return Attachment("different" if problems else "same", problems, source)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -297,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--attached-policy-file", default=None,
                     help="계정 관리자가 `aws iam get-role-policy`로 받은 결과 전체(RoleName·PolicyName·PolicyDocument) 파일 — iam:GetRolePolicy 권한이 없을 때 쓴다(--set start). 스냅샷 기준으로 표시된다")
     ap.add_argument("--inline-policies-file", default=None, help="관리자가 `aws iam list-role-policies --role-name sg-start-test`로 받은 결과 파일(--attached-policy-file과 함께 필요)")
+    ap.add_argument("--role-file", default=None, help="(--set v04) 관리자가 `aws iam get-role --role-name sg-cleanup-test`로 받은 결과 전체 — 테스터에게 iam:GetRole이 없을 때 신뢰 정책 검사에 쓴다")
     ap.add_argument("--managed-policies-file", default=None, help="관리자가 `aws iam list-attached-role-policies --role-name sg-start-test`로 받은 결과 파일(--attached-policy-file과 함께 필요)")
     args = ap.parse_args(argv)
     if not (args.approve or os.environ.get(ENV_ALLOW_START) == "1"):
@@ -318,11 +378,13 @@ def main(argv: list[str] | None = None) -> int:
     verify_tester_identity(identity.get("Arn", ""), account)             # 계정이 같아도 `user/sg-tester`가 아니면 중단한다
     started = datetime.now(timezone.utc)
     outcomes = run_cases(make_simulator(session.client("iam"), policy), cases)
+    trust: Attachment | None = None                                  # v04만 신뢰 정책까지 본다
     if args.set == "v03":
         attachment = None                                              # 옛 v03은 관리형 정책이라 이번 범위 밖(⬜)
     elif args.set == "v04":                                            # 정리용 역할에 **승인한 v04 하나만**(다른 인라인·관리형 정책 없이) 붙었는지 — 시뮬레이터 합격만으로는 실제 역할의 권한을 모른다(자동 리뷰 #76)
         attachment = check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
                                       role=APPROVED_ROLE_NAME, name=CLEANUP_POLICY_NAME, local_path=args.policy or V04_POLICY)
+        trust = check_trust(iam=session.client("iam"), role_file=args.role_file, account=account)   # 누가 이 역할을 맡을 수 있는가도 합격 조건(#201 자동 리뷰)
     else:
         attachment = check_attachment(policy, iam=session.client("iam"), file=args.attached_policy_file, inline_file=args.inline_policies_file, managed_file=args.managed_policies_file,
                                       local_path=args.policy or DEFAULT_POLICY)
@@ -331,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
     name = {"v03": "l2_start_policy_v03.md", "v04": "l2_cleanup_policy_v04.md"}.get(args.set, "l2_start_policy.md")
     title = {"v03": "정리용 v03의 직접 생성 차단 — 정책 시뮬레이터 (S0 B3-a)", "v04": "정리용 v04의 RDS 허용·거부 — 정책 시뮬레이터"}.get(args.set)
     label = (CLEANUP_POLICY_NAME, APPROVED_ROLE_NAME) if args.set == "v04" else (START_POLICY_NAME, APPROVED_START_ROLE_NAME)
-    (out / name).write_text(report_markdown(outcomes, started=started, title=title, attachment=attachment, label=label), encoding="utf-8")
+    (out / name).write_text(report_markdown(outcomes, started=started, title=title, attachment=attachment, label=label, trust=trust), encoding="utf-8")
     bad = [o for o in outcomes if not o.ok]
     print(mask(f"{len(outcomes) - len(bad)}/{len(outcomes)} 일치 → results/{name}"))
     for o in bad:
@@ -340,7 +402,11 @@ def main(argv: list[str] | None = None) -> int:
         print(mask(f"적용된 정책과의 동일성: {attachment.status} (출처 {attachment.source})"))
         for d in attachment.detail:
             print(mask(f"  {d}"))
-    return exit_code(bad, attachment)
+    if trust is not None:
+        print(mask(f"역할 신뢰 정책: {trust.status} (출처 {trust.source})"))
+        for d in trust.detail:
+            print(mask(f"  {d}"))
+    return exit_code(bad, attachment, trust)
 
 
 if __name__ == "__main__":
