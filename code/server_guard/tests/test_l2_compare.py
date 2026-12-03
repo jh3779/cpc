@@ -385,9 +385,13 @@ class FakeCf:
         return {"Stacks": [{"StackStatus": status}]}
 
     def describe_stack_events(self, StackName):
+        """실제 CloudFormation처럼 최신 이벤트가 먼저 온다: 스택 단위 요약 문장이 맨 앞, 자원 단위 실제 사유가 그 뒤에 있다(실행 55274000에서 확인)."""
         reason = "Resource handler returned message: You are not authorized to perform this operation. User: arn:aws:sts::123456789012:assumed-role/sg-compare-test/x (ec2:CreateSnapshot)"
-        return {"StackEvents": [{"LogicalResourceId": "VolSnapshot", "ResourceStatus": "DELETE_FAILED", "ResourceStatusReason": reason},
-                                {"LogicalResourceId": "VolDelete", "ResourceStatus": "DELETE_COMPLETE"}]}
+        return {"StackEvents": [
+            {"LogicalResourceId": StackName, "ResourceType": "AWS::CloudFormation::Stack", "ResourceStatus": "DELETE_FAILED",
+             "ResourceStatusReason": "The following resource(s) failed to delete: [VolSnapshot]. "},
+            {"LogicalResourceId": "VolSnapshot", "ResourceType": "AWS::EC2::Volume", "ResourceStatus": "DELETE_FAILED", "ResourceStatusReason": reason},
+            {"LogicalResourceId": "VolDelete", "ResourceType": "AWS::EC2::Volume", "ResourceStatus": "DELETE_COMPLETE"}]}
 
     def describe_stack_resources(self, StackName):
         return {"StackResources": [{"LogicalResourceId": k, "PhysicalResourceId": v} for k, v in self.stack["phys"].items()]}
@@ -661,3 +665,10 @@ def test_a_long_error_message_is_kept_long_enough_to_show_the_denied_action_and_
     finally:
         mod.RUNNERS["explorer"] = mod.step_explorer
     assert "ec2:CreateSnapshot on resource" in results[0].error and "because no identity-based policy" in results[0].error
+
+
+def test_the_failure_reason_prefers_the_resource_level_event_over_the_stack_summary():
+    fc = FakeClock()
+    cf = FakeCf(fc, FakeEc2(fc), FakeLogs())
+    reason = lc._stack_reason(cf, "sgcmp-x-stack")
+    assert "VolSnapshot" in reason and "ec2:CreateSnapshot" in reason and "The following resource(s) failed" not in reason.split("|")[0]

@@ -385,15 +385,21 @@ def _stack_exists(cf: Any, name: str) -> tuple[bool, str]:
 
 
 def _stack_reason(cf: Any, name: str) -> str:
-    """스택의 가장 최근 실패 이벤트 사유(어느 자원이 왜 막혔는지). 조회가 안 되면 빈 문자열."""
+    """스택의 실패 이벤트 사유. **자원 단위 이벤트**(어느 자원이 왜 막혔는지)를 먼저, 스택 단위 요약 문장(「failed to delete: [..]」)은 뒤에 붙인다
+    (실제 실행에서 최신 이벤트인 스택 요약이 맨 앞에 와서 진짜 사유가 가려졌다). 조회가 안 되면 빈 문자열."""
     try:
         events = cf.describe_stack_events(StackName=name)["StackEvents"]
     except ClientError:
         return ""
-    for e in events:
-        if str(e.get("ResourceStatus", "")).endswith("_FAILED") and e.get("ResourceStatusReason"):
-            return f"{e.get('LogicalResourceId', '?')}: {str(e['ResourceStatusReason'])[:400]}"
-    return ""
+    failed = [e for e in events if str(e.get("ResourceStatus", "")).endswith("_FAILED") and e.get("ResourceStatusReason")]
+    is_stack = lambda e: e.get("ResourceType") == "AWS::CloudFormation::Stack" or e.get("LogicalResourceId") == name
+    ordered = [e for e in failed if not is_stack(e)] + [e for e in failed if is_stack(e)]
+    seen: list[str] = []
+    for e in ordered[:3]:
+        line = f"{e.get('LogicalResourceId', '?')}: {str(e['ResourceStatusReason'])[:400]}"
+        if line not in seen:
+            seen.append(line)
+    return " | ".join(seen)
 
 
 def step_cfn_delete(ctx: Ctx) -> StepResult:
