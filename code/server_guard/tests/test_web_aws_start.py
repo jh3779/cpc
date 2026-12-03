@@ -51,6 +51,7 @@ class Prompt:
 @pytest.fixture(autouse=True)
 def fixed_commit(monkeypatch):
     monkeypatch.setattr(api, "COMMIT_RESOLVER", lambda source: "0123456789abcdef0123456789abcdef01234567")
+    monkeypatch.setattr(api, "INSTALL_RESOLVER", lambda source, commit, workdir, runtime: "npm-ci" if runtime == "node" else "none")
 
 
 @pytest.fixture(autouse=True)

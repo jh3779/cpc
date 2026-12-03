@@ -20,7 +20,7 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,7 +28,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
-from .app_run import build_app, resolve_commit
+from .app_run import build_app, resolve_commit, resolve_install
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .web_backend import ACTION_KO, LABEL_KO, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
@@ -47,6 +47,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이
 BACKEND: WebBackend = make_backend()
 HISTORY = HistoryStore.from_env()                                            # 로컬 SQLite 작업 기록(설정했을 때만). 열지 못하면 여기서 멈춘다
 REPOS: RepoSource = UrllibRepoSource()                                       # GitHub 저장소 목록·압축 파일(web_github 머리글, 시험에서 바꿔 끼운다)
+INSTALL_RESOLVER = resolve_install                                           # 앱 실행(R2): 그 커밋의 잠금·해시 파일 → 설치 방식(시험에서 바꿔 끼운다)
 COMMIT_RESOLVER = resolve_commit                                             # 앱 실행(R2): 저장소 주소 → 기본 브랜치의 지금 커밋(시험에서 바꿔 끼운다)
 AUTH = WebAuth.from_env()                                                    # GitHub 로그인(설정했을 때만, web_auth 머리글). 설정이 틀리면 여기서 멈춘다
 PUBLIC_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/callback", "/api/auth/me", "/api/auth/logout"})
@@ -311,7 +312,12 @@ def _with_app(profile: dict[str, Any], design_text: str, source: str) -> str:
         commit = COMMIT_RESOLVER(source.strip())                    # 승인할 커밋을 지금 확정한다(기본 브랜치의 현재 커밋) — 지문·승인 화면에 들어간다
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    app_spec, err = build_app(profile, source, commit)
+    app_spec, err = build_app(profile, source, commit, "none")
+    if app_spec is not None:                                        # 의존성 설치 방식은 그 커밋의 잠금·해시 파일로 정한다(없으면 앱 실행을 넣지 않는다)
+        try:
+            app_spec, err = build_app(profile, source, commit, INSTALL_RESOLVER(app_spec["source"], commit, app_spec["workdir"], app_spec["runtime"]))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
     if app_spec is None:
         raise HTTPException(400, err)
     try:
@@ -1131,7 +1137,7 @@ def deploy_teardown_status(plan_id: str, request: Request) -> DeployTeardownOut:
 
 
 class AppCheckOut(BaseModel):
-    status: str                 # ok | starting | failed | no_plugin | not_available | no_app | gone
+    status: Literal["ok", "starting", "failed", "check_failed", "no_plugin", "not_available", "no_app", "gone"]   # 화면(serverGuardApi.ts AppCheckResponse)과 같은 목록 — 시험이 대조한다
     service: str | None
     http: str | None
     message: str

@@ -11,7 +11,7 @@ from moto import mock_aws
 from server_guard import app_run as ar
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
-GOOD = {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "commit": SHA}
+GOOD = {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "commit": SHA, "install": "npm-ci"}
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +22,7 @@ def fixed_commit(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(api, "COMMIT_RESOLVER", lambda source: SHA)
+    monkeypatch.setattr(api, "INSTALL_RESOLVER", lambda source, commit, workdir, runtime: "npm-ci" if runtime == "node" else "none")
 
 
 def test_a_good_app_passes_and_renders_one_fixed_script():
@@ -30,7 +31,7 @@ def test_a_good_app_passes_and_renders_one_fixed_script():
     assert script.startswith("#!/bin/bash\n") and "git -C /opt/cpc-app/src remote add origin https://github.com/jh3779/Stutee" in script
     assert f"fetch -q --depth 1 origin {SHA}" in script and f'rev-parse HEAD)" = {SHA}' in script and "git clone" not in script
     assert "WorkingDirectory=/opt/cpc-app/src/backend" in script and "ExecStart=/usr/bin/node server.js" in script and "Environment=PORT=4000" in script
-    py = ar.render_user_data({"source": "https://github.com/a/b.git", "workdir": "", "runtime": "python", "entry": "app.py", "commit": SHA})
+    py = ar.render_user_data({"source": "https://github.com/a/b.git", "workdir": "", "runtime": "python", "entry": "app.py", "commit": SHA, "install": "pip-hashes"})
     assert "/opt/cpc-app/venv/bin/python app.py" in py and "requirements.txt" in py
 
 
@@ -61,11 +62,13 @@ def test_anything_outside_the_fixed_shape_is_refused(bad, code):
 
 def test_the_app_is_built_from_the_analysis_not_invented():
     profile = {"runtime": "node", "entry": "backend/server.js", "port": "unknown"}
-    app, err = ar.build_app(profile, "https://github.com/jh3779/Stutee", SHA)
-    assert err == "" and app == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "commit": SHA}
+    app, err = ar.build_app(profile, "https://github.com/jh3779/Stutee", SHA, "npm-ci")
+    assert err == "" and app == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "commit": SHA,
+                                 "install": "npm-ci"}
     assert ar.build_app({"runtime": "unknown", "entry": "x.js"}, GOOD["source"])[0] is None
     assert ar.build_app({"runtime": "node", "entry": "unknown"}, GOOD["source"])[0] is None
-    assert ar.build_app({"runtime": "node", "entry": "a.js", "port": 3000}, GOOD["source"], SHA)[0]["port"] == 3000
+    assert ar.build_app({"runtime": "node", "entry": "a.js", "port": 3000}, GOOD["source"], SHA, "none")[0]["port"] == 3000
+    assert ar.build_app({"runtime": "node", "entry": "a.js"}, GOOD["source"], SHA, "pip-hashes")[0] is None   # 실행 방식과 맞지 않는 설치
     assert ar.build_app({"runtime": "node", "entry": "a.js"}, GOOD["source"], None)[0] is None              # 커밋을 모르면 넣지 않는다
 
 
@@ -153,7 +156,7 @@ def test_prepare_with_a_repository_puts_the_app_into_the_plan(monkeypatch):
     ok = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/jh3779/Stutee"}).json()
     inst = next(s for s in ok["specs"] if s["kind"] == "instance")
     assert inst["params"]["app"] == {"source": "https://github.com/jh3779/Stutee", "workdir": "backend", "runtime": "node", "entry": "server.js", "port": 4000,
-                                     "commit": SHA}
+                                     "commit": SHA, "install": "npm-ci"}
     bad = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://gitlab.com/x/y"})
     assert bad.status_code == 400 and "GitHub" in bad.json()["detail"]
     plain = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
@@ -301,3 +304,80 @@ def test_an_app_still_off_long_after_the_deploy_is_a_failure(monkeypatch):
     st["executed_at"] = st["executed_at"] - __import__("datetime").timedelta(minutes=30)
     r = c.post("/api/deploy/app-check", json=guard).json()
     assert r["status"] == "failed" and "30" not in r["message"] and "10분" in r["message"]
+
+
+
+# ---- #223 리뷰 2: 의존성도 승인한 커밋의 잠금·해시 파일로만 ----
+def test_dependencies_install_only_from_the_lock_file():
+    node = ar.render_user_data({**GOOD, "port": 4000})
+    assert "npm ci --omit=dev" in node and "npm install" not in node
+    assert "npm ci" not in ar.render_user_data({**GOOD, "install": "none"})
+    py = ar.render_user_data({**GOOD, "runtime": "python", "entry": "app.py", "install": "pip-hashes"})
+    assert "pip install --no-input --require-hashes -r requirements.txt" in py
+    assert ar.validate_app({**GOOD, "install": "npm-install"}) == "bad_app_install"
+    assert ar.validate_app({**GOOD, "runtime": "python", "entry": "app.py", "install": "npm-ci"}) == "bad_app_install"
+
+
+class _FileOpener:
+    """GitHub 파일 조회 대신: 경로 → 내용(없으면 404)."""
+
+    def __init__(self, files: dict[str, bytes]):
+        self.files, self.urls = files, []
+
+    def open(self, req, timeout=None):
+        import urllib.error
+        self.urls.append(req.full_url)
+        path = req.full_url.split("/contents/", 1)[1].split("?", 1)[0]
+        if path not in self.files:
+            raise urllib.error.HTTPError(req.full_url, 404, "x", None, None)
+        return _Res(self.files[path])
+
+
+@pytest.mark.parametrize("files,runtime,expected", [
+    ({"backend/package.json": b"{}", "backend/package-lock.json": b"{}"}, "node", "npm-ci"),
+    ({"backend/package.json": b"{}", "backend/npm-shrinkwrap.json": b"{}"}, "node", "npm-ci"),
+    ({}, "node", "none"),
+    ({"backend/requirements.txt": b"flask==3.0.0 --hash=sha256:abc\n"}, "python", "pip-hashes"),
+    ({}, "python", "none"),
+])
+def test_the_install_mode_comes_from_the_files_at_the_approved_commit(files, runtime, expected):
+    op = _FileOpener(files)
+    assert ar.resolve_install(GOOD["source"], SHA, "backend", runtime, opener=op) == expected
+    assert all(u.startswith("https://api.github.com/repos/jh3779/Stutee/contents/") and u.endswith(f"?ref={SHA}") for u in op.urls)
+
+
+@pytest.mark.parametrize("files,runtime", [({"backend/package.json": b"{}"}, "node"), ({"backend/requirements.txt": b"flask>=3\n"}, "python")])
+def test_dependency_files_without_a_lock_or_hashes_are_refused(files, runtime):
+    with pytest.raises(ValueError, match="고정할 수 없어요"):
+        ar.resolve_install(GOOD["source"], SHA, "backend", runtime, opener=_FileOpener(files))
+
+
+def test_prepare_refuses_the_app_when_dependencies_are_not_locked(monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from server_guard import api, web_auth as wa, web_backend as wb
+
+    def unlocked(source, commit, workdir, runtime):
+        raise ValueError("package-lock.json이 없어 설치할 의존성을 고정할 수 없어요")
+    monkeypatch.setattr(api, "INSTALL_RESOLVER", unlocked)
+    monkeypatch.setattr(api, "BACKEND", wb.make_backend({wb.ENV_WEB_BACKEND: "engine"}))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    files = [("files", ("shop/package.json", b'{"dependencies":{"express":"^5"}}', "text/plain")),
+             ("files", ("shop/server.js", b"require('express')().listen(4000)\n", "text/plain"))]
+    a = c.post("/api/analyze/upload", files=files).json()
+    r = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/a/b"})
+    assert r.status_code == 400 and "package-lock.json" in r.json()["detail"]
+
+
+def test_the_app_check_statuses_match_the_screen_type():
+    pytest.importorskip("fastapi")
+    import pathlib
+    import re
+    import typing
+    from server_guard import api
+    server = set(typing.get_args(api.AppCheckOut.model_fields["status"].annotation))
+    ts = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/lib/serverGuardApi.ts").read_text(encoding="utf-8")
+    block = ts[ts.index("export type AppCheckResponse"):]
+    screen = set(re.findall(r"'([a-z_]+)'", block[block.index("status:"):block.index("\n", block.index("status:"))]))
+    assert server == screen and "check_failed" in server
