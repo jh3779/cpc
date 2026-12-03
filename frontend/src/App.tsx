@@ -23,10 +23,13 @@ function App() {
   if (page === 'design') {
     return <DesignPageContainer work={work} onAnalyzePath={analyzePath} onNavigate={handleNavigate} />
   }
-  if (page === 'deploy') return <DeployPageContainer design={design} onNavigate={handleNavigate} />
+  // 계획이 바뀌면 배포 화면을 새로 그린다 — 처음 열 때 받은 계획을 계속 승인하지 않게. 새 계획을 준비하는 동안은 승인을 막는다(#216 리뷰).
+  if (page === 'deploy') {
+    return <DeployPageContainer key={design?.planId ?? 'none'} design={design} preparing={work.status === 'loading'} onNavigate={handleNavigate} />
+  }
   if (page === 'ops') return <OpsPageContainer planId={planId} onNavigate={handleNavigate} />
   if (page === 'cleanup') return <CleanupPage planId={planId} onNavigate={handleNavigate} />
-  return <ProjectStartPage onNavigate={handleNavigate} onAnalysisChange={setAnalysis} />
+  return <ProjectStartPage onNavigate={handleNavigate} onAnalysisChange={setAnalysis} current={work.analysis} />
 }
 
 export default App
