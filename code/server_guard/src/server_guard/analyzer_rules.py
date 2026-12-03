@@ -30,9 +30,19 @@ _NODE_DEP_FILES = ("package.json",)
 _ENTRY_FILES = {"python": ("app.py", "main.py", "manage.py", "wsgi.py"), "node": ("server.js", "index.js", "app.js")}
 _FUNCTION_FILES = ("lambda_function.py", "handler.py", "serverless.yml", "serverless.yaml")
 _STATIC_EXT = (".html", ".css")
+_STATIC_FRONTEND_ENTRY = "index.html"
+_STATIC_FRONTEND_BUILD_TOOL = "vite"                             # 「Vite류」 정적 프론트의 적극적 근거(D-090)
 
-# 결정 3(S0 0절): python·node, 프레임워크 4개 안팎. 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
+# D-090(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
 _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi", "express": "express"}
+_JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
+_SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
+_SPRING_WEB_MARKER = "spring-boot-starter-web"
+# 정적 판정(D-090)을 막는 신호 — 이 중 하나라도 있으면 서버가 섞였을 수 있다. 다른 런타임은 매니페스트 파일 이름(소문자), Node 서버는 의존성 이름.
+_OTHER_RUNTIME_MANIFESTS = _PY_DEP_FILES + _JAVA_DEP_FILES + ("go.mod", "gemfile", "composer.json", "cargo.toml")
+_NODE_SERVER_DEPS = ("express", "fastify", "koa", "hono", "@nestjs/core", "@hapi/hapi")
+_XML_COMMENT = re.compile(r"<!--.*?-->", re.S)                    # pom.xml
+_C_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)                 # build.gradle(.kts)
 # 결정 4(S0 0절): DB는 postgres·mysql만 엔진으로 인식한다.
 _DB_ENGINE_MARKERS = {
     "postgres": ("psycopg2-binary", "psycopg2", "psycopg", "asyncpg"),
@@ -87,10 +97,11 @@ def analyze_rules(project_dir: str | Path, *, read_pep621: bool = False) -> Proj
     """
     root = Path(project_dir)
     profile = ProjectProfile(project=slug(root.name))
-    by_name = _index_by_basename(root, _list_files(root))
+    paths = _list_files(root)
+    by_name = _index_by_basename(root, paths)
     _record_secret_files(root, by_name, profile)
 
-    _detect_kind_and_runtime(root, by_name, profile)
+    _detect_kind_and_runtime(root, by_name, profile, paths)
     if profile.kind in ("web_app", "function"):
         _detect_framework(root, by_name, profile, read_pep621)
         _detect_port(root, by_name, profile)
@@ -224,11 +235,18 @@ def _find_first(by_name: dict[str, Path], names: tuple[str, ...]) -> Path | None
     return None
 
 
-def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
+def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: ProjectProfile, paths: list[Path]) -> None:
     fn_file = _find_first(by_name, _FUNCTION_FILES)
     py_dep, py_entry = _find_first(by_name, _PY_DEP_FILES), _find_first(by_name, _ENTRY_FILES["python"])
     node_dep, node_entry = _find_first(by_name, _NODE_DEP_FILES), _find_first(by_name, _ENTRY_FILES["node"])
-    web_entry = py_entry if (py_dep and py_entry) else (node_entry if (node_dep and node_entry) else None)
+    java_dep = _find_first(by_name, _JAVA_DEP_FILES)
+    java_entry = _find_spring_boot_main_file(root, by_name) if java_dep else None  # 애너테이션이 둘 이상이면 모호해서 None(추측 금지)
+    web_entry = (
+        py_entry if (py_dep and py_entry)
+        else node_entry if (node_dep and node_entry)
+        else java_entry if (java_dep and java_entry)
+        else None
+    )
     node_fn = _find_node_handler_file(root, by_name)
     if node_fn is not None and (web_entry is None or web_entry == node_entry):
         if _has_node_web_signal(root, node_dep, node_entry, node_fn[0]):
@@ -256,7 +274,7 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
 
     if web_entry:
         profile.kind, profile.entry = "web_app", _rel(root, web_entry)
-        profile.runtime = "python" if py_dep else "node"
+        profile.runtime = "python" if (py_dep and py_entry) else "node" if (node_dep and node_entry) else "java"
         profile.evidence.append(Evidence("kind", _rel(root, web_entry), web_entry.name))
         return
 
@@ -266,9 +284,39 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.evidence.append(Evidence("kind", _rel(root, path), line))
         return
 
+    index_html = _static_frontend_entry(root, node_dep, by_name, paths) if node_dep else None
+    if index_html is not None:                                      # Vite류 정적 프론트(D-090) — Node 서버 진입점은 없음
+        profile.kind, profile.runtime, profile.entry = "static_site", "node", _rel(root, index_html)
+        profile.evidence.append(Evidence("kind", _rel(root, index_html), _STATIC_FRONTEND_ENTRY))
+        return
+
     names = set(by_name)
     if names and all(n.endswith(_STATIC_EXT) or n == "favicon.ico" for n in names):
         profile.kind = "static_site"
+
+
+def _static_frontend_entry(root: Path, node_dep: Path, by_name: dict[str, Path], paths: list[Path]) -> Path | None:
+    """**분석 루트 자체가 순수 Vite 프로젝트**일 때 그 `index.html`을 돌려준다(D-090). `static_site` 판정은 ①-B 보완 제안을 모두 막으므로
+    (analyzer.py `static_site_rule_protected`) 근거가 하나라도 빠지면 None(→ unknown)으로 남긴다:
+    루트에 `package.json`과 `index.html`이 함께 있고, 그 `package.json`이 트리에서 유일하며 `vite`를 의존성으로 두고 Node 서버 프레임워크는 없으며,
+    다른 런타임의 매니페스트도 없다. 하위 폴더 프론트는 모노레포(백엔드가 다른 언어)일 수 있어 보지 않는다.
+    `paths`는 상한까지만 모은 목록이라, 상한에 닿았으면 목록 밖에 서버가 있을 수 있어 「없다」를 확정하지 않는다
+    (폴더 상한으로 잘린 경우는 파일이 거의 없는 폴더가 2000개 넘는 트리라 따지지 않는다)."""
+    index_html = by_name.get(_STATIC_FRONTEND_ENTRY)
+    if index_html is None or node_dep.parent != root or index_html.parent != root:
+        return None
+    if len(paths) >= MAX_FILES:
+        return None
+    if _find_first(by_name, _OTHER_RUNTIME_MANIFESTS) is not None:
+        return None
+    if sum(1 for p in paths if p.name.lower() in _NODE_DEP_FILES) != 1:
+        return None
+    manifest = _read_text(node_dep, root)
+    if _find_line(manifest, _STATIC_FRONTEND_BUILD_TOOL) is None:
+        return None
+    if any(_find_line(manifest, dep) is not None for dep in _NODE_SERVER_DEPS):
+        return None
+    return index_html
 
 
 def _has_node_web_signal(root: Path, dep_file: Path | None, entry: Path | None, handler: Path | None = None) -> bool:
@@ -330,6 +378,13 @@ def _find_node_handler_file(root: Path, by_name: dict[str, Path]) -> tuple[Path,
     return None
 
 
+def _find_spring_boot_main_file(root: Path, by_name: dict[str, Path]) -> Path | None:
+    """`@SpringBootApplication` 애너테이션이 있는 `.java` 파일 하나를 찾는다(D-090). 주석·문자열 속 문구는 제외(`_mask_js_noncode`는 C 계열 주석·문자열에 공통으로 맞는다).
+    0개면 신호 없음, 2개 이상이면 모호해서 unknown(추측 금지)."""
+    matches = [p for p in by_name.values() if p.suffix == ".java" and _SPRING_BOOT_MAIN_ANNOTATION.search(_mask_js_noncode(_read_text(p, root)))]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _serverless_runtime(text: str) -> tuple[str, str]:
     """`serverless.yml`의 **`provider.runtime`과 `functions.<이름>.runtime`만** 읽어 런타임을 정한다(들여쓰기로 부모 키를 따라간다 — `custom.`·최상위·함수 환경 변수 같은 무관한 `runtime` 키는 무시).
     값이 없거나 모르는 값이거나 서로 다른 런타임이 섞이면 unknown(추측하지 않는다). 지원하지 않는 구조(리스트 항목 등)는 읽지 않는다."""
@@ -376,6 +431,16 @@ def _dep_files(by_name: dict[str, Path], read_pep621: bool) -> list[Path]:
 
 def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProfile, read_pep621: bool = False) -> None:
     """프레임워크 마커가 둘 이상 매칭되면(여러 파일에 걸쳐도) kind와 같은 원칙으로 unknown을 유지한다(추측 금지)."""
+    if profile.runtime == "java":                                   # D-090: Java는 의존성 줄 형식이 달라 별도로 본다(build.gradle·pom.xml은 패키지명이 한 줄이 아니다)
+        dep_file = _find_first(by_name, _JAVA_DEP_FILES)
+        if dep_file is None:
+            return
+        line = _find_build_dependency_line(_read_text(dep_file, root), _SPRING_WEB_MARKER, xml=dep_file.name.lower() == "pom.xml")
+        if line is not None:
+            profile.framework = "spring"
+            profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
+        return
+
     matches: dict[str, tuple[Path, str]] = {}
     for dep_file in _dep_files(by_name, read_pep621):
         text = _read_text(dep_file, root)
@@ -457,6 +522,24 @@ def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:
         if _package_name(line) == marker.lower():
             return line.strip()
     return None
+
+
+def _find_build_dependency_line(text: str, marker: str, *, xml: bool) -> str | None:
+    """`build.gradle(.kts)`·`pom.xml`처럼 한 줄에 패키지 이름만 있지 않은 파일에서, 마커가 들어간 첫 **주석 밖** 줄을 원문 그대로(앞뒤 공백만 빼고) 돌려준다(D-090).
+    주석은 같은 길이의 공백으로 가려 줄 위치를 지킨다: XML은 `<!-- -->`, Gradle은 `/* */`와 `//`로 시작하는 줄. 줄 끝 `//` 주석은
+    URL(`https://`)과 구분하지 않으려고 가리지 않는다. 문자열 속 `/*`(예: `'**/*.java'`)는 주석으로 잘못 가려질 수 있는데, 그러면 신호를 놓치는 쪽(unknown)으로 기운다."""
+    visible = _blank_matches(text, _XML_COMMENT if xml else _C_BLOCK_COMMENT)
+    for original, seen in zip(text.split("\n"), visible.split("\n")):   # splitlines()는 가려진 폼피드·U+2028도 경계로 봐 두 글의 줄이 어긋난다
+        if not xml and seen.lstrip().startswith("//"):
+            continue
+        if marker in seen:
+            return original.strip()
+    return None
+
+
+def _blank_matches(text: str, pattern: re.Pattern[str]) -> str:
+    """`pattern`에 맞은 부분을 줄바꿈만 남기고 공백으로 바꾼 같은 길이의 글(줄 번호가 원문과 맞는다)."""
+    return pattern.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
 
 
 def _pep621_dependencies(text: str) -> list[str]:
