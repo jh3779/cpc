@@ -129,12 +129,19 @@ function SourceSelection({
     event.preventDefault()
     setIsDragOver(false)
     if (isAnalyzing) return
-    const dropped = await readDroppedFolder(event.dataTransfer)
-    if (dropped.length === 0) return
+    // 요청 번호를 폴더를 읽기 **전에** 받는다 — 큰 폴더를 읽는 동안 직접 설명·지우기·화면 이동이 오면 그 읽기도 취소된 요청이다(#218 리뷰).
+    // (readDroppedFolder는 첫 줄에서 dataTransfer를 동기적으로 읽으므로 이벤트가 끝나기 전에 부른다.)
     const req = beginRequest()
     setIsAnalyzing(true)
     setAnalyzeError(null)
     try {
+      const dropped = await readDroppedFolder(event.dataTransfer)
+      if (!req.isCurrent()) return
+      if (dropped.length === 0) {
+        onClearAnalysis()
+        setAnalyzeError('놓은 폴더에서 분석할 파일을 찾지 못했어요.')
+        return
+      }
       const result = await analyzeUploadedFiles(dropped, req.signal)
       if (req.isCurrent()) onAnalyzed(result, 'folder')
     } catch (error) {
