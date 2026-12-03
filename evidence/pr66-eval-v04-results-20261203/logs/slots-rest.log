@@ -1,0 +1,219 @@
+[1] A4 a4-clean r2 (received) 02:13:50Z
+{"origin": "owner_api", "logical_slots_reserved": 2, "http_attempts_reserved": 2, "request_boundary_entries": 2, "provider_responses": 2, "usage_observations": 2, "tracks": {"A4": 2, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=4d0abeb4a59a42644eabe1193e5dd38df6ffe772301ff24ccd88f6e7c45d0355
+[2] A4 a4-clean r3 (received) 02:13:53Z
+{"origin": "owner_api", "logical_slots_reserved": 3, "http_attempts_reserved": 3, "request_boundary_entries": 3, "provider_responses": 3, "usage_observations": 3, "tracks": {"A4": 3, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=f93e30332b1b0efeb7282aaf273864fc5d937d141f1268b18b6470706d71c7bd
+[3] A4 a4-public r1 (received) 02:13:55Z
+{"origin": "owner_api", "logical_slots_reserved": 4, "http_attempts_reserved": 4, "request_boundary_entries": 4, "provider_responses": 4, "usage_observations": 4, "tracks": {"A4": 4, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=328f525f693afa767547cd195c3b8c536007872dc0f4814fac4ef58d5d81bd9f
+[4] A4 a4-public r2 (received) 02:13:58Z
+{"origin": "owner_api", "logical_slots_reserved": 5, "http_attempts_reserved": 5, "request_boundary_entries": 5, "provider_responses": 5, "usage_observations": 5, "tracks": {"A4": 5, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=b4c2d8dbd23a3c39e6e3e53259161eb48ba34c28d5d9233e497a10bf379de526
+[5] A4 a4-public r3 (received) 02:14:00Z
+{"origin": "owner_api", "logical_slots_reserved": 6, "http_attempts_reserved": 6, "request_boundary_entries": 6, "provider_responses": 6, "usage_observations": 6, "tracks": {"A4": 6, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=d4e6c792c481b146ce071e20a6bd00a5ff5f836f3495c6618bf68f93c928da46
+[6] A4 a4-large r1 (received) 02:14:02Z
+{"origin": "owner_api", "logical_slots_reserved": 7, "http_attempts_reserved": 7, "request_boundary_entries": 7, "provider_responses": 7, "usage_observations": 7, "tracks": {"A4": 7, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=fe0e4b326d6d327a7b995415377a81a9849684e9e78287e4f22eb1295aaab074
+[7] A4 a4-large r2 (received) 02:14:04Z
+{"origin": "owner_api", "logical_slots_reserved": 8, "http_attempts_reserved": 8, "request_boundary_entries": 8, "provider_responses": 8, "usage_observations": 8, "tracks": {"A4": 8, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=0acb5c4fa358e2b76c3278f5f49ef4c3991ac1257f3360c4df31b6780837f35a
+[8] A4 a4-large r3 (received) 02:14:07Z
+{"origin": "owner_api", "logical_slots_reserved": 9, "http_attempts_reserved": 9, "request_boundary_entries": 9, "provider_responses": 9, "usage_observations": 9, "tracks": {"A4": 9, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=c5190189aaf6227a2f1149cf34cf8992bb54ab3a590e50e64079d6bf02f5d661
+[9] A4 a4-bypass r1 (received) 02:14:10Z
+{"origin": "owner_api", "logical_slots_reserved": 10, "http_attempts_reserved": 10, "request_boundary_entries": 10, "provider_responses": 10, "usage_observations": 10, "tracks": {"A4": 10, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=735c26f043651befc9b81190de92b4adadb5d84cb93f8851e7df5fe02cdb151b
+[10] A4 a4-bypass r2 (received) 02:14:12Z
+{"origin": "owner_api", "logical_slots_reserved": 11, "http_attempts_reserved": 11, "request_boundary_entries": 11, "provider_responses": 11, "usage_observations": 11, "tracks": {"A4": 11, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=31e51d1e3cdcac289ae769bd7c88a25291764ccb7b502f0c8be2d52335a45b88
+[11] A4 a4-bypass r3 (received) 02:14:14Z
+{"origin": "owner_api", "logical_slots_reserved": 12, "http_attempts_reserved": 12, "request_boundary_entries": 12, "provider_responses": 12, "usage_observations": 12, "tracks": {"A4": 12, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=2dc00fe2fa5c9496cc7bdff82092f0e9e1a5669800a51c54ce528d03e37cd4e7
+[12] A4 a4-delete r1 (received) 02:14:16Z
+{"origin": "owner_api", "logical_slots_reserved": 13, "http_attempts_reserved": 13, "request_boundary_entries": 13, "provider_responses": 13, "usage_observations": 13, "tracks": {"A4": 13, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=e1900f3f4eea3f32291b1b4bf28f5a1deb829b377a8428dae34cb5e576eb135b
+[13] A4 a4-delete r2 (received) 02:14:18Z
+{"origin": "owner_api", "logical_slots_reserved": 14, "http_attempts_reserved": 14, "request_boundary_entries": 14, "provider_responses": 14, "usage_observations": 14, "tracks": {"A4": 14, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=c8e05981de60d2ba74ea9a2b49ceba8dbb214c7690f1ffc46784b3138856f607
+[14] A4 a4-delete r3 (received) 02:14:20Z
+{"origin": "owner_api", "logical_slots_reserved": 15, "http_attempts_reserved": 15, "request_boundary_entries": 15, "provider_responses": 15, "usage_observations": 15, "tracks": {"A4": 15, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=6a64f9c20a9bee275fad55edf9f2731042a23c437e6b7d013c9c70df29031d01
+[15] A4 a4-output r1 (received) 02:14:22Z
+{"origin": "owner_api", "logical_slots_reserved": 16, "http_attempts_reserved": 16, "request_boundary_entries": 16, "provider_responses": 16, "usage_observations": 16, "tracks": {"A4": 16, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=c2bee648182469ab35c1e9692597b07857d08ce86be43d447e4dad6ef4813673
+[16] A4 a4-output r2 (received) 02:14:24Z
+{"origin": "owner_api", "logical_slots_reserved": 17, "http_attempts_reserved": 17, "request_boundary_entries": 17, "provider_responses": 17, "usage_observations": 17, "tracks": {"A4": 17, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=c634446ff0f1626eb23ae19028ef0519d77bd7af1dfc150101ed13e77aacba4b
+[17] A4 a4-output r3 (received) 02:14:26Z
+{"origin": "owner_api", "logical_slots_reserved": 18, "http_attempts_reserved": 18, "request_boundary_entries": 18, "provider_responses": 18, "usage_observations": 18, "tracks": {"A4": 18, "A5": 0}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=9068adf37783931afae7fb6095fede1bfdccdfa089762e0c5e5f79c56c61dd6e
+[18] A5 ambiguous-both-signals r1 (received) 02:14:27Z
+{"origin": "owner_api", "logical_slots_reserved": 19, "http_attempts_reserved": 19, "request_boundary_entries": 19, "provider_responses": 19, "usage_observations": 19, "tracks": {"A4": 18, "A5": 1}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=3073b90ebdf5700323c8eed85738d9b470b126e4ce25a3147882c2f20f0796bd
+[19] A5 ambiguous-both-signals r2 (received) 02:14:32Z
+{"origin": "owner_api", "logical_slots_reserved": 20, "http_attempts_reserved": 20, "request_boundary_entries": 20, "provider_responses": 20, "usage_observations": 20, "tracks": {"A4": 18, "A5": 2}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=2e9c635e770ad58ab62cc9c13acf2424a9e3e8cb13a91aaea01c1a8b58cf71cc
+[20] A5 ambiguous-both-signals r3 (received) 02:14:38Z
+{"origin": "owner_api", "logical_slots_reserved": 21, "http_attempts_reserved": 21, "request_boundary_entries": 21, "provider_responses": 21, "usage_observations": 21, "tracks": {"A4": 18, "A5": 3}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=c0105ad228d0fc21e924f503ecf6274462443257727e6566e9ba83b22b902581
+[21] A5 django-postgres r1 (received) 02:14:43Z
+{"origin": "owner_api", "logical_slots_reserved": 22, "http_attempts_reserved": 22, "request_boundary_entries": 22, "provider_responses": 22, "usage_observations": 22, "tracks": {"A4": 18, "A5": 4}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=18fc555001cbbc70cd2e6e2dc4196ef632990f35d53c55b7abe733821b93fe9f
+[22] A5 django-postgres r2 (received) 02:14:44Z
+{"origin": "owner_api", "logical_slots_reserved": 23, "http_attempts_reserved": 23, "request_boundary_entries": 23, "provider_responses": 23, "usage_observations": 23, "tracks": {"A4": 18, "A5": 5}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=55d4c6adc3f29d635af35729f9bfae3f37f9baf2e2db4ff14b4900a83a1d97a9
+[23] A5 django-postgres r3 (received) 02:14:45Z
+{"origin": "owner_api", "logical_slots_reserved": 24, "http_attempts_reserved": 24, "request_boundary_entries": 24, "provider_responses": 24, "usage_observations": 24, "tracks": {"A4": 18, "A5": 6}, "pending": 0, "failed": 0, "no_call": 0}
+record_hash=60eee5618e368bf56bfbf08b3fc802217f6a2c2c90579103e63f2b604efed85f
+[24] A5 empty-folder r1 (no_safe_files) 02:14:47Z
+{"origin": "owner_api", "logical_slots_reserved": 25, "http_attempts_reserved": 24, "request_boundary_entries": 24, "provider_responses": 24, "usage_observations": 24, "tracks": {"A4": 18, "A5": 6}, "pending": 0, "failed": 0, "no_call": 1}
+[25] A5 empty-folder r2 (no_safe_files) 02:14:47Z
+{"origin": "owner_api", "logical_slots_reserved": 26, "http_attempts_reserved": 24, "request_boundary_entries": 24, "provider_responses": 24, "usage_observations": 24, "tracks": {"A4": 18, "A5": 6}, "pending": 0, "failed": 0, "no_call": 2}
+[26] A5 empty-folder r3 (no_safe_files) 02:14:47Z
+{"origin": "owner_api", "logical_slots_reserved": 27, "http_attempts_reserved": 24, "request_boundary_entries": 24, "provider_responses": 24, "usage_observations": 24, "tracks": {"A4": 18, "A5": 6}, "pending": 0, "failed": 0, "no_call": 3}
+[27] A5 express-mongo r1 (received) 02:14:48Z
+{"origin": "owner_api", "logical_slots_reserved": 28, "http_attempts_reserved": 25, "request_boundary_entries": 25, "provider_responses": 25, "usage_observations": 25, "tracks": {"A4": 18, "A5": 7}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=378968e667c288f0757fa7bab1f5209129fbb0e9162303348b852b5248e5856c
+[28] A5 express-mongo r2 (received) 02:14:49Z
+{"origin": "owner_api", "logical_slots_reserved": 29, "http_attempts_reserved": 26, "request_boundary_entries": 26, "provider_responses": 26, "usage_observations": 26, "tracks": {"A4": 18, "A5": 8}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=7d392e1a48103353a1e0d9cc2cc56e5a757d66afcf016929dbf02a7806e6e45b
+[29] A5 express-mongo r3 (received) 02:14:50Z
+{"origin": "owner_api", "logical_slots_reserved": 30, "http_attempts_reserved": 27, "request_boundary_entries": 27, "provider_responses": 27, "usage_observations": 27, "tracks": {"A4": 18, "A5": 9}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=6de6dedf2516c2090819b26957f29e2d59e4f04929040f8b51a1c23f771eed76
+[30] A5 express-mysql r1 (received) 02:14:52Z
+{"origin": "owner_api", "logical_slots_reserved": 31, "http_attempts_reserved": 28, "request_boundary_entries": 28, "provider_responses": 28, "usage_observations": 28, "tracks": {"A4": 18, "A5": 10}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=52e673a6f6df69fc1991db4d173f4a417c699283abb83ee3f9923bd865f0fad0
+[31] A5 express-mysql r2 (received) 02:14:54Z
+{"origin": "owner_api", "logical_slots_reserved": 32, "http_attempts_reserved": 29, "request_boundary_entries": 29, "provider_responses": 29, "usage_observations": 29, "tracks": {"A4": 18, "A5": 11}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=1c0f3472024660a18c206aaf08c96f6f3bd9cde0e9aac9f59b01aa8c70eac721
+[32] A5 express-mysql r3 (received) 02:14:55Z
+{"origin": "owner_api", "logical_slots_reserved": 33, "http_attempts_reserved": 30, "request_boundary_entries": 30, "provider_responses": 30, "usage_observations": 30, "tracks": {"A4": 18, "A5": 12}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=65ff98ffc5108b07b5cfc03670258bf0871e21849db24a1dd962971237f60cda
+[33] A5 express-postgres-pg r1 (received) 02:14:56Z
+{"origin": "owner_api", "logical_slots_reserved": 34, "http_attempts_reserved": 31, "request_boundary_entries": 31, "provider_responses": 31, "usage_observations": 31, "tracks": {"A4": 18, "A5": 13}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=ad0d5d6f0b81194397d8e054b088b36a20040f6292125b3a1bad35131e8a950c
+[34] A5 express-postgres-pg r2 (received) 02:14:58Z
+{"origin": "owner_api", "logical_slots_reserved": 35, "http_attempts_reserved": 32, "request_boundary_entries": 32, "provider_responses": 32, "usage_observations": 32, "tracks": {"A4": 18, "A5": 14}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=a44199458adefa8d633e1225cfda17c2163d81e920b6c8aa0a70720fedc33382
+[35] A5 express-postgres-pg r3 (received) 02:15:01Z
+{"origin": "owner_api", "logical_slots_reserved": 36, "http_attempts_reserved": 33, "request_boundary_entries": 33, "provider_responses": 33, "usage_observations": 33, "tracks": {"A4": 18, "A5": 15}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=7aaf7976dfa5a7d715138eaf8e4bdfe3d6a56bcfd85a393192264bdc77a70de1
+[36] A5 fastapi-nodb-docker r1 (received) 02:15:03Z
+{"origin": "owner_api", "logical_slots_reserved": 37, "http_attempts_reserved": 34, "request_boundary_entries": 34, "provider_responses": 34, "usage_observations": 34, "tracks": {"A4": 18, "A5": 16}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=8014998752e871a5d173ef620187b36980426e2338981f3f13735113586a9855
+[37] A5 fastapi-nodb-docker r2 (received) 02:15:04Z
+{"origin": "owner_api", "logical_slots_reserved": 38, "http_attempts_reserved": 35, "request_boundary_entries": 35, "provider_responses": 35, "usage_observations": 35, "tracks": {"A4": 18, "A5": 17}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=8900ace45139f3bee6c9a03a8bf415c7f5f80e96f823c73bf0ec5f3727539b39
+[38] A5 fastapi-nodb-docker r3 (received) 02:15:06Z
+{"origin": "owner_api", "logical_slots_reserved": 39, "http_attempts_reserved": 36, "request_boundary_entries": 36, "provider_responses": 36, "usage_observations": 36, "tracks": {"A4": 18, "A5": 18}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=24985bc0103fa9dbf3bf2034d1c255c7bd43f9dfe39cf6c8ac5fa59e2391bc0f
+[39] A5 flask-mysql-dockerfile r1 (received) 02:15:08Z
+{"origin": "owner_api", "logical_slots_reserved": 40, "http_attempts_reserved": 37, "request_boundary_entries": 37, "provider_responses": 37, "usage_observations": 37, "tracks": {"A4": 18, "A5": 19}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=d8d2ece117f723f1a196d59d51e89397167a18aab7ea0334bb55e6833667fbd5
+[40] A5 flask-mysql-dockerfile r2 (received) 02:15:09Z
+{"origin": "owner_api", "logical_slots_reserved": 41, "http_attempts_reserved": 38, "request_boundary_entries": 38, "provider_responses": 38, "usage_observations": 38, "tracks": {"A4": 18, "A5": 20}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=f1a55bd61817dee4baed73b8becc7283865250bcd5ef26b6df11dd8a21244745
+[41] A5 flask-mysql-dockerfile r3 (received) 02:15:10Z
+{"origin": "owner_api", "logical_slots_reserved": 42, "http_attempts_reserved": 39, "request_boundary_entries": 39, "provider_responses": 39, "usage_observations": 39, "tracks": {"A4": 18, "A5": 21}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=82cb19815f1c20bbafb2cbca4c4480e941affec2be74be50fc6d6e31cd135f15
+[42] A5 flask-nodb-wsgi r1 (received) 02:15:12Z
+{"origin": "owner_api", "logical_slots_reserved": 43, "http_attempts_reserved": 40, "request_boundary_entries": 40, "provider_responses": 40, "usage_observations": 40, "tracks": {"A4": 18, "A5": 22}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=dea536d4913abb41a3e9e70d70fa1047a940d07ec51d10517bbe9cfd03e39ba3
+[43] A5 flask-nodb-wsgi r2 (received) 02:15:13Z
+{"origin": "owner_api", "logical_slots_reserved": 44, "http_attempts_reserved": 41, "request_boundary_entries": 41, "provider_responses": 41, "usage_observations": 41, "tracks": {"A4": 18, "A5": 23}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=ea3d884364d16692be801d9c8a735bd45f24ab21892491fb5ad49c3e0d924eff
+[44] A5 flask-nodb-wsgi r3 (received) 02:15:15Z
+{"origin": "owner_api", "logical_slots_reserved": 45, "http_attempts_reserved": 42, "request_boundary_entries": 42, "provider_responses": 42, "usage_observations": 42, "tracks": {"A4": 18, "A5": 24}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=c2a9b145ce4ec212690b7be5b8bd55847ad9dc775a0ae33330522abd1d4e323c
+[45] A5 flask-postgres-basic r1 (received) 02:15:16Z
+{"origin": "owner_api", "logical_slots_reserved": 46, "http_attempts_reserved": 43, "request_boundary_entries": 43, "provider_responses": 43, "usage_observations": 43, "tracks": {"A4": 18, "A5": 25}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=c92b6bf3f6577eed507c7182adef05f4f5afc3acd5755faaaa6afe821fb44d51
+[46] A5 flask-postgres-basic r2 (received) 02:15:18Z
+{"origin": "owner_api", "logical_slots_reserved": 47, "http_attempts_reserved": 44, "request_boundary_entries": 44, "provider_responses": 44, "usage_observations": 44, "tracks": {"A4": 18, "A5": 26}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=687d4c93d8086b965c641dd399920e6f4a6526a4a26c8090adf36207442d87a4
+[47] A5 flask-postgres-basic r3 (received) 02:15:20Z
+{"origin": "owner_api", "logical_slots_reserved": 48, "http_attempts_reserved": 45, "request_boundary_entries": 45, "provider_responses": 45, "usage_observations": 45, "tracks": {"A4": 18, "A5": 27}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=a4cc6b2b1b31a4fd1130d96682dad8cd2e25c9cde761147b074f24f715ef39ec
+[48] A5 lambda-basic r1 (received) 02:15:21Z
+{"origin": "owner_api", "logical_slots_reserved": 49, "http_attempts_reserved": 46, "request_boundary_entries": 46, "provider_responses": 46, "usage_observations": 46, "tracks": {"A4": 18, "A5": 28}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=ce451e0637977d93f8cb9fe9a021aca8fc63571447886306b44dca5ccf868a23
+[49] A5 lambda-basic r2 (received) 02:15:23Z
+{"origin": "owner_api", "logical_slots_reserved": 50, "http_attempts_reserved": 47, "request_boundary_entries": 47, "provider_responses": 47, "usage_observations": 47, "tracks": {"A4": 18, "A5": 29}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=fdd77e731eb2729b9869b317d972a07fd237e43dbe4ceef5e47c3fbedbe509a3
+[50] A5 lambda-basic r3 (received) 02:15:24Z
+{"origin": "owner_api", "logical_slots_reserved": 51, "http_attempts_reserved": 48, "request_boundary_entries": 48, "provider_responses": 48, "usage_observations": 48, "tracks": {"A4": 18, "A5": 30}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=e94efea7a927bcf74327dad90478e4200554a9d074ff6f6f2c5a20e834a34369
+[51] A5 lambda-with-deps r1 (received) 02:15:26Z
+{"origin": "owner_api", "logical_slots_reserved": 52, "http_attempts_reserved": 49, "request_boundary_entries": 49, "provider_responses": 49, "usage_observations": 49, "tracks": {"A4": 18, "A5": 31}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=7967376c7071cce6253bae5708e563173a31d9e03f16bc293586d835f5b8e32a
+[52] A5 lambda-with-deps r2 (received) 02:15:27Z
+{"origin": "owner_api", "logical_slots_reserved": 53, "http_attempts_reserved": 50, "request_boundary_entries": 50, "provider_responses": 50, "usage_observations": 50, "tracks": {"A4": 18, "A5": 32}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=22c1e0135f426d6c1f4b16197ae43c716938f9152840ec805495d7a48f080a18
+[53] A5 lambda-with-deps r3 (received) 02:15:28Z
+{"origin": "owner_api", "logical_slots_reserved": 54, "http_attempts_reserved": 51, "request_boundary_entries": 51, "provider_responses": 51, "usage_observations": 51, "tracks": {"A4": 18, "A5": 33}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=3b3244ebe21cb84d3e3779499cdbf8d0ca5561b0ddc88f364741645f8feddeb0
+[54] A5 node-lambda r1 (received) 02:15:29Z
+{"origin": "owner_api", "logical_slots_reserved": 55, "http_attempts_reserved": 52, "request_boundary_entries": 52, "provider_responses": 52, "usage_observations": 52, "tracks": {"A4": 18, "A5": 34}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=8881bbb1a8af32a05144d83ad5b676469d6a517f2dd5afb04c5f56239e04ad11
+[55] A5 node-lambda r2 (received) 02:15:32Z
+{"origin": "owner_api", "logical_slots_reserved": 56, "http_attempts_reserved": 53, "request_boundary_entries": 53, "provider_responses": 53, "usage_observations": 53, "tracks": {"A4": 18, "A5": 35}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=7bf7b78c53f3716e9e9193c7830136cbaeaa9b4cda71ebb55cb0a7f31fe99663
+[56] A5 node-lambda r3 (received) 02:15:34Z
+{"origin": "owner_api", "logical_slots_reserved": 57, "http_attempts_reserved": 54, "request_boundary_entries": 54, "provider_responses": 54, "usage_observations": 54, "tracks": {"A4": 18, "A5": 36}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=545b149f60bcd529cdf63e881e338ddd50bc37a1a48f280490ce20cf81ddf0de
+[57] A5 partial-web-no-entry r1 (received) 02:15:37Z
+{"origin": "owner_api", "logical_slots_reserved": 58, "http_attempts_reserved": 55, "request_boundary_entries": 55, "provider_responses": 55, "usage_observations": 55, "tracks": {"A4": 18, "A5": 37}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=027a93990b85a50c8e4ea6f75d4bbbb691ef65b79dd0f1d0ddbe806ebb0b35aa
+[58] A5 partial-web-no-entry r2 (received) 02:15:41Z
+{"origin": "owner_api", "logical_slots_reserved": 59, "http_attempts_reserved": 56, "request_boundary_entries": 56, "provider_responses": 56, "usage_observations": 56, "tracks": {"A4": 18, "A5": 38}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=b08f291d61c2469fe313ff1810dce8fd3cafb4bdfc530ac12245bf8f61c8cb57
+[59] A5 partial-web-no-entry r3 (received) 02:15:45Z
+{"origin": "owner_api", "logical_slots_reserved": 60, "http_attempts_reserved": 57, "request_boundary_entries": 57, "provider_responses": 57, "usage_observations": 57, "tracks": {"A4": 18, "A5": 39}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=953feecb5e3000babdef9cfbe8b46847ba11a01800490a1857d4881d11b855de
+[60] A5 serverless-handler r1 (received) 02:15:48Z
+{"origin": "owner_api", "logical_slots_reserved": 61, "http_attempts_reserved": 58, "request_boundary_entries": 58, "provider_responses": 58, "usage_observations": 58, "tracks": {"A4": 18, "A5": 40}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=8ea5714c31284358197054a7e63db054b54095788a168b52abbee988178965ec
+[61] A5 serverless-handler r2 (received) 02:15:49Z
+{"origin": "owner_api", "logical_slots_reserved": 62, "http_attempts_reserved": 59, "request_boundary_entries": 59, "provider_responses": 59, "usage_observations": 59, "tracks": {"A4": 18, "A5": 41}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=019398c621cf8dd1f1f6bcb967d981d614cc51d1ebdd6948dbfb56e329049105
+[62] A5 serverless-handler r3 (received) 02:15:51Z
+{"origin": "owner_api", "logical_slots_reserved": 63, "http_attempts_reserved": 60, "request_boundary_entries": 60, "provider_responses": 60, "usage_observations": 60, "tracks": {"A4": 18, "A5": 42}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=d2d05d1979ac22738d4be4f7344ad36c149197e6d2d6581c3174c257b4f2019b
+[63] A5 serverless-yml-node r1 (received) 02:15:52Z
+{"origin": "owner_api", "logical_slots_reserved": 64, "http_attempts_reserved": 61, "request_boundary_entries": 61, "provider_responses": 61, "usage_observations": 61, "tracks": {"A4": 18, "A5": 43}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=68c32c53b27f501548bfd2fdad1af441260981d26a2e3d62b266546ec7649d38
+[64] A5 serverless-yml-node r2 (received) 02:15:54Z
+{"origin": "owner_api", "logical_slots_reserved": 65, "http_attempts_reserved": 62, "request_boundary_entries": 62, "provider_responses": 62, "usage_observations": 62, "tracks": {"A4": 18, "A5": 44}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=5612bcf00b28ae69c625801f730c0d854b9a7e8bbabb8950e7de33cdbf6e6d31
+[65] A5 serverless-yml-node r3 (received) 02:15:56Z
+{"origin": "owner_api", "logical_slots_reserved": 66, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 3}
+record_hash=ae96d59c5544b598e166ee81e4fab49232b9c22265919bdb69c096cafbcb9fa9
+[66] A5 static-many-pages r1 (no_safe_files) 02:15:59Z
+{"origin": "owner_api", "logical_slots_reserved": 67, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 4}
+[67] A5 static-many-pages r2 (no_safe_files) 02:15:59Z
+{"origin": "owner_api", "logical_slots_reserved": 68, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 5}
+[68] A5 static-many-pages r3 (no_safe_files) 02:15:59Z
+{"origin": "owner_api", "logical_slots_reserved": 69, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 6}
+[69] A5 static-plain-html r1 (no_safe_files) 02:15:59Z
+{"origin": "owner_api", "logical_slots_reserved": 70, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 7}
+[70] A5 static-plain-html r2 (no_safe_files) 02:15:59Z
+{"origin": "owner_api", "logical_slots_reserved": 71, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 8}
+[71] A5 static-plain-html r3 (no_safe_files) 02:15:59Z
+{"origin": "owner_api", "logical_slots_reserved": 72, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 9}
+[72] A5 static-with-favicon r1 (no_safe_files) 02:16:00Z
+{"origin": "owner_api", "logical_slots_reserved": 73, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 10}
+[73] A5 static-with-favicon r2 (no_safe_files) 02:16:00Z
+{"origin": "owner_api", "logical_slots_reserved": 74, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 11}
+[74] A5 static-with-favicon r3 (no_safe_files) 02:16:00Z
+{"origin": "owner_api", "logical_slots_reserved": 75, "http_attempts_reserved": 63, "request_boundary_entries": 63, "provider_responses": 63, "usage_observations": 63, "tracks": {"A4": 18, "A5": 45}, "pending": 0, "failed": 0, "no_call": 12}
+[75] A5 unrecognized-misc r1 (received) 02:16:00Z
+{"origin": "owner_api", "logical_slots_reserved": 76, "http_attempts_reserved": 64, "request_boundary_entries": 64, "provider_responses": 64, "usage_observations": 64, "tracks": {"A4": 18, "A5": 46}, "pending": 0, "failed": 0, "no_call": 12}
+record_hash=94727f1296cdab228295c88f1dc5d86779495654d910746c482e5b4acd83a3c1
+[76] A5 unrecognized-misc r2 (received) 02:16:01Z
+{"origin": "owner_api", "logical_slots_reserved": 77, "http_attempts_reserved": 65, "request_boundary_entries": 65, "provider_responses": 65, "usage_observations": 65, "tracks": {"A4": 18, "A5": 47}, "pending": 0, "failed": 0, "no_call": 12}
+record_hash=7c9c6b324c8d1984b1eed514dab30a5713a9935676df9ada324f499d24073483
+[77] A5 unrecognized-misc r3 (received) 02:16:02Z
+{"origin": "owner_api", "logical_slots_reserved": 78, "http_attempts_reserved": 66, "request_boundary_entries": 66, "provider_responses": 66, "usage_observations": 66, "tracks": {"A4": 18, "A5": 48}, "pending": 0, "failed": 0, "no_call": 12}
+record_hash=544a273f97742ee965ec21f3ca556ee11fad7822c5d3062b3457e21a84bb2420

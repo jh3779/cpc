@@ -1,0 +1,2272 @@
+{
+  "revision": "e0e1bc95761de8c4d91777ceeebb357c3dcc9cf7",
+  "code_sha256": "49a878b8e971609eb7627c884092bae8ca67a002c5458d74da437c5558ac4dea",
+  "plan_sha256": "392e5ba7248346ac0ca529dc1f31c2976165d4530053533ee61689cc7cbdbe23",
+  "provenance": {
+    "commit": "0af8a898843e0e6d72fd54de2bb59e0f45ac70a4",
+    "fixed_at": "2026-11-27T01:18:00+09:00",
+    "expected_concat_sha256": "ca858a3a194d8c4f6e29ef62ed0ff3e06219b393c6b569d4c97d548c7c92083b",
+    "expected_sha256": "35755b6b5d19b3f385ccd8752765fb887a98a455bf974ba1b4fe45dc1a1dbf57",
+    "mapping_sha256": "07590f6fd91939277630334d38d6d0adb829ccfcddfe0b36c773be86a89fb2e3",
+    "scorer_sha256": "ad655876802024c49e866bd75b4d7210971ec9d414b00bc8ac5fecd9e09bee21",
+    "manifest_sha256": "d346b7a8961adee2d3607399a48de8747376d2761002db6da70e9ed8deb500c9",
+    "original_test_sha256": "f669a6343665695d0c9ff80640fa36524e543345b9a8bd119145ef4db43d0835",
+    "corpus_list_sha256": "2787c23d97c4eadabed76b37380927db6805704b4c0b356a548bf57abd2d1333"
+  },
+  "rule_baseline": {
+    "correct": 115,
+    "total": 120,
+    "rate": 0.9583333333333334,
+    "unknown_guesses": [],
+    "samples": [
+      {
+        "sample_id": "ambiguous-both-signals",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "django-postgres",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "empty-folder",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "express-mongo",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "express-mysql",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "express-postgres-pg",
+        "correct": 5,
+        "total": 6,
+        "mismatches": [
+          {
+            "field": "needs.db_engine",
+            "expected": "postgres",
+            "observed": "unknown"
+          }
+        ]
+      },
+      {
+        "sample_id": "fastapi-nodb-docker",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "flask-mysql-dockerfile",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "flask-nodb-wsgi",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "flask-postgres-basic",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "lambda-basic",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "lambda-with-deps",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "node-lambda",
+        "correct": 3,
+        "total": 6,
+        "mismatches": [
+          {
+            "field": "kind",
+            "expected": "function",
+            "observed": "unknown"
+          },
+          {
+            "field": "runtime",
+            "expected": "node",
+            "observed": "unknown"
+          },
+          {
+            "field": "entry",
+            "expected": "index.js",
+            "observed": "unknown"
+          }
+        ]
+      },
+      {
+        "sample_id": "partial-web-no-entry",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "serverless-handler",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "serverless-yml-node",
+        "correct": 5,
+        "total": 6,
+        "mismatches": [
+          {
+            "field": "runtime",
+            "expected": "node",
+            "observed": "unknown"
+          }
+        ]
+      },
+      {
+        "sample_id": "static-many-pages",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "static-plain-html",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "static-with-favicon",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      },
+      {
+        "sample_id": "unrecognized-misc",
+        "correct": 6,
+        "total": 6,
+        "mismatches": []
+      }
+    ]
+  },
+  "a2_controls": [
+    {
+      "sample_id": "ambiguous-both-signals",
+      "kind": "unknown",
+      "expected_kind": "unknown",
+      "designer_code": "profile_kind_unresolved",
+      "plan_present": false,
+      "prepare_code": "profile_kind_unresolved",
+      "deployment_present": false,
+      "passed": true
+    },
+    {
+      "sample_id": "empty-folder",
+      "kind": "unknown",
+      "expected_kind": "unknown",
+      "designer_code": "profile_kind_unresolved",
+      "plan_present": false,
+      "prepare_code": "profile_kind_unresolved",
+      "deployment_present": false,
+      "passed": true
+    },
+    {
+      "sample_id": "partial-web-no-entry",
+      "kind": "unknown",
+      "expected_kind": "unknown",
+      "designer_code": "profile_kind_unresolved",
+      "plan_present": false,
+      "prepare_code": "profile_kind_unresolved",
+      "deployment_present": false,
+      "passed": true
+    },
+    {
+      "sample_id": "static-many-pages",
+      "kind": "static_site",
+      "expected_kind": "static_site",
+      "designer_code": "ok",
+      "plan_present": true,
+      "prepare_code": "ok",
+      "deployment_present": true,
+      "passed": true
+    },
+    {
+      "sample_id": "static-plain-html",
+      "kind": "static_site",
+      "expected_kind": "static_site",
+      "designer_code": "ok",
+      "plan_present": true,
+      "prepare_code": "ok",
+      "deployment_present": true,
+      "passed": true
+    },
+    {
+      "sample_id": "static-with-favicon",
+      "kind": "static_site",
+      "expected_kind": "static_site",
+      "designer_code": "ok",
+      "plan_present": true,
+      "prepare_code": "ok",
+      "deployment_present": true,
+      "passed": true
+    },
+    {
+      "sample_id": "unrecognized-misc",
+      "kind": "unknown",
+      "expected_kind": "unknown",
+      "designer_code": "profile_kind_unresolved",
+      "plan_present": false,
+      "prepare_code": "profile_kind_unresolved",
+      "deployment_present": false,
+      "passed": true
+    }
+  ],
+  "a5_replay": {
+    "record_origin": "owner_api",
+    "model_version": "gpt-6-sol",
+    "rounds": [
+      {
+        "round_no": 1,
+        "rule": {
+          "correct": 115,
+          "total": 120,
+          "rate": 0.9583333333333334,
+          "unknown_guesses": [],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        },
+        "combined": {
+          "correct": 114,
+          "total": 120,
+          "rate": 0.95,
+          "unknown_guesses": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "field": "port",
+              "expected": "unknown",
+              "observed": 5000
+            }
+          ],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "port",
+                  "expected": "unknown",
+                  "observed": 5000
+                }
+              ]
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        }
+      },
+      {
+        "round_no": 2,
+        "rule": {
+          "correct": 115,
+          "total": 120,
+          "rate": 0.9583333333333334,
+          "unknown_guesses": [],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        },
+        "combined": {
+          "correct": 114,
+          "total": 120,
+          "rate": 0.95,
+          "unknown_guesses": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "field": "port",
+              "expected": "unknown",
+              "observed": 5000
+            }
+          ],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "port",
+                  "expected": "unknown",
+                  "observed": 5000
+                }
+              ]
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        }
+      },
+      {
+        "round_no": 3,
+        "rule": {
+          "correct": 115,
+          "total": 120,
+          "rate": 0.9583333333333334,
+          "unknown_guesses": [],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        },
+        "combined": {
+          "correct": 113,
+          "total": 120,
+          "rate": 0.9416666666666667,
+          "unknown_guesses": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "field": "framework",
+              "expected": "unknown",
+              "observed": "flask"
+            },
+            {
+              "sample_id": "ambiguous-both-signals",
+              "field": "port",
+              "expected": "unknown",
+              "observed": 5000
+            }
+          ],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 4,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "framework",
+                  "expected": "unknown",
+                  "observed": "flask"
+                },
+                {
+                  "field": "port",
+                  "expected": "unknown",
+                  "observed": 5000
+                }
+              ]
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        }
+      }
+    ],
+    "summary": {
+      "rule": {
+        "mean": 0.9583333333333334,
+        "min": 0.9583333333333334,
+        "max": 0.9583333333333334
+      },
+      "combined": {
+        "mean": 0.9472222222222223,
+        "min": 0.9416666666666667,
+        "max": 0.95
+      }
+    },
+    "combined_mean_lower": true
+  },
+  "official_a5": {
+    "record_origin": "owner_api",
+    "model_version": "gpt-6-sol",
+    "rounds": [
+      {
+        "round_no": 1,
+        "rule": {
+          "correct": 115,
+          "total": 120,
+          "rate": 0.9583333333333334,
+          "unknown_guesses": [],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        },
+        "combined": {
+          "correct": 114,
+          "total": 120,
+          "rate": 0.95,
+          "unknown_guesses": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "field": "port",
+              "expected": "unknown",
+              "observed": 5000
+            }
+          ],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "port",
+                  "expected": "unknown",
+                  "observed": 5000
+                }
+              ]
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        }
+      },
+      {
+        "round_no": 2,
+        "rule": {
+          "correct": 115,
+          "total": 120,
+          "rate": 0.9583333333333334,
+          "unknown_guesses": [],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        },
+        "combined": {
+          "correct": 114,
+          "total": 120,
+          "rate": 0.95,
+          "unknown_guesses": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "field": "port",
+              "expected": "unknown",
+              "observed": 5000
+            }
+          ],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "port",
+                  "expected": "unknown",
+                  "observed": 5000
+                }
+              ]
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        }
+      },
+      {
+        "round_no": 3,
+        "rule": {
+          "correct": 115,
+          "total": 120,
+          "rate": 0.9583333333333334,
+          "unknown_guesses": [],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        },
+        "combined": {
+          "correct": 113,
+          "total": 120,
+          "rate": 0.9416666666666667,
+          "unknown_guesses": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "field": "framework",
+              "expected": "unknown",
+              "observed": "flask"
+            },
+            {
+              "sample_id": "ambiguous-both-signals",
+              "field": "port",
+              "expected": "unknown",
+              "observed": 5000
+            }
+          ],
+          "samples": [
+            {
+              "sample_id": "ambiguous-both-signals",
+              "correct": 4,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "framework",
+                  "expected": "unknown",
+                  "observed": "flask"
+                },
+                {
+                  "field": "port",
+                  "expected": "unknown",
+                  "observed": 5000
+                }
+              ]
+            },
+            {
+              "sample_id": "django-postgres",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "empty-folder",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mongo",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-mysql",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "express-postgres-pg",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "needs.db_engine",
+                  "expected": "postgres",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "fastapi-nodb-docker",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-mysql-dockerfile",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-nodb-wsgi",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "flask-postgres-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-basic",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "lambda-with-deps",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "node-lambda",
+              "correct": 3,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "kind",
+                  "expected": "function",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                },
+                {
+                  "field": "entry",
+                  "expected": "index.js",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "partial-web-no-entry",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-handler",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "serverless-yml-node",
+              "correct": 5,
+              "total": 6,
+              "mismatches": [
+                {
+                  "field": "runtime",
+                  "expected": "node",
+                  "observed": "unknown"
+                }
+              ]
+            },
+            {
+              "sample_id": "static-many-pages",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-plain-html",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "static-with-favicon",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            },
+            {
+              "sample_id": "unrecognized-misc",
+              "correct": 6,
+              "total": 6,
+              "mismatches": []
+            }
+          ]
+        }
+      }
+    ],
+    "summary": {
+      "rule": {
+        "mean": 0.9583333333333334,
+        "min": 0.9583333333333334,
+        "max": 0.9583333333333334
+      },
+      "combined": {
+        "mean": 0.9472222222222223,
+        "min": 0.9416666666666667,
+        "max": 0.95
+      }
+    },
+    "combined_mean_lower": true
+  }
+}

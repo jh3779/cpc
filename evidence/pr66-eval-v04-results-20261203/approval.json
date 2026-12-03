@@ -1,0 +1,18 @@
+{
+  "plan_sha256": "392e5ba7248346ac0ca529dc1f31c2976165d4530053533ee61689cc7cbdbe23",
+  "ledger_path": "~/a345-official-20261203/ledger.sqlite",
+  "model": "gpt-6-sol",
+  "endpoint": "https://api.openai.com/v1/chat/completions",
+  "max_attempts": 78,
+  "cost_limit_evidence": "2026-12-03 Moreumi(측정 담당) 직접 지시: 호출 횟수만 기록(D-036), 논리 슬롯 78·물리 요청 상한 78(D-026), 예상 66. 소유자 사전 확인은 받지 않았음(마감 12-03 23:59 KST, 채택 여부는 소유자 결정으로 남김). 이전 A5 참고 실행(48회, D-076)과 이번 실행의 78 상한 합산 여부는 ⬜.",
+  "user_execution_confirmed": true,
+  "owner_exception_effective": true,
+  "provider_endpoint_confirmed": true,
+  "key_usage_confirmed": true,
+  "d036_call_count_only_confirmed": true,
+  "all_inputs_reviewed_synthetic_secret_free": true,
+  "independent_gold_scorer_fixed": true,
+  "a3_reuse_and_a4_comparison_confirmed": true,
+  "wsl_preflight_passed": true,
+  "main_and_head_rechecked": true
+}
