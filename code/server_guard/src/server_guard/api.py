@@ -20,7 +20,7 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
-from .web_backend import ACTION_KO, LABEL_KO, WebActionError, WebBackend, make_backend
+from .web_backend import ACTION_KO, LABEL_KO, OpsTarget, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .webapp import check_folder, prepare_preview, suggest_design
 
@@ -447,6 +447,7 @@ class CleanupResourceRowOut(BaseModel):
     name: str
     plan: str
     status: str
+    id: str | None = None   # 자원 ID(engine·aws) — 운영 화면의 대상과 맞춰 보는 데 쓴다. 모의 행에는 없다
 
 
 class CleanupBackupTargetRowOut(BaseModel):
@@ -506,7 +507,7 @@ def _engine_plan_out(plan_id: str) -> CleanupPlanOut:
     assert cb is not None
     s = _cleanup_session(plan_id)
     rows = [CleanupResourceRowOut(name=_item_name(it), plan=ACTION_KO.get(it.action, it.action) if it.label == "cleanup" else LABEL_KO.get(it.label, it.label),
-                                  status=_resource_state(s, it)) for it in s.items]
+                                  status=_resource_state(s, it), id=it.resource_id) for it in s.items]
     targets = [CleanupBackupTargetRowOut(target=_item_name(it), retention="게이트 기준: 24시간 안의 백업 + 복원 검사 통과",
                                          cost=_ENGINE_COST_UNKNOWN) for it in cb.deletes(s) if it.kind in ("volume", "instance")]   # 스냅샷으로 백업하는 종류만(로그 그룹은 게이트가 데이터 유무로 판단)
     return CleanupPlanOut(project=f"{plan_id} · 시험 태그(env=test) 자원", overdue=False, resources=rows, backupTargets=targets,
@@ -750,3 +751,38 @@ def cleanup_retry_review(plan_id: str) -> CleanupReReviewOut:
         preserveRow=CleanupBackupRowOut(**_CLEANUP_RETRY_REVIEW["preserveRow"]),
         preserveNoteLines=preserve_note_lines,
     )
+
+
+# ---- 04 운영(Ops) — 조치: 정리 검토로 이동·서버 하나 중지·되돌리기(D-089) ----
+# 위의 읽기 전용 현황(`/api/ops/status`, D-049)은 그대로 두고, 조치는 이 블록의 경로로만 받는다. 대상 목록은 서버가 정한다(화면은 계산하지 않는다).
+class OpsTargetOut(BaseModel):
+    id: str
+    name: str
+
+
+class OpsActionsOut(BaseModel):
+    mode: str
+    cleanup_candidates: list[OpsTargetOut]       # 정리 제안 — 「정리 검토로 이동」
+    expiry_not_proposed: list[OpsTargetOut]      # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원(정리에는 만료일 규칙이 없다)
+
+
+def _ops_plan(plan_id: str) -> None:
+    """운영 조치 경로가 계획 ID를 받는 한 곳. 로그인을 켠 서버의 「계획 주인만」 검사도 여기에 붙인다."""
+    if not _OPS_PLAN_ID.fullmatch(plan_id):
+        raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+
+
+def _targets_out(targets: Iterable[OpsTarget]) -> list[OpsTargetOut]:
+    return [OpsTargetOut(id=t.id, name=t.name) for t in targets]
+
+
+@app.get("/api/ops/{plan_id}/actions", response_model=OpsActionsOut)
+def ops_actions(plan_id: str) -> OpsActionsOut:
+    """운영 화면의 조치 대상(읽기만). 정리 화면과 같은 계획 세션의 제안에서 고른다."""
+    _ops_plan(plan_id)
+    try:
+        acts = BACKEND.ops_actions(plan_id)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    return OpsActionsOut(mode=BACKEND.mode, cleanup_candidates=_targets_out(acts.cleanup_candidates),
+                         expiry_not_proposed=_targets_out(acts.expiry_not_proposed))

@@ -298,8 +298,13 @@ class CleanupSession:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
+def kind_and_id(kind: str, resource_id: str) -> str:
+    """화면에 보이는 자원 이름(종류 + ID). 정리·운영 화면이 같은 이름을 쓰게 한 곳에서 만든다."""
+    return f"{KIND_KO.get(kind, kind)} {resource_id}"
+
+
 def display_name(it: Item | StepResult) -> str:
-    return f"{KIND_KO.get(it.kind, it.kind)} {it.resource_id}"
+    return kind_and_id(it.kind, it.resource_id)
 
 
 class CleanupBackend:
@@ -719,6 +724,29 @@ class CleanupBackend:
         return s.approved_at.astimezone(KST).strftime("%Y.%m.%d %H:%M KST")
 
 
+# ---------------------------------------------------------------- 운영 화면 조치(D-089)
+# D-049의 읽기 전용 운영 현황은 그대로 두고, 조치는 아래 목록이 허락한 대상에만 받는다. 목록은 서버가 정한다(화면이 계산하지 않는다).
+EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안에는 만료일 규칙이 없어 따로 알린다
+OPS_MOCK_REFUSAL = "모의(mock) 모드에는 운영 화면 조치가 없어요 — engine 또는 aws 모드의 서버에서 해 주세요."
+
+
+@dataclass(frozen=True)
+class OpsTarget:
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class OpsActions:
+    """운영 화면이 버튼을 그릴 대상. 화면은 이 목록에 없는 자원에는 조치 버튼을 그리지 않는다."""
+    cleanup_candidates: tuple[OpsTarget, ...]     # 정리 제안(정리 화면과 같은 규칙) — 「정리 검토로 이동」
+    expiry_not_proposed: tuple[OpsTarget, ...]    # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원
+
+
+def _target(it: Item) -> OpsTarget:
+    return OpsTarget(it.resource_id, display_name(it))
+
+
 # ---------------------------------------------------------------- 조립
 @dataclass
 class WebBackend:
@@ -753,6 +781,22 @@ class WebBackend:
             raise
         except Exception as exc:                                    # 원문에는 계정 번호가 든 ARN이 있을 수 있어 종류만 알린다
             raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
+
+    def _ops_cleanup(self) -> CleanupBackend:
+        if self.cleanup is None:
+            raise WebActionError(409, OPS_MOCK_REFUSAL)
+        return self.cleanup
+
+    def ops_actions(self, plan_id: str) -> OpsActions:
+        """운영 화면의 조치 대상(D-089). 정리 화면과 **같은 계획 세션**의 제안에서 고른다(읽기만 — 세션이 없으면 제안을 읽어 만든다)."""
+        s = self._ops_cleanup().session(plan_id)
+        report = self.ops_report(plan_id)
+        proposals = [it for it in s.items if it.label == "cleanup"]           # 정리 화면이 승인받는 것과 같은 대상
+        proposed = {it.resource_id for it in proposals}
+        return OpsActions(
+            cleanup_candidates=tuple(_target(it) for it in proposals),
+            expiry_not_proposed=tuple(OpsTarget(i.id, kind_and_id(i.kind, i.id)) for i in report.items
+                                      if EXPIRY_FLAGS & set(i.flags) and i.id not in proposed))
 
     def check_client(self, expected_mode: str | None, server_instance: str | None) -> None:
         """위험 작업(배포 승인·정리 백업·정리 승인)의 요청이 **지금 이 서버**의 모드·인스턴스를 보고 보낸 것인지 확인한다.

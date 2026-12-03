@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import type { OpsOverviewData } from '../../types/ops'
@@ -9,9 +10,10 @@ type OpsPageProps = {
   data?: OpsOverviewData
   headerNote?: string // 기본은 모의 화면의 안내. 서버가 읽은 값을 보일 때는 서버의 모드 표기를 넣는다
   onNavigate?: (step: StepKey) => void
+  actionPanel?: ReactNode // 조치 영역(D-089, `OpsActionPanel`) — 이 화면은 자리만 내준다
 }
 
-export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면 구성 시안 · 모든 운영 값은 모의 데이터', onNavigate }: OpsPageProps) {
+export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면 구성 시안 · 모든 운영 값은 모의 데이터', onNavigate, actionPanel }: OpsPageProps) {
   const [selectedResourceId, setSelectedResourceId] = useState(data.resources[0]?.id)
   const selectedDetail =
     data.resourceDetails.find((detail) => detail.id === selectedResourceId) ?? data.resourceDetails[0]
@@ -101,6 +103,8 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
           ))}
         </div>
       </div>
+
+      {actionPanel}
 
       <div className="ps-ops-footnote">
         {data.footnoteLines.map((line) => (
