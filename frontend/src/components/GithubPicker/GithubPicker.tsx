@@ -47,6 +47,7 @@ export default function GithubPicker({
       (err: unknown) => {
         if (latest.current !== n) return
         setRepos(null)
+        setTruncated(false) // 실패하면 앞 목록의 「500개까지만」 안내도 내린다
         setLoadError(err instanceof ApiError ? err.message : '저장소 목록을 불러오지 못했어요.')
         setLoading(false)
       },

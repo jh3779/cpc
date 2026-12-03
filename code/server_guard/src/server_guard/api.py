@@ -140,6 +140,7 @@ class AnalyzeRequest(BaseModel):
 class AnalyzeResponse(BaseModel):
     profile: dict[str, Any]
     design_text: str
+    source_commit: str | None = None   # GitHub로 시작했으면 분석한 커밋(40자리) — 앱 실행을 넣을 때 같은 커밋으로 승인·배포한다(#227 리뷰)
     source_url: str | None = None      # GitHub로 시작했고 공개 저장소면 그 주소(설계 화면의 앱 실행 칸에 미리 채운다 — 넣는 것은 사람이 누를 때)
 
 
@@ -265,9 +266,10 @@ def analyze_github(req: GithubAnalyzeRequest, request: Request) -> AnalyzeRespon
         raise HTTPException(401, "GitHub 저장소를 받으려면 다시 로그인해 주세요.")
     try:
         repo = REPOS.repo(req.full_name, token=token)
+        commit = REPOS.head_commit(repo.full_name, repo.default_branch, token=token)   # 분석할 커밋을 먼저 정하고 그 커밋을 받는다
         with tempfile.TemporaryDirectory(prefix="sg-github-") as tmp:
             archive = Path(tmp) / "repo.tar.gz"
-            REPOS.download(repo.full_name, archive, token=token)
+            REPOS.download(repo.full_name, archive, token=token, ref=commit)
             root = Path(tmp) / repo_folder_name(repo.full_name)
             root.mkdir()
             if extract_archive(archive, root) == 0:
@@ -277,7 +279,8 @@ def analyze_github(req: GithubAnalyzeRequest, request: Request) -> AnalyzeRespon
     except RepoError as exc:
         raise HTTPException(exc.status, exc.message) from None
     _record_analysis(profile, "github", _uid(request))
-    return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile), source_url=None if repo.private else repo.html_url)
+    return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile), source_url=None if repo.private else repo.html_url,
+                           source_commit=None if repo.private else commit)
 
 
 class PrepareRequest(BaseModel):
@@ -286,6 +289,7 @@ class PrepareRequest(BaseModel):
     owner: str = "owner"
     purpose: str = "외부 프로젝트 적용 시험"
     app_source: str | None = None      # 앱 실행(R2): 공개 GitHub 저장소 주소. 주면 분석 결과(시작 파일·런타임·포트)로 서버의 시작 스크립트를 설계에 넣는다
+    app_commit: str | None = None      # GitHub로 분석했으면 그 분석의 커밋 — 주면 지금 기본 브랜치 대신 이 커밋으로 고정한다(분석한 코드 = 승인한 코드)
 
 
 class ResourceSpecOut(BaseModel):
@@ -306,12 +310,16 @@ class PrepareResponse(BaseModel):
     gate_reasons: list[str] | None = None
 
 
-def _with_app(profile: dict[str, Any], design_text: str, source: str) -> str:
+def _with_app(profile: dict[str, Any], design_text: str, source: str, commit: str | None = None) -> str:
     """설계서의 서버에 앱 실행(R2)을 넣는다 — 값은 분석 결과에서만(지어내지 않는다). 넣을 수 없으면 400."""
-    try:
-        commit = COMMIT_RESOLVER(source.strip())                    # 승인할 커밋을 지금 확정한다(기본 브랜치의 현재 커밋) — 지문·승인 화면에 들어간다
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
+    if commit is not None:                                          # 분석한 커밋을 그대로 쓴다(형식은 아래 build_app이 다시 본다)
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise HTTPException(400, "커밋은 40자리 소문자 16진수여야 해요.")
+    else:
+        try:
+            commit = COMMIT_RESOLVER(source.strip())                # 승인할 커밋을 지금 확정한다(기본 브랜치의 현재 커밋) — 지문·승인 화면에 들어간다
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
     app_spec, err = build_app(profile, source, commit, "none")
     if app_spec is not None:                                        # 의존성 설치 방식은 그 커밋의 잠금·해시 파일로 정한다(없으면 앱 실행을 넣지 않는다)
         try:
@@ -343,7 +351,7 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
             raise HTTPException(400, f"실제 배포 모드에서는 서버(EC2)만 만들 수 있어요 — {', '.join(extra)}는 시작용 권한(v03) 밖이라 만들지 않아요.")
     design_text = req.design_text
     if req.app_source:
-        design_text = _with_app(req.profile, design_text, req.app_source)
+        design_text = _with_app(req.profile, design_text, req.app_source, req.app_commit)
     prepared, err = prepare_preview(
         req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
     )

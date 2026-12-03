@@ -33,7 +33,11 @@ export function useCurrentWork() {
       return
     }
     setWork({ status: 'loading', analysis, appSource })
-    prepareDesign(analysis.profile, analysis.design_text, 'owner', DESIGN_PURPOSE, appSource)
+    // 앱 저장소가 GitHub로 분석한 바로 그 저장소면 분석한 커밋으로 고정한다(분석한 코드 = 승인·배포할 코드, #227 리뷰)
+    const sameRepo = (a?: string | null, b?: string) =>
+      Boolean(a && b) && a!.replace(/\.git$/, '').replace(/\/$/, '').toLowerCase() === b!.replace(/\.git$/, '').replace(/\/$/, '').toLowerCase()
+    const appCommit = sameRepo(analysis.source_url, appSource) ? (analysis.source_commit ?? undefined) : undefined
+    prepareDesign(analysis.profile, analysis.design_text, 'owner', DESIGN_PURPOSE, appSource, appCommit)
       .then((prepared) => {
         if (seq.current === n) setWork({ status: 'idle', analysis, prepared, appSource })
       })

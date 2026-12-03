@@ -50,6 +50,8 @@ class FakeRepos:
         self.items: dict[str, tuple[bool, bytes]] = {}
         self.tokens: list[str | None] = []
         self.truncated = False
+        self.commit = "ab" * 20
+        self.refs: list[str | None] = []
 
     def list_repos(self, *, token, user):
         self.tokens.append(token)
@@ -63,8 +65,13 @@ class FakeRepos:
             raise wg.RepoError(404, "없음")
         return repo(full_name, self.items[full_name][0])
 
-    def download(self, full_name, dest: Path, *, token):
+    def head_commit(self, full_name, branch, *, token):
         self.tokens.append(token)
+        return self.commit
+
+    def download(self, full_name, dest: Path, *, token, ref=None):
+        self.tokens.append(token)
+        self.refs.append(ref)
         dest.write_bytes(self.items[full_name][1])
 
 
@@ -272,7 +279,8 @@ def test_a_public_repository_is_analysed_like_a_folder(local):
     assert body["source_url"] == "https://github.com/jh/shop"                     # 앱 실행 칸에 미리 채울 주소(공개라서)
     items = client().get("/api/history").json()["items"]
     assert items[0]["kind"] == "analysis" and items[0]["detail"]["source"] == "github"
-    assert local.tokens == [None, None]
+    assert local.tokens == [None, None, None]
+    assert body["source_commit"] == "ab" * 20 and local.refs == ["ab" * 20]          # 분석한 커밋을 정하고 그 커밋을 받았다
 
 
 def test_a_private_repository_is_refused_without_login(local):
@@ -403,3 +411,42 @@ def test_the_api_passes_the_truncated_flag_to_the_screen(local):
     local.truncated = True
     r = client().get("/api/github/repos", params={"user": "jh"})
     assert r.status_code == 200 and r.json()["truncated"] is True
+
+
+
+# ---- #227 리뷰 선택 개선: 분석한 커밋 = 승인할 커밋, 압축 폭탄 ----
+def test_the_app_is_pinned_to_the_commit_that_was_analysed(local, monkeypatch):
+    def must_not_resolve(source):
+        raise AssertionError("분석한 커밋이 있으면 지금 기본 브랜치를 다시 보지 않는다")
+    monkeypatch.setattr(api, "COMMIT_RESOLVER", must_not_resolve)
+    monkeypatch.setattr(api, "INSTALL_RESOLVER", lambda source, commit, workdir, runtime: "npm-ci")
+    local.items = {"jh/shop": (False, tgz(NODE_APP))}
+    a = client().post("/api/analyze/github", json={"full_name": "jh/shop"}).json()
+    d = client().post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"],
+                                                    "app_source": a["source_url"], "app_commit": a["source_commit"]})
+    assert d.status_code == 200, d.text
+    app = next(s for s in d.json()["specs"] if s["kind"] == "instance")["params"]["app"]
+    assert app["commit"] == "ab" * 20
+    bad = client().post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"],
+                                                      "app_source": a["source_url"], "app_commit": "main"})
+    assert bad.status_code == 400
+
+
+def test_the_head_commit_is_read_from_github_only():
+    op = FakeOpener(("cd" * 20).encode())
+    assert wg.UrllibRepoSource(json_opener=op).head_commit("jh/shop", "main", token=None) == "cd" * 20
+    assert op.urls == ["https://api.github.com/repos/jh/shop/commits/main"]
+    with pytest.raises(wg.RepoError):
+        wg.UrllibRepoSource(json_opener=FakeOpener(b"<html>")).head_commit("jh/shop", "main", token=None)
+    with pytest.raises(wg.RepoError):
+        wg.UrllibRepoSource(archive_opener=FakeOpener()).download("jh/shop", Path("/nonexistent/x"), token=None, ref="main")
+
+
+def test_skipped_files_still_count_toward_the_unpack_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(wg, "MAX_SCAN_BYTES", 1000)
+    big = [_member(f"jh-shop-abc123/big{i}.bin", tarfile.REGTYPE, size=wg.MAX_FILE_BYTES + 1) for i in range(1)]
+    archive = tmp_path / "a.tgz"
+    archive.write_bytes(tgz(NODE_APP, extra=big))
+    with pytest.raises(wg.RepoError) as err:
+        wg.extract_archive(archive, tmp_path / "o")
+    assert err.value.status == 413

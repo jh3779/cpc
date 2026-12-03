@@ -31,11 +31,14 @@ MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 30 * 1024 * 1024             # 받는 압축 파일 상한
 MAX_EXTRACT_FILES = 5000
 MAX_EXTRACT_BYTES = 60 * 1024 * 1024             # 풀어 쓰는 전체 상한
+MAX_SCAN_BYTES = 300 * 1024 * 1024            # 건너뛰는 파일까지 합친 압축 해제 상한(압축 폭탄 방어, #227 리뷰)
+MAX_MEMBERS = 20000                              # 건너뛰는 항목까지 합친 항목 수 상한
 MAX_FILE_BYTES = 2 * 1024 * 1024                 # 한 파일이 이보다 크면 분석에 쓰지 않고 건너뛴다(분석기는 설정·소스 파일만 본다)
 SKIP_DIRS = frozenset({"node_modules", ".git", "dist", "build", ".next", "venv", ".venv", "__pycache__"})
 _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _FULL_NAME = re.compile(r"(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/(?P<repo>[A-Za-z0-9_.-]{1,100})")
 _API_VERSION = "2022-11-28"
+_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
 class RepoError(Exception):
@@ -105,7 +108,9 @@ class RepoSource(Protocol):
 
     def repo(self, full_name: str, *, token: str | None) -> Repo: ...
 
-    def download(self, full_name: str, dest: Path, *, token: str | None) -> None: ...
+    def head_commit(self, full_name: str, branch: str, *, token: str | None) -> str: ...
+
+    def download(self, full_name: str, dest: Path, *, token: str | None, ref: str | None = None) -> None: ...
 
 
 class UrllibRepoSource:
@@ -179,10 +184,26 @@ class UrllibRepoSource:
             raise RepoError(404, "비공개 저장소는 로그인해야 받을 수 있어요.")
         return found
 
-    def download(self, full_name: str, dest: Path, *, token: str | None) -> None:
-        if not valid_full_name(full_name):
+    def head_commit(self, full_name: str, branch: str, *, token: str | None) -> str:
+        """기본 브랜치의 지금 커밋(40자리) — 분석·승인·배포가 **같은 커밋**을 쓰게 분석할 때 확정한다(#227 리뷰)."""
+        if not valid_full_name(full_name) or not isinstance(branch, str) or not branch:
+            raise RepoError(400, "저장소 이름이나 브랜치가 올바르지 않아요.")
+        req = self._request(f"{API_ROOT}/repos/{full_name}/commits/{urllib.parse.quote(branch, safe='')}", token, accept="application/vnd.github.sha")
+        try:
+            with self._json_opener.open(req, timeout=HTTP_TIMEOUT_S) as res:  # noqa: S310 — api.github.com 고정
+                sha = res.read(100).decode("ascii", "replace").strip()
+        except urllib.error.HTTPError as exc:
+            raise self._http_error(exc, signed_in=bool(token)) from None
+        except (urllib.error.URLError, OSError) as exc:
+            raise RepoError(502, f"GitHub에 연결하지 못했어요({type(exc).__name__}).") from None
+        if not _COMMIT.fullmatch(sha):
+            raise RepoError(502, "GitHub가 커밋을 알려 주지 않았어요.")
+        return sha
+
+    def download(self, full_name: str, dest: Path, *, token: str | None, ref: str | None = None) -> None:
+        if not valid_full_name(full_name) or (ref is not None and not _COMMIT.fullmatch(ref)):
             raise RepoError(400, "저장소 이름은 「계정/저장소」 형식이어야 해요.")
-        req = self._request(f"{API_ROOT}/repos/{full_name}/tarball", token, accept="application/vnd.github+json")
+        req = self._request(f"{API_ROOT}/repos/{full_name}/tarball" + (f"/{ref}" if ref else ""), token, accept="application/vnd.github+json")
         total = 0
         try:
             with self._archive_opener.open(req, timeout=HTTP_TIMEOUT_S) as res, dest.open("wb") as out:  # noqa: S310 — 전환은 codeload만
@@ -203,10 +224,14 @@ def extract_archive(archive: Path, dest: Path) -> int:
     일반 파일·폴더만 쓴다(링크·장치 파일은 버림). 절대 경로·`..`·숨은 상위 이동은 버린다. 큰 파일·의존성 폴더는 건너뛴다.
     개수·전체 크기 상한을 넘으면 `RepoError(413)`."""
     dest = dest.resolve()
-    written, total = 0, 0
+    written, total, scanned, members = 0, 0, 0, 0
     try:
         with tarfile.open(archive, mode="r:gz") as tf:
             for member in tf:
+                members += 1
+                scanned += max(0, member.size)
+                if members > MAX_MEMBERS or scanned > MAX_SCAN_BYTES:   # 건너뛰는 항목·큰 파일도 풀어 읽어야 지나가므로 함께 센다
+                    raise RepoError(413, "저장소가 너무 커서 분석하지 않았어요(압축을 푼 전체 크기·항목 수 상한).")
                 parts = [p for p in member.name.replace("\\", "/").split("/") if p not in ("", ".")]
                 if len(parts) < 2 or member.name.startswith("/") or ".." in parts:
                     continue                                              # 맨 앞 폴더 자체·경로 조작은 쓰지 않는다
