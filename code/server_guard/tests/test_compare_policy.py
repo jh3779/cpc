@@ -194,3 +194,33 @@ def test_cfn_lint_really_flags_what_aws_would_refuse(gen):
 def test_the_inline_policy_fits_the_cloudformation_inline_size_limit():
     compact = re.sub(r"\s+", "", json.dumps(POLICY, ensure_ascii=False))
     assert len(compact) <= 10_240, len(compact)                                  # 역할 인라인 정책 한도(공백 제외)
+
+
+# ---- 실제 AWS 첫 실행이 드러낸 결함의 회귀 시험(2026-12-03(목) 실행 4feb4b23) ----
+REQUEST_TAG_ONLY_ACTIONS = ("Create", "Run", "Put", "Tag", "Start")        # 요청에 태그를 싣는 동작(태그 요청 조건을 걸 수 있는 동작)
+
+
+def test_request_tag_conditions_are_only_on_actions_that_carry_tags_in_the_request():
+    """`aws:RequestTag/…` 조건은 **요청에 태그가 실리는** 만들기 동작에만 걸 수 있다. 삭제·중지·종료 요청에는 태그가 없어 항상 거부된다
+    (실제 AWS: `cloudformation:DeleteStack`에 걸어 두었다가 정리가 AccessDenied로 실패했다)."""
+    bad = []
+    for s in _allows():
+        if "RequestTag/" in json.dumps(s.get("Condition", {})):
+            for a in _actions(s):
+                verb = a.split(":", 1)[1]
+                if not verb.startswith(REQUEST_TAG_ONLY_ACTIONS):
+                    bad.append((s["Sid"], a))
+    assert bad == [], bad
+
+
+def test_deleting_a_comparison_stack_is_allowed_by_name_prefix_without_a_tag_condition():
+    stmt = next(s for s in _allows() if "cloudformation:DeleteStack" in _actions(s))
+    assert "Condition" not in stmt and all("stack/sgcmp-*/*" in r for r in _resources(stmt))
+
+
+def test_cloudformation_may_add_its_own_system_tags_when_it_creates_a_tagged_volume():
+    """CloudFormation은 자원에 `aws:cloudformation:*` 시스템 태그를 붙인다. 태그 키를 두 개로만 제한하면 스택이 만든 볼륨의 태그 부여가 거부돼 스택 생성이 실패한다."""
+    stmt = next(s for s in _allows() if s["Sid"] == "TagOnlyAtCreationWithTheRunTagsAndCloudFormationSystemTags")
+    keys = next(v for k, v in stmt["Condition"].items() if k.startswith("ForAllValues:")).get("aws:TagKeys")
+    assert "purpose" in keys and "compare-run-id" in keys and "aws:cloudformation:*" in keys
+    assert next(k for k in stmt["Condition"] if k.startswith("ForAllValues:")) == "ForAllValues:StringLike"      # 와일드카드를 쓰려면 StringLike여야 한다

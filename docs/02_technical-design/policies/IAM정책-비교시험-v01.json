@@ -101,7 +101,7 @@
       ]
     },
     {
-      "Sid": "TagOnlyAtCreationWithTheTwoRunTags",
+      "Sid": "TagOnlyAtCreationWithTheRunTagsAndCloudFormationSystemTags",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
       "Resource": [
@@ -113,10 +113,11 @@
         "StringEquals": {
           "aws:RequestTag/purpose": "tool-compare"
         },
-        "ForAllValues:StringEquals": {
+        "ForAllValues:StringLike": {
           "aws:TagKeys": [
             "purpose",
-            "compare-run-id"
+            "compare-run-id",
+            "aws:cloudformation:*"
           ]
         }
       }
@@ -153,18 +154,21 @@
       "Resource": "arn:aws:logs:ap-southeast-2:<ACCT>:log-group:/sgcmp-*"
     },
     {
-      "Sid": "StacksWithTheComparisonPrefixAndTagOnly",
+      "Sid": "CreateStacksWithTheComparisonPrefixAndTagOnly",
       "Effect": "Allow",
-      "Action": [
-        "cloudformation:CreateStack",
-        "cloudformation:DeleteStack"
-      ],
+      "Action": "cloudformation:CreateStack",
       "Resource": "arn:aws:cloudformation:ap-southeast-2:<ACCT>:stack/sgcmp-*/*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/purpose": "tool-compare"
         }
       }
+    },
+    {
+      "Sid": "DeleteStacksWithTheComparisonPrefix",
+      "Effect": "Allow",
+      "Action": "cloudformation:DeleteStack",
+      "Resource": "arn:aws:cloudformation:ap-southeast-2:<ACCT>:stack/sgcmp-*/*"
     },
     {
       "Sid": "AlarmsWithTheComparisonPrefixOnly",

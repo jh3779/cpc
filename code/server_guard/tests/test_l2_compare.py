@@ -235,7 +235,8 @@ class FakeRex:
         self.fc, self.ec2, self.logs = fc, ec2, logs
         self.indexes = indexes or []
         self.lag = lag or {"ec2:volume": 40.0, "ec2:snapshot": 90.0}          # logs:log-group은 일부러 안 보이게(누락 사례)
-        self.index_born: float | None = None
+        self.index_born: float | None = -1000.0 if self.indexes else None       # 이미 있는 인덱스는 처음부터 ACTIVE
+        self.index_arn = "arn:aws:resource-explorer-2:ap-southeast-2:123456789012:index/x"
         self.deleted: list[str] = []
 
     def list_indexes(self):
@@ -302,13 +303,21 @@ def test_the_explorer_step_measures_visibility_delay_and_flags_what_never_shows_
     assert all(r.metrics["ours_found"].values()) and r.metrics["ours_list_s"] < 5      # 우리 수집은 만들자마자 본다
 
 
-def test_the_explorer_step_does_not_touch_an_index_that_was_already_there():
+def test_the_explorer_step_uses_an_index_that_was_already_there_without_creating_or_deleting_it():
+    """실제 AWS 첫 실행(2026-12-03(목))에서 이 계정에는 인덱스가 이미 있었다 — 그 인덱스는 만들지도 지우지도 않고, 이번 실행의 보기·자원만 만들고 지운다."""
     fc = FakeClock()
     ec2, logs = FakeEc2(fc), FakeLogs()
     rex = FakeRex(fc, ec2, logs, indexes=[{"Region": "ap-southeast-2", "Arn": "arn:x"}])
-    ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex})
+    created = []
+    orig = rex.create_index
+    rex.create_index = lambda: (created.append(1), orig())[1]
+    ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex}, cloud_factory=lambda: FakeCloud(ec2, logs, fc))
     r = lc.step_explorer(ctx)
-    assert r.skipped and rex.deleted == [] and ec2.vols == {} and logs.groups == set()
+    assert r.ok and not r.skipped and created == []                         # 인덱스를 새로 만들지 않았다
+    assert r.metrics["index_existing"] is True and "index_ready_s" not in r.metrics
+    assert ctx.run_cleanup() == []
+    assert rex.deleted == ["view"]                                           # 지운 것은 이번 실행의 보기뿐(인덱스는 그대로)
+    assert ec2.vols == {} and ec2.snaps == {} and logs.groups == set()
 
 
 def test_the_alarm_step_measures_alarm_latency_and_our_stop_latency_separately():

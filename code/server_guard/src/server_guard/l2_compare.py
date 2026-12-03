@@ -72,9 +72,9 @@ PLANS: dict[str, StepPlan] = {
                                   "resource-explorer-2:DeleteIndex", "resource-explorer-2:CreateView", "resource-explorer-2:DeleteView",
                                   "resource-explorer-2:Search"}),
         ("EBS 볼륨 1GiB", "그 스냅샷 1개", "로그 그룹 1개", "Resource Explorer 인덱스·보기(없을 때만)"),
-        ("보기·인덱스(이번 실행이 만든 것만)", "로그 그룹", "스냅샷", "볼륨"),
+        ("보기(이번 실행이 만든 것)·인덱스(없어서 만들었을 때만)", "로그 그룹", "스냅샷", "볼륨"),
         "거의 무료(1GiB 볼륨·스냅샷 수 분)", 1800,
-        ("이미 이 리전에 인덱스가 있으면 이 단계를 건너뛴다(처음부터 있던 것은 건드리지 않음)", "조회 질의는 `resourcetype:<유형>`(태그 질의 문법 대신 유형 검색 후 우리 ARN 대조)"),
+        ("이미 이 리전에 인덱스가 있으면 그대로 쓴다(만들지도 지우지도 않고 보기만 이번 실행이 만든다)", "조회 질의는 `resourcetype:<유형>`(태그 질의 문법 대신 유형 검색 후 우리 ARN 대조)"),
         frozenset({"iam:CreateServiceLinkedRole"})),
     "cfn_delete": StepPlan(
         "cfn_delete", "CloudFormation 삭제 뒤 남는 자원 vs 우리 잔존물 탐지", True,
@@ -296,14 +296,17 @@ def _delete_log_group(ctx: Ctx, name: str) -> None:
 def step_explorer(ctx: Ctx) -> StepResult:
     res = StepResult("explorer")
     rex = ctx.clients("resource-explorer-2")
-    if any(ix.get("Region") == ctx.region for ix in rex.list_indexes().get("Indexes", [])):
-        res.skipped = "이 리전에 Resource Explorer 인덱스가 이미 있다 — 처음부터 있던 것은 건드리지 않는다"
-        return res
-    t0 = ctx.clock.monotonic()
-    rex.create_index()
-    ctx.on_cleanup("Resource Explorer 인덱스", lambda: _delete_index(ctx))
-    poll(lambda: rex.get_index().get("State") == "ACTIVE", clock=ctx.clock, timeout=600, interval=10, what="인덱스 ACTIVE")
-    res.metrics["index_ready_s"] = round(ctx.clock.monotonic() - t0, 1)
+    existing = any(ix.get("Region") == ctx.region for ix in rex.list_indexes().get("Indexes", []))
+    if existing:                                                       # 처음부터 있던 인덱스는 그대로 쓴다 — 만들지도 지우지도 않고, 이번 실행의 보기·자원만 만들고 지운다
+        res.metrics["index_existing"] = True
+        res.notes.append("이 리전에 Resource Explorer 인덱스가 이미 있어 그대로 썼다(만들지도 지우지도 않음). 이번 실행이 만든 것은 보기와 시험 자원뿐이다.")
+        poll(lambda: rex.get_index().get("State") == "ACTIVE", clock=ctx.clock, timeout=600, interval=10, what="기존 인덱스 ACTIVE")
+    else:
+        t0 = ctx.clock.monotonic()
+        rex.create_index()
+        ctx.on_cleanup("Resource Explorer 인덱스", lambda: _delete_index(ctx))
+        poll(lambda: rex.get_index().get("State") == "ACTIVE", clock=ctx.clock, timeout=600, interval=10, what="인덱스 ACTIVE")
+        res.metrics["index_ready_s"] = round(ctx.clock.monotonic() - t0, 1)
     view = rex.create_view(ViewName=f"{ctx.prefix}-view", Filters={"FilterString": ""}, IncludedProperties=[{"Name": "tags"}])["View"]["ViewArn"]
     ctx.on_cleanup("Resource Explorer 보기", lambda: rex.delete_view(ViewArn=view))
 
