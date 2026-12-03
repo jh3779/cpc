@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
-from .web_backend import ACTION_KO, LABEL_KO, OpsTarget, WebActionError, WebBackend, make_backend
+from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, WEB_APPROVER, OpsOutcome, OpsTarget, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .webapp import check_folder, prepare_preview, suggest_design
 
@@ -525,11 +525,14 @@ def _engine_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
         section = [{"label": "삭제 재시도", "value": retry or "없음"}, {"label": "재시도 제외", "value": done or "없음"}]
     else:
         deletes = [_item_name(it) for it in cb.deletes(s)]
-        stops = [_item_name(it) for it in s.items if it.label == "cleanup" and it.action == "stop"]
+        already = cb.stopped_by_us(s)                            # 운영 화면 등에서 이미 멈춘 서버 — 이번 승인 대상에서 뺀다(web_backend.submit)
+        stops = [_item_name(it) for it in cb.stops(s) if it.resource_id not in already]
         others = [_item_name(it) for it in s.items if it.label != "cleanup"]
         section = [{"label": "삭제", "value": deletes or "없음"}]
         if stops:
             section.append({"label": "중지", "value": stops})
+        if already:
+            section.append({"label": ALREADY_STOPPED_LABEL, "value": [_item_name(it) for it in cb.stops(s) if it.resource_id in already]})
         if others:
             section.append({"label": "실행하지 않음(사람 확인·유지)", "value": others})
     return CleanupApprovalOut(
@@ -764,6 +767,26 @@ class OpsActionsOut(BaseModel):
     mode: str
     cleanup_candidates: list[OpsTargetOut]       # 정리 제안 — 「정리 검토로 이동」
     expiry_not_proposed: list[OpsTargetOut]      # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원(정리에는 만료일 규칙이 없다)
+    stoppable: list[OpsTargetOut]                # 하나씩 중지할 수 있는 서버
+    stop_blocked_reason: str | None = None       # 지금 중지를 받지 않는 이유(있으면 화면이 버튼을 막는다)
+
+
+class OpsActionIn(BaseModel):
+    resource_id: str
+    checked: bool = False                        # 「이 서버에 대한 조치를 확인했어요」 체크 — 화면이 버튼을 막아도 서버가 다시 본다
+    expected_mode: str | None = None             # 화면이 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수)
+    server_instance: str | None = None
+
+
+class OpsActionOut(BaseModel):
+    mode: str
+    resource_id: str
+    action: str
+    outcome: str                                 # EXECUTED | DENIED | UNKNOWN 등(파이프라인 결과)
+    code: str                                    # 거부·보류 사유 코드(예: activity_unobservable)
+    ok: bool                                     # 실행기가 EXECUTED라고 한 때만 참 — 거부·결과 불명은 성공이 아니다
+    status: str                                  # 클라우드를 다시 읽은 상태(성공일 때) 또는 실패 표시
+    detail: str
 
 
 def _ops_plan(plan_id: str) -> None:
@@ -772,8 +795,22 @@ def _ops_plan(plan_id: str) -> None:
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
 
 
+def _ops_guard(plan_id: str, req: OpsActionIn) -> str:
+    """운영 조치 요청을 받는 한 곳: 계획 ID → 지금 이 서버의 모드·인스턴스 → 확인 체크. 승인자를 돌려준다(로그인을 켠 서버는 로그인 사용자로 바꾼다)."""
+    _ops_plan(plan_id)
+    _check_client(req.expected_mode, req.server_instance)
+    if not req.checked:
+        raise HTTPException(400, "이 서버에 대한 조치를 확인했다는 체크 없이는 실행할 수 없어요.")
+    return WEB_APPROVER
+
+
 def _targets_out(targets: Iterable[OpsTarget]) -> list[OpsTargetOut]:
     return [OpsTargetOut(id=t.id, name=t.name) for t in targets]
+
+
+def _ops_action_out(o: OpsOutcome) -> OpsActionOut:
+    return OpsActionOut(mode=BACKEND.mode, resource_id=o.resource_id, action=o.action, outcome=o.outcome, code=o.code, ok=o.ok,
+                        status=o.status, detail=o.detail)
 
 
 @app.get("/api/ops/{plan_id}/actions", response_model=OpsActionsOut)
@@ -785,4 +822,16 @@ def ops_actions(plan_id: str) -> OpsActionsOut:
     except WebActionError as exc:
         raise _http(exc) from None
     return OpsActionsOut(mode=BACKEND.mode, cleanup_candidates=_targets_out(acts.cleanup_candidates),
-                         expiry_not_proposed=_targets_out(acts.expiry_not_proposed))
+                         expiry_not_proposed=_targets_out(acts.expiry_not_proposed), stoppable=_targets_out(acts.stoppable),
+                         stop_blocked_reason=acts.stop_blocked_reason)
+
+
+@app.post("/api/ops/{plan_id}/stop", response_model=OpsActionOut)
+def ops_stop(plan_id: str, req: OpsActionIn) -> OpsActionOut:
+    """서버 하나 중지. 대상은 이 계획의 정리 제안 중 중지 항목뿐이고, 정리와 같은 파이프라인(승인 → 중지 직전 재확인 → 실행기 → 감사)을 거친다."""
+    approver = _ops_guard(plan_id, req)
+    try:
+        out = BACKEND.ops_stop(plan_id, req.resource_id, approver)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    return _ops_action_out(out)

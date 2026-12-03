@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import hmac
 import os
 import secrets
@@ -29,7 +30,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 from .audit import AuditLog
 from .backup import BackupVerifier
@@ -37,7 +38,7 @@ from .clock import SimClock
 from .deployer import Deployment, make_approval, run_deployment
 from .gate import Ledger
 from .ops_status import OpsReport, collect_ops_status
-from .executor import DurableIntentLog, IntentLog, ensure_snapshot, resume
+from .executor import DurableIntentLog, IntentLog, PowerMark, ensure_snapshot, power_marks, resume
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult
 from .port import CloudError, NotFound
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
@@ -215,6 +216,7 @@ class _WebChannel:
 
     def __init__(self) -> None:
         self.approved: frozenset[str] = frozenset()
+        self.approver = WEB_APPROVER                       # 승인한 사람(로그인을 켠 서버는 로그인 사용자)
         self.asked: list[ApprovalRequest] = []
         self._rid: dict[str, str] = {}
 
@@ -224,7 +226,7 @@ class _WebChannel:
 
     def answer(self, request_id: str) -> tuple[str, str] | None:
         rid = self._rid.get(request_id)
-        return ("approve", WEB_APPROVER) if rid is not None and rid in self.approved else ("hold", WEB_APPROVER)
+        return ("approve", self.approver) if rid is not None and rid in self.approved else ("hold", self.approver)
 
 
 def v03_allows(item: Item, resource: Any) -> bool:
@@ -294,6 +296,7 @@ class CleanupSession:
     approved_at: datetime | None = None
     targets: frozenset[str] = frozenset()  # 지금(또는 마지막) 실행이 다루는 승인 대상 — 실행 중에는 예전 결과 대신 「실행 중」으로 보인다
     results: dict[str, StepResult] = field(default_factory=dict)
+    ops_results: dict[str, StepResult] = field(default_factory=dict)   # 운영 화면 조치의 서버별 마지막 결과(D-089) — 위의 정리 승인 상태와 따로 둔다
     error: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -636,7 +639,7 @@ class CleanupBackend:
             else:
                 if s.approval == "approved":
                     raise WebActionError(409, "이미 승인한 정리예요 — 실패 항목은 재검토에서 다시 승인해 주세요.")
-                targets = {it.resource_id for it in s.items if it.label == "cleanup"}
+                targets = {it.resource_id for it in s.items if it.label == "cleanup"} - self.stopped_by_us(s)   # 운영 화면 등에서 이미 멈춘 서버는 다시 다루지 않는다
             self._guard()
             s.channel.approved = frozenset(targets)
             s.targets = frozenset(targets)
@@ -665,10 +668,14 @@ class CleanupBackend:
 
     def result_rows(self, s: CleanupSession) -> list[dict[str, Any]]:
         rows = []
+        stopped = self.stopped_by_us(s)
         for it in s.items:
             r = s.results.get(it.resource_id)
             if s.running and (r is None or it.resource_id in s.targets):     # 실행 중인 대상은 예전 결과(예: 지난 실패)를 보이지 않는다
                 status, detail = "실행 중", "결과를 기다려요"
+            elif r is None and it.resource_id in stopped:
+                status, detail = self._confirm_stopped(s, it)
+                detail = f"{detail} · {OPS_STOPPED_OUTSIDE_APPROVAL}"
             elif r is None:
                 status, detail = "실행 전", "아직 결과가 없어요"
             elif r.outcome == "EXECUTED" and r.action == "delete":
@@ -697,7 +704,7 @@ class CleanupBackend:
             return "삭제 확인 중", f"재조회 실패({type(exc).__name__}) — 완료로 보지 않아요"
         return "삭제 확인 중", f"아직 조회됨(상태 {getattr(got, 'state', '-')}) — 완료로 보지 않아요"
 
-    def _confirm_stopped(self, s: CleanupSession, r: StepResult) -> tuple[str, str]:
+    def _confirm_stopped(self, s: CleanupSession, r: Item | StepResult) -> tuple[str, str]:
         try:
             got = s.cloud.get(r.resource_id, r.kind)
         except CloudError as exc:
@@ -708,7 +715,8 @@ class CleanupBackend:
     def remaining_lines(self, s: CleanupSession) -> list[str]:
         if s.running:                                          # 실행 중에는 남은 자원·비용을 단정하지 않는다
             return ["실행 중이에요 — 끝나면 남은 자원과 비용을 보여 줘요."]
-        left = [it for it in s.items if it.label == "cleanup" and not (
+        stopped = self.stopped_by_us(s)
+        left = [it for it in s.items if it.label == "cleanup" and it.resource_id not in stopped and not (
             (r := s.results.get(it.resource_id)) is not None and r.outcome == "EXECUTED")]
         lines = []
         if left:
@@ -723,11 +731,110 @@ class CleanupBackend:
             return "승인 전"
         return s.approved_at.astimezone(KST).strftime("%Y.%m.%d %H:%M KST")
 
+    # -- 운영 화면 조치(D-089) --
+    def stops(self, s: CleanupSession) -> list[Item]:
+        """이 세션의 정리 제안 중 중지 항목(`deletes`와 짝)."""
+        return [it for it in s.items if it.label == "cleanup" and it.action == "stop"]
+
+    def stopped_by_us(self, s: CleanupSession) -> frozenset[str]:
+        """이 세션의 제안 중 감사 기록상 **우리가 마지막으로 중지한** 서버(운영 화면 중지·정리 승인 모두 같은 기록에 남는다)."""
+        marks = power_marks(s.pipeline.audit.entries)
+        return frozenset(it.resource_id for it in s.items if marks.get(it.resource_id) is PowerMark.STOPPED_BY_US)
+
+    def ops_stop_targets(self, s: CleanupSession) -> list[Item]:
+        """운영 화면에서 하나씩 중지할 수 있는 서버: 이 세션의 중지 제안(aws 모드는 이미 `v03_allows`로 걸렀다) 중 아직 우리가 멈추지 않은 것."""
+        done = self.stopped_by_us(s)
+        return [it for it in self.stops(s) if it.resource_id not in done]
+
+    def ops_blocked_reason(self, s: CleanupSession, action: OpsAction) -> str | None:
+        """지금 이 세션에서 운영 화면 조치를 받지 않는 이유(정리 승인과 같은 조건 — 실행 중·보류·확정 못 한 기록)."""
+        if s.running:
+            return OPS_BUSY
+        if action == "stop" and s.approval == "held":
+            return OPS_HELD
+        blocked = self.blocked_reason()
+        return f"{blocked} — 확정한 뒤 다시 시도해 주세요." if blocked else None
+
+    def ops_stop(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
+        """운영 화면에서 서버 하나를 중지한다. 대상은 이 세션의 중지 제안뿐이고, 정리와 같은 경로(다시 제안 → 승인 → `stop_denial` → `execute_stop_traced` → 감사)를
+        그 서버 하나에 대해 돌린다. 정리 승인 상태(승인·대상·결과)는 바꾸지 않는다."""
+        s = self.session(plan_id)
+        with s.lock:
+            self._refuse_if_blocked(s, "stop")
+            if resource_id not in {it.resource_id for it in self.stops(s)}:
+                raise WebActionError(409, OPS_NOT_STOP_TARGET)
+            if resource_id in self.stopped_by_us(s):
+                raise WebActionError(409, OPS_ALREADY_STOPPED)
+            self._guard()
+            r = self._run_ops(s, resource_id, approver, lambda p: next((x for x in p.run() if x.resource_id == resource_id), None))
+            if r is None:                                       # 실행 직전 다시 제안했을 때 빠졌다(다시 쓰기 시작함 등) — 아무것도 바꾸지 않았다
+                raise WebActionError(409, OPS_NO_LONGER_PROPOSED)
+            return self._ops_outcome(s, r)
+
+    def _refuse_if_blocked(self, s: CleanupSession, action: OpsAction) -> None:
+        reason = self.ops_blocked_reason(s, action)
+        if reason:
+            raise WebActionError(409, reason)
+
+    def _run_ops(self, s: CleanupSession, resource_id: str, approver: str,
+                 run: Callable[[Pipeline], StepResult | None]) -> StepResult | None:
+        """세션 파이프라인의 사본으로 **이 서버 하나만** 다룬다: 제안은 이 서버만(`_OnlyTargets`), 채널은 이 서버만 승인한다.
+        클라우드·감사·의도 기록·장부는 세션 것을 그대로 써(감사 체인이 하나로 이어진다) 세션의 채널·제안자·승인 상태는 건드리지 않는다."""
+        channel = _WebChannel()
+        channel.approved, channel.approver = frozenset({resource_id}), approver
+        p = dataclasses.replace(s.pipeline, channel=channel, proposer=_OnlyTargets(s.pipeline.proposer, {resource_id}),
+                                approvers=frozenset({approver}), results=[])
+        try:
+            r = run(p)
+        except CloudError as exc:
+            raise WebActionError(503, f"클라우드를 읽지 못했어요({type(exc).__name__}) — 결과를 확정하지 못했어요. 운영 현황을 다시 조회해 주세요.") from None
+        finally:
+            s.pipeline.request_seq = p.request_seq             # 요청 ID는 세션 하나의 순번을 이어 쓴다(정리 승인의 요청 ID와 겹치지 않게)
+        if r is not None:
+            s.ops_results[resource_id] = r
+        return r
+
+    def _ops_outcome(self, s: CleanupSession, r: StepResult) -> OpsOutcome:
+        """성공(`ok`)은 실행기가 EXECUTED라고 한 때만이고, 보이는 상태는 클라우드를 다시 읽어 정한다. 거부·결과 불명은 사유 코드와 함께 실패로 보인다."""
+        if r.outcome == "EXECUTED":
+            status, detail = self._confirm_stopped(s, r)
+        else:
+            status, detail = OPS_STATUS_NOT_OK.get(r.outcome, OPS_NOT_DONE_STATUS), ops_reason(r.code or r.outcome)
+        return OpsOutcome(r.resource_id, r.action, r.outcome, r.code, r.outcome == "EXECUTED", status, detail)
+
 
 # ---------------------------------------------------------------- 운영 화면 조치(D-089)
 # D-049의 읽기 전용 운영 현황은 그대로 두고, 조치는 아래 목록이 허락한 대상에만 받는다. 목록은 서버가 정한다(화면이 계산하지 않는다).
 EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안에는 만료일 규칙이 없어 따로 알린다
+OpsAction = Literal["stop"]
 OPS_MOCK_REFUSAL = "모의(mock) 모드에는 운영 화면 조치가 없어요 — engine 또는 aws 모드의 서버에서 해 주세요."
+OPS_BUSY = "정리 작업이 진행 중이에요 — 끝난 뒤 다시 시도해 주세요."
+OPS_HELD = "이 계획의 정리가 보류 중이에요 — 정리 화면에서 검토를 다시 연 뒤 시도해 주세요."
+OPS_NOT_STOP_TARGET = "이 계획의 정리 제안에 있는 중지 대상이 아니에요 — 운영 화면은 제안된 서버만 중지해요."
+OPS_ALREADY_STOPPED = "이 서버는 이미 중지했어요."
+OPS_NO_LONGER_PROPOSED = "다시 확인해 보니 지금은 방치 후보가 아니어서 중지하지 않았어요 — 운영 현황을 다시 조회해 주세요."
+OPS_STOPPED_OUTSIDE_APPROVAL = "정리 승인 밖에서 이미 중지(운영 화면 등) — 이번 승인에서 제외"
+ALREADY_STOPPED_LABEL = "이미 중지함(이번 승인 제외)"
+OPS_NOT_DONE_STATUS = "실행하지 않음"
+OPS_STATUS_NOT_OK = {"UNKNOWN": "결과 모름 · 확인 필요"}   # 결과를 모르면 「실행하지 않음」이라고도 단정하지 않는다
+OPS_CODE_KO = {                                        # 거부·보류 사유 코드의 화면 문구(판정은 실행기·파이프라인이 코드로 한다)
+    "unauthorized_approver": "승인한 사람이 허용된 승인자가 아니에요.",
+    "resource_mismatch": "승인한 대상과 실행 대상이 달라요.",
+    "action_mismatch": "승인한 조치와 실행할 조치가 달라요.",
+    "approval_expired": "승인이 만료됐어요.",
+    "target_unavailable": "서버를 다시 읽지 못했어요 — 상태를 모르니 실행하지 않았어요.",
+    "out_of_scope": "시험 태그(env=test) 서버가 아니에요.",
+    "activity_unknown": "승인 뒤 사용 여부를 확인하지 못했어요 — 쓰는 중일 수 있어 중지하지 않았어요.",
+    "activity_after_approval": "승인 뒤 사용 흔적이 있어 중지하지 않았어요.",
+    "activity_unobservable": "기록되지 않는 접속 경로(키 페어 SSH 등)가 있어 「쓰지 않음」을 확인할 수 없어요 — 중지하지 않았어요.",
+    "evidence_mismatch": "제안 근거가 지금 상태와 맞지 않아 실행하지 않았어요.",
+    "DENIED": "권한 정책이 거부했어요.",
+    "UNKNOWN": "결과를 확인하지 못했어요 — 성공으로 보지 않아요. 운영 현황을 다시 조회해 주세요.",
+}
+
+
+def ops_reason(code: str) -> str:
+    return OPS_CODE_KO.get(code, f"사유 코드 {code}")
 
 
 @dataclass(frozen=True)
@@ -741,6 +848,20 @@ class OpsActions:
     """운영 화면이 버튼을 그릴 대상. 화면은 이 목록에 없는 자원에는 조치 버튼을 그리지 않는다."""
     cleanup_candidates: tuple[OpsTarget, ...]     # 정리 제안(정리 화면과 같은 규칙) — 「정리 검토로 이동」
     expiry_not_proposed: tuple[OpsTarget, ...]    # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원
+    stoppable: tuple[OpsTarget, ...]              # 하나씩 중지할 수 있는 서버(`CleanupBackend.ops_stop_targets`)
+    stop_blocked_reason: str | None               # 지금 중지를 받지 않는 이유(있으면 버튼을 막는다)
+
+
+@dataclass(frozen=True)
+class OpsOutcome:
+    """운영 화면 조치 하나의 결과. `ok`는 실행기가 EXECUTED라고 한 때만 참이다."""
+    resource_id: str
+    action: str
+    outcome: str
+    code: str
+    ok: bool
+    status: str
+    detail: str
 
 
 def _target(it: Item) -> OpsTarget:
@@ -789,14 +910,21 @@ class WebBackend:
 
     def ops_actions(self, plan_id: str) -> OpsActions:
         """운영 화면의 조치 대상(D-089). 정리 화면과 **같은 계획 세션**의 제안에서 고른다(읽기만 — 세션이 없으면 제안을 읽어 만든다)."""
-        s = self._ops_cleanup().session(plan_id)
+        cb = self._ops_cleanup()
+        s = cb.session(plan_id)
         report = self.ops_report(plan_id)
         proposals = [it for it in s.items if it.label == "cleanup"]           # 정리 화면이 승인받는 것과 같은 대상
         proposed = {it.resource_id for it in proposals}
         return OpsActions(
             cleanup_candidates=tuple(_target(it) for it in proposals),
             expiry_not_proposed=tuple(OpsTarget(i.id, kind_and_id(i.kind, i.id)) for i in report.items
-                                      if EXPIRY_FLAGS & set(i.flags) and i.id not in proposed))
+                                      if EXPIRY_FLAGS & set(i.flags) and i.id not in proposed),
+            stoppable=tuple(_target(it) for it in cb.ops_stop_targets(s)),
+            stop_blocked_reason=cb.ops_blocked_reason(s, "stop"))
+
+    def ops_stop(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
+        """운영 화면에서 서버 하나 중지(`CleanupBackend.ops_stop`). 모의 모드는 성공처럼 답하지 않고 거절한다."""
+        return self._ops_cleanup().ops_stop(plan_id, resource_id, approver)
 
     def check_client(self, expected_mode: str | None, server_instance: str | None) -> None:
         """위험 작업(배포 승인·정리 백업·정리 승인)의 요청이 **지금 이 서버**의 모드·인스턴스를 보고 보낸 것인지 확인한다.

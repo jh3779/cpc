@@ -51,3 +51,46 @@
   background: #9aa4af;
   cursor: not-allowed;
 }
+
+.ps-ops-actions-subtitle {
+  margin: 8px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-actions-ok {
+  margin: 0;
+  font-size: 14px;
+  color: #1a7f37;
+}
+
+.ps-ops-actions-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ps-ops-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.ps-ops-actions-row-name {
+  font-size: 15px;
+  font-weight: 500;
+  color: #10171f;
+}
+
+.ps-ops-actions-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #526777;
+}

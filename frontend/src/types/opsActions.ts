@@ -10,16 +10,35 @@ export type OpsActionsResponse = {
   mode: 'engine' | 'aws'
   cleanup_candidates?: OpsTarget[]
   expiry_not_proposed?: OpsTarget[]
+  stoppable?: OpsTarget[]
+  stop_blocked_reason?: string | null
 }
 
 export type OpsActionsData = {
   cleanupCandidates: OpsTarget[]
   expiryNotProposed: OpsTarget[]
+  stoppable: OpsTarget[] // 예전 서버(필드 없음)는 빈 목록 — 조치 버튼을 그리지 않는다
+  stopBlockedReason: string | null
 }
 
 export function normalizeOpsActions(raw: OpsActionsResponse): OpsActionsData {
   return {
     cleanupCandidates: raw.cleanup_candidates ?? [],
     expiryNotProposed: raw.expiry_not_proposed ?? [],
+    stoppable: raw.stoppable ?? [],
+    stopBlockedReason: raw.stop_blocked_reason ?? null,
   }
+}
+
+export type OpsActionVerb = 'stop'
+
+// `POST /api/ops/:planId/:verb`의 응답. `ok`는 서버의 실행기가 EXECUTED라고 한 때만 참이다 — 화면은 이 값만으로 성공을 말한다.
+export type OpsActionResult = {
+  resource_id: string
+  action: string
+  outcome: string
+  code: string
+  ok: boolean
+  status: string
+  detail: string
 }

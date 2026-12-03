@@ -13,7 +13,7 @@ from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import check_evidence, find_idle_instances, find_leftovers
-from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, resume, stop_denial
+from .executor import STOPPED_EVENT, IntentLog, ensure_snapshot, execute_delete, execute_stop_traced, resume, stop_denial
 from .gate import Approval, Ledger
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
@@ -391,10 +391,11 @@ class Pipeline:
             if code:
                 self.audit.append("denied", request_id=req.request_id, resource_id=it.resource_id, code=code)
                 self._rec(it, "DENIED", code); return
-            out = execute_stop(self.cloud, it.resource_id)
-            self.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=req.request_id,
-                              resource_id=it.resource_id, code=out)
-            self._rec(it, "EXECUTED" if out == "EXECUTED" else out, out); return
+            call = execute_stop_traced(self.cloud, it.resource_id)
+            out = call.outcome
+            self.audit.append(STOPPED_EVENT if out == "EXECUTED" else "unknown", request_id=req.request_id,
+                              resource_id=it.resource_id, code=out, details={"stop_called": call.called})   # 되돌리기는 우리가 요청한 중지만 근거로 쓴다
+            self._rec(it, out, out); return
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
                             req.issued_at, req.expires_at, req.policy_version)                # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
         res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,

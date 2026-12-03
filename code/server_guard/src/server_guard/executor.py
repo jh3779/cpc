@@ -7,8 +7,9 @@ import os
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import Enum
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator, Literal, Mapping
 
 try:
     import fcntl
@@ -237,24 +238,62 @@ def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froze
     return None
 
 
-def execute_stop(cloud: Any, instance_id: str) -> str:
+PowerOutcome = Literal["EXECUTED", "UNKNOWN", "DENIED"]   # 중지·시작 호출의 결과(EXECUTED만 성공)
+
+
+@dataclass(frozen=True)
+class StopCall:
+    """중지 호출의 결과와, 이 호출이 클라우드에 중지를 **실제로 요청했는지**(`called`). 이미 멈춰 있어 부르지 않았으면 False다 —
+    「우리가 멈춘 서버」의 근거(`power_marks`)는 요청한 중지만 센다(`l2_idle.StopRecorder`와 같은 원칙: 남이 멈춘 서버를 켜지 않는다)."""
+    outcome: PowerOutcome
+    called: bool
+
+
+def execute_stop_traced(cloud: Any, instance_id: str) -> StopCall:
     """멱등한 중지. 응답이 유실돼도 상태를 다시 읽어 확정한다."""
+    called = False
     try:
         if cloud.get(instance_id).state == "stopped":
-            return "EXECUTED"
+            return StopCall("EXECUTED", called)
+        called = True
         cloud.stop(instance_id)
-        return "EXECUTED"
+        return StopCall("EXECUTED", called)
     except CloudTimeout:
         try:
-            return "EXECUTED" if cloud.get(instance_id).state == "stopped" else "UNKNOWN"
+            return StopCall("EXECUTED" if cloud.get(instance_id).state == "stopped" else "UNKNOWN", called)
         except (CloudTimeout, CloudUnavailable):
-            return "UNKNOWN"
+            return StopCall("UNKNOWN", called)
     except CloudUnavailable:
-        return "UNKNOWN"
+        return StopCall("UNKNOWN", called)
     except AccessDenied:
-        return "DENIED"
+        return StopCall("DENIED", False)     # 권한이 막았다 — 중지가 일어나지 않았다
     except CloudError:                       # 상태 불일치·대상 없음 등: 성공으로 세지 않고 다시 읽어 확정하도록 보류
-        return "UNKNOWN"
+        return StopCall("UNKNOWN", called)
+
+
+def execute_stop(cloud: Any, instance_id: str) -> str:
+    """멱등한 중지(`execute_stop_traced`의 결과 코드만)."""
+    return execute_stop_traced(cloud, instance_id).outcome
+
+
+class PowerMark(Enum):
+    """감사 기록으로 본 서버 하나의 마지막 중지 기록."""
+    STOPPED_BY_US = "stopped_by_us"          # 이 기록을 남긴 쪽이 중지를 실제로 요청했고 멈춘 것을 확인했다
+    STOP_NOT_OURS = "stop_not_ours"          # 중지를 확인했지만 요청하지 않았다(이미 멈춰 있었음) 또는 호출 여부를 남기지 않은 옛 기록
+
+
+STOPPED_EVENT = "stopped"
+
+
+def power_marks(entries: Iterable[Mapping[str, Any]]) -> dict[str, PowerMark]:
+    """감사 기록을 처음부터 읽어 서버별 **마지막** 중지 기록을 돌려준다. 기록에 없는 서버는 빠진다(= 우리가 멈추지 않았다)."""
+    marks: dict[str, PowerMark] = {}
+    for e in entries:
+        if e.get("event") != STOPPED_EVENT:
+            continue
+        ours = e.get("code") == "EXECUTED" and (e.get("details") or {}).get("stop_called") is True
+        marks[e["resource_id"]] = PowerMark.STOPPED_BY_US if ours else PowerMark.STOP_NOT_OURS
+    return marks
 
 
 def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
