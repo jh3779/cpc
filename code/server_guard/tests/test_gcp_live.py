@@ -1,6 +1,7 @@
 """GCP 실행 시험기 — 실제 GCP 없이 가짜 전송으로 **실행 시험의 시나리오 10개를 그대로 리허설**하고, 승인·가드가 없으면 아무것도 부르지 않는지 확인한다."""
 from __future__ import annotations
 
+import json
 import subprocess
 from datetime import datetime, timedelta, timezone
 
@@ -95,39 +96,186 @@ def test_mutate_condition_only_opens_sg_names():
     assert not any("setIamPolicy" in p for p in gcp_live.PERMS_READ + gcp_live.PERMS_CREATE + gcp_live.PERMS_MUTATE)
 
 
-def _fake_gcloud(monkeypatch, left_after: dict):
-    seen: list[str] = []
+class FakeGcloud:
+    """gcloud 명령을 메모리 세계로 흉내 낸다(setup·teardown이 쓰는 것만). `fail`에 든 명령 조각이 들어간 호출은 권한 오류로 실패한다."""
 
-    def fake(args, project, *, ok_codes=(0,), what):
-        seen.append(" ".join(args[:3]))
-        if args[:2] == ["services", "disable"] and any(state["disabled"] for state in [STATE]):
-            raise AssertionError
-        if args[:2] == ["services", "disable"]:
-            STATE["disabled"] = True
-        if args[-1:] and "list" in args and STATE["disabled"]:
-            raise gcp_live.LiveError("SERVICE_DISABLED")
-        return ""
-    STATE = {"disabled": False}
-    monkeypatch.setattr(gcp_live, "_gcloud", fake)
-    calls = {"n": 0}
+    def __init__(self, enabled=("logging.googleapis.com",)):
+        self.enabled = set(enabled)
+        self.sas: dict[str, str] = {}            # 이메일 → 설명
+        self.roles: dict[str, bool] = {}         # 역할 ID → 삭제 상태
+        self.bindings: set[tuple[str, str]] = set()
+        self.disks: dict[str, dict] = {}         # 이름 → 라벨
+        self.instances: dict[str, dict] = {}
+        self.snapshots: dict[str, str] = {}      # 이름 → 원본 디스크 URL
+        self.fail: set[str] = set()
+        self.noop: set[str] = set()              # 성공을 돌려주지만 아무 일도 하지 않는 명령(조용한 실패)
+        self.calls: list[str] = []
 
-    def fake_left(project):
-        calls["n"] += 1
-        if STATE["disabled"]:
-            raise gcp_live.LiveError("SERVICE_DISABLED")
-        return {"instances": [], "disks": [], "snapshots": [], "service_accounts": []} if calls["n"] > 1 else left_after
-    monkeypatch.setattr(gcp_live, "leftovers", fake_left)
-    return seen, STATE
+    def __call__(self, cmd, **kw):
+        import subprocess as sp
+        a = [c for c in cmd[1:] if not c.startswith("--project=") and c != "--quiet"]
+        line = " ".join(a)
+        self.calls.append(line)
+        ok = lambda out="": sp.CompletedProcess(cmd, 0, out, "")
+        nf = sp.CompletedProcess(cmd, 1, "", "ERROR: NOT_FOUND: was not found")
+        if any(f in line for f in self.fail):
+            return sp.CompletedProcess(cmd, 1, "", f"ERROR: PERMISSION_DENIED projects/{PROJ}")
+        if any(f in line for f in self.noop):
+            return ok()
+        opt = lambda k: next((c.split("=", 1)[1] for c in a if c.startswith(k + "=")), "")
+        labels = lambda: dict(p.split("=", 1) for p in opt("--labels").split(",") if p)
+        if a[:2] == ["config", "get-value"]:
+            return ok("me@example.com\n")
+        if a[:3] == ["services", "list", "--enabled"]:
+            return ok("\n".join(sorted(self.enabled)))
+        if a[:2] == ["services", "enable"]:
+            self.enabled |= {c for c in a[2:] if not c.startswith("--")}; return ok()
+        if a[:2] == ["services", "disable"]:
+            self.enabled -= {c for c in a[2:] if not c.startswith("--")}; return ok()
+        if a[:2] == ["iam", "service-accounts"]:
+            verb, target = a[2], a[3]
+            email = target if "@" in target else f"{target}@{PROJ}.iam.gserviceaccount.com"
+            if verb == "describe":
+                return ok(json.dumps({"email": email, "description": self.sas[email]})) if email in self.sas else nf
+            if verb == "create":
+                self.sas[email] = opt("--description"); return ok()
+            if verb == "delete":
+                return ok(self.sas.pop(email) and "") if email in self.sas else nf
+            return ok()
+        if a[:2] == ["iam", "roles"]:
+            verb, r = a[2], a[3]
+            if verb == "describe":
+                return ok(json.dumps({"name": r, "deleted": self.roles[r]})) if r in self.roles else nf
+            if verb == "create":
+                self.roles[r] = False
+            elif verb == "undelete":
+                self.roles[r] = False
+            elif verb == "delete":
+                self.roles[r] = True
+            return ok()
+        if a[:1] == ["projects"]:
+            if a[1] == "get-iam-policy":
+                by: dict[str, list[str]] = {}
+                for m, r in self.bindings:
+                    by.setdefault(r, []).append(m)
+                return ok(json.dumps({"bindings": [{"role": r, "members": ms} for r, ms in by.items()]}))
+            m, r = opt("--member"), opt("--role")
+            (self.bindings.add if a[1] == "add-iam-policy-binding" else self.bindings.discard)((m, r)); return ok()
+        if a[:2] == ["compute", "disks"]:
+            verb, n = a[2], (a[3] if len(a) > 3 else "")
+            if verb == "describe":
+                return ok(json.dumps({"name": n, "labels": self.disks[n]})) if n in self.disks else nf
+            if verb == "create":
+                self.disks[n] = labels(); return ok()
+            if verb == "delete":
+                return ok(self.disks.pop(n) and "") if n in self.disks else nf
+        if a[:2] == ["compute", "instances"]:
+            verb, n = a[2], a[3]
+            if verb == "describe":
+                return ok(json.dumps({"name": n, "labels": self.instances[n]})) if n in self.instances else nf
+            if verb == "create":
+                self.instances[n] = labels(); self.disks[gcp_live.VM_BOOT] = {}; return ok()
+            if verb == "delete":
+                self.instances.pop(n); self.disks.pop(gcp_live.VM_BOOT, None); return ok()
+        if a[:2] == ["compute", "snapshots"]:
+            verb = a[2]
+            if verb == "list":
+                return ok(json.dumps([{"name": k, "sourceDisk": v} for k, v in self.snapshots.items()]))
+            n = a[3]
+            if verb == "describe":
+                return ok(json.dumps({"name": n})) if n in self.snapshots else nf
+            if verb == "delete":
+                self.snapshots.pop(n, None); return ok()
+        raise AssertionError(f"흉내 내지 않은 명령: {line}")
 
 
-def test_teardown_verifies_before_disabling_apis(monkeypatch):
-    seen, state = _fake_gcloud(monkeypatch, {"instances": ["sg-vm"], "disks": [], "snapshots": [], "service_accounts": ["sg-gcp-tester"]})
-    left = gcp_live.teardown(PROJ, disable_apis=True)
-    assert not any(left.values()) and state["disabled"] and seen[-1].startswith("services disable")
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    g = FakeGcloud()
+    monkeypatch.setattr(gcp_live.subprocess, "run", g)
+    return g, str(tmp_path / "state.json")
 
 
-def test_teardown_keeps_apis_on_when_something_is_left(monkeypatch):
-    seen, state = _fake_gcloud(monkeypatch, {"instances": [], "disks": [], "snapshots": [], "service_accounts": []})
-    monkeypatch.setattr(gcp_live, "leftovers", lambda project: {"instances": [], "disks": ["sg-stuck"], "snapshots": [], "service_accounts": []})
-    left = gcp_live.teardown(PROJ, disable_apis=True)
-    assert left["disks"] == ["sg-stuck"] and not state["disabled"]
+def _src(disk, zone="asia-northeast3-a"):
+    return f"https://x/projects/{PROJ}/zones/{zone}/disks/{disk}"
+
+
+def test_setup_then_teardown_removes_only_this_run_and_turns_off_only_the_apis_it_enabled(world):
+    g, state = world
+    g.enabled.add("compute.googleapis.com")                           # 원래 켜져 있던 API
+    g.disks["sg-other"] = {"env": "test", "sg-run": "someone"}        # 남의 sg- 자원(이름 접두어만 같음)
+    g.snapshots["sg-other-snap"] = _src("sg-other")
+    gcp_live.setup(PROJ, state)
+    st = json.loads(open(state).read())
+    assert PROJ not in json.dumps(st) and st["enabled_apis"] == ["iam.googleapis.com", "iamcredentials.googleapis.com"]
+    g.snapshots["sg-snap-aaaa"] = _src("sg-ok")                       # run이 만든 스냅샷(기록 전에 멈춘 경우)
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert not any(v for k, v in left.items() if k != "skipped_not_owned"), left
+    assert set(g.disks) == {"sg-other"} and set(g.snapshots) == {"sg-other-snap"} and not g.instances and not g.sas
+    assert all(g.roles.values()) and not g.bindings
+    assert g.enabled == {"logging.googleapis.com", "compute.googleapis.com"}   # 원래 켜져 있던 Compute는 끄지 않는다
+
+
+def test_setup_refuses_when_a_fixed_name_already_exists_and_touches_nothing_of_it(world):
+    g, state = world
+    g.disks["sg-t1"] = {"env": "prod"}
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.setup(PROJ, state)
+    assert not g.sas and not g.roles and g.disks == {"sg-t1": {"env": "prod"}}
+    gcp_live.teardown(PROJ, state, disable_apis=True)                 # 켠 API만 되돌리고 남의 디스크는 그대로
+    assert g.disks == {"sg-t1": {"env": "prod"}} and "compute.googleapis.com" not in g.enabled
+
+
+def test_a_resource_in_the_record_but_with_another_run_label_is_not_deleted(world):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    g.disks["sg-keep"]["sg-run"] = "other"                            # 기록과 라벨이 어긋나면 지우지 않는다
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert "sg-keep" in g.disks and left["skipped_not_owned"] == ["disk:sg-keep"] and left["disks"] == ["sg-keep"]
+    assert "compute.googleapis.com" in g.enabled                       # 남은 것이 있으면 API를 끄지 않는다
+
+
+@pytest.mark.parametrize("broken", ["remove-iam-policy-binding", "roles delete", "projects get-iam-policy"])
+def test_iam_cleanup_failure_is_not_success_and_apis_stay_on(world, broken):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    g.fail.add(broken)
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert "iam.googleapis.com" in g.enabled
+
+
+def test_a_lookup_error_is_not_read_as_absent(world):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    g.fail.add("disks describe")
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.teardown(PROJ, state)
+    assert "sg-ok" in g.disks
+
+
+def test_setup_refuses_to_overwrite_an_unfinished_state(world):
+    g, state = world
+    open(state, "w").write("{}")
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.setup(PROJ, state)
+    assert g.calls == []
+
+
+@pytest.mark.parametrize("cmd", ["setup", "run", "teardown"])
+def test_state_file_is_required(monkeypatch, cmd):
+    called = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: called.append(a))
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    assert gcp_live.main([cmd, "--approve"]) == 3 and called == []
+
+
+@pytest.mark.parametrize("silent", ["roles delete", "remove-iam-policy-binding", "service-accounts delete", "disks delete"])
+def test_a_delete_that_reports_success_but_leaves_the_thing_is_counted_as_remaining(world, silent):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    g.noop.add(silent)
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert any(v for k, v in left.items() if k != "skipped_not_owned"), left
+    assert "iam.googleapis.com" in g.enabled                           # 남은 것이 있으면 API를 끄지 않는다
