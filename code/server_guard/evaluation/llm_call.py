@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from server_guard.llm_arm import Chat, _prior_calls, load_key
+from server_guard.llm_arm import Chat, load_key, prior_calls
 
 DEFAULT_AUDIT = Path(__file__).resolve().parent / "results" / "llm-audit.jsonl"
 
@@ -25,7 +25,7 @@ def add_cli(parser) -> None:
 
 def open_chat(args, planned_calls: int) -> Chat:
     audit = str(Path(args.audit_log).resolve())
-    used = _prior_calls(audit)
+    used = prior_calls(audit)
     if used + planned_calls > args.max_calls:
         raise SystemExit(f"호출 상한 {args.max_calls}회 중 {used}회를 이미 썼고 이번 실행에 {planned_calls}회가 필요해 "
                          "호출 전에 중단합니다(상한을 늘리려면 담당자 재승인).")
