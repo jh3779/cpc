@@ -781,3 +781,29 @@ def test_two_different_plans_approved_at_the_same_time_make_only_one_server(tmp_
     gate.set()
     t.join(10)
     assert out["first"].status_code == 200 and second.status_code == 409 and "아무것도 만들지 않았어요" in second.json()["detail"]
+
+
+# ---- ⑪ #227 리뷰(#221 코드): 재시작 없이 생성 응답을 잃은 경우도 확정한 뒤 닫는다 ----
+def test_a_lost_create_answer_is_confirmed_before_the_cleanup_closes(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    real = w.fake.create
+    lost = {"n": 0}
+
+    def create_then_lose_the_answer(spec):
+        rid = real(spec)
+        if spec.kind == "instance" and lost["n"] == 0:                         # 서버는 만들어졌는데 응답이 사라졌다(시간 초과 등)
+            lost["n"] += 1
+            raise TimeoutError("answer lost")
+        return rid
+    monkeypatch.setattr(w.fake, "create", create_then_lose_the_answer)
+    monkeypatch.setattr(api, "BACKEND", w.backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"}, raise_server_exceptions=False)
+    out = approve(c)
+    plan_id = out["plan"]["plan_id"]
+    assert out["response"].status_code >= 500
+    assert w.backend.deploy.blocked_reason()                                  # 확정 전 의도 기록이 새 배포를 막고 있다
+    w.backend.deploy._auto_teardown(plan_id)
+    done = wait_teardown(w.backend, plan_id)
+    assert done["status"] == "done" and mine(w.fake, plan_id) == []           # 다시 대조해 찾은 서버까지 지우고 닫았다
+    assert w.backend.deploy.blocked_reason() is None                          # 확정했으니 새 배포를 막지 않는다
