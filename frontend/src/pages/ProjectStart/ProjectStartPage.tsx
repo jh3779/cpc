@@ -5,6 +5,7 @@ import type { StepKey } from '../../components/Sidebar/Sidebar'
 import { analyzeFolder, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
 import type { AnalyzeResult } from '../../api/analyze'
 import { readDroppedFolder } from '../../lib/readDroppedFolder'
+import HistoryPanel from '../../components/HistoryPanel/HistoryPanel'
 import './ProjectStartPage.css'
 
 type Tab = 'source' | 'goal'
@@ -325,6 +326,7 @@ export default function ProjectStartPage({
           onBack={() => setActiveTab('source')}
         />
       )}
+      <HistoryPanel refreshKey={analyzeResult} />
     </AppLayout>
   )
 }
