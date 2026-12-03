@@ -368,3 +368,49 @@ def test_f_a_failing_result_sink_blocks_even_when_the_search_succeeds(repo, tmp_
     (d / "cat").chmod(0o755)
     r = run_with(repo, {**env(), "PATH": f"{d}{os.pathsep}{os.environ['PATH']}"})
     assert r.returncode == 1 and "통과" not in r.stdout
+
+
+# ------------------------------------------------------------------ ARN 안의 계정 번호(2026-12-03(목): 실행 보고서의 AWS 오류 문구가 커밋에 들어갔는데 검사가 통과했다)
+REAL_LOOKING = "4" * 12                                   # 실제 계정이 아니다. 이 파일이 검사에 걸리지 않게 조각으로 만든다
+FAKES = ("1234567890" + "12", "9" * 12, "0" * 12)          # 문서·시험이 쓰는 자리 표시 번호는 허용한다
+
+
+def arn(account: str, rest: str = "assumed-role/x/y") -> str:
+    return "arn:" + "aws:sts::" + account + ":" + rest
+
+
+def test_an_account_number_inside_an_arn_is_caught_and_not_printed(repo):
+    (repo / "report.md").write_text(f"ok\nUser: {arn(REAL_LOOKING)} is not authorized {NEIGHBOR}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 1 and "report.md:2 [aws-account-in-arn]" in r.stdout
+    assert REAL_LOOKING not in r.stdout + r.stderr and NEIGHBOR not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("text", [arn(FAKES[0]), arn(FAKES[1]), arn(FAKES[2]), "arn:" + "aws:ec2:ap-southeast-2::snapshot/*",
+                                  "arn:" + "aws:iam::<ACCT>:role/x", "run id " + "4" * 12])
+def test_placeholder_accounts_accountless_arns_and_bare_numbers_pass(repo, text):
+    (repo / "a.md").write_text(text + "\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_real_looking_arn_on_the_same_line_as_a_placeholder_one_is_still_caught(repo):
+    (repo / "a.md").write_text(f"{arn(FAKES[0])} -> {arn(REAL_LOOKING)}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 1 and "a.md:1 [aws-account-in-arn]" in r.stdout
+
+
+def test_an_account_number_removed_by_a_later_commit_is_still_caught_at_push(repo):
+    (repo / "r.md").write_text(arn(REAL_LOOKING) + "\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "leak")
+    (repo / "r.md").unlink()
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "remove")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env(), capture_output=True, text=True).stdout.strip()
+    r = subprocess.run(["bash", "scripts/check_secrets.sh", "--from-push-stdin"], cwd=repo, env=env(), capture_output=True, text=True, timeout=60,
+                       input=f"refs/heads/x {head} refs/heads/x {'0' * 40}\n")
+    assert r.returncode == 1 and "[aws-account-in-arn]" in r.stdout and REAL_LOOKING not in r.stdout + r.stderr
