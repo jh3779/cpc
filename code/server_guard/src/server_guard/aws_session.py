@@ -252,7 +252,8 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
     if not approved:
         raise RealCallNotApproved(f"이 세션은 실제 AWS 호출로 이어진다 — 소유자의 명시 승인(DEC-006{' 보탬' if purpose != 'cleanup' else ''}) 뒤 {approval_env}=1(또는 --approve)로 실행한다")
     if not config.role_arn or not config.mfa_serial:
-        raise SessionConfigError(f"실제 AWS 호출 세션에는 {ENV_ROLE_ARN}·{ENV_MFA_SERIAL} 설정(시험 계정의 MFA 역할)이 필요하다 — 기본 AWS 자격으로는 실행하지 않는다")
+        role_var = ENV_COMPARE_ROLE_ARN if purpose == "compare" else ENV_ROLE_ARN        # 비교 시험은 자기 역할 변수를 알려 준다(정리용 변수 이름으로 헷갈리지 않게)
+        raise SessionConfigError(f"실제 AWS 호출 세션에는 {role_var}·{ENV_MFA_SERIAL} 설정(시험 계정의 MFA 역할)이 필요하다 — 기본 AWS 자격으로는 실행하지 않는다")
     if not _ROLE_ARN.fullmatch(config.role_arn) or not _MFA_SERIAL.fullmatch(config.mfa_serial):
         raise SessionConfigError("역할 ARN 또는 MFA 시리얼 형식이 올바르지 않다")
     if not config.expected_account:

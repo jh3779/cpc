@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterable
 
 from botocore.exceptions import ClientError
 
-from .aws_session import (ENV_ALLOW_COMPARE, SessionConfigError, compare_session_from_env, region_az, require_change_confirmation,
+from .aws_session import (ENV_ALLOW_COMPARE, RealCallNotApproved, SessionConfigError, compare_session_from_env, region_az, require_change_confirmation,
                           resolve_region, result_suffix)
 
 ENV_BACKUP_ROLE_ARN = "SERVER_GUARD_COMPARE_BACKUP_ROLE_ARN"     # AWS Backup이 맡을 서비스 역할(설정 스택이 만든다, `iam:PassRole`은 이 역할 하나에만 허용)
@@ -645,7 +645,11 @@ def main(argv: list[str] | None = None, *, session_factory: Callable[..., Any] |
         return 0
     region = resolve_region(None, env)
     run_env = {**env, ENV_ALLOW_COMPARE: "1"}
-    session = (session_factory or compare_session_from_env)(region=region, env=run_env)
+    try:
+        session = (session_factory or compare_session_from_env)(region=region, env=run_env)
+    except (SessionConfigError, RealCallNotApproved) as exc:      # 설정·승인 문제는 한 줄로 알린다(AWS 호출 전에 멈춘 것이다)
+        print(f"세션을 만들지 않았다(AWS 호출 없음): {exc}")
+        return 2
     guard = ActionGuard()
     boto_session = getattr(session, "session", session)
     guard.attach(boto_session)

@@ -532,3 +532,12 @@ def test_the_cfn_template_declares_the_three_deletion_behaviours_and_a_retained_
     assert res["VolRetain"]["DeletionPolicy"] == "Retain" and res["VolSnapshot"]["DeletionPolicy"] == "Snapshot" and "DeletionPolicy" not in res["VolDelete"]
     assert res["LogRetain"]["DeletionPolicy"] == "Retain" and res["LogRetain"]["Properties"]["LogGroupName"].startswith("/sgcmp-ab12cd34/")
     assert all(r["Properties"]["Size"] == 1 for k, r in res.items() if k.startswith("Vol"))     # 비용을 1GiB로 고정
+
+
+@pytest.mark.parametrize("exc", [lc.SessionConfigError("설정이 틀렸다"), lc.RealCallNotApproved("승인이 없다")])
+def test_a_failed_session_is_reported_as_one_clear_line_not_a_traceback(capsys, exc):
+    def factory(**_kw):
+        raise exc
+    assert lc.main(["--approve", "--steps", "explorer"], session_factory=factory) == 2
+    out = capsys.readouterr().out
+    assert str(exc) in out and "Traceback" not in out and "AWS 호출 없음" in out

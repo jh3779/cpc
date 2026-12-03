@@ -148,3 +148,10 @@ def test_the_repr_of_a_compare_session_shows_no_credentials():
     s = create_session(cfg(), token_provider=token, sts=FakeSts(), purpose="compare", env={aws.ENV_ALLOW_COMPARE: "1"})
     text = repr(s)
     assert "SECRETKEYVALUE" not in text and "TOKENVALUE" not in text and "ASIAFAKE" not in text
+
+
+def test_the_missing_settings_message_names_the_compare_variables_not_the_cleanup_ones():
+    with pytest.raises(SessionConfigError) as e:
+        create_session(cfg(role=None), token_provider=token, sts=FakeSts(), purpose="compare", env={aws.ENV_ALLOW_COMPARE: "1"})
+    msg = str(e.value)
+    assert aws.ENV_COMPARE_ROLE_ARN in msg and aws.ENV_MFA_SERIAL in msg and aws.ENV_ROLE_ARN not in msg.replace(aws.ENV_COMPARE_ROLE_ARN, "")
