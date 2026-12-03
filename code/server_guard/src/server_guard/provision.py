@@ -511,6 +511,11 @@ def _evaluate_on_snapshot(
                 return _deny("ssm_access_invalid", "ssm_access_invalid")
             if "imds" in s.params and s.params["imds"] != "required":          # IMDSv2 강제(값을 적었다면 required여야 한다)
                 return _deny("imds_not_required", "imds_not_required")
+            if "app" in s.params:                                               # 앱 실행(R2): 변환기와 같은 검사를 게이트도 한다(계획이 바뀌어 들어와도)
+                from .app_run import validate_app
+                bad_app = validate_app(s.params["app"]) or (None if _ssm_only_access(s, plan) else "app_requires_ssm")
+                if bad_app:
+                    return _deny("bad_app_spec", f"bad_app_spec:{bad_app}")
         if s.kind == "function" and s.params.get("url_auth") == "NONE":
             return _deny("public_exposure", "public_exposure:function_url_auth_none")
         if s.kind == "log_group" and not s.name.startswith(policy.log_prefix):

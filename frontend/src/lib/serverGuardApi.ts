@@ -58,12 +58,14 @@ export function prepareDesign(
   designText: string,
   owner: string,
   purpose: string,
+  appSource?: string, // 앱 실행(R2): 공개 GitHub 저장소 주소 — 주면 서버가 분석 결과로 서버의 시작 스크립트를 설계에 넣는다
 ): Promise<PrepareResponse> {
   return apiPost<PrepareResponse>('/api/design/prepare', {
     profile,
     design_text: designText,
     owner,
     purpose,
+    ...(appSource ? { app_source: appSource } : {}),
   })
 }
 
@@ -71,6 +73,11 @@ export type AwsConnectResponse = { connected: boolean }
 
 export function connectAwsRole(planId: string, roleArn: string): Promise<AwsConnectResponse> {
   return apiPost<AwsConnectResponse>('/api/deploy/aws/connect', { plan_id: planId, role_arn: roleArn })
+}
+
+// 실제 배포 모드: ARN을 붙여 넣지 않고 이 서버의 시작용 역할로 연결한다(서버가 정해 둔 역할이 없으면 400).
+export function connectServerRole(planId: string): Promise<AwsConnectResponse> {
+  return apiPost<AwsConnectResponse>('/api/deploy/aws/connect', { plan_id: planId, use_server_role: true })
 }
 
 export type DeployApprovalAction = 'approve' | 'hold' | 'resume'
@@ -169,6 +176,7 @@ export type BackendModeResponse = {
   instance: string
   deploy_enabled: boolean // 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다
   deploy_blocked_reason: string | null
+  start_role_name?: string | null // 실제 배포 모드의 시작용 역할 이름(계정 번호 없이)
 }
 
 export function getBackendMode(): Promise<BackendModeResponse> {
@@ -208,6 +216,7 @@ export type TeardownResponse = {
   errors: string[]
   executed_at: string | null
   can_teardown: boolean
+  has_app: boolean
   mode: string
   auto?: boolean // 서버가 정리 기한에 스스로 지웠다
   auto_teardown_at?: string | null // 실제 배포 모드: 이 시각까지 안 지우면 서버가 지운다
@@ -221,4 +230,15 @@ export function startTeardown(planId: string, guard: { expected_mode: string; se
 
 export function getTeardown(planId: string): Promise<TeardownResponse> {
   return apiGet<TeardownResponse>(`/api/deploy/teardown?plan_id=${encodeURIComponent(planId)}`)
+}
+
+export type AppCheckResponse = {
+  status: 'ok' | 'starting' | 'failed' | 'check_failed' | 'no_plugin' | 'not_available' | 'no_app' | 'gone' // check_failed: 확인 명령 자체가 실패(준비 중과 다름)
+  service: string | null
+  http: string | null
+  message: string
+}
+
+export function checkApp(planId: string, guard: { expected_mode: string; server_instance: string }): Promise<AppCheckResponse> {
+  return apiPost<AppCheckResponse>('/api/deploy/app-check', { plan_id: planId, ...guard })
 }

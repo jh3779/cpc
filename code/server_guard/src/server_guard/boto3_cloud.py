@@ -251,9 +251,17 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
                     "DeleteOnTermination": self.self_terminate_minutes is not None}}]
             if p.get("instance_profile"):
                 kw["IamInstanceProfile"] = {"Name": p["instance_profile"]}
+            user_data: str | None = None
             if self.self_terminate_minutes is not None:
                 kw["InstanceInitiatedShutdownBehavior"] = "terminate"
-                kw["UserData"] = self_terminate_user_data(self.self_terminate_minutes)
+                user_data = self_terminate_user_data(self.self_terminate_minutes)
+            if p.get("app"):                                                 # 앱 실행(R2): 정해진 틀의 시작 스크립트(값은 다시 검사한다)
+                from .app_run import render_user_data
+                app_script = render_user_data(p["app"])
+                # 종료 예약을 먼저 걸고(앱 설치가 실패해도 50분 뒤 꺼진다) 그 뒤에 앱 스크립트 본문(첫 줄 #!/bin/bash 제외)을 잇는다
+                user_data = app_script if user_data is None else user_data + app_script.split("\n", 1)[1]
+            if user_data is not None:
+                kw["UserData"] = user_data
             return self._run_instances(kw)
         if spec.kind == "log_group":
             self.logs.create_log_group(logGroupName=spec.name, **({"tags": spec.tags} if spec.tags else {}))

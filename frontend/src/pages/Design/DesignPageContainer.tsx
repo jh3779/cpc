@@ -13,13 +13,16 @@ import './DesignPageContainer.css'
 export default function DesignPageContainer({
   work,
   onAnalyzePath,
+  onAppSource,
   onNavigate,
 }: {
   work: CurrentWork
   onAnalyzePath: (folder: string) => void
+  onAppSource?: (source: string | undefined) => void
   onNavigate?: (step: StepKey) => void
 }) {
   const [folder, setFolder] = useState('')
+  const [appInput, setAppInput] = useState(work.appSource ?? '')
   const real = work.analysis && work.prepared ? mapApiToDesignDocument(work.analysis, work.prepared, DESIGN_PURPOSE) : null
 
   return (
@@ -41,6 +44,30 @@ export default function DesignPageContainer({
         </button>
         {work.status === 'error' && <span className="ps-design-server-error">{work.error}</span>}
       </div>
+      {onAppSource && (
+        <div className="ps-design-app-bar">
+          <span className="ps-design-app-label">앱까지 실행(선택)</span>
+          <input
+            className="ps-design-server-input"
+            placeholder="https://github.com/계정/저장소 — 공개 저장소, 분석한 폴더와 같은 저장소"
+            value={appInput}
+            onChange={(event) => setAppInput(event.target.value)}
+          />
+          <button
+            type="button"
+            className="ps-design-server-button"
+            disabled={!work.analysis || !appInput.trim() || work.status === 'loading'}
+            onClick={() => onAppSource(appInput.trim())}
+          >
+            설계에 넣기
+          </button>
+          {work.appSource && (
+            <button type="button" className="ps-design-server-button" disabled={work.status === 'loading'} onClick={() => onAppSource(undefined)}>
+              앱 실행 빼기
+            </button>
+          )}
+        </div>
+      )}
       <DesignPage data={real ?? MOCK_DESIGN_DOCUMENT} isExample={!real} onNavigate={onNavigate} />
     </>
   )

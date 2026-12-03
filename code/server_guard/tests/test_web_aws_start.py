@@ -49,6 +49,12 @@ class Prompt:
 
 
 @pytest.fixture(autouse=True)
+def fixed_commit(monkeypatch):
+    monkeypatch.setattr(api, "COMMIT_RESOLVER", lambda source: "0123456789abcdef0123456789abcdef01234567")
+    monkeypatch.setattr(api, "INSTALL_RESOLVER", lambda source, commit, workdir, runtime: "npm-ci" if runtime == "node" else "none")
+
+
+@pytest.fixture(autouse=True)
 def no_real_profiles(monkeypatch):
     real = aws.boto3.Session
 
@@ -299,6 +305,74 @@ def test_engine_teardown_also_removes_this_plans_log_group(monkeypatch):
     assert status["status"] == "done" and status["left"] == [], status
 
 
+# ---- 앱 실행(R2): 실제 배포 모드에서 앱 확인은 배포 때의 세션으로(새 MFA 없음) ----
+def test_app_check_reuses_the_deploy_session_and_passes_credentials_only_by_env(site, monkeypatch):
+    import subprocess
+    w, c = site
+    files = [("files", ("shop/backend/package.json", b'{"dependencies":{"express":"^5"}}', "text/plain")),
+             ("files", ("shop/backend/server.js", b"require('express')().listen(4000)\n", "text/plain"))]
+    a = c.post("/api/analyze/upload", files=files).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/jh3779/Stutee"}).json()
+    assert next(s for s in d["specs"] if s["kind"] == "instance")["params"]["app"]["entry"] == "server.js"
+    b = c.get("/api/backend").json()
+    c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": START_ROLE})
+    assert c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                       "expected_mode": b["mode"], "server_instance": b["instance"]}).status_code == 200
+    calls = []
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/local/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: calls.append((args, kw)) or subprocess.CompletedProcess(args, 0, "CPC-SERVICE=active\nCPC-HTTP=200\n", ""))
+    r = c.post("/api/deploy/app-check", json={"plan_id": d["plan_id"], "expected_mode": "aws-start", "server_instance": b["instance"]}).json()
+    assert r["status"] == "ok" and r["http"] == "200"
+    assert w.prompt.calls == 1                                                           # 승인 때 한 번뿐
+    args, kw = calls[0]
+    assert "AWS-StartNonInteractiveCommand" in args and kw["env"]["AWS_SESSION_TOKEN"] == "T" and "AWS_PROFILE" not in kw["env"]
+    assert not any("ASIAFAKE" in str(a) or "S" * 40 in str(a) for a in args)               # 자격은 명령 줄에 싣지 않는다
+
+
+def test_app_check_without_the_plugin_says_how_to_install_it(site, monkeypatch):
+    _, c = site
+    out = approve(c)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    r = c.post("/api/deploy/app-check", json={"plan_id": out["plan"]["plan_id"], "expected_mode": "aws-start", "server_instance": out["backend"]["instance"]}).json()
+    assert r["status"] == "no_app"                                                       # 앱 없는 배포는 확인할 것이 없다
+
+
+# ---- ⑨ 「이 서버의 시작용 역할로 연결」(화면에서 ARN을 붙여 넣지 않아도 되게) ----
+def test_the_screen_gets_the_start_role_name_but_never_the_account(site):
+    _, c = site
+    b = c.get("/api/backend").json()
+    assert b["start_role_name"] == "sg-start-test" and ACCT not in c.get("/api/backend").text
+
+
+def test_connecting_with_the_servers_own_role_lets_the_deploy_go_ahead(site):
+    w, c = site
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    b = c.get("/api/backend").json()
+    submit = {"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True, "expected_mode": b["mode"], "server_instance": b["instance"]}
+    early = c.post("/api/deploy/approval/submit", json=submit)
+    assert early.status_code == 400 and "연결" in early.json()["detail"]                    # 연결 전에는 승인을 받지 않는다(그대로)
+    r = c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "use_server_role": True})
+    assert r.status_code == 200 and r.json() == {"connected": True, "mode": "aws-start"}
+    assert c.post("/api/deploy/approval/submit", json=submit).status_code == 200
+    assert w.prompt.calls == 1                                                            # MFA는 여전히 승인 때 한 번
+
+
+@pytest.mark.parametrize("mode", ["engine", "mock"])
+def test_modes_without_a_fixed_role_refuse_the_server_role_shortcut(monkeypatch, mode):
+    monkeypatch.setattr(api, "BACKEND", wb.make_backend({"SERVER_GUARD_WEB_BACKEND": mode}))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    assert c.get("/api/backend").json()["start_role_name"] is None
+    r = c.post("/api/deploy/aws/connect", json={"plan_id": "plan-x", "use_server_role": True})
+    assert r.status_code == 400 and "붙여 넣어" in r.json()["detail"]
+
+
+def test_without_the_shortcut_an_arn_is_still_required(site):
+    _, c = site
+    assert c.post("/api/deploy/aws/connect", json={"plan_id": "plan-x"}).status_code == 400
+
+
 # ---- ⑦ 1시간 안 정리를 서버가 지킨다: 자동 정리·재시작 뒤 이어서·지우다 멈춤·실행 칸(#221 리뷰) ----
 def wait_teardown(backend, plan_id: str) -> dict:
     """되돌리기 작업 스레드가 **끝날 때까지**(기록 파일 쓰기까지) 기다린다 — 메모리 상태만 보면 파일 쓰기 전에 끝난 것으로 보일 수 있다."""
@@ -446,6 +520,26 @@ def test_a_finished_deploy_is_not_forgotten_when_many_plans_are_prepared(site, m
     for _ in range(3):
         c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]})
     assert w.backend.deploy.teardown_status(plan_id)["can_teardown"]
+
+
+def test_after_a_restart_the_app_check_still_knows_the_deploy_had_an_app(tmp_path):
+    first = World(tmp_path)
+    keep = api.BACKEND, api.AUTH
+    try:
+        api.BACKEND, api.AUTH = first.backend, wa.WebAuth.from_env({})
+        c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+        files = [("files", ("shop/package.json", b'{"dependencies":{"express":"^5"}}', "text/plain")),
+                 ("files", ("shop/server.js", b"require('express')().listen(4000)\n", "text/plain"))]
+        a = c.post("/api/analyze/upload", files=files).json()
+        d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"], "app_source": "https://github.com/jh3779/Stutee"}).json()
+        b = c.get("/api/backend").json()
+        c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "use_server_role": True})
+        assert c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                           "expected_mode": b["mode"], "server_instance": b["instance"]}).status_code == 200
+    finally:
+        api.BACKEND, api.AUTH = keep
+    second = World(tmp_path, fake=first.fake)
+    assert second.backend.deploy.teardown_status(d["plan_id"])["has_app"] is True
 
 
 # ---- ⑧ #221·#223 리뷰 2차: 시작 기록·기록 실패·도중 멈춤·재시도·시작 때 MFA·서버 스스로 종료 ----

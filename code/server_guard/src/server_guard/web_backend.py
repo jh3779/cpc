@@ -181,13 +181,15 @@ class DeployBackend:
                  sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
                  supported_kinds: tuple[str, ...] = DESIGN_KINDS, store: DeployStateStore | None = None,
                  auto_teardown_after: timedelta | None = None, schedule: Callable[[float, Callable[[], None]], Any] = _timer,
-                 recheck_unknown: Callable[[str, Any], tuple[list[str], list[Any]]] | None = None) -> None:
+                 recheck_unknown: Callable[[str, Any], tuple[list[str], list[Any]]] | None = None,
+                 app_checker: Callable[[str, str, str], dict[str, Any]] | None = None) -> None:
         self._cloud_for = cloud_for
         self._recheck_unknown = recheck_unknown      # aws-start: 복구에서 확정 못 한(unknown) 자원을 의도 기록·클라우드와 다시 대조한다 → (찾은 자원 ID, 아직 모르는 것)
         self._store = store                          # aws-start: 실행한 배포의 기록(재시작 뒤에도 되돌리기·자동 정리)
         self.auto_teardown_after = auto_teardown_after   # aws-start: 만든 뒤 이 시간이 지나면 서버가 스스로 되돌린다(D-091의 1시간 안 정리)
         self._schedule = schedule
         self.supported_kinds = supported_kinds       # 게이트가 받는 자원 종류(aws-start는 시작용 권한 v03이 만들고 지울 수 있는 것만)                  # None = 이 모드에서는 배포(생성)를 하지 않는다
+        self._app_checker = app_checker              # aws-start: (계획 ID, 서버 ID, 한 줄 명령) → 서버 안에서 SSM 비대화형 세션으로 실행한 결과
         self.run_ledger = ledger                     # aws-start: 실행 상한 원장(web_deploy.DeployLedger) — 세션을 만들기 전에 한 칸을 쓴다
         self.expected_role_arn = expected_role_arn   # aws-start: 이 서버가 맡는 시작용 역할 — 화면에 붙여 넣은 ARN을 이것과 대조한다
         self._reader_for = reader_for                # aws-start: 이미 만든 세션으로만 읽는다(새 MFA를 묻지 않는다)
@@ -216,7 +218,7 @@ class DeployBackend:
                 self._state[plan_id] = {"connected": False, "approval": "executed", "created": list(rec.get("created", [])),
                                         "kinds": list(rec.get("kinds", [])), "started_at": started, "phase": "executed",
                                         "executed_at": datetime.fromisoformat(rec["executed_at"]) if rec.get("executed_at") else started,
-                                        "teardown": td or None, "unknown": list(rec.get("unknown") or [])}
+                                        "teardown": td or None, "unknown": list(rec.get("unknown") or []), "app": rec.get("app")}
 
     @property
     def intents(self) -> CreateIntentLog:
@@ -256,6 +258,17 @@ class DeployBackend:
         with self._lock:
             self._state_for(plan_id)["connected"] = True
         return True
+
+    @property
+    def start_role_name(self) -> str | None:
+        """이 서버가 배포에 쓰는 시작용 역할의 **이름만**(계정 번호 없이). 정해 둔 역할이 없는 모드면 None."""
+        return self.expected_role_arn.rsplit("/", 1)[-1] if self.expected_role_arn else None
+
+    def connect_server_role(self, plan_id: str) -> bool:
+        """화면에서 ARN을 붙여 넣지 않고 이 서버의 시작용 역할로 연결한다 — 대조할 값이 서버 설정 하나뿐이라 결과는 같은 ARN을 붙여 넣은 것과 같다."""
+        if self.expected_role_arn is None:
+            raise WebActionError(400, "이 서버에는 정해 둔 시작용 역할이 없어요 — 역할 ARN을 붙여 넣어 주세요.")
+        return self.connect(plan_id, self.expected_role_arn)
 
     def submit(self, plan_id: str, action: str, digest: str, fee_confirmed: bool, approver: str = WEB_APPROVER) -> DeployOutcome:
         with self._lock:
@@ -352,12 +365,14 @@ class DeployBackend:
             if self.run_ledger is not None:
                 self._ledger_quiet("finish", plan_id, outcome="error")
             raise
+        server = next((sp for sp in dep.plan.specs if sp.kind == "instance"), None)
         unconfirmed = self._unconfirmed(plan_id)
         with self._lock:
             state["approval"] = "executed"
             state["phase"] = "executed"
             state["created"] = list(res.created)
             state["executed_at"] = self._now()
+            state["app"] = server.params.get("app") if server is not None else None
             if unconfirmed:
                 state["unknown"] = sorted({str(x) for x in (state.get("unknown") or [])} | {UNCONFIRMED_MARK})
         if not self._persist():                         # 기록 없이 성공이라고 답하지 않는다 — 방금 만든 것을 바로 지우기 시작한다
@@ -397,7 +412,7 @@ class DeployBackend:
             plans = {pid: {"created": list(st.get("created", [])), "kinds": list(st.get("kinds", [])),
                            "started_at": st["started_at"].isoformat(), "phase": st.get("phase", "executed"),
                            "executed_at": st["executed_at"].isoformat() if st.get("executed_at") else None, "teardown": st.get("teardown"),
-                           "unknown": list(st.get("unknown") or [])}
+                           "unknown": list(st.get("unknown") or []), "app": st.get("app")}
                      for pid, st in self._state.items() if st.get("started_at")}
         try:
             self._store.save(plans)
@@ -572,10 +587,62 @@ class DeployBackend:
             out = {"status": td.get("status", "not_started"), "left": list(td.get("left", [])), "errors": list(td.get("errors", [])),
                    "executed_at": executed_at.isoformat(timespec="seconds") if executed_at else None,
                    "can_teardown": state.get("approval") == "executed", "auto": bool(td.get("auto")),
-                   "next_retry_at": td.get("next_retry_at"), "attempts": int(td.get("attempts", 0))}
+                   "next_retry_at": td.get("next_retry_at"), "attempts": int(td.get("attempts", 0)), "has_app": False}
         at = self.auto_teardown_at(plan_id)
         out["auto_teardown_at"] = at.isoformat(timespec="seconds") if at else None
+        out["has_app"] = self._app_of(plan_id) is not None
         return out
+
+    def _app_of(self, plan_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            st = self._state.get(plan_id) or {}
+        if "app" in st:                                       # 실행한 배포는 기록에 남긴 값(서버를 다시 켜도 앱 확인이 된다)
+            return st["app"]
+        dep = self._plans.get(plan_id)
+        server = next((s for s in dep.plan.specs if s.kind == "instance"), None) if dep is not None else None
+        return server.params.get("app") if server is not None else None
+
+    # ---- 앱 응답 확인(R2): 서버 안에서 서비스 상태와 HTTP 응답을 한 번 본다(읽기만) ----
+    def app_check(self, plan_id: str) -> dict[str, Any]:
+        from .app_run import check_command
+        with self._lock:
+            state = dict(self._state.get(plan_id) or {})
+        app = self._app_of(plan_id)
+        if state.get("approval") != "executed":
+            raise WebActionError(409, "이 서버가 실행한 배포만 확인할 수 있어요.")
+        if app is None:
+            return {"status": "no_app", "service": None, "http": None, "message": "이 배포에는 앱 실행이 없어요(서버만 만들었어요)."}
+        if (state.get("teardown") or {}).get("status") in ("running", "done"):
+            return {"status": "gone", "service": None, "http": None, "message": "이미 되돌린 배포예요."}
+        server_id = next((c for c in state.get("created", []) if isinstance(c, str) and c.startswith("i-")), None)
+        if self._app_checker is None or server_id is None:
+            return {"status": "not_available", "service": None, "http": None, "message": "가상 환경에는 실제 서버가 없어 앱을 확인할 수 없어요."}
+        out = self._app_checker(plan_id, server_id, check_command(app))
+        if out.get("status") == "no_plugin":
+            return {"status": "no_plugin", "service": None, "http": None,
+                    "message": "이 컴퓨터에 session-manager-plugin이 없어 확인하지 못했어요 — `brew install --cask session-manager-plugin` 뒤 다시 눌러 주세요."}
+        if out.get("error") or out.get("returncode") not in (0, None):   # 확인 명령 자체가 실패했다(권한·CLI·시간 초과) — 준비 중이 아니다(#223 리뷰)
+            why = out.get("error") or f"종료 코드 {out.get('returncode')}"
+            return {"status": "check_failed", "service": None, "http": None,
+                    "message": f"서버 안에서 확인 명령을 실행하지 못했어요({why}) — SSM 접속이 되는지 확인해야 해요."}
+        text = str(out.get("stdout", ""))
+        marker = re.search(r"CPC-SERVICE=([a-z-]*)", text)
+        if marker is None:
+            return {"status": "check_failed", "service": None, "http": None, "message": "확인 결과 줄을 받지 못했어요 — 다시 눌러 주세요."}
+        service = marker[1]
+        http = (re.search(r"CPC-HTTP=([0-9]{3})", text) or [None, None])[1]
+        executed_at = state.get("executed_at")
+        long_ago = executed_at is not None and (self._now() - executed_at) > APP_SETUP_GRACE
+        if service == "active" and (app.get("port") is None or (http is not None and http != "000")):
+            status, message = "ok", "앱이 실행 중이에요" + (f"(HTTP {http})" if http else "(포트를 몰라 HTTP 응답은 보지 않았어요)") + "."
+        elif service in ("activating", "inactive", "") and not long_ago:
+            status, message = "starting", "아직 준비 중이에요 — 설치에 몇 분 걸려요. 잠시 뒤 다시 눌러 주세요."
+        else:
+            status = "failed"
+            message = (f"만든 지 {int(APP_SETUP_GRACE.total_seconds() // 60)}분이 지났는데 앱 서비스가 {service or '없음'} 상태예요"
+                       if long_ago and service != "active" else f"앱 서비스 상태가 {service}이고 HTTP 응답이 {http or '없음'}이에요")
+            message += " — 서버의 /var/log/cpc-app-setup.log를 확인해야 해요."
+        return {"status": status, "service": service, "http": http, "message": message}
 
     def reader(self, plan_id: str) -> Any:
         """aws-start 운영 조회: 이 계획을 배포할 때 만든 세션이 살아 있을 때만 읽는다(새 MFA를 묻지 않는다)."""
@@ -1385,6 +1452,10 @@ class WebBackend:
     def deploy_blocked_reason(self) -> str | None:
         return None if self.deploy_enabled else self.deploy.disabled_reason  # type: ignore[union-attr]
 
+    @property
+    def start_role_name(self) -> str | None:
+        return self.deploy.start_role_name if self.deploy is not None else None
+
     def ops_report(self, plan_id: str) -> OpsReport:
         """운영 현황(D-049, 읽기 전용). mock은 보여 줄 실제 값이 없으므로 지어내지 않고 거절한다.
         aws-start는 그 계획을 배포할 때 만든 세션으로만 읽는다(새 MFA를 묻지 않는다, 세션이 끝났으면 거절)."""
@@ -1566,6 +1637,7 @@ START_SESSION_MARGIN = timedelta(minutes=5)
 UNCONFIRMED_MARK = "생성 결과 확인 전"           # 의도 기록이 확정 전인 배포에 붙이는 「확정 못 한 자원」 표시
 AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(약 1시간)이 살아 있는 동안, D-091의 「1시간 안 정리」보다 먼저
 DEPLOY_STATE_FILE = "web_deploy_state.json"
+APP_SETUP_GRACE = timedelta(minutes=10)        # 앱 설치에 넉넉히 주는 시간 — 지나도 꺼져 있으면 「준비 중」이 아니라 실패로 본다
 SELF_TERMINATE_MINUTES = 50                     # 실제 배포 모드의 서버는 켜진 뒤 50분에 **스스로 꺼지고 종료된다**(AWS 쪽 안전장치 — 이 서버가 멈춰도 요금이 이어지지 않게)
 TEARDOWN_RETRY_SECONDS = 120                    # 다 지우지 못한 정리는 2분마다 다시 시도한다
 TEARDOWN_MAX_RETRIES = 30                       # 최대 30번(약 1시간) — 그 뒤에는 감사 기록에 「포기」를 남기고 사람이 확인한다
@@ -1636,6 +1708,28 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
             sessions[plan_id] = created
             return created
 
+    def app_checker(plan_id: str, server_id: str, command: str) -> dict[str, Any]:
+        """배포 때 만든 세션(새 MFA 없음)의 임시 자격으로 `aws ssm start-session --document-name AWS-StartNonInteractiveCommand`를 한 번 부른다.
+        시작용 정책 v03이 허용한 문서이고, 서버 태그(env=test·created-by=agent)가 맞을 때만 열린다. 임시 자격은 하위 프로세스 환경 변수로만 넘긴다."""
+        import json as _json
+        import shutil
+        import subprocess
+        aws_cli, plugin = shutil.which("aws"), shutil.which("session-manager-plugin")
+        if not aws_cli or not plugin:
+            return {"status": "no_plugin"}
+        session = session_for(plan_id, may_prompt=False)
+        creds = session.session.get_credentials().get_frozen_credentials()
+        run_env = {**os.environ, "AWS_ACCESS_KEY_ID": creds.access_key, "AWS_SECRET_ACCESS_KEY": creds.secret_key, "AWS_SESSION_TOKEN": creds.token,
+                   "AWS_DEFAULT_REGION": session.region, "AWS_PAGER": ""}
+        run_env.pop("AWS_PROFILE", None)
+        try:
+            out = subprocess.run([aws_cli, "ssm", "start-session", "--target", server_id, "--document-name", "AWS-StartNonInteractiveCommand",
+                                  "--parameters", _json.dumps({"command": [command]}), "--region", session.region],
+                                 env=run_env, capture_output=True, text=True, timeout=90)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {"status": "ran", "stdout": "", "error": type(exc).__name__}
+        return {"status": "ran", "stdout": out.stdout, "returncode": out.returncode}
+
     def cloud_for(plan_id: str) -> Any:
         try:
             session = session_for(plan_id, may_prompt=True)
@@ -1648,7 +1742,7 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
         store.load()
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise WebBackendConfigError(f"배포 기록({DEPLOY_STATE_FILE})을 읽지 못했다({type(exc).__name__}) — 무엇을 만들었는지 모른 채 시작하지 않는다") from None
-    deploy = DeployBackend(cloud_for, audit=audit,
+    deploy = DeployBackend(cloud_for, audit=audit, app_checker=app_checker,
                            intents_factory=lambda: FileIntentLog(intents_path), ledger=ledger, expected_role_arn=config.role_arn, supported_kinds=START_KINDS,
                            reader_for=lambda pid: make_cloud(session_for(pid, may_prompt=False)), store=store, auto_teardown_after=AUTO_TEARDOWN_AFTER,
                            **{"recheck_unknown": lambda pid, cloud: (lambda r: (list(r.created), list(r.unknown)))(
