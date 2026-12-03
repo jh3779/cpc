@@ -351,14 +351,14 @@ def test_a_restart_keeps_a_finished_deploy_reversible(tmp_path):
         api.BACKEND = api_backend
     assert ACCT not in state_file(tmp_path).read_text(encoding="utf-8")
     second = World(tmp_path, fake=first.fake)                                # 서버를 다시 켰다(메모리 상태는 없다)
-    assert second.prompt.calls == 0                                          # 시작할 때 MFA를 묻지 않는다(기한 전)
+    assert second.prompt.calls == 1                                          # 지우지 않은 배포가 있어 **시작할 때** 그 계획의 MFA를 받는다(#223 리뷰)
     status = second.backend.deploy.teardown_status(plan_id)
     assert status["can_teardown"] and status["executed_at"]
     [(delay, _)] = second.timers.pending                                     # 자동 정리를 다시 걸었다(남은 시간만큼)
     assert 0 < delay <= 50 * 60
     second.backend.deploy.teardown(plan_id)
     assert wait_teardown(second.backend, plan_id)["status"] == "done" and mine(first.fake, plan_id) == []
-    assert second.prompt.calls == 1                                          # 새 서버라 세션이 없다 — MFA를 한 번 묻는다
+    assert second.prompt.calls == 1                                          # 시작 때 받은 세션으로 지웠다(더 묻지 않는다)
 
 
 def _restart_with(tmp_path, first, edit):
@@ -383,7 +383,7 @@ def _deployed(tmp_path):
 def test_after_the_deadline_a_restart_tears_down_at_once(tmp_path):
     first, plan_id = _deployed(tmp_path)
     old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
-    second = _restart_with(tmp_path, first, lambda rec: rec.update(executed_at=old))
+    second = _restart_with(tmp_path, first, lambda rec: rec.update(executed_at=old, started_at=old))
     assert [d for d, _ in second.timers.pending] == [0.0]
     second.timers.fire()
     assert wait_teardown(second.backend, plan_id)["status"] == "done" and mine(first.fake, plan_id) == []
@@ -443,3 +443,114 @@ def test_a_finished_deploy_is_not_forgotten_when_many_plans_are_prepared(site, m
     for _ in range(3):
         c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]})
     assert w.backend.deploy.teardown_status(plan_id)["can_teardown"]
+
+
+# ---- ⑧ #221·#223 리뷰 2차: 시작 기록·기록 실패·도중 멈춤·재시도·시작 때 MFA·서버 스스로 종료 ----
+def test_the_start_is_written_down_before_any_cloud_call(tmp_path, monkeypatch):
+    seen = []
+    w_holder = {}
+
+    def factory(*, session, boundary):
+        raw = json.loads(state_file(tmp_path).read_text(encoding="utf-8"))
+        seen.append([(pid, rec["phase"]) for pid, rec in raw["plans"].items()])
+        return w_holder["fake"]
+    w = World(tmp_path)
+    w_holder["fake"] = w.fake
+    w.backend = wb.make_backend(start_env(tmp_path), token_provider=w.prompt, sts=w.sts, start_cloud_factory=factory,
+                                deploy_options={"sleep": wb.VirtualWait().sleep, "monotonic": wb.VirtualWait().monotonic, "schedule": w.timers})
+    monkeypatch.setattr(api, "BACKEND", w.backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    plan_id = approve(TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"}))["plan"]["plan_id"]
+    assert seen and seen[0] == [(plan_id, "executing")]                       # 클라우드를 부를 때 이미 「만드는 중」이 파일에 있다
+    rec = json.loads(state_file(tmp_path).read_text(encoding="utf-8"))["plans"][plan_id]
+    assert rec["phase"] == "executed" and rec["started_at"] <= rec["executed_at"]
+
+
+def test_if_the_start_cannot_be_written_nothing_is_created_and_the_start_is_given_back(site, monkeypatch):
+    w, c = site
+    def broken(plans):
+        raise OSError("disk full")
+    monkeypatch.setattr(w.backend.deploy._store, "save", broken)
+    r = approve(c)["response"]
+    assert r.status_code == 503 and "아무것도 만들지 않았어요" in r.json()["detail"]
+    assert w.prompt.calls == 0 and w.backend.deploy.run_ledger.used() == 0 and list(w.fake.list_inventory()) == []
+
+
+def test_if_the_record_fails_after_creating_the_server_starts_deleting_at_once_and_blocks_new_deploys(site, monkeypatch):
+    w, c = site
+    real = w.backend.deploy._store.save
+    calls = {"n": 0}
+
+    def flaky(plans):
+        calls["n"] += 1
+        if calls["n"] == 2:                                                   # 시작 기록은 되고, 만든 뒤 기록만 실패
+            raise OSError("disk full")
+        return real(plans)
+    monkeypatch.setattr(w.backend.deploy._store, "save", flaky)
+    out = approve(c)
+    plan_id = out["plan"]["plan_id"]
+    assert out["response"].status_code == 500 and "바로 지우기 시작했어요" in out["response"].json()["detail"]
+    assert wait_teardown(w.backend, plan_id)["status"] == "done" and mine(w.fake, plan_id) == []
+    again = approve(c)["response"]
+    assert again.status_code == 409 and "기록 파일" in again.json()["detail"]
+
+
+def test_a_deploy_cut_off_midway_is_deleted_right_after_restart(tmp_path):
+    first, plan_id = _deployed(tmp_path)
+    second = _restart_with(tmp_path, first, lambda rec: rec.update(phase="executing", executed_at=None, created=[]))
+    assert second.backend.deploy.teardown_status(plan_id)["status"] == "failed"
+    assert [d for d, _ in second.timers.pending] == [0.0]
+    second.timers.fire()
+    assert wait_teardown(second.backend, plan_id)["status"] == "done" and mine(first.fake, plan_id) == []
+
+
+def test_a_deploy_only_known_from_the_intent_log_is_adopted_and_deleted(tmp_path):
+    from server_guard.provision import FileIntentLog
+    from server_guard.model import ResourceSpec
+    fake = FakeCloud(SimClock())
+    pid = "plan-left-202612040000-abcdef123456"
+    tags = {"env": "test", "owner": "o", "purpose": "p", "expires": "2099-01-01", "created-by": "agent", "provision-id": pid}
+    spec = ResourceSpec("security_group", name="server-guard-left-ssm-sg", tags=tags, params={"egress_ports": [443]})
+    state = tmp_path / "state"
+    state.mkdir()
+    log = FileIntentLog(state / wb.DEPLOY_INTENTS_FILE)
+    assert log.claim(pid, 1) is None
+    log.record(pid, 0, spec, at=datetime.now(timezone.utc) - timedelta(hours=1))
+    fake.create(spec)                                                         # 만든 뒤 기록하기 전에 서버가 멈췄다
+    w = World(tmp_path, fake=fake)
+    assert pid in w.backend.deploy.pending_teardowns()                        # 의도 기록에서 확정한 것을 실행 기록으로 옮겼다
+    w.timers.fire()
+    assert wait_teardown(w.backend, pid)["status"] == "done" and mine(fake, pid) == []
+
+
+def test_a_failed_auto_teardown_is_tried_again(site, monkeypatch):
+    w, c = site
+    plan_id = approve(c)["plan"]["plan_id"]
+    import server_guard.l2_start_check as l2
+    real = l2.sweep_run
+    tries = {"n": 0}
+
+    def flaky(*a, **k):
+        tries["n"] += 1
+        return (["i-stuck"], ["throttled"]) if tries["n"] == 1 else real(*a, **k)
+    monkeypatch.setattr(l2, "sweep_run", flaky)
+    w.timers.fire()                                                           # 50분: 첫 시도는 남은 것이 있다
+    first = wait_teardown(w.backend, plan_id)
+    assert first["status"] == "left" and first["attempts"] == 1 and first["next_retry_at"]
+    assert [d for d, _ in w.timers.pending] == [wb.TEARDOWN_RETRY_SECONDS]
+    w.timers.fire()                                                           # 2분 뒤 다시
+    assert wait_teardown(w.backend, plan_id)["status"] == "done" and mine(w.fake, plan_id) == []
+
+
+def test_without_mfa_for_a_pending_deploy_the_server_does_not_start(tmp_path):
+    first, plan_id = _deployed(tmp_path)
+    with pytest.raises(wb.WebBackendConfigError, match="MFA"):
+        World(tmp_path, fake=first.fake, sts=FakeSts(fail=True))
+
+
+def test_the_deadline_counts_from_the_start_record_not_from_when_the_deploy_finished(tmp_path):
+    first, plan_id = _deployed(tmp_path)
+    now = datetime.now(timezone.utc)
+    second = _restart_with(tmp_path, first, lambda rec: rec.update(started_at=(now - timedelta(minutes=30)).isoformat(), executed_at=now.isoformat()))
+    [(delay, _)] = second.timers.pending
+    assert 19 * 60 <= delay <= 20 * 60                                        # 시작 기록 + 50분 = 지금부터 약 20분(끝난 시각 기준이면 50분)

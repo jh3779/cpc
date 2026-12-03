@@ -34,13 +34,23 @@ from .port import (  # noqa: F401
 )
 
 
+
+def self_terminate_user_data(minutes: int) -> str:
+    """서버가 처음 켜질 때 한 번: `minutes`분 뒤 꺼지도록 예약한다. 꺼지면 InstanceInitiatedShutdownBehavior=terminate로 종료된다."""
+    return f"#!/bin/bash\n# CPC: 만든 뒤 {int(minutes)}분에 스스로 꺼지고 종료된다(웹 실제 배포 모드의 안전장치)\nshutdown -h +{int(minutes)} || true\n"
+
 class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin):
     TAGS_NOT_READ = frozenset({"log_group", "function"})    # 이 어댑터는 이 종류의 태그를 읽지 않는다(`_log_groups`·`_functions`가 `tags={}`) — 생성 뒤 재확인이 '없음'으로 오판하지 않는다(`provision.tags_not_read`). 읽으려면 `logs:ListTagsForLogGroup`·`lambda:ListTags` 권한이 필요하다 ⬜
     def __init__(self, region: str = DEFAULT_REGION, session: Any | None = None,
                  activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
                  function_regions: Iterable[str] | None = None, role_permissions_boundary: str | None = None,
-                 iam_wait_seconds: float = 60.0, sleep: Callable[[float], None] = time.sleep) -> None:
+                 iam_wait_seconds: float = 60.0, sleep: Callable[[float], None] = time.sleep, self_terminate_minutes: int | None = None) -> None:
         s = session or boto3.Session(region_name=region)
+        # 웹 실제 배포 모드(aws-start): 만든 서버가 켜진 뒤 이 시간(분)에 스스로 꺼지고 **종료**되게 한다(InstanceInitiatedShutdownBehavior=terminate).
+        # 이 프로그램이 멈추거나 MFA를 못 받아도 서버 요금이 이어지지 않게 하는 AWS 쪽 안전장치다. None이면 하지 않는다.
+        if self_terminate_minutes is not None and not (isinstance(self_terminate_minutes, int) and 5 <= self_terminate_minutes <= 240):
+            raise ValueError("self_terminate_minutes는 5~240분이어야 한다")
+        self.self_terminate_minutes = self_terminate_minutes
         # 접속용 역할 생성에 붙일 **권한 경계 정책 ARN**(시작용 IAM 정책이 요구한다, S0 0절 권한 상승 방어). 없으면 붙이지 않는다.
         self.role_permissions_boundary = role_permissions_boundary
         # 새 인스턴스 프로파일은 IAM 전파가 늦어 서버 생성이 "Invalid IAM Instance Profile"로 실패할 수 있다 — 이 시간(초)까지 다시 시도한다(실제 AWS 확인 ⬜)
@@ -239,6 +249,9 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
                     "VolumeSize": int(p["data_volume_gb"]), "VolumeType": "gp3", "DeleteOnTermination": False}}]
             if p.get("instance_profile"):
                 kw["IamInstanceProfile"] = {"Name": p["instance_profile"]}
+            if self.self_terminate_minutes is not None:
+                kw["InstanceInitiatedShutdownBehavior"] = "terminate"
+                kw["UserData"] = self_terminate_user_data(self.self_terminate_minutes)
             return self._run_instances(kw)
         if spec.kind == "log_group":
             self.logs.create_log_group(logGroupName=spec.name, **({"tags": spec.tags} if spec.tags else {}))
