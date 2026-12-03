@@ -31,6 +31,7 @@ _ENTRY_FILES = {"python": ("app.py", "main.py", "manage.py", "wsgi.py"), "node":
 _FUNCTION_FILES = ("lambda_function.py", "handler.py", "serverless.yml", "serverless.yaml")
 _STATIC_EXT = (".html", ".css")
 _STATIC_FRONTEND_ENTRY = "index.html"
+_STATIC_FRONTEND_BUILD_TOOL = "vite"                             # 「Vite류」 정적 프론트의 적극적 근거(D-090)
 
 # D-090(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
 _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi", "express": "express"}
@@ -93,10 +94,11 @@ def analyze_rules(project_dir: str | Path, *, read_pep621: bool = False) -> Proj
     """
     root = Path(project_dir)
     profile = ProjectProfile(project=slug(root.name))
-    by_name = _index_by_basename(root, _list_files(root))
+    paths = _list_files(root)
+    by_name = _index_by_basename(root, paths)
     _record_secret_files(root, by_name, profile)
 
-    _detect_kind_and_runtime(root, by_name, profile)
+    _detect_kind_and_runtime(root, by_name, profile, paths)
     if profile.kind in ("web_app", "function"):
         _detect_framework(root, by_name, profile, read_pep621)
         _detect_port(root, by_name, profile)
@@ -230,7 +232,7 @@ def _find_first(by_name: dict[str, Path], names: tuple[str, ...]) -> Path | None
     return None
 
 
-def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
+def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: ProjectProfile, paths: list[Path]) -> None:
     fn_file = _find_first(by_name, _FUNCTION_FILES)
     py_dep, py_entry = _find_first(by_name, _PY_DEP_FILES), _find_first(by_name, _ENTRY_FILES["python"])
     node_dep, node_entry = _find_first(by_name, _NODE_DEP_FILES), _find_first(by_name, _ENTRY_FILES["node"])
@@ -279,7 +281,7 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.evidence.append(Evidence("kind", _rel(root, path), line))
         return
 
-    index_html = _static_frontend_entry(root, node_dep, by_name) if node_dep else None
+    index_html = _static_frontend_entry(root, node_dep, by_name, paths) if node_dep else None
     if index_html is not None:                                      # Vite류 정적 프론트(D-090) — Node 서버 진입점은 없음
         profile.kind, profile.runtime, profile.entry = "static_site", "node", _rel(root, index_html)
         profile.evidence.append(Evidence("kind", _rel(root, index_html), _STATIC_FRONTEND_ENTRY))
@@ -290,12 +292,19 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         profile.kind = "static_site"
 
 
-def _static_frontend_entry(root: Path, node_dep: Path, by_name: dict[str, Path]) -> Path | None:
-    """Vite류 정적 프론트의 `index.html`(D-090). `package.json`과 **같은 폴더**에 있고 웹 서버 신호(`express` 의존성)가 없을 때만 돌려준다.
-    `static_site` 판정은 LLM 보완을 모두 막으므로(analyzer.py `static_site_rule_protected`) 서버일 수 있으면 None(→ unknown)으로 남긴다 —
-    `public/index.html`을 내주는 Node 서버(진입 파일 이름이 규칙 목록 밖)를 정적 사이트로 단정하지 않기 위해서다."""
+def _static_frontend_entry(root: Path, node_dep: Path, by_name: dict[str, Path], paths: list[Path]) -> Path | None:
+    """Vite류 정적 프론트의 `index.html`(D-090). `static_site` 판정은 ①-B 보완 제안을 모두 막으므로(analyzer.py `static_site_rule_protected`)
+    서버가 섞였을 수 있으면 None(→ unknown)으로 남기고, **순수 프론트라는 근거가 모두 있을 때만** 돌려준다:
+    트리의 유일한 `package.json`이 `vite`를 의존성으로 두고, `index.html`이 그 옆에 있으며, 웹 서버 신호(`express`)도
+    다른 런타임(Python·Java)의 의존성 파일도 없다."""
     index_html = by_name.get(_STATIC_FRONTEND_ENTRY)
     if index_html is None or index_html.parent != node_dep.parent:
+        return None
+    if _find_first(by_name, _PY_DEP_FILES + _JAVA_DEP_FILES) is not None:
+        return None
+    if sum(1 for p in paths if p.name.lower() in _NODE_DEP_FILES) != 1:
+        return None
+    if _find_line(_read_text(node_dep, root), _STATIC_FRONTEND_BUILD_TOOL) is None:
         return None
     return None if _has_node_web_signal(root, node_dep, None) else index_html
 
@@ -416,7 +425,7 @@ def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProf
         dep_file = _find_first(by_name, _JAVA_DEP_FILES)
         if dep_file is None:
             return
-        line = _find_build_dependency_line(_read_text(dep_file, root), _SPRING_WEB_MARKER, xml=dep_file.suffix == ".xml")
+        line = _find_build_dependency_line(_read_text(dep_file, root), _SPRING_WEB_MARKER, xml=dep_file.name.lower() == "pom.xml")
         if line is not None:
             profile.framework = "spring"
             profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))

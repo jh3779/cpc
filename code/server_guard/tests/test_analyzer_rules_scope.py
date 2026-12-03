@@ -37,9 +37,14 @@ def pkg(**deps: str) -> str:
     return json.dumps({"name": "x", "dependencies": deps})
 
 
+def dev_pkg(**deps: str) -> str:
+    """Vite는 보통 `devDependencies`에 둔다."""
+    return json.dumps({"name": "x", "devDependencies": deps})
+
+
 # ---- ① Vite류 정적 프론트 ----
 def test_a_vite_frontend_without_a_node_server_entry_is_a_static_site(tmp_path):
-    p = analyze_rules(put(tmp_path, {"package.json": pkg(react="^18.0.0"), "index.html": "<html></html>", "src/main.tsx": "console.log('x');\n"}))
+    p = analyze_rules(put(tmp_path, {"package.json": dev_pkg(vite="^5.0.0", react="^18.0.0"), "index.html": "<html></html>", "src/main.tsx": "console.log('x');\n"}))
     assert (p.kind, p.runtime, p.entry) == ("static_site", "node", "index.html")
 
 
@@ -105,10 +110,10 @@ def test_a_java_backend_alongside_a_vite_frontend_in_the_same_tree_is_recognised
 
 # ---- 정적 판정의 경계(D-090 보완) — `static_site`는 LLM 보완을 모두 막으므로(analyzer.py `static_site_rule_protected`) 웹 서버 신호가 있으면 정적으로 단정하지 않는다 ----
 def test_an_index_html_in_a_subfolder_of_a_node_project_is_not_a_static_site(tmp_path):
-    """Vite는 `index.html`을 `package.json` 옆에 둔다. `public/index.html`만 있는 Node 서버(진입 파일 이름이 규칙 목록 밖,
-    규칙이 모르는 서버 의존성)를 정적으로 보지 않는다 — `express`가 없어 웹 신호 조건으로는 걸러지지 않는 경우다."""
+    """Vite는 `index.html`을 `package.json` 옆에 둔다. `public/index.html`만 있으면(`public/`은 Vite에서 정적 자산 폴더) 정적으로 단정하지 않는다 —
+    `vite`가 있고 `express`도 없어 다른 조건으로는 걸러지지 않는 경우다."""
     p = analyze_rules(put(tmp_path, {
-        "package.json": pkg(koa="^2.15.0"),
+        "package.json": json.dumps({"name": "x", "dependencies": {"koa": "^2.15.0"}, "devDependencies": {"vite": "^5.0.0"}}),
         "src/server.ts": 'import Koa from "koa";\nnew Koa().listen(3000);\n',
         "public/index.html": "<html></html>",
     }))
@@ -118,7 +123,7 @@ def test_an_index_html_in_a_subfolder_of_a_node_project_is_not_a_static_site(tmp
 def test_an_express_dependency_next_to_a_root_index_html_is_not_a_static_site(tmp_path):
     """웹 서버 의존성(`express`)은 서버 신호다 — `index.html`이 같은 폴더에 있어도 정적으로 단정하지 않는다."""
     p = analyze_rules(put(tmp_path, {
-        "package.json": pkg(express="^4.19.0"),
+        "package.json": json.dumps({"name": "x", "dependencies": {"express": "^4.19.0"}, "devDependencies": {"vite": "^5.0.0"}}),
         "index.html": "<html></html>",
         "src/server.ts": 'import express from "express";\nexpress().listen(3000);\n',
     }))
@@ -127,9 +132,42 @@ def test_an_express_dependency_next_to_a_root_index_html_is_not_a_static_site(tm
 
 def test_a_vite_frontend_in_a_subfolder_is_a_static_site_when_package_json_sits_beside_it(tmp_path):
     """같은 폴더 조건은 저장소 루트가 아니라 `package.json`의 폴더 기준이다."""
-    p = analyze_rules(put(tmp_path, {"web/package.json": pkg(vite="^5.0.0"), "web/index.html": "<html></html>"}))
+    p = analyze_rules(put(tmp_path, {"web/package.json": dev_pkg(vite="^5.0.0"), "web/index.html": "<html></html>"}))
     assert (p.kind, p.entry) == ("static_site", "web/index.html")
 
+
+
+def test_a_package_json_and_index_html_without_vite_are_not_a_static_site(tmp_path):
+    """Vite라는 적극적 근거(`vite` 의존성)가 없으면 정적으로 단정하지 않는다 — 규칙이 모르는 서버 프레임워크(fastify 등)일 수 있다."""
+    p = analyze_rules(put(tmp_path, {"package.json": pkg(fastify="^4.0.0"), "index.html": "<html></html>", "src/main.ts": "app.listen({ port: 3000 });\n"}))
+    assert p.kind == "unknown"
+
+
+def test_a_second_package_json_elsewhere_in_the_tree_blocks_the_static_verdict(tmp_path):
+    """루트가 Vite여도 하위 폴더에 다른 Node 패키지(예: `server/` Express)가 있으면 풀스택일 수 있어 정적으로 단정하지 않는다."""
+    p = analyze_rules(put(tmp_path, {
+        "package.json": dev_pkg(vite="^5.0.0"), "index.html": "<html></html>",
+        "server/package.json": pkg(express="^4.19.0"), "server/src/main.ts": "app.listen(3000);\n",
+    }))
+    assert p.kind == "unknown"
+
+
+def test_a_python_dependency_file_beside_a_vite_frontend_blocks_the_static_verdict(tmp_path):
+    """진입 파일 이름이 규칙 목록 밖인 Python 백엔드(`run.py`)와 Vite 프론트가 함께 있으면 정적으로 단정하지 않는다."""
+    p = analyze_rules(put(tmp_path, {
+        "requirements.txt": "flask\n", "backend/run.py": "from flask import Flask\n",
+        "frontend/package.json": dev_pkg(vite="^5.0.0"), "frontend/index.html": "<html></html>",
+    }))
+    assert p.kind == "unknown"
+
+
+def test_a_java_build_file_without_a_recognised_main_class_blocks_the_static_verdict(tmp_path):
+    """Kotlin Spring(`.kt` 진입 클래스는 이 규칙이 읽지 않는다)과 Vite 프론트가 함께 있으면 정적으로 단정하지 않는다."""
+    p = analyze_rules(put(tmp_path, {
+        "build.gradle.kts": SPRING_WEB_BUILD_GRADLE, "src/main/kotlin/App.kt": "@SpringBootApplication\nclass App\n",
+        "frontend/package.json": dev_pkg(vite="^5.0.0"), "frontend/index.html": "<html></html>",
+    }))
+    assert p.kind == "unknown"
 
 # ---- Spring 의존성 줄의 주석(D-090 보완) ----
 def test_a_commented_out_spring_web_dependency_in_build_gradle_is_not_a_framework_signal(tmp_path):
