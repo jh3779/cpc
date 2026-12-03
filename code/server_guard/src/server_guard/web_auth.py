@@ -44,7 +44,24 @@ USER_URL = "https://api.github.com/user"
 HTTP_TIMEOUT_S = 10
 
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
-_PUBLIC_URL = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+_PUBLIC_URL = re.compile(r"(?i)https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _normalise_origin(raw: str) -> str:
+    """설정한 공개 주소를 **브라우저가 보내는 Origin과 같은 모양**으로 바꾼다: 스킴·호스트 소문자, 기본 포트(80·443) 생략.
+    그래야 콜백 주소·허용 Origin·쿠키가 브라우저의 값과 정확히 맞는다(#215 리뷰). 형식이 틀리거나 포트가 범위 밖이면 거부한다."""
+    if not _PUBLIC_URL.fullmatch(raw):
+        raise AuthConfigError(f"{ENV_PUBLIC_URL}는 http(s)://호스트[:포트] 형식이어야 한다(경로 없이)")
+    parts = urllib.parse.urlsplit(raw)
+    scheme, host = parts.scheme.lower(), (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        raise AuthConfigError(f"{ENV_PUBLIC_URL}의 포트가 올바르지 않다") from None
+    if not host or (port is not None and not 1 <= port <= 65535):
+        raise AuthConfigError(f"{ENV_PUBLIC_URL}의 호스트나 포트가 올바르지 않다")
+    return f"{scheme}://{host}" + ("" if port in (None, _DEFAULT_PORTS[scheme]) else f":{port}")
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS users (github_id INTEGER PRIMARY KEY, login TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS oauth_states (state_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL)",
@@ -155,9 +172,7 @@ class WebAuth:
         parts = [p.strip() for p in env.get(ENV_ALLOWED, "").split(",") if p.strip()]
         if not parts or not all(p.isdigit() for p in parts):
             raise AuthConfigError(f"{ENV_ALLOWED}는 쉼표로 구분한 GitHub 숫자 ID 목록이어야 한다(계정 이름이 아니다)")
-        public = env.get(ENV_PUBLIC_URL, "").strip().rstrip("/")
-        if not _PUBLIC_URL.fullmatch(public):
-            raise AuthConfigError(f"{ENV_PUBLIC_URL}는 http(s)://호스트[:포트] 형식이어야 한다(경로 없이)")
+        public = _normalise_origin(env.get(ENV_PUBLIC_URL, "").strip().rstrip("/"))
         if urllib.parse.urlsplit(public).hostname not in LOCAL_HOSTS and not public.startswith("https://"):
             raise AuthConfigError(f"{ENV_PUBLIC_URL}가 이 컴퓨터(127.0.0.1·localhost)가 아니면 https여야 한다(쿠키가 평문으로 오가지 않게)")
         db = env.get(ENV_WEB_DB, "").strip()
