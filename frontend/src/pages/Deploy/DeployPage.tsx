@@ -55,8 +55,9 @@ function DeployOverview({
 
       <div className="ps-deploy-readiness">
         <h2 className="ps-deploy-readiness-title">
-          {backend.mode === 'aws' ? '승인하면 실제 AWS에 만들어요' : '실제 배포는 아직 준비 중이에요'}
+          {backend.mode !== null && !backend.deployEnabled ? '이 서버에서는 배포가 닫혀 있어요' : '실제 배포는 아직 준비 중이에요'}
         </h2>
+        {backend.deployBlockedReason && <p className="ps-deploy-header-note">{backend.deployBlockedReason}</p>}
         <div className="ps-deploy-readiness-stats">
           <div className="ps-deploy-stat">
             <p className="ps-deploy-stat-label">팀원 접속 방식</p>
@@ -223,8 +224,8 @@ function AwsConnect({
               <button
                 type="button"
                 className="ps-deploy-primary-button"
+                disabled={isConnecting || !backend.deployEnabled}
                 onClick={onConnect}
-                disabled={isConnecting}
               >
                 {isConnecting ? '연결 확인 중…' : '연결 확인'}
               </button>
@@ -295,9 +296,8 @@ function AwsConnect({
           </button>
         </div>
         <p className="ps-deploy-footnote">
-          {backend.mode === 'aws'
-            ? '서버를 시작할 때 MFA로 맡은 역할과 같은지 확인해요. 역할을 새로 만들지는 않아요.'
-            : '화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.'}
+          {backend.deployBlockedReason ??
+            '화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.'}
         </p>
       </div>
     </>
@@ -355,7 +355,7 @@ function ApprovalRequest({
             <p className="ps-deploy-header-note">
               {backend.label}
               {backend.mode === 'mock' ? '(승인 눌러도 실제로 만들지 않음)' : ''}
-              {backend.mode === 'aws' ? '(승인하면 실제 AWS에 만들어요)' : ''}
+              {backend.mode !== null && !backend.deployEnabled ? '(이 서버에서는 배포가 닫혀 있어 승인할 수 없어요)' : ''}
             </p>
           </div>
           <div className="ps-deploy-approval-divider" />
@@ -432,7 +432,7 @@ function ApprovalRequest({
                 <button
                   type="button"
                   className="ps-deploy-primary-button"
-                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted || backend.mode === null}
+                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted || backend.mode === null || !backend.deployEnabled}
                   onClick={onSubmit}
                 >
                   {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}

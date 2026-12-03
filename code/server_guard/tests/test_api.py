@@ -358,7 +358,8 @@ def _prepare(project):
 def test_engine_mode_reports_its_own_label(engine_mode):
     from server_guard.web_backend import MODE_LABELS
 
-    assert client.get("/api/backend").json() == {"mode": "engine", "label": MODE_LABELS["engine"], "instance": engine_mode.instance}
+    assert client.get("/api/backend").json() == {"mode": "engine", "label": MODE_LABELS["engine"], "instance": engine_mode.instance,
+                                                 "deploy_enabled": True, "deploy_blocked_reason": None}
 
 
 def test_engine_mode_tampered_digest_creates_nothing_and_the_real_digest_runs_the_gate(engine_mode, project):
@@ -614,3 +615,51 @@ def test_the_cleanup_screen_keeps_polling_while_running_or_backing_up():
     result_poll = text.split("}, RESULT_POLL_INTERVAL_MS)", 1)[0].rsplit("useEffect(", 1)[1]
     assert "resultData.running" in result_poll and "'실행 중'" in result_poll and "'확인 중'" in result_poll
     assert "backupState !== 'loading'" in text and text.count("}, RESULT_POLL_INTERVAL_MS)") >= 2   # 백업 진행 중에도 계획을 다시 묻는다
+
+
+# ---- #200 3차 자동 리뷰 ③·④·⑤: 실행 중 배너·조회 실패 뒤 재시도·배포 차단 계약 ----
+
+def test_a_failed_poll_schedules_another_try():
+    """조회가 한 번 실패해도 다음 조회를 예약한다 — 상태가 안 바뀌어 effect가 다시 돌지 않는 문제(#200 3차 ④)."""
+    text = FRONTEND_USE_CLEANUP.read_text(encoding="utf-8")
+    polls = [chunk.rsplit("useEffect(", 1)[1] for chunk in text.split("}, RESULT_POLL_INTERVAL_MS)")[:-1]]
+    assert len(polls) >= 2
+    for body in polls:
+        catch = body.split(".catch(", 1)[1].split("\n", 1)[0]
+        assert "setPollRetry" in catch, catch
+    assert "pollRetry" in text.split("}, RESULT_POLL_INTERVAL_MS)")[1].split("]", 2)[0] + text.split("}, RESULT_POLL_INTERVAL_MS)")[1]
+
+
+def test_the_result_banner_is_not_final_while_running():
+    page = FRONTEND_CLEANUP_PAGE.read_text(encoding="utf-8")
+    pending = page.split("const isPending =", 1)[1].split("\n  const", 1)[0]
+    assert "data.running" in pending and "'실행 중'" in pending and "'확인 중'" in pending
+    banner = page.split("const bannerTitle =", 1)[1].split("\n\n", 1)[0]
+    assert banner.index("isRunning") < banner.index("정리를 마쳤어요")     # 실행 중이면 완료 문구보다 먼저 걸린다
+
+
+def test_the_plan_screen_shows_a_backup_in_progress_and_blocks_another_click():
+    """같은 계열 점검: 서버가 백그라운드로 백업 중(`backupState: loading`)인데 화면이 「백업 만들기」를 다시 누르게 두면 상태 표시가 어긋난다."""
+    page = FRONTEND_CLEANUP_PAGE.read_text(encoding="utf-8")
+    assert "backupState === 'loading' &&" in page
+    busy = page.split("const isBusy =", 1)[1].split("\n", 1)[0]
+    assert "backupState === 'loading'" in busy
+
+
+def test_backend_reports_the_deploy_contract(monkeypatch):
+    body = client.get("/api/backend").json()
+    assert body["deploy_enabled"] is True and body["deploy_blocked_reason"] is None
+    from server_guard.web_backend import DeployBackend, WebBackend
+    monkeypatch.setattr(api_module, "BACKEND", WebBackend("aws", DeployBackend(None, disabled_reason="aws 모드 배포는 닫혀 있어요 — 복구 역할 준비 전")))
+    body = client.get("/api/backend").json()
+    assert body["deploy_enabled"] is False and "복구" in body["deploy_blocked_reason"]
+
+
+def test_the_deploy_screen_follows_the_deploy_contract():
+    page = FRONTEND_DEPLOY_PAGE.read_text(encoding="utf-8")
+    approve_disabled = page.split("승인하고 만들기", 1)[0].rsplit("disabled=", 1)[1]
+    assert "!backend.deployEnabled" in approve_disabled
+    connect_disabled = page.split("onClick={onConnect}", 1)[0].rsplit("disabled=", 1)[1]
+    assert "!backend.deployEnabled" in connect_disabled
+    assert "승인하면 실제 AWS에 만들어요" not in page or "deployEnabled" in page.split("승인하면 실제 AWS에 만들어요", 1)[0].rsplit("{", 2)[-2]
+    assert "backend.deployBlockedReason" in page

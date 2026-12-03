@@ -124,7 +124,13 @@ export function getOpsStatus(planId: string): Promise<OpsStatusResponse> {
 // 화면이 짐작하지 않고 이 응답의 `label`을 그대로 보여준다(api.py `/api/backend`, web_backend.MODE_LABELS).
 export type BackendMode = 'mock' | 'engine' | 'aws'
 
-export type BackendModeResponse = { mode: BackendMode; label: string; instance: string }
+export type BackendModeResponse = {
+  mode: BackendMode
+  label: string
+  instance: string
+  deploy_enabled: boolean // 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다
+  deploy_blocked_reason: string | null
+}
 
 export function getBackendMode(): Promise<BackendModeResponse> {
   return apiGet<BackendModeResponse>('/api/backend')

@@ -193,12 +193,15 @@ class BackendOut(BaseModel):
     mode: str
     label: str
     instance: str  # 서버 인스턴스 ID(시작할 때마다 새로) — 위험 작업 요청에 함께 보내 서버가 대조한다(web_backend.WebBackend.check_client)
+    deploy_enabled: bool = True          # 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다(화면은 연결·승인 버튼을 막는다)
+    deploy_blocked_reason: str | None = None
 
 
 @app.get("/api/backend", response_model=BackendOut)
 def backend_mode() -> BackendOut:
     """화면이 「모의 응답인지·실제 게이트인지·실제 AWS인지」를 서버의 실제 모드에서 받아 그대로 표시한다(화면이 스스로 짐작하지 않는다)."""
-    return BackendOut(mode=BACKEND.mode, label=BACKEND.label, instance=BACKEND.instance)
+    return BackendOut(mode=BACKEND.mode, label=BACKEND.label, instance=BACKEND.instance, deploy_enabled=BACKEND.deploy_enabled,
+                      deploy_blocked_reason=BACKEND.deploy_blocked_reason)
 
 
 def _check_client(expected_mode: str | None, server_instance: str | None) -> None:

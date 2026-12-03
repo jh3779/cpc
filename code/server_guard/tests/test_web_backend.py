@@ -827,17 +827,25 @@ def test_an_interrupted_snapshot_call_is_resolved_from_its_request_tag_on_restar
     assert cb.blocked_reason() is None
 
 
-def test_an_interrupted_restore_check_reports_leftover_temp_volumes_on_restart(tmp_path):
+def test_an_interrupted_restore_check_tracks_only_its_own_temp_volumes_and_cleans_them_on_restart(tmp_path):
+    """복원 검사 호출 중 죽었다: 호출 전에 감사에 남긴 「이미 있던 임시 볼륨」과 비교해 **새로 생긴 것만** 우리 것으로 보고 정확한 ID로 지운다(#200 3차 ①)."""
+    from server_guard.audit import FileAuditLog
     from server_guard.executor import DurableIntentLog
     cloud, clock = engine_world("p1")
     fake = cloud._inner
-    temp = fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(minutes=1))   # 임시 볼륨을 만든 뒤 지우기 전에 죽었다
-    DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-p1-rc-snap-x", "restore_check", "snap-x")
+    older = fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(days=1))    # 다른 실행이 남긴 것(우리 것 아님)
+    FileAuditLog(tmp_path / "web_audit.jsonl", clock.now).append("intent", request_id="web-p1-rc-snap-x-1", resource_id="snap-x",
+                                                                 code="backup_restore_check", details={"before": [older]})
+    DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-p1-rc-snap-x-1", "restore_check", "snap-x")
+    ours = fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(minutes=1))   # 호출이 만든 임시 볼륨, 지우기 전에 죽었다
     cb, _ = watched_cleanup(tmp_path, tag="srv2")
     out = cb.recover(cloud)
-    assert out["web-p1-rc-snap-x"] == "TEMP_VOLUMES_LISTED"
-    assert temp in (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+    assert out["web-p1-rc-snap-x-1"] == "TEMP_VOLUMES_TRACKED"
+    with pytest.raises(NotFound):
+        fake.get(ours)                                                # 정확한 ID로 지웠다
+    assert fake.get(older) is not None                                # 남의 임시 볼륨은 건드리지 않았다
     assert DurableIntentLog(tmp_path / "web_backup_intents.json").pending() == []
+    assert ours in (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
 
 
 def test_an_unreadable_backup_record_keeps_new_work_blocked(tmp_path):
@@ -936,3 +944,132 @@ def test_the_approved_run_makes_no_unrecorded_backup_for_a_late_candidate(tmp_pa
     assert s.error is None, s.error                                   # 감시 래퍼의 단언(기록 없는 과금 호출)이 터지지 않았다
     assert worlds["p1"].checked == checked_before
     assert fake.list_snapshots(late) == [] and late not in s.results
+
+
+# ---------------------------------------------------------------- #200 3차 자동 리뷰 필수 보완(대상 0ec55c11)
+class LeakyRestoreCloud:
+    """실제 어댑터처럼 복원 검사가 **새 임시 볼륨을 만들고**(호출마다 다른 ID), 그 삭제가 실패해 남는 경우를 재현한다.
+    `delete_failures`번까지는 임시 볼륨 삭제(우리 정리 호출)도 실패한다."""
+
+    def __init__(self, inner, delete_failures=0):
+        self.inner, self.fake = inner, inner._inner
+        self.made: list[str] = []
+        self.delete_failures = delete_failures
+
+    def start_restore_check(self, snapshot_id):
+        tmp = self.fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(0))   # 지우지 못하고 남는다
+        self.made.append(tmp)
+        return self.inner.start_restore_check(snapshot_id)
+
+    def delete(self, resource_id, kind=None):
+        if resource_id in self.made and self.delete_failures > 0:
+            self.delete_failures -= 1
+            from server_guard.port import AccessDenied
+            raise AccessDenied(resource_id)
+        return self.inner.delete(resource_id, kind)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def leaky_cleanup(state_dir, delete_failures=0, tag="srv1"):
+    from server_guard.audit import FileAuditLog
+    worlds = {}
+
+    def world_for(pid):
+        cloud, clock = engine_world(pid)
+        worlds[pid] = LeakyRestoreCloud(cloud, delete_failures)
+        return worlds[pid], clock
+    cb = CleanupBackend(world_for, audit=FileAuditLog(state_dir / "web_audit.jsonl", SimClock().now),
+                        intents_path=state_dir / "web_cleanup_intents.json", backup_intents_path=state_dir / "web_backup_intents.json",
+                        request_tag=tag)
+    return cb, worlds
+
+
+def test_a_leftover_restore_check_volume_is_recorded_by_its_real_id_and_deleted(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cb, worlds = leaky_cleanup(tmp_path)
+    cb.backup("p1")
+    w = worlds["p1"]
+    assert len(w.made) == 1 and len(set(w.made)) == 1
+    tmp = w.made[0]
+    with pytest.raises(NotFound):
+        w.fake.get(tmp)                                               # 남은 임시 볼륨을 정확한 ID로 지웠다
+    audit = (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+    assert tmp in audit
+    assert DurableIntentLog(tmp_path / "web_backup_intents.json").pending() == []
+    assert cb.session("p1").backup == "done"
+
+
+def test_a_leftover_restore_check_volume_that_cannot_be_deleted_stays_tracked_and_blocks(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cb, worlds = leaky_cleanup(tmp_path, delete_failures=5)
+    cb.backup("p1")
+    w = worlds["p1"]
+    tmp = w.made[0]
+    assert w.fake.get(tmp) is not None                                # 아직 남아 과금 중
+    pend = DurableIntentLog(tmp_path / "web_backup_intents.json").pending()
+    assert [e["resource_id"] for e in pend] == [tmp]                  # 원본 볼륨 ID가 아니라 실제 임시 볼륨 ID를 기록하고 닫지 않았다
+    assert cb.session("p1").backup == "failed" and cb.blocked_reason() is not None
+    w.delete_failures = 0                                             # 권한·일시 오류가 풀린 뒤 재시작
+    cb2, _ = leaky_cleanup(tmp_path, tag="srv2")
+    out = cb2.recover(w)
+    assert out[pend[0]["request_id"]] == "TEMP_DELETED"
+    with pytest.raises(NotFound):
+        w.fake.get(tmp)
+    assert cb2.blocked_reason() is None
+
+
+def test_a_stale_snapshot_is_refreshed_so_the_gate_can_allow_the_delete(tmp_path):
+    """24시간보다 오래된 스냅샷만 있으면 새 백업을 만든다 — 그래야 승인 뒤 게이트가 backup_stale로 보류하지 않는다(#200 3차 ②)."""
+    worlds = {}
+
+    def world_for(pid):
+        cloud, clock = engine_world(pid)
+        fake = cloud._inner
+        for v in [r for r in fake.list_inventory() if r.kind == "volume" and r.tags.get("env") == "test" and getattr(r, "state", "") == "available"]:
+            fake.seed_snapshot(v.id, age=timedelta(days=5), tags={"env": "test"})
+        worlds[pid] = WatchedCloud(cloud, tmp_path)
+        return worlds[pid], clock
+    from server_guard.audit import FileAuditLog
+    cb = CleanupBackend(world_for, audit=FileAuditLog(tmp_path / "web_audit.jsonl", SimClock().now),
+                        intents_path=tmp_path / "web_cleanup_intents.json", backup_intents_path=tmp_path / "web_backup_intents.json")
+    cb.backup("p1")
+    s = cb.session("p1")
+    assert s.backup == "done" and any(k == "snapshot" for k, _ in worlds["p1"].checked)   # 새 스냅샷을 만들었다(기록 뒤)
+    cb.submit("p1", "approve", True, "initial")
+    deleted = [r for r in s.results.values() if r.action == "delete" and r.kind == "volume"]
+    assert deleted and all(r.outcome == "EXECUTED" for r in deleted), [(r.outcome, r.code) for r in deleted]
+
+
+def test_while_running_the_remaining_lines_do_not_claim_a_final_state():
+    cb, _ = engine_cleanup()
+    s = cb.session("p-r")
+    s.running = True
+    try:
+        lines = cb.remaining_lines(s)
+        assert len(lines) == 1 and "실행 중" in lines[0]
+    finally:
+        s.running = False
+
+
+def test_a_retry_run_shows_its_targets_as_running_not_their_old_failure():
+    from server_guard.pipeline import StepResult
+    cb, _ = engine_cleanup()
+    s = cb.session("p-rr")
+    it = cb.deletes(s)[0]
+    s.results[it.resource_id] = StepResult(it.resource_id, it.kind, it.label, it.action, "DENIED", "no_backup")
+    s.targets = frozenset({it.resource_id})
+    s.running = True
+    try:
+        row = next(r for r in cb.result_rows(s) if r["resource"] == wb.display_name(it))
+        assert row["status"] == "실행 중"
+    finally:
+        s.running = False
+
+
+def test_the_backend_reports_whether_deploy_is_open_and_why_not():
+    assert make_backend({}).deploy_enabled is True
+    assert make_backend({wb.ENV_WEB_BACKEND: "engine"}).deploy_enabled is True
+    b = make_backend(aws_env(), token_provider=Prompt(), sts=FakeSts())
+    assert b.deploy_enabled is False and "복구" in (b.deploy_blocked_reason or "")

@@ -6,9 +6,21 @@ import type { BackendMode } from '../lib/serverGuardApi'
 // 서버에서 모드를 받기 전·받지 못했을 때의 표기. 어느 모드라고도 단정하지 않는다(모의라고 안심시키지도, 실제라고 말하지도 않는다).
 export const BACKEND_MODE_UNKNOWN_LABEL = '실행 모드 확인 전 · 실제 AWS·게이트 실행 여부 모름'
 
-export type BackendModeState = { mode: BackendMode | null; label: string; instance: string | null }
+export type BackendModeState = {
+  mode: BackendMode | null
+  label: string
+  instance: string | null
+  deployEnabled: boolean // 서버가 배포(생성)를 받는가 — 모르면 false(연결·승인 버튼을 막는다)
+  deployBlockedReason: string | null
+}
 
-const UNKNOWN: BackendModeState = { mode: null, label: BACKEND_MODE_UNKNOWN_LABEL, instance: null }
+const UNKNOWN: BackendModeState = {
+  mode: null,
+  label: BACKEND_MODE_UNKNOWN_LABEL,
+  instance: null,
+  deployEnabled: false,
+  deployBlockedReason: null,
+}
 
 // 정리 화면 오른쪽 안내의 모드별 설명. 모드 이름 자체(label)는 서버가 준 것을 쓴다.
 export const BACKEND_MODE_NOTE: Record<BackendMode | 'unknown', { title: string; desc: string }> = {
@@ -35,7 +47,13 @@ function publish(state: BackendModeState) {
 async function fetchMode(): Promise<BackendModeState> {
   try {
     const r = await getBackendMode()
-    return { mode: r.mode, label: r.label, instance: r.instance }
+    return {
+      mode: r.mode,
+      label: r.label,
+      instance: r.instance,
+      deployEnabled: r.deploy_enabled === true,
+      deployBlockedReason: r.deploy_blocked_reason ?? null,
+    }
   } catch {
     return UNKNOWN
   }

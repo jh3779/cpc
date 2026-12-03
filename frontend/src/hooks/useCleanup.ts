@@ -47,6 +47,9 @@ export function useCleanup(planId: string) {
   const [reReviewData, setReReviewData] = useState<CleanupReReviewData | null>(null)
   const [reReviewStatus, setReReviewStatus] = useState<AsyncStatus>('idle')
 
+  // 폴링 조회가 실패하면 이 값을 올려 effect를 다시 돌린다 — 실패만으로는 상태가 바뀌지 않아 다음 조회가 예약되지 않던 문제(#200 3차 ④)
+  const [pollRetry, setPollRetry] = useState(0)
+
   const loadResult = useCallback(() => {
     setResultStatus('loading')
     fetchCleanupResult(planId)
@@ -124,11 +127,11 @@ export function useCleanup(planId: string) {
     const timer = setTimeout(() => {
       fetchCleanupResult(planId)
         .then((data) => setResultData(data))
-        .catch(() => {}) // 폴링 실패는 조용히 다음 시도를 기다린다 — 화면을 에러로 덮지 않는다
+        .catch(() => setPollRetry((n) => n + 1)) // 폴링 실패는 화면을 에러로 덮지 않고 다음 조회를 예약한다
     }, RESULT_POLL_INTERVAL_MS)
 
     return () => clearTimeout(timer)
-  }, [subStep, resultData, planId])
+  }, [subStep, resultData, planId, pollRetry])
 
   // 실제 AWS 모드는 백업(스냅샷·복원 검사)도 백그라운드로 돈다 — 계획 화면에서 백업이 "진행 중"이면 끝날 때까지 계획을 다시 묻는다.
   useEffect(() => {
@@ -137,11 +140,11 @@ export function useCleanup(planId: string) {
     const timer = setTimeout(() => {
       fetchCleanupPlan(planId)
         .then((data) => setPlanData(data))
-        .catch(() => {})
+        .catch(() => setPollRetry((n) => n + 1)) // 실패해도 다음 조회를 예약한다
     }, RESULT_POLL_INTERVAL_MS)
 
     return () => clearTimeout(timer)
-  }, [subStep, planData, planId])
+  }, [subStep, planData, planId, pollRetry])
 
   const loadPlan = useCallback(() => {
     setPlanStatus('loading')

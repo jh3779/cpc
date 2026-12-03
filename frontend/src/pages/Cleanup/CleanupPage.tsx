@@ -112,7 +112,7 @@ function PlanAndBackup({
   onContinueToApproval: () => void
 }) {
   const { backupState } = data
-  const isBusy = backupActionStatus === 'loading'
+  const isBusy = backupActionStatus === 'loading' || backupState === 'loading' // 서버가 백그라운드로 백업 중(실제 AWS 모드)이어도 다시 누르지 않게
   const backend = useBackendMode()
   const costSuffix = backend.mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
   const backendUnknown = backend.mode === null // 서버 모드를 모르면 백업·승인(위험 작업) 버튼을 막는다
@@ -174,10 +174,20 @@ function PlanAndBackup({
             <p className="ps-cleanup-info-box-desc">먼저 백업을 만들고 완료 상태를 확인해 주세요.</p>
           </div>
         )}
+        {backupState === 'loading' && (
+          <div className="ps-cleanup-info-box">
+            <p className="ps-cleanup-info-box-title">백업 진행 중 · 스냅샷과 복원 검사를 기다려요.</p>
+            <p className="ps-cleanup-info-box-desc">끝나면 이 화면이 저절로 바뀌어요.</p>
+          </div>
+        )}
         {backupState === 'failed' && (
           <div className="ps-cleanup-info-box">
-            <p className="ps-cleanup-info-box-title">백업 실패 · 아직 사본이 없어요.</p>
-            <p className="ps-cleanup-info-box-desc">백업 권한을 확인하지 못했어요. 권한을 확인한 뒤 다시 시도해 주세요.</p>
+            <p className="ps-cleanup-info-box-title">백업 실패 · 아직 쓸 수 있는 사본이 없어요.</p>
+            <p className="ps-cleanup-info-box-desc">
+              {backend.mode === 'mock'
+                ? '백업 권한을 확인하지 못했어요. 권한을 확인한 뒤 다시 시도해 주세요.'
+                : '백업이나 복원 검사를 마치지 못했어요(권한·만드는 중인 스냅샷·남은 임시 볼륨 등). 서버 감사 기록에서 사유를 확인한 뒤 다시 시도해 주세요.'}
+            </p>
           </div>
         )}
         {backupState === 'done' && (
@@ -194,7 +204,7 @@ function PlanAndBackup({
         {backupState !== 'done' && (
           <>
             <button type="button" className="ps-cleanup-button-amber" disabled={isBusy || backendUnknown} onClick={onBackupAction}>
-              {isBusy ? '백업 요청 중…' : backupState === 'failed' ? '다시 시도' : '백업 만들기'}
+              {backupState === 'loading' ? '백업 진행 중…' : isBusy ? '백업 요청 중…' : backupState === 'failed' ? '다시 시도' : '백업 만들기'}
             </button>
             <button type="button" className="ps-cleanup-button-disabled" disabled>
               삭제 전 최종 확인
@@ -351,7 +361,9 @@ function Approval({
 
 function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFailed: () => void }) {
   const hasFailure = data.rows.some((row) => row.status.includes('실패'))
-  const isPending = data.rows.some((row) => row.status.includes('확인 중'))
+  // 서버가 아직 실행 중이거나(백그라운드) 「실행 중」·「확인 중」인 행이 있으면 끝난 것이 아니다 — 완료 배너를 보이지 않는다(#200 3차 ③)
+  const isRunning = data.running === true || data.rows.some((row) => row.status.includes('실행 중'))
+  const isPending = data.running === true || data.rows.some((row) => row.status.includes('확인 중') || row.status.includes('실행 중'))
   const backend = useBackendMode()
   const rdsRow = data.rows.find((row) => row.resource === 'RDS')
   // RDS 행이 있을 때만 RDS를 말한다(가상 환경·실제 AWS 모드의 결과에는 RDS 행이 없을 수 있다)
@@ -360,7 +372,9 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
     : rdsRow.status.includes('확인 중')
       ? 'RDS는 확인 중이에요.'
       : 'RDS는 삭제 확인 완료예요.'
-  const bannerTitle = hasFailure
+  const bannerTitle = isRunning
+    ? `실행 중 · 끝나면 결과를 보여 줘요(${backend.label}).`
+    : hasFailure
     ? '일부 삭제 완료 · 남은 자원을 확인해 주세요.'
     : isPending
       ? `확인 중 · 삭제 확인을 기다려요(${backend.label}).`

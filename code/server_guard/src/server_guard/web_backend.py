@@ -107,7 +107,7 @@ class DeployBackend:
                  disabled_reason: str = "이 서버 설정에서는 배포(생성)를 하지 않아요.") -> None:
         self._cloud_for = cloud_for                  # None = 이 모드에서는 배포(생성)를 하지 않는다
         self._now = now or (lambda: datetime.now(timezone.utc))
-        self._disabled_reason = disabled_reason      # 배포를 닫은 이유(화면에 그대로 보인다)
+        self.disabled_reason = disabled_reason       # 배포를 닫은 이유(화면에 그대로 보인다)
         self._plans: OrderedDict[str, Deployment] = OrderedDict()
         self._state: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
@@ -145,7 +145,7 @@ class DeployBackend:
 
     def connect(self, plan_id: str, role_arn: str) -> bool:
         if not self.enabled:
-            raise WebActionError(409, self._disabled_reason)
+            raise WebActionError(409, self.disabled_reason)
         with self._lock:
             self._state_for(plan_id)["connected"] = True
         return True
@@ -168,7 +168,7 @@ class DeployBackend:
             if state["approval"] in ("executing", "executed"):
                 raise WebActionError(409, "이미 승인해 실행한 계획이에요 — 새로 준비해 주세요.")
             if not self.enabled:
-                raise WebActionError(409, self._disabled_reason)
+                raise WebActionError(409, self.disabled_reason)
             if not state["connected"]:
                 raise WebActionError(400, "AWS 연결이 필요해요.")
             dep = self._plans.get(plan_id)
@@ -291,6 +291,7 @@ class CleanupSession:
     approval: str = "pending"             # pending | held | approved
     running: bool = False
     approved_at: datetime | None = None
+    targets: frozenset[str] = frozenset()  # 지금(또는 마지막) 실행이 다루는 승인 대상 — 실행 중에는 예전 결과 대신 「실행 중」으로 보인다
     results: dict[str, StepResult] = field(default_factory=dict)
     error: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -332,11 +333,13 @@ class CleanupBackend:
         return DurableIntentLog(self.backup_intents_path) if self.backup_intents_path is not None else self._mem_backup
 
     def recover(self, cloud: Any) -> dict[str, str]:
-        """서버 시작 때(요청을 받기 전) 지난 실행이 남긴 의도를 클라우드와 대조해 확정한다(읽기만).
+        """서버 시작 때(요청을 받기 전) 지난 실행이 남긴 의도를 클라우드와 대조해 확정한다.
         - 삭제 의도: `executor.resume`(사라졌으면 실행된 것, 남아 있으면 그 승인을 닫음, 읽지 못하면 `UNKNOWN`)
-        - 백업 의도: 스냅샷은 요청 태그(`cleanup-request-id`)로 찾아 ID를, 복원 검사는 남은 임시 볼륨(`purpose=restore-check`)을 감사 기록에 남긴 뒤 닫는다.
-          지우지는 않는다(남은 임시 볼륨은 aws 화면의 정리 대상으로 다시 제안된다). 읽지 못하면 의도를 남겨 새 실행을 막는다.
-        감사 기록을 먼저 쓰고 의도를 닫는다 — 기록이 저장되지 않으면 의도가 남아 다음 시작에서 다시 확정한다."""
+        - 스냅샷 호출: 요청 태그(`cleanup-request-id`)로 찾은 스냅샷 ID를 감사에 남기고 닫는다.
+        - 복원 검사 호출: 호출 전에 감사에 남긴 「이미 있던 임시 볼륨」과 지금을 비교해 **새로 생긴 임시 볼륨만** 우리 것으로 보고 각각 추적 기록을 남긴다
+          (`restore_temp`). 호출 전 감사가 없으면 호출하지 않은 것이다.
+        - 남은 임시 볼륨(`restore_temp`): 정확한 ID로 지우고, 클라우드에서 사라졌거나 삭제 중일 때만 닫는다. 못 지우면 남겨 새 실행을 막는다.
+        읽지 못하면 의도를 남겨 새 실행을 막는다. 감사 기록을 먼저 쓰고 의도를 닫는다."""
         out: dict[str, str] = {}
         try:
             out.update(resume(cloud, self.ledger, self._intents(), audit=self.audit))
@@ -344,7 +347,7 @@ class CleanupBackend:
             self.recovery_error = type(exc).__name__
         self.unresolved = [rid for rid, r in out.items() if r == "UNKNOWN"]
         log = self._backup_intents()
-        for e in log.pending():
+        for e in [x for x in log.pending() if x["action"] != "restore_temp"]:
             rid, target = e["request_id"], e["resource_id"]
             try:
                 if e["action"] == "snapshot":
@@ -352,9 +355,14 @@ class CleanupBackend:
                     details: dict[str, Any] = {"action": "snapshot", "snapshots": found}
                     result = "BACKUP_FOUND" if found else "BACKUP_NOT_FOUND"
                 else:
-                    temps = sorted(r.id for r in cloud.list_inventory(["volume"])
-                                   if r.tags.get("purpose") == "restore-check" and r.tags.get(SCOPE_TAG[0]) == SCOPE_TAG[1])
-                    details, result = {"action": "restore_check", "temp_volumes": temps}, "TEMP_VOLUMES_LISTED"
+                    before = self._before_of(rid)
+                    if before is None:
+                        details, result = {"action": "restore_check", "note": "호출 전 감사 없음 — 호출하지 않았다"}, "NOT_CALLED"
+                    else:
+                        new = sorted(self._temp_ids(cloud) - set(before))
+                        for t in new:
+                            self._track_temp(rid, t, self.audit)
+                        details, result = {"action": "restore_check", "temp_volumes": new}, "TEMP_VOLUMES_TRACKED"
             except CloudError:
                 out[rid] = "UNKNOWN"
                 self.unresolved.append(rid)
@@ -363,7 +371,71 @@ class CleanupBackend:
                 self.audit.append("resumed", request_id=rid, resource_id=target, code="backup_resumed", details={**details, "result": result})
             log.done(rid)
             out[rid] = result
+        for e in [x for x in log.pending() if x["action"] == "restore_temp"]:
+            out[e["request_id"]] = self._resolve_temp(cloud, e["request_id"], e["resource_id"], self.audit)
+            if out[e["request_id"]] == "TEMP_LEFT":
+                self.unresolved.append(e["request_id"])
         return out
+
+    def _before_of(self, rid: str) -> list[str] | None:
+        """복원 검사 호출 전에 감사에 남긴 「이미 있던 임시 볼륨」 목록. 감사가 없으면(호출 전에 죽음·메모리 기록) None."""
+        if self.audit is None:
+            return None
+        for x in reversed(self.audit.entries):
+            if x.get("event") == "intent" and x.get("request_id") == rid:
+                return list((x.get("details") or {}).get("before", []))
+        return None
+
+    @staticmethod
+    def _temp_ids(cloud: Any) -> set[str]:
+        """복원 검사 임시 볼륨(`env=test`·`purpose=restore-check`) 중 지우는 중이 아닌 것."""
+        return {r.id for r in cloud.list_inventory(["volume"])
+                if r.tags.get("purpose") == "restore-check" and r.tags.get(SCOPE_TAG[0]) == SCOPE_TAG[1]
+                and getattr(r, "state", "") not in ("deleting", "deleted")}
+
+    def _track_temp(self, rid: str, temp_id: str, audit: Any) -> str:
+        """남은 임시 볼륨을 **실제 ID로** 추적 기록에 올린다(지워질 때까지 열려 있다)."""
+        trid = f"{rid}-tmp-{temp_id}"
+        self._backup_intents().claim(trid, "restore_temp", temp_id)
+        if audit is not None:
+            audit.append("held", request_id=trid, resource_id=temp_id, code="restore_temp_left", details={"restore_check": rid})
+        return trid
+
+    def _resolve_temp(self, cloud: Any, trid: str, temp_id: str, audit: Any) -> str:
+        """남은 임시 볼륨을 정확한 ID로 지운다. 클라우드에서 사라졌거나 삭제 중으로 확인될 때만 추적을 닫는다. 우리 임시 볼륨 태그가 아니면 지우지 않는다."""
+        log = self._backup_intents()
+
+        def gone_or_deleting() -> bool:
+            try:
+                r = cloud.get(temp_id, "volume")
+            except NotFound:
+                return True
+            return getattr(r, "state", "") in ("deleting", "deleted")
+        try:
+            if gone_or_deleting():
+                result = "TEMP_GONE"
+            else:
+                r = cloud.get(temp_id, "volume")
+                if r.tags.get("purpose") != "restore-check" or r.tags.get(SCOPE_TAG[0]) != SCOPE_TAG[1]:
+                    if audit is not None:
+                        audit.append("held", request_id=trid, resource_id=temp_id, code="restore_temp_not_ours")
+                    return "TEMP_LEFT"
+                if audit is not None:
+                    audit.append("intent", request_id=trid, resource_id=temp_id, code="restore_temp_delete")
+                cloud.delete(temp_id, "volume")
+                if not gone_or_deleting():
+                    if audit is not None:
+                        audit.append("held", request_id=trid, resource_id=temp_id, code="restore_temp_still_there")
+                    return "TEMP_LEFT"
+                result = "TEMP_DELETED"
+        except CloudError as exc:
+            if audit is not None:
+                audit.append("held", request_id=trid, resource_id=temp_id, code="restore_temp_delete_failed", details={"error": type(exc).__name__})
+            return "TEMP_LEFT"
+        if audit is not None:
+            audit.append("executed", request_id=trid, resource_id=temp_id, code=f"restore_temp:{result}")
+        log.done(trid)
+        return result
 
     def blocked_reason(self) -> str | None:
         """결과를 확정하지 못한 삭제 의도가 기록 파일에 남아 있으면 그 사유. 시작 복구가 `UNKNOWN`으로 남긴 것·복구가 실패한 것·다른 실행이 진행 중인 것이
@@ -466,14 +538,14 @@ class CleanupBackend:
                     ok = False
         return ok
 
-    def _record(self, s: CleanupSession, kind: str, target: str) -> str:
+    def _record(self, s: CleanupSession, kind: str, target: str, details: dict[str, Any] | None = None) -> str:
         """호출 전 기록: 의도(파일, fsync) → 감사(파일, fsync). 둘 중 하나라도 저장하지 못하면 예외로 멈춘다(호출하지 않는다)."""
         self._seq += 1
         tag = f"{self.request_tag}-" if self.request_tag else ""
         rid = f"web-{tag}{s.plan_id}-{'bk' if kind == 'snapshot' else 'rc'}-{target}-{self._seq}"
         if not self._backup_intents().claim(rid, kind, target):
             raise WebActionError(409, "같은 백업 요청 ID가 이미 기록돼 있어요.")
-        s.pipeline.audit.append("intent", request_id=rid, resource_id=target, code=f"backup_{kind}")
+        s.pipeline.audit.append("intent", request_id=rid, resource_id=target, code=f"backup_{kind}", details=details or {})
         return rid
 
     def _done(self, s: CleanupSession, rid: str, kind: str, target: str, details: dict[str, Any]) -> None:
@@ -482,14 +554,15 @@ class CleanupBackend:
 
     def _snapshot(self, s: CleanupSession, vid: str) -> bool:
         v = s.pipeline.verifier
-        if v.status(vid) is not None:                         # 완료된 스냅샷이 이미 있다 → 새로 만들지 않는다
+        st = v.status(vid)
+        if st is not None and st.age <= s.pipeline.max_backup_age:   # 게이트가 받아 줄 만큼 새 스냅샷이 있다 → 새로 만들지 않는다(오래됐으면 새로 만든다, #200 3차 ②)
             return True
         if any(sn.state != "completed" for sn in s.cloud.list_snapshots(vid)):   # 만드는 중인 스냅샷이 있다(재시작 전 요청 등) → 중복으로 만들지 않고 다음에 다시
             return False
         rid = self._record(s, "snapshot", vid)
         sid = ensure_snapshot(s.cloud, vid, rid)
         self._done(s, rid, "snapshot", vid, {"snapshot": sid})
-        return s.pipeline._await(lambda: v.status(vid) is not None, self._backup_max_wait)
+        return s.pipeline._await(lambda: (x := v.status(vid)) is not None and x.snapshot_id == sid, self._backup_max_wait)
 
     def _restore_check(self, s: CleanupSession, vid: str) -> bool:
         v = s.pipeline.verifier
@@ -497,9 +570,17 @@ class CleanupBackend:
         if st is None:
             return False
         if st.check is None:                                  # 아직 요청하지 않았다 → 임시 볼륨을 만드는 호출이다
-            rid = self._record(s, "restore_check", st.snapshot_id)
+            before = self._temp_ids(s.cloud)                  # 호출 전에 이미 있던 임시 볼륨(감사에 남겨 재시작 복구가 「새로 생긴 것」을 가린다)
+            rid = self._record(s, "restore_check", st.snapshot_id, {"before": sorted(before)})
             v.request(vid)
-            self._done(s, rid, "restore_check", st.snapshot_id, {"volume": vid})
+            try:
+                left = sorted(self._temp_ids(s.cloud) - before)   # 지우지 못하고 남은 임시 볼륨(실제 ID)
+            except CloudError:
+                return False                                  # 남았는지 모른다 → 호출 의도를 열어 둔 채 실패(재시작 복구가 감사의 before로 가린다)
+            tracked = [(self._track_temp(rid, t, s.pipeline.audit), t) for t in left]
+            self._done(s, rid, "restore_check", st.snapshot_id, {"volume": vid, "leftover_temp_volumes": left})
+            if any(self._resolve_temp(s.cloud, trid, t, s.pipeline.audit) == "TEMP_LEFT" for trid, t in tracked):
+                return False                                  # 못 지운 임시 볼륨은 추적 기록에 남아 새 실행을 막는다
         s.pipeline._await(lambda: (x := v.status(vid)) is not None and x.check is not None and x.check.status != "RUNNING", self._backup_max_wait)
         st = v.status(vid)
         s.pipeline.audit.append("proposed", resource_id=vid, code="backup_prepared", details={"status": s.pipeline._backup_note([vid])})
@@ -555,6 +636,7 @@ class CleanupBackend:
                 targets = {it.resource_id for it in s.items if it.label == "cleanup"}
             self._guard()
             s.channel.approved = frozenset(targets)
+            s.targets = frozenset(targets)
             s.approval, s.approved_at = "approved", datetime.now(timezone.utc)   # 화면에 보이는 승인 시각은 실제 시각(가상 환경의 모의 시계가 아니라)
 
             def work() -> None:
@@ -582,8 +664,10 @@ class CleanupBackend:
         rows = []
         for it in s.items:
             r = s.results.get(it.resource_id)
-            if r is None:
-                status, detail = ("실행 중" if s.running else "실행 전"), "아직 결과가 없어요"
+            if s.running and (r is None or it.resource_id in s.targets):     # 실행 중인 대상은 예전 결과(예: 지난 실패)를 보이지 않는다
+                status, detail = "실행 중", "결과를 기다려요"
+            elif r is None:
+                status, detail = "실행 전", "아직 결과가 없어요"
             elif r.outcome == "EXECUTED" and r.action == "delete":
                 status, detail = self._confirm_deleted(s, r)
             elif r.outcome == "EXECUTED" and r.action == "stop":
@@ -619,6 +703,8 @@ class CleanupBackend:
         return ("중지됨", "클라우드 재조회에서 stopped") if state == "stopped" else ("중지 확인 중", f"상태 {state or '-'}")
 
     def remaining_lines(self, s: CleanupSession) -> list[str]:
+        if s.running:                                          # 실행 중에는 남은 자원·비용을 단정하지 않는다
+            return ["실행 중이에요 — 끝나면 남은 자원과 비용을 보여 줘요."]
         left = [it for it in s.items if it.label == "cleanup" and not (
             (r := s.results.get(it.resource_id)) is not None and r.outcome == "EXECUTED")]
         lines = []
@@ -648,6 +734,15 @@ class WebBackend:
     @property
     def label(self) -> str:
         return MODE_LABELS[self.mode]
+
+    @property
+    def deploy_enabled(self) -> bool:
+        """배포(생성)를 받는가 — mock은 스텁이 받고, engine은 가상 환경에서 받고, aws는 복구 역할 준비 전이라 닫혀 있다. 화면은 이 값으로 연결·승인 버튼을 막는다."""
+        return self.deploy is None or self.deploy.enabled
+
+    @property
+    def deploy_blocked_reason(self) -> str | None:
+        return None if self.deploy_enabled else self.deploy.disabled_reason  # type: ignore[union-attr]
 
     def check_client(self, expected_mode: str | None, server_instance: str | None) -> None:
         """위험 작업(배포 승인·정리 백업·정리 승인)의 요청이 **지금 이 서버**의 모드·인스턴스를 보고 보낸 것인지 확인한다.
