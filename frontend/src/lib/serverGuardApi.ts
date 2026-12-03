@@ -116,3 +116,13 @@ export type OpsStatusResponse = {
 export function getOpsStatus(planId: string): Promise<OpsStatusResponse> {
   return apiGet<OpsStatusResponse>(`/api/ops/status?plan_id=${encodeURIComponent(planId)}`)
 }
+
+// 서버의 실행 모드(`SERVER_GUARD_WEB_BACKEND`) — 배포·정리 화면의 「모의 응답인지·실제 게이트인지·실제 AWS인지」 표기는
+// 화면이 짐작하지 않고 이 응답의 `label`을 그대로 보여준다(api.py `/api/backend`, web_backend.MODE_LABELS).
+export type BackendMode = 'mock' | 'engine' | 'aws'
+
+export type BackendModeResponse = { mode: BackendMode; label: string }
+
+export function getBackendMode(): Promise<BackendModeResponse> {
+  return apiGet<BackendModeResponse>('/api/backend')
+}

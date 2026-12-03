@@ -255,10 +255,146 @@ def test_deploy_approval_rejects_an_unknown_action():
 FRONTEND_DEPLOY_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Deploy" / "DeployPage.tsx"
 
 
-def test_deploy_page_discloses_the_mock_response_in_all_three_spots():
+def test_deploy_page_discloses_the_server_mode_in_all_three_spots():
+    """D-073 ①의 표기는 이제 화면이 글자를 박아 두지 않고 서버의 실제 모드 표기(`/api/backend`의 label)를 보여 준다.
+    mock(기본)일 때 그 표기가 D-073 문구 그대로인지는 `test_backend_mode_*`가, 화면 세 자리(AWS 연결됨 · 승인 요청서 · 승인 완료)가
+    그 표기를 그리는지는 여기서 고정한다. 모드 문구를 화면에 다시 박아 두면(서버 모드와 어긋날 수 있으므로) 실패한다."""
+    from server_guard.web_backend import MODE_LABELS
+
     text = FRONTEND_DEPLOY_PAGE.read_text(encoding="utf-8")
-    disclosure = "모의 응답 · 실제 AWS 미연결 · 게이트 미실행"
-    assert text.count(disclosure) >= 3
+    assert "useBackendMode" in text
+    connected = text.index("awsStatus === 'connected' && <p className=\"ps-deploy-header-note\">{backend.label}</p>")
+    approval_doc = text.index("확인 코드 {data.confirmationCode}")
+    assert "{backend.label}" in text[approval_doc:approval_doc + 300]
+    approved = text.index("승인을 완료했어요 · 게이트 판정")
+    assert "{backend.label}" in text[approved:approved + 300]
+    assert connected >= 0
+    for label in MODE_LABELS.values():
+        assert label not in text
+
+
+FRONTEND_CLEANUP_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Cleanup" / "CleanupPage.tsx"
+FRONTEND_MODE_HOOK = Path(__file__).resolve().parents[3] / "frontend" / "src" / "hooks" / "useBackendMode.ts"
+
+
+def test_cleanup_page_takes_its_mode_disclosure_from_the_server():
+    from server_guard.web_backend import MODE_LABELS
+
+    text = FRONTEND_CLEANUP_PAGE.read_text(encoding="utf-8")
+    assert "useBackendMode" in text and text.count("{backend.label}") + text.count("${backend.label}") >= 3
+    assert "모의 응답" not in text                                  # 모드와 무관하게 「모의 응답」이라고 단정하는 글자가 남지 않는다
+    for label in MODE_LABELS.values():
+        assert label not in text
+
+
+def test_the_unknown_mode_fallback_does_not_claim_any_mode():
+    from server_guard.web_backend import MODE_LABELS
+
+    hook = FRONTEND_MODE_HOOK.read_text(encoding="utf-8")
+    fallback = hook.split("BACKEND_MODE_UNKNOWN_LABEL = '", 1)[1].split("'", 1)[0]
+    assert "모름" in fallback and fallback not in MODE_LABELS.values()
+    for label in MODE_LABELS.values():
+        assert label not in hook                                   # 모드 이름은 서버가 준 것만 쓴다
+
+
+def test_backend_mode_defaults_to_mock_with_the_d073_disclosure():
+    res = client.get("/api/backend")
+    assert res.status_code == 200
+    assert res.json() == {"mode": "mock", "label": "모의 응답 · 실제 AWS 미연결 · 게이트 미실행"}
+
+
+def test_an_unknown_backend_mode_stops_the_server_from_starting():
+    import os
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = {**os.environ, "PYTHONPATH": str(src), "SERVER_GUARD_WEB_BACKEND": "prod", "PYTHONDONTWRITEBYTECODE": "1"}
+    res = subprocess.run([sys.executable, "-c", "import server_guard.api"], env=env, capture_output=True, text=True, timeout=120)
+    assert res.returncode != 0 and "WebBackendConfigError" in res.stderr
+
+
+def test_the_aws_backend_mode_without_approval_stops_the_server_before_asking_for_mfa(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SERVER_GUARD_")}
+    env.update({"PYTHONPATH": str(src), "SERVER_GUARD_WEB_BACKEND": "aws", "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(tmp_path),
+                "AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull})
+    res = subprocess.run([sys.executable, "-c", "import server_guard.api"], env=env, capture_output=True, text=True, timeout=120,
+                         stdin=subprocess.DEVNULL)
+    assert res.returncode != 0 and "RealCallNotApproved" in res.stderr and "MFA 코드" not in res.stdout
+
+
+# ---- engine 모드(가상 환경에서 실제 게이트·파이프라인) — HTTP 계층 ----
+
+@pytest.fixture
+def engine_mode(monkeypatch):
+    from server_guard.web_backend import make_backend
+
+    backend = make_backend({"SERVER_GUARD_WEB_BACKEND": "engine"})
+    monkeypatch.setattr(api_module, "BACKEND", backend)
+    return backend
+
+
+def _prepare(project):
+    analyzed = client.post("/api/analyze", json={"folder": str(project)}).json()
+    prepared = client.post("/api/design/prepare", json={"profile": analyzed["profile"], "design_text": analyzed["design_text"]}).json()
+    assert prepared["ok"] and prepared["gate_verdict"] == "ALLOW"
+    return prepared
+
+
+def test_engine_mode_reports_its_own_label(engine_mode):
+    from server_guard.web_backend import MODE_LABELS
+
+    assert client.get("/api/backend").json() == {"mode": "engine", "label": MODE_LABELS["engine"]}
+
+
+def test_engine_mode_tampered_digest_creates_nothing_and_the_real_digest_runs_the_gate(engine_mode, project):
+    prepared = _prepare(project)
+    pid, digest = prepared["plan_id"], prepared["digest"]
+    assert client.post("/api/deploy/aws/connect", json={"plan_id": pid, "role_arn": "arn:aws:iam::123456789012:role/sg-start-test"}).json() == {
+        "connected": True, "mode": "engine"}
+    bad = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest[:-1] + ("0" if digest[-1] != "0" else "1"),
+                                                           "fee_confirmed": True})
+    assert bad.status_code == 400
+    assert engine_mode.deploy.ledger is not None and engine_mode.deploy.audit.entries == []       # 게이트까지 가지 않았다(감사 기록 0건)
+    ok = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest, "fee_confirmed": True})
+    body = ok.json()
+    assert ok.status_code == 200 and body["verdict"] == "ALLOW" and body["mode"] == "engine"
+    assert len(body["created"]) == len(prepared["specs"]) and body["status"] == "created"
+    again = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest, "fee_confirmed": True})
+    assert again.status_code == 409
+
+
+def test_engine_mode_refuses_a_plan_the_server_did_not_prepare(engine_mode, project):
+    prepared = _prepare(project)
+    client.post("/api/deploy/aws/connect", json={"plan_id": "plan-made-up", "role_arn": "arn:aws:iam::123456789012:role/sg-start-test"})
+    res = client.post("/api/deploy/approval/submit", json={"plan_id": "plan-made-up", "action": "approve", "digest": prepared["digest"], "fee_confirmed": True})
+    assert res.status_code == 404
+
+
+def test_engine_mode_cleanup_runs_backup_gate_and_confirms_by_rereading(engine_mode):
+    pid = "plan-engine-cleanup-1"
+    plan = client.get(f"/api/cleanup/{pid}").json()
+    assert plan["mode"] == "engine" and plan["backupState"] == "idle" and plan["resources"]
+    assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True}).status_code == 409   # 백업 전
+    assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve"}).status_code == 400                    # 체크 없음
+    after_backup = client.post(f"/api/cleanup/{pid}/backup").json()
+    assert after_backup["backupState"] == "done" and after_backup["backupName"].startswith("snap-")
+    approved = client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True})
+    assert approved.status_code == 200
+    result = client.get(f"/api/cleanup/{pid}/result").json()
+    assert result["mode"] == "engine" and result["approverName"] == "owner · 웹 승인"
+    statuses = {r["resource"]: r["status"] for r in result["rows"]}
+    assert any(s == "삭제 확인 완료" for s in statuses.values())
+    assert any(s == "중지됨" for s in statuses.values())
+    assert all("예시" not in str(r["detail"]) for r in result["rows"])
+    review = client.get(f"/api/cleanup/{pid}/retry-review").json()
+    assert all(row["action"] == "다시 승인 요청" for row in review["retryRows"])
+
 
 
 # ---- /api/cleanup/* (05 정리 화면 — 스텁, 메모리 상태만) ----

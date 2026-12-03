@@ -12,6 +12,7 @@ import type {
   CleanupSubStep,
 } from '../../types/cleanup'
 import { MOCK_PLAN_ID } from '../Deploy/deploy.mock'
+import { BACKEND_MODE_NOTE, useBackendMode } from '../../hooks/useBackendMode'
 import './CleanupPage.css'
 
 function computeStepTabs(subStep: CleanupSubStep, backupState: BackupState): CleanupStepTab[] {
@@ -55,6 +56,8 @@ function StepTabs({ tabs }: { tabs: CleanupStepTab[] }) {
 }
 
 function InfoRail() {
+  const backend = useBackendMode() // 「시안인지·실제 엔진인지·실제 AWS인지」는 서버의 실제 실행 모드에서 온다
+  const note = BACKEND_MODE_NOTE[backend.mode ?? 'unknown']
   return (
     <aside className="ps-cleanup-rail">
       <div className="ps-cleanup-rail-card">
@@ -77,8 +80,9 @@ function InfoRail() {
         </div>
       </div>
       <div className="ps-cleanup-rail-note">
-        <p className="ps-cleanup-rail-note-title">화면 흐름을 보는 시안</p>
-        <p className="ps-cleanup-rail-note-desc">실제 AWS 작업은 없어요. 금액과 승인 기록은 예시예요.</p>
+        <p className="ps-cleanup-rail-note-title">{note.title}</p>
+        <p className="ps-cleanup-rail-note-desc">{backend.label}</p>
+        <p className="ps-cleanup-rail-note-desc">{note.desc}</p>
       </div>
     </aside>
   )
@@ -109,6 +113,7 @@ function PlanAndBackup({
 }) {
   const { backupState } = data
   const isBusy = backupActionStatus === 'loading'
+  const costSuffix = useBackendMode().mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
 
   return (
     <div className="ps-cleanup-doc">
@@ -151,7 +156,7 @@ function PlanAndBackup({
           <div className="ps-cleanup-row ps-cleanup-row--head">
             <span>백업 대상</span>
             <span>보존 기간</span>
-            <span>저장 비용 · 예시</span>
+            <span>저장 비용{costSuffix}</span>
           </div>
           {data.backupTargets.map((row) => (
             <div className="ps-cleanup-row" key={row.target}>
@@ -236,6 +241,7 @@ function Approval({
   onBack: () => void
 }) {
   const isSubmitting = submitStatus === 'loading'
+  const costSuffix = useBackendMode().mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
 
   return (
     <div className="ps-cleanup-doc">
@@ -256,7 +262,7 @@ function Approval({
           <div className="ps-cleanup-row ps-cleanup-row--head">
             <span>백업 이름</span>
             <span>보존 기간</span>
-            <span>저장 비용 · 예시</span>
+            <span>저장 비용{costSuffix}</span>
           </div>
           <div className="ps-cleanup-row">
             <span className="ps-cleanup-cell-strong">{data.backupRow.name}</span>
@@ -342,12 +348,18 @@ function Approval({
 function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFailed: () => void }) {
   const hasFailure = data.rows.some((row) => row.status.includes('실패'))
   const isPending = data.rows.some((row) => row.status.includes('확인 중'))
+  const backend = useBackendMode()
   const rdsRow = data.rows.find((row) => row.resource === 'RDS')
-  const rdsNote = rdsRow?.status.includes('확인 중') ? 'RDS는 확인 중이에요.' : 'RDS는 삭제 확인 완료예요.'
+  // RDS 행이 있을 때만 RDS를 말한다(가상 환경·실제 AWS 모드의 결과에는 RDS 행이 없을 수 있다)
+  const rdsNote = !rdsRow
+    ? '삭제 확인 중인 자원이 있어요.'
+    : rdsRow.status.includes('확인 중')
+      ? 'RDS는 확인 중이에요.'
+      : 'RDS는 삭제 확인 완료예요.'
   const bannerTitle = hasFailure
     ? '일부 삭제 완료 · 남은 자원을 확인해 주세요.'
     : isPending
-      ? '확인 중 · 삭제 확인을 기다리는 모의 응답이에요.'
+      ? `확인 중 · 삭제 확인을 기다려요(${backend.label}).`
       : '정리를 마쳤어요 · 남은 자원과 비용을 확인해 주세요.'
 
   return (
@@ -359,7 +371,7 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
       <div className="ps-cleanup-divider" />
       <div className="ps-cleanup-banner">
         <p className="ps-cleanup-banner-title">{bannerTitle}</p>
-        <p className="ps-cleanup-banner-desc">삭제 요청만으로 완료로 표시하지 않아요. 삭제 확인 상태를 보여줘요(모의 응답).</p>
+        <p className="ps-cleanup-banner-desc">삭제 요청만으로 완료로 표시하지 않아요. 삭제 확인 상태를 보여줘요({backend.label}).</p>
       </div>
       <p className="ps-cleanup-note">
         승인자 {data.approverName} · 승인 시간 {data.approvedAtLabel}
@@ -421,6 +433,7 @@ function ReReview({
   onGoToReApproval: () => void
   onBackToResult: () => void
 }) {
+  const costSuffix = useBackendMode().mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
   return (
     <div className="ps-cleanup-doc">
       <p className="ps-cleanup-eyebrow">05 · 정리</p>
@@ -466,7 +479,7 @@ function ReReview({
           <div className="ps-cleanup-row ps-cleanup-row--head">
             <span>백업 이름</span>
             <span>보존 기간</span>
-            <span>저장 비용 · 예시</span>
+            <span>저장 비용{costSuffix}</span>
           </div>
           <div className="ps-cleanup-row">
             <span className="ps-cleanup-cell-strong">{data.preserveRow.name}</span>
