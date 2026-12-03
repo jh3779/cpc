@@ -13,6 +13,7 @@
 //   GET  /api/cleanup/:planId/retry-review              → fetchCleanupRetryReview
 
 import { apiGet, apiPost, ApiError } from '../lib/apiClient'
+import { freshBackendGuard } from '../hooks/useBackendMode'
 import type {
   BackupState,
   CleanupApprovalData,
@@ -51,7 +52,8 @@ export async function fetchCleanupPlan(planId: string): Promise<CleanupPlanRespo
 
 export async function createCleanupBackup(planId: string): Promise<CleanupPlanResponse> {
   try {
-    return await apiPost<CleanupPlanResponse>(`/api/cleanup/${encodeURIComponent(planId)}/backup`, {})
+    const guard = await freshBackendGuard() // 백업은 실제 스냅샷을 만들 수 있다 — 직전에 서버 모드를 다시 받아 함께 보낸다
+    return await apiPost<CleanupPlanResponse>(`/api/cleanup/${encodeURIComponent(planId)}/backup`, guard)
   } catch (error) {
     throw toCleanupError(error, 'backup_failed')
   }
@@ -83,9 +85,10 @@ export async function submitCleanupApproval(
   checked: boolean,
 ): Promise<CleanupApprovalResponse> {
   try {
+    const guard = action === 'approve' ? await freshBackendGuard() : {} // 승인 직전에 서버 모드를 다시 받아 함께 보낸다
     return await apiPost<CleanupApprovalResponse>(
       `/api/cleanup/${encodeURIComponent(planId)}/approval?context=${context}`,
-      { action, checked },
+      { action, checked, ...guard },
     )
   } catch (error) {
     throw toCleanupError(error, 'approval_submit_failed')

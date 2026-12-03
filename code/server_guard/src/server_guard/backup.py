@@ -24,12 +24,17 @@ class BackupVerifier:
         snaps = [s for s in self.cloud.list_snapshots(volume_id) if s.state == "completed"]
         return max(snaps, key=lambda s: s.created_at) if snaps else None
 
-    def request(self, volume_id: str) -> str | None:
+    def request(self, volume_id: str, request_id: str | None = None) -> str | None:
+        """`request_id`(선택): 어댑터가 복원 검사 임시 볼륨에 요청 태그를 달 수 있으면(`supports_restore_request_tag`) 그 값을 넘긴다.
+        주지 않으면 지금까지와 같이 부른다."""
         snap = self._newest_completed(volume_id)
         if snap is None:
             return None
         if snap.id not in self._tasks:
-            self._tasks[snap.id] = self.cloud.start_restore_check(snap.id)
+            if request_id is not None and getattr(self.cloud, "supports_restore_request_tag", False):
+                self._tasks[snap.id] = self.cloud.start_restore_check(snap.id, request_id=request_id)
+            else:
+                self._tasks[snap.id] = self.cloud.start_restore_check(snap.id)
         return snap.id
 
     def status(self, volume_id: str) -> BackupStatus | None:

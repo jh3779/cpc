@@ -48,7 +48,7 @@ docs/
 - [`03_safety-systems/`](03_safety-systems/): 안전 시스템 설계 — 위임 경계, 승인 피로, D4 자율 수준 정의, 하네스 6요소·재제안 루프
 - [`04_scenarios/`](04_scenarios/): 시나리오 — 대표 시나리오, 서비스 시나리오, 시나리오 이야기
 - [`05_execution/`](05_execution/): 협업·운영 — 브랜치·리뷰·문서 작성 규칙, 역할과 일정, CI와 훅, 웹 사용법, 체크포인트, 발표 대본. 실행·협업 가이드는 `guides/`
-- [`06_qa-release/`](06_qa-release/): 시험 기록 — GCP 실행 시험, 게이트·공유 역할 시험 (자동 실측 결과는 저장소 루트의 [`evidence/measurements/`](../evidence/measurements/))
+- [`06_qa-release/`](06_qa-release/): 시험 기록 — GCP 실행 시험, 게이트·공유 역할 시험, [시험 건수 기준선 사슬](06_qa-release/시험-건수-기준선-사슬-20261202.md) (자동 실측 결과는 저장소 루트의 [`evidence/measurements/`](../evidence/measurements/))
 - [`07_research/`](07_research/): 조사·근거 — 인터뷰, 기성 도구 비교, 강사 피드백·멘토링, GCP 자료, 시험하지 않은 실험 목록. 타당성 조사는 `validity/`
 - [`99_archive/deprecated/`](99_archive/deprecated/): 상위 판이 있어 직접 쓰지 않는 옛 판(문제 정의 v02, 주제 제안 v01·v02, 테스트서버 정리 기획 v01, **D4 자율 수준 정의 1.0판**(현행은 `03_safety-systems/`의 v02)). 지우지 않고 보존합니다
 
