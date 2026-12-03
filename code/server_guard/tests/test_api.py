@@ -402,6 +402,8 @@ def test_engine_mode_backup_without_a_body_is_refused(engine_mode):
 
 FRONTEND_DEPLOY_ACTIONS = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Deploy" / "deployActions.ts"
 FRONTEND_CLEANUP_API = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "cleanup.ts"
+FRONTEND_OPS_API = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "ops.ts"
+FRONTEND_OPS_PANEL = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Ops" / "OpsActionPanel.tsx"
 
 
 def test_the_frontend_rechecks_the_server_mode_right_before_risky_requests():
@@ -414,6 +416,9 @@ def test_the_frontend_rechecks_the_server_mode_right_before_risky_requests():
     assert "freshBackendGuard" in actions and "expected_mode" in (Path(__file__).resolve().parents[3] / "frontend" / "src" / "lib" / "serverGuardApi.ts").read_text(encoding="utf-8")
     cleanup_api = FRONTEND_CLEANUP_API.read_text(encoding="utf-8")
     assert cleanup_api.count("freshBackendGuard()") >= 2               # 백업·승인
+    ops_api = FRONTEND_OPS_API.read_text(encoding="utf-8")             # 운영 화면 조치(D-089): 서버를 바꾸는 요청은 모두 직전에 모드를 다시 받는다
+    assert ops_api.count("apiPost<") == ops_api.count("await freshBackendGuard()") >= 1
+    assert "apiPost" not in FRONTEND_OPS_PANEL.read_text(encoding="utf-8")      # 화면은 이 함수를 거쳐서만 조치를 보낸다
     page = FRONTEND_DEPLOY_PAGE.read_text(encoding="utf-8")
     assert "backend.mode === null" in page.split("승인하고 만들기", 1)[0].rsplit("disabled=", 1)[1]
     cpage = FRONTEND_CLEANUP_PAGE.read_text(encoding="utf-8")

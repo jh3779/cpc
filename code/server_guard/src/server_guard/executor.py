@@ -7,16 +7,20 @@ import os
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import Enum, StrEnum
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping
 
 try:
     import fcntl
 except ImportError:                                               # pragma: no cover — 파일 잠금이 없는 환경(Windows)
     fcntl = None  # type: ignore[assignment]
 
-from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete
+from .detectors import function_of_log_group
+from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete, in_scope
+from .model import LogGroup, OldestLogEvent
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
+from .provider_profile import AWS, ProviderProfile
 
 
 @dataclass
@@ -237,24 +241,361 @@ def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froze
     return None
 
 
-def execute_stop(cloud: Any, instance_id: str) -> str:
+PowerOutcome = Literal["EXECUTED", "UNKNOWN", "DENIED"]   # 중지·시작 호출의 결과(EXECUTED만 성공)
+STATE_STOPPED, STATE_RUNNING = "stopped", "running"
+
+
+@dataclass(frozen=True)
+class StopCall:
+    """중지 호출의 결과와, 이 호출이 클라우드에 중지를 **실제로 요청했는지**(`called`). 이미 멈춰 있어 부르지 않았으면 False다 —
+    「우리가 멈춘 서버」의 근거(`power_marks`)는 요청한 중지만 센다(`l2_idle.StopRecorder`와 같은 원칙: 남이 멈춘 서버를 켜지 않는다)."""
+    outcome: PowerOutcome
+    called: bool
+
+
+def execute_stop_traced(cloud: Any, instance_id: str) -> StopCall:
     """멱등한 중지. 응답이 유실돼도 상태를 다시 읽어 확정한다."""
+    called = False
     try:
-        if cloud.get(instance_id).state == "stopped":
-            return "EXECUTED"
+        if cloud.get(instance_id).state == STATE_STOPPED:
+            return StopCall("EXECUTED", called)
+        called = True
         cloud.stop(instance_id)
+        return StopCall("EXECUTED", called)
+    except CloudTimeout:
+        try:
+            return StopCall("EXECUTED" if cloud.get(instance_id).state == STATE_STOPPED else "UNKNOWN", called)
+        except (CloudTimeout, CloudUnavailable):
+            return StopCall("UNKNOWN", called)
+    except CloudUnavailable:
+        return StopCall("UNKNOWN", called)
+    except AccessDenied:
+        return StopCall("DENIED", False)     # 권한이 막았다 — 중지가 일어나지 않았다
+    except CloudError:                       # 상태 불일치·대상 없음 등: 성공으로 세지 않고 다시 읽어 확정하도록 보류
+        return StopCall("UNKNOWN", called)
+
+
+def execute_stop(cloud: Any, instance_id: str) -> str:
+    """멱등한 중지(`execute_stop_traced`의 결과 코드만)."""
+    return execute_stop_traced(cloud, instance_id).outcome
+
+
+def execute_start(cloud: Any, instance_id: str) -> PowerOutcome:
+    """멱등한 시작(되돌리기). 이미 실행 중이면 부르지 않고 성공, 응답을 잃으면 다시 읽어 확정한다(`execute_stop_traced`와 같은 모양).
+    결과를 모르면(반영 전 실패·다시 읽어도 실행 중이 아님) 성공으로 세지 않는다."""
+    try:
+        if cloud.get(instance_id).state == STATE_RUNNING:
+            return "EXECUTED"
+        cloud.start(instance_id)
         return "EXECUTED"
     except CloudTimeout:
         try:
-            return "EXECUTED" if cloud.get(instance_id).state == "stopped" else "UNKNOWN"
+            return "EXECUTED" if cloud.get(instance_id).state == STATE_RUNNING else "UNKNOWN"
         except (CloudTimeout, CloudUnavailable):
             return "UNKNOWN"
-    except CloudUnavailable:
-        return "UNKNOWN"
     except AccessDenied:
         return "DENIED"
-    except CloudError:                       # 상태 불일치·대상 없음 등: 성공으로 세지 않고 다시 읽어 확정하도록 보류
+    except CloudError:                       # 반영 전 실패·상태 불일치·대상 없음 등
         return "UNKNOWN"
+
+
+# ---- 로그 그룹 보존 기간 설정(되돌릴 수 없음) ------------------------------------------------------------------------
+# 보존 기간을 정하면 AWS가 그보다 오래된 기록을 지운다 — 설정을 되돌려도 지워진 기록은 돌아오지 않는다. 그래서 이 조치는 보존 기간이
+# **없고**, 기록을 만드는 **함수가 없고**(함수 삭제 뒤 남은 그룹), 모든 기록이 `RETENTION_SAFE_AGE`보다 새로운 범위 안 로그 그룹에만 쓴다.
+# 시험 도구 `l2_leftovers.run_retention`도 이 실행기를 거친다.
+# 남는 위험(막지 못하는 경합): ① AWS에는 조건부 쓰기가 없어 재확인과 쓰기 사이에 다른 주체가 보존 기간을 정하면 그 값이 7일로 바뀔 수 있다.
+# ② 함수가 없다고 확인한 직후 **같은 이름의 함수가 다시 생기거나**, 로그 쓰기 권한(`logs:PutLogEvents`)이 있는 다른 주체가 과거 시각(최대 14일 전)의
+# 기록을 넣으면 그 기록은 7일 정책에 지워질 수 있다. 그래서 「기존 로그를 하나도 지우지 않는다」가 아니라 「생산자가 없고 6일보다 오래된 기록이
+# 없을 때만 쓴다」로 말한다.
+RETENTION_DAYS = 7
+RETENTION_SAFETY_MARGIN = timedelta(days=1)     # 검사와 쓰기 사이에 시간이 흘러도 정책이 적용되는 순간 지워질 기록이 없게 — 정확히 7일 된 기록은 곧 삭제 대상이다
+RETENTION_SAFE_AGE = timedelta(days=RETENTION_DAYS) - RETENTION_SAFETY_MARGIN
+RETENTION_ACTION = f"set_retention_{RETENTION_DAYS}d"           # 승인은 이 기간에 묶인다 — 다른 기간의 설정에 쓸 수 없다
+RETENTION_SUMMARY = (f"기록을 만드는 함수가 없고 {RETENTION_SAFE_AGE.days}일보다 오래된 기록이 없을 때만 실행하는 설정 — 설정 뒤에는 지금 남은 기록도 "
+                     f"생긴 지 {RETENTION_DAYS}일이 지나면 지워지고 백업은 없음(되돌릴 수 없음)")   # 실행 조건과 함께 **설정 뒤의 효과**를 말한다(승인자가 「지금 기록은 남는다」고 오해하지 않게)
+OLDER_THAN_SAFE_AGE = f"older_than_{RETENTION_SAFE_AGE.days}_days"
+
+
+class RetentionCode(StrEnum):
+    """보존 기간 설정의 판정·결과 코드(감사 기록의 `code`). 시험 도구 `l2_leftovers`와 겹치는 것은 같은 이름을 쓴다."""
+    UNAUTHORIZED_APPROVER = "unauthorized_approver"
+    RESOURCE_MISMATCH = "resource_mismatch"
+    ACTION_MISMATCH = "action_mismatch"
+    POLICY_VERSION_CHANGED = "policy_version_changed"
+    APPROVAL_EXPIRED = "approval_expired"
+    APPROVAL_REUSED = "approval_reused"                         # 같은 요청 ID가 이미 쓰였다(끝났거나 결과 불명) — 삭제 게이트와 같은 코드
+    TARGET_MISSING = "target_missing"
+    NOT_A_LOG_GROUP = "not_a_log_group"
+    OUT_OF_SCOPE = "out_of_scope"
+    GUARD_DENIED = "retention_guard_access_denied"              # 재확인에 필요한 읽기가 권한으로 거부됐다
+    GUARD_UNKNOWN = "retention_guard_unknown"                   # 재확인에 필요한 읽기가 실패했다(결과 불명)
+    ALREADY_SET = "retention_already_set"                       # 다른 값이 이미 있다 — 누군가 정한 값은 바꾸지 않는다(줄이면 그만큼 기록이 지워진다)
+    PRODUCER_ACTIVE = "retention_producer_active"               # 이 그룹에 기록을 쓰는 함수가 아직 있다 — 확인 뒤 과거 시각의 기록이 들어올 수 있다
+    PRODUCER_UNKNOWN = "retention_producer_unknown"             # 생산자를 확인하지 못했다(함수 그룹 이름 모양이 아님·함수 목록을 못 읽음)
+    OLDER_DATA_PROTECTED = "retention_older_data_protected"     # 지워질 수 있는 기록이 있거나 끝까지 확인하지 못했다
+    SET = f"retention_{RETENTION_DAYS}d"                        # 설정됨(다시 읽어 확인)
+    WRITE_DENIED = "access_denied"                              # 쓰기가 권한으로 거부됐다(쓰이지 않음)
+    UNCONFIRMED = "retention_unconfirmed"                       # 썼다는 응답 뒤 다시 읽은 값이 목표와 다르다
+    UNKNOWN = "retention_unknown"                               # 쓰기 결과를 모른다(응답 유실 뒤 재확인 실패 등)
+
+
+def retention_data_risk(oldest: OldestLogEvent, now: datetime) -> str | None:
+    """`RETENTION_DAYS`로 정했을 때 지워질 수 있는 기록이 있는지 — 있거나 확인하지 못했으면 그 이유, 없으면 None.
+    가장 오래된 기록이 `now − RETENTION_SAFE_AGE`보다 이르면 위험이다(같으면 안전 — 하루 여유가 남는다). 끝까지 확인하지 못했으면
+    확인한 범위가 모두 최근이어도 안전하다고 보지 않는다. 오래된 기록을 이미 봤으면 그것을 이유로 든다."""
+    if oldest.at is not None and oldest.at < now - RETENTION_SAFE_AGE:
+        return OLDER_THAN_SAFE_AGE
+    return oldest.incomplete or None
+
+
+@dataclass(frozen=True)
+class _RetentionCheck:
+    refusal: Decision | None                  # None = 통과
+    at_target: bool = False                   # 이미 목표값 — 쓸 것이 없다
+    oldest: OldestLogEvent | None = None      # 통과 판정의 근거(감사 기록용)
+
+
+def _decision(verdict: Verdict, code: RetentionCode, *detail: str) -> Decision:
+    return Decision(verdict, code.value, (code.value, *detail))
+
+
+def _refuse(verdict: Verdict, code: RetentionCode, *detail: str) -> _RetentionCheck:
+    return _RetentionCheck(_decision(verdict, code, *detail))
+
+
+def _read_refusal(exc: CloudError) -> _RetentionCheck:
+    """재확인 읽기의 실패 — 없으면 거부, 권한 거부면 거부, 그 밖(시간 초과·장애·모호함)은 결과를 모르므로 보류. 어느 쪽도 쓰지 않는다."""
+    if isinstance(exc, NotFound):
+        return _refuse(Verdict.DENY, RetentionCode.TARGET_MISSING)
+    if isinstance(exc, AccessDenied):
+        return _refuse(Verdict.DENY, RetentionCode.GUARD_DENIED)
+    return _refuse(Verdict.HOLD, RetentionCode.GUARD_UNKNOWN, type(exc).__name__)
+
+
+def _producer_refusal(cloud: Any, group: LogGroup, profile: ProviderProfile) -> _RetentionCheck | None:
+    """기록을 만드는 쪽이 없는지 — 함수가 만드는 그룹 이름(`detectors.function_of_log_group`, 잔존물 탐지와 같은 규칙)이고 그 함수가
+    **살아 있는 함수 목록에 없을 때만** 통과(None). 목록은 쪽마다 모두 읽어야 하고, 읽지 못하면 「없음」으로 읽지 않는다(보류)."""
+    function = function_of_log_group(group.id, profile.leftover_log_prefixes)
+    if function is None:
+        return _refuse(Verdict.HOLD, RetentionCode.PRODUCER_UNKNOWN, "not_a_function_log_group")
+    try:
+        live = {f.id for f in cloud.list_inventory(["function"])}
+    except CloudError as exc:
+        return _refuse(Verdict.HOLD, RetentionCode.PRODUCER_UNKNOWN, type(exc).__name__)
+    if function in live:
+        return _refuse(Verdict.HOLD, RetentionCode.PRODUCER_ACTIVE, f"function={function}")
+    return None
+
+
+def _check_retention(cloud: Any, *, approval: Approval, resource_id: str, approvers: frozenset[str], now: datetime,
+                     policy_version: str, scope: tuple[str, str], scope_prefixes: tuple[str, ...],
+                     profile: ProviderProfile) -> _RetentionCheck:
+    if approval.approver not in approvers:
+        return _refuse(Verdict.DENY, RetentionCode.UNAUTHORIZED_APPROVER)
+    if approval.resource_id != resource_id:
+        return _refuse(Verdict.DENY, RetentionCode.RESOURCE_MISMATCH)
+    if approval.action != RETENTION_ACTION:
+        return _refuse(Verdict.DENY, RetentionCode.ACTION_MISMATCH)
+    if approval.policy_version != policy_version:
+        return _refuse(Verdict.DENY, RetentionCode.POLICY_VERSION_CHANGED)
+    if now >= approval.expires_at:
+        return _refuse(Verdict.DENY, RetentionCode.APPROVAL_EXPIRED)
+    try:
+        res = cloud.get(resource_id)
+    except CloudError as exc:
+        return _read_refusal(exc)
+    if not isinstance(res, LogGroup):
+        return _refuse(Verdict.DENY, RetentionCode.NOT_A_LOG_GROUP)
+    if not in_scope(res, scope, scope_prefixes):
+        return _refuse(Verdict.DENY, RetentionCode.OUT_OF_SCOPE)
+    if res.retention_days == RETENTION_DAYS:
+        return _RetentionCheck(None, at_target=True)
+    if res.retention_days is not None:
+        return _refuse(Verdict.HOLD, RetentionCode.ALREADY_SET, f"current_days={res.retention_days}")
+    producer = _producer_refusal(cloud, res, profile)                # 기록 나이보다 **먼저** 본다 — 나이를 확인한 뒤에는 새 기록을 넣을 주체가 없어야 한다
+    if producer is not None:
+        return producer
+    try:
+        oldest = cloud.oldest_log_event(resource_id)
+    except CloudError as exc:
+        return _read_refusal(exc)
+    risk = retention_data_risk(oldest, now)
+    if risk is not None:
+        return _refuse(Verdict.HOLD, RetentionCode.OLDER_DATA_PROTECTED, risk)
+    return _RetentionCheck(None, oldest=oldest)
+
+
+def retention_denial(cloud: Any, *, approval: Approval, resource_id: str, approvers: frozenset[str], now: datetime,
+                     policy_version: str, scope: tuple[str, str] = ("env", "test"), scope_prefixes: tuple[str, ...] = (),
+                     profile: ProviderProfile = AWS) -> Decision | None:
+    """보존 기간 설정 직전 재확인 — 거부(DENY)·보류(HOLD) 판정, 통과면 None. 쓰지 않는다(미리 보기에도 쓸 수 있다).
+    승인(승인자·대상·조치·정책 버전·만료) → 대상(로그 그룹·허용 범위) → 현재 보존 기간이 **없음**(이미 `RETENTION_DAYS`면 통과 —
+    쓸 것이 없다) → 기록을 만드는 함수가 **없음** → 가장 오래된 기록이 **알려져 있고** `RETENTION_SAFE_AGE`보다 새로움 순으로 본다.
+    읽기에 실패하면 통과시키지 않는다. 범위는 삭제 게이트와 같은 `gate.in_scope`(태그, 또는 로그 그룹만 이름 접두어 `scope_prefixes`)다.
+    같은 승인이 이미 쓰였는지(`approval_reused`)는 의도 기록이 있어야 알 수 있어 `execute_set_retention`만 본다."""
+    return _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now,
+                            policy_version=policy_version, scope=scope, scope_prefixes=scope_prefixes, profile=profile).refusal
+
+
+_RETENTION_DONE = _decision(Verdict.ALLOW, RetentionCode.SET)
+_RETENTION_INTENT = Decision(Verdict.ALLOW, RETENTION_ACTION, (RETENTION_ACTION,))
+
+
+def execute_set_retention(cloud: Any, *, approval: Approval, resource_id: str, approvers: frozenset[str], now: datetime,
+                          policy_version: str, intents: IntentLog, audit: Any, scope: tuple[str, str] = ("env", "test"),
+                          scope_prefixes: tuple[str, ...] = (), profile: ProviderProfile = AWS) -> ExecResult:
+    """로그 그룹 보존 기간을 `RETENTION_DAYS`로 정한다 — `RETENTION_SUMMARY`(실행 조건과 설정 뒤의 효과, 되돌릴 수 없음).
+    쓰기 **직전에** `retention_denial`과 같은 재확인을 하고, 통과하면 요청 ID를 `intents`에 **선점**한 뒤(삭제 경로와 같은 `claim` —
+    `DurableIntentLog`면 디스크에 즉시 저장된다) **한 번** 쓴다(다시 시도하지 않는다). 이미 쓰인 요청 ID(끝남·결과 불명·닫힘)는 `approval_reused`로 거부한다.
+    이미 목표값이면 쓰지 않고 성공이다. 쓴 뒤 다시 읽어 목표값일 때만 EXECUTED, 다르면 UNKNOWN(`retention_unconfirmed`), 쓰기·재확인 결과를 모르면
+    UNKNOWN(`retention_unknown`) — 결과를 모르는 의도는 남겨 두고 재시작 복구(`resume`)가 상태만 읽어 확정한다.
+    `intents`와 `audit`(`AuditLog`, 실제 AWS에서는 즉시 저장되는 `FileAuditLog`)는 필수다: 거부·보류(`denied`·`held`), 쓰기 전 의도(`intent`),
+    성공(`retention_set`), 결과 불명(`unknown`)을 남긴다. 의도 선점이나 의도 기록이 저장되지 않으면(예외) 쓰지 않는다."""
+    def note(event: str, decision: Decision, **details: Any) -> None:
+        audit.append(event, request_id=approval.request_id, resource_id=resource_id, code=decision.code,
+                     details={"reasons": list(decision.reasons), **details})
+
+    def reused() -> ExecResult:
+        refusal = _decision(Verdict.DENY, RetentionCode.APPROVAL_REUSED)
+        note("denied", refusal)
+        return ExecResult("DENIED", refusal)
+
+    if any(e["request_id"] == approval.request_id for e in intents.to_list()):   # 삭제 게이트처럼 재사용을 먼저 본다(지금 상태와 상관없이 같은 답)
+        return reused()
+    check = _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now,
+                             policy_version=policy_version, scope=scope, scope_prefixes=scope_prefixes, profile=profile)
+    if check.refusal is not None:
+        denied = check.refusal.verdict is Verdict.DENY
+        note("denied" if denied else "held", check.refusal)
+        return ExecResult("DENIED" if denied else "HELD", check.refusal)
+    if not intents.claim(approval.request_id, RETENTION_ACTION, resource_id):     # 확인과 선점 저장을 한 번에 — 위 조회 뒤 동시에 온 두 실행 중 하나만 통과한다
+        return reused()
+    if check.at_target:
+        note("retention_set", _RETENTION_DONE, retention_days=RETENTION_DAYS, written=False)
+        intents.done(approval.request_id)
+        return ExecResult("EXECUTED", _RETENTION_DONE)
+    oldest_at = check.oldest.at.isoformat() if check.oldest is not None and check.oldest.at is not None else None
+    note("intent", _RETENTION_INTENT, oldest_event_at=oldest_at)
+    try:
+        cloud.set_log_retention(resource_id, RETENTION_DAYS)
+    except (AccessDenied, NotFound) as exc:                       # 쓰이지 않았음이 확실하다 — 선점을 풀어 승인은 쓰지 않은 것으로 둔다(삭제 경로 D-071과 같다)
+        intents.release(approval.request_id)
+        refusal = _decision(Verdict.DENY, RetentionCode.WRITE_DENIED if isinstance(exc, AccessDenied) else RetentionCode.TARGET_MISSING)
+        note("denied", refusal)
+        return ExecResult("DENIED", refusal)
+    except CloudError as exc:                                     # 반영됐는지 모른다 — 다시 쓰지 않고 읽어서 확정한다
+        return _confirm_retention(cloud, resource_id, note, intents, approval.request_id, write_error=type(exc).__name__)
+    return _confirm_retention(cloud, resource_id, note, intents, approval.request_id, oldest_event_at=oldest_at)
+
+
+def _confirm_retention(cloud: Any, resource_id: str, note: Callable[..., None], intents: IntentLog, request_id: str,
+                       write_error: str = "", oldest_event_at: str | None = None) -> ExecResult:
+    """쓴 뒤(또는 결과를 모르는 쓰기 뒤) 다시 읽어 확정한다. 목표값일 때만 성공이고, 감사 기록을 **먼저** 남긴 뒤 의도를 끝낸다.
+    성공이 아니면 의도를 남겨 둔다 — 같은 요청 ID는 다시 쓰지 못하고, 재시작 복구가 상태를 읽어 확정한다."""
+    try:
+        after = cloud.get(resource_id).retention_days
+    except CloudError as exc:
+        unknown = _decision(Verdict.HOLD, RetentionCode.UNKNOWN, type(exc).__name__)
+        note("unknown", unknown, write_error=write_error)
+        return ExecResult("UNKNOWN", unknown)
+    if after == RETENTION_DAYS:
+        note("retention_set", _RETENTION_DONE, retention_days=after, written=True, oldest_event_at=oldest_event_at, write_error=write_error)
+        intents.done(request_id)
+        return ExecResult("EXECUTED", _RETENTION_DONE)
+    code = RetentionCode.UNKNOWN if write_error else RetentionCode.UNCONFIRMED
+    unknown = _decision(Verdict.HOLD, code, *((write_error,) if write_error else ()))
+    note("unknown", unknown, after=after, write_error=write_error)
+    return ExecResult("UNKNOWN", unknown)
+
+
+def _resume_retention(cloud: Any, resource_id: str) -> str:
+    """재시작 뒤 남은 보존 기간 의도를 **상태만 읽어** 확정한다(쓰지 않는다): 목표값이면 실행된 것, 다른 값이거나 그룹이 없으면 그 승인은 끝
+    (새 승인 필요), 읽지 못하면 결과 불명(의도를 남겨 다음 시작에서 다시 본다)."""
+    try:
+        days = cloud.get(resource_id).retention_days
+    except NotFound:
+        return "NEW_APPROVAL_REQUIRED"
+    except CloudError:
+        return "UNKNOWN"
+    return "RECOVERED_EXECUTED" if days == RETENTION_DAYS else "NEW_APPROVAL_REQUIRED"
+
+
+def _resume_delete(cloud: Any, resource_id: str) -> str:
+    try:
+        cloud.get(resource_id)
+    except NotFound:
+        return "RECOVERED_EXECUTED"
+    except (CloudTimeout, CloudUnavailable):
+        return "UNKNOWN"
+    return "NEW_APPROVAL_REQUIRED"
+
+
+class PowerMark(Enum):
+    """감사 기록으로 본 서버 하나의 마지막 중지·시작 기록."""
+    STOPPED_BY_US = "stopped_by_us"          # 이 기록을 남긴 쪽이 중지를 실제로 요청했고 멈춘 것을 확인했다
+    STOP_NOT_OURS = "stop_not_ours"          # 중지를 확인했지만 요청하지 않았다(이미 멈춰 있었음) 또는 호출 여부를 남기지 않은 옛 기록
+    STARTED = "started"                      # 이 기록이 시작을 요청하려 했다(직전 의도 기록부터) — 그 뒤의 멈춤은 우리 것이라고 할 수 없다
+
+
+STOPPED_EVENT = "stopped"
+INTENT_EVENT, START_INTENT_CODE = "intent", "start"   # 시작 호출 **직전**의 의도 기록(다른 과금·삭제 호출 전 기록과 같은 이벤트 이름)
+START_AUDIT_EVENTS: dict[PowerOutcome, str] = {"EXECUTED": "started", "UNKNOWN": "start_unknown", "DENIED": "denied"}   # 시작 결과 → 감사 이벤트
+_START_ATTEMPTS = frozenset({START_AUDIT_EVENTS["EXECUTED"], START_AUDIT_EVENTS["UNKNOWN"]})   # 서버 상태를 바꿨을 수 있는 시작(거부는 아무것도 바꾸지 않았다)
+
+
+def _is_start_attempt(e: Mapping[str, Any]) -> bool:
+    """이 기록 뒤로는 서버가 켜졌을 수 있다: 시작 직전 의도 기록부터 센다 — 시작 뒤 결과 기록을 저장하지 못해도 「우리가 멈춘 서버」로 남지 않게(#222 자동 리뷰 ①)."""
+    return e.get("event") in _START_ATTEMPTS or (e.get("event") == INTENT_EVENT and e.get("code") == START_INTENT_CODE)
+
+
+def power_marks(entries: Iterable[Mapping[str, Any]]) -> dict[str, PowerMark]:
+    """감사 기록을 처음부터 읽어 서버별 **마지막** 중지·시작 기록을 돌려준다. 기록에 없는 서버는 빠진다(= 우리가 멈추지 않았다)."""
+    marks: dict[str, PowerMark] = {}
+    for e in entries:
+        event = e.get("event")
+        if event == STOPPED_EVENT:
+            ours = e.get("code") == "EXECUTED" and (e.get("details") or {}).get("stop_called") is True
+            marks[e["resource_id"]] = PowerMark.STOPPED_BY_US if ours else PowerMark.STOP_NOT_OURS
+        elif _is_start_attempt(e):
+            marks[e["resource_id"]] = PowerMark.STARTED
+    return marks
+
+
+StartDenial = Literal["unauthorized_approver", "resource_mismatch", "action_mismatch", "approval_expired",
+                      "not_stopped_by_us", "target_unavailable", "out_of_scope", "not_stopped"]
+
+
+def start_target_denial(cloud: Any, resource_id: str, marks: Mapping[str, PowerMark], *,
+                        scope: tuple[str, str] = ("env", "test")) -> StartDenial | None:
+    """다시 시작할 수 있는 서버인가 — 승인과 무관한 대상 조건만 본 거부 이유의 첫 코드(없으면 None). 다시 시작할 수 있는 목록도 이 규칙으로 만든다.
+    근거가 먼저다: 감사 기록(`marks`)상 **우리가 마지막으로 멈춘** 서버가 아니면 클라우드도 읽지 않는다(남이 멈춘 서버를 켜지 않는다)."""
+    if marks.get(resource_id) is not PowerMark.STOPPED_BY_US:
+        return "not_stopped_by_us"
+    try:
+        res = cloud.get(resource_id)
+    except CloudError:
+        return "target_unavailable"
+    if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
+        return "out_of_scope"
+    if getattr(res, "state", None) != STATE_STOPPED:                  # 누가 이미 켰거나 멈추는 중이다 — 지금 상태가 우리 중지의 결과라고 볼 수 없다
+        return "not_stopped"
+    return None
+
+
+def start_denial(cloud: Any, *, resource_id: str, approver: str, approvers: frozenset[str], req_resource_id: str, req_action: str,
+                 expires_at: datetime, now: datetime, audit_entries: Iterable[Mapping[str, Any]],
+                 scope: tuple[str, str] = ("env", "test")) -> StartDenial | None:
+    """시작 직전 재확인(D-089, `stop_denial`과 같은 모양) — 거부 이유의 첫 코드(없으면 None). 승인자·대상·조치·만료를 본 뒤
+    대상 조건(`start_target_denial`: 이 감사 기록이 멈춘 서버·허용 범위·지금 멈춰 있음)을 본다. 사전 동의 자동 시작은 없다."""
+    if approver not in approvers:
+        return "unauthorized_approver"
+    if req_resource_id != resource_id:
+        return "resource_mismatch"
+    if req_action != "start":
+        return "action_mismatch"
+    if now >= expires_at:
+        return "approval_expired"
+    return start_target_denial(cloud, resource_id, power_marks(audit_entries), scope=scope)
 
 
 def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
@@ -319,24 +660,26 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     return ExecResult("EXECUTED", decision, audit)
 
 
+def _records_success(entry: Mapping[str, Any]) -> bool:
+    """이 감사 기록이 실행 성공을 이미 적었는가. 복구 기록(`resumed`)은 성공 코드일 때만 — 결과 불명(`UNKNOWN`)을 성공으로 읽으면
+    다음 재시작의 성공을 적지 않고 의도를 닫아 최종 결과가 감사 기록에서 사라진다(#220 자동 리뷰)."""
+    event = entry.get("event")
+    return event in ("executed", "retention_set") or (event == "resumed" and entry.get("code") == "RECOVERED_EXECUTED")
+
+
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
     """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면
     **선점을 닫는다**(그 승인은 끝 — 삭제가 진행 중이었는지 알 수 없으므로 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①).
+    보존 기간 설정 의도(`RETENTION_ACTION`)는 값을 읽어 목표값이면 실행된 것, 아니면 선점을 닫는다(`_resume_retention`, 다시 쓰지 않는다).
     `audit`(선택)을 주면 결과마다 `resumed`를 **먼저** 남기고, 기록이 저장된 뒤에만 의도를 확정한다(#161 자동 리뷰) —
     `FileAuditLog`처럼 저장에 실패하면 예외를 올리는 기록을 주면, 저장하지 못한 복구는 의도로 남아 다음 시작에서 다시 확정된다."""
     outcome: dict[str, str] = {}
     for e in intents.pending():
         rid = e["request_id"]
-        try:
-            cloud.get(e["resource_id"])
-        except NotFound:
-            result = "RECOVERED_EXECUTED"
-        except (CloudTimeout, CloudUnavailable):
-            result = "UNKNOWN"
-        else:
-            result = "NEW_APPROVAL_REQUIRED"
+        confirm = _resume_retention if e["action"] == RETENTION_ACTION else _resume_delete   # 보존 기간 의도는 「사라졌는가」가 아니라 「값이 목표인가」로 본다
+        result = confirm(cloud, e["resource_id"])
         already = audit is not None and result == "RECOVERED_EXECUTED" and any(
-            x.get("request_id") == rid and x.get("event") in ("executed", "resumed") for x in getattr(audit, "entries", []))
+            x.get("request_id") == rid and _records_success(x) for x in getattr(audit, "entries", []))
         if audit is not None and not already:                     # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다
             audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
         if result == "RECOVERED_EXECUTED":

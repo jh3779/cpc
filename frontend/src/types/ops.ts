@@ -27,6 +27,27 @@ export type OpsResourceDetail = {
   rows: OpsResourceDetailRow[]
 }
 
+export type OpsAttentionReasonLine = {
+  label: string
+  detail: string
+}
+
+export type OpsAttentionItem = {
+  id: string
+  kind: string // 종류가 다르면 같은 ID가 있을 수 있어(port.py AmbiguousResource) 자원은 (kind, id)로 찾는다
+  wholeKind: boolean // true면 id는 종류 이름이다(그 종류를 통째로 읽지 못함) — 자원 ID와 섞어 찾지 않는다
+  name: string
+  reasons: OpsAttentionReasonLine[]
+}
+
+// 「먼저 볼 것(주의)」 — received가 false면 서버가 목록을 보내지 않은 것이라 「주의 없음」으로 그리지 않는다.
+export type OpsAttentionSummary = {
+  received: boolean
+  countLabel: string
+  note: string
+  entries: OpsAttentionItem[]
+}
+
 export type OpsSuggestionAction = {
   label: string
 }
@@ -38,6 +59,7 @@ export type OpsOverviewData = {
     badgeLabel: string
     url: string
   }
+  attention: OpsAttentionSummary
   resources: OpsResourceSummary[]
   resourceDetails: OpsResourceDetail[]
   suggestion: {

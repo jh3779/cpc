@@ -13,6 +13,7 @@ from fastapi.routing import APIRoute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, web_auth as wa, web_backend as wb, web_history as wh  # noqa: E402
+from server_guard.executor import RETENTION_ACTION  # noqa: E402
 
 PUBLIC_URL = "http://127.0.0.1:5173"
 SECRET = "s3cr3t" * 7
@@ -201,6 +202,10 @@ OTHER_PLAN_CALLS = [
     ("POST", "/api/cleanup/{p}/approval", lambda p: {"action": "hold"}),
     ("GET", "/api/cleanup/{p}/result", None),
     ("GET", "/api/cleanup/{p}/retry-review", None),
+    ("GET", "/api/ops/{p}/actions", None),                                                      # 운영 화면 조치(D-089)
+    ("POST", "/api/ops/{p}/stop", lambda p: {"resource_id": "i-0001", "checked": True}),
+    ("POST", "/api/ops/{p}/start", lambda p: {"resource_id": "i-0001", "checked": True}),
+    ("POST", "/api/ops/{p}/retention", lambda p: {"resource_id": f"/aws/lambda/{p[:40]}-test", "checked": True}),
 ]
 
 
@@ -237,6 +242,36 @@ def test_the_logged_in_user_is_the_approver(site, monkeypatch):
     r = c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
                                                     "expected_mode": backend["mode"], "server_instance": backend["instance"]})
     assert r.status_code == 200 and seen == [f"github:{A[0]}"]
+
+
+@pytest.mark.parametrize("path", ["/api/ops/plan-never-made/actions", "/api/ops/plan-never-made/stop", "/api/ops/plan-never-made/start",
+                                  "/api/ops/plan-never-made/retention"])
+def test_unknown_plans_look_the_same_on_the_ops_actions(site, path):
+    gh, _ = site
+    c = browser()
+    login(c, gh)
+    r = c.get(path) if path.endswith("actions") else c.post(path, json={"resource_id": "i-0001", "checked": True})
+    assert r.status_code == 404 and r.json()["detail"] == "이 계정의 계획이 아니에요."
+
+
+def test_the_logged_in_user_approves_ops_actions_and_outside_targets_stay_409(site):
+    """운영 화면 조치(D-089)도 승인자는 로그인 사용자다. 계획 소유 확인(남의 계획·없는 계획 = 404)과, 자기 계획 안에서 대상 밖 ID(409)는 섞이지 않는다."""
+    gh, _ = site
+    c = browser()
+    login(c, gh, A)
+    plan = design(c)["plan_id"]
+    backend = c.get("/api/backend").json()
+    guard = {"expected_mode": backend["mode"], "server_instance": backend["instance"], "checked": True}
+    rid = c.get(f"/api/ops/{plan}/actions").json()["stoppable"][0]["id"]
+    outside = c.post(f"/api/ops/{plan}/stop", json={**guard, "resource_id": "i-does-not-exist"})
+    assert outside.status_code == 409 and outside.json()["detail"] == wb.OPS_NOT_STOP_TARGET
+    assert c.post(f"/api/ops/{plan}/stop", json={**guard, "resource_id": rid}).json()["ok"]
+    assert c.post(f"/api/ops/{plan}/start", json={**guard, "resource_id": rid}).json()["ok"]
+    group = c.get(f"/api/ops/{plan}/actions").json()["retention_targets"][0]["id"]
+    assert c.post(f"/api/ops/{plan}/retention", json={**guard, "resource_id": group}).json()["ok"]
+    issued = [e for e in api.BACKEND.cleanup.session(plan).pipeline.audit.entries if e["event"] == "approval_issued"]
+    assert [(e["code"], e["actor"]) for e in issued] == [("stop", f"github:{A[0]}"), ("start", f"github:{A[0]}"),
+                                                         (RETENTION_ACTION, f"github:{A[0]}")]
 
 
 # ---- ④ 기록·경로 분석 ----

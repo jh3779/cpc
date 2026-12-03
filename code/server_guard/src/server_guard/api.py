@@ -20,7 +20,7 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Iterable, Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,8 +29,10 @@ from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
+from .executor import RETENTION_DAYS, RETENTION_SUMMARY
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
-from .web_backend import ACTION_KO, LABEL_KO, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
+from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
+from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
@@ -426,6 +428,27 @@ class OpsItemOut(BaseModel):
     flags: list[str]
 
 
+class OpsAttentionReasonOut(BaseModel):
+    code: str                             # ops_status.AttentionCode 값
+    label: str
+    detail: str
+
+
+class OpsAttentionOut(BaseModel):
+    target: str                           # 자원 ID, 또는 종류 전체를 읽지 못했으면 종류 이름(whole_kind)
+    kind: str
+    kind_label: str
+    whole_kind: bool
+    reasons: list[OpsAttentionReasonOut]
+
+
+def _ops_attention_out(report: OpsReport) -> list[OpsAttentionOut]:
+    return [OpsAttentionOut(target=e.target, kind=e.kind, kind_label=OPS_KIND_KO.get(e.kind, e.kind), whole_kind=e.whole_kind,
+                            reasons=[OpsAttentionReasonOut(code=r.code.value, label=OPS_ATTENTION_KO[r.code],
+                                                           detail=describe_ops_attention(r, report.idle_for)) for r in e.reasons])
+            for e in report.attention]
+
+
 class OpsStatusOut(BaseModel):
     mode: str
     label: str
@@ -440,6 +463,8 @@ class OpsStatusOut(BaseModel):
     items: list[OpsItemOut]
     unchecked: list[str]                  # 「없음」이 아니라 「확인하지 못함」
     out_of_scope: int
+    attention: list[OpsAttentionOut]      # 먼저 볼 것 — 급한 것부터(ops_status.ATTENTION_ORDER)
+    attention_counts: dict[str, int]      # total과 사유별 건수
 
 
 @app.get("/api/ops/status", response_model=OpsStatusOut)
@@ -464,6 +489,7 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
     return OpsStatusOut(
         mode=BACKEND.mode, label=BACKEND.label, taken_at=report.taken_at.isoformat(timespec="seconds"), scope="=".join(report.scope),
         server_state=server_state, out_of_scope=report.out_of_scope,
+        attention=_ops_attention_out(report), attention_counts=report.attention_counts(),
         items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
                           flags=[OPS_FLAG_KO[f] for f in i.flags]) for i in report.items],
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
@@ -661,6 +687,7 @@ class CleanupResourceRowOut(BaseModel):
     name: str
     plan: str
     status: str
+    id: str | None = None   # 자원 ID(engine·aws) — 운영 화면의 대상과 맞춰 보는 데 쓴다. 모의 행에는 없다
 
 
 class CleanupBackupTargetRowOut(BaseModel):
@@ -726,7 +753,7 @@ def _engine_plan_out(plan_id: str) -> CleanupPlanOut:
     assert cb is not None
     s = _cleanup_session(plan_id)
     rows = [CleanupResourceRowOut(name=_item_name(it), plan=ACTION_KO.get(it.action, it.action) if it.label == "cleanup" else LABEL_KO.get(it.label, it.label),
-                                  status=_resource_state(s, it)) for it in s.items]
+                                  status=_resource_state(s, it), id=it.resource_id) for it in s.items]
     targets = [CleanupBackupTargetRowOut(target=_item_name(it), retention="게이트 기준: 24시간 안의 백업 + 복원 검사 통과",
                                          cost=_ENGINE_COST_UNKNOWN) for it in cb.deletes(s) if it.kind in ("volume", "instance")]   # 스냅샷으로 백업하는 종류만(로그 그룹은 게이트가 데이터 유무로 판단)
     return CleanupPlanOut(project=f"{plan_id} · 시험 태그(env=test) 자원", overdue=False, resources=rows, backupTargets=targets,
@@ -744,11 +771,14 @@ def _engine_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
         section = [{"label": "삭제 재시도", "value": retry or "없음"}, {"label": "재시도 제외", "value": done or "없음"}]
     else:
         deletes = [_item_name(it) for it in cb.deletes(s)]
-        stops = [_item_name(it) for it in s.items if it.label == "cleanup" and it.action == "stop"]
+        already = cb.stopped_by_us(s)                            # 운영 화면 등에서 이미 멈춘 서버 — 이번 승인 대상에서 뺀다(web_backend.submit)
+        stops = [_item_name(it) for it in cb.stops(s) if it.resource_id not in already]
         others = [_item_name(it) for it in s.items if it.label != "cleanup"]
         section = [{"label": "삭제", "value": deletes or "없음"}]
         if stops:
             section.append({"label": "중지", "value": stops})
+        if already:
+            section.append({"label": ALREADY_STOPPED_LABEL, "value": [_item_name(it) for it in cb.stops(s) if it.resource_id in already]})
         if others:
             section.append({"label": "실행하지 않음(사람 확인·유지)", "value": others})
     return CleanupApprovalOut(
@@ -1165,3 +1195,113 @@ def deploy_app_check(req: DeployTeardownIn, request: Request) -> AppCheckOut:
     HISTORY.record("deploy", mode=BACKEND.mode, plan_id=req.plan_id, status=f"app_{out['status']}", detail={"action": "app_check", "http": out.get("http")},
                    github_id=_uid(request))
     return AppCheckOut(**out)
+
+
+# ---- 04 운영(Ops) — 조치: 정리 검토로 이동·서버 하나 중지·되돌리기·로그 보존 기간 설정(D-089) ----
+# 위의 읽기 전용 현황(`/api/ops/status`, D-049)은 그대로 두고, 조치는 이 블록의 경로로만 받는다. 대상 목록은 서버가 정한다(화면은 계산하지 않는다).
+class OpsTargetOut(BaseModel):
+    id: str
+    name: str
+
+
+class OpsActionsOut(BaseModel):
+    mode: str
+    cleanup_candidates: list[OpsTargetOut]       # 정리 제안 — 「정리 검토로 이동」
+    expiry_not_proposed: list[OpsTargetOut]      # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원(정리에는 만료일 규칙이 없다)
+    stoppable: list[OpsTargetOut]                # 하나씩 중지할 수 있는 서버
+    stop_blocked_reason: str | None = None       # 지금 중지를 받지 않는 이유(있으면 화면이 버튼을 막는다)
+    restartable: list[OpsTargetOut]              # 이 백엔드가 중지해 다시 시작할 수 있는 서버(화면은 이 목록에만 「다시 시작」을 그린다)
+    start_blocked_reason: str | None = None
+    retention_targets: list[OpsTargetOut]        # 보존 기간을 정할 수 있는 로그 그룹(되돌릴 수 없는 조치 — 화면은 이 목록에만 버튼을 그린다)
+    retention_blocked_reason: str | None = None
+    retention_days: int = RETENTION_DAYS         # 정할 보존 기간(일) — 화면이 숫자를 따로 적지 않게
+    retention_summary: str = RETENTION_SUMMARY   # 실행 조건과 「되돌릴 수 없음」 문구(실행기의 정의 그대로)
+
+
+class OpsActionIn(BaseModel):
+    resource_id: str
+    checked: bool = False                        # 「이 서버에 대한 조치를 확인했어요」 체크 — 화면이 버튼을 막아도 서버가 다시 본다
+    expected_mode: str | None = None             # 화면이 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수)
+    server_instance: str | None = None
+
+
+class OpsActionOut(BaseModel):
+    mode: str
+    resource_id: str
+    action: str
+    outcome: str                                 # EXECUTED | DENIED | HELD | UNKNOWN 등(파이프라인 결과)
+    code: str                                    # 거부·보류 사유 코드(예: activity_unobservable)
+    ok: bool                                     # 실행기가 EXECUTED라고 한 때만 참 — 거부·결과 불명은 성공이 아니다
+    status: str                                  # 클라우드를 다시 읽은 상태(성공일 때) 또는 실패 표시
+    detail: str
+
+
+def _ops_plan(request: Request, plan_id: str) -> None:
+    """운영 조치 경로가 계획 ID를 받는 한 곳: 형식(400) → 로그인을 켠 서버면 이 사람의 계획인지(`_own`, 남의 계획·없는 계획은 같은 404).
+    계획을 통과한 뒤 그 계획 안에서 대상이 아닌 자원 ID는 백엔드가 409로 답한다 — 계획 소유 거절과 섞지 않는다."""
+    if not _OPS_PLAN_ID.fullmatch(plan_id):
+        raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    _own(request, plan_id)
+
+
+def _ops_guard(request: Request, plan_id: str, req: OpsActionIn) -> str:
+    """운영 조치 요청을 받는 한 곳: 계획(형식·주인) → 지금 이 서버의 모드·인스턴스 → 확인 체크. 승인자를 돌려준다
+    (로그인을 켠 서버는 로그인 사용자, 끈 서버는 지금처럼 소유자 본인 — `_approver`)."""
+    _ops_plan(request, plan_id)
+    _check_client(req.expected_mode, req.server_instance)
+    if not req.checked:
+        raise HTTPException(400, "이 서버에 대한 조치를 확인했다는 체크 없이는 실행할 수 없어요.")
+    return _approver(request)[0]
+
+
+def _targets_out(targets: Iterable[OpsTarget]) -> list[OpsTargetOut]:
+    return [OpsTargetOut(id=t.id, name=t.name) for t in targets]
+
+
+def _ops_action_out(o: OpsOutcome) -> OpsActionOut:
+    return OpsActionOut(mode=BACKEND.mode, resource_id=o.resource_id, action=o.action, outcome=o.outcome, code=o.code, ok=o.ok,
+                        status=o.status, detail=o.detail)
+
+
+def _ops_run(request: Request, plan_id: str, req: OpsActionIn, run: Callable[[str, str, str], OpsOutcome]) -> OpsActionOut:
+    """조치 경로가 공유하는 한 곳: `_ops_guard`(계획 → 모드·인스턴스 → 확인 체크 → 승인자)를 통과한 요청만 백엔드 조치 `run`에 넘긴다."""
+    approver = _ops_guard(request, plan_id, req)
+    try:
+        out = run(plan_id, req.resource_id, approver)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    return _ops_action_out(out)
+
+
+@app.get("/api/ops/{plan_id}/actions", response_model=OpsActionsOut)
+def ops_actions(plan_id: str, request: Request) -> OpsActionsOut:
+    """운영 화면의 조치 대상(읽기만). 정리 화면과 같은 계획 세션의 제안에서 고른다."""
+    _ops_plan(request, plan_id)
+    try:
+        acts = BACKEND.ops_actions(plan_id)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    return OpsActionsOut(mode=BACKEND.mode, cleanup_candidates=_targets_out(acts.cleanup_candidates),
+                         expiry_not_proposed=_targets_out(acts.expiry_not_proposed), stoppable=_targets_out(acts.stoppable),
+                         stop_blocked_reason=acts.stop_blocked_reason, restartable=_targets_out(acts.restartable),
+                         start_blocked_reason=acts.start_blocked_reason, retention_targets=_targets_out(acts.retention_targets),
+                         retention_blocked_reason=acts.retention_blocked_reason)
+
+
+@app.post("/api/ops/{plan_id}/stop", response_model=OpsActionOut)
+def ops_stop(plan_id: str, req: OpsActionIn, request: Request) -> OpsActionOut:
+    """서버 하나 중지. 대상은 이 계획의 정리 제안 중 중지 항목뿐이고, 정리와 같은 파이프라인(승인 → 중지 직전 재확인 → 실행기 → 감사)을 거친다."""
+    return _ops_run(request, plan_id, req, BACKEND.ops_stop)
+
+
+@app.post("/api/ops/{plan_id}/start", response_model=OpsActionOut)
+def ops_start(plan_id: str, req: OpsActionIn, request: Request) -> OpsActionOut:
+    """되돌리기: 이 백엔드가 중지한 서버 하나 다시 시작. 근거는 이 백엔드의 감사 기록이고, 시작 경로(승인 → 시작 직전 재확인 → 실행기 → 감사)를 거친다."""
+    return _ops_run(request, plan_id, req, BACKEND.ops_start)
+
+
+@app.post("/api/ops/{plan_id}/retention", response_model=OpsActionOut)
+def ops_retention(plan_id: str, req: OpsActionIn, request: Request) -> OpsActionOut:
+    """로그 그룹 하나의 보존 기간 설정(되돌릴 수 없음). 대상은 이 계획의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」이면서 지금 보존 기간이 없는 것뿐이고,
+    승인 → 실행기(쓰기 직전 재확인 → 의도 선점 → 한 번 쓰기 → 다시 읽기 → 감사)를 거친다. 무응답 자동 실행은 없다."""
+    return _ops_run(request, plan_id, req, BACKEND.ops_retention)
