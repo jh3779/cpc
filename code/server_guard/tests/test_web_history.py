@@ -120,3 +120,55 @@ def test_a_broken_history_file_does_not_change_the_screen_response(web, tmp_path
     monkeypatch.setattr(wh.HistoryStore, "_connect", broken)
     assert client.post("/api/analyze", json={"folder": str(root)}).status_code == 200
     assert "못했다" in client.get("/api/history").json()["error"]
+
+
+# ---- #214 리뷰 보완 ----
+@pytest.mark.parametrize("plan_id", [f"plan-{ACCOUNT}", f"plan-x-{ACCOUNT}-abcdef123456", f"plan-{ARN}", f"plan-x-209999999999-abcdef123456"])
+def test_values_that_only_look_like_plan_ids_are_still_masked(tmp_path, plan_id):
+    path = tmp_path / "h.db"
+    store = wh.HistoryStore(path)
+    store.record("deploy", mode="mock", plan_id=plan_id, detail={"echo": plan_id})
+    raw = path.read_bytes()
+    assert ACCOUNT.encode() not in raw and b"arn:aws" not in raw and b"209999999999" not in raw
+
+
+def test_two_simultaneous_identical_results_are_written_once(tmp_path):
+    import threading
+    import time
+
+    class Slow(sqlite3.Connection):                                         # 「없음」을 확인한 뒤 잠시 멈춰, 두 요청이 같은 판단을 하게 만든다
+        def execute(self, sql, *args):
+            cur = super().execute(sql, *args)
+            if sql.startswith("SELECT 1 FROM history"):
+                time.sleep(0.3)
+            return cur
+    store = wh.HistoryStore(tmp_path / "h.db")
+    store._factory = Slow
+    start = threading.Barrier(2)
+
+    def go():
+        start.wait()
+        store.record("cleanup_result", mode="engine", plan_id=PLAN, status="recorded", detail={"rows": 1}, once=True)
+    threads = [threading.Thread(target=go) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(store.recent()) == 1
+
+
+def test_a_missed_write_stays_reported_after_later_writes_succeed(tmp_path, monkeypatch):
+    store = wh.HistoryStore(tmp_path / "h.db")
+    real = wh.HistoryStore._connect
+    calls = {"n": 0}
+
+    def flaky(self):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(self)
+    monkeypatch.setattr(wh.HistoryStore, "_connect", flaky)
+    store.record("analysis", mode="engine", project="a")                   # 놓침
+    store.record("design", mode="engine", project="a")                     # 다음은 성공
+    assert len(store.recent()) == 1
+    assert "1건" in store.write_error and store.read_error == ""
