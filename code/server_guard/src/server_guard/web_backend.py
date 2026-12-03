@@ -153,7 +153,7 @@ class DeployBackend:
             self._state_for(plan_id)["connected"] = True
         return True
 
-    def submit(self, plan_id: str, action: str, digest: str, fee_confirmed: bool) -> DeployOutcome:
+    def submit(self, plan_id: str, action: str, digest: str, fee_confirmed: bool, approver: str = WEB_APPROVER) -> DeployOutcome:
         with self._lock:
             state = self._state_for(plan_id)
             if action == "hold":
@@ -199,10 +199,10 @@ class DeployBackend:
             with self._lock:
                 state["approval"] = "pending"
             raise WebActionError(400, "MFA 입력을 기다리는 동안 승인 요청이 만료됐어요 — 설계를 다시 준비해 주세요. 아무것도 만들지 않았어요.")
-        approval = make_approval(dep, request_id=f"web-{plan_id}", approver=WEB_APPROVER, policy_version=POLICY_VERSION, now=run_now)
+        approval = make_approval(dep, request_id=f"web-{plan_id}", approver=approver, policy_version=POLICY_VERSION, now=run_now)
         try:
             res = run_deployment(dep, cloud=cloud, ledger=self.ledger, audit=self.audit, approval=approval, now=run_now,
-                                 policy_version=POLICY_VERSION, approvers=frozenset({WEB_APPROVER}),
+                                 policy_version=POLICY_VERSION, approvers=frozenset({approver}),
                                  policy=ProvisionPolicy(supported_kinds=DESIGN_KINDS), intents=self._intents_factory(), clock=self._now)
         finally:
             with self._lock:
@@ -295,6 +295,7 @@ class CleanupSession:
     approval: str = "pending"             # pending | held | approved
     running: bool = False
     approved_at: datetime | None = None
+    approved_by: str = ""                 # 화면에 보일 승인자 이름
     targets: frozenset[str] = frozenset()  # 지금(또는 마지막) 실행이 다루는 승인 대상 — 실행 중에는 예전 결과 대신 「실행 중」으로 보인다
     results: dict[str, StepResult] = field(default_factory=dict)
     ops_results: dict[str, StepResult] = field(default_factory=dict)   # 운영 화면 조치의 서버별 마지막 결과(D-089) — 위의 정리 승인 상태와 따로 둔다
@@ -611,7 +612,7 @@ class CleanupBackend:
         return sorted(ids)
 
     # -- 승인 --
-    def submit(self, plan_id: str, action: str, checked: bool, context: str) -> CleanupSession:
+    def submit(self, plan_id: str, action: str, checked: bool, context: str, approver: str = WEB_APPROVER, approver_label: str = WEB_APPROVER) -> CleanupSession:
         s = self.session(plan_id)
         with s.lock:
             if action in ("hold", "resume") and s.running:      # 실행을 시작한 뒤에는 멈출 수 없다 — 보류가 성공한 것처럼 답하지 않는다
@@ -643,6 +644,9 @@ class CleanupBackend:
                 targets = {it.resource_id for it in s.items if it.label == "cleanup"} - self.stopped_by_us(s)   # 운영 화면 등에서 이미 멈춘 서버는 다시 다루지 않는다
             self._guard()
             s.channel.approved = frozenset(targets)
+            s.channel.approver = approver
+            s.pipeline.approvers = frozenset({approver})     # 게이트가 확인하는 승인자도 같은 사람
+            s.approved_by = approver_label
             s.targets = frozenset(targets)
             s.approval, s.approved_at = "approved", datetime.now(timezone.utc)   # 화면에 보이는 승인 시각은 실제 시각(가상 환경의 모의 시계가 아니라)
 
