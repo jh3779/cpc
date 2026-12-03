@@ -6,6 +6,7 @@ import { ApiError } from '../../lib/apiClient'
 import { connectAwsRole as apiConnectAwsRole, submitDeployApproval } from '../../lib/serverGuardApi'
 import type { DeployApprovalAction } from '../../lib/serverGuardApi'
 import type { GateVerdict } from '../../types/deploy'
+import { freshBackendGuard } from '../../hooks/useBackendMode'
 
 export class DeployActionError extends Error {}
 
@@ -45,7 +46,9 @@ export async function submitApproval(
     }
   }
   try {
-    const result = await submitDeployApproval(planId, action, input.digest, input.feeConfirmed)
+    // 승인 직전에 서버 모드를 다시 받아(캐시 아님) 화면 표기와 같을 때만 보내고, 서버도 그 값을 대조한다
+    const guard = action === 'approve' ? await freshBackendGuard() : undefined
+    const result = await submitDeployApproval(planId, action, input.digest, input.feeConfirmed, guard)
     return { verdict: result.verdict ? (VERDICT_MAP[result.verdict] ?? 'hold') : null, held: result.held }
   } catch (error) {
     throw error instanceof ApiError ? new DeployActionError(error.message) : error
