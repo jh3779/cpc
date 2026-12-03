@@ -422,7 +422,8 @@ def test_real_pip_compile_output_is_accepted():
     assert ar.pinned_requirements(txt) == ["blinker", "colorama", "flask"]
 
 
-@pytest.mark.parametrize("text", ["flask==3.0.0 \\\r\n", "flask==3.0.0 \\  \n", "flask==3.0.0 \\\t", f"flask==3.0.0 \\\r\n    --hash=sha256:{H1} \\\r\n"])
+@pytest.mark.parametrize("text", ["flask==3.0.0 \\\r\n", "flask==3.0.0 \\  \n", "flask==3.0.0 \\\t", f"flask==3.0.0 \\\r\n    --hash=sha256:{H1} \\\r\n",
+                                  f"flask==3.0.0 --hash=sha256:{H1}\n\\\n", f"flask==3.0.0 --hash=sha256:{H1}\n\\", f"flask==3.0.0 --hash=sha256:{H1}\n  \\  \r\n"])
 def test_a_requirements_file_cut_after_a_continuation_is_refused_whatever_the_line_ending(text):
     with pytest.raises(ValueError):
         ar.pinned_requirements(text)

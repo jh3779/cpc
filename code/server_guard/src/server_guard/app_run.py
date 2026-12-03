@@ -224,19 +224,21 @@ def pinned_requirements(text: str) -> list[str]:
     옵션 줄(`-r`·`-c`·`-e`·`--index-url` 등)·잘린 줄·해시 없는 줄이 하나라도 있으면 `ValueError`."""
     if text.rstrip("\n").endswith("\\"):
         raise ValueError(f"requirements.txt가 이어지는 줄에서 끝나요(잘린 파일) — {_UNLOCKED}.")
-    logical, buf = [], ""
+    logical, buf, open_cont = [], "", False          # open_cont: 이어지는 줄이 열려 있다(아직 닫는 줄이 오지 않음)
     for raw in text.splitlines():
         line = raw.split(" #", 1)[0].split("\t#", 1)[0]
         if line.lstrip().startswith("#"):
             line = ""
         if line.rstrip().endswith("\\"):
             buf += line.rstrip()[:-1] + " "
+            open_cont = True
             continue
+        open_cont = False
         buf += line
         if buf.strip():
             logical.append(" ".join(buf.split()))
         buf = ""
-    if buf.strip():                                   # 마지막 줄이 이어지는 줄로 끝났다(줄 끝 형식·뒤 공백과 상관없이) — 잘린 파일(#223 리뷰)
+    if open_cont or buf.strip():                      # 마지막 줄이 이어지는 줄로 끝났다(내용이 역슬래시뿐이어도, 줄 끝 형식·뒤 공백과 상관없이) — 잘린 파일(#223 리뷰)
         raise ValueError(f"requirements.txt가 이어지는 줄에서 끝나요(잘린 파일) — {_UNLOCKED}.")
     names = []
     for req in logical:
