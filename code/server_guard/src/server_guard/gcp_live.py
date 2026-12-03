@@ -40,7 +40,7 @@ PERMS_READ = ("compute.instances.get", "compute.instances.list", "compute.disks.
 PERMS_CREATE = ("compute.disks.create", "compute.disks.createSnapshot", "compute.snapshots.create", "compute.snapshots.useReadOnly",
                 "compute.disks.setLabels", "compute.snapshots.setLabels")        # 만들기·라벨: 지우거나 멈추지 않는다
 PERMS_MUTATE = ("compute.disks.delete", "compute.snapshots.delete", "compute.instances.stop", "compute.instances.start")
-# 2겹째: 삭제·중지·시작은 이름이 `sg-`로 시작하는 디스크·스냅샷·인스턴스에만. 서비스 계정 삭제 권한은 주지 않는다(시나리오 8이 거부를 확인한다).
+# 2겹째: 삭제·중지·시작은 이름이 `sg-`로 시작하는 디스크·스냅샷·인스턴스에만. 서비스 계정 삭제 권한은 주지 않는다(시나리오 11이 거부를 확인한다).
 MUTATE_CONDITION = ('resource.name.extract("/disks/{n}").startsWith("sg-") || '
                     'resource.name.extract("/snapshots/{n}").startsWith("sg-") || '
                     'resource.name.extract("/instances/{n}").startsWith("sg-")')

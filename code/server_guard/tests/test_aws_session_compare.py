@@ -1,4 +1,4 @@
-"""도구 비교 시험용 세션(`purpose="compare"`, D-081 초안) 시험 — 실제 AWS를 호출하지 않는다(가짜 STS 클라이언트만 쓴다).
+"""도구 비교 시험용 세션(`purpose="compare"`, D-081) 시험 — 실제 AWS를 호출하지 않는다(가짜 STS 클라이언트만 쓴다).
 
 비교 시험은 정리용(`sg-cleanup-test`)·시작용(`sg-start-test`) 역할과 **섞이지 않는다**: 자기 역할(`sg-compare-test`)·자기 승인 표시(`SERVER_GUARD_ALLOW_COMPARE_AWS`)·자기 역할 ARN 변수만 쓴다.
 기존 승인 표시나 다른 목적의 역할로는 열리지 않고, 비교 승인 표시로 다른 목적의 세션이 열리지도 않는다(권한 분리, S0 결정 9 · DEC-006 ⑤).
