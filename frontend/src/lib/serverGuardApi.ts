@@ -30,6 +30,7 @@ export type AnalyzeResponse = {
   profile: ProjectProfile
   design_text: string
   source_url?: string | null // GitHub로 시작한 공개 저장소의 주소(설계 화면의 앱 실행 칸에 미리 채운다)
+  origin?: 'github' // 화면 쪽 표시: GitHub에서 고른 저장소의 분석(서버 응답에는 없다)
 }
 
 export type GithubRepo = {

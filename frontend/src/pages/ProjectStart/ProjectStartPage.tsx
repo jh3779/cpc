@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DragEvent, FormEvent } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
-import { analyzeFolder, analyzeGithubRepo, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
+import { analyzeFolder, analyzeGithubRepo, analyzeUploadedFiles, AnalyzeError, toAnalyzeResult } from '../../api/analyze'
 import type { AnalyzeResult } from '../../api/analyze'
 import type { AnalyzeResponse } from '../../lib/serverGuardApi'
 import { readDroppedFolder } from '../../lib/readDroppedFolder'
@@ -66,22 +66,25 @@ function ProgressTabs({
   )
 }
 
+// 분석 요청 하나. 새 요청·지우기·직접 설명·화면 떠남이 생기면 isCurrent()가 false가 되고 진행 중 요청은 취소된다.
+type AnalysisRequest = { signal: AbortSignal; isCurrent: () => boolean }
+
 function SourceSelection({
   analyzeResult,
   sourceType,
   onSelectManual,
   onAnalyzed,
-  onAnalysisStart,
   onClearAnalysis,
   onContinue,
+  beginRequest,
 }: {
   analyzeResult: AnalyzeResult | null
   sourceType: SourceType
   onSelectManual: () => void
   onAnalyzed: (result: AnalyzeResult, from: 'folder' | 'github') => void
-  onAnalysisStart: () => void // 요청을 보내기 전에: 앞서 준비한 계획을 버린다(실패하거나 기다리는 동안에도 옛 계획이 승인 대상으로 남지 않게)
   onClearAnalysis: () => void
   onContinue: () => void
+  beginRequest: () => AnalysisRequest
 }) {
   const [folderPath, setFolderPath] = useState('')
   const [isAnalyzing, setIsAnalyzing] = useState(false)
@@ -92,31 +95,32 @@ function SourceSelection({
 
   async function handleGithubPick(fullName: string) {
     if (isAnalyzing) return
-    onAnalysisStart()
+    const req = beginRequest()
     setIsAnalyzing(true)
     setGithubError(null)
     try {
-      onAnalyzed(await analyzeGithubRepo(fullName), 'github')
+      const result = await analyzeGithubRepo(fullName, req.signal)
+      if (req.isCurrent()) onAnalyzed(result, 'github')
     } catch (error) {
-      setGithubError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+      if (req.isCurrent()) setGithubError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
-      setIsAnalyzing(false)
+      if (req.isCurrent()) setIsAnalyzing(false)
     }
   }
 
   async function handleAnalyze(event: FormEvent) {
     event.preventDefault()
     if (!folderPath.trim() || isAnalyzing) return
-    onAnalysisStart()
+    const req = beginRequest()
     setIsAnalyzing(true)
     setAnalyzeError(null)
     try {
-      const result = await analyzeFolder(folderPath.trim())
-      onAnalyzed(result, 'folder')
+      const result = await analyzeFolder(folderPath.trim(), req.signal)
+      if (req.isCurrent()) onAnalyzed(result, 'folder')
     } catch (error) {
-      setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+      if (req.isCurrent()) setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
-      setIsAnalyzing(false)
+      if (req.isCurrent()) setIsAnalyzing(false)
     }
   }
 
@@ -127,16 +131,16 @@ function SourceSelection({
     if (isAnalyzing) return
     const dropped = await readDroppedFolder(event.dataTransfer)
     if (dropped.length === 0) return
-    onAnalysisStart()
+    const req = beginRequest()
     setIsAnalyzing(true)
     setAnalyzeError(null)
     try {
-      const result = await analyzeUploadedFiles(dropped)
-      onAnalyzed(result, 'folder')
+      const result = await analyzeUploadedFiles(dropped, req.signal)
+      if (req.isCurrent()) onAnalyzed(result, 'folder')
     } catch (error) {
-      setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
+      if (req.isCurrent()) setAnalyzeError(error instanceof AnalyzeError ? error.message : '분석에 실패했어요.')
     } finally {
-      setIsAnalyzing(false)
+      if (req.isCurrent()) setIsAnalyzing(false)
     }
   }
 
@@ -332,13 +336,34 @@ function GoalConfirmation({
 export default function ProjectStartPage({
   onNavigate,
   onAnalysisChange,
+  current,
 }: {
   onNavigate?: (step: StepKey) => void
   onAnalysisChange?: (raw: AnalyzeResponse | undefined) => void
+  current?: AnalyzeResponse // App이 들고 있는 지금 작업의 분석 — 다시 들어오면 그대로 보여 준다(화면과 승인 대상이 어긋나지 않게, #216 리뷰)
 }) {
   const [activeTab, setActiveTab] = useState<Tab>('source')
-  const [sourceType, setSourceType] = useState<SourceType>(null)
-  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(null)
+  const [sourceType, setSourceType] = useState<SourceType>(() => (current ? (current.origin === 'github' ? 'github' : 'folder') : null))
+  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(() => (current ? toAnalyzeResult(current) : null))
+
+  // 진행 중인 분석 요청은 하나뿐이다. 새로 시작·지우기·직접 설명·화면 떠남이면 앞 요청을 취소하고 그 응답은 버린다 —
+  // 취소한 프로젝트가 늦게 도착해 다시 승인 대상이 되지 않게(#216 리뷰). 새 분석을 시작하면 앞 계획도 바로 내려놓는다.
+  const requestSeq = useRef(0)
+  const inflight = useRef<AbortController | null>(null)
+  function cancelRequest() {
+    requestSeq.current += 1
+    inflight.current?.abort()
+    inflight.current = null
+  }
+  function beginRequest(): AnalysisRequest {
+    cancelRequest()
+    const n = requestSeq.current
+    const controller = new AbortController()
+    inflight.current = controller
+    onAnalysisChange?.(undefined)
+    return { signal: controller.signal, isCurrent: () => requestSeq.current === n }
+  }
+  useEffect(() => cancelRequest, [])
 
   return (
     <AppLayout activeStep="start" onSelectStep={onNavigate}>
@@ -351,18 +376,20 @@ export default function ProjectStartPage({
         <SourceSelection
           analyzeResult={analyzeResult}
           sourceType={sourceType}
+          beginRequest={beginRequest}
           onSelectManual={() => {
+            cancelRequest()
             onAnalysisChange?.(undefined)
             setSourceType('manual')
             setActiveTab('goal')
           }}
-          onAnalysisStart={() => onAnalysisChange?.(undefined)}
           onAnalyzed={(result, from) => {
             setSourceType(from)
             setAnalyzeResult(result)
             onAnalysisChange?.(result.raw)
           }}
           onClearAnalysis={() => {
+            cancelRequest()
             setSourceType(null)
             setAnalyzeResult(null)
             onAnalysisChange?.(undefined)

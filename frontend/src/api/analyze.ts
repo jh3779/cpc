@@ -39,67 +39,78 @@ export type AnalyzeResult = {
 
 export class AnalyzeError extends Error {}
 
+// 서버 응답(raw) → 화면용 분석 결과. 시작 화면에 다시 들어올 때 App이 들고 있는 분석을 되살리는 데도 쓴다.
+export function toAnalyzeResult(raw: AnalyzeResponse): AnalyzeResult {
+  return { profile: raw.profile as unknown as AnalyzeProfile, design: JSON.parse(raw.design_text) as SuggestedDesign, raw }
+}
+
 async function parseAnalyzeResponse(res: Response): Promise<AnalyzeResult> {
   const body = await res.json().catch(() => null)
   if (!res.ok) {
     const detail = typeof body?.detail === 'string' ? body.detail : '분석에 실패했어요.'
     throw new AnalyzeError(detail)
   }
-  return {
-    profile: body.profile as AnalyzeProfile,
-    design: JSON.parse(body.design_text) as SuggestedDesign,
-    raw: {
-      profile: body.profile as ProjectProfile,
-      design_text: body.design_text as string,
-      source_url: typeof body.source_url === 'string' ? body.source_url : null,
-    },
-  }
+  return toAnalyzeResult({
+    profile: body.profile as ProjectProfile,
+    design_text: body.design_text as string,
+    source_url: typeof body.source_url === 'string' ? body.source_url : null,
+  })
 }
 
-export async function analyzeFolder(folder: string): Promise<AnalyzeResult> {
+// 취소된 요청(사용자가 지우기·직접 설명·새 분석을 눌렀거나 화면을 떠남)은 오류로 보이지 않게 따로 표시한다.
+export class AnalyzeCancelled extends Error {}
+
+function failed(signal?: AbortSignal): Error {
+  return signal?.aborted ? new AnalyzeCancelled('취소됨') : new AnalyzeError('서버에 연결하지 못했어요. 로컬 API 서버가 실행 중인지 확인해 주세요.')
+}
+
+export async function analyzeFolder(folder: string, signal?: AbortSignal): Promise<AnalyzeResult> {
   let res: Response
   try {
     res = await fetch(`${API_BASE_URL}/api/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ folder }),
+      signal,
     })
   } catch {
-    throw new AnalyzeError('서버에 연결하지 못했어요. 로컬 API 서버가 실행 중인지 확인해 주세요.')
+    throw failed(signal)
   }
   return parseAnalyzeResponse(res)
 }
 
 // 폴더를 드래그&드롭으로 받을 때 쓴다. 브라우저가 드롭한 폴더의 실제 경로를 주지 않으므로
 // (`readDroppedFolder`), 경로 문자열 대신 파일 내용을 올려서 서버가 임시 폴더로 분석하게 한다.
-export async function analyzeUploadedFiles(files: { file: File; relativePath: string }[]): Promise<AnalyzeResult> {
+export async function analyzeUploadedFiles(files: { file: File; relativePath: string }[], signal?: AbortSignal): Promise<AnalyzeResult> {
   const formData = new FormData()
   for (const { file, relativePath } of files) formData.append('files', file, relativePath)
 
   let res: Response
   try {
-    res = await fetch(`${API_BASE_URL}/api/analyze/upload`, { method: 'POST', body: formData })
+    res = await fetch(`${API_BASE_URL}/api/analyze/upload`, { method: 'POST', body: formData, signal })
   } catch {
-    throw new AnalyzeError('서버에 연결하지 못했어요. 로컬 API 서버가 실행 중인지 확인해 주세요.')
+    throw failed(signal)
   }
   return parseAnalyzeResponse(res)
 }
 
 // GitHub에서 고른 저장소(기본 브랜치)를 서버가 받아 임시 폴더에서 분석한다(D-090 초안). 공개 저장소면 응답에 주소가 온다.
-export async function analyzeGithubRepo(fullName: string): Promise<AnalyzeResult> {
+export async function analyzeGithubRepo(fullName: string, signal?: AbortSignal): Promise<AnalyzeResult> {
   let res: Response
   try {
     res = await fetch(`${API_BASE_URL}/api/analyze/github`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ full_name: fullName }),
+      signal,
     })
   } catch {
-    throw new AnalyzeError('서버에 연결하지 못했어요. 로컬 API 서버가 실행 중인지 확인해 주세요.')
+    throw failed(signal)
   }
   if (res.status === 404) {
     const body = await res.clone().json().catch(() => null)
     if (typeof body?.detail !== 'string' || body.detail === 'Not Found') throw new AnalyzeError('이 서버에는 아직 GitHub 분석 기능이 없어요.')
   }
-  return parseAnalyzeResponse(res)
+  const result = await parseAnalyzeResponse(res)
+  return { ...result, raw: { ...result.raw, origin: 'github' } } // 시작 화면에 다시 들어올 때 「GitHub」로 보이게
 }
