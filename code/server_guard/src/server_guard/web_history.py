@@ -49,6 +49,8 @@ class HistoryStore:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with contextlib.closing(self._connect()) as db, db:
                 db.execute(_SCHEMA)
+                if "github_id" not in {r[1] for r in db.execute("PRAGMA table_info(history)")}:     # 로그인 전에 만든 파일: 열만 더한다(기존 행은 주인 없음)
+                    db.execute("ALTER TABLE history ADD COLUMN github_id INTEGER")
             os.chmod(path, 0o600)
         except (OSError, sqlite3.Error) as exc:
             raise HistoryConfigError(f"{ENV_WEB_DB} 파일을 열지 못했다({type(exc).__name__}) — 경로를 확인하거나 설정을 지운다") from None
@@ -66,8 +68,8 @@ class HistoryStore:
         return sqlite3.connect(self.path, timeout=5)                      # 요청마다 새로 연다(요청은 여러 스레드에서 온다)
 
     def record(self, kind: str, *, mode: str, project: str = "", plan_id: str = "", status: str = "",
-               detail: Mapping[str, Any] | None = None, once: bool = False) -> None:
-        """`once`: 같은 종류·계획·상태·내용이 이미 있으면 다시 쓰지 않는다(화면이 결과를 되풀이해 조회한다)."""
+               detail: Mapping[str, Any] | None = None, once: bool = False, github_id: int | None = None) -> None:
+        """`once`: 같은 종류·계획·상태·내용이 이미 있으면 다시 쓰지 않는다(화면이 결과를 되풀이해 조회한다). `github_id`: 로그인한 사용자(없으면 주인 없음)."""
         if kind not in KINDS:
             raise ValueError(f"모르는 기록 종류: {kind}")
         if not self.enabled:
@@ -76,23 +78,25 @@ class HistoryStore:
             row = (kind, mask(mode), mask(project), mask(plan_id) if not plan_id.startswith("plan-") else plan_id, mask(status),
                    mask(json.dumps(dict(detail or {}), ensure_ascii=False, sort_keys=True, default=str)))
             with contextlib.closing(self._connect()) as db, db:
-                if once and db.execute("SELECT 1 FROM history WHERE kind=? AND mode=? AND project=? AND plan_id=? AND status=? AND detail=? LIMIT 1", row).fetchone():
+                if once and db.execute("SELECT 1 FROM history WHERE kind=? AND mode=? AND project=? AND plan_id=? AND status=? AND detail=? "
+                                       "AND github_id IS ? LIMIT 1", (*row, github_id)).fetchone():
                     return
-                db.execute("INSERT INTO history (at, kind, mode, project, plan_id, status, detail) VALUES (?,?,?,?,?,?,?)",
-                           (datetime.now(timezone.utc).isoformat(timespec="seconds"), *row))
+                db.execute("INSERT INTO history (at, kind, mode, project, plan_id, status, detail, github_id) VALUES (?,?,?,?,?,?,?,?)",
+                           (datetime.now(timezone.utc).isoformat(timespec="seconds"), *row, github_id))
             self.last_error = ""
         except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
             self.last_error = f"기록을 저장하지 못했다({type(exc).__name__})"
             print(f"⚠️ 웹 {self.last_error}: {kind}")
 
-    def recent(self, limit: int = 50) -> list[dict[str, Any]]:
-        """최근 것부터. 읽지 못하면 빈 목록과 `last_error`."""
+    def recent(self, limit: int = 50, *, owner: int | None = None, owned_only: bool = False) -> list[dict[str, Any]]:
+        """최근 것부터. `owned_only`면 `owner`의 기록만(로그인을 켠 서버: 주인 없는 옛 기록은 아무에게도 보이지 않는다). 읽지 못하면 빈 목록과 `last_error`."""
         if not self.enabled:
             return []
         try:
             with contextlib.closing(self._connect()) as db:
-                rows = db.execute("SELECT id, at, kind, mode, project, plan_id, status, detail FROM history ORDER BY id DESC LIMIT ?",
-                                  (max(1, min(limit, MAX_LIMIT)),)).fetchall()
+                where, args = ("WHERE github_id = ?", (owner,)) if owned_only else ("", ())
+                rows = db.execute(f"SELECT id, at, kind, mode, project, plan_id, status, detail FROM history {where} ORDER BY id DESC LIMIT ?",
+                                  (*args, max(1, min(limit, MAX_LIMIT)))).fetchall()
             return [{"id": r[0], "at": r[1], "kind": r[2], "mode": r[3], "project": r[4], "plan_id": r[5], "status": r[6], "detail": json.loads(r[7])} for r in rows]
         except (OSError, sqlite3.Error, ValueError) as exc:
             self.last_error = f"기록을 읽지 못했다({type(exc).__name__})"

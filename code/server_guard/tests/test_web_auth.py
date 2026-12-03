@@ -1,0 +1,306 @@
+"""웹 GitHub 로그인(설계 v2) — 로그인한 허용 사용자만, 자기 계획·기록만. GitHub는 가짜로 대신한다(네트워크 없음)."""
+from __future__ import annotations
+
+import sqlite3
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.routing import APIRoute  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from server_guard import api, web_auth as wa, web_backend as wb, web_history as wh  # noqa: E402
+
+PUBLIC_URL = "http://127.0.0.1:5173"
+SECRET = "s3cr3t" * 7
+A, B, STRANGER = (101, "alice"), (102, "bob"), (999, "mallory")
+
+
+class FakeGitHub:
+    """코드 → (토큰, 사용자). 교환·조회 호출을 기록한다."""
+
+    def __init__(self) -> None:
+        self.codes: dict[str, tuple[str, tuple[int, str]]] = {}
+        self.fail = False
+        self.calls: list[str] = []
+
+    def code_for(self, user: tuple[int, str]) -> str:
+        code = f"code-{user[1]}-{len(self.codes)}"
+        self.codes[code] = (f"ghu_token_{user[1]}_{len(self.codes)}", user)
+        return code
+
+    def exchange(self, code: str, redirect_uri: str) -> str:
+        self.calls.append(f"exchange {redirect_uri}")
+        if self.fail or code not in self.codes:
+            raise wa.GitHubError("bad_verification_code")
+        return self.codes[code][0]
+
+    def user(self, token: str) -> tuple[int, str]:
+        self.calls.append("user")
+        for tok, user in self.codes.values():
+            if tok == token:
+                return user
+        raise wa.GitHubError("bad token")
+
+
+def _env(db, **over):
+    env = {wa.ENV_AUTH: "github", wa.ENV_CLIENT_ID: "Iv1.testclient", wa.ENV_CLIENT_SECRET: SECRET,
+           wa.ENV_ALLOWED: f"{A[0]}, {B[0]}", wa.ENV_PUBLIC_URL: PUBLIC_URL, wh.ENV_WEB_DB: str(db)}
+    env.update(over)
+    return {k: v for k, v in env.items() if v is not None}
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    gh = FakeGitHub()
+    env = _env(tmp_path / "web.db")
+    monkeypatch.setattr(api, "HISTORY", wh.HistoryStore.from_env(env))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env(env, github=gh))
+    monkeypatch.setattr(api, "BACKEND", wb.make_backend({"SERVER_GUARD_WEB_BACKEND": "engine"}))
+    return gh, tmp_path / "web.db"
+
+
+def browser() -> TestClient:
+    return TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": PUBLIC_URL}, follow_redirects=False)
+
+
+def start(c: TestClient) -> str:
+    r = c.get("/api/auth/login")
+    assert r.status_code == 302
+    loc = urlparse(r.headers["location"])
+    assert (loc.scheme, loc.netloc, loc.path) == ("https", "github.com", "/login/oauth/authorize")
+    q = parse_qs(loc.query)
+    assert q["client_id"] == ["Iv1.testclient"] and q["redirect_uri"] == [f"{PUBLIC_URL}/api/auth/callback"]
+    return q["state"][0]
+
+
+def login(c: TestClient, gh: FakeGitHub, user=A):
+    state = start(c)
+    r = c.get("/api/auth/callback", params={"code": gh.code_for(user), "state": state})
+    assert r.status_code == 302
+    return r
+
+
+def me(c: TestClient):
+    return c.get("/api/auth/me").json()
+
+
+UPLOAD = [("files", ("shop/requirements.txt", b"flask\n", "text/plain")),
+          ("files", ("shop/app.py", b"from flask import Flask\napp = Flask(__name__)\n", "text/plain"))]
+
+
+def design(c: TestClient) -> dict:
+    a = c.post("/api/analyze/upload", files=UPLOAD)
+    assert a.status_code == 200, a.text
+    d = c.post("/api/design/prepare", json={"profile": a.json()["profile"], "design_text": a.json()["design_text"]})
+    assert d.status_code == 200 and d.json()["plan_id"], d.text
+    return d.json()
+
+
+# ---- ① 세션 없이 열리는 것은 공개 경로뿐 ----
+def test_every_route_except_public_ones_needs_a_session(site):
+    c = browser()
+    checked = 0
+    for route in api.app.routes:
+        for method in sorted(getattr(route, "methods", None) or ()):
+            if method in ("HEAD", "OPTIONS"):
+                continue
+            path = route.path.replace("{plan_id}", "plan-x")
+            if path in api.PUBLIC_PATHS:
+                continue
+            r = c.request(method, path, json={} if method == "POST" else None)
+            assert r.status_code == 401, (method, path, r.status_code)
+            checked += 1
+    assert checked >= 18                                                  # 새 경로가 생겨도 이 시험이 같이 본다
+    assert any(isinstance(r, APIRoute) and r.path == "/api/history" for r in api.app.routes)
+
+
+# ---- ② 로그인 흐름 ----
+def test_an_allowed_user_logs_in_and_nothing_secret_is_stored(site):
+    gh, db = site
+    c = browser()
+    r = login(c, gh, A)
+    assert r.headers["location"] == f"{PUBLIC_URL}/"
+    cookie = [h for h in r.headers.get_list("set-cookie") if h.startswith(wa.SESSION_COOKIE + "=")][0]
+    assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Path=/api" in cookie
+    assert me(c) == {"enabled": True, "user": {"github_id": A[0], "login": A[1]}}
+    raw = db.read_bytes()
+    session_value = c.cookies[wa.SESSION_COOKIE]
+    for secret in (SECRET.encode(), b"ghu_token_", session_value.encode()):
+        assert secret not in raw
+
+
+def test_a_user_outside_the_allow_list_gets_no_session(site):
+    gh, db = site
+    c = browser()
+    r = login(c, gh, STRANGER)
+    assert "login=denied" in r.headers["location"]
+    assert me(c)["user"] is None and c.get("/api/history").status_code == 401
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM sessions").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("attack", ["no_cookie", "other_state", "reused", "expired", "github_down"])
+def test_a_forged_replayed_or_failed_callback_is_refused(site, attack, monkeypatch):
+    gh, db = site
+    victim, attacker = browser(), browser()
+    state = start(victim)
+    code = gh.code_for(A)
+    if attack == "no_cookie":
+        r = attacker.get("/api/auth/callback", params={"code": code, "state": state})      # 공격자가 자기 로그인을 남의 브라우저에서 끝내게 하는 모양
+    elif attack == "other_state":
+        r = victim.get("/api/auth/callback", params={"code": code, "state": start(attacker)})
+    elif attack == "reused":
+        assert victim.get("/api/auth/callback", params={"code": code, "state": state}).status_code == 302
+        victim.post("/api/auth/logout")
+        victim.cookies.set(wa.STATE_COOKIE, state, domain="127.0.0.1", path="/api/auth")
+        r = victim.get("/api/auth/callback", params={"code": gh.code_for(A), "state": state})
+    elif attack == "expired":
+        monkeypatch.setattr(wa, "_now", lambda: wa.datetime.now(wa.timezone.utc) + wa.STATE_TTL + wa.timedelta(seconds=1))
+        r = victim.get("/api/auth/callback", params={"code": code, "state": state})
+    else:
+        gh.fail = True
+        r = victim.get("/api/auth/callback", params={"code": code, "state": state})
+    assert r.status_code == 302 and "login=failed" in r.headers["location"]
+    if attack != "reused":
+        assert me(victim)["user"] is None and me(attacker)["user"] is None
+    else:
+        assert me(victim)["user"] is None
+
+
+def test_logout_and_expiry_end_the_session(site, monkeypatch):
+    gh, _ = site
+    c = browser()
+    login(c, gh)
+    assert c.get("/api/history").status_code == 200
+    assert c.post("/api/auth/logout").status_code == 200
+    assert c.get("/api/history").status_code == 401
+    login(c, gh)
+    monkeypatch.setattr(wa, "_now", lambda: wa.datetime.now(wa.timezone.utc) + wa.SESSION_TTL + wa.timedelta(seconds=1))
+    assert c.get("/api/history").status_code == 401
+
+
+def test_logout_is_not_a_get(site):
+    gh, _ = site
+    c = browser()
+    login(c, gh)
+    assert c.get("/api/auth/logout").status_code == 405
+    assert me(c)["user"] is not None
+
+
+# ---- ③ 자기 계획만 ----
+OTHER_PLAN_CALLS = [
+    ("POST", "/api/deploy/aws/connect", lambda p: {"plan_id": p, "role_arn": "arn:aws:iam::123456789012:role/x"}),
+    ("POST", "/api/deploy/approval/submit", lambda p: {"plan_id": p, "action": "hold"}),
+    ("GET", "/api/ops/status?plan_id={p}", None),
+    ("GET", "/api/cleanup/{p}", None),
+    ("POST", "/api/cleanup/{p}/backup", lambda p: {}),
+    ("GET", "/api/cleanup/{p}/approval", None),
+    ("POST", "/api/cleanup/{p}/approval", lambda p: {"action": "hold"}),
+    ("GET", "/api/cleanup/{p}/result", None),
+    ("GET", "/api/cleanup/{p}/retry-review", None),
+]
+
+
+@pytest.mark.parametrize("method,path,body", OTHER_PLAN_CALLS)
+def test_a_user_cannot_touch_someone_elses_plan(site, method, path, body):
+    gh, _ = site
+    alice, bob = browser(), browser()
+    login(alice, gh, A)
+    login(bob, gh, B)
+    plan = design(alice)["plan_id"]
+    url = path.format(p=plan)
+    r = bob.request(method, url, json=body(plan) if body else None)
+    assert r.status_code == 404, r.text
+    assert alice.request(method, url, json=body(plan) if body else None).status_code != 404
+
+
+def test_unknown_plan_ids_look_the_same_as_other_peoples(site):
+    gh, _ = site
+    c = browser()
+    login(c, gh)
+    assert c.get("/api/cleanup/plan-never-made").status_code == 404
+
+
+def test_the_logged_in_user_is_the_approver(site, monkeypatch):
+    gh, _ = site
+    seen = []
+    real = wb.make_approval
+    monkeypatch.setattr(wb, "make_approval", lambda *a, **k: seen.append(k["approver"]) or real(*a, **k))
+    c = browser()
+    login(c, gh, A)
+    d = design(c)
+    backend = c.get("/api/backend").json()
+    c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": "arn:aws:iam::123456789012:role/x"})
+    r = c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                    "expected_mode": backend["mode"], "server_instance": backend["instance"]})
+    assert r.status_code == 200 and seen == [f"github:{A[0]}"]
+
+
+# ---- ④ 기록·경로 분석 ----
+def test_each_user_sees_only_their_own_history(site):
+    gh, _ = site
+    api.HISTORY.record("analysis", mode="engine", project="before-login")            # 로그인 전 기록(주인 없음)
+    alice, bob = browser(), browser()
+    login(alice, gh, A)
+    login(bob, gh, B)
+    design(alice)
+    assert {i["kind"] for i in alice.get("/api/history").json()["items"]} == {"analysis", "design"}
+    assert bob.get("/api/history").json()["items"] == []
+
+
+def test_server_folder_analysis_is_closed_when_login_is_on(site, tmp_path):
+    gh, _ = site
+    c = browser()
+    login(c, gh)
+    assert c.post("/api/analyze", json={"folder": str(tmp_path)}).status_code == 403
+
+
+def test_a_broken_auth_database_fails_closed(site, monkeypatch):
+    gh, _ = site
+    c = browser()
+    login(c, gh)
+
+    def broken(self):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(wa.WebAuth, "_connect", broken)
+    assert c.get("/api/history").status_code == 503
+
+
+# ---- ⑤ 설정 ----
+@pytest.mark.parametrize("over", [{wa.ENV_CLIENT_ID: None}, {wa.ENV_CLIENT_SECRET: ""}, {wa.ENV_ALLOWED: ""}, {wa.ENV_ALLOWED: "101, alice"},
+                                  {wa.ENV_PUBLIC_URL: None}, {wa.ENV_PUBLIC_URL: "ftp://x"}, {wa.ENV_PUBLIC_URL: "http://example.com/app/"},
+                                  {wh.ENV_WEB_DB: None}, {wa.ENV_AUTH: "google"}])
+def test_incomplete_login_settings_stop_the_server(tmp_path, over):
+    with pytest.raises(wa.AuthConfigError) as e:
+        wa.WebAuth.from_env(_env(tmp_path / "web.db", **over), github=FakeGitHub())
+    assert SECRET not in str(e.value)
+
+
+def test_login_is_off_by_default_and_cannot_be_mixed_with_real_aws(tmp_path):
+    assert not wa.WebAuth.from_env({}).enabled
+    with pytest.raises(wa.AuthConfigError):
+        api.check_startup(wa.WebAuth.from_env(_env(tmp_path / "web.db"), github=FakeGitHub()), "aws")
+    api.check_startup(wa.WebAuth.from_env({}), "aws")
+
+
+def test_a_public_https_address_makes_cookies_secure(tmp_path, monkeypatch):
+    gh = FakeGitHub()
+    env = _env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: "https://cpc.example.com"})
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env(env, github=gh))
+    r = browser().get("/api/auth/login")
+    assert "Secure" in r.headers["set-cookie"] and "redirect_uri=https%3A%2F%2Fcpc.example.com%2Fapi%2Fauth%2Fcallback" in r.headers["location"]
+
+
+def test_me_answers_when_login_is_off():
+    assert TestClient(api.app, base_url="http://127.0.0.1").get("/api/auth/me").json() == {"enabled": False, "user": None}
+
+
+def test_logout_kills_the_session_on_the_server_not_just_the_cookie(site):
+    gh, _ = site
+    c = browser()
+    login(c, gh)
+    copied = c.cookies[wa.SESSION_COOKIE]                                 # 누군가 쿠키를 복사해 두었다
+    c.post("/api/auth/logout")
+    c.cookies.set(wa.SESSION_COOKIE, copied, domain="127.0.0.1", path="/api")
+    assert c.get("/api/history").status_code == 401
