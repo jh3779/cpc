@@ -1,0 +1,96 @@
+.ps-ops-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 18px 24px;
+  border: 1px solid #d8e7f0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.ps-ops-actions-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-actions-note,
+.ps-ops-actions-empty {
+  margin: 0;
+  font-size: 14px;
+  color: #526777;
+}
+
+.ps-ops-actions-error {
+  margin: 0;
+  font-size: 14px;
+  color: #cf222e;
+}
+
+.ps-ops-actions-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 15px;
+  color: #10171f;
+}
+
+.ps-ops-actions-button {
+  align-self: flex-start;
+  padding: 8px 14px;
+  border: none;
+  border-radius: 8px;
+  background: #10171f;
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ps-ops-actions-button:disabled {
+  background: #9aa4af;
+  cursor: not-allowed;
+}
+
+.ps-ops-actions-subtitle {
+  margin: 8px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #10171f;
+}
+
+.ps-ops-actions-ok {
+  margin: 0;
+  font-size: 14px;
+  color: #1a7f37;
+}
+
+.ps-ops-actions-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ps-ops-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.ps-ops-actions-row-name {
+  font-size: 15px;
+  font-weight: 500;
+  color: #10171f;
+}
+
+.ps-ops-actions-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #526777;
+}
