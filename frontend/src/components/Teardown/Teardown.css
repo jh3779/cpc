@@ -45,3 +45,15 @@
   background: #d7dee6;
   color: #66768a;
 }
+
+.ps-teardown-app {
+  margin: 4px 0 10px;
+}
+
+.ps-teardown-secondary {
+  padding: 8px 12px;
+  border: 1px solid #d7dee6;
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
+}

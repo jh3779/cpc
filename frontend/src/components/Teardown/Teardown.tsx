@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError } from '../../lib/apiClient'
-import { getTeardown, startTeardown } from '../../lib/serverGuardApi'
-import type { TeardownResponse } from '../../lib/serverGuardApi'
+import { checkApp, getTeardown, startTeardown } from '../../lib/serverGuardApi'
+import type { AppCheckResponse, TeardownResponse } from '../../lib/serverGuardApi'
 import { freshBackendGuard, useBackendMode } from '../../hooks/useBackendMode'
 import './Teardown.css'
 
@@ -20,6 +20,8 @@ export default function Teardown({ planId }: { planId: string }) {
   const [state, setState] = useState<TeardownResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [appCheck, setAppCheck] = useState<AppCheckResponse | null>(null)
+  const [checking, setChecking] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -39,6 +41,18 @@ export default function Teardown({ planId }: { planId: string }) {
     }
   }, [planId, busy])
 
+  async function onCheckApp() {
+    setChecking(true)
+    setError(null)
+    try {
+      setAppCheck(await checkApp(planId, await freshBackendGuard()))
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '앱을 확인하지 못했어요.')
+    } finally {
+      setChecking(false)
+    }
+  }
+
   async function onTeardown() {
     setBusy(true)
     setError(null)
@@ -56,11 +70,19 @@ export default function Teardown({ planId }: { planId: string }) {
   const realAws = backend.mode === 'aws-start'
   return (
     <div className="ps-teardown">
-      <p className="ps-teardown-title">이번 배포 되돌리기</p>
+      <p className="ps-teardown-title">이번 배포{state.has_app ? ' · 앱 확인과' : ''} 되돌리기</p>
       {realAws && deadline && (
         <p className="ps-teardown-deadline">
           정리 기한 {deadline.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}까지 — 실제 AWS 요금이 나가고 있어요.
         </p>
+      )}
+      {state.has_app && state.status === 'not_started' && (
+        <div className="ps-teardown-app">
+          <button type="button" className="ps-teardown-secondary" disabled={checking} onClick={onCheckApp}>
+            {checking ? '확인 중…' : '앱 응답 확인'}
+          </button>
+          {appCheck && <p className="ps-teardown-note">{appCheck.message}</p>}
+        </div>
       )}
       {realAws && state.auto_teardown_at && state.status !== 'done' && (
         <p className="ps-teardown-note">

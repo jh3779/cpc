@@ -37,6 +37,7 @@ REJECT_KO = {
     "db_engine_not_allowed": "허용하지 않는 DB 엔진입니다(postgres·mysql만).",
     "bad_design_shape": "설계서 모양이 올바르지 않습니다(JSON 객체여야 합니다).",
     "unknown_field": "설계서에 허용되지 않은 항목이 있습니다.",
+    "bad_app_spec": "앱 실행 정보(공개 GitHub 주소·시작 파일·실행 방식)가 정해진 형식이 아닙니다.",
     "empty_design": "설계서에 자원이 하나도 없습니다.",
     "access_not_supported": "access는 none 또는 ssm만 가능합니다.",
     "ttl_too_long": "사용 기한(ttl_days)이 상한을 넘었습니다.",

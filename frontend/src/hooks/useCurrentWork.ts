@@ -10,6 +10,7 @@ export type CurrentWork = {
   status: 'idle' | 'loading' | 'error'
   analysis?: AnalyzeResponse
   prepared?: PrepareResponse
+  appSource?: string // 앱 실행(R2): 설계에 넣은 공개 GitHub 저장소 주소
   error?: string
 }
 
@@ -25,18 +26,27 @@ export function useCurrentWork() {
     setWork({ status: 'error', analysis, error: err instanceof ApiError ? err.message : '알 수 없는 오류가 발생했어요.' })
   }
 
-  function setAnalysis(analysis: AnalyzeResponse | undefined) {
+  function setAnalysis(analysis: AnalyzeResponse | undefined, appSource?: string) {
     const n = ++seq.current
     if (!analysis) {
       setWork({ status: 'idle' })
       return
     }
-    setWork({ status: 'loading', analysis })
-    prepareDesign(analysis.profile, analysis.design_text, 'owner', DESIGN_PURPOSE)
+    setWork({ status: 'loading', analysis, appSource })
+    // 앱 저장소가 GitHub로 분석한 바로 그 저장소면 분석한 커밋으로 고정한다(분석한 코드 = 승인·배포할 코드, #227 리뷰)
+    const sameRepo = (a?: string | null, b?: string) =>
+      Boolean(a && b) && a!.replace(/\.git$/, '').replace(/\/$/, '').toLowerCase() === b!.replace(/\.git$/, '').replace(/\/$/, '').toLowerCase()
+    const appCommit = sameRepo(analysis.source_url, appSource) ? (analysis.source_commit ?? undefined) : undefined
+    prepareDesign(analysis.profile, analysis.design_text, 'owner', DESIGN_PURPOSE, appSource, appCommit)
       .then((prepared) => {
-        if (seq.current === n) setWork({ status: 'idle', analysis, prepared })
+        if (seq.current === n) setWork({ status: 'idle', analysis, prepared, appSource })
       })
       .catch((err) => fail(n, err, analysis))
+  }
+
+  // 같은 분석으로 앱 실행을 넣거나 빼서 설계를 새로 준비한다(계획 ID·지문이 바뀐다). 실패하면 앞 설계도 버린다.
+  function setAppSource(appSource: string | undefined) {
+    if (work.analysis) setAnalysis(work.analysis, appSource?.trim() || undefined)
   }
 
   function analyzePath(folder: string) {
@@ -54,5 +64,5 @@ export function useCurrentWork() {
     analysis && prepared?.plan_id && prepared.digest
       ? { planId: prepared.plan_id, digest: prepared.digest, analyzed: analysis, prepared }
       : undefined
-  return { work, design, setAnalysis, analyzePath }
+  return { work, design, setAnalysis, analyzePath, setAppSource }
 }

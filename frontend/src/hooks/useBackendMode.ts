@@ -12,6 +12,7 @@ export type BackendModeState = {
   instance: string | null
   deployEnabled: boolean // 서버가 배포(생성)를 받는가 — 모르면 false(연결·승인 버튼을 막는다)
   deployBlockedReason: string | null
+  startRoleName: string | null // 실제 배포 모드의 시작용 역할 이름(계정 번호 없이), 그 밖의 모드는 null
 }
 
 const UNKNOWN: BackendModeState = {
@@ -20,6 +21,7 @@ const UNKNOWN: BackendModeState = {
   instance: null,
   deployEnabled: false,
   deployBlockedReason: null,
+  startRoleName: null,
 }
 
 // 정리 화면 오른쪽 안내의 모드별 설명. 모드 이름 자체(label)는 서버가 준 것을 쓴다.
@@ -57,6 +59,7 @@ async function fetchMode(): Promise<BackendModeState> {
       instance: r.instance,
       deployEnabled: r.deploy_enabled === true,
       deployBlockedReason: r.deploy_blocked_reason ?? null,
+      startRoleName: r.start_role_name ?? null,
     }
   } catch {
     return UNKNOWN

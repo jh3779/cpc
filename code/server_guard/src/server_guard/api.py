@@ -20,7 +20,7 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,12 +28,14 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
+from .app_run import build_app, resolve_commit, resolve_install
 from .executor import RETENTION_DAYS, RETENTION_SUMMARY
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
+from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import HistoryStore
 from .webapp import check_folder, prepare_preview, suggest_design
 
@@ -46,6 +48,9 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이
 # 실행 백엔드(모드)는 서버 시작 때 한 번 정한다. 알 수 없는 모드·aws 모드의 승인·설정 문제면 여기서 예외가 나 서버가 뜨지 않는다(fail-closed).
 BACKEND: WebBackend = make_backend()
 HISTORY = HistoryStore.from_env()                                            # 로컬 SQLite 작업 기록(설정했을 때만). 열지 못하면 여기서 멈춘다
+REPOS: RepoSource = UrllibRepoSource()                                       # GitHub 저장소 목록·압축 파일(web_github 머리글, 시험에서 바꿔 끼운다)
+INSTALL_RESOLVER = resolve_install                                           # 앱 실행(R2): 그 커밋의 잠금·해시 파일 → 설치 방식(시험에서 바꿔 끼운다)
+COMMIT_RESOLVER = resolve_commit                                             # 앱 실행(R2): 저장소 주소 → 기본 브랜치의 지금 커밋(시험에서 바꿔 끼운다)
 AUTH = WebAuth.from_env()                                                    # GitHub 로그인(설정했을 때만, web_auth 머리글). 설정이 틀리면 여기서 멈춘다
 PUBLIC_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/callback", "/api/auth/me", "/api/auth/logout"})
 
@@ -137,6 +142,8 @@ class AnalyzeRequest(BaseModel):
 class AnalyzeResponse(BaseModel):
     profile: dict[str, Any]
     design_text: str
+    source_commit: str | None = None   # GitHub로 시작했으면 분석한 커밋(40자리) — 앱 실행을 넣을 때 같은 커밋으로 승인·배포한다(#227 리뷰)
+    source_url: str | None = None      # GitHub로 시작했고 공개 저장소면 그 주소(설계 화면의 앱 실행 칸에 미리 채운다 — 넣는 것은 사람이 누를 때)
 
 
 def _design_text_for(profile: dict[str, Any]) -> str:
@@ -212,11 +219,79 @@ async def analyze_upload(request: Request, files: list[UploadFile] = File(...)) 
     return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile))
 
 
+class RepoOut(BaseModel):
+    full_name: str
+    private: bool
+    html_url: str
+    updated_at: str
+    description: str
+
+
+class RepoListOut(BaseModel):
+    signed_in: bool                    # True면 로그인한 사람의 토큰으로 본 목록(비공개 포함), False면 계정 이름의 공개 저장소
+    repos: list[RepoOut]
+    truncated: bool = False            # 최대 개수까지 받아 더 있을 수 있다 — 화면이 알리고 「계정/저장소」 직접 입력을 안내한다
+
+
+class GithubAnalyzeRequest(BaseModel):
+    full_name: str
+
+
+def _github_token(request: Request) -> str | None:
+    """로그인한 사람의 GitHub 토큰(메모리). 로그인을 끈 서버·로그인하지 않은 요청은 None — 공개 저장소만 다룬다."""
+    try:
+        return AUTH.github_token_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:
+        raise HTTPException(503, "로그인 기록을 읽지 못했어요.") from None
+
+
+@app.get("/api/github/repos", response_model=RepoListOut)
+def github_repos(request: Request, user: str | None = None) -> RepoListOut:
+    """고를 수 있는 저장소 목록. 로그인했으면 그 사람이 접근할 수 있는 저장소, 아니면 `user`의 공개 저장소."""
+    token = _github_token(request)
+    if AUTH.enabled and token is None:
+        raise HTTPException(401, "GitHub 저장소를 보려면 다시 로그인해 주세요(서버가 다시 시작되면 로그인이 필요해요).")
+    try:
+        listed = REPOS.list_repos(token=token, user=None if token else user)
+    except RepoError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    return RepoListOut(signed_in=token is not None, repos=[RepoOut(full_name=r.full_name, private=r.private, html_url=r.html_url,
+                                                                   updated_at=r.updated_at, description=r.description) for r in listed.repos],
+                       truncated=listed.truncated)
+
+
+@app.post("/api/analyze/github", response_model=AnalyzeResponse)
+def analyze_github(req: GithubAnalyzeRequest, request: Request) -> AnalyzeResponse:
+    """고른 저장소의 기본 브랜치를 받아 임시 폴더에서 분석하고 지운다(업로드 분석과 같은 방식)."""
+    token = _github_token(request)
+    if AUTH.enabled and token is None:
+        raise HTTPException(401, "GitHub 저장소를 받으려면 다시 로그인해 주세요.")
+    try:
+        repo = REPOS.repo(req.full_name, token=token)
+        commit = REPOS.head_commit(repo.full_name, repo.default_branch, token=token)   # 분석할 커밋을 먼저 정하고 그 커밋을 받는다
+        with tempfile.TemporaryDirectory(prefix="sg-github-") as tmp:
+            archive = Path(tmp) / "repo.tar.gz"
+            REPOS.download(repo.full_name, archive, token=token, ref=commit)
+            root = Path(tmp) / repo_folder_name(repo.full_name)
+            root.mkdir()
+            if extract_archive(archive, root) == 0:
+                raise HTTPException(400, "저장소에 분석할 파일이 없어요.")
+            archive.unlink()
+            profile = _profile_for(root)
+    except RepoError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    _record_analysis(profile, "github", _uid(request))
+    return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile), source_url=None if repo.private else repo.html_url,
+                           source_commit=None if repo.private else commit)
+
+
 class PrepareRequest(BaseModel):
     profile: dict[str, Any]
     design_text: str
     owner: str = "owner"
     purpose: str = "외부 프로젝트 적용 시험"
+    app_source: str | None = None      # 앱 실행(R2): 공개 GitHub 저장소 주소. 주면 분석 결과(시작 파일·런타임·포트)로 서버의 시작 스크립트를 설계에 넣는다
+    app_commit: str | None = None      # GitHub로 분석했으면 그 분석의 커밋 — 주면 지금 기본 브랜치 대신 이 커밋으로 고정한다(분석한 코드 = 승인한 코드)
 
 
 class ResourceSpecOut(BaseModel):
@@ -237,6 +312,35 @@ class PrepareResponse(BaseModel):
     gate_reasons: list[str] | None = None
 
 
+def _with_app(profile: dict[str, Any], design_text: str, source: str, commit: str | None = None) -> str:
+    """설계서의 서버에 앱 실행(R2)을 넣는다 — 값은 분석 결과에서만(지어내지 않는다). 넣을 수 없으면 400."""
+    if commit is not None:                                          # 분석한 커밋을 그대로 쓴다(형식은 아래 build_app이 다시 본다)
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise HTTPException(400, "커밋은 40자리 소문자 16진수여야 해요.")
+    else:
+        try:
+            commit = COMMIT_RESOLVER(source.strip())                # 승인할 커밋을 지금 확정한다(기본 브랜치의 현재 커밋) — 지문·승인 화면에 들어간다
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+    app_spec, err = build_app(profile, source, commit, "none")
+    if app_spec is not None:                                        # 의존성 설치 방식은 그 커밋의 잠금·해시 파일로 정한다(없으면 앱 실행을 넣지 않는다)
+        try:
+            app_spec, err = build_app(profile, source, commit, INSTALL_RESOLVER(app_spec["source"], commit, app_spec["workdir"], app_spec["runtime"]))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+    if app_spec is None:
+        raise HTTPException(400, err)
+    try:
+        design = json.loads(design_text)
+        servers = [r for r in design.get("resources", []) if isinstance(r, dict) and r.get("kind") == "instance"]
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(400, "설계서가 올바른 JSON이 아닙니다.") from None
+    if len(servers) != 1:
+        raise HTTPException(400, "앱을 실행할 서버(EC2)가 설계서에 하나 있어야 해요.")
+    servers[0].setdefault("params", {})["app"] = app_spec
+    return json.dumps(design, ensure_ascii=False, indent=2)
+
+
 @app.post("/api/design/prepare", response_model=PrepareResponse)
 def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     if BACKEND.mode == "aws-start":                              # 게이트도 막지만, 승인 화면까지 가기 전에 이유를 알린다
@@ -247,8 +351,11 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
         extra = sorted(k for k in kinds if k not in START_DESIGN_KINDS and isinstance(k, str))
         if extra:
             raise HTTPException(400, f"실제 배포 모드에서는 서버(EC2)만 만들 수 있어요 — {', '.join(extra)}는 시작용 권한(v03) 밖이라 만들지 않아요.")
+    design_text = req.design_text
+    if req.app_source:
+        design_text = _with_app(req.profile, design_text, req.app_source, req.app_commit)
     prepared, err = prepare_preview(
-        req.profile, req.design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
+        req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
     )
     if prepared is None:
         raise HTTPException(400, err)
@@ -286,13 +393,14 @@ class BackendOut(BaseModel):
     instance: str  # 서버 인스턴스 ID(시작할 때마다 새로) — 위험 작업 요청에 함께 보내 서버가 대조한다(web_backend.WebBackend.check_client)
     deploy_enabled: bool = True          # 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다(화면은 연결·승인 버튼을 막는다)
     deploy_blocked_reason: str | None = None
+    start_role_name: str | None = None   # 실제 배포 모드의 시작용 역할 이름(계정 번호 없이) — 화면이 「이 서버의 역할로 연결」에 보여 준다
 
 
 @app.get("/api/backend", response_model=BackendOut)
 def backend_mode() -> BackendOut:
     """화면이 「모의 응답인지·실제 게이트인지·실제 AWS인지」를 서버의 실제 모드에서 받아 그대로 표시한다(화면이 스스로 짐작하지 않는다)."""
     return BackendOut(mode=BACKEND.mode, label=BACKEND.label, instance=BACKEND.instance, deploy_enabled=BACKEND.deploy_enabled,
-                      deploy_blocked_reason=BACKEND.deploy_blocked_reason)
+                      deploy_blocked_reason=BACKEND.deploy_blocked_reason, start_role_name=BACKEND.start_role_name)
 
 
 def _check_client(expected_mode: str | None, server_instance: str | None) -> None:
@@ -403,7 +511,8 @@ def _deploy_state_for(plan_id: str) -> dict[str, Any]:
 
 class DeployAwsConnectIn(BaseModel):
     plan_id: str
-    role_arn: str
+    role_arn: str = ""
+    use_server_role: bool = False        # True면 ARN 대신 이 서버의 시작용 역할로 연결한다(정해 둔 역할이 있는 모드만)
 
 
 class DeployAwsConnectOut(BaseModel):
@@ -414,6 +523,14 @@ class DeployAwsConnectOut(BaseModel):
 @app.post("/api/deploy/aws/connect", response_model=DeployAwsConnectOut)
 def deploy_connect_aws(req: DeployAwsConnectIn, request: Request) -> DeployAwsConnectOut:
     _own(request, req.plan_id)
+    if req.use_server_role:
+        if BACKEND.deploy is None:
+            raise HTTPException(400, "이 서버에는 정해 둔 시작용 역할이 없어요 — 역할 ARN을 붙여 넣어 주세요.")
+        try:
+            BACKEND.deploy.connect_server_role(req.plan_id)
+        except WebActionError as exc:
+            raise _http(exc) from None
+        return DeployAwsConnectOut(connected=True, mode=BACKEND.mode)
     if not IAM_ROLE_ARN_PATTERN.match(req.role_arn.strip()):
         raise HTTPException(400, "올바른 IAM 역할 ARN 형식이 아니에요.")
     if BACKEND.deploy is not None:
@@ -1018,6 +1135,7 @@ class DeployTeardownOut(BaseModel):
     errors: list[str]
     executed_at: str | None
     can_teardown: bool
+    has_app: bool = False
     mode: str
     auto: bool = False                  # 서버가 정리 기한에 스스로 지웠는가(사람이 누른 것과 구분)
     auto_teardown_at: str | None = None # 실제 배포 모드: 이 시각까지 안 지우면 서버가 지운다(시작 기록 뒤 50분)
@@ -1054,6 +1172,29 @@ def deploy_teardown_status(plan_id: str, request: Request) -> DeployTeardownOut:
         HISTORY.record("deploy", mode=BACKEND.mode, plan_id=plan_id, status=f"teardown_{out.status}", once=True,
                        detail={"action": "teardown", "left": len(out.left)}, github_id=_uid(request))
     return out
+
+
+class AppCheckOut(BaseModel):
+    status: Literal["ok", "starting", "failed", "check_failed", "no_plugin", "not_available", "no_app", "gone"]   # 화면(serverGuardApi.ts AppCheckResponse)과 같은 목록 — 시험이 대조한다
+    service: str | None
+    http: str | None
+    message: str
+
+
+@app.post("/api/deploy/app-check", response_model=AppCheckOut)
+def deploy_app_check(req: DeployTeardownIn, request: Request) -> AppCheckOut:
+    """앱 응답 확인(R2, 읽기만): 배포 때 만든 세션으로 서버 안에서 서비스 상태·HTTP 응답을 한 번 본다. 새 MFA는 묻지 않는다."""
+    _own(request, req.plan_id)
+    _check_client(req.expected_mode, req.server_instance)
+    if BACKEND.deploy is None:
+        raise HTTPException(409, "모의(mock) 모드에는 확인할 배포가 없어요.")
+    try:
+        out = BACKEND.deploy.app_check(req.plan_id)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    HISTORY.record("deploy", mode=BACKEND.mode, plan_id=req.plan_id, status=f"app_{out['status']}", detail={"action": "app_check", "http": out.get("http")},
+                   github_id=_uid(request))
+    return AppCheckOut(**out)
 
 
 # ---- 04 운영(Ops) — 조치: 정리 검토로 이동·서버 하나 중지·되돌리기·로그 보존 기간 설정(D-089) ----

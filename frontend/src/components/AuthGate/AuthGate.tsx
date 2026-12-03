@@ -34,7 +34,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         <div className="ps-auth-card">
           <p className="ps-auth-brand">CPC</p>
           <h1 className="ps-auth-title">로그인이 필요해요</h1>
-          <p className="ps-auth-note">허용된 GitHub 계정으로만 쓸 수 있어요. 저장소 권한은 요청하지 않아요.</p>
+          <p className="ps-auth-note">허용된 GitHub 계정으로만 쓸 수 있어요. 로그인하면 CPC GitHub App을 설치한 저장소의 목록과 내용을 읽기 전용으로 써요 — 토큰은 로그인한 동안 서버 메모리에만 두고 저장하지 않아요.</p>
           {reason && LOGIN_MESSAGE[reason] && (
             <p className={`ps-auth-note${reason === 'out' ? '' : ' ps-auth-note--error'}`}>{LOGIN_MESSAGE[reason]}</p>
           )}

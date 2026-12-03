@@ -1,6 +1,7 @@
 // 서버 응답(analyzeProject + prepareDesign)을 화면이 바로 쓰는 DesignDocumentData로 바꾼다.
 // 백엔드가 실제로 알아낸 값(분석 근거·계획·게이트 판정)만 그대로 옮기고, 백엔드가 모르는 서술형 항목
 // (요약 설명 문장, 보안 설명, IAM 선택지, 책임자 등)은 자리표시 값으로 둔다 — 지어내지 않는다.
+import { formatParam } from '../../lib/formatParam'
 import type { AnalyzeResponse, PrepareResponse, ResourceSpecOut } from '../../lib/serverGuardApi'
 import type { DesignDocumentData, GateVerdict, ResourceRow } from '../../types/designDocument'
 
@@ -22,7 +23,7 @@ const VERDICT_MAP: Record<string, GateVerdict> = { ALLOW: 'allow', HOLD: 'hold',
 
 function specRow(spec: ResourceSpecOut): ResourceRow {
   const params = Object.entries(spec.params)
-    .map(([key, value]) => `${key}=${String(value)}`)
+    .map(([key, value]) => formatParam(key, value))
     .join(' · ')
   return {
     name: KIND_KO[spec.kind] ?? spec.kind,

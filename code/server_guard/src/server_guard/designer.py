@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from .app_run import validate_app
 from .model import ResourceSpec
 from .provision import (DB_CLASSES, tag_specs, DB_PARAMS, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
                         ProvisionPlan, profile_get, profile_kind_resolved, slug)
@@ -28,7 +29,7 @@ INSTANCE_TYPES = frozenset({"t3.micro"})
 TOP_FIELDS = frozenset({"project", "ttl_days", "access", "resources", "reason"})
 RESOURCE_FIELDS = frozenset({"kind", "params"})
 PARAM_FIELDS: dict[str, frozenset[str]] = {          # 설계서에서 LLM이 쓸 수 있는 자원 종류와 인자. 접속용 3종은 여기에 없다.
-    "instance": frozenset({"instance_type", "data_volume_gb", "public_ip", "imds"}),
+    "instance": frozenset({"instance_type", "data_volume_gb", "public_ip", "imds", "app"}),     # app: 앱 실행(R2) — 형식은 app_run.validate_app
     "volume": frozenset({"size_gb"}),
     "log_group": frozenset({"retention_days"}),
     "role": frozenset(),
@@ -203,9 +204,16 @@ def _build_spec(kind: str, p: dict[str, Any], profile: Any, access: str, name: s
         imds = p.get("imds", "required")
         if imds != "required":
             return _reject("imds_not_required")
+        app = p.get("app")
+        if app is not None:                                         # 앱 실행(R2): 정해진 틀의 값만, 확인은 SSM으로 하므로 SSM 접속일 때만
+            bad_app = validate_app(app) or (None if access == "ssm" else "app_requires_ssm")
+            if bad_app:
+                return _reject("bad_app_spec", bad_app)
         params: dict[str, Any] = {"instance_type": itype, "data_volume_gb": disk, "public_ip": public_ip, "imds": "required"}
         if access == "ssm":
             params["security_group"], params["instance_profile"] = sg_name, profile_name
+        if app is not None:
+            params["app"] = copy.deepcopy(app)
         return ResourceSpec("instance", "", t, params)
     if kind == "volume":
         size = p.get("size_gb", 8)
