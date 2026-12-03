@@ -19,6 +19,20 @@ START_ROLE = "arn:aws:iam::123456789012:role/sg-start-test"
 EXPIRY = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def profiles_requested(monkeypatch):
+    """프로파일 이름을 **기록만** 하고 실제 `~/.aws` 설정은 읽지 않는다 — 훅·CI는 AWS 설정 파일이 없는 환경이라 이름이 있는 프로파일을 실제로 열면 `ProfileNotFound`가 난다
+    (이 시험이 로컬에 `sg-tester` 프로파일이 있는 환경에 몰래 기대던 것을 로컬 CI가 잡았다). `test_aws_session.py`의 같은 이름 픽스처와 같은 방식이다."""
+    real, seen = aws.boto3.Session, []
+
+    def fake(*args, profile_name=None, **kwargs):
+        if profile_name is not None:
+            seen.append(profile_name)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(aws.boto3, "Session", fake)
+    return seen
+
+
 class FakeSts:
     def __init__(self, role="sg-compare-test"):
         self.calls: list[dict] = []
