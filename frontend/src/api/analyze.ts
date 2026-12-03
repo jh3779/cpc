@@ -54,6 +54,8 @@ async function parseAnalyzeResponse(res: Response): Promise<AnalyzeResult> {
     profile: body.profile as ProjectProfile,
     design_text: body.design_text as string,
     source_url: typeof body.source_url === 'string' ? body.source_url : null,
+    // 분석한 커밋 — 같은 저장소로 앱 실행을 넣으면 이 커밋으로 승인·배포한다(버리면 서버가 준비 때 다른 커밋을 고를 수 있다, #227 리뷰)
+    source_commit: typeof body.source_commit === 'string' && /^[0-9a-f]{40}$/.test(body.source_commit) ? body.source_commit : null,
   })
 }
 

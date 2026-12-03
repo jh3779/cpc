@@ -450,3 +450,13 @@ def test_skipped_files_still_count_toward_the_unpack_limit(tmp_path, monkeypatch
     with pytest.raises(wg.RepoError) as err:
         wg.extract_archive(archive, tmp_path / "o")
     assert err.value.status == 413
+
+
+def test_the_screen_parser_keeps_every_field_of_the_analysis_response():
+    """화면 파서(frontend/src/api/analyze.ts)가 서버 분석 응답의 필드를 하나도 버리지 않는다 — 분석한 커밋을 버려 다른 커밋을 승인하던 결함(#227 리뷰)."""
+    import pathlib
+    ts = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/api/analyze.ts").read_text(encoding="utf-8")
+    parser = ts[ts.index("async function parseAnalyzeResponse"):]
+    parser = parser[:parser.index("\n}\n")]
+    missing = [f for f in api.AnalyzeResponse.model_fields if f"body.{f}" not in parser]
+    assert missing == []
