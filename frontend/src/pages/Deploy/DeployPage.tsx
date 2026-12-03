@@ -13,6 +13,7 @@ import { connectAwsRole, DeployActionError, submitApproval } from './deployActio
 import type { DeployApprovalAction } from '../../lib/serverGuardApi'
 import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
 import { useBackendMode } from '../../hooks/useBackendMode'
+import type { BackendModeState } from '../../hooks/useBackendMode'
 import NextStep from '../../components/NextStep/NextStep'
 import Teardown from '../../components/Teardown/Teardown'
 import { useStepGuard } from '../../context/stepGuardContext'
@@ -38,6 +39,35 @@ const RUN_STATUS_LABEL: Record<string, string> = {
 
 type SubmitOutcome = { status: string; created: string[]; error: string | null }
 
+// 배포 화면 문구는 서버의 실제 모드에 맞춘다 — 실제 배포 모드에서 「시안이라 실행하지 않아요」라고 말하지 않게.
+function overviewCopy(backend: BackendModeState): { title: string; pill: string; reason: string; footnote: string } {
+  if (backend.mode !== null && !backend.deployEnabled) {
+    return { title: '이 서버에서는 배포가 닫혀 있어요', pill: '실제 배포 승인 · 비활성', reason: '이 서버 설정으로는 승인할 수 없어요.', footnote: backend.deployBlockedReason ?? '' }
+  }
+  if (backend.mode === 'aws-start') {
+    return {
+      title: '실제 AWS에 만들 수 있어요 — 역할 연결과 승인 뒤에만',
+      pill: '승인은 요청서에서',
+      reason: '역할 연결 → 요청서·예상 요금 확인 → 승인. 승인하면 서버를 띄운 터미널이 MFA 코드를 물어요.',
+      footnote: '승인하면 실제 AWS에 자원을 만들어요(요금이 생겨요). 만든 뒤 1시간 안에 「이번 배포가 만든 자원 지우기」로 정리해 주세요.',
+    }
+  }
+  if (backend.mode === 'engine') {
+    return {
+      title: '가상 환경에서 배포를 시험해요',
+      pill: '승인은 요청서에서',
+      reason: '역할 연결 → 요청서·예상 요금 확인 → 승인. 실제 AWS 자원은 만들지 않아요.',
+      footnote: '실제 게이트·실행기가 가상 환경에서 돌아요. 실제 AWS 계정에는 아무것도 만들지 않아요.',
+    }
+  }
+  return {
+    title: '실제 배포는 아직 준비 중이에요',
+    pill: '실제 배포 승인 · 비활성',
+    reason: '접속 범위·권한·예상 요금을 확인한 뒤에만 승인할 수 있어요.',
+    footnote: '화면 흐름을 확인하는 시안이에요. 모의 결과 보기는 실제 배포 승인이나 AWS 리소스 생성을 실행하지 않아요.',
+  }
+}
+
 function DeployOverview({
   data,
   awsStatus,
@@ -54,6 +84,7 @@ function DeployOverview({
   const awsStatValue =
     awsStatus === 'connected' ? '연결됨' : awsStatus === 'connecting' ? '연결 확인 중…' : '확인 전'
   const backend = useBackendMode() // 「연결됨」 옆 표기는 서버의 실제 실행 모드에서 온다(D-073 ①, web_backend.MODE_LABELS)
+  const copy = overviewCopy(backend)
 
   return (
     <>
@@ -71,9 +102,7 @@ function DeployOverview({
       </div>
 
       <div className="ps-deploy-readiness">
-        <h2 className="ps-deploy-readiness-title">
-          {backend.mode !== null && !backend.deployEnabled ? '이 서버에서는 배포가 닫혀 있어요' : '실제 배포는 아직 준비 중이에요'}
-        </h2>
+        <h2 className="ps-deploy-readiness-title">{copy.title}</h2>
         {backend.deployBlockedReason && <p className="ps-deploy-header-note">{backend.deployBlockedReason}</p>}
         <div className="ps-deploy-readiness-stats">
           <div className="ps-deploy-stat">
@@ -91,10 +120,8 @@ function DeployOverview({
           </div>
         </div>
         <div className="ps-deploy-approval-gate-row">
-          <div className="ps-deploy-disabled-pill">실제 배포 승인 · 비활성</div>
-          <p className="ps-deploy-approval-gate-reason">
-            접속 범위·권한·예상 요금을 확인한 뒤에만 승인할 수 있어요.
-          </p>
+          <div className="ps-deploy-disabled-pill">{copy.pill}</div>
+          <p className="ps-deploy-approval-gate-reason">{copy.reason}</p>
         </div>
       </div>
 
@@ -141,10 +168,7 @@ function DeployOverview({
             {backend.mode === 'mock' || backend.mode === null ? '모의 배포 결과 보기' : '배포 승인 요청서 보기'}
           </button>
         </div>
-        <p className="ps-deploy-footnote">
-          화면 흐름을 확인하는 시안이에요. 모의 결과 보기는 실제 배포 승인이나 AWS 리소스 생성을
-          실행하지 않아요.
-        </p>
+        {copy.footnote && <p className="ps-deploy-footnote">{copy.footnote}</p>}
       </div>
     </>
   )
@@ -316,7 +340,11 @@ function AwsConnect({
         </div>
         <p className="ps-deploy-footnote">
           {backend.deployBlockedReason ??
-            '화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.'}
+            (backend.mode === 'aws-start'
+              ? '연결은 서버 설정의 역할과 대조만 해요. AWS를 부르지 않아요 — 실제로 만드는 것은 요청서에서 승인하고 MFA 코드를 넣은 뒤예요.'
+              : backend.mode === 'engine'
+                ? '가상 환경 연결이에요. 실제 AWS 계정에 연결하지 않아요.'
+                : '화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.')}
         </p>
       </div>
     </>

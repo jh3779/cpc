@@ -62,7 +62,16 @@ export default function Teardown({ planId }: { planId: string }) {
           정리 기한 {deadline.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}까지 — 실제 AWS 요금이 나가고 있어요.
         </p>
       )}
-      <p className="ps-teardown-status">{STATUS_KO[state.status]}</p>
+      {realAws && state.auto_teardown_at && state.status !== 'done' && (
+        <p className="ps-teardown-note">
+          지우지 않으면 서버가 {new Date(state.auto_teardown_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}에 스스로 지워요
+          (서버를 다시 켜도 이어서 지워요).
+        </p>
+      )}
+      <p className="ps-teardown-status">
+        {STATUS_KO[state.status]}
+        {state.auto && state.status !== 'not_started' ? ' · 정리 기한이 되어 서버가 지웠어요' : ''}
+      </p>
       {state.left.length > 0 && <p className="ps-teardown-note">남은 자원: {state.left.join(', ')}</p>}
       {(state.status === 'not_started' || state.status === 'failed') && (
         <button type="button" className="ps-teardown-button" disabled={busy} onClick={onTeardown}>
