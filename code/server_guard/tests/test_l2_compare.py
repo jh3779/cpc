@@ -260,12 +260,11 @@ class FakeRex:
 
     def search(self, QueryString, ViewArn, MaxResults, NextToken=None):
         rtype = QueryString.split(":", 1)[1]
-        born = self.index_born or 0
         res = []
-        if rtype == "ec2:volume" and self.fc.t >= born + self.lag["ec2:volume"] + 50:
-            res = [{"Arn": f"arn:aws:ec2:ap-southeast-2:123456789012:volume/{v}"} for v in self.ec2.vols]
-        if rtype == "ec2:snapshot" and self.fc.t >= born + self.lag["ec2:snapshot"] + 50:
-            res = [{"Arn": f"arn:aws:ec2:ap-southeast-2:123456789012:snapshot/{s}"} for s in self.ec2.snaps]
+        if rtype == "ec2:volume":
+            res = [{"Arn": f"arn:aws:ec2:ap-southeast-2:123456789012:volume/{v}"} for v, born in self.ec2.vols.items() if self.fc.t - born >= self.lag["ec2:volume"]]
+        if rtype == "ec2:snapshot":
+            res = [{"Arn": f"arn:aws:ec2:ap-southeast-2:123456789012:snapshot/{s}"} for s, (born, _) in self.ec2.snaps.items() if self.fc.t - born >= self.lag["ec2:snapshot"]]
         return {"Resources": res}
 
 
@@ -300,7 +299,46 @@ def test_the_explorer_step_measures_visibility_delay_and_flags_what_never_shows_
     seen = r.metrics["explorer_visible_s"]
     assert seen["ec2:volume"] is not None and seen["ec2:snapshot"] is not None and seen["logs:log-group"] is None
     assert r.metrics["explorer_missing"] == ["logs:log-group"]
-    assert all(r.metrics["ours_found"].values()) and r.metrics["ours_list_s"] < 5      # 우리 수집은 만들자마자 본다
+    assert all(r.metrics["ours_found"].values()) and r.metrics["ours_list_s"] < 5
+    assert all(v is not None and v < 5 for v in r.metrics["ours_visible_s"].values())   # 우리 수집은 만든 직후 첫 조회에서 본다(재는 값)
+
+
+def test_the_explorer_delay_is_measured_from_each_resources_own_creation_not_after_all_were_made():
+    """실제 AWS 셋째 실행(a1dadd77)의 값은 **측정이 틀렸다**: 볼륨 → 스냅샷(완료까지 대기) → 로그 그룹을 다 만든 뒤에야 조회를 시작해, 볼륨의 45.3초는 지연이 아니라
+    첫 조회까지의 시간이었고 우리 수집은 맨 끝에 한 번만 불렀다. 지연이 짧은 자원은 짧게 재야 한다."""
+    fc = FakeClock()
+    ec2, logs = FakeEc2(fc, vol_ready=40.0, snap_ready=300.0), FakeLogs()      # 스냅샷은 완료까지 오래 걸린다
+    rex = FakeRex(fc, ec2, logs, indexes=[{"Region": "ap-southeast-2", "Arn": "arn:x"}], lag={"ec2:volume": 10.0, "ec2:snapshot": 20.0})
+    ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex}, cloud_factory=lambda: FakeCloud(ec2, logs, fc))
+    m = lc.step_explorer(ctx).metrics
+    assert 10 <= m["explorer_visible_s"]["ec2:volume"] <= 20                    # 40초(볼륨 available)나 스냅샷 완료를 기다린 시간이 섞이지 않는다
+    assert 20 <= m["explorer_visible_s"]["ec2:snapshot"] <= 30                  # 만들기 호출부터 잰다(완료 300초를 기다리지 않는다)
+    assert m["ours_visible_s"]["ec2:volume"] < 5 and m["ours_visible_s"]["ec2:snapshot"] < 5
+    assert "ec2:snapshot" not in m["explorer_first_check"] and "ec2:volume" not in m["explorer_first_check"]
+
+
+def test_a_resource_found_on_the_very_first_check_is_marked_as_only_an_upper_bound():
+    fc = FakeClock()
+    ec2, logs = FakeEc2(fc), FakeLogs()
+    rex = FakeRex(fc, ec2, logs, indexes=[{"Region": "ap-southeast-2", "Arn": "arn:x"}], lag={"ec2:volume": 0.0, "ec2:snapshot": 60.0})
+    ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex})
+    m = lc.step_explorer(ctx).metrics
+    assert m["explorer_first_check"] == ["ec2:volume"]
+
+
+def test_our_side_of_the_backup_step_uses_its_own_fresh_volume():
+    """AWS Backup이 먼저 스냅샷을 뜬 볼륨에서 우리 스냅샷을 뜨면 EBS 증분 스냅샷이라 우리 쪽이 유리하다 — 각자 새 볼륨에서 잰다."""
+    fc = FakeClock()
+    ec2 = FakeEc2(fc, snap_ready=30)
+    bk = FakeBackup(fc, ec2)
+    backed, snapped = [], []
+    start, snap = bk.start_backup_job, ec2.create_snapshot
+    bk.start_backup_job = lambda **kw: (backed.append(kw["ResourceArn"].rsplit("/", 1)[-1]), start(**kw))[1]
+    ec2.create_snapshot = lambda **kw: (snapped.append(kw["VolumeId"]), snap(**kw))[1]
+    ctx = make_ctx(fc, {"ec2": ec2, "backup": bk}, backup_role_arn="arn:aws:iam::123456789012:role/sg-compare-backup", cloud_factory=lambda: FakeCloud(ec2, FakeLogs(), fc))
+    assert lc.step_backup_restore(ctx).ok
+    assert len(backed) == 1 and len(snapped) == 1 and backed[0] != snapped[0]
+    assert ctx.run_cleanup() == [] and ec2.vols == {} and ec2.snaps == {}
 
 
 def test_the_explorer_step_uses_an_index_that_was_already_there_without_creating_or_deleting_it():

@@ -93,7 +93,7 @@ PLANS: dict[str, StepPlan] = {
         frozenset(_EC2_FIXTURE | {"backup:CreateBackupVault", "backup:DeleteBackupVault", "backup:StartBackupJob", "backup:DescribeBackupJob",
                                   "backup:GetRecoveryPointRestoreMetadata", "backup:StartRestoreJob", "backup:DescribeRestoreJob",
                                   "backup:DeleteRecoveryPoint", "backup:ListRecoveryPointsByBackupVault"}),
-        ("EBS 볼륨 1GiB", "백업 금고 1개·복구 지점 1개", "복원된 볼륨 1개", "스냅샷 1개", "검사용 볼륨 1개"),
+        ("EBS 볼륨 1GiB 2개(AWS Backup용·우리 쪽용)", "백업 금고 1개·복구 지점 1개", "복원된 볼륨 1개", "스냅샷 1개", "검사용 볼륨 1개"),
         ("복원된 볼륨", "복구 지점", "백업 금고", "스냅샷", "원본 볼륨"),
         "소액(1GiB 백업·복원 수 분)", 3600,
         ("우리 복원 검사는 동기식이고 볼륨 상태가 `creating`이어도 성공으로 친다(`boto3_compute.py`) — 소요 시간이 아니라 판정 깊이가 다르다. 그래서 「우리 판정 시간」과 「볼륨이 available이 되는 시간」을 둘 다 잰다",
@@ -310,6 +310,10 @@ def _delete_log_group(ctx: Ctx, name: str) -> None:
 
 
 # ------------------------------------------------------------------ 1) Resource Explorer
+EXPLORER_TYPES = ("ec2:volume", "ec2:snapshot", "logs:log-group")
+EXPLORER_POLL_S = 5.0
+
+
 def step_explorer(ctx: Ctx) -> StepResult:
     res = ctx.begin("explorer")
     rex = ctx.clients("resource-explorer-2")
@@ -327,14 +331,7 @@ def step_explorer(ctx: Ctx) -> StepResult:
     view = rex.create_view(ViewName=f"{ctx.prefix}-view", Filters={"FilterString": ""}, IncludedProperties=[{"Name": "tags"}])["View"]["ViewArn"]
     ctx.on_cleanup("Resource Explorer 보기", lambda: rex.delete_view(ViewArn=view))
 
-    created: dict[str, tuple[str, float]] = {}                       # 유형 → (식별자 일부, 만든 시각)
-    vid = _create_volume(ctx)
-    created["ec2:volume"] = (vid, ctx.clock.monotonic())
-    sid, _ = _create_snapshot(ctx, vid)
-    created["ec2:snapshot"] = (sid, ctx.clock.monotonic())
-    lg = f"/{ctx.prefix}/explorer"
-    _create_log_group(ctx, lg)
-    created["logs:log-group"] = (lg, ctx.clock.monotonic())
+    cloud = ctx.cloud_factory() if ctx.cloud_factory else None
 
     def visible(rtype: str, ident: str) -> bool:
         token = None
@@ -349,26 +346,69 @@ def step_explorer(ctx: Ctx) -> StepResult:
             if not token:
                 return False
 
-    pending = dict(created)
-    deadline = ctx.clock.monotonic() + 900                           # 15분
-    seen: dict[str, float | None] = {k: None for k in created}
-    while pending and ctx.clock.monotonic() < deadline:
-        for rtype, (ident, born) in list(pending.items()):
-            if visible(rtype, ident):
-                seen[rtype] = round(ctx.clock.monotonic() - born, 1)
-                del pending[rtype]
-        if pending:
-            ctx.clock.sleep(15.0)
-    res.metrics["explorer_visible_s"] = seen                          # None = 15분 안에 안 보임(누락 후보)
-    res.metrics["explorer_missing"] = sorted(k for k, v in seen.items() if v is None)
+    # 지연은 **각 자원의 만들기 호출이 돌아온 시각**부터 잰다. 만든 직후부터 조회를 돌린다(다른 자원의 생성·완료를 기다리면 그 시간이 지연에 섞인다).
+    ec2 = ctx.clients("ec2")
+    ids: dict[str, str] = {}
+    born: dict[str, float] = {}
+    seen: dict[str, float | None] = {t: None for t in EXPLORER_TYPES}
+    ours: dict[str, float | None] = {t: None for t in EXPLORER_TYPES}
+    checks: dict[str, int] = {t: 0 for t in EXPLORER_TYPES}
+    first_hit: list[str] = []
+    ours_first: list[str] = []
+    ours_checks: dict[str, int] = {t: 0 for t in EXPLORER_TYPES}
 
-    cloud = ctx.cloud_factory() if ctx.cloud_factory else None
+    def made(rtype: str, ident: str) -> None:
+        ids[rtype], born[rtype] = ident, ctx.clock.monotonic()
+
+    vid = ec2.create_volume(AvailabilityZone=ctx.az, Size=1, VolumeType="gp3", TagSpecifications=ctx.tag_spec("volume"))["VolumeId"]
+    ctx.on_cleanup(f"볼륨 {vid}", lambda: _delete_volume(ctx, vid))
+    made("ec2:volume", vid)
+    lg = f"/{ctx.prefix}/explorer"
+    _create_log_group(ctx, lg)
+    made("logs:log-group", lg)
+
+    while True:
+        if "ec2:snapshot" not in ids:
+            if ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]["State"] == "available":
+                sid = ec2.create_snapshot(VolumeId=vid, TagSpecifications=ctx.tag_spec("snapshot"))["SnapshotId"]
+                ctx.on_cleanup(f"스냅샷 {sid}", lambda: _delete_snapshot(ctx, sid))
+                made("ec2:snapshot", sid)
+            elif ctx.clock.monotonic() - born["ec2:volume"] >= 300:
+                raise Timeout(f"볼륨 {vid} available: 300초 안에 끝나지 않았다")
+        for rtype, ident in ids.items():
+            if seen[rtype] is None:
+                checks[rtype] += 1
+                if visible(rtype, ident):
+                    seen[rtype] = round(ctx.clock.monotonic() - born[rtype], 1)
+                    if checks[rtype] == 1:
+                        first_hit.append(rtype)
+        waiting_ours = [t for t in ids if cloud is not None and ours[t] is None]
+        if waiting_ours:
+            t1 = ctx.clock.monotonic()
+            found = {r.id for r in cloud.list_inventory(["volume", "snapshot", "log_group"])}
+            res.metrics.setdefault("ours_list_s", round(ctx.clock.monotonic() - t1, 2))
+            for rtype in waiting_ours:
+                ours_checks[rtype] += 1
+                if ids[rtype] in found:
+                    ours[rtype] = round(ctx.clock.monotonic() - born[rtype], 1)
+                    if ours_checks[rtype] == 1:
+                        ours_first.append(rtype)
+        res.metrics["explorer_visible_s"] = dict(seen)                # 중간에 실패해도 그때까지 잰 값이 남는다
+        if cloud is not None:
+            res.metrics["ours_visible_s"] = dict(ours)
+        if len(ids) == len(EXPLORER_TYPES):
+            if all(seen[t] is not None and (cloud is None or ours[t] is not None) for t in EXPLORER_TYPES):
+                break
+            if ctx.clock.monotonic() - born["ec2:snapshot"] >= 900:     # 마지막 자원을 만든 뒤 15분
+                break
+        ctx.clock.sleep(EXPLORER_POLL_S)
+
+    res.metrics["poll_interval_s"] = EXPLORER_POLL_S
+    res.metrics["explorer_missing"] = sorted(k for k, v in seen.items() if v is None)      # None = 15분 안에 안 보임(누락 후보)
+    res.metrics["explorer_first_check"] = sorted(first_hit)           # 첫 조회에서 보인 유형 — 그 값은 지연이 아니라 상한이다
     if cloud is not None:
-        t1 = ctx.clock.monotonic()
-        inv = cloud.list_inventory(["volume", "snapshot", "log_group"])
-        ids = {r.id for r in inv}
-        res.metrics["ours_list_s"] = round(ctx.clock.monotonic() - t1, 2)
-        res.metrics["ours_found"] = {rt: (ident in ids) for rt, (ident, _) in created.items()}
+        res.metrics["ours_first_check"] = sorted(ours_first)
+        res.metrics["ours_found"] = {t: ours[t] is not None for t in EXPLORER_TYPES}
     res.ok = True
     return res
 
@@ -531,7 +571,8 @@ def step_backup_restore(ctx: Ctx) -> StepResult:
 
     cloud = ctx.cloud_factory() if ctx.cloud_factory else None
     if cloud is not None:
-        sid, snap_s = _create_snapshot(ctx, vid)                               # 같은 볼륨에서 우리 방식: 스냅샷 → 복원 검사
+        own = _create_volume(ctx)                                              # 우리 쪽은 **따로 새로 만든 볼륨**에서 잰다: AWS Backup이 이미 스냅샷을 뜬 볼륨이면 EBS 증분 스냅샷이라 우리가 유리하다
+        sid, snap_s = _create_snapshot(ctx, own)                               # 우리 방식: 스냅샷 → 복원 검사
         res.metrics["ours_snapshot_s"] = round(snap_s, 1)
         t2 = ctx.clock.monotonic()
         task = cloud.start_restore_check(sid)
