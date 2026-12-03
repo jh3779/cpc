@@ -814,13 +814,16 @@ def test_an_interrupted_snapshot_call_is_resolved_from_its_request_tag_on_restar
     fake = cloud._inner
     vol = next(r.id for r in fake.list_inventory() if r.kind == "volume" and r.tags.get("env") == "test" and getattr(r, "state", "") == "available")
     DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-p1-bk-" + vol, "snapshot", vol)    # 호출 직전 기록
+    other = fake.seed_snapshot(vol, age=timedelta(days=3), tags={"env": "test"})                          # 이 요청과 무관한 예전 스냅샷
     sid = fake.create_snapshot(vol, {"env": "test", "cleanup-request-id": "web-p1-bk-" + vol})            # 호출은 AWS에 닿았고 그 뒤 서버가 죽었다
     cb, _ = watched_cleanup(tmp_path, tag="srv2")
     out = cb.recover(cloud)
     assert out["web-p1-bk-" + vol] == "BACKUP_FOUND"
     assert DurableIntentLog(tmp_path / "web_backup_intents.json").pending() == []
-    audit = (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
-    assert sid in audit and '"backup_resumed"' in audit
+    import json as _json
+    resumed = [e for e in map(_json.loads, (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8").splitlines())
+               if e["event"] == "resumed" and e["code"] == "backup_resumed"]
+    assert len(resumed) == 1 and resumed[0]["details"]["snapshots"] == [sid] and other not in resumed[0]["details"]["snapshots"]   # 요청 태그로 찾은 것만
     assert cb.blocked_reason() is None
 
 
@@ -907,6 +910,18 @@ def test_the_result_says_running_until_a_background_run_finishes():
             break
         threading.Event().wait(0.01)
     assert not cb.is_running(s) and not any(r["status"] == "실행 중" for r in cb.result_rows(s))
+
+
+def test_the_web_channel_approves_only_the_targets_shown_at_approval():
+    """두 번째 방어선: 승인 뒤 실행은 승인 대상만 제안하지만(`_OnlyTargets`), 채널도 승인 대상이 아니면 보류로 답한다."""
+    from server_guard.pipeline import ApprovalRequest
+    ch = wb._WebChannel()
+    ch.approved = frozenset({"vol-a"})
+    now = SimClock().now()
+    for rid, res in (("r1", "vol-a"), ("r2", "vol-b")):
+        ch.ask(ApprovalRequest(rid, res, "delete", "r", (), False, "-", now, now, False))
+    assert ch.answer("r1") == ("approve", wb.WEB_APPROVER)
+    assert ch.answer("r2")[0] == "hold" and ch.answer("unknown")[0] == "hold"
 
 
 def test_the_approved_run_makes_no_unrecorded_backup_for_a_late_candidate(tmp_path):
