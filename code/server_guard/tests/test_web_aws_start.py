@@ -690,7 +690,7 @@ def test_resources_recovery_could_not_confirm_keep_the_cleanup_open_until_confir
     assert log.claim(pid, 1) is None
     log.record(pid, 0, ResourceSpec("security_group", name="server-guard-left-ssm-sg", tags=tags, params={"egress_ports": [443]}),
                at=datetime.now(timezone.utc))                                 # 방금 기록 — 조회에 아직 안 보여도 「없음」으로 확정하지 않는다
-    answers = [["sg"], []]
+    answers = [([], ["sg"]), ([], [])]
     w = World(tmp_path, options={"recheck_unknown": lambda plan, cloud: answers.pop(0)})
     assert pid in w.backend.deploy.pending_teardowns()
     w.timers.fire()
@@ -726,3 +726,58 @@ def test_by_default_the_recheck_uses_the_intent_log_and_stays_open_inside_the_se
     w.timers.fire()
     assert wait_teardown(w.backend, pid)["status"] == "left"                  # 의도 기록과 다시 대조해도 아직 확정 못 함 → 열어 둔다
     assert FileIntentLog(state / wb.DEPLOY_INTENTS_FILE).unresolved()         # 의도 기록도 닫지 않았다(새 배포도 막힌다)
+
+
+# ---- ⑩ #221 리뷰 4차: 재확인에서 찾은 자원은 지운 뒤 닫는다 · 실행 중인 다른 계획도 막는다 ----
+def test_a_resource_found_by_the_recheck_is_deleted_before_closing(tmp_path):
+    from server_guard.provision import FileIntentLog
+    from server_guard.model import ResourceSpec
+    pid = "plan-left-202612040000-abcdef123456"
+    fake = FakeCloud(SimClock())
+    stray = fake.create(ResourceSpec("instance", tags={}, params={"instance_type": "t3.micro"}))   # 태그가 붙기 전에 멈춘 서버 — 태그로는 못 찾는다
+    state = tmp_path / "state"
+    state.mkdir()
+    log = FileIntentLog(state / wb.DEPLOY_INTENTS_FILE)
+    assert log.claim(pid, 1) is None
+    log.record(pid, 0, ResourceSpec("instance", tags={"provision-id": pid}, params={"instance_type": "t3.micro"}), at=datetime.now(timezone.utc))
+    answers = [([stray], [])]                                                 # 재확인이 그 서버를 찾았다(더 확정 못 한 것은 없음)
+    w = World(tmp_path, fake=fake, options={"recheck_unknown": lambda plan, cloud: answers.pop(0) if answers else ([], [])})
+    w.backend.deploy.adopt_recovered(pid, [], [], unknown=[0])
+    w.timers.fire()
+    w.backend.deploy._auto_teardown(pid)
+    done = wait_teardown(w.backend, pid)
+    assert done["status"] == "done" and stray not in [r.id for r in fake.list_inventory() if getattr(r, "state", "") != "terminated"]
+
+
+def test_two_different_plans_approved_at_the_same_time_make_only_one_server(tmp_path, monkeypatch):
+    import threading
+    gate, entered = threading.Event(), threading.Event()
+    fake = FakeCloud(SimClock())
+
+    def slow_factory(*, session, boundary):
+        entered.set()
+        gate.wait(5)                                                          # 첫 승인을 클라우드 호출 직전에 붙잡아 둔다
+        return fake
+    backend = wb.make_backend(start_env(tmp_path), token_provider=Prompt(), sts=FakeSts(), start_cloud_factory=slow_factory,
+                              deploy_options={"schedule": Timers()})
+    monkeypatch.setattr(api, "BACKEND", backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    files = [[("files", (f"{n}/requirements.txt", b"flask\n", "text/plain")), ("files", (f"{n}/app.py", b"from flask import Flask\n", "text/plain"))]
+             for n in ("one", "two")]
+    plans = []
+    for f in files:
+        a = c.post("/api/analyze/upload", files=f).json()
+        d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+        assert c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": START_ROLE}).status_code == 200
+        plans.append(d)
+    b = c.get("/api/backend").json()
+    body = lambda d: {"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True, "expected_mode": b["mode"], "server_instance": b["instance"]}
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("first", c.post("/api/deploy/approval/submit", json=body(plans[0]))))
+    t.start()
+    assert entered.wait(5), out["first"].text if "first" in out else "첫 요청이 아직 끝나지 않음"
+    second = c.post("/api/deploy/approval/submit", json=body(plans[1]))
+    gate.set()
+    t.join(10)
+    assert out["first"].status_code == 200 and second.status_code == 409 and "아무것도 만들지 않았어요" in second.json()["detail"]
