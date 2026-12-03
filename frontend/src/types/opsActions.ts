@@ -12,6 +12,8 @@ export type OpsActionsResponse = {
   expiry_not_proposed?: OpsTarget[]
   stoppable?: OpsTarget[]
   stop_blocked_reason?: string | null
+  restartable?: OpsTarget[]
+  start_blocked_reason?: string | null
 }
 
 export type OpsActionsData = {
@@ -19,6 +21,8 @@ export type OpsActionsData = {
   expiryNotProposed: OpsTarget[]
   stoppable: OpsTarget[] // 예전 서버(필드 없음)는 빈 목록 — 조치 버튼을 그리지 않는다
   stopBlockedReason: string | null
+  restartable: OpsTarget[] // 「다시 시작」은 서버가 이 목록에 넣은 서버에만 그린다(이 백엔드가 중지한 서버 — 화면이 짐작하지 않는다)
+  startBlockedReason: string | null
 }
 
 export function normalizeOpsActions(raw: OpsActionsResponse): OpsActionsData {
@@ -27,10 +31,12 @@ export function normalizeOpsActions(raw: OpsActionsResponse): OpsActionsData {
     expiryNotProposed: raw.expiry_not_proposed ?? [],
     stoppable: raw.stoppable ?? [],
     stopBlockedReason: raw.stop_blocked_reason ?? null,
+    restartable: raw.restartable ?? [],
+    startBlockedReason: raw.start_blocked_reason ?? null,
   }
 }
 
-export type OpsActionVerb = 'stop'
+export type OpsActionVerb = 'stop' | 'start'
 
 // `POST /api/ops/:planId/:verb`의 응답. `ok`는 서버의 실행기가 EXECUTED라고 한 때만 참이다 — 화면은 이 값만으로 성공을 말한다.
 export type OpsActionResult = {

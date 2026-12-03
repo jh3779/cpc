@@ -2,8 +2,9 @@
 // 이 파일은 조치 대상 조회를 맡는다.
 //
 // 엔드포인트
-//   GET  /api/ops/:planId/actions   → fetchOpsActions   (정리 제안·만료 표시·중지 대상 — 서버가 정한 대상)
+//   GET  /api/ops/:planId/actions   → fetchOpsActions   (정리 제안·만료 표시·중지·다시 시작 대상 — 서버가 정한 대상)
 //   POST /api/ops/:planId/stop      → runOpsAction('stop')  (서버 하나 중지 — 승인 → 중지 직전 재확인 → 실행기 → 감사)
+//   POST /api/ops/:planId/start     → runOpsAction('start') (이 백엔드가 중지한 서버 다시 시작 — 같은 순서)
 
 import { apiGet, apiPost, ApiError } from '../lib/apiClient'
 import { freshBackendGuard } from '../hooks/useBackendMode'

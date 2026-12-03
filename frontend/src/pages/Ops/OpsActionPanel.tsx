@@ -26,6 +26,12 @@ const VERB_TEXT: Record<OpsActionVerb, { title: string; note: string; confirm: s
     confirm: '이 서버를 중지해도 된다는 것을 확인했어요',
     button: '중지 요청',
   },
+  start: {
+    title: '중지한 서버 다시 시작(되돌리기)',
+    note: '이 서버(백엔드)가 중지한 서버만 보여요. 다른 사람이 멈춘 서버는 여기서 켜지 않아요.',
+    confirm: '이 서버를 다시 시작해도 된다는 것을 확인했어요',
+    button: '다시 시작',
+  },
 }
 
 function errorMessage(err: unknown): string {
@@ -175,6 +181,13 @@ export default function OpsActionPanel({ planId, onNavigate, refreshKey }: OpsAc
                 </>
               )}
               <ActionSection verb="stop" targets={data.stoppable} blockedReason={data.stopBlockedReason} busy={busy} onRun={handleRun} />
+              <ActionSection
+                verb="start"
+                targets={data.restartable}
+                blockedReason={data.startBlockedReason}
+                busy={busy}
+                onRun={handleRun}
+              />
             </>
           )}
         </>

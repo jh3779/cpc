@@ -30,7 +30,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping, TypeVar
 
 from .audit import AuditLog
 from .backup import BackupVerifier
@@ -38,8 +38,8 @@ from .clock import SimClock
 from .deployer import Deployment, make_approval, run_deployment
 from .gate import Ledger
 from .ops_status import OpsReport, collect_ops_status
-from .executor import DurableIntentLog, IntentLog, PowerMark, ensure_snapshot, power_marks, resume
-from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult
+from .executor import DurableIntentLog, IntentLog, PowerMark, ensure_snapshot, power_marks, resume, start_target_denial
+from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult, restore_item
 from .port import CloudError, NotFound
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
 
@@ -56,6 +56,7 @@ POLICY_VERSION = "web-v1"
 SCOPE_TAG = ("env", "test")         # 정리 대상 범위(시험 태그) — 실제 AWS의 정리용 권한 정책과 같은 범위
 MAX_REMEMBERED_PLANS = 100          # 서버가 기억하는 준비된 배포 수(오래된 것부터 버린다)
 KST = timezone(timedelta(hours=9))
+_Result = TypeVar("_Result", bound="StepResult | None")   # 운영 화면 조치 한 건의 결과(중지는 다시 제안에서 빠지면 None)
 
 
 class WebBackendConfigError(ValueError):
@@ -231,10 +232,10 @@ class _WebChannel:
 
 def v03_allows(item: Item, resource: Any) -> bool:
     """정리용 IAM 정책 v03(·r1)이 허용하는 조치만 참(`docs/02_technical-design/policies/IAM정책-v03.json`):
-    `env=test` 서버의 중지(`StopOnlyEnvTestInstances`)와, `purpose=restore-check` 태그가 붙은 볼륨의 삭제(`DeleteOnlyRestoreCheckTempVolumes`,
-    그 밖의 `DeleteVolume`은 `DenyDeleteVolumeExceptRestoreCheckTemp`가 명시 거부)뿐이다. 로그 그룹 삭제·서버 종료·스냅샷 삭제는 정책에 없거나 거부다.
-    aws 모드는 이 밖의 조치를 **제안하지도 승인받지도 않는다**(백업·승인을 다 하고도 권한 거부로 끝나는 흐름을 만들지 않는다)."""
-    if item.action == "stop":
+    `env=test` 서버의 중지·시작(`StopStartOnlyEnvTestInstances` — 시작은 운영 화면의 되돌리기, D-089)과, `purpose=restore-check` 태그가 붙은 볼륨의 삭제
+    (`DeleteOnlyRestoreCheckTempVolumes`, 그 밖의 `DeleteVolume`은 `DenyDeleteVolumeExceptRestoreCheckTemp`가 명시 거부)뿐이다. 로그 그룹 삭제·서버 종료·스냅샷 삭제는
+    정책에 없거나 거부다. aws 모드는 이 밖의 조치를 **제안하지도 승인받지도 않는다**(백업·승인을 다 하고도 권한 거부로 끝나는 흐름을 만들지 않는다)."""
+    if item.action in ("stop", "start"):
         return item.kind == "instance"
     if item.action == "delete":
         return item.kind == "volume" and resource.tags.get("purpose") == "restore-check"
@@ -668,11 +669,15 @@ class CleanupBackend:
 
     def result_rows(self, s: CleanupSession) -> list[dict[str, Any]]:
         rows = []
+        marks = power_marks(s.pipeline.audit.entries)
         stopped = self.stopped_by_us(s)
         for it in s.items:
             r = s.results.get(it.resource_id)
             if s.running and (r is None or it.resource_id in s.targets):     # 실행 중인 대상은 예전 결과(예: 지난 실패)를 보이지 않는다
                 status, detail = "실행 중", "결과를 기다려요"
+            elif marks.get(it.resource_id) is PowerMark.STARTED and (r is None or r.action == "stop"):   # 중지한 뒤 운영 화면에서 되돌렸다
+                status, detail = self._confirm_started(s, it)
+                detail = f"{detail} · {OPS_RESTARTED_NOTE}"
             elif r is None and it.resource_id in stopped:
                 status, detail = self._confirm_stopped(s, it)
                 detail = f"{detail} · {OPS_STOPPED_OUTSIDE_APPROVAL}"
@@ -712,6 +717,15 @@ class CleanupBackend:
         state = str(getattr(got, "state", ""))
         return ("중지됨", "클라우드 재조회에서 stopped") if state == "stopped" else ("중지 확인 중", f"상태 {state or '-'}")
 
+    def _confirm_started(self, s: CleanupSession, r: Item | StepResult) -> tuple[str, str]:
+        """클라우드가 실행 중이라고 다시 읽어 줄 때만 「다시 시작됨」. 읽지 못하면 완료로 보지 않는다."""
+        try:
+            got = s.cloud.get(r.resource_id, r.kind)
+        except CloudError as exc:
+            return "시작 확인 중", f"재조회 실패({type(exc).__name__})"
+        state = str(getattr(got, "state", ""))
+        return ("다시 시작됨", "클라우드 재조회에서 running") if state == "running" else ("시작 확인 중", f"상태 {state or '-'}")
+
     def remaining_lines(self, s: CleanupSession) -> list[str]:
         if s.running:                                          # 실행 중에는 남은 자원·비용을 단정하지 않는다
             return ["실행 중이에요 — 끝나면 남은 자원과 비용을 보여 줘요."]
@@ -741,13 +755,30 @@ class CleanupBackend:
         marks = power_marks(s.pipeline.audit.entries)
         return frozenset(it.resource_id for it in s.items if marks.get(it.resource_id) is PowerMark.STOPPED_BY_US)
 
+    def restart_targets(self, s: CleanupSession) -> list[str]:
+        """다시 시작할 수 있는 서버: 이 백엔드의 감사 기록상 **우리가 마지막으로 멈춘** 서버 중 대상 조건(`executor.start_target_denial`)과
+        권한 정책(aws 모드 `v03_allows`)을 통과하는 것. 감사 기록은 aws 모드면 기록 폴더의 파일(서버를 다시 띄워도 남는다), engine 모드면 이 세션의 기록이다."""
+        marks = power_marks(s.pipeline.audit.entries)
+        return [rid for rid, mark in sorted(marks.items()) if mark is PowerMark.STOPPED_BY_US and self._start_refusal(s, rid, marks) is None]
+
+    def _start_refusal(self, s: CleanupSession, resource_id: str, marks: Mapping[str, PowerMark]) -> str | None:
+        code = start_target_denial(s.cloud, resource_id, marks, scope=SCOPE_TAG)
+        if code is not None or self.allow is None:
+            return code
+        try:
+            allowed = self.allow(restore_item(resource_id), s.cloud.get(resource_id))
+        except CloudError:
+            return "target_unavailable"
+        return None if allowed else "policy_not_allowed"
+
     def ops_stop_targets(self, s: CleanupSession) -> list[Item]:
         """운영 화면에서 하나씩 중지할 수 있는 서버: 이 세션의 중지 제안(aws 모드는 이미 `v03_allows`로 걸렀다) 중 아직 우리가 멈추지 않은 것."""
         done = self.stopped_by_us(s)
         return [it for it in self.stops(s) if it.resource_id not in done]
 
     def ops_blocked_reason(self, s: CleanupSession, action: OpsAction) -> str | None:
-        """지금 이 세션에서 운영 화면 조치를 받지 않는 이유(정리 승인과 같은 조건 — 실행 중·보류·확정 못 한 기록)."""
+        """지금 이 세션에서 운영 화면 조치를 받지 않는 이유(정리 승인과 같은 조건 — 실행 중·보류·확정 못 한 기록).
+        보류는 중지만 막는다 — 다시 시작은 이미 한 중지를 되돌리는 것이라 정리 검토의 보류와 상관없다."""
         if s.running:
             return OPS_BUSY
         if action == "stop" and s.approval == "held":
@@ -771,13 +802,24 @@ class CleanupBackend:
                 raise WebActionError(409, OPS_NO_LONGER_PROPOSED)
             return self._ops_outcome(s, r)
 
+    def ops_start(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
+        """이 백엔드가 중지한 서버 하나를 다시 시작한다(되돌리기). 대상은 `restart_targets`의 규칙을 통과한 서버뿐이고, 파이프라인의 시작 경로
+        (승인 → `start_denial` → `execute_start` → 감사)를 거친다. 정리 승인 상태는 바꾸지 않는다."""
+        s = self.session(plan_id)
+        with s.lock:
+            self._refuse_if_blocked(s, "start")
+            code = self._start_refusal(s, resource_id, power_marks(s.pipeline.audit.entries))
+            if code is not None:
+                raise WebActionError(409, f"{OPS_NOT_RESTART_TARGET} ({ops_reason(code)})")
+            self._guard()
+            return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_start(resource_id)))
+
     def _refuse_if_blocked(self, s: CleanupSession, action: OpsAction) -> None:
         reason = self.ops_blocked_reason(s, action)
         if reason:
             raise WebActionError(409, reason)
 
-    def _run_ops(self, s: CleanupSession, resource_id: str, approver: str,
-                 run: Callable[[Pipeline], StepResult | None]) -> StepResult | None:
+    def _run_ops(self, s: CleanupSession, resource_id: str, approver: str, run: Callable[[Pipeline], _Result]) -> _Result:
         """세션 파이프라인의 사본으로 **이 서버 하나만** 다룬다: 제안은 이 서버만(`_OnlyTargets`), 채널은 이 서버만 승인한다.
         클라우드·감사·의도 기록·장부는 세션 것을 그대로 써(감사 체인이 하나로 이어진다) 세션의 채널·제안자·승인 상태는 건드리지 않는다."""
         channel = _WebChannel()
@@ -797,7 +839,7 @@ class CleanupBackend:
     def _ops_outcome(self, s: CleanupSession, r: StepResult) -> OpsOutcome:
         """성공(`ok`)은 실행기가 EXECUTED라고 한 때만이고, 보이는 상태는 클라우드를 다시 읽어 정한다. 거부·결과 불명은 사유 코드와 함께 실패로 보인다."""
         if r.outcome == "EXECUTED":
-            status, detail = self._confirm_stopped(s, r)
+            status, detail = self._confirm_started(s, r) if r.action == "start" else self._confirm_stopped(s, r)
         else:
             status, detail = OPS_STATUS_NOT_OK.get(r.outcome, OPS_NOT_DONE_STATUS), ops_reason(r.code or r.outcome)
         return OpsOutcome(r.resource_id, r.action, r.outcome, r.code, r.outcome == "EXECUTED", status, detail)
@@ -806,7 +848,7 @@ class CleanupBackend:
 # ---------------------------------------------------------------- 운영 화면 조치(D-089)
 # D-049의 읽기 전용 운영 현황은 그대로 두고, 조치는 아래 목록이 허락한 대상에만 받는다. 목록은 서버가 정한다(화면이 계산하지 않는다).
 EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안에는 만료일 규칙이 없어 따로 알린다
-OpsAction = Literal["stop"]
+OpsAction = Literal["stop", "start"]
 OPS_MOCK_REFUSAL = "모의(mock) 모드에는 운영 화면 조치가 없어요 — engine 또는 aws 모드의 서버에서 해 주세요."
 OPS_BUSY = "정리 작업이 진행 중이에요 — 끝난 뒤 다시 시도해 주세요."
 OPS_HELD = "이 계획의 정리가 보류 중이에요 — 정리 화면에서 검토를 다시 연 뒤 시도해 주세요."
@@ -814,6 +856,8 @@ OPS_NOT_STOP_TARGET = "이 계획의 정리 제안에 있는 중지 대상이 �
 OPS_ALREADY_STOPPED = "이 서버는 이미 중지했어요."
 OPS_NO_LONGER_PROPOSED = "다시 확인해 보니 지금은 방치 후보가 아니어서 중지하지 않았어요 — 운영 현황을 다시 조회해 주세요."
 OPS_STOPPED_OUTSIDE_APPROVAL = "정리 승인 밖에서 이미 중지(운영 화면 등) — 이번 승인에서 제외"
+OPS_NOT_RESTART_TARGET = "다시 시작할 수 있는 서버가 아니에요 — 이 백엔드가 중지한 서버만 되돌려요."
+OPS_RESTARTED_NOTE = "중지한 뒤 운영 화면에서 되돌림"
 ALREADY_STOPPED_LABEL = "이미 중지함(이번 승인 제외)"
 OPS_NOT_DONE_STATUS = "실행하지 않음"
 OPS_STATUS_NOT_OK = {"UNKNOWN": "결과 모름 · 확인 필요"}   # 결과를 모르면 「실행하지 않음」이라고도 단정하지 않는다
@@ -828,6 +872,9 @@ OPS_CODE_KO = {                                        # 거부·보류 사유 �
     "activity_after_approval": "승인 뒤 사용 흔적이 있어 중지하지 않았어요.",
     "activity_unobservable": "기록되지 않는 접속 경로(키 페어 SSH 등)가 있어 「쓰지 않음」을 확인할 수 없어요 — 중지하지 않았어요.",
     "evidence_mismatch": "제안 근거가 지금 상태와 맞지 않아 실행하지 않았어요.",
+    "not_stopped_by_us": "이 백엔드가 중지한 기록이 없어요(남이 멈췄거나 이미 되돌렸어요).",
+    "not_stopped": "서버가 지금 멈춰 있지 않아요(누군가 이미 켰을 수 있어요).",
+    "policy_not_allowed": "권한 정책이 허용하지 않는 조치예요.",
     "DENIED": "권한 정책이 거부했어요.",
     "UNKNOWN": "결과를 확인하지 못했어요 — 성공으로 보지 않아요. 운영 현황을 다시 조회해 주세요.",
 }
@@ -850,6 +897,8 @@ class OpsActions:
     expiry_not_proposed: tuple[OpsTarget, ...]    # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원
     stoppable: tuple[OpsTarget, ...]              # 하나씩 중지할 수 있는 서버(`CleanupBackend.ops_stop_targets`)
     stop_blocked_reason: str | None               # 지금 중지를 받지 않는 이유(있으면 버튼을 막는다)
+    restartable: tuple[OpsTarget, ...]            # 다시 시작할 수 있는 서버(`CleanupBackend.restart_targets`)
+    start_blocked_reason: str | None              # 지금 다시 시작을 받지 않는 이유(보류는 해당 없음)
 
 
 @dataclass(frozen=True)
@@ -920,11 +969,17 @@ class WebBackend:
             expiry_not_proposed=tuple(OpsTarget(i.id, kind_and_id(i.kind, i.id)) for i in report.items
                                       if EXPIRY_FLAGS & set(i.flags) and i.id not in proposed),
             stoppable=tuple(_target(it) for it in cb.ops_stop_targets(s)),
-            stop_blocked_reason=cb.ops_blocked_reason(s, "stop"))
+            stop_blocked_reason=cb.ops_blocked_reason(s, "stop"),
+            restartable=tuple(OpsTarget(rid, kind_and_id("instance", rid)) for rid in cb.restart_targets(s)),
+            start_blocked_reason=cb.ops_blocked_reason(s, "start"))
 
     def ops_stop(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
         """운영 화면에서 서버 하나 중지(`CleanupBackend.ops_stop`). 모의 모드는 성공처럼 답하지 않고 거절한다."""
         return self._ops_cleanup().ops_stop(plan_id, resource_id, approver)
+
+    def ops_start(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
+        """이 백엔드가 중지한 서버 하나 다시 시작(`CleanupBackend.ops_start`). 모의 모드는 성공처럼 답하지 않고 거절한다."""
+        return self._ops_cleanup().ops_start(plan_id, resource_id, approver)
 
     def check_client(self, expected_mode: str | None, server_instance: str | None) -> None:
         """위험 작업(배포 승인·정리 백업·정리 승인)의 요청이 **지금 이 서버**의 모드·인스턴스를 보고 보낸 것인지 확인한다.

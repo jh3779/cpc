@@ -769,6 +769,8 @@ class OpsActionsOut(BaseModel):
     expiry_not_proposed: list[OpsTargetOut]      # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원(정리에는 만료일 규칙이 없다)
     stoppable: list[OpsTargetOut]                # 하나씩 중지할 수 있는 서버
     stop_blocked_reason: str | None = None       # 지금 중지를 받지 않는 이유(있으면 화면이 버튼을 막는다)
+    restartable: list[OpsTargetOut]              # 이 백엔드가 중지해 다시 시작할 수 있는 서버(화면은 이 목록에만 「다시 시작」을 그린다)
+    start_blocked_reason: str | None = None
 
 
 class OpsActionIn(BaseModel):
@@ -823,7 +825,8 @@ def ops_actions(plan_id: str) -> OpsActionsOut:
         raise _http(exc) from None
     return OpsActionsOut(mode=BACKEND.mode, cleanup_candidates=_targets_out(acts.cleanup_candidates),
                          expiry_not_proposed=_targets_out(acts.expiry_not_proposed), stoppable=_targets_out(acts.stoppable),
-                         stop_blocked_reason=acts.stop_blocked_reason)
+                         stop_blocked_reason=acts.stop_blocked_reason, restartable=_targets_out(acts.restartable),
+                         start_blocked_reason=acts.start_blocked_reason)
 
 
 @app.post("/api/ops/{plan_id}/stop", response_model=OpsActionOut)
@@ -832,6 +835,17 @@ def ops_stop(plan_id: str, req: OpsActionIn) -> OpsActionOut:
     approver = _ops_guard(plan_id, req)
     try:
         out = BACKEND.ops_stop(plan_id, req.resource_id, approver)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    return _ops_action_out(out)
+
+
+@app.post("/api/ops/{plan_id}/start", response_model=OpsActionOut)
+def ops_start(plan_id: str, req: OpsActionIn) -> OpsActionOut:
+    """되돌리기: 이 백엔드가 중지한 서버 하나 다시 시작. 근거는 이 백엔드의 감사 기록이고, 시작 경로(승인 → 시작 직전 재확인 → 실행기 → 감사)를 거친다."""
+    approver = _ops_guard(plan_id, req)
+    try:
+        out = BACKEND.ops_start(plan_id, req.resource_id, approver)
     except WebActionError as exc:
         raise _http(exc) from None
     return _ops_action_out(out)
