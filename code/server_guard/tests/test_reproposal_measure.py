@@ -200,7 +200,7 @@ def urlopen(req, timeout=0):
     time.sleep(0.05)
     body = {"model": "m", "choices": [{"message": {"content": json.dumps({"decisions": []})}}], "usage": {}}
     return R(json.dumps(body).encode())
-llm_arm.urllib.request.urlopen = urlopen
+llm_arm._open = urlopen
 while not os.path.exists(go): time.sleep(0.005)
 rm.main(["--pairs", "10", "--max-calls", "3", "--out", out, "--audit", audit],
         chat_factory=lambda m, c, a: llm_arm.Chat("k", m, max_calls=c, audit_path=a))

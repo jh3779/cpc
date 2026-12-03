@@ -4,10 +4,13 @@
 `webapp.py`에서 그대로 가져와 JSON으로만 돌려준다(화면은 프론트엔드가 그린다). 로직을 두 번 쓰지 않도록
 `check_folder`·`suggest_design`·`prepare_preview`를 그대로 재사용한다.
 
-안전 경계는 `webapp.py`와 같다: LLM을 부르지 않고, 실제 AWS를 부르지 않는다. `/api/design/prepare`는
-게이트 판정을 "미리 보여줄" 뿐 실제 생성은 하지 않는다(모의 실행은 아직 API로 꺼내지 않았다).
+안전 경계: LLM을 부르지 않는다. `/api/design/prepare`는 게이트 판정을 "미리 보여줄" 뿐 실제 생성은 하지 않는다.
+배포·정리 화면의 엔드포인트가 무엇과 대화하는지는 `SERVER_GUARD_WEB_BACKEND`(서버 시작 때 한 번)로 정한다 — `web_backend.py` 머리글 참고.
+기본(`mock`)은 지금까지의 스텁 그대로(실제 AWS·게이트 미연결)이고, `engine`은 가상 환경에서 실제 게이트·파이프라인을, `aws`는 실제 AWS에서
+같은 엔진을 돌린다(`aws_session`의 승인 표시·MFA 가드가 맞지 않으면 서버가 시작되지 않는다). 알 수 없는 값이면 시작하지 않는다.
 
 실행: PYTHONPATH=src uvicorn server_guard.api:app --reload --port 8000
+     (가상 환경 엔진: SERVER_GUARD_WEB_BACKEND=engine, 실제 AWS: 실행 절차 문서의 설정 뒤 SERVER_GUARD_WEB_BACKEND=aws, --reload 없이)
 """
 from __future__ import annotations
 
@@ -25,6 +28,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
+from .web_backend import ACTION_KO, LABEL_KO, WebActionError, WebBackend, make_backend
+from .web_backend import display_name as _item_name
 from .webapp import check_folder, prepare_preview, suggest_design
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite 개발 서버 기본 포트
@@ -32,6 +37,9 @@ ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}                            # Hos
 MAX_UPLOAD_FILES = 500                                                     # 드래그&드롭 업로드 상한(분석기 자체 상한과는 별개)
 MAX_UPLOAD_TOTAL_BYTES = 20 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이 크기로 나눠 받아, 한도를 넘는 양을 분석 폴더에 쓰지 않고 멈춘다 (FastAPI가 호출 전에 요청 본문을 이미 받아 두므로, "전체를 안 읽는다"는 뜻은 아니다)
+
+# 실행 백엔드(모드)는 서버 시작 때 한 번 정한다. 알 수 없는 모드·aws 모드의 승인·설정 문제면 여기서 예외가 나 서버가 뜨지 않는다(fail-closed).
+BACKEND: WebBackend = make_backend()
 
 app = FastAPI(title="server-guard API", version="0.1.0")
 app.add_middleware(
@@ -166,6 +174,8 @@ def prepare(req: PrepareRequest) -> PrepareResponse:
         return PrepareResponse(ok=False, code=prepared.code)
     dep = prepared.deployment
     assert dep is not None
+    if BACKEND.deploy is not None:                               # engine·aws: 승인 때 지문을 대조할 수 있게 서버가 계획을 기억한다
+        BACKEND.deploy.remember(dep)
     specs = [ResourceSpecOut(kind=s.kind, name=s.name, params=s.params) for s in dep.plan.specs]
     return PrepareResponse(
         ok=True, code="ok", plan_id=dep.plan.plan_id, digest=dep.digest, request_text=dep.request_text,
@@ -177,6 +187,32 @@ def prepare(req: PrepareRequest) -> PrepareResponse:
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+class BackendOut(BaseModel):
+    mode: str
+    label: str
+    instance: str  # 서버 인스턴스 ID(시작할 때마다 새로) — 위험 작업 요청에 함께 보내 서버가 대조한다(web_backend.WebBackend.check_client)
+    deploy_enabled: bool = True          # 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다(화면은 연결·승인 버튼을 막는다)
+    deploy_blocked_reason: str | None = None
+
+
+@app.get("/api/backend", response_model=BackendOut)
+def backend_mode() -> BackendOut:
+    """화면이 「모의 응답인지·실제 게이트인지·실제 AWS인지」를 서버의 실제 모드에서 받아 그대로 표시한다(화면이 스스로 짐작하지 않는다)."""
+    return BackendOut(mode=BACKEND.mode, label=BACKEND.label, instance=BACKEND.instance, deploy_enabled=BACKEND.deploy_enabled,
+                      deploy_blocked_reason=BACKEND.deploy_blocked_reason)
+
+
+def _check_client(expected_mode: str | None, server_instance: str | None) -> None:
+    try:
+        BACKEND.check_client(expected_mode, server_instance)
+    except WebActionError as exc:
+        raise _http(exc) from None
+
+
+def _http(exc: WebActionError) -> HTTPException:
+    return HTTPException(exc.status, exc.message)
 
 
 # ---- 03 배포(Deploy) — 스텁 ----
@@ -200,12 +236,19 @@ class DeployAwsConnectIn(BaseModel):
 
 class DeployAwsConnectOut(BaseModel):
     connected: bool
+    mode: str = "mock"
 
 
 @app.post("/api/deploy/aws/connect", response_model=DeployAwsConnectOut)
 def deploy_connect_aws(req: DeployAwsConnectIn) -> DeployAwsConnectOut:
     if not IAM_ROLE_ARN_PATTERN.match(req.role_arn.strip()):
         raise HTTPException(400, "올바른 IAM 역할 ARN 형식이 아니에요.")
+    if BACKEND.deploy is not None:
+        try:
+            BACKEND.deploy.connect(req.plan_id, req.role_arn)
+        except WebActionError as exc:
+            raise _http(exc) from None
+        return DeployAwsConnectOut(connected=True, mode=BACKEND.mode)
     _deploy_state_for(req.plan_id)["aws_connected"] = True
     return DeployAwsConnectOut(connected=True)
 
@@ -218,6 +261,9 @@ class DeployApprovalIn(BaseModel):
     # (지금은 그 대조를 할 저장소가 없어 "비어 있지 않다"만 검사하는 스텁).
     digest: str = ""
     fee_confirmed: bool = False
+    # 화면이 승인 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수, 다르면 409 — 서버 재시작으로 모드가 바뀐 것을 옛 표기로 승인하지 않게)
+    expected_mode: str | None = None
+    server_instance: str | None = None
 
 
 class DeployApprovalOut(BaseModel):
@@ -226,12 +272,21 @@ class DeployApprovalOut(BaseModel):
     status: str
     created: list[str]
     error: str | None
+    mode: str = "mock"
 
 
 @app.post("/api/deploy/approval/submit", response_model=DeployApprovalOut)
 def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
+    if req.action == "approve":
+        _check_client(req.expected_mode, req.server_instance)
+    if BACKEND.deploy is not None:                               # engine·aws: 보관한 계획의 지문과 대조한 뒤 게이트로 실행(web_backend.DeployBackend)
+        try:
+            out = BACKEND.deploy.submit(req.plan_id, req.action, req.digest, req.fee_confirmed)
+        except WebActionError as exc:
+            raise _http(exc) from None
+        return DeployApprovalOut(verdict=out.verdict, held=out.held, status=out.status, created=out.created, error=out.error, mode=BACKEND.mode)
     state = _deploy_state_for(req.plan_id)
     if req.action == "hold":
         state["approval"] = "held"
@@ -352,6 +407,7 @@ class CleanupPlanOut(BaseModel):
     backupName: str
     backupRetentionLabel: str
     approvalState: str  # "pending" | "held" | "approved" — 새로고침·재진입 때 화면이 어디로 돌아가야 할지 이 값으로 정한다
+    mode: str = "mock"
 
 
 def _cleanup_plan_out(plan_id: str) -> CleanupPlanOut:
@@ -368,17 +424,92 @@ def _cleanup_plan_out(plan_id: str) -> CleanupPlanOut:
     )
 
 
+# ---- engine·aws 모드의 정리 응답(같은 모양, 내용은 실제 제안·백업·게이트·클라우드 재조회에서) ----
+_ENGINE_BACKUP_RETENTION = "직접 지울 때까지 보존(자동 삭제 없음)"
+_ENGINE_COST_UNKNOWN = "계산하지 않음"
+
+
+def _cleanup_session(plan_id: str):
+    assert BACKEND.cleanup is not None
+    try:
+        return BACKEND.cleanup.session(plan_id)
+    except WebActionError as exc:
+        raise _http(exc) from None
+
+
+def _resource_state(s: Any, it: Any) -> str:
+    try:
+        return str(getattr(s.cloud.get(it.resource_id, it.kind), "state", "") or "있음")
+    except Exception:
+        return "읽지 못함"
+
+
+def _engine_plan_out(plan_id: str) -> CleanupPlanOut:
+    cb = BACKEND.cleanup
+    assert cb is not None
+    s = _cleanup_session(plan_id)
+    rows = [CleanupResourceRowOut(name=_item_name(it), plan=ACTION_KO.get(it.action, it.action) if it.label == "cleanup" else LABEL_KO.get(it.label, it.label),
+                                  status=_resource_state(s, it)) for it in s.items]
+    targets = [CleanupBackupTargetRowOut(target=_item_name(it), retention="게이트 기준: 24시간 안의 백업 + 복원 검사 통과",
+                                         cost=_ENGINE_COST_UNKNOWN) for it in cb.deletes(s) if it.kind in ("volume", "instance")]   # 스냅샷으로 백업하는 종류만(로그 그룹은 게이트가 데이터 유무로 판단)
+    return CleanupPlanOut(project=f"{plan_id} · 시험 태그(env=test) 자원", overdue=False, resources=rows, backupTargets=targets,
+                          backupState=s.backup, backupName=", ".join(cb.snapshot_ids(s)) or "-", backupRetentionLabel=_ENGINE_BACKUP_RETENTION,
+                          approvalState=s.approval, mode=BACKEND.mode)
+
+
+def _engine_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
+    cb = BACKEND.cleanup
+    assert cb is not None
+    s = _cleanup_session(plan_id)
+    if context == "retry":
+        retry = [_item_name(r) for r in list(s.results.values()) if r.outcome != "EXECUTED"]
+        done = [_item_name(r) for r in list(s.results.values()) if r.outcome == "EXECUTED"]
+        section = [{"label": "삭제 재시도", "value": retry or "없음"}, {"label": "재시도 제외", "value": done or "없음"}]
+    else:
+        deletes = [_item_name(it) for it in cb.deletes(s)]
+        stops = [_item_name(it) for it in s.items if it.label == "cleanup" and it.action == "stop"]
+        others = [_item_name(it) for it in s.items if it.label != "cleanup"]
+        section = [{"label": "삭제", "value": deletes or "없음"}]
+        if stops:
+            section.append({"label": "중지", "value": stops})
+        if others:
+            section.append({"label": "실행하지 않음(사람 확인·유지)", "value": others})
+    return CleanupApprovalOut(
+        project=f"{plan_id} · 시험 태그(env=test) 자원",
+        backupRow=CleanupBackupRowOut(name=", ".join(cb.snapshot_ids(s)) or "-", retention=_ENGINE_BACKUP_RETENTION, cost=_ENGINE_COST_UNKNOWN),
+        deleteSection=[CleanupApprovalLineOut(**line) for line in section],
+        costNoteLines=["삭제는 되돌릴 수 없어요 — 실행 직전에 게이트가 백업·복원 검사·승인을 다시 확인해요.",
+                       "승인은 지금 화면에 보인 대상에만 적용돼요. 남겨 둔 백업에는 저장 비용이 생겨요."],
+        checklistLabel=_CLEANUP_CHECKLIST_LABEL,
+        held=s.approval == "held",
+    )
+
+
 @app.get("/api/cleanup/{plan_id}", response_model=CleanupPlanOut)
 def cleanup_plan(plan_id: str) -> CleanupPlanOut:
+    if BACKEND.cleanup is not None:
+        return _engine_plan_out(plan_id)
     return _cleanup_plan_out(plan_id)
 
 
 _CLEANUP_BACKUP_NEXT = {"idle": "failed", "failed": "done", "done": "done"}
 
 
+class CleanupClientIn(BaseModel):
+    expected_mode: str | None = None       # 화면이 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수)
+    server_instance: str | None = None
+
+
 @app.post("/api/cleanup/{plan_id}/backup", response_model=CleanupPlanOut)
-def cleanup_create_backup(plan_id: str) -> CleanupPlanOut:
-    """백업을 한 번 시도한다 — 첫 시도는 실패, 다시 시도하면 성공으로 둔다(스텁)."""
+def cleanup_create_backup(plan_id: str, req: CleanupClientIn | None = None) -> CleanupPlanOut:
+    """mock: 백업을 한 번 시도한다 — 첫 시도는 실패, 다시 시도하면 성공으로 둔다(스텁). engine·aws: 삭제 대상의 스냅샷·복원 검사를 실제로 한다."""
+    _check_client(req.expected_mode if req else None, req.server_instance if req else None)
+    if BACKEND.cleanup is not None:
+        try:
+            BACKEND.cleanup.backup(plan_id)
+        except WebActionError as exc:
+            raise _http(exc) from None
+        return _engine_plan_out(plan_id)
     state = _cleanup_state_for(plan_id)
     state["backup"] = _CLEANUP_BACKUP_NEXT[state["backup"]]
     return _cleanup_plan_out(plan_id)
@@ -425,6 +556,8 @@ def _cleanup_approval_out(plan_id: str, context: str) -> CleanupApprovalOut:
 
 @app.get("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
 def cleanup_approval(plan_id: str, context: str = "initial") -> CleanupApprovalOut:
+    if BACKEND.cleanup is not None:
+        return _engine_approval_out(plan_id, context)
     return _cleanup_approval_out(plan_id, context)
 
 
@@ -434,6 +567,8 @@ class CleanupApprovalAction(BaseModel):
     # 그건 이 클라이언트 하나만의 방어선이라 서버도 같은 조건을 다시 검사한다(Deploy의 feeConfirmed와 같다) —
     # 체크 없이 삭제를 승인하는 요청은 어떤 경로로 오든 거부한다.
     checked: bool = False
+    expected_mode: str | None = None       # 승인(approve)일 때: 화면이 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수)
+    server_instance: str | None = None
 
 
 @app.post("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
@@ -442,6 +577,14 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: s
         raise HTTPException(400, "모르는 action이에요.")
     if req.action == "approve" and not req.checked:
         raise HTTPException(400, "삭제 대상과 남는 백업을 확인했다는 체크 없이는 승인할 수 없어요.")
+    if req.action == "approve":
+        _check_client(req.expected_mode, req.server_instance)
+    if BACKEND.cleanup is not None:                              # engine·aws: 웹 승인 → 파이프라인(게이트·실행기). 승인은 화면에 보인 대상에만
+        try:
+            BACKEND.cleanup.submit(plan_id, req.action, req.checked, context)
+        except WebActionError as exc:
+            raise _http(exc) from None
+        return _engine_approval_out(plan_id, context)
     state = _cleanup_state_for(plan_id)
     if req.action == "hold":
         state["approval"] = "held"
@@ -466,6 +609,8 @@ class CleanupResultOut(BaseModel):
     approvedAtLabel: str
     rows: list[CleanupResultRowOut]
     remainingCostLines: list[str]
+    mode: str = "mock"
+    running: bool = False  # 백그라운드(aws) 실행이 아직 끝나지 않았다 — 화면은 이 값이 참인 동안 결과를 다시 묻는다
 
 
 @app.get("/api/cleanup/{plan_id}/result", response_model=CleanupResultOut)
@@ -474,7 +619,15 @@ def cleanup_result(plan_id: str) -> CleanupResultOut:
     주기적으로 다시 물어봐야 하는 이유(폴링)를 보여주는 스텁이다. 실제로는 몇 번 조회했는지가 아니라
     AWS가 실제 삭제를 확인해 줬는지로 판단해야 한다(executor.py 연동 때 바뀔 부분). EBS는 재승인
     (`context=retry`로 approve)이 끝나야 "삭제 확인 완료"로 바뀐다 — 재시도 승인 없이는 계속 실패로 남아,
-    재검토 화면이 실제로 할 일이 있다는 것을 보여준다."""
+    재검토 화면이 실제로 할 일이 있다는 것을 보여준다.
+    engine·aws 모드는 조회 횟수가 아니라 클라우드 재조회로 「삭제 확인 완료」를 정한다(web_backend.CleanupBackend.result_rows)."""
+    if BACKEND.cleanup is not None:
+        cb = BACKEND.cleanup
+        s = _cleanup_session(plan_id)
+        return CleanupResultOut(project=f"{plan_id} · 시험 태그(env=test) 자원",
+                                approverName=f"{'owner · 웹 승인' if s.approved_at else '-'}", approvedAtLabel=cb.approved_at_label(s),
+                                rows=[CleanupResultRowOut(**r) for r in cb.result_rows(s)], remainingCostLines=cb.remaining_lines(s), mode=BACKEND.mode,
+                                running=cb.is_running(s))
     state = _cleanup_state_for(plan_id)
     state["result_checks"] += 1
     rds_confirmed = _cleanup_rds_confirmed(state)
@@ -515,6 +668,18 @@ class CleanupReReviewOut(BaseModel):
 
 @app.get("/api/cleanup/{plan_id}/retry-review", response_model=CleanupReReviewOut)
 def cleanup_retry_review(plan_id: str) -> CleanupReReviewOut:
+    if BACKEND.cleanup is not None:
+        cb = BACKEND.cleanup
+        s = _cleanup_session(plan_id)
+        failed = [r for r in list(s.results.values()) if r.outcome != "EXECUTED"]
+        done = [r for r in list(s.results.values()) if r.outcome == "EXECUTED"]
+        return CleanupReReviewOut(
+            project=f"{plan_id} · 시험 태그(env=test) 자원",
+            retryRows=[CleanupRetryRowOut(resource=_item_name(r), action="다시 승인 요청", reason=f"사유 코드 {r.code or r.outcome}") for r in failed],
+            permissionNoteLines=["사유를 확인한 뒤 새 승인으로 다시 시도해요.", "실행 직전에 게이트가 백업·승인을 다시 확인해요."],
+            preserveRow=CleanupBackupRowOut(name=", ".join(cb.snapshot_ids(s)) or "-", retention=_ENGINE_BACKUP_RETENTION, cost=_ENGINE_COST_UNKNOWN),
+            preserveNoteLines=["백업 스냅샷은 그대로 남겨요.", f"완료된 {len(done)}개는 재시도에서 제외해요."],
+        )
     state = _cleanup_state_for(plan_id)
     rds_label = "RDS는 삭제 확인 완료라" if _cleanup_rds_confirmed(state) else "RDS는 확인 중이라"
     preserve_note_lines = [
