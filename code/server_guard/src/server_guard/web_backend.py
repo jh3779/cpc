@@ -179,7 +179,7 @@ class DeployBackend:
         self._cloud_for = cloud_for
         self._recheck_unknown = recheck_unknown      # aws-start: 복구에서 확정 못 한(unknown) 자원을 의도 기록·클라우드와 다시 대조한다 → (찾은 자원 ID, 아직 모르는 것)
         self._store = store                          # aws-start: 실행한 배포의 기록(재시작 뒤에도 되돌리기·자동 정리)
-        self.auto_teardown_after = auto_teardown_after   # aws-start: 만든 뒤 이 시간이 지나면 서버가 스스로 되돌린다(D-089의 1시간 안 정리)
+        self.auto_teardown_after = auto_teardown_after   # aws-start: 만든 뒤 이 시간이 지나면 서버가 스스로 되돌린다(D-091의 1시간 안 정리)
         self._schedule = schedule
         self.supported_kinds = supported_kinds       # 게이트가 받는 자원 종류(aws-start는 시작용 권한 v03이 만들고 지울 수 있는 것만)                  # None = 이 모드에서는 배포(생성)를 하지 않는다
         self._app_checker = app_checker              # aws-start: (계획 ID, 서버 ID, 한 줄 명령) → 서버 안에서 SSM 비대화형 세션으로 실행한 결과
@@ -297,14 +297,14 @@ class DeployBackend:
             blocked = self.blocked_reason()
             if blocked:
                 raise WebActionError(409, f"{blocked} — 확정한 뒤 다시 승인해 주세요. 아무것도 만들지 않았어요.")
-            if self.auto_teardown_after is not None:        # 실제 배포 모드: 한 번에 서버 한 대(D-089) — 지우지 않은 다른 배포가 있으면 받지 않는다(#221 리뷰)
+            if self.auto_teardown_after is not None:        # 실제 배포 모드: 한 번에 서버 한 대(D-091) — 지우지 않은 다른 배포가 있으면 받지 않는다(#221 리뷰)
                 others = sorted(pid for pid, st in self._state.items() if pid != plan_id and (st.get("approval") == "executing" or (
                                 st.get("approval") == "executed" and (st.get("teardown") or {}).get("status") != "done")))   # 실행 중인 다른 계획도(#221 리뷰)
                 if others:
                     raise WebActionError(409, f"지우지 않은 배포({others[0]})가 있어요 — 「이번 배포 되돌리기」로 지운 뒤 다시 승인해 주세요"
                                               "(한 번에 서버 한 대). 아무것도 만들지 않았어요.")
             state["approval"] = "executing"             # 같은 계획의 두 번째 승인이 동시에 들어와도 한 번만 실행한다
-        if self.run_ledger is not None:                     # 실행 상한: 세션(MFA)을 만들기 **전에** 한 칸을 쓴다(D-089)
+        if self.run_ledger is not None:                     # 실행 상한: 세션(MFA)을 만들기 **전에** 한 칸을 쓴다(D-091)
             from .web_deploy import LedgerError, LedgerLimit
             try:
                 self.run_ledger.reserve(plan_id)
@@ -1323,14 +1323,14 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
     return backend
 
 
-# ---------------------------------------------------------------- aws-start: 실제 AWS 배포(시작용 역할, D-089 초안)
+# ---------------------------------------------------------------- aws-start: 실제 AWS 배포(시작용 역할, D-091 초안)
 DEPLOY_INTENTS_FILE = "web_deploy_intents.json"
 # 시작용 권한 정책 v03이 만들고 지울 수 있는 것: 서버와 SSM 접속용 자원(C4에서 실제로 검증한 범위). 로그 그룹·DB는 권한 밖이다
 START_KINDS = ("instance", "security_group", "role", "instance_profile")
 START_DESIGN_KINDS = ("instance",)                                   # 설계서에 적을 수 있는 종류(접속용 3종은 코드가 덧붙인다)
 START_SESSION_MARGIN = timedelta(minutes=5)
 UNCONFIRMED_MARK = "생성 결과 확인 전"           # 의도 기록이 확정 전인 배포에 붙이는 「확정 못 한 자원」 표시
-AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(약 1시간)이 살아 있는 동안, D-089의 「1시간 안 정리」보다 먼저
+AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(약 1시간)이 살아 있는 동안, D-091의 「1시간 안 정리」보다 먼저
 DEPLOY_STATE_FILE = "web_deploy_state.json"
 APP_SETUP_GRACE = timedelta(minutes=10)        # 앱 설치에 넉넉히 주는 시간 — 지나도 꺼져 있으면 「준비 중」이 아니라 실패로 본다
 SELF_TERMINATE_MINUTES = 50                     # 실제 배포 모드의 서버는 켜진 뒤 50분에 **스스로 꺼지고 종료된다**(AWS 쪽 안전장치 — 이 서버가 멈춰도 요금이 이어지지 않게)
@@ -1349,11 +1349,11 @@ def _no_mfa() -> str:
 def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, cloud_factory: Callable[..., Any] | None = None,
                             deploy_options: Mapping[str, Any] | None = None) -> WebBackend:
     """aws-start 모드: **배포(생성)와 그 배포의 되돌리기만** 연다. 정리 화면은 닫는다(정리용 역할은 승인된 팀 계정에서만 열린다, D-084).
-    - 서버를 시작할 때(MFA를 묻기 전에): 기록 폴더, 시작용 승인 표시·역할·MFA·계정·리전·권한 경계, 웹 배포 승인 파일(D-089)·실행 원장을 확인한다. 하나라도 틀리면 시작하지 않는다.
+    - 서버를 시작할 때(MFA를 묻기 전에): 기록 폴더, 시작용 승인 표시·역할·MFA·계정·리전·권한 경계, 웹 배포 승인 파일(D-091)·실행 원장을 확인한다. 하나라도 틀리면 시작하지 않는다.
     - 승인할 때: 원장에 한 칸을 쓴 뒤 **그 계획 ID를 세션 태그로 단 시작용 세션**을 만든다(서버 터미널에서 MFA 입력). 세션은 계획별로 들고 있다가
       운영 조회와 되돌리기에 다시 쓴다 — 세션이 끝나는 시각(약 1시간)이 곧 정리 기한이다. 끝났으면 되돌리기는 MFA를 다시 묻는다.
     - 서버를 다시 켰을 때 확정하지 못한 배포가 기록에 있으면, 새 배포를 받기 전에 그 계획의 세션(MFA)으로 대조해 확정한다. 확정하지 못하면 배포를 막는다.
-    - 실행한 배포는 기록 파일(`DEPLOY_STATE_FILE`)에 남기고, 만든 뒤 `AUTO_TEARDOWN_AFTER`가 지나면 서버가 스스로 되돌린다(D-089의 1시간 안 정리).
+    - 실행한 배포는 기록 파일(`DEPLOY_STATE_FILE`)에 남기고, 만든 뒤 `AUTO_TEARDOWN_AFTER`가 지나면 서버가 스스로 되돌린다(D-091의 1시간 안 정리).
       다시 켰을 때 기한이 지났거나 지우다 멈춘 배포는 바로 이어서 지운다(그 계획의 세션이 없으면 MFA를 묻는다).
     - `deploy_options`는 시험용(가상 시계·타이머)이다."""
     from . import aws_session as aws

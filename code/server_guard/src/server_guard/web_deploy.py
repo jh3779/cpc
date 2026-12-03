@@ -1,6 +1,6 @@
-"""웹에서 실제 AWS에 배포하는 모드(`aws-start`, D-089 초안)의 승인 파일과 실행 원장.
+"""웹에서 실제 AWS에 배포하는 모드(`aws-start`, D-091 초안)의 승인 파일과 실행 원장.
 
-소유자가 정한 상한(D-089: 소유자 개인 계정 시드니, 배포 시작 3회 + 재시도 2회 = 5회, t3.micro 1대, 1시간 안에 정리, 금액 $5)을
+소유자가 정한 상한(D-091: 소유자 개인 계정 시드니, 배포 시작 3회 + 재시도 2회 = 5회, t3.micro 1대, 1시간 안에 정리, 금액 $5)을
 **저장소 밖 승인 파일**로 받아, 서버를 시작할 때(MFA를 묻기 전에) 확인한다. 승인 파일이 없거나 틀리면 서버를 시작하지 않는다.
 원장(`web_deploy_ledger.jsonl`, 승인 파일과 같은 폴더)은 배포 승인마다 **세션을 만들기 전에** 시작 한 칸을 쓰고, 세션을 만들지 못한
 시작만 되돌린다. 서버를 다시 켜도, 결과 폴더를 바꿔도 원장 하나를 보므로 상한을 넘지 못한다. 계정 번호는 원장에 쓰지 않는다.
@@ -18,7 +18,7 @@ from typing import Any, Mapping
 ENV_DEPLOY_APPROVAL = "SERVER_GUARD_WEB_DEPLOY_APPROVAL_FILE"
 DEFAULT_APPROVAL = Path("~/.config/server-guard/web_deploy_approval.json")
 LEDGER_NAME = "web_deploy_ledger.jsonl"
-DECISION = "D-089"
+DECISION = "D-091"
 MAX_STARTS_CAP = 5
 _ACCOUNT = re.compile(r"[0-9]{12}")
 
