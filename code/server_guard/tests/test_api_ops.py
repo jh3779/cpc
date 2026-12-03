@@ -125,6 +125,8 @@ def test_the_operations_and_cleanup_screens_fall_back_to_the_same_plan_id(monkey
     cleanup_default = re.search(r"planId = (\w+),", cleanup_src).group(1)
     ops_default = re.search(r"getOpsStatus\(planId (?:\|\||\?\?) ([^)]+)\)", ops_src).group(1).strip()
     assert ops_default == cleanup_default == "MOCK_PLAN_ID"
+    ops_actions_src = (FRONTEND / "api" / "ops.ts").read_text(encoding="utf-8")      # 운영 화면 조치(D-089)도 같은 계획을 본다
+    assert set(re.findall(r"planId \?\? (\w+)", ops_actions_src)) == {cleanup_default}
     pid = re.search(r"export const MOCK_PLAN_ID = '([^']+)'", (FRONTEND / "pages" / "Deploy" / "deploy.mock.ts").read_text(encoding="utf-8")).group(1)
     c = client(monkeypatch)
     c.get(f"/api/cleanup/{pid}")

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import OpsPage from './OpsPage'
+import OpsActionPanel from './OpsActionPanel'
 import { fetchOpsStatus, OpsActionError } from './opsActions'
 import { mapOpsStatusToOverview } from './mapApiToOpsData'
 import { useBackendMode } from '../../hooks/useBackendMode'
@@ -49,7 +50,9 @@ export default function OpsPageContainer({
     }
   }
 
-  if (backend.mode === 'mock') return <OpsPage onNavigate={onNavigate} />
+  const actionPanel = <OpsActionPanel planId={planId} onNavigate={onNavigate} refreshKey={live?.key} />
+
+  if (backend.mode === 'mock') return <OpsPage onNavigate={onNavigate} actionPanel={actionPanel} />
 
   return (
     <>
@@ -64,6 +67,7 @@ export default function OpsPageContainer({
         data={live?.data ?? emptyOverview(backend.label)}
         headerNote={backend.label}
         onNavigate={onNavigate}
+        actionPanel={actionPanel}
       />
     </>
   )

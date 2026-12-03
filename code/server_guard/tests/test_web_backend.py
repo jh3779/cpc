@@ -611,6 +611,8 @@ def test_aws_scope_only_offers_what_the_v03_policy_allows():
 
 @pytest.mark.parametrize("kind,action,tags,ok", [
     ("instance", "stop", {"env": "test"}, True),
+    ("instance", "start", {"env": "test"}, True),                    # 되돌리기(D-089): 같은 문장 StopStartOnlyEnvTestInstances
+    ("volume", "start", {"env": "test"}, False),
     ("volume", "delete", {"env": "test", "purpose": "restore-check"}, True),
     ("volume", "delete", {"env": "test"}, False),
     ("volume", "delete", {"env": "test", "purpose": "other"}, False),
@@ -637,6 +639,8 @@ def test_the_v03_scope_follows_the_policy_file():
         assert st["DeleteOnlyRestoreCheckTempVolumes"]["Condition"]["StringEquals"]["aws:ResourceTag/purpose"] == "restore-check"
         assert st["DenyDeleteVolumeExceptRestoreCheckTemp"]["Effect"] == "Deny"
         assert "ec2:StopInstances" in st["StopStartOnlyEnvTestInstances"]["Action"]
+        assert "ec2:StartInstances" in st["StopStartOnlyEnvTestInstances"]["Action"]          # v03_allows의 start(되돌리기)가 기대는 문장
+        assert st["StopStartOnlyEnvTestInstances"]["Condition"]["StringEquals"]["aws:ResourceTag/env"] == "test"
         assert not any("logs:DeleteLogGroup" in (s.get("Action") if isinstance(s.get("Action"), list) else [s.get("Action")])
                        for s in st.values() if s["Effect"] == "Allow")
 

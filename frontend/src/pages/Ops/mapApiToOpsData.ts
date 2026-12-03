@@ -100,7 +100,7 @@ export function mapOpsStatusToOverview(status: OpsStatusResponse): OpsOverviewDa
     })),
     suggestion: {
       badgeLabel: '읽기 전용',
-      message: '이 화면은 상태를 보여 주기만 해요. 중지·삭제는 정리 화면에서 승인해야 해요.',
+      message: '상태 조회는 자원을 바꾸지 않아요. 서버 중지·다시 시작은 아래 조치에서 확인 체크 뒤 요청하고, 삭제는 정리 화면에서 승인해요.',
       actions: [],
     },
     footnoteLines: [
