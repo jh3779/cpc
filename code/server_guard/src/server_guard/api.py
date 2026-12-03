@@ -31,6 +31,7 @@ from .analyzer_rules import analyze_rules
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, WEB_APPROVER, OpsOutcome, OpsTarget, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
+from .web_history import HistoryStore
 from .webapp import check_folder, prepare_preview, suggest_design
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite 개발 서버 기본 포트
@@ -41,6 +42,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이
 
 # 실행 백엔드(모드)는 서버 시작 때 한 번 정한다. 알 수 없는 모드·aws 모드의 승인·설정 문제면 여기서 예외가 나 서버가 뜨지 않는다(fail-closed).
 BACKEND: WebBackend = make_backend()
+HISTORY = HistoryStore.from_env()                                            # 로컬 SQLite 작업 기록(설정했을 때만). 열지 못하면 여기서 멈춘다
 
 app = FastAPI(title="server-guard API", version="0.1.0")
 app.add_middleware(
@@ -89,9 +91,15 @@ def _design_text_for(profile: dict[str, Any]) -> str:
 
 def _profile_for(root: Path) -> dict[str, Any]:
     try:
-        return dataclasses.asdict(analyze_rules(root))
+        return dataclasses.asdict(analyze_rules(root, read_pep621=True))
     except Exception as exc:                                    # 분석기가 어떤 이유로든 못 읽으면 종류만 알려준다
         raise HTTPException(500, f"분석하지 못했습니다({type(exc).__name__}).") from exc
+
+
+def _record_analysis(profile: dict[str, Any], source: str) -> None:
+    """분석 결과의 요약만 남긴다 — 폴더 경로와 근거 문장(파일 원문)은 남기지 않는다."""
+    HISTORY.record("analysis", mode=BACKEND.mode, project=profile["project"], status=profile["kind"],
+                   detail={"source": source, **{k: profile[k] for k in ("runtime", "framework", "port")}, "db": profile["needs"]["db"], "db_engine": profile["needs"]["db_engine"]})
 
 
 @app.post("/api/analyze", response_model=AnalyzeResponse)
@@ -100,6 +108,7 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
     if root is None:
         raise HTTPException(400, err)
     profile = _profile_for(root)
+    _record_analysis(profile, "path")
     return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile))
 
 
@@ -136,6 +145,7 @@ async def analyze_upload(files: list[UploadFile] = File(...)) -> AnalyzeResponse
         entries = list(root.iterdir())
         analyze_root = entries[0] if len(entries) == 1 and entries[0].is_dir() else root
         profile = _profile_for(analyze_root)
+    _record_analysis(profile, "upload")
     return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile))
 
 
@@ -172,12 +182,15 @@ def prepare(req: PrepareRequest) -> PrepareResponse:
     if prepared is None:
         raise HTTPException(400, err)
     if not prepared.ok:
+        HISTORY.record("design", mode=BACKEND.mode, project=str(req.profile.get("project", "")), status="rejected", detail={"code": prepared.code})
         return PrepareResponse(ok=False, code=prepared.code)
     dep = prepared.deployment
     assert dep is not None
     if BACKEND.deploy is not None:                               # engine·aws: 승인 때 지문을 대조할 수 있게 서버가 계획을 기억한다
         BACKEND.deploy.remember(dep)
     specs = [ResourceSpecOut(kind=s.kind, name=s.name, params=s.params) for s in dep.plan.specs]
+    HISTORY.record("design", mode=BACKEND.mode, project=str(req.profile.get("project", "")), plan_id=dep.plan.plan_id, status=prepared.gate_verdict or "",
+                   detail={"gate_code": prepared.gate_code, "resources": [{"kind": s.kind, "name": s.name} for s in specs]})
     return PrepareResponse(
         ok=True, code="ok", plan_id=dep.plan.plan_id, digest=dep.digest, request_text=dep.request_text,
         specs=specs, gate_verdict=prepared.gate_verdict, gate_code=prepared.gate_code,
@@ -332,6 +345,12 @@ class DeployApprovalOut(BaseModel):
     mode: str = "mock"
 
 
+def _recorded_deploy(req: DeployApprovalIn, out: DeployApprovalOut) -> DeployApprovalOut:
+    HISTORY.record("deploy", mode=BACKEND.mode, plan_id=req.plan_id, status=out.verdict or out.status,
+                   detail={"action": req.action, "status": out.status, "created": out.created, "error": out.error})
+    return out
+
+
 @app.post("/api/deploy/approval/submit", response_model=DeployApprovalOut)
 def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
     if req.action not in ("approve", "hold", "resume"):
@@ -343,14 +362,14 @@ def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
             out = BACKEND.deploy.submit(req.plan_id, req.action, req.digest, req.fee_confirmed)
         except WebActionError as exc:
             raise _http(exc) from None
-        return DeployApprovalOut(verdict=out.verdict, held=out.held, status=out.status, created=out.created, error=out.error, mode=BACKEND.mode)
+        return _recorded_deploy(req, DeployApprovalOut(verdict=out.verdict, held=out.held, status=out.status, created=out.created, error=out.error, mode=BACKEND.mode))
     state = _deploy_state_for(req.plan_id)
     if req.action == "hold":
         state["approval"] = "held"
-        return DeployApprovalOut(verdict=None, held=True, status="held", created=[], error=None)
+        return _recorded_deploy(req, DeployApprovalOut(verdict=None, held=True, status="held", created=[], error=None))
     if req.action == "resume":
         state["approval"] = "pending"
-        return DeployApprovalOut(verdict=None, held=False, status="pending", created=[], error=None)
+        return _recorded_deploy(req, DeployApprovalOut(verdict=None, held=False, status="pending", created=[], error=None))
     if state["approval"] == "held":
         raise HTTPException(409, "보류 중이에요 — 먼저 검토를 다시 열어 주세요.")
     if not state["aws_connected"]:
@@ -360,7 +379,7 @@ def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
     if not req.fee_confirmed:
         raise HTTPException(400, "예상 요금 확인이 필요해요.")
     state["approval"] = "approved"
-    return DeployApprovalOut(verdict="ALLOW", held=False, status="approved", created=[], error=None)
+    return _recorded_deploy(req, DeployApprovalOut(verdict="ALLOW", held=False, status="approved", created=[], error=None))
 
 
 # ---- 05 정리(Cleanup) 화면 — 스텁 ----
@@ -561,6 +580,12 @@ class CleanupClientIn(BaseModel):
     server_instance: str | None = None
 
 
+def _recorded_backup(plan_id: str, out: CleanupPlanOut) -> CleanupPlanOut:
+    HISTORY.record("cleanup_backup", mode=BACKEND.mode, plan_id=plan_id, status=out.backupState,
+                   detail={"snapshots": out.backupName, "targets": [t.target for t in out.backupTargets]})
+    return out
+
+
 @app.post("/api/cleanup/{plan_id}/backup", response_model=CleanupPlanOut)
 def cleanup_create_backup(plan_id: str, req: CleanupClientIn | None = None) -> CleanupPlanOut:
     """mock: 백업을 한 번 시도한다 — 첫 시도는 실패, 다시 시도하면 성공으로 둔다(스텁). engine·aws: 삭제 대상의 스냅샷·복원 검사를 실제로 한다."""
@@ -570,10 +595,10 @@ def cleanup_create_backup(plan_id: str, req: CleanupClientIn | None = None) -> C
             BACKEND.cleanup.backup(plan_id)
         except WebActionError as exc:
             raise _http(exc) from None
-        return _engine_plan_out(plan_id)
+        return _recorded_backup(plan_id, _engine_plan_out(plan_id))
     state = _cleanup_state_for(plan_id)
     state["backup"] = _CLEANUP_BACKUP_NEXT[state["backup"]]
-    return _cleanup_plan_out(plan_id)
+    return _recorded_backup(plan_id, _cleanup_plan_out(plan_id))
 
 
 class CleanupBackupRowOut(BaseModel):
@@ -632,6 +657,12 @@ class CleanupApprovalAction(BaseModel):
     server_instance: str | None = None
 
 
+def _recorded_cleanup_approval(plan_id: str, action: str, context: str, out: CleanupApprovalOut) -> CleanupApprovalOut:
+    HISTORY.record("cleanup_approval", mode=BACKEND.mode, plan_id=plan_id, status=action,
+                   detail={"context": context, "sections": [line.model_dump() for line in out.deleteSection]})
+    return out
+
+
 @app.post("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
 def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: str = "initial") -> CleanupApprovalOut:
     if req.action not in ("approve", "hold", "resume"):
@@ -645,7 +676,7 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: s
             BACKEND.cleanup.submit(plan_id, req.action, req.checked, context)
         except WebActionError as exc:
             raise _http(exc) from None
-        return _engine_approval_out(plan_id, context)
+        return _recorded_cleanup_approval(plan_id, req.action, context, _engine_approval_out(plan_id, context))
     state = _cleanup_state_for(plan_id)
     if req.action == "hold":
         state["approval"] = "held"
@@ -655,7 +686,7 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: s
         state["approval"] = "approved"
         if context == "retry":
             state["ebs_retried"] = True
-    return _cleanup_approval_out(plan_id, context)
+    return _recorded_cleanup_approval(plan_id, req.action, context, _cleanup_approval_out(plan_id, context))
 
 
 class CleanupResultRowOut(BaseModel):
@@ -674,6 +705,11 @@ class CleanupResultOut(BaseModel):
     running: bool = False  # 백그라운드(aws) 실행이 아직 끝나지 않았다 — 화면은 이 값이 참인 동안 결과를 다시 묻는다
 
 
+def _record_cleanup_result(plan_id: str, out: CleanupResultOut) -> None:
+    HISTORY.record("cleanup_result", mode=BACKEND.mode, plan_id=plan_id, status="recorded", once=True,
+                   detail={"rows": [r.model_dump() for r in out.rows]})
+
+
 @app.get("/api/cleanup/{plan_id}/result", response_model=CleanupResultOut)
 def cleanup_result(plan_id: str) -> CleanupResultOut:
     """조회할 때마다 RDS 삭제 확인이 조금씩 진행되는 것처럼 흉내 낸다 — 화면이 한 번만 조회하지 않고
@@ -685,10 +721,13 @@ def cleanup_result(plan_id: str) -> CleanupResultOut:
     if BACKEND.cleanup is not None:
         cb = BACKEND.cleanup
         s = _cleanup_session(plan_id)
-        return CleanupResultOut(project=f"{plan_id} · 시험 태그(env=test) 자원",
-                                approverName=f"{'owner · 웹 승인' if s.approved_at else '-'}", approvedAtLabel=cb.approved_at_label(s),
-                                rows=[CleanupResultRowOut(**r) for r in cb.result_rows(s)], remainingCostLines=cb.remaining_lines(s), mode=BACKEND.mode,
-                                running=cb.is_running(s))
+        out = CleanupResultOut(project=f"{plan_id} · 시험 태그(env=test) 자원",
+                               approverName=f"{'owner · 웹 승인' if s.approved_at else '-'}", approvedAtLabel=cb.approved_at_label(s),
+                               rows=[CleanupResultRowOut(**r) for r in cb.result_rows(s)], remainingCostLines=cb.remaining_lines(s), mode=BACKEND.mode,
+                               running=cb.is_running(s))
+        if s.approved_at and not out.running:
+            _record_cleanup_result(plan_id, out)
+        return out
     state = _cleanup_state_for(plan_id)
     state["result_checks"] += 1
     rds_confirmed = _cleanup_rds_confirmed(state)
@@ -704,13 +743,16 @@ def cleanup_result(plan_id: str) -> CleanupResultOut:
 
     approved_at = "2026.11.30 18:12 KST · 재승인 예시" if state["ebs_retried"] else "2026.11.30 18:05 KST · 예시"
 
-    return CleanupResultOut(
+    out = CleanupResultOut(
         project=_CLEANUP_PROJECT_LABEL,
         approverName="김민수 · 예시",
         approvedAtLabel=approved_at,
         rows=[CleanupResultRowOut(**r) for r in rows],
         remainingCostLines=_CLEANUP_REMAINING_COST_LINES,
     )
+    if state["approval"] == "approved":
+        _record_cleanup_result(plan_id, out)
+    return out
 
 
 class CleanupRetryRowOut(BaseModel):
@@ -754,6 +796,31 @@ def cleanup_retry_review(plan_id: str) -> CleanupReReviewOut:
         preserveRow=CleanupBackupRowOut(**_CLEANUP_RETRY_REVIEW["preserveRow"]),
         preserveNoteLines=preserve_note_lines,
     )
+
+
+# ---- 작업 기록(로컬 SQLite) — 읽기만 ----
+class HistoryItemOut(BaseModel):
+    id: int
+    at: str
+    kind: str
+    mode: str
+    project: str
+    plan_id: str
+    status: str
+    detail: dict[str, Any]
+
+
+class HistoryOut(BaseModel):
+    enabled: bool
+    error: str = ""
+    items: list[HistoryItemOut]
+
+
+@app.get("/api/history", response_model=HistoryOut)
+def history(limit: int = 50) -> HistoryOut:
+    """보여 주기용 작업 기록. 감사 로그가 아니며 승인·정리 판정은 이 기록을 읽지 않는다(web_history 머리글)."""
+    items = HISTORY.recent(limit)
+    return HistoryOut(enabled=HISTORY.enabled, error=HISTORY.last_error, items=[HistoryItemOut(**i) for i in items])
 
 
 # ---- 04 운영(Ops) — 조치: 정리 검토로 이동·서버 하나 중지·되돌리기(D-089) ----

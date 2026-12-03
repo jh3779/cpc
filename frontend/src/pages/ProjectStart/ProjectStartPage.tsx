@@ -5,6 +5,7 @@ import type { StepKey } from '../../components/Sidebar/Sidebar'
 import { analyzeFolder, analyzeUploadedFiles, AnalyzeError } from '../../api/analyze'
 import type { AnalyzeResult } from '../../api/analyze'
 import { readDroppedFolder } from '../../lib/readDroppedFolder'
+import HistoryPanel from '../../components/HistoryPanel/HistoryPanel'
 import './ProjectStartPage.css'
 
 type Tab = 'source' | 'goal'
@@ -24,6 +25,13 @@ const RESOURCE_KIND_KO: Record<string, string> = {
   db_instance: 'DB',
   log_group: '로그 저장소',
   volume: '디스크',
+}
+
+// 분석이 모른다고 한 것을 「없음」으로 보여 주지 않는다.
+function dbLabel(needs: AnalyzeResult['profile']['needs']): string {
+  if (needs.db === 'sql') return needs.db_engine === 'unknown' ? 'SQL(종류 확인 못 함)' : needs.db_engine
+  if (needs.db === 'nosql') return 'NoSQL'
+  return needs.db === 'none' ? '없음' : '확인 못 함'
 }
 
 function ProgressTabs({
@@ -220,7 +228,7 @@ function GoalConfirmation({
             <div className="ps-goal-field">
               <p className="ps-goal-field-label">DB 필요</p>
               <div className="ps-goal-field-value">
-                {profile.needs.db === 'sql' ? profile.needs.db_engine : '없음'}
+                {dbLabel(profile.needs)}
               </div>
             </div>
             <div className="ps-goal-field">
@@ -280,8 +288,10 @@ function GoalConfirmation({
 
 export default function ProjectStartPage({
   onNavigate,
+  onProjectChange,
 }: {
   onNavigate?: (step: StepKey) => void
+  onProjectChange?: () => void // 새 분석·지우기·직접 설명 선택 — 앞서 준비한 설계 계획을 버리게 알린다
 }) {
   const [activeTab, setActiveTab] = useState<Tab>('source')
   const [sourceType, setSourceType] = useState<SourceType>(null)
@@ -298,16 +308,19 @@ export default function ProjectStartPage({
         <SourceSelection
           analyzeResult={analyzeResult}
           onSelectManual={() => {
+            onProjectChange?.()
             setSourceType('manual')
             setActiveTab('goal')
           }}
           onAnalyzed={(result) => {
             setSourceType('folder')
             setAnalyzeResult(result)
+            onProjectChange?.()
           }}
           onClearAnalysis={() => {
             setSourceType(null)
             setAnalyzeResult(null)
+            onProjectChange?.()
           }}
           onContinue={() => setActiveTab('goal')}
         />
@@ -318,6 +331,7 @@ export default function ProjectStartPage({
           onBack={() => setActiveTab('source')}
         />
       )}
+      <HistoryPanel refreshKey={analyzeResult} />
     </AppLayout>
   )
 }

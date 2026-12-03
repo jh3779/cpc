@@ -669,3 +669,23 @@ def test_the_deploy_screen_follows_the_deploy_contract():
     assert "승인하면 실제 AWS에 만들어요" not in page or "deployEnabled" in page.split("승인하면 실제 AWS에 만들어요", 1)[0].rsplit("{", 2)[-2]
     readiness = page.split('className="ps-deploy-readiness-title"', 1)[1].split('className="ps-deploy-readiness-stats"', 1)[0]
     assert "backend.deployBlockedReason &&" in readiness                 # 첫 화면(준비 상태)에서 닫힌 이유를 보인다
+
+
+def test_analyze_reads_standard_pyproject_dependencies(tmp_path):
+    root = tmp_path / "svc"
+    root.mkdir()
+    (root / "main.py").write_text("app = None\n", encoding="utf-8")
+    (root / "pyproject.toml").write_text('[project]\nname = "svc"\nversion = "0"\ndependencies = ["fastapi>=0.1", "psycopg[binary]>=3"]\n', encoding="utf-8")
+    body = client.post("/api/analyze", json={"folder": str(root)}).json()
+    assert (body["profile"]["framework"], body["profile"]["needs"]["db_engine"]) == ("fastapi", "postgres")
+    assert "db_instance" in [r["kind"] for r in json.loads(body["design_text"])["resources"]]
+
+
+def test_analyze_reads_pyproject_next_to_requirements(tmp_path):
+    root = tmp_path / "svc"
+    root.mkdir()
+    (root / "main.py").write_text("app = None\n", encoding="utf-8")
+    (root / "requirements.txt").write_text("pytest\n", encoding="utf-8")
+    (root / "pyproject.toml").write_text('[project]\nname = "svc"\nversion = "0"\ndependencies = ["fastapi>=0.1", "psycopg[binary]>=3"]\n', encoding="utf-8")
+    body = client.post("/api/analyze", json={"folder": str(root)}).json()
+    assert (body["profile"]["framework"], body["profile"]["needs"]["db_engine"]) == ("fastapi", "postgres")
