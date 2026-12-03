@@ -1,0 +1,48 @@
+.ps-auth {
+  min-height: 100vh;
+  font-family: 'Noto Sans KR', system-ui, sans-serif; /* 앱 화면(AppLayout)과 같은 글꼴 */
+  color: #10171f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f7fafc;
+}
+
+.ps-auth-card {
+  width: min(420px, calc(100vw - 32px));
+  padding: 32px;
+  border: 1px solid #e3edf5;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.ps-auth-brand {
+  margin: 0;
+  font-weight: 800;
+  font-size: 22px;
+}
+
+.ps-auth-title {
+  margin: 12px 0 8px;
+  font-size: 22px;
+}
+
+.ps-auth-note {
+  margin: 0 0 16px;
+  color: #66768a;
+  font-size: 14px;
+}
+
+.ps-auth-note--error {
+  color: #b23b3b;
+}
+
+.ps-auth-button {
+  display: inline-block;
+  padding: 12px 18px;
+  border-radius: 10px;
+  background: #111827;
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+}
