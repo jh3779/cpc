@@ -325,9 +325,9 @@ def test_an_unexpected_error_during_backup_never_leaves_it_loading():
     cb, _ = engine_cleanup()
     s = cb.session("p9")
 
-    def boom(item):
+    def boom(*args, **kwargs):
         raise RuntimeError("예상 못 한 오류")
-    s.pipeline._prepare_backup = boom
+    s.pipeline.verifier.status = boom                               # 백업 단계 안에서 예상 못 한 오류
     cb.backup("p9")
     assert s.backup == "failed" and s.error == "RuntimeError" and not s.running
 
@@ -427,35 +427,19 @@ def test_aws_mode_with_approval_asks_mfa_once_and_keeps_deploy_closed_without_st
     assert e.value.status == 409
 
 
-def test_aws_mode_deploy_uses_the_start_role_session_per_plan_and_checks_the_role(tmp_path):
+@pytest.mark.parametrize("extra", [{}, {aws.ENV_ALLOW_START: "1"}, {aws.ENV_ALLOW_START: "1", aws.ENV_START_ROLE_ARN: START_ROLE}])
+def test_aws_mode_keeps_deploy_closed_until_a_recovery_role_exists(extra):
+    """#200 2차 리뷰 ③: 정리용 역할(v03)은 인스턴스 프로파일·RDS를 읽지 못해, 표준 SSM 배포가 중간에 끊기면 재시작 복구를 끝낼 수 없다.
+    복구 역할이 준비될 때까지 aws 모드 배포는 시작용 승인 표시가 있어도 닫는다(fail-closed). 시작용 MFA는 묻지 않는다."""
     prompt, sts = Prompt(), FakeSts()
-    made = []
-
-    def session_factory(*, plan_id, token_provider, sts, env):
-        made.append(plan_id)
-        raise aws.SessionConfigError("역할 맡기 실패: AccessDenied")    # 실제로 맡지 않는다 — 계획 ID로 세션을 만들려 했는지만 본다
-    b = make_backend(aws_env(**{aws.ENV_ALLOW_START: "1", aws.ENV_START_ROLE_ARN: START_ROLE}), token_provider=prompt, sts=sts,
-                     session_factory=session_factory)
-    assert b.deploy.enabled
-    from server_guard.provision import FileIntentLog
-    assert isinstance(b.deploy.intents, FileIntentLog)               # 배포를 연 aws 모드도 생성 의도를 파일에 남긴다
+    b = make_backend(aws_env(**extra), token_provider=prompt, sts=sts)
+    assert prompt.calls == 1 and len(sts.calls) == 1 and sts.calls[0]["RoleArn"] == ROLE    # 정리용 세션 하나뿐
+    assert not b.deploy.enabled
     with pytest.raises(WebActionError) as e:
-        b.deploy.connect("p", "arn:aws:iam::123456789012:role/other-role")
-    assert e.value.status == 400 and "other-role" not in e.value.message and ACCT not in e.value.message
-    from datetime import datetime, timezone
-    dep = prepared_deployment(tmp_path, datetime.now(timezone.utc))
-    b.deploy.remember(dep)
-    b.deploy.connect(dep.plan.plan_id, START_ROLE)
-    with pytest.raises(WebActionError) as e2:
-        b.deploy.submit(dep.plan.plan_id, "approve", dep.digest, True)
-    assert e2.value.status == 503 and made == [dep.plan.plan_id]
-
-
-def test_aws_mode_start_approval_without_a_start_role_is_refused():
-    prompt = Prompt()
-    with pytest.raises(aws.SessionConfigError):
-        make_backend(aws_env(**{aws.ENV_ALLOW_START: "1"}), token_provider=prompt, sts=FakeSts())
-    assert prompt.calls == 0                                         # 시작용 설정 오류도 MFA를 묻기 전에 멈춘다
+        b.deploy.connect("p", START_ROLE)
+    assert e.value.status == 409 and "복구" in e.value.message
+    lines = (STATE["dir"] / "web_audit.jsonl").read_text(encoding="utf-8")
+    assert '"deploy_enabled": false' in lines
 
 
 # ---------------------------------------------------------------- #200 자동 리뷰 필수 보완(대상 73b576e9)
@@ -492,7 +476,7 @@ def test_aws_mode_with_an_unwritable_state_dir_stops_before_the_mfa_prompt(tmp_p
     assert prompt.calls == 0 and sts.calls == []
 
 
-@pytest.mark.parametrize("name", ["web_cleanup_intents.json", "web_create_intents.json", "web_audit.jsonl"])
+@pytest.mark.parametrize("name", ["web_cleanup_intents.json", "web_backup_intents.json", "web_audit.jsonl"])
 def test_aws_mode_with_an_unreadable_record_stops_before_the_mfa_prompt(name):
     STATE["dir"].mkdir(parents=True)
     (STATE["dir"] / name).write_text("{깨진 기록\n" if name.endswith(".json") else "{깨진 줄}\n{}\n", encoding="utf-8")
@@ -505,11 +489,10 @@ def test_aws_mode_with_an_unreadable_record_stops_before_the_mfa_prompt(name):
 
 def test_aws_mode_keeps_audit_and_intents_in_files_and_records_the_start():
     from server_guard.audit import FileAuditLog
-    from server_guard.provision import FileIntentLog
     b = make_backend(aws_env(), token_provider=Prompt(), sts=FakeSts())
-    assert isinstance(b.cleanup.audit, FileAuditLog) and b.deploy.audit is b.cleanup.audit
+    assert isinstance(b.cleanup.audit, FileAuditLog)
     assert b.cleanup.intents_path == STATE["dir"] / "web_cleanup_intents.json"
-    assert isinstance(b.deploy.intents, FileIntentLog) and b.deploy.intents.path == STATE["dir"] / "web_create_intents.json"
+    assert b.cleanup.backup_intents_path == STATE["dir"] / "web_backup_intents.json"
     lines = (STATE["dir"] / "web_audit.jsonl").read_text(encoding="utf-8").splitlines()
     assert any('"web_server_started"' in ln and b.instance in ln for ln in lines)
     assert b.cleanup.allow is wb.v03_allows                        # ③ aws 모드는 정책이 허용하는 조치만
@@ -578,22 +561,6 @@ def test_an_unresolved_deployment_blocks_new_deployments_before_any_session(tmp_
     with pytest.raises(WebActionError) as e:
         backend.submit(dep.plan.plan_id, "approve", dep.digest, True)
     assert e.value.status == 409 and calls == []                    # MFA(세션 생성)조차 묻지 않는다
-
-
-def test_a_failed_startup_recovery_blocks_new_deployments(tmp_path):
-    from server_guard.provision import FileIntentLog
-
-    class Boom:
-        def __getattr__(self, name):
-            raise RuntimeError("read failed")
-    from server_guard.model import ResourceSpec
-    path = tmp_path / "web_create_intents.json"
-    log = FileIntentLog(path)
-    log.claim("plan-died", 1)
-    log.record("plan-died", 0, ResourceSpec("volume", tags={"env": "test", "provision-id": "plan-died"}, params={"size_gb": 1}))   # 생성 호출 직전에 죽었다 — 만들어졌는지 모른다
-    backend = DeployBackend(lambda pid: None, intents_factory=lambda: FileIntentLog(path))
-    backend.recover(Boom())
-    assert backend.blocked_reason() is not None
 
 
 def test_aws_startup_recovers_leftovers_with_a_read_only_cloud_before_serving():
@@ -774,3 +741,183 @@ def test_the_gate_sees_the_time_after_the_mfa_prompt(tmp_path, monkeypatch):
     backend.connect(dep.plan.plan_id, START_ROLE)
     backend.submit(dep.plan.plan_id, "approve", dep.digest, True)
     assert seen == {"now": later, "issued": later}
+
+
+# ---------------------------------------------------------------- #200 2차 자동 리뷰 필수 보완(대상 f3acb9a9)
+# ① 백업 호출(스냅샷 생성·복원 검사용 임시 볼륨)도 호출 전에 영속 의도·감사를 남기고, 재시작 때 확정한다
+class WatchedCloud:
+    """정책 래퍼를 감싸, 과금 호출(스냅샷 생성·복원 검사) 직전에 의도·감사 파일에 그 호출이 이미 적혀 있는지 본다."""
+
+    def __init__(self, inner, state_dir):
+        self.inner, self.state_dir, self.checked = inner, state_dir, []
+
+    def _pending(self):
+        from server_guard.executor import DurableIntentLog
+        return DurableIntentLog(self.state_dir / "web_backup_intents.json").pending()
+
+    def create_snapshot(self, volume_id, tags=None):
+        pend = [e for e in self._pending() if e["action"] == "snapshot" and e["resource_id"] == volume_id]
+        audit = (self.state_dir / "web_audit.jsonl").read_text(encoding="utf-8")
+        assert pend and pend[0]["request_id"] == tags["cleanup-request-id"] and pend[0]["request_id"] in audit
+        self.checked.append(("snapshot", volume_id))
+        return self.inner.create_snapshot(volume_id, tags)
+
+    def start_restore_check(self, snapshot_id):
+        pend = [e for e in self._pending() if e["action"] == "restore_check" and e["resource_id"] == snapshot_id]
+        assert pend and pend[0]["request_id"] in (self.state_dir / "web_audit.jsonl").read_text(encoding="utf-8")
+        self.checked.append(("restore_check", snapshot_id))
+        return self.inner.start_restore_check(snapshot_id)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def watched_cleanup(state_dir, tag="srv1"):
+    from server_guard.audit import FileAuditLog
+    worlds = {}
+
+    def world_for(pid):
+        cloud, clock = engine_world(pid)
+        worlds[pid] = WatchedCloud(cloud, state_dir)
+        return worlds[pid], clock
+    cb = CleanupBackend(world_for, audit=FileAuditLog(state_dir / "web_audit.jsonl", SimClock().now),
+                        intents_path=state_dir / "web_cleanup_intents.json", backup_intents_path=state_dir / "web_backup_intents.json",
+                        request_tag=tag)
+    return cb, worlds
+
+
+def test_backup_calls_are_recorded_durably_before_they_are_made(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cb, worlds = watched_cleanup(tmp_path)
+    cb.backup("p1")
+    assert cb.session("p1").backup == "done"
+    assert [k for k, _ in worlds["p1"].checked] == ["snapshot", "restore_check"]
+    entries = DurableIntentLog(tmp_path / "web_backup_intents.json").to_list()
+    assert {e["action"] for e in entries} == {"snapshot", "restore_check"} and all(e["phase"] == "done" for e in entries)
+
+
+def test_a_backup_record_that_cannot_be_written_makes_no_cloud_call(tmp_path, monkeypatch):
+    from server_guard.executor import DurableIntentLog
+    cb, worlds = watched_cleanup(tmp_path)
+    cb.session("p1")
+
+    def no_disk(self, *a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(DurableIntentLog, "claim", no_disk)
+    cb.backup("p1")
+    assert cb.session("p1").backup == "failed" and worlds["p1"].checked == []
+
+
+def test_an_interrupted_snapshot_call_is_resolved_from_its_request_tag_on_restart(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cloud, clock = engine_world("p1")
+    fake = cloud._inner
+    vol = next(r.id for r in fake.list_inventory() if r.kind == "volume" and r.tags.get("env") == "test" and getattr(r, "state", "") == "available")
+    DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-p1-bk-" + vol, "snapshot", vol)    # 호출 직전 기록
+    sid = fake.create_snapshot(vol, {"env": "test", "cleanup-request-id": "web-p1-bk-" + vol})            # 호출은 AWS에 닿았고 그 뒤 서버가 죽었다
+    cb, _ = watched_cleanup(tmp_path, tag="srv2")
+    out = cb.recover(cloud)
+    assert out["web-p1-bk-" + vol] == "BACKUP_FOUND"
+    assert DurableIntentLog(tmp_path / "web_backup_intents.json").pending() == []
+    audit = (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+    assert sid in audit and '"backup_resumed"' in audit
+    assert cb.blocked_reason() is None
+
+
+def test_an_interrupted_restore_check_reports_leftover_temp_volumes_on_restart(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cloud, clock = engine_world("p1")
+    fake = cloud._inner
+    temp = fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(minutes=1))   # 임시 볼륨을 만든 뒤 지우기 전에 죽었다
+    DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-p1-rc-snap-x", "restore_check", "snap-x")
+    cb, _ = watched_cleanup(tmp_path, tag="srv2")
+    out = cb.recover(cloud)
+    assert out["web-p1-rc-snap-x"] == "TEMP_VOLUMES_LISTED"
+    assert temp in (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+    assert DurableIntentLog(tmp_path / "web_backup_intents.json").pending() == []
+
+
+def test_an_unreadable_backup_record_keeps_new_work_blocked(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    from server_guard.port import CloudUnavailable
+    DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-p1-bk-vol-1", "snapshot", "vol-1")
+
+    class Reader:
+        def list_snapshots(self, volume_id=None):
+            raise CloudUnavailable("x")
+
+        def list_inventory(self, kinds=None):
+            raise CloudUnavailable("x")
+    cb, _ = watched_cleanup(tmp_path, tag="srv2")
+    assert cb.recover(Reader())["web-p1-bk-vol-1"] == "UNKNOWN"
+    cb.session("p2")
+    with pytest.raises(WebActionError) as e:
+        cb.backup("p2")
+    assert e.value.status == 409
+
+
+def test_a_snapshot_still_being_created_is_not_duplicated(tmp_path):
+    from server_guard.model import Snapshot
+    cb, worlds = watched_cleanup(tmp_path)
+    s = cb.session("p1")
+    vol = cb.deletes(s)[0].resource_id
+    inner = worlds["p1"].inner
+    real = inner.list_snapshots
+
+    def with_pending(volume_id=None):
+        out = list(real(volume_id))
+        if volume_id in (None, vol):
+            out.append(Snapshot(id="snap-inflight", tags={"env": "test"}, created_at=SimClock().now(), volume_id=vol, state="pending"))
+        return out
+    worlds["p1"].inner.list_snapshots = with_pending
+    cb.backup("p1")
+    assert s.backup == "failed" and ("snapshot", vol) not in worlds["p1"].checked
+
+
+def test_a_pending_backup_record_blocks_approval(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cb, _ = watched_cleanup(tmp_path)
+    cb.backup("p1")
+    DurableIntentLog(tmp_path / "web_backup_intents.json").claim("web-other-bk-vol-9", "snapshot", "vol-9")
+    with pytest.raises(WebActionError) as e:
+        cb.submit("p1", "approve", True, "initial")
+    assert e.value.status == 409
+
+
+# ② 비동기(aws) 실행 중에는 결과가 「실행 중」이라고 명시하고, 끝나면 최종 상태가 된다
+def test_the_result_says_running_until_a_background_run_finishes():
+    import threading
+    gate = threading.Event()
+    cb = CleanupBackend(engine_world, background=True)
+    cb.backup("p-run")
+    for _ in range(500):
+        if not cb.session("p-run").running:
+            break
+        gate.wait(0.01)
+    s = cb.session("p-run")
+    real_run = s.pipeline.run
+    s.pipeline.run = lambda: (gate.wait(5), real_run())[1]
+    cb.submit("p-run", "approve", True, "initial")
+    try:
+        assert cb.is_running(s) and any(r["status"] == "실행 중" for r in cb.result_rows(s))
+    finally:
+        gate.set()
+    for _ in range(500):
+        if not s.running:
+            break
+        threading.Event().wait(0.01)
+    assert not cb.is_running(s) and not any(r["status"] == "실행 중" for r in cb.result_rows(s))
+
+
+def test_the_approved_run_makes_no_unrecorded_backup_for_a_late_candidate(tmp_path):
+    """승인 뒤 실행은 승인한 대상만 다룬다 — 그 사이 나타난 삭제 후보의 스냅샷(기록 없는 과금 호출)을 만들지 않는다(#200 2차 리뷰 ①)."""
+    cb, worlds = watched_cleanup(tmp_path)
+    cb.backup("p1")
+    fake = worlds["p1"].inner._inner
+    late = fake.add_volume(tags={"env": "test"}, age=timedelta(days=20))
+    checked_before = list(worlds["p1"].checked)
+    cb.submit("p1", "approve", True, "initial")
+    s = cb.session("p1")
+    assert s.error is None, s.error                                   # 감시 래퍼의 단언(기록 없는 과금 호출)이 터지지 않았다
+    assert worlds["p1"].checked == checked_before
+    assert fake.list_snapshots(late) == [] and late not in s.results

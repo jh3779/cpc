@@ -607,6 +607,7 @@ class CleanupResultOut(BaseModel):
     rows: list[CleanupResultRowOut]
     remainingCostLines: list[str]
     mode: str = "mock"
+    running: bool = False  # 백그라운드(aws) 실행이 아직 끝나지 않았다 — 화면은 이 값이 참인 동안 결과를 다시 묻는다
 
 
 @app.get("/api/cleanup/{plan_id}/result", response_model=CleanupResultOut)
@@ -622,7 +623,8 @@ def cleanup_result(plan_id: str) -> CleanupResultOut:
         s = _cleanup_session(plan_id)
         return CleanupResultOut(project=f"{plan_id} · 시험 태그(env=test) 자원",
                                 approverName=f"{'owner · 웹 승인' if s.approved_at else '-'}", approvedAtLabel=cb.approved_at_label(s),
-                                rows=[CleanupResultRowOut(**r) for r in cb.result_rows(s)], remainingCostLines=cb.remaining_lines(s), mode=BACKEND.mode)
+                                rows=[CleanupResultRowOut(**r) for r in cb.result_rows(s)], remainingCostLines=cb.remaining_lines(s), mode=BACKEND.mode,
+                                running=cb.is_running(s))
     state = _cleanup_state_for(plan_id)
     state["result_checks"] += 1
     rds_confirmed = _cleanup_rds_confirmed(state)

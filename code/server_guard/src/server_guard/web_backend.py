@@ -5,7 +5,7 @@
 - `engine`: **실제 게이트·지문 대조·정리 파이프라인**을 가상 환경(`FakeCloud`) 위에서 돌린다. 실제 AWS는 부르지 않는다.
 - `aws`: 같은 엔진을 **실제 AWS**(`Boto3Cloud`) 위에서 돌린다. 세션은 `aws_session`의 가드를 그대로 쓴다 — 승인 표시·역할 ARN·MFA 시리얼·
   승인 계정·리전이 맞지 않으면 **MFA 코드를 묻기 전에** 서버가 시작되지 않는다. MFA 코드는 서버를 띄운 터미널에서 사람이 입력한다(웹으로 받지 않는다).
-  정리는 정리용 역할(`sg-cleanup-test`)로, 배포(생성)는 시작용 역할과 별도 승인 표시(`SERVER_GUARD_ALLOW_START_AWS=1`)가 있을 때만 한다.
+  정리는 정리용 역할(`sg-cleanup-test`)로 한다. **배포(생성)는 aws 모드에서 닫혀 있다** — 배포가 중간에 끊겼을 때 재시작 복구를 끝낼 역할(인스턴스 프로파일·RDS 읽기)이 없어서다(#200 2차 리뷰, 실제 배포 시험은 `l2_start_check`).
 - 그 밖의 값은 **서버 시작 때 거부**한다(fail-closed) — 오타로 모드가 바뀌어 화면이 실제 상태와 다른 말을 하지 않게.
 
 불변 조건(시험: `tests/test_web_backend.py`, `tests/test_api.py`)
@@ -36,7 +36,7 @@ from .backup import BackupVerifier
 from .clock import SimClock
 from .deployer import Deployment, make_approval, run_deployment
 from .gate import Ledger
-from .executor import DurableIntentLog, IntentLog, resume
+from .executor import DurableIntentLog, IntentLog, ensure_snapshot, resume
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult
 from .port import CloudError, NotFound
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
@@ -103,11 +103,11 @@ class DeployBackend:
     """준비된 배포(`Deployment`)를 계획 ID로 기억하고, 웹 승인이 오면 **지문을 대조한 뒤** 게이트(`run_deployment`)로 실행한다."""
 
     def __init__(self, cloud_for: Callable[[str], Any] | None, *, now: Callable[[], datetime] | None = None,
-                 expected_role_arn: str | None = None, audit: AuditLog | None = None,
-                 intents_factory: Callable[[], CreateIntentLog] | None = None) -> None:
+                 audit: AuditLog | None = None, intents_factory: Callable[[], CreateIntentLog] | None = None,
+                 disabled_reason: str = "이 서버 설정에서는 배포(생성)를 하지 않아요.") -> None:
         self._cloud_for = cloud_for                  # None = 이 모드에서는 배포(생성)를 하지 않는다
         self._now = now or (lambda: datetime.now(timezone.utc))
-        self._expected_role = expected_role_arn      # aws 모드: 연결 화면에 넣은 ARN이 서버에 설정된 시작용 역할과 같아야 한다
+        self._disabled_reason = disabled_reason      # 배포를 닫은 이유(화면에 그대로 보인다)
         self._plans: OrderedDict[str, Deployment] = OrderedDict()
         self._state: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
@@ -116,24 +116,13 @@ class DeployBackend:
         # 생성 의도 기록. aws 모드는 파일판(`FileIntentLog`)을 **요청마다 새로 연다**(파일판은 한 객체를 한 스레드에서만 쓴다) — 재시작 뒤 복구 근거
         shared = CreateIntentLog()
         self._intents_factory = intents_factory or (lambda: shared)
-        self.recovery_error: str | None = None       # 시작 때 복구가 실패한 종류(시작 감사 기록용 — 차단은 남은 의도 기록이 한다)
 
     @property
     def intents(self) -> CreateIntentLog:
         return self._intents_factory()
 
-    def recover(self, cloud: Any) -> dict[str, str]:
-        """서버 시작 때(요청을 받기 전) 확정하지 못한 이전 배포를 클라우드와 대조해 **확정만** 한다(새로 만들지 않는다). 확정하지 못한 것이 남으면 새 배포를 막는다."""
-        from .deployer import recover_deployments
-        try:
-            out = recover_deployments(self._intents_factory(), cloud=cloud, audit=self.audit)
-        except Exception as exc:                  # 읽기 권한 부족·기록 오류 등 — 확정하지 못한 기록이 남아 `blocked_reason`이 새 배포를 막는다(시작 기록에는 종류만)
-            self.recovery_error = type(exc).__name__
-            return {}
-        return {pid: str(r.status) for pid, r in out.items()}
-
     def blocked_reason(self) -> str | None:
-        """확정하지 못한 배포가 의도 기록에 남아 있으면 그 사유(시작 때 복구가 실패했어도 기록이 남아 있으므로 여기서 걸린다)."""
+        """확정하지 못한 배포가 의도 기록에 남아 있으면 그 사유(같은 프로세스에서 중간에 멈춘 배포가 남긴 것)."""
         left = self._intents_factory().unresolved()
         if left:
             return f"확정하지 못한 이전 배포가 {len(left)}건 있어요"
@@ -156,9 +145,7 @@ class DeployBackend:
 
     def connect(self, plan_id: str, role_arn: str) -> bool:
         if not self.enabled:
-            raise WebActionError(409, "이 서버 설정에서는 배포(생성)를 하지 않아요 — 시작용 역할 승인(SERVER_GUARD_ALLOW_START_AWS)이 없어요.")
-        if self._expected_role is not None and not hmac.compare_digest(role_arn.strip(), self._expected_role):
-            raise WebActionError(400, "서버에 설정된 시작용 역할과 다른 역할이에요.")
+            raise WebActionError(409, self._disabled_reason)
         with self._lock:
             self._state_for(plan_id)["connected"] = True
         return True
@@ -181,7 +168,7 @@ class DeployBackend:
             if state["approval"] in ("executing", "executed"):
                 raise WebActionError(409, "이미 승인해 실행한 계획이에요 — 새로 준비해 주세요.")
             if not self.enabled:
-                raise WebActionError(409, "이 서버 설정에서는 배포(생성)를 하지 않아요.")
+                raise WebActionError(409, self._disabled_reason)
             if not state["connected"]:
                 raise WebActionError(400, "AWS 연결이 필요해요.")
             dep = self._plans.get(plan_id)
@@ -275,6 +262,17 @@ class _ScopedProposer:
         return out
 
 
+class _OnlyTargets:
+    """승인 뒤 실행에서 쓰는 제안자: 바탕 제안자의 결과 중 **승인한 대상**만 넘긴다."""
+
+    def __init__(self, inner: Any, targets: frozenset[str] | set[str]) -> None:
+        self.inner, self.targets = inner, frozenset(targets)
+        self.idle_for = getattr(inner, "idle_for", None)
+
+    def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
+        return [it for it in self.inner.propose(cloud, now, active) if it.resource_id in self.targets]
+
+
 KIND_KO = {"instance": "서버 (EC2)", "volume": "디스크 (EBS)", "log_group": "로그 그룹", "db_instance": "DB (RDS)",
            "role": "역할 (IAM)", "snapshot": "스냅샷", "db_snapshot": "DB 스냅샷", "function": "함수"}
 ACTION_KO = {"delete": "삭제(백업·복원 검사 뒤)", "stop": "중지(되돌릴 수 있음)"}
@@ -308,7 +306,8 @@ class CleanupBackend:
     def __init__(self, world_for: Callable[[str], tuple[Any, Any]], *, background: bool = False,
                  backup_poll: timedelta = timedelta(minutes=1), backup_max_wait: timedelta = timedelta(hours=2),
                  before_call: Callable[[], None] | None = None, allow: Callable[[Item, Any], bool] | None = None,
-                 audit: AuditLog | None = None, intents_path: str | os.PathLike[str] | None = None, request_tag: str = "") -> None:
+                 audit: AuditLog | None = None, intents_path: str | os.PathLike[str] | None = None,
+                 backup_intents_path: str | os.PathLike[str] | None = None, request_tag: str = "") -> None:
         self._world_for = world_for          # plan_id → (cloud, clock)
         self._background = background        # aws 모드: 오래 걸리는 백업·실행을 요청 밖(스레드)에서 돌리고 화면은 상태를 다시 묻는다
         self._backup_poll, self._backup_max_wait = backup_poll, backup_max_wait
@@ -316,6 +315,9 @@ class CleanupBackend:
         self.allow = allow                   # aws 모드: 권한 정책이 허용하는 조치만(`v03_allows`)
         self.audit = audit                   # aws 모드: 즉시 저장되는 감사 기록(`FileAuditLog`) — 모든 세션이 같은 파일에 잇는다. None이면 세션마다 메모리 기록
         self.intents_path = intents_path     # aws 모드: 삭제 의도 기록 파일(`DurableIntentLog`) — 세션마다 같은 파일을 따로 연다. None이면 메모리
+        self.backup_intents_path = backup_intents_path   # aws 모드: 백업 호출(스냅샷 생성·복원 검사 임시 볼륨) 의도 기록 파일. None이면 메모리
+        self._mem_backup = IntentLog()
+        self._seq = 0
         self.ledger = Ledger()               # 쓴 승인(재시작 복구로 확정된 것 포함) — 모든 세션이 같이 본다
         self.request_tag = request_tag       # 요청 ID에 서버 인스턴스를 넣어, 재시작 뒤 같은 계획 ID의 요청이 지난 실행의 선점과 겹치지 않게
         self.unresolved: list[str] = []      # 시작 때 복구로도 확정하지 못한 이전 삭제(시작 감사 기록용 — 차단은 `blocked_reason`이 파일로 한다)
@@ -326,14 +328,41 @@ class CleanupBackend:
     def _intents(self) -> IntentLog:
         return DurableIntentLog(self.intents_path) if self.intents_path is not None else IntentLog()
 
+    def _backup_intents(self) -> IntentLog:
+        return DurableIntentLog(self.backup_intents_path) if self.backup_intents_path is not None else self._mem_backup
+
     def recover(self, cloud: Any) -> dict[str, str]:
-        """서버 시작 때(요청을 받기 전) 남은 삭제 의도를 클라우드와 대조해 확정한다(`executor.resume`). 확정하지 못한(`UNKNOWN`) 것이 있으면 새 실행을 막는다."""
+        """서버 시작 때(요청을 받기 전) 지난 실행이 남긴 의도를 클라우드와 대조해 확정한다(읽기만).
+        - 삭제 의도: `executor.resume`(사라졌으면 실행된 것, 남아 있으면 그 승인을 닫음, 읽지 못하면 `UNKNOWN`)
+        - 백업 의도: 스냅샷은 요청 태그(`cleanup-request-id`)로 찾아 ID를, 복원 검사는 남은 임시 볼륨(`purpose=restore-check`)을 감사 기록에 남긴 뒤 닫는다.
+          지우지는 않는다(남은 임시 볼륨은 aws 화면의 정리 대상으로 다시 제안된다). 읽지 못하면 의도를 남겨 새 실행을 막는다.
+        감사 기록을 먼저 쓰고 의도를 닫는다 — 기록이 저장되지 않으면 의도가 남아 다음 시작에서 다시 확정한다."""
+        out: dict[str, str] = {}
         try:
-            out = resume(cloud, self.ledger, self._intents(), audit=self.audit)
+            out.update(resume(cloud, self.ledger, self._intents(), audit=self.audit))
         except Exception as exc:
             self.recovery_error = type(exc).__name__
-            return {}
         self.unresolved = [rid for rid, r in out.items() if r == "UNKNOWN"]
+        log = self._backup_intents()
+        for e in log.pending():
+            rid, target = e["request_id"], e["resource_id"]
+            try:
+                if e["action"] == "snapshot":
+                    found = sorted(sn.id for sn in cloud.list_snapshots(target) if sn.tags.get("cleanup-request-id") == rid)
+                    details: dict[str, Any] = {"action": "snapshot", "snapshots": found}
+                    result = "BACKUP_FOUND" if found else "BACKUP_NOT_FOUND"
+                else:
+                    temps = sorted(r.id for r in cloud.list_inventory(["volume"])
+                                   if r.tags.get("purpose") == "restore-check" and r.tags.get(SCOPE_TAG[0]) == SCOPE_TAG[1])
+                    details, result = {"action": "restore_check", "temp_volumes": temps}, "TEMP_VOLUMES_LISTED"
+            except CloudError:
+                out[rid] = "UNKNOWN"
+                self.unresolved.append(rid)
+                continue
+            if self.audit is not None:
+                self.audit.append("resumed", request_id=rid, resource_id=target, code="backup_resumed", details={**details, "result": result})
+            log.done(rid)
+            out[rid] = result
         return out
 
     def blocked_reason(self) -> str | None:
@@ -343,6 +372,10 @@ class CleanupBackend:
             left = self._intents().pending()
             if left:
                 return f"결과를 확정하지 못한 삭제 의도가 {len(left)}건 남아 있어요"
+        if self.backup_intents_path is not None:
+            left = self._backup_intents().pending()
+            if left:
+                return f"결과를 확정하지 못한 백업 호출이 {len(left)}건 남아 있어요"
         return None
 
     # -- 세션 --
@@ -415,19 +448,62 @@ class CleanupBackend:
         return s
 
     def _backup_all(self, s: CleanupSession) -> bool:
-        """삭제 대상마다 파이프라인과 같은 백업·복원 검사 절차를 돌린다(승인 뒤 실행 때도 게이트가 다시 본다). 하나라도 통과하지 못하면 False."""
+        """삭제 대상의 볼륨마다 스냅샷 → 복원 검사를 한다. **과금 호출(스냅샷 생성·복원 검사의 임시 볼륨) 직전에 의도와 감사 기록을 먼저 저장**하고,
+        저장하지 못하면 호출하지 않는다(`OSError`가 그대로 올라가 백업은 실패). 이렇게 준비해 두면 승인 뒤 파이프라인(`_prepare_backup`)은
+        완료된 스냅샷과 이미 요청한 복원 검사를 그대로 써서 새 과금 호출을 하지 않는다. 하나라도 통과하지 못하면 False."""
         ok = True
         for it in self.deletes(s):
             try:
-                s.pipeline._prepare_backup(it)
-            except CloudError:                            # 권한 거부·응답 유실·수집 실패 모두 — 백업이 됐다고 보지 않는다
+                vids = s.pipeline._volumes_of(it.resource_id, it.kind)
+            except CloudError:
                 ok = False
                 continue
-            for vid in s.pipeline._volumes_of(it.resource_id, it.kind):
-                st = s.pipeline.verifier.status(vid)
-                if st is None or st.check is None or st.check.status != "SUCCEEDED":
+            for vid in vids:
+                try:
+                    if not self._snapshot(s, vid) or not self._restore_check(s, vid):
+                        ok = False
+                except CloudError:                            # 권한 거부·응답 유실·수집 실패 모두 — 백업이 됐다고 보지 않는다
                     ok = False
         return ok
+
+    def _record(self, s: CleanupSession, kind: str, target: str) -> str:
+        """호출 전 기록: 의도(파일, fsync) → 감사(파일, fsync). 둘 중 하나라도 저장하지 못하면 예외로 멈춘다(호출하지 않는다)."""
+        self._seq += 1
+        tag = f"{self.request_tag}-" if self.request_tag else ""
+        rid = f"web-{tag}{s.plan_id}-{'bk' if kind == 'snapshot' else 'rc'}-{target}-{self._seq}"
+        if not self._backup_intents().claim(rid, kind, target):
+            raise WebActionError(409, "같은 백업 요청 ID가 이미 기록돼 있어요.")
+        s.pipeline.audit.append("intent", request_id=rid, resource_id=target, code=f"backup_{kind}")
+        return rid
+
+    def _done(self, s: CleanupSession, rid: str, kind: str, target: str, details: dict[str, Any]) -> None:
+        s.pipeline.audit.append("executed", request_id=rid, resource_id=target, code=f"backup_{kind}", details=details)
+        self._backup_intents().done(rid)
+
+    def _snapshot(self, s: CleanupSession, vid: str) -> bool:
+        v = s.pipeline.verifier
+        if v.status(vid) is not None:                         # 완료된 스냅샷이 이미 있다 → 새로 만들지 않는다
+            return True
+        if any(sn.state != "completed" for sn in s.cloud.list_snapshots(vid)):   # 만드는 중인 스냅샷이 있다(재시작 전 요청 등) → 중복으로 만들지 않고 다음에 다시
+            return False
+        rid = self._record(s, "snapshot", vid)
+        sid = ensure_snapshot(s.cloud, vid, rid)
+        self._done(s, rid, "snapshot", vid, {"snapshot": sid})
+        return s.pipeline._await(lambda: v.status(vid) is not None, self._backup_max_wait)
+
+    def _restore_check(self, s: CleanupSession, vid: str) -> bool:
+        v = s.pipeline.verifier
+        st = v.status(vid)
+        if st is None:
+            return False
+        if st.check is None:                                  # 아직 요청하지 않았다 → 임시 볼륨을 만드는 호출이다
+            rid = self._record(s, "restore_check", st.snapshot_id)
+            v.request(vid)
+            self._done(s, rid, "restore_check", st.snapshot_id, {"volume": vid})
+        s.pipeline._await(lambda: (x := v.status(vid)) is not None and x.check is not None and x.check.status != "RUNNING", self._backup_max_wait)
+        st = v.status(vid)
+        s.pipeline.audit.append("proposed", resource_id=vid, code="backup_prepared", details={"status": s.pipeline._backup_note([vid])})
+        return st is not None and st.check is not None and st.check.status == "SUCCEEDED"
 
     def snapshot_ids(self, s: CleanupSession) -> list[str]:
         """삭제 대상의 백업(복원 검사에 쓴 가장 최근 완료 스냅샷) ID. 읽지 못한 것은 빼고 지어내지 않는다."""
@@ -482,8 +558,15 @@ class CleanupBackend:
             s.approval, s.approved_at = "approved", datetime.now(timezone.utc)   # 화면에 보이는 승인 시각은 실제 시각(가상 환경의 모의 시계가 아니라)
 
             def work() -> None:
+                # 이번 실행은 **승인한 대상만** 다룬다: 그 사이 새로 나타난 후보는 제안하지도 않는다. 파이프라인은 승인을 묻기 전에
+                # 삭제 후보의 백업부터 만들므로, 새 후보를 넘기면 기록 없는 스냅샷(과금 호출)이 생긴다(#200 2차 리뷰 ①).
+                base = s.pipeline.proposer
+                s.pipeline.proposer = _OnlyTargets(base, targets)
                 start = len(s.pipeline.results)
-                s.pipeline.run()
+                try:
+                    s.pipeline.run()
+                finally:
+                    s.pipeline.proposer = base
                 for r in s.pipeline.results[start:]:
                     if r.resource_id in targets or r.resource_id not in s.results:
                         s.results[r.resource_id] = r
@@ -491,6 +574,10 @@ class CleanupBackend:
         return s
 
     # -- 결과 --
+    def is_running(self, s: CleanupSession) -> bool:
+        """백그라운드(aws) 실행이 아직 끝나지 않았는가 — 결과 응답에 그대로 실어 화면이 끝날 때까지 다시 묻게 한다."""
+        return s.running
+
     def result_rows(self, s: CleanupSession) -> list[dict[str, Any]]:
         rows = []
         for it in s.items:
@@ -591,10 +678,9 @@ def engine_world(plan_id: str) -> tuple[Any, Any]:
 
 
 def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
-                 start_sts: Any | None = None, session_factory: Callable[..., Any] | None = None,
                  recovery_cloud: Callable[[Any], Any] | None = None) -> WebBackend:
     """서버 시작 때 한 번 부른다. 알 수 없는 모드는 `WebBackendConfigError`, aws 모드의 승인·설정 문제는 `aws_session`의 예외로 **세션을 만들기 전에** 멈춘다.
-    `token_provider`·`sts`·`start_sts`·`session_factory`는 시험용(가짜 MFA 입력·가짜 STS·가짜 세션)이다."""
+    `token_provider`·`sts`·`recovery_cloud`는 시험용(가짜 MFA 입력·가짜 STS·가짜 읽기 클라우드)이다."""
     env = os.environ if env is None else env
     mode = resolve_mode(env)
     if mode == "mock":
@@ -604,8 +690,7 @@ def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callab
         from .fake_cloud import FakeCloud
         deploy_cloud = FakeCloud(_Sim())                 # 서버가 살아 있는 동안 하나: 만든 자원이 남아 다음 배포의 한도·중복 검사에 보인다
         return WebBackend("engine", DeployBackend(lambda _pid: deploy_cloud), CleanupBackend(engine_world))
-    return _make_aws_backend(env, token_provider=token_provider, sts=sts, start_sts=start_sts, session_factory=session_factory,
-                             recovery_cloud=recovery_cloud)
+    return _make_aws_backend(env, token_provider=token_provider, sts=sts, recovery_cloud=recovery_cloud)
 
 
 def prepare_state_dir(env: Mapping[str, str]) -> Path:
@@ -630,27 +715,24 @@ def prepare_state_dir(env: Mapping[str, str]) -> Path:
 
 AUDIT_FILE = "web_audit.jsonl"
 CLEANUP_INTENTS_FILE = "web_cleanup_intents.json"
-CREATE_INTENTS_FILE = "web_create_intents.json"
+BACKUP_INTENTS_FILE = "web_backup_intents.json"
+AWS_DEPLOY_CLOSED = ("aws 모드 배포는 닫혀 있어요 — 배포가 중간에 끊겼을 때 재시작 복구를 끝낼 역할(인스턴스 프로파일·RDS 읽기 권한)이 "
+                     "아직 없어서예요(#200 2차 리뷰). 실제 배포 시험은 시작 시험 도구(l2_start_check)로 해요.")
 
 
-def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, start_sts: Any, session_factory: Any,
-                      recovery_cloud: Callable[[Any], Any] | None = None) -> WebBackend:
+def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, recovery_cloud: Callable[[Any], Any] | None = None) -> WebBackend:
+    """aws 모드: **정리만** 연다. 배포(생성)는 재시작 복구를 끝낼 역할이 준비될 때까지 닫는다(fail-closed, 시작용 승인 표시가 있어도) —
+    정리용 역할(v03)은 표준 SSM 계획이 만드는 인스턴스 프로파일·RDS를 읽지 못해, 배포가 중간에 끊기면 남은 생성 의도를 확정할 수 없다."""
     from . import aws_session as aws
     from .audit import FileAuditLog
-    from .provision import FileIntentLog
-    # ① 기록 먼저(MFA 전): 폴더·감사 기록·의도 기록을 열지 못하면 시작하지 않는다(깨진 기록은 AuditLogCorrupt·IntentLogUnreadable·IntentLogCorrupt로 멈춘다)
+    # ① 기록 먼저(MFA 전): 폴더·감사 기록·의도 기록을 열지 못하면 시작하지 않는다(깨진 기록은 AuditLogCorrupt·IntentLogUnreadable로 멈춘다)
     state_dir = prepare_state_dir(env)
     clock = RealClock()
     audit = FileAuditLog(state_dir / AUDIT_FILE, clock.now)
     cleanup_intents = state_dir / CLEANUP_INTENTS_FILE
     DurableIntentLog(cleanup_intents)
-    create_intents = state_dir / CREATE_INTENTS_FILE
-    FileIntentLog(create_intents)
-    start_cfg = None
-    if env.get(aws.ENV_ALLOW_START) == "1":             # 배포(생성)는 시작용 승인 표시가 따로 있을 때만 — 설정 오류는 MFA 전에 멈춘다
-        start_cfg = aws.start_config_from_env(env)
-        if not start_cfg.role_arn:
-            raise aws.SessionConfigError(f"배포를 열려면 {aws.ENV_START_ROLE_ARN}가 필요하다")
+    backup_intents = state_dir / BACKUP_INTENTS_FILE
+    DurableIntentLog(backup_intents)
     # ② 정리용 세션: 승인 표시·역할·MFA·계정·리전이 맞지 않으면 MFA 코드를 묻기 전에 예외로 멈춘다(서버가 뜨지 않는다)
     cleanup_session = aws.create_session(aws.config_from_env(env), token_provider=token_provider, sts=sts, env=env)
     cleanup_session.require_valid()
@@ -663,31 +745,19 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
 
     cleanup = CleanupBackend(cloud_and_clock, background=True, backup_poll=timedelta(seconds=15), backup_max_wait=timedelta(minutes=15),
                              before_call=cleanup_session.require_valid, allow=v03_allows, audit=audit, intents_path=cleanup_intents,
-                             request_tag=backend.instance)
-    if start_cfg is not None:
-        make = session_factory or aws.start_session_from_env
-
-        def start_cloud(plan_id: str) -> Any:
-            from .boto3_cloud import Boto3Cloud
-            s = make(plan_id=plan_id, token_provider=token_provider, sts=start_sts, env=env)
-            s.require_valid()
-            return Boto3Cloud(s.region, session=s.session, role_permissions_boundary=env.get(aws.ENV_START_BOUNDARY) or None)
-        deploy = DeployBackend(start_cloud, expected_role_arn=start_cfg.role_arn, audit=audit,
-                               intents_factory=lambda: FileIntentLog(create_intents))
-    else:
-        deploy = DeployBackend(None, audit=audit, intents_factory=lambda: FileIntentLog(create_intents))
-    # ③ 요청을 받기 전에 지난 실행의 미완료 삭제·배포를 확정한다(읽기만). 남은 것이 없으면 클라우드를 부르지 않는다.
-    if DurableIntentLog(cleanup_intents).pending() or FileIntentLog(create_intents).unresolved():
+                             backup_intents_path=backup_intents, request_tag=backend.instance)
+    deploy = DeployBackend(None, audit=audit, disabled_reason=AWS_DEPLOY_CLOSED)
+    # ③ 요청을 받기 전에 지난 실행의 미완료 삭제·백업 호출을 확정한다(읽기만). 남은 것이 없으면 클라우드를 부르지 않는다.
+    if DurableIntentLog(cleanup_intents).pending() or DurableIntentLog(backup_intents).pending():
         if recovery_cloud is not None:
             reader = recovery_cloud(cleanup_session)
         else:
             from .boto3_cloud import Boto3Cloud
             reader = Boto3Cloud(cleanup_session.region, session=cleanup_session.session)
         cleanup.recover(reader)
-        deploy.recover(reader)
     audit.append("resumed", resource_id="", code="web_server_started",          # 시작·복구 결과를 감사 체인에 남긴다(저장 실패면 예외로 서버가 뜨지 않는다)
-                 details={"instance": backend.instance, "cleanup_blocked": cleanup.blocked_reason() is not None,
-                          "deploy_blocked": deploy.blocked_reason() is not None, "cleanup_unresolved": list(cleanup.unresolved),
-                          "recovery_errors": [e for e in (cleanup.recovery_error, deploy.recovery_error) if e]})
+                 details={"instance": backend.instance, "cleanup_blocked": cleanup.blocked_reason() is not None, "deploy_enabled": False,
+                          "start_approval_ignored": env.get(aws.ENV_ALLOW_START) == "1", "cleanup_unresolved": list(cleanup.unresolved),
+                          "recovery_errors": [cleanup.recovery_error] if cleanup.recovery_error else []})
     backend.deploy, backend.cleanup = deploy, cleanup
     return backend

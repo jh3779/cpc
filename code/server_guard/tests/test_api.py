@@ -589,3 +589,28 @@ def test_cleanup_page_does_not_present_the_stub_as_a_real_deletion_check(phrase)
 
     page = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Cleanup" / "CleanupPage.tsx"
     assert phrase not in page.read_text(encoding="utf-8")
+
+
+# ---- #200 2차 자동 리뷰 ②: 비동기 정리의 「실행 중」을 화면이 끝까지 다시 묻는다 ----
+
+def test_the_cleanup_result_carries_an_explicit_running_flag(engine_mode):
+    pid = "plan-running-1"
+    client.get(f"/api/cleanup/{pid}")
+    assert client.get(f"/api/cleanup/{pid}/result").json()["running"] is False
+    s = engine_mode.cleanup.session(pid)
+    s.running = True                                                  # 백그라운드 실행 중인 상태
+    try:
+        body = client.get(f"/api/cleanup/{pid}/result").json()
+        assert body["running"] is True and any(r["status"] == "실행 중" for r in body["rows"])
+    finally:
+        s.running = False
+
+
+FRONTEND_USE_CLEANUP = Path(__file__).resolve().parents[3] / "frontend" / "src" / "hooks" / "useCleanup.ts"
+
+
+def test_the_cleanup_screen_keeps_polling_while_running_or_backing_up():
+    text = FRONTEND_USE_CLEANUP.read_text(encoding="utf-8")
+    result_poll = text.split("}, RESULT_POLL_INTERVAL_MS)", 1)[0].rsplit("useEffect(", 1)[1]
+    assert "resultData.running" in result_poll and "'실행 중'" in result_poll and "'확인 중'" in result_poll
+    assert "backupState !== 'loading'" in text and text.count("}, RESULT_POLL_INTERVAL_MS)") >= 2   # 백업 진행 중에도 계획을 다시 묻는다

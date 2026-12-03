@@ -112,9 +112,14 @@ export function useCleanup(planId: string) {
   // 결과 화면이 떠 있는 동안, 아직 "확인 중"인 자원이 있으면 주기적으로 다시 물어본다 — 삭제 요청을
   // 보냈다고 바로 완료로 보지 않고, 실제 확인 상태가 바뀔 때까지 화면을 최신으로 유지한다. 폴링은
   // resultData가 바뀔 때마다 이 effect가 다시 평가해서, 더 이상 "확인 중"인 게 없으면 스스로 멈춘다.
+  // 실제 AWS 모드는 승인 뒤 실행을 서버가 백그라운드로 돌린다 — 서버가 `running`(실행 중)이라고 하거나 "실행 중"인 행이 있는 동안에도
+  // 계속 다시 묻는다(#200 2차 자동 리뷰 ②: 첫 조회가 "실행 중"이면 폴링이 시작되지 않아 끝난 결과를 못 보던 문제).
   useEffect(() => {
     if (subStep !== 'result' || !resultData) return
-    if (!resultData.rows.some((row) => row.status.includes('확인 중'))) return
+    const pending =
+      resultData.running === true ||
+      resultData.rows.some((row) => row.status.includes('확인 중') || row.status.includes('실행 중'))
+    if (!pending) return
 
     const timer = setTimeout(() => {
       fetchCleanupResult(planId)
@@ -124,6 +129,19 @@ export function useCleanup(planId: string) {
 
     return () => clearTimeout(timer)
   }, [subStep, resultData, planId])
+
+  // 실제 AWS 모드는 백업(스냅샷·복원 검사)도 백그라운드로 돈다 — 계획 화면에서 백업이 "진행 중"이면 끝날 때까지 계획을 다시 묻는다.
+  useEffect(() => {
+    if (subStep !== 'plan' || !planData || planData.backupState !== 'loading') return
+
+    const timer = setTimeout(() => {
+      fetchCleanupPlan(planId)
+        .then((data) => setPlanData(data))
+        .catch(() => {})
+    }, RESULT_POLL_INTERVAL_MS)
+
+    return () => clearTimeout(timer)
+  }, [subStep, planData, planId])
 
   const loadPlan = useCallback(() => {
     setPlanStatus('loading')
