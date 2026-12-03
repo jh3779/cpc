@@ -5,6 +5,10 @@
 스크립트에 넣을 때 다시 셸 인용을 거친다. 임의 명령·임의 주소·저장소 밖 경로는 받지 않는다.
 
 - 받는 저장소: `https://github.com/<계정>/<저장소>`(공개 저장소만 — 서버는 자격 증명 없이 받는다. 비공개면 받지 못해 앱이 뜨지 않는다).
+  **승인한 커밋 하나에 고정**한다(`commit`, 40자리): 설계를 준비할 때 기본 브랜치의 지금 커밋을 확정해 지문·승인 화면에 넣고, 서버는 그 커밋만 받아
+  `HEAD`가 같은지 확인한다 — 승인 뒤 저장소가 바뀌어도 검토하지 않은 코드를 실행하지 않는다(#223 리뷰).
+- 앱과 설치 과정(`cpcapp` 사용자)은 **인스턴스 메타데이터(IMDS)에 닿지 못한다**: 방화벽(nftables, 사용자 기준)과 systemd(`IPAddressDeny`)로
+  169.254.169.254·fd00:ec2::254를 막는다 — 앱이나 의존성이 침해돼도 서버 역할의 임시 자격을 가져갈 수 없다(#223 리뷰). SSM 에이전트(root)는 그대로 닿는다.
 - 실행 방식: Node(`node <entry>`)·Python(`python <entry>`, `requirements.txt`가 있으면 가상환경에 설치)만. 패키지 설치는 저장소의 의존성 파일을 따른다.
 - 서버의 보안 설계는 그대로다: 들어오는 연결 0개(SSM으로만 접속), 나가는 연결 443만. 앱 확인은 SSM 비대화형 세션으로 서버 안에서 `curl`을 한 번 실행한다.
 - 서버에서 앱 코드가 실행된다 — 사용자 자신의 앱을 시험하려는 것이 목적이다. 서버의 권한은 SSM 접속 정책 하나뿐이다(IMDSv2 강제).
@@ -17,7 +21,9 @@ import shlex
 from typing import Any
 
 RUNTIMES = ("node", "python")
-APP_FIELDS = frozenset({"source", "workdir", "runtime", "entry", "port"})
+APP_FIELDS = frozenset({"source", "workdir", "runtime", "entry", "port", "commit"})
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+IMDS_V4, IMDS_V6 = "169.254.169.254", "fd00:ec2::254"
 _SOURCE = re.compile(r"https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100}?(?:\.git)?")
 _SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
 _ENTRY = {"node": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\.(?:js|mjs|cjs)"), "python": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\.py")}
@@ -30,7 +36,7 @@ def validate_app(app: Any) -> str | None:
     """형식이 맞으면 None, 아니면 거부 사유 코드(`bad_app_*`). 변환기·게이트·스크립트 생성이 모두 이 함수를 쓴다."""
     if not isinstance(app, dict) or not app:
         return "bad_app_shape"
-    if set(app) - APP_FIELDS or not {"source", "runtime", "entry"} <= set(app):
+    if set(app) - APP_FIELDS or not {"source", "runtime", "entry", "commit"} <= set(app):
         return "bad_app_fields"
     source, runtime, entry, workdir = app.get("source"), app.get("runtime"), app.get("entry"), app.get("workdir", "")
     if not isinstance(source, str) or not _SOURCE.fullmatch(source) or source.rstrip("/").endswith("/.git"):
@@ -48,25 +54,28 @@ def validate_app(app: Any) -> str | None:
     port = app.get("port")
     if port is not None and (type(port) is not int or not 1024 <= port <= 65535):
         return "bad_app_port"
+    if not isinstance(app.get("commit"), str) or not _COMMIT.fullmatch(app["commit"]):
+        return "bad_app_commit"
     return None
 
 
-def build_app(profile: dict[str, Any], source: str) -> tuple[dict[str, Any] | None, str]:
-    """분석 결과(진입점·런타임·포트)와 저장소 주소로 `app`을 만든다. (app, 오류 문장). 분석이 모르는 값은 지어내지 않는다."""
+def build_app(profile: dict[str, Any], source: str, commit: str | None = None) -> tuple[dict[str, Any] | None, str]:
+    """분석 결과(진입점·런타임·포트)·저장소 주소·**확정한 커밋**으로 `app`을 만든다. (app, 오류 문장). 분석이 모르는 값은 지어내지 않는다."""
     runtime, entry_path = profile.get("runtime"), profile.get("entry")
     if runtime not in RUNTIMES:
         return None, "분석이 Node·Python 앱으로 알아보지 못해 앱 실행을 넣을 수 없어요."
     if not isinstance(entry_path, str) or entry_path in ("", "unknown"):
         return None, "분석이 앱의 시작 파일을 찾지 못해 앱 실행을 넣을 수 없어요."
     workdir, entry = posixpath.split(entry_path)
-    app: dict[str, Any] = {"source": source.strip(), "workdir": workdir, "runtime": runtime, "entry": entry}
+    app: dict[str, Any] = {"source": source.strip(), "workdir": workdir, "runtime": runtime, "entry": entry, "commit": commit}
     port = profile.get("port")
     if type(port) is int and 1024 <= port <= 65535:
         app["port"] = port
     code = validate_app(app)
     if code:
         return None, {"bad_app_source": "공개 GitHub 저장소 주소(https://github.com/계정/저장소)만 받아요.",
-                      "bad_app_entry": f"시작 파일({entry})을 이 방식({runtime})으로 실행할 수 없어요."}.get(code, f"앱 실행 정보가 올바르지 않아요({code}).")
+                      "bad_app_entry": f"시작 파일({entry})을 이 방식({runtime})으로 실행할 수 없어요.",
+                      "bad_app_commit": "저장소의 커밋을 확정하지 못했어요 — 공개 저장소인지 확인해 주세요."}.get(code, f"앱 실행 정보가 올바르지 않아요({code}).")
     return app, ""
 
 
@@ -80,11 +89,11 @@ def render_user_data(app: dict[str, Any]) -> str:
     work = posixpath.join(src_dir, app.get("workdir") or "")
     port_line = f"Environment=PORT={app['port']}\n" if app.get("port") else ""
     if app["runtime"] == "node":
-        install = f"dnf install -y git nodejs npm\n"
+        install = f"dnf install -y git nftables nodejs npm\n"
         deps = f"cd {q(work)}\nif [ -f package.json ]; then sudo -u cpcapp npm install --omit=dev --no-audit --no-fund; fi\n"
         start = f"/usr/bin/node {q(app['entry'])}"
     else:
-        install = "dnf install -y git python3 python3-pip\n"
+        install = "dnf install -y git nftables python3 python3-pip\n"
         deps = (f"sudo -u cpcapp python3 -m venv {APP_DIR}/venv\ncd {q(work)}\n"
                 f"if [ -f requirements.txt ]; then sudo -u cpcapp {APP_DIR}/venv/bin/pip install --no-input -r requirements.txt; fi\n")
         start = f"{APP_DIR}/venv/bin/python {q(app['entry'])}"
@@ -95,12 +104,23 @@ def render_user_data(app: dict[str, Any]) -> str:
         "exec >>/var/log/cpc-app-setup.log 2>&1\n"
         + install +
         "id cpcapp >/dev/null 2>&1 || useradd --system --create-home --shell /sbin/nologin cpcapp\n"
+        "# cpcapp(앱·설치)은 인스턴스 메타데이터에 닿지 못한다 — 서버 역할의 임시 자격을 가져갈 수 없게(root의 SSM 에이전트는 그대로)\n"
+        "nft add table inet cpc\n"
+        "nft 'add chain inet cpc out { type filter hook output priority 0 ; policy accept ; }'\n"
+        f"nft add rule inet cpc out meta skuid cpcapp ip daddr {IMDS_V4} reject\n"
+        f"nft add rule inet cpc out meta skuid cpcapp ip6 daddr {IMDS_V6} reject\n"
         f"rm -rf {APP_DIR} && mkdir -p {APP_DIR} && chown cpcapp: {APP_DIR}\n"
-        f"sudo -u cpcapp git clone --depth 1 {q(app['source'])} {src_dir}\n"
+        "# 승인한 커밋 하나만 받는다(기본 브랜치가 바뀌어도 그 커밋) — 받은 뒤 HEAD가 같은지 확인한다\n"
+        f"sudo -u cpcapp git init -q {src_dir}\n"
+        f"sudo -u cpcapp git -C {src_dir} remote add origin {q(app['source'])}\n"
+        f"sudo -u cpcapp git -C {src_dir} fetch -q --depth 1 origin {app['commit']}\n"
+        f"sudo -u cpcapp git -C {src_dir} checkout -q FETCH_HEAD\n"
+        f"test \"$(sudo -u cpcapp git -C {src_dir} rev-parse HEAD)\" = {app['commit']}\n"
         + deps +
         f"cat > /etc/systemd/system/{SERVICE}.service <<'UNIT'\n"
         "[Unit]\nDescription=CPC app\nAfter=network-online.target\n\n"
-        f"[Service]\nUser=cpcapp\nWorkingDirectory={work}\n{port_line}ExecStart={start}\nRestart=on-failure\n\n"
+        f"[Service]\nUser=cpcapp\nWorkingDirectory={work}\n{port_line}ExecStart={start}\nRestart=on-failure\n"
+        f"IPAddressDeny={IMDS_V4} {IMDS_V6}\n\n"
         "[Install]\nWantedBy=multi-user.target\nUNIT\n"
         "systemctl daemon-reload\n"
         f"systemctl enable --now {SERVICE}\n"
@@ -115,3 +135,28 @@ def check_command(app: dict[str, Any]) -> str:
     if app.get("port"):
         line += f"; echo CPC-HTTP=$(curl -s -o /dev/null -w '%{{http_code}}' --max-time 5 http://127.0.0.1:{int(app['port'])}/ || true)"
     return line
+
+
+GITHUB_API = "https://api.github.com"
+
+
+def resolve_commit(source: str, *, opener: Any = None, timeout: float = 15) -> str:
+    """공개 GitHub 저장소 주소 → 기본 브랜치의 **지금 커밋**(40자리). 부르는 곳은 api.github.com 고정, 토큰 없이(공개 저장소만).
+    못 읽으면 `ValueError`(한국어 문장) — 커밋을 모르면 앱 실행을 설계에 넣지 않는다."""
+    import urllib.error
+    import urllib.request
+    if not isinstance(source, str) or not _SOURCE.fullmatch(source) or source.rstrip("/").endswith("/.git"):
+        raise ValueError("공개 GitHub 저장소 주소(https://github.com/계정/저장소)만 받아요.")
+    owner_repo = source[len("https://github.com/"):].removesuffix(".git")
+    req = urllib.request.Request(f"{GITHUB_API}/repos/{owner_repo}/commits/HEAD",
+                                 headers={"Accept": "application/vnd.github.sha", "User-Agent": "cpc-web", "X-GitHub-Api-Version": "2022-11-28"})
+    try:
+        with (opener.open(req, timeout=timeout) if opener is not None else urllib.request.urlopen(req, timeout=timeout)) as res:  # noqa: S310 — 고정 주소
+            sha = res.read(100).decode("ascii", "replace").strip()
+    except urllib.error.HTTPError as exc:
+        raise ValueError(f"저장소의 커밋을 확인하지 못했어요(HTTP {exc.code}) — 공개 저장소인지 확인해 주세요.") from None
+    except (urllib.error.URLError, OSError) as exc:
+        raise ValueError(f"GitHub에 연결하지 못해 커밋을 확인하지 못했어요({type(exc).__name__}).") from None
+    if not _COMMIT.fullmatch(sha):
+        raise ValueError("GitHub가 커밋을 알려 주지 않았어요.")
+    return sha

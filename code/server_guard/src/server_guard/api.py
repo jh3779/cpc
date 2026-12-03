@@ -28,7 +28,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
-from .app_run import build_app
+from .app_run import build_app, resolve_commit
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .web_backend import ACTION_KO, LABEL_KO, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
@@ -45,6 +45,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이
 # 실행 백엔드(모드)는 서버 시작 때 한 번 정한다. 알 수 없는 모드·aws 모드의 승인·설정 문제면 여기서 예외가 나 서버가 뜨지 않는다(fail-closed).
 BACKEND: WebBackend = make_backend()
 HISTORY = HistoryStore.from_env()                                            # 로컬 SQLite 작업 기록(설정했을 때만). 열지 못하면 여기서 멈춘다
+COMMIT_RESOLVER = resolve_commit                                             # 앱 실행(R2): 저장소 주소 → 기본 브랜치의 지금 커밋(시험에서 바꿔 끼운다)
 AUTH = WebAuth.from_env()                                                    # GitHub 로그인(설정했을 때만, web_auth 머리글). 설정이 틀리면 여기서 멈춘다
 PUBLIC_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/callback", "/api/auth/me", "/api/auth/logout"})
 
@@ -239,7 +240,11 @@ class PrepareResponse(BaseModel):
 
 def _with_app(profile: dict[str, Any], design_text: str, source: str) -> str:
     """설계서의 서버에 앱 실행(R2)을 넣는다 — 값은 분석 결과에서만(지어내지 않는다). 넣을 수 없으면 400."""
-    app_spec, err = build_app(profile, source)
+    try:
+        commit = COMMIT_RESOLVER(source.strip())                    # 승인할 커밋을 지금 확정한다(기본 브랜치의 현재 커밋) — 지문·승인 화면에 들어간다
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    app_spec, err = build_app(profile, source, commit)
     if app_spec is None:
         raise HTTPException(400, err)
     try:

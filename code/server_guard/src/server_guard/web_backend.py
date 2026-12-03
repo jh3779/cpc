@@ -562,15 +562,27 @@ class DeployBackend:
         if out.get("status") == "no_plugin":
             return {"status": "no_plugin", "service": None, "http": None,
                     "message": "이 컴퓨터에 session-manager-plugin이 없어 확인하지 못했어요 — `brew install --cask session-manager-plugin` 뒤 다시 눌러 주세요."}
+        if out.get("error") or out.get("returncode") not in (0, None):   # 확인 명령 자체가 실패했다(권한·CLI·시간 초과) — 준비 중이 아니다(#223 리뷰)
+            why = out.get("error") or f"종료 코드 {out.get('returncode')}"
+            return {"status": "check_failed", "service": None, "http": None,
+                    "message": f"서버 안에서 확인 명령을 실행하지 못했어요({why}) — SSM 접속이 되는지 확인해야 해요."}
         text = str(out.get("stdout", ""))
-        service = (re.search(r"CPC-SERVICE=([a-z-]*)", text) or [None, None])[1]
+        marker = re.search(r"CPC-SERVICE=([a-z-]*)", text)
+        if marker is None:
+            return {"status": "check_failed", "service": None, "http": None, "message": "확인 결과 줄을 받지 못했어요 — 다시 눌러 주세요."}
+        service = marker[1]
         http = (re.search(r"CPC-HTTP=([0-9]{3})", text) or [None, None])[1]
+        executed_at = state.get("executed_at")
+        long_ago = executed_at is not None and (self._now() - executed_at) > APP_SETUP_GRACE
         if service == "active" and (app.get("port") is None or (http is not None and http != "000")):
             status, message = "ok", "앱이 실행 중이에요" + (f"(HTTP {http})" if http else "(포트를 몰라 HTTP 응답은 보지 않았어요)") + "."
-        elif service in ("activating", "inactive", None, ""):
+        elif service in ("activating", "inactive", "") and not long_ago:
             status, message = "starting", "아직 준비 중이에요 — 설치에 몇 분 걸려요. 잠시 뒤 다시 눌러 주세요."
         else:
-            status, message = "failed", f"앱 서비스 상태가 {service}예요 — 서버의 /var/log/cpc-app-setup.log를 확인해야 해요."
+            status = "failed"
+            message = (f"만든 지 {int(APP_SETUP_GRACE.total_seconds() // 60)}분이 지났는데 앱 서비스가 {service or '없음'} 상태예요"
+                       if long_ago and service != "active" else f"앱 서비스 상태가 {service}이고 HTTP 응답이 {http or '없음'}이에요")
+            message += " — 서버의 /var/log/cpc-app-setup.log를 확인해야 해요."
         return {"status": status, "service": service, "http": http, "message": message}
 
     def reader(self, plan_id: str) -> Any:
@@ -1267,6 +1279,7 @@ START_DESIGN_KINDS = ("instance",)                                   # 설계서
 START_SESSION_MARGIN = timedelta(minutes=5)
 AUTO_TEARDOWN_AFTER = timedelta(minutes=50)   # 만든 뒤 50분: 배포 세션(약 1시간)이 살아 있는 동안, D-089의 「1시간 안 정리」보다 먼저
 DEPLOY_STATE_FILE = "web_deploy_state.json"
+APP_SETUP_GRACE = timedelta(minutes=10)        # 앱 설치에 넉넉히 주는 시간 — 지나도 꺼져 있으면 「준비 중」이 아니라 실패로 본다
 SELF_TERMINATE_MINUTES = 50                     # 실제 배포 모드의 서버는 켜진 뒤 50분에 **스스로 꺼지고 종료된다**(AWS 쪽 안전장치 — 이 서버가 멈춰도 요금이 이어지지 않게)
 TEARDOWN_RETRY_SECONDS = 120                    # 다 지우지 못한 정리는 2분마다 다시 시도한다
 TEARDOWN_MAX_RETRIES = 30                       # 최대 30번(약 1시간) — 그 뒤에는 감사 기록에 「포기」를 남기고 사람이 확인한다

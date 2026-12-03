@@ -49,6 +49,11 @@ class Prompt:
 
 
 @pytest.fixture(autouse=True)
+def fixed_commit(monkeypatch):
+    monkeypatch.setattr(api, "COMMIT_RESOLVER", lambda source: "0123456789abcdef0123456789abcdef01234567")
+
+
+@pytest.fixture(autouse=True)
 def no_real_profiles(monkeypatch):
     real = aws.boto3.Session
 
