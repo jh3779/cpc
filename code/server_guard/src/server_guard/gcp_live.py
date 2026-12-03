@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -61,8 +62,18 @@ def _project_from_env() -> str:
     return p
 
 
+def _proc(cmd: list[str], *, timeout: int = 600) -> "subprocess.CompletedProcess[str]":
+    """gcloud 실행. 시간 초과·실행 실패는 **명령 인자 없이**(프로젝트·계정이 들어 있다) LiveError로 바꾼다(#199 리뷰)."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        raise LiveError(f"gcloud {cmd[1] if len(cmd) > 1 else ''} 시간 초과({timeout}초)") from None
+    except OSError as e:
+        raise LiveError(f"gcloud 실행 실패({type(e).__name__})") from None
+
+
 def _gcloud(args: list[str], project: str, *, ok_codes: tuple[int, ...] = (0,), what: str) -> str:
-    out = subprocess.run(["gcloud", *args, f"--project={project}", "--quiet"], capture_output=True, text=True, timeout=600, check=False)
+    out = _proc(["gcloud", *args, f"--project={project}", "--quiet"])
     if out.returncode not in ok_codes:
         tail = out.stderr.strip().splitlines()[-1:] if out.stderr.strip() else []
         msg = (tail[0] if tail else "").replace(project, "<PROJECT>")
@@ -79,19 +90,27 @@ def _say(text: str) -> None:
 
 
 # ---- setup / teardown (소유자 신원) ------------------------------------------------------------------------
-# 소유권(#199 자동 리뷰): setup은 실행 ID를 만들고 **만든 것만** 상태 파일에 적는다. teardown은 그 기록과 실행 ID 라벨(서비스 계정은 설명)이
-# 일치하는 것만 지우고, API는 **이번 실행이 켠 것만** 끈다. 상태 파일에는 프로젝트 ID·계정을 쓰지 않는다(이름·실행 ID만).
+# 소유권(#199 자동 리뷰 1·2차): setup은 실행 ID를 만들고, **만들기 전에** 이름을 상태 파일에 적는다(만든 직후 죽어도 정리 대상에 남는다).
+# 상태 파일은 프로젝트 지문(해시)에 묶이고, 모든 시험 자원(디스크·인스턴스·스냅샷·복원 검사 디스크)은 `sg-run` 라벨, 서비스 계정·맞춤 역할은
+# 설명에 실행 ID를 단다. 맞춤 역할 ID도 실행마다 새로 만든다(삭제 상태인 남의 역할을 되살리지 않는다). teardown은 기록에 있고 실행 ID가 맞는
+# 것만 지우고, API는 이번 실행이 켠 것만 끈다. 상태 파일에는 프로젝트 ID·계정을 쓰지 않는다.
 RUN_LABEL = "sg-run"
+LISTS = ("enabled_apis", "service_accounts", "roles", "bindings", "disks", "restore_disks", "instances", "snapshots")
 
 
-def _state_load(path: str) -> dict[str, Any]:
+def _project_fp(project: str) -> str:
+    return hashlib.sha256(project.encode()).hexdigest()[:16]
+
+
+def _state_load(path: str, project: str) -> dict[str, Any]:
     with open(path, encoding="utf-8") as f:
         st = json.load(f)
     if not isinstance(st, dict) or not isinstance(st.get("run"), str):
         raise LiveError("상태 파일 형식이 틀렸습니다.")
-    for k in ("enabled_apis", "service_accounts", "roles", "disks", "restore_disks", "instances", "snapshots"):
+    if st.get("project_fp") != _project_fp(project):
+        raise LiveError("상태 파일이 지금 프로젝트의 것이 아닙니다 — 아무것도 바꾸지 않고 멈춥니다.")
+    for k in LISTS:
         st.setdefault(k, [])
-    st.setdefault("bindings", [])
     return st
 
 
@@ -102,10 +121,17 @@ def _state_save(path: str, st: dict[str, Any]) -> None:
     os.replace(tmp, path)                                          # 중간에 죽어도 이전 상태 또는 새 상태 중 하나만 남는다
 
 
+def _note(path: str, st: dict[str, Any], key: str, *names: str) -> None:
+    """만들기 **전에** 적는다."""
+    for n in names:
+        if n not in st[key]:
+            st[key].append(n)
+    _state_save(path, st)
+
+
 def _lookup(args: list[str], project: str, what: str) -> Any:
     """있으면 JSON, **없으면(NOT_FOUND)** None. 그 밖의 실패(권한·일시 오류)는 「없음」으로 읽지 않고 멈춘다."""
-    out = subprocess.run(["gcloud", *args, "--format=json", f"--project={project}", "--quiet"], capture_output=True, text=True,
-                         timeout=600, check=False)
+    out = _proc(["gcloud", *args, "--format=json", f"--project={project}", "--quiet"])
     if out.returncode == 0:
         return json.loads(out.stdout or "null")
     err = out.stderr or ""
@@ -119,10 +145,12 @@ def _enabled(project: str) -> set[str]:
     return set(_gcloud(["services", "list", "--enabled", "--format=value(config.name)"], project, what="켜진 API 목록").split())
 
 
-def _role_active(project: str, role_id: str) -> bool | None:
-    """None = 없음, False = 삭제 상태, True = 활성."""
-    d = _lookup(["iam", "roles", "describe", role_id], project, f"맞춤 역할 {role_id}")
-    return None if d is None else not bool(d.get("deleted"))
+def _role_ids(run: str) -> dict[str, str]:
+    return {base: f"{base}_{run}" for base in (ROLE_READ, ROLE_CREATE, ROLE_MUTATE)}
+
+
+def _role(project: str, role_id: str) -> Any:
+    return _lookup(["iam", "roles", "describe", role_id], project, f"맞춤 역할 {role_id}")
 
 
 def _member_bindings(project: str, member: str) -> list[str]:
@@ -133,78 +161,75 @@ def _member_bindings(project: str, member: str) -> list[str]:
 def setup(project: str, state_path: str) -> None:
     if os.path.exists(state_path):
         raise LiveError("상태 파일이 이미 있습니다 — 이전 실행을 teardown으로 먼저 정리하세요.")
-    me = subprocess.run(["gcloud", "config", "get-value", "account"], capture_output=True, text=True, timeout=60, check=False).stdout.strip()
+    me = _proc(["gcloud", "config", "get-value", "account"], timeout=60).stdout.strip()
     if not me:
         raise LiveError("gcloud 사용자 계정을 읽지 못했습니다.")
-    st: dict[str, Any] = {"run": secrets.token_hex(4), "enabled_apis": [], "service_accounts": [], "roles": [], "bindings": [],
-                          "disks": [], "restore_disks": [], "instances": [], "snapshots": []}
+    run = secrets.token_hex(4)
+    st: dict[str, Any] = {"run": run, "project_fp": _project_fp(project), **{k: [] for k in LISTS}}
     _state_save(state_path, st)
-    run_tag = f"{RUN_LABEL}={st['run']}"
+    run_tag, roles = f"{RUN_LABEL}={run}", _role_ids(run)
     _say("1/7 API 켜기(이미 켜져 있던 것은 기록하지 않는다)")
     to_enable = sorted(set(APIS) - _enabled(project))
     if to_enable:
+        _note(state_path, st, "enabled_apis", *to_enable)
         _gcloud(["services", "enable", *to_enable], project, what="API 켜기")
-    st["enabled_apis"] = to_enable
-    _state_save(state_path, st)
     _say("2/7 같은 이름의 기존 자원이 없는지 확인(있으면 멈춘다 — 남의 자원을 시험에 쓰거나 지우지 않는다)")
     clash = [n for n in (TESTER, SA_USED, SA_UNUSED) if _lookup(["iam", "service-accounts", "describe", _sa(n, project)], project, n) is not None]
     clash += [n for n in (*DISKS, VM_BOOT) if _lookup(["compute", "disks", "describe", n, f"--zone={DEFAULT_ZONE}"], project, n) is not None]
     clash += [VM] if _lookup(["compute", "instances", "describe", VM, f"--zone={DEFAULT_ZONE}"], project, VM) is not None else []
-    clash += [r for r in (ROLE_READ, ROLE_CREATE, ROLE_MUTATE) if _role_active(project, r)]
+    clash += [r for r in roles.values() if _role(project, r) is not None]        # 삭제 상태도 충돌이다(되살리지 않는다)
     if clash:
         raise LiveError(f"같은 이름의 기존 자원 {len(clash)}개: {', '.join(sorted(clash))} — 시험을 시작하지 않습니다.")
     _say("3/7 시험 전용 서비스 계정")
+    _note(state_path, st, "service_accounts", TESTER)
     _gcloud(["iam", "service-accounts", "create", TESTER, "--display-name=CPC 실행 시험(가장 전용)", f"--description=sg:{run_tag}"],
             project, what="시험 계정 만들기")
-    st["service_accounts"].append(TESTER); _state_save(state_path, st)
-    _say("4/7 맞춤 역할 3개(읽기·만들기·sg- 이름에만 삭제·중지·시작)")
-    for role, title, perms in ((ROLE_READ, "CPC 시험 읽기", PERMS_READ), (ROLE_CREATE, "CPC 시험 만들기", PERMS_CREATE),
+    _say("4/7 맞춤 역할 3개(읽기·만들기·sg- 이름에만 삭제·중지·시작, 역할 ID에 실행 ID)")
+    for base, title, perms in ((ROLE_READ, "CPC 시험 읽기", PERMS_READ), (ROLE_CREATE, "CPC 시험 만들기", PERMS_CREATE),
                                (ROLE_MUTATE, "CPC 시험 sg- 삭제·중지·시작", PERMS_MUTATE)):
-        if _role_active(project, role) is False:                   # 지난 실행이 지운 역할(삭제 상태)은 되살려 쓴다
-            _gcloud(["iam", "roles", "undelete", role], project, what=f"맞춤 역할 {role} 되살리기")
-            _gcloud(["iam", "roles", "update", role, f"--permissions={','.join(perms)}"], project, what=f"맞춤 역할 {role} 권한 맞추기")
-        else:
-            _gcloud(["iam", "roles", "create", role, f"--title={title}", f"--permissions={','.join(perms)}", "--stage=GA"], project,
-                    what=f"맞춤 역할 {role} 만들기")
-        st["roles"].append(role); _state_save(state_path, st)
+        _note(state_path, st, "roles", roles[base])
+        _gcloud(["iam", "roles", "create", roles[base], f"--title={title}", f"--description={run_tag}", f"--permissions={','.join(perms)}",
+                 "--stage=GA"], project, what=f"맞춤 역할 {base} 만들기")
     member = f"serviceAccount:{_sa(TESTER, project)}"
     _say("5/7 역할 바인딩(삭제·중지·시작은 조건부)")
-    for role in (ROLE_READ, ROLE_CREATE):
-        _gcloud(["projects", "add-iam-policy-binding", project, f"--member={member}", f"--role=projects/{project}/roles/{role}",
-                 "--condition=None"], project, what=f"{role} 바인딩")
-        st["bindings"].append(role); _state_save(state_path, st)
+    for base in (ROLE_READ, ROLE_CREATE):
+        _note(state_path, st, "bindings", roles[base])
+        _gcloud(["projects", "add-iam-policy-binding", project, f"--member={member}", f"--role=projects/{project}/roles/{roles[base]}",
+                 "--condition=None"], project, what=f"{base} 바인딩")
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump({"title": "sg-only", "description": "sg- 이름 자원만", "expression": MUTATE_CONDITION}, f)
         cond = f.name
     try:
-        _gcloud(["projects", "add-iam-policy-binding", project, f"--member={member}", f"--role=projects/{project}/roles/{ROLE_MUTATE}",
+        _note(state_path, st, "bindings", roles[ROLE_MUTATE])
+        _gcloud(["projects", "add-iam-policy-binding", project, f"--member={member}", f"--role=projects/{project}/roles/{roles[ROLE_MUTATE]}",
                  f"--condition-from-file={cond}"], project, what=f"{ROLE_MUTATE} 조건부 바인딩")
-        st["bindings"].append(ROLE_MUTATE); _state_save(state_path, st)
     finally:
         os.unlink(cond)
     _gcloud(["iam", "service-accounts", "add-iam-policy-binding", _sa(TESTER, project), f"--member=user:{me}",
              "--role=roles/iam.serviceAccountTokenCreator"], project, what="가장 권한")
     _say("6/7 시험 서비스 계정 2개(설명에 sg:env=test와 실행 ID)")
     for name in (SA_USED, SA_UNUSED):
+        _note(state_path, st, "service_accounts", name)
         _gcloud(["iam", "service-accounts", "create", name, f"--description=sg:env=test;{run_tag}"], project, what=f"{name} 만들기")
-        st["service_accounts"].append(name); _state_save(state_path, st)
     _say("7/7 시험 디스크 5개·인스턴스 1개(e2-micro, 외부 IP 없음, 실행 ID 라벨)")
     for name, env in DISKS.items():
+        _note(state_path, st, "disks", name)
         _gcloud(["compute", "disks", "create", name, f"--zone={DEFAULT_ZONE}", "--size=10GB", "--type=pd-standard",
                  f"--labels=env={env},{run_tag}"], project, what=f"디스크 {name}")
-        st["disks"].append(name); _state_save(state_path, st)
+    _note(state_path, st, "instances", VM)
+    _note(state_path, st, "disks", VM_BOOT)
     _gcloud(["compute", "instances", "create", VM, f"--zone={DEFAULT_ZONE}", "--machine-type=e2-micro", "--no-address",
              f"--create-disk=boot=yes,name={VM_BOOT},image-family=debian-12,image-project=debian-cloud,size=10,type=pd-standard,auto-delete=yes",
              "--disk=name=sg-att,auto-delete=no", f"--service-account={_sa(SA_USED, project)}", "--scopes=cloud-platform",
              f"--labels=env=test,{run_tag}"], project, what="인스턴스")
-    st["instances"].append(VM); _state_save(state_path, st)
+    _gcloud(["compute", "disks", "add-labels", VM_BOOT, f"--zone={DEFAULT_ZONE}", f"--labels={run_tag}"], project, what="부팅 디스크 라벨")
     _say("준비 끝. IAM 반영에 몇 분 걸릴 수 있습니다 — `check`로 확인한 뒤 `run`.")
 
 
-def record_run_snapshots(cloud: Any, state_path: str) -> None:
-    """run이 만든 스냅샷(이 실행의 디스크에서 뜬 것)과 지우지 못한 복원 검사용 임시 디스크를 상태 파일에 더한다."""
-    st = _state_load(state_path)
-    snaps = {s.id for d in st["disks"] for s in cloud.list_snapshots(d)}
+def record_run_snapshots(cloud: Any, state_path: str, project: str) -> None:
+    """run이 만든 스냅샷(이 실행의 디스크에서 뜨고 **실행 ID 라벨이 맞는** 것)과 지우지 못한 복원 검사용 임시 디스크를 상태 파일에 더한다."""
+    st = _state_load(state_path, project)
+    snaps = {s.id for d in st["disks"] for s in cloud.list_snapshots(d) if s.tags.get(RUN_LABEL) == st["run"]}
     st["snapshots"] = sorted(set(st["snapshots"]) | snaps)
     st["restore_disks"] = sorted(set(st["restore_disks"]) | set(getattr(cloud, "leftovers", [])))
     _state_save(state_path, st)
@@ -216,7 +241,7 @@ def _owned(labels: dict[str, Any] | None, run: str) -> bool:
 
 def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> dict[str, list[str]]:
     """상태 파일에 적힌, 실행 ID가 맞는 자원만 지운다. 남은 것(역할·바인딩 포함)을 다시 조회해 돌려주고, 하나도 없을 때만 이번 실행이 켠 API를 끈다."""
-    st = _state_load(state_path)
+    st = _state_load(state_path, project)                          # 다른 프로젝트의 상태 파일이면 아무것도 바꾸기 전에 멈춘다
     run, zone = st["run"], f"--zone={DEFAULT_ZONE}"
     skipped: list[str] = []
     for n in st["instances"]:
@@ -226,19 +251,23 @@ def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> di
         if not _owned(d.get("labels"), run):
             skipped.append(f"instance:{n}"); continue
         _gcloud(["compute", "instances", "delete", n, zone, "--delete-disks=boot"], project, what=f"인스턴스 {n} 삭제")
-    snaps = set(st["snapshots"])                                    # 기록 + 이 실행의 디스크에서 뜬 스냅샷(기록 전에 멈춘 경우)
+    snaps = set(st["snapshots"])                                    # 기록 + 이 실행의 디스크에서 뜨고 실행 ID 라벨이 맞는 것(기록 전에 멈춘 경우)
     for s in _lookup(["compute", "snapshots", "list"], project, "스냅샷 목록") or []:
-        if str(s.get("sourceDisk", "")).rsplit("/", 1)[-1] in st["disks"] and f"/zones/{DEFAULT_ZONE}/" in str(s.get("sourceDisk", "")):
+        src = str(s.get("sourceDisk", ""))
+        if src.rsplit("/", 1)[-1] in st["disks"] and f"/zones/{DEFAULT_ZONE}/" in src and _owned(s.get("labels"), run):
             snaps.add(str(s.get("name")))
     for n in sorted(snaps):
-        if _lookup(["compute", "snapshots", "describe", n], project, f"스냅샷 {n}") is not None:
-            _gcloud(["compute", "snapshots", "delete", n], project, what=f"스냅샷 {n} 삭제")
+        d = _lookup(["compute", "snapshots", "describe", n], project, f"스냅샷 {n}")
+        if d is None:
+            continue
+        if not _owned(d.get("labels"), run):
+            skipped.append(f"snapshot:{n}"); continue
+        _gcloud(["compute", "snapshots", "delete", n], project, what=f"스냅샷 {n} 삭제")
     for n in st["disks"] + st["restore_disks"]:
         d = _lookup(["compute", "disks", "describe", n, zone], project, f"디스크 {n}")
         if d is None:
             continue
-        mine = _owned(d.get("labels"), run) or (n in st["restore_disks"] and (d.get("labels") or {}).get("sg-restore-check") == "true")
-        if not mine:
+        if not _owned(d.get("labels"), run):
             skipped.append(f"disk:{n}"); continue
         _gcloud(["compute", "disks", "delete", n, zone], project, what=f"디스크 {n} 삭제")
     member = f"serviceAccount:{_sa(TESTER, project)}"
@@ -247,8 +276,12 @@ def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> di
             _gcloud(["projects", "remove-iam-policy-binding", project, f"--member={member}", f"--role=projects/{project}/roles/{role}", "--all"],
                     project, what=f"{role} 바인딩 제거")
     for role in st["roles"]:
-        if _role_active(project, role):
-            _gcloud(["iam", "roles", "delete", role], project, what=f"{role} 삭제")
+        d = _role(project, role)
+        if d is None or d.get("deleted"):
+            continue
+        if f"{RUN_LABEL}={run}" not in str(d.get("description", "")):
+            skipped.append(f"role:{role}"); continue
+        _gcloud(["iam", "roles", "delete", role], project, what=f"{role} 삭제")
     for n in st["service_accounts"]:
         d = _lookup(["iam", "service-accounts", "describe", _sa(n, project)], project, f"서비스 계정 {n}")
         if d is None:
@@ -271,7 +304,7 @@ def remaining_of(project: str, st: dict[str, Any]) -> dict[str, list[str]]:
         "snapshots": [n for n in st["snapshots"] if _lookup(["compute", "snapshots", "describe", n], project, n) is not None],
         "service_accounts": [n for n in st["service_accounts"]
                              if _lookup(["iam", "service-accounts", "describe", _sa(n, project)], project, n) is not None],
-        "roles": [r for r in st["roles"] if _role_active(project, r)],
+        "roles": [r for r in st["roles"] if (lambda d: d is not None and not d.get("deleted"))(_role(project, r))],
     }
     member = f"serviceAccount:{_sa(TESTER, project)}"
     left["bindings"] = [r for r in st["bindings"] if f"projects/{project}/roles/{r}" in _member_bindings(project, member)]
@@ -447,11 +480,12 @@ def main(argv: list[str] | None = None) -> int:
                 counts[r.kind] = counts.get(r.kind, 0) + 1
             _say("읽기 확인: " + json.dumps(counts, ensure_ascii=False) + f" · 켜진 서비스 {len(cloud.enabled_services())}개")
             return 0
-        _state_load(a.state)                                       # run 전에 상태 파일이 있는지(정리할 기록이 남는지) 확인
+        st = _state_load(a.state, project)                         # run 전에 상태 파일이 이 프로젝트의 것인지 확인
+        cloud = GcpCloud(config_from_env(project), run_labels={RUN_LABEL: st["run"]})   # 만드는 스냅샷·임시 디스크에 실행 ID 라벨
         try:
             rows = run(cloud, project)
         finally:
-            record_run_snapshots(cloud, a.state)                    # 중간에 멈춰도 만든 스냅샷·임시 디스크를 정리 기록에 남긴다
+            record_run_snapshots(cloud, a.state, project)           # 중간에 멈춰도 만든 스냅샷·임시 디스크를 정리 기록에 남긴다
         if a.out:
             with open(a.out, "x", encoding="utf-8") as f:
                 json.dump({"at": datetime.now(timezone.utc).isoformat(), "zone": DEFAULT_ZONE, "rows": [asdict(r) for r in rows]},

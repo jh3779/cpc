@@ -215,6 +215,23 @@ def test_adapter_needs_a_guarded_config_and_never_asks_for_a_token_at_constructi
     assert asked == []
 
 
+def test_a_config_built_without_the_guard_is_refused():
+    from server_guard.gcp_cloud import GcpConfig as C
+    with pytest.raises(GcpGuardError):
+        GcpCloud(C(project=PROJ, impersonate=SA), transport=FakeGcp(), token=lambda: "tok")
+
+
+def test_run_labels_go_on_snapshots_and_restore_disks():
+    fake = FakeGcp()
+    fake.disk("sg-ok", {"env": "test"})
+    cloud = GcpCloud(config_from_env(PROJ, ENV), transport=fake, token=lambda: "tok", run_labels={"sg-run": "abcd1234"})
+    from server_guard.executor import ensure_snapshot
+    snap = ensure_snapshot(cloud, "sg-ok", "req-1")
+    assert fake.snapshots[snap]["labels"]["sg-run"] == "abcd1234"
+    task = cloud.start_restore_check(snap)
+    assert fake.disks[task]["labels"]["sg-run"] == "abcd1234"
+
+
 def test_repr_does_not_reveal_project_or_account():
     cloud, _ = make()
     assert PROJ not in repr(cloud) and SA not in repr(cloud) and PROJ not in repr(cloud.cfg)

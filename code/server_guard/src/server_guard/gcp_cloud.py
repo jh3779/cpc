@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
@@ -125,11 +125,15 @@ def gcloud_token(service_account: str) -> str:
     return token
 
 
+_GUARDED = object()                                      # config_from_env만 붙이는 표식 — 직접 만든 GcpConfig로는 어댑터가 동작하지 않는다(#199 리뷰)
+
+
 @dataclass(frozen=True)
 class GcpConfig:
     project: str
     impersonate: str
     zone: str = DEFAULT_ZONE
+    guard: object = field(default=None, repr=False, compare=False)
 
     def __repr__(self) -> str:                             # 프로젝트 ID·계정을 기록·출력에 내지 않는다
         return f"GcpConfig(zone={self.zone!r})"
@@ -151,7 +155,7 @@ def config_from_env(project: str, env: dict[str, str] | None = None) -> GcpConfi
     zone = e.get(ENV_ZONE, DEFAULT_ZONE)
     if not _ZONE.fullmatch(zone) or zone not in APPROVED_ZONES:
         raise GcpGuardError("승인한 영역이 아닙니다.")
-    return GcpConfig(project=want, impersonate=sa, zone=zone)
+    return GcpConfig(project=want, impersonate=sa, zone=zone, guard=_GUARDED)
 
 
 def _ts(text: str | None) -> datetime:
@@ -213,9 +217,9 @@ class GcpCloud:
 
     def __init__(self, config: GcpConfig, *, transport: Transport | None = None, token: Callable[[], str] | None = None,
                  timeout: float = 30.0, op_timeout: float = 300.0, sleep: Callable[[float], None] = time.sleep,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
-        if not isinstance(config, GcpConfig):
-            raise GcpGuardError("GcpConfig가 필요합니다(config_from_env로 만든다).")
+                 monotonic: Callable[[], float] = time.monotonic, run_labels: dict[str, str] | None = None) -> None:
+        if not isinstance(config, GcpConfig) or config.guard is not _GUARDED:
+            raise GcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
         self.cfg = config
         self._transport = transport or http_transport
         self._token_fn = token or (lambda: gcloud_token(config.impersonate))
@@ -223,6 +227,7 @@ class GcpCloud:
         self.timeout, self.op_timeout, self._sleep, self._mono = timeout, op_timeout, sleep, monotonic
         self._restore: dict[str, dict[str, Any]] = {}      # 작업 ID(임시 디스크 이름) → {snapshot_size, result}
         self.leftovers: list[str] = []                     # 지우지 못한 임시 디스크(정리 스크립트가 다시 지운다)
+        self.run_labels = {label_key_safe(k): label_safe(v) for k, v in (run_labels or {}).items()}   # 이 어댑터가 만드는 스냅샷·임시 디스크에 붙일 실행 ID 라벨(정리 소유권)
 
     def __repr__(self) -> str:
         return f"GcpCloud(zone={self.cfg.zone!r})"
@@ -421,7 +426,7 @@ class GcpCloud:
         self._guard_name(volume_id)
         name = f"{NAME_PREFIX}snap-{secrets.token_hex(6)}"
         tags = dict(tags or {})
-        body = {"name": name, "labels": {label_key_safe(k): label_safe(v) for k, v in tags.items()},
+        body = {"name": name, "labels": {**{label_key_safe(k): label_safe(v) for k, v in tags.items()}, **self.run_labels},
                 "description": _TAGS_IN_DESC + json.dumps(tags, ensure_ascii=False, sort_keys=True)}
         self._wait(self._call("POST", f"{self._z}/disks/{volume_id}/createSnapshot", body, mutating=True))
         return name
@@ -432,7 +437,7 @@ class GcpCloud:
         snap = self._call("GET", f"{self._p}/global/snapshots/{snapshot_id}")
         task = f"{NAME_PREFIX}restore-{secrets.token_hex(4)}"
         body = {"name": task, "sourceSnapshot": f"projects/{self.cfg.project}/global/snapshots/{snapshot_id}",
-                "labels": {"env": "test", "sg-restore-check": "true"}}
+                "labels": {"env": "test", "sg-restore-check": "true", **self.run_labels}}
         self._restore[task] = {"size": int(snap.get("diskSizeGb", 0) or 0), "result": None}
         try:
             self._wait(self._call("POST", f"{self._z}/disks", body, mutating=True))

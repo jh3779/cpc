@@ -97,25 +97,36 @@ def test_mutate_condition_only_opens_sg_names():
 
 
 class FakeGcloud:
-    """gcloud 명령을 메모리 세계로 흉내 낸다(setup·teardown이 쓰는 것만). `fail`에 든 명령 조각이 들어간 호출은 권한 오류로 실패한다."""
+    """gcloud 명령을 메모리 세계로 흉내 낸다(setup·teardown이 쓰는 것만). `fail`에 든 명령 조각이 들어간 호출은 권한 오류로, `noop`은
+    성공을 돌려주지만 아무것도 하지 않는다(조용한 실패). `die_after`는 그 조각의 호출이 **실행된 뒤** 프로세스가 죽은 것처럼 예외를 낸다."""
 
     def __init__(self, enabled=("logging.googleapis.com",)):
         self.enabled = set(enabled)
         self.sas: dict[str, str] = {}            # 이메일 → 설명
-        self.roles: dict[str, bool] = {}         # 역할 ID → 삭제 상태
+        self.roles: dict[str, dict] = {}         # 역할 ID → {deleted, description}
         self.bindings: set[tuple[str, str]] = set()
         self.disks: dict[str, dict] = {}         # 이름 → 라벨
         self.instances: dict[str, dict] = {}
-        self.snapshots: dict[str, str] = {}      # 이름 → 원본 디스크 URL
+        self.snapshots: dict[str, dict] = {}     # 이름 → {sourceDisk, labels}
         self.fail: set[str] = set()
-        self.noop: set[str] = set()              # 성공을 돌려주지만 아무 일도 하지 않는 명령(조용한 실패)
+        self.noop: set[str] = set()
+        self.die_after: str | None = None
+        self.timeout_on: str | None = None
         self.calls: list[str] = []
 
     def __call__(self, cmd, **kw):
         import subprocess as sp
-        a = [c for c in cmd[1:] if not c.startswith("--project=") and c != "--quiet"]
+        a = [c for c in cmd[1:] if not c.startswith("--project=") and c != "--quiet" and c != "--format=json"]
         line = " ".join(a)
         self.calls.append(line)
+        if self.timeout_on and self.timeout_on in line:
+            raise sp.TimeoutExpired(cmd, kw.get("timeout", 600))
+        out = self._do(a, line, sp, cmd)
+        if self.die_after and self.die_after in line:
+            raise KeyboardInterrupt("프로세스가 여기서 죽었다")
+        return out
+
+    def _do(self, a, line, sp, cmd):
         ok = lambda out="": sp.CompletedProcess(cmd, 0, out, "")
         nf = sp.CompletedProcess(cmd, 1, "", "ERROR: NOT_FOUND: was not found")
         if any(f in line for f in self.fail):
@@ -145,13 +156,15 @@ class FakeGcloud:
         if a[:2] == ["iam", "roles"]:
             verb, r = a[2], a[3]
             if verb == "describe":
-                return ok(json.dumps({"name": r, "deleted": self.roles[r]})) if r in self.roles else nf
+                return ok(json.dumps({"name": r, **self.roles[r]})) if r in self.roles else nf
             if verb == "create":
-                self.roles[r] = False
-            elif verb == "undelete":
-                self.roles[r] = False
+                if r in self.roles:
+                    return sp.CompletedProcess(cmd, 1, "", "ERROR: ALREADY_EXISTS")
+                self.roles[r] = {"deleted": False, "description": opt("--description")}
             elif verb == "delete":
-                self.roles[r] = True
+                self.roles[r]["deleted"] = True
+            else:
+                raise AssertionError(f"역할 {verb}는 쓰지 않는다")
             return ok()
         if a[:1] == ["projects"]:
             if a[1] == "get-iam-policy":
@@ -167,6 +180,8 @@ class FakeGcloud:
                 return ok(json.dumps({"name": n, "labels": self.disks[n]})) if n in self.disks else nf
             if verb == "create":
                 self.disks[n] = labels(); return ok()
+            if verb == "add-labels":
+                self.disks[n].update(labels()); return ok()
             if verb == "delete":
                 return ok(self.disks.pop(n) and "") if n in self.disks else nf
         if a[:2] == ["compute", "instances"]:
@@ -180,10 +195,10 @@ class FakeGcloud:
         if a[:2] == ["compute", "snapshots"]:
             verb = a[2]
             if verb == "list":
-                return ok(json.dumps([{"name": k, "sourceDisk": v} for k, v in self.snapshots.items()]))
+                return ok(json.dumps([{"name": k, **v} for k, v in self.snapshots.items()]))
             n = a[3]
             if verb == "describe":
-                return ok(json.dumps({"name": n})) if n in self.snapshots else nf
+                return ok(json.dumps({"name": n, **self.snapshots[n]})) if n in self.snapshots else nf
             if verb == "delete":
                 self.snapshots.pop(n, None); return ok()
         raise AssertionError(f"흉내 내지 않은 명령: {line}")
@@ -200,20 +215,78 @@ def _src(disk, zone="asia-northeast3-a"):
     return f"https://x/projects/{PROJ}/zones/{zone}/disks/{disk}"
 
 
+def _run_id(state):
+    return json.loads(open(state).read())["run"]
+
+
+def _left(left):
+    return {k: v for k, v in left.items() if k != "skipped_not_owned" and v}
+
+
 def test_setup_then_teardown_removes_only_this_run_and_turns_off_only_the_apis_it_enabled(world):
     g, state = world
     g.enabled.add("compute.googleapis.com")                           # 원래 켜져 있던 API
     g.disks["sg-other"] = {"env": "test", "sg-run": "someone"}        # 남의 sg- 자원(이름 접두어만 같음)
-    g.snapshots["sg-other-snap"] = _src("sg-other")
+    g.snapshots["sg-other-snap"] = {"sourceDisk": _src("sg-other"), "labels": {"sg-run": "someone"}}
     gcp_live.setup(PROJ, state)
     st = json.loads(open(state).read())
     assert PROJ not in json.dumps(st) and st["enabled_apis"] == ["iam.googleapis.com", "iamcredentials.googleapis.com"]
-    g.snapshots["sg-snap-aaaa"] = _src("sg-ok")                       # run이 만든 스냅샷(기록 전에 멈춘 경우)
+    assert all(r.endswith("_" + st["run"]) for r in st["roles"])      # 역할 ID에 실행 ID
+    g.snapshots["sg-snap-aaaa"] = {"sourceDisk": _src("sg-ok"), "labels": {"sg-run": st["run"]}}   # run이 만든 스냅샷(기록 전에 멈춘 경우)
     left = gcp_live.teardown(PROJ, state, disable_apis=True)
-    assert not any(v for k, v in left.items() if k != "skipped_not_owned"), left
+    assert not _left(left), left
     assert set(g.disks) == {"sg-other"} and set(g.snapshots) == {"sg-other-snap"} and not g.instances and not g.sas
-    assert all(g.roles.values()) and not g.bindings
+    assert all(r["deleted"] for r in g.roles.values()) and not g.bindings
     assert g.enabled == {"logging.googleapis.com", "compute.googleapis.com"}   # 원래 켜져 있던 Compute는 끄지 않는다
+
+
+def test_a_snapshot_someone_else_took_from_our_test_disk_is_not_deleted(world):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    g.snapshots["backup-of-sg-ok"] = {"sourceDisk": _src("sg-ok"), "labels": {}}           # 우리 디스크에서 남이 뜬 스냅샷
+    g.snapshots["sg-snap-other"] = {"sourceDisk": _src("sg-ok"), "labels": {"sg-run": "zzz"}}
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert set(g.snapshots) == {"backup-of-sg-ok", "sg-snap-other"}
+    assert left["skipped_not_owned"] == []                            # 발견 단계에서부터 남의 것은 후보로 삼지 않는다
+
+
+def test_a_recorded_snapshot_whose_run_label_does_not_match_is_not_deleted(world):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    g.snapshots["sg-snap-y"] = {"sourceDisk": _src("sg-other-disk"), "labels": {"sg-run": "zzz"}}
+    st = json.loads(open(state).read()); st["snapshots"].append("sg-snap-y"); open(state, "w").write(json.dumps(st))
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert "sg-snap-y" in g.snapshots and "snapshot:sg-snap-y" in left["skipped_not_owned"]
+
+
+def test_a_recorded_role_whose_description_is_not_this_run_is_not_deleted(world):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    rid = json.loads(open(state).read())["roles"][0]
+    g.roles[rid]["description"] = "다른 사람이 고친 설명"
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert g.roles[rid]["deleted"] is False and f"role:{rid}" in left["skipped_not_owned"]
+
+
+def test_a_state_file_from_another_project_changes_nothing(world, monkeypatch):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    g.roles["other-proj-role"] = {"deleted": False, "description": ""}
+    before = list(g.calls)
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.teardown("other-project-1", state, disable_apis=True)
+    assert g.calls == before                                          # 상태 파일을 읽고 곧바로 멈춘다(호출 0)
+
+
+def test_a_deleted_role_with_the_same_id_is_a_clash_not_something_to_revive(world, monkeypatch):
+    g, state = world
+    monkeypatch.setattr(gcp_live.secrets, "token_hex", lambda n: "abcd1234")
+    g.roles["sgGcpRead_abcd1234"] = {"deleted": True, "description": "누군가의 역할"}
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.setup(PROJ, state)
+    assert g.roles["sgGcpRead_abcd1234"] == {"deleted": True, "description": "누군가의 역할"}
+    assert not any("create" in c and not c.startswith("services") for c in g.calls)   # 충돌 확인에서 멈춘다(무엇도 만들기 전)
+    assert not any("undelete" in c or "roles update" in c for c in g.calls)
 
 
 def test_setup_refuses_when_a_fixed_name_already_exists_and_touches_nothing_of_it(world):
@@ -226,13 +299,27 @@ def test_setup_refuses_when_a_fixed_name_already_exists_and_touches_nothing_of_i
     assert g.disks == {"sg-t1": {"env": "prod"}} and "compute.googleapis.com" not in g.enabled
 
 
+@pytest.mark.parametrize("step", ["disks create sg-ok", "instances create", "service-accounts create sg-role-used",
+                                  "roles create sgGcpMutate", "services enable"])
+def test_a_crash_right_after_a_create_still_leaves_it_in_the_record(world, step):
+    g, state = world
+    g.die_after = step
+    with pytest.raises(KeyboardInterrupt):
+        gcp_live.setup(PROJ, state)
+    g.die_after = None
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert not _left(left), left
+    assert not g.sas and not g.instances and all(r["deleted"] for r in g.roles.values())
+    assert not [d for d, lb in g.disks.items() if lb.get("sg-run")] and "compute.googleapis.com" not in g.enabled
+
+
 def test_a_resource_in_the_record_but_with_another_run_label_is_not_deleted(world):
     g, state = world
     gcp_live.setup(PROJ, state)
-    g.disks["sg-keep"]["sg-run"] = "other"                            # 기록과 라벨이 어긋나면 지우지 않는다
+    g.disks["sg-keep"]["sg-run"] = "other"
     left = gcp_live.teardown(PROJ, state, disable_apis=True)
     assert "sg-keep" in g.disks and left["skipped_not_owned"] == ["disk:sg-keep"] and left["disks"] == ["sg-keep"]
-    assert "compute.googleapis.com" in g.enabled                       # 남은 것이 있으면 API를 끄지 않는다
+    assert "compute.googleapis.com" in g.enabled
 
 
 @pytest.mark.parametrize("broken", ["remove-iam-policy-binding", "roles delete", "projects get-iam-policy"])
@@ -245,6 +332,18 @@ def test_iam_cleanup_failure_is_not_success_and_apis_stay_on(world, broken):
     assert "iam.googleapis.com" in g.enabled
 
 
+@pytest.mark.parametrize("silent", ["roles delete", "remove-iam-policy-binding", "service-accounts delete", "disks delete", "snapshots delete"])
+def test_a_delete_that_reports_success_but_leaves_the_thing_is_counted_as_remaining(world, silent):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    g.snapshots["sg-snap-x"] = {"sourceDisk": _src("sg-ok"), "labels": {"sg-run": _run_id(state)}}
+    st = json.loads(open(state).read()); st["snapshots"].append("sg-snap-x"); open(state, "w").write(json.dumps(st))
+    g.noop.add(silent)
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert _left(left), left
+    assert "iam.googleapis.com" in g.enabled
+
+
 def test_a_lookup_error_is_not_read_as_absent(world):
     g, state = world
     gcp_live.setup(PROJ, state)
@@ -252,6 +351,16 @@ def test_a_lookup_error_is_not_read_as_absent(world):
     with pytest.raises(gcp_live.LiveError):
         gcp_live.teardown(PROJ, state)
     assert "sg-ok" in g.disks
+
+
+def test_a_gcloud_timeout_does_not_print_the_project_or_account(world, capsys, monkeypatch):
+    g, state = world
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    g.timeout_on = "services list"
+    assert gcp_live.main(["setup", "--approve", "--state", state]) == 3
+    out = capsys.readouterr()
+    assert PROJ not in out.out + out.err and "me@example.com" not in out.out + out.err and "시간 초과" in out.out
 
 
 def test_setup_refuses_to_overwrite_an_unfinished_state(world):
@@ -269,13 +378,3 @@ def test_state_file_is_required(monkeypatch, cmd):
     for k, v in ENV.items():
         monkeypatch.setenv(k, v)
     assert gcp_live.main([cmd, "--approve"]) == 3 and called == []
-
-
-@pytest.mark.parametrize("silent", ["roles delete", "remove-iam-policy-binding", "service-accounts delete", "disks delete"])
-def test_a_delete_that_reports_success_but_leaves_the_thing_is_counted_as_remaining(world, silent):
-    g, state = world
-    gcp_live.setup(PROJ, state)
-    g.noop.add(silent)
-    left = gcp_live.teardown(PROJ, state, disable_apis=True)
-    assert any(v for k, v in left.items() if k != "skipped_not_owned"), left
-    assert "iam.googleapis.com" in g.enabled                           # 남은 것이 있으면 API를 끄지 않는다
