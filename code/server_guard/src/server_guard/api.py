@@ -20,7 +20,7 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
+from .executor import RETENTION_DAYS, RETENTION_SUMMARY
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, WebActionError, WebBackend, make_backend
@@ -982,7 +983,7 @@ def auth_logout(request: Request) -> JSONResponse:
     return res
 
 
-# ---- 04 운영(Ops) — 조치: 정리 검토로 이동·서버 하나 중지·되돌리기(D-089) ----
+# ---- 04 운영(Ops) — 조치: 정리 검토로 이동·서버 하나 중지·되돌리기·로그 보존 기간 설정(D-089) ----
 # 위의 읽기 전용 현황(`/api/ops/status`, D-049)은 그대로 두고, 조치는 이 블록의 경로로만 받는다. 대상 목록은 서버가 정한다(화면은 계산하지 않는다).
 class OpsTargetOut(BaseModel):
     id: str
@@ -997,6 +998,10 @@ class OpsActionsOut(BaseModel):
     stop_blocked_reason: str | None = None       # 지금 중지를 받지 않는 이유(있으면 화면이 버튼을 막는다)
     restartable: list[OpsTargetOut]              # 이 백엔드가 중지해 다시 시작할 수 있는 서버(화면은 이 목록에만 「다시 시작」을 그린다)
     start_blocked_reason: str | None = None
+    retention_targets: list[OpsTargetOut]        # 보존 기간을 정할 수 있는 로그 그룹(되돌릴 수 없는 조치 — 화면은 이 목록에만 버튼을 그린다)
+    retention_blocked_reason: str | None = None
+    retention_days: int = RETENTION_DAYS         # 정할 보존 기간(일) — 화면이 숫자를 따로 적지 않게
+    retention_summary: str = RETENTION_SUMMARY   # 실행 조건과 「되돌릴 수 없음」 문구(실행기의 정의 그대로)
 
 
 class OpsActionIn(BaseModel):
@@ -1010,7 +1015,7 @@ class OpsActionOut(BaseModel):
     mode: str
     resource_id: str
     action: str
-    outcome: str                                 # EXECUTED | DENIED | UNKNOWN 등(파이프라인 결과)
+    outcome: str                                 # EXECUTED | DENIED | HELD | UNKNOWN 등(파이프라인 결과)
     code: str                                    # 거부·보류 사유 코드(예: activity_unobservable)
     ok: bool                                     # 실행기가 EXECUTED라고 한 때만 참 — 거부·결과 불명은 성공이 아니다
     status: str                                  # 클라우드를 다시 읽은 상태(성공일 때) 또는 실패 표시
@@ -1044,6 +1049,16 @@ def _ops_action_out(o: OpsOutcome) -> OpsActionOut:
                         status=o.status, detail=o.detail)
 
 
+def _ops_run(request: Request, plan_id: str, req: OpsActionIn, run: Callable[[str, str, str], OpsOutcome]) -> OpsActionOut:
+    """조치 경로가 공유하는 한 곳: `_ops_guard`(계획 → 모드·인스턴스 → 확인 체크 → 승인자)를 통과한 요청만 백엔드 조치 `run`에 넘긴다."""
+    approver = _ops_guard(request, plan_id, req)
+    try:
+        out = run(plan_id, req.resource_id, approver)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    return _ops_action_out(out)
+
+
 @app.get("/api/ops/{plan_id}/actions", response_model=OpsActionsOut)
 def ops_actions(plan_id: str, request: Request) -> OpsActionsOut:
     """운영 화면의 조치 대상(읽기만). 정리 화면과 같은 계획 세션의 제안에서 고른다."""
@@ -1055,26 +1070,24 @@ def ops_actions(plan_id: str, request: Request) -> OpsActionsOut:
     return OpsActionsOut(mode=BACKEND.mode, cleanup_candidates=_targets_out(acts.cleanup_candidates),
                          expiry_not_proposed=_targets_out(acts.expiry_not_proposed), stoppable=_targets_out(acts.stoppable),
                          stop_blocked_reason=acts.stop_blocked_reason, restartable=_targets_out(acts.restartable),
-                         start_blocked_reason=acts.start_blocked_reason)
+                         start_blocked_reason=acts.start_blocked_reason, retention_targets=_targets_out(acts.retention_targets),
+                         retention_blocked_reason=acts.retention_blocked_reason)
 
 
 @app.post("/api/ops/{plan_id}/stop", response_model=OpsActionOut)
 def ops_stop(plan_id: str, req: OpsActionIn, request: Request) -> OpsActionOut:
     """서버 하나 중지. 대상은 이 계획의 정리 제안 중 중지 항목뿐이고, 정리와 같은 파이프라인(승인 → 중지 직전 재확인 → 실행기 → 감사)을 거친다."""
-    approver = _ops_guard(request, plan_id, req)
-    try:
-        out = BACKEND.ops_stop(plan_id, req.resource_id, approver)
-    except WebActionError as exc:
-        raise _http(exc) from None
-    return _ops_action_out(out)
+    return _ops_run(request, plan_id, req, BACKEND.ops_stop)
 
 
 @app.post("/api/ops/{plan_id}/start", response_model=OpsActionOut)
 def ops_start(plan_id: str, req: OpsActionIn, request: Request) -> OpsActionOut:
     """되돌리기: 이 백엔드가 중지한 서버 하나 다시 시작. 근거는 이 백엔드의 감사 기록이고, 시작 경로(승인 → 시작 직전 재확인 → 실행기 → 감사)를 거친다."""
-    approver = _ops_guard(request, plan_id, req)
-    try:
-        out = BACKEND.ops_start(plan_id, req.resource_id, approver)
-    except WebActionError as exc:
-        raise _http(exc) from None
-    return _ops_action_out(out)
+    return _ops_run(request, plan_id, req, BACKEND.ops_start)
+
+
+@app.post("/api/ops/{plan_id}/retention", response_model=OpsActionOut)
+def ops_retention(plan_id: str, req: OpsActionIn, request: Request) -> OpsActionOut:
+    """로그 그룹 하나의 보존 기간 설정(되돌릴 수 없음). 대상은 이 계획의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」이면서 지금 보존 기간이 없는 것뿐이고,
+    승인 → 실행기(쓰기 직전 재확인 → 의도 선점 → 한 번 쓰기 → 다시 읽기 → 감사)를 거친다. 무응답 자동 실행은 없다."""
+    return _ops_run(request, plan_id, req, BACKEND.ops_retention)

@@ -326,7 +326,10 @@ def test_the_retention_approval_request_is_marked_irreversible_and_says_why():
     assert req.expires_at == NOW + timedelta(hours=3) and RETENTION_ACTION not in REVERSIBLE_ACTIONS and "stop" in REVERSIBLE_ACTIONS
     text = format_request(req)
     assert "되돌릴 수 없습니다" in text and RETENTION_SUMMARY in text and "응답이 없으면 아무것도 하지 않습니다" in text
-    assert RETENTION_SUMMARY == "기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정(되돌릴 수 없음)"
+    assert RETENTION_SUMMARY == ("기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정 — 설정 뒤에는 지금 남은 기록도 "
+                                 "생긴 지 7일이 지나면 지워지고 백업은 없음(되돌릴 수 없음)")
+    # 승인하는 사람이 「지금 기록은 남는다」고 오해하지 않게: 실행 조건만이 아니라 설정 뒤의 효과(지금 기록도 기한이 지나면 삭제·백업 없음)를 말한다(#220 자동 리뷰)
+    assert f"{RETENTION_DAYS}일이 지나면 지워" in RETENTION_SUMMARY and "백업은 없음" in RETENTION_SUMMARY
 
 
 # ---- 모의 환경과 권한 래퍼 ----

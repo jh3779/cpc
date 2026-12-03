@@ -18,6 +18,9 @@ class Finding:
     evidence: tuple[tuple[str, Any], ...]  # (필드 경로, 값) — 수집된 자원 값을 그대로 인용
 
 
+# 「함수를 지운 뒤 남은 로그 그룹」 탐지 사유. 운영 화면의 보존 기간 설정 대상(`web_backend.CleanupBackend.retention_targets`)도 이 사유로 고른다.
+LEFTOVER_LOG_GROUP = "function_gone_log_group_remains"
+
 # Lambda 함수 이름 규칙(영문·숫자·하이픈·밑줄, 1~64자). 이 모양이 아닌 이름(점이 든 Lambda@Edge 복제본, 하위 경로가 있는 이름)은 함수가 만든 그룹이라고 단정하지 않는다.
 _FUNCTION_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -56,8 +59,7 @@ def find_leftovers(
         if isinstance(r, LogGroup) and any(r.id.startswith(p) for p in log_prefixes):   # 접두어는 클라우드별 묶음이 정한다(D-072)
             fn = function_of_log_group(r.id, log_prefixes)
             if fn is not None and fn not in active_functions:                           # 함수 이름 모양이 아니면 어느 함수의 것인지 모르므로 잔존물로 단정하지 않는다
-                out.append(Finding(r.id, "log_group", "function_gone_log_group_remains",
-                                   (("retention_days", r.retention_days),)))
+                out.append(Finding(r.id, "log_group", LEFTOVER_LOG_GROUP, (("retention_days", r.retention_days),)))
         elif isinstance(r, Role):
             fn = r.tags.get("created-for")
             if fn and fn not in active_functions:

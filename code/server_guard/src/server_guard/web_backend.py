@@ -38,8 +38,12 @@ from .clock import SimClock
 from .deployer import Deployment, make_approval, run_deployment
 from .gate import Ledger
 from .ops_status import OpsReport, collect_ops_status
-from .executor import DurableIntentLog, IntentLog, PowerMark, ensure_snapshot, power_marks, resume, start_target_denial
-from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult, restore_item
+from .detectors import LEFTOVER_LOG_GROUP
+from .executor import (
+    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, DurableIntentLog, IntentLog, PowerMark, RetentionCode, ensure_snapshot, power_marks,
+    resume, start_target_denial,
+)
+from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult, restore_item, retention_item
 from .port import CloudError, NotFound
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
 
@@ -57,6 +61,7 @@ SCOPE_TAG = ("env", "test")         # 정리 대상 범위(시험 태그) — �
 MAX_REMEMBERED_PLANS = 100          # 서버가 기억하는 준비된 배포 수(오래된 것부터 버린다)
 KST = timezone(timedelta(hours=9))
 _Result = TypeVar("_Result", bound="StepResult | None")   # 운영 화면 조치 한 건의 결과(중지는 다시 제안에서 빠지면 None)
+RetentionTargetDenial = Literal["not_a_leftover_log_group", "target_unavailable", "policy_not_allowed", RetentionCode.ALREADY_SET]
 
 
 class WebBackendConfigError(ValueError):
@@ -730,6 +735,16 @@ class CleanupBackend:
         state = str(getattr(got, "state", ""))
         return ("다시 시작됨", "클라우드 재조회에서 running") if state == "running" else ("시작 확인 중", f"상태 {state or '-'}")
 
+    def _confirm_retention(self, s: CleanupSession, r: StepResult) -> tuple[str, str]:
+        """클라우드가 목표 보존 기간을 다시 읽어 줄 때만 「보존 기간 N일」. 읽지 못하면 완료로 보지 않는다."""
+        try:
+            days = s.cloud.get(r.resource_id, r.kind).retention_days
+        except CloudError as exc:
+            return OPS_RETENTION_CHECKING, f"재조회 실패({type(exc).__name__})"
+        if days == RETENTION_DAYS:
+            return OPS_RETENTION_SET, f"클라우드 재조회에서 보존 기간 {RETENTION_DAYS}일"
+        return OPS_RETENTION_CHECKING, f"보존 기간 {days if days is not None else '없음'}"
+
     def remaining_lines(self, s: CleanupSession) -> list[str]:
         if s.running:                                          # 실행 중에는 남은 자원·비용을 단정하지 않는다
             return ["실행 중이에요 — 끝나면 남은 자원과 비용을 보여 줘요."]
@@ -782,10 +797,10 @@ class CleanupBackend:
 
     def ops_blocked_reason(self, s: CleanupSession, action: OpsAction) -> str | None:
         """지금 이 세션에서 운영 화면 조치를 받지 않는 이유(정리 승인과 같은 조건 — 실행 중·보류·확정 못 한 기록).
-        보류는 중지만 막는다 — 다시 시작은 이미 한 중지를 되돌리는 것이라 정리 검토의 보류와 상관없다."""
+        보류는 이 계획의 제안을 새로 실행하는 조치(중지·보존 기간 설정)만 막는다 — 다시 시작은 이미 한 중지를 되돌리는 것이라 정리 검토의 보류와 상관없다."""
         if s.running:
             return OPS_BUSY
-        if action == "stop" and s.approval == "held":
+        if action != "start" and s.approval == "held":
             return OPS_HELD
         blocked = self.blocked_reason()
         return f"{blocked} — 확정한 뒤 다시 시도해 주세요." if blocked else None
@@ -818,6 +833,41 @@ class CleanupBackend:
             self._guard()
             return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_start(resource_id)))
 
+    def retention_targets(self, s: CleanupSession) -> list[Item]:
+        """보존 기간을 정할 수 있는 로그 그룹(되돌릴 수 없는 조치, D-089 ④): `_retention_refusal`을 통과한 이 세션의 정리 제안."""
+        return [it for it in s.items if self._retention_refusal(s, it.resource_id) is None]
+
+    def _retention_refusal(self, s: CleanupSession, resource_id: str) -> RetentionTargetDenial | None:
+        """보존 기간 설정 대상이 아닌 이유의 첫 코드(없으면 None) — 목록과 실행 요청이 같은 규칙을 쓴다.
+        ① 이 세션의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」(`detectors.find_leftovers`, 시험 태그 범위는 `_ScopedProposer`가 이미 걸렀다)
+        ② 지금 보존 기간이 **없음**(`l2_leftovers.run_retention`과 같은 앞 조건 — 값이 있으면 묻지도 않는다. 줄이면 그만큼 기록이 지워진다)
+        ③ 권한 정책(aws 모드 `v03_allows`)이 허용. 생산자 함수·가장 오래된 기록은 승인 뒤 실행기가 쓰기 직전에 다시 본다(이 목록은 그 판정을 미리 하지 않는다)."""
+        if not any(it.resource_id == resource_id and it.kind == "log_group" and it.label == "cleanup" and it.reason == LEFTOVER_LOG_GROUP
+                   for it in s.items):
+            return "not_a_leftover_log_group"
+        try:
+            group = s.cloud.get(resource_id, "log_group")
+        except CloudError:
+            return "target_unavailable"
+        if group.retention_days is not None:
+            return RetentionCode.ALREADY_SET
+        if self.allow is not None and not self.allow(retention_item(resource_id), group):
+            return "policy_not_allowed"
+        return None
+
+    def ops_retention(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
+        """로그 그룹 하나의 보존 기간을 `RETENTION_DAYS`로 정한다(되돌릴 수 없음). 대상은 `_retention_refusal`을 통과한 그룹뿐이고,
+        파이프라인의 보존 기간 경로(승인 → `execute_set_retention`: 재확인 → 세션 의도 기록에 선점 → 한 번 쓰기 → 다시 읽기 → 감사)를 거친다.
+        의도 기록은 정리와 같은 세션 기록이라 aws 모드에서는 정리 의도 파일이다 — 결과를 모르면 남아 새 조치를 막고, 서버 시작 복구(`recover`)가 확정한다."""
+        s = self.session(plan_id)
+        with s.lock:
+            self._refuse_if_blocked(s, "retention")
+            code = self._retention_refusal(s, resource_id)
+            if code is not None:
+                raise WebActionError(409, f"{OPS_NOT_RETENTION_TARGET} ({ops_reason(code)})")
+            self._guard()
+            return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_retention(resource_id)))
+
     def _refuse_if_blocked(self, s: CleanupSession, action: OpsAction) -> None:
         reason = self.ops_blocked_reason(s, action)
         if reason:
@@ -845,7 +895,8 @@ class CleanupBackend:
     def _ops_outcome(self, s: CleanupSession, r: StepResult) -> OpsOutcome:
         """성공(`ok`)은 실행기가 EXECUTED라고 한 때만이고, 보이는 상태는 클라우드를 다시 읽어 정한다. 거부·결과 불명은 사유 코드와 함께 실패로 보인다."""
         if r.outcome == "EXECUTED":
-            status, detail = self._confirm_started(s, r) if r.action == "start" else self._confirm_stopped(s, r)
+            confirm = {"stop": self._confirm_stopped, "start": self._confirm_started, RETENTION_ACTION: self._confirm_retention}[r.action]
+            status, detail = confirm(s, r)
         else:
             status, detail = OPS_STATUS_NOT_OK.get(r.outcome, OPS_NOT_DONE_STATUS), ops_reason(r.code or r.outcome)
         return OpsOutcome(r.resource_id, r.action, r.outcome, r.code, r.outcome == "EXECUTED", status, detail)
@@ -854,7 +905,7 @@ class CleanupBackend:
 # ---------------------------------------------------------------- 운영 화면 조치(D-089)
 # D-049의 읽기 전용 운영 현황은 그대로 두고, 조치는 아래 목록이 허락한 대상에만 받는다. 목록은 서버가 정한다(화면이 계산하지 않는다).
 EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안에는 만료일 규칙이 없어 따로 알린다
-OpsAction = Literal["stop", "start"]
+OpsAction = Literal["stop", "start", "retention"]
 OPS_MOCK_REFUSAL = "모의(mock) 모드에는 운영 화면 조치가 없어요 — engine 또는 aws 모드의 서버에서 해 주세요."
 OPS_BUSY = "정리 작업이 진행 중이에요 — 끝난 뒤 다시 시도해 주세요."
 OPS_HELD = "이 계획의 정리가 보류 중이에요 — 정리 화면에서 검토를 다시 연 뒤 시도해 주세요."
@@ -864,17 +915,20 @@ OPS_NO_LONGER_PROPOSED = "다시 확인해 보니 지금은 방치 후보가 아
 OPS_STOPPED_OUTSIDE_APPROVAL = "정리 승인 밖에서 이미 중지(운영 화면 등) — 이번 승인에서 제외"
 OPS_NOT_RESTART_TARGET = "다시 시작할 수 있는 서버가 아니에요 — 이 백엔드가 중지한 서버만 되돌려요."
 OPS_RESTARTED_NOTE = "중지한 뒤 운영 화면에서 되돌림"
+OPS_NOT_RETENTION_TARGET = "보존 기간을 정할 수 있는 로그 그룹이 아니에요 — 운영 화면은 서버가 고른 그룹만 다뤄요."
+OPS_RETENTION_SET = f"보존 기간 {RETENTION_DAYS}일"
+OPS_RETENTION_CHECKING = "보존 기간 확인 중"
 ALREADY_STOPPED_LABEL = "이미 중지함(이번 승인 제외)"
 OPS_NOT_DONE_STATUS = "실행하지 않음"
-OPS_AUDIT_UNSAVED = "감사 기록을 저장하지 못했어요 — 결과를 확정하지 못했어요. 기록 폴더를 확인한 뒤 운영 현황을 다시 조회해 주세요."
+OPS_AUDIT_UNSAVED = "감사·의도 기록을 저장하지 못했어요 — 결과를 확정하지 못했어요. 기록 폴더를 확인한 뒤 운영 현황을 다시 조회해 주세요."
 OPS_STATUS_NOT_OK = {"UNKNOWN": "결과 모름 · 확인 필요"}   # 결과를 모르면 「실행하지 않음」이라고도 단정하지 않는다
 OPS_CODE_KO = {                                        # 거부·보류 사유 코드의 화면 문구(판정은 실행기·파이프라인이 코드로 한다)
     "unauthorized_approver": "승인한 사람이 허용된 승인자가 아니에요.",
     "resource_mismatch": "승인한 대상과 실행 대상이 달라요.",
     "action_mismatch": "승인한 조치와 실행할 조치가 달라요.",
     "approval_expired": "승인이 만료됐어요.",
-    "target_unavailable": "서버를 다시 읽지 못했어요 — 상태를 모르니 실행하지 않았어요.",
-    "out_of_scope": "시험 태그(env=test) 서버가 아니에요.",
+    "target_unavailable": "대상을 다시 읽지 못했어요 — 상태를 모르니 실행하지 않았어요.",
+    "out_of_scope": "시험 태그(env=test) 범위의 자원이 아니에요.",
     "activity_unknown": "승인 뒤 사용 여부를 확인하지 못했어요 — 쓰는 중일 수 있어 중지하지 않았어요.",
     "activity_after_approval": "승인 뒤 사용 흔적이 있어 중지하지 않았어요.",
     "activity_unobservable": "기록되지 않는 접속 경로(키 페어 SSH 등)가 있어 「쓰지 않음」을 확인할 수 없어요 — 중지하지 않았어요.",
@@ -882,6 +936,20 @@ OPS_CODE_KO = {                                        # 거부·보류 사유 �
     "not_stopped_by_us": "이 백엔드가 중지한 기록이 없어요(남이 멈췄거나 이미 되돌렸어요).",
     "not_stopped": "서버가 지금 멈춰 있지 않아요(누군가 이미 켰을 수 있어요).",
     "policy_not_allowed": "권한 정책이 허용하지 않는 조치예요.",
+    "not_a_leftover_log_group": "이 계획의 정리 제안에 있는 「함수를 지운 뒤 남은 로그 그룹」이 아니에요.",
+    RetentionCode.APPROVAL_REUSED: "같은 승인 요청이 이미 쓰였어요 — 다시 쓰지 않았어요.",
+    RetentionCode.POLICY_VERSION_CHANGED: "승인한 뒤 정책 버전이 바뀌었어요 — 실행하지 않았어요.",
+    RetentionCode.TARGET_MISSING: "대상을 찾지 못했어요(이미 지워졌을 수 있어요).",
+    RetentionCode.NOT_A_LOG_GROUP: "로그 그룹이 아니에요.",
+    RetentionCode.GUARD_DENIED: "재확인에 필요한 읽기가 권한으로 거부됐어요 — 바꾸지 않았어요.",
+    RetentionCode.GUARD_UNKNOWN: "재확인에 필요한 읽기에 실패했어요 — 바꾸지 않았어요.",
+    RetentionCode.ALREADY_SET: "보존 기간이 이미 정해져 있어요 — 누군가 정한 값은 바꾸지 않아요(줄이면 그만큼 기록이 지워져요).",
+    RetentionCode.PRODUCER_ACTIVE: "이 그룹에 기록을 쓰는 함수가 아직 있어요 — 과거 시각의 기록이 들어와 지워질 수 있어 바꾸지 않았어요.",
+    RetentionCode.PRODUCER_UNKNOWN: "기록을 쓰는 함수가 없는지 확인하지 못했어요 — 바꾸지 않았어요.",
+    RetentionCode.OLDER_DATA_PROTECTED: f"{RETENTION_SAFE_AGE.days}일보다 오래된 기록이 있거나 끝까지 확인하지 못했어요 — 지워질 수 있어 바꾸지 않았어요.",
+    RetentionCode.WRITE_DENIED: "권한 정책이 쓰기를 거부했어요 — 바뀌지 않았어요.",
+    RetentionCode.UNCONFIRMED: "쓴 뒤 다시 읽은 값이 목표와 달라요 — 성공으로 보지 않아요. 운영 현황을 다시 조회해 주세요.",
+    RetentionCode.UNKNOWN: "보존 기간 설정 결과를 확인하지 못했어요 — 성공으로 보지 않아요. 서버를 다시 시작하면 상태를 읽어 확정해요.",
     "DENIED": "권한 정책이 거부했어요.",
     "UNKNOWN": "결과를 확인하지 못했어요 — 성공으로 보지 않아요. 운영 현황을 다시 조회해 주세요.",
 }
@@ -906,6 +974,8 @@ class OpsActions:
     stop_blocked_reason: str | None               # 지금 중지를 받지 않는 이유(있으면 버튼을 막는다)
     restartable: tuple[OpsTarget, ...]            # 다시 시작할 수 있는 서버(`CleanupBackend.restart_targets`)
     start_blocked_reason: str | None              # 지금 다시 시작을 받지 않는 이유(보류는 해당 없음)
+    retention_targets: tuple[OpsTarget, ...]      # 보존 기간을 정할 수 있는 로그 그룹(`CleanupBackend.retention_targets`, 되돌릴 수 없음)
+    retention_blocked_reason: str | None          # 지금 보존 기간 설정을 받지 않는 이유
 
 
 @dataclass(frozen=True)
@@ -978,7 +1048,9 @@ class WebBackend:
             stoppable=tuple(_target(it) for it in cb.ops_stop_targets(s)),
             stop_blocked_reason=cb.ops_blocked_reason(s, "stop"),
             restartable=tuple(OpsTarget(rid, kind_and_id("instance", rid)) for rid in cb.restart_targets(s)),
-            start_blocked_reason=cb.ops_blocked_reason(s, "start"))
+            start_blocked_reason=cb.ops_blocked_reason(s, "start"),
+            retention_targets=tuple(_target(it) for it in cb.retention_targets(s)),
+            retention_blocked_reason=cb.ops_blocked_reason(s, "retention"))
 
     def ops_stop(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
         """운영 화면에서 서버 하나 중지(`CleanupBackend.ops_stop`). 모의 모드는 성공처럼 답하지 않고 거절한다."""
@@ -987,6 +1059,10 @@ class WebBackend:
     def ops_start(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
         """이 백엔드가 중지한 서버 하나 다시 시작(`CleanupBackend.ops_start`). 모의 모드는 성공처럼 답하지 않고 거절한다."""
         return self._ops_cleanup().ops_start(plan_id, resource_id, approver)
+
+    def ops_retention(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
+        """로그 그룹 하나의 보존 기간 설정(`CleanupBackend.ops_retention`, 되돌릴 수 없음). 모의 모드는 성공처럼 답하지 않고 거절한다."""
+        return self._ops_cleanup().ops_retention(plan_id, resource_id, approver)
 
     def check_client(self, expected_mode: str | None, server_instance: str | None) -> None:
         """위험 작업(배포 승인·정리 백업·정리 승인)의 요청이 **지금 이 서버**의 모드·인스턴스를 보고 보낸 것인지 확인한다.

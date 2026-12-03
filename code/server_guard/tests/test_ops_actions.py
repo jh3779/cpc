@@ -1,8 +1,10 @@
-"""운영 화면 조치(D-089) — 정리 검토로 이동(B)·서버 하나 중지(C1)·이 백엔드가 중지한 서버 다시 시작(C2). 실제 AWS를 부르지 않는다(engine = `FakeCloud`).
+"""운영 화면 조치(D-089) — 정리 검토로 이동(B)·서버 하나 중지(C1)·이 백엔드가 중지한 서버 다시 시작(C2)·로그 그룹 보존 기간 설정(C3, 되돌릴 수 없음).
+실제 AWS를 부르지 않는다(engine = `FakeCloud`).
 
 불변 조건
 - 조회(`GET /api/ops/{plan}/actions`)는 읽기만 한다. 대상 목록은 서버가 정한다(중지: 이 계획의 정리 제안 중 중지 항목,
-  다시 시작: 이 백엔드의 감사 기록이 마지막으로 중지한 서버).
+  다시 시작: 이 백엔드의 감사 기록이 마지막으로 중지한 서버, 보존 기간: 이 계획의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」이면서 지금 보존 기간이 없는 것).
+- 보존 기간 설정은 되돌릴 수 없다: 승인 → 실행기(쓰기 직전 재확인 → 요청 ID 선점 → 한 번 쓰기 → 다시 읽어 확인)를 거치고, 같은 요청 ID로 두 번 쓰지 않는다.
 - 중지·다시 시작은 그 목록 밖의 ID(삭제 후보·범위 밖·없는 ID·남이 멈춘 서버·다른 계획에서 멈춘 서버)를 받지 않는다.
 - 모든 조치는 확인 체크와 지금 이 서버의 모드·인스턴스가 있어야 한다. 모의(mock) 모드는 조치를 성공으로 답하지 않는다.
 - 조치는 파이프라인(승인 → 재확인 → 실행기 → 감사)을 거치고, 거부·결과 불명은 코드와 함께 실패로 보인다.
@@ -23,6 +25,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from server_guard import api, web_backend as wb  # noqa: E402
 from server_guard.audit import FileAuditLog  # noqa: E402
 from server_guard.clock import SimClock  # noqa: E402
+from server_guard.executor import RETENTION_ACTION, RETENTION_DAYS, RETENTION_SUMMARY, RetentionCode  # noqa: E402
 from server_guard.ops_status import FLAG_KO as OPS_FLAG_KO  # noqa: E402
 from server_guard.port import CloudUnavailable  # noqa: E402
 
@@ -183,7 +186,7 @@ def test_an_ops_action_needs_the_check_and_this_servers_mode_and_instance(monkey
     assert r.status_code == status and fake_of().get(rid).state == state and len(events_for(rid)) == asked   # 아무것도 묻거나 바꾸지 않았다
 
 
-@pytest.mark.parametrize("verb", ["stop", "start"])
+@pytest.mark.parametrize("verb", ["stop", "start", "retention"])
 @pytest.mark.parametrize("extra", [{"expected_mode": None, "server_instance": None}, {}])
 def test_the_mock_mode_never_reports_an_ops_action_as_done(monkeypatch, verb, extra):
     c = client(monkeypatch, "mock")
@@ -406,12 +409,244 @@ def test_aws_mode_restarts_only_what_the_policy_allows(monkeypatch):
     assert r.status_code == 409 and wb.OPS_CODE_KO["policy_not_allowed"] in r.json()["detail"] and fake_of().get(rid).state == "stopped"
 
 
-# ---------------------------------------------------------------- 구조: 웹 계층은 클라우드의 중지·시작을 직접 부르지 않는다
+# ---------------------------------------------------------------- C3. 로그 그룹 보존 기간 설정(되돌릴 수 없음)
+def engine_log_group(pid=PID) -> str:
+    return f"/aws/lambda/{pid[:40]}-test"                                # engine_world가 만드는 「함수를 지운 뒤 남은」 로그 그룹(env=test)
+
+
+def the_leftover_log_group(c, pid=PID) -> str:
+    targets = actions(c, pid)["retention_targets"]
+    assert ids(targets) == {engine_log_group(pid)}, targets
+    return targets[0]["id"]
+
+
+def retention_writes(monkeypatch, pid=PID) -> list[str]:
+    """이 계획의 가상 환경에서 보존 기간 쓰기 호출을 센다(권한 래퍼 안쪽 — 실제로 바뀌는 곳)."""
+    fake, calls = fake_of(pid), []
+    real = fake.set_log_retention
+
+    def counted(group, days):
+        calls.append(group)
+        return real(group, days)
+    monkeypatch.setattr(fake, "set_log_retention", counted)
+    return calls
+
+
+def seeded(monkeypatch, seed) -> TestClient:
+    """engine 가상 환경을 만들 때 자원을 더 넣는다 — 세션의 정리 제안은 세션을 처음 열 때 한 번 정해지므로 그 전에 넣어야 한다."""
+    c = client(monkeypatch)
+    real = api.BACKEND.cleanup._world_for
+
+    def world(pid):
+        cloud, clock = real(pid)
+        seed(cloud._inner)
+        return cloud, clock
+    api.BACKEND.cleanup._world_for = world
+    return c
+
+
+def test_a_leftover_log_group_is_set_to_the_retention_once_through_approval_and_the_executor(monkeypatch):
+    c = client(monkeypatch)
+    body = actions(c)
+    assert (body["retention_summary"], body["retention_days"], body["retention_blocked_reason"]) == (RETENTION_SUMMARY, RETENTION_DAYS, None)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    r = act(c, "retention", gid)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["action"], out["outcome"], out["code"], out["ok"]) == (RETENTION_ACTION, "EXECUTED", RetentionCode.SET, True)
+    assert out["status"] == f"보존 기간 {RETENTION_DAYS}일" and fake_of().get(gid).retention_days == RETENTION_DAYS
+    assert writes == [gid]                                                # 정확히 한 번 썼다
+    assert events_for(gid)[-4:] == [("owner_asked", RETENTION_ACTION), ("approval_issued", RETENTION_ACTION),
+                                    ("intent", RETENTION_ACTION), ("retention_set", RetentionCode.SET)]
+    asked = next(e for e in session().pipeline.audit.entries if e["event"] == "owner_asked" and e["resource_id"] == gid)
+    assert asked["details"]["backup"] == RETENTION_SUMMARY                # 승인 요청은 되돌릴 수 없는 설정이라고 말한다
+    assert [e["phase"] for e in session().pipeline.intents.to_list() if e["resource_id"] == gid] == ["done"]
+    assert session().pipeline.audit.verify() == []
+    s = session()
+    assert (s.approval, s.results, s.targets) == ("pending", {}, frozenset())   # 정리 승인 상태는 그대로다
+    assert actions(c)["retention_targets"] == []                          # 이미 보존 기간이 있으니 다시 보이지 않는다
+    again = act(c, "retention", gid)
+    assert again.status_code == 409 and again.json()["detail"].startswith(wb.OPS_NOT_RETENTION_TARGET) and writes == [gid]
+
+
+def _seed_rule_boundaries(fake) -> None:
+    fake.add_log_group("/aws/lambda/guard-test-has-30", retention_days=30, tags={"env": "test"})        # 이미 다른 값 — 묻지도 않는다
+    fake.add_log_group("/aws/lambda/guard-test-has-7", retention_days=RETENTION_DAYS, tags={"env": "test"})   # 이미 목표값
+    fake.add_log_group("/aws/lambda/guard-test-prod", tags={"env": "prod"})                             # 시험 태그 밖
+    fake.add_log_group("/aws/lambda/guard-test-untagged")                                               # 태그 없음 — 웹은 이름 접두어로 범위를 넓히지 않는다
+    fake.add_log_group("/aws/app/not-a-function", tags={"env": "test"})                                 # 함수가 만드는 그룹 이름이 아니다
+    fake.add_log_group("/aws/lambda/edge.replica", tags={"env": "test"})                                # 함수 이름 모양이 아니다(어느 함수의 것인지 모른다)
+
+
+OUTSIDE_RETENTION = ["/aws/lambda/guard-test-has-30", "/aws/lambda/guard-test-has-7", "/aws/lambda/guard-test-prod",
+                     "/aws/lambda/guard-test-untagged", "/aws/app/not-a-function", "/aws/lambda/edge.replica",
+                     "idle_server", "delete_volume", "/aws/lambda/never-existed"]
+
+
+def test_only_leftover_log_groups_without_retention_are_offered_for_retention(monkeypatch):
+    c = seeded(monkeypatch, _seed_rule_boundaries)
+    assert ids(actions(c)["retention_targets"]) == {engine_log_group()}
+
+
+@pytest.mark.parametrize("pick", OUTSIDE_RETENTION)
+def test_a_retention_request_outside_the_offered_groups_is_refused_without_asking(monkeypatch, pick):
+    c = seeded(monkeypatch, _seed_rule_boundaries)
+    body = actions(c)
+    rid = {"idle_server": next(iter(ids(body["stoppable"])), None),
+           "delete_volume": next(t["id"] for t in body["cleanup_candidates"] if t["id"].startswith("vol-"))}.get(pick, pick)
+    writes = retention_writes(monkeypatch)
+    r = act(c, "retention", rid)
+    assert r.status_code == 409 and r.json()["detail"].startswith(wb.OPS_NOT_RETENTION_TARGET)
+    assert writes == [] and no_approval_was_issued()
+
+
+@pytest.mark.parametrize("over, status", [
+    ({"checked": False}, 400),
+    ({"expected_mode": None, "server_instance": None}, 409),
+    ({"server_instance": "0" * 16}, 409),
+    ({"expected_mode": "mock"}, 409),
+])
+def test_a_retention_needs_the_check_and_this_servers_mode_and_instance(monkeypatch, over, status):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    r = act(c, "retention", gid, **over)
+    assert r.status_code == status and writes == [] and fake_of().get(gid).retention_days is None and events_for(gid) == []
+
+
+def test_the_same_retention_request_id_is_never_written_twice(monkeypatch):
+    """요청 순번이 겹쳐도(예: 같은 요청 ID가 다시 만들어짐) 실행기의 선점 기록이 막는다 — 되돌릴 수 없는 쓰기를 같은 승인으로 두 번 하지 않는다."""
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    assert act(c, "retention", gid).json()["ok"]
+    fake_of()._resources[gid].retention_days = None                      # 누군가 보존 기간을 지워 다시 대상이 됐다
+    session().pipeline.request_seq -= 1                                   # 다음 요청이 방금 쓴 요청 ID를 다시 받는다
+    out = act(c, "retention", gid).json()
+    assert (out["ok"], out["outcome"], out["code"]) == (False, "DENIED", RetentionCode.APPROVAL_REUSED)
+    assert out["detail"] == wb.OPS_CODE_KO[RetentionCode.APPROVAL_REUSED] and writes == [gid] and fake_of().get(gid).retention_days is None
+
+
+@pytest.mark.parametrize("seed, code", [
+    (lambda fake, gid: fake.add_function(gid.rsplit("/", 1)[1]), RetentionCode.PRODUCER_ACTIVE),        # 그 그룹에 기록을 쓰는 함수가 다시 있다
+    (lambda fake, gid: fake.add_log_stream(gid, timedelta(days=RETENTION_DAYS)), RetentionCode.OLDER_DATA_PROTECTED),   # 지워질 기록이 있다
+    (lambda fake, gid: fake.add_log_stream(gid, None), RetentionCode.OLDER_DATA_PROTECTED),             # 첫 기록 시각을 모른다
+])
+def test_a_group_with_a_live_producer_or_old_events_is_held_and_not_written(monkeypatch, seed, code):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    seed(fake_of(), gid)                                                  # 화면을 연 뒤에 바뀌었다 — 실행 직전 재확인이 본다
+    writes = retention_writes(monkeypatch)
+    out = act(c, "retention", gid).json()
+    assert (out["ok"], out["outcome"], out["code"]) == (False, "HELD", code)
+    assert out["status"] == wb.OPS_NOT_DONE_STATUS and out["detail"] == wb.OPS_CODE_KO[code]
+    assert writes == [] and fake_of().get(gid).retention_days is None
+    assert events_for(gid)[-1] == ("held", code) and not session().pipeline.intents.pending()
+
+
+def test_an_unknown_retention_write_is_not_success_and_leaves_the_intent_pending(monkeypatch):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    fake = fake_of()
+
+    def lost(group, days):
+        raise CloudUnavailable("set_log_retention")                       # 반영됐는지 모르는 실패
+    monkeypatch.setattr(fake, "set_log_retention", lost)
+    out = act(c, "retention", gid).json()
+    assert (out["ok"], out["outcome"], out["code"]) == (False, "UNKNOWN", RetentionCode.UNKNOWN)
+    assert out["status"] == wb.OPS_STATUS_NOT_OK["UNKNOWN"] and out["detail"] == wb.OPS_CODE_KO[RetentionCode.UNKNOWN]
+    assert [(e["action"], e["resource_id"]) for e in session().pipeline.intents.pending()] == [(RETENTION_ACTION, gid)]
+
+
+def test_a_retention_waits_while_the_cleanup_is_held_running_or_blocked(monkeypatch):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    c.post(f"/api/cleanup/{PID}/approval", json={"action": "hold"}, headers=ORIGIN)
+    assert act(c, "retention", gid).json()["detail"] == wb.OPS_HELD and actions(c)["retention_blocked_reason"] == wb.OPS_HELD
+    c.post(f"/api/cleanup/{PID}/approval", json={"action": "resume"}, headers=ORIGIN)
+    session().running = True
+    assert act(c, "retention", gid).json()["detail"] == wb.OPS_BUSY
+    session().running = False
+    monkeypatch.setattr(api.BACKEND.cleanup, "blocked_reason", lambda: "결과를 확정하지 못한 삭제 의도가 1건 남아 있어요")
+    blocked = act(c, "retention", gid)
+    assert blocked.status_code == 409 and "확정하지 못한" in blocked.json()["detail"]
+    assert writes == [] and no_approval_was_issued()
+
+
+def test_retention_is_offered_only_where_the_permission_policy_allows_it(monkeypatch):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    monkeypatch.setattr(api.BACKEND.cleanup, "allow", lambda item, resource: item.action != RETENTION_ACTION)   # 삭제는 되고 보존 기간은 안 되는 정책
+    assert actions(c)["retention_targets"] == []
+    r = act(c, "retention", gid)
+    assert r.status_code == 409 and wb.OPS_CODE_KO["policy_not_allowed"] in r.json()["detail"]
+    assert fake_of().get(gid).retention_days is None
+
+
+def test_a_group_that_can_no_longer_be_read_is_neither_offered_nor_written(monkeypatch):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    fake_of().human_delete(gid)                                           # 화면을 연 뒤 지워졌다(정리 승인·콘솔 등) — 상태를 모르면 대상이 아니다
+    writes = retention_writes(monkeypatch)
+    assert actions(c)["retention_targets"] == []
+    r = act(c, "retention", gid)
+    assert r.status_code == 409 and wb.OPS_CODE_KO["target_unavailable"] in r.json()["detail"] and writes == [] and no_approval_was_issued()
+
+
+def test_a_retention_reports_what_the_cloud_says_now(monkeypatch):
+    """실행기가 목표값을 확인해도(EXECUTED) 화면의 상태는 클라우드를 다시 읽어 정한다 — 그 사이 누가 바꿨으면 「보존 기간 7일」이라고 하지 않는다."""
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    fake = fake_of()
+    real_set, real_get = fake.set_log_retention, fake.get
+    reads_after_write: list[int] = []
+
+    def set_log_retention(group, days):
+        real_set(group, days)
+        reads_after_write.append(0)
+
+    def get(rid, kind=None):
+        res = real_get(rid, kind)
+        if rid == gid and reads_after_write:
+            reads_after_write[0] += 1
+            if reads_after_write[0] == 1:                                 # 실행기의 확인 읽기 뒤에 다른 주체가 14일로 바꿨다
+                fake._resources[gid].retention_days = 14
+        return res
+    monkeypatch.setattr(fake, "set_log_retention", set_log_retention)
+    monkeypatch.setattr(fake, "get", get)
+    body = act(c, "retention", gid).json()
+    assert (body["ok"], body["status"], body["detail"]) == (True, wb.OPS_RETENTION_CHECKING, "보존 기간 14")
+
+
+def test_an_unsaved_retention_intent_record_stops_before_the_write(monkeypatch):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    audit = session().pipeline.audit
+    real_append = audit.append
+
+    def append(event, **kw):
+        if (event, kw.get("code", "")) == ("intent", RETENTION_ACTION):
+            raise OSError("disk full")
+        return real_append(event, **kw)
+    monkeypatch.setattr(audit, "append", append)
+    r = act(c, "retention", gid)
+    assert r.status_code == 503 and r.json()["detail"] == wb.OPS_AUDIT_UNSAVED and writes == []
+
+
+def test_every_retention_code_has_a_screen_text():
+    """판정은 실행기가 코드로 하고, 화면 문구는 한 표에서만 고른다 — 새 코드가 「사유 코드 …」 날것으로 보이지 않게."""
+    assert {c.value for c in RetentionCode if c is not RetentionCode.SET} <= set(wb.OPS_CODE_KO)
+
+
+# ---------------------------------------------------------------- 구조: 웹 계층은 클라우드의 변경(중지·시작·보존 기간)을 직접 부르지 않는다
 @pytest.mark.parametrize("module", ["api.py", "web_backend.py"])
-def test_the_web_layer_never_calls_stop_or_start_on_a_cloud_directly(module):
-    """중지·시작은 파이프라인과 실행기 뒤에서만 — 재확인과 감사 기록을 건너뛰는 지름길이 생기지 않게 소스에서 막는다
+def test_the_web_layer_never_calls_a_cloud_change_directly(module):
+    """중지·시작·보존 기간 설정은 파이프라인과 실행기 뒤에서만 — 재확인과 감사 기록을 건너뛰는 지름길이 생기지 않게 소스에서 막는다
     (스레드의 인자 없는 `.start()`는 클라우드 호출이 아니다)."""
     tree = ast.parse((SRC / module).read_text(encoding="utf-8"))
     direct = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-              and n.func.attr in ("stop", "start") and (n.args or n.keywords)]
+              and n.func.attr in ("stop", "start", "set_log_retention") and (n.args or n.keywords)]
     assert direct == []
