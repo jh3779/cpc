@@ -579,6 +579,33 @@ def test_aws_startup_recovers_leftovers_with_a_read_only_cloud_before_serving():
     assert b.cleanup.blocked_reason() is None and "web-old-0001" in b.cleanup.ledger.spent
 
 
+@pytest.mark.parametrize("days, outcome, phase", [(7, "RECOVERED_EXECUTED", "done"), (None, "NEW_APPROVAL_REQUIRED", "closed")])
+def test_aws_startup_settles_a_retention_intent_left_in_the_web_intents_file(days, outcome, phase):
+    """운영 화면의 보존 기간 설정(D-089 ④)은 정리와 같은 의도 기록 파일에 선점한다 — 쓰다 죽으면 서버 시작 복구가 그 파일을 읽어
+    값만 보고 확정한다(쓰지 않는다). 확정 전에는 새 조치를 막고, 확정 뒤에는 막지 않는다."""
+    from datetime import datetime, timezone
+    from server_guard.executor import RETENTION_ACTION, DurableIntentLog
+    from server_guard.model import LogGroup
+    STATE["dir"].mkdir(parents=True)
+    path = STATE["dir"] / wb.CLEANUP_INTENTS_FILE
+    DurableIntentLog(path).claim("web-old-0002", RETENTION_ACTION, "/aws/lambda/guard-test-fn")
+    read, writes = [], []
+
+    class Reader:
+        def get(self, rid, kind=None):
+            read.append(rid)
+            return LogGroup(rid, {}, datetime.now(timezone.utc), retention_days=days)
+
+        def set_log_retention(self, group, d):
+            writes.append(group)
+    b = make_backend(aws_env(), token_provider=Prompt(), sts=FakeSts(), recovery_cloud=lambda session: Reader())
+    assert read == ["/aws/lambda/guard-test-fn"] and writes == []
+    assert [e["phase"] for e in DurableIntentLog(path).to_list()] == [phase]
+    assert b.cleanup.blocked_reason() is None
+    resumed = [e for e in b.cleanup.audit.entries if e["event"] == "resumed" and e["request_id"] == "web-old-0002"]
+    assert [e["code"] for e in resumed] == [outcome]
+
+
 # ② 서버 인스턴스·모드 대조
 def test_the_client_must_name_this_servers_mode_and_instance_outside_mock():
     b = make_backend({wb.ENV_WEB_BACKEND: "engine"})
@@ -611,6 +638,8 @@ def test_aws_scope_only_offers_what_the_v03_policy_allows():
 
 @pytest.mark.parametrize("kind,action,tags,ok", [
     ("instance", "stop", {"env": "test"}, True),
+    ("instance", "start", {"env": "test"}, True),                    # 되돌리기(D-089): 같은 문장 StopStartOnlyEnvTestInstances
+    ("volume", "start", {"env": "test"}, False),
     ("volume", "delete", {"env": "test", "purpose": "restore-check"}, True),
     ("volume", "delete", {"env": "test"}, False),
     ("volume", "delete", {"env": "test", "purpose": "other"}, False),
@@ -637,6 +666,8 @@ def test_the_v03_scope_follows_the_policy_file():
         assert st["DeleteOnlyRestoreCheckTempVolumes"]["Condition"]["StringEquals"]["aws:ResourceTag/purpose"] == "restore-check"
         assert st["DenyDeleteVolumeExceptRestoreCheckTemp"]["Effect"] == "Deny"
         assert "ec2:StopInstances" in st["StopStartOnlyEnvTestInstances"]["Action"]
+        assert "ec2:StartInstances" in st["StopStartOnlyEnvTestInstances"]["Action"]          # v03_allows의 start(되돌리기)가 기대는 문장
+        assert st["StopStartOnlyEnvTestInstances"]["Condition"]["StringEquals"]["aws:ResourceTag/env"] == "test"
         assert not any("logs:DeleteLogGroup" in (s.get("Action") if isinstance(s.get("Action"), list) else [s.get("Action")])
                        for s in st.values() if s["Effect"] == "Allow")
 

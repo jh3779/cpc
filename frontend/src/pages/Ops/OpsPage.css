@@ -293,3 +293,73 @@
 .ps-ops-footnote p {
   margin: 0;
 }
+
+/* 먼저 볼 것(주의) */
+
+.ps-ops-attention {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  padding: 24px;
+  border-radius: 14px;
+  background: #fff7ed;
+}
+
+.ps-ops-attention-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ps-ops-attention-count {
+  background: #fed7aa;
+}
+
+.ps-ops-attention-note {
+  margin: 0;
+  font-size: 16px;
+  color: #526777;
+}
+
+.ps-ops-attention-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.ps-ops-attention-name {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #10171f;
+  overflow-wrap: anywhere;
+}
+
+.ps-ops-attention-reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ps-ops-attention-reasons li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ps-ops-attention-reason {
+  background: #ffedd5;
+}
+
+.ps-ops-attention-detail {
+  font-size: 16px;
+  color: #10171f;
+}

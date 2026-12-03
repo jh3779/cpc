@@ -6,143 +6,112 @@ from __future__ import annotations
 
 from typing import Any
 
-import json
-import re
-import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from botocore.exceptions import BotoCoreError, ClientError
-
-from .audit import AuditLog
+from .audit import FileAuditLog
 from .aws_session import ChangeNotConfirmed, require_change_confirmation, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
+from .executor import (
+    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, DurableIntentLog, ExecResult, IntentLog, RetentionCode, execute_set_retention, resume,
+)
+from .gate import Approval, Ledger
 from .l2_demo import FixedProposer, RealClock, mask
-from .pipeline import ApprovalRequest, Pipeline, RuleProposer, ScriptedChannel, messages_markdown
+from .pipeline import Pipeline, RuleProposer, ScriptedChannel, messages_markdown, retention_request
 from .detectors import Finding, verify_evidence
 
 UTC = timezone.utc
 PREFIX = "/aws/lambda/guard-test-"
+APPROVERS = frozenset({"owner"})
+POLICY_VERSION = "v1"                                   # 파이프라인 기본값과 같다 — 승인은 요청 때의 정책 버전에 묶인다
 
 
 class LeftoversIncompleteError(RuntimeError):
     """잔존물 시험의 변경(보존 기간 설정)이 끝까지 정상으로 가지 못했다. 결과는 기록했지만 성공으로 끝내지 않아 실행기가 완료로 표시하지 않는다."""
 
 
-RETENTION_DAYS = 7
+# 안전 장치가 제 역할을 해서 바꾸지 않은 경우(문제가 아니다) — 그 밖의 보류·거부·결과 불명은 문제로 모은다.
+_EXPECTED_HOLDS = {
+    RetentionCode.ALREADY_SET: "변경 직전 보존 기간이 이미 설정돼 있어 변경하지 않음(줄이면 오래된 기록이 삭제된다)",
+    RetentionCode.PRODUCER_ACTIVE: "이 그룹에 기록을 쓰는 함수가 남아 있어 변경하지 않음(확인 뒤 과거 시각의 기록이 들어오면 지워질 수 있다)",
+    RetentionCode.OLDER_DATA_PROTECTED: f"{RETENTION_SAFE_AGE.days}일보다 오래된 기록이 있거나 끝까지 확인하지 못해 변경하지 않음 — 줄이면 그 기록이 삭제된다. 직접 정하거나 이 그룹은 제외하세요",
+}
+_PROBLEM_LABELS = {"DENIED": "보존 기간 설정 거부", "HELD": "확인하지 못해 보류", "UNKNOWN": "보존 기간 설정 결과 불명"}
 
 
-def _retention_of(logs: Any, name: str) -> int | None:
-    """로그 그룹의 현재 보존 기간(일). 이름이 **정확히 같은** 그룹만 본다(접두어 조회는 비슷한 이름의 다른 그룹도 돌려준다). 없거나 무기한이면 None."""
-    groups = logs.describe_log_groups(logGroupNamePrefix=name).get("logGroups", [])
-    match = next((g for g in groups if g.get("logGroupName") == name), None)
-    return None if match is None else match.get("retentionInDays")
+def _report(group_id: str, res: ExecResult) -> tuple[str, str | None]:
+    """실행 결과 하나를 (기록 줄, 문제 또는 None)으로 바꾼다."""
+    assert res.decision is not None
+    code, detail = res.decision.code, ", ".join(res.decision.reasons[1:])
+    suffix = f" ({detail})" if detail else ""
+    if res.status == "EXECUTED":
+        return f"{group_id}: 보존 기간 설정 실행 → 확인값 {RETENTION_DAYS}일", None
+    if res.status == "HELD" and code in _EXPECTED_HOLDS:
+        return f"{group_id}: {_EXPECTED_HOLDS[RetentionCode(code)]}{suffix}", None
+    label = _PROBLEM_LABELS[res.status]
+    why = f" — 쓴 뒤 다시 읽은 확인값이 기대 {RETENTION_DAYS}일과 다름" if code == RetentionCode.UNCONFIRMED else ""
+    return f"{group_id}: {label}({code}){suffix}{why}", f"{group_id} {label}({code})"
 
 
-SAFETY_MARGIN = timedelta(days=1)       # 7일 경계에 하루 여유: 검사와 쓰기 사이에 시간이 흘러도 정책이 적용되는 순간 지워질 기록이 없게 한다(자동 리뷰: 정확히 7일 된 기록은 곧 삭제 대상이 된다)
-MAX_STREAM_PAGES = 5                    # 스트림 목록은 한 쪽에 50개 — 250개를 넘으면 다 확인하지 않고 변경하지 않는다(끝없이 읽지 않는다)
-
-
-def _holds_only_recent_data(logs: Any, name: str, now: datetime) -> tuple[bool, str]:
-    """이 그룹에 **6일(7일에서 하루 여유)보다 오래된 기록이 없는지** 스트림의 첫 기록 시각(`firstEventTimestamp`)으로 확인한다. 스트림이 없거나 모두 7일 이내면 True. 첫 기록 시각이 없는 스트림이 하나라도 있으면 False.
-    7일로 줄여도 **그 시점에 지워질 기록이 없다** — 다른 주체가 같은 순간에 값을 정하는 경합이 나도 기존 기록은 사라지지 않는다(자동 리뷰: 재조회와 쓰기 사이의 틈).
-    저장 용량(`storedBytes`)은 갱신이 늦어 '비었다'는 근거로 쓰지 않는다. 시각을 알 수 없거나 너무 많으면 안전하지 않은 것으로 본다."""
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=UTC)
-    cutoff_ms = int((now - (timedelta(days=RETENTION_DAYS) - SAFETY_MARGIN)).timestamp() * 1000)          # 6일 이내의 기록만 안전
-    token: str | None = None
-    for _ in range(MAX_STREAM_PAGES):
-        kw: dict[str, Any] = {"logGroupName": name}
-        if token:
-            kw["nextToken"] = token
-        resp = logs.describe_log_streams(**kw)
-        for st in resp.get("logStreams", []):
-            ts = st.get("firstEventTimestamp")                      # 스트림 생성 시각으로 대체하지 않는다 — 생성 시각은 그 안에 든 기록의 시각이 아니다(자동 리뷰)
-            if ts is None:
-                return False, "first_event_time_unknown"
-            if ts < cutoff_ms:
-                return False, "older_than_6_days"
-        token = resp.get("nextToken")
-        if not token:
-            return True, "recent_or_empty"
-    return False, "too_many_streams"
-
-
-def run_retention(groups: list[Any], logs: Any, chan: Any, audit: Any, clock: Any) -> tuple[list[str], list[str]]:
-    """보존 기간이 **없는**(무기한) 로그 그룹 중 **7일보다 오래된 기록이 없는 그룹에만** 7일을 설정한다. 이미 보존 기간이 있는 그룹, 오래된 기록이 있는 그룹은 **그대로 둔다**(줄이면 그 기록이 삭제된다).
-    (기록 줄, 문제 목록)을 돌려준다 — 설정 실패·확인값이 7이 아닌 것은 문제로 모은다. 이 함수는 예외를 내지 않는다."""
+def run_retention(groups: list[Any], cloud: Any, chan: Any, audit: Any, intents: IntentLog, clock: Any, *,
+                  request_prefix: str = "req-ret", scope_prefixes: tuple[str, ...] = (PREFIX,)) -> tuple[list[str], list[str]]:
+    """보존 기간이 **없는**(무기한) 로그 그룹에 7일을 설정한다 — 수집 때 이미 보존 기간이 있는 그룹은 승인도 묻지 않고 그대로 둔다.
+    승인을 받은 그룹은 제품 실행기 `executor.execute_set_retention`을 거친다: 쓰기 직전 재확인(현재 보존 기간·기록을 쓰는 함수·6일보다 오래된 기록),
+    요청 ID 선점(`intents`, 실제 실행은 `DurableIntentLog`), 한 번 쓰기, 다시 읽어 확인. 쓰기는 IAM이 `/aws/lambda/guard-test-*`로만 허용한다(DEC-006 ⑤).
+    (기록 줄, 문제 목록)을 돌려준다 — 거부·확인 못 한 보류·결과 불명은 문제로 모은다. 기록 저장 실패(`OSError`)와 변환되지 않은 SDK 예외는 그대로 올린다."""
     lines: list[str] = []
     problems: list[str] = []
     for n, r in enumerate(groups, 1):
         if r.retention_days is not None:
             lines.append(f"{r.id}: 보존 기간 {r.retention_days}일이 이미 있어 변경하지 않음(줄이면 오래된 기록이 삭제된다)")
             continue
-        req = ApprovalRequest(f"req-ret-{n}", r.id, "set_retention_7d", "log_group_without_retention", (("retention_days", None),),
-                              True, "해당 없음", clock.now(), clock.now() + timedelta(hours=3), False)
-        audit.append("owner_asked", request_id=req.request_id, resource_id=r.id, code="set_retention_7d")
+        req = retention_request(f"{request_prefix}-{n}", r.id, clock.now(), timedelta(hours=3), POLICY_VERSION)   # 되돌릴 수 없는 설정으로 표시한다
+        audit.append("owner_asked", request_id=req.request_id, resource_id=r.id, code=RETENTION_ACTION)
         chan.script[r.id] = (0, "approve", "owner"); chan.ask(req)
         ans = chan.answer(req.request_id)
-        audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code="set_retention_7d")
-        try:
-            now_days = _retention_of(logs, r.id)                        # 변경 **직전에** 현재 값을 다시 읽는다 — 수집 뒤 다른 주체가 보존 기간을 정했다면 7일로 줄이지 않는다
-            if now_days is not None:
-                audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_already_set", details={"retention_days": now_days})
-                lines.append(f"{r.id}: 변경 직전 보존 기간 {now_days}일이 이미 설정돼 있어 변경하지 않음(줄이면 오래된 기록이 삭제된다)")
-                continue
-            # 보호선(자동 리뷰 대응): 위 재조회와 아래 쓰기 사이에 다른 주체가 값을 정하는 경합은 AWS에 조건부 쓰기가 없어 막을 수 없다. 대신 **쓰기 직전에 7일보다 오래된 기록이 없는 그룹만** 바꿔서
-            # 경합이 나도 지워질 기록이 없게 한다(남는 영향: 다른 주체가 정한 값이 7일로 바뀔 수 있다). 쓰기는 IAM이 `/aws/lambda/guard-test-*`로만 허용한다(DEC-006 ⑤).
-            try:
-                recent, why = _holds_only_recent_data(logs, r.id, clock.now())
-            except ClientError as e:
-                c = e.response["Error"]["Code"]
-                audit.append("denied", request_id=req.request_id, resource_id=r.id, code=f"retention_guard_{c}")
-                lines.append(f"{r.id}: 기록 확인 실패({c}) — 오래된 기록이 있는지 알 수 없어 변경하지 않음")
-                problems.append(f"{r.id} 기록 확인 실패({c})")
-                continue
-            except (BotoCoreError, OSError) as e:
-                audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_guard_unknown", details={"error": type(e).__name__})
-                lines.append(f"{r.id}: 기록 확인 결과 불명({type(e).__name__}) — 변경하지 않음")
-                problems.append(f"{r.id} 기록 확인 결과 불명({type(e).__name__})")
-                continue
-            if not recent:
-                audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_older_data_protected", details={"reason": why})
-                lines.append(f"{r.id}: 7일보다 오래된 기록이 있을 수 있어({why}) 변경하지 않음 — 줄이면 그 기록이 삭제된다. 직접 정하거나 이 그룹은 제외하세요")
-                continue
-            logs.put_retention_policy(logGroupName=r.id, retentionInDays=RETENTION_DAYS)
-            after = _retention_of(logs, r.id)
-        except ClientError as e:
-            c = e.response["Error"]["Code"]
-            audit.append("denied", request_id=req.request_id, resource_id=r.id, code=c)
-            lines.append(f"{r.id}: 보존 기간 설정 실패({c})")
-            problems.append(f"{r.id} 보존 기간 설정 실패({c})")
+        if ans is None or ans[0] != "approve":
+            decision = "none" if ans is None else ans[0]
+            audit.append("denied" if decision == "deny" else "held", request_id=req.request_id, resource_id=r.id, code=f"owner_{decision}")
+            lines.append(f"{r.id}: 소유자 응답이 승인이 아니어서({decision}) 변경하지 않음")
             continue
-        except (BotoCoreError, OSError) as e:
-            audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_unknown", details={"error": type(e).__name__})
-            lines.append(f"{r.id}: 보존 기간 설정 결과 불명({type(e).__name__})")
-            problems.append(f"{r.id} 보존 기간 설정 결과 불명({type(e).__name__})")
-            continue
-        if after == RETENTION_DAYS:
-            audit.append("executed", request_id=req.request_id, resource_id=r.id, code="retention_7d", details={"after": after})
-            lines.append(f"{r.id}: 보존 기간 설정 실행 → 확인값 {after}일")
-        else:
-            audit.append("held", request_id=req.request_id, resource_id=r.id, code="retention_unconfirmed", details={"after": after})
-            lines.append(f"{r.id}: 보존 기간 설정 후 확인값이 {after}일(기대 {RETENTION_DAYS}일) — 확인하지 못함")
-            problems.append(f"{r.id} 보존 기간 확인값 {after}")
+        audit.append("approval_issued", request_id=req.request_id, resource_id=r.id, actor=ans[1], code=RETENTION_ACTION)
+        approval = Approval(req.request_id, r.id, req.action, ans[1], req.issued_at, req.expires_at, req.policy_version)
+        res = execute_set_retention(cloud, approval=approval, resource_id=r.id, approvers=APPROVERS, now=clock.now(),
+                                    policy_version=POLICY_VERSION, scope_prefixes=scope_prefixes, intents=intents, audit=audit)
+        line, problem = _report(r.id, res)
+        lines.append(line)
+        if problem:
+            problems.append(problem)
     return lines, problems
+
+
+UNRESOLVED = "UNKNOWN"                                         # `resume`이 결과를 확정하지 못한 의도(적용됐는지 모름)
+
+
+def stop_if_unresolved(outcome: dict[str, str]) -> None:
+    """지난 실행이 남긴 의도 중 결과를 확정하지 못한 것(`UNKNOWN`)이 있으면 새 실제 변경 전에 멈춘다.
+    적용 여부를 모르는 호출을 둔 채 같은 자원·다른 자원에 되돌릴 수 없는 변경을 이어 하지 않는다(#220 자동 리뷰) —
+    콘솔에서 확인해 의도를 정리한 뒤 다시 실행한다. 확정된 결과(실행됨·새 승인 필요)는 막지 않는다."""
+    unresolved = sorted(rid for rid, result in outcome.items() if result == UNRESOLVED)
+    if unresolved:
+        raise LeftoversIncompleteError("지난 실행의 결과를 확정하지 못한 의도가 남아 새 변경을 하지 않는다 — " + ", ".join(unresolved)
+                                       + ". 콘솔에서 상태를 확인하고 의도 파일을 정리한 뒤 다시 실행한다")
 
 
 def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     out = Path("results"); out.mkdir(exist_ok=True)
     if aws is None:                                      # 단독 실행: 실제 변경(보존 기간 설정, 분리된 env=test 볼륨의 백업·삭제 시도)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다)
-        require_change_confirmation("[잔존물(l2_leftovers)] 보존 기간이 없는(무기한) 로그 그룹만 7일로 설정하고(7일보다 오래된 기록은 삭제되며, 이미 보존 기간이 있는 그룹은 건드리지 않음. 그중 6일(7일에서 하루 여유)보다 오래된 기록이 있는 그룹은 건드리지 않고, 쓰기는 IAM이 `/aws/lambda/guard-test-*` 그룹으로만 허용), 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
+        require_change_confirmation("[잔존물(l2_leftovers)] 보존 기간이 없는(무기한) 로그 그룹만 7일로 설정하고(되돌릴 수 없는 설정 — 7일보다 오래된 기록은 삭제되며, 이미 보존 기간이 있는 그룹은 건드리지 않음. 그중 기록을 쓰는 함수가 남아 있는 그룹, 6일(7일에서 하루 여유)보다 오래된 기록이 있는 그룹도 건드리지 않음 — 이 확인 직후 같은 이름의 함수가 다시 생겨 과거 시각의 기록을 넣는 경합은 막지 못함. 쓰기는 IAM이 `/aws/lambda/guard-test-*` 그룹으로만 허용), 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region
     cloud = Boto3Cloud(region, session=session)
-    lam, logs = session.client("lambda"), cloud.logs
+    lam = session.client("lambda")
     clock = RealClock()
+    run_tag = uuid.uuid4().hex[:8]                       # 요청 ID를 실행마다 다르게 — 의도 파일을 이어 써도 지난 실행의 승인과 겹치지 않는다(l2_demo와 같다)
     log: list[str] = []
     def note(m: str) -> None:
         line = f"[{datetime.now(UTC):%H:%M:%S}] {mask(m)}"; print(line, flush=True); log.append(line)
@@ -171,18 +140,27 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     note("로그 그룹 상태(보존 전): " + ", ".join(f"{r.id} retention={r.retention_days} stored_bytes={r.stored_bytes} tags={r.tags}" for r in lg_before))
 
     # 3. 승인 흐름 + 게이트 + 삭제 시도(정책이 막아야 함)
-    audit = AuditLog(clock.now)
+    # 감사 기록과 의도(삭제·보존 기간 설정)는 **즉시 저장되는 파일**에 남긴다 — 되돌릴 수 없는 보존 기간 쓰기 도중 죽어도 의도가 디스크에 있어,
+    # 다음 실행이 먼저 상태를 읽어 확정한다(#220 자동 리뷰). 끝에 같은 감사 내용을 l2_leftovers_audit에도 쓴다.
+    sfx = result_suffix(region)
+    audit = FileAuditLog(out / f"l2_leftovers_audit_journal{sfx}-{run_tag}.jsonl", clock.now)
+    intents, ledger = DurableIntentLog(out / f"l2_leftovers_intents{sfx}.json"), Ledger()
+    leftover = resume(cloud, ledger, intents, audit=FileAuditLog(out / f"l2_leftovers_recovery{sfx}.jsonl", clock.now))
+    if leftover:
+        note(f"지난 실행의 미완료 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN은 콘솔에서 직접 확인한다")
+    stop_if_unresolved(leftover)                                  # 결과를 모르는 의도가 있으면 파이프라인·보존 기간 쓰기 전에 멈춘다
     script = {i.resource_id: (0, "approve", "owner") for i in items}
     chan = ScriptedChannel(clock, script)
-    pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
+    pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now), ledger=ledger, intents=intents,
+                  request_prefix=f"req-{run_tag}", policy_version=POLICY_VERSION, approvers=APPROVERS,
                   proposer=FixedProposer([i for i in items if i.action == "delete"]), active_functions=active, log_group_scope_prefixes=(PREFIX,),
                   backup_poll=timedelta(seconds=5), backup_max_wait=timedelta(minutes=2))
     results = pl.run()
     for r in results:
         note(f"파이프라인: {r.resource_id} → {r.outcome} ({r.code})")
 
-    # 4. T4: 보존 기간 설정 — 승인 후 실행(삭제가 아니라 되돌릴 수 있는 조치)
-    retention_log, problems = run_retention(lg_before, logs, chan, audit, clock)
+    # 4. T4: 보존 기간 설정 — 승인 후 제품 실행기로(되돌릴 수 없는 설정이라 함수가 없고 6일보다 오래된 기록이 없는 그룹에만)
+    retention_log, problems = run_retention(lg_before, cloud, chan, audit, intents, clock, request_prefix=f"req-{run_tag}-ret")
     for line in retention_log:
         note(line)
     note(f"감사 로그 {len(audit.entries)}건, 해시 체인 {'정상' if not audit.verify() else '이상'}")
