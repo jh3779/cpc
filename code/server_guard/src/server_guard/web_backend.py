@@ -185,6 +185,17 @@ class DeployBackend:
             self._state_for(plan_id)["connected"] = True
         return True
 
+    @property
+    def start_role_name(self) -> str | None:
+        """이 서버가 배포에 쓰는 시작용 역할의 **이름만**(계정 번호 없이). 정해 둔 역할이 없는 모드면 None."""
+        return self.expected_role_arn.rsplit("/", 1)[-1] if self.expected_role_arn else None
+
+    def connect_server_role(self, plan_id: str) -> bool:
+        """화면에서 ARN을 붙여 넣지 않고 이 서버의 시작용 역할로 연결한다 — 대조할 값이 서버 설정 하나뿐이라 결과는 같은 ARN을 붙여 넣은 것과 같다."""
+        if self.expected_role_arn is None:
+            raise WebActionError(400, "이 서버에는 정해 둔 시작용 역할이 없어요 — 역할 ARN을 붙여 넣어 주세요.")
+        return self.connect(plan_id, self.expected_role_arn)
+
     def submit(self, plan_id: str, action: str, digest: str, fee_confirmed: bool, approver: str = WEB_APPROVER) -> DeployOutcome:
         with self._lock:
             state = self._state_for(plan_id)
@@ -906,6 +917,10 @@ class WebBackend:
     @property
     def deploy_blocked_reason(self) -> str | None:
         return None if self.deploy_enabled else self.deploy.disabled_reason  # type: ignore[union-attr]
+
+    @property
+    def start_role_name(self) -> str | None:
+        return self.deploy.start_role_name if self.deploy is not None else None
 
     def ops_report(self, plan_id: str) -> OpsReport:
         """운영 현황(D-049, 읽기 전용). mock은 보여 줄 실제 값이 없으므로 지어내지 않고 거절한다.

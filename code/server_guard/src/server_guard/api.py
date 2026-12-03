@@ -370,13 +370,14 @@ class BackendOut(BaseModel):
     instance: str  # 서버 인스턴스 ID(시작할 때마다 새로) — 위험 작업 요청에 함께 보내 서버가 대조한다(web_backend.WebBackend.check_client)
     deploy_enabled: bool = True          # 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다(화면은 연결·승인 버튼을 막는다)
     deploy_blocked_reason: str | None = None
+    start_role_name: str | None = None   # 실제 배포 모드의 시작용 역할 이름(계정 번호 없이) — 화면이 「이 서버의 역할로 연결」에 보여 준다
 
 
 @app.get("/api/backend", response_model=BackendOut)
 def backend_mode() -> BackendOut:
     """화면이 「모의 응답인지·실제 게이트인지·실제 AWS인지」를 서버의 실제 모드에서 받아 그대로 표시한다(화면이 스스로 짐작하지 않는다)."""
     return BackendOut(mode=BACKEND.mode, label=BACKEND.label, instance=BACKEND.instance, deploy_enabled=BACKEND.deploy_enabled,
-                      deploy_blocked_reason=BACKEND.deploy_blocked_reason)
+                      deploy_blocked_reason=BACKEND.deploy_blocked_reason, start_role_name=BACKEND.start_role_name)
 
 
 def _check_client(expected_mode: str | None, server_instance: str | None) -> None:
@@ -463,7 +464,8 @@ def _deploy_state_for(plan_id: str) -> dict[str, Any]:
 
 class DeployAwsConnectIn(BaseModel):
     plan_id: str
-    role_arn: str
+    role_arn: str = ""
+    use_server_role: bool = False        # True면 ARN 대신 이 서버의 시작용 역할로 연결한다(정해 둔 역할이 있는 모드만)
 
 
 class DeployAwsConnectOut(BaseModel):
@@ -474,6 +476,14 @@ class DeployAwsConnectOut(BaseModel):
 @app.post("/api/deploy/aws/connect", response_model=DeployAwsConnectOut)
 def deploy_connect_aws(req: DeployAwsConnectIn, request: Request) -> DeployAwsConnectOut:
     _own(request, req.plan_id)
+    if req.use_server_role:
+        if BACKEND.deploy is None:
+            raise HTTPException(400, "이 서버에는 정해 둔 시작용 역할이 없어요 — 역할 ARN을 붙여 넣어 주세요.")
+        try:
+            BACKEND.deploy.connect_server_role(req.plan_id)
+        except WebActionError as exc:
+            raise _http(exc) from None
+        return DeployAwsConnectOut(connected=True, mode=BACKEND.mode)
     if not IAM_ROLE_ARN_PATTERN.match(req.role_arn.strip()):
         raise HTTPException(400, "올바른 IAM 역할 ARN 형식이 아니에요.")
     if BACKEND.deploy is not None:

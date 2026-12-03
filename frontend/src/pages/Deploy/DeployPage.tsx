@@ -9,10 +9,11 @@ import type {
   DeploySubStep,
   GateVerdict,
 } from '../../types/deploy'
-import { connectAwsRole, DeployActionError, submitApproval } from './deployActions'
+import { connectAwsRole, connectServerRole, DeployActionError, submitApproval } from './deployActions'
 import type { DeployApprovalAction } from '../../lib/serverGuardApi'
 import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
 import { useBackendMode } from '../../hooks/useBackendMode'
+import type { BackendModeState } from '../../hooks/useBackendMode'
 import NextStep from '../../components/NextStep/NextStep'
 import Teardown from '../../components/Teardown/Teardown'
 import './DeployPage.css'
@@ -21,6 +22,35 @@ const GATE_VERDICT_LABEL: Record<GateVerdict, string> = {
   allow: '통과',
   hold: '보류',
   deny: '거부',
+}
+
+// 배포 화면 문구는 서버의 실제 모드에 맞춘다 — 실제 배포 모드에서 「시안이라 실행하지 않아요」라고 말하지 않게.
+function overviewCopy(backend: BackendModeState): { title: string; pill: string; reason: string; footnote: string } {
+  if (backend.mode !== null && !backend.deployEnabled) {
+    return { title: '이 서버에서는 배포가 닫혀 있어요', pill: '실제 배포 승인 · 비활성', reason: '이 서버 설정으로는 승인할 수 없어요.', footnote: backend.deployBlockedReason ?? '' }
+  }
+  if (backend.mode === 'aws-start') {
+    return {
+      title: '실제 AWS에 만들 수 있어요 — 역할 연결과 승인 뒤에만',
+      pill: '승인은 요청서에서',
+      reason: '역할 연결 → 요청서·예상 요금 확인 → 승인. 승인하면 서버를 띄운 터미널이 MFA 코드를 물어요.',
+      footnote: '승인하면 실제 AWS에 자원을 만들어요(요금이 생겨요). 만든 뒤 1시간 안에 「이번 배포가 만든 자원 지우기」로 정리해 주세요.',
+    }
+  }
+  if (backend.mode === 'engine') {
+    return {
+      title: '가상 환경에서 배포를 시험해요',
+      pill: '승인은 요청서에서',
+      reason: '역할 연결 → 요청서·예상 요금 확인 → 승인. 실제 AWS 자원은 만들지 않아요.',
+      footnote: '실제 게이트·실행기가 가상 환경에서 돌아요. 실제 AWS 계정에는 아무것도 만들지 않아요.',
+    }
+  }
+  return {
+    title: '실제 배포는 아직 준비 중이에요',
+    pill: '실제 배포 승인 · 비활성',
+    reason: '접속 범위·권한·예상 요금을 확인한 뒤에만 승인할 수 있어요.',
+    footnote: '화면 흐름을 확인하는 시안이에요. 모의 결과 보기는 실제 배포 승인이나 AWS 리소스 생성을 실행하지 않아요.',
+  }
 }
 
 function DeployOverview({
@@ -39,6 +69,7 @@ function DeployOverview({
   const awsStatValue =
     awsStatus === 'connected' ? '연결됨' : awsStatus === 'connecting' ? '연결 확인 중…' : '확인 전'
   const backend = useBackendMode() // 「연결됨」 옆 표기는 서버의 실제 실행 모드에서 온다(D-073 ①, web_backend.MODE_LABELS)
+  const copy = overviewCopy(backend)
 
   return (
     <>
@@ -56,9 +87,7 @@ function DeployOverview({
       </div>
 
       <div className="ps-deploy-readiness">
-        <h2 className="ps-deploy-readiness-title">
-          {backend.mode !== null && !backend.deployEnabled ? '이 서버에서는 배포가 닫혀 있어요' : '실제 배포는 아직 준비 중이에요'}
-        </h2>
+        <h2 className="ps-deploy-readiness-title">{copy.title}</h2>
         {backend.deployBlockedReason && <p className="ps-deploy-header-note">{backend.deployBlockedReason}</p>}
         <div className="ps-deploy-readiness-stats">
           <div className="ps-deploy-stat">
@@ -76,10 +105,8 @@ function DeployOverview({
           </div>
         </div>
         <div className="ps-deploy-approval-gate-row">
-          <div className="ps-deploy-disabled-pill">실제 배포 승인 · 비활성</div>
-          <p className="ps-deploy-approval-gate-reason">
-            접속 범위·권한·예상 요금을 확인한 뒤에만 승인할 수 있어요.
-          </p>
+          <div className="ps-deploy-disabled-pill">{copy.pill}</div>
+          <p className="ps-deploy-approval-gate-reason">{copy.reason}</p>
         </div>
       </div>
 
@@ -126,10 +153,7 @@ function DeployOverview({
             {backend.mode === 'mock' || backend.mode === null ? '모의 배포 결과 보기' : '배포 승인 요청서 보기'}
           </button>
         </div>
-        <p className="ps-deploy-footnote">
-          화면 흐름을 확인하는 시안이에요. 모의 결과 보기는 실제 배포 승인이나 AWS 리소스 생성을
-          실행하지 않아요.
-        </p>
+        {copy.footnote && <p className="ps-deploy-footnote">{copy.footnote}</p>}
       </div>
     </>
   )
@@ -142,6 +166,7 @@ function AwsConnect({
   error,
   onAutoFill,
   onConnect,
+  onConnectServerRole,
   onBack,
   onContinue,
 }: {
@@ -151,12 +176,15 @@ function AwsConnect({
   error: string | null
   onAutoFill: () => void
   onConnect: () => void
+  onConnectServerRole: () => void
   onBack: () => void
   onContinue: () => void
 }) {
   const isConnecting = status === 'connecting'
   const isConnected = status === 'connected'
   const backend = useBackendMode()
+  // 실제 배포 모드는 서버가 정한 시작용 역할 하나로만 배포한다 — 예시 ARN 채우기·역할 만들기 안내 대신 그 역할로 바로 연결한다.
+  const serverRole = backend.mode === 'aws-start' ? backend.startRoleName : null
 
   return (
     <>
@@ -171,7 +199,9 @@ function AwsConnect({
         </div>
         <h1 className="ps-deploy-title">CPC가 내 AWS에서 일할 수 있게 연결해요</h1>
         <p className="ps-deploy-subtitle">
-          접근키를 만들어 붙여넣지 않아도 돼요. CPC 전용 역할을 한 번 만들면 연결이 끝나요.
+          {serverRole
+            ? '접근키를 붙여 넣지 않아요. 이 서버는 켤 때 정한 시작용 역할 하나로만 배포해요.'
+            : '접근키를 만들어 붙여넣지 않아도 돼요. CPC 전용 역할을 한 번 만들면 연결이 끝나요.'}
         </p>
       </div>
 
@@ -185,6 +215,32 @@ function AwsConnect({
 
       <div className="ps-deploy-aws-grid">
         <div className="ps-deploy-aws-methods">
+          {serverRole ? (
+            <>
+              <h2 className="ps-deploy-section-title">이 서버의 시작용 역할로 연결해요</h2>
+              <div className="ps-deploy-aws-method ps-deploy-aws-method--recommended">
+                <div className="ps-deploy-aws-method-head">
+                  <span className="ps-deploy-badge" style={{ background: '#ddeffc' }}>
+                    추천
+                  </span>
+                  <p className="ps-deploy-aws-method-title">역할 {serverRole}</p>
+                </div>
+                <p className="ps-deploy-aws-method-desc">
+                  서버를 켤 때 정한 역할이에요(계정 번호는 화면에 보이지 않아요). 연결은 서버 설정과 대조만 하고, 역할을
+                  만들거나 바꾸지 않아요.
+                </p>
+                <button
+                  type="button"
+                  className="ps-deploy-primary-button"
+                  disabled={isConnecting || isConnected || !backend.deployEnabled}
+                  onClick={onConnectServerRole}
+                >
+                  {isConnected ? '연결됨 ✓' : isConnecting ? '연결 확인 중…' : '이 역할로 연결'}
+                </button>
+              </div>
+            </>
+          ) : (
+          <>
           <h2 className="ps-deploy-section-title">어떻게 역할을 만들까요?</h2>
           <div className="ps-deploy-aws-method ps-deploy-aws-method--recommended">
             <div className="ps-deploy-aws-method-head">
@@ -194,11 +250,12 @@ function AwsConnect({
               <p className="ps-deploy-aws-method-title">자동으로 만들기</p>
             </div>
             <p className="ps-deploy-aws-method-desc">
-              버튼을 누르면 AWS 콘솔이 열리고, CPC에 필요한 권한만 담긴 역할이 미리 채워져
-              있어요. "스택 생성"만 누르면 돼요.
+              {backend.mode === 'engine'
+                ? '가상 환경이라 실제 역할이 필요 없어요. 예시 ARN으로 연결 흐름을 확인해요.'
+                : '시안 화면이에요. 콘솔에서 역할을 자동으로 만드는 기능은 아직 없어요 — 예시 ARN으로 흐름만 확인해요.'}
             </p>
             <button type="button" className="ps-deploy-primary-button" onClick={onAutoFill}>
-              AWS 콘솔에서 역할 만들기 ↗
+              예시 ARN 채우기
             </button>
           </div>
           <div className="ps-deploy-aws-method">
@@ -212,12 +269,14 @@ function AwsConnect({
               IAM 콘솔에서 역할을 직접 만들고 싶다면 화면별 안내를 따라 하세요. 붙여넣을 정책
               JSON을 함께 드려요.
             </p>
-            <button type="button" className="ps-deploy-secondary-button">
-              단계별 안내 보기
+            <button type="button" className="ps-deploy-secondary-button" disabled>
+              단계별 안내(준비 중)
             </button>
           </div>
+          </>
+          )}
           <div className="ps-deploy-aws-arn">
-            <p className="ps-deploy-aws-arn-label">만든 역할의 ARN을 붙여넣어 주세요</p>
+            <p className="ps-deploy-aws-arn-label">{serverRole ? '또는 역할 ARN을 직접 붙여 넣기' : '만든 역할의 ARN을 붙여넣어 주세요'}</p>
             <div className="ps-deploy-aws-arn-row">
               <input
                 className="ps-deploy-aws-arn-input"
@@ -237,28 +296,52 @@ function AwsConnect({
             {error ? (
               <p className="ps-deploy-error-text">{error}</p>
             ) : (
-              <p className="ps-deploy-aws-arn-hint">자동으로 만들었다면 이 칸은 저절로 채워져요.</p>
+              <p className="ps-deploy-aws-arn-hint">
+                {serverRole ? '붙여 넣은 ARN도 서버 설정의 역할과 같아야 연결돼요.' : '예시 ARN 채우기를 누르면 이 칸이 채워져요.'}
+              </p>
             )}
           </div>
         </div>
 
         <div className="ps-deploy-aws-permissions">
           <h2 className="ps-deploy-section-title">CPC가 받는 권한</h2>
-          <div className="ps-deploy-aws-permission-box ps-deploy-aws-permission-box--allow">
-            <p className="ps-deploy-aws-permission-title">할 수 있는 것</p>
-            <p>✓ 설계에서 승인한 서버(EC2) 만들기·중지</p>
-            <p>✓ 오류 기록(CloudWatch Logs) 읽기</p>
-            <p>✓ 예상 요금·사용량 조회</p>
-          </div>
-          <div className="ps-deploy-aws-permission-box ps-deploy-aws-permission-box--deny">
-            <p className="ps-deploy-aws-permission-title">하지 않는 것</p>
-            <p>× 결제 정보·카드 보기</p>
-            <p>× 다른 사용자나 권한(IAM) 바꾸기</p>
-            <p>× 내 승인 없이 자원 삭제하기</p>
-          </div>
-          <p className="ps-deploy-aws-permission-note">
-            연결을 끊고 싶으면 AWS IAM에서 CPC-Agent 역할을 지우면 바로 끊겨요.
-          </p>
+          {serverRole ? (
+            <>
+              <div className="ps-deploy-aws-permission-box ps-deploy-aws-permission-box--allow">
+                <p className="ps-deploy-aws-permission-title">할 수 있는 것</p>
+                <p>✓ 승인한 서버(EC2) 1대와 SSM 접속용 보안 그룹·역할·프로파일 만들기(이 계획 태그만)</p>
+                <p>✓ 이번 배포가 만든 자원 지우기(이 계획 태그만)</p>
+                <p>✓ 배포한 서버 상태 읽기(운영 화면)</p>
+              </div>
+              <div className="ps-deploy-aws-permission-box ps-deploy-aws-permission-box--deny">
+                <p className="ps-deploy-aws-permission-title">하지 않는 것</p>
+                <p>× 이 계획 태그가 없는 자원 바꾸기·지우기</p>
+                <p>× 권한 경계 밖의 권한 쓰기</p>
+                <p>× MFA 코드 없이 만들기</p>
+              </div>
+              <p className="ps-deploy-aws-permission-note">
+                승인하면 서버를 띄운 터미널이 MFA 코드를 물어요. 코드를 넣어야 실제로 만들어요.
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="ps-deploy-aws-permission-box ps-deploy-aws-permission-box--allow">
+                <p className="ps-deploy-aws-permission-title">할 수 있는 것</p>
+                <p>✓ 설계에서 승인한 서버(EC2) 만들기·중지</p>
+                <p>✓ 오류 기록(CloudWatch Logs) 읽기</p>
+                <p>✓ 예상 요금·사용량 조회</p>
+              </div>
+              <div className="ps-deploy-aws-permission-box ps-deploy-aws-permission-box--deny">
+                <p className="ps-deploy-aws-permission-title">하지 않는 것</p>
+                <p>× 결제 정보·카드 보기</p>
+                <p>× 다른 사용자나 권한(IAM) 바꾸기</p>
+                <p>× 내 승인 없이 자원 삭제하기</p>
+              </div>
+              <p className="ps-deploy-aws-permission-note">
+                연결을 끊고 싶으면 AWS IAM에서 CPC-Agent 역할을 지우면 바로 끊겨요.
+              </p>
+            </>
+          )}
         </div>
       </div>
 
@@ -301,7 +384,11 @@ function AwsConnect({
         </div>
         <p className="ps-deploy-footnote">
           {backend.deployBlockedReason ??
-            '화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.'}
+            (serverRole
+              ? '연결은 서버 설정의 역할과 대조만 해요. AWS를 부르지 않아요 — 실제로 만드는 것은 요청서에서 승인하고 MFA 코드를 넣은 뒤예요.'
+              : backend.mode === 'engine'
+                ? '가상 환경 연결이에요. 실제 AWS 계정에 연결하지 않아요.'
+                : '화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.')}
         </p>
       </div>
     </>
@@ -321,6 +408,8 @@ function ApprovalRequest({
   onResumeReview,
   onBackToDesign,
   onGoToOps,
+  onGoToAws,
+  awsConnected,
 }: {
   data: ApprovalRequestData
   feeConfirmed: boolean
@@ -334,6 +423,8 @@ function ApprovalRequest({
   onResumeReview: () => void
   onBackToDesign: () => void
   onGoToOps: () => void
+  onGoToAws: () => void
+  awsConnected: boolean
 }) {
   const isSubmitting = submitStatus === 'submitting'
   const isSubmitted = submitStatus === 'submitted'
@@ -425,6 +516,14 @@ function ApprovalRequest({
                   판정을 승인할 수 없어요. 설계 화면으로 돌아가 다시 확인해 주세요.
                 </p>
               )}
+              {!awsConnected && !isSubmitted && (
+                <p className="ps-deploy-error-text">
+                  먼저 AWS 역할을 연결해 주세요.{' '}
+                  <button type="button" className="ps-deploy-approval-back-link" onClick={onGoToAws}>
+                    AWS 연결로 가기 ›
+                  </button>
+                </p>
+              )}
               {!data.digestMismatch && data.gate.verdict !== 'allow' && (
                 <p className="ps-deploy-error-text">
                   게이트 판정이 "{GATE_VERDICT_LABEL[data.gate.verdict]}"이라 승인할 수 없어요 · {data.gate.message}
@@ -438,10 +537,16 @@ function ApprovalRequest({
                 <button
                   type="button"
                   className="ps-deploy-primary-button"
-                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted || backend.mode === null || !backend.deployEnabled}
+                  disabled={!feeConfirmed || !canApprove || !awsConnected || isSubmitting || isSubmitted || backend.mode === null || !backend.deployEnabled}
                   onClick={onSubmit}
                 >
-                  {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}
+                  {isSubmitting
+                    ? backend.mode === 'aws-start'
+                      ? 'MFA 코드를 기다려요(서버 터미널)…'
+                      : '승인 처리 중…'
+                    : isSubmitted
+                      ? '승인 완료'
+                      : '승인하고 만들기'}
                 </button>
                 <button
                   type="button"
@@ -494,7 +599,9 @@ function ApprovalRequest({
           {data.preChecks.map((check) => (
             <div className="ps-deploy-approval-check-item" key={check.label}>
               <p className="ps-deploy-approval-check-label">{check.label}</p>
-              <p className="ps-deploy-approval-check-value">{check.value}</p>
+              <p className="ps-deploy-approval-check-value">
+                {check.label === 'IAM 역할 연결' ? (awsConnected ? '연결됨 ✓' : '연결 전 — AWS 연결에서') : check.value}
+              </p>
             </div>
           ))}
           <div className="ps-deploy-approval-check-item">
@@ -556,6 +663,18 @@ export default function DeployPage({
     }
   }
 
+  async function handleConnectServerRole() {
+    setAwsStatus('connecting')
+    setAwsError(null)
+    try {
+      await connectServerRole(approvalData.planId)
+      setAwsStatus('connected')
+    } catch (error) {
+      setAwsStatus('error')
+      setAwsError(error instanceof DeployActionError ? error.message : '연결에 실패했어요.')
+    }
+  }
+
   async function handleApprovalAction(action: DeployApprovalAction) {
     if (action === 'approve') {
       setSubmitStatus('submitting')
@@ -610,6 +729,7 @@ export default function DeployPage({
           error={awsError}
           onAutoFill={() => setArn(MOCK_IAM_ROLE_ARN)}
           onConnect={handleConnectAws}
+          onConnectServerRole={handleConnectServerRole}
           onBack={() => setSubStep('overview')}
           onContinue={() => setSubStep('overview')}
         />
@@ -628,6 +748,8 @@ export default function DeployPage({
           onResumeReview={() => handleApprovalAction('resume')}
           onBackToDesign={goToDesign}
           onGoToOps={() => onNavigate?.('ops')}
+          onGoToAws={() => setSubStep('aws')}
+          awsConnected={awsStatus === 'connected'}
         />
       )}
     </AppLayout>

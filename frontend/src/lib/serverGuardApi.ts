@@ -92,6 +92,11 @@ export function connectAwsRole(planId: string, roleArn: string): Promise<AwsConn
   return apiPost<AwsConnectResponse>('/api/deploy/aws/connect', { plan_id: planId, role_arn: roleArn })
 }
 
+// 실제 배포 모드: ARN을 붙여 넣지 않고 이 서버의 시작용 역할로 연결한다(서버가 정해 둔 역할이 없으면 400).
+export function connectServerRole(planId: string): Promise<AwsConnectResponse> {
+  return apiPost<AwsConnectResponse>('/api/deploy/aws/connect', { plan_id: planId, use_server_role: true })
+}
+
 export type DeployApprovalAction = 'approve' | 'hold' | 'resume'
 
 export type ApprovalSubmitResponse = {
@@ -168,6 +173,7 @@ export type BackendModeResponse = {
   instance: string
   deploy_enabled: boolean // 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다
   deploy_blocked_reason: string | null
+  start_role_name?: string | null // 실제 배포 모드의 시작용 역할 이름(계정 번호 없이)
 }
 
 export function getBackendMode(): Promise<BackendModeResponse> {
