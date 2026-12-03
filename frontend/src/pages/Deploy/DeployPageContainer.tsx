@@ -7,6 +7,7 @@ import { ApiError } from '../../lib/apiClient'
 import type { ApprovalRequestData, DeployOverviewData } from '../../types/deploy'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import type { DesignResult } from '../../types/designResult'
+import type { DeployRecord } from '../../lib/stepGuard'
 import './DeployPageContainer.css'
 
 const PURPOSE = '외부 프로젝트 적용 시험'
@@ -18,9 +19,11 @@ const PURPOSE = '외부 프로젝트 적용 시험'
 export default function DeployPageContainer({
   design,
   onNavigate,
+  onDeployResult,
 }: {
   design?: DesignResult
   onNavigate?: (step: StepKey) => void
+  onDeployResult?: (result: DeployRecord) => void
 }) {
   const inherited = design ? { planId: design.planId, digest: design.digest } : undefined
   const [folder, setFolder] = useState('')
@@ -64,7 +67,7 @@ export default function DeployPageContainer({
         </button>
         {status === 'error' && <span className="ps-deploy-server-error">{errorMessage}</span>}
       </div>
-      <DeployPage overviewData={overviewData} approvalData={approvalData} onNavigate={onNavigate} />
+      <DeployPage overviewData={overviewData} approvalData={approvalData} onNavigate={onNavigate} onDeployResult={onDeployResult} />
     </>
   )
 }

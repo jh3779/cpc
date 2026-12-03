@@ -16,6 +16,9 @@ import { useBackendMode } from '../../hooks/useBackendMode'
 import type { BackendModeState } from '../../hooks/useBackendMode'
 import NextStep from '../../components/NextStep/NextStep'
 import Teardown from '../../components/Teardown/Teardown'
+import { useStepGuard } from '../../context/stepGuardContext'
+import { deployFinished } from '../../lib/stepGuard'
+import type { DeployRecord } from '../../lib/stepGuard'
 import './DeployPage.css'
 
 const GATE_VERDICT_LABEL: Record<GateVerdict, string> = {
@@ -52,6 +55,18 @@ function overviewCopy(backend: BackendModeState): { title: string; pill: string;
     footnote: '화면 흐름을 확인하는 시안이에요. 모의 결과 보기는 실제 배포 승인이나 AWS 리소스 생성을 실행하지 않아요.',
   }
 }
+
+// 실행 결과(status) 표기 — 게이트 판정과 별개다. 모르는 값은 그대로 보여 준다.
+const RUN_STATUS_LABEL: Record<string, string> = {
+  created: '만들기 완료',
+  approved: '승인됨(모의 — 실제로 만들지 않음)',
+  deviation: '계획과 다르게 끝남',
+  failed: '실패',
+  held: '보류',
+  denied: '거부',
+}
+
+type SubmitOutcome = { status: string; created: string[]; error: string | null }
 
 function DeployOverview({
   data,
@@ -402,6 +417,7 @@ function ApprovalRequest({
   submitStatus,
   submitError,
   submitVerdict,
+  submitOutcome,
   isHoldResumeBusy,
   onSubmit,
   onHold,
@@ -417,6 +433,7 @@ function ApprovalRequest({
   submitStatus: ApprovalSubmitStatus
   submitError: string | null
   submitVerdict: GateVerdict | null
+  submitOutcome: SubmitOutcome | null
   isHoldResumeBusy: boolean
   onSubmit: () => void
   onHold: () => void
@@ -431,6 +448,10 @@ function ApprovalRequest({
   const isHeld = submitStatus === 'held'
   const canApprove = data.gate.verdict === 'allow' && !data.digestMismatch
   const backend = useBackendMode() // 승인 요청서·승인 판정 옆 표기도 서버의 실제 실행 모드에서 온다
+  const guard = useStepGuard()
+  // 운영으로 넘어가는 조건은 사이드바와 같은 함수(lib/stepGuard)에서 온다. 화면 단독일 때도 실행 결과로 한 번 더 막는다.
+  const notFinished = submitOutcome !== null && !deployFinished(submitOutcome.status, backend.mode)
+  const opsBlocked = guard('ops') ?? (notFinished ? '배포가 계획대로 끝나지 않아 운영 화면으로 넘어가지 않아요.' : null)
 
   return (
     <div className="ps-deploy-approval-layout">
@@ -586,8 +607,25 @@ function ApprovalRequest({
                 승인을 완료했어요 · 게이트 판정 {GATE_VERDICT_LABEL[submitVerdict]}
               </p>
               <p className="ps-deploy-header-note">{backend.label}</p>
+              {submitOutcome && (
+                <p className="ps-deploy-header-note">
+                  실행 결과 · {RUN_STATUS_LABEL[submitOutcome.status] ?? submitOutcome.status}
+                </p>
+              )}
+              {submitVerdict === 'allow' && notFinished && submitOutcome && (
+                <p className="ps-deploy-error-text">
+                  배포가 계획대로 끝나지 않았어요.{' '}
+                  {submitOutcome.created.length > 0
+                    ? `이미 만든 자원 ${submitOutcome.created.length}개(${submitOutcome.created.join(', ')})가 남아 있을 수 있어요.`
+                    : '만든 자원은 없어요.'}
+                  {submitOutcome.error ? ` 사유: ${submitOutcome.error}.` : ''} 운영 화면으로는 넘어가지 않아요 — 남은 자원을 확인하고
+                  정리해 주세요.
+                </p>
+              )}
               {submitVerdict === 'allow' && <Teardown planId={data.planId} />}
-              {submitVerdict === 'allow' && <NextStep label="운영 화면에서 확인하기" onClick={onGoToOps} />}
+              {submitVerdict === 'allow' && (
+                <NextStep label="운영 화면에서 확인하기" onClick={onGoToOps} disabledReason={opsBlocked} />
+              )}
             </>
           )}
         </div>
@@ -634,10 +672,12 @@ export default function DeployPage({
   overviewData = MOCK_DEPLOY_OVERVIEW,
   approvalData = MOCK_APPROVAL_REQUEST,
   onNavigate,
+  onDeployResult,
 }: {
   overviewData?: DeployOverviewData
   approvalData?: ApprovalRequestData
   onNavigate?: (step: StepKey) => void
+  onDeployResult?: (result: DeployRecord) => void
 }) {
   const [subStep, setSubStep] = useState<DeploySubStep>('overview')
 
@@ -649,6 +689,7 @@ export default function DeployPage({
   const [submitStatus, setSubmitStatus] = useState<ApprovalSubmitStatus>('idle')
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitVerdict, setSubmitVerdict] = useState<GateVerdict | null>(null)
+  const [submitOutcome, setSubmitOutcome] = useState<SubmitOutcome | null>(null)
   const [isHoldResumeBusy, setIsHoldResumeBusy] = useState(false)
 
   async function handleConnectAws() {
@@ -689,7 +730,9 @@ export default function DeployPage({
       })
       if (action === 'approve') {
         setSubmitVerdict(result.verdict)
+        setSubmitOutcome({ status: result.status, created: result.created, error: result.error })
         setSubmitStatus('submitted')
+        onDeployResult?.({ planId: approvalData.planId, status: result.status })
       } else if (action === 'hold') {
         setSubmitStatus('held')
       } else {
@@ -742,6 +785,7 @@ export default function DeployPage({
           submitStatus={submitStatus}
           submitError={submitError}
           submitVerdict={submitVerdict}
+          submitOutcome={submitOutcome}
           isHoldResumeBusy={isHoldResumeBusy}
           onSubmit={() => handleApprovalAction('approve')}
           onHold={() => handleApprovalAction('hold')}
