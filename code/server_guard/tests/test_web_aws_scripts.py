@@ -1,0 +1,161 @@
+"""웹 실제 배포 모드의 처음 설정 마법사(scripts/web_aws_setup.sh)와 실행기(scripts/web_aws_start.sh) — 가짜 `aws` 명령으로만 시험한다(AWS를 부르지 않는다).
+
+지키는 것: ① 읽기 명령만 부른다(만들거나 바꾸는 명령이 오면 가짜가 실패한다) ② 계정 번호는 프로파일로 알아내고 화면에는 끝 4자리만 보인다
+③ 사람이 확인하지 않으면(계정·저장) 파일을 쓰지 않는다 ④ 붙여 넣은 값은 형식·계정이 맞을 때만 쓴다(셸에서 읽는 파일이라 다른 글자를 막는다)
+⑤ 파일은 권한 600 ⑥ 실행기는 설정이 없으면 마법사를 부르고, 승인 파일을 만든 뒤 설정 확인만 하고 끝낼 수 있다(SG_DRY=1)."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+ACCT = "123456789012"
+MFA = f"arn:aws:iam::{ACCT}:mfa/sg-tester"
+READ_ONLY = {"configure list-profiles", "sts get-caller-identity", "iam list-mfa-devices", "iam get-role", "iam get-policy"}
+
+FAKE_AWS = r"""#!/bin/bash
+# 가짜 aws: 읽기 명령만 답한다. 그 밖의 명령은 기록하고 실패한다.
+echo "$*" >> "$FAKE_LOG"
+case "$1 $2" in
+  "configure list-profiles") printf '%b' "${FAKE_PROFILES}" ;;
+  "sts get-caller-identity") [ -n "${FAKE_ACCT}" ] && echo "${FAKE_ACCT}" || exit 255 ;;
+  "iam list-mfa-devices") [ -n "${FAKE_MFA}" ] && printf '%b\n' "${FAKE_MFA}" || exit 254 ;;
+  "iam get-role") [ "${FAKE_ROLE_OK:-1}" = 1 ] && echo "arn:aws:iam::${FAKE_ACCT}:role/sg-start-test" || exit 254 ;;
+  "iam get-policy") [ "${FAKE_POLICY_OK:-1}" = 1 ] && echo "ok" || exit 254 ;;
+  *) echo "FORBIDDEN $*" >> "$FAKE_LOG"; exit 99 ;;
+esac
+"""
+
+
+@pytest.fixture
+def world(tmp_path):
+    """임시 저장소 뿌리(스크립트 두 개 + 코드 폴더 모양)와 가짜 aws·HOME."""
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    (root / "code/server_guard/src/server_guard").mkdir(parents=True)
+    for name in ("web_aws_setup.sh", "web_aws_start.sh"):
+        shutil.copy(REPO / "scripts" / name, root / "scripts" / name)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    aws = bin_dir / "aws"
+    aws.write_text(FAKE_AWS, encoding="utf-8")
+    aws.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "FAKE_LOG": str(tmp_path / "aws.log"),
+           "FAKE_PROFILES": "default\\nsg-tester\\n", "FAKE_ACCT": ACCT, "FAKE_MFA": MFA}
+    return {"root": root, "home": home, "env": env, "log": tmp_path / "aws.log", "out": home / ".config/server-guard/aws-start.env"}
+
+
+def run(world, script: str, answers: str, **env) -> subprocess.CompletedProcess:
+    return subprocess.run(["/bin/bash", str(world["root"] / "scripts" / script)], input=answers, capture_output=True, text=True,
+                          env={**world["env"], **env}, timeout=30)
+
+
+def calls(world) -> list[str]:
+    return world["log"].read_text(encoding="utf-8").splitlines() if world["log"].exists() else []
+
+
+def assert_read_only(world):
+    for line in calls(world):
+        assert not line.startswith("FORBIDDEN") and " ".join(line.split()[:2]) in READ_ONLY, line
+
+
+def parsed(path: Path) -> dict[str, str]:
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("export "):
+            key, _, value = line[len("export "):].partition("=")
+            out[key] = value
+    return out
+
+
+def test_the_wizard_writes_the_settings_after_two_confirmations(world):
+    r = run(world, "web_aws_setup.sh", "\ny\n\n\n")            # 프로파일 기본(sg-tester) · 계정 맞음 · MFA 장치 그대로 · 저장
+    assert r.returncode == 0, r.stderr
+    assert parsed(world["out"]) == {
+        "SERVER_GUARD_AWS_PROFILE": "sg-tester", "SERVER_GUARD_ACCOUNT_ID": ACCT, "SERVER_GUARD_REGION": "ap-southeast-2",
+        "SERVER_GUARD_MFA_SERIAL": MFA, "SERVER_GUARD_START_ROLE_ARN": f"arn:aws:iam::{ACCT}:role/sg-start-test",
+        "SERVER_GUARD_START_BOUNDARY_ARN": f"arn:aws:iam::{ACCT}:policy/sg-start-boundary"}
+    assert stat.S_IMODE(world["out"].stat().st_mode) == 0o600
+    assert ACCT not in r.stdout + r.stderr and "********9012" in r.stdout + r.stderr   # 화면에는 끝 4자리만
+    assert_read_only(world)
+    assert any("--profile sg-tester" in c for c in calls(world) if c.startswith("sts"))
+
+
+def test_the_written_file_works_with_the_start_script(world):
+    assert run(world, "web_aws_setup.sh", "\ny\n\n\n").returncode == 0
+    r = run(world, "web_aws_start.sh", "owner\n", SG_DRY="1")
+    assert r.returncode == 0 and "설정 확인만 했어요" in r.stdout, r.stderr
+    approval = json.loads((world["home"] / ".config/server-guard/web_deploy_approval.json").read_text(encoding="utf-8"))
+    assert approval == {"decision": "D-091", "account": ACCT, "approved_by": "owner", "max_starts": 5}
+
+
+def test_the_start_script_runs_the_wizard_when_there_are_no_settings(world):
+    r = run(world, "web_aws_start.sh", "2\ny\n\n\nowner\n", SG_DRY="1")   # 프로파일 2번 · 계정 · MFA · 저장 · 승인자
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "설정 마법사" in r.stdout and parsed(world["out"])["SERVER_GUARD_AWS_PROFILE"] == "sg-tester"
+    assert_read_only(world)
+
+
+@pytest.mark.parametrize("answers", ["\nn\n", "\n\n", "\ny\n\nn\n"])     # 계정 아님 · 계정 확인을 빈 줄로(기본 아니오) · 저장 안 함
+def test_without_both_confirmations_nothing_is_written(world, answers):
+    r = run(world, "web_aws_setup.sh", answers)
+    assert r.returncode != 0 and not world["out"].exists()
+
+
+def test_a_pasted_device_must_be_a_device_of_the_same_account(world):
+    other = "arn:aws:iam::999999999999:mfa/sg-tester"                   # 자리 표시 번호(다른 계정)
+    r = run(world, "web_aws_setup.sh", f"\ny\n{other}\n\n", FAKE_MFA="")
+    assert r.returncode != 0 and "계정이 위 계정과 달라요" in r.stderr and not world["out"].exists()
+    r = run(world, "web_aws_setup.sh", f"\ny\n{MFA}\n\n", FAKE_MFA="")
+    assert r.returncode == 0 and parsed(world["out"])["SERVER_GUARD_MFA_SERIAL"] == MFA
+
+
+@pytest.mark.parametrize("pasted", [f"{MFA};touch /tmp/sg-pwned", f"{MFA}$(id)", f"arn:aws:iam::{ACCT}:user/sg-tester", "sg-tester"])
+def test_pasted_values_that_are_not_a_plain_device_arn_are_refused(world, pasted):
+    r = run(world, "web_aws_setup.sh", f"\ny\n{pasted}\n\n", FAKE_MFA="")
+    assert r.returncode != 0 and not world["out"].exists()
+
+
+def test_several_devices_are_listed_masked_and_picked_by_number(world):
+    second = f"arn:aws:iam::{ACCT}:mfa/phone"
+    r = run(world, "web_aws_setup.sh", "\ny\n2\n\n", FAKE_MFA=f"{MFA}\\t{second}")
+    assert r.returncode == 0 and parsed(world["out"])["SERVER_GUARD_MFA_SERIAL"] == second
+    assert ACCT not in r.stdout + r.stderr
+
+
+def test_without_profiles_it_explains_how_to_add_one_and_never_asks_for_keys(world):
+    r = run(world, "web_aws_setup.sh", "", FAKE_PROFILES="")
+    assert r.returncode != 0 and "aws configure --profile" in r.stderr and not world["out"].exists()
+
+
+def test_an_unknown_role_or_boundary_is_a_warning_not_a_stop(world):
+    r = run(world, "web_aws_setup.sh", "\ny\n\n\n", FAKE_ROLE_OK="0", FAKE_POLICY_OK="0")
+    assert r.returncode == 0 and r.stdout.count("⚠️") == 2 and world["out"].exists()
+
+
+def test_an_existing_file_is_kept_unless_the_owner_says_so(world):
+    world["out"].parent.mkdir(parents=True)
+    world["out"].write_text("keep\n", encoding="utf-8")
+    r = run(world, "web_aws_setup.sh", "\n")
+    assert r.returncode == 0 and world["out"].read_text(encoding="utf-8") == "keep\n" and calls(world) == []
+
+
+def test_the_start_script_names_a_missing_setting(world):
+    world["out"].parent.mkdir(parents=True)
+    world["out"].write_text(f"export SERVER_GUARD_ACCOUNT_ID={ACCT}\n", encoding="utf-8")
+    r = run(world, "web_aws_start.sh", "", SG_DRY="1")
+    assert r.returncode != 0 and "SERVER_GUARD_AWS_PROFILE" in r.stderr and "web_aws_setup.sh" in r.stderr
+
+
+def test_both_scripts_parse_under_the_macos_bash():
+    for name in ("web_aws_setup.sh", "web_aws_start.sh"):
+        assert subprocess.run(["/bin/bash", "-n", str(REPO / "scripts" / name)], capture_output=True).returncode == 0
+    assert os.access(REPO / "scripts" / "web_aws_setup.sh", os.R_OK)
