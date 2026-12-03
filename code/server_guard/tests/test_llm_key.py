@@ -135,7 +135,7 @@ def fresh_counter(monkeypatch):
 
 def test_each_call_records_utc_time_models_and_prompt_hash(monkeypatch, fresh_counter):
     sent = []
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     chat = llm_arm.Chat(KEY, "gpt-4o-mini")
     assert chat.json_call("합성 문장") == {"ok": True}
     r = chat.record[0]
@@ -147,7 +147,7 @@ def test_each_call_records_utc_time_models_and_prompt_hash(monkeypatch, fresh_co
 
 def test_call_limit_stops_before_the_next_call_and_counts_across_chats(monkeypatch, fresh_counter):
     sent = []
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     a, b = llm_arm.Chat(KEY, "m", max_calls=2), llm_arm.Chat(KEY, "m", max_calls=2)
     a.json_call("1"); b.json_call("2")                                         # 서로 다른 Chat이어도 프로세스 합산
     with pytest.raises(SystemExit) as e:
@@ -157,7 +157,7 @@ def test_call_limit_stops_before_the_next_call_and_counts_across_chats(monkeypat
 
 
 def test_call_limit_can_come_from_the_environment_and_must_be_an_integer(monkeypatch, fresh_counter):
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     monkeypatch.setenv("SG_LLM_MAX_CALLS", "1")
     chat = llm_arm.Chat(KEY, "m")
     chat.json_call("1")
@@ -169,7 +169,7 @@ def test_call_limit_can_come_from_the_environment_and_must_be_an_integer(monkeyp
 
 
 def test_without_a_limit_nothing_is_enforced(monkeypatch, fresh_counter):
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     chat = llm_arm.Chat(KEY, "m")
     for i in range(5):
         chat.json_call(str(i))
@@ -203,7 +203,7 @@ def test_parallel_calls_never_pass_the_limit(monkeypatch, fresh_counter):
     def slow(req, timeout=0):
         time.sleep(0.02)                                                       # 확인과 증가 사이에 다른 호출이 끼어들 틈을 크게 만든다
         return _fake_urlopen(sent)(req, timeout)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", slow)
+    monkeypatch.setattr(llm_arm, "_open", slow)
     chats = [llm_arm.Chat(KEY, "m", max_calls=5) for _ in range(12)]
     outcome = []
 
@@ -220,7 +220,7 @@ def test_parallel_calls_never_pass_the_limit(monkeypatch, fresh_counter):
 
 def test_every_call_is_appended_to_the_audit_file_even_when_the_run_is_stopped(monkeypatch, tmp_path, fresh_counter):
     sent, log = [], tmp_path / "sub" / "audit.jsonl"
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     chat = llm_arm.Chat(KEY, "gpt-4o-mini", max_calls=2, audit_path=str(log))
     chat.json_call("하나"); chat.json_call("둘")
     with pytest.raises(SystemExit):
@@ -235,7 +235,7 @@ def test_every_call_is_appended_to_the_audit_file_even_when_the_run_is_stopped(m
 def test_audit_file_can_come_from_the_environment(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "env.jsonl"
     monkeypatch.setenv("SG_LLM_AUDIT_LOG", str(log))
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     llm_arm.Chat(KEY, "m").json_call("p")
     assert [json.loads(l)["status"] for l in log.read_text(encoding="utf-8").splitlines()] == ["reserved", "ok"]
 
@@ -245,12 +245,12 @@ def test_a_failed_call_gives_the_slot_back_and_leaves_an_error_line(monkeypatch,
 
     def boom(req, timeout=0):
         raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b"no"))
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(llm_arm, "_open", boom)
     chat = llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log))
     with pytest.raises(SystemExit):
         chat.json_call("p")
     assert llm_arm._PROCESS_CALLS == 0                                          # 응답이 없던 호출은 상한을 쓰지 않는다
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     assert chat.json_call("p") == {"ok": True}                                  # 그래서 같은 상한 안에서 다시 시도할 수 있다
     kinds = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
     assert [(k["status"], k.get("billed")) for k in kinds] == [("reserved", None), ("error", False), ("reserved", None), ("ok", None)]
@@ -262,7 +262,7 @@ def test_a_billed_call_whose_answer_cannot_be_read_keeps_its_slot(monkeypatch, t
     def not_json(req, timeout=0):
         body = {"model": "m", "choices": [{"message": {"content": "이건 JSON이 아님"}}], "usage": {}}
         return _FakeResp(json.dumps(body).encode())
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", not_json)
+    monkeypatch.setattr(llm_arm, "_open", not_json)
     chat = llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log))
     with pytest.raises(json.JSONDecodeError):
         chat.json_call("p")
@@ -298,7 +298,7 @@ def _restart(monkeypatch):
 
 def test_the_cap_continues_from_the_calls_already_in_the_audit_file(monkeypatch, tmp_path, fresh_counter):
     sent, log = [], tmp_path / "e65.jsonl"
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     first = llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log))
     for i in range(3):
         first.json_call(str(i))
@@ -321,7 +321,7 @@ def test_prior_calls_count_successes_billed_errors_and_broken_lines_but_not_unbi
     ]) + "\n", encoding="utf-8")
     assert llm_arm._prior_calls(str(log)) == 3
     assert llm_arm._prior_calls(str(tmp_path / "없는-파일.jsonl")) == 0
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     chat = llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log))
     chat.json_call("하나")                                                         # 3 + 1 = 4
     with pytest.raises(SystemExit):
@@ -331,7 +331,7 @@ def test_prior_calls_count_successes_billed_errors_and_broken_lines_but_not_unbi
 def test_the_existing_calls_are_added_once_per_file_even_with_several_chats(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "two.jsonl"
     log.write_text("\n".join(json.dumps({"status": "ok"}) for _ in range(2)) + "\n", encoding="utf-8")
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     a, b = llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log)), llm_arm.Chat(KEY, "m", max_calls=4, audit_path=str(log))
     a.json_call("1"); b.json_call("2")                                           # 2 + 1 + 1 = 4 (기존 2회를 두 번 더하지 않는다)
     with pytest.raises(SystemExit):
@@ -342,7 +342,7 @@ def test_an_audit_file_that_cannot_be_read_stops_the_run_instead_of_guessing(mon
     unreadable = tmp_path / "is-a-folder.jsonl"
     unreadable.mkdir()                                                           # 파일이 아니라 폴더 — 이전 호출 수를 알 수 없다
     sent = []
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     with pytest.raises(SystemExit) as e:
         llm_arm.Chat(KEY, "m", max_calls=10, audit_path=str(unreadable)).json_call("x")
     assert "읽지 못해" in str(e.value.code) and sent == []                        # 네트워크 요청이 나가지 않았다
@@ -351,7 +351,7 @@ def test_an_audit_file_that_cannot_be_read_stops_the_run_instead_of_guessing(mon
 def test_without_a_cap_prior_calls_are_not_counted(monkeypatch, tmp_path, fresh_counter):
     log = tmp_path / "many.jsonl"
     log.write_text("\n".join(json.dumps({"status": "ok"}) for _ in range(500)) + "\n", encoding="utf-8")
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen([]))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen([]))
     chat = llm_arm.Chat(KEY, "m", audit_path=str(log))                           # 상한이 없으면 기록 수와 무관하다
     assert chat.json_call("x") == {"ok": True}
 
@@ -362,7 +362,7 @@ def test_a_billed_call_whose_answer_cannot_be_read_keeps_its_usage_and_model_in_
     def not_json(req, timeout=0):
         body = {"model": "gpt-4o-mini-2024-07-18", "choices": [{"message": {"content": "JSON이 아님"}}], "usage": {"total_tokens": 3, "prompt_tokens": 2}}
         return _FakeResp(json.dumps(body).encode())
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", not_json)
+    monkeypatch.setattr(llm_arm, "_open", not_json)
     chat = llm_arm.Chat(KEY, "gpt-4o-mini", max_calls=1, audit_path=str(log))
     with pytest.raises(json.JSONDecodeError):
         chat.json_call("p")
@@ -385,7 +385,7 @@ def test_w1_a_reservation_is_on_disk_before_the_request_is_sent(monkeypatch, tmp
     def look(req, timeout=0):
         seen.append(_lines(log) if log.exists() else [])                           # 요청이 나가는 순간 파일에 무엇이 있었나
         return _fake_urlopen([])(req, timeout)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", look)
+    monkeypatch.setattr(llm_arm, "_open", look)
     llm_arm.Chat(KEY, "m", max_calls=3, audit_path=str(log)).json_call("하나")
     (before,) = seen
     assert [l["status"] for l in before] == ["reserved"] and before[0]["call_id"]
@@ -403,7 +403,7 @@ def test_w1_if_the_reservation_cannot_be_written_no_request_is_sent(monkeypatch,
             raise OSError("디스크 가득 참")
         real(f, entry)
     monkeypatch.setattr(llm_arm, "_append_line", fail_reserve)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     with pytest.raises(SystemExit) as e:
         llm_arm.Chat(KEY, "m", max_calls=cap, audit_path=str(tmp_path / "w1b.jsonl")).json_call("x")
     assert sent == [] and "예약" in str(e.value.code)
@@ -418,7 +418,7 @@ def test_w2_an_audit_write_failure_after_the_answer_keeps_the_call_counted_after
             raise OSError("디스크 가득 참")                                        # 응답은 받았는데(과금) 성공 줄을 못 씀
         real(path, entry)
     monkeypatch.setattr(llm_arm, "_append_audit", fail_ok)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     with pytest.raises(OSError):
         llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("x")
     assert llm_arm._PROCESS_CALLS == 1                                               # 같은 프로세스에서도 돌려주지 않는다
@@ -437,7 +437,7 @@ def test_w2_a_failure_where_the_request_may_have_gone_out_stays_counted(monkeypa
 
     def boom(req, timeout=0):
         raise exc
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(llm_arm, "_open", boom)
     with pytest.raises(BaseException):
         llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log)).json_call("x")
     assert llm_arm._PROCESS_CALLS == 1
@@ -455,7 +455,7 @@ def test_w2_an_http_rejection_still_releases_the_reservation_across_restart(monk
 
     def boom(req, timeout=0):
         raise urllib.error.HTTPError("u", 401, "unauthorized", {}, io.BytesIO(b"no"))
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(llm_arm, "_open", boom)
     with pytest.raises(SystemExit):
         llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("x")
     assert llm_arm._PROCESS_CALLS == 0 and llm_arm._prior_calls(str(log)) == 0
@@ -490,7 +490,7 @@ def _status_then_ok(codes, sent):
 def test_r_each_retry_is_its_own_reservation(monkeypatch, tmp_path, fresh_counter):
     log, sent = tmp_path / "r.jsonl", []
     monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([500, 502, 503], sent))
+    monkeypatch.setattr(llm_arm, "_open", _status_then_ok([500, 502, 503], sent))
     assert llm_arm.Chat(KEY, "m", max_calls=10, audit_path=str(log)).json_call("x") == {"ok": True}
     assert len(sent) == 4 and [l["status"] for l in _lines(log)].count("reserved") == 4
     assert llm_arm._prior_calls(str(log)) == 4                                        # 실제 요청 4번 = 상한 4회
@@ -499,7 +499,7 @@ def test_r_each_retry_is_its_own_reservation(monkeypatch, tmp_path, fresh_counte
 def test_r_retries_stop_at_the_cap(monkeypatch, tmp_path, fresh_counter):
     log, sent = tmp_path / "r2.jsonl", []
     monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([500, 500, 500, 500], sent))
+    monkeypatch.setattr(llm_arm, "_open", _status_then_ok([500, 500, 500, 500], sent))
     with pytest.raises(SystemExit) as e:
         llm_arm.Chat(KEY, "m", max_calls=2, audit_path=str(log)).json_call("x")
     assert len(sent) == 2 and "상한" in str(e.value.code)                             # 승인 2회를 넘는 재시도는 나가지 않는다
@@ -508,7 +508,7 @@ def test_r_retries_stop_at_the_cap(monkeypatch, tmp_path, fresh_counter):
 def test_r_an_uncertain_final_status_is_not_given_back(monkeypatch, tmp_path, fresh_counter):
     log, sent = tmp_path / "r3.jsonl", []
     monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([429, 429, 429, 429], sent))
+    monkeypatch.setattr(llm_arm, "_open", _status_then_ok([429, 429, 429, 429], sent))
     with pytest.raises(SystemExit):
         llm_arm.Chat(KEY, "m", max_calls=10, audit_path=str(log)).json_call("x")
     assert len(sent) == 4 and llm_arm._prior_calls(str(log)) == 4
@@ -529,7 +529,7 @@ def urlopen(req, timeout=0):
     time.sleep(0.3)                                    # 응답을 늦게 받아 두 프로세스가 겹치게 한다
     body = {"model": "m", "choices": [{"message": {"content": json.dumps({"ok": True})}}], "usage": {}}
     return R(json.dumps(body).encode())
-llm_arm.urllib.request.urlopen = urlopen
+llm_arm._open = urlopen
 while not os.path.exists(go): time.sleep(0.005)        # 두 프로세스를 같은 순간에 출발시킨다
 try:
     llm_arm.Chat("k", "m", max_calls=1, audit_path=log).json_call("x"); print("ok")
@@ -572,12 +572,12 @@ def test_n_a_killed_request_after_a_truncated_line_still_stops_at_the_cap(monkey
     def killed(req, timeout=0):
         sent.append(req)
         raise KeyboardInterrupt()                                                     # 요청은 나갔고 결과를 남기기 전에 끝남
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", killed)
+    monkeypatch.setattr(llm_arm, "_open", killed)
     monkeypatch.setattr(llm_arm.Chat, "_finish_error", lambda *a, **k: None)        # 강제 종료처럼 결과 줄도 남지 않음
     with pytest.raises(KeyboardInterrupt):
         llm_arm.Chat(KEY, "m", max_calls=2, audit_path=str(log)).json_call("x")
     _restart(monkeypatch)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _fake_urlopen(sent))
+    monkeypatch.setattr(llm_arm, "_open", _fake_urlopen(sent))
     with pytest.raises(SystemExit):
         llm_arm.Chat(KEY, "m", max_calls=2, audit_path=str(log)).json_call("y")     # 끊긴 줄 1 + 끊긴 요청 1 = 2 → 더 보내지 않는다
     assert len(sent) == 1
@@ -595,7 +595,72 @@ def test_n_result_lines_are_also_kept_on_their_own_line(tmp_path):
 def test_r_other_server_errors_and_timeouts_are_not_given_back(monkeypatch, tmp_path, fresh_counter, code):
     log, sent = tmp_path / f"s{code}.jsonl", []
     monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
-    monkeypatch.setattr(llm_arm.urllib.request, "urlopen", _status_then_ok([code], sent))
+    monkeypatch.setattr(llm_arm, "_open", _status_then_ok([code], sent))
     with pytest.raises(SystemExit):
         llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log)).json_call("x")
     assert len(sent) == 1 and llm_arm._prior_calls(str(log)) == 1                   # 처리됐을 수 있어 돌려주지 않는다(다시 시도도 하지 않음)
+
+
+# ── 돌려주는 것은 4xx 거절(408·429 제외)뿐 — 3xx 등 그 밖의 HTTP 상태도 예약을 유지(#196 자동 리뷰 d421a8d 필수 보완) ──
+@pytest.mark.parametrize("code", [300, 302, 304, 399, 600])
+def test_r_non_4xx_http_statuses_keep_the_reservation(monkeypatch, tmp_path, fresh_counter, code):
+    log, sent = tmp_path / f"h{code}.jsonl", []
+    monkeypatch.setattr(llm_arm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_arm, "_open", _status_then_ok([code], sent))
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("x")
+    assert len(sent) == 1 and llm_arm._prior_calls(str(log)) == 1                    # 다시 시도하지 않고, 상한에서 돌려주지도 않는다
+    _restart(monkeypatch)
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("y")     # 상한 1을 이미 썼다
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 422, 499])
+def test_r_4xx_rejections_other_than_408_429_give_the_slot_back(monkeypatch, tmp_path, fresh_counter, code):
+    log, sent = tmp_path / f"r{code}.jsonl", []
+    monkeypatch.setattr(llm_arm, "_open", _status_then_ok([code], sent))
+    with pytest.raises(SystemExit):
+        llm_arm.Chat(KEY, "m", max_calls=1, audit_path=str(log)).json_call("x")
+    assert len(sent) == 1 and llm_arm._prior_calls(str(log)) == 0
+
+
+# ── 리다이렉트는 따라가지 않는다(#197 자동 리뷰 7998680 필수 보완) ──
+# 실제 urllib으로 확인한다: POST가 301~303을 받으면 urllib 기본 처리기는 새 요청을 만들어 따라가며 Authorization 헤더도 복사한다.
+# 따라가면 예약 1회에 요청이 2번 나가고 키가 리다이렉트 대상에 전달된다. 3xx는 처리 여부를 알 수 없는 응답으로 상한에 남긴다.
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_r_redirects_are_not_followed_and_the_key_stays_home(monkeypatch, tmp_path, fresh_counter, code):
+    import http.server
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def _any(self):
+            hits.append((self.command, self.path, self.headers.get("Authorization")))
+            if self.path == "/v1/chat":
+                self.send_response(code)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                body = json.dumps({"model": "m", "choices": [{"message": {"content": "{}"}}], "usage": {}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        do_GET = do_POST = _any
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setattr(llm_arm, "URL", f"http://127.0.0.1:{srv.server_address[1]}/v1/chat")
+        log = tmp_path / f"redir{code}.jsonl"
+        with pytest.raises(SystemExit):
+            llm_arm.Chat(KEY, "m", max_calls=5, audit_path=str(log)).json_call("x")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert [h[1] for h in hits] == ["/v1/chat"]                                     # 리다이렉트 대상에는 아무 요청도(키도) 가지 않았다
+    assert llm_arm._prior_calls(str(log)) == 1                                      # 처리 여부를 알 수 없어 상한에 남는다

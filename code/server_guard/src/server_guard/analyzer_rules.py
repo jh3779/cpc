@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
+import stat
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -165,12 +167,50 @@ def _read_text(path: Path, root: Path) -> str:
     if is_secret_file(path.name.lower()):
         return ""
     try:
-        if not path.resolve().is_relative_to(root.resolve()):
+        real = path.resolve()
+        if not real.is_relative_to(root.resolve()):
             return ""
-        with path.open("r", encoding="utf-8", errors="ignore") as f:
+        if is_secret_file(real.name.lower()):                       # 링크의 대상이 키 파일이면 이름이 달라도 열지 않는다(D-070 보안-4)
+            return ""
+        # 검사한 확정 경로 `real`을 연다(원래 링크 `path`를 다시 열면 검사와 열기 사이에 링크를 바꿔 우회할 수 있다, 자동 리뷰 #191).
+        fd = _open_verified_regular_file(real)
+        if fd is None:
+            return ""
+        with os.fdopen(fd, "r", encoding="utf-8", errors="ignore") as f:
             return f.read(MAX_FILE_BYTES)
     except OSError:
         return ""
+
+
+def is_link_or_reparse_point(info: os.stat_result) -> bool:
+    """심볼릭 링크와 Windows 재분석 지점(정션 포함)을 링크로 본다(`analyzer_llm`과 같은 판정을 공유한다)."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _open_verified_regular_file(path: Path) -> int | None:
+    """`path`가 링크가 아닌 일반 파일이고, 연 핸들이 **열기 전에 본 바로 그 파일**일 때만 파일 기술자를 돌려준다. 아니면 None(읽지 않음).
+
+    불변 조건: `O_NOFOLLOW` 유무와 관계없이, 검사 뒤 링크로 바뀐 경로의 대상 내용은 읽지 않는다(자동 리뷰 #191 2차).
+    `O_NOFOLLOW`가 없는 플랫폼(Windows 등)에서는 `os.open`이 링크를 따라가므로, 열기 전 `lstat`(st_dev·st_ino)과 연 핸들의 `fstat`을
+    대조해 다르면 닫고 읽지 않는다. st_ino가 0이라 같은 파일인지 확인할 수 없으면 역시 읽지 않는다(실패-폐쇄).
+    `analyzer_llm.read_safe_bytes`와 같은 구조다(그쪽은 링크 자체를 거부하는 다른 정책이라 함수를 그대로 쓰지 않는다).
+    중간 폴더를 악의적으로 동시에 바꾸는 경우까지 모두 막는 것은 아니다(같은 한계).
+    """
+    before = os.lstat(path)
+    if is_link_or_reparse_point(before) or not stat.S_ISREG(before.st_mode) or before.st_ino == 0:
+        return None
+    # `O_NOFOLLOW`는 있으면 한 겹 더 막는다(없어도 아래 대조가 막는다). `O_NONBLOCK`은 FIFO를 열다 멈추지 않게 한다.
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if stat.S_ISREG(opened.st_mode) and opened.st_ino != 0 and (opened.st_dev, opened.st_ino) == (before.st_dev, before.st_ino):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
 
 
 def _find_first(by_name: dict[str, Path], names: tuple[str, ...]) -> Path | None:

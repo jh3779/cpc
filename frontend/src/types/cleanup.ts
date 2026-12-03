@@ -75,6 +75,7 @@ export type CleanupResultData = {
   approvedAtLabel: string
   rows: CleanupResultRow[]
   remainingCostLines: string[]
+  running?: boolean // 서버의 백그라운드 실행(실제 AWS 모드)이 아직 끝나지 않았다 — 참인 동안 화면은 결과를 다시 묻는다
 }
 
 // --- 실패 항목 재검토 ---

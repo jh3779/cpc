@@ -11,7 +11,7 @@ import stat
 
 from .analyzer_rules import (
     ProjectProfile, MAX_FILES, MAX_FILE_BYTES,
-    IGNORED_DIR_NAMES, is_secret_file,
+    IGNORED_DIR_NAMES, is_secret_file, is_link_or_reparse_point,
 )
 
 
@@ -78,12 +78,8 @@ def _reason(error: Exception) -> str:
     return str(error) if isinstance(error, UnsafeFile) else type(error).__name__
 
 
-def _is_link(info: os.stat_result) -> bool:
-    # Reject Windows reparse points (including junctions) as well as symlinks.
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0)
-        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    )
+# Reject Windows reparse points (including junctions) as well as symlinks (shared with analyzer_rules).
+_is_link = is_link_or_reparse_point
 
 
 def _checked_stat(entry: Path, root: Path) -> os.stat_result:
