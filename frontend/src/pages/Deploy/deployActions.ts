@@ -39,7 +39,8 @@ export async function connectServerRole(planId: string): Promise<{ connected: tr
 
 const VERDICT_MAP: Record<string, GateVerdict> = { ALLOW: 'allow', HOLD: 'hold', DENY: 'deny' }
 
-export type SubmitApprovalResult = { verdict: GateVerdict | null; held: boolean }
+// 게이트 판정(verdict)과 실제 실행 결과(status·created·error)를 따로 들고 온다 — 허용이어도 실행이 계획과 다르게 끝날 수 있다(#218 리뷰).
+export type SubmitApprovalResult = { verdict: GateVerdict | null; held: boolean; status: string; created: string[]; error: string | null }
 
 export async function submitApproval(
   planId: string,
@@ -58,7 +59,13 @@ export async function submitApproval(
     // 승인 직전에 서버 모드를 다시 받아(캐시 아님) 화면 표기와 같을 때만 보내고, 서버도 그 값을 대조한다
     const guard = action === 'approve' ? await freshBackendGuard() : undefined
     const result = await submitDeployApproval(planId, action, input.digest, input.feeConfirmed, guard)
-    return { verdict: result.verdict ? (VERDICT_MAP[result.verdict] ?? 'hold') : null, held: result.held }
+    return {
+      verdict: result.verdict ? (VERDICT_MAP[result.verdict] ?? 'hold') : null,
+      held: result.held,
+      status: result.status,
+      created: result.created ?? [],
+      error: result.error ?? null,
+    }
   } catch (error) {
     throw error instanceof ApiError ? new DeployActionError(error.message) : error
   }

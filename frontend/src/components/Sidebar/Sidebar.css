@@ -99,7 +99,6 @@
   flex-direction: column;
   gap: 8px;
   padding: 8px;
-  margin-top: auto;
 }
 
 .ps-tagline-title {
@@ -116,8 +115,33 @@
   color: #5c6d7d;
 }
 
-.ps-account {
+/* 계정 상자와 하단 문구를 한 묶음으로 바닥에 붙인다(자동 여백이 둘이면 남는 높이를 나눠 사이가 벌어진다, #218 리뷰) */
+.ps-sidebar-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   margin-top: auto;
+}
+
+.ps-step--blocked {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ps-step-notice {
+  margin: 8px 4px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8a4b00;
+}
+
+.ps-account-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #b42318;
+}
+
+.ps-account {
   padding: 12px;
   border: 1px solid #e3edf5;
   border-radius: 12px;
