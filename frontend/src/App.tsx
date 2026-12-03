@@ -24,7 +24,8 @@ function App() {
   if (page === 'deploy') return <DeployPageContainer design={design} onNavigate={handleNavigate} />
   if (page === 'ops') return <OpsPageContainer planId={planId} onNavigate={handleNavigate} />
   if (page === 'cleanup') return <CleanupPage planId={planId} onNavigate={handleNavigate} />
-  return <ProjectStartPage onNavigate={handleNavigate} />
+  // 시작 화면에서 새 프로젝트를 분석하거나 지우면 옛 설계 계획은 더 이상 승인 대상이 아니다(#213 리뷰).
+  return <ProjectStartPage onNavigate={handleNavigate} onProjectChange={() => setDesign(undefined)} />
 }
 
 export default App
