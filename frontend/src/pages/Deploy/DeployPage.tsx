@@ -16,6 +16,8 @@ import { useBackendMode } from '../../hooks/useBackendMode'
 import type { BackendModeState } from '../../hooks/useBackendMode'
 import NextStep from '../../components/NextStep/NextStep'
 import Teardown from '../../components/Teardown/Teardown'
+import MfaCodeInput from '../../components/MfaCodeInput/MfaCodeInput'
+import { MFA_CODE_PATTERN } from '../../lib/mfaCode'
 import { useStepGuard } from '../../context/stepGuardContext'
 import { deployFinished } from '../../lib/stepGuard'
 import type { DeployRecord } from '../../lib/stepGuard'
@@ -36,7 +38,9 @@ function overviewCopy(backend: BackendModeState): { title: string; pill: string;
     return {
       title: '실제 AWS에 만들 수 있어요 — 역할 연결과 승인 뒤에만',
       pill: '승인은 요청서에서',
-      reason: '역할 연결 → 요청서·예상 요금 확인 → 승인. 승인하면 서버를 띄운 터미널이 MFA 코드를 물어요.',
+      reason: backend.mfaOnScreen
+        ? '역할 연결 → 요청서·예상 요금 확인 → 인증 앱의 MFA 코드를 넣고 승인.'
+        : '역할 연결 → 요청서·예상 요금 확인 → 승인. 승인하면 서버를 띄운 터미널이 MFA 코드를 물어요.',
       footnote: '승인하면 실제 AWS에 자원을 만들어요(요금이 생겨요). 만든 뒤 50분이 되면 서버가 스스로 지우고, 만든 서버(EC2)도 50분에 스스로 꺼지고 종료돼요.',
     }
   }
@@ -335,7 +339,9 @@ function AwsConnect({
                 <p>× MFA 코드 없이 만들기</p>
               </div>
               <p className="ps-deploy-aws-permission-note">
-                승인하면 서버를 띄운 터미널이 MFA 코드를 물어요. 코드를 넣어야 실제로 만들어요.
+                {backend.mfaOnScreen
+                  ? '승인할 때 요청서에서 인증 앱의 MFA 코드를 넣어요. 코드를 넣어야 실제로 만들어요.'
+                  : '승인하면 서버를 띄운 터미널이 MFA 코드를 물어요. 코드를 넣어야 실제로 만들어요.'}
               </p>
             </>
           ) : (
@@ -415,6 +421,8 @@ function ApprovalRequest({
   approveBlockedReason,
   feeConfirmed,
   onToggleFeeConfirmed,
+  mfaCode,
+  onMfaCodeChange,
   submitStatus,
   submitError,
   submitVerdict,
@@ -432,6 +440,8 @@ function ApprovalRequest({
   approveBlockedReason: string | null
   feeConfirmed: boolean
   onToggleFeeConfirmed: () => void
+  mfaCode: string
+  onMfaCodeChange: (next: string) => void
   submitStatus: ApprovalSubmitStatus
   submitError: string | null
   submitVerdict: GateVerdict | null
@@ -557,16 +567,30 @@ function ApprovalRequest({
                 <input type="checkbox" checked={feeConfirmed} onChange={onToggleFeeConfirmed} />
                 <span>예상 요금을 확인했어요</span>
               </label>
+              {backend.mfaOnScreen && !isSubmitted && (
+                <MfaCodeInput value={mfaCode} onChange={onMfaCodeChange} disabled={isSubmitting} />
+              )}
               <div className="ps-deploy-approval-actions">
                 <button
                   type="button"
                   className="ps-deploy-primary-button"
-                  disabled={!feeConfirmed || !canApprove || !awsConnected || isSubmitting || isSubmitted || backend.mode === null || !backend.deployEnabled}
+                  disabled={
+                    !feeConfirmed ||
+                    !canApprove ||
+                    !awsConnected ||
+                    isSubmitting ||
+                    isSubmitted ||
+                    backend.mode === null ||
+                    !backend.deployEnabled ||
+                    (backend.mfaOnScreen && !MFA_CODE_PATTERN.test(mfaCode))
+                  }
                   onClick={onSubmit}
                 >
                   {isSubmitting
                     ? backend.mode === 'aws-start'
-                      ? 'MFA 코드를 기다려요(서버 터미널)…'
+                      ? backend.mfaOnScreen
+                        ? 'AWS 세션을 만들고 배포하는 중…'
+                        : 'MFA 코드를 기다려요(서버 터미널)…'
                       : '승인 처리 중…'
                     : isSubmitted
                       ? '승인 완료'
@@ -691,6 +715,8 @@ export default function DeployPage({
   const [awsError, setAwsError] = useState<string | null>(null)
 
   const [feeConfirmed, setFeeConfirmed] = useState(false)
+  const [mfaCode, setMfaCode] = useState('') // 실제 배포 모드: 이번 승인에만 쓰고 보낸 뒤 비운다
+  const { mfaOnScreen } = useBackendMode()
   const [submitStatus, setSubmitStatus] = useState<ApprovalSubmitStatus>('idle')
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitVerdict, setSubmitVerdict] = useState<GateVerdict | null>(null)
@@ -729,9 +755,12 @@ export default function DeployPage({
     }
     setSubmitError(null)
     try {
+      const code = action === 'approve' && mfaOnScreen ? mfaCode : undefined
+      if (action === 'approve') setMfaCode('') // 코드는 한 번만 쓴다(틀렸으면 새 코드를 넣는다)
       const result = await submitApproval(approvalData.planId, action, {
         digest: approvalData.digest,
         feeConfirmed,
+        mfaCode: code,
       })
       if (action === 'approve') {
         setSubmitVerdict(result.verdict)
@@ -787,6 +816,8 @@ export default function DeployPage({
           data={approvalData}
           approveBlockedReason={approveBlockedReason}
           feeConfirmed={feeConfirmed}
+          mfaCode={mfaCode}
+          onMfaCodeChange={setMfaCode}
           onToggleFeeConfirmed={() => setFeeConfirmed((value) => !value)}
           submitStatus={submitStatus}
           submitError={submitError}

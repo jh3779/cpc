@@ -1,0 +1,26 @@
+.ps-mfa-code {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+
+.ps-mfa-code-label {
+  font-size: 14px;
+  color: #344154;
+}
+
+.ps-mfa-code-input {
+  width: 9.5em;
+  padding: 8px 10px;
+  border: 1px solid #c3ccd6;
+  border-radius: 8px;
+  font-size: 18px;
+  letter-spacing: 0.2em;
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-mfa-code-input:focus {
+  outline: 2px solid #10171f;
+  outline-offset: 1px;
+}

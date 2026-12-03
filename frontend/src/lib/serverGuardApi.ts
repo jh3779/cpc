@@ -119,14 +119,17 @@ export function submitDeployApproval(
   digest: string,
   feeConfirmed: boolean,
   guard?: { expected_mode: string; server_instance: string },
+  mfaCode?: string,
 ): Promise<ApprovalSubmitResponse> {
-  // 승인(approve)이면 `guard`(승인 직전에 다시 받은 서버 모드·인스턴스, 서버가 대조한다)를 함께 보낸다
+  // 승인(approve)이면 `guard`(승인 직전에 다시 받은 서버 모드·인스턴스, 서버가 대조한다)를 함께 보낸다.
+  // 실제 배포 모드에서는 MFA 코드도 함께 보낸다(서버는 그 세션을 만들 때 한 번 쓰고 버린다)
   return apiPost<ApprovalSubmitResponse>('/api/deploy/approval/submit', {
     plan_id: planId,
     action,
     digest,
     fee_confirmed: feeConfirmed,
     ...(guard ?? {}),
+    ...(mfaCode ? { mfa_code: mfaCode } : {}),
   })
 }
 
@@ -198,6 +201,7 @@ export type BackendModeResponse = {
   deploy_enabled: boolean // 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다
   deploy_blocked_reason: string | null
   start_role_name?: string | null // 실제 배포 모드의 시작용 역할 이름(계정 번호 없이)
+  mfa_on_screen?: boolean // 승인·되돌리기 때 MFA 코드를 화면에서 받는가(aws-start)
 }
 
 export function getBackendMode(): Promise<BackendModeResponse> {
@@ -243,10 +247,15 @@ export type TeardownResponse = {
   auto_teardown_at?: string | null // 실제 배포 모드: 이 시각까지 안 지우면 서버가 지운다
   next_retry_at?: string | null // 다 지우지 못했으면 서버가 다시 시도할 시각
   attempts?: number
+  mfa_needed?: boolean // 실제 배포 모드: 배포 세션이 끝나 되돌리려면 MFA 코드가 필요하다
 }
 
-export function startTeardown(planId: string, guard: { expected_mode: string; server_instance: string }): Promise<TeardownResponse> {
-  return apiPost<TeardownResponse>('/api/deploy/teardown', { plan_id: planId, ...guard })
+export function startTeardown(
+  planId: string,
+  guard: { expected_mode: string; server_instance: string },
+  mfaCode?: string,
+): Promise<TeardownResponse> {
+  return apiPost<TeardownResponse>('/api/deploy/teardown', { plan_id: planId, ...guard, ...(mfaCode ? { mfa_code: mfaCode } : {}) })
 }
 
 export function getTeardown(planId: string): Promise<TeardownResponse> {

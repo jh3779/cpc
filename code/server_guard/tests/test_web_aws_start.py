@@ -25,9 +25,9 @@ BOUNDARY = f"arn:aws:iam::{ACCT}:policy/sg-start-boundary"
 
 
 class FakeSts:
-    def __init__(self, fail: bool = False):
+    def __init__(self, fail: bool = False, ttl: timedelta = timedelta(hours=1)):
         self.calls: list[dict] = []
-        self.fail = fail
+        self.fail, self.ttl = fail, ttl
 
     def assume_role(self, **kw):
         self.calls.append(kw)
@@ -35,7 +35,7 @@ class FakeSts:
             from botocore.exceptions import ClientError
             raise ClientError({"Error": {"Code": "AccessDenied", "Message": "MultiFactorAuthentication failed"}}, "AssumeRole")
         return {"Credentials": {"AccessKeyId": "ASIAFAKE", "SecretAccessKey": "S" * 40, "SessionToken": "T",
-                                "Expiration": datetime.now(timezone.utc) + timedelta(hours=1)},
+                                "Expiration": datetime.now(timezone.utc) + self.ttl},
                 "AssumedRoleUser": {"Arn": f"arn:aws:sts::{ACCT}:assumed-role/sg-start-test/server-guard-l2"}}
 
 
@@ -123,13 +123,13 @@ UPLOAD = [("files", ("shop/requirements.txt", b"flask\n", "text/plain")),
           ("files", ("shop/app.py", b"from flask import Flask\napp = Flask(__name__)\n", "text/plain"))]
 
 
-def approve(c: TestClient) -> dict:
+def approve(c: TestClient, **extra) -> dict:
     a = c.post("/api/analyze/upload", files=UPLOAD).json()
     d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
     b = c.get("/api/backend").json()
     assert c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": START_ROLE}).status_code == 200
     r = c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
-                                                    "expected_mode": b["mode"], "server_instance": b["instance"]})
+                                                    "expected_mode": b["mode"], "server_instance": b["instance"], **extra})
     return {"plan": d, "backend": b, "response": r}
 
 
@@ -827,3 +827,125 @@ def test_a_teardown_that_slips_in_before_the_unconfirmed_mark_still_does_not_clo
     assert first["status"] == "left"                                          # 의도 기록이 확정 전이면 「완료」로 닫지 않는다
     w.timers.fire()
     assert wait_teardown(w.backend, pid)["status"] == "done"
+
+
+# ---- 화면에서 MFA 코드 받기(서버 터미널을 보지 않아도 되게) ----
+def _client_for(w, monkeypatch):
+    monkeypatch.setattr(api, "BACKEND", w.backend)
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    return TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+
+
+def _files_contain(root, needle: str) -> list[str]:
+    hits = []
+    for f in root.rglob("*"):
+        if f.is_file() and needle.encode() in f.read_bytes():
+            hits.append(str(f))
+    return hits
+
+
+def test_an_mfa_code_from_the_screen_makes_the_session_without_asking_the_terminal(tmp_path, monkeypatch):
+    from server_guard import web_history as wh
+    monkeypatch.setattr(api, "HISTORY", wh.HistoryStore.from_env({wh.ENV_WEB_DB: str(tmp_path / "web.db")}))
+    w = World(tmp_path)
+    c = _client_for(w, monkeypatch)
+    assert c.get("/api/backend").json()["mfa_on_screen"] is True
+    out = approve(c, mfa_code="654321")
+    assert out["response"].status_code == 200 and out["response"].json()["verdict"] == "ALLOW", out["response"].text
+    assert w.prompt.calls == 0 and w.sts.calls[0]["TokenCode"] == "654321"
+    plan_id = out["plan"]["plan_id"]
+    assert c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()["mfa_needed"] is False   # 배포 세션이 살아 있으면 되돌리기에 다시 묻지 않는다
+    assert _files_contain(tmp_path, "654321") == []                                         # 기록·원장·작업 기록 어디에도 코드를 남기지 않는다
+
+
+@pytest.mark.parametrize("code", ["12345", "1234567", "12345a", " 123456", "１２３４５６"])
+def test_a_malformed_code_is_refused_before_any_aws_call_and_never_echoed(site, code):
+    w, c = site
+    r = approve(c, mfa_code=code)["response"]
+    assert r.status_code == 400 and "6자리" in r.text and code.strip() not in r.text
+    assert w.sts.calls == [] and w.prompt.calls == 0 and w.backend.deploy.run_ledger.used() == 0
+
+
+def test_a_wrong_code_says_so_gives_the_start_back_and_is_not_kept(tmp_path, monkeypatch):
+    bad = FakeSts(fail=True)
+    w = World(tmp_path, sts=bad)
+    c = _client_for(w, monkeypatch)
+    r = approve(c, mfa_code="111111")["response"]
+    assert r.status_code == 503 and "MFA 코드" in r.text and "111111" not in r.text
+    assert w.backend.deploy.run_ledger.used() == 0 and w.prompt.calls == 0
+    bad.fail = False
+    again = approve(c)["response"]                                         # 코드 없이 다시 — 지난 코드를 다시 쓰지 않고 (옛 방식대로) 터미널에 묻는다
+    assert again.status_code == 200 and w.prompt.calls == 1 and bad.calls[-1]["TokenCode"] == "123456"
+
+
+def test_an_expired_deploy_session_asks_the_screen_for_a_new_code_before_deleting(tmp_path, monkeypatch):
+    sts = FakeSts(ttl=timedelta(minutes=1))                                  # 바로 끝나는 세션(여유 5분보다 짧다)
+    w = World(tmp_path, sts=sts)
+    c = _client_for(w, monkeypatch)
+    out = approve(c, mfa_code="222222")
+    plan_id, inst = out["plan"]["plan_id"], out["backend"]["instance"]
+    assert out["response"].status_code == 200, out["response"].text
+    assert c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()["mfa_needed"] is True
+    bad = c.post("/api/deploy/teardown", json={"plan_id": plan_id, "expected_mode": "aws-start", "server_instance": inst, "mfa_code": "12"})
+    assert bad.status_code == 400 and len(sts.calls) == 1
+    sts.fail = True
+    wrong = c.post("/api/deploy/teardown", json={"plan_id": plan_id, "expected_mode": "aws-start", "server_instance": inst, "mfa_code": "333333"})
+    assert wrong.status_code == 503 and "MFA 코드" in wrong.text and "333333" not in wrong.text
+    assert c.get(f"/api/deploy/teardown?plan_id={plan_id}").json()["status"] == "not_started"   # 코드가 틀리면 지우기를 시작하지 않는다
+    sts.fail, sts.ttl = False, timedelta(hours=1)
+    r = c.post("/api/deploy/teardown", json={"plan_id": plan_id, "expected_mode": "aws-start", "server_instance": inst, "mfa_code": "444444"})
+    assert r.status_code == 200, r.text
+    assert wait_teardown(w.backend, plan_id)["status"] == "done" and mine(w.fake, plan_id) == []
+    assert w.prompt.calls == 0 and sts.calls[-1]["TokenCode"] == "444444"
+    assert {"Key": "provision-id", "Value": plan_id} in sts.calls[-1]["Tags"]   # 새 세션도 그 계획 태그로만
+
+
+def test_a_code_sent_while_the_session_is_alive_is_not_spent(site):
+    w, c = site
+    out = approve(c)
+    plan_id = out["plan"]["plan_id"]
+    r = c.post("/api/deploy/teardown", json={"plan_id": plan_id, "expected_mode": "aws-start", "server_instance": out["backend"]["instance"],
+                                             "mfa_code": "555555"})
+    assert r.status_code == 200 and wait_teardown(w.backend, plan_id)["status"] == "done"
+    assert len(w.sts.calls) == 1                                             # 살아 있는 배포 세션으로 지웠다(새 코드로 역할을 다시 맡지 않았다)
+
+
+def test_modes_without_screen_mfa_refuse_a_code(monkeypatch):
+    monkeypatch.setattr(api, "BACKEND", wb.make_backend({wb.ENV_WEB_BACKEND: "engine"}))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    assert c.get("/api/backend").json()["mfa_on_screen"] is False
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    b = c.get("/api/backend").json()
+    r = c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                    "expected_mode": b["mode"], "server_instance": b["instance"], "mfa_code": "123456"})
+    assert r.status_code == 400 and "MFA" in r.text
+
+
+def test_a_code_for_an_approval_refused_before_the_session_is_dropped(site):
+    w, c = site
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    b = c.get("/api/backend").json()
+    assert c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": START_ROLE}).status_code == 200
+    body = {"plan_id": d["plan_id"], "digest": d["digest"], "expected_mode": b["mode"], "server_instance": b["instance"]}
+    r = c.post("/api/deploy/approval/submit", json={**body, "fee_confirmed": False, "mfa_code": "777777"})   # 요금 확인 없음 → 세션 전에 거절
+    assert r.status_code == 400 and w.sts.calls == []
+    ok = c.post("/api/deploy/approval/submit", json={**body, "fee_confirmed": True})
+    assert ok.status_code == 200 and w.prompt.calls == 1 and w.sts.calls[0]["TokenCode"] == "123456"   # 거절된 요청의 코드를 다음 승인에 쓰지 않는다
+
+
+def test_the_screen_sends_and_reads_the_same_mfa_fields_as_the_server():
+    """화면(serverGuardApi.ts·useBackendMode.ts)이 서버의 필드 이름 그대로 보내고 읽는다 — 이름이 어긋나면 화면 입력이 조용히 무시되고 터미널이 묻는다."""
+    import pathlib
+    import re
+    front = pathlib.Path(__file__).resolve().parents[3] / "frontend/src"
+    ts = (front / "lib/serverGuardApi.ts").read_text(encoding="utf-8")
+    hook = (front / "hooks/useBackendMode.ts").read_text(encoding="utf-8")
+    assert "mfa_code" in api.DeployApprovalIn.model_fields and "mfa_code" in api.DeployTeardownIn.model_fields
+    assert len(re.findall(r"\{ mfa_code: mfaCode \}", ts)) == 2                     # 승인·되돌리기 두 요청 모두
+    assert "mfa_on_screen" in api.BackendOut.model_fields and "r.mfa_on_screen === true" in hook
+    assert "mfa_needed" in api.DeployTeardownOut.model_fields and "mfa_needed?: boolean" in ts
+    pattern = (front / "lib/mfaCode.ts").read_text(encoding="utf-8")
+    assert "/^[0-9]{6}$/" in pattern and wb.valid_mfa_code("123456") and not wb.valid_mfa_code("１２３４５６")

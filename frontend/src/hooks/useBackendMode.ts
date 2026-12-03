@@ -13,6 +13,7 @@ export type BackendModeState = {
   deployEnabled: boolean // 서버가 배포(생성)를 받는가 — 모르면 false(연결·승인 버튼을 막는다)
   deployBlockedReason: string | null
   startRoleName: string | null // 실제 배포 모드의 시작용 역할 이름(계정 번호 없이), 그 밖의 모드는 null
+  mfaOnScreen: boolean // 승인·되돌리기 때 MFA 코드를 화면에서 받는가(aws-start). 아니면 서버 터미널이 묻는다
 }
 
 const UNKNOWN: BackendModeState = {
@@ -22,6 +23,7 @@ const UNKNOWN: BackendModeState = {
   deployEnabled: false,
   deployBlockedReason: null,
   startRoleName: null,
+  mfaOnScreen: false,
 }
 
 // 정리 화면 오른쪽 안내의 모드별 설명. 모드 이름 자체(label)는 서버가 준 것을 쓴다.
@@ -60,6 +62,7 @@ async function fetchMode(): Promise<BackendModeState> {
       deployEnabled: r.deploy_enabled === true,
       deployBlockedReason: r.deploy_blocked_reason ?? null,
       startRoleName: r.start_role_name ?? null,
+      mfaOnScreen: r.mfa_on_screen === true,
     }
   } catch {
     return UNKNOWN

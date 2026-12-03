@@ -125,6 +125,61 @@ class SessionUnavailable(Exception):
     """배포용 세션을 만들지 못했다(MFA 실패·만료·거부 등) — 이때만 실행 칸을 되돌린다. 세션을 만든 뒤의 실패는 칸을 쓴 것으로 남긴다(#221 리뷰)."""
 
 
+class MfaRejected(Exception):
+    """AWS가 역할 맡기를 거절했다(AccessDenied) — 대개 MFA 코드가 틀렸거나 이미 쓴 코드다. 화면에 「새 코드로 다시」를 안내한다."""
+
+
+MFA_REJECTED_MESSAGE = "MFA 코드가 맞지 않거나 이미 쓴 코드예요 — 인증 앱에 새 코드가 나오면 그 코드로 다시 해 주세요."
+_SCREEN_MFA_CODE = re.compile(r"[0-9]{6}")                  # ASCII 숫자만(전각 숫자 등 유니코드 숫자는 받지 않는다)
+
+
+def valid_mfa_code(code: Any) -> bool:
+    return isinstance(code, str) and _SCREEN_MFA_CODE.fullmatch(code) is not None
+
+
+class ScreenMfa:
+    """aws-start: 화면에서 받은 MFA 코드를 **그 계획의 세션을 만들 때 한 번만** 쓴다.
+    코드는 이 객체의 메모리에만 두고, 쓰거나 요청이 끝나면 바로 버린다 — 파일·기록·로그·응답에 남기지 않는다.
+    화면이 코드를 주지 않았으면(옛 화면·서버를 켤 때·자동 정리) 예전처럼 서버 터미널에 묻는다."""
+
+    def __init__(self, session_for: Callable[..., Any], live: Callable[[str], bool]) -> None:
+        self._codes: dict[str, str] = {}
+        self._lock = threading.Lock()
+        self._session_for, self._live = session_for, live
+
+    def take(self, plan_id: str) -> str | None:
+        with self._lock:
+            return self._codes.pop(plan_id, None)
+
+    def offer(self, plan_id: str, code: str) -> None:
+        if not valid_mfa_code(code):
+            raise WebActionError(400, "MFA 코드는 숫자 6자리예요.")
+        with self._lock:
+            self._codes[plan_id] = code
+
+    def withdraw(self, plan_id: str) -> None:
+        with self._lock:
+            self._codes.pop(plan_id, None)
+
+    def needed(self, plan_id: str) -> bool:
+        """이 계획의 배포 세션이 없거나 곧 끝나면 True — 화면이 되돌리기 전에 코드를 받는다."""
+        return not self._live(plan_id)
+
+    def prime(self, plan_id: str, code: str) -> None:
+        """되돌리기 전에 세션을 **지금** 만든다(코드가 틀리면 지우기를 시작하지 않고 바로 알린다).
+        배포 세션이 살아 있으면 `session_for`가 그 세션을 돌려주므로 코드는 쓰이지 않고 아래에서 버려진다."""
+        self.offer(plan_id, code)
+        try:
+            self._session_for(plan_id, may_prompt=True)
+        except WebActionError:
+            raise
+        except Exception as exc:
+            raise WebActionError(503, MFA_REJECTED_MESSAGE if isinstance(exc, MfaRejected) else
+                                 f"AWS 세션을 만들지 못했어요({type(exc).__name__}) — 지우기를 시작하지 않았어요.") from None
+        finally:
+            self.withdraw(plan_id)
+
+
 class DeployStateStore:
     """실제 배포 모드: 이 서버가 실행한 배포의 기록(계획 ID·만든 자원 ID·종류·실행 시각·되돌리기 상태)을 파일 하나에 둔다.
     서버를 다시 켜도 「이번 배포 되돌리기」와 자동 정리가 이어지게 한다(#221 리뷰). 임시 파일 → fsync → 이름 바꾸기로 원자적으로 쓴다.
@@ -340,6 +395,8 @@ class DeployBackend:
                 self._ledger_quiet("release", plan_id, why=why)
             elif self.run_ledger is not None:               # 세션은 만들었다(MFA를 썼다) — 칸은 쓴 것으로 남긴다
                 self._ledger_quiet("finish", plan_id, outcome="connect_failed")
+            if why == MfaRejected.__name__:
+                raise WebActionError(503, f"{MFA_REJECTED_MESSAGE} 아무것도 만들지 않았어요.") from None
             raise WebActionError(503, f"클라우드 연결을 만들지 못했어요({why}) — 아무것도 만들지 않았어요.") from None
         run_now = self._now()                           # 세션 생성(aws: 사람의 MFA 입력)을 기다리는 동안 승인이 만료됐을 수 있다 — 실행 직전 시각으로 다시 본다
         if run_now >= dep.expires_at:
@@ -1435,6 +1492,7 @@ class WebBackend:
     mode: str
     deploy: DeployBackend | None = None        # mock이면 None(스텁 그대로)
     cleanup: CleanupBackend | None = None
+    mfa: ScreenMfa | None = None               # aws-start만: 화면에서 받은 MFA 코드(메모리에만, 한 번 쓰고 버린다)
     # 서버 인스턴스 ID(시작할 때마다 새로). 화면은 위험 작업 직전에 모드·인스턴스를 다시 받아 함께 보내고, 서버는 자기 것과 다르면 거부한다 —
     # 화면을 열어 둔 채 서버를 다른 모드로 다시 띄웠을 때 옛 표기를 믿고 승인하는 것을 막는다.
     instance: str = field(default_factory=lambda: secrets.token_hex(8))
@@ -1455,6 +1513,11 @@ class WebBackend:
     @property
     def start_role_name(self) -> str | None:
         return self.deploy.start_role_name if self.deploy is not None else None
+
+    @property
+    def mfa_on_screen(self) -> bool:
+        """화면에서 MFA 코드를 받는가(aws-start) — 받지 않는 모드에 코드를 보내면 거절한다."""
+        return self.mfa is not None
 
     def ops_report(self, plan_id: str) -> OpsReport:
         """운영 현황(D-049, 읽기 전용). mock은 보여 줄 실제 값이 없으므로 지어내지 않고 거절한다.
@@ -1702,9 +1765,20 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
                     sessions.pop(plan_id, None)
             if not may_prompt:
                 raise WebActionError(409, "이 계획을 배포할 때 만든 AWS 세션이 끝났어요 — 운영 조회는 세션이 살아 있는 동안만 돼요. 되돌리기는 MFA를 다시 입력하면 할 수 있어요.")
-            print(f"\n[CPC aws-start] 계획 {plan_id}의 시작용 세션을 만듭니다 — MFA 코드를 입력해 주세요.")
-            created = aws.create_session(config, token_provider=token_provider, sts=sts, env=env, purpose="start",
-                                         session_tags={aws.SESSION_TAG_KEY: plan_id})
+
+            def token() -> str:                                      # 화면이 준 코드가 있으면 그것을 한 번 쓰고, 없으면 서버 터미널에 묻는다
+                code = screen_mfa.take(plan_id)
+                if code is not None:
+                    return code
+                print(f"\n[CPC aws-start] 계획 {plan_id}의 시작용 세션을 만듭니다 — MFA 코드를 입력해 주세요.")
+                return (token_provider or aws._prompt_token)()
+            try:
+                created = aws.create_session(config, token_provider=token, sts=sts, env=env, purpose="start",
+                                             session_tags={aws.SESSION_TAG_KEY: plan_id})
+            except aws.SessionConfigError as exc:
+                if "AccessDenied" in str(exc):                       # AWS가 거절 — 대개 틀린·이미 쓴 MFA 코드(화면에 그렇게 안내한다)
+                    raise MfaRejected() from exc
+                raise
             sessions[plan_id] = created
             return created
 
@@ -1729,6 +1803,18 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
         except (subprocess.TimeoutExpired, OSError) as exc:
             return {"status": "ran", "stdout": "", "error": type(exc).__name__}
         return {"status": "ran", "stdout": out.stdout, "returncode": out.returncode}
+
+    def live(plan_id: str) -> bool:                                 # 잠금 없이 읽는다 — 터미널 MFA를 기다리는 동안에도 상태 조회가 멈추지 않게
+        current = sessions.get(plan_id)
+        if current is None:
+            return False
+        try:
+            current.require_valid(margin=START_SESSION_MARGIN)
+        except aws.SessionExpired:
+            return False
+        return True
+
+    screen_mfa = ScreenMfa(session_for, live)
 
     def cloud_for(plan_id: str) -> Any:
         try:
@@ -1770,4 +1856,5 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
                           "deploy_unresolved": len(FileIntentLog(intents_path).unresolved()), "starts_used": ledger.used(), "starts_limit": ledger.limit,
                           "auto_teardown_armed": len(armed)})
     backend.deploy = deploy
+    backend.mfa = screen_mfa
     return backend

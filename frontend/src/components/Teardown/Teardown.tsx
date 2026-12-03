@@ -3,6 +3,8 @@ import { ApiError } from '../../lib/apiClient'
 import { checkApp, getTeardown, startTeardown } from '../../lib/serverGuardApi'
 import type { AppCheckResponse, TeardownResponse } from '../../lib/serverGuardApi'
 import { freshBackendGuard, useBackendMode } from '../../hooks/useBackendMode'
+import MfaCodeInput from '../MfaCodeInput/MfaCodeInput'
+import { MFA_CODE_PATTERN } from '../../lib/mfaCode'
 import './Teardown.css'
 
 const CLEANUP_WITHIN_MINUTES = 60 // D-091: 만든 뒤 1시간 안에 정리
@@ -22,6 +24,7 @@ export default function Teardown({ planId }: { planId: string }) {
   const [busy, setBusy] = useState(false)
   const [appCheck, setAppCheck] = useState<AppCheckResponse | null>(null)
   const [checking, setChecking] = useState(false)
+  const [mfaCode, setMfaCode] = useState('') // 배포 세션이 끝났을 때만 받는다(보낸 뒤 비운다)
 
   useEffect(() => {
     let alive = true
@@ -56,8 +59,10 @@ export default function Teardown({ planId }: { planId: string }) {
   async function onTeardown() {
     setBusy(true)
     setError(null)
+    const code = askCode ? mfaCode : undefined
+    setMfaCode('')
     try {
-      setState(await startTeardown(planId, await freshBackendGuard()))
+      setState(await startTeardown(planId, await freshBackendGuard(), code))
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '되돌리기를 시작하지 못했어요.')
     } finally {
@@ -65,9 +70,12 @@ export default function Teardown({ planId }: { planId: string }) {
     }
   }
 
+  const realAws = backend.mode === 'aws-start'
+  const canStart = state !== null && (state.status === 'not_started' || state.status === 'failed')
+  // 배포 세션이 끝났으면 화면에서 MFA 코드를 받는다(서버가 화면 입력을 받을 때만 — 아니면 서버 터미널이 묻는다)
+  const askCode = realAws && backend.mfaOnScreen && state?.mfa_needed === true && canStart
   if (!state || !state.can_teardown) return null
   const deadline = state.executed_at ? new Date(new Date(state.executed_at).getTime() + CLEANUP_WITHIN_MINUTES * 60_000) : null
-  const realAws = backend.mode === 'aws-start'
   return (
     <div className="ps-teardown">
       <p className="ps-teardown-title">이번 배포{state.has_app ? ' · 앱 확인과' : ''} 되돌리기</p>
@@ -101,14 +109,23 @@ export default function Teardown({ planId }: { planId: string }) {
           {state.attempts ?? 0}번 시도).
         </p>
       )}
-      {(state.status === 'not_started' || state.status === 'failed') && (
-        <button type="button" className="ps-teardown-button" disabled={busy} onClick={onTeardown}>
+      {askCode && (
+        <>
+          <p className="ps-teardown-note">배포 때 만든 AWS 세션이 끝났어요 — 지우려면 MFA 코드를 다시 넣어 주세요.</p>
+          <MfaCodeInput value={mfaCode} onChange={setMfaCode} disabled={busy} />
+        </>
+      )}
+      {canStart && (
+        <button type="button" className="ps-teardown-button" disabled={busy || (askCode && !MFA_CODE_PATTERN.test(mfaCode))} onClick={onTeardown}>
           {busy ? '시작하는 중…' : '이번 배포가 만든 자원 지우기'}
         </button>
       )}
       {realAws && (
         <p className="ps-teardown-note">
-          배포 때 만든 AWS 세션이 끝났다면 서버를 띄운 터미널에서 MFA 코드를 다시 물어요. 만든 서버(EC2)는 켜진 뒤 50분에 스스로 꺼지고 종료돼요.
+          {backend.mfaOnScreen
+            ? '배포 때 만든 AWS 세션이 끝났으면 여기서 MFA 코드를 다시 받아요(서버가 스스로 지울 때는 서버를 띄운 터미널이 물어요).'
+            : '배포 때 만든 AWS 세션이 끝났다면 서버를 띄운 터미널에서 MFA 코드를 다시 물어요.'}{' '}
+          만든 서버(EC2)는 켜진 뒤 50분에 스스로 꺼지고 종료돼요.
         </p>
       )}
       {error && <p className="ps-teardown-error">{error}</p>}
