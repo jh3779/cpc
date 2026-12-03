@@ -601,7 +601,7 @@ def test_resources_recovery_could_not_confirm_keep_the_cleanup_open_until_confir
     assert pid in w.backend.deploy.pending_teardowns()
     w.timers.fire()
     first = wait_teardown(w.backend, pid)
-    assert first["status"] == "left" and any("확정 못 한" in x for x in first["left"])   # 지울 것이 안 보여도 「완료」로 닫지 않는다
+    assert first["status"] == "left" and any("확정 못 한" in x for x in first["left"]), first   # 지울 것이 안 보여도 「완료」로 닫지 않는다
     assert [d for d, _ in w.timers.pending] == [wb.TEARDOWN_RETRY_SECONDS]
     w.timers.fire()
     assert wait_teardown(w.backend, pid)["status"] == "done"                  # 다시 대조해 확정되자 닫는다
@@ -713,3 +713,23 @@ def test_a_lost_create_answer_is_confirmed_before_the_cleanup_closes(tmp_path, m
     done = wait_teardown(w.backend, plan_id)
     assert done["status"] == "done" and mine(w.fake, plan_id) == []           # 다시 대조해 찾은 서버까지 지우고 닫았다
     assert w.backend.deploy.blocked_reason() is None                          # 확정했으니 새 배포를 막지 않는다
+
+
+def test_a_teardown_that_slips_in_before_the_unconfirmed_mark_still_does_not_close(tmp_path):
+    from server_guard.provision import FileIntentLog
+    from server_guard.model import ResourceSpec
+    pid = "plan-race-202612040000-abcdef123456"
+    answers = [([], ["아직 모름"]), ([], [])]
+    w = World(tmp_path, options={"recheck_unknown": lambda plan, cloud: answers.pop(0)})
+    log = FileIntentLog(tmp_path / "state" / wb.DEPLOY_INTENTS_FILE)
+    assert log.claim(pid, 1) is None
+    log.record(pid, 0, ResourceSpec("instance", tags={"provision-id": pid}, params={"instance_type": "t3.micro"}), at=datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    with w.backend.deploy._lock:                                              # 「실행함」만 바뀌고 확정 전 표시는 아직인 순간(승인과 되돌리기가 겹침)
+        w.backend.deploy._state[pid] = {"connected": True, "approval": "executed", "phase": "executed", "created": [], "kinds": ["instance"],
+                                        "started_at": now, "executed_at": now, "teardown": None}
+    w.backend.deploy.teardown(pid)
+    first = wait_teardown(w.backend, pid)
+    assert first["status"] == "left"                                          # 의도 기록이 확정 전이면 「완료」로 닫지 않는다
+    w.timers.fire()
+    assert wait_teardown(w.backend, pid)["status"] == "done"
