@@ -49,13 +49,13 @@ def test_any_widening_of_who_can_assume_the_role_fails(doc):
 
 
 class FakeIam:
-    def __init__(self, doc=None, error=None):
-        self.doc, self.error = doc, error
+    def __init__(self, doc=None, error=None, arn_account=ACCT):
+        self.doc, self.error, self.arn_account = doc, error, arn_account
 
     def get_role(self, RoleName):
         if self.error:
             raise ClientError({"Error": {"Code": self.error}}, "GetRole")
-        return {"Role": {"RoleName": RoleName, "AssumeRolePolicyDocument": self.doc}}
+        return {"Role": {"RoleName": RoleName, "Arn": f"arn:aws:iam::{self.arn_account}:role/{RoleName}", "AssumeRolePolicyDocument": self.doc}}
 
 
 def test_check_trust_reads_the_live_role():
@@ -71,9 +71,10 @@ def test_an_unreadable_trust_policy_is_not_a_pass():
 
 def test_an_admin_role_file_can_stand_in_but_must_be_the_right_role(tmp_path):
     f = tmp_path / "role.json"
-    f.write_text(json.dumps({"Role": {"RoleName": "sg-cleanup-test", "AssumeRolePolicyDocument": GOOD}}))
+    arn = f"arn:aws:iam::{ACCT}:role/sg-cleanup-test"
+    f.write_text(json.dumps({"Role": {"RoleName": "sg-cleanup-test", "Arn": arn, "AssumeRolePolicyDocument": GOOD}}))
     assert m.check_trust(role_file=str(f), account=ACCT).ok
-    f.write_text(json.dumps({"Role": {"RoleName": "sg-start-test", "AssumeRolePolicyDocument": GOOD}}))
+    f.write_text(json.dumps({"Role": {"RoleName": "sg-start-test", "Arn": arn, "AssumeRolePolicyDocument": GOOD}}))
     assert m.check_trust(role_file=str(f), account=ACCT).status == "unreadable"
     f.write_text(json.dumps(GOOD))                                                     # 문서만 있는 파일은 어느 역할 것인지 모른다
     assert m.check_trust(role_file=str(f), account=ACCT).status == "unreadable"
@@ -98,3 +99,19 @@ def test_the_v04_policy_file_is_pinned_to_the_applied_and_verified_bytes():
     """개인 계정에 적용·검증한 v04(서울 원본, 시드니로 리전만 바꿔 적용)의 바이트를 고정한다 — 바꾸려면 새 버전·재적용·재검증이 필요하다(#201 선택 개선)."""
     import hashlib
     assert hashlib.sha256(m.V04_POLICY.read_bytes()).hexdigest() == m.V04_SHA256
+
+
+@pytest.mark.parametrize("arn", [
+    "arn:aws:iam::999999999999:role/sg-cleanup-test",          # 다른 계정의 같은 이름 역할(그 역할이 승인 계정의 sg-tester를 신뢰해도)
+    f"arn:aws:iam::{ACCT}:role/other/sg-cleanup-test",         # 경로가 다른 역할
+    None,                                                      # ARN 없는 파일
+])
+def test_a_role_file_from_another_account_or_without_an_arn_is_not_accepted(tmp_path, arn):
+    role = {"RoleName": "sg-cleanup-test", "AssumeRolePolicyDocument": GOOD, **({"Arn": arn} if arn else {})}
+    f = tmp_path / "role.json"
+    f.write_text(json.dumps({"Role": role}))
+    assert m.check_trust(role_file=str(f), account=ACCT).status == "unreadable"
+
+
+def test_a_live_role_from_another_account_is_not_a_pass():
+    assert not m.check_trust(iam=FakeIam(GOOD, arn_account="999999999999"), account=ACCT).ok

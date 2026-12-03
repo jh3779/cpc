@@ -334,12 +334,17 @@ def check_trust(*, iam: Any | None = None, role_file: str | None = None, account
                 raise ValueError("`aws iam get-role` 결과 전체(Role·AssumeRolePolicyDocument)가 아니다 — 문서만 있는 파일은 어느 역할 것인지 모른다")
             if r.get("RoleName") != role:
                 raise ValueError(f"역할 이름이 {role}이 아니다")
+            if r.get("Arn") != f"arn:aws:iam::{account}:role/{role}":
+                raise ValueError("역할 ARN이 승인한 계정의 역할과 다르다(다른 계정·다른 경로의 같은 이름 역할이거나 ARN이 없다)")   # #201 자동 리뷰 2차
             doc, source = r["AssumeRolePolicyDocument"], "file"
         except (ValueError, OSError) as exc:
             return Attachment("unreadable", [f"역할 파일을 쓸 수 없다: {exc if isinstance(exc, ValueError) else type(exc).__name__}"], "file")
     else:
         try:
-            doc, source = iam.get_role(RoleName=role)["Role"]["AssumeRolePolicyDocument"], "get_role"
+            got = iam.get_role(RoleName=role)["Role"]
+            if got.get("Arn") != f"arn:aws:iam::{account}:role/{role}":
+                return Attachment("different", ["읽은 역할의 ARN이 승인한 계정의 역할과 다르다"], "get_role")
+            doc, source = got["AssumeRolePolicyDocument"], "get_role"
         except (ClientError, BotoCoreError, KeyError, TypeError) as exc:
             code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else type(exc).__name__
             return Attachment("unreadable", [f"신뢰 정책을 읽지 못했다({code}) — iam:GetRole 권한을 받거나, 관리자가 `aws iam get-role --role-name {role}` 결과를 --role-file로 준다"], "get_role")
