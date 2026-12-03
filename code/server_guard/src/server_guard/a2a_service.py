@@ -36,7 +36,7 @@ from a2a.types.a2a_pb2 import (
 )
 from a2a.utils.constants import PROTOCOL_VERSION_1_0, TransportProtocol
 
-from .a2a_common import read_task_file, read_task_files, safe_task_file, write_task_file
+from .a2a_common import TaskDir, delete_task_file, read_task_file, read_task_files, write_task_file
 from .clock import UTC
 from .fake_cloud import FakeCloud
 
@@ -82,18 +82,16 @@ class FileTaskStore(TaskStore):
     """SDK TaskStore 인터페이스를 구현한 가장 단순한 영속 저장소(작업 1개 = JSON 파일 1개, 원자적 교체)."""
 
     def __init__(self, directory: Path) -> None:
-        self.dir = directory
-        self.dir.mkdir(parents=True, exist_ok=True)
-
-    def _path(self, task_id: str) -> Path:
-        return safe_task_file(self.dir, task_id)                 # 작업 ID가 저장 디렉터리 밖을 가리키지 못하게(ValueError)
+        # 작업 디렉터리를 시작할 때 한 번 열어 고정한다(디렉터리 핸들·st_dev·st_ino). 이후 경로를 다시 resolve하지 않으므로, 실행 중 디렉터리가
+        # 외부 디렉터리 링크로 바뀌어도 외부 파일을 덮거나 읽거나 지우지 않는다(자동 리뷰 #192 대상 906ffd83).
+        self.tasks = TaskDir(directory)
 
     async def save(self, task: Task, context: ServerCallContext) -> None:
-        write_task_file(self.dir, task.id, json_format.MessageToJson(task))      # 검사한 경로에 예측할 수 없는 임시 파일로 원자적 교체
+        write_task_file(self.tasks, task.id, json_format.MessageToJson(task))   # 고정한 디렉터리에 예측할 수 없는 임시 파일로 원자적 교체
 
     async def get(self, task_id: str, context: ServerCallContext) -> Task | None:
         try:
-            text = read_task_file(self.dir, task_id)             # 검사·열기·읽기를 한 번에(링크를 따르지 않고 fstat 대조, 경로를 다시 열지 않는다)
+            text = read_task_file(self.tasks, task_id)           # 검사·열기·읽기를 한 번에(링크를 따르지 않고 fstat 대조, 경로를 다시 열지 않는다)
         except ValueError:                                       # 허용하지 않는 ID는 없는 작업으로 본다(파일을 열지 않는다)
             return None
         if text is None:                                         # 없거나, 링크·바꿔치기 등으로 안전하게 읽을 수 없다
@@ -101,12 +99,12 @@ class FileTaskStore(TaskStore):
         return json_format.Parse(text, Task())
 
     async def list(self, params: ListTasksRequest, context: ServerCallContext) -> ListTasksResponse:
-        tasks = [json_format.Parse(text, Task()) for _, text in read_task_files(self.dir)]   # 경로가 아니라 검사 뒤 읽은 내용을 받는다
+        tasks = [json_format.Parse(text, Task()) for _, text in read_task_files(self.tasks)]   # 경로가 아니라 검사 뒤 읽은 내용을 받는다
         return ListTasksResponse(tasks=tasks, total_size=len(tasks))
 
     async def delete(self, task_id: str, context: ServerCallContext) -> None:
         try:
-            self._path(task_id).unlink(missing_ok=True)
+            delete_task_file(self.tasks, task_id)
         except ValueError:                                       # 허용하지 않는 ID는 지울 것이 없다
             return
 
