@@ -24,7 +24,7 @@ CORE = {"model", "port", "clock", "audit", "backup", "gate", "detectors", "execu
         "fake_cloud", "wrappers", "pipeline", "interpreters", "manifest", "provider_profile",
         "provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"}          # 생성 게이트도 안전 핵심(코드 협업 가이드)
 # 바깥: 측정 하네스·실험(LLM 구성·A2A·MCP·LangGraph·조건 비교)·UI·Discord·실제 AWS 스크립트
-OUTSIDE_PREFIXES = ("a2a_", "webapp", "boto3_", "l2_", "llm_arm")
+OUTSIDE_PREFIXES = ("a2a_", "webapp", "boto3_", "l2_", "llm_arm", "gcp_")
 OUTSIDE = {"llm_arm", "llm_arm2", "runner", "separation", "mcp_server", "graph", "discord_channel", "dashboard",
            "webapp", "cleanup_demo", "ops_status", "demo", "l2_demo", "l2_run_all", "l2_idle", "l2_leftovers",
            "l2_policy_check", "l2_survey", "l2_start_check", "l2_start_policy_check", "start_policy_cases",
