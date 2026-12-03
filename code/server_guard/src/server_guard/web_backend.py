@@ -174,9 +174,9 @@ class DeployBackend:
                  sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
                  supported_kinds: tuple[str, ...] = DESIGN_KINDS, store: DeployStateStore | None = None,
                  auto_teardown_after: timedelta | None = None, schedule: Callable[[float, Callable[[], None]], Any] = _timer,
-                 recheck_unknown: Callable[[str, Any], list[Any]] | None = None) -> None:
+                 recheck_unknown: Callable[[str, Any], tuple[list[str], list[Any]]] | None = None) -> None:
         self._cloud_for = cloud_for
-        self._recheck_unknown = recheck_unknown      # aws-start: 복구에서 확정 못 한(unknown) 자원을 의도 기록·클라우드와 다시 대조한다(남은 것 목록)
+        self._recheck_unknown = recheck_unknown      # aws-start: 복구에서 확정 못 한(unknown) 자원을 의도 기록·클라우드와 다시 대조한다 → (찾은 자원 ID, 아직 모르는 것)
         self._store = store                          # aws-start: 실행한 배포의 기록(재시작 뒤에도 되돌리기·자동 정리)
         self.auto_teardown_after = auto_teardown_after   # aws-start: 만든 뒤 이 시간이 지나면 서버가 스스로 되돌린다(D-089의 1시간 안 정리)
         self._schedule = schedule
@@ -285,8 +285,8 @@ class DeployBackend:
             if blocked:
                 raise WebActionError(409, f"{blocked} — 확정한 뒤 다시 승인해 주세요. 아무것도 만들지 않았어요.")
             if self.auto_teardown_after is not None:        # 실제 배포 모드: 한 번에 서버 한 대(D-089) — 지우지 않은 다른 배포가 있으면 받지 않는다(#221 리뷰)
-                others = sorted(pid for pid, st in self._state.items() if pid != plan_id and st.get("approval") == "executed"
-                                and (st.get("teardown") or {}).get("status") != "done")
+                others = sorted(pid for pid, st in self._state.items() if pid != plan_id and (st.get("approval") == "executing" or (
+                                st.get("approval") == "executed" and (st.get("teardown") or {}).get("status") != "done")))   # 실행 중인 다른 계획도(#221 리뷰)
                 if others:
                     raise WebActionError(409, f"지우지 않은 배포({others[0]})가 있어요 — 「이번 배포 되돌리기」로 지운 뒤 다시 승인해 주세요"
                                               "(한 번에 서버 한 대). 아무것도 만들지 않았어요.")
@@ -496,18 +496,23 @@ class DeployBackend:
                     for group in cloud.list_inventory(["log_group"]):
                         if group.tags.get("provision-id") == plan_id:
                             cloud.delete(group.id, "log_group")
-                left, errors = sweep_run(cloud, plan_id, sleep=self._sleep, monotonic=self._monotonic, created_ids=created, plan_kinds=kinds)
-                left, errors = list(left), list(errors)
+                pre_errors: list[str] = []
+                ids = list(created)                          # 이번 정리가 지울 자원 ID(재확인에서 찾은 것을 더한다)
                 with self._lock:
                     unknown = list(state.get("unknown") or [])
-                if unknown and self._recheck_unknown is not None:   # 복구에서 확정 못 한 자원: 지운 뒤에도 다시 대조해 확정될 때까지 닫지 않는다(#221 리뷰)
+                if unknown and self._recheck_unknown is not None:   # 복구에서 확정 못 한 자원: **지우기 전에** 다시 대조해 찾은 것은 이번에 함께 지운다(#221 리뷰)
                     try:
-                        unknown = list(self._recheck_unknown(plan_id, cloud))
+                        found, unknown = self._recheck_unknown(plan_id, cloud)
+                        found, unknown = [str(x) for x in found], list(unknown)
+                        ids = sorted(set(ids) | set(found))
+                        with self._lock:
+                            state["created"] = sorted(set(state.get("created", [])) | set(found))
+                            state["unknown"] = unknown
                     except Exception as exc:
-                        errors.append(f"확정 못 한 자원 재확인 실패({type(exc).__name__})")
-                    with self._lock:
-                        state["unknown"] = unknown
-                if unknown:
+                        pre_errors.append(f"확정 못 한 자원 재확인 실패({type(exc).__name__})")
+                left, errors = sweep_run(cloud, plan_id, sleep=self._sleep, monotonic=self._monotonic, created_ids=ids, plan_kinds=kinds)
+                left, errors = list(left), pre_errors + list(errors)
+                if unknown:                                          # 아직 확정 못 한 것이 있으면 「완료」로 닫지 않는다 — 다음 시도에서 다시 대조한다
                     left.append(f"확정 못 한 자원 {len(unknown)}건 — 다시 확인해요")
                 result: dict[str, Any] = {"status": "done" if not left else "left", "left": left,
                                           "errors": [_mask_account(e) for e in errors], "auto": auto}
@@ -1321,8 +1326,8 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
     deploy = DeployBackend(cloud_for, audit=audit,
                            intents_factory=lambda: FileIntentLog(intents_path), ledger=ledger, expected_role_arn=config.role_arn, supported_kinds=START_KINDS,
                            reader_for=lambda pid: make_cloud(session_for(pid, may_prompt=False)), store=store, auto_teardown_after=AUTO_TEARDOWN_AFTER,
-                           **{"recheck_unknown": lambda pid, cloud: list(resume_deployment(pid, cloud=cloud, intents=FileIntentLog(intents_path),
-                                                                                          audit=audit).unknown),
+                           **{"recheck_unknown": lambda pid, cloud: (lambda r: (list(r.created), list(r.unknown)))(
+                                  resume_deployment(pid, cloud=cloud, intents=FileIntentLog(intents_path), audit=audit)),
                               **dict(deploy_options or {})})
     pending = FileIntentLog(intents_path).unresolved()
     if pending:                                                      # 지난 실행이 확정하지 못한 배포 — 그 계획의 세션으로 대조해 확정한다(새로 만들지 않는다)
