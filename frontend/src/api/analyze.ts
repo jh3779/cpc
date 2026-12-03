@@ -50,7 +50,13 @@ async function parseAnalyzeResponse(res: Response): Promise<AnalyzeResult> {
     const detail = typeof body?.detail === 'string' ? body.detail : '분석에 실패했어요.'
     throw new AnalyzeError(detail)
   }
-  return toAnalyzeResult({ profile: body.profile as ProjectProfile, design_text: body.design_text as string })
+  return toAnalyzeResult({
+    profile: body.profile as ProjectProfile,
+    design_text: body.design_text as string,
+    source_url: typeof body.source_url === 'string' ? body.source_url : null,
+    // 분석한 커밋 — 같은 저장소로 앱 실행을 넣으면 이 커밋으로 승인·배포한다(버리면 서버가 준비 때 다른 커밋을 고를 수 있다, #227 리뷰)
+    source_commit: typeof body.source_commit === 'string' && /^[0-9a-f]{40}$/.test(body.source_commit) ? body.source_commit : null,
+  })
 }
 
 // 취소된 요청(사용자가 지우기·직접 설명·새 분석을 눌렀거나 화면을 떠남)은 오류로 보이지 않게 따로 표시한다.
@@ -88,4 +94,25 @@ export async function analyzeUploadedFiles(files: { file: File; relativePath: st
     throw failed(signal)
   }
   return parseAnalyzeResponse(res)
+}
+
+// GitHub에서 고른 저장소(기본 브랜치)를 서버가 받아 임시 폴더에서 분석한다(D-092 초안). 공개 저장소면 응답에 주소가 온다.
+export async function analyzeGithubRepo(fullName: string, signal?: AbortSignal): Promise<AnalyzeResult> {
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE_URL}/api/analyze/github`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ full_name: fullName }),
+      signal,
+    })
+  } catch {
+    throw failed(signal)
+  }
+  if (res.status === 404) {
+    const body = await res.clone().json().catch(() => null)
+    if (typeof body?.detail !== 'string' || body.detail === 'Not Found') throw new AnalyzeError('이 서버에는 아직 GitHub 분석 기능이 없어요.')
+  }
+  const result = await parseAnalyzeResponse(res)
+  return { ...result, raw: { ...result.raw, origin: 'github' } } // 시작 화면에 다시 들어올 때 「GitHub」로 보이게
 }

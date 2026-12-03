@@ -35,6 +35,7 @@ from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_at
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
+from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import HistoryStore
 from .webapp import check_folder, prepare_preview, suggest_design
 
@@ -47,6 +48,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024                                           # 이
 # 실행 백엔드(모드)는 서버 시작 때 한 번 정한다. 알 수 없는 모드·aws 모드의 승인·설정 문제면 여기서 예외가 나 서버가 뜨지 않는다(fail-closed).
 BACKEND: WebBackend = make_backend()
 HISTORY = HistoryStore.from_env()                                            # 로컬 SQLite 작업 기록(설정했을 때만). 열지 못하면 여기서 멈춘다
+REPOS: RepoSource = UrllibRepoSource()                                       # GitHub 저장소 목록·압축 파일(web_github 머리글, 시험에서 바꿔 끼운다)
 INSTALL_RESOLVER = resolve_install                                           # 앱 실행(R2): 그 커밋의 잠금·해시 파일 → 설치 방식(시험에서 바꿔 끼운다)
 COMMIT_RESOLVER = resolve_commit                                             # 앱 실행(R2): 저장소 주소 → 기본 브랜치의 지금 커밋(시험에서 바꿔 끼운다)
 AUTH = WebAuth.from_env()                                                    # GitHub 로그인(설정했을 때만, web_auth 머리글). 설정이 틀리면 여기서 멈춘다
@@ -140,6 +142,8 @@ class AnalyzeRequest(BaseModel):
 class AnalyzeResponse(BaseModel):
     profile: dict[str, Any]
     design_text: str
+    source_commit: str | None = None   # GitHub로 시작했으면 분석한 커밋(40자리) — 앱 실행을 넣을 때 같은 커밋으로 승인·배포한다(#227 리뷰)
+    source_url: str | None = None      # GitHub로 시작했고 공개 저장소면 그 주소(설계 화면의 앱 실행 칸에 미리 채운다 — 넣는 것은 사람이 누를 때)
 
 
 def _design_text_for(profile: dict[str, Any]) -> str:
@@ -215,12 +219,79 @@ async def analyze_upload(request: Request, files: list[UploadFile] = File(...)) 
     return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile))
 
 
+class RepoOut(BaseModel):
+    full_name: str
+    private: bool
+    html_url: str
+    updated_at: str
+    description: str
+
+
+class RepoListOut(BaseModel):
+    signed_in: bool                    # True면 로그인한 사람의 토큰으로 본 목록(비공개 포함), False면 계정 이름의 공개 저장소
+    repos: list[RepoOut]
+    truncated: bool = False            # 최대 개수까지 받아 더 있을 수 있다 — 화면이 알리고 「계정/저장소」 직접 입력을 안내한다
+
+
+class GithubAnalyzeRequest(BaseModel):
+    full_name: str
+
+
+def _github_token(request: Request) -> str | None:
+    """로그인한 사람의 GitHub 토큰(메모리). 로그인을 끈 서버·로그인하지 않은 요청은 None — 공개 저장소만 다룬다."""
+    try:
+        return AUTH.github_token_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:
+        raise HTTPException(503, "로그인 기록을 읽지 못했어요.") from None
+
+
+@app.get("/api/github/repos", response_model=RepoListOut)
+def github_repos(request: Request, user: str | None = None) -> RepoListOut:
+    """고를 수 있는 저장소 목록. 로그인했으면 그 사람이 접근할 수 있는 저장소, 아니면 `user`의 공개 저장소."""
+    token = _github_token(request)
+    if AUTH.enabled and token is None:
+        raise HTTPException(401, "GitHub 저장소를 보려면 다시 로그인해 주세요(서버가 다시 시작되면 로그인이 필요해요).")
+    try:
+        listed = REPOS.list_repos(token=token, user=None if token else user)
+    except RepoError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    return RepoListOut(signed_in=token is not None, repos=[RepoOut(full_name=r.full_name, private=r.private, html_url=r.html_url,
+                                                                   updated_at=r.updated_at, description=r.description) for r in listed.repos],
+                       truncated=listed.truncated)
+
+
+@app.post("/api/analyze/github", response_model=AnalyzeResponse)
+def analyze_github(req: GithubAnalyzeRequest, request: Request) -> AnalyzeResponse:
+    """고른 저장소의 기본 브랜치를 받아 임시 폴더에서 분석하고 지운다(업로드 분석과 같은 방식)."""
+    token = _github_token(request)
+    if AUTH.enabled and token is None:
+        raise HTTPException(401, "GitHub 저장소를 받으려면 다시 로그인해 주세요.")
+    try:
+        repo = REPOS.repo(req.full_name, token=token)
+        commit = REPOS.head_commit(repo.full_name, repo.default_branch, token=token)   # 분석할 커밋을 먼저 정하고 그 커밋을 받는다
+        with tempfile.TemporaryDirectory(prefix="sg-github-") as tmp:
+            archive = Path(tmp) / "repo.tar.gz"
+            REPOS.download(repo.full_name, archive, token=token, ref=commit)
+            root = Path(tmp) / repo_folder_name(repo.full_name)
+            root.mkdir()
+            if extract_archive(archive, root) == 0:
+                raise HTTPException(400, "저장소에 분석할 파일이 없어요.")
+            archive.unlink()
+            profile = _profile_for(root)
+    except RepoError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    _record_analysis(profile, "github", _uid(request))
+    return AnalyzeResponse(profile=profile, design_text=_design_text_for(profile), source_url=None if repo.private else repo.html_url,
+                           source_commit=None if repo.private else commit)
+
+
 class PrepareRequest(BaseModel):
     profile: dict[str, Any]
     design_text: str
     owner: str = "owner"
     purpose: str = "외부 프로젝트 적용 시험"
     app_source: str | None = None      # 앱 실행(R2): 공개 GitHub 저장소 주소. 주면 분석 결과(시작 파일·런타임·포트)로 서버의 시작 스크립트를 설계에 넣는다
+    app_commit: str | None = None      # GitHub로 분석했으면 그 분석의 커밋 — 주면 지금 기본 브랜치 대신 이 커밋으로 고정한다(분석한 코드 = 승인한 코드)
 
 
 class ResourceSpecOut(BaseModel):
@@ -241,12 +312,16 @@ class PrepareResponse(BaseModel):
     gate_reasons: list[str] | None = None
 
 
-def _with_app(profile: dict[str, Any], design_text: str, source: str) -> str:
+def _with_app(profile: dict[str, Any], design_text: str, source: str, commit: str | None = None) -> str:
     """설계서의 서버에 앱 실행(R2)을 넣는다 — 값은 분석 결과에서만(지어내지 않는다). 넣을 수 없으면 400."""
-    try:
-        commit = COMMIT_RESOLVER(source.strip())                    # 승인할 커밋을 지금 확정한다(기본 브랜치의 현재 커밋) — 지문·승인 화면에 들어간다
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
+    if commit is not None:                                          # 분석한 커밋을 그대로 쓴다(형식은 아래 build_app이 다시 본다)
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise HTTPException(400, "커밋은 40자리 소문자 16진수여야 해요.")
+    else:
+        try:
+            commit = COMMIT_RESOLVER(source.strip())                # 승인할 커밋을 지금 확정한다(기본 브랜치의 현재 커밋) — 지문·승인 화면에 들어간다
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
     app_spec, err = build_app(profile, source, commit, "none")
     if app_spec is not None:                                        # 의존성 설치 방식은 그 커밋의 잠금·해시 파일로 정한다(없으면 앱 실행을 넣지 않는다)
         try:
@@ -278,7 +353,7 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
             raise HTTPException(400, f"실제 배포 모드에서는 서버(EC2)만 만들 수 있어요 — {', '.join(extra)}는 시작용 권한(v03) 밖이라 만들지 않아요.")
     design_text = req.design_text
     if req.app_source:
-        design_text = _with_app(req.profile, design_text, req.app_source)
+        design_text = _with_app(req.profile, design_text, req.app_source, req.app_commit)
     prepared, err = prepare_preview(
         req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
     )

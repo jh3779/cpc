@@ -29,6 +29,25 @@ export type ProjectProfile = {
 export type AnalyzeResponse = {
   profile: ProjectProfile
   design_text: string
+  source_url?: string | null // GitHub로 시작한 공개 저장소의 주소(설계 화면의 앱 실행 칸에 미리 채운다)
+  source_commit?: string | null // 그 분석의 커밋 — 같은 저장소로 앱 실행을 넣으면 이 커밋으로 승인·배포한다
+  origin?: 'github' // 화면 쪽 표시: GitHub에서 고른 저장소의 분석(서버 응답에는 없다)
+}
+
+export type GithubRepo = {
+  full_name: string
+  private: boolean
+  html_url: string
+  updated_at: string
+  description: string
+}
+
+export type GithubRepoList = { signed_in: boolean; repos: GithubRepo[]; truncated?: boolean }
+
+// 로그인했으면 그 사람이 접근할 수 있는 저장소(비공개 포함), 아니면 계정 이름의 공개 저장소(D-092 초안).
+export function listGithubRepos(user?: string): Promise<GithubRepoList> {
+  const query = user ? `?user=${encodeURIComponent(user)}` : ''
+  return apiGet<GithubRepoList>(`/api/github/repos${query}`)
 }
 
 export function analyzeProject(folder: string): Promise<AnalyzeResponse> {
@@ -59,6 +78,7 @@ export function prepareDesign(
   owner: string,
   purpose: string,
   appSource?: string, // 앱 실행(R2): 공개 GitHub 저장소 주소 — 주면 서버가 분석 결과로 서버의 시작 스크립트를 설계에 넣는다
+  appCommit?: string, // 그 저장소를 GitHub로 분석했으면 분석한 커밋 — 서버가 이 커밋으로 고정한다
 ): Promise<PrepareResponse> {
   return apiPost<PrepareResponse>('/api/design/prepare', {
     profile,
@@ -66,6 +86,7 @@ export function prepareDesign(
     owner,
     purpose,
     ...(appSource ? { app_source: appSource } : {}),
+    ...(appSource && appCommit ? { app_commit: appCommit } : {}),
   })
 }
 

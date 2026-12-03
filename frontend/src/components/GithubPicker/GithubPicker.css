@@ -1,0 +1,132 @@
+.ps-gh-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 18px;
+  border: 1px solid #c9dce9;
+  border-radius: 12px;
+  background: #f7fbfe;
+}
+
+.ps-gh-account,
+.ps-gh-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ps-gh-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #c9dce9;
+  border-radius: 8px;
+  font-size: 14px;
+  background: #fff;
+}
+
+.ps-gh-filter {
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.ps-gh-button {
+  padding: 10px 14px;
+  border: 1px solid #10171f;
+  border-radius: 8px;
+  background: #fff;
+  color: #10171f;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ps-gh-button--primary {
+  background: #10171f;
+  color: #fff;
+}
+
+.ps-gh-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ps-gh-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid #dde8f0;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.ps-gh-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid #eef3f7;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-gh-item:hover {
+  background: #f1f9fe;
+}
+
+.ps-gh-item--selected {
+  background: #e3f1fb;
+  box-shadow: inset 3px 0 0 #4c91c3;
+}
+
+.ps-gh-item-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #10171f;
+  overflow-wrap: anywhere;
+}
+
+.ps-gh-item-desc,
+.ps-gh-item-date {
+  font-size: 12px;
+  color: #5c6d7d;
+}
+
+.ps-gh-badge {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #fbe7c6;
+  color: #7a4b00;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ps-gh-note {
+  margin: 0;
+  font-size: 13px;
+  color: #5c6d7d;
+}
+
+.ps-gh-error {
+  margin: 0;
+  font-size: 13px;
+  color: #b42318;
+}
+
+.ps-gh-link {
+  margin-left: 8px;
+  border: 0;
+  background: none;
+  color: #2f6f9f;
+  text-decoration: underline;
+  cursor: pointer;
+  font-size: 13px;
+}

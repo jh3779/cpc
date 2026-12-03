@@ -31,7 +31,16 @@ function App() {
 
   let screen
   if (page === 'design') {
-    screen = <DesignPageContainer work={work} onAnalyzePath={analyzePath} onAppSource={setAppSource} onNavigate={handleNavigate} />
+    // 분석이 바뀌면 설계 화면을 새로 그린다 — 앞 프로젝트의 앱 저장소 주소가 입력칸에 남아 새 프로젝트에 붙지 않게(#227 리뷰)
+    screen = (
+      <DesignPageContainer
+        key={work.analysis ? `${work.analysis.profile.project}:${work.analysis.design_text.length}:${work.analysis.source_commit ?? ''}` : 'none'}
+        work={work}
+        onAnalyzePath={analyzePath}
+        onAppSource={setAppSource}
+        onNavigate={handleNavigate}
+      />
+    )
   } else if (page === 'deploy') {
     // 계획이 바뀌면 배포 화면을 새로 그린다 — 처음 열 때 받은 계획을 계속 승인하지 않게. 새 계획을 준비하는 동안은 승인을 막는다(#216 리뷰).
     screen = (
