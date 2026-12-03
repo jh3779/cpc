@@ -39,6 +39,8 @@ def test_moto_support_matrix(monkeypatch):
             "db_restore_check_status": lambda: c.db_restore_check_status(dbtask),
             "delete": lambda: c.delete(v) if False else c.delete(sid),
             "create": lambda: c.create(ResourceSpec("log_group", "/sg/matrix/app", {"env": "test"})),
+            "oldest_log_event": lambda: c.oldest_log_event("/sg/matrix/app"),
+            "set_log_retention": lambda: c.set_log_retention("/sg/matrix/app", 7),
         }
         assert set(calls) == set(METHODS)
         status = {}

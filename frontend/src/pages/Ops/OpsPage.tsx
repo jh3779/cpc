@@ -1,18 +1,19 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import type { OpsOverviewData } from '../../types/ops'
 import { MOCK_OPS_OVERVIEW } from './ops.mock'
-import NextStep from '../../components/NextStep/NextStep'
 import './OpsPage.css'
 
 type OpsPageProps = {
   data?: OpsOverviewData
   headerNote?: string // 기본은 모의 화면의 안내. 서버가 읽은 값을 보일 때는 서버의 모드 표기를 넣는다
   onNavigate?: (step: StepKey) => void
+  actionPanel?: ReactNode // 조치 영역(D-089, `OpsActionPanel`) — 이 화면은 자리만 내준다
 }
 
-export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면 구성 시안 · 모든 운영 값은 모의 데이터', onNavigate }: OpsPageProps) {
+export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면 구성 시안 · 모든 운영 값은 모의 데이터', onNavigate, actionPanel }: OpsPageProps) {
   const [selectedResourceId, setSelectedResourceId] = useState(data.resources[0]?.id)
   const selectedDetail =
     data.resourceDetails.find((detail) => detail.id === selectedResourceId) ?? data.resourceDetails[0]
@@ -39,6 +40,27 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
           </div>
         ))}
       </div>
+
+      <section className="ps-ops-attention" aria-label="먼저 볼 것">
+        <div className="ps-ops-attention-head">
+          <h2 className="ps-ops-section-title">먼저 볼 것(주의)</h2>
+          <span className="ps-ops-badge ps-ops-attention-count">{data.attention.countLabel}</span>
+        </div>
+        <p className="ps-ops-attention-note">{data.attention.note}</p>
+        {data.attention.entries.map((entry) => (
+          <div className="ps-ops-attention-item" key={`${entry.wholeKind ? 'kind' : 'resource'}-${entry.kind}-${entry.id}`}>
+            <p className="ps-ops-attention-name">{entry.name}</p>
+            <ul className="ps-ops-attention-reasons">
+              {entry.reasons.map((reason) => (
+                <li key={`${reason.label}-${reason.detail}`}>
+                  <span className="ps-ops-badge ps-ops-attention-reason">{reason.label}</span>
+                  <span className="ps-ops-attention-detail">{reason.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </section>
 
       <div className="ps-ops-address-card">
         <div className="ps-ops-address-head">
@@ -103,7 +125,9 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
         </div>
       </div>
 
-      <NextStep label="정리 단계로" onClick={() => onNavigate?.('cleanup')} />
+      {/* 정리 화면으로 가는 버튼은 조치 영역(`OpsActionPanel`)의 「정리 검토로 이동」 하나만 둔다 — 모든 모드에서 그 영역이 그려진다 */}
+      {actionPanel}
+
       <div className="ps-ops-footnote">
         {data.footnoteLines.map((line) => (
           <p key={line}>{line}</p>
