@@ -426,3 +426,42 @@ def test_teardown_finds_an_unrecorded_disk_of_this_run_by_its_label(world):
     g.disks["sg-restore-other"] = {"env": "test", "sg-restore-check": "true", "sg-run": "other"}
     left = gcp_live.teardown(PROJ, state, disable_apis=True)
     assert "sg-restore-zz" not in g.disks and "sg-restore-other" in g.disks and not _left(left)
+
+
+def test_dynamic_discovery_takes_only_restore_check_disks_of_this_run(world):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    run = _run_id(state)
+    g.disks["sg-someone-data"] = {"env": "test", "sg-run": run}                            # 실행 라벨만 같은 다른 디스크
+    g.disks["sg-restore-nomark"] = {"env": "test", "sg-run": run}                          # 복원 표시 없음
+    g.disks["data-disk"] = {"sg-restore-check": "true", "sg-run": run}                     # 이름이 복원 검사 형식이 아님
+    gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert {"sg-someone-data", "sg-restore-nomark", "data-disk"} <= set(g.disks)
+
+
+@pytest.mark.parametrize("swap_after", ["stop", "first_get"])
+def test_the_vm_is_rechecked_right_before_stop_and_before_start(monkeypatch, swap_after):
+    monkeypatch.setattr(gcp_live.time, "sleep", lambda s: None)
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    fake = _owned_fixture("r1")
+    seen = {"gets": 0}
+
+    def transport(method, url, body, token, timeout):
+        import copy
+        status, data = fake(method, url, body, token, timeout)
+        res = (status, copy.deepcopy(data))                   # 응답은 그 순간의 사본이다(가짜가 같은 dict를 돌려주면 「확인 뒤 교체」를 재현하지 못한다)
+        if method == "GET" and url.endswith("/instances/sg-vm"):
+            seen["gets"] += 1
+            if swap_after == "first_get" and seen["gets"] == 1:
+                fake.instances["sg-vm"]["labels"]["sg-run"] = "someone-else"         # 첫 확인 뒤 교체됨
+        if method == "POST" and url.endswith("/instances/sg-vm/stop") and swap_after == "stop":
+            fake.instances["sg-vm"]["labels"]["sg-run"] = "someone-else"             # 중지 뒤 교체됨
+        return res
+    cloud = GcpCloud(config_from_env(PROJ), transport=transport, token=lambda: "tok")
+    rows = {r.name.split()[0]: r for r in gcp_live.run(cloud, PROJ, "r1")}
+    assert "소유권 불일치" in rows["10"].got
+    if swap_after == "first_get":
+        assert fake.instances["sg-vm"]["status"] == "RUNNING"                            # 교체된 VM은 멈추지 않는다
+    else:
+        assert fake.instances["sg-vm"]["status"] == "TERMINATED"                         # 교체된 VM은 시작하지 않는다

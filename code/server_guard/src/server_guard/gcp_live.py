@@ -28,7 +28,7 @@ from typing import Any, Callable
 from .backup import BackupVerifier
 from .executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, stop_denial
 from .gate import Approval, Ledger, evaluate_delete
-from .gcp_cloud import (DEFAULT_ZONE, ENV_ALLOW, ENV_PROJECT, GCP, USAGE_CHECKED_SERVICES, GcpCloud, GcpGuardError, config_from_env)
+from .gcp_cloud import (DEFAULT_ZONE, NAME_PREFIX, ENV_ALLOW, ENV_PROJECT, GCP, USAGE_CHECKED_SERVICES, GcpCloud, GcpGuardError, config_from_env)
 from .port import AccessDenied, CloudError, NotFound
 
 TESTER = "sg-gcp-tester"
@@ -264,7 +264,8 @@ def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> di
             skipped.append(f"snapshot:{n}"); continue
         _gcloud(["compute", "snapshots", "delete", n], project, what=f"스냅샷 {n} 삭제")
     found = [str(d.get("name")) for d in _lookup(["compute", "disks", "list", f"--zones={DEFAULT_ZONE}"], project, "디스크 목록") or []
-             if _owned(d.get("labels"), run) and str(d.get("name")) not in st["disks"] + st["restore_disks"]]
+             if str(d.get("name", "")).startswith(f"{NAME_PREFIX}restore-") and (d.get("labels") or {}).get("sg-restore-check") == "true"
+             and _owned(d.get("labels"), run) and str(d.get("name")) not in st["disks"] + st["restore_disks"]]   # 복원 검사 디스크만(#199 리뷰 4차)
     if found:                                                       # 기록 전에 멈춘 실행의 디스크(실행 ID 라벨로 찾는다)
         _note(state_path, st, "restore_disks", *found)
     for n in st["disks"] + st["restore_disks"]:
@@ -436,8 +437,10 @@ def run(cloud: GcpCloud, project: str, run_id: str | None = None) -> list[Row]:
         t0 = now()
         pre = stop_denial(cloud, resource_id=VM, approver="owner", approvers=frozenset({"owner"}), req_resource_id=VM, req_action="stop",
                           issued_at=t0 - timedelta(minutes=1), expires_at=t0 + timedelta(hours=1), now=t0)
+        mine(VM, "instance")                                       # 중지 직전에 다시(#199 리뷰 4차)
         a = execute_stop(cloud, VM)
         s1 = cloud.get(VM, "instance").state
+        mine(VM, "instance")                                       # 시작 직전에 다시
         cloud.start(VM)
         s2 = cloud.get(VM, "instance").state
         return f"{pre}:{a}:{s1}:{s2}"
