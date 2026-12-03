@@ -90,12 +90,15 @@ export function submitDeployApproval(
   action: DeployApprovalAction,
   digest: string,
   feeConfirmed: boolean,
+  guard?: { expected_mode: string; server_instance: string },
 ): Promise<ApprovalSubmitResponse> {
+  // 승인(approve)이면 `guard`(승인 직전에 다시 받은 서버 모드·인스턴스, 서버가 대조한다)를 함께 보낸다
   return apiPost<ApprovalSubmitResponse>('/api/deploy/approval/submit', {
     plan_id: planId,
     action,
     digest,
     fee_confirmed: feeConfirmed,
+    ...(guard ?? {}),
   })
 }
 
@@ -121,7 +124,7 @@ export function getOpsStatus(planId: string): Promise<OpsStatusResponse> {
 // 화면이 짐작하지 않고 이 응답의 `label`을 그대로 보여준다(api.py `/api/backend`, web_backend.MODE_LABELS).
 export type BackendMode = 'mock' | 'engine' | 'aws'
 
-export type BackendModeResponse = { mode: BackendMode; label: string }
+export type BackendModeResponse = { mode: BackendMode; label: string; instance: string }
 
 export function getBackendMode(): Promise<BackendModeResponse> {
   return apiGet<BackendModeResponse>('/api/backend')

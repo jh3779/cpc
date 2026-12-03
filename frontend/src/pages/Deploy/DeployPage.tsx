@@ -432,7 +432,7 @@ function ApprovalRequest({
                 <button
                   type="button"
                   className="ps-deploy-primary-button"
-                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted}
+                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted || backend.mode === null}
                   onClick={onSubmit}
                 >
                   {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}

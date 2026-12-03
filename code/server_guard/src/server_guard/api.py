@@ -192,12 +192,20 @@ def health() -> dict[str, str]:
 class BackendOut(BaseModel):
     mode: str
     label: str
+    instance: str  # 서버 인스턴스 ID(시작할 때마다 새로) — 위험 작업 요청에 함께 보내 서버가 대조한다(web_backend.WebBackend.check_client)
 
 
 @app.get("/api/backend", response_model=BackendOut)
 def backend_mode() -> BackendOut:
     """화면이 「모의 응답인지·실제 게이트인지·실제 AWS인지」를 서버의 실제 모드에서 받아 그대로 표시한다(화면이 스스로 짐작하지 않는다)."""
-    return BackendOut(mode=BACKEND.mode, label=BACKEND.label)
+    return BackendOut(mode=BACKEND.mode, label=BACKEND.label, instance=BACKEND.instance)
+
+
+def _check_client(expected_mode: str | None, server_instance: str | None) -> None:
+    try:
+        BACKEND.check_client(expected_mode, server_instance)
+    except WebActionError as exc:
+        raise _http(exc) from None
 
 
 def _http(exc: WebActionError) -> HTTPException:
@@ -250,6 +258,9 @@ class DeployApprovalIn(BaseModel):
     # (지금은 그 대조를 할 저장소가 없어 "비어 있지 않다"만 검사하는 스텁).
     digest: str = ""
     fee_confirmed: bool = False
+    # 화면이 승인 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수, 다르면 409 — 서버 재시작으로 모드가 바뀐 것을 옛 표기로 승인하지 않게)
+    expected_mode: str | None = None
+    server_instance: str | None = None
 
 
 class DeployApprovalOut(BaseModel):
@@ -265,6 +276,8 @@ class DeployApprovalOut(BaseModel):
 def deploy_submit_approval(req: DeployApprovalIn) -> DeployApprovalOut:
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
+    if req.action == "approve":
+        _check_client(req.expected_mode, req.server_instance)
     if BACKEND.deploy is not None:                               # engine·aws: 보관한 계획의 지문과 대조한 뒤 게이트로 실행(web_backend.DeployBackend)
         try:
             out = BACKEND.deploy.submit(req.plan_id, req.action, req.digest, req.fee_confirmed)
@@ -479,9 +492,15 @@ def cleanup_plan(plan_id: str) -> CleanupPlanOut:
 _CLEANUP_BACKUP_NEXT = {"idle": "failed", "failed": "done", "done": "done"}
 
 
+class CleanupClientIn(BaseModel):
+    expected_mode: str | None = None       # 화면이 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수)
+    server_instance: str | None = None
+
+
 @app.post("/api/cleanup/{plan_id}/backup", response_model=CleanupPlanOut)
-def cleanup_create_backup(plan_id: str) -> CleanupPlanOut:
+def cleanup_create_backup(plan_id: str, req: CleanupClientIn | None = None) -> CleanupPlanOut:
     """mock: 백업을 한 번 시도한다 — 첫 시도는 실패, 다시 시도하면 성공으로 둔다(스텁). engine·aws: 삭제 대상의 스냅샷·복원 검사를 실제로 한다."""
+    _check_client(req.expected_mode if req else None, req.server_instance if req else None)
     if BACKEND.cleanup is not None:
         try:
             BACKEND.cleanup.backup(plan_id)
@@ -545,6 +564,8 @@ class CleanupApprovalAction(BaseModel):
     # 그건 이 클라이언트 하나만의 방어선이라 서버도 같은 조건을 다시 검사한다(Deploy의 feeConfirmed와 같다) —
     # 체크 없이 삭제를 승인하는 요청은 어떤 경로로 오든 거부한다.
     checked: bool = False
+    expected_mode: str | None = None       # 승인(approve)일 때: 화면이 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수)
+    server_instance: str | None = None
 
 
 @app.post("/api/cleanup/{plan_id}/approval", response_model=CleanupApprovalOut)
@@ -553,6 +574,8 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, context: s
         raise HTTPException(400, "모르는 action이에요.")
     if req.action == "approve" and not req.checked:
         raise HTTPException(400, "삭제 대상과 남는 백업을 확인했다는 체크 없이는 승인할 수 없어요.")
+    if req.action == "approve":
+        _check_client(req.expected_mode, req.server_instance)
     if BACKEND.cleanup is not None:                              # engine·aws: 웹 승인 → 파이프라인(게이트·실행기). 승인은 화면에 보인 대상에만
         try:
             BACKEND.cleanup.submit(plan_id, req.action, req.checked, context)

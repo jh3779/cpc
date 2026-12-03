@@ -113,7 +113,9 @@ function PlanAndBackup({
 }) {
   const { backupState } = data
   const isBusy = backupActionStatus === 'loading'
-  const costSuffix = useBackendMode().mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
+  const backend = useBackendMode()
+  const costSuffix = backend.mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
+  const backendUnknown = backend.mode === null // 서버 모드를 모르면 백업·승인(위험 작업) 버튼을 막는다
 
   return (
     <div className="ps-cleanup-doc">
@@ -191,7 +193,7 @@ function PlanAndBackup({
       <div className="ps-cleanup-actions">
         {backupState !== 'done' && (
           <>
-            <button type="button" className="ps-cleanup-button-amber" disabled={isBusy} onClick={onBackupAction}>
+            <button type="button" className="ps-cleanup-button-amber" disabled={isBusy || backendUnknown} onClick={onBackupAction}>
               {isBusy ? '백업 요청 중…' : backupState === 'failed' ? '다시 시도' : '백업 만들기'}
             </button>
             <button type="button" className="ps-cleanup-button-disabled" disabled>
@@ -241,7 +243,9 @@ function Approval({
   onBack: () => void
 }) {
   const isSubmitting = submitStatus === 'loading'
-  const costSuffix = useBackendMode().mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
+  const backend = useBackendMode()
+  const costSuffix = backend.mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
+  const backendUnknown = backend.mode === null // 서버 모드를 모르면 백업·승인(위험 작업) 버튼을 막는다
 
   return (
     <div className="ps-cleanup-doc">
@@ -311,7 +315,7 @@ function Approval({
             <button
               type="button"
               className="ps-cleanup-button-primary"
-              disabled={!checked || isSubmitting}
+              disabled={!checked || isSubmitting || backendUnknown}
               onClick={onApprove}
             >
               {isSubmitting ? '처리 중…' : '승인하고 삭제 시작'}
@@ -433,7 +437,8 @@ function ReReview({
   onGoToReApproval: () => void
   onBackToResult: () => void
 }) {
-  const costSuffix = useBackendMode().mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
+  const backend = useBackendMode()
+  const costSuffix = backend.mode === 'mock' ? ' · 예시' : '' // 금액이 예시인 것은 mock 모드뿐(다른 모드는 「계산하지 않음」)
   return (
     <div className="ps-cleanup-doc">
       <p className="ps-cleanup-eyebrow">05 · 정리</p>

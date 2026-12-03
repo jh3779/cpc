@@ -300,7 +300,9 @@ def test_the_unknown_mode_fallback_does_not_claim_any_mode():
 def test_backend_mode_defaults_to_mock_with_the_d073_disclosure():
     res = client.get("/api/backend")
     assert res.status_code == 200
-    assert res.json() == {"mode": "mock", "label": "모의 응답 · 실제 AWS 미연결 · 게이트 미실행"}
+    body = res.json()
+    assert (body["mode"], body["label"]) == ("mock", "모의 응답 · 실제 AWS 미연결 · 게이트 미실행")
+    assert body["instance"] == api_module.BACKEND.instance and len(body["instance"]) == 16
 
 
 def test_an_unknown_backend_mode_stops_the_server_from_starting():
@@ -322,6 +324,7 @@ def test_the_aws_backend_mode_without_approval_stops_the_server_before_asking_fo
     src = Path(__file__).resolve().parents[1] / "src"
     env = {k: v for k, v in os.environ.items() if not k.startswith("SERVER_GUARD_")}
     env.update({"PYTHONPATH": str(src), "SERVER_GUARD_WEB_BACKEND": "aws", "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(tmp_path),
+                "SERVER_GUARD_WEB_STATE_DIR": str(tmp_path / "web-state"),
                 "AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull})
     res = subprocess.run([sys.executable, "-c", "import server_guard.api"], env=env, capture_output=True, text=True, timeout=120,
                          stdin=subprocess.DEVNULL)
@@ -339,6 +342,12 @@ def engine_mode(monkeypatch):
     return backend
 
 
+def _guard():
+    """화면이 위험 작업 직전에 다시 받는 서버 모드·인스턴스."""
+    b = client.get("/api/backend").json()
+    return {"expected_mode": b["mode"], "server_instance": b["instance"]}
+
+
 def _prepare(project):
     analyzed = client.post("/api/analyze", json={"folder": str(project)}).json()
     prepared = client.post("/api/design/prepare", json={"profile": analyzed["profile"], "design_text": analyzed["design_text"]}).json()
@@ -349,7 +358,7 @@ def _prepare(project):
 def test_engine_mode_reports_its_own_label(engine_mode):
     from server_guard.web_backend import MODE_LABELS
 
-    assert client.get("/api/backend").json() == {"mode": "engine", "label": MODE_LABELS["engine"]}
+    assert client.get("/api/backend").json() == {"mode": "engine", "label": MODE_LABELS["engine"], "instance": engine_mode.instance}
 
 
 def test_engine_mode_tampered_digest_creates_nothing_and_the_real_digest_runs_the_gate(engine_mode, project):
@@ -358,21 +367,62 @@ def test_engine_mode_tampered_digest_creates_nothing_and_the_real_digest_runs_th
     assert client.post("/api/deploy/aws/connect", json={"plan_id": pid, "role_arn": "arn:aws:iam::123456789012:role/sg-start-test"}).json() == {
         "connected": True, "mode": "engine"}
     bad = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest[:-1] + ("0" if digest[-1] != "0" else "1"),
-                                                           "fee_confirmed": True})
+                                                           "fee_confirmed": True, **_guard()})
     assert bad.status_code == 400
     assert engine_mode.deploy.ledger is not None and engine_mode.deploy.audit.entries == []       # 게이트까지 가지 않았다(감사 기록 0건)
-    ok = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest, "fee_confirmed": True})
+    ok = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest, "fee_confirmed": True, **_guard()})
     body = ok.json()
     assert ok.status_code == 200 and body["verdict"] == "ALLOW" and body["mode"] == "engine"
     assert len(body["created"]) == len(prepared["specs"]) and body["status"] == "created"
-    again = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest, "fee_confirmed": True})
+    again = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest, "fee_confirmed": True, **_guard()})
     assert again.status_code == 409
+
+
+@pytest.mark.parametrize("guard", [{}, {"expected_mode": "mock"}, {"expected_mode": "engine", "server_instance": "0" * 16},
+                                   {"expected_mode": "mock", "server_instance": None}])
+def test_engine_mode_refuses_risky_requests_that_did_not_see_this_server(engine_mode, project, guard):
+    """#200 자동 리뷰 ②: 화면이 옛 모드 표기(예: 서버 재시작 전 mock)를 믿고 보낸 승인·백업은 서버가 거부한다."""
+    prepared = _prepare(project)
+    pid = prepared["plan_id"]
+    client.post("/api/deploy/aws/connect", json={"plan_id": pid, "role_arn": "arn:aws:iam::123456789012:role/sg-start-test"})
+    deploy = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": prepared["digest"], "fee_confirmed": True,
+                                                              **guard})
+    assert deploy.status_code == 409 and engine_mode.deploy.audit.entries == []
+    backup = client.post("/api/cleanup/plan-guard-1/backup", json=guard)
+    assert backup.status_code == 409 and client.get("/api/cleanup/plan-guard-1").json()["backupState"] == "idle"
+    approve = client.post("/api/cleanup/plan-guard-1/approval", json={"action": "approve", "checked": True, **guard})
+    assert approve.status_code == 409
+
+
+def test_engine_mode_backup_without_a_body_is_refused(engine_mode):
+    assert client.post("/api/cleanup/plan-guard-2/backup").status_code == 409
+
+
+FRONTEND_DEPLOY_ACTIONS = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Deploy" / "deployActions.ts"
+FRONTEND_CLEANUP_API = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "cleanup.ts"
+
+
+def test_the_frontend_rechecks_the_server_mode_right_before_risky_requests():
+    """#200 자동 리뷰 ②: 위험 작업 직전에 `/api/backend`를 다시 받아(캐시 아님) 모드·인스턴스를 함께 보내고, 모드를 모르면 버튼을 막는다."""
+    hook = FRONTEND_MODE_HOOK.read_text(encoding="utf-8")
+    guard_body = hook.split("export async function freshBackendGuard", 1)[1]
+    assert "await fetchMode()" in guard_body and "getBackendMode()" in hook.split("async function fetchMode", 1)[1].split("\n}\n", 1)[0]
+    assert "cached" not in hook                                         # 성공한 응답을 영구히 붙드는 캐시가 없다
+    actions = FRONTEND_DEPLOY_ACTIONS.read_text(encoding="utf-8")
+    assert "freshBackendGuard" in actions and "expected_mode" in (Path(__file__).resolve().parents[3] / "frontend" / "src" / "lib" / "serverGuardApi.ts").read_text(encoding="utf-8")
+    cleanup_api = FRONTEND_CLEANUP_API.read_text(encoding="utf-8")
+    assert cleanup_api.count("freshBackendGuard()") >= 2               # 백업·승인
+    page = FRONTEND_DEPLOY_PAGE.read_text(encoding="utf-8")
+    assert "backend.mode === null" in page.split("승인하고 만들기", 1)[0].rsplit("disabled=", 1)[1]
+    cpage = FRONTEND_CLEANUP_PAGE.read_text(encoding="utf-8")
+    assert cpage.count("backendUnknown") >= 3                         # 백업·승인 버튼이 모드 미확인이면 막힌다
 
 
 def test_engine_mode_refuses_a_plan_the_server_did_not_prepare(engine_mode, project):
     prepared = _prepare(project)
     client.post("/api/deploy/aws/connect", json={"plan_id": "plan-made-up", "role_arn": "arn:aws:iam::123456789012:role/sg-start-test"})
-    res = client.post("/api/deploy/approval/submit", json={"plan_id": "plan-made-up", "action": "approve", "digest": prepared["digest"], "fee_confirmed": True})
+    res = client.post("/api/deploy/approval/submit", json={"plan_id": "plan-made-up", "action": "approve", "digest": prepared["digest"], "fee_confirmed": True,
+                                                           **_guard()})
     assert res.status_code == 404
 
 
@@ -380,11 +430,11 @@ def test_engine_mode_cleanup_runs_backup_gate_and_confirms_by_rereading(engine_m
     pid = "plan-engine-cleanup-1"
     plan = client.get(f"/api/cleanup/{pid}").json()
     assert plan["mode"] == "engine" and plan["backupState"] == "idle" and plan["resources"]
-    assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True}).status_code == 409   # 백업 전
+    assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True, **_guard()}).status_code == 409   # 백업 전
     assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve"}).status_code == 400                    # 체크 없음
-    after_backup = client.post(f"/api/cleanup/{pid}/backup").json()
+    after_backup = client.post(f"/api/cleanup/{pid}/backup", json=_guard()).json()
     assert after_backup["backupState"] == "done" and after_backup["backupName"].startswith("snap-")
-    approved = client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True})
+    approved = client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True, **_guard()})
     assert approved.status_code == 200
     result = client.get(f"/api/cleanup/{pid}/result").json()
     assert result["mode"] == "engine" and result["approverName"] == "owner · 웹 승인"

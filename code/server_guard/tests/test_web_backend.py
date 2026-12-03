@@ -381,9 +381,20 @@ def no_real_profiles(monkeypatch):
     monkeypatch.setattr(aws.boto3, "Session", fake)
 
 
+STATE = {"dir": None}
+
+
+@pytest.fixture(autouse=True)
+def aws_state_dir(tmp_path):
+    """aws 모드의 기록 폴더(시험마다 새 임시 폴더)."""
+    STATE["dir"] = tmp_path / "web-state"
+    yield STATE["dir"]
+    STATE["dir"] = None
+
+
 def aws_env(**over):
     env = {wb.ENV_WEB_BACKEND: "aws", aws.ENV_ALLOW_REAL: "1", aws.ENV_ROLE_ARN: ROLE, aws.ENV_MFA_SERIAL: MFA, aws.ENV_ACCOUNT: ACCT,
-           aws.ENV_PROFILE: "sg-tester", aws.ENV_REGION: "ap-southeast-2"}
+           aws.ENV_PROFILE: "sg-tester", aws.ENV_REGION: "ap-southeast-2", wb.ENV_WEB_STATE_DIR: str(STATE["dir"])}
     env.update(over)
     return {k: v for k, v in env.items() if v is not None}
 
@@ -439,5 +450,309 @@ def test_aws_mode_deploy_uses_the_start_role_session_per_plan_and_checks_the_rol
 
 
 def test_aws_mode_start_approval_without_a_start_role_is_refused():
+    prompt = Prompt()
     with pytest.raises(aws.SessionConfigError):
-        make_backend(aws_env(**{aws.ENV_ALLOW_START: "1"}), token_provider=Prompt(), sts=FakeSts())
+        make_backend(aws_env(**{aws.ENV_ALLOW_START: "1"}), token_provider=prompt, sts=FakeSts())
+    assert prompt.calls == 0                                         # 시작용 설정 오류도 MFA를 묻기 전에 멈춘다
+
+
+# ---------------------------------------------------------------- #200 자동 리뷰 필수 보완(대상 73b576e9)
+# ① aws 모드의 영속 감사·의도 기록, 시작 때 복구, 확정 못 하면 새 실행 차단, 저장할 수 없으면 시작하지 않음
+def test_aws_mode_without_a_state_dir_stops_before_the_mfa_prompt():
+    prompt, sts = Prompt(), FakeSts()
+    with pytest.raises(WebBackendConfigError):
+        make_backend(aws_env(**{wb.ENV_WEB_STATE_DIR: None}), token_provider=prompt, sts=sts)
+    assert prompt.calls == 0 and sts.calls == []
+
+
+def test_aws_mode_with_an_unwritable_state_dir_stops_before_the_mfa_prompt(tmp_path):
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")                     # 파일 자리라 폴더를 만들 수 없다
+    prompt, sts = Prompt(), FakeSts()
+    with pytest.raises(WebBackendConfigError):
+        make_backend(aws_env(**{wb.ENV_WEB_STATE_DIR: str(blocker / "state")}), token_provider=prompt, sts=sts)
+    assert prompt.calls == 0 and sts.calls == []
+
+
+@pytest.mark.parametrize("name", ["web_cleanup_intents.json", "web_create_intents.json", "web_audit.jsonl"])
+def test_aws_mode_with_an_unreadable_record_stops_before_the_mfa_prompt(name):
+    STATE["dir"].mkdir(parents=True)
+    (STATE["dir"] / name).write_text("{깨진 기록\n" if name.endswith(".json") else "{깨진 줄}\n{}\n", encoding="utf-8")
+    prompt, sts = Prompt(), FakeSts()
+    with pytest.raises(Exception) as e:
+        make_backend(aws_env(), token_provider=prompt, sts=sts)
+    assert type(e.value).__name__ in ("IntentLogUnreadable", "IntentLogCorrupt", "AuditLogCorrupt")
+    assert prompt.calls == 0 and sts.calls == []
+
+
+def test_aws_mode_keeps_audit_and_intents_in_files_and_records_the_start():
+    from server_guard.audit import FileAuditLog
+    from server_guard.provision import FileIntentLog
+    b = make_backend(aws_env(), token_provider=Prompt(), sts=FakeSts())
+    assert isinstance(b.cleanup.audit, FileAuditLog) and b.deploy.audit is b.cleanup.audit
+    assert b.cleanup.intents_path == STATE["dir"] / "web_cleanup_intents.json"
+    assert isinstance(b.deploy.intents, FileIntentLog) and b.deploy.intents.path == STATE["dir"] / "web_create_intents.json"
+    lines = (STATE["dir"] / "web_audit.jsonl").read_text(encoding="utf-8").splitlines()
+    assert any('"web_server_started"' in ln and b.instance in ln for ln in lines)
+    assert b.cleanup.allow is wb.v03_allows                        # ③ aws 모드는 정책이 허용하는 조치만
+
+
+def durable_cleanup(state_dir, world_for=None, tag="srv1"):
+    from server_guard.audit import FileAuditLog
+    clock = SimClock()
+    return CleanupBackend(world_for or engine_world, audit=FileAuditLog(state_dir / "web_audit.jsonl", clock.now),
+                          intents_path=state_dir / "web_cleanup_intents.json", request_tag=tag)
+
+
+def test_a_durable_cleanup_writes_intents_and_audit_to_files(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cb = durable_cleanup(tmp_path)
+    cb.backup("p1")
+    cb.submit("p1", "approve", True, "initial")
+    entries = DurableIntentLog(tmp_path / "web_cleanup_intents.json").to_list()
+    assert entries and all(e["phase"] != "intent" for e in entries) and all(e["request_id"].startswith("web-srv1-p1") for e in entries)
+    text = (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+    assert '"executed"' in text and '"stopped"' in text
+
+
+def test_after_a_restart_a_leftover_delete_intent_is_resolved_and_an_unknown_one_blocks_new_work(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    from server_guard.port import CloudUnavailable
+    DurableIntentLog(tmp_path / "web_cleanup_intents.json").claim("web-old-p1-0001", "delete", "vol-gone")
+    DurableIntentLog(tmp_path / "web_cleanup_intents.json").claim("web-old-p1-0002", "delete", "vol-unreadable")
+
+    class Reader:
+        def get(self, rid, kind=None):
+            if rid == "vol-gone":
+                raise NotFound(rid)
+            raise CloudUnavailable(rid)
+    cb = durable_cleanup(tmp_path, tag="srv2")
+    out = cb.recover(Reader())
+    assert out == {"web-old-p1-0001": "RECOVERED_EXECUTED", "web-old-p1-0002": "UNKNOWN"}
+    assert "web-old-p1-0001" in cb.ledger.spent
+    cb.session("p2")
+    with pytest.raises(WebActionError) as e:                       # 확정하지 못한 이전 삭제가 있으면 백업(실제 변경)부터 막는다
+        cb.backup("p2")
+    assert e.value.status == 409 and cb.session("p2").backup == "idle"
+    assert '"resumed"' in (tmp_path / "web_audit.jsonl").read_text(encoding="utf-8")
+
+
+def test_a_pending_delete_intent_in_the_file_blocks_new_approvals(tmp_path):
+    from server_guard.executor import DurableIntentLog
+    cb = durable_cleanup(tmp_path)
+    cb.backup("p3")
+    DurableIntentLog(tmp_path / "web_cleanup_intents.json").claim("web-other-0001", "delete", "vol-x")   # 다른 실행이 남긴 결과 모를 삭제
+    with pytest.raises(WebActionError) as e:
+        cb.submit("p3", "approve", True, "initial")
+    assert e.value.status == 409 and cb.session("p3").results == {}
+
+
+def test_an_unresolved_deployment_blocks_new_deployments_before_any_session(tmp_path):
+    from datetime import datetime, timezone
+    from server_guard.provision import FileIntentLog
+    path = tmp_path / "web_create_intents.json"
+    FileIntentLog(path).claim("plan-died-mid-way", 3)               # 지난 실행이 시작만 하고 끝내지 못한 배포
+    calls = []
+    backend = DeployBackend(lambda pid: calls.append(pid), intents_factory=lambda: FileIntentLog(path))
+    dep = prepared_deployment(tmp_path, datetime.now(timezone.utc))
+    backend.remember(dep)
+    backend.connect(dep.plan.plan_id, START_ROLE)
+    with pytest.raises(WebActionError) as e:
+        backend.submit(dep.plan.plan_id, "approve", dep.digest, True)
+    assert e.value.status == 409 and calls == []                    # MFA(세션 생성)조차 묻지 않는다
+
+
+def test_a_failed_startup_recovery_blocks_new_deployments(tmp_path):
+    from server_guard.provision import FileIntentLog
+
+    class Boom:
+        def __getattr__(self, name):
+            raise RuntimeError("read failed")
+    from server_guard.model import ResourceSpec
+    path = tmp_path / "web_create_intents.json"
+    log = FileIntentLog(path)
+    log.claim("plan-died", 1)
+    log.record("plan-died", 0, ResourceSpec("volume", tags={"env": "test", "provision-id": "plan-died"}, params={"size_gb": 1}))   # 생성 호출 직전에 죽었다 — 만들어졌는지 모른다
+    backend = DeployBackend(lambda pid: None, intents_factory=lambda: FileIntentLog(path))
+    backend.recover(Boom())
+    assert backend.blocked_reason() is not None
+
+
+def test_aws_startup_recovers_leftovers_with_a_read_only_cloud_before_serving():
+    from server_guard.executor import DurableIntentLog
+    STATE["dir"].mkdir(parents=True)
+    DurableIntentLog(STATE["dir"] / "web_cleanup_intents.json").claim("web-old-0001", "delete", "vol-still-there")
+    read = []
+
+    class Reader:
+        def get(self, rid, kind=None):
+            read.append(rid)
+            return object()                                          # 아직 있다 → 그 승인은 닫고 새 승인 필요
+    b = make_backend(aws_env(), token_provider=Prompt(), sts=FakeSts(), recovery_cloud=lambda session: Reader())
+    assert read == ["vol-still-there"]
+    assert DurableIntentLog(STATE["dir"] / "web_cleanup_intents.json").pending() == []
+    assert b.cleanup.blocked_reason() is None and "web-old-0001" in b.cleanup.ledger.spent
+
+
+# ② 서버 인스턴스·모드 대조
+def test_the_client_must_name_this_servers_mode_and_instance_outside_mock():
+    b = make_backend({wb.ENV_WEB_BACKEND: "engine"})
+    b.check_client("engine", b.instance)
+    for mode, inst in [(None, None), ("engine", None), (None, b.instance), ("mock", b.instance), ("engine", "0" * 16), ("aws", b.instance)]:
+        with pytest.raises(WebActionError) as e:
+            b.check_client(mode, inst)
+        assert e.value.status == 409
+    m = make_backend({})
+    m.check_client(None, None)                                       # mock은 기존 스텁과 같이 없어도 된다
+    with pytest.raises(WebActionError):
+        m.check_client("aws", m.instance)                            # 보냈다면 맞아야 한다
+    assert make_backend({}).instance != m.instance                   # 시작할 때마다 새 ID
+
+
+# ③ 정리용 정책 v03과 aws 화면 범위 일치
+def test_aws_scope_only_offers_what_the_v03_policy_allows():
+    cloud, clock = engine_world("p-scope")
+    fake = cloud._inner
+    temp = fake.add_volume(tags={"env": "test", "purpose": "restore-check"}, age=timedelta(days=15))
+    allowed = wb._ScopedProposer(allow=wb.v03_allows).propose(cloud, clock.now(), set())
+    plain = wb._ScopedProposer().propose(cloud, clock.now(), set())
+    assert ("volume", "delete", temp) in {(it.kind, it.action, it.resource_id) for it in allowed}
+    assert all(it.kind != "log_group" for it in allowed)            # 로그 그룹 삭제는 정책에 없다
+    assert all(not (it.kind == "volume" and it.action == "delete" and fake.get(it.resource_id).tags.get("purpose") != "restore-check")
+               for it in allowed)
+    assert any(it.kind == "instance" and it.action == "stop" for it in allowed)
+    assert len(plain) > len(allowed)                                 # engine(가상 환경)은 범위를 좁히지 않는다
+
+
+@pytest.mark.parametrize("kind,action,tags,ok", [
+    ("instance", "stop", {"env": "test"}, True),
+    ("volume", "delete", {"env": "test", "purpose": "restore-check"}, True),
+    ("volume", "delete", {"env": "test"}, False),
+    ("volume", "delete", {"env": "test", "purpose": "other"}, False),
+    ("log_group", "delete", {"env": "test"}, False),
+    ("instance", "delete", {"env": "test"}, False),
+    ("snapshot", "delete", {"env": "test", "purpose": "restore-check"}, False),
+])
+def test_v03_allows_matches_the_policy_statements(kind, action, tags, ok):
+    from server_guard.pipeline import Item
+
+    class R:
+        pass
+    r = R()
+    r.tags = tags
+    assert wb.v03_allows(Item("x", kind, "cleanup", action, "r", (), "rule"), r) is ok
+
+
+def test_the_v03_scope_follows_the_policy_file():
+    """정책 파일이 바뀌면(예: 일반 볼륨 삭제 허용) 이 범위도 다시 정해야 한다 — 파일의 해당 문장이 그대로인지 고정한다."""
+    import json as _json
+    root = Path(__file__).resolve().parents[3] / "docs" / "02_technical-design" / "policies"
+    for name in ("IAM정책-v03.json", "IAM정책-v03-r1.json"):
+        st = {s["Sid"]: s for s in _json.loads((root / name).read_text(encoding="utf-8"))["Statement"]}
+        assert st["DeleteOnlyRestoreCheckTempVolumes"]["Condition"]["StringEquals"]["aws:ResourceTag/purpose"] == "restore-check"
+        assert st["DenyDeleteVolumeExceptRestoreCheckTemp"]["Effect"] == "Deny"
+        assert "ec2:StopInstances" in st["StopStartOnlyEnvTestInstances"]["Action"]
+        assert not any("logs:DeleteLogGroup" in (s.get("Action") if isinstance(s.get("Action"), list) else [s.get("Action")])
+                       for s in st.values() if s["Effect"] == "Allow")
+
+
+# ④ 실행 중 보류·재개 거부
+def test_hold_and_resume_are_refused_while_a_background_cleanup_runs():
+    import threading
+    gate = threading.Event()
+    cb = CleanupBackend(engine_world, background=True)
+    cb.backup("p-bg")
+    for _ in range(500):
+        if not cb.session("p-bg").running:
+            break
+        gate.wait(0.01)
+    s = cb.session("p-bg")
+    assert s.backup == "done"
+    real_run = s.pipeline.run
+    started = threading.Event()
+
+    def slow_run():
+        started.set()
+        gate.wait(5)
+        return real_run()
+    s.pipeline.run = slow_run
+    cb.submit("p-bg", "approve", True, "initial")
+    assert started.wait(5) and s.running
+    try:
+        for action in ("hold", "resume"):
+            with pytest.raises(WebActionError) as e:
+                cb.submit("p-bg", action, False, "initial")
+            assert e.value.status == 409
+        assert s.approval == "approved"
+    finally:
+        gate.set()
+
+
+def test_deploy_hold_and_resume_are_refused_while_executing(tmp_path):
+    import threading
+    from datetime import datetime, timezone
+    entered, release = threading.Event(), threading.Event()
+    cloud = SpyCloud()
+
+    def slow_cloud(pid):
+        entered.set()
+        release.wait(5)
+        return cloud
+    backend = DeployBackend(slow_cloud)
+    dep = prepared_deployment(tmp_path, datetime.now(timezone.utc))
+    backend.remember(dep)
+    backend.connect(dep.plan.plan_id, START_ROLE)
+    t = threading.Thread(target=lambda: backend.submit(dep.plan.plan_id, "approve", dep.digest, True))
+    t.start()
+    try:
+        assert entered.wait(5)
+        for action in ("hold", "resume"):
+            with pytest.raises(WebActionError) as e:
+                backend.submit(dep.plan.plan_id, action, "", False)
+            assert e.value.status == 409
+    finally:
+        release.set()
+        t.join(10)
+
+
+# ⑤ 세션 생성(MFA) 뒤 만료 재검사
+def test_an_approval_that_expires_while_waiting_for_mfa_creates_nothing(tmp_path):
+    from datetime import datetime, timezone
+    now = [datetime.now(timezone.utc)]
+    cloud = SpyCloud()
+    dep = prepared_deployment(tmp_path, now[0])
+
+    def mfa_then_late(pid):
+        now[0] = dep.expires_at + timedelta(seconds=1)              # 사람이 MFA를 입력하는 동안 만료 시각이 지났다
+        return cloud
+    backend = DeployBackend(mfa_then_late, now=lambda: now[0])
+    backend.remember(dep)
+    backend.connect(dep.plan.plan_id, START_ROLE)
+    with pytest.raises(WebActionError) as e:
+        backend.submit(dep.plan.plan_id, "approve", dep.digest, True)
+    assert e.value.status == 400 and cloud.creates == 0
+    assert backend.audit.entries == []                               # 게이트까지 가지 않았다
+
+
+def test_the_gate_sees_the_time_after_the_mfa_prompt(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    now = [datetime.now(timezone.utc)]
+    cloud = SpyCloud()
+    dep = prepared_deployment(tmp_path, now[0])
+    later = now[0] + timedelta(minutes=5)
+
+    def mfa(pid):
+        now[0] = later
+        return cloud
+    seen = {}
+    real = wb.run_deployment
+
+    def spy(*a, **kw):
+        seen["now"], seen["issued"] = kw["now"], kw["approval"].issued_at
+        return real(*a, **kw)
+    monkeypatch.setattr(wb, "run_deployment", spy)
+    backend = DeployBackend(mfa, now=lambda: now[0])
+    backend.remember(dep)
+    backend.connect(dep.plan.plan_id, START_ROLE)
+    backend.submit(dep.plan.plan_id, "approve", dep.digest, True)
+    assert seen == {"now": later, "issued": later}
