@@ -1174,7 +1174,8 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
         except SessionConfigError as exc:
             print(f"시작하지 않는다(AWS 호출 없음): {exc}")
             return 2
-    state: dict[str, Any] = {"event": "finish", "outcome": "error", "calls": {}}
+    # 세션이 생기기 전에는 AWS 자원을 만들 수 없다 — 그 전에 어떻게 실패해도 시작 칸을 되돌린다. 세션이 생긴 뒤에는 어떻게 끝나도 호출 집계를 남긴다
+    state: dict[str, Any] = {"event": "released", "outcome": "세션을 만들지 못함", "calls": {}}
     try:
         return _run_session(args, steps, env, journal, run_id, ledger, state, session_factory=session_factory, confirm=confirm, clock=clock)
     finally:
@@ -1184,15 +1185,16 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
 
 def _run_session(args: argparse.Namespace, steps: list[str], env: Any, journal: Path, run_id: str, ledger: "TeamRunLedger | None", state: dict[str, Any], *,
                  session_factory: Callable[..., Any] | None, confirm: Callable[[str, StepPlan], None] | None, clock: Clock | None) -> int:
-    region = resolve_region(None, env)
     run_env = {**env, ENV_ALLOW_COMPARE: "1"}
     try:
+        region = resolve_region(None, env)
         session = (session_factory or compare_session_from_env)(region=region, env=run_env)
     except (SessionConfigError, RealCallNotApproved) as exc:      # 설정·승인 문제는 한 줄로 알린다(AWS 호출 전에 멈춘 것이다)
         print(f"세션을 만들지 않았다(AWS 호출 없음): {exc}")
-        state.update(event="released", outcome="세션을 만들지 못함")       # 자원을 만들 수 없었으므로 시작 칸을 되돌린다
         return 2
+    state.update(event="finish", outcome="error")
     guard = ActionGuard()
+    state["calls"] = guard.calls                                   # 같은 객체를 쥔다: 예상 못 한 예외·저장 실패에도 원장에 호출 집계가 남는다
     boto_session = getattr(session, "session", session)
     guard.attach(boto_session)
     clock = clock or Clock()
@@ -1211,21 +1213,27 @@ def _run_session(args: argparse.Namespace, steps: list[str], env: Any, journal: 
         results = run_steps(ctx, steps, guard=guard, confirm=confirm, max_seconds=args.max_minutes * 60,
                             before_step=(lambda: require_valid(margin=MIN_SESSION_MARGIN)) if require_valid else None)
     except KeyboardInterrupt:                                     # 정리는 run_steps가 이미 시도했다(위 로그의 「남은 자원」을 확인한다)
-        state.update(outcome="interrupted", calls=dict(guard.calls))
+        state.update(outcome="interrupted")
         print(f"\n중단했다. 남은 자원이 있으면 이름 접두어 {NAME_PREFIX}-{run_id}·태그 {RUN_TAG_KEY}={run_id}로 콘솔에서 찾아 지운다.")
         return 130
     md = report_markdown(results, region=region, started=started, run_id=run_id, account=args.account)
     if ledger is not None:
         md += f"\n팀 계정 실행 원장: 시작 {ledger.number}/{ledger.limit}번째.\n"
-    path = out_dir / f"tool_compare{result_suffix(region)}_{started:%Y%m%dT%H%M%SZ}.md"
-    path.write_text(md, encoding="utf-8")
-    print(md)
     left = [x for r in results for x in r.leftovers]
-    state.update(outcome="leftovers" if left else ("ok" if all(r.ok or r.skipped for r in results) else "failed"), calls=dict(guard.calls))
+    state.update(outcome="leftovers" if left else ("ok" if all(r.ok or r.skipped for r in results) else "failed"))     # 보고서를 저장하기 **전에** 결과를 적는다
+    path = out_dir / f"tool_compare{result_suffix(region)}_{started:%Y%m%dT%H%M%SZ}.md"
+    print(md)
+    saved = True
+    try:
+        path.write_text(md, encoding="utf-8")
+    except OSError as exc:
+        saved = False
+        state["outcome"] = f"report_write_failed({state['outcome']})"
+        print(f"⚠️ 보고서를 저장하지 못했다({type(exc).__name__}) — 위 출력을 직접 보관한다")
     if left:
         print("⚠️ 남은 자원이 있다 — 아래를 콘솔에서 직접 지운다(이름 접두어·태그로 찾는다): " + f"{NAME_PREFIX}-{run_id}, 태그 {RUN_TAG_KEY}={run_id}")
         return 3
-    return 0 if all(r.ok or r.skipped for r in results) else 1
+    return 0 if saved and all(r.ok or r.skipped for r in results) else 1
 
 
 if __name__ == "__main__":

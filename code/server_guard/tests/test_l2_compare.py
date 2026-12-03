@@ -1211,3 +1211,64 @@ def test_two_team_runs_cannot_overlap_and_a_broken_ledger_stops_them(tmp_path, m
     ledger.write_text("{broken\n", encoding="utf-8")
     assert _team_run(tmp_path, monkeypatch, factory=_no_session) == 2
     assert "원장" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ #210 3차 리뷰: 원장의 기록과 차감
+def _ledger(tmp_path):
+    return [json.loads(x) for x in (tmp_path / "team_compare_ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("region", ["ap-southeast-2 x", "SYDNEY"])
+def test_a_bad_region_setting_stops_before_aws_and_does_not_use_up_a_start(region, tmp_path, capsys):
+    env = {**_team_env(tmp_path, TEAM), "SERVER_GUARD_REGION": region}
+    rc = lc.main(["--approve", "--account", "team", "--steps", "explorer", "--out-dir", str(tmp_path / "o")], session_factory=_no_session, env=env)
+    assert rc == 2 and "AWS 호출 없음" in capsys.readouterr().out
+    assert [x["event"] for x in _ledger(tmp_path)] == ["start", "released"]
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), KeyboardInterrupt()])
+def test_anything_that_fails_before_a_session_exists_returns_the_start(failure, tmp_path, monkeypatch):
+    def factory(**_kw):
+        raise failure
+    with pytest.raises(type(failure)):
+        _team_run(tmp_path, monkeypatch, factory=factory)
+    assert [x["event"] for x in _ledger(tmp_path)] == ["start", "released"]
+
+
+class _CountingGuard(lc.ActionGuard):
+    """AWS를 부른 것처럼 호출 집계를 미리 채운다(가짜 세션은 이벤트를 내지 않는다)."""
+    def __init__(self):
+        super().__init__()
+        self.calls["ec2:CreateVolume"] = 2
+
+
+def test_the_ledger_keeps_the_aws_calls_even_when_the_report_cannot_be_saved(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(lc, "ActionGuard", _CountingGuard)
+    real = lc.Path.write_text
+
+    def full_disk(self, *a, **k):
+        if self.name.startswith("tool_compare"):
+            raise OSError("No space left on device")
+        return real(self, *a, **k)
+    monkeypatch.setattr(lc.Path, "write_text", full_disk)
+    rc = _team_run(tmp_path, monkeypatch)
+    out = capsys.readouterr().out
+    assert rc != 0 and "저장하지 못했다" in out and "| explorer |" in out                      # 보고 내용은 화면에 남는다
+    last = _ledger(tmp_path)[-1]
+    assert last["event"] == "finish" and last["calls"] == {"ec2:CreateVolume": 2} and "report" in last["outcome"]
+
+
+def test_the_ledger_keeps_the_aws_calls_when_the_run_crashes_unexpectedly(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "ActionGuard", _CountingGuard)
+
+    class Boto:
+        events = SimpleNamespace(register=lambda *a, **k: None)
+
+        def client(self, name):
+            def boom():
+                raise ConnectionError("network down")
+            return SimpleNamespace(get_caller_identity=boom)
+    with pytest.raises(ConnectionError):
+        _team_run(tmp_path, monkeypatch, factory=lambda **kw: SimpleNamespace(session=Boto()))
+    last = _ledger(tmp_path)[-1]
+    assert last["event"] == "finish" and last["outcome"] == "error" and last["calls"] == {"ec2:CreateVolume": 2}
