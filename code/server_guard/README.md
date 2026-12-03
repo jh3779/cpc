@@ -38,6 +38,8 @@
 | `l2_run_all.py` | **L2 실행기**: MFA 코드를 **한 번만** 입력하고 읽기 점검 → 정책 23건 → 통합 흐름(선택: 잔존물·방치)을 한 세션으로 이어서 실행. 승인 표시 없으면 코드를 묻기 전에 중단, 실제 변경 시험 앞에서 y/N 확인, 실패하면 이후 중단. 설정·사용법은 [L2 실행기 설정 가이드](../../docs/05_execution/guides/L2-실행기-설정-가이드-20261126.md). 시험 `tests/test_l2_run_all.py`(AWS 호출 없음) |
 | `l2_policy_check.py` | **정책 23건 재구성(L2 T1)**: 정책의 리전별 판이 실제 AWS에서 허용 13·거부 10을 기대대로 하는지 확인(스냅샷 삭제는 DryRun, IAM 쓰기는 없는 이름 대상). 서울 11-19 원본 스크립트가 저장소에 없어 결과표를 보고 다시 구현했다. 시험 `tests/test_l2_policy_check.py`(AWS 호출 없음) → `results/l2_policy_check.md` |
 | `aws_session.py` | **리전·세션 생성(실제 AWS 스크립트 공통)**: 리전은 설정(`SERVER_GUARD_REGION`, 기본 서울), 시험 역할은 **MFA로 역할 맡기**(임시 자격 최대 1시간), 키·MFA 코드는 읽거나 저장하거나 출력하지 않음, 역할 맡기는 **소유자 승인 표시 없이는 MFA 코드를 묻기 전에 중단**. 시험 `tests/test_aws_session.py`(가짜 STS, AWS 호출 없음) |
+| `gcp_cloud.py` | **GCP 어댑터(L2, 실제 GCP 실행 시험용 — 「GCP 지원」 아님, D-082)**: `CloudPort`를 Compute Engine·IAM REST로 구현(인스턴스·디스크·스냅샷·서비스 계정). 승인 표시·프로젝트 정확 일치·`sg-` 가장 계정·서울 영역이 맞아야만 만들어지고(네트워크 전 거부), 바꾸는 호출은 `sg-` 이름에만, 리디렉션 미추적, 토큰은 gcloud 가장으로 메모리에만. 서비스 계정 사용처는 확인할 수 없는 서비스가 켜져 있으면 「모름」(보류). 가짜 전송 시험 `tests/test_gcp_cloud.py` |
+| `gcp_live.py` | **GCP 실행 시험기**: `setup`(소유자 신원: API·시험 계정·맞춤 역할 3개, 삭제·중지·시작은 IAM 조건으로 `sg-` 이름에만) → `check`(읽기) → `run`(시나리오 10개, 고치지 않은 게이트·실행기) → `teardown`(남은 `sg-` 0개 확인). 결과 파일에 프로젝트 ID·계정 없음. 오프라인 리허설 시험 `tests/test_gcp_live.py` |
 | `a2a_aws.py` | **A2A + 실제 AWS 복원 작업**: 작업 상태를 볼륨 태그에서 읽는 서비스, 재시작 비교 → `results/a2a_aws.md` (`lg_cns` 환경, boto3는 별도 경로) |
 | `l2_leftovers.py` · `l2_idle.py` | **L2 T3·T4**(남은 로그 그룹·역할 탐지·승인·게이트·보존 기간 설정)와 **T2**(방치 신호 → 승인 → 중지 → 되돌리기, 새 인스턴스 필요) → `results/l2_leftovers.md`·`l2_idle.md` |
 | `runner.py` | **조건 비교(B5)**: no_gate / approval_only / full_gate를 같은 시드·장애로 비교 → `results/mass_run.md` |
