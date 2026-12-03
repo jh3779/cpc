@@ -149,13 +149,33 @@
                   }
                 },
                 {
-                  "Sid": "CreateSnapshotFromAnyVolumeSource",
+                  "Sid": "CreateSnapshotOnlyFromVolumesTaggedForThisComparison",
                   "Effect": "Allow",
                   "Action": "ec2:CreateSnapshot",
                   "Resource": {
                     "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
                   },
                   "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/purpose": [
+                        "tool-compare",
+                        "restore-check"
+                      ],
+                      "aws:RequestedRegion": "ap-southeast-2"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CreateUntaggedSnapshotsOfThoseVolumes",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateSnapshot",
+                  "Resource": "arn:aws:ec2:ap-southeast-2::snapshot/*",
+                  "Condition": {
+                    "ArnLike": {
+                      "ec2:ParentVolume": {
+                        "Fn::Sub": "arn:aws:ec2:ap-southeast-2:${AWS::AccountId}:volume/*"
+                      }
+                    },
                     "StringEquals": {
                       "aws:RequestedRegion": "ap-southeast-2"
                     }

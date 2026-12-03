@@ -384,6 +384,18 @@ def _stack_exists(cf: Any, name: str) -> tuple[bool, str]:
         raise
 
 
+def _stack_reason(cf: Any, name: str) -> str:
+    """스택의 가장 최근 실패 이벤트 사유(어느 자원이 왜 막혔는지). 조회가 안 되면 빈 문자열."""
+    try:
+        events = cf.describe_stack_events(StackName=name)["StackEvents"]
+    except ClientError:
+        return ""
+    for e in events:
+        if str(e.get("ResourceStatus", "")).endswith("_FAILED") and e.get("ResourceStatusReason"):
+            return f"{e.get('LogicalResourceId', '?')}: {str(e['ResourceStatusReason'])[:400]}"
+    return ""
+
+
 def step_cfn_delete(ctx: Ctx) -> StepResult:
     res = StepResult("cfn_delete")
     cf, ec2, logs = ctx.clients("cloudformation"), ctx.clients("ec2"), ctx.clients("logs")
@@ -395,7 +407,7 @@ def step_cfn_delete(ctx: Ctx) -> StepResult:
                   clock=ctx.clock, timeout=600, interval=10, what="스택 생성")[0]
     res.metrics["stack_create_s"] = round(ctx.clock.monotonic() - t0, 1)
     if status != "CREATE_COMPLETE":
-        raise RuntimeError(f"스택 생성이 {status}로 끝났다")
+        raise RuntimeError(f"스택 생성이 {status}로 끝났다 — {_stack_reason(cf, name) or '사유를 읽지 못했다'}")
     phys = {r["LogicalResourceId"]: r.get("PhysicalResourceId", "") for r in cf.describe_stack_resources(StackName=name)["StackResources"]}
     for lid in ("VolRetain", "VolSnapshot", "VolDelete"):
         ctx.on_cleanup(f"볼륨 {phys[lid]}({lid})", lambda v=phys[lid]: _delete_volume(ctx, v))
@@ -404,8 +416,10 @@ def step_cfn_delete(ctx: Ctx) -> StepResult:
 
     t1 = ctx.clock.monotonic()
     cf.delete_stack(StackName=name)
-    poll(lambda: not _stack_exists(cf, name)[0], clock=ctx.clock, timeout=900, interval=10, what="스택 삭제")
+    poll(lambda: (lambda ex_st: (not ex_st[0]) or ex_st[1] == "DELETE_FAILED")(_stack_exists(cf, name)), clock=ctx.clock, timeout=900, interval=10, what="스택 삭제")
     res.metrics["stack_delete_s"] = round(ctx.clock.monotonic() - t1, 1)
+    if _stack_exists(cf, name) == (True, "DELETE_FAILED"):                        # 끝나지 않는 것이 아니라 막혀서 멈춘 것 — 사유를 보여 준다
+        raise RuntimeError(f"스택 삭제가 DELETE_FAILED로 멈췄다 — {_stack_reason(cf, name) or '사유를 읽지 못했다'}")
 
     left: dict[str, Any] = {}
     for lid in ("VolRetain", "VolSnapshot", "VolDelete"):
@@ -608,7 +622,7 @@ def run_steps(ctx: Ctx, steps: Iterable[str], *, guard: ActionGuard | None = Non
         try:
             r = RUNNERS[name](ctx)
         except Exception as exc:
-            r = StepResult(name, ok=False, error=f"{type(exc).__name__}: {str(exc)[:200]}")
+            r = StepResult(name, ok=False, error=f"{type(exc).__name__}: {str(exc)[:700]}")      # 거부된 동작·자원이 보이도록 충분히 길게 둔다
         except BaseException:                                      # Ctrl-C 등: 만든 것을 정리하고 중단을 그대로 올린다
             left = ctx.run_cleanup()
             ctx.log("중단됨 — 정리를 시도했다" + (f"; 남은 자원: {', '.join(left)}" if left else "; 남은 자원 없음"))

@@ -32,7 +32,7 @@ READ_PREFIXES = ("Describe", "List", "Get", "Search")
 # 자원을 접두어·태그로 좁히지 못하는 허용(이유와 함께): 실행 중 AWS가 요구하는 부수 자원, 원본 볼륨 읽기 권한
 EXEMPT_FROM_NARROWING = {
     "RunInstancesNeedsTheseOtherResources": "RunInstances는 이미지·서브넷·보안 그룹·네트워크 인터페이스에도 권한을 요구한다(태그 조건을 걸 수 없는 자원)",
-    "CreateSnapshotFromAnyVolumeSource": "스냅샷을 만들 때 원본 볼륨에 대한 권한이 필요하다(새 스냅샷은 다른 문장이 태그로 좁힌다)",
+    "CreateUntaggedSnapshotsOfThoseVolumes": "CloudFormation의 Snapshot 삭제 정책이 만드는 스냅샷에는 우리 태그가 없다 — 원본 볼륨(ParentVolume)이 이 계정의 볼륨이고, 원본 볼륨 권한 문장이 태그로 좁힌다",
     "BackupAndRestoreJobsAndRecoveryPoints": "복구 지점·복원 대상은 AWS Backup이 이름을 정해 접두어로 좁힐 수 없다(금고는 접두어로 좁혔다)",
     "ResourceExplorerIndexAndViewOfThisComparison": "인덱스·보기는 AWS가 ID를 만들어 접두어로 좁힐 수 없다(이 계정·리전으로만 좁혔다)",
     "ReadPublicAmiParameter": "공개 AMI 파라미터 읽기(경로로 좁혔다)",
@@ -265,3 +265,15 @@ def test_creating_a_volume_from_a_snapshot_is_allowed_on_the_snapshot_resource_t
     assert "arn:aws:ec2:ap-southeast-2::snapshot/*" in _resources(vol)
     backup = next(s for s in _allows() if s["Sid"] == "BackupAndRestoreJobsAndRecoveryPoints")
     assert "arn:aws:ec2:ap-southeast-2::snapshot/*" in _resources(backup)       # EBS 복구 지점의 ARN은 스냅샷 ARN이다
+
+
+# ---- 실제 AWS 셋째 실행이 드러낸 결함(실행 a1dadd77: 스택 삭제가 DELETE_FAILED로 멈춘 정황) ----
+def test_cloudformations_snapshot_on_delete_is_allowed_but_only_from_our_tagged_volumes():
+    """`DeletionPolicy: Snapshot`은 삭제 때 CloudFormation이 스냅샷을 만든다. 이 요청에는 우리 태그가 없어 「태그 요청 조건」 문장으로는 허용되지 않는다 —
+    원본 볼륨이 우리 태그를 가질 때만 허용하는 두 문장(원본 볼륨 권한 + 스냅샷 자원 권한)이 짝으로 있어야 한다."""
+    src = next(s for s in _allows() if s["Sid"] == "CreateSnapshotOnlyFromVolumesTaggedForThisComparison")
+    assert "ec2:CreateSnapshot" in _actions(src) and "ResourceTag/purpose" in json.dumps(src["Condition"])
+    assert all(":volume/" in r for r in _resources(src))
+    snap = next(s for s in _allows() if s["Sid"] == "CreateUntaggedSnapshotsOfThoseVolumes")
+    assert "ec2:CreateSnapshot" in _actions(snap) and _resources(snap) == ["arn:aws:ec2:ap-southeast-2::snapshot/*"]
+    assert "ec2:ParentVolume" in json.dumps(snap["Condition"]) and "<ACCT>" in json.dumps(snap["Condition"])

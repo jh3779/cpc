@@ -352,8 +352,8 @@ def test_the_alarm_step_measures_alarm_latency_and_our_stop_latency_separately()
 
 
 class FakeCf:
-    def __init__(self, fc: FakeClock, ec2: FakeEc2, logs: FakeLogs, *, fail_create=False):
-        self.fc, self.ec2, self.logs, self.fail_create = fc, ec2, logs, fail_create
+    def __init__(self, fc: FakeClock, ec2: FakeEc2, logs: FakeLogs, *, fail_create=False, fail_delete=False):
+        self.fc, self.ec2, self.logs, self.fail_create, self.fail_delete = fc, ec2, logs, fail_create, fail_delete
         self.stack: dict | None = None
 
     def create_stack(self, StackName, TemplateBody, Tags):
@@ -371,6 +371,8 @@ class FakeCf:
         if self.stack is None:
             raise err("ValidationError")
         if self.stack["deleting"] is not None:
+            if self.fail_delete and self.fc.t - self.stack["deleting"] >= 20:
+                return {"Stacks": [{"StackStatus": "DELETE_FAILED"}]}                  # 자원 하나가 못 지워져 멈춘다(재시도 전까지 그대로)
             if self.fc.t - self.stack["deleting"] >= 60:
                 phys = self.stack["phys"]
                 self.ec2.delete_volume(phys["VolDelete"])                         # Delete 정책만 지워진다
@@ -381,6 +383,11 @@ class FakeCf:
             return {"Stacks": [{"StackStatus": "DELETE_IN_PROGRESS"}]}
         status = "CREATE_FAILED" if self.fail_create else ("CREATE_COMPLETE" if self.fc.t - self.stack["born"] >= 40 else "CREATE_IN_PROGRESS")
         return {"Stacks": [{"StackStatus": status}]}
+
+    def describe_stack_events(self, StackName):
+        reason = "Resource handler returned message: You are not authorized to perform this operation. User: arn:aws:sts::123456789012:assumed-role/sg-compare-test/x (ec2:CreateSnapshot)"
+        return {"StackEvents": [{"LogicalResourceId": "VolSnapshot", "ResourceStatus": "DELETE_FAILED", "ResourceStatusReason": reason},
+                                {"LogicalResourceId": "VolDelete", "ResourceStatus": "DELETE_COMPLETE"}]}
 
     def describe_stack_resources(self, StackName):
         return {"StackResources": [{"LogicalResourceId": k, "PhysicalResourceId": v} for k, v in self.stack["phys"].items()]}
@@ -619,3 +626,38 @@ def test_main_reports_an_interrupt_in_one_line_with_how_to_find_leftovers(monkey
                  confirm=lambda n, p: None, clock=FakeClock().clock())
     out = capsys.readouterr().out
     assert rc == 130 and "sgcmp-" in out and "compare-run-id" in out and "Traceback" not in out
+
+
+# ------------------------------------------------------------------ 실제 AWS 셋째 실행이 드러낸 결함: DELETE_FAILED를 못 알아채고 15분 기다림·사유를 안 보여 줌
+def test_a_stack_delete_that_fails_is_detected_at_once_and_reports_why_not_after_a_timeout():
+    fc = FakeClock()
+    ec2, logs = FakeEc2(fc, snap_ready=0), FakeLogs()
+    cf = FakeCf(fc, ec2, logs, fail_delete=True)
+    ctx = make_ctx(fc, {"cloudformation": cf, "ec2": ec2, "logs": logs})
+    with pytest.raises(RuntimeError) as e:
+        lc.step_cfn_delete(ctx)
+    msg = str(e.value)
+    assert "DELETE_FAILED" in msg and "VolSnapshot" in msg and "ec2:CreateSnapshot" in msg      # 어느 자원이 왜 막혔는지
+    assert fc.t < 400                                                                           # 900초 시간 초과까지 기다리지 않았다
+
+
+def test_a_stack_create_failure_also_reports_the_reason():
+    fc = FakeClock()
+    ec2, logs = FakeEc2(fc), FakeLogs()
+    cf = FakeCf(fc, ec2, logs, fail_create=True)
+    ctx = make_ctx(fc, {"cloudformation": cf, "ec2": ec2, "logs": logs})
+    with pytest.raises(RuntimeError, match="CREATE_FAILED.*VolSnapshot|CREATE_FAILED.*not authorized"):
+        lc.step_cfn_delete(ctx)
+
+
+def test_a_long_error_message_is_kept_long_enough_to_show_the_denied_action_and_resource():
+    fc = FakeClock()
+    ctx = make_ctx(fc, {})
+    long_msg = "UnauthorizedOperation: You are not authorized to perform this operation. User: arn:aws:sts::123456789012:assumed-role/sg-compare-test/x is not authorized to perform: ec2:CreateSnapshot on resource: arn:aws:ec2:ap-southeast-2::snapshot/* because no identity-based policy allows the ec2:CreateSnapshot action"
+    import server_guard.l2_compare as mod
+    mod.RUNNERS["explorer"] = lambda c: (_ for _ in ()).throw(RuntimeError(long_msg))
+    try:
+        results = lc.run_steps(ctx, ["explorer"], confirm=lambda n, p: None)
+    finally:
+        mod.RUNNERS["explorer"] = mod.step_explorer
+    assert "ec2:CreateSnapshot on resource" in results[0].error and "because no identity-based policy" in results[0].error
