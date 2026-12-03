@@ -74,6 +74,12 @@ export default function Teardown({ planId }: { planId: string }) {
   const canStart = state !== null && (state.status === 'not_started' || state.status === 'failed')
   // 배포 세션이 끝났으면 화면에서 MFA 코드를 받는다(서버가 화면 입력을 받을 때만 — 아니면 서버 터미널이 묻는다)
   const askCode = realAws && backend.mfaOnScreen && state?.mfa_needed === true && canStart
+  // 입력칸이 사라지면(세션이 살아남·지우기 시작·모드 바뀜) 남은 코드를 버린다 — 렌더 중 조정(effect 아님)
+  const [seenAskCode, setSeenAskCode] = useState(askCode)
+  if (seenAskCode !== askCode) {
+    setSeenAskCode(askCode)
+    if (!askCode) setMfaCode('')
+  }
   if (!state || !state.can_teardown) return null
   const deadline = state.executed_at ? new Date(new Date(state.executed_at).getTime() + CLEANUP_WITHIN_MINUTES * 60_000) : null
   return (

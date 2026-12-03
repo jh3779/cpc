@@ -949,3 +949,31 @@ def test_the_screen_sends_and_reads_the_same_mfa_fields_as_the_server():
     assert "mfa_needed" in api.DeployTeardownOut.model_fields and "mfa_needed?: boolean" in ts
     pattern = (front / "lib/mfaCode.ts").read_text(encoding="utf-8")
     assert "/^[0-9]{6}$/" in pattern and wb.valid_mfa_code("123456") and not wb.valid_mfa_code("１２３４５６")
+
+
+# ---- #230 리뷰: 검증 오류(422)가 MFA 코드·요청 값을 되돌려 보내지 않는다 ----
+@pytest.mark.parametrize("path", ["/api/deploy/approval/submit", "/api/deploy/teardown"])
+@pytest.mark.parametrize("body", [
+    {"plan_id": "p", "mfa_code": 987654},                         # 숫자(리뷰가 짚은 꼴)
+    {"plan_id": "p", "mfa_code": [987654]},                       # 배열
+    {"plan_id": "p", "mfa_code": {"code": "987654"}},             # 객체
+    {"mfa_code": "987654"},                                       # 다른 필수 필드가 빠지면 pydantic은 본문 전체를 input으로 싣는다
+    {"plan_id": "p", "fee_confirmed": "zz", "mfa_code": "987654", "expected_mode": ["987654"]},
+])
+def test_no_error_response_echoes_the_mfa_code(site, path, body):
+    _, c = site
+    r = c.post(path, json=body)
+    assert r.status_code in (400, 404, 409, 422) and "987654" not in r.text, r.text
+
+
+def test_a_numeric_code_is_refused_like_any_malformed_code(site):
+    w, c = site
+    r = approve(c, mfa_code=123456)["response"]
+    assert r.status_code == 400 and "6자리" in r.text and "123456" not in r.text and w.sts.calls == []
+
+
+def test_validation_errors_never_echo_request_values_anywhere(site):
+    """전체 규칙: 422 응답에는 어느 엔드포인트든 입력값을 싣지 않는다(역할 ARN의 계정 번호 등)."""
+    _, c = site
+    r = c.post("/api/deploy/aws/connect", json={"role_arn": START_ROLE})          # plan_id 없음 → 본문 전체가 input이 되는 꼴
+    assert r.status_code == 422 and ACCT not in r.text and "plan_id" in r.text     # 어느 필드가 틀렸는지는 그대로 알린다

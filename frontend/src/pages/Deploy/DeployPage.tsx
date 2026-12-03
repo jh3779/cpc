@@ -717,6 +717,12 @@ export default function DeployPage({
   const [feeConfirmed, setFeeConfirmed] = useState(false)
   const [mfaCode, setMfaCode] = useState('') // 실제 배포 모드: 이번 승인에만 쓰고 보낸 뒤 비운다
   const { mfaOnScreen } = useBackendMode()
+  // 서버가 화면 입력을 받지 않게 바뀌면(다른 모드로 다시 켬) 남은 코드를 버린다 — 렌더 중에 이전 값과 비교해 조정한다(React 권장 방식, effect 아님)
+  const [seenMfaOnScreen, setSeenMfaOnScreen] = useState(mfaOnScreen)
+  if (seenMfaOnScreen !== mfaOnScreen) {
+    setSeenMfaOnScreen(mfaOnScreen)
+    if (!mfaOnScreen) setMfaCode('')
+  }
   const [submitStatus, setSubmitStatus] = useState<ApprovalSubmitStatus>('idle')
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitVerdict, setSubmitVerdict] = useState<GateVerdict | null>(null)
@@ -756,7 +762,7 @@ export default function DeployPage({
     setSubmitError(null)
     try {
       const code = action === 'approve' && mfaOnScreen ? mfaCode : undefined
-      if (action === 'approve') setMfaCode('') // 코드는 한 번만 쓴다(틀렸으면 새 코드를 넣는다)
+      setMfaCode('') // 승인이든 보류·재개든 누르면 버린다 — 코드는 이번 승인에만 쓰고, 보류 뒤 재개하면 새 코드를 넣는다(#230 리뷰)
       const result = await submitApproval(approvalData.planId, action, {
         digest: approvalData.digest,
         feeConfirmed,

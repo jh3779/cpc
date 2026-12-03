@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
@@ -64,6 +65,14 @@ def check_startup(auth: WebAuth, mode: str) -> None:
 check_startup(AUTH, BACKEND.mode)
 
 app = FastAPI(title="server-guard API", version="0.1.0")
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_without_values(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """검증 오류(422)는 **어느 필드가 왜** 틀렸는지만 돌려준다 — 입력값(`input`)은 싣지 않는다(#230 리뷰).
+    필수 필드가 빠지면 pydantic은 요청 본문 전체를 `input`으로 싣기 때문에, 필드 하나를 가리는 것으로는 MFA 코드·역할 ARN(계정 번호)이 새는 것을 막지 못한다."""
+    errors = [{k: v for k, v in err.items() if k in ("type", "loc", "msg")} for err in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -564,8 +573,8 @@ class DeployApprovalIn(BaseModel):
     expected_mode: str | None = None
     server_instance: str | None = None
     # 실제 배포 모드(aws-start): 인증 앱의 MFA 코드(숫자 6자리). 이 요청의 세션을 만들 때 한 번만 쓰고 버린다 — 기록·로그·응답에 남기지 않는다.
-    # 형식 검사는 직접 한다(검증 오류 응답이 입력값을 되돌려 보내지 않게). 주지 않으면 서버 터미널이 묻는다.
-    mfa_code: str | None = Field(default=None, repr=False)
+    # 타입도 받지 않고(Any) 형식 검사는 web_backend.valid_mfa_code가 한다 — 숫자·배열로 와도 400 「6자리」로 거절하고 값은 되돌려 보내지 않는다. 주지 않으면 서버 터미널이 묻는다.
+    mfa_code: Any = Field(default=None, repr=False)
 
 
 class DeployApprovalOut(BaseModel):
@@ -1145,7 +1154,7 @@ class DeployTeardownIn(BaseModel):
     plan_id: str
     expected_mode: str | None = None
     server_instance: str | None = None
-    mfa_code: str | None = Field(default=None, repr=False)   # 실제 배포 모드: 배포 세션이 끝났을 때만 쓴다(살아 있으면 쓰지 않고 버린다)
+    mfa_code: Any = Field(default=None, repr=False)   # 실제 배포 모드: 배포 세션이 끝났을 때만 쓴다(살아 있으면 쓰지 않고 버린다). 형식은 valid_mfa_code가 본다
 
 
 class DeployTeardownOut(BaseModel):
