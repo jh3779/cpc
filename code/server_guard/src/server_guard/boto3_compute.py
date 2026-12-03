@@ -205,8 +205,13 @@ class _ComputeMixin:
     def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
         return self._snapshots(volume_id)
 
-    def start_restore_check(self, snapshot_id: str) -> str:
-        """얕은 검증(L2와 같은 수준): 스냅샷이 completed인지, 같은 크기 볼륨을 만들 수 있는지 확인하고 지운다."""
+    # 복원 검사 임시 볼륨에 요청 태그(`cleanup-request-id`)를 실을 수 있다 — 호출자가 「이 요청이 만든 임시 볼륨」을 목록 차이가 아니라 태그로 찾는다(#200 4차).
+    # 정리용 정책 v03·r1의 `RestoreCheckCreateTempVolumeFromEnvTestSnapshot`이 이 태그 키를 허용한다.
+    supports_restore_request_tag = True
+
+    def start_restore_check(self, snapshot_id: str, request_id: str | None = None) -> str:
+        """얕은 검증(L2와 같은 수준): 스냅샷이 completed인지, 같은 크기 볼륨을 만들 수 있는지 확인하고 지운다.
+        `request_id`를 주면 임시 볼륨에 `cleanup-request-id` 태그를 함께 단다(주지 않으면 지금까지와 같은 태그 두 개)."""
         tid = f"task-{uuid.uuid4().hex[:8]}"
         snaps = self.ec2.describe_snapshots(SnapshotIds=[snapshot_id])["Snapshots"]
         if not snaps or snaps[0]["State"] != "completed":
@@ -218,7 +223,8 @@ class _ComputeMixin:
             vol = self.ec2.create_volume(
                 SnapshotId=snapshot_id, AvailabilityZone=az, Size=s["VolumeSize"],
                 TagSpecifications=[{"ResourceType": "volume", "Tags": [   # 정책 v02: 태그 없이는 생성·삭제 모두 거부
-                    {"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"}]}])
+                    {"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"},
+                    *([{"Key": "cleanup-request-id", "Value": request_id}] if request_id else [])]}])
             state = self.ec2.describe_volumes(VolumeIds=[vol["VolumeId"]])["Volumes"][0]["State"]
             self.ec2.delete_volume(VolumeId=vol["VolumeId"])
             ok = state in ("available", "creating")

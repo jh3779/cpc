@@ -12,6 +12,7 @@ import type {
 import { connectAwsRole, DeployActionError, submitApproval } from './deployActions'
 import type { DeployApprovalAction } from '../../lib/serverGuardApi'
 import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
+import { useBackendMode } from '../../hooks/useBackendMode'
 import './DeployPage.css'
 
 const GATE_VERDICT_LABEL: Record<GateVerdict, string> = {
@@ -35,6 +36,7 @@ function DeployOverview({
 }) {
   const awsStatValue =
     awsStatus === 'connected' ? '연결됨' : awsStatus === 'connecting' ? '연결 확인 중…' : '확인 전'
+  const backend = useBackendMode() // 「연결됨」 옆 표기는 서버의 실제 실행 모드에서 온다(D-073 ①, web_backend.MODE_LABELS)
 
   return (
     <>
@@ -43,14 +45,19 @@ function DeployOverview({
           <span className="ps-deploy-badge" style={{ background: '#f3e4fd' }}>
             03 · 배포
           </span>
-          <p className="ps-deploy-header-note">화면 구성 시안 · 실제 AWS 작업 없음</p>
+          <p className="ps-deploy-header-note">
+            {backend.mode === 'mock' ? '화면 구성 시안 · 실제 AWS 작업 없음' : backend.label}
+          </p>
         </div>
         <h1 className="ps-deploy-title">배포 전에 팀원 접속부터 확인해요</h1>
         <p className="ps-deploy-subtitle">{data.summaryLine}</p>
       </div>
 
       <div className="ps-deploy-readiness">
-        <h2 className="ps-deploy-readiness-title">실제 배포는 아직 준비 중이에요</h2>
+        <h2 className="ps-deploy-readiness-title">
+          {backend.mode !== null && !backend.deployEnabled ? '이 서버에서는 배포가 닫혀 있어요' : '실제 배포는 아직 준비 중이에요'}
+        </h2>
+        {backend.deployBlockedReason && <p className="ps-deploy-header-note">{backend.deployBlockedReason}</p>}
         <div className="ps-deploy-readiness-stats">
           <div className="ps-deploy-stat">
             <p className="ps-deploy-stat-label">팀원 접속 방식</p>
@@ -59,9 +66,7 @@ function DeployOverview({
           <button type="button" className="ps-deploy-stat ps-deploy-stat--action" onClick={onGoToAws}>
             <p className="ps-deploy-stat-label">AWS 계정·권한</p>
             <p className="ps-deploy-stat-value">{awsStatValue}</p>
-            {awsStatus === 'connected' && (
-              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결 · 게이트 미실행</p>
-            )}
+            {awsStatus === 'connected' && <p className="ps-deploy-header-note">{backend.label}</p>}
           </button>
           <div className="ps-deploy-stat">
             <p className="ps-deploy-stat-label">실제 예상 요금</p>
@@ -147,6 +152,7 @@ function AwsConnect({
 }) {
   const isConnecting = status === 'connecting'
   const isConnected = status === 'connected'
+  const backend = useBackendMode()
 
   return (
     <>
@@ -155,7 +161,9 @@ function AwsConnect({
           <span className="ps-deploy-badge" style={{ background: '#f3e4fd' }}>
             03 · 배포
           </span>
-          <p className="ps-deploy-header-note">AWS 연결 · 화면 구성 시안 · 실제 AWS 작업 없음</p>
+          <p className="ps-deploy-header-note">
+            AWS 연결 · {backend.mode === 'mock' ? '화면 구성 시안 · 실제 AWS 작업 없음' : backend.label}
+          </p>
         </div>
         <h1 className="ps-deploy-title">CPC가 내 AWS에서 일할 수 있게 연결해요</h1>
         <p className="ps-deploy-subtitle">
@@ -216,8 +224,8 @@ function AwsConnect({
               <button
                 type="button"
                 className="ps-deploy-primary-button"
+                disabled={isConnecting || !backend.deployEnabled}
                 onClick={onConnect}
-                disabled={isConnecting}
               >
                 {isConnecting ? '연결 확인 중…' : '연결 확인'}
               </button>
@@ -288,7 +296,8 @@ function AwsConnect({
           </button>
         </div>
         <p className="ps-deploy-footnote">
-          화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.
+          {backend.deployBlockedReason ??
+            '화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.'}
         </p>
       </div>
     </>
@@ -324,6 +333,7 @@ function ApprovalRequest({
   const isSubmitted = submitStatus === 'submitted'
   const isHeld = submitStatus === 'held'
   const canApprove = data.gate.verdict === 'allow' && !data.digestMismatch
+  const backend = useBackendMode() // 승인 요청서·승인 판정 옆 표기도 서버의 실제 실행 모드에서 온다
 
   return (
     <div className="ps-deploy-approval-layout">
@@ -343,7 +353,9 @@ function ApprovalRequest({
             </p>
             <p className="ps-deploy-approval-doc-code">확인 코드 {data.confirmationCode}</p>
             <p className="ps-deploy-header-note">
-              모의 응답 · 실제 AWS 미연결 · 게이트 미실행(승인 눌러도 실제로 만들지 않음)
+              {backend.label}
+              {backend.mode === 'mock' ? '(승인 눌러도 실제로 만들지 않음)' : ''}
+              {backend.mode !== null && !backend.deployEnabled ? '(이 서버에서는 배포가 닫혀 있어 승인할 수 없어요)' : ''}
             </p>
           </div>
           <div className="ps-deploy-approval-divider" />
@@ -420,7 +432,7 @@ function ApprovalRequest({
                 <button
                   type="button"
                   className="ps-deploy-primary-button"
-                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted}
+                  disabled={!feeConfirmed || !canApprove || isSubmitting || isSubmitted || backend.mode === null || !backend.deployEnabled}
                   onClick={onSubmit}
                 >
                   {isSubmitting ? '승인 처리 중…' : isSubmitted ? '승인 완료' : '승인하고 만들기'}
@@ -462,7 +474,7 @@ function ApprovalRequest({
               <p className="ps-deploy-approval-user-sub">
                 승인을 완료했어요 · 게이트 판정 {GATE_VERDICT_LABEL[submitVerdict]}
               </p>
-              <p className="ps-deploy-header-note">모의 응답 · 실제 AWS 미연결 · 게이트 미실행</p>
+              <p className="ps-deploy-header-note">{backend.label}</p>
             </>
           )}
         </div>
