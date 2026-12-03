@@ -108,12 +108,31 @@ export function submitDeployApproval(
 
 export type OpsServerState = 'running' | 'stopped' | 'unknown'
 
+export type OpsItem = {
+  id: string
+  kind: string
+  kind_label: string
+  state: string
+  age_days: number
+  days_left: number | null
+  flags: string[]
+}
+
+// 서버(api.py `GET /api/ops/status`)는 읽기 전용이고, 모르는 값(접속 확인·시험 기간·접속 주소)은 비워 보낸다. mock 모드는 409로 거절한다.
 export type OpsStatusResponse = {
-  reachable: boolean
+  mode: 'engine' | 'aws'
+  label: string
+  taken_at: string
+  scope: string
   server_state: OpsServerState
-  ttl_days: number
-  elapsed_days: number
+  reachable: boolean
+  reachable_checked: boolean
+  ttl_days: number | null
+  elapsed_days: number | null
   test_url: string | null
+  items: OpsItem[]
+  unchecked: string[]
+  out_of_scope: number
 }
 
 export function getOpsStatus(planId: string): Promise<OpsStatusResponse> {
