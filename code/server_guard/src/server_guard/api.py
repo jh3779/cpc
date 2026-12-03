@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .analyzer_rules import analyze_rules
+from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .web_backend import ACTION_KO, LABEL_KO, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .webapp import check_folder, prepare_preview, suggest_design
@@ -213,6 +214,62 @@ def _check_client(expected_mode: str | None, server_instance: str | None) -> Non
 
 def _http(exc: WebActionError) -> HTTPException:
     return HTTPException(exc.status, exc.message)
+
+
+# ---- 04 운영(Ops) — 읽기 전용(D-049) ----
+_OPS_PLAN_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")
+
+
+class OpsItemOut(BaseModel):
+    id: str
+    kind: str
+    kind_label: str
+    state: str
+    age_days: int
+    days_left: int | None
+    flags: list[str]
+
+
+class OpsStatusOut(BaseModel):
+    mode: str
+    label: str
+    taken_at: str
+    scope: str
+    server_state: str                     # running | stopped | unknown(서버가 없거나 읽지 못함)
+    reachable: bool = False               # 접속 확인은 하지 않는다
+    reachable_checked: bool = False
+    ttl_days: int | None = None           # 서버가 모르는 값은 비운다(지어내지 않는다)
+    elapsed_days: int | None = None
+    test_url: str | None = None
+    items: list[OpsItemOut]
+    unchecked: list[str]                  # 「없음」이 아니라 「확인하지 못함」
+    out_of_scope: int
+
+
+@app.get("/api/ops/status", response_model=OpsStatusOut)
+def ops_status(plan_id: str = "ops-view") -> OpsStatusOut:
+    if not _OPS_PLAN_ID.fullmatch(plan_id):
+        raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    try:
+        report = BACKEND.ops_report(plan_id)
+    except WebActionError as exc:
+        raise _http(exc) from None
+    servers = [i for i in report.items if i.kind == "instance"]
+    unread = {kind for kind, _ in report.unchecked}
+    if "instance" in unread or not servers:
+        server_state = "unknown"
+    elif any(i.state == "running" for i in servers):
+        server_state = "running"
+    elif all(i.state == "stopped" for i in servers):
+        server_state = "stopped"
+    else:
+        server_state = "unknown"
+    return OpsStatusOut(
+        mode=BACKEND.mode, label=BACKEND.label, taken_at=report.taken_at.isoformat(timespec="seconds"), scope="=".join(report.scope),
+        server_state=server_state, out_of_scope=report.out_of_scope,
+        items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
+                          flags=[OPS_FLAG_KO[f] for f in i.flags]) for i in report.items],
+        unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
 
 
 # ---- 03 배포(Deploy) — 스텁 ----
