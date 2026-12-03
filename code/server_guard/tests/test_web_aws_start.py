@@ -309,3 +309,39 @@ def test_app_check_without_the_plugin_says_how_to_install_it(site, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
     r = c.post("/api/deploy/app-check", json={"plan_id": out["plan"]["plan_id"], "expected_mode": "aws-start", "server_instance": out["backend"]["instance"]}).json()
     assert r["status"] == "no_app"                                                       # 앱 없는 배포는 확인할 것이 없다
+
+
+# ---- ⑨ 「이 서버의 시작용 역할로 연결」(화면에서 ARN을 붙여 넣지 않아도 되게) ----
+def test_the_screen_gets_the_start_role_name_but_never_the_account(site):
+    _, c = site
+    b = c.get("/api/backend").json()
+    assert b["start_role_name"] == "sg-start-test" and ACCT not in c.get("/api/backend").text
+
+
+def test_connecting_with_the_servers_own_role_lets_the_deploy_go_ahead(site):
+    w, c = site
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    b = c.get("/api/backend").json()
+    submit = {"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True, "expected_mode": b["mode"], "server_instance": b["instance"]}
+    early = c.post("/api/deploy/approval/submit", json=submit)
+    assert early.status_code == 400 and "연결" in early.json()["detail"]                    # 연결 전에는 승인을 받지 않는다(그대로)
+    r = c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "use_server_role": True})
+    assert r.status_code == 200 and r.json() == {"connected": True, "mode": "aws-start"}
+    assert c.post("/api/deploy/approval/submit", json=submit).status_code == 200
+    assert w.prompt.calls == 1                                                            # MFA는 여전히 승인 때 한 번
+
+
+@pytest.mark.parametrize("mode", ["engine", "mock"])
+def test_modes_without_a_fixed_role_refuse_the_server_role_shortcut(monkeypatch, mode):
+    monkeypatch.setattr(api, "BACKEND", wb.make_backend({"SERVER_GUARD_WEB_BACKEND": mode}))
+    monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env({}))
+    c = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1:5173"})
+    assert c.get("/api/backend").json()["start_role_name"] is None
+    r = c.post("/api/deploy/aws/connect", json={"plan_id": "plan-x", "use_server_role": True})
+    assert r.status_code == 400 and "붙여 넣어" in r.json()["detail"]
+
+
+def test_without_the_shortcut_an_arn_is_still_required(site):
+    _, c = site
+    assert c.post("/api/deploy/aws/connect", json={"plan_id": "plan-x"}).status_code == 400

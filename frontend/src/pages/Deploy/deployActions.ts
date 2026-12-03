@@ -3,7 +3,7 @@
 // gate.py·provision.py 실제 연동은 아직 아님)과 통신한다 — 요청·응답 모양은 실제 연동 때도 그대로 쓴다.
 
 import { ApiError } from '../../lib/apiClient'
-import { connectAwsRole as apiConnectAwsRole, submitDeployApproval } from '../../lib/serverGuardApi'
+import { connectAwsRole as apiConnectAwsRole, connectServerRole as apiConnectServerRole, submitDeployApproval } from '../../lib/serverGuardApi'
 import type { DeployApprovalAction } from '../../lib/serverGuardApi'
 import type { GateVerdict } from '../../types/deploy'
 import { freshBackendGuard } from '../../hooks/useBackendMode'
@@ -22,6 +22,15 @@ export async function connectAwsRole(planId: string, arn: string): Promise<{ con
   }
   try {
     await apiConnectAwsRole(planId, trimmed)
+    return { connected: true }
+  } catch (error) {
+    throw error instanceof ApiError ? new DeployActionError(error.message) : error
+  }
+}
+
+export async function connectServerRole(planId: string): Promise<{ connected: true }> {
+  try {
+    await apiConnectServerRole(planId)
     return { connected: true }
   } catch (error) {
     throw error instanceof ApiError ? new DeployActionError(error.message) : error
