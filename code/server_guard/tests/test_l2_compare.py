@@ -662,7 +662,7 @@ def test_the_cfn_template_declares_the_three_deletion_behaviours_and_a_retained_
 def test_a_failed_session_is_reported_as_one_clear_line_not_a_traceback(capsys, exc):
     def factory(**_kw):
         raise exc
-    assert lc.main(["--approve", "--steps", "explorer"], session_factory=factory) == 2
+    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer"], session_factory=factory) == 2
     out = capsys.readouterr().out
     assert str(exc) in out and "Traceback" not in out and "AWS 호출 없음" in out
 
@@ -717,7 +717,7 @@ def test_main_checks_the_session_expiry_with_a_margin_before_every_step(monkeypa
     sess.session = Boto()
     monkeypatch.setitem(lc.RUNNERS, "explorer", lambda c: lc.StepResult("explorer", ok=True))
     monkeypatch.setattr("server_guard.boto3_cloud.Boto3Cloud", lambda **kw: None)
-    rc = lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: sess, confirm=lambda n, p: None,
+    rc = lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: sess, confirm=lambda n, p: None,
                  clock=FakeClock().clock())
     assert rc == 0 and seen and seen[0] >= lc.MIN_SESSION_MARGIN
 
@@ -730,7 +730,7 @@ def test_main_reports_an_interrupt_in_one_line_with_how_to_find_leftovers(monkey
             return SimpleNamespace(get_caller_identity=lambda: {"Account": "123456789012"})
     monkeypatch.setitem(lc.RUNNERS, "explorer", lambda c: (_ for _ in ()).throw(KeyboardInterrupt()))
     monkeypatch.setattr("server_guard.boto3_cloud.Boto3Cloud", lambda **kw: None)
-    rc = lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: SimpleNamespace(session=Boto()),
+    rc = lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: SimpleNamespace(session=Boto()),
                  confirm=lambda n, p: None, clock=FakeClock().clock())
     out = capsys.readouterr().out
     assert rc == 130 and "sgcmp-" in out and "compare-run-id" in out and "Traceback" not in out
@@ -945,17 +945,17 @@ def test_main_refuses_a_new_run_while_an_earlier_job_is_unaccounted_for(tmp_path
 
     def boom(**_kw):
         raise AssertionError("세션을 만들었다")
-    assert lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom) == 3
+    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom) == 3
     out = capsys.readouterr().out
     assert "job-123" in out and "deadbeef" in out and "--ack-open-intents" in out
     with pytest.raises(AssertionError, match="세션"):                              # 사람이 확인했다고 하면 닫고 진행한다
-        lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], session_factory=boom)
+        lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], session_factory=boom)
     assert lc.IntentLog.read_open(tmp_path / "compare_intents.jsonl") == []
 
 
 def test_an_unreadable_intent_file_stops_the_run(tmp_path, capsys):
     (tmp_path / "compare_intents.jsonl").write_text("{broken\n", encoding="utf-8")
-    assert lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: None) == 3
+    assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=lambda **kw: None) == 3
     assert "읽지 못" in capsys.readouterr().out
 
 
@@ -1055,10 +1055,10 @@ def test_a_second_run_in_the_same_folder_is_refused_while_one_is_running(tmp_pat
 
         def boom(**_kw):
             raise AssertionError("세션을 만들었다")
-        assert lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], session_factory=boom) == 3
+        assert lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path), "--ack-open-intents"], session_factory=boom) == 3
     assert "다른 실행" in capsys.readouterr().out
     with pytest.raises(AssertionError, match="세션"):                              # 끝난 뒤에는 다시 실행할 수 있다
-        lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom)
+        lc.main(["--approve", "--account", "personal", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=boom)
 
 
 # ------------------------------------------------------------------ #203 3차 리뷰(선택): 400번대라도 처리 여부를 모르는 오류 코드는 거절로 치지 않는다
@@ -1078,3 +1078,60 @@ def test_a_400_that_does_not_say_whether_the_request_was_processed_keeps_the_rec
     ctx = _backup_ctx(fc, ec2, FakeBackup(fc, ec2), intents=lc.IntentLog(tmp_path / "i.jsonl"))
     (r,) = lc.run_steps(ctx, ["backup_restore"], confirm=lambda n, p: None)
     assert bool(r.leftovers) is left_open and bool(lc.IntentLog.read_open(tmp_path / "i.jsonl")) is left_open
+
+
+# ------------------------------------------------------------------ 계정 종류: 보고서 표기와 실제 계정이 어긋나지 않게(팀 계정 시험 준비)
+TEAM, OTHER = "1" * 12, "2" * 12
+
+
+def _team_env(tmp_path, configured, approved=TEAM):
+    f = tmp_path / "approved_team_account_id"
+    if approved is not None:
+        f.write_text(approved + "\n", encoding="utf-8")
+    return {"SERVER_GUARD_ACCOUNT_ID": configured, "SERVER_GUARD_APPROVED_TEAM_ACCOUNT_FILE": str(f)}
+
+
+def _no_session(**_kw):
+    raise AssertionError("세션을 만들었다")
+
+
+def test_a_real_run_must_say_which_kind_of_account_it_is(tmp_path, capsys):
+    assert lc.main(["--approve", "--steps", "explorer", "--out-dir", str(tmp_path)], session_factory=_no_session, env={}) == 2
+    assert "--account" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind,configured,approved,why", [("team", OTHER, TEAM, "승인된 팀 계정이 아니다"), ("team", TEAM, None, "승인된 팀 계정 번호 파일이 없다"),
+                                                          ("personal", TEAM, TEAM, "팀 계정이다")])
+def test_the_declared_account_kind_must_match_the_configured_account(kind, configured, approved, why, tmp_path, capsys):
+    rc = lc.main(["--approve", "--account", kind, "--steps", "explorer", "--out-dir", str(tmp_path / "o")], session_factory=_no_session,
+                 env=_team_env(tmp_path, configured, approved))
+    out = capsys.readouterr().out
+    assert rc == 2 and why in out and TEAM not in out and OTHER not in out        # 번호는 출력하지 않는다
+
+
+@pytest.mark.parametrize("kind,configured,label", [("team", TEAM, "팀 시험 계정"), ("personal", OTHER, "소유자 개인 계정")])
+def test_the_report_names_the_account_kind_that_was_checked(kind, configured, label, monkeypatch, tmp_path):
+    class Boto:
+        events = SimpleNamespace(register=lambda *a, **k: None)
+
+        def client(self, name):
+            return SimpleNamespace(get_caller_identity=lambda: {"Account": configured})
+    seen = []
+    monkeypatch.setitem(lc.RUNNERS, "explorer", lambda c: (seen.append(c.shared_account), lc.StepResult("explorer", ok=True))[1])
+    monkeypatch.setattr("server_guard.boto3_cloud.Boto3Cloud", lambda **kw: None)
+    rc = lc.main(["--approve", "--account", kind, "--steps", "explorer", "--out-dir", str(tmp_path / "o")],
+                 session_factory=lambda **kw: SimpleNamespace(session=Boto()), confirm=lambda n, p: None, clock=FakeClock().clock(),
+                 env=_team_env(tmp_path, configured))
+    (report,) = (tmp_path / "o").glob("tool_compare_*.md")
+    text = report.read_text(encoding="utf-8")
+    assert rc == 0 and f"실제 AWS({label}, " in text and configured not in text and seen == [kind == "team"]
+
+
+def test_in_a_shared_account_the_explorer_step_never_creates_an_index():
+    fc = FakeClock()
+    ec2, logs = FakeEc2(fc), FakeLogs()
+    rex = FakeRex(fc, ec2, logs)                                               # 이 리전에 인덱스가 없다
+    rex.create_index = lambda: (_ for _ in ()).throw(AssertionError("공유 계정에 인덱스를 만들었다"))
+    ctx = make_ctx(fc, {"ec2": ec2, "logs": logs, "resource-explorer-2": rex}, shared_account=True)
+    r = lc.step_explorer(ctx)
+    assert r.skipped and "인덱스" in r.skipped and ec2.vols == {} and logs.groups == set() and ctx.run_cleanup() == []

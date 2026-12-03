@@ -317,3 +317,42 @@ def test_cloudformations_snapshot_on_delete_is_allowed_but_only_from_our_tagged_
     snap = next(s for s in _allows() if s["Sid"] == "CreateUntaggedSnapshotsOfThoseVolumes")
     assert "ec2:CreateSnapshot" in _actions(snap) and _resources(snap) == ["arn:aws:ec2:ap-southeast-2::snapshot/*"]
     assert "ec2:ParentVolume" in json.dumps(snap["Condition"]) and "<ACCT>" in json.dumps(snap["Condition"])
+
+
+# ---- 팀(공유) 계정용 템플릿: 남의 것을 지울 수 있는 권한은 열지 않는다
+def _team_statements(gen):
+    props = gen.build("team")["Resources"]["CompareRole"]["Properties"]
+    return props["Policies"][0]["PolicyDocument"]["Statement"]
+
+
+def test_the_team_template_cannot_create_or_delete_a_resource_explorer_index_or_others_views(gen):
+    stmts = _team_statements(gen)
+    allowed = {a for s in stmts if s["Effect"] == "Allow" for a in _actions(s)}
+    assert not {"resource-explorer-2:CreateIndex", "resource-explorer-2:DeleteIndex"} & allowed
+    assert not any("AWSServiceRoleForResourceExplorer" in json.dumps(s) for s in stmts)
+    views = [s for s in stmts if "resource-explorer-2:DeleteView" in _actions(s)]
+    assert views and all(":view/sgcmp-" in json.dumps(s["Resource"]) and ":index/" not in json.dumps(s["Resource"]) for s in views)
+
+
+def test_the_team_template_deletes_only_recovery_points_tagged_for_this_comparison(gen):
+    stmts = [s for s in _team_statements(gen) if s["Effect"] == "Allow" and "backup:DeleteRecoveryPoint" in _actions(s)]
+    assert stmts and all(s["Condition"]["StringEquals"]["aws:ResourceTag/purpose"] == "tool-compare" for s in stmts)
+
+
+def test_the_team_template_differs_from_the_personal_one_only_by_removing_or_narrowing(gen):
+    mine = {a for s in _team_statements(gen) if s["Effect"] == "Allow" for a in _actions(s)}
+    base = {a for s in _allows() for a in _actions(s)}
+    assert base - mine == {"resource-explorer-2:CreateIndex", "resource-explorer-2:DeleteIndex"} and mine <= base | {"iam:CreateServiceLinkedRole"}
+    assert gen.build()["Resources"].keys() == gen.build("team")["Resources"].keys()
+    assert [s for s in _team_statements(gen) if s["Effect"] == "Deny"] == [s for s in gen.build()["Resources"]["CompareRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"] if s["Effect"] == "Deny"]
+
+
+def test_the_checked_in_team_template_equals_what_the_generator_builds(gen):
+    assert gen.OUT_FILE_TEAM.read_text(encoding="utf-8") == gen.render("team")
+    assert gen.main(["--check"]) == 0
+
+
+def test_cfn_lint_finds_no_errors_or_warnings_in_the_team_template(gen):
+    _need_lint()
+    found = [(m.rule.id, m.linenumber, m.message[:90]) for m in _problems(gen.OUT_FILE_TEAM.read_text(encoding="utf-8"))]
+    assert found == [], found

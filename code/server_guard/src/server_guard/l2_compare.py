@@ -32,8 +32,8 @@ from typing import Any, Callable, Iterable
 
 from botocore.exceptions import ClientError, ParamValidationError
 
-from .aws_session import (ENV_ALLOW_COMPARE, RealCallNotApproved, SessionConfigError, SessionExpired, compare_session_from_env, region_az, require_change_confirmation,
-                          resolve_region, result_suffix)
+from .aws_session import (ENV_ACCOUNT, ENV_ALLOW_COMPARE, RealCallNotApproved, SessionConfigError, SessionExpired, compare_session_from_env, region_az,
+                          require_approved_team_account, require_change_confirmation, resolve_region, result_suffix)
 
 ENV_BACKUP_ROLE_ARN = "SERVER_GUARD_COMPARE_BACKUP_ROLE_ARN"     # AWS Backup이 맡을 서비스 역할(설정 스택이 만든다, `iam:PassRole`은 이 역할 하나에만 허용)
 PURPOSE_TAG = ("purpose", "tool-compare")
@@ -291,6 +291,7 @@ class Ctx:
     intents: IntentLog = field(default_factory=IntentLog)
     deadline: float | None = None                            # 단계 실행 중에만: 전체 시간 상한(monotonic)
     interrupted: bool = False                                # 정리 중에 중단 요청이 있었다
+    shared_account: bool = False                             # 팀(공유) 계정 — 계정 전체에 영향을 주는 자원(Resource Explorer 인덱스)은 만들지 않는다
     current: "StepResult | None" = None                      # 실행 중인 단계의 결과(실패해도 그때까지 잰 값을 보고서에 남기려고 쥐고 있다)
 
     def begin(self, name: str) -> "StepResult":
@@ -471,6 +472,9 @@ def step_explorer(ctx: Ctx) -> StepResult:
     res = ctx.begin("explorer")
     rex = ctx.clients("resource-explorer-2")
     existing = any(ix.get("Region") == ctx.region for ix in rex.list_indexes().get("Indexes", []))
+    if not existing and ctx.shared_account:                            # 아무것도 만들기 전에 멈춘다
+        res.skipped = "공유(팀) 계정에는 Resource Explorer 인덱스를 만들지 않는다 — 이 리전에 인덱스가 없어 측정하지 않았다"
+        return res
     if existing:                                                       # 처음부터 있던 인덱스는 그대로 쓴다 — 만들지도 지우지도 않고, 이번 실행의 보기·자원만 만들고 지운다
         res.metrics["index_existing"] = True
         res.notes.append("이 리전에 Resource Explorer 인덱스가 이미 있어 그대로 썼다(만들지도 지우지도 않음). 이번 실행이 만든 것은 보기와 시험 자원뿐이다.")
@@ -987,8 +991,11 @@ def run_steps(ctx: Ctx, steps: Iterable[str], *, guard: ActionGuard | None = Non
     return results
 
 
-def report_markdown(results: list[StepResult], *, region: str, started: datetime, run_id: str) -> str:
-    lines = [f"# L2 도구 비교 시험 — 실제 AWS(소유자 개인 계정, {region}) 실행 {started:%Y-%m-%d %H:%M}(UTC)", "",
+ACCOUNT_LABELS = {"personal": "소유자 개인 계정", "team": "팀 시험 계정"}
+
+
+def report_markdown(results: list[StepResult], *, region: str, started: datetime, run_id: str, account: str = "personal") -> str:
+    lines = [f"# L2 도구 비교 시험 — 실제 AWS({ACCOUNT_LABELS[account]}, {region}) 실행 {started:%Y-%m-%d %H:%M}(UTC)", "",
              f"실행 번호 `{run_id}`. 키·계정 번호는 기록하지 않았다. 아래 값은 **1회 실행**이며 반복·다른 리전은 확인하지 않았다 ⬜.", "",
              "| 단계 | 결과 | 남은 자원 |", "|---|---|---|"]
     for r in results:
@@ -1005,6 +1012,7 @@ def report_markdown(results: list[StepResult], *, region: str, started: datetime
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="도구 비교 시험(드라이런이 기본)")
     ap.add_argument("--steps", default=",".join(STEPS), help=f"쉼표로 구분한 단계(기본 전부): {', '.join(STEPS)}")
+    ap.add_argument("--account", choices=sorted(ACCOUNT_LABELS), help="실제 실행에 필수: 설정 계정의 종류. 보고서에 적고, 저장소 밖 승인 팀 계정 번호 파일과 대조한다")
     ap.add_argument("--approve", action="store_true", help="실제 AWS 실행(소유자 승인·MFA 코드 입력 필요). 없으면 드라이런")
     ap.add_argument("--out-dir", default="results")
     ap.add_argument("--max-minutes", type=int, default=90, help="전체 시간 상한 — 넘으면 측정 대기와 새 생성을 멈춘다(정리는 끝까지 하므로 더 걸릴 수 있다)")
@@ -1025,8 +1033,16 @@ def main(argv: list[str] | None = None, *, session_factory: Callable[..., Any] |
     if not args.approve:
         print(render_plan(steps))
         print(f"필요한 설정(실제 실행 시): {ENV_ALLOW_COMPARE}=1(소유자 승인 뒤), SERVER_GUARD_COMPARE_ROLE_ARN, {ENV_BACKUP_ROLE_ARN}, "
-              "SERVER_GUARD_MFA_SERIAL, SERVER_GUARD_ACCOUNT_ID, SERVER_GUARD_AWS_PROFILE — 실제 실행은 `--approve`를 붙인다. (AWS 호출 없음)")
+              "SERVER_GUARD_MFA_SERIAL, SERVER_GUARD_ACCOUNT_ID, SERVER_GUARD_AWS_PROFILE — 실제 실행은 `--approve --account personal|team`을 붙인다. (AWS 호출 없음)")
         return 0
+    if not args.account:
+        print("시작하지 않는다(AWS 호출 없음): --account personal 또는 --account team을 붙인다(보고서 표기와 계정 대조에 쓴다)")
+        return 2
+    try:
+        _check_account_kind(args.account, env)                    # MFA 코드를 묻기 전, AWS를 부르기 전에
+    except SessionConfigError as exc:
+        print(f"시작하지 않는다(AWS 호출 없음): {exc}")
+        return 2
     lock = _lock_run(Path(args.out_dir))                          # 같은 결과 폴더의 실행은 하나만 — 의도 기록을 서로 닫거나 남의 자원을 만지지 않게
     if lock is None:
         print("시작하지 않는다(AWS 호출 없음): 같은 결과 폴더에서 다른 실행이 진행 중이다")
@@ -1035,6 +1051,20 @@ def main(argv: list[str] | None = None, *, session_factory: Callable[..., Any] |
         return _approved_run(args, steps, env, session_factory=session_factory, confirm=confirm, clock=clock)
     finally:
         lock.close()
+
+
+def _check_account_kind(kind: str, env: Any) -> None:
+    """선언한 계정 종류가 설정 계정(`SERVER_GUARD_ACCOUNT_ID`)과 맞아야 한다 — 결과가 다른 계정의 것으로 적히지 않게.
+    team = 승인 팀 계정 번호 파일과 정확히 같아야 한다. personal = 그 파일의 계정이면 안 된다. 세션은 맡은 역할의 계정이 설정 계정과 같은지 따로 확인한다."""
+    configured = str(env.get(ENV_ACCOUNT, "")).strip()
+    if kind == "team":
+        require_approved_team_account(configured, env)
+        return
+    try:
+        require_approved_team_account(configured, env)
+    except SessionConfigError:
+        return
+    raise SessionConfigError("--account personal인데 설정 계정이 승인된 팀 계정이다 — 설정을 확인하거나 --account team을 쓴다")
 
 
 def _lock_run(out_dir: Path) -> Any:
@@ -1086,7 +1116,7 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
 
     from .boto3_cloud import Boto3Cloud
     ctx = Ctx(clients=lambda n: boto_session.client(n), region=region, run_id=run_id, clock=clock, log=print,
-              intents=IntentLog(journal), backup_role_arn=env.get(ENV_BACKUP_ROLE_ARN, ""), cloud_factory=lambda: Boto3Cloud(region=region, session=boto_session))
+              intents=IntentLog(journal), shared_account=args.account == "team", backup_role_arn=env.get(ENV_BACKUP_ROLE_ARN, ""), cloud_factory=lambda: Boto3Cloud(region=region, session=boto_session))
     guard.set_step(None)
     ctx.account = boto_session.client("sts").get_caller_identity()["Account"]
     confirm = confirm or (lambda name, plan: require_change_confirmation(f"[{name}] {plan.title} — 만드는 것: {', '.join(plan.creates)} (실제 변경, {plan.est_cost})"))
@@ -1097,7 +1127,7 @@ def _approved_run(args: argparse.Namespace, steps: list[str], env: Any, *, sessi
     except KeyboardInterrupt:                                     # 정리는 run_steps가 이미 시도했다(위 로그의 「남은 자원」을 확인한다)
         print(f"\n중단했다. 남은 자원이 있으면 이름 접두어 {NAME_PREFIX}-{run_id}·태그 {RUN_TAG_KEY}={run_id}로 콘솔에서 찾아 지운다.")
         return 130
-    md = report_markdown(results, region=region, started=started, run_id=run_id)
+    md = report_markdown(results, region=region, started=started, run_id=run_id, account=args.account)
     path = out_dir / f"tool_compare{result_suffix(region)}_{started:%Y%m%dT%H%M%SZ}.md"
     path.write_text(md, encoding="utf-8")
     print(md)
