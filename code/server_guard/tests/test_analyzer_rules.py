@@ -250,3 +250,28 @@ def test_poetry_style_pyproject_works_either_way(tmp_path: Path, flag: bool) -> 
     _write(root, "pyproject.toml", '[tool.poetry.dependencies]\npython = "^3.12"\nflask = "^3.0"\npsycopg2-binary = "^2.9"\n')
     profile = analyze_rules(root, read_pep621=flag)
     assert (profile.framework, profile.needs.db_engine) == ("flask", "postgres")
+
+
+# ---- #213 리뷰 보완: requirements.txt와 함께 있어도 pyproject를 읽고, 근거는 의존성 항목 자체 ----
+def test_pep621_is_read_even_next_to_a_requirements_file(tmp_path: Path) -> None:
+    root, _ = _pyproject_service(tmp_path, 'dependencies = ["fastapi>=0.1", "psycopg[binary]>=3"]')
+    _write(root, "requirements.txt", "pytest\nruff\n")                    # 개발 도구만 있는 흔한 구성
+    profile = analyze_rules(root, read_pep621=True)
+    assert (profile.framework, profile.needs.db_engine) == ("fastapi", "postgres")
+    assert {e.path for e in profile.evidence if e.field == "framework"} == {"pyproject.toml"}
+    assert analyze_rules(root).framework == "unknown"                       # 기본 동작은 그대로(requirements.txt만)
+
+
+def test_two_files_that_disagree_leave_the_value_unknown(tmp_path: Path) -> None:
+    root, _ = _pyproject_service(tmp_path, 'dependencies = ["fastapi>=0.1", "psycopg>=3"]')
+    _write(root, "requirements.txt", "flask\npymysql\n")
+    profile = analyze_rules(root, read_pep621=True)
+    assert profile.framework == "unknown" and (profile.needs.db, profile.needs.db_engine) == ("sql", "unknown")
+
+
+def test_the_evidence_is_the_dependency_entry_not_a_description_with_the_same_text(tmp_path: Path) -> None:
+    root = tmp_path / "svc"
+    _write(root, "main.py", "app = None\n")
+    _write(root, "pyproject.toml", '[project]\nname = "svc"\nversion = "0"\ndescription = "fastapi>=0.1"\ndependencies = ["fastapi>=0.1"]\n')
+    ev = [e for e in analyze_rules(root, read_pep621=True).evidence if e.field == "framework"]
+    assert len(ev) == 1 and ev[0].value == "fastapi>=0.1" and "description" not in ev[0].value

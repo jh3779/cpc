@@ -288,8 +288,10 @@ function GoalConfirmation({
 
 export default function ProjectStartPage({
   onNavigate,
+  onProjectChange,
 }: {
   onNavigate?: (step: StepKey) => void
+  onProjectChange?: () => void // 새 분석·지우기·직접 설명 선택 — 앞서 준비한 설계 계획을 버리게 알린다
 }) {
   const [activeTab, setActiveTab] = useState<Tab>('source')
   const [sourceType, setSourceType] = useState<SourceType>(null)
@@ -306,16 +308,19 @@ export default function ProjectStartPage({
         <SourceSelection
           analyzeResult={analyzeResult}
           onSelectManual={() => {
+            onProjectChange?.()
             setSourceType('manual')
             setActiveTab('goal')
           }}
           onAnalyzed={(result) => {
             setSourceType('folder')
             setAnalyzeResult(result)
+            onProjectChange?.()
           }}
           onClearAnalysis={() => {
             setSourceType(null)
             setAnalyzeResult(null)
+            onProjectChange?.()
           }}
           onContinue={() => setActiveTab('goal')}
         />
