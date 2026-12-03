@@ -7,9 +7,9 @@ from typing import Any, Iterable
 
 from .clock import SimClock
 from .model import (
-    ACCESS_EVENTS,
-    DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, Resource, ResourceSpec, RestoreCheck, Role,
-    SecurityGroup, Snapshot, Volume,
+    ACCESS_EVENTS, FIRST_EVENT_TIME_UNKNOWN,
+    DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, OldestLogEvent, Resource, ResourceSpec, RestoreCheck,
+    Role, SecurityGroup, Snapshot, Volume,
 )
 from .port import AlreadyExists, NotFound, NotSupported, ResourceInUse
 
@@ -34,6 +34,7 @@ class FakeCloud:
         self._tasks: dict[str, tuple[str, datetime]] = {}  # task_id -> (snapshot_id, ready_at)
         self._counters: dict[str, int] = {}
         self._sg_names: dict[str, str] = {}   # 보안 그룹 이름 -> ID (L1이 describe_security_groups의 group-name 필터로 찾는 것에 해당)
+        self._log_streams: dict[str, list[datetime | None]] = {}   # 로그 그룹 이름 -> 스트림마다 첫 기록 시각(None = 알 수 없음), 넣은 순서
 
     # ---- 내부 도우미 ----
     def _new_id(self, prefix: str) -> str:
@@ -52,6 +53,12 @@ class FakeCloud:
         res = self._resources.get(resource_id)
         if res is None:
             raise NotFound(resource_id)
+        return res
+
+    def _log_group(self, name: str) -> LogGroup:
+        res = self._must(name)
+        if not isinstance(res, LogGroup):
+            raise NotSupported(f"{res.kind}는 로그 그룹이 아니다")
         return res
 
     # ---- 시드(시험 준비용, CloudPort 아님) ----
@@ -100,6 +107,12 @@ class FakeCloud:
         )
         self._event("CreateLogGroup", name, created_by, created)
         return name
+
+    def add_log_stream(self, group: str, first_event_age: timedelta | None) -> None:
+        """로그 그룹에 스트림 하나를 넣는다. `first_event_age`: 그 스트림의 첫 기록이 지금으로부터 얼마나 전인가.
+        None은 첫 기록 시각을 알 수 없는 스트림이다(실제 AWS에서는 기록이 없는 스트림이 이렇다)."""
+        self._log_group(group)
+        self._log_streams.setdefault(group, []).append(None if first_event_age is None else self.clock.now() - first_event_age)
 
     def add_role(
         self, name: str, tags: dict[str, str] | None = None, created_by: str = "human",
@@ -187,6 +200,7 @@ class FakeCloud:
         if isinstance(res, SecurityGroup):
             self._forget_sg_name(resource_id)
         del self._resources[resource_id]
+        self._log_streams.pop(resource_id, None)
         names = {"instance": "TerminateInstances", "volume": "DeleteVolume"}
         self._event(names.get(res.kind, "Delete"), resource_id, actor)
 
@@ -361,11 +375,28 @@ class FakeCloud:
                     else:
                         vol.state, vol.attached_to = "available", None
         del self._resources[resource_id]
+        self._log_streams.pop(resource_id, None)                   # 같은 이름으로 다시 만든 그룹이 지워진 그룹의 기록을 물려받지 않게
         names = {"instance": "TerminateInstances", "volume": "DeleteVolume", "snapshot": "DeleteSnapshot",
                  "log_group": "DeleteLogGroup", "role": "DeleteRole", "db_instance": "DeleteDBInstance",
                  "db_snapshot": "DeleteDBSnapshot", "security_group": "DeleteSecurityGroup",
                  "instance_profile": "DeleteInstanceProfile"}
         self._event(names.get(res.kind, "Delete"), resource_id, "agent")
+
+    def oldest_log_event(self, group: str) -> OldestLogEvent:
+        """스트림을 넣은 순서대로 읽어 가장 이른 첫 기록 시각을 돌려준다. 첫 기록 시각을 모르는 스트림을 만나면 거기서 멈추고
+        끝까지 확인하지 못했다고 답한다(L1 어댑터 `boto3_logs.oldest_first_event`와 같은 규칙). L0는 쪽 나눔이 없어 읽기 상한도 없다."""
+        self._log_group(group)
+        oldest: datetime | None = None
+        for first in self._log_streams.get(group, []):
+            if first is None:
+                return OldestLogEvent(oldest, FIRST_EVENT_TIME_UNKNOWN)
+            oldest = first if oldest is None else min(oldest, first)
+        return OldestLogEvent(oldest)
+
+    def set_log_retention(self, group: str, days: int) -> None:
+        """보존 기간만 바꾼다. 기록을 실제로 지우는 일(AWS가 나중에 한다)은 흉내 내지 않는다 — 지울 기록이 없을 때만 부르는 것은 실행기의 몫이다."""
+        self._log_group(group).retention_days = days
+        self._event("PutRetentionPolicy", group, "agent")
 
     def create(self, spec: ResourceSpec) -> str:
         """시작 단계 템플릿이 쓰는 생성. 만든 주체는 항상 agent이며 태그는 생성과 동시에 붙는다.

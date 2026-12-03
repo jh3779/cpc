@@ -19,7 +19,8 @@ except ImportError:                               # pragma: no cover - Windows
 
 EVENTS = ("proposed", "approval_issued", "gate_decision", "intent", "executed", "held", "denied", "unknown",
           "resumed", "human_deletion_detected", "owner_asked", "owner_no_response", "stopped", "provisioned",
-          "started", "start_unknown")                    # 되돌리기(다시 시작, D-089): 시작 확인·결과 불명
+          "started", "start_unknown",                    # 되돌리기(다시 시작, D-089): 시작 확인·결과 불명
+          "retention_set")   # retention_set: 로그 그룹 보존 기간 설정 확인됨(executor.execute_set_retention)
 _SECRET_KEY = re.compile(r"(secret|token|password|passwd|api[_-]?key|credential|authorization)", re.I)
 _SECRET_VALUE = re.compile(r"(AKIA|ASIA)[0-9A-Z]{16}|sk-[A-Za-z0-9_\-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 GENESIS = "0" * 64

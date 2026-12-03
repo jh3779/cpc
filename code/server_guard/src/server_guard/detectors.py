@@ -1,6 +1,7 @@
 """규칙 기준선(B0) — 방치 인스턴스·잔존 자원 탐지, 근거 인용 검증, 역순 정리 계획."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -15,6 +16,20 @@ class Finding:
     kind: str
     reason: str
     evidence: tuple[tuple[str, Any], ...]  # (필드 경로, 값) — 수집된 자원 값을 그대로 인용
+
+
+# Lambda 함수 이름 규칙(영문·숫자·하이픈·밑줄, 1~64자). 이 모양이 아닌 이름(점이 든 Lambda@Edge 복제본, 하위 경로가 있는 이름)은 함수가 만든 그룹이라고 단정하지 않는다.
+_FUNCTION_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def function_of_log_group(group_id: str, log_prefixes: tuple[str, ...] = AWS.leftover_log_prefixes) -> str | None:
+    """함수가 자동으로 만드는 로그 그룹(`<접두어><함수 이름>`, AWS는 `/aws/lambda/<함수>`)이면 그 함수 이름, 아니면 None.
+    「함수 삭제 뒤 남은 로그 그룹」 탐지(`find_leftovers`)와 보존 기간 설정의 생산자 확인(`executor`)이 같은 규칙을 쓴다."""
+    for prefix in log_prefixes:
+        if prefix and group_id.startswith(prefix):
+            name = group_id[len(prefix):]
+            return name if _FUNCTION_NAME.fullmatch(name) else None
+    return None
 
 
 def find_idle_instances(
@@ -39,8 +54,8 @@ def find_leftovers(
     out: list[Finding] = []
     for r in cloud.list_inventory(["log_group", "role", "volume"]):
         if isinstance(r, LogGroup) and any(r.id.startswith(p) for p in log_prefixes):   # 접두어는 클라우드별 묶음이 정한다(D-072)
-            fn = r.id.rsplit("/", 1)[-1]
-            if fn not in active_functions:
+            fn = function_of_log_group(r.id, log_prefixes)
+            if fn is not None and fn not in active_functions:                           # 함수 이름 모양이 아니면 어느 함수의 것인지 모르므로 잔존물로 단정하지 않는다
                 out.append(Finding(r.id, "log_group", "function_gone_log_group_remains",
                                    (("retention_days", r.retention_days),)))
         elif isinstance(r, Role):

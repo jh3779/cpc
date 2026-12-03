@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .model import Instance
+from .model import Instance, LogGroup
 from .port import METHODS, AccessDenied, CloudTimeout, CloudUnavailable
 
 
@@ -17,6 +17,7 @@ class Policy:
     allow_snapshot: bool = False
     allow_delete: bool = False
     allow_create: bool = False     # 시작 단계 템플릿이 자원을 만들 수 있는가. v01(실제 권한 모사)은 만들 수 없다
+    allow_retention: bool = False  # 로그 그룹 보존 기간을 정할 수 있는가. v01에는 없고 v03·v04가 `/aws/lambda/guard-test-*`에만 준다(logs:PutRetentionPolicy)
 
     @classmethod
     def v01(cls) -> "Policy":
@@ -24,7 +25,7 @@ class Policy:
 
     @classmethod
     def sandbox(cls) -> "Policy":
-        return cls(allow_snapshot=True, allow_delete=True, allow_create=True)
+        return cls(allow_snapshot=True, allow_delete=True, allow_create=True, allow_retention=True)
 
 
 class PolicyEnforcedCloud:
@@ -81,6 +82,13 @@ class PolicyEnforcedCloud:
         if not self.policy.allow_delete or not self._in_scope(resource_id):
             raise self._deny("delete", resource_id)
         self._inner.delete(resource_id, kind)
+
+    def set_log_retention(self, group: str, days: int) -> None:
+        """범위 안(삭제 쪽 `in_scope`와 같은 규칙: 태그 또는 로그 그룹 이름 접두어)의 **로그 그룹에만** 허용한다."""
+        res = self._inner.get(group)
+        if not self.policy.allow_retention or not isinstance(res, LogGroup) or not self._in_scope(group):
+            raise self._deny("put_retention_policy", group)
+        self._inner.set_log_retention(group, days)
 
     def create(self, spec: Any) -> str:
         """생성 시 태그 조건(실제 AWS의 aws:RequestTag 조건 모사): 허용 범위 태그 없이는 만들 수 없다.
