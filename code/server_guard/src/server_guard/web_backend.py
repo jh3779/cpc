@@ -116,7 +116,7 @@ class DeployBackend:
         # 생성 의도 기록. aws 모드는 파일판(`FileIntentLog`)을 **요청마다 새로 연다**(파일판은 한 객체를 한 스레드에서만 쓴다) — 재시작 뒤 복구 근거
         shared = CreateIntentLog()
         self._intents_factory = intents_factory or (lambda: shared)
-        self.recovery_error: str | None = None       # 시작 때 복구가 실패한 종류(있으면 새 배포를 막는다)
+        self.recovery_error: str | None = None       # 시작 때 복구가 실패한 종류(시작 감사 기록용 — 차단은 남은 의도 기록이 한다)
 
     @property
     def intents(self) -> CreateIntentLog:
@@ -127,14 +127,13 @@ class DeployBackend:
         from .deployer import recover_deployments
         try:
             out = recover_deployments(self._intents_factory(), cloud=cloud, audit=self.audit)
-        except Exception as exc:                  # 읽기 권한 부족·기록 오류 등 — 확정하지 못했으므로 새 배포를 막는다(원문 대신 종류만)
+        except Exception as exc:                  # 읽기 권한 부족·기록 오류 등 — 확정하지 못한 기록이 남아 `blocked_reason`이 새 배포를 막는다(시작 기록에는 종류만)
             self.recovery_error = type(exc).__name__
             return {}
         return {pid: str(r.status) for pid, r in out.items()}
 
     def blocked_reason(self) -> str | None:
-        if self.recovery_error:
-            return f"서버 시작 때 이전 배포를 확정하지 못했어요({self.recovery_error})"
+        """확정하지 못한 배포가 의도 기록에 남아 있으면 그 사유(시작 때 복구가 실패했어도 기록이 남아 있으므로 여기서 걸린다)."""
         left = self._intents_factory().unresolved()
         if left:
             return f"확정하지 못한 이전 배포가 {len(left)}건 있어요"
@@ -319,7 +318,7 @@ class CleanupBackend:
         self.intents_path = intents_path     # aws 모드: 삭제 의도 기록 파일(`DurableIntentLog`) — 세션마다 같은 파일을 따로 연다. None이면 메모리
         self.ledger = Ledger()               # 쓴 승인(재시작 복구로 확정된 것 포함) — 모든 세션이 같이 본다
         self.request_tag = request_tag       # 요청 ID에 서버 인스턴스를 넣어, 재시작 뒤 같은 계획 ID의 요청이 지난 실행의 선점과 겹치지 않게
-        self.unresolved: list[str] = []      # 시작 때 복구로도 확정하지 못한 이전 삭제(있으면 새 실행을 막는다)
+        self.unresolved: list[str] = []      # 시작 때 복구로도 확정하지 못한 이전 삭제(시작 감사 기록용 — 차단은 `blocked_reason`이 파일로 한다)
         self.recovery_error: str | None = None
         self._sessions: dict[str, CleanupSession] = {}
         self._lock = threading.Lock()
@@ -338,12 +337,12 @@ class CleanupBackend:
         return out
 
     def blocked_reason(self) -> str | None:
-        if self.recovery_error:
-            return f"서버 시작 때 이전 삭제를 확정하지 못했어요({self.recovery_error})"
-        if self.unresolved:
-            return f"확정하지 못한 이전 삭제가 {len(self.unresolved)}건 있어요"
-        if self.intents_path is not None and self._intents().pending():
-            return "결과를 확정하지 못한 삭제 의도가 남아 있어요"
+        """결과를 확정하지 못한 삭제 의도가 기록 파일에 남아 있으면 그 사유. 시작 복구가 `UNKNOWN`으로 남긴 것·복구가 실패한 것·다른 실행이 진행 중인 것이
+        모두 파일의 `intent`로 남으므로 이 한 곳에서 걸린다(메모리 기록을 쓰는 engine 모드는 해당 없음)."""
+        if self.intents_path is not None:
+            left = self._intents().pending()
+            if left:
+                return f"결과를 확정하지 못한 삭제 의도가 {len(left)}건 남아 있어요"
         return None
 
     # -- 세션 --
@@ -688,6 +687,7 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
         deploy.recover(reader)
     audit.append("resumed", resource_id="", code="web_server_started",          # 시작·복구 결과를 감사 체인에 남긴다(저장 실패면 예외로 서버가 뜨지 않는다)
                  details={"instance": backend.instance, "cleanup_blocked": cleanup.blocked_reason() is not None,
-                          "deploy_blocked": deploy.blocked_reason() is not None})
+                          "deploy_blocked": deploy.blocked_reason() is not None, "cleanup_unresolved": list(cleanup.unresolved),
+                          "recovery_errors": [e for e in (cleanup.recovery_error, deploy.recovery_error) if e]})
     backend.deploy, backend.cleanup = deploy, cleanup
     return backend

@@ -437,6 +437,8 @@ def test_aws_mode_deploy_uses_the_start_role_session_per_plan_and_checks_the_rol
     b = make_backend(aws_env(**{aws.ENV_ALLOW_START: "1", aws.ENV_START_ROLE_ARN: START_ROLE}), token_provider=prompt, sts=sts,
                      session_factory=session_factory)
     assert b.deploy.enabled
+    from server_guard.provision import FileIntentLog
+    assert isinstance(b.deploy.intents, FileIntentLog)               # 배포를 연 aws 모드도 생성 의도를 파일에 남긴다
     with pytest.raises(WebActionError) as e:
         b.deploy.connect("p", "arn:aws:iam::123456789012:role/other-role")
     assert e.value.status == 400 and "other-role" not in e.value.message and ACCT not in e.value.message
@@ -463,6 +465,22 @@ def test_aws_mode_without_a_state_dir_stops_before_the_mfa_prompt():
     with pytest.raises(WebBackendConfigError):
         make_backend(aws_env(**{wb.ENV_WEB_STATE_DIR: None}), token_provider=prompt, sts=sts)
     assert prompt.calls == 0 and sts.calls == []
+
+
+def test_aws_mode_with_a_read_only_state_dir_stops_before_the_mfa_prompt(tmp_path):
+    import os as _os
+    ro = tmp_path / "read-only"
+    ro.mkdir()
+    _os.chmod(ro, 0o500)                                            # 폴더는 있지만 쓸 수 없다
+    try:
+        if _os.access(ro, _os.W_OK):
+            pytest.skip("이 환경(관리자 권한 등)에서는 쓰기 금지를 만들 수 없다")
+        prompt, sts = Prompt(), FakeSts()
+        with pytest.raises(WebBackendConfigError):                  # 기록을 열기 전에 쓰기 시험에서 분명한 사유로 멈춘다
+            make_backend(aws_env(**{wb.ENV_WEB_STATE_DIR: str(ro)}), token_provider=prompt, sts=sts)
+        assert prompt.calls == 0 and sts.calls == []
+    finally:
+        _os.chmod(ro, 0o700)
 
 
 def test_aws_mode_with_an_unwritable_state_dir_stops_before_the_mfa_prompt(tmp_path):
