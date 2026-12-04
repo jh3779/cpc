@@ -4,6 +4,8 @@ import AppLayout from '../../layouts/AppLayout/AppLayout'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import type { OpsOverviewData } from '../../types/ops'
 import { MOCK_OPS_OVERVIEW } from './ops.mock'
+import { useBackendMode } from '../../hooks/useBackendMode'
+import { AWS_START_SCOPE } from '../../lib/awsStartScope'
 import './OpsPage.css'
 
 type OpsPageProps = {
@@ -16,6 +18,7 @@ type OpsPageProps = {
 
 export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면 구성 시안 · 모든 운영 값은 모의 데이터', onNavigate, actionPanel, toolbar }: OpsPageProps) {
   const [selectedResourceId, setSelectedResourceId] = useState(data.resources[0]?.id)
+  const isAwsStart = useBackendMode().mode === 'aws-start' // 실제 배포 모드: 외부 접속 없음 · 정리 화면 없음(D-091)
   const selectedDetail =
     data.resourceDetails.find((detail) => detail.id === selectedResourceId) ?? data.resourceDetails[0]
 
@@ -28,7 +31,7 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
           </span>
           <p className="ps-ops-header-note">{headerNote}</p>
         </div>
-        <h1 className="ps-ops-title">팀이 앱을 사용할 수 있는지 확인해요</h1>
+        <h1 className="ps-ops-title">{isAwsStart ? AWS_START_SCOPE.opsTitle : '팀이 앱을 사용할 수 있는지 확인해요'}</h1>
         <p className="ps-ops-subtitle">{data.summaryLine}</p>
       </div>
 
@@ -67,7 +70,7 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
 
       <div className="ps-ops-address-card">
         <div className="ps-ops-address-head">
-          <p className="ps-ops-address-title">팀원용 테스트 주소</p>
+          <p className="ps-ops-address-title">{isAwsStart ? AWS_START_SCOPE.opsAddressTitle : '팀원용 테스트 주소'}</p>
           <span className="ps-ops-badge" style={{ background: '#f1f9fe' }}>
             {data.testAddress.badgeLabel}
           </span>

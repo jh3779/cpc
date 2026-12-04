@@ -82,12 +82,16 @@ export default function Teardown({ planId }: { planId: string }) {
   }
   if (!state || !state.can_teardown) return null
   const deadline = state.executed_at ? new Date(new Date(state.executed_at).getTime() + CLEANUP_WITHIN_MINUTES * 60_000) : null
+  const autoAt = state.auto_teardown_at ? new Date(state.auto_teardown_at) : null
+  const shown = autoAt ?? deadline
   return (
     <div className="ps-teardown">
       <p className="ps-teardown-title">이번 배포{state.has_app ? ' · 앱 확인과' : ''} 되돌리기</p>
-      {realAws && deadline && (
+      {/* 시각은 하나만: 서버가 스스로 지우는 시각(만든 뒤 50분)이 있으면 그것, 없으면 D-091 정리 기한(실행 뒤 1시간) — 둘을 함께 보여 10분 차이로 헷갈렸다 */}
+      {realAws && shown && state.status !== 'done' && (
         <p className="ps-teardown-deadline">
-          정리 기한 {deadline.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}까지 — 실제 AWS 요금이 나가고 있어요.
+          정리 기한 {shown.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}까지 —{' '}
+          {autoAt ? '지우지 않으면 서버가 이때 스스로 지워요(서버를 다시 켜도 이어서 지워요). ' : ''}실제 AWS 요금이 나가고 있어요.
         </p>
       )}
       {state.has_app && state.status === 'not_started' && (
@@ -97,12 +101,6 @@ export default function Teardown({ planId }: { planId: string }) {
           </button>
           {appCheck && <p className="ps-teardown-note">{appCheck.message}</p>}
         </div>
-      )}
-      {realAws && state.auto_teardown_at && state.status !== 'done' && (
-        <p className="ps-teardown-note">
-          지우지 않으면 서버가 {new Date(state.auto_teardown_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}에 스스로 지워요
-          (서버를 다시 켜도 이어서 지워요).
-        </p>
       )}
       <p className="ps-teardown-status">
         {STATUS_KO[state.status]}
