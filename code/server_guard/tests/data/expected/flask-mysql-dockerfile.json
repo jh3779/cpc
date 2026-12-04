@@ -3,7 +3,7 @@
   "runtime": "python",
   "framework": "flask",
   "entry": "app.py",
-  "port": 8080,
+  "port": "unknown",
   "needs": {
     "db": "sql",
     "db_engine": "mysql",
