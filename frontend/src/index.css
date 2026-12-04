@@ -4,6 +4,10 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  /* 입력칸 테두리: 흰 바탕 대비 3.34:1(WCAG 비텍스트 기준 3:1 이상) */
+  --ps-input-border: #7b8fa0;
+  /* 키보드 초점 외곽선: 흰 바탕 대비 3.42:1 */
+  --ps-focus-ring: #4c91c3;
 }
 
 * {
@@ -16,4 +20,54 @@ body {
 
 #root {
   min-height: 100svh;
+}
+
+/* 공통 상호작용 피드백 — 화면마다 따로 적지 않고 여기 한 곳에서 정한다.
+   막힌 요소(:disabled, aria-disabled="true")에는 hover 효과를 주지 않는다. */
+:where(button, a[href], summary):focus-visible {
+  outline: 3px solid var(--ps-focus-ring);
+  outline-offset: 2px;
+}
+
+:where(input, textarea, select):focus-visible {
+  outline: 2px solid var(--ps-focus-ring);
+  outline-offset: 1px;
+}
+
+:where(button):not(:disabled, [aria-disabled='true']):hover {
+  filter: brightness(0.96);
+}
+
+/* 어두운 주 버튼은 밝기를 낮춰도 티가 나지 않아 살짝 옅게 한다 */
+:where(
+    .ps-deploy-primary-button,
+    .ps-design-confirm-button,
+    .ps-next-step-button,
+    .ps-source-folder-submit,
+    .ps-design-server-button,
+    .ps-deploy-server-button,
+    .ps-ops-server-button,
+    .ps-ops-actions-button,
+    .ps-cleanup-button-primary,
+    .ps-gh-button--primary,
+    .ps-source-option--active
+  ):not(:disabled, [aria-disabled='true']):hover {
+  filter: none;
+  opacity: 0.86;
+}
+
+/* 사이드바 단계·진행 탭은 배경이 없어 밝기 변화가 보이지 않는다 — 옅은 배경·글자색으로 표시 */
+.ps-step:not(.ps-step--active, [aria-disabled='true']):hover {
+  filter: none;
+  background: #eef6fc;
+}
+
+.ps-progress-tab:not(.ps-progress-tab--active):hover .ps-progress-label {
+  color: #1a1c1f;
+}
+
+/* 글자 링크 모양 버튼은 hover 때 밑줄 */
+:where(.ps-deploy-approval-back-link, .ps-design-json-link, .ps-design-toc-link, .ps-gh-link, a[href]):not(:disabled):hover {
+  filter: none;
+  text-decoration: underline;
 }

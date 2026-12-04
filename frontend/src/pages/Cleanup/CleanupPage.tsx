@@ -13,6 +13,8 @@ import type {
 } from '../../types/cleanup'
 import { MOCK_PLAN_ID } from '../Deploy/deploy.mock'
 import { BACKEND_MODE_NOTE, useBackendMode } from '../../hooks/useBackendMode'
+import { useStepGuard } from '../../context/stepGuardContext'
+import { CLEANUP_OFF_IN_AWS_START } from '../../lib/stepGuard'
 import './CleanupPage.css'
 
 function computeStepTabs(subStep: CleanupSubStep, backupState: BackupState): CleanupStepTab[] {
@@ -536,9 +538,26 @@ export default function CleanupPage({
   const cleanup = useCleanup(planId)
   const backupStateForTabs: BackupState = cleanup.plan.data?.backupState ?? 'idle'
   const approvalContextForBack: ApprovalContext = cleanup.approval.context
+  const backend = useBackendMode()
+  const deployBlocked = useStepGuard()('deploy')
 
   return (
     <AppLayout activeStep="cleanup" completedSteps={['start', 'design', 'deploy']} onSelectStep={onNavigate}>
+      {backend.mode === 'aws-start' && (
+        // 실제 배포 모드는 정리 화면을 쓰지 않는다 — 막다른 화면이 되지 않게 되돌리는 곳(배포 화면)으로 보낸다
+        <div className="ps-cleanup-mode-off" role="note">
+          <p className="ps-cleanup-mode-off-text">{CLEANUP_OFF_IN_AWS_START}</p>
+          <button
+            type="button"
+            className="ps-cleanup-button-outline"
+            disabled={!onNavigate || deployBlocked !== null}
+            onClick={() => onNavigate?.('deploy')}
+          >
+            배포 화면에서 되돌리기 ›
+          </button>
+          {deployBlocked && <p className="ps-cleanup-mode-off-text">{deployBlocked}</p>}
+        </div>
+      )}
       <div className="ps-cleanup-layout">
         {cleanup.subStep === 'plan' &&
           (cleanup.plan.data ? (

@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react'
 import { fetchOpsActions, OpsApiError, runOpsAction } from '../../api/ops'
 import { useBackendMode } from '../../hooks/useBackendMode'
+import { useStepGuard } from '../../context/stepGuardContext'
+import { CLEANUP_OFF_IN_AWS_START } from '../../lib/stepGuard'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import type { OpsActionResult, OpsActionsData, OpsActionVerb, OpsRetention, OpsTarget } from '../../types/opsActions'
 import './OpsActionPanel.css'
@@ -147,6 +149,8 @@ export default function OpsActionPanel({ planId, onNavigate, refreshKey }: OpsAc
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
+  // 정리 화면으로 가는 조건은 사이드바와 같은 함수(lib/stepGuard)에서 온다. 화면 단독(App 밖)일 때만 모드로 한 번 더 막는다.
+  const cleanupBlocked = useStepGuard()('cleanup') ?? (backend.mode === 'aws-start' ? CLEANUP_OFF_IN_AWS_START : null)
 
   useEffect(() => {
     if (!isLive) return
@@ -228,12 +232,20 @@ export default function OpsActionPanel({ planId, onNavigate, refreshKey }: OpsAc
         <p className="ps-ops-actions-note">
           {backend.mode === 'mock'
             ? '모의 모드에서는 대상 목록 없이 화면만 옮겨요(서버 조치 없음).'
-            : '서버 실행 모드를 확인하지 못해 대상과 조치를 보이지 않아요.'}
+            : backend.mode === 'aws-start'
+              ? '실제 배포 모드에서는 운영 조치를 하지 않아요(대상 목록 없음).'
+              : '서버 실행 모드를 확인하지 못해 대상과 조치를 보이지 않아요.'}
         </p>
       )}
-      <button type="button" className="ps-ops-actions-button" disabled={!onNavigate} onClick={() => onNavigate?.('cleanup')}>
+      <button
+        type="button"
+        className="ps-ops-actions-button"
+        disabled={!onNavigate || cleanupBlocked !== null}
+        onClick={() => onNavigate?.('cleanup')}
+      >
         정리 검토로 이동
       </button>
+      {cleanupBlocked && <p className="ps-ops-actions-note">{cleanupBlocked}</p>}
     </section>
   )
 }

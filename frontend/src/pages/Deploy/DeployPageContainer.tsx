@@ -21,11 +21,13 @@ export default function DeployPageContainer({
   preparing = false,
   onNavigate,
   onDeployResult,
+  deployResult,
 }: {
   design?: DesignResult
   preparing?: boolean // 새 계획을 준비하는 중(분석·설계 준비 응답 대기) — 그동안은 어떤 계획도 승인하지 않는다
   onNavigate?: (step: StepKey) => void
   onDeployResult?: (result: DeployRecord) => void
+  deployResult?: DeployRecord // 앱이 기억하는 승인 결과(같은 계획일 때만 DeployPage가 복원한다)
 }) {
   const inherited = design ? { planId: design.planId, digest: design.digest } : undefined
   const [folder, setFolder] = useState('')
@@ -50,30 +52,39 @@ export default function DeployPageContainer({
     }
   }
 
+  // 설계에서 계획을 이어받았으면(앱 안에서는 늘 그렇다 — 배포 단계는 계획이 있어야 열린다) 위쪽 분석 칸을 숨긴다.
+  // 여기서 다시 분석해도 승인 대상은 이어받은 계획 그대로이고, 지문이 다르면 승인만 막힌다 — 새로 분석하려면 시작·설계 화면에서 한다.
+  // 이어받은 계획이 없을 때(화면 단독 미리보기)만 이 칸으로 분석해 본다.
+  const showAnalyzeBar = !inherited
+
   return (
     <>
-      <div className="ps-deploy-server-bar">
-        <input
-          className="ps-deploy-server-input"
-          placeholder="/Users/이름/projects/my-app (서버에서 분석할 폴더)"
-          value={folder}
-          onChange={(event) => setFolder(event.target.value)}
-        />
-        <button
-          type="button"
-          className="ps-deploy-server-button"
-          disabled={!folder.trim() || status === 'loading'}
-          onClick={handleAnalyze}
-        >
-          {status === 'loading' ? '분석 중…' : '서버에 분석 요청'}
-        </button>
-        {status === 'error' && <span className="ps-deploy-server-error">{errorMessage}</span>}
-      </div>
+      {showAnalyzeBar && (
+        <div className="ps-deploy-server-bar">
+          <input
+            className="ps-deploy-server-input"
+            placeholder="/Users/이름/projects/my-app (서버에서 분석할 폴더)"
+            value={folder}
+            onChange={(event) => setFolder(event.target.value)}
+          />
+          <button
+            type="button"
+            className="ps-deploy-server-button"
+            disabled={!folder.trim() || status === 'loading'}
+            onClick={handleAnalyze}
+          >
+            {status === 'loading' ? '분석 중…' : '서버에 분석 요청'}
+          </button>
+          {status !== 'loading' && !folder.trim() && <span className="ps-deploy-server-hint">경로를 입력하면 켜져요</span>}
+          {status === 'error' && <span className="ps-deploy-server-error">{errorMessage}</span>}
+        </div>
+      )}
       <DeployPage
         overviewData={overviewData}
         approvalData={approvalData}
         onNavigate={onNavigate}
         onDeployResult={onDeployResult}
+        previousResult={deployResult}
         approveBlockedReason={preparing ? '새 계획을 준비하고 있어요 — 준비가 끝나면 이 화면이 새 계획으로 바뀌어요.' : null}
       />
     </>

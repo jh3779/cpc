@@ -247,6 +247,7 @@ function SourceSelection({
         <span>다음 · 목표 확인</span>
         <span className="ps-next-chevron">⌄</span>
       </button>
+      {!analyzeResult && <p className="ps-next-reason">소스를 고르거나 폴더를 분석하면 열려요</p>}
       <p className="ps-footnote">AWS 연결은 배포 전에 확인해요</p>
     </>
   )

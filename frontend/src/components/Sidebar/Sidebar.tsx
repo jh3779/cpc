@@ -59,14 +59,15 @@ export default function Sidebar({
         {STEPS.map((step) => {
           const isActive = step.key === activeStep
           const isDone = completedSteps.includes(step.key)
-          const blocked = !isActive && guard(step.key) !== null
+          const blockedReason = isActive ? null : guard(step.key)
+          const blocked = blockedReason !== null
           return (
             <button
               key={step.key}
               type="button"
               className={`ps-step${isActive ? ' ps-step--active' : ''}${blocked ? ' ps-step--blocked' : ''}`}
               aria-disabled={blocked}
-              title={blocked ? (guard(step.key) ?? undefined) : undefined}
+              title={blockedReason ?? undefined}
               onClick={() => select(step.key)}
             >
               <span className="ps-step-dot" style={{ backgroundColor: step.dotColor }} />
@@ -78,6 +79,8 @@ export default function Sidebar({
                 {isActive && activeStepSubtitle && (
                   <span className="ps-step-subtitle">{activeStepSubtitle}</span>
                 )}
+                {/* 막힌 이유는 툴팁만이 아니라 단계 아래에 보이게 적는다(긴 문장은 두 줄로 줄이고 전체는 title에) */}
+                {blockedReason && <span className="ps-step-subtitle ps-step-reason">{blockedReason}</span>}
               </div>
             </button>
           )

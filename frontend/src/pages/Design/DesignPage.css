@@ -28,10 +28,10 @@
 .ps-design-badge {
   display: inline-flex;
   align-items: center;
-  padding: 6px;
-  border-radius: 6px;
-  font-size: 14px;
-  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
   color: #10171f;
   white-space: nowrap;
 }
@@ -100,6 +100,7 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  scroll-margin-top: 24px; /* 목차로 옮겨 왔을 때 제목이 화면 끝에 붙지 않게 */
 }
 
 .ps-design-section-header {
@@ -125,6 +126,15 @@
   font-weight: 700;
   color: #10171f;
   cursor: pointer;
+}
+
+/* 편집은 준비 중 — 눌리는 버튼처럼 보이지 않게 */
+.ps-design-edit-button:disabled {
+  border-style: dashed;
+  background: #f5f7f9;
+  font-weight: 500;
+  color: #66768a;
+  cursor: not-allowed;
 }
 
 /* Summary cards */
@@ -233,6 +243,33 @@
   cursor: pointer;
 }
 
+.ps-design-json-link:disabled {
+  color: #66768a;
+  text-decoration: none;
+  cursor: not-allowed;
+}
+
+.ps-design-json-unavailable {
+  margin: 0;
+  font-size: 13px;
+  color: #66768a;
+}
+
+.ps-design-json-raw {
+  max-height: 360px;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid #dce8f0;
+  background: #f7fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #10171f;
+  white-space: pre;
+}
+
 /* Security list */
 
 .ps-design-list {
@@ -289,6 +326,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  scroll-margin-top: 24px;
   width: 100%;
   padding: 28px;
   border-radius: 12px;
@@ -396,6 +434,19 @@
   color: #10171f;
 }
 
+/* 목차 줄은 그 절로 이동하는 링크다 */
+.ps-design-toc-link {
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.ps-design-toc-link:hover {
+  background: #f1f9fe;
+}
+
 .ps-design-toc-row > span:first-child {
   flex: 1 1 0;
 }
@@ -447,9 +498,16 @@
   padding: 12px;
   border-radius: 6px;
   border: none;
-  background: #e0e5ed;
+  background: #10171f;
   font-size: 15px;
   font-weight: 700;
+  color: #fff;
+  cursor: pointer;
+}
+
+/* 회색·금지 커서는 실제로 막혔을 때만 */
+.ps-design-confirm-button:disabled {
+  background: #e0e5ed;
   color: #657485;
   cursor: not-allowed;
 }
