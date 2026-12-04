@@ -2,7 +2,7 @@
   "kind": "function",
   "runtime": "python",
   "framework": "unknown",
-  "entry": "serverless.yml",
+  "entry": "unknown",
   "port": "unknown",
   "needs": {
     "db": "none",

@@ -1,8 +1,8 @@
 {
-  "kind": "web_app",
+  "kind": "unknown",
   "runtime": "node",
   "framework": "express",
-  "entry": "server.js",
+  "entry": "unknown",
   "port": 4000,
   "needs": {
     "db": "none",
