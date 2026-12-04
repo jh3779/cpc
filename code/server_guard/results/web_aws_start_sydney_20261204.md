@@ -121,3 +121,24 @@
 상태 파일: `phase=executed`, `app=None`, `teardown.status=done`, `auto=False`, `left=[]`, `errors=['db_instance:AccessDenied', 'final_list:db_instance:AccessDenied']`
 
 원장 합계(12-04): 시작 8 · 세션 전 실패로 되돌림 5 → **사용 3/5**(남은 시작 2회).
+
+## 7. 같은 날 추가 실행 1회 더(16:46 KST, 소유자 실행)
+
+6절과 같은 방식(원본에서 자동 생성, 가림). 판정도 같다: 생성·되돌리기·남은 것 0개 ✅(CPC 기록), RDS 재조회 ⚠️(의도된 경고), AWS 쪽 잔존 확인 ⬜, 앱 실행·50분 자동 되돌리기 ⬜(직접 되돌림).
+
+### `plan-start-check-recall-casebook-202612040742-61addf290ecd`
+
+| 시각(UTC) | 사건 | 코드 | 대상 |
+|---|---|---|---|
+| 2026-12-04T07:46:19 | gate_decision | ok | `plan-start-check-recall-casebook-202612040742-61addf290ecd` |
+| 2026-12-04T07:46:27 | provisioned | security_group | `sg-01b8…1192` |
+| 2026-12-04T07:46:28 | provisioned | role | `sg-recall-casebook-ssm-role-61addf290ecd` |
+| 2026-12-04T07:46:30 | provisioned | instance_profile | `sg-recall-casebook-ssm-profile-61addf290ecd` |
+| 2026-12-04T07:46:45 | provisioned | instance | `i-05a9…1e0c` |
+| 2026-12-04T07:49:11 | executed | deploy_teardown_done | `plan-start-check-recall-casebook-202612040742-61addf290ecd` |
+
+원장: 07:46:12Z start → 07:46:53Z finish(outcome=created, created=4) → 07:49:11Z teardown(outcome=done, left=0)
+
+상태 파일: `phase=executed`, `app=None`, `teardown.status=done`, `auto=False`, `left=[]`, `errors=['db_instance:AccessDenied', 'final_list:db_instance:AccessDenied']`
+
+원장 합계(12-04, 이 실행까지): 시작 9 · 세션 전 실패로 되돌림 5 → **사용 4/5**(남은 시작 1회). 6절 끝의 합계는 그 시점 값이다.
