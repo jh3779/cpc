@@ -13,6 +13,7 @@ import { connectAwsRole, connectServerRole, DeployActionError, submitApproval } 
 import type { ConnectCheck, DeployApprovalAction } from '../../lib/serverGuardApi'
 import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
 import { useBackendMode } from '../../hooks/useBackendMode'
+import { AWS_START_SCOPE } from '../../lib/awsStartScope'
 import type { BackendModeState } from '../../hooks/useBackendMode'
 import NextStep from '../../components/NextStep/NextStep'
 import Teardown from '../../components/Teardown/Teardown'
@@ -39,8 +40,8 @@ function overviewCopy(backend: BackendModeState): { title: string; pill: string;
       title: '실제 AWS에 만들 수 있어요 — 역할 연결과 승인 뒤에만',
       pill: '승인은 요청서에서',
       reason: backend.mfaOnScreen
-        ? '역할 연결 → 요청서·예상 요금 확인 → 인증 앱의 MFA 코드를 넣고 승인.'
-        : '역할 연결 → 요청서·예상 요금 확인 → 승인. 승인하면 서버를 띄운 터미널이 MFA 코드를 물어요.',
+        ? '역할 연결 → 요청서·범위(서버 1대 · 50분) 확인 → 인증 앱의 MFA 코드를 넣고 승인.'
+        : '역할 연결 → 요청서·범위(서버 1대 · 50분) 확인 → 승인. 승인하면 서버를 띄운 터미널이 MFA 코드를 물어요.',
       footnote: '승인하면 실제 AWS에 자원을 만들어요(요금이 생겨요). 만든 뒤 50분이 되면 서버가 스스로 지우고, 만든 서버(EC2)도 50분에 스스로 꺼지고 종료돼요.',
     }
   }
@@ -119,6 +120,7 @@ function DeployOverview({
     awsStatus === 'connected' ? '연결됨' : awsStatus === 'connecting' ? '연결 확인 중…' : '확인 전'
   const backend = useBackendMode() // 「연결됨」 옆 표기는 서버의 실제 실행 모드에서 온다(D-073 ①, web_backend.MODE_LABELS)
   const copy = overviewCopy(backend)
+  const isAwsStart = backend.mode === 'aws-start' // 실제 배포 모드는 고정 예시 대신 실제 범위를 말한다(D-091 — 서버 1대·50분·외부 접속 없음, 금액은 계산하지 않음)
 
   return (
     <>
@@ -131,7 +133,7 @@ function DeployOverview({
             {backend.mode === 'mock' ? '화면 구성 시안 · 실제 AWS 작업 없음' : backend.label}
           </p>
         </div>
-        <h1 className="ps-deploy-title">배포 전에 팀원 접속부터 확인해요</h1>
+        <h1 className="ps-deploy-title">{backend.mode === 'aws-start' ? AWS_START_SCOPE.title : '배포 전에 팀원 접속부터 확인해요'}</h1>
         <p className="ps-deploy-subtitle">{data.summaryLine}</p>
       </div>
 
@@ -140,8 +142,8 @@ function DeployOverview({
         {backend.deployBlockedReason && <p className="ps-deploy-header-note">{backend.deployBlockedReason}</p>}
         <div className="ps-deploy-readiness-stats">
           <div className="ps-deploy-stat">
-            <p className="ps-deploy-stat-label">팀원 접속 방식</p>
-            <p className="ps-deploy-stat-value">확인 필요</p>
+            <p className="ps-deploy-stat-label">{isAwsStart ? AWS_START_SCOPE.accessLabel : '팀원 접속 방식'}</p>
+            <p className="ps-deploy-stat-value">{isAwsStart ? AWS_START_SCOPE.access : '확인 필요'}</p>
           </div>
           <button type="button" className="ps-deploy-stat ps-deploy-stat--action" onClick={onGoToAws}>
             <p className="ps-deploy-stat-label">AWS 계정·권한</p>
@@ -150,8 +152,9 @@ function DeployOverview({
             <span className="ps-deploy-stat-cta">{awsStatus === 'connected' ? '연결 다시 보기 ›' : '연결하기 ›'}</span>
           </button>
           <div className="ps-deploy-stat">
-            <p className="ps-deploy-stat-label">실제 예상 요금</p>
-            <p className="ps-deploy-stat-value">미산정</p>
+            <p className="ps-deploy-stat-label">{isAwsStart ? AWS_START_SCOPE.costLabel : '실제 예상 요금'}</p>
+            <p className="ps-deploy-stat-value">{isAwsStart ? AWS_START_SCOPE.cost : '미산정'}</p>
+            {isAwsStart && <p className="ps-deploy-header-note">{AWS_START_SCOPE.budget}</p>}
           </div>
         </div>
         <div className="ps-deploy-approval-gate-row">
@@ -540,13 +543,14 @@ function ApprovalRequest({
   const opsBlocked = guard('ops') ?? (notFinished ? '배포가 계획대로 끝나지 않아 운영 화면으로 넘어가지 않아요.' : null)
   // 승인이 끝나면 「승인 대기」·「만들 예정」 대신 실행 결과를 보인다(서버가 돌려준 실행 결과 status만 쓴다)
   const outcome = isSubmitted ? submitOutcome : null
+  const isAwsStart = backend.mode === 'aws-start' // 실제 배포 모드: 금액을 계산하지 않으므로 「예상 요금 확인」이 아니라 범위(상한) 확인을 받는다
   const docBadge = outcome
     ? { label: RUN_STATUS_LABEL[outcome.status] ?? outcome.status, background: notFinished ? '#fdecea' : '#e7f5ef' }
     : { label: data.statusLabel, background: '#fbe8c6' }
   // 승인 버튼이 꺼져 있을 때 사용자가 채울 수 있는 것 중 남은 것만 적는다(게이트·계획 불일치·서버 설정은 위에 따로 적는다)
   const missing = [
     !awsConnected && 'AWS 연결',
-    !feeConfirmed && '예상 요금 확인',
+    !feeConfirmed && (isAwsStart ? AWS_START_SCOPE.missing : '예상 요금 확인'),
     backend.mfaOnScreen && !MFA_CODE_PATTERN.test(mfaCode) && 'MFA 6자리',
   ].filter((item): item is string => Boolean(item))
 
@@ -650,11 +654,13 @@ function ApprovalRequest({
               )}
               {/* 승인 결과가 있으면(다시 연 화면 포함) 승인 전 입력은 「승인 때」 상태로만 보인다 — 체크박스를 다시 비우거나 바꿀 수 없게(#238 리뷰) */}
               {isSubmitted ? (
-                <p className="ps-deploy-approval-checkbox ps-deploy-approval-checkbox--done">✓ 예상 요금 확인(승인 때 확인됨)</p>
+                <p className="ps-deploy-approval-checkbox ps-deploy-approval-checkbox--done">
+                  {isAwsStart ? AWS_START_SCOPE.confirmDone : '✓ 예상 요금 확인(승인 때 확인됨)'}
+                </p>
               ) : (
                 <label className="ps-deploy-approval-checkbox">
                   <input type="checkbox" checked={feeConfirmed} disabled={isSubmitting} onChange={onToggleFeeConfirmed} />
-                  <span>예상 요금을 확인했어요</span>
+                  <span>{isAwsStart ? AWS_START_SCOPE.confirm : '예상 요금을 확인했어요'}</span>
                 </label>
               )}
               {backend.mfaOnScreen && !isSubmitted && (
