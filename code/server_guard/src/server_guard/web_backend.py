@@ -137,11 +137,13 @@ def _check(key: str, label: str, status: str, detail: str = "", help: str | None
 def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
     """실제 배포 모드의 **연결 확인** — 테스터 프로파일로 AWS를 **읽기만** 한다(MFA 없이, 아무것도 만들지 않음).
     ① 키가 유효한가(`sts:GetCallerIdentity`, 권한 불필요) ② 승인한 계정인가 ③ 역할을 맡을 수 있는 사용자(`sg-tester`)인가
-    ④ 시작용 역할이 있고 정책 `sg-start-v03`이 붙어 있는가(`iam:ListRolePolicies` — 테스터 정책이 이 역할에만 허용).
+    ④ 시작용 역할이 있고, 붙은 정책이 **저장소 정책과 같은가** — 인라인 정책 `sg-start-v03` 본문이 저장소 `IAM정책-시작용-v03.json`과 같고,
+    다른 인라인 정책·관리형 정책이 하나도 없어야 한다(시작 시험 가이드 2-4의 합격 조건과 같은 `l2_start_policy_check.check_attachment`, 모든 쪽을 읽고
+    읽지 못하면 합격으로 넘기지 않음 — #233 리뷰). 테스터 정책이 이 역할에만 `iam:ListRolePolicies`·`GetRolePolicy`·`ListAttachedRolePolicies`를 허용한다.
     권한 경계·MFA 장치는 테스터 권한으로 읽지 않으므로 「승인할 때 AWS가 확인」(unchecked)으로 둔다 — 확인하지 않은 것을 ✅로 말하지 않는다.
     응답·메시지에 계정 번호를 싣지 않는다(오류 원문도 싣지 않고 코드 이름만)."""
     from . import aws_session as aws
-    from .l2_start_policy_check import START_POLICY_NAME
+    from .l2_start_policy_check import DEFAULT_POLICY, START_POLICY_NAME, check_attachment
     from botocore.exceptions import BotoCoreError, ClientError
     role_name = config.role_arn.rsplit("/", 1)[-1]
     later = [_check("boundary", "권한 경계 sg-start-boundary", "unchecked", "승인할 때 AWS가 확인해요(테스터 권한으로는 읽지 않아요)."),
@@ -186,8 +188,22 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
         return checks + later
     if START_POLICY_NAME not in names:
         checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할은 있지만 시작용 정책 {START_POLICY_NAME}이 붙어 있지 않아요.", SETUP_HELP, CONSOLE_IAM_ROLES))
+        return checks + later
+    try:
+        local = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"저장소의 시작용 정책 파일을 읽지 못해 비교하지 못했어요({type(exc).__name__})."))
+        return checks + later
+    att = check_attachment(local, iam=session.client("iam"), role=role_name, name=START_POLICY_NAME)
+    why = "; ".join(_mask_account(d) for d in att.detail[:4])
+    if att.status == "same":
+        checks.append(_check("role", f"시작용 역할 {role_name}", "ok", f"역할의 정책이 저장소 정책({START_POLICY_NAME})과 같고 다른 정책은 붙어 있지 않아요."))
+    elif att.status == "different":
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할에 붙은 정책이 저장소 정책과 달라요 — {why}",
+                             "역할의 정책을 저장소 정책과 같게 되돌려 주세요(추가로 붙은 정책은 떼기). 설정 마법사로 만든 스택이면 CloudFormation의 드리프트 감지로 바뀐 곳을 볼 수 있어요.",
+                             CONSOLE_IAM_ROLES))
     else:
-        checks.append(_check("role", f"시작용 역할 {role_name}", "ok", f"역할이 있고 정책 {START_POLICY_NAME}이 붙어 있어요."))
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할의 정책을 끝까지 확인하지 못했어요 — {why}", SETUP_HELP, CONSOLE_IAM_ROLES))
     return checks + later
 
 

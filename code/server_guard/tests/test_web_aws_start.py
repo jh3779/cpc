@@ -1052,10 +1052,13 @@ def _client_error(code):
 class FakeAwsSession:
     """연결 확인용 가짜 boto3 세션: 읽기 호출만 답하고 그 밖의 호출은 시험을 실패시킨다."""
 
-    def __init__(self, *, account=ACCT, user="sg-tester", sts_error=None, role_error=None, policies=("sg-start-v03",), profile_missing=False):
+    def __init__(self, *, account=ACCT, user="sg-tester", sts_error=None, role_error=None, policies=("sg-start-v03",), profile_missing=False,
+                 document=None, managed=(), managed_error=None, truncated=False):
         self.calls: list[str] = []
         self.account, self.user, self.sts_error, self.role_error, self.policies = account, user, sts_error, role_error, list(policies)
         self.profile_missing = profile_missing
+        self.document = document if document is not None else _repo_start_policy()     # 기본은 저장소 정책 그대로
+        self.managed, self.managed_error, self.truncated = list(managed), managed_error, truncated
 
     def __call__(self, *args, profile_name=None, region_name=None, **kw):
         if self.profile_missing:
@@ -1074,15 +1077,38 @@ class FakeAwsSession:
                     raise outer.sts_error
                 return {"Account": outer.account, "Arn": f"arn:aws:iam::{outer.account}:user/{outer.user}"}
 
-            def list_role_policies(self, RoleName):
+            def list_role_policies(self, RoleName, **kw):
                 outer.calls.append(f"iam:ListRolePolicies:{RoleName}")
                 if outer.role_error:
                     raise outer.role_error
-                return {"PolicyNames": outer.policies}
+                return {"PolicyNames": outer.policies, "IsTruncated": outer.truncated}
+
+            def get_role_policy(self, RoleName, PolicyName):
+                outer.calls.append(f"iam:GetRolePolicy:{RoleName}/{PolicyName}")
+                if PolicyName not in outer.policies:
+                    raise _client_error("NoSuchEntity")
+                return {"RoleName": RoleName, "PolicyName": PolicyName, "PolicyDocument": outer.document}
+
+            def list_attached_role_policies(self, RoleName, **kw):
+                outer.calls.append(f"iam:ListAttachedRolePolicies:{RoleName}")
+                if outer.managed_error:
+                    raise outer.managed_error
+                return {"AttachedPolicies": [{"PolicyName": n, "PolicyArn": f"arn:aws:iam::aws:policy/{n}"} for n in outer.managed], "IsTruncated": False}
 
             def __getattr__(self, attr):
                 raise AssertionError(f"읽기 확인 밖의 호출: {name}.{attr}")
         return C()
+
+
+def _repo_start_policy():
+    from server_guard.l2_start_policy_check import DEFAULT_POLICY
+    return json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
+
+
+def _widened_policy():
+    doc = _repo_start_policy()
+    doc["Statement"] = list(doc["Statement"]) + [{"Sid": "Extra", "Effect": "Allow", "Action": "*", "Resource": "*"}]
+    return doc
 
 
 def _real_check(monkeypatch, fake):
@@ -1103,7 +1129,8 @@ def test_the_real_check_reads_identity_and_role_policies_only(monkeypatch):
     checks = _real_check(monkeypatch, fake)
     assert {k: v["status"] for k, v in checks.items()} == {"credentials": "ok", "account": "ok", "tester": "ok", "role": "ok",
                                                           "boundary": "unchecked", "mfa": "unchecked"}
-    assert fake.calls == ["sts:GetCallerIdentity", "iam:ListRolePolicies:sg-start-test"]
+    assert fake.calls == ["sts:GetCallerIdentity", "iam:ListRolePolicies:sg-start-test", "iam:GetRolePolicy:sg-start-test/sg-start-v03",
+                          "iam:ListRolePolicies:sg-start-test", "iam:ListAttachedRolePolicies:sg-start-test"]   # 읽기만(역할 맡기·쓰기 없음)
     assert fake.profile == "sg-tester" and fake.region == "ap-southeast-2"
     assert ACCT not in repr(checks)
 
@@ -1116,6 +1143,12 @@ def test_the_real_check_reads_identity_and_role_policies_only(monkeypatch):
     (lambda: FakeAwsSession(policies=("other",)), "role", "sg-start-v03"),
     (lambda: FakeAwsSession(sts_error=_client_error("InvalidClientTokenId")), "credentials", "aws configure --profile sg-tester"),
     (lambda: FakeAwsSession(profile_missing=True), "credentials", "aws configure --profile sg-tester"),
+    # #233 리뷰: 이름만 같고 내용·추가 정책이 다르면 연결하지 않는다(시작 시험 가이드 2-4의 합격 조건과 같게)
+    (lambda: FakeAwsSession(document=_widened_policy()), "role", "저장소 정책과 달라요"),
+    (lambda: FakeAwsSession(policies=("sg-start-v03", "extra-admin")), "role", "extra-admin"),
+    (lambda: FakeAwsSession(managed=("AdministratorAccess",)), "role", "AdministratorAccess"),
+    (lambda: FakeAwsSession(managed_error=_client_error("AccessDenied")), "role", "확인하지 못했"),
+    (lambda: FakeAwsSession(truncated=True), "role", "확인하지 못했"),
 ])
 def test_each_failure_says_what_to_do_without_account_numbers(monkeypatch, fake, key, word):
     checks = _real_check(monkeypatch, fake())
