@@ -42,7 +42,7 @@ export default function OpsPageContainer({
     setErrorMessage('')
     try {
       const response = await fetchOpsStatus(planId)
-      setLive({ key: response.taken_at, data: mapOpsStatusToOverview(response) })
+      setLive({ key: response.taken_at, data: mapOpsStatusToOverview(response, backend.mode) })
       setStatus('idle')
     } catch (err) {
       setLive(null) // 실패하면 이전 값을 남기지 않는다(지금 상태로 읽히지 않게)

@@ -13,7 +13,7 @@ import { connectAwsRole, connectServerRole, DeployActionError, submitApproval } 
 import type { ConnectCheck, DeployApprovalAction } from '../../lib/serverGuardApi'
 import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
 import { useBackendMode } from '../../hooks/useBackendMode'
-import { AWS_START_SCOPE } from '../../lib/awsStartScope'
+import { AWS_START_FEE_CARDS, AWS_START_SCOPE } from '../../lib/awsStartScope'
 import type { BackendModeState } from '../../hooks/useBackendMode'
 import NextStep from '../../components/NextStep/NextStep'
 import Teardown from '../../components/Teardown/Teardown'
@@ -186,13 +186,13 @@ function DeployOverview({
           {data.checklist.map((item) => (
             <div className="ps-deploy-checklist-item" key={item.id}>
               <p className="ps-deploy-checklist-label">{item.label}</p>
-              <p className="ps-deploy-checklist-desc">{item.description}</p>
+              <p className="ps-deploy-checklist-desc">{isAwsStart && item.id === 'fee' ? AWS_START_SCOPE.checklistFee : item.description}</p>
             </div>
           ))}
           <div className="ps-deploy-checklist-condition">
             <p className="ps-deploy-checklist-condition-title">실제 배포 승인 조건</p>
             <p className="ps-deploy-checklist-condition-desc">
-              계정·권한 확인 + 팀 접속 범위 결정 + 예상 요금 확인 + 사용자의 명시적 승인
+              {isAwsStart ? AWS_START_SCOPE.conditionText : '계정·권한 확인 + 팀 접속 범위 결정 + 예상 요금 확인 + 사용자의 명시적 승인'}
             </p>
           </div>
         </div>
@@ -601,16 +601,16 @@ function ApprovalRequest({
           </section>
 
           <section className="ps-deploy-approval-section">
-            <h3 className="ps-deploy-approval-section-title">2. 예상 요금</h3>
+            <h3 className="ps-deploy-approval-section-title">{isAwsStart ? AWS_START_SCOPE.feeTitle : '2. 예상 요금'}</h3>
             <div className="ps-deploy-approval-fee-cards">
-              {data.fee.cards.map((card) => (
+              {(isAwsStart ? AWS_START_FEE_CARDS : data.fee.cards).map((card) => (
                 <div className="ps-deploy-approval-fee-card" key={card.label}>
                   <p className="ps-deploy-approval-fee-label">{card.label}</p>
                   <p className="ps-deploy-approval-fee-value">{card.value}</p>
                 </div>
               ))}
             </div>
-            <p className="ps-deploy-approval-fee-note">{data.fee.note}</p>
+            <p className="ps-deploy-approval-fee-note">{isAwsStart ? AWS_START_SCOPE.budget : data.fee.note}</p>
           </section>
 
           <section className="ps-deploy-approval-section">
@@ -779,7 +779,7 @@ function ApprovalRequest({
             </div>
           ))}
           <div className="ps-deploy-approval-check-item">
-            <p className="ps-deploy-approval-check-label">예상 요금 확인</p>
+            <p className="ps-deploy-approval-check-label">{isAwsStart ? AWS_START_SCOPE.checkLabel : '예상 요금 확인'}</p>
             <p className="ps-deploy-approval-check-value">{isSubmitted ? '승인 때 확인됨 ✓' : feeConfirmed ? '✓' : '?'}</p>
           </div>
           <div className="ps-deploy-approval-check-item">
