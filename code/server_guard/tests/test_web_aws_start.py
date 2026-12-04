@@ -750,6 +750,33 @@ def test_by_default_the_recheck_uses_the_intent_log_and_stays_open_inside_the_se
     assert FileIntentLog(state / wb.DEPLOY_INTENTS_FILE).unresolved()         # 의도 기록도 닫지 않았다(새 배포도 막힌다)
 
 
+def test_startup_recovery_and_the_teardown_recheck_wait_on_the_injected_sleep(tmp_path):
+    """서버 시작 복구(`recover_deployments`)와 되돌리기 재확인(`resume_deployment`)이 백엔드에 넘긴 대기 함수로 기다린다 — 기본값 `time.sleep`으로
+    새면 시험이 재조회마다 실제로 2초씩 멈춘다(실제 서버는 넘기는 값이 `time.sleep`이라 동작이 같다)."""
+    from server_guard.provision import RESUME_POLL_SECONDS, FileIntentLog
+    from server_guard.model import ResourceSpec
+    pid = "plan-left-202612040000-abcdef123456"
+    tags = {"env": "test", "owner": "o", "purpose": "p", "expires": "2099-01-01", "created-by": "agent", "provision-id": pid}
+    state = tmp_path / "state"
+    state.mkdir()
+    log = FileIntentLog(state / wb.DEPLOY_INTENTS_FILE)
+    assert log.claim(pid, 1) is None
+    log.record(pid, 0, ResourceSpec("security_group", name="server-guard-left-ssm-sg", tags=tags, params={"egress_ports": [443]}), at=datetime.now(timezone.utc))
+    wait, waited = wb.VirtualWait(), []
+
+    def sleep(seconds):
+        waited.append(seconds)
+        wait.sleep(seconds)
+    started = time.monotonic()
+    w = World(tmp_path, options={"sleep": sleep, "monotonic": wait.monotonic})
+    at_start = waited.count(RESUME_POLL_SECONDS)
+    assert at_start >= 1                                                     # 시작 복구가 설정 창 안에서 다시 읽을 때 넘긴 대기 함수를 썼다
+    w.timers.fire()
+    assert wait_teardown(w.backend, pid)["status"] == "left"
+    assert waited.count(RESUME_POLL_SECONDS) > at_start                      # 되돌리기 재확인도 같은 대기 함수를 썼다
+    assert time.monotonic() - started < RESUME_POLL_SECONDS                  # 실제 시간으로는 한 번도 기다리지 않았다
+
+
 # ---- ⑩ #221 리뷰 4차: 재확인에서 찾은 자원은 지운 뒤 닫는다 · 실행 중인 다른 계획도 막는다 ----
 def test_a_resource_found_by_the_recheck_is_deleted_before_closing(tmp_path):
     from server_guard.provision import FileIntentLog
@@ -1158,17 +1185,17 @@ def test_each_failure_says_what_to_do_without_account_numbers(monkeypatch, fake,
         assert checks["role"]["status"] == "unchecked"
 
 
-@pytest.mark.parametrize("fake,page", [
-    (lambda: FakeAwsSession(role_error=_client_error("NoSuchEntity")), "#/stacks/create"),   # 역할이 없다 → 새 스택 화면
-    (lambda: FakeAwsSession(role_error=_client_error("AccessDenied")), "#/stacks"),          # 읽지 못했다 → 스택이 있는지부터(없으면 새 스택)
+@pytest.mark.parametrize("fake,link", [
+    (lambda: FakeAwsSession(role_error=_client_error("NoSuchEntity")), "create"),   # 역할이 없다 → 새 스택 화면
+    (lambda: FakeAwsSession(role_error=_client_error("AccessDenied")), "iam"),      # 읽지 못했다 → IAM에서 고정 이름이 있는지부터(셋 다 없으면 새 스택)
 ])
-def test_missing_role_help_leads_with_the_console_upload_not_an_admin_cli(monkeypatch, fake, page):
+def test_missing_role_help_leads_with_the_console_upload_not_an_admin_cli(monkeypatch, fake, link):
     """역할이 없거나 읽히지 않으면 안내는 **콘솔에서 템플릿 파일 업로드**가 먼저다(관리자 CLI 키 없이, 관리자 콘솔 로그인 한 번) — 2026-12-04 소유자 지적
     「관리자 cli를 사용할거면 굳이 이것을 사용할 이유가 없잖아」. 마법사는 대안으로만. 안내의 파일·스택 이름·리전은 마법사가 쓰는 값과 같아야 한다."""
     import pathlib, re
     REPO = pathlib.Path(__file__).resolve().parents[3]
     role = _real_check(monkeypatch, fake())["role"]
-    help_text, link = role["help"], role["link"]
+    help_text = role["help"]
     setup = (REPO / "scripts" / "web_aws_setup.sh").read_text(encoding="utf-8")
     template = re.search(r'^TEMPLATE="\$\{ROOT\}/(.+?)"', setup, re.M).group(1)
     stack = re.search(r'^STACK="(.+?)"', setup, re.M).group(1)
@@ -1177,14 +1204,19 @@ def test_missing_role_help_leads_with_the_console_upload_not_an_admin_cli(monkey
     assert help_text.index("템플릿 파일 업로드") < help_text.index("web_aws_setup.sh")   # 콘솔 경로가 먼저, 마법사는 뒤(대안)
     assert template in help_text and stack in help_text and region in help_text
     assert "관리자 CLI 키는 필요 없어요" in help_text and "**" not in help_text       # 화면은 글자 그대로 보여 준다(마크다운 아님)
-    assert link == f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}{page}"
+    expected = {"create": f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}#/stacks/create",
+                "iam": "https://console.aws.amazon.com/iam/home#/roles"}[link]
+    assert role["link"] == expected
     assert ACCT not in repr(role)
 
 
-def test_access_denied_tells_to_look_for_the_stack_before_creating_one(monkeypatch):
-    """#241 리뷰: 읽지 못함(AccessDenied)은 역할이 없을 수도, 테스터 권한만 빠졌을 수도 있다 — 스택이 있으면 새로 만들지 말라고 한다(이름 충돌)."""
-    role = _real_check(monkeypatch, FakeAwsSession(role_error=_client_error("AccessDenied")))["role"]
-    assert "스택이 없으면" in role["help"] and "스택이 있으면 새로 만들지 말고" in role["help"] and "sg-start-tester" in role["help"]
+def test_access_denied_sends_to_a_new_stack_only_when_all_fixed_names_are_absent(monkeypatch):
+    """#241 리뷰(1·2차): 읽지 못함(AccessDenied)은 역할이 없을 수도, 테스터 권한만 빠졌을 수도, 손으로 만든 역할이 있을 수도 있다 — 스택 유무로는
+    못 가른다. 템플릿이 만드는 고정 이름 셋이 **모두 없을 때만** 새 스택, 하나라도 있으면 이름 충돌을 알린다."""
+    help_text = _real_check(monkeypatch, FakeAwsSession(role_error=_client_error("AccessDenied")))["role"]["help"]
+    for name in ("sg-start-test", "sg-start-boundary", "sg-start-tester"):
+        assert name in help_text[:help_text.index("셋 다 없으면")]                # 이름을 먼저 확인하게 한 뒤에만
+    assert help_text.index("셋 다 없으면") < help_text.index("템플릿 파일 업로드") < help_text.index("하나라도 있으면 새 스택은 이름이 겹쳐 실패")
 
 
 @pytest.mark.parametrize("fake", [
@@ -1197,6 +1229,13 @@ def test_an_existing_role_is_never_sent_to_create_a_new_stack(monkeypatch, fake)
     role = _real_check(monkeypatch, fake())["role"]
     assert role["link"] == "https://console.aws.amazon.com/iam/home#/roles"
     assert "이름이 겹쳐 실패" in role["help"] and "템플릿 파일 업로드" not in role["help"] and "드리프트" in role["help"]
+    assert "고치지 말고" in role["help"] and "인라인 정책 sg-start-v03만" not in role["help"]   # #241 리뷰 2차: 손으로 정책만 붙이라고 하지 않는다(신뢰 정책은 연결 확인이 읽지 않음)
+
+
+def test_a_rejected_mfa_also_points_at_the_trust_policy():
+    """#241 리뷰 2차: AWS는 틀린 MFA와 신뢰 정책 불일치를 같은 AccessDenied로 준다 — 새 코드도 계속 거절되면 신뢰 정책을 보라고 한다."""
+    from server_guard.web_backend import MFA_REJECTED_MESSAGE
+    assert MFA_REJECTED_MESSAGE.startswith("MFA 코드가 맞지 않거나 이미 쓴 코드예요") and "신뢰 정책" in MFA_REJECTED_MESSAGE
 
 
 def test_a_changed_role_points_to_the_role_page_not_a_new_stack(monkeypatch):
