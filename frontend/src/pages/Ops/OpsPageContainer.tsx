@@ -3,6 +3,7 @@ import OpsPage from './OpsPage'
 import OpsActionPanel from './OpsActionPanel'
 import { fetchOpsStatus, OpsActionError } from './opsActions'
 import { mapOpsStatusToOverview } from './mapApiToOpsData'
+import { AWS_START_SCOPE } from '../../lib/awsStartScope'
 import { useBackendMode } from '../../hooks/useBackendMode'
 import Teardown from '../../components/Teardown/Teardown'
 import type { OpsOverviewData } from '../../types/ops'
@@ -24,6 +25,14 @@ function emptyOverview(label: string): OpsOverviewData {
   }
 }
 
+// 실제 배포 모드의 운영 화면 문구(lib/awsStartScope) — 매퍼는 import 없이 값만 받는다
+const AWS_START_OPS_COPY = {
+  addressBadge: AWS_START_SCOPE.opsAddressBadge,
+  addressText: AWS_START_SCOPE.opsAddressText,
+  deleteNote: AWS_START_SCOPE.opsDelete,
+  expiry: AWS_START_SCOPE.opsExpiry,
+}
+
 export default function OpsPageContainer({
   planId,
   onNavigate,
@@ -42,7 +51,7 @@ export default function OpsPageContainer({
     setErrorMessage('')
     try {
       const response = await fetchOpsStatus(planId)
-      setLive({ key: response.taken_at, data: mapOpsStatusToOverview(response, backend.mode) })
+      setLive({ key: response.taken_at, data: mapOpsStatusToOverview(response, backend.mode === 'aws-start' ? AWS_START_OPS_COPY : null) })
       setStatus('idle')
     } catch (err) {
       setLive(null) // 실패하면 이전 값을 남기지 않는다(지금 상태로 읽히지 않게)

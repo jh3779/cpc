@@ -102,10 +102,12 @@ def test_ops_copy_in_aws_start_mode():
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.opsTitle : '팀이 앱을 사용할 수 있는지 확인해요'", page)
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.opsAddressTitle : '팀원용 테스트 주소'", page)
     mapper = _read("pages/Ops/mapApiToOpsData.ts")
-    for key in ("opsAddressText", "opsAddressBadge", "opsDelete", "opsExpiry"):
-        assert f"AWS_START_SCOPE.{key}" in mapper, key
+    assert "awsStart.addressText" in mapper and "awsStart.deleteNote" in mapper and "awsStart.expiry" in mapper
+    assert not re.search(r"^import (?!type )", mapper, re.M)                          # Node로 직접 실행하는 시험 때문에 타입 import만(test_ops_attention_frontend.py)
     container = _read("pages/Ops/OpsPageContainer.tsx")
-    assert re.search(r"mapOpsStatusToOverview\([^)]*backend\.mode", container)          # 모드를 넘겨야 분기가 실제로 쓰인다
+    for key in ("opsAddressText", "opsAddressBadge", "opsDelete", "opsExpiry"):
+        assert f"AWS_START_SCOPE.{key}" in container, key
+    assert "mapOpsStatusToOverview(response, backend.mode === 'aws-start' ? AWS_START_OPS_COPY : null)" in container   # 모드를 넘겨야 분기가 실제로 쓰인다
 
 
 def test_teardown_card_shows_one_deadline():
