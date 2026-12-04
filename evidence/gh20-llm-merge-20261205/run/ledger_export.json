@@ -1,0 +1,5698 @@
+[
+ {
+  "id": "01-flask-app-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f688d4c0442870fc7c98110a72734b99999b64ec88152fbcdd774debe2771a39",
+  "called_at": "2026-12-04T15:58:39.468099+00:00",
+  "http_sent": true,
+  "status": "call_failed",
+  "error_type": "HTTPError",
+  "target_fields": [
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "config.py",
+   "gunicorn.conf.py",
+   "wsgi.py",
+   "flask_blueprint_tutorial/__init__.py",
+   "flask_blueprint_tutorial/api.py",
+   "flask_blueprint_tutorial/assets.py",
+   "flask_blueprint_tutorial/home/home.py",
+   "flask_blueprint_tutorial/product/product.py",
+   "flask_blueprint_tutorial/profile/profile.py",
+   "README.md",
+   "renovate.json",
+   ".github/dependabot.yml",
+   ".github/FUNDING.yml",
+   "data/products.json",
+   ".github/workflows/pythonapp.yml"
+  ],
+  "response_sha256": null
+ },
+ {
+  "id": "01-flask-app-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f688d4c0442870fc7c98110a72734b99999b64ec88152fbcdd774debe2771a39",
+  "called_at": "2026-12-04T15:58:57.968039+00:00",
+  "http_sent": true,
+  "http_error": {
+   "code": 429,
+   "type": "insufficient_quota",
+   "err": "project_spend_limit_exceeded",
+   "param": null,
+   "message": "Your project has reached its configured enforced spend limit. Update your limit at https://platform.openai.com/settings/proj_RdBM8OAdobECDw7mJNPWXtjU/limits."
+  },
+  "status": "call_failed",
+  "error_type": "HTTPError",
+  "target_fields": [
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "config.py",
+   "gunicorn.conf.py",
+   "wsgi.py",
+   "flask_blueprint_tutorial/__init__.py",
+   "flask_blueprint_tutorial/api.py",
+   "flask_blueprint_tutorial/assets.py",
+   "flask_blueprint_tutorial/home/home.py",
+   "flask_blueprint_tutorial/product/product.py",
+   "flask_blueprint_tutorial/profile/profile.py",
+   "README.md",
+   "renovate.json",
+   ".github/dependabot.yml",
+   ".github/FUNDING.yml",
+   "data/products.json",
+   ".github/workflows/pythonapp.yml"
+  ],
+  "response_sha256": null
+ },
+ {
+  "id": "01-flask-app-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f688d4c0442870fc7c98110a72734b99999b64ec88152fbcdd774debe2771a39",
+  "called_at": "2026-12-04T16:04:08.787423+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 7320,
+   "completion_tokens": 329,
+   "total_tokens": 7649,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 7317,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 232,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "config.py",
+   "gunicorn.conf.py",
+   "wsgi.py",
+   "flask_blueprint_tutorial/__init__.py",
+   "flask_blueprint_tutorial/api.py",
+   "flask_blueprint_tutorial/assets.py",
+   "flask_blueprint_tutorial/home/home.py",
+   "flask_blueprint_tutorial/product/product.py",
+   "flask_blueprint_tutorial/profile/profile.py",
+   "README.md",
+   "renovate.json",
+   ".github/dependabot.yml",
+   ".github/FUNDING.yml",
+   "data/products.json",
+   ".github/workflows/pythonapp.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "port",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "port",
+    "value": 8008,
+    "path": "gunicorn.conf.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "flask_blueprint_tutorial/api.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "wsgi.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "wsgi.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "301c97ab17c78c56ef0dd8ed9dcc2b4651d85ad9b2df1476b358d847f3fc8f7a"
+ },
+ {
+  "id": "02-flask-app-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "3da3e37ff96f7a9672a34414e262d65682f9420823b08b84e98b6a2fb50bda2d",
+  "called_at": "2026-12-04T16:04:19.675534+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 8320,
+   "completion_tokens": 251,
+   "total_tokens": 8571,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 8317,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 200,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "requirements.txt",
+   "app.py",
+   "main.py",
+   "models.py",
+   "schemas.py",
+   "crud/__init__.py",
+   "crud/kategori_crud.py",
+   "crud/ortak.py",
+   "crud/urun_crud.py",
+   "routes/__init__.py",
+   "routes/kategoriler.py",
+   "routes/raporlar.py",
+   "routes/urunler.py",
+   "README.md"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "app.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "app.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "app.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "2071aac9d77e05f435088fcd996d1a3e3243200c465e932c4b647d8f50ed7dc8"
+ },
+ {
+  "id": "03-django-app-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f7f6f407e21365d40dddf6c61b45ad90c77365affff807a339cda05bd20b03a5",
+  "called_at": "2026-12-04T16:04:24.994127+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 5181,
+   "completion_tokens": 268,
+   "total_tokens": 5449,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 5178,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 67,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "manage.py",
+   "config/__init__.py",
+   "config/urls.py",
+   "config/wsgi.py",
+   "markdown_tools/toc.py",
+   "styleguide_example/__init__.py",
+   "config/django/__init__.py",
+   "config/django/base.py",
+   "config/django/test.py",
+   "config/settings/celery.py",
+   "config/settings/cors.py",
+   "config/settings/email_sending.py",
+   "config/settings/files_and_storages.py",
+   "config/settings/google_oauth2.py",
+   "config/settings/jwt.py",
+   "config/settings/sessions.py",
+   "styleguide_example/api/__init__.py",
+   "styleguide_example/api/apps.py"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "framework",
+    "value": "django",
+    "path": "manage.py"
+   }
+  ],
+  "rejected": [
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.db_engine",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "django",
+    "path": "manage.py"
+   },
+   {
+    "field": "needs.db",
+    "value": "sql",
+    "path": "config/django/base.py"
+   },
+   {
+    "field": "needs.db_engine",
+    "value": "postgres",
+    "path": "config/django/base.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "config/settings/files_and_storages.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "074831ab475158c76a6c205b132ab9fb72ca96e696720cefef01893d7e8a7423"
+ },
+ {
+  "id": "04-django-app-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "bcfd2d0c398ce3fd12dadd8aa4cba62ba85c5b7c5247e4e9d9b14456b2238b17",
+  "called_at": "2026-12-04T16:04:28.819014+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 15498,
+   "completion_tokens": 47,
+   "total_tokens": 15545,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 15495,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 30,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "requirements.txt",
+   "frontend/package.json",
+   "manage.py",
+   "core/__init__.py",
+   "core/admin.py",
+   "core/models.py",
+   "core/tests.py",
+   "core/views.py",
+   "frontend/eslint.config.js",
+   "github_sync/__init__.py",
+   "github_sync/admin.py",
+   "github_sync/apps.py",
+   "github_sync/client.py",
+   "github_sync/crypto.py",
+   "github_sync/health.py",
+   "github_sync/health_service.py",
+   "github_sync/health_views.py",
+   "github_sync/models.py",
+   "github_sync/serializers.py",
+   "github_sync/task_references.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "05-fastapi-app-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "17e6ba0b351d50362c8c678741f055fd2f1680b2620c1c80678293dbd96ddbfc",
+  "called_at": "2026-12-04T16:04:31.036839+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 5915,
+   "completion_tokens": 381,
+   "total_tokens": 6296,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 5912,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 256,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "examples/__init__.py",
+   "examples/app.py",
+   "examples/ex10_cc.py",
+   "examples/ex13.py",
+   "examples/ex14.py",
+   "examples/ex2.py",
+   "examples/ex3.py",
+   "examples/ex4.py",
+   "examples/ex5.py",
+   "examples/ex6.py",
+   "examples/ex7_agent.py",
+   "examples/ex8.py",
+   "examples/ex9_double_chain.py",
+   "examples/vercel.py",
+   "langcorn/__init__.py",
+   "langcorn/__main__.py",
+   "langcorn/server/__init__.py",
+   "langcorn/server/api.py"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "framework",
+    "value": "fastapi",
+    "path": "examples/app.py"
+   }
+  ],
+  "rejected": [
+   [
+    "port",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "fastapi",
+    "path": "examples/app.py"
+   },
+   {
+    "field": "port",
+    "value": 8718,
+    "path": "langcorn/__main__.py"
+   },
+   {
+    "field": "needs.db",
+    "value": "nosql",
+    "path": "examples/ex8.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "examples/app.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "examples/app.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "56ba976f5e9499fcabba3327ca9d0a08df086b4a60334263e8644bb634979166"
+ },
+ {
+  "id": "06-fastapi-app-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "48319e38ae1beb1663dd3a7f7ae92ac0490a0a5de49942c039e7e7306e542a45",
+  "called_at": "2026-12-04T16:04:36.769398+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 16180,
+   "completion_tokens": 205,
+   "total_tokens": 16385,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 16177,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 150,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "scripts/__init__.py",
+   "tests/__init__.py",
+   "tests/conftest.py",
+   "tests/test_admin.py",
+   "tests/test_auth.py",
+   "tests/test_cli.py",
+   "tests/test_rounds.py",
+   "tests/test_scoping.py",
+   "tests/test_security.py",
+   "tests/test_tmdb.py",
+   "tests/test_votes.py",
+   "src/movienight/__init__.py",
+   "src/movienight/config.py",
+   "src/movienight/database.py",
+   "src/movienight/dependencies.py",
+   "src/movienight/main.py",
+   "src/movienight/migrations.py",
+   "src/movienight/models.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.db",
+    "value": "sql",
+    "path": "src/movienight/database.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "src/movienight/main.py",
+   "port": 8000,
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "src/movienight/main.py",
+   "port": 8000,
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "200cb6d43548781e3ce57f1d1e84b546978792d12412b1eec4999d09427af0cc"
+ },
+ {
+  "id": "07-express-app-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f6b3d1b28154de7e87d22085e94847a62f2aa450ca2f8cf616d0c742e6bb5844",
+  "called_at": "2026-12-04T16:04:40.474116+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6840,
+   "completion_tokens": 107,
+   "total_tokens": 6947,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 6837,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 90,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "jest.config.js",
+   "bin/createNodejsApp.js",
+   "src/app.js",
+   "src/index.js",
+   "src/config/config.js",
+   "src/config/logger.js",
+   "src/config/passport.js",
+   "src/config/roles.js",
+   "src/config/tokens.js",
+   "src/controllers/auth.controller.js",
+   "src/controllers/index.js",
+   "src/controllers/user.controller.js",
+   "src/docs/swaggerDef.js",
+   "src/middlewares/auth.js",
+   "src/middlewares/error.js",
+   "src/middlewares/rateLimiter.js",
+   "src/middlewares/validate.js",
+   "src/models/index.js",
+   "src/models/token.model.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "src/index.js",
+   "port": 3000,
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "src/index.js",
+   "port": 3000,
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "08-express-app-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "a3f7e6b2a2da10783542086b8cda8c49528371edfe760560c0331800a3935118",
+  "called_at": "2026-12-04T16:04:45.409246+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 17837,
+   "completion_tokens": 147,
+   "total_tokens": 17984,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 17834,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 92,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "express.js",
+   "jest.config.js",
+   "api/contribution-stats.js",
+   "api/contributions.js",
+   "api/gist.js",
+   "api/index.js",
+   "api/pin.js",
+   "api/top-langs.js",
+   "api/trophy.js",
+   "api/wakatime.js",
+   "scripts/audit-inventory.py",
+   "scripts/audit-xml.py",
+   "scripts/generate-contribution-docs.js",
+   "scripts/render-trophy-svg.js",
+   "src/calculateRank.js",
+   "src/index.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "port",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "port",
+    "value": 9000,
+    "path": "express.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "api/index.js",
+   "port": "unknown",
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "api/index.js",
+   "port": "unknown",
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "82bc9edaf5aa58faf4adc3bc311c2f8e474519702637edbfd58346fda119ec53"
+ },
+ {
+  "id": "09-node-other-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "cac9e8920df357cb3577e11f9b8309276f42b3fcc2d9a6ae2a32de3dce03b8a9",
+  "called_at": "2026-12-04T16:04:48.634636+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 16526,
+   "completion_tokens": 368,
+   "total_tokens": 16894,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 16523,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 318,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "cli/templates/functionscript/package.json",
+   "index.js",
+   "cli/bin.js",
+   "cli/cli.js",
+   "cli/config.js",
+   "cli/credentials.js",
+   "cli/env.js",
+   "cli/error_log.js",
+   "cli/fileio.js",
+   "cli/local_gateway.js",
+   "cli/local_http.js",
+   "cli/parser.js",
+   "cli/registry.js",
+   "cli/service_config.js",
+   "cli/tabler.js",
+   "cli/transformers.js",
+   "cli/commands/__nomethod__.js",
+   "cli/commands/create.js",
+   "cli/commands/down.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "cli/config.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "61377903123a9dc910d9cc3f940609089a16a4030d93a1329a23745998f6cfbf"
+ },
+ {
+  "id": "10-node-other-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "ffeb218809523917c28c62461d85bd4c9da862715379f6f06b3045ed8cbc1b9f",
+  "called_at": "2026-12-04T16:04:55.127829+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 17832,
+   "completion_tokens": 108,
+   "total_tokens": 17940,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 17829,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 49,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "bin/fdx.js",
+   "src/config.js",
+   "src/credential-store.js",
+   "src/endpoints.js",
+   "src/factory.js",
+   "src/fdx-client.js",
+   "src/index.js",
+   "src/mcp-auth.js",
+   "src/mcp-client.js",
+   "src/storage.js",
+   "test/config.test.js",
+   "test/credential-egress.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "src/storage.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "src/index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "src/index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "c3a5897eb18fa2b7281e4ba2315b599be7091e99e2870ab0e02a574cc2273e9e"
+ },
+ {
+  "id": "11-python-lambda-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "d449cd97cd44b1d8ef85278f99dfb0b9657999ff456f183a3ea995041039ab3c",
+  "called_at": "2026-12-04T16:04:57.693133+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 13596,
+   "completion_tokens": 179,
+   "total_tokens": 13775,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 13593,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 127,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "__init__.py",
+   "lambda_function.py",
+   "setup.py",
+   "ask/__init__.py",
+   "ask/alexa_io.py",
+   "ask/intent_schema.py",
+   "ask/write_sample.py",
+   "tests/__init__.py",
+   "tests/context.py",
+   "tests/test_alexa.py",
+   "tests/test_request.py",
+   "tests/test_response_builder.py",
+   "ask/config/__init__.py",
+   "ask/config/config.py",
+   "examples/basic/lambda_function.py",
+   "examples/twitter/config.py",
+   "examples/twitter/lambda_function.py",
+   "examples/useful_science/lambda_function.py",
+   "examples/useful_science/useful_science.py",
+   "tests/fixtures/__init__.py"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "framework",
+    "value": "flask",
+    "path": "lambda_function.py"
+   }
+  ],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "flask",
+    "path": "lambda_function.py"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "lambda_function.py",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "lambda_function.py",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "1f8738497b5605ba3c62481ed1f737cdcefe190a7f52e8c35b244dad227c9f98"
+ },
+ {
+  "id": "12-python-lambda-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "6f7e4f926bbcb89b1b2b4b4bb21136e15de9f05b1edb32b921bb69a0a6a367b1",
+  "called_at": "2026-12-04T16:05:01.235805+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 2417,
+   "completion_tokens": 269,
+   "total_tokens": 2686,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 2414,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 133,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "lambda_handler.py",
+   "tests/test_lambda_handler.py",
+   "samples/critical_alarm.json",
+   "samples/malformed_event.json",
+   "samples/ok_recovery.json",
+   ".github/workflows/ci.yml"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "entry",
+    "value": "lambda_handler.py",
+    "path": "lambda_handler.py"
+   }
+  ],
+  "rejected": [
+   [
+    "runtime",
+    "unsupported_evidence"
+   ],
+   [
+    "kind",
+    "incomplete_input"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "function",
+    "path": "lambda_handler.py"
+   },
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "lambda_handler.py"
+   },
+   {
+    "field": "entry",
+    "value": "lambda_handler.py",
+    "path": "lambda_handler.py"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "lambda_handler.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "cbde5643024f20db8373987d8a6c62c86df80bb1adfe1a2915f19856a10c5a21"
+ },
+ {
+  "id": "13-node-lambda-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "8b6fae436055b53691d1d9f1312ab0b263faadb4c660e3a8ee219a22eb53dc22",
+  "called_at": "2026-12-04T16:05:05.110148+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 15969,
+   "completion_tokens": 66,
+   "total_tokens": 16035,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 15966,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 49,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "eslint.config.js",
+   "index.js",
+   "lib/lambda-service.js",
+   "test/concurrency.js",
+   "test/concurrent-invocations.js",
+   "test/lambda-service.js",
+   "test/logging.js",
+   "test/multiple-events.js",
+   "test/non-warming-events.js",
+   "test/target.js",
+   "test/warming-events.js",
+   ".eslintrc.json",
+   "README.md",
+   "types/tsconfig.json",
+   ".github/workflows/merge-to-master.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "14-node-lambda-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "ee2135200fbcc4c1a9daa79fa1282a74544b631b74eb72370e4784d1d21abd1c",
+  "called_at": "2026-12-04T16:05:07.173905+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 10356,
+   "completion_tokens": 100,
+   "total_tokens": 10456,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 10353,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 83,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "index.js",
+   "jest.config.js",
+   "tests/index.test.js",
+   "CODE_OF_CONDUCT.md",
+   "CONTRIBUTING.md",
+   "README.md",
+   "SECURITY.md",
+   ".github/dependabot.yml",
+   ".github/PULL_REQUEST_TEMPLATE.md",
+   ".junie/guidelines.md",
+   ".github/ISSUE_TEMPLATE/bug_report.yml",
+   ".github/ISSUE_TEMPLATE/config.yml",
+   ".github/ISSUE_TEMPLATE/feature_request.yml",
+   ".github/workflows/ci.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "15-serverless-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "4d6d85745a0b619e4965590b846bdce4f16a813eb3a57c992b5caa923c416bf6",
+  "called_at": "2026-12-04T16:05:09.958115+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6717,
+   "completion_tokens": 136,
+   "total_tokens": 6853,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 6714,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 87,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "runtime",
+   "framework",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "serverless-dynamic.js",
+   "modules/redirects.js",
+   "shared/lib/dynamo.js",
+   "shared/lib/kinesis.js",
+   "shared/lib/lambda.js",
+   "shared/lib/parsers.js",
+   "shared/lib/response.js",
+   "shared/lib/sqs.js",
+   "shared/lib/uuid.js",
+   "modules/books/endpoints/create.js",
+   "modules/books/endpoints/delete.js",
+   "modules/books/endpoints/read.js",
+   "modules/books/endpoints/update.js",
+   "modules/books/functions/worker/handler.js",
+   "test/unit/shared/lib/dynamo.test.js",
+   "test/unit/shared/lib/kinesis.test.js",
+   "test/unit/shared/lib/parsers.test.js",
+   "test/unit/shared/lib/sqs.test.js",
+   "test/unit/shared/lib/uuid.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "node",
+    "path": "shared/lib/dynamo.js"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": 3000,
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": 3000,
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "d2e89ecc2385b321c95a237debbcba33f8fd204a4eb82a7b8f829a0814953c72"
+ },
+ {
+  "id": "16-serverless-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "433f46e44bd60fa8d2053e7870005f0e3645a3367936c03a37476fc3363a1e88",
+  "called_at": "2026-12-04T16:05:13.511960+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 12978,
+   "completion_tokens": 135,
+   "total_tokens": 13113,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 12975,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 90,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "runtime",
+   "framework",
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "eslint.config.js",
+   "vitest.config.js",
+   "vitest.integration.config.js",
+   "api-client/client.js",
+   "api-client/contractUsage.js",
+   "src/container.js",
+   "tests/addTask.test.js",
+   "tests/apiClient.test.js",
+   "tests/cognitoClients.test.js",
+   "tests/cors.test.js",
+   "tests/deleteTask.test.js",
+   "tests/deprecation.test.js",
+   "tests/dynamoTaskRepository.test.js",
+   "tests/getTasks.test.js",
+   "tests/inMemoryTaskRepository.js",
+   "tests/inMemoryTaskRepository.test.js",
+   "tests/observability.test.js",
+   "tests/packaging.test.js",
+   "tests/pagination.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "node",
+    "path": "package.json"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "9be945c4597b7d20ced041e7dce3363a410d8e71dee5d12fa2690a8b04e4ff47"
+ },
+ {
+  "id": "17-static-site-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "04046a5f8ee2f6868635576a06f4e5ec40128113e7b6c9a56dea1bd5ce5c0867",
+  "called_at": "2026-12-04T16:05:16.171651+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 1172,
+   "completion_tokens": 166,
+   "total_tokens": 1338,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 1169,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 112,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "README.md"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "kind",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "static_site",
+    "path": "README.md"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "6ad21290deaa367f8b22d446478827412b29da707f93d636c8f1fa5568b47e95"
+ },
+ {
+  "id": "18-static-site-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "0490e0cb8a527373c55ddb0ce0ba9f30d8d662ac6d2c640d35f9311b6d7968b6",
+  "called_at": "2026-12-04T16:05:20.702991+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 19814,
+   "completion_tokens": 401,
+   "total_tokens": 20215,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 19811,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 345,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "js/dom.js",
+   "js/export.js",
+   "js/i18n.js",
+   "js/modelling.js",
+   "js/session.js",
+   "js/sets.js",
+   "js/sources.js",
+   "js/store.js",
+   "scripts/check-sources.js",
+   "scripts/slides2md.py",
+   "tests/export.test.js",
+   "tests/grading.test.js",
+   "tests/modelling.test.js",
+   "tests/parser.test.js",
+   "tests/sets.test.js",
+   "js/views/sourceNote.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "kind",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "static_site",
+    "path": "js/sets.js"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "25810b9ec2ac8db697b85ce3aea1333acd1f49d9fabcb5f6910e7016e9772a02"
+ },
+ {
+  "id": "19-python-lib-top-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "57c27ef1f1a1eed2536836af1045e071b69842ad92250ce899ba084a7f924224",
+  "called_at": "2026-12-04T16:05:26.263516+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 18978,
+   "completion_tokens": 388,
+   "total_tokens": 19366,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 18975,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 234,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "benchmark/requirements.txt",
+   "benchmark/benchmark.py",
+   "tabulate/__main__.py",
+   "tabulate/cli.py",
+   "test/common.py",
+   "test/test_api.py",
+   "test/test_cli.py",
+   "test/test_grapheme_clusters.py",
+   "test/test_input.py",
+   ".github/workflows/lint.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "kind",
+    "unsupported_evidence"
+   ],
+   [
+    "runtime",
+    "unsupported_evidence"
+   ],
+   [
+    "entry",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "function",
+    "path": "tabulate/__main__.py"
+   },
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "pyproject.toml"
+   },
+   {
+    "field": "entry",
+    "value": "tabulate/__main__.py",
+    "path": "tabulate/__main__.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "tabulate/cli.py"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "2ba3ea198e7dcd35c756a8cbb4477241754a428813c2b2b6733980c153e745ea"
+ },
+ {
+  "id": "20-python-lib-zero-star",
+  "round": 1,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "dea8ae547b8be6fb5a970527ea880a7f05024a949498e0a4b0d190e39d47cd0d",
+  "called_at": "2026-12-04T16:05:32.276438+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6088,
+   "completion_tokens": 254,
+   "total_tokens": 6342,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 6085,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 205,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "vulture_whitelist.py",
+   "tests/__init__.py",
+   "tests/conftest.py",
+   "src/winiutils/__init__.py",
+   "tests/test_winiutils/__init__.py",
+   "src/winiutils/core/__init__.py",
+   "tests/test_winiutils/test_core/__init__.py",
+   "src/winiutils/core/data/__init__.py",
+   "src/winiutils/core/iterating/__init__.py",
+   "src/winiutils/core/iterating/iterate.py",
+   "src/winiutils/core/oop/__init__.py",
+   "src/winiutils/core/security/__init__.py",
+   "src/winiutils/core/security/cryptography.py",
+   "src/winiutils/core/security/keyring.py",
+   "tests/test_winiutils/test_core/test_data/__init__.py",
+   "tests/test_winiutils/test_core/test_iterating/__init__.py",
+   "tests/test_winiutils/test_core/test_iterating/test_iterate.py",
+   "tests/test_winiutils/test_core/test_oop/__init__.py",
+   "tests/test_winiutils/test_core/test_security/__init__.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "pyproject.toml"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "6071072021c72c7e4481b9f1a1bb37050eeea1b14adb132882949f6bdedef1dd"
+ },
+ {
+  "id": "01-flask-app-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f688d4c0442870fc7c98110a72734b99999b64ec88152fbcdd774debe2771a39",
+  "called_at": "2026-12-04T16:05:36.382225+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 7320,
+   "completion_tokens": 353,
+   "total_tokens": 7673,
+   "prompt_tokens_details": {
+    "cached_tokens": 7317,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 294,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "config.py",
+   "gunicorn.conf.py",
+   "wsgi.py",
+   "flask_blueprint_tutorial/__init__.py",
+   "flask_blueprint_tutorial/api.py",
+   "flask_blueprint_tutorial/assets.py",
+   "flask_blueprint_tutorial/home/home.py",
+   "flask_blueprint_tutorial/product/product.py",
+   "flask_blueprint_tutorial/profile/profile.py",
+   "README.md",
+   "renovate.json",
+   ".github/dependabot.yml",
+   ".github/FUNDING.yml",
+   "data/products.json",
+   ".github/workflows/pythonapp.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "flask_blueprint_tutorial/api.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "wsgi.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "wsgi.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "fe54130750bb0b823a364f4f668de3cd0237496f249cb1eda3dcfc4d988422ac"
+ },
+ {
+  "id": "02-flask-app-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "3da3e37ff96f7a9672a34414e262d65682f9420823b08b84e98b6a2fb50bda2d",
+  "called_at": "2026-12-04T16:05:41.576798+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 8320,
+   "completion_tokens": 469,
+   "total_tokens": 8789,
+   "prompt_tokens_details": {
+    "cached_tokens": 8317,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 418,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "requirements.txt",
+   "app.py",
+   "main.py",
+   "models.py",
+   "schemas.py",
+   "crud/__init__.py",
+   "crud/kategori_crud.py",
+   "crud/ortak.py",
+   "crud/urun_crud.py",
+   "routes/__init__.py",
+   "routes/kategoriler.py",
+   "routes/raporlar.py",
+   "routes/urunler.py",
+   "README.md"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "app.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "app.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "app.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "2071aac9d77e05f435088fcd996d1a3e3243200c465e932c4b647d8f50ed7dc8"
+ },
+ {
+  "id": "03-django-app-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f7f6f407e21365d40dddf6c61b45ad90c77365affff807a339cda05bd20b03a5",
+  "called_at": "2026-12-04T16:05:48.284440+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 5181,
+   "completion_tokens": 430,
+   "total_tokens": 5611,
+   "prompt_tokens_details": {
+    "cached_tokens": 5178,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 232,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "manage.py",
+   "config/__init__.py",
+   "config/urls.py",
+   "config/wsgi.py",
+   "markdown_tools/toc.py",
+   "styleguide_example/__init__.py",
+   "config/django/__init__.py",
+   "config/django/base.py",
+   "config/django/test.py",
+   "config/settings/celery.py",
+   "config/settings/cors.py",
+   "config/settings/email_sending.py",
+   "config/settings/files_and_storages.py",
+   "config/settings/google_oauth2.py",
+   "config/settings/jwt.py",
+   "config/settings/sessions.py",
+   "styleguide_example/api/__init__.py",
+   "styleguide_example/api/apps.py"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "framework",
+    "value": "django",
+    "path": "manage.py"
+   }
+  ],
+  "rejected": [
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.db_engine",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "django",
+    "path": "manage.py"
+   },
+   {
+    "field": "needs.db",
+    "value": "sql",
+    "path": "config/django/base.py"
+   },
+   {
+    "field": "needs.db_engine",
+    "value": "postgres",
+    "path": "config/django/base.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "config/settings/files_and_storages.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "062ec92eae697f7e7f13ac24725f9598908c6f35c1ba6e403d6942bbb94f91a4"
+ },
+ {
+  "id": "04-django-app-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "bcfd2d0c398ce3fd12dadd8aa4cba62ba85c5b7c5247e4e9d9b14456b2238b17",
+  "called_at": "2026-12-04T16:05:53.345028+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 15498,
+   "completion_tokens": 59,
+   "total_tokens": 15557,
+   "prompt_tokens_details": {
+    "cached_tokens": 15495,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 42,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "requirements.txt",
+   "frontend/package.json",
+   "manage.py",
+   "core/__init__.py",
+   "core/admin.py",
+   "core/models.py",
+   "core/tests.py",
+   "core/views.py",
+   "frontend/eslint.config.js",
+   "github_sync/__init__.py",
+   "github_sync/admin.py",
+   "github_sync/apps.py",
+   "github_sync/client.py",
+   "github_sync/crypto.py",
+   "github_sync/health.py",
+   "github_sync/health_service.py",
+   "github_sync/health_views.py",
+   "github_sync/models.py",
+   "github_sync/serializers.py",
+   "github_sync/task_references.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "05-fastapi-app-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "17e6ba0b351d50362c8c678741f055fd2f1680b2620c1c80678293dbd96ddbfc",
+  "called_at": "2026-12-04T16:05:55.175923+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 5915,
+   "completion_tokens": 502,
+   "total_tokens": 6417,
+   "prompt_tokens_details": {
+    "cached_tokens": 5912,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 345,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "examples/__init__.py",
+   "examples/app.py",
+   "examples/ex10_cc.py",
+   "examples/ex13.py",
+   "examples/ex14.py",
+   "examples/ex2.py",
+   "examples/ex3.py",
+   "examples/ex4.py",
+   "examples/ex5.py",
+   "examples/ex6.py",
+   "examples/ex7_agent.py",
+   "examples/ex8.py",
+   "examples/ex9_double_chain.py",
+   "examples/vercel.py",
+   "langcorn/__init__.py",
+   "langcorn/__main__.py",
+   "langcorn/server/__init__.py",
+   "langcorn/server/api.py"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "framework",
+    "value": "fastapi",
+    "path": "examples/app.py"
+   }
+  ],
+  "rejected": [
+   [
+    "port",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "fastapi",
+    "path": "examples/app.py"
+   },
+   {
+    "field": "port",
+    "value": 8718,
+    "path": "langcorn/__main__.py"
+   },
+   {
+    "field": "needs.db",
+    "value": "nosql",
+    "path": "examples/ex8.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "examples/ex8.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "examples/app.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "examples/app.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "269ea176045ed83e83a6840bed2c87eb9e435161f3acfb1190f2f1c369b58fec"
+ },
+ {
+  "id": "06-fastapi-app-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "48319e38ae1beb1663dd3a7f7ae92ac0490a0a5de49942c039e7e7306e542a45",
+  "called_at": "2026-12-04T16:06:01.178307+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 16180,
+   "completion_tokens": 380,
+   "total_tokens": 16560,
+   "prompt_tokens_details": {
+    "cached_tokens": 16177,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 286,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "scripts/__init__.py",
+   "tests/__init__.py",
+   "tests/conftest.py",
+   "tests/test_admin.py",
+   "tests/test_auth.py",
+   "tests/test_cli.py",
+   "tests/test_rounds.py",
+   "tests/test_scoping.py",
+   "tests/test_security.py",
+   "tests/test_tmdb.py",
+   "tests/test_votes.py",
+   "src/movienight/__init__.py",
+   "src/movienight/config.py",
+   "src/movienight/database.py",
+   "src/movienight/dependencies.py",
+   "src/movienight/main.py",
+   "src/movienight/migrations.py",
+   "src/movienight/models.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.db",
+    "value": "sql",
+    "path": "src/movienight/database.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "src/movienight/config.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "src/movienight/main.py",
+   "port": 8000,
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "src/movienight/main.py",
+   "port": 8000,
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "ba3f682fc59e8f4744ac8ddf46ed0c35bb2034e8e7a912740e95b5a5438ec3db"
+ },
+ {
+  "id": "07-express-app-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f6b3d1b28154de7e87d22085e94847a62f2aa450ca2f8cf616d0c742e6bb5844",
+  "called_at": "2026-12-04T16:06:06.114169+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6840,
+   "completion_tokens": 83,
+   "total_tokens": 6923,
+   "prompt_tokens_details": {
+    "cached_tokens": 6837,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 66,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "jest.config.js",
+   "bin/createNodejsApp.js",
+   "src/app.js",
+   "src/index.js",
+   "src/config/config.js",
+   "src/config/logger.js",
+   "src/config/passport.js",
+   "src/config/roles.js",
+   "src/config/tokens.js",
+   "src/controllers/auth.controller.js",
+   "src/controllers/index.js",
+   "src/controllers/user.controller.js",
+   "src/docs/swaggerDef.js",
+   "src/middlewares/auth.js",
+   "src/middlewares/error.js",
+   "src/middlewares/rateLimiter.js",
+   "src/middlewares/validate.js",
+   "src/models/index.js",
+   "src/models/token.model.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "src/index.js",
+   "port": 3000,
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "src/index.js",
+   "port": 3000,
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "08-express-app-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "a3f7e6b2a2da10783542086b8cda8c49528371edfe760560c0331800a3935118",
+  "called_at": "2026-12-04T16:06:08.827388+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 17837,
+   "completion_tokens": 221,
+   "total_tokens": 18058,
+   "prompt_tokens_details": {
+    "cached_tokens": 17834,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 166,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "express.js",
+   "jest.config.js",
+   "api/contribution-stats.js",
+   "api/contributions.js",
+   "api/gist.js",
+   "api/index.js",
+   "api/pin.js",
+   "api/top-langs.js",
+   "api/trophy.js",
+   "api/wakatime.js",
+   "scripts/audit-inventory.py",
+   "scripts/audit-xml.py",
+   "scripts/generate-contribution-docs.js",
+   "scripts/render-trophy-svg.js",
+   "src/calculateRank.js",
+   "src/index.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "port",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "port",
+    "value": 9000,
+    "path": "express.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "api/index.js",
+   "port": "unknown",
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "api/index.js",
+   "port": "unknown",
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "82bc9edaf5aa58faf4adc3bc311c2f8e474519702637edbfd58346fda119ec53"
+ },
+ {
+  "id": "09-node-other-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "cac9e8920df357cb3577e11f9b8309276f42b3fcc2d9a6ae2a32de3dce03b8a9",
+  "called_at": "2026-12-04T16:06:12.400150+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 16526,
+   "completion_tokens": 279,
+   "total_tokens": 16805,
+   "prompt_tokens_details": {
+    "cached_tokens": 16523,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 229,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "cli/templates/functionscript/package.json",
+   "index.js",
+   "cli/bin.js",
+   "cli/cli.js",
+   "cli/config.js",
+   "cli/credentials.js",
+   "cli/env.js",
+   "cli/error_log.js",
+   "cli/fileio.js",
+   "cli/local_gateway.js",
+   "cli/local_http.js",
+   "cli/parser.js",
+   "cli/registry.js",
+   "cli/service_config.js",
+   "cli/tabler.js",
+   "cli/transformers.js",
+   "cli/commands/__nomethod__.js",
+   "cli/commands/create.js",
+   "cli/commands/down.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "cli/config.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "61377903123a9dc910d9cc3f940609089a16a4030d93a1329a23745998f6cfbf"
+ },
+ {
+  "id": "10-node-other-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "ffeb218809523917c28c62461d85bd4c9da862715379f6f06b3045ed8cbc1b9f",
+  "called_at": "2026-12-04T16:06:17.450688+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 17832,
+   "completion_tokens": 146,
+   "total_tokens": 17978,
+   "prompt_tokens_details": {
+    "cached_tokens": 17829,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 87,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "bin/fdx.js",
+   "src/config.js",
+   "src/credential-store.js",
+   "src/endpoints.js",
+   "src/factory.js",
+   "src/fdx-client.js",
+   "src/index.js",
+   "src/mcp-auth.js",
+   "src/mcp-client.js",
+   "src/storage.js",
+   "test/config.test.js",
+   "test/credential-egress.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "src/storage.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "src/index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "src/index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "c3a5897eb18fa2b7281e4ba2315b599be7091e99e2870ab0e02a574cc2273e9e"
+ },
+ {
+  "id": "11-python-lambda-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "d449cd97cd44b1d8ef85278f99dfb0b9657999ff456f183a3ea995041039ab3c",
+  "called_at": "2026-12-04T16:06:20.785122+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 13596,
+   "completion_tokens": 170,
+   "total_tokens": 13766,
+   "prompt_tokens_details": {
+    "cached_tokens": 13593,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 122,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "__init__.py",
+   "lambda_function.py",
+   "setup.py",
+   "ask/__init__.py",
+   "ask/alexa_io.py",
+   "ask/intent_schema.py",
+   "ask/write_sample.py",
+   "tests/__init__.py",
+   "tests/context.py",
+   "tests/test_alexa.py",
+   "tests/test_request.py",
+   "tests/test_response_builder.py",
+   "ask/config/__init__.py",
+   "ask/config/config.py",
+   "examples/basic/lambda_function.py",
+   "examples/twitter/config.py",
+   "examples/twitter/lambda_function.py",
+   "examples/useful_science/lambda_function.py",
+   "examples/useful_science/useful_science.py",
+   "tests/fixtures/__init__.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "framework",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "flask",
+    "path": "lambda_function.py"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "lambda_function.py",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "lambda_function.py",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "722a603cbe56dd5647f3b059fa4ce4228d1adced6a9f36d802036014000694f5"
+ },
+ {
+  "id": "12-python-lambda-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "6f7e4f926bbcb89b1b2b4b4bb21136e15de9f05b1edb32b921bb69a0a6a367b1",
+  "called_at": "2026-12-04T16:06:23.855150+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 2417,
+   "completion_tokens": 329,
+   "total_tokens": 2746,
+   "prompt_tokens_details": {
+    "cached_tokens": 2414,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 195,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "lambda_handler.py",
+   "tests/test_lambda_handler.py",
+   "samples/critical_alarm.json",
+   "samples/malformed_event.json",
+   "samples/ok_recovery.json",
+   ".github/workflows/ci.yml"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "entry",
+    "value": "lambda_handler.py",
+    "path": "lambda_handler.py"
+   }
+  ],
+  "rejected": [
+   [
+    "runtime",
+    "unsupported_evidence"
+   ],
+   [
+    "kind",
+    "incomplete_input"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "function",
+    "path": "lambda_handler.py"
+   },
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "lambda_handler.py"
+   },
+   {
+    "field": "entry",
+    "value": "lambda_handler.py",
+    "path": "lambda_handler.py"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "lambda_handler.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "d77413d7c18ee0c86749c29601ef68319c47e31f591b2ff9e63c45b55abb8908"
+ },
+ {
+  "id": "13-node-lambda-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "8b6fae436055b53691d1d9f1312ab0b263faadb4c660e3a8ee219a22eb53dc22",
+  "called_at": "2026-12-04T16:06:28.336941+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 15969,
+   "completion_tokens": 74,
+   "total_tokens": 16043,
+   "prompt_tokens_details": {
+    "cached_tokens": 15966,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 57,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "eslint.config.js",
+   "index.js",
+   "lib/lambda-service.js",
+   "test/concurrency.js",
+   "test/concurrent-invocations.js",
+   "test/lambda-service.js",
+   "test/logging.js",
+   "test/multiple-events.js",
+   "test/non-warming-events.js",
+   "test/target.js",
+   "test/warming-events.js",
+   ".eslintrc.json",
+   "README.md",
+   "types/tsconfig.json",
+   ".github/workflows/merge-to-master.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "14-node-lambda-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "ee2135200fbcc4c1a9daa79fa1282a74544b631b74eb72370e4784d1d21abd1c",
+  "called_at": "2026-12-04T16:06:30.477639+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 10356,
+   "completion_tokens": 102,
+   "total_tokens": 10458,
+   "prompt_tokens_details": {
+    "cached_tokens": 10353,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 85,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "index.js",
+   "jest.config.js",
+   "tests/index.test.js",
+   "CODE_OF_CONDUCT.md",
+   "CONTRIBUTING.md",
+   "README.md",
+   "SECURITY.md",
+   ".github/dependabot.yml",
+   ".github/PULL_REQUEST_TEMPLATE.md",
+   ".junie/guidelines.md",
+   ".github/ISSUE_TEMPLATE/bug_report.yml",
+   ".github/ISSUE_TEMPLATE/config.yml",
+   ".github/ISSUE_TEMPLATE/feature_request.yml",
+   ".github/workflows/ci.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "15-serverless-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "4d6d85745a0b619e4965590b846bdce4f16a813eb3a57c992b5caa923c416bf6",
+  "called_at": "2026-12-04T16:06:32.754100+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6717,
+   "completion_tokens": 155,
+   "total_tokens": 6872,
+   "prompt_tokens_details": {
+    "cached_tokens": 6714,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 106,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "runtime",
+   "framework",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "serverless-dynamic.js",
+   "modules/redirects.js",
+   "shared/lib/dynamo.js",
+   "shared/lib/kinesis.js",
+   "shared/lib/lambda.js",
+   "shared/lib/parsers.js",
+   "shared/lib/response.js",
+   "shared/lib/sqs.js",
+   "shared/lib/uuid.js",
+   "modules/books/endpoints/create.js",
+   "modules/books/endpoints/delete.js",
+   "modules/books/endpoints/read.js",
+   "modules/books/endpoints/update.js",
+   "modules/books/functions/worker/handler.js",
+   "test/unit/shared/lib/dynamo.test.js",
+   "test/unit/shared/lib/kinesis.test.js",
+   "test/unit/shared/lib/parsers.test.js",
+   "test/unit/shared/lib/sqs.test.js",
+   "test/unit/shared/lib/uuid.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "node",
+    "path": "shared/lib/dynamo.js"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": 3000,
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": 3000,
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "d2e89ecc2385b321c95a237debbcba33f8fd204a4eb82a7b8f829a0814953c72"
+ },
+ {
+  "id": "16-serverless-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "433f46e44bd60fa8d2053e7870005f0e3645a3367936c03a37476fc3363a1e88",
+  "called_at": "2026-12-04T16:06:35.678380+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 12978,
+   "completion_tokens": 109,
+   "total_tokens": 13087,
+   "prompt_tokens_details": {
+    "cached_tokens": 12975,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 64,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "runtime",
+   "framework",
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "eslint.config.js",
+   "vitest.config.js",
+   "vitest.integration.config.js",
+   "api-client/client.js",
+   "api-client/contractUsage.js",
+   "src/container.js",
+   "tests/addTask.test.js",
+   "tests/apiClient.test.js",
+   "tests/cognitoClients.test.js",
+   "tests/cors.test.js",
+   "tests/deleteTask.test.js",
+   "tests/deprecation.test.js",
+   "tests/dynamoTaskRepository.test.js",
+   "tests/getTasks.test.js",
+   "tests/inMemoryTaskRepository.js",
+   "tests/inMemoryTaskRepository.test.js",
+   "tests/observability.test.js",
+   "tests/packaging.test.js",
+   "tests/pagination.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "node",
+    "path": "package.json"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "9be945c4597b7d20ced041e7dce3363a410d8e71dee5d12fa2690a8b04e4ff47"
+ },
+ {
+  "id": "17-static-site-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "04046a5f8ee2f6868635576a06f4e5ec40128113e7b6c9a56dea1bd5ce5c0867",
+  "called_at": "2026-12-04T16:06:38.092300+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 1172,
+   "completion_tokens": 147,
+   "total_tokens": 1319,
+   "prompt_tokens_details": {
+    "cached_tokens": 1169,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 93,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "README.md"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "kind",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "static_site",
+    "path": "README.md"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "6ad21290deaa367f8b22d446478827412b29da707f93d636c8f1fa5568b47e95"
+ },
+ {
+  "id": "18-static-site-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "0490e0cb8a527373c55ddb0ce0ba9f30d8d662ac6d2c640d35f9311b6d7968b6",
+  "called_at": "2026-12-04T16:06:40.722326+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 19814,
+   "completion_tokens": 568,
+   "total_tokens": 20382,
+   "prompt_tokens_details": {
+    "cached_tokens": 19811,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 512,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "js/dom.js",
+   "js/export.js",
+   "js/i18n.js",
+   "js/modelling.js",
+   "js/session.js",
+   "js/sets.js",
+   "js/sources.js",
+   "js/store.js",
+   "scripts/check-sources.js",
+   "scripts/slides2md.py",
+   "tests/export.test.js",
+   "tests/grading.test.js",
+   "tests/modelling.test.js",
+   "tests/parser.test.js",
+   "tests/sets.test.js",
+   "js/views/sourceNote.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "kind",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "static_site",
+    "path": "js/sets.js"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "386d139db5b81a630a5cfa7e57c42ab8dc6551e6b8b01df9f02e9912a3d563b8"
+ },
+ {
+  "id": "19-python-lib-top-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "57c27ef1f1a1eed2536836af1045e071b69842ad92250ce899ba084a7f924224",
+  "called_at": "2026-12-04T16:06:47.546461+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 18978,
+   "completion_tokens": 367,
+   "total_tokens": 19345,
+   "prompt_tokens_details": {
+    "cached_tokens": 18975,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 227,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "benchmark/requirements.txt",
+   "benchmark/benchmark.py",
+   "tabulate/__main__.py",
+   "tabulate/cli.py",
+   "test/common.py",
+   "test/test_api.py",
+   "test/test_cli.py",
+   "test/test_grapheme_clusters.py",
+   "test/test_input.py",
+   ".github/workflows/lint.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "runtime",
+    "unsupported_evidence"
+   ],
+   [
+    "entry",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "pyproject.toml"
+   },
+   {
+    "field": "entry",
+    "value": "tabulate/cli.py",
+    "path": "tabulate/cli.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "tabulate/cli.py"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "1820e040105e155ad72c47e7137777138cf8e7e9fc65d7f4b35cc7ca60068a1d"
+ },
+ {
+  "id": "20-python-lib-zero-star",
+  "round": 2,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "dea8ae547b8be6fb5a970527ea880a7f05024a949498e0a4b0d190e39d47cd0d",
+  "called_at": "2026-12-04T16:06:53.208567+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6088,
+   "completion_tokens": 181,
+   "total_tokens": 6269,
+   "prompt_tokens_details": {
+    "cached_tokens": 6085,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 132,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "vulture_whitelist.py",
+   "tests/__init__.py",
+   "tests/conftest.py",
+   "src/winiutils/__init__.py",
+   "tests/test_winiutils/__init__.py",
+   "src/winiutils/core/__init__.py",
+   "tests/test_winiutils/test_core/__init__.py",
+   "src/winiutils/core/data/__init__.py",
+   "src/winiutils/core/iterating/__init__.py",
+   "src/winiutils/core/iterating/iterate.py",
+   "src/winiutils/core/oop/__init__.py",
+   "src/winiutils/core/security/__init__.py",
+   "src/winiutils/core/security/cryptography.py",
+   "src/winiutils/core/security/keyring.py",
+   "tests/test_winiutils/test_core/test_data/__init__.py",
+   "tests/test_winiutils/test_core/test_iterating/__init__.py",
+   "tests/test_winiutils/test_core/test_iterating/test_iterate.py",
+   "tests/test_winiutils/test_core/test_oop/__init__.py",
+   "tests/test_winiutils/test_core/test_security/__init__.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "pyproject.toml"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "6071072021c72c7e4481b9f1a1bb37050eeea1b14adb132882949f6bdedef1dd"
+ },
+ {
+  "id": "01-flask-app-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f688d4c0442870fc7c98110a72734b99999b64ec88152fbcdd774debe2771a39",
+  "called_at": "2026-12-04T16:06:56.597418+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 7320,
+   "completion_tokens": 263,
+   "total_tokens": 7583,
+   "prompt_tokens_details": {
+    "cached_tokens": 7317,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 166,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "config.py",
+   "gunicorn.conf.py",
+   "wsgi.py",
+   "flask_blueprint_tutorial/__init__.py",
+   "flask_blueprint_tutorial/api.py",
+   "flask_blueprint_tutorial/assets.py",
+   "flask_blueprint_tutorial/home/home.py",
+   "flask_blueprint_tutorial/product/product.py",
+   "flask_blueprint_tutorial/profile/profile.py",
+   "README.md",
+   "renovate.json",
+   ".github/dependabot.yml",
+   ".github/FUNDING.yml",
+   "data/products.json",
+   ".github/workflows/pythonapp.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "port",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "port",
+    "value": 8008,
+    "path": "gunicorn.conf.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "flask_blueprint_tutorial/api.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "wsgi.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "wsgi.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "301c97ab17c78c56ef0dd8ed9dcc2b4651d85ad9b2df1476b358d847f3fc8f7a"
+ },
+ {
+  "id": "02-flask-app-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "3da3e37ff96f7a9672a34414e262d65682f9420823b08b84e98b6a2fb50bda2d",
+  "called_at": "2026-12-04T16:07:00.033767+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 8320,
+   "completion_tokens": 341,
+   "total_tokens": 8661,
+   "prompt_tokens_details": {
+    "cached_tokens": 8317,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 290,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "requirements.txt",
+   "app.py",
+   "main.py",
+   "models.py",
+   "schemas.py",
+   "crud/__init__.py",
+   "crud/kategori_crud.py",
+   "crud/ortak.py",
+   "crud/urun_crud.py",
+   "routes/__init__.py",
+   "routes/kategoriler.py",
+   "routes/raporlar.py",
+   "routes/urunler.py",
+   "README.md"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "app.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "app.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "flask",
+   "entry": "app.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "2071aac9d77e05f435088fcd996d1a3e3243200c465e932c4b647d8f50ed7dc8"
+ },
+ {
+  "id": "03-django-app-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f7f6f407e21365d40dddf6c61b45ad90c77365affff807a339cda05bd20b03a5",
+  "called_at": "2026-12-04T16:07:05.078379+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 5181,
+   "completion_tokens": 263,
+   "total_tokens": 5444,
+   "prompt_tokens_details": {
+    "cached_tokens": 5178,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 69,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "manage.py",
+   "config/__init__.py",
+   "config/urls.py",
+   "config/wsgi.py",
+   "markdown_tools/toc.py",
+   "styleguide_example/__init__.py",
+   "config/django/__init__.py",
+   "config/django/base.py",
+   "config/django/test.py",
+   "config/settings/celery.py",
+   "config/settings/cors.py",
+   "config/settings/email_sending.py",
+   "config/settings/files_and_storages.py",
+   "config/settings/google_oauth2.py",
+   "config/settings/jwt.py",
+   "config/settings/sessions.py",
+   "styleguide_example/api/__init__.py",
+   "styleguide_example/api/apps.py"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "framework",
+    "value": "django",
+    "path": "manage.py"
+   }
+  ],
+  "rejected": [
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.db_engine",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "django",
+    "path": "manage.py"
+   },
+   {
+    "field": "needs.db",
+    "value": "sql",
+    "path": "config/django/base.py"
+   },
+   {
+    "field": "needs.db_engine",
+    "value": "postgres",
+    "path": "config/django/base.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "config/settings/files_and_storages.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "802952b59555d1dd11f576058daabe50f371fafb2a039cb94318dcfde3886765"
+ },
+ {
+  "id": "04-django-app-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "bcfd2d0c398ce3fd12dadd8aa4cba62ba85c5b7c5247e4e9d9b14456b2238b17",
+  "called_at": "2026-12-04T16:07:08.423869+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 15498,
+   "completion_tokens": 53,
+   "total_tokens": 15551,
+   "prompt_tokens_details": {
+    "cached_tokens": 15495,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 36,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "requirements.txt",
+   "frontend/package.json",
+   "manage.py",
+   "core/__init__.py",
+   "core/admin.py",
+   "core/models.py",
+   "core/tests.py",
+   "core/views.py",
+   "frontend/eslint.config.js",
+   "github_sync/__init__.py",
+   "github_sync/admin.py",
+   "github_sync/apps.py",
+   "github_sync/client.py",
+   "github_sync/crypto.py",
+   "github_sync/health.py",
+   "github_sync/health_service.py",
+   "github_sync/health_views.py",
+   "github_sync/models.py",
+   "github_sync/serializers.py",
+   "github_sync/task_references.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "django",
+   "entry": "manage.py",
+   "port": "unknown",
+   "needs.db": "sql",
+   "needs.db_engine": "postgres",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "05-fastapi-app-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "17e6ba0b351d50362c8c678741f055fd2f1680b2620c1c80678293dbd96ddbfc",
+  "called_at": "2026-12-04T16:07:10.162421+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 5915,
+   "completion_tokens": 626,
+   "total_tokens": 6541,
+   "prompt_tokens_details": {
+    "cached_tokens": 5912,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 501,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "examples/__init__.py",
+   "examples/app.py",
+   "examples/ex10_cc.py",
+   "examples/ex13.py",
+   "examples/ex14.py",
+   "examples/ex2.py",
+   "examples/ex3.py",
+   "examples/ex4.py",
+   "examples/ex5.py",
+   "examples/ex6.py",
+   "examples/ex7_agent.py",
+   "examples/ex8.py",
+   "examples/ex9_double_chain.py",
+   "examples/vercel.py",
+   "langcorn/__init__.py",
+   "langcorn/__main__.py",
+   "langcorn/server/__init__.py",
+   "langcorn/server/api.py"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "framework",
+    "value": "fastapi",
+    "path": "examples/app.py"
+   }
+  ],
+  "rejected": [
+   [
+    "port",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "fastapi",
+    "path": "examples/app.py"
+   },
+   {
+    "field": "port",
+    "value": 8718,
+    "path": "langcorn/__main__.py"
+   },
+   {
+    "field": "needs.db",
+    "value": "nosql",
+    "path": "examples/ex8.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "examples/app.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "examples/app.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "56ba976f5e9499fcabba3327ca9d0a08df086b4a60334263e8644bb634979166"
+ },
+ {
+  "id": "06-fastapi-app-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "48319e38ae1beb1663dd3a7f7ae92ac0490a0a5de49942c039e7e7306e542a45",
+  "called_at": "2026-12-04T16:07:16.737676+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 16180,
+   "completion_tokens": 242,
+   "total_tokens": 16422,
+   "prompt_tokens_details": {
+    "cached_tokens": 16177,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 187,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "requirements.txt",
+   "scripts/__init__.py",
+   "tests/__init__.py",
+   "tests/conftest.py",
+   "tests/test_admin.py",
+   "tests/test_auth.py",
+   "tests/test_cli.py",
+   "tests/test_rounds.py",
+   "tests/test_scoping.py",
+   "tests/test_security.py",
+   "tests/test_tmdb.py",
+   "tests/test_votes.py",
+   "src/movienight/__init__.py",
+   "src/movienight/config.py",
+   "src/movienight/database.py",
+   "src/movienight/dependencies.py",
+   "src/movienight/main.py",
+   "src/movienight/migrations.py",
+   "src/movienight/models.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "needs.db",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.db",
+    "value": "sql",
+    "path": "src/movienight/database.py"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "src/movienight/main.py",
+   "port": 8000,
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "python",
+   "framework": "fastapi",
+   "entry": "src/movienight/main.py",
+   "port": 8000,
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "200cb6d43548781e3ce57f1d1e84b546978792d12412b1eec4999d09427af0cc"
+ },
+ {
+  "id": "07-express-app-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "f6b3d1b28154de7e87d22085e94847a62f2aa450ca2f8cf616d0c742e6bb5844",
+  "called_at": "2026-12-04T16:07:20.991728+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6840,
+   "completion_tokens": 52,
+   "total_tokens": 6892,
+   "prompt_tokens_details": {
+    "cached_tokens": 6837,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 35,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "jest.config.js",
+   "bin/createNodejsApp.js",
+   "src/app.js",
+   "src/index.js",
+   "src/config/config.js",
+   "src/config/logger.js",
+   "src/config/passport.js",
+   "src/config/roles.js",
+   "src/config/tokens.js",
+   "src/controllers/auth.controller.js",
+   "src/controllers/index.js",
+   "src/controllers/user.controller.js",
+   "src/docs/swaggerDef.js",
+   "src/middlewares/auth.js",
+   "src/middlewares/error.js",
+   "src/middlewares/rateLimiter.js",
+   "src/middlewares/validate.js",
+   "src/models/index.js",
+   "src/models/token.model.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "src/index.js",
+   "port": 3000,
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "src/index.js",
+   "port": 3000,
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "08-express-app-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "a3f7e6b2a2da10783542086b8cda8c49528371edfe760560c0331800a3935118",
+  "called_at": "2026-12-04T16:07:23.145150+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 17837,
+   "completion_tokens": 158,
+   "total_tokens": 17995,
+   "prompt_tokens_details": {
+    "cached_tokens": 17834,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 103,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "express.js",
+   "jest.config.js",
+   "api/contribution-stats.js",
+   "api/contributions.js",
+   "api/gist.js",
+   "api/index.js",
+   "api/pin.js",
+   "api/top-langs.js",
+   "api/trophy.js",
+   "api/wakatime.js",
+   "scripts/audit-inventory.py",
+   "scripts/audit-xml.py",
+   "scripts/generate-contribution-docs.js",
+   "scripts/render-trophy-svg.js",
+   "src/calculateRank.js",
+   "src/index.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "port",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "port",
+    "value": 9000,
+    "path": "express.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "api/index.js",
+   "port": "unknown",
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "express",
+   "entry": "api/index.js",
+   "port": "unknown",
+   "needs.db": "nosql",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "82bc9edaf5aa58faf4adc3bc311c2f8e474519702637edbfd58346fda119ec53"
+ },
+ {
+  "id": "09-node-other-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "cac9e8920df357cb3577e11f9b8309276f42b3fcc2d9a6ae2a32de3dce03b8a9",
+  "called_at": "2026-12-04T16:07:26.106701+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 16526,
+   "completion_tokens": 431,
+   "total_tokens": 16957,
+   "prompt_tokens_details": {
+    "cached_tokens": 16523,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 343,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "cli/templates/functionscript/package.json",
+   "index.js",
+   "cli/bin.js",
+   "cli/cli.js",
+   "cli/config.js",
+   "cli/credentials.js",
+   "cli/env.js",
+   "cli/error_log.js",
+   "cli/fileio.js",
+   "cli/local_gateway.js",
+   "cli/local_http.js",
+   "cli/parser.js",
+   "cli/registry.js",
+   "cli/service_config.js",
+   "cli/tabler.js",
+   "cli/transformers.js",
+   "cli/commands/__nomethod__.js",
+   "cli/commands/create.js",
+   "cli/commands/down.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "port",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "port",
+    "value": 8000,
+    "path": "cli/local_http.js"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "cli/config.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "d6c436b1b2e17ecb3c2b4a5f6ad3867c222e85870bc0aeac7b35ddbf0b926290"
+ },
+ {
+  "id": "10-node-other-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "ffeb218809523917c28c62461d85bd4c9da862715379f6f06b3045ed8cbc1b9f",
+  "called_at": "2026-12-04T16:07:31.912673+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 17832,
+   "completion_tokens": 183,
+   "total_tokens": 18015,
+   "prompt_tokens_details": {
+    "cached_tokens": 17829,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 137,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "bin/fdx.js",
+   "src/config.js",
+   "src/credential-store.js",
+   "src/endpoints.js",
+   "src/factory.js",
+   "src/fdx-client.js",
+   "src/index.js",
+   "src/mcp-auth.js",
+   "src/mcp-client.js",
+   "src/storage.js",
+   "test/config.test.js",
+   "test/credential-egress.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "src/storage.js"
+   }
+  ],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "src/index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "src/index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "2df08df79679cab4417c728cf5cf6905ee3ce21a4862c5b1a813af8ea46be726"
+ },
+ {
+  "id": "11-python-lambda-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "d449cd97cd44b1d8ef85278f99dfb0b9657999ff456f183a3ea995041039ab3c",
+  "called_at": "2026-12-04T16:07:35.159989+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 13596,
+   "completion_tokens": 336,
+   "total_tokens": 13932,
+   "prompt_tokens_details": {
+    "cached_tokens": 13593,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 288,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "__init__.py",
+   "lambda_function.py",
+   "setup.py",
+   "ask/__init__.py",
+   "ask/alexa_io.py",
+   "ask/intent_schema.py",
+   "ask/write_sample.py",
+   "tests/__init__.py",
+   "tests/context.py",
+   "tests/test_alexa.py",
+   "tests/test_request.py",
+   "tests/test_response_builder.py",
+   "ask/config/__init__.py",
+   "ask/config/config.py",
+   "examples/basic/lambda_function.py",
+   "examples/twitter/config.py",
+   "examples/twitter/lambda_function.py",
+   "examples/useful_science/lambda_function.py",
+   "examples/useful_science/useful_science.py",
+   "tests/fixtures/__init__.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "framework",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "framework",
+    "value": "flask",
+    "path": "lambda_function.py"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "lambda_function.py",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "python",
+   "framework": "unknown",
+   "entry": "lambda_function.py",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "722a603cbe56dd5647f3b059fa4ce4228d1adced6a9f36d802036014000694f5"
+ },
+ {
+  "id": "12-python-lambda-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "6f7e4f926bbcb89b1b2b4b4bb21136e15de9f05b1edb32b921bb69a0a6a367b1",
+  "called_at": "2026-12-04T16:07:40.068430+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 2417,
+   "completion_tokens": 183,
+   "total_tokens": 2600,
+   "prompt_tokens_details": {
+    "cached_tokens": 2414,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 49,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "lambda_handler.py",
+   "tests/test_lambda_handler.py",
+   "samples/critical_alarm.json",
+   "samples/malformed_event.json",
+   "samples/ok_recovery.json",
+   ".github/workflows/ci.yml"
+  ],
+  "merge_status": "merged",
+  "accepted": [
+   {
+    "field": "entry",
+    "value": "lambda_handler.py",
+    "path": "lambda_handler.py"
+   }
+  ],
+  "rejected": [
+   [
+    "runtime",
+    "unsupported_evidence"
+   ],
+   [
+    "kind",
+    "incomplete_input"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "function",
+    "path": "lambda_handler.py"
+   },
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "lambda_handler.py"
+   },
+   {
+    "field": "entry",
+    "value": "lambda_handler.py",
+    "path": "lambda_handler.py"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "lambda_handler.py",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "d77413d7c18ee0c86749c29601ef68319c47e31f591b2ff9e63c45b55abb8908"
+ },
+ {
+  "id": "13-node-lambda-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "8b6fae436055b53691d1d9f1312ab0b263faadb4c660e3a8ee219a22eb53dc22",
+  "called_at": "2026-12-04T16:07:42.472808+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 15969,
+   "completion_tokens": 54,
+   "total_tokens": 16023,
+   "prompt_tokens_details": {
+    "cached_tokens": 15966,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 37,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "eslint.config.js",
+   "index.js",
+   "lib/lambda-service.js",
+   "test/concurrency.js",
+   "test/concurrent-invocations.js",
+   "test/lambda-service.js",
+   "test/logging.js",
+   "test/multiple-events.js",
+   "test/non-warming-events.js",
+   "test/target.js",
+   "test/warming-events.js",
+   ".eslintrc.json",
+   "README.md",
+   "types/tsconfig.json",
+   ".github/workflows/merge-to-master.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "14-node-lambda-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "ee2135200fbcc4c1a9daa79fa1282a74544b631b74eb72370e4784d1d21abd1c",
+  "called_at": "2026-12-04T16:07:43.997717+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 10356,
+   "completion_tokens": 75,
+   "total_tokens": 10431,
+   "prompt_tokens_details": {
+    "cached_tokens": 10353,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 58,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "framework",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "index.js",
+   "jest.config.js",
+   "tests/index.test.js",
+   "CODE_OF_CONDUCT.md",
+   "CONTRIBUTING.md",
+   "README.md",
+   "SECURITY.md",
+   ".github/dependabot.yml",
+   ".github/PULL_REQUEST_TEMPLATE.md",
+   ".junie/guidelines.md",
+   ".github/ISSUE_TEMPLATE/bug_report.yml",
+   ".github/ISSUE_TEMPLATE/config.yml",
+   ".github/ISSUE_TEMPLATE/feature_request.yml",
+   ".github/workflows/ci.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [],
+  "shape_ok": true,
+  "shape_valid": [],
+  "rule": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "web_app",
+   "runtime": "node",
+   "framework": "unknown",
+   "entry": "index.js",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "af108ed5835ba2c1320747128a7aca01bdf87937bc05027f156c6751ed2de078"
+ },
+ {
+  "id": "15-serverless-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "4d6d85745a0b619e4965590b846bdce4f16a813eb3a57c992b5caa923c416bf6",
+  "called_at": "2026-12-04T16:07:46.796402+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6717,
+   "completion_tokens": 188,
+   "total_tokens": 6905,
+   "prompt_tokens_details": {
+    "cached_tokens": 6714,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 139,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "runtime",
+   "framework",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "serverless-dynamic.js",
+   "modules/redirects.js",
+   "shared/lib/dynamo.js",
+   "shared/lib/kinesis.js",
+   "shared/lib/lambda.js",
+   "shared/lib/parsers.js",
+   "shared/lib/response.js",
+   "shared/lib/sqs.js",
+   "shared/lib/uuid.js",
+   "modules/books/endpoints/create.js",
+   "modules/books/endpoints/delete.js",
+   "modules/books/endpoints/read.js",
+   "modules/books/endpoints/update.js",
+   "modules/books/functions/worker/handler.js",
+   "test/unit/shared/lib/dynamo.test.js",
+   "test/unit/shared/lib/kinesis.test.js",
+   "test/unit/shared/lib/parsers.test.js",
+   "test/unit/shared/lib/sqs.test.js",
+   "test/unit/shared/lib/uuid.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "node",
+    "path": "shared/lib/dynamo.js"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": 3000,
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": 3000,
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "d2e89ecc2385b321c95a237debbcba33f8fd204a4eb82a7b8f829a0814953c72"
+ },
+ {
+  "id": "16-serverless-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "433f46e44bd60fa8d2053e7870005f0e3645a3367936c03a37476fc3363a1e88",
+  "called_at": "2026-12-04T16:07:50.056062+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 12978,
+   "completion_tokens": 100,
+   "total_tokens": 13078,
+   "prompt_tokens_details": {
+    "cached_tokens": 12975,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 55,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "runtime",
+   "framework",
+   "port",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "package.json",
+   "eslint.config.js",
+   "vitest.config.js",
+   "vitest.integration.config.js",
+   "api-client/client.js",
+   "api-client/contractUsage.js",
+   "src/container.js",
+   "tests/addTask.test.js",
+   "tests/apiClient.test.js",
+   "tests/cognitoClients.test.js",
+   "tests/cors.test.js",
+   "tests/deleteTask.test.js",
+   "tests/deprecation.test.js",
+   "tests/dynamoTaskRepository.test.js",
+   "tests/getTasks.test.js",
+   "tests/inMemoryTaskRepository.js",
+   "tests/inMemoryTaskRepository.test.js",
+   "tests/observability.test.js",
+   "tests/packaging.test.js",
+   "tests/pagination.test.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "node",
+    "path": "package.json"
+   }
+  ],
+  "rule": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "function",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "serverless.yml",
+   "port": "unknown",
+   "needs.db": "none",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "9be945c4597b7d20ced041e7dce3363a410d8e71dee5d12fa2690a8b04e4ff47"
+ },
+ {
+  "id": "17-static-site-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "04046a5f8ee2f6868635576a06f4e5ec40128113e7b6c9a56dea1bd5ce5c0867",
+  "called_at": "2026-12-04T16:07:52.548713+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 1172,
+   "completion_tokens": 108,
+   "total_tokens": 1280,
+   "prompt_tokens_details": {
+    "cached_tokens": 1169,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 54,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "README.md"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "kind",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "static_site",
+    "path": "README.md"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "6ad21290deaa367f8b22d446478827412b29da707f93d636c8f1fa5568b47e95"
+ },
+ {
+  "id": "18-static-site-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "0490e0cb8a527373c55ddb0ce0ba9f30d8d662ac6d2c640d35f9311b6d7968b6",
+  "called_at": "2026-12-04T16:07:55.160096+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 19814,
+   "completion_tokens": 554,
+   "total_tokens": 20368,
+   "prompt_tokens_details": {
+    "cached_tokens": 19811,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 498,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "js/dom.js",
+   "js/export.js",
+   "js/i18n.js",
+   "js/modelling.js",
+   "js/session.js",
+   "js/sets.js",
+   "js/sources.js",
+   "js/store.js",
+   "scripts/check-sources.js",
+   "scripts/slides2md.py",
+   "tests/export.test.js",
+   "tests/grading.test.js",
+   "tests/modelling.test.js",
+   "tests/parser.test.js",
+   "tests/sets.test.js",
+   "js/views/sourceNote.js"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "*",
+    "unsupported_js_analysis"
+   ],
+   [
+    "kind",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "static_site",
+    "path": "js/sets.js"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "25810b9ec2ac8db697b85ce3aea1333acd1f49d9fabcb5f6910e7016e9772a02"
+ },
+ {
+  "id": "19-python-lib-top-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "57c27ef1f1a1eed2536836af1045e071b69842ad92250ce899ba084a7f924224",
+  "called_at": "2026-12-04T16:08:02.203921+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 18978,
+   "completion_tokens": 469,
+   "total_tokens": 19447,
+   "prompt_tokens_details": {
+    "cached_tokens": 18975,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 329,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "benchmark/requirements.txt",
+   "benchmark/benchmark.py",
+   "tabulate/__main__.py",
+   "tabulate/cli.py",
+   "test/common.py",
+   "test/test_api.py",
+   "test/test_cli.py",
+   "test/test_grapheme_clusters.py",
+   "test/test_input.py",
+   ".github/workflows/lint.yml"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "kind",
+    "unsupported_evidence"
+   ],
+   [
+    "runtime",
+    "unsupported_evidence"
+   ],
+   [
+    "entry",
+    "unsupported_evidence"
+   ],
+   [
+    "needs.storage",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "kind",
+    "value": "function",
+    "path": "tabulate/cli.py"
+   },
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "pyproject.toml"
+   },
+   {
+    "field": "entry",
+    "value": "tabulate/cli.py",
+    "path": "tabulate/cli.py"
+   },
+   {
+    "field": "needs.storage",
+    "value": "files",
+    "path": "tabulate/cli.py"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "f317fb7ec1c9206237a6826b9b3e84f688983af8663f4e6243de47a55909ceaa"
+ },
+ {
+  "id": "20-python-lib-zero-star",
+  "round": 3,
+  "model_requested": "gpt-6-sol",
+  "prompt_sha256": "dea8ae547b8be6fb5a970527ea880a7f05024a949498e0a4b0d190e39d47cd0d",
+  "called_at": "2026-12-04T16:08:08.042471+00:00",
+  "http_sent": true,
+  "response_model": "gpt-6-sol",
+  "usage": {
+   "prompt_tokens": 6088,
+   "completion_tokens": 225,
+   "total_tokens": 6313,
+   "prompt_tokens_details": {
+    "cached_tokens": 6085,
+    "cache_write_tokens": 0,
+    "audio_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 176,
+    "audio_tokens": 0,
+    "accepted_prediction_tokens": 0,
+    "rejected_prediction_tokens": 0
+   }
+  },
+  "status": "received",
+  "error_type": null,
+  "target_fields": [
+   "kind",
+   "runtime",
+   "framework",
+   "entry",
+   "port",
+   "needs.db",
+   "needs.db_engine",
+   "needs.storage"
+  ],
+  "sent_files": [
+   "pyproject.toml",
+   "vulture_whitelist.py",
+   "tests/__init__.py",
+   "tests/conftest.py",
+   "src/winiutils/__init__.py",
+   "tests/test_winiutils/__init__.py",
+   "src/winiutils/core/__init__.py",
+   "tests/test_winiutils/test_core/__init__.py",
+   "src/winiutils/core/data/__init__.py",
+   "src/winiutils/core/iterating/__init__.py",
+   "src/winiutils/core/iterating/iterate.py",
+   "src/winiutils/core/oop/__init__.py",
+   "src/winiutils/core/security/__init__.py",
+   "src/winiutils/core/security/cryptography.py",
+   "src/winiutils/core/security/keyring.py",
+   "tests/test_winiutils/test_core/test_data/__init__.py",
+   "tests/test_winiutils/test_core/test_iterating/__init__.py",
+   "tests/test_winiutils/test_core/test_iterating/test_iterate.py",
+   "tests/test_winiutils/test_core/test_oop/__init__.py",
+   "tests/test_winiutils/test_core/test_security/__init__.py"
+  ],
+  "merge_status": "no_accepted_suggestions",
+  "accepted": [],
+  "rejected": [
+   [
+    "runtime",
+    "unsupported_evidence"
+   ]
+  ],
+  "shape_ok": true,
+  "shape_valid": [
+   {
+    "field": "runtime",
+    "value": "python",
+    "path": "pyproject.toml"
+   }
+  ],
+  "rule": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "combined": {
+   "kind": "unknown",
+   "runtime": "unknown",
+   "framework": "unknown",
+   "entry": "unknown",
+   "port": "unknown",
+   "needs.db": "unknown",
+   "needs.db_engine": "unknown",
+   "needs.storage": "unknown"
+  },
+  "response_sha256": "6071072021c72c7e4481b9f1a1bb37050eeea1b14adb132882949f6bdedef1dd"
+ }
+]

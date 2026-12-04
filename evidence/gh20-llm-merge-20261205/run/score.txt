@@ -1,0 +1,33 @@
+회차당: 정답 unknown 칸 63/120, 코드가 틀린 칸 30
+A 코드만            회차 [90, 90, 90] 합계 270/360 (75.00%) | 빈칸 맞게 채움 0 | 틀리게 채움 0
+B 코드+AI          회차 [100, 102, 99] 합계 301/360 (83.61%) | 빈칸 맞게 채움 42 | 틀리게 채움 11
+C 코드+AI+검증기      회차 [94, 93, 93] 합계 280/360 (77.78%) | 빈칸 맞게 채움 10 | 틀리게 채움 0
+  A 코드만 → B 코드+AI: 개선 9 · 악화 3 · 동일 8 · p=0.146
+  B 코드+AI → C 코드+AI+검증기: 개선 4 · 악화 9 · 동일 7 · p=0.267
+  A 코드만 → C 코드+AI+검증기: 개선 4 · 악화 0 · 동일 16 · p=0.125
+형식 통과 제안 82 | 거절 사유 {'unsupported_evidence': 69, 'unsupported_js_analysis': 18, 'incomplete_input': 3}
+--- 코드와 달라진 칸 (조건, 프로젝트, 필드, 정답 여부: 회수)
+  B 01 port X 2
+  B 03 framework O 3
+  B 03 needs.db_engine O 3
+  B 05 framework O 3
+  B 05 port X 3
+  B 08 port O 3
+  B 09 port X 1
+  B 11 framework O 3
+  B 12 entry O 3
+  B 12 kind O 3
+  B 12 runtime O 3
+  B 15 runtime O 3
+  B 16 runtime O 3
+  B 17 kind O 3
+  B 18 kind O 3
+  B 19 entry X 3
+  B 19 kind X 2
+  B 19 runtime O 3
+  B 20 runtime O 3
+  C 03 framework O 3
+  C 05 framework O 3
+  C 11 framework O 1
+  C 12 entry O 3
+총 토큰 690935
