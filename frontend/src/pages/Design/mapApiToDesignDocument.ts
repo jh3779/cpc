@@ -1,6 +1,7 @@
 // 서버 응답(analyzeProject + prepareDesign)을 화면이 바로 쓰는 DesignDocumentData로 바꾼다.
 // 백엔드가 실제로 알아낸 값(분석 근거·계획·게이트 판정)만 그대로 옮기고, 백엔드가 모르는 서술형 항목
 // (요약 설명 문장, 보안 설명, IAM 선택지, 책임자 등)은 자리표시 값으로 둔다 — 지어내지 않는다.
+import { apiUrl } from '../../lib/apiClient'
 import { formatParam } from '../../lib/formatParam'
 import type { AnalyzeResponse, PrepareResponse, ResourceSpecOut } from '../../lib/serverGuardApi'
 import type { DesignDocumentData, GateVerdict, ResourceRow } from '../../types/designDocument'
@@ -93,20 +94,17 @@ export function mapApiToDesignDocument(
     ],
     gate: { verdict, message: gateMessage(prepared) },
     todo: { remainingCount: 1, message: '책임자가 아직 미정이에요. 설계서 편집은 준비 중이라 지금은 바꿀 수 없어요(배포 준비는 할 수 있어요).' },
-    iamOptions: [
-      {
-        id: 'template',
-        title: '템플릿으로 설정',
-        recommended: true,
-        estimatedMinutesLabel: '약 2분',
-        description: '링크로 AWS 콘솔에 넘어가 CloudFormation으로 한 번에 만들어요.',
-      },
-      {
-        id: 'manual',
-        title: '직접 설정',
-        estimatedMinutesLabel: '약 10분',
-        description: 'IAM 콘솔에서 단계별로 만들어요.',
-      },
-    ],
+    // 서버가 설계를 준비하며 만든 템플릿(없으면 null + 사유 종류) — 응답 필드를 그대로 옮긴다
+    startTemplate: prepared.start_template
+      ? {
+          filename: prepared.start_template.filename,
+          sha256: prepared.start_template.sha256,
+          downloadUrl: apiUrl(prepared.start_template.download_path),
+          consoleUrl: prepared.start_template.console_url,
+          stackName: prepared.start_template.stack_name,
+          testerConsoleUrl: prepared.start_template.tester_console_url,
+        }
+      : null,
+    startTemplateError: prepared.start_template_error ?? null,
   }
 }

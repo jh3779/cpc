@@ -364,50 +364,44 @@
   color: #10171f;
 }
 
-.ps-design-decision-options {
+.ps-design-template-steps {
   display: flex;
-  gap: 16px;
-  width: 100%;
-}
-
-.ps-design-decision-option {
-  display: flex;
-  flex: 1 1 0;
-  min-width: 0;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 18px;
-  border-radius: 8px;
-  border: 1px solid #dce8f0;
-  background: #fff;
-  text-align: left;
-  font: inherit;
-  cursor: pointer;
-}
-
-.ps-design-decision-option--selected {
-  border-color: #d8d6fa;
-}
-
-.ps-design-decision-option-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  font-size: 18px;
-  font-weight: 700;
+  gap: 12px;
+  margin: 0;
+  padding-left: 22px;
+  font-size: 15px;
+  line-height: 24px;
   color: #10171f;
 }
 
-.ps-design-decision-option-title > span:first-child {
-  flex: 1 1 0;
+.ps-design-template-button {
+  display: inline-block;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: #10171f;
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+  text-decoration: none;
 }
 
-.ps-design-decision-time {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 400;
+.ps-design-template-button:hover {
+  background: #2b3644;
+}
+
+.ps-design-template-button--secondary {
+  border: 1px solid #10171f;
+  background: #fff;
+  color: #10171f;
+}
+
+.ps-design-template-button--secondary:hover {
+  background: #f1f9fe;
+}
+
+.ps-design-template-meta {
+  font-size: 13px;
   color: #526777;
 }
 

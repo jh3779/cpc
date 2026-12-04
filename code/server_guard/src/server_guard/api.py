@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import tempfile
@@ -22,10 +23,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from .analyzer_rules import analyze_rules
@@ -35,10 +36,13 @@ from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
+from .web_backend import CONSOLE_IAM_USERS, START_STACK_NAME, stack_console_link
+from .aws_session import APPROVED_REGIONS
+from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import HistoryStore
-from .webapp import check_folder, prepare_preview, suggest_design
+from .webapp import check_folder, generate_start_template, prepare_preview, suggest_design
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite 개발 서버 기본 포트
 ALLOWED_HOST_NAMES = {"127.0.0.1", "localhost"}                            # Host 헤더의 호스트 이름(포트 제외)만 본다
@@ -309,6 +313,15 @@ class ResourceSpecOut(BaseModel):
     params: dict[str, Any]
 
 
+class StartTemplateOut(BaseModel):
+    filename: str       # 내려받을 파일 이름(헤더에 들어가므로 ASCII)
+    sha256: str         # 내려받기가 주는 바이트의 SHA-256 — 화면이 보여 주고 사용자가 대조한다
+    download_path: str  # 같은 출처의 내려받기 주소
+    console_url: str    # CloudFormation 「스택 생성」 콘솔 주소(시드니)
+    stack_name: str     # 만들 스택 이름(마법사·연결 확인과 같은 값)
+    tester_console_url: str  # IAM 사용자 콘솔 — 템플릿은 sg-tester 사용자·MFA 장치를 만들지 않는다(먼저 있어야 스택이 성공한다)
+
+
 class PrepareResponse(BaseModel):
     ok: bool
     code: str
@@ -319,6 +332,26 @@ class PrepareResponse(BaseModel):
     gate_verdict: str | None = None
     gate_code: str | None = None
     gate_reasons: list[str] | None = None
+    start_template: StartTemplateOut | None = None   # 설계를 준비하며 만든 시작용 IAM 템플릿(내려받기·콘솔 주소) — 못 만들면 None
+    start_template_error: str | None = None          # 못 만든 사유의 종류(예외 이름)만 — 경로·내용은 싣지 않는다
+
+
+START_TEMPLATE_DOWNLOAD = "/api/design/start-template.json"
+START_TEMPLATE_REGION = sorted(APPROVED_REGIONS)[0]    # 시작용 정책·승인이 허용하는 리전(시드니) — 콘솔 주소에 쓴다
+
+
+def _start_template() -> tuple[StartTemplateOut | None, str | None]:
+    """저장소 생성기가 정책 JSON에서 **지금** 만든 시작용 IAM 템플릿의 지문과 주소. AWS를 부르지 않는다.
+    템플릿은 프로젝트마다 다르지 않다 — 실행 권한 범위(서버 1대 + 접속 자원)가 정해져 있다(D-091). 못 만들면 설계는 그대로 두고 사유 종류만 돌려준다."""
+    try:
+        text = generate_start_template()
+    except Exception as exc:                      # 생성기·정책 파일이 어긋남 — 설계 준비를 막지 않는다
+        return None, type(exc).__name__
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return StartTemplateOut(filename=START_TEMPLATE_FILENAME, sha256=digest,
+                            download_path=f"{START_TEMPLATE_DOWNLOAD}?sha256={digest}",   # 내려받기를 화면에 보여 준 지문에 묶는다(#244 리뷰)
+                            console_url=stack_console_link(START_TEMPLATE_REGION), stack_name=START_STACK_NAME,
+                            tester_console_url=CONSOLE_IAM_USERS), None
 
 
 def _with_app(profile: dict[str, Any], design_text: str, source: str, commit: str | None = None) -> str:
@@ -382,13 +415,30 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     if BACKEND.deploy is not None:                               # engine·aws: 승인 때 지문을 대조할 수 있게 서버가 계획을 기억한다
         BACKEND.deploy.remember(dep)
     specs = [ResourceSpecOut(kind=s.kind, name=s.name, params=s.params) for s in dep.plan.specs]
+    template, template_error = _start_template()
     HISTORY.record("design", mode=BACKEND.mode, project=str(req.profile.get("project", "")), plan_id=dep.plan.plan_id, status=prepared.gate_verdict or "",
                    detail={"gate_code": prepared.gate_code, "resources": [{"kind": s.kind, "name": s.name} for s in specs]}, github_id=_uid(request))
     return PrepareResponse(
         ok=True, code="ok", plan_id=dep.plan.plan_id, digest=dep.digest, request_text=dep.request_text,
         specs=specs, gate_verdict=prepared.gate_verdict, gate_code=prepared.gate_code,
-        gate_reasons=list(prepared.gate_reasons),
+        gate_reasons=list(prepared.gate_reasons), start_template=template, start_template_error=template_error,
     )
+
+
+@app.get(START_TEMPLATE_DOWNLOAD)
+def start_template_download(sha256: str = Query(pattern=r"^[0-9a-f]{64}$")) -> Response:
+    """시작용 IAM 템플릿 내려받기 — 읽기 전용(AWS를 부르지 않고 상태를 바꾸지 않는다).
+    **화면에 보여 준 지문(`sha256`)과 같은 바이트만** 준다 — 설계 준비 뒤 정책 파일이 바뀌어 다시 만든 템플릿이 다르면 409(설계를 다시 준비).
+    검사한 것과 내려주는 것이 같은 바이트다(지금 만든 `text`의 지문을 비교한 뒤 그 `text`를 그대로 보낸다 — #244 리뷰 TOCTOU)."""
+    try:
+        text = generate_start_template()
+    except Exception as exc:
+        raise HTTPException(500, f"템플릿을 만들지 못했어요({type(exc).__name__}).") from None
+    data = text.encode("utf-8")
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise HTTPException(409, "템플릿이 설계를 준비한 뒤 바뀌었어요 — 설계를 다시 준비해 새 지문을 받아 주세요.")
+    return Response(data, media_type="application/json; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{START_TEMPLATE_FILENAME}"', "Cache-Control": "no-store"})
 
 
 @app.get("/api/health")
