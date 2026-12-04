@@ -1,0 +1,8 @@
+{"project": {"name": "CPC(Claude Pit Crew) 웹", "one_liner": "프로젝트를 분석해 AWS 시험 환경의 설계·배포·운영·정리를 승인과 함께 진행하는 로컬 웹 도구", "audience": "AWS 경험이 적은 소규모 팀·학습자", "platform": ["web-desktop"]},
+ "mode": "현재 구현 기록(인터뷰로 새로 정하지 않음)",
+ "source": {"branch": "feat/web-aws-connect-check(#233 병합 c9a47ad와 같은 코드)", "measured": "2026-12-04", "method": "CSS 집계 + 가짜 서버(aws-start)와 Playwright 실측"},
+ "palette": {"primary": "#10171F", "surface": "#F1F9FE", "muted": "#526777", "themes": ["light"], "contrast_findings": ["입력 테두리 1.62:1 미달", "비활성 글자 2.78:1(예외)"]},
+ "components": {"radius": "3~28px + 원형 50%(8px 최다, 95건 집계)", "font": "Noto Sans KR", "hover_rules": 1, "focus_rules": 1},
+ "workflows": [{"id": "prepare", "goal": "프로젝트를 배포 준비까지"}, {"id": "deploy", "goal": "승인하고 만든 뒤 되돌리기"}],
+ "screens": ["프로젝트 시작", "설계 화면", "배포 개요", "AWS 연결", "승인 요청서", "운영 화면"],
+ "assumptions": ["데스크톱만 확인", "제안 값은 코드에 반영하지 않음", "mock·engine 모드 문구 차이는 다루지 않음"]}

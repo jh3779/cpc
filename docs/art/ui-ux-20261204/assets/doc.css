@@ -1,0 +1,125 @@
+/* design-interview: 문서 크롬(chrome) 공통 스타일
+ * 이 파일은 "문서 자체"의 외관만 담당한다. 프로젝트의 디자인 토큰(tokens.css)과 섞이지 않도록
+ * 모든 변수에 --doc- 접두사를 쓴다. 그래야 사용자가 팔레트를 바꿔도 문서 레이아웃이 깨지지 않는다.
+ */
+:root {
+  --doc-bg: #fafaf9;
+  --doc-surface: #ffffff;
+  --doc-border: #e4e4e0;
+  --doc-text: #1c1c1a;
+  --doc-muted: #6b6b66;
+  --doc-accent: #2f5bea;
+  --doc-radius: 10px;
+  --doc-font: "Pretendard", "Noto Sans KR", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --doc-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --doc-bg: #141413; --doc-surface: #1d1d1b; --doc-border: #343431;
+    --doc-text: #ececE8; --doc-muted: #9a9a94; --doc-accent: #7c9bff;
+  }
+}
+:root[data-theme="dark"] {
+  --doc-bg: #141413; --doc-surface: #1d1d1b; --doc-border: #343431;
+  --doc-text: #ececE8; --doc-muted: #9a9a94; --doc-accent: #7c9bff;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--doc-bg); color: var(--doc-text);
+  font: 15px/1.65 var(--doc-font);
+}
+
+/* ---- 상단 내비게이션: 모든 페이지에 동일하게 들어간다 ---- */
+.doc-nav {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  padding: 10px 24px; background: var(--doc-surface);
+  border-bottom: 1px solid var(--doc-border);
+}
+.doc-nav .doc-title { font-weight: 700; margin-right: 16px; }
+.doc-nav a {
+  color: var(--doc-muted); text-decoration: none; padding: 6px 12px;
+  border-radius: 999px; font-size: 14px;
+}
+.doc-nav a:hover { color: var(--doc-text); background: var(--doc-bg); }
+.doc-nav a[aria-current="page"] { color: var(--doc-accent); background: var(--doc-bg); font-weight: 600; }
+.doc-nav .doc-spacer { flex: 1; }
+.doc-nav button {
+  border: 1px solid var(--doc-border); background: transparent; color: var(--doc-muted);
+  border-radius: 999px; padding: 5px 12px; cursor: pointer; font: inherit; font-size: 13px;
+}
+
+.doc-main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 96px; }
+.doc-main h1 { font-size: 30px; line-height: 1.25; margin: 0 0 8px; letter-spacing: -0.02em; }
+.doc-main h2 { font-size: 20px; margin: 48px 0 12px; padding-top: 8px; letter-spacing: -0.01em; }
+.doc-main h3 { font-size: 16px; margin: 28px 0 8px; }
+.doc-lead { color: var(--doc-muted); font-size: 16px; margin: 0 0 32px; max-width: 70ch; }
+.doc-note {
+  border-left: 3px solid var(--doc-accent); background: var(--doc-surface);
+  padding: 10px 14px; border-radius: 0 var(--doc-radius) var(--doc-radius) 0;
+  color: var(--doc-muted); font-size: 14px; margin: 16px 0;
+}
+
+.doc-card {
+  background: var(--doc-surface); border: 1px solid var(--doc-border);
+  border-radius: var(--doc-radius); padding: 20px;
+}
+.doc-grid { display: grid; gap: 16px; }
+.doc-grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.doc-grid.cols-3 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.doc-grid.cols-4 { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+
+table.doc-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.doc-table th, .doc-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--doc-border); vertical-align: top; }
+.doc-table th { color: var(--doc-muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+
+code, .doc-code { font-family: var(--doc-mono); font-size: 13px; }
+code { background: var(--doc-bg); border: 1px solid var(--doc-border); padding: 1px 6px; border-radius: 6px; }
+pre.doc-code {
+  background: var(--doc-surface); border: 1px solid var(--doc-border);
+  border-radius: var(--doc-radius); padding: 14px 16px; overflow-x: auto; margin: 12px 0;
+}
+
+.doc-badge {
+  display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--doc-border); color: var(--doc-muted);
+}
+.doc-badge.ok { color: #1a7f4b; border-color: #1a7f4b55; }
+.doc-badge.warn { color: #b45309; border-color: #b4530955; }
+.doc-badge.fail { color: #b42318; border-color: #b4231855; }
+
+/* ---- 팔레트 스와치 ---- */
+.swatch { border: 1px solid var(--doc-border); border-radius: var(--doc-radius); overflow: hidden; background: var(--doc-surface); }
+.swatch .chip { height: 84px; display: flex; align-items: flex-end; padding: 8px 10px; font-size: 12px; font-weight: 600; }
+.swatch .meta { padding: 10px 12px; font-size: 13px; }
+.swatch .meta b { display: block; }
+.swatch .meta span { color: var(--doc-muted); font-family: var(--doc-mono); font-size: 12px; }
+.ramp { display: flex; border-radius: var(--doc-radius); overflow: hidden; border: 1px solid var(--doc-border); }
+.ramp > div { flex: 1; height: 56px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 4px; font-size: 11px; }
+
+/* ---- 컴포넌트 스펙 블록 ---- */
+.spec { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); gap: 0; }
+.spec .stage { padding: 28px; border-right: 1px solid var(--doc-border); display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.spec .info { padding: 20px; font-size: 14px; }
+@media (max-width: 760px) { .spec { grid-template-columns: 1fr; } .spec .stage { border-right: 0; border-bottom: 1px solid var(--doc-border); } }
+.spec-card { padding: 0; overflow: hidden; }
+.spec-card > header { padding: 12px 20px; border-bottom: 1px solid var(--doc-border); display: flex; justify-content: space-between; align-items: baseline; }
+.spec-card > header h3 { margin: 0; }
+
+/* ---- 워크플로우 SVG는 문서 테마를 따라가도록 변수 사용 ---- */
+svg.flow { width: 100%; height: auto; background: var(--doc-surface); border: 1px solid var(--doc-border); border-radius: var(--doc-radius); }
+svg.flow .node rect, svg.flow .node polygon, svg.flow .node ellipse { fill: var(--doc-bg); stroke: var(--doc-muted); stroke-width: 1.4; }
+svg.flow .node.start rect, svg.flow .node.end rect { fill: var(--doc-accent); stroke: var(--doc-accent); }
+svg.flow .node.start text, svg.flow .node.end text { fill: #fff; }
+svg.flow .node.decision polygon { stroke: var(--doc-accent); }
+svg.flow text { fill: var(--doc-text); font: 13px var(--doc-font); }
+svg.flow .edge { stroke: var(--doc-muted); stroke-width: 1.4; fill: none; }
+svg.flow .edge-label { fill: var(--doc-muted); font-size: 12px; }
+svg.flow marker path { fill: var(--doc-muted); }
+
+@media print {
+  .doc-nav { display: none; }
+  body { background: #fff; }
+}

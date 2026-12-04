@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>워크플로우 · CPC 웹 UI/UX(현재 구현)</title>
+<link rel="stylesheet" href="assets/doc.css">
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/wireframe.css">
+</head>
+<body>
+<nav class="doc-nav">
+  <span class="doc-title">CPC 웹 UI/UX(현재 구현)</span>
+  <a href="index.html">개요</a>
+  <a href="palette.html">색 팔레트</a>
+  <a href="components.html">컴포넌트</a>
+  <a href="workflow.html" aria-current="page">워크플로우</a>
+  <a href="wireframes.html">와이어프레임</a>
+  <span class="doc-spacer"></span>
+  <button type="button" id="theme-toggle" aria-label="테마 전환">테마 전환</button>
+</nav>
+<main class="doc-main">
+<h1>워크플로우 (현재 구현 기준)</h1>
+<p class="doc-lead">실제 배포 모드(aws-start, D-091) 기준의 사용자 흐름 두 가지. 노드 이름은 와이어프레임 화면 이름과 같다. 실패 경로를 함께 그렸다.</p>
+
+<h2 id="flow-prepare">1. 프로젝트를 배포 준비까지</h2>
+<p><span class="doc-badge">시작 조건</span> 서버를 켠 뒤 http://127.0.0.1:5173 &nbsp; <span class="doc-badge">성공 기준</span> 연결 확인이 모두 ✅이고 승인 요청서가 열린다</p>
+<div class="doc-card"><svg class="flow" viewBox="0 0 1522 152" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="워크플로우 다이어그램">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>
+<path class="edge" d="M124.0 64.0 C160.0 64.0 160.0 64.0 196.0 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M323.5 64.0 C359.5 64.0 359.5 64.0 395.5 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M542.5 64.0 C578.5 64.0 578.5 64.0 614.5 64.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="578.5" y="58.0" text-anchor="middle">예</text>
+<path class="edge" d="M469.0 100.0 C469.0 146.0 259.8 134.0 259.8 88.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="364.4" y="138.5" text-anchor="middle">아니오</text>
+<path class="edge" d="M714.0 64.0 C750.0 64.0 750.0 64.0 786.0 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M885.5 64.0 C921.5 64.0 921.5 64.0 957.5 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M1053.5 64.0 C1089.5 64.0 1089.5 64.0 1125.5 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M1308.0 64.0 C1344.0 64.0 1344.0 64.0 1380.0 64.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="1344.0" y="58.0" text-anchor="middle">모두 ✅</text>
+<path class="edge" d="M1216.8 100.0 C1216.8 146.0 1005.5 134.0 1005.5 88.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="1111.1" y="138.5" text-anchor="middle">❌ 고치고 다시</text>
+<g class="node start">
+<rect x="28.0" y="40.0" width="96.0" height="48.0" rx="24"/>
+<text x="76.0" y="68.5" text-anchor="middle">웹 열기</text>
+</g>
+<g class="node process">
+<rect x="196.0" y="40.0" width="127.5" height="48.0" rx="8"/>
+<text x="259.8" y="68.5" text-anchor="middle">프로젝트 시작</text>
+</g>
+<g class="node decision">
+<polygon points="469.0,28.0 542.5,64.0 469.0,100.0 395.5,64.0"/>
+<text x="469.0" y="68.5" text-anchor="middle">분석 성공?</text>
+</g>
+<g class="node process">
+<rect x="614.5" y="40.0" width="99.5" height="48.0" rx="8"/>
+<text x="664.2" y="68.5" text-anchor="middle">설계 화면</text>
+</g>
+<g class="node process">
+<rect x="786.0" y="40.0" width="99.5" height="48.0" rx="8"/>
+<text x="835.8" y="68.5" text-anchor="middle">배포 개요</text>
+</g>
+<g class="node process">
+<rect x="957.5" y="40.0" width="96.0" height="48.0" rx="8"/>
+<text x="1005.5" y="68.5" text-anchor="middle">AWS 연결</text>
+</g>
+<g class="node decision">
+<polygon points="1216.8,28.0 1308.0,64.0 1216.8,100.0 1125.5,64.0"/>
+<text x="1216.8" y="68.5" text-anchor="middle">연결 확인 통과?</text>
+</g>
+<g class="node end">
+<rect x="1380.0" y="40.0" width="113.5" height="48.0" rx="24"/>
+<text x="1436.8" y="68.5" text-anchor="middle">승인 요청서</text>
+</g>
+</svg>
+</div>
+<table class="doc-table">
+  <tr><th>단계</th><th>사용자가 하는 일</th><th>실패·예외</th></tr>
+  <tr><td>프로젝트 시작</td><td>폴더 경로 입력·폴더 끌어 놓기·GitHub 저장소 고르기 중 하나 → 분석</td><td>분석 실패 문구, 다시 고르기. 다른 요청을 시작하면 앞 요청은 취소된다</td></tr>
+  <tr><td>설계 화면</td><td>분석 결과로 만든 설계서 확인, 「앱 실행」 넣기(GitHub 저장소일 때), 「이 설계서로 배포 준비 →」</td><td>잠금·해시가 없는 의존성이면 앱 실행을 넣지 않는다(D-091 ③)</td></tr>
+  <tr><td>배포 개요</td><td>준비 상태 칸 확인, 「배포 승인 요청서 보기」 또는 AWS 연결로</td><td>모드가 배포를 닫았으면 이유 표시</td></tr>
+  <tr><td>AWS 연결</td><td>「이 역할로 연결(확인)」 → 읽기만 하는 확인(D-094)</td><td>❌ 항목마다 할 일·콘솔 링크. 역할이 없으면 설정 마법사(터미널)로 만든다 — <b>웹 밖의 단계</b></td></tr>
+</table>
+
+<h2 id="flow-deploy">2. 승인하고 만든 뒤 되돌리기</h2>
+<p><span class="doc-badge">시작 조건</span> 연결 확인 통과 &nbsp; <span class="doc-badge">성공 기준</span> 이번 배포가 만든 자원이 모두 지워진다</p>
+<div class="doc-card"><svg class="flow" viewBox="0 0 1276 152" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="워크플로우 다이어그램">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>
+<path class="edge" d="M141.5 64.0 C177.5 64.0 177.5 64.0 213.5 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M355.0 64.0 C391.0 64.0 391.0 64.0 427.0 64.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="391.0" y="58.0" text-anchor="middle">예</text>
+<path class="edge" d="M284.2 100.0 C284.2 146.0 84.8 134.0 84.8 88.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="184.5" y="138.5" text-anchor="middle">아니오·새 코드</text>
+<path class="edge" d="M526.5 64.0 C562.5 64.0 562.5 64.0 598.5 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M719.5 64.0 C755.5 64.0 755.5 64.0 791.5 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M891.0 64.0 C927.0 64.0 927.0 64.0 963.0 64.0" marker-end="url(#arr)"/>
+<path class="edge" d="M526.5 64.0 C744.8 64.0 744.8 64.0 963.0 64.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="744.8" y="58.0" text-anchor="middle">바로 지우기</text>
+<path class="edge" d="M1076.5 64.0 C1112.5 64.0 1112.5 64.0 1148.5 64.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="1112.5" y="58.0" text-anchor="middle">모두 지움</text>
+<path class="edge" d="M1019.8 88.0 C1019.8 134.0 1019.8 134.0 1019.8 88.0" marker-end="url(#arr)"/>
+<text class="edge-label" x="1019.8" y="126.5" text-anchor="middle">남음·50분 자동</text>
+<g class="node start">
+<rect x="28.0" y="40.0" width="113.5" height="48.0" rx="24"/>
+<text x="84.8" y="68.5" text-anchor="middle">승인 요청서</text>
+</g>
+<g class="node decision">
+<polygon points="284.2,28.0 355.0,64.0 284.2,100.0 213.5,64.0"/>
+<text x="284.2" y="68.5" text-anchor="middle">MFA 맞음?</text>
+</g>
+<g class="node process">
+<rect x="427.0" y="40.0" width="99.5" height="48.0" rx="8"/>
+<text x="476.8" y="68.5" text-anchor="middle">배포 결과</text>
+</g>
+<g class="node process">
+<rect x="598.5" y="40.0" width="121.0" height="48.0" rx="8"/>
+<text x="659.0" y="68.5" text-anchor="middle">앱 응답 확인</text>
+</g>
+<g class="node process">
+<rect x="791.5" y="40.0" width="99.5" height="48.0" rx="8"/>
+<text x="841.2" y="68.5" text-anchor="middle">운영 화면</text>
+</g>
+<g class="node process">
+<rect x="963.0" y="40.0" width="113.5" height="48.0" rx="8"/>
+<text x="1019.8" y="68.5" text-anchor="middle">자원 지우기</text>
+</g>
+<g class="node end">
+<rect x="1148.5" y="40.0" width="99.5" height="48.0" rx="24"/>
+<text x="1198.2" y="68.5" text-anchor="middle">정리 완료</text>
+</g>
+</svg>
+</div>
+<table class="doc-table">
+  <tr><th>단계</th><th>사용자가 하는 일</th><th>실패·예외</th></tr>
+  <tr><td>승인 요청서</td><td>요금 확인 체크 → MFA 6자리 → 「승인하고 만들기」</td><td>코드가 틀리거나 이미 쓴 코드: 안내 후 새 코드로 다시(시작 횟수 되돌림). 보류·재개 가능(코드는 버려짐)</td></tr>
+  <tr><td>배포 결과</td><td>같은 카드 안에 실행 결과와 되돌리기 카드가 나온다</td><td>계획대로 끝나지 않으면 운영 화면으로 넘어가지 않는다</td></tr>
+  <tr><td>앱 응답 확인</td><td>「앱 응답 확인」(앱을 넣었을 때만)</td><td>서비스 꺼짐·응답 없음·플러그인 없음 문구</td></tr>
+  <tr><td>운영 화면</td><td>서버 상태 조회(읽기 전용) + 되돌리기 카드</td><td>배포 세션이 끝났으면 조회 불가 안내</td></tr>
+  <tr><td>자원 지우기</td><td>「이번 배포가 만든 자원 지우기」(세션이 끝났으면 MFA 다시 입력)</td><td>남은 자원 → 2분마다 재시도(최대 30번). 50분이 되면 서버가 스스로 지운다</td></tr>
+</table>
+
+<h2>화면 목록</h2>
+<table class="doc-table">
+  <tr><th>화면</th><th>경로(파일)</th><th>와이어프레임</th></tr>
+  <tr><td>프로젝트 시작</td><td><code>pages/ProjectStart</code></td><td>작성</td></tr>
+  <tr><td>설계 화면</td><td><code>pages/Design</code></td><td>작성</td></tr>
+  <tr><td>배포 개요</td><td><code>pages/Deploy</code>(overview)</td><td>작성</td></tr>
+  <tr><td>AWS 연결</td><td><code>pages/Deploy</code>(aws)</td><td>작성</td></tr>
+  <tr><td>승인 요청서 · 배포 결과</td><td><code>pages/Deploy</code>(approval) + <code>components/Teardown</code></td><td>작성</td></tr>
+  <tr><td>운영 화면</td><td><code>pages/Ops</code></td><td>작성</td></tr>
+  <tr><td>정리 화면</td><td><code>pages/Cleanup</code></td><td>미작성 — 실제 배포 모드에서는 닫힘(D-084)</td></tr>
+  <tr><td>로그인·GitHub 선택·작업 기록·Agent 패널</td><td><code>components/AuthGate·GithubPicker·HistoryPanel·AgentPanel</code></td><td>미작성(보조 화면)</td></tr>
+</table>
+
+</main>
+<script>
+(function () {
+  var root = document.documentElement, btn = document.getElementById('theme-toggle');
+  try { var saved = localStorage.getItem('doc-theme'); if (saved) root.setAttribute('data-theme', saved); } catch (e) {}
+  btn.addEventListener('click', function () {
+    var dark = root.getAttribute('data-theme') === 'dark' ||
+      (!root.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
+    var next = dark ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    try { localStorage.setItem('doc-theme', next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
