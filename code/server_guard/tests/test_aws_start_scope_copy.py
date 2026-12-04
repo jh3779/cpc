@@ -108,6 +108,12 @@ def test_ops_copy_in_aws_start_mode():
     for key in ("opsAddressText", "opsAddressBadge", "opsDelete", "opsExpiry"):
         assert f"AWS_START_SCOPE.{key}" in container, key
     assert "mapOpsStatusToOverview(response, backend.mode === 'aws-start' ? AWS_START_OPS_COPY : null)" in container   # 모드를 넘겨야 분기가 실제로 쓰인다
+    # #251 리뷰: 조회 전 화면도 실제 배포 모드면 「외부 접속 없음」(조회 결과가 아니라 모드의 전제), 상세 행은 「만료까지」가 아닌 규칙 레이블
+    assert "emptyOverview(backend.label, backend.mode === 'aws-start' ? AWS_START_OPS_COPY : null)" in container
+    empty = container[container.index("function emptyOverview("):container.index("const AWS_START_OPS_COPY")]
+    assert "awsStart ? { badgeLabel: awsStart.addressBadge, url: awsStart.addressText }" in empty
+    assert "{ label: awsStart.expiryLabel, value: awsStart.expiry }" in mapper and "AWS_START_SCOPE.opsExpiryLabel" in container
+    assert "만료" not in _scope()["opsExpiryLabel"]
 
 
 def test_teardown_card_shows_one_deadline():

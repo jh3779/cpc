@@ -73,7 +73,7 @@ function uncheckedCard(status: OpsStatusResponse): OpsStatusCard {
 
 // 실제 배포 모드(aws-start)의 문구 — 들어오는 연결이 없고 정리 화면을 쓰지 않으며, 만료는 설계서 기한이 아니라 만든 뒤 50분 자동 삭제다.
 // 호출하는 쪽(OpsPageContainer)이 lib/awsStartScope의 값을 넘긴다. 이 파일은 타입 import만 둔다(Node로 직접 실행하는 시험 — test_ops_attention_frontend.py).
-export type OpsAwsStartCopy = { addressBadge: string; addressText: string; deleteNote: string; expiry: string }
+export type OpsAwsStartCopy = { addressBadge: string; addressText: string; deleteNote: string; expiry: string; expiryLabel: string }
 
 export function mapOpsStatusToOverview(status: OpsStatusResponse, awsStart?: OpsAwsStartCopy | null): OpsOverviewData {
   const attention = mapAttention(status.attention)
@@ -101,7 +101,10 @@ export function mapOpsStatusToOverview(status: OpsStatusResponse, awsStart?: Ops
         { label: '먼저 볼 것', value: attentionRow(attention, item.kind, item.id) },
         { label: '표시', value: item.flags.join(', ') || '없음' },
         { label: '만든 지', value: `${item.age_days}일` },
-        { label: '만료까지', value: awsStart ? awsStart.expiry : item.days_left === null ? '만료일 태그를 읽지 못했거나 없음' : `${item.days_left}일` },
+        // 실제 배포 모드: 남은 시간이 아니라 규칙이다(정확한 시각은 배포 화면의 되돌리기 카드) — 레이블도 「만료까지」가 아니게(#251 리뷰)
+        awsStart
+          ? { label: awsStart.expiryLabel, value: awsStart.expiry }
+          : { label: '만료까지', value: item.days_left === null ? '만료일 태그를 읽지 못했거나 없음' : `${item.days_left}일` },
       ],
     })),
     suggestion: {

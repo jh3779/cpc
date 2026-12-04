@@ -3,6 +3,7 @@ import OpsPage from './OpsPage'
 import OpsActionPanel from './OpsActionPanel'
 import { fetchOpsStatus, OpsActionError } from './opsActions'
 import { mapOpsStatusToOverview } from './mapApiToOpsData'
+import type { OpsAwsStartCopy } from './mapApiToOpsData'
 import { AWS_START_SCOPE } from '../../lib/awsStartScope'
 import { useBackendMode } from '../../hooks/useBackendMode'
 import Teardown from '../../components/Teardown/Teardown'
@@ -12,11 +13,12 @@ import './OpsPageContainer.css'
 
 // mock 모드: 지금까지의 화면 시안(모의 데이터)을 그대로 보인다.
 // engine·aws 모드: 모의 데이터를 보이지 않는다 — 조회하기 전에는 비어 있고, 조회하면 서버가 읽은 값만 보인다(읽기 전용).
-function emptyOverview(label: string): OpsOverviewData {
+// awsStart: 실제 배포 모드면 조회 전에도 「외부 접속 없음」을 보인다(조회 결과가 아니라 이 모드의 고정 전제 — #251 리뷰)
+function emptyOverview(label: string, awsStart?: OpsAwsStartCopy | null): OpsOverviewData {
   return {
     summaryLine: `${label} · 아직 조회하지 않았어요`,
     statusCards: [{ label: '서버 상태', value: '조회 전', note: '위의 「현재 상태 조회」를 눌러 주세요.' }],
-    testAddress: { badgeLabel: '확인 안 함', url: '조회 전' },
+    testAddress: awsStart ? { badgeLabel: awsStart.addressBadge, url: awsStart.addressText } : { badgeLabel: '확인 안 함', url: '조회 전' },
     attention: { received: false, countLabel: '조회 전', note: '조회하기 전에는 주의 목록이 없어요.', entries: [] },
     resources: [],
     resourceDetails: [],
@@ -26,11 +28,12 @@ function emptyOverview(label: string): OpsOverviewData {
 }
 
 // 실제 배포 모드의 운영 화면 문구(lib/awsStartScope) — 매퍼는 import 없이 값만 받는다
-const AWS_START_OPS_COPY = {
+const AWS_START_OPS_COPY: OpsAwsStartCopy = {
   addressBadge: AWS_START_SCOPE.opsAddressBadge,
   addressText: AWS_START_SCOPE.opsAddressText,
   deleteNote: AWS_START_SCOPE.opsDelete,
   expiry: AWS_START_SCOPE.opsExpiry,
+  expiryLabel: AWS_START_SCOPE.opsExpiryLabel,
 }
 
 export default function OpsPageContainer({
@@ -85,7 +88,7 @@ export default function OpsPageContainer({
   return (
     <OpsPage
       key={live?.key ?? 'empty'}
-      data={live?.data ?? emptyOverview(backend.label)}
+      data={live?.data ?? emptyOverview(backend.label, backend.mode === 'aws-start' ? AWS_START_OPS_COPY : null)}
       headerNote={backend.label}
       onNavigate={onNavigate}
       toolbar={toolbar}
