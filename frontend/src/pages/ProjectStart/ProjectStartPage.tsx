@@ -9,6 +9,8 @@ import { readDroppedFolder } from '../../lib/readDroppedFolder'
 import HistoryPanel from '../../components/HistoryPanel/HistoryPanel'
 import NextStep from '../../components/NextStep/NextStep'
 import GithubPicker from '../../components/GithubPicker/GithubPicker'
+import { useBackendMode } from '../../hooks/useBackendMode'
+import { AWS_START_SCOPE } from '../../lib/awsStartScope'
 import './ProjectStartPage.css'
 
 type Tab = 'source' | 'goal'
@@ -264,6 +266,8 @@ function GoalConfirmation({
   onBack: () => void
   onNavigate?: (step: StepKey) => void
 }) {
+  // 실제 배포 모드에서는 고정 예시·설계서 기한 대신 이 모드가 실제로 하는 범위를 보여 준다(D-091)
+  const isAwsStart = useBackendMode().mode === 'aws-start'
   if ((sourceType === 'folder' || sourceType === 'github') && analyzeResult) {
     const { profile, design } = analyzeResult
     return (
@@ -286,13 +290,14 @@ function GoalConfirmation({
             </div>
             <div className="ps-goal-field">
               <p className="ps-goal-field-label">사용 기한</p>
-              <div className="ps-goal-field-value">{design.ttl_days}일</div>
+              <div className="ps-goal-field-value">{isAwsStart ? AWS_START_SCOPE.ttl : `${design.ttl_days}일`}</div>
             </div>
           </div>
           <p className="ps-card-note">
             제안 자원: {design.resources.map((r) => RESOURCE_KIND_KO[r.kind] ?? r.kind).join(' · ')} · 접속 방식{' '}
             {design.access}. 규칙 분석기가 제안한 값이며 실제 생성·배포는 아직 하지 않아요.
           </p>
+          {isAwsStart && <p className="ps-card-note">{AWS_START_SCOPE.goalNote}</p>}
         </div>
         <NextStep label="다음 · 설계서 보기" onClick={() => onNavigate?.('design')} />
         <button type="button" className="ps-back-button" onClick={onBack}>
@@ -328,6 +333,7 @@ function GoalConfirmation({
         <p className="ps-card-note">
           예시 목표예요. $10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요.
         </p>
+        {isAwsStart && <p className="ps-card-note">{AWS_START_SCOPE.goalNote}</p>}
       </div>
       <NextStep label="다음 · 설계서 예시 보기" onClick={() => onNavigate?.('design')} />
       <button type="button" className="ps-back-button" onClick={onBack}>
@@ -353,6 +359,7 @@ export default function ProjectStartPage({
   const [activeTab, setActiveTab] = useState<Tab>('source')
   const [sourceType, setSourceType] = useState<SourceType>(() => (current ? (current.origin === 'github' ? 'github' : 'folder') : null))
   const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(() => (current ? toAnalyzeResult(current) : null))
+  const isAwsStart = useBackendMode().mode === 'aws-start' // 머리말 칩도 실제 배포 모드에서는 실제 범위로
 
   // 진행 중인 분석 요청은 하나뿐이다. 새로 시작·지우기·직접 설명·화면 떠남이면 앞 요청을 취소하고 그 응답은 버린다 —
   // 취소한 프로젝트가 늦게 도착해 다시 승인 대상이 되지 않게(#216 리뷰). 새 분석을 시작하면 앞 계획도 바로 내려놓는다.
@@ -380,7 +387,7 @@ export default function ProjectStartPage({
     <AppLayout activeStep="start" onSelectStep={onNavigate}>
       <div className="ps-header">
         <h1 className="ps-title">프로젝트 시작</h1>
-        <div className="ps-summary-chip">팀 테스트 · 7일 · $10</div>
+        <div className="ps-summary-chip">{isAwsStart ? AWS_START_SCOPE.chip : '팀 테스트 · 7일 · $10'}</div>
       </div>
       <ProgressTabs activeTab={activeTab} onSelect={setActiveTab} />
       {activeTab === 'source' ? (
