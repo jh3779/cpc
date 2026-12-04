@@ -85,3 +85,39 @@
 
 - CPC 쪽: 위 세 파일(저장소 밖, 소유자 컴퓨터)을 같은 방식으로 다시 연다.
 - AWS 쪽(읽기 전용, 소유자 실행): 시드니 EC2 목록에서 위 서버가 「종료됨」인지, IAM에 `sg-stutee-ssm-role-e82a573e9685`·`sg-stutee-ssm-profile-e82a573e9685`가 없는지, 태그 `provision-id=plan-start-check-stutee-202612040501-e82a573e9685`가 붙은 자원이 없는지 본다. 이 결과를 원문으로 남기면 1절의 ⚠️를 ✅로 바꿀 수 있다.
+
+## 6. 같은 날 추가 실행 2회(16:10·16:15 KST, 소유자 실행 — 시연 녹화로 보임)
+
+체크포인트 #49 세션이 같은 세 기록 파일을 직접 열어 옮겼다(자동 생성, 계정 번호·자원 ID 가림). 판정은 1절과 같다: 생성·되돌리기·남은 것 0개 ✅(CPC 기록), RDS 재조회 ⚠️(의도된 경고), **AWS 쪽 잔존 확인은 이 두 실행에 대해 받지 않았다 ⬜**, 앱 실행·50분 자동 되돌리기 ⬜(두 번 모두 직접 되돌림).
+
+### `plan-start-check-stutee-202612040709-f79a4a5e11ce`
+
+| 시각(UTC) | 사건 | 코드 | 대상 |
+|---|---|---|---|
+| 2026-12-04T07:10:21 | gate_decision | ok | `plan-start-check-stutee-202612040709-f79a4a5e11ce` |
+| 2026-12-04T07:10:29 | provisioned | security_group | `sg-09d6…5496` |
+| 2026-12-04T07:10:31 | provisioned | role | `sg-stutee-ssm-role-f79a4a5e11ce` |
+| 2026-12-04T07:10:33 | provisioned | instance_profile | `sg-stutee-ssm-profile-f79a4a5e11ce` |
+| 2026-12-04T07:10:49 | provisioned | instance | `i-03b8…3f83` |
+| 2026-12-04T07:12:58 | executed | deploy_teardown_done | `plan-start-check-stutee-202612040709-f79a4a5e11ce` |
+
+원장: 07:10:13Z start → 07:10:57Z finish(outcome=created, created=4) → 07:12:58Z teardown(outcome=done, left=0)
+
+상태 파일: `phase=executed`, `app=None`, `teardown.status=done`, `auto=False`, `left=[]`, `errors=['db_instance:AccessDenied', 'final_list:db_instance:AccessDenied']`
+
+### `plan-start-check-servertest-sample-202612040714-0193df65ea1f`
+
+| 시각(UTC) | 사건 | 코드 | 대상 |
+|---|---|---|---|
+| 2026-12-04T07:15:16 | gate_decision | ok | `plan-start-check-servertest-sample-202612040714-0193df65ea1f` |
+| 2026-12-04T07:15:24 | provisioned | security_group | `sg-0260…8882` |
+| 2026-12-04T07:15:25 | provisioned | role | `sg-servertest-sample-ssm-role-0193df65ea1f` |
+| 2026-12-04T07:15:27 | provisioned | instance_profile | `sg-servertest-sample-ssm-profile-0193df65ea1f` |
+| 2026-12-04T07:15:36 | provisioned | instance | `i-0734…5946` |
+| 2026-12-04T07:17:41 | executed | deploy_teardown_done | `plan-start-check-servertest-sample-202612040714-0193df65ea1f` |
+
+원장: 07:15:09Z start → 07:15:43Z finish(outcome=created, created=4) → 07:17:41Z teardown(outcome=done, left=0)
+
+상태 파일: `phase=executed`, `app=None`, `teardown.status=done`, `auto=False`, `left=[]`, `errors=['db_instance:AccessDenied', 'final_list:db_instance:AccessDenied']`
+
+원장 합계(12-04): 시작 8 · 세션 전 실패로 되돌림 5 → **사용 3/5**(남은 시작 2회).
