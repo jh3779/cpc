@@ -1158,13 +1158,12 @@ def test_each_failure_says_what_to_do_without_account_numbers(monkeypatch, fake,
         assert checks["role"]["status"] == "unchecked"
 
 
-@pytest.mark.parametrize("fake", [
-    lambda: FakeAwsSession(role_error=_client_error("AccessDenied")),
-    lambda: FakeAwsSession(role_error=_client_error("NoSuchEntity")),
-    lambda: FakeAwsSession(policies=("other",)),
+@pytest.mark.parametrize("fake,page", [
+    (lambda: FakeAwsSession(role_error=_client_error("NoSuchEntity")), "#/stacks/create"),   # 역할이 없다 → 새 스택 화면
+    (lambda: FakeAwsSession(role_error=_client_error("AccessDenied")), "#/stacks"),          # 읽지 못했다 → 스택이 있는지부터(없으면 새 스택)
 ])
-def test_missing_role_help_leads_with_the_console_upload_not_an_admin_cli(monkeypatch, fake):
-    """역할이 없거나 다르면 안내는 **콘솔에서 템플릿 파일 업로드**가 먼저다(관리자 CLI 키 없이, 관리자 콘솔 로그인 한 번) — 2026-12-04 소유자 지적
+def test_missing_role_help_leads_with_the_console_upload_not_an_admin_cli(monkeypatch, fake, page):
+    """역할이 없거나 읽히지 않으면 안내는 **콘솔에서 템플릿 파일 업로드**가 먼저다(관리자 CLI 키 없이, 관리자 콘솔 로그인 한 번) — 2026-12-04 소유자 지적
     「관리자 cli를 사용할거면 굳이 이것을 사용할 이유가 없잖아」. 마법사는 대안으로만. 안내의 파일·스택 이름·리전은 마법사가 쓰는 값과 같아야 한다."""
     import pathlib, re
     REPO = pathlib.Path(__file__).resolve().parents[3]
@@ -1175,17 +1174,46 @@ def test_missing_role_help_leads_with_the_console_upload_not_an_admin_cli(monkey
     stack = re.search(r'^STACK="(.+?)"', setup, re.M).group(1)
     region = re.search(r'^REGION="(.+?)"', setup, re.M).group(1)
     assert (REPO / template).is_file()
-    assert help_text.index("콘솔") < help_text.index("web_aws_setup.sh")        # 콘솔 경로가 먼저, 마법사는 뒤(대안)
+    assert help_text.index("템플릿 파일 업로드") < help_text.index("web_aws_setup.sh")   # 콘솔 경로가 먼저, 마법사는 뒤(대안)
     assert template in help_text and stack in help_text and region in help_text
-    assert "관리자 CLI 키는 필요 없어요" in help_text
-    assert link == f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}#/stacks/create"
+    assert "관리자 CLI 키는 필요 없어요" in help_text and "**" not in help_text       # 화면은 글자 그대로 보여 준다(마크다운 아님)
+    assert link == f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}{page}"
     assert ACCT not in repr(role)
+
+
+def test_access_denied_tells_to_look_for_the_stack_before_creating_one(monkeypatch):
+    """#241 리뷰: 읽지 못함(AccessDenied)은 역할이 없을 수도, 테스터 권한만 빠졌을 수도 있다 — 스택이 있으면 새로 만들지 말라고 한다(이름 충돌)."""
+    role = _real_check(monkeypatch, FakeAwsSession(role_error=_client_error("AccessDenied")))["role"]
+    assert "스택이 없으면" in role["help"] and "스택이 있으면 새로 만들지 말고" in role["help"] and "sg-start-tester" in role["help"]
+
+
+@pytest.mark.parametrize("fake", [
+    lambda: FakeAwsSession(policies=("other",)),                       # 역할은 있는데 시작용 정책이 없다
+    lambda: FakeAwsSession(truncated=True),                            # 역할은 있는데 끝까지 확인하지 못했다
+    lambda: FakeAwsSession(managed_error=_client_error("AccessDenied")),
+])
+def test_an_existing_role_is_never_sent_to_create_a_new_stack(monkeypatch, fake):
+    """#241 리뷰: 역할이 이미 있으면 같은 이름을 만드는 새 스택은 실패한다 — 역할 화면·기존 스택의 드리프트로 보낸다."""
+    role = _real_check(monkeypatch, fake())["role"]
+    assert role["link"] == "https://console.aws.amazon.com/iam/home#/roles"
+    assert "이름이 겹쳐 실패" in role["help"] and "템플릿 파일 업로드" not in role["help"] and "드리프트" in role["help"]
 
 
 def test_a_changed_role_points_to_the_role_page_not_a_new_stack(monkeypatch):
     """이미 있는 역할의 정책이 다르면 새 스택을 만들 일이 아니다 — 역할 화면으로 보낸다."""
     role = _real_check(monkeypatch, FakeAwsSession(document=_widened_policy()))["role"]
     assert role["link"] == "https://console.aws.amazon.com/iam/home#/roles" and "템플릿 파일 업로드" not in role["help"]
+
+
+def test_the_deploy_page_leads_with_the_console_before_any_check():
+    """#241 리뷰: 연결 확인을 누르기 전에 먼저 읽는 준비 단계·설명도 콘솔 경로가 먼저다(마법사는 대안)."""
+    import pathlib
+    page = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/pages/Deploy/DeployPage.tsx").read_text(encoding="utf-8")
+    assert "설정 마법사)'" not in page and "AWS 콘솔에서 템플릿)'" in page
+    desc = page[page.index("서버를 켤 때 정한 역할이에요"):]
+    desc = desc[:desc.index("</p>")]
+    assert desc.index("템플릿 파일 업로드") < desc.index("web_aws_setup.sh") and "sg-start-permissions" in desc
+    assert "CFN템플릿-시작용-v01.json" in desc and "관리자 CLI 키는 필요 없어요" in desc
 
 
 def test_console_link_falls_back_for_an_unexpected_region():

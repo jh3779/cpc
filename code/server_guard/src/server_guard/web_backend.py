@@ -139,13 +139,41 @@ def stack_console_link(region: str) -> str:
     return "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
 
 
-def _setup_help(region: str) -> str:
-    """시작용 역할·정책이 없거나 다를 때의 할 일 — **콘솔 업로드가 먼저**(관리자 콘솔 로그인 한 번이면 되고 관리자 CLI 키가 필요 없다),
-    터미널 마법사는 대안(2026-12-04 소유자 지적: 관리자 CLI를 쓸 거면 굳이 CPC를 쓸 이유가 없다)."""
+def stack_list_link(region: str) -> str:
+    """CloudFormation 스택 목록 콘솔 주소(스택이 이미 있는지 볼 때) — 리전 처리는 위와 같다."""
+    if _REGION_RE.fullmatch(region or ""):
+        return f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}#/stacks"
+    return "https://console.aws.amazon.com/cloudformation/home#/stacks"
+
+
+def _create_steps(region: str) -> str:
     return (f"AWS 콘솔에 관리자로 로그인해(리전 {region}) CloudFormation → 스택 생성 → 「템플릿 파일 업로드」에서 "
             f"저장소의 {START_TEMPLATE_PATH}를 올리고, 스택 이름 {START_STACK_NAME}로 만들어 주세요"
-            f"(처음 한 번 · 약 2분 · 관리자 CLI 키는 필요 없어요 · 마지막 화면의 IAM 리소스 생성 확인란에 체크). "
-            f"만든 뒤 「다시 확인」을 누르면 돼요. 관리자 CLI 프로파일이 이미 있다면 터미널의 「bash scripts/web_aws_setup.sh」도 같은 스택을 만들어요.")
+            f"(처음 한 번 · 약 2분 · 관리자 CLI 키는 필요 없어요 · 마지막 화면의 IAM 리소스 생성 확인란에 체크)")
+
+
+WIZARD_ALT = "관리자 CLI 프로파일이 이미 있다면 터미널의 「bash scripts/web_aws_setup.sh」도 같은 스택을 만들어요."
+
+
+def _setup_help(region: str) -> str:
+    """역할이 **없을 때**(NoSuchEntity)의 할 일 — 콘솔 업로드가 먼저(관리자 콘솔 로그인 한 번, 관리자 CLI 키 불필요), 마법사는 대안
+    (2026-12-04 소유자 지적: 관리자 CLI를 쓸 거면 굳이 CPC를 쓸 이유가 없다)."""
+    return (f"{_create_steps(region)}. 만든 뒤 「다시 확인」을 누르면 돼요. 같은 이름의 정책(sg-start-boundary·sg-start-tester)이 남아 있으면 "
+            f"스택이 이름이 겹쳐 실패해요 — 그때는 IAM에서 남은 것을 먼저 확인해요. {WIZARD_ALT}")
+
+
+def _access_denied_help(region: str) -> str:
+    """테스터가 역할을 **읽지 못할 때**(AccessDenied 등) — 역할이 없을 수도, 테스터 권한만 빠졌을 수도 있다. 둘 다 같은 스택이 만드므로 스택부터 본다(#241 리뷰)."""
+    return (f"테스터 sg-tester의 읽기 권한(관리형 정책 sg-start-tester)과 역할은 스택 {START_STACK_NAME}이 함께 만들어요. "
+            f"CloudFormation 스택 목록(리전 {region})에서 이 스택이 없으면: {_create_steps(region)}. "
+            f"스택이 있으면 새로 만들지 말고(이름이 겹쳐 실패해요) IAM 사용자 sg-tester에 sg-start-tester가 붙어 있는지 확인해요. {WIZARD_ALT}")
+
+
+def _existing_role_help() -> str:
+    """역할은 **이미 있는데** 정책이 없거나 끝까지 확인하지 못했을 때 — 새 스택은 이름이 겹쳐 실패하므로 있는 역할·스택을 고친다(#241 리뷰)."""
+    return (f"역할이 이미 있어 새 스택을 만들면 이름이 겹쳐 실패해요. 스택 {START_STACK_NAME}로 만든 역할이면 CloudFormation에서 그 스택의 "
+            f"드리프트 감지로 바뀐 곳을 보고 되돌려요. 손으로 만든 역할이면 IAM 역할 화면에서 인라인 정책 sg-start-v03만 저장소 정책과 같게 두고 다른 정책은 떼요. "
+            f"테스터 sg-tester에 읽기 권한(sg-start-tester)이 붙어 있는지도 확인해요.")
 
 
 def _check(key: str, label: str, status: str, detail: str = "", help: str | None = None, link: str | None = None) -> dict[str, Any]:
@@ -166,7 +194,6 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
     role_name = config.role_arn.rsplit("/", 1)[-1]
     later = [_check("boundary", "권한 경계 sg-start-boundary", "unchecked", "승인할 때 AWS가 확인해요(테스터 권한으로는 읽지 않아요)."),
              _check("mfa", "MFA 장치", "unchecked", "승인할 때 요청서에 넣는 코드로 AWS가 확인해요.")]
-    setup_help, setup_link = _setup_help(config.region), stack_console_link(config.region)
     configure = f"터미널에서 「aws configure --profile {config.profile}」로 sg-tester 사용자의 접근 키를 넣어 주세요(키는 CPC가 받지 않아요)."
 
     def rest(*keys: str) -> list[dict[str, Any]]:
@@ -199,14 +226,17 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
         names = session.client("iam").list_role_policies(RoleName=role_name).get("PolicyNames", [])
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "unknown")
-        detail = "역할이 없어요." if code == "NoSuchEntity" else f"역할을 읽지 못했어요({code}) — 역할이 없거나 테스터 권한 정책(sg-start-tester)이 아직 없어요."
-        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", detail, setup_help, setup_link))
+        if code == "NoSuchEntity":                               # 역할이 없다 → 새 스택(콘솔 업로드)
+            checks.append(_check("role", f"시작용 역할 {role_name}", "fail", "역할이 없어요.", _setup_help(config.region), stack_console_link(config.region)))
+        else:                                                    # 읽지 못했다 → 스택이 있는지부터(없으면 새 스택, 있으면 테스터 권한)
+            checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할을 읽지 못했어요({code}) — 역할이 없거나 테스터 권한 정책(sg-start-tester)이 아직 없어요.",
+                                 _access_denied_help(config.region), stack_list_link(config.region)))
         return checks + later
     except BotoCoreError as exc:
         checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"AWS에 연결하지 못했어요({type(exc).__name__}).", None, None))
         return checks + later
     if START_POLICY_NAME not in names:
-        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할은 있지만 시작용 정책 {START_POLICY_NAME}이 붙어 있지 않아요.", setup_help, setup_link))
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할은 있지만 시작용 정책 {START_POLICY_NAME}이 붙어 있지 않아요.", _existing_role_help(), CONSOLE_IAM_ROLES))
         return checks + later
     try:
         local = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
@@ -222,7 +252,7 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
                              "역할의 정책을 저장소 정책과 같게 되돌려 주세요(추가로 붙은 정책은 떼기). 설정 마법사로 만든 스택이면 CloudFormation의 드리프트 감지로 바뀐 곳을 볼 수 있어요.",
                              CONSOLE_IAM_ROLES))                         # 이미 있는 역할을 되돌리는 일 — 새 스택이 아니라 역할 화면으로
     else:
-        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할의 정책을 끝까지 확인하지 못했어요 — {why}", setup_help, setup_link))
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할의 정책을 끝까지 확인하지 못했어요 — {why}", _existing_role_help(), CONSOLE_IAM_ROLES))
     return checks + later
 
 
