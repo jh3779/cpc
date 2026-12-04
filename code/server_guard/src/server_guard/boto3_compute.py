@@ -183,10 +183,12 @@ class _ComputeMixin:
         if ids:
             kw["SnapshotIds"] = ids
         out: list[Snapshot] = []
-        for s in self.ec2.describe_snapshots(**kw)["Snapshots"]:
-            out.append(Snapshot(id=s["SnapshotId"], tags=self._tags(s.get("Tags")), created_at=s["StartTime"],
-                                volume_id=s.get("VolumeId", ""),
-                                state="completed" if s["State"] == "completed" else "pending"))
+        # 모든 페이지를 읽는다(#256 자동 리뷰) — 한 번만 부르면 NextToken 뒤 스냅샷(원본 없는 스냅샷·같은 요청의 기존 백업)을 조용히 놓친다
+        for page in self.ec2.get_paginator("describe_snapshots").paginate(**kw):
+            for s in page["Snapshots"]:
+                out.append(Snapshot(id=s["SnapshotId"], tags=self._tags(s.get("Tags")), created_at=s["StartTime"],
+                                    volume_id=s.get("VolumeId", ""),
+                                    state="completed" if s["State"] == "completed" else "pending"))
         return out
 
     def stop(self, resource_id: str) -> None:
