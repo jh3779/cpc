@@ -223,3 +223,12 @@
 - **Date**: 2026-12-04
 - **관련**: `tests/test_app_run.py`(`test_the_app_check_statuses_match_the_screen_type`) · `tests/test_web_aws_start.py`(`test_the_screen_sends_and_reads_the_same_mfa_fields_as_the_server`) · `tests/test_web_github.py`(`test_the_screen_parser_keeps_every_field_of_the_analysis_response` — 첫 사례 #227을 직접 잡는 시험) · HANDOFF Failed Attempts 119.
 - **되돌리는 방법**: 이 항목을 `Superseded`로 바꾼다.
+
+## DEC-023: 실제 클라우드로 보내는 값은 저장소의 정책 원본 조건과 시험으로 대조하고, 거절 원인을 하나로 뭉뚱그려 보여 주지 않는다
+- **Decision**: 실제 클라우드 호출에 들어가는 값(세션 태그·자원 이름·ARN 모양 등)이 IAM 정책·신뢰 정책의 조건(`StringLike`·이름 패턴)에 걸리면, 같은 PR에 **저장소의 정책 원본(JSON·템플릿)에서 조건을 읽어 코드가 실제로 보내는 값이 통과하는지 대조하는 시험**을 둔다(가짜 클라우드는 정책을 평가하지 않으므로). 실제 실행에서 같은 거절이 반복되면 원인 후보를 하나씩 떼어 보는 최소 호출(예: 태그 없는 `assume-role`)을 소유자가 실행해 가른다. 화면 문구가 여러 원인을 한 문장으로 합친다면 다른 원인 가능성을 함께 적는다.
+- **Reason**: 2026-12-04(금) 웹 실제 배포 첫 실행에서 신뢰 정책이 `provision-id`를 `plan-start-check-*`로만 허용하는데 웹 계획 ID가 `plan-<프로젝트>-…`라 역할 맡기가 거부됐고, 서버가 AccessDenied를 MFA 거절로 바꿔 보여 줘 MFA 기기 이름부터 의심했다(세 번 실패, 원장 `MfaRejected`). 시험 1,000여 건은 모두 가짜 STS라 조건을 보지 않았다. #247에서 템플릿의 조건을 읽는 시험을 두고 고친 뒤 실제 배포·되돌리기가 통과했다.
+- **Alternatives**: 신뢰 정책을 `plan-*`로 넓히기 — 조건이 느슨해지고 스택 갱신·팀 결정이 필요해 택하지 않음(소유자 선택 「코드에서 계획 ID 맞추기」). IAM 정책 시뮬레이터로 확인 — 실제 계정 호출이 필요해 시험에 넣을 수 없다.
+- **Status**: **Proposed**(에이전트 작업 습관, 소유자 확인 ⬜).
+- **Date**: 2026-12-04
+- **관련**: `tests/test_web_aws_start.py`(`test_web_session_tags_satisfy_the_start_role_trust_policy`) · `tests/test_designer.py`(계획 ID 접두어 시험) · HANDOFF Failed Attempts 129 · 결정 기록 D-091.
+- **되돌리는 방법**: 이 항목을 `Superseded`로 바꾼다.
