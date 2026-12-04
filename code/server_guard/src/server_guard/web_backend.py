@@ -1919,17 +1919,19 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
         store.load()
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise WebBackendConfigError(f"배포 기록({DEPLOY_STATE_FILE})을 읽지 못했다({type(exc).__name__}) — 무엇을 만들었는지 모른 채 시작하지 않는다") from None
+    wait_sleep = dict(deploy_options or {}).get("sleep", time.sleep)  # 의도 기록 재조회도 배포와 같은 대기 함수로(실제 서버는 time.sleep, 시험은 가상 시계)
     deploy = DeployBackend(cloud_for, audit=audit, app_checker=app_checker,
                            intents_factory=lambda: FileIntentLog(intents_path), ledger=ledger, expected_role_arn=config.role_arn, supported_kinds=START_KINDS,
                            reader_for=lambda pid: make_cloud(session_for(pid, may_prompt=False)), store=store, auto_teardown_after=AUTO_TEARDOWN_AFTER,
                            connection_check=lambda: start_connection_check(config),
                            **{"recheck_unknown": lambda pid, cloud: (lambda r: (list(r.created), list(r.unknown)))(
-                                  resume_deployment(pid, cloud=cloud, intents=FileIntentLog(intents_path), audit=audit)),
+                                  resume_deployment(pid, cloud=cloud, intents=FileIntentLog(intents_path), audit=audit, sleep=wait_sleep)),
                               **dict(deploy_options or {})})
     pending = FileIntentLog(intents_path).unresolved()
     if pending:                                                      # 지난 실행이 확정하지 못한 배포 — 그 계획의 세션으로 대조해 확정한다(새로 만들지 않는다)
         try:
-            recovered = recover_deployments(FileIntentLog(intents_path), cloud=make_cloud(session_for(sorted(pending)[0], may_prompt=True)), audit=audit)
+            recovered = recover_deployments(FileIntentLog(intents_path), cloud=make_cloud(session_for(sorted(pending)[0], may_prompt=True)), audit=audit,
+                                            sleep=wait_sleep)
             for pid, res in recovered.items():               # 확정한 결과를 실행 기록으로 옮긴다 — 되돌리기·자동 정리 대상이 된다(#221 리뷰)
                 if res.created or res.unknown:
                     deploy.adopt_recovered(pid, list(res.created), [], unknown=list(res.unknown))
