@@ -752,13 +752,21 @@ function ApprovalRequest({
             <div className="ps-deploy-approval-check-item" key={check.label}>
               <p className="ps-deploy-approval-check-label">{check.label}</p>
               <p className="ps-deploy-approval-check-value">
-                {check.label === 'IAM 역할 연결' ? (awsConnected ? '연결됨 ✓' : '연결 전 — AWS 연결에서') : check.value}
+                {/* 승인 결과가 있으면(다시 연 화면 포함) 승인 당시의 확인으로 보인다 — 승인은 연결·요금 확인 없이는 되지 않는다(화면이 막고 서버도 연결을 요구, #238 리뷰).
+                    지금의 연결 상태로 꾸미지 않고 「승인 때」라고 구분한다 */}
+                {check.label === 'IAM 역할 연결'
+                  ? isSubmitted
+                    ? '승인 때 연결 확인됨 ✓'
+                    : awsConnected
+                      ? '연결됨 ✓'
+                      : '연결 전 — AWS 연결에서'
+                  : check.value}
               </p>
             </div>
           ))}
           <div className="ps-deploy-approval-check-item">
             <p className="ps-deploy-approval-check-label">예상 요금 확인</p>
-            <p className="ps-deploy-approval-check-value">{feeConfirmed ? '✓' : '?'}</p>
+            <p className="ps-deploy-approval-check-value">{isSubmitted ? '승인 때 확인됨 ✓' : feeConfirmed ? '✓' : '?'}</p>
           </div>
           <div className="ps-deploy-approval-check-item">
             <p className="ps-deploy-approval-check-label">사용자 승인</p>
