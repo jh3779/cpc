@@ -271,7 +271,7 @@ function AwsConnect({
           지금 단계: 실제 배포 모드는 이 화면의 일인 연결 확인(2), 통과하면 요청서 승인(3). 시안은 ARN을 넣었으면 연결 확인(3), 아니면 처음(1). */}
       {serverRole ? (
         <AwsStepper
-          labels={['역할·정책 준비(처음 한 번, 설정 마법사)', '연결 확인(AWS 읽기만)', '요청서에서 MFA 넣고 승인']}
+          labels={['역할·정책 준비(처음 한 번, AWS 콘솔에서 템플릿)', '연결 확인(AWS 읽기만)', '요청서에서 MFA 넣고 승인']}
           current={isConnected ? 3 : 2}
         />
       ) : (
@@ -292,8 +292,11 @@ function AwsConnect({
                 </div>
                 <p className="ps-deploy-aws-method-desc">
                   서버를 켤 때 정한 역할이에요(계정 번호는 화면에 보이지 않아요). 누르면 CPC가 AWS를 <strong>읽기만</strong> 해서 키·계정·역할·정책이
-                  준비됐는지 확인해요 — MFA는 묻지 않고 아무것도 만들지 않아요. 역할이 아직 없다면 터미널에서{' '}
-                  <code>bash scripts/web_aws_setup.sh</code>를 실행하면 CPC가 만들어 줘요.
+                  준비됐는지 확인해요 — MFA는 묻지 않고 아무것도 만들지 않아요. 역할이 아직 없다면 AWS 콘솔에 관리자로 한 번 로그인해
+                  CloudFormation → 스택 생성 → 「템플릿 파일 업로드」에 저장소의{' '}
+                  <code>docs/02_technical-design/policies/CFN템플릿-시작용-v01.json</code>을 올리고 스택 이름 <code>sg-start-permissions</code>로
+                  만들어요(약 2분, 관리자 CLI 키는 필요 없어요). 관리자 CLI 프로파일이 이미 있다면 터미널의{' '}
+                  <code>bash scripts/web_aws_setup.sh</code>도 같은 스택을 만들어요.
                 </p>
                 <button
                   type="button"
