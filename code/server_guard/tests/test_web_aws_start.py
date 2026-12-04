@@ -1166,7 +1166,7 @@ def test_the_real_check_reads_identity_and_role_policies_only(monkeypatch):
     (lambda: FakeAwsSession(account="999999999999"), "account", "다른 계정"),
     (lambda: FakeAwsSession(user="someone"), "tester", "sg-tester"),
     (lambda: FakeAwsSession(role_error=_client_error("NoSuchEntity")), "role", "없어요"),
-    (lambda: FakeAwsSession(role_error=_client_error("AccessDenied")), "role", "web_aws_setup.sh"),
+    (lambda: FakeAwsSession(role_error=_client_error("AccessDenied")), "role", "CFN템플릿-시작용-v01.json"),
     (lambda: FakeAwsSession(policies=("other",)), "role", "sg-start-v03"),
     (lambda: FakeAwsSession(sts_error=_client_error("InvalidClientTokenId")), "credentials", "aws configure --profile sg-tester"),
     (lambda: FakeAwsSession(profile_missing=True), "credentials", "aws configure --profile sg-tester"),
@@ -1183,6 +1183,102 @@ def test_each_failure_says_what_to_do_without_account_numbers(monkeypatch, fake,
     assert ACCT not in repr(checks) and "999999999999" not in repr(checks)
     if key in ("credentials", "account"):                                    # 앞 단계가 막히면 뒤 단계는 읽지 않는다
         assert checks["role"]["status"] == "unchecked"
+
+
+@pytest.mark.parametrize("fake,link", [
+    (lambda: FakeAwsSession(role_error=_client_error("NoSuchEntity")), "create"),   # 역할이 없다 → 새 스택 화면
+    (lambda: FakeAwsSession(role_error=_client_error("AccessDenied")), "iam"),      # 읽지 못했다 → IAM에서 고정 이름이 있는지부터(셋 다 없으면 새 스택)
+])
+def test_missing_role_help_leads_with_the_console_upload_not_an_admin_cli(monkeypatch, fake, link):
+    """역할이 없거나 읽히지 않으면 안내는 **콘솔에서 템플릿 파일 업로드**가 먼저다(관리자 CLI 키 없이, 관리자 콘솔 로그인 한 번) — 2026-12-04 소유자 지적
+    「관리자 cli를 사용할거면 굳이 이것을 사용할 이유가 없잖아」. 마법사는 대안으로만. 안내의 파일·스택 이름·리전은 마법사가 쓰는 값과 같아야 한다."""
+    import pathlib, re
+    REPO = pathlib.Path(__file__).resolve().parents[3]
+    role = _real_check(monkeypatch, fake())["role"]
+    help_text = role["help"]
+    setup = (REPO / "scripts" / "web_aws_setup.sh").read_text(encoding="utf-8")
+    template = re.search(r'^TEMPLATE="\$\{ROOT\}/(.+?)"', setup, re.M).group(1)
+    stack = re.search(r'^STACK="(.+?)"', setup, re.M).group(1)
+    region = re.search(r'^REGION="(.+?)"', setup, re.M).group(1)
+    assert (REPO / template).is_file()
+    assert help_text.index("템플릿 파일 업로드") < help_text.index("web_aws_setup.sh")   # 콘솔 경로가 먼저, 마법사는 뒤(대안)
+    assert template in help_text and stack in help_text and region in help_text
+    assert "관리자 CLI 키는 필요 없어요" in help_text and "**" not in help_text       # 화면은 글자 그대로 보여 준다(마크다운 아님)
+    expected = {"create": f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}#/stacks/create",
+                "iam": "https://console.aws.amazon.com/iam/home#/roles"}[link]
+    assert role["link"] == expected
+    assert ACCT not in repr(role)
+
+
+def test_access_denied_sends_to_a_new_stack_only_when_all_fixed_names_are_absent(monkeypatch):
+    """#241 리뷰(1·2차): 읽지 못함(AccessDenied)은 역할이 없을 수도, 테스터 권한만 빠졌을 수도, 손으로 만든 역할이 있을 수도 있다 — 스택 유무로는
+    못 가른다. 템플릿이 만드는 고정 이름 셋이 **모두 없을 때만** 새 스택, 하나라도 있으면 이름 충돌을 알린다."""
+    help_text = _real_check(monkeypatch, FakeAwsSession(role_error=_client_error("AccessDenied")))["role"]["help"]
+    for name in ("sg-start-test", "sg-start-boundary", "sg-start-tester"):
+        assert name in help_text[:help_text.index("셋 다 없으면")]                # 이름을 먼저 확인하게 한 뒤에만
+    assert help_text.index("셋 다 없으면") < help_text.index("템플릿 파일 업로드") < help_text.index("하나라도 있으면 새 스택은 이름이 겹쳐 실패")
+
+
+@pytest.mark.parametrize("fake", [
+    lambda: FakeAwsSession(policies=("other",)),                       # 역할은 있는데 시작용 정책이 없다
+    lambda: FakeAwsSession(truncated=True),                            # 역할은 있는데 끝까지 확인하지 못했다
+    lambda: FakeAwsSession(managed_error=_client_error("AccessDenied")),
+    lambda: FakeAwsSession(document=_widened_policy()),                # 역할은 있는데 정책 본문이 다르다(#241 리뷰 3차)
+    lambda: FakeAwsSession(policies=("sg-start-v03", "extra-admin")),  # 다른 인라인 정책이 더 붙어 있다
+    lambda: FakeAwsSession(managed=("AdministratorAccess",)),          # 관리형 정책이 붙어 있다
+])
+def test_an_existing_role_is_never_sent_to_create_a_new_stack(monkeypatch, fake):
+    """#241 리뷰: 역할이 이미 있으면 같은 이름을 만드는 새 스택은 실패한다 — 역할 화면·기존 스택의 드리프트로 보낸다."""
+    role = _real_check(monkeypatch, fake())["role"]
+    assert role["link"] == "https://console.aws.amazon.com/iam/home#/roles"
+    assert "이름이 겹쳐 실패" in role["help"] and "템플릿 파일 업로드" not in role["help"] and "드리프트" in role["help"]
+    assert "고치지 말고" in role["help"] and "인라인 정책 sg-start-v03만" not in role["help"]   # #241 리뷰 2차: 손으로 정책만 붙이라고 하지 않는다(신뢰 정책은 연결 확인이 읽지 않음)
+
+
+def test_no_role_failure_ever_tells_to_hand_fix_the_role(monkeypatch):
+    """불변 조건(#241 리뷰 2·3차): 역할 칸이 실패하는 **모든** 경우에서, 안내는 ① 새 스택(역할 없음) ② 고정 이름 확인 뒤 새 스택(읽지 못함)
+    ③ 스택 역할은 드리프트·손으로 만든 역할은 다시 만들기(역할 있음) 셋 중 하나다 — 손으로 정책만 고치라고 하지 않는다(연결 확인은 신뢰 정책을 읽지 않는다)."""
+    cases = [FakeAwsSession(role_error=_client_error("NoSuchEntity")), FakeAwsSession(role_error=_client_error("AccessDenied")),
+             FakeAwsSession(policies=("other",)), FakeAwsSession(truncated=True), FakeAwsSession(managed_error=_client_error("AccessDenied")),
+             FakeAwsSession(document=_widened_policy()), FakeAwsSession(policies=("sg-start-v03", "extra-admin")),
+             FakeAwsSession(managed=("AdministratorAccess",))]
+    for fake in cases:
+        role = _real_check(monkeypatch, fake)["role"]
+        assert role["status"] == "fail"
+        h = role["help"] or ""
+        assert ("셋 다 없으면" in h) or ("고치지 말고" in h and "드리프트" in h) or h.startswith("AWS 콘솔에 관리자로 로그인해"), h
+        for banned in ("같게 되돌려 주세요", "인라인 정책 sg-start-v03만", "추가로 붙은 정책은 떼기"):
+            assert banned not in h, (banned, h)
+
+
+def test_a_rejected_mfa_also_points_at_the_trust_policy():
+    """#241 리뷰 2차: AWS는 틀린 MFA와 신뢰 정책 불일치를 같은 AccessDenied로 준다 — 새 코드도 계속 거절되면 신뢰 정책을 보라고 한다."""
+    from server_guard.web_backend import MFA_REJECTED_MESSAGE
+    assert MFA_REJECTED_MESSAGE.startswith("MFA 코드가 맞지 않거나 이미 쓴 코드예요") and "신뢰 정책" in MFA_REJECTED_MESSAGE
+
+
+def test_a_changed_role_points_to_the_role_page_not_a_new_stack(monkeypatch):
+    """이미 있는 역할의 정책이 다르면 새 스택을 만들 일이 아니다 — 역할 화면으로 보낸다."""
+    role = _real_check(monkeypatch, FakeAwsSession(document=_widened_policy()))["role"]
+    assert role["link"] == "https://console.aws.amazon.com/iam/home#/roles" and "템플릿 파일 업로드" not in role["help"]
+
+
+def test_the_deploy_page_leads_with_the_console_before_any_check():
+    """#241 리뷰: 연결 확인을 누르기 전에 먼저 읽는 준비 단계·설명도 콘솔 경로가 먼저다(마법사는 대안)."""
+    import pathlib
+    page = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/pages/Deploy/DeployPage.tsx").read_text(encoding="utf-8")
+    assert "설정 마법사)'" not in page and "AWS 콘솔에서 템플릿)'" in page
+    desc = page[page.index("서버를 켤 때 정한 역할이에요"):]
+    desc = desc[:desc.index("</p>")]
+    assert desc.index("템플릿 파일 업로드") < desc.index("web_aws_setup.sh") and "sg-start-permissions" in desc
+    assert "CFN템플릿-시작용-v01.json" in desc and "관리자 CLI 키는 필요 없어요" in desc
+
+
+def test_console_link_falls_back_for_an_unexpected_region():
+    from server_guard.web_backend import stack_console_link
+    assert stack_console_link("ap-southeast-2").startswith("https://ap-southeast-2.console.aws.amazon.com/")
+    for bad in ("", "evil.example.com/x", "ap-southeast-2#", "AP-SOUTHEAST-2"):
+        assert stack_console_link(bad) == "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
 
 
 def test_the_screen_reads_the_same_connection_check_fields_as_the_server():
