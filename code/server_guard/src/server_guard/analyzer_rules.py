@@ -43,6 +43,20 @@ _OTHER_RUNTIME_MANIFESTS = _PY_DEP_FILES + _JAVA_DEP_FILES + ("go.mod", "gemfile
 _NODE_SERVER_DEPS = ("express", "fastify", "koa", "hono", "@nestjs/core", "@hapi/hapi")
 _XML_COMMENT = re.compile(r"<!--.*?-->", re.S)                    # pom.xml
 _C_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)                 # build.gradle(.kts)
+# D-095(결정-기록.md): Java 쪽 DB 엔진 인식 — D-090(옛 D-088)이 범위 밖으로 남겼던 부분을 범위 안으로 바꾼다.
+# Gradle 짧은 표기(`'그룹:아티팩트'`)·Maven `<artifactId>` 둘 다에서 찾을 수 있게 그룹 전체 좌표와 아티팩트 이름을 함께 둔다.
+# `_DB_ENGINE_MARKERS`(python·node, ①-B 검증기가 공유)는 건드리지 않는다.
+_JAVA_DB_ENGINE_MARKERS = {
+    "postgres": ("org.postgresql:postgresql", "postgresql"),
+    "mysql": ("com.mysql:mysql-connector-j", "mysql-connector-java", "mysql-connector-j"),
+}
+# NoSQL은 엔진을 구분하지 않는다(python·node의 `_NOSQL_MARKERS`와 같은 원칙) — Spring Data 스타터와 순수 드라이버 둘 다 둔다.
+# Gradle 짧은 표기(`그룹:아티팩트`)와 Maven `<artifactId>`(아티팩트만, 그룹 없음) 둘 다 맞게 각 드라이버의 아티팩트 이름만도 넣는다.
+_JAVA_NOSQL_MARKERS = (
+    "spring-boot-starter-data-mongodb", "org.mongodb:mongodb-driver-sync", "mongodb-driver-sync",
+    "org.mongodb:mongodb-driver-core", "mongodb-driver-core",
+    "spring-boot-starter-data-redis", "redis.clients:jedis", "jedis", "io.lettuce:lettuce-core", "lettuce-core",
+)
 # 결정 4(S0 0절): DB는 postgres·mysql만 엔진으로 인식한다.
 _DB_ENGINE_MARKERS = {
     "postgres": ("psycopg2-binary", "psycopg2", "psycopg", "asyncpg"),
@@ -473,6 +487,10 @@ def _detect_port(root: Path, by_name: dict[str, Path], profile: ProjectProfile) 
 
 
 def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, read_pep621: bool = False) -> None:
+    if profile.runtime == "java":                                  # D-095: 의존성 줄 형식이 달라 별도로 본다(`_detect_framework`의 java 분기와 같은 이유)
+        _detect_db_java(root, by_name, profile)
+        return
+
     files = [(f, _read_text(f, root)) for f in _dep_files(by_name, read_pep621)]
     found: dict[str, tuple[Path, str]] = {}
     for dep_file, text in files:
@@ -501,6 +519,39 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, re
                 profile.needs.db = "nosql"
                 profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
                 return
+
+
+def _detect_db_java(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
+    """Gradle/Maven 의존성 선언에서 postgres·mysql 드라이버를 찾는다(D-095). 정확히 한 엔진만 있을 때 확정, 둘 이상이면 sql이되 엔진은 모른다(추측 금지) — python·node와 같은 원칙.
+    `_find_build_dependency_line`로 주석 밖 줄만 본다(D-090과 같은 이유 — build.gradle·pom.xml은 패키지명이 한 줄이 아니다)."""
+    dep_file = _find_first(by_name, _JAVA_DEP_FILES)
+    if dep_file is None:
+        return
+    text = _read_text(dep_file, root)
+    xml = dep_file.name.lower() == "pom.xml"
+    found: dict[str, str] = {}
+    for engine, markers in _JAVA_DB_ENGINE_MARKERS.items():
+        for marker in markers:
+            line = _find_build_dependency_line(text, marker, xml=xml)
+            if line is not None:
+                found.setdefault(engine, line)
+                break
+    if len(found) == 1:
+        (engine, line), = found.items()
+        profile.needs.db, profile.needs.db_engine = "sql", engine
+        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
+        profile.evidence.append(Evidence("needs.db_engine", _rel(root, dep_file), line))
+        return
+    if len(found) > 1:
+        profile.needs.db = "sql"
+        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), next(iter(found.values()))))
+        return
+    for marker in _JAVA_NOSQL_MARKERS:
+        line = _find_build_dependency_line(text, marker, xml=xml)
+        if line is not None:
+            profile.needs.db = "nosql"
+            profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
+            return
 
 
 def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:
