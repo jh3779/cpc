@@ -58,7 +58,7 @@ _JAVA_NOSQL_MARKERS: tuple[tuple[str, str], ...] = (
 )
 # 실행에 쓰이는 Gradle 구성만 본다 — 시험(`test*`)·컴파일 전용(`compileOnly`)·주석 처리기·빌드 스크립트(`classpath`)는 실행 근거가 아니다. `compile`·`runtime`은 옛 이름.
 _GRADLE_RUNTIME_CONFIGS = frozenset({"implementation", "api", "runtimeOnly", "compile", "runtime"})
-_GRADLE_DEPENDENCY = re.compile(r"""^\s*(?P<conf>[A-Za-z]+)\s*\(?\s*["'](?P<coord>[^"'\s]+)["']""")
+_GRADLE_DEPENDENCY = re.compile(r"""^\s*(?P<conf>[A-Za-z]+)[\s(]*["'](?P<coord>[^"'\s]+)["']""")    # `[\s(]*` 하나로 — 긴 공백 줄에서 되짚기가 줄 길이의 제곱이 되지 않게
 # Maven은 `<dependencyManagement>`(버전 관리만)·`<build>`(플러그인이 쓰는 의존성)·`<profiles>`(조건부)·`<reporting>` 밖의 `<dependency>`이고
 # 범위가 없거나 `compile`·`runtime`일 때만 본다.
 _MAVEN_NON_PROJECT_BLOCKS = re.compile(r"<(dependencyManagement|build|profiles|reporting)\b[^>]*>.*?</\1\s*>", re.S)
