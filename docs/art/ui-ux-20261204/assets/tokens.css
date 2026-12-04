@@ -1,4 +1,5 @@
-/* CPC(Claude Pit Crew) 웹 — 현재 구현 기준 — 자동 생성 (scripts/tokens.py). 직접 수정하지 말고 palette.json 을 고친다. */
+/* CPC(Claude Pit Crew) 웹 — 현재 구현 기준 — 문서용 색 토큰. 처음에는 개인 도구(design-interview 스킬의 tokens.py)로 생성했으나 그 도구와 입력(palette.json)은 저장소에 없다.
+   이 폴더는 HTML·CSS가 정본이므로 고칠 때는 이 파일을 직접 고친다(docs/05_execution/문서-규칙.md 3-3 예외 3). */
 
 :root {
   --color-bg: #FFFFFF;
