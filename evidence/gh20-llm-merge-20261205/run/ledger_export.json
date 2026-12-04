@@ -47,7 +47,7 @@
    "type": "insufficient_quota",
    "err": "project_spend_limit_exceeded",
    "param": null,
-   "message": "Your project has reached its configured enforced spend limit. Update your limit at https://platform.openai.com/settings/proj_RdBM8OAdobECDw7mJNPWXtjU/limits."
+   "message": "Your project has reached its configured enforced spend limit. Update your limit at https://platform.openai.com/settings/proj_<PROJ>/limits."
   },
   "status": "call_failed",
   "error_type": "HTTPError",

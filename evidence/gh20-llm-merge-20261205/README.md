@@ -2,7 +2,7 @@
 
 작성 2026-12-05(토) · 실행·작성: Moreumi(측정 담당)와 Claude Code · 상태: **정답지 사람 검토 전** · 표기: ✅ 직접 확인 / ⚠️ 추정 / ⬜ 미확인 · 공식 평가(A5, D-076·D-087)를 바꾸지 않는 **사후 분석과 추가 실험**이며 팀 합의 전
 
-> **한 줄 요약**: 공식 A5에서 AI 병합이 점수를 올리지 못한 것은 "AI가 쓸모없어서"라기보다 실험 구조 때문이었다. 규칙이 거의 다 맞힌 합성 세트였고, 검증기가 AI의 정답도 함께 막았다. 그래서 공개 GitHub 프로젝트 20개로 다시 재 보니 AI를 더하면 75.0% → 83.6%로 올랐지만 틀린 채움도 11칸 생겼다. 검증기는 틀린 채움을 0으로 막은 대신 맞는 채움도 42칸 중 32칸을 막았다(77.8%). 어느 차이도 통계적으로 유의하지 않다(p ≥ 0.125).
+> **한 줄 요약**: 공식 A5에서 AI 병합이 점수를 올리지 못한 것은 "AI가 쓸모없어서"라기보다 실험 구조의 영향이 컸다. 규칙이 거의 다 맞힌 합성 세트였고, 검증기가 AI의 정답도 함께 막았다. 그래서 공개 GitHub 프로젝트 20개로 다시 재 보니 AI를 더하면 75.0% → 83.6%로 올랐지만 틀린 채움도 11칸 생겼다. 검증기는 틀린 채움을 0으로 막은 대신 맞는 채움도 42칸 중 32칸을 막았다(77.8%). 현 정답 기준(v1)에서는 어느 차이도 통계적으로 유의하지 않다(p ≥ 0.125). 정답 해석 쟁점(#260 검토 B)에 따라 이 판단은 달라질 수 있다.
 
 ## 용어
 
@@ -97,7 +97,9 @@ B 또는 C가 A보다 유의하게 높고(프로젝트 단위 부호 검정, 양
 - 응답 60건 모두 `gpt-6-sol`, 690,935토큰. 별도로 이전 키의 지출 한도 초과(429) 2건은 응답 없이 기록만 남김(같은 슬롯을 새 키로 다시 받아 빠진 칸 없음).
 
 ### 2-6. 결과를 어떻게 말할 수 있는가
-- 말할 수 있는 것: "공개 프로젝트 20개에서 AI를 더하면 맞힌 칸이 늘었지만 틀린 답도 함께 들어왔고, 검증 절차는 틀린 답을 모두 막는 대신 맞는 답 대부분도 막았다. 어느 차이도 이 표본에서는 통계적으로 유의하지 않다."
+- 틀린 채움 11칸의 내용(#260 검토): 후보가 둘 이상이라 정답이 `unknown`인 칸에서 하나를 고른 경우 9칸(01 port 2 · 05 port 3 · 09 port 1 · 19 entry 3), 명백한 오답 2칸(19 kind `function`). 검증기는 11칸 모두 거절했다.
+
+- 말할 수 있는 것: "공개 프로젝트 20개에서 AI를 더하면 맞힌 칸이 늘었지만 틀린 답도 함께 들어왔고, 검증 절차는 틀린 답을 모두 막는 대신 맞는 답 대부분도 막았다. 현 정답 기준에서는 어느 차이도 이 표본에서 통계적으로 유의하지 않다."
 - 말할 수 없는 것: "AI가 낫다/못하다"의 일반화, 공식 A5 결과의 변경, 현재 `main` 제품의 성능.
 
 ### 2-7. 한계
@@ -105,6 +107,8 @@ B 또는 C가 A보다 유의하게 높고(프로젝트 단위 부호 검정, 양
 - 결과가 갈린 프로젝트가 최대 12개라 검정력이 낮다.
 - 큰 저장소는 파일 20개·60KB 제한으로 일부만 AI에 전송됐다.
 - 이 분석을 한 대화는 호출 전 점검에서 규칙 결과를 봤다. 정답 작성에는 관여하지 않았다.
+- 08번(`jarif87/github-stats`)은 `LICENSE`의 저작권자가 `ryo-ma`이고 README에도 `ryo-ma`가 나온다. GitHub 포크 표시는 없고 생성일이 2026-12-03이어서, 다른 프로젝트를 복사한 저장소로 보인다 ⚠️. 「fork 제외」·「별 0개」 선정 취지와 어긋날 수 있다(#260 검토).
+- 정답지 검토(#260)는 두 갈래 모두 AI 보조 검토였다(독립 답안 대조는 정답 작성 모델과 같은 계열, 근거 대조는 피평가 모델과 같은 제공사). **사람 검토는 아직 없다** ⬜.
 
 ---
 
@@ -131,6 +135,37 @@ B 또는 C가 A보다 유의하게 높고(프로젝트 단위 부호 검정, 양
 | [`run/rule_preflight.json`](run/rule_preflight.json) | 호출 전 점검(규칙 결과·전송 파일·비밀값 패턴) |
 | [`run/ledger_export.json`](run/ledger_export.json) | 호출 62건(응답 60·거절 2). 응답 원문과 근거 인용문은 빼고 `response_sha256`만 남김 — 원본 로컬 원장 SHA-256 `6973fb5de32ef05c81bdb1ffced2da58c31c315480587231e68046441faf18d8` |
 | [`run/score.txt`](run/score.txt) | 채점 출력 |
-| [`tools/`](tools/) | 수집(`collect.py`·`fetch.py`)·점검(`preflight.py`)·안내(`files.py`·`guide.py`)·호출(`run_calls.py`)·채점(`score_gh20.py`)·A5 재채점(`a5_replay_*.py`). **실행한 그대로**이며 작업 폴더 기준 상대 경로(`frozen/` = `e0e1bc9` 압축 해제본 등)를 쓴다 |
+| [`tools/`](tools/) | 수집(`collect.py`·`fetch.py`)·점검(`preflight.py`)·안내(`files.py`·`guide.py`)·호출(`run_calls.py`)·채점(`score_gh20.py`)·A5 재채점(`a5_replay_*.py`). **실행한 그대로**(단, `run_calls.py`는 실행 뒤 오류 메시지의 프로젝트 ID 가림 한 곳만 고침, #260)이며 작업 폴더 기준 상대 경로(`frozen/` = `e0e1bc9` 압축 해제본 등)를 쓴다 |
+
+### 재현 방법
+- 정답지·`selection.json`·`answer_guide.md`의 해시(`run/plan_frozen.json`)는 **CRLF 줄 끝 기준**이다. 저장소에는 LF로 저장되므로, 비교 전에 줄 끝을 CRLF로 바꾼다(그대로 두면 `score_gh20.py` 5번 줄 `assert`에서 멈춘다).
+- 스크립트는 실행 당시 폴더 구조를 쓴다: `answers/ai_answers.csv` → `ai_answers.csv`, `run/ledger_export.json` → `run/ledger.jsonl`(한 줄에 레코드 하나)로 놓고 실행한다. 공개본 기록에는 근거 인용문이 빠져 있어 채점(`score_gh20.py`)은 되지만 검증기 재실행은 되지 않는다.
+- 기록의 OpenAI 프로젝트 ID는 `proj_<PROJ>`로 가렸다(#260 검토 1).
+
+### 표본 저장소의 라이선스와 출처
+인용한 코드는 모두 아래 고정 커밋의 원본이며, 20개 모두 `LICENSE`가 MIT 허락 문구다(받아 둔 원본에서 확인 ✅, 법률 검토 아님).
+
+| # | 저장소 | 저작권자(`LICENSE`) |
+|---|---|---|
+| 01 | [hackersandslackers/flask-blueprint-tutorial](https://github.com/hackersandslackers/flask-blueprint-tutorial/tree/468023f8f438088b5ffa7b61c9e4d8e87e35d6aa) | Hackers and Slackers |
+| 02 | [aybarsDevHope/PythonCLIAndStoreProject](https://github.com/aybarsDevHope/PythonCLIAndStoreProject/tree/8d9ce0028957825eed2a370a88f23a7b5e79cd8f) | Aybars Alper |
+| 03 | [HackSoftware/Django-Styleguide-Example](https://github.com/HackSoftware/Django-Styleguide-Example/tree/a70ef43d7df03706c1211d4fcfd70b4b0120ba1e) | HackSoft |
+| 04 | [karangupta12-stack/DevPulse](https://github.com/karangupta12-stack/DevPulse/tree/4c390db2e5feaed8a27818c17ca195cadfdee056) | Karan Gupta |
+| 05 | [msoedov/langcorn](https://github.com/msoedov/langcorn/tree/f7fde47ee609c0623e7cc629eb01348bde3cf9c1) | Alexander Miasoiedov / Myasoedov |
+| 06 | [nbomers/movienight](https://github.com/nbomers/movienight/tree/1ffe8a7e4db2a09eae3a43808ac948b510dd1dec) | Noah Bomers |
+| 07 | [hagopj13/node-express-boilerplate](https://github.com/hagopj13/node-express-boilerplate/tree/179ae84efec61b14206d0305d941daed6c6d07f9) | Hagop Jamkojian |
+| 08 | [jarif87/github-stats](https://github.com/jarif87/github-stats/tree/c95a2904cf222097446bacc41fff9b9c1c5e126c) | ryo-ma |
+| 09 | [acode/cli](https://github.com/acode/cli/tree/88dce0f58f60c48c1423d8ceb595a228a10b4344) | Polybit Inc. |
+| 10 | [financedistrict-platform/fd-agent-wallet-cli](https://github.com/financedistrict-platform/fd-agent-wallet-cli/tree/3246579131789cb7acc617878029dae7554027e3) | Finance District |
+| 11 | [anjishnu/ask-alexa-pykit](https://github.com/anjishnu/ask-alexa-pykit/tree/a47c278ca7a60532bbe1a9b789f6c37e609fea8b) | Anjishnu Kumar |
+| 12 | [Jashanpreet2408/aws-cloudwatch-alert-parser](https://github.com/Jashanpreet2408/aws-cloudwatch-alert-parser/tree/456cfbce3791ba9aea44e2451b583a637181ca83) | Jashanpreet Singh |
+| 13 | [jeremydaly/lambda-warmer](https://github.com/jeremydaly/lambda-warmer/tree/2b247a007aea8397fd4007e69e7bada943257dbe) | Jeremy Daly |
+| 14 | [gilbertchiao/aws-rds-health-monitor](https://github.com/gilbertchiao/aws-rds-health-monitor/tree/3aa72f2d09d41a3949da25d16fa81b3b29ba3138) | Shih-Hao Chiao (Gilbert Chiao) |
+| 15 | [msfidelis/serverless-architecture-boilerplate](https://github.com/msfidelis/serverless-architecture-boilerplate/tree/96b924b1bbea676b78aedb0d7220c9b550dc256b) | Matheus Fidelis |
+| 16 | [Stilpz/aws-lambda-crud-nodejs](https://github.com/Stilpz/aws-lambda-crud-nodejs/tree/bb50ee23571136f28505690c2a9885e0557677ed) | Stiven Danilo López Cardona |
+| 17 | [MarketingPipeline/Simply-Docs](https://github.com/MarketingPipeline/Simply-Docs/tree/b50d2a8bf2528af6fa8aaf891d8668348d38f477) | MarketingPipeline |
+| 18 | [TomasHutnan/drill](https://github.com/TomasHutnan/drill/tree/0746ae2e9c159506517bdb277a5e1fe7db4cba13) | Tomáš Hutňan |
+| 19 | [astanin/python-tabulate](https://github.com/astanin/python-tabulate/tree/268615a5c27dc40e5c22454c07b44d5c50410da0) | Sergey Astanin and contributors |
+| 20 | [Winipedia/winiutils](https://github.com/Winipedia/winiutils/tree/5d85a5b9449446e44151fb1c4eafd2c6a00c921a) | Winipedia |
 
 채점에 쓰지 않은 실행 기준 정답지(`ai_answers_practical.csv`)는 올리지 않았다(호출 전 결정: 기본 채점은 문서 기준만).

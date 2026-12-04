@@ -22,7 +22,10 @@ def transport_for(rec):
             with urllib.request.urlopen(req,timeout=60) as r: data=json.load(r)
         except urllib.error.HTTPError as e:
             b=e.read().decode('utf-8','replace')
-            try: j=json.loads(b)['error']; rec['http_error']=dict(code=e.code,type=j.get('type'),err=j.get('code'),param=j.get('param'),message=(j.get('message') or '')[:300].replace(key,'***'))
+            try:
+                j=json.loads(b)['error']
+                msg=re.sub(r'proj_[A-Za-z0-9]+','proj_<PROJ>',(j.get('message') or '')[:300].replace(key,'***'))   # 키와 OpenAI 프로젝트 ID를 가린다
+                rec['http_error']=dict(code=e.code,type=j.get('type'),err=j.get('code'),param=j.get('param'),message=msg)
             except Exception: rec['http_error']=dict(code=e.code)
             raise
         rec['response_model']=data.get('model'); rec['usage']=data.get('usage')
