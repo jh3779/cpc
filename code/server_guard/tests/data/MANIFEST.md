@@ -15,6 +15,8 @@ S0(`docs/01_canonical/S0-시작-구현-인터페이스-성공기준-20261125.md`
 | partial-web-no-entry | runtime·framework | unknown·unknown | python·flask | `requirements.txt`의 flask(③), kind·entry·port는 그대로 unknown |
 | empty-folder · unrecognized-misc | needs.db(비채점) | none | unknown | 근거 파일이 없다(⑤) |
 
+정답 파일 해시(`scripts/report_analyzer_eval.py`의 「MANIFEST 해시」와 같은 방식 — `expected/*.json`을 파일 이름 순서로 이어 붙인 SHA-256): **11-27 고정본 `ca858a3a194d8c4f6e29ef62ed0ff3e06219b393c6b569d4c97d548c7c92083b`** → **D-093 팀 확정 `61a8502d25e937207792c55efe095c4cc59aedc37e3cee767e3f7dd8ffc2503d`**(`main` `95d1a96`, 2026-12-04 기록).
+
 재평가 결과(분석기 `analyzer_rules.py`는 고치지 않음): **A1 114/120 = 95.0%(≥90% 충족), 추측 채움 1건(flask-mysql-dockerfile port) → 0건 기준 불합격**, A2 4/4. 11-27 고정본 기준 값(120/120)은 그때의 기록으로 남긴다. ①-B 공식 평가(A3·A4·A5, D-087)는 D-033대로 11-27 고정본으로 채점한 결과이며 다시 계산하지 않았다.
 
 이후 바꾸면 "재평가"로 기록한다(결정 기록에 남길 것).
