@@ -5,6 +5,20 @@ S0(`docs/01_canonical/S0-시작-구현-인터페이스-성공기준-20261125.md`
 
 **고정 시각: 2026-11-27(금) 01:18 KST** (jeonggyoungkim, ①-A 구현 완료 뒤·①-B 착수 전)
 
+**팀 확정·재평가: 2026-12-04(금)** ([D-093](../../../../docs/01_canonical/결정-기록.md)) — 소유자 지시(「팀 확정으로 진행」)로 정답을 확정하면서, 분석기 코드·점수를 보지 않은 독립 검토의 이견을 소유자 선택(「독립 검토 정답으로 재평가」)대로 반영했다. 바꾼 칸(채점 필드 6칸 + 비채점 2칸):
+
+| 샘플 | 필드 | 11-27 고정본 | 팀 확정 | 이유(S0 정답 작성 관례) |
+|---|---|---|---|---|
+| flask-mysql-dockerfile | port | 8080 | unknown | `app.py`에 서버를 여는 코드가 없고 8080은 `EXPOSE`뿐(①) |
+| serverless-yml-node | entry | serverless.yml | index.js | 설정 파일이 아니라 `handler: index.handler`가 가리키는 파일(②), `node-lambda`와 같게 |
+| ambiguous-both-signals | runtime·framework | unknown·unknown | python·flask | 파일이 모두 파이썬이고 `requirements.txt`에 flask(③), kind·entry는 그대로 unknown |
+| partial-web-no-entry | runtime·framework | unknown·unknown | python·flask | `requirements.txt`의 flask(③), kind·entry·port는 그대로 unknown |
+| empty-folder · unrecognized-misc | needs.db(비채점) | none | unknown | 근거 파일이 없다(⑤) |
+
+정답 파일 해시(`scripts/report_analyzer_eval.py`의 「MANIFEST 해시」와 같은 방식 — `expected/*.json`을 파일 이름 순서로 이어 붙인 SHA-256): **11-27 고정본 `ca858a3a194d8c4f6e29ef62ed0ff3e06219b393c6b569d4c97d548c7c92083b`** → **D-093 팀 확정 `61a8502d25e937207792c55efe095c4cc59aedc37e3cee767e3f7dd8ffc2503d`**(`main` `95d1a96`, 2026-12-04 기록).
+
+재평가 결과(분석기 `analyzer_rules.py`는 고치지 않음): **A1 114/120 = 95.0%(≥90% 충족), 추측 채움 1건(flask-mysql-dockerfile port) → 0건 기준 불합격**, A2 4/4. 11-27 고정본 기준 값(120/120)은 그때의 기록으로 남긴다. ①-B 공식 평가(A3·A4·A5, D-087)는 D-033대로 11-27 고정본으로 채점한 결과이며 다시 계산하지 않았다.
+
 이후 바꾸면 "재평가"로 기록한다(결정 기록에 남길 것).
 
 ## 샘플 목록 (20개, 후퇴선 12개)
