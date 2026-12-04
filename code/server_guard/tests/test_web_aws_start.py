@@ -1293,3 +1293,39 @@ def test_the_screen_reads_the_same_connection_check_fields_as_the_server():
     assert "checks?: ConnectCheck[]" in ts and "checks" in api.DeployAwsConnectOut.model_fields
     actions = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/pages/Deploy/deployActions.ts").read_text(encoding="utf-8")
     assert actions.count("connected: result.connected === true") == 2         # 서버가 준 연결 여부를 그대로 쓴다(성공 응답 = 연결됨이 아니다)
+
+
+# ---- 세션 태그가 시작용 역할의 신뢰 정책을 통과하는가(2026-12-04 실제 AWS 첫 시연에서 발견) ----
+def _trust_tag_pattern() -> str:
+    """템플릿(`CFN템플릿-시작용-v01.json`)의 시작용 역할 신뢰 정책이 세션 태그 `provision-id`에 요구하는 모양 — 저장소 파일에서 그대로 읽는다."""
+    import pathlib
+    tpl = json.loads((pathlib.Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-시작용-v01.json").read_text(encoding="utf-8"))
+    stmts = tpl["Resources"]["StartRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+    tag = next(s for s in stmts if s["Action"] == "sts:TagSession")
+    return tag["Condition"]["StringLike"]["aws:RequestTag/provision-id"]
+
+
+def test_web_session_tags_satisfy_the_start_role_trust_policy(site):
+    """실제 AWS에서는 신뢰 정책이 `provision-id`를 `plan-start-check-*`로만 허용해, 웹의 `plan-<프로젝트>-…` 태그로는 역할을 맡지 못하고
+    AccessDenied(화면에는 MFA 거절)가 났다(12-04 13:33·13:34·13:49 시작 기록 `MfaRejected` 3건). 실제 배포 모드의 계획 ID는 이 모양이어야 한다."""
+    import fnmatch
+    w, c = site
+    out = approve(c, mfa_code="123456")
+    assert out["response"].status_code == 200, out["response"].text
+    plan_id = out["plan"]["plan_id"]
+    pattern = _trust_tag_pattern()
+    assert pattern == "plan-start-check-*"
+    sent = [t["Value"] for call in w.sts.calls for t in call.get("Tags", []) if t["Key"] == "provision-id"]
+    assert sent and all(fnmatch.fnmatchcase(v, pattern) for v in sent), sent
+    assert plan_id in sent and all(r.tags.get("provision-id") == plan_id for r in mine(w.fake, plan_id))   # 자원 태그 = 세션 태그(정책 v03 조건)
+    assert mine(w.fake, plan_id)
+
+
+def test_the_plan_prefix_does_not_change_resource_names(site):
+    """접두어는 계획 ID(=`provision-id` 태그)에만 붙는다 — 자원 이름(`sg-<프로젝트>-ssm-role…`)은 정책 v03의 이름 조건 그대로."""
+    w, c = site
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    d = c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+    assert d["plan_id"].startswith("plan-start-check-shop-")
+    names = {s["kind"]: s["name"] for s in d["specs"] if s.get("name")}
+    assert names["role"].startswith("sg-shop-ssm-role") and "start-check" not in names["role"]

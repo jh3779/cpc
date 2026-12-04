@@ -908,3 +908,25 @@ def test_the_gate_refuses_a_spec_tag_that_is_missing_or_does_not_match_its_posit
 def test_a_plan_converted_from_a_design_passes_the_spec_tag_check(world: World):
     res = _tagged_server_and_volume(world)
     assert judge(world, res.plan, profile(), res.design, policy=ProvisionPolicy()).verdict is Verdict.ALLOW
+
+
+# ---- 실제 배포 모드의 계획 ID 접두어(시작용 역할 신뢰 정책의 세션 태그 조건, 2026-12-04) ----
+_PFX_PROFILE = {"project": "Shop App", "kind": "web_app", "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}}
+_PFX_DESIGN = {"project": "Shop App", "access": "ssm", "resources": [{"kind": "instance", "params": {"instance_type": "t3.micro"}}]}
+
+
+def test_plan_prefix_changes_only_the_plan_id_and_its_tag():
+    from server_guard.designer import START_PLAN_PREFIX
+    plain = design_to_plan(_PFX_PROFILE, _PFX_DESIGN, now=NOW, owner="o", purpose="p", run_id="abcd1234")
+    start = design_to_plan(_PFX_PROFILE, _PFX_DESIGN, now=NOW, owner="o", purpose="p", run_id="abcd1234", plan_prefix=START_PLAN_PREFIX)
+    assert plain.plan.plan_id == "plan-shop-app-202611270900-abcd1234"
+    assert start.plan.plan_id == "plan-start-check-shop-app-202611270900-abcd1234"
+    assert all(s.tags.get("provision-id") == start.plan.plan_id for s in start.plan.specs)
+    assert [s.name for s in plain.plan.specs] == [s.name for s in start.plan.specs]          # 자원 이름은 그대로
+
+
+@pytest.mark.parametrize("prefix", ["x-", "start-check", "plan-start-check-", "START-CHECK-", " start-check-", None, 1])
+def test_only_the_fixed_plan_prefix_is_accepted(prefix):
+    """임의 접두어로 신뢰 정책의 태그 조건을 맞추지 못하게 — 빈 값과 정해 둔 `start-check-`만 받는다."""
+    res = design_to_plan(_PFX_PROFILE, _PFX_DESIGN, now=NOW, owner="o", purpose="p", run_id="abcd1234", plan_prefix=prefix)
+    assert res.plan is None and res.code.startswith("bad_identifier")

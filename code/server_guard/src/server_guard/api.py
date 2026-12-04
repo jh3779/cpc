@@ -42,6 +42,7 @@ from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import HistoryStore
+from .designer import START_PLAN_PREFIX
 from .webapp import check_folder, generate_start_template, prepare_preview, suggest_design
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite 개발 서버 기본 포트
@@ -397,7 +398,8 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
     if req.app_source:
         design_text = _with_app(req.profile, design_text, req.app_source, req.app_commit)
     prepared, err = prepare_preview(
-        req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc)
+        req.profile, design_text, owner=req.owner, purpose=req.purpose, now=datetime.now(timezone.utc),
+        plan_prefix=START_PLAN_PREFIX if BACKEND.mode == "aws-start" else "",   # 실제 배포 모드: 계획 ID(=세션 태그)가 시작용 역할 신뢰 정책의 `plan-start-check-*`를 맞춘다
     )
     if prepared is None:
         raise HTTPException(400, err)
