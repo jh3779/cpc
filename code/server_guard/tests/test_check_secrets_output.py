@@ -417,7 +417,12 @@ def test_an_account_number_removed_by_a_later_commit_is_still_caught_at_push(rep
 
 
 # ---- L2 실행 설정(계정 번호가 들어가는 개인 파일)과 그 백업 — 이름을 바꾼 백업도 막는다(#246 리뷰) ----
-@pytest.mark.parametrize("fname", ["l2_env.sh", "code/server_guard/l2_env.sh.bak-mfa-name", "x/l2_env.sh.orig"])
+# 불변 조건: 파일 이름(마지막 경로 조각)에 `l2_env.sh`가 들어가면 개인 설정이나 그 사본이다 — 편집기 백업(`~`·`.swp`·`#…#`)도 같다.
+L2_ENV_COPIES = ["l2_env.sh", "code/server_guard/l2_env.sh.bak-mfa-name", "x/l2_env.sh.orig", "code/server_guard/l2_env.sh~",
+                 "code/server_guard/.l2_env.sh.swp", "code/server_guard/#l2_env.sh#", "code/server_guard/l2_env.sh.swo"]
+
+
+@pytest.mark.parametrize("fname", L2_ENV_COPIES)
 def test_personal_l2_env_files_and_their_backups_are_dangerous_names(repo, fname):
     p = repo / fname
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -433,8 +438,7 @@ def test_the_l2_env_example_is_not_a_dangerous_name(repo):
     assert check(repo, "--staged").returncode == 0
 
 
-@pytest.mark.parametrize("path, ignored", [("code/server_guard/l2_env.sh", True), ("code/server_guard/l2_env.sh.bak-mfa-name", True),
-                                           ("l2_env.sh.orig", True), ("code/server_guard/l2_env.example.sh", False)])
+@pytest.mark.parametrize("path, ignored", [*[(c, True) for c in L2_ENV_COPIES], ("code/server_guard/l2_env.example.sh", False)])
 def test_gitignore_keeps_personal_l2_env_files_and_backups_out(path, ignored):
     r = subprocess.run(["git", "check-ignore", "--no-index", "-q", path], cwd=ROOT, env=env(), capture_output=True, text=True)
     assert r.returncode == (0 if ignored else 1), r.stderr

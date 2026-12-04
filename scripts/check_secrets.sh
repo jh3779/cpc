@@ -56,7 +56,7 @@ fi
 [ -s "$tmp/sources" ] || exit 0
 # 파일 이름
 cat "$tmp"/files.* > "$tmp/names" || die "파일 이름 목록을 읽지 못했습니다"
-bad_names=$(grep -E '(^|/)(\.env(\..*)?|.*\.pem|.*credentials.*\.json|.*accessKeys.*\.csv|id_rsa|serviceAccountKey.*|client_secret.*|l2_env\.sh(\..+)?)$' "$tmp/names" | sort -u); rc=$?
+bad_names=$(grep -E '(^|/)(\.env(\..*)?|.*\.pem|.*credentials.*\.json|.*accessKeys.*\.csv|id_rsa|serviceAccountKey.*|client_secret.*|[^/]*l2_env\.sh[^/]*)$' "$tmp/names" | sort -u); rc=$?
 [ "$rc" -le 1 ] || die "위험한 파일 이름을 검사하지 못했습니다"                 # grep 1 = 해당 없음
 if [ -n "$bad_names" ]; then echo "[위험한 파일 이름]"; echo "$bad_names"; fail=1; fi
 # 내용 패턴 — 규칙 이름과 정규식
