@@ -750,6 +750,33 @@ def test_by_default_the_recheck_uses_the_intent_log_and_stays_open_inside_the_se
     assert FileIntentLog(state / wb.DEPLOY_INTENTS_FILE).unresolved()         # 의도 기록도 닫지 않았다(새 배포도 막힌다)
 
 
+def test_startup_recovery_and_the_teardown_recheck_wait_on_the_injected_sleep(tmp_path):
+    """서버 시작 복구(`recover_deployments`)와 되돌리기 재확인(`resume_deployment`)이 백엔드에 넘긴 대기 함수로 기다린다 — 기본값 `time.sleep`으로
+    새면 시험이 재조회마다 실제로 2초씩 멈춘다(실제 서버는 넘기는 값이 `time.sleep`이라 동작이 같다)."""
+    from server_guard.provision import RESUME_POLL_SECONDS, FileIntentLog
+    from server_guard.model import ResourceSpec
+    pid = "plan-left-202612040000-abcdef123456"
+    tags = {"env": "test", "owner": "o", "purpose": "p", "expires": "2099-01-01", "created-by": "agent", "provision-id": pid}
+    state = tmp_path / "state"
+    state.mkdir()
+    log = FileIntentLog(state / wb.DEPLOY_INTENTS_FILE)
+    assert log.claim(pid, 1) is None
+    log.record(pid, 0, ResourceSpec("security_group", name="server-guard-left-ssm-sg", tags=tags, params={"egress_ports": [443]}), at=datetime.now(timezone.utc))
+    wait, waited = wb.VirtualWait(), []
+
+    def sleep(seconds):
+        waited.append(seconds)
+        wait.sleep(seconds)
+    started = time.monotonic()
+    w = World(tmp_path, options={"sleep": sleep, "monotonic": wait.monotonic})
+    at_start = waited.count(RESUME_POLL_SECONDS)
+    assert at_start >= 1                                                     # 시작 복구가 설정 창 안에서 다시 읽을 때 넘긴 대기 함수를 썼다
+    w.timers.fire()
+    assert wait_teardown(w.backend, pid)["status"] == "left"
+    assert waited.count(RESUME_POLL_SECONDS) > at_start                      # 되돌리기 재확인도 같은 대기 함수를 썼다
+    assert time.monotonic() - started < RESUME_POLL_SECONDS                  # 실제 시간으로는 한 번도 기다리지 않았다
+
+
 # ---- ⑩ #221 리뷰 4차: 재확인에서 찾은 자원은 지운 뒤 닫는다 · 실행 중인 다른 계획도 막는다 ----
 def test_a_resource_found_by_the_recheck_is_deleted_before_closing(tmp_path):
     from server_guard.provision import FileIntentLog
