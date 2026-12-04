@@ -44,19 +44,26 @@ _NODE_SERVER_DEPS = ("express", "fastify", "koa", "hono", "@nestjs/core", "@hapi
 _XML_COMMENT = re.compile(r"<!--.*?-->", re.S)                    # pom.xml
 _C_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)                 # build.gradle(.kts)
 # D-095(결정-기록.md): Java 쪽 DB 엔진 인식 — D-090(옛 D-088)이 범위 밖으로 남겼던 부분을 범위 안으로 바꾼다.
-# Gradle 짧은 표기(`'그룹:아티팩트'`)·Maven `<artifactId>` 둘 다에서 찾을 수 있게 그룹 전체 좌표와 아티팩트 이름을 함께 둔다.
+# 마커는 (그룹, 아티팩트) 좌표이고 **실행 범위 의존성 선언의 좌표와 정확히 같을 때만** 근거로 쓴다(#237 소유자 쪽 리뷰): 줄에 글자가 들어 있기만 하면
+# 시험 전용 의존성(`testImplementation 'org.testcontainers:postgresql'`)·버전 속성(`postgresqlVersion`)·버전 관리 블록이 실제 DB처럼 잡힌다.
 # `_DB_ENGINE_MARKERS`(python·node, ①-B 검증기가 공유)는 건드리지 않는다.
-_JAVA_DB_ENGINE_MARKERS = {
-    "postgres": ("org.postgresql:postgresql", "postgresql"),
-    "mysql": ("com.mysql:mysql-connector-j", "mysql-connector-java", "mysql-connector-j"),
+_JAVA_DB_ENGINE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "postgres": (("org.postgresql", "postgresql"),),
+    "mysql": (("com.mysql", "mysql-connector-j"), ("mysql", "mysql-connector-java")),
 }
 # NoSQL은 엔진을 구분하지 않는다(python·node의 `_NOSQL_MARKERS`와 같은 원칙) — Spring Data 스타터와 순수 드라이버 둘 다 둔다.
-# Gradle 짧은 표기(`그룹:아티팩트`)와 Maven `<artifactId>`(아티팩트만, 그룹 없음) 둘 다 맞게 각 드라이버의 아티팩트 이름만도 넣는다.
-_JAVA_NOSQL_MARKERS = (
-    "spring-boot-starter-data-mongodb", "org.mongodb:mongodb-driver-sync", "mongodb-driver-sync",
-    "org.mongodb:mongodb-driver-core", "mongodb-driver-core",
-    "spring-boot-starter-data-redis", "redis.clients:jedis", "jedis", "io.lettuce:lettuce-core", "lettuce-core",
+_JAVA_NOSQL_MARKERS: tuple[tuple[str, str], ...] = (
+    ("org.springframework.boot", "spring-boot-starter-data-mongodb"), ("org.mongodb", "mongodb-driver-sync"), ("org.mongodb", "mongodb-driver-core"),
+    ("org.springframework.boot", "spring-boot-starter-data-redis"), ("redis.clients", "jedis"), ("io.lettuce", "lettuce-core"),
 )
+# 실행에 쓰이는 Gradle 구성만 본다 — 시험(`test*`)·컴파일 전용(`compileOnly`)·주석 처리기·빌드 스크립트(`classpath`)는 실행 근거가 아니다. `compile`·`runtime`은 옛 이름.
+_GRADLE_RUNTIME_CONFIGS = frozenset({"implementation", "api", "runtimeOnly", "compile", "runtime"})
+_GRADLE_DEPENDENCY = re.compile(r"""^\s*(?P<conf>[A-Za-z]+)\s*\(?\s*["'](?P<coord>[^"'\s]+)["']""")
+# Maven은 `<dependencyManagement>`(버전 관리만)·`<build>`(플러그인이 쓰는 의존성)·`<profiles>`(조건부)·`<reporting>` 밖의 `<dependency>`이고
+# 범위가 없거나 `compile`·`runtime`일 때만 본다.
+_MAVEN_NON_PROJECT_BLOCKS = re.compile(r"<(dependencyManagement|build|profiles|reporting)\b[^>]*>.*?</\1\s*>", re.S)
+_MAVEN_DEPENDENCY = re.compile(r"<dependency\b[^>]*>(?P<body>.*?)</dependency\s*>", re.S)
+_MAVEN_RUNTIME_SCOPES = frozenset({"compile", "runtime"})
 # 결정 4(S0 0절): DB는 postgres·mysql만 엔진으로 인식한다.
 _DB_ENGINE_MARKERS = {
     "postgres": ("psycopg2-binary", "psycopg2", "psycopg", "asyncpg"),
@@ -521,21 +528,44 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, re
                 return
 
 
+def _java_runtime_dependencies(text: str, *, xml: bool) -> list[tuple[str, str, str]]:
+    """실행 범위 의존성 선언의 `(그룹, 아티팩트, 근거 줄)` 목록(주석 밖만, D-095). 형식을 알아보지 못한 선언은 넣지 않는다(근거 없음 → unknown 쪽)."""
+    lines = text.split("\n")
+    out: list[tuple[str, str, str]] = []
+    if not xml:
+        visible = _blank_matches(text, _C_BLOCK_COMMENT)
+        for original, seen in zip(lines, visible.split("\n")):
+            if seen.lstrip().startswith("//"):
+                continue
+            m = _GRADLE_DEPENDENCY.match(seen)
+            if m is None or m.group("conf") not in _GRADLE_RUNTIME_CONFIGS:
+                continue
+            parts = m.group("coord").split(":")
+            if len(parts) >= 2:
+                out.append((parts[0], parts[1], original.strip()))
+        return out
+    visible = _blank_matches(_blank_matches(text, _XML_COMMENT), _MAVEN_NON_PROJECT_BLOCKS)
+    for dep in _MAVEN_DEPENDENCY.finditer(visible):
+        body = dep.group("body")
+        group, artifact, scope = (re.search(rf"<{tag}>\s*([^<\s]+)\s*</{tag}>", body) for tag in ("groupId", "artifactId", "scope"))
+        if group is None or artifact is None or (scope is not None and scope.group(1) not in _MAVEN_RUNTIME_SCOPES):
+            continue
+        at = dep.start("body") + artifact.start()
+        out.append((group.group(1), artifact.group(1), lines[visible.count("\n", 0, at)].strip()))
+    return out
+
+
 def _detect_db_java(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
-    """Gradle/Maven 의존성 선언에서 postgres·mysql 드라이버를 찾는다(D-095). 정확히 한 엔진만 있을 때 확정, 둘 이상이면 sql이되 엔진은 모른다(추측 금지) — python·node와 같은 원칙.
-    `_find_build_dependency_line`로 주석 밖 줄만 본다(D-090과 같은 이유 — build.gradle·pom.xml은 패키지명이 한 줄이 아니다)."""
+    """Gradle/Maven의 **실행 범위** 의존성 선언에서 postgres·mysql 드라이버를 찾는다(D-095). 정확히 한 엔진만 있을 때 확정, 둘 이상이면 sql이되 엔진은 모른다(추측 금지)
+    — python·node와 같은 원칙(개발 의존성은 근거가 아니다). 좌표(그룹·아티팩트)가 마커와 정확히 같아야 한다."""
     dep_file = _find_first(by_name, _JAVA_DEP_FILES)
     if dep_file is None:
         return
-    text = _read_text(dep_file, root)
-    xml = dep_file.name.lower() == "pom.xml"
-    found: dict[str, str] = {}
-    for engine, markers in _JAVA_DB_ENGINE_MARKERS.items():
-        for marker in markers:
-            line = _find_build_dependency_line(text, marker, xml=xml)
-            if line is not None:
-                found.setdefault(engine, line)
-                break
+    deps = _java_runtime_dependencies(_read_text(dep_file, root), xml=dep_file.name.lower() == "pom.xml")
+
+    def first(markers: tuple[tuple[str, str], ...]) -> str | None:
+        return next((line for group, artifact, line in deps if (group, artifact) in markers), None)
+    found = {engine: line for engine, markers in _JAVA_DB_ENGINE_MARKERS.items() if (line := first(markers)) is not None}
     if len(found) == 1:
         (engine, line), = found.items()
         profile.needs.db, profile.needs.db_engine = "sql", engine
@@ -546,12 +576,10 @@ def _detect_db_java(root: Path, by_name: dict[str, Path], profile: ProjectProfil
         profile.needs.db = "sql"
         profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), next(iter(found.values()))))
         return
-    for marker in _JAVA_NOSQL_MARKERS:
-        line = _find_build_dependency_line(text, marker, xml=xml)
-        if line is not None:
-            profile.needs.db = "nosql"
-            profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
-            return
+    line = first(_JAVA_NOSQL_MARKERS)
+    if line is not None:
+        profile.needs.db = "nosql"
+        profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
 
 
 def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:

@@ -117,3 +117,74 @@ def test_a_sql_engine_marker_takes_priority_over_a_nosql_marker(tmp_path):
     )
     p = analyze_rules(put(tmp_path, {"build.gradle": gradle, "src/main/java/a/A.java": SPRING_MAIN}))
     assert (p.needs.db, p.needs.db_engine) == ("sql", "mysql")
+
+
+# ---- 실행 범위 의존성 선언만 근거로 본다(#237 소유자 쪽 리뷰) ----
+# 마커가 줄 어디엔가 들어 있기만 하면 근거로 쓰면, 시험 전용 의존성·버전 속성 이름·버전 관리 블록이 실제 DB처럼 잡혀
+# DB 자원 제안이 나온다(추측 채움). Python 분기가 개발 의존성을 근거에서 빼는 것과 같은 원칙으로, 실행에 쓰이는 선언만 본다.
+def _java(tmp_path, name: str, text: str):
+    return analyze_rules(put(tmp_path, {name: text, "src/main/java/a/A.java": SPRING_MAIN}))
+
+
+def test_a_test_only_testcontainers_postgres_module_is_not_a_runtime_db(tmp_path):
+    p = _java(tmp_path, "build.gradle", "dependencies {\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
+              "    runtimeOnly 'com.h2database:h2'\n    testImplementation 'org.testcontainers:postgresql'\n}\n")
+    assert (p.needs.db, p.needs.db_engine) == ("unknown", "unknown")
+
+
+def test_a_version_property_named_after_a_driver_is_not_a_dependency(tmp_path):
+    p = _java(tmp_path, "build.gradle", "ext { postgresqlVersion = '42.7.3' }\ndependencies {\n"
+              "    implementation 'org.springframework.boot:spring-boot-starter-web'\n}\n")
+    assert (p.needs.db, p.needs.db_engine) == ("unknown", "unknown")
+
+
+def test_a_test_only_redis_client_is_not_a_runtime_db(tmp_path):
+    p = _java(tmp_path, "build.gradle", "dependencies {\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
+              "    testImplementation 'redis.clients:jedis:5.1.0'\n}\n")
+    assert p.needs.db == "unknown"
+
+
+def test_compile_only_and_test_runtime_drivers_are_not_runtime_dbs(tmp_path):
+    p = _java(tmp_path, "build.gradle", "dependencies {\n    compileOnly 'org.postgresql:postgresql'\n"
+              "    testRuntimeOnly 'com.mysql:mysql-connector-j'\n}\n")
+    assert (p.needs.db, p.needs.db_engine) == ("unknown", "unknown")
+
+
+def test_only_the_runtime_driver_decides_the_engine_when_another_is_test_only(tmp_path):
+    p = _java(tmp_path, "build.gradle", "dependencies {\n    runtimeOnly 'org.postgresql:postgresql'\n"
+              "    testRuntimeOnly 'com.mysql:mysql-connector-j'\n}\n")
+    assert (p.needs.db, p.needs.db_engine) == ("sql", "postgres")
+
+
+def test_a_maven_test_scoped_driver_is_not_a_runtime_db(tmp_path):
+    p = _java(tmp_path, "pom.xml", "<project><dependencies>\n<dependency>\n<groupId>org.postgresql</groupId>\n"
+              "<artifactId>postgresql</artifactId>\n<scope>test</scope>\n</dependency>\n</dependencies></project>\n")
+    assert (p.needs.db, p.needs.db_engine) == ("unknown", "unknown")
+
+
+def test_a_maven_version_property_and_managed_version_are_not_dependencies(tmp_path):
+    pom = ("<project>\n<properties><postgresql.version>42.7.3</postgresql.version></properties>\n"
+           "<dependencyManagement><dependencies>\n<dependency><groupId>com.mysql</groupId>"
+           "<artifactId>mysql-connector-j</artifactId><version>8.3.0</version></dependency>\n"
+           "</dependencies></dependencyManagement>\n</project>\n")
+    p = _java(tmp_path, "pom.xml", pom)
+    assert (p.needs.db, p.needs.db_engine) == ("unknown", "unknown")
+
+
+def test_a_maven_driver_used_only_by_a_build_plugin_is_not_a_runtime_db(tmp_path):
+    pom = ("<project><build><plugins><plugin><artifactId>flyway-maven-plugin</artifactId><dependencies>\n"
+           "<dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>\n"
+           "</dependencies></plugin></plugins></build></project>\n")
+    p = _java(tmp_path, "pom.xml", pom)
+    assert (p.needs.db, p.needs.db_engine) == ("unknown", "unknown")
+
+
+def test_runtime_declarations_in_other_forms_are_still_recognised(tmp_path):
+    kts = _java(tmp_path / "kts", "build.gradle.kts", "dependencies {\n    runtimeOnly(\"org.postgresql:postgresql:42.7.3\")\n}\n")
+    assert (kts.needs.db, kts.needs.db_engine) == ("sql", "postgres")
+    old = _java(tmp_path / "old", "build.gradle", "dependencies {\n    compile 'mysql:mysql-connector-java:8.0.33'\n}\n")
+    assert (old.needs.db, old.needs.db_engine) == ("sql", "mysql")
+    pom = _java(tmp_path / "pom", "pom.xml", "<project><dependencies>\n<dependency>\n<groupId>com.mysql</groupId>\n"
+                "<artifactId>mysql-connector-j</artifactId>\n<scope>runtime</scope>\n</dependency>\n</dependencies></project>\n")
+    assert (pom.needs.db, pom.needs.db_engine) == ("sql", "mysql")
+    assert any(e.field == "needs.db_engine" and "mysql-connector-j" in e.value for e in pom.evidence)
