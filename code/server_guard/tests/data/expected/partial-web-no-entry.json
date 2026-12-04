@@ -1,7 +1,7 @@
 {
   "kind": "unknown",
-  "runtime": "unknown",
-  "framework": "unknown",
+  "runtime": "python",
+  "framework": "flask",
   "entry": "unknown",
   "port": "unknown",
   "needs": {
