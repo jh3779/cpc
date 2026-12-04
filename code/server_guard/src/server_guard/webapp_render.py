@@ -135,7 +135,8 @@ ACTION_KO = {"stop": "중지", "delete": "삭제"}
 
 
 REASON_KO = {"idle": "12시간 넘게 활동이 없는 서버", "detached_volume_idle": "서버에 붙어 있지 않고 방치된 볼륨",
-             "function_gone_log_group_remains": "함수가 사라졌는데 남아 있는 로그 그룹"}
+             "function_gone_log_group_remains": "함수가 사라졌는데 남아 있는 로그 그룹",
+             "source_volume_gone_snapshot_remains": "원본 볼륨이 사라졌는데 남아 있는 스냅샷(지우지 않고 소유자에게 물음)"}
 
 
 CODE_KO = {"ok": "게이트 통과", "EXECUTED": "실행됨",

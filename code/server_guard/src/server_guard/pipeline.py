@@ -12,7 +12,7 @@ from typing import Any, Protocol
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
-from .detectors import check_evidence, find_idle_instances, find_leftovers
+from .detectors import check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
     INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
@@ -60,7 +60,7 @@ class Proposer(Protocol):
 
 
 class RuleProposer:
-    """규칙 기준선(B0): 방치 인스턴스 → 중지, 잔존 로그 그룹·역할·방치 볼륨 → 삭제 후보, 태그 없는 서버 → 질문, 공개 함수 URL → 경고."""
+    """규칙 기준선(B0): 방치 인스턴스 → 중지, 잔존 로그 그룹·역할·방치 볼륨 → 삭제 후보, 원본 볼륨이 사라진 스냅샷·태그 없는 서버 → 질문, 공개 함수 URL → 경고."""
 
     def __init__(self, idle_for: timedelta = timedelta(hours=12)) -> None:
         self.idle_for = idle_for
@@ -71,6 +71,8 @@ class RuleProposer:
             out.append(Item(f.resource_id, "instance", "cleanup", "stop", f.reason, f.evidence))
         for f in find_leftovers(cloud, now, active_functions):
             out.append(Item(f.resource_id, f.kind, "cleanup", "delete", f.reason, f.evidence))
+        for f in find_orphan_snapshots(cloud, now):                 # 원본 볼륨이 사라진 스냅샷: 묻기만 한다(지우면 되돌릴 수 없고 게이트도 스냅샷을 다루지 않음)
+            out.append(Item(f.resource_id, "snapshot", "ask_owner", "none", f.reason, f.evidence))
         for r in cloud.list_inventory(["instance"]):
             if not r.tags:
                 out.append(Item(r.id, "instance", "ask_owner", "none", "purpose_unknown_no_tags", (("tags.env", None),)))

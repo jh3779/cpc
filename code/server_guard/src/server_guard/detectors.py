@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from .model import Instance, LogGroup, Role, Volume
+from .model import Instance, LogGroup, Role, Snapshot, Volume
 from .provider_profile import AWS
 
 
@@ -67,6 +67,26 @@ def find_leftovers(
         elif isinstance(r, Volume):
             if r.state == "available" and now - r.created_at >= volume_min_age:
                 out.append(Finding(r.id, "volume", "detached_volume_idle", (("state", "available"),)))
+    return out
+
+
+ORPHAN_SNAPSHOT = "source_volume_gone_snapshot_remains"
+BACKUP_TAG = "cleanup-request-id"   # CPC가 볼륨을 지우기 전에 만든 백업 스냅샷의 태그(executor) — 복원용으로 일부러 남긴다
+
+
+def find_orphan_snapshots(cloud: Any, now: datetime) -> list[Finding]:
+    """원본 볼륨이 더 이상 없는 스냅샷(예: 스택을 지울 때 `DeletionPolicy: Snapshot`으로 남은 것) — **찾기만 한다, 삭제 후보가 아니다.**
+    스냅샷은 그 자체가 백업이라 지우면 되돌릴 수 없고 삭제 게이트도 스냅샷을 다루지 않으므로, 호출하는 쪽은 「소유자에게 묻기」로만 쓴다
+    (`pipeline.RuleProposer`). 지우지 않으니 나이 기준을 두지 않는다(방금 생긴 잔존물도 알린다). 만드는 중(`completed`가 아님)·`keep=true`·
+    CPC 자신의 삭제 전 백업(`cleanup-request-id` 태그)은 빼고, 원본 볼륨 ID가 비어 있는 것은 단정하지 않는다.
+    2026-12-04 도구 비교 시험 ②(CloudFormation 스택 삭제 뒤 잔존물)에서 스냅샷을 찾지 못한 빈틈을 메운다 — 실제 AWS 재측정 ⬜."""
+    volumes = {r.id for r in cloud.list_inventory(["volume"])}
+    out: list[Finding] = []
+    for r in cloud.list_inventory(["snapshot"]):
+        if not isinstance(r, Snapshot) or r.state != "completed" or r.tags.get("keep") == "true" or BACKUP_TAG in r.tags:
+            continue
+        if r.volume_id and r.volume_id not in volumes:
+            out.append(Finding(r.id, "snapshot", ORPHAN_SNAPSHOT, (("volume_id", r.volume_id), ("state", "completed"))))
     return out
 
 
