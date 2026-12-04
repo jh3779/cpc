@@ -86,8 +86,9 @@ PYTHONPATH=src python -m pytest                           # 기대: 3807 통과,
 MCP 서버는 표준 입출력(stdio)으로 뜨고, 연결되는 클라우드는 **모의 세계(L0)**다(서버 안내문에 「no real AWS」). `tests/test_mcp_stdio.py`가 서버를 별도 프로세스로 띄워 진짜 MCP 클라이언트로 붙는 것을 확인한다: 에이전트용 도구 목록에 승인 도구 없음 · 승인 없는 삭제는 게이트가 거부 · 승인자 자격 증명은 서버 표준 오류(stderr)로만 · 한 프로세스(`--role all`)에서 제안 → 승인 요청 → 사람 승인 → 게이트 통과 삭제. 원격 전송·인증(OAuth)·실제 AWS 연결은 하지 않았다 ⬜.
 
 ```bash
-# code/server_guard 폴더에서 실행 — Claude Code에 이 컴퓨터에서만 등록(저장소에 설정 파일을 만들지 않는다). <SDK 파이썬> = mcp 2.3.0이 설치된 가상환경(requirements-sdk.txt)
-claude mcp add cpc-guard --scope local -e PYTHONPATH="$PWD/src" -- <SDK 파이썬> -m server_guard.mcp_server --role agent --intents "$HOME/.cpc-mcp/intents.json"
+# code/server_guard 폴더에서 실행. 먼저 uv sync --group sdk 로 .venv에 mcp 2.3.0을 설치한다(위 「실행」 첫 줄)
+# Claude Code에 이 컴퓨터에서만 등록한다(--scope local — 저장소에 설정 파일을 만들지 않는다)
+claude mcp add cpc-guard --scope local -e PYTHONPATH="${PWD}/src" -- "${PWD}/.venv/bin/python" -m server_guard.mcp_server --role agent --intents "${HOME}/.cpc-mcp/intents.json"
 # 승인까지 한 클라이언트에서 해 보려면 --role all — 승인자 자격 증명은 서버 stderr(클라이언트의 MCP 로그)에만 나오고, 사람이 그 값을 직접 넣는다(시연용)
 ```
 - **역할을 나눈 두 프로세스는 상태를 공유하지 않는다**: `--role agent`와 `--role approver`를 따로 띄우면 각자 모의 세계·승인 요청을 따로 가져, 에이전트의 승인 요청이 승인자 쪽 대기 목록에 보이지 않는다(시험으로 고정). 메모리 시험의 「두 서버가 같은 세션을 공유」는 같은 프로세스 안에서만 성립한다 — 실제 분리 운영에는 공유 저장소가 필요하다(후속).
