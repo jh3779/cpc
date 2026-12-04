@@ -159,3 +159,12 @@ def test_both_scripts_parse_under_the_macos_bash():
     for name in ("web_aws_setup.sh", "web_aws_start.sh"):
         assert subprocess.run(["/bin/bash", "-n", str(REPO / "scripts" / name)], capture_output=True).returncode == 0
     assert os.access(REPO / "scripts" / "web_aws_setup.sh", os.R_OK)
+
+
+def test_the_start_script_writes_no_fixed_path_in_shared_tmp():
+    """#230 리뷰: 공용 /tmp의 고정 파일 이름은 다른 사용자가 미리 링크를 걸어 실행자의 파일을 덮어쓰게 할 수 있다 — 실행마다 mktemp로 만든 폴더에만 쓴다."""
+    import re
+    text = (REPO / "scripts" / "web_aws_start.sh").read_text(encoding="utf-8")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert not re.search(r"/tmp/[A-Za-z0-9_.-]+", code), "고정된 /tmp 경로"
+    assert 'mktemp -d "${TMPDIR:-/tmp}/cpc-vite.XXXXXX"' in code and '"${LOG_DIR}/vite.log"' in code

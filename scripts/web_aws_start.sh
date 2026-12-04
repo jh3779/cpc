@@ -66,9 +66,12 @@ export SERVER_GUARD_WEB_BACKEND=aws-start SERVER_GUARD_ALLOW_START_AWS=1 SERVER_
 [ -d "${ROOT}/frontend/node_modules" ] || die "화면 의존성이 없어요 — 'cd frontend && npm ci'를 먼저 실행해 주세요"
 for P in 8000 5173; do lsof -nP -iTCP:${P} -sTCP:LISTEN >/dev/null 2>&1 && die "포트 ${P}을 이미 쓰는 프로그램이 있어요 — 먼저 꺼 주세요"; done
 
-( cd "${ROOT}/frontend" && npx vite > /tmp/cpc-vite.log 2>&1 ) &
+# 화면 로그는 실행마다 새로 만든 개인 폴더에 쓴다(umask 077) — 공용 /tmp의 고정 이름은 다른 사용자가 미리 링크를 걸어 둘 수 있다(#230 리뷰)
+LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cpc-vite.XXXXXX") || die "화면 로그 폴더를 만들지 못했어요"
+( cd "${ROOT}/frontend" && npx vite > "${LOG_DIR}/vite.log" 2>&1 ) &
 VITE_PID=$!
 trap 'kill ${VITE_PID} 2>/dev/null' EXIT INT TERM
 echo
 echo "화면: http://127.0.0.1:5173 (몇 초 뒤 열려요). MFA 코드는 화면의 승인 카드에 넣어요. 끝낼 때 Ctrl-C."
+echo "화면 로그: ${LOG_DIR}/vite.log"
 cd "${ROOT}/code/server_guard" && PYTHONPATH=src "${PY}" -m uvicorn server_guard.api:app --host 127.0.0.1 --port 8000
