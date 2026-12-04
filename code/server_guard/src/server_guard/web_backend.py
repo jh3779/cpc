@@ -127,7 +127,25 @@ class SessionUnavailable(Exception):
 
 CONSOLE_IAM_USERS = "https://console.aws.amazon.com/iam/home#/users"
 CONSOLE_IAM_ROLES = "https://console.aws.amazon.com/iam/home#/roles"
-SETUP_HELP = "터미널에서 「bash scripts/web_aws_setup.sh」를 실행하면 CPC가 관리자 프로파일로 역할·정책을 만들어요(처음 한 번)."
+START_TEMPLATE_PATH = "docs/02_technical-design/policies/CFN템플릿-시작용-v01.json"   # 마법사(scripts/web_aws_setup.sh)의 TEMPLATE·STACK과 같다 — 시험이 대조
+START_STACK_NAME = "sg-start-permissions"
+_REGION_RE = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")
+
+
+def _stack_console_link(region: str) -> str:
+    """CloudFormation 「스택 생성」 콘솔 주소 — 리전 이름이 형식에 맞을 때만 주소에 넣고, 아니면 리전 없는 주소로 둔다."""
+    if _REGION_RE.fullmatch(region or ""):
+        return f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}#/stacks/create"
+    return "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
+
+
+def _setup_help(region: str) -> str:
+    """시작용 역할·정책이 없거나 다를 때의 할 일 — **콘솔 업로드가 먼저**(관리자 콘솔 로그인 한 번이면 되고 관리자 CLI 키가 필요 없다),
+    터미널 마법사는 대안(2026-12-04 소유자 지적: 관리자 CLI를 쓸 거면 굳이 CPC를 쓸 이유가 없다)."""
+    return (f"AWS 콘솔에 관리자로 로그인해(리전 {region}) CloudFormation → 스택 생성 → 「템플릿 파일 업로드」에서 "
+            f"저장소의 {START_TEMPLATE_PATH}를 올리고, 스택 이름 {START_STACK_NAME}로 만들어 주세요"
+            f"(처음 한 번 · 약 2분 · 관리자 CLI 키는 필요 없어요 · 마지막 화면의 IAM 리소스 생성 확인란에 체크). "
+            f"만든 뒤 「다시 확인」을 누르면 돼요. 관리자 CLI 프로파일이 이미 있다면 터미널의 「bash scripts/web_aws_setup.sh」도 같은 스택을 만들어요.")
 
 
 def _check(key: str, label: str, status: str, detail: str = "", help: str | None = None, link: str | None = None) -> dict[str, Any]:
@@ -148,6 +166,7 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
     role_name = config.role_arn.rsplit("/", 1)[-1]
     later = [_check("boundary", "권한 경계 sg-start-boundary", "unchecked", "승인할 때 AWS가 확인해요(테스터 권한으로는 읽지 않아요)."),
              _check("mfa", "MFA 장치", "unchecked", "승인할 때 요청서에 넣는 코드로 AWS가 확인해요.")]
+    setup_help, setup_link = _setup_help(config.region), _stack_console_link(config.region)
     configure = f"터미널에서 「aws configure --profile {config.profile}」로 sg-tester 사용자의 접근 키를 넣어 주세요(키는 CPC가 받지 않아요)."
 
     def rest(*keys: str) -> list[dict[str, Any]]:
@@ -181,13 +200,13 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "unknown")
         detail = "역할이 없어요." if code == "NoSuchEntity" else f"역할을 읽지 못했어요({code}) — 역할이 없거나 테스터 권한 정책(sg-start-tester)이 아직 없어요."
-        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", detail, SETUP_HELP, CONSOLE_IAM_ROLES))
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", detail, setup_help, setup_link))
         return checks + later
     except BotoCoreError as exc:
         checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"AWS에 연결하지 못했어요({type(exc).__name__}).", None, None))
         return checks + later
     if START_POLICY_NAME not in names:
-        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할은 있지만 시작용 정책 {START_POLICY_NAME}이 붙어 있지 않아요.", SETUP_HELP, CONSOLE_IAM_ROLES))
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할은 있지만 시작용 정책 {START_POLICY_NAME}이 붙어 있지 않아요.", setup_help, setup_link))
         return checks + later
     try:
         local = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
@@ -201,9 +220,9 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
     elif att.status == "different":
         checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할에 붙은 정책이 저장소 정책과 달라요 — {why}",
                              "역할의 정책을 저장소 정책과 같게 되돌려 주세요(추가로 붙은 정책은 떼기). 설정 마법사로 만든 스택이면 CloudFormation의 드리프트 감지로 바뀐 곳을 볼 수 있어요.",
-                             CONSOLE_IAM_ROLES))
+                             CONSOLE_IAM_ROLES))                         # 이미 있는 역할을 되돌리는 일 — 새 스택이 아니라 역할 화면으로
     else:
-        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할의 정책을 끝까지 확인하지 못했어요 — {why}", SETUP_HELP, CONSOLE_IAM_ROLES))
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할의 정책을 끝까지 확인하지 못했어요 — {why}", setup_help, setup_link))
     return checks + later
 
 
