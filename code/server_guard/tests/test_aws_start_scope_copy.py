@@ -51,7 +51,7 @@ def test_scope_text_matches_the_server_constants():
 
 def test_deploy_page_uses_the_real_scope_only_in_aws_start_mode():
     page = _read("pages/Deploy/DeployPage.tsx")
-    assert "import { AWS_START_SCOPE } from '../../lib/awsStartScope'" in page
+    assert re.search(r"import \{ (AWS_START_FEE_CARDS, )?AWS_START_SCOPE \} from '\.\./\.\./lib/awsStartScope'", page)
     # A1: 제목·접속 칸은 실제 배포 모드에서 실제 범위로(다른 모드는 예전 문구 그대로)
     assert re.search(r"backend\.mode === 'aws-start'\s*\?\s*AWS_START_SCOPE\.title\s*:\s*'배포 전에 팀원 접속부터 확인해요'", page)
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.accessLabel : '팀원 접속 방식'", page)
@@ -83,3 +83,49 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
     assert re.search(r"isAwsStart\s*\?\s*AWS_START_SCOPE\.goalNote\s*:\s*'예시 목표예요\. \$10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요\.'", example)
     for literal in (">팀 테스트<", ">7일<", ">$10<", ">희망 예산<"):
         assert literal not in example, literal                                   # 분기 없이 박힌 예시 값이 남지 않는다
+
+
+# ---- 누락 점검(2026-12-04 15시대)에서 남은 실제 배포 모드 문구 ----
+def test_remaining_deploy_copy_in_aws_start_mode():
+    """요청서 「예상 요금」 카드·개요 체크리스트·승인 조건 문장·오른쪽 확인 칸도 실제 배포 모드에서는 범위·금액 상한으로 말한다(#245가 남긴 곳)."""
+    page = _read("pages/Deploy/DeployPage.tsx")
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.feeTitle : '2\. 예상 요금'", page)
+    assert "AWS_START_FEE_CARDS" in page and "AWS_START_SCOPE.budget" in page
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.conditionText\s*:\s*'계정·권한 확인 \+ 팀 접속 범위 결정 \+ 예상 요금 확인 \+ 사용자의 명시적 승인'", page)
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.checkLabel : '예상 요금 확인'", page)
+    assert re.search(r"isAwsStart && item\.id === 'fee' \? AWS_START_SCOPE\.checklistFee : item\.description", page)
+
+
+def test_ops_copy_in_aws_start_mode():
+    """운영 화면: 「팀이 앱을 사용할 수 있는지」·「팀원용 테스트 주소」·「삭제는 정리 화면에서」·「만료까지 N일」(설계서 기한 태그)을 실제 배포 모드에서 쓰지 않는다."""
+    page = _read("pages/Ops/OpsPage.tsx")
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.opsTitle : '팀이 앱을 사용할 수 있는지 확인해요'", page)
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.opsAddressTitle : '팀원용 테스트 주소'", page)
+    mapper = _read("pages/Ops/mapApiToOpsData.ts")
+    assert "awsStart.addressText" in mapper and "awsStart.deleteNote" in mapper and "awsStart.expiry" in mapper
+    assert not re.search(r"^import (?!type )", mapper, re.M)                          # Node로 직접 실행하는 시험 때문에 타입 import만(test_ops_attention_frontend.py)
+    container = _read("pages/Ops/OpsPageContainer.tsx")
+    for key in ("opsAddressText", "opsAddressBadge", "opsDelete", "opsExpiry"):
+        assert f"AWS_START_SCOPE.{key}" in container, key
+    assert "mapOpsStatusToOverview(response, backend.mode === 'aws-start' ? AWS_START_OPS_COPY : null)" in container   # 모드를 넘겨야 분기가 실제로 쓰인다
+    # #251 리뷰: 조회 전 화면도 실제 배포 모드면 「외부 접속 없음」(조회 결과가 아니라 모드의 전제), 상세 행은 「만료까지」가 아닌 규칙 레이블
+    assert "emptyOverview(backend.label, backend.mode === 'aws-start' ? AWS_START_OPS_COPY : null)" in container
+    empty = container[container.index("function emptyOverview("):container.index("const AWS_START_OPS_COPY")]
+    assert "awsStart ? { badgeLabel: awsStart.addressBadge, url: awsStart.addressText }" in empty
+    assert "{ label: awsStart.expiryLabel, value: awsStart.expiry }" in mapper and "AWS_START_SCOPE.opsExpiryLabel" in container
+    assert "만료" not in _scope()["opsExpiryLabel"]
+
+
+def test_teardown_card_shows_one_deadline():
+    """되돌리기 카드에 「정리 기한」(+60분)과 「스스로 지워요」(+50분)가 따로 나와 시각이 둘이었다 — 서버의 자동 되돌리기 시각 하나로 말한다."""
+    card = (REPO / "frontend/src/components/Teardown/Teardown.tsx").read_text(encoding="utf-8")
+    assert "state.auto_teardown_at" in card and "const shown = autoAt ?? deadline" in card
+    assert "new Date(state.auto_teardown_at).toLocaleTimeString" not in card       # 자동 삭제 시각을 따로 한 번 더 적지 않는다
+    assert card.count("shown.toLocaleTimeString") == 1 and "deadline.toLocaleTimeString" not in card   # 정리 기한 시각 표기는 한 곳뿐
+    assert "스스로 지워요" in card and "정리 기한" in card
+
+
+def test_new_scope_phrases_use_the_server_minutes():
+    scope = _scope()
+    for key in ("opsDelete", "opsExpiry", "checklistFee", "conditionText"):
+        assert "50분" in scope[key], key

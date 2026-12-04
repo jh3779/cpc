@@ -19,4 +19,23 @@ export const AWS_START_SCOPE = {
   confirm: '범위를 확인했어요 — 서버 1대 · 50분 뒤 자동 삭제 · 승인된 금액 상한 $5(CPC가 금액을 계산하거나 강제하지 않아요)',
   confirmDone: '✓ 범위 확인(승인 때 확인됨)',
   missing: '범위 확인',
+  // 요청서·개요(#245가 남긴 곳)
+  feeTitle: '2. 사용 범위와 금액 상한',
+  checklistFee: '서버 1대 · 50분 뒤 자동 삭제 — 금액은 CPC가 계산하지 않아요',
+  conditionText: '계정·권한 확인 + 범위(서버 1대 · 50분 뒤 자동 삭제) 확인 + MFA + 사용자의 명시적 승인',
+  checkLabel: '범위 확인',
+  // 운영 화면 — 들어오는 연결이 없고 정리 화면도 쓰지 않는다
+  opsTitle: '만든 서버의 상태를 확인해요 — 외부 접속 없음',
+  opsAddressTitle: '외부 접속 주소',
+  opsAddressBadge: '없음',
+  opsAddressText: '들어오는 연결을 열지 않아 외부 주소가 없어요. 앱 응답은 배포 화면의 「앱 응답 확인」(서버 안에서)으로 봐요.',
+  opsDelete: '삭제는 배포 화면의 「이번 배포 되돌리기」로 해요 — 지우지 않으면 만든 뒤 50분에 서버가 스스로 지워요.',
+  opsExpiryLabel: '자동 삭제 규칙',
+  opsExpiry: '만든 뒤 50분에 자동 삭제 — 정확한 시각은 배포 화면의 되돌리기 카드(설계서의 만료일 태그는 이 모드에서 쓰지 않아요)',
 }
+
+// 요청서 「사용 범위와 금액 상한」 카드 — 금액은 위의 승인된 상한 값 하나만 쓴다
+export const AWS_START_FEE_CARDS = [
+  { label: AWS_START_SCOPE.costLabel, value: AWS_START_SCOPE.cost },
+  { label: AWS_START_SCOPE.budgetLabel, value: AWS_START_SCOPE.budgetValue },
+]

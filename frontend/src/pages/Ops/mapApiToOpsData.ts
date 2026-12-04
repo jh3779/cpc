@@ -71,7 +71,11 @@ function uncheckedCard(status: OpsStatusResponse): OpsStatusCard {
   return { label: UNCHECKED_CARD_LABEL, value: '없음', note: '조회한 자원과 종류는 모두 읽었어요.' }
 }
 
-export function mapOpsStatusToOverview(status: OpsStatusResponse): OpsOverviewData {
+// 실제 배포 모드(aws-start)의 문구 — 들어오는 연결이 없고 정리 화면을 쓰지 않으며, 만료는 설계서 기한이 아니라 만든 뒤 50분 자동 삭제다.
+// 호출하는 쪽(OpsPageContainer)이 lib/awsStartScope의 값을 넘긴다. 이 파일은 타입 import만 둔다(Node로 직접 실행하는 시험 — test_ops_attention_frontend.py).
+export type OpsAwsStartCopy = { addressBadge: string; addressText: string; deleteNote: string; expiry: string; expiryLabel: string }
+
+export function mapOpsStatusToOverview(status: OpsStatusResponse, awsStart?: OpsAwsStartCopy | null): OpsOverviewData {
   const attention = mapAttention(status.attention)
   return {
     summaryLine: `${status.label} · ${status.scope} 자원 ${status.items.length}개 · 조회 시각 ${status.taken_at}`,
@@ -80,7 +84,9 @@ export function mapOpsStatusToOverview(status: OpsStatusResponse): OpsOverviewDa
       { label: '먼저 볼 것', value: attention.countLabel, note: attention.note },
       uncheckedCard(status),
     ],
-    testAddress: { badgeLabel: '확인 안 함', url: '접속 주소와 접속 가능 여부는 이 화면이 확인하지 않아요.' },
+    testAddress: awsStart
+      ? { badgeLabel: awsStart.addressBadge, url: awsStart.addressText }
+      : { badgeLabel: '확인 안 함', url: '접속 주소와 접속 가능 여부는 이 화면이 확인하지 않아요.' },
     attention,
     resources: status.items.map((item) => ({
       id: resourceKey(item.kind, item.id),
@@ -95,12 +101,17 @@ export function mapOpsStatusToOverview(status: OpsStatusResponse): OpsOverviewDa
         { label: '먼저 볼 것', value: attentionRow(attention, item.kind, item.id) },
         { label: '표시', value: item.flags.join(', ') || '없음' },
         { label: '만든 지', value: `${item.age_days}일` },
-        { label: '만료까지', value: item.days_left === null ? '만료일 태그를 읽지 못했거나 없음' : `${item.days_left}일` },
+        // 실제 배포 모드: 남은 시간이 아니라 규칙이다(정확한 시각은 배포 화면의 되돌리기 카드) — 레이블도 「만료까지」가 아니게(#251 리뷰)
+        awsStart
+          ? { label: awsStart.expiryLabel, value: awsStart.expiry }
+          : { label: '만료까지', value: item.days_left === null ? '만료일 태그를 읽지 못했거나 없음' : `${item.days_left}일` },
       ],
     })),
     suggestion: {
       badgeLabel: '읽기 전용',
-      message: '상태 조회는 자원을 바꾸지 않아요. 서버 중지·다시 시작은 아래 조치에서 확인 체크 뒤 요청하고, 삭제는 정리 화면에서 승인해요.',
+      message: awsStart
+        ? `상태 조회는 자원을 바꾸지 않아요. ${awsStart.deleteNote}`
+        : '상태 조회는 자원을 바꾸지 않아요. 서버 중지·다시 시작은 아래 조치에서 확인 체크 뒤 요청하고, 삭제는 정리 화면에서 승인해요.',
       actions: [],
     },
     footnoteLines: [
