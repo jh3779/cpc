@@ -188,3 +188,9 @@ def test_runtime_declarations_in_other_forms_are_still_recognised(tmp_path):
                 "<artifactId>mysql-connector-j</artifactId>\n<scope>runtime</scope>\n</dependency>\n</dependencies></project>\n")
     assert (pom.needs.db, pom.needs.db_engine) == ("sql", "mysql")
     assert any(e.field == "needs.db_engine" and "mysql-connector-j" in e.value for e in pom.evidence)
+
+
+def test_only_the_exact_driver_coordinate_counts_not_an_artifact_with_the_same_name(tmp_path):
+    # 실행 구성이라도 아티팩트 이름만 같은 다른 그룹(테스트컨테이너 모듈)은 드라이버가 아니다 — 그룹까지 같아야 한다
+    p = _java(tmp_path, "build.gradle", "dependencies {\n    implementation 'org.testcontainers:postgresql:1.19.7'\n}\n")
+    assert (p.needs.db, p.needs.db_engine) == ("unknown", "unknown")
