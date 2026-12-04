@@ -214,3 +214,12 @@
 - **Date**: 2026-12-04
 - **관련**: DEC-018(충돌은 양쪽 대조·전수), DEC-020(병합 직전 `main` 포함 확인), HANDOFF Failed Attempts 106.
 - **되돌리는 방법**: 이 항목을 `Superseded`로 바꾼다.
+
+## DEC-022: 서버와 화면이 주고받는 필드 이름은 계약 시험으로 묶는다 — 이름이 어긋나면 기능이 오류 없이 꺼진다
+- **Decision**: 서버 응답·요청 모델(`api.py`의 pydantic 모델)에 화면이 읽거나 보내는 필드를 새로 넣으면, 같은 PR에 **서버 모델의 필드 이름과 화면 코드(`frontend/src/lib/serverGuardApi.ts`·파서·훅)의 같은 이름을 함께 확인하는 시험**을 둔다(값 목록이 있는 필드는 `Literal`의 값 집합과 화면 타입의 값 집합을 대조). 화면 단위 시험이 없는 동안은 이 시험이 유일한 연결 확인이다.
+- **Reason**: 2026-12-04(금) 같은 꼴이 세 번 나왔다. (a) 화면 파서가 분석 응답의 `source_commit`을 버려 「분석한 커밋으로 승인」이 오류 없이 동작하지 않았다(#227, 자동 리뷰가 찾음). (b) 앱 확인 상태 `check_failed`가 서버에만 있었다(#223). (c) 화면 MFA 입력은 필드 이름이 어긋나면 화면 코드가 무시되고 서버 터미널이 대신 물어 「동작하는 것처럼」 보인다(#230 — 시험을 먼저 둠). 서버 시험과 브라우저 확인은 각각 통과해도 둘 사이 이름은 보지 못한다.
+- **Alternatives**: OpenAPI에서 화면 타입을 생성 — 빌드 단계·의존성이 늘어 동결 전에는 보류. 브라우저 e2e만으로 확인 — 저장소에 e2e 실행 환경이 없어 매번 사람이 돌려야 한다.
+- **Status**: **Proposed**(에이전트 작업 습관, 소유자 확인 ⬜).
+- **Date**: 2026-12-04
+- **관련**: `tests/test_app_run.py`(`test_the_app_check_statuses_match_the_screen_type`) · `tests/test_web_aws_start.py`(`test_the_screen_sends_and_reads_the_same_mfa_fields_as_the_server`) · `tests/test_web_github.py`(`test_the_screen_parser_keeps_every_field_of_the_analysis_response` — 첫 사례 #227을 직접 잡는 시험) · HANDOFF Failed Attempts 119.
+- **되돌리는 방법**: 이 항목을 `Superseded`로 바꾼다.
