@@ -134,13 +134,15 @@ class MockResult:
     error: str = ""
 
 
-def prepare_preview(profile: dict[str, Any], design_text: str, *, owner: str, purpose: str, now: datetime) -> tuple[Prepared | None, str]:
+def prepare_preview(profile: dict[str, Any], design_text: str, *, owner: str, purpose: str, now: datetime,
+                    plan_prefix: str = "") -> tuple[Prepared | None, str]:
     """설계서 문장을 검사·변환해 계획·승인 요청문·내용 지문을 만들고, 가짜 환경에서 게이트 판정을 미리 본다. (결과, 입력 오류 문장)."""
     try:
         design = json.loads(design_text)
     except ValueError:
         return None, "설계서가 올바른 JSON이 아닙니다."
-    res = prepare_deployment(profile, design, now=now, owner=owner.strip() or "owner", purpose=purpose.strip() or "외부 프로젝트 적용 시험", audit=AuditLog(lambda: now))
+    res = prepare_deployment(profile, design, now=now, owner=owner.strip() or "owner", purpose=purpose.strip() or "외부 프로젝트 적용 시험", audit=AuditLog(lambda: now),
+                             plan_prefix=plan_prefix)
     if not res.ok:
         return Prepared(False, res.code), ""
     dep = res.deployment

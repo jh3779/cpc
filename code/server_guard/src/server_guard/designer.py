@@ -88,10 +88,16 @@ def _int_param(value: Any, label: str, low: int, high: int, too_big: str) -> Des
     return None
 
 
+# 실제 배포 모드(aws-start)의 계획 ID 접두어 — 시작용 역할의 신뢰 정책(IAM신뢰정책-시작용-v02)이 세션 태그 `provision-id`를 `plan-start-check-*`로만
+# 허용한다. 계획 ID가 곧 그 태그이므로 이 모드의 계획 ID는 `plan-start-check-<프로젝트>-…`여야 역할을 맡을 수 있다(2026-12-04 실제 AWS 첫 시연에서 발견).
+# 자원 이름에는 붙이지 않는다(정책 v03의 이름 조건 `sg-*-ssm-role*` 등은 그대로).
+START_PLAN_PREFIX = "start-check-"
+_PLAN_PREFIXES = ("", START_PLAN_PREFIX)
 _RUN_ID = re.compile(r"[a-z0-9]{4,12}")                       # 이름 끝에 붙으므로 짧게(IAM 역할 64자·DB 식별자 63자 제한 안, 소문자만: DB 식별자는 대소문자를 구분하지 않는다)
 
 
-def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str, run_id: str | None = None) -> DesignResult:
+def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str, run_id: str | None = None,
+                   plan_prefix: str = "") -> DesignResult:
     """설계서를 검사해 계획으로 바꾼다. 거부하면 `DesignResult.code`에 사유가 있고 `plan`은 None이다.
 
     - `profile`: 분석 결과(`project`, `kind`, `needs.db_engine` 등을 읽는다). **`kind`가 `unknown`·없음이면 `profile_kind_unresolved`로 거부한다**(게이트도 다시 검사)
@@ -160,7 +166,9 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
     ttl_days = ttl if "ttl_days" in design else DEFAULT_TTL_DAYS
     if run_id is not None and not (isinstance(run_id, str) and _RUN_ID.fullmatch(run_id)):
         return _reject("bad_identifier", "run_id")
-    plan_id = f"plan-{name}-{now:%Y%m%d%H%M}" + (f"-{run_id}" if run_id else "")
+    if plan_prefix not in _PLAN_PREFIXES:                            # 정해 둔 접두어만(임의 문자열로 신뢰 정책의 태그 조건을 맞추지 못하게)
+        return _reject("bad_identifier", "plan_prefix")
+    plan_id = f"plan-{plan_prefix}{name}-{now:%Y%m%d%H%M}" + (f"-{run_id}" if run_id else "")
     tags = {"env": "test", "owner": owner, "purpose": purpose, "expires": (now.date() + timedelta(days=ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
     # 접속용 자원 이름은 **서로 달라야 한다**: 어댑터가 자원 ID를 이름으로 쓰면(모의 환경의 로그 그룹·역할·함수처럼) 같은 이름의 역할과 프로파일이 서로를 덮어쓴다. 접두어 `sg-<project>-ssm`은 S0 3절 그대로.
