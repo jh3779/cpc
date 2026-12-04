@@ -10,7 +10,7 @@ import type {
   GateVerdict,
 } from '../../types/deploy'
 import { connectAwsRole, connectServerRole, DeployActionError, submitApproval } from './deployActions'
-import type { DeployApprovalAction } from '../../lib/serverGuardApi'
+import type { ConnectCheck, DeployApprovalAction } from '../../lib/serverGuardApi'
 import { MOCK_APPROVAL_REQUEST, MOCK_DEPLOY_OVERVIEW, MOCK_IAM_ROLE_ARN } from './deploy.mock'
 import { useBackendMode } from '../../hooks/useBackendMode'
 import type { BackendModeState } from '../../hooks/useBackendMode'
@@ -188,6 +188,7 @@ function AwsConnect({
   onConnectServerRole,
   onBack,
   onContinue,
+  checks,
 }: {
   arn: string
   onArnChange: (value: string) => void
@@ -198,6 +199,7 @@ function AwsConnect({
   onConnectServerRole: () => void
   onBack: () => void
   onContinue: () => void
+  checks: ConnectCheck[]
 }) {
   const isConnecting = status === 'connecting'
   const isConnected = status === 'connected'
@@ -224,12 +226,25 @@ function AwsConnect({
         </p>
       </div>
 
-      <div className="ps-deploy-aws-steps">
-        <div className="ps-deploy-aws-step ps-deploy-aws-step--1">1 AWS 계정 로그인</div>
-        <span className="ps-deploy-aws-arrow">→</span>
-        <div className="ps-deploy-aws-step ps-deploy-aws-step--2">2 CPC 역할 만들기</div>
-        <span className="ps-deploy-aws-arrow">→</span>
-        <div className="ps-deploy-aws-step ps-deploy-aws-step--3">3 연결 확인</div>
+      {/* 단계 표시(누르는 버튼이 아니라 안내) — 실제 배포 모드는 이 서버의 흐름대로 적는다 */}
+      <div className="ps-deploy-aws-steps" aria-label="연결 단계 안내">
+        {serverRole ? (
+          <>
+            <div className="ps-deploy-aws-step ps-deploy-aws-step--1">1 역할·정책 준비(처음 한 번, 설정 마법사)</div>
+            <span className="ps-deploy-aws-arrow">→</span>
+            <div className="ps-deploy-aws-step ps-deploy-aws-step--2">2 연결 확인(AWS 읽기만)</div>
+            <span className="ps-deploy-aws-arrow">→</span>
+            <div className="ps-deploy-aws-step ps-deploy-aws-step--3">3 요청서에서 MFA 넣고 승인</div>
+          </>
+        ) : (
+          <>
+            <div className="ps-deploy-aws-step ps-deploy-aws-step--1">1 AWS 계정 로그인</div>
+            <span className="ps-deploy-aws-arrow">→</span>
+            <div className="ps-deploy-aws-step ps-deploy-aws-step--2">2 CPC 역할 만들기</div>
+            <span className="ps-deploy-aws-arrow">→</span>
+            <div className="ps-deploy-aws-step ps-deploy-aws-step--3">3 연결 확인</div>
+          </>
+        )}
       </div>
 
       <div className="ps-deploy-aws-grid">
@@ -245,8 +260,9 @@ function AwsConnect({
                   <p className="ps-deploy-aws-method-title">역할 {serverRole}</p>
                 </div>
                 <p className="ps-deploy-aws-method-desc">
-                  서버를 켤 때 정한 역할이에요(계정 번호는 화면에 보이지 않아요). 연결은 서버 설정과 대조만 하고, 역할을
-                  만들거나 바꾸지 않아요.
+                  서버를 켤 때 정한 역할이에요(계정 번호는 화면에 보이지 않아요). 누르면 CPC가 AWS를 <strong>읽기만</strong> 해서 키·계정·역할·정책이
+                  준비됐는지 확인해요 — MFA는 묻지 않고 아무것도 만들지 않아요. 역할이 아직 없다면 터미널에서{' '}
+                  <code>bash scripts/web_aws_setup.sh</code>를 실행하면 CPC가 만들어 줘요.
                 </p>
                 <button
                   type="button"
@@ -254,8 +270,28 @@ function AwsConnect({
                   disabled={isConnecting || isConnected || !backend.deployEnabled}
                   onClick={onConnectServerRole}
                 >
-                  {isConnected ? '연결됨 ✓' : isConnecting ? '연결 확인 중…' : '이 역할로 연결'}
+                  {isConnected ? '연결됨 ✓' : isConnecting ? 'AWS에서 확인하는 중…' : checks.length ? '다시 확인' : '이 역할로 연결(확인)'}
                 </button>
+                {checks.length > 0 && (
+                  <ul className="ps-deploy-aws-checks" aria-label="연결 확인 결과">
+                    {checks.map((check) => (
+                      <li key={check.key} className={`ps-deploy-aws-check ps-deploy-aws-check--${check.status}`}>
+                        <span className="ps-deploy-aws-check-mark">{check.status === 'ok' ? '✅' : check.status === 'fail' ? '❌' : '⏳'}</span>
+                        <div>
+                          <p className="ps-deploy-aws-check-label">{check.label}</p>
+                          {check.detail && <p className="ps-deploy-aws-check-detail">{check.detail}</p>}
+                          {check.status === 'fail' && check.help && <p className="ps-deploy-aws-check-help">할 일: {check.help}</p>}
+                          {check.status === 'fail' && check.link && (
+                            <a className="ps-deploy-aws-check-link" href={check.link} target="_blank" rel="noreferrer noopener">
+                              AWS 콘솔에서 열기 ↗
+                            </a>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {isConnected && <p className="ps-deploy-aws-next">다음: 아래 「연결 후 배포 검토로」를 눌러 요청서로 가요 →</p>}
               </div>
             </>
           ) : (
@@ -406,7 +442,7 @@ function AwsConnect({
         <p className="ps-deploy-footnote">
           {backend.deployBlockedReason ??
             (serverRole
-              ? '연결은 서버 설정의 역할과 대조만 해요. AWS를 부르지 않아요 — 실제로 만드는 것은 요청서에서 승인하고 MFA 코드를 넣은 뒤예요.'
+              ? '연결 확인은 AWS를 읽기만 해요(MFA 없이, 아무것도 만들지 않음) — 실제로 만드는 것은 요청서에서 승인하고 MFA 코드를 넣은 뒤예요.'
               : backend.mode === 'engine'
                 ? '가상 환경 연결이에요. 실제 AWS 계정에 연결하지 않아요.'
                 : '화면 흐름을 확인하는 시안이에요. 실제 AWS 계정 연결이나 역할 생성은 실행하지 않아요.')}
@@ -713,6 +749,7 @@ export default function DeployPage({
   const [arn, setArn] = useState('')
   const [awsStatus, setAwsStatus] = useState<AwsConnectionStatus>('idle')
   const [awsError, setAwsError] = useState<string | null>(null)
+  const [awsChecks, setAwsChecks] = useState<ConnectCheck[]>([])
 
   const [feeConfirmed, setFeeConfirmed] = useState(false)
   const [mfaCode, setMfaCode] = useState('') // 실제 배포 모드: 이번 승인에만 쓰고 보낸 뒤 비운다
@@ -733,8 +770,10 @@ export default function DeployPage({
     setAwsStatus('connecting')
     setAwsError(null)
     try {
-      await connectAwsRole(approvalData.planId, arn)
-      setAwsStatus('connected')
+      const result = await connectAwsRole(approvalData.planId, arn)
+      setAwsChecks(result.checks)
+      setAwsStatus(result.connected ? 'connected' : 'error')
+      if (!result.connected) setAwsError('연결 확인에서 막힌 항목이 있어요 — 위 안내대로 고친 뒤 다시 확인해 주세요.')
     } catch (error) {
       setAwsStatus('error')
       setAwsError(error instanceof DeployActionError ? error.message : '연결에 실패했어요.')
@@ -745,8 +784,10 @@ export default function DeployPage({
     setAwsStatus('connecting')
     setAwsError(null)
     try {
-      await connectServerRole(approvalData.planId)
-      setAwsStatus('connected')
+      const result = await connectServerRole(approvalData.planId)
+      setAwsChecks(result.checks)
+      setAwsStatus(result.connected ? 'connected' : 'error')
+      if (!result.connected) setAwsError('연결 확인에서 막힌 항목이 있어요 — 위 안내대로 고친 뒤 다시 확인해 주세요.')
     } catch (error) {
       setAwsStatus('error')
       setAwsError(error instanceof DeployActionError ? error.message : '연결에 실패했어요.')
@@ -813,6 +854,7 @@ export default function DeployPage({
           onAutoFill={() => setArn(MOCK_IAM_ROLE_ARN)}
           onConnect={handleConnectAws}
           onConnectServerRole={handleConnectServerRole}
+          checks={awsChecks}
           onBack={() => setSubStep('overview')}
           onContinue={() => setSubStep('overview')}
         />
