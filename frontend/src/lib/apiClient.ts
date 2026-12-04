@@ -3,6 +3,11 @@
 // 같은 출처여야 로그인 쿠키가 붙는다(vite.config.ts). 다른 주소를 쓰려면 VITE_API_BASE_URL을 준다(로그인을 켠 서버에서는 쓰지 않는다).
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ''
 
+// 링크(<a href>)로 여는 서버 주소 — fetch와 같은 기준 주소를 붙인다(내려받기처럼 브라우저가 직접 여는 경우).
+export function apiUrl(path: string): string {
+  return `${BASE_URL}${path}`
+}
+
 export class ApiError extends Error {
   status: number
   code: string
