@@ -5,7 +5,7 @@
   "entry": "unknown",
   "port": "unknown",
   "needs": {
-    "db": "none",
+    "db": "unknown",
     "db_engine": "unknown",
     "storage": "unknown"
   }

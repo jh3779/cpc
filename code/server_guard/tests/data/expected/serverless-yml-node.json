@@ -2,7 +2,7 @@
   "kind": "function",
   "runtime": "node",
   "framework": "unknown",
-  "entry": "serverless.yml",
+  "entry": "index.js",
   "port": "unknown",
   "needs": {
     "db": "none",
