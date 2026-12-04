@@ -7,6 +7,7 @@ import { connectAwsRole as apiConnectAwsRole, connectServerRole as apiConnectSer
 import type { DeployApprovalAction } from '../../lib/serverGuardApi'
 import type { GateVerdict } from '../../types/deploy'
 import { freshBackendGuard } from '../../hooks/useBackendMode'
+import { MFA_CODE_PATTERN } from '../../lib/mfaCode'
 
 export class DeployActionError extends Error {}
 
@@ -45,7 +46,7 @@ export type SubmitApprovalResult = { verdict: GateVerdict | null; held: boolean;
 export async function submitApproval(
   planId: string,
   action: DeployApprovalAction,
-  input: { digest: string; feeConfirmed: boolean },
+  input: { digest: string; feeConfirmed: boolean; mfaCode?: string },
 ): Promise<SubmitApprovalResult> {
   if (action === 'approve') {
     if (!input.digest) {
@@ -54,11 +55,14 @@ export async function submitApproval(
     if (!input.feeConfirmed) {
       throw new DeployActionError('예상 요금 확인이 필요해요.')
     }
+    if (input.mfaCode !== undefined && !MFA_CODE_PATTERN.test(input.mfaCode)) {
+      throw new DeployActionError('MFA 코드 6자리를 넣어 주세요.')
+    }
   }
   try {
     // 승인 직전에 서버 모드를 다시 받아(캐시 아님) 화면 표기와 같을 때만 보내고, 서버도 그 값을 대조한다
     const guard = action === 'approve' ? await freshBackendGuard() : undefined
-    const result = await submitDeployApproval(planId, action, input.digest, input.feeConfirmed, guard)
+    const result = await submitDeployApproval(planId, action, input.digest, input.feeConfirmed, guard, action === 'approve' ? input.mfaCode : undefined)
     return {
       verdict: result.verdict ? (VERDICT_MAP[result.verdict] ?? 'hold') : null,
       held: result.held,

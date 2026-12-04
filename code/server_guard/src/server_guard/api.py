@@ -23,9 +23,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
@@ -64,6 +65,14 @@ def check_startup(auth: WebAuth, mode: str) -> None:
 check_startup(AUTH, BACKEND.mode)
 
 app = FastAPI(title="server-guard API", version="0.1.0")
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_without_values(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """검증 오류(422)는 **어느 필드가 왜** 틀렸는지만 돌려준다 — 입력값(`input`)은 싣지 않는다(#230 리뷰).
+    필수 필드가 빠지면 pydantic은 요청 본문 전체를 `input`으로 싣기 때문에, 필드 하나를 가리는 것으로는 MFA 코드·역할 ARN(계정 번호)이 새는 것을 막지 못한다."""
+    errors = [{k: v for k, v in err.items() if k in ("type", "loc", "msg")} for err in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -394,13 +403,22 @@ class BackendOut(BaseModel):
     deploy_enabled: bool = True          # 배포(생성)를 받는가 — aws 모드는 복구 역할 준비 전이라 닫혀 있다(화면은 연결·승인 버튼을 막는다)
     deploy_blocked_reason: str | None = None
     start_role_name: str | None = None   # 실제 배포 모드의 시작용 역할 이름(계정 번호 없이) — 화면이 「이 서버의 역할로 연결」에 보여 준다
+    mfa_on_screen: bool = False          # 승인·되돌리기 때 MFA 코드를 화면에서 받는가(aws-start) — 아니면 서버 터미널이 묻는다
 
 
 @app.get("/api/backend", response_model=BackendOut)
 def backend_mode() -> BackendOut:
     """화면이 「모의 응답인지·실제 게이트인지·실제 AWS인지」를 서버의 실제 모드에서 받아 그대로 표시한다(화면이 스스로 짐작하지 않는다)."""
     return BackendOut(mode=BACKEND.mode, label=BACKEND.label, instance=BACKEND.instance, deploy_enabled=BACKEND.deploy_enabled,
-                      deploy_blocked_reason=BACKEND.deploy_blocked_reason, start_role_name=BACKEND.start_role_name)
+                      deploy_blocked_reason=BACKEND.deploy_blocked_reason, start_role_name=BACKEND.start_role_name,
+                      mfa_on_screen=BACKEND.mfa_on_screen)
+
+
+def _screen_mfa():
+    """화면에서 MFA 코드를 받는 모드(aws-start)의 받는 곳. 다른 모드에 코드를 보내면 거절한다(받아 두지 않는다)."""
+    if BACKEND.mfa is None:
+        raise WebActionError(400, "이 서버는 화면에서 MFA 코드를 받지 않아요 — 실제 배포 모드(aws-start)에서만 받아요.")
+    return BACKEND.mfa
 
 
 def _check_client(expected_mode: str | None, server_instance: str | None) -> None:
@@ -554,6 +572,9 @@ class DeployApprovalIn(BaseModel):
     # 화면이 승인 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수, 다르면 409 — 서버 재시작으로 모드가 바뀐 것을 옛 표기로 승인하지 않게)
     expected_mode: str | None = None
     server_instance: str | None = None
+    # 실제 배포 모드(aws-start): 인증 앱의 MFA 코드(숫자 6자리). 이 요청의 세션을 만들 때 한 번만 쓰고 버린다 — 기록·로그·응답에 남기지 않는다.
+    # 타입도 받지 않고(Any) 형식 검사는 web_backend.valid_mfa_code가 한다 — 숫자·배열로 와도 400 「6자리」로 거절하고 값은 되돌려 보내지 않는다. 주지 않으면 서버 터미널이 묻는다.
+    mfa_code: Any = Field(default=None, repr=False)
 
 
 class DeployApprovalOut(BaseModel):
@@ -580,7 +601,13 @@ def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApp
         _check_client(req.expected_mode, req.server_instance)
     if BACKEND.deploy is not None:                               # engine·aws: 보관한 계획의 지문과 대조한 뒤 게이트로 실행(web_backend.DeployBackend)
         try:
-            out = BACKEND.deploy.submit(req.plan_id, req.action, req.digest, req.fee_confirmed, approver=_approver(request)[0])
+            if req.mfa_code is not None and req.action == "approve":
+                _screen_mfa().offer(req.plan_id, req.mfa_code)
+            try:
+                out = BACKEND.deploy.submit(req.plan_id, req.action, req.digest, req.fee_confirmed, approver=_approver(request)[0])
+            finally:
+                if BACKEND.mfa is not None:
+                    BACKEND.mfa.withdraw(req.plan_id)            # 쓰지 않았어도(검사에서 거절 등) 남기지 않는다
         except WebActionError as exc:
             raise _http(exc) from None
         return _recorded_deploy(req, DeployApprovalOut(verdict=out.verdict, held=out.held, status=out.status, created=out.created, error=out.error, mode=BACKEND.mode), _uid(request))
@@ -1127,6 +1154,7 @@ class DeployTeardownIn(BaseModel):
     plan_id: str
     expected_mode: str | None = None
     server_instance: str | None = None
+    mfa_code: Any = Field(default=None, repr=False)   # 실제 배포 모드: 배포 세션이 끝났을 때만 쓴다(살아 있으면 쓰지 않고 버린다). 형식은 valid_mfa_code가 본다
 
 
 class DeployTeardownOut(BaseModel):
@@ -1141,11 +1169,13 @@ class DeployTeardownOut(BaseModel):
     auto_teardown_at: str | None = None # 실제 배포 모드: 이 시각까지 안 지우면 서버가 지운다(시작 기록 뒤 50분)
     next_retry_at: str | None = None    # 다 지우지 못했으면 서버가 다시 시도할 시각
     attempts: int = 0                   # 서버가 정리를 시도한 횟수(실패·남음 포함)
+    mfa_needed: bool = False            # 실제 배포 모드: 배포 세션이 끝나 되돌리려면 MFA 코드가 필요하다(화면이 입력칸을 보여 준다)
 
 
 def _teardown_out(plan_id: str) -> DeployTeardownOut:
     assert BACKEND.deploy is not None
-    return DeployTeardownOut(**BACKEND.deploy.teardown_status(plan_id), mode=BACKEND.mode)
+    return DeployTeardownOut(**BACKEND.deploy.teardown_status(plan_id), mode=BACKEND.mode,
+                             mfa_needed=BACKEND.mfa is not None and BACKEND.mfa.needed(plan_id))
 
 
 @app.post("/api/deploy/teardown", response_model=DeployTeardownOut)
@@ -1155,6 +1185,10 @@ def deploy_teardown(req: DeployTeardownIn, request: Request) -> DeployTeardownOu
     if BACKEND.deploy is None:
         raise HTTPException(409, "모의(mock) 모드에는 되돌릴 배포가 없어요.")
     try:
+        if req.mfa_code is not None:
+            current = BACKEND.deploy.teardown_status(req.plan_id)
+            if current["can_teardown"] and current["status"] in ("not_started", "failed", "left"):   # 지울 수 있을 때만 코드를 쓴다(헛되이 쓰지 않게)
+                _screen_mfa().prime(req.plan_id, req.mfa_code)
         BACKEND.deploy.teardown(req.plan_id)
     except WebActionError as exc:
         raise _http(exc) from None

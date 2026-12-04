@@ -360,7 +360,7 @@ def test_engine_mode_reports_its_own_label(engine_mode):
 
     assert client.get("/api/backend").json() == {"mode": "engine", "label": MODE_LABELS["engine"], "instance": engine_mode.instance,
                                                  "deploy_enabled": True, "deploy_blocked_reason": None,
-                                                 "start_role_name": None}
+                                                 "start_role_name": None, "mfa_on_screen": False}
 
 
 def test_engine_mode_tampered_digest_creates_nothing_and_the_real_digest_runs_the_gate(engine_mode, project):
