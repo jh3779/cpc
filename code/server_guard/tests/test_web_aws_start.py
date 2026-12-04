@@ -1223,6 +1223,9 @@ def test_access_denied_sends_to_a_new_stack_only_when_all_fixed_names_are_absent
     lambda: FakeAwsSession(policies=("other",)),                       # 역할은 있는데 시작용 정책이 없다
     lambda: FakeAwsSession(truncated=True),                            # 역할은 있는데 끝까지 확인하지 못했다
     lambda: FakeAwsSession(managed_error=_client_error("AccessDenied")),
+    lambda: FakeAwsSession(document=_widened_policy()),                # 역할은 있는데 정책 본문이 다르다(#241 리뷰 3차)
+    lambda: FakeAwsSession(policies=("sg-start-v03", "extra-admin")),  # 다른 인라인 정책이 더 붙어 있다
+    lambda: FakeAwsSession(managed=("AdministratorAccess",)),          # 관리형 정책이 붙어 있다
 ])
 def test_an_existing_role_is_never_sent_to_create_a_new_stack(monkeypatch, fake):
     """#241 리뷰: 역할이 이미 있으면 같은 이름을 만드는 새 스택은 실패한다 — 역할 화면·기존 스택의 드리프트로 보낸다."""
@@ -1230,6 +1233,22 @@ def test_an_existing_role_is_never_sent_to_create_a_new_stack(monkeypatch, fake)
     assert role["link"] == "https://console.aws.amazon.com/iam/home#/roles"
     assert "이름이 겹쳐 실패" in role["help"] and "템플릿 파일 업로드" not in role["help"] and "드리프트" in role["help"]
     assert "고치지 말고" in role["help"] and "인라인 정책 sg-start-v03만" not in role["help"]   # #241 리뷰 2차: 손으로 정책만 붙이라고 하지 않는다(신뢰 정책은 연결 확인이 읽지 않음)
+
+
+def test_no_role_failure_ever_tells_to_hand_fix_the_role(monkeypatch):
+    """불변 조건(#241 리뷰 2·3차): 역할 칸이 실패하는 **모든** 경우에서, 안내는 ① 새 스택(역할 없음) ② 고정 이름 확인 뒤 새 스택(읽지 못함)
+    ③ 스택 역할은 드리프트·손으로 만든 역할은 다시 만들기(역할 있음) 셋 중 하나다 — 손으로 정책만 고치라고 하지 않는다(연결 확인은 신뢰 정책을 읽지 않는다)."""
+    cases = [FakeAwsSession(role_error=_client_error("NoSuchEntity")), FakeAwsSession(role_error=_client_error("AccessDenied")),
+             FakeAwsSession(policies=("other",)), FakeAwsSession(truncated=True), FakeAwsSession(managed_error=_client_error("AccessDenied")),
+             FakeAwsSession(document=_widened_policy()), FakeAwsSession(policies=("sg-start-v03", "extra-admin")),
+             FakeAwsSession(managed=("AdministratorAccess",))]
+    for fake in cases:
+        role = _real_check(monkeypatch, fake)["role"]
+        assert role["status"] == "fail"
+        h = role["help"] or ""
+        assert ("셋 다 없으면" in h) or ("고치지 말고" in h and "드리프트" in h) or h.startswith("AWS 콘솔에 관리자로 로그인해"), h
+        for banned in ("같게 되돌려 주세요", "인라인 정책 sg-start-v03만", "추가로 붙은 정책은 떼기"):
+            assert banned not in h, (banned, h)
 
 
 def test_a_rejected_mfa_also_points_at_the_trust_policy():
