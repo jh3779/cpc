@@ -414,3 +414,27 @@ def test_an_account_number_removed_by_a_later_commit_is_still_caught_at_push(rep
     r = subprocess.run(["bash", "scripts/check_secrets.sh", "--from-push-stdin"], cwd=repo, env=env(), capture_output=True, text=True, timeout=60,
                        input=f"refs/heads/x {head} refs/heads/x {'0' * 40}\n")
     assert r.returncode == 1 and "[aws-account-in-arn]" in r.stdout and REAL_LOOKING not in r.stdout + r.stderr
+
+
+# ---- L2 실행 설정(계정 번호가 들어가는 개인 파일)과 그 백업 — 이름을 바꾼 백업도 막는다(#246 리뷰) ----
+@pytest.mark.parametrize("fname", ["l2_env.sh", "code/server_guard/l2_env.sh.bak-mfa-name", "x/l2_env.sh.orig"])
+def test_personal_l2_env_files_and_their_backups_are_dangerous_names(repo, fname):
+    p = repo / fname
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("X=1\n", encoding="utf-8")
+    git(repo, "add", "-f", "-A")
+    r = check(repo, "--staged")
+    assert r.returncode == 1 and "[위험한 파일 이름]" in r.stdout and Path(fname).name in r.stdout
+
+
+def test_the_l2_env_example_is_not_a_dangerous_name(repo):
+    (repo / "l2_env.example.sh").write_text("ACCT=000000000000\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    assert check(repo, "--staged").returncode == 0
+
+
+@pytest.mark.parametrize("path, ignored", [("code/server_guard/l2_env.sh", True), ("code/server_guard/l2_env.sh.bak-mfa-name", True),
+                                           ("l2_env.sh.orig", True), ("code/server_guard/l2_env.example.sh", False)])
+def test_gitignore_keeps_personal_l2_env_files_and_backups_out(path, ignored):
+    r = subprocess.run(["git", "check-ignore", "--no-index", "-q", path], cwd=ROOT, env=env(), capture_output=True, text=True)
+    assert r.returncode == (0 if ignored else 1), r.stderr

@@ -13,8 +13,9 @@ __pycache__/
 .venv/
 .pytest_cache/
 
-# L2 실행 설정(계정 번호가 들어가는 개인 파일)
+# L2 실행 설정(계정 번호가 들어가는 개인 파일)과 그 백업(이름을 바꿔도 막는다 — 예시 l2_env.example.sh는 추적)
 l2_env.sh
+l2_env.sh.*
 
 # 시작 시험(C4) 실행 중에 생기는 상태 파일(실행 의도·잠금) — 결과 보고서·감사 기록과 달리 커밋하지 않는다
 code/server_guard/results/*.lock
