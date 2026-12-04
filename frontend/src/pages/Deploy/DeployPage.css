@@ -1006,3 +1006,10 @@
   font-weight: 600;
   color: #0b5cad;
 }
+
+.ps-deploy-approval-checkbox--done {
+  margin: 0;
+  cursor: default;
+  color: #1a7f37;
+  font-weight: 600;
+}

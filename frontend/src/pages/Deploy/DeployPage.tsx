@@ -645,10 +645,15 @@ function ApprovalRequest({
                   게이트 판정이 "{GATE_VERDICT_LABEL[data.gate.verdict]}"이라 승인할 수 없어요 · {data.gate.message}
                 </p>
               )}
-              <label className="ps-deploy-approval-checkbox">
-                <input type="checkbox" checked={feeConfirmed} onChange={onToggleFeeConfirmed} />
-                <span>예상 요금을 확인했어요</span>
-              </label>
+              {/* 승인 결과가 있으면(다시 연 화면 포함) 승인 전 입력은 「승인 때」 상태로만 보인다 — 체크박스를 다시 비우거나 바꿀 수 없게(#238 리뷰) */}
+              {isSubmitted ? (
+                <p className="ps-deploy-approval-checkbox ps-deploy-approval-checkbox--done">✓ 예상 요금 확인(승인 때 확인됨)</p>
+              ) : (
+                <label className="ps-deploy-approval-checkbox">
+                  <input type="checkbox" checked={feeConfirmed} disabled={isSubmitting} onChange={onToggleFeeConfirmed} />
+                  <span>예상 요금을 확인했어요</span>
+                </label>
+              )}
               {backend.mfaOnScreen && !isSubmitted && (
                 <MfaCodeInput value={mfaCode} onChange={onMfaCodeChange} disabled={isSubmitting} />
               )}
