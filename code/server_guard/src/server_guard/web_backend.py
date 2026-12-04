@@ -248,8 +248,7 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
         checks.append(_check("role", f"시작용 역할 {role_name}", "ok", f"역할의 정책이 저장소 정책({START_POLICY_NAME})과 같고 다른 정책은 붙어 있지 않아요."))
     elif att.status == "different":
         checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할에 붙은 정책이 저장소 정책과 달라요 — {why}",
-                             "역할의 정책을 저장소 정책과 같게 되돌려 주세요(추가로 붙은 정책은 떼기). 설정 마법사로 만든 스택이면 CloudFormation의 드리프트 감지로 바뀐 곳을 볼 수 있어요.",
-                             CONSOLE_IAM_ROLES))                         # 이미 있는 역할을 되돌리는 일 — 새 스택이 아니라 역할 화면으로
+                             _existing_role_help(), CONSOLE_IAM_ROLES))  # 이미 있는 역할 — 스택 역할은 드리프트대로, 손으로 만든 역할은 다시 만들기(#241 리뷰 3차)
     else:
         checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할의 정책을 끝까지 확인하지 못했어요 — {why}", _existing_role_help(), CONSOLE_IAM_ROLES))
     return checks + later
