@@ -90,7 +90,17 @@ export function prepareDesign(
   })
 }
 
-export type AwsConnectResponse = { connected: boolean }
+// 실제 배포 모드의 연결 확인 항목(서버가 AWS를 읽기만 해서 본 결과). unchecked = 이번에 읽지 않음(승인 때 AWS가 확인하거나 앞 단계가 막힘)
+export type ConnectCheck = {
+  key: string
+  label: string
+  status: 'ok' | 'fail' | 'unchecked'
+  detail: string
+  help?: string | null // 무엇을 하면 되는지
+  link?: string | null // 고칠 곳(AWS 콘솔 페이지)
+}
+
+export type AwsConnectResponse = { connected: boolean; checks?: ConnectCheck[] }
 
 export function connectAwsRole(planId: string, roleArn: string): Promise<AwsConnectResponse> {
   return apiPost<AwsConnectResponse>('/api/deploy/aws/connect', { plan_id: planId, role_arn: roleArn })

@@ -533,9 +533,19 @@ class DeployAwsConnectIn(BaseModel):
     use_server_role: bool = False        # True면 ARN 대신 이 서버의 시작용 역할로 연결한다(정해 둔 역할이 있는 모드만)
 
 
+class ConnectCheckOut(BaseModel):
+    key: str
+    label: str
+    status: Literal["ok", "fail", "unchecked"]   # unchecked = 이번에 읽지 않음(승인 때 AWS가 확인하거나 앞 단계가 막힘)
+    detail: str = ""
+    help: str | None = None                       # 무엇을 하면 되는지(명령·절차)
+    link: str | None = None                       # 고칠 곳(AWS 콘솔 페이지, 계정 번호 없음)
+
+
 class DeployAwsConnectOut(BaseModel):
     connected: bool
     mode: str = "mock"
+    checks: list[ConnectCheckOut] = []           # 실제 배포 모드: 연결 확인 항목(읽기만). 실패가 있으면 connected=False
 
 
 @app.post("/api/deploy/aws/connect", response_model=DeployAwsConnectOut)
@@ -545,18 +555,18 @@ def deploy_connect_aws(req: DeployAwsConnectIn, request: Request) -> DeployAwsCo
         if BACKEND.deploy is None:
             raise HTTPException(400, "이 서버에는 정해 둔 시작용 역할이 없어요 — 역할 ARN을 붙여 넣어 주세요.")
         try:
-            BACKEND.deploy.connect_server_role(req.plan_id)
+            connected, checks = BACKEND.deploy.connect_server_role(req.plan_id)
         except WebActionError as exc:
             raise _http(exc) from None
-        return DeployAwsConnectOut(connected=True, mode=BACKEND.mode)
+        return DeployAwsConnectOut(connected=connected, mode=BACKEND.mode, checks=checks)
     if not IAM_ROLE_ARN_PATTERN.match(req.role_arn.strip()):
         raise HTTPException(400, "올바른 IAM 역할 ARN 형식이 아니에요.")
     if BACKEND.deploy is not None:
         try:
-            BACKEND.deploy.connect(req.plan_id, req.role_arn)
+            connected, checks = BACKEND.deploy.connect(req.plan_id, req.role_arn)
         except WebActionError as exc:
             raise _http(exc) from None
-        return DeployAwsConnectOut(connected=True, mode=BACKEND.mode)
+        return DeployAwsConnectOut(connected=connected, mode=BACKEND.mode, checks=checks)
     _deploy_state_for(req.plan_id)["aws_connected"] = True
     return DeployAwsConnectOut(connected=True)
 

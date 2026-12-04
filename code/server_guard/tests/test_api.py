@@ -367,7 +367,7 @@ def test_engine_mode_tampered_digest_creates_nothing_and_the_real_digest_runs_th
     prepared = _prepare(project)
     pid, digest = prepared["plan_id"], prepared["digest"]
     assert client.post("/api/deploy/aws/connect", json={"plan_id": pid, "role_arn": "arn:aws:iam::123456789012:role/sg-start-test"}).json() == {
-        "connected": True, "mode": "engine"}
+        "connected": True, "mode": "engine", "checks": []}                                  # engine은 실제 AWS를 읽지 않는다(확인 항목 없음)
     bad = client.post("/api/deploy/approval/submit", json={"plan_id": pid, "action": "approve", "digest": digest[:-1] + ("0" if digest[-1] != "0" else "1"),
                                                            "fee_confirmed": True, **_guard()})
     assert bad.status_code == 400

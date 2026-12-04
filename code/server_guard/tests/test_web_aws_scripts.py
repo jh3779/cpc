@@ -17,20 +17,29 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 ACCT = "123456789012"
 MFA = f"arn:aws:iam::{ACCT}:mfa/sg-tester"
-READ_ONLY = {"configure list-profiles", "sts get-caller-identity", "iam list-mfa-devices", "iam get-role", "iam get-policy"}
+READ_ONLY = {"configure list-profiles", "sts get-caller-identity", "iam list-mfa-devices", "iam list-role-policies", "cloudformation describe-stacks"}
+CREATE = "cloudformation deploy"                    # 유일한 쓰기 — 소유자가 관리자 프로파일과 `create`를 직접 고른 뒤에만
 
 FAKE_AWS = r"""#!/bin/bash
-# 가짜 aws: 읽기 명령만 답한다. 그 밖의 명령은 기록하고 실패한다.
+# 가짜 aws: 읽기 명령과 스택 만들기만 답한다. 그 밖의 명령은 기록하고 실패한다. 프로파일·--query 값으로 답을 고른다.
 echo "$*" >> "$FAKE_LOG"
+prof=""; q=""; prev=""
+for a in "$@"; do case "$prev" in --profile) prof="$a" ;; --query) q="$a" ;; esac; prev="$a"; done
 case "$1 $2" in
   "configure list-profiles") printf '%b' "${FAKE_PROFILES}" ;;
-  "sts get-caller-identity") [ -n "${FAKE_ACCT}" ] && echo "${FAKE_ACCT}" || exit 255 ;;
-  "iam list-mfa-devices") [ -n "${FAKE_MFA}" ] && printf '%b\n' "${FAKE_MFA}" || exit 254 ;;
-  "iam get-role") [ "${FAKE_ROLE_OK:-1}" = 1 ] && echo "arn:aws:iam::${FAKE_ACCT}:role/sg-start-test" || exit 254 ;;
-  "iam get-policy") [ "${FAKE_POLICY_OK:-1}" = 1 ] && echo "ok" || exit 254 ;;
+  "sts get-caller-identity")
+    [ -n "${FAKE_ACCT}" ] || exit 255
+    if [ "$prof" = "admin" ]; then arn="${FAKE_ADMIN_ARN:-arn:aws:iam::${FAKE_ACCT}:user/cpc-admin}"; else arn="${FAKE_TESTER_ARN:-arn:aws:iam::${FAKE_ACCT}:user/sg-tester}"; fi
+    case "$q" in Account) echo "${FAKE_ACCT}" ;; Arn) echo "$arn" ;; *) exit 98 ;; esac ;;
+  "iam list-role-policies") { [ "${FAKE_ROLE_OK:-1}" = 1 ] || [ -f "${FAKE_LOG}.created" ]; } && echo "sg-start-v03" || exit 254 ;;
+  "iam list-mfa-devices") if [ "$prof" = "admin" ]; then v="${FAKE_MFA_ADMIN:-}"; else v="${FAKE_MFA}"; fi; [ -n "$v" ] && printf '%b\n' "$v" || exit 254 ;;
+  "cloudformation deploy") touch "${FAKE_LOG}.created" ;;
+  "cloudformation describe-stacks")
+    case "$q" in *StartRoleArn*) echo "arn:aws:iam::${FAKE_ACCT}:role/sg-start-test" ;; *StartBoundaryArn*) echo "arn:aws:iam::${FAKE_ACCT}:policy/sg-start-boundary" ;; esac ;;
   *) echo "FORBIDDEN $*" >> "$FAKE_LOG"; exit 99 ;;
 esac
 """
+TEMPLATE_REL = "docs/02_technical-design/policies/CFN템플릿-시작용-v01.json"
 
 
 @pytest.fixture
@@ -41,6 +50,8 @@ def world(tmp_path):
     (root / "code/server_guard/src/server_guard").mkdir(parents=True)
     for name in ("web_aws_setup.sh", "web_aws_start.sh"):
         shutil.copy(REPO / "scripts" / name, root / "scripts" / name)
+    (root / TEMPLATE_REL).parent.mkdir(parents=True)
+    shutil.copy(REPO / TEMPLATE_REL, root / TEMPLATE_REL)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     aws = bin_dir / "aws"
@@ -49,7 +60,7 @@ def world(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "FAKE_LOG": str(tmp_path / "aws.log"),
-           "FAKE_PROFILES": "default\\nsg-tester\\n", "FAKE_ACCT": ACCT, "FAKE_MFA": MFA}
+           "FAKE_PROFILES": "default\\nsg-tester\\n", "FAKE_ACCT": ACCT, "FAKE_MFA": MFA, "SG_SETUP_RETRY_SLEEP": "0"}
     return {"root": root, "home": home, "env": env, "log": tmp_path / "aws.log", "out": home / ".config/server-guard/aws-start.env"}
 
 
@@ -65,6 +76,10 @@ def calls(world) -> list[str]:
 def assert_read_only(world):
     for line in calls(world):
         assert not line.startswith("FORBIDDEN") and " ".join(line.split()[:2]) in READ_ONLY, line
+
+
+def creates(world) -> list[str]:
+    return [c for c in calls(world) if c.startswith(CREATE)]
 
 
 def parsed(path: Path) -> dict[str, str]:
@@ -136,9 +151,50 @@ def test_without_profiles_it_explains_how_to_add_one_and_never_asks_for_keys(wor
     assert r.returncode != 0 and "aws configure --profile" in r.stderr and not world["out"].exists()
 
 
-def test_an_unknown_role_or_boundary_is_a_warning_not_a_stop(world):
-    r = run(world, "web_aws_setup.sh", "\ny\n\n\n", FAKE_ROLE_OK="0", FAKE_POLICY_OK="0")
-    assert r.returncode == 0 and r.stdout.count("⚠️") == 2 and world["out"].exists()
+def test_a_missing_role_can_be_left_for_later_without_creating_anything(world):
+    r = run(world, "web_aws_setup.sh", "\ny\nn\n\n\n", FAKE_ROLE_OK="0")   # 만들까요? → n
+    assert r.returncode == 0 and "⚠️ 만들지 않았어요" in r.stdout and world["out"].exists()
+    assert creates(world) == [] and assert_read_only(world) is None
+
+
+def test_a_missing_role_is_created_from_the_fixed_template_with_the_chosen_admin_profile(world):
+    env = {"FAKE_ROLE_OK": "0", "FAKE_PROFILES": "default\\nsg-tester\\nadmin\\n"}
+    r = run(world, "web_aws_setup.sh", "sg-tester\ny\ny\nadmin\ncreate\n\n\n", **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    [cmd] = creates(world)
+    assert "--stack-name sg-start-permissions" in cmd and "--capabilities CAPABILITY_NAMED_IAM" in cmd and "--profile admin" in cmd
+    assert "--region ap-southeast-2" in cmd and "CFN템플릿-시작용-v01.json" in cmd
+    log = calls(world)
+    assert log.index(cmd) < max(i for i, c in enumerate(log) if c.startswith("iam list-role-policies"))   # 만든 뒤 테스터로 다시 읽어 확인
+    assert "✅ 만들었어요" in r.stdout and parsed(world["out"])["SERVER_GUARD_START_ROLE_ARN"].endswith(":role/sg-start-test")
+    assert ACCT not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("typed", ["yes", "y", "CREATE", ""])
+def test_nothing_is_created_unless_create_is_typed(world, typed):
+    env = {"FAKE_ROLE_OK": "0", "FAKE_PROFILES": "sg-tester\\nadmin\\n"}
+    r = run(world, "web_aws_setup.sh", f"sg-tester\ny\ny\nadmin\n{typed}\n", **env)
+    assert r.returncode != 0 and creates(world) == [] and not world["out"].exists()
+
+
+@pytest.mark.parametrize("admin_arn,word", [(f"arn:aws:iam::{ACCT}:root", "root"), ("arn:aws:iam::999999999999:user/cpc-admin", "계정이 위 계정과 달라요")])
+def test_root_or_another_accounts_admin_is_refused_before_creating(world, admin_arn, word):
+    env = {"FAKE_ROLE_OK": "0", "FAKE_PROFILES": "sg-tester\\nadmin\\n", "FAKE_ADMIN_ARN": admin_arn}
+    r = run(world, "web_aws_setup.sh", "sg-tester\ny\ny\nadmin\ncreate\n", **env)
+    assert r.returncode != 0 and word in r.stderr and creates(world) == []
+
+
+def test_only_the_sg_tester_user_can_be_the_testers_profile(world):
+    r = run(world, "web_aws_setup.sh", "\ny\n", FAKE_TESTER_ARN=f"arn:aws:iam::{ACCT}:user/someone")
+    assert r.returncode != 0 and "sg-tester" in r.stderr and not world["out"].exists()
+
+
+def test_after_creating_the_admin_profile_reads_the_testers_mfa_device(world):
+    env = {"FAKE_ROLE_OK": "0", "FAKE_PROFILES": "sg-tester\\nadmin\\n", "FAKE_MFA": "", "FAKE_MFA_ADMIN": MFA}
+    r = run(world, "web_aws_setup.sh", "sg-tester\ny\ny\nadmin\ncreate\n\n\n", **env)
+    assert r.returncode == 0, r.stderr
+    assert parsed(world["out"])["SERVER_GUARD_MFA_SERIAL"] == MFA
+    assert any(c.startswith("iam list-mfa-devices") and "--user-name sg-tester" in c and "--profile admin" in c for c in calls(world))
 
 
 def test_an_existing_file_is_kept_unless_the_owner_says_so(world):
