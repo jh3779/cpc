@@ -16,10 +16,10 @@
 
 .ps-summary-chip {
   flex-shrink: 0;
-  padding: 9px 14px;
-  border-radius: 8px;
+  padding: 5px 14px;
+  border-radius: 999px;
   background: #f1f9fe;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 500;
   color: #10171f;
   white-space: nowrap;
@@ -169,7 +169,7 @@ form.ps-source-option {
   min-width: 0;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid #c9dce9;
+  border: 1px solid var(--ps-input-border);
   font: inherit;
   font-size: 13px;
   color: #10171f;
@@ -262,6 +262,12 @@ form.ps-source-option {
   font-size: 20px;
 }
 
+.ps-next-reason {
+  margin: -8px 0 0;
+  font-size: 14px;
+  color: #66768a;
+}
+
 /* Goal confirmation */
 
 .ps-source-summary {
@@ -295,11 +301,11 @@ form.ps-source-option {
   color: #5c6d7d;
 }
 
+/* 분석으로 정해진 값(읽기 전용) — 입력칸처럼 보이지 않게 테두리 없이 옅은 바탕 */
 .ps-goal-field-value {
   padding: 16px;
   border-radius: 9px;
-  border: 1px solid #c9dce9;
-  background: #fff;
+  background: #f4f8fb;
   font-size: 22px;
   font-weight: 700;
   color: #10171f;

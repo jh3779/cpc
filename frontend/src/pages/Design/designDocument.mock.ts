@@ -91,7 +91,7 @@ export const MOCK_DESIGN_DOCUMENT: DesignDocumentData = {
   },
   todo: {
     remainingCount: 2,
-    message: '5. 운영 정보에서 책임자를 적어 주세요.',
+    message: '책임자가 아직 미정이에요. 설계서 편집은 준비 중이라 지금은 바꿀 수 없어요(배포 준비는 할 수 있어요).',
   },
   iamOptions: [
     {

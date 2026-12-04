@@ -22,3 +22,18 @@
   width: 24px;
   height: 24px;
 }
+
+/* 「준비 중」 배지 — 버튼 크기를 바꾸지 않게 오른쪽 위 모서리에 얹는다 */
+.ps-agent-soon {
+  position: absolute;
+  top: -8px;
+  right: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fbe8c6;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #6b4a00;
+  white-space: nowrap;
+}

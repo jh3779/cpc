@@ -55,7 +55,8 @@ export default function OpsPageContainer({
 
   if (backend.mode === 'mock') return <OpsPage onNavigate={onNavigate} actionPanel={actionPanel} />
 
-  return (
+  // 조회 버튼·되돌리기 카드는 운영 화면 머리말 바로 아래(레이아웃 안)에 둔다 — 사이드바 위로 떠 보이지 않게
+  const toolbar = (
     <>
       <div className="ps-ops-server-bar">
         <button type="button" className="ps-ops-server-button" disabled={!isLive || status === 'loading'} onClick={handleLoad}>
@@ -69,13 +70,17 @@ export default function OpsPageContainer({
           <Teardown planId={planId} />
         </div>
       )}
-      <OpsPage
-        key={live?.key ?? 'empty'}
-        data={live?.data ?? emptyOverview(backend.label)}
-        headerNote={backend.label}
-        onNavigate={onNavigate}
-        actionPanel={actionPanel}
-      />
     </>
+  )
+
+  return (
+    <OpsPage
+      key={live?.key ?? 'empty'}
+      data={live?.data ?? emptyOverview(backend.label)}
+      headerNote={backend.label}
+      onNavigate={onNavigate}
+      toolbar={toolbar}
+      actionPanel={actionPanel}
+    />
   )
 }

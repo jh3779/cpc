@@ -44,6 +44,7 @@
 .ps-teardown-button:disabled {
   background: #d7dee6;
   color: #66768a;
+  cursor: not-allowed;
 }
 
 .ps-teardown-app {
@@ -56,4 +57,10 @@
   border-radius: 10px;
   background: #fff;
   cursor: pointer;
+}
+
+.ps-teardown-secondary:disabled {
+  background: #f3f6f8;
+  color: #66768a;
+  cursor: not-allowed;
 }

@@ -50,6 +50,7 @@ function App() {
         preparing={work.status === 'loading'}
         onNavigate={handleNavigate}
         onDeployResult={setDeploy}
+        deployResult={deploy}
       />
     )
   } else if (page === 'ops') {

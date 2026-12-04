@@ -14,5 +14,6 @@
   flex-direction: column;
   gap: 24px;
   min-width: 0;
-  padding: 52px 48px 36px;
+  /* 아래 여백 96px: 오른쪽 아래 Agent 버튼(bottom 24px + 높이 56px = 80px)이 마지막 줄의 버튼을 덮지 않게 */
+  padding: 52px 48px 96px;
 }

@@ -25,6 +25,10 @@ export default function DesignPageContainer({
   // GitHub로 시작한 공개 저장소면 그 주소를 미리 채워 둔다 — 설계에 넣는 것은 사람이 「설계에 넣기」를 누를 때다.
   const [appInput, setAppInput] = useState(work.appSource ?? work.analysis?.source_url ?? '')
   const real = work.analysis && work.prepared ? mapApiToDesignDocument(work.analysis, work.prepared, DESIGN_PURPOSE) : null
+  const loading = work.status === 'loading'
+  // 꺼진 버튼 옆에 무엇을 하면 켜지는지 적는다(진행 중일 때는 버튼 글자가 이미 「분석 중…」이다)
+  const analyzeHint = !loading && !folder.trim() ? '경로를 입력하면 켜져요' : null
+  const appHint = loading ? null : !work.analysis ? '프로젝트를 분석하면 켜져요' : !appInput.trim() ? '저장소 주소를 넣으면 켜져요' : null
 
   return (
     <>
@@ -43,6 +47,7 @@ export default function DesignPageContainer({
         >
           {work.status === 'loading' ? '분석 중…' : '서버에 분석 요청'}
         </button>
+        {analyzeHint && <span className="ps-design-server-hint">{analyzeHint}</span>}
         {work.status === 'error' && <span className="ps-design-server-error">{work.error}</span>}
       </div>
       {onAppSource && (
@@ -62,6 +67,7 @@ export default function DesignPageContainer({
           >
             설계에 넣기
           </button>
+          {appHint && <span className="ps-design-server-hint">{appHint}</span>}
           {work.appSource && (
             <button type="button" className="ps-design-server-button" disabled={work.status === 'loading'} onClick={() => onAppSource(undefined)}>
               앱 실행 빼기
@@ -69,7 +75,12 @@ export default function DesignPageContainer({
           )}
         </div>
       )}
-      <DesignPage data={real ?? MOCK_DESIGN_DOCUMENT} isExample={!real} onNavigate={onNavigate} />
+      <DesignPage
+        data={real ?? MOCK_DESIGN_DOCUMENT}
+        isExample={!real}
+        rawDesign={real ? work.analysis?.design_text : undefined}
+        onNavigate={onNavigate}
+      />
     </>
   )
 }

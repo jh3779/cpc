@@ -11,9 +11,10 @@ type OpsPageProps = {
   headerNote?: string // 기본은 모의 화면의 안내. 서버가 읽은 값을 보일 때는 서버의 모드 표기를 넣는다
   onNavigate?: (step: StepKey) => void
   actionPanel?: ReactNode // 조치 영역(D-089, `OpsActionPanel`) — 이 화면은 자리만 내준다
+  toolbar?: ReactNode // 머리말 아래 도구 줄(현재 상태 조회·되돌리기 카드, `OpsPageContainer`) — 역시 자리만 내준다
 }
 
-export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면 구성 시안 · 모든 운영 값은 모의 데이터', onNavigate, actionPanel }: OpsPageProps) {
+export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면 구성 시안 · 모든 운영 값은 모의 데이터', onNavigate, actionPanel, toolbar }: OpsPageProps) {
   const [selectedResourceId, setSelectedResourceId] = useState(data.resources[0]?.id)
   const selectedDetail =
     data.resourceDetails.find((detail) => detail.id === selectedResourceId) ?? data.resourceDetails[0]
@@ -30,6 +31,8 @@ export default function OpsPage({ data = MOCK_OPS_OVERVIEW, headerNote = '화면
         <h1 className="ps-ops-title">팀이 앱을 사용할 수 있는지 확인해요</h1>
         <p className="ps-ops-subtitle">{data.summaryLine}</p>
       </div>
+
+      {toolbar}
 
       <div className="ps-ops-status-row">
         {data.statusCards.map((card) => (
