@@ -13,4 +13,4 @@ uvicorn==0.38.0
 python-multipart==0.0.34 # `/api/analyze/upload`(폴더 드래그&드롭)가 씀 — fastapi의 전이 의존성으로 이미 설치돼 있었음
 httpx==0.28.1            # fastapi TestClient가 씀(시험에만 필요, API 서버 실행에는 불필요)
 
-# 선택: MCP·LangGraph·A2A 시험(기본 환경에서는 4개 파일·36개 시험이 '건너뜀')은 `requirements-sdk.txt`로 버전을 고정해 설치한다
+# 선택: MCP·LangGraph·A2A 시험(기본 환경에서는 '건너뜀' — 현재 파일·시험 수는 README.md 「실행」의 시험 건수 줄과 SDK 경로 시험 줄을 따른다)은 `requirements-sdk.txt`로 버전을 고정해 설치한다

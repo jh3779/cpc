@@ -7,7 +7,9 @@
   - 자원 태그·설명 같은 사람이 쓴 문장은 데이터로만 돌려준다(`instruction_like` 표시). 어떤 도구도 그 문장을 해석하지 않는다.
 
 실행(stdio): PYTHONPATH=src python -m server_guard.mcp_server [--role agent|approver|all]
-주의: 실제 stdio 클라이언트·원격 전송·인증(OAuth)은 시험하지 않았다. 시험은 프로세스 내 메모리 전송(`mcp.Client(server)`)으로 한다.
+실제 stdio 연결: `tests/test_mcp_stdio.py`가 이 모듈을 별도 프로세스로 띄워 진짜 MCP 클라이언트(stdio)로 시험한다(모의 L0 — 실제 AWS 아님).
+  역할별로 프로세스를 나누면 세션 상태(승인 요청)를 공유하지 않는다 — 한 클라이언트에서 승인까지 끝까지 가려면 `--role all`(시연용).
+주의: 원격 전송·인증(OAuth)은 시험하지 않았다. 나머지 시험(`tests/test_mcp_langgraph.py`)은 프로세스 내 메모리 전송(`mcp.Client(server)`)으로 한다.
 """
 from __future__ import annotations
 
