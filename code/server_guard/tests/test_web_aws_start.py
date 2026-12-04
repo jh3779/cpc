@@ -54,6 +54,27 @@ def fixed_commit(monkeypatch):
     monkeypatch.setattr(api, "INSTALL_RESOLVER", lambda source, commit, workdir, runtime: "npm-ci" if runtime == "node" else "none")
 
 
+OK_CHECKS = [{"key": k, "label": k, "status": "ok", "detail": "", "help": None, "link": None} for k in ("credentials", "account", "tester", "role")]
+
+
+class ConnCheck:
+    """연결 확인(실제 AWS 읽기) 대신: 정한 결과를 돌려주고 몇 번 불렸는지 센다."""
+
+    def __init__(self):
+        self.calls, self.result = 0, [dict(c) for c in OK_CHECKS]
+
+    def __call__(self, config):
+        self.calls += 1
+        return [dict(c) for c in self.result]
+
+
+@pytest.fixture(autouse=True)
+def conn_check(monkeypatch):
+    fake = ConnCheck()
+    monkeypatch.setattr(wb, "start_connection_check", fake)            # 시험은 실제 AWS를 읽지 않는다
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def no_real_profiles(monkeypatch):
     real = aws.boto3.Session
@@ -353,7 +374,8 @@ def test_connecting_with_the_servers_own_role_lets_the_deploy_go_ahead(site):
     early = c.post("/api/deploy/approval/submit", json=submit)
     assert early.status_code == 400 and "연결" in early.json()["detail"]                    # 연결 전에는 승인을 받지 않는다(그대로)
     r = c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "use_server_role": True})
-    assert r.status_code == 200 and r.json() == {"connected": True, "mode": "aws-start"}
+    assert r.status_code == 200 and r.json()["connected"] is True and r.json()["mode"] == "aws-start"
+    assert [x["status"] for x in r.json()["checks"]] == ["ok"] * 4                     # 연결 확인을 거쳤다
     assert c.post("/api/deploy/approval/submit", json=submit).status_code == 200
     assert w.prompt.calls == 1                                                            # MFA는 여전히 승인 때 한 번
 
@@ -977,3 +999,141 @@ def test_validation_errors_never_echo_request_values_anywhere(site):
     _, c = site
     r = c.post("/api/deploy/aws/connect", json={"role_arn": START_ROLE})          # plan_id 없음 → 본문 전체가 input이 되는 꼴
     assert r.status_code == 422 and ACCT not in r.text and "plan_id" in r.text     # 어느 필드가 틀렸는지는 그대로 알린다
+
+
+
+# ---- 연결 확인: 「연결됨」은 실제 AWS를 읽어 본 결과다(읽기만, MFA 없이) ----
+def _prepared(c):
+    a = c.post("/api/analyze/upload", files=UPLOAD).json()
+    return c.post("/api/design/prepare", json={"profile": a["profile"], "design_text": a["design_text"]}).json()
+
+
+def test_connecting_runs_the_read_only_check_and_a_failure_keeps_it_disconnected(site, conn_check):
+    w, c = site
+    d = _prepared(c)
+    conn_check.result[3] = {"key": "role", "label": "시작용 역할", "status": "fail", "detail": "역할이 없어요", "help": "설정 마법사", "link": "https://console.aws.amazon.com/iam/home#/roles"}
+    r = c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "use_server_role": True})
+    assert r.status_code == 200 and r.json()["connected"] is False and conn_check.calls == 1
+    assert [x["status"] for x in r.json()["checks"]][3] == "fail" and r.json()["checks"][3]["link"].startswith("https://console.aws.amazon.com/")
+    b = c.get("/api/backend").json()
+    blocked = c.post("/api/deploy/approval/submit", json={"plan_id": d["plan_id"], "digest": d["digest"], "fee_confirmed": True,
+                                                          "expected_mode": b["mode"], "server_instance": b["instance"], "mfa_code": "123456"})
+    assert blocked.status_code == 400 and "연결" in blocked.json()["detail"] and w.sts.calls == []                # 연결 안 됨 → 승인도 막힌다(MFA·역할 맡기 없음)
+    conn_check.result[3]["status"] = "ok"
+    ok = c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "use_server_role": True})
+    assert ok.json()["connected"] is True and conn_check.calls == 2
+
+
+def test_a_pasted_arn_goes_through_the_same_check(site, conn_check):
+    _, c = site
+    d = _prepared(c)
+    conn_check.result[0]["status"] = "fail"
+    r = c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "role_arn": START_ROLE})
+    assert r.status_code == 200 and r.json()["connected"] is False and conn_check.calls == 1
+
+
+def test_unchecked_items_do_not_block_but_are_shown(site, conn_check):
+    _, c = site
+    d = _prepared(c)
+    conn_check.result.append({"key": "mfa", "label": "MFA 장치", "status": "unchecked", "detail": "승인할 때 AWS가 확인해요", "help": None, "link": None})
+    r = c.post("/api/deploy/aws/connect", json={"plan_id": d["plan_id"], "use_server_role": True}).json()
+    assert r["connected"] is True and r["checks"][-1]["status"] == "unchecked"
+
+
+class _ClientError(Exception):
+    pass
+
+
+def _client_error(code):
+    from botocore.exceptions import ClientError
+    return ClientError({"Error": {"Code": code, "Message": f"x {ACCT}"}}, "Op")
+
+
+class FakeAwsSession:
+    """연결 확인용 가짜 boto3 세션: 읽기 호출만 답하고 그 밖의 호출은 시험을 실패시킨다."""
+
+    def __init__(self, *, account=ACCT, user="sg-tester", sts_error=None, role_error=None, policies=("sg-start-v03",), profile_missing=False):
+        self.calls: list[str] = []
+        self.account, self.user, self.sts_error, self.role_error, self.policies = account, user, sts_error, role_error, list(policies)
+        self.profile_missing = profile_missing
+
+    def __call__(self, *args, profile_name=None, region_name=None, **kw):
+        if self.profile_missing:
+            from botocore.exceptions import ProfileNotFound
+            raise ProfileNotFound(profile=profile_name)
+        self.profile, self.region = profile_name, region_name
+        return self
+
+    def client(self, name, **kw):
+        outer = self
+
+        class C:
+            def get_caller_identity(self):
+                outer.calls.append("sts:GetCallerIdentity")
+                if outer.sts_error:
+                    raise outer.sts_error
+                return {"Account": outer.account, "Arn": f"arn:aws:iam::{outer.account}:user/{outer.user}"}
+
+            def list_role_policies(self, RoleName):
+                outer.calls.append(f"iam:ListRolePolicies:{RoleName}")
+                if outer.role_error:
+                    raise outer.role_error
+                return {"PolicyNames": outer.policies}
+
+            def __getattr__(self, attr):
+                raise AssertionError(f"읽기 확인 밖의 호출: {name}.{attr}")
+        return C()
+
+
+def _real_check(monkeypatch, fake):
+    import importlib
+    real = importlib.import_module("server_guard.web_backend").__dict__["_start_connection_check_impl"]
+    monkeypatch.setattr(aws.boto3, "Session", fake)
+    config = aws.start_config_from_env(start_env(pathlib_tmp()))
+    return {c["key"]: c for c in real(config)}
+
+
+def pathlib_tmp():
+    import tempfile, pathlib
+    return pathlib.Path(tempfile.mkdtemp(prefix="sg-conn-"))
+
+
+def test_the_real_check_reads_identity_and_role_policies_only(monkeypatch):
+    fake = FakeAwsSession()
+    checks = _real_check(monkeypatch, fake)
+    assert {k: v["status"] for k, v in checks.items()} == {"credentials": "ok", "account": "ok", "tester": "ok", "role": "ok",
+                                                          "boundary": "unchecked", "mfa": "unchecked"}
+    assert fake.calls == ["sts:GetCallerIdentity", "iam:ListRolePolicies:sg-start-test"]
+    assert fake.profile == "sg-tester" and fake.region == "ap-southeast-2"
+    assert ACCT not in repr(checks)
+
+
+@pytest.mark.parametrize("fake,key,word", [
+    (lambda: FakeAwsSession(account="999999999999"), "account", "다른 계정"),
+    (lambda: FakeAwsSession(user="someone"), "tester", "sg-tester"),
+    (lambda: FakeAwsSession(role_error=_client_error("NoSuchEntity")), "role", "없어요"),
+    (lambda: FakeAwsSession(role_error=_client_error("AccessDenied")), "role", "web_aws_setup.sh"),
+    (lambda: FakeAwsSession(policies=("other",)), "role", "sg-start-v03"),
+    (lambda: FakeAwsSession(sts_error=_client_error("InvalidClientTokenId")), "credentials", "aws configure --profile sg-tester"),
+    (lambda: FakeAwsSession(profile_missing=True), "credentials", "aws configure --profile sg-tester"),
+])
+def test_each_failure_says_what_to_do_without_account_numbers(monkeypatch, fake, key, word):
+    checks = _real_check(monkeypatch, fake())
+    assert checks[key]["status"] == "fail" and word in (checks[key]["detail"] + (checks[key]["help"] or ""))
+    assert ACCT not in repr(checks) and "999999999999" not in repr(checks)
+    if key in ("credentials", "account"):                                    # 앞 단계가 막히면 뒤 단계는 읽지 않는다
+        assert checks["role"]["status"] == "unchecked"
+
+
+def test_the_screen_reads_the_same_connection_check_fields_as_the_server():
+    """DEC-022: 연결 확인 항목의 필드 이름·상태 값이 서버 모델과 화면 타입에서 같다 — 어긋나면 화면이 「연결됨」만 보고 실패 항목을 숨긴다."""
+    import pathlib, re, typing
+    ts = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/lib/serverGuardApi.ts").read_text(encoding="utf-8")
+    block = ts[ts.index("export type ConnectCheck"):ts.index("export type AwsConnectResponse")]
+    server = set(typing.get_args(api.ConnectCheckOut.model_fields["status"].annotation))
+    screen = set(re.findall(r"'([a-z]+)'", block[block.index("status:"):block.index("\n", block.index("status:"))]))
+    assert server == screen == {"ok", "fail", "unchecked"}
+    assert {f for f in api.ConnectCheckOut.model_fields} <= set(re.findall(r"^  (\w+)\??:", block, re.M))
+    assert "checks?: ConnectCheck[]" in ts and "checks" in api.DeployAwsConnectOut.model_fields
+    actions = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/pages/Deploy/deployActions.ts").read_text(encoding="utf-8")
+    assert actions.count("connected: result.connected === true") == 2         # 서버가 준 연결 여부를 그대로 쓴다(성공 응답 = 연결됨이 아니다)

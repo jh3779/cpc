@@ -125,6 +125,75 @@ class SessionUnavailable(Exception):
     """배포용 세션을 만들지 못했다(MFA 실패·만료·거부 등) — 이때만 실행 칸을 되돌린다. 세션을 만든 뒤의 실패는 칸을 쓴 것으로 남긴다(#221 리뷰)."""
 
 
+CONSOLE_IAM_USERS = "https://console.aws.amazon.com/iam/home#/users"
+CONSOLE_IAM_ROLES = "https://console.aws.amazon.com/iam/home#/roles"
+SETUP_HELP = "터미널에서 「bash scripts/web_aws_setup.sh」를 실행하면 CPC가 관리자 프로파일로 역할·정책을 만들어요(처음 한 번)."
+
+
+def _check(key: str, label: str, status: str, detail: str = "", help: str | None = None, link: str | None = None) -> dict[str, Any]:
+    return {"key": key, "label": label, "status": status, "detail": detail, "help": help, "link": link}
+
+
+def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
+    """실제 배포 모드의 **연결 확인** — 테스터 프로파일로 AWS를 **읽기만** 한다(MFA 없이, 아무것도 만들지 않음).
+    ① 키가 유효한가(`sts:GetCallerIdentity`, 권한 불필요) ② 승인한 계정인가 ③ 역할을 맡을 수 있는 사용자(`sg-tester`)인가
+    ④ 시작용 역할이 있고 정책 `sg-start-v03`이 붙어 있는가(`iam:ListRolePolicies` — 테스터 정책이 이 역할에만 허용).
+    권한 경계·MFA 장치는 테스터 권한으로 읽지 않으므로 「승인할 때 AWS가 확인」(unchecked)으로 둔다 — 확인하지 않은 것을 ✅로 말하지 않는다.
+    응답·메시지에 계정 번호를 싣지 않는다(오류 원문도 싣지 않고 코드 이름만)."""
+    from . import aws_session as aws
+    from .l2_start_policy_check import START_POLICY_NAME
+    from botocore.exceptions import BotoCoreError, ClientError
+    role_name = config.role_arn.rsplit("/", 1)[-1]
+    later = [_check("boundary", "권한 경계 sg-start-boundary", "unchecked", "승인할 때 AWS가 확인해요(테스터 권한으로는 읽지 않아요)."),
+             _check("mfa", "MFA 장치", "unchecked", "승인할 때 요청서에 넣는 코드로 AWS가 확인해요.")]
+    configure = f"터미널에서 「aws configure --profile {config.profile}」로 sg-tester 사용자의 접근 키를 넣어 주세요(키는 CPC가 받지 않아요)."
+
+    def rest(*keys: str) -> list[dict[str, Any]]:
+        labels = {"account": "승인한 계정", "tester": "역할을 맡을 사용자", "role": f"시작용 역할 {role_name}"}
+        return [_check(k, labels[k], "unchecked", "앞 단계가 막혀 확인하지 않았어요.") for k in keys] + later
+
+    try:
+        session = aws.boto3.Session(profile_name=config.profile, region_name=config.region)
+        ident = session.client("sts").get_caller_identity()
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "unknown")
+        return [_check("credentials", f"프로파일 {config.profile}의 키", "fail", f"AWS가 키를 받지 않았어요({code}).", configure, CONSOLE_IAM_USERS)] + rest("account", "tester", "role")
+    except BotoCoreError as exc:
+        name = type(exc).__name__
+        detail = ("프로파일이 없거나 키가 없어요." if name in ("ProfileNotFound", "NoCredentialsError", "PartialCredentialsError")
+                  else f"AWS에 연결하지 못했어요({name}) — 인터넷 연결을 확인해 주세요.")
+        return [_check("credentials", f"프로파일 {config.profile}의 키", "fail", detail, configure, CONSOLE_IAM_USERS)] + rest("account", "tester", "role")
+    checks = [_check("credentials", f"프로파일 {config.profile}의 키", "ok", "AWS가 키를 확인했어요.")]
+    if ident.get("Account") != config.expected_account:
+        return checks + [_check("account", "승인한 계정", "fail", "이 키는 승인한 계정과 다른 계정의 키예요(번호는 보이지 않아요).",
+                                "서버 설정(SERVER_GUARD_ACCOUNT_ID)과 같은 계정의 sg-tester 키를 프로파일에 넣어 주세요.", CONSOLE_IAM_USERS)] + rest("tester", "role")
+    checks.append(_check("account", "승인한 계정", "ok", "승인한 계정이에요."))
+    arn = str(ident.get("Arn", ""))
+    if not arn.endswith(":user/sg-tester"):
+        checks.append(_check("tester", "역할을 맡을 사용자", "fail", "시작용 역할은 IAM 사용자 sg-tester만 맡을 수 있어요(다른 사용자·root의 키예요).",
+                             "IAM에서 sg-tester 사용자의 접근 키를 만들어 프로파일에 넣어 주세요.", CONSOLE_IAM_USERS))
+    else:
+        checks.append(_check("tester", "역할을 맡을 사용자", "ok", "sg-tester 사용자예요."))
+    try:
+        names = session.client("iam").list_role_policies(RoleName=role_name).get("PolicyNames", [])
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "unknown")
+        detail = "역할이 없어요." if code == "NoSuchEntity" else f"역할을 읽지 못했어요({code}) — 역할이 없거나 테스터 권한 정책(sg-start-tester)이 아직 없어요."
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", detail, SETUP_HELP, CONSOLE_IAM_ROLES))
+        return checks + later
+    except BotoCoreError as exc:
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"AWS에 연결하지 못했어요({type(exc).__name__}).", None, None))
+        return checks + later
+    if START_POLICY_NAME not in names:
+        checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할은 있지만 시작용 정책 {START_POLICY_NAME}이 붙어 있지 않아요.", SETUP_HELP, CONSOLE_IAM_ROLES))
+    else:
+        checks.append(_check("role", f"시작용 역할 {role_name}", "ok", f"역할이 있고 정책 {START_POLICY_NAME}이 붙어 있어요."))
+    return checks + later
+
+
+start_connection_check = _start_connection_check_impl          # 시험에서 바꿔 끼운다(실제 AWS를 읽지 않게)
+
+
 class MfaRejected(Exception):
     """AWS가 역할 맡기를 거절했다(AccessDenied) — 대개 MFA 코드가 틀렸거나 이미 쓴 코드다. 화면에 「새 코드로 다시」를 안내한다."""
 
@@ -237,8 +306,10 @@ class DeployBackend:
                  supported_kinds: tuple[str, ...] = DESIGN_KINDS, store: DeployStateStore | None = None,
                  auto_teardown_after: timedelta | None = None, schedule: Callable[[float, Callable[[], None]], Any] = _timer,
                  recheck_unknown: Callable[[str, Any], tuple[list[str], list[Any]]] | None = None,
-                 app_checker: Callable[[str, str, str], dict[str, Any]] | None = None) -> None:
+                 app_checker: Callable[[str, str, str], dict[str, Any]] | None = None,
+                 connection_check: Callable[[], list[dict[str, Any]]] | None = None) -> None:
         self._cloud_for = cloud_for
+        self._connection_check = connection_check   # aws-start: 연결할 때 실제 AWS를 읽기만 해 확인한다(실패 항목이 있으면 연결하지 않는다)
         self._recheck_unknown = recheck_unknown      # aws-start: 복구에서 확정 못 한(unknown) 자원을 의도 기록·클라우드와 다시 대조한다 → (찾은 자원 ID, 아직 모르는 것)
         self._store = store                          # aws-start: 실행한 배포의 기록(재시작 뒤에도 되돌리기·자동 정리)
         self.auto_teardown_after = auto_teardown_after   # aws-start: 만든 뒤 이 시간이 지나면 서버가 스스로 되돌린다(D-091의 1시간 안 정리)
@@ -304,22 +375,26 @@ class DeployBackend:
     def _state_for(self, plan_id: str) -> dict[str, Any]:
         return self._state.setdefault(plan_id, {"connected": False, "approval": "pending"})
 
-    def connect(self, plan_id: str, role_arn: str) -> bool:
+    def connect(self, plan_id: str, role_arn: str) -> tuple[bool, list[dict[str, Any]]]:
+        """역할을 대조하고(정해 둔 역할이 있으면 같아야 함), 연결 확인이 있으면 **실제로 읽어 본 결과**가 모두 실패 없이 나와야 연결한다.
+        돌려주는 값: (연결됨, 확인 항목 목록). 확인에서 막히면 연결하지 않고 항목을 그대로 돌려준다(화면이 무엇을 고칠지 보여 준다)."""
         if not self.enabled:
             raise WebActionError(409, self.disabled_reason)
         if self.expected_role_arn is not None and not (isinstance(role_arn, str)
                                                        and hmac.compare_digest(role_arn.strip().encode(), self.expected_role_arn.encode())):
             raise WebActionError(400, "붙여 넣은 역할이 이 서버가 배포에 쓰는 시작용 역할과 달라요 — 서버 설정(SERVER_GUARD_START_ROLE_ARN)과 같은 ARN을 넣어 주세요.")
+        checks = list(self._connection_check()) if self._connection_check is not None else []
+        connected = not any(c.get("status") == "fail" for c in checks)
         with self._lock:
-            self._state_for(plan_id)["connected"] = True
-        return True
+            self._state_for(plan_id)["connected"] = connected
+        return connected, checks
 
     @property
     def start_role_name(self) -> str | None:
         """이 서버가 배포에 쓰는 시작용 역할의 **이름만**(계정 번호 없이). 정해 둔 역할이 없는 모드면 None."""
         return self.expected_role_arn.rsplit("/", 1)[-1] if self.expected_role_arn else None
 
-    def connect_server_role(self, plan_id: str) -> bool:
+    def connect_server_role(self, plan_id: str) -> tuple[bool, list[dict[str, Any]]]:
         """화면에서 ARN을 붙여 넣지 않고 이 서버의 시작용 역할로 연결한다 — 대조할 값이 서버 설정 하나뿐이라 결과는 같은 ARN을 붙여 넣은 것과 같다."""
         if self.expected_role_arn is None:
             raise WebActionError(400, "이 서버에는 정해 둔 시작용 역할이 없어요 — 역할 ARN을 붙여 넣어 주세요.")
@@ -1831,6 +1906,7 @@ def _make_aws_start_backend(env: Mapping[str, str], *, token_provider: Any, sts:
     deploy = DeployBackend(cloud_for, audit=audit, app_checker=app_checker,
                            intents_factory=lambda: FileIntentLog(intents_path), ledger=ledger, expected_role_arn=config.role_arn, supported_kinds=START_KINDS,
                            reader_for=lambda pid: make_cloud(session_for(pid, may_prompt=False)), store=store, auto_teardown_after=AUTO_TEARDOWN_AFTER,
+                           connection_check=lambda: start_connection_check(config),
                            **{"recheck_unknown": lambda pid, cloud: (lambda r: (list(r.created), list(r.unknown)))(
                                   resume_deployment(pid, cloud=cloud, intents=FileIntentLog(intents_path), audit=audit)),
                               **dict(deploy_options or {})})
