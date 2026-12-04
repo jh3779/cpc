@@ -221,5 +221,5 @@
 - **Alternatives**: OpenAPI에서 화면 타입을 생성 — 빌드 단계·의존성이 늘어 동결 전에는 보류. 브라우저 e2e만으로 확인 — 저장소에 e2e 실행 환경이 없어 매번 사람이 돌려야 한다.
 - **Status**: **Proposed**(에이전트 작업 습관, 소유자 확인 ⬜).
 - **Date**: 2026-12-04
-- **관련**: `tests/test_app_run.py`(`test_the_app_check_statuses_match_the_screen_type`) · `tests/test_web_aws_start.py`(`test_the_screen_sends_and_reads_the_same_mfa_fields_as_the_server`) · HANDOFF Failed Attempts 116.
+- **관련**: `tests/test_app_run.py`(`test_the_app_check_statuses_match_the_screen_type`) · `tests/test_web_aws_start.py`(`test_the_screen_sends_and_reads_the_same_mfa_fields_as_the_server`) · `tests/test_web_github.py`(`test_the_screen_parser_keeps_every_field_of_the_analysis_response` — 첫 사례 #227을 직접 잡는 시험) · HANDOFF Failed Attempts 119.
 - **되돌리는 방법**: 이 항목을 `Superseded`로 바꾼다.
