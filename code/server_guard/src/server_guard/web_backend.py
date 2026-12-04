@@ -132,7 +132,7 @@ START_STACK_NAME = "sg-start-permissions"
 _REGION_RE = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")
 
 
-def _stack_console_link(region: str) -> str:
+def stack_console_link(region: str) -> str:
     """CloudFormation 「스택 생성」 콘솔 주소 — 리전 이름이 형식에 맞을 때만 주소에 넣고, 아니면 리전 없는 주소로 둔다."""
     if _REGION_RE.fullmatch(region or ""):
         return f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}#/stacks/create"
@@ -166,7 +166,7 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
     role_name = config.role_arn.rsplit("/", 1)[-1]
     later = [_check("boundary", "권한 경계 sg-start-boundary", "unchecked", "승인할 때 AWS가 확인해요(테스터 권한으로는 읽지 않아요)."),
              _check("mfa", "MFA 장치", "unchecked", "승인할 때 요청서에 넣는 코드로 AWS가 확인해요.")]
-    setup_help, setup_link = _setup_help(config.region), _stack_console_link(config.region)
+    setup_help, setup_link = _setup_help(config.region), stack_console_link(config.region)
     configure = f"터미널에서 「aws configure --profile {config.profile}」로 sg-tester 사용자의 접근 키를 넣어 주세요(키는 CPC가 받지 않아요)."
 
     def rest(*keys: str) -> list[dict[str, Any]]:

@@ -40,14 +40,14 @@ export type OperationInfo = {
 
 export type GateVerdict = 'allow' | 'hold' | 'deny'
 
-export type IamOptionId = 'template' | 'manual'
-
-export type IamSetupOption = {
-  id: IamOptionId
-  title: string
-  recommended?: boolean
-  estimatedMinutesLabel: string
-  description: string
+// 설계를 준비하며 서버가 만든 시작용 IAM 템플릿(실행 권한) — 내려받아 AWS 콘솔에서 스택 하나로 만든다.
+// 예시 설계서이거나 서버가 템플릿을 못 만들었으면 null이고, 화면은 그 이유를 보여 준다.
+export type StartTemplateInfo = {
+  filename: string
+  sha256: string
+  downloadUrl: string
+  consoleUrl: string
+  stackName: string
 }
 
 export type DesignDocumentData = {
@@ -82,5 +82,6 @@ export type DesignDocumentData = {
     remainingCount: number
     message: string
   }
-  iamOptions: IamSetupOption[]
+  startTemplate: StartTemplateInfo | null
+  startTemplateError?: string | null
 }

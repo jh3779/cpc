@@ -93,19 +93,5 @@ export const MOCK_DESIGN_DOCUMENT: DesignDocumentData = {
     remainingCount: 2,
     message: '책임자가 아직 미정이에요. 설계서 편집은 준비 중이라 지금은 바꿀 수 없어요(배포 준비는 할 수 있어요).',
   },
-  iamOptions: [
-    {
-      id: 'template',
-      title: '템플릿으로 설정',
-      recommended: true,
-      estimatedMinutesLabel: '약 2분',
-      description: '링크로 AWS 콘솔에 넘어가 CloudFormation으로 한 번에 만들어요.',
-    },
-    {
-      id: 'manual',
-      title: '직접 설정',
-      estimatedMinutesLabel: '약 10분',
-      description: 'IAM 콘솔에서 단계별로 만들어요.',
-    },
-  ],
+  startTemplate: null, // 예시 설계서 — 템플릿은 실제 분석으로 설계를 준비할 때 서버가 만든다
 }

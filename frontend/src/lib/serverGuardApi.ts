@@ -60,6 +60,15 @@ export type ResourceSpecOut = {
   params: Record<string, unknown>
 }
 
+// 설계를 준비하며 만든 시작용 IAM 템플릿 — api.py `StartTemplateOut`과 같은 필드(DEC-022 시험이 대조)
+export type StartTemplateOut = {
+  filename: string
+  sha256: string
+  download_path: string
+  console_url: string
+  stack_name: string
+}
+
 export type PrepareResponse = {
   ok: boolean
   code: string
@@ -70,6 +79,8 @@ export type PrepareResponse = {
   gate_verdict: 'ALLOW' | 'HOLD' | 'DENY' | null
   gate_code: string | null
   gate_reasons: string[] | null
+  start_template: StartTemplateOut | null
+  start_template_error: string | null
 }
 
 export function prepareDesign(

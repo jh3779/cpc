@@ -1189,10 +1189,10 @@ def test_a_changed_role_points_to_the_role_page_not_a_new_stack(monkeypatch):
 
 
 def test_console_link_falls_back_for_an_unexpected_region():
-    from server_guard.web_backend import _stack_console_link
-    assert _stack_console_link("ap-southeast-2").startswith("https://ap-southeast-2.console.aws.amazon.com/")
+    from server_guard.web_backend import stack_console_link
+    assert stack_console_link("ap-southeast-2").startswith("https://ap-southeast-2.console.aws.amazon.com/")
     for bad in ("", "evil.example.com/x", "ap-southeast-2#", "AP-SOUTHEAST-2"):
-        assert _stack_console_link(bad) == "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
+        assert stack_console_link(bad) == "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
 
 
 def test_the_screen_reads_the_same_connection_check_fields_as_the_server():

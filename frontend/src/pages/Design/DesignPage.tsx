@@ -3,7 +3,7 @@ import { useStepGuard } from '../../context/stepGuardContext'
 import AppLayout from '../../layouts/AppLayout/AppLayout'
 import editableCheckIcon from '../../assets/editable-check-icon.svg'
 import lockedIcon from '../../assets/locked-icon.svg'
-import type { DesignDocumentData, IamOptionId } from '../../types/designDocument'
+import type { DesignDocumentData } from '../../types/designDocument'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
 import { MOCK_DESIGN_DOCUMENT } from './designDocument.mock'
 import './DesignPage.css'
@@ -180,47 +180,49 @@ function DesignDocument({ data, isExample, rawDesign }: { data: DesignDocumentDa
   )
 }
 
-function IamDecision({
-  options,
-  selected,
-  onSelect,
-}: {
-  options: DesignDocumentData['iamOptions']
-  selected: IamOptionId
-  onSelect: (option: IamOptionId) => void
-}) {
+// 실행 권한(IAM 역할)은 정해진 시작용 역할 하나 — 서버가 설계를 준비하며 만든 템플릿을 내려받아 AWS 콘솔에서 스택으로 만든다.
+// 예전의 「템플릿으로 설정 / 직접 설정」 카드는 누르면 선택 표시만 바뀌고 아무 데도 가지 않았다(2026-12-04 소유자 지적).
+// 직접 설정은 없앴다 — 손으로 만든 역할은 연결 확인(저장소 정책과 본문 동일·다른 정책 없음, D-094)을 통과하지 못한다.
+function StartTemplateSetup({ template, error, isExample }: { template: DesignDocumentData['startTemplate']; error?: string | null; isExample: boolean }) {
+  const unavailable = template
+    ? null
+    : isExample
+      ? '시작 화면에서 프로젝트를 분석해 설계를 준비하면 서버가 템플릿을 만들어요.'
+      : `서버가 템플릿을 만들지 못했어요${error ? `(${error})` : ''}. 저장소의 docs/02_technical-design/policies/CFN템플릿-시작용-v01.json을 대신 쓸 수 있어요.`
   return (
     <div className="ps-design-decision" id={sectionAnchor('iam')}>
       <div className="ps-design-decision-header">
-        <p className="ps-design-decision-title">사용자 결정 필요</p>
+        <p className="ps-design-decision-title">처음 한 번 · 사람이 할 일</p>
         <p className="ps-design-decision-step">설계서 다음 단계</p>
       </div>
-      <h3 className="ps-design-decision-question">실행 권한(IAM 역할)은 어떻게 만들까요?</h3>
+      <h3 className="ps-design-decision-question">실행 권한(IAM 역할)은 템플릿으로 만들어요</h3>
       <p className="ps-design-text">
-        위 설계서대로 자원을 만들 수 있는 IAM Role이 필요해요. 전체 권한(AdministratorAccess)은
-        쓰지 않아요.
+        CPC는 정해진 시작용 역할 하나만 써요(전체 권한 AdministratorAccess는 쓰지 않아요). 템플릿은 프로젝트마다 같아요 — 실행 권한 범위가
+        서버 1대와 접속용 자원으로 정해져 있어서예요. 관리자 CLI 키는 필요 없고, AWS 콘솔에 관리자로 한 번 로그인하면 돼요(약 2분).
       </p>
-      <div className="ps-design-decision-options">
-        {options.map((option) => (
-          <button
-            key={option.id}
-            type="button"
-            className={`ps-design-decision-option${selected === option.id ? ' ps-design-decision-option--selected' : ''}`}
-            onClick={() => onSelect(option.id)}
-          >
-            <div className="ps-design-decision-option-title">
-              <span>{option.title}</span>
-              {option.recommended && (
-                <span className="ps-design-badge" style={{ background: '#ecebfd' }}>
-                  추천
-                </span>
-              )}
-            </div>
-            <p className="ps-design-decision-time">{option.estimatedMinutesLabel}</p>
-            <p className="ps-design-text">{option.description}</p>
-          </button>
-        ))}
-      </div>
+      {template ? (
+        <>
+          <ol className="ps-design-template-steps">
+            <li>
+              <a className="ps-design-template-button" href={template.downloadUrl} download={template.filename}>
+                템플릿 내려받기
+              </a>{' '}
+              <span className="ps-design-template-meta">
+                {template.filename} · SHA-256 {template.sha256.slice(0, 12)}…
+              </span>
+            </li>
+            <li>
+              <a className="ps-design-template-button ps-design-template-button--secondary" href={template.consoleUrl} target="_blank" rel="noopener noreferrer">
+                AWS 콘솔에서 스택 만들기 ↗
+              </a>
+            </li>
+            <li>「템플릿 파일 업로드」에 내려받은 파일을 올리고, 스택 이름 <code>{template.stackName}</code>, 마지막 화면의 IAM 리소스 생성 확인란에 체크해요.</li>
+            <li>배포 단계의 AWS 연결에서 「이 역할로 연결(확인)」을 누르면 CPC가 읽기만 해서 확인해요.</li>
+          </ol>
+        </>
+      ) : (
+        <p className="ps-design-text">{unavailable}</p>
+      )}
     </div>
   )
 }
@@ -284,8 +286,6 @@ type DesignPageProps = {
 }
 
 export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = true, rawDesign, onNavigate }: DesignPageProps) {
-  const [iamOption, setIamOption] = useState<IamOptionId>('template')
-
   return (
     <AppLayout
       activeStep="design"
@@ -296,7 +296,7 @@ export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = tr
       <div className="ps-design-layout">
         <div className="ps-design-main">
           <DesignDocument data={data} isExample={isExample} rawDesign={rawDesign} />
-          <IamDecision options={data.iamOptions} selected={iamOption} onSelect={setIamOption} />
+          <StartTemplateSetup template={data.startTemplate} error={data.startTemplateError} isExample={isExample} />
         </div>
         <DesignRail data={data} isExample={isExample} onNavigate={onNavigate} />
       </div>
