@@ -154,7 +154,7 @@ function DeployOverview({
           <div className="ps-deploy-stat">
             <p className="ps-deploy-stat-label">{isAwsStart ? AWS_START_SCOPE.costLabel : '실제 예상 요금'}</p>
             <p className="ps-deploy-stat-value">{isAwsStart ? AWS_START_SCOPE.cost : '미산정'}</p>
-            {isAwsStart && <p className="ps-deploy-header-note">{AWS_START_SCOPE.costNote}</p>}
+            {isAwsStart && <p className="ps-deploy-header-note">{AWS_START_SCOPE.budget}</p>}
           </div>
         </div>
         <div className="ps-deploy-approval-gate-row">

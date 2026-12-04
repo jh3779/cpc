@@ -38,8 +38,15 @@ def test_scope_text_matches_the_server_constants():
     for key in ("chip", "cost", "confirm"):
         assert f"{teardown}분" in scope[key], key
     assert "서버 1대" in scope["chip"] and "외부 접속 없음" in scope["chip"]
-    assert "계산하지 않아요" in scope["confirm"] and "계산하지 않아요" in scope["costNote"]
-    assert not re.search(r"\$\d", " ".join(scope.values()))                    # 금액을 지어내지 않는다
+    # #245 리뷰: 서버 수·시간은 「사용 범위」이고, 금액 상한은 D-091이 정한 $5 하나뿐이다(코드는 계산·강제하지 않는다)
+    assert "요금" not in scope["costLabel"] and "범위" in scope["costLabel"]
+    d091 = next(l for l in (REPO / "docs/01_canonical/결정-기록.md").read_text(encoding="utf-8").splitlines() if l.startswith("| D-091 |"))
+    cap = re.search(r"금액 상한 \*\*(\$\d+)\*\*", d091).group(1)
+    amounts = {k: re.findall(r"\$\d+", v) for k, v in scope.items()}
+    assert {k for k, v in amounts.items() if v} == {"budget", "budgetValue", "confirm"}       # 금액은 승인된 상한에만
+    assert all(a == [cap] for a in amounts.values() if a)
+    for key in ("budget", "confirm"):
+        assert "계산" in scope[key] and "강제하지 않" in scope[key], key
 
 
 def test_deploy_page_uses_the_real_scope_only_in_aws_start_mode():
@@ -51,6 +58,7 @@ def test_deploy_page_uses_the_real_scope_only_in_aws_start_mode():
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.access : '확인 필요'", page)
     # A2: 요금 칸·확인란·남은 것
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.costLabel : '실제 예상 요금'", page)
+    assert "AWS_START_SCOPE.budget}" in page                                      # 사용 범위 칸 아래 승인된 금액 상한(D-091 $5)을 따로 적는다
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.cost : '미산정'", page)
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.confirm : '예상 요금을 확인했어요'", page)
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.confirmDone : '✓ 예상 요금 확인\(승인 때 확인됨\)'", page)
@@ -66,3 +74,12 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.chip : '팀 테스트 · 7일 · \$10'", page)
     goal = page[page.index("function GoalConfirmation("):page.index("export default function ProjectStartPage")]
     assert "AWS_START_SCOPE.goalNote" in goal and "isAwsStart" in goal
+    # #245 리뷰: 「직접 설명」 예시 카드도 실제 배포 모드에서는 7일·$10·희망 예산 문구를 보이지 않는다(값마다 분기)
+    example = goal[goal.index("선택한 소스 · 직접 설명"):]
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.purpose : '팀 테스트'", example)
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.ttlShort : '7일'", example)
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.budgetLabel : '희망 예산'", example)
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.budgetValue : '\$10'", example)
+    assert re.search(r"isAwsStart\s*\?\s*AWS_START_SCOPE\.goalNote\s*:\s*'예시 목표예요\. \$10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요\.'", example)
+    for literal in (">팀 테스트<", ">7일<", ">$10<", ">희망 예산<"):
+        assert literal not in example, literal                                   # 분기 없이 박힌 예시 값이 남지 않는다

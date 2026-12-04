@@ -319,21 +319,21 @@ function GoalConfirmation({
         <div className="ps-goal-fields">
           <div className="ps-goal-field">
             <p className="ps-goal-field-label">목적</p>
-            <div className="ps-goal-field-value">팀 테스트</div>
+            <div className="ps-goal-field-value">{isAwsStart ? AWS_START_SCOPE.purpose : '팀 테스트'}</div>
           </div>
           <div className="ps-goal-field">
             <p className="ps-goal-field-label">기간</p>
-            <div className="ps-goal-field-value">7일</div>
+            <div className="ps-goal-field-value">{isAwsStart ? AWS_START_SCOPE.ttlShort : '7일'}</div>
           </div>
           <div className="ps-goal-field">
-            <p className="ps-goal-field-label">희망 예산</p>
-            <div className="ps-goal-field-value">$10</div>
+            <p className="ps-goal-field-label">{isAwsStart ? AWS_START_SCOPE.budgetLabel : '희망 예산'}</p>
+            <div className="ps-goal-field-value">{isAwsStart ? AWS_START_SCOPE.budgetValue : '$10'}</div>
           </div>
         </div>
+        {/* 실제 배포 모드에서는 고정 예시(7일·$10) 대신 이 모드의 실제 범위와 승인된 금액 상한만 보인다(#245 리뷰) */}
         <p className="ps-card-note">
-          예시 목표예요. $10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요.
+          {isAwsStart ? AWS_START_SCOPE.goalNote : '예시 목표예요. $10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요.'}
         </p>
-        {isAwsStart && <p className="ps-card-note">{AWS_START_SCOPE.goalNote}</p>}
       </div>
       <NextStep label="다음 · 설계서 예시 보기" onClick={() => onNavigate?.('design')} />
       <button type="button" className="ps-back-button" onClick={onBack}>
