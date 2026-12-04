@@ -1,0 +1,59 @@
+/* CPC(Claude Pit Crew) 웹 — 현재 구현 기준 — 문서용 색 토큰. 처음에는 개인 도구(design-interview 스킬의 tokens.py)로 생성했으나 그 도구와 입력(palette.json)은 저장소에 없다.
+   이 폴더는 HTML·CSS가 정본이므로 고칠 때는 이 파일을 직접 고친다(docs/05_execution/문서-규칙.md 3-3 예외 3). */
+
+:root {
+  --color-bg: #FFFFFF;
+  --color-surface: #F1F9FE;
+  --color-text: #10171F;
+  --color-muted: #526777;
+  --color-border: #DCE8F0;
+  --color-primary: #10171F;
+  --color-primary-contrast: #FFFFFF;
+  --color-success: #1A7F37;
+  --color-warning: #B4541B;
+  --color-danger: #B3261E;
+  --color-info: #4C91C3;
+  --color-selected: #DDEFFC;
+  --color-disabled-bg: #DFE6EB;
+  --color-disabled-text: #7B8B98;
+  --color-input-border: #B9CEDD;
+  --color-warning-bg: #FBE8C6;
+  --color-info-50: #f0f6f9;
+  --color-info-100: #e1ecf4;
+  --color-info-200: #c4d9e8;
+  --color-info-300: #9fc1da;
+  --color-info-400: #73a5ca;
+  --color-info-500: #4c91c3;
+  --color-info-600: #3c81b3;
+  --color-info-700: #316992;
+  --color-info-800: #265272;
+  --color-info-900: #1b3b51;
+}
+
+:root {
+  --radius-md: 9px;
+  --radius-sm: 6px;
+  --radius-lg: 12px;
+  --font-sans: 'Noto Sans KR', system-ui, sans-serif;
+}
+
+/* 비교용: <div class="theme-dark" style="background:var(--color-bg);color:var(--color-text)"> */
+
+.theme-light {
+  --color-bg: #FFFFFF;
+  --color-surface: #F1F9FE;
+  --color-text: #10171F;
+  --color-muted: #526777;
+  --color-border: #DCE8F0;
+  --color-primary: #10171F;
+  --color-primary-contrast: #FFFFFF;
+  --color-success: #1A7F37;
+  --color-warning: #B4541B;
+  --color-danger: #B3261E;
+  --color-info: #4C91C3;
+  --color-selected: #DDEFFC;
+  --color-disabled-bg: #DFE6EB;
+  --color-disabled-text: #7B8B98;
+  --color-input-border: #B9CEDD;
+  --color-warning-bg: #FBE8C6;
+}

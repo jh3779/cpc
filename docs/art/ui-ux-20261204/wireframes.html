@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>와이어프레임 · CPC 웹 UI/UX(현재 구현)</title>
+<link rel="stylesheet" href="assets/doc.css">
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/wireframe.css">
+</head>
+<body>
+<nav class="doc-nav">
+  <span class="doc-title">CPC 웹 UI/UX(현재 구현)</span>
+  <a href="index.html">개요</a>
+  <a href="palette.html">색 팔레트</a>
+  <a href="components.html">컴포넌트</a>
+  <a href="workflow.html">워크플로우</a>
+  <a href="wireframes.html" aria-current="page">와이어프레임</a>
+  <span class="doc-spacer"></span>
+  <button type="button" id="theme-toggle" aria-label="테마 전환">테마 전환</button>
+</nav>
+<main class="doc-main">
+<h1>와이어프레임 · 클릭 분석 (현재 구현 기준)</h1>
+<p class="doc-lead">실제 배포 모드(aws-start)를 가짜 서버로 띄워 브라우저(1280×1000)로 끝까지 진행하며 잰 결과다(실제 AWS 호출 없음, 2026-12-04). 와이어프레임은 지금 화면의 구조를 회색조로 옮긴 것이고, 버튼 라벨은 실제 문구다. 각 화면의 실제 캡처는 <code>assets/shots/</code>에 있다.</p>
+
+<div class="doc-card">
+  <h3>측정 방법</h3>
+  <ul>
+    <li><b>누를 수 있다</b>: <code>button</code>·<code>a[href]</code>·<code>input</code>·<code>label</code>·<code>[role]</code>·<code>[tabindex]</code>와 React <code>onClick</code> 핸들러가 붙은 요소(커서 모양으로 추정하지 않음).</li>
+    <li><b>눌러 보였는데 안 눌린다</b>: 배경색·모서리 6px 이상·여백이나 테두리·짧은 글자 중 하나라도 있는 요소를 후보로 잡고 <b>실제로 눌러</b> 화면 내용·사이드바 단계·API 요청이 바뀌는지 비교했다. 숨은 <code>div+onClick</code>은 0건이라 「안 눌림」 판정은 오탐이 아니다.</li>
+    <li>사이드바·Agent 버튼은 모든 화면에 있어 한 번만 적었다.</li>
+  </ul>
+</div>
+
+<h2 id="start">프로젝트 시작</h2>
+<p class="doc-note">가장 중요한 것: 분석할 프로젝트를 고르는 세 가지 길(폴더·GitHub·직접 설명). 플로우 1의 첫 화면.</p>
+<div class="wf-stage"><div>
+  <p class="wf-caption">프로젝트 시작 <small>데스크톱</small></p>
+  <div class="wf-screen desktop"><div class="wf-layout">
+    <div class="wf-side"><div class="wf-line h s"></div><div class="wf-tab on">프로젝트 시작</div><div class="wf-tab">설계</div><div class="wf-tab">배포</div><div class="wf-tab">운영</div><div class="wf-tab">정리</div></div>
+    <div class="wf-body wf-grow">
+      <div class="wf-row"><span class="wf-tab on">소스 선택</span><span class="wf-tab">목표 확인</span></div>
+      <div class="wf-line h"></div>
+      <div class="wf-row"><div class="wf-box wf-grow">GitHub 저장소로 시작</div><div class="wf-box wf-grow">직접 설명 예시로 목표 확인 →</div></div>
+      <div class="wf-row"><div class="wf-input wf-grow">/Users/…/my-app</div><div class="wf-btn primary">분석</div></div>
+      <div class="wf-row"><span class="wf-chip">팀 테스트 · 7일 · $10</span></div>
+      <div class="wf-btn">다음 · 목표 확인 ⌄</div>
+    </div>
+  </div>
+  <span class="wf-note" style="top:56px; left:258px">1</span>
+  <span class="wf-note" style="top:200px; left:258px">2</span>
+  <span class="wf-note" style="top:242px; left:258px">3</span>
+  </div>
+  <ol class="wf-legend">
+    <li><b>1</b><span>진행 탭 「목표 확인」은 분석 전에도 열려 예시로 넘어간다 — 아래 「다음」 버튼은 막혀 있어 두 길이 어긋난다.</span></li>
+    <li><b>2</b><span>요약 칩은 버튼 모양(배경·8px)이지만 표시 전용이다.</span></li>
+    <li><b>3</b><span>「다음 · 목표 확인 ⌄」은 분석 전 비활성인데 <strong>이유 문구가 없다</strong>.</span></li>
+  </ol>
+</div></div>
+
+<h2 id="design">설계 화면</h2>
+<p class="doc-note">가장 중요한 것: 분석 결과로 만든 설계서와 「이 설계서로 배포 준비 →」.</p>
+<div class="wf-stage"><div>
+  <p class="wf-caption">설계 화면 <small>데스크톱</small></p>
+  <div class="wf-screen desktop"><div class="wf-layout">
+    <div class="wf-side"><div class="wf-line h s"></div><div class="wf-tab">프로젝트 시작</div><div class="wf-tab on">설계</div><div class="wf-tab">배포</div></div>
+    <div class="wf-body wf-grow">
+      <div class="wf-row"><div class="wf-input wf-grow">서버에서 분석할 폴더</div><div class="wf-btn">서버에 분석 요청</div></div>
+      <div class="wf-row"><div class="wf-col wf-grow">
+        <div class="wf-line h"></div><div class="wf-box fill"><div class="wf-line m"></div><div class="wf-line l"></div></div>
+        <div class="wf-row"><div class="wf-line h s"></div><span class="wf-grow"></span><div class="wf-btn">수정</div></div>
+        <div class="wf-line s">설계서 원문(JSON) 보기</div>
+        <div class="wf-row"><div class="wf-input wf-grow">앱 저장소 주소</div><div class="wf-btn">설계에 넣기</div></div>
+      </div>
+      <div class="wf-col" style="width:180px"><div class="wf-box"><div class="wf-line s">1. 요약 ✓</div><div class="wf-line s">5. 운영 정보 ?</div></div><div class="wf-btn">이 설계서로 배포 준비 →</div></div></div>
+    </div>
+  </div>
+  <span class="wf-note" style="top:142px; left:376px">1</span>
+  <span class="wf-note" style="top:180px; left:258px">2</span>
+  <span class="wf-note" style="top:118px; left:690px">3</span>
+  <span class="wf-note" style="top:180px; left:690px">4</span>
+  </div>
+  <ol class="wf-legend">
+    <li><b>1</b><span>「수정」 두 개는 버튼인데 <strong>동작이 없다</strong>(<code>onClick</code> 없음, <code>DesignPage.tsx:69-71·119-121</code>). 할 일 카드는 「5. 운영 정보에서 책임자를 적어 주세요」라고 안내하는데 그 길이 막혀 있다.</span></li>
+    <li><b>2</b><span>「설계서 원문(JSON) 보기」도 동작이 없다(<code>DesignPage.tsx:102-104</code>).</span></li>
+    <li><b>3</b><span>오른쪽 목차는 목차 모양이지만 눌러도 해당 절로 가지 않는다.</span></li>
+    <li><b>4</b><span>「이 설계서로 배포 준비 →」는 <strong>켜져 있는데 늘 회색·금지 커서</strong>다(<code>DesignPage.css:445-455</code>) — 이 화면의 핵심 다음 버튼이라 「아직 못 넘어간다」고 오해하기 가장 쉽다.</span></li>
+  </ol>
+</div></div>
+
+<h2 id="overview">배포 개요</h2>
+<p class="doc-note">가장 중요한 것: 준비 상태 세 칸과 「배포 승인 요청서 보기」.</p>
+<div class="wf-stage"><div>
+  <p class="wf-caption">배포 개요 <small>데스크톱</small></p>
+  <div class="wf-screen desktop"><div class="wf-layout">
+    <div class="wf-side"><div class="wf-line h s"></div><div class="wf-tab">설계</div><div class="wf-tab on">배포</div><div class="wf-tab">운영</div></div>
+    <div class="wf-body wf-grow">
+      <div class="wf-line h"></div>
+      <div class="wf-row"><div class="wf-box wf-grow">팀원 접속 방식<br>확인 필요</div><div class="wf-box wf-grow">AWS 계정·권한<br>확인 전</div><div class="wf-box wf-grow">실제 예상 요금<br>미산정</div></div>
+      <div class="wf-row"><div class="wf-btn">승인은 요청서에서</div><div class="wf-line m"></div></div>
+      <div class="wf-box fill"><div class="wf-line m"></div><div class="wf-line m"></div></div>
+      <div class="wf-row"><div class="wf-btn">설계로 돌아가기</div><span class="wf-grow"></span><div class="wf-btn primary">배포 승인 요청서 보기</div><span class="wf-chip">Agent</span></div>
+    </div>
+  </div>
+  <span class="wf-note" style="top:96px; left:460px">1</span>
+  <span class="wf-note" style="top:150px; left:258px">2</span>
+  <span class="wf-note" style="top:300px; left:700px">3</span>
+  </div>
+  <ol class="wf-legend">
+    <li><b>1</b><span>세 칸 가운데 「AWS 계정·권한」만 버튼(AWS 연결로 이동)이다. 셋 다 같은 흰 카드라 커서 말고는 구분이 없다.</span></li>
+    <li><b>2</b><span>「승인은 요청서에서」는 표시 전용인데 비활성 보조 버튼과 치수가 같다(<code>ps-deploy-disabled-pill</code>).</span></li>
+    <li><b>3</b><span>끝까지 내리면 Agent 버튼이 주 버튼 오른쪽 아래 모서리를 덮는다 — 그 모서리를 누르면 Agent가 눌린다(1000px·800px 높이 모두).</span></li>
+  </ol>
+</div></div>
+
+<h2 id="aws">AWS 연결</h2>
+<p class="doc-note">가장 중요한 것: 「이 역할로 연결(확인)」과 그 결과 목록(✅·❌·⏳). 플로우 1의 마지막 판단.</p>
+<div class="wf-stage"><div>
+  <p class="wf-caption">AWS 연결 <small>데스크톱</small></p>
+  <div class="wf-screen desktop"><div class="wf-layout">
+    <div class="wf-side"><div class="wf-line h s"></div><div class="wf-tab on">배포</div></div>
+    <div class="wf-body wf-grow">
+      <div class="wf-line h"></div>
+      <div class="wf-row"><div class="wf-box fill wf-grow">1 역할·정책 준비</div><div class="wf-box fill wf-grow">2 연결 확인</div><div class="wf-box fill wf-grow">3 MFA 넣고 승인</div></div>
+      <div class="wf-row"><div class="wf-col wf-grow"><div class="wf-btn primary">이 역할로 연결(확인)</div><div class="wf-box"><div class="wf-line m">✅ 키 · ✅ 계정 · ✅ 사용자</div><div class="wf-line m">❌ 시작용 역할 — 할 일 · 콘솔 링크</div><div class="wf-line s">⏳ 권한 경계</div></div><div class="wf-row"><div class="wf-input wf-grow">arn:aws:iam::…</div><div class="wf-btn">연결 확인</div></div></div>
+      <div class="wf-box" style="width:180px"><div class="wf-line s">할 수 있는 것</div><div class="wf-line s">하지 않는 것</div></div></div>
+      <div class="wf-row"><div class="wf-btn">배포로 돌아가기</div><span class="wf-grow"></span><div class="wf-btn">연결 후 배포 검토로</div></div>
+    </div>
+  </div>
+  <span class="wf-note" style="top:86px; left:258px">1</span>
+  <span class="wf-note" style="top:170px; left:258px">2</span>
+  <span class="wf-note" style="top:300px; left:700px">3</span>
+  </div>
+  <ol class="wf-legend">
+    <li><b>1</b><span>단계 표시 세 칸은 <strong>누를 수 없는 안내</strong>인데 색 칸·모서리·화살표 때문에 탭처럼 보인다. 소유자가 실제로 혼동한 요소다.</span></li>
+    <li><b>2</b><span>확인 결과는 ❌ 항목에만 할 일과 「AWS 콘솔에서 열기 ↗」 링크가 붙는다(#233, D-094). 행 자체는 누를 수 없다.</span></li>
+    <li><b>3</b><span>「연결 후 배포 검토로」는 확인 전에 꺼져 있는데 <strong>그 옆에 이유가 없다</strong>. 실패 문구는 ARN 칸 밑에 떨어져 있다. Agent 버튼이 이 버튼 모서리도 덮는다.</span></li>
+  </ol>
+</div></div>
+
+<h2 id="approval">승인 요청서</h2>
+<p class="doc-note">가장 중요한 것: 「승인하고 만들기」 — 실제 AWS에 만드는 유일한 행동. 플로우 2의 시작.</p>
+<div class="wf-stage"><div>
+  <p class="wf-caption">승인 요청서 <small>데스크톱</small></p>
+  <div class="wf-screen desktop"><div class="wf-layout">
+    <div class="wf-side"><div class="wf-line h s"></div><div class="wf-tab on">배포</div></div>
+    <div class="wf-body wf-grow">
+      <div class="wf-row"><div class="wf-col wf-grow">
+        <div class="wf-line h"></div><div class="wf-box"><div class="wf-line l"></div><div class="wf-line l"></div></div>
+        <div class="wf-row"><div class="wf-box wf-grow">요금</div><div class="wf-box wf-grow">요금</div><div class="wf-box wf-grow">요금</div></div>
+        <div class="wf-line m">☐ 예상 요금을 확인했어요</div>
+        <div class="wf-input" style="width:140px">000000</div>
+        <div class="wf-row"><div class="wf-btn primary">승인하고 만들기</div><div class="wf-btn">보류</div><div class="wf-btn">설계서 고치기</div></div>
+        <div class="wf-box"><div class="wf-line s">이번 배포 되돌리기</div><div class="wf-btn">이번 배포가 만든 자원 지우기</div></div>
+      </div><div class="wf-box" style="width:150px"><div class="wf-line s">배포 전 확인</div><div class="wf-line s">게이트 판정</div></div></div>
+    </div>
+  </div>
+  <span class="wf-note" style="top:230px; left:258px">1</span>
+  <span class="wf-note" style="top:262px; left:440px">2</span>
+  <span class="wf-note" style="top:300px; left:258px">3</span>
+  </div>
+  <ol class="wf-legend">
+    <li><b>1</b><span>「승인하고 만들기」는 연결 전·요금 미확인·MFA 없음일 때 꺼진다. 연결 전에만 「먼저 AWS 역할을 연결해 주세요」가 있고, <strong>체크·MFA가 빠졌을 때는 무엇이 남았는지 말해 주지 않는다</strong>.</span></li>
+    <li><b>2</b><span>승인 뒤 「보류」는 꺼졌는데 <strong>켜진 모양 그대로</strong>다(보조 버튼에 <code>:disabled</code> 스타일 없음).</span></li>
+    <li><b>3</b><span>승인 뒤에도 배지 「승인 대기」·상태 「만들 예정」·사이드바 「배포 승인 대기」가 남는다(상태 불일치).</span></li>
+  </ol>
+</div></div>
+
+<h2 id="ops">운영 화면</h2>
+<p class="doc-note">가장 중요한 것: 서버 상태(읽기 전용)와 되돌리기.</p>
+<div class="wf-stage"><div>
+  <p class="wf-caption">운영 화면 <small>데스크톱</small></p>
+  <div class="wf-screen desktop">
+    <div class="wf-row"><div class="wf-btn">현재 상태 조회(읽기 전용)</div><div class="wf-box wf-grow"><div class="wf-line s">되돌리기 카드</div></div></div>
+    <div class="wf-layout">
+    <div class="wf-side"><div class="wf-line h s"></div><div class="wf-tab on">운영</div><div class="wf-tab">정리</div></div>
+    <div class="wf-body wf-grow">
+      <div class="wf-line h"></div><div class="wf-line m">위의 「현재 상태 조회」를 눌러 주세요</div>
+      <div class="wf-box fill"><div class="wf-line m"></div><div class="wf-line s"></div></div>
+      <div class="wf-btn">정리 검토로 이동</div>
+    </div></div>
+  <span class="wf-note" style="top:10px; left:220px">1</span>
+  <span class="wf-note" style="top:300px; left:258px">2</span>
+  </div>
+  <ol class="wf-legend">
+    <li><b>1</b><span>「현재 상태 조회」 버튼과 되돌리기 카드가 <strong>레이아웃 밖, 사이드바보다 위</strong>에 그려진다(<code>OpsPageContainer.tsx:58-70</code>가 레이아웃 앞에 둠). 본문 안내와 떨어져 있어 찾기 어렵다.</span></li>
+    <li><b>2</b><span>「정리 검토로 이동」과 사이드바 「정리」는 이 모드에서 <strong>막다른 화면</strong>으로 간다(정리 화면은 닫혀 있고 배포 화면으로 가는 버튼이 없다).</span></li>
+  </ol>
+</div></div>
+
+<h2 id="clickable">클릭 분석 — 헷갈리는 요소 19건</h2>
+<p>심각한 순. 「고칠 방법」은 제안이며 아직 반영하지 않았다.</p>
+<table class="doc-table">
+  <tr><th>#</th><th>유형</th><th>요소(화면)</th><th>지금</th><th>고칠 방법(제안)</th></tr>
+  <tr><td>1</td><td>버튼인데 동작 없음</td><td>「수정」×2·「설계서 원문(JSON) 보기」(설계)</td><td><code>onClick</code> 없음, 눌러도 화면·API 변화 없음</td><td>기능을 연결하거나, 그 전까지 숨기거나 「준비 중」으로 비활성</td></tr>
+  <tr><td>2</td><td>상태가 모양과 반대</td><td>「이 설계서로 배포 준비 →」(설계)</td><td>켜져 있는데 회색·금지 커서</td><td>기본은 주 버튼 스타일, <code>:disabled</code>일 때만 회색</td></tr>
+  <tr><td>3</td><td>상태가 모양과 반대</td><td>「보류」(승인 뒤)</td><td>꺼졌는데 켜진 모양</td><td><code>.ps-deploy-secondary-button:disabled</code> 스타일 추가</td></tr>
+  <tr><td>4</td><td>눌러 보이는데 안 눌림</td><td>단계 표시 막대(AWS 연결)</td><td>색 칸·모서리·화살표, 눌러도 변화 없음</td><td>칸 배경을 빼고 번호 원+글자 진행 표시로, 현재 단계에 <code>aria-current="step"</code></td></tr>
+  <tr><td>5</td><td>눌러 보이는데 안 눌림</td><td>「승인은 요청서에서」(배포 개요)</td><td>비활성 버튼과 같은 치수</td><td>자물쇠 아이콘+회색 글자 안내 줄로, 또는 실제 요청서 이동 버튼으로</td></tr>
+  <tr><td>6</td><td>같은 모양, 하나만 버튼</td><td>요약 세 칸(배포 개요)</td><td>「AWS 계정·권한」만 버튼</td><td>버튼 칸에만 「›」·동사·테두리·hover</td></tr>
+  <tr><td>7</td><td>눌러 보이는데 안 눌림</td><td>목차(설계)</td><td>눌러도 이동 없음</td><td>절 앵커로 이동하게</td></tr>
+  <tr><td>8</td><td>눌러 보이는데 안 눌림</td><td>목표 값 상자(시작 → 목표 확인)</td><td>흰 배경·테두리라 입력칸처럼 보임</td><td>테두리를 빼거나 「분석값」 라벨</td></tr>
+  <tr><td>9</td><td>비활성 이유 없음</td><td>「다음 · 목표 확인 ⌄」(시작)</td><td>이유 문구 없음, 위 탭은 열려 있음</td><td>「소스를 고르거나 폴더를 분석하면 열려요」, 탭도 같은 조건으로</td></tr>
+  <tr><td>10</td><td>비활성 이유 없음</td><td>「연결 후 배포 검토로」(AWS 연결, 확인 전)</td><td>이유 없음</td><td>「위에서 연결 확인을 통과하면 열려요」를 버튼 옆에</td></tr>
+  <tr><td>11</td><td>비활성 이유 없음</td><td>「승인하고 만들기」(요금 미확인·MFA 없음)</td><td>무엇이 남았는지 안 알려 줌</td><td>「남은 것: 요금 확인 · MFA 6자리」 같은 동적 문구</td></tr>
+  <tr><td>12</td><td>비활성 이유 없음</td><td>「서버에 분석 요청」·「설계에 넣기」(설계·배포 위쪽)</td><td>회색, 이유 없음, 배포 화면에도 보임</td><td>「경로를 입력하면 켜져요」, 배포 화면에서는 숨김</td></tr>
+  <tr><td>13</td><td>겹침</td><td>Agent 버튼(모든 화면 오른쪽 아래)</td><td>주 버튼 모서리를 덮음</td><td>본문 아래 여백 80px</td></tr>
+  <tr><td>14</td><td>위치</td><td>「현재 상태 조회」·되돌리기 카드(운영)</td><td>레이아웃 밖 맨 위</td><td>운영 본문 머리말 안으로 옮김</td></tr>
+  <tr><td>15</td><td>막다른 길</td><td>사이드바 「정리」·「정리 검토로 이동」(실제 배포 모드)</td><td>닫힌 정리 화면, 돌아갈 버튼 없음</td><td>이 모드에서 정리 단계를 이유와 함께 막거나, 「배포 화면에서 되돌리기」 버튼</td></tr>
+  <tr><td>16</td><td>버튼인데 내용 없음</td><td>Agent 패널</td><td>「아직 내용이 정해지지 않은 패널이에요」</td><td>숨기거나 「준비 중」 배지</td></tr>
+  <tr><td>17</td><td>상태 불일치</td><td>배지 「승인 대기」·사이드바 부제(승인 뒤)</td><td>만든 뒤에도 그대로</td><td>실행 결과로 바꿈(예: 「만들기 완료」)</td></tr>
+  <tr><td>18</td><td>눌리는데 피드백 없음</td><td>사이드바 단계·진행 탭·글자 링크</td><td>hover·focus 표시 없음, 링크는 밑줄 없음</td><td><code>:hover</code> 배경·<code>:focus-visible</code> 외곽선·hover 밑줄</td></tr>
+  <tr><td>19</td><td>표시 요소</td><td>배지·칩·확인 결과 행·요금 카드</td><td>눌러도 변화 없음(정상), 일부는 버튼과 비슷한 모서리·굵기</td><td>알약 모양·작은 글씨로 버튼과 구분</td></tr>
+</table>
+
+<h2>실제 화면 캡처</h2>
+<div class="doc-grid cols-2">
+  <figure class="doc-card"><img src="assets/shots/01-start.jpg" alt="프로젝트 시작" style="width:100%"><figcaption>프로젝트 시작</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/04-design.jpg" alt="설계 화면" style="width:100%"><figcaption>설계 화면</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/05-deploy-overview.jpg" alt="배포 개요" style="width:100%"><figcaption>배포 개요</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/08-aws-check-fail.jpg" alt="AWS 연결 실패" style="width:100%"><figcaption>AWS 연결 — 확인 실패(❌)</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/09-aws-check-ok.jpg" alt="AWS 연결 성공" style="width:100%"><figcaption>AWS 연결 — 확인 통과</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/12-approval-checked-nomfa.jpg" alt="승인 요청서" style="width:100%"><figcaption>승인 요청서 — MFA 전</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/14-after-approve-teardown.jpg" alt="승인 뒤" style="width:100%"><figcaption>승인 뒤 — 되돌리기 카드</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/15-ops.jpg" alt="운영" style="width:100%"><figcaption>운영 화면</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/16-cleanup.jpg" alt="정리" style="width:100%"><figcaption>정리 화면(실제 배포 모드에서 막다른 곳)</figcaption></figure>
+  <figure class="doc-card"><img src="assets/shots/19-overlap-aws-1000.jpg" alt="Agent 겹침" style="width:100%"><figcaption>Agent 버튼이 주 버튼 모서리를 덮음</figcaption></figure>
+</div>
+
+</main>
+<script>
+(function () {
+  var root = document.documentElement, btn = document.getElementById('theme-toggle');
+  try { var saved = localStorage.getItem('doc-theme'); if (saved) root.setAttribute('data-theme', saved); } catch (e) {}
+  btn.addEventListener('click', function () {
+    var dark = root.getAttribute('data-theme') === 'dark' ||
+      (!root.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
+    var next = dark ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    try { localStorage.setItem('doc-theme', next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>

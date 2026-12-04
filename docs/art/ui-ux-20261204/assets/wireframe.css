@@ -1,0 +1,64 @@
+/* design-interview: 와이어프레임 전용 스타일
+ * 와이어프레임은 색이 아니라 "구조와 위계"를 검토하는 단계다. 일부러 회색조만 쓴다.
+ * 색을 입히면 리뷰어가 팔레트 취향 이야기로 새어 레이아웃 피드백이 흐려진다.
+ */
+.wf-stage { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+.wf-caption { font-weight: 600; margin: 0 0 8px; font-size: 14px; }
+.wf-caption small { color: var(--doc-muted); font-weight: 400; margin-left: 6px; }
+
+/* 디바이스 프레임: .wf-screen.mobile (360x640) / .tablet / .desktop */
+.wf-screen {
+  --wf-line: #9a9a94; --wf-fill: #efefec; --wf-fill-2: #dededa; --wf-ink: #4a4a46;
+  position: relative; background: #fff; color: var(--wf-ink);
+  border: 2px solid var(--wf-line); border-radius: 14px; overflow: hidden;
+  display: flex; flex-direction: column; font: 12px/1.4 var(--doc-font);
+}
+.wf-screen.mobile  { width: 300px; height: 560px; }
+.wf-screen.tablet  { width: 460px; height: 600px; }
+.wf-screen.desktop { width: 760px; height: 480px; border-radius: 10px; }
+
+.wf-bar   { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: var(--wf-fill); border-bottom: 1px solid var(--wf-line); font-weight: 600; }
+.wf-bar.bottom { border-bottom: 0; border-top: 1px solid var(--wf-line); justify-content: space-around; margin-top: auto; }
+.wf-body  { flex: 1; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.wf-row   { display: flex; gap: 10px; align-items: center; }
+.wf-col   { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+.wf-grow  { flex: 1; }
+.wf-side  { width: 150px; background: var(--wf-fill); border-right: 1px solid var(--wf-line); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.wf-layout { display: flex; flex: 1; min-height: 0; }
+
+/* 이미지 자리: 대각선 X 로 "여기 이미지" 를 뜻한다 */
+.wf-img {
+  background: var(--wf-fill-2); border: 1px solid var(--wf-line); min-height: 80px; border-radius: 6px;
+  background-image:
+    linear-gradient(to top right, transparent calc(50% - 1px), var(--wf-line) 50%, transparent calc(50% + 1px)),
+    linear-gradient(to bottom right, transparent calc(50% - 1px), var(--wf-line) 50%, transparent calc(50% + 1px));
+}
+.wf-img.round { border-radius: 50%; width: 40px; height: 40px; min-height: 0; flex: none; }
+.wf-img.sq { width: 56px; height: 56px; min-height: 0; flex: none; }
+
+/* 텍스트 자리: 실제 문구 대신 막대로 위계(제목/본문)만 보여 준다 */
+.wf-line  { height: 8px; border-radius: 4px; background: var(--wf-fill-2); }
+.wf-line.h { height: 14px; width: 55%; background: var(--wf-line); }
+.wf-line.s { width: 40%; }
+.wf-line.m { width: 70%; }
+.wf-line.l { width: 92%; }
+
+.wf-box   { border: 1px solid var(--wf-line); border-radius: 8px; padding: 10px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
+.wf-box.fill { background: var(--wf-fill); }
+.wf-btn   { border: 1.5px solid var(--wf-ink); border-radius: 8px; padding: 8px 12px; text-align: center; font-weight: 600; background: #fff; }
+.wf-btn.primary { background: var(--wf-ink); color: #fff; }
+.wf-input { border: 1px solid var(--wf-line); border-radius: 6px; padding: 8px 10px; color: #8a8a84; background: #fff; }
+.wf-chip  { border: 1px solid var(--wf-line); border-radius: 999px; padding: 3px 10px; font-size: 11px; background: #fff; }
+.wf-tab   { padding: 4px 8px; }
+.wf-tab.on { border-bottom: 2px solid var(--wf-ink); font-weight: 700; }
+.wf-divider { height: 1px; background: var(--wf-line); opacity: .6; }
+
+/* 주석 번호: 화면 위에 찍고, 아래 범례 표에서 설명한다 */
+.wf-note {
+  position: absolute; width: 20px; height: 20px; border-radius: 50%;
+  background: #d92d20; color: #fff; font-size: 11px; font-weight: 700;
+  display: grid; place-items: center; box-shadow: 0 0 0 2px #fff; z-index: 2;
+}
+.wf-legend { margin: 10px 0 0; padding-left: 0; list-style: none; font-size: 13px; max-width: 300px; }
+.wf-legend li { display: flex; gap: 8px; margin: 4px 0; }
+.wf-legend b { flex: none; width: 20px; height: 20px; border-radius: 50%; background: #d92d20; color: #fff; display: grid; place-items: center; font-size: 11px; }
