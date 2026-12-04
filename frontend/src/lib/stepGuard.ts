@@ -4,8 +4,10 @@
 import type { StepKey } from '../components/Sidebar/Sidebar'
 import type { DesignResult } from '../types/designResult'
 import type { BackendMode } from './serverGuardApi'
+import type { GateVerdict } from '../types/deploy'
 
-export type DeployRecord = { planId: string; status: string }
+// 이 계획의 승인 실행 결과. 단계 가드는 planId·status만 보고, 배포 화면은 다시 열 때 나머지로 결과를 복원한다(#238 리뷰 — 화면을 떠났다 오면 「승인 대기」로 돌아가던 것).
+export type DeployRecord = { planId: string; status: string; verdict?: GateVerdict | null; created?: string[]; error?: string | null }
 
 // 배포 실행이 「계획대로 만들기 끝」인가. 게이트 허용(ALLOW)은 시작해도 된다는 판정일 뿐이고, 실제 결과는 status다
 // (예: 만든 뒤 재확인에서 계획과 다르면 deviation). mock은 실제로 만들지 않으므로 승인(approved)을 끝으로 본다.

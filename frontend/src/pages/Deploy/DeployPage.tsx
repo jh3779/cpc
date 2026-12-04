@@ -787,6 +787,7 @@ export default function DeployPage({
   approvalData = MOCK_APPROVAL_REQUEST,
   onNavigate,
   onDeployResult,
+  previousResult,
   approveBlockedReason = null,
 }: {
   approveBlockedReason?: string | null
@@ -794,7 +795,10 @@ export default function DeployPage({
   approvalData?: ApprovalRequestData
   onNavigate?: (step: StepKey) => void
   onDeployResult?: (result: DeployRecord) => void
+  previousResult?: DeployRecord // 앱이 기억하는 이 계획의 승인 결과 — 다른 단계에 다녀와 화면을 새로 그려도 결과를 그대로 보인다
 }) {
+  // 같은 계획의 결과만 복원한다(다른 계획의 결과로 이 계획을 「승인 완료」로 보이지 않게)
+  const restored = previousResult && previousResult.planId === approvalData.planId ? previousResult : undefined
   const [subStep, setSubStep] = useState<DeploySubStep>('overview')
 
   const [arn, setArn] = useState('')
@@ -811,10 +815,12 @@ export default function DeployPage({
     setSeenMfaOnScreen(mfaOnScreen)
     if (!mfaOnScreen) setMfaCode('')
   }
-  const [submitStatus, setSubmitStatus] = useState<ApprovalSubmitStatus>('idle')
+  const [submitStatus, setSubmitStatus] = useState<ApprovalSubmitStatus>(restored ? 'submitted' : 'idle')
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [submitVerdict, setSubmitVerdict] = useState<GateVerdict | null>(null)
-  const [submitOutcome, setSubmitOutcome] = useState<SubmitOutcome | null>(null)
+  const [submitVerdict, setSubmitVerdict] = useState<GateVerdict | null>(restored?.verdict ?? null)
+  const [submitOutcome, setSubmitOutcome] = useState<SubmitOutcome | null>(
+    restored ? { status: restored.status, created: restored.created ?? [], error: restored.error ?? null } : null,
+  )
   const [isHoldResumeBusy, setIsHoldResumeBusy] = useState(false)
 
   async function handleConnectAws() {
@@ -864,7 +870,7 @@ export default function DeployPage({
         setSubmitVerdict(result.verdict)
         setSubmitOutcome({ status: result.status, created: result.created, error: result.error })
         setSubmitStatus('submitted')
-        onDeployResult?.({ planId: approvalData.planId, status: result.status })
+        onDeployResult?.({ planId: approvalData.planId, status: result.status, verdict: result.verdict, created: result.created, error: result.error })
       } else if (action === 'hold') {
         setSubmitStatus('held')
       } else {

@@ -21,11 +21,13 @@ export default function DeployPageContainer({
   preparing = false,
   onNavigate,
   onDeployResult,
+  deployResult,
 }: {
   design?: DesignResult
   preparing?: boolean // 새 계획을 준비하는 중(분석·설계 준비 응답 대기) — 그동안은 어떤 계획도 승인하지 않는다
   onNavigate?: (step: StepKey) => void
   onDeployResult?: (result: DeployRecord) => void
+  deployResult?: DeployRecord // 앱이 기억하는 승인 결과(같은 계획일 때만 DeployPage가 복원한다)
 }) {
   const inherited = design ? { planId: design.planId, digest: design.digest } : undefined
   const [folder, setFolder] = useState('')
@@ -82,6 +84,7 @@ export default function DeployPageContainer({
         approvalData={approvalData}
         onNavigate={onNavigate}
         onDeployResult={onDeployResult}
+        previousResult={deployResult}
         approveBlockedReason={preparing ? '새 계획을 준비하고 있어요 — 준비가 끝나면 이 화면이 새 계획으로 바뀌어요.' : null}
       />
     </>
