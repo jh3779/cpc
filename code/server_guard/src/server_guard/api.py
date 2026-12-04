@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -36,7 +36,7 @@ from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
-from .web_backend import START_STACK_NAME, stack_console_link
+from .web_backend import CONSOLE_IAM_USERS, START_STACK_NAME, stack_console_link
 from .aws_session import APPROVED_REGIONS
 from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
@@ -319,6 +319,7 @@ class StartTemplateOut(BaseModel):
     download_path: str  # 같은 출처의 내려받기 주소
     console_url: str    # CloudFormation 「스택 생성」 콘솔 주소(시드니)
     stack_name: str     # 만들 스택 이름(마법사·연결 확인과 같은 값)
+    tester_console_url: str  # IAM 사용자 콘솔 — 템플릿은 sg-tester 사용자·MFA 장치를 만들지 않는다(먼저 있어야 스택이 성공한다)
 
 
 class PrepareResponse(BaseModel):
@@ -346,9 +347,11 @@ def _start_template() -> tuple[StartTemplateOut | None, str | None]:
         text = generate_start_template()
     except Exception as exc:                      # 생성기·정책 파일이 어긋남 — 설계 준비를 막지 않는다
         return None, type(exc).__name__
-    return StartTemplateOut(filename=START_TEMPLATE_FILENAME, sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                            download_path=START_TEMPLATE_DOWNLOAD, console_url=stack_console_link(START_TEMPLATE_REGION),
-                            stack_name=START_STACK_NAME), None
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return StartTemplateOut(filename=START_TEMPLATE_FILENAME, sha256=digest,
+                            download_path=f"{START_TEMPLATE_DOWNLOAD}?sha256={digest}",   # 내려받기를 화면에 보여 준 지문에 묶는다(#244 리뷰)
+                            console_url=stack_console_link(START_TEMPLATE_REGION), stack_name=START_STACK_NAME,
+                            tester_console_url=CONSOLE_IAM_USERS), None
 
 
 def _with_app(profile: dict[str, Any], design_text: str, source: str, commit: str | None = None) -> str:
@@ -423,14 +426,19 @@ def prepare(req: PrepareRequest, request: Request) -> PrepareResponse:
 
 
 @app.get(START_TEMPLATE_DOWNLOAD)
-def start_template_download() -> Response:
-    """시작용 IAM 템플릿 내려받기 — 읽기 전용(AWS를 부르지 않고 상태를 바꾸지 않는다). 설계 준비 응답의 지문과 같은 바이트를 준다."""
+def start_template_download(sha256: str = Query(pattern=r"^[0-9a-f]{64}$")) -> Response:
+    """시작용 IAM 템플릿 내려받기 — 읽기 전용(AWS를 부르지 않고 상태를 바꾸지 않는다).
+    **화면에 보여 준 지문(`sha256`)과 같은 바이트만** 준다 — 설계 준비 뒤 정책 파일이 바뀌어 다시 만든 템플릿이 다르면 409(설계를 다시 준비).
+    검사한 것과 내려주는 것이 같은 바이트다(지금 만든 `text`의 지문을 비교한 뒤 그 `text`를 그대로 보낸다 — #244 리뷰 TOCTOU)."""
     try:
         text = generate_start_template()
     except Exception as exc:
         raise HTTPException(500, f"템플릿을 만들지 못했어요({type(exc).__name__}).") from None
-    return Response(text.encode("utf-8"), media_type="application/json; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="{START_TEMPLATE_FILENAME}"'})
+    data = text.encode("utf-8")
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise HTTPException(409, "템플릿이 설계를 준비한 뒤 바뀌었어요 — 설계를 다시 준비해 새 지문을 받아 주세요.")
+    return Response(data, media_type="application/json; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{START_TEMPLATE_FILENAME}"', "Cache-Control": "no-store"})
 
 
 @app.get("/api/health")

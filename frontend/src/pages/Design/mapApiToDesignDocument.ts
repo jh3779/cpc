@@ -102,6 +102,7 @@ export function mapApiToDesignDocument(
           downloadUrl: apiUrl(prepared.start_template.download_path),
           consoleUrl: prepared.start_template.console_url,
           stackName: prepared.start_template.stack_name,
+          testerConsoleUrl: prepared.start_template.tester_console_url,
         }
       : null,
     startTemplateError: prepared.start_template_error ?? null,

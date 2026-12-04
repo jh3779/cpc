@@ -188,7 +188,7 @@ function StartTemplateSetup({ template, error, isExample }: { template: DesignDo
     ? null
     : isExample
       ? '시작 화면에서 프로젝트를 분석해 설계를 준비하면 서버가 템플릿을 만들어요.'
-      : `서버가 템플릿을 만들지 못했어요${error ? `(${error})` : ''}. 저장소의 docs/02_technical-design/policies/CFN템플릿-시작용-v01.json을 대신 쓸 수 있어요.`
+      : `서버가 템플릿을 만들지 못했어요${error ? `(${error})` : ''}. 저장소의 정책 파일·생성기가 어긋났을 수 있어요 — 저장소를 고친 뒤 설계를 다시 준비해 주세요. 그 전에는 스택을 만들지 마세요.`
   return (
     <div className="ps-design-decision" id={sectionAnchor('iam')}>
       <div className="ps-design-decision-header">
@@ -203,6 +203,12 @@ function StartTemplateSetup({ template, error, isExample }: { template: DesignDo
       {template ? (
         <>
           <ol className="ps-design-template-steps">
+            <li>
+              먼저 IAM 사용자 <code>sg-tester</code>와 그 사용자의 MFA 장치가 있어야 해요 — 템플릿은 이 둘을 만들지 않아요(없으면 스택이 실패해요).{' '}
+              <a href={template.testerConsoleUrl} target="_blank" rel="noopener noreferrer">
+                IAM 사용자 화면 ↗
+              </a>
+            </li>
             <li>
               <a className="ps-design-template-button" href={template.downloadUrl} download={template.filename}>
                 템플릿 내려받기

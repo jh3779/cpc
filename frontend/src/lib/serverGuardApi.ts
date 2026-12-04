@@ -67,6 +67,7 @@ export type StartTemplateOut = {
   download_path: string
   console_url: string
   stack_name: string
+  tester_console_url: string
 }
 
 export type PrepareResponse = {

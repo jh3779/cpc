@@ -48,6 +48,7 @@ export type StartTemplateInfo = {
   downloadUrl: string
   consoleUrl: string
   stackName: string
+  testerConsoleUrl: string
 }
 
 export type DesignDocumentData = {
