@@ -139,13 +139,6 @@ def stack_console_link(region: str) -> str:
     return "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
 
 
-def stack_list_link(region: str) -> str:
-    """CloudFormation 스택 목록 콘솔 주소(스택이 이미 있는지 볼 때) — 리전 처리는 위와 같다."""
-    if _REGION_RE.fullmatch(region or ""):
-        return f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}#/stacks"
-    return "https://console.aws.amazon.com/cloudformation/home#/stacks"
-
-
 def _create_steps(region: str) -> str:
     return (f"AWS 콘솔에 관리자로 로그인해(리전 {region}) CloudFormation → 스택 생성 → 「템플릿 파일 업로드」에서 "
             f"저장소의 {START_TEMPLATE_PATH}를 올리고, 스택 이름 {START_STACK_NAME}로 만들어 주세요"
@@ -162,18 +155,24 @@ def _setup_help(region: str) -> str:
             f"스택이 이름이 겹쳐 실패해요 — 그때는 IAM에서 남은 것을 먼저 확인해요. {WIZARD_ALT}")
 
 
+FIXED_IAM_NAMES = "역할 sg-start-test·정책 sg-start-boundary·sg-start-tester"   # 템플릿이 만드는 고정 이름(이름이 겹치면 스택이 실패한다)
+START_GUIDE = "docs/05_execution/guides/시작-시험-실행-가이드-20261127.md 2-0"
+
+
 def _access_denied_help(region: str) -> str:
-    """테스터가 역할을 **읽지 못할 때**(AccessDenied 등) — 역할이 없을 수도, 테스터 권한만 빠졌을 수도 있다. 둘 다 같은 스택이 만드므로 스택부터 본다(#241 리뷰)."""
-    return (f"테스터 sg-tester의 읽기 권한(관리형 정책 sg-start-tester)과 역할은 스택 {START_STACK_NAME}이 함께 만들어요. "
-            f"CloudFormation 스택 목록(리전 {region})에서 이 스택이 없으면: {_create_steps(region)}. "
-            f"스택이 있으면 새로 만들지 말고(이름이 겹쳐 실패해요) IAM 사용자 sg-tester에 sg-start-tester가 붙어 있는지 확인해요. {WIZARD_ALT}")
+    """테스터가 역할을 **읽지 못할 때**(AccessDenied 등) — 역할이 없을 수도, 테스터 권한만 빠졌을 수도, 손으로 만든 역할이 있을 수도 있다.
+    스택 유무로는 가를 수 없으므로 고정 이름 셋이 **모두 없음**을 관리자가 IAM에서 확인한 뒤에만 새 스택으로 보낸다(#241 리뷰 2차)."""
+    return (f"테스터 sg-tester가 역할을 읽지 못했어요. 관리자로 IAM에서 {FIXED_IAM_NAMES}가 있는지 먼저 봐 주세요. "
+            f"셋 다 없으면: {_create_steps(region)}. 하나라도 있으면 새 스택은 이름이 겹쳐 실패해요 — 스택 {START_STACK_NAME}로 만든 것이면 "
+            f"sg-tester에 sg-start-tester가 붙어 있는지 확인하고, 손으로 만든 것이면 사용처를 확인한 뒤 지우고 템플릿으로 다시 만들어요({START_GUIDE}). {WIZARD_ALT}")
 
 
 def _existing_role_help() -> str:
-    """역할은 **이미 있는데** 정책이 없거나 끝까지 확인하지 못했을 때 — 새 스택은 이름이 겹쳐 실패하므로 있는 역할·스택을 고친다(#241 리뷰)."""
-    return (f"역할이 이미 있어 새 스택을 만들면 이름이 겹쳐 실패해요. 스택 {START_STACK_NAME}로 만든 역할이면 CloudFormation에서 그 스택의 "
-            f"드리프트 감지로 바뀐 곳을 보고 되돌려요. 손으로 만든 역할이면 IAM 역할 화면에서 인라인 정책 sg-start-v03만 저장소 정책과 같게 두고 다른 정책은 떼요. "
-            f"테스터 sg-tester에 읽기 권한(sg-start-tester)이 붙어 있는지도 확인해요.")
+    """역할은 **이미 있는데** 정책이 없거나 끝까지 확인하지 못했을 때 — 새 스택은 이름이 겹쳐 실패한다. CPC가 받는 역할은 템플릿 스택이 만든 것뿐이라
+    손으로 정책만 붙이라고 하지 않는다(신뢰 정책까지 맞아야 하는데 연결 확인은 신뢰 정책을 읽지 않는다 — #241 리뷰 2차)."""
+    return (f"역할이 이미 있어 새 스택을 만들면 이름이 겹쳐 실패해요. CPC가 쓰는 역할은 템플릿 스택 {START_STACK_NAME}이 만든 것뿐이에요(신뢰 정책·경계까지 맞아야 해서). "
+            f"그 스택으로 만든 역할이면 CloudFormation의 드리프트 감지로 바뀐 곳을 보고 스택대로 되돌려요. 손으로 만든 역할이면 고치지 말고, "
+            f"사용처를 확인한 뒤 지우고 템플릿으로 다시 만들어요({START_GUIDE}). 테스터 sg-tester에 읽기 권한(sg-start-tester)이 붙어 있는지도 확인해요.")
 
 
 def _check(key: str, label: str, status: str, detail: str = "", help: str | None = None, link: str | None = None) -> dict[str, Any]:
@@ -230,7 +229,7 @@ def _start_connection_check_impl(config: Any) -> list[dict[str, Any]]:
             checks.append(_check("role", f"시작용 역할 {role_name}", "fail", "역할이 없어요.", _setup_help(config.region), stack_console_link(config.region)))
         else:                                                    # 읽지 못했다 → 스택이 있는지부터(없으면 새 스택, 있으면 테스터 권한)
             checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"역할을 읽지 못했어요({code}) — 역할이 없거나 테스터 권한 정책(sg-start-tester)이 아직 없어요.",
-                                 _access_denied_help(config.region), stack_list_link(config.region)))
+                                 _access_denied_help(config.region), CONSOLE_IAM_ROLES))   # 먼저 IAM에서 고정 이름이 있는지 본다
         return checks + later
     except BotoCoreError as exc:
         checks.append(_check("role", f"시작용 역할 {role_name}", "fail", f"AWS에 연결하지 못했어요({type(exc).__name__}).", None, None))
@@ -263,7 +262,8 @@ class MfaRejected(Exception):
     """AWS가 역할 맡기를 거절했다(AccessDenied) — 대개 MFA 코드가 틀렸거나 이미 쓴 코드다. 화면에 「새 코드로 다시」를 안내한다."""
 
 
-MFA_REJECTED_MESSAGE = "MFA 코드가 맞지 않거나 이미 쓴 코드예요 — 인증 앱에 새 코드가 나오면 그 코드로 다시 해 주세요."
+MFA_REJECTED_MESSAGE = ("MFA 코드가 맞지 않거나 이미 쓴 코드예요 — 인증 앱에 새 코드가 나오면 그 코드로 다시 해 주세요. "
+                        "새 코드도 계속 거절되면 역할의 신뢰 정책이 다를 수 있어요 — 템플릿 스택으로 만든 역할인지 확인해 주세요.")   # AWS는 둘을 같은 AccessDenied로 준다
 _SCREEN_MFA_CODE = re.compile(r"[0-9]{6}")                  # ASCII 숫자만(전각 숫자 등 유니코드 숫자는 받지 않는다)
 
 
