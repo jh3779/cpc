@@ -4,7 +4,7 @@
 
 import { ApiError } from '../../lib/apiClient'
 import { connectAwsRole as apiConnectAwsRole, connectServerRole as apiConnectServerRole, submitDeployApproval } from '../../lib/serverGuardApi'
-import type { DeployApprovalAction } from '../../lib/serverGuardApi'
+import type { ConnectCheck, DeployApprovalAction } from '../../lib/serverGuardApi'
 import type { GateVerdict } from '../../types/deploy'
 import { freshBackendGuard } from '../../hooks/useBackendMode'
 import { MFA_CODE_PATTERN } from '../../lib/mfaCode'
@@ -13,7 +13,10 @@ export class DeployActionError extends Error {}
 
 const IAM_ROLE_ARN_PATTERN = /^arn:aws:iam::\d{12}:role\/.+$/
 
-export async function connectAwsRole(planId: string, arn: string): Promise<{ connected: true }> {
+// 서버가 돌려준 연결 여부를 그대로 쓴다 — 실제 배포 모드에서는 연결 확인(AWS 읽기)에 막힌 항목이 있으면 connected=false다.
+export type ConnectResult = { connected: boolean; checks: ConnectCheck[] }
+
+export async function connectAwsRole(planId: string, arn: string): Promise<ConnectResult> {
   const trimmed = arn.trim()
   if (!trimmed) {
     throw new DeployActionError('ARN을 입력해 주세요.')
@@ -22,17 +25,17 @@ export async function connectAwsRole(planId: string, arn: string): Promise<{ con
     throw new DeployActionError('올바른 IAM 역할 ARN 형식이 아니에요.')
   }
   try {
-    await apiConnectAwsRole(planId, trimmed)
-    return { connected: true }
+    const result = await apiConnectAwsRole(planId, trimmed)
+    return { connected: result.connected === true, checks: result.checks ?? [] }
   } catch (error) {
     throw error instanceof ApiError ? new DeployActionError(error.message) : error
   }
 }
 
-export async function connectServerRole(planId: string): Promise<{ connected: true }> {
+export async function connectServerRole(planId: string): Promise<ConnectResult> {
   try {
-    await apiConnectServerRole(planId)
-    return { connected: true }
+    const result = await apiConnectServerRole(planId)
+    return { connected: result.connected === true, checks: result.checks ?? [] }
   } catch (error) {
     throw error instanceof ApiError ? new DeployActionError(error.message) : error
   }

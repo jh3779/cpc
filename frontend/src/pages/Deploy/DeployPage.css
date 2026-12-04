@@ -898,3 +898,49 @@
   color: #2f709f;
   cursor: pointer;
 }
+
+/* 실제 배포 모드: 연결 확인 결과(AWS 읽기만) */
+.ps-deploy-aws-checks {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ps-deploy-aws-check {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f7fafc;
+}
+
+.ps-deploy-aws-check--fail {
+  background: #fdecea;
+}
+
+.ps-deploy-aws-check-label {
+  margin: 0;
+  font-weight: 600;
+}
+
+.ps-deploy-aws-check-detail,
+.ps-deploy-aws-check-help {
+  margin: 2px 0 0;
+  font-size: 14px;
+  color: #344154;
+}
+
+.ps-deploy-aws-check-link {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 14px;
+}
+
+.ps-deploy-aws-next {
+  margin: 12px 0 0;
+  font-weight: 600;
+  color: #0b5cad;
+}
