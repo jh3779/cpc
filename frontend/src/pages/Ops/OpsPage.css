@@ -1,9 +1,9 @@
 .ps-ops-badge {
   display: inline-flex;
   align-items: center;
-  padding: 6px 12px;
-  border-radius: 7px;
-  font-size: 16px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 14px;
   font-weight: 500;
   color: #10171f;
   white-space: nowrap;
@@ -275,6 +275,14 @@
   font-size: 16px;
   font-weight: 700;
   color: #10171f;
+  cursor: pointer;
+}
+
+/* 제안 조치는 아직 늘 꺼져 있다 — 켜진 버튼처럼 보이지 않게 */
+.ps-ops-suggestion-action:disabled {
+  border-color: #dfe6eb;
+  background: #f3f6f8;
+  color: #7b8b98;
   cursor: not-allowed;
 }
 

@@ -294,6 +294,35 @@
   cursor: pointer;
 }
 
+/* 꺼진 버튼이 켜진 버튼처럼 보이지 않게(주 버튼과 같은 회색) */
+.ps-cleanup-button-amber:disabled,
+.ps-cleanup-button-outline:disabled {
+  border-color: #e2e9ef;
+  background: #e2e9ef;
+  color: #526777;
+  cursor: not-allowed;
+}
+
+/* 실제 배포 모드 안내 — 정리 화면 대신 배포 화면에서 되돌린다 */
+.ps-cleanup-mode-off {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  width: 100%;
+  padding: 16px 20px;
+  border-radius: 8px;
+  background: #fbe8c6;
+}
+
+.ps-cleanup-mode-off-text {
+  flex: 1 1 320px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: #10171f;
+}
+
 .ps-cleanup-footnote {
   margin: 0;
   font-size: 16px;

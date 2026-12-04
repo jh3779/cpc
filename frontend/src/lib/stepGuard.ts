@@ -1,5 +1,6 @@
 // 단계 이동 조건을 한 곳에서 정한다 — 사이드바·「다음」 버튼·App의 화면 전환이 모두 이 함수를 쓴다(#218 리뷰).
-// 막히면 이유 문장을, 열려 있으면 null을 돌려준다. 시작·설계·정리는 늘 열려 있다(정리는 배포 없이도 기존 시험 자원을 다루는 입구다).
+// 막히면 이유 문장을, 열려 있으면 null을 돌려준다. 시작·설계는 늘 열려 있고, 정리는 실제 배포 모드(aws-start)만 빼고 열려 있다
+// (정리는 배포 없이도 기존 시험 자원을 다루는 입구다).
 import type { StepKey } from '../components/Sidebar/Sidebar'
 import type { DesignResult } from '../types/designResult'
 import type { BackendMode } from './serverGuardApi'
@@ -16,7 +17,11 @@ export type StepGuardState = { design?: DesignResult; deploy?: DeployRecord; mod
 
 export const NEED_ANALYSIS = '시작 화면에서 프로젝트를 분석하면 그 설계서로 넘어갈 수 있어요.'
 
+// 실제 배포 모드(aws-start) 서버는 정리 화면을 쓰지 않는다(배포 화면의 「이번 배포 되돌리기」만 한다) — 막다른 화면으로 보내지 않는다.
+export const CLEANUP_OFF_IN_AWS_START = '실제 배포 모드에서는 정리 화면을 쓰지 않아요 — 배포 화면에서 되돌려 주세요.'
+
 export function stepBlockedReason(step: StepKey, s: StepGuardState): string | null {
+  if (step === 'cleanup') return s.mode === 'aws-start' ? CLEANUP_OFF_IN_AWS_START : null
   if (step !== 'deploy' && step !== 'ops') return null
   if (!s.design) return NEED_ANALYSIS
   if (s.design.prepared.gate_verdict !== 'ALLOW') {

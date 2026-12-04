@@ -124,8 +124,24 @@
 }
 
 .ps-step--blocked {
-  opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* 막힌 단계는 점·이름만 흐리게 하고, 아래 이유 글자는 읽히는 색으로 둔다 */
+.ps-step--blocked .ps-step-dot,
+.ps-step--blocked .ps-step-label {
+  opacity: 0.45;
+}
+
+.ps-step-reason {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #66768a;
 }
 
 .ps-step-notice {
@@ -166,4 +182,10 @@
   border-radius: 8px;
   background: #fff;
   cursor: pointer;
+}
+
+.ps-account-logout:disabled {
+  background: #f3f6f8;
+  color: #66768a;
+  cursor: not-allowed;
 }

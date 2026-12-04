@@ -8,7 +8,20 @@ import type { StepKey } from '../../components/Sidebar/Sidebar'
 import { MOCK_DESIGN_DOCUMENT } from './designDocument.mock'
 import './DesignPage.css'
 
-function DesignDocument({ data, isExample }: { data: DesignDocumentData; isExample: boolean }) {
+// 목차(toc)의 id와 같은 이름으로 절에 앵커를 단다 — 오른쪽 목차를 누르면 그 절로 이동한다.
+const sectionAnchor = (tocId: string) => `design-${tocId}`
+
+// 편집 기능은 아직 없다 — 눌러도 아무 일이 없는 버튼처럼 보이지 않게 막고 이유를 글자로 보인다.
+function EditButtonPlaceholder() {
+  return (
+    <button type="button" className="ps-design-edit-button" disabled title="설계서 편집은 아직 준비 중이에요">
+      수정(준비 중)
+    </button>
+  )
+}
+
+function DesignDocument({ data, isExample, rawDesign }: { data: DesignDocumentData; isExample: boolean; rawDesign?: string }) {
+  const [showRaw, setShowRaw] = useState(false)
   return (
     <div className="ps-design-doc">
       <div className="ps-design-doc-meta">
@@ -31,7 +44,7 @@ function DesignDocument({ data, isExample }: { data: DesignDocumentData; isExamp
       </div>
       <div className="ps-design-divider" />
 
-      <section className="ps-design-section">
+      <section className="ps-design-section" id={sectionAnchor('summary')}>
         <h3 className="ps-design-section-title">1. 요약</h3>
         <p className="ps-design-text">{data.summary.description}</p>
         <div className="ps-design-summary-cards">
@@ -44,7 +57,7 @@ function DesignDocument({ data, isExample }: { data: DesignDocumentData; isExamp
         </div>
       </section>
 
-      <section className="ps-design-section">
+      <section className="ps-design-section" id={sectionAnchor('analysis')}>
         <h3 className="ps-design-section-title">2. 분석 근거</h3>
         <p className="ps-design-text">{data.analysis.description}</p>
         <div className="ps-design-table ps-design-table--analysis">
@@ -63,12 +76,10 @@ function DesignDocument({ data, isExample }: { data: DesignDocumentData; isExamp
         </div>
       </section>
 
-      <section className="ps-design-section">
+      <section className="ps-design-section" id={sectionAnchor('resources')}>
         <div className="ps-design-section-header">
           <h3 className="ps-design-section-title">3. 구성</h3>
-          <button type="button" className="ps-design-edit-button">
-            수정
-          </button>
+          <EditButtonPlaceholder />
         </div>
         <div className="ps-design-table ps-design-table--resources">
           <div className="ps-design-table-row ps-design-table-row--head">
@@ -99,12 +110,34 @@ function DesignDocument({ data, isExample }: { data: DesignDocumentData; isExamp
           <img src={editableCheckIcon} alt="" className="ps-design-table-icon" />
           <span>바꿀 수 있어요</span>
         </div>
-        <button type="button" className="ps-design-json-link">
-          설계서 원문(JSON) 보기
-        </button>
+        {rawDesign ? (
+          <>
+            <button
+              type="button"
+              className="ps-design-json-link"
+              aria-expanded={showRaw}
+              aria-controls="design-raw-json"
+              onClick={() => setShowRaw((value) => !value)}
+            >
+              {showRaw ? '설계서 원문(JSON) 접기' : '설계서 원문(JSON) 보기'}
+            </button>
+            {showRaw && (
+              <pre className="ps-design-json-raw" id="design-raw-json">
+                {rawDesign}
+              </pre>
+            )}
+          </>
+        ) : (
+          <p className="ps-design-json-unavailable">
+            <button type="button" className="ps-design-json-link" disabled>
+              설계서 원문(JSON) 보기
+            </button>{' '}
+            · 프로젝트를 분석하면 볼 수 있어요(지금은 예시 설계서)
+          </p>
+        )}
       </section>
 
-      <section className="ps-design-section">
+      <section className="ps-design-section" id={sectionAnchor('security')}>
         <h3 className="ps-design-section-title">4. 보안 · 접속</h3>
         <ul className="ps-design-list">
           {data.security.notes.map((note) => (
@@ -113,12 +146,10 @@ function DesignDocument({ data, isExample }: { data: DesignDocumentData; isExamp
         </ul>
       </section>
 
-      <section className="ps-design-section">
+      <section className="ps-design-section" id={sectionAnchor('operations')}>
         <div className="ps-design-section-header">
           <h3 className="ps-design-section-title">5. 운영 정보</h3>
-          <button type="button" className="ps-design-edit-button">
-            수정
-          </button>
+          <EditButtonPlaceholder />
         </div>
         <div className="ps-design-kv-table">
           <div className="ps-design-kv-row">
@@ -159,7 +190,7 @@ function IamDecision({
   onSelect: (option: IamOptionId) => void
 }) {
   return (
-    <div className="ps-design-decision">
+    <div className="ps-design-decision" id={sectionAnchor('iam')}>
       <div className="ps-design-decision-header">
         <p className="ps-design-decision-title">사용자 결정 필요</p>
         <p className="ps-design-decision-step">설계서 다음 단계</p>
@@ -205,9 +236,20 @@ function DesignRail({ data, isExample, onNavigate }: { data: DesignDocumentData;
       : null)
   return (
     <aside className="ps-design-rail">
-      <div className="ps-design-toc">
+      <nav className="ps-design-toc" aria-label="설계서 목차">
         {data.toc.map((item) => (
-          <div className="ps-design-toc-row" key={item.id}>
+          <a
+            className="ps-design-toc-row ps-design-toc-link"
+            key={item.id}
+            href={`#${sectionAnchor(item.id)}`}
+            onClick={(event) => {
+              // 주소(해시)는 바꾸지 않고 그 절로만 부드럽게 옮긴다 — 이 앱은 주소로 화면을 나누지 않는다
+              const target = document.getElementById(sectionAnchor(item.id))
+              if (!target) return
+              event.preventDefault()
+              target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }}
+          >
             <span>{item.label}</span>
             <span
               className="ps-design-badge"
@@ -215,9 +257,9 @@ function DesignRail({ data, isExample, onNavigate }: { data: DesignDocumentData;
             >
               {item.status === 'done' ? '✓' : '?'}
             </span>
-          </div>
+          </a>
         ))}
-      </div>
+      </nav>
       <div className="ps-design-gate">
         <p className="ps-design-gate-title">게이트 미리 판정</p>
         <p className="ps-design-gate-text">{data.gate.message}</p>
@@ -237,10 +279,11 @@ function DesignRail({ data, isExample, onNavigate }: { data: DesignDocumentData;
 type DesignPageProps = {
   data?: DesignDocumentData
   isExample?: boolean
+  rawDesign?: string // 서버가 분석으로 만든 설계서 원문(JSON 문자열). 예시 설계서일 때는 없다
   onNavigate?: (step: StepKey) => void
 }
 
-export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = true, onNavigate }: DesignPageProps) {
+export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = true, rawDesign, onNavigate }: DesignPageProps) {
   const [iamOption, setIamOption] = useState<IamOptionId>('template')
 
   return (
@@ -252,7 +295,7 @@ export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = tr
     >
       <div className="ps-design-layout">
         <div className="ps-design-main">
-          <DesignDocument data={data} isExample={isExample} />
+          <DesignDocument data={data} isExample={isExample} rawDesign={rawDesign} />
           <IamDecision options={data.iamOptions} selected={iamOption} onSelect={setIamOption} />
         </div>
         <DesignRail data={data} isExample={isExample} onNavigate={onNavigate} />

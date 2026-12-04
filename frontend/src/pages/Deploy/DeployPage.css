@@ -3,9 +3,9 @@
 .ps-deploy-badge {
   display: inline-flex;
   align-items: center;
-  padding: 6px 12px;
-  border-radius: 7px;
-  font-size: 16px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 14px;
   font-weight: 500;
   color: #10171f;
   white-space: nowrap;
@@ -46,6 +46,28 @@
   cursor: pointer;
 }
 
+.ps-deploy-secondary-button:disabled {
+  border-color: #dfe6eb;
+  background: #f3f6f8;
+  color: #7b8b98;
+  cursor: not-allowed;
+}
+
+/* 꺼진 버튼과 그 아래 「무엇을 하면 켜지는지」 한 줄 */
+.ps-deploy-action-with-reason {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.ps-deploy-action-reason {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  color: #66768a;
+}
+
 .ps-deploy-footer {
   display: flex;
   flex-direction: column;
@@ -58,6 +80,11 @@
   align-items: center;
   gap: 14px;
   width: 100%;
+}
+
+/* 오른쪽 버튼 아래에 이유 줄이 붙는 줄은 버튼 윗선을 맞춘다 */
+.ps-deploy-footer-row--top {
+  align-items: flex-start;
 }
 
 .ps-deploy-footer-spacer {
@@ -155,7 +182,22 @@
 }
 
 .ps-deploy-stat--action {
+  border: 1px solid #9cc7e6;
+  box-shadow: 0 1px 2px rgba(16, 23, 31, 0.06);
   cursor: pointer;
+}
+
+.ps-deploy-stat--action:hover {
+  border-color: #4c91c3;
+  background: #f7fbfe;
+}
+
+/* 버튼 칸에만 동사·「›」를 붙여 눌리는 칸임을 보인다 */
+.ps-deploy-stat-cta {
+  margin-top: 2px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #2f709f;
 }
 
 .ps-deploy-stat-label {
@@ -179,14 +221,12 @@
   width: 100%;
 }
 
-.ps-deploy-disabled-pill {
+.ps-deploy-approval-info {
   flex-shrink: 0;
-  padding: 16px 22px;
-  border-radius: 9px;
-  background: #dfe6eb;
-  font-size: 17px;
-  font-weight: 700;
-  color: #617483;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #526777;
 }
 
 .ps-deploy-approval-gate-reason {
@@ -301,45 +341,66 @@
   color: #10171f;
 }
 
-/* AWS connect — step pills */
+/* AWS connect — 진행 표시(누르는 탭이 아님): 번호 원 + 글자 + 가는 연결선, 지금 단계만 강조 */
 
 .ps-deploy-aws-steps {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .ps-deploy-aws-step {
+  display: flex;
   flex: 1 1 0;
-  padding: 14px 16px;
-  border-radius: 10px;
-  text-align: center;
-  font-size: 15px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: #66768a;
+  cursor: default;
+}
+
+/* 단계 사이 가는 선 */
+.ps-deploy-aws-step:not(:last-child)::after {
+  content: '';
+  flex: 1 1 24px;
+  min-width: 16px;
+  height: 1px;
+  background: #c9d6e0;
+}
+
+.ps-deploy-aws-step-num {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid #b9c7d2;
+  font-size: 13px;
+  font-weight: 600;
+  color: #66768a;
+}
+
+.ps-deploy-aws-step-label {
+  min-width: 0;
+}
+
+.ps-deploy-aws-step--current {
   font-weight: 700;
   color: #10171f;
 }
 
-.ps-deploy-aws-step--1 {
-  background: #cee9fc;
-}
-
-.ps-deploy-aws-step--2 {
-  background: #ddeffc;
-  font-weight: 500;
-  color: #526777;
-}
-
-.ps-deploy-aws-step--3 {
-  background: #f1f9fe;
-  font-weight: 500;
-  color: #526777;
-}
-
-.ps-deploy-aws-arrow {
-  font-size: 18px;
-  font-weight: 500;
-  color: #526777;
+.ps-deploy-aws-step--current .ps-deploy-aws-step-num {
+  border-color: #10171f;
+  background: #10171f;
+  color: #fff;
 }
 
 /* AWS connect — methods + permissions */
@@ -422,7 +483,7 @@
   min-width: 0;
   padding: 16px;
   border-radius: 9px;
-  border: 1px solid #b9cedd;
+  border: 1px solid var(--ps-input-border);
   background: #fff;
   font-size: 15px;
   color: #10171f;
@@ -890,6 +951,7 @@
 
 .ps-deploy-approval-back-link {
   align-self: flex-start;
+  text-underline-offset: 3px;
   padding: 0;
   border: none;
   background: none;

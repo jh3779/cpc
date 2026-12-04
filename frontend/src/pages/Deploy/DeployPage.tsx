@@ -72,14 +72,44 @@ const RUN_STATUS_LABEL: Record<string, string> = {
 
 type SubmitOutcome = { status: string; created: string[]; error: string | null }
 
+// 승인 뒤 짧은 표기(자원 행 상태·사이드바 부제) — 계획대로 다 만들었을 때만 「만들기 완료」, 그 밖에는 아래 실행 결과를 보라고 한다.
+function outcomeShortLabel(status: string): string {
+  return status === 'created' ? '만들기 완료' : '실행 결과 확인'
+}
+
+// AWS 연결 단계 안내 — 누르는 탭이 아니라 진행 표시다. 지금 단계만 aria-current로 강조하고 나머지는 흐리게 둔다.
+function AwsStepper({ labels, current }: { labels: string[]; current: number }) {
+  return (
+    <ol className="ps-deploy-aws-steps" aria-label="연결 단계 안내">
+      {labels.map((label, index) => {
+        const n = index + 1
+        return (
+          <li
+            key={label}
+            className={`ps-deploy-aws-step ps-deploy-aws-step--${n}${n === current ? ' ps-deploy-aws-step--current' : ''}`}
+            aria-current={n === current ? 'step' : undefined}
+          >
+            <span className="ps-deploy-aws-step-num" aria-hidden="true">
+              {n}
+            </span>
+            <span className="ps-deploy-aws-step-label">{label}</span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 function DeployOverview({
   data,
+  planId,
   awsStatus,
   onGoToAws,
   onViewApproval,
   onBackToDesign,
 }: {
   data: DeployOverviewData
+  planId: string
   awsStatus: AwsConnectionStatus
   onGoToAws: () => void
   onViewApproval: () => void
@@ -117,6 +147,7 @@ function DeployOverview({
             <p className="ps-deploy-stat-label">AWS 계정·권한</p>
             <p className="ps-deploy-stat-value">{awsStatValue}</p>
             {awsStatus === 'connected' && <p className="ps-deploy-header-note">{backend.label}</p>}
+            <span className="ps-deploy-stat-cta">{awsStatus === 'connected' ? '연결 다시 보기 ›' : '연결하기 ›'}</span>
           </button>
           <div className="ps-deploy-stat">
             <p className="ps-deploy-stat-label">실제 예상 요금</p>
@@ -124,10 +155,17 @@ function DeployOverview({
           </div>
         </div>
         <div className="ps-deploy-approval-gate-row">
-          <div className="ps-deploy-disabled-pill">{copy.pill}</div>
+          {/* 버튼이 아니라 안내 줄 — 승인은 요청서 화면에서 한다 */}
+          <p className="ps-deploy-approval-info">
+            <span aria-hidden="true">🔒</span> {copy.pill}
+          </p>
           <p className="ps-deploy-approval-gate-reason">{copy.reason}</p>
         </div>
       </div>
+
+      {/* 실제 배포 모드: 승인 화면을 떠났다 와도 이번 배포를 여기서 되돌릴 수 있게(정리 화면은 이 모드에서 쓰지 않는다).
+          이 서버가 이 계획을 실행했을 때만 보인다 — Teardown이 스스로 숨는다 */}
+      {backend.mode === 'aws-start' && <Teardown planId={planId} />}
 
       <div className="ps-deploy-columns">
         <div className="ps-deploy-resources">
@@ -226,26 +264,16 @@ function AwsConnect({
         </p>
       </div>
 
-      {/* 단계 표시(누르는 버튼이 아니라 안내) — 실제 배포 모드는 이 서버의 흐름대로 적는다 */}
-      <div className="ps-deploy-aws-steps" aria-label="연결 단계 안내">
-        {serverRole ? (
-          <>
-            <div className="ps-deploy-aws-step ps-deploy-aws-step--1">1 역할·정책 준비(처음 한 번, 설정 마법사)</div>
-            <span className="ps-deploy-aws-arrow">→</span>
-            <div className="ps-deploy-aws-step ps-deploy-aws-step--2">2 연결 확인(AWS 읽기만)</div>
-            <span className="ps-deploy-aws-arrow">→</span>
-            <div className="ps-deploy-aws-step ps-deploy-aws-step--3">3 요청서에서 MFA 넣고 승인</div>
-          </>
-        ) : (
-          <>
-            <div className="ps-deploy-aws-step ps-deploy-aws-step--1">1 AWS 계정 로그인</div>
-            <span className="ps-deploy-aws-arrow">→</span>
-            <div className="ps-deploy-aws-step ps-deploy-aws-step--2">2 CPC 역할 만들기</div>
-            <span className="ps-deploy-aws-arrow">→</span>
-            <div className="ps-deploy-aws-step ps-deploy-aws-step--3">3 연결 확인</div>
-          </>
-        )}
-      </div>
+      {/* 단계 표시(누르는 버튼이 아니라 안내) — 실제 배포 모드는 이 서버의 흐름대로 적는다.
+          지금 단계: 실제 배포 모드는 이 화면의 일인 연결 확인(2), 통과하면 요청서 승인(3). 시안은 ARN을 넣었으면 연결 확인(3), 아니면 처음(1). */}
+      {serverRole ? (
+        <AwsStepper
+          labels={['역할·정책 준비(처음 한 번, 설정 마법사)', '연결 확인(AWS 읽기만)', '요청서에서 MFA 넣고 승인']}
+          current={isConnected ? 3 : 2}
+        />
+      ) : (
+        <AwsStepper labels={['AWS 계정 로그인', 'CPC 역할 만들기', '연결 확인']} current={isConnected || arn.trim() ? 3 : 1} />
+      )}
 
       <div className="ps-deploy-aws-grid">
         <div className="ps-deploy-aws-methods">
@@ -425,19 +453,26 @@ function AwsConnect({
       </div>
 
       <div className="ps-deploy-footer">
-        <div className="ps-deploy-footer-row">
+        <div className="ps-deploy-footer-row ps-deploy-footer-row--top">
           <button type="button" className="ps-deploy-secondary-button" onClick={onBack}>
             배포로 돌아가기
           </button>
           <div className="ps-deploy-footer-spacer" />
-          <button
-            type="button"
-            className="ps-deploy-primary-button"
-            disabled={!isConnected}
-            onClick={onContinue}
-          >
-            연결 후 배포 검토로
-          </button>
+          <div className="ps-deploy-action-with-reason">
+            <button
+              type="button"
+              className="ps-deploy-primary-button"
+              disabled={!isConnected}
+              onClick={onContinue}
+            >
+              연결 후 배포 검토로
+            </button>
+            {!isConnected && !isConnecting && (
+              <p className="ps-deploy-action-reason">
+                {status === 'error' ? '연결 확인에서 막혔어요 — 위 안내대로 고친 뒤 다시 확인하면 열려요.' : '위에서 연결 확인을 통과하면 열려요.'}
+              </p>
+            )}
+          </div>
         </div>
         <p className="ps-deploy-footnote">
           {backend.deployBlockedReason ??
@@ -500,6 +535,17 @@ function ApprovalRequest({
   // 운영으로 넘어가는 조건은 사이드바와 같은 함수(lib/stepGuard)에서 온다. 화면 단독일 때도 실행 결과로 한 번 더 막는다.
   const notFinished = submitOutcome !== null && !deployFinished(submitOutcome.status, backend.mode)
   const opsBlocked = guard('ops') ?? (notFinished ? '배포가 계획대로 끝나지 않아 운영 화면으로 넘어가지 않아요.' : null)
+  // 승인이 끝나면 「승인 대기」·「만들 예정」 대신 실행 결과를 보인다(서버가 돌려준 실행 결과 status만 쓴다)
+  const outcome = isSubmitted ? submitOutcome : null
+  const docBadge = outcome
+    ? { label: RUN_STATUS_LABEL[outcome.status] ?? outcome.status, background: notFinished ? '#fdecea' : '#e7f5ef' }
+    : { label: data.statusLabel, background: '#fbe8c6' }
+  // 승인 버튼이 꺼져 있을 때 사용자가 채울 수 있는 것 중 남은 것만 적는다(게이트·계획 불일치·서버 설정은 위에 따로 적는다)
+  const missing = [
+    !awsConnected && 'AWS 연결',
+    !feeConfirmed && '예상 요금 확인',
+    backend.mfaOnScreen && !MFA_CODE_PATTERN.test(mfaCode) && 'MFA 6자리',
+  ].filter((item): item is string => Boolean(item))
 
   return (
     <div className="ps-deploy-approval-layout">
@@ -508,8 +554,8 @@ function ApprovalRequest({
           <div className="ps-deploy-approval-doc-head">
             <div className="ps-deploy-approval-doc-badges">
               <p className="ps-deploy-approval-doc-step">03 · 배포</p>
-              <span className="ps-deploy-badge" style={{ background: '#fbe8c6' }}>
-                {data.statusLabel}
+              <span className="ps-deploy-badge" style={{ background: docBadge.background }}>
+                {docBadge.label}
               </span>
             </div>
             <h2 className="ps-deploy-approval-doc-title">{data.title}</h2>
@@ -541,7 +587,7 @@ function ApprovalRequest({
                     <small>{row.sub}</small>
                   </span>
                   <span>{row.spec}</span>
-                  <span className="ps-deploy-approval-status">{row.statusLabel}</span>
+                  <span className="ps-deploy-approval-status">{outcome ? outcomeShortLabel(outcome.status) : row.statusLabel}</span>
                 </div>
               ))}
             </div>
@@ -644,6 +690,11 @@ function ApprovalRequest({
                   설계서 고치기
                 </button>
               </div>
+              {!isSubmitting && !isSubmitted && missing.length > 0 && (
+                <p className="ps-deploy-action-reason" role="status">
+                  남은 것: {missing.join(' · ')}
+                </p>
+              )}
             </>
           ) : (
             <>
@@ -833,12 +884,19 @@ export default function DeployPage({
     <AppLayout
       activeStep="deploy"
       completedSteps={['start', 'design']}
-      activeStepSubtitle={subStep === 'approval' ? '승인 대기' : undefined}
+      activeStepSubtitle={
+        subStep !== 'approval'
+          ? undefined
+          : submitStatus === 'submitted' && submitOutcome
+            ? outcomeShortLabel(submitOutcome.status)
+            : '승인 대기'
+      }
       onSelectStep={onNavigate}
     >
       {subStep === 'overview' && (
         <DeployOverview
           data={overviewData}
+          planId={approvalData.planId}
           awsStatus={awsStatus}
           onGoToAws={() => setSubStep('aws')}
           onViewApproval={() => setSubStep('approval')}
