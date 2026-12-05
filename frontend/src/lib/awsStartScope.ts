@@ -21,9 +21,13 @@ export const AWS_START_SCOPE = {
   missing: '범위 확인',
   // 요청서·개요(#245가 남긴 곳)
   feeTitle: '2. 사용 범위와 금액 상한',
+  checklistFeeLabel: '03 사용 범위',
   checklistFee: '서버 1대 · 50분 뒤 삭제 시도(CPC를 켜 둘 때) — 금액은 CPC가 계산하지 않아요',
   conditionText: '계정·권한 확인 + 범위(서버 1대 · 50분 뒤 삭제 시도, CPC를 켜 둘 때) 확인 + MFA + 사용자의 명시적 승인',
   checkLabel: '범위 확인',
+  // 설계 화면 — 분석 전에는 예시 설계서(팀 테스트·DB·희망 예산)를 보이지 않는다
+  designEmpty: '아직 설계서가 없어요. 위에서 프로젝트를 분석하면 이 모드의 설계서를 보여 줘요 — 예시 설계서는 실제 배포 모드의 범위와 달라 보여 주지 않아요.',
+  exampleNext: '다음 · 설계 화면 보기',
   // 운영 화면 — 들어오는 연결이 없고 정리 화면도 쓰지 않는다
   opsTitle: '만든 서버의 상태를 확인해요 — 외부 접속 없음',
   opsAddressTitle: '외부 접속 주소',
