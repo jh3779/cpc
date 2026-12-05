@@ -61,7 +61,7 @@ bad_names=$(grep -E '(^|/)(\.env(\..*)?|.*\.pem|.*credentials.*\.json|.*accessKe
 if [ -n "$bad_names" ]; then echo "[위험한 파일 이름]"; echo "$bad_names"; fail=1; fi
 # 내용 패턴 — 규칙 이름과 정규식. 실행 중 문자열 가림(감사 기록·Discord·LLM 전송)은 code/server_guard/src/server_guard/secret_values.py가 같은 종류를 본다.
 # github-token: gh + p(개인)·o(OAuth)·u(사용자-서버)·s(서버-서버)·r(갱신) 토큰.
-# discord-bot-token: 23~30자 . 6~7자 . 27자 이상(secret_values의 공용 정의와 같은 범위). discord-webhook: 웹훅 URL(뒤의 토큰만 알면 누구나 그 채널에 보낼 수 있다).
+# discord-bot-token: 23~30자 . 6~7자 . 27자 이상(secret_values의 공용 정의와 같은 범위). discord-webhook: 웹훅 URL(뒤의 토큰만 알면 누구나 그 채널에 보낼 수 있다). 주소 앞부분은 대소문자를 가리지 않고 끝 점·포트·API 버전 칸도 본다.
 # aws-account-in-arn·openai-project-id는 키가 아닌 식별자지만 공개 저장소에 남기지 않으므로 똑같이 막는다(아래에서 자리 표시·낱말은 지우고 다시 본다).
 rules='aws-access-key	(AKIA|ASIA)[0-9A-Z]{16}
 openai-style-key	(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}
@@ -71,7 +71,7 @@ slack-token	xox[baprs]-[A-Za-z0-9-]{10,}
 private-key	-----BEGIN [A-Z ]*PRIVATE KEY-----
 google-api-key	AIza[0-9A-Za-z_-]{30,}
 discord-bot-token	[A-Za-z0-9_-]{23,30}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,}
-discord-webhook	discord(app)?\.com/api/webhooks/[0-9]{15,}/[A-Za-z0-9_-]{40,}
+discord-webhook	[Dd][Ii][Ss][Cc][Oo][Rr][Dd]([Aa][Pp][Pp])?\.[Cc][Oo][Mm]\.?(:[0-9]+)?/[Aa][Pp][Ii](/[Vv][0-9]+)?/[Ww][Ee][Bb][Hh][Oo][Oo][Kk][Ss]/[0-9]{15,}/[A-Za-z0-9_-]{40,}
 aws-account-in-arn	arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:
 openai-project-id	proj_[A-Za-z0-9]{10,}'
 printf '%s\n' "$rules" > "$tmp/rules" || die "규칙 목록을 쓰지 못했습니다"     # 반복에 here-string(<<<)을 쓰지 않는다 — bash가 그 임시 파일을 못 만들면 조용히 건너뛴다

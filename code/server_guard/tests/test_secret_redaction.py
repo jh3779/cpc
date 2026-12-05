@@ -92,6 +92,26 @@ def test_r1_every_shape_the_discord_redaction_knew_is_hidden_from_audit_and_llm(
     assert prompt and token[-27:] not in prompt
 
 
+# 같은 웹훅을 가리키는 다른 표기(#285 자동 리뷰: 호스트 대문자). 호스트·스킴은 대소문자를 가리지 않고, API 버전 칸·포트·끝 점도 붙을 수 있다
+_TAIL = "1" * 18 + "/" + "aB3_" * 16
+HOOKS = {"upper-host": "https://DISCORD.com/api/web" + "hooks/" + _TAIL,
+         "mixed-all": "HTTPS://Ptb.Discord.COM/API/Web" + "Hooks/" + _TAIL,
+         "app-domain": "https://DiscordApp.com/api/web" + "hooks/" + _TAIL,
+         "api-version": "https://discord.com/api/v10/web" + "hooks/" + _TAIL,
+         "port": "https://discord.com:443/api/web" + "hooks/" + _TAIL,
+         "trailing-dot": "https://canary.discord.com./api/web" + "hooks/" + _TAIL}
+
+
+@pytest.mark.parametrize("url", list(HOOKS.values()), ids=list(HOOKS))
+def test_r1_other_spellings_of_a_webhook_url_are_hidden_from_audit_discord_and_llm(tmp_path, url):
+    assert scrub({"reason": f"전송 실패 {url}"}) == {"reason": "<redacted>"}
+    out = redact(f"실패 {url} 끝")
+    assert url[-20:] not in out and out.startswith("실패 ") and out.endswith(" 끝")
+    write(tmp_path, "main.py", f'import flask\nHOOK = "{url}"\n')
+    _, prompt, _ = sent(tmp_path, ProjectProfile("x"))
+    assert prompt and url[-20:] not in prompt
+
+
 def test_r1_discord_redacts_a_private_key_block():
     out = redact(f"오류\n{PEM}\n끝")
     assert PEM_BODY not in out and "PRIVATE KEY" not in out and out.startswith("오류") and out.endswith("끝")
