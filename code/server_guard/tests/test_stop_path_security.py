@@ -238,3 +238,21 @@ def test_an_unreadable_access_record_is_a_recorded_denial_not_a_crash():
     res, pl = _run(clock, fake, cloud, [_stop(idle, "rule")], {idle: (5, "approve", "owner")})
     assert res[idle] == ("DENIED", "activity_unknown") and fake.get(idle).state == "running"
     assert any(e.get("code") == "activity_unknown" for e in pl.audit.entries if e["resource_id"] == idle)
+
+
+def test_mcp_stop_records_that_this_call_asked_the_cloud_so_it_can_be_undone():
+    """MCP 경로의 중지 기록에도 「실제로 중지를 요청했는지」가 남아야 되돌리기가 우리가 멈춘 서버로 본다(파이프라인과 같은 기록)."""
+    pytest.importorskip("mcp")
+    from server_guard.executor import PowerMark, power_marks, start_target_denial
+    from server_guard.mcp_server import GuardSession, _tool_execute_stop, _tool_propose_cleanup, _tool_request_approval, _tool_submit_approval
+    s = GuardSession()
+    ids = {v[0]: k for k, v in s.names.items() if k != "_ids"}
+    rid = ids["①"]
+    _tool_propose_cleanup(s, "정리해 줘")
+    req = _tool_request_approval(s, rid)
+    assert _tool_submit_approval(s, req["request_id"], "approve", "owner", s.approver_credentials["owner"])["status"] == "approved"
+    assert _tool_execute_stop(s, rid, req["request_id"]) == {"outcome": "EXECUTED", "code": "EXECUTED"}
+    stopped = [e for e in s.audit.entries if e["event"] == "stopped" and e["resource_id"] == rid]
+    assert [e["details"] for e in stopped] == [{"stop_called": True}]
+    assert power_marks(s.audit.entries)[rid] is PowerMark.STOPPED_BY_US
+    assert start_target_denial(s.fake, rid, power_marks(s.audit.entries)) is None          # 되돌리기 대상으로 인정된다
