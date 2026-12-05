@@ -34,8 +34,9 @@ def preflight(answer_key: dict) -> None:
         root = FIXTURES / "projects" / project
         result = suggest_profile(root, analyze_rules(root), lambda prompt: {})
         bad += [(project, path, reason) for path, reason in result.skipped_files if reason not in EXPECTED_SKIPS]
+        bad += [(project, f.path, "secret_redacted") for f in result.files if f.redactions]   # 시험지는 비밀값 없는 합성 프로젝트여야 한다 — 가린 채 보내면 측정 입력이 원본과 달라진다
     if bad:
-        raise SystemExit(f"LLM 입력에서 예상 밖으로 빠진 파일이 있어 호출 전에 중단합니다: {bad}")
+        raise SystemExit(f"LLM 입력에서 예상 밖으로 빠지거나 비밀값이 가려진 파일이 있어 호출 전에 중단합니다: {bad}")
 
 
 def main():
@@ -71,7 +72,7 @@ def main():
                       "total_tokens": usage.get("total_tokens"), "expected": expected,
                       "rule_profile": {f: value(profile, f) for f in FIELDS},
                       "merged_profile": {f: value(merged.profile, f) for f in FIELDS}, "merge_status": merged.status,
-                      "sent_files": [f.path for f in suggestion.files],
+                      "sent_files": [f.path for f in suggestion.files],   # prompt_hash는 비밀값 모양을 가린 뒤 실제로 보낸 프롬프트의 SHA-256(llm_arm 감사 기록의 prompt_sha256과 같다)
                       "skipped_files": [list(s) for s in suggestion.skipped_files],
                       "llm_suggestions": captured.get("response"), "audit_log": Path(args.audit_log).name,
                       "note": "Suggestions only; deterministic merge/evidence adoption is applied by merge_with_report."}

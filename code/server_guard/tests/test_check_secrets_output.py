@@ -24,6 +24,7 @@ FAKE = {
     "slack-token": "xo" + "xb-" + "1" * 12,
     "private-key": "-----BEGIN RSA " + "PRIVATE KEY-----",
     "google-api-key": "AI" + "za" + "w" * 32,
+    "openai-project-id": "pr" + "oj_" + "Ab1" * 8,          # 키는 아니지만 계정을 가리키는 식별자(공개 전환 점검에서 이력에 1건 남았던 모양)
 }
 NEIGHBOR = "NEIGHBOR_TEXT_ON_THE_SAME_LINE"
 
@@ -442,3 +443,47 @@ def test_the_l2_env_example_is_not_a_dangerous_name(repo):
 def test_gitignore_keeps_personal_l2_env_files_and_backups_out(path, ignored):
     r = subprocess.run(["git", "check-ignore", "--no-index", "-q", path], cwd=ROOT, env=env(), capture_output=True, text=True)
     assert r.returncode == (0 if ignored else 1), r.stderr
+
+
+# ---- GitHub App·OAuth 토큰과 OpenAI 프로젝트 ID(2026-12-05 공개 전환 점검: ghp_·github_pat_만 보고 gho_·ghu_·ghs_·ghr_·proj_는 통과했다) ----
+# 불변 조건: GitHub 토큰은 접두어 gh + p(개인)·o(OAuth)·u(사용자-서버)·s(서버-서버)·r(갱신) 모두 [github-token]으로 막는다.
+# OpenAI 프로젝트 ID는 [openai-project-id]로 막되, 가린 표기(proj_<PROJ>)와 영어 소문자 낱말 식별자(proj_dependencies)는 통과한다.
+@pytest.mark.parametrize("kind", ["o", "u", "s", "r"])
+def test_github_app_and_oauth_tokens_are_caught_and_not_printed(repo, kind):
+    value = "gh" + kind + "_" + "Q7" * 18
+    (repo / "s.txt").write_text(f"x\ntoken = {value}  {NEIGHBOR}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 1 and "s.txt:2 [github-token]" in r.stdout
+    assert not leaked(r.stdout + r.stderr, value)
+
+
+def test_an_openai_project_id_removed_by_a_later_commit_is_still_caught_at_push(repo):
+    base = head(repo)
+    value = secret_then_removed(repo, FAKE["openai-project-id"])
+    assert check(repo).returncode == 0                                                   # 마지막 상태만 보면 통과한다
+    r = push_check(repo, [f"refs/heads/main {head(repo)} refs/heads/main {base}"])
+    assert r.returncode == 1 and "s.txt:1 [openai-project-id]" in r.stdout and not leaked(r.stdout + r.stderr, value)
+
+
+@pytest.mark.parametrize("text", [
+    "proj_<PROJ>",                                       # 저장소에 이미 쓰는 가린 표기
+    "proj_" + "dependencies = load()",                   # 영어 소문자 낱말 식별자
+    "proj_" + "settings_dir_name_here",                  # 밑줄로 끊긴 짧은 낱말들
+    "proj_" + "Ab1",                                     # 10글자 미만
+    "ghost_" + "Q7" * 18,                                # gh + 다른 글자 + _ (토큰 접두어 아님)
+    "gh" + "x_" + "Q7" * 18,                             # 없는 접두어
+    "gh" + "s_" + "Q7" * 10,                             # 30글자 미만
+])
+def test_masked_project_ids_and_lookalike_words_pass(repo, text):
+    (repo / "s.txt").write_text(f"{text}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 0, r.stdout
+
+
+def test_a_real_looking_project_id_on_the_same_line_as_a_lowercase_word_is_still_caught(repo):
+    (repo / "s.txt").write_text("proj_" + f"dependencies {FAKE['openai-project-id']}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 1 and "s.txt:1 [openai-project-id]" in r.stdout

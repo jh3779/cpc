@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .secret_values import SECRET_VALUE
+
 try:
     import fcntl                                  # 파일 잠금(POSIX). 없으면 FileAuditLog를 쓰지 않는다
 except ImportError:                               # pragma: no cover - Windows
@@ -22,7 +24,6 @@ EVENTS = ("proposed", "approval_issued", "gate_decision", "intent", "executed", 
           "started", "start_unknown",                    # 되돌리기(다시 시작, D-089): 시작 확인·결과 불명
           "retention_set")   # retention_set: 로그 그룹 보존 기간 설정 확인됨(executor.execute_set_retention)
 _SECRET_KEY = re.compile(r"(secret|token|password|passwd|api[_-]?key|credential|authorization)", re.I)
-_SECRET_VALUE = re.compile(r"(AKIA|ASIA)[0-9A-Z]{16}|sk-[A-Za-z0-9_\-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 GENESIS = "0" * 64
 
 
@@ -32,7 +33,7 @@ def scrub(obj: Any) -> Any:
         return {k: ("<redacted>" if _SECRET_KEY.search(str(k)) else scrub(v)) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [scrub(v) for v in obj]
-    if isinstance(obj, str) and _SECRET_VALUE.search(obj):
+    if isinstance(obj, str) and SECRET_VALUE.search(obj):   # 값 모양(AWS 키·sk-·GitHub 토큰·개인 키 등)은 secret_values 한 곳에서 정의한다
         return "<redacted>"
     return obj
 
