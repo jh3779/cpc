@@ -87,11 +87,11 @@ export default function Teardown({ planId }: { planId: string }) {
   return (
     <div className="ps-teardown">
       <p className="ps-teardown-title">이번 배포{state.has_app ? ' · 앱 확인과' : ''} 되돌리기</p>
-      {/* 시각은 하나만: 서버가 스스로 지우는 시각(만든 뒤 50분)이 있으면 그것, 없으면 D-091 정리 기한(실행 뒤 1시간) — 둘을 함께 보여 10분 차이로 헷갈렸다 */}
+      {/* 시각은 하나만: CPC가 지우기를 시도하는 시각(만든 뒤 50분)이 있으면 그것, 없으면 D-091 정리 기한(실행 뒤 1시간) — 둘을 함께 보여 10분 차이로 헷갈렸다 */}
       {realAws && shown && state.status !== 'done' && (
         <p className="ps-teardown-deadline">
           정리 기한 {shown.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}까지 —{' '}
-          {autoAt ? '지우지 않으면 서버가 이때 스스로 지워요(서버를 다시 켜도 이어서 지워요). ' : ''}실제 AWS 요금이 나가고 있어요.
+          {autoAt ? '직접 지우지 않아도 CPC를 켜 두면 이때 지우기를 시도해요(CPC를 껐다면 다시 켜고 MFA 코드를 넣어야 이어져요). ' : ''}실제 AWS 요금이 나가고 있어요.
         </p>
       )}
       {state.has_app && state.status === 'not_started' && (
@@ -129,7 +129,7 @@ export default function Teardown({ planId }: { planId: string }) {
           {backend.mfaOnScreen
             ? '배포 때 만든 AWS 세션이 끝났으면 여기서 MFA 코드를 다시 받아요(서버가 스스로 지울 때는 서버를 띄운 터미널이 물어요).'
             : '배포 때 만든 AWS 세션이 끝났다면 서버를 띄운 터미널에서 MFA 코드를 다시 물어요.'}{' '}
-          만든 서버(EC2)는 켜진 뒤 50분에 스스로 꺼지고 종료돼요.
+          만든 서버(EC2)는 켜진 뒤 50분에 스스로 꺼지고 종료되도록 예약해 둬요 — 접속용 자원(보안 그룹·역할·프로파일)은 CPC가 지워야 해요.
         </p>
       )}
       {error && <p className="ps-teardown-error">{error}</p>}

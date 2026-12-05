@@ -122,10 +122,25 @@ def test_teardown_card_shows_one_deadline():
     assert "state.auto_teardown_at" in card and "const shown = autoAt ?? deadline" in card
     assert "new Date(state.auto_teardown_at).toLocaleTimeString" not in card       # 자동 삭제 시각을 따로 한 번 더 적지 않는다
     assert card.count("shown.toLocaleTimeString") == 1 and "deadline.toLocaleTimeString" not in card   # 정리 기한 시각 표기는 한 곳뿐
-    assert "스스로 지워요" in card and "정리 기한" in card
+    assert "정리 기한" in card
+    # 50분 삭제는 CPC가 켜져 있을 때의 시도다(D-091 ③ 보탬) — 조건 없이 「서버가 스스로 지워요」라고 하지 않는다
+    assert "CPC를 켜 두면 이때 지우기를 시도해요" in card and "MFA 코드를 넣어야 이어져요" in card
+    assert "서버가 이때 스스로 지워요" not in card and "이어서 지워요" not in card
+    # EC2 종료는 예약이고, 접속용 자원은 그 예약으로 지워지지 않는다
+    assert "종료되도록 예약해 둬요" in card and "접속용 자원" in card
 
 
 def test_new_scope_phrases_use_the_server_minutes():
     scope = _scope()
     for key in ("opsDelete", "opsExpiry", "checklistFee", "conditionText"):
         assert "50분" in scope[key], key
+    # 「50분 뒤 삭제」를 말하는 문구는 모두 CPC를 켜 둬야 한다는 조건을 함께 말한다(D-091 ③ 보탬)
+    deleting = {k: v for k, v in scope.items() if "50분" in v and ("삭제" in v or "지우" in v)}
+    assert {"chip", "ttl", "ttlShort", "goalNote", "confirm", "checklistFee", "conditionText", "opsDelete", "opsExpiry"} <= set(deleting)
+    for key, value in deleting.items():
+        assert "CPC" in value and "켜" in value and "시도" in value, key
+        assert "자동 삭제" not in value and "자동으로 지워" not in value and "스스로 지워" not in value, key
+    page = _read("pages/Deploy/DeployPage.tsx")
+    footnote = next(l for l in page.splitlines() if "footnote:" in l and "50분" in l)
+    assert "CPC를 켜 두면" in footnote and "지우기를 시도해요" in footnote and "MFA" in footnote
+    assert "스스로 지우고" not in page and "접속용" in footnote
