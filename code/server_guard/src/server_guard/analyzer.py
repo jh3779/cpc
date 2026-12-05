@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 from copy import deepcopy
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -15,6 +16,7 @@ from .analyzer_llm import (
     SentFile, SuggestionResult, field_value, profile_values,
     select_unknown_fields, read_safe_bytes, UnsafeFile,
 )
+from .secret_values import REDACTED, redact_secrets
 
 
 @dataclass(frozen=True)
@@ -428,13 +430,25 @@ def _file_facts(file: SentFile, sent_paths: set[str]) -> tuple[list[_Fact], bool
     return facts.items, complete
 
 
-def _verify_evidence(proposal: Proposal, files: dict[str, str], facts: list[_Fact]) -> str | None:
-    """Return rejection reason, or None. Literal match is necessary, not sufficient."""
+def _verify_evidence(proposal: Proposal, files: dict[str, str], facts: list[_Fact],
+                     redacted_paths: frozenset[str]) -> str | None:
+    """Return rejection reason, or None. Literal match is necessary, not sufficient.
+
+    `files` holds the transmitted (redacted) contents, so a citation is
+    checked against what the model actually saw. In a file that had
+    redactions, the citation must lie wholly inside one unredacted span:
+    one that touches a `<redacted>` mask (fully or partly) is not verbatim
+    original text and is rejected. A literal `<redacted>` in the original
+    of such a file is rejected too (conservative). A citation of the
+    original secret is not in the sent text and fails as not found.
+    """
     text = files.get(proposal.path)
     if text is None:
         return "unsent_evidence_path"
     if proposal.evidence not in text:
         return "evidence_not_found"
+    if proposal.path in redacted_paths and not any(proposal.evidence in span for span in text.split(REDACTED)):
+        return "redacted_evidence"
     if proposal.field == "entry" and (proposal.value not in files or PurePosixPath(proposal.value).suffix.lower() not in {".py", ".js"}):
         return "entry_not_sent_source"
     # Match an actual recognized evidence anchor; mere mention in README is insufficient.
@@ -449,7 +463,12 @@ def _verify_evidence(proposal: Proposal, files: dict[str, str], facts: list[_Fac
 
 
 def _fresh_files(result: SuggestionResult) -> bool:
-    """All sent content must still match. No arbitrary path from the model is opened."""
+    """All sent files must be unchanged on disk. No arbitrary path from the model is opened.
+
+    The original bytes must hash to the recorded sha256 (a change to a
+    redacted secret alone still counts as a change), and redacting them again
+    must give exactly the transmitted content that evidence is checked against.
+    """
     if result.root is None or not result.root.is_absolute() or not result.files or len(result.files) > MAX_LLM_FILES:
         return False
     seen = set()
@@ -459,11 +478,13 @@ def _fresh_files(result: SuggestionResult) -> bool:
             if not _relative_path(file.path) or file.path in seen:
                 return False
             seen.add(file.path)
-            original = file.content.encode("utf-8")
-            total += len(original)
-            if len(original) > MAX_FILE_BYTES or total > MAX_LLM_TOTAL_BYTES:
+            current = read_safe_bytes(result.root / file.path, result.root)
+            total += len(current)
+            if len(current) > MAX_FILE_BYTES or total > MAX_LLM_TOTAL_BYTES:
                 return False
-            if read_safe_bytes(result.root / file.path, result.root) != original:
+            if hashlib.sha256(current).hexdigest() != file.sha256:
+                return False
+            if redact_secrets(current.decode("utf-8")) != (file.content, file.redactions):
                 return False
     except (OSError, RuntimeError, ValueError, UnsafeFile):
         return False
@@ -533,7 +554,8 @@ def merge_with_report(rule_profile: ProjectProfile, result: SuggestionResult) ->
         return MergeReport(profile, "no_accepted_suggestions", rejected=tuple(rejected))
     if not _fresh_files(result):
         return MergeReport(profile, "held", rejected=tuple(rejected)+(("*", "sent_files_changed_or_unsafe"),))
-    files = {f.path: f.content for f in result.files}
+    files = {f.path: f.content for f in result.files}     # transmitted (redacted) contents — what the model saw
+    redacted_paths = frozenset(f.path for f in result.files if f.redactions)
     facts: list[_Fact] = []
     incomplete = False
     unsupported_js = False
@@ -547,7 +569,7 @@ def merge_with_report(rule_profile: ProjectProfile, result: SuggestionResult) ->
         rejected.append(("*", "unsupported_js_analysis"))
     accepted: dict[str, Proposal] = {}
     for p in candidates:
-        reason = _verify_evidence(p, files, facts)
+        reason = _verify_evidence(p, files, facts, redacted_paths)
         if reason:
             rejected.append((p.field, reason))
         else:

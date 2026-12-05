@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from .pipeline import ApprovalRequest, format_request
+from .secret_values import redact_secrets
 
 API_BASE = "https://discord.com/api/v10"
 APPROVE, HOLD, DENY = "✅", "⏸️", "❌"
@@ -39,7 +40,6 @@ _REDACTIONS = (
     re.compile(r"(?i)(authorization\s*[:=]\s*)(?:(?:bot|bearer)\s+)?[^\s,;\"']+"),
     re.compile(r"(?i)\b(?:bot|bearer)\s+[A-Za-z0-9._\-]{20,}"),
     re.compile(r"[A-Za-z0-9_\-]{23,30}\.[A-Za-z0-9_\-]{6,7}\.[A-Za-z0-9_\-]{27,}"),       # Discord 토큰 모양
-    re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}|sk-[A-Za-z0-9_\-]{20,}"),
 )
 
 
@@ -51,7 +51,7 @@ def redact(text: Any, secrets: Iterable[str] = ()) -> str:
     out = _REDACTIONS[0].sub(r"\1<redacted>", out)
     for pat in _REDACTIONS[1:]:
         out = pat.sub("<redacted>", out)
-    return out
+    return redact_secrets(out)[0]                    # AWS 키·sk-·GitHub 토큰·개인 키 블록 등(감사 기록·LLM 전송과 같은 정의)
 
 
 # ---------- Transport ----------

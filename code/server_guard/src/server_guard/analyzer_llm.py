@@ -13,6 +13,7 @@ from .analyzer_rules import (
     ProjectProfile, MAX_FILES, MAX_FILE_BYTES,
     IGNORED_DIR_NAMES, is_secret_file, is_link_or_reparse_point,
 )
+from .secret_values import redact_secrets
 
 
 ALLOWED_FIELDS = (
@@ -293,8 +294,10 @@ def _build_prompt(rule_profile: ProjectProfile, target_fields: list[str],
                   safe_files: list[dict[str, str]]) -> str:
     """Build a deterministic prompt without I/O.
 
-    File contents may contain embedded secrets; this function does
-    not detect or redact them.
+    This function does not redact; suggest_profile passes contents already
+    redacted for known secret shapes (secret_values.redact_secrets). Unknown
+    secret formats (passwords, custom tokens) are not detected and may
+    still be sent.
     """
     if not target_fields or len(set(target_fields)) != len(target_fields) or not set(target_fields) <= set(select_unknown_fields(rule_profile)):
         raise ValueError("invalid_target_fields")
@@ -320,8 +323,13 @@ def _build_prompt(rule_profile: ProjectProfile, target_fields: list[str],
 
 @dataclass(frozen=True)
 class SentFile:
+    """One transmitted file. `content` is exactly what was sent (redacted) and
+    is what evidence is verified against. `sha256` is of the original bytes,
+    for the freshness check only. `redactions` counts replaced spans."""
     path: str
     content: str
+    redactions: int
+    sha256: str
 
 
 @dataclass(frozen=True)
@@ -355,12 +363,18 @@ def suggest_profile(project_dir: str | Path, rule_profile: ProjectProfile,
         return SuggestionResult("no_safe_files", target_fields=targets, baseline=baseline,
                                 skipped_files=((".", "invalid_root"),))
     collected, skipped = _collect_safe_files(root, list(targets))
-    files = tuple(SentFile(f["path"], f["content"]) for f in collected)
+    # Redact known secret shapes before anything is transmitted. Evidence is later verified
+    # against this sent text; sha256 is of the original bytes (strict UTF-8 decoding
+    # round-trips exactly) and is only for the freshness check, never transmitted.
+    files = tuple(SentFile(f["path"], *redact_secrets(f["content"]),
+                           sha256=hashlib.sha256(f["content"].encode("utf-8")).hexdigest())
+                  for f in collected)
     common = dict(root=root, target_fields=targets, files=files,
                   skipped_files=tuple((x["path"], x["reason"]) for x in skipped), baseline=baseline)
     if not files:
         return SuggestionResult("no_safe_files", **common)
-    prompt = _build_prompt(rule_profile, list(targets), collected)
+    prompt = _build_prompt(rule_profile, list(targets), [{"path": f.path, "content": f.content} for f in files])
+    # Hash of the prompt actually transmitted (after redaction), same as llm_arm's prompt_sha256.
     common["prompt_hash"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     # Catch SystemExit only at the injected-call boundary (existing Chat.json_call).
     # Do not swallow KeyboardInterrupt, and never persist raw exception messages.
