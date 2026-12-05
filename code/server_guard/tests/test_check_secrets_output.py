@@ -24,6 +24,8 @@ FAKE = {
     "slack-token": "xo" + "xb-" + "1" * 12,
     "private-key": "-----BEGIN RSA " + "PRIVATE KEY-----",
     "google-api-key": "AI" + "za" + "w" * 32,
+    "discord-bot-token": "M" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8,        # 봇 토큰 모양(가짜): 첫 토막 25자 · 6자 · 32자
+    "discord-webhook": "https://discord.com/api/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16,
     "openai-project-id": "pr" + "oj_" + "Ab1" * 8,          # 키는 아니지만 계정을 가리키는 식별자(공개 전환 점검에서 이력에 1건 남았던 모양)
 }
 NEIGHBOR = "NEIGHBOR_TEXT_ON_THE_SAME_LINE"
@@ -78,6 +80,33 @@ def test_staged_mode_is_masked_too(repo):
     r = check(repo, "--staged")
     assert r.returncode == 1 and "s.txt:1 [github-token]" in r.stdout
     assert not leaked(r.stdout + r.stderr, value)
+
+
+@pytest.mark.parametrize("value", [
+    "M" + "Tk" * 12 + "." + "Gx7_a1b" + "." + "q-_9" * 8,                  # 가운데 7자
+    "O" + "Dk4" * 9 + "ab" + "." + "Gx7_a1" + "." + "q-_9" * 8,            # 첫 토막 30자
+    "Z" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8,                   # M·N·O가 아닌 첫 글자
+], ids=["middle7", "first30", "other-start"])
+def test_every_discord_token_shape_the_runtime_redaction_hides_is_also_blocked(repo, value):
+    (repo / "s.txt").write_text(f"t = {value}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 1 and "s.txt:1 [discord-bot-token]" in r.stdout and not leaked(r.stdout + r.stderr, value)
+
+
+@pytest.mark.parametrize("value", [
+    "https://DISCORD.com/api/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16,                # 호스트 대문자
+    "HTTPS://Ptb.Discord.COM/API/Web" + "Hooks/" + "1" * 18 + "/" + "aB3_" * 16,            # 전부 섞임
+    "https://DiscordApp.com/api/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16,             # 옛 도메인
+    "https://discord.com/api/v10/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16,            # API 버전 칸
+    "https://discord.com:443/api/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16,            # 포트
+    "https://canary.discord.com./api/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16,        # 끝 점
+], ids=["upper-host", "mixed-all", "app-domain", "api-version", "port", "trailing-dot"])
+def test_other_spellings_of_a_webhook_url_are_blocked(repo, value):
+    (repo / "s.txt").write_text(f"u = {value}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 1 and "s.txt:1 [discord-webhook]" in r.stdout and not leaked(r.stdout + r.stderr, value[-70:])
 
 
 def test_every_hit_line_is_listed(repo):

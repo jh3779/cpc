@@ -25,6 +25,7 @@ from server_guard.discord_channel import redact
 GH = {k: "gh" + k + "_" + "Q7" * 18 for k in "pousr"}               # 개인·OAuth·사용자-서버·서버-서버·갱신 토큰 모양
 PAT = "github" + "_pat_" + "11AB" * 6 + "_" + "cd" * 10
 AWS = "AK" + "IA" + "Z" * 16
+DISCORD = {"bot": "M" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8, "webhook": "https://discord.com/api/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16}
 SK = "s" + "k-" + "proj-" + "Ab9" * 8
 PEM_BODY = "MIIEowIBAAKCAQEAsyntheticBodyLine0123456789"
 PEM = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + PEM_BODY + "\n-----END RSA " + "PRIVATE KEY-----"
@@ -67,6 +68,50 @@ def test_r1_discord_redacts_github_tokens(token):
     assert token not in out and token[4:16] not in out and out.startswith("실패 ") and out.endswith(" 끝")
 
 
+@pytest.mark.parametrize("secret", list(DISCORD.values()), ids=list(DISCORD))
+def test_r1_discord_tokens_and_webhook_urls_are_redacted_everywhere(secret):
+    assert scrub({"reason": f"전송 실패 {secret}"}) == {"reason": "<redacted>"}
+    out = redact(f"실패 {secret} 끝")
+    assert secret[-20:] not in out and out.startswith("실패 ") and out.endswith(" 끝")
+
+
+# 기존 Discord 문장 가림이 토큰으로 보던 모양 전부를 감사 기록·LLM 전송·저장소 검사도 본다(#285 자동 리뷰) — 가운데 7자, 첫 토막 30자,
+# M·N·O가 아닌 첫 글자, 앞에 글자가 붙은 경우
+WIDE = {"middle7": "M" + "Tk" * 12 + "." + "Gx7_a1b" + "." + "q-_9" * 8,
+        "first30": "O" + "Dk4" * 9 + "ab" + "." + "Gx7_a1" + "." + "q-_9" * 8,
+        "other-start": "Z" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8,
+        "glued": "token" + "M" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8}
+
+
+@pytest.mark.parametrize("token", list(WIDE.values()), ids=list(WIDE))
+def test_r1_every_shape_the_discord_redaction_knew_is_hidden_from_audit_and_llm(tmp_path, token):
+    assert scrub({"reason": f"전송 실패 {token}"}) == {"reason": "<redacted>"}
+    assert token[-27:] not in redact(f"실패 {token} 끝")
+    write(tmp_path, "main.py", f'import flask\nT = "{token}"\n')
+    _, prompt, _ = sent(tmp_path, ProjectProfile("x"))
+    assert prompt and token[-27:] not in prompt
+
+
+# 같은 웹훅을 가리키는 다른 표기(#285 자동 리뷰: 호스트 대문자). 호스트·스킴은 대소문자를 가리지 않고, API 버전 칸·포트·끝 점도 붙을 수 있다
+_TAIL = "1" * 18 + "/" + "aB3_" * 16
+HOOKS = {"upper-host": "https://DISCORD.com/api/web" + "hooks/" + _TAIL,
+         "mixed-all": "HTTPS://Ptb.Discord.COM/API/Web" + "Hooks/" + _TAIL,
+         "app-domain": "https://DiscordApp.com/api/web" + "hooks/" + _TAIL,
+         "api-version": "https://discord.com/api/v10/web" + "hooks/" + _TAIL,
+         "port": "https://discord.com:443/api/web" + "hooks/" + _TAIL,
+         "trailing-dot": "https://canary.discord.com./api/web" + "hooks/" + _TAIL}
+
+
+@pytest.mark.parametrize("url", list(HOOKS.values()), ids=list(HOOKS))
+def test_r1_other_spellings_of_a_webhook_url_are_hidden_from_audit_discord_and_llm(tmp_path, url):
+    assert scrub({"reason": f"전송 실패 {url}"}) == {"reason": "<redacted>"}
+    out = redact(f"실패 {url} 끝")
+    assert url[-20:] not in out and out.startswith("실패 ") and out.endswith(" 끝")
+    write(tmp_path, "main.py", f'import flask\nHOOK = "{url}"\n')
+    _, prompt, _ = sent(tmp_path, ProjectProfile("x"))
+    assert prompt and url[-20:] not in prompt
+
+
 def test_r1_discord_redacts_a_private_key_block():
     out = redact(f"오류\n{PEM}\n끝")
     assert PEM_BODY not in out and "PRIVATE KEY" not in out and out.startswith("오류") and out.endswith("끝")
@@ -78,6 +123,8 @@ def test_r1_discord_redacts_a_private_key_block():
     "gh" + "s_" + "short",
     "flask-" + "sqlalchemy-extended-utils-x",             # 낱말 안의 sk- (경계가 없는 sk-는 키가 아니다)
     "proj_<PROJ>",
+    "Module" + "a" * 20 + ".method.value",                              # 점으로 이어진 긴 이름(토막 길이가 토큰과 다르다)
+    "https://discord.com/api/web" + "hooks/<ID>/<TOKEN>",               # 자리 표시
     "평범한 문장 req-0001 i-0001",
 ])
 def test_r1_lookalike_words_are_left_alone(text):

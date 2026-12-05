@@ -39,7 +39,7 @@ MAX_CONTENT = 2000                                   # Discord 메시지 길이 
 _REDACTIONS = (
     re.compile(r"(?i)(authorization\s*[:=]\s*)(?:(?:bot|bearer)\s+)?[^\s,;\"']+"),
     re.compile(r"(?i)\b(?:bot|bearer)\s+[A-Za-z0-9._\-]{20,}"),
-    re.compile(r"[A-Za-z0-9_\-]{23,30}\.[A-Za-z0-9_\-]{6,7}\.[A-Za-z0-9_\-]{27,}"),       # Discord 토큰 모양
+    # Discord 토큰 모양은 secret_values의 공용 정의가 가린다(redact 끝의 redact_secrets) — 감사 기록·LLM 전송·저장소 검사와 같은 범위
 )
 
 
