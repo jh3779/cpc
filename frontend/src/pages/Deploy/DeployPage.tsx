@@ -42,7 +42,7 @@ function overviewCopy(backend: BackendModeState): { title: string; pill: string;
       reason: backend.mfaOnScreen
         ? '역할 연결 → 요청서·범위(서버 1대 · 50분) 확인 → 인증 앱의 MFA 코드를 넣고 승인.'
         : '역할 연결 → 요청서·범위(서버 1대 · 50분) 확인 → 승인. 승인하면 서버를 띄운 터미널이 MFA 코드를 물어요.',
-      footnote: '승인하면 실제 AWS에 자원을 만들어요(요금이 생겨요). 만든 뒤 50분이 되면 서버가 스스로 지우고, 만든 서버(EC2)도 50분에 스스로 꺼지고 종료돼요.',
+      footnote: '승인하면 실제 AWS에 자원을 만들어요(요금이 생겨요). CPC를 켜 두면 만든 뒤 50분에 지우기를 시도해요(CPC를 껐다면 다시 켜고 MFA 코드를 넣어야 이어져요). 만든 서버(EC2)는 50분에 스스로 꺼지고 종료되도록 예약해 두지만, 접속용 자원(보안 그룹·역할·프로파일)은 CPC가 지워야 해요.',
     }
   }
   if (backend.mode === 'engine') {

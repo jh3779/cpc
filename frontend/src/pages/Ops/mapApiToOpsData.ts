@@ -71,7 +71,7 @@ function uncheckedCard(status: OpsStatusResponse): OpsStatusCard {
   return { label: UNCHECKED_CARD_LABEL, value: '없음', note: '조회한 자원과 종류는 모두 읽었어요.' }
 }
 
-// 실제 배포 모드(aws-start)의 문구 — 들어오는 연결이 없고 정리 화면을 쓰지 않으며, 만료는 설계서 기한이 아니라 만든 뒤 50분 자동 삭제다.
+// 실제 배포 모드(aws-start)의 문구 — 들어오는 연결이 없고 정리 화면을 쓰지 않으며, 만료는 설계서 기한이 아니라 만든 뒤 50분 삭제 시도(CPC가 켜져 있을 때)다.
 // 호출하는 쪽(OpsPageContainer)이 lib/awsStartScope의 값을 넘긴다. 이 파일은 타입 import만 둔다(Node로 직접 실행하는 시험 — test_ops_attention_frontend.py).
 export type OpsAwsStartCopy = { addressBadge: string; addressText: string; deleteNote: string; expiry: string; expiryLabel: string }
 
