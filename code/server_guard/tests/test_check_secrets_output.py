@@ -82,6 +82,18 @@ def test_staged_mode_is_masked_too(repo):
     assert not leaked(r.stdout + r.stderr, value)
 
 
+@pytest.mark.parametrize("value", [
+    "M" + "Tk" * 12 + "." + "Gx7_a1b" + "." + "q-_9" * 8,                  # 가운데 7자
+    "O" + "Dk4" * 9 + "ab" + "." + "Gx7_a1" + "." + "q-_9" * 8,            # 첫 토막 30자
+    "Z" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8,                   # M·N·O가 아닌 첫 글자
+], ids=["middle7", "first30", "other-start"])
+def test_every_discord_token_shape_the_runtime_redaction_hides_is_also_blocked(repo, value):
+    (repo / "s.txt").write_text(f"t = {value}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    r = check(repo)
+    assert r.returncode == 1 and "s.txt:1 [discord-bot-token]" in r.stdout and not leaked(r.stdout + r.stderr, value)
+
+
 def test_every_hit_line_is_listed(repo):
     (repo / "s.txt").write_text(f"{FAKE['aws-access-key']}\nclean\n{FAKE['google-api-key']}\n", encoding="utf-8")
     git(repo, "add", "-A")

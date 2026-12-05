@@ -75,6 +75,23 @@ def test_r1_discord_tokens_and_webhook_urls_are_redacted_everywhere(secret):
     assert secret[-20:] not in out and out.startswith("실패 ") and out.endswith(" 끝")
 
 
+# 기존 Discord 문장 가림이 토큰으로 보던 모양 전부를 감사 기록·LLM 전송·저장소 검사도 본다(#285 자동 리뷰) — 가운데 7자, 첫 토막 30자,
+# M·N·O가 아닌 첫 글자, 앞에 글자가 붙은 경우
+WIDE = {"middle7": "M" + "Tk" * 12 + "." + "Gx7_a1b" + "." + "q-_9" * 8,
+        "first30": "O" + "Dk4" * 9 + "ab" + "." + "Gx7_a1" + "." + "q-_9" * 8,
+        "other-start": "Z" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8,
+        "glued": "token" + "M" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8}
+
+
+@pytest.mark.parametrize("token", list(WIDE.values()), ids=list(WIDE))
+def test_r1_every_shape_the_discord_redaction_knew_is_hidden_from_audit_and_llm(tmp_path, token):
+    assert scrub({"reason": f"전송 실패 {token}"}) == {"reason": "<redacted>"}
+    assert token[-27:] not in redact(f"실패 {token} 끝")
+    write(tmp_path, "main.py", f'import flask\nT = "{token}"\n')
+    _, prompt, _ = sent(tmp_path, ProjectProfile("x"))
+    assert prompt and token[-27:] not in prompt
+
+
 def test_r1_discord_redacts_a_private_key_block():
     out = redact(f"오류\n{PEM}\n끝")
     assert PEM_BODY not in out and "PRIVATE KEY" not in out and out.startswith("오류") and out.endswith("끝")
