@@ -1,8 +1,8 @@
 // "정리" 화면이 실제 서버와 연결될 때 쓰는 API 계약.
 // `deploy.ts`(가짜 Promise로 mock을 흉내)와 달리, 이 파일은 진짜 `fetch`(apiGet/apiPost)로
 // `code/server_guard`의 FastAPI 서버(`api.py`)가 돌려주는 `/api/cleanup/*` 엔드포인트를 그대로 부른다.
-// 지금 그 엔드포인트들은 스텁(backup.py·gate.py·executor.py에 아직 연결 안 함, 메모리 상태만)이지만
-// 응답 모양은 실제 연동 때와 같게 맞춰 뒀다 — 백엔드 안쪽이 바뀌어도 이 파일과 훅은 그대로 쓴다.
+// engine·aws 모드는 그 엔드포인트들이 백업·승인 게이트·실행기를 실제로 거치고, mock 모드만 메모리 상태의 스텁이다
+// (aws-start 모드는 정리 화면을 닫고 409로 답한다). 응답 모양은 모드와 관계없이 같아 이 파일과 훅은 그대로 쓴다.
 //
 // 엔드포인트 (백엔드 대응 모듈)
 //   GET  /api/cleanup/:planId                         → fetchCleanupPlan        (대상 확인 + 백업 상태)
