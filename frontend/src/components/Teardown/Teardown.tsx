@@ -109,8 +109,8 @@ export default function Teardown({ planId }: { planId: string }) {
       {state.left.length > 0 && <p className="ps-teardown-note">남은 자원: {state.left.join(', ')}</p>}
       {state.next_retry_at && state.status !== 'done' && (
         <p className="ps-teardown-note">
-          서버가 {new Date(state.next_retry_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}에 다시 지워요(지금까지{' '}
-          {state.attempts ?? 0}번 시도).
+          CPC를 켜 두면 {new Date(state.next_retry_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}에 다시 지우기를 시도해요(지금까지{' '}
+          {state.attempts ?? 0}번 시도). CPC를 껐다면 다시 켜고 MFA 코드를 넣어야 이어져요.
         </p>
       )}
       {askCode && (
@@ -127,7 +127,7 @@ export default function Teardown({ planId }: { planId: string }) {
       {realAws && (
         <p className="ps-teardown-note">
           {backend.mfaOnScreen
-            ? '배포 때 만든 AWS 세션이 끝났으면 여기서 MFA 코드를 다시 받아요(서버가 스스로 지울 때는 서버를 띄운 터미널이 물어요).'
+            ? '배포 때 만든 AWS 세션이 끝났으면 여기서 MFA 코드를 다시 받아요(CPC가 스스로 지우기를 시도할 때는 CPC를 띄운 터미널이 물어요).'
             : '배포 때 만든 AWS 세션이 끝났다면 서버를 띄운 터미널에서 MFA 코드를 다시 물어요.'}{' '}
           만든 서버(EC2)는 켜진 뒤 50분에 스스로 꺼지고 종료되도록 예약해 둬요 — 접속용 자원(보안 그룹·역할·프로파일)은 CPC가 지워야 해요.
         </p>
