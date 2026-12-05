@@ -145,7 +145,12 @@ def evaluate_delete(
             return Decision(Verdict.HOLD, "role_in_use", tuple(f"role_in_use:{u}" for u in users))
         return Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Instance):
-        if res.last_activity_at is not None and res.last_activity_at > approval.issued_at:
+        if res.last_activity_at is None:
+            # 활동 시각을 모르는 것은 「활동 없음」이 아니다 — 멈춰 있다고 확인되지 않은 서버는 보류한다(D-097). 멈춘 서버는 AWS·GCP 어댑터가
+            # 활동 시각을 비워 두므로 여기서 막지 않고 백업·승인 조건으로 판정한다(남는 한계: 승인 뒤에 켰다가 다시 멈춘 사용은 못 본다).
+            if res.state != "stopped":
+                return _hold("activity_unknown")
+        elif res.last_activity_at > approval.issued_at:
             return _deny("activity_after_approval")
         ids, backup_verifier = list(res.volume_ids), verifier
     elif isinstance(res, Volume):
