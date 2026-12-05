@@ -80,6 +80,12 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
     assert "flex-wrap: wrap" in rule(".ps-header")
     assert "word-break: keep-all" in rule(".ps-title") and "flex: 1 1 auto" in rule(".ps-title")
     assert "nowrap" not in rule(".ps-summary-chip") and "flex-shrink: 0" not in rule(".ps-summary-chip")
+    # 좁은 화면 규칙은 바깥 레이아웃이 불러야 적용된다 — 900px 이하에서 옆 칸(사이드바·목차·확인)을 위아래로 쌓는다
+    assert "import './narrow.css'" in _read("layouts/AppLayout/AppLayout.tsx")
+    narrow = _read("layouts/AppLayout/narrow.css")
+    assert "@media (max-width: 900px)" in narrow and ".ps-screen { flex-direction: column; }" in narrow
+    for rail in (".ps-design-rail", ".ps-deploy-approval-rail", ".ps-cleanup-rail", ".ps-ops-resource-list", ".ps-deploy-aws-permissions"):
+        assert rail in narrow, rail
     # #245 리뷰: 「직접 설명」 예시 카드도 실제 배포 모드에서는 7일·$10·희망 예산 문구를 보이지 않는다(값마다 분기)
     example = goal[goal.index("선택한 소스 · 직접 설명"):]
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.purpose : '팀 테스트'", example)
