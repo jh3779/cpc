@@ -335,7 +335,7 @@ function GoalConfirmation({
           {isAwsStart ? AWS_START_SCOPE.goalNote : '예시 목표예요. $10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요.'}
         </p>
       </div>
-      <NextStep label="다음 · 설계서 예시 보기" onClick={() => onNavigate?.('design')} />
+      <NextStep label={isAwsStart ? AWS_START_SCOPE.exampleNext : '다음 · 설계서 예시 보기'} onClick={() => onNavigate?.('design')} />
       <button type="button" className="ps-back-button" onClick={onBack}>
         이전
       </button>

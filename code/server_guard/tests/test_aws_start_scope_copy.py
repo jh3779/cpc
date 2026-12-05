@@ -86,6 +86,9 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.ttlShort : '7일'", example)
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.budgetLabel : '희망 예산'", example)
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.budgetValue : '\$10'", example)
+    # 이 모드에는 예시 설계서가 없으므로 단추도 「예시」라고 하지 않는다
+    assert re.search(r"label=\{isAwsStart \? AWS_START_SCOPE\.exampleNext : '다음 · 설계서 예시 보기'\}", example)
+    assert "예시" not in _scope()["exampleNext"]
     assert re.search(r"isAwsStart\s*\?\s*AWS_START_SCOPE\.goalNote\s*:\s*'예시 목표예요\. \$10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요\.'", example)
     for literal in (">팀 테스트<", ">7일<", ">$10<", ">희망 예산<"):
         assert literal not in example, literal                                   # 분기 없이 박힌 예시 값이 남지 않는다
@@ -136,6 +139,18 @@ def test_remaining_deploy_copy_in_aws_start_mode():
     assert "import { AWS_START_SCOPE } from '../../lib/awsStartScope'" in container and "useBackendMode()" in container
     assert re.search(r"backend\.mode === 'aws-start' \? AWS_START_SCOPE\.ttl : undefined", container)
     assert "mapApiToDesignDocument(work.analysis, work.prepared, DESIGN_PURPOSE, usagePeriod)" in container
+    # 분석 전에는 예시 설계서(7일 · RDS · 희망 예산)를 보이지 않는다 — 이 모드의 범위와 전부 다르다
+    assert "const hideExample = !real && backend.mode === 'aws-start'" in container
+    assert "exampleUnavailable={hideExample ? AWS_START_SCOPE.designEmpty : undefined}" in container
+    page = _read("pages/Design/DesignPage.tsx")
+    body = page[page.index("export default function DesignPage("):]
+    assert body.index("if (exampleUnavailable)") < body.index("<DesignDocument ")          # 예시를 그리기 전에 빈 상태로 끝낸다
+    empty = _scope()["designEmpty"]
+    assert "분석하면" in empty and "7일" not in empty and "RDS" not in empty
+    # 배포 체크리스트의 셋째 항목은 이 모드에서 요금이 아니라 사용 범위다
+    deploy = _read("pages/Deploy/DeployPage.tsx")
+    assert re.search(r"isAwsStart && item\.id === 'fee' \? AWS_START_SCOPE\.checklistFeeLabel : item\.label", deploy)
+    assert _scope()["checklistFeeLabel"] == "03 사용 범위"
     mapper = _read("pages/Design/mapApiToDesignDocument.ts")
     assert "usagePeriod: string = '설계서의 ttl_days를 따라요'" in mapper and "usagePeriod,\n" in mapper
     page = _read("pages/Deploy/DeployPage.tsx")

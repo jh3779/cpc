@@ -288,10 +288,21 @@ type DesignPageProps = {
   data?: DesignDocumentData
   isExample?: boolean
   rawDesign?: string // 서버가 분석으로 만든 설계서 원문(JSON 문자열). 예시 설계서일 때는 없다
+  exampleUnavailable?: string // 예시를 보이면 안 되는 모드에서, 설계서 대신 보일 안내
   onNavigate?: (step: StepKey) => void
 }
 
-export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = true, rawDesign, onNavigate }: DesignPageProps) {
+export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = true, rawDesign, exampleUnavailable, onNavigate }: DesignPageProps) {
+  if (exampleUnavailable) {
+    return (
+      <AppLayout activeStep="design" onSelectStep={onNavigate}>
+        <div className="ps-design-doc">
+          <h2 className="ps-design-doc-title">설계서</h2>
+          <p className="ps-design-doc-note">{exampleUnavailable}</p>
+        </div>
+      </AppLayout>
+    )
+  }
   return (
     <AppLayout
       activeStep="design"
