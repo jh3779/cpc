@@ -29,6 +29,7 @@ export default function DesignPageContainer({
   const backend = useBackendMode()
   const usagePeriod = backend.mode === 'aws-start' ? AWS_START_SCOPE.ttl : undefined
   const real = work.analysis && work.prepared ? mapApiToDesignDocument(work.analysis, work.prepared, DESIGN_PURPOSE, usagePeriod) : null
+  const hideExample = !real && backend.mode === 'aws-start' // 예시 설계서는 실제 배포 모드의 범위와 다르다
   const loading = work.status === 'loading'
   // 꺼진 버튼 옆에 무엇을 하면 켜지는지 적는다(진행 중일 때는 버튼 글자가 이미 「분석 중…」이다)
   const analyzeHint = !loading && !folder.trim() ? '경로를 입력하면 켜져요' : null
@@ -82,6 +83,7 @@ export default function DesignPageContainer({
       <DesignPage
         data={real ?? MOCK_DESIGN_DOCUMENT}
         isExample={!real}
+        exampleUnavailable={hideExample ? AWS_START_SCOPE.designEmpty : undefined}
         rawDesign={real ? work.analysis?.design_text : undefined}
         onNavigate={onNavigate}
       />
