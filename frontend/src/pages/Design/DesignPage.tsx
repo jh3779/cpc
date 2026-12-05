@@ -69,8 +69,8 @@ function DesignDocument({ data, isExample, rawDesign }: { data: DesignDocumentDa
           {data.analysis.rows.map((row) => (
             <div className="ps-design-table-row" key={row.item}>
               <span className="ps-design-table-strong">{row.item}</span>
-              <span>{row.judgment}</span>
-              <span>{row.basis}</span>
+              <span data-label="판단">{row.judgment}</span>
+              <span data-label="근거">{row.basis}</span>
             </div>
           ))}
         </div>
@@ -91,9 +91,9 @@ function DesignDocument({ data, isExample, rawDesign }: { data: DesignDocumentDa
           {data.resources.rows.map((row) => (
             <div className="ps-design-table-row" key={row.name}>
               <span className="ps-design-table-strong">{row.name}</span>
-              <span>{row.spec}</span>
-              <span>{row.reason}</span>
-              <span>
+              <span data-label="사양">{row.spec}</span>
+              <span data-label="왜 필요한가">{row.reason}</span>
+              <span data-label="표시">
                 <img
                   src={row.locked ? lockedIcon : editableCheckIcon}
                   alt={row.locked ? '고정' : '변경 가능'}
@@ -288,10 +288,21 @@ type DesignPageProps = {
   data?: DesignDocumentData
   isExample?: boolean
   rawDesign?: string // 서버가 분석으로 만든 설계서 원문(JSON 문자열). 예시 설계서일 때는 없다
+  exampleUnavailable?: string // 예시를 보이면 안 되는 모드에서, 설계서 대신 보일 안내
   onNavigate?: (step: StepKey) => void
 }
 
-export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = true, rawDesign, onNavigate }: DesignPageProps) {
+export default function DesignPage({ data = MOCK_DESIGN_DOCUMENT, isExample = true, rawDesign, exampleUnavailable, onNavigate }: DesignPageProps) {
+  if (exampleUnavailable) {
+    return (
+      <AppLayout activeStep="design" onSelectStep={onNavigate}>
+        <div className="ps-design-doc">
+          <h2 className="ps-design-doc-title">설계서</h2>
+          <p className="ps-design-doc-note">{exampleUnavailable}</p>
+        </div>
+      </AppLayout>
+    )
+  }
   return (
     <AppLayout
       activeStep="design"

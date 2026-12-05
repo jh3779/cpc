@@ -185,7 +185,7 @@ function DeployOverview({
           <h2 className="ps-deploy-section-title">배포 검토 체크리스트</h2>
           {data.checklist.map((item) => (
             <div className="ps-deploy-checklist-item" key={item.id}>
-              <p className="ps-deploy-checklist-label">{item.label}</p>
+              <p className="ps-deploy-checklist-label">{isAwsStart && item.id === 'fee' ? AWS_START_SCOPE.checklistFeeLabel : item.label}</p>
               <p className="ps-deploy-checklist-desc">{isAwsStart && item.id === 'fee' ? AWS_START_SCOPE.checklistFee : item.description}</p>
             </div>
           ))}
@@ -593,8 +593,8 @@ function ApprovalRequest({
                     <strong>{row.name}</strong>
                     <small>{row.sub}</small>
                   </span>
-                  <span>{row.spec}</span>
-                  <span className="ps-deploy-approval-status">{outcome ? outcomeShortLabel(outcome.status) : row.statusLabel}</span>
+                  <span data-label="사양">{row.spec}</span>
+                  <span data-label="상태" className="ps-deploy-approval-status">{outcome ? outcomeShortLabel(outcome.status) : row.statusLabel}</span>
                 </div>
               ))}
             </div>

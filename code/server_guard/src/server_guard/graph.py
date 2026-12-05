@@ -1,7 +1,7 @@
 """LangGraph 판 흐름 — pipeline.Pipeline과 같은 흐름을 StateGraph로 옮기고, 사람 승인 단계에서 `interrupt()`로 멈춘다.
 
 원칙: 안전 로직은 다시 쓰지 않는다. 노드 안에서 Pipeline의 도우미(_verify·_prepare_backup·_backup_note·_rec),
-executor.execute_stop/execute_delete(= 삭제 게이트), audit.AuditLog, executor.resume을 그대로 호출한다.
+executor.execute_stop_traced/execute_delete(= 삭제 게이트), audit.AuditLog, executor.resume을 그대로 호출한다.
 노드가 직접 하는 일은 '어느 단계를 다음에 실행할지'와 감사 기록 호출뿐이다(Pipeline._handle의 단계 분할).
 
 에이전트가 소유한 상태(감사 로그 줄·원장·의도 기록·복원 검사 작업 번호·요청 번호)는 전부 그래프 상태(=체크포인트)에 들어 있고,
@@ -28,7 +28,7 @@ from langgraph.types import Command, interrupt
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
-from .executor import IntentLog, execute_delete, execute_stop, resume, stop_denial
+from .executor import IntentLog, execute_delete, execute_stop_traced, resume, stop_denial
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, ScriptedChannel, format_request
 from .port import AccessDenied, CloudTimeout, CloudUnavailable
@@ -247,9 +247,10 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
             pl.audit.append("denied", request_id=req.request_id, resource_id=it.resource_id, code=code)
             cur["result"] = asdict(pl._rec(it, "DENIED", code))
             return {"cur": cur, "agent": dehydrate(pl)}
-        out = execute_stop(pl.cloud, it.resource_id)
+        call = execute_stop_traced(pl.cloud, it.resource_id)
+        out = call.outcome
         pl.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=req.request_id,
-                        resource_id=it.resource_id, code=out)
+                        resource_id=it.resource_id, code=out, details={"stop_called": call.called})   # 파이프라인과 같은 기록 — 되돌리기의 근거
         cur["result"] = asdict(pl._rec(it, "EXECUTED" if out == "EXECUTED" else out, out))
     else:
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",

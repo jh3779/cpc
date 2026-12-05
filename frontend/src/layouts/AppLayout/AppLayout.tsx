@@ -6,6 +6,7 @@ import type { StepKey } from '../../components/Sidebar/Sidebar'
 import AgentButton from '../../components/AgentButton/AgentButton'
 import AgentPanel from '../../components/AgentPanel/AgentPanel'
 import './AppLayout.css'
+import './narrow.css'
 
 type AppLayoutProps = {
   activeStep: StepKey

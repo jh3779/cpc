@@ -145,8 +145,8 @@ function PlanAndBackup({
           {data.resources.map((row) => (
             <div className="ps-cleanup-row" key={row.name}>
               <span className="ps-cleanup-cell-strong">{row.name}</span>
-              <span>{row.plan}</span>
-              <span>{row.status}</span>
+              <span data-label="정리 계획">{row.plan}</span>
+              <span data-label="현재 상태">{row.status}</span>
             </div>
           ))}
         </div>
@@ -165,8 +165,8 @@ function PlanAndBackup({
           {data.backupTargets.map((row) => (
             <div className="ps-cleanup-row" key={row.target}>
               <span className="ps-cleanup-cell-strong">{row.target}</span>
-              <span>{row.retention}</span>
-              <span>{row.cost}</span>
+              <span data-label="보존 기간">{row.retention}</span>
+              <span data-label={`저장 비용${costSuffix}`}>{row.cost}</span>
             </div>
           ))}
         </div>
@@ -282,8 +282,8 @@ function Approval({
           </div>
           <div className="ps-cleanup-row">
             <span className="ps-cleanup-cell-strong">{data.backupRow.name}</span>
-            <span>{data.backupRow.retention}</span>
-            <span>{data.backupRow.cost}</span>
+            <span data-label="보존 기간">{data.backupRow.retention}</span>
+            <span data-label={`저장 비용${costSuffix}`}>{data.backupRow.cost}</span>
           </div>
         </div>
         <p className="ps-cleanup-note">DB 사본이 있어요. 원본 DB를 지워도 이 사본은 남겨요.</p>
@@ -299,7 +299,7 @@ function Approval({
           {data.deleteSection.map((line) => (
             <div className="ps-cleanup-row ps-cleanup-row--2col" key={line.label}>
               <span className="ps-cleanup-cell-strong">{line.label}</span>
-              <span className="ps-cleanup-cell-multiline">
+              <span data-label="대상" className="ps-cleanup-cell-multiline">
                 {Array.isArray(line.value) ? line.value.map((v) => <span key={v}>{v}</span>) : line.value}
               </span>
             </div>
@@ -408,8 +408,8 @@ function Result({ data, onRetryFailed }: { data: CleanupResultData; onRetryFaile
           {data.rows.map((row) => (
             <div className="ps-cleanup-row" key={row.resource}>
               <span className="ps-cleanup-cell-strong">{row.resource}</span>
-              <span>{row.status}</span>
-              <span className="ps-cleanup-cell-multiline">
+              <span data-label="확인 상태">{row.status}</span>
+              <span data-label="상세" className="ps-cleanup-cell-multiline">
                 {Array.isArray(row.detail) ? row.detail.map((v) => <span key={v}>{v}</span>) : row.detail}
               </span>
             </div>
@@ -478,8 +478,8 @@ function ReReview({
           {data.retryRows.map((row) => (
             <div className="ps-cleanup-row" key={row.resource}>
               <span className="ps-cleanup-cell-strong">{row.resource}</span>
-              <span>{row.action}</span>
-              <span>{row.reason}</span>
+              <span data-label="다시 할 일">{row.action}</span>
+              <span data-label="실패 사유">{row.reason}</span>
             </div>
           ))}
         </div>
@@ -504,8 +504,8 @@ function ReReview({
           </div>
           <div className="ps-cleanup-row">
             <span className="ps-cleanup-cell-strong">{data.preserveRow.name}</span>
-            <span>{data.preserveRow.retention}</span>
-            <span>{data.preserveRow.cost}</span>
+            <span data-label="보존 기간">{data.preserveRow.retention}</span>
+            <span data-label={`저장 비용${costSuffix}`}>{data.preserveRow.cost}</span>
           </div>
         </div>
         {data.preserveNoteLines.map((line) => (
