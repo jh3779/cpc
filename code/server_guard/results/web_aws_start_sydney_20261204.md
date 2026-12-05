@@ -142,3 +142,42 @@
 상태 파일: `phase=executed`, `app=None`, `teardown.status=done`, `auto=False`, `left=[]`, `errors=['db_instance:AccessDenied', 'final_list:db_instance:AccessDenied']`
 
 원장 합계(12-04, 이 실행까지): 시작 9 · 세션 전 실패로 되돌림 5 → **사용 4/5**(남은 시작 1회). 6절 끝의 합계는 그 시점 값이다.
+
+## 8. 다섯 번째 실행(12-04(금) 21:06 KST, 소유자 실행) — CPC 기록상 되돌리기 미완료
+
+이 절은 2026-12-05(토)에 덧붙였다. 1~7절의 「4회」와 「사용 4/5」는 이 실행을 담지 않은 값이다.
+
+| 항목 | 판정 | 근거 |
+|---|---|---|
+| 서버·접속 자원 생성(4개) | ✅ CPC 기록 | 감사 기록 `provisioned` 4건 · 원장 `finish created 4` |
+| 「이번 배포 되돌리기」 완료 | ❌ 기록 없음 | 원장에 `teardown` 항목 없음 · 감사 기록에 `deploy_teardown_done` 없음 · 상태 파일 `teardown.status = running`, `attempts = 0`(12-05(토) 11:36 KST 확인). 시연 녹화(저장소 밖)는 「되돌리는 중(서버 종료 대기)」에서 끝난다 ⚠️ |
+| 만든 뒤 1시간 안 정리(D-091 ①) | ❌ CPC 기록으로 확인 안 됨 | 12-05(토) 11:25 KST에 웹 서버 프로세스가 없었다 |
+| AWS 쪽 잔존 | ✅ 없음(소유자 점검 출력) | 아래 출력. 점검 계정(호출 주체)·시각 줄은 붙여 받지 못했다 ⚠️ |
+| 누가·어떻게 지웠는가 | ⚠️ 소유자 보고 | 「우리가 만든 서비스의 정리 버튼을 사용함」. 어느 화면·언제인지 CPC 기록에 남아 있지 않다 |
+
+| 시각(UTC) | 사건 | 코드 | 대상 |
+|---|---|---|---|
+| 2026-12-04T12:06:58 | gate_decision | ok | `plan-start-check-servertest-sample-202612041206-a18fbe438dfe` |
+| 2026-12-04T12:07:06 | provisioned | security_group | `sg-09b7…cc4e` |
+| 2026-12-04T12:07:07 | provisioned | role | `sg-servertest-sample-ssm-role-a18fbe438dfe` |
+| 2026-12-04T12:07:08 | provisioned | instance_profile | `sg-servertest-sample-ssm-profile-a18fbe438dfe` |
+| 2026-12-04T12:07:18 | provisioned | instance | `i-05c8…33db` |
+
+원장: 12:06:52Z start → 12:07:25Z finish(outcome=created, created=4) → **teardown 없음**. 원장 합계: 시작 10 · 세션 전 실패로 되돌림 5 → **사용 5/5**.
+
+### 소유자의 읽기 전용 점검 출력(2026-12-05(토), 붙여 받은 원문의 해당 부분)
+
+점검은 조회·목록 명령만 쓰는 스크립트(저장소 밖)로 했다. 에이전트는 AWS를 부르지 않았다(DEC-006).
+
+```text
+== 1. 21:06 배포의 네 자원
+[EC2(종료되지 않은 것)] (없음)
+[보안 그룹] (없음)
+[IAM 역할] (없음)
+[인스턴스 프로파일] (없음)
+```
+
+- 시드니(ap-southeast-2)·서울(ap-northeast-2) 각각: 종료되지 않은 EC2 · EBS 볼륨 · 자기 스냅샷 · 자기 AMI · 탄력 IP · `sg-`/`sgcmp`/`server-guard` 이름의 보안 그룹 · RDS 인스턴스 · RDS 수동 스냅샷 · CloudFormation 스택 · CloudWatch 알람 · Lambda 함수 · 로그 그룹 · AWS Backup 금고 — 모두 `(없음)` ✅
+- IAM: 같은 이름 규칙의 역할 · 인스턴스 프로파일 · 관리형 정책 — 모두 `(없음)` ✅. 사용자 `sg-tester`는 `NoSuchEntity`(사용자 자체가 없음 — 액세스 키·MFA·인라인 정책 포함) ✅. 남은 IAM 사용자 이름은 옮기지 않는다.
+- **점검하지 않은 것** ⬜: 두 리전 밖, S3, Resource Explorer, 서비스 연결 역할, 청구액, 팀 계정.
+
