@@ -45,6 +45,7 @@ export function mapApiToDesignDocument(
   analyzed: AnalyzeResponse,
   prepared: PrepareResponse,
   purpose: string,
+  usagePeriod: string = '설계서의 ttl_days를 따라요', // 실제 배포 모드는 설계서 기한을 쓰지 않아 호출하는 쪽이 바꿔 준다
 ): DesignDocumentData {
   const { profile } = analyzed
   const rows: ResourceRow[] = (prepared.specs ?? []).map(specRow)
@@ -81,7 +82,7 @@ export function mapApiToDesignDocument(
     operations: {
       owner: null,
       purpose,
-      usagePeriod: '설계서의 ttl_days를 따라요',
+      usagePeriod,
       estimatedCost: '배포 단계에서 확인',
     },
     toc: [

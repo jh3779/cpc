@@ -74,6 +74,12 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.chip : '팀 테스트 · 7일 · \$10'", page)
     goal = page[page.index("function GoalConfirmation("):page.index("export default function ProjectStartPage")]
     assert "AWS_START_SCOPE.goalNote" in goal and "isAwsStart" in goal
+    # 긴 범위 칩이 제목을 한 글자씩 세로로 밀지 않게: 자리가 모자라면 칩이 다음 줄로 가고, 제목은 낱말 단위로만 나뉜다
+    css = _read("pages/ProjectStart/ProjectStartPage.css")
+    rule = lambda name: css[css.index(name + " {"):css.index("}", css.index(name + " {"))]
+    assert "flex-wrap: wrap" in rule(".ps-header")
+    assert "word-break: keep-all" in rule(".ps-title") and "flex: 1 1 auto" in rule(".ps-title")
+    assert "nowrap" not in rule(".ps-summary-chip") and "flex-shrink: 0" not in rule(".ps-summary-chip")
     # #245 리뷰: 「직접 설명」 예시 카드도 실제 배포 모드에서는 7일·$10·희망 예산 문구를 보이지 않는다(값마다 분기)
     example = goal[goal.index("선택한 소스 · 직접 설명"):]
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.purpose : '팀 테스트'", example)
@@ -88,6 +94,13 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
 # ---- 누락 점검(2026-12-04 15시대)에서 남은 실제 배포 모드 문구 ----
 def test_remaining_deploy_copy_in_aws_start_mode():
     """요청서 「예상 요금」 카드·개요 체크리스트·승인 조건 문장·오른쪽 확인 칸도 실제 배포 모드에서는 범위·금액 상한으로 말한다(#245가 남긴 곳)."""
+    # 설계 화면의 「사용 기간」: 실제 배포 모드는 설계서의 ttl_days를 쓰지 않는다 — 목표 확인 화면과 같은 문구를 쓴다. 다른 모드는 예전 그대로
+    container = _read("pages/Design/DesignPageContainer.tsx")
+    assert "import { AWS_START_SCOPE } from '../../lib/awsStartScope'" in container and "useBackendMode()" in container
+    assert re.search(r"backend\.mode === 'aws-start' \? AWS_START_SCOPE\.ttl : undefined", container)
+    assert "mapApiToDesignDocument(work.analysis, work.prepared, DESIGN_PURPOSE, usagePeriod)" in container
+    mapper = _read("pages/Design/mapApiToDesignDocument.ts")
+    assert "usagePeriod: string = '설계서의 ttl_days를 따라요'" in mapper and "usagePeriod,\n" in mapper
     page = _read("pages/Deploy/DeployPage.tsx")
     assert re.search(r"isAwsStart \? AWS_START_SCOPE\.feeTitle : '2\. 예상 요금'", page)
     assert "AWS_START_FEE_CARDS" in page and "AWS_START_SCOPE.budget" in page
