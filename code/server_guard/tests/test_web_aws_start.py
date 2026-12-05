@@ -264,6 +264,21 @@ def test_cleanup_screens_are_closed_instead_of_showing_example_data(site, method
     assert r.status_code == 409 and "되돌리기" in r.json()["detail"]
 
 
+@pytest.mark.parametrize("verb", ["actions", "stop", "start", "retention"])
+def test_ops_actions_are_closed_with_the_real_deploy_reason_not_the_mock_one(site, verb):
+    """운영 화면 조치는 정리용 역할(CleanupBackend)이 있어야 한다 — aws-start에는 없으므로 거절하되, 「모의 모드」라고 하지 않고 이 모드의 사유를 말한다."""
+    _, c = site
+    if verb == "actions":
+        r = c.get("/api/ops/p1/actions")
+    else:
+        b = c.get("/api/backend").json()
+        r = c.post(f"/api/ops/p1/{verb}", json={"resource_id": "i-0001", "checked": True, "expected_mode": b["mode"], "server_instance": b["instance"]})
+    detail = r.json()["detail"]
+    assert r.status_code == 409
+    assert "모의" not in detail and "mock" not in detail and "실제 배포 모드" in detail and "되돌리기" in detail
+    assert detail == wb.OPS_START_REFUSAL
+
+
 def test_login_cannot_be_combined_with_real_deploys(tmp_path):
     env = {wa.ENV_AUTH: "github", wa.ENV_CLIENT_ID: "Iv1.x", wa.ENV_CLIENT_SECRET: "s" * 30, wa.ENV_ALLOWED: "1",
            wa.ENV_PUBLIC_URL: "http://127.0.0.1:5173", "SERVER_GUARD_WEB_DB": str(tmp_path / "w.db")}

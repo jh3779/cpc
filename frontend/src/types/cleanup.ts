@@ -1,5 +1,5 @@
 // "정리" 화면(대상 확인·백업 → 사람 승인 → 결과 → 실패 항목 재검토·재승인)이 그리는 데이터 모양.
-// api/cleanup.ts(진짜 fetch) + hooks/useCleanup.ts가 code/server_guard의 /api/cleanup/* 스텁에서
+// api/cleanup.ts(진짜 fetch) + hooks/useCleanup.ts가 code/server_guard의 /api/cleanup/*에서
 // 이 모양대로 데이터를 받아온다. 컴포넌트는 훅이 주는 값만 그린다(Deploy 화면과 같은 구조).
 
 export type AsyncStatus = 'idle' | 'loading' | 'success' | 'error'
