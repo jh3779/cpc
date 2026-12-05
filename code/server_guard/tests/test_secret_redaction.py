@@ -25,6 +25,7 @@ from server_guard.discord_channel import redact
 GH = {k: "gh" + k + "_" + "Q7" * 18 for k in "pousr"}               # 개인·OAuth·사용자-서버·서버-서버·갱신 토큰 모양
 PAT = "github" + "_pat_" + "11AB" * 6 + "_" + "cd" * 10
 AWS = "AK" + "IA" + "Z" * 16
+DISCORD = {"bot": "M" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8, "webhook": "https://discord.com/api/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16}
 SK = "s" + "k-" + "proj-" + "Ab9" * 8
 PEM_BODY = "MIIEowIBAAKCAQEAsyntheticBodyLine0123456789"
 PEM = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + PEM_BODY + "\n-----END RSA " + "PRIVATE KEY-----"
@@ -67,6 +68,13 @@ def test_r1_discord_redacts_github_tokens(token):
     assert token not in out and token[4:16] not in out and out.startswith("실패 ") and out.endswith(" 끝")
 
 
+@pytest.mark.parametrize("secret", list(DISCORD.values()), ids=list(DISCORD))
+def test_r1_discord_tokens_and_webhook_urls_are_redacted_everywhere(secret):
+    assert scrub({"reason": f"전송 실패 {secret}"}) == {"reason": "<redacted>"}
+    out = redact(f"실패 {secret} 끝")
+    assert secret[-20:] not in out and out.startswith("실패 ") and out.endswith(" 끝")
+
+
 def test_r1_discord_redacts_a_private_key_block():
     out = redact(f"오류\n{PEM}\n끝")
     assert PEM_BODY not in out and "PRIVATE KEY" not in out and out.startswith("오류") and out.endswith("끝")
@@ -78,6 +86,8 @@ def test_r1_discord_redacts_a_private_key_block():
     "gh" + "s_" + "short",
     "flask-" + "sqlalchemy-extended-utils-x",             # 낱말 안의 sk- (경계가 없는 sk-는 키가 아니다)
     "proj_<PROJ>",
+    "Module" + "a" * 20 + ".method.value",                              # 점으로 이어진 긴 이름(토막 길이가 토큰과 다르다)
+    "https://discord.com/api/web" + "hooks/<ID>/<TOKEN>",               # 자리 표시
     "평범한 문장 req-0001 i-0001",
 ])
 def test_r1_lookalike_words_are_left_alone(text):

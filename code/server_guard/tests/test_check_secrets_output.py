@@ -24,6 +24,8 @@ FAKE = {
     "slack-token": "xo" + "xb-" + "1" * 12,
     "private-key": "-----BEGIN RSA " + "PRIVATE KEY-----",
     "google-api-key": "AI" + "za" + "w" * 32,
+    "discord-bot-token": "M" + "Tk" * 12 + "." + "Gx7_a1" + "." + "q-_9" * 8,        # 봇 토큰 모양(가짜): 첫 토막 25자 · 6자 · 32자
+    "discord-webhook": "https://discord.com/api/web" + "hooks/" + "1" * 18 + "/" + "aB3_" * 16,
     "openai-project-id": "pr" + "oj_" + "Ab1" * 8,          # 키는 아니지만 계정을 가리키는 식별자(공개 전환 점검에서 이력에 1건 남았던 모양)
 }
 NEIGHBOR = "NEIGHBOR_TEXT_ON_THE_SAME_LINE"
