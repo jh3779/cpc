@@ -5,7 +5,8 @@
 #   ~/.config/server-guard/aws-start.env(마법사가 만든 것) → code/server_guard/l2_env.sh(손으로 쓴 옛 파일).
 # - 처음 한 번 승인 파일(~/.config/server-guard/web_deploy_approval.json: D-091, 시작 5회)을 만든다(승인한 사람 이름만 묻는다).
 # - MFA 코드는 화면의 승인 카드에 넣는다. 서버를 켤 때 지우지 않은 배포가 남아 있으면 그때만 이 터미널이 묻는다.
-# - 만든 뒤 50분이 되면 서버가 스스로 지운다. 그 전에 배포 화면의 「이번 배포가 만든 자원 지우기」로 지울 수 있다. 끝낼 때는 Ctrl-C.
+# - 서버를 켜 둔 동안에는 만든 뒤 50분에 서버가 스스로 지우기를 시도한다. 그 전에 배포 화면의 「이번 배포가 만든 자원 지우기」로 지울 수 있다. 끝낼 때는 Ctrl-C —
+#   지우기 전에 끄면 다시 켜서 MFA를 넣기 전까지 자원이 남는다.
 # 화면 주소: http://127.0.0.1:5173  (localhost로 열지 않는다)
 set -u -o pipefail
 umask 077
@@ -44,7 +45,7 @@ if [ -f "${APPROVAL}" ] && grep -q '"decision": "D-089"' "${APPROVAL}"; then
   mv "${APPROVAL}" "${APPROVAL}.d089.bak" || die "옛 승인 파일을 옮기지 못했어요"
 fi
 if [ ! -f "${APPROVAL}" ]; then
-  echo "웹 실제 배포 승인 파일을 만들어요(D-091: 개인 계정, 시작 3회 + 재시도 2회 = 5회, t3.micro 1대, 1시간 안에 정리, \$5)."
+  echo "웹 실제 배포 승인 파일을 만들어요(D-091: 개인 계정, 시작 3회 + 재시도 2회 = 5회, t3.micro 1대, 1시간 안에 정리 — 자동 정리는 서버를 켜 둔 동안만, \$5)."
   printf '승인한 사람(본인 이름 또는 GitHub 계정): '; IFS= read -r WHO || WHO=""
   [ -n "${WHO// /}" ] || die "승인한 사람이 비어 있어요"
   case "${WHO}" in *'"'*|*'\'*) die "이름에 따옴표나 역슬래시를 넣지 말아 주세요" ;; esac
