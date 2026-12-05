@@ -35,7 +35,7 @@ _갱신: 2026-12-05(토) 16:42 KST — **체크포인트 #58**(발표 뒤 고도
 ## Current State
 - **git**: `origin/main` = `d1ad44be`(#274 뒤 다른 세션의 #277(D-097)까지). #272·#273·#275로 `code/`가 바뀌었다(동결 뒤 첫 코드 변경). 다른 세션의 #276(`73b46f47`, 「50분 뒤 삭제」 문구에 CPC를 켜 둬야 한다는 조건)도 들어 있다. 메인 체크아웃은 이 체크포인트 브랜치(`chore/agent-checkpoint-58`).
 - **시험(이 체크포인트에서 직접 실행)**: `main` `d1ad44be`(#277까지)를 합친 체크포인트 머리 `6f553e10`, `code/server_guard/.venv` Python 3.12, `pytest -o addopts="" -q` 17:29~17:32 — **3878 통과 · 9 건너뜀 · 3 예상 실패, 실패 0**(정본 `code/server_guard/README.md` 74행과 같음 — #277이 새 시험 12건). 앞서 `06f5e0fc`(16:34~16:37)에서는 3864 통과 · 2 실패였는데, 실패 2건은 작성 중이던 이 HANDOFF의 중괄호 경로 표기를 `local_ci.sh` 시험이 깨진 링크로 잡은 것이었다(표기를 고친 뒤 통과). fastapi 없는 환경 값(3388 등)은 12-04 기준선이고 재측정 ⬜. 화면 시험 `cd frontend && npm test` 20/20(#273).
-- **열린 PR**(16:34 조회): **#277**(다른 세션 `jh3779`, 활동 시각을 모르는 서버의 삭제 보류, **D-097**) · **#260**(Moreumi 님 초안, 머리 `97c90caf`) · 이 체크포인트 PR. **열린 이슈**: #263(댓글 0).
+- **열린 PR**(17:40 조회): **#279**(D-098 동결 해제, 이 세션) · **#260**(Moreumi 님 초안, 머리 `97c90caf`) · 이 체크포인트 PR. #277(다른 세션, D-097)은 17:22 병합. **열린 이슈**: #263(댓글 0).
 - **작업 트리**: 이 세션의 병합된 작업 트리 5개(`wt-docs2`·`wt-docs3`·`wt-fix-ui`·`wt-fix-delete`·`wt-fix-secrets`)는 PR 최종 머리와 SHA가 같고 미커밋 0인 것을 확인한 뒤 지웠다(로컬 브랜치도 `update-ref -d <SHA>`). 남은 이 세션 것: 시연 사슬(`wt-main-demo`·`wt-demo`·`wt-uifix`·`wt-r2`)·`wt-acct`·`wt-team`·`wt-team-fix`·`wt-ck44b`·`wt-webreal`. 다른 세션 것은 그 세션 몫.
 - **로컬 배포 기록**: 다섯 번째 실행의 상태 파일이 `teardown.status = running`인 채다(`~/.server-guard-web/aws-start/web_deploy_state.json`, 읽기만 했고 고치지 않음). 생성 의도 기록은 `finished`·`verified`라 새 배포를 막는 것은 이 `running` 하나다.
 
@@ -73,7 +73,7 @@ _갱신: 2026-12-05(토) 16:42 KST — **체크포인트 #58**(발표 뒤 고도
 - 세션 임시 도구(다음 세션엔 없을 수 있음): `…/cfc03178-…/scratchpad/{shift_refs.py,resolve_wb_shift.py,push_update.sh,watch_new_reviews.sh}`
 
 ## Next Action
-1. **먼저 다시 조회**: `git fetch` · `gh pr list --state open` · `gh issue list` · #263 답글 · #260 새 커밋 · 다른 세션 #277(D-097) 진행.
+1. **먼저 다시 조회**: `git fetch` · `gh pr list --state open` · `gh issue list` · #263 답글 · #260 새 커밋 · #279(D-098) 리뷰·병합.
 2. **동결 해제 #279(D-098)**: 리뷰 뒤 소유자 지정 병합. 병합 전에는 새 기능을 시작하지 않는다. 팀원 의견 요청(게시는 사전 승인).
 3. **멘토링 답 반영**: 받은 답을 기록하고 WBS 우선순위를 확정(멘토링 자료의 ★ 질문 1·4·12). 「고도화」를 Phase로 둘지 소유자 확인.
 4. **다섯 번째 실배포 `running` 기록 닫기**: 소유자가 A/B를 고르면 진행(먼저 계정 줄 있는 ID 조회). 결과를 실행 기록 8절·런북 3-(b)에 반영.
