@@ -565,9 +565,10 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
 
 
-# ---- 03 배포(Deploy) — 스텁 ----
-# frontend/src/pages/Deploy/가 쓰는 JSON API. gate.py(evaluate)·provision.py에는 아직 연결하지 않은
-# "스텁"이다(정리 화면과 같은 이유·같은 한계 — 상태는 프로세스 메모리에만 있다, 아래 주석 참고).
+# ---- 03 배포(Deploy) ----
+# frontend/src/pages/Deploy/가 쓰는 JSON API. engine·aws-start 모드는 `BACKEND.deploy`(web_backend.DeployBackend)가
+# 보관한 계획의 지문과 대조한 뒤 게이트(gate.py)·생성(provision.py)을 실제로 부른다. mock 모드(`BACKEND.deploy is None`)만
+# 아래 `_deploy_state`의 메모리 상태로 같은 모양의 응답을 돌려주는 스텁이다(서버를 다시 시작하면 사라진다).
 # 승인은 Deploy의 feeConfirmed와 같은 원칙을 따른다: 체크박스는 화면에서만 막지 말고 서버도 다시 검사한다.
 
 IAM_ROLE_ARN_PATTERN = re.compile(r"^arn:aws:iam::\d{12}:role/.+\Z")
@@ -627,8 +628,8 @@ class DeployApprovalIn(BaseModel):
     plan_id: str
     action: str = "approve"  # "approve" | "hold" | "resume"
     # 승인(approve)일 때만 본다 — 지문 전체를 보내게 해서(화면은 앞 8자만 보여줌) "이 계획 내용 그대로"
-    # 승인하는 것인지 확인한다. 실제 연동 시 gate.py가 저장된 설계서의 digest와 대조해야 한다
-    # (지금은 그 대조를 할 저장소가 없어 "비어 있지 않다"만 검사하는 스텁).
+    # 승인하는 것인지 확인한다. engine·aws-start는 서버가 보관한 계획의 지문과 대조하고(다르면 400, 아무것도 만들지 않음),
+    # mock 스텁만 "비어 있지 않다"를 검사한다.
     digest: str = ""
     fee_confirmed: bool = False
     # 화면이 승인 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수, 다르면 409 — 서버 재시작으로 모드가 바뀐 것을 옛 표기로 승인하지 않게)
@@ -692,13 +693,12 @@ def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApp
     return _recorded_deploy(req, DeployApprovalOut(verdict="ALLOW", held=False, status="approved", created=[], error=None), _uid(request))
 
 
-# ---- 05 정리(Cleanup) 화면 — 스텁 ----
-# frontend/src/pages/Cleanup/이 쓰는 JSON API. backup.py(DbBackupVerifier)·gate.py(evaluate_delete)·
-# executor.py(execute_delete)에는 아직 연결하지 않은 "스텁"이다 — 화면이 가짜 Promise 대신 실제
-# fetch로 네트워크 왕복(로딩·에러·지연)을 시험해 볼 수 있도록 같은 모양의 응답만 돌려준다.
-# 상태는 프로세스 메모리에만 있어 서버를 다시 시작하면 사라진다(실제 감사 기록이 아님).
-# 실제 연동 시 아래 함수 안쪽만 backup.py·gate.py·executor.py 호출로 바꾸면 되고, 응답 모양(필드명)은
-# 그대로 유지해야 프론트(`types/cleanup.ts`)가 안 바뀐다.
+# ---- 05 정리(Cleanup) 화면 ----
+# frontend/src/pages/Cleanup/이 쓰는 JSON API. engine·aws 모드는 `BACKEND.cleanup`(web_backend.CleanupBackend)이
+# 백업·복원 검사(backup.py)·승인 게이트·실행기(executor.py)를 거치는 정리 파이프라인을 실제로 돌린다.
+# mock 모드(`BACKEND.cleanup is None`)만 아래 예시 값과 프로세스 메모리 상태로 같은 모양의 응답을 돌려주는 스텁이다
+# (서버를 다시 시작하면 사라지고, 실제 감사 기록이 아님). aws-start 모드는 정리 화면을 닫는다(`_cleanup_open`).
+# 응답 모양(필드명)은 모드와 관계없이 같아야 프론트(`types/cleanup.ts`)가 안 바뀐다.
 
 _CLEANUP_PROJECT_LABEL = "flask-postgres-basic · 테스트 환경"
 
