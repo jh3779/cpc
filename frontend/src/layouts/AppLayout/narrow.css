@@ -1,0 +1,95 @@
+/* 좁은 자리에서는 옆에 나란히 두던 것을 위아래로 쌓는다. 1440px 배치는 바뀌지 않는다.
+   - 사이드바만 창 폭(900px 이하)으로 위로 올린다.
+   - 본문의 옆 칸·카드와 표는 **실제로 가진 폭**(컨테이너 쿼리)으로 쌓는다 — 창 폭 기준은 경계 바로 위에서 다시 눌렸다.
+   화면별 CSS보다 늦게 불리지 않아도 이기도록 선택자에 .ps-screen(바깥 상자)이나 body를 붙인다. */
+.ps-screen .ps-main { container: main / inline-size; word-break: keep-all; overflow-wrap: anywhere; }
+.ps-screen .ps-design-table,
+.ps-screen .ps-deploy-approval-table,
+.ps-screen .ps-cleanup-table { container: table / inline-size; }
+body .ps-design-server-bar,
+body .ps-design-app-bar,
+body .ps-deploy-server-bar { flex-wrap: wrap; }
+
+@media (max-width: 900px) {
+  .ps-screen { flex-direction: column; }
+  .ps-screen .ps-sidebar { width: auto; gap: 12px; padding: 16px; border-right: 0; border-bottom: 1px solid #deebf3; }
+  .ps-screen .ps-brand-name { font-size: 22px; }
+  .ps-screen .ps-steps { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .ps-screen .ps-step { flex: 1 1 150px; width: auto; align-items: flex-start; padding: 8px 10px; }
+  .ps-screen .ps-sidebar-bottom { margin-top: 0; }
+  .ps-screen .ps-tagline { display: none; }
+  .ps-screen .ps-main { flex: 1 1 auto; padding: 24px 16px 96px; }
+  .ps-screen .ps-title { font-size: 28px; }
+  .ps-screen .ps-agent-panel { width: min(320px, 100%); }
+}
+
+/* 본문 안쪽 폭 900px 이하(1440px 창의 본문은 1112px) */
+@container main (max-width: 900px) {
+  /* 본문 + 옆 칸 → 위아래 */
+  .ps-screen .ps-design-layout,
+  .ps-screen .ps-deploy-approval-layout,
+  .ps-screen .ps-deploy-columns,
+  .ps-screen .ps-deploy-aws-grid,
+  .ps-screen .ps-ops-resources-row,
+  .ps-screen .ps-cleanup-layout { flex-direction: column; align-items: stretch; }
+  .ps-screen .ps-design-rail,
+  .ps-screen .ps-deploy-approval-rail,
+  .ps-screen .ps-deploy-aws-permissions,
+  .ps-screen .ps-ops-resource-list,
+  .ps-screen .ps-cleanup-rail { width: auto; }
+
+  /* 나란한 카드 → 자리가 모자라면 다음 줄 */
+  .ps-screen .ps-source-options,
+  .ps-screen .ps-goal-fields,
+  .ps-screen .ps-design-summary-cards,
+  .ps-screen .ps-deploy-readiness-stats,
+  .ps-screen .ps-deploy-approval-fee-cards,
+  .ps-screen .ps-deploy-glossary-grid,
+  .ps-screen .ps-deploy-aws-steps,
+  .ps-screen .ps-ops-status-row { flex-wrap: wrap; }
+  .ps-screen .ps-source-options > *,
+  .ps-screen .ps-goal-fields > *,
+  .ps-screen .ps-design-summary-cards > *,
+  .ps-screen .ps-deploy-readiness-stats > *,
+  .ps-screen .ps-deploy-approval-fee-cards > *,
+  .ps-screen .ps-deploy-glossary-grid > *,
+  .ps-screen .ps-deploy-aws-steps > *,
+  .ps-screen .ps-ops-status-row > * { flex: 1 1 180px; min-width: 0; }
+
+  /* 한 줄 머리글·단추 묶음 */
+  .ps-screen .ps-deploy-header-row,
+  .ps-screen .ps-ops-header-row,
+  .ps-screen .ps-ops-address-head,
+  .ps-screen .ps-ops-resource-detail-head,
+  .ps-screen .ps-design-section-header,
+  .ps-screen .ps-design-doc-badges,
+  .ps-screen .ps-deploy-approval-doc-badges,
+  .ps-screen .ps-deploy-approval-gate-row,
+  .ps-screen .ps-deploy-approval-actions,
+  .ps-screen .ps-deploy-aws-arn-row,
+  .ps-screen .ps-deploy-footer-row,
+  .ps-screen .ps-source-folder-row,
+  .ps-screen .ps-cleanup-tabs,
+  .ps-screen .ps-cleanup-actions,
+  .ps-screen .ps-design-kv-row { flex-wrap: wrap; }
+  .ps-screen .ps-history-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .ps-screen .ps-deploy-approval-condition-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+
+/* 표: 좁으면 열을 한 칸씩 아래로. 머리 행을 숨기는 대신 칸마다 열 이름(data-label)을 붙인다.
+   정리 표는 고정 열 둘(280px·240px)이라 더 넓은 폭에서부터 쌓는다. */
+@container table (max-width: 720px) {
+  .ps-screen .ps-cleanup-row,
+  .ps-screen .ps-cleanup-row--2col { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .ps-screen .ps-cleanup-row--head { display: none; }
+  .ps-screen .ps-cleanup-row > [data-label]::before { content: attr(data-label); display: block; font-size: 11px; font-weight: 500; color: #66768a; }
+}
+@container table (max-width: 620px) {
+  .ps-screen .ps-design-table--analysis .ps-design-table-row,
+  .ps-screen .ps-design-table--resources .ps-design-table-row,
+  .ps-screen .ps-deploy-approval-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .ps-screen .ps-design-table-row--head,
+  .ps-screen .ps-deploy-approval-row--head { display: none; }
+  .ps-screen .ps-design-table-row > [data-label]::before,
+  .ps-screen .ps-deploy-approval-row > [data-label]::before { content: attr(data-label); display: block; font-size: 11px; font-weight: 500; color: #66768a; }
+}

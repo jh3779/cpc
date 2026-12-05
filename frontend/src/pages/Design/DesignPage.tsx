@@ -69,8 +69,8 @@ function DesignDocument({ data, isExample, rawDesign }: { data: DesignDocumentDa
           {data.analysis.rows.map((row) => (
             <div className="ps-design-table-row" key={row.item}>
               <span className="ps-design-table-strong">{row.item}</span>
-              <span>{row.judgment}</span>
-              <span>{row.basis}</span>
+              <span data-label="판단">{row.judgment}</span>
+              <span data-label="근거">{row.basis}</span>
             </div>
           ))}
         </div>
@@ -91,9 +91,9 @@ function DesignDocument({ data, isExample, rawDesign }: { data: DesignDocumentDa
           {data.resources.rows.map((row) => (
             <div className="ps-design-table-row" key={row.name}>
               <span className="ps-design-table-strong">{row.name}</span>
-              <span>{row.spec}</span>
-              <span>{row.reason}</span>
-              <span>
+              <span data-label="사양">{row.spec}</span>
+              <span data-label="왜 필요한가">{row.reason}</span>
+              <span data-label="표시">
                 <img
                   src={row.locked ? lockedIcon : editableCheckIcon}
                   alt={row.locked ? '고정' : '변경 가능'}

@@ -94,6 +94,43 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
         assert literal not in example, literal                                   # 분기 없이 박힌 예시 값이 남지 않는다
 
 
+def test_narrow_screens_stack_instead_of_squeezing():
+    # 좁은 화면 규칙은 바깥 레이아웃이 불러야 적용된다. 옆 칸·표는 창 폭이 아니라 본문·표가 **실제로 가진 폭**으로 쌓는다(#287 자동 리뷰:
+    # 창 폭 900px 규칙은 바로 위 901px에서 표가 다시 눌렸다). 사이드바만 창 폭으로 위로 올린다
+    assert "import './narrow.css'" in _read("layouts/AppLayout/AppLayout.tsx")
+    narrow = _read("layouts/AppLayout/narrow.css")
+    assert "@media (max-width: 900px)" in narrow and ".ps-screen { flex-direction: column; }" in narrow
+    assert "container: main / inline-size" in narrow and "container: table / inline-size" in narrow
+    main_rules = narrow[narrow.index("@container main"):narrow.index("@container table")]
+    for rail in (".ps-design-rail", ".ps-deploy-approval-rail", ".ps-cleanup-rail", ".ps-ops-resource-list", ".ps-deploy-aws-permissions"):
+        assert rail in main_rules, rail
+    assert "content: attr(data-label)" in narrow
+    # 한 칸씩 쌓으면 머리 행을 숨기므로, 칸마다 열 이름을 갖고 있어야 값의 뜻을 안다
+    for page, labels in (("pages/Design/DesignPage.tsx", ("판단", "근거", "사양", "왜 필요한가", "표시")),
+                         ("pages/Deploy/DeployPage.tsx", ("사양", "상태")),
+                         ("pages/Cleanup/CleanupPage.tsx", ("정리 계획", "현재 상태", "보존 기간", "저장 비용", "대상", "확인 상태", "상세", "다시 할 일", "실패 사유"))):
+        text = _read(page)
+        for label in labels:
+            assert re.search(r"data-label=(\"|\{`)" + label, text), (page, label)
+    # 위의 이름 목록은 다른 표에 같은 이름이 있으면 빠진 행을 못 잡는다. 머리 행을 숨기는 표의 **모든 데이터 행**을 훑어
+    # 첫 칸(행 제목) 뒤의 칸마다 열 이름이 있는지 본다
+    row_open = re.compile(r"<div className=.*ps-(cleanup|design-table|deploy-approval)-row(?![-\w])")
+    seen = 0
+    for page in ("pages/Design/DesignPage.tsx", "pages/Deploy/DeployPage.tsx", "pages/Cleanup/CleanupPage.tsx"):
+        lines = _read(page).split("\n")
+        for i, line in enumerate(lines):
+            if not row_open.search(line) or "--head" in line:
+                continue
+            indent = len(line) - len(line.lstrip())
+            end = next(j for j in range(i + 1, len(lines)) if lines[j].startswith(" " * indent + "</div>"))
+            cells = [t.lstrip() for t in lines[i + 1:end]
+                     if len(t) - len(t.lstrip()) == indent + 2 and t.lstrip().startswith("<") and not t.lstrip().startswith("</")]
+            assert len(cells) >= 2, (page, i + 1)
+            assert all("data-label=" in c for c in cells[1:]), (page, i + 1, cells)
+            seen += 1
+    assert seen >= 10, seen
+
+
 # ---- 누락 점검(2026-12-04 15시대)에서 남은 실제 배포 모드 문구 ----
 def test_remaining_deploy_copy_in_aws_start_mode():
     """요청서 「예상 요금」 카드·개요 체크리스트·승인 조건 문장·오른쪽 확인 칸도 실제 배포 모드에서는 범위·금액 상한으로 말한다(#245가 남긴 곳)."""

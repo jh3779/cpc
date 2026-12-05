@@ -593,8 +593,8 @@ function ApprovalRequest({
                     <strong>{row.name}</strong>
                     <small>{row.sub}</small>
                   </span>
-                  <span>{row.spec}</span>
-                  <span className="ps-deploy-approval-status">{outcome ? outcomeShortLabel(outcome.status) : row.statusLabel}</span>
+                  <span data-label="사양">{row.spec}</span>
+                  <span data-label="상태" className="ps-deploy-approval-status">{outcome ? outcomeShortLabel(outcome.status) : row.statusLabel}</span>
                 </div>
               ))}
             </div>
