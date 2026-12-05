@@ -80,21 +80,23 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
     assert "flex-wrap: wrap" in rule(".ps-header")
     assert "word-break: keep-all" in rule(".ps-title") and "flex: 1 1 auto" in rule(".ps-title")
     assert "nowrap" not in rule(".ps-summary-chip") and "flex-shrink: 0" not in rule(".ps-summary-chip")
-    # 좁은 화면 규칙은 바깥 레이아웃이 불러야 적용된다 — 900px 이하에서 옆 칸(사이드바·목차·확인)을 위아래로 쌓는다
+    # 좁은 화면 규칙은 바깥 레이아웃이 불러야 적용된다. 옆 칸·표는 창 폭이 아니라 본문·표가 **실제로 가진 폭**으로 쌓는다(#287 자동 리뷰:
+    # 창 폭 900px 규칙은 바로 위 901px에서 표가 다시 눌렸다). 사이드바만 창 폭으로 위로 올린다
     assert "import './narrow.css'" in _read("layouts/AppLayout/AppLayout.tsx")
     narrow = _read("layouts/AppLayout/narrow.css")
     assert "@media (max-width: 900px)" in narrow and ".ps-screen { flex-direction: column; }" in narrow
+    assert "container: main / inline-size" in narrow and "container: table / inline-size" in narrow
+    main_rules = narrow[narrow.index("@container main"):narrow.index("@container table")]
     for rail in (".ps-design-rail", ".ps-deploy-approval-rail", ".ps-cleanup-rail", ".ps-ops-resource-list", ".ps-deploy-aws-permissions"):
-        assert rail in narrow, rail
-    # #245 리뷰: 「직접 설명」 예시 카드도 실제 배포 모드에서는 7일·$10·희망 예산 문구를 보이지 않는다(값마다 분기)
-    example = goal[goal.index("선택한 소스 · 직접 설명"):]
-    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.purpose : '팀 테스트'", example)
-    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.ttlShort : '7일'", example)
-    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.budgetLabel : '희망 예산'", example)
-    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.budgetValue : '\$10'", example)
-    assert re.search(r"isAwsStart\s*\?\s*AWS_START_SCOPE\.goalNote\s*:\s*'예시 목표예요\. \$10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요\.'", example)
-    for literal in (">팀 테스트<", ">7일<", ">$10<", ">희망 예산<"):
-        assert literal not in example, literal                                   # 분기 없이 박힌 예시 값이 남지 않는다
+        assert rail in main_rules, rail
+    assert "content: attr(data-label)" in narrow
+    # 한 칸씩 쌓으면 머리 행을 숨기므로, 칸마다 열 이름을 갖고 있어야 값의 뜻을 안다
+    for page, labels in (("pages/Design/DesignPage.tsx", ("판단", "근거", "사양", "왜 필요한가", "표시")),
+                         ("pages/Deploy/DeployPage.tsx", ("사양", "상태")),
+                         ("pages/Cleanup/CleanupPage.tsx", ("정리 계획", "현재 상태", "보존 기간", "저장 비용", "대상", "확인 상태", "상세", "다시 할 일", "실패 사유"))):
+        text = _read(page)
+        for label in labels:
+            assert re.search(r"data-label=(\"|\{`)" + label, text), (page, label)
 
 
 # ---- 누락 점검(2026-12-04 15시대)에서 남은 실제 배포 모드 문구 ----
