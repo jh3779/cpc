@@ -292,6 +292,8 @@ def test_p6_provision_then_expire_then_cleanup_leaves_nothing_and_every_delete_w
     assert res.status == "CREATED"
     mine = {r.id for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id}
     assert len(mine) == 3
+    server = next(r.id for r in world.fake.list_inventory(["instance"]) if r.id in mine)
+    world.fake.touch(server)                                                      # 실행 중인 서버는 활동 시각을 읽어야 지운다(D-097) — 만들 때의 시각을 신호로 둔다
     world.clock.advance(timedelta(days=8))                                        # 사용 기한 경과
     script = {rid: (1, "approve", "owner") for rid in mine}
     pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, script), audit=audit,
@@ -305,6 +307,23 @@ def test_p6_provision_then_expire_then_cleanup_leaves_nothing_and_every_delete_w
         assert names.index("approval_issued") < names.index("gate_decision") < names.index("executed")
     # 데이터 볼륨은 지우기 전에 백업과 복원 시험을 거쳤다(삭제 쪽 3계층이 시작 단계 자원에도 그대로 적용됨)
     assert any(e["code"] == "backup_prepared" for e in audit.entries)
+
+
+def test_p6_expired_server_without_activity_signal_is_held_after_approval(world):
+    """활동 신호를 읽지 못한 실행 중 서버는 만료·승인이 있어도 남는다(D-097) — 붙은 데이터 볼륨도 같이 남는다."""
+    plan = plan_for(world, ttl=7)
+    run(world, plan, approval_for(world, plan))
+    mine = [r for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id]
+    server = next(r.id for r in mine if r.kind == "instance")
+    volume = next(r.id for r in mine if r.kind == "volume")
+    world.clock.advance(timedelta(days=8))
+    script = {r.id: (1, "approve", "owner") for r in mine}
+    pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, script), audit=AuditLog(world.clock.now),
+                  verifier=BackupVerifier(world.cloud, world.clock.now), proposer=ExpiryProposer())
+    out = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
+    assert out[server] == ("HELD", "activity_unknown"), out
+    assert out[volume][0] != "EXECUTED", out
+    assert {server, volume} <= {r.id for r in world.fake.list_inventory(["instance", "volume"])}
 
 
 def test_p6_owner_denial_keeps_resources_even_after_expiry(world):
