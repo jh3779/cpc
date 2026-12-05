@@ -80,6 +80,18 @@ def test_project_start_shows_the_real_scope_in_aws_start_mode():
     assert "flex-wrap: wrap" in rule(".ps-header")
     assert "word-break: keep-all" in rule(".ps-title") and "flex: 1 1 auto" in rule(".ps-title")
     assert "nowrap" not in rule(".ps-summary-chip") and "flex-shrink: 0" not in rule(".ps-summary-chip")
+    # #245 리뷰: 「직접 설명」 예시 카드도 실제 배포 모드에서는 7일·$10·희망 예산 문구를 보이지 않는다(값마다 분기)
+    example = goal[goal.index("선택한 소스 · 직접 설명"):]
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.purpose : '팀 테스트'", example)
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.ttlShort : '7일'", example)
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.budgetLabel : '희망 예산'", example)
+    assert re.search(r"isAwsStart \? AWS_START_SCOPE\.budgetValue : '\$10'", example)
+    assert re.search(r"isAwsStart\s*\?\s*AWS_START_SCOPE\.goalNote\s*:\s*'예시 목표예요\. \$10은 희망 예산이며 실제 예상 요금은 아직 미산정이에요\.'", example)
+    for literal in (">팀 테스트<", ">7일<", ">$10<", ">희망 예산<"):
+        assert literal not in example, literal                                   # 분기 없이 박힌 예시 값이 남지 않는다
+
+
+def test_narrow_screens_stack_instead_of_squeezing():
     # 좁은 화면 규칙은 바깥 레이아웃이 불러야 적용된다. 옆 칸·표는 창 폭이 아니라 본문·표가 **실제로 가진 폭**으로 쌓는다(#287 자동 리뷰:
     # 창 폭 900px 규칙은 바로 위 901px에서 표가 다시 눌렸다). 사이드바만 창 폭으로 위로 올린다
     assert "import './narrow.css'" in _read("layouts/AppLayout/AppLayout.tsx")
