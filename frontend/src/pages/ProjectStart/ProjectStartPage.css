@@ -2,12 +2,14 @@
 
 .ps-header {
   display: flex;
+  flex-wrap: wrap; /* 칩이 길면(실제 배포 모드의 범위) 제목을 밀지 않고 다음 줄로 */
   align-items: center;
-  gap: 20px;
+  gap: 12px 20px;
 }
 
 .ps-title {
-  flex: 1 1 0;
+  flex: 1 1 auto;
+  word-break: keep-all;
   margin: 0;
   font-size: 36px;
   font-weight: 700;
@@ -15,14 +17,14 @@
 }
 
 .ps-summary-chip {
-  flex-shrink: 0;
+  max-width: 100%;
+  word-break: keep-all;
   padding: 5px 14px;
   border-radius: 999px;
   background: #f1f9fe;
   font-size: 14px;
   font-weight: 500;
   color: #10171f;
-  white-space: nowrap;
 }
 
 /* Progress tabs */

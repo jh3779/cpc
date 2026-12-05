@@ -2,9 +2,11 @@ import { useState } from 'react'
 import DesignPage from './DesignPage'
 import { MOCK_DESIGN_DOCUMENT } from './designDocument.mock'
 import { mapApiToDesignDocument } from './mapApiToDesignDocument'
+import { useBackendMode } from '../../hooks/useBackendMode'
 import { DESIGN_PURPOSE } from '../../hooks/useCurrentWork'
 import type { CurrentWork } from '../../hooks/useCurrentWork'
 import type { StepKey } from '../../components/Sidebar/Sidebar'
+import { AWS_START_SCOPE } from '../../lib/awsStartScope'
 import './DesignPageContainer.css'
 
 // DesignPage는 그릴 데이터만 받는 화면이다. 분석·설계 요청과 그 결과는 App의 현재 작업(useCurrentWork)이 들고 있고,
@@ -24,7 +26,9 @@ export default function DesignPageContainer({
   const [folder, setFolder] = useState('')
   // GitHub로 시작한 공개 저장소면 그 주소를 미리 채워 둔다 — 설계에 넣는 것은 사람이 「설계에 넣기」를 누를 때다.
   const [appInput, setAppInput] = useState(work.appSource ?? work.analysis?.source_url ?? '')
-  const real = work.analysis && work.prepared ? mapApiToDesignDocument(work.analysis, work.prepared, DESIGN_PURPOSE) : null
+  const backend = useBackendMode()
+  const usagePeriod = backend.mode === 'aws-start' ? AWS_START_SCOPE.ttl : undefined
+  const real = work.analysis && work.prepared ? mapApiToDesignDocument(work.analysis, work.prepared, DESIGN_PURPOSE, usagePeriod) : null
   const loading = work.status === 'loading'
   // 꺼진 버튼 옆에 무엇을 하면 켜지는지 적는다(진행 중일 때는 버튼 글자가 이미 「분석 중…」이다)
   const analyzeHint = !loading && !folder.trim() ? '경로를 입력하면 켜져요' : null
