@@ -149,11 +149,12 @@
 
 | 항목 | 판정 | 근거 |
 |---|---|---|
-| 서버·접속 자원 생성(4개) | ✅ CPC 기록 | 감사 기록 `provisioned` 4건 · 원장 `finish created 4` |
-| 「이번 배포 되돌리기」 완료 | ❌ 기록 없음 | 원장에 `teardown` 항목 없음 · 감사 기록에 `deploy_teardown_done` 없음 · 상태 파일 `teardown.status = running`, `attempts = 0`(12-05(토) 11:36 KST 확인). 시연 녹화(저장소 밖)는 「되돌리는 중(서버 종료 대기)」에서 끝난다 ⚠️ |
-| 만든 뒤 1시간 안 정리(D-091 ①) | ❌ CPC 기록으로 확인 안 됨 | 12-05(토) 11:25 KST에 웹 서버 프로세스가 없었다 |
-| AWS 쪽 잔존 | ✅ 없음(소유자 점검 출력) | 아래 출력. 점검 계정(호출 주체)·시각 줄은 붙여 받지 못했다 ⚠️ |
-| 누가·어떻게 지웠는가 | ⚠️ 소유자 보고 | 「우리가 만든 서비스의 정리 버튼을 사용함」. 어느 화면·언제인지 CPC 기록에 남아 있지 않다 |
+| 서버·접속 자원 생성(4개) | ✅ | 감사 기록 `provisioned` 4건 · 원장 `finish created 4` · 아래 CloudTrail |
+| AWS 쪽 삭제 호출 | ✅ 네 자원 모두에 CPC 세션의 호출이 있다 | 아래 CloudTrail: 서버 종료 21:07:50·21:08:02 → 인스턴스 프로파일 21:08:30 → 역할 21:08:33 → 보안 그룹 21:08:34(KST). 세션 이름 `server-guard-l2`는 CPC가 역할을 맡을 때 붙인다(`aws_session.py:49`·`:286`) |
+| 삭제 호출의 성공·지금 잔존 | ⚠️ 받은 점검 출력에서 남은 것이 보이지 않음 | CloudTrail 출력에는 오류 코드가 없다 ⬜. 점검 출력에는 점검 계정(호출 주체)·시각 줄이 없다 |
+| CPC의 「이번 배포 되돌리기」 완료 기록 | ❌ 없음(원인 ⬜) | 원장에 `teardown` 항목 없음 · 감사 기록에 `deploy_teardown_done` 없음 · 상태 파일 `teardown.status = running`, `auto = false`, `attempts = 0`(12-05(토) 11:36 KST 확인). 시연 녹화(저장소 밖)는 「되돌리는 중(서버 종료 대기)」에서 끝난다 ⚠️. 12-05(토) 11:25 KST에 웹 서버 프로세스가 없었고 언제 꺼졌는지는 모른다 |
+| 누가 시작했는가 | ⚠️ 사람이 누른 되돌리기 | `auto = false`이고 첫 삭제 호출이 생성 약 32초 뒤라 50분 자동 되돌리기가 아니다. 소유자 보고 「우리가 만든 서비스의 정리 버튼을 사용함」 |
+| 만든 뒤 1시간 안 정리(D-091 ①) | 삭제 호출은 생성 약 76초 안 ✅ · CPC 기록으로 완료 확인 안 됨 | 50분 자동 되돌리기가 실제 AWS에서 동작한 적은 여전히 없다 ⬜ |
 
 | 시각(UTC) | 사건 | 코드 | 대상 |
 |---|---|---|---|
@@ -165,9 +166,38 @@
 
 원장: 12:06:52Z start → 12:07:25Z finish(outcome=created, created=4) → **teardown 없음**. 원장 합계: 시작 10 · 세션 전 실패로 되돌림 5 → **사용 5/5**.
 
-### 소유자의 읽기 전용 점검 출력(2026-12-05(토), 붙여 받은 원문의 해당 부분)
+### CloudTrail 이벤트 기록(소유자 조회, 2026-12-05(토) 12:03 KST)
 
-점검은 조회·목록 명령만 쓰는 스크립트(저장소 밖)로 했다. 에이전트는 AWS를 부르지 않았다(DEC-006).
+AWS CloudShell에서 `aws cloudtrail lookup-events`(조회만, 시작 시각 2026-12-04T12:00Z, EC2는 `ap-southeast-2`, IAM은 `us-east-1`, 열: 시각·호출 주체 이름·첫 번째 자원)의 출력이다. 자원 ID는 가렸고, CPC 세션이 아닌 호출 주체 이름은 바꿔 적었다. 에이전트는 AWS를 부르지 않았다(DEC-006).
+
+```text
+Sat Dec  5 03:03:39 AM UTC 2026
+== RunInstances
+2026-12-04T12:07:17+00:00  server-guard-l2      vpc-09e9…9636
+2026-12-04T12:07:11+00:00  server-guard-l2      ami-0730…0078
+== TerminateInstances
+2026-12-04T12:08:02+00:00  server-guard-l2      i-05c8…33db
+2026-12-04T12:07:50+00:00  server-guard-l2      i-05c8…33db
+== CreateSecurityGroup
+2026-12-04T12:07:04+00:00  server-guard-l2      vpc-09e9…9636
+== DeleteSecurityGroup
+2026-12-04T12:08:34+00:00  server-guard-l2      sg-09b7…cc4e
+== CreateRole
+2026-12-04T12:07:06+00:00  server-guard-l2      AROA…(역할 ID)
+== DeleteRole
+2026-12-04T13:00:25+00:00  (CPC 세션 아닌 주체)  sg-start-test
+2026-12-04T12:08:33+00:00  server-guard-l2      sg-servertest-sample-ssm-role-a18fbe438dfe
+== DeleteInstanceProfile
+2026-12-04T12:08:30+00:00  server-guard-l2      sg-servertest-sample-ssm-profile-a18fbe438dfe
+```
+
+- 계정 일치 ✅: 서버·보안 그룹 ID와 역할·프로파일 이름이 이 실행의 감사 기록(위 표)과 같다.
+- `RunInstances`가 두 번(12:07:11·12:07:17)이다. 새 인스턴스 프로파일의 IAM 전파 지연에 대한 재시도(`boto3_compute.py:244-252`)로 **추정** ⚠️ — 첫 호출의 오류 코드는 출력에 없다. 감사 기록과 종료 호출의 서버는 하나다.
+- 시작용 역할 `sg-start-test`의 삭제 호출이 12-04(금) 22:00:25 KST에 있다 ✅(성공 여부 ⬜).
+
+### 소유자의 읽기 전용 점검 출력(2026-12-05(토), 붙여 받은 원문의 해당 부분) — ⚠️
+
+점검은 조회·목록 명령만 쓰는 스크립트(저장소 밖)로 했다. **붙여 받은 출력에 점검 계정(호출 주체)과 시각 줄이 없어**, 아래 `(없음)`은 「받은 출력에서 찾지 못함」으로만 쓴다.
 
 ```text
 == 1. 21:06 배포의 네 자원
@@ -177,7 +207,5 @@
 [인스턴스 프로파일] (없음)
 ```
 
-- 시드니(ap-southeast-2)·서울(ap-northeast-2) 각각: 종료되지 않은 EC2 · EBS 볼륨 · 자기 스냅샷 · 자기 AMI · 탄력 IP · `sg-`/`sgcmp`/`server-guard` 이름의 보안 그룹 · RDS 인스턴스 · RDS 수동 스냅샷 · CloudFormation 스택 · CloudWatch 알람 · Lambda 함수 · 로그 그룹 · AWS Backup 금고 — 모두 `(없음)` ✅
-- IAM: 같은 이름 규칙의 역할 · 인스턴스 프로파일 · 관리형 정책 — 모두 `(없음)` ✅. 사용자 `sg-tester`는 `NoSuchEntity`(사용자 자체가 없음 — 액세스 키·MFA·인라인 정책 포함) ✅. 남은 IAM 사용자 이름은 옮기지 않는다.
+- 이하 요약 ⚠️: 시드니(ap-southeast-2)·서울(ap-northeast-2) 각각의 종료되지 않은 EC2 · EBS 볼륨 · 자기 스냅샷 · 자기 AMI · 탄력 IP · `sg-`/`sgcmp`/`server-guard` 이름의 보안 그룹 · RDS 인스턴스 · RDS 수동 스냅샷 · CloudFormation 스택 · CloudWatch 알람 · Lambda 함수 · 로그 그룹 · AWS Backup 금고, 그리고 IAM의 같은 이름 규칙의 역할 · 인스턴스 프로파일 · 관리형 정책이 `(없음)`. 사용자 `sg-tester`는 `NoSuchEntity`. 남은 IAM 사용자 이름은 옮기지 않는다.
 - **점검하지 않은 것** ⬜: 두 리전 밖, S3, Resource Explorer, 서비스 연결 역할, 청구액, 팀 계정.
-
