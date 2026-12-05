@@ -151,7 +151,7 @@
 |---|---|---|
 | 서버·접속 자원 생성(4개) | ✅ | 감사 기록 `provisioned` 4건 · 원장 `finish created 4` · 아래 CloudTrail |
 | AWS 쪽 삭제 호출 | ✅ 네 자원 모두에 CPC 세션의 호출이 있다 | 아래 CloudTrail: 서버 종료 21:07:50·21:08:02 → 인스턴스 프로파일 21:08:30 → 역할 21:08:33 → 보안 그룹 21:08:34(KST). 세션 이름 `server-guard-l2`는 CPC가 역할을 맡을 때 붙인다(`aws_session.py:49`·`:286`) |
-| 삭제 호출의 성공·지금 잔존 | ⚠️ 받은 점검 출력에서 남은 것이 보이지 않음 | CloudTrail 출력에는 오류 코드가 없다 ⬜. 점검 출력에는 점검 계정(호출 주체)·시각 줄이 없다 |
+| 삭제 호출의 성공·지금 잔존 | ⚠️ 받은 점검 출력과 알려진 ID 조회에서 남은 것이 보이지 않음 | CloudTrail 출력에는 오류 코드가 없다 ⬜. 점검 출력에는 점검 계정(호출 주체)·시각 줄이 없고, ID 조회 출력에는 시각만 있다(아래 두 절) |
 | CPC의 「이번 배포 되돌리기」 완료 기록 | ❌ 없음(원인 ⬜) | 원장에 `teardown` 항목 없음 · 감사 기록에 `deploy_teardown_done` 없음 · 상태 파일 `teardown.status = running`, `auto = false`, `attempts = 0`(12-05(토) 11:36 KST 확인). 시연 녹화(저장소 밖)는 「되돌리는 중(서버 종료 대기)」에서 끝난다 ⚠️. 12-05(토) 11:25 KST에 웹 서버 프로세스가 없었고 언제 꺼졌는지는 모른다 |
 | 누가 시작했는가 | ⚠️ 사람이 누른 되돌리기 | `auto = false`이고 첫 삭제 호출이 생성 약 32초 뒤라 50분 자동 되돌리기가 아니다. 소유자 보고 「우리가 만든 서비스의 정리 버튼을 사용함」 |
 | 만든 뒤 1시간 안 정리(D-091 ①) | 삭제 호출은 생성 약 76초 안 ✅ · CPC 기록으로 완료 확인 안 됨 | 50분 자동 되돌리기가 실제 AWS에서 동작한 적은 여전히 없다 ⬜ |
@@ -209,3 +209,16 @@ Sat Dec  5 03:03:39 AM UTC 2026
 
 - 이하 요약 ⚠️: 시드니(ap-southeast-2)·서울(ap-northeast-2) 각각의 종료되지 않은 EC2 · EBS 볼륨 · 자기 스냅샷 · 자기 AMI · 탄력 IP · `sg-`/`sgcmp`/`server-guard` 이름의 보안 그룹 · RDS 인스턴스 · RDS 수동 스냅샷 · CloudFormation 스택 · CloudWatch 알람 · Lambda 함수 · 로그 그룹 · AWS Backup 금고, 그리고 IAM의 같은 이름 규칙의 역할 · 인스턴스 프로파일 · 관리형 정책이 `(없음)`. 사용자 `sg-tester`는 `NoSuchEntity`. 남은 IAM 사용자 이름은 옮기지 않는다.
 - **점검하지 않은 것** ⬜: 두 리전 밖, S3, Resource Explorer, 서비스 연결 역할, 청구액, 팀 계정.
+
+### 알려진 ID·이름 조회(소유자, 2026-12-05(토) 12:09 KST) — ⚠️
+
+AWS CloudShell에서 이 실행의 네 자원을 ID·이름으로 조회했다(`describe-instances`·`describe-security-groups`는 ID 필터, `get-role`·`get-instance-profile`은 이름). 붙여 받은 출력 가운데 네 자원에 관한 부분이며, 계정 설정에 관한 한 줄은 옮기지 않았다.
+
+```text
+Sat Dec  5 03:09:33 AM UTC 2026
+(서버·보안 그룹 조회: 출력 없음)
+aws: [ERROR]: An error occurred (NoSuchEntity) when calling the GetRole operation: The role with name sg-servertest-sample-ssm-role-a18fbe438dfe cannot be found.
+aws: [ERROR]: An error occurred (NoSuchEntity) when calling the GetInstanceProfile operation: Instance Profile sg-servertest-sample-ssm-profile-a18fbe438dfe cannot be found.
+```
+
+- **이 출력에도 호출 계정 줄이 없다**(조회 명령에 그 확인을 넣지 않았다). 6분 전 CloudTrail 조회로 계정 일치를 확인한 CloudShell에서 이어 실행했다는 것은 전제이므로 판정은 ⚠️로 둔다.
