@@ -161,9 +161,8 @@ def _triage(rt: GuardRuntime, state: GState) -> dict[str, Any]:
         pl.audit.append("held", resource_id=it.resource_id, code="evidence_mismatch",
                         details={"proposer": it.proposer, "match": n_ok, "mismatch": n_bad, "unverifiable": n_unv})
         return _terminal(pl, cur, it, "EVIDENCE_MISMATCH", "evidence_mismatch")
-    if not pl._stop_corroborated(it):                                                           # LLM 중지 제안의 결정적 확인(보안-2)
-        pl.audit.append("held", resource_id=it.resource_id, code="stop_not_corroborated", details={"proposer": it.proposer})
-        return _terminal(pl, cur, it, "EVIDENCE_MISMATCH", "stop_not_corroborated")
+    if (held := pl._corroboration_hold(it)) is not None:                                        # LLM 중지·삭제 제안의 결정적 교차 확인(보안-2와 같은 규칙)
+        return _terminal(pl, cur, it, *held)
     cur["route"] = "prepare_backup" if it.action == "delete" else "ask_owner"
     return {"cur": cur, "agent": dehydrate(pl)}
 
