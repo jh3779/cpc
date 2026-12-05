@@ -59,15 +59,18 @@ cat "$tmp"/files.* > "$tmp/names" || die "파일 이름 목록을 읽지 못했�
 bad_names=$(grep -E '(^|/)(\.env(\..*)?|.*\.pem|.*credentials.*\.json|.*accessKeys.*\.csv|id_rsa|serviceAccountKey.*|client_secret.*|[^/]*l2_env\.sh[^/]*)$' "$tmp/names" | sort -u); rc=$?
 [ "$rc" -le 1 ] || die "위험한 파일 이름을 검사하지 못했습니다"                 # grep 1 = 해당 없음
 if [ -n "$bad_names" ]; then echo "[위험한 파일 이름]"; echo "$bad_names"; fail=1; fi
-# 내용 패턴 — 규칙 이름과 정규식
+# 내용 패턴 — 규칙 이름과 정규식. 실행 중 문자열 가림(감사 기록·Discord·LLM 전송)은 code/server_guard/src/server_guard/secret_values.py가 같은 종류를 본다.
+# github-token: gh + p(개인)·o(OAuth)·u(사용자-서버)·s(서버-서버)·r(갱신) 토큰.
+# aws-account-in-arn·openai-project-id는 키가 아닌 식별자지만 공개 저장소에 남기지 않으므로 똑같이 막는다(아래에서 자리 표시·낱말은 지우고 다시 본다).
 rules='aws-access-key	(AKIA|ASIA)[0-9A-Z]{16}
 openai-style-key	(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}
-github-token	ghp_[A-Za-z0-9]{30,}
+github-token	gh[pousr]_[A-Za-z0-9]{30,}
 github-pat	github_pat_[A-Za-z0-9_]{20,}
 slack-token	xox[baprs]-[A-Za-z0-9-]{10,}
 private-key	-----BEGIN [A-Z ]*PRIVATE KEY-----
 google-api-key	AIza[0-9A-Za-z_-]{30,}
-aws-account-in-arn	arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:'
+aws-account-in-arn	arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:
+openai-project-id	proj_[A-Za-z0-9]{10,}'
 printf '%s\n' "$rules" > "$tmp/rules" || die "규칙 목록을 쓰지 못했습니다"     # 반복에 here-string(<<<)을 쓰지 않는다 — bash가 그 임시 파일을 못 만들면 조용히 건너뛴다
 pattern=$(cut -f2 "$tmp/rules" | paste -sd'|' -) && [ -n "$pattern" ] || die "규칙을 합치지 못했습니다"   # 모든 규칙을 합친 것 — 먼저 걸린 파일만 찾고, 그 파일만 규칙별로 다시 본다(속도)
 i=0
@@ -87,6 +90,11 @@ while IFS= read -r src; do                                                      
       if [ "$name" = "aws-account-in-arn" ]; then                                  # 자리 표시 번호(123456789012·999999999999·000000000000)의 ARN은 지우고 다시 본다
         sed -E 's/:(123456789012|999999999999|000000000000):/:placeholder:/g' "$tmp/lines" | cat > "$tmp/real"; st=("${PIPESTATUS[@]}")
         [ "${st[0]}" -eq 0 ] && [ "${st[1]}" -eq 0 ] && [ -f "$tmp/real" ] && [ -r "$tmp/real" ] || die "계정 번호 검사 중간 파일을 만들지 못했습니다"
+        search_to "$tmp/lines" grep -E -e "$re" "$tmp/real"
+      fi
+      if [ "$name" = "openai-project-id" ]; then                                   # proj_ 뒤가 영어 소문자 낱말뿐인 식별자(변수 이름 등)는 지우고 다시 본다 — 실제 ID는 대소문자·숫자가 섞인다. 가린 표기 proj_<PROJ>는 처음부터 안 걸린다
+        sed -E 's/proj_[a-z]+([^A-Za-z0-9]|$)/proj_word\1/g' "$tmp/lines" | cat > "$tmp/real"; st=("${PIPESTATUS[@]}")
+        [ "${st[0]}" -eq 0 ] && [ "${st[1]}" -eq 0 ] && [ -f "$tmp/real" ] && [ -r "$tmp/real" ] || die "프로젝트 ID 검사 중간 파일을 만들지 못했습니다"
         search_to "$tmp/lines" grep -E -e "$re" "$tmp/real"
       fi
       cut -d: -f1 "$tmp/lines" | while read -r ln; do printf '%s:%s [%s]\n' "$f" "$ln" "$name"; done >> "$tmp/hits" \
