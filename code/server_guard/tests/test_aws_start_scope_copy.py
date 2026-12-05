@@ -109,6 +109,23 @@ def test_narrow_screens_stack_instead_of_squeezing():
         text = _read(page)
         for label in labels:
             assert re.search(r"data-label=(\"|\{`)" + label, text), (page, label)
+    # 위의 이름 목록은 다른 표에 같은 이름이 있으면 빠진 행을 못 잡는다. 머리 행을 숨기는 표의 **모든 데이터 행**을 훑어
+    # 첫 칸(행 제목) 뒤의 칸마다 열 이름이 있는지 본다
+    row_open = re.compile(r"<div className=.*ps-(cleanup|design-table|deploy-approval)-row(?![-\w])")
+    seen = 0
+    for page in ("pages/Design/DesignPage.tsx", "pages/Deploy/DeployPage.tsx", "pages/Cleanup/CleanupPage.tsx"):
+        lines = _read(page).split("\n")
+        for i, line in enumerate(lines):
+            if not row_open.search(line) or "--head" in line:
+                continue
+            indent = len(line) - len(line.lstrip())
+            end = next(j for j in range(i + 1, len(lines)) if lines[j].startswith(" " * indent + "</div>"))
+            cells = [t.lstrip() for t in lines[i + 1:end]
+                     if len(t) - len(t.lstrip()) == indent + 2 and t.lstrip().startswith("<") and not t.lstrip().startswith("</")]
+            assert len(cells) >= 2, (page, i + 1)
+            assert all("data-label=" in c for c in cells[1:]), (page, i + 1, cells)
+            seen += 1
+    assert seen >= 10, seen
 
 
 # ---- 누락 점검(2026-12-04 15시대)에서 남은 실제 배포 모드 문구 ----

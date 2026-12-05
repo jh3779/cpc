@@ -504,8 +504,8 @@ function ReReview({
           </div>
           <div className="ps-cleanup-row">
             <span className="ps-cleanup-cell-strong">{data.preserveRow.name}</span>
-            <span>{data.preserveRow.retention}</span>
-            <span>{data.preserveRow.cost}</span>
+            <span data-label="보존 기간">{data.preserveRow.retention}</span>
+            <span data-label={`저장 비용${costSuffix}`}>{data.preserveRow.cost}</span>
           </div>
         </div>
         {data.preserveNoteLines.map((line) => (
