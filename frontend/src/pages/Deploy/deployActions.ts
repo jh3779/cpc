@@ -1,6 +1,6 @@
 // AWS 연결 확인·승인 제출을 실제 서버(lib/serverGuardApi.ts)에 호출한다.
-// /api/deploy/aws/connect·/api/deploy/approval/submit는 api.py의 스텁(plan_id별 메모리 상태만,
-// gate.py·provision.py 실제 연동은 아직 아님)과 통신한다 — 요청·응답 모양은 실제 연동 때도 그대로 쓴다.
+// /api/deploy/aws/connect·/api/deploy/approval/submit는 engine·aws-start 모드에서 게이트(gate.py)·생성(provision.py)을
+// 실제로 거치고, mock 모드에서만 plan_id별 메모리 상태의 스텁이다 — 요청·응답 모양은 모드와 관계없이 같다.
 
 import { ApiError } from '../../lib/apiClient'
 import { connectAwsRole as apiConnectAwsRole, connectServerRole as apiConnectServerRole, submitDeployApproval } from '../../lib/serverGuardApi'

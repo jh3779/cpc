@@ -155,9 +155,8 @@ export function submitDeployApproval(
   })
 }
 
-// 백엔드에 아직 없는 엔드포인트: /api/ops/status (위 두 함수와 같은 상황).
-// "04 운영" 화면이 보여주는 접속 확인·서버 상태·남은 기간은 모두 이 엔드포인트가 조회해 줘야 하는
-// 값이라, 백엔드가 추가되면 이 함수의 경로·모양이 그대로 맞도록 먼저 설계해 둔다.
+// /api/ops/status(api.py `ops_status`, 읽기 전용) — "04 운영" 화면이 보여주는 서버 상태·남은 기간·먼저 볼 것을 조회한다.
+// mock 모드는 보여 줄 실제 값이 없어 409로 거절한다(지어내지 않는다).
 
 export type OpsServerState = 'running' | 'stopped' | 'unknown'
 

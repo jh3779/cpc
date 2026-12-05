@@ -1538,6 +1538,9 @@ class CleanupBackend:
 EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안에는 만료일 규칙이 없어 따로 알린다
 OpsAction = Literal["stop", "start", "retention"]
 OPS_MOCK_REFUSAL = "모의(mock) 모드에는 운영 화면 조치가 없어요 — engine 또는 aws 모드의 서버에서 해 주세요."
+# aws-start는 정리용 역할 없이 배포와 그 배포의 되돌리기만 연다(`_make_aws_start_backend`, D-084) — 조치는 정리용 역할로 하므로 이 모드의 사유로 거절한다
+OPS_START_REFUSAL = ("이 서버(실제 배포 모드)에는 운영 화면 조치가 없어요 — 정리용 역할 없이 배포와 그 배포의 되돌리기만 열어 두었어요. "
+                     "이번 배포가 만든 자원은 배포 화면의 「이번 배포 되돌리기」로 지워 주세요.")
 OPS_BUSY = "정리 작업이 진행 중이에요 — 끝난 뒤 다시 시도해 주세요."
 OPS_HELD = "이 계획의 정리가 보류 중이에요 — 정리 화면에서 검토를 다시 연 뒤 시도해 주세요."
 OPS_NOT_STOP_TARGET = "이 계획의 정리 제안에 있는 중지 대상이 아니에요 — 운영 화면은 제안된 서버만 중지해요."
@@ -1678,8 +1681,8 @@ class WebBackend:
             raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
 
     def _ops_cleanup(self) -> CleanupBackend:
-        if self.cleanup is None:
-            raise WebActionError(409, OPS_MOCK_REFUSAL)
+        if self.cleanup is None:                                    # 정리 백엔드가 없는 모드는 mock과 aws-start뿐 — 사유가 달라 문구도 나눈다
+            raise WebActionError(409, OPS_START_REFUSAL if self.mode == "aws-start" else OPS_MOCK_REFUSAL)
         return self.cleanup
 
     def ops_actions(self, plan_id: str) -> OpsActions:
