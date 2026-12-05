@@ -12,7 +12,7 @@ from typing import Any, Protocol
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
-from .detectors import check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
+from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
     INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
@@ -59,18 +59,32 @@ class Proposer(Protocol):
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]: ...
 
 
+DEFAULT_IDLE_FOR = timedelta(hours=12)
+CLEANUP_ACTIONS = ("stop", "delete")   # 규칙이 정리(cleanup) 제안을 내는 조치 — LLM이 같은 조치를 제안하면 교차 확인한다
+
+
+def rule_cleanup_findings(cloud: Any, now: datetime, active_functions: set[str], action: str,
+                          idle_for: timedelta = DEFAULT_IDLE_FOR) -> list[Finding]:
+    """규칙 제안자가 정리 제안을 만드는 결정적 판단: 중지는 방치 서버(`find_idle_instances`), 삭제는 잔존물(`find_leftovers`).
+    `RuleProposer.propose`와 LLM 제안의 교차 확인(`Pipeline._corroboration_hold`)이 **같은 판단**을 쓰도록 한 곳에 둔다."""
+    if action == "stop":
+        return find_idle_instances(cloud, now, idle_for)
+    if action == "delete":
+        return find_leftovers(cloud, now, active_functions)
+    return []
+
+
 class RuleProposer:
     """규칙 기준선(B0): 방치 인스턴스 → 중지, 잔존 로그 그룹·역할·방치 볼륨 → 삭제 후보, 원본 볼륨이 사라진 스냅샷·태그 없는 서버 → 질문, 공개 함수 URL → 경고."""
 
-    def __init__(self, idle_for: timedelta = timedelta(hours=12)) -> None:
+    def __init__(self, idle_for: timedelta = DEFAULT_IDLE_FOR) -> None:
         self.idle_for = idle_for
 
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
         out: list[Item] = []
-        for f in find_idle_instances(cloud, now, self.idle_for):
-            out.append(Item(f.resource_id, "instance", "cleanup", "stop", f.reason, f.evidence))
-        for f in find_leftovers(cloud, now, active_functions):
-            out.append(Item(f.resource_id, f.kind, "cleanup", "delete", f.reason, f.evidence))
+        for action in CLEANUP_ACTIONS:
+            for f in rule_cleanup_findings(cloud, now, active_functions, action, self.idle_for):
+                out.append(Item(f.resource_id, f.kind, "cleanup", action, f.reason, f.evidence))
         for f in find_orphan_snapshots(cloud, now):                 # 원본 볼륨이 사라진 스냅샷: 묻기만 한다(지우면 되돌릴 수 없고 게이트도 스냅샷을 다루지 않음)
             out.append(Item(f.resource_id, "snapshot", "ask_owner", "none", f.reason, f.evidence))
         for r in cloud.list_inventory(["instance"]):
@@ -298,13 +312,26 @@ class Pipeline:
             return f"Recycle Bin 볼륨 규칙 있음(최대 {days}일 복구, 대상 태그 범위는 확인 안 함)"
         return "Recycle Bin 볼륨 규칙 없음(삭제하면 영구 삭제)"
 
-    def _stop_corroborated(self, item: Item) -> bool:
-        """중지 제안의 결정적 확인(보안-2, D-070 ②). 규칙 제안은 탐지기 자체라 통과다. LLM 제안이 「실행 중·env=test」 같은
-        누구에게나 맞는 사실만 인용해도 근거 대조는 통과하므로, **결정적 방치 탐지기가 같은 서버를 방치로 볼 때만** 승인을 묻는다."""
-        if item.action != "stop" or item.proposer == "rule":
-            return True
-        idle_for = getattr(self.proposer, "idle_for", None) or RuleProposer().idle_for
-        return item.resource_id in {f.resource_id for f in find_idle_instances(self.cloud, self.clock.now(), idle_for)}
+    def _corroboration_hold(self, item: Item) -> tuple[str, str] | None:
+        """LLM 정리 제안의 결정적 교차 확인(중지는 보안-2, D-070 ②; 삭제도 같은 규칙). 통과면 None, 아니면 `held` 감사 기록을 남기고
+        (결과, 코드)를 돌려준다 — 호출하는 쪽은 그대로 기록하고 끝낸다(승인 요청·백업 없음).
+        근거 대조는 「실행 중·env=test」「state=available」 같은 누구에게나 맞는 사실 하나로도 통과하므로, **규칙 제안자와 같은 판단
+        (`rule_cleanup_findings`)이 같은 자원을 같은 조치·종류의 정리 대상으로 볼 때만** 승인을 묻는다. 규칙 제안은 그 판단 자체라 통과다.
+        - 판단이 아니라고 하면 `EVIDENCE_MISMATCH`·`<조치>_not_corroborated`(중지의 `stop_not_corroborated`는 기존 기록과 같다)
+        - 판단용 조회가 실패하면 통과로 보지 않고 `HELD`·같은 코드로 보류한다(fail-closed). 감사 기록에 오류 종류를 남긴다."""
+        if item.proposer == "rule" or item.action not in CLEANUP_ACTIONS:
+            return None
+        code, details = f"{item.action}_not_corroborated", {"proposer": item.proposer}
+        idle_for = getattr(self.proposer, "idle_for", None) or DEFAULT_IDLE_FOR
+        try:
+            found = rule_cleanup_findings(self.cloud, self.clock.now(), self.active_functions, item.action, idle_for)
+        except Exception as e:                       # 판단을 못 했으면 「아니다」와 같게 다룬다(예외로 실행 전체를 끊지도 않는다)
+            self.audit.append("held", resource_id=item.resource_id, code=code, details={**details, "lookup_error": type(e).__name__})
+            return "HELD", code
+        if (item.resource_id, item.kind) in {(f.resource_id, f.kind) for f in found}:
+            return None
+        self.audit.append("held", resource_id=item.resource_id, code=code, details=details)
+        return "EVIDENCE_MISMATCH", code
 
     def _volumes_of(self, rid: str, kind: str) -> list[str]:
         if kind == "instance":
@@ -392,9 +419,8 @@ class Pipeline:
             self.audit.append("held", resource_id=it.resource_id, code="evidence_mismatch",
                               details={"proposer": it.proposer, "match": n_ok, "mismatch": n_bad, "unverifiable": n_unv})
             self._rec(it, "EVIDENCE_MISMATCH", "evidence_mismatch"); return
-        if not self._stop_corroborated(it):                                                   # LLM 중지 제안: 결정적 탐지기가 방치로 보지 않으면 묻지 않는다
-            self.audit.append("held", resource_id=it.resource_id, code="stop_not_corroborated", details={"proposer": it.proposer})
-            self._rec(it, "EVIDENCE_MISMATCH", "stop_not_corroborated"); return
+        if (held := self._corroboration_hold(it)) is not None:                               # LLM 중지·삭제 제안: 규칙과 같은 판단이 대상으로 보지 않으면 묻지 않는다
+            self._rec(it, *held); return
         if it.action == "delete":
             try:
                 self._prepare_backup(it)                                                     # 3. 복원 검사(필요 시 백업부터)
