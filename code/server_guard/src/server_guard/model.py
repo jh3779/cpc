@@ -43,6 +43,9 @@ class Instance(Resource):
     security_group_ids: list[str] = field(default_factory=list)
     imds: str | None = None                # IMDSv2 강제 여부: "required"(강제) / "optional"(IMDSv1 허용) / None = 알 수 없음(읽지 못함). 생성 뒤 재확인이 읽는다
     instance_profile: str | None = None    # 붙은 인스턴스 프로파일 **이름**(없으면 None). 생성 뒤 재확인이 계획의 `instance_profile`과 비교한다
+    # 종료·중지 보호(D-099 3번). None = 알 수 없음(읽지 못함·읽지 않음) — 삭제 게이트는 모르면 보류한다. 어댑터와 모의 클라우드는 값을 **명시**한다.
+    termination_protection: bool | None = None
+    stop_protection: bool | None = None
     security_group_names: list[str] | None = None   # 붙은 보안 그룹 **이름**(정렬). None = 알 수 없음(읽지 못함)
 
     def __post_init__(self) -> None:
@@ -85,6 +88,7 @@ class DbInstance(Resource):
     multi_az: bool = False
     state: str = "available"
     security_group_ids: list[str] = field(default_factory=list)
+    deletion_protection: bool | None = None       # DB 삭제 보호. None = 알 수 없음(D-099 3번)
 
     def __post_init__(self) -> None:
         self.kind = "db_instance"

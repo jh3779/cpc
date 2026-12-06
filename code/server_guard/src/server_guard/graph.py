@@ -28,7 +28,7 @@ from langgraph.types import Command, interrupt
 from .audit import AuditLog
 from .backup import BackupVerifier
 from .clock import SimClock
-from .executor import IntentLog, execute_delete, execute_stop_traced, resume, stop_denial
+from .executor import STOP_AUDIT_EVENTS, IntentLog, execute_delete, execute_stop_traced, resume, stop_denial
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, ScriptedChannel, format_request
 from .port import AccessDenied, CloudTimeout, CloudUnavailable
@@ -165,6 +165,9 @@ def _triage(rt: GuardRuntime, state: GState) -> dict[str, Any]:
         return _terminal(pl, cur, it, "EVIDENCE_MISMATCH", "evidence_mismatch")
     if (held := pl._corroboration_hold(it)) is not None:                                        # LLM 중지·삭제 제안의 결정적 교차 확인(보안-2와 같은 규칙)
         return _terminal(pl, cur, it, *held)
+    if (protected := pl._protection_hold(it)) is not None:                                      # 보호를 켠 자원은 백업도 승인도 만들지 않고 보존한다(D-099 3번)
+        pl.audit.append("held", resource_id=it.resource_id, code=protected)
+        return _terminal(pl, cur, it, "HELD", protected)
     cur["route"] = "prepare_backup" if it.action == "delete" else "ask_owner"
     return {"cur": cur, "agent": dehydrate(pl)}
 
@@ -257,7 +260,7 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
             return {"cur": cur, "agent": dehydrate(pl)}
         call = execute_stop_traced(pl.cloud, it.resource_id)
         out = call.outcome
-        pl.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=req.request_id,
+        pl.audit.append(STOP_AUDIT_EVENTS[out], request_id=req.request_id,
                         resource_id=it.resource_id, code=out, details={"stop_called": call.called})   # 파이프라인과 같은 기록 — 되돌리기의 근거
         cur["result"] = asdict(pl._rec(it, "EXECUTED" if out == "EXECUTED" else out, out))
     else:

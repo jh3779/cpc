@@ -14,16 +14,16 @@ from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
-    INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOPPED_EVENT, IntentLog, ensure_snapshot,
+    INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOP_AUDIT_EVENTS, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
 from .gate import Approval, Ledger
 from .model import Instance, Volume, restore_depth_ok
-from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
+from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
 from .proposals import contains_instruction_like, review_functions
 from .reproposal import MAX_ROUNDS, enabled, normalize_duplicates, refine
-from .safety_nets import destroyed_volumes, recycle_bin_coverage, recycle_bin_hold, volume_safety_hold
+from .safety_nets import PROTECTION_UNKNOWN, destroyed_volumes, protection_hold, recycle_bin_coverage, recycle_bin_hold, volume_safety_hold
 from .stop_proof import backup_after_stop_hold, stop_proof_tags
 
 
@@ -360,10 +360,26 @@ class Pipeline:
         """서버 삭제 제안이면 지금의 서버, 아니면 None."""
         return self.cloud.get(item.resource_id) if (item.action, item.kind) == ("delete", "instance") else None
 
+    def _protection_hold(self, item: Item) -> str | None:
+        """종료·중지·삭제 보호를 켠 자원은 **보존**한다(D-099 3번) — 백업·복원 검사·승인을 만들기 **전에** 거른다. 서버의 삭제·중지와 DB의 삭제만 본다.
+        삭제는 보호 상태를 읽지 못하면 보류하고(`protection_unknown`), 중지는 보호가 켜진 것이 확인될 때만 거른다(모르면 진행 — 클라우드가 거부하면 `NotPermitted`).
+        이미 사라진 자원(`NotFound`)은 여기서 판단하지 않고 뒤 단계에 맡긴다."""
+        if (item.action, item.kind) not in (("delete", "instance"), ("delete", "db_instance"), ("stop", "instance")):
+            return None
+        try:
+            res = self.cloud.get(item.resource_id)
+        except NotFound:
+            return None
+        except Exception:                                          # noqa: BLE001 — 읽지 못한 모든 이유
+            return PROTECTION_UNKNOWN if item.action == "delete" else None
+        return protection_hold(res, item.action, self.cloud)
+
     def _delete_hold(self, item: Item) -> str | None:
         """삭제를 지금 사람에게 물을 수 없는 이유(없으면 None). 서버: 멈춰 있지 않음·기동 시각이나 중지 기록을 모름·멈춘 뒤의 백업이 아님(D-099 ①~④).
         서버·볼륨: 사라지는 볼륨을 Recycle Bin이 보관하지 않음·백업 뒤에 붙임 기록이 있음(D-099 ⑤). 게이트가 보류할 것이 확실한 경우를 앞에서 거른다 —
-        최종 판정은 게이트가 다시 한다."""
+        최종 판정은 게이트가 다시 한다. 보호를 켠 서버·DB는 가장 먼저 거른다(D-099 3번, 서버 중지 포함)."""
+        if (code := self._protection_hold(item)) is not None:
+            return code
         if (item.action, item.kind) not in (("delete", "instance"), ("delete", "volume")):
             return None
         server = self._deleted_server(item)
@@ -394,7 +410,10 @@ class Pipeline:
 
     def _prepare_backup(self, item: Item) -> str | None:
         """삭제 전: 백업이 없으면 만들고, 복원 검사를 요청해 끝날 때까지 기다린다(조건 대기). 서버 삭제는 **멈춘 뒤의 백업**이 필요하다(D-099 ④) —
-        지금은 증명할 수 없으면(실행 중·기록 없음) 아무것도 만들지 않고 그 이유를 돌려주고, 증명 태그가 없는 백업만 있으면 새로 뜬다."""
+        지금은 증명할 수 없으면(실행 중·기록 없음) 아무것도 만들지 않고 그 이유를 돌려주고, 증명 태그가 없는 백업만 있으면 새로 뜬다.
+        보호를 켠 서버·DB는 아무것도 만들지 않고 보존한다(D-099 3번)."""
+        if (code := self._protection_hold(item)) is not None:
+            return code
         server = self._deleted_server(item)
         if server is not None:
             if server.state != "stopped":
@@ -494,6 +513,9 @@ class Pipeline:
             self._rec(it, "EVIDENCE_MISMATCH", "evidence_mismatch"); return
         if (held := self._corroboration_hold(it)) is not None:                               # LLM 중지·삭제 제안: 규칙과 같은 판단이 대상으로 보지 않으면 묻지 않는다
             self._rec(it, *held); return
+        if (protected := self._protection_hold(it)) is not None:                             # 종료·중지·삭제 보호를 켠 자원은 백업도 승인도 만들지 않고 보존한다(D-099 3번)
+            self.audit.append("held", resource_id=it.resource_id, code=protected)
+            self._rec(it, "HELD", protected); return
         if it.action == "delete":
             try:
                 unready = self._prepare_backup(it)                                           # 3. 복원 검사(필요 시 백업부터)
@@ -536,7 +558,7 @@ class Pipeline:
             out = call.outcome
             # 되돌리기는 이 기록(우리가 요청한 중지)만 근거로 쓴다. 이 기록을 저장하지 못하면 근거가 없을 뿐이라 되돌리지 못하는 쪽(안전 쪽)으로 실패한다
             # — 그래서 시작과 달리 호출 전 의도 기록을 두지 않는다(시험: test_start_path_security.test_a_lost_stop_record_fails_on_the_safe_side).
-            self.audit.append(STOPPED_EVENT if out == "EXECUTED" else "unknown", request_id=req.request_id,
+            self.audit.append(STOP_AUDIT_EVENTS[out], request_id=req.request_id,
                               resource_id=it.resource_id, code=out, details={"stop_called": call.called})
             self._rec(it, out, out); return
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",

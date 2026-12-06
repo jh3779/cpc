@@ -35,6 +35,10 @@ class NotSupported(CloudError):
     pass
 
 
+class NotPermitted(CloudError):
+    """서비스가 호출을 **거부해 아무 일도 없었다**(종료·중지·삭제 보호를 켠 자원 등). 권한 거부(`AccessDenied`)와 달리 자원 쪽 설정 때문이다."""
+
+
 class PartiallyCreated(CloudError):
     """첫 생성은 성공했는데 뒤 설정이 실패했고 **되돌리기도 실패해** 자원이 남았을 수 있다. `resource_id`: 이미 만들어진 자원의 ID, `cause`: 뒤 설정의 오류 코드.
     '만들어지지 않았다'가 아니다 — 호출하는 쪽은 이 ID를 잃지 않고 복구가 필요한 상태로 기록한다(리뷰 #64 3-4)."""

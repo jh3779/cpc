@@ -29,7 +29,7 @@ from .model import (  # noqa: F401 — 분리 전 모듈 최상위 이름 보존
     DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, RestoreCheck, Resource, ResourceSpec, Role,
     SecurityGroup, Snapshot, Volume)
 from .port import (  # noqa: F401
-    DB_KINDS, METHODS, AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
+    DB_KINDS, METHODS, AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported,
     PartiallyCreated, ResourceInUse,
 )
 
@@ -200,7 +200,7 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
         elif kind == "instance_profile":
             self._delete_instance_profile(resource_id)
         elif kind == "db_instance":
-            self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
+            self._delete_db_instance(resource_id)
         else:
             # 종류를 모르면 get()과 같은 판정(sg- 이름은 _identify_named)을 재사용한다 — 독자적으로 먼저 종류를 추측하면(이전
             # 방식: 인스턴스 프로파일을 역할보다 먼저 확인) 게이트가 확인한 자원과 실제로 지워지는 자원이 어긋날 수 있다
@@ -212,7 +212,7 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
             if isinstance(res, DbSnapshot):
                 self.rds.delete_db_snapshot(DBSnapshotIdentifier=resource_id)
             elif isinstance(res, DbInstance):
-                self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
+                self._delete_db_instance(resource_id)
             elif isinstance(res, InstanceProfile):
                 self._delete_instance_profile(resource_id)
             else:
@@ -339,6 +339,8 @@ def _translate(exc: Exception) -> Exception | None:
         code = exc.response.get("Error", {}).get("Code", "")
         if code in _DENIED:
             return AccessDenied(code)
+        if code == "OperationNotPermitted":
+            return NotPermitted(code)          # 호출이 거부돼 아무 일도 없었다(종료·중지 보호 등, D-099 3번) — 분류하지 않으면 날것의 예외로 샌다
         if code in _BUSY:
             return ResourceInUse(code)
         if code in _EXISTS:

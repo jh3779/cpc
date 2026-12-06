@@ -112,6 +112,19 @@ class _ComputeMixin:
             start = p["Timestamp"]
         return last, (start, min(recent[-1]["Timestamp"] + step, now))
 
+    def read_protection(self, instance_id: str) -> tuple[bool | None, bool | None]:
+        """(종료 보호, 중지 보호) — **보호 확인이 필요한 곳(삭제 게이트·사전 보류·중지 재확인)만** 부른다. `get()`은 읽지 않는다(서버 조회마다 호출이 두 번 늘고, 보호가
+        필요 없는 흐름(시작 흐름 등)의 권한 범위까지 넓어진다 — 시작용 정책 시험이 잡았다). 읽지 못했거나 불리언이 아니면 None(모름) — 「보호 없음」으로 읽지 않는다(D-099 3번).
+        새 읽기 권한 `ec2:DescribeInstanceAttribute`가 필요하다(정리용 정책에는 아직 없다, 정책 변경은 별도 확인 ⬜)."""
+        out: list[bool | None] = []
+        for attribute, key in (("disableApiTermination", "DisableApiTermination"), ("disableApiStop", "DisableApiStop")):
+            try:
+                value = self.ec2.describe_instance_attribute(InstanceId=instance_id, Attribute=attribute)[key]["Value"]
+            except (ClientError, BotoCoreError, KeyError, TypeError):
+                value = None
+            out.append(value if isinstance(value, bool) else None)
+        return out[0], out[1]
+
     def _instances(self, ids: list[str] | None = None) -> list[Instance]:
         out: list[Instance] = []
         kw: dict[str, Any] = {"InstanceIds": ids} if ids else {}

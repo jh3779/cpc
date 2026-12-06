@@ -6,10 +6,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .model import DbInstance, DbSnapshot, RestoreCheck
-from .port import NotFound
+from .port import CloudUnavailable, NotFound, NotPermitted
 
 
 class _DbMixin:
@@ -22,7 +22,30 @@ class _DbMixin:
             publicly_accessible=d.get("PubliclyAccessible", False),
             storage_encrypted=d.get("StorageEncrypted", False),
             multi_az=d.get("MultiAZ", False), state=d.get("DBInstanceStatus", ""),
+            deletion_protection=d.get("DeletionProtection") if isinstance(d.get("DeletionProtection"), bool) else None,   # 응답에 없으면 「모름」(D-099 3번)
         )
+
+    def _delete_db_instance(self, resource_id: str) -> None:
+        """DB를 지운다. 삭제 보호 때문에 거부되면 `NotPermitted`(아무 일도 없었다)로 옮긴다. `InvalidParameterCombination`은 다른 검증 오류에도 쓰는 코드라
+        **보호가 켜진 것을 다시 읽어 확인한 경우에만** 옮기고, 아니면 원래 오류를 그대로 낸다."""
+        try:
+            self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "InvalidParameterCombination":
+                protected = self._db_deletion_protected(resource_id)
+                if protected is True:
+                    raise NotPermitted("DeletionProtection") from exc
+                if protected is None:                              # 다시 읽지 못했다 — 보호 때문인지 모른다. 「보호 없음」으로 읽고 원본 예외를 새게 하지 않는다(실행기가 결과 불명으로 기록한다)
+                    raise CloudUnavailable("db_protection_unverified") from exc
+            raise
+
+    def _db_deletion_protected(self, resource_id: str) -> bool | None:
+        """삭제 보호가 켜져 있는가 — True·False, 다시 읽지 못했으면 None(모름). 「읽지 못함」을 「꺼짐」으로 돌려주면 안 된다."""
+        try:
+            value = self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)["DBInstances"][0].get("DeletionProtection")
+        except (ClientError, BotoCoreError, KeyError, IndexError):
+            return None
+        return value if isinstance(value, bool) else None
 
     def _db_instances(self) -> list[DbInstance]:
         out: list[DbInstance] = []

@@ -12,10 +12,10 @@ IAM·보안 그룹·DB·로그 그룹에는 Recycle Bin 조건을 적용하지 �
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
-from .model import Instance, Volume
+from .model import DbInstance, Instance, Volume
 from .port import NotFound
 
 RECYCLE_RESOURCE_TYPE = "EBS_VOLUME"
@@ -113,6 +113,45 @@ def volume_safety_hold(cloud: Any, res: Any, backups: Mapping[str, str]) -> str 
     if (code := recycle_bin_hold(cloud, volumes)) is not None:
         return code
     return attach_after_backup_hold(cloud, {v.id: backups[v.id] for v in volumes if v.id in backups})
+
+
+# ---------------------------------------------------------------- 종료·중지·삭제 보호(D-099 3번)
+PROTECTED_TERMINATION = "protected_from_termination"    # 서버의 종료 보호가 켜져 있다
+PROTECTED_DELETION = "protected_from_deletion"          # DB의 삭제 보호가 켜져 있다
+PROTECTED_STOP = "protected_from_stop"                  # 서버의 중지 보호가 켜져 있다
+PROTECTION_UNKNOWN = "protection_unknown"               # 삭제할 자원의 보호 상태를 읽지 못했다
+
+
+def with_protection(cloud: Any, res: Any) -> Any:
+    """서버의 보호 설정을 **읽어 채운** 사본. 클라우드가 `read_protection`을 제공하면(실제 어댑터) 그것으로 읽는다 — 못 읽으면 (None, None), 즉 「모름」.
+    제공하지 않으면(모의 클라우드) 자원이 이미 가진 값을 그대로 쓴다. DB의 삭제 보호는 조회 응답에 이미 들어 있어 읽지 않는다."""
+    fn = getattr(cloud, "read_protection", None)
+    if cloud is None or not isinstance(res, Instance) or not callable(fn):
+        return res
+    try:
+        termination, stop = fn(res.id)
+    except Exception:                                            # noqa: BLE001 — 읽지 못한 모든 이유는 「모름」이다
+        termination, stop = None, None
+    return replace(res, termination_protection=termination, stop_protection=stop)
+
+
+def protection_hold(res: Any, action: str, cloud: Any = None) -> str | None:
+    """보호를 켠 자원은 **보존**한다(CPC는 보호를 켜지도 풀지도 않는다). 보류 이유 코드, 없으면 None. 순수 함수다.
+    삭제는 보호가 꺼져 있다고 **확인된** 경우만 통과한다 — `None`이나 불리언이 아닌 값은 읽지 못한 것이라 보류(`protection_unknown`).
+    중지는 중지 보호가 켜진 것이 확인될 때만 거른다 — 모르면 시도하고 클라우드가 거부하게 둔다(중지는 되돌릴 수 있고, 거부는 `NotPermitted`로 분류된다).
+    종료 보호와 중지 보호는 서로 다른 설정이라 한쪽이 다른 쪽을 막지 않는다. `cloud`를 주면 서버의 보호를 그 클라우드에서 읽어 판정한다(`with_protection`)."""
+    res = with_protection(cloud, res)
+    if action == "delete":
+        if isinstance(res, Instance):
+            flag, code = res.termination_protection, PROTECTED_TERMINATION
+        elif isinstance(res, DbInstance):
+            flag, code = res.deletion_protection, PROTECTED_DELETION
+        else:
+            return None                                          # 보호 개념이 없는 종류
+        return code if flag is True else None if flag is False else PROTECTION_UNKNOWN
+    if action == "stop" and isinstance(res, Instance) and res.stop_protection is True:
+        return PROTECTED_STOP
+    return None
 
 
 # ---------------------------------------------------------------- 지운 뒤 재검사

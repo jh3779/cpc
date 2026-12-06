@@ -19,9 +19,9 @@ except ImportError:                                               # pragma: no c
 from .detectors import function_of_log_group
 from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
-from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
+from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
-from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, recheck_after_delete
+from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, protection_hold, recheck_after_delete
 
 
 @dataclass
@@ -226,6 +226,8 @@ def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froze
         return "target_unavailable"
     if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
         return "out_of_scope"
+    if (code := protection_hold(res, "stop", cloud)) is not None:        # 승인 뒤에 중지 보호가 켜졌다 — 보존한다(D-099 3번). 모르면(None) 시도하고 클라우드가 거부하게 둔다
+        return code
     last = getattr(res, "last_activity_at", None)
     if last is None:                                              # 활동 시각을 읽지 못했다 — "활동 없음"으로 읽지 않는다(보류 쪽, #162 자동 리뷰)
         return "activity_unknown"
@@ -278,6 +280,8 @@ def execute_stop_traced(cloud: Any, instance_id: str) -> StopCall:
         return StopCall("UNKNOWN", called)
     except AccessDenied:
         return StopCall("DENIED", False)     # 권한이 막았다 — 중지가 일어나지 않았다
+    except NotPermitted:
+        return StopCall("DENIED", False)     # 서비스가 거부했다(중지 보호 등) — 중지가 일어나지 않았다
     except CloudError:                       # 상태 불일치·대상 없음 등: 성공으로 세지 않고 다시 읽어 확정하도록 보류
         return StopCall("UNKNOWN", called)
 
@@ -548,6 +552,7 @@ class PowerMark(Enum):
 
 STOPPED_EVENT = "stopped"
 INTENT_EVENT, START_INTENT_CODE = "intent", "start"   # 시작 호출 **직전**의 의도 기록(다른 과금·삭제 호출 전 기록과 같은 이벤트 이름)
+STOP_AUDIT_EVENTS: dict[PowerOutcome, str] = {"EXECUTED": STOPPED_EVENT, "UNKNOWN": "unknown", "DENIED": "denied"}   # 중지 결과 → 감사 이벤트. 거부(권한·보호)는 서버 상태를 바꾸지 않았으므로 「결과 불명」이 아니다
 START_AUDIT_EVENTS: dict[PowerOutcome, str] = {"EXECUTED": "started", "UNKNOWN": "start_unknown", "DENIED": "denied"}   # 시작 결과 → 감사 이벤트
 _START_ATTEMPTS = frozenset({START_AUDIT_EVENTS["EXECUTED"], START_AUDIT_EVENTS["UNKNOWN"]})   # 서버 상태를 바꿨을 수 있는 시작(거부는 아무것도 바꾸지 않았다)
 
@@ -611,7 +616,7 @@ def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: An
     alog = gate.get("audit")
     result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, **gate)
     notable = result.status == "UNKNOWN" or (                    # EXECUTED는 _execute_delete가 의도를 확정하기 **전에** 이미 남겼다
-        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use")
+        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use", "not_permitted")
         and "approval_claimed" not in result.decision.reasons) or (
         result.status == "DENIED" and result.decision is not None and "approval_claimed" in result.decision.reasons)
     if alog is not None and notable:   # 게이트 판정 자체는 _execute_delete가 이미 기록했다
@@ -658,6 +663,9 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     except AccessDenied:
         intents.release(approval.request_id)                      # 권한이 막아 삭제가 일어나지 않았음이 확실하다 — 선점을 푼다(승인은 쓰지 않음)
         return ExecResult("DENIED", Decision(Verdict.DENY, "access_denied", ("access_denied",)), audit)
+    except NotPermitted:                                          # 서비스가 호출을 거부했다(승인 뒤에 켠 종료·삭제 보호 등) — 삭제가 일어나지 않았음이 확실하다(D-099 3번)
+        intents.release(approval.request_id)                      # 선점을 풀어 승인은 쓰지 않는다(보호를 푼 뒤 같은 승인으로 다시 시도할 수 있다)
+        return ExecResult("DENIED", Decision(Verdict.DENY, "not_permitted", ("not_permitted",)), audit)
     except ResourceInUse:                                         # 클라우드가 「아직 쓰는 중」이라 거부(예: 프로파일이 담은 역할, 붙어 있는 볼륨)
         intents.release(approval.request_id)                      # 삭제가 일어나지 않았음이 확실하다 — 선점을 풀어 승인은 쓰지 않는다(D-071, 같은 승인 재실행 가능)
         return ExecResult("DENIED", Decision(Verdict.DENY, "resource_in_use", ("resource_in_use",)), audit)
