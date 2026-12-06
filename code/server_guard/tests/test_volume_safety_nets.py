@@ -15,6 +15,7 @@ from server_guard.executor import DurableIntentLog, IntentLog, execute_delete, r
 from server_guard.gate import Ledger, Verdict, evaluate_delete
 from server_guard.pipeline import Item, Pipeline, ScriptedChannel
 from server_guard.port import AccessDenied, CloudUnavailable
+from server_guard.safety_nets import plan_delete
 
 from conftest import MANIFEST, World
 
@@ -427,3 +428,44 @@ def test_a_confirmed_leftover_is_not_downgraded_when_a_later_lookup_fails(monkey
     run_delete(w, vid, audit)
     [e] = check_events(audit)
     assert e["code"] == "residual" and e["details"]["findings"] == [f"target_remains:{vid}", "check_incomplete"]
+
+
+# ---------------------------------------------------------------- 삭제가 아직 진행 중일 때의 재시작(#292 두 번째 자동 리뷰)
+def test_resume_keeps_the_intent_while_the_target_is_still_going_away_and_rechecks_once_it_is_gone():
+    """`deleting`(볼륨)·`shutting-down`(서버)은 아직 조회되지만 삭제가 진행 중이다 — 「삭제 실패」로 의도를 닫으면 재검사가 영영 빠진다."""
+    w = World()
+    vid = lone_volume(w)
+    intents, audit = IntentLog(), AuditLog(w.clock.now)
+    plan = plan_delete(w.cloud, vid, w.verifier)
+    assert intents.claim(f"req-{vid}", "delete", vid, plan.to_json())
+    w.fake._resources[vid].state = "deleting"                                  # DeleteVolume은 받았지만 아직 사라지지 않음
+    assert resume(w.cloud, Ledger(), intents, audit) == {f"req-{vid}": "UNKNOWN"}
+    assert [e["resource_id"] for e in intents.pending()] == [vid] and check_events(audit) == []
+    del w.fake._resources[vid]                                                 # 이제 사라짐
+    assert resume(w.cloud, Ledger(), intents, audit) == {f"req-{vid}": "RECOVERED_EXECUTED"}
+    [e] = check_events(audit)
+    assert e["code"] == "clean" and intents.pending() == []
+
+
+@pytest.mark.parametrize("state", ["deleting", "shutting-down", "terminated"])
+def test_a_target_that_is_going_away_is_not_reported_as_remaining(monkeypatch, state):
+    w = World()
+    vid = lone_volume(w)
+    real_delete = w.fake.delete
+    def delete(rid, kind=None):                                                # 삭제 호출은 받았고 대상은 사라지는 중
+        w.fake._resources[rid].state = state
+    monkeypatch.setattr(w.fake, "delete", delete)
+    audit = AuditLog(w.clock.now)
+    run_delete(w, vid, audit)
+    [e] = check_events(audit)
+    assert e["code"] == "clean", e
+
+
+def test_a_target_that_is_still_in_use_after_a_delete_call_is_reported(monkeypatch):
+    w = World()
+    vid = lone_volume(w)
+    monkeypatch.setattr(w.fake, "delete", lambda *a, **k: None)
+    audit = AuditLog(w.clock.now)
+    run_delete(w, vid, audit)
+    [e] = check_events(audit)
+    assert e["code"] == "residual" and e["details"]["findings"] == [f"target_remains:{vid}"]

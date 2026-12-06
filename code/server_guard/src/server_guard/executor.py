@@ -21,7 +21,7 @@ from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
-from .safety_nets import DeletePlan, plan_delete, recheck_after_delete
+from .safety_nets import DeletePlan, is_going_away, plan_delete, recheck_after_delete
 
 
 @dataclass
@@ -529,10 +529,12 @@ def _resume_retention(cloud: Any, resource_id: str) -> str:
 
 def _resume_delete(cloud: Any, resource_id: str) -> str:
     try:
-        cloud.get(resource_id)
+        res = cloud.get(resource_id)
     except NotFound:
         return "RECOVERED_EXECUTED"
     except (CloudTimeout, CloudUnavailable):
+        return "UNKNOWN"
+    if is_going_away(res):                                         # 삭제 호출은 받았고 아직 사라지는 중 — 실패로 닫지 않고 의도를 남겨 다음 시작에서 부재를 확인한다
         return "UNKNOWN"
     return "NEW_APPROVAL_REQUIRED"
 

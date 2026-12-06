@@ -157,9 +157,9 @@ def plan_delete(cloud: Any, resource_id: str, verifier: Any) -> DeletePlan | Non
         return None
 
 
-def _going_away(res: Any) -> bool:
-    """아직 조회되지만 이미 사라지는 중인 것(종료 중인 서버, 삭제 중인 DB)."""
-    return (isinstance(res, Instance) and res.state in ("shutting-down", "terminated")) or getattr(res, "status", "") == "deleting"
+def is_going_away(res: Any) -> bool:
+    """아직 조회되지만 이미 사라지는 중인 것(종료 중·종료된 서버, 삭제 중인 볼륨·DB). 삭제 호출은 받았고 부재가 아직 확인되지 않았다."""
+    return getattr(res, "state", "") in ("shutting-down", "terminated", "deleting") or getattr(res, "status", "") == "deleting"
 
 
 def recheck_after_delete(cloud: Any, plan: DeletePlan | None) -> tuple[str, list[str]]:
@@ -169,7 +169,7 @@ def recheck_after_delete(cloud: Any, plan: DeletePlan | None) -> tuple[str, list
     findings: list[str] = []
     try:
         try:
-            if not _going_away(cloud.get(plan.resource_id)):
+            if not is_going_away(cloud.get(plan.resource_id)):
                 findings.append(f"target_remains:{plan.resource_id}")
         except NotFound:
             pass
