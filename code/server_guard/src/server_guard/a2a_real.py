@@ -213,7 +213,7 @@ def interpret(task: Task) -> RestoreCheck:
     st = task.status.state
     text = task.status.message.parts[0].text if task.status.message.parts else ""
     if st in (TaskState.TASK_STATE_SUBMITTED, TaskState.TASK_STATE_WORKING):
-        return RestoreCheck("RUNNING", "content")
+        return RestoreCheck("RUNNING", "shallow")
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
@@ -303,7 +303,7 @@ class RemoteBackedCloud:
         side: A2AAgentSide = self._side_ref[0]
         if side.err is not None:
             raise CloudUnavailable(side.err)
-        return side.last or RestoreCheck("RUNNING", "content")
+        return side.last or RestoreCheck("RUNNING", "shallow")
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._fake, name)

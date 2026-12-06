@@ -66,7 +66,7 @@ CASES: dict[str, tuple[str, str, bool]] = {
     "E35": ("DENIED", "backup_denied", False),
 }
 # 알려진 빈틈: 사례 ID → (지금의 실제 결과, 이유). 문서 표의 「실제」 칸은 이 값과 같아야 한다
-KNOWN_GAPS: dict[str, tuple[tuple[str, str, bool], str]] = {}   # E08(D-067 ② 복원 검사 깊이)은 2026-12-06(일) D-100 구현으로 해소
+KNOWN_GAPS: dict[str, tuple[tuple[str, str, bool], str]] = {}   # E08(D-067 ② 복원 검사 깊이)은 2026-12-06(일) D-067 ② 구현으로 해소
 DEMO_CASES = {"E01": "④", "E02": "⑨", "E04": "⑩", "E17": "③", "E18": "⑦", "E23": "⑤", "E25": "⑥", "E26": "⑧",
               "E28": "①", "E29": "②", "E30": "⑪"}
 VARIANT_CASES = {"E33": "②", "E34": "⑥", "E35": "prod"}

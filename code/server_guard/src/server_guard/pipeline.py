@@ -256,7 +256,7 @@ class Pipeline:
     approvers: frozenset[str] = frozenset({"owner"})
     policy_version: str = "v1"
     max_backup_age: timedelta = timedelta(hours=24)
-    required_restore_depth: str = "content"       # 삭제가 요구하는 복원 검사 깊이(D-067 ②·D-100). 낮추려면 새 결정이 필요하다
+    required_restore_depth: str = "content"       # 삭제가 요구하는 복원 검사 깊이(D-067 ②). 낮추려면 새 결정이 필요하다
     approval_ttl: timedelta = timedelta(hours=3)
     response_wait: timedelta = timedelta(hours=2)
     poll: timedelta = timedelta(minutes=5)

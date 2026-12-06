@@ -1230,7 +1230,7 @@ class CleanupBackend:
         st = v.status(vid)
         s.pipeline.audit.append("proposed", resource_id=vid, code="backup_prepared", details={"status": s.pipeline._backup_note([vid])})
         return (st is not None and st.check is not None and st.check.status == "SUCCEEDED"
-                and restore_depth_ok(st.check.level, s.pipeline.required_restore_depth))   # 게이트가 보류할 깊이면 승인 단계로 보내지 않는다(D-100)
+                and restore_depth_ok(st.check.level, s.pipeline.required_restore_depth))   # 게이트가 보류할 깊이면 승인 단계로 보내지 않는다(D-067 ②)
 
     def snapshot_ids(self, s: CleanupSession) -> list[str]:
         """삭제 대상의 백업(복원 검사에 쓴 가장 최근 완료 스냅샷) ID. 읽지 못한 것은 빼고 지어내지 않는다."""

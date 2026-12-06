@@ -181,7 +181,7 @@ ACCESS_EVENTS: dict[str, str] = {"StartSession": "target", "SendSSHPublicKey": "
                                  "SendSerialConsoleSSHPublicKey": "instanceId"}
 
 
-# 복원 검사의 깊이(낮은 것부터, D-067 ②·D-100). shallow = 복원이 만들어지는지·상태만 · block_integrity = 스냅샷 블록이 손상 없이 읽힘
+# 복원 검사의 깊이(낮은 것부터, D-067 ②). shallow = 복원이 만들어지는지·상태만 · block_integrity = 스냅샷 블록이 손상 없이 읽힘
 # (원본과 같다는 뜻이 아니다 — 실제 어댑터 구현 ⬜) · content = 백업 때 저장한 기준 목록과 복원 결과가 같음.
 RESTORE_LEVELS: tuple[str, ...] = ("shallow", "block_integrity", "content")
 

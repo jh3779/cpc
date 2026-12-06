@@ -294,7 +294,7 @@ def test_p6_provision_then_expire_then_cleanup_leaves_nothing_and_every_delete_w
     assert len(mine) == 3
     server = next(r.id for r in world.fake.list_inventory(["instance"]) if r.id in mine)
     world.fake.touch(server)                                                      # 실행 중인 서버는 활동 시각을 읽어야 지운다(D-097) — 만들 때의 시각을 신호로 둔다
-    record_baseline(world, mine)                                                  # 내용 검증의 기준 목록이 있어야 지운다(D-100) — 없으면 아래 시험대로 보류
+    record_baseline(world, mine)                                                  # 내용 검증의 기준 목록이 있어야 지운다(D-067 ②) — 없으면 아래 시험대로 보류
     world.clock.advance(timedelta(days=8))                                        # 사용 기한 경과
     script = {rid: (1, "approve", "owner") for rid in mine}
     pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, script), audit=audit,
@@ -319,7 +319,7 @@ def record_baseline(world, ids):
 
 
 def test_p6_expired_data_volume_without_a_baseline_is_held_without_asking(world):
-    """기준 목록이 없는 볼륨은 얕은 검사만 되므로 만료·승인이 있어도 남고, 사람에게 묻지도 않는다(D-100)."""
+    """기준 목록이 없는 볼륨은 얕은 검사만 되므로 만료·승인이 있어도 남고, 사람에게 묻지도 않는다(D-067 ②)."""
     plan = plan_for(world, ttl=7)
     run(world, plan, approval_for(world, plan))
     mine = {r.id: r.kind for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id}

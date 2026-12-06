@@ -76,7 +76,7 @@ def role_users(cloud: Any, role_id: str, profile: ProviderProfile | None = None)
 
 
 def _check_backup_restore(verifier: Any, ids: list[str], max_backup_age: timedelta, required_depth: str = "content") -> Decision:
-    """자원 ID별로 백업 존재·복원 결과·검사 깊이·신선도를 확인한다(기획서 7-2절 10~11행, 깊이는 D-067 ②·D-100). Instance(볼륨들)·Volume(자기 자신)·
+    """자원 ID별로 백업 존재·복원 결과·검사 깊이·신선도를 확인한다(기획서 7-2절 10~11행, 깊이는 D-067 ②). Instance(볼륨들)·Volume(자기 자신)·
     DbInstance(자기 자신, RDS 스냅샷)가 같은 판정을 쓴다 — verifier만 다르다(BackupVerifier vs DbBackupVerifier)."""
     denies: list[str] = []
     holds: list[str] = []

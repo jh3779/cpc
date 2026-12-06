@@ -306,7 +306,7 @@ def test_a_gate_denial_is_shown_as_a_failure_that_leads_to_re_review():
 
 
 def test_a_shallow_restore_check_fails_the_backup_and_blocks_approval():
-    """기준 목록이 없는 볼륨은 얕은 검사만 성공한다 — 게이트가 보류할 삭제이므로 백업 단계에서 끝내고 승인을 받지 않는다(D-100)."""
+    """기준 목록이 없는 볼륨은 얕은 검사만 성공한다 — 게이트가 보류할 삭제이므로 백업 단계에서 끝내고 승인을 받지 않는다(D-067 ②)."""
     def shallow_world(pid):
         cloud, clock = engine_world(pid)
         for v in [r for r in cloud._inner._resources.values() if r.kind == "volume"]:

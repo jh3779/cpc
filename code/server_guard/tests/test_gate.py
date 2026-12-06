@@ -167,7 +167,7 @@ def good_db_world():
 def test_db_all_conditions_met_allows():
     w, db = good_db_world()
     d = run(w, w.approval(db), db)
-    assert (d.verdict, d.code) == (Verdict.HOLD, "restore_depth_insufficient")     # DB 복원 검사는 늘 얕다 — 기본 요구 깊이(content)에서는 보류(D-100)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "restore_depth_insufficient")     # DB 복원 검사는 늘 얕다 — 기본 요구 깊이(content)에서는 보류(D-067 ②)
     d = evaluate_delete(cloud=w.cloud, ledger=w.ledger, required_depth="shallow", **w.gate(w.approval(db), db, "delete"))
     assert (d.verdict, d.code) == (Verdict.ALLOW, "ok")                            # 깊이 말고는 모든 조건이 맞는다
 

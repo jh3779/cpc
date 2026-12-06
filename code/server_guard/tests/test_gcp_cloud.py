@@ -445,7 +445,7 @@ def test_success_path_snapshot_restore_check_then_delete_keeps_the_snapshot():
     kw = dict(cloud=cloud, verifier=v, resource_id="sg-ok", action="delete", now=NOW, policy_version="v03", approvers=frozenset({"owner"}),
               max_backup_age=timedelta(hours=24))
     held = execute_delete(ledger=Ledger(), intents=IntentLog(), approval=_approval("sg-ok"), **kw)
-    assert (held.status, held.decision.code) == ("HELD", "restore_depth_insufficient") and "sg-ok" in fake.disks    # GCP 복원 검사는 얕다(D-100)
+    assert (held.status, held.decision.code) == ("HELD", "restore_depth_insufficient") and "sg-ok" in fake.disks    # GCP 복원 검사는 얕다(D-067 ②)
     r = execute_delete(ledger=Ledger(), intents=IntentLog(), approval=_approval("sg-ok"), required_depth="shallow", **kw)   # 어댑터의 삭제 동작 확인용
     assert r.status == "EXECUTED" and "sg-ok" not in fake.disks and snap in fake.snapshots
     assert not any(n.startswith("sg-restore-") for n in fake.disks), "복원 검사 결과를 읽은 뒤 임시 디스크를 지운다"
