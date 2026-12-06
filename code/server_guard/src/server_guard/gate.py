@@ -184,6 +184,8 @@ def evaluate_delete(
         blocked = _check_stopped_server(cloud, res, approval)
         if blocked is not None:
             return blocked
+        if not res.volume_ids:                                   # 백업할 대상이 하나도 보이지 않으면 아래 검사가 돌지 않는다 — 통과가 아니라 백업 없음
+            return _deny("no_backup")
         ids, backup_verifier = list(res.volume_ids), verifier
     elif isinstance(res, Volume):
         ids, backup_verifier = [res.id], verifier

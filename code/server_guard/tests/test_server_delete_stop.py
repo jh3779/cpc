@@ -271,3 +271,29 @@ def test_the_mcp_flow_applies_the_same_server_conditions(stopped_ago):
     rec = s.requests[asked["request_id"]]
     rec.status, rec.approver = "approved", "owner"                        # 사람의 승인(자격 검사는 test_mcp_langgraph)
     assert _tool_execute_delete(s, iid, asked["request_id"])["outcome"] == "EXECUTED"
+
+
+# ---------------------------------------------------------------- 백업 증명의 경계(#291 자동 리뷰)
+def test_a_server_with_no_volume_to_back_up_is_never_deleted():
+    """볼륨이 하나도 보이지 않으면 백업 검사가 돌 대상이 없다 — 「검사 통과」가 아니라 「백업 없음」이다."""
+    w = World()
+    iid = w.fake.add_instance(tags={"env": "test", "expires": "2000-01-01"}, last_activity_ago=timedelta(days=2),
+                              stopped_ago=timedelta(days=2))
+    res = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=IntentLog(), **w.gate(w.approval(iid), iid, "delete"))
+    assert (res.status, res.decision.code) == ("DENIED", "no_backup")
+    assert iid in {r.id for r in w.fake.list_inventory(["instance"])}
+    audit = AuditLog(w.clock.now)
+    out = {r.resource_id: (r.outcome, r.code) for r in pipeline(w, [iid], audit).run()}
+    assert out[iid] == ("HELD", "no_backup"), out
+    assert [e for e in audit.entries if e["resource_id"] == iid and e["event"] == "owner_asked"] == []
+
+
+def test_a_backup_started_at_the_same_instant_as_the_stop_record_is_held():
+    """두 시각이 같으면 「중지 뒤」라고 증명되지 않는다."""
+    w = World()
+    iid, vid = w.instance_with_volume(stopped_ago=timedelta(hours=2))
+    stop = w.fake.stop_events(iid, w.fake._resources[iid].last_started_at)[0]
+    sid = w.fake.seed_snapshot(vid, age=timedelta(hours=2), tags=stop_proof_tags(w.fake._resources[iid]))
+    w.fake._resources[sid].created_at = stop.time
+    w.verifier.request(vid); w.clock.advance(timedelta(minutes=21))
+    assert judge(w, w.approval(iid), iid) == (Verdict.HOLD, "backup_not_after_stop")

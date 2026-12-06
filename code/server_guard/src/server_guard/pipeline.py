@@ -365,6 +365,8 @@ class Pipeline:
             return None
         if server.state != "stopped":
             return "server_not_stopped"
+        if not server.volume_ids:
+            return "no_backup"
         backups = {vid: st.snapshot_id for vid in server.volume_ids if (st := self.verifier.status(vid))}
         return backup_after_stop_hold(self.cloud, server, backups)
 

@@ -2,7 +2,7 @@
 
 - 태그: CPC가 스냅샷을 뜨기 **직전에** 서버가 `stopped`이고 마지막 기동 시각을 읽었을 때만 붙인다. 그 뒤에 한 번이라도 켜면 기동 시각이
   달라져 태그가 맞지 않는다.
-- 중지 기록: 마지막 기동 뒤의 `StopInstances`가 있어야 하고 백업은 그 시각 이후에 만들어진 것이어야 한다. 서버 안에서 끈 경우(OS 종료)는
+- 중지 기록: 마지막 기동 뒤의 `StopInstances`가 있어야 하고 백업은 그 시각보다 뒤에 만들어진 것이어야 한다(같은 시각은 증명으로 치지 않는다). 서버 안에서 끈 경우(OS 종료)는
   기록이 없어 보류된다. CloudTrail은 몇 분 늦게 보일 수 있어 그동안도 보류된다(실제 AWS ⬜).
 읽지 못하면 「증명됨」이 아니라 보류다.
 """
@@ -46,6 +46,6 @@ def backup_after_stop_hold(cloud: Any, inst: Instance, snapshot_ids: Mapping[str
             snapshot = next((s for s in cloud.list_snapshots(volume_id) if s.id == snapshot_id), None)
         except CloudError:
             return "collection_failed"
-        if snapshot is None or not has_stop_tags(snapshot, inst) or snapshot.created_at < stopped_at:
+        if snapshot is None or not has_stop_tags(snapshot, inst) or snapshot.created_at <= stopped_at:
             return "backup_not_after_stop"
     return None
