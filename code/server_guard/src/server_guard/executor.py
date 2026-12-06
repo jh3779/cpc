@@ -41,7 +41,7 @@ class IntentLog:
                 e["phase"] = "done"
 
     def pending(self) -> list[dict[str, str]]:
-        return [e for e in self.entries if e["phase"] in ("intent", "closing")]     # 닫는 중(`closing`)도 복구가 마무리해야 하는 미완료다
+        return [e for e in self.entries if e["phase"] in ("intent", "closing", "resolving")]     # 닫는 중(`closing`)·해제 중(`resolving`)도 끝나지 않은 미완료다
 
     # ---- 호출 직전 표시(`dispatching`) -----------------------------------------------------------------
     # 의도를 선점한 뒤 **클라우드 삭제를 부르기 직전에** 이 표시를 남긴다. 표시가 있는 열린 의도는 「호출이 나갔을 수 있다」는 뜻이라,
@@ -74,13 +74,35 @@ class IntentLog:
             if e["request_id"] == request_id and e["phase"] == "closing":
                 e["phase"] = "closed"
 
+    # ---- 사람 해제(`resolve_unknown_dispatch`)의 3단계 전이: begin(선점) → 대상 재확인·감사 기록 → finish(닫음) ----------------------
+    # 해제도 먼저 `resolving`으로 선점해 둬야, 해제가 대상을 읽는 사이 다른 복구가 같은 의도를 「실행됨」으로 확정하는 일이 없다(#300 5차 자동 리뷰). 복구는 `resolving`을 건드리지 않는다.
+    def begin_resolve(self, request_id: str) -> bool:
+        for e in self.entries:
+            if e["request_id"] == request_id and e["action"] == "delete" and e.get("dispatching"):
+                if e["phase"] == "intent":
+                    e["phase"] = "resolving"
+                    return True
+                return e["phase"] == "resolving"                    # 멈췄던 같은 해제를 다시 실행하는 경우 — 이어서 한다
+        return False
+
+    def abort_resolve(self, request_id: str) -> None:
+        """대상이 사라졌거나 읽지 못해 해제하지 않는다 — 열린 의도로 되돌린다."""
+        for e in self.entries:
+            if e["request_id"] == request_id and e["phase"] == "resolving":
+                e["phase"] = "intent"
+
+    def finish_resolve(self, request_id: str) -> None:
+        for e in self.entries:
+            if e["request_id"] == request_id and e["phase"] == "resolving":
+                e["phase"] = "closed"
+
     def entry(self, request_id: str) -> dict[str, str] | None:
         return next((dict(e) for e in self.entries if e["request_id"] == request_id), None)
 
     def unresolved_dispatch(self, resource_id: str) -> list[str]:
         """이 대상에 대해 호출이 나갔을 수 있는데 결과를 아직 모르는(열린) 삭제 요청 ID들."""
         return [e["request_id"] for e in self.entries
-                if e["phase"] == "intent" and e["action"] == "delete" and e.get("dispatching") and e["resource_id"] == resource_id]
+                if e["phase"] in ("intent", "resolving") and e["action"] == "delete" and e.get("dispatching") and e["resource_id"] == resource_id]   # 해제 중인 것도 대상을 계속 막는다
 
     # ---- 승인 선점(D-067 ①) ----------------------------------------------------------------------------
     # 「이 승인이 아직 쓰이지 않았는지 확인 + 선점 저장」을 한 번에 한다. 같은 요청 ID의 항목이 이미 있으면(진행 중 intent·
@@ -207,6 +229,27 @@ class DurableIntentLog(IntentLog):
         with self._locked(True):
             self._load()
             super().finish_close(request_id)
+            self._write()
+
+    def begin_resolve(self, request_id: str) -> bool:
+        with self._locked(True):
+            self._load()
+            before = [e.get("phase") for e in self.entries]
+            ok = super().begin_resolve(request_id)
+            if ok and before != [e.get("phase") for e in self.entries]:
+                self._write()
+            return ok
+
+    def abort_resolve(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().abort_resolve(request_id)
+            self._write()
+
+    def finish_resolve(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().finish_resolve(request_id)
             self._write()
 
     def entry(self, request_id: str) -> dict[str, str] | None:
@@ -820,16 +863,23 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
         return False                                                  # 호출 시각을 모르면 얼마나 기다렸는지 알 수 없다
     if now - dispatched < min_wait:
         return False
+    if not intents.begin_resolve(request_id):                         # 1단계: 해제를 먼저 선점한다 — 다른 복구가 이 의도를 「실행됨」으로 확정하려는 것을 막는다(이미 확정됐으면 False, 아무것도 쓰지 않는다)
+        return False
     try:
         res = cloud.get(entry["resource_id"])
     except (NotFound, CloudTimeout, CloudUnavailable):
-        return False                                                  # 사라졌거나 읽지 못했다 — 닫지 않는다
+        intents.abort_resolve(request_id)
+        return False                                                  # 사라졌거나 읽지 못했다 — 닫지 않는다(열린 의도로 되돌린다)
+    except BaseException:
+        intents.abort_resolve(request_id)
+        raise
     if is_going_away(res):
+        intents.abort_resolve(request_id)
         return False
     audit.append_once("dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed",
                       details={"resolved_by": resolved_by.strip(), "evidence_kind": evidence_kind, "evidence_ref": evidence_ref.strip(),
-                               "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
-    intents.close(request_id)
+                               "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 2단계: 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
+    intents.finish_resolve(request_id)                                # 3단계: 닫는다 — 기록 저장이 실패하면 `resolving`으로 남아 새 승인을 계속 막고 같은 명령을 다시 실행하면 이어진다
     return True
 
 
@@ -856,6 +906,12 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
             ledger.spent.add(rid)
             intents.finish_close(rid)
             outcome[rid] = "NEW_APPROVAL_REQUIRED"
+            continue
+        if e["phase"] == "resolving":                              # 사람이 해제하는 도중이다 — 건드리지 않는다(실행으로 확정하지도 닫지도 않는다). 멈췄다면 같은 해제 명령을 다시 실행한다
+            ledger.spent.add(rid)
+            if audit is not None:
+                audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code="UNKNOWN_CALL_OUTCOME")
+            outcome[rid] = "UNKNOWN_CALL_OUTCOME"
             continue
         confirm = _resume_retention if e["action"] == RETENTION_ACTION else _resume_delete   # 보존 기간 의도는 「사라졌는가」가 아니라 「값이 목표인가」로 본다
         result = confirm(cloud, e["resource_id"])

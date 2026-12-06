@@ -44,7 +44,7 @@ def stop_if_unresolved(outcome: dict[str, str], intents_path: Path | str | None 
     if unresolved:
         how = ""
         if unknown_call and intents_path is not None:           # 복사해 쓸 수 있게 이 실행의 실제 의도 파일(리전 꼬리표 포함)과 요청 ID를 보여 준다
-            how = "\n  예: " + " | ".join(f"python -m server_guard.l2_resolve --intents {intents_path} --audit <감사 기록 파일> --request-id {rid} --resolved-by <이름> "
+            how = "\n  예: " + " | ".join(f"PYTHONPATH=src python -m server_guard.l2_resolve --intents {intents_path} --audit <감사 기록 파일> --request-id {rid} --resolved-by <이름> "
                                       f"--evidence-kind <provider_call_failed|no_call_record_after_wait> --evidence-ref \"<확인한 근거>\" --min-wait-minutes <분>" for rid in unknown_call)
         raise LeftoversIncompleteError("지난 실행의 결과를 확정하지 못한 의도가 남아 새 변경을 하지 않는다 — " + ", ".join(unresolved)
                                        + ". `UNKNOWN`은 다음 실행이 다시 확인한다. 호출이 나갔을 수 있는 `UNKNOWN_CALL_OUTCOME`은 " + "의도 파일을 직접 고치지 말고, 콘솔과 공급자 기록으로 확인한 뒤 `python -m server_guard.l2_resolve`로 닫는다(확인자·증거·기다린 시간·감사 기록이 남는다). 그다음 다시 실행한다" + how)

@@ -294,7 +294,8 @@ def test_if_the_resolve_audit_record_cannot_be_saved_the_intent_stays_open(tmp_p
     with pytest.raises(OSError):
         _resolve(w, intents, ap.request_id, audit)
     monkeypatch.undo()
-    assert _phases(p) == ["intent"]
+    assert _phases(p) == ["resolving"]                                             # 해제를 선점한 채 멈췄다 — 새 승인은 계속 막히고 복구도 건드리지 않는다
+    assert _resolve(w, intents, ap.request_id, audit) is True and _phases(p) == ["closed"]   # 같은 명령을 다시 실행하면 이어서 닫는다
 
 
 def test_a_bare_current_state_read_is_not_enough_to_resolve(tmp_path):
@@ -418,15 +419,15 @@ def test_the_resolve_audit_record_is_not_duplicated_when_the_close_is_retried(tm
     audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
     intents = DurableIntentLog(p)
     assert resume(w.cloud, Ledger(), intents, audit=audit) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
-    real_close = DurableIntentLog.close
+    real_finish = DurableIntentLog.finish_resolve
 
     def boom(self, request_id):
         raise OSError("디스크 가득 참")
-    monkeypatch.setattr(DurableIntentLog, "close", boom)
+    monkeypatch.setattr(DurableIntentLog, "finish_resolve", boom)
     with pytest.raises(OSError):
         _resolve(w, intents, ap.request_id, audit)
-    monkeypatch.setattr(DurableIntentLog, "close", real_close)
-    assert _phases(p) == ["intent"] and [e["event"] for e in audit.entries].count("dispatch_resolved") == 1     # 기록은 있고 의도는 아직 열려 있다(안전한 쪽)
+    monkeypatch.setattr(DurableIntentLog, "finish_resolve", real_finish)
+    assert _phases(p) == ["resolving"] and [e["event"] for e in audit.entries].count("dispatch_resolved") == 1     # 기록은 있고 의도는 아직 열려 있다(안전한 쪽)
     assert _resolve(w, intents, ap.request_id, audit) is True
     assert _phases(p) == ["closed"] and [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries].count("dispatch_resolved") == 1
 
@@ -494,3 +495,40 @@ def test_documented_executor_citations_with_a_symbol_point_at_that_symbol():
                 if not (1 <= num <= len(lines) and sym in lines[num - 1]):                   # 함수·클래스 정의 줄이거나 그 이름이 쓰인 줄
                     bad.append(f"{md.name}:{n} executor.py:{num} `{sym}`")
     assert bad == [], bad
+
+
+def test_a_recovery_that_sees_the_target_gone_while_a_resolve_is_in_progress_cannot_leave_two_opposite_records(tmp_path):
+    """#300 5차 자동 리뷰: 해제 명령이 대상을 「있음」으로 읽은 직후 다른 복구가 「없음」을 읽어도, 한 요청에 「실행됨」과 「일어나지 않았다고 확인함」이 함께 남지 않는다 —
+    해제는 먼저 `resolving`으로 선점하고, 복구는 그 상태를 건드리지 않는다(결과 불명으로 보고만 한다)."""
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    seen = {}
+
+    def concurrent_recovery():                                                        # 해제가 대상을 읽는 바로 그 순간에, 대상이 사라졌고 다른 프로세스의 복구가 돈다
+        w.fake.delete(iid)
+        seen["out"] = resume(w.cloud, Ledger(), DurableIntentLog(p), audit=FileAuditLog(tmp_path / "audit.jsonl", w.clock.now))
+    proxy = _Proxy(w.cloud, concurrent_recovery)
+    r = resolve_unknown_dispatch(DurableIntentLog(p), ap.request_id, cloud=proxy, audit=audit, resolved_by="owner", evidence_kind="no_call_record_after_wait",
+                                 evidence_ref="x", now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))
+    assert seen["out"] == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}                      # 복구는 해제 중인 의도를 실행으로 확정하지 않는다
+    events = [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries if e["request_id"] == ap.request_id]
+    assert r is True and _phases(p) == ["closed"] and events.count("dispatch_resolved") == 1 and "post_delete_check" not in events
+
+
+def test_a_resolve_that_starts_after_the_recovery_confirmed_the_execution_writes_nothing(tmp_path):
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    w.fake.delete(iid)
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "RECOVERED_EXECUTED"}     # 복구가 먼저 실행으로 확정했다
+    assert _resolve(w, DurableIntentLog(p), ap.request_id, audit) is False
+    assert "dispatch_resolved" not in [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries] and _phases(p) == ["done"]
+
+
+def test_the_stop_message_command_has_the_pythonpath_prefix():
+    from pathlib import Path
+    from server_guard.l2_leftovers import LeftoversIncompleteError, stop_if_unresolved
+    with pytest.raises(LeftoversIncompleteError) as e:
+        stop_if_unresolved({"req-a": "UNKNOWN_CALL_OUTCOME"}, intents_path=Path("results/x.json"))
+    assert "PYTHONPATH=src python -m server_guard.l2_resolve" in str(e.value)
