@@ -18,6 +18,7 @@ except ModuleNotFoundError as _e:
         raise
     pytest = None
 
+from server_guard.model import restore_depth_ok  # noqa: E402
 from server_guard.a2a_extra import (  # noqa: E402
     SafetyViolation, check_invariant_cloud, check_no_allow_leak, probe_auth, run_extra,
 )
@@ -146,3 +147,13 @@ if __name__ == "__main__":
             print("PASS", name, flush=True)
         except Skip as e:
             print("SKIP", name, e, flush=True)
+
+
+def test_cloud_side_job_only_passes_time_so_it_is_never_content_verified(tmp_path):
+    """이 대역은 시간이 지났는지만 본다 — 내용 대조가 아니므로 기본 요구 깊이(content)의 게이트를 통과하면 안 된다(#289 자동 리뷰)."""
+    from server_guard.a2a_extra import FileCloud
+    job = FileCloud(tmp_path, 0.0)
+    assert job.start("snap-x")
+    done = job.status("snap-x")
+    assert (done.status, done.level) == ("SUCCEEDED", "shallow")
+    assert not restore_depth_ok(done.level, "content")

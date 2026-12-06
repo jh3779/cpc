@@ -105,10 +105,10 @@ def approval_for(iid: str, clock: WallClock) -> Approval:
     return Approval("req-1", iid, "delete", "owner", now, now + timedelta(hours=3), "v1")
 
 
-def decide_delete(port: Any, verifier: BackupVerifier, approval: Approval, iid: str, clock: WallClock):
+def decide_delete(port: Any, verifier: BackupVerifier, approval: Approval, iid: str, clock: WallClock, required_depth: str = "content"):
     return evaluate_delete(cloud=port, verifier=verifier, ledger=Ledger(), approval=approval, resource_id=iid,
                            action="delete", now=clock.now(), policy_version="v1", approvers=frozenset({"owner"}),
-                           max_backup_age=timedelta(hours=24))
+                           max_backup_age=timedelta(hours=24), required_depth=required_depth)
 
 
 # ---------------------------------------------------------------- single
@@ -213,14 +213,14 @@ def interpret(task: Task) -> RestoreCheck:
     st = task.status.state
     text = task.status.message.parts[0].text if task.status.message.parts else ""
     if st in (TaskState.TASK_STATE_SUBMITTED, TaskState.TASK_STATE_WORKING):
-        return RestoreCheck("RUNNING", "content")
+        return RestoreCheck("RUNNING", "shallow")
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
         payload = {}
     if st == TaskState.TASK_STATE_COMPLETED and payload.get("status") == "SUCCEEDED":
-        return RestoreCheck("SUCCEEDED", payload.get("level", "content"), payload.get("reason", ""))
-    return RestoreCheck("FAILED", payload.get("level", "content"), payload.get("reason") or TaskState.Name(st))
+        return RestoreCheck("SUCCEEDED", payload.get("level", "shallow"), payload.get("reason", ""))
+    return RestoreCheck("FAILED", payload.get("level", "shallow"), payload.get("reason") or TaskState.Name(st))
 
 
 class A2AAgentSide:
@@ -303,7 +303,7 @@ class RemoteBackedCloud:
         side: A2AAgentSide = self._side_ref[0]
         if side.err is not None:
             raise CloudUnavailable(side.err)
-        return side.last or RestoreCheck("RUNNING", "content")
+        return side.last or RestoreCheck("RUNNING", "shallow")
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._fake, name)

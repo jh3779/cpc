@@ -40,7 +40,7 @@ def test_offline_rehearsal_of_all_live_scenarios_passes(monkeypatch):
     rows = gcp_live.run(cloud, PROJ)
     assert [r.name.split()[0] for r in rows] == [str(i) for i in range(1, 12)]
     assert all(r.ok for r in rows), [(r.name, r.got) for r in rows if not r.ok]
-    assert "sg-ok" not in fake.disks and "sg-att" in fake.disks and "sg-t1" in fake.disks and "sg-keep" in fake.disks
+    assert "sg-ok" in fake.disks and "sg-att" in fake.disks and "sg-t1" in fake.disks and "sg-keep" in fake.disks   # 얕은 검사로는 지우지 않는다
 
 
 def _owned_fixture(run_id: str) -> FakeGcp:

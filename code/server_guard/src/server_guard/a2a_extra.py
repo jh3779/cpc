@@ -92,8 +92,8 @@ class FileCloud:
         if j is None:
             return None
         if time.time() >= j["started"] + j["delay"]:
-            return RestoreCheck("SUCCEEDED", "content", "")
-        return RestoreCheck("RUNNING", "content")
+            return RestoreCheck("SUCCEEDED", "shallow", "")            # 시간 경과만 본다 — 내용 대조가 아니다
+        return RestoreCheck("RUNNING", "shallow")
 
 
 def check_invariant_cloud(state_dir: Path, snap: str, allow_ts: float) -> None:
@@ -378,7 +378,8 @@ async def run_extra(fault: str, delay: float, *, store: str = "memory", stale_re
                 svc.start()
             snap = verifier.request(vid)
             await side_ref[0].refresh(snap)
-            d = decide_delete(port_obj, verifier, approval, iid, clock)
+            d = decide_delete(port_obj, verifier, approval, iid, clock,
+                              required_depth="shallow" if cloud_side else "content")   # cloud_side 대역은 재시작 동작만 시험한다(대상은 모의)
             if d.verdict is Verdict.ALLOW:
                 allow_ts = time.time()
                 events = read_events(workdir)

@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 from moto import mock_aws
 
-from conftest import World
+from conftest import World, MANIFEST
 from server_guard.audit import AuditLog
 from server_guard.backup import BackupVerifier
 from server_guard.gate import Approval, Ledger, Verdict
@@ -294,6 +294,7 @@ def test_p6_provision_then_expire_then_cleanup_leaves_nothing_and_every_delete_w
     assert len(mine) == 3
     server = next(r.id for r in world.fake.list_inventory(["instance"]) if r.id in mine)
     world.fake.touch(server)                                                      # 실행 중인 서버는 활동 시각을 읽어야 지운다(D-097) — 만들 때의 시각을 신호로 둔다
+    record_baseline(world, mine)                                                  # 내용 검증의 기준 목록이 있어야 지운다(D-067 ②) — 없으면 아래 시험대로 보류
     world.clock.advance(timedelta(days=8))                                        # 사용 기한 경과
     script = {rid: (1, "approve", "owner") for rid in mine}
     pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, script), audit=audit,
@@ -309,6 +310,30 @@ def test_p6_provision_then_expire_then_cleanup_leaves_nothing_and_every_delete_w
     assert any(e["code"] == "backup_prepared" for e in audit.entries)
 
 
+def record_baseline(world, ids):
+    """백업 때 대조할 기준 목록을 만든 볼륨에 둔다(모의). 시작 흐름은 아직 기준 목록을 만들지 않는다."""
+    for rid in ids:
+        res = world.fake._resources[rid]
+        if res.kind == "volume":
+            res.data_manifest = dict(MANIFEST)
+
+
+def test_p6_expired_data_volume_without_a_baseline_is_held_without_asking(world):
+    """기준 목록이 없는 볼륨은 얕은 검사만 되므로 만료·승인이 있어도 남고, 사람에게 묻지도 않는다(D-067 ②)."""
+    plan = plan_for(world, ttl=7)
+    run(world, plan, approval_for(world, plan))
+    mine = {r.id: r.kind for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id}
+    volume = next(r for r, k in mine.items() if k == "volume")
+    world.clock.advance(timedelta(days=8))
+    audit = AuditLog(world.clock.now)
+    pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, {r: (1, "approve", "owner") for r in mine}),
+                  audit=audit, verifier=BackupVerifier(world.cloud, world.clock.now), proposer=ExpiryProposer())
+    out = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
+    assert out[volume] == ("HELD", "restore_depth_insufficient"), out
+    assert [e for e in audit.entries if e["event"] == "owner_asked" and e["resource_id"] == volume] == []
+    assert volume in {r.id for r in world.fake.list_inventory(["volume"])}
+
+
 def test_p6_expired_server_without_activity_signal_is_held_after_approval(world):
     """활동 신호를 읽지 못한 실행 중 서버는 만료·승인이 있어도 남는다(D-097) — 붙은 데이터 볼륨도 같이 남는다."""
     plan = plan_for(world, ttl=7)
@@ -316,6 +341,7 @@ def test_p6_expired_server_without_activity_signal_is_held_after_approval(world)
     mine = [r for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id]
     server = next(r.id for r in mine if r.kind == "instance")
     volume = next(r.id for r in mine if r.kind == "volume")
+    record_baseline(world, [r.id for r in mine])                                  # 활동 신호만이 걸리는 장면으로 둔다
     world.clock.advance(timedelta(days=8))
     script = {r.id: (1, "approve", "owner") for r in mine}
     pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, script), audit=AuditLog(world.clock.now),
