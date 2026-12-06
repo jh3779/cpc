@@ -260,3 +260,40 @@ def test_unreadable_stop_records_are_unknown_not_absent(moto, monkeypatch, failu
     monkeypatch.setattr(moto.cloud.ct, "lookup_events", lookup_events)
     with pytest.raises(AccessDenied if failure == "denied" else CloudUnavailable):
         moto.cloud.stop_events("i-mine", now - timedelta(days=1))
+
+
+# ---------------------------------------------------------------- 접속 기록의 대상 필드(#293 자동 리뷰)
+@pytest.mark.parametrize("event_name", sorted(__import__("server_guard.model", fromlist=["ACCESS_EVENTS"]).ACCESS_EVENTS))
+@pytest.mark.parametrize("record", ["no_params", "empty_params", "other_field_only", "null_value", "number", "list", "errored_without_params"])
+def test_an_access_record_whose_target_cannot_be_read_is_unknown_not_unrelated(moto, monkeypatch, event_name, record):
+    """대상 필드(`target`·`instanceId`)가 없거나 문자열이 아닌 접속 기록을 「다른 서버의 기록」으로 넘기면 승인 뒤 접속을 놓친다 — 「모름」으로 보류한다."""
+    import json
+    from server_guard.model import ACCESS_EVENTS
+    field = ACCESS_EVENTS[event_name]
+    iid = quiet_instance(moto)
+    put_cpu_every_5min(moto, iid, range(1, 240, 5), lambda m: 1.0)
+    now = datetime.now(timezone.utc)
+    body = {"no_params": {},
+            "empty_params": {"requestParameters": {}},
+            "other_field_only": {"requestParameters": {"unrelated": iid}},
+            "null_value": {"requestParameters": {field: None}},
+            "number": {"requestParameters": {field: 7}},
+            "list": {"requestParameters": {field: [iid]}},
+            "errored_without_params": {"errorCode": "AccessDenied"}}[record]
+    rec = {"EventName": event_name, "EventTime": now, "Username": "alice", "CloudTrailEvent": json.dumps(body)}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events",
+                        lambda **kw: {"Events": [rec] if kw["LookupAttributes"][0]["AttributeValue"] == event_name else []})
+    with pytest.raises(CloudUnavailable):
+        moto.cloud.access_events(iid, now - timedelta(minutes=40))
+    assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unknown"
+
+
+def test_readable_access_records_for_other_servers_are_still_ignored(moto, monkeypatch):
+    """필수화가 정상 기록까지 막지 않는다: 읽을 수 있는 다른 서버의 기록은 무시하고 이 서버의 기록만 돌려준다."""
+    iid = quiet_instance(moto)
+    now = datetime.now(timezone.utc)
+    cloudtrail(monkeypatch, moto, events=[("StartSession", now, {"target": "i-someone-else"}),
+                                          ("SendSSHPublicKey", now, {"instanceId": "i-someone-else"}),
+                                          ("StartSession", now, {"target": iid})])
+    got = moto.cloud.access_events(iid, now - timedelta(minutes=40))
+    assert [(e.name, e.resource_id) for e in got] == [("StartSession", iid)]
