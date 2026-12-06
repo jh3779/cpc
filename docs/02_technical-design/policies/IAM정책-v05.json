@@ -452,6 +452,17 @@
       }
     },
     {
+      "Sid": "DenyTerminateOutsideHomeRegion",
+      "Effect": "Deny",
+      "Action": "ec2:TerminateInstances",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": "ap-northeast-2"
+        }
+      }
+    },
+    {
       "Sid": "CreateSnapshotObjectWithStopProofTags",
       "Effect": "Allow",
       "Action": "ec2:CreateSnapshot",

@@ -17,13 +17,16 @@ from pathlib import Path
 
 import pytest
 
+from dataclasses import replace
+
 from server_guard.start_policy_cases import V03_CASES, V03_REGION, V04_CASES, V05_CASES, evaluate
 
 DIR = Path(__file__).resolve().parents[3] / "docs" / "02_technical-design" / "policies"
 V04 = json.loads((DIR / "IAM정책-v04.json").read_text(encoding="utf-8"))
 V05 = json.loads((DIR / "IAM정책-v05.json").read_text(encoding="utf-8"))
 DENY_SID = "DenyDestructiveAndIdentityChanges"
-ADDED_SIDS = ["ReadProtectionRuleScopeAndSecurityGroups", "TerminateOnlyEnvTestInstances", "DenyTerminateOutsideEnvTest", "CreateSnapshotObjectWithStopProofTags"]
+ADDED_SIDS = ["ReadProtectionRuleScopeAndSecurityGroups", "TerminateOnlyEnvTestInstances", "DenyTerminateOutsideEnvTest", "DenyTerminateOutsideHomeRegion",
+              "CreateSnapshotObjectWithStopProofTags"]
 ADDED_ACTIONS = {"ec2:DescribeInstanceAttribute", "ec2:DescribeSecurityGroups", "rbin:GetRule", "ec2:TerminateInstances"}
 
 
@@ -41,7 +44,7 @@ def allowed_actions(policy):
 
 
 # ---------------------------------------------------------------- v04 대비 바뀐 것
-def test_v05_changes_only_the_one_deny_statement_and_adds_four_after_the_rest():
+def test_v05_changes_only_the_one_deny_statement_and_adds_the_new_ones_after_the_rest():
     n = len(V04["Statement"])
     changed = [a["Sid"] for a, b in zip(V04["Statement"], V05["Statement"][:n]) if a != b]
     assert changed == [DENY_SID]                                                       # v04의 나머지 27개 문장은 한 글자도 바뀌지 않았다
@@ -78,8 +81,13 @@ def test_v05_still_meets_every_earlier_expectation_except_terminating_a_server(c
     assert evaluate(V05, case) == case.expect, f"{case.id} {case.action} — {case.note}"
 
 
+def home_region(case):
+    """종료 사례는 요청 리전을 서울로 명시해 평가한다 — 판정기의 기본 요청 리전은 시드니라 명시하지 않으면 리전 거부가 먼저 걸려 태그 조건을 가린다."""
+    return replace(case, context={**case.context, "aws:RequestedRegion": [V03_REGION]}) if case.action == "ec2:TerminateInstances" else case
+
+
 def test_the_one_intentional_reversal_is_terminating_an_env_test_server():
-    flipped = [c for c in [*V03_CASES, *V04_CASES] if evaluate(V05, c) != c.expect]
+    flipped = [c for c in map(home_region, [*V03_CASES, *V04_CASES]) if evaluate(V05, c) != c.expect]
     assert [(c.id, c.action, c.expect, evaluate(V05, c)) for c in flipped] == [("V30", "ec2:TerminateInstances", "deny", "allow")]
 
 
@@ -99,11 +107,23 @@ def test_the_explicit_deny_still_blocks_out_of_scope_terminates_even_if_another_
     """역할에 다른 정책이 종료를 넓게 허용해도(예: 실수로 붙은 정책) 범위 밖 종료는 명시 거부가 막는다 — 이 문장을 빼면 사례가 뒤집힌다."""
     wide = copy.deepcopy(V05)
     wide["Statement"].append({"Sid": "OopsAnotherPolicy", "Effect": "Allow", "Action": "ec2:TerminateInstances", "Resource": "*"})
-    cases = {c.id: c for c in V05_CASES if c.id in ("Y10", "Y11")}
-    assert {i: evaluate(wide, c) for i, c in cases.items()} == {"Y10": "deny", "Y11": "deny"}
-    no_deny = copy.deepcopy(wide)
-    no_deny["Statement"] = [s for s in no_deny["Statement"] if s["Sid"] != "DenyTerminateOutsideEnvTest"]
-    assert {i: evaluate(no_deny, c) for i, c in cases.items()} == {"Y10": "allow", "Y11": "allow"}
+    cases = {c.id: c for c in V05_CASES if c.id in ("Y10", "Y11", "Y12")}
+    assert {i: evaluate(wide, c) for i, c in cases.items()} == {"Y10": "deny", "Y11": "deny", "Y12": "deny"}      # 태그 밖(운영·무태그)과 리전 밖(#297 자동 리뷰) 모두
+    no_tag_deny = copy.deepcopy(wide)
+    no_tag_deny["Statement"] = [s for s in no_tag_deny["Statement"] if s["Sid"] != "DenyTerminateOutsideEnvTest"]
+    assert {i: evaluate(no_tag_deny, c) for i, c in cases.items()} == {"Y10": "allow", "Y11": "allow", "Y12": "deny"}   # 태그 거부는 태그 사례만 지킨다
+    no_region_deny = copy.deepcopy(wide)
+    no_region_deny["Statement"] = [s for s in no_region_deny["Statement"] if s["Sid"] != "DenyTerminateOutsideHomeRegion"]
+    assert {i: evaluate(no_region_deny, c) for i, c in cases.items()} == {"Y10": "deny", "Y11": "deny", "Y12": "allow"}  # 리전 거부는 리전 사례만 지킨다
+
+
+def test_the_region_deny_is_a_separate_statement_pinned_to_the_same_region_as_the_terminate_allow():
+    """태그 조건과 한 문장에 합치면 두 조건이 **모두** 어긋날 때만 거부된다 — 그래서 별도 문장이다. 허용문의 리전과 어긋나지 않게 같은 값을 쓴다."""
+    deny, allow = by_sid(V05, "DenyTerminateOutsideHomeRegion"), by_sid(V05, "TerminateOnlyEnvTestInstances")
+    assert deny["Effect"] == "Deny" and deny["Action"] == "ec2:TerminateInstances" and deny["Resource"] == "*"
+    assert deny["Condition"] == {"StringNotEquals": {"aws:RequestedRegion": V03_REGION}}
+    assert f":{V03_REGION}:" in allow["Resource"]
+    assert "Condition" in by_sid(V05, "DenyTerminateOutsideEnvTest") and "aws:RequestedRegion" not in json.dumps(by_sid(V05, "DenyTerminateOutsideEnvTest"))
 
 
 def test_weakening_v05_is_caught_by_the_cases():

@@ -386,10 +386,11 @@ V04_CASES: list[Case] = [
 # 이 사례표는 **로컬 판정기 기준**이다 — 정식 합격은 소유자 자격의 정책 시뮬레이터이고 아직 돌리지 않았다 ⬜(실행기의 `--set v05`는 정책이 고정된 뒤 붙인다).
 V05_PROOF_SNAPSHOT = {"aws:RequestTag/env": ["test"], "aws:TagKeys": ["env", "cleanup-request-id", "cpc-source-instance", "cpc-source-started-at"]}
 V05_OTHER_REGION_INST = f"arn:aws:ec2:us-east-1:{ACCT}:instance/i-0123456789abcdef0"
+V05_HOME_TEST = {"aws:ResourceTag/env": ["test"], "aws:RequestedRegion": [V03_REGION]}   # 종료 사례는 요청 리전을 서울로 명시한다(판정기의 기본 요청 리전은 시드니)
 
 V05_CASES: list[Case] = [
     # 허용돼야 할 것
-    _case("Y01", "ec2:TerminateInstances", V_INST, "allow", "env=test 서버 종료 — 정책은 범위만 본다(멈춘 상태·승인·백업은 게이트가 강제)", {"aws:ResourceTag/env": ["test"]}),
+    _case("Y01", "ec2:TerminateInstances", V_INST, "allow", "env=test 서버 종료 — 정책은 범위만 본다(멈춘 상태·승인·백업은 게이트가 강제)", V05_HOME_TEST),
     _case("Y02", "ec2:DescribeInstanceAttribute", "*", "allow", "읽기: 종료·중지 보호 설정(D-099 3번)", {}),
     _case("Y03", "rbin:GetRule", "*", "allow", "읽기: Recycle Bin 규칙의 적용 범위·상태(D-099 ⑤)", {}),
     _case("Y04", "ec2:DescribeSecurityGroups", "*", "allow", "읽기: 보안 그룹 인바운드(중지 직전 재확인)", {}),
@@ -397,9 +398,9 @@ V05_CASES: list[Case] = [
     _case("Y06", "ec2:CreateSnapshot", V_SNAP, "allow", "증명 태그 없는 백업(v04에서 되던 것)", {"aws:RequestTag/env": ["test"], "aws:TagKeys": ["env", "cleanup-request-id", "purpose"]}),
     _case("Y07", "ec2:StopInstances", V_INST, "allow", "env=test 서버 중지(v04에서 되던 것)", {"aws:ResourceTag/env": ["test"]}),
     # 막혀야 할 것: 서버 종료의 범위
-    _case("Y10", "ec2:TerminateInstances", V_INST, "deny", "env=prod 서버 종료", {"aws:ResourceTag/env": ["prod"]}),
-    _case("Y11", "ec2:TerminateInstances", V_INST, "deny", "태그가 없는 서버 종료(부정 거부는 키가 없어도 걸린다)", {}),
-    _case("Y12", "ec2:TerminateInstances", V05_OTHER_REGION_INST, "deny", "다른 리전의 서버 종료", {"aws:ResourceTag/env": ["test"]}),
+    _case("Y10", "ec2:TerminateInstances", V_INST, "deny", "env=prod 서버 종료", {**V05_HOME_TEST, "aws:ResourceTag/env": ["prod"]}),
+    _case("Y11", "ec2:TerminateInstances", V_INST, "deny", "태그가 없는 서버 종료(부정 거부는 키가 없어도 걸린다)", {"aws:RequestedRegion": [V03_REGION]}),
+    _case("Y12", "ec2:TerminateInstances", V05_OTHER_REGION_INST, "deny", "다른 리전의 env=test 서버 종료 — 요청 리전이 서울이 아니면 명시 거부", {"aws:ResourceTag/env": ["test"], "aws:RequestedRegion": ["us-east-1"]}),
     # 막혀야 할 것: 열지 않은 것
     _case("Y20", "ec2:ModifyInstanceAttribute", V_INST, "deny", "보호를 켜지도 풀지도 않는다(명시 거부 유지)", {"aws:ResourceTag/env": ["test"]}),
     _case("Y21", "ec2:DeleteVolume", V_VOL, "deny", "단독 볼륨 삭제는 열지 않았다(복원 검사 임시 볼륨만)", {"aws:ResourceTag/env": ["test"]}),
