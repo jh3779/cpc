@@ -147,7 +147,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     intents, ledger = DurableIntentLog(out / f"l2_leftovers_intents{sfx}.json"), Ledger()
     leftover = resume(cloud, ledger, intents, audit=FileAuditLog(out / f"l2_leftovers_recovery{sfx}.jsonl", clock.now))
     if leftover:
-        note(f"지난 실행의 미완료 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN은 콘솔에서 직접 확인한다")
+        note(f"지난 실행의 미완료 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN·UNKNOWN_CALL_OUTCOME은 콘솔에서 직접 확인한다")
     stop_if_unresolved(leftover)                                  # 결과를 모르는 의도가 있으면 파이프라인·보존 기간 쓰기 전에 멈춘다
     script = {i.resource_id: (0, "approve", "owner") for i in items}
     chan = ScriptedChannel(clock, script)

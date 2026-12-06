@@ -484,9 +484,9 @@ def test_the_in_progress_delete_that_later_fails_is_still_found_by_the_next_star
     monkeypatch.setattr(w.fake, "delete", lambda rid, kind=None: setattr(w.fake._resources[rid], "state", "deleting"))
     audit, intents = AuditLog(w.clock.now), IntentLog()
     execute_delete(cloud=w.cloud, ledger=w.ledger, intents=intents, audit=audit, **w.gate(w.approval(vid), vid, "delete"))
-    w.fake._resources[vid].state = "available"                                          # 삭제가 실패해 되돌아왔다
-    assert resume(w.cloud, Ledger(), intents, audit) == {f"req-{vid}": "NEW_APPROVAL_REQUIRED"}
-    assert "clean" not in [e["code"] for e in check_events(audit)]
+    w.fake._resources[vid].state = "available"                                          # 삭제가 실패해 되돌아왔다(처럼 보인다 — 반영 지연과 구별할 수 없다)
+    assert resume(w.cloud, Ledger(), intents, audit) == {f"req-{vid}": "UNKNOWN_CALL_OUTCOME"}   # 호출이 나갔으므로 닫지 않고 열어 둔다(사람이 확인할 때까지, 블랙보드 설계 3-6의 ⓐ′)
+    assert len(intents.pending()) == 1 and "clean" not in [e["code"] for e in check_events(audit)]
 
 
 def test_a_target_that_is_still_in_use_after_a_delete_call_is_reported(monkeypatch):

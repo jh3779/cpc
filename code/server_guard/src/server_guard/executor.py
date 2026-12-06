@@ -40,6 +40,20 @@ class IntentLog:
     def pending(self) -> list[dict[str, str]]:
         return [e for e in self.entries if e["phase"] == "intent"]
 
+    # ---- 호출 직전 표시(`dispatching`) -----------------------------------------------------------------
+    # 의도를 선점한 뒤 **클라우드 삭제를 부르기 직전에** 이 표시를 남긴다. 표시가 있는 열린 의도는 「호출이 나갔을 수 있다」는 뜻이라,
+    # 재시작 때 대상이 그대로 보여도 「호출 전 중단」으로 닫지 않는다(반영 지연일 수 있다). 표시가 없으면 호출이 나가지 않았음이 확실하다.
+    # 표시 필드가 없는 옛 기록은 표시 없음으로 읽는다(전과 같은 동작).
+    def dispatching(self, request_id: str) -> None:
+        for e in self.entries:
+            if e["request_id"] == request_id and e["phase"] == "intent":
+                e["dispatching"] = "1"
+
+    def unresolved_dispatch(self, resource_id: str) -> list[str]:
+        """이 대상에 대해 호출이 나갔을 수 있는데 결과를 아직 모르는(열린) 삭제 요청 ID들."""
+        return [e["request_id"] for e in self.entries
+                if e["phase"] == "intent" and e["action"] == "delete" and e.get("dispatching") and e["resource_id"] == resource_id]
+
     # ---- 승인 선점(D-067 ①) ----------------------------------------------------------------------------
     # 「이 승인이 아직 쓰이지 않았는지 확인 + 선점 저장」을 한 번에 한다. 같은 요청 ID의 항목이 이미 있으면(진행 중 intent·
     # 실행 끝 done·결과 불명으로 닫힘 closed) 선점하지 못한다 → 실행기는 approval_reused로 거부한다.
@@ -48,6 +62,8 @@ class IntentLog:
     def claim(self, request_id: str, action: str, resource_id: str, plan: str | None = None) -> bool:
         """`plan`(삭제의 재검사 계획 JSON)을 주면 의도와 **같은 저장**에 담는다 — 삭제 호출 전에 디스크에 있어야 중단 뒤 복구가 재검사할 수 있다."""
         if any(e["request_id"] == request_id for e in self.entries):
+            return False
+        if action == "delete" and IntentLog.unresolved_dispatch(self, resource_id):   # 하위 클래스의 다시 읽는 조회를 부르지 않는다(이미 잠금 안). 같은 대상에 결과 불명의 호출이 열려 있으면 다른 승인도 선점하지 못한다(같은 잠금 안에서 본다)
             return False
         IntentLog.record(self, request_id, action, resource_id)          # 하위 클래스의 잠금 있는 record를 다시 부르지 않는다(이미 잠금 안)
         if plan is not None:
@@ -141,6 +157,17 @@ class DurableIntentLog(IntentLog):
             self._load()
             super().done(request_id)
             self._write()
+
+    def dispatching(self, request_id: str) -> None:
+        """표시를 디스크에 **저장한 뒤에야** 돌아온다 — 저장하지 못하면(`OSError`) 예외가 나가 클라우드를 부르지 않는다."""
+        with self._locked(True):
+            self._load()
+            super().dispatching(request_id)
+            self._write()
+
+    def unresolved_dispatch(self, resource_id: str) -> list[str]:
+        self._refresh()
+        return super().unresolved_dispatch(resource_id)
 
     def claim(self, request_id: str, action: str, resource_id: str, plan: str | None = None) -> bool:
         """확인과 저장을 **같은 배타 잠금 안에서** 한다 — 두 프로세스·스레드가 같은 승인으로 동시에 와도 하나만 선점한다."""
@@ -616,7 +643,7 @@ def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: An
     alog = gate.get("audit")
     result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, **gate)
     notable = result.status == "UNKNOWN" or (                    # EXECUTED는 _execute_delete가 의도를 확정하기 **전에** 이미 남겼다
-        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use", "not_permitted")
+        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use", "not_permitted", "call_outcome_unknown")
         and "approval_claimed" not in result.decision.reasons) or (
         result.status == "DENIED" and result.decision is not None and "approval_claimed" in result.decision.reasons)
     if alog is not None and notable:   # 게이트 판정 자체는 _execute_delete가 이미 기록했다
@@ -645,7 +672,17 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     rid = gate["resource_id"]
     plan = plan_delete(cloud, rid, gate.get("verifier"))          # 재검사를 위해 **지우기 전에** 무엇이 사라져야 하는지·어떤 백업을 믿었는지 적는다(D-099) — 의도와 함께 저장한다
     if not intents.claim(approval.request_id, "delete", rid, plan.to_json() if plan is not None else None):     # 호출 전에 승인 선점 + 의도 기록(한 번에, D-067 ①)
+        if intents.unresolved_dispatch(rid) and not any(e["request_id"] == approval.request_id for e in intents.to_list()):
+            return ExecResult("DENIED", Decision(Verdict.DENY, "call_outcome_unknown", ("call_outcome_unknown",)))   # 같은 대상에 호출이 나갔을 수 있는 결과 불명의 삭제가 열려 있다 — 사람이 확인하기 전에는 새 승인도 부르지 못한다
         return ExecResult("DENIED", Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)))  # 다른 실행이 먼저 썼거나 진행 중
+    try:
+        intents.dispatching(approval.request_id)                  # **호출 직전** 표시 — 디스크에 저장된 뒤에만 아래 호출로 간다(저장하지 못하면 호출하지 않는다)
+    except BaseException:
+        try:
+            intents.release(approval.request_id)                  # 호출이 나가지 않았음이 확실하다 — 선점을 풀어 같은 승인을 다시 쓸 수 있게 한다
+        except Exception:
+            pass                                                  # 풀지 못해도 표시가 없으므로 다음 복구가 「호출 전 중단」으로 닫는다
+        raise
     audit = [{"event": "intent", "request_id": approval.request_id, "resource_id": rid}]
     try:
         cloud.delete(rid)
@@ -700,6 +737,28 @@ def _resume_recheck(cloud: Any, audit: Any, entry: dict[str, str]) -> None:
     audit.append("post_delete_check", request_id=rid, resource_id=entry["resource_id"], code=code, details={"findings": findings})
 
 
+def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any, resolved_by: str, audit: Any = None) -> bool:
+    """결과 불명으로 열려 있는 삭제 호출(`UNKNOWN_CALL_OUTCOME`)을 **사람이 확인한 뒤** 닫는다 — 삭제가 일어나지 않았음을 콘솔에서 확인했을 때만 쓴다.
+    누가 확인했는지(`resolved_by`)가 비면 닫지 않는다(`ValueError`). 열린 표시 있는 삭제 의도가 아니면 False. **대상이 지금도 그대로 있음을 `cloud`로 다시 읽어 확인한다** —
+    사라졌거나 사라지는 중이거나 읽지 못하면 닫지 않고 False다(이미 일어난 삭제의 기록을 지우지 않는다: 다음 복구가 실행으로 확정한다).
+    기록(`dispatch_resolved`)을 **먼저** 남기고 닫는다. 닫으면 같은 대상의 **새 승인**으로 게이트를 처음부터 다시 통과할 수 있다(옛 승인은 이미 쓰인 것이다)."""
+    if not resolved_by.strip():
+        raise ValueError("resolved_by가 비었다 — 누가 확인했는지 없이는 닫지 않는다")
+    entry = next((e for e in intents.pending() if e["request_id"] == request_id and e["action"] == "delete" and e.get("dispatching")), None)
+    if entry is None:
+        return False
+    try:
+        res = cloud.get(entry["resource_id"])
+    except (NotFound, CloudTimeout, CloudUnavailable):
+        return False                                               # 사라졌거나 읽지 못했다 — 닫지 않는다
+    if is_going_away(res):
+        return False
+    if audit is not None:
+        audit.append("dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed", details={"resolved_by": resolved_by.strip()})
+    intents.close(request_id)
+    return True
+
+
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
     """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면
     **선점을 닫는다**(그 승인은 끝 — 삭제가 진행 중이었는지 알 수 없으므로 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①).
@@ -711,6 +770,8 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
         rid = e["request_id"]
         confirm = _resume_retention if e["action"] == RETENTION_ACTION else _resume_delete   # 보존 기간 의도는 「사라졌는가」가 아니라 「값이 목표인가」로 본다
         result = confirm(cloud, e["resource_id"])
+        if result == "NEW_APPROVAL_REQUIRED" and e["action"] == "delete" and e.get("dispatching"):
+            result = "UNKNOWN_CALL_OUTCOME"                        # 호출이 나갔을 수 있는데 대상이 그대로 보인다 — 호출 전 중단으로 닫지 않는다(반영 지연일 수 있다). 사라진 것이 보일 때까지 열어 둔다
         already = audit is not None and result == "RECOVERED_EXECUTED" and any(
             x.get("request_id") == rid and _records_success(x) for x in getattr(audit, "entries", []))
         if audit is not None and not already:                     # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다
@@ -723,5 +784,7 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
         elif result == "NEW_APPROVAL_REQUIRED":
             ledger.spent.add(rid)
             intents.close(rid)
+        elif result == "UNKNOWN_CALL_OUTCOME":
+            ledger.spent.add(rid)                                  # 그 승인은 끝이다 — 의도는 열어 두고 같은 대상의 새 승인도 막는다(`resolve_unknown_dispatch`로 사람이 닫는다)
         outcome[rid] = result
     return outcome

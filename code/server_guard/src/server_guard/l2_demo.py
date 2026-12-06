@@ -172,7 +172,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
         recovery_audit = FileAuditLog(out / f"l2_cleanup_recovery{result_suffix(region)}.jsonl", clock.now)   # 복구 확정은 즉시 저장되는 감사 기록에 먼저 남긴다
         leftover = resume(cloud, ledger, intents, audit=recovery_audit)   # 지난 실행이 삭제 도중 죽었으면 먼저 확정한다
         if leftover:
-            note(f"지난 실행의 미완료 삭제 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN은 콘솔에서 직접 확인한다")
+            note(f"지난 실행의 미완료 삭제 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN·UNKNOWN_CALL_OUTCOME은 콘솔에서 직접 확인한다")
         pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
                       ledger=ledger, intents=intents, request_prefix=f"req-{run_tag}",
                       proposer=FixedProposer([item]), backup_poll=timedelta(seconds=5), backup_max_wait=timedelta(minutes=10))

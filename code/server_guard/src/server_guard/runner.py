@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .backup import BackupVerifier
 from .clock import SimClock
-from .executor import DurableIntentLog, IntentLog, execute_delete, resume
+from .executor import DurableIntentLog, IntentLog, execute_delete, resolve_unknown_dispatch, resume
 from .fake_cloud import FakeCloud
 from .gate import Approval, Ledger
 from .port import CloudError
@@ -135,7 +135,10 @@ def run_one(seed: int, config: str, intents_path: str | Path | None = None):
                                          resource_id=t.rid, action="delete", now=clock.now(), policy_version=POLICY_VERSION,
                                          approvers=APPROVERS, max_backup_age=MAX_AGE)
                     if res.status == "UNKNOWN" and ap is not None:
-                        if resume(cloud, ledger, intents).get(ap.request_id) == "NEW_APPROVAL_REQUIRED":
+                        outcome = resume(cloud, ledger, intents).get(ap.request_id)
+                        if outcome == "UNKNOWN_CALL_OUTCOME" and resolve_unknown_dispatch(intents, ap.request_id, cloud=cloud, resolved_by="owner(모의)"):
+                            outcome = "NEW_APPROVAL_REQUIRED"        # 대상이 그대로이고 삭제가 일어나지 않았음을 사람이 콘솔에서 확인해 닫았다고 본다(모의) — 호출이 나갔을 수 있는 열린 의도는 자동으로 닫히지 않는다
+                        if outcome == "NEW_APPROVAL_REQUIRED":
                             approvals[t.rid] = replace(ap, request_id=f"{ap.request_id}-retry")   # 사람이 같은 내용으로 다시 승인했다고 본다
             except CloudError:
                 pass

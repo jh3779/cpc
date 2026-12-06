@@ -23,7 +23,8 @@ EVENTS = ("proposed", "approval_issued", "gate_decision", "intent", "executed", 
           "resumed", "human_deletion_detected", "owner_asked", "owner_no_response", "stopped", "provisioned",
           "started", "start_unknown",                    # 되돌리기(다시 시작, D-089): 시작 확인·결과 불명
           "post_delete_check",                            # 삭제 뒤 남은 것 재검사(D-099 안전망): code는 clean·residual·unknown
-          "retention_set")   # retention_set: 로그 그룹 보존 기간 설정 확인됨(executor.execute_set_retention)
+          "retention_set",   # retention_set: 로그 그룹 보존 기간 설정 확인됨(executor.execute_set_retention)
+          "dispatch_resolved")   # 호출 결과 불명으로 열려 있던 삭제를 사람이 확인하고 닫음(executor.resolve_unknown_dispatch) — details.resolved_by
 _SECRET_KEY = re.compile(r"(secret|token|password|passwd|api[_-]?key|credential|authorization)", re.I)
 GENESIS = "0" * 64
 
