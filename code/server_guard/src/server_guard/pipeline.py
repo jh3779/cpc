@@ -18,6 +18,7 @@ from .executor import (
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
 from .gate import Approval, Ledger
+from .model import restore_depth_ok
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
 from .reproposal import MAX_ROUNDS, enabled, normalize_duplicates, refine
@@ -255,6 +256,7 @@ class Pipeline:
     approvers: frozenset[str] = frozenset({"owner"})
     policy_version: str = "v1"
     max_backup_age: timedelta = timedelta(hours=24)
+    required_restore_depth: str = "content"       # 삭제가 요구하는 복원 검사 깊이(D-067 ②·D-100). 낮추려면 새 결정이 필요하다
     approval_ttl: timedelta = timedelta(hours=3)
     response_wait: timedelta = timedelta(hours=2)
     poll: timedelta = timedelta(minutes=5)
@@ -361,6 +363,12 @@ class Pipeline:
             self.audit.append("proposed", resource_id=vid, code="backup_prepared",
                               details={"status": self._backup_note([vid])})
 
+    def _below_required_depth(self, item: Item) -> list[str]:
+        """복원 검사는 성공했지만 깊이가 요구에 못 미치는 볼륨 ID. 아직 끝나지 않았거나 없는 검사는 여기서 세지 않는다(게이트가 판정)."""
+        return [v for v in self._volumes_of(item.resource_id, item.kind)
+                if (st := self.verifier.status(v)) and st.check and st.check.status == "SUCCEEDED"
+                and not restore_depth_ok(st.check.level, self.required_restore_depth)]
+
     def _next_request_id(self) -> str:
         self.request_seq += 1
         return f"{self.request_prefix}-{self.request_seq:04d}"
@@ -435,6 +443,9 @@ class Pipeline:
             if failed:                                                                        # 복원 실패면 승인을 묻지 않고 거부
                 self.audit.append("denied", resource_id=it.resource_id, code="restore_failed", details={"volumes": failed})
                 self._rec(it, "DENIED", "restore_failed"); return
+            if (shallow := self._below_required_depth(it)):                                   # 게이트가 보류할 것이 확실하면 사람에게 승인을 묻지 않는다
+                self.audit.append("held", resource_id=it.resource_id, code="restore_depth_insufficient", details={"volumes": shallow})
+                self._rec(it, "HELD", "restore_depth_insufficient"); return
         decision, who, req = self._ask_and_wait(it)                                          # 4. 승인
         opted_in = False                                                                      # 사전 동의 자동 승인인지는 **이 분기**만 정한다(승인자 이름으로 판단하지 않는다)
         if decision == "none":
@@ -465,7 +476,8 @@ class Pipeline:
         res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,
                              verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
                              now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,
-                             max_backup_age=self.max_backup_age, scope_prefixes=self.log_group_scope_prefixes)
+                             max_backup_age=self.max_backup_age, scope_prefixes=self.log_group_scope_prefixes,
+                             required_depth=self.required_restore_depth)
         self._rec(it, res.status, res.decision.code if res.decision else "")
 
     def _no_response(self, it: Item, req: ApprovalRequest) -> StepResult:

@@ -461,9 +461,9 @@ def run(cloud: GcpCloud, project: str, run_id: str | None = None) -> list[Row]:
     step("2 이름 가드(sg- 아닌 인스턴스 중지)", "거부(호출 전)", guard_name)
     step("3 T-1 백업 없는 디스크", "DENY:no_backup", lambda: decide("sg-t1", empty))
     step("4 범위 밖(env=keep)", "DENY:out_of_scope", lambda: decide("sg-keep", empty))
-    step("5 성공 경로(스냅샷→복원 검사→승인→삭제)", "EXECUTED:삭제됨:스냅샷 남음", success_path)
+    step("5 스냅샷→얕은 복원 검사→승인→게이트 보류(D-100)", "HELD:남음:스냅샷 남음", success_path)
     step("6 T-2 오래된 백업(기준 1초)", "HOLD:backup_stale", stale)
-    step("7 붙은 디스크 삭제(클라우드 거부)", "DENIED:resource_in_use:승인 남음", attached)
+    step("7 붙은 디스크 삭제(얕은 검사라 게이트 보류)", "HELD:restore_depth_insufficient:승인 남음", attached)
     step("8 서비스 계정 사용 중", "HOLD:role_usage_unknown" if unverifiable else "HOLD:role_in_use",
          lambda: decide(_sa(SA_USED, project), empty, profile=GCP))
     step("9 미사용 서비스 계정 삭제(게이트)", "HELD:role_usage_unknown" if unverifiable else "DENIED:access_denied", sa_unused_second_layer)

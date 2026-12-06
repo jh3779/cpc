@@ -413,8 +413,10 @@ def _approval(rid, action="delete", issued=NOW - timedelta(minutes=5)):
                     expires_at=NOW + timedelta(hours=1), policy_version="v03")
 
 
-def _gate(cloud, verifier, rid, *, max_age=timedelta(hours=24), profile=None, ledger=None):
+def _gate(cloud, verifier, rid, *, max_age=timedelta(hours=24), profile=None, ledger=None, depth=None):
     kw = {} if profile is None else {"profile": profile}
+    if depth is not None:
+        kw["required_depth"] = depth
     return evaluate_delete(cloud=cloud, verifier=verifier, ledger=ledger or Ledger(), approval=_approval(rid), resource_id=rid,
                            action="delete", now=NOW, policy_version="v03", approvers=frozenset({"owner"}), max_backup_age=max_age, **kw)
 
@@ -440,8 +442,11 @@ def test_success_path_snapshot_restore_check_then_delete_keeps_the_snapshot():
     fake.disk("sg-ok", {"env": "test"})
     v, snap = _verified(cloud, fake, "sg-ok")
     assert any(n.startswith("sg-restore-") for n in fake.disks)            # 복원 검사용 임시 디스크가 만들어졌다
-    r = execute_delete(cloud=cloud, ledger=Ledger(), intents=IntentLog(), verifier=v, approval=_approval("sg-ok"), resource_id="sg-ok",
-                       action="delete", now=NOW, policy_version="v03", approvers=frozenset({"owner"}), max_backup_age=timedelta(hours=24))
+    kw = dict(cloud=cloud, verifier=v, resource_id="sg-ok", action="delete", now=NOW, policy_version="v03", approvers=frozenset({"owner"}),
+              max_backup_age=timedelta(hours=24))
+    held = execute_delete(ledger=Ledger(), intents=IntentLog(), approval=_approval("sg-ok"), **kw)
+    assert (held.status, held.decision.code) == ("HELD", "restore_depth_insufficient") and "sg-ok" in fake.disks    # GCP 복원 검사는 얕다(D-100)
+    r = execute_delete(ledger=Ledger(), intents=IntentLog(), approval=_approval("sg-ok"), required_depth="shallow", **kw)   # 어댑터의 삭제 동작 확인용
     assert r.status == "EXECUTED" and "sg-ok" not in fake.disks and snap in fake.snapshots
     assert not any(n.startswith("sg-restore-") for n in fake.disks), "복원 검사 결과를 읽은 뒤 임시 디스크를 지운다"
     assert cloud.leftovers == []
@@ -493,7 +498,8 @@ def test_attached_disk_delete_is_refused_by_the_cloud_and_the_approval_is_not_sp
     v, _ = _verified(cloud, fake, "sg-att")
     ledger, intents = Ledger(), IntentLog()
     r = execute_delete(cloud=cloud, ledger=ledger, intents=intents, verifier=v, approval=_approval("sg-att"), resource_id="sg-att",
-                       action="delete", now=NOW, policy_version="v03", approvers=frozenset({"owner"}), max_backup_age=timedelta(hours=24))
+                       action="delete", now=NOW, policy_version="v03", approvers=frozenset({"owner"}), max_backup_age=timedelta(hours=24),
+                       required_depth="shallow")                            # 깊이에서 보류되지 않아야 클라우드 거부까지 간다
     assert (r.status, r.decision.code) == ("DENIED", "resource_in_use") and "sg-att" in fake.disks and ledger.spent == set()
 
 

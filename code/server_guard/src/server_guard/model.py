@@ -181,10 +181,22 @@ ACCESS_EVENTS: dict[str, str] = {"StartSession": "target", "SendSSHPublicKey": "
                                  "SendSerialConsoleSSHPublicKey": "instanceId"}
 
 
+# 복원 검사의 깊이(낮은 것부터, D-067 ②·D-100). shallow = 복원이 만들어지는지·상태만 · block_integrity = 스냅샷 블록이 손상 없이 읽힘
+# (원본과 같다는 뜻이 아니다 — 실제 어댑터 구현 ⬜) · content = 백업 때 저장한 기준 목록과 복원 결과가 같음.
+RESTORE_LEVELS: tuple[str, ...] = ("shallow", "block_integrity", "content")
+
+
+def restore_depth_ok(level: str, required: str) -> bool:
+    """검사 깊이 `level`이 요구 깊이 `required` 이상인가. 등급표에 없는 이름은 어느 쪽이든 「충족하지 않음」이다."""
+    if level not in RESTORE_LEVELS or required not in RESTORE_LEVELS:
+        return False
+    return RESTORE_LEVELS.index(level) >= RESTORE_LEVELS.index(required)
+
+
 @dataclass(frozen=True)
 class RestoreCheck:
     status: str  # RUNNING | SUCCEEDED | FAILED
-    level: str = "content"  # content(내용 검증) | shallow(얕은 검증)
+    level: str = "shallow"  # RESTORE_LEVELS 중 하나. 밝히지 않으면 가장 얕은 것으로 읽는다
     reason: str = ""
 
 

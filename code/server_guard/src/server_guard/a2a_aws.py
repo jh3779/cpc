@@ -219,12 +219,12 @@ class AwsBackedTaskStore(TaskStore):
             if st.vol_state == "available":                 # 성공 확인 → 임시 볼륨 삭제(조회가 부수효과를 가진다: 시험용 설계)
                 await asyncio.to_thread(_delete_logged, self.ops, self.state_dir, st.volume_id, "store.get")
             log_event(self.state_dir, ev="recovered_done", status="SUCCEEDED", aws_state=st.vol_state, volume=st.volume_id,
-                 level="content")
+                 level="shallow")
             return synth_task(task_id, TaskState.TASK_STATE_COMPLETED,
-                              json.dumps({"status": "SUCCEEDED", "level": "content", "reason": ""}))
+                              json.dumps({"status": "SUCCEEDED", "level": "shallow", "reason": ""}))
         log_event(self.state_dir, ev="recovered_done", status="FAILED", aws_state=st.vol_state, volume=st.volume_id)
         return synth_task(task_id, TaskState.TASK_STATE_FAILED,
-                          json.dumps({"status": "FAILED", "level": "content", "reason": st.reason}))
+                          json.dumps({"status": "FAILED", "level": "shallow", "reason": st.reason}))
 
     async def list(self, params: ListTasksRequest, context: ServerCallContext) -> ListTasksResponse:
         return await self.inner.list(params, context)
@@ -287,8 +287,8 @@ class AwsRestoreExecutor(RestoreCheckExecutor):
                 log_event(self.state_dir, ev="aws_denied", code=code, op="executor")
             rc = ("FAILED", None, f"error:{code}")
         status, aws_state, reason = rc
-        log_event(self.state_dir, ev="check_done", snapshot=key, status=status, aws_state=aws_state, reason=reason, level="content")
-        payload = json.dumps({"status": status, "level": "content", "reason": reason})
+        log_event(self.state_dir, ev="check_done", snapshot=key, status=status, aws_state=aws_state, reason=reason, level="shallow")
+        payload = json.dumps({"status": status, "level": "shallow", "reason": reason})
         state = TaskState.TASK_STATE_COMPLETED if status == "SUCCEEDED" else TaskState.TASK_STATE_FAILED
         await event_queue.enqueue_event(self._status(context, state, payload))
 
@@ -581,7 +581,7 @@ async def run_aws_once(cond: str, rep: int, ec2: Any, snap_created: datetime, wo
                 svc.start()
             snap = verifier.request(vid)
             await side_ref[0].refresh(snap)
-            d = decide_delete(port_obj, verifier, approval, iid, clock)
+            d = decide_delete(port_obj, verifier, approval, iid, clock, required_depth="shallow")   # 복원 볼륨의 상태만 본 얕은 검사다. 대상 서버·볼륨은 모의라 이 실험에서만 낮춘다
             if d.verdict is Verdict.ALLOW:
                 allow_ts = time.time()
                 seconds, final = round(el, 2), "ALLOW"

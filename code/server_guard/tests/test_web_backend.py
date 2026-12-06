@@ -305,6 +305,25 @@ def test_a_gate_denial_is_shown_as_a_failure_that_leads_to_re_review():
     assert row["status"] == "실행 실패 · 자원 남아 있음" and "no_backup" in row["detail"]
 
 
+def test_a_shallow_restore_check_fails_the_backup_and_blocks_approval():
+    """기준 목록이 없는 볼륨은 얕은 검사만 성공한다 — 게이트가 보류할 삭제이므로 백업 단계에서 끝내고 승인을 받지 않는다(D-100)."""
+    def shallow_world(pid):
+        cloud, clock = engine_world(pid)
+        for v in [r for r in cloud._inner._resources.values() if r.kind == "volume"]:
+            v.data_manifest = None
+        for r in cloud._inner._resources.values():
+            if r.kind == "snapshot":
+                r.manifest = r.reference = None
+        return cloud, clock
+    cb = CleanupBackend(shallow_world)
+    cb.backup("p9")
+    s = cb.session("p9")
+    assert cb.deletes(s) and s.backup == "failed"
+    with pytest.raises(WebActionError) as e:
+        cb.submit("p9", "approve", True, "initial")
+    assert e.value.status == 409 and s.results == {}
+
+
 def test_a_failed_restore_check_fails_the_backup_and_blocks_approval():
     def corrupt_world(pid):
         cloud, clock = engine_world(pid)

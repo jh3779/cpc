@@ -37,7 +37,7 @@ EVENT_KO = {"proposed": "제안", "approval_issued": "승인 발급", "gate_deci
             "human_deletion_detected": "사람의 직접 삭제 감지", "owner_asked": "소유자 확인 요청",
             "owner_no_response": "무응답", "stopped": "중지 실행", "retention_set": "보존 기간 설정"}
 CHECK_KO = {"SUCCEEDED": "복원 검사 통과", "FAILED": "복원 검사 실패", "RUNNING": "복원 검사 진행 중"}
-LEVEL_KO = {"content": "내용 검증", "shallow": "얕은 검증"}
+LEVEL_KO = {"content": "내용 검증", "block_integrity": "블록 무결성", "shallow": "얕은 검증"}
 
 
 def _e(v: Any) -> str:

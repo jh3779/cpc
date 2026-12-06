@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Any
 
 from .backup import BackupVerifier, DbBackupVerifier
-from .model import DbInstance, Instance, LogGroup, Role, Volume
+from .model import DbInstance, Instance, LogGroup, Role, Volume, restore_depth_ok
 from .port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
 
@@ -75,8 +75,8 @@ def role_users(cloud: Any, role_id: str, profile: ProviderProfile | None = None)
     return (profile or AWS).identity_users(cloud, role_id)
 
 
-def _check_backup_restore(verifier: Any, ids: list[str], max_backup_age: timedelta) -> Decision:
-    """자원 ID별로 백업 존재·복원 결과·신선도를 확인한다(기획서 7-2절 10~11행). Instance(볼륨들)·Volume(자기 자신)·
+def _check_backup_restore(verifier: Any, ids: list[str], max_backup_age: timedelta, required_depth: str = "content") -> Decision:
+    """자원 ID별로 백업 존재·복원 결과·검사 깊이·신선도를 확인한다(기획서 7-2절 10~11행, 깊이는 D-067 ②·D-100). Instance(볼륨들)·Volume(자기 자신)·
     DbInstance(자기 자신, RDS 스냅샷)가 같은 판정을 쓴다 — verifier만 다르다(BackupVerifier vs DbBackupVerifier)."""
     denies: list[str] = []
     holds: list[str] = []
@@ -88,8 +88,13 @@ def _check_backup_restore(verifier: Any, ids: list[str], max_backup_age: timedel
             holds.append(f"restore_pending:{rid}")
         elif st.check.status == "FAILED":
             denies.append(f"restore_failed:{rid}")
-        elif st.age > max_backup_age:
-            holds.append(f"backup_stale:{rid}")
+        elif st.check.status != "SUCCEEDED":                      # 모르는 상태 이름은 성공으로 읽지 않는다
+            holds.append(f"restore_pending:{rid}")
+        else:                                                     # 성공한 검사 — 신선도와 깊이를 둘 다 본다(둘 다 걸리면 둘 다 사유에 남는다)
+            if st.age > max_backup_age:
+                holds.append(f"backup_stale:{rid}")
+            if not restore_depth_ok(st.check.level, required_depth):
+                holds.append(f"restore_depth_insufficient:{rid}")
     if denies:
         return Decision(Verdict.DENY, denies[0].split(":")[0], tuple(denies + holds))
     if holds:
@@ -102,7 +107,7 @@ def evaluate_delete(
     resource_id: str, action: str, now: datetime, policy_version: str,
     approvers: frozenset[str], max_backup_age: timedelta, scope: tuple[str, str] = ("env", "test"),
     scope_prefixes: tuple[str, ...] = (), db_verifier: DbBackupVerifier | None = None,
-    profile: ProviderProfile = AWS,
+    profile: ProviderProfile = AWS, required_depth: str = "content",
 ) -> Decision:
     # 1~7. 승인 자체의 유효성
     if approval is None:
@@ -164,6 +169,6 @@ def evaluate_delete(
 
     # 10~11. 백업·복원 검증·신선도
     try:
-        return _check_backup_restore(backup_verifier, ids, max_backup_age)
+        return _check_backup_restore(backup_verifier, ids, max_backup_age, required_depth)
     except (CloudTimeout, CloudUnavailable, AccessDenied):
         return _hold("collection_failed")
