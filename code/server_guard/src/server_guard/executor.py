@@ -41,7 +41,7 @@ class IntentLog:
                 e["phase"] = "done"
 
     def pending(self) -> list[dict[str, str]]:
-        return [e for e in self.entries if e["phase"] in ("intent", "closing", "resolving")]     # 닫는 중(`closing`)·해제 중(`resolving`)도 끝나지 않은 미완료다
+        return [e for e in self.entries if e["phase"] in ("intent", "closing", "resolving", "recovering")]     # 닫는 중·해제 중·확정 중(`recovering`)도 끝나지 않은 미완료다
 
     # ---- 호출 직전 표시(`dispatching`) -----------------------------------------------------------------
     # 의도를 선점한 뒤 **클라우드 삭제를 부르기 직전에** 이 표시를 남긴다. 표시가 있는 열린 의도는 「호출이 나갔을 수 있다」는 뜻이라,
@@ -85,6 +85,22 @@ class IntentLog:
                 return e["phase"] == "resolving"                    # 멈췄던 같은 해제를 다시 실행하는 경우 — 이어서 한다
         return False
 
+    # ---- 복구의 「실행으로 확정」도 같은 방식으로 조건부 선점한다(#300 6차 자동 리뷰): 복구가 목록을 먼저 읽고 조회하는 사이 해제가 `resolving`을 선점했다면 복구는 확정하지 못한다 --------------------
+    def begin_recover(self, request_id: str) -> bool:
+        """표시 있는 삭제 의도를 `intent`에서 `recovering`으로 **조건부** 바꾼다(저장 시점의 최신 단계가 `intent`일 때만). 이미 `recovering`이면(멈췄다 이어 받는 경우) True, 그 밖이면 False."""
+        for e in self.entries:
+            if e["request_id"] == request_id and e["action"] == "delete" and e.get("dispatching"):
+                if e["phase"] == "intent":
+                    e["phase"] = "recovering"
+                    return True
+                return e["phase"] == "recovering"
+        return False
+
+    def abort_recover(self, request_id: str) -> None:
+        for e in self.entries:
+            if e["request_id"] == request_id and e["phase"] == "recovering":
+                e["phase"] = "intent"
+
     def abort_resolve(self, request_id: str) -> None:
         """대상이 사라졌거나 읽지 못해 해제하지 않는다 — 열린 의도로 되돌린다."""
         for e in self.entries:
@@ -102,7 +118,7 @@ class IntentLog:
     def unresolved_dispatch(self, resource_id: str) -> list[str]:
         """이 대상에 대해 호출이 나갔을 수 있는데 결과를 아직 모르는(열린) 삭제 요청 ID들."""
         return [e["request_id"] for e in self.entries
-                if e["phase"] in ("intent", "resolving") and e["action"] == "delete" and e.get("dispatching") and e["resource_id"] == resource_id]   # 해제 중인 것도 대상을 계속 막는다
+                if e["phase"] in ("intent", "resolving", "recovering") and e["action"] == "delete" and e.get("dispatching") and e["resource_id"] == resource_id]   # 해제·확정 중인 것도 대상을 계속 막는다
 
     # ---- 승인 선점(D-067 ①) ----------------------------------------------------------------------------
     # 「이 승인이 아직 쓰이지 않았는지 확인 + 선점 저장」을 한 번에 한다. 같은 요청 ID의 항목이 이미 있으면(진행 중 intent·
@@ -244,6 +260,21 @@ class DurableIntentLog(IntentLog):
         with self._locked(True):
             self._load()
             super().abort_resolve(request_id)
+            self._write()
+
+    def begin_recover(self, request_id: str) -> bool:
+        with self._locked(True):
+            self._load()
+            before = [e.get("phase") for e in self.entries]
+            ok = super().begin_recover(request_id)
+            if ok and before != [e.get("phase") for e in self.entries]:
+                self._write()
+            return ok
+
+    def abort_recover(self, request_id: str) -> None:
+        with self._locked(True):
+            self._load()
+            super().abort_recover(request_id)
             self._write()
 
     def finish_resolve(self, request_id: str) -> None:
@@ -915,6 +946,19 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
             continue
         confirm = _resume_retention if e["action"] == RETENTION_ACTION else _resume_delete   # 보존 기간 의도는 「사라졌는가」가 아니라 「값이 목표인가」로 본다
         result = confirm(cloud, e["resource_id"])
+        if e["phase"] == "recovering" and result != "RECOVERED_EXECUTED":
+            intents.abort_recover(rid)                             # 앞선 복구가 선점한 채 멈췄는데 이번에는 대상이 사라졌다고 보이지 않는다 — 열린 의도로 되돌려 아래에서 다시 판단한다
+        if result == "RECOVERED_EXECUTED" and e["action"] == "delete" and e.get("dispatching"):
+            if not intents.begin_recover(rid):                     # 확정 전에 최신 단계가 `intent`일 때만 선점한다 — 복구가 목록을 먼저 읽는 사이 해제가 `resolving`을 선점했다면 실패한다
+                fresh = intents.entry(rid)
+                ledger.spent.add(rid)
+                if fresh is not None and fresh["phase"] == "resolving":
+                    if audit is not None:
+                        audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code="UNKNOWN_CALL_OUTCOME")
+                    outcome[rid] = "UNKNOWN_CALL_OUTCOME"          # 해제 중이다 — 실행으로 확정하지 않는다(해제를 마치면 같은 대상은 사라진 것이 다음 시작에서 다시 보인다)
+                else:
+                    outcome[rid] = "RECOVERED_EXECUTED" if fresh is not None and fresh["phase"] == "done" else (result if fresh is None else "NEW_APPROVAL_REQUIRED")
+                continue                                           # 다른 쪽이 이미 마무리했다 — 다시 쓰지 않는다
         if result == "NEW_APPROVAL_REQUIRED" and e["action"] == "delete":
             if e.get("dispatching"):
                 result = "UNKNOWN_CALL_OUTCOME"                    # 호출이 나갔을 수 있는데 대상이 그대로 보인다 — 호출 전 중단으로 닫지 않는다(반영 지연일 수 있다). 사라진 것이 보일 때까지 열어 둔다

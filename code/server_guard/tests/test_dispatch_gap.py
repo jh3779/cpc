@@ -532,3 +532,40 @@ def test_the_stop_message_command_has_the_pythonpath_prefix():
     with pytest.raises(LeftoversIncompleteError) as e:
         stop_if_unresolved({"req-a": "UNKNOWN_CALL_OUTCOME"}, intents_path=Path("results/x.json"))
     assert "PYTHONPATH=src python -m server_guard.l2_resolve" in str(e.value)
+
+
+def test_a_recovery_that_listed_the_intent_first_cannot_confirm_the_execution_after_a_resolve_claimed_it(tmp_path):
+    """#300 6차 자동 리뷰: 복구가 의도 목록을 **먼저** 읽은 뒤 해제가 `resolving`으로 선점하고, 그다음 복구가 대상을 「없음」으로 읽어도 복구는 실행으로 확정하지 못한다 —
+    복구도 확정 전에 의도를 조건부로 선점(`recovering`)해야 하고, 해제가 이미 선점했으면 선점에 실패한다."""
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    path = tmp_path / "audit.jsonl"
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=FileAuditLog(path, w.clock.now)) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+
+    class _Racing(_Proxy):
+        """복구가 대상을 읽기 **직전**: 그 사이 해제가 선점했고 삭제도 반영됐다(조회는 반영된 뒤 상태를 본다)."""
+        def get(self, resource_id, kind=None):
+            self._on_get()
+            return self._inner.get(resource_id, kind)
+    state = {"first": True}
+
+    def interleave():
+        if state["first"]:
+            state["first"] = False
+            assert DurableIntentLog(p).begin_resolve(ap.request_id)                  # 해제가 먼저 `resolving`을 저장했다
+            w.fake.delete(iid)                                                       # 삭제가 반영돼 복구의 조회는 「없음」을 돌려준다
+    out = resume(_Racing(w.cloud, interleave), Ledger(), DurableIntentLog(p), audit=FileAuditLog(path, w.clock.now))
+    assert out == {ap.request_id: "UNKNOWN_CALL_OUTCOME"} and _phases(p) == ["resolving"]
+    events = [(e["event"], e["code"]) for e in FileAuditLog(path, w.clock.now).entries if e["request_id"] == ap.request_id]
+    assert ("resumed", "RECOVERED_EXECUTED") not in events and ("resumed", "UNKNOWN_CALL_OUTCOME") in events
+
+
+def test_a_recovery_that_claimed_the_intent_blocks_a_resolve_and_the_next_start_finishes_it(tmp_path):
+    """반대 순서: 복구가 먼저 `recovering`을 선점하면 해제는 선점하지 못하고 아무것도 쓰지 않는다. 복구가 멈췄다면 다음 시작이 이어서 실행으로 확정한다."""
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    w.fake.delete(iid)
+    assert DurableIntentLog(p).begin_recover(ap.request_id)                          # 복구가 선점했다가 멈췄다
+    assert DurableIntentLog(p).begin_resolve(ap.request_id) is False                  # 해제는 선점하지 못한다
+    assert _resolve(w, DurableIntentLog(p), ap.request_id, audit) is False and "dispatch_resolved" not in [e["event"] for e in audit.entries]
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "RECOVERED_EXECUTED"} and _phases(p) == ["done"]
