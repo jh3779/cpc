@@ -160,9 +160,16 @@ class _ComputeMixin:
 
     def access_events(self, resource_id: str, since: datetime) -> list[Event]:
         """`since` 뒤 이 서버에 대한 접속 이벤트(CloudTrail: Session Manager·EC2 Instance Connect·직렬 콘솔). 조회가 거부되면 AccessDenied,
-        그 밖의 실패는 CloudUnavailable — 부르는 쪽(중지 직전 재확인·삭제 게이트)은 둘 다 「모름」으로 보류한다. CloudTrail은 보통 몇 분 늦게 보인다 ⬜."""
+        그 밖의 실패는 CloudUnavailable — 부르는 쪽(중지 직전 재확인·삭제 게이트)은 둘 다 「모름」으로 보류한다. CloudTrail은 보통 몇 분 늦게 보인다 ⬜.
+        대상 필드(`target`·`instanceId`)를 읽을 수 없는 기록(없음·`null`·문자열 아님)이 조회 구간에 **하나라도** 있으면 다른 서버의 것일 수 있어도 대상을 가릴 수 없으므로 CloudUnavailable이다 —
+        그 구간 동안 모든 서버가 보류될 수 있다(실패-폐쇄의 대가, 실제 AWS에서 이런 기록이 얼마나 나오는지는 ⬜)."""
         def matches(field: str) -> Callable[[dict[str, Any]], bool]:
-            return lambda body: _params(body).get(field) == resource_id
+            def this_server(body: dict[str, Any]) -> bool:
+                target = _params(body)[field]                         # 없으면 KeyError — 대상을 읽지 못한 기록을 「다른 서버의 기록」으로 넘기지 않는다(#293 자동 리뷰)
+                if not isinstance(target, str):
+                    raise TypeError(field)
+                return target == resource_id
+            return this_server
         return [Event(e["EventTime"], name, resource_id, e.get("Username", ""))
                 for name, field in ACCESS_EVENTS.items() for e in self._trail(name, since, matches(field))]
 
