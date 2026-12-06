@@ -173,3 +173,18 @@ def test_the_adapter_reads_whether_an_attached_volume_goes_with_the_server(moto,
         described("vol-free", [])]))
     got = {v.id: v.delete_on_termination for v in moto.cloud._volumes()}
     assert got == {"vol-root": True, "vol-data": False, "vol-unsaid": True, "vol-free": False}
+
+
+@pytest.mark.parametrize("record", [
+    {"EventName": "AttachVolume", "EventTime": "now"},                                                         # CloudTrailEvent 자체가 없음
+    {"EventName": "AttachVolume", "EventTime": "now", "CloudTrailEvent": "{}"},                                # 요청 매개변수가 없음
+    {"EventName": "AttachVolume", "EventTime": "now", "CloudTrailEvent": '{"requestParameters": {}}'},         # 볼륨 ID가 없음
+    {"EventName": "AttachVolume", "EventTime": "now", "CloudTrailEvent": '{"requestParameters": {"volumeId": 7}}'},   # 볼륨 ID가 문자열이 아님
+])
+def test_an_attach_record_whose_volume_cannot_be_read_is_unknown_not_unrelated(moto, monkeypatch, record):
+    """읽지 못한 기록을 「다른 볼륨의 기록」으로 넘기면 백업 뒤 붙임을 놓친다(#292 자동 리뷰)."""
+    now = datetime.now(timezone.utc)
+    rec = {**record, "EventTime": now}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: {"Events": [rec] if kw["LookupAttributes"][0]["AttributeValue"] == "AttachVolume" else []})
+    with pytest.raises(CloudUnavailable):
+        moto.cloud.attach_events("vol-mine", now - timedelta(days=1))

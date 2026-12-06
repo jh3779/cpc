@@ -11,6 +11,7 @@ IAM·보안 그룹·DB·로그 그룹에는 Recycle Bin 조건을 적용하지 �
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -121,6 +122,19 @@ class DeletePlan:
     destroyed: tuple[str, ...] = ()                              # 함께 사라졌어야 할 볼륨 ID(대상 자신 제외)
     backups: dict[str, str] = field(default_factory=dict)        # 볼륨 ID → 판정에 쓴 스냅샷 ID
 
+    def to_json(self) -> str:
+        """의도 기록에 함께 저장하는 문자열 — 삭제 호출 **전에** 디스크에 있어야 중단 뒤 복구가 같은 계획으로 재검사한다."""
+        return json.dumps({"resource_id": self.resource_id, "destroyed": list(self.destroyed), "backups": self.backups}, ensure_ascii=False, sort_keys=True)
+
+    @classmethod
+    def from_json(cls, text: str | None) -> "DeletePlan | None":
+        """저장된 계획. 없거나 모양이 다르면 None(재검사는 `unknown`)."""
+        try:
+            d = json.loads(text or "")
+            return cls(str(d["resource_id"]), tuple(str(x) for x in d["destroyed"]), {str(k): str(v) for k, v in d["backups"].items()})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+
 
 def plan_delete(cloud: Any, resource_id: str, verifier: Any) -> DeletePlan | None:
     """지우기 전의 계획. 읽지 못하면 None(재검사는 `unknown`)."""
@@ -149,7 +163,7 @@ def _going_away(res: Any) -> bool:
 
 
 def recheck_after_delete(cloud: Any, plan: DeletePlan | None) -> tuple[str, list[str]]:
-    """(`clean`·`residual`·`unknown`, 남은 것 목록). 목록의 항목: `target_remains:<id>` · `volume_remains:<id>` · `backup_missing:<snapshot id>`."""
+    """(`clean`·`residual`·`unknown`, 남은 것 목록). 목록의 항목: `target_remains:<id>` · `volume_remains:<id>` · `backup_missing:<snapshot id>`, 확인하다 중간에 읽지 못했으면 끝에 `check_incomplete`."""
     if plan is None:
         return "unknown", []
     findings: list[str] = []
@@ -169,5 +183,6 @@ def recheck_after_delete(cloud: Any, plan: DeletePlan | None) -> tuple[str, list
             if not any(s.id == sid for s in cloud.list_snapshots(vid)):
                 findings.append(f"backup_missing:{sid}")
     except Exception:                                            # noqa: BLE001 — 다시 읽지 못한 것은 「남은 것 없음」이 아니다
-        return "unknown", findings
+        # 이미 확인한 남은 것은 지우지 않는다 — 뒤 조회 하나가 실패했다고 확인된 잔존이 단순 조회 실패와 같은 등급이 되면 안 된다
+        return ("residual", [*findings, "check_incomplete"]) if findings else ("unknown", findings)
     return ("residual" if findings else "clean"), findings

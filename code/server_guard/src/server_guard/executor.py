@@ -21,7 +21,7 @@ from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
-from .safety_nets import plan_delete, recheck_after_delete
+from .safety_nets import DeletePlan, plan_delete, recheck_after_delete
 
 
 @dataclass
@@ -45,10 +45,13 @@ class IntentLog:
     # 실행 끝 done·결과 불명으로 닫힘 closed) 선점하지 못한다 → 실행기는 approval_reused로 거부한다.
     # 선점을 푸는(release) 것은 **삭제가 일어나지 않았음이 확실할 때뿐**이다(권한 거부·사용 중 거부 — D-071). 결과를 모른 채
     # 남은 선점은 재시작 복구(resume)가 클라우드를 읽어 확정하고, 대상이 아직 있으면 닫는다(closed — 그 승인은 끝, 새 승인 필요).
-    def claim(self, request_id: str, action: str, resource_id: str) -> bool:
+    def claim(self, request_id: str, action: str, resource_id: str, plan: str | None = None) -> bool:
+        """`plan`(삭제의 재검사 계획 JSON)을 주면 의도와 **같은 저장**에 담는다 — 삭제 호출 전에 디스크에 있어야 중단 뒤 복구가 재검사할 수 있다."""
         if any(e["request_id"] == request_id for e in self.entries):
             return False
         IntentLog.record(self, request_id, action, resource_id)          # 하위 클래스의 잠금 있는 record를 다시 부르지 않는다(이미 잠금 안)
+        if plan is not None:
+            self.entries[-1]["plan"] = plan
         return True
 
     def release(self, request_id: str) -> None:
@@ -139,11 +142,11 @@ class DurableIntentLog(IntentLog):
             super().done(request_id)
             self._write()
 
-    def claim(self, request_id: str, action: str, resource_id: str) -> bool:
+    def claim(self, request_id: str, action: str, resource_id: str, plan: str | None = None) -> bool:
         """확인과 저장을 **같은 배타 잠금 안에서** 한다 — 두 프로세스·스레드가 같은 승인으로 동시에 와도 하나만 선점한다."""
         with self._locked(True):
             self._load()
-            if not IntentLog.claim(self, request_id, action, resource_id):
+            if not IntentLog.claim(self, request_id, action, resource_id, plan):
                 return False
             self._write()
             return True
@@ -633,10 +636,10 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
 
     assert approval is not None
     rid = gate["resource_id"]
-    if not intents.claim(approval.request_id, "delete", rid):     # 호출 전에 승인 선점 + 의도 기록(한 번에, D-067 ①)
+    plan = plan_delete(cloud, rid, gate.get("verifier"))          # 재검사를 위해 **지우기 전에** 무엇이 사라져야 하는지·어떤 백업을 믿었는지 적는다(D-099) — 의도와 함께 저장한다
+    if not intents.claim(approval.request_id, "delete", rid, plan.to_json() if plan is not None else None):     # 호출 전에 승인 선점 + 의도 기록(한 번에, D-067 ①)
         return ExecResult("DENIED", Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)))  # 다른 실행이 먼저 썼거나 진행 중
     audit = [{"event": "intent", "request_id": approval.request_id, "resource_id": rid}]
-    plan = plan_delete(cloud, rid, gate.get("verifier"))          # 지운 뒤 재검사를 위해 **지우기 전에** 무엇이 사라져야 하는지·어떤 백업을 믿었는지 적어 둔다(D-099)
     try:
         cloud.delete(rid)
     except CloudTimeout:                                          # 반영 여부 불명 → 재조회
@@ -659,13 +662,13 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
 
     if alog is not None:                                          # 감사 기록을 **먼저** 남기고(즉시 저장되는 기록이면 디스크에) 그다음 의도를 확정한다
         alog.append("executed", request_id=approval.request_id, resource_id=rid, code=decision.code)   # — 사이에서 죽으면 복구가 이 기록을 보고 중복 없이 마무리한다
+    code, findings = recheck_after_delete(cloud, plan)           # 삭제는 이미 일어났다 — 재검사는 결과를 바꾸지 않고 남은 것을 기록으로 보인다
+    if alog is not None:                                          # 재검사 기록이 **저장된 뒤에만** 의도를 닫는다 — 사이에서 죽거나 저장에 실패하면 의도가 남아 복구(`resume`)가 저장된 계획으로 마무리한다
+        alog.append("post_delete_check", request_id=approval.request_id, resource_id=rid, code=code, details={"findings": findings})
     ledger.spent.add(approval.request_id)
     intents.done(approval.request_id)
     audit.append({"event": "executed", "request_id": approval.request_id, "resource_id": rid})
-    code, findings = recheck_after_delete(cloud, plan)           # 삭제는 이미 일어났다 — 재검사는 결과를 바꾸지 않고 남은 것을 기록으로 보인다
     audit.append({"event": "post_delete_check", "request_id": approval.request_id, "resource_id": rid, "code": code, "findings": ",".join(findings)})
-    if alog is not None:
-        alog.append("post_delete_check", request_id=approval.request_id, resource_id=rid, code=code, details={"findings": findings})
     return ExecResult("EXECUTED", decision, audit)
 
 
@@ -674,6 +677,15 @@ def _records_success(entry: Mapping[str, Any]) -> bool:
     다음 재시작의 성공을 적지 않고 의도를 닫아 최종 결과가 감사 기록에서 사라진다(#220 자동 리뷰)."""
     event = entry.get("event")
     return event in ("executed", "retention_set") or (event == "resumed" and entry.get("code") == "RECOVERED_EXECUTED")
+
+
+def _resume_recheck(cloud: Any, audit: Any, entry: dict[str, str]) -> None:
+    """복구가 확정한 삭제의 정리 뒤 재검사를 감사 기록에 남긴다(이미 있으면 다시 쓰지 않는다). 계획이 없는 옛 의도는 `unknown`이다 — 「깨끗함」으로 쓰지 않는다."""
+    rid = entry["request_id"]
+    if any(x.get("request_id") == rid and x.get("event") == "post_delete_check" for x in getattr(audit, "entries", [])):
+        return
+    code, findings = recheck_after_delete(cloud, DeletePlan.from_json(entry.get("plan")))
+    audit.append("post_delete_check", request_id=rid, resource_id=entry["resource_id"], code=code, details={"findings": findings})
 
 
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
@@ -692,6 +704,8 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
         if audit is not None and not already:                     # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다
             audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
         if result == "RECOVERED_EXECUTED":
+            if audit is not None and e["action"] == "delete":      # 삭제 뒤 재검사 기록이 빠졌으면(중단·저장 실패) 삭제 전에 저장한 계획으로 지금 마무리한다 — 기록이 저장된 뒤에만 의도를 닫는다
+                _resume_recheck(cloud, audit, e)
             ledger.spent.add(rid)
             intents.done(rid)
         elif result == "NEW_APPROVAL_REQUIRED":

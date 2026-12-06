@@ -184,7 +184,12 @@ class _ComputeMixin:
         """`since` 뒤 이 볼륨을 서버에 붙이거나 뗀 호출(CloudTrail `AttachVolume`·`DetachVolume`, 실패한 호출 제외). 오류 변환은 `access_events`와 같다.
         CloudTrail은 몇 분 늦게 보일 수 있고 조회는 최근 90일까지다(D-099 안전망, 실제 AWS ⬜)."""
         def this_volume(body: dict[str, Any]) -> bool:
-            return not body.get("errorCode") and _params(body).get("volumeId") == volume_id
+            if body.get("errorCode"):
+                return False
+            vid = _params(body)["volumeId"]                           # 없으면 KeyError — 읽지 못한 기록을 「다른 볼륨의 기록」으로 넘기지 않는다(#292 자동 리뷰)
+            if not isinstance(vid, str):
+                raise TypeError("volumeId")
+            return vid == volume_id
         return [Event(e["EventTime"], name, volume_id, e.get("Username", ""))
                 for name in ATTACH_EVENTS for e in self._trail(name, since, this_volume)]
 

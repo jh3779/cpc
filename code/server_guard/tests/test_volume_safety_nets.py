@@ -4,14 +4,15 @@
 고치기 전에는 가짜 클라우드에 보관 규칙이 하나도 없어도, 규칙이 다른 종류·다른 태그·적용 전이어도, 백업 뒤에 볼륨을 붙였다 떼도
 삭제 게이트가 모두 `ALLOW`했다.
 """
+import json
 from datetime import timedelta
 
 import pytest
 
 from server_guard.audit import AuditLog
 from server_guard.backup import BackupVerifier
-from server_guard.executor import IntentLog, execute_delete
-from server_guard.gate import Verdict, evaluate_delete
+from server_guard.executor import DurableIntentLog, IntentLog, execute_delete, resume
+from server_guard.gate import Ledger, Verdict, evaluate_delete
 from server_guard.pipeline import Item, Pipeline, ScriptedChannel
 from server_guard.port import AccessDenied, CloudUnavailable
 
@@ -330,3 +331,99 @@ def test_a_held_or_denied_delete_records_no_recheck():
     audit = AuditLog(w.clock.now)
     assert run_delete(w, vid, audit).status == "HELD"
     assert check_events(audit) == []
+
+
+# ---------------------------------------------------------------- 중단·감사 쓰기 실패에서도 재검사 기록이 빠지지 않는다(#292 자동 리뷰)
+class AuditThatFailsOn(AuditLog):
+    """특정 이벤트의 저장에 실패하는 감사 기록(`FileAuditLog`가 디스크 오류를 올리는 것과 같다)."""
+
+    def __init__(self, now, event):
+        super().__init__(now)
+        self.fail_event = event
+
+    def append(self, event, **kw):
+        if event == self.fail_event:
+            raise OSError("disk full")
+        return super().append(event, **kw)
+
+
+def delete_with_failing_recheck_write(w, vid, intents):
+    audit = AuditThatFailsOn(w.clock.now, "post_delete_check")
+    with pytest.raises(OSError):
+        execute_delete(cloud=w.cloud, ledger=w.ledger, intents=intents, audit=audit, **w.gate(w.approval(vid), vid, "delete"))
+    return audit
+
+
+def test_a_crash_before_the_recheck_is_written_leaves_the_intent_open_and_resume_writes_it():
+    w = World()
+    vid = lone_volume(w)
+    intents = IntentLog()
+    audit = delete_with_failing_recheck_write(w, vid, intents)
+    assert [e["resource_id"] for e in intents.pending()] == [vid]            # 재검사 기록이 저장되기 전에는 의도를 닫지 않았다
+    assert check_events(audit) == []
+    survivor = AuditLog(w.clock.now)                                          # 재시작: 새 감사 기록에 이어 쓴다
+    survivor.entries.extend(audit.entries)
+    assert resume(w.cloud, Ledger(), intents, survivor) == {f"req-{vid}": "RECOVERED_EXECUTED"}
+    [e] = check_events(survivor)
+    assert e["code"] == "clean" and e["request_id"] == f"req-{vid}" and intents.pending() == []
+    assert [x["event"] for x in survivor.entries].count("executed") == 1      # 실행 기록은 다시 쓰지 않는다
+
+
+def test_resume_rechecks_with_the_plan_saved_before_the_delete_and_finds_what_is_left(monkeypatch):
+    """복구는 지금 상태가 아니라 **지우기 전에 적어 둔 계획**으로 재검사한다 — 사라진 뒤에는 무엇이 함께 지워졌어야 했는지 알 수 없다."""
+    w = World()
+    vid = lone_volume(w)
+    sid = max(w.fake.list_snapshots(vid), key=lambda s: s.created_at).id
+    real_delete = w.fake.delete
+    monkeypatch.setattr(w.fake, "delete", lambda rid, kind=None: (real_delete(rid, kind), w.fake._resources.pop(sid)))   # 백업도 같이 사라짐
+    intents = IntentLog()
+    audit = delete_with_failing_recheck_write(w, vid, intents)
+    survivor = AuditLog(w.clock.now); survivor.entries.extend(audit.entries)
+    resume(w.cloud, Ledger(), intents, survivor)
+    [e] = check_events(survivor)
+    assert e["code"] == "residual" and e["details"]["findings"] == [f"backup_missing:{sid}"]
+
+
+def test_the_plan_is_saved_with_the_intent_on_disk_before_the_delete_call(tmp_path, monkeypatch):
+    w = World()
+    vid = lone_volume(w)
+    path = tmp_path / "intents.json"
+    intents = DurableIntentLog(path)
+    seen = {}
+    real_delete = w.fake.delete
+    def delete(rid, kind=None):
+        seen["on_disk"] = DurableIntentLog(path).pending()                     # 삭제 호출 시점에 이미 디스크에 있다
+        real_delete(rid, kind)
+    monkeypatch.setattr(w.fake, "delete", delete)
+    execute_delete(cloud=w.cloud, ledger=w.ledger, intents=intents, **w.gate(w.approval(vid), vid, "delete"))
+    [entry] = seen["on_disk"]
+    plan = json.loads(entry["plan"])
+    assert plan["resource_id"] == vid and list(plan["backups"]) == [vid]
+
+
+def test_an_old_intent_without_a_plan_is_rechecked_as_unknown_not_clean():
+    w = World()
+    vid = lone_volume(w)
+    w.fake.delete(vid)
+    intents = IntentLog(); intents.record("req-old", "delete", vid)           # 계획을 저장하기 전 형식의 의도
+    audit = AuditLog(w.clock.now)
+    resume(w.cloud, Ledger(), intents, audit)
+    [e] = check_events(audit)
+    assert e["code"] == "unknown" and e["request_id"] == "req-old"
+
+
+def test_a_confirmed_leftover_is_not_downgraded_when_a_later_lookup_fails(monkeypatch):
+    w = World()
+    vid = lone_volume(w)
+    real_delete, real_list, state = w.fake.delete, w.fake.list_snapshots, {"deleted": False}
+    def delete(rid, kind=None):                                                # 대상이 남음(아무것도 지우지 않음)
+        state["deleted"] = True
+    def list_snapshots(volume_id=None):                                        # 지운 뒤의 백업 조회만 실패
+        if state["deleted"]:
+            raise CloudUnavailable("snapshots")
+        return real_list(volume_id)
+    monkeypatch.setattr(w.fake, "delete", delete); monkeypatch.setattr(w.fake, "list_snapshots", list_snapshots)
+    audit = AuditLog(w.clock.now)
+    run_delete(w, vid, audit)
+    [e] = check_events(audit)
+    assert e["code"] == "residual" and e["details"]["findings"] == [f"target_remains:{vid}", "check_incomplete"]
