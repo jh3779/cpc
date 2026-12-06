@@ -20,6 +20,7 @@ from .executor import (
 from .gate import Approval, Ledger
 from .model import Instance, Volume, restore_depth_ok
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
+from .provider_profile import AWS, ProviderProfile
 from .proposals import contains_instruction_like, review_functions
 from .reproposal import MAX_ROUNDS, enabled, normalize_duplicates, refine
 from .safety_nets import destroyed_volumes, recycle_bin_coverage, recycle_bin_hold, volume_safety_hold
@@ -261,6 +262,7 @@ class Pipeline:
     policy_version: str = "v1"
     max_backup_age: timedelta = timedelta(hours=24)
     required_restore_depth: str = "content"       # 삭제가 요구하는 복원 검사 깊이(D-067 ②). 낮추려면 새 결정이 필요하다
+    profile: ProviderProfile = AWS                # 클라우드별 규칙 묶음. 사전 보류와 최종 게이트가 같은 묶음을 본다(`volume_safety_nets`가 꺼진 클라우드는 Recycle Bin·붙임 기록을 묻지 않는다)
     approval_ttl: timedelta = timedelta(hours=3)
     response_wait: timedelta = timedelta(hours=2)
     poll: timedelta = timedelta(minutes=5)
@@ -373,12 +375,14 @@ class Pipeline:
             backups = {vid: st.snapshot_id for vid in server.volume_ids if (st := self.verifier.status(vid))}
             if (code := backup_after_stop_hold(self.cloud, server, backups)) is not None:
                 return code
+        if not self.profile.volume_safety_nets:                    # 이 클라우드에는 Recycle Bin·붙임 기록이 없다 — 최종 게이트도 같은 묶음으로 건너뛴다
+            return None
         vols = self._volumes_of(item.resource_id, item.kind)
         return volume_safety_hold(self.cloud, self.cloud.get(item.resource_id), {v: st.snapshot_id for v in vols if (st := self.verifier.status(v))})
 
     def _recycle_hold(self, item: Item) -> str | None:
         """백업을 뜨기 **전에** 거르는 Recycle Bin 확인 — 사라지는 볼륨을 보관하지 않으면 스냅샷·복원 검사 비용을 들이지 않는다."""
-        if (item.action, item.kind) not in (("delete", "instance"), ("delete", "volume")):
+        if (item.action, item.kind) not in (("delete", "instance"), ("delete", "volume")) or not self.profile.volume_safety_nets:
             return None
         try:
             volumes = destroyed_volumes(self.cloud, self.cloud.get(item.resource_id))
@@ -542,7 +546,7 @@ class Pipeline:
                              verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
                              now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,
                              max_backup_age=self.max_backup_age, scope_prefixes=self.log_group_scope_prefixes,
-                             required_depth=self.required_restore_depth)
+                             required_depth=self.required_restore_depth, profile=self.profile)
         self._rec(it, res.status, res.decision.code if res.decision else "")
 
     def _no_response(self, it: Item, req: ApprovalRequest) -> StepResult:

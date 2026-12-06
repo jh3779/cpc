@@ -497,3 +497,54 @@ def test_a_target_that_is_still_in_use_after_a_delete_call_is_reported(monkeypat
     run_delete(w, vid, audit)
     [e] = check_events(audit)
     assert e["code"] == "residual" and e["details"]["findings"] == [f"target_remains:{vid}"]
+
+
+# ---------------------------------------------------------------- 클라우드 묶음(프로필)이 안전망을 끄면 파이프라인도 따른다(#292 4차 자동 리뷰)
+def gcp_like_world():
+    """Recycle Bin 규칙 조회가 없는 클라우드(GCP처럼)를 흉내 낸다 — 규칙도 조회 방법도 없다."""
+    w = World(recycle_bin=False)
+    w.fake.recycle_bin_rules = None
+    w.fake.attach_events = None
+    return w
+
+
+def test_the_pipeline_follows_a_profile_that_turns_the_volume_nets_off():
+    from server_guard.gcp_cloud import GCP
+    w = gcp_like_world()
+    vid = w.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    audit = AuditLog(w.clock.now)
+    pl = pipeline(w, vid, "volume", audit); pl.profile = GCP
+    out = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
+    assert out[vid] == ("EXECUTED", "ok"), out                                 # 사전 보류도 최종 게이트도 AWS 개념의 안전망을 묻지 않는다
+    w2 = gcp_like_world()
+    vid2 = w2.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    out2 = {r.resource_id: (r.outcome, r.code) for r in pipeline(w2, vid2, "volume", AuditLog(w2.clock.now)).run()}
+    assert out2[vid2] == ("HELD", "recycle_bin_unknown"), out2                 # 기본(AWS) 묶음은 같은 세계에서 보류한다
+
+
+def test_the_graph_flow_follows_the_profile(tmp_path):
+    pytest.importorskip("langgraph")
+    from server_guard.gcp_cloud import GCP
+    from server_guard.graph import GuardRuntime, run_to_completion
+    w = gcp_like_world()
+    vid = w.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    rt = GuardRuntime(w.cloud, w.clock, ScriptedChannel(w.clock, {vid: (1, "approve", "owner")}), proposer=OneDelete(vid, "volume"),
+                      pipeline_kwargs={"profile": GCP})
+    out = run_to_completion(rt, tmp_path / "ck.pkl", restart_each_interrupt=True)
+    assert [(r["outcome"], r["code"]) for r in out["state"]["results"]] == [("EXECUTED", "ok")]
+
+
+def test_the_mcp_flow_follows_the_profile():
+    pytest.importorskip("mcp")
+    from server_guard.gcp_cloud import GCP
+    from server_guard.mcp_server import GuardSession, _tool_execute_delete, _tool_prepare_backup, _tool_request_approval
+    w = gcp_like_world()
+    vid = w.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    s = GuardSession(world=(w.clock, w.fake, w.cloud, {}), profile=GCP)
+    s.proposals[vid] = OneDelete(vid, "volume").propose(None, None, set())[0]
+    assert _tool_prepare_backup(s, vid)["status"] == "PREPARED"
+    asked = _tool_request_approval(s, vid)
+    assert asked["status"] == "PENDING_HUMAN_APPROVAL", asked
+    rec = s.requests[asked["request_id"]]
+    rec.status, rec.approver = "approved", "owner"
+    assert _tool_execute_delete(s, vid, asked["request_id"])["outcome"] == "EXECUTED"
