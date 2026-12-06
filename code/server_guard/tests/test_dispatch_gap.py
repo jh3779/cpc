@@ -569,3 +569,25 @@ def test_a_recovery_that_claimed_the_intent_blocks_a_resolve_and_the_next_start_
     assert DurableIntentLog(p).begin_resolve(ap.request_id) is False                  # 해제는 선점하지 못한다
     assert _resolve(w, DurableIntentLog(p), ap.request_id, audit) is False and "dispatch_resolved" not in [e["event"] for e in audit.entries]
     assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "RECOVERED_EXECUTED"} and _phases(p) == ["done"]
+
+
+def test_two_recoveries_of_the_same_recovering_intent_record_the_execution_and_the_recheck_once(tmp_path, monkeypatch):
+    """#300 7차 자동 리뷰: 복구 둘이 같은 `recovering` 항목을 처리하고 각자 오래된 감사 사본으로 중복을 검사해도, 실행 확정 `resumed`와 재검사 `post_delete_check`는 한 번씩만 남는다 —
+    확인과 저장을 파일 잠금 안의 `append_once`로 한다."""
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    path = tmp_path / "audit.jsonl"
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=FileAuditLog(path, w.clock.now)) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    w.fake.delete(iid)                                                               # 삭제가 반영됐다
+    stale = FileAuditLog(path, w.clock.now)                                          # 두 번째 복구: 첫 복구가 쓰기 전에 열어 둔 오래된 사본
+    first = FileAuditLog(path, w.clock.now)
+
+    def die(self, request_id):
+        raise _Died()
+    monkeypatch.setattr(DurableIntentLog, "done", die)                               # 첫 복구는 기록과 재검사를 남기고 `done` 전에 죽는다(`recovering`으로 남음)
+    with pytest.raises(_Died):
+        resume(w.cloud, Ledger(), DurableIntentLog(p), audit=first)
+    monkeypatch.undo()
+    assert _phases(p) == ["recovering"] and not any(e["code"] == "RECOVERED_EXECUTED" for e in stale.entries)      # 오래된 사본에는 첫 복구의 확정 기록이 없다
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=stale) == {ap.request_id: "RECOVERED_EXECUTED"}
+    mine = [(e["event"], e["code"]) for e in FileAuditLog(path, w.clock.now).entries if e["request_id"] == ap.request_id and e["event"] in ("resumed", "post_delete_check")]
+    assert mine.count(("resumed", "RECOVERED_EXECUTED")) == 1 and [m for m in mine if m[0] == "post_delete_check"].__len__() == 1 and _phases(p) == ["done"]

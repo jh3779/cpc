@@ -859,7 +859,7 @@ def _resume_recheck(cloud: Any, audit: Any, entry: dict[str, str]) -> None:
            and not is_pending_check(x.get("code", ""), list((x.get("details") or {}).get("findings", []))) for x in getattr(audit, "entries", [])):
         return                                                     # 끝난 재검사가 이미 있다. 끝나지 않은 것(`unknown`·사라지는 중)은 부재를 확인한 지금 다시 한다
     code, findings = recheck_after_delete(cloud, DeletePlan.from_json(entry.get("plan")))
-    audit.append("post_delete_check", request_id=rid, resource_id=entry["resource_id"], code=code, details={"findings": findings})
+    _audit_once(audit, "post_delete_check", request_id=rid, resource_id=entry["resource_id"], code=code, details={"findings": findings})    # 같은 결과의 재검사 기록은 복구 둘이 겹쳐도 한 번만
 
 
 RESOLVE_EVIDENCE_KINDS = ("provider_call_failed", "no_call_record_after_wait")    # 공급자 쪽 호출의 최종 실패 기록 / 기다린 뒤에도 호출 기록이 없음
@@ -907,18 +907,24 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
     if is_going_away(res):
         intents.abort_resolve(request_id)
         return False
-    audit.append_once("dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed",
+    _audit_once(audit, "dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed",
                       details={"resolved_by": resolved_by.strip(), "evidence_kind": evidence_kind, "evidence_ref": evidence_ref.strip(),
                                "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 2단계: 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
     intents.finish_resolve(request_id)                                # 3단계: 닫는다 — 기록 저장이 실패하면 `resolving`으로 남아 새 승인을 계속 막고 같은 명령을 다시 실행하면 이어진다
     return True
 
 
+def _audit_once(audit: Any, event: str, **kw: Any) -> Any:
+    """`append_once`가 있는 감사 기록(`AuditLog`·`FileAuditLog`)은 한 번만 남기고, 없는 단순한 기록 객체는 `append`로 대신한다."""
+    once = getattr(audit, "append_once", None)
+    return once(event, **kw) if once is not None else audit.append(event, **kw)
+
+
 def _record_closed_before_dispatch(audit: Any, request_id: str, resource_id: str) -> None:
     """「호출 전 중단」으로 닫는 복구 기록(`resumed` · `NEW_APPROVAL_REQUIRED`)을 **한 번만** 남긴다 — 닫는 도중 멈춘 뒤 이어 받아도 중복하지 않는다."""
     if audit is None:
         return
-    audit.append_once("resumed", request_id=request_id, resource_id=resource_id, code="NEW_APPROVAL_REQUIRED")      # 확인과 저장을 파일 잠금 안에서 — 복구 둘이 겹쳐도 한 번만 남는다(#300 자동 리뷰)
+    _audit_once(audit, "resumed", request_id=request_id, resource_id=resource_id, code="NEW_APPROVAL_REQUIRED")      # 확인과 저장을 파일 잠금 안에서 — 복구 둘이 겹쳐도 한 번만 남는다(#300 자동 리뷰)
 
 
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
@@ -979,7 +985,10 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
         already = audit is not None and result == "RECOVERED_EXECUTED" and any(
             x.get("request_id") == rid and _records_success(x) for x in getattr(audit, "entries", []))
         if audit is not None and not already:                     # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다
-            audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
+            if result == "RECOVERED_EXECUTED":
+                _audit_once(audit, "resumed", request_id=rid, resource_id=e["resource_id"], code=result)   # 복구 둘이 같은 `recovering`을 처리해도 한 번만 — 확인과 저장을 파일 잠금 안에서(#300 7차 자동 리뷰)
+            else:
+                audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
         if result == "RECOVERED_EXECUTED":
             if audit is not None and e["action"] == "delete":      # 삭제 뒤 재검사 기록이 빠졌으면(중단·저장 실패) 삭제 전에 저장한 계획으로 지금 마무리한다 — 기록이 저장된 뒤에만 의도를 닫는다
                 _resume_recheck(cloud, audit, e)
