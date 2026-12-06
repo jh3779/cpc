@@ -18,10 +18,11 @@ from .executor import (
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
 from .gate import Approval, Ledger
-from .model import restore_depth_ok
+from .model import Instance, restore_depth_ok
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
 from .reproposal import MAX_ROUNDS, enabled, normalize_duplicates, refine
+from .stop_proof import backup_after_stop_hold, stop_proof_tags
 
 
 # ---------- 제안 ----------
@@ -39,6 +40,7 @@ class Item:
 
 
 RESTORE_LABEL = "restore"
+EXPIRED_REASON = "expired"           # 만료 정리 제안의 사유(`provision_expiry.ExpiryProposer`)
 REVERSIBLE_ACTIONS = frozenset({"stop", "start"})   # 승인 요청에 「되돌릴 수 있습니다」로 보이는 조치(시작은 중지를 되돌린다). 삭제·보존 기간 설정 등 나머지는 「되돌릴 수 없습니다」
 
 
@@ -189,6 +191,7 @@ class ApprovalRequest:
     # 요청을 만들 때의 정책 버전(보안-1, D-070 ①). 실행할 때 승인은 **이 값**으로 만든다 — 실행 시점의 현재 버전으로 다시 만들면
     # 요청과 실행 사이에 정책이 바뀌어도 게이트의 policy_version_changed가 걸리지 않는다. 비어 있으면(옛 기록) 현재 버전과 달라 거부된다.
     policy_version: str = ""
+    target_started_at: datetime | None = None      # 서버 삭제 요청: 요청할 때 멈춰 있던 서버의 마지막 기동 시각(D-099)
 
 
 def retention_request(request_id: str, resource_id: str, now: datetime, ttl: timedelta, policy_version: str = "") -> ApprovalRequest:
@@ -350,18 +353,48 @@ class Pipeline:
             waited += self.backup_poll
         return True
 
-    def _prepare_backup(self, item: Item) -> None:
-        """삭제 전: 백업이 없으면 만들고, 복원 검사를 요청해 끝날 때까지 기다린다(조건 대기)."""
+    def _deleted_server(self, item: Item) -> Instance | None:
+        """서버 삭제 제안이면 지금의 서버, 아니면 None."""
+        return self.cloud.get(item.resource_id) if (item.action, item.kind) == ("delete", "instance") else None
+
+    def _server_delete_hold(self, item: Item) -> str | None:
+        """서버 삭제를 지금 사람에게 물을 수 없는 이유(없으면 None): 멈춰 있지 않음·기동 시각이나 중지 기록을 모름·멈춘 뒤의 백업이 아님(D-099).
+        게이트가 보류할 것이 확실한 경우를 앞에서 거른다 — 최종 판정은 게이트가 다시 한다."""
+        server = self._deleted_server(item)
+        if server is None:
+            return None
+        if server.state != "stopped":
+            return "server_not_stopped"
+        if not server.volume_ids:
+            return "no_backup"
+        backups = {vid: st.snapshot_id for vid in server.volume_ids if (st := self.verifier.status(vid))}
+        return backup_after_stop_hold(self.cloud, server, backups)
+
+    def _prepare_backup(self, item: Item) -> str | None:
+        """삭제 전: 백업이 없으면 만들고, 복원 검사를 요청해 끝날 때까지 기다린다(조건 대기). 서버 삭제는 **멈춘 뒤의 백업**이 필요하다(D-099 ④) —
+        지금은 증명할 수 없으면(실행 중·기록 없음) 아무것도 만들지 않고 그 이유를 돌려주고, 증명 태그가 없는 백업만 있으면 새로 뜬다."""
+        server = self._deleted_server(item)
+        if server is not None:
+            if server.state != "stopped":
+                return "server_not_stopped"
+            if (code := backup_after_stop_hold(self.cloud, server, {})) is not None:
+                return code
         for vid in self._volumes_of(item.resource_id, item.kind):
-            if self.verifier.status(vid) is None:
+            st = self.verifier.status(vid)
+            if st is None or (server is not None and backup_after_stop_hold(self.cloud, server, {vid: st.snapshot_id}) == "backup_not_after_stop"):
                 self.request_seq += 1
-                ensure_snapshot(self.cloud, vid, f"bk{self.request_prefix[3:]}-{self.request_seq}")
-                self._await(lambda: self.verifier.status(vid) is not None, self.backup_max_wait)   # 스냅샷 완료
+                rid = f"bk{self.request_prefix[3:]}-{self.request_seq}"
+                if server is not None:      # 서버 백업은 기동 시각까지 넣는다 — 지난 실행의 같은 번호를 「이미 만든 스냅샷」으로 집지 않게
+                    rid += f"-s{int(server.last_started_at.timestamp())}"
+                sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
+                self._await(lambda: (x := self.verifier.status(vid)) is not None and (server is None or x.snapshot_id == sid),
+                            self.backup_max_wait)                                                  # 스냅샷 완료
             self.verifier.request(vid)
             self._await(lambda: (st := self.verifier.status(vid)) is not None and st.check is not None
                         and st.check.status != "RUNNING", self.backup_max_wait)                    # 복원 검사 완료
             self.audit.append("proposed", resource_id=vid, code="backup_prepared",
                               details={"status": self._backup_note([vid])})
+        return None
 
     def _below_required_depth(self, item: Item) -> list[str]:
         """복원 검사는 성공했지만 깊이가 요구에 못 미치는 볼륨 ID. 아직 끝나지 않았거나 없는 검사는 여기서 세지 않는다(게이트가 판정)."""
@@ -379,8 +412,16 @@ class Pipeline:
         vols = self._volumes_of(item.resource_id, item.kind)
         return ApprovalRequest(rid, item.resource_id, item.action, item.reason, item.evidence,
                                item.action in REVERSIBLE_ACTIONS, self._backup_note(vols), now, now + self.approval_ttl,
-                               item.action == "stop" and self.auto_stop_on_timeout and item.proposer == "rule",   # 사전 동의 자동 중지는 규칙 제안에만(보안-2)
-                               self.policy_version)
+                               self._auto_stop_allowed(item), self.policy_version, self._stopped_since_start(item))
+
+    def _auto_stop_allowed(self, item: Item) -> bool:
+        """무응답 자동 중지(사전 동의)를 쓸 수 있는가. 규칙 제안에만(보안-2), 그리고 만료 서버의 중지는 제외한다 — 삭제로 가는 첫 단계라 명시 승인을 받는다(D-099)."""
+        return item.action == "stop" and self.auto_stop_on_timeout and item.proposer == "rule" and item.reason != EXPIRED_REASON
+
+    def _stopped_since_start(self, item: Item) -> datetime | None:
+        """승인을 묻는 지금 삭제할 서버가 멈춰 있으면 그 마지막 기동 시각 — 승인에 묶여 게이트가 「그 뒤에 켠 적 없음」을 본다(D-099 ②)."""
+        server = self._deleted_server(item)
+        return server.last_started_at if server is not None and server.state == "stopped" else None
 
     def _ask_and_wait(self, item: Item, req: ApprovalRequest | None = None) -> tuple[str, str, ApprovalRequest]:
         """승인을 묻고 기다린다. `req`를 주면 그 요청(조치별 전용 요청 — 보존 기간 설정의 `retention_request`)을 그대로 보낸다."""
@@ -431,7 +472,7 @@ class Pipeline:
             self._rec(it, *held); return
         if it.action == "delete":
             try:
-                self._prepare_backup(it)                                                     # 3. 복원 검사(필요 시 백업부터)
+                unready = self._prepare_backup(it)                                           # 3. 복원 검사(필요 시 백업부터)
             except AccessDenied:                                                             # 범위 밖(운영 등)은 권한이 백업조차 못 만들게 막는다 — 승인을 묻지 않고 거부하고 다음 항목으로
                 self.audit.append("denied", resource_id=it.resource_id, code="backup_denied")
                 self._rec(it, "DENIED", "backup_denied"); return
@@ -446,10 +487,13 @@ class Pipeline:
             if (shallow := self._below_required_depth(it)):                                   # 게이트가 보류할 것이 확실하면 사람에게 승인을 묻지 않는다
                 self.audit.append("held", resource_id=it.resource_id, code="restore_depth_insufficient", details={"volumes": shallow})
                 self._rec(it, "HELD", "restore_depth_insufficient"); return
+            if (unready := unready or self._server_delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099)
+                self.audit.append("held", resource_id=it.resource_id, code=unready)
+                self._rec(it, "HELD", unready); return
         decision, who, req = self._ask_and_wait(it)                                          # 4. 승인
         opted_in = False                                                                      # 사전 동의 자동 승인인지는 **이 분기**만 정한다(승인자 이름으로 판단하지 않는다)
         if decision == "none":
-            if it.action == "stop" and self.auto_stop_on_timeout and it.proposer == "rule":   # LLM 제안은 무응답이면 보류(보안-2)
+            if self._auto_stop_allowed(it):                                                  # LLM 제안·만료 서버는 무응답이면 보류(보안-2, D-099)
                 self.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
                 who, decision, opted_in = "opt-in-policy", "approve", True
             else:
@@ -472,7 +516,8 @@ class Pipeline:
                               resource_id=it.resource_id, code=out, details={"stop_called": call.called})
             self._rec(it, out, out); return
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
-                            req.issued_at, req.expires_at, req.policy_version)                # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
+                            req.issued_at, req.expires_at, req.policy_version,
+                            target_started_at=req.target_started_at)                          # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
         res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,
                              verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
                              now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,

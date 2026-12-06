@@ -106,7 +106,7 @@ def test_multi_volume_one_missing_backup_denies_whole_request():
     w = World()
     v1 = w.fake.add_volume(tags={"env": "test"}, data_manifest={"rows": 1, "checksum": "a"})
     v2 = w.fake.add_volume(tags={"env": "test"}, data_manifest={"rows": 2, "checksum": "b"})
-    iid = w.fake.add_instance(tags={"env": "test"}, volume_ids=[v1, v2], last_activity_ago=timedelta(days=2))
+    iid = w.fake.add_instance(tags={"env": "test"}, volume_ids=[v1, v2], last_activity_ago=timedelta(days=2), stopped_ago=timedelta(days=2))
     w.backup(v1)                                   # v2는 백업 없음
     d = run(w, w.approval(iid), iid)
     assert (d.verdict, d.code) == (Verdict.DENY, "no_backup")

@@ -363,7 +363,7 @@ async def run_extra(fault: str, delay: float, *, store: str = "memory", stale_re
         await svc.wait_ready()
         clock = WallClock()
         fake, vid, iid, sid = build_world(clock, delay)
-        approval = approval_for(iid, clock)
+        approval = approval_for(fake, iid, clock)
         side_ref.append(A2AAgentSideX(svc.url, counters, stale_recovery, client_key))
         port_obj = RemoteBackedCloud(fake, side_ref)
         verifier = BackupVerifier(port_obj, clock.now)

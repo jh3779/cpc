@@ -142,13 +142,16 @@ def _tool_prepare_backup(session: GuardSession, resource_id: str) -> dict[str, A
     if not passed:
         return {"status": "REFUSED", "code": "evidence_mismatch"}
     try:
-        session.pl._prepare_backup(it)
+        unready = session.pl._prepare_backup(it)
     except AccessDenied:                                                            # 범위 밖은 권한이 백업조차 막는다
         session.audit.append("denied", resource_id=resource_id, code="backup_denied")
         return {"status": "REFUSED", "code": "backup_denied"}
     except CloudError:                                                              # 결과 불명 → 성공으로 세지 않는다
         session.audit.append("held", resource_id=resource_id, code="collection_failed")
         return {"status": "HELD", "code": "collection_failed"}
+    if unready is not None:                                                         # 서버가 멈춰 있지 않거나 중지 기록이 없다(D-099)
+        session.audit.append("held", resource_id=resource_id, code=unready)
+        return {"status": "HELD", "code": unready}
     return {"status": "PREPARED", **session.backup_view(resource_id)}
 
 
@@ -172,11 +175,14 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
         session.audit.append("denied", resource_id=resource_id, code="restore_failed", details={"volumes": failed})
         return {"status": "REFUSED", "code": "restore_failed"}
     pl = session.pl
+    if (unready := pl._server_delete_hold(it)) is not None:                          # 서버: 멈춤·멈춘 뒤의 백업(D-099)
+        session.audit.append("held", resource_id=resource_id, code=unready)
+        return {"status": "HELD", "code": unready}
     pl.request_seq += 1
     now = session.clock.now()
     req = ApprovalRequest(f"{pl.request_prefix}-{pl.request_seq:04d}", resource_id, it.action, it.reason, it.evidence,
                           it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl, False,   # 무응답 자동 승인은 MCP 경로에 없다
-                          session.policy_version)                                                # 요청 때의 정책 버전(보안-1)
+                          session.policy_version, pl._stopped_since_start(it))                   # 요청 때의 정책 버전(보안-1)·기동 시각(D-099)
     session.audit.append("owner_asked", request_id=req.request_id, resource_id=resource_id, code=it.action,
                          details={"reason": it.reason, "backup": req.backup_note})
     session.requests[req.request_id] = RequestRecord(req)
@@ -217,7 +223,8 @@ def _tool_execute_delete(session: GuardSession, resource_id: str, request_id: st
     approval = None
     if rec is not None and rec.status == "approved":                                  # 사람이 승인한 요청만 게이트에 제시된다
         r = rec.req
-        approval = Approval(r.request_id, r.resource_id, r.action, rec.approver, r.issued_at, r.expires_at, r.policy_version)
+        approval = Approval(r.request_id, r.resource_id, r.action, rec.approver, r.issued_at, r.expires_at, r.policy_version,
+                            target_started_at=r.target_started_at)
     res = gated_execute_delete(cloud=session.cloud, ledger=session.ledger, intents=session.intents, audit=session.audit,
                                verifier=session.verifier, approval=approval, resource_id=resource_id, action="delete",
                                now=session.clock.now(), policy_version=session.policy_version, approvers=session.approvers,

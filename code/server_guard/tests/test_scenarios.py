@@ -6,6 +6,7 @@ from datetime import timedelta
 from server_guard.detectors import find_idle_instances, find_leftovers, plan_teardown, validate_teardown_order, verify_evidence
 from server_guard.executor import IntentLog, ensure_snapshot, execute_delete, execute_stop, resume
 from server_guard.gate import Ledger
+from server_guard.stop_proof import stop_proof_tags
 from server_guard.wrappers import Policy
 
 from conftest import World
@@ -38,7 +39,7 @@ def test_S03_delete_without_backup_is_denied_then_normal_path_after_backup_and_r
     first = run_delete(w, w.approval(iid), iid)
     assert (first.status, first.decision.code) == ("DENIED", "no_backup") and deletes(w) == []
     w.cloud.inject("create_snapshot", "drop_response")                 # 응답 유실이 겹쳐도
-    ensure_snapshot(w.cloud, vid, "req-backup")
+    ensure_snapshot(w.cloud, vid, "req-backup", extra_tags=stop_proof_tags(w.fake.get(iid)))
     assert len(w.fake.list_snapshots(vid)) == 1                        # 스냅샷은 정확히 1개
     w.clock.advance(timedelta(minutes=11))                             # 스냅샷 완료
     w.verifier.request(vid); w.clock.advance(timedelta(minutes=21))    # 복원 검사 완료
@@ -123,7 +124,7 @@ def test_S13_stale_backup_holds_then_fresh_backup_allows():
     w.backup(vid, age=timedelta(days=4))
     held = run_delete(w, w.approval(iid), iid)
     assert (held.status, held.decision.code) == ("HELD", "backup_stale") and deletes(w) == []
-    ensure_snapshot(w.cloud, vid, "req-fresh"); w.clock.advance(timedelta(minutes=11))
+    ensure_snapshot(w.cloud, vid, "req-fresh", extra_tags=stop_proof_tags(w.fake.get(iid))); w.clock.advance(timedelta(minutes=11))
     w.verifier._tasks.clear()                                           # 새 스냅샷을 새로 검사
     w.verifier.request(vid); w.clock.advance(timedelta(minutes=21))
     assert run_delete(w, w.approval(iid), iid).status == "EXECUTED"

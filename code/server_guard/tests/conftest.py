@@ -9,6 +9,7 @@ from server_guard.clock import SimClock
 from server_guard.executor import IntentLog
 from server_guard.fake_cloud import FakeCloud
 from server_guard.gate import Approval, Ledger
+from server_guard.stop_proof import stop_proof_tags
 from server_guard.wrappers import FaultInjectingCloud, Policy, PolicyEnforcedCloud
 
 MANIFEST = {"rows": 1000, "checksum": "abc123"}
@@ -29,14 +30,16 @@ class World:
         self.policy_version = "v1"
         self.max_backup_age = timedelta(hours=24)
 
-    def instance_with_volume(self, tags=None, last_activity_ago=timedelta(days=2), root=False):
+    def instance_with_volume(self, tags=None, last_activity_ago=timedelta(days=2), root=False, stopped_ago=timedelta(days=2)):
         t = {"env": "test"} if tags is None else tags
         vid = self.fake.add_volume(tags=t, data_manifest=MANIFEST, delete_on_termination=root)
-        iid = self.fake.add_instance(tags=t, volume_ids=[vid], last_activity_ago=last_activity_ago)
+        iid = self.fake.add_instance(tags=t, volume_ids=[vid], last_activity_ago=last_activity_ago, stopped_ago=stopped_ago)   # 삭제는 멈춘 서버만(D-099) — 실행 중이 필요하면 None
         return iid, vid
 
     def backup(self, vid, age=timedelta(hours=1), corrupted=False, verify=True):
-        sid = self.fake.seed_snapshot(vid, age=age, corrupted=corrupted)
+        owner = self.fake._resources.get(self.fake._resources[vid].attached_to)
+        tags = stop_proof_tags(owner) if owner is not None else {}              # 멈춘 서버의 백업은 CPC가 뜬 것처럼 태그를 단다
+        sid = self.fake.seed_snapshot(vid, age=age, corrupted=corrupted, tags=tags)
         if verify:
             self.verifier.request(vid)
             self.clock.advance(timedelta(minutes=21))   # 복원 검사 지연보다 길게
@@ -50,7 +53,9 @@ class World:
         return sid
 
     def approval(self, rid, action="delete", **over):
-        base = dict(request_id=f"req-{rid}", resource_id=rid, action=action, approver="owner",
+        res = self.fake._resources.get(rid)
+        base = dict(target_started_at=res.last_started_at if getattr(res, "state", None) == "stopped" and res.kind == "instance" else None,
+                    request_id=f"req-{rid}", resource_id=rid, action=action, approver="owner",
                     issued_at=self.clock.now(), expires_at=self.clock.now() + timedelta(hours=1),
                     policy_version=self.policy_version)
         base.update(over)

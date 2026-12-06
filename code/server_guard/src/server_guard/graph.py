@@ -126,13 +126,15 @@ def req_to_dict(r: ApprovalRequest) -> dict[str, Any]:
     return {"request_id": r.request_id, "resource_id": r.resource_id, "action": r.action, "reason": r.reason,
             "evidence": [list(e) for e in r.evidence], "reversible": r.reversible, "backup_note": r.backup_note,
             "issued_at": r.issued_at.isoformat(), "expires_at": r.expires_at.isoformat(), "opt_in_stop": r.opt_in_stop,
-            "policy_version": r.policy_version}
+            "policy_version": r.policy_version,
+            "target_started_at": r.target_started_at.isoformat() if r.target_started_at else None}
 
 
 def req_from_dict(d: dict[str, Any]) -> ApprovalRequest:
     return ApprovalRequest(d["request_id"], d["resource_id"], d["action"], d["reason"], tuple((p, v) for p, v in d["evidence"]),
                            d["reversible"], d["backup_note"], datetime.fromisoformat(d["issued_at"]),
-                           datetime.fromisoformat(d["expires_at"]), d["opt_in_stop"], d.get("policy_version", ""))   # 옛 기록(버전 없음)은 빈 값 → 게이트가 거부
+                           datetime.fromisoformat(d["expires_at"]), d["opt_in_stop"], d.get("policy_version", ""),    # 옛 기록(버전 없음)은 빈 값 → 게이트가 거부
+                           datetime.fromisoformat(d["target_started_at"]) if d.get("target_started_at") else None)      # 옛 기록은 None → 서버 삭제 거부(D-099)
 
 
 # ---------------------------------------------------------------- 그래프
@@ -171,7 +173,7 @@ def _prepare_backup_node(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     pl, cur = hydrate(rt, state["agent"]), dict(state["cur"])
     it = item_from_dict(cur["item"])
     try:
-        pl._prepare_backup(it)                                                                  # 3. 백업·복원 검사
+        unready = pl._prepare_backup(it)                                                        # 3. 백업·복원 검사
     except AccessDenied:                                                                        # 범위 밖은 권한이 백업조차 막음 → 승인을 묻지 않고 거부(Pipeline과 같은 처리)
         pl.audit.append("denied", resource_id=it.resource_id, code="backup_denied")
         cur["result"], cur["route"] = asdict(pl._rec(it, "DENIED", "backup_denied")), "record"
@@ -188,6 +190,9 @@ def _prepare_backup_node(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     elif (shallow := pl._below_required_depth(it)):                                             # 게이트가 보류할 것이 확실하면 승인을 묻지 않는다(Pipeline과 같은 처리)
         pl.audit.append("held", resource_id=it.resource_id, code="restore_depth_insufficient", details={"volumes": shallow})
         cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", "restore_depth_insufficient")), "record"
+    elif (unready := unready or pl._server_delete_hold(it)) is not None:                        # 서버: 멈춤·멈춘 뒤의 백업(D-099)
+        pl.audit.append("held", resource_id=it.resource_id, code=unready)
+        cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", unready)), "record"
     else:
         cur["route"] = "ask_owner"
     return {"cur": cur, "agent": dehydrate(pl)}
@@ -202,8 +207,8 @@ def _ask_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     vols = pl._volumes_of(it.resource_id, it.kind)
     req = ApprovalRequest(f"req-{pl.request_seq:04d}", it.resource_id, it.action, it.reason, it.evidence,
                           it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl,
-                          it.action == "stop" and pl.auto_stop_on_timeout and it.proposer == "rule",   # 사전 동의는 규칙 제안에만(보안-2)
-                          pl.policy_version)
+                          pl._auto_stop_allowed(it),                                           # 사전 동의는 규칙 제안에만(보안-2), 만료 서버 제외(D-099)
+                          pl.policy_version, pl._stopped_since_start(it))
     pl.audit.append("owner_asked", request_id=req.request_id, resource_id=it.resource_id, code=it.action,
                     details={"reason": it.reason, "backup": req.backup_note})
     pl.channel.ask(req)
@@ -220,7 +225,7 @@ def _await_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     it = item_from_dict(cur["item"])
     decision, who = ans["decision"], ans["approver"]                                           # decision: approve|hold|deny|none(무응답)
     if decision == "none":
-        if it.action == "stop" and pl.auto_stop_on_timeout and it.proposer == "rule":   # LLM 제안은 무응답이면 보류(보안-2)
+        if pl._auto_stop_allowed(it):                                                   # LLM 제안·만료 서버는 무응답이면 보류(보안-2, D-099)
             pl.audit.append("owner_no_response", request_id=req.request_id, resource_id=it.resource_id, code="opt_in_stop")
             who, decision = "opt-in-policy", "approve"
             cur["opt_in"] = True                                                                # 사전 동의 자동 승인은 이 분기만 정한다(이름으로 판단하지 않는다)
@@ -257,7 +262,8 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
         cur["result"] = asdict(pl._rec(it, "EXECUTED" if out == "EXECUTED" else out, out))
     else:
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
-                            req.issued_at, req.expires_at, req.policy_version)          # 요청 때의 정책 버전(보안-1)
+                            req.issued_at, req.expires_at, req.policy_version,          # 요청 때의 정책 버전(보안-1)
+                            target_started_at=req.target_started_at)
         res = execute_delete(cloud=pl.cloud, ledger=pl.ledger, intents=pl.intents, audit=pl.audit, verifier=pl.verifier,
                              approval=approval, resource_id=it.resource_id, action="delete", now=rt.clock.now(),
                              policy_version=pl.policy_version, approvers=pl.approvers, max_backup_age=pl.max_backup_age, required_depth=pl.required_restore_depth)

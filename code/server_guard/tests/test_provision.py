@@ -293,14 +293,18 @@ def test_p6_provision_then_expire_then_cleanup_leaves_nothing_and_every_delete_w
     mine = {r.id for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id}
     assert len(mine) == 3
     server = next(r.id for r in world.fake.list_inventory(["instance"]) if r.id in mine)
-    world.fake.touch(server)                                                      # 실행 중인 서버는 활동 시각을 읽어야 지운다(D-097) — 만들 때의 시각을 신호로 둔다
+    world.fake.touch(server)                                                      # 실행 중인 서버는 활동 신호를 읽어야 중지한다 — 만들 때의 시각을 신호로 둔다
     record_baseline(world, mine)                                                  # 내용 검증의 기준 목록이 있어야 지운다(D-067 ②) — 없으면 아래 시험대로 보류
     world.clock.advance(timedelta(days=8))                                        # 사용 기한 경과
     script = {rid: (1, "approve", "owner") for rid in mine}
     pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, script), audit=audit,
                   verifier=BackupVerifier(world.cloud, world.clock.now), proposer=ExpiryProposer())
-    out = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
-    assert {rid: out[rid][0] for rid in mine} == {rid: "EXECUTED" for rid in mine}, out
+    first = {r.resource_id: (r.action, r.outcome) for r in pl.run()}             # 실행 중인 만료 서버는 중지부터(D-099)
+    assert first[server] == ("stop", "EXECUTED") and world.fake.get(server).state == "stopped", first
+    pl.results.clear()
+    out = {r.resource_id: (r.outcome, r.code) for r in pl.run()}                  # 다음 실행: 멈춘 서버와 볼륨을 새 승인으로 삭제
+    assert {rid: out[rid][0] for rid in out} == {rid: "EXECUTED" for rid in out}, out
+    assert {server} <= set(out) <= mine
     assert [r for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id] == []   # 템플릿이 만든 자원 0개
     assert audit.verify() == []
     for rid in mine:                                                                # 승인 없이 지워진 것 0
@@ -324,6 +328,7 @@ def test_p6_expired_data_volume_without_a_baseline_is_held_without_asking(world)
     run(world, plan, approval_for(world, plan))
     mine = {r.id: r.kind for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id}
     volume = next(r for r, k in mine.items() if k == "volume")
+    world.fake.stop(next(r for r, k in mine.items() if k == "instance"))          # 만료 시점에 서버가 멈춰 있어야 삭제 제안까지 간다(D-099)
     world.clock.advance(timedelta(days=8))
     audit = AuditLog(world.clock.now)
     pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, {r: (1, "approve", "owner") for r in mine}),
@@ -335,7 +340,7 @@ def test_p6_expired_data_volume_without_a_baseline_is_held_without_asking(world)
 
 
 def test_p6_expired_server_without_activity_signal_is_held_after_approval(world):
-    """활동 신호를 읽지 못한 실행 중 서버는 만료·승인이 있어도 남는다(D-097) — 붙은 데이터 볼륨도 같이 남는다."""
+    """활동 신호를 읽지 못한 실행 중 서버는 만료·승인이 있어도 멈추지도 지우지도 않는다 — 붙은 데이터 볼륨은 삭제를 묻지 않고 알린다(D-099)."""
     plan = plan_for(world, ttl=7)
     run(world, plan, approval_for(world, plan))
     mine = [r for r in world.fake.list_inventory() if r.tags.get("provision-id") == plan.plan_id]
@@ -347,7 +352,9 @@ def test_p6_expired_server_without_activity_signal_is_held_after_approval(world)
     pl = Pipeline(cloud=world.cloud, clock=world.clock, channel=ScriptedChannel(world.clock, script), audit=AuditLog(world.clock.now),
                   verifier=BackupVerifier(world.cloud, world.clock.now), proposer=ExpiryProposer())
     out = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
-    assert out[server] == ("HELD", "activity_unknown"), out
+    assert out[server] == ("DENIED", "activity_unknown"), out                     # 중지 직전 재확인이 거부한다
+    assert out[volume] == ("ASKED_OWNER", "expired_volume_attached"), out
+    assert world.fake.get(server).state == "running"
     assert out[volume][0] != "EXECUTED", out
     assert {server, volume} <= {r.id for r in world.fake.list_inventory(["instance", "volume"])}
 

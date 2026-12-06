@@ -36,15 +36,16 @@ def test_server_not_stopped_with_unknown_activity_is_held(state):
 
 
 def test_held_delete_calls_nothing_and_keeps_the_approval():
-    w, iid = world_with_server()
+    w, iid = world_with_server(state="stopped")
     approval, intents = w.approval(iid), IntentLog()
+    w.fake._resources[iid].state = "stopping"                        # 승인 뒤 상태가 잠깐 「멈춤」으로 읽히지 않는다
     res = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=intents, **w.gate(approval, iid, "delete"))
     assert (res.status, res.decision.code) == ("HELD", "activity_unknown")
     assert iid in {r.id for r in w.fake.list_inventory(["instance"])}
     assert [e for e in w.fake.lookup_events(w.clock.now().replace(year=2000)) if e.name == "TerminateInstances"] == []
     assert approval.request_id not in w.ledger.spent
-    # 신호를 읽게 되면 같은 승인으로 실행된다(승인 전 활동)
-    w.fake._resources[iid].last_activity_at = approval.issued_at - timedelta(hours=1)
+    # 다시 멈춤으로 읽히면(그 사이 기동 없음) 같은 승인으로 실행된다
+    w.fake._resources[iid].state = "stopped"
     again = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=intents, **w.gate(approval, iid, "delete"))
     assert again.status == "EXECUTED"
 
@@ -55,8 +56,8 @@ def test_unknown_activity_is_held_even_before_the_backup_check():
     assert (d.verdict, d.code) == (Verdict.HOLD, "activity_unknown")
 
 
-# 남는 한계(D-097): AWS·GCP 어댑터는 멈춘 서버의 활동 시각을 비워 둔다. 멈춘 서버까지 보류하면 정리 대상을 지울 수 없어
-# 백업·승인 조건으로 판정한다 — 승인 뒤에 켰다가 다시 멈춘 사용은 이 게이트가 보지 못한다.
+# AWS·GCP 어댑터는 멈춘 서버의 활동 시각을 비워 둔다. 멈춘 서버까지 보류하면 정리 대상을 지울 수 없어 활동 시각 대신
+# 기동 시각·접속 기록·멈춘 뒤의 백업으로 판정한다(D-099, tests/test_server_delete_stop.py).
 def test_stopped_server_without_activity_still_follows_backup_conditions():
     w, iid = world_with_server(state="stopped")
     assert judge(w, w.approval(iid), iid).verdict is Verdict.ALLOW

@@ -175,8 +175,10 @@ class ExecResult:
     audit: list[dict[str, str]] = field(default_factory=list)
 
 
-def ensure_snapshot(cloud: Any, volume_id: str, request_id: str, max_attempts: int = 3) -> str:
-    """같은 request_id로는 스냅샷이 정확히 1개만 생기게 한다(응답 유실 뒤에는 태그로 재조회)."""
+def ensure_snapshot(cloud: Any, volume_id: str, request_id: str, max_attempts: int = 3,
+                    extra_tags: Mapping[str, str] | None = None) -> str:
+    """같은 request_id로는 스냅샷이 정확히 1개만 생기게 한다(응답 유실 뒤에는 태그로 재조회). `extra_tags`는 멈춘 서버의 백업 증명 태그(D-099)처럼
+    그 스냅샷에 더 붙일 태그다."""
     def existing() -> str | None:
         for s in cloud.list_snapshots(volume_id):
             if s.tags.get("cleanup-request-id") == request_id:
@@ -189,7 +191,8 @@ def ensure_snapshot(cloud: Any, volume_id: str, request_id: str, max_attempts: i
         if found:
             return found
         try:
-            return cloud.create_snapshot(volume_id, {"env": "test", "cleanup-request-id": request_id})   # 정책 v02·v03이 허용하는 태그 키
+            tags = {**(extra_tags or {}), "env": "test", "cleanup-request-id": request_id}   # 뒤 두 키는 정책 v02·v03이 허용하는 태그 키(증명 태그는 새 정책이 필요하다 ⬜)
+            return cloud.create_snapshot(volume_id, tags)
         except CloudTimeout as exc:   # 반영됐는지 모름 → 다음 바퀴에서 재조회
             last = exc
         except CloudUnavailable as exc:  # 반영 안 됨 → 재시도
