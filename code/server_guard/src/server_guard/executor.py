@@ -826,9 +826,9 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
         return False                                                  # 사라졌거나 읽지 못했다 — 닫지 않는다
     if is_going_away(res):
         return False
-    audit.append("dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed",
-                 details={"resolved_by": resolved_by.strip(), "evidence_kind": evidence_kind, "evidence_ref": evidence_ref.strip(),
-                          "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})
+    audit.append_once("dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed",
+                      details={"resolved_by": resolved_by.strip(), "evidence_kind": evidence_kind, "evidence_ref": evidence_ref.strip(),
+                               "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
     intents.close(request_id)
     return True
 
@@ -837,9 +837,7 @@ def _record_closed_before_dispatch(audit: Any, request_id: str, resource_id: str
     """「호출 전 중단」으로 닫는 복구 기록(`resumed` · `NEW_APPROVAL_REQUIRED`)을 **한 번만** 남긴다 — 닫는 도중 멈춘 뒤 이어 받아도 중복하지 않는다."""
     if audit is None:
         return
-    if any(x.get("request_id") == request_id and x.get("event") == "resumed" and x.get("code") == "NEW_APPROVAL_REQUIRED" for x in getattr(audit, "entries", [])):
-        return
-    audit.append("resumed", request_id=request_id, resource_id=resource_id, code="NEW_APPROVAL_REQUIRED")
+    audit.append_once("resumed", request_id=request_id, resource_id=resource_id, code="NEW_APPROVAL_REQUIRED")      # 확인과 저장을 파일 잠금 안에서 — 복구 둘이 겹쳐도 한 번만 남는다(#300 자동 리뷰)
 
 
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:

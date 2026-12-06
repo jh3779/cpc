@@ -290,7 +290,7 @@ def test_if_the_resolve_audit_record_cannot_be_saved_the_intent_stays_open(tmp_p
 
     def boom(*a, **k):
         raise OSError("디스크 가득 참")
-    monkeypatch.setattr(FileAuditLog, "append", boom)
+    monkeypatch.setattr(FileAuditLog, "_append_locked", boom)       # 감사 파일 저장 자체가 실패한다
     with pytest.raises(OSError):
         _resolve(w, intents, ap.request_id, audit)
     monkeypatch.undo()
@@ -335,7 +335,7 @@ def test_if_the_resume_audit_record_cannot_be_saved_the_claim_stays_closing_and_
 
     def boom(*a, **k):
         raise OSError("디스크 가득 참")
-    monkeypatch.setattr(FileAuditLog, "append", boom)
+    monkeypatch.setattr(FileAuditLog, "_append_locked", boom)       # 감사 파일 저장 자체가 실패한다
     with pytest.raises(OSError):
         resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit)
     monkeypatch.undo()
@@ -410,3 +410,87 @@ def test_the_erd_audit_event_count_matches_the_code():
     from server_guard.audit import EVENTS
     erd = (Path(__file__).resolve().parents[3] / "docs/02_technical-design/ERD-데이터모델-20261205.md").read_text(encoding="utf-8")
     assert f"event`(정해진 {len(EVENTS)}종)" in erd and f"감사 기록 `event` {len(EVENTS)}종" in erd
+
+
+def test_the_resolve_audit_record_is_not_duplicated_when_the_close_is_retried(tmp_path, monkeypatch):
+    """#300 4차 자동 리뷰: 해제 기록이 저장된 뒤 의도 저장이 실패해도(또는 죽어도) 다시 실행하면 같은 해제 기록이 또 생기지 않는다."""
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    intents = DurableIntentLog(p)
+    assert resume(w.cloud, Ledger(), intents, audit=audit) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    real_close = DurableIntentLog.close
+
+    def boom(self, request_id):
+        raise OSError("디스크 가득 참")
+    monkeypatch.setattr(DurableIntentLog, "close", boom)
+    with pytest.raises(OSError):
+        _resolve(w, intents, ap.request_id, audit)
+    monkeypatch.setattr(DurableIntentLog, "close", real_close)
+    assert _phases(p) == ["intent"] and [e["event"] for e in audit.entries].count("dispatch_resolved") == 1     # 기록은 있고 의도는 아직 열려 있다(안전한 쪽)
+    assert _resolve(w, intents, ap.request_id, audit) is True
+    assert _phases(p) == ["closed"] and [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries].count("dispatch_resolved") == 1
+
+
+def test_two_recoveries_with_stale_audit_views_record_the_closing_once(tmp_path, monkeypatch):
+    """두 복구가 같은 `closing` 항목을 겹쳐 처리해도 `resumed`는 한 번만 남는다 — 확인은 파일 잠금 안에서 최신 파일로 한다(메모리 사본으로 하지 않는다)."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    assert DurableIntentLog(p).claim(ap.request_id, "delete", iid) and DurableIntentLog(p).begin_close_unflagged(ap.request_id)
+    path = tmp_path / "audit.jsonl"
+    stale = FileAuditLog(path, w.clock.now)                                           # 다른 프로세스: 아직 아무것도 쓰이기 전에 열었다
+    first = FileAuditLog(path, w.clock.now)
+
+    def die(self, request_id):
+        raise _Died()
+    monkeypatch.setattr(DurableIntentLog, "finish_close", die)                        # 첫 복구는 기록을 남기고 닫기 전에 죽는다
+    with pytest.raises(_Died):
+        resume(w.cloud, Ledger(), DurableIntentLog(p), audit=first)
+    monkeypatch.undo()
+    assert stale.entries == []                                                         # 두 번째 복구의 메모리 사본에는 첫 기록이 없다
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=stale) == {ap.request_id: "NEW_APPROVAL_REQUIRED"}
+    assert [e["event"] for e in FileAuditLog(path, w.clock.now).entries] == ["resumed"] and _phases(p) == ["closed"]
+
+
+def test_the_stop_message_prints_the_real_intent_file_and_the_request_id():
+    """#300 4차 자동 리뷰: 안내가 현재 승인된 리전(시드니)의 실제 의도 파일과 요청 ID를 담은 명령을 보여 준다."""
+    from pathlib import Path
+    from server_guard.aws_session import result_suffix
+    from server_guard.l2_leftovers import LeftoversIncompleteError, stop_if_unresolved
+    path = Path("results") / f"l2_cleanup_intents{result_suffix('ap-southeast-2')}.json"
+    with pytest.raises(LeftoversIncompleteError) as e:
+        stop_if_unresolved({"req-a": "UNKNOWN_CALL_OUTCOME", "req-b": "UNKNOWN"}, intents_path=path)
+    msg = str(e.value)
+    assert "l2_cleanup_intents_ap-southeast-2.json" in msg and "--request-id req-a" in msg and "--request-id req-b" not in msg
+
+
+def test_the_resolve_command_works_on_the_region_suffixed_intent_file(tmp_path):
+    from server_guard import l2_resolve
+    from server_guard.aws_session import result_suffix
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / f"l2_cleanup_intents{result_suffix('ap-southeast-2')}.json"
+    w.cloud.inject("delete", "fail_before")
+    assert execute_delete(cloud=w.cloud, ledger=w.ledger, intents=DurableIntentLog(p), **w.gate(ap, iid)).status == "UNKNOWN"
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p)) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    args = ["--intents", str(p), "--audit", str(tmp_path / "a.jsonl"), "--request-id", ap.request_id, "--resolved-by", "owner",
+            "--evidence-kind", "no_call_record_after_wait", "--evidence-ref", "CloudTrail 조회", "--min-wait-minutes", "30"]
+    assert l2_resolve.main(args, cloud=w.cloud, now=w.clock.now() + timedelta(hours=1)) == 0 and _phases(p) == ["closed"]
+
+
+def test_documented_executor_citations_with_a_symbol_point_at_that_symbol():
+    """#300 4차 자동 리뷰: 문서의 「`executor.py:줄` `심볼`」 인용이 실제 그 심볼이 있는 줄을 가리킨다."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    lines = (root / "code/server_guard/src/server_guard/executor.py").read_text(encoding="utf-8").split("\n")
+    bad = []
+    for md in (root / "docs").rglob("*.md"):
+        if "99_archive" in md.parts:
+            continue
+        for n, line in enumerate(md.read_text(encoding="utf-8").split("\n"), 1):
+            for m in re.finditer(r"`executor\.py:(\d+)` ?\(?`(\w+)`", line):
+                num, sym = int(m.group(1)), m.group(2)
+                if not (1 <= num <= len(lines) and sym in lines[num - 1]):                   # 함수·클래스 정의 줄이거나 그 이름이 쓰인 줄
+                    bad.append(f"{md.name}:{n} executor.py:{num} `{sym}`")
+    assert bad == [], bad

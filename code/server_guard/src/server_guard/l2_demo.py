@@ -35,14 +35,19 @@ class LeftoversIncompleteError(RuntimeError):
 UNRESOLVED = UNRESOLVED_RESULTS                                # `resume`이 결과를 확정하지 못한 의도(적용됐는지 모름) — `UNKNOWN`과 호출이 나갔을 수 있는 `UNKNOWN_CALL_OUTCOME`
 
 
-def stop_if_unresolved(outcome: dict[str, str]) -> None:
+def stop_if_unresolved(outcome: dict[str, str], intents_path: Path | str | None = None) -> None:
     """지난 실행이 남긴 의도 중 결과를 확정하지 못한 것(`UNKNOWN`·`UNKNOWN_CALL_OUTCOME`)이 있으면 새 실제 변경 전에 멈춘다.
     적용 여부를 모르는 호출을 둔 채 같은 자원·다른 자원에 되돌릴 수 없는 변경을 이어 하지 않는다(#220 자동 리뷰) —
     `UNKNOWN_CALL_OUTCOME`은 전용 명령(`l2_resolve`)으로만 닫고 의도 파일을 직접 고치지 않는다(#300 자동 리뷰). 확정된 결과(실행됨·새 승인 필요)는 막지 않는다."""
     unresolved = sorted(rid for rid, result in outcome.items() if result in UNRESOLVED)
+    unknown_call = sorted(rid for rid, result in outcome.items() if result == "UNKNOWN_CALL_OUTCOME")
     if unresolved:
+        how = ""
+        if unknown_call and intents_path is not None:           # 복사해 쓸 수 있게 이 실행의 실제 의도 파일(리전 꼬리표 포함)과 요청 ID를 보여 준다
+            how = "\n  예: " + " | ".join(f"python -m server_guard.l2_resolve --intents {intents_path} --audit <감사 기록 파일> --request-id {rid} --resolved-by <이름> "
+                                      f"--evidence-kind <provider_call_failed|no_call_record_after_wait> --evidence-ref \"<확인한 근거>\" --min-wait-minutes <분>" for rid in unknown_call)
         raise LeftoversIncompleteError("지난 실행의 결과를 확정하지 못한 의도가 남아 새 변경을 하지 않는다 — " + ", ".join(unresolved)
-                                       + ". `UNKNOWN`은 다음 실행이 다시 확인한다. 호출이 나갔을 수 있는 `UNKNOWN_CALL_OUTCOME`은 " + "의도 파일을 직접 고치지 말고, 콘솔과 공급자 기록으로 확인한 뒤 `python -m server_guard.l2_resolve`로 닫는다(확인자·증거·기다린 시간·감사 기록이 남는다). 그다음 다시 실행한다")
+                                       + ". `UNKNOWN`은 다음 실행이 다시 확인한다. 호출이 나갔을 수 있는 `UNKNOWN_CALL_OUTCOME`은 " + "의도 파일을 직접 고치지 말고, 콘솔과 공급자 기록으로 확인한 뒤 `python -m server_guard.l2_resolve`로 닫는다(확인자·증거·기다린 시간·감사 기록이 남는다). 그다음 다시 실행한다" + how)
 
 
 class RealClock:
@@ -174,7 +179,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     leftover = resume(cloud, ledger, intents, audit=recovery_audit)   # 지난 실행이 삭제 도중 죽었으면 **새 볼륨을 만들기 전에** 먼저 확정한다(#300 자동 리뷰)
     if leftover:
         note(f"지난 실행의 미완료 삭제 의도 확정: {leftover}")
-    stop_if_unresolved(leftover)                                  # 결과를 모르는 의도가 있으면 볼륨 생성·백업·삭제를 시작하지 않는다(`UNKNOWN_CALL_OUTCOME`은 `l2_resolve`로만 닫는다)
+    stop_if_unresolved(leftover, intents.path)                                  # 결과를 모르는 의도가 있으면 볼륨 생성·백업·삭제를 시작하지 않는다(`UNKNOWN_CALL_OUTCOME`은 `l2_resolve`로만 닫는다)
 
     # 1. 준비: 방치된 것으로 간주할 볼륨 1개(정책이 허용하는 태그)
     extra = {"Encrypted": True} if a.encrypted else {}          # 암호화 시험: 스냅샷도 암호화돼 복원 검사가 키 권한까지 거치는지 본다

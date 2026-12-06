@@ -5,8 +5,9 @@
 증거가 사실인지는 코드가 검증하지 못하고 사람이 책임진다(공급자 기록 조회 검증은 후속).
 
 실행(소유자): SERVER_GUARD_* 설정으로 실제 AWS 세션을 열어 대상을 읽는다(실제 AWS 읽기 — DEC-006, 작업별 승인).
-  PYTHONPATH=src python -m server_guard.l2_resolve --intents results/l2_cleanup_intents.json --audit results/l2_resolve_audit.jsonl \\
+  PYTHONPATH=src python -m server_guard.l2_resolve --intents <의도 파일> --audit results/l2_resolve_audit.jsonl \\
       --request-id <요청 ID> --resolved-by <이름> --evidence-kind provider_call_failed|no_call_record_after_wait --evidence-ref "<무엇을 보고 확인했나>" --min-wait-minutes <분>
+`<의도 파일>`은 이 명령을 안내한 L2 실행기의 중단 메시지에 실제 경로(리전 꼬리표 포함 — 승인된 시드니는 `l2_cleanup_intents_ap-southeast-2.json` 꼴)로 나온다.
 종료 코드: 0 닫음 · 1 닫지 않음(기다림 부족·대상이 사라졌거나 읽지 못함·해당 의도 없음) · 2 입력 오류."""
 from __future__ import annotations
 
