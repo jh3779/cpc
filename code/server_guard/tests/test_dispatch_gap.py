@@ -324,8 +324,9 @@ def test_an_entry_without_a_dispatch_time_cannot_be_resolved(tmp_path):
     assert _resolve(w, DurableIntentLog(p), "r-x", audit) is False and _phases(p) == ["intent"]
 
 
-def test_if_the_resume_audit_record_cannot_be_saved_the_unflagged_claim_stays_open(tmp_path, monkeypatch):
-    """#300 2차 자동 리뷰: 복구는 `resumed`를 **먼저** 저장하고 그 뒤에만 표시 없는 의도를 닫는다 — 감사 저장이 실패하면 단계가 `intent`로 남아 다음 시작이 다시 확정한다."""
+def test_if_the_resume_audit_record_cannot_be_saved_the_claim_stays_closing_and_the_next_start_finishes_it_once(tmp_path, monkeypatch):
+    """#300 2·3차 자동 리뷰: 표시 없는 선점의 닫기는 2단계다 — ① 「닫는 중」(`closing`)을 먼저 저장해 실행 쪽 표시를 막고 ② 감사 기록을 한 번 남기고 ③ `closed`로 마무리한다.
+    감사 저장이 실패하면 `closing`으로 남고(표시는 이미 막혔다), 다음 시작이 기록을 정확히 한 번 남기고 닫는다."""
     w, iid = _world()
     ap = w.approval(iid)
     p = tmp_path / "intents.json"
@@ -338,9 +339,69 @@ def test_if_the_resume_audit_record_cannot_be_saved_the_unflagged_claim_stays_op
     with pytest.raises(OSError):
         resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit)
     monkeypatch.undo()
-    assert _phases(p) == ["intent"] and audit.entries == []                           # 닫지 않았고 기록도 없다
+    assert _phases(p) == ["closing"] and audit.entries == []
+    r = execute_delete(cloud=w.cloud, ledger=Ledger(), intents=DurableIntentLog(p), **w.gate(ap, iid))     # 그 사이 다른 실행이 같은 승인으로 오면 표시를 저장하지 못해 호출하지 않는다
+    assert (r.status, r.decision.code) == ("DENIED", "approval_reused") and _deletes(w, iid) == []
     assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "NEW_APPROVAL_REQUIRED"}
-    assert [(e["event"], e["code"]) for e in audit.entries] == [("resumed", "NEW_APPROVAL_REQUIRED")] and _phases(p) == ["closed"]     # 정확히 한 번 남는다
+    assert [(e["event"], e["code"]) for e in audit.entries] == [("resumed", "NEW_APPROVAL_REQUIRED")] and _phases(p) == ["closed"]
+
+
+def test_if_the_process_dies_after_the_audit_record_the_next_start_does_not_write_it_twice(tmp_path, monkeypatch):
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    assert DurableIntentLog(p).claim(ap.request_id, "delete", iid)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+
+    def die(self, request_id):
+        raise _Died()
+    monkeypatch.setattr(DurableIntentLog, "finish_close", die)                        # 감사 기록은 저장됐고 `closed` 저장 전에 죽는다
+    with pytest.raises(_Died):
+        resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit)
+    monkeypatch.undo()
+    assert _phases(p) == ["closing"] and len(audit.entries) == 1
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "NEW_APPROVAL_REQUIRED"}
+    assert len(audit.entries) == 1 and _phases(p) == ["closed"]                       # 같은 사실을 다시 쓰지 않는다
+
+
+def test_the_l2_stop_message_points_to_the_safe_resolve_command_not_to_editing_the_intent_file():
+    from server_guard.l2_leftovers import LeftoversIncompleteError, stop_if_unresolved
+    with pytest.raises(LeftoversIncompleteError) as e:
+        stop_if_unresolved({"req-a": "UNKNOWN_CALL_OUTCOME"})
+    msg = str(e.value)
+    assert "l2_resolve" in msg and "의도 파일을 정리" not in msg and "직접" in msg
+
+
+def test_the_resolve_command_closes_an_unknown_call_with_evidence_and_an_audit_record(tmp_path, capsys):
+    from server_guard import l2_resolve
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p)) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    audit_path = tmp_path / "resolve_audit.jsonl"
+    base = ["--intents", str(p), "--audit", str(audit_path), "--request-id", ap.request_id, "--resolved-by", "owner",
+            "--evidence-kind", "no_call_record_after_wait", "--evidence-ref", "CloudTrail 조회: 호출 기록 없음"]
+    # 기다린 시간이 부족하면 닫지 않는다(종료 코드 1)
+    assert l2_resolve.main(base + ["--min-wait-minutes", "600"], cloud=w.cloud, now=w.clock.now() + timedelta(minutes=5)) == 1
+    assert _phases(p) == ["intent"]
+    assert l2_resolve.main(base + ["--min-wait-minutes", "30"], cloud=w.cloud, now=w.clock.now() + timedelta(hours=1)) == 0
+    assert _phases(p) == ["closed"]
+    ev = FileAuditLog(audit_path, w.clock.now).entries
+    assert [e["event"] for e in ev] == ["dispatch_resolved"] and ev[0]["details"]["evidence_kind"] == "no_call_record_after_wait"
+
+
+def test_the_resolve_command_requires_the_wait_and_never_edits_other_entries(tmp_path):
+    from server_guard import l2_resolve
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    with pytest.raises(SystemExit):                                                   # 기다린 시간(`--min-wait-minutes`)은 필수 — 기본값이 없다
+        l2_resolve.main(["--intents", str(p), "--audit", str(tmp_path / "a.jsonl"), "--request-id", ap.request_id, "--resolved-by", "owner",
+                         "--evidence-kind", "provider_call_failed", "--evidence-ref", "x"], cloud=w.cloud)
+
+
+def test_the_real_aws_cleanup_demo_recovers_and_stops_before_creating_anything():
+    """#300 3차 자동 리뷰: 결과를 모르는 이전 의도가 있으면 새 볼륨을 만들기 **전에** 멈춘다 — 복구와 중단 검사가 `create_volume`보다 앞이다."""
+    import inspect
+    from server_guard import l2_demo
+    src = inspect.getsource(l2_demo.main)
+    assert src.index("resume(") < src.index("stop_if_unresolved(") < src.index("ec2.create_volume(") < src.index("pl.run()")
 
 
 def test_the_erd_audit_event_count_matches_the_code():
