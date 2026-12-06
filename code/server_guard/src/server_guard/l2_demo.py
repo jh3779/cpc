@@ -20,12 +20,34 @@ from .audit import FileAuditLog
 from .aws_session import ChangeNotConfirmed, region_az, require_change_confirmation, result_suffix, session_from_env
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
-from .executor import DurableIntentLog, resume
+from .executor import UNRESOLVED_RESULTS, DurableIntentLog, resume
 from .gate import Ledger
 from .pipeline import Item, Pipeline, ScriptedChannel, messages_markdown
 
 UTC = timezone.utc
 WRITE_EVENTS = ("CreateVolume", "CreateSnapshot", "DeleteVolume", "CreateTags", "DeleteSnapshot")
+
+
+class LeftoversIncompleteError(RuntimeError):
+    """잔존물 시험의 변경(보존 기간 설정)이 끝까지 정상으로 가지 못했다. 결과는 기록했지만 성공으로 끝내지 않아 실행기가 완료로 표시하지 않는다."""
+
+
+UNRESOLVED = UNRESOLVED_RESULTS                                # `resume`이 결과를 확정하지 못한 의도(적용됐는지 모름) — `UNKNOWN`과 호출이 나갔을 수 있는 `UNKNOWN_CALL_OUTCOME`
+
+
+def stop_if_unresolved(outcome: dict[str, str], intents_path: Path | str | None = None) -> None:
+    """지난 실행이 남긴 의도 중 결과를 확정하지 못한 것(`UNKNOWN`·`UNKNOWN_CALL_OUTCOME`)이 있으면 새 실제 변경 전에 멈춘다.
+    적용 여부를 모르는 호출을 둔 채 같은 자원·다른 자원에 되돌릴 수 없는 변경을 이어 하지 않는다(#220 자동 리뷰) —
+    `UNKNOWN_CALL_OUTCOME`은 전용 명령(`l2_resolve`)으로만 닫고 의도 파일을 직접 고치지 않는다(#300 자동 리뷰). 확정된 결과(실행됨·새 승인 필요)는 막지 않는다."""
+    unresolved = sorted(rid for rid, result in outcome.items() if result in UNRESOLVED)
+    unknown_call = sorted(rid for rid, result in outcome.items() if result == "UNKNOWN_CALL_OUTCOME")
+    if unresolved:
+        how = ""
+        if unknown_call and intents_path is not None:           # 복사해 쓸 수 있게 이 실행의 실제 의도 파일(리전 꼬리표 포함)과 요청 ID를 보여 준다
+            how = "\n  예: " + " | ".join(f"PYTHONPATH=src python -m server_guard.l2_resolve --intents {intents_path} --audit <감사 기록 파일> --request-id {rid} --resolved-by <이름> "
+                                      f"--evidence-kind <provider_call_failed|no_call_record_after_wait> --evidence-ref \"<확인한 근거>\" --min-wait-minutes <분>" for rid in unknown_call)
+        raise LeftoversIncompleteError("지난 실행의 결과를 확정하지 못한 의도가 남아 새 변경을 하지 않는다 — " + ", ".join(unresolved)
+                                       + ". `UNKNOWN`은 다음 실행이 다시 확인한다. 호출이 나갔을 수 있는 `UNKNOWN_CALL_OUTCOME`은 " + "의도 파일을 직접 고치지 말고, 콘솔과 공급자 기록으로 확인한 뒤 `python -m server_guard.l2_resolve`로 닫는다(확인자·증거·기다린 시간·감사 기록이 남는다). 그다음 다시 실행한다" + how)
 
 
 class RealClock:
@@ -149,6 +171,16 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     inv = cloud.list_inventory()
     note(f"수집: 자원 {len(inv)}개 ({sorted({r.kind for r in inv})})")
 
+    # 0-1. 지난 실행이 남긴 의도 복구 — 새 자원을 만들기 전에(결과 불명이면 여기서 멈춘다)
+    clock = RealClock()
+    intents = DurableIntentLog(out / f"l2_cleanup_intents{result_suffix(region)}.json")   # 삭제 의도를 호출 전에 파일에 남긴다(D-067 ①, 리전별 한 파일)
+    ledger = Ledger()
+    recovery_audit = FileAuditLog(out / f"l2_cleanup_recovery{result_suffix(region)}.jsonl", clock.now)   # 복구 확정은 즉시 저장되는 감사 기록에 먼저 남긴다
+    leftover = resume(cloud, ledger, intents, audit=recovery_audit)   # 지난 실행이 삭제 도중 죽었으면 **새 볼륨을 만들기 전에** 먼저 확정한다(#300 자동 리뷰)
+    if leftover:
+        note(f"지난 실행의 미완료 삭제 의도 확정: {leftover}")
+    stop_if_unresolved(leftover, intents.path)                                  # 결과를 모르는 의도가 있으면 볼륨 생성·백업·삭제를 시작하지 않는다(`UNKNOWN_CALL_OUTCOME`은 `l2_resolve`로만 닫는다)
+
     # 1. 준비: 방치된 것으로 간주할 볼륨 1개(정책이 허용하는 태그)
     extra = {"Encrypted": True} if a.encrypted else {}          # 암호화 시험: 스냅샷도 암호화돼 복원 검사가 키 권한까지 거치는지 본다
     v = ec2.create_volume(AvailabilityZone=region_az(region), Size=1, VolumeType="gp3", **extra,
@@ -160,19 +192,12 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
         note(f"준비: 볼륨 {vid} 생성(1GiB, 암호화={'예' if a.encrypted else '아니오'}, env=test, purpose=restore-check)")
 
         # 2. 통합 흐름: 판정(고정 제안) → 백업 → 복원 검사 → 승인 → 게이트 → 삭제 → 기록
-        clock = RealClock()
         run_tag = uuid.uuid4().hex[:8]                              # 요청 ID를 실행마다 다르게 — 의도 파일을 이어 써도 지난 실행의 승인과 겹치지 않는다
         # 감사 기록은 처음부터 **즉시 저장되는 파일**(실행별 일지)에 남긴다 — 삭제 성공(`executed`)이 의도 확정보다 먼저 디스크에 있어야,
         # 그 뒤 확인·결과 저장 중에 중단돼도 실제 삭제가 기록에서 빠지지 않는다(#161 자동 리뷰). 끝에 같은 내용을 l2_audit에도 쓴다.
         audit = FileAuditLog(out / f"l2_audit_journal{result_suffix(region)}-{run_tag}.jsonl", clock.now)
         chan = ScriptedChannel(clock, {vid: (0, "approve", "owner")})
         item = Item(vid, "volume", "cleanup", "delete", "detached_volume_idle", (("state", "available"), ("tags.env", "test")), "rule")
-        intents = DurableIntentLog(out / f"l2_cleanup_intents{result_suffix(region)}.json")   # 삭제 의도를 호출 전에 파일에 남긴다(D-067 ①, 리전별 한 파일)
-        ledger = Ledger()
-        recovery_audit = FileAuditLog(out / f"l2_cleanup_recovery{result_suffix(region)}.jsonl", clock.now)   # 복구 확정은 즉시 저장되는 감사 기록에 먼저 남긴다
-        leftover = resume(cloud, ledger, intents, audit=recovery_audit)   # 지난 실행이 삭제 도중 죽었으면 먼저 확정한다
-        if leftover:
-            note(f"지난 실행의 미완료 삭제 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN은 콘솔에서 직접 확인한다")
         pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now),
                       ledger=ledger, intents=intents, request_prefix=f"req-{run_tag}",
                       proposer=FixedProposer([item]), backup_poll=timedelta(seconds=5), backup_max_wait=timedelta(minutes=10))

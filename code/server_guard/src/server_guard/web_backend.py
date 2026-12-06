@@ -42,7 +42,7 @@ from .gate import Ledger
 from .ops_status import OpsReport, collect_ops_status
 from .detectors import LEFTOVER_LOG_GROUP
 from .executor import (
-    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, DurableIntentLog, IntentLog, PowerMark, RetentionCode, ensure_snapshot, power_marks,
+    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, UNRESOLVED_RESULTS, DurableIntentLog, IntentLog, PowerMark, RetentionCode, ensure_snapshot, power_marks,
     resume, start_target_denial,
 )
 from .model import restore_depth_ok
@@ -982,7 +982,7 @@ class CleanupBackend:
 
     def recover(self, cloud: Any) -> dict[str, str]:
         """서버 시작 때(요청을 받기 전) 지난 실행이 남긴 의도를 클라우드와 대조해 확정한다.
-        - 삭제 의도: `executor.resume`(사라졌으면 실행된 것, 남아 있으면 그 승인을 닫음, 읽지 못하면 `UNKNOWN`)
+        - 삭제 의도: `executor.resume`(사라졌으면 실행된 것, 남아 있으면 호출 표시가 없을 때만 그 승인을 닫고 표시가 있으면 `UNKNOWN_CALL_OUTCOME`으로 열어 둠, 읽지 못하면 `UNKNOWN`)
         - 스냅샷 호출: 요청 태그(`cleanup-request-id`)로 찾은 스냅샷 ID를 감사에 남기고 닫는다.
         - 복원 검사 호출: 그 요청 ID가 태그(`cleanup-request-id`)로 달린 임시 볼륨만 우리 것으로 보고 각각 추적 기록을 남긴다(`restore_temp`).
         - 남은 임시 볼륨(`restore_temp`): 정확한 ID로 지우고, 클라우드에서 사라졌거나 삭제 중일 때만 닫는다. 못 지우면 남겨 새 실행을 막는다.
@@ -992,7 +992,7 @@ class CleanupBackend:
             out.update(resume(cloud, self.ledger, self._intents(), audit=self.audit))
         except Exception as exc:
             self.recovery_error = type(exc).__name__
-        self.unresolved = [rid for rid, r in out.items() if r == "UNKNOWN"]
+        self.unresolved = [rid for rid, r in out.items() if r in UNRESOLVED_RESULTS]
         log = self._backup_intents()
         for e in [x for x in log.pending() if x["action"] != "restore_temp"]:
             rid, target = e["request_id"], e["resource_id"]

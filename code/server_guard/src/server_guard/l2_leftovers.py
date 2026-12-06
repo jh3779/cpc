@@ -18,7 +18,7 @@ from .executor import (
     RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, DurableIntentLog, ExecResult, IntentLog, RetentionCode, execute_set_retention, resume,
 )
 from .gate import Approval, Ledger
-from .l2_demo import FixedProposer, RealClock, mask
+from .l2_demo import FixedProposer, LeftoversIncompleteError, RealClock, mask, stop_if_unresolved
 from .pipeline import Pipeline, RuleProposer, ScriptedChannel, messages_markdown, retention_request
 from .detectors import Finding, verify_evidence
 
@@ -26,10 +26,6 @@ UTC = timezone.utc
 PREFIX = "/aws/lambda/guard-test-"
 APPROVERS = frozenset({"owner"})
 POLICY_VERSION = "v1"                                   # 파이프라인 기본값과 같다 — 승인은 요청 때의 정책 버전에 묶인다
-
-
-class LeftoversIncompleteError(RuntimeError):
-    """잔존물 시험의 변경(보존 기간 설정)이 끝까지 정상으로 가지 못했다. 결과는 기록했지만 성공으로 끝내지 않아 실행기가 완료로 표시하지 않는다."""
 
 
 # 안전 장치가 제 역할을 해서 바꾸지 않은 경우(문제가 아니다) — 그 밖의 보류·거부·결과 불명은 문제로 모은다.
@@ -87,19 +83,6 @@ def run_retention(groups: list[Any], cloud: Any, chan: Any, audit: Any, intents:
     return lines, problems
 
 
-UNRESOLVED = "UNKNOWN"                                         # `resume`이 결과를 확정하지 못한 의도(적용됐는지 모름)
-
-
-def stop_if_unresolved(outcome: dict[str, str]) -> None:
-    """지난 실행이 남긴 의도 중 결과를 확정하지 못한 것(`UNKNOWN`)이 있으면 새 실제 변경 전에 멈춘다.
-    적용 여부를 모르는 호출을 둔 채 같은 자원·다른 자원에 되돌릴 수 없는 변경을 이어 하지 않는다(#220 자동 리뷰) —
-    콘솔에서 확인해 의도를 정리한 뒤 다시 실행한다. 확정된 결과(실행됨·새 승인 필요)는 막지 않는다."""
-    unresolved = sorted(rid for rid, result in outcome.items() if result == UNRESOLVED)
-    if unresolved:
-        raise LeftoversIncompleteError("지난 실행의 결과를 확정하지 못한 의도가 남아 새 변경을 하지 않는다 — " + ", ".join(unresolved)
-                                       + ". 콘솔에서 상태를 확인하고 의도 파일을 정리한 뒤 다시 실행한다")
-
-
 def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     """argv·aws는 실행기(l2_run_all)가 한 세션을 공유해 부를 때 쓴다. 단독 실행이면 둘 다 비어 있고 명령줄·환경 설정을 따른다."""
     out = Path("results"); out.mkdir(exist_ok=True)
@@ -147,8 +130,8 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     intents, ledger = DurableIntentLog(out / f"l2_leftovers_intents{sfx}.json"), Ledger()
     leftover = resume(cloud, ledger, intents, audit=FileAuditLog(out / f"l2_leftovers_recovery{sfx}.jsonl", clock.now))
     if leftover:
-        note(f"지난 실행의 미완료 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN은 콘솔에서 직접 확인한다")
-    stop_if_unresolved(leftover)                                  # 결과를 모르는 의도가 있으면 파이프라인·보존 기간 쓰기 전에 멈춘다
+        note(f"지난 실행의 미완료 의도 확정: {leftover} — NEW_APPROVAL_REQUIRED·UNKNOWN·UNKNOWN_CALL_OUTCOME은 콘솔에서 직접 확인한다")
+    stop_if_unresolved(leftover, intents.path)                                  # 결과를 모르는 의도가 있으면 파이프라인·보존 기간 쓰기 전에 멈춘다
     script = {i.resource_id: (0, "approve", "owner") for i in items}
     chan = ScriptedChannel(clock, script)
     pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=BackupVerifier(cloud, clock.now), ledger=ledger, intents=intents,

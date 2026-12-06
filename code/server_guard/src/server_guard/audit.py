@@ -23,7 +23,8 @@ EVENTS = ("proposed", "approval_issued", "gate_decision", "intent", "executed", 
           "resumed", "human_deletion_detected", "owner_asked", "owner_no_response", "stopped", "provisioned",
           "started", "start_unknown",                    # 되돌리기(다시 시작, D-089): 시작 확인·결과 불명
           "post_delete_check",                            # 삭제 뒤 남은 것 재검사(D-099 안전망): code는 clean·residual·unknown
-          "retention_set")   # retention_set: 로그 그룹 보존 기간 설정 확인됨(executor.execute_set_retention)
+          "retention_set",   # retention_set: 로그 그룹 보존 기간 설정 확인됨(executor.execute_set_retention)
+          "dispatch_resolved")   # 호출 결과 불명으로 열려 있던 삭제를 사람이 확인하고 닫음(executor.resolve_unknown_dispatch) — details.resolved_by
 _SECRET_KEY = re.compile(r"(secret|token|password|passwd|api[_-]?key|credential|authorization)", re.I)
 GENESIS = "0" * 64
 
@@ -58,6 +59,14 @@ class AuditLog:
         entry = {**body, "prev": prev, "hash": _digest(prev, body)}
         self.entries.append(entry)
         return entry
+
+    def append_once(self, event: str, *, request_id: str = "", code: str = "", **kw: Any) -> dict[str, Any]:
+        """같은 `(event, request_id, code)` 기록이 이미 있으면 새로 쓰지 않고 그것을 돌려준다 — 복구·확인이 중단 뒤 다시 와도 같은 사건을 한 번만 남긴다(#300 자동 리뷰).
+        `FileAuditLog`는 파일 잠금 안에서 최신 파일을 다시 읽고 확인해 다른 프로세스와 겹쳐도 한 번만 남는다."""
+        for e in self.entries:
+            if e["event"] == event and e["request_id"] == request_id and e["code"] == code:
+                return e
+        return self.append(event, request_id=request_id, code=code, **kw)
 
     def verify(self) -> list[str]:
         """체인이 끊기거나 내용이 바뀐 곳을 돌려준다(빈 목록 = 이상 없음)."""
@@ -132,27 +141,38 @@ class FileAuditLog(AuditLog):
     def append(self, event: str, **kw: Any) -> dict[str, Any]:                 # type: ignore[override]
         with self._locked():
             self._reload()                                                     # 다른 프로세스가 이어 쓴 것 위에서 잇는다
-            entry = super().append(event, **kw)
-            try:
-                existed = self.path.exists()
-                with open(self.path, "ab") as fh:
-                    fh.truncate(self._good_bytes) if fh.tell() != self._good_bytes else None      # 반쯤 남은 마지막 줄을 잘라 낸다
-                    fh.seek(self._good_bytes)
-                    fh.write((json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
-                    fh.flush()
-                    os.fsync(fh.fileno())                                      # 돌아오기 전에 디스크에 있다
-                if not existed:                                                # 새 파일이면 폴더 항목도 디스크에 반영한다(가능한 경우)
-                    with contextlib.suppress(OSError):
-                        dfd = os.open(self.path.parent, os.O_RDONLY)
-                        try:
-                            os.fsync(dfd)
-                        finally:
-                            os.close(dfd)
-            except BaseException:
-                self.entries.pop()                                             # 저장하지 못한 기록은 메모리에도 두지 않는다
-                with contextlib.suppress(OSError):                             # 파일에 일부라도 써졌다면 되돌린다(디스크에 반영됐는지 모르는 줄을 남기지 않는다)
-                    if self.path.exists():
-                        os.truncate(self.path, self._good_bytes)
-                raise
-            self._good_bytes += len((json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
-            return entry
+            return self._append_locked(event, **kw)
+
+    def append_once(self, event: str, *, request_id: str = "", code: str = "", **kw: Any) -> dict[str, Any]:   # type: ignore[override]
+        with self._locked():
+            self._reload()                                                     # 확인도 최신 파일 위에서 — 다른 프로세스가 방금 쓴 같은 사건을 놓치지 않는다
+            for e in self.entries:
+                if e["event"] == event and e["request_id"] == request_id and e["code"] == code:
+                    return e
+            return self._append_locked(event, request_id=request_id, code=code, **kw)
+
+    def _append_locked(self, event: str, **kw: Any) -> dict[str, Any]:         # 잠금을 쥔 채로만 부른다
+        entry = super().append(event, **kw)
+        try:
+            existed = self.path.exists()
+            with open(self.path, "ab") as fh:
+                fh.truncate(self._good_bytes) if fh.tell() != self._good_bytes else None      # 반쯤 남은 마지막 줄을 잘라 낸다
+                fh.seek(self._good_bytes)
+                fh.write((json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+                fh.flush()
+                os.fsync(fh.fileno())                                      # 돌아오기 전에 디스크에 있다
+            if not existed:                                                # 새 파일이면 폴더 항목도 디스크에 반영한다(가능한 경우)
+                with contextlib.suppress(OSError):
+                    dfd = os.open(self.path.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(dfd)
+                    finally:
+                        os.close(dfd)
+        except BaseException:
+            self.entries.pop()                                             # 저장하지 못한 기록은 메모리에도 두지 않는다
+            with contextlib.suppress(OSError):                             # 파일에 일부라도 써졌다면 되돌린다(디스크에 반영됐는지 모르는 줄을 남기지 않는다)
+                if self.path.exists():
+                    os.truncate(self.path, self._good_bytes)
+            raise
+        self._good_bytes += len((json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+        return entry

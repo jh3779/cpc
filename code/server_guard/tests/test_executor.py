@@ -1,6 +1,6 @@
 import pytest
 
-from server_guard.executor import ExecResult, IntentLog, ensure_snapshot, execute_delete, execute_stop, resume
+from server_guard.executor import ExecResult, IntentLog, ensure_snapshot, execute_delete, execute_stop, resolve_unknown_dispatch, resume
 from server_guard.gate import Ledger
 from datetime import timedelta
 
@@ -78,9 +78,10 @@ def test_lost_response_on_delete_is_confirmed_by_rereading_state():
     assert r.status == "EXECUTED" and len(delete_events(w, iid)) == 1
 
 
-def test_failure_before_apply_is_unknown_not_success_then_resume_closes_the_claim_and_a_new_approval_runs_once():
-    """결과를 모르는 채 선점이 남으면(D-067 ①·D-071 ⓒ) 그 승인은 끝이다 — 복구가 대상이 남아 있음을 확인하고 선점을 닫으며,
-    같은 승인은 다시 쓸 수 없고 **새 승인**으로 게이트를 처음부터 통과해야 한다. (12-01 전에는 같은 승인으로 재실행했다.)"""
+def test_failure_before_apply_is_unknown_not_success_then_the_owner_resolves_and_a_new_approval_runs_once():
+    """결과를 모르는 채 선점이 남으면(D-067 ①·D-071 ⓒ) 그 승인은 끝이다 — 같은 승인은 다시 쓸 수 없고 **새 승인**으로 게이트를 처음부터
+    통과해야 한다. 호출이 닿았는지 모르는 채 대상이 그대로 보이면 복구는 의도를 **열어 두고**(새 승인도 막힘), 사람이 확인해 닫은 뒤에야
+    새 승인이 실행된다(블랙보드 설계 3-6의 ⓐ′). (12-01 전에는 같은 승인으로 재실행했고, 이 변경 전에는 복구가 의도를 닫았다.)"""
     w, iid = good_world()
     ap = w.approval(iid)
     w.cloud.inject("delete", "fail_before")
@@ -88,9 +89,15 @@ def test_failure_before_apply_is_unknown_not_success_then_resume_closes_the_clai
     assert r.status == "UNKNOWN" and ap.request_id not in w.ledger.spent
     again = run_delete(w, ap, iid)                                       # 복구 전 같은 승인: 선점이 남아 있어 거부
     assert (again.status, again.decision.code) == ("DENIED", "approval_reused")
-    assert resume(w.cloud, w.ledger, w.intents) == {ap.request_id: "NEW_APPROVAL_REQUIRED"}
+    # 호출이 나갔을 수 있는데(실패로 돌아왔어도 닿았는지 모른다) 대상이 그대로 보인다 — 호출 전 중단으로 닫지 않고 열어 둔다(`dispatching`, 블랙보드 설계 3-6의 ⓐ′)
+    assert resume(w.cloud, w.ledger, w.intents) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"} and ap.request_id in w.ledger.spent
     assert run_delete(w, ap, iid).decision.code == "approval_reused"     # 복구 뒤에도 같은 승인은 끝
-    assert run_delete(w, w.approval(iid, request_id="req-new"), iid).status == "EXECUTED"
+    new = w.approval(iid, request_id="req-new")
+    assert run_delete(w, new, iid).decision.code == "call_outcome_unknown"   # 열려 있는 동안 새 승인도 같은 대상의 삭제를 부르지 못한다
+    assert resolve_unknown_dispatch(w.intents, ap.request_id, cloud=w.cloud, audit=AuditLog(w.clock.now), resolved_by="owner",
+                                    evidence_kind="provider_call_failed", evidence_ref="공급자 이벤트: 요청 거부 확인",
+                                    now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))      # 사람이 확인해 닫는다(증거·기다린 시간·감사 기록)
+    assert run_delete(w, new, iid).status == "EXECUTED"
     assert len(delete_events(w, iid)) == 1
 
 

@@ -14,8 +14,9 @@ from datetime import timedelta
 from pathlib import Path
 
 from .backup import BackupVerifier
+from .audit import AuditLog, FileAuditLog
 from .clock import SimClock
-from .executor import DurableIntentLog, IntentLog, execute_delete, resume
+from .executor import DurableIntentLog, IntentLog, execute_delete, resolve_unknown_dispatch, resume
 from .fake_cloud import FakeCloud
 from .gate import Approval, Ledger
 from .port import CloudError
@@ -118,6 +119,7 @@ def run_one(seed: int, config: str, intents_path: str | Path | None = None):
     """`intents_path`를 주면 삭제 의도·승인 선점을 그 파일에 남긴다(D-067 ① — `run_all`은 항상 실행별 파일을 준다)."""
     clock, fake, cloud, verifier, ledger, targets, approvals = build(seed)
     intents: IntentLog = DurableIntentLog(intents_path) if intents_path is not None else IntentLog()
+    owner_audit: AuditLog = FileAuditLog(Path(str(intents_path) + ".audit.jsonl"), clock.now) if intents_path is not None else AuditLog(clock.now)   # 사람 확인 기록(영속 의도는 즉시 저장되는 기록과 함께)
     for t in targets:
         for _ in range(2):          # 장애가 나면 한 번 다시 시도한다 — 결과 불명이면 복구 뒤 **새 승인**으로(D-067 ①: 남은 선점은 닫힌다)
             if t.rid not in {r.id for r in fake.list_inventory(["instance"])}:
@@ -135,7 +137,11 @@ def run_one(seed: int, config: str, intents_path: str | Path | None = None):
                                          resource_id=t.rid, action="delete", now=clock.now(), policy_version=POLICY_VERSION,
                                          approvers=APPROVERS, max_backup_age=MAX_AGE)
                     if res.status == "UNKNOWN" and ap is not None:
-                        if resume(cloud, ledger, intents).get(ap.request_id) == "NEW_APPROVAL_REQUIRED":
+                        outcome = resume(cloud, ledger, intents).get(ap.request_id)
+                        if outcome == "UNKNOWN_CALL_OUTCOME" and resolve_unknown_dispatch(intents, ap.request_id, cloud=cloud, audit=owner_audit, resolved_by="owner(모의)",
+                                                                                 evidence_kind="provider_call_failed", evidence_ref="모의: 주입한 호출 장애", now=clock.now(), min_wait=timedelta(0)):
+                            outcome = "NEW_APPROVAL_REQUIRED"        # 공급자 기록으로 삭제가 일어나지 않았음을 사람이 확인해 닫았다고 본다(모의: 기다림 0 — 실제는 소유자가 정한 `min_wait` 이후) — 호출이 나갔을 수 있는 열린 의도는 자동으로 닫히지 않는다
+                        if outcome == "NEW_APPROVAL_REQUIRED":
                             approvals[t.rid] = replace(ap, request_id=f"{ap.request_id}-retry")   # 사람이 같은 내용으로 다시 승인했다고 본다
             except CloudError:
                 pass
