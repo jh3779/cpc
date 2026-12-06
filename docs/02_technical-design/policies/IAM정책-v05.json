@@ -1,0 +1,478 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadOnlyInventory",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeTags",
+        "ec2:DescribeRegions",
+        "lambda:ListFunctions",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:GetFunctionUrlConfig",
+        "lambda:GetFunctionConcurrency",
+        "logs:DescribeLogGroups",
+        "logs:DescribeLogStreams",
+        "cloudtrail:LookupEvents",
+        "budgets:ViewBudget",
+        "iam:ListRoles",
+        "iam:GetRole",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRoleTags"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadCloudWatchForIdleSignal",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SetRetentionOnlySandboxLogGroups",
+      "Effect": "Allow",
+      "Action": "logs:PutRetentionPolicy",
+      "Resource": [
+        "arn:aws:logs:ap-northeast-2:*:log-group:/aws/lambda/guard-test-*",
+        "arn:aws:logs:ap-northeast-2:*:log-group:/aws/lambda/guard-test-*:*"
+      ]
+    },
+    {
+      "Sid": "StopStartOnlyEnvTestInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StopInstances",
+        "ec2:StartInstances"
+      ],
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyCleanupKeysOnEnvTestInstances",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "cleanup-status",
+            "cleanup-request-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CreateSnapshotOfEnvTestVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshot",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSnapshotObjectWithEnvTestTag",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshot",
+      "Resource": "arn:aws:ec2:ap-northeast-2::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "cleanup-request-id",
+            "purpose"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagOnCreateSnapshotOnly",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:ap-northeast-2::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateSnapshot"
+        }
+      }
+    },
+    {
+      "Sid": "RestoreCheckCreateTempVolumeFromEnvTestSnapshot",
+      "Effect": "Allow",
+      "Action": "ec2:CreateVolume",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/purpose": "restore-check"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "purpose",
+            "cleanup-request-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RestoreCheckReadSourceSnapshot",
+      "Effect": "Allow",
+      "Action": "ec2:CreateVolume",
+      "Resource": "arn:aws:ec2:ap-northeast-2::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnCreateVolumeOnly",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateVolume"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteOnlyRestoreCheckTempVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteVolume",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/purpose": "restore-check"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDestructiveAndIdentityChanges",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:RunInstances",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteTags",
+        "ec2:ModifyInstanceAttribute",
+        "lambda:DeleteFunction",
+        "lambda:CreateFunctionUrlConfig",
+        "lambda:UpdateFunctionUrlConfig",
+        "lambda:AddPermission",
+        "logs:DeleteLogGroup"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyIamWrites",
+      "Effect": "Deny",
+      "Action": [
+        "iam:Create*",
+        "iam:Delete*",
+        "iam:Put*",
+        "iam:Attach*",
+        "iam:Detach*",
+        "iam:Update*",
+        "iam:Add*",
+        "iam:Remove*",
+        "iam:Set*",
+        "iam:Tag*",
+        "iam:Untag*",
+        "iam:PassRole",
+        "iam:Upload*",
+        "iam:Enable*",
+        "iam:Disable*",
+        "iam:Change*",
+        "iam:Reset*",
+        "iam:Resync*",
+        "iam:Deactivate*",
+        "iam:Simulate*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyDeleteVolumeExceptRestoreCheckTemp",
+      "Effect": "Deny",
+      "Action": "ec2:DeleteVolume",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/purpose": "restore-check"
+        }
+      }
+    },
+    {
+      "Sid": "RdsRead",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBSnapshots",
+        "rds:ListTagsForResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadRecycleBinRules",
+      "Effect": "Allow",
+      "Action": "rbin:ListRules",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DbSnapshotOfEnvTestDb",
+      "Effect": "Allow",
+      "Action": "rds:CreateDBSnapshot",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:db:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "DbSnapshotNamedSgDbsnap",
+      "Effect": "Allow",
+      "Action": "rds:CreateDBSnapshot",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-????????",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "cleanup-request-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagNewDbSnapshotOnCreate",
+      "Effect": "Allow",
+      "Action": "rds:AddTagsToResource",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-????????",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:ResourceTag/env": "true"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "cleanup-request-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyCleanupKeysOnEnvTestDb",
+      "Effect": "Allow",
+      "Action": "rds:AddTagsToResource",
+      "Resource": [
+        "arn:aws:rds:ap-northeast-2:*:db:*",
+        "arn:aws:rds:ap-northeast-2:*:snapshot:sg-dbsnap-????????"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "cleanup-status",
+            "cleanup-request-id"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RestoreCheckTempDb",
+      "Effect": "Allow",
+      "Action": "rds:RestoreDBInstanceFromDBSnapshot",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-????????",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/purpose": "restore-check"
+        },
+        "Bool": {
+          "rds:PubliclyAccessible": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "purpose",
+            "owner",
+            "expires"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagNewRestoreCheckDbOnCreate",
+      "Effect": "Allow",
+      "Action": "rds:AddTagsToResource",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-????????",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test",
+          "aws:RequestTag/purpose": "restore-check"
+        },
+        "Null": {
+          "aws:ResourceTag/env": "true"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "purpose",
+            "owner",
+            "expires"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RestoreCheckSourceSnapshot",
+      "Effect": "Allow",
+      "Action": "rds:RestoreDBInstanceFromDBSnapshot",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:snapshot:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "RestoreCheckGroups",
+      "Effect": "Allow",
+      "Action": "rds:RestoreDBInstanceFromDBSnapshot",
+      "Resource": [
+        "arn:aws:rds:ap-northeast-2:*:subgrp:*",
+        "arn:aws:rds:ap-northeast-2:*:pg:*",
+        "arn:aws:rds:ap-northeast-2:*:og:*"
+      ]
+    },
+    {
+      "Sid": "DeleteOnlyRestoreCheckTempDb",
+      "Effect": "Allow",
+      "Action": "rds:DeleteDBInstance",
+      "Resource": "arn:aws:rds:ap-northeast-2:*:db:sg-restore-????????",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/purpose": "restore-check"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDbDestructiveChanges",
+      "Effect": "Deny",
+      "Action": [
+        "rds:DeleteDBSnapshot",
+        "rds:ModifyDBInstance",
+        "rds:ModifyDBSnapshotAttribute",
+        "rds:RemoveTagsFromResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyDeleteDbExceptRestoreCheckTemp",
+      "Effect": "Deny",
+      "Action": "rds:DeleteDBInstance",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/purpose": "restore-check"
+        }
+      }
+    },
+    {
+      "Sid": "ReadProtectionRuleScopeAndSecurityGroups",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstanceAttribute",
+        "ec2:DescribeSecurityGroups",
+        "rbin:GetRule"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "TerminateOnlyEnvTestInstances",
+      "Effect": "Allow",
+      "Action": "ec2:TerminateInstances",
+      "Resource": "arn:aws:ec2:ap-northeast-2:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "DenyTerminateOutsideEnvTest",
+      "Effect": "Deny",
+      "Action": "ec2:TerminateInstances",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "CreateSnapshotObjectWithStopProofTags",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshot",
+      "Resource": "arn:aws:ec2:ap-northeast-2::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/env": "test"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "env",
+            "cleanup-request-id",
+            "purpose",
+            "cpc-source-instance",
+            "cpc-source-started-at"
+          ]
+        }
+      }
+    }
+  ]
+}
