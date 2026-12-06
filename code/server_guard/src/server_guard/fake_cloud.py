@@ -11,7 +11,7 @@ from .model import (
     DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, OldestLogEvent, Resource, ResourceSpec, RestoreCheck,
     Role, SecurityGroup, Snapshot, Volume,
 )
-from .port import AlreadyExists, NotFound, NotSupported, ResourceInUse
+from .port import AlreadyExists, NotFound, NotPermitted, NotSupported, ResourceInUse
 
 
 # L1(Boto3Cloud._ON_REQUEST_ONLY)와 같은 이유로 접속용 종류는 기본 전체 조회에서 뺀다 — 요청했을 때만 보인다.
@@ -49,6 +49,14 @@ class FakeCloud:
     def _forget_sg_name(self, sg_id: str) -> None:
         """지워진 보안 그룹의 이름표를 지운다 — 어떤 삭제 경로(CloudPort·사람의 콘솔 삭제)든 같이 써서, 없는 ID를 이름으로 붙이거나 이름 재사용이 막히지 않게 한다."""
         self._sg_names = {n: i for n, i in self._sg_names.items() if i != sg_id}
+
+    def protect(self, resource_id: str, **flags: bool | None) -> None:
+        """종료·중지·삭제 보호 설정(`termination_protection`·`stop_protection`·`deletion_protection`)을 바꾼다. `None`은 「읽지 못함」을 흉내 낸다."""
+        res = self._must(resource_id)
+        for name, value in flags.items():
+            if not hasattr(res, name):
+                raise NotSupported(f"{res.kind}에는 {name} 설정이 없다")
+            setattr(res, name, value)
 
     def _must(self, resource_id: str) -> Resource:
         res = self._resources.get(resource_id)
@@ -93,7 +101,7 @@ class FakeCloud:
         self._resources[iid] = Instance(
             id=iid, tags=dict(tags or {}), created_at=created, created_by=created_by,
             volume_ids=list(volume_ids or []), last_activity_at=last, last_started_at=created,
-            state="running" if stopped_at is None else "stopped",
+            state="running" if stopped_at is None else "stopped", termination_protection=False, stop_protection=False,
         )
         for vid in volume_ids or []:
             vol = self._must(vid)
@@ -143,7 +151,7 @@ class FakeCloud:
         self._resources[name] = DbInstance(
             id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
             engine=engine, instance_class=instance_class, allocated_storage_gb=allocated_storage_gb,
-            publicly_accessible=publicly_accessible, storage_encrypted=storage_encrypted, multi_az=multi_az,
+            publicly_accessible=publicly_accessible, storage_encrypted=storage_encrypted, multi_az=multi_az, deletion_protection=False,
         )
         self._event("CreateDBInstance", name, created_by, created)
         return name
@@ -296,6 +304,8 @@ class FakeCloud:
         inst = self._must(resource_id)
         if not isinstance(inst, Instance):
             raise NotSupported(f"{inst.kind}는 중지할 수 없다")
+        if inst.stop_protection:
+            raise NotPermitted(resource_id)          # 실제 서비스도 중지 보호가 켜진 서버의 중지를 거부한다(OperationNotPermitted)
         inst.state = "stopped"
         self._event("StopInstances", resource_id, "agent")
 
@@ -408,6 +418,8 @@ class FakeCloud:
 
     def delete(self, resource_id: str, kind: str | None = None) -> None:
         res = self._must(resource_id)
+        if (isinstance(res, Instance) and res.termination_protection) or (isinstance(res, DbInstance) and res.deletion_protection):
+            raise NotPermitted(resource_id)                        # 종료·삭제 보호가 켜진 자원은 서비스가 거부한다 — 아무 일도 없었다
         if isinstance(res, Volume) and res.state == "in-use":
             raise ResourceInUse(resource_id)
         if isinstance(res, Role) and any(isinstance(r, InstanceProfile) and r.role == resource_id for r in self._resources.values()):
@@ -476,6 +488,7 @@ class FakeCloud:
                 vids.append(self.create(ResourceSpec("volume", tags=spec.tags, params={"size_gb": p["data_volume_gb"]})))
             iid = self._new_id("i")
             self._resources[iid] = Instance(id=iid, tags=dict(spec.tags), created_at=now, created_by="agent", last_started_at=now,
+                                            termination_protection=False, stop_protection=False,
                                             volume_ids=vids, instance_type=str(p.get("instance_type", "t3.micro")),
                                             public_ip=bool(p.get("public_ip", False)), image_id=str(p.get("image_id", "")),
                                             security_group_ids=[sg] if sg else [], imds="required",      # 실제 어댑터는 항상 IMDSv2를 강제해 만든다(boto3_cloud.create)
@@ -549,7 +562,7 @@ class FakeCloud:
                 allocated_storage_gb=int(p.get("allocated_storage_gb", 20)),
                 publicly_accessible=bool(p.get("publicly_accessible", False)),
                 storage_encrypted=bool(p.get("storage_encrypted", True)),
-                multi_az=bool(p.get("multi_az", False)),
+                multi_az=bool(p.get("multi_az", False)), deletion_protection=False,
             )
             self._event("CreateDBInstance", spec.name, "agent")
             return spec.name

@@ -165,6 +165,9 @@ def _triage(rt: GuardRuntime, state: GState) -> dict[str, Any]:
         return _terminal(pl, cur, it, "EVIDENCE_MISMATCH", "evidence_mismatch")
     if (held := pl._corroboration_hold(it)) is not None:                                        # LLM 중지·삭제 제안의 결정적 교차 확인(보안-2와 같은 규칙)
         return _terminal(pl, cur, it, *held)
+    if (protected := pl._protection_hold(it)) is not None:                                      # 보호를 켠 자원은 백업도 승인도 만들지 않고 보존한다(D-099 3번)
+        pl.audit.append("held", resource_id=it.resource_id, code=protected)
+        return _terminal(pl, cur, it, "HELD", protected)
     cur["route"] = "prepare_backup" if it.action == "delete" else "ask_owner"
     return {"cur": cur, "agent": dehydrate(pl)}
 

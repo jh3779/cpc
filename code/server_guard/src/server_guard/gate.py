@@ -10,7 +10,7 @@ from .backup import BackupVerifier, DbBackupVerifier
 from .model import DbInstance, Instance, LogGroup, Role, Volume, restore_depth_ok
 from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
-from .safety_nets import volume_safety_hold
+from .safety_nets import protection_hold, volume_safety_hold
 from .stop_proof import backup_after_stop_hold
 
 
@@ -175,6 +175,8 @@ def evaluate_delete(
             return Decision(Verdict.HOLD, "role_in_use", tuple(f"role_in_use:{u}" for u in users))
         return Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Instance):
+        if (code := protection_hold(res, "delete", cloud)) is not None:    # 종료 보호를 켠(또는 읽지 못한) 서버는 다른 조건보다 먼저 보존한다(D-099 3번)
+            return _hold(code)
         if res.last_activity_at is None:
             # 활동 시각을 모르는 것은 「활동 없음」이 아니다 — 멈춰 있다고 확인되지 않은 서버는 보류한다(D-097). 멈춘 서버는 AWS·GCP 어댑터가
             # 활동 시각을 비워 두므로 여기서 막지 않고, 아래의 기동 시각·접속 기록·멈춘 뒤의 백업 조건(D-099)과 승인 조건으로 판정한다.
@@ -191,6 +193,8 @@ def evaluate_delete(
     elif isinstance(res, Volume):
         ids, backup_verifier = [res.id], verifier
     elif isinstance(res, DbInstance):
+        if (code := protection_hold(res, "delete")) is not None:    # DB 삭제 보호(D-099 3번)
+            return _hold(code)
         if db_verifier is None:   # 호출자가 db_verifier를 안 넘기면 (볼륨 기반 정리 흐름 등) 여전히 거부한다
             return _deny("kind_not_supported")
         ids, backup_verifier = [res.id], db_verifier

@@ -6,10 +6,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .model import DbInstance, DbSnapshot, RestoreCheck
-from .port import NotFound
+from .port import NotFound, NotPermitted
 
 
 class _DbMixin:
@@ -22,7 +22,24 @@ class _DbMixin:
             publicly_accessible=d.get("PubliclyAccessible", False),
             storage_encrypted=d.get("StorageEncrypted", False),
             multi_az=d.get("MultiAZ", False), state=d.get("DBInstanceStatus", ""),
+            deletion_protection=d.get("DeletionProtection") if isinstance(d.get("DeletionProtection"), bool) else None,   # 응답에 없으면 「모름」(D-099 3번)
         )
+
+    def _delete_db_instance(self, resource_id: str) -> None:
+        """DB를 지운다. 삭제 보호 때문에 거부되면 `NotPermitted`(아무 일도 없었다)로 옮긴다. `InvalidParameterCombination`은 다른 검증 오류에도 쓰는 코드라
+        **보호가 켜진 것을 다시 읽어 확인한 경우에만** 옮기고, 아니면 원래 오류를 그대로 낸다."""
+        try:
+            self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "InvalidParameterCombination" and self._db_deletion_protected(resource_id):
+                raise NotPermitted("DeletionProtection") from exc
+            raise
+
+    def _db_deletion_protected(self, resource_id: str) -> bool:
+        try:
+            return self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)["DBInstances"][0].get("DeletionProtection") is True
+        except (ClientError, BotoCoreError, KeyError, IndexError):
+            return False
 
     def _db_instances(self) -> list[DbInstance]:
         out: list[DbInstance] = []
