@@ -42,7 +42,7 @@ from .gate import Ledger
 from .ops_status import OpsReport, collect_ops_status
 from .detectors import LEFTOVER_LOG_GROUP
 from .executor import (
-    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, DurableIntentLog, IntentLog, PowerMark, RetentionCode, ensure_snapshot, power_marks,
+    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, UNRESOLVED_RESULTS, DurableIntentLog, IntentLog, PowerMark, RetentionCode, ensure_snapshot, power_marks,
     resume, start_target_denial,
 )
 from .model import restore_depth_ok
@@ -992,7 +992,7 @@ class CleanupBackend:
             out.update(resume(cloud, self.ledger, self._intents(), audit=self.audit))
         except Exception as exc:
             self.recovery_error = type(exc).__name__
-        self.unresolved = [rid for rid, r in out.items() if r == "UNKNOWN"]
+        self.unresolved = [rid for rid, r in out.items() if r in UNRESOLVED_RESULTS]
         log = self._backup_intents()
         for e in [x for x in log.pending() if x["action"] != "restore_temp"]:
             rid, target = e["request_id"], e["resource_id"]

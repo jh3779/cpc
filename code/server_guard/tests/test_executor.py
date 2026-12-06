@@ -94,7 +94,9 @@ def test_failure_before_apply_is_unknown_not_success_then_the_owner_resolves_and
     assert run_delete(w, ap, iid).decision.code == "approval_reused"     # 복구 뒤에도 같은 승인은 끝
     new = w.approval(iid, request_id="req-new")
     assert run_delete(w, new, iid).decision.code == "call_outcome_unknown"   # 열려 있는 동안 새 승인도 같은 대상의 삭제를 부르지 못한다
-    assert resolve_unknown_dispatch(w.intents, ap.request_id, cloud=w.cloud, resolved_by="owner")      # 사람이 콘솔에서 확인해 닫는다
+    assert resolve_unknown_dispatch(w.intents, ap.request_id, cloud=w.cloud, audit=AuditLog(w.clock.now), resolved_by="owner",
+                                    evidence_kind="provider_call_failed", evidence_ref="공급자 이벤트: 요청 거부 확인",
+                                    now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))      # 사람이 확인해 닫는다(증거·기다린 시간·감사 기록)
     assert run_delete(w, new, iid).status == "EXECUTED"
     assert len(delete_events(w, iid)) == 1
 

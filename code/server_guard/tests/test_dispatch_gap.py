@@ -12,6 +12,8 @@ import json
 import pytest
 
 from server_guard.audit import FileAuditLog
+from datetime import timedelta
+
 from server_guard.executor import DurableIntentLog, IntentLog, execute_delete, resolve_unknown_dispatch, resume
 from server_guard.gate import Ledger
 
@@ -26,6 +28,14 @@ def _world():
 def _deletes(w, rid):
     return [e for e in w.fake.lookup_events(w.clock.now().replace(year=2000))
             if e.resource_id == rid and e.name in ("TerminateInstances", "DeleteVolume")]
+
+
+def _resolve(w, intents, request_id, audit, **over):
+    """사람이 확인해 닫는 호출(증거 종류·참조·기다린 시간을 함께 낸다). 기본값은 충분히 기다린 뒤 호출 기록이 없음을 확인한 경우."""
+    kw = dict(cloud=w.cloud, audit=audit, resolved_by="owner", evidence_kind="no_call_record_after_wait",
+              evidence_ref="CloudTrail 조회: 이 대상의 삭제 호출 기록 없음", now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))
+    kw.update(over)
+    return resolve_unknown_dispatch(intents, request_id, **kw)
 
 
 def _phases(path):
@@ -88,7 +98,7 @@ def test_if_the_dispatch_mark_cannot_be_saved_the_delete_is_not_called_and_the_s
     ap = w.approval(iid)
     p = tmp_path / "intents.json"
 
-    def boom(self, request_id):
+    def boom(self, request_id, at=""):
         raise OSError("디스크 가득 참")
     monkeypatch.setattr(DurableIntentLog, "dispatching", boom)
     with pytest.raises(OSError):
@@ -143,15 +153,15 @@ def test_the_owner_can_resolve_an_unknown_call_and_a_new_approval_then_runs_once
     assert resume(w.cloud, ledger, DurableIntentLog(p), audit=audit) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
     intents = DurableIntentLog(p)
     with pytest.raises(ValueError):
-        resolve_unknown_dispatch(intents, ap.request_id, cloud=w.cloud, resolved_by="  ", audit=audit)      # 누가 확인했는지 없이는 닫지 않는다
+        _resolve(w, intents, ap.request_id, audit, resolved_by="  ")      # 누가 확인했는지 없이는 닫지 않는다
     assert _phases(p) == ["intent"]
-    assert resolve_unknown_dispatch(intents, "req-nobody", cloud=w.cloud, resolved_by="owner", audit=audit) is False    # 없는 요청
-    assert resolve_unknown_dispatch(intents, ap.request_id, cloud=w.cloud, resolved_by="owner", audit=audit) is True
+    assert _resolve(w, intents, "req-nobody", audit) is False    # 없는 요청
+    assert _resolve(w, intents, ap.request_id, audit) is True
     assert _phases(p) == ["closed"]
     last = audit.entries[-1]
     assert (last["event"], last["request_id"], last["code"], last["details"]["resolved_by"]) == (
         "dispatch_resolved", ap.request_id, "owner_confirmed", "owner")                   # 기록을 먼저 남기고 닫았다
-    assert resolve_unknown_dispatch(intents, ap.request_id, cloud=w.cloud, resolved_by="owner", audit=audit) is False   # 이미 닫힘
+    assert _resolve(w, intents, ap.request_id, audit) is False   # 이미 닫힘
     new = w.approval(iid, request_id="req-new")
     assert execute_delete(cloud=w.cloud, ledger=ledger, intents=DurableIntentLog(p), **w.gate(new, iid)).status == "EXECUTED"
     assert len(_deletes(w, iid)) == 1
@@ -198,9 +208,117 @@ def test_the_owner_cannot_close_an_unknown_call_when_the_target_is_gone_or_unrea
     def unreadable(resource_id, kind=None):
         raise CloudUnavailable("조회 실패")
     w.cloud.get = unreadable
-    assert resolve_unknown_dispatch(intents, ap.request_id, cloud=w.cloud, resolved_by="owner", audit=audit) is False
+    assert _resolve(w, intents, ap.request_id, audit) is False
     w.cloud.get = real_get
     w.fake.delete(iid)                                                           # 늦게 반영돼 사라졌다
-    assert resolve_unknown_dispatch(intents, ap.request_id, cloud=w.cloud, resolved_by="owner", audit=audit) is False
+    assert _resolve(w, intents, ap.request_id, audit) is False
     assert _phases(p) == ["intent"] and "dispatch_resolved" not in [e["event"] for e in audit.entries]
     assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "RECOVERED_EXECUTED"} and _phases(p) == ["done"]
+
+
+class _Proxy:
+    """조회 순간에 끼어들기 위한 얇은 클라우드 껍데기."""
+    def __init__(self, inner, on_get):
+        self._inner, self._on_get = inner, on_get
+
+    def get(self, resource_id, kind=None):
+        res = self._inner.get(resource_id, kind)
+        self._on_get()
+        return res
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def test_a_recovery_that_closes_the_claim_before_the_mark_stops_the_delete(tmp_path, monkeypatch):
+    """#300 자동 리뷰(상): 선점과 표시 사이에 다른 프로세스의 복구가 표시 없는 의도를 닫으면, 실행 쪽은 표시를 저장하지 못한 것으로 알고 **호출하지 않는다**."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    orig = DurableIntentLog.dispatching
+    state = {"done": False}
+
+    def hooked(self, request_id, at=""):
+        if not state["done"]:
+            state["done"] = True                                                  # 선점은 저장됐고 아직 표시 전 — 다른 프로세스의 복구가 먼저 온다
+            assert resume(w.cloud, Ledger(), DurableIntentLog(p)) == {request_id: "NEW_APPROVAL_REQUIRED"}
+        return orig(self, request_id, at)
+    monkeypatch.setattr(DurableIntentLog, "dispatching", hooked)
+    r = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=DurableIntentLog(p), **w.gate(ap, iid))
+    assert (r.status, r.decision.code) == ("DENIED", "approval_reused") and _deletes(w, iid) == []
+    assert _phases(p) == ["closed"]
+
+
+def test_a_mark_saved_while_a_recovery_is_reading_keeps_the_intent_open(tmp_path):
+    """같은 경쟁의 반대 순서: 복구가 대상을 읽는 동안 실행 쪽이 표시를 저장하면, 복구는 닫기 직전에 최신 항목을 다시 보고 **닫지 않는다**."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    assert DurableIntentLog(p).claim(ap.request_id, "delete", iid)
+    proxy = _Proxy(w.cloud, lambda: DurableIntentLog(p).dispatching(ap.request_id, "2026-11-24T09:00:00+00:00"))
+    assert resume(proxy, Ledger(), DurableIntentLog(p)) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    assert _phases(p) == ["intent"]
+
+
+def test_every_unresolved_result_stops_the_l2_runner_and_is_listed_at_start():
+    from server_guard.executor import UNRESOLVED_RESULTS
+    from server_guard.l2_leftovers import LeftoversIncompleteError, stop_if_unresolved
+    assert UNRESOLVED_RESULTS == frozenset({"UNKNOWN", "UNKNOWN_CALL_OUTCOME"})
+    for code in UNRESOLVED_RESULTS:
+        with pytest.raises(LeftoversIncompleteError):
+            stop_if_unresolved({"req-a": code})
+    stop_if_unresolved({"req-a": "RECOVERED_EXECUTED", "req-b": "NEW_APPROVAL_REQUIRED"})      # 확정된 결과는 막지 않는다
+
+
+def test_resolving_requires_an_audit_record_and_a_durable_one_for_a_durable_log(tmp_path):
+    from server_guard.audit import AuditLog
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    intents = DurableIntentLog(p)
+    assert resume(w.cloud, Ledger(), intents) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    with pytest.raises(ValueError):
+        _resolve(w, intents, ap.request_id, None)                                    # 감사 기록 없이는 닫지 않는다
+    with pytest.raises(ValueError):
+        _resolve(w, intents, ap.request_id, AuditLog(w.clock.now))                   # 영속 의도에는 즉시 저장되는 기록만
+    assert _phases(p) == ["intent"]
+
+
+def test_if_the_resolve_audit_record_cannot_be_saved_the_intent_stays_open(tmp_path, monkeypatch):
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    intents = DurableIntentLog(p)
+    assert resume(w.cloud, Ledger(), intents) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+
+    def boom(*a, **k):
+        raise OSError("디스크 가득 참")
+    monkeypatch.setattr(FileAuditLog, "append", boom)
+    with pytest.raises(OSError):
+        _resolve(w, intents, ap.request_id, audit)
+    monkeypatch.undo()
+    assert _phases(p) == ["intent"]
+
+
+def test_a_bare_current_state_read_is_not_enough_to_resolve(tmp_path):
+    """#300 자동 리뷰: 대상이 잠깐 보였다는 사실만으로는 닫지 못한다 — 증거 종류·참조와 기다린 시간이 필요하고 모두 감사 기록에 남는다."""
+    w, iid, ap, p = _unknown_outcome(tmp_path)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    intents = DurableIntentLog(p)
+    assert resume(w.cloud, Ledger(), intents, audit=audit) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    with pytest.raises(ValueError):
+        _resolve(w, intents, ap.request_id, audit, evidence_kind="looked_at_console")           # 알려진 증거 종류만
+    with pytest.raises(ValueError):
+        _resolve(w, intents, ap.request_id, audit, evidence_ref="  ")                              # 증거 참조 필수
+    assert _resolve(w, intents, ap.request_id, audit, now=w.clock.now() + timedelta(minutes=5)) is False   # 기다린 시간이 부족하다
+    assert _phases(p) == ["intent"] and "dispatch_resolved" not in [e["event"] for e in audit.entries]
+    assert _resolve(w, intents, ap.request_id, audit) is True
+    last = audit.entries[-1]
+    assert last["event"] == "dispatch_resolved" and last["details"]["evidence_kind"] == "no_call_record_after_wait"
+    assert last["details"]["evidence_ref"].startswith("CloudTrail") and last["details"]["min_wait"] == "0:30:00" and last["details"]["dispatched_at"]
+
+
+def test_an_entry_without_a_dispatch_time_cannot_be_resolved(tmp_path):
+    """호출 시각이 없으면 얼마나 기다렸는지 알 수 없다 — 닫지 않는다."""
+    w, iid = _world()
+    p = tmp_path / "intents.json"
+    p.write_text(json.dumps([{"request_id": "r-x", "action": "delete", "resource_id": iid, "phase": "intent", "dispatching": "1"}]), encoding="utf-8")
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    assert _resolve(w, DurableIntentLog(p), "r-x", audit) is False and _phases(p) == ["intent"]

@@ -15,7 +15,7 @@ from .aws_session import ChangeNotConfirmed, require_change_confirmation, result
 from .backup import BackupVerifier
 from .boto3_cloud import Boto3Cloud
 from .executor import (
-    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, DurableIntentLog, ExecResult, IntentLog, RetentionCode, execute_set_retention, resume,
+    RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, UNRESOLVED_RESULTS, DurableIntentLog, ExecResult, IntentLog, RetentionCode, execute_set_retention, resume,
 )
 from .gate import Approval, Ledger
 from .l2_demo import FixedProposer, RealClock, mask
@@ -87,14 +87,14 @@ def run_retention(groups: list[Any], cloud: Any, chan: Any, audit: Any, intents:
     return lines, problems
 
 
-UNRESOLVED = "UNKNOWN"                                         # `resume`이 결과를 확정하지 못한 의도(적용됐는지 모름)
+UNRESOLVED = UNRESOLVED_RESULTS                                # `resume`이 결과를 확정하지 못한 의도(적용됐는지 모름) — `UNKNOWN`과 호출이 나갔을 수 있는 `UNKNOWN_CALL_OUTCOME`
 
 
 def stop_if_unresolved(outcome: dict[str, str]) -> None:
-    """지난 실행이 남긴 의도 중 결과를 확정하지 못한 것(`UNKNOWN`)이 있으면 새 실제 변경 전에 멈춘다.
+    """지난 실행이 남긴 의도 중 결과를 확정하지 못한 것(`UNKNOWN`·`UNKNOWN_CALL_OUTCOME`)이 있으면 새 실제 변경 전에 멈춘다.
     적용 여부를 모르는 호출을 둔 채 같은 자원·다른 자원에 되돌릴 수 없는 변경을 이어 하지 않는다(#220 자동 리뷰) —
     콘솔에서 확인해 의도를 정리한 뒤 다시 실행한다. 확정된 결과(실행됨·새 승인 필요)는 막지 않는다."""
-    unresolved = sorted(rid for rid, result in outcome.items() if result == UNRESOLVED)
+    unresolved = sorted(rid for rid, result in outcome.items() if result in UNRESOLVED)
     if unresolved:
         raise LeftoversIncompleteError("지난 실행의 결과를 확정하지 못한 의도가 남아 새 변경을 하지 않는다 — " + ", ".join(unresolved)
                                        + ". 콘솔에서 상태를 확인하고 의도 파일을 정리한 뒤 다시 실행한다")
