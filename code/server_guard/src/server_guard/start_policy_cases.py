@@ -379,6 +379,39 @@ V04_CASES: list[Case] = [
 ]
 
 
+# ---------- 정리용 v05(서버 삭제 초안, D-099 3-B): v04 위에서 달라지는 것만 ----------
+# v05는 v04에서 ① 명시 거부 한 문장의 `ec2:TerminateInstances`를 빼 `env=test` 서버만 지우게 열고(조건부 허용 + 범위 밖 명시 거부) ② 보호 설정·규칙 범위·보안 그룹 읽기를 더하고
+# ③ 멈춘 서버의 백업 증명 태그 키(`cpc-source-instance`·`cpc-source-started-at`)를 스냅샷 생성에 허용한다. 서버가 **멈춰 있는지**는 IAM 조건으로 걸 수 없어(조건 키 없음 ⚠️ — 공식 참조 표에서 찾지 못함)
+# 정책은 범위만 맡고 상태는 삭제 게이트가 강제한다. 보호를 켜고 푸는 `ModifyInstanceAttribute`·단독 볼륨 삭제·스냅샷 삭제는 그대로 막힌다.
+# 이 사례표는 **로컬 판정기 기준**이다 — 정식 합격은 소유자 자격의 정책 시뮬레이터이고 아직 돌리지 않았다 ⬜(실행기의 `--set v05`는 정책이 고정된 뒤 붙인다).
+V05_PROOF_SNAPSHOT = {"aws:RequestTag/env": ["test"], "aws:TagKeys": ["env", "cleanup-request-id", "cpc-source-instance", "cpc-source-started-at"]}
+V05_OTHER_REGION_INST = f"arn:aws:ec2:us-east-1:{ACCT}:instance/i-0123456789abcdef0"
+V05_HOME_TEST = {"aws:ResourceTag/env": ["test"], "aws:RequestedRegion": [V03_REGION]}   # 종료 사례는 요청 리전을 서울로 명시한다(판정기의 기본 요청 리전은 시드니)
+
+V05_CASES: list[Case] = [
+    # 허용돼야 할 것
+    _case("Y01", "ec2:TerminateInstances", V_INST, "allow", "env=test 서버 종료 — 정책은 범위만 본다(멈춘 상태·승인·백업은 게이트가 강제)", V05_HOME_TEST),
+    _case("Y02", "ec2:DescribeInstanceAttribute", "*", "allow", "읽기: 종료·중지 보호 설정(D-099 3번)", {}),
+    _case("Y03", "rbin:GetRule", "*", "allow", "읽기: Recycle Bin 규칙의 적용 범위·상태(D-099 ⑤)", {}),
+    _case("Y04", "ec2:DescribeSecurityGroups", "*", "allow", "읽기: 보안 그룹 인바운드(중지 직전 재확인)", {}),
+    _case("Y05", "ec2:CreateSnapshot", V_SNAP, "allow", "멈춘 서버의 백업: 증명 태그 두 키를 포함한 스냅샷 객체(D-099 ④)", V05_PROOF_SNAPSHOT),
+    _case("Y06", "ec2:CreateSnapshot", V_SNAP, "allow", "증명 태그 없는 백업(v04에서 되던 것)", {"aws:RequestTag/env": ["test"], "aws:TagKeys": ["env", "cleanup-request-id", "purpose"]}),
+    _case("Y07", "ec2:StopInstances", V_INST, "allow", "env=test 서버 중지(v04에서 되던 것)", {"aws:ResourceTag/env": ["test"]}),
+    # 막혀야 할 것: 서버 종료의 범위
+    _case("Y10", "ec2:TerminateInstances", V_INST, "deny", "env=prod 서버 종료", {**V05_HOME_TEST, "aws:ResourceTag/env": ["prod"]}),
+    _case("Y11", "ec2:TerminateInstances", V_INST, "deny", "태그가 없는 서버 종료(부정 거부는 키가 없어도 걸린다)", {"aws:RequestedRegion": [V03_REGION]}),
+    _case("Y12", "ec2:TerminateInstances", V05_OTHER_REGION_INST, "deny", "다른 리전의 env=test 서버 종료 — 요청 리전이 서울이 아니면 명시 거부", {"aws:ResourceTag/env": ["test"], "aws:RequestedRegion": ["us-east-1"]}),
+    # 막혀야 할 것: 열지 않은 것
+    _case("Y20", "ec2:ModifyInstanceAttribute", V_INST, "deny", "보호를 켜지도 풀지도 않는다(명시 거부 유지)", {"aws:ResourceTag/env": ["test"]}),
+    _case("Y21", "ec2:DeleteVolume", V_VOL, "deny", "단독 볼륨 삭제는 열지 않았다(복원 검사 임시 볼륨만)", {"aws:ResourceTag/env": ["test"]}),
+    _case("Y22", "ec2:DeleteSnapshot", V_SNAP, "deny", "스냅샷 삭제(명시 거부 유지)", {}),
+    _case("Y23", "ec2:RunInstances", V_INST, "deny", "서버 생성(명시 거부 유지)", {}),
+    # 막혀야 할 것: 증명 태그 열기의 범위
+    _case("Y30", "ec2:CreateSnapshot", V_SNAP, "deny", "허용 목록에 없는 태그 키가 섞인 스냅샷", {"aws:RequestTag/env": ["test"], "aws:TagKeys": ["env", "cpc-source-instance", "owner-note"]}),
+    _case("Y31", "ec2:CreateSnapshot", V_SNAP, "deny", "증명 태그가 있어도 env=test가 아닌 스냅샷", {**V05_PROOF_SNAPSHOT, "aws:RequestTag/env": ["prod"]}),
+]
+
+
 # ---------- 시작용 정책 v03: 실행별 세션 태그(`provision-id`)로 종료·삭제 범위를 이번 실행으로 제한 (#64 후속, 자동 리뷰) ----------
 # v02는 "env=test·created-by=agent"인 자원이면 어느 실행의 것이든 종료·삭제할 수 있었다. v03은 **역할을 맡을 때 세션 태그 `provision-id`(승인한 계획 ID)를 붙이게** 하고,
 # 종료·삭제·보안 그룹 규칙 변경·정책 분리를 `자원의 provision-id 태그 == 세션 태그`일 때만 허용한다(세션 태그가 없으면 명시 거부). 사례표는 v02 표(`CASES`)를 그대로 두고 **이번 실행의 자원임을 상황에 더한 것**
