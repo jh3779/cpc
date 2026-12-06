@@ -100,9 +100,10 @@ def check_invariant_single(fake: Any) -> None:
 
 
 # ---------------------------------------------------------------- 공통
-def approval_for(iid: str, clock: WallClock) -> Approval:
+def approval_for(fake: Any, iid: str, clock: WallClock) -> Approval:
     now = clock.now()
-    return Approval("req-1", iid, "delete", "owner", now, now + timedelta(hours=3), "v1")
+    return Approval("req-1", iid, "delete", "owner", now, now + timedelta(hours=3), "v1",
+                    target_started_at=fake.get(iid).last_started_at)             # 멈춘 서버를 보고 한 승인(D-099)
 
 
 def decide_delete(port: Any, verifier: BackupVerifier, approval: Approval, iid: str, clock: WallClock, required_depth: str = "content"):
@@ -115,7 +116,7 @@ def decide_delete(port: Any, verifier: BackupVerifier, approval: Approval, iid: 
 async def run_single(fault: str, delay: float, timeout: float = 30.0) -> RunResult:
     clock = WallClock()
     fake, vid, iid, _sid = build_world(clock, delay)
-    approval = approval_for(iid, clock)
+    approval = approval_for(fake, iid, clock)
     verifier = BackupVerifier(fake, clock.now)
     t0, restarted, ticks_held = time.monotonic(), False, 0
     while True:
@@ -323,7 +324,7 @@ async def run_separated(fault: str, delay: float, *, store: str = "memory", stal
         await svc.wait_ready()
         clock = WallClock()
         fake, vid, iid, sid = build_world(clock, delay)
-        approval = approval_for(iid, clock)
+        approval = approval_for(fake, iid, clock)
         side_ref.append(A2AAgentSide(svc.url, counters, stale_recovery))
         port_obj = RemoteBackedCloud(fake, side_ref)
         verifier = BackupVerifier(port_obj, clock.now)

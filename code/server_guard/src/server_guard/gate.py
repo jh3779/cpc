@@ -8,8 +8,9 @@ from typing import Any
 
 from .backup import BackupVerifier, DbBackupVerifier
 from .model import DbInstance, Instance, LogGroup, Role, Volume, restore_depth_ok
-from .port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound
+from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
+from .stop_proof import backup_after_stop_hold
 
 
 class Verdict(str, Enum):
@@ -31,6 +32,8 @@ class Approval:
     # 승인 내용 지문(S0 3절). 삭제 승인에서는 선택(기본 없음, 기존 삭제 흐름 그대로), **생성 승인(action=provision)에서는 필수**다:
     # 없거나 빈 문자열이면 provision.evaluate_provision이 거부한다(approval_digest_missing).
     plan_digest: str | None = None
+    # 서버 삭제 승인을 **받을 때 서버가 멈춰 있었고** 그때의 마지막 기동 시각(D-099 ①②). 멈춰 있지 않았으면 None — 그 승인으로는 서버를 지우지 않는다.
+    target_started_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -75,13 +78,34 @@ def role_users(cloud: Any, role_id: str, profile: ProviderProfile | None = None)
     return (profile or AWS).identity_users(cloud, role_id)
 
 
-def _check_backup_restore(verifier: Any, ids: list[str], max_backup_age: timedelta, required_depth: str = "content") -> Decision:
+def _check_stopped_server(cloud: Any, res: Instance, approval: Approval) -> Decision | None:
+    """서버는 승인을 받을 때와 지울 때 모두 멈춰 있어야 하고, 그 사이에 켜거나 접속한 적이 없어야 한다(D-099 ①②③). 통과면 None."""
+    if res.state != "stopped":
+        return _hold("server_not_stopped")
+    if res.last_started_at is None:
+        return _hold("start_time_unknown")
+    if approval.target_started_at is None:                       # 실행 중에 받은 승인은 「지워도 되는 멈춘 서버」를 보고 한 승인이 아니다
+        return _deny("not_stopped_at_approval")
+    if res.last_started_at != approval.target_started_at:        # 지금 멈춰 있어도 승인 뒤에 한 번 켰다
+        return _deny("activity_after_approval")
+    try:
+        accessed = cloud.access_events(res.id, approval.issued_at)
+    except (CloudError, AttributeError):                         # 접속 기록을 읽지 못한 것은 「접속 없음」이 아니다
+        return _hold("activity_unknown")
+    return _deny("activity_after_approval") if accessed else None
+
+
+def _check_backup_restore(verifier: Any, ids: list[str], max_backup_age: timedelta, required_depth: str = "content",
+                          checked: dict[str, str] | None = None) -> Decision:
     """자원 ID별로 백업 존재·복원 결과·검사 깊이·신선도를 확인한다(기획서 7-2절 10~11행, 깊이는 D-067 ②). Instance(볼륨들)·Volume(자기 자신)·
-    DbInstance(자기 자신, RDS 스냅샷)가 같은 판정을 쓴다 — verifier만 다르다(BackupVerifier vs DbBackupVerifier)."""
+    DbInstance(자기 자신, RDS 스냅샷)가 같은 판정을 쓴다 — verifier만 다르다(BackupVerifier vs DbBackupVerifier).
+    `checked`를 주면 자원 ID별로 **판정에 쓴 스냅샷 ID**를 적는다 — 뒤따르는 검사가 다른 스냅샷을 보지 않게 한다."""
     denies: list[str] = []
     holds: list[str] = []
     for rid in ids:
         st = verifier.status(rid)
+        if st is not None and checked is not None:
+            checked[rid] = st.snapshot_id
         if st is None:
             denies.append(f"no_backup:{rid}")
         elif st.check is None or st.check.status == "RUNNING":
@@ -152,11 +176,14 @@ def evaluate_delete(
     if isinstance(res, Instance):
         if res.last_activity_at is None:
             # 활동 시각을 모르는 것은 「활동 없음」이 아니다 — 멈춰 있다고 확인되지 않은 서버는 보류한다(D-097). 멈춘 서버는 AWS·GCP 어댑터가
-            # 활동 시각을 비워 두므로 여기서 막지 않고 백업·승인 조건으로 판정한다(남는 한계: 승인 뒤에 켰다가 다시 멈춘 사용은 못 본다).
+            # 활동 시각을 비워 두므로 여기서 막지 않고, 아래의 기동 시각·접속 기록·멈춘 뒤의 백업 조건(D-099)과 승인 조건으로 판정한다.
             if res.state != "stopped":
                 return _hold("activity_unknown")
         elif res.last_activity_at > approval.issued_at:
             return _deny("activity_after_approval")
+        blocked = _check_stopped_server(cloud, res, approval)
+        if blocked is not None:
+            return blocked
         ids, backup_verifier = list(res.volume_ids), verifier
     elif isinstance(res, Volume):
         ids, backup_verifier = [res.id], verifier
@@ -168,7 +195,13 @@ def evaluate_delete(
         return _deny("kind_not_supported")
 
     # 10~11. 백업·복원 검증·신선도
+    checked: dict[str, str] = {}
     try:
-        return _check_backup_restore(backup_verifier, ids, max_backup_age, required_depth)
+        decision = _check_backup_restore(backup_verifier, ids, max_backup_age, required_depth, checked)
     except (CloudTimeout, CloudUnavailable, AccessDenied):
         return _hold("collection_failed")
+    if decision.verdict is Verdict.ALLOW and isinstance(res, Instance):
+        code = backup_after_stop_hold(cloud, res, checked)       # 서버의 백업은 멈춘 뒤에 뜬 것이어야 한다(D-099 ④)
+        if code is not None:
+            return _hold(code)
+    return decision

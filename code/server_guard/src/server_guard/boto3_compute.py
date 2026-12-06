@@ -5,13 +5,21 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .boto3_common import _DENIED
 from .model import ACCESS_EVENTS, Event, Instance, RestoreCheck, Snapshot, Volume
 from .port import AccessDenied, CloudUnavailable, NotFound, NotSupported
+
+
+def _params(body: dict[str, Any]) -> dict[str, Any]:
+    """CloudTrail 본문의 `requestParameters`. 객체가 아니면 예상 밖 응답이다."""
+    params = body.get("requestParameters") or {}
+    if not isinstance(params, dict):
+        raise TypeError("requestParameters")
+    return params
 
 
 class _ComputeMixin:
@@ -104,7 +112,7 @@ class _ComputeMixin:
                     prof_arn = (i.get("IamInstanceProfile") or {}).get("Arn", "")
                     key_name = i.get("KeyName") or None
                     out.append(Instance(id=i["InstanceId"], tags=self._tags(i.get("Tags")),
-                                        created_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last, activity_observed=observed,
+                                        created_at=i["LaunchTime"], last_started_at=i["LaunchTime"], state=state, volume_ids=vols, last_activity_at=last, activity_observed=observed,
                                         instance_type=i.get("InstanceType", ""), public_ip="PublicIpAddress" in i,
                                         image_id=i.get("ImageId", ""), security_group_ids=sgs,
                                         imds=i.get("MetadataOptions", {}).get("HttpTokens"),         # 응답에 없으면 None(알 수 없음)
@@ -135,35 +143,52 @@ class _ComputeMixin:
 
     def access_events(self, resource_id: str, since: datetime) -> list[Event]:
         """`since` 뒤 이 서버에 대한 접속 이벤트(CloudTrail: Session Manager·EC2 Instance Connect·직렬 콘솔). 조회가 거부되면 AccessDenied,
-        그 밖의 실패는 CloudUnavailable — 부르는 쪽(중지 직전 재확인)은 둘 다 「모름」으로 보류한다. CloudTrail은 보통 몇 분 늦게 보인다 ⬜."""
-        out: list[Event] = []
+        그 밖의 실패는 CloudUnavailable — 부르는 쪽(중지 직전 재확인·삭제 게이트)은 둘 다 「모름」으로 보류한다. CloudTrail은 보통 몇 분 늦게 보인다 ⬜."""
+        def matches(field: str) -> Callable[[dict[str, Any]], bool]:
+            return lambda body: _params(body).get(field) == resource_id
+        return [Event(e["EventTime"], name, resource_id, e.get("Username", ""))
+                for name, field in ACCESS_EVENTS.items() for e in self._trail(name, since, matches(field))]
+
+    def stop_events(self, resource_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 서버를 실제로 중지시킨 `StopInstances` 호출(CloudTrail, 실패한 호출 제외). 오류 변환은 `access_events`와 같다.
+        남는 한계: 서버 안에서 끈 경우(OS 종료)는 호출 기록이 없고, 조회는 최근 90일까지라 그보다 오래전에 멈춘 서버는 기록이 안 보인다 —
+        둘 다 삭제 게이트가 보류한다(D-099 ④, 실제 AWS ⬜)."""
+        def stopped_it(body: dict[str, Any]) -> bool:
+            if body.get("errorCode"):
+                return False
+            items = _params(body)["instancesSet"]["items"]
+            if not isinstance(items, list):
+                raise TypeError("items")
+            return any(x.get("instanceId") == resource_id for x in items)
+        return [Event(e["EventTime"], "StopInstances", resource_id, e.get("Username", ""))
+                for e in self._trail("StopInstances", since, stopped_it)]
+
+    def _trail(self, event_name: str, since: datetime, wanted: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
+        """CloudTrail에서 `since` 뒤 이름이 `event_name`인 이벤트를 모두 읽어 `wanted`(본문 판정)가 참인 것만 돌려준다.
+        끝까지 읽지 못했거나 응답 모양이 다르면 일부만 돌려주지 않고 예외를 낸다."""
+        out: list[dict[str, Any]] = []
+        token: str | None = None
         try:
-            for name, field in ACCESS_EVENTS.items():
-                token: str | None = None
-                while True:
-                    kw: dict[str, Any] = {"LookupAttributes": [{"AttributeKey": "EventName", "AttributeValue": name}],
-                                          "StartTime": since, "EndTime": datetime.now(timezone.utc)}
-                    if token:
-                        kw["NextToken"] = token
-                    r = self.ct.lookup_events(**kw)
-                    for e in r.get("Events", []):
-                        body = json.loads(e.get("CloudTrailEvent") or "{}")
-                        params = body.get("requestParameters") or {}
-                        if not isinstance(params, dict):
-                            raise TypeError("requestParameters")
-                        if params.get(field) == resource_id:
-                            out.append(Event(e["EventTime"], name, resource_id, e.get("Username", "")))
-                    token = r.get("NextToken")
-                    if not token:
-                        break
+            while True:
+                kw: dict[str, Any] = {"LookupAttributes": [{"AttributeKey": "EventName", "AttributeValue": event_name}],
+                                      "StartTime": since, "EndTime": datetime.now(timezone.utc)}
+                if token:
+                    kw["NextToken"] = token
+                r = self.ct.lookup_events(**kw)
+                for e in r.get("Events", []):
+                    if wanted(json.loads(e.get("CloudTrailEvent") or "{}")):
+                        e["EventTime"]                                     # 시각이 없는 응답은 읽은 것으로 치지 않는다
+                        out.append(e)
+                token = r.get("NextToken")
+                if not token:
+                    return out
         except ClientError as e:
             code = e.response.get("Error", {}).get("Code", "")
             raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
-        except BotoCoreError as e:                                # 연결·시간 초과 — 「접속 없음」이 아니라 「모름」(#162 자동 리뷰 4차)
+        except BotoCoreError as e:                                # 연결·시간 초과 — 「기록 없음」이 아니라 「모름」(#162 자동 리뷰 4차)
             raise CloudUnavailable(type(e).__name__) from e
         except (ValueError, KeyError, TypeError, AttributeError) as e:   # 응답 형식이 예상과 다르다 — 읽은 척하지 않는다
             raise CloudUnavailable(f"cloudtrail_unparseable:{type(e).__name__}") from e
-        return out
 
     def _volumes(self, ids: list[str] | None = None) -> list[Volume]:
         out: list[Volume] = []

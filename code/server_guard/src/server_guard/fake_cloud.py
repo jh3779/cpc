@@ -80,20 +80,27 @@ class FakeCloud:
     def add_instance(
         self, tags: dict[str, str] | None = None, volume_ids: list[str] | None = None,
         created_by: str = "human", age: timedelta = timedelta(0),
-        last_activity_ago: timedelta | None = timedelta(0),
+        last_activity_ago: timedelta | None = timedelta(0), stopped_ago: timedelta | None = None,
     ) -> str:
+        """`stopped_ago`를 주면 그만큼 전에 `StopInstances`로 멈춘 서버를 둔다(기동은 그보다 한 시간 이상 전)."""
         iid = self._new_id("i")
         created = self.clock.now() - age
+        stopped_at = None if stopped_ago is None else self.clock.now() - stopped_ago
+        if stopped_at is not None:
+            created = min(created, stopped_at - timedelta(hours=1))
         last = None if last_activity_ago is None else self.clock.now() - last_activity_ago
         self._resources[iid] = Instance(
             id=iid, tags=dict(tags or {}), created_at=created, created_by=created_by,
-            volume_ids=list(volume_ids or []), last_activity_at=last,
+            volume_ids=list(volume_ids or []), last_activity_at=last, last_started_at=created,
+            state="running" if stopped_at is None else "stopped",
         )
         for vid in volume_ids or []:
             vol = self._must(vid)
             assert isinstance(vol, Volume)
             vol.state, vol.attached_to = "in-use", iid
         self._event("RunInstances", iid, created_by, created)
+        if stopped_at is not None:
+            self._event("StopInstances", iid, created_by, stopped_at)
         return iid
 
     def add_log_group(
@@ -232,6 +239,10 @@ class FakeCloud:
         """`since` 뒤 이 서버에 대한 접속 이벤트(Session Manager 등, `ACCESS_EVENTS`). 시험이 `_event`로 넣는다."""
         return [e for e in self._events if e.name in ACCESS_EVENTS and e.resource_id == resource_id and e.time >= since]
 
+    def stop_events(self, resource_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 서버의 중지 기록(`StopInstances`)."""
+        return [e for e in self._events if e.name == "StopInstances" and e.resource_id == resource_id and e.time >= since]
+
     def lookup_events(
         self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None
     ) -> list[Event]:
@@ -254,6 +265,7 @@ class FakeCloud:
         if not isinstance(inst, Instance):
             raise NotSupported(f"{inst.kind}는 시작할 수 없다")
         inst.state = "running"
+        inst.last_started_at = self.clock.now()
         self._event("StartInstances", resource_id, "agent")
 
     def set_tag(self, resource_id: str, key: str, value: str) -> None:
@@ -424,7 +436,7 @@ class FakeCloud:
             if p.get("data_volume_gb"):
                 vids.append(self.create(ResourceSpec("volume", tags=spec.tags, params={"size_gb": p["data_volume_gb"]})))
             iid = self._new_id("i")
-            self._resources[iid] = Instance(id=iid, tags=dict(spec.tags), created_at=now, created_by="agent",
+            self._resources[iid] = Instance(id=iid, tags=dict(spec.tags), created_at=now, created_by="agent", last_started_at=now,
                                             volume_ids=vids, instance_type=str(p.get("instance_type", "t3.micro")),
                                             public_ip=bool(p.get("public_ip", False)), image_id=str(p.get("image_id", "")),
                                             security_group_ids=[sg] if sg else [], imds="required",      # 실제 어댑터는 항상 IMDSv2를 강제해 만든다(boto3_cloud.create)

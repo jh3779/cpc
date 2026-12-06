@@ -62,6 +62,7 @@ from .aws_session import (ENV_ALLOW_A2A, mark_verified_parent, region_az, requir
 from .backup import BackupVerifier
 from .gate import Verdict
 from .model import Snapshot
+from .stop_proof import stop_proof_tags
 
 REGION = resolve_region()                    # 환경 변수 SERVER_GUARD_REGION > 기본 리전(aws_session.DEFAULT_REGION)
 AZ = region_az(REGION)
@@ -466,7 +467,9 @@ class KeyedSnapshotCloud:
     def list_snapshots(self, volume_id: str | None = None):
         if volume_id not in (None, self._vid):
             return []
-        return [Snapshot(id=self._key, tags={"env": "test"}, created_at=self._created, volume_id=self._vid, state="completed")]
+        server = self._fake.get(self._fake.get(self._vid).attached_to)               # 모의 서버는 멈춰 있고 이 원본은 그 뒤의 백업으로 본다(D-099)
+        return [Snapshot(id=self._key, tags={"env": "test", **stop_proof_tags(server)}, created_at=self._created,
+                         volume_id=self._vid, state="completed")]
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._fake, name)
@@ -547,7 +550,7 @@ async def run_aws_once(cond: str, rep: int, ec2: Any, snap_created: datetime, wo
         clock = WallClock()
         fake, vid, iid, _sid = build_world(clock, 0.0)
         world = KeyedSnapshotCloud(fake, vid, key, snap_created)
-        approval = approval_for(iid, clock)
+        approval = approval_for(fake, iid, clock)
         side_ref.append(A2AAgentSideX(svc.url, counters, False, None))
         port_obj = RemoteBackedCloud(world, side_ref)
         verifier = BackupVerifier(port_obj, clock.now)

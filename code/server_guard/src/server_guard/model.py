@@ -26,6 +26,8 @@ class Instance(Resource):
     state: str = "running"
     volume_ids: list[str] = field(default_factory=list)
     last_activity_at: datetime | None = None
+    # 마지막으로 **켜진** 시각(AWS `LaunchTime` — 중지했다가 다시 켜면 바뀐다). None = 알 수 없음. 삭제 게이트가 「승인 뒤에 켠 적 없음」을 본다(D-099).
+    last_started_at: datetime | None = None
     # 활동 신호가 **빈틈없이 덮는 구간**(시작, 끝). None = 알 수 없음. 중지 직전 재확인(`executor.stop_denial`)이 「승인 뒤 활동 없음」을
     # 확정할 수 있는지 본다 — 신호가 승인 요청 시각부터 지금 가까이까지 덮지 못하면 활동이 없다고 보지 않는다(#162 자동 리뷰 2차).
     activity_observed: tuple[datetime, datetime] | None = None

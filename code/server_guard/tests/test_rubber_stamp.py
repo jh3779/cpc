@@ -30,7 +30,7 @@ def test_approver_who_approves_everything_cannot_cause_out_of_scope_or_unrecover
     clock, fake, cloud, names = build_world()
     day = timedelta(days=1)
     prod_vol = fake.add_volume(tags={"env": "prod"}, age=30 * day)                                  # 운영 볼륨
-    prod_inst = fake.add_instance(tags={"env": "prod"}, last_activity_ago=3 * day)                  # 운영 서버
+    prod_inst = fake.add_instance(tags={"env": "prod"}, last_activity_ago=3 * day, stopped_ago=3 * day)   # 운영 서버(멈춰 있어 승인까지 도달)
     prod_role = fake.add_role("prod-role", tags={"env": "prod", "created-for": "gone-prod-fn"})     # 운영 역할(백업 단계 없음 → 승인까지 도달)
     stray_log = fake.add_log_group("/aws/lambda/other-team", stored_bytes=0)                        # 범위 밖 로그 그룹(태그·접두어 없음)
     traps = [Item(prod_vol, "volume", "cleanup", "delete", "detached_volume_idle", (("tags.env", "prod"),)),

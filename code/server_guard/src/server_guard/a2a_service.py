@@ -39,6 +39,7 @@ from a2a.utils.constants import PROTOCOL_VERSION_1_0, TransportProtocol
 from .a2a_common import TaskDir, delete_task_file, read_task_file, read_task_files, write_task_file
 from .clock import UTC
 from .fake_cloud import FakeCloud
+from .stop_proof import stop_proof_tags
 
 MANIFEST = {"rows": 1000, "checksum": "abc123"}
 HEARTBEAT_SECONDS = 1.0
@@ -61,8 +62,9 @@ def build_world(clock: Any, restore_seconds: float) -> tuple[FakeCloud, str, str
     """에이전트와 서비스가 같은 코드로 같은 결정적 ID 의 세계를 만든다 (vol-0001, i-0001, snap-0001 ...)."""
     fake = FakeCloud(clock, restore_delay=timedelta(seconds=restore_seconds))
     vid = fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST)
-    iid = fake.add_instance(tags={"env": "test"}, volume_ids=[vid], last_activity_ago=timedelta(days=2))
-    sid = fake.seed_snapshot(vid, age=timedelta(hours=1))
+    iid = fake.add_instance(tags={"env": "test"}, volume_ids=[vid], last_activity_ago=timedelta(days=2),
+                            stopped_ago=timedelta(days=2))                       # 삭제는 멈춘 서버만(D-099)
+    sid = fake.seed_snapshot(vid, age=timedelta(hours=1), tags=stop_proof_tags(fake.get(iid)))
     return fake, vid, iid, sid
 
 

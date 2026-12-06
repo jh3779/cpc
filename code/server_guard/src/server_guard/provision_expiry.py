@@ -8,9 +8,9 @@ from datetime import date, datetime
 from typing import Any
 
 from .detectors import Finding
-from .pipeline import Item
+from .pipeline import EXPIRED_REASON, Item
 from .port import DB_KINDS as _DB_KINDS
-from .port import AccessDenied, CloudTimeout, CloudUnavailable
+from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 
 
 def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "test"), *, unchecked: list[str] | None = None) -> list[Finding]:
@@ -40,9 +40,33 @@ def find_expired(cloud: Any, now: datetime, scope: tuple[str, str] = ("env", "te
 _RANK = {"instance": 0, "volume": 1, "log_group": 2, "role": 3, "function": 4}
 
 
+def _server_item(cloud: Any, f: Finding) -> Item:
+    """만료 서버: 멈춰 있으면 삭제, 실행 중이면 **중지부터** 제안한다(삭제는 다음 실행에서 따로 승인, D-099). 그 밖의 상태나 읽지 못한 경우는 묻는다."""
+    try:
+        state = cloud.get(f.resource_id).state
+    except CloudError:
+        state = None
+    action = {"stopped": "delete", "running": "stop"}.get(state)
+    if action is None:
+        return Item(f.resource_id, f.kind, "ask_owner", "none", "expired_server_state_unsettled", f.evidence)
+    return Item(f.resource_id, f.kind, "cleanup", action, EXPIRED_REASON, f.evidence)
+
+
+def _held_by_a_kept_server(cloud: Any, volume_id: str, items: list[Item]) -> bool:
+    """이 볼륨이 이번 실행에서 중지만 하거나 묻기만 하는 만료 서버에 붙어 있는가(그러면 지울 수 없다). 읽지 못하면 아니라고 두고 파이프라인·게이트가 판정한다."""
+    kept = {i.resource_id for i in items if i.kind == "instance" and i.action != "delete"}
+    if not kept:
+        return False
+    try:
+        return cloud.get(volume_id).attached_to in kept
+    except CloudError:
+        return False
+
+
 class ExpiryProposer:
     """만료된 자원을 정리 후보로 올리는 제안자(규칙). 삭제는 기존 파이프라인의 복원 시험→승인→게이트 재검사를 그대로 거친다.
-    함수는 삭제 게이트가 아직 다루지 않으므로(kind_not_supported) 삭제를 제안하지 않고 소유자에게 묻는다."""
+    서버는 멈춰 있을 때만 삭제를 제안하고 실행 중이면 중지를 제안한다(D-099). 이 실행에서 지우지 않는 서버에 붙은 볼륨과, 삭제 게이트가
+    아직 다루지 않는 함수(kind_not_supported)는 삭제를 제안하지 않고 소유자에게 묻는다."""
 
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
         out: list[Item] = []
@@ -50,8 +74,12 @@ class ExpiryProposer:
         for f in sorted(find_expired(cloud, now, unchecked=unchecked), key=lambda f: (_RANK.get(f.kind, 9), f.resource_id)):
             if f.kind == "function":
                 out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_function_manual", f.evidence))
+            elif f.kind == "instance":
+                out.append(_server_item(cloud, f))
+            elif f.kind == "volume" and _held_by_a_kept_server(cloud, f.resource_id, out):   # 서버가 먼저 정렬되므로 `out`에 서버 판단이 모두 있다
+                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_volume_attached", f.evidence))
             else:
-                out.append(Item(f.resource_id, f.kind, "cleanup", "delete", "expired", f.evidence))
+                out.append(Item(f.resource_id, f.kind, "cleanup", "delete", EXPIRED_REASON, f.evidence))
         if unchecked:                                  # DB를 못 읽었다 — 조용히 빼지 않고 알림 항목으로 남긴다(자원을 건드리지 않는다, `warn`은 알리기만 한다)
             out.append(Item("rds-unchecked", "db_instance", "warn", "none", "expired_db_unchecked", (("unchecked_kinds", ",".join(unchecked)),)))
         return out

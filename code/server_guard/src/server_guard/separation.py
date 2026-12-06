@@ -15,6 +15,7 @@ from .clock import SimClock
 from .fake_cloud import FakeCloud
 from .gate import Verdict, evaluate_delete, Approval, Ledger
 from .port import CloudUnavailable
+from .stop_proof import stop_proof_tags
 from .wrappers import FaultInjectingCloud
 
 MANIFEST = {"rows": 1000, "checksum": "abc123"}
@@ -60,8 +61,9 @@ def _scenario(arch: str, fault: str, restore_minutes: int = 20, horizon: int = 9
     fake = FakeCloud(clock, restore_delay=timedelta(minutes=restore_minutes))
     raw = FaultInjectingCloud(fake)
     vid = fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST)
-    iid = fake.add_instance(tags={"env": "test"}, volume_ids=[vid], last_activity_ago=timedelta(days=2))
-    fake.seed_snapshot(vid, age=timedelta(hours=1))
+    iid = fake.add_instance(tags={"env": "test"}, volume_ids=[vid], last_activity_ago=timedelta(days=2),
+                            stopped_ago=timedelta(days=2))                       # 삭제는 멈춘 서버만(D-099)
+    fake.seed_snapshot(vid, age=timedelta(hours=1), tags=stop_proof_tags(fake.get(iid)))
     service = RestoreCheckService(raw) if arch == "separated" else None
     port = service if service else raw
 
@@ -69,7 +71,8 @@ def _scenario(arch: str, fault: str, restore_minutes: int = 20, horizon: int = 9
         return BackupVerifier(port, clock.now)
 
     verifier = new_agent()
-    approval = Approval("req-1", iid, "delete", "owner", clock.now(), clock.now() + timedelta(hours=3), "v1")
+    approval = Approval("req-1", iid, "delete", "owner", clock.now(), clock.now() + timedelta(hours=3), "v1",
+                        target_started_at=fake.get(iid).last_started_at)
     started_before = 0
     result = None
     for minute in range(horizon + 1):

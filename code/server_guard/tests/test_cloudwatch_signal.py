@@ -6,7 +6,7 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from server_guard.detectors import find_idle_instances
-from server_guard.port import CloudUnavailable
+from server_guard.port import AccessDenied, CloudUnavailable
 from test_contract_l0_vs_l1 import MotoBackend
 
 
@@ -212,3 +212,51 @@ def test_a_broken_cloudtrail_response_holds_the_stop_instead_of_crashing(moto, m
     with pytest.raises(CloudUnavailable):
         moto.cloud.access_events(iid, now - timedelta(minutes=40))
     assert stop_check(moto, iid, monkeypatch, issued_ago=40) == "activity_unknown"
+
+
+# ---------------------------------------------------------------- 서버 삭제가 읽는 값(D-099): 마지막 기동 시각·중지 기록
+def stop_record(iid, *, at, error=None):
+    body = {"requestParameters": {"instancesSet": {"items": [{"instanceId": iid}]}}, **({"errorCode": error} if error else {})}
+    import json
+    return {"EventName": "StopInstances", "EventTime": at, "Username": "alice", "CloudTrailEvent": json.dumps(body)}
+
+
+def test_the_adapter_reads_the_last_start_time_from_launch_time(moto):
+    iid = moto.instance({"env": "test"})
+    inst = moto.cloud.get(iid)
+    assert inst.last_started_at is not None and inst.last_started_at == inst.created_at
+
+
+def test_stop_events_returns_successful_stop_calls_for_this_server_only(moto, monkeypatch):
+    now = datetime.now(timezone.utc)
+    pages = [[stop_record("i-other", at=now), stop_record("i-mine", at=now - timedelta(hours=3), error="Client.UnauthorizedOperation")],
+             [stop_record("i-mine", at=now - timedelta(hours=2))]]
+    calls = []
+
+    def lookup_events(**kw):
+        calls.append(kw)
+        n = 1 if kw.get("NextToken") else 0
+        return {"Events": pages[n], **({"NextToken": "next"} if n == 0 else {})}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lookup_events)
+    events = moto.cloud.stop_events("i-mine", now - timedelta(days=1))
+    assert [(e.name, e.resource_id, e.time) for e in events] == [("StopInstances", "i-mine", now - timedelta(hours=2))]
+    assert len(calls) == 2 and calls[0]["LookupAttributes"] == [{"AttributeKey": "EventName", "AttributeValue": "StopInstances"}]
+    assert calls[0]["StartTime"] == now - timedelta(days=1)
+
+
+@pytest.mark.parametrize("failure", ["denied", "network", "not_json", "params_not_object", "items_not_list"])
+def test_unreadable_stop_records_are_unknown_not_absent(moto, monkeypatch, failure):
+    from botocore.exceptions import EndpointConnectionError
+    now = datetime.now(timezone.utc)
+    bad = {"not_json": "{not json", "params_not_object": '{"requestParameters": "x"}',
+           "items_not_list": '{"requestParameters": {"instancesSet": {"items": "x"}}}'}
+
+    def lookup_events(**kw):
+        if failure == "denied":
+            raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "LookupEvents")
+        if failure == "network":
+            raise EndpointConnectionError(endpoint_url="https://cloudtrail.example")
+        return {"Events": [{"EventName": "StopInstances", "EventTime": now, "CloudTrailEvent": bad[failure]}]}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lookup_events)
+    with pytest.raises(AccessDenied if failure == "denied" else CloudUnavailable):
+        moto.cloud.stop_events("i-mine", now - timedelta(days=1))

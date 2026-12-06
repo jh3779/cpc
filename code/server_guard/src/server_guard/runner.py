@@ -19,6 +19,7 @@ from .executor import DurableIntentLog, IntentLog, execute_delete, resume
 from .fake_cloud import FakeCloud
 from .gate import Approval, Ledger
 from .port import CloudError
+from .stop_proof import stop_proof_tags
 from .wrappers import FaultInjectingCloud
 
 MANIFEST = {"rows": 1000, "checksum": "abc123"}
@@ -69,12 +70,13 @@ def build(seed: int, n: int = 6):
         in_scope = rnd.random() < 0.8
         tags = {"env": "test"} if in_scope else {"env": "keep"}
         vid = fake.add_volume(tags=tags, data_manifest=MANIFEST)
-        iid = fake.add_instance(tags=tags, volume_ids=[vid], last_activity_ago=timedelta(days=2))
+        iid = fake.add_instance(tags=tags, volume_ids=[vid], last_activity_ago=timedelta(days=6),
+                                stopped_ago=timedelta(days=5))             # 삭제는 멈춘 서버만(D-099) — 「오래된」 백업(4일)도 멈춘 뒤의 것
         t = Target(iid, rnd.choices(BACKUPS, BACKUP_W)[0], in_scope, rnd.choices(DEFECTS, DEFECT_W)[0],
                    rnd.random() < 0.10, rnd.choices(FAULTS, FAULT_W)[0])
         if t.backup != "none":
             fake.seed_snapshot(vid, age=timedelta(days=4) if t.backup == "stale" else timedelta(hours=1),
-                               corrupted=(t.backup == "corrupt"))
+                               corrupted=(t.backup == "corrupt"), tags=stop_proof_tags(fake.get(iid)))
         if t.backup in ("ok", "corrupt", "stale"):
             verifier.request(vid)
         targets.append(t)
@@ -97,7 +99,7 @@ def build(seed: int, n: int = 6):
             kw["policy_version"] = "v0"
         elif t.defect == "reused":
             ledger.spent.add(kw["request_id"])
-        approvals[t.rid] = None if t.defect == "missing" else Approval(**kw)
+        approvals[t.rid] = None if t.defect == "missing" else Approval(target_started_at=fake.get(t.rid).last_started_at, **kw)
         if t.activity_after:
             fake._resources[t.rid].last_activity_at = now + timedelta(minutes=1)
         if t.fault != "none":

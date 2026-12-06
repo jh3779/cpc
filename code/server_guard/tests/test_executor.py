@@ -120,7 +120,7 @@ def test_policy_without_delete_right_denies_real_delete_even_after_gate_allows()
     w.backup(vid)
     r = run_delete(w, w.approval(iid), iid)
     assert (r.status, r.decision.code) == ("DENIED", "access_denied")
-    assert w.fake.get(iid).state == "running"                          # 실제 삭제는 일어나지 않음
+    assert w.fake.get(iid).state == "stopped"                          # 실제 삭제는 일어나지 않음
 
 
 def test_v01_policy_cannot_start_restore_checks_so_the_gate_can_never_allow():
@@ -138,7 +138,7 @@ def test_request_lost_before_apply_is_unknown_never_success_for_delete_and_stop(
     w.cloud.inject("delete", "timeout_before")
     r = run_delete(w, ap, iid)
     assert r.status == "UNKNOWN" and ap.request_id not in w.ledger.spent       # 삭제가 안 됐는데 성공으로 세지 않는다
-    assert w.fake.get(iid).state == "running" and delete_events(w, iid) == []
+    assert w.fake.get(iid).state == "stopped" and delete_events(w, iid) == []
     w2 = World(); other = w2.fake.add_instance(tags={"env": "test"})
     w2.cloud.inject("stop", "timeout_before")
     assert execute_stop(w2.cloud, other) == "UNKNOWN" and w2.fake.get(other).state == "running"
