@@ -47,8 +47,8 @@ def test_executor_writes_gate_decision_and_outcome_to_audit_log():
     ap = w.approval(iid)
     ok = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, audit=log, **w.gate(ap, iid))
     assert ok.status == "EXECUTED"
-    assert [(e["event"], e["code"]) for e in log.entries] == [("gate_decision", "no_approval"), ("gate_decision", "ok"), ("executed", "ok")]
-    assert [e["event"] for e in log.for_request(ap.request_id)] == ["gate_decision", "executed"] and log.verify() == []
+    assert [(e["event"], e["code"]) for e in log.entries] == [("gate_decision", "no_approval"), ("gate_decision", "ok"), ("executed", "ok"), ("post_delete_check", "clean")]
+    assert [e["event"] for e in log.for_request(ap.request_id)] == ["gate_decision", "executed", "post_delete_check"] and log.verify() == []
 
 
 def test_manifest_compare_never_claims_content_verification_without_a_reference():

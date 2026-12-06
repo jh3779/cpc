@@ -52,6 +52,7 @@ def run_cleanup_demo(*, corrupt_backup: bool = False) -> CleanupDemo:
     """corrupt_backup=True면 방치 볼륨의 최신 스냅샷을 깨진 것으로 심어, 복원 검사가 실패하는 세계를 돌린다."""
     clock = SimClock()
     fake = FakeCloud(clock)
+    fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     cloud = FaultInjectingCloud(PolicyEnforcedCloud(fake, Policy.sandbox()))
     d = timedelta
     attached = fake.add_volume(tags={"env": "test"}, age=d(days=12), data_manifest=MANIFEST)

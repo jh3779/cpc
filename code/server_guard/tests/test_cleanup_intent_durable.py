@@ -236,9 +236,11 @@ def test_resume_writes_the_audit_record_before_finishing_the_intent(tmp_path):
     log = FileAuditLog(tmp_path / "recovery.jsonl", w.clock.now)
     assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=log) == {ap.request_id: "RECOVERED_EXECUTED"}
     again = FileAuditLog(tmp_path / "recovery.jsonl", w.clock.now)               # 새 프로세스에서 다시 읽는다
-    assert [(e["event"], e["request_id"], e["code"]) for e in again.entries] == [("resumed", ap.request_id, "RECOVERED_EXECUTED")]
+    # 재검사 계획 없이 남은 옛 형식의 의도 — 복구는 재검사 기록을 `unknown`으로 남긴다(「깨끗함」으로 쓰지 않는다, D-099)
+    assert [(e["event"], e["request_id"], e["code"]) for e in again.entries] == [
+        ("resumed", ap.request_id, "RECOVERED_EXECUTED"), ("post_delete_check", ap.request_id, "unknown")]
     assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=again) == {}      # 두 번째 복구는 남길 것이 없다
-    assert len(again.entries) == 1
+    assert len(again.entries) == 2
 
 
 def test_resume_keeps_the_intent_when_the_audit_record_cannot_be_saved(tmp_path):
@@ -275,7 +277,7 @@ def test_executed_is_audited_before_the_intent_is_finished_and_not_duplicated_on
     with pytest.raises(OSError):
         execute_delete(cloud=w.cloud, ledger=w.ledger, intents=log, audit=audit, **w.gate(ap, iid))
     assert len(_deletes(w, iid)) == 1
-    assert [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries][-1] == "executed"
+    assert [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries][-2:] == ["executed", "post_delete_check"]   # 재검사 기록도 의도를 닫기 전에 저장된다(D-099)
     restarted_audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
     before = len(restarted_audit.entries)
     assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=restarted_audit) == {ap.request_id: "RECOVERED_EXECUTED"}

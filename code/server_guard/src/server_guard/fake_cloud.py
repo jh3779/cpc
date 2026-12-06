@@ -7,7 +7,7 @@ from typing import Any, Iterable
 
 from .clock import SimClock
 from .model import (
-    ACCESS_EVENTS, FIRST_EVENT_TIME_UNKNOWN,
+    ACCESS_EVENTS, ATTACH_EVENTS, FIRST_EVENT_TIME_UNKNOWN,
     DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, OldestLogEvent, Resource, ResourceSpec, RestoreCheck,
     Role, SecurityGroup, Snapshot, Volume,
 )
@@ -35,6 +35,7 @@ class FakeCloud:
         self._counters: dict[str, int] = {}
         self._sg_names: dict[str, str] = {}   # 보안 그룹 이름 -> ID (L1이 describe_security_groups의 group-name 필터로 찾는 것에 해당)
         self._log_streams: dict[str, list[datetime | None]] = {}   # 로그 그룹 이름 -> 스트림마다 첫 기록 시각(None = 알 수 없음), 넣은 순서
+        self._recycle_rules: list[dict[str, Any]] = []              # Recycle Bin 보관 규칙. **기본은 없음**(실제 계정과 같다) — 시연·시험 준비가 `add_recycle_rule`로 넣는다(D-099 ⑤)
 
     # ---- 내부 도우미 ----
     def _new_id(self, prefix: str) -> str:
@@ -211,6 +212,36 @@ class FakeCloud:
         names = {"instance": "TerminateInstances", "volume": "DeleteVolume"}
         self._event(names.get(res.kind, "Delete"), resource_id, actor)
 
+    def add_recycle_rule(
+        self, resource_type: str = "EBS_VOLUME", retention_days: int = 7, tags: list[tuple[str, str | None]] | None = None,
+        exclude_tags: list[tuple[str, str | None]] | None = None, status: str = "available",
+    ) -> str:
+        """Recycle Bin 보관 규칙 하나를 둔다(시험 준비용, CloudPort 아님). `tags`가 비어 있으면 리전 수준 규칙(그 종류 전체),
+        있으면 태그 수준 규칙이다. `exclude_tags`는 리전 수준 규칙에서 뺄 자원의 태그다. `status`는 `available`(적용 중)·`pending`(아직 적용 전)."""
+        rid = self._new_id("rule")
+        self._recycle_rules.append({"id": rid, "resource_type": resource_type, "retention_days": retention_days, "unit": "DAYS",
+                                    "status": status, "tags": list(tags or []), "exclude_tags": list(exclude_tags or [])})
+        return rid
+
+    def attach_volume(self, volume_id: str, instance_id: str, actor: str = "human") -> None:
+        """볼륨을 서버에 붙인 것을 흉내 낸다(`AttachVolume` 기록을 남긴다). 시험 준비용이며 CloudPort가 아니다."""
+        vol, inst = self._must(volume_id), self._must(instance_id)
+        assert isinstance(vol, Volume) and isinstance(inst, Instance)
+        vol.state, vol.attached_to = "in-use", instance_id
+        if volume_id not in inst.volume_ids:
+            inst.volume_ids.append(volume_id)
+        self._event("AttachVolume", volume_id, actor)
+
+    def detach_volume(self, volume_id: str, actor: str = "human") -> None:
+        """볼륨을 서버에서 뗀 것을 흉내 낸다(`DetachVolume` 기록). 시험 준비용이며 CloudPort가 아니다."""
+        vol = self._must(volume_id)
+        assert isinstance(vol, Volume)
+        owner = self._resources.get(vol.attached_to or "")
+        if isinstance(owner, Instance) and volume_id in owner.volume_ids:
+            owner.volume_ids.remove(volume_id)
+        vol.state, vol.attached_to = "available", None
+        self._event("DetachVolume", volume_id, actor)
+
     def touch(self, instance_id: str) -> None:
         """사용자 활동이 다시 생긴 것을 흉내 낸다."""
         inst = self._must(instance_id)
@@ -242,6 +273,14 @@ class FakeCloud:
     def stop_events(self, resource_id: str, since: datetime) -> list[Event]:
         """`since` 뒤 이 서버의 중지 기록(`StopInstances`)."""
         return [e for e in self._events if e.name == "StopInstances" and e.resource_id == resource_id and e.time >= since]
+
+    def attach_events(self, volume_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 볼륨을 서버에 붙이거나 뗀 기록(`ATTACH_EVENTS`)."""
+        return [e for e in self._events if e.name in ATTACH_EVENTS and e.resource_id == volume_id and e.time >= since]
+
+    def recycle_bin_rules(self) -> list[dict[str, Any]]:
+        """계정의 Recycle Bin 보관 규칙(어댑터 `Boto3Cloud.recycle_bin_rules`와 같은 모양). 규칙이 없으면 삭제는 영구 삭제다."""
+        return copy.deepcopy(self._recycle_rules)
 
     def lookup_events(
         self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None

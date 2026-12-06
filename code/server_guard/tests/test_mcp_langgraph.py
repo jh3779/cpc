@@ -426,7 +426,8 @@ def test_session_with_an_intents_file_keeps_intents_on_disk_and_recovers_on_star
     s = GuardSession(intents_path=str(p))
     assert isinstance(s.intents, DurableIntentLog) and s.pl.intents is s.intents
     assert s.recovered == {"req-gone": "RECOVERED_EXECUTED"} and "req-gone" in s.ledger.spent
-    assert [(e["event"], e["code"]) for e in s.audit.entries if e.get("request_id") == "req-gone"] == [("resumed", "RECOVERED_EXECUTED")]
+    assert [(e["event"], e["code"]) for e in s.audit.entries if e.get("request_id") == "req-gone"] == [
+        ("resumed", "RECOVERED_EXECUTED"), ("post_delete_check", "unknown")]   # 재검사 계획 없이 남은 옛 형식 의도 — 재검사는 「깨끗함」이 아니라 unknown(D-099)
     assert DurableIntentLog(p).pending() == []
     assert s.pl.request_prefix.startswith("req-") and s.pl.request_prefix != "req"   # 파일을 이어 쓰면 실행마다 다른 요청 ID
     assert GuardSession(intents_path=str(p)).pl.request_prefix != s.pl.request_prefix

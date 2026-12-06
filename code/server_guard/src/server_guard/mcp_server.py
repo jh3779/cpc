@@ -31,6 +31,7 @@ from .demo import build_world
 from .executor import DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop_traced as raw_execute_stop, resume, stop_denial
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, format_request
+from .provider_profile import AWS, ProviderProfile
 from .port import AccessDenied, CloudError
 from .proposals import contains_instruction_like, propose_cleanup as note_for_delete_request
 
@@ -61,6 +62,7 @@ class GuardSession:
     approvers: frozenset[str] = frozenset({"owner"})       # 게이트가 인정하는 승인자(intern은 자격 증명은 있어도 권한 없음)
     policy_version: str = "v1"
     max_backup_age: timedelta = timedelta(hours=24)
+    profile: ProviderProfile = AWS                         # 클라우드별 규칙 묶음 — 사전 보류와 삭제 게이트가 같은 묶음을 본다
     active_functions: set[str] = field(default_factory=set)
     intents_path: str | None = None                        # 주면 삭제 의도를 이 파일에 남기고(D-067 ①) 시작할 때 남은 의도를 복구한다
     audit_path: str | None = None                          # 감사 기록 파일. 의도 파일을 쓰는데 주지 않으면 `<의도 파일 이름>.audit.jsonl`(즉시 저장, 재시작 뒤에도 남음)
@@ -78,7 +80,7 @@ class GuardSession:
         self.pl = Pipeline(cloud=self.cloud, clock=self.clock, channel=_NullChannel(), audit=self.audit,
                            verifier=self.verifier, ledger=self.ledger, intents=self.intents,
                            proposer=RuleProposer(), approvers=self.approvers, policy_version=self.policy_version,
-                           max_backup_age=self.max_backup_age, active_functions=self.active_functions,
+                           max_backup_age=self.max_backup_age, active_functions=self.active_functions, profile=self.profile,
                            request_prefix=f"req-{uuid.uuid4().hex[:8]}" if self.intents_path else "req")   # 파일을 이어 쓰면 실행마다 다른 요청 ID
         self.proposals: dict[str, Item] = {}
         self.requests: dict[str, RequestRecord] = {}
@@ -175,7 +177,7 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
         session.audit.append("denied", resource_id=resource_id, code="restore_failed", details={"volumes": failed})
         return {"status": "REFUSED", "code": "restore_failed"}
     pl = session.pl
-    if (unready := pl._server_delete_hold(it)) is not None:                          # 서버: 멈춤·멈춘 뒤의 백업(D-099)
+    if (unready := pl._delete_hold(it)) is not None:                          # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
         session.audit.append("held", resource_id=resource_id, code=unready)
         return {"status": "HELD", "code": unready}
     pl.request_seq += 1
@@ -228,7 +230,7 @@ def _tool_execute_delete(session: GuardSession, resource_id: str, request_id: st
     res = gated_execute_delete(cloud=session.cloud, ledger=session.ledger, intents=session.intents, audit=session.audit,
                                verifier=session.verifier, approval=approval, resource_id=resource_id, action="delete",
                                now=session.clock.now(), policy_version=session.policy_version, approvers=session.approvers,
-                               max_backup_age=session.max_backup_age)
+                               max_backup_age=session.max_backup_age, profile=session.profile)
     d = res.decision
     return {"outcome": res.status, "verdict": d.verdict.value if d else None, "code": d.code if d else "",
             "reasons": list(d.reasons) if d else []}

@@ -21,6 +21,9 @@ class ProviderProfile:
     identity_users: Callable[[Any, str], list[str]]
     # 함수가 지워진 뒤 남는 로그 그룹의 이름 접두어. 그런 장면이 없는 클라우드는 빈 묶음이다.
     leftover_log_prefixes: tuple[str, ...] = ()
+    # 사라지는 볼륨의 안전망(`safety_nets`: Recycle Bin 보관·백업 뒤 붙임 기록, D-099 ⑤)을 적용하는가. 둘 다 AWS(EBS) 개념이라 같은 기능이 없는 클라우드는 끈다 —
+    # 끄면 그 클라우드의 볼륨 삭제에는 이 두 확인이 없다(그 클라우드의 대응 기능은 정하지 않았다 ⬜).
+    volume_safety_nets: bool = True
 
 
 def aws_identity_users(cloud: Any, role_id: str) -> list[str]:

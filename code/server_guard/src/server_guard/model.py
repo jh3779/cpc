@@ -177,6 +177,9 @@ class Event:
     actor: str
 
 
+# 볼륨을 서버에 붙이거나 떼는 CloudTrail 기록(D-099 안전망) — 백업 뒤에 내용이 바뀌었을 수 있다는 신호.
+ATTACH_EVENTS: tuple[str, ...] = ("AttachVolume", "DetachVolume")
+
 # 사람이 서버에 **접속했다**는 직접 신호(CloudTrail 관리 이벤트, 이벤트 이름 → 대상 인스턴스 ID가 담긴 요청 필드).
 # 키 페어로 바로 들어오는 SSH는 AWS가 기록하지 않는다 — 그래서 `Instance.activity_observable`이 따로 있다.
 ACCESS_EVENTS: dict[str, str] = {"StartSession": "target", "SendSSHPublicKey": "instanceId",

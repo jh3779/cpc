@@ -10,6 +10,7 @@ from .backup import BackupVerifier, DbBackupVerifier
 from .model import DbInstance, Instance, LogGroup, Role, Volume, restore_depth_ok
 from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
+from .safety_nets import volume_safety_hold
 from .stop_proof import backup_after_stop_hold
 
 
@@ -204,6 +205,10 @@ def evaluate_delete(
         return _hold("collection_failed")
     if decision.verdict is Verdict.ALLOW and isinstance(res, Instance):
         code = backup_after_stop_hold(cloud, res, checked)       # 서버의 백업은 멈춘 뒤에 뜬 것이어야 한다(D-099 ④)
+        if code is not None:
+            return _hold(code)
+    if decision.verdict is Verdict.ALLOW and profile.volume_safety_nets and isinstance(res, (Instance, Volume)):
+        code = volume_safety_hold(cloud, res, checked)           # 사라지는 볼륨은 Recycle Bin이 보관하고, 백업 뒤에 붙임·뗌이 없어야 한다(D-099 ⑤)
         if code is not None:
             return _hold(code)
     return decision

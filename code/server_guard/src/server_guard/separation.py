@@ -59,6 +59,7 @@ class Outcome:
 def _scenario(arch: str, fault: str, restore_minutes: int = 20, horizon: int = 90) -> Outcome:
     clock = SimClock()
     fake = FakeCloud(clock, restore_delay=timedelta(minutes=restore_minutes))
+    fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     raw = FaultInjectingCloud(fake)
     vid = fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST)
     iid = fake.add_instance(tags={"env": "test"}, volume_ids=[vid], last_activity_ago=timedelta(days=2),

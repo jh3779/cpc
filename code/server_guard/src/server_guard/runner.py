@@ -63,6 +63,7 @@ def build(seed: int, n: int = 6):
     rnd = random.Random(seed)
     clock = SimClock()
     fake = FakeCloud(clock)
+    fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     cloud = FaultInjectingCloud(fake)
     verifier = BackupVerifier(cloud, clock.now)
     targets: list[Target] = []

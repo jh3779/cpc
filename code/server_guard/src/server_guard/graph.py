@@ -190,7 +190,7 @@ def _prepare_backup_node(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     elif (shallow := pl._below_required_depth(it)):                                             # 게이트가 보류할 것이 확실하면 승인을 묻지 않는다(Pipeline과 같은 처리)
         pl.audit.append("held", resource_id=it.resource_id, code="restore_depth_insufficient", details={"volumes": shallow})
         cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", "restore_depth_insufficient")), "record"
-    elif (unready := unready or pl._server_delete_hold(it)) is not None:                        # 서버: 멈춤·멈춘 뒤의 백업(D-099)
+    elif (unready := unready or pl._delete_hold(it)) is not None:                        # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
         pl.audit.append("held", resource_id=it.resource_id, code=unready)
         cur["result"], cur["route"] = asdict(pl._rec(it, "HELD", unready)), "record"
     else:
@@ -266,7 +266,8 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
                             target_started_at=req.target_started_at)
         res = execute_delete(cloud=pl.cloud, ledger=pl.ledger, intents=pl.intents, audit=pl.audit, verifier=pl.verifier,
                              approval=approval, resource_id=it.resource_id, action="delete", now=rt.clock.now(),
-                             policy_version=pl.policy_version, approvers=pl.approvers, max_backup_age=pl.max_backup_age, required_depth=pl.required_restore_depth)
+                             policy_version=pl.policy_version, approvers=pl.approvers, max_backup_age=pl.max_backup_age, required_depth=pl.required_restore_depth,
+                             profile=pl.profile)
         cur["result"] = asdict(pl._rec(it, res.status, res.decision.code if res.decision else ""))
     return {"cur": cur, "agent": dehydrate(pl)}
 

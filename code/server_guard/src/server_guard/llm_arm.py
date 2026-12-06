@@ -328,6 +328,7 @@ def build_world():
     """정답은 구성할 때 정한 초안 판단(팀 확정 전). 규칙이 읽지 못하는 '메모'가 판정을 바꾸는 사례를 포함한다."""
     c = SimClock()
     f = FakeCloud(c)
+    f.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     gold: dict[str, str] = {}
     def g(rid, label): gold[rid] = label; return rid
     day = timedelta(days=1)
