@@ -33,6 +33,7 @@ class _Fixed:
 def _world():
     clock = SimClock()
     fake = FakeCloud(clock)
+    fake.add_recycle_rule()                                          # 시험 준비: 볼륨 삭제는 Recycle Bin 보관 규칙이 있어야 한다(D-099 ⑤)
     cloud = FaultInjectingCloud(PolicyEnforcedCloud(fake, Policy.sandbox()))
     return clock, fake, cloud
 

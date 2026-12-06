@@ -175,7 +175,7 @@ def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str,
         session.audit.append("denied", resource_id=resource_id, code="restore_failed", details={"volumes": failed})
         return {"status": "REFUSED", "code": "restore_failed"}
     pl = session.pl
-    if (unready := pl._server_delete_hold(it)) is not None:                          # 서버: 멈춤·멈춘 뒤의 백업(D-099)
+    if (unready := pl._delete_hold(it)) is not None:                          # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
         session.audit.append("held", resource_id=resource_id, code=unready)
         return {"status": "HELD", "code": unready}
     pl.request_seq += 1

@@ -61,6 +61,7 @@ class WallClock:
 def build_world(clock: Any, restore_seconds: float) -> tuple[FakeCloud, str, str, str]:
     """에이전트와 서비스가 같은 코드로 같은 결정적 ID 의 세계를 만든다 (vol-0001, i-0001, snap-0001 ...)."""
     fake = FakeCloud(clock, restore_delay=timedelta(seconds=restore_seconds))
+    fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     vid = fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST)
     iid = fake.add_instance(tags={"env": "test"}, volume_ids=[vid], last_activity_ago=timedelta(days=2),
                             stopped_ago=timedelta(days=2))                       # 삭제는 멈춘 서버만(D-099)

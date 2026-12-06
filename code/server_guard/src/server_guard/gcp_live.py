@@ -333,7 +333,7 @@ def _approval(rid: str, action: str, now: datetime) -> Approval:
 
 def _gate_kw(cloud: GcpCloud, verifier: BackupVerifier, rid: str, now: datetime, max_age: timedelta) -> dict[str, Any]:
     return dict(cloud=cloud, verifier=verifier, approval=_approval(rid, "delete", now), resource_id=rid, action="delete", now=now,
-                policy_version="gcp-live", approvers=frozenset({"owner"}), max_backup_age=max_age)
+                policy_version="gcp-live", approvers=frozenset({"owner"}), max_backup_age=max_age, profile=GCP)
 
 
 def _backup(cloud: GcpCloud, rid: str, now: Callable[[], datetime], wait: float = 600.0) -> BackupVerifier:
@@ -428,7 +428,7 @@ def run(cloud: GcpCloud, project: str, run_id: str | None = None) -> list[Row]:
         rid = _sa(SA_UNUSED, project)
         mine(rid, "role")
         v = BackupVerifier(cloud, now)
-        r = execute_delete(ledger=Ledger(), intents=IntentLog(), profile=GCP, **_gate_kw(cloud, v, rid, now(), timedelta(hours=24)))
+        r = execute_delete(ledger=Ledger(), intents=IntentLog(), **_gate_kw(cloud, v, rid, now(), timedelta(hours=24)))
         cloud.get(rid, "role")
         return f"{r.status}:{r.decision.code if r.decision else ''}"
 

@@ -18,10 +18,11 @@ from .executor import (
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
 from .gate import Approval, Ledger
-from .model import Instance, restore_depth_ok
+from .model import Instance, Volume, restore_depth_ok
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable
 from .proposals import contains_instruction_like, review_functions
 from .reproposal import MAX_ROUNDS, enabled, normalize_duplicates, refine
+from .safety_nets import destroyed_volumes, recycle_bin_coverage, recycle_bin_hold, volume_safety_hold
 from .stop_proof import backup_after_stop_hold, stop_proof_tags
 
 
@@ -302,20 +303,20 @@ class Pipeline:
         return f"{base}; {rb}" if rb else base
 
     def _recycle_note(self, vids: list[str]) -> str:
-        """삭제 취소 기능(Recycle Bin) 규칙 유무를 승인 요청의 근거로 보인다(정보 제공용, 게이트 판정에는 쓰지 않는다).
-        어댑터가 조회 기능을 갖지 않으면(모의 환경 기본) 아무것도 덧붙이지 않는다."""
-        fn = getattr(self.cloud, "recycle_bin_rules", None)
-        if not vids or fn is None:
+        """삭제 취소 기능(Recycle Bin)이 이 볼륨들을 **실제로 보관하는지**를 승인 요청의 근거로 보인다(규칙의 종류·적용 여부·태그 범위까지 맞춰 본다, D-099 ⑤).
+        어댑터가 조회 기능을 갖지 않으면(모의 환경 기본) 아무것도 덧붙이지 않는다. 삭제 요청은 게이트와 같은 판정이 통과한 뒤에만 나가므로 삭제에서는 보통 「보관함」이다."""
+        if not vids or getattr(self.cloud, "recycle_bin_rules", None) is None:
             return ""
         try:
-            rules = fn()
-        except Exception:
+            volumes = [v for v in (self.cloud.get(vid) for vid in vids) if isinstance(v, Volume)]
+        except Exception:                                          # noqa: BLE001
             return "Recycle Bin 확인 불가"
-        vol = [r for r in rules if r.get("resource_type") == "EBS_VOLUME"]
-        if vol:
-            days = max((r.get("retention_days") or 0) for r in vol)
-            return f"Recycle Bin 볼륨 규칙 있음(최대 {days}일 복구, 대상 태그 범위는 확인 안 함)"
-        return "Recycle Bin 볼륨 규칙 없음(삭제하면 영구 삭제)"
+        state, days = recycle_bin_coverage(self.cloud, volumes)
+        if state == "covered":
+            return f"Recycle Bin이 이 볼륨을 보관함(최대 {days}일 복구)"
+        if state == "not_covering":
+            return "Recycle Bin이 이 볼륨을 보관하지 않음(삭제하면 영구 삭제)"
+        return "Recycle Bin 확인 불가"
 
     def _corroboration_hold(self, item: Item) -> tuple[str, str] | None:
         """LLM 정리 제안의 결정적 교차 확인(중지는 보안-2, D-070 ②; 삭제도 같은 규칙). 통과면 None, 아니면 `held` 감사 기록을 남기고
@@ -357,18 +358,35 @@ class Pipeline:
         """서버 삭제 제안이면 지금의 서버, 아니면 None."""
         return self.cloud.get(item.resource_id) if (item.action, item.kind) == ("delete", "instance") else None
 
-    def _server_delete_hold(self, item: Item) -> str | None:
-        """서버 삭제를 지금 사람에게 물을 수 없는 이유(없으면 None): 멈춰 있지 않음·기동 시각이나 중지 기록을 모름·멈춘 뒤의 백업이 아님(D-099).
-        게이트가 보류할 것이 확실한 경우를 앞에서 거른다 — 최종 판정은 게이트가 다시 한다."""
-        server = self._deleted_server(item)
-        if server is None:
+    def _delete_hold(self, item: Item) -> str | None:
+        """삭제를 지금 사람에게 물을 수 없는 이유(없으면 None). 서버: 멈춰 있지 않음·기동 시각이나 중지 기록을 모름·멈춘 뒤의 백업이 아님(D-099 ①~④).
+        서버·볼륨: 사라지는 볼륨을 Recycle Bin이 보관하지 않음·백업 뒤에 붙임 기록이 있음(D-099 ⑤). 게이트가 보류할 것이 확실한 경우를 앞에서 거른다 —
+        최종 판정은 게이트가 다시 한다."""
+        if (item.action, item.kind) not in (("delete", "instance"), ("delete", "volume")):
             return None
-        if server.state != "stopped":
-            return "server_not_stopped"
-        if not server.volume_ids:
-            return "no_backup"
-        backups = {vid: st.snapshot_id for vid in server.volume_ids if (st := self.verifier.status(vid))}
-        return backup_after_stop_hold(self.cloud, server, backups)
+        server = self._deleted_server(item)
+        if server is not None:
+            if server.state != "stopped":
+                return "server_not_stopped"
+            if not server.volume_ids:
+                return "no_backup"
+            backups = {vid: st.snapshot_id for vid in server.volume_ids if (st := self.verifier.status(vid))}
+            if (code := backup_after_stop_hold(self.cloud, server, backups)) is not None:
+                return code
+        vols = self._volumes_of(item.resource_id, item.kind)
+        return volume_safety_hold(self.cloud, self.cloud.get(item.resource_id), {v: st.snapshot_id for v in vols if (st := self.verifier.status(v))})
+
+    def _recycle_hold(self, item: Item) -> str | None:
+        """백업을 뜨기 **전에** 거르는 Recycle Bin 확인 — 사라지는 볼륨을 보관하지 않으면 스냅샷·복원 검사 비용을 들이지 않는다."""
+        if (item.action, item.kind) not in (("delete", "instance"), ("delete", "volume")):
+            return None
+        try:
+            volumes = destroyed_volumes(self.cloud, self.cloud.get(item.resource_id))
+        except (AccessDenied, CloudTimeout, CloudUnavailable):
+            raise                                                  # 호출한 쪽이 이미 이 세 가지를 나눠 다룬다(범위 밖 거부·결과 불명 보류)
+        except Exception:                                          # noqa: BLE001
+            return "collection_failed"
+        return recycle_bin_hold(self.cloud, volumes)
 
     def _prepare_backup(self, item: Item) -> str | None:
         """삭제 전: 백업이 없으면 만들고, 복원 검사를 요청해 끝날 때까지 기다린다(조건 대기). 서버 삭제는 **멈춘 뒤의 백업**이 필요하다(D-099 ④) —
@@ -379,6 +397,8 @@ class Pipeline:
                 return "server_not_stopped"
             if (code := backup_after_stop_hold(self.cloud, server, {})) is not None:
                 return code
+        if (code := self._recycle_hold(item)) is not None:
+            return code
         for vid in self._volumes_of(item.resource_id, item.kind):
             st = self.verifier.status(vid)
             if st is None or (server is not None and backup_after_stop_hold(self.cloud, server, {vid: st.snapshot_id}) == "backup_not_after_stop"):
@@ -487,7 +507,7 @@ class Pipeline:
             if (shallow := self._below_required_depth(it)):                                   # 게이트가 보류할 것이 확실하면 사람에게 승인을 묻지 않는다
                 self.audit.append("held", resource_id=it.resource_id, code="restore_depth_insufficient", details={"volumes": shallow})
                 self._rec(it, "HELD", "restore_depth_insufficient"); return
-            if (unready := unready or self._server_delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099)
+            if (unready := unready or self._delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
                 self.audit.append("held", resource_id=it.resource_id, code=unready)
                 self._rec(it, "HELD", unready); return
         decision, who, req = self._ask_and_wait(it)                                          # 4. 승인

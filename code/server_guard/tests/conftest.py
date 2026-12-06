@@ -18,9 +18,11 @@ MANIFEST = {"rows": 1000, "checksum": "abc123"}
 class World:
     """Fake → Policy → Fault 순으로 씌운 시험 세계. 시드는 self.fake로, 호출은 self.cloud로."""
 
-    def __init__(self, policy: Policy | None = None) -> None:
+    def __init__(self, policy: Policy | None = None, recycle_bin: bool = True) -> None:
         self.clock = SimClock()
         self.fake = FakeCloud(self.clock)
+        if recycle_bin:                      # 모의 클라우드는 실제 계정처럼 기본 규칙이 없다 — 시험 준비가 리전 수준 규칙 하나를 넣는다(D-099 ⑤). 없는 경우는 `World(recycle_bin=False)`
+            self.fake.add_recycle_rule()
         self.cloud = FaultInjectingCloud(PolicyEnforcedCloud(self.fake, policy or Policy.sandbox()))
         self.verifier = BackupVerifier(self.cloud, self.clock.now)
         self.db_verifier = DbBackupVerifier(self.cloud, self.clock.now)

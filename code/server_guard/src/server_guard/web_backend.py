@@ -1736,6 +1736,7 @@ def engine_world(plan_id: str) -> tuple[Any, Any]:
     from .wrappers import Policy, PolicyEnforcedCloud
     clock = SimClock()
     fake = FakeCloud(clock)
+    fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     d = timedelta
     attached = fake.add_volume(tags={"env": "test"}, age=d(days=12), data_manifest=MANIFEST)
     fake.add_volume(tags={"env": "test"}, age=d(days=15), data_manifest=MANIFEST)

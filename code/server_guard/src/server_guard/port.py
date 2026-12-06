@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Iterable, Protocol
+from typing import Any, Iterable, Protocol
 
 from .model import DbSnapshot, Event, OldestLogEvent, ResourceSpec, RestoreCheck, Resource, Snapshot
 
@@ -65,6 +65,8 @@ class CloudPort(Protocol):
         self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None
     ) -> list[Event]: ...
     def stop_events(self, resource_id: str, since: datetime) -> list[Event]: ...   # 서버의 중지 기록(D-099)
+    def attach_events(self, volume_id: str, since: datetime) -> list[Event]: ...   # 볼륨을 붙이거나 뗀 기록(D-099 안전망)
+    def recycle_bin_rules(self) -> list[dict[str, Any]]: ...   # Recycle Bin 보관 규칙과 그 범위(D-099 안전망)
     def stop(self, resource_id: str) -> None: ...
     def start(self, resource_id: str) -> None: ...
     def set_tag(self, resource_id: str, key: str, value: str) -> None: ...

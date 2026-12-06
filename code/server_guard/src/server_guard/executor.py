@@ -21,6 +21,7 @@ from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
+from .safety_nets import plan_delete, recheck_after_delete
 
 
 @dataclass
@@ -635,6 +636,7 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     if not intents.claim(approval.request_id, "delete", rid):     # 호출 전에 승인 선점 + 의도 기록(한 번에, D-067 ①)
         return ExecResult("DENIED", Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)))  # 다른 실행이 먼저 썼거나 진행 중
     audit = [{"event": "intent", "request_id": approval.request_id, "resource_id": rid}]
+    plan = plan_delete(cloud, rid, gate.get("verifier"))          # 지운 뒤 재검사를 위해 **지우기 전에** 무엇이 사라져야 하는지·어떤 백업을 믿었는지 적어 둔다(D-099)
     try:
         cloud.delete(rid)
     except CloudTimeout:                                          # 반영 여부 불명 → 재조회
@@ -660,6 +662,10 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     ledger.spent.add(approval.request_id)
     intents.done(approval.request_id)
     audit.append({"event": "executed", "request_id": approval.request_id, "resource_id": rid})
+    code, findings = recheck_after_delete(cloud, plan)           # 삭제는 이미 일어났다 — 재검사는 결과를 바꾸지 않고 남은 것을 기록으로 보인다
+    audit.append({"event": "post_delete_check", "request_id": approval.request_id, "resource_id": rid, "code": code, "findings": ",".join(findings)})
+    if alog is not None:
+        alog.append("post_delete_check", request_id=approval.request_id, resource_id=rid, code=code, details={"findings": findings})
     return ExecResult("EXECUTED", decision, audit)
 
 

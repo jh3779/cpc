@@ -1,0 +1,332 @@
+"""삭제 안전망(D-099 ⑤ 등): 삭제로 사라지는 볼륨은 **Recycle Bin이 실제로 보관할 때만** 지우고, 백업 뒤에 붙임·뗌 기록이 있으면 보류하고,
+지운 뒤에는 남은 것을 다시 확인한다.
+
+고치기 전에는 가짜 클라우드에 보관 규칙이 하나도 없어도, 규칙이 다른 종류·다른 태그·적용 전이어도, 백업 뒤에 볼륨을 붙였다 떼도
+삭제 게이트가 모두 `ALLOW`했다.
+"""
+from datetime import timedelta
+
+import pytest
+
+from server_guard.audit import AuditLog
+from server_guard.backup import BackupVerifier
+from server_guard.executor import IntentLog, execute_delete
+from server_guard.gate import Verdict, evaluate_delete
+from server_guard.pipeline import Item, Pipeline, ScriptedChannel
+from server_guard.port import AccessDenied, CloudUnavailable
+
+from conftest import MANIFEST, World
+
+
+def judge(w, approval, rid):
+    d = evaluate_delete(cloud=w.cloud, ledger=w.ledger, **w.gate(approval, rid, "delete"))
+    return d.verdict, d.code
+
+
+def server(w, *, root=True, tags=None):
+    """멈춘 서버 하나와 그 볼륨(`root`면 서버와 함께 지워지는 볼륨)·증명 태그가 붙은 백업."""
+    iid, vid = w.instance_with_volume(tags=tags, root=root)
+    w.backup(vid)
+    return iid, vid
+
+
+def lone_volume(w, tags=None):
+    vid = w.fake.add_volume(tags={"env": "test"} if tags is None else tags, data_manifest=MANIFEST)
+    w.backup(vid)
+    return vid
+
+
+# ---------------------------------------------------------------- Recycle Bin: 실제로 보관할 때만
+def test_a_server_whose_volume_is_destroyed_with_it_is_deleted_only_when_a_rule_covers_it():
+    w = World()
+    iid, _ = server(w)
+    assert judge(w, w.approval(iid), iid) == (Verdict.ALLOW, "ok")
+
+
+def test_no_rule_at_all_holds_the_delete_of_a_server_and_of_a_volume():
+    w = World(recycle_bin=False)
+    iid, _ = server(w)
+    vid = lone_volume(w)
+    assert judge(w, w.approval(iid), iid) == (Verdict.HOLD, "recycle_bin_not_covering")
+    assert judge(w, w.approval(vid), vid) == (Verdict.HOLD, "recycle_bin_not_covering")
+
+
+def test_a_volume_that_survives_the_server_needs_no_rule():
+    w = World(recycle_bin=False)
+    iid, _ = server(w, root=False)                                   # 서버를 지워도 볼륨은 남는다
+    assert judge(w, w.approval(iid), iid) == (Verdict.ALLOW, "ok")
+
+
+@pytest.mark.parametrize("rule, expected", [
+    (dict(resource_type="EBS_SNAPSHOT"), "recycle_bin_not_covering"),         # 다른 종류의 규칙
+    (dict(resource_type="EC2_IMAGE"), "recycle_bin_not_covering"),
+    (dict(status="pending"), "recycle_bin_not_covering"),                      # 아직 적용 전
+    (dict(tags=[("env", "prod")]), "recycle_bin_not_covering"),                # 다른 태그 범위
+    (dict(tags=[("env", "test"), ("team", "x")]), "recycle_bin_not_covering"), # 태그 일부만 맞음 — 보수적으로 안 맞는 것으로 본다
+    (dict(exclude_tags=[("env", "test")]), "recycle_bin_not_covering"),        # 이 볼륨이 제외 대상
+    (dict(tags=[("env", None)]), "recycle_bin_unknown"),                       # 값 없는 태그 쌍은 범위를 확정하지 못한다
+])
+def test_a_rule_that_does_not_really_cover_the_volume_holds(rule, expected):
+    w = World(recycle_bin=False)
+    w.fake.add_recycle_rule(**rule)
+    iid, _ = server(w)
+    assert judge(w, w.approval(iid), iid) == (Verdict.HOLD, expected)
+
+
+@pytest.mark.parametrize("rule", [
+    dict(),                                                                    # 리전 수준
+    dict(tags=[("env", "test")]),                                              # 이 볼륨의 태그 범위
+    dict(exclude_tags=[("env", "prod")]),                                      # 제외 대상이 아님
+])
+def test_a_rule_that_covers_the_volume_allows(rule):
+    w = World(recycle_bin=False)
+    w.fake.add_recycle_rule(**rule)
+    iid, _ = server(w)
+    assert judge(w, w.approval(iid), iid) == (Verdict.ALLOW, "ok")
+
+
+def test_any_covering_rule_is_enough_even_next_to_ones_that_do_not():
+    w = World(recycle_bin=False)
+    w.fake.add_recycle_rule(status="pending"); w.fake.add_recycle_rule(tags=[("env", "prod")]); w.fake.add_recycle_rule()
+    vid = lone_volume(w)
+    assert judge(w, w.approval(vid), vid) == (Verdict.ALLOW, "ok")
+
+
+def test_an_unreadable_rule_list_holds_and_never_allows(monkeypatch):
+    w = World()
+    iid, _ = server(w)
+    for exc in (AccessDenied("rbin"), CloudUnavailable("rbin"), TimeoutError):
+        def broken(*_a, _exc=exc, **_k):
+            raise _exc
+        monkeypatch.setattr(w.fake, "recycle_bin_rules", broken)
+        assert judge(w, w.approval(iid), iid) == (Verdict.HOLD, "recycle_bin_unknown"), exc
+
+
+def test_an_adapter_without_rule_lookup_holds():
+    w = World()
+    iid, _ = server(w)
+    w.fake.recycle_bin_rules = None                                  # 이 클라우드는 보관 규칙을 조회하는 방법이 없다
+    assert judge(w, w.approval(iid), iid) == (Verdict.HOLD, "recycle_bin_unknown")
+
+
+def test_kinds_without_data_to_keep_need_no_rule():
+    """로그 그룹·IAM 역할·DB에는 Recycle Bin 조건이 없다(D-099 ⑤)."""
+    w = World(recycle_bin=False)
+    lg = w.fake.add_log_group("/x/test", tags={"env": "test"})
+    role = w.fake.add_role("role-x", tags={"env": "test"})
+    db = w.fake.add_db_instance("db-x", tags={"env": "test"})
+    w.db_backup(db)
+    assert judge(w, w.approval(lg), lg) == (Verdict.ALLOW, "ok")
+    assert judge(w, w.approval(role), role) == (Verdict.ALLOW, "ok")
+    assert judge(w, w.approval(db), db)[1] not in ("recycle_bin_not_covering", "recycle_bin_unknown")   # DB는 복원 검사 깊이(D-100)로만 판정한다
+
+
+# ---------------------------------------------------------------- 붙임 기록: 백업 뒤에 바뀌었을 수 있다
+def test_a_volume_attached_after_its_backup_is_held():
+    w = World()
+    vid = lone_volume(w)
+    other = w.fake.add_instance(tags={"env": "test"}, stopped_ago=timedelta(days=1))
+    w.clock.advance(timedelta(minutes=5)); w.fake.attach_volume(vid, other)
+    w.clock.advance(timedelta(minutes=5)); w.fake.detach_volume(vid)
+    assert judge(w, w.approval(vid), vid) == (Verdict.HOLD, "attached_after_backup")
+
+
+def test_a_server_volume_attached_or_detached_after_its_backup_is_held():
+    w = World()
+    iid, vid = server(w)
+    w.clock.advance(timedelta(minutes=5)); w.fake._event("DetachVolume", vid, "human")
+    assert judge(w, w.approval(iid), iid) == (Verdict.HOLD, "attached_after_backup")
+
+
+def test_attach_records_from_before_the_backup_do_not_matter():
+    w = World()
+    vid = w.fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST)
+    other = w.fake.add_instance(tags={"env": "test"}, stopped_ago=timedelta(days=1))
+    w.fake.attach_volume(vid, other); w.clock.advance(timedelta(minutes=5)); w.fake.detach_volume(vid)
+    w.clock.advance(timedelta(minutes=5)); w.backup(vid, age=timedelta(0))        # 붙임·뗌보다 **뒤에** 뜬 백업
+    assert judge(w, w.approval(vid), vid) == (Verdict.ALLOW, "ok")
+
+
+def test_a_record_at_the_very_moment_of_the_backup_is_held():
+    w = World()
+    vid = w.fake.add_volume(tags={"env": "test"}, data_manifest=MANIFEST)
+    w.backup(vid, age=timedelta(minutes=30))
+    snap = max(w.fake.list_snapshots(vid), key=lambda s: s.created_at)
+    w.fake._event("AttachVolume", vid, "human", snap.created_at)
+    assert judge(w, w.approval(vid), vid) == (Verdict.HOLD, "attached_after_backup")
+
+
+def test_other_volumes_attach_records_are_not_counted():
+    w = World()
+    vid = lone_volume(w)
+    stranger = w.fake.add_volume(tags={"env": "test"})
+    w.clock.advance(timedelta(minutes=5)); w.fake._event("AttachVolume", stranger, "human")
+    assert judge(w, w.approval(vid), vid) == (Verdict.ALLOW, "ok")
+
+
+@pytest.mark.parametrize("exc", [AccessDenied("ct"), CloudUnavailable("ct")])
+def test_an_unreadable_attach_history_holds(monkeypatch, exc):
+    w = World()
+    vid = lone_volume(w)
+    def broken(*_a, **_k):
+        raise exc
+    monkeypatch.setattr(w.fake, "attach_events", broken)
+    assert judge(w, w.approval(vid), vid) == (Verdict.HOLD, "attach_history_unknown")
+
+
+def test_an_adapter_without_attach_history_holds():
+    w = World()
+    vid = lone_volume(w)
+    w.fake.attach_events = None
+    assert judge(w, w.approval(vid), vid) == (Verdict.HOLD, "attach_history_unknown")
+
+
+# ---------------------------------------------------------------- 파이프라인은 헛수고를 하지 않는다
+class OneDelete:
+    def __init__(self, rid, kind): self.rid, self.kind = rid, kind
+
+    def propose(self, cloud, now, active):
+        return [Item(self.rid, self.kind, "cleanup", "delete", "expired", (("tags.expires", "2000-01-01"),))]
+
+
+EXPIRED = {"env": "test", "expires": "2000-01-01"}
+
+
+def pipeline(w, rid, kind, audit):
+    return Pipeline(cloud=w.cloud, clock=w.clock, channel=ScriptedChannel(w.clock, {rid: (1, "approve", "owner")}),
+                    audit=audit, verifier=BackupVerifier(w.cloud, w.clock.now), proposer=OneDelete(rid, kind))
+
+
+def test_the_pipeline_neither_backs_up_nor_asks_when_no_rule_would_keep_the_volume():
+    w = World(recycle_bin=False)
+    iid, vid = w.instance_with_volume(tags=EXPIRED, root=True)
+    audit = AuditLog(w.clock.now)
+    out = {r.resource_id: (r.outcome, r.code) for r in pipeline(w, iid, "instance", audit).run()}
+    assert out[iid] == ("HELD", "recycle_bin_not_covering"), out
+    assert w.fake.list_snapshots(vid) == [] and [e for e in audit.entries if e["event"] == "owner_asked"] == []
+
+
+def test_the_pipeline_deletes_a_volume_when_a_rule_keeps_it():
+    w = World()
+    vid = w.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    audit = AuditLog(w.clock.now)
+    out = {r.resource_id: (r.outcome, r.code) for r in pipeline(w, vid, "volume", audit).run()}
+    assert out[vid] == ("EXECUTED", "ok"), out
+
+
+def test_the_pipeline_does_not_ask_about_a_volume_attached_after_its_backup():
+    w = World()
+    vid = w.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    w.backup(vid)                                                    # 1시간 전 백업(검증 끝)
+    other = w.fake.add_instance(tags={"env": "test"}, stopped_ago=timedelta(days=1))
+    w.fake.attach_volume(vid, other); w.fake.detach_volume(vid)      # 백업 뒤에 붙였다 뗐다
+    audit = AuditLog(w.clock.now)
+    out = {r.resource_id: (r.outcome, r.code) for r in pipeline(w, vid, "volume", audit).run()}
+    assert out[vid] == ("HELD", "attached_after_backup"), out
+    assert [e for e in audit.entries if e["event"] == "owner_asked"] == []
+
+
+def test_the_graph_and_mcp_flows_hold_without_asking_when_no_rule_keeps_the_volume(tmp_path):
+    """LangGraph·MCP 경로도 같은 사전 보류를 쓴다 — 보관되지 않는 볼륨은 백업도 승인 요청도 만들지 않는다."""
+    pytest.importorskip("langgraph"); pytest.importorskip("mcp")
+    from server_guard.graph import GuardRuntime, run_to_completion
+    from server_guard.mcp_server import GuardSession, _tool_prepare_backup, _tool_request_approval
+    w = World(recycle_bin=False)
+    vid = w.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    rt = GuardRuntime(w.cloud, w.clock, ScriptedChannel(w.clock, {vid: (1, "approve", "owner")}), proposer=OneDelete(vid, "volume"))
+    out = run_to_completion(rt, tmp_path / "ck.pkl", restart_each_interrupt=True)
+    assert [(r["outcome"], r["code"]) for r in out["state"]["results"]] == [("HELD", "recycle_bin_not_covering")] and out["payloads"] == []
+    assert w.fake.list_snapshots(vid) == []
+
+    w2 = World(recycle_bin=False)
+    vid2 = w2.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    session = GuardSession(world=(w2.clock, w2.fake, w2.cloud, {}))
+    session.proposals[vid2] = OneDelete(vid2, "volume").propose(None, None, set())[0]
+    held = {"status": "HELD", "code": "recycle_bin_not_covering"}
+    assert _tool_prepare_backup(session, vid2) == held and _tool_request_approval(session, vid2) == held
+    assert w2.fake.list_snapshots(vid2) == [] and session.requests == {}
+
+
+# ---------------------------------------------------------------- 지운 뒤 재검사
+def run_delete(w, rid, audit=None):
+    return execute_delete(cloud=w.cloud, ledger=w.ledger, intents=IntentLog(), audit=audit, **w.gate(w.approval(rid), rid, "delete"))
+
+
+def check_events(audit):
+    return [e for e in audit.entries if e["event"] == "post_delete_check"]
+
+
+def test_a_clean_delete_records_a_clean_recheck():
+    w = World()
+    vid = lone_volume(w)
+    audit = AuditLog(w.clock.now)
+    res = run_delete(w, vid, audit)
+    assert res.status == "EXECUTED"
+    [e] = check_events(audit)
+    assert e["code"] == "clean" and e["resource_id"] == vid and e["details"]["findings"] == []
+
+
+def test_a_target_that_is_still_there_is_reported_not_hidden(monkeypatch):
+    w = World()
+    vid = lone_volume(w)
+    monkeypatch.setattr(w.fake, "delete", lambda *a, **k: None)      # 삭제 호출은 성공으로 돌아왔는데 아무것도 지워지지 않았다
+    audit = AuditLog(w.clock.now)
+    res = run_delete(w, vid, audit)
+    assert res.status == "EXECUTED"
+    [e] = check_events(audit)
+    assert e["code"] == "residual" and e["details"]["findings"] == [f"target_remains:{vid}"]
+    assert any(a["event"] == "post_delete_check" for a in res.audit)
+
+
+def test_a_server_volume_that_should_have_gone_with_it_is_reported(monkeypatch):
+    w = World()
+    iid, vid = server(w)
+    real_delete = w.fake.delete
+    def delete_server_only(rid, kind=None):
+        vol = w.fake._resources[vid]; vol.delete_on_termination = False       # 서버는 지워졌지만 볼륨은 남았다
+        real_delete(rid, kind)
+    monkeypatch.setattr(w.fake, "delete", delete_server_only)
+    audit = AuditLog(w.clock.now)
+    run_delete(w, iid, audit)
+    [e] = check_events(audit)
+    assert e["code"] == "residual" and e["details"]["findings"] == [f"volume_remains:{vid}"]
+
+
+def test_a_backup_that_disappeared_with_the_delete_is_reported(monkeypatch):
+    w = World()
+    vid = lone_volume(w)
+    sid = max(w.fake.list_snapshots(vid), key=lambda s: s.created_at).id
+    real_delete = w.fake.delete
+    def delete_and_lose_backup(rid, kind=None):
+        real_delete(rid, kind); del w.fake._resources[sid]
+    monkeypatch.setattr(w.fake, "delete", delete_and_lose_backup)
+    audit = AuditLog(w.clock.now)
+    run_delete(w, vid, audit)
+    [e] = check_events(audit)
+    assert e["code"] == "residual" and e["details"]["findings"] == [f"backup_missing:{sid}"]
+
+
+def test_an_unreadable_recheck_is_reported_as_unknown_and_the_delete_stays_executed(monkeypatch):
+    w = World()
+    vid = lone_volume(w)
+    real_get, real_delete, state = w.fake.get, w.fake.delete, {"deleted": False}
+    def delete(rid, kind=None):
+        real_delete(rid, kind); state["deleted"] = True
+    def get(rid, kind=None):
+        if state["deleted"]:                                        # 지운 뒤의 재조회만 실패
+            raise CloudUnavailable("get")
+        return real_get(rid, kind)
+    monkeypatch.setattr(w.fake, "delete", delete); monkeypatch.setattr(w.fake, "get", get)
+    audit = AuditLog(w.clock.now)
+    res = run_delete(w, vid, audit)
+    assert res.status == "EXECUTED"
+    [e] = check_events(audit)
+    assert e["code"] == "unknown"
+
+
+def test_a_held_or_denied_delete_records_no_recheck():
+    w = World(recycle_bin=False)
+    vid = lone_volume(w)
+    audit = AuditLog(w.clock.now)
+    assert run_delete(w, vid, audit).status == "HELD"
+    assert check_events(audit) == []

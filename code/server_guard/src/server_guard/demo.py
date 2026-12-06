@@ -20,6 +20,7 @@ MANIFEST = {"rows": 1000, "checksum": "abc123"}
 def build_world():
     clock = SimClock()
     fake = FakeCloud(clock)
+    fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     cloud = FaultInjectingCloud(PolicyEnforcedCloud(fake, Policy.sandbox()))
     D = timedelta
     names: dict[str, str] = {}

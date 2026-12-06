@@ -115,11 +115,11 @@ def test_default_is_approve_then_act_no_response_is_held_not_stopped():
     assert "응답이 없으면 아무것도 하지 않습니다" in msg and "사전 동의에 따라 중지" not in msg
 
 
-def test_approval_message_shows_recycle_bin_rule_presence_for_volume_delete():
-    """삭제 취소 기능(EBS Recycle Bin) 규칙이 없으면 삭제는 영구 삭제다 — 그 사실을 승인 요청의 근거로 보인다(게이트 판정은 바꾸지 않음)."""
+def test_approval_message_shows_whether_recycle_bin_really_keeps_the_volume():
+    """삭제 요청은 Recycle Bin이 그 볼륨을 보관한다고 확인된 뒤에만 나가고(D-099 ⑤), 요청에는 그 보관 기간이 근거로 보인다. 보관하지 않거나 확인할 수 없으면 묻지 않고 보류한다."""
     from server_guard.demo import build_world, script_for
 
-    def messages(rules):
+    def run(rules):
         clock, fake, cloud, names = build_world()
         ids = {v[0]: k for k, v in names.items() if k != "_ids"}
         if rules is not ...:
@@ -129,17 +129,28 @@ def test_approval_message_shows_recycle_bin_rule_presence_for_volume_delete():
                 return rules
             cloud.recycle_bin_rules = rb
         chan = ScriptedChannel(clock, script_for(names))
-        Pipeline(cloud=cloud, clock=clock, channel=chan, audit=AuditLog(clock.now), verifier=BackupVerifier(cloud, clock.now),
-                 auto_stop_on_timeout=True).run()
-        return next(text for _, text in chan.sent if ids["⑨"] in text), next(text for _, text in chan.sent if ids["①"] in text)
+        pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=AuditLog(clock.now), verifier=BackupVerifier(cloud, clock.now),
+                      auto_stop_on_timeout=True)
+        pl.run()
+        text = next((t for _, t in chan.sent if ids["⑨"] in t), None)
+        return text, next(t for _, t in chan.sent if ids["①"] in t), {r.resource_id: r.code for r in pl.results}[ids["⑨"]]
 
-    vol_none, stop_msg = messages([])
-    assert "Recycle Bin 볼륨 규칙 없음(삭제하면 영구 삭제)" in vol_none and "Recycle Bin" not in stop_msg   # 중지(볼륨 없음)에는 붙지 않음
-    vol_has, _ = messages([{"resource_type": "EBS_VOLUME", "retention_days": 7}])
-    assert "Recycle Bin 볼륨 규칙 있음(최대 7일 복구" in vol_has
-    only_snap, _ = messages([{"resource_type": "EBS_SNAPSHOT", "retention_days": 30}])
-    assert "Recycle Bin 볼륨 규칙 없음" in only_snap                      # 스냅샷 규칙은 볼륨 삭제를 지켜 주지 않는다
-    vol_unknown, _ = messages(RuntimeError("denied"))
-    assert "Recycle Bin 확인 불가" in vol_unknown
-    vol_plain, _ = messages(...)
-    assert "Recycle Bin" not in vol_plain                                  # 조회 기능이 없는 어댑터(모의 기본)에는 아무것도 덧붙이지 않음
+    def rule(**over):
+        return {"resource_type": "EBS_VOLUME", "retention_days": 7, "status": "available", "tags": [], "exclude_tags": [], **over}
+
+    text, stop_msg, _ = run([rule()])
+    assert "Recycle Bin이 이 볼륨을 보관함(최대 7일 복구)" in text and "Recycle Bin" not in stop_msg   # 중지(볼륨 없음)에는 붙지 않음
+    for rules, code in (([], "recycle_bin_not_covering"),                                        # 규칙 없음
+                        ([rule(resource_type="EBS_SNAPSHOT", retention_days=30)], "recycle_bin_not_covering"),   # 스냅샷 규칙은 볼륨 삭제를 지켜 주지 않는다
+                        ([rule(tags=[("env", "prod")])], "recycle_bin_not_covering"),             # 다른 태그 범위
+                        (RuntimeError("denied"), "recycle_bin_unknown")):                          # 규칙을 읽지 못함
+        text, _, held = run(rules)
+        assert text is None and held == code, (rules, text, held)                                 # 묻지 않고 보류
+    text, _, _ = run(...)
+    assert text is not None and "Recycle Bin이 이 볼륨을 보관함(최대 7일 복구)" in text           # 시연 준비가 둔 기본 규칙(리전 수준 7일)
+    clock, fake, cloud, names = build_world()
+    cloud.recycle_bin_rules = None                                                                # 조회 기능이 없는 어댑터는 보관을 확인할 수 없어 묻지 않고 보류한다
+    chan = ScriptedChannel(clock, script_for(names))
+    pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=AuditLog(clock.now), verifier=BackupVerifier(cloud, clock.now), auto_stop_on_timeout=True)
+    pl.run()
+    assert {r.code for r in pl.results if r.action == "delete" and r.kind == "volume"} >= {"recycle_bin_unknown"}

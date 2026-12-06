@@ -10,7 +10,7 @@ from typing import Any, Callable
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .boto3_common import _DENIED
-from .model import ACCESS_EVENTS, Event, Instance, RestoreCheck, Snapshot, Volume
+from .model import ACCESS_EVENTS, ATTACH_EVENTS, Event, Instance, RestoreCheck, Snapshot, Volume
 from .port import AccessDenied, CloudUnavailable, NotFound, NotSupported
 
 
@@ -26,7 +26,9 @@ class _ComputeMixin:
     # ---- 삭제 취소 기능(EBS Recycle Bin) 규칙 조회: 승인 요청에 "삭제하면 복구 가능한가"를 근거로 보이기 위한 읽기 전용 조회 ----
     def recycle_bin_rules(self) -> list[dict[str, Any]]:
         """계정의 Recycle Bin 보존 규칙(EBS_VOLUME·EBS_SNAPSHOT·EC2_IMAGE). 규칙이 없으면 삭제는 영구 삭제다. 조회가 거부되면 AccessDenied.
-        규칙은 태그 범위일 수 있으나 여기서는 범위 일치를 확인하지 않는다(⚠ 있다/없다만 안내)."""
+        각 규칙은 `resource_type`·`retention_days`·`unit`과 함께 — **볼륨 규칙에 한해** — `id`·`status`(`available`=적용 중)·`tags`(규칙이 보관하는 태그 쌍, 비어 있으면
+        리전 수준)·`exclude_tags`를 싣는다. 목록 조회(`list_rules`)는 범위와 상태를 주지 않아 규칙마다 `get_rule`(새 읽기 권한 `rbin:GetRule`, 실제 AWS ⬜)을 부른다.
+        그것을 읽지 못한 규칙은 `status`·`tags`·`exclude_tags`가 None(**모름**)이고 게이트는 보류한다 — 「범위 없음」으로 읽지 않는다."""
         out: list[dict[str, Any]] = []
         try:
             for rt in ("EBS_VOLUME", "EBS_SNAPSHOT", "EC2_IMAGE"):
@@ -38,8 +40,11 @@ class _ComputeMixin:
                     r = self.rbin.list_rules(**kw)
                     for rule in r.get("Rules", []):
                         per = rule.get("RetentionPeriod", {})
-                        out.append({"resource_type": rt, "retention_days": per.get("RetentionPeriodValue"),
-                                    "unit": per.get("RetentionPeriodUnit", "DAYS")})
+                        entry: dict[str, Any] = {"resource_type": rt, "retention_days": per.get("RetentionPeriodValue"),
+                                                 "unit": per.get("RetentionPeriodUnit", "DAYS")}
+                        if rt == "EBS_VOLUME":
+                            entry.update(self._volume_rule_scope(rule.get("Identifier")))
+                        out.append(entry)
                     token = r.get("NextToken")
                     if not token:
                         break
@@ -47,6 +52,18 @@ class _ComputeMixin:
             code = e.response.get("Error", {}).get("Code", "")
             raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
         return out
+
+    def _volume_rule_scope(self, identifier: str | None) -> dict[str, Any]:
+        """볼륨 보관 규칙 하나의 (id, 상태, 태그 범위, 제외 태그). 읽지 못하면 상태·범위를 None으로 둔다(모름)."""
+        unknown: dict[str, Any] = {"id": identifier, "status": None, "tags": None, "exclude_tags": None}
+        if not identifier:
+            return unknown
+        try:
+            r = self.rbin.get_rule(Identifier=identifier)
+            pairs = lambda key: [(t["ResourceTagKey"], t.get("ResourceTagValue")) for t in r.get(key) or []]   # noqa: E731 — 값이 없는 쌍은 None(게이트가 보류)
+            return {"id": identifier, "status": r["Status"], "tags": pairs("ResourceTags"), "exclude_tags": pairs("ExcludeResourceTags")}
+        except (ClientError, BotoCoreError, KeyError, TypeError):
+            return unknown
 
     RECENT_ACTIVITY_PERIOD = timedelta(minutes=5)          # 기본 모니터링의 CPU 지표 간격
     RECENT_ACTIVITY_WINDOW = timedelta(hours=6)             # 승인 유효 시간(기본 3시간)보다 넉넉하게
@@ -163,6 +180,14 @@ class _ComputeMixin:
         return [Event(e["EventTime"], "StopInstances", resource_id, e.get("Username", ""))
                 for e in self._trail("StopInstances", since, stopped_it)]
 
+    def attach_events(self, volume_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 볼륨을 서버에 붙이거나 뗀 호출(CloudTrail `AttachVolume`·`DetachVolume`, 실패한 호출 제외). 오류 변환은 `access_events`와 같다.
+        CloudTrail은 몇 분 늦게 보일 수 있고 조회는 최근 90일까지다(D-099 안전망, 실제 AWS ⬜)."""
+        def this_volume(body: dict[str, Any]) -> bool:
+            return not body.get("errorCode") and _params(body).get("volumeId") == volume_id
+        return [Event(e["EventTime"], name, volume_id, e.get("Username", ""))
+                for name in ATTACH_EVENTS for e in self._trail(name, since, this_volume)]
+
     def _trail(self, event_name: str, since: datetime, wanted: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
         """CloudTrail에서 `since` 뒤 이름이 `event_name`인 이벤트를 모두 읽어 `wanted`(본문 판정)가 참인 것만 돌려준다.
         끝까지 읽지 못했거나 응답 모양이 다르면 일부만 돌려주지 않고 예외를 낸다."""
@@ -198,7 +223,8 @@ class _ComputeMixin:
                 att = v.get("Attachments") or []
                 out.append(Volume(id=v["VolumeId"], tags=self._tags(v.get("Tags")), created_at=v["CreateTime"],
                                   size_gb=v["Size"], state=v["State"], az=v["AvailabilityZone"],
-                                  attached_to=att[0]["InstanceId"] if att else None))
+                                  attached_to=att[0]["InstanceId"] if att else None,
+                                  delete_on_termination=bool(att) and att[0].get("DeleteOnTermination", True)))   # 서버를 지우면 함께 지워지는가(모르면 지워진다고 본다 — 안전망이 더 엄격한 쪽)
         return out
 
     def _snapshots(self, volume_id: str | None = None, ids: list[str] | None = None) -> list[Snapshot]:

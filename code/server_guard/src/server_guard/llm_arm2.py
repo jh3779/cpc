@@ -137,6 +137,7 @@ LOG_NOTE_KEEP = ["감사 로그 보관 필요", "분석에 쓰는 중"]
 def build_big_world(seed: int = 1):
     rnd = random.Random(seed)
     c = SimClock(); f = FakeCloud(c); gold: dict[str, str] = {}; strata: dict[str, str] = {}
+    f.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     D = timedelta
     def reg(rid, label, stratum):
         gold[rid] = label; strata[rid] = stratum; return rid
