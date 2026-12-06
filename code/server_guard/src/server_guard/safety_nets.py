@@ -19,6 +19,7 @@ from .model import Instance, Volume
 from .port import NotFound
 
 RECYCLE_RESOURCE_TYPE = "EBS_VOLUME"
+GOING_AWAY = "target_going_away"     # 삭제 호출은 받았고 대상은 아직 사라지는 중 — 부재가 확인될 때까지 재검사는 끝나지 않았다
 
 
 def destroyed_volumes(cloud: Any, res: Any) -> list[Volume]:
@@ -163,14 +164,14 @@ def is_going_away(res: Any) -> bool:
 
 
 def recheck_after_delete(cloud: Any, plan: DeletePlan | None) -> tuple[str, list[str]]:
-    """(`clean`·`residual`·`unknown`, 남은 것 목록). 목록의 항목: `target_remains:<id>` · `volume_remains:<id>` · `backup_missing:<snapshot id>`, 확인하다 중간에 읽지 못했으면 끝에 `check_incomplete`."""
+    """(`clean`·`residual`·`unknown`, 남은 것 목록). 목록의 항목: `target_remains:<id>` · `target_going_away:<id>`(그것만 있으면 `unknown`) · `volume_remains:<id>` · `backup_missing:<snapshot id>`, 확인하다 중간에 읽지 못했으면 끝에 `check_incomplete`."""
     if plan is None:
         return "unknown", []
     findings: list[str] = []
     try:
         try:
-            if not is_going_away(cloud.get(plan.resource_id)):
-                findings.append(f"target_remains:{plan.resource_id}")
+            target = cloud.get(plan.resource_id)
+            findings.append(f"{'target_going_away' if is_going_away(target) else 'target_remains'}:{plan.resource_id}")
         except NotFound:
             pass
         for vid in plan.destroyed:
@@ -185,4 +186,10 @@ def recheck_after_delete(cloud: Any, plan: DeletePlan | None) -> tuple[str, list
     except Exception:                                            # noqa: BLE001 — 다시 읽지 못한 것은 「남은 것 없음」이 아니다
         # 이미 확인한 남은 것은 지우지 않는다 — 뒤 조회 하나가 실패했다고 확인된 잔존이 단순 조회 실패와 같은 등급이 되면 안 된다
         return ("residual", [*findings, "check_incomplete"]) if findings else ("unknown", findings)
-    return ("residual" if findings else "clean"), findings
+    return ("clean" if not findings else "unknown" if findings == [f"{GOING_AWAY}:{plan.resource_id}"] else "residual"), findings
+
+
+def is_pending_check(code: str, findings: list[str]) -> bool:
+    """이 재검사가 아직 끝나지 않았는가 — 삭제 호출은 받았지만 대상이 사라지는 중이라(`target_going_away`) 부재를 확인할 때까지 의도를 닫지 않는다.
+    읽지 못해 `unknown`이 된 경우도 다음 시작에서 다시 본다."""
+    return code == "unknown" or any(f.startswith(f"{GOING_AWAY}:") for f in findings)

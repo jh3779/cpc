@@ -448,17 +448,45 @@ def test_resume_keeps_the_intent_while_the_target_is_still_going_away_and_rechec
 
 
 @pytest.mark.parametrize("state", ["deleting", "shutting-down", "terminated"])
-def test_a_target_that_is_going_away_is_not_reported_as_remaining(monkeypatch, state):
+def test_a_delete_that_is_still_in_progress_is_not_confirmed_clean_and_keeps_the_intent(monkeypatch, state):
+    """삭제 호출은 받았지만 대상이 아직 사라지는 중이면 「깨끗함」으로 확정하지 않는다 — `unknown`으로 적고 의도를 열어 둬, 나중에 삭제가 멈추거나 실패해도 다음 시작이 확인한다(#292 3차 자동 리뷰)."""
     w = World()
     vid = lone_volume(w)
-    real_delete = w.fake.delete
-    def delete(rid, kind=None):                                                # 삭제 호출은 받았고 대상은 사라지는 중
+    def delete(rid, kind=None):
         w.fake._resources[rid].state = state
     monkeypatch.setattr(w.fake, "delete", delete)
-    audit = AuditLog(w.clock.now)
-    run_delete(w, vid, audit)
+    audit, intents = AuditLog(w.clock.now), IntentLog()
+    res = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=intents, audit=audit, **w.gate(w.approval(vid), vid, "delete"))
+    assert res.status == "EXECUTED"                                              # 삭제 호출 자체는 받아들여졌다
     [e] = check_events(audit)
-    assert e["code"] == "clean", e
+    assert e["code"] == "unknown" and e["details"]["findings"] == [f"target_going_away:{vid}"]
+    assert [x["resource_id"] for x in intents.pending()] == [vid]                # 부재가 확인되기 전에는 의도를 닫지 않는다
+    assert f"req-{vid}" in w.ledger.spent                                        # 승인은 이미 썼다 — 같은 승인으로 다시 지우지 않는다
+
+
+def test_the_in_progress_delete_is_confirmed_clean_only_after_the_target_is_gone_across_restarts(monkeypatch):
+    w = World()
+    vid = lone_volume(w)
+    monkeypatch.setattr(w.fake, "delete", lambda rid, kind=None: setattr(w.fake._resources[rid], "state", "deleting"))
+    audit, intents = AuditLog(w.clock.now), IntentLog()
+    execute_delete(cloud=w.cloud, ledger=w.ledger, intents=intents, audit=audit, **w.gate(w.approval(vid), vid, "delete"))
+    assert resume(w.cloud, Ledger(), intents, audit) == {f"req-{vid}": "UNKNOWN"}      # 재시작했지만 아직 사라지는 중
+    assert [e["code"] for e in check_events(audit)] == ["unknown"] and len(intents.pending()) == 1
+    del w.fake._resources[vid]                                                          # 이제 사라졌다
+    assert resume(w.cloud, Ledger(), intents, audit) == {f"req-{vid}": "RECOVERED_EXECUTED"}
+    assert [e["code"] for e in check_events(audit)] == ["unknown", "clean"] and intents.pending() == []
+
+
+def test_the_in_progress_delete_that_later_fails_is_still_found_by_the_next_start(monkeypatch):
+    """삭제가 멈추거나 실패해 볼륨이 남아도 의도가 열려 있어 다음 시작이 알아챈다 — 감사 기록이 「깨끗함」으로 남지 않는다."""
+    w = World()
+    vid = lone_volume(w)
+    monkeypatch.setattr(w.fake, "delete", lambda rid, kind=None: setattr(w.fake._resources[rid], "state", "deleting"))
+    audit, intents = AuditLog(w.clock.now), IntentLog()
+    execute_delete(cloud=w.cloud, ledger=w.ledger, intents=intents, audit=audit, **w.gate(w.approval(vid), vid, "delete"))
+    w.fake._resources[vid].state = "available"                                          # 삭제가 실패해 되돌아왔다
+    assert resume(w.cloud, Ledger(), intents, audit) == {f"req-{vid}": "NEW_APPROVAL_REQUIRED"}
+    assert "clean" not in [e["code"] for e in check_events(audit)]
 
 
 def test_a_target_that_is_still_in_use_after_a_delete_call_is_reported(monkeypatch):

@@ -21,7 +21,7 @@ from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
-from .safety_nets import DeletePlan, is_going_away, plan_delete, recheck_after_delete
+from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, recheck_after_delete
 
 
 @dataclass
@@ -668,7 +668,8 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     if alog is not None:                                          # 재검사 기록이 **저장된 뒤에만** 의도를 닫는다 — 사이에서 죽거나 저장에 실패하면 의도가 남아 복구(`resume`)가 저장된 계획으로 마무리한다
         alog.append("post_delete_check", request_id=approval.request_id, resource_id=rid, code=code, details={"findings": findings})
     ledger.spent.add(approval.request_id)
-    intents.done(approval.request_id)
+    if not is_pending_check(code, findings):                      # 재검사가 끝났을 때만 의도를 닫는다 — 사라지는 중이거나 읽지 못했으면 열어 두고 다음 시작(`resume`)이 다시 확인한다
+        intents.done(approval.request_id)
     audit.append({"event": "executed", "request_id": approval.request_id, "resource_id": rid})
     audit.append({"event": "post_delete_check", "request_id": approval.request_id, "resource_id": rid, "code": code, "findings": ",".join(findings)})
     return ExecResult("EXECUTED", decision, audit)
@@ -684,8 +685,9 @@ def _records_success(entry: Mapping[str, Any]) -> bool:
 def _resume_recheck(cloud: Any, audit: Any, entry: dict[str, str]) -> None:
     """복구가 확정한 삭제의 정리 뒤 재검사를 감사 기록에 남긴다(이미 있으면 다시 쓰지 않는다). 계획이 없는 옛 의도는 `unknown`이다 — 「깨끗함」으로 쓰지 않는다."""
     rid = entry["request_id"]
-    if any(x.get("request_id") == rid and x.get("event") == "post_delete_check" for x in getattr(audit, "entries", [])):
-        return
+    if any(x.get("request_id") == rid and x.get("event") == "post_delete_check"
+           and not is_pending_check(x.get("code", ""), list((x.get("details") or {}).get("findings", []))) for x in getattr(audit, "entries", [])):
+        return                                                     # 끝난 재검사가 이미 있다. 끝나지 않은 것(`unknown`·사라지는 중)은 부재를 확인한 지금 다시 한다
     code, findings = recheck_after_delete(cloud, DeletePlan.from_json(entry.get("plan")))
     audit.append("post_delete_check", request_id=rid, resource_id=entry["resource_id"], code=code, details={"findings": findings})
 
