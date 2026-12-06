@@ -322,3 +322,30 @@ def test_an_entry_without_a_dispatch_time_cannot_be_resolved(tmp_path):
     p.write_text(json.dumps([{"request_id": "r-x", "action": "delete", "resource_id": iid, "phase": "intent", "dispatching": "1"}]), encoding="utf-8")
     audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
     assert _resolve(w, DurableIntentLog(p), "r-x", audit) is False and _phases(p) == ["intent"]
+
+
+def test_if_the_resume_audit_record_cannot_be_saved_the_unflagged_claim_stays_open(tmp_path, monkeypatch):
+    """#300 2차 자동 리뷰: 복구는 `resumed`를 **먼저** 저장하고 그 뒤에만 표시 없는 의도를 닫는다 — 감사 저장이 실패하면 단계가 `intent`로 남아 다음 시작이 다시 확정한다."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    assert DurableIntentLog(p).claim(ap.request_id, "delete", iid)                    # 선점만 하고 죽음(표시 없음), 대상은 그대로
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+
+    def boom(*a, **k):
+        raise OSError("디스크 가득 참")
+    monkeypatch.setattr(FileAuditLog, "append", boom)
+    with pytest.raises(OSError):
+        resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit)
+    monkeypatch.undo()
+    assert _phases(p) == ["intent"] and audit.entries == []                           # 닫지 않았고 기록도 없다
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "NEW_APPROVAL_REQUIRED"}
+    assert [(e["event"], e["code"]) for e in audit.entries] == [("resumed", "NEW_APPROVAL_REQUIRED")] and _phases(p) == ["closed"]     # 정확히 한 번 남는다
+
+
+def test_the_erd_audit_event_count_matches_the_code():
+    """문서의 감사 이벤트 수가 코드와 같다 — ERD가 데이터 계약을 설명하므로(#300 2차 자동 리뷰)."""
+    from pathlib import Path
+    from server_guard.audit import EVENTS
+    erd = (Path(__file__).resolve().parents[3] / "docs/02_technical-design/ERD-데이터모델-20261205.md").read_text(encoding="utf-8")
+    assert f"event`(정해진 {len(EVENTS)}종)" in erd and f"감사 기록 `event` {len(EVENTS)}종" in erd

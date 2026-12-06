@@ -57,12 +57,15 @@ class IntentLog:
                 return True
         return False
 
-    def close_unflagged(self, request_id: str) -> bool:
-        """호출 표시가 **없는** 열린 의도만 닫는다(복구의 「호출 전 중단」 판정). 표시가 있거나 이미 닫혔으면 닫지 않고 False — 판단과 닫기를 같은 잠금 안에서 한다."""
+    def close_unflagged(self, request_id: str, before_close: Callable[[], None] | None = None) -> bool:
+        """호출 표시가 **없는** 열린 의도만 닫는다(복구의 「호출 전 중단」 판정). 표시가 있거나 이미 닫혔으면 닫지 않고 False — 판단과 닫기를 같은 잠금 안에서 한다.
+        `before_close`(예: 감사 기록 저장)는 닫기로 **결정한 뒤 저장 전에** 부른다 — 예외가 나면 닫지 않는다(복구는 기록을 먼저 남긴 뒤에만 의도를 확정한다, #300 2차 자동 리뷰)."""
         for e in self.entries:
             if e["request_id"] == request_id and e["phase"] == "intent":
                 if e.get("dispatching"):
                     return False
+                if before_close is not None:
+                    before_close()
                 e["phase"] = "closed"
                 return True
         return False
@@ -188,10 +191,10 @@ class DurableIntentLog(IntentLog):
             self._write()
             return True
 
-    def close_unflagged(self, request_id: str) -> bool:
+    def close_unflagged(self, request_id: str, before_close: Callable[[], None] | None = None) -> bool:
         with self._locked(True):
             self._load()
-            if not super().close_unflagged(request_id):
+            if not super().close_unflagged(request_id, before_close):      # 콜백이 예외를 내면 여기서 올라가 아무것도 저장하지 않는다
                 return False
             self._write()
             return True
@@ -821,8 +824,9 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
 
 
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
-    """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면
-    **선점을 닫는다**(그 승인은 끝 — 삭제가 진행 중이었는지 알 수 없으므로 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①).
+    """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면 삭제 의도는 **호출 표시(`dispatching`)에 따라 갈린다** —
+    표시가 **없으면** 호출이 나가지 않았음이 확실해 **선점을 닫는다**(그 승인은 끝 — 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①), 표시가 **있으면** 호출이 나갔을 수 있어
+    **닫지 않고** `UNKNOWN_CALL_OUTCOME`으로 열어 둔다(같은 대상의 새 승인도 막힌다, 사람이 `resolve_unknown_dispatch`로 닫는다).
     보존 기간 설정 의도(`RETENTION_ACTION`)는 값을 읽어 목표값이면 실행된 것, 아니면 선점을 닫는다(`_resume_retention`, 다시 쓰지 않는다).
     `audit`(선택)을 주면 결과마다 `resumed`를 **먼저** 남기고, 기록이 저장된 뒤에만 의도를 확정한다(#161 자동 리뷰) —
     `FileAuditLog`처럼 저장에 실패하면 예외를 올리는 기록을 주면, 저장하지 못한 복구는 의도로 남아 다음 시작에서 다시 확정된다."""
@@ -836,14 +840,17 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
             if e.get("dispatching"):
                 result = "UNKNOWN_CALL_OUTCOME"                    # 호출이 나갔을 수 있는데 대상이 그대로 보인다 — 호출 전 중단으로 닫지 않는다(반영 지연일 수 있다). 사라진 것이 보일 때까지 열어 둔다
             else:
-                closed_by_us = intents.close_unflagged(rid)        # 읽고 조회하는 사이 실행 쪽이 표시를 저장했을 수 있다 — 닫기는 최신 항목에서 표시가 없을 때만(같은 잠금 안)
+                def _audit_before_close(rid: str = rid, rsid: str = e["resource_id"]) -> None:
+                    if audit is not None:
+                        audit.append("resumed", request_id=rid, resource_id=rsid, code="NEW_APPROVAL_REQUIRED")    # 기록을 **먼저** 저장하고(실패하면 닫지 않는다) 그다음 닫는다
+                closed_by_us = intents.close_unflagged(rid, _audit_before_close)   # 읽고 조회하는 사이 실행 쪽이 표시를 저장했을 수 있다 — 닫기는 최신 항목에서 표시가 없을 때만(같은 잠금 안)
                 if not closed_by_us:
                     now_e = intents.entry(rid)
                     if now_e is not None and now_e["phase"] == "intent" and now_e.get("dispatching"):
                         result = "UNKNOWN_CALL_OUTCOME"            # 방금 표시가 저장됐다 — 열어 둔다
         already = audit is not None and result == "RECOVERED_EXECUTED" and any(
             x.get("request_id") == rid and _records_success(x) for x in getattr(audit, "entries", []))
-        if audit is not None and not already:                     # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다
+        if audit is not None and not already and not closed_by_us:   # 실행 기록을 남긴 뒤 의도 확정 전에 죽었으면 같은 사실을 다시 쓰지 않는다(표시 없는 닫기는 위 콜백이 이미 남겼다)
             audit.append("resumed", request_id=rid, resource_id=e["resource_id"], code=result)
         if result == "RECOVERED_EXECUTED":
             if audit is not None and e["action"] == "delete":      # 삭제 뒤 재검사 기록이 빠졌으면(중단·저장 실패) 삭제 전에 저장한 계획으로 지금 마무리한다 — 기록이 저장된 뒤에만 의도를 닫는다
