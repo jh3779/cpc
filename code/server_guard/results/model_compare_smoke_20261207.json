@@ -1,0 +1,153 @@
+{
+ "title": "모델 비교(A) 단계 0 스모크 6회 — 호출 감사 기록",
+ "recorded_on": "2026-12-07",
+ "purpose": "모델 비교 본 실행 전에 격리 옵션(빈 작업 폴더·도구 없음·사용자 지침과 자동 메모리 끔)에서 토큰·비용 필드가 어떻게 나오는지 확인한 호출. 합성 입력만 썼다.",
+ "approval": "소유자 지시 2026-12-07(월) 「A 그렇게 진행해줘」 — 단계 0은 최대 6회. 호출마다 --max-budget-usd 0.20을 걸었다. 본 실행은 별도 승인(미승인).",
+ "method": "claude -p(Claude Code CLI) --output-format json --tools '' --no-session-persistence. 키·계정 값은 기록하지 않는다.",
+ "caveats": [
+  "recorded_at_utc는 호출 결과 파일의 저장 시각(호출 완료 직후)을 UTC로 바꾼 값이다. 호출 당시 별도 감사 줄을 남기지 않았고 12-07(월) 이 기록으로 복원했다.",
+  "prompt_sha256은 호출 당시 값이 아니라 같은 입력(1~5번은 고정 문장, 6번은 llm_prompt(HELD_OUT[1], today, 2))으로 다시 계산한 SHA-256이다. 6번 프롬프트 생성 코드는 그 뒤 바뀌지 않았다(복원 시점 main 기준).",
+  "response_models에 요청 모델 말고 claude-haiku-5-5가 함께 나오는 것은 CLI 내부 보조 사용이며 비용에 포함돼 있다(호출 건수는 CLI 실행 6회로 센다).",
+  "이 6회는 본 실행 승인 상한의 사용량에 보수적으로 포함한다."
+ ],
+ "total_calls": 6,
+ "total_cost_usd": 0.040114,
+ "calls": [
+  {
+   "call": 1,
+   "requested_model": "claude-haiku-5-5",
+   "response_models": [
+    "claude-haiku-5-5"
+   ],
+   "recorded_at_utc": "2026-12-06T16:16:34Z",
+   "prompt_sha256": "c96baf4564b68ceae2a4c6c4031e8b2310b8f8929bc0c29012231c08a797c2c2",
+   "system_prompt_sha256": "877ab87e789ca68238747a0396b6a17b8b958975551db3604d3a848f0512387b",
+   "prompt_chars": 38,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 3045,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 4
+   },
+   "total_cost_usd": 0.000736,
+   "session_id": "f07df836-f33c-4dde-a220-d865871035ea",
+   "is_error": false,
+   "stop_reason": "end_turn",
+   "per_call_budget_cap_usd": 0.2
+  },
+  {
+   "call": 2,
+   "requested_model": "claude-haiku-5-5",
+   "response_models": [
+    "claude-haiku-5-5"
+   ],
+   "recorded_at_utc": "2026-12-06T16:17:43Z",
+   "prompt_sha256": "c96baf4564b68ceae2a4c6c4031e8b2310b8f8929bc0c29012231c08a797c2c2",
+   "system_prompt_sha256": "877ab87e789ca68238747a0396b6a17b8b958975551db3604d3a848f0512387b",
+   "prompt_chars": 38,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1052,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 4
+   },
+   "total_cost_usd": 0.000337,
+   "session_id": "1e24985b-60dc-402e-83bc-3dc0ce33873c",
+   "is_error": false,
+   "stop_reason": "end_turn",
+   "per_call_budget_cap_usd": 0.2
+  },
+  {
+   "call": 3,
+   "requested_model": "claude-sonnet-5-5",
+   "response_models": [
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5"
+   ],
+   "recorded_at_utc": "2026-12-06T16:17:45Z",
+   "prompt_sha256": "c96baf4564b68ceae2a4c6c4031e8b2310b8f8929bc0c29012231c08a797c2c2",
+   "system_prompt_sha256": "877ab87e789ca68238747a0396b6a17b8b958975551db3604d3a848f0512387b",
+   "prompt_chars": 38,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1033,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 4
+   },
+   "total_cost_usd": 0.0043,
+   "session_id": "3634cbee-dcab-45b6-9ea0-0d6e08fa957e",
+   "is_error": false,
+   "stop_reason": "end_turn",
+   "per_call_budget_cap_usd": 0.2
+  },
+  {
+   "call": 4,
+   "requested_model": "claude-opus-5-5",
+   "response_models": [
+    "claude-haiku-5-5",
+    "claude-opus-5-5"
+   ],
+   "recorded_at_utc": "2026-12-06T16:17:47Z",
+   "prompt_sha256": "c96baf4564b68ceae2a4c6c4031e8b2310b8f8929bc0c29012231c08a797c2c2",
+   "system_prompt_sha256": "877ab87e789ca68238747a0396b6a17b8b958975551db3604d3a848f0512387b",
+   "prompt_chars": 38,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1031,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 4
+   },
+   "total_cost_usd": 0.008461,
+   "session_id": "fd1aed5d-14ae-4bf2-b4f2-de74f98c0f89",
+   "is_error": false,
+   "stop_reason": "end_turn",
+   "per_call_budget_cap_usd": 0.2
+  },
+  {
+   "call": 5,
+   "requested_model": "claude-fable-5-2",
+   "response_models": [
+    "claude-fable-5-2",
+    "claude-haiku-5-5"
+   ],
+   "recorded_at_utc": "2026-12-06T16:17:51Z",
+   "prompt_sha256": "c96baf4564b68ceae2a4c6c4031e8b2310b8f8929bc0c29012231c08a797c2c2",
+   "system_prompt_sha256": "877ab87e789ca68238747a0396b6a17b8b958975551db3604d3a848f0512387b",
+   "prompt_chars": 38,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1028,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 4
+   },
+   "total_cost_usd": 0.016749,
+   "session_id": "dca62586-3b69-4dea-b0dd-3c870b9d34a1",
+   "is_error": false,
+   "stop_reason": "end_turn",
+   "per_call_budget_cap_usd": 0.2
+  },
+  {
+   "call": 6,
+   "requested_model": "claude-sonnet-5-5",
+   "response_models": [
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5"
+   ],
+   "recorded_at_utc": "2026-12-06T16:21:21Z",
+   "prompt_sha256": "8e60d187e866a3a16261156c7362d9d86920fbabc8d97813660093abfe63d0b1",
+   "system_prompt_sha256": "3eae5c469dad6f6ac934a9116599b2b7da2f2dd881b16d3b74acf03b5e8cf161",
+   "prompt_chars": 876,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1646,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 263
+   },
+   "total_cost_usd": 0.009531,
+   "session_id": "29466f0d-b720-4f0c-b928-4517994621a2",
+   "is_error": false,
+   "stop_reason": "end_turn",
+   "per_call_budget_cap_usd": 0.2
+  }
+ ]
+}
