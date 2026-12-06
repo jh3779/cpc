@@ -14,7 +14,7 @@ from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
-    INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOPPED_EVENT, IntentLog, ensure_snapshot,
+    INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOP_AUDIT_EVENTS, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
 from .gate import Approval, Ledger
@@ -558,7 +558,7 @@ class Pipeline:
             out = call.outcome
             # 되돌리기는 이 기록(우리가 요청한 중지)만 근거로 쓴다. 이 기록을 저장하지 못하면 근거가 없을 뿐이라 되돌리지 못하는 쪽(안전 쪽)으로 실패한다
             # — 그래서 시작과 달리 호출 전 의도 기록을 두지 않는다(시험: test_start_path_security.test_a_lost_stop_record_fails_on_the_safe_side).
-            self.audit.append(STOPPED_EVENT if out == "EXECUTED" else "unknown", request_id=req.request_id,
+            self.audit.append(STOP_AUDIT_EVENTS[out], request_id=req.request_id,
                               resource_id=it.resource_id, code=out, details={"stop_called": call.called})
             self._rec(it, out, out); return
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",

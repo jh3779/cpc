@@ -7,6 +7,7 @@
 
 고치기 전에는 보호를 켠 서버도 삭제 게이트를 통과했고(보호 설정을 읽는 곳이 없었다), 클라우드가 거부하면 분류되지 않은 예외로 새어 나왔다.
 """
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -17,7 +18,7 @@ from server_guard.executor import IntentLog, execute_delete, execute_stop_traced
 from server_guard.gate import Ledger, Verdict, evaluate_delete
 from server_guard.model import DbInstance, Instance, Volume
 from server_guard.pipeline import Item, Pipeline, ScriptedChannel
-from server_guard.port import NotPermitted
+from server_guard.port import AccessDenied, CloudUnavailable, NotPermitted
 from server_guard.safety_nets import protection_hold
 
 from conftest import World
@@ -267,3 +268,80 @@ def test_a_delete_refused_by_the_service_releases_the_claim_and_is_denied(monkey
     assert res.status == "DENIED" and res.decision.code == "not_permitted"
     assert intents.claim(approval.request_id, "delete", iid, None) is True        # 선점이 풀렸다 — 같은 승인으로 다시 시도할 수 있다
     assert [e for e in audit.entries if e["event"] == "executed"] == []
+
+
+# ---------------------------------------------------------------- 중지 결과의 감사 이벤트(#296 자동 리뷰): 거부는 「결과 불명」이 아니다
+STOP_EVENTS = ("stopped", "denied", "unknown")
+
+
+def stop_events(entries, rid):
+    return [e["event"] for e in entries if e.get("resource_id") == rid and e["event"] in STOP_EVENTS]
+
+
+def failing_stop(raises):
+    def stop(*a, **k):
+        raise raises
+    return stop
+
+
+STOP_CASES = [
+    (None, "stopped"),
+    (NotPermitted("OperationNotPermitted"), "denied"),             # 서비스가 거부했다 — 서버 상태는 바뀌지 않았다
+    (AccessDenied("UnauthorizedOperation"), "denied"),             # 권한이 막았다 — 마찬가지
+    (CloudUnavailable("connect_failed"), "unknown"),               # 요청이 닿았는지 모른다 — 결과 불명
+]
+
+
+@pytest.mark.parametrize("raises, event", STOP_CASES)
+def test_the_pipeline_records_a_stop_result_as_the_matching_audit_event(monkeypatch, raises, event):
+    w = World()
+    iid = w.fake.add_instance(tags=EXPIRED, last_activity_ago=timedelta(days=2))
+    if raises is not None:
+        monkeypatch.setattr(w.fake, "stop", failing_stop(raises))
+    pl, audit = pipeline(w, iid, "instance", action="stop")
+    pl.run()
+    assert stop_events(audit.entries, iid) == [event], [(e["event"], e.get("code")) for e in audit.entries if e.get("resource_id") == iid]
+
+
+@pytest.mark.parametrize("raises, event", STOP_CASES)
+def test_the_graph_flow_records_a_stop_result_as_the_matching_audit_event(tmp_path, monkeypatch, raises, event):
+    pytest.importorskip("langgraph")
+    from server_guard.graph import GuardRuntime, run_to_completion
+    w = World()
+    iid = w.fake.add_instance(tags=EXPIRED, last_activity_ago=timedelta(days=2))
+    if raises is not None:
+        monkeypatch.setattr(w.fake, "stop", failing_stop(raises))
+    rt = GuardRuntime(w.cloud, w.clock, ScriptedChannel(w.clock, {iid: (1, "approve", "owner")}), proposer=One(iid, "instance", "stop"))
+    out = run_to_completion(rt, tmp_path / "ck.pkl", restart_each_interrupt=True)
+    entries = [json.loads(e) if isinstance(e, str) else e for e in out["state"]["agent"]["audit"]]       # 그래프 상태에는 감사 항목이 직렬화돼 있다
+    assert stop_events(entries, iid) == [event]
+
+
+@pytest.mark.parametrize("raises, event", STOP_CASES)
+def test_the_mcp_flow_records_a_stop_result_as_the_matching_audit_event(monkeypatch, raises, event):
+    pytest.importorskip("mcp")
+    from server_guard.mcp_server import GuardSession, _tool_execute_stop, _tool_propose_cleanup, _tool_request_approval, _tool_submit_approval
+    from test_mcp_langgraph import ids_of
+    s = GuardSession()
+    iid = ids_of(s.names)["①"]                                       # 기본 세계의 방치 서버(제안은 중지)
+    assert (iid, "stop") in {(i["resource_id"], i["action"]) for i in _tool_propose_cleanup(s, "")["items"]}
+    req = _tool_request_approval(s, iid)
+    assert req["status"] == "PENDING_HUMAN_APPROVAL", req
+    assert _tool_submit_approval(s, req["request_id"], "approve", "owner", s.approver_credentials["owner"])["status"] == "approved"
+    if raises is not None:
+        monkeypatch.setattr(s.fake, "stop", failing_stop(raises))
+    _tool_execute_stop(s, iid, req["request_id"])
+    assert stop_events(s.audit.entries, iid) == [event]
+
+
+# ---------------------------------------------------------------- 삭제 호출의 결과를 모르면 선점을 유지하고 결과 불명으로 기록한다
+def test_a_delete_whose_refusal_cannot_be_confirmed_is_unknown_and_keeps_the_claim(monkeypatch):
+    w = World()
+    iid, _ = stopped_server(w)
+    approval = w.approval(iid)
+    monkeypatch.setattr(w.fake, "delete", lambda *a, **k: (_ for _ in ()).throw(CloudUnavailable("db_protection_unverified")))
+    intents, audit = IntentLog(), AuditLog(w.clock.now)
+    res = execute_delete(cloud=w.cloud, ledger=Ledger(), intents=intents, audit=audit, **w.gate(approval, iid, "delete"))
+    assert res.status == "UNKNOWN"
+    assert intents.claim(approval.request_id, "delete", iid, None) is False        # 호출이 어떻게 됐는지 모르므로 선점을 풀지 않는다
+    assert [e["event"] for e in audit.entries if e["event"] in ("unknown", "executed")] == ["unknown"]

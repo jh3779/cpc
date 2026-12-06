@@ -28,7 +28,7 @@ from mcp_types import ToolAnnotations
 from .audit import AuditLog, FileAuditLog
 from .backup import BackupVerifier
 from .demo import build_world
-from .executor import DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop_traced as raw_execute_stop, resume, stop_denial
+from .executor import STOP_AUDIT_EVENTS, DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop_traced as raw_execute_stop, resume, stop_denial
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, format_request
 from .provider_profile import AWS, ProviderProfile
@@ -213,7 +213,7 @@ def _tool_execute_stop(session: GuardSession, resource_id: str, request_id: str)
         return {"outcome": "DENIED", "code": code}
     call = raw_execute_stop(session.cloud, resource_id)
     out = call.outcome
-    session.audit.append("stopped" if out == "EXECUTED" else "unknown", request_id=request_id, resource_id=resource_id, code=out,
+    session.audit.append(STOP_AUDIT_EVENTS[out], request_id=request_id, resource_id=resource_id, code=out,
                          details={"stop_called": call.called})   # 파이프라인과 같은 기록 — 되돌리기의 근거
     if out == "EXECUTED":
         session.ledger.spent.add(request_id)

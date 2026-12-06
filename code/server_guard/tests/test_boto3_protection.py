@@ -13,7 +13,7 @@ from moto import mock_aws
 from server_guard.boto3_cloud import _translate
 from server_guard.executor import execute_stop_traced
 from server_guard.model import Instance
-from server_guard.port import NotPermitted
+from server_guard.port import CloudUnavailable, NotPermitted
 from server_guard.safety_nets import protection_hold
 from test_contract_l0_vs_l1 import MotoBackend
 
@@ -158,6 +158,32 @@ def test_a_delete_refused_because_of_deletion_protection_is_not_permitted(moto, 
 
 def test_other_database_delete_errors_are_not_reclassified_as_not_permitted(moto, monkeypatch):
     """`InvalidParameterCombination`은 다른 검증 오류에도 쓰이는 코드다 — 보호 때문임을 확인한 경우만 옮긴다."""
+    make_db(moto, "db-off", False)
+
+    def delete_db_instance(**kw):
+        raise ClientError({"Error": {"Code": "InvalidParameterCombination", "Message": "some other validation problem"}}, "DeleteDBInstance")
+    monkeypatch.setattr(moto.cloud.rds, "delete_db_instance", delete_db_instance)
+    with pytest.raises(ClientError):
+        moto.cloud.delete("db-off", "db_instance")
+
+
+@pytest.mark.parametrize("failure", ["client_error", "network"])
+def test_a_refused_database_delete_whose_protection_cannot_be_reread_is_unknown_not_a_raw_leak(moto, monkeypatch, failure):
+    """삭제가 `InvalidParameterCombination`으로 거부된 뒤 보호를 다시 읽는 조회가 실패하면 「보호 없음」으로 읽고 원본 예외를 새게 하지 않는다 —
+    보호 때문인지 확인하지 못했으므로 실행기가 결과 불명(`UNKNOWN`)과 감사 기록을 남길 수 있게 `CloudUnavailable`이다(#296 자동 리뷰)."""
+    make_db(moto, "db-on", True)
+
+    def describe_db_instances(**kw):
+        if failure == "client_error":
+            raise ClientError({"Error": {"Code": "ServiceUnavailable"}}, "DescribeDBInstances")
+        raise EndpointConnectionError(endpoint_url="https://rds.example")
+    monkeypatch.setattr(moto.cloud.rds, "describe_db_instances", describe_db_instances)
+    with pytest.raises(CloudUnavailable):
+        moto.cloud.delete("db-on", "db_instance")
+
+
+def test_a_refused_database_delete_still_confirmed_unprotected_keeps_the_original_error(moto, monkeypatch):
+    """보호가 꺼진 것이 **확인된** 다른 검증 오류는 재분류하지 않는다(기존 동작 그대로)."""
     make_db(moto, "db-off", False)
 
     def delete_db_instance(**kw):

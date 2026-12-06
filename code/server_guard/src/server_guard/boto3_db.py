@@ -9,7 +9,7 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .model import DbInstance, DbSnapshot, RestoreCheck
-from .port import NotFound, NotPermitted
+from .port import CloudUnavailable, NotFound, NotPermitted
 
 
 class _DbMixin:
@@ -31,15 +31,21 @@ class _DbMixin:
         try:
             self.rds.delete_db_instance(DBInstanceIdentifier=resource_id, SkipFinalSnapshot=True)
         except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") == "InvalidParameterCombination" and self._db_deletion_protected(resource_id):
-                raise NotPermitted("DeletionProtection") from exc
+            if exc.response.get("Error", {}).get("Code") == "InvalidParameterCombination":
+                protected = self._db_deletion_protected(resource_id)
+                if protected is True:
+                    raise NotPermitted("DeletionProtection") from exc
+                if protected is None:                              # 다시 읽지 못했다 — 보호 때문인지 모른다. 「보호 없음」으로 읽고 원본 예외를 새게 하지 않는다(실행기가 결과 불명으로 기록한다)
+                    raise CloudUnavailable("db_protection_unverified") from exc
             raise
 
-    def _db_deletion_protected(self, resource_id: str) -> bool:
+    def _db_deletion_protected(self, resource_id: str) -> bool | None:
+        """삭제 보호가 켜져 있는가 — True·False, 다시 읽지 못했으면 None(모름). 「읽지 못함」을 「꺼짐」으로 돌려주면 안 된다."""
         try:
-            return self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)["DBInstances"][0].get("DeletionProtection") is True
+            value = self.rds.describe_db_instances(DBInstanceIdentifier=resource_id)["DBInstances"][0].get("DeletionProtection")
         except (ClientError, BotoCoreError, KeyError, IndexError):
-            return False
+            return None
+        return value if isinstance(value, bool) else None
 
     def _db_instances(self) -> list[DbInstance]:
         out: list[DbInstance] = []
