@@ -113,4 +113,55 @@ def test_boto3_gate_holds_a_profile_used_by_a_real_server_and_allows_it_after_th
     assert (d.verdict, d.code, d.reasons) == (Verdict.HOLD, "instance_profile_in_use", (f"instance_profile_in_use:server:{iid}",))
     cloud.delete(iid)                                                                   # 종료된 서버는 읽기 목록에서 빠진다
     d = evaluate_delete(cloud=cloud, approval=_approval(PROFILE, now), resource_id=PROFILE, action="delete", **_gate_args(now))
+    assert (d.verdict, d.code) == (Verdict.HOLD, "instance_profile_region_unverified")   # 서버가 없어도 다른 리전의 서버를 배제하지 못하면 보류(#307 자동 리뷰)
+    cloud.instance_scope_is_complete = True                                             # 소유자가 「어댑터가 보는 리전이 서버를 두는 모든 리전」이라고 알려 준 경우
+    d = evaluate_delete(cloud=cloud, approval=_approval(PROFILE, now), resource_id=PROFILE, action="delete", **_gate_args(now))
     assert (d.verdict, d.code) == (Verdict.ALLOW, "ok")
+
+
+# ---- 다른 리전의 서버(#307 자동 리뷰): 프로파일은 계정 전체의 것인데 서버 목록은 어댑터 리전 하나만 읽는다 ----
+
+def test_a_profile_is_held_when_the_adapter_cannot_promise_it_saw_every_region_even_with_no_attached_server():
+    w = World()
+    p = profile(w)
+    w.fake.instance_scope_is_complete = False
+    d = run(w, w.approval(p), p)
+    assert (d.verdict, d.code, d.reasons) == (Verdict.HOLD, "instance_profile_region_unverified", ("instance_profile_region_unverified",))
+
+
+def test_a_visible_attached_server_is_reported_before_the_region_caveat():
+    w = World()
+    p = profile(w)
+    attach(w, w.fake.add_instance(tags={"env": "test"}), p)
+    w.fake.instance_scope_is_complete = False
+    assert run(w, w.approval(p), p).code == "instance_profile_in_use"
+
+
+def test_an_unreadable_server_list_is_reported_as_unknown_before_the_region_caveat():
+    w = World()
+    p = profile(w)
+    w.fake.instance_scope_is_complete = False
+    real = w.fake.list_inventory
+
+    def boom(kinds=None):
+        raise CloudUnavailable("down")
+    w.fake.list_inventory = boom
+    assert run(w, w.approval(p), p).code == "instance_profile_usage_unknown"
+    w.fake.list_inventory = real
+
+
+def test_a_cloud_that_does_not_declare_its_region_coverage_is_treated_as_not_covering_every_region():
+    """어댑터가 `instance_scope_is_complete`를 선언하지 않으면(다른 클라우드·포장 객체) 모든 리전을 봤다고 믿지 않는다."""
+    w = World()
+    p = profile(w)
+
+    class _NoDeclaration:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            if name == "instance_scope_is_complete":
+                raise AttributeError(name)
+            return getattr(self._inner, name)
+    d = evaluate_delete(cloud=_NoDeclaration(w.fake), ledger=w.ledger, **w.gate(w.approval(p), p))
+    assert (d.verdict, d.code) == (Verdict.HOLD, "instance_profile_region_unverified")
