@@ -51,6 +51,9 @@ def _check_snapshot_id(snapshot_id: str) -> None:
 
 class Boto3SnapshotBlockReader:
     def __init__(self, client: Any) -> None:
+        retries = getattr(getattr(getattr(client, "meta", None), "config", None), "retries", None)
+        if retries is not None and retries.get("total_max_attempts") != 1:      # 실제 botocore 클라이언트는 총 시도 1회여야 한다(재시도는 장부에 없는 호출) — `ebs_client()`로 만든다
+            raise ValueError("EBS 클라이언트는 ebs_client()로 만든 총 시도 1회 설정이어야 한다")
         self._ebs = client
 
     def list_blocks(self, snapshot_id: str, next_token: str | None) -> tuple[list[BlockRef], str | None]:
