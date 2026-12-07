@@ -1,0 +1,19 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadBlocksOfEnvTestSnapshotsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ebs:ListSnapshotBlocks",
+        "ebs:GetSnapshotBlock"
+      ],
+      "Resource": "arn:aws:ec2:ap-northeast-2::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    }
+  ]
+}
