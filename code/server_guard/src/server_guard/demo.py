@@ -53,7 +53,7 @@ def script_for(names: dict[str, str]) -> dict[str, tuple[int, str, str]]:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--llm", nargs="?", const="env", default="", help="주면 gpt-6-luna가 판정을 제안. 값 없이 쓰면 환경 변수 OPENAI_API_KEY, 경로를 주면 옛 방식(.env, 환경 변수가 없을 때만)")
+    ap.add_argument("--llm", action="store_true", help="주면 gpt-6-luna가 판정을 제안. 키는 환경 변수 OPENAI_API_KEY에서만 읽는다(경로 입력 없음 — K-16)")
     ap.add_argument("--reproposals", type=int, default=2, choices=[0, 1, 2], help="(--llm과 함께) 근거가 어긋난 정리 제안을 최대 N회(0~2) 재제안받는다(하네스 E, 기본 2 = 켜짐, D-079; 0이면 끔)")
     ap.add_argument("--out", default="results")
     return ap
@@ -71,7 +71,7 @@ def main() -> None:
     if a.llm:
         from .llm_arm import Chat, load_key
         from .pipeline import LLMProposer
-        proposer = LLMProposer(Chat(load_key(None if a.llm == "env" else a.llm), "gpt-6-luna"), max_reproposals=a.reproposals)
+        proposer = LLMProposer(Chat(load_key(), "gpt-6-luna"), max_reproposals=a.reproposals)
     kw = {"proposer": proposer} if proposer else {}
     # 시연은 시나리오 ②(무응답 → 사전 동의 중지)를 보이기 위해 사전 옵트인(자율 수준 2)을 명시한다. 파이프라인의 기본값은 승인 후 실행이다.
     pl = Pipeline(cloud=cloud, clock=clock, channel=chan, audit=audit, verifier=verifier, active_functions=set(), auto_stop_on_timeout=True, **kw)

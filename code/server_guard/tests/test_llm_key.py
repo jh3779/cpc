@@ -1,5 +1,7 @@
-"""LLM 평가 실행기의 키 입력(D-026): 키는 환경 변수 OPENAI_API_KEY에서 읽고, 파일은 환경 변수가 없을 때의 옛 방식일 뿐이다.
+"""LLM 평가 실행기의 키 입력(D-026·K-16): 키는 **환경 변수 OPENAI_API_KEY로만** 받는다 — 파일 경로를 받는 입력은 코드에 없다.
 실제 호출·네트워크는 쓰지 않는다(Chat을 가짜로 바꿔 받은 키만 확인한다)."""
+import ast
+import inspect
 import sys
 from pathlib import Path
 
@@ -33,32 +35,45 @@ def _fake_chat(seen):
 def test_environment_variable_is_used_without_any_file(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     assert llm_arm.load_key() == KEY
-    assert llm_arm.load_key(None) == KEY
 
 
-def test_environment_variable_wins_over_the_old_env_file(monkeypatch, tmp_path):
-    f = tmp_path / ".env"
-    f.write_text("OPENAI_API_KEY=sk-from-file\n", encoding="utf-8")
-    monkeypatch.setenv("OPENAI_API_KEY", KEY)
-    assert llm_arm.load_key(str(f)) == KEY
+def test_load_key_takes_no_file_path():
+    """키 파일 경로를 받는 인자 자체가 없다 — 호출자가 실수로 경로를 넘길 수도 없다(K-16)."""
+    assert list(inspect.signature(llm_arm.load_key).parameters) == []
+    with pytest.raises(TypeError):
+        llm_arm.load_key("some/.env")  # type: ignore[call-arg]
 
 
-def test_old_env_file_is_used_only_when_the_variable_is_missing(monkeypatch, tmp_path):
-    f = tmp_path / ".env"
-    f.write_text('OPENAI_API_KEY="sk-from-file"\n', encoding="utf-8")
+def test_a_dot_env_file_in_the_working_directory_is_never_read(monkeypatch, tmp_path):
+    """환경 변수가 없으면 중단한다 — 현재 폴더의 .env가 있어도 읽지 않는다(반례: 옛 방식이 조용히 되살아나는 경우)."""
+    (tmp_path / ".env").write_text(f"OPENAI_API_KEY={KEY}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    assert llm_arm.load_key(str(f)) == "sk-from-file"
+    with pytest.raises(SystemExit) as e:
+        llm_arm.load_key()
+    assert "OPENAI_API_KEY" in str(e.value.code) and KEY not in str(e.value.code)
 
 
 @pytest.mark.parametrize("empty", ["", "   "])
-def test_missing_or_blank_key_stops_with_a_message_that_has_no_key(monkeypatch, tmp_path, empty):
+def test_missing_or_blank_key_stops_with_a_message_that_has_no_key(monkeypatch, empty):
     monkeypatch.setenv("OPENAI_API_KEY", empty)
-    f = tmp_path / ".env"
-    f.write_text("OTHER=1\n", encoding="utf-8")
-    for arg in (None, str(f)):
-        with pytest.raises(SystemExit) as e:
-            llm_arm.load_key(arg)
-        assert "OPENAI_API_KEY" in str(e.value.code) and KEY not in str(e.value.code)
+    with pytest.raises(SystemExit) as e:
+        llm_arm.load_key()
+    assert "OPENAI_API_KEY" in str(e.value.code) and KEY not in str(e.value.code)
+
+
+def test_no_code_path_passes_a_file_to_load_key():
+    """src 전체에서 load_key 호출은 인자가 없어야 한다(새 호출이 경로를 다시 들여오지 못하게 하는 불변 조건)."""
+    src_dir = Path(inspect.getsourcefile(llm_arm)).parent
+    offenders = []
+    for path in sorted(src_dir.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+                if name == "load_key" and (node.args or node.keywords):
+                    offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == []
 
 
 def test_llm_arm_starts_with_the_variable_alone(monkeypatch, tmp_path):
@@ -102,6 +117,37 @@ def test_demo_llm_flag_without_a_value_uses_the_variable(monkeypatch, tmp_path):
     with pytest.raises(_Stop):
         demo.main()
     assert seen == [KEY]
+
+
+@pytest.mark.parametrize("mod,argv", [(llm_arm, ["llm_arm", "--env", "k.env"]), (llm_arm2, ["llm_arm2", "--env", "k.env"])])
+def test_the_old_env_file_option_is_gone_and_the_run_stops_before_any_chat(monkeypatch, tmp_path, capsys, mod, argv):
+    """--env는 더 이상 없는 옵션이다: 인자 오류(코드 2)로 멈추고, 환경 변수가 있어도 Chat을 만들지 않는다(조용히 무시하지 않는다)."""
+    _isolate_cli_env(monkeypatch)
+    seen = []
+    key_file = tmp_path / "k.env"
+    key_file.write_text(f"OPENAI_API_KEY={KEY}\n", encoding="utf-8")
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setattr(mod, "Chat", _fake_chat(seen))
+    monkeypatch.setattr(sys, "argv", [argv[0], "--env", str(key_file)])
+    with pytest.raises(SystemExit) as e:
+        mod.main()
+    assert e.value.code == 2 and seen == []
+    assert KEY not in capsys.readouterr().err
+
+
+def test_demo_llm_flag_with_a_path_is_rejected_before_any_chat(monkeypatch, tmp_path, capsys):
+    """데모의 --llm은 값을 받지 않는다 — 경로를 주면 인자 오류로 멈춘다(옛 방식으로 되살아나지 않는다)."""
+    _isolate_cli_env(monkeypatch)
+    seen = []
+    key_file = tmp_path / "k.env"
+    key_file.write_text(f"OPENAI_API_KEY={KEY}\n", encoding="utf-8")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr("server_guard.llm_arm.Chat", _fake_chat(seen))
+    monkeypatch.setattr(sys, "argv", ["demo", "--llm", str(key_file), "--out", str(tmp_path)])
+    with pytest.raises(SystemExit) as e:
+        demo.main()
+    assert e.value.code == 2 and seen == []
+    assert KEY not in capsys.readouterr().err
 
 
 # ── 호출 감사 기록과 승인 상한(D-026: 건수·모델·버전·시각·프롬프트 해시 기록, 상한 초과는 중단) ──
