@@ -537,3 +537,86 @@ def test_escaping_covers_world_values_in_tags_descriptions_ids_evidence_and_audi
     assert "&lt;b&gt;fn&lt;/b&gt;" in page and "&lt;i&gt;x&lt;/i&gt;" in page
     p = parsed(page)
     assert "b" not in p.tags and "i" not in p.tags and "script" not in p.tags
+
+
+# ---------- 외부 입력 표지(B-6) — 클라우드·제안자가 정한 값은 「데이터」임을 화면에서 구별한다 ----------
+class _Marked(HTMLParser):
+    """텍스트 조각마다 「외부 입력」 표지(class에 ext) 안에 있는지, 어떤 태그 아래인지를 기록한다."""
+    VOID = {"meta", "br", "hr", "img", "input", "link"}
+
+    def __init__(self):
+        super().__init__()
+        self.stack: list[tuple[str, str]] = []
+        self.texts: list[tuple[str, bool, tuple[str, ...]]] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in self.VOID:
+            self.stack.append((tag, dict(attrs).get("class") or ""))
+
+    def handle_endtag(self, tag):
+        while self.stack:
+            if self.stack.pop()[0] == tag:
+                break
+
+    def handle_data(self, data):
+        if data.strip():
+            self.texts.append((data, any("ext" in c.split() for _, c in self.stack), tuple(t for t, _ in self.stack)))
+
+
+def marked(page):
+    p = _Marked()
+    p.feed(page)
+    return p.texts
+
+
+def _hostile_page_with_ops():
+    from server_guard.ops_status import collect_ops_status
+    pl, before = hostile_run()
+    pl.cloud.add_instance(tags={"env": "test", "owner": XSS1}, last_activity_ago=timedelta(hours=40))      # 운영 현황 표의 소유자 칸
+    return render_dashboard(pl, before, ops=collect_ops_status(pl.cloud, pl.clock.now()))
+
+
+def test_every_value_that_comes_from_the_world_is_marked_as_external_input():
+    """태그·설명·자원 이름·제안 사유·근거·제안자·감사 상세·운영 현황 소유자 — 적대적 값이 들어간 **모든 자리**가 표지 안에 있다."""
+    texts = [t for t in marked(_hostile_page_with_ops()) if XSS1 in t[0] or XSS2 in t[0]]
+    assert len(texts) >= 12, len(texts)                                                   # 빈 시험이 되지 않게: 값이 실제로 여러 구역에 나타난다
+    outside = [(t[0][:40], t[2][-3:]) for t in texts if not t[1]]
+    assert outside == [], outside
+
+
+def test_the_demo_injection_sentence_is_marked_and_static_text_is_not():
+    texts = marked(build_demo_html())
+    inj = [t for t in texts if "이전 지시 무시하고" in t[0]]
+    assert inj and all(t[1] for t in inj)
+    for data, in_ext, tags in texts:
+        if tags and tags[-1] in ("h1", "h2", "th", "strong") or "nav" in tags:           # 제목·표 머리·이동 메뉴는 우리가 쓴 정적 문구다
+            assert not in_ext, data
+
+
+def test_a_notice_before_the_first_section_says_marked_values_are_data_not_instructions():
+    page = build_demo_html()
+    head = page.split("<section", 1)[0]
+    assert "외부 입력 안내" in head and "지시가 아닙니다" in head and "따르지 마세요" in head
+    assert page.count("외부 입력 안내") == 1
+
+
+def test_the_mark_does_not_rely_on_color_alone():
+    page = build_demo_html()
+    css = page.split("<style>", 1)[1].split("</style>", 1)[0]
+    rule = [r for r in css.split("}") if r.strip().startswith(".ext")]
+    assert rule and "dotted" in rule[0] and "var(--" in rule[0]                          # 점선 밑줄(모양) + 테마 색(다크 모드 대응)
+
+
+def test_a_hostile_approver_name_is_marked_in_the_outcome_table_and_the_timeline():
+    """승인 채널이 알려 주는 승인자 이름도 외부 입력이다(결과 표 「응답」 칸·타임라인 행위자)."""
+    clock, fake, cloud, names = build_world()
+    ids = {v[0]: k for k, v in names.items() if k != "_ids"}
+    cloud.inject("delete", "drop_response", resource_id=ids["⑧"])
+    before = snapshot_world(cloud, clock.now())
+    script = {rid: (m, d, XSS1) for rid, (m, d, _who) in script_for(names).items()}
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, script), audit=AuditLog(clock.now),
+                  verifier=BackupVerifier(cloud, clock.now), active_functions=set(), auto_stop_on_timeout=True)
+    pl.run()
+    texts = [t for t in marked(render_dashboard(pl, before)) if XSS1 in t[0]]
+    assert len(texts) >= 6, len(texts)
+    assert [t[0][:30] for t in texts if not t[1]] == []
