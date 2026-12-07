@@ -506,6 +506,28 @@ def test_documented_executor_citations_with_a_symbol_point_at_that_symbol():
     assert bad == [], bad
 
 
+def test_documented_executor_citations_do_not_use_an_abbreviated_line_tail():
+    """#305 5차 자동 리뷰: `executor.py:줄` 인용 뒤에 파일 이름 없이 `:줄`만 잇는 줄임 표기(「`executor.py:818` … `:802`줄」)는 위치 검사가 닿지 않아
+    코드가 움직여도 낡은 채 남는다 — 다음 다른 파일 인용 전까지 같은 줄의 줄임 꼬리를 금지하고 전체 인용(`executor.py:줄`)만 허용한다."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    other_file = re.compile(r"[\w/-]+\.(?:py|ts|json|sh|md)(?:::|:)\d")
+    bare_tail = re.compile(r"(?<![\w./-])`:\d")
+    bad = []
+    for md in (root / "docs").rglob("*.md"):
+        if "99_archive" in md.parts:
+            continue
+        for n, line in enumerate(md.read_text(encoding="utf-8").split("\n"), 1):
+            for m in re.finditer(r"executor\.py:\d", line):
+                rest = line[m.end():]
+                nxt = next((o for o in other_file.finditer(rest) if not rest[o.start():].startswith("executor.py")), None)
+                segment = rest[:nxt.start()] if nxt else rest
+                if bare_tail.search(segment):
+                    bad.append(f"{md.name}:{n} {line[m.start():m.end() + 40]}")
+    assert bad == [], bad
+
+
 def test_a_recovery_that_sees_the_target_gone_while_a_resolve_is_in_progress_cannot_leave_two_opposite_records(tmp_path):
     """#300 5차 자동 리뷰: 해제 명령이 대상을 「있음」으로 읽은 직후 다른 복구가 「없음」을 읽어도, 한 요청에 「실행됨」과 「일어나지 않았다고 확인함」이 함께 남지 않는다 —
     해제는 먼저 `resolving`으로 선점하고, 복구는 그 상태를 건드리지 않는다(결과 불명으로 보고만 한다)."""
