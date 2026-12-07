@@ -325,3 +325,36 @@ def test_finish_does_not_treat_a_refusal_record_as_a_reservation(ledger):
     [refusal] = [r for r in ledger.records() if r["state"] == "refused"]
     assert ledger.finish(Reservation(refusal["seq"], refusal["check_id"], refusal["api"]), ok=True) is False
     assert [r["state"] for r in ledger.records() if r["seq"] == refusal["seq"]] == ["refused"]
+
+
+# ---- 예약 식별자 — #311 자동 리뷰(선택 개선): 원장을 되돌린 뒤 같은 검사·API의 새 예약이 같은 번호를 받으면 이전 호출의 결과 기록이 새 예약을 닫았다 ----
+def _rewind(ledger, tmp_path):
+    """원장을 비운다(지우거나 이전 상태로 되돌림)."""
+    if isinstance(ledger, FileBudgetLedger):
+        ledger.path.write_text("[]", encoding="utf-8")
+    else:
+        ledger._records.clear()
+
+
+def test_a_reservation_made_after_the_ledger_was_rewound_is_not_closed_by_the_earlier_call(ledger, tmp_path):
+    a = reserve(ledger)                                                                              # 호출 A를 예약하고 과금 호출을 했다
+    _rewind(ledger, tmp_path)
+    b = reserve(ledger)                                                                              # 같은 검사·API의 새 예약 — 번호도 같다
+    assert (a.seq, a.check_id, a.api) == (b.seq, b.check_id, b.api) and a != b                       # 번호·검사·API만으로는 구분되지 않는다 — 식별자가 구분한다
+    assert ledger.finish(a, ok=True) is False                                                        # A의 결과 기록은 B의 행을 닫지 못한다
+    assert [r["state"] for r in ledger.records()] == ["reserved"]
+    assert ledger.finish(b, ok=True) is True and [r["state"] for r in ledger.records()] == ["done"]
+
+
+def test_every_reservation_has_its_own_identifier(ledger):
+    ids = {reserve(ledger).rid for _ in range(5)}
+    assert len(ids) == 5 and all(isinstance(i, str) and len(i) >= 16 for i in ids)
+    assert {r["rid"] for r in ledger.records()} == ids                                               # 원장 행에도 같은 값이 저장된다
+
+
+def test_a_reservation_without_an_identifier_never_closes_a_row(ledger):
+    from server_guard.restore_budget import Reservation
+    res = reserve(ledger)
+    assert ledger.finish(Reservation(res.seq, res.check_id, res.api), ok=True) is False             # 식별자가 비어 있으면 어떤 행도 닫지 않는다
+    assert ledger.finish(Reservation(res.seq, res.check_id, res.api, ""), ok=True) is False
+    assert [r["state"] for r in ledger.records()] == ["reserved"]
