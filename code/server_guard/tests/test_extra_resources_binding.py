@@ -259,6 +259,23 @@ def test_a_db_snapshot_hidden_from_the_default_listing_is_found_and_even_when_co
     dec.confirm(next(e for e in find_extra(w.cloud) if e.resource_id == snap), "cleanup", "owner")
     again = {i.resource_id: i for i in prop.propose(w.cloud, w.clock.now(), set())}
     assert (again[snap].label, again[snap].action) == ("ask_owner", "none")                        # 삭제 후보가 아니다
+    assert again[snap].reason == "extra_db_snapshot_manual"                                        # #309 2차 자동 리뷰(선택): 함수와 사유 코드를 구분한다
+
+
+def test_a_confirmed_function_keeps_its_own_manual_reason_code():
+    w = World()
+    fn = w.fake.add_function("fn-a", tags=dict(OWNER_TAGS))
+    dec = ExtraDecisions(audit=AuditLog(w.clock.now), approvers=frozenset({"owner"}))
+    dec.confirm(next(e for e in find_extra(w.cloud) if e.resource_id == fn), "cleanup", "owner")
+    [item] = [i for i in ExtraResourceProposer(dec).propose(w.cloud, w.clock.now(), set()) if i.resource_id == fn]
+    assert item.reason == "extra_function_manual"
+
+
+def test_the_on_request_kinds_reuse_the_adapters_db_kinds():
+    """#309 2차 자동 리뷰(선택): DB 종류 목록을 따로 적지 않고 `port.DB_KINDS`를 쓴다(새 DB 종류가 생기면 함께 따라온다)."""
+    from server_guard.extra_resources import ON_REQUEST_KINDS
+    from server_guard.port import DB_KINDS
+    assert set(DB_KINDS) <= set(ON_REQUEST_KINDS)
 
 
 def test_an_unreadable_db_snapshot_listing_is_asked_about(monkeypatch):

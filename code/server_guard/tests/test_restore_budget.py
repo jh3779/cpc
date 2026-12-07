@@ -294,3 +294,34 @@ def test_separate_processes_never_exceed_the_per_check_budget(tmp_path):
     granted = sum(int(p.communicate(timeout=120)[0].strip()) for p in procs)
     assert granted == CALLS_PER_CHECK
     assert sum(1 for r in FileBudgetLedger(path).records() if r["state"] != "refused") == CALLS_PER_CHECK
+
+
+def test_finish_does_not_claim_success_for_a_reservation_the_ledger_does_not_hold(ledger):
+    """#310 2차 자동 리뷰(선택): 예약 행이 없거나 번호만 같고 검사·API가 다르면 결과를 기록했다고 보고하지 않는다(원장 삭제·되돌림·번호 재사용)."""
+    from server_guard.restore_budget import Reservation
+    res = reserve(ledger)
+    assert ledger.finish(Reservation(res.seq + 7, res.check_id, res.api), ok=True) is False       # 없는 번호
+    assert ledger.finish(Reservation(res.seq, "other:check", res.api), ok=True) is False          # 번호는 같지만 다른 검사
+    assert ledger.finish(Reservation(res.seq, res.check_id, "ListSnapshotBlocks"), ok=True) is False   # 다른 API
+    assert [r["state"] for r in ledger.records()] == ["reserved"]                                  # 잘못된 호출은 기록을 바꾸지 않는다
+    assert ledger.finish(res, ok=True) is True
+    assert ledger.finish(res, ok=True) is True                                                     # 이미 닫힌 같은 예약은 그대로 True
+
+
+def test_finish_after_the_ledger_file_was_emptied_reports_false(tmp_path):
+    path = tmp_path / "budget.json"
+    ledger = FileBudgetLedger(path)
+    res = reserve(ledger)
+    path.write_text("[]", encoding="utf-8")                                                        # 원장을 지우거나 되돌렸다
+    assert ledger.finish(res, ok=True) is False
+
+
+def test_finish_does_not_treat_a_refusal_record_as_a_reservation(ledger):
+    from server_guard.restore_budget import Reservation
+    for _ in range(CALLS_PER_CHECK):
+        reserve(ledger)
+    with pytest.raises(RestoreCheckBudget):
+        reserve(ledger)
+    [refusal] = [r for r in ledger.records() if r["state"] == "refused"]
+    assert ledger.finish(Reservation(refusal["seq"], refusal["check_id"], refusal["api"]), ok=True) is False
+    assert [r["state"] for r in ledger.records() if r["seq"] == refusal["seq"]] == ["refused"]
