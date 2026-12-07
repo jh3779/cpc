@@ -15,7 +15,7 @@ from __future__ import annotations
 import base64
 import hashlib
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Callable, Protocol
 
 from .model import RestoreCheck
 from .port import AccessDenied, CloudError
@@ -66,12 +66,12 @@ class _LedgerUnavailable(Exception):
     """원장이 예약을 저장하지 못했다(디스크 오류 등) — 호출 전이므로 호출은 나가지 않았다. 검사기 밖으로 새지 않고 `ledger_unavailable` 실패가 된다."""
 
 
-def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str, snapshot_id: str, day: str, account: str, region: str) -> BlockIntegrityResult:
+def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str, snapshot_id: str, day: str | Callable[[], str], account: str, region: str) -> BlockIntegrityResult:
     check_id = f"{volume_id}:{snapshot_id}"
 
     def reserve(api: str):
         try:
-            return ledger.reserve(check_id=check_id, api=api, day=day, account=account, region=region)
+            return ledger.reserve(check_id=check_id, api=api, day=day() if callable(day) else day, account=account, region=region)   # 함수로 받으면 **호출마다** 그 시각의 UTC 날짜 — 자정을 넘긴 검사가 어제 날짜로 묶이지 않는다
         except OSError as exc:                              # 저장하지 못한 예약은 호출하지 않는다(RestoreCheckBudget은 호출자가 보류로 읽는다)
             raise _LedgerUnavailable from exc
 

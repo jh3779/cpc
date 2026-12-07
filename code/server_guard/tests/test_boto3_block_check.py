@@ -180,3 +180,13 @@ def test_a_ledger_that_cannot_save_a_reservation_gives_a_non_success_state_not_a
     _enable(cloud, reader, Broken())
     check = cloud.restore_check_status(cloud.start_restore_check(snap))
     assert check.status == "FAILED" and check.reason == "ledger_unavailable" and reader.calls == []
+
+
+def test_the_clock_is_read_for_every_call_so_a_check_across_midnight_is_not_booked_to_one_day(world):
+    cloud, vol, snap = world
+    days = iter(["2026-12-07", "2026-12-07", "2026-12-08", "2026-12-08"])
+    ledger = InMemoryBudgetLedger()
+    cloud.enable_block_integrity(ledger, ACCT, today=lambda: next(days))
+    cloud._block.reader = FakeReader(3)
+    cloud.start_restore_check(snap)
+    assert [r["day"] for r in ledger.records()] == ["2026-12-07", "2026-12-07", "2026-12-08", "2026-12-08"]

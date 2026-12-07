@@ -51,5 +51,5 @@ class _BlockCheckMixin:
         if block is None or shallow.status != "SUCCEEDED":
             return shallow
         res = check_block_integrity(block.reader, block.ledger, volume_id=volume_id, snapshot_id=snapshot_id,
-                                    day=block.today(), account=block.account, region=self.region)   # type: ignore[attr-defined]
+                                    day=block.today, account=block.account, region=self.region)   # type: ignore[attr-defined]
         return res.check                                                 # 성공은 `block_integrity`, 읽기 거부는 `shallow`(검사기가 이미 더 깊은 증거를 주장하지 않게 돌려준다)

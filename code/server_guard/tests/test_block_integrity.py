@@ -243,3 +243,21 @@ def test_a_ledger_that_cannot_be_read_for_the_check_total_is_a_hold_not_an_excep
     reader = FakeReader(5)
     result, _ = run(reader, ledger=_UsedFails(OSError("disk")))
     assert result.check.status == "FAILED" and result.check.reason == "ledger_unavailable" and reader.read_calls == 0
+
+
+# ---- 자정 경계 — #313 자동 리뷰(선택 개선): 호출마다 그 시각의 UTC 날짜로 예약한다(검사 시작일로 묶지 않는다) ----
+def test_every_call_is_reserved_with_the_utc_day_at_that_moment():
+    days = iter(["2026-12-07", "2026-12-07", "2026-12-08", "2026-12-08"])                           # 목록·첫 블록은 자정 전, 다음 블록부터 자정 뒤
+    ledger = InMemoryBudgetLedger()
+    reader = FakeReader(3)
+    res = check_block_integrity(reader, ledger, volume_id="vol-1", snapshot_id="snap-1", day=lambda: next(days), account=ACCT, region=REGION)
+    assert res.check.status == "SUCCEEDED"
+    assert [(r["api"], r["day"]) for r in ledger.records()] == [
+        ("ListSnapshotBlocks", "2026-12-07"), ("GetSnapshotBlock", "2026-12-07"), ("GetSnapshotBlock", "2026-12-08"), ("GetSnapshotBlock", "2026-12-08")]
+
+
+def test_a_day_that_is_not_a_valid_date_never_reaches_a_call():
+    reader = FakeReader(3)
+    with pytest.raises(ValueError):                                                                  # 원장이 날짜 형식을 거부한다(호출 전)
+        check_block_integrity(reader, InMemoryBudgetLedger(), volume_id="vol-1", snapshot_id="snap-1", day=lambda: "not-a-day", account=ACCT, region=REGION)
+    assert reader.list_calls == 0
