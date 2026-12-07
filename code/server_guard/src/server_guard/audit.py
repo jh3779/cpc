@@ -68,6 +68,10 @@ class AuditLog:
                 return e
         return self.append(event, request_id=request_id, code=code, **kw)
 
+    def has_event(self, event: str, *, request_id: str, code: str = "") -> bool:
+        """`(event, request_id, code)` 기록이 이미 있는가 — `append_once`가 같은 사건을 찾는 것과 같은 기준이다."""
+        return any(e["event"] == event and e["request_id"] == request_id and e["code"] == code for e in self.entries)
+
     def verify(self) -> list[str]:
         """체인이 끊기거나 내용이 바뀐 곳을 돌려준다(빈 목록 = 이상 없음)."""
         problems, prev = [], GENESIS
@@ -150,6 +154,11 @@ class FileAuditLog(AuditLog):
                 if e["event"] == event and e["request_id"] == request_id and e["code"] == code:
                     return e
             return self._append_locked(event, request_id=request_id, code=code, **kw)
+
+    def has_event(self, event: str, *, request_id: str, code: str = "") -> bool:   # type: ignore[override]
+        with self._locked():
+            self._reload()                                                     # 최신 파일 위에서 확인한다(다른 프로세스가 방금 쓴 기록을 놓치지 않는다)
+            return super().has_event(event, request_id=request_id, code=code)
 
     def _append_locked(self, event: str, **kw: Any) -> dict[str, Any]:         # 잠금을 쥔 채로만 부른다
         entry = super().append(event, **kw)

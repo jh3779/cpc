@@ -301,3 +301,79 @@ def test_the_cli_refuses_no_call_record_by_default_and_says_why(tmp_path, capsys
                             "--evidence-kind", "no_call_record_after_wait", "--evidence-ref", "x", "--min-wait-minutes", "30"],
                            cloud=w.cloud, now=w.clock.now() + timedelta(hours=1))
     assert code == 1 and "duplicate_call_safety_unconfirmed" in capsys.readouterr().out and _phases(p) == ["intent"]
+
+
+# ---- ⑨ 해제 기록을 저장한 뒤 닫기에 실패했다가 다시 오는 경우(#305 3차 자동 리뷰) ----
+# 불변식: `dispatch_resolved`가 감사 기록에 있는 요청은 의도가 **닫힘**으로 끝난다 — 되돌아가 「열린 의도」로 남거나, 해제 기록과 「실행됨」 확정이 함께 남지 않는다.
+# 기록이 있으면 그것이 영수증이다 — 이미 공급자 기록으로 검증을 마쳤으므로 다시 조회하지 않고 닫기만 이어 한다(재조회 때 대상이 사라졌거나 조회가 실패하면 기록과 의도가 어긋난다).
+
+def _saved_but_not_closed(tmp_path, monkeypatch):
+    """해제 기록은 저장됐지만 닫기(`finish_resolve`)가 실패해 의도가 `resolving`으로 남은 상태를 만든다."""
+    w, iid, ap, p = _unknown(tmp_path)
+    real = DurableIntentLog.finish_resolve
+
+    def boom(self, request_id):
+        raise OSError("디스크 가득 참")
+    monkeypatch.setattr(DurableIntentLog, "finish_resolve", boom)
+    with pytest.raises(OSError):
+        _resolve(w, p, ap, tmp_path)
+    monkeypatch.setattr(DurableIntentLog, "finish_resolve", real)
+    assert _phases(p) == ["resolving"] and len(_resolved_events(tmp_path)) == 1          # 전제: 기록은 있고 의도는 열려 있다
+    return w, iid, ap, p
+
+
+def test_a_retry_after_the_receipt_closes_without_reading_the_target_again(tmp_path, monkeypatch):
+    w, iid, ap, p = _saved_but_not_closed(tmp_path, monkeypatch)
+    w.fake._resources.pop(iid)                                                           # 다시 올 때까지 대상이 사라졌다(다른 경로의 삭제)
+    assert _resolve(w, p, ap, tmp_path) is True
+    assert _phases(p) == ["closed"] and len(_resolved_events(tmp_path)) == 1             # 열린 의도로 되돌리지 않는다 — 기록과 의도가 같은 이야기를 한다
+
+
+def test_a_retry_after_the_receipt_does_not_depend_on_the_provider_records_being_readable_again(tmp_path, monkeypatch):
+    w, iid, ap, p = _saved_but_not_closed(tmp_path, monkeypatch)
+
+    class _Down:
+        def __getattr__(self, name):
+            def call(*a, **k):
+                raise CloudUnavailable("cloudtrail down")
+            return call
+    assert _resolve(w, p, ap, tmp_path, cloud=_Down()) is True
+    assert _phases(p) == ["closed"] and len(_resolved_events(tmp_path)) == 1
+
+
+def test_a_retry_with_a_longer_min_wait_still_closes_what_the_receipt_already_proved(tmp_path, monkeypatch):
+    w, iid, ap, p = _saved_but_not_closed(tmp_path, monkeypatch)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    assert resolve_unknown_dispatch(DurableIntentLog(p), ap.request_id, cloud=w.cloud, audit=audit, resolved_by="owner",
+                                    evidence_kind="no_call_record_after_wait", evidence_ref="다시 확인",
+                                    now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(days=7)) is True
+    assert _phases(p) == ["closed"]
+
+
+def test_without_a_receipt_a_resolving_intent_is_still_verified_again(tmp_path):
+    """영수증이 없으면(기록 저장 전에 멈춤) 이전처럼 처음부터 검증한다 — 대상이 사라졌으면 닫지 않고 열린 의도로 되돌린다."""
+    w, iid, ap, p = _unknown(tmp_path)
+    assert DurableIntentLog(p).begin_resolve(ap.request_id) is True                       # 선점만 하고 멈춘 상태
+    w.fake._resources.pop(iid)
+    assert _resolve(w, p, ap, tmp_path) is False
+    assert _phases(p) == ["intent"] and _resolved_events(tmp_path) == []
+
+
+def test_a_receipt_for_another_request_does_not_close_this_one(tmp_path):
+    w, iid, ap, p = _unknown(tmp_path)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    audit.append("dispatch_resolved", request_id="some-other-request", resource_id="x", actor="owner", code="owner_confirmed", details={})
+    assert DurableIntentLog(p).begin_resolve(ap.request_id) is True
+    w.fake._resources.pop(iid)
+    assert _resolve(w, p, ap, tmp_path) is False and _phases(p) == ["intent"]
+
+
+def test_a_stray_receipt_does_not_skip_verification_for_an_intent_that_was_not_resolving(tmp_path, monkeypatch):
+    """영수증 지름길은 **이미 `resolving`이던 의도**에만 쓴다 — 열린 의도(`intent`)에 영수증이 우연히 있어도 검증을 건너뛰지 않는다."""
+    w, iid, ap, p = _unknown(tmp_path)
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    audit.append("dispatch_resolved", request_id=ap.request_id, resource_id=iid, actor="owner", code="owner_confirmed", details={})
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset())         # 검증하면 `duplicate_call_safety_unconfirmed`로 막힌다
+    with pytest.raises(EvidenceNotVerified):
+        _resolve(w, p, ap, tmp_path)
+    assert _phases(p) == ["intent"]

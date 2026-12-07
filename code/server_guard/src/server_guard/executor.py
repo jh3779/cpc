@@ -936,6 +936,11 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
     entry = next((e for e in intents.pending() if e["request_id"] == request_id and e["action"] == "delete" and e.get("dispatching")), None)
     if entry is None:
         return False
+    if entry.get("phase") == "resolving" and _resolve_receipt_exists(audit, request_id):
+        # 이전 실행이 증거 검증을 마치고 해제 기록(`dispatch_resolved`)까지 저장한 뒤 닫기만 못 했다 — 그 기록이 영수증이다. 공급자·대상을 다시 조회하면(그 사이 대상이 사라졌거나 조회가 실패하면)
+        # 의도를 열린 쪽으로 되돌려 기록(「소유자가 해제를 확인했다」)과 의도가 어긋나므로, 다시 확인하지 않고 닫기만 이어 한다(#305 3차 자동 리뷰). 기다린 시간·입력 값도 이미 통과한 것이다.
+        intents.finish_resolve(request_id)
+        return True
     try:
         dispatched = datetime.fromisoformat(entry["dispatched_at"])
     except (KeyError, ValueError):
@@ -966,6 +971,12 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
                                "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 2단계: 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
     intents.finish_resolve(request_id)                                # 3단계: 닫는다 — 기록 저장이 실패하면 `resolving`으로 남아 새 승인을 계속 막고 같은 명령을 다시 실행하면 이어진다
     return True
+
+
+def _resolve_receipt_exists(audit: Any, request_id: str) -> bool:
+    """이 요청의 해제 기록(`dispatch_resolved`, 코드 `owner_confirmed`)이 이미 저장돼 있는가. 조회 수단이 없는 단순한 기록 객체는 「없음」으로 본다(처음부터 다시 검증한다 — 안전한 쪽)."""
+    has = getattr(audit, "has_event", None)
+    return bool(has("dispatch_resolved", request_id=request_id, code="owner_confirmed")) if has is not None else False
 
 
 def _verify_against_provider_records(cloud: Any, res: Any, dispatched: datetime, evidence_kind: str, provider_request_id: str | None,
