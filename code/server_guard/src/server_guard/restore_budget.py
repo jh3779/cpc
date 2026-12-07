@@ -16,6 +16,7 @@ import json
 import os
 import re
 import threading
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
@@ -44,6 +45,7 @@ class Reservation:
     seq: int
     check_id: str
     api: str
+    rid: str = ""                                           # 예약마다 새로 만드는 식별자 — 원장을 되돌려 번호가 다시 쓰여도 이전 호출의 결과 기록이 새 예약을 닫지 못한다
 
 
 def _validate(check_id: str, api: str, day: str, account: str, region: str) -> None:
@@ -81,8 +83,9 @@ class _Base:
                 seq = (records[-1]["seq"] + 1) if records else 1
                 row = {"seq": seq, "check_id": check_id, "api": api, "day": day, "account": account, "region": region}
                 if refused is None:
-                    records.append({**row, "state": "reserved"})
-                    reservation = Reservation(seq, check_id, api)
+                    rid = uuid.uuid4().hex
+                    records.append({**row, "rid": rid, "state": "reserved"})
+                    reservation = Reservation(seq, check_id, api, rid)
                 elif not any(r["state"] == "refused" and (r.get("scope"), r["check_id"], r["day"], r["account"], r["region"]) == (refused, check_id, day, account, region)
                              for r in records):                           # 같은 거부는 한 번만 남긴다
                     records.append({**row, "state": "refused", "scope": refused})
@@ -102,8 +105,9 @@ class _Base:
         try:
             with self._transaction() as records:
                 for r in records:
-                    if r["seq"] == reservation.seq and r["check_id"] == reservation.check_id and r.get("api") == reservation.api and r["state"] != "refused":
-                        held = True                                           # 번호·검사·API가 모두 같은 예약 행이 있어야 「기록했다」
+                    if r.get("rid") == reservation.rid and r["seq"] == reservation.seq and r["check_id"] == reservation.check_id \
+                            and r.get("api") == reservation.api and r["state"] != "refused":
+                        held = True                                           # 식별자·번호·검사·API가 모두 같은 예약 행이 있어야 「기록했다」(식별자가 이미 유일하므로 나머지는 겹친 확인이다 — 행이 손상됐을 때를 위한 것)
                         if r["state"] == "reserved":
                             r["state"] = "done" if ok else "failed"
         except (OSError, RestoreCheckBudget):
