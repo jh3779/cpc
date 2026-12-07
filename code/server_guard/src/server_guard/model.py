@@ -179,6 +179,8 @@ class Event:
     name: str  # RunInstances, CreateVolume, CreateLogGroup, CreateRole, CreateSnapshot, CreateDBInstance, CreateDBSnapshot ...
     resource_id: str
     actor: str
+    error_code: str | None = None   # 공급자가 호출을 거부·실패시킨 기록이면 그 오류 코드, 성공한 호출이면 None(`CloudPort.delete_calls`만 채운다)
+    request_id: str | None = None   # 공급자 기록의 요청 ID(CloudTrail `requestID`) — 호출 때 받아 둔 요청 ID와 대조해 이 호출의 기록인지 가린다(`delete_calls`만 채운다)
 
 
 # 볼륨을 서버에 붙이거나 떼는 CloudTrail 기록(D-099 안전망) — 백업 뒤에 내용이 바뀌었을 수 있다는 신호.
