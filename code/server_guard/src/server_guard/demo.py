@@ -1,5 +1,5 @@
 """통합 흐름 시연 — 한 번의 실행으로 수집 → 판정 → 백업·복원 검사 → 승인 → 중지·삭제 → 기록을 보여 준다(모의 환경).
-실행: PYTHONPATH=src python -m server_guard.demo [--llm [<.env 경로>]] [--out results]   (--llm만 쓰면 환경 변수 OPENAI_API_KEY)"""
+실행: PYTHONPATH=src python -m server_guard.demo [--llm] [--out results]   (--llm은 환경 변수 OPENAI_API_KEY에서만 키를 읽는다 — 파일 경로 입력 없음, K-16)"""
 from __future__ import annotations
 
 import argparse

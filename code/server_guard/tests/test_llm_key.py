@@ -135,6 +135,13 @@ def test_the_old_env_file_option_is_gone_and_the_run_stops_before_any_chat(monke
     assert KEY not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("mod", [llm_arm, llm_arm2, demo])
+def test_usage_text_never_tells_people_to_pass_a_key_file(mod):
+    """실행 예시(모듈 설명)가 없어진 옵션을 안내하지 않는다 — 안내와 실제 인터페이스가 어긋나면 사람이 옛 방식을 찾게 된다."""
+    doc = mod.__doc__ or ""
+    assert not any(bad in doc for bad in ("<.env", ".env 경로", "--env <", "--env ", "--llm [<"))
+
+
 def test_demo_llm_flag_with_a_path_is_rejected_before_any_chat(monkeypatch, tmp_path, capsys):
     """데모의 --llm은 값을 받지 않는다 — 경로를 주면 인자 오류로 멈춘다(옛 방식으로 되살아나지 않는다)."""
     _isolate_cli_env(monkeypatch)
