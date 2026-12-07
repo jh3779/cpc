@@ -6,6 +6,7 @@
 - 모든 호출은 `restore_budget`의 **영속 예약 뒤에만** 나간다(검사 1회 64회·하루·계정·리전 1,000회). 상한에 닿으면 더 호출하지 않고 성공으로 읽히지 않는 상태 `BUDGET_EXHAUSTED`를 돌려준다
   (게이트는 모르는 상태를 보류로 읽는다). 부분만 읽은 검사는 성공이 아니다.
 - 블록이 한도보다 많으면 목록에서 **고르게 뽑은** 표본만 읽고, 읽은 수·전체 수를 결과에 함께 남긴다.
+- 호출 결과를 원장에 저장하지 못하면(`finish`가 `False`) 검사를 멈추고 `ledger_record_failed`로 실패한다 — 성공으로 끝내지 않는다.
 - 블록 읽기 권한이 거부되면 블록 검사를 하지 않은 것으로 보고 `shallow`를 돌려준다. 블록이 하나도 없는 스냅샷은 실패다.
 - 이 모듈은 클라우드를 직접 부르지 않는다 — 읽기는 `SnapshotBlockReader`가 한다(실제 EBS direct API 어댑터는 소유자 승인 뒤, DEC-006). 체크섬은 공급자가 돌려준 값(SHA256, Base64)과 비교한다 ⚠️ 형식은 어댑터 구현 때 공식 문서로 다시 확인한다.
 """
@@ -77,7 +78,8 @@ def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str
         except CloudError as exc:
             ledger.finish(res, ok=False)
             return _fail(f"block_list_failed:{type(exc).__name__}")
-        ledger.finish(res, ok=True)
+        if not ledger.finish(res, ok=True):                 # 호출은 됐는데 결과를 남기지 못했다 — 감사 기록과 결과가 어긋나므로 이어가지 않는다
+            return _fail("ledger_record_failed")
         refs.extend(page)
         if token is None:
             break
@@ -105,7 +107,8 @@ def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str
         except CloudError as exc:
             ledger.finish(res, ok=False)
             return _fail(f"block_read_failed:{type(exc).__name__}", read, total)
-        ledger.finish(res, ok=True)
+        if not ledger.finish(res, ok=True):
+            return _fail("ledger_record_failed", read, total)
         if algorithm != _ALGORITHM:
             return _fail("block_checksum_algorithm_unsupported", read, total)
         if base64.b64encode(hashlib.sha256(data).digest()).decode() != checksum:

@@ -168,3 +168,25 @@ def test_the_check_id_is_volume_and_snapshot():
     ledger = InMemoryBudgetLedger()
     run(FakeReader(2), ledger)
     assert {r["check_id"] for r in ledger.records()} == {"vol-1:snap-1"}
+
+
+class _FinishFails(InMemoryBudgetLedger):
+    """호출 결과를 원장에 저장하지 못하는 원장(디스크 오류). `fail_api`의 결과 기록만 실패한다."""
+
+    def __init__(self, fail_api):
+        super().__init__()
+        self.fail_api = fail_api
+
+    def finish(self, reservation, *, ok):
+        if reservation.api == self.fail_api:
+            return False
+        return super().finish(reservation, ok=ok)
+
+
+@pytest.mark.parametrize("api", ["GetSnapshotBlock", "ListSnapshotBlocks"])
+def test_a_check_stops_and_is_not_a_success_when_a_call_result_cannot_be_recorded(api):
+    """#310 자동 리뷰: 호출은 성공했는데 결과를 원장에 저장하지 못하면 검사를 계속해 성공으로 끝내지 않는다(감사 기록과 결과가 어긋난다)."""
+    reader = FakeReader(5)
+    result, _ = run(reader, ledger=_FinishFails(api))
+    assert result.check.status != "SUCCEEDED" and result.check.reason == "ledger_record_failed"
+    assert reader.read_calls <= 1 and (api == "GetSnapshotBlock" or reader.read_calls == 0)        # 저장하지 못한 뒤에는 더 읽지 않는다

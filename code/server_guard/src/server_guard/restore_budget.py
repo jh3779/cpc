@@ -4,6 +4,8 @@
 - **N = 검사 1회당 64회**, **M = 하루(UTC 날짜)·계정·리전당 1,000회**(소유자 결정, D-067 ②). 재시도도 센다(시도마다 예약).
 - 결과 기록(`done`/`failed`)이 없는 예약(호출 도중 종료)도 **사용한 것으로 센다**. 상한을 넘기는 예약은 기록하지 않고 `RestoreCheckBudget`을 올린다.
 - 예약을 저장하지 못하면(`OSError`) 예외가 그대로 나가 **호출하지 않는다**. 원장 파일을 읽지 못하면 0으로 다시 시작하지 않고 막는다(`ledger_unreadable`).
+- 상한 때문에 거부된 사건은 호출 수에 들지 않는 `refused` 기록으로 한 번(검사·범위·날짜별) 남긴다 — 재시작 뒤에도 「상한 때문에 멈춤」을 알 수 있다.
+- 파일 원장은 `os.replace` 뒤 **부모 디렉터리도 `fsync`**하고(처음 만드는 디렉터리 체인 포함), 잠금(`fcntl`)이 없는 환경에서는 시작을 거부한다(여러 프로세스가 같은 상한을 함께 통과하는 것을 막는다 — `DurableIntentLog`와 같다).
 
 이 모듈은 클라우드를 부르지 않는다 — 실제 호출은 호출하는 쪽이 `reserve` 뒤에 한다(`block_integrity.py`). 파일 잠금은 `executor.DurableIntentLog`와 같은 방식(`flock`)이다.
 """
@@ -18,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-try:                                                       # POSIX 전용 — 없는 환경에서는 프로세스 안 잠금만 쓴다(여러 프로세스 보장은 POSIX 한정)
+try:                                                       # POSIX 전용 — 없는 환경에서는 `FileBudgetLedger`가 시작을 거부한다(실패-폐쇄)
     import fcntl
 except ImportError:                                        # pragma: no cover
     fcntl = None  # type: ignore[assignment]
@@ -51,8 +53,12 @@ def _validate(check_id: str, api: str, day: str, account: str, region: str) -> N
         raise ValueError("check_id, account, region and an ISO UTC day are required")
 
 
+def _calls(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in records if r["state"] != "refused"]                    # 거부 기록은 호출이 아니다
+
+
 def _count(records: list[dict[str, Any]], check_id: str) -> int:
-    return sum(1 for r in records if r["check_id"] == check_id)                # reserved·done·failed 모두 센다
+    return sum(1 for r in _calls(records) if r["check_id"] == check_id)       # reserved·done·failed 모두 센다
 
 
 class _Base:
@@ -63,25 +69,43 @@ class _Base:
 
     def reserve(self, *, check_id: str, api: str, day: str, account: str, region: str) -> Reservation:
         _validate(check_id, api, day, account, region)
-        with self._transaction() as records:
-            if _count(records, check_id) >= CALLS_PER_CHECK:
-                raise RestoreCheckBudget("check")
-            # 하루 합계는 모든 검사의 예약을 센다
-            if sum(1 for r in records if (r["day"], r["account"], r["region"]) == (day, account, region)) >= CALLS_PER_DAY:
-                raise RestoreCheckBudget("day")
-            seq = (records[-1]["seq"] + 1) if records else 1
-            records.append({"seq": seq, "check_id": check_id, "api": api, "day": day, "account": account, "region": region, "state": "reserved"})
-            return Reservation(seq, check_id, api)
+        refused: str | None = None
+        reservation: Reservation | None = None
+        try:
+            with self._transaction() as records:
+                if _count(records, check_id) >= CALLS_PER_CHECK:
+                    refused = "check"
+                # 하루 합계는 모든 검사의 예약을 센다
+                elif sum(1 for r in _calls(records) if (r["day"], r["account"], r["region"]) == (day, account, region)) >= CALLS_PER_DAY:
+                    refused = "day"
+                seq = (records[-1]["seq"] + 1) if records else 1
+                row = {"seq": seq, "check_id": check_id, "api": api, "day": day, "account": account, "region": region}
+                if refused is None:
+                    records.append({**row, "state": "reserved"})
+                    reservation = Reservation(seq, check_id, api)
+                elif not any(r["state"] == "refused" and (r.get("scope"), r["check_id"], r["day"], r["account"], r["region"]) == (refused, check_id, day, account, region)
+                             for r in records):                           # 같은 거부는 한 번만 남긴다
+                    records.append({**row, "state": "refused", "scope": refused})
+        except OSError:
+            if refused is not None:                                       # 거부 기록을 저장하지 못해도 호출은 막는다
+                raise RestoreCheckBudget(refused) from None
+            raise
+        if refused is not None:
+            raise RestoreCheckBudget(refused)
+        assert reservation is not None
+        return reservation
 
-    def finish(self, reservation: Reservation, *, ok: bool) -> None:
-        """결과 기록. 이미 닫힌 예약에는 아무것도 바꾸지 않는다. 저장하지 못해도 예약은 `reserved`로 남아 같은 수로 세어진다(호출 결과를 가리지 않도록 예외를 올리지 않는다)."""
+    def finish(self, reservation: Reservation, *, ok: bool) -> bool:
+        """결과 기록. 기록했으면 `True`, 저장하지 못했으면 `False` — 호출자는 `False`에서 검사를 이어 성공으로 끝내지 않는다. 저장하지 못해도 예약은 `reserved`로 남아 같은 수로 세어진다.
+        이미 닫힌 예약에는 아무것도 바꾸지 않는다."""
         try:
             with self._transaction() as records:
                 for r in records:
                     if r["seq"] == reservation.seq and r["state"] == "reserved":
                         r["state"] = "done" if ok else "failed"
         except (OSError, RestoreCheckBudget):
-            return
+            return False
+        return True
 
     def used_for_check(self, check_id: str) -> int:
         with self._transaction() as records:
@@ -110,15 +134,23 @@ class FileBudgetLedger(_Base):
     _thread_lock = threading.Lock()
 
     def __init__(self, path: str | Path) -> None:
+        if fcntl is None:
+            raise RuntimeError("파일 잠금(fcntl)을 지원하지 않는 환경에서는 FileBudgetLedger를 쓸 수 없다 — 여러 프로세스가 같은 상한을 함께 통과할 수 있다")
         self.path = Path(path)
 
     @contextlib.contextmanager
     def _transaction(self) -> Iterator[list[dict[str, Any]]]:
+        created: list[Path] = []                                               # 이번에 처음 만드는 디렉터리(바깥쪽 것이 마지막)
+        d = self.path.parent
+        while not d.exists() and d != d.parent:
+            created.append(d)
+            d = d.parent
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        for new_dir in created:
+            self._sync_dir(new_dir.parent)                                    # 새 디렉터리 항목이 호스트 장애 뒤에도 남도록
         with self._thread_lock:
             with open(f"{self.path}.lock", "a+") as lock:
-                if fcntl is not None:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                 try:
                     records = self._load()
                     before = json.dumps(records, sort_keys=True)
@@ -126,8 +158,7 @@ class FileBudgetLedger(_Base):
                     if json.dumps(records, sort_keys=True) != before:                  # 바뀐 것이 있을 때만 쓴다(거부된 예약·읽기는 파일을 건드리지 않는다)
                         self._save(records)
                 finally:
-                    if fcntl is not None:
-                        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
     def _load(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -147,3 +178,12 @@ class FileBudgetLedger(_Base):
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, self.path)
+        self._sync_dir(self.path.parent)                                      # 바꾼 디렉터리 항목도 디스크에 — 끝나기 전에는 호출하지 않는다
+
+    @staticmethod
+    def _sync_dir(directory: Path) -> None:
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)

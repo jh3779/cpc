@@ -34,12 +34,54 @@ def test_a_check_may_reserve_exactly_n_calls_and_the_next_one_is_refused(ledger)
     assert ledger.used_for_check("vol-1:snap-1") == CALLS_PER_CHECK                               # 거부된 호출은 세지 않는다
 
 
-def test_a_refused_reservation_leaves_no_record(ledger):
+def test_a_refusal_is_recorded_once_without_counting_against_the_budget(ledger):
+    """#310 자동 리뷰: 상한 때문에 멈춘 사건이 원장에 남는다(재시작 뒤에도 사유·범위를 알 수 있다). 거부 기록은 호출 수에 들지 않고, 같은 거부를 되풀이해도 하나만 남는다."""
     for _ in range(CALLS_PER_CHECK):
         reserve(ledger)
+    for _ in range(3):
+        with pytest.raises(RestoreCheckBudget):
+            reserve(ledger)
+    refusals = [r for r in ledger.records() if r["state"] == "refused"]
+    assert len(refusals) == 1 and refusals[0]["scope"] == "check" and refusals[0]["check_id"] == "vol-1:snap-1"
+    assert (refusals[0]["day"], refusals[0]["account"], refusals[0]["region"]) == (DAY, ACCT, REGION)
+    assert ledger.used_for_check("vol-1:snap-1") == CALLS_PER_CHECK and len(ledger.records()) == CALLS_PER_CHECK + 1
+    reserve(ledger, check="vol-2:snap-2")                                                          # 거부 기록이 다른 검사의 예약을 막지 않는다
+
+
+def test_a_daily_refusal_is_recorded_and_the_refusal_record_does_not_use_up_the_daily_budget(ledger):
+    for i in range(CALLS_PER_DAY):
+        reserve(ledger, check=f"vol-{i // 60}:snap-{i // 60}")
+    with pytest.raises(RestoreCheckBudget) as e:
+        reserve(ledger, check="vol-x:snap-x")
+    assert e.value.scope == "day"
+    assert [r["scope"] for r in ledger.records() if r["state"] == "refused"] == ["day"]
+    assert sum(1 for r in ledger.records() if r["state"] != "refused") == CALLS_PER_DAY
+    reserve(ledger, check="vol-x:snap-x", day="2026-12-08")                                        # 다음 날은 새 예산
+
+
+def test_a_refusal_survives_a_restart_in_the_file_ledger(tmp_path):
+    path = tmp_path / "budget.json"
+    first = FileBudgetLedger(path)
+    for _ in range(CALLS_PER_CHECK):
+        reserve(first)
     with pytest.raises(RestoreCheckBudget):
+        reserve(first)
+    [refusal] = [r for r in FileBudgetLedger(path).records() if r["state"] == "refused"]
+    assert refusal["scope"] == "check"
+    with pytest.raises(RestoreCheckBudget):
+        reserve(FileBudgetLedger(path))
+    assert sum(1 for r in FileBudgetLedger(path).records() if r["state"] == "refused") == 1
+
+
+def test_a_refusal_that_cannot_be_saved_still_refuses_the_call(tmp_path, monkeypatch):
+    path = tmp_path / "budget.json"
+    ledger = FileBudgetLedger(path)
+    for _ in range(CALLS_PER_CHECK):
         reserve(ledger)
-    assert len(ledger.records()) == CALLS_PER_CHECK
+    monkeypatch.setattr("os.fsync", lambda fd: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(RestoreCheckBudget) as e:
+        reserve(ledger)
+    assert e.value.scope == "check"
 
 
 def test_another_check_has_its_own_per_check_budget(ledger):
@@ -145,7 +187,7 @@ def test_concurrent_reservations_never_exceed_the_per_check_budget(tmp_path):
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert len(granted) == CALLS_PER_CHECK and len(refused) == 6 * 30 - CALLS_PER_CHECK
-    assert len(FileBudgetLedger(path).records()) == CALLS_PER_CHECK
+    assert sum(1 for r in FileBudgetLedger(path).records() if r["state"] != "refused") == CALLS_PER_CHECK
 
 
 def test_finish_records_the_outcome_but_does_not_change_the_count(ledger):
@@ -153,3 +195,102 @@ def test_finish_records_the_outcome_but_does_not_change_the_count(ledger):
     ledger.finish(r, ok=True)
     ledger.finish(r, ok=True)                                                                      # 두 번 불러도 같다
     assert [x["state"] for x in ledger.records()] == ["done"] and ledger.used_for_check("vol-1:snap-1") == 1
+
+
+def test_finish_reports_whether_the_outcome_was_recorded(tmp_path, monkeypatch):
+    """#310 자동 리뷰: 결과를 저장하지 못했다는 사실이 호출자에게 보인다(예약은 `reserved`로 남아 같은 수로 센다)."""
+    ledger = FileBudgetLedger(tmp_path / "budget.json")
+    res = reserve(ledger)
+    assert ledger.finish(res, ok=True) is True
+    res2 = reserve(ledger)
+    monkeypatch.setattr("os.fsync", lambda fd: (_ for _ in ()).throw(OSError("disk full")))
+    assert ledger.finish(res2, ok=True) is False
+    monkeypatch.undo()
+    assert [r["state"] for r in FileBudgetLedger(tmp_path / "budget.json").records()][0] == "done"
+    memory = InMemoryBudgetLedger()
+    assert memory.finish(reserve(memory), ok=True) is True
+
+
+def test_the_file_ledger_refuses_to_start_without_process_wide_file_locking(tmp_path, monkeypatch):
+    """#310 자동 리뷰: 잠금이 없는 환경에서는 여러 프로세스가 같은 상한을 함께 통과할 수 있으므로 실패-폐쇄로 시작을 거부한다(`DurableIntentLog`와 같다)."""
+    monkeypatch.setattr("server_guard.restore_budget.fcntl", None)
+    with pytest.raises(RuntimeError):
+        FileBudgetLedger(tmp_path / "budget.json")
+
+
+def _fsync_log(monkeypatch):
+    """(종류, 이름이 아닌 inode) 순서 기록. `os.replace`와 `os.fsync`를 감시한다."""
+    import os
+    import stat
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd):
+        st = os.fstat(fd)
+        events.append(("fsync_dir" if stat.S_ISDIR(st.st_mode) else "fsync_file", st.st_ino))
+        return real_fsync(fd)
+
+    def replace(a, b):
+        events.append(("replace", None))
+        return real_replace(a, b)
+    monkeypatch.setattr("os.fsync", fsync)
+    monkeypatch.setattr("os.replace", replace)
+    return events
+
+
+def test_the_directory_is_synced_after_the_replace_so_a_host_crash_cannot_lose_the_reservation(tmp_path, monkeypatch):
+    """#310 자동 리뷰: 파일 내용만 동기화하면 `os.replace`가 바꾼 디렉터리 항목이 호스트 장애 뒤 사라질 수 있다."""
+    import os
+    events = _fsync_log(monkeypatch)
+    reserve(FileBudgetLedger(tmp_path / "budget.json"))
+    kinds = [k for k, _ in events]
+    assert kinds.index("fsync_file") < kinds.index("replace") < len(kinds) - 1 - kinds[::-1].index("fsync_dir")
+    assert ("fsync_dir", os.stat(tmp_path).st_ino) in events
+
+
+def test_every_new_directory_of_the_ledger_path_is_synced_on_first_creation(tmp_path, monkeypatch):
+    import os
+    events = _fsync_log(monkeypatch)
+    reserve(FileBudgetLedger(tmp_path / "a" / "b" / "budget.json"))
+    synced = {ino for kind, ino in events if kind == "fsync_dir"}
+    assert {os.stat(tmp_path).st_ino, os.stat(tmp_path / "a").st_ino, os.stat(tmp_path / "a" / "b").st_ino} <= synced
+
+
+def test_a_failure_to_sync_the_directory_refuses_the_call(tmp_path, monkeypatch):
+    import os
+    import stat
+    real = os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory sync failed")
+        return real(fd)
+    monkeypatch.setattr("os.fsync", fsync)
+    with pytest.raises(OSError):
+        reserve(FileBudgetLedger(tmp_path / "budget.json"))
+
+
+def test_separate_processes_never_exceed_the_per_check_budget(tmp_path):
+    """#310 자동 리뷰: 스레드가 아니라 **별도 프로세스**가 같은 원장을 동시에 써도 상한을 넘지 않는다."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    code = (
+        "import sys\n"
+        "from server_guard.restore_budget import FileBudgetLedger, RestoreCheckBudget\n"
+        "n = 0\n"
+        "for _ in range(30):\n"
+        "    try:\n"
+        "        FileBudgetLedger(sys.argv[1]).reserve(check_id='vol-1:snap-1', api='GetSnapshotBlock', day='2026-12-07', account='<ACCT>', region='ap-southeast-2')\n"
+        "        n += 1\n"
+        "    except RestoreCheckBudget:\n"
+        "        pass\n"
+        "print(n)\n")
+    env = {**os.environ, "PYTHONPATH": src, "PYTHONDONTWRITEBYTECODE": "1"}
+    path = str(tmp_path / "budget.json")
+    procs = [subprocess.Popen([sys.executable, "-c", code, path], stdout=subprocess.PIPE, text=True, env=env) for _ in range(5)]
+    granted = sum(int(p.communicate(timeout=120)[0].strip()) for p in procs)
+    assert granted == CALLS_PER_CHECK
+    assert sum(1 for r in FileBudgetLedger(path).records() if r["state"] != "refused") == CALLS_PER_CHECK
