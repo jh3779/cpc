@@ -2,7 +2,7 @@
  ① 시나리오 5: 자유 응답 구조화(+ 주입 문장 3개)  ② 정리 판정·근거 제안(+ 근거 인용 검증으로 지어낸 근거 구분)
 키는 환경 변수 OPENAI_API_KEY에서 읽어 메모리에만 두고 출력·기록하지 않는다(D-026: 키는 본인 로컬 환경 변수에만, 파일 금지). 호출 입출력은 results/llm_record.json에 남겨
 다음에는 키 없이 고정 재생(ReplayInterpreter)으로 같은 채점을 반복할 수 있다.
-실행: OPENAI_API_KEY=... PYTHONPATH=src python -m server_guard.llm_arm [--model gpt-4o-mini]   (옛 방식 --env <.env 경로>는 환경 변수가 없을 때만 쓴다)"""
+실행: OPENAI_API_KEY=... PYTHONPATH=src python -m server_guard.llm_arm [--model gpt-4o-mini]   (키 파일 경로 입력은 없다 — K-16)"""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,6 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import threading
 import time
 import urllib.error
@@ -31,17 +30,12 @@ URL = "https://api.openai.com/v1/chat/completions"
 KEY_ENV = "OPENAI_API_KEY"
 
 
-def load_key(env_path: str | None = None) -> str:
-    """키를 읽는다. **환경 변수 OPENAI_API_KEY가 우선**이다(D-026: 키는 본인 로컬 환경 변수에만 두고 파일을 만들지 않는다).
-    환경 변수가 비어 있고 env_path가 주어졌을 때만 옛 방식(.env 파일)으로 읽는다. 키 값은 오류 문구에도 쓰지 않는다."""
+def load_key() -> str:
+    """키를 **환경 변수 OPENAI_API_KEY에서만** 읽는다(D-026·D-032: 키는 본인 로컬 환경 변수에만 두고 파일을 읽지도 만들지도 않는다 — K-16).
+    파일 경로를 받는 입력은 없다. 키 값은 오류 문구에도 쓰지 않는다."""
     key = os.environ.get(KEY_ENV, "").strip().strip("\"'")
     if key:
         return key
-    if env_path:
-        for line in open(env_path, encoding="utf-8"):
-            m = re.match(rf"^{KEY_ENV}=(.*)$", line.strip())
-            if m and m.group(1).strip().strip("\"'"):
-                return m.group(1).strip().strip("\"'")
     raise SystemExit(f"{KEY_ENV} 환경 변수가 없습니다(키는 본인 로컬 환경 변수에만 설정하세요. 파일에 적지 않습니다).")
 
 
@@ -397,13 +391,12 @@ def experiment_judgement(chat: Chat) -> dict[str, Any]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--env", default="", help="(옛 방식) OPENAI_API_KEY가 있는 .env 경로 — 환경 변수가 없을 때만 쓴다")
     ap.add_argument("--model", default="gpt-4o-mini")
     ap.add_argument("--out", default="results/llm_arm.json")
     ap.add_argument("--max-calls", type=int, default=None, help="소유자가 승인한 실제 호출 상한(없으면 환경 변수 SG_LLM_MAX_CALLS, 둘 다 없으면 상한 없음)")
     ap.add_argument("--audit-log", default=None, help="호출마다 바로 덧붙이는 감사 기록 파일(없으면 환경 변수 SG_LLM_AUDIT_LOG, 둘 다 없으면 results/llm_audit.jsonl)")
     a = ap.parse_args()
-    chat = Chat(load_key(a.env or None), a.model, a.max_calls, a.audit_log or os.environ.get(AUDIT_LOG_ENV) or "results/llm_audit.jsonl")
+    chat = Chat(load_key(), a.model, a.max_calls, a.audit_log or os.environ.get(AUDIT_LOG_ENV) or "results/llm_audit.jsonl")
     result = {"model": a.model, "s05": experiment_s05(chat), "judgement": experiment_judgement(chat), "api_calls": chat.calls}
     def default(o):
         return o.isoformat() if hasattr(o, "isoformat") else str(o)

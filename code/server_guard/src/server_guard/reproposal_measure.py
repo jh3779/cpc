@@ -163,7 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _real_chat(model: str, max_calls: int, audit: str) -> Any:
     from .llm_arm import Chat, load_key
-    return Chat(load_key(None), model, max_calls=max_calls, audit_path=audit)
+    return Chat(load_key(), model, max_calls=max_calls, audit_path=audit)
 
 
 def _same_path(a: Path, b: Path) -> bool:
