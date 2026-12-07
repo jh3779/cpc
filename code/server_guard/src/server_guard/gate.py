@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Any
 
 from .backup import BackupVerifier, DbBackupVerifier
-from .model import DbInstance, Instance, LogGroup, Role, Volume, restore_depth_ok
+from .model import DbInstance, Instance, LogGroup, Role, SecurityGroup, Volume, restore_depth_ok
 from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import protection_hold, volume_safety_hold
@@ -173,6 +173,16 @@ def evaluate_delete(
             return _hold("role_usage_unknown")
         if users:
             return Decision(Verdict.HOLD, "role_in_use", tuple(f"role_in_use:{u}" for u in users))
+        return Decision(Verdict.ALLOW, "ok", ("ok",))
+    if isinstance(res, SecurityGroup):
+        # 서버나 다른 그룹의 규칙이 아직 쓰는 보안 그룹을 지우면 그쪽 연결·접속이 끊긴다(AWS도 `DependencyViolation`으로 거부하지만 규칙 참조는 비어 있다고 믿기 어렵다) —
+        # 쓰는 곳이 있거나 확인하지 못하면 보류한다(D-101 ④, fail-closed). 확인하지 못한 **모든** 이유(분류된 오류·예상 밖 예외·조회 방법 없음)는 보류다.
+        try:
+            users = cloud.security_group_users(res.id)
+        except Exception:                                              # noqa: BLE001
+            return _hold("security_group_usage_unknown")
+        if users:
+            return Decision(Verdict.HOLD, "security_group_in_use", tuple(f"security_group_in_use:{u}" for u in users))
         return Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Instance):
         if (code := protection_hold(res, "delete", cloud)) is not None:    # 종료 보호를 켠(또는 읽지 못한) 서버는 다른 조건보다 먼저 보존한다(D-099 3번)

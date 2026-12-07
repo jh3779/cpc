@@ -33,6 +33,7 @@ class FakeCloud:
         self._events: list[Event] = []
         self._tasks: dict[str, tuple[str, datetime]] = {}  # task_id -> (snapshot_id, ready_at)
         self._counters: dict[str, int] = {}
+        self._sg_refs: dict[str, set[str]] = {}   # 보안 그룹 ID -> 그 그룹의 규칙이 가리키는 다른 그룹 ID들(참조당하는 그룹은 지울 수 없다)
         self._sg_names: dict[str, str] = {}   # 보안 그룹 이름 -> ID (L1이 describe_security_groups의 group-name 필터로 찾는 것에 해당)
         self._log_streams: dict[str, list[datetime | None]] = {}   # 로그 그룹 이름 -> 스트림마다 첫 기록 시각(None = 알 수 없음), 넣은 순서
         self._recycle_rules: list[dict[str, Any]] = []              # Recycle Bin 보관 규칙. **기본은 없음**(실제 계정과 같다) — 시연·시험 준비가 `add_recycle_rule`로 넣는다(D-099 ⑤)
@@ -416,6 +417,20 @@ class FakeCloud:
             return RestoreCheck("FAILED", "shallow", f"snapshot_{snap.state}")
         return RestoreCheck("SUCCEEDED", "shallow")
 
+    def add_sg_rule_reference(self, from_group: str, to_group: str) -> None:
+        """`from_group`의 규칙이 `to_group`을 원본으로 가리키게 한다(시험용 시드, CloudPort가 아님)."""
+        self._must(from_group)
+        self._must(to_group)
+        self._sg_refs.setdefault(from_group, set()).add(to_group)
+
+    def security_group_users(self, group_id: str) -> list[str]:
+        """이 보안 그룹을 아직 쓰는 곳 — 서버(`server:<ID>`)와 이 그룹을 규칙에서 가리키는 **다른** 그룹(`rule:<ID>`). 정렬. 없는 그룹은 NotFound."""
+        if not isinstance(self._must(group_id), SecurityGroup):
+            raise NotFound(group_id)
+        users = [f"server:{r.id}" for r in self._resources.values() if isinstance(r, Instance) and group_id in r.security_group_ids]
+        users += [f"rule:{g}" for g, refs in self._sg_refs.items() if g != group_id and group_id in refs and g in self._resources]
+        return sorted(users)
+
     def delete(self, resource_id: str, kind: str | None = None) -> None:
         res = self._must(resource_id)
         if (isinstance(res, Instance) and res.termination_protection) or (isinstance(res, DbInstance) and res.deletion_protection):
@@ -428,6 +443,7 @@ class FakeCloud:
             if any(isinstance(r, Instance) and resource_id in r.security_group_ids for r in self._resources.values()):
                 raise ResourceInUse(resource_id)                   # 서버가 아직 쓰는 동안은 지울 수 없다(어댑터는 DependencyViolation → ResourceInUse로 옮긴다, 실제 AWS 동작은 ⬜)
             self._forget_sg_name(resource_id)
+            self._sg_refs.pop(resource_id, None)
         if isinstance(res, Instance):
             for vid in res.volume_ids:
                 vol = self._resources.get(vid)

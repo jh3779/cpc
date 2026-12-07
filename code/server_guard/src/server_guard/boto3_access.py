@@ -6,11 +6,11 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .boto3_common import _DENIED, _services, _statements
 from .model import InstanceProfile, Role, SecurityGroup
-from .port import NotFound, NotSupported, ResourceInUse
+from .port import AccessDenied, CloudUnavailable, NotFound, NotSupported, ResourceInUse
 
 
 class _AccessMixin:
@@ -45,6 +45,26 @@ class _AccessMixin:
         for page in self.ec2.get_paginator("describe_security_groups").paginate(**kw):
             out.extend(self._sg_from(g) for g in page["SecurityGroups"] if g.get("GroupName") != "default")
         return out
+
+    def security_group_users(self, group_id: str) -> list[str]:
+        """이 보안 그룹을 아직 쓰는 곳 — 이 그룹을 붙인 네트워크 인터페이스(`eni:<ID>`, 서버·함수·로드 밸런서 등이 모두 인터페이스로 보인다)와
+        이 그룹을 규칙(인바운드·아웃바운드)의 원본으로 가리키는 **다른** 그룹(`rule:<ID>`). 정렬. 어느 조회든 실패하면 일부만 돌려주지 않고 예외를 낸다.
+        필요한 읽기 권한 `ec2:DescribeNetworkInterfaces`는 정리용 정책 v03·v04·v05에 아직 없다 — 없으면 `AccessDenied`가 되어 게이트가 보류한다(소유자 ⬜)."""
+        out: list[str] = []
+        try:
+            for page in self.ec2.get_paginator("describe_network_interfaces").paginate(Filters=[{"Name": "group-id", "Values": [group_id]}]):
+                out.extend(f"eni:{n['NetworkInterfaceId']}" for n in page["NetworkInterfaces"])
+            for key in ("ip-permission.group-id", "egress.ip-permission.group-id"):
+                for page in self.ec2.get_paginator("describe_security_groups").paginate(Filters=[{"Name": key, "Values": [group_id]}]):
+                    out.extend(f"rule:{g['GroupId']}" for g in page["SecurityGroups"] if g["GroupId"] != group_id)
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            raise (AccessDenied(code) if code in _DENIED else CloudUnavailable(code)) from e
+        except BotoCoreError as e:                                # 연결·시간 초과 — 「쓰는 곳 없음」이 아니라 「모름」
+            raise CloudUnavailable(type(e).__name__) from e
+        except (KeyError, TypeError, AttributeError) as e:        # 응답 형식이 예상과 다르다 — 읽은 척하지 않는다
+            raise CloudUnavailable(f"usage_unparseable:{type(e).__name__}") from e
+        return sorted(set(out))
 
     def _paged(self, call: Callable[..., dict[str, Any]], items_key: str, name_key: str, **kw: Any) -> list[str] | None:
         """IAM 목록을 **모든 페이지** 읽어 이름(또는 ARN) 목록을 돌려준다. 목록이 잘렸는데(`IsTruncated`) 다음 쪽 표시(`Marker`)가 없거나 쪽이 너무 많으면 None(알 수 없음) —
