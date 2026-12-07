@@ -1,0 +1,114 @@
+"""`block_integrity` 복원 검사(D-067 ②·D-100) — 스냅샷 블록을 **표본으로** 읽어 공급자가 돌려준 체크섬과 대조한다.
+
+**이 검사가 말하는 것은 「스냅샷 데이터가 손상 없이 읽힌다」뿐이다.** 원본과 같다는 보장이 아니므로 결과 깊이는 `block_integrity`이고 `content`가 될 수 없다
+(`content`는 백업 때 저장한 기준 목록과 복원 결과를 대조해야 한다 — 설계는 `docs/02_technical-design/복원-검사-2단계-설계-20261207.md`).
+
+- 모든 호출은 `restore_budget`의 **영속 예약 뒤에만** 나간다(검사 1회 64회·하루·계정·리전 1,000회). 상한에 닿으면 더 호출하지 않고 성공으로 읽히지 않는 상태 `BUDGET_EXHAUSTED`를 돌려준다
+  (게이트는 모르는 상태를 보류로 읽는다). 부분만 읽은 검사는 성공이 아니다.
+- 블록이 한도보다 많으면 목록에서 **고르게 뽑은** 표본만 읽고, 읽은 수·전체 수를 결과에 함께 남긴다.
+- 블록 읽기 권한이 거부되면 블록 검사를 하지 않은 것으로 보고 `shallow`를 돌려준다. 블록이 하나도 없는 스냅샷은 실패다.
+- 이 모듈은 클라우드를 직접 부르지 않는다 — 읽기는 `SnapshotBlockReader`가 한다(실제 EBS direct API 어댑터는 소유자 승인 뒤, DEC-006). 체크섬은 공급자가 돌려준 값(SHA256, Base64)과 비교한다 ⚠️ 형식은 어댑터 구현 때 공식 문서로 다시 확인한다.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+from dataclasses import dataclass
+from typing import Protocol
+
+from .model import RestoreCheck
+from .port import AccessDenied, CloudError
+from .restore_budget import CALLS_PER_CHECK, RestoreCheckBudget
+
+BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+_ALGORITHM = "SHA256"
+
+
+@dataclass(frozen=True)
+class BlockRef:
+    index: int
+    token: str                                              # 블록을 읽을 때 필요한 공급자 토큰
+
+
+class SnapshotBlockReader(Protocol):
+    def list_blocks(self, snapshot_id: str, next_token: str | None) -> tuple[list[BlockRef], str | None]: ...
+    def read_block(self, snapshot_id: str, ref: BlockRef) -> tuple[bytes, str, str]:
+        """(데이터, 공급자가 돌려준 체크섬(Base64), 체크섬 알고리즘)."""
+        ...
+
+
+@dataclass(frozen=True)
+class BlockIntegrityResult:
+    check: RestoreCheck
+    blocks_read: int
+    blocks_total: int | None                                # 목록을 끝까지 읽지 못했으면 None
+
+
+def _fail(reason: str, read: int = 0, total: int | None = None) -> BlockIntegrityResult:
+    return BlockIntegrityResult(RestoreCheck("FAILED", "block_integrity", reason), read, total)
+
+
+def _budget(read: int = 0, total: int | None = None) -> BlockIntegrityResult:
+    return BlockIntegrityResult(RestoreCheck(BUDGET_EXHAUSTED, "block_integrity", "restore_check_budget"), read, total)
+
+
+def _denied(read: int = 0, total: int | None = None) -> BlockIntegrityResult:
+    return BlockIntegrityResult(RestoreCheck("SUCCEEDED", "shallow", "block_read_denied"), read, total)
+
+
+def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str, snapshot_id: str, day: str, account: str, region: str) -> BlockIntegrityResult:
+    check_id = f"{volume_id}:{snapshot_id}"
+
+    def reserve(api: str):
+        return ledger.reserve(check_id=check_id, api=api, day=day, account=account, region=region)
+
+    refs: list[BlockRef] = []
+    token: str | None = None
+    while True:                                             # 블록 목록(쪽마다 유료 호출 한 번)
+        try:
+            res = reserve("ListSnapshotBlocks")
+        except RestoreCheckBudget:
+            return _budget()
+        try:
+            page, token = reader.list_blocks(snapshot_id, token)
+        except AccessDenied:
+            ledger.finish(res, ok=False)
+            return _denied()
+        except CloudError as exc:
+            ledger.finish(res, ok=False)
+            return _fail(f"block_list_failed:{type(exc).__name__}")
+        ledger.finish(res, ok=True)
+        refs.extend(page)
+        if token is None:
+            break
+    total = len(refs)
+    if total == 0:
+        return _fail("no_blocks", 0, 0)
+    refs.sort(key=lambda r: r.index)
+    remaining = CALLS_PER_CHECK - ledger.used_for_check(check_id)
+    k = min(total, remaining)
+    if k <= 0:
+        return _budget(0, total)
+    sample = [refs[(i * total) // k] for i in range(k)]     # 처음부터 끝까지 고르게
+
+    read = 0
+    for ref in sample:
+        try:
+            res = reserve("GetSnapshotBlock")
+        except RestoreCheckBudget:
+            return _budget(read, total)                     # 부분만 읽은 검사는 성공이 아니다
+        try:
+            data, checksum, algorithm = reader.read_block(snapshot_id, ref)
+        except AccessDenied:
+            ledger.finish(res, ok=False)
+            return _denied(read, total)
+        except CloudError as exc:
+            ledger.finish(res, ok=False)
+            return _fail(f"block_read_failed:{type(exc).__name__}", read, total)
+        ledger.finish(res, ok=True)
+        if algorithm != _ALGORITHM:
+            return _fail("block_checksum_algorithm_unsupported", read, total)
+        if base64.b64encode(hashlib.sha256(data).digest()).decode() != checksum:
+            return _fail("block_checksum_mismatch", read, total)
+        read += 1
+    return BlockIntegrityResult(RestoreCheck("SUCCEEDED", "block_integrity", f"sampled={read}/{total}"), read, total)
