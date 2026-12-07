@@ -365,13 +365,23 @@ def test_a_malformed_error_code_is_unreadable_not_a_failed_call(moto, monkeypatc
         moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
 
 
-def test_delete_calls_carry_the_cloudtrail_event_id_and_distinguish_absent_from_present_error_codes(moto, monkeypatch):
+def test_delete_calls_carry_the_cloudtrail_request_id_and_distinguish_absent_from_present_error_codes(moto, monkeypatch):
     import json
     now = datetime.now(timezone.utc)
-    ok = {"requestParameters": {"instancesSet": {"items": [{"instanceId": "i-mine"}]}}}
-    bad = {**ok, "errorCode": "Client.OperationNotPermitted"}
+    ok = {"requestParameters": {"instancesSet": {"items": [{"instanceId": "i-mine"}]}}, "requestID": "r-ok"}
+    bad = {**ok, "errorCode": "Client.OperationNotPermitted", "requestID": "r-bad"}
     recs = [{"EventName": "TerminateInstances", "EventTime": now, "EventId": "e-ok", "CloudTrailEvent": json.dumps(ok)},
             {"EventName": "TerminateInstances", "EventTime": now, "EventId": "e-bad", "CloudTrailEvent": json.dumps(bad)}]
     monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: {"Events": recs})
     got = moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
-    assert [(c.event_id, c.error_code) for c in got] == [("e-ok", None), ("e-bad", "Client.OperationNotPermitted")]
+    assert [(c.request_id, c.error_code) for c in got] == [("r-ok", None), ("r-bad", "Client.OperationNotPermitted")]
+
+
+def test_translate_keeps_the_request_id_of_an_error_response_and_none_without_a_response():
+    from botocore.exceptions import ReadTimeoutError
+    from server_guard.boto3_cloud import _translate
+    m = _translate(ClientError({"Error": {"Code": "RequestLimitExceeded"}, "ResponseMetadata": {"RequestId": "abc-123"}}, "TerminateInstances"))
+    assert isinstance(m, CloudUnavailable) and m.request_id == "abc-123"
+    no_id = _translate(ClientError({"Error": {"Code": "RequestLimitExceeded"}}, "TerminateInstances"))
+    assert isinstance(no_id, CloudUnavailable) and getattr(no_id, "request_id", None) is None
+    assert getattr(_translate(ReadTimeoutError(endpoint_url="https://ec2.example")), "request_id", None) is None

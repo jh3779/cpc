@@ -4,7 +4,7 @@
 ③ `no_call_record_after_wait`는 조회 구간에 기록이 하나도 없어야 닫는다 ④ 기록을 못 읽거나(권한·장애·미지원·응답 이상) 조회 수단이 없으면 닫지 않는다(실패-폐쇄)
 ⑤ 닫지 못한 경우 의도는 열린 채 그대로이고 감사 기록 `dispatch_resolved`도 없다(다시 시도할 수 있다) ⑥ 호출 시각보다 약간 이른 기록도 시계 어긋남으로 보고 센다
 ⑦ `no_call_record_after_wait`(= 설계의 `released_unverified`)는 **중복 삭제 호출이 무해하다고 확인해 고정한 자원 종류의 허용 목록**에 있을 때만 닫는다 — 목록은 기본으로 비어 있다(블랙보드 설계 3-6 ③)
-⑧ `provider_call_failed`는 `evidence_ref`가 **공급자의 실패한 호출 기록의 이벤트 ID**와 같을 때만 닫는다(같은 자원의 다른 실패 기록으로 현재 호출의 실패를 대신하지 않는다).
+⑧ `provider_call_failed`는 **호출 때 공급자가 돌려준 요청 ID를 의도에 저장해 두었고**, 공급자의 실패한 호출 기록의 요청 ID가 그것과 같을 때만 닫는다(같은 자원의 다른 실패 기록으로 현재 호출의 실패를 대신하지 않는다 — 요청 ID를 받지 못한 호출은 계속 열어 둔다).
 모의 환경이며 실제 AWS의 CloudTrail 동작은 ⬜."""
 import json
 from datetime import timedelta
@@ -44,6 +44,11 @@ def _unknown(tmp_path):
     return w, iid, ap, p
 
 
+def _link(p, ap, request_id="req-1"):
+    """호출 때 공급자의 오류 응답에서 받은 요청 ID가 의도에 저장된 상태를 만든다(실행기가 결과 불명으로 돌려보낼 때 남기는 값)."""
+    DurableIntentLog(p).note_provider_request_id(ap.request_id, request_id)
+
+
 def _phases(p):
     return [e["phase"] for e in json.loads(p.read_text(encoding="utf-8"))]
 
@@ -76,7 +81,7 @@ def test_the_fake_cloud_records_successful_and_refused_delete_calls_but_not_call
         w.cloud.delete(iid)                                                       # 공급자에 닿기 전에 실패 — 기록이 없다
     calls = w.fake.delete_calls(iid, "instance", since)
     assert [(c.name, c.error_code) for c in calls] == [("TerminateInstances", "NotPermitted")]
-    assert calls[0].event_id                                                       # 실패한 호출 기록은 이벤트 ID를 가진다(해제 증거 참조의 대상)
+    assert calls[0].request_id                                                       # 실패한 호출 기록은 이벤트 ID를 가진다(해제 증거 참조의 대상)
     w.fake.protect(iid, termination_protection=False)
     w.fake.delete(iid)
     calls = w.fake.delete_calls(iid, "instance", since)
@@ -116,15 +121,15 @@ def test_no_call_record_is_refused_when_a_failed_call_record_exists(tmp_path):
     assert e.value.reason == "call_records_exist" and _phases(p) == ["intent"]
 
 
-def test_provider_call_failed_needs_a_failed_call_record_and_closes_with_one(tmp_path):
+def test_provider_call_failed_closes_only_when_the_stored_request_id_matches_a_failed_record(tmp_path):
+    from server_guard.model import Event
     w, iid, ap, p = _unknown(tmp_path)
+    _link(p, ap, "req-1")
     with pytest.raises(EvidenceNotVerified) as e:                                      # 기록이 하나도 없다 — 「실패했다」는 말을 뒷받침하지 못한다
         _resolve(w, p, ap, tmp_path, "provider_call_failed")
     assert e.value.reason == "no_failed_call_record" and _phases(p) == ["intent"]
-    from server_guard.model import Event
-    at = _dispatched_at(p)
-    w.fake._failed_calls.append(Event(at + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "evt-1"))
-    assert _resolve(w, p, ap, tmp_path, "provider_call_failed", ref="evt-1") is True and _phases(p) == ["closed"]
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "req-1"))
+    assert _resolve(w, p, ap, tmp_path, "provider_call_failed") is True and _phases(p) == ["closed"]
 
 
 @pytest.mark.parametrize("exc", [AccessDenied("x"), CloudUnavailable("x"), NotSupported("x"), CloudTimeout("x")])
@@ -215,41 +220,77 @@ def test_an_allow_list_for_another_kind_does_not_open_this_kind(tmp_path, monkey
 
 
 def test_the_allow_list_does_not_loosen_the_failed_call_path(tmp_path, monkeypatch):
-    """허용 목록은 「기록 없음」 경로만 연다 — 실패 증거 경로는 목록과 무관하게 기록 대조가 필요하다."""
+    """허용 목록은 「기록 없음」 경로만 연다 — 실패 증거 경로는 목록과 무관하게 요청 ID 대조가 필요하다."""
     monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset())
     from server_guard.model import Event
     w, iid, ap, p = _unknown(tmp_path)
-    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "evt-9"))
-    assert _resolve(w, p, ap, tmp_path, "provider_call_failed", ref="evt-9") is True
+    _link(p, ap, "req-9")
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "req-9"))
+    assert _resolve(w, p, ap, tmp_path, "provider_call_failed") is True
 
 
-@pytest.mark.parametrize("ref", ["CloudTrail 조회", "evt-other", "", " evt-1 x"])
-def test_provider_call_failed_needs_the_reference_to_name_a_failed_call_record(tmp_path, ref):
-    """같은 자원에 실패한 호출 기록이 있어도, 사람이 가리킨 그 기록이 아니면 현재 호출의 실패로 인정하지 않는다."""
+def test_a_failure_of_another_call_does_not_close_this_one_even_when_this_calls_success_record_is_late(tmp_path):
+    """#305 2차 리뷰의 반례: 이 호출은 실제로 성공했지만 성공 기록이 아직 안 보이고, 같은 자원에 **다른 호출**의 실패 기록만 보인다 — 요청 ID가 달라 닫지 않는다."""
     from server_guard.model import Event
     w, iid, ap, p = _unknown(tmp_path)
-    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "evt-1"))
-    with pytest.raises((EvidenceNotVerified, ValueError)) as e:
-        _resolve(w, p, ap, tmp_path, "provider_call_failed", ref=ref)
-    assert (getattr(e.value, "reason", None) in (None, "evidence_ref_not_a_failed_call")) and _phases(p) == ["intent"] and _resolved_events(tmp_path) == []
-
-
-def test_a_reference_to_a_failed_record_of_another_resource_is_refused(tmp_path):
-    from server_guard.model import Event
-    w, iid, ap, p = _unknown(tmp_path)
-    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", "i-9999", "agent", "NotPermitted", "evt-2"))
+    _link(p, ap, "req-mine")
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "someone-else", "NotPermitted", "req-theirs"))
     with pytest.raises(EvidenceNotVerified) as e:
-        _resolve(w, p, ap, tmp_path, "provider_call_failed", ref="evt-2")
+        _resolve(w, p, ap, tmp_path, "provider_call_failed")
+    assert e.value.reason == "failed_record_not_linked_to_this_call" and _phases(p) == ["intent"] and _resolved_events(tmp_path) == []
+
+
+def test_a_call_whose_request_id_was_never_received_stays_open_for_the_failed_call_path(tmp_path):
+    """호출 때 공급자의 요청 ID를 받지 못했다면(응답 유실·시간 초과) 어떤 실패 기록도 이 호출의 것임을 증명하지 못한다 — 계속 열어 둔다."""
+    from server_guard.model import Event
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "req-1"))
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, "provider_call_failed")
+    assert e.value.reason == "no_provider_request_id" and _phases(p) == ["intent"]
+
+
+def test_a_failed_record_without_a_request_id_cannot_match(tmp_path):
+    from server_guard.model import Event
+    w, iid, ap, p = _unknown(tmp_path)
+    _link(p, ap, "req-1")
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted"))
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, "provider_call_failed")
+    assert e.value.reason == "failed_record_not_linked_to_this_call"
+
+
+def test_a_failed_record_of_another_resource_never_counts(tmp_path):
+    from server_guard.model import Event
+    w, iid, ap, p = _unknown(tmp_path)
+    _link(p, ap, "req-2")
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", "i-9999", "agent", "NotPermitted", "req-2"))
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, "provider_call_failed")
     assert e.value.reason == "no_failed_call_record"
 
 
-def test_a_failed_record_without_an_event_id_cannot_be_referenced(tmp_path):
-    from server_guard.model import Event
+# ---- 호출 때 받은 요청 ID를 의도에 남긴다
+class _ErrorWithRequestId(CloudUnavailable):
+    request_id = "req-from-error-response"
+
+
+def test_the_executor_keeps_the_request_id_of_an_error_response_when_the_outcome_stays_unknown(tmp_path):
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+
+    def boom(rid, kind=None):
+        raise _ErrorWithRequestId("throttled")
+    w.fake.delete = boom
+    r = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=DurableIntentLog(p), **w.gate(ap, iid))
+    assert r.status == "UNKNOWN"
+    assert json.loads(p.read_text(encoding="utf-8"))[0]["provider_request_id"] == "req-from-error-response"
+
+
+def test_no_request_id_is_stored_when_the_error_carries_none(tmp_path):
     w, iid, ap, p = _unknown(tmp_path)
-    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted"))
-    with pytest.raises(EvidenceNotVerified) as e:
-        _resolve(w, p, ap, tmp_path, "provider_call_failed", ref="None")
-    assert e.value.reason == "evidence_ref_not_a_failed_call"
+    assert "provider_request_id" not in json.loads(p.read_text(encoding="utf-8"))[0]
 
 
 def test_the_cli_refuses_no_call_record_by_default_and_says_why(tmp_path, capsys, monkeypatch):

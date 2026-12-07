@@ -57,6 +57,15 @@ class IntentLog:
                 return True
         return False
 
+    def note_provider_request_id(self, request_id: str, provider_request_id: str) -> bool:
+        """호출 때 공급자가 오류 응답과 함께 돌려준 **요청 ID**를 열린 삭제 의도에 남긴다 — 나중에 `provider_call_failed` 해제가 공급자의 실패한 호출 기록이 **이 호출의 것인지** 대조하는 근거다.
+        열린 의도가 아니거나 이미 있으면 False(덮어쓰지 않는다)."""
+        for e in self.entries:
+            if e["request_id"] == request_id and e["phase"] == "intent" and e["action"] == "delete" and "provider_request_id" not in e:
+                e["provider_request_id"] = provider_request_id
+                return True
+        return False
+
     def begin_close_unflagged(self, request_id: str) -> bool:
         """복구의 「호출 전 중단」 닫기 **1단계**: 호출 표시가 **없는** 열린 의도를 「닫는 중」(`closing`)으로 바꾼다. 표시가 있거나 이미 열려 있지 않으면 False — 판단과 저장을 같은 잠금 안에서 한다.
         이 순간부터 실행 쪽의 호출 표시는 거부되고(`dispatching`은 열린 의도에만 된다), 다음 시작의 복구가 감사 기록을 마치고 닫는다(#300 3차 자동 리뷰)."""
@@ -229,6 +238,14 @@ class DurableIntentLog(IntentLog):
         with self._locked(True):
             self._load()
             if not super().dispatching(request_id, at):
+                return False
+            self._write()
+            return True
+
+    def note_provider_request_id(self, request_id: str, provider_request_id: str) -> bool:
+        with self._locked(True):
+            self._load()
+            if not super().note_provider_request_id(request_id, provider_request_id):
                 return False
             self._write()
             return True
@@ -820,7 +837,8 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
             return ExecResult("UNKNOWN", decision, audit)         # 성공으로 세지 않고 보류
         else:
             return ExecResult("UNKNOWN", decision, audit)         # 아직 있음 → 재게이트 뒤 다시
-    except CloudUnavailable:
+    except CloudUnavailable as exc:
+        _keep_provider_request_id(intents, approval.request_id, exc)   # 오류 응답을 받았다면 그 요청 ID를 남겨 둔다 — 나중에 실패 기록이 이 호출의 것인지 대조한다
         return ExecResult("UNKNOWN", decision, audit)
     except AccessDenied:
         intents.release(approval.request_id)                      # 권한이 막아 삭제가 일어나지 않았음이 확실하다 — 선점을 푼다(승인은 쓰지 않음)
@@ -843,6 +861,16 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     audit.append({"event": "executed", "request_id": approval.request_id, "resource_id": rid})
     audit.append({"event": "post_delete_check", "request_id": approval.request_id, "resource_id": rid, "code": code, "findings": ",".join(findings)})
     return ExecResult("EXECUTED", decision, audit)
+
+
+def _keep_provider_request_id(intents: Any, request_id: str, exc: BaseException) -> None:
+    """공급자의 오류 응답이 돌려준 요청 ID가 있으면 의도에 남긴다. 남기지 못해도(없음·저장 실패) 결과는 그대로 「불명」이다 — 요청 ID가 없으면 실패 해제가 닫히지 않을 뿐이다(실패-폐쇄)."""
+    rid = getattr(exc, "request_id", None)
+    if isinstance(rid, str) and rid:
+        try:
+            intents.note_provider_request_id(request_id, rid)
+        except Exception:                                           # noqa: BLE001
+            pass
 
 
 def _records_success(entry: Mapping[str, Any]) -> bool:
@@ -889,11 +917,11 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
     - 열린 표시 있는 삭제 의도가 아니거나, 호출 시각이 없거나, 호출 뒤 `min_wait`만큼 기다리지 않았으면 False(`min_wait`은 소유자가 정한다 ⬜ — 기본값이 없다).
     - 대상이 **지금도 그대로** 있음을 `cloud`로 다시 읽어 확인한다 — 사라졌거나 사라지는 중이거나 읽지 못하면 False(이미 일어난 삭제의 기록을 지우지 않는다: 다음 복구가 실행으로 확정한다).
     **현재 상태 조회만으로는 늦게 끝날 호출을 배제하지 못한다** — 그래서 증거(종류·참조)와 기다린 시간을 **감사 기록에 함께 남기고**(`dispatch_resolved`, 기록을 **먼저** 남긴 뒤 닫는다), 증거가 사실인지는
-    **증거 종류는 공급자 호출 기록(`cloud.delete_calls`)으로 검증한다**(A-3b): 이 대상의 성공한 삭제 호출이 있으면 어떤 종류로도 닫지 않는다. `provider_call_failed`는 `evidence_ref`가 **이 대상의 실패한
-    호출 기록의 이벤트 ID**와 같아야 닫는다(다른 실패 기록으로 현재 호출을 대신하지 않는다). `no_call_record_after_wait`(= 설계의 `released_unverified`)는 기록이 하나도 없어야 하고, 그에 더해
+    **증거 종류는 공급자 호출 기록(`cloud.delete_calls`)으로 검증한다**(A-3b): 이 대상의 성공한 삭제 호출이 있으면 어떤 종류로도 닫지 않는다. `provider_call_failed`는 **호출 때 공급자의 오류 응답이 돌려준 요청 ID를 의도에 저장해 두었고**, 이 대상의
+    실패한 호출 기록의 요청 ID가 그것과 같을 때만 닫는다(같은 자원의 다른 호출의 실패 기록으로 대신하지 않는다 — 요청 ID를 받지 못한 호출은 이 경로로 닫지 못한다). `no_call_record_after_wait`(= 설계의 `released_unverified`)는 기록이 하나도 없어야 하고, 그에 더해
     **자원 종류가 허용 목록(`duplicate_delete_harmless_kinds`, 없으면 `DUPLICATE_DELETE_HARMLESS_KINDS` — 지금은 비어 있다)에 있어야** 닫는다 — 기록이 없다는 것은 호출이 안 나갔다는 증거가 아니다.
     기록을 읽지 못하거나 조회 수단이 없으면 `EvidenceNotVerified`(닫지 않음). 닫으면 같은 대상의 **새 승인**으로 게이트를 처음부터 다시 통과할 수 있다(옛 승인은 이미 쓰인 것이다).
-    남는 한계: 사람이 가리킨 실패 기록이 **이 호출의 것**인지는 코드가 알 수 없고(요청 식별자를 호출 때 받아 두지 않는다) 성공 기록이 늦게 보이면 놓친다 ⬜."""
+    남는 한계: 오류 응답의 요청 ID가 CloudTrail `requestID`와 같은 값인지는 실제 AWS에서 확인하지 못했고 ⬜, 기록의 행위자(누가 불렀나)는 대조하지 않는다."""
     from .audit import FileAuditLog                                  # 순환 import를 피한다
     if not resolved_by.strip():
         raise ValueError("resolved_by가 비었다 — 누가 확인했는지 없이는 닫지 않는다")
@@ -928,7 +956,7 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
         intents.abort_resolve(request_id)
         return False
     try:
-        _verify_against_provider_records(cloud, res, dispatched, evidence_kind, evidence_ref,
+        _verify_against_provider_records(cloud, res, dispatched, evidence_kind, entry.get("provider_request_id"),
                                          DUPLICATE_DELETE_HARMLESS_KINDS if duplicate_delete_harmless_kinds is None else duplicate_delete_harmless_kinds)
     except BaseException:
         intents.abort_resolve(request_id)                              # 검증하지 못했다 — 열린 의도로 되돌린다(같은 명령을 다시 쓸 수 있다)
@@ -940,7 +968,7 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
     return True
 
 
-def _verify_against_provider_records(cloud: Any, res: Any, dispatched: datetime, evidence_kind: str, evidence_ref: str,
+def _verify_against_provider_records(cloud: Any, res: Any, dispatched: datetime, evidence_kind: str, provider_request_id: str | None,
                                      harmless_kinds: frozenset[str]) -> None:
     """공급자 호출 기록으로 해제 증거를 확인한다. 확인하지 못하면 `EvidenceNotVerified` — 「기록을 못 읽음」은 「기록 없음」이 아니다(실패-폐쇄)."""
     if evidence_kind == "no_call_record_after_wait" and res.kind not in harmless_kinds:
@@ -955,10 +983,12 @@ def _verify_against_provider_records(cloud: Any, res: Any, dispatched: datetime,
     if any(not c.error_code for c in calls):
         raise EvidenceNotVerified("provider_shows_successful_delete")        # 호출이 닿아 성공했다 — 대상이 아직 보여도 사라지는 중일 수 있다
     if evidence_kind == "provider_call_failed":
+        if not provider_request_id:
+            raise EvidenceNotVerified("no_provider_request_id")              # 호출 때 공급자의 요청 ID를 받지 못했다 — 어떤 실패 기록도 이 호출의 것임을 증명하지 못한다
         if not calls:
             raise EvidenceNotVerified("no_failed_call_record")
-        if not any(c.event_id and c.event_id == evidence_ref.strip() for c in calls):
-            raise EvidenceNotVerified("evidence_ref_not_a_failed_call")      # 사람이 가리킨 기록이 이 자원의 실패한 호출 기록이 아니다 — 다른 실패 기록으로 현재 호출을 대신하지 않는다
+        if not any(c.request_id == provider_request_id for c in calls):
+            raise EvidenceNotVerified("failed_record_not_linked_to_this_call")   # 같은 자원의 다른 호출의 실패 기록으로 이 호출을 닫지 않는다
     if evidence_kind == "no_call_record_after_wait" and calls:
         raise EvidenceNotVerified("call_records_exist")
 

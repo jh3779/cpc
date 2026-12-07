@@ -244,7 +244,7 @@
 - **Alternatives**: 자료의 문장마다 시험을 둔다 — 자료는 저장소 밖에 있고 자주 바뀌어 택하지 않음. 코드 줄 인용만 확인한다 — 인용 위치가 맞아도 적용 범위가 틀릴 수 있다.
 - **Status**: **Proposed**(에이전트 작업 습관, 소유자 확인 ⬜).
 - **Date**: 2026-12-05
-- **관련**: `gate.py:83-95`·`:147-149` · `pipeline.py:326-411` · `executor.py:203-247` · HANDOFF Failed Attempts 137.
+- **관련**: `gate.py:83-95`·`:147-149` · `pipeline.py:326-411` · `executor.py:212-264` · HANDOFF Failed Attempts 137.
 - **되돌리는 방법**: 이 항목을 `Superseded`로 바꾼다.
 
 ## DEC-025: 코드 줄을 바꾸는 PR은 문서의 `파일:줄` 인용도 같은 PR에서 옮긴다

@@ -248,8 +248,8 @@ class _ComputeMixin:
                 code = body["errorCode"]                              # 비어 있지 않은 문자열이면 실패한 호출
             else:                                                     # 숫자·객체·빈 값 — 실패 증거로도 성공 기록으로도 읽지 않는다(#305 자동 리뷰)
                 raise CloudUnavailable("cloudtrail_unparseable:errorCode")
-            event_id = e.get("EventId")
-            out.append(Event(e["EventTime"], name, resource_id, e.get("Username", ""), code, event_id if isinstance(event_id, str) and event_id else None))
+            req = body.get("requestID")
+            out.append(Event(e["EventTime"], name, resource_id, e.get("Username", ""), code, req if isinstance(req, str) and req else None))
         return out
 
     def _trail(self, event_name: str, since: datetime, wanted: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
