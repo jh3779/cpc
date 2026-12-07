@@ -9,14 +9,14 @@
 """
 from __future__ import annotations
 
-import hashlib
-import json
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from .pipeline import Item
 from .port import CloudError, NotFound
+from .tag_digest import digest_of
 
 CHOICES = ("cleanup", "keep")
 KNOWN_TAGS = ("env", "expires", "keep", "owner")                    # 태그 인식: 이 키만 뜻을 안다(나머지는 키 이름만 보여 준다)
@@ -25,6 +25,9 @@ EXTRA_CHANGED = "extra_resource_changed_since_confirmation"
 EXTRA_UNREADABLE = "extra_resource_tags_unreadable"
 EXTRA_KEPT = "extra_resource_kept_by_owner"
 EXTRA_CONFIRMED = "extra_resource_confirmed_cleanup"
+EXTRA_SERVER_RUNNING = "extra_server_running"                       # 확인한 서버가 실행 중 — 자동으로 멈추지 않고 소유자에게 되묻는다
+EXTRA_KIND_UNREADABLE = "extra_kind_unreadable"                     # 종류 전체를 조회하지 못했다 — 「추가 자원 없음」으로 보지 않는다
+ON_REQUEST_KINDS = ("function", "security_group", "instance_profile", "db_instance")   # 기본 목록에 없고 종류를 지정해야 보이는 종류(실제 어댑터의 `_ON_REQUEST_ONLY`)
 
 
 def _cpc_created(tags: dict[str, str]) -> bool:
@@ -59,14 +62,32 @@ class ExtraResource:
 
 
 def _digest(resource_id: str, kind: str, tags: tuple[tuple[str, str], ...]) -> str:
-    return hashlib.sha256(json.dumps([resource_id, kind, tags], ensure_ascii=False).encode("utf-8")).hexdigest()
+    return digest_of(resource_id, kind, tags)                           # 삭제 게이트가 지울 때 계산하는 값과 같다(`tag_digest.py`)
 
 
-def find_extra(cloud: Any, scope: tuple[str, str] = ("env", "test"), *, unreadable: list[tuple[str, str]] | None = None) -> list[ExtraResource]:
-    """추가 자원. 목록의 태그로 범위를 거른 뒤 **개별 조회로 태그를 다시 읽어** 다시 판정한다. 다시 읽지 못한 자원은 `unreadable`에 `(ID, 종류)`로 담고(넘기지 않으면 예외를 올린다)
-    조용히 빼지 않는다. 그 사이 사라진 자원(`NotFound`)만 건너뛴다."""
+def _listed(cloud: Any, unreadable_kinds: list[str] | None) -> list[Any]:
+    """기본 목록 + 기본 목록에 없는 종류를 **종류별로** 읽은 목록(ID·종류 중복 제거). 어떤 종류를 읽지 못하면 `unreadable_kinds`에 담고(넘기지 않으면 예외를 올린다)
+    조용히 「없음」으로 보지 않는다 — 실제 어댑터는 함수·보안 그룹·인스턴스 프로파일·DB를 종류를 지정해야만 돌려준다."""
+    seen: dict[tuple[str, str], Any] = {(r.kind, r.id): r for r in cloud.list_inventory()}
+    for kind in ON_REQUEST_KINDS:
+        try:
+            rows = cloud.list_inventory(kinds=(kind,))
+        except CloudError:
+            if unreadable_kinds is None:
+                raise
+            unreadable_kinds.append(kind)
+            continue
+        for r in rows:
+            seen.setdefault((r.kind, r.id), r)
+    return list(seen.values())
+
+
+def find_extra(cloud: Any, scope: tuple[str, str] = ("env", "test"), *, unreadable: list[tuple[str, str]] | None = None,
+               unreadable_kinds: list[str] | None = None) -> list[ExtraResource]:
+    """추가 자원. 목록의 태그로 범위를 거른 뒤 **개별 조회로 태그를 다시 읽어** 다시 판정한다. 다시 읽지 못한 자원은 `unreadable`에 `(ID, 종류)`로, 읽지 못한 종류는
+    `unreadable_kinds`에 담고(넘기지 않으면 예외를 올린다) 조용히 빼지 않는다. 그 사이 사라진 자원(`NotFound`)만 건너뛴다."""
     out: list[ExtraResource] = []
-    for listed in cloud.list_inventory():
+    for listed in _listed(cloud, unreadable_kinds):
         if _cpc_created(listed.tags) or not _in_scope(listed.tags, scope):
             continue
         try:
@@ -99,6 +120,7 @@ class ExtraDecisions:
     audit: Any
     approvers: frozenset[str]
     _by_id: dict[str, Decision] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)      # 감사 기록의 순서와 저장된 확인이 같도록 한 번에 하나씩
 
     def confirm(self, extra: ExtraResource, choice: str, confirmed_by: str) -> Decision:
         """`choice`가 `CHOICES`가 아니거나 `confirmed_by`가 승인자가 아니면 아무것도 기록하지 않고 `ValueError`. 감사 기록을 먼저 쓰고, 쓰지 못하면 확인도 남지 않는다."""
@@ -106,10 +128,11 @@ class ExtraDecisions:
             raise ValueError(f"choice must be one of {CHOICES}")
         if confirmed_by not in self.approvers:
             raise ValueError("confirmed_by is not an approver")
-        self.audit.append("extra_resource_decision", resource_id=extra.resource_id, actor=confirmed_by, code=choice,
-                          details={"digest": extra.digest, "kind": extra.kind, "tags": dict(extra.tags)})
         d = Decision(extra.resource_id, choice, extra.digest, confirmed_by)
-        self._by_id[extra.resource_id] = d
+        with self._lock:
+            self.audit.append("extra_resource_decision", resource_id=extra.resource_id, actor=confirmed_by, code=choice,
+                              details={"digest": extra.digest, "kind": extra.kind, "tags": dict(extra.tags)})
+            self._by_id[extra.resource_id] = d
         return d
 
     def get(self, resource_id: str) -> Decision | None:
@@ -125,7 +148,10 @@ class ExtraResourceProposer:
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
         out: list[Item] = []
         unreadable: list[tuple[str, str]] = []
-        found = find_extra(cloud, unreadable=unreadable)
+        unreadable_kinds: list[str] = []
+        found = find_extra(cloud, unreadable=unreadable, unreadable_kinds=unreadable_kinds)
+        for kind in unreadable_kinds:
+            out.append(Item(f"unchecked:{kind}", kind, "ask_owner", "none", EXTRA_KIND_UNREADABLE))
         for rid, kind in unreadable:
             out.append(Item(rid, kind, "ask_owner", "none", EXTRA_UNREADABLE))
         for e in sorted(found, key=lambda e: (e.kind, e.resource_id)):
@@ -145,13 +171,13 @@ class ExtraResourceProposer:
         ev = e.evidence + (("confirmed_by", d.confirmed_by),)
         if e.kind == "function":                                                    # 삭제 게이트가 아직 다루지 않는다(kind_not_supported) — 확인해도 사람에게 묻는다
             return Item(e.resource_id, e.kind, "ask_owner", "none", "extra_function_manual", ev)
-        if e.kind == "instance":                                                    # 서버는 멈춰 있으면 삭제, 실행 중이면 중지부터(D-099). 그 밖의 상태·읽지 못함은 묻는다
+        if e.kind == "instance":                                                    # 서버는 멈춰 있을 때만 삭제 후보. 실행 중이면 자동으로 멈추지 않고 묻는다(멈춤 요청의 무응답 처리는 소유자가 정하지 않았다)
             try:
                 state = cloud.get(e.resource_id).state
             except CloudError:
                 state = None
-            action = {"stopped": "delete", "running": "stop"}.get(state)
-            if action is None:
+            if state == "running":
+                return Item(e.resource_id, e.kind, "ask_owner", "none", EXTRA_SERVER_RUNNING, ev)
+            if state != "stopped":
                 return Item(e.resource_id, e.kind, "ask_owner", "none", "extra_server_state_unsettled", ev)
-            return Item(e.resource_id, e.kind, "cleanup", action, EXTRA_CONFIRMED, ev)
-        return Item(e.resource_id, e.kind, "cleanup", "delete", EXTRA_CONFIRMED, ev)
+        return Item(e.resource_id, e.kind, "cleanup", "delete", EXTRA_CONFIRMED, ev, tag_digest=d.digest)   # 확인한 때의 지문 — 승인 요청·승인을 거쳐 삭제 게이트가 지울 때 다시 대조한다

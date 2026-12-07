@@ -214,7 +214,7 @@ def test_a_resource_whose_tags_cannot_be_re_read_is_asked_about_not_silently_dro
 
 # ── 종류별 ──
 
-def test_a_confirmed_running_server_is_proposed_for_stop_first_and_a_stopped_one_for_deletion():
+def test_a_confirmed_running_server_is_asked_again_not_stopped_and_a_stopped_one_is_proposed_for_deletion():
     w = World()
     running, _ = w.instance_with_volume(tags=dict(OWNER_TAGS), stopped_ago=None)
     stopped, _ = w.instance_with_volume(tags=dict(OWNER_TAGS))
@@ -222,7 +222,7 @@ def test_a_confirmed_running_server_is_proposed_for_stop_first_and_a_stopped_one
     for rid in (running, stopped):
         dec.confirm(extra(w, rid), "cleanup", "owner")
     got = proposals(w, dec)
-    assert (got[running].label, got[running].action) == ("cleanup", "stop")                      # 서버는 중지부터(D-099)
+    assert (got[running].label, got[running].action, got[running].reason) == ("ask_owner", "none", "extra_server_running")   # 실행 중이면 자동으로 멈추지 않는다
     assert (got[stopped].label, got[stopped].action) == ("cleanup", "delete")
 
 

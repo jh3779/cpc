@@ -12,6 +12,7 @@ from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, Clo
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import protection_hold, volume_safety_hold
 from .stop_proof import backup_after_stop_hold
+from .tag_digest import tag_digest
 
 
 class Verdict(str, Enum):
@@ -35,6 +36,8 @@ class Approval:
     plan_digest: str | None = None
     # 서버 삭제 승인을 **받을 때 서버가 멈춰 있었고** 그때의 마지막 기동 시각(D-099 ①②). 멈춰 있지 않았으면 None — 그 승인으로는 서버를 지우지 않는다.
     target_started_at: datetime | None = None
+    # 추가 자원 정리 승인(D-101 ②)이 **확인을 받은 때의** 종류·ID·모든 태그 지문. 있으면 지울 때의 지문과 같아야 하고(빈 문자열도 값이다 → 거부), 없으면 검사하지 않는다.
+    target_tag_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +164,8 @@ def evaluate_delete(
         return _hold("collection_failed")
     if not in_scope(res, scope, scope_prefixes):
         return _deny("out_of_scope")
+    if approval.target_tag_digest is not None and tag_digest(res) != approval.target_tag_digest:
+        return _deny("tags_changed_after_approval")     # 확인·승인을 받은 뒤 태그가 하나라도 바뀌었다(D-101 ②)
 
     # 종류별 사전 조건
     if isinstance(res, LogGroup):
