@@ -173,6 +173,8 @@ def evaluate_delete(
             return _hold("role_usage_unknown")
         if users:
             return Decision(Verdict.HOLD, "role_in_use", tuple(f"role_in_use:{u}" for u in users))
+        if (code := profile.role_hold(cloud, res)) is not None:        # 사용처가 없어도 신뢰 정책의 주체가 EC2·Lambda 서비스 하나뿐이어야 한다(D-101 ④)
+            return _hold(code)
         return Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, SecurityGroup):
         # 서버나 다른 그룹의 규칙이 아직 쓰는 보안 그룹을 지우면 그쪽 연결·접속이 끊긴다(AWS도 `DependencyViolation`으로 거부하지만 규칙 참조는 비어 있다고 믿기 어렵다) —
