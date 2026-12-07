@@ -17,7 +17,7 @@ from botocore.stub import Stubber
 from moto import mock_aws
 
 from server_guard.block_integrity import BlockRef, check_block_integrity
-from server_guard.boto3_ebs import MAX_RESULTS, Boto3SnapshotBlockReader
+from server_guard.boto3_ebs import MAX_RESULTS, Boto3SnapshotBlockReader, ebs_client
 from server_guard.port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from server_guard.restore_budget import InMemoryBudgetLedger
 
@@ -37,7 +37,7 @@ def _b64sha(data: bytes) -> str:
 
 
 def _stubbed():
-    client = boto3.client("ebs", region_name="ap-northeast-2")
+    client = ebs_client(boto3.Session(region_name="ap-northeast-2"))
     return client, Stubber(client)
 
 
@@ -144,7 +144,7 @@ def test_every_client_error_becomes_a_cloud_error(code, expected, op):
 
 
 def test_timeouts_split_unknown_from_not_delivered():
-    client = boto3.client("ebs", region_name="ap-northeast-2")
+    client = ebs_client(boto3.Session(region_name="ap-northeast-2"))
 
     def read_timeout(**kw): raise ReadTimeoutError(endpoint_url="x")
     def connect_timeout(**kw): raise ConnectTimeoutError(endpoint_url="x")
@@ -182,7 +182,7 @@ def test_a_missing_snapshot_id_is_refused_before_any_call():
 # ---- moto: 목록 → 읽기 → 체크섬 → 검사기 ----
 @mock_aws
 def test_end_to_end_against_moto_through_the_integrity_checker():
-    client = boto3.client("ebs", region_name="ap-northeast-2")
+    client = ebs_client(boto3.Session(region_name="ap-northeast-2"))
     snap = client.start_snapshot(VolumeSize=1)["SnapshotId"]
     blocks = {0: b"a" * 512, 5: b"b" * 512}
     for idx, data in blocks.items():

@@ -19,6 +19,7 @@ from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError,
 
 from .aws_session import DEFAULT_REGION
 from .boto3_access import _AccessMixin
+from .boto3_block_check import _BlockCheckMixin
 from .boto3_common import (  # noqa: F401 — 공용 상수·헬퍼는 분리 전처럼 이 모듈에서도 보인다
     IAM_PATH, _BUSY, _DENIED, _EXISTS, _THROTTLE, _CommonMixin, _services, _statements,
 )
@@ -39,7 +40,7 @@ def self_terminate_user_data(minutes: int) -> str:
     """서버가 처음 켜질 때 한 번: `minutes`분 뒤 꺼지도록 예약한다. 꺼지면 InstanceInitiatedShutdownBehavior=terminate로 종료된다."""
     return f"#!/bin/bash\n# CPC: 만든 뒤 {int(minutes)}분에 스스로 꺼지고 종료된다(웹 실제 배포 모드의 안전장치)\nshutdown -h +{int(minutes)} || true\n"
 
-class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin):
+class Boto3Cloud(_ComputeMixin, _BlockCheckMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin):
     TAGS_NOT_READ = frozenset({"log_group", "function"})    # 이 어댑터는 이 종류의 태그를 읽지 않는다(`_log_groups`·`_functions`가 `tags={}`) — 생성 뒤 재확인이 '없음'으로 오판하지 않는다(`provision.tags_not_read`). 읽으려면 `logs:ListTagsForLogGroup`·`lambda:ListTags` 권한이 필요하다 ⬜
     def __init__(self, region: str = DEFAULT_REGION, session: Any | None = None,
                  activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
