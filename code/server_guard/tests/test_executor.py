@@ -11,6 +11,13 @@ from server_guard.wrappers import Policy
 from conftest import World
 
 
+@pytest.fixture(autouse=True)
+def _instances_are_on_the_allow_list(monkeypatch):
+    """이 파일은 해제의 흐름(선점·감사·복구)을 본다 — 「기록 없음」 경로의 허용 목록은 열어 두고, 기본값(빈 목록)은 `test_resolve_provider_records.py`가 본다."""
+    from server_guard import executor
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset({"instance"}))
+
+
 def run_delete(w, approval, rid):
     return execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, **w.gate(approval, rid))
 
@@ -95,7 +102,7 @@ def test_failure_before_apply_is_unknown_not_success_then_the_owner_resolves_and
     new = w.approval(iid, request_id="req-new")
     assert run_delete(w, new, iid).decision.code == "call_outcome_unknown"   # 열려 있는 동안 새 승인도 같은 대상의 삭제를 부르지 못한다
     assert resolve_unknown_dispatch(w.intents, ap.request_id, cloud=w.cloud, audit=AuditLog(w.clock.now), resolved_by="owner",
-                                    evidence_kind="provider_call_failed", evidence_ref="공급자 이벤트: 요청 거부 확인",
+                                    evidence_kind="no_call_record_after_wait", evidence_ref="CloudTrail 조회: 공급자에 닿기 전에 실패한 호출 — 삭제 호출 기록 없음",
                                     now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))      # 사람이 확인해 닫는다(증거·기다린 시간·감사 기록)
     assert run_delete(w, new, iid).status == "EXECUTED"
     assert len(delete_events(w, iid)) == 1

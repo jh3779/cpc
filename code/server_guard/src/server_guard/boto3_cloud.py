@@ -341,7 +341,17 @@ _ON_REQUEST_ONLY = frozenset({"function", "security_group", "instance_profile", 
 
 
 def _translate(exc: Exception) -> Exception | None:
-    """botocore 예외를 CloudPort 예외로 바꾼다. 실행기·게이트는 CloudPort 예외만 안다(바꾸지 않으면 거부·장애가 예외로 새어 나간다)."""
+    """botocore 예외를 CloudPort 예외로 바꾼다. 실행기·게이트는 CloudPort 예외만 안다(바꾸지 않으면 거부·장애가 예외로 새어 나간다).
+    공급자가 **오류 응답**을 돌려줬다면 그 요청 ID를 `request_id`로 붙인다 — 실행기가 결과 불명의 삭제 의도에 남겨 두고 나중에 공급자 호출 기록과 대조한다(응답이 없던 시간 초과·연결 실패에는 없다)."""
+    mapped = _translate_kind(exc)
+    if mapped is not None and isinstance(exc, ClientError):
+        rid = exc.response.get("ResponseMetadata", {}).get("RequestId")
+        if isinstance(rid, str) and rid:
+            mapped.request_id = rid                          # type: ignore[attr-defined]
+    return mapped
+
+
+def _translate_kind(exc: Exception) -> Exception | None:
     if isinstance(exc, ClientError):
         code = exc.response.get("Error", {}).get("Code", "")
         if code in _DENIED:
