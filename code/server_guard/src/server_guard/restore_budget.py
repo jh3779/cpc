@@ -96,16 +96,19 @@ class _Base:
         return reservation
 
     def finish(self, reservation: Reservation, *, ok: bool) -> bool:
-        """결과 기록. 기록했으면 `True`, 저장하지 못했으면 `False` — 호출자는 `False`에서 검사를 이어 성공으로 끝내지 않는다. 저장하지 못해도 예약은 `reserved`로 남아 같은 수로 세어진다.
+        """결과 기록. 기록했으면 `True`, 저장하지 못했거나 그 예약 행(번호·검사·API 일치)이 원장에 없으면 `False` — 호출자는 `False`에서 검사를 이어 성공으로 끝내지 않는다. 저장하지 못해도 예약은 `reserved`로 남아 같은 수로 세어진다.
         이미 닫힌 예약에는 아무것도 바꾸지 않는다."""
+        held = False
         try:
             with self._transaction() as records:
                 for r in records:
-                    if r["seq"] == reservation.seq and r["state"] == "reserved":
-                        r["state"] = "done" if ok else "failed"
+                    if r["seq"] == reservation.seq and r["check_id"] == reservation.check_id and r.get("api") == reservation.api and r["state"] != "refused":
+                        held = True                                           # 번호·검사·API가 모두 같은 예약 행이 있어야 「기록했다」
+                        if r["state"] == "reserved":
+                            r["state"] = "done" if ok else "failed"
         except (OSError, RestoreCheckBudget):
             return False
-        return True
+        return held
 
     def used_for_check(self, check_id: str) -> int:
         with self._transaction() as records:

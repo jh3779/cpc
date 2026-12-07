@@ -190,3 +190,13 @@ def test_a_check_stops_and_is_not_a_success_when_a_call_result_cannot_be_recorde
     result, _ = run(reader, ledger=_FinishFails(api))
     assert result.check.status != "SUCCEEDED" and result.check.reason == "ledger_record_failed"
     assert reader.read_calls <= 1 and (api == "GetSnapshotBlock" or reader.read_calls == 0)        # 저장하지 못한 뒤에는 더 읽지 않는다
+
+
+@pytest.mark.parametrize("where,error", [
+    ("ListSnapshotBlocks", AccessDenied("ebs:ListSnapshotBlocks")), ("ListSnapshotBlocks", CloudTimeout("list")),
+    ("GetSnapshotBlock", AccessDenied("ebs:GetSnapshotBlock")), ("GetSnapshotBlock", CloudTimeout("read"))])
+def test_a_call_error_path_also_puts_a_failed_result_record_first(where, error):
+    """#310 2차 자동 리뷰(선택): 권한 거부·호출 오류 경로에서도 결과를 원장에 남기지 못했으면 그 사실이 먼저 보고된다(「검사하지 않음」·호출 실패로 가리지 않는다)."""
+    reader = FakeReader(5, list_error=error if where == "ListSnapshotBlocks" else None, read_error=error if where == "GetSnapshotBlock" else None)
+    result, _ = run(reader, ledger=_FinishFails(where))
+    assert result.check.status != "SUCCEEDED" and result.check.reason == "ledger_record_failed"
