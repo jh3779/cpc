@@ -11,6 +11,13 @@ from server_guard.wrappers import Policy
 from conftest import World
 
 
+@pytest.fixture(autouse=True)
+def _instances_are_on_the_allow_list(monkeypatch):
+    """이 파일은 해제의 흐름(선점·감사·복구)을 본다 — 「기록 없음」 경로의 허용 목록은 열어 두고, 기본값(빈 목록)은 `test_resolve_provider_records.py`가 본다."""
+    from server_guard import executor
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset({"instance"}))
+
+
 def run_delete(w, approval, rid):
     return execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, **w.gate(approval, rid))
 

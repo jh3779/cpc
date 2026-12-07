@@ -180,6 +180,7 @@ class Event:
     resource_id: str
     actor: str
     error_code: str | None = None   # 공급자가 호출을 거부·실패시킨 기록이면 그 오류 코드, 성공한 호출이면 None(`CloudPort.delete_calls`만 채운다)
+    event_id: str | None = None     # 공급자 기록의 이벤트 ID(CloudTrail `EventId`) — 해제 증거가 어느 호출 기록을 가리키는지 대조하는 데 쓴다(`delete_calls`만 채운다)
 
 
 # 볼륨을 서버에 붙이거나 떼는 CloudTrail 기록(D-099 안전망) — 백업 뒤에 내용이 바뀌었을 수 있다는 신호.

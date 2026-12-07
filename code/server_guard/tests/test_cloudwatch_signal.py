@@ -351,3 +351,27 @@ def test_unreadable_delete_records_are_unknown_not_absent(moto, monkeypatch, fai
     monkeypatch.setattr(moto.cloud.ct, "lookup_events", lookup_events)
     with pytest.raises(AccessDenied if failure == "denied" else CloudUnavailable):
         moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
+
+
+@pytest.mark.parametrize("error_code", [123, {"a": 1}, "", None, ["x"], True])
+def test_a_malformed_error_code_is_unreadable_not_a_failed_call(moto, monkeypatch, error_code):
+    """`errorCode`는 키가 없으면 성공, 비어 있지 않은 문자열이면 실패다 — 그 밖의 값을 실패 증거로 읽지 않는다(#305 자동 리뷰)."""
+    import json
+    now = datetime.now(timezone.utc)
+    body = {"requestParameters": {"instancesSet": {"items": [{"instanceId": "i-mine"}]}}, "errorCode": error_code}
+    rec = {"EventName": "TerminateInstances", "EventTime": now, "EventId": "e-1", "CloudTrailEvent": json.dumps(body)}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: {"Events": [rec]})
+    with pytest.raises(CloudUnavailable):
+        moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
+
+
+def test_delete_calls_carry_the_cloudtrail_event_id_and_distinguish_absent_from_present_error_codes(moto, monkeypatch):
+    import json
+    now = datetime.now(timezone.utc)
+    ok = {"requestParameters": {"instancesSet": {"items": [{"instanceId": "i-mine"}]}}}
+    bad = {**ok, "errorCode": "Client.OperationNotPermitted"}
+    recs = [{"EventName": "TerminateInstances", "EventTime": now, "EventId": "e-ok", "CloudTrailEvent": json.dumps(ok)},
+            {"EventName": "TerminateInstances", "EventTime": now, "EventId": "e-bad", "CloudTrailEvent": json.dumps(bad)}]
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: {"Events": recs})
+    got = moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
+    assert [(c.event_id, c.error_code) for c in got] == [("e-ok", None), ("e-bad", "Client.OperationNotPermitted")]

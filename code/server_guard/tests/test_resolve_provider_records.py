@@ -2,13 +2,16 @@
 
 불변식 — ① 공급자 기록에 이 대상의 **성공한 삭제 호출**이 있으면 어떤 증거 종류로도 닫지 않는다 ② `provider_call_failed`는 실패한 호출 기록이 있어야 닫는다
 ③ `no_call_record_after_wait`는 조회 구간에 기록이 하나도 없어야 닫는다 ④ 기록을 못 읽거나(권한·장애·미지원·응답 이상) 조회 수단이 없으면 닫지 않는다(실패-폐쇄)
-⑤ 닫지 못한 경우 의도는 열린 채 그대로이고 감사 기록 `dispatch_resolved`도 없다(다시 시도할 수 있다) ⑥ 호출 시각보다 약간 이른 기록도 시계 어긋남으로 보고 센다.
+⑤ 닫지 못한 경우 의도는 열린 채 그대로이고 감사 기록 `dispatch_resolved`도 없다(다시 시도할 수 있다) ⑥ 호출 시각보다 약간 이른 기록도 시계 어긋남으로 보고 센다
+⑦ `no_call_record_after_wait`(= 설계의 `released_unverified`)는 **중복 삭제 호출이 무해하다고 확인해 고정한 자원 종류의 허용 목록**에 있을 때만 닫는다 — 목록은 기본으로 비어 있다(블랙보드 설계 3-6 ③)
+⑧ `provider_call_failed`는 `evidence_ref`가 **공급자의 실패한 호출 기록의 이벤트 ID**와 같을 때만 닫는다(같은 자원의 다른 실패 기록으로 현재 호출의 실패를 대신하지 않는다).
 모의 환경이며 실제 AWS의 CloudTrail 동작은 ⬜."""
 import json
 from datetime import timedelta
 
 import pytest
 
+from server_guard import executor
 from server_guard.audit import FileAuditLog
 from server_guard.executor import (DurableIntentLog, EvidenceNotVerified, PROVIDER_CLOCK_SKEW, execute_delete,
                                    resolve_unknown_dispatch, resume)
@@ -16,6 +19,12 @@ from server_guard.gate import Ledger
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotSupported
 
 from conftest import World
+
+
+@pytest.fixture(autouse=True)
+def _instances_are_on_the_allow_list(monkeypatch):
+    """이 파일의 대부분은 해제 검증의 기록 대조를 본다 — 허용 목록이 열려 있다고 두고, 목록 자체는 아래 전용 시험이 기본값(빈 목록)으로 본다."""
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset({"instance"}))
 
 
 def _world():
@@ -39,10 +48,10 @@ def _phases(p):
     return [e["phase"] for e in json.loads(p.read_text(encoding="utf-8"))]
 
 
-def _resolve(w, p, ap, tmp_path, kind="no_call_record_after_wait", cloud=None):
+def _resolve(w, p, ap, tmp_path, kind="no_call_record_after_wait", cloud=None, ref="CloudTrail 조회"):
     audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
     return resolve_unknown_dispatch(DurableIntentLog(p), ap.request_id, cloud=cloud or w.cloud, audit=audit, resolved_by="owner", evidence_kind=kind,
-                                    evidence_ref="CloudTrail 조회", now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))
+                                    evidence_ref=ref, now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))
 
 
 def _resolved_events(tmp_path):
@@ -67,6 +76,7 @@ def test_the_fake_cloud_records_successful_and_refused_delete_calls_but_not_call
         w.cloud.delete(iid)                                                       # 공급자에 닿기 전에 실패 — 기록이 없다
     calls = w.fake.delete_calls(iid, "instance", since)
     assert [(c.name, c.error_code) for c in calls] == [("TerminateInstances", "NotPermitted")]
+    assert calls[0].event_id                                                       # 실패한 호출 기록은 이벤트 ID를 가진다(해제 증거 참조의 대상)
     w.fake.protect(iid, termination_protection=False)
     w.fake.delete(iid)
     calls = w.fake.delete_calls(iid, "instance", since)
@@ -100,7 +110,7 @@ def test_a_successful_delete_call_in_the_provider_record_blocks_every_evidence_k
 
 def test_no_call_record_is_refused_when_a_failed_call_record_exists(tmp_path):
     w, iid, ap, p = _unknown(tmp_path)
-    w.fake._failed_calls.append(__import__("server_guard.model", fromlist=["Event"]).Event(w.clock.now(), "TerminateInstances", iid, "agent", "NotPermitted"))
+    w.fake._failed_calls.append(__import__("server_guard.model", fromlist=["Event"]).Event(w.clock.now(), "TerminateInstances", iid, "agent", "NotPermitted", "evt-1"))
     with pytest.raises(EvidenceNotVerified) as e:
         _resolve(w, p, ap, tmp_path, "no_call_record_after_wait")
     assert e.value.reason == "call_records_exist" and _phases(p) == ["intent"]
@@ -113,8 +123,8 @@ def test_provider_call_failed_needs_a_failed_call_record_and_closes_with_one(tmp
     assert e.value.reason == "no_failed_call_record" and _phases(p) == ["intent"]
     from server_guard.model import Event
     at = _dispatched_at(p)
-    w.fake._failed_calls.append(Event(at + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted"))
-    assert _resolve(w, p, ap, tmp_path, "provider_call_failed") is True and _phases(p) == ["closed"]
+    w.fake._failed_calls.append(Event(at + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "evt-1"))
+    assert _resolve(w, p, ap, tmp_path, "provider_call_failed", ref="evt-1") is True and _phases(p) == ["closed"]
 
 
 @pytest.mark.parametrize("exc", [AccessDenied("x"), CloudUnavailable("x"), NotSupported("x"), CloudTimeout("x")])
@@ -183,3 +193,70 @@ def test_the_cli_prints_the_reason_and_exits_1_when_the_evidence_is_not_verified
                             "--evidence-kind", "no_call_record_after_wait", "--evidence-ref", "x", "--min-wait-minutes", "30"],
                            cloud=w.cloud, now=w.clock.now() + timedelta(hours=1))
     assert code == 1 and "provider_shows_successful_delete" in capsys.readouterr().out and _phases(p) == ["intent"]
+
+
+# ---- #305 자동 리뷰 반영: 허용 목록 · 실패 기록과 현재 요청의 연결
+def test_the_allow_list_is_empty_by_default_so_no_call_record_cannot_close_anything(tmp_path, monkeypatch):
+    """기록이 없다는 것은 호출이 안 나갔다는 증거가 아니다(기록이 늦게 보일 수 있다) — 중복 호출이 무해하다고 확인한 종류만 이 경로로 닫는다(설계 3-6 ③)."""
+    monkeypatch.undo()                                                                  # 이 파일의 자동 허용 목록을 되돌려 코드의 기본값을 본다
+    assert executor.DUPLICATE_DELETE_HARMLESS_KINDS == frozenset()
+    w, iid, ap, p = _unknown(tmp_path)
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path)
+    assert e.value.reason == "duplicate_call_safety_unconfirmed" and _phases(p) == ["intent"] and _resolved_events(tmp_path) == []
+
+
+def test_an_allow_list_for_another_kind_does_not_open_this_kind(tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset({"volume", "db_instance"}))
+    w, iid, ap, p = _unknown(tmp_path)
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path)
+    assert e.value.reason == "duplicate_call_safety_unconfirmed"
+
+
+def test_the_allow_list_does_not_loosen_the_failed_call_path(tmp_path, monkeypatch):
+    """허용 목록은 「기록 없음」 경로만 연다 — 실패 증거 경로는 목록과 무관하게 기록 대조가 필요하다."""
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset())
+    from server_guard.model import Event
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "evt-9"))
+    assert _resolve(w, p, ap, tmp_path, "provider_call_failed", ref="evt-9") is True
+
+
+@pytest.mark.parametrize("ref", ["CloudTrail 조회", "evt-other", "", " evt-1 x"])
+def test_provider_call_failed_needs_the_reference_to_name_a_failed_call_record(tmp_path, ref):
+    """같은 자원에 실패한 호출 기록이 있어도, 사람이 가리킨 그 기록이 아니면 현재 호출의 실패로 인정하지 않는다."""
+    from server_guard.model import Event
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted", "evt-1"))
+    with pytest.raises((EvidenceNotVerified, ValueError)) as e:
+        _resolve(w, p, ap, tmp_path, "provider_call_failed", ref=ref)
+    assert (getattr(e.value, "reason", None) in (None, "evidence_ref_not_a_failed_call")) and _phases(p) == ["intent"] and _resolved_events(tmp_path) == []
+
+
+def test_a_reference_to_a_failed_record_of_another_resource_is_refused(tmp_path):
+    from server_guard.model import Event
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", "i-9999", "agent", "NotPermitted", "evt-2"))
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, "provider_call_failed", ref="evt-2")
+    assert e.value.reason == "no_failed_call_record"
+
+
+def test_a_failed_record_without_an_event_id_cannot_be_referenced(tmp_path):
+    from server_guard.model import Event
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._failed_calls.append(Event(_dispatched_at(p) + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted"))
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, "provider_call_failed", ref="None")
+    assert e.value.reason == "evidence_ref_not_a_failed_call"
+
+
+def test_the_cli_refuses_no_call_record_by_default_and_says_why(tmp_path, capsys, monkeypatch):
+    from server_guard import l2_resolve
+    monkeypatch.undo()
+    w, iid, ap, p = _unknown(tmp_path)
+    code = l2_resolve.main(["--intents", str(p), "--audit", str(tmp_path / "audit.jsonl"), "--request-id", ap.request_id, "--resolved-by", "owner",
+                            "--evidence-kind", "no_call_record_after_wait", "--evidence-ref", "x", "--min-wait-minutes", "30"],
+                           cloud=w.cloud, now=w.clock.now() + timedelta(hours=1))
+    assert code == 1 and "duplicate_call_safety_unconfirmed" in capsys.readouterr().out and _phases(p) == ["intent"]

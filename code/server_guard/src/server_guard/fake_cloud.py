@@ -434,7 +434,9 @@ class FakeCloud:
         try:
             self._delete_checked(resource_id, res)
         except CloudError as exc:                                  # 서비스가 호출을 거부했다 — 호출은 닿았으므로 공급자 기록에 실패로 남는다(삭제 이벤트가 아니므로 `_events`에는 넣지 않는다)
-            self._failed_calls.append(Event(self.clock.now(), self._DELETE_NAMES.get(res.kind, "Delete"), resource_id, "agent", type(exc).__name__))
+            self._counters["failed_call"] = self._counters.get("failed_call", 0) + 1
+            self._failed_calls.append(Event(self.clock.now(), self._DELETE_NAMES.get(res.kind, "Delete"), resource_id, "agent", type(exc).__name__,
+                                            f"fake-failed-call-{self._counters['failed_call']}"))
             raise
 
     def _delete_checked(self, resource_id: str, res: Any) -> None:

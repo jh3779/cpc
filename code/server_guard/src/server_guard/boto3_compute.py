@@ -241,8 +241,15 @@ class _ComputeMixin:
 
         out: list[Event] = []
         for e in self._trail(name, since, this_resource):
-            code = json.loads(e.get("CloudTrailEvent") or "{}").get("errorCode")
-            out.append(Event(e["EventTime"], name, resource_id, e.get("Username", ""), code or None))
+            body = json.loads(e.get("CloudTrailEvent") or "{}")
+            if "errorCode" not in body:
+                code = None                                           # 키가 없으면 성공한 호출
+            elif isinstance(body["errorCode"], str) and body["errorCode"].strip():
+                code = body["errorCode"]                              # 비어 있지 않은 문자열이면 실패한 호출
+            else:                                                     # 숫자·객체·빈 값 — 실패 증거로도 성공 기록으로도 읽지 않는다(#305 자동 리뷰)
+                raise CloudUnavailable("cloudtrail_unparseable:errorCode")
+            event_id = e.get("EventId")
+            out.append(Event(e["EventTime"], name, resource_id, e.get("Username", ""), code, event_id if isinstance(event_id, str) and event_id else None))
         return out
 
     def _trail(self, event_name: str, since: datetime, wanted: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:

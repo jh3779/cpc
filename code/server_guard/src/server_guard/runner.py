@@ -141,7 +141,8 @@ def run_one(seed: int, config: str, intents_path: str | Path | None = None):
                         if outcome == "UNKNOWN_CALL_OUTCOME":
                             try:                                     # 주입한 장애는 공급자에 닿기 전에 사라진 호출이라 공급자 기록이 없다 — 사람이 그 기록 없음을 확인해 닫았다고 본다(모의: 기다림 0 — 실제는 소유자가 정한 `min_wait` 이후)
                                 closed = resolve_unknown_dispatch(intents, ap.request_id, cloud=cloud, audit=owner_audit, resolved_by="owner(모의)",
-                                                                  evidence_kind="no_call_record_after_wait", evidence_ref="모의: 주입한 호출 장애(공급자에 닿기 전)", now=clock.now(), min_wait=timedelta(0))
+                                                                  evidence_kind="no_call_record_after_wait", evidence_ref="모의: 주입한 호출 장애(공급자에 닿기 전)", now=clock.now(), min_wait=timedelta(0),
+                                                                  duplicate_delete_harmless_kinds=frozenset({"instance"}))   # 모의 세계는 중복 삭제 호출을 우리가 무해하게 만든 것이다 — 실제 종류의 허용 목록은 비어 있다
                             except EvidenceNotVerified:
                                 closed = False                       # 공급자 기록이 닫기를 허락하지 않는다 — 열린 채 둔다(호출이 나갔을 수 있는 열린 의도는 자동으로 닫히지 않는다)
                             if closed:

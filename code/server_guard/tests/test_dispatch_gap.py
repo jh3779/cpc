@@ -20,6 +20,13 @@ from server_guard.gate import Ledger
 from conftest import World
 
 
+@pytest.fixture(autouse=True)
+def _instances_are_on_the_allow_list(monkeypatch):
+    """이 파일은 해제의 흐름(선점·감사·복구)을 본다 — 「기록 없음」 경로의 허용 목록은 열어 두고, 기본값(빈 목록)은 `test_resolve_provider_records.py`가 본다."""
+    from server_guard import executor
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset({"instance"}))
+
+
 def _world():
     w = World(); iid, vid = w.instance_with_volume(); w.backup(vid)
     return w, iid
@@ -294,6 +301,8 @@ def test_if_the_resolve_audit_record_cannot_be_saved_the_intent_stays_open(tmp_p
     with pytest.raises(OSError):
         _resolve(w, intents, ap.request_id, audit)
     monkeypatch.undo()
+    from server_guard import executor                                              # undo가 자동 허용 목록도 되돌렸다 — 다시 연다
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset({"instance"}))
     assert _phases(p) == ["resolving"]                                             # 해제를 선점한 채 멈췄다 — 새 승인은 계속 막히고 복구도 건드리지 않는다
     assert _resolve(w, intents, ap.request_id, audit) is True and _phases(p) == ["closed"]   # 같은 명령을 다시 실행하면 이어서 닫는다
 
