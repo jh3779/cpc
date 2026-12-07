@@ -239,5 +239,5 @@ aws: [ERROR]: An error occurred (NoSuchEntity) when calling the GetInstanceProfi
 - 이하 요약 ✅(위 출력의 범위 안): 시드니(ap-southeast-2)·서울(ap-northeast-2) 각각의 종료되지 않은 EC2 · EBS 볼륨 · 자기 스냅샷 · 자기 AMI · 탄력 IP · `sg-`/`sgcmp`/`server-guard` 이름의 보안 그룹 · RDS 인스턴스 · RDS 수동 스냅샷 · CloudFormation 스택 · CloudWatch 알람 · Lambda 함수 · 로그 그룹 · AWS Backup 금고, 그리고 IAM의 같은 이름 규칙의 역할 · 인스턴스 프로파일 · 관리형 정책이 `(없음)`. 사용자 `sg-tester`는 `NoSuchEntity`. 남은 IAM 사용자 이름은 옮기지 않는다.
 - 이 범위에는 시작용 역할 `sg-start-test`와 권한 스택 `sg-start-permissions`도 들어간다 — 둘 다 보이지 않았다.
 - **배포한 계정이 맞는가** ⚠️(소유자 보고): 소유자가 점검에 쓴 프로파일의 계정 번호와 로컬 배포 승인 파일의 `account`를 값을 화면에 찍지 않고 비교해 「같은 계정」이라고 알려 왔다.
-- **점검하지 않은 것** ⬜: 두 리전 밖, S3, Resource Explorer, 서비스 연결 역할, 청구액, 팀 계정, 삭제 호출의 성공 여부(CloudTrail의 오류 코드). **지금 없다는 것이 CPC의 삭제 호출이 성공해서 없어졌다는 증거는 아니다.**
-- CPC의 상태 파일은 이 점검으로 바뀌지 않았다 — `teardown.status = running`을 닫는 일은 남아 있다 ⬜.
+- **[알려진 한계]** **점검하지 않은 것** ⬜([알려진 한계 목록](../../../docs/03_safety-systems/알려진-한계-목록-20261207.md) K-14·K-15): 두 리전 밖, S3, Resource Explorer, 서비스 연결 역할, 청구액, 팀 계정, 삭제 호출의 성공 여부(CloudTrail의 오류 코드). **지금 없다는 것이 CPC의 삭제 호출이 성공해서 없어졌다는 증거는 아니다.**
+- **[알려진 한계]**(K-14): CPC의 상태 파일은 이 점검으로 바뀌지 않았다 — `teardown.status = running`을 닫는 일은 남아 있다 ⬜.
