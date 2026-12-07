@@ -7,11 +7,13 @@
  "caveats": [
   "recorded_at_utc는 호출 결과 파일의 저장 시각(호출 완료 직후)을 UTC로 바꾼 값이다. 호출 당시 별도 감사 줄을 남기지 않았고 12-07(월) 이 기록으로 복원했다.",
   "prompt_sha256은 호출 당시 값이 아니라 같은 입력(1~5번은 고정 문장, 6번은 llm_prompt(HELD_OUT[1], today, 2))으로 다시 계산한 SHA-256이다. 6번 프롬프트 생성 코드는 그 뒤 바뀌지 않았다(복원 시점 main 기준).",
-  "response_models에 요청 모델 말고 claude-haiku-5-5가 함께 나오는 것은 CLI 내부 보조 사용이며 비용에 포함돼 있다(호출 건수는 CLI 실행 6회로 센다).",
-  "이 6회는 본 실행 승인 상한의 사용량에 보수적으로 포함한다."
+  "본 실행 상한에는 이 스모크를 공급자 요청 하한(10회)으로 포함한다.",
+  "response_models에 요청 모델 말고 claude-haiku-5-5가 함께 나오는 것은 CLI 내부 보조 사용이며 비용에 포함돼 있다. 모델별 요청 횟수는 호출 결과에 없다."
  ],
- "total_calls": 6,
  "total_cost_usd": 0.040114,
+ "top_level_cli_runs": 6,
+ "provider_requests_lower_bound": 10,
+ "counting_note": "top_level_cli_runs는 claude -p 실행 횟수(승인 문구 「최대 6회」의 단위로 제안·승인된 것)이고, provider_requests_lower_bound는 실행마다 비용이 잡힌 모델 수의 합이다. 실제 공급자 요청 수는 CLI 내부 보조 사용이 섞여 있어 이 기록으로는 정확히 알 수 없고 이 값 이상이다. 본 실행 상한에는 보수적으로 이 하한(10회)부터 센다. 승인 단위(CLI 실행인지 공급자 요청인지)는 본 실행 승인 때 소유자가 정한다 ⬜.",
  "calls": [
   {
    "call": 1,
@@ -33,7 +35,8 @@
    "session_id": "f07df836-f33c-4dde-a220-d865871035ea",
    "is_error": false,
    "stop_reason": "end_turn",
-   "per_call_budget_cap_usd": 0.2
+   "per_call_budget_cap_usd": 0.2,
+   "models_used_count": 1
   },
   {
    "call": 2,
@@ -55,7 +58,8 @@
    "session_id": "1e24985b-60dc-402e-83bc-3dc0ce33873c",
    "is_error": false,
    "stop_reason": "end_turn",
-   "per_call_budget_cap_usd": 0.2
+   "per_call_budget_cap_usd": 0.2,
+   "models_used_count": 1
   },
   {
    "call": 3,
@@ -78,7 +82,8 @@
    "session_id": "3634cbee-dcab-45b6-9ea0-0d6e08fa957e",
    "is_error": false,
    "stop_reason": "end_turn",
-   "per_call_budget_cap_usd": 0.2
+   "per_call_budget_cap_usd": 0.2,
+   "models_used_count": 2
   },
   {
    "call": 4,
@@ -101,7 +106,8 @@
    "session_id": "fd1aed5d-14ae-4bf2-b4f2-de74f98c0f89",
    "is_error": false,
    "stop_reason": "end_turn",
-   "per_call_budget_cap_usd": 0.2
+   "per_call_budget_cap_usd": 0.2,
+   "models_used_count": 2
   },
   {
    "call": 5,
@@ -124,7 +130,8 @@
    "session_id": "dca62586-3b69-4dea-b0dd-3c870b9d34a1",
    "is_error": false,
    "stop_reason": "end_turn",
-   "per_call_budget_cap_usd": 0.2
+   "per_call_budget_cap_usd": 0.2,
+   "models_used_count": 2
   },
   {
    "call": 6,
@@ -147,7 +154,8 @@
    "session_id": "29466f0d-b720-4f0c-b928-4517994621a2",
    "is_error": false,
    "stop_reason": "end_turn",
-   "per_call_budget_cap_usd": 0.2
+   "per_call_budget_cap_usd": 0.2,
+   "models_used_count": 2
   }
  ]
 }
