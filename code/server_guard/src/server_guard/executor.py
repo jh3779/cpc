@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum, StrEnum
@@ -22,6 +23,9 @@ from .model import LogGroup, OldestLogEvent
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, protection_hold, recheck_after_delete
+
+
+_IN_MEMORY_RESOLVE_LOCK = threading.Lock()                          # 메모리 의도 기록(`IntentLog`)의 해제를 한 번에 하나만 돌린다(`IntentLog.exclusive_resolve`)
 
 
 UNRESOLVED_RESULTS = frozenset({"UNKNOWN", "UNKNOWN_CALL_OUTCOME"})   # `resume`이 결과를 확정하지 못한 의도 — 적용됐는지 모른다(소비처가 같은 집합을 쓴다)
@@ -82,6 +86,13 @@ class IntentLog:
         for e in self.entries:
             if e["request_id"] == request_id and e["phase"] == "closing":
                 e["phase"] = "closed"
+
+    @contextlib.contextmanager
+    def exclusive_resolve(self) -> Iterator[None]:
+        """사람 해제(`resolve_unknown_dispatch`) 전체를 한 번에 하나만 돌리는 잠금 — 한쪽이 해제 기록을 저장한 뒤 다른 쪽이 의도를 열린 쪽으로 되돌리는 경쟁을 없앤다(#305 4차 자동 리뷰).
+        메모리 기록은 프로세스 안 잠금이고, `DurableIntentLog`는 의도 파일 옆의 전용 파일 잠금으로 프로세스 사이도 막는다."""
+        with _IN_MEMORY_RESOLVE_LOCK:
+            yield
 
     # ---- 사람 해제(`resolve_unknown_dispatch`)의 3단계 전이: begin(선점) → 대상 재확인·감사 기록 → finish(닫음) ----------------------
     # 해제도 먼저 `resolving`으로 선점해 둬야, 해제가 대상을 읽는 사이 다른 복구가 같은 의도를 「실행됨」으로 확정하는 일이 없다(#300 5차 자동 리뷰). 복구는 `resolving`을 건드리지 않는다.
@@ -188,6 +199,17 @@ class DurableIntentLog(IntentLog):
             yield
         finally:
             os.close(fd)                                                        # 닫으면 잠금이 풀린다
+
+    @contextlib.contextmanager
+    def exclusive_resolve(self) -> Iterator[None]:
+        """의도 파일 옆의 전용 잠금(`<경로>.resolve.lock`, `flock`)을 해제 전체에 걸쳐 쥔다. 상태를 바꿀 때마다 잠깐 쥐는 `<경로>.lock`과는 다른 파일이라 서로 막지 않는다.
+        프로세스가 죽으면 OS가 풀어 같은 명령을 다시 실행할 수 있다."""
+        fd = os.open(Path(str(self.path) + ".resolve.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -933,44 +955,45 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
         raise ValueError("audit이 없다 — 사람 확인으로 닫는 일은 감사 기록 없이 하지 않는다")
     if isinstance(intents, DurableIntentLog) and not isinstance(audit, FileAuditLog):
         raise ValueError("영속 의도는 즉시 저장되는 감사 기록(FileAuditLog)과 함께만 닫는다")
-    entry = next((e for e in intents.pending() if e["request_id"] == request_id and e["action"] == "delete" and e.get("dispatching")), None)
-    if entry is None:
-        return False
-    if entry.get("phase") == "resolving" and _resolve_receipt_exists(audit, request_id):
-        # 이전 실행이 증거 검증을 마치고 해제 기록(`dispatch_resolved`)까지 저장한 뒤 닫기만 못 했다 — 그 기록이 영수증이다. 공급자·대상을 다시 조회하면(그 사이 대상이 사라졌거나 조회가 실패하면)
-        # 의도를 열린 쪽으로 되돌려 기록(「소유자가 해제를 확인했다」)과 의도가 어긋나므로, 다시 확인하지 않고 닫기만 이어 한다(#305 3차 자동 리뷰). 기다린 시간·입력 값도 이미 통과한 것이다.
-        intents.finish_resolve(request_id)
+    with intents.exclusive_resolve():                                 # 한 요청의 해제는 한 번에 하나만 — 한쪽이 해제 기록을 저장한 뒤 다른 쪽의 조회 실패가 의도를 되돌리지 못한다(#305 4차 자동 리뷰)
+        entry = next((e for e in intents.pending() if e["request_id"] == request_id and e["action"] == "delete" and e.get("dispatching")), None)
+        if entry is None:
+            return False
+        if entry.get("phase") == "resolving" and _resolve_receipt_exists(audit, request_id):
+            # 이전 실행이 증거 검증을 마치고 해제 기록(`dispatch_resolved`)까지 저장한 뒤 닫기만 못 했다 — 그 기록이 영수증이다. 공급자·대상을 다시 조회하면(그 사이 대상이 사라졌거나 조회가 실패하면)
+            # 의도를 열린 쪽으로 되돌려 기록(「소유자가 해제를 확인했다」)과 의도가 어긋나므로, 다시 확인하지 않고 닫기만 이어 한다(#305 3차 자동 리뷰). 기다린 시간·입력 값도 이미 통과한 것이다.
+            intents.finish_resolve(request_id)
+            return True
+        try:
+            dispatched = datetime.fromisoformat(entry["dispatched_at"])
+        except (KeyError, ValueError):
+            return False                                                  # 호출 시각을 모르면 얼마나 기다렸는지 알 수 없다
+        if now - dispatched < min_wait:
+            return False
+        if not intents.begin_resolve(request_id):                         # 1단계: 해제를 먼저 선점한다 — 다른 복구가 이 의도를 「실행됨」으로 확정하려는 것을 막는다(이미 확정됐으면 False, 아무것도 쓰지 않는다)
+            return False
+        try:
+            res = cloud.get(entry["resource_id"])
+        except (NotFound, CloudTimeout, CloudUnavailable):
+            intents.abort_resolve(request_id)
+            return False                                                  # 사라졌거나 읽지 못했다 — 닫지 않는다(열린 의도로 되돌린다)
+        except BaseException:
+            intents.abort_resolve(request_id)
+            raise
+        if is_going_away(res):
+            intents.abort_resolve(request_id)
+            return False
+        try:
+            _verify_against_provider_records(cloud, res, dispatched, evidence_kind, entry.get("provider_request_id"),
+                                             DUPLICATE_DELETE_HARMLESS_KINDS if duplicate_delete_harmless_kinds is None else duplicate_delete_harmless_kinds)
+        except BaseException:
+            intents.abort_resolve(request_id)                              # 검증하지 못했다 — 열린 의도로 되돌린다(같은 명령을 다시 쓸 수 있다)
+            raise
+        _audit_once(audit, "dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed",
+                          details={"resolved_by": resolved_by.strip(), "evidence_kind": evidence_kind, "evidence_ref": evidence_ref.strip(),
+                                   "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 2단계: 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
+        intents.finish_resolve(request_id)                                # 3단계: 닫는다 — 기록 저장이 실패하면 `resolving`으로 남아 새 승인을 계속 막고 같은 명령을 다시 실행하면 이어진다
         return True
-    try:
-        dispatched = datetime.fromisoformat(entry["dispatched_at"])
-    except (KeyError, ValueError):
-        return False                                                  # 호출 시각을 모르면 얼마나 기다렸는지 알 수 없다
-    if now - dispatched < min_wait:
-        return False
-    if not intents.begin_resolve(request_id):                         # 1단계: 해제를 먼저 선점한다 — 다른 복구가 이 의도를 「실행됨」으로 확정하려는 것을 막는다(이미 확정됐으면 False, 아무것도 쓰지 않는다)
-        return False
-    try:
-        res = cloud.get(entry["resource_id"])
-    except (NotFound, CloudTimeout, CloudUnavailable):
-        intents.abort_resolve(request_id)
-        return False                                                  # 사라졌거나 읽지 못했다 — 닫지 않는다(열린 의도로 되돌린다)
-    except BaseException:
-        intents.abort_resolve(request_id)
-        raise
-    if is_going_away(res):
-        intents.abort_resolve(request_id)
-        return False
-    try:
-        _verify_against_provider_records(cloud, res, dispatched, evidence_kind, entry.get("provider_request_id"),
-                                         DUPLICATE_DELETE_HARMLESS_KINDS if duplicate_delete_harmless_kinds is None else duplicate_delete_harmless_kinds)
-    except BaseException:
-        intents.abort_resolve(request_id)                              # 검증하지 못했다 — 열린 의도로 되돌린다(같은 명령을 다시 쓸 수 있다)
-        raise
-    _audit_once(audit, "dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed",
-                      details={"resolved_by": resolved_by.strip(), "evidence_kind": evidence_kind, "evidence_ref": evidence_ref.strip(),
-                               "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 2단계: 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
-    intents.finish_resolve(request_id)                                # 3단계: 닫는다 — 기록 저장이 실패하면 `resolving`으로 남아 새 승인을 계속 막고 같은 명령을 다시 실행하면 이어진다
-    return True
 
 
 def _resolve_receipt_exists(audit: Any, request_id: str) -> bool:

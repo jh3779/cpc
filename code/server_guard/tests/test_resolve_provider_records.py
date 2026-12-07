@@ -377,3 +377,61 @@ def test_a_stray_receipt_does_not_skip_verification_for_an_intent_that_was_not_r
     with pytest.raises(EvidenceNotVerified):
         _resolve(w, p, ap, tmp_path)
     assert _phases(p) == ["intent"]
+
+
+# ---- ⑩ 두 해제 명령이 겹치는 경우(#305 4차 자동 리뷰) ----
+# 불변식: 한 요청의 해제는 **한 번에 하나만** 돈다 — 한쪽이 해제 기록을 저장한 뒤 다른 쪽이 의도를 열린 쪽으로 되돌리지 못한다(최종 상태는 항상 「닫힘」이고 해제 기록은 한 번).
+# 의도 파일 옆의 전용 잠금(`<경로>.resolve.lock`)을 `resolve_unknown_dispatch` 전체에 걸쳐 쥔다 — 프로세스가 죽으면 OS가 풀어 다시 시도할 수 있다.
+
+class _Proxy:
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def test_two_overlapping_resolves_are_serialized_so_a_failed_lookup_cannot_reopen_a_saved_receipt(tmp_path):
+    import threading
+    w, iid, ap, p = _unknown(tmp_path)
+    a_inside, release_a, b_touched = threading.Event(), threading.Event(), threading.Event()
+
+    class _SlowProviderRecords(_Proxy):
+        def delete_calls(self, *a, **k):
+            a_inside.set()
+            assert release_a.wait(10)
+            return self._inner.delete_calls(*a, **k)
+
+    class _LookupFails(_Proxy):
+        def get(self, *a, **k):
+            b_touched.set()
+            raise CloudUnavailable("일시적 조회 실패")
+    out = {}
+
+    def run(name, cloud):
+        out[name] = _resolve(w, p, ap, tmp_path, cloud=cloud)
+    ta = threading.Thread(target=run, args=("a", _SlowProviderRecords(w.cloud)))
+    tb = threading.Thread(target=run, args=("b", _LookupFails(w.cloud)))
+    ta.start()
+    assert a_inside.wait(10)                                                             # A가 공급자 기록을 읽는 도중이다(해제 선점은 끝났다)
+    tb.start()
+    assert not b_touched.wait(0.5), "B가 A의 해제가 끝나기 전에 대상을 읽었다 — 해제가 직렬화되지 않았다"
+    release_a.set()
+    ta.join(10); tb.join(10)
+    assert out == {"a": True, "b": False}                                                # B는 A가 끝낸 뒤 열린 해제가 없어 아무것도 하지 않는다
+    assert _phases(p) == ["closed"] and len(_resolved_events(tmp_path)) == 1
+
+
+def test_a_resolve_waiting_behind_a_crashed_one_can_still_proceed(tmp_path):
+    """해제 잠금은 쥔 프로세스가 죽으면 풀린다 — 죽은 해제가 남긴 `resolving`은 같은 명령을 다시 실행하면 이어진다."""
+    w, iid, ap, p = _unknown(tmp_path)
+
+    class _Died(BaseException):
+        pass
+
+    class _Crash(_Proxy):
+        def delete_calls(self, *a, **k):
+            raise _Died()
+    with pytest.raises(_Died):
+        _resolve(w, p, ap, tmp_path, cloud=_Crash(w.cloud))
+    assert _resolve(w, p, ap, tmp_path) is True and _phases(p) == ["closed"]
