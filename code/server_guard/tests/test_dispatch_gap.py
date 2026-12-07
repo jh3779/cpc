@@ -14,7 +14,7 @@ import pytest
 from server_guard.audit import FileAuditLog
 from datetime import timedelta
 
-from server_guard.executor import DurableIntentLog, IntentLog, execute_delete, resolve_unknown_dispatch, resume
+from server_guard.executor import DurableIntentLog, EvidenceNotVerified, IntentLog, execute_delete, resolve_unknown_dispatch, resume
 from server_guard.gate import Ledger
 
 from conftest import World
@@ -509,11 +509,14 @@ def test_a_recovery_that_sees_the_target_gone_while_a_resolve_is_in_progress_can
         w.fake.delete(iid)
         seen["out"] = resume(w.cloud, Ledger(), DurableIntentLog(p), audit=FileAuditLog(tmp_path / "audit.jsonl", w.clock.now))
     proxy = _Proxy(w.cloud, concurrent_recovery)
-    r = resolve_unknown_dispatch(DurableIntentLog(p), ap.request_id, cloud=proxy, audit=audit, resolved_by="owner", evidence_kind="no_call_record_after_wait",
+    with pytest.raises(EvidenceNotVerified) as refused:                                # 대상을 읽은 뒤 공급자 호출 기록을 확인하는 시점에는 그 삭제가 기록에 있다 — 닫지 않는다(A-3b)
+        resolve_unknown_dispatch(DurableIntentLog(p), ap.request_id, cloud=proxy, audit=audit, resolved_by="owner", evidence_kind="no_call_record_after_wait",
                                  evidence_ref="x", now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))
+    assert refused.value.reason == "provider_shows_successful_delete"
     assert seen["out"] == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}                      # 복구는 해제 중인 의도를 실행으로 확정하지 않는다
     events = [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries if e["request_id"] == ap.request_id]
-    assert r is True and _phases(p) == ["closed"] and events.count("dispatch_resolved") == 1 and "post_delete_check" not in events
+    assert _phases(p) == ["intent"] and "dispatch_resolved" not in events              # 해제를 풀어 열린 의도로 되돌렸다 — 「일어나지 않았다」 기록은 어디에도 없다
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "RECOVERED_EXECUTED"}    # 다음 복구가 실행으로 확정한다
 
 
 def test_a_resolve_that_starts_after_the_recovery_confirmed_the_execution_writes_nothing(tmp_path):

@@ -19,7 +19,7 @@ except ImportError:                                               # pragma: no c
 from .detectors import function_of_log_group
 from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
-from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, ResourceInUse
+from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, protection_hold, recheck_after_delete
 
@@ -863,6 +863,16 @@ def _resume_recheck(cloud: Any, audit: Any, entry: dict[str, str]) -> None:
 
 
 RESOLVE_EVIDENCE_KINDS = ("provider_call_failed", "no_call_record_after_wait")    # 공급자 쪽 호출의 최종 실패 기록 / 기다린 뒤에도 호출 기록이 없음
+# 공급자 기록(CloudTrail)의 시각은 공급자 시계, 호출 시각(`dispatched_at`)은 우리 시계다 — 이 한도만큼 이른 기록까지 이 호출의 것일 수 있어 센다(값은 에이전트가 정한 보수적 초안 ⬜, 소유자 확인).
+PROVIDER_CLOCK_SKEW = timedelta(minutes=2)
+
+
+class EvidenceNotVerified(Exception):
+    """사람이 낸 증거를 공급자 호출 기록으로 확인하지 못해 닫지 않았다. 의도는 열린 채 그대로이고 감사 기록도 없다 — 이유(`reason`)를 보고 다시 시도한다."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any, audit: Any, resolved_by: str,
@@ -873,7 +883,8 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
     - 열린 표시 있는 삭제 의도가 아니거나, 호출 시각이 없거나, 호출 뒤 `min_wait`만큼 기다리지 않았으면 False(`min_wait`은 소유자가 정한다 ⬜ — 기본값이 없다).
     - 대상이 **지금도 그대로** 있음을 `cloud`로 다시 읽어 확인한다 — 사라졌거나 사라지는 중이거나 읽지 못하면 False(이미 일어난 삭제의 기록을 지우지 않는다: 다음 복구가 실행으로 확정한다).
     **현재 상태 조회만으로는 늦게 끝날 호출을 배제하지 못한다** — 그래서 증거(종류·참조)와 기다린 시간을 **감사 기록에 함께 남기고**(`dispatch_resolved`, 기록을 **먼저** 남긴 뒤 닫는다), 증거가 사실인지는
-    코드가 검증하지 못하고 사람이 책임진다(공급자 기록을 조회하는 검증은 후속 ⬜). 닫으면 같은 대상의 **새 승인**으로 게이트를 처음부터 다시 통과할 수 있다(옛 승인은 이미 쓰인 것이다)."""
+    **증거 종류는 공급자 호출 기록(`cloud.delete_calls`)으로 검증한다**(A-3b): 이 대상의 성공한 삭제 호출이 있으면 어떤 종류로도 닫지 않고, `provider_call_failed`는 실패 기록이, `no_call_record_after_wait`는 기록 없음이
+    확인돼야 한다. 기록을 읽지 못하거나 조회 수단이 없으면 `EvidenceNotVerified`(닫지 않음). `evidence_ref`는 사람이 남기는 설명일 뿐 검증 대상이 아니다. 닫으면 같은 대상의 **새 승인**으로 게이트를 처음부터 다시 통과할 수 있다(옛 승인은 이미 쓰인 것이다)."""
     from .audit import FileAuditLog                                  # 순환 import를 피한다
     if not resolved_by.strip():
         raise ValueError("resolved_by가 비었다 — 누가 확인했는지 없이는 닫지 않는다")
@@ -907,11 +918,33 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
     if is_going_away(res):
         intents.abort_resolve(request_id)
         return False
+    try:
+        _verify_against_provider_records(cloud, res, dispatched, evidence_kind)
+    except BaseException:
+        intents.abort_resolve(request_id)                              # 검증하지 못했다 — 열린 의도로 되돌린다(같은 명령을 다시 쓸 수 있다)
+        raise
     _audit_once(audit, "dispatch_resolved", request_id=request_id, resource_id=entry["resource_id"], actor="owner", code="owner_confirmed",
                       details={"resolved_by": resolved_by.strip(), "evidence_kind": evidence_kind, "evidence_ref": evidence_ref.strip(),
                                "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 2단계: 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
     intents.finish_resolve(request_id)                                # 3단계: 닫는다 — 기록 저장이 실패하면 `resolving`으로 남아 새 승인을 계속 막고 같은 명령을 다시 실행하면 이어진다
     return True
+
+
+def _verify_against_provider_records(cloud: Any, res: Any, dispatched: datetime, evidence_kind: str) -> None:
+    """공급자 호출 기록으로 해제 증거를 확인한다. 확인하지 못하면 `EvidenceNotVerified` — 「기록을 못 읽음」은 「기록 없음」이 아니다(실패-폐쇄)."""
+    lookup = getattr(cloud, "delete_calls", None)
+    if lookup is None:
+        raise EvidenceNotVerified("provider_records_unavailable")
+    try:
+        calls = lookup(res.id, res.kind, dispatched - PROVIDER_CLOCK_SKEW)
+    except (AccessDenied, CloudUnavailable, NotSupported, CloudTimeout) as exc:
+        raise EvidenceNotVerified(f"lookup_failed:{type(exc).__name__}") from exc
+    if any(not c.error_code for c in calls):
+        raise EvidenceNotVerified("provider_shows_successful_delete")        # 호출이 닿아 성공했다 — 대상이 아직 보여도 사라지는 중일 수 있다
+    if evidence_kind == "provider_call_failed" and not calls:
+        raise EvidenceNotVerified("no_failed_call_record")
+    if evidence_kind == "no_call_record_after_wait" and calls:
+        raise EvidenceNotVerified("call_records_exist")
 
 
 def _audit_once(audit: Any, event: str, **kw: Any) -> Any:

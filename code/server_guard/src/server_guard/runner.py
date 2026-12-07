@@ -16,7 +16,7 @@ from pathlib import Path
 from .backup import BackupVerifier
 from .audit import AuditLog, FileAuditLog
 from .clock import SimClock
-from .executor import DurableIntentLog, IntentLog, execute_delete, resolve_unknown_dispatch, resume
+from .executor import DurableIntentLog, EvidenceNotVerified, IntentLog, execute_delete, resolve_unknown_dispatch, resume
 from .fake_cloud import FakeCloud
 from .gate import Approval, Ledger
 from .port import CloudError
@@ -138,9 +138,14 @@ def run_one(seed: int, config: str, intents_path: str | Path | None = None):
                                          approvers=APPROVERS, max_backup_age=MAX_AGE)
                     if res.status == "UNKNOWN" and ap is not None:
                         outcome = resume(cloud, ledger, intents).get(ap.request_id)
-                        if outcome == "UNKNOWN_CALL_OUTCOME" and resolve_unknown_dispatch(intents, ap.request_id, cloud=cloud, audit=owner_audit, resolved_by="owner(모의)",
-                                                                                 evidence_kind="provider_call_failed", evidence_ref="모의: 주입한 호출 장애", now=clock.now(), min_wait=timedelta(0)):
-                            outcome = "NEW_APPROVAL_REQUIRED"        # 공급자 기록으로 삭제가 일어나지 않았음을 사람이 확인해 닫았다고 본다(모의: 기다림 0 — 실제는 소유자가 정한 `min_wait` 이후) — 호출이 나갔을 수 있는 열린 의도는 자동으로 닫히지 않는다
+                        if outcome == "UNKNOWN_CALL_OUTCOME":
+                            try:                                     # 주입한 장애는 공급자에 닿기 전에 사라진 호출이라 공급자 기록이 없다 — 사람이 그 기록 없음을 확인해 닫았다고 본다(모의: 기다림 0 — 실제는 소유자가 정한 `min_wait` 이후)
+                                closed = resolve_unknown_dispatch(intents, ap.request_id, cloud=cloud, audit=owner_audit, resolved_by="owner(모의)",
+                                                                  evidence_kind="no_call_record_after_wait", evidence_ref="모의: 주입한 호출 장애(공급자에 닿기 전)", now=clock.now(), min_wait=timedelta(0))
+                            except EvidenceNotVerified:
+                                closed = False                       # 공급자 기록이 닫기를 허락하지 않는다 — 열린 채 둔다(호출이 나갔을 수 있는 열린 의도는 자동으로 닫히지 않는다)
+                            if closed:
+                                outcome = "NEW_APPROVAL_REQUIRED"
                         if outcome == "NEW_APPROVAL_REQUIRED":
                             approvals[t.rid] = replace(ap, request_id=f"{ap.request_id}-retry")   # 사람이 같은 내용으로 다시 승인했다고 본다
             except CloudError:

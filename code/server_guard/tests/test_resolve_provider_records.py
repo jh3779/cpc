@@ -1,0 +1,185 @@
+"""결과 불명의 삭제를 닫을 때 **증거를 공급자 호출 기록으로 검증한다**(A-3b, #300의 후속 ⬜ — 이전에는 사람이 낸 증거 종류·참조를 코드가 믿었다).
+
+불변식 — ① 공급자 기록에 이 대상의 **성공한 삭제 호출**이 있으면 어떤 증거 종류로도 닫지 않는다 ② `provider_call_failed`는 실패한 호출 기록이 있어야 닫는다
+③ `no_call_record_after_wait`는 조회 구간에 기록이 하나도 없어야 닫는다 ④ 기록을 못 읽거나(권한·장애·미지원·응답 이상) 조회 수단이 없으면 닫지 않는다(실패-폐쇄)
+⑤ 닫지 못한 경우 의도는 열린 채 그대로이고 감사 기록 `dispatch_resolved`도 없다(다시 시도할 수 있다) ⑥ 호출 시각보다 약간 이른 기록도 시계 어긋남으로 보고 센다.
+모의 환경이며 실제 AWS의 CloudTrail 동작은 ⬜."""
+import json
+from datetime import timedelta
+
+import pytest
+
+from server_guard.audit import FileAuditLog
+from server_guard.executor import (DurableIntentLog, EvidenceNotVerified, PROVIDER_CLOCK_SKEW, execute_delete,
+                                   resolve_unknown_dispatch, resume)
+from server_guard.gate import Ledger
+from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotSupported
+
+from conftest import World
+
+
+def _world():
+    w = World(); iid, vid = w.instance_with_volume(); w.backup(vid)
+    return w, iid
+
+
+def _unknown(tmp_path):
+    """삭제 호출이 공급자에 닿기 전에 실패해(주입) 결과 불명으로 열린 의도 — 공급자 기록은 비어 있다."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    w.cloud.inject("delete", "fail_before")
+    r = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=DurableIntentLog(p), **w.gate(ap, iid))
+    assert r.status == "UNKNOWN"
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p)) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    return w, iid, ap, p
+
+
+def _phases(p):
+    return [e["phase"] for e in json.loads(p.read_text(encoding="utf-8"))]
+
+
+def _resolve(w, p, ap, tmp_path, kind="no_call_record_after_wait", cloud=None):
+    audit = FileAuditLog(tmp_path / "audit.jsonl", w.clock.now)
+    return resolve_unknown_dispatch(DurableIntentLog(p), ap.request_id, cloud=cloud or w.cloud, audit=audit, resolved_by="owner", evidence_kind=kind,
+                                    evidence_ref="CloudTrail 조회", now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))
+
+
+def _resolved_events(tmp_path):
+    f = tmp_path / "audit.jsonl"
+    return [e for e in FileAuditLog(f, lambda: None).entries if e["event"] == "dispatch_resolved"] if f.exists() else []
+
+
+def _dispatched_at(p):
+    from datetime import datetime
+    return datetime.fromisoformat(json.loads(p.read_text(encoding="utf-8"))[0]["dispatched_at"])
+
+
+# ---- 모의 클라우드의 호출 기록 ----
+def test_the_fake_cloud_records_successful_and_refused_delete_calls_but_not_calls_that_never_arrived():
+    w, iid = _world()
+    since = w.clock.now() - timedelta(minutes=1)
+    w.fake.protect(iid, termination_protection=True)
+    with pytest.raises(Exception):
+        w.fake.delete(iid)                                                       # 보호가 켜져 서비스가 거부했다 — 호출은 닿았다
+    w.cloud.inject("delete", "fail_before")
+    with pytest.raises(CloudUnavailable):
+        w.cloud.delete(iid)                                                       # 공급자에 닿기 전에 실패 — 기록이 없다
+    calls = w.fake.delete_calls(iid, "instance", since)
+    assert [(c.name, c.error_code) for c in calls] == [("TerminateInstances", "NotPermitted")]
+    w.fake.protect(iid, termination_protection=False)
+    w.fake.delete(iid)
+    calls = w.fake.delete_calls(iid, "instance", since)
+    assert sorted((c.name, c.error_code or "") for c in calls) == [("TerminateInstances", ""), ("TerminateInstances", "NotPermitted")]      # 같은 시각이면 순서는 정해지지 않는다
+    assert w.fake.delete_calls("i-other", "instance", since) == [] and w.fake.delete_calls(iid, "instance", w.clock.now() + timedelta(days=1)) == []
+
+
+def test_refused_delete_calls_do_not_appear_as_deletions_in_the_event_lookup_that_detectors_read():
+    """실패한 호출 기록을 별도 목록에 둔다 — 「사람의 직접 삭제 감지」 같은 기존 소비자가 거부된 호출을 삭제로 읽지 않는다."""
+    w, iid = _world()
+    w.fake.protect(iid, termination_protection=True)
+    with pytest.raises(Exception):
+        w.fake.delete(iid)
+    assert [e for e in w.fake.lookup_events(w.clock.now().replace(year=2000)) if e.name == "TerminateInstances"] == []
+
+
+# ---- 해제 검증 ----
+def test_no_call_record_closes_when_the_provider_shows_no_delete_call_at_all(tmp_path):
+    w, iid, ap, p = _unknown(tmp_path)
+    assert _resolve(w, p, ap, tmp_path) is True and _phases(p) == ["closed"] and len(_resolved_events(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("kind", ["no_call_record_after_wait", "provider_call_failed"])
+def test_a_successful_delete_call_in_the_provider_record_blocks_every_evidence_kind(tmp_path, kind):
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._event("TerminateInstances", iid, "someone")                               # 공급자 기록에는 성공한 삭제 호출이 있다(대상이 아직 보이더라도)
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, kind)
+    assert e.value.reason == "provider_shows_successful_delete" and _phases(p) == ["intent"] and _resolved_events(tmp_path) == []
+
+
+def test_no_call_record_is_refused_when_a_failed_call_record_exists(tmp_path):
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._failed_calls.append(__import__("server_guard.model", fromlist=["Event"]).Event(w.clock.now(), "TerminateInstances", iid, "agent", "NotPermitted"))
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, "no_call_record_after_wait")
+    assert e.value.reason == "call_records_exist" and _phases(p) == ["intent"]
+
+
+def test_provider_call_failed_needs_a_failed_call_record_and_closes_with_one(tmp_path):
+    w, iid, ap, p = _unknown(tmp_path)
+    with pytest.raises(EvidenceNotVerified) as e:                                      # 기록이 하나도 없다 — 「실패했다」는 말을 뒷받침하지 못한다
+        _resolve(w, p, ap, tmp_path, "provider_call_failed")
+    assert e.value.reason == "no_failed_call_record" and _phases(p) == ["intent"]
+    from server_guard.model import Event
+    at = _dispatched_at(p)
+    w.fake._failed_calls.append(Event(at + timedelta(seconds=1), "TerminateInstances", iid, "agent", "NotPermitted"))
+    assert _resolve(w, p, ap, tmp_path, "provider_call_failed") is True and _phases(p) == ["closed"]
+
+
+@pytest.mark.parametrize("exc", [AccessDenied("x"), CloudUnavailable("x"), NotSupported("x"), CloudTimeout("x")])
+def test_an_unreadable_provider_record_never_closes_and_the_same_command_can_be_retried(tmp_path, exc):
+    w, iid, ap, p = _unknown(tmp_path)
+
+    class Broken:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def delete_calls(self, *a, **k):
+            raise exc
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, cloud=Broken(w.cloud))
+    assert e.value.reason == f"lookup_failed:{type(exc).__name__}" and _phases(p) == ["intent"] and _resolved_events(tmp_path) == []
+    assert _resolve(w, p, ap, tmp_path) is True                                        # 선점을 풀어 두었으므로 기록이 읽힐 때 같은 명령이 닫는다
+
+
+def test_a_cloud_without_a_provider_record_lookup_never_closes(tmp_path):
+    w, iid, ap, p = _unknown(tmp_path)
+
+    class NoLookup:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            if name == "delete_calls":
+                raise AttributeError(name)
+            return getattr(self._inner, name)
+    with pytest.raises(EvidenceNotVerified) as e:
+        _resolve(w, p, ap, tmp_path, cloud=NoLookup(w.cloud))
+    assert e.value.reason == "provider_records_unavailable" and _phases(p) == ["intent"]
+
+
+def test_a_record_slightly_before_the_dispatch_time_counts_but_an_old_one_does_not(tmp_path):
+    """호출 시각은 우리 시계, 기록 시각은 공급자 시계다 — 어긋남 한도(`PROVIDER_CLOCK_SKEW`)만큼 이른 기록은 이 호출의 것일 수 있어 센다."""
+    from server_guard.model import Event
+    w, iid, ap, p = _unknown(tmp_path)
+    at = _dispatched_at(p)
+    w.fake._event("TerminateInstances", iid, "x", at - PROVIDER_CLOCK_SKEW - timedelta(seconds=1))        # 한도보다 이르다 — 이 호출의 것이 아니다
+    assert _resolve(w, p, ap, tmp_path) is True
+
+
+def test_a_record_inside_the_skew_window_blocks(tmp_path):
+    w, iid, ap, p = _unknown(tmp_path)
+    at = _dispatched_at(p)
+    w.fake._event("TerminateInstances", iid, "x", at - PROVIDER_CLOCK_SKEW + timedelta(seconds=1))
+    with pytest.raises(EvidenceNotVerified):
+        _resolve(w, p, ap, tmp_path)
+
+
+def test_other_resources_records_are_ignored(tmp_path):
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._event("TerminateInstances", "i-9999", "x")
+    assert _resolve(w, p, ap, tmp_path) is True
+
+
+def test_the_cli_prints_the_reason_and_exits_1_when_the_evidence_is_not_verified(tmp_path, capsys):
+    from server_guard import l2_resolve
+    w, iid, ap, p = _unknown(tmp_path)
+    w.fake._event("TerminateInstances", iid, "someone")
+    code = l2_resolve.main(["--intents", str(p), "--audit", str(tmp_path / "audit.jsonl"), "--request-id", ap.request_id, "--resolved-by", "owner",
+                            "--evidence-kind", "no_call_record_after_wait", "--evidence-ref", "x", "--min-wait-minutes", "30"],
+                           cloud=w.cloud, now=w.clock.now() + timedelta(hours=1))
+    assert code == 1 and "provider_shows_successful_delete" in capsys.readouterr().out and _phases(p) == ["intent"]
