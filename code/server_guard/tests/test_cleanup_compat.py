@@ -55,6 +55,7 @@ def test_get_returns_the_role_even_when_the_inline_policy_listing_is_denied(b):
 def test_the_cleanup_gate_still_decides_on_a_role_when_the_inline_policy_listing_is_denied(b):
     rid = make_cleanup_role(b)
     deny_inline_policy_listing(b.cloud)
+    b.cloud.function_scope_is_complete = True                                                   # 함수용 역할의 리전 조건(D-101 ④)은 이 시험의 관심사가 아니다
     now = datetime.now(timezone.utc)
     ap = Approval(request_id="req-1", resource_id=rid, action="delete", approver="owner", issued_at=now, expires_at=now + timedelta(hours=1), policy_version="v1")
     d = evaluate_delete(cloud=b.cloud, ledger=Ledger(), verifier=BackupVerifier(b.cloud, lambda: now), approval=ap, resource_id=rid, action="delete", now=now,

@@ -35,6 +35,7 @@ class FakeCloud:
         self._counters: dict[str, int] = {}
         self._sg_refs: dict[str, set[str]] = {}   # 보안 그룹 ID -> 그 그룹의 규칙이 가리키는 다른 그룹 ID들(참조당하는 그룹은 지울 수 없다)
         self._sg_names: dict[str, str] = {}   # 보안 그룹 이름 -> ID (L1이 describe_security_groups의 group-name 필터로 찾는 것에 해당)
+        self.function_scope_is_complete = True   # 모의 환경은 리전이 하나뿐이라 모든 함수를 본다. 「모든 리전을 보장하지 못하는 어댑터」는 시험이 False로 바꿔 흉내 낸다(D-101 ④)
         self._log_streams: dict[str, list[datetime | None]] = {}   # 로그 그룹 이름 -> 스트림마다 첫 기록 시각(None = 알 수 없음), 넣은 순서
         self._recycle_rules: list[dict[str, Any]] = []              # Recycle Bin 보관 규칙. **기본은 없음**(실제 계정과 같다) — 시연·시험 준비가 `add_recycle_rule`로 넣는다(D-099 ⑤)
 
@@ -138,6 +139,7 @@ class FakeCloud:
         created = self.clock.now() - age
         self._resources[name] = Role(
             id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            trust_service="lambda.amazonaws.com", trust_policy_clean=True,    # 기본은 함수용 역할 — 어댑터가 고정 템플릿의 역할을 읽는 값과 같다(시험이 바꿀 수 있다)
         )
         self._event("CreateRole", name, created_by, created)
         return name
@@ -525,7 +527,8 @@ class FakeCloud:
                                                       retention_days=p.get("retention_days"))
                 self._event("CreateLogGroup", spec.name, "agent")
             elif spec.kind == "role":
-                role = Role(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent")
+                role = Role(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent",
+                            trust_service="lambda.amazonaws.com", trust_policy_clean=True)     # 고정 템플릿의 함수용 역할(L1이 읽는 값과 같다)
                 if p.get("trust_service"):                         # 접속용 역할(L1과 같이 trust_service가 있을 때만): 신뢰 서비스 하나, 관리형 정책은 계획 그대로, 인라인 없음, 경계 없음
                     arns = sorted(p.get("managed_policy_arns", []))
                     role.trust_service, role.attached_policies, role.managed_policy_arns = p["trust_service"], list(arns), list(arns)

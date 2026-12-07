@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .model import Function, InstanceProfile
+from .model import Function, InstanceProfile, Role
 from .port import CloudUnavailable
 
 
@@ -24,6 +24,8 @@ class ProviderProfile:
     # 사라지는 볼륨의 안전망(`safety_nets`: Recycle Bin 보관·백업 뒤 붙임 기록, D-099 ⑤)을 적용하는가. 둘 다 AWS(EBS) 개념이라 같은 기능이 없는 클라우드는 끈다 —
     # 끄면 그 클라우드의 볼륨 삭제에는 이 두 확인이 없다(그 클라우드의 대응 기능은 정하지 않았다 ⬜).
     volume_safety_nets: bool = True
+    # 사용처가 없는 역할을 지우기 전에 **역할 자체**를 한 번 더 보는 규칙(D-101 ④). 보류 사유 코드를 돌려주고, 통과면 None. 규칙이 없는 클라우드는 기본값(항상 통과)이다.
+    role_hold: Callable[[Any, Role], str | None] = lambda cloud, role: None
 
 
 def aws_identity_users(cloud: Any, role_id: str) -> list[str]:
@@ -47,4 +49,28 @@ def aws_identity_users(cloud: Any, role_id: str) -> list[str]:
     return sorted(users)
 
 
-AWS = ProviderProfile(name="aws", identity_users=aws_identity_users, leftover_log_prefixes=("/aws/lambda/",))
+# 신뢰 정책의 주체로 허용하는 서비스(D-101 ④): 서버(EC2)와 함수(Lambda)가 쓰는 역할뿐이다. 다른 서비스·계정·사용자·연합 주체나 조건이 붙은 역할은 사람이 본다.
+ROLE_TRUST_SERVICES = frozenset({"ec2.amazonaws.com", "lambda.amazonaws.com"})
+
+
+def aws_role_hold(cloud: Any, role: Role) -> str | None:
+    """사용처(함수·프로파일)가 비어 있는 AWS 역할을 지워도 되는지 역할 자체를 본다(D-101 ④, fail-closed). 보류 사유를 돌려주고, 통과면 None.
+    - 신뢰 정책을 읽지 못했다 → `role_trust_unverified`
+    - 주체가 EC2·Lambda **서비스 하나뿐**이 아니거나(다른 서비스·계정·연합·여러 주체·조건 포함) → `role_trust_principal_not_allowed`
+    - Lambda용 역할인데 어댑터가 **모든 리전의 함수를 확인했다고 보장하지 못한다**(`function_scope_is_complete`가 참이 아님) → `role_lambda_region_unverified`.
+      사용처 확인은 어댑터가 읽은 리전의 함수만 보므로, 다른 리전의 함수가 이 역할을 쓰는 경우를 배제할 수 없다.
+    CPC가 만든 역할은 「만들 때의 신뢰 정책과 같아야 한다」는 조건(D-101 ④)은 만든 기록을 게이트가 아직 읽지 못해 이 규칙에 없다."""
+    try:
+        role = cloud.get(role.id, "role")        # 종류를 안 좁힌 `get`은 전체 목록의 간략한 역할을 돌려줘 신뢰 정책이 비어 있다 — 상세는 종류를 주어 직접 읽는다
+    except Exception:                            # noqa: BLE001 — 읽지 못한 모든 이유(분류된 오류·예상 밖 예외)는 보류다
+        return "role_trust_unverified"
+    if not isinstance(role, Role) or role.trust_policy_clean is None:
+        return "role_trust_unverified"
+    if not role.trust_policy_clean or role.trust_service not in ROLE_TRUST_SERVICES:
+        return "role_trust_principal_not_allowed"
+    if role.trust_service == "lambda.amazonaws.com" and getattr(cloud, "function_scope_is_complete", False) is not True:
+        return "role_lambda_region_unverified"
+    return None
+
+
+AWS = ProviderProfile(name="aws", identity_users=aws_identity_users, leftover_log_prefixes=("/aws/lambda/",), role_hold=aws_role_hold)
