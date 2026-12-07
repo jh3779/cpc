@@ -27,7 +27,7 @@ EXTRA_KEPT = "extra_resource_kept_by_owner"
 EXTRA_CONFIRMED = "extra_resource_confirmed_cleanup"
 EXTRA_SERVER_RUNNING = "extra_server_running"                       # 확인한 서버가 실행 중 — 자동으로 멈추지 않고 소유자에게 되묻는다
 EXTRA_KIND_UNREADABLE = "extra_kind_unreadable"                     # 종류 전체를 조회하지 못했다 — 「추가 자원 없음」으로 보지 않는다
-ON_REQUEST_KINDS = ("function", "security_group", "instance_profile", "db_instance")   # 기본 목록에 없고 종류를 지정해야 보이는 종류(실제 어댑터의 `_ON_REQUEST_ONLY`)
+ON_REQUEST_KINDS = ("function", "security_group", "instance_profile", "db_instance", "db_snapshot")   # 기본 목록에 없고 종류를 지정해야 보이는 종류(실제 어댑터의 `_ON_REQUEST_ONLY`)
 
 
 def _cpc_created(tags: dict[str, str]) -> bool:
@@ -169,7 +169,7 @@ class ExtraResourceProposer:
     @staticmethod
     def _cleanup_item(cloud: Any, e: ExtraResource, d: Decision) -> Item:
         ev = e.evidence + (("confirmed_by", d.confirmed_by),)
-        if e.kind == "function":                                                    # 삭제 게이트가 아직 다루지 않는다(kind_not_supported) — 확인해도 사람에게 묻는다
+        if e.kind in ("function", "db_snapshot"):                                   # 삭제 게이트가 아직 다루지 않는다(kind_not_supported) — 확인해도 사람에게 묻는다
             return Item(e.resource_id, e.kind, "ask_owner", "none", "extra_function_manual", ev)
         if e.kind == "instance":                                                    # 서버는 멈춰 있을 때만 삭제 후보. 실행 중이면 자동으로 멈추지 않고 묻는다(멈춤 요청의 무응답 처리는 소유자가 정하지 않았다)
             try:

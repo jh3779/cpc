@@ -205,7 +205,7 @@ def test_each_kind_is_read_explicitly_not_through_the_default_listing(monkeypatc
         return [] if kinds is None else real(kinds)
     monkeypatch.setattr(w.fake, "list_inventory", only_when_asked)
     assert {e.resource_id for e in find_extra(w.cloud)} == {fn, prof, sg}
-    assert {k for c in calls if c for k in c} >= {"function", "security_group", "instance_profile", "db_instance"}
+    assert {k for c in calls if c for k in c} >= {"function", "security_group", "instance_profile", "db_instance", "db_snapshot"}
 
 
 def test_a_kind_that_cannot_be_listed_is_asked_about_not_silently_skipped_and_other_kinds_still_work(monkeypatch):
@@ -235,6 +235,44 @@ def test_find_extra_raises_when_a_kind_cannot_be_read_and_the_caller_did_not_ask
 def test_a_resource_listed_by_both_the_default_and_the_explicit_read_is_reported_once():
     w, fn, *_ = seeded_world()
     assert [e.resource_id for e in find_extra(w.cloud)].count(fn) == 1                              # 모의는 함수를 기본 조회에도 넣는다
+
+
+def _db_world(monkeypatch):
+    """실제 어댑터처럼 기본 목록에서 두 DB 종류(인스턴스·스냅샷)를 숨긴다."""
+    w = World()
+    db = w.fake.add_db_instance("db-a", tags=dict(OWNER_TAGS))
+    snap = w.fake.seed_db_snapshot(db, timedelta(days=3), tags=dict(OWNER_TAGS))
+    real = w.fake.list_inventory
+    monkeypatch.setattr(w.fake, "list_inventory",
+                        lambda kinds=None: [r for r in real(kinds) if kinds is not None or r.kind not in ("db_instance", "db_snapshot")])
+    return w, db, snap
+
+
+def test_a_db_snapshot_hidden_from_the_default_listing_is_found_and_even_when_confirmed_is_asked_manually(monkeypatch):
+    """#309 7차 자동 리뷰: 기본 목록에서 숨는 `db_snapshot`도 종류별로 읽는다. 삭제 게이트가 다루지 않는 종류라 정리로 확인해도 사람에게 묻는다."""
+    w, db, snap = _db_world(monkeypatch)
+    assert {e.resource_id for e in find_extra(w.cloud)} >= {db, snap}
+    dec = ExtraDecisions(audit=AuditLog(w.clock.now), approvers=frozenset({"owner"}))
+    prop = ExtraResourceProposer(dec)
+    first = {i.resource_id: i for i in prop.propose(w.cloud, w.clock.now(), set())}
+    assert (first[snap].label, first[snap].reason) == ("ask_owner", "extra_resource_unconfirmed")
+    dec.confirm(next(e for e in find_extra(w.cloud) if e.resource_id == snap), "cleanup", "owner")
+    again = {i.resource_id: i for i in prop.propose(w.cloud, w.clock.now(), set())}
+    assert (again[snap].label, again[snap].action) == ("ask_owner", "none")                        # 삭제 후보가 아니다
+
+
+def test_an_unreadable_db_snapshot_listing_is_asked_about(monkeypatch):
+    w, db, snap = _db_world(monkeypatch)
+    real = w.fake.list_inventory
+
+    def deny(kinds=None):
+        if kinds is not None and "db_snapshot" in kinds:
+            raise AccessDenied("rds:DescribeDBSnapshots")
+        return real(kinds)
+    monkeypatch.setattr(w.fake, "list_inventory", deny)
+    dec = ExtraDecisions(audit=AuditLog(w.clock.now), approvers=frozenset({"owner"}))
+    items = ExtraResourceProposer(dec).propose(w.cloud, w.clock.now(), set())
+    assert [(i.kind, i.label) for i in items if i.reason == EXTRA_KIND_UNREADABLE] == [("db_snapshot", "ask_owner")]
 
 
 # ── 실행 중인 추가 서버: 중지를 제안하지 않는다 ──
