@@ -488,22 +488,25 @@ def test_the_resolve_command_works_on_the_region_suffixed_intent_file(tmp_path):
     assert l2_resolve.main(args, cloud=w.cloud, now=w.clock.now() + timedelta(hours=1)) == 0 and _phases(p) == ["closed"]
 
 
-def test_documented_executor_citations_with_a_symbol_point_at_that_symbol():
-    """#300 4차 자동 리뷰: 문서의 「`executor.py:줄` `심볼`」 인용이 실제 그 심볼이 있는 줄을 가리킨다."""
+@pytest.mark.parametrize("module", ["executor", "extra_resources"])
+def test_documented_citations_with_a_symbol_point_at_that_symbol(module):
+    """#300 4차·#309 7차 자동 리뷰: 문서의 「`<모듈>.py:줄` `심볼`」 인용이 실제 그 심볼이 있는 줄을 가리킨다(`클래스.메서드`는 메서드 이름으로 본다)."""
     import re
     from pathlib import Path
     root = Path(__file__).resolve().parents[3]
-    lines = (root / "code/server_guard/src/server_guard/executor.py").read_text(encoding="utf-8").split("\n")
-    bad = []
+    lines = (root / f"code/server_guard/src/server_guard/{module}.py").read_text(encoding="utf-8").split("\n")
+    bad, seen = [], 0
     for md in (root / "docs").rglob("*.md"):
         if "99_archive" in md.parts:
             continue
         for n, line in enumerate(md.read_text(encoding="utf-8").split("\n"), 1):
-            for m in re.finditer(r"`executor\.py:(\d+)` ?\(?`(\w+)`", line):
-                num, sym = int(m.group(1)), m.group(2)
+            for m in re.finditer(rf"`{module}\.py:(\d+)` ?\(?`([\w.]+)`", line):
+                num, sym = int(m.group(1)), m.group(2).split(".")[-1]
+                seen += 1
                 if not (1 <= num <= len(lines) and sym in lines[num - 1]):                   # 함수·클래스 정의 줄이거나 그 이름이 쓰인 줄
-                    bad.append(f"{md.name}:{n} executor.py:{num} `{sym}`")
+                    bad.append(f"{md.name}:{n} {module}.py:{num} `{sym}`")
     assert bad == [], bad
+    assert seen > 0, "인용이 하나도 없으면 이 시험이 아무것도 검사하지 않는다"
 
 
 def test_documented_executor_citations_do_not_use_an_abbreviated_line_tail():
