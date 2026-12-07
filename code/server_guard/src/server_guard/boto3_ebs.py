@@ -2,7 +2,7 @@
 
 **이 모듈은 호출만 한다.** 호출 횟수 제한(예약·장부)은 `block_integrity.check_block_integrity`가 쪽마다·블록마다 **호출 전에** 하므로,
 이 어댑터는 `list_blocks` 한 번에 `ListSnapshotBlocks` 한 번, `read_block` 한 번에 `GetSnapshotBlock` 한 번만 부르고 스스로 다시 시도하거나 쪽을 이어 읽지 않는다
-(그러면 장부에 없는 유료 호출이 생긴다). 클라이언트의 자동 재시도는 쓰는 쪽이 `Config(retries={"max_attempts": 1})`로 끈다 — `ebs_client()`가 그렇게 만든다.
+(그러면 장부에 없는 유료 호출이 생긴다). 클라이언트의 자동 재시도는 쓰는 쪽이 총 시도 횟수 1(`total_max_attempts`)로 끈다 — `ebs_client()`가 그렇게 만든다.
 
 공식 문서로 확인한 사실(⚠️ 실제 AWS 확인 ⬜, DEC-006): `ListSnapshotBlocks`의 `MaxResults`는 100~10,000이고 빈 쪽·짧은 쪽이 와도 `NextToken`이 있으면 끝이 아니다.
 `GetSnapshotBlock` 응답은 `Checksum`(Base64 SHA256)·`ChecksumAlgorithm`·`DataLength`를 준다. 체크섬이 **무엇에 대한** 값인지(블록 전체인지, 0 채움 포함인지)는 문서에 없다 —
@@ -28,7 +28,7 @@ _DENIED = frozenset({"AccessDenied", "AccessDeniedException", "UnauthorizedOpera
 
 def ebs_client(session: Any, region: str | None = None) -> Any:
     """자동 재시도를 끈 EBS direct API 클라이언트 — 재시도는 장부에 없는 호출이 되므로 한 번만 보낸다."""
-    return session.client("ebs", region_name=region, config=Config(retries={"max_attempts": 1, "mode": "standard"}))
+    return session.client("ebs", region_name=region, config=Config(retries={"total_max_attempts": 1, "mode": "standard"}))   # `max_attempts`는 최초 요청 **뒤의** 재시도 횟수라 1이면 두 번 보낸다 — 총 시도 횟수로 고정
 
 
 def _translate(exc: Exception) -> CloudError:

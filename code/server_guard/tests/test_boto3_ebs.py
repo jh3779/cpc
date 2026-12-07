@@ -192,3 +192,41 @@ def test_end_to_end_against_moto_through_the_integrity_checker():
     res = check_block_integrity(Boto3SnapshotBlockReader(client), InMemoryBudgetLedger(), volume_id="vol-1", snapshot_id=snap,
                                 day="2026-12-07", account="111122223333", region="ap-northeast-2")
     assert (res.check.status, res.check.level, res.blocks_read, res.blocks_total) == ("SUCCEEDED", "block_integrity", 2, 2), res
+
+
+# ---- 재시도: 호출 한 번은 실제 전송 한 번이어야 한다(장부는 호출 전에 한 번만 예약한다) — #312 자동 리뷰 ----
+def _count_sends(status: int):
+    """`ebs_client()`가 만든 실제 클라이언트가 일시적 서버 오류를 받았을 때 **실제로 몇 번 전송하는지** 센다(전송 직전 훅이 가짜 응답을 준다)."""
+    import boto3
+    from botocore.awsrequest import AWSResponse
+    from server_guard.boto3_ebs import ebs_client
+
+    client = ebs_client(boto3.Session(region_name="ap-northeast-2"))
+    sent: list[str] = []
+
+    class _Raw:
+        def __init__(self, body: bytes) -> None: self._b = body
+        def stream(self, *a, **k): yield self._b
+        def read(self, *a, **k): return self._b
+
+    def hook(request, **kw):
+        sent.append(request.url)
+        return AWSResponse(request.url, status, {"Content-Type": "application/json"}, _Raw(b'{"__type":"InternalServerException","Message":"x"}'))
+
+    client.meta.events.register("before-send.ebs.ListSnapshotBlocks", hook)
+    return client, sent
+
+
+@pytest.mark.parametrize("status", [500, 503, 429])
+def test_a_transient_server_error_is_sent_exactly_once(status):
+    client, sent = _count_sends(status)
+    with pytest.raises(CloudError):
+        Boto3SnapshotBlockReader(client).list_blocks(SNAP, None)
+    assert len(sent) == 1, sent                                     # 재시도가 있으면 장부에 없는 호출이 나간다
+
+
+def test_the_client_is_configured_for_a_single_total_attempt():
+    import boto3
+    from server_guard.boto3_ebs import ebs_client
+    retries = ebs_client(boto3.Session(region_name="ap-northeast-2")).meta.config.retries
+    assert retries.get("total_max_attempts") == 1, retries         # `max_attempts`는 **재시도** 횟수라 1이면 최대 두 번 보낸다

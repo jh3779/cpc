@@ -38,9 +38,10 @@ def test_only_the_two_read_actions_on_test_snapshots_are_allowed():
 def test_the_policy_covers_exactly_the_ebs_calls_the_adapter_makes():
     tree = ast.parse((SRC / "boto3_ebs.py").read_text(encoding="utf-8"))
     called = {n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-              and n.func.attr in {"list_snapshot_blocks", "get_snapshot_block", "put_snapshot_block", "start_snapshot", "complete_snapshot", "list_changed_blocks"}}
+              and isinstance(n.func.value, ast.Attribute) and n.func.value.attr == "_ebs"
+              and isinstance(n.func.value.value, ast.Name) and n.func.value.value.id == "self"}     # `self._ebs.<메서드>(…)` 전부 — 이름을 미리 적어 둔 목록으로 거르지 않는다(새 호출을 놓치지 않게)
     camel = {"list_snapshot_blocks": "ListSnapshotBlocks", "get_snapshot_block": "GetSnapshotBlock"}
-    assert called == set(camel), called                                               # 어댑터는 읽기 두 호출만 한다(쓰기 호출이 생기면 이 시험이 먼저 깨진다)
+    assert called == set(camel), called                                               # 어댑터는 읽기 두 호출만 한다(다른 호출이 생기면 이 시험이 먼저 깨진다)
     assert {f"ebs:{camel[c]}" for c in called} == ACTIONS
 
 
