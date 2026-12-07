@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Any
 
 from .backup import BackupVerifier, DbBackupVerifier
-from .model import DbInstance, Instance, LogGroup, Role, SecurityGroup, Volume, restore_depth_ok
+from .model import DbInstance, Instance, InstanceProfile, LogGroup, Role, SecurityGroup, Volume, restore_depth_ok
 from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import protection_hold, volume_safety_hold
@@ -185,6 +185,18 @@ def evaluate_delete(
             return _hold("security_group_usage_unknown")
         if users:
             return Decision(Verdict.HOLD, "security_group_in_use", tuple(f"security_group_in_use:{u}" for u in users))
+        return Decision(Verdict.ALLOW, "ok", ("ok",))
+    if isinstance(res, InstanceProfile):
+        # 서버에 붙은 프로파일을 지우면 그 서버가 역할 권한(예: 원격 접속)을 잃는다 — 붙은 서버가 있거나 서버 목록을 읽지 못하거나 다른 리전의 서버를 배제하지 못하면 보류한다(D-101 ④, fail-closed).
+        # 서버 목록은 기존 읽기(`list_inventory(["instance"])`)로 읽어 새 권한이 필요 없고, 종료된 서버는 목록에 없다. 읽지 못한 **모든** 이유는 보류다.
+        try:
+            users = sorted(f"server:{i.id}" for i in cloud.list_inventory(["instance"]) if isinstance(i, Instance) and i.instance_profile == res.id)
+        except Exception:                                              # noqa: BLE001
+            return _hold("instance_profile_usage_unknown")
+        if users:
+            return Decision(Verdict.HOLD, "instance_profile_in_use", tuple(f"instance_profile_in_use:{u}" for u in users))
+        if getattr(cloud, "instance_scope_is_complete", False) is not True:   # 프로파일은 계정 전체의 것인데 서버 목록은 어댑터 리전 하나만 읽는다 — 다른 리전 서버를 배제하지 못하면 보류(#307 자동 리뷰)
+            return _hold("instance_profile_region_unverified")
         return Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Instance):
         if (code := protection_hold(res, "delete", cloud)) is not None:    # 종료 보호를 켠(또는 읽지 못한) 서버는 다른 조건보다 먼저 보존한다(D-099 3번)
