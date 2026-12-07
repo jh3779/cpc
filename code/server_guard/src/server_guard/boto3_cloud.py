@@ -45,7 +45,7 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
                  activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
                  function_regions: Iterable[str] | None = None, role_permissions_boundary: str | None = None,
                  iam_wait_seconds: float = 60.0, sleep: Callable[[float], None] = time.sleep, self_terminate_minutes: int | None = None,
-                 instance_scope_is_complete: bool = False) -> None:
+                 function_scope_is_complete: bool = False, instance_scope_is_complete: bool = False) -> None:
         s = session or boto3.Session(region_name=region)
         # 웹 실제 배포 모드(aws-start): 만든 서버가 켜진 뒤 이 시간(분)에 스스로 꺼지고 **종료**되게 한다(InstanceInitiatedShutdownBehavior=terminate).
         # 이 프로그램이 멈추거나 MFA를 못 받아도 서버 요금이 이어지지 않게 하는 AWS 쪽 안전장치다. None이면 하지 않는다.
@@ -61,6 +61,9 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
         # 역할 사용처 확인이 함수를 찾아볼 리전. 기본은 이 어댑터의 리전 하나(**다른 리전의 함수가 같은 역할을 쓰는 것은 확인하지 못한다**).
         # 여러 리전에 함수를 두는 계정이면 명시하라 — 한 리전이라도 조회에 실패하면 "확인 불가"로 보류된다.
         self.function_regions = tuple(function_regions) if function_regions else (region,)
+        # 「`function_regions`가 이 계정에서 함수를 두는 **모든** 리전이다」라고 소유자가 알려 준 경우만 True(D-101 ④). 기본 False — 어댑터는 이를 스스로 증명하지 못하므로
+        # Lambda용 역할의 삭제는 보류된다(`role_lambda_region_unverified`).
+        self.function_scope_is_complete = function_scope_is_complete
         # 인스턴스 프로파일 삭제 게이트(D-101 ④)는 이 어댑터가 읽는 리전(`region`) 하나의 서버만 본다. 「서버를 두는 **모든** 리전을 본다」고 소유자가 알려 준 경우만 True —
         # 기본 False라 서버가 하나도 안 보여도 프로파일 삭제는 보류된다(`instance_profile_region_unverified`). 여러 리전을 읽는 기능은 아직 없다 ⬜
         self.instance_scope_is_complete = instance_scope_is_complete

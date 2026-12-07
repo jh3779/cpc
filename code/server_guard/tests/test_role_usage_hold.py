@@ -223,6 +223,9 @@ def test_moto_shared_role_is_held_then_allowed_after_the_function_is_gone(moto_b
     assert res.status == "HELD"
     assert b.iam.get_role(RoleName="shared-role")["Role"]["RoleName"] == "shared-role"
     b.cloud.lam.delete_function(FunctionName="fn-b")
+    held = evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "shared-role"))
+    assert (held.verdict, held.code) == (Verdict.HOLD, "role_lambda_region_unverified")      # 다른 리전의 함수를 배제하지 못한다(D-101 ④) — 소유자가 리전을 보장하기 전에는 보류
+    b.cloud.function_scope_is_complete = True                                                  # 소유자가 「`function_regions`가 모든 리전」이라고 알려 준 경우
     assert evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "shared-role")).verdict is Verdict.ALLOW
 
 
@@ -258,7 +261,8 @@ def test_moto_function_in_another_region_is_only_seen_when_that_region_is_config
     arn = b.iam.get_role(RoleName="shared-role")["Role"]["Arn"]
     boto3.client("lambda", region_name="us-east-1").create_function(
         FunctionName="fn-us", Runtime="python3.12", Role=arn, Handler="index.handler", Code={"ZipFile": _zip()})
-    assert evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "shared-role")).verdict is Verdict.ALLOW   # 한계: 기본 리전만 본다
+    unproven = evaluate_delete(cloud=b.cloud, ledger=Ledger(), **_moto_gate(b, "shared-role"))
+    assert (unproven.verdict, unproven.code) == (Verdict.HOLD, "role_lambda_region_unverified")   # 기본은 어댑터 리전만 본다 — 다른 리전 함수를 배제하지 못하므로 Lambda용 역할은 보류(D-101 ④)
     wide = Boto3Cloud("ap-northeast-2", function_regions=["ap-northeast-2", "us-east-1"])
     kw = {**_moto_gate(b, "shared-role"), "verifier": BackupVerifier(wide, lambda: datetime.now(timezone.utc))}
     d = evaluate_delete(cloud=wide, ledger=Ledger(), **kw)
