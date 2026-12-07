@@ -200,3 +200,46 @@ def test_a_call_error_path_also_puts_a_failed_result_record_first(where, error):
     reader = FakeReader(5, list_error=error if where == "ListSnapshotBlocks" else None, read_error=error if where == "GetSnapshotBlock" else None)
     result, _ = run(reader, ledger=_FinishFails(where))
     assert result.check.status != "SUCCEEDED" and result.check.reason == "ledger_record_failed"
+
+
+# ---- 원장 예외 — 검사기 밖으로 새면 호출자가 죽는다(S2b에서 어댑터 연결 전에 닫는다) ----
+class _ReserveFails(InMemoryBudgetLedger):
+    """예약을 저장하지 못하는 원장(디스크 오류). 예약이 없으면 호출도 없어야 한다."""
+
+    def __init__(self, error, *, after=0):
+        super().__init__()
+        self.error, self.after, self.n = error, after, 0
+
+    def reserve(self, **kw):
+        self.n += 1
+        if self.n > self.after:
+            raise self.error
+        return super().reserve(**kw)
+
+
+@pytest.mark.parametrize("after", [0, 1])                                                           # 목록 예약에서·블록 예약에서
+def test_a_reservation_that_cannot_be_saved_ends_the_check_without_a_call_or_an_exception(after):
+    reader = FakeReader(5)
+    result, _ = run(reader, ledger=_ReserveFails(OSError("disk full"), after=after))
+    assert result.check.status == "FAILED" and result.check.reason == "ledger_unavailable"
+    assert result.check.level == "block_integrity"
+    assert (reader.list_calls, reader.read_calls) == (after, 0)                                      # 예약하지 못한 호출은 나가지 않았다
+
+
+class _UsedFails(InMemoryBudgetLedger):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def used_for_check(self, check_id):
+        raise self.error
+
+
+def test_a_ledger_that_cannot_be_read_for_the_check_total_is_a_hold_not_an_exception():
+    from server_guard.restore_budget import RestoreCheckBudget
+    reader = FakeReader(5)
+    result, _ = run(reader, ledger=_UsedFails(RestoreCheckBudget("ledger_unreadable")))
+    assert result.check.status == "BUDGET_EXHAUSTED" and reader.read_calls == 0
+    reader = FakeReader(5)
+    result, _ = run(reader, ledger=_UsedFails(OSError("disk")))
+    assert result.check.status == "FAILED" and result.check.reason == "ledger_unavailable" and reader.read_calls == 0

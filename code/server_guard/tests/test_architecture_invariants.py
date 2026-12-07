@@ -42,7 +42,7 @@ ALLOWED_PRIVATE_IMPORTS = {
 # 한 모듈을 **크기 때문에 나눈** 형제 모듈은 서로의 비공개 이름을 공유해도 된다(같은 모듈의 부분이다). 가족 밖으로 새는 것만 막는다.
 SPLIT_FAMILIES = (
     {"provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"},
-    {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db"},
+    {"boto3_cloud", "boto3_common", "boto3_compute", "boto3_logs", "boto3_access", "boto3_db", "boto3_block_check"},
     {"webapp", "webapp_flow", "webapp_render"},
 )
 

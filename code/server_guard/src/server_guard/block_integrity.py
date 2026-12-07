@@ -62,11 +62,18 @@ def _denied(read: int = 0, total: int | None = None) -> BlockIntegrityResult:
     return BlockIntegrityResult(RestoreCheck("SUCCEEDED", "shallow", "block_read_denied"), read, total)
 
 
+class _LedgerUnavailable(Exception):
+    """원장이 예약을 저장하지 못했다(디스크 오류 등) — 호출 전이므로 호출은 나가지 않았다. 검사기 밖으로 새지 않고 `ledger_unavailable` 실패가 된다."""
+
+
 def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str, snapshot_id: str, day: str, account: str, region: str) -> BlockIntegrityResult:
     check_id = f"{volume_id}:{snapshot_id}"
 
     def reserve(api: str):
-        return ledger.reserve(check_id=check_id, api=api, day=day, account=account, region=region)
+        try:
+            return ledger.reserve(check_id=check_id, api=api, day=day, account=account, region=region)
+        except OSError as exc:                              # 저장하지 못한 예약은 호출하지 않는다(RestoreCheckBudget은 호출자가 보류로 읽는다)
+            raise _LedgerUnavailable from exc
 
     refs: list[BlockRef] = []
     token: str | None = None
@@ -75,6 +82,8 @@ def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str
             res = reserve("ListSnapshotBlocks")
         except RestoreCheckBudget:
             return _budget()
+        except _LedgerUnavailable:
+            return _fail("ledger_unavailable")
         try:
             page, token = reader.list_blocks(snapshot_id, token)
         except AccessDenied:
@@ -90,7 +99,12 @@ def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str
     if total == 0:
         return _fail("no_blocks", 0, 0)
     refs.sort(key=lambda r: r.index)
-    remaining = CALLS_PER_CHECK - ledger.used_for_check(check_id)
+    try:
+        remaining = CALLS_PER_CHECK - ledger.used_for_check(check_id)
+    except RestoreCheckBudget:
+        return _budget(0, total)
+    except OSError:
+        return _fail("ledger_unavailable", 0, total)
     k = min(total, remaining)
     if k <= 0:
         return _budget(0, total)
@@ -102,6 +116,8 @@ def check_block_integrity(reader: SnapshotBlockReader, ledger, *, volume_id: str
             res = reserve("GetSnapshotBlock")
         except RestoreCheckBudget:
             return _budget(read, total)                     # 부분만 읽은 검사는 성공이 아니다
+        except _LedgerUnavailable:
+            return _fail("ledger_unavailable", read, total)
         try:
             data, checksum, algorithm = reader.read_block(snapshot_id, ref)
         except AccessDenied:

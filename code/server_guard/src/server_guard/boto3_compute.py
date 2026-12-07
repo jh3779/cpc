@@ -345,7 +345,7 @@ class _ComputeMixin:
             state = self.ec2.describe_volumes(VolumeIds=[vol["VolumeId"]])["Volumes"][0]["State"]
             self.ec2.delete_volume(VolumeId=vol["VolumeId"])
             ok = state in ("available", "creating")
-            self._checks[tid] = RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"volume_{state}")
+            self._checks[tid] = self._deepen(s["VolumeId"], snapshot_id, RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"volume_{state}"))   # 블록 검사는 켠 경우에만(기본 꺼짐, boto3_block_check)
         except ClientError as exc:
             self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
         return tid
