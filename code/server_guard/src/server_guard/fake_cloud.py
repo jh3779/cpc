@@ -36,6 +36,7 @@ class FakeCloud:
         self._counters: dict[str, int] = {}
         self._sg_refs: dict[str, set[str]] = {}   # 보안 그룹 ID -> 그 그룹의 규칙이 가리키는 다른 그룹 ID들(참조당하는 그룹은 지울 수 없다)
         self._sg_names: dict[str, str] = {}   # 보안 그룹 이름 -> ID (L1이 describe_security_groups의 group-name 필터로 찾는 것에 해당)
+        self.instance_scope_is_complete = True   # 모의 환경은 리전이 하나뿐이라 모든 서버를 본다. 「다른 리전을 보장하지 못하는 어댑터」는 시험이 False로 바꿔 흉내 낸다(D-101 ④, #307 자동 리뷰)
         self._log_streams: dict[str, list[datetime | None]] = {}   # 로그 그룹 이름 -> 스트림마다 첫 기록 시각(None = 알 수 없음), 넣은 순서
         self._recycle_rules: list[dict[str, Any]] = []              # Recycle Bin 보관 규칙. **기본은 없음**(실제 계정과 같다) — 시연·시험 준비가 `add_recycle_rule`로 넣는다(D-099 ⑤)
 
