@@ -21,7 +21,7 @@
 **지금 어디까지 왔나요?** → 최신 상태는 [`PLAN.md`](PLAN.md) 6·9절과 [결정 기록](docs/01_canonical/결정-기록.md)(최신이 위) · 초기 정리는 [체크포인트 2026-11-20](docs/05_execution/체크포인트-20261120.md)(시험·조사·결정·할 일을 쉬운 말로 정리)
 
 ## 협업하는 방법
-**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(필수 승인 0명 — D-054로 낮춤, 이전 D-019는 1명 — 과 코멘트 해결 필수, 소유자만 관리자 우회 가능). 상세: [브랜치 규칙](docs/05_execution/브랜치-규칙.md) · [리뷰 가이드](docs/05_execution/리뷰-가이드.md) · [문서 작성 규칙·파일 이름 규칙](docs/05_execution/문서-규칙.md) · [결정 기록](docs/01_canonical/결정-기록.md) · [역할과 일정](docs/05_execution/역할과-일정.md) · [보안 규칙](docs/01_canonical/보안.md) · [로컬 훅(lefthook)과 CI/CD](docs/05_execution/CI와-훅.md)
+**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(필수 승인 0명 — D-054로 낮춤, 이전 D-019는 1명 — 과 코멘트 해결 필수, 소유자만 관리자 우회 가능. 이는 GitHub 설정이고, **팀 규칙으로는 팀원 1명의 Approve 뒤에 병합**한다 — D-104). 상세: [브랜치 규칙](docs/05_execution/브랜치-규칙.md) · [리뷰 가이드](docs/05_execution/리뷰-가이드.md) · [문서 작성 규칙·파일 이름 규칙](docs/05_execution/문서-규칙.md) · [결정 기록](docs/01_canonical/결정-기록.md) · [역할과 일정](docs/05_execution/역할과-일정.md) · [보안 규칙](docs/01_canonical/보안.md) · [로컬 훅(lefthook)과 CI/CD](docs/05_execution/CI와-훅.md)
 
 ## 읽는 순서
 1. [`PLAN.md`](PLAN.md) — **정리된 기획서(한 곳에 모은 결론).** 충돌하면 아래 근거 문서가 우선한다
