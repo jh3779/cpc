@@ -76,6 +76,9 @@ evidence/measurements/      시험 결과 스냅샷(모의 시연, 실제 AWS L2
 ## 라이선스
 코드는 **MIT**([LICENSE](LICENSE)), 문서는 **CC BY 4.0**([LICENSE-DOCS.md](LICENSE-DOCS.md) — 적용 범위와 제외 항목)입니다.
 
+## 취약점 신고
+공개 이슈에 세부를 쓰지 말고 [`SECURITY.md`](SECURITY.md)의 방법을 따라 주세요.
+
 ## 알려진 한계
 - **설계 한계와 아직 막지 못한 틈은 숨기지 않고 한 곳에 모았다**: [알려진 한계 목록](docs/03_safety-systems/알려진-한계-목록-20261207.md)(열려 있는 틈에는 `[알려진 한계]` 라벨, 2026-12-07(월) 소유자 결정 — [D-078](docs/01_canonical/결정-기록.md)). 위협 모델의 「남은 위험」과 함께 본다.
 - 복사한 문서 안의 상대 링크 중 학습 저장소의 다른 문서(`00-overview.md`, `candidates-comparison.md`, `team-meeting-2026-11-18.md`, `day-54.md`)와 코드 경로를 가리키는 10개는 이 저장소에서 열리지 않는다.
