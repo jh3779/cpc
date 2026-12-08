@@ -73,9 +73,6 @@ evidence/measurements/      시험 결과 스냅샷(모의 시연, 실제 AWS L2
 ## 코드 위치
 구현은 이 저장소에 있다: 백엔드·게이트·시험·결과는 [`code/server_guard/`](code/server_guard/README.md)(Python), 화면은 [`frontend/`](frontend/)(React)다. 설치와 시험 방법은 [`code/server_guard/README.md`](code/server_guard/README.md)를 본다. 초기(11-20)에는 코드를 소유자의 학습 저장소에서 따로 관리했으나 11-25(수)부터 이 저장소로 옮겼다([코드 협업 가이드](docs/05_execution/guides/코드-협업-가이드-20261125.md)). 문서 중 학습 저장소를 가리키는 링크는 외부에서 열리지 않는다.
 
-## 라이선스
-`code/`·`frontend/`·`scripts/`·`.github/`와 설정 파일(`lefthook.yml`·`.gitignore`)은 **MIT**([LICENSE](LICENSE)), 그 밖의 모든 파일(문서·자료)은 **CC BY 4.0**([LICENSE-DOCS.md](LICENSE-DOCS.md) — 적용 범위와 제외 항목)입니다.
-
 ## 취약점 신고
 공개 이슈에 세부를 쓰지 말고 [`SECURITY.md`](SECURITY.md)의 방법을 따라 주세요.
 
