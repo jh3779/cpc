@@ -73,9 +73,6 @@ evidence/measurements/      시험 결과 스냅샷(모의 시연, 실제 AWS L2
 ## 코드 위치
 구현은 이 저장소에 있다: 백엔드·게이트·시험·결과는 [`code/server_guard/`](code/server_guard/README.md)(Python), 화면은 [`frontend/`](frontend/)(React)다. 설치와 시험 방법은 [`code/server_guard/README.md`](code/server_guard/README.md)를 본다. 초기(11-20)에는 코드를 소유자의 학습 저장소에서 따로 관리했으나 11-25(수)부터 이 저장소로 옮겼다([코드 협업 가이드](docs/05_execution/guides/코드-협업-가이드-20261125.md)). 문서 중 학습 저장소를 가리키는 링크는 외부에서 열리지 않는다.
 
-## 라이선스
-`code/`·`frontend/`·`scripts/`·`.github/`와 설정 파일(`lefthook.yml`·`.gitignore`)은 **MIT**([LICENSE](LICENSE)), 그 밖의 모든 파일(문서·자료)은 **CC BY 4.0**([LICENSE-DOCS.md](LICENSE-DOCS.md) — 적용 범위와 제외 항목)입니다.
-
 ## 알려진 한계
 - **설계 한계와 아직 막지 못한 틈은 숨기지 않고 한 곳에 모았다**: [알려진 한계 목록](docs/03_safety-systems/알려진-한계-목록-20261207.md)(열려 있는 틈에는 `[알려진 한계]` 라벨, 2026-12-07(월) 소유자 결정 — [D-078](docs/01_canonical/결정-기록.md)). 위협 모델의 「남은 위험」과 함께 본다.
 - 복사한 문서 안의 상대 링크 중 학습 저장소의 다른 문서(`00-overview.md`, `candidates-comparison.md`, `team-meeting-2026-11-18.md`, `day-54.md`)와 코드 경로를 가리키는 10개는 이 저장소에서 열리지 않는다.
