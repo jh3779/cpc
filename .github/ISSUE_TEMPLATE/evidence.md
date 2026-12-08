@@ -15,4 +15,4 @@ labels: ["evidence-needed"]
 - (원문 열기, 코드 확인, 시험 실행 등)
 
 ## 쓰일 곳
-- (PLAN.md 절, 발표 대본 등)
+- (PLAN.md 절 등)
