@@ -21,7 +21,7 @@
 **지금 어디까지 왔나요?** → 최신 상태는 [`PLAN.md`](PLAN.md) 6·9절과 [결정 기록](docs/01_canonical/결정-기록.md)(최신이 위) · 초기 정리는 [체크포인트 2026-11-20](docs/05_execution/체크포인트-20261120.md)(시험·조사·결정·할 일을 쉬운 말로 정리)
 
 ## 협업하는 방법
-**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(필수 승인 0명 — D-054로 낮춤, 이전 D-019는 1명 — 과 코멘트 해결 필수, 소유자만 관리자 우회 가능). 상세: [브랜치 규칙](docs/05_execution/브랜치-규칙.md) · [리뷰 가이드](docs/05_execution/리뷰-가이드.md) · [문서 작성 규칙·파일 이름 규칙](docs/05_execution/문서-규칙.md) · [결정 기록](docs/01_canonical/결정-기록.md) · [역할과 일정](docs/05_execution/역할과-일정.md) · [보안 규칙](docs/01_canonical/보안.md) · [로컬 훅(lefthook)과 CI/CD](docs/05_execution/CI와-훅.md)
+**[`CONTRIBUTING.md`](CONTRIBUTING.md)부터 읽는다.** `main`은 보호되어 있어 모든 변경은 브랜치 → PR이다(필수 승인 0명 — D-054로 낮춤, 이전 D-019는 1명 — 과 코멘트 해결 필수, 소유자만 관리자 우회 가능. 이는 GitHub 설정이고, **팀 규칙으로는 팀원 1명의 Approve 뒤에 병합**한다 — D-104). 상세: [브랜치 규칙](docs/05_execution/브랜치-규칙.md) · [리뷰 가이드](docs/05_execution/리뷰-가이드.md) · [문서 작성 규칙·파일 이름 규칙](docs/05_execution/문서-규칙.md) · [결정 기록](docs/01_canonical/결정-기록.md) · [역할과 일정](docs/05_execution/역할과-일정.md) · [보안 규칙](docs/01_canonical/보안.md) · [로컬 훅(lefthook)과 CI/CD](docs/05_execution/CI와-훅.md)
 
 ## 읽는 순서
 1. [`PLAN.md`](PLAN.md) — **정리된 기획서(한 곳에 모은 결론).** 충돌하면 아래 근거 문서가 우선한다
@@ -72,6 +72,9 @@ evidence/measurements/      시험 결과 스냅샷(모의 시연, 실제 AWS L2
 
 ## 코드 위치
 구현은 이 저장소에 있다: 백엔드·게이트·시험·결과는 [`code/server_guard/`](code/server_guard/README.md)(Python), 화면은 [`frontend/`](frontend/)(React)다. 설치와 시험 방법은 [`code/server_guard/README.md`](code/server_guard/README.md)를 본다. 초기(11-20)에는 코드를 소유자의 학습 저장소에서 따로 관리했으나 11-25(수)부터 이 저장소로 옮겼다([코드 협업 가이드](docs/05_execution/guides/코드-협업-가이드-20261125.md)). 문서 중 학습 저장소를 가리키는 링크는 외부에서 열리지 않는다.
+
+## 라이선스
+코드(`code/`·`frontend/`·`scripts/`·`.github/`와 문서가 아닌 최상위 설정 파일)는 [MIT](LICENSE), 문서(그 밖의 모든 파일)는 [CC BY 4.0](LICENSE-DOCS.md)입니다(경계는 [D-078](docs/01_canonical/결정-기록.md) ③). 이 프로젝트는 교육 과정의 팀 프로젝트로 시작했고 그 과정의 **산출물 권리 규정은 확인하지 못했습니다.** 소유자가 그 위험을 받아들이고 라이선스를 넣었습니다([D-105](docs/01_canonical/결정-기록.md), [알려진 한계 K-36](docs/03_safety-systems/알려진-한계-목록-20261207.md)).
 
 ## 취약점 신고
 공개 이슈에 세부를 쓰지 말고 [`SECURITY.md`](SECURITY.md)의 방법을 따라 주세요.
