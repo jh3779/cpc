@@ -1,0 +1,43 @@
+{
+ "frozen_at_kst": "2026-12-05T00:58:24+09:00",
+ "status": "AI 호출 전 고정. 이후 바꾸면 재평가로 기록",
+ "hypothesis": "규칙이 unknown으로 남긴 칸에서, 코드+AI는 코드만보다 맞힌 칸이 많다",
+ "answer_key": {
+  "file": "ai_answers.csv (문서 기준)",
+  "sha256": "3b3b8be40d4c1bca6c7e67c94fca7507a36d0ed487b2669bfa1c770ceec87415",
+  "author": "별도 Claude 스레드, 사람 별도 작성 없음",
+  "note": "ai_answers_practical.csv는 채점에 쓰지 않음"
+ },
+ "inputs": {
+  "selection.json": "d730c9631bf894b291a8dc843776cb6c42b052ce4f3a5ed675f7ab81469c4fbb",
+  "answer_guide.md": "0c22987763dd4de99f902720549456276a80d99a5f0e00eb5ee64f7c649c65d4"
+ },
+ "product_code": "e0e1bc95761de8c4d91777ceeebb357c3dcc9cf7 (A5 공식 평가와 같은 분석기·프롬프트·검증기)",
+ "model": "gpt-6-sol",
+ "request": "response_format=json_object, user 메시지 1개, 온도 미지정(기존과 같음), 자동 재시도 없음, timeout 60s",
+ "rounds": 3,
+ "max_calls": 60,
+ "first_call_review": "01번 1회차 1건 먼저, 확인 뒤 나머지",
+ "arms": {
+  "A": "코드만",
+  "B": "코드+AI: 형식이 맞는 제안을 unknown 칸에 그대로 반영(근거 검증·채택 정책 없음)",
+  "C": "코드+AI+검증기: 제품의 merge_with_report 결과"
+ },
+ "fields": [
+  "kind",
+  "runtime",
+  "framework",
+  "entry",
+  "port",
+  "needs.db_engine"
+ ],
+ "metrics": {
+  "primary": "맞힌 칸 수(360칸)",
+  "secondary": [
+   "빈칸을 맞게 채운 수",
+   "빈칸을 틀리게 채운 수(정답 unknown에 값을 넣은 것 포함)"
+  ],
+  "test": "프로젝트 단위 부호 검정(양측, 3회 합계 기준), p<0.05일 때만 유의"
+ },
+ "decision": "B 또는 C가 A보다 유의하게 높고 틀린 채움이 늘지 않을 때만 'AI가 낫다'. 그 외는 그대로 보고"
+}
