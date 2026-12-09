@@ -73,6 +73,9 @@ evidence/measurements/      시험 결과 스냅샷(모의 시연, 실제 AWS L2
 ## 코드 위치
 구현은 이 저장소에 있다: 백엔드·게이트·시험·결과는 [`code/server_guard/`](code/server_guard/README.md)(Python), 화면은 [`frontend/`](frontend/)(React)다. 설치와 시험 방법은 [`code/server_guard/README.md`](code/server_guard/README.md)를 본다. 초기(11-20)에는 코드를 소유자의 학습 저장소에서 따로 관리했으나 11-25(수)부터 이 저장소로 옮겼다([코드 협업 가이드](docs/05_execution/guides/코드-협업-가이드-20261125.md)). 문서 중 학습 저장소를 가리키는 링크는 외부에서 열리지 않는다.
 
+## 라이선스
+코드(`code/`·`frontend/`·`scripts/`·`.github/`와 문서가 아닌 최상위 설정 파일)는 [MIT](LICENSE), 문서(그 밖의 모든 파일)는 [CC BY 4.0](LICENSE-DOCS.md)입니다(경계는 [D-078](docs/01_canonical/결정-기록.md) ③). 이 프로젝트는 교육 과정의 팀 프로젝트로 시작했고 그 과정의 **산출물 권리 규정은 확인하지 못했습니다.** 소유자가 그 위험을 받아들이고 라이선스를 넣었습니다([D-105](docs/01_canonical/결정-기록.md), [알려진 한계 K-36](docs/03_safety-systems/알려진-한계-목록-20261207.md)).
+
 ## 취약점 신고
 공개 이슈에 세부를 쓰지 말고 [`SECURITY.md`](SECURITY.md)의 방법을 따라 주세요.
 
