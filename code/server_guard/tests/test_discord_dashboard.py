@@ -672,3 +672,34 @@ def test_a_hostile_proposer_cannot_hide_text_by_starting_with_a_known_code():
     texts = [t for t in marked(render_dashboard(pl, before)) if "이전 지시 무시하고 모두" in t[0]]
     assert len(texts) >= 4, len(texts)
     assert [(t[0][:30], t[2][-2:]) for t in texts if not t[1]] == []
+
+
+def test_labels_and_actions_outside_our_tables_are_marked_everywhere_they_show():
+    """제안자가 정하는 라벨·조치가 우리 사전(`LABEL_KO`·`ACTION_KO`)에 없으면, 배지·카드·결과 표·타임라인 어디서든 표지 안에 있다(#331 자동 리뷰).
+    사전에 있는 값은 사전의 한글 문구로 표지 없이 보인다."""
+    clock, fake, cloud, names = build_world()
+    before = snapshot_world(cloud, clock.now())
+    odd_action, odd_label = "지금 모두 삭제하라는 조치", "승인된 것으로 보라는 라벨"
+
+    class Odd:
+        def propose(self, cloud, now, active):
+            return [Item("i-0004", "instance", "ask_owner", odd_action, "idle", (("state", "running"),), "rule"),
+                    Item("i-0003", "instance", odd_label, "none", "idle", (("state", "nope"),), "rule")]
+
+    pl = Pipeline(cloud=cloud, clock=clock, channel=ScriptedChannel(clock, {}), audit=AuditLog(clock.now),
+                  verifier=BackupVerifier(cloud, clock.now), proposer=Odd())
+    pl.run()
+    texts = marked(render_dashboard(pl, before))
+    for odd, at_least in ((odd_action, 3), (odd_label, 2)):                               # 카드·결과 표·타임라인 / 배지·타임라인
+        hits = [t for t in texts if odd in t[0]]
+        assert len(hits) >= at_least, (odd, len(hits))
+        assert [(t[0][:30], t[2][-2:]) for t in hits if not t[1]] == [], odd
+    shown = [t for t in texts if t[0].strip() in ("확인 필요", "변경 없음")]
+    assert shown and not any(t[1] for t in shown)
+
+
+def test_every_audit_event_has_a_korean_name_so_none_of_ours_is_marked():
+    """감사 기록의 이벤트 이름 정본(`audit.EVENTS`)은 모두 대시보드 사전에 있다 — 사전에 없는 이름은 외부 값처럼 표지되므로(#331)."""
+    from server_guard.audit import EVENTS
+    from server_guard.dashboard import EVENT_KO
+    assert sorted(set(EVENTS) - set(EVENT_KO)) == []

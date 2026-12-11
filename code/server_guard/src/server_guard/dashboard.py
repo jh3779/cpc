@@ -39,7 +39,9 @@ ACTION_KO = {"stop": "중지", "delete": "삭제", "none": "변경 없음"}
 EVENT_KO = {"proposed": "제안", "approval_issued": "승인 발급", "gate_decision": "게이트 판정", "intent": "의도 기록",
             "executed": "실행", "held": "보류", "denied": "거부", "unknown": "결과 불명", "resumed": "재개 확정",
             "human_deletion_detected": "사람의 직접 삭제 감지", "owner_asked": "소유자 확인 요청",
-            "owner_no_response": "무응답", "stopped": "중지 실행", "retention_set": "보존 기간 설정"}
+            "owner_no_response": "무응답", "stopped": "중지 실행", "retention_set": "보존 기간 설정",
+            "provisioned": "생성", "started": "다시 시작", "start_unknown": "시작 결과 불명", "post_delete_check": "삭제 뒤 재검사",
+            "dispatch_resolved": "결과 불명 해제(사람 확인)", "extra_resource_decision": "추가 자원 확인"}   # `audit.EVENTS` 전부(시험으로 확인)
 CHECK_KO = {"SUCCEEDED": "복원 검사 통과", "FAILED": "복원 검사 실패", "RUNNING": "복원 검사 진행 중"}
 LEVEL_KO = {"content": "내용 검증", "block_integrity": "블록 무결성", "shallow": "얕은 검증"}
 
@@ -198,13 +200,19 @@ def _reversibility(action: str) -> str:
 
 
 # ---------- 조각 ----------
-def _badge(text: str, cls: str) -> str:
-    return f'<span class="badge {cls}">{_e(text)}</span>'
+def _ko(table: dict[str, str], v: Any) -> str:
+    """사전(`*_KO`)에 있는 값은 사전의 한글 문구로, 없는 값은 원래 값을 **표지해서** 보인다 — 라벨·조치는 제안자가 정할 수 있다(#331 자동 리뷰)."""
+    return _e(table[v]) if isinstance(v, str) and v in table else _x(v)
+
+
+def _badge(text: str, cls: str, *, external: bool = False) -> str:
+    """배지 글자. 사전에 없어 원래 값을 그대로 보이는 배지는 `external=True`로 표지한다."""
+    return f'<span class="badge {cls}">{_x(text) if external else _e(text)}</span>'
 
 
 def _outcome_badge(outcome: str) -> str:
     ko, cls = OUTCOME_KO.get(outcome, (outcome, "o-info"))
-    return _badge(ko, cls)
+    return _badge(ko, cls, external=outcome not in OUTCOME_KO)
 
 
 def _evidence_html(evidence: list[Any]) -> str:
@@ -239,18 +247,18 @@ def _resource_cards(pl: Pipeline, before: WorldSnapshot, notes: dict[str, str]) 
         for i, p in enumerate(ps):
             r = rs[i] if i < len(rs) else None
             blocks.append(
-                f'<div class="prop">{_badge(LABEL_KO.get(p.label, p.label), LABEL_CLASS.get(p.label, "b-keep"))} '
+                f'<div class="prop">{_badge(LABEL_KO.get(p.label, p.label), LABEL_CLASS.get(p.label, "b-keep"), external=p.label not in LABEL_KO)} '
                 f'{_outcome_badge(r.outcome) if r else ""}'
                 f'<dl><dt>사유</dt><dd><code>{_v(_short(p.reason))}</code></dd>'
                 f'<dt>근거(수집값 인용)</dt><dd>{_evidence_html(p.evidence)}</dd>'
-                f'<dt>제안자·조치</dt><dd>{_v(p.proposer)} · {_e(ACTION_KO.get(p.action, p.action))}</dd></dl></div>')
+                f'<dt>제안자·조치</dt><dd>{_v(p.proposer)} · {_ko(ACTION_KO, p.action)}</dd></dl></div>')
         if not blocks:
             blocks.append(f'<div class="prop">{_badge("유지", "b-keep")}<p class="muted">탐지된 문제가 없어 제안이 없습니다.</p></div>')
         extra = "".join(f"<dt>{_e(k)}</dt><dd>{_x(val)}</dd>" for k, val in v.extra)
         desc = f"<dt>설명(사람이 쓴 값)</dt><dd>{_x(_short(v.description, 400))}</dd>" if v.description else ""
         note = f'<p class="scn">시나리오: {_e(notes[v.id])}</p>' if v.id in notes else ""
         cards.append(
-            f'<article class="card" id="r-{n}"><h3><code>{_x(v.id)}</code> <span class="kind">{_e(KIND_KO.get(v.kind, v.kind))}</span></h3>'
+            f'<article class="card" id="r-{n}"><h3><code>{_x(v.id)}</code> <span class="kind">{_ko(KIND_KO, v.kind)}</span></h3>'
             f'{note}<p class="tags">{_tags_html(v.tags)}</p>'
             f'<dl class="meta"><dt>상태</dt><dd>{_v(v.state)} → {_v(_final_state(pl, v.id))}</dd><dt>생성 후</dt><dd>{v.age_days}일</dd>{extra}{desc}</dl>'
             f'{"".join(blocks)}</article>')
@@ -273,6 +281,7 @@ def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
             st = pl.verifier.status(vid)
         except Exception:
             st = "error"
+        state_ext = False
         if st == "error":
             state, detail, cls = "조회 불가", "-", "o-hold"
         elif st is None:
@@ -281,11 +290,11 @@ def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
             state, detail, cls = "복원 미검증", f"스냅샷 {_x(st.snapshot_id)} · {_hours(st.age)} 전", "o-hold"
         else:
             cls = {"SUCCEEDED": "o-ok", "FAILED": "o-deny"}.get(st.check.status, "o-hold")
-            state = CHECK_KO.get(st.check.status, st.check.status)
+            state, state_ext = CHECK_KO.get(st.check.status, st.check.status), st.check.status not in CHECK_KO
             stale = f" · 기준({_hours(pl.max_backup_age)}) 초과" if st.age > pl.max_backup_age else ""
-            detail = (f"스냅샷 {_x(st.snapshot_id)} · {_hours(st.age)} 전 · {_e(LEVEL_KO.get(st.check.level, st.check.level))}{stale}"
+            detail = (f"스냅샷 {_x(st.snapshot_id)} · {_hours(st.age)} 전 · {_ko(LEVEL_KO, st.check.level)}{stale}"
                       + (f" · 사유 {_v(st.check.reason)}" if st.check.reason else ""))
-        rows.append(f"<tr><td><code>{_x(vid)}</code></td><td>{_badge(state, cls)}</td><td>{detail}</td>"
+        rows.append(f"<tr><td><code>{_x(vid)}</code></td><td>{_badge(state, cls, external=state_ext)}</td><td>{detail}</td>"
                     f"<td>{_v(_final_state(pl, vid))}</td></tr>")
     if not rows:
         return '<p class="muted">볼륨이 없습니다.</p>'
@@ -303,7 +312,7 @@ def _outcome_rows(pl: Pipeline) -> str:
             resp = _e(q["response"]) + (f" <span class=\"muted\">({_x(q['who'])})</span>" if q["who"] else "")
         else:
             req_cell, resp = '<span class="muted">요청 없음</span>', "-"
-        rows.append(f"<tr><td><code>{_x(r.resource_id)}</code></td><td>{_e(ACTION_KO.get(r.action, r.action))}</td>"
+        rows.append(f"<tr><td><code>{_x(r.resource_id)}</code></td><td>{_ko(ACTION_KO, r.action)}</td>"
                     f"<td>{_e(_reversibility(r.action))}</td><td>{req_cell}</td><td>{resp}</td>"
                     f"<td>{_outcome_badge(r.outcome)}</td><td><code>{_v(r.code)}</code></td></tr>")
     return ('<div class="scroll"><table><thead><tr><th>자원</th><th>조치</th><th>되돌림</th><th>승인 요청</th><th>응답</th>'
@@ -322,7 +331,7 @@ def _timeline(pl: Pipeline) -> str:
         det = _details_html(e["details"])
         items.append(
             f'<li><span class="seq">#{e["seq"]}</span> <span class="when">{_e(_fmt_ts(e["ts"]))}</span> '
-            f'<strong>{_e(EVENT_KO.get(e["event"], e["event"]))}</strong> '
+            f'<strong>{_ko(EVENT_KO, e["event"])}</strong> '
             f'<code>{_x(e["resource_id"]) if e["resource_id"] else "-"}</code> <span class="muted">{_v(e["actor"])}</span> '
             f'<code>{_v(e["code"] or "-")}</code>'
             f'{"<div class=det>" + det + "</div>" if det else ""}'
@@ -341,7 +350,7 @@ def _leftovers(pl: Pipeline) -> str:
     rows = []
     for f in left:
         r = outcome.get(f.resource_id)
-        rows.append(f"<tr><td><code>{_x(f.resource_id)}</code></td><td>{_e(KIND_KO.get(f.kind, f.kind))}</td>"
+        rows.append(f"<tr><td><code>{_x(f.resource_id)}</code></td><td>{_ko(KIND_KO, f.kind)}</td>"
                     f"<td><code>{_v(f.reason)}</code></td><td>{_outcome_badge(r.outcome) if r else '-'}</td>"
                     f"<td><code>{_v(r.code) if r else '-'}</code></td></tr>")
     return ('<p>정리 후보였지만 아직 남아 있는 자원입니다(사람의 결정이 필요).</p><div class="scroll"><table><thead><tr><th>자원</th><th>종류</th>'
