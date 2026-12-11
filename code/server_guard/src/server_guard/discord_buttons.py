@@ -9,8 +9,7 @@
 4. 만료 — 서버 시계로 만료 시각 이후면 거절(`expired`)
 5. 기록 — 같은 사람의 같은 선택은 한 번만(`duplicate`)
 
-응답 모양(설계 5-3절)은 `jh3779` 판정 전이라 **기본은 지금 반응 방식과 같다**: 서로 다른 결정이 있으면 보류.
-`first_click_closes=True`이면 첫 유효 누름으로 확정하고 그 뒤 누름은 거절한다(`already_decided`).
+응답은 항상 첫 유효 누름으로 확정하고, 그 뒤 다른 누름은 거절한다(`already_decided`).
 어떤 경우에도 거절·무응답·만료는 승인으로 읽히지 않는다.
 """
 from __future__ import annotations
@@ -54,7 +53,6 @@ class _Button:
 @dataclass
 class _Pending:
     expires_at: datetime
-    clicks: dict[str, set[str]] = field(default_factory=dict)   # 사용자 ID → 누른 선택들
     first: tuple[str, str] | None = None                       # (선택, 사용자 ID) — 첫 유효 누름
 
 
@@ -62,7 +60,7 @@ class ButtonDesk:
     """대기 표와 누름 검사. 지금은 메모리에 두고, 저장 위치(공유 저장소)는 설계 10절 6번에서 정한다."""
 
     def __init__(self, bot_user_id: str, allowlist: Mapping[str, str] | Iterable[str],
-                 now: Callable[[], datetime], *, first_click_closes: bool = False) -> None:
+                 now: Callable[[], datetime]) -> None:
         names = dict(allowlist) if isinstance(allowlist, Mapping) else {u: u for u in allowlist}
         if not names:
             raise ValueError("승인자 허용 목록이 비어 있습니다")
@@ -72,7 +70,6 @@ class ButtonDesk:
         if bot_user_id in names:
             raise ValueError("봇 자신은 승인자가 될 수 없습니다")
         self.bot_user_id, self._names, self.now = bot_user_id, names, now
-        self.first_click_closes = first_click_closes
         self._buttons: dict[str, _Button] = {}
         self._pending: dict[str, _Pending] = {}
         self.notes: list[str] = []                   # 진단 기록(custom_id 값·사용자 본문 없음)
@@ -114,16 +111,11 @@ class ButtonDesk:
         p = self._pending[rid]
         if self.now() >= p.expires_at:
             return self._refuse(rid, "expired")
-        if self.first_click_closes and p.first is not None:
+        if p.first is not None:
             if p.first == (btn.choice, uid):
                 return ClickResult(True, "duplicate", rid, btn.choice)
             return self._refuse(rid, "already_decided")
-        mine = p.clicks.setdefault(uid, set())
-        if btn.choice in mine:
-            return ClickResult(True, "duplicate", rid, btn.choice)
-        mine.add(btn.choice)
-        if p.first is None:
-            p.first = (btn.choice, uid)
+        p.first = (btn.choice, uid)
         return ClickResult(True, "recorded", rid, btn.choice)
 
     def _refuse(self, request_id: str, reason: str) -> ClickResult:
@@ -137,15 +129,8 @@ class ButtonDesk:
             return None
         if self.now() >= p.expires_at:
             return None                              # 만료 뒤에는 응답 없음(discord_channel.answer와 같음)
-        if self.first_click_closes:
-            choice, uid = p.first
-            return choice, self._names[uid]
-        decisions = set().union(*p.clicks.values())
-        if len(decisions) > 1:
-            self.notes.append(f"{request_id}: conflicting_clicks")
-            return "hold", self._names[sorted(p.clicks)[0]]
-        (decision,) = decisions
-        return decision, self._names[sorted(u for u, d in p.clicks.items() if decision in d)[0]]
+        choice, uid = p.first
+        return choice, self._names[uid]
 
 
 def interaction_reply(result: ClickResult) -> dict[str, Any]:

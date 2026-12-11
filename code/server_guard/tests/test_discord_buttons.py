@@ -147,7 +147,7 @@ def test_decision_recorded_before_expiry_is_not_returned_after_expiry():
     assert desk.answer("req-1") is None                          # 지금 어댑터와 같다: 만료 뒤에는 응답 없음
 
 
-# ---------- 중복·충돌 (기본: 충돌하면 보류 — 지금 반응 방식과 같음) ----------
+# ---------- 중복·충돌 (첫 유효 누름으로 확정) ----------
 def test_same_click_twice_is_recorded_once():
     desk, _ = make_desk()
     ids = register(desk)
@@ -157,25 +157,27 @@ def test_same_click_twice_is_recorded_once():
     assert desk.answer("req-1") == ("approve", "owner")
 
 
-def test_default_conflicting_clicks_mean_hold():
+def test_first_valid_click_wins_across_users():
     desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"})
     ids = register(desk)
-    desk.click(ids["approve"], OWNER)
-    desk.click(ids["deny"], OWNER2)
-    assert desk.answer("req-1")[0] == "hold"
+    assert desk.click(ids["approve"], OWNER).accepted
+    later = desk.click(ids["deny"], OWNER2)
+    assert not later.accepted and later.reason == "already_decided"
+    assert desk.answer("req-1") == ("approve", "owner")
 
 
-def test_default_one_person_changing_mind_also_means_hold():
+def test_first_valid_click_wins_when_one_person_changes_mind():
     desk, _ = make_desk()
     ids = register(desk)
-    desk.click(ids["approve"], OWNER)
-    desk.click(ids["deny"], OWNER)
-    assert desk.answer("req-1")[0] == "hold"
+    assert desk.click(ids["approve"], OWNER).accepted
+    later = desk.click(ids["deny"], OWNER)
+    assert not later.accepted and later.reason == "already_decided"
+    assert desk.answer("req-1") == ("approve", "owner")
 
 
-# ---------- 선택: 첫 유효 누름으로 확정(5-3절 ㉮, 판정 전이라 기본은 꺼짐) ----------
-def test_first_click_closes_mode_keeps_first_decision_and_refuses_later():
-    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, first_click_closes=True)
+# ---------- 첫 유효 누름으로 확정은 항상 적용 ----------
+def test_first_click_keeps_first_decision_and_refuses_later():
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"})
     ids = register(desk)
     assert desk.click(ids["deny"], OWNER2).accepted
     r = desk.click(ids["approve"], OWNER)
@@ -183,8 +185,8 @@ def test_first_click_closes_mode_keeps_first_decision_and_refuses_later():
     assert desk.answer("req-1") == ("deny", "owner2")
 
 
-def test_first_click_closes_mode_still_refuses_outsiders_and_expired():
-    desk, clock = make_desk(first_click_closes=True)
+def test_first_click_still_refuses_outsiders_and_expired():
+    desk, clock = make_desk()
     ids = register(desk)
     assert not desk.click(ids["approve"], OUTSIDER).accepted
     clock.t = T0 + timedelta(hours=1)
