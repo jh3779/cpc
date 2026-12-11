@@ -10,6 +10,11 @@ from datetime import datetime
 from .gate import Decision
 from .model import ResourceSpec
 
+# 운영 기간(ttl_days): 만료일 = 생성일 + 운영 기간. 사용자가 적지 않으면 기본값, 처음 입력의 시스템 상한은 MAX.
+# 30일·180일은 팀이 정한 값이다(외부 출처 없음). 연장은 상한 없이 사용자가 적은 날 수만큼 더한다(연장은 아직 미구현).
+DEFAULT_TTL_DAYS = 30
+MAX_TTL_DAYS = 180
+
 
 @dataclass
 class ProvisionRequest:
@@ -17,7 +22,7 @@ class ProvisionRequest:
     project: str
     owner: str
     purpose: str
-    ttl_days: int = 7
+    ttl_days: int = DEFAULT_TTL_DAYS
 
 
 @dataclass

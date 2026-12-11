@@ -19,9 +19,9 @@ from .app_run import validate_app
 from .model import ResourceSpec
 from .provision import (DB_CLASSES, tag_specs, DB_PARAMS, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
                         ProvisionPlan, profile_get, profile_kind_resolved, slug)
+from .provision_plan import DEFAULT_TTL_DAYS, MAX_TTL_DAYS
+# 운영 기간의 기본값·상한은 `provision_plan.py` 한 곳에서 정하고 생성 게이트(`ProvisionPolicy.max_ttl_days`)와 같이 쓴다.
 
-DEFAULT_TTL_DAYS = 7
-MAX_TTL_DAYS = 14
 MAX_DISK_GB = 30
 ACCESS_VALUES = ("none", "ssm")
 INSTANCE_TYPES = frozenset({"t3.micro"})

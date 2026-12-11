@@ -42,7 +42,7 @@ from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import HistoryStore
-from .designer import START_PLAN_PREFIX
+from .designer import DEFAULT_TTL_DAYS, START_PLAN_PREFIX
 from .webapp import check_folder, generate_start_template, prepare_preview, suggest_design
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite 개발 서버 기본 포트
@@ -167,7 +167,7 @@ def _design_text_for(profile: dict[str, Any]) -> str:
     if design:
         return json.dumps(design, ensure_ascii=False, indent=2)
     return json.dumps(
-        {"project": profile["project"], "ttl_days": 7, "access": "ssm",
+        {"project": profile["project"], "ttl_days": DEFAULT_TTL_DAYS, "access": "ssm",
          "resources": [{"kind": "log_group", "params": {"retention_days": 14}}]},
         ensure_ascii=False, indent=2,
     )
