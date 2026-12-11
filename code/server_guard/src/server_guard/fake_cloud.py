@@ -11,7 +11,7 @@ from .model import (
     DbInstance, DbSnapshot, Event, Function, Instance, InstanceProfile, LogGroup, OldestLogEvent, Resource, ResourceSpec, RestoreCheck,
     Role, SecurityGroup, Snapshot, Volume,
 )
-from .port import AlreadyExists, NotFound, NotPermitted, NotSupported, ResourceInUse
+from .port import AlreadyExists, CloudError, NotFound, NotPermitted, NotSupported, ResourceInUse
 
 
 # L1(Boto3Cloud._ON_REQUEST_ONLY)와 같은 이유로 접속용 종류는 기본 전체 조회에서 뺀다 — 요청했을 때만 보인다.
@@ -31,9 +31,13 @@ class FakeCloud:
         self.restore_delay = restore_delay
         self._resources: dict[str, Resource] = {}
         self._events: list[Event] = []
+        self._failed_calls: list[Event] = []         # 서비스가 거부한 삭제 호출(`error_code` 있음) — 삭제 이벤트가 아니라서 `_events`와 따로 둔다
         self._tasks: dict[str, tuple[str, datetime]] = {}  # task_id -> (snapshot_id, ready_at)
         self._counters: dict[str, int] = {}
+        self._sg_refs: dict[str, set[str]] = {}   # 보안 그룹 ID -> 그 그룹의 규칙이 가리키는 다른 그룹 ID들(참조당하는 그룹은 지울 수 없다)
         self._sg_names: dict[str, str] = {}   # 보안 그룹 이름 -> ID (L1이 describe_security_groups의 group-name 필터로 찾는 것에 해당)
+        self.function_scope_is_complete = True   # 모의 환경은 리전이 하나뿐이라 모든 함수를 본다. 「모든 리전을 보장하지 못하는 어댑터」는 시험이 False로 바꿔 흉내 낸다(D-101 ④)
+        self.instance_scope_is_complete = True   # 모의 환경은 리전이 하나뿐이라 모든 서버를 본다. 「다른 리전을 보장하지 못하는 어댑터」는 시험이 False로 바꿔 흉내 낸다(D-101 ④, #307 자동 리뷰)
         self._log_streams: dict[str, list[datetime | None]] = {}   # 로그 그룹 이름 -> 스트림마다 첫 기록 시각(None = 알 수 없음), 넣은 순서
         self._recycle_rules: list[dict[str, Any]] = []              # Recycle Bin 보관 규칙. **기본은 없음**(실제 계정과 같다) — 시연·시험 준비가 `add_recycle_rule`로 넣는다(D-099 ⑤)
 
@@ -137,6 +141,7 @@ class FakeCloud:
         created = self.clock.now() - age
         self._resources[name] = Role(
             id=name, tags=dict(tags or {}), created_at=created, created_by=created_by,
+            trust_service="lambda.amazonaws.com", trust_policy_clean=True,    # 기본은 함수용 역할 — 어댑터가 고정 템플릿의 역할을 읽는 값과 같다(시험이 바꿀 수 있다)
         )
         self._event("CreateRole", name, created_by, created)
         return name
@@ -278,6 +283,13 @@ class FakeCloud:
         """`since` 뒤 이 서버에 대한 접속 이벤트(Session Manager 등, `ACCESS_EVENTS`). 시험이 `_event`로 넣는다."""
         return [e for e in self._events if e.name in ACCESS_EVENTS and e.resource_id == resource_id and e.time >= since]
 
+    def delete_calls(self, resource_id: str, kind: str | None, since: datetime) -> list[Event]:
+        """`since` 뒤 이 자원의 삭제 호출 기록 — 성공한 호출(`_events`)과 서비스가 거부한 호출(`_failed_calls`, `error_code` 있음)을 시각 순으로. 공급자에 닿기 전에 사라진 호출(주입한 `fail_before`·`timeout_before`)은 기록이 없다."""
+        names = set(self._DELETE_NAMES.values()) | {"Delete"}
+        ok = [e for e in self._events if e.name in names and e.resource_id == resource_id and e.time >= since]
+        bad = [e for e in self._failed_calls if e.resource_id == resource_id and e.time >= since]
+        return sorted(ok + bad, key=lambda e: e.time)
+
     def stop_events(self, resource_id: str, since: datetime) -> list[Event]:
         """`since` 뒤 이 서버의 중지 기록(`StopInstances`)."""
         return [e for e in self._events if e.name == "StopInstances" and e.resource_id == resource_id and e.time >= since]
@@ -416,8 +428,36 @@ class FakeCloud:
             return RestoreCheck("FAILED", "shallow", f"snapshot_{snap.state}")
         return RestoreCheck("SUCCEEDED", "shallow")
 
+    _DELETE_NAMES = {"instance": "TerminateInstances", "volume": "DeleteVolume", "snapshot": "DeleteSnapshot",
+                     "log_group": "DeleteLogGroup", "role": "DeleteRole", "db_instance": "DeleteDBInstance",
+                     "db_snapshot": "DeleteDBSnapshot", "security_group": "DeleteSecurityGroup",
+                     "instance_profile": "DeleteInstanceProfile"}
+
+    def add_sg_rule_reference(self, from_group: str, to_group: str) -> None:
+        """`from_group`의 규칙이 `to_group`을 원본으로 가리키게 한다(시험용 시드, CloudPort가 아님)."""
+        self._must(from_group)
+        self._must(to_group)
+        self._sg_refs.setdefault(from_group, set()).add(to_group)
+
+    def security_group_users(self, group_id: str) -> list[str]:
+        """이 보안 그룹을 아직 쓰는 곳 — 서버(`server:<ID>`)와 이 그룹을 규칙에서 가리키는 **다른** 그룹(`rule:<ID>`). 정렬. 없는 그룹은 NotFound."""
+        if not isinstance(self._must(group_id), SecurityGroup):
+            raise NotFound(group_id)
+        users = [f"server:{r.id}" for r in self._resources.values() if isinstance(r, Instance) and group_id in r.security_group_ids]
+        users += [f"rule:{g}" for g, refs in self._sg_refs.items() if g != group_id and group_id in refs and g in self._resources]
+        return sorted(users)
+
     def delete(self, resource_id: str, kind: str | None = None) -> None:
         res = self._must(resource_id)
+        try:
+            self._delete_checked(resource_id, res)
+        except CloudError as exc:                                  # 서비스가 호출을 거부했다 — 호출은 닿았으므로 공급자 기록에 실패로 남는다(삭제 이벤트가 아니므로 `_events`에는 넣지 않는다)
+            self._counters["failed_call"] = self._counters.get("failed_call", 0) + 1
+            self._failed_calls.append(Event(self.clock.now(), self._DELETE_NAMES.get(res.kind, "Delete"), resource_id, "agent", type(exc).__name__,
+                                            f"fake-req-{self._counters['failed_call']}"))
+            raise
+
+    def _delete_checked(self, resource_id: str, res: Any) -> None:
         if (isinstance(res, Instance) and res.termination_protection) or (isinstance(res, DbInstance) and res.deletion_protection):
             raise NotPermitted(resource_id)                        # 종료·삭제 보호가 켜진 자원은 서비스가 거부한다 — 아무 일도 없었다
         if isinstance(res, Volume) and res.state == "in-use":
@@ -428,6 +468,7 @@ class FakeCloud:
             if any(isinstance(r, Instance) and resource_id in r.security_group_ids for r in self._resources.values()):
                 raise ResourceInUse(resource_id)                   # 서버가 아직 쓰는 동안은 지울 수 없다(어댑터는 DependencyViolation → ResourceInUse로 옮긴다, 실제 AWS 동작은 ⬜)
             self._forget_sg_name(resource_id)
+            self._sg_refs.pop(resource_id, None)
         if isinstance(res, Instance):
             for vid in res.volume_ids:
                 vol = self._resources.get(vid)
@@ -439,11 +480,7 @@ class FakeCloud:
                         vol.state, vol.attached_to = "available", None
         del self._resources[resource_id]
         self._log_streams.pop(resource_id, None)                   # 같은 이름으로 다시 만든 그룹이 지워진 그룹의 기록을 물려받지 않게
-        names = {"instance": "TerminateInstances", "volume": "DeleteVolume", "snapshot": "DeleteSnapshot",
-                 "log_group": "DeleteLogGroup", "role": "DeleteRole", "db_instance": "DeleteDBInstance",
-                 "db_snapshot": "DeleteDBSnapshot", "security_group": "DeleteSecurityGroup",
-                 "instance_profile": "DeleteInstanceProfile"}
-        self._event(names.get(res.kind, "Delete"), resource_id, "agent")
+        self._event(self._DELETE_NAMES.get(res.kind, "Delete"), resource_id, "agent")
 
     def oldest_log_event(self, group: str) -> OldestLogEvent:
         """스트림을 넣은 순서대로 읽어 가장 이른 첫 기록 시각을 돌려준다. 첫 기록 시각을 모르는 스트림을 만나면 거기서 멈추고
@@ -509,7 +546,8 @@ class FakeCloud:
                                                       retention_days=p.get("retention_days"))
                 self._event("CreateLogGroup", spec.name, "agent")
             elif spec.kind == "role":
-                role = Role(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent")
+                role = Role(id=spec.name, tags=dict(spec.tags), created_at=now, created_by="agent",
+                            trust_service="lambda.amazonaws.com", trust_policy_clean=True)     # 고정 템플릿의 함수용 역할(L1이 읽는 값과 같다)
                 if p.get("trust_service"):                         # 접속용 역할(L1과 같이 trust_service가 있을 때만): 신뢰 서비스 하나, 관리형 정책은 계획 그대로, 인라인 없음, 경계 없음
                     arns = sorted(p.get("managed_policy_arns", []))
                     role.trust_service, role.attached_policies, role.managed_policy_arns = p["trust_service"], list(arns), list(arns)

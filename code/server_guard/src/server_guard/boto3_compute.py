@@ -22,6 +22,10 @@ def _params(body: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
+# 삭제 호출 기록을 읽는 방법을 확인한 종류 → (CloudTrail 이벤트 이름, 요청에서 대상을 찾는 곳). 그 밖의 종류는 읽지 않는다(`delete_calls`).
+_DELETE_CALLS: dict[str, tuple[str, str]] = {"instance": ("TerminateInstances", "instance"), "volume": ("DeleteVolume", "volume")}
+
+
 class _ComputeMixin:
     # ---- 삭제 취소 기능(EBS Recycle Bin) 규칙 조회: 승인 요청에 "삭제하면 복구 가능한가"를 근거로 보이기 위한 읽기 전용 조회 ----
     def recycle_bin_rules(self) -> list[dict[str, Any]]:
@@ -213,6 +217,41 @@ class _ComputeMixin:
         return [Event(e["EventTime"], name, volume_id, e.get("Username", ""))
                 for name in ATTACH_EVENTS for e in self._trail(name, since, this_volume)]
 
+    def delete_calls(self, resource_id: str, kind: str | None, since: datetime) -> list[Event]:
+        """`since` 뒤 이 자원에 대한 삭제 호출 기록(CloudTrail `TerminateInstances`·`DeleteVolume`) — 성공한 호출과 실패한 호출(`error_code`)을 모두 돌려준다.
+        결과 불명 삭제의 해제 증거를 코드가 검증하는 데 쓴다(D-067 ①, A-3b): 실패 기록이 있어야 「실패 확인」, 아무 기록도 없어야 「기다린 뒤 기록 없음」.
+        요청 필드를 확인한 종류(서버·볼륨)만 지원한다 — 그 밖의 종류는 `NotSupported`(해제를 닫지 않는다). 읽지 못한 기록은 「없음」이 아니라 예외다.
+        남는 한계: CloudTrail은 몇 분 늦게 보이고 조회는 90일까지다(실제 AWS ⬜)."""
+        spec = _DELETE_CALLS.get(kind or "")
+        if spec is None:
+            raise NotSupported(f"{kind or '종류 없음'}의 삭제 호출 기록은 읽는 방법을 아직 확인하지 못했다")
+        name, field = spec
+
+        def this_resource(body: dict[str, Any]) -> bool:
+            params = _params(body)
+            if field == "instance":
+                items = params["instancesSet"]["items"]               # 없으면 KeyError — 대상을 읽지 못한 기록을 「다른 자원의 기록」으로 넘기지 않는다
+                if not isinstance(items, list):
+                    raise TypeError("items")
+                return any(x.get("instanceId") == resource_id for x in items)
+            vid = params["volumeId"]
+            if not isinstance(vid, str):
+                raise TypeError("volumeId")
+            return vid == resource_id
+
+        out: list[Event] = []
+        for e in self._trail(name, since, this_resource):
+            body = json.loads(e.get("CloudTrailEvent") or "{}")
+            if "errorCode" not in body:
+                code = None                                           # 키가 없으면 성공한 호출
+            elif isinstance(body["errorCode"], str) and body["errorCode"].strip():
+                code = body["errorCode"]                              # 비어 있지 않은 문자열이면 실패한 호출
+            else:                                                     # 숫자·객체·빈 값 — 실패 증거로도 성공 기록으로도 읽지 않는다(#305 자동 리뷰)
+                raise CloudUnavailable("cloudtrail_unparseable:errorCode")
+            req = body.get("requestID")
+            out.append(Event(e["EventTime"], name, resource_id, e.get("Username", ""), code, req if isinstance(req, str) and req else None))
+        return out
+
     def _trail(self, event_name: str, since: datetime, wanted: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
         """CloudTrail에서 `since` 뒤 이름이 `event_name`인 이벤트를 모두 읽어 `wanted`(본문 판정)가 참인 것만 돌려준다.
         끝까지 읽지 못했거나 응답 모양이 다르면 일부만 돌려주지 않고 예외를 낸다."""
@@ -306,7 +345,7 @@ class _ComputeMixin:
             state = self.ec2.describe_volumes(VolumeIds=[vol["VolumeId"]])["Volumes"][0]["State"]
             self.ec2.delete_volume(VolumeId=vol["VolumeId"])
             ok = state in ("available", "creating")
-            self._checks[tid] = RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"volume_{state}")
+            self._checks[tid] = self._deepen(s["VolumeId"], snapshot_id, RestoreCheck("SUCCEEDED" if ok else "FAILED", "shallow", "" if ok else f"volume_{state}"))   # 블록 검사는 켠 경우에만(기본 꺼짐, boto3_block_check)
         except ClientError as exc:
             self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
         return tid

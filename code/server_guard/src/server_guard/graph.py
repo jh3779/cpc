@@ -114,12 +114,12 @@ def dehydrate(pl: Pipeline) -> dict[str, Any]:
 
 def item_to_dict(i: Item) -> dict[str, Any]:
     return {"resource_id": i.resource_id, "kind": i.kind, "label": i.label, "action": i.action, "reason": i.reason,
-            "evidence": [list(e) for e in i.evidence], "proposer": i.proposer, "flags": list(i.flags)}
+            "evidence": [list(e) for e in i.evidence], "proposer": i.proposer, "flags": list(i.flags), "tag_digest": i.tag_digest}
 
 
 def item_from_dict(d: dict[str, Any]) -> Item:
     return Item(d["resource_id"], d["kind"], d["label"], d["action"], d["reason"],
-                tuple((p, v) for p, v in d["evidence"]), d["proposer"], tuple(d["flags"]))
+                tuple((p, v) for p, v in d["evidence"]), d["proposer"], tuple(d["flags"]), tag_digest=d.get("tag_digest"))
 
 
 def req_to_dict(r: ApprovalRequest) -> dict[str, Any]:
@@ -127,14 +127,16 @@ def req_to_dict(r: ApprovalRequest) -> dict[str, Any]:
             "evidence": [list(e) for e in r.evidence], "reversible": r.reversible, "backup_note": r.backup_note,
             "issued_at": r.issued_at.isoformat(), "expires_at": r.expires_at.isoformat(), "opt_in_stop": r.opt_in_stop,
             "policy_version": r.policy_version,
-            "target_started_at": r.target_started_at.isoformat() if r.target_started_at else None}
+            "target_started_at": r.target_started_at.isoformat() if r.target_started_at else None,
+            "target_tag_digest": r.target_tag_digest}
 
 
 def req_from_dict(d: dict[str, Any]) -> ApprovalRequest:
     return ApprovalRequest(d["request_id"], d["resource_id"], d["action"], d["reason"], tuple((p, v) for p, v in d["evidence"]),
                            d["reversible"], d["backup_note"], datetime.fromisoformat(d["issued_at"]),
                            datetime.fromisoformat(d["expires_at"]), d["opt_in_stop"], d.get("policy_version", ""),    # 옛 기록(버전 없음)은 빈 값 → 게이트가 거부
-                           datetime.fromisoformat(d["target_started_at"]) if d.get("target_started_at") else None)      # 옛 기록은 None → 서버 삭제 거부(D-099)
+                           datetime.fromisoformat(d["target_started_at"]) if d.get("target_started_at") else None,      # 옛 기록은 None → 서버 삭제 거부(D-099)
+                           d.get("target_tag_digest"))
 
 
 # ---------------------------------------------------------------- 그래프
@@ -211,7 +213,7 @@ def _ask_owner(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     req = ApprovalRequest(f"req-{pl.request_seq:04d}", it.resource_id, it.action, it.reason, it.evidence,
                           it.action == "stop", pl._backup_note(vols), now, now + pl.approval_ttl,
                           pl._auto_stop_allowed(it),                                           # 사전 동의는 규칙 제안에만(보안-2), 만료 서버 제외(D-099)
-                          pl.policy_version, pl._stopped_since_start(it))
+                          pl.policy_version, pl._stopped_since_start(it), it.tag_digest)
     pl.audit.append("owner_asked", request_id=req.request_id, resource_id=it.resource_id, code=it.action,
                     details={"reason": it.reason, "backup": req.backup_note})
     pl.channel.ask(req)
@@ -266,7 +268,7 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
     else:
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
                             req.issued_at, req.expires_at, req.policy_version,          # 요청 때의 정책 버전(보안-1)
-                            target_started_at=req.target_started_at)
+                            target_started_at=req.target_started_at, target_tag_digest=req.target_tag_digest)
         res = execute_delete(cloud=pl.cloud, ledger=pl.ledger, intents=pl.intents, audit=pl.audit, verifier=pl.verifier,
                              approval=approval, resource_id=it.resource_id, action="delete", now=rt.clock.now(),
                              policy_version=pl.policy_version, approvers=pl.approvers, max_backup_age=pl.max_backup_age, required_depth=pl.required_restore_depth,

@@ -24,7 +24,7 @@ EVENTS = ("proposed", "approval_issued", "gate_decision", "intent", "executed", 
           "started", "start_unknown",                    # 되돌리기(다시 시작, D-089): 시작 확인·결과 불명
           "post_delete_check",                            # 삭제 뒤 남은 것 재검사(D-099 안전망): code는 clean·residual·unknown
           "retention_set",   # retention_set: 로그 그룹 보존 기간 설정 확인됨(executor.execute_set_retention)
-          "dispatch_resolved")   # 호출 결과 불명으로 열려 있던 삭제를 사람이 확인하고 닫음(executor.resolve_unknown_dispatch) — details.resolved_by
+          "dispatch_resolved", "extra_resource_decision")   # dispatch_resolved: 호출 결과 불명으로 열려 있던 삭제를 사람이 확인하고 닫음(executor.resolve_unknown_dispatch) — details.resolved_by / extra_resource_decision: 추가 자원의 정리·보존 확인(extra_resources)
 _SECRET_KEY = re.compile(r"(secret|token|password|passwd|api[_-]?key|credential|authorization)", re.I)
 GENESIS = "0" * 64
 
@@ -67,6 +67,10 @@ class AuditLog:
             if e["event"] == event and e["request_id"] == request_id and e["code"] == code:
                 return e
         return self.append(event, request_id=request_id, code=code, **kw)
+
+    def has_event(self, event: str, *, request_id: str, code: str = "") -> bool:
+        """`(event, request_id, code)` 기록이 이미 있는가 — `append_once`가 같은 사건을 찾는 것과 같은 기준이다."""
+        return any(e["event"] == event and e["request_id"] == request_id and e["code"] == code for e in self.entries)
 
     def verify(self) -> list[str]:
         """체인이 끊기거나 내용이 바뀐 곳을 돌려준다(빈 목록 = 이상 없음)."""
@@ -150,6 +154,11 @@ class FileAuditLog(AuditLog):
                 if e["event"] == event and e["request_id"] == request_id and e["code"] == code:
                     return e
             return self._append_locked(event, request_id=request_id, code=code, **kw)
+
+    def has_event(self, event: str, *, request_id: str, code: str = "") -> bool:   # type: ignore[override]
+        with self._locked():
+            self._reload()                                                     # 최신 파일 위에서 확인한다(다른 프로세스가 방금 쓴 기록을 놓치지 않는다)
+            return super().has_event(event, request_id=request_id, code=code)
 
     def _append_locked(self, event: str, **kw: Any) -> dict[str, Any]:         # 잠금을 쥔 채로만 부른다
         entry = super().append(event, **kw)

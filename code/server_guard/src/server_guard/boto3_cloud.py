@@ -19,6 +19,7 @@ from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError,
 
 from .aws_session import DEFAULT_REGION
 from .boto3_access import _AccessMixin
+from .boto3_block_check import _BlockCheckMixin
 from .boto3_common import (  # noqa: F401 — 공용 상수·헬퍼는 분리 전처럼 이 모듈에서도 보인다
     IAM_PATH, _BUSY, _DENIED, _EXISTS, _THROTTLE, _CommonMixin, _services, _statements,
 )
@@ -39,12 +40,13 @@ def self_terminate_user_data(minutes: int) -> str:
     """서버가 처음 켜질 때 한 번: `minutes`분 뒤 꺼지도록 예약한다. 꺼지면 InstanceInitiatedShutdownBehavior=terminate로 종료된다."""
     return f"#!/bin/bash\n# CPC: 만든 뒤 {int(minutes)}분에 스스로 꺼지고 종료된다(웹 실제 배포 모드의 안전장치)\nshutdown -h +{int(minutes)} || true\n"
 
-class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin):
+class Boto3Cloud(_ComputeMixin, _BlockCheckMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin):
     TAGS_NOT_READ = frozenset({"log_group", "function"})    # 이 어댑터는 이 종류의 태그를 읽지 않는다(`_log_groups`·`_functions`가 `tags={}`) — 생성 뒤 재확인이 '없음'으로 오판하지 않는다(`provision.tags_not_read`). 읽으려면 `logs:ListTagsForLogGroup`·`lambda:ListTags` 권한이 필요하다 ⬜
     def __init__(self, region: str = DEFAULT_REGION, session: Any | None = None,
                  activity_cpu_threshold: float = 5.0, activity_lookback: timedelta = timedelta(days=14),
                  function_regions: Iterable[str] | None = None, role_permissions_boundary: str | None = None,
-                 iam_wait_seconds: float = 60.0, sleep: Callable[[float], None] = time.sleep, self_terminate_minutes: int | None = None) -> None:
+                 iam_wait_seconds: float = 60.0, sleep: Callable[[float], None] = time.sleep, self_terminate_minutes: int | None = None,
+                 function_scope_is_complete: bool = False, instance_scope_is_complete: bool = False) -> None:
         s = session or boto3.Session(region_name=region)
         # 웹 실제 배포 모드(aws-start): 만든 서버가 켜진 뒤 이 시간(분)에 스스로 꺼지고 **종료**되게 한다(InstanceInitiatedShutdownBehavior=terminate).
         # 이 프로그램이 멈추거나 MFA를 못 받아도 서버 요금이 이어지지 않게 하는 AWS 쪽 안전장치다. None이면 하지 않는다.
@@ -60,6 +62,12 @@ class Boto3Cloud(_ComputeMixin, _LogsMixin, _AccessMixin, _DbMixin, _CommonMixin
         # 역할 사용처 확인이 함수를 찾아볼 리전. 기본은 이 어댑터의 리전 하나(**다른 리전의 함수가 같은 역할을 쓰는 것은 확인하지 못한다**).
         # 여러 리전에 함수를 두는 계정이면 명시하라 — 한 리전이라도 조회에 실패하면 "확인 불가"로 보류된다.
         self.function_regions = tuple(function_regions) if function_regions else (region,)
+        # 「`function_regions`가 이 계정에서 함수를 두는 **모든** 리전이다」라고 소유자가 알려 준 경우만 True(D-101 ④). 기본 False — 어댑터는 이를 스스로 증명하지 못하므로
+        # Lambda용 역할의 삭제는 보류된다(`role_lambda_region_unverified`).
+        self.function_scope_is_complete = function_scope_is_complete
+        # 인스턴스 프로파일 삭제 게이트(D-101 ④)는 이 어댑터가 읽는 리전(`region`) 하나의 서버만 본다. 「서버를 두는 **모든** 리전을 본다」고 소유자가 알려 준 경우만 True —
+        # 기본 False라 서버가 하나도 안 보여도 프로파일 삭제는 보류된다(`instance_profile_region_unverified`). 여러 리전을 읽는 기능은 아직 없다 ⬜
+        self.instance_scope_is_complete = instance_scope_is_complete
         self.ec2, self.logs, self.iam = s.client("ec2"), s.client("logs"), s.client("iam")
         self.cw = s.client("cloudwatch")
         self.ct = s.client("cloudtrail")      # 접속 이벤트(Session Manager 등) 조회 — 정책 v03의 cloudtrail:LookupEvents
@@ -334,7 +342,17 @@ _ON_REQUEST_ONLY = frozenset({"function", "security_group", "instance_profile", 
 
 
 def _translate(exc: Exception) -> Exception | None:
-    """botocore 예외를 CloudPort 예외로 바꾼다. 실행기·게이트는 CloudPort 예외만 안다(바꾸지 않으면 거부·장애가 예외로 새어 나간다)."""
+    """botocore 예외를 CloudPort 예외로 바꾼다. 실행기·게이트는 CloudPort 예외만 안다(바꾸지 않으면 거부·장애가 예외로 새어 나간다).
+    공급자가 **오류 응답**을 돌려줬다면 그 요청 ID를 `request_id`로 붙인다 — 실행기가 결과 불명의 삭제 의도에 남겨 두고 나중에 공급자 호출 기록과 대조한다(응답이 없던 시간 초과·연결 실패에는 없다)."""
+    mapped = _translate_kind(exc)
+    if mapped is not None and isinstance(exc, ClientError):
+        rid = exc.response.get("ResponseMetadata", {}).get("RequestId")
+        if isinstance(rid, str) and rid:
+            mapped.request_id = rid                          # type: ignore[attr-defined]
+    return mapped
+
+
+def _translate_kind(exc: Exception) -> Exception | None:
     if isinstance(exc, ClientError):
         code = exc.response.get("Error", {}).get("Code", "")
         if code in _DENIED:

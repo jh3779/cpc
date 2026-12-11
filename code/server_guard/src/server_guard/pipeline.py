@@ -39,6 +39,7 @@ class Item:
     proposer: str = "rule"
     flags: tuple[str, ...] = ()
     opinion: str = ""              # LLM이 쓴 자유 문장. **검증되지 않으므로 승인 메시지에 싣지 않고 감사 기록에만 남긴다**
+    tag_digest: str | None = None  # 추가 자원 정리 후보: 소유자가 확인한 때의 종류·ID·태그 지문(D-101 ②). 승인 요청·승인을 거쳐 삭제 게이트까지 같은 값이 간다
 
 
 RESTORE_LABEL = "restore"
@@ -194,6 +195,7 @@ class ApprovalRequest:
     # 요청과 실행 사이에 정책이 바뀌어도 게이트의 policy_version_changed가 걸리지 않는다. 비어 있으면(옛 기록) 현재 버전과 달라 거부된다.
     policy_version: str = ""
     target_started_at: datetime | None = None      # 서버 삭제 요청: 요청할 때 멈춰 있던 서버의 마지막 기동 시각(D-099)
+    target_tag_digest: str | None = None           # 추가 자원 정리 요청: 소유자가 확인한 때의 지문(요청 때 다시 읽은 값이 아니다 — D-101 ②)
 
 
 def retention_request(request_id: str, resource_id: str, now: datetime, ttl: timedelta, policy_version: str = "") -> ApprovalRequest:
@@ -455,7 +457,7 @@ class Pipeline:
         vols = self._volumes_of(item.resource_id, item.kind)
         return ApprovalRequest(rid, item.resource_id, item.action, item.reason, item.evidence,
                                item.action in REVERSIBLE_ACTIONS, self._backup_note(vols), now, now + self.approval_ttl,
-                               self._auto_stop_allowed(item), self.policy_version, self._stopped_since_start(item))
+                               self._auto_stop_allowed(item), self.policy_version, self._stopped_since_start(item), item.tag_digest)
 
     def _auto_stop_allowed(self, item: Item) -> bool:
         """무응답 자동 중지(사전 동의)를 쓸 수 있는가. 규칙 제안에만(보안-2), 그리고 만료 서버의 중지는 제외한다 — 삭제로 가는 첫 단계라 명시 승인을 받는다(D-099)."""
@@ -563,7 +565,7 @@ class Pipeline:
             self._rec(it, out, out); return
         approval = Approval(req.request_id, it.resource_id, "delete", who if who != "opt-in-policy" else "none",
                             req.issued_at, req.expires_at, req.policy_version,
-                            target_started_at=req.target_started_at)                          # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
+                            target_started_at=req.target_started_at, target_tag_digest=req.target_tag_digest)   # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
         res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,
                              verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
                              now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,

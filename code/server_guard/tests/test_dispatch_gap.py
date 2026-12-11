@@ -14,10 +14,17 @@ import pytest
 from server_guard.audit import FileAuditLog
 from datetime import timedelta
 
-from server_guard.executor import DurableIntentLog, IntentLog, execute_delete, resolve_unknown_dispatch, resume
+from server_guard.executor import DurableIntentLog, EvidenceNotVerified, IntentLog, execute_delete, resolve_unknown_dispatch, resume
 from server_guard.gate import Ledger
 
 from conftest import World
+
+
+@pytest.fixture(autouse=True)
+def _instances_are_on_the_allow_list(monkeypatch):
+    """이 파일은 해제의 흐름(선점·감사·복구)을 본다 — 「기록 없음」 경로의 허용 목록은 열어 두고, 기본값(빈 목록)은 `test_resolve_provider_records.py`가 본다."""
+    from server_guard import executor
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset({"instance"}))
 
 
 def _world():
@@ -294,6 +301,8 @@ def test_if_the_resolve_audit_record_cannot_be_saved_the_intent_stays_open(tmp_p
     with pytest.raises(OSError):
         _resolve(w, intents, ap.request_id, audit)
     monkeypatch.undo()
+    from server_guard import executor                                              # undo가 자동 허용 목록도 되돌렸다 — 다시 연다
+    monkeypatch.setattr(executor, "DUPLICATE_DELETE_HARMLESS_KINDS", frozenset({"instance"}))
     assert _phases(p) == ["resolving"]                                             # 해제를 선점한 채 멈췄다 — 새 승인은 계속 막히고 복구도 건드리지 않는다
     assert _resolve(w, intents, ap.request_id, audit) is True and _phases(p) == ["closed"]   # 같은 명령을 다시 실행하면 이어서 닫는다
 
@@ -479,21 +488,46 @@ def test_the_resolve_command_works_on_the_region_suffixed_intent_file(tmp_path):
     assert l2_resolve.main(args, cloud=w.cloud, now=w.clock.now() + timedelta(hours=1)) == 0 and _phases(p) == ["closed"]
 
 
-def test_documented_executor_citations_with_a_symbol_point_at_that_symbol():
-    """#300 4차 자동 리뷰: 문서의 「`executor.py:줄` `심볼`」 인용이 실제 그 심볼이 있는 줄을 가리킨다."""
+@pytest.mark.parametrize("module", ["executor", "extra_resources"])
+def test_documented_citations_with_a_symbol_point_at_that_symbol(module):
+    """#300 4차·#309 7차 자동 리뷰: 문서의 「`<모듈>.py:줄` `심볼`」 인용이 실제 그 심볼이 있는 줄을 가리킨다(`클래스.메서드`는 메서드 이름으로 본다)."""
     import re
     from pathlib import Path
     root = Path(__file__).resolve().parents[3]
-    lines = (root / "code/server_guard/src/server_guard/executor.py").read_text(encoding="utf-8").split("\n")
+    lines = (root / f"code/server_guard/src/server_guard/{module}.py").read_text(encoding="utf-8").split("\n")
+    bad, seen = [], 0
+    for md in (root / "docs").rglob("*.md"):
+        if "99_archive" in md.parts:
+            continue
+        for n, line in enumerate(md.read_text(encoding="utf-8").split("\n"), 1):
+            for m in re.finditer(rf"`{module}\.py:(\d+)` ?\(?`([\w.]+)`", line):
+                num, sym = int(m.group(1)), m.group(2).split(".")[-1]
+                seen += 1
+                if not (1 <= num <= len(lines) and sym in lines[num - 1]):                   # 함수·클래스 정의 줄이거나 그 이름이 쓰인 줄
+                    bad.append(f"{md.name}:{n} {module}.py:{num} `{sym}`")
+    assert bad == [], bad
+    assert seen > 0, "인용이 하나도 없으면 이 시험이 아무것도 검사하지 않는다"
+
+
+def test_documented_executor_citations_do_not_use_an_abbreviated_line_tail():
+    """#305 5차 자동 리뷰: `executor.py:줄` 인용 뒤에 파일 이름 없이 `:줄`만 잇는 줄임 표기(「`executor.py:818` … `:802`줄」)는 위치 검사가 닿지 않아
+    코드가 움직여도 낡은 채 남는다 — 다음 다른 파일 인용 전까지 같은 줄의 줄임 꼬리를 금지하고 전체 인용(`executor.py:줄`)만 허용한다."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    other_file = re.compile(r"[\w/-]+\.(?:py|ts|json|sh|md)(?:::|:)\d")
+    bare_tail = re.compile(r"(?<![\w./-])`:\d")
     bad = []
     for md in (root / "docs").rglob("*.md"):
         if "99_archive" in md.parts:
             continue
         for n, line in enumerate(md.read_text(encoding="utf-8").split("\n"), 1):
-            for m in re.finditer(r"`executor\.py:(\d+)` ?\(?`(\w+)`", line):
-                num, sym = int(m.group(1)), m.group(2)
-                if not (1 <= num <= len(lines) and sym in lines[num - 1]):                   # 함수·클래스 정의 줄이거나 그 이름이 쓰인 줄
-                    bad.append(f"{md.name}:{n} executor.py:{num} `{sym}`")
+            for m in re.finditer(r"executor\.py:\d", line):
+                rest = line[m.end():]
+                nxt = next((o for o in other_file.finditer(rest) if not rest[o.start():].startswith("executor.py")), None)
+                segment = rest[:nxt.start()] if nxt else rest
+                if bare_tail.search(segment):
+                    bad.append(f"{md.name}:{n} {line[m.start():m.end() + 40]}")
     assert bad == [], bad
 
 
@@ -509,11 +543,14 @@ def test_a_recovery_that_sees_the_target_gone_while_a_resolve_is_in_progress_can
         w.fake.delete(iid)
         seen["out"] = resume(w.cloud, Ledger(), DurableIntentLog(p), audit=FileAuditLog(tmp_path / "audit.jsonl", w.clock.now))
     proxy = _Proxy(w.cloud, concurrent_recovery)
-    r = resolve_unknown_dispatch(DurableIntentLog(p), ap.request_id, cloud=proxy, audit=audit, resolved_by="owner", evidence_kind="no_call_record_after_wait",
+    with pytest.raises(EvidenceNotVerified) as refused:                                # 대상을 읽은 뒤 공급자 호출 기록을 확인하는 시점에는 그 삭제가 기록에 있다 — 닫지 않는다(A-3b)
+        resolve_unknown_dispatch(DurableIntentLog(p), ap.request_id, cloud=proxy, audit=audit, resolved_by="owner", evidence_kind="no_call_record_after_wait",
                                  evidence_ref="x", now=w.clock.now() + timedelta(hours=1), min_wait=timedelta(minutes=30))
+    assert refused.value.reason == "provider_shows_successful_delete"
     assert seen["out"] == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}                      # 복구는 해제 중인 의도를 실행으로 확정하지 않는다
     events = [e["event"] for e in FileAuditLog(tmp_path / "audit.jsonl", w.clock.now).entries if e["request_id"] == ap.request_id]
-    assert r is True and _phases(p) == ["closed"] and events.count("dispatch_resolved") == 1 and "post_delete_check" not in events
+    assert _phases(p) == ["intent"] and "dispatch_resolved" not in events              # 해제를 풀어 열린 의도로 되돌렸다 — 「일어나지 않았다」 기록은 어디에도 없다
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p), audit=audit) == {ap.request_id: "RECOVERED_EXECUTED"}    # 다음 복구가 실행으로 확정한다
 
 
 def test_a_resolve_that_starts_after_the_recovery_confirmed_the_execution_writes_nothing(tmp_path):

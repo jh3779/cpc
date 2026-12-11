@@ -7,11 +7,12 @@ from enum import Enum
 from typing import Any
 
 from .backup import BackupVerifier, DbBackupVerifier
-from .model import DbInstance, Instance, LogGroup, Role, Volume, restore_depth_ok
+from .model import DbInstance, Instance, InstanceProfile, LogGroup, Role, SecurityGroup, Volume, restore_depth_ok
 from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import protection_hold, volume_safety_hold
 from .stop_proof import backup_after_stop_hold
+from .tag_digest import tag_digest
 
 
 class Verdict(str, Enum):
@@ -35,6 +36,8 @@ class Approval:
     plan_digest: str | None = None
     # 서버 삭제 승인을 **받을 때 서버가 멈춰 있었고** 그때의 마지막 기동 시각(D-099 ①②). 멈춰 있지 않았으면 None — 그 승인으로는 서버를 지우지 않는다.
     target_started_at: datetime | None = None
+    # 추가 자원 정리 승인(D-101 ②)이 **확인을 받은 때의** 종류·ID·모든 태그 지문. 있으면 지울 때의 지문과 같아야 하고(빈 문자열도 값이다 → 거부), 없으면 검사하지 않는다.
+    target_tag_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +164,8 @@ def evaluate_delete(
         return _hold("collection_failed")
     if not in_scope(res, scope, scope_prefixes):
         return _deny("out_of_scope")
+    if approval.target_tag_digest is not None and tag_digest(res) != approval.target_tag_digest:
+        return _deny("tags_changed_after_approval")     # 확인·승인을 받은 뒤 태그가 하나라도 바뀌었다(D-101 ②)
 
     # 종류별 사전 조건
     if isinstance(res, LogGroup):
@@ -173,6 +178,30 @@ def evaluate_delete(
             return _hold("role_usage_unknown")
         if users:
             return Decision(Verdict.HOLD, "role_in_use", tuple(f"role_in_use:{u}" for u in users))
+        if (code := profile.role_hold(cloud, res)) is not None:        # 사용처가 없어도 신뢰 정책의 주체가 EC2·Lambda 서비스 하나뿐이어야 한다(D-101 ④)
+            return _hold(code)
+        return Decision(Verdict.ALLOW, "ok", ("ok",))
+    if isinstance(res, SecurityGroup):
+        # 서버나 다른 그룹의 규칙이 아직 쓰는 보안 그룹을 지우면 그쪽 연결·접속이 끊긴다(AWS도 `DependencyViolation`으로 거부하지만 규칙 참조는 비어 있다고 믿기 어렵다) —
+        # 쓰는 곳이 있거나 확인하지 못하면 보류한다(D-101 ④, fail-closed). 확인하지 못한 **모든** 이유(분류된 오류·예상 밖 예외·조회 방법 없음)는 보류다.
+        try:
+            users = cloud.security_group_users(res.id)
+        except Exception:                                              # noqa: BLE001
+            return _hold("security_group_usage_unknown")
+        if users:
+            return Decision(Verdict.HOLD, "security_group_in_use", tuple(f"security_group_in_use:{u}" for u in users))
+        return Decision(Verdict.ALLOW, "ok", ("ok",))
+    if isinstance(res, InstanceProfile):
+        # 서버에 붙은 프로파일을 지우면 그 서버가 역할 권한(예: 원격 접속)을 잃는다 — 붙은 서버가 있거나 서버 목록을 읽지 못하거나 다른 리전의 서버를 배제하지 못하면 보류한다(D-101 ④, fail-closed).
+        # 서버 목록은 기존 읽기(`list_inventory(["instance"])`)로 읽어 새 권한이 필요 없고, 종료된 서버는 목록에 없다. 읽지 못한 **모든** 이유는 보류다.
+        try:
+            users = sorted(f"server:{i.id}" for i in cloud.list_inventory(["instance"]) if isinstance(i, Instance) and i.instance_profile == res.id)
+        except Exception:                                              # noqa: BLE001
+            return _hold("instance_profile_usage_unknown")
+        if users:
+            return Decision(Verdict.HOLD, "instance_profile_in_use", tuple(f"instance_profile_in_use:{u}" for u in users))
+        if getattr(cloud, "instance_scope_is_complete", False) is not True:   # 프로파일은 계정 전체의 것인데 서버 목록은 어댑터 리전 하나만 읽는다 — 다른 리전 서버를 배제하지 못하면 보류(#307 자동 리뷰)
+            return _hold("instance_profile_region_unverified")
         return Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Instance):
         if (code := protection_hold(res, "delete", cloud)) is not None:    # 종료 보호를 켠(또는 읽지 못한) 서버는 다른 조건보다 먼저 보존한다(D-099 3번)

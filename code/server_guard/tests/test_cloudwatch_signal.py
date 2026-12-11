@@ -6,7 +6,7 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from server_guard.detectors import find_idle_instances
-from server_guard.port import AccessDenied, CloudUnavailable
+from server_guard.port import AccessDenied, CloudUnavailable, NotSupported
 from test_contract_l0_vs_l1 import MotoBackend
 
 
@@ -297,3 +297,91 @@ def test_readable_access_records_for_other_servers_are_still_ignored(moto, monke
                                           ("StartSession", now, {"target": iid})])
     got = moto.cloud.access_events(iid, now - timedelta(minutes=40))
     assert [(e.name, e.resource_id) for e in got] == [("StartSession", iid)]
+
+
+# ---------------------------------------------------------------- 삭제 호출 기록(A-3b): 결과 불명 해제의 증거 검증이 읽는다
+def delete_record(name, target, *, at, error=None, field="instance"):
+    import json
+    params = {"instancesSet": {"items": [{"instanceId": target}]}} if field == "instance" else {"volumeId": target}
+    body = {"requestParameters": params, **({"errorCode": error} if error else {})}
+    return {"EventName": name, "EventTime": at, "Username": "server-guard-l2", "CloudTrailEvent": json.dumps(body)}
+
+
+def test_delete_calls_returns_successful_and_failed_calls_for_this_resource_only(moto, monkeypatch):
+    now = datetime.now(timezone.utc)
+    by_name = {"TerminateInstances": [delete_record("TerminateInstances", "i-mine", at=now - timedelta(minutes=3)),
+                                      delete_record("TerminateInstances", "i-mine", at=now - timedelta(minutes=2), error="Client.OperationNotPermitted"),
+                                      delete_record("TerminateInstances", "i-other", at=now - timedelta(minutes=1))],
+               "DeleteVolume": [delete_record("DeleteVolume", "vol-mine", at=now - timedelta(minutes=1), field="volume"),
+                                delete_record("DeleteVolume", "vol-other", at=now, field="volume")]}
+    asked = []
+
+    def lookup_events(**kw):
+        name = kw["LookupAttributes"][0]["AttributeValue"]
+        asked.append(name)
+        return {"Events": by_name.get(name, [])}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lookup_events)
+    got = moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
+    assert [(e.name, e.resource_id, e.error_code) for e in got] == [("TerminateInstances", "i-mine", None), ("TerminateInstances", "i-mine", "Client.OperationNotPermitted")]
+    assert [(e.name, e.error_code) for e in moto.cloud.delete_calls("vol-mine", "volume", now - timedelta(days=1))] == [("DeleteVolume", None)]
+    assert asked == ["TerminateInstances", "DeleteVolume"]                              # 종류에 맞는 이벤트 이름만 조회한다
+
+
+@pytest.mark.parametrize("kind", [None, "log_group", "role", "db_instance", "security_group"])
+def test_delete_calls_for_kinds_without_a_verified_record_shape_are_not_supported_and_ask_nothing(moto, monkeypatch, kind):
+    """CloudTrail 요청 필드를 확인하지 못한 종류는 「기록 없음」으로 읽히지 않게 미지원으로 멈춘다(해제 검증은 닫지 않는다)."""
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: (_ for _ in ()).throw(AssertionError("조회하면 안 된다")))
+    with pytest.raises(NotSupported):
+        moto.cloud.delete_calls("x-1", kind, datetime.now(timezone.utc) - timedelta(days=1))
+
+
+@pytest.mark.parametrize("failure", ["denied", "network", "not_json", "params_null_on_a_failed_call", "items_not_list"])
+def test_unreadable_delete_records_are_unknown_not_absent(moto, monkeypatch, failure):
+    from botocore.exceptions import EndpointConnectionError
+    now = datetime.now(timezone.utc)
+    bad = {"not_json": "{not json", "params_null_on_a_failed_call": '{"requestParameters": null, "errorCode": "AccessDenied"}',
+           "items_not_list": '{"requestParameters": {"instancesSet": {"items": "x"}}}'}
+
+    def lookup_events(**kw):
+        if failure == "denied":
+            raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "LookupEvents")
+        if failure == "network":
+            raise EndpointConnectionError(endpoint_url="https://cloudtrail.example")
+        return {"Events": [{"EventName": "TerminateInstances", "EventTime": now, "CloudTrailEvent": bad[failure]}]}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lookup_events)
+    with pytest.raises(AccessDenied if failure == "denied" else CloudUnavailable):
+        moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
+
+
+@pytest.mark.parametrize("error_code", [123, {"a": 1}, "", None, ["x"], True])
+def test_a_malformed_error_code_is_unreadable_not_a_failed_call(moto, monkeypatch, error_code):
+    """`errorCode`는 키가 없으면 성공, 비어 있지 않은 문자열이면 실패다 — 그 밖의 값을 실패 증거로 읽지 않는다(#305 자동 리뷰)."""
+    import json
+    now = datetime.now(timezone.utc)
+    body = {"requestParameters": {"instancesSet": {"items": [{"instanceId": "i-mine"}]}}, "errorCode": error_code}
+    rec = {"EventName": "TerminateInstances", "EventTime": now, "EventId": "e-1", "CloudTrailEvent": json.dumps(body)}
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: {"Events": [rec]})
+    with pytest.raises(CloudUnavailable):
+        moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
+
+
+def test_delete_calls_carry_the_cloudtrail_request_id_and_distinguish_absent_from_present_error_codes(moto, monkeypatch):
+    import json
+    now = datetime.now(timezone.utc)
+    ok = {"requestParameters": {"instancesSet": {"items": [{"instanceId": "i-mine"}]}}, "requestID": "r-ok"}
+    bad = {**ok, "errorCode": "Client.OperationNotPermitted", "requestID": "r-bad"}
+    recs = [{"EventName": "TerminateInstances", "EventTime": now, "EventId": "e-ok", "CloudTrailEvent": json.dumps(ok)},
+            {"EventName": "TerminateInstances", "EventTime": now, "EventId": "e-bad", "CloudTrailEvent": json.dumps(bad)}]
+    monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: {"Events": recs})
+    got = moto.cloud.delete_calls("i-mine", "instance", now - timedelta(days=1))
+    assert [(c.request_id, c.error_code) for c in got] == [("r-ok", None), ("r-bad", "Client.OperationNotPermitted")]
+
+
+def test_translate_keeps_the_request_id_of_an_error_response_and_none_without_a_response():
+    from botocore.exceptions import ReadTimeoutError
+    from server_guard.boto3_cloud import _translate
+    m = _translate(ClientError({"Error": {"Code": "RequestLimitExceeded"}, "ResponseMetadata": {"RequestId": "abc-123"}}, "TerminateInstances"))
+    assert isinstance(m, CloudUnavailable) and m.request_id == "abc-123"
+    no_id = _translate(ClientError({"Error": {"Code": "RequestLimitExceeded"}}, "TerminateInstances"))
+    assert isinstance(no_id, CloudUnavailable) and getattr(no_id, "request_id", None) is None
+    assert getattr(_translate(ReadTimeoutError(endpoint_url="https://ec2.example")), "request_id", None) is None
