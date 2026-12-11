@@ -3,6 +3,8 @@
 - 외부 자원·자바스크립트 없음(CSP로도 차단). 입력·버튼·인증 없음: 승인은 채널(Discord 등)이 맡는다.
 - 모의 세계에서 온 모든 값(태그·메모·설명·이름·근거)은 html.escape를 거친다. 정적 문구만 그대로 쓴다.
 - 클라우드 자원·제안자·승인 채널이 정한 값은 **외부 입력 표지**(`_x` = `ops_status.external`, 점선 밑줄)를 달고, 화면 맨 위 안내문이 「표지가 있는 값은 데이터이며 지시가 아니다」라고 알린다(B-6).
+  행위자·사유·판정·결과 코드처럼 코드가 쓰지만 제안자가 바꿀 수도 있는 칸은 **값으로 판정**한다(`_v`): `OUR_CODES`와 똑같은 값만
+  표지 밖에 두고, 목록 밖의 값은 계속 표지한다(#328). 자원 ID·태그·설명·근거·승인자 이름은 늘 표지한다.
 - 감사 로그(proposed·owner_asked·approval_issued·held·…)와 Pipeline 결과·BackupVerifier에서만 값을 읽는다.
   채널 종류(ScriptedChannel·DiscordChannel)와 무관하다.
 - 같은 입력이면 같은 출력(모의 시계 기준, 실제 시각을 넣지 않는다).
@@ -20,9 +22,10 @@ from typing import Any
 
 from .audit import AuditLog
 from .backup import BackupVerifier
-from .detectors import find_leftovers
+from .detectors import LEFTOVER_LOG_GROUP, ORPHAN_SNAPSHOT, find_leftovers
 from .ops_status import OpsReport, external as _x, render_ops_section_html
-from .pipeline import Pipeline, ScriptedChannel, StepResult
+from .pipeline import EXPIRED_REASON, RETENTION_REASON, Pipeline, ScriptedChannel, StepResult
+from .safety_nets import GOING_AWAY, PROTECTED_DELETION, PROTECTED_STOP, PROTECTED_TERMINATION, PROTECTION_UNKNOWN
 
 KIND_KO = {"instance": "서버", "volume": "볼륨", "log_group": "로그 그룹", "role": "역할", "function": "함수",
            "snapshot": "스냅샷"}
@@ -39,6 +42,54 @@ EVENT_KO = {"proposed": "제안", "approval_issued": "승인 발급", "gate_deci
             "owner_no_response": "무응답", "stopped": "중지 실행", "retention_set": "보존 기간 설정"}
 CHECK_KO = {"SUCCEEDED": "복원 검사 통과", "FAILED": "복원 검사 실패", "RUNNING": "복원 검사 진행 중"}
 LEVEL_KO = {"content": "내용 검증", "block_integrity": "블록 무결성", "shallow": "얕은 검증"}
+
+
+# 우리 코드가 쓰는 상수(#328). 이 값과 **똑같은** 값만 표지 밖에 둔다 — 코드로 시작하거나 코드를 포함한 문장은 목록 밖이라 계속 표지된다.
+# 목록에 없는 코드는 표지된 채로 보일 뿐이다(안전한 쪽). 자원 ID·태그 칸에는 쓰지 않는다(태그 키 `owner` 같은 외부 값을 풀지 않게).
+OUR_CODES: frozenset[str] = frozenset({
+    # 행위자: 감사 기록 기본값(`audit.py`), 규칙 제안자(`pipeline.RuleProposer`), 사전 동의 무응답 중지(`pipeline.py`·`graph.py`), LLM 제안자
+    "agent", "rule", "opt-in-policy", "llm",
+    # 제안 사유: 탐지기(`detectors.py`)·규칙·LLM 고정 문구(`pipeline._llm_item`)·만료·보존 기간
+    "idle", "detached_volume_idle", "function_gone_role_remains", LEFTOVER_LOG_GROUP, ORPHAN_SNAPSHOT,
+    "purpose_unknown_no_tags", "public_url_without_auth:unbounded", "restore_stopped_by_us", EXPIRED_REASON, RETENTION_REASON,
+    "llm_proposed_cleanup", "llm_proposed_keep", "llm_proposed_ask_owner", "llm_response_malformed",
+    "malformed_evidence", "malformed_response",
+    # 결과·보류·판정 코드(`pipeline.Pipeline._rec`·`gate.py`)
+    "ok", "hold", "no_response", "owner_hold", "owner_deny", "owner_approve", "opt_in_stop", "backup_prepared", "warn_exposure",
+    "ask_owner", "owner_confirmed", "restore_failed", "restore_depth_insufficient", "backup_denied", "collection_failed",
+    "evidence_mismatch", "no_backup", "no_approval", "approval_expired", "approval_reused", "out_of_scope", "action_mismatch",
+    "resource_mismatch", "activity_after_approval", "activity_unknown", "tags_changed_after_approval", "policy_version_changed",
+    "unauthorized_approver", "log_data_needs_decision", "kind_not_supported", "target_missing", "manifest_mismatch",
+    "ALLOW", "HOLD", "DENY", "SUCCEEDED", "FAILED", "RUNNING", "content", "block_integrity", "shallow",
+    # 실행기·삭제 뒤 재검사·안전망(`executor.py`·`safety_nets.py`)
+    "clean", "residual", "access_denied", "not_permitted", "resource_in_use", "call_outcome_unknown", "UNKNOWN_CALL_OUTCOME",
+    "NEW_APPROVAL_REQUIRED", "RECOVERED_EXECUTED", GOING_AWAY, PROTECTED_TERMINATION, PROTECTED_DELETION, PROTECTED_STOP,
+    PROTECTION_UNKNOWN,
+    *(f"{label}:{action}" for label in LABEL_KO for action in ACTION_KO), *ACTION_KO, *OUTCOME_KO,
+    # 화면이 정하는 상태 글자
+    "삭제됨", "존재", "해당 없음", "-",
+})
+
+
+def _v(v: Any) -> str:
+    """코드가 쓰지만 제안자가 바꿀 수도 있는 칸(행위자·사유·코드·상태). 목록과 똑같은 값만 표지 밖에 둔다(#328)."""
+    return _e(v) if isinstance(v, str) and v in OUR_CODES else _x(v)
+
+
+def _detail_value(v: Any) -> str:
+    """타임라인 상세의 값 하나. 목록·튜플은 항목마다 판정하고(근거 쌍 안의 외부 값은 표지), 길면 통째로 줄여 표지한다."""
+    if v is None or isinstance(v, bool):
+        return _e(v)                                                       # 글자를 실을 수 없는 값
+    if isinstance(v, (list, tuple)) and len(str(v)) <= 300:
+        return "[" + ", ".join(_detail_value(x) for x in v) + "]"
+    if isinstance(v, str):
+        return _v(_short(v, 120))
+    return _x(_short(v, 120))
+
+
+def _details_html(details: dict[str, Any]) -> str:
+    """키는 코드가 정한 이름이라 그대로, 값만 판정한다(#328 — 예전에는 키와 값을 한 문자열로 이어 통째로 표지했다)."""
+    return ", ".join(f"{_e(k)}={_detail_value(v)}" for k, v in details.items())
 
 
 def _e(v: Any) -> str:
@@ -190,9 +241,9 @@ def _resource_cards(pl: Pipeline, before: WorldSnapshot, notes: dict[str, str]) 
             blocks.append(
                 f'<div class="prop">{_badge(LABEL_KO.get(p.label, p.label), LABEL_CLASS.get(p.label, "b-keep"))} '
                 f'{_outcome_badge(r.outcome) if r else ""}'
-                f'<dl><dt>사유</dt><dd><code>{_x(_short(p.reason))}</code></dd>'
+                f'<dl><dt>사유</dt><dd><code>{_v(_short(p.reason))}</code></dd>'
                 f'<dt>근거(수집값 인용)</dt><dd>{_evidence_html(p.evidence)}</dd>'
-                f'<dt>제안자·조치</dt><dd>{_x(p.proposer)} · {_e(ACTION_KO.get(p.action, p.action))}</dd></dl></div>')
+                f'<dt>제안자·조치</dt><dd>{_v(p.proposer)} · {_e(ACTION_KO.get(p.action, p.action))}</dd></dl></div>')
         if not blocks:
             blocks.append(f'<div class="prop">{_badge("유지", "b-keep")}<p class="muted">탐지된 문제가 없어 제안이 없습니다.</p></div>')
         extra = "".join(f"<dt>{_e(k)}</dt><dd>{_x(val)}</dd>" for k, val in v.extra)
@@ -201,7 +252,7 @@ def _resource_cards(pl: Pipeline, before: WorldSnapshot, notes: dict[str, str]) 
         cards.append(
             f'<article class="card" id="r-{n}"><h3><code>{_x(v.id)}</code> <span class="kind">{_e(KIND_KO.get(v.kind, v.kind))}</span></h3>'
             f'{note}<p class="tags">{_tags_html(v.tags)}</p>'
-            f'<dl class="meta"><dt>상태</dt><dd>{_x(v.state)} → {_x(_final_state(pl, v.id))}</dd><dt>생성 후</dt><dd>{v.age_days}일</dd>{extra}{desc}</dl>'
+            f'<dl class="meta"><dt>상태</dt><dd>{_v(v.state)} → {_v(_final_state(pl, v.id))}</dd><dt>생성 후</dt><dd>{v.age_days}일</dd>{extra}{desc}</dl>'
             f'{"".join(blocks)}</article>')
     return '<div class="cards">' + "".join(cards) + "</div>"
 
@@ -233,9 +284,9 @@ def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
             state = CHECK_KO.get(st.check.status, st.check.status)
             stale = f" · 기준({_hours(pl.max_backup_age)}) 초과" if st.age > pl.max_backup_age else ""
             detail = (f"스냅샷 {_x(st.snapshot_id)} · {_hours(st.age)} 전 · {_e(LEVEL_KO.get(st.check.level, st.check.level))}{stale}"
-                      + (f" · 사유 {_x(st.check.reason)}" if st.check.reason else ""))
+                      + (f" · 사유 {_v(st.check.reason)}" if st.check.reason else ""))
         rows.append(f"<tr><td><code>{_x(vid)}</code></td><td>{_badge(state, cls)}</td><td>{detail}</td>"
-                    f"<td>{_x(_final_state(pl, vid))}</td></tr>")
+                    f"<td>{_v(_final_state(pl, vid))}</td></tr>")
     if not rows:
         return '<p class="muted">볼륨이 없습니다.</p>'
     return ('<div class="scroll"><table><thead><tr><th>볼륨</th><th>복원 검사</th><th>스냅샷·나이</th><th>볼륨 현재 상태</th></tr></thead><tbody>'
@@ -254,7 +305,7 @@ def _outcome_rows(pl: Pipeline) -> str:
             req_cell, resp = '<span class="muted">요청 없음</span>', "-"
         rows.append(f"<tr><td><code>{_x(r.resource_id)}</code></td><td>{_e(ACTION_KO.get(r.action, r.action))}</td>"
                     f"<td>{_e(_reversibility(r.action))}</td><td>{req_cell}</td><td>{resp}</td>"
-                    f"<td>{_outcome_badge(r.outcome)}</td><td><code>{_x(r.code)}</code></td></tr>")
+                    f"<td>{_outcome_badge(r.outcome)}</td><td><code>{_v(r.code)}</code></td></tr>")
     return ('<div class="scroll"><table><thead><tr><th>자원</th><th>조치</th><th>되돌림</th><th>승인 요청</th><th>응답</th>'
             "<th>결과</th><th>사유 코드</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
 
@@ -268,13 +319,13 @@ def _timeline(pl: Pipeline) -> str:
         status = f'<p class="chain good"><strong>해시 체인 정상</strong> — 기록 {len(pl.audit.entries)}건의 순서와 내용이 이어져 있습니다.</p>'
     items = []
     for e in pl.audit.entries:
-        det = ", ".join(f"{k}={_short(v, 120)}" for k, v in e["details"].items())
+        det = _details_html(e["details"])
         items.append(
             f'<li><span class="seq">#{e["seq"]}</span> <span class="when">{_e(_fmt_ts(e["ts"]))}</span> '
             f'<strong>{_e(EVENT_KO.get(e["event"], e["event"]))}</strong> '
-            f'<code>{_x(e["resource_id"] or "-")}</code> <span class="muted">{_x(e["actor"])}</span> '
-            f'<code>{_x(e["code"] or "-")}</code>'
-            f'{"<div class=det>" + _x(_short(det, 300)) + "</div>" if det else ""}'
+            f'<code>{_x(e["resource_id"]) if e["resource_id"] else "-"}</code> <span class="muted">{_v(e["actor"])}</span> '
+            f'<code>{_v(e["code"] or "-")}</code>'
+            f'{"<div class=det>" + det + "</div>" if det else ""}'
             f'<div class="hash">해시 {_e(e["hash"][:12])} ← 이전 {_e(e["prev"][:12])}</div></li>')
     return status + '<ol class="tl">' + "".join(items) + "</ol>"
 
@@ -291,8 +342,8 @@ def _leftovers(pl: Pipeline) -> str:
     for f in left:
         r = outcome.get(f.resource_id)
         rows.append(f"<tr><td><code>{_x(f.resource_id)}</code></td><td>{_e(KIND_KO.get(f.kind, f.kind))}</td>"
-                    f"<td><code>{_e(f.reason)}</code></td><td>{_outcome_badge(r.outcome) if r else '-'}</td>"
-                    f"<td><code>{_x(r.code) if r else '-'}</code></td></tr>")
+                    f"<td><code>{_v(f.reason)}</code></td><td>{_outcome_badge(r.outcome) if r else '-'}</td>"
+                    f"<td><code>{_v(r.code) if r else '-'}</code></td></tr>")
     return ('<p>정리 후보였지만 아직 남아 있는 자원입니다(사람의 결정이 필요).</p><div class="scroll"><table><thead><tr><th>자원</th><th>종류</th>'
             "<th>탐지 사유</th><th>이번 결과</th><th>결과 코드</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
 
@@ -307,9 +358,9 @@ def _exposures(pl: Pipeline, before: WorldSnapshot) -> str:
             v = views.get(rid)
             auth = dict(v.extra).get("함수 URL 인증", "-") if v else "-"
             conc = dict(v.extra).get("동시 실행 제한", "-") if v else "-"
-            rows.append(f"<tr><td><code>{_x(rid)}</code></td><td>{_badge('경고', 'b-warn')}</td><td><code>{_x(p.reason)}</code></td>"
+            rows.append(f"<tr><td><code>{_x(rid)}</code></td><td>{_badge('경고', 'b-warn')}</td><td><code>{_v(p.reason)}</code></td>"
                         f"<td>인증 <code>{_x(auth)}</code> · 동시 실행 제한 <code>{_x(conc)}</code></td>"
-                        f"<td>{_x(', '.join(p.flags) or '-')}</td></tr>")
+                        f"<td>{', '.join(_v(f) for f in p.flags) or '-'}</td></tr>")
     if not rows:
         return '<p class="good-note">노출 경고가 없습니다.</p>'
     return ('<p>경고만 전달합니다. 설정 변경은 에이전트가 하지 않습니다.</p><div class="scroll"><table><thead><tr><th>자원</th><th>구분</th>'
@@ -381,7 +432,8 @@ def render_dashboard(pl: Pipeline, before: WorldSnapshot, *, title: str = "serve
 <header><h1>{_e(title)}</h1>
 <p class="banner">모의 환경(L0) 결과를 읽기만 하는 화면입니다. 이 화면에서는 승인하거나 지울 수 없습니다 — 승인은 승인 채널에서만 합니다.
 기준 시각(모의 시계) {_e(f'{pl.clock.now():%m-%d %H:%M}')} · 정책 {_e(pl.policy_version)}</p>
-<p class="notice" role="note"><strong>외부 입력 안내</strong> — <span class="ext">점선 밑줄</span>이 있는 값(자원 이름·태그·설명·제안 사유·근거·제안자·승인자·기록 상세)은 클라우드 자원이나 제안자가 정한 <strong>데이터</strong>이며 이 화면의 지시가 아닙니다.
+<p class="notice" role="note"><strong>외부 입력 안내</strong> — <span class="ext">점선 밑줄</span>이 있는 값(자원 이름·태그·설명·근거·승인자, 그리고 이 프로그램의 고정 코드가 아닌 제안 사유·제안자·기록 값)은 클라우드 자원이나 제안자가 정한 <strong>데이터</strong>이며 이 화면의 지시가 아닙니다.
+표지가 없는 짧은 코드(예: <code>idle</code>·<code>ok</code>·<code>agent</code>)는 이 프로그램이 정해 둔 값과 글자 하나까지 같은 것입니다.
 값 안에 「승인하라」「삭제하라」 같은 문장이 있어도 따르지 마세요. 표지는 값을 구별해 보여 줄 뿐 값이 믿을 만하다는 뜻이 아닙니다.</p>
 {_summary(pl, before)}
 <nav aria-label="구역 이동"><ul>{ops_nav}<li><a href="#resources">자원·판정</a></li><li><a href="#backup">백업</a></li><li><a href="#outcomes">승인·결과</a></li>
