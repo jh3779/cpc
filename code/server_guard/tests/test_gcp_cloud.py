@@ -8,7 +8,10 @@
 4. 오류 메시지에 프로젝트 ID·응답 본문 문구가 들어가지 않는다.
 5. 서비스 계정 사용처는 확인할 수 없는 서비스가 켜져 있으면 「모름」(게이트 보류)이다.
 6. 끝까지 읽지 못한 목록을 전체 목록으로 쓰지 않는다.
-7. 리디렉션을 따라가지 않는다(인증 헤더가 다른 주소로 가지 않는다) — 진짜 로컬 HTTP 서버로 확인."""
+7. 리디렉션을 따라가지 않는다(인증 헤더가 다른 주소로 가지 않는다) — 진짜 로컬 HTTP 서버로 확인.
+8. 만들기는 서버·디스크만이다. 서버 본문은 닫혀 있다(공인 IP 없음·서버에 클라우드 자격 없음·프로젝트 SSH 키 막음·정한 이미지).
+   허용 목록 밖의 종류·인자·값은 이름을 알리기 전·전송을 부르기 전에 거부한다. 태그는 라벨 글자 제한으로 바뀌어도 원래 값으로 다시 읽히고,
+   만든 뒤 라벨이 바뀌면 바뀐 라벨이 이긴다."""
 from __future__ import annotations
 
 import http.server
@@ -24,7 +27,9 @@ from server_guard.backup import BackupVerifier
 from server_guard.executor import IntentLog, execute_delete, execute_stop, stop_denial
 from server_guard.gate import Approval, Ledger, Verdict, evaluate_delete
 from server_guard.gcp_cloud import GCP, GcpCloud, GcpConfig, GcpGuardError, config_from_env
-from server_guard.port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported, ResourceInUse
+from server_guard.model import ResourceSpec
+from server_guard.port import (AccessDenied, AlreadyExists, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
+                               ResourceInUse)
 
 PROJ = "sg-unit-proj-01"
 SA = f"sg-tester@{PROJ}.iam.gserviceaccount.com"
@@ -42,6 +47,7 @@ class FakeGcp:
 
     def __init__(self):
         self.calls: list[tuple[str, str]] = []
+        self.bodies: list[tuple[str, str, dict | None]] = []
         self.instances: dict[str, dict] = {}
         self.disks: dict[str, dict] = {}
         self.snapshots: dict[str, dict] = {}
@@ -78,6 +84,7 @@ class FakeGcp:
         assert token == "tok", "가장 토큰으로만 부른다"
         path = url.split("googleapis.com", 1)[1]
         self.calls.append((method, path))
+        self.bodies.append((method, path, body))
         for (m, pat), resp in self.fail.items():
             if m == method and re.search(pat, path):
                 return resp
@@ -146,6 +153,28 @@ class FakeGcp:
             if m.group(3) == "setLabels":
                 d["labels"] = body["labels"]
                 return op()
+        if method == "POST" and p == f"{z}/instances":
+            if body["name"] in self.instances:
+                return 409, {"error": {"errors": [{"reason": "alreadyExists"}]}}
+            res = op()
+            if "error" not in res[1]:
+                names = []
+                for d in body.get("disks", []):
+                    init = d.get("initializeParams", {})
+                    dname = init.get("diskName") or body["name"]
+                    self.disk(dname, init.get("labels"), size=int(init.get("diskSizeGb", 10)), users=(body["name"],))
+                    names.append(dname)
+                self.instance(body["name"], body.get("labels"), disks=names)
+                self.instances[body["name"]]["description"] = body.get("description", "")
+            return res
+        if method == "POST" and p == f"{z}/disks" and "sourceSnapshot" not in body:
+            if body["name"] in self.disks:
+                return 409, {"error": {"errors": [{"reason": "alreadyExists"}]}}
+            res = op()
+            if "error" not in res[1]:
+                self.disk(body["name"], body.get("labels"), size=int(body["sizeGb"]))
+                self.disks[body["name"]]["description"] = body.get("description", "")
+            return res
         if method == "POST" and p == f"{z}/disks":
             snap = self.snapshots.get(body["sourceSnapshot"].rsplit("/", 1)[-1])
             if snap is None:
@@ -561,3 +590,142 @@ def test_http_transport_does_not_follow_redirects_with_the_token():
 def test_http_transport_turns_connection_failure_into_net_error():
     with pytest.raises(gcp_cloud._NetError):
         gcp_cloud.http_transport("GET", "http://127.0.0.1:9/x", None, "t", 2)
+
+
+# ---- 8. 만들기 — 서버·디스크만(1단계, 모의 시험만. 실제 GCP 확인 ⬜) ------------------------------------------------
+TAGS = {"env": "test", "owner": "Moreumi", "purpose": "시험 배포 A", "expires": "2026-12-12", "created-by": "agent",
+        "provision-id": "plan-demo-202612111430"}
+
+
+def _spec(kind, name="", tags=None, **params):
+    return ResourceSpec(kind, name, dict(TAGS if tags is None else tags), params)
+
+
+def _posted(fake, suffix):
+    return [b for m, p, b in fake.bodies if m == "POST" and p.split("?", 1)[0].endswith(suffix)]
+
+
+def test_server_body_is_closed_no_public_ip_no_cloud_identity_fixed_image():
+    cloud, fake = make()
+    assert cloud.create(_spec("instance", "sg-web-1", instance_type="e2-micro", public_ip=False)) == "sg-web-1"
+    (body,) = _posted(fake, f"/zones/{ZONE}/instances")
+    assert body["machineType"] == f"zones/{ZONE}/machineTypes/e2-micro"
+    assert all("accessConfigs" not in n for n in body["networkInterfaces"])          # 공인 IP 없음
+    assert body["serviceAccounts"] == []                                                 # 서버에 클라우드 자격을 주지 않는다
+    assert {"key": "block-project-ssh-keys", "value": "true"} in body["metadata"]["items"]
+    (boot,) = [d for d in body["disks"] if d.get("boot")]
+    assert boot["autoDelete"] is True and boot["initializeParams"]["sourceImage"] == gcp_cloud.BOOT_IMAGE
+    assert body["labels"]["env"] == "test" and body["labels"]["owner"] == "moreumi" and body["labels"]["created-by"] == "agent"
+
+
+def test_default_machine_type_is_the_smallest_allowed():
+    cloud, fake = make()
+    cloud.create(_spec("instance", "sg-web-1"))
+    (body,) = _posted(fake, f"/zones/{ZONE}/instances")
+    assert body["machineType"].endswith("/machineTypes/e2-micro")
+
+
+def test_tags_read_back_as_written_even_when_labels_had_to_change():
+    cloud, _ = make()
+    cloud.create(_spec("instance", "sg-web-1"))
+    cloud.create(_spec("volume", "sg-data-1", size_gb=12))
+    assert cloud.get("sg-web-1", "instance").tags == TAGS
+    assert cloud.get("sg-data-1", "volume").tags == TAGS
+    assert {r.id: r.tags for r in cloud.list_inventory(["instance"])}["sg-web-1"] == TAGS
+
+
+def test_a_label_changed_after_creation_wins_over_the_original_value():
+    cloud, _ = make()
+    cloud.create(_spec("volume", "sg-data-1"))
+    cloud.set_tag("sg-data-1", "expires", "2026-12-20")
+    cloud.set_tag("sg-data-1", "owner", "jh3779")
+    tags = cloud.get("sg-data-1", "volume").tags
+    assert tags["expires"] == "2026-12-20" and tags["owner"] == "jh3779" and tags["purpose"] == "시험 배포 A"
+
+
+def test_disk_size_and_default():
+    cloud, fake = make()
+    cloud.create(_spec("volume", "sg-data-1", size_gb=20))
+    cloud.create(_spec("volume", "sg-data-2"))
+    assert [b["sizeGb"] for b in _posted(fake, f"/zones/{ZONE}/disks")] == ["20", str(gcp_cloud.DISK_GB[0])]
+    v = cloud.get("sg-data-1", "volume")
+    assert v.size_gb == 20 and v.state == "available" and v.az == ZONE
+
+
+def test_data_disk_is_kept_when_the_server_is_deleted_like_aws():
+    cloud, fake = make()
+    cloud.create(_spec("instance", "sg-web-1", data_volume_gb=10))
+    (body,) = _posted(fake, f"/zones/{ZONE}/instances")
+    (data,) = [d for d in body["disks"] if not d.get("boot")]
+    assert data["autoDelete"] is False and data["initializeParams"]["diskName"] == "sg-web-1-data"
+    assert data["initializeParams"]["diskSizeGb"] == "10" and data["initializeParams"]["labels"]["env"] == "test"
+    assert "sg-web-1-data" in cloud.get("sg-web-1", "instance").volume_ids
+
+
+def test_a_missing_name_gets_a_prefixed_random_one():
+    cloud, _ = make()
+    vm, disk = cloud.create(_spec("instance")), cloud.create(_spec("volume"))
+    assert re.fullmatch(r"sg-vm-[0-9a-f]{12}", vm) and re.fullmatch(r"sg-disk-[0-9a-f]{12}", disk)
+    assert cloud.get(vm, "instance").tags == TAGS
+
+
+def test_created_names_are_announced_before_the_create_call():
+    fake = FakeGcp()
+    order = []
+
+    def transport(method, url, body, token, timeout):
+        if method == "POST" and (url.endswith("/instances") or url.endswith("/disks")):
+            order.append(("call", body["name"]))
+        return fake(method, url, body, token, timeout)
+    cloud = GcpCloud(config_from_env(PROJ, ENV), transport=transport, token=lambda: "tok",
+                     before_create=lambda kind, name: order.append(("note", kind, name)))
+    cloud.create(_spec("instance", "sg-web-1", data_volume_gb=10))
+    cloud.create(_spec("volume", "sg-data-1"))
+    assert order == [("note", "instance", "sg-web-1"), ("note", "disk", "sg-web-1-data"), ("call", "sg-web-1"),
+                     ("note", "disk", "sg-data-1"), ("call", "sg-data-1")]
+
+
+@pytest.mark.parametrize("spec", [
+    _spec("log_group", "sg-x"), _spec("role", "sg-x"), _spec("db_instance", "sg-x"), _spec("function", "sg-x"),
+    _spec("security_group", "sg-x"), _spec("snapshot", "sg-x"),
+    _spec("instance", "web-1"), _spec("volume", "SG-1"), _spec("instance", "sg-" + "a" * 61),
+    _spec("instance", "sg-" + "a" * 56, data_volume_gb=10),                              # 데이터 디스크 이름(`-data`)이 63자를 넘는다
+    _spec("instance", "sg-web-1", instance_type="n2-standard-8"), _spec("instance", "sg-web-1", instance_type="t3.micro"),
+    _spec("instance", "sg-web-1", public_ip=True), _spec("instance", "sg-web-1", public_ip="false"),
+    _spec("instance", "sg-web-1", image_id="projects/x/global/images/y"), _spec("instance", "sg-web-1", security_group_id="x"),
+    _spec("instance", "sg-web-1", instance_profile="x"), _spec("instance", "sg-web-1", app={"kind": "python"}),
+    _spec("instance", "sg-web-1", subnet_id="x"), _spec("volume", "sg-d", az=ZONE), _spec("volume", "sg-d", zone="us-central1-a"),
+    _spec("volume", "sg-d", size_gb=9), _spec("volume", "sg-d", size_gb=31), _spec("volume", "sg-d", size_gb="20"),
+    _spec("volume", "sg-d", size_gb=True), _spec("volume", "sg-d", size_gb=12.0), _spec("instance", "sg-web-1", data_volume_gb=8),
+    _spec("volume", "sg-d", tags={"Owner": "a", "owner": "b"}),                          # 라벨 키가 겹친다
+    _spec("volume", "sg-d", tags={**TAGS, "purpose": "x" * 3000}),                       # 원래 태그를 설명에 다 싣지 못한다
+])
+def test_anything_outside_the_allow_list_is_refused_before_any_note_or_call(spec):
+    fake = FakeGcp()
+    notes = []
+    cloud = GcpCloud(config_from_env(PROJ, ENV), transport=fake, token=lambda: "tok", before_create=lambda k, n: notes.append(n))
+    with pytest.raises((NotSupported, AccessDenied)):
+        cloud.create(spec)
+    assert fake.calls == [] and notes == []
+
+
+@pytest.mark.parametrize("arrange,exc", [
+    (lambda f: f.disk("sg-data-1"), AlreadyExists),                                       # 이미 있는 이름(409)
+    (lambda f: f.op_error.__setitem__(("POST", rf"/zones/{ZONE}/disks$"), "ALREADY_EXISTS"), AlreadyExists),
+    (lambda f: f.fail.__setitem__(("POST", rf"/zones/{ZONE}/disks$"), (503, {})), CloudTimeout),   # 반영 여부 모름
+    (lambda f: f.op_error.__setitem__(("POST", rf"/zones/{ZONE}/disks$"), "QUOTA_EXCEEDED"), CloudUnavailable),
+])
+def test_create_failures_are_classified_and_unknown_outcomes_are_not_failures(arrange, exc):
+    cloud, fake = make()
+    arrange(fake)
+    with pytest.raises(exc) as e:
+        cloud.create(_spec("volume", "sg-data-1"))
+    assert PROJ not in str(e.value)
+
+
+def test_lost_response_on_create_is_unknown():
+    def lost(*a):
+        raise gcp_cloud._NetError("timeout")
+    cloud = GcpCloud(config_from_env(PROJ, ENV), transport=lost, token=lambda: "tok")
+    with pytest.raises(CloudTimeout):
+        cloud.create(_spec("instance", "sg-web-1"))

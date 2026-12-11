@@ -15,8 +15,10 @@
 - **리디렉션을 따라가지 않는다**(인증 헤더가 다른 곳으로 따라가지 않게 — `llm_arm`과 같은 이유).
 - **오류 메시지에 프로젝트 ID·계정·응답 본문을 넣지 않는다**(GCP 오류 문구에는 프로젝트 경로가 들어 있다). HTTP 상태와 이유 코드만 싣는다.
 
-지원하는 종류: 인스턴스(`instance`)·디스크(`volume`)·스냅샷(`snapshot`)·서비스 계정(`role`). DB·로그 그룹·함수·생성(`create`)·이벤트 조회는
-지원하지 않는다(`NotSupported`, 또는 종류를 지정한 목록은 빈 목록). 복원 검사는 AWS 실제 시험과 같은 **얕은 검증**(스냅샷으로 같은 크기 이상의
+지원하는 종류: 인스턴스(`instance`)·디스크(`volume`)·스냅샷(`snapshot`)·서비스 계정(`role`). DB·로그 그룹·함수·이벤트 조회는
+지원하지 않는다(`NotSupported`, 또는 종류를 지정한 목록은 빈 목록). **만들기(`create`)는 서버·디스크만, 모의 시험만 했다**(실제 GCP 확인 ⬜) —
+게이트·설계서·배포 흐름은 아직 이 어댑터의 만들기를 부르지 않는다(1단계). 서버 본문은 닫혀 있다: 공인 IP 없음, 서버에 클라우드 자격(서비스 계정) 없음,
+프로젝트 SSH 키 막음, 정한 이미지·서버 종류·디스크 크기만. 태그는 라벨(글자 제한)과 설명(원래 값)에 함께 싣는다. 복원 검사는 AWS 실제 시험과 같은 **얕은 검증**(스냅샷으로 같은 크기 이상의
 디스크를 만들 수 있는지)이다. 인스턴스의 활동 신호는 읽지 않는다(`last_activity_at=None`) — 중지 직전 재확인은 `activity_unknown`으로 보류한다."""
 from __future__ import annotations
 
@@ -33,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
-from .model import Instance, Resource, RestoreCheck, Role, Snapshot, Volume
+from .model import Instance, Resource, ResourceSpec, RestoreCheck, Role, Snapshot, Volume
 from .port import (AccessDenied, AlreadyExists, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotSupported,
                    ResourceInUse)
 from .provider_profile import ProviderProfile
@@ -50,6 +52,13 @@ IAM = "https://iam.googleapis.com/v1"
 SERVICEUSAGE = "https://serviceusage.googleapis.com/v1"
 MAX_PAGES = 50                                           # 이보다 길면 목록이 잘린 것으로 보고 실패한다(fail-closed)
 MAX_BODY = 5 * 1024 * 1024
+# 만들기(1단계) 허용 목록 — 넓히려면 결정 기록을 먼저 고친다. 게이트가 아직 GCP 계획을 검사하지 않으므로 어댑터가 닫힌 쪽으로 막는다.
+MACHINE_TYPES = frozenset({"e2-micro", "e2-small"})     # 작은 공유 코어 서버만
+DEFAULT_MACHINE_TYPE = "e2-micro"
+BOOT_IMAGE = "projects/debian-cloud/global/images/family/debian-12"   # 공개 이미지 계열로 고정(설계서·계획이 바꿀 수 없다). 실제 GCP 확인 ⬜
+DISK_GB = (10, 30)                                       # 만들 수 있는 디스크 크기(GB, 양 끝 포함)
+MAX_DESCRIPTION = 2048                                   # 원래 태그를 싣는 설명의 상한(보수적으로 잡은 값 — GCP 한도 대조 ⬜). 넘으면 만들지 않는다
+_CREATE_PARAMS = {"instance": frozenset({"instance_type", "data_volume_gb", "public_ip"}), "volume": frozenset({"size_gb"})}
 TOKEN_TTL = 30 * 60                                      # 가장 토큰은 1시간짜리다 — 30분마다 새로 받는다
 # 서비스 계정을 「쓰는 곳」을 이 어댑터가 확인할 수 있는 서비스만 켜져 있을 때만 「쓰는 곳 없음」을 말한다. 그 밖의 서비스(Cloud Run·Functions·GKE 등)가
 # 켜져 있으면 그 서비스가 이 계정으로 돌 수 있으므로 확인 실패로 본다(게이트는 보류) — 목록에 없는 서비스는 모두 「모름」이다(허용 목록 방식).
@@ -199,6 +208,35 @@ def _sa_tags(description: str | None) -> dict[str, str]:
 _TAGS_IN_DESC = "sg-tags:"
 
 
+def _create_labels(tags: dict[str, str]) -> dict[str, str]:
+    """태그 → 라벨. 두 태그가 같은 라벨 키로 바뀌면 하나를 잃으므로 만들지 않는다."""
+    labels: dict[str, str] = {}
+    for k, v in tags.items():
+        lk = label_key_safe(k)
+        if lk in labels:
+            raise NotSupported(f"label_key_collision:{lk}")
+        labels[lk] = label_safe(v)
+    return labels
+
+
+def _tags_from(labels: dict[str, Any] | None, description: str | None) -> dict[str, str]:
+    """라벨이 지금 값의 정본이다. 설명에 실은 원래 태그는 **그 라벨이 아직 같은 값(글자만 바뀐 꼴)일 때만** 원래 글자로 되돌린다 —
+    만든 뒤 `set_tag`로 라벨을 바꿨으면 바뀐 라벨 값을 쓴다(설명은 고쳐지지 않으므로)."""
+    tags = {str(k): str(v) for k, v in (labels or {}).items()}
+    for k, v in _desc_tags(description).items():
+        lk = label_key_safe(k)
+        if tags.get(lk) == label_safe(v):
+            del tags[lk]
+            tags[k] = v
+    return tags
+
+
+def _disk_gb(value: Any) -> int:
+    if type(value) is not int or not DISK_GB[0] <= value <= DISK_GB[1]:
+        raise NotSupported("disk_size")                    # 정수만(참·거짓·실수·문자열은 거부), 허용 범위 밖도 거부
+    return value
+
+
 def _desc_tags(description: str | None) -> dict[str, str]:
     """스냅샷 설명에 실은 원래 태그(라벨은 글자 제한 때문에 바뀔 수 있다 — 재조회가 원래 값으로 찾게, `executor.ensure_snapshot`)."""
     d = description or ""
@@ -307,14 +345,14 @@ class GcpCloud:
                  "SUSPENDED": "stopped", "PROVISIONING": "pending", "STAGING": "pending"}.get(status, status.lower())
         disks = [_base(x.get("source")) for x in d.get("disks", []) if isinstance(x, dict)]
         public = any(n.get("accessConfigs") for n in d.get("networkInterfaces", []) if isinstance(n, dict))
-        inst = Instance(id=str(d.get("name", "")), tags=dict(d.get("labels") or {}), created_at=_ts(d.get("creationTimestamp")),
+        inst = Instance(id=str(d.get("name", "")), tags=_tags_from(d.get("labels"), d.get("description")), created_at=_ts(d.get("creationTimestamp")),
                         state=state, volume_ids=disks, last_activity_at=None, instance_type=_base(d.get("machineType")),
                         public_ip=bool(public))
         return inst
 
     def _volume(self, d: dict[str, Any]) -> Volume:
         users = [_base(u) for u in d.get("users", [])]
-        return Volume(id=str(d.get("name", "")), tags=dict(d.get("labels") or {}), created_at=_ts(d.get("creationTimestamp")),
+        return Volume(id=str(d.get("name", "")), tags=_tags_from(d.get("labels"), d.get("description")), created_at=_ts(d.get("creationTimestamp")),
                       size_gb=int(d.get("sizeGb", 0) or 0), state="in-use" if users else "available",
                       attached_to=users[0] if users else None, az=_zone_of(d.get("selfLink")) or self.cfg.zone)
 
@@ -488,9 +526,64 @@ class GcpCloud:
         else:
             raise NotSupported(k)
 
-    # ---- 지원하지 않는 것 --------------------------------------------------------------------------
+    # ---- 만들기(1단계: 서버·디스크, 모의 시험만) ------------------------------------------------------------
+    def _create_name(self, name: str, short: str) -> str:
+        name = name or f"{NAME_PREFIX}{short}-{secrets.token_hex(6)}"
+        if len(name) > 63:
+            raise AccessDenied("name_guard")               # `_guard_name`은 63자로 잘라 본다 — 만들 이름은 길이도 따로 막는다
+        self._guard_name(name)
+        return name
+
     def create(self, spec: Any) -> str:
-        raise NotSupported("create")                       # GCP 생성 경로는 이번 범위가 아니다
+        """서버(`instance`)·디스크(`volume`)를 만들고 이름(=자원 ID)을 돌려준다. 다른 종류·허용 목록 밖의 인자와 값은 **이름을 알리기 전·전송 전에**
+        거부한다. 응답 유실·5xx는 「반영 여부 모름」(`CloudTimeout`), 같은 이름이 있으면 `AlreadyExists`다(포트 계약).
+        - 서버: 정한 이미지(`BOOT_IMAGE`)의 부트 디스크(서버와 함께 지워짐), 기본 네트워크에 **공인 IP 없이**, 서비스 계정 없이, 프로젝트 SSH 키 막음.
+          `data_volume_gb`가 있으면 `<이름>-data` 디스크를 더하고 서버를 지워도 남긴다(AWS 어댑터와 같음 — 정리·백업 판단 대상).
+          `public_ip`는 거짓만 받는다 — 접속 방식은 다음 단계에서 정한다.
+        - 디스크: `size_gb`(기본 `DISK_GB[0]`), 승인 영역에만."""
+        kind = getattr(spec, "kind", None)
+        if not isinstance(spec, ResourceSpec) or kind not in _CREATE_PARAMS:
+            raise NotSupported(f"create:{kind if isinstance(kind, str) else '?'}")
+        extra = sorted(set(spec.params) - _CREATE_PARAMS[kind])
+        if extra:
+            raise NotSupported(f"create_param:{extra[0]}")
+        p = spec.params
+        labels = {**_create_labels(spec.tags), **self.run_labels}
+        description = _TAGS_IN_DESC + json.dumps(dict(spec.tags), ensure_ascii=False, sort_keys=True)
+        if len(description) > MAX_DESCRIPTION:
+            raise NotSupported("tags_too_long")
+        if kind == "volume":
+            name = self._create_name(spec.name, "disk")
+            body: dict[str, Any] = {"name": name, "sizeGb": str(_disk_gb(p.get("size_gb", DISK_GB[0]))), "labels": labels,
+                                    "description": description}
+            self._before_create("disk", name)
+            self._wait(self._call("POST", f"{self._z}/disks", body, mutating=True))
+            return name
+        name = self._create_name(spec.name, "vm")
+        machine = p.get("instance_type", DEFAULT_MACHINE_TYPE)
+        if machine not in MACHINE_TYPES:
+            raise NotSupported("machine_type")
+        if p.get("public_ip", False) is not False:
+            raise NotSupported("public_ip")
+        disks: list[dict[str, Any]] = [{"boot": True, "autoDelete": True,
+                                        "initializeParams": {"sourceImage": BOOT_IMAGE, "labels": labels}}]
+        data_name = None
+        if "data_volume_gb" in p:
+            data_name = self._create_name(f"{name}-data", "disk")
+            disks.append({"boot": False, "autoDelete": False, "initializeParams": {
+                "diskName": data_name, "diskSizeGb": str(_disk_gb(p["data_volume_gb"])), "labels": labels}})
+        body = {"name": name, "machineType": f"zones/{self.cfg.zone}/machineTypes/{machine}", "labels": labels,
+                "description": description, "disks": disks,
+                "networkInterfaces": [{"network": "global/networks/default"}],      # accessConfigs 없음 = 공인 IP 없음
+                "serviceAccounts": [],                                                # 서버에 클라우드 자격을 주지 않는다
+                "metadata": {"items": [{"key": "block-project-ssh-keys", "value": "true"}]}}
+        self._before_create("instance", name)
+        if data_name:
+            self._before_create("disk", data_name)
+        self._wait(self._call("POST", f"{self._z}/instances", body, mutating=True))
+        return name
+
+    # ---- 지원하지 않는 것 --------------------------------------------------------------------------
 
     def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str:
         raise NotSupported("db")
