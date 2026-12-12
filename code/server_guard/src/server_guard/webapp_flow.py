@@ -15,7 +15,7 @@ from .clock import SimClock
 from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
 from .fake_cloud import FakeCloud
 from .gate import Ledger
-from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy, evaluate_provision, tags_not_read
+from .provision import DEFAULT_TTL_DAYS, DESIGN_KINDS, CreateIntentLog, ProvisionPolicy, evaluate_provision, tags_not_read
 
 
 MAX_PATH = 1024
@@ -86,7 +86,7 @@ def check_folder(raw: str) -> tuple[Path | None, str]:
     return root, ""
 
 
-def suggest_design(profile: dict[str, Any], ttl_days: int = 7) -> dict[str, Any] | None:
+def suggest_design(profile: dict[str, Any], ttl_days: int = DEFAULT_TTL_DAYS) -> dict[str, Any] | None:
     """분석 결과로 규칙에 따라 설계서를 제안한다(LLM 아님). 종류를 모르면 제안하지 않는다(None)."""
     kind = profile.get("kind")
     if kind not in ("web_app", "function", "static_site"):

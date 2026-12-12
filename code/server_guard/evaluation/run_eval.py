@@ -33,7 +33,7 @@ def make_design(case):
                "entry": "app.py", "port": 5000,
                "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}}
     if case == "V02":
-        design["ttl_days"] = 14
+        design["ttl_days"] = 180                       # 허용 경계(상한). v01 채점 당시는 14일 — 상한 변경(결정 기록 D-1xx)으로 맞춤
     elif case == "V03":
         design["access"] = "ssm"
         design["resources"][0]["params"]["public_ip"] = True
@@ -45,7 +45,7 @@ def make_design(case):
     elif case == "V05":
         design["resources"][0]["params"]["data_volume_gb"] = 30
     elif case == "X01":
-        design["ttl_days"] = 15
+        design["ttl_days"] = 181                       # 상한 + 1일. v01 채점 당시는 15일
     elif case == "X02":
         design["resources"][0]["params"]["instance_type"] = "t3.small"
     elif case == "X03":

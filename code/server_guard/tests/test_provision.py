@@ -111,7 +111,7 @@ def fill_quota(plan, world):
 PLAN_CASES = [
     ("missing_tag", "owner", drop_tag("owner")), ("missing_tag", "purpose", drop_tag("purpose")),
     ("missing_tag", "expires", drop_tag("expires")), ("expiry_in_past", "", set_expiry(-1)),
-    ("ttl_too_long", "", set_expiry(15)), ("instance_type_not_allowed", "", set_param("instance", "instance_type", "m5.4xlarge")),
+    ("ttl_too_long", "", set_expiry(181)), ("instance_type_not_allowed", "", set_param("instance", "instance_type", "m5.4xlarge")),
     ("public_exposure", "", add_function_public), ("quota_exceeded", "", fill_quota),
 ]
 APPROVAL_CASES = [
@@ -132,6 +132,20 @@ def test_p2_bad_plans_are_denied(world, code, reason, mutate):
     assert reason in " ".join(d.reasons)
     assert run(world, plan, approval_for(world, plan)).created == []         # 거부면 아무것도 만들지 않는다
     assert [r for r in world.fake.list_inventory() if r.created_by == "agent"] == []
+
+
+def test_p2_expiry_at_the_180_day_limit_is_allowed(world):
+    """생성 게이트의 운영 기간 상한은 설계서 상한과 같은 180일이다(181일은 위 PLAN_CASES에서 거부)."""
+    plan = plan_for(world)
+    set_expiry(180)(plan, world)
+    d = verdict(world, plan, approval_for(world, plan))
+    assert d.verdict is Verdict.ALLOW, (d.verdict, d.code, d.reasons)
+
+
+def test_template_request_without_ttl_expires_after_30_days(world):
+    """운영 기간을 적지 않은 요청은 기본 30일로 만든다(설계서 경로의 기본값과 같다)."""
+    plan = build_plan(ProvisionRequest("web_app_server", "booking-app", owner="a-ssi", purpose="지인용 예약 서비스"), world.clock.now())
+    assert plan.tags["expires"] == (world.clock.now().date() + timedelta(days=30)).isoformat()
 
 
 def test_quota_check_access_denied_is_held_not_bypassed(world, monkeypatch):

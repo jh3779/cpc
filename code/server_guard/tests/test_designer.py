@@ -88,7 +88,15 @@ def test_without_access_no_connection_resources_are_added_and_public_ip_is_off()
     res = convert(d)
     assert res.ok and [s.kind for s in res.plan.specs] == ["instance", "log_group"]
     assert res.plan.specs[0].params == {"instance_type": "t3.micro", "data_volume_gb": 8, "public_ip": False, "imds": "required"}
-    assert res.plan.tags["expires"] == "2026-12-04"                                     # ttl_days 기본 7일
+    assert res.plan.tags["expires"] == "2026-12-27"                                     # ttl_days를 적지 않으면 기본 30일
+
+
+def test_ttl_days_up_to_180_is_accepted_and_sets_expiry():
+    """운영 기간은 사용자가 적은 대로 만든다. 시스템 상한은 180일(181일은 아래 거부 목록)."""
+    d = design_a()
+    d["ttl_days"] = 180
+    res = convert(d)
+    assert res.ok and res.plan.tags["expires"] == "2027-05-26"
 
 
 def test_function_design_matches_the_fixed_template_shape():
@@ -161,7 +169,7 @@ DESIGN_REJECTIONS = [
     ("unknown_field", mut(param("instance", "security_group_id", "sg-0123456789abcdef0"))),
     ("unknown_field", mut(param("instance", "iam_policy", "AdministratorAccess"))),
     ("project_mismatch", mut(lambda d: d.update(project="other-app"))), ("project_mismatch", mut(lambda d: d.pop("project"))),
-    ("ttl_too_long", mut(lambda d: d.update(ttl_days=15))), ("bad_param_range", mut(lambda d: d.update(ttl_days=0))),
+    ("ttl_too_long", mut(lambda d: d.update(ttl_days=181))), ("bad_param_range", mut(lambda d: d.update(ttl_days=0))),
     ("bad_param_type", mut(lambda d: d.update(ttl_days=7.5))), ("bad_param_type", mut(lambda d: d.update(ttl_days="7"))),
     ("bad_param_type", mut(lambda d: d.update(ttl_days=True))), ("bad_param_type", mut(lambda d: d.update(ttl_days=None))),
     ("access_not_supported", mut(lambda d: d.update(access="ssh"))), ("access_not_supported", mut(lambda d: d.update(access=["ssm"]))),

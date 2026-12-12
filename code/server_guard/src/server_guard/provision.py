@@ -39,7 +39,7 @@ from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, N
 # 책임별로 나뉜 모듈의 이름을 다시 내보낸다(`from server_guard.provision import ...`·`provision.X`가 그대로 동작한다). 새 모듈은 이 모듈을 import하지 않는다.
 # 시험이 바꿔 끼우는 이름(`_snapshot`·`_check_digest`·`_post_check`·`_sleep`·`_monotonic`)과 그것을 부르는 함수는 이 파일에 남아 있다(모듈 전역에서 찾아야 패치가 먹는다).
 from .provision_intent import CreateIntentLog, FileIntentLog, IntentLogCorrupt  # noqa: F401
-from .provision_plan import ProvisionPlan, ProvisionRequest, ProvisionResult, ResumeResult, SPEC_TAG, slug, tag_specs  # noqa: F401
+from .provision_plan import DEFAULT_TTL_DAYS, MAX_TTL_DAYS, ProvisionPlan, ProvisionRequest, ProvisionResult, ResumeResult, SPEC_TAG, slug, tag_specs  # noqa: F401
 from .provision_recognition import (  # noqa: F401
     _DEP_FILES, _ENTRY_FILES, _FUNCTION_FILES, _STATIC_EXT, Recognition, recognize,
 )
@@ -284,7 +284,7 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
 class ProvisionPolicy:
     required_tags: tuple[str, ...] = ("env", "owner", "purpose", "expires", "created-by")
     scope: tuple[str, str] = ("env", "test")
-    max_ttl_days: int = 14
+    max_ttl_days: int = MAX_TTL_DAYS
     instance_types: frozenset[str] = frozenset({"t3.micro"})
     max_in_scope: int = 20          # 허용 범위 안에 이미 있는 자원 + 이번에 만들 자원의 상한
     log_prefix: str = LOG_PREFIX
