@@ -161,11 +161,12 @@ def test_same_click_twice_is_recorded_once():
     assert desk.answer("req-1") == ("approve", "owner")
 
 
-def test_first_valid_click_wins_across_users():
+@pytest.mark.parametrize("later_choice", ["approve", "deny"])
+def test_first_valid_click_wins_across_users(later_choice):
     desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"})
     ids = register(desk)
     assert click(desk, ids["approve"], OWNER).accepted
-    later = click(desk, ids["deny"], OWNER2)
+    later = click(desk, ids[later_choice], OWNER2)
     assert not later.accepted and later.reason == "already_decided"
     assert desk.answer("req-1") == ("approve", "owner")
 
@@ -241,6 +242,16 @@ def test_requester_can_approve_only_when_sole_current_approver():
     result = click(desk, ids["approve"], OWNER)
     assert result.reason == "recorded"
     assert result.self_approval
+
+
+@pytest.mark.parametrize("choice", ["hold", "deny"])
+def test_sole_approver_requester_hold_or_deny_is_not_marked_as_self_approval(choice):
+    desk, _ = make_desk()
+    ids = register(desk, requester_id=OWNER)
+    result = click(desk, ids[choice], OWNER)
+    assert result.accepted and result.reason == "recorded"
+    assert not result.self_approval
+    assert desk.answer("req-1") == (choice, "owner")
 
 
 @pytest.mark.parametrize("age", [timedelta(seconds=3), timedelta(minutes=2), timedelta(seconds=-1)])
