@@ -47,7 +47,7 @@ docs/
 
 - [`00_project-overview/`](00_project-overview/): 기획·개요 — 주제 제안서(현재판 v03), 문제 정의 v03, 기획안, 쉬운 용어 사전
 - [`01_canonical/`](01_canonical/): **충돌이 생기면 우선하는 기준 문서** — 시작 구현 S0 계약, 결정 기록, 보안
-- [`02_technical-design/`](02_technical-design/): 기술 설계 — 에이전트 아키텍처, C파트 설계, [CPC 화면설계(Figma 링크)](02_technical-design/CPC-화면설계-20261130.md), [정리용 정책 v04(RDS)](02_technical-design/정리용-정책-v04-RDS-20261129.md), [정리용 정책 v05(서버 삭제 초안)](02_technical-design/정리용-정책-v05-서버삭제-20261207.md), [블랙보드 설계](02_technical-design/블랙보드-설계-20261207.md), [복원 검사 2단계 설계(호출 예산·`block_integrity`·`content` 검증기)](02_technical-design/복원-검사-2단계-설계-20261207.md), [정리용 v03 시드니 판 적용 확인](02_technical-design/정리용-정책-v03-시드니-적용확인-20261204.md). 최소 권한 정책 JSON은 `policies/`
+- [`02_technical-design/`](02_technical-design/): 기술 설계 — 에이전트 아키텍처, C파트 설계, [CPC 화면설계(Figma 링크)](02_technical-design/CPC-화면설계-20261130.md), [정리용 정책 v04(RDS)](02_technical-design/정리용-정책-v04-RDS-20261129.md), [정리용 정책 v05(서버 삭제 초안)](02_technical-design/정리용-정책-v05-서버삭제-20261207.md), [블랙보드 설계](02_technical-design/블랙보드-설계-20261207.md), [복원 검사 2단계 설계(호출 예산·`block_integrity`·`content` 검증기)](02_technical-design/복원-검사-2단계-설계-20261207.md), [정리용 v03 시드니 판 적용 확인](02_technical-design/정리용-정책-v03-시드니-적용확인-20261204.md), [Discord 봇 설계(늘 켜진 봇·watchdog·버튼 승인·전달 기록, 초안)](02_technical-design/Discord-봇-설계-20261211.md). 최소 권한 정책 JSON은 `policies/`
 - [`03_safety-systems/`](03_safety-systems/): 안전 시스템 설계 — 위임 경계, 승인 피로, D4 자율 수준 정의, 하네스 6요소·재제안 루프, [알려진 한계 목록](03_safety-systems/알려진-한계-목록-20261207.md)
 - [`04_scenarios/`](04_scenarios/): 시나리오 — 대표 시나리오, 서비스 시나리오, 시나리오 이야기
 - [`05_execution/`](05_execution/): 협업·운영 — 브랜치·리뷰·문서 작성 규칙, 역할과 일정, CI와 훅, 웹 사용법, 체크포인트. 실행·협업 가이드는 `guides/`
