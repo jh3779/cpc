@@ -26,23 +26,27 @@ class Clock:
         return self.t
 
 
-def make_desk(allow=None, **kw) -> tuple[ButtonDesk, Clock]:
+def make_desk(allow=None) -> tuple[ButtonDesk, Clock]:
     clock = Clock()
-    return ButtonDesk(bot_user_id=BOT, allowlist=allow if allow is not None else {OWNER: "owner"}, now=clock, **kw), clock
+    return ButtonDesk(bot_user_id=BOT, approvers=lambda: allow if allow is not None else {OWNER: "owner"}, now=clock), clock
 
 
-def register(desk: ButtonDesk, request_id: str = "req-1", minutes: int = 30) -> dict[str, str]:
-    return desk.register(request_id, ("approve", "hold", "deny"), expires_at=T0 + timedelta(minutes=minutes))
+def register(desk: ButtonDesk, request_id: str = "req-1", minutes: int = 30, requester_id: str = OUTSIDER) -> dict[str, str]:
+    return desk.register(request_id, ("approve", "hold", "deny"), requester_id=requester_id, expires_at=T0 + timedelta(minutes=minutes))
 
 
 # ---------- 만들기 ----------
+def click(desk, custom_id, user_id, *, age=timedelta(0)):
+    epoch = datetime(2015, 1, 1, tzinfo=timezone.utc)
+    milliseconds = (desk.now() - epoch - age) // timedelta(milliseconds=1)
+    return desk.click(custom_id, user_id, interaction_id=str(milliseconds << 22))
+
+
 def test_allowlist_must_be_numeric_ids_and_not_the_bot():
     with pytest.raises(ValueError):
-        ButtonDesk(bot_user_id=BOT, allowlist={"someone#1234": "x"}, now=Clock())
+        ButtonDesk(bot_user_id=BOT, approvers=lambda: {"someone#1234": "x"}, now=Clock())
     with pytest.raises(ValueError):
-        ButtonDesk(bot_user_id=BOT, allowlist={BOT: "bot"}, now=Clock())
-    with pytest.raises(ValueError):
-        ButtonDesk(bot_user_id=BOT, allowlist={}, now=Clock())
+        ButtonDesk(bot_user_id=BOT, approvers=lambda: {BOT: "bot"}, now=Clock())
 
 
 def test_custom_ids_are_unpredictable_unique_and_fit_discord_limit():
@@ -58,9 +62,9 @@ def test_custom_ids_are_unpredictable_unique_and_fit_discord_limit():
 def test_register_refuses_unknown_choice_and_past_expiry_and_duplicate_request():
     desk, _ = make_desk()
     with pytest.raises(ValueError):
-        desk.register("r", ("approve", "delete_everything"), expires_at=T0 + timedelta(minutes=5))
+        desk.register("r", ("approve", "delete_everything"), requester_id=OUTSIDER, expires_at=T0 + timedelta(minutes=5))
     with pytest.raises(ValueError):
-        desk.register("r", ("approve",), expires_at=T0)
+        desk.register("r", ("approve",), requester_id=OUTSIDER, expires_at=T0)
     register(desk, "r2")
     with pytest.raises(ValueError):
         register(desk, "r2")
@@ -71,7 +75,7 @@ def test_register_refuses_unknown_choice_and_past_expiry_and_duplicate_request()
 def test_allowlisted_click_records_decision_with_approver_name(choice):
     desk, _ = make_desk()
     ids = register(desk)
-    r = desk.click(ids[choice], OWNER)
+    r = click(desk, ids[choice], OWNER)
     assert r.accepted and r.request_id == "req-1" and r.decision == choice
     assert desk.answer("req-1") == (choice, "owner")
 
@@ -88,7 +92,7 @@ def test_no_click_means_no_response():
 def test_malformed_or_unknown_custom_id_is_refused(bad):
     desk, _ = make_desk()
     register(desk)
-    r = desk.click(bad, OWNER)
+    r = click(desk, bad, OWNER)
     assert not r.accepted and r.reason in ("bad_custom_id", "unknown_button")
     assert desk.answer("req-1") is None
 
@@ -97,7 +101,7 @@ def test_tampered_custom_id_is_refused():
     desk, _ = make_desk()
     cid = register(desk)["approve"]
     flipped = cid[:-1] + ("A" if cid[-1] != "A" else "B")
-    r = desk.click(flipped, OWNER)
+    r = click(desk, flipped, OWNER)
     assert not r.accepted and r.reason == "unknown_button"
     assert desk.answer("req-1") is None
 
@@ -106,7 +110,7 @@ def test_button_of_one_request_never_decides_another():
     desk, _ = make_desk()
     a = register(desk, "req-a")
     register(desk, "req-b")
-    r = desk.click(a["approve"], OWNER)
+    r = click(desk, a["approve"], OWNER)
     assert r.request_id == "req-a"
     assert desk.answer("req-b") is None
 
@@ -115,7 +119,7 @@ def test_button_of_one_request_never_decides_another():
 def test_non_allowlisted_user_is_refused_even_for_approve():
     desk, _ = make_desk()
     ids = register(desk)
-    r = desk.click(ids["approve"], OUTSIDER)
+    r = click(desk, ids["approve"], OUTSIDER)
     assert not r.accepted and r.reason == "not_allowed"
     assert desk.answer("req-1") is None
 
@@ -124,7 +128,7 @@ def test_non_allowlisted_user_is_refused_even_for_approve():
 def test_bot_or_non_numeric_user_is_refused(who):
     desk, _ = make_desk()
     ids = register(desk)
-    r = desk.click(ids["approve"], who)
+    r = click(desk, ids["approve"], who)
     assert not r.accepted
     assert desk.answer("req-1") is None
 
@@ -134,7 +138,7 @@ def test_click_at_or_after_expiry_is_refused_and_answer_is_none():
     desk, clock = make_desk()
     ids = register(desk, minutes=30)
     clock.t = T0 + timedelta(minutes=30)
-    r = desk.click(ids["approve"], OWNER)
+    r = click(desk, ids["approve"], OWNER)
     assert not r.accepted and r.reason == "expired"
     assert desk.answer("req-1") is None
 
@@ -142,7 +146,7 @@ def test_click_at_or_after_expiry_is_refused_and_answer_is_none():
 def test_decision_recorded_before_expiry_is_not_returned_after_expiry():
     desk, clock = make_desk()
     ids = register(desk, minutes=30)
-    desk.click(ids["approve"], OWNER)
+    click(desk, ids["approve"], OWNER)
     clock.t = T0 + timedelta(minutes=31)
     assert desk.answer("req-1") is None                          # 지금 어댑터와 같다: 만료 뒤에는 응답 없음
 
@@ -151,8 +155,8 @@ def test_decision_recorded_before_expiry_is_not_returned_after_expiry():
 def test_same_click_twice_is_recorded_once():
     desk, _ = make_desk()
     ids = register(desk)
-    assert desk.click(ids["approve"], OWNER).accepted
-    r2 = desk.click(ids["approve"], OWNER)
+    assert click(desk, ids["approve"], OWNER).accepted
+    r2 = click(desk, ids["approve"], OWNER)
     assert r2.accepted and r2.reason == "duplicate"
     assert desk.answer("req-1") == ("approve", "owner")
 
@@ -160,8 +164,8 @@ def test_same_click_twice_is_recorded_once():
 def test_first_valid_click_wins_across_users():
     desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"})
     ids = register(desk)
-    assert desk.click(ids["approve"], OWNER).accepted
-    later = desk.click(ids["deny"], OWNER2)
+    assert click(desk, ids["approve"], OWNER).accepted
+    later = click(desk, ids["deny"], OWNER2)
     assert not later.accepted and later.reason == "already_decided"
     assert desk.answer("req-1") == ("approve", "owner")
 
@@ -169,8 +173,8 @@ def test_first_valid_click_wins_across_users():
 def test_first_valid_click_wins_when_one_person_changes_mind():
     desk, _ = make_desk()
     ids = register(desk)
-    assert desk.click(ids["approve"], OWNER).accepted
-    later = desk.click(ids["deny"], OWNER)
+    assert click(desk, ids["approve"], OWNER).accepted
+    later = click(desk, ids["deny"], OWNER)
     assert not later.accepted and later.reason == "already_decided"
     assert desk.answer("req-1") == ("approve", "owner")
 
@@ -179,8 +183,8 @@ def test_first_valid_click_wins_when_one_person_changes_mind():
 def test_first_click_keeps_first_decision_and_refuses_later():
     desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"})
     ids = register(desk)
-    assert desk.click(ids["deny"], OWNER2).accepted
-    r = desk.click(ids["approve"], OWNER)
+    assert click(desk, ids["deny"], OWNER2).accepted
+    r = click(desk, ids["approve"], OWNER)
     assert not r.accepted and r.reason == "already_decided"
     assert desk.answer("req-1") == ("deny", "owner2")
 
@@ -188,9 +192,9 @@ def test_first_click_keeps_first_decision_and_refuses_later():
 def test_first_click_still_refuses_outsiders_and_expired():
     desk, clock = make_desk()
     ids = register(desk)
-    assert not desk.click(ids["approve"], OUTSIDER).accepted
+    assert not click(desk, ids["approve"], OUTSIDER).accepted
     clock.t = T0 + timedelta(hours=1)
-    assert not desk.click(ids["approve"], OWNER).accepted
+    assert not click(desk, ids["approve"], OWNER).accepted
     assert desk.answer("req-1") is None
 
 
@@ -198,7 +202,7 @@ def test_first_click_still_refuses_outsiders_and_expired():
 def test_refusals_reply_only_to_the_clicker():
     desk, _ = make_desk()
     ids = register(desk)
-    for r in (desk.click(ids["approve"], OUTSIDER), desk.click("nope", OWNER)):
+    for r in (click(desk, ids["approve"], OUTSIDER), click(desk, "nope", OWNER)):
         reply = interaction_reply(r)
         assert reply["type"] == 4 and reply["data"]["flags"] & EPHEMERAL
         assert reply["data"]["allowed_mentions"] == {"parse": []}
@@ -206,21 +210,43 @@ def test_refusals_reply_only_to_the_clicker():
 
 def test_accepted_click_updates_the_message_and_mentions_nobody():
     desk, _ = make_desk()
-    r = desk.click(register(desk)["approve"], OWNER)
+    r = click(desk, register(desk)["approve"], OWNER)
     reply = interaction_reply(r)
     assert reply["type"] == 7
+    assert reply["data"]["components"] == []
     assert reply["data"]["allowed_mentions"] == {"parse": []}
 
 
 def test_refusal_text_does_not_leak_request_or_allowlist():
     desk, _ = make_desk()
     ids = register(desk, "req-secret-name")
-    text = str(interaction_reply(desk.click(ids["approve"], OUTSIDER)))
+    text = str(interaction_reply(click(desk, ids["approve"], OUTSIDER)))
     assert "req-secret-name" not in text and OWNER not in text
 
 
 def test_notes_record_refusals_without_custom_id_values():
     desk, _ = make_desk()
     ids = register(desk)
-    desk.click(ids["approve"], OUTSIDER)
+    click(desk, ids["approve"], OUTSIDER)
     assert desk.notes and all(ids["approve"] not in n for n in desk.notes)
+
+def test_requester_can_approve_only_when_sole_current_approver():
+    approvers = {OWNER: "owner"}
+    desk, _ = make_desk(approvers)
+    ids = register(desk, requester_id=OWNER)
+    approvers[OWNER2] = "owner2"
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+    del approvers[OWNER2]
+    result = click(desk, ids["approve"], OWNER)
+    assert result.reason == "recorded"
+    assert result.self_approval
+
+
+@pytest.mark.parametrize("age", [timedelta(seconds=3), timedelta(minutes=2), timedelta(seconds=-1)])
+def test_late_or_future_interaction_is_not_recorded(age):
+    desk, _ = make_desk()
+    ids = register(desk)
+    assert click(desk, ids["approve"], OWNER, age=age).reason == "stale_interaction"
+    assert desk.answer("req-1") is None
+    assert click(desk, ids["approve"], OWNER).reason == "recorded"
