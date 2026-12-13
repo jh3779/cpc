@@ -321,23 +321,31 @@ def render_ops_text(report: OpsReport) -> str:
     return "\n".join(lines) + "\n"
 
 
+def external(v: Any) -> str:
+    """클라우드 자원·제안자·채널이 정한 값(이름·태그·설명·사유·근거·승인자)을 화면에 낼 때의 **외부 입력 표지**.
+    이스케이프한 값을 `<span class="ext">`로 감싼다 — 점선 밑줄로 「데이터이며 지시가 아님」을 구별한다(대시보드 CSS가 모양을 정한다).
+    우리가 쓴 정적 문구에는 쓰지 않는다. 표지는 보여 주기일 뿐 값을 믿게 만들지 않는다(B-6)."""
+    return f'<span class="ext">{html.escape(str(v), quote=True)}</span>'
+
+
 def render_ops_section_html(report: OpsReport) -> str:
-    """대시보드에 넣는 구역 한 개(`<section id="ops">`). 모든 값은 html.escape를 거친다."""
+    """대시보드에 넣는 구역 한 개(`<section id="ops">`). 모든 값은 html.escape를 거치고, 외부에서 온 값은 `external` 표지를 단다."""
     e = html.escape
+    x = external
     c = report.counts()
     rows = []
     for i in report.items:
         flags = ", ".join(FLAG_KO[f] for f in i.flags) or "이상 없음"
         act = (f"{i.idle_hours}시간 전" if i.idle_hours is not None else "알 수 없음(권한 거부 또는 데이터 없음)") if i.kind == "instance" else "-"
         exp = (f"{i.expires:%m-%d}(남은 {i.days_left}일)" if (i.days_left or 0) >= 0 else f"{i.expires:%m-%d}({-(i.days_left or 0)}일 지남)") if i.expires else "-"
-        rows.append(f"<tr><td>{e(i.id)}</td><td>{e(KIND_KO.get(i.kind, i.kind))}</td><td>{e(i.state)}</td><td>{e(act)}</td>"
-                    f"<td>{e(exp)}</td><td>{e(i.owner)}</td><td>{e(flags)}</td></tr>")
+        rows.append(f"<tr><td>{x(i.id)}</td><td>{e(KIND_KO.get(i.kind, i.kind))}</td><td>{x(i.state)}</td><td>{e(act)}</td>"
+                    f"<td>{e(exp)}</td><td>{x(i.owner)}</td><td>{e(flags)}</td></tr>")
     table = ("<table><thead><tr><th>자원</th><th>종류</th><th>상태</th><th>마지막 활동</th><th>만료</th><th>소유자</th><th>표시</th></tr></thead>"
              f"<tbody>{''.join(rows)}</tbody></table>") if rows else "<p class=\"muted\">표시할 자원이 없습니다.</p>"
     miss = ""
     if report.unchecked:
         miss = ("<p class=\"banner\">확인하지 못한 항목이 있습니다 — 아래는 \"없다\"가 아니라 \"확인하지 못했다\"입니다: "
-                + e(", ".join(f"{k}({why})" for k, why in report.unchecked)) + "</p>")
+                + x(", ".join(f"{k}({why})" for k, why in report.unchecked)) + "</p>")
     h = int(report.idle_for.total_seconds() // 3600)
     return (f"<section id=\"ops\"><h2>운영 현황 (읽기 전용)</h2>"
             f"<p class=\"muted\">기준 시각 {e(f'{report.taken_at:%m-%d %H:%M}')} · 범위 {e(report.scope[0])}={e(report.scope[1])} · "
