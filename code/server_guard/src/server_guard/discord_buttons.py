@@ -5,7 +5,7 @@
 
 1. custom_id 모양 — 정해진 모양이 아니면 거절(`bad_custom_id`)
 2. 대기 표 조회 — 없는 값이면 거절(`unknown_button`). 요청 ID·선택은 custom_id가 아니라 **대기 표에서** 읽는다
-3. 누른 사람 — 현재 승인자 목록에 있어야 하며, 요청자 본인은 승인자가 한 명일 때만 답할 수 있다
+3. 누른 사람 — 로그인 허용 목록·승인자 목록·관리자 목록의 합집합으로 현재 팀원 수를 계산한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
 4. 만료와 누름 시각 — 만료된 요청 또는 3초가 지난 상호작용은 거절
 5. 기록 — 같은 사람의 같은 선택은 한 번만(`duplicate`)
 
@@ -46,6 +46,7 @@ class ClickResult:
     request_id: str | None = None
     decision: str | None = None
     self_approval: bool = False
+    manager_decision: bool = False                   # 유일한 승인자가 요청자인 다인 팀에서 관리자 대리 결정
 
 
 @dataclass
@@ -67,23 +68,43 @@ class ButtonDesk:
     """메모리에 둔 2차 승인 대기 표.
 
     호출 측은 요청자의 연결된 Discord ID와 검증된 상호작용의 ID를 전달한다.
-    approvers는 누를 때마다 현재 승인자의 Discord ID와 표시 이름을 돌려준다.
+    approvers·administrators·login_members는 누를 때마다 현재 역할 목록을 돌려준다.
+    팀원 수는 로그인 허용 목록·승인자·관리자 ID의 합집합으로 계산한다.
     """
 
     def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
-                 now: Callable[[], datetime]) -> None:
+                 now: Callable[[], datetime], *, login_members: Callable[[], Iterable[str]],
+                 administrators: Callable[[], Mapping[str, str]]) -> None:
         if not SNOWFLAKE.fullmatch(bot_user_id):
             raise ValueError("봇 ID는 Discord 숫자 ID여야 합니다")
-        self.bot_user_id, self._approvers, self.now = bot_user_id, approvers, now
+        self.bot_user_id, self._approvers, self._login_members = bot_user_id, approvers, login_members
+        self._administrators, self.now = administrators, now
         self._current_approvers()
+        self._current_login_members()
+        self._current_administrators()
         self._buttons: dict[str, _Button] = {}
         self._pending: dict[str, _Pending] = {}
         self.notes: list[str] = []
 
+    def _validate_role_ids(self, ids: Iterable[str], role: str) -> set[str]:
+        if isinstance(ids, (str, bytes)):
+            raise ValueError(f"{role} 목록은 Discord 사용자 ID의 묶음이어야 합니다")
+        values = set(ids)
+        if self.bot_user_id in values or any(not isinstance(uid, str) or not SNOWFLAKE.fullmatch(uid) for uid in values):
+            raise ValueError(f"{role}는 봇을 제외한 Discord 숫자 ID여야 합니다")
+        return values
+
     def _current_approvers(self) -> dict[str, str]:
         names = dict(self._approvers())
-        if self.bot_user_id in names or any(not SNOWFLAKE.fullmatch(uid) for uid in names):
-            raise ValueError("승인자는 봇을 제외한 Discord 숫자 ID여야 합니다")
+        self._validate_role_ids(names, "승인자")
+        return names
+
+    def _current_login_members(self) -> set[str]:
+        return self._validate_role_ids(self._login_members(), "로그인 허용 목록")
+
+    def _current_administrators(self) -> dict[str, str]:
+        names = dict(self._administrators())
+        self._validate_role_ids(names, "관리자")
         return names
 
     # -- 올리기 --
@@ -120,7 +141,21 @@ class ButtonDesk:
         p = self._pending[rid]
         uid = user_id if isinstance(user_id, str) else ""
         names = self._current_approvers()
-        if uid not in names or (uid == p.requester_id and len(names) != 1):
+        administrators = self._current_administrators()
+        members = self._current_login_members() | set(names) | set(administrators)
+        one_person_project = len(members) == 1
+        requester_is_sole_approver = (
+            not one_person_project and len(names) == 1 and p.requester_id in names
+        )
+        manager_decision = False
+        if uid == p.requester_id:
+            if not one_person_project or uid not in names:
+                return self._refuse(rid, "not_allowed")
+        elif requester_is_sole_approver:
+            if uid not in administrators:
+                return self._refuse(rid, "not_allowed")
+            manager_decision = True
+        elif uid not in names:
             return self._refuse(rid, "not_allowed")
         now = self.now()
         if now >= p.expires_at:
@@ -135,11 +170,12 @@ class ButtonDesk:
             return self._refuse(rid, "stale_interaction")
         if p.first is not None:
             if p.responder_id == uid and p.first.decision == btn.choice:
-                return ClickResult(True, "duplicate", rid, btn.choice)
+                return ClickResult(True, "duplicate", rid, btn.choice,
+                                   p.first.self_approval, p.first.manager_decision)
             return self._refuse(rid, "already_decided")
         self_approval = uid == p.requester_id and btn.choice == "approve"
-        p.first = ClickResult(True, "recorded", rid, btn.choice, self_approval)
-        p.responder_id, p.responder_name = uid, names[uid]
+        p.first = ClickResult(True, "recorded", rid, btn.choice, self_approval, manager_decision)
+        p.responder_id, p.responder_name = uid, names[uid] if uid in names else administrators[uid]
         return p.first
 
     def _refuse(self, request_id: str, reason: str) -> ClickResult:

@@ -26,9 +26,18 @@ class Clock:
         return self.t
 
 
-def make_desk(allow=None) -> tuple[ButtonDesk, Clock]:
+def make_desk(allow=None, *, login_members=None, administrators=None) -> tuple[ButtonDesk, Clock]:
     clock = Clock()
-    return ButtonDesk(bot_user_id=BOT, approvers=lambda: allow if allow is not None else {OWNER: "owner"}, now=clock), clock
+    approvers = allow if allow is not None else {OWNER: "owner"}
+    members = login_members if login_members is not None else approvers.keys()
+    managers = administrators if administrators is not None else {}
+    return ButtonDesk(
+        bot_user_id=BOT,
+        approvers=lambda: approvers,
+        login_members=lambda: members,
+        administrators=lambda: managers,
+        now=clock,
+    ), clock
 
 
 def register(desk: ButtonDesk, request_id: str = "req-1", minutes: int = 30, requester_id: str = OUTSIDER) -> dict[str, str]:
@@ -44,9 +53,11 @@ def click(desk, custom_id, user_id, *, age=timedelta(0)):
 
 def test_allowlist_must_be_numeric_ids_and_not_the_bot():
     with pytest.raises(ValueError):
-        ButtonDesk(bot_user_id=BOT, approvers=lambda: {"someone#1234": "x"}, now=Clock())
+        ButtonDesk(bot_user_id=BOT, approvers=lambda: {"someone#1234": "x"}, now=Clock(),
+                   login_members=lambda: {OWNER}, administrators=lambda: {})
     with pytest.raises(ValueError):
-        ButtonDesk(bot_user_id=BOT, approvers=lambda: {BOT: "bot"}, now=Clock())
+        ButtonDesk(bot_user_id=BOT, approvers=lambda: {BOT: "bot"}, now=Clock(),
+                   login_members=lambda: {OWNER}, administrators=lambda: {})
 
 
 def test_custom_ids_are_unpredictable_unique_and_fit_discord_limit():
@@ -231,17 +242,52 @@ def test_notes_record_refusals_without_custom_id_values():
     click(desk, ids["approve"], OUTSIDER)
     assert desk.notes and all(ids["approve"] not in n for n in desk.notes)
 
-def test_requester_can_approve_only_when_sole_current_approver():
+def test_requester_cannot_self_approve_in_a_team_even_when_sole_approver():
     approvers = {OWNER: "owner"}
-    desk, _ = make_desk(approvers)
+    desk, _ = make_desk(approvers, login_members={OWNER, OWNER2})
     ids = register(desk, requester_id=OWNER)
     approvers[OWNER2] = "owner2"
     assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
     assert desk.answer("req-1") is None
     del approvers[OWNER2]
-    result = click(desk, ids["approve"], OWNER)
-    assert result.reason == "recorded"
-    assert result.self_approval
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+
+
+def test_another_administrator_decides_when_requester_is_sole_approver():
+    desk, _ = make_desk(
+        {OWNER: "owner"}, login_members={OWNER, OWNER2}, administrators={OWNER2: "admin"}
+    )
+    ids = register(desk, requester_id=OWNER)
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    result = click(desk, ids["hold"], OWNER2)
+    assert result.accepted and result.reason == "recorded"
+    assert result.decision == "hold" and result.manager_decision
+    assert not result.self_approval
+    assert desk.answer("req-1") == ("hold", "admin")
+
+
+def test_requester_as_only_administrator_must_wait_for_another_approver():
+    approvers = {OWNER: "owner"}
+    desk, _ = make_desk(
+        approvers, login_members={OWNER, OWNER2}, administrators={OWNER: "owner"}
+    )
+    ids = register(desk, requester_id=OWNER)
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert click(desk, ids["approve"], OWNER2).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+
+    approvers[OWNER2] = "owner2"
+    result = click(desk, ids["approve"], OWNER2)
+    assert result.accepted and result.reason == "recorded"
+    assert not result.manager_decision and not result.self_approval
+
+
+def test_requester_can_self_approve_in_a_single_member_project():
+    desk, _ = make_desk({OWNER: "owner"}, login_members={OWNER})
+    result = click(desk, register(desk, requester_id=OWNER)["approve"], OWNER)
+    assert result.accepted and result.reason == "recorded"
+    assert result.self_approval and not result.manager_decision
 
 
 @pytest.mark.parametrize("choice", ["hold", "deny"])
