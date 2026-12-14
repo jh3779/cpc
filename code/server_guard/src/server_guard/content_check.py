@@ -7,6 +7,8 @@
 - 기준 목록(`reference`)이 있고 같으면 `content`. 기준은 **백업 때 원본에서 계산한 값**이어야 한다(설계 3-1의 A) — 스냅샷을 복원해 계산한 값을 기준으로 쓰지 않는다.
 - 기준 목록이 없으면 `filesystem_readable`(스냅샷이 파일 시스템으로 읽힌다)까지만 말한다. **원본과 같다는 뜻이 아니며** `content`로 부르지 않는다 — 기본 요구 깊이(`content`)에는 못 미쳐 삭제는 그대로 보류된다.
 
+- 파일이 하나도 없다는 결과는 기준 목록이 있어도(기준도 비어 있어도) `content`가 아니다 — `no_files`로 실패한다.
+
 **안전 조건** (D-100 ④)
 1. 임시 자원을 만들기 **전에** 의도를 남기고(`DurableIntentLog`면 디스크 반영), 저장하지 못하면 아무것도 만들지 않는다(`intent_unavailable`).
 2. 과금 호출(볼륨 복원 `CreateVolume`·임시 서버 `RunInstances`)마다 영속 예약을 **먼저** 남긴다. 검사 1회 2호출(볼륨 1·서버 1), 하루(UTC)·계정·리전당 `CHECKS_PER_DAY`회 — 상한에 닿으면
@@ -26,6 +28,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from .executor import IntentLogUnreadable
 from .manifest import compare_manifest
 from .model import RestoreCheck
 from .port import CloudError
@@ -79,14 +82,14 @@ class ResultError(ValueError):
     """임시 서버가 계산하지 못했다고 직접 알린 결과(`error:<code>`)."""
 
 
-_RESULT = re.compile(r"^files=(\d+);bytes=(\d+);checksum=([0-9a-f]{64})$")
+_RESULT = re.compile(r"files=([0-9]+);bytes=([0-9]+);checksum=([0-9a-f]{64})")          # ASCII 숫자만(`\d`는 전각·아랍 숫자도 통과), `fullmatch`로 끝 줄바꿈도 거부
 
 
 def parse_result(raw: str) -> dict[str, int | str]:
     """서버가 남긴 한 줄을 목록으로 읽는다. 모양이 조금이라도 다르면 `ValueError`(성공으로 읽지 않는다)."""
     if isinstance(raw, str) and raw.startswith("error:") and re.fullmatch(r"error:[a-z0-9_]{1,40}", raw):
         raise ResultError(raw[len("error:"):])
-    m = _RESULT.match(raw) if isinstance(raw, str) else None
+    m = _RESULT.fullmatch(raw) if isinstance(raw, str) else None
     if m is None:
         raise ValueError("malformed")
     return {"files": int(m.group(1)), "bytes": int(m.group(2)), "checksum": m.group(3)}
@@ -127,8 +130,8 @@ def _settle(port: IsolatedRestorePort, intents, request_id: str, outcome: Restor
         return ContentCheckResult(_fail("temp_resources_unverified", outcome.level), (), request_id)
     try:
         intents.done(request_id)
-    except OSError:
-        pass                                                                  # 닫지 못해도 자원은 없다 — 다음 복구가 빈 정리로 닫는다
+    except (OSError, IntentLogUnreadable):
+        pass                                                                  # 닫지 못해도(저장 실패·기록 손상) 자원은 없다 — 결과를 잃지 않는다. 손상된 기록은 시작 경로가 멈춘다
     return ContentCheckResult(outcome, (), request_id)
 
 
@@ -136,12 +139,15 @@ def check_content(port: IsolatedRestorePort, ledger, intents, *, volume_id: str,
                   account: str, region: str, sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic) -> ContentCheckResult:
     check_id = f"{volume_id}:{snapshot_id}"
     request_id = _request_id(check_id)
-    if any(e["request_id"] == request_id for e in intents.pending()):          # 이전 검사가 끝나지 않았다 — 새로 만들지 않고 정리만 잇는다
-        r = _settle(port, intents, request_id, _fail("previous_check_unfinished"))
-        return r
     try:
-        intents.record(request_id, ACTION, snapshot_id)                        # 임시 자원을 만들기 전에 — 저장하지 못하면 호출하지 않는다
-    except OSError:
+        unfinished = any(e["request_id"] == request_id for e in intents.pending())
+    except (OSError, IntentLogUnreadable):                                     # 의도 기록을 읽지 못하면 열린 검사가 있는지 알 수 없다 — 아무것도 만들지 않는다
+        return ContentCheckResult(_fail("intent_unavailable"), (), request_id)
+    if unfinished:                                                             # 이전 검사가 끝나지 않았다 — 새로 만들지 않고 정리만 잇는다
+        return _settle(port, intents, request_id, _fail("previous_check_unfinished"))
+    try:
+        intents.record(request_id, ACTION, snapshot_id)                        # 임시 자원을 만들기 전에 — 저장하지 못하면(기록 손상 포함) 호출하지 않는다
+    except (OSError, IntentLogUnreadable):
         return ContentCheckResult(_fail("intent_unavailable"), (), request_id)
     try:
         outcome = _run(port, ledger, request_id, check_id, snapshot_id, reference, day, account, region, sleep, monotonic)
@@ -203,12 +209,15 @@ def _run(port, ledger, request_id, check_id, snapshot_id, reference, day, accoun
             return _fail("no_files")
         return RestoreCheck("SUCCEEDED", "filesystem_readable", "no_reference_manifest")      # 원본과 같다는 뜻이 아니다 — content가 아니다
     status, reason = compare_manifest(reference, restored)
+    if status == "SUCCEEDED" and restored["files"] == 0:                       # 기준도 비고 복원도 비었다 — 기준을 만드는 쪽 오류와 빈 복원이 겹쳐도 내용 검증으로 말하지 않는다
+        return _fail("no_files")
     return RestoreCheck(status, "content", reason)
 
 
 def recover_content_checks(port: IsolatedRestorePort, intents) -> list[ContentCheckResult]:
     """중단된 검사의 정리를 잇는다(서버 시작 때). 열린 `content_check` 의도마다 요청 태그로 찾은 임시 자원만 지우고 다시 조회한다 — **새로 만들지 않는다.**
-    깨끗하면 의도를 닫는다(`recovered_cleaned`). 남았거나 확인하지 못하면 열어 둔다."""
+    깨끗하면 의도를 닫는다(`recovered_cleaned`). 남았거나 확인하지 못하면 열어 둔다. 의도 기록을 읽을 수 없으면(`IntentLogUnreadable`) 결과로 바꾸지 않고
+    **예외를 그대로 낸다** — 시작 경로가 깨진 기록에서 멈추는 쪽이다(`web_backend._make_aws_backend` ①)."""
     out: list[ContentCheckResult] = []
     for e in [x for x in intents.pending() if x.get("action") == ACTION]:
         out.append(_settle(port, intents, e["request_id"], RestoreCheck("FAILED", "shallow", "recovered_cleaned")))

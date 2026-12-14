@@ -7,6 +7,8 @@
 4. 중단된 검사는 의도 기록과 **태그로 찾은** 임시 자원만 정리하고 새로 만들지 않는다.
 5. 기준 목록이 있어야 `content`다. 없으면 새 등급 `filesystem_readable`까지만 주장하고(결정 ①) `content`로 부르지 않는다.
 6. 15분 안에 결과가 오지 않거나 결과를 읽지 못하면(결과 불명) 성공이 아니다.
+7. 파일이 없다는 결과는 기준 목록이 있어도 `content`가 아니다(기준·복원이 모두 빈 경우의 거짓 성공 방지 — #346 리뷰).
+8. 의도 기록이 손상돼도(`IntentLogUnreadable`) 호출자는 예외 대신 결과를 받는다. 자원을 만들기 전이면 아무것도 만들지 않고, 정리 뒤면 정리 결과를 잃지 않는다.
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ import pytest
 from server_guard.content_check import (BUDGET_EXHAUSTED, CHECK_MINUTES, CHECKS_PER_DAY, FileContentLedger, InMemoryContentLedger, check_content,
                                         parse_result, recover_content_checks)
 from server_guard.content_check_mock import MockIsolatedRestore
-from server_guard.executor import DurableIntentLog, IntentLog
+from server_guard.executor import DurableIntentLog, IntentLog, IntentLogUnreadable
 from server_guard.manifest import build_manifest
 from server_guard.model import RESTORE_LEVELS, restore_depth_ok
 from server_guard.port import AccessDenied, CloudUnavailable
@@ -83,6 +85,20 @@ def test_the_new_level_sits_between_block_integrity_and_content():
 def test_an_empty_restore_is_not_readable_evidence_without_a_reference():
     res, _, _, _ = run(port=MockIsolatedRestore([]), reference=None)
     assert res.check.status == "FAILED" and res.check.reason == "no_files"
+
+
+def test_an_empty_reference_and_an_empty_restore_is_not_content():
+    empty = build_manifest([])
+    assert empty["files"] == 0
+    res, port, _, intents = run(port=MockIsolatedRestore([]), reference=empty)
+    assert res.check.status == "FAILED" and res.check.reason == "no_files"
+    assert not restore_depth_ok(res.check.level, "content")
+    assert port.live() == [] and intents.pending() == []
+
+
+def test_a_non_empty_reference_with_an_empty_restore_still_reports_the_mismatch():
+    res, *_ = run(port=MockIsolatedRestore([]))
+    assert res.check.status == "FAILED" and res.check.reason == "manifest_mismatch:files"
 
 
 # ── 의도·예약 ──
@@ -196,7 +212,10 @@ def test_an_unreadable_result_is_unknown_not_success():
 
 
 @pytest.mark.parametrize("raw", ["", "files=1", "files=-1;bytes=1;checksum=" + "a" * 64, "files=1;bytes=1;checksum=zz", "files=1;bytes=1;checksum=" + "a" * 64 + ";x=1",
-                                 "files=a;bytes=1;checksum=" + "a" * 64, "error:mount_failed"])
+                                 "files=a;bytes=1;checksum=" + "a" * 64, "error:mount_failed",
+                                 "files=1;bytes=1;checksum=" + "a" * 64 + "\n",                      # 끝 줄바꿈은 한 줄 모양이 아니다
+                                 "files=\uff11;bytes=1;checksum=" + "a" * 64, "files=1;bytes=\u0661;checksum=" + "a" * 64,          # 전각·아랍 숫자
+                                 "error:mount_failed\n"])
 def test_a_malformed_or_error_result_is_a_failure(raw):
     with pytest.raises(ValueError):
         parse_result(raw)
@@ -283,6 +302,16 @@ def test_a_new_check_for_the_same_snapshot_after_a_crash_does_not_create_more():
     assert len([c for c in port.calls if c[0] in ("restore_volume", "launch_checker")]) == made and port.live() == []
 
 
+def test_a_budget_that_runs_out_between_the_two_calls_holds_the_check_and_removes_the_restored_volume():
+    class OneCall(InMemoryContentLedger):
+        PER_CHECK = 1                                                                # 볼륨 복원은 되고 임시 서버 실행에서 상한에 닿는다
+    ledger, port = OneCall(), MockIsolatedRestore(ENTRIES)
+    res, _, _, intents = run(port=port, ledger=ledger)
+    assert res.check.status == BUDGET_EXHAUSTED and res.check.reason == "restore_check_budget"
+    assert [c[0] for c in creates(port)] == ["restore_volume"]                       # 서버는 부르지 않았다
+    assert port.live() == [] and intents.pending() == []                              # 이미 만든 볼륨은 정리한다
+
+
 def test_the_launch_caps_are_the_recommended_small_ones():
     assert CHECK_MINUTES == 15 and CHECKS_PER_DAY >= 1
 
@@ -292,3 +321,65 @@ def test_the_temp_server_is_deleted_before_its_volume():
     run(port=port)
     deletes = [rid for name, rid in port.calls if name == "delete_temp"]
     assert deletes and deletes[0].startswith("i-tmp") and deletes[-1].startswith("vol-tmp")          # 붙은 볼륨을 먼저 지우려다 막히지 않게
+
+
+# ── 의도 기록이 손상됐을 때(#346 리뷰 필수 ②) ──
+def corrupt(path):
+    path.write_text("{not json", encoding="utf-8")
+
+
+def test_a_corrupt_intent_log_before_the_check_returns_a_result_and_creates_nothing(tmp_path):
+    path = tmp_path / "intents.json"
+    intents = DurableIntentLog(path)
+    corrupt(path)
+    with pytest.raises(IntentLogUnreadable):
+        intents.pending()                                                          # 전제: 이 객체는 손상된 파일을 읽으면 예외를 낸다
+    port, ledger = MockIsolatedRestore(ENTRIES), InMemoryContentLedger()
+    res, *_ = run(port=port, ledger=ledger, intents=intents)
+    assert res.check.status == "FAILED" and res.check.reason == "intent_unavailable"
+    assert port.calls == [] and ledger.records() == []
+
+
+def test_an_intent_log_that_cannot_be_read_when_recording_creates_nothing():
+    class Unreadable(IntentLog):
+        def record(self, *a, **k):
+            raise IntentLogUnreadable("x")
+    port, ledger = MockIsolatedRestore(ENTRIES), InMemoryContentLedger()
+    res, *_ = run(port=port, ledger=ledger, intents=Unreadable())
+    assert res.check.status == "FAILED" and res.check.reason == "intent_unavailable"
+    assert port.calls == [] and ledger.records() == []
+
+
+def test_an_intent_log_that_turns_corrupt_during_the_check_keeps_the_result_and_the_cleanup(tmp_path):
+    path = tmp_path / "intents.json"
+    port = MockIsolatedRestore(ENTRIES)
+    original = port.launch_checker
+
+    def spy(*a, **k):
+        corrupt(path)                                                              # 임시 자원이 생긴 뒤 의도 기록이 망가진다
+        return original(*a, **k)
+    port.launch_checker = spy
+    res, *_ = run(port=port, intents=DurableIntentLog(path))
+    assert (res.check.status, res.check.level) == ("SUCCEEDED", "content")         # 정리는 끝났고 결과는 사라지지 않는다
+    assert port.live() == []
+
+
+def test_an_unfinished_check_whose_intent_cannot_be_closed_still_reports_after_the_cleanup(tmp_path):
+    class CannotClose(IntentLog):
+        def done(self, request_id):
+            raise IntentLogUnreadable("x")
+    port = MockIsolatedRestore(ENTRIES, crash_after_launch=Crash)
+    intents = CannotClose()
+    with pytest.raises(Crash):
+        run(port=port, intents=intents)
+    port.crash_after_launch = None
+    res, *_ = run(port=port, intents=intents)
+    assert res.check.status == "FAILED" and res.check.reason == "previous_check_unfinished" and port.live() == []
+
+
+def test_recovery_does_not_hide_an_unreadable_intent_log_server_start_stops_on_it(tmp_path):
+    path = tmp_path / "intents.json"
+    intents = DurableIntentLog(path)
+    corrupt(path)
+    with pytest.raises(IntentLogUnreadable):                                       # 시작 경로(web_backend)가 멈추는 쪽 — 결과 목록으로 바꾸지 않는다
+        recover_content_checks(MockIsolatedRestore(ENTRIES), intents)
