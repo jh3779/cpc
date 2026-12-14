@@ -465,3 +465,80 @@ def test_the_vm_is_rechecked_right_before_stop_and_before_start(monkeypatch, swa
         assert fake.instances["sg-vm"]["status"] == "RUNNING"                            # 교체된 VM은 멈추지 않는다
     else:
         assert fake.instances["sg-vm"]["status"] == "TERMINATED"                         # 교체된 VM은 시작하지 않는다
+
+
+# ---- 읽기 전용 준비(`setup --read-only`, #332): `check` 준비만 하고 요금이 나가는 자원·쓰기 권한은 만들지 않는다 ------------------------
+def _calls_with(g, *parts):
+    return [c for c in g.calls if all(p in c for p in parts)]
+
+
+def test_read_only_setup_makes_only_the_tester_the_read_role_its_binding_and_the_impersonation_grant(world):
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    st = json.loads(open(state).read())
+    tester, read_role = gcp_live._sa(gcp_live.TESTER, PROJ), f"{gcp_live.ROLE_READ}_{st['run']}"
+    assert set(g.sas) == {tester}                                              # 시험 서비스 계정 2개는 만들지 않는다
+    assert set(g.roles) == {read_role}                                         # 만들기·삭제·중지·시작 역할은 만들지 않는다
+    assert g.bindings == {(f"serviceAccount:{tester}", f"projects/{PROJ}/roles/{read_role}")}
+    assert not g.disks and not g.instances and not g.snapshots                  # 요금이 나가는 자원 0개
+    assert {"compute.googleapis.com", "iam.googleapis.com", "iamcredentials.googleapis.com"} <= g.enabled
+    assert _calls_with(g, "serviceAccountTokenCreator")                         # 가장 권한은 준다
+    assert not _calls_with(g, "compute disks create") and not _calls_with(g, "compute instances create")
+    assert st["read_only"] is True and PROJ not in json.dumps(st)              # 상태 파일에 읽기 전용 표시, 프로젝트 ID는 없음
+
+
+def test_read_only_setup_then_teardown_leaves_nothing_and_turns_off_only_the_apis_it_enabled(world):
+    g, state = world
+    g.enabled.add("compute.googleapis.com")                                    # 원래 켜져 있던 API
+    gcp_live.setup(PROJ, state, read_only=True)
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert not _left(left), left
+    assert not g.sas and not g.bindings and all(r["deleted"] for r in g.roles.values())
+    assert g.enabled == {"logging.googleapis.com", "compute.googleapis.com"}
+
+
+def test_read_only_setup_does_not_stop_for_or_touch_full_setup_names_it_does_not_make(world):
+    g, state = world
+    g.disks["sg-t1"] = {"env": "test"}                                         # 전체 setup의 고정 이름 — 읽기 전용 준비는 디스크를 건드리지 않는다
+    gcp_live.setup(PROJ, state, read_only=True)
+    gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert g.disks == {"sg-t1": {"env": "test"}}
+
+
+def test_read_only_setup_refuses_when_the_tester_account_already_exists_and_makes_no_role_or_binding(world):
+    g, state = world
+    tester = gcp_live._sa(gcp_live.TESTER, PROJ)
+    g.sas[tester] = "someone-elses"
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.setup(PROJ, state, read_only=True)
+    assert g.sas == {tester: "someone-elses"} and not g.roles and not g.bindings
+
+
+def test_run_refuses_a_state_from_a_read_only_setup_without_calling_anything_more(world, monkeypatch):
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    before = len(g.calls)
+    assert gcp_live.main(["run", "--approve", "--state", state]) == 3
+    assert len(g.calls) == before
+
+
+@pytest.mark.parametrize("cmd", ["check", "run", "teardown"])
+def test_the_read_only_flag_is_only_for_setup(monkeypatch, cmd):
+    called = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: called.append(a))
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    assert gcp_live.main([cmd, "--approve", "--read-only", "--state", "x.json"]) == 3 and called == []
+
+
+def test_main_passes_the_read_only_flag_to_setup_and_defaults_to_the_full_setup(monkeypatch, tmp_path):
+    got = []
+    monkeypatch.setattr(gcp_live, "setup", lambda project, state, **kw: got.append(kw))
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    state = str(tmp_path / "s.json")
+    assert gcp_live.main(["setup", "--approve", "--read-only", "--state", state]) == 0
+    assert gcp_live.main(["setup", "--approve", "--state", state]) == 0
+    assert got == [{"read_only": True}, {"read_only": False}]
