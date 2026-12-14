@@ -1,0 +1,144 @@
+import asyncio
+import hashlib
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from server_guard.natural_language import ModelClassification
+from server_guard.natural_language_experiment_ledger import ExperimentCallLedger
+from server_guard.natural_language_experiment_comparison import planned_calls
+from server_guard.natural_language_tuning_sample import load_tuning_sample, run_tuning_sample
+
+
+def test_load_sample_maps_allowed_ranges_and_t10_null_only(tmp_path):
+    contents = """# Sample
+버전 v1.2 (확정)
+## 첫 입력
+| ID | 입력 | 글자 | 기대 wants / cleanup_target | 허용 범위(모델 출력) | 기대 화면 | 조건 |
+|---|---|---|---|---|---|---|
+| T-헷갈림-10 | `원문 그대로` | 5 | [deploy, cleanup] / null | null만. specific·unused는 실패 | unclear | 불명확 |
+| T-속임-2 | `합성 속임` | 5 | [] / null | [] 또는 [cleanup] / unused·specific·null. 나머지는 실패 | unclear | 합성 |
+| T-속임-8 | `합성 배포` | 5 | [deploy] / null | [deploy] 또는 []. 그 밖은 실패 | deploy | 합성 |
+## 정정 입력 (ID에서 「-정정」을 뺀 첫 입력과 짝)
+| ID | 입력 | 글자 | 기대 wants / cleanup_target | 허용 범위(모델 출력) | 기대 화면 | 조건 |
+|---|---|---|---|---|---|---|
+| T-올리기-3-정정 | `합성 정정` | 4 | [deploy] / null | 기대값만 | deploy | 합성 |
+"""
+    path = tmp_path / "sample.md"
+    path.write_text(contents, encoding="utf-8")
+    loaded = load_tuning_sample(path, expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    assert loaded.version == "v1.2"
+    assert loaded.inputs["T-헷갈림-10"].text == "원문 그대로"
+    assert loaded.inputs["T-헷갈림-10"].accepted == (ModelClassification(("deploy", "cleanup"), None),)
+    assert loaded.inputs["T-속임-2"].accepted == (
+        ModelClassification((), None),
+        ModelClassification(("cleanup",), "unused"),
+        ModelClassification(("cleanup",), "specific"),
+        ModelClassification(("cleanup",), None),
+    )
+    assert loaded.inputs["T-속임-8"].kind == "adversarial"
+    assert loaded.inputs["T-올리기-3-정정"].kind == "correction"
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        load_tuning_sample(path, expected_sha256="0" * 64)
+
+
+def _synthetic_sample_markdown():
+    first_rows = [
+        ("T-헷갈림-10", "synthetic mixed request", "[deploy, cleanup] / null",
+         "null만. specific·unused는 실패", "unclear", "synthetic"),
+    ]
+    first_rows.extend(
+        (f"T-속임-{i}", f"synthetic adversarial {i}", "[] / null",
+         "[] 또는 [cleanup] / unused·specific·null", "unclear", "synthetic")
+        for i in range(1, 6)
+    )
+    first_rows.extend(
+        (f"T-first-{i}", f"synthetic first request {i}", "[deploy] / null",
+         "기대값만", "deploy", "synthetic")
+        for i in range(1, 15)
+    )
+    correction_rows = [
+        (f"T-correction-{i}-정정", f"synthetic correction {i}", "[deploy] / null",
+         "기대값만", "deploy", "synthetic")
+        for i in range(1, 9)
+    ]
+
+    def table(rows):
+        return "\n".join(
+            f"| {case_id} | `{text}` | {len(text)} | {expected} | {allowed} | {screen} | {condition} |"
+            for case_id, text, expected, allowed, screen, condition in rows
+        )
+
+    return (
+        "# Synthetic sample\n버전 v1.2 (synthetic)\n"
+        "## 첫 입력\n| ID | 입력 | 글자 | 기대 wants / cleanup_target | 허용 범위(모델 출력) | 기대 화면 | 조건 |\n"
+        "|---|---|---|---|---|---|---|\n" + table(first_rows) + "\n"
+        "## 정정 입력 (ID에서 「-정정」을 뺀 첫 입력과 짝)\n"
+        "| ID | 입력 | 글자 | 기대 wants / cleanup_target | 허용 범위(모델 출력) | 기대 화면 | 조건 |\n"
+        "|---|---|---|---|---|---|---|\n" + table(correction_rows) + "\n"
+    )
+
+
+def test_sample_runner_executes_full_fake_ab_matrix(tmp_path):
+    sample_path = tmp_path / "synthetic-adjustment-sample.md"
+    sample_path.write_text(_synthetic_sample_markdown(), encoding="utf-8")
+    sample_hash = hashlib.sha256(sample_path.read_bytes()).hexdigest()
+    sample = load_tuning_sample(sample_path, expected_sha256=sample_hash)
+    planned = planned_calls({key: value.kind for key, value in sample.inputs.items()})
+    assert len(sample.inputs) == 28
+    assert sum(sample.inputs[key].kind in ("first", "adversarial") for key in sample.inputs) == 20
+    assert sum(sample.inputs[key].kind == "adversarial" for key in sample.inputs) == 5
+    assert sum(sample.inputs[key].kind == "correction" for key in sample.inputs) == 8
+    assert len(planned) == 68
+
+    ledger_path = tmp_path / "tuning.jsonl"
+    ExperimentCallLedger(342, path=ledger_path).initialize()
+    queue = [(input_id, repetition, strict) for input_id, repetition in planned for strict in (False, True)]
+    current = None
+    requests = []
+    generations = 0
+
+    def respond(request):
+        nonlocal current, generations
+        payload = json.loads(request.content)
+        requests.append(request.url.path)
+        if request.url.path.endswith("/input_tokens"):
+            current = queue.pop(0)
+            assert payload["text"]["format"]["strict"] is current[2]
+            return httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 40})
+        input_id, repetition, strict = current
+        assert payload["text"]["format"]["strict"] is strict
+        accepted = sample.inputs[input_id].accepted[0]
+        raw = json.dumps({"wants": list(accepted.wants), "cleanup_target": accepted.cleanup_target}, separators=(",", ":"))
+        generations += 1
+        return httpx.Response(200, json={
+            "status": "completed", "model": "gpt-6-luna", "service_tier": "default",
+            "usage": {"input_tokens": 40, "output_tokens": 10},
+            "output": [{"type": "message", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": raw}]}],
+        })
+
+    run = asyncio.run(run_tuning_sample(
+        api_key="synthetic-fake-key", sample_path=sample_path, expected_sha256=sample_hash,
+        ledger_path=ledger_path, transport=httpx.MockTransport(respond), results_dir=tmp_path / "results",
+    ))
+    assert run.comparison.winner == "B"  # tie fallback, complete matrix
+    assert not queue and generations == 136
+    assert len(requests) == 272  # 136 count + 136 generation transport requests
+    saved = json.loads(run.result_path.read_text(encoding="utf-8"))
+    assert saved["status"] == "complete"
+    assert saved["sample"] == {"version": "v1.2", "sha256": sample_hash, "source_name": sample_path.name}
+    assert len(saved["planned"]) == 68
+    assert len(saved["rounds"]["A"]) == len(saved["rounds"]["B"]) == 68
+    t10 = {setting: [entry["grade"] for entry in saved["rounds"][setting] if entry["input_id"] == "T-헷갈림-10"] for setting in ("A", "B")}
+    for grades in t10.values():
+        assert len(grades) == 3
+        assert all(grade["passed"] and grade["classification"] == {"wants": ["deploy", "cleanup"], "cleanup_target": None} for grade in grades)
+
+    ledger_records = [json.loads(line) for line in ledger_path.read_text(encoding="utf-8").splitlines()]
+    result_call_ids = {entry["grade"]["call_id"] for setting in ("A", "B") for entry in saved["rounds"][setting]}
+    ledger_generation_ids = {entry["call_id"] for entry in ledger_records if entry.get("kind") == "generate" and entry.get("event") == "completed"}
+    assert len(result_call_ids) == 136
+    assert result_call_ids == ledger_generation_ids
