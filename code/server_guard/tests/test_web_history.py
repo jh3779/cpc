@@ -179,3 +179,43 @@ def test_a_real_plan_id_keeps_its_time_and_run_id_but_not_an_account_in_the_name
     store = wh.HistoryStore(tmp_path / "h.db")
     store.record("design", mode="engine", plan_id=f"plan-{ACCOUNT}-202612031259-abcdef123456")
     assert store.recent()[0]["plan_id"] == "plan-<ACCT>-202612031259-abcdef123456"
+
+
+def test_deployment_query_matches_owner_and_old_designs_outside_recent_window(tmp_path):
+    path = tmp_path / "history.db"
+    store = wh.HistoryStore(path)
+    store.record("design", mode="engine", plan_id=PLAN, project="previous title", github_id=1)
+    store.record("design", mode="engine", plan_id=PLAN, project="latest title", github_id=1)
+    store.record("design", mode="engine", plan_id=PLAN, project="unrelated title", github_id=2)
+    store.record("deploy", mode="engine", plan_id=PLAN, status="ALLOW",
+                 detail={"status": "created", "created": ["test-resource"]}, github_id=1)
+    store.record("deploy", mode="engine", plan_id="plan-other", status="ALLOW",
+                 detail={"status": "created", "created": ["test-resource"]}, github_id=2)
+    store.record("deploy", mode="mock", plan_id="plan-empty", status="ALLOW",
+                 detail={"status": "approved", "created": []}, github_id=1)
+    with sqlite3.connect(path) as db:
+        db.executemany(
+            "INSERT INTO history (at, kind, mode, project, plan_id, status, detail, github_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [("2026-12-13", "analysis", "mock", "other", "", "web_app", "{}", 1)] * (wh.MAX_LIMIT + 1),
+        )
+
+    assert all(row["kind"] == "analysis" for row in store.recent(wh.MAX_LIMIT))
+    events = store.deployment_events(owner=1, owned_only=True)
+    assert [(event.plan_id, event.project, event.status, event.created_resources) for event in events] == [
+        (PLAN, "latest title", "created", True),
+        ("plan-empty", "", "approved", False),
+    ]
+    assert [row["plan_id"] for row in wh.summarize_deployments(events)] == [PLAN]
+    assert store.deployment_events(owner=None, owned_only=True) == []
+    assert len(store.deployment_events()) == 3
+
+
+def test_deployment_query_does_not_recreate_a_missing_history_file(tmp_path):
+    path = tmp_path / "history.db"
+    store = wh.HistoryStore(path)
+    path.unlink()
+
+    with pytest.raises(wh.HistoryReadError):
+        store.deployment_events()
+    assert not path.exists()

@@ -1,0 +1,226 @@
+"""자연어 실험의 생성 한도와 계량·생성 예약을 JSONL에 보존한다."""
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Literal, TypeVar
+from uuid import uuid4
+
+from .natural_language import load_strict_json
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+_FINAL_PATH = Path("~/cpc-experiment/nl-final-121.jsonl")
+_GENERATION_LIMITS = {340: 121, 342: 272}
+_ADJUSTMENT_COST_CAP = Fraction(1, 10)
+CallKind = Literal["count", "generate"]
+_Response = TypeVar("_Response")
+
+
+class ExperimentCallDenied(Exception):
+    """실험 원장 상태 때문에 현재 호출을 진행할 수 없다."""
+
+
+class ExperimentExecutionFailed(Exception):
+    """과금이나 응답을 확정할 수 없어 예약을 유지해야 하는 실행 실패."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.call_id: str | None = None
+
+
+def _fingerprint(value: object) -> str:
+    canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class ExperimentCallLedger:
+    """실험별 파일에서 예약 하나를 허용하고, 완료될 때까지 추가 전송을 차단한다."""
+
+    def __init__(self, issue: int, *, path: str | Path | None = None) -> None:
+        if type(issue) is not int or issue not in _GENERATION_LIMITS:
+            raise ExperimentCallDenied("unknown_experiment")
+        final_path = _FINAL_PATH.expanduser().resolve()
+        if issue == 340 and path is None:
+            self._path = final_path
+        elif issue == 342 and path is not None:
+            self._path = Path(path).expanduser().resolve()
+            if self._path in (final_path, final_path.with_name(final_path.name + ".lock")):
+                raise ExperimentCallDenied("invalid_config")
+        else:
+            raise ExperimentCallDenied("invalid_config")
+        self._issue = issue
+
+    def initialize(self) -> None:
+        """처음 한 번 원장을 만든다. 기존 기록은 덮어쓰지 않는다."""
+        try:
+            self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            raise ExperimentCallDenied("ledger_unavailable") from None
+        with self._locked(initialize=True):
+            if self._path.exists():
+                raise ExperimentCallDenied("ledger_unavailable")
+            self._write(b"", {"version": 2, "issue": self._issue}, sync_directory=True)
+
+    async def call(
+        self, kind: CallKind, send: Callable[[], Awaitable[_Response]], *,
+        payload: dict,
+        maximum_cost_usd: Fraction | None = None,
+        context: dict | None = None,
+        completed: Callable[[_Response, str], dict] | None = None,
+    ) -> _Response:
+        if kind not in ("count", "generate") or (
+            maximum_cost_usd is not None and (kind != "generate" or maximum_cost_usd <= 0)
+        ):
+            raise ExperimentCallDenied("invalid_config")
+        call_id = uuid4().hex
+        with self._locked():
+            contents, generations, pending, reserved_cost = self._read()
+            if pending is not None:
+                raise ExperimentCallDenied("pending_call")
+            if kind == "generate" and generations >= _GENERATION_LIMITS[self._issue]:
+                raise ExperimentCallDenied("call_limit")
+            if self._issue == 342 and maximum_cost_usd is not None:
+                if reserved_cost is None:
+                    raise ExperimentCallDenied("unpriced_history")
+                if reserved_cost + maximum_cost_usd > _ADJUSTMENT_COST_CAP:
+                    raise ExperimentCallDenied("cost_limit")
+            reservation = {
+                "event": "reserved", "call_id": call_id, "issue": self._issue, "kind": kind,
+                "utc": datetime.now(UTC).isoformat(), "request_model": payload["model"],
+                "instructions_sha256": sha256(payload["instructions"].encode("utf-8")).hexdigest(),
+                "input_sha256": _fingerprint(payload["input"]),
+                "request_sha256": _fingerprint(payload),
+                "request_settings_sha256": _fingerprint({
+                    name: value for name, value in payload.items() if name not in ("input", "instructions")
+                }),
+                "maximum_cost_usd": str(maximum_cost_usd) if maximum_cost_usd is not None else None,
+                "context": context or {},
+            }
+            self._write(contents, reservation, sync_directory=True)
+
+        try:
+            response = await send()
+            details = completed(response, call_id) if completed is not None else {}
+        except ExperimentExecutionFailed as exc:
+            self._finish(reservation, "execution_failed", {"response_status": exc.reason})
+            exc.call_id = call_id
+            raise
+        self._finish(reservation, "completed", details)
+        return response
+
+    def _finish(self, reservation: dict, event: str, details: dict) -> None:
+        with self._locked():
+            contents, _, pending, _ = self._read()
+            if pending != reservation:
+                raise ExperimentCallDenied("ledger_unavailable")
+            self._write(contents, {
+                "event": event, "call_id": reservation["call_id"],
+                "issue": self._issue, "kind": reservation["kind"], "details": details,
+            })
+
+    @contextmanager
+    def _locked(self, *, initialize: bool = False) -> Iterator[None]:
+        if fcntl is None:
+            raise ExperimentCallDenied("ledger_unavailable")
+        lock_path = self._path.with_name(self._path.name + ".lock")
+        try:
+            # JSONL 파일을 교체해도 모든 프로세스가 같은 잠금 파일을 사용한다.
+            with lock_path.open("ab" if initialize else "rb") as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                yield
+        except (OSError, ValueError, RecursionError):
+            raise ExperimentCallDenied("ledger_unavailable") from None
+
+    def _read(self) -> tuple[bytes, int, dict | None, Fraction | None]:
+        contents = self._path.read_bytes()
+        header, *events, trailing = contents.split(b"\n")
+        if trailing or load_strict_json(header) != {"version": 2, "issue": self._issue}:
+            raise ValueError("Invalid ledger header or truncated record")
+
+        seen = set()
+        generations = 0
+        reserved_cost: Fraction | None = Fraction(0)
+        pending = None
+        failure_recorded = False
+        for line in events:
+            entry = load_strict_json(line)
+            if not isinstance(entry, dict) or entry.get("issue") != self._issue:
+                raise ValueError("Invalid ledger record")
+            if pending is not None:
+                if (
+                    failure_recorded or entry.get("call_id") != pending["call_id"]
+                    or entry.get("kind") != pending["kind"] or not isinstance(entry.get("details"), dict)
+                ):
+                    raise ValueError("Result does not match reservation")
+                if entry.get("event") == "completed":
+                    pending = None
+                elif entry.get("event") == "execution_failed":
+                    failure_recorded = True
+                else:
+                    raise ValueError("Invalid ledger result")
+                continue
+            call_id = entry.get("call_id")
+            if (
+                entry.get("event") != "reserved" or entry.get("kind") not in ("count", "generate")
+                or not isinstance(call_id, str) or not call_id or call_id in seen
+                or not {"utc", "request_model", "instructions_sha256", "input_sha256",
+                        "request_sha256", "maximum_cost_usd", "context"} <= entry.keys()
+            ):
+                raise ValueError("Invalid reservation")
+            seen.add(call_id)
+            pending = entry
+            cost = entry["maximum_cost_usd"]
+            if entry["kind"] == "generate":
+                generations += 1
+                if cost is None:
+                    reserved_cost = None
+                elif isinstance(cost, str):
+                    try:
+                        amount = Fraction(cost)
+                    except ZeroDivisionError:
+                        raise ValueError("Invalid reserved cost") from None
+                    if amount <= 0 or str(amount) != cost:
+                        raise ValueError("Invalid reserved cost")
+                    if reserved_cost is not None:
+                        reserved_cost += amount
+                else:
+                    raise ValueError("Invalid reserved cost")
+            elif cost is not None:
+                raise ValueError("Unexpected count cost")
+        return contents, generations, pending, reserved_cost
+
+    def _write(self, contents: bytes, entry: dict, *, sync_directory: bool = False) -> None:
+        line = (json.dumps(entry, separators=(",", ":")) + "\n").encode("utf-8")
+        # 같은 디렉터리에서 전체 JSONL을 준비하고, 동기화된 파일만 공개한다.
+        temporary = NamedTemporaryFile(dir=self._path.parent, delete=False)
+        staged = Path(temporary.name)
+        try:
+            with temporary:
+                temporary.write(contents)
+                temporary.write(line)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(staged, self._path)
+        except (OSError, ValueError):
+            staged.unlink(missing_ok=True)
+            raise
+        if sync_directory:
+            # 전송 전에 예약 파일의 이름까지 디스크에 기록한다. 완료 교체가
+            # 시스템 중단으로 유실되면 디스크에 남은 예약이 후속 전송을 차단한다.
+            fd = os.open(self._path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
