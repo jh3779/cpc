@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import keep_extras  # noqa: E402
 
 pytest.importorskip("fastapi")  # fastapi 미설치 환경에서는 이 파일만 건너뛴다(전체 수집을 깨뜨리지 않음)
 
@@ -439,6 +440,7 @@ def test_engine_mode_cleanup_runs_backup_gate_and_confirms_by_rereading(engine_m
     assert plan["mode"] == "engine" and plan["backupState"] == "idle" and plan["resources"]
     assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True, **_guard()}).status_code == 409   # 백업 전
     assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve"}).status_code == 400                    # 체크 없음
+    keep_extras(client, pid, _guard())
     after_backup = client.post(f"/api/cleanup/{pid}/backup", json=_guard()).json()
     assert after_backup["backupState"] == "done" and after_backup["backupName"].startswith("snap-")
     approved = client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True, **_guard()})
