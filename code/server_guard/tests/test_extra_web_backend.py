@@ -158,17 +158,40 @@ def test_a_tag_change_after_the_confirmation_asks_again_and_removes_it_from_the_
     assert box["human_volume"] not in delete_ids(cb)
 
 
-def test_a_tag_change_after_the_approval_is_refused_by_the_gate_and_the_resource_stays():
+def test_a_tag_change_before_the_approval_makes_the_proposer_ask_the_owner_again_and_the_resource_stays():
+    """승인을 누르기 **전에** 바뀐 태그는 제안자가 잡는다(게이트가 아니다 — 게이트까지 가지 않는다). 거부한 쪽과 사유 코드를 고정한다."""
     cb, box = make(cpc_volume=False)
     cb.session("p")
     cb.confirm_extra("p", box["human_volume"], "volume", "cleanup", row(cb.extra_status("p"), box["human_volume"]).digest, "owner")
     cb.backup("p")
     s = cb.session("p")
-    box["fake"].set_tag(box["human_volume"], "owner", "lee")           # 승인 직전에 바뀜
+    box["fake"].set_tag(box["human_volume"], "owner", "lee")           # 승인을 누르기 전에 바뀜
     cb.submit("p", "approve", True, "initial")
-    r = s.results.get(box["human_volume"])
-    assert r is None or r.outcome != "EXECUTED"
+    r = s.results[box["human_volume"]]
+    assert (r.outcome, r.code) == ("ASKED_OWNER", "extra_resource_changed_since_confirmation")
     assert cb.session("p").cloud.get(box["human_volume"], "volume")
+
+
+def test_a_tag_change_while_the_approval_is_pending_is_refused_by_the_gate_and_the_resource_stays():
+    """제안자를 지난 **뒤**(승인 요청을 받아 사람이 답하는 동안) 바뀐 태그는 최종 게이트가 거부한다(`tags_changed_after_approval`, 명세 7절 5번)."""
+    cb, box = make(cpc_volume=False)
+    cb.session("p")
+    cb.confirm_extra("p", box["human_volume"], "volume", "cleanup", row(cb.extra_status("p"), box["human_volume"]).digest, "owner")
+    cb.backup("p")
+    s = cb.session("p")
+    ask = s.channel.ask
+
+    def ask_then_change(req):
+        ask(req)
+        box["fake"].set_tag(box["human_volume"], "owner", "lee")       # 승인 요청이 나간 뒤에 바뀜
+    s.channel.ask = ask_then_change
+    cb.submit("p", "approve", True, "initial")
+    r = s.results[box["human_volume"]]
+    assert (r.outcome, r.code) == ("DENIED", "tags_changed_after_approval")
+    assert cb.session("p").cloud.get(box["human_volume"], "volume")
+    gate = [e for e in s.pipeline.audit.entries if e["event"] == "gate_decision" and e["resource_id"] == box["human_volume"]]
+    assert [e["code"] for e in gate] == ["tags_changed_after_approval"]            # 거부한 곳이 게이트다(제안자가 아니다)
+    assert not any(e["event"] == "executed" and e["code"] == "ok" for e in s.pipeline.audit.entries)    # 삭제는 실행되지 않았다(백업 단계의 executed는 backup_* 코드)
 
 
 def test_changing_the_candidate_list_resets_a_finished_backup():
