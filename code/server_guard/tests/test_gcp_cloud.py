@@ -690,6 +690,7 @@ def test_created_names_are_announced_before_the_create_call():
     _spec("security_group", "sg-x"), _spec("snapshot", "sg-x"),
     _spec("instance", "web-1"), _spec("volume", "SG-1"), _spec("instance", "sg-" + "a" * 61),
     _spec("instance", "sg-" + "a" * 56, data_volume_gb=10),                              # 데이터 디스크 이름(`-data`)이 63자를 넘는다
+    _spec("instance", "sg-web@invalid"), _spec("volume", "sg-disk@invalid"),             # `@` 뒤는 이메일용 — 만들 이름 전체가 형식에 맞아야 한다
     _spec("instance", "sg-web-1", instance_type="n2-standard-8"), _spec("instance", "sg-web-1", instance_type="t3.micro"),
     _spec("instance", "sg-web-1", public_ip=True), _spec("instance", "sg-web-1", public_ip="false"),
     _spec("instance", "sg-web-1", image_id="projects/x/global/images/y"), _spec("instance", "sg-web-1", security_group_id="x"),

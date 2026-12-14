@@ -529,8 +529,8 @@ class GcpCloud:
     # ---- 만들기(1단계: 서버·디스크, 모의 시험만) ------------------------------------------------------------
     def _create_name(self, name: str, short: str) -> str:
         name = name or f"{NAME_PREFIX}{short}-{secrets.token_hex(6)}"
-        if len(name) > 63:
-            raise AccessDenied("name_guard")               # `_guard_name`은 63자로 잘라 본다 — 만들 이름은 길이도 따로 막는다
+        if len(name) > 63 or not _NAME.fullmatch(name):
+            raise AccessDenied("name_guard")               # `_guard_name`은 `@` 앞과 63자까지만 본다(서비스 계정 이메일용) — 만들 이름은 전체를 따로 검사한다
         self._guard_name(name)
         return name
 
