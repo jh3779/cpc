@@ -33,7 +33,7 @@ def make_design(case):
                "entry": "app.py", "port": 5000,
                "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}}
     if case == "V02":
-        design["ttl_days"] = 180                       # 허용 경계(상한). v01 채점 당시는 14일 — 상한 변경(결정 기록 D-1xx)으로 맞춤
+        design["ttl_days"] = 180                       # 허용 경계(상한). v01 채점 당시는 14일 — 상한 변경(결정 기록 D-108)으로 맞춤
     elif case == "V03":
         design["access"] = "ssm"
         design["resources"][0]["params"]["public_ip"] = True
