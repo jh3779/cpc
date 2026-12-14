@@ -571,7 +571,8 @@ class GcpCloud:
         if "data_volume_gb" in p:
             data_name = self._create_name(f"{name}-data", "disk")
             disks.append({"boot": False, "autoDelete": False, "initializeParams": {
-                "diskName": data_name, "diskSizeGb": str(_disk_gb(p["data_volume_gb"])), "labels": labels}})
+                "diskName": data_name, "diskSizeGb": str(_disk_gb(p["data_volume_gb"])), "labels": labels,
+                "description": description}})                                       # 서버를 지워도 남는 디스크라 원래 태그를 디스크 자신의 설명에도 싣는다
         body = {"name": name, "machineType": f"zones/{self.cfg.zone}/machineTypes/{machine}", "labels": labels,
                 "description": description, "disks": disks,
                 "networkInterfaces": [{"network": "global/networks/default"}],      # accessConfigs 없음 = 공인 IP 없음

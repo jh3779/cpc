@@ -163,6 +163,7 @@ class FakeGcp:
                     init = d.get("initializeParams", {})
                     dname = init.get("diskName") or body["name"]
                     self.disk(dname, init.get("labels"), size=int(init.get("diskSizeGb", 10)), users=(body["name"],))
+                    self.disks[dname]["description"] = init.get("description", "")        # 공식 문서: disks[].initializeParams.description(만들 때 주는 선택 설명)
                     names.append(dname)
                 self.instance(body["name"], body.get("labels"), disks=names)
                 self.instances[body["name"]]["description"] = body.get("description", "")
@@ -660,6 +661,16 @@ def test_data_disk_is_kept_when_the_server_is_deleted_like_aws():
     assert data["autoDelete"] is False and data["initializeParams"]["diskName"] == "sg-web-1-data"
     assert data["initializeParams"]["diskSizeGb"] == "10" and data["initializeParams"]["labels"]["env"] == "test"
     assert "sg-web-1-data" in cloud.get("sg-web-1", "instance").volume_ids
+
+
+def test_data_disk_keeps_the_original_tags_even_when_the_server_is_gone():
+    # 서버와 함께 만든 데이터 디스크의 태그는 라벨만으로는 `Moreumi`→`moreumi`처럼 바뀌므로(#343 자동 리뷰 지적 1) 디스크 자신의 설명에도 원래 태그를 싣는다
+    cloud, fake = make()
+    cloud.create(_spec("instance", "sg-web-1", data_volume_gb=10))
+    (body,) = _posted(fake, f"/zones/{ZONE}/instances")
+    (data,) = [d for d in body["disks"] if not d.get("boot")]
+    assert data["initializeParams"]["description"] == body["description"]
+    assert cloud.get("sg-web-1-data", "volume").tags == TAGS
 
 
 def test_a_missing_name_gets_a_prefixed_random_one():
