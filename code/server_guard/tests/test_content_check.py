@@ -9,6 +9,7 @@
 6. 15분 안에 결과가 오지 않거나 결과를 읽지 못하면(결과 불명) 성공이 아니다.
 7. 기준도 비고 복원도 비어 대조가 성공한 경우는 `content`가 아니다(`no_files`, 거짓 성공 방지 — #346 리뷰). 비어 있지 않은 기준과 빈 복원은 기존대로 `manifest_mismatch:files`.
 8. 의도 기록이 손상돼도(`IntentLogUnreadable`) 일반 검사(`check_content`)의 호출자는 예외 대신 결과를 받는다. 자원을 만들기 전이면 아무것도 만들지 않고, 정리 뒤면 정리 결과를 잃지 않는다. 시작 복구(`recover_content_checks`)는 예외를 그대로 낸다(시작을 멈추는 쪽).
+9. (알려진 한계, 시험으로 고정) 정리 뒤 재조회는 한 번이고 비면 의도를 닫는다. 목록 반영 지연으로 가려진 자원은 열린 의도만 보는 시작 복구도 찾지 못한다 — S5 전에 늦은 재확인을 설계한다.
 """
 from __future__ import annotations
 
@@ -241,6 +242,24 @@ def test_a_delete_that_returns_but_leaves_the_resource_is_caught_by_the_recheck(
     port = MockIsolatedRestore(ENTRIES, delete_is_noop=True)
     res, *_ = run(port=port)
     assert res.check.status == "FAILED" and res.check.reason == "temp_resources_left"
+
+
+class _LaggingList(MockIsolatedRestore):
+    """목록 조회가 반영 지연으로 막 만든 자원을 아직 보여 주지 않는 포트(🟡 가정 — 실제 호출로 확인하지 못함)."""
+
+    def list_temps(self, request_id):
+        self.calls.append(("list_temps", request_id))
+        return []
+
+
+def test_a_lagging_list_closes_the_intent_and_recovery_does_not_find_the_hidden_resource():
+    """알려진 한계(D-114 ⑤, K-35): 재조회는 한 번이고 비어 있으면 의도를 닫는다. 시작 복구는 열린 의도만 다루므로 가려진 자원을 다시 찾지 않는다 — 고쳐지면 이 시험을 바꾼다."""
+    port = _LaggingList(ENTRIES)
+    res, _, _, intents = run(port=port)
+    assert res.check.status == "SUCCEEDED" and res.temps_left == ()
+    assert intents.pending() == []                                              # 비어 보여서 의도를 닫았다
+    assert port.live()                                                          # 실제로는 임시 자원이 남아 있다
+    assert recover_content_checks(port, intents) == [] and port.live()          # 복구는 닫힌 의도를 보지 않는다
 
 
 def test_temp_resources_are_isolated_and_tagged():
