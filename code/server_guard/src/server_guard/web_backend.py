@@ -46,6 +46,9 @@ from .executor import (
     resume, start_target_denial,
 )
 from .model import restore_depth_ok
+from .extra_resources import (BLOCKING_REASONS, CHOICES, EXTRA_KIND_UNREADABLE, STATUS_BY_REASON, ExtraDecisions, ExtraResourceProposer, is_cpc_created)
+
+EXTRA_REASONS = frozenset(STATUS_BY_REASON) | {EXTRA_KIND_UNREADABLE}      # 추가 자원 제안 항목의 사유 — 규칙 제안에는 없다
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult, restore_item, retention_item
 from .port import CloudError, NotFound
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
@@ -883,10 +886,13 @@ class _ScopedProposer:
     """규칙 제안 중 **시험 태그(`env=test`) 자원**만 남긴다. 읽지 못한 자원은 빼고(추측하지 않음), 태그가 다르면 뺀다.
     `allow`(aws 모드: `v03_allows`)를 주면 그 권한 정책이 허용하는 조치만 남긴다(정리 제안·유지·경고처럼 조치가 없는 항목도 aws 모드에서는 뺀다)."""
 
-    def __init__(self, inner: Any | None = None, allow: Callable[[Item, Any], bool] | None = None) -> None:
+    def __init__(self, inner: Any | None = None, allow: Callable[[Item, Any], bool] | None = None, extra: ExtraResourceProposer | None = None) -> None:
+        if extra is not None and allow is not None:
+            raise ValueError("추가 자원 확인은 권한 정책 필터(aws 모드)와 함께 쓰지 않는다 — 아직 engine 모드만 지원한다")
         self.inner = inner or RuleProposer()
         self.idle_for = getattr(self.inner, "idle_for", None)
         self.allow = allow
+        self.extra = extra
 
     def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
         out = []
@@ -897,9 +903,13 @@ class _ScopedProposer:
                 continue
             if r.tags.get(SCOPE_TAG[0]) != SCOPE_TAG[1]:
                 continue
+            if self.extra is not None and not is_cpc_created(r.tags):
+                continue                                                  # 추가 자원은 규칙 제안이 아니라 소유자 확인(`ExtraResourceProposer`)으로만 후보가 된다(#330 5절 1)
             if self.allow is not None and not (it.label == "cleanup" and self.allow(it, r)):
                 continue
             out.append(it)
+        if self.extra is not None:
+            out.extend(self.extra.propose(cloud, now, active))
         return out
 
 
@@ -937,7 +947,27 @@ class CleanupSession:
     results: dict[str, StepResult] = field(default_factory=dict)
     ops_results: dict[str, StepResult] = field(default_factory=dict)   # 운영 화면 조치의 서버별 마지막 결과(D-089) — 위의 정리 승인 상태와 따로 둔다
     error: str | None = None
+    extra: ExtraResourceProposer | None = None        # 추가 자원 확인(engine 모드) — 확인은 이 정리 세션 안에만 있다(메모리, K-34)
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+@dataclass(frozen=True)
+class ExtraRow:
+    """화면에 보일 추가 자원 하나(#330 4절). `digest`는 확인 요청에 되돌려 보내는 값(읽지 못한 자원은 None)."""
+    resource_id: str
+    kind: str
+    tags: tuple[tuple[str, str], ...]          # 뜻을 아는 태그만
+    unrecognized_tag_keys: tuple[str, ...]
+    digest: str | None
+    decision: str | None                       # 지금 지문에 유효한 확인("cleanup"·"keep"), 없으면 None
+    status: str
+
+
+@dataclass(frozen=True)
+class ExtraStatus:
+    rows: list[ExtraRow]
+    unreadable_kinds: list[str]
+    backup_blocked: bool
 
 
 def kind_and_id(kind: str, resource_id: str) -> str:
@@ -956,7 +986,10 @@ class CleanupBackend:
                  backup_poll: timedelta = timedelta(minutes=1), backup_max_wait: timedelta = timedelta(hours=2),
                  before_call: Callable[[], None] | None = None, allow: Callable[[Item, Any], bool] | None = None,
                  audit: AuditLog | None = None, intents_path: str | os.PathLike[str] | None = None,
-                 backup_intents_path: str | os.PathLike[str] | None = None, request_tag: str = "") -> None:
+                 backup_intents_path: str | os.PathLike[str] | None = None, request_tag: str = "", extras: bool = False) -> None:
+        if extras and allow is not None:
+            raise ValueError("추가 자원 확인은 권한 정책 필터(aws 모드)와 함께 쓰지 않는다 — 아직 engine 모드만 지원한다")
+        self.extras = extras                 # engine 모드: CPC가 만들지 않은 자원은 소유자가 자원마다 확인하기 전에는 후보가 아니다(#330)
         self._world_for = world_for          # plan_id → (cloud, clock)
         self._background = background        # aws 모드: 오래 걸리는 백업·실행을 요청 밖(스레드)에서 돌리고 화면은 상태를 다시 묻는다
         self._backup_poll, self._backup_max_wait = backup_poll, backup_max_wait
@@ -1097,12 +1130,14 @@ class CleanupBackend:
             cloud, clock = self._world_for(plan_id)
             channel = _WebChannel()
             tag = f"{self.request_tag}-" if self.request_tag else ""
-            pipeline = Pipeline(cloud=cloud, clock=clock, channel=channel, audit=self.audit if self.audit is not None else AuditLog(clock.now),
+            audit = self.audit if self.audit is not None else AuditLog(clock.now)
+            extra = ExtraResourceProposer(ExtraDecisions(audit=audit, approvers=frozenset({WEB_APPROVER}))) if self.extras else None
+            pipeline = Pipeline(cloud=cloud, clock=clock, channel=channel, audit=audit,
                                 verifier=BackupVerifier(cloud, clock.now), ledger=self.ledger, intents=self._intents(),
-                                proposer=_ScopedProposer(allow=self.allow), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
+                                proposer=_ScopedProposer(allow=self.allow, extra=extra), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
                                 backup_poll=self._backup_poll, backup_max_wait=self._backup_max_wait, auto_stop_on_timeout=False,
                                 request_prefix=f"web-{tag}{plan_id}")
-            s = CleanupSession(plan_id, cloud, pipeline, channel)
+            s = CleanupSession(plan_id, cloud, pipeline, channel, extra=extra)
             try:
                 s.items = pipeline.proposer.propose(cloud, clock.now(), set())
             except CloudError as exc:
@@ -1154,6 +1189,9 @@ class CleanupBackend:
             if blocked:
                 raise WebActionError(409, f"{blocked} — 확정한 뒤 다시 시도해 주세요.")
             self._guard()
+            if s.extra is not None:                                    # 다시 읽은 목록으로 확인한다 — 화면을 연 뒤 새로 생긴 추가 자원도 막는다
+                if any(it.reason in BLOCKING_REASONS for it in self._refresh_extras(s).items):
+                    raise WebActionError(409, "추가로 찾은 자원을 정리·보존으로 확인하기 전에는 백업을 만들 수 없어요.")
             s.backup = "loading"
 
             def work() -> None:
@@ -1164,6 +1202,75 @@ class CleanupBackend:
                     raise
             self._run(s, work)
         return s
+
+    # -- 추가 자원 확인(#330) --
+    def _refresh_extras(self, s: CleanupSession) -> Any:
+        """추가 자원 부분만 다시 읽어 정리 목록에 반영한다(규칙이 세션을 열 때 만든 항목은 그대로 둔다 — 운영 화면에서 멈춘 서버처럼 이미 다룬 항목이 사라지지 않게).
+        후보(삭제) 집합이 달라졌으면 끝난 백업을 처음으로 되돌린다(이전 백업이 새 후보를 덮는다고 보지 않는다). 읽은 결과(`ExtraAssessment`)를 돌려준다."""
+        a = self._assess_raw(s)
+        before = {it.resource_id for it in self.deletes(s)}
+        s.items = [it for it in s.items if it.reason not in EXTRA_REASONS] + list(a.items)
+        if {it.resource_id for it in self.deletes(s)} != before and s.backup != "idle":
+            s.backup = "idle"
+        return a
+
+    def _assess_raw(self, s: CleanupSession) -> Any:
+        assert s.extra is not None
+        try:
+            return s.extra.assess(s.cloud)
+        except CloudError as exc:
+            raise WebActionError(503, f"추가 자원을 읽지 못했어요({type(exc).__name__}).") from None
+
+    def _require_extras(self, plan_id: str) -> CleanupSession:
+        if not self.extras:
+            raise WebActionError(409, "이 모드에서는 추가 자원 확인을 지원하지 않아요.")
+        return self.session(plan_id)
+
+    def _extra_status_of(self, s: CleanupSession, a: Any) -> ExtraStatus:
+        assert s.extra is not None
+        rows: list[ExtraRow] = []
+        for it in a.items:
+            status = STATUS_BY_REASON.get(it.reason)
+            if status is None:                                       # 종류 전체를 읽지 못한 항목은 자원 행이 아니라 `unreadable_kinds`로 나간다
+                continue
+            e = a.found.get(it.resource_id)
+            d = s.extra.decisions.get(it.resource_id)
+            valid = d is not None and e is not None and d.digest == e.digest
+            rows.append(ExtraRow(it.resource_id, it.kind, e.recognized if e else (), e.unrecognized if e else (), e.digest if e else None,
+                                 d.choice if valid else None, status))
+        rows.sort(key=lambda r: (r.kind, r.resource_id))
+        return ExtraStatus(rows, sorted(a.unreadable_kinds), any(it.reason in BLOCKING_REASONS for it in a.items))
+
+    def extra_status(self, plan_id: str) -> ExtraStatus:
+        """추가 자원 목록. 승인했거나 실행 중인 세션은 정리 목록을 바꾸지 않는다(그때의 상태를 그대로 두고 지금 읽은 값만 보여 준다)."""
+        s = self._require_extras(plan_id)
+        with s.lock:
+            self._guard()
+            a = self._assess_raw(s) if (s.running or s.approval == "approved") else self._refresh_extras(s)
+            return self._extra_status_of(s, a)
+
+    def confirm_extra(self, plan_id: str, resource_id: str, kind: str, choice: str, digest: str, approver: str) -> ExtraStatus:
+        """자원 하나를 정리·보존으로 확인한다. 화면에 보여 준 지문과 지금 다시 읽은 지문이 같을 때만 저장한다(다르면 409 — 그 사이 태그가 바뀜)."""
+        s = self._require_extras(plan_id)
+        assert s.extra is not None
+        if choice not in CHOICES:
+            raise WebActionError(400, "choice는 cleanup 또는 keep이어야 해요.")
+        with s.lock:
+            if s.running or s.approval == "approved":
+                raise WebActionError(409, "백업이나 승인이 진행 중이어서 확인을 바꿀 수 없어요.")
+            self._guard()
+            e = self._assess_raw(s).found.get(resource_id)
+            if e is None or e.kind != kind:
+                raise WebActionError(404, "추가 자원이 아니거나 이미 없어졌어요.")
+            if e.digest != digest:
+                raise WebActionError(409, "그 사이 태그가 바뀌었어요 — 목록을 다시 확인해 주세요.")
+            decisions = s.extra.decisions
+            decisions.approvers = frozenset({approver})              # 확인하는 사람은 웹에서 인증된 승인자(파이프라인의 승인자와 같은 사람)
+            try:
+                decisions.confirm(e, choice, approver)
+            except OSError:
+                raise WebActionError(503, "확인을 감사 기록에 남기지 못했어요 — 다시 시도해 주세요.") from None
+            return self._extra_status_of(s, self._refresh_extras(s))
 
     def _backup_all(self, s: CleanupSession) -> bool:
         """삭제 대상의 볼륨마다 스냅샷 → 복원 검사를 한다. **과금 호출(스냅샷 생성·복원 검사의 임시 볼륨) 직전에 의도와 감사 기록을 먼저 저장**하고,
@@ -1728,8 +1835,9 @@ class WebBackend:
             raise WebActionError(409, "서버 실행 모드가 화면이 본 것과 달라요(서버가 다시 시작됐을 수 있어요) — 화면을 새로 고쳐 모드를 확인한 뒤 다시 승인해 주세요.")
 
 
-def engine_world(plan_id: str) -> tuple[Any, Any]:
-    """가상 환경의 정리 무대(`cleanup_demo`와 같은 모양): 방치 서버(붙은 볼륨 포함)·안 붙은 방치 볼륨·데이터가 있는 로그 그룹. 모두 `env=test`.
+def engine_world(plan_id: str, *, with_extra: bool = False) -> tuple[Any, Any]:
+    """가상 환경의 정리 무대(`cleanup_demo`와 같은 모양): 방치 서버(붙은 볼륨 포함)·안 붙은 방치 볼륨·데이터가 있는 로그 그룹(모두 `env=test`, CPC가 만든 표시 있음)과
+    `with_extra`면 CPC가 만들지 않은 볼륨 하나(`env=test`, 표시 없음 — 추가 자원)를 더한다(추가 자원 확인을 켠 engine 모드의 무대).
     정책 래퍼(`PolicyEnforcedCloud` + 시험 정책)로 감싸 실제 AWS의 권한 거부와 같은 모양을 낸다."""
     from .demo import MANIFEST
     from .fake_cloud import FakeCloud
@@ -1738,10 +1846,13 @@ def engine_world(plan_id: str) -> tuple[Any, Any]:
     fake = FakeCloud(clock)
     fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     d = timedelta
-    attached = fake.add_volume(tags={"env": "test"}, age=d(days=12), data_manifest=MANIFEST)
-    fake.add_volume(tags={"env": "test"}, age=d(days=15), data_manifest=MANIFEST)
-    fake.add_instance(tags={"env": "test"}, volume_ids=[attached], last_activity_ago=d(days=3))
-    fake.add_log_group(f"/aws/lambda/{plan_id[:40]}-test", stored_bytes=4096, tags={"env": "test"})
+    made = {"env": "test", "created-by": "agent"}      # CPC가 만든 자원의 표시(추가 자원이 아니다) — 이 무대의 자원은 CPC가 만든 것으로 둔다
+    attached = fake.add_volume(tags=dict(made), age=d(days=12), data_manifest=MANIFEST)
+    fake.add_volume(tags=dict(made), age=d(days=15), data_manifest=MANIFEST)
+    fake.add_instance(tags=dict(made), volume_ids=[attached], last_activity_ago=d(days=3))
+    fake.add_log_group(f"/aws/lambda/{plan_id[:40]}-test", stored_bytes=4096, tags=dict(made))
+    if with_extra:
+        fake.add_volume(tags={"env": "test", "owner": "someone"}, age=d(days=20), data_manifest=MANIFEST)   # CPC가 만들지 않은 자원 — 추가 자원 확인에서 소유자가 고른다
     fake.add_volume(tags={"env": "prod"}, age=d(days=30), data_manifest=MANIFEST)          # 범위 밖(시험 태그 아님) — 계획에 나오면 안 된다
     return PolicyEnforcedCloud(fake, Policy.sandbox()), clock
 
@@ -1760,7 +1871,7 @@ def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callab
         from .fake_cloud import FakeCloud
         deploy_cloud = FakeCloud(_Sim())                 # 서버가 살아 있는 동안 하나: 만든 자원이 남아 다음 배포의 한도·중복 검사에 보인다
         wait = VirtualWait()
-        return WebBackend("engine", DeployBackend(lambda _pid: deploy_cloud, sleep=wait.sleep, monotonic=wait.monotonic), CleanupBackend(engine_world))
+        return WebBackend("engine", DeployBackend(lambda _pid: deploy_cloud, sleep=wait.sleep, monotonic=wait.monotonic), CleanupBackend(lambda pid: engine_world(pid, with_extra=True), extras=True))
     if mode == "aws-start":
         return _make_aws_start_backend(env, token_provider=token_provider, sts=sts, cloud_factory=start_cloud_factory, deploy_options=deploy_options or {})
     return _make_aws_backend(env, token_provider=token_provider, sts=sts, recovery_cloud=recovery_cloud)
