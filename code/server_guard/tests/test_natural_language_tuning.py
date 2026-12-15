@@ -140,6 +140,36 @@ def test_tuning_runner_passes_paired_grades_to_comparison(tmp_path, fail_b):
             assert a_count == b_count
 
 
+def test_tuning_count_failure_is_recorded_once_and_stops_before_generation(tmp_path):
+    path = tmp_path / "tuning.jsonl"
+    ExperimentCallLedger(342, path=path).initialize()
+    requests = []
+
+    def fail_count(request):
+        requests.append(request.url.path)
+        return httpx.Response(503, json={"error": {"message": "synthetic count failure"}})
+
+    run = asyncio.run(run_tuning_comparison(
+        api_key="fake-key",
+        inputs={"synthetic-1": TuningInput(
+            "first", "synthetic input", [ModelClassification(("deploy",))],
+        )},
+        ledger_path=path,
+        transport=httpx.MockTransport(fail_count),
+        results_dir=tmp_path / "results",
+    ))
+
+    assert requests == ["/v1/responses/input_tokens"]
+    assert run.stopped_reason == "invalid_count"
+    saved = json.loads(run.result_path.read_text(encoding="utf-8"))
+    assert saved["status"] == "incomplete"
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()][1:]
+    assert [(entry["event"], entry["kind"]) for entry in events] == [
+        ("reserved", "count"), ("execution_failed", "count"),
+    ]
+    assert events[0]["call_id"] == events[1]["call_id"]
+
+
 def test_raw_response_write_failure_keeps_reservation_and_blocks_followup(tmp_path, monkeypatch):
     path = tmp_path / "tuning.jsonl"
     ExperimentCallLedger(342, path=path).initialize()
