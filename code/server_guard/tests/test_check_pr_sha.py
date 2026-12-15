@@ -22,8 +22,15 @@ LINE_OK = "로컬 검증 2026-12-02 03:27 · chore/agent-checkpoint-33 @ cebded6
 LINE_OLD = LINE_OK.replace("cebded6", OLD)
 
 FAKE_GH = """#!/bin/sh
-# 가짜 gh: `gh pr view <번호> --json ...` 만 받아 미리 정한 JSON을 출력한다. 그 밖의 호출은 기록하고 실패한다.
+# 가짜 gh: `gh pr view <번호> --json ...` 와 (`--require-ci`용) 커밋의 check-runs **읽기**만 받아 미리 정한 JSON을 출력한다. 그 밖의 호출은 기록하고 실패한다.
 echo "$@" >> "$FAKE_GH_LOG"
+if [ "$1" = "api" ] && [ "$#" -eq 2 ]; then
+  case "$2" in
+    repos/{owner}/{repo}/commits/*/check-runs?per_page=100)
+      if [ -n "${FAKE_RUNS_FAIL:-}" ]; then echo "HTTP 502" >&2; exit 1; fi
+      cat "$FAKE_RUNS_JSON"; exit 0 ;;
+  esac
+fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
   if [ -n "${FAKE_GH_FAIL:-}" ]; then echo "GraphQL: Could not resolve to a PullRequest" >&2; exit 1; fi
   cat "$FAKE_GH_JSON"; exit 0
@@ -42,10 +49,14 @@ def gh(tmp_path):
     log.write_text("", encoding="utf-8")
     data = tmp_path / "pr.json"
 
-    def check(body="", *args, head=HEAD, state="OPEN", draft=False, merge="CLEAN", fail=False, num="165", gh_bin=None):
+    runs_file = tmp_path / "runs.json"
+
+    def check(body="", *args, head=HEAD, state="OPEN", draft=False, merge="CLEAN", fail=False, num="165", gh_bin=None, runs=None, runs_fail=False):
         data.write_text(json.dumps({"headRefOid": head, "body": body, "state": state, "isDraft": draft, "mergeStateStatus": merge}), encoding="utf-8")
+        runs_file.write_text(json.dumps({"check_runs": runs if runs is not None else []}), encoding="utf-8")
         argv = [] if num is None else [num]
-        env = clean_env(GH_BIN=gh_bin or str(fake), FAKE_GH_JSON=str(data), FAKE_GH_LOG=str(log), **({"FAKE_GH_FAIL": "1"} if fail else {}))
+        env = clean_env(GH_BIN=gh_bin or str(fake), FAKE_GH_JSON=str(data), FAKE_GH_LOG=str(log), FAKE_RUNS_JSON=str(runs_file),
+                        **({"FAKE_GH_FAIL": "1"} if fail else {}), **({"FAKE_RUNS_FAIL": "1"} if runs_fail else {}))
         return subprocess.run(["bash", str(SCRIPT), *argv, *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
 
     check.log = log
@@ -200,7 +211,67 @@ def test_script_is_read_only_it_only_calls_gh_pr_view(gh):
     gh(f"{LINE_OK}\n", "--merge-ready")
     gh(f"{LINE_OLD}\n")
     calls = [c for c in gh.log.read_text(encoding="utf-8").splitlines() if c]
-    assert calls and all(c.startswith("pr view 165 --json ") for c in calls), calls
+    assert calls and all(c.startswith("pr view 165 --json ") for c in calls), calls          # --require-ci 없이는 gh api를 부르지 않는다
     src = SCRIPT.read_text(encoding="utf-8")
     for forbidden in ("pr edit", "pr comment", "pr review", "pr merge", "gh api", "issue "):
         assert f'"$GH" {forbidden}' not in src and f"$GH {forbidden}" not in src
+
+
+# ── --require-ci (D-116): 머리 SHA에 성공한 `verify` 실행이 있어야 한다. 읽기만 한다 ──
+def run(name="verify", status="completed", conclusion="success", started="2026-12-15T01:00:00Z", app="github-actions"):
+    return {"name": name, "status": status, "conclusion": conclusion, "started_at": started, "app": {"slug": app}}
+
+
+def test_require_ci_passes_with_a_successful_verify_run_on_the_head(gh):
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=[run()])
+    assert r.returncode == 0 and "CI(verify) 성공" in r.stdout, out(r)
+    assert gh(f"{LINE_OK}\n", "--merge-ready", "--require-ci", runs=[run()]).returncode == 0
+
+
+def test_require_ci_asks_for_the_exact_head_sha(gh):
+    gh(f"{LINE_OK}\n", "--require-ci", runs=[run()])
+    calls = gh.log.read_text(encoding="utf-8").splitlines()
+    assert f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/check-runs?per_page=100" in calls, calls
+
+
+@pytest.mark.parametrize("runs, needle", [
+    ([], "성공한 CI(verify) 실행이 없습니다"),
+    ([run(name="pytest")], "성공한 CI(verify) 실행이 없습니다"),                                     # 이름이 다른 검사는 인정하지 않는다
+    ([run(app="some-other-app")], "성공한 CI(verify) 실행이 없습니다"),                              # 이름만 같은 다른 앱의 상태는 인정하지 않는다
+    ([run(status="in_progress", conclusion=None)], "아직 끝나지 않았습니다"),
+    ([run(conclusion="failure")], "success가 아닙니다(failure)"),
+    ([run(conclusion="cancelled")], "success가 아닙니다(cancelled)"),
+    ([run(conclusion="skipped")], "success가 아닙니다(skipped)"),                                  # 건너뜀은 통과가 아니다
+    ([run(conclusion="success", started="2026-12-15T01:00:00Z"), run(conclusion="failure", started="2026-12-15T02:00:00Z")], "success가 아닙니다(failure)"),   # 가장 최근 실행이 기준
+])
+def test_require_ci_fails_unless_the_latest_verify_run_succeeded(gh, runs, needle):
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=runs)
+    assert r.returncode == 1 and needle in r.stdout, out(r)
+
+
+def test_require_ci_accepts_a_later_success_after_an_earlier_failure(gh):
+    runs = [run(conclusion="failure", started="2026-12-15T01:00:00Z"), run(conclusion="success", started="2026-12-15T02:00:00Z")]
+    assert gh(f"{LINE_OK}\n", "--require-ci", runs=runs).returncode == 0
+
+
+def test_require_ci_does_not_hide_a_sha_mismatch(gh):
+    r = gh(f"{LINE_OLD}\n", "--require-ci", runs=[run()])
+    assert r.returncode == 1 and "≠" in r.stdout, out(r)
+
+
+def test_without_require_ci_the_check_runs_are_not_read(gh):
+    gh(f"{LINE_OK}\n", "--merge-ready", runs=[])
+    assert not any(c.startswith("api ") for c in gh.log.read_text(encoding="utf-8").splitlines())
+
+
+def test_a_failed_check_runs_lookup_is_exit_2_not_a_verdict(gh):
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=[run()], runs_fail=True)
+    assert r.returncode == 2 and "check-runs 조회가 실패" in r.stderr and "✅" not in r.stdout, out(r)
+
+
+def test_the_only_api_call_in_the_script_is_a_read_of_check_runs():
+    src = SCRIPT.read_text(encoding="utf-8")
+    api_calls = [ln for ln in src.splitlines() if '"$GH" api' in ln and not ln.lstrip().startswith("#")]
+    assert len(api_calls) == 1 and "check-runs" in api_calls[0], api_calls
+    for forbidden in ("-X ", "--method", "--input", "-f ", "-F ", "--field"):
+        assert forbidden not in api_calls[0], forbidden                                          # 읽기(GET)만

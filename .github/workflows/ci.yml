@@ -1,10 +1,13 @@
 name: ci
-# 비용 절감 설계: GitHub Actions는 작업(job)마다 최소 1분 단위로 올림 청구한다. 그래서 검사를 **작업 1개**로 합쳤다(실행 1회 ≈ 1분).
-# PR에서만 돌고(병합된 변경은 PR에서 이미 검사됨), 같은 PR의 이전 실행은 새 push가 오면 취소한다. 초안(Draft) PR은 건너뛴다.
-# 이 작업의 필수 상태 검사 이름은 `checks`다(branch protection과 일치해야 함). 코드 시험 `pytest`는 code-tests.yml이 맡고 함께 필수다.
+# D-116: 자동 검사는 **작업 1개(`verify`)** 이고, **PR에 `review-ready` 라벨을 붙이는 순간 한 번** 돈다(B1). 이후 푸시에는 돌지 않는다.
+#  - 다시 돌리려면 라벨을 뗐다 다시 붙이거나, 수동 실행: `gh workflow run ci.yml --ref <브랜치>` (Actions 탭의 Run workflow 버튼도 같다).
+#  - 작업은 마지막 한 번의 푸시와 상관없이 **그 브랜치 머리**를 검사한다. 병합 전 `main` 포함(DEC-020)이 지켜지면 병합 결과와 같다.
+#  - 필수 상태 검사로 걸지 않는다: 라벨이 없어 작업이 건너뛰어지면 GitHub는 「건너뜀」을 통과로 취급할 수 있다(⚠️ 일반 동작, 이 저장소에서 시험하지 않음).
+#    대신 병합 직전에 `bash scripts/check_pr_sha.sh <번호> --merge-ready --require-ci`가 「머리 SHA에 성공한 verify 실행이 있는가」를 확인한다.
+# 청구는 작업마다 1분 단위 올림이라 문서 검사와 코드 시험을 한 작업으로 합쳤다. 코드 변경이 없는 PR은 시험 단계를 건너뛴다(작업은 항상 상태를 보고한다).
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [labeled]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,44 +16,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: checks
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+  verify:
+    name: verify
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'review-ready'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10           # 첫 실행의 실제 시간을 본 뒤 줄인다(2026-11-28 실측: 시험 단계만 185초, 시험은 그 뒤 늘었다)
+    env:
+      AWS_ACCESS_KEY_ID: testing
+      AWS_SECRET_ACCESS_KEY: testing
+      AWS_SESSION_TOKEN: testing
+      AWS_DEFAULT_REGION: ap-northeast-2
+      AWS_CONFIG_FILE: /nonexistent
+      AWS_SHARED_CREDENTIALS_FILE: /nonexistent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      # ── 필수(실패하면 병합 불가) ──
-      - name: 비밀값 패턴 검사 (필수)
+      # ── 필수(실패하면 작업이 실패) ──
+      - name: 비밀값 패턴 검사
         run: bash scripts/check_secrets.sh
-      - name: 상대 링크 검사 (필수, 허용 목록 외 깨진 링크는 실패)
+      - name: 상대 링크 검사 (허용 목록 외 깨진 링크는 실패)
         run: python3 scripts/check_links.py --all
 
-      # ── 참고(경고만 남기고 실패시키지 않음) ──
-      - name: 연결되지 않은 문서 경고 (참고)
-        run: python3 scripts/check_links.py --orphans
-      - name: 필수 문서 존재 확인 (참고)
-        run: |
-          for f in PLAN.md README.md CONTRIBUTING.md \
-                   docs/05_execution/브랜치-규칙.md docs/05_execution/리뷰-가이드.md \
-                   docs/05_execution/문서-규칙.md docs/01_canonical/결정-기록.md \
-                   docs/01_canonical/보안.md docs/05_execution/CI와-훅.md \
-                   docs/07_research/validity/00-타당성-종합-20261120.md; do
-            [ -f "$f" ] || echo "::warning::필수 문서 없음: $f"
-          done
-      - name: 브랜치 이름·PR 제목 규칙 (참고)
-        if: github.event_name == 'pull_request'
+      # ── 코드 변경 여부: 라벨 실행은 PR의 변경 파일을, 수동 실행은 항상 시험을 돌린다. 감지에 실패해도 시험을 돌리는 쪽이다 ──
+      - name: 코드 변경 여부
+        id: scope
         env:
-          BRANCH: ${{ github.head_ref }}
-          TITLE: ${{ github.event.pull_request.title }}
-          ACTOR: ${{ github.actor }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          [ "$ACTOR" = "dependabot[bot]" ] && exit 0
-          echo "$BRANCH" | grep -Eq '^(docs|research|feat|fix|chore|decision)/[a-z0-9][a-z0-9._-]*$' \
-            || echo "::warning::브랜치 이름 규칙 위반: $BRANCH (docs/05_execution/브랜치-규칙.md)"
-          echo "$TITLE" | grep -Eq '^\[(docs|research|feat|fix|chore|decision)\] .+' \
-            || echo "::warning::PR 제목 규칙 위반: '$TITLE' → [종류] 한 줄 요약"
-          exit 0
+          code=true
+          if [ "$EVENT" = pull_request ] && git fetch -q --no-tags --depth=1 origin "$BASE" && changed="$(git diff --name-only "$BASE" HEAD)"; then
+            echo "$changed" | grep -Eq '^(code/|scripts/|\.github/workflows/)' || code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "코드 시험 실행 여부: $code"
+
+      - if: steps.scope.outputs.code == 'true'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: "코드 시험 (uv.lock 그대로 설치 → pytest 병렬, 선택 의존성 a2a·mcp 미설치 시 4건 건너뜀)"
+        if: steps.scope.outputs.code == 'true'
+        working-directory: code/server_guard
+        run: |
+          python -m pip install uv==0.12.5 && uv sync --locked --python "$(command -v python)"
+          PYTHONPATH=src .venv/bin/python -m pytest -n auto --dist worksteal --durations=15
