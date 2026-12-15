@@ -15,9 +15,8 @@ import time
 import urllib.error
 import uuid
 import urllib.request
-from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, TypeVar, overload
+from typing import Any
 
 from .clock import SimClock
 from .detectors import Finding, find_idle_instances, find_leftovers, verify_evidence
@@ -26,7 +25,6 @@ from .interpreters import GOLD_DRAFT, MON, Reply, RuleInterpreter, llm_prompt, s
 from .llm_prompts import inventory_facts
 
 URL = "https://api.openai.com/v1/chat/completions"
-_Decoded = TypeVar("_Decoded")
 
 
 KEY_ENV = "OPENAI_API_KEY"
@@ -233,19 +231,12 @@ class Chat:
         except OSError:
             pass                                                 # 오류 줄을 못 써도 예약 줄이 남아 상한은 보수적으로 센다(거절이었다면 과대 계산)
 
-    @overload
-    def json_call(self, prompt: str) -> dict[str, Any]: ...
-
-    @overload
-    def json_call(self, prompt: str, *, decode_response: Callable[[object], _Decoded]) -> _Decoded: ...
-
-    def json_call(self, prompt: str, *, decode_response: Callable[[Any], Any] = json.loads) -> Any:
-        """모델의 원문을 호출별 파서로 읽고, 파싱 결과를 기록해 반환한다."""
+    def json_call(self, prompt: str) -> dict[str, Any]:
         sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         for attempt in range(4):                                 # 재시도도 요청마다 새로 예약하고 상한을 확인한다
             cid = self._reserve(sha)
             try:
-                return self._call(prompt, cid, decode_response=decode_response)
+                return self._call(prompt, cid)
             except _Uncertain as exc:
                 self._finish_error(cid, sha, None, exc, exc)
                 if exc.code in _RETRY_CODES and attempt < 3:
@@ -261,8 +252,7 @@ class Chat:
                 raise
         raise AssertionError("도달하지 않음")
 
-    def _call(self, prompt: str, cid: str | None = None,
-              *, decode_response: Callable[[Any], Any] = json.loads) -> Any:
+    def _call(self, prompt: str, cid: str | None = None) -> dict[str, Any]:
         """요청 **한 번**(재시도 없음 — 재시도는 json_call이 새 예약으로 한다)."""
         payload = {"model": self.model, "response_format": {"type": "json_object"},
                    "messages": [{"role": "user", "content": prompt}]}
@@ -279,7 +269,7 @@ class Chat:
             raise _Uncertain(e.code, repr(e.read()[:200]))               # 그 밖(408·429·5xx·3xx 등)은 처리 여부를 알 수 없다 — 다시 시도는 _RETRY_CODES만
         try:
             content = data["choices"][0]["message"]["content"]
-            out = decode_response(content)
+            out = json.loads(content)
         except Exception as e:
             raise _Billed(e, data.get("usage") if isinstance(data, dict) else None, data.get("model") if isinstance(data, dict) else None)
         entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),

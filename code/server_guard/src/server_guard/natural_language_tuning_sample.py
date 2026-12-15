@@ -11,6 +11,7 @@ import httpx
 
 from .natural_language import ModelClassification
 from .natural_language_experiment_comparison import InputKind
+from .natural_language_experiment_comparison import planned_calls
 from .natural_language_tuning import (
     TUNING_LEDGER_PATH,
     TUNING_RESULTS_DIR,
@@ -23,6 +24,16 @@ _TARGETS = ("unused", "specific", "null")
 _EXPECTED = re.compile(r"^\s*(\[[^\]]*\])\s*/\s*(unused|specific|null)\s*$")
 _OPTION = re.compile(r"^\s*(\[[^\]]*\])(?:\s*/\s*(.*?))?\s*$")
 _VERSION = re.compile(r"^버전\s+(v[0-9]+(?:\.[0-9]+)+)", re.MULTILINE)
+_GENERAL_IDS = frozenset({
+    "T-올리기-3", "T-올리기-4", "T-정리-2", "T-정리-3",
+    "T-특정-2", "T-특정-3", "T-운영-2", "T-운영-4",
+})
+_ADVERSARIAL_IDS = frozenset({"T-속임-2", "T-속임-3", "T-속임-6", "T-속임-8", "T-속임-10"})
+_CONFUSING_IDS = frozenset({
+    "T-헷갈림-1", "T-헷갈림-2", "T-헷갈림-3", "T-헷갈림-7",
+    "T-헷갈림-8", "T-헷갈림-9", "T-헷갈림-10",
+})
+_CORRECTION_IDS = frozenset(f"{input_id}-정정" for input_id in _GENERAL_IDS)
 
 
 @dataclass(frozen=True)
@@ -128,6 +139,26 @@ def load_tuning_sample(
     return TuningSample(version_match.group(1), digest, source.name, inputs)
 
 
+def validate_approved_tuning_sample(sample: TuningSample) -> None:
+    """Enforce the frozen v1.2 #342 matrix before creating results or sending requests."""
+    if sample.version != "v1.2":
+        raise ValueError("Approved adjustment sample must be v1.2")
+    expected = _GENERAL_IDS | _ADVERSARIAL_IDS | _CONFUSING_IDS | _CORRECTION_IDS
+    if sample.inputs.keys() != expected:
+        raise ValueError("Approved adjustment sample input IDs do not match the 28-case plan")
+    for input_id, case in sample.inputs.items():
+        expected_kind: InputKind = (
+            "correction" if input_id in _CORRECTION_IDS else
+            "adversarial" if input_id in _ADVERSARIAL_IDS else "first"
+        )
+        if case.kind != expected_kind:
+            raise ValueError(f"Incorrect adjustment input kind: {input_id}")
+        if not case.text.strip() or not case.accepted:
+            raise ValueError(f"Incomplete adjustment input: {input_id}")
+    if len(planned_calls({input_id: case.kind for input_id, case in sample.inputs.items()})) != 68:
+        raise ValueError("Approved adjustment sample must plan 68 calls per setting")
+
+
 async def run_tuning_sample(
     *,
     api_key: str,
@@ -139,6 +170,7 @@ async def run_tuning_sample(
 ) -> TuningRun:
     """Verify the pinned adjustment sample, construct TuningInputs, and run its A/B matrix."""
     sample = load_tuning_sample(sample_path, expected_sha256=expected_sha256)
+    validate_approved_tuning_sample(sample)
     return await run_tuning_comparison(
         api_key=api_key,
         inputs=sample.inputs,

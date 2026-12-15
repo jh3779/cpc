@@ -50,7 +50,7 @@ _PUBLIC_URL = re.compile(r"(?i)https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
-def normalise_public_origin(raw: str) -> str:
+def _normalise_origin(raw: str) -> str:
     """설정한 공개 주소를 **브라우저가 보내는 Origin과 같은 모양**으로 바꾼다: 스킴·호스트 소문자, 기본 포트(80·443) 생략.
     그래야 콜백 주소·허용 Origin·쿠키가 브라우저의 값과 정확히 맞는다(#215 리뷰). 형식이 틀리거나 포트가 범위 밖이면 거부한다."""
     if not _PUBLIC_URL.fullmatch(raw):
@@ -176,7 +176,7 @@ class WebAuth:
         parts = [p.strip() for p in env.get(ENV_ALLOWED, "").split(",") if p.strip()]
         if not parts or not all(p.isdigit() for p in parts):
             raise AuthConfigError(f"{ENV_ALLOWED}는 쉼표로 구분한 GitHub 숫자 ID 목록이어야 한다(계정 이름이 아니다)")
-        public = normalise_public_origin(env.get(ENV_PUBLIC_URL, "").strip().rstrip("/"))
+        public = _normalise_origin(env.get(ENV_PUBLIC_URL, "").strip().rstrip("/"))
         if urllib.parse.urlsplit(public).hostname not in LOCAL_HOSTS and not public.startswith("https://"):
             raise AuthConfigError(f"{ENV_PUBLIC_URL}가 이 컴퓨터(127.0.0.1·localhost)가 아니면 https여야 한다(쿠키가 평문으로 오가지 않게)")
         db = env.get(ENV_WEB_DB, "").strip()

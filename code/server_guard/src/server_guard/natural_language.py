@@ -3,13 +3,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypedDict
+from typing import Any, Literal, NoReturn, TypedDict
 
 from .secret_values import redact_secrets
-
-if TYPE_CHECKING:
-    from .llm_arm import Chat
 
 Choice = Literal["start_deploy", "start_cleanup", "pick_deploy_cleanup", "pick_deploy_ops"]
 Hint = Literal["two_requests", "pick_deploy_cleanup", "pick_deploy_ops"]
@@ -149,8 +145,3 @@ def apply_initial_screen_contract(result: Interpretation) -> Interpretation:
     if result["hint"] in ("pick_deploy_cleanup", "pick_deploy_ops"):
         return unclear_interpretation(_PICKER_UNAVAILABLE_MESSAGE)
     return result
-
-
-def interpret_llm_response(chat: Chat, prompt: str, *, aws_start: bool = False) -> Interpretation:
-    """기존 호출기가 모델의 원문을 파싱하기 전에 자연어 응답을 검증한다."""
-    return chat.json_call(prompt, decode_response=partial(validate_llm_response, aws_start=aws_start))

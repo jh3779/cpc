@@ -68,10 +68,9 @@
 | `a2a_common.py` · `a2a_sweep.py` | A2A 모듈의 SDK 없는 도구 — 공통 서식(`fmt`)·작업 ID를 파일 경로로 바꿀 때의 경로 순회 방어(`safe_task_file`)·작업 파일을 링크를 따르지 않고 열어 검사한 파일과 같은지(`fstat`) 대조한 뒤 **내용**을 돌려주는 읽기(`read_task_file`·`read_task_files`, 검사와 읽기 사이 바꿔치기 차단), 작업 디렉터리를 시작할 때 한 번 열어 핸들과 장치·inode 번호로 고정하고 읽기·목록·쓰기·삭제를 그 핸들 기준으로만 하는 `TaskDir`(디렉터리 자체를 외부 링크로 바꿔치기 차단, 핸들 기준 작업을 못 쓰는 플랫폼에서는 시작 단계에서 거부), 그리고 마지막 정리(이번 실행이 기록한 작업 ID와 일치하는 볼륨만 지움). 둘 다 `a2a-sdk` 없이 불러와진다 |
 | `l2_survey.py` | **읽기 전용 계정 점검**: 보존 기간 없는 로그 그룹·연결 안 된 볼륨·태그 없는 인스턴스 개수만 센다(describe·list만, 자원 ID는 기본으로 기록하지 않음). n=1 계정의 관찰이며 일반화하지 않는다 |
 | `separation.py` | **단일 vs 분리(B3·B4)** 비교 모델 → `results/single_vs_separated.md` |
-| `natural_language.py` | 자연어 응답의 엄격한 JSON 파싱과 의도 검증, 임시 화면 안내 |
-| `natural_language_budget.py` | 자연어 호출의 일일 비용 예약, 일회용 전송 승인, 일일 차단 원장 |
-| `natural_language_service.py` | 입력 검사와 호출 제한, 자연어 응답과 실패 안내 구성 |
-| `natural_language_client.py` | 자연어 전용 HTTP 요청, 모델별 입력 토큰 계량과 응답 비용 검증. API는 기본 비활성이며 서버 시작 전에 `configure_natural_language`로 모델 정책·원장 경로·검증된 계량기를 공급하고 `SERVER_GUARD_NATURAL_LANGUAGE_ENABLED=1`을 설정해야 한다 |
+| `natural_language.py` | 실험 응답의 JSON 파싱과 의도 검증 |
+| `natural_language_budget.py` | 실험 호출의 토큰·비용 상한 계산 |
+| `natural_language_client.py` | #342 실험용 HTTP 요청, 입력 토큰 계량과 응답 비용 검증 |
 | `natural_language_experiment_comparison.py` | #342 A/B 비교 결과와 설정 선택 기준의 비교 |
 | `natural_language_experiment_ledger.py` | 자연어 실험 호출 한도, 계량·생성 예약과 결과를 JSONL 원장에 기록 |
 | `natural_language_experiment_scorer.py` | #342 실험 응답의 형식 적합성과 모델 분류를 별도로 채점 |

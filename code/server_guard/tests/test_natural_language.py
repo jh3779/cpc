@@ -1,13 +1,10 @@
 """가짜 LLM 응답만 사용해 자연어 시작 응답 검증을 시험한다."""
 import json
-from io import BytesIO
 
 import pytest
 
-from server_guard import llm_arm
 from server_guard.natural_language import (
     apply_initial_screen_contract,
-    interpret_llm_response,
     validate_llm_response,
 )
 
@@ -176,35 +173,6 @@ def test_aws_start_mode_suppresses_cleanup_and_ops(wants):
 def test_aws_start_mode_allows_deploy():
     reply = '{"wants": ["deploy"], "cleanup_target": null}'
     assert validate_llm_response(reply, aws_start=True)["intent"] == "start_deploy"
-
-
-@pytest.mark.parametrize(("raw_response", "expected"), [
-    ('{"wants": ["deploy"], "cleanup_target": null, "message": "raw model text"}', {
-        "intent": "start_deploy",
-        "message": "서버 올리기로 이해했어요. 맞으면 [확인]을 눌러 주세요.",
-        "hint": None,
-        "choices": [],
-    }),
-    ('{"wants":["delete_all"],"wants":["deploy"]}', INVALID_REPLY),
-])
-def test_chat_validates_natural_language_before_default_json_parsing(monkeypatch, raw_response, expected):
-    response_body = json.dumps({"choices": [{"message": {"content": raw_response}}]}).encode()
-
-    def fake_open(request, timeout):
-        return BytesIO(response_body)
-
-    monkeypatch.setattr(llm_arm, "_open", fake_open)
-    monkeypatch.setattr(llm_arm, "_PROCESS_CALLS", 0)
-    monkeypatch.delenv(llm_arm.MAX_CALLS_ENV, raising=False)
-    monkeypatch.delenv(llm_arm.AUDIT_LOG_ENV, raising=False)
-    chat = llm_arm.Chat("test-key", "gpt-4o-mini")
-
-    assert interpret_llm_response(chat, "합성 문장") == expected
-    assert chat.record[0]["output"] == expected
-
-    legacy_response = json.loads(raw_response)
-    assert chat.json_call("기존 호출") == legacy_response
-    assert chat.record[1]["output"] == legacy_response
 
 
 @pytest.mark.parametrize(("target", "expected"), [(None, MIXED_UNKNOWN_TARGET), ("invalid", INVALID_REPLY), ([], INVALID_REPLY)])

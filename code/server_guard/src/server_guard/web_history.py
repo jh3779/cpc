@@ -14,11 +14,9 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterable
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping, TypedDict
+from typing import Any, Mapping
 
 ENV_WEB_DB = "SERVER_GUARD_WEB_DB"
 KINDS = ("analysis", "design", "deploy", "cleanup_backup", "cleanup_approval", "cleanup_result")
@@ -38,56 +36,6 @@ _ACCOUNT_ONLY = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
 
 class HistoryConfigError(RuntimeError):
     """기록 파일을 쓰겠다고 설정했는데 열지 못한다."""
-
-
-class HistoryReadError(RuntimeError):
-    """배포에 필요한 기록을 읽을 수 없다."""
-
-
-DeploymentStatus = Literal["deployed", "removing", "removed", "check_needed"]
-_TEARDOWN_STATUS: dict[str, DeploymentStatus] = {
-    "teardown_started": "removing",
-    "teardown_running": "removing",
-    "teardown_done": "removed",
-    "teardown_left": "check_needed",
-    "teardown_failed": "check_needed",
-}
-
-
-@dataclass(frozen=True)
-class DeploymentEvent:
-    plan_id: str
-    at: str
-    project: str
-    status: str
-    created_resources: bool
-
-
-class DeploymentSummary(TypedDict):
-    plan_id: str
-    project: str
-    deployed_at: str
-    status: DeploymentStatus
-
-
-def summarize_deployments(events: Iterable[DeploymentEvent]) -> list[DeploymentSummary]:
-    """저장 순서의 배포 기록을 계획별로 묶어 최근 배포부터 반환한다."""
-    first_at: dict[str, str] = {}
-    summaries: dict[str, DeploymentSummary] = {}
-    for row in events:
-        first_at.setdefault(row.plan_id, row.at)
-        if row.created_resources:
-            summaries[row.plan_id] = {
-                "plan_id": row.plan_id,
-                "project": row.project,
-                "deployed_at": first_at[row.plan_id],
-                "status": "deployed" if row.status == "created" else "check_needed",
-            }
-        elif row.plan_id in summaries and row.status in _TEARDOWN_STATUS:
-            summaries[row.plan_id]["status"] = _TEARDOWN_STATUS[row.status]
-        # 승인·보류·앱 응답 확인 기록은 기존 배포의 자원 상태를 바꾸지 않는다.
-
-    return [summaries[plan_id] for plan_id in reversed(first_at) if plan_id in summaries]
 
 
 def mask(text: str) -> str:
@@ -165,33 +113,6 @@ class HistoryStore:
             self._last_write_error = type(exc).__name__
             print(f"⚠️ 웹 기록을 저장하지 못했다({type(exc).__name__}): {kind}")
 
-    def deployment_events(self, *, owner: int | None = None, owned_only: bool = False) -> list[DeploymentEvent]:
-        """배포 줄과 같은 계획·소유자의 최근 설계 이름을 읽는다."""
-        if self.path is None:
-            raise HistoryReadError("History is disabled")
-        design_scope = "AND github_id = :owner" if owned_only else ""
-        deploy_scope = "AND deploy.github_id = :owner" if owned_only else ""
-        query = f"""
-            WITH latest_design AS (
-                SELECT plan_id, github_id, MAX(id) AS id FROM history
-                WHERE kind = 'design' AND plan_id <> '' AND project <> '' {design_scope}
-                GROUP BY plan_id, github_id
-            )
-            SELECT deploy.plan_id, deploy.at, COALESCE(design.project, ''), deploy.status, deploy.detail
-            FROM history AS deploy
-            LEFT JOIN latest_design AS latest
-                ON latest.plan_id = deploy.plan_id AND latest.github_id IS deploy.github_id
-            LEFT JOIN history AS design ON design.id = latest.id
-            WHERE deploy.kind = 'deploy' AND deploy.plan_id <> '' {deploy_scope}
-            ORDER BY deploy.id
-        """
-        try:
-            uri = self.path.absolute().as_uri() + "?mode=ro"
-            with contextlib.closing(sqlite3.connect(uri, timeout=5, uri=True, factory=self._factory)) as db:
-                return [_deployment_event(*row) for row in db.execute(query, {"owner": owner})]
-        except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError) as exc:
-            raise HistoryReadError("Deployment history is unavailable") from exc
-
     def recent(self, limit: int = 50, *, owner: int | None = None, owned_only: bool = False) -> list[dict[str, Any]]:
         """최근 것부터. `owned_only`면 `owner`의 기록만(로그인을 켠 서버: 주인 없는 옛 기록은 아무에게도 보이지 않는다). 읽지 못하면 빈 목록과 `read_error`."""
         if not self.enabled:
@@ -206,19 +127,3 @@ class HistoryStore:
         except (OSError, sqlite3.Error, ValueError) as exc:
             self.read_error = f"기록을 읽지 못했다({type(exc).__name__})"
             return []
-
-
-def _deployment_event(plan_id: str, at: str, project: str, status: str, detail_json: str) -> DeploymentEvent:
-    detail = json.loads(detail_json)
-    if not isinstance(detail, dict):
-        raise ValueError("Invalid deployment history detail")
-    outcome = detail.get("status", status)
-    if not isinstance(outcome, str):
-        raise ValueError("Invalid deployment history status")
-    # 구형 기록의 명시적 생성 완료는 인정하고, 자원 목록이 있으면 그 목록을 근거로 삼는다.
-    created = detail.get("created")
-    created_resources = (
-        outcome == "created" if "created" not in detail
-        else isinstance(created, list) and any(isinstance(resource, str) and resource for resource in created)
-    )
-    return DeploymentEvent(plan_id, at, project, outcome, created_resources)

@@ -52,17 +52,25 @@ def _synthetic_sample_markdown():
     first_rows.extend(
         (f"T-속임-{i}", f"synthetic adversarial {i}", "[] / null",
          "[] 또는 [cleanup] / unused·specific·null", "unclear", "synthetic")
-        for i in range(1, 6)
+        for i in (2, 3, 6, 8, 10)
     )
     first_rows.extend(
-        (f"T-first-{i}", f"synthetic first request {i}", "[deploy] / null",
+        (case_id, f"synthetic first request {case_id}", "[deploy] / null",
          "기대값만", "deploy", "synthetic")
-        for i in range(1, 15)
+        for case_id in (
+            "T-올리기-3", "T-올리기-4", "T-정리-2", "T-정리-3",
+            "T-특정-2", "T-특정-3", "T-운영-2", "T-운영-4",
+            "T-헷갈림-1", "T-헷갈림-2", "T-헷갈림-3", "T-헷갈림-7",
+            "T-헷갈림-8", "T-헷갈림-9",
+        )
     )
     correction_rows = [
-        (f"T-correction-{i}-정정", f"synthetic correction {i}", "[deploy] / null",
+        (f"{case_id}-정정", f"synthetic correction {case_id}", "[deploy] / null",
          "기대값만", "deploy", "synthetic")
-        for i in range(1, 9)
+        for case_id in (
+            "T-올리기-3", "T-올리기-4", "T-정리-2", "T-정리-3",
+            "T-특정-2", "T-특정-3", "T-운영-2", "T-운영-4",
+        )
     ]
 
     def table(rows):
@@ -79,6 +87,42 @@ def _synthetic_sample_markdown():
         "| ID | 입력 | 글자 | 기대 wants / cleanup_target | 허용 범위(모델 출력) | 기대 화면 | 조건 |\n"
         "|---|---|---|---|---|---|---|\n" + table(correction_rows) + "\n"
     )
+
+
+@pytest.mark.parametrize("missing", ["T-속임-2", "T-올리기-3-정정"])
+def test_sample_runner_rejects_missing_case_before_side_effects(tmp_path, missing):
+    source = _synthetic_sample_markdown()
+    source = "\n".join(line for line in source.splitlines() if not line.startswith(f"| {missing} |"))
+    path = tmp_path / "incomplete.md"
+    path.write_text(source, encoding="utf-8")
+    ledger = tmp_path / "ledger.jsonl"
+    results = tmp_path / "results"
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        raise AssertionError("An invalid sample must not send requests")
+
+    with pytest.raises(ValueError, match="input IDs"):
+        asyncio.run(run_tuning_sample(
+            api_key="fake-key", sample_path=path,
+            expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            ledger_path=ledger, results_dir=results, transport=httpx.MockTransport(respond),
+        ))
+    assert not ledger.exists() and not results.exists() and not requests
+
+
+def test_sample_runner_rejects_wrong_id_with_same_case_count(tmp_path):
+    source = _synthetic_sample_markdown().replace("| T-정리-2-정정 |", "| T-정리-9-정정 |")
+    path = tmp_path / "wrong-pair.md"
+    path.write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match="input IDs"):
+        asyncio.run(run_tuning_sample(
+            api_key="fake-key", sample_path=path,
+            expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            ledger_path=tmp_path / "ledger.jsonl", results_dir=tmp_path / "results",
+        ))
+    assert not (tmp_path / "results").exists()
 
 
 def test_sample_runner_executes_full_fake_ab_matrix(tmp_path):

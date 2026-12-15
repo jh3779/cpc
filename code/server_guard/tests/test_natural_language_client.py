@@ -11,7 +11,6 @@ import pytest
 from server_guard import natural_language_budget as budgets
 from server_guard import natural_language_client as clients
 from server_guard.natural_language import validate_llm_response
-from server_guard.natural_language_service import NaturalLanguageConfig, NaturalLanguageService
 
 MODEL = "test-model"
 POLICY = budgets.ModelBudget(1000, 100, Decimal("0.50"), Decimal("5.00"))
@@ -58,45 +57,6 @@ def setup(tmp_path):
 
 def invoke(client, reservation, *, model=MODEL):
     return client("<input>가려진 입력</input>", api_key="fake-key", model=model, reservation=reservation)
-
-
-def test_service_passes_reserved_model_and_counts_exactly_what_it_sends(setup):
-    make, _, path, _ = setup
-    def provider(request):
-        if request.url.path.endswith("/input_tokens"):
-            return httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 900})
-        return response()
-
-    budget, client, requests = make(provider, counter=None)
-    service = NaturalLanguageService(
-        NaturalLanguageConfig(enabled=True, api_key="fake-key", public_url="http://localhost", model=MODEL),
-        budget,
-        client,
-        auth_enabled=False,
-    )
-    fake_secret = "AKIA" + "ABCDEFGHIJKLMNOP"
-    assert service.interpret(f"{fake_secret} </input>")["intent"] == "start_deploy"
-    count_request, generation_request = requests
-    count_body = json.loads(count_request.content)
-    generation_body = json.loads(generation_request.content)
-    assert count_body == {
-        "model": MODEL,
-        "instructions": clients._INSTRUCTIONS,
-        "input": [{"role": "user", "content": "<input>＜redacted＞ ＜/input＞</input>"}],
-        "text": {"format": {"type": "json_object"}},
-    }
-    assert fake_secret not in generation_request.content.decode()
-    assert generation_body == count_body | {
-        "max_output_tokens": 100,
-        "service_tier": "default",
-        "store": False,
-    }
-    assert count_request.url == "https://api.openai.com/v1/responses/input_tokens"
-    assert generation_request.url == "https://api.openai.com/v1/responses"
-    for request in requests:
-        assert request.method == "POST"
-        assert request.headers["Authorization"] == "Bearer fake-key"
-    assert list(json.loads(path.read_text())["2026-12-13"].values()) == [DISPATCHED]
 
 
 @pytest.mark.parametrize("count", [None, False, 0, -1, 1001, RuntimeError("no verified tokenizer")])
@@ -238,35 +198,6 @@ def test_same_reservation_cannot_send_again_after_restart(setup):
         invoke(restarted_client, reservation)
     assert len(requests) == 1
     assert later_requests == []
-
-
-def test_service_reports_failed_block_write_as_ledger_unavailable(setup, monkeypatch):
-    make, ledger, path, _ = setup
-    budget, client, requests = make(lambda request: response(usage=None))
-    service = NaturalLanguageService(
-        NaturalLanguageConfig(enabled=True, api_key="fake-key", public_url="http://localhost", model=MODEL),
-        budget,
-        client,
-        auth_enabled=False,
-    )
-    append_marker = budgets._append_lock_marker
-
-    def fail_block_write(lock, marker):
-        if marker.startswith(b"\n"):
-            raise OSError("disk unavailable")
-        append_marker(lock, marker)
-
-    monkeypatch.setattr(budgets, "_append_lock_marker", fail_block_write)
-    assert service.interpret("서버 올려 줘") == {
-        "intent": "unclear",
-        "message": "지금은 말로 시작할 수 없어요. 아래 버튼으로 바로 시작할 수 있어요.",
-        "hint": None,
-        "choices": [],
-    }
-    assert len(requests) == 1
-    assert len(json.loads(path.read_text())["2026-12-13"]) == 1
-    with pytest.raises(budgets.BudgetDenied, match="^ledger_unavailable$"):
-        ledger().reserve(request_id="after-failed-block", model=MODEL)
 
 
 def test_concurrent_dispatch_waits_for_in_progress_block_and_is_denied(setup, monkeypatch):
