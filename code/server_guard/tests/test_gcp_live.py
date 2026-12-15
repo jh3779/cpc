@@ -542,3 +542,22 @@ def test_main_passes_the_read_only_flag_to_setup_and_defaults_to_the_full_setup(
     assert gcp_live.main(["setup", "--approve", "--read-only", "--state", state]) == 0
     assert gcp_live.main(["setup", "--approve", "--state", state]) == 0
     assert got == [{"read_only": True}, {"read_only": False}]
+
+
+def test_read_only_setup_progress_lines_describe_only_what_it_really_makes(world, capsys):
+    # 소유자 승인이 `check` 준비까지라, 진행 로그가 쓰기 권한을 만드는 것처럼 보이면 실행자가 오해한다(#349 리뷰)
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    out = capsys.readouterr().out
+    step4 = next(line for line in out.splitlines() if line.startswith("4/7"))
+    step5 = next(line for line in out.splitlines() if line.startswith("5/7"))
+    assert "1개" in step4 and "3개" not in step4 and "삭제" not in step4
+    assert "삭제" not in step5 and "조건부" not in step5
+
+
+def test_full_setup_progress_lines_still_describe_all_three_roles_and_the_conditional_binding(world, capsys):
+    g, state = world
+    gcp_live.setup(PROJ, state)
+    out = capsys.readouterr().out
+    assert any(line.startswith("4/7") and "3개" in line for line in out.splitlines())
+    assert any(line.startswith("5/7") and "조건부" in line for line in out.splitlines())

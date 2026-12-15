@@ -192,7 +192,8 @@ def setup(project: str, state_path: str, *, read_only: bool = False) -> None:
     _note(state_path, st, "service_accounts", TESTER)
     _gcloud(["iam", "service-accounts", "create", TESTER, "--display-name=CPC 실행 시험(가장 전용)", f"--description=sg:{run_tag}"],
             project, what="시험 계정 만들기")
-    _say("4/7 맞춤 역할 3개(읽기·만들기·sg- 이름에만 삭제·중지·시작, 역할 ID에 실행 ID)")
+    _say("4/7 맞춤 역할 1개(읽기만, 역할 ID에 실행 ID)" if read_only else
+         "4/7 맞춤 역할 3개(읽기·만들기·sg- 이름에만 삭제·중지·시작, 역할 ID에 실행 ID)")
     custom_roles = ((ROLE_READ, "CPC 시험 읽기", PERMS_READ), (ROLE_CREATE, "CPC 시험 만들기", PERMS_CREATE),
                     (ROLE_MUTATE, "CPC 시험 sg- 삭제·중지·시작", PERMS_MUTATE))
     for base, title, perms in (custom_roles[:1] if read_only else custom_roles):                # 읽기 전용 준비는 읽기 역할만
@@ -200,7 +201,7 @@ def setup(project: str, state_path: str, *, read_only: bool = False) -> None:
         _gcloud(["iam", "roles", "create", roles[base], f"--title={title}", f"--description={run_tag}", f"--permissions={','.join(perms)}",
                  "--stage=GA"], project, what=f"맞춤 역할 {base} 만들기")
     member = f"serviceAccount:{_sa(TESTER, project)}"
-    _say("5/7 역할 바인딩(삭제·중지·시작은 조건부)")
+    _say("5/7 역할 바인딩(읽기)" if read_only else "5/7 역할 바인딩(삭제·중지·시작은 조건부)")
     for base in ((ROLE_READ,) if read_only else (ROLE_READ, ROLE_CREATE)):
         _note(state_path, st, "bindings", roles[base])
         _gcloud(["projects", "add-iam-policy-binding", project, f"--member={member}", f"--role=projects/{project}/roles/{roles[base]}",
