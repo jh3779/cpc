@@ -150,6 +150,21 @@ def test_count_and_generation_records_share_ids_with_their_completions(paths, is
         ledger_for(paths, issue).initialize()
 
 
+def test_tuning_count_limit_blocks_273rd_request_before_dispatch(paths):
+    requests = []
+    client = make_client(paths, 342, requests)
+    for _ in range(272):
+        assert count(client) == 10
+
+    restarted = make_client(paths, 342, requests)
+    with pytest.raises(ExperimentCallDenied, match="^call_limit$"):
+        count(restarted)
+
+    assert requests == ["/v1/responses/input_tokens"] * 272
+    entries = [json.loads(line) for line in paths[342].read_text().splitlines()][1:]
+    assert sum(entry.get("event") == "reserved" and entry.get("kind") == "count" for entry in entries) == 272
+
+
 def test_two_processes_cannot_reserve_the_last_generation(paths, monkeypatch):
     requests = []
     initial = make_client(paths, 340, requests)

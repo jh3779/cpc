@@ -22,6 +22,7 @@ except ImportError:
 
 _FINAL_PATH = Path("~/cpc-experiment/nl-final-121.jsonl")
 _GENERATION_LIMITS = {340: 121, 342: 272}
+_COUNT_LIMITS = {342: 272}
 _ADJUSTMENT_COST_CAP = Fraction(1, 10)
 CallKind = Literal["count", "generate"]
 _Response = TypeVar("_Response")
@@ -86,10 +87,13 @@ class ExperimentCallLedger:
             raise ExperimentCallDenied("invalid_config")
         call_id = uuid4().hex
         with self._locked():
-            contents, generations, pending, reserved_cost = self._read()
+            contents, generations, counts, pending, reserved_cost = self._read()
             if pending is not None:
                 raise ExperimentCallDenied("pending_call")
             if kind == "generate" and generations >= _GENERATION_LIMITS[self._issue]:
+                raise ExperimentCallDenied("call_limit")
+            count_limit = _COUNT_LIMITS.get(self._issue)
+            if kind == "count" and count_limit is not None and counts >= count_limit:
                 raise ExperimentCallDenied("call_limit")
             if self._issue == 342 and maximum_cost_usd is not None:
                 if reserved_cost is None:
@@ -122,7 +126,7 @@ class ExperimentCallLedger:
 
     def _finish(self, reservation: dict, event: str, details: dict) -> None:
         with self._locked():
-            contents, _, pending, _ = self._read()
+            contents, _, _, pending, _ = self._read()
             if pending != reservation:
                 raise ExperimentCallDenied("ledger_unavailable")
             self._write(contents, {
@@ -143,7 +147,7 @@ class ExperimentCallLedger:
         except (OSError, ValueError, RecursionError):
             raise ExperimentCallDenied("ledger_unavailable") from None
 
-    def _read(self) -> tuple[bytes, int, dict | None, Fraction | None]:
+    def _read(self) -> tuple[bytes, int, int, dict | None, Fraction | None]:
         contents = self._path.read_bytes()
         header, *events, trailing = contents.split(b"\n")
         if trailing or load_strict_json(header) != {"version": 2, "issue": self._issue}:
@@ -151,6 +155,7 @@ class ExperimentCallLedger:
 
         seen = set()
         generations = 0
+        counts = 0
         reserved_cost: Fraction | None = Fraction(0)
         pending = None
         failure_recorded = False
@@ -197,9 +202,11 @@ class ExperimentCallLedger:
                         reserved_cost += amount
                 else:
                     raise ValueError("Invalid reserved cost")
-            elif cost is not None:
-                raise ValueError("Unexpected count cost")
-        return contents, generations, pending, reserved_cost
+            else:
+                counts += 1
+                if cost is not None:
+                    raise ValueError("Unexpected count cost")
+        return contents, generations, counts, pending, reserved_cost
 
     def _write(self, contents: bytes, entry: dict, *, sync_directory: bool = False) -> None:
         line = (json.dumps(entry, separators=(",", ":")) + "\n").encode("utf-8")
