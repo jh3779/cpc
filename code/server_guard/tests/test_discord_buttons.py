@@ -26,7 +26,7 @@ class Clock:
         return self.t
 
 
-def make_desk(allow=None, *, login_members=None, administrators=None) -> tuple[ButtonDesk, Clock]:
+def make_desk(allow=None, *, login_members=None, administrators=None, database=None) -> tuple[ButtonDesk, Clock]:
     clock = Clock()
     approvers = allow if allow is not None else {OWNER: "owner"}
     members = login_members if login_members is not None else approvers.keys()
@@ -37,6 +37,7 @@ def make_desk(allow=None, *, login_members=None, administrators=None) -> tuple[B
         login_members=lambda: members,
         administrators=lambda: managers,
         now=clock,
+        database=database,
     ), clock
 
 
@@ -307,3 +308,117 @@ def test_late_or_future_interaction_is_not_recorded(age):
     assert click(desk, ids["approve"], OWNER, age=age).reason == "stale_interaction"
     assert desk.answer("req-1") is None
     assert click(desk, ids["approve"], OWNER).reason == "recorded"
+
+
+# ---------- 저장(SQLite): 다시 열어도 이어지고, 동시에 눌러도 확정은 하나 ----------
+def test_default_desk_is_in_memory_and_creates_no_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    desk, _ = make_desk()
+    try:
+        ids = register(desk)
+        assert click(desk, ids["approve"], OWNER).reason == "recorded"
+    finally:
+        desk.close()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_decision_survives_reopen_with_flags_and_first_click_still_wins(tmp_path):
+    database = tmp_path / "buttons.sqlite3"
+    desk, _ = make_desk({OWNER: "owner"}, database=database)
+    ids = register(desk, requester_id=OWNER)
+    first = click(desk, ids["approve"], OWNER)
+    desk.close()
+    assert first.reason == "recorded" and first.self_approval
+
+    desk, _ = make_desk({OWNER: "owner"}, database=database)
+    try:
+        assert desk.answer("req-1") == ("approve", "owner")
+        again = click(desk, ids["approve"], OWNER)
+        assert (again.reason, again.self_approval, again.manager_decision) == ("duplicate", True, False)
+        assert click(desk, ids["deny"], OWNER).reason == "already_decided"
+        with pytest.raises(ValueError):              # 다시 열어도 같은 요청 ID는 다시 올릴 수 없다
+            register(desk)
+    finally:
+        desk.close()
+
+
+def test_manager_decision_flag_is_kept_after_reopen(tmp_path):
+    database = tmp_path / "buttons.sqlite3"
+    roles = dict(allow={OWNER: "owner"}, login_members={OWNER, OWNER2}, administrators={OWNER2: "admin"})
+    desk, _ = make_desk(**roles, database=database)
+    ids = register(desk, requester_id=OWNER)
+    assert click(desk, ids["hold"], OWNER2).manager_decision
+    desk.close()
+
+    desk, _ = make_desk(**roles, database=database)
+    try:
+        assert desk.answer("req-1") == ("hold", "admin")
+        assert click(desk, ids["hold"], OWNER2).manager_decision
+    finally:
+        desk.close()
+
+
+def test_roles_are_not_stored_and_expiry_still_applies_after_reopen(tmp_path):
+    database = tmp_path / "buttons.sqlite3"
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
+    ids = register(desk)
+    assert click(desk, ids["approve"], OWNER).reason == "recorded"
+    desk.close()
+
+    desk, clock = make_desk({OWNER2: "owner2"}, database=database)   # 다시 열 때의 역할 목록이 기준이다
+    try:
+        assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+        clock.t = T0 + timedelta(minutes=31)
+        assert desk.answer("req-1") is None
+        assert click(desk, ids["approve"], OWNER2).reason == "expired"
+    finally:
+        desk.close()
+
+
+def _click_in_process(database, custom_id, user_id, ready, results):
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
+    try:
+        ready.wait(timeout=10)
+        results.put(click(desk, custom_id, user_id))
+    finally:
+        desk.close()
+
+
+def test_concurrent_processes_record_one_decision_and_reopen(tmp_path):
+    import multiprocessing
+
+    database = tmp_path / "buttons.sqlite3"
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
+    ids = register(desk)
+    desk.close()
+
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Barrier(2)
+    results = ctx.Queue()
+    workers = [
+        ctx.Process(target=_click_in_process, args=(database, ids[choice], user, ready, results))
+        for choice, user in (("approve", OWNER), ("deny", OWNER2))
+    ]
+    for worker in workers:
+        worker.start()
+    try:
+        clicks = [results.get(timeout=15) for _ in workers]
+        for worker in workers:
+            worker.join(timeout=5)
+            assert worker.exitcode == 0
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+            worker.join()
+        results.close()
+
+    assert sorted(c.reason for c in clicks) == ["already_decided", "recorded"]
+    winner = next(c for c in clicks if c.reason == "recorded")
+    winning_user, winning_name = (OWNER, "owner") if winner.decision == "approve" else (OWNER2, "owner2")
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
+    try:
+        assert desk.answer("req-1") == (winner.decision, winning_name)
+        assert click(desk, ids[winner.decision], winning_user).reason == "duplicate"
+    finally:
+        desk.close()
