@@ -1,12 +1,12 @@
-"""Discord 버튼 누름 검사(설계 「Discord 봇 설계」 5-2절, PR #329) — 네트워크를 쓰지 않는 순수 로직.
+"""Discord 2차 승인 버튼 누름 검사(설계 「Discord 봇 설계」 5-2절, PR #329) — 네트워크를 쓰지 않는 순수 로직.
 
 버튼을 올릴 때 선택마다 **추측할 수 없는 일회용 값**(custom_id)을 만들어 「대기 표」에 적고,
 누름이 들어오면 아래 순서로만 판단한다. Gateway 연결·메시지 올리기는 이 모듈 밖에서 한다.
 
 1. custom_id 모양 — 정해진 모양이 아니면 거절(`bad_custom_id`)
 2. 대기 표 조회 — 없는 값이면 거절(`unknown_button`). 요청 ID·선택은 custom_id가 아니라 **대기 표에서** 읽는다
-3. 누른 사람 — Discord 숫자 ID가 허용 목록에 있어야 한다(`not_allowed`). 봇 자신은 허용 목록에 넣을 수 없다
-4. 만료 — 서버 시계로 만료 시각 이후면 거절(`expired`)
+3. 누른 사람 — 로그인 허용 목록·승인자 목록·관리자 목록의 합집합으로 현재 팀원 수를 계산한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
+4. 만료와 누름 시각 — 만료된 요청 또는 3초가 지난 상호작용은 거절
 5. 기록 — 같은 사람의 같은 선택은 한 번만(`duplicate`)
 
 응답은 항상 첫 유효 누름으로 확정하고, 그 뒤 다른 누름은 거절한다(`already_decided`).
@@ -18,10 +18,10 @@ import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
-from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
 CUSTOM_ID_MAX = 100                                  # Discord 버튼 custom_id 길이 한도
@@ -29,12 +29,15 @@ EPHEMERAL = 1 << 6                                   # 메시지 플래그: 누�
 SNOWFLAKE = re.compile(r"^\d{15,20}$")               # discord_channel.SNOWFLAKE와 같은 모양
 _PREFIX = "cpc:v1:"
 _CUSTOM_ID = re.compile(r"^cpc:v1:[A-Za-z0-9_\-]{22}$")   # secrets.token_urlsafe(16) = 22자
+_DISCORD_EPOCH = datetime(2015, 1, 1, tzinfo=timezone.utc)
+_REPLY_WINDOW = timedelta(seconds=3)
 CHOICES = ("approve", "hold", "deny")
 
 _REFUSAL_KO = {
     "bad_custom_id": "알 수 없는 버튼입니다.",
     "unknown_button": "알 수 없는 버튼입니다. 이미 지난 요청일 수 있습니다.",
     "not_allowed": "이 요청에 답할 수 있는 사람으로 등록되어 있지 않습니다.",
+    "stale_interaction": "버튼 응답 시간이 지났습니다. 다시 눌러 주세요.",
     "expired": "답할 수 있는 시간이 지났습니다.",
     "already_decided": "이미 결정된 요청입니다.",
 }
@@ -46,31 +49,45 @@ class ClickResult:
     reason: str                                      # "recorded" · "duplicate" 또는 거절 이유
     request_id: str | None = None
     decision: str | None = None
+    self_approval: bool = False
+    manager_decision: bool = False                   # 유일한 승인자가 요청자인 다인 팀에서 관리자 대리 결정
 
 
 class ButtonDesk:
-    """같은 호스트의 작업자는 같은 로컬 SQLite 파일을 사용한다."""
+    """2차 승인 대기 표. 기본은 메모리이고, `database`에 경로를 주면 SQLite 파일에 둔다.
 
-    def __init__(self, bot_user_id: str, allowlist: Mapping[str, str] | Iterable[str],
-                 now: Callable[[], datetime], *, database: Path | None = None) -> None:
-        names = dict(allowlist) if isinstance(allowlist, Mapping) else {u: u for u in allowlist}
-        if not names:
-            raise ValueError("승인자 허용 목록이 비어 있습니다")
-        for uid in (bot_user_id, *names):
-            if not SNOWFLAKE.match(str(uid)):
-                raise ValueError("ID는 Discord 숫자 ID여야 합니다(사용자 이름·별명은 허용 목록에 쓸 수 없습니다)")
-        if bot_user_id in names:
-            raise ValueError("봇 자신은 승인자가 될 수 없습니다")
-        self.bot_user_id, self._names, self.now = bot_user_id, names, now
+    호출 측은 요청자의 연결된 Discord ID와 검증된 상호작용의 ID를 전달한다.
+    approvers·administrators·login_members는 누를 때마다 현재 역할 목록을 돌려준다(저장하지 않는다).
+    팀원 수는 로그인 허용 목록·승인자·관리자 ID의 합집합으로 계산한다.
+
+    경로를 주면 같은 호스트의 작업자가 같은 파일을 쓸 수 있고, 다시 열어도 유효 기간 안의 확정 응답을 읽는다.
+    누름 판정과 「첫 유효 응답 확정」은 한 쓰기 트랜잭션(`BEGIN IMMEDIATE`)에서 처리하므로
+    서로 다른 프로세스가 동시에 눌러도 확정은 하나뿐이다. 여러 호스트가 공유하는 저장소는 이 모듈의 범위 밖이다.
+    """
+
+    def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
+                 now: Callable[[], datetime], *, login_members: Callable[[], Iterable[str]],
+                 administrators: Callable[[], Mapping[str, str]], database: Path | None = None) -> None:
+        if not SNOWFLAKE.fullmatch(bot_user_id):
+            raise ValueError("봇 ID는 Discord 숫자 ID여야 합니다")
+        self.bot_user_id, self._approvers, self._login_members = bot_user_id, approvers, login_members
+        self._administrators, self.now = administrators, now
+        self._current_approvers()
+        self._current_login_members()
+        self._current_administrators()
         self._lock = Lock()
-        self._db = sqlite3.connect(database or ":memory:", timeout=1, check_same_thread=False)
+        self._db = sqlite3.connect(database or ":memory:", timeout=1, check_same_thread=False, isolation_level=None)
         self._db.executescript("""
             PRAGMA foreign_keys = ON;
             CREATE TABLE IF NOT EXISTS button_requests (
                 request_id TEXT PRIMARY KEY NOT NULL,
                 expires_at TEXT NOT NULL,
+                requester_id TEXT NOT NULL,
                 choice TEXT,
-                user_id TEXT
+                responder_id TEXT,
+                responder_name TEXT,
+                self_approval INTEGER NOT NULL DEFAULT 0,
+                manager_decision INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS buttons (
                 custom_id TEXT PRIMARY KEY NOT NULL,
@@ -81,7 +98,7 @@ class ButtonDesk:
         self.notes: list[str] = []
 
     def __repr__(self) -> str:
-        return f"ButtonDesk(approvers={len(self._names)})"
+        return "ButtonDesk()"                        # 역할 목록·ID를 로그에 남기지 않는다
 
     def close(self) -> None:
         with self._lock:
@@ -89,65 +106,129 @@ class ButtonDesk:
 
     @contextmanager
     def _write(self):
-        with self._lock, self._db:
+        """쓰기 트랜잭션 하나. 다른 프로세스의 쓰기는 이것이 끝난 뒤에 시작한다."""
+        with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
-            yield self._db
+            try:
+                yield self._db
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            else:
+                self._db.execute("COMMIT")
 
-    def register(self, request_id: str, choices: Iterable[str], *, expires_at: datetime) -> dict[str, str]:
-        """요청과 모든 버튼을 한 트랜잭션으로 등록한다."""
+    def _validate_role_ids(self, ids: Iterable[str], role: str) -> set[str]:
+        if isinstance(ids, (str, bytes)):
+            raise ValueError(f"{role} 목록은 Discord 사용자 ID의 묶음이어야 합니다")
+        values = set(ids)
+        if self.bot_user_id in values or any(not isinstance(uid, str) or not SNOWFLAKE.fullmatch(uid) for uid in values):
+            raise ValueError(f"{role}는 봇을 제외한 Discord 숫자 ID여야 합니다")
+        return values
+
+    def _current_approvers(self) -> dict[str, str]:
+        names = dict(self._approvers())
+        self._validate_role_ids(names, "승인자")
+        return names
+
+    def _current_login_members(self) -> set[str]:
+        return self._validate_role_ids(self._login_members(), "로그인 허용 목록")
+
+    def _current_administrators(self) -> dict[str, str]:
+        names = dict(self._administrators())
+        self._validate_role_ids(names, "관리자")
+        return names
+
+    # -- 올리기 --
+    def register(self, request_id: str, choices: Iterable[str], *, requester_id: str,
+                 expires_at: datetime) -> dict[str, str]:
+        """요청 하나의 버튼들을 대기 표에 적고 {선택: custom_id}를 돌려준다."""
+        if not SNOWFLAKE.fullmatch(requester_id) or requester_id == self.bot_user_id:
+            raise ValueError("요청자는 연결된 Discord 사용자여야 합니다")
         choices = tuple(choices)
         if not choices or any(c not in CHOICES for c in choices) or len(set(choices)) != len(choices):
             raise ValueError("선택은 approve·hold·deny 중에서 겹치지 않게 골라야 합니다")
-        with self._write() as db:
-            if expires_at <= self.now():
-                raise ValueError("이미 만료된 요청은 올릴 수 없습니다")
+        if expires_at <= self.now():
+            raise ValueError("이미 만료된 요청은 올릴 수 없습니다")
+        with self._write() as db:                    # 요청과 모든 버튼을 한 트랜잭션으로 올린다
             inserted = db.execute(
-                "INSERT INTO button_requests (request_id, expires_at) VALUES (?, ?) "
-                "ON CONFLICT(request_id) DO NOTHING", (request_id, expires_at.isoformat()),
+                "INSERT INTO button_requests (request_id, expires_at, requester_id) VALUES (?, ?, ?) "
+                "ON CONFLICT(request_id) DO NOTHING", (request_id, expires_at.isoformat(), requester_id),
             )
             if inserted.rowcount == 0:
                 raise ValueError("이미 올린 요청입니다")
-            buttons = {}
-            for choice in choices:
-                while True:
-                    custom_id = _PREFIX + secrets.token_urlsafe(16)
+            out: dict[str, str] = {}
+            for c in choices:
+                while True:                          # 128비트라 사실상 일어나지 않지만, 겹치면 다른 요청을 가리키게 된다
+                    cid = _PREFIX + secrets.token_urlsafe(16)
                     inserted = db.execute(
                         "INSERT INTO buttons VALUES (?, ?, ?) ON CONFLICT(custom_id) DO NOTHING",
-                        (custom_id, request_id, choice),
+                        (cid, request_id, c),
                     )
                     if inserted.rowcount == 1:
-                        buttons[choice] = custom_id
+                        out[c] = cid
                         break
-            return buttons
+            return out
 
-    def click(self, custom_id: Any, user_id: Any) -> ClickResult:
-        if not isinstance(custom_id, str) or not _CUSTOM_ID.fullmatch(custom_id):
+    # -- 누름 --
+    def click(self, custom_id: Any, user_id: Any, *, interaction_id: str) -> ClickResult:
+        if not isinstance(custom_id, str) or len(custom_id) > CUSTOM_ID_MAX or not _CUSTOM_ID.match(custom_id):
             return self._refuse("-", "bad_custom_id")
-        with self._write() as db:
+        with self._write() as db:                    # 판정과 확정을 한 트랜잭션에서 — 동시에 눌러도 확정은 하나
             row = db.execute(
-                "SELECT b.request_id, b.choice, r.expires_at, r.choice, r.user_id "
+                "SELECT b.request_id, b.choice, r.expires_at, r.requester_id, r.choice, r.responder_id, "
+                "r.self_approval, r.manager_decision "
                 "FROM buttons b JOIN button_requests r USING (request_id) WHERE b.custom_id = ?",
                 (custom_id,),
             ).fetchone()
             if row is None:
                 return self._refuse("-", "unknown_button")
-            rid, choice, expires_at, first_choice, first_user = row
+            (rid, choice, expires_at, requester_id, first_choice, first_user,
+             first_self_approval, first_manager_decision) = row
+            expires_at = datetime.fromisoformat(expires_at)
             uid = user_id if isinstance(user_id, str) else ""
-            if not SNOWFLAKE.fullmatch(uid) or uid == self.bot_user_id or uid not in self._names:
+            names = self._current_approvers()
+            administrators = self._current_administrators()
+            members = self._current_login_members() | set(names) | set(administrators)
+            one_person_project = len(members) == 1
+            requester_is_sole_approver = (
+                not one_person_project and len(names) == 1 and requester_id in names
+            )
+            manager_decision = False
+            if uid == requester_id:
+                if not one_person_project or uid not in names:
+                    return self._refuse(rid, "not_allowed")
+            elif requester_is_sole_approver:
+                if uid not in administrators:
+                    return self._refuse(rid, "not_allowed")
+                manager_decision = True
+            elif uid not in names:
                 return self._refuse(rid, "not_allowed")
-            if self.now() >= datetime.fromisoformat(expires_at):
+            now = self.now()
+            if now >= expires_at:
                 return self._refuse(rid, "expired")
+            if not isinstance(interaction_id, str) or not SNOWFLAKE.fullmatch(interaction_id):
+                return self._refuse(rid, "stale_interaction")
+            snowflake = int(interaction_id)
+            if snowflake >= 1 << 64:
+                return self._refuse(rid, "stale_interaction")
+            created_at = _DISCORD_EPOCH + timedelta(milliseconds=snowflake >> 22)
+            if not timedelta(0) <= now - created_at < _REPLY_WINDOW:
+                return self._refuse(rid, "stale_interaction")
             if first_choice is not None:
-                if (first_choice, first_user) == (choice, uid):
-                    return ClickResult(True, "duplicate", rid, choice)
+                if first_user == uid and first_choice == choice:
+                    return ClickResult(True, "duplicate", rid, choice,
+                                       bool(first_self_approval), bool(first_manager_decision))
                 return self._refuse(rid, "already_decided")
+            self_approval = uid == requester_id and choice == "approve"
             updated = db.execute(
-                "UPDATE button_requests SET choice = ?, user_id = ? WHERE request_id = ? AND choice IS NULL",
-                (choice, uid, rid),
+                "UPDATE button_requests SET choice = ?, responder_id = ?, responder_name = ?, "
+                "self_approval = ?, manager_decision = ? WHERE request_id = ? AND choice IS NULL",
+                (choice, uid, names[uid] if uid in names else administrators[uid],
+                 int(self_approval), int(manager_decision), rid),
             )
             if updated.rowcount != 1:
                 return self._refuse(rid, "already_decided")
-            return ClickResult(True, "recorded", rid, choice)
+            return ClickResult(True, "recorded", rid, choice, self_approval, manager_decision)
 
     def _refuse(self, request_id: str, reason: str) -> ClickResult:
         self.notes.append(f"{request_id}: {reason}")
@@ -157,21 +238,21 @@ class ButtonDesk:
     def answer(self, request_id: str) -> tuple[str, str] | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT choice, user_id, expires_at FROM button_requests WHERE request_id = ?",
+                "SELECT choice, responder_name, expires_at FROM button_requests WHERE request_id = ?",
                 (request_id,),
             ).fetchone()
-        if row is None:
+        if row is None or row[0] is None:
             return None
-        choice, uid, expires_at = row
-        if choice is None or uid not in self._names or self.now() >= datetime.fromisoformat(expires_at):
-            return None
-        return choice, self._names[uid]
+        choice, responder_name, expires_at = row
+        if self.now() >= datetime.fromisoformat(expires_at):
+            return None                              # 만료 뒤에는 응답 없음(discord_channel.answer와 같음)
+        return choice, responder_name
 
 
 def interaction_reply(result: ClickResult) -> dict[str, Any]:
-    """3초 안에 보낼 첫 답의 본문. 거절·중복은 누른 사람에게만, 처음 받은 누름은 메시지를 고친다(버튼 끄기는 호출하는 쪽)."""
+    """3초 안에 보낼 첫 답의 본문. 거절·중복은 누른 사람에게만, 처음 받은 누름은 메시지를 고치고 버튼을 제거한다."""
     no_ping = {"parse": []}
     if result.accepted and result.reason == "recorded":
-        return {"type": 7, "data": {"content": "답을 받았습니다 — 처리 중", "allowed_mentions": no_ping}}
+        return {"type": 7, "data": {"content": "답을 받았습니다 — 처리 중", "allowed_mentions": no_ping, "components": []}}
     text = "이미 받은 답입니다." if result.accepted else _REFUSAL_KO.get(result.reason, "처리할 수 없는 버튼입니다.")
     return {"type": 4, "data": {"content": text, "flags": EPHEMERAL, "allowed_mentions": no_ping}}
