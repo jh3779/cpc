@@ -22,13 +22,16 @@ LINE_OK = "로컬 검증 2026-12-02 03:27 · chore/agent-checkpoint-33 @ cebded6
 LINE_OLD = LINE_OK.replace("cebded6", OLD)
 
 FAKE_GH = """#!/bin/sh
-# 가짜 gh: `gh pr view <번호> --json ...` 와 (`--require-ci`용) 커밋의 check-runs **읽기**만 받아 미리 정한 JSON을 출력한다. 그 밖의 호출은 기록하고 실패한다.
+# 가짜 gh: `gh pr view <번호> --json ...` 와 (`--require-ci`용) 워크플로 ci.yml의 실행 목록·커밋의 check-runs **읽기**만 받아 미리 정한 JSON을 출력한다. 그 밖의 호출은 기록하고 실패한다.
 echo "$@" >> "$FAKE_GH_LOG"
 if [ "$1" = "api" ] && [ "$#" -eq 2 ]; then
   case "$2" in
     repos/{owner}/{repo}/commits/*/check-runs?per_page=100)
       if [ -n "${FAKE_RUNS_FAIL:-}" ]; then echo "HTTP 502" >&2; exit 1; fi
       cat "$FAKE_RUNS_JSON"; exit 0 ;;
+    repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=*\\&per_page=100)
+      if [ -n "${FAKE_WFRUNS_FAIL:-}" ]; then echo "HTTP 502" >&2; exit 1; fi
+      cat "$FAKE_WFRUNS_JSON"; exit 0 ;;
   esac
 fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
@@ -50,13 +53,15 @@ def gh(tmp_path):
     data = tmp_path / "pr.json"
 
     runs_file = tmp_path / "runs.json"
+    wf_file = tmp_path / "wfruns.json"
 
-    def check(body="", *args, head=HEAD, state="OPEN", draft=False, merge="CLEAN", fail=False, num="165", gh_bin=None, runs=None, runs_fail=False):
+    def check(body="", *args, head=HEAD, state="OPEN", draft=False, merge="CLEAN", fail=False, num="165", gh_bin=None, runs=None, runs_fail=False, wfruns=None, wfruns_fail=False):
         data.write_text(json.dumps({"headRefOid": head, "body": body, "state": state, "isDraft": draft, "mergeStateStatus": merge}), encoding="utf-8")
         runs_file.write_text(json.dumps({"check_runs": runs if runs is not None else []}), encoding="utf-8")
+        wf_file.write_text(json.dumps({"workflow_runs": wfruns if wfruns is not None else [wfrun()]}), encoding="utf-8")   # 기본: ci.yml 실행 하나(check suite 11)
         argv = [] if num is None else [num]
-        env = clean_env(GH_BIN=gh_bin or str(fake), FAKE_GH_JSON=str(data), FAKE_GH_LOG=str(log), FAKE_RUNS_JSON=str(runs_file),
-                        **({"FAKE_GH_FAIL": "1"} if fail else {}), **({"FAKE_RUNS_FAIL": "1"} if runs_fail else {}))
+        env = clean_env(GH_BIN=gh_bin or str(fake), FAKE_GH_JSON=str(data), FAKE_GH_LOG=str(log), FAKE_RUNS_JSON=str(runs_file), FAKE_WFRUNS_JSON=str(wf_file),
+                        **({"FAKE_GH_FAIL": "1"} if fail else {}), **({"FAKE_RUNS_FAIL": "1"} if runs_fail else {}), **({"FAKE_WFRUNS_FAIL": "1"} if wfruns_fail else {}))
         return subprocess.run(["bash", str(SCRIPT), *argv, *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
 
     check.log = log
@@ -218,8 +223,13 @@ def test_script_is_read_only_it_only_calls_gh_pr_view(gh):
 
 
 # ── --require-ci (D-116): 머리 SHA에 성공한 `verify` 실행이 있어야 한다. 읽기만 한다 ──
-def run(name="verify", status="completed", conclusion="success", started="2026-12-15T01:00:00Z", app="github-actions"):
-    return {"name": name, "status": status, "conclusion": conclusion, "started_at": started, "app": {"slug": app}}
+def run(name="verify", status="completed", conclusion="success", started="2026-12-15T01:00:00Z", app="github-actions", suite=11):
+    return {"name": name, "status": status, "conclusion": conclusion, "started_at": started, "app": {"slug": app}, "check_suite": {"id": suite}}
+
+
+def wfrun(suite=11, head=HEAD):
+    """워크플로 `ci.yml`의 실행 하나(GitHub의 workflow run). 그 실행이 만든 check suite의 id가 `check_suite_id`다."""
+    return {"id": suite * 100, "check_suite_id": suite, "head_sha": head, "path": ".github/workflows/ci.yml"}
 
 
 def test_require_ci_passes_with_a_successful_verify_run_on_the_head(gh):
@@ -232,6 +242,7 @@ def test_require_ci_asks_for_the_exact_head_sha(gh):
     gh(f"{LINE_OK}\n", "--require-ci", runs=[run()])
     calls = gh.log.read_text(encoding="utf-8").splitlines()
     assert f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/check-runs?per_page=100" in calls, calls
+    assert f"api repos/{{owner}}/{{repo}}/actions/workflows/ci.yml/runs?head_sha={HEAD}&per_page=100" in calls, calls
 
 
 @pytest.mark.parametrize("runs, needle", [
@@ -241,7 +252,7 @@ def test_require_ci_asks_for_the_exact_head_sha(gh):
     ([run(status="in_progress", conclusion=None)], "아직 끝나지 않았습니다"),
     ([run(conclusion="failure")], "success가 아닙니다(failure)"),
     ([run(conclusion="cancelled")], "success가 아닙니다(cancelled)"),
-    ([run(conclusion="skipped")], "success가 아닙니다(skipped)"),                                  # 건너뜀은 통과가 아니다
+    ([run(conclusion="skipped")], "성공한 CI(verify) 실행이 없습니다"),                             # 건너뜀은 통과가 아니다(실행한 적이 없는 것으로 본다)
     ([run(conclusion="success", started="2026-12-15T01:00:00Z"), run(conclusion="failure", started="2026-12-15T02:00:00Z")], "success가 아닙니다(failure)"),   # 가장 최근 실행이 기준
 ])
 def test_require_ci_fails_unless_the_latest_verify_run_succeeded(gh, runs, needle):
@@ -252,6 +263,40 @@ def test_require_ci_fails_unless_the_latest_verify_run_succeeded(gh, runs, needl
 def test_require_ci_accepts_a_later_success_after_an_earlier_failure(gh):
     runs = [run(conclusion="failure", started="2026-12-15T01:00:00Z"), run(conclusion="success", started="2026-12-15T02:00:00Z")]
     assert gh(f"{LINE_OK}\n", "--require-ci", runs=runs).returncode == 0
+
+
+# ── 출처 고정(자동 리뷰 필수 보완 ②): 이름이 `verify`이고 앱이 github-actions여도 **ci.yml이 만든 실행**이 아니면 인정하지 않는다 ──
+def test_a_verify_job_from_another_workflow_is_not_accepted(gh):
+    foreign = run(suite=22)                                              # 같은 이름·같은 앱, 그러나 ci.yml의 실행(suite 11)이 아니다
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=[foreign])
+    assert r.returncode == 1 and "성공한 CI(verify) 실행이 없습니다" in r.stdout, out(r)
+
+
+def test_a_later_foreign_success_does_not_mask_a_failed_ci_yml_run(gh):
+    runs = [run(conclusion="failure", started="2026-12-15T01:00:00Z", suite=11), run(conclusion="success", started="2026-12-15T02:00:00Z", suite=22)]
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=runs)
+    assert r.returncode == 1 and "success가 아닙니다(failure)" in r.stdout, out(r)
+
+
+def test_no_ci_yml_run_for_the_head_means_none_even_with_a_matching_name(gh):
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=[run()], wfruns=[])
+    assert r.returncode == 1 and "성공한 CI(verify) 실행이 없습니다" in r.stdout, out(r)
+
+
+def test_a_ci_yml_run_of_another_commit_is_not_accepted(gh):
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=[run()], wfruns=[wfrun(head="0" * 40)])
+    assert r.returncode == 1 and "성공한 CI(verify) 실행이 없습니다" in r.stdout, out(r)
+
+
+def test_a_later_skipped_run_from_another_label_does_not_undo_a_success(gh):
+    runs = [run(conclusion="success", started="2026-12-15T01:00:00Z", suite=11), run(conclusion="skipped", started="2026-12-15T02:00:00Z", suite=12)]
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=runs, wfruns=[wfrun(11), wfrun(12)])
+    assert r.returncode == 0 and "CI(verify) 성공" in r.stdout, out(r)
+
+
+def test_a_failed_workflow_runs_lookup_is_exit_2_not_a_verdict(gh):
+    r = gh(f"{LINE_OK}\n", "--require-ci", runs=[run()], wfruns_fail=True)
+    assert r.returncode == 2 and "워크플로 실행 조회가 실패" in r.stderr and "✅" not in r.stdout, out(r)
 
 
 def test_require_ci_does_not_hide_a_sha_mismatch(gh):
@@ -269,9 +314,38 @@ def test_a_failed_check_runs_lookup_is_exit_2_not_a_verdict(gh):
     assert r.returncode == 2 and "check-runs 조회가 실패" in r.stderr and "✅" not in r.stdout, out(r)
 
 
-def test_the_only_api_call_in_the_script_is_a_read_of_check_runs():
+def test_the_only_api_calls_in_the_script_are_reads_of_ci_yml_runs_and_check_runs():
     src = SCRIPT.read_text(encoding="utf-8")
     api_calls = [ln for ln in src.splitlines() if '"$GH" api' in ln and not ln.lstrip().startswith("#")]
-    assert len(api_calls) == 1 and "check-runs" in api_calls[0], api_calls
-    for forbidden in ("-X ", "--method", "--input", "-f ", "-F ", "--field"):
-        assert forbidden not in api_calls[0], forbidden                                          # 읽기(GET)만
+    assert len(api_calls) == 2 and "actions/workflows/ci.yml/runs" in api_calls[0] and "check-runs" in api_calls[1], api_calls
+    for call in api_calls:
+        for forbidden in ("-X ", "--method", "--input", "-f ", "-F ", "--field"):
+            assert forbidden not in call, forbidden                                              # 읽기(GET)만
+
+
+# ── 문서 정합성(자동 리뷰 필수 보완 ①): 병합 절차를 적은 곳은 CI를 켠 뒤의 조건(--require-ci)을 함께 적는다 ──
+def _tracked_markdown():
+    names = subprocess.run(["git", "ls-files", "*.md"], cwd=ROOT, env=clean_env(), capture_output=True, text=True, check=True).stdout.split("\n")
+    skip = {"docs/01_canonical/결정-기록.md", ".agent/DECISIONS.md"}                      # 날짜가 붙은 결정 기록은 그때의 문장을 바꾸지 않는다(보탬으로 잇는다)
+    return [n for n in names if n and n not in skip and (ROOT / n).is_file()]
+
+
+def test_every_merge_procedure_line_names_require_ci_after_the_ci_is_turned_on():
+    bad = []
+    for name in _tracked_markdown():
+        for no, line in enumerate((ROOT / name).read_text(encoding="utf-8").splitlines(), 1):
+            if "check_pr_sha" in line and "--merge-ready" in line and "--require-ci" not in line and not line.startswith("bash scripts/check_pr_sha.sh"):
+                bad.append(f"{name}:{no}")
+    assert not bad, f"병합 절차에 --require-ci가 빠졌습니다(CI를 켠 뒤에는 필요 — D-116): {bad}"
+
+
+def test_the_stacked_pr_merge_step_and_the_emergency_path_check_verify_not_the_removed_checks():
+    text = (ROOT / "docs" / "05_execution" / "브랜치-규칙.md").read_text(encoding="utf-8")
+    d_row = next(ln for ln in text.splitlines() if ln.startswith("| (d) 병합 직전"))
+    assert "--require-ci" in d_row, d_row                                                       # 스택 PR 병합 직전 절차
+    urgent = text.split("## 7. 급할 때", 1)[1].split("\n## ", 1)[0]
+    assert "`checks`·`pytest` ✅를 직접 확인" not in urgent and "verify" in urgent, urgent       # 삭제된 검사 이름 대신 현재 머리의 verify
+    context = (ROOT / ".agent" / "PROJECT_CONTEXT.md").read_text(encoding="utf-8")
+    assert any("--merge-ready" in ln and "--require-ci" in ln for ln in context.splitlines() if "PR 병합" in ln), "PROJECT_CONTEXT 병합 조건"
+    decisions = (ROOT / ".agent" / "DECISIONS.md").read_text(encoding="utf-8")
+    assert any("--require-ci" in ln and "보탬 (2026-12-15" in ln for ln in decisions.splitlines()), "DEC-001 보탬(2026-12-15)"

@@ -3,7 +3,7 @@ name: ci
 #  - 다시 돌리려면 라벨을 뗐다 다시 붙이거나, 수동 실행: `gh workflow run ci.yml --ref <브랜치>` (Actions 탭의 Run workflow 버튼도 같다).
 #  - 작업은 마지막 한 번의 푸시와 상관없이 **그 브랜치 머리**를 검사한다. 병합 전 `main` 포함(DEC-020)이 지켜지면 병합 결과와 같다.
 #  - 필수 상태 검사로 걸지 않는다: 라벨이 없어 작업이 건너뛰어지면 GitHub는 「건너뜀」을 통과로 취급할 수 있다(⚠️ 일반 동작, 이 저장소에서 시험하지 않음).
-#    대신 병합 직전에 `bash scripts/check_pr_sha.sh <번호> --merge-ready --require-ci`가 「머리 SHA에 성공한 verify 실행이 있는가」를 확인한다.
+#    대신 병합 직전에 `bash scripts/check_pr_sha.sh <번호> --merge-ready --require-ci`가 「머리 SHA에서 이 워크플로(ci.yml)가 만든 verify 실행이 성공했는가」를 확인한다.
 # 청구는 작업마다 1분 단위 올림이라 문서 검사와 코드 시험을 한 작업으로 합쳤다. 코드 변경이 없는 PR은 시험 단계를 건너뛴다(작업은 항상 상태를 보고한다).
 on:
   pull_request:
