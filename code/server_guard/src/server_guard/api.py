@@ -921,6 +921,68 @@ def cleanup_create_backup(plan_id: str, request: Request, req: CleanupClientIn |
     return _recorded_backup(plan_id, _cleanup_plan_out(plan_id), _uid(request))
 
 
+class ExtraItemOut(BaseModel):
+    resourceId: str
+    kind: str
+    tags: list[list[str]]                  # 뜻을 아는 태그(`env`·`expires`·`keep`·`owner`)만 값을 보인다 — 외부 입력이라 화면이 구별해 표시한다
+    unrecognizedTagKeys: list[str]         # 나머지 태그는 키 이름만
+    digest: str | None                     # 확인 요청에 되돌려 보내는 값(읽지 못한 자원은 None)
+    decision: str | None                   # 지금 지문에 유효한 확인("cleanup"·"keep"), 없으면 None
+    status: str
+
+
+class ExtraListOut(BaseModel):
+    items: list[ExtraItemOut]
+    unreadableKinds: list[str]
+    backupBlocked: bool
+
+
+class ExtraConfirmIn(BaseModel):
+    resourceId: str
+    kind: str
+    choice: str                            # "cleanup" | "keep"
+    digest: str                            # 화면에 보여 준 지문 — 서버가 다시 읽은 지문과 다르면 409
+    expected_mode: str | None = None       # 다른 위험 요청과 같다: engine에서는 화면이 직전에 다시 받은 서버 모드·인스턴스가 필요하다
+    server_instance: str | None = None
+
+
+def _extra_out(status: Any) -> ExtraListOut:
+    return ExtraListOut(
+        items=[ExtraItemOut(resourceId=r.resource_id, kind=r.kind, tags=[[k, v] for k, v in r.tags], unrecognizedTagKeys=list(r.unrecognized_tag_keys),
+                            digest=r.digest, decision=r.decision, status=r.status) for r in status.rows],
+        unreadableKinds=list(status.unreadable_kinds), backupBlocked=status.backup_blocked)
+
+
+@app.get("/api/cleanup/{plan_id}/extra", response_model=ExtraListOut)
+def cleanup_extra_list(plan_id: str, request: Request) -> ExtraListOut:
+    """CPC가 만들지 않은 자원(추가 자원)의 목록과 근거. 추가 자원 확인을 지원하지 않는 모드(mock·aws)는 빈 목록이다 — 화면은 섹션을 숨긴다."""
+    _cleanup_open()
+    _own(request, plan_id)
+    cb = BACKEND.cleanup
+    if cb is None or not cb.extras:
+        return ExtraListOut(items=[], unreadableKinds=[], backupBlocked=False)
+    try:
+        return _extra_out(cb.extra_status(plan_id))
+    except WebActionError as exc:
+        raise _http(exc) from None
+
+
+@app.post("/api/cleanup/{plan_id}/extra", response_model=ExtraListOut)
+def cleanup_extra_confirm(plan_id: str, req: ExtraConfirmIn, request: Request) -> ExtraListOut:
+    """자원 하나를 정리·보존으로 확인한다. **정리 확인은 삭제 승인이 아니다** — 이 자원은 백업·복원 검사·사람 승인·게이트를 그대로 거친다."""
+    _cleanup_open()
+    _own(request, plan_id)
+    cb = BACKEND.cleanup
+    if cb is None or not cb.extras:
+        raise HTTPException(409, "이 서버 모드에서는 추가 자원 확인을 지원하지 않아요.")
+    _check_client(req.expected_mode, req.server_instance)
+    try:
+        out = _extra_out(cb.confirm_extra(plan_id, req.resourceId, req.kind, req.choice, req.digest, _approver(request)[0]))
+    except WebActionError as exc:
+        raise _http(exc) from None
+    return out
+
+
 class CleanupBackupRowOut(BaseModel):
     name: str
     retention: str

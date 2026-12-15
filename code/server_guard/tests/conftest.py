@@ -86,3 +86,13 @@ def _approved_team_account_file(tmp_path_factory, monkeypatch):
     f = tmp_path_factory.mktemp("team-acct") / "approved_team_account_id"
     f.write_text("123456789012\n")
     monkeypatch.setenv("SERVER_GUARD_APPROVED_TEAM_ACCOUNT_FILE", str(f))
+
+
+def keep_extras(client, plan_id, guard, headers=None, choice="keep"):
+    """engine 모드의 정리 흐름은 CPC가 만들지 않은 자원(추가 자원)을 소유자가 확인하기 전에는 백업을 만들지 않는다(#330) — 이 시험이 보려는 흐름으로 가기 전에 확인해 둔다."""
+    body = client.get(f"/api/cleanup/{plan_id}/extra", headers=headers).json()
+    for it in body["items"]:
+        if it["status"] in ("unconfirmed", "changed"):
+            r = client.post(f"/api/cleanup/{plan_id}/extra", json={"resourceId": it["resourceId"], "kind": it["kind"], "choice": choice, "digest": it["digest"], **guard},
+                            headers=headers)
+            assert r.status_code == 200, r.text

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[1]
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-CI_WORKFLOW = REPO / ".github" / "workflows" / "code-tests.yml"
+CI_WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
 PINNED_PYTHON = "3.12"                                                          # D-075: .python-version·CI가 같은 값을 쓴다
 
 Pin = tuple[tuple[str, ...], str]                                               # (정렬한 extra, 버전)

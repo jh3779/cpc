@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, web_backend as wb  # noqa: E402
 from server_guard.port import AccessDenied  # noqa: E402
+from conftest import keep_extras  # noqa: E402
 
 ORIGIN = {"origin": "http://localhost:5173"}
 
@@ -44,6 +45,7 @@ def test_the_view_reflects_what_the_cleanup_flow_of_the_same_plan_did(monkeypatc
     c.get(f"/api/cleanup/{pid}")
     back = api.BACKEND
     guard = {"expected_mode": "engine", "server_instance": back.instance}
+    keep_extras(c, pid, guard, ORIGIN)
     c.post(f"/api/cleanup/{pid}/backup", json=guard, headers=ORIGIN)
     c.post(f"/api/cleanup/{pid}/approval?context=initial", json={**guard, "action": "approve", "checked": True}, headers=ORIGIN)
     body = c.get("/api/ops/status", params={"plan_id": pid}).json()
@@ -131,6 +133,7 @@ def test_the_operations_and_cleanup_screens_fall_back_to_the_same_plan_id(monkey
     c = client(monkeypatch)
     c.get(f"/api/cleanup/{pid}")
     guard = {"expected_mode": "engine", "server_instance": api.BACKEND.instance}
+    keep_extras(c, pid, guard, ORIGIN)
     c.post(f"/api/cleanup/{pid}/backup", json=guard, headers=ORIGIN)
     c.post(f"/api/cleanup/{pid}/approval?context=initial", json={**guard, "action": "approve", "checked": True}, headers=ORIGIN)
     assert c.get("/api/ops/status", params={"plan_id": pid}).json()["server_state"] == "stopped"
