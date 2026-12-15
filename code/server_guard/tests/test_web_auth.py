@@ -206,6 +206,8 @@ OTHER_PLAN_CALLS = [
     ("POST", "/api/ops/{p}/stop", lambda p: {"resource_id": "i-0001", "checked": True}),
     ("POST", "/api/ops/{p}/start", lambda p: {"resource_id": "i-0001", "checked": True}),
     ("POST", "/api/ops/{p}/retention", lambda p: {"resource_id": f"/aws/lambda/{p[:40]}-test", "checked": True}),
+    ("GET", "/api/cleanup/{p}/extra", None),                                                    # 추가 자원 확인(#330)
+    ("POST", "/api/cleanup/{p}/extra", lambda p: {"resourceId": "vol-0001", "kind": "volume", "choice": "keep", "digest": "x"}),
 ]
 
 
