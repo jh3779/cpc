@@ -72,6 +72,11 @@
 | `natural_language_budget.py` | 자연어 호출의 일일 비용 예약, 일회용 전송 승인, 일일 차단 원장 |
 | `natural_language_service.py` | 입력 검사와 호출 제한, 자연어 응답과 실패 안내 구성 |
 | `natural_language_client.py` | 자연어 전용 HTTP 요청, 모델별 입력 토큰 계량과 응답 비용 검증. API는 기본 비활성이며 서버 시작 전에 `configure_natural_language`로 모델 정책·원장 경로·검증된 계량기를 공급하고 `SERVER_GUARD_NATURAL_LANGUAGE_ENABLED=1`을 설정해야 한다 |
+| `natural_language_experiment_comparison.py` | #342 A/B 비교 결과와 설정 선택 기준의 비교 |
+| `natural_language_experiment_ledger.py` | 자연어 실험 호출 한도, 계량·생성 예약과 결과를 JSONL 원장에 기록 |
+| `natural_language_experiment_scorer.py` | #342 실험 응답의 형식 적합성과 모델 분류를 별도로 채점 |
+| `natural_language_tuning.py` | 고정 표본을 두 출력 설정으로 실행하는 #342 조정 실험 흐름 |
+| `natural_language_tuning_sample.py` | 조정 전용 표본 Markdown을 읽어 사례와 기대값을 검증 |
 
 ## 실행
 
