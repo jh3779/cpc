@@ -204,6 +204,7 @@ async def run_tuning_sample(
     ledger_path: Path = TUNING_LEDGER_PATH,
     transport: httpx.AsyncBaseTransport | None = None,
     results_dir: Path = TUNING_RESULTS_DIR,
+    run_context: Mapping[str, str | None] | None = None,
 ) -> TuningRun:
     """Verify the pinned adjustment sample, construct TuningInputs, and run its A/B matrix."""
     sample = load_tuning_sample(sample_path, expected_sha256=expected_sha256)
@@ -214,6 +215,7 @@ async def run_tuning_sample(
         ledger_path=ledger_path,
         transport=transport,
         results_dir=results_dir,
+        run_context=run_context,
         sample_metadata={
             "version": sample.version,
             "sha256": sample.sha256,

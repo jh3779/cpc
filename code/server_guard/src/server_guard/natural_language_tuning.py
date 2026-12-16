@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from base64 import b64encode
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -47,6 +48,13 @@ async def run_tuning_case(
     archive_response: Callable[[httpx.Response, str], None] | None = None,
 ) -> Grade:
     """초기화된 #342 원장에 예약하고, 확정한 조건으로 한 회차를 처리한다."""
+    def guarded_archive(response: httpx.Response, call_id: str) -> None:
+        assert archive_response is not None
+        if _contains_key(response.content, api_key):
+            # 기존 원문 저장 실패 경로가 고정된 사유를 기록하고 예약을 유지한다.
+            raise OSError
+        archive_response(response, call_id)
+
     return await run_experiment_case(
         ledger=ExperimentCallLedger(342, path=ledger_path),
         api_key=api_key,
@@ -59,7 +67,7 @@ async def run_tuning_case(
         repetition=repetition,
         transport=transport,
         reasoning_effort="none",
-        archive_response=archive_response,
+        archive_response=guarded_archive if archive_response is not None else None,
     )
 
 
@@ -107,6 +115,22 @@ def _create_response_archive(path: Path) -> None:
         os.close(directory_fd)
 
 
+_JSON_STRING = re.compile(r'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"')
+
+
+def _contains_key(body: bytes, api_key: str) -> bool:
+    if not api_key:
+        return False
+    forms = {api_key, *(json.dumps(api_key, ensure_ascii=ascii_only)[1:-1] for ascii_only in (True, False))}
+    if any(form.encode("utf-8") in body for form in forms):
+        return True
+    # JSON 문자열에서 \uXXXX 등 다른 이스케이프 표기도 풀고 부분 문자열만 비교한다.
+    return any(
+        any(form in json.loads(token[0]) for form in forms)
+        for token in _JSON_STRING.finditer(body.decode("utf-8", errors="replace"))
+    )
+
+
 def _archive_response(path: Path, response: httpx.Response, call_id: str) -> None:
     record = {"call_id": call_id, "status_code": response.status_code}
     try:
@@ -130,6 +154,7 @@ async def run_tuning_comparison(
     transport: httpx.AsyncBaseTransport | None = None,
     results_dir: Path = TUNING_RESULTS_DIR,
     sample_metadata: Mapping[str, str] | None = None,
+    run_context: Mapping[str, str | None] | None = None,
 ) -> TuningRun:
     """호출자가 제공한 한 차례의 입력을 A/B로 짝지어 실행하고 별도 모듈에서 비교한다."""
     kinds = {input_id: case.kind for input_id, case in inputs.items()}
@@ -155,6 +180,8 @@ async def run_tuning_comparison(
     }
     if sample_metadata is not None:
         record["sample"] = dict(sample_metadata)
+    if run_context is not None:
+        record["run_context"] = dict(run_context)
     _create_response_archive(archive_path)
     _write_result(result_path, record | {"status": "in_progress"})
     a: dict[Call, Grade] = {}
