@@ -44,7 +44,7 @@ def test_self_approval_depends_on_the_member_count_not_the_approver_count():
     # 팀원이 둘인데 승인자가 한 명(요청자 본인) — 본인 승인으로 끝나지 않는다(㊶)
     two = Roster(members=frozenset({"alice", "bob"}), approvers=frozenset({"alice"}), admins=frozenset({"alice"}))
     d = ask(two, "alice", "alice")
-    assert d.outcome == "deny" and d.audit is None
+    assert d.outcome == "hold" and d.audit is None                 # 독립된 결정자가 없어 대기
 
 
 def test_an_outsider_cannot_approve_a_one_person_teams_request():
@@ -67,10 +67,9 @@ def test_when_the_requester_is_the_only_approver_another_member_cannot_decide():
 
 def test_when_the_requester_is_the_only_approver_and_the_only_admin_the_request_waits():
     roster = Roster(members=frozenset({"alice", "bob"}), approvers=frozenset({"alice"}), admins=frozenset({"alice"}))
-    for who in ("alice", "bob"):
+    for who in ("alice", "bob"):                                   # 요청자 본인이 눌러도 거부로 끝내지 않고 대기로 둔다
         d = ask(roster, "alice", who)
-        assert d.outcome in ("hold", "deny")
-    assert ask(roster, "alice", "bob").outcome == "hold" and ask(roster, "alice", "bob").code == "no_independent_decider"
+        assert (d.outcome, d.code) == ("hold", "no_independent_decider")
 
 
 def test_an_admin_who_is_not_a_member_does_not_count_as_a_decider():
@@ -117,3 +116,56 @@ def test_an_empty_roster_holds():
 def test_an_approver_who_left_the_team_cannot_approve():
     roster = Roster(members=frozenset({"alice", "carol"}), approvers=frozenset({"bob", "carol"}), admins=frozenset({"carol"}))
     assert ask(roster, "alice", "bob").code == "not_approver"
+
+
+def test_a_one_person_team_whose_only_member_is_not_an_approver_holds():
+    roster = Roster(members=frozenset({"solo"}), approvers=frozenset(), admins=frozenset())
+    d = ask(roster, "solo", "solo")
+    assert d.outcome == "hold" and d.audit is None
+    other = Roster(members=frozenset({"solo"}), approvers=frozenset({"alice"}), admins=frozenset())
+    assert ask(other, "solo", "solo").outcome == "hold"
+
+
+def test_a_departed_approver_left_in_the_list_does_not_block_the_admin_decision():
+    roster = Roster(members=frozenset({"alice", "carol"}), approvers=frozenset({"alice", "ghost"}), admins=frozenset({"carol"}))
+    d = ask(roster, "alice", "carol")
+    assert (d.outcome, d.audit) == ("approve", "관리자 결정")
+    assert ask(roster, "alice", "ghost").outcome != "approve"
+
+
+def test_a_departed_approver_left_in_the_list_does_not_make_a_self_approval():
+    roster = Roster(members=frozenset({"alice", "carol"}), approvers=frozenset({"alice", "ghost"}), admins=frozenset())
+    assert ask(roster, "alice", "alice").outcome != "approve"
+
+
+def _people_sets():
+    names = ("a", "b", "c")
+    for mask in range(8):
+        yield frozenset(n for i, n in enumerate(names) if mask >> i & 1)
+
+
+def test_exhaustive_invariants_over_every_small_roster():
+    """사람 셋(+빈 값)으로 만들 수 있는 모든 명단·요청자·승인자 조합에서 승인이 나는 조건을 한꺼번에 검사한다."""
+    ids = ("", "a", "b", "c")
+    checked = approved = 0
+    for members in _people_sets():
+        for approvers in _people_sets():
+            for admins in _people_sets():
+                roster = Roster(members, approvers, admins)
+                eff = approvers & members
+                for requester in ids:
+                    for approver in ids:
+                        d = ask(roster, requester, approver, link=lambda _a: True)
+                        checked += 1
+                        if d.outcome != "approve":
+                            assert d.audit is None
+                            continue
+                        approved += 1
+                        assert requester and approver and requester in members and approver in members
+                        if approver == requester:                  # 본인 승인은 팀원이 한 명이고 그가 승인자일 때뿐
+                            assert members == {approver} and approver in approvers and d.audit == "본인 승인"
+                        elif d.audit == "관리자 결정":
+                            assert approver in admins and eff == {requester}
+                        else:
+                            assert d.audit == "승인" and approver in eff and eff != {requester}
+    assert checked == 8 * 8 * 8 * 16 and approved > 0
