@@ -683,6 +683,18 @@ def test_boot_disk_also_keeps_the_original_tags():
     assert cloud.get("sg-web-1", "volume").tags == TAGS
 
 
+def test_run_labels_go_on_every_server_and_disk_it_creates():
+    # 실행 ID 라벨이 빠지면 `teardown`이 이번 실행이 만든 것을 소유 확인할 수 없다(#343 팀원 리뷰)
+    fake = FakeGcp()
+    cloud = GcpCloud(config_from_env(PROJ, ENV), transport=fake, token=lambda: "tok", run_labels={"sg-run": "abcd1234"})
+    cloud.create(_spec("instance", "sg-web-1", data_volume_gb=10))
+    cloud.create(_spec("volume", "sg-disk-1"))
+    (server,) = _posted(fake, f"/zones/{ZONE}/instances")
+    (disk,) = _posted(fake, f"/zones/{ZONE}/disks")
+    labelled = [server, disk] + [d["initializeParams"] for d in server["disks"]]
+    assert len(labelled) == 4 and all(body["labels"]["sg-run"] == "abcd1234" for body in labelled)
+
+
 def test_a_missing_name_gets_a_prefixed_random_one():
     cloud, _ = make()
     vm, disk = cloud.create(_spec("instance")), cloud.create(_spec("volume"))
