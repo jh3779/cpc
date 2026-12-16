@@ -132,6 +132,10 @@ def test_mutate_condition_only_opens_sg_names():
     assert not any("setIamPolicy" in p for p in gcp_live.PERMS_READ + gcp_live.PERMS_CREATE + gcp_live.PERMS_MUTATE)
 
 
+SA_DENIED = ("ERROR: (gcloud.iam.service-accounts.describe) PERMISSION_DENIED: Permission 'iam.serviceAccounts.get' denied on resource "
+             "(or it may not exist).\n  reason: IAM_PERMISSION_DENIED")
+
+
 class FakeGcloud:
     """gcloud 명령을 메모리 세계로 흉내 낸다(setup·teardown이 쓰는 것만). `fail`에 든 명령 조각이 들어간 호출은 권한 오류로, `noop`은
     성공을 돌려주지만 아무것도 하지 않는다(조용한 실패). `die_after`는 그 조각의 호출이 **실행된 뒤** 프로세스가 죽은 것처럼 예외를 낸다."""
@@ -149,6 +153,7 @@ class FakeGcloud:
         self.die_after: str | None = None
         self.timeout_on: str | None = None
         self.calls: list[str] = []
+        self.gone: set[str] = set()              # 지운 서비스 계정 이메일
 
     def __call__(self, cmd, **kw):
         import subprocess as sp
@@ -179,15 +184,21 @@ class FakeGcloud:
             self.enabled |= {c for c in a[2:] if not c.startswith("--")}; return ok()
         if a[:2] == ["services", "disable"]:
             self.enabled -= {c for c in a[2:] if not c.startswith("--")}; return ok()
+        if a[:3] == ["iam", "service-accounts", "list"]:
+            return ok(json.dumps([{"email": e, "description": d} for e, d in self.sas.items()]))
         if a[:2] == ["iam", "service-accounts"]:
             verb, target = a[2], a[3]
             email = target if "@" in target else f"{target}@{PROJ}.iam.gserviceaccount.com"
             if verb == "describe":
+                if email in self.gone:                       # 2026-12-16 실제 GCP: 지운 계정은 NOT_FOUND가 아니라 권한 거부로 답했다
+                    return sp.CompletedProcess(cmd, 1, "", SA_DENIED)
                 return ok(json.dumps({"email": email, "description": self.sas[email]})) if email in self.sas else nf
             if verb == "create":
-                self.sas[email] = opt("--description"); return ok()
+                self.sas[email] = opt("--description"); self.gone.discard(email); return ok()
             if verb == "delete":
-                return ok(self.sas.pop(email) and "") if email in self.sas else nf
+                if email not in self.sas:
+                    return nf
+                del self.sas[email]; self.gone.add(email); return ok()
             return ok()
         if a[:2] == ["iam", "roles"]:
             verb, r = a[2], a[3]
@@ -495,6 +506,36 @@ def test_read_only_setup_then_teardown_leaves_nothing_and_turns_off_only_the_api
     assert not _left(left), left
     assert not g.sas and not g.bindings and all(r["deleted"] for r in g.roles.values())
     assert g.enabled == {"logging.googleapis.com", "compute.googleapis.com"}
+
+
+@pytest.mark.parametrize("broken", ["still_listed", "list_fails"])
+def test_a_denied_service_account_is_not_read_as_deleted_unless_the_list_says_so(world, monkeypatch, broken):
+    """PERMISSION_DENIED만으로는 「지워짐」이 아니다: 목록에 남아 있거나 목록을 못 읽으면 멈추고 API도 끄지 않는다."""
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    real = g._do
+
+    def denied(a, line, sp, cmd):
+        if line.startswith("iam service-accounts describe"):
+            return sp.CompletedProcess(cmd, 1, "", SA_DENIED)
+        if broken == "list_fails" and line == "iam service-accounts list":
+            return sp.CompletedProcess(cmd, 1, "", SA_DENIED)
+        return real(a, line, sp, cmd)
+
+    monkeypatch.setattr(g, "_do", denied)
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert g.sas and not any(c.startswith(("services disable", "iam service-accounts delete")) for c in g.calls)
+
+
+def test_teardown_can_be_run_again_with_disable_apis_after_the_account_is_gone(world):
+    """실제 절차(3절 ④ 확인 뒤 `--disable-apis`로 다시 실행)와 같은 순서."""
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    assert not _left(gcp_live.teardown(PROJ, state))
+    assert "iam.googleapis.com" in g.enabled
+    assert not _left(gcp_live.teardown(PROJ, state, disable_apis=True))
+    assert g.enabled == {"logging.googleapis.com"}
 
 
 def test_read_only_setup_does_not_stop_for_or_touch_full_setup_names_it_does_not_make(world):
