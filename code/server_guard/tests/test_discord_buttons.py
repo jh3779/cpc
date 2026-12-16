@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -301,13 +302,94 @@ def test_sole_approver_requester_hold_or_deny_is_not_marked_as_self_approval(cho
     assert desk.answer("req-1") == (choice, "owner")
 
 
-@pytest.mark.parametrize("age", [timedelta(seconds=3), timedelta(minutes=2), timedelta(seconds=-1)])
+@pytest.mark.parametrize("age", [timedelta(seconds=3), timedelta(minutes=2), timedelta(seconds=-2)])
 def test_late_or_future_interaction_is_not_recorded(age):
     desk, _ = make_desk()
     ids = register(desk)
     assert click(desk, ids["approve"], OWNER, age=age).reason == "stale_interaction"
     assert desk.answer("req-1") is None
     assert click(desk, ids["approve"], OWNER).reason == "recorded"
+
+
+@pytest.mark.parametrize("ahead", [timedelta(milliseconds=200), timedelta(milliseconds=500), timedelta(seconds=1)])
+def test_interaction_up_to_one_second_ahead_of_our_clock_is_recorded(ahead):
+    # 이 컴퓨터 시계가 Discord보다 조금 느리면 상호작용 시각이 「미래」로 보인다 — 1초까지는 정상 누름으로 받는다(설계 5-2절 2단계)
+    desk, _ = make_desk()
+    ids = register(desk)
+    assert click(desk, ids["approve"], OWNER, age=-ahead).reason == "recorded"
+    assert desk.answer("req-1") == ("approve", "owner")
+
+
+def test_custom_id_with_trailing_newline_is_refused_by_shape():
+    desk, _ = make_desk()
+    ids = register(desk)
+    assert click(desk, ids["approve"] + "\n", OWNER).reason == "bad_custom_id"
+    assert desk.answer("req-1") is None
+
+
+def test_refusal_notes_are_capped():
+    from server_guard.discord_buttons import NOTES_MAX
+
+    desk, _ = make_desk()
+    ids = register(desk)
+    for _ in range(NOTES_MAX + 50):
+        click(desk, ids["approve"], OUTSIDER)
+    assert len(desk.notes) == NOTES_MAX
+
+
+def test_role_lookup_runs_outside_the_write_lock(tmp_path):
+    # 한 누름의 역할 조회가 오래 걸려도 같은 파일을 쓰는 다른 누름은 「database is locked」 없이 처리된다
+    import threading
+
+    database = tmp_path / "buttons.sqlite3"
+    roles = {OWNER: "owner", OWNER2: "owner2"}
+    slow, _ = make_desk(roles, database=database)
+    ids = register(slow)
+    fast, _ = make_desk(roles, database=database)
+    entered, release, out = threading.Event(), threading.Event(), {}
+
+    def slow_roles():
+        entered.set()
+        release.wait(10)
+        return roles
+
+    slow._approvers = slow_roles
+    worker = threading.Thread(target=lambda: out.setdefault("slow", click(slow, ids["approve"], OWNER)))
+    worker.start()
+    try:
+        assert entered.wait(10)
+        assert click(fast, ids["deny"], OWNER2).reason == "recorded"
+    finally:
+        release.set()
+        worker.join(10)
+        slow.close()
+        fast.close()
+    assert out["slow"].reason == "already_decided"
+
+
+def test_role_function_may_read_the_desk_without_deadlock():
+    import threading
+
+    desk, _ = make_desk()
+    ids = register(desk)
+    desk._approvers = lambda: (desk.answer("req-1"), {OWNER: "owner"})[1]
+    out = {}
+    worker = threading.Thread(target=lambda: out.setdefault("r", click(desk, ids["approve"], OWNER)), daemon=True)
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive() and out["r"].reason == "recorded"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="파일 권한 비트는 POSIX에서만 의미가 있다")
+def test_database_file_is_owner_only(tmp_path):
+    database = tmp_path / "buttons.sqlite3"
+    desk, _ = make_desk(database=database)
+    try:
+        ids = register(desk)
+        assert click(desk, ids["approve"], OWNER).reason == "recorded"
+    finally:
+        desk.close()
+    assert database.stat().st_mode & 0o777 == 0o600
 
 
 # ---------- 저장(SQLite): 다시 열어도 이어지고, 동시에 눌러도 확정은 하나 ----------

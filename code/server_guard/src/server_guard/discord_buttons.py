@@ -6,7 +6,7 @@
 1. custom_id 모양 — 정해진 모양이 아니면 거절(`bad_custom_id`)
 2. 대기 표 조회 — 없는 값이면 거절(`unknown_button`). 요청 ID·선택은 custom_id가 아니라 **대기 표에서** 읽는다
 3. 누른 사람 — 로그인 허용 목록·승인자 목록·관리자 목록의 합집합으로 현재 팀원 수를 계산한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
-4. 만료와 누름 시각 — 만료된 요청 또는 3초가 지난 상호작용은 거절
+4. 만료와 누름 시각 — 만료된 요청 또는 3초가 지난 상호작용은 거절. 이 컴퓨터 시계가 Discord보다 조금 느린 경우를 위해 미래 쪽은 1초까지 받는다
 5. 기록 — 같은 사람의 같은 선택은 한 번만(`duplicate`)
 
 응답은 항상 첫 유효 누름으로 확정하고, 그 뒤 다른 누름은 거절한다(`already_decided`).
@@ -14,9 +14,11 @@
 """
 from __future__ import annotations
 
+import os
 import re
 import secrets
 import sqlite3
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -31,6 +33,8 @@ _PREFIX = "cpc:v1:"
 _CUSTOM_ID = re.compile(r"^cpc:v1:[A-Za-z0-9_\-]{22}$")   # secrets.token_urlsafe(16) = 22자
 _DISCORD_EPOCH = datetime(2015, 1, 1, tzinfo=timezone.utc)
 _REPLY_WINDOW = timedelta(seconds=3)
+_FUTURE_SKEW = timedelta(seconds=1)                  # Discord 시각이 이 컴퓨터 시계보다 앞서도 받는 정도(설계 5-2절 2단계, 제안값)
+NOTES_MAX = 200                                      # 거절 기록을 메모리에 남기는 최대 개수(오래된 것부터 버림)
 CHOICES = ("approve", "hold", "deny")
 
 _REFUSAL_KO = {
@@ -61,8 +65,11 @@ class ButtonDesk:
     팀원 수는 로그인 허용 목록·승인자·관리자 ID의 합집합으로 계산한다.
 
     경로를 주면 같은 호스트의 작업자가 같은 파일을 쓸 수 있고, 다시 열어도 유효 기간 안의 확정 응답을 읽는다.
+    파일은 소유자만 읽고 쓸 수 있게(0600) 둔다.
     누름 판정과 「첫 유효 응답 확정」은 한 쓰기 트랜잭션(`BEGIN IMMEDIATE`)에서 처리하므로
-    서로 다른 프로세스가 동시에 눌러도 확정은 하나뿐이다. 여러 호스트가 공유하는 저장소는 이 모듈의 범위 밖이다.
+    서로 다른 프로세스가 동시에 눌러도 확정은 하나뿐이다. 역할 목록은 쓰기 잠금을 잡기 **전에** 읽는다 —
+    역할 조회가 느려도 다른 누름의 쓰기를 막지 않고, 역할 함수가 이 객체를 다시 불러도 멈추지 않는다.
+    여러 호스트가 공유하는 저장소는 이 모듈의 범위 밖이다.
     """
 
     def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
@@ -76,6 +83,9 @@ class ButtonDesk:
         self._current_login_members()
         self._current_administrators()
         self._lock = Lock()
+        if database is not None:                     # 같은 컴퓨터의 다른 사용자가 요청·응답자 정보를 읽지 못하게
+            os.close(os.open(database, os.O_RDWR | os.O_CREAT, 0o600))
+            os.chmod(database, 0o600)
         self._db = sqlite3.connect(database or ":memory:", timeout=1, check_same_thread=False, isolation_level=None)
         self._db.executescript("""
             PRAGMA foreign_keys = ON;
@@ -95,7 +105,7 @@ class ButtonDesk:
                 choice TEXT NOT NULL
             );
         """)
-        self.notes: list[str] = []
+        self.notes: deque[str] = deque(maxlen=NOTES_MAX)
 
     def __repr__(self) -> str:
         return "ButtonDesk()"                        # 역할 목록·ID를 로그에 남기지 않는다
@@ -171,8 +181,13 @@ class ButtonDesk:
 
     # -- 누름 --
     def click(self, custom_id: Any, user_id: Any, *, interaction_id: str) -> ClickResult:
-        if not isinstance(custom_id, str) or len(custom_id) > CUSTOM_ID_MAX or not _CUSTOM_ID.match(custom_id):
+        if not isinstance(custom_id, str) or len(custom_id) > CUSTOM_ID_MAX or not _CUSTOM_ID.fullmatch(custom_id):
             return self._refuse("-", "bad_custom_id")
+        # 역할은 쓰기 잠금 밖에서 읽는다 — 느린 역할 조회가 다른 누름을 「database is locked」로 만들지 않게.
+        # 누를 때마다 현재 목록으로 판정하는 규칙은 같다(읽은 뒤 바뀐 역할은 다음 누름부터 반영).
+        names = self._current_approvers()
+        administrators = self._current_administrators()
+        members = self._current_login_members() | set(names) | set(administrators)
         with self._write() as db:                    # 판정과 확정을 한 트랜잭션에서 — 동시에 눌러도 확정은 하나
             row = db.execute(
                 "SELECT b.request_id, b.choice, r.expires_at, r.requester_id, r.choice, r.responder_id, "
@@ -186,9 +201,6 @@ class ButtonDesk:
              first_self_approval, first_manager_decision) = row
             expires_at = datetime.fromisoformat(expires_at)
             uid = user_id if isinstance(user_id, str) else ""
-            names = self._current_approvers()
-            administrators = self._current_administrators()
-            members = self._current_login_members() | set(names) | set(administrators)
             one_person_project = len(members) == 1
             requester_is_sole_approver = (
                 not one_person_project and len(names) == 1 and requester_id in names
@@ -212,7 +224,7 @@ class ButtonDesk:
             if snowflake >= 1 << 64:
                 return self._refuse(rid, "stale_interaction")
             created_at = _DISCORD_EPOCH + timedelta(milliseconds=snowflake >> 22)
-            if not timedelta(0) <= now - created_at < _REPLY_WINDOW:
+            if not -_FUTURE_SKEW <= now - created_at < _REPLY_WINDOW:
                 return self._refuse(rid, "stale_interaction")
             if first_choice is not None:
                 if first_user == uid and first_choice == choice:
