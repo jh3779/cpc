@@ -165,9 +165,9 @@ def evaluate_delete(
     if not in_scope(res, scope, scope_prefixes): return _deny("out_of_scope")
     if approval.target_tag_digest is not None and tag_digest(res) != approval.target_tag_digest:
         return _deny("tags_changed_after_approval")     # 확인·승인을 받은 뒤 태그가 하나라도 바뀌었다(D-101 ②)
-    if ownership is not None and (owner_decision := ownership(res)) is not None: return owner_decision   # 소유자 대조(WBS 3.3) — 선택, 넘기지 않으면 검사하지 않는다. 정책이 읽기 실패를 보류로 닫는다
 
     # 종류별 사전 조건
+    if ownership is not None and (owner_decision := ownership(res)) is not None: return owner_decision   # 소유자 대조(WBS 3.3) — 선택, 넘기지 않으면 검사하지 않는다. 정책이 읽기 실패를 보류로 닫는다
     if isinstance(res, LogGroup):
         return _hold("log_data_needs_decision") if res.stored_bytes > 0 else Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Role):
