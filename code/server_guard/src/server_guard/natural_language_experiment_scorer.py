@@ -22,7 +22,6 @@ from .natural_language import (
 )
 from .natural_language_budget import ModelBudget
 from .natural_language_client import (
-    _TIMEOUT_SECONDS,
     NaturalLanguageClientError,
     NaturalLanguageTransportError,
     ResponsesHTTPClient,
@@ -229,7 +228,7 @@ async def run_experiment_case(
     transport: httpx.AsyncBaseTransport | None = None,
     reasoning_effort: Literal["none"] | None = None,
     archive_response: Callable[[httpx.Response, str], None] | None = None,
-    timeout_seconds: float = _TIMEOUT_SECONDS,
+    timeout_seconds: float | None = None,
     clock: Callable[[], float] = time.monotonic,
     on_elapsed: Callable[[CallKind, int], None] | None = None,
 ) -> Grade:
@@ -237,9 +236,9 @@ async def run_experiment_case(
     if not accepted or not input_id or type(repetition) is not int or repetition < 1:
         raise ValueError("Expected classifications, input ID and repetition are required")
     policy.maximum_cost_usd()  # 계량 전에 토큰 상한과 단가도 검증한다.
-    client = ResponsesHTTPClient(
-        transport=transport, timeout_seconds=timeout_seconds, clock=clock, on_elapsed=on_elapsed,
-    )
+    # 응답 제한을 주지 않으면 클라이언트 기본값을 쓴다.
+    limit = {} if timeout_seconds is None else {"timeout_seconds": timeout_seconds}
+    client = ResponsesHTTPClient(transport=transport, clock=clock, on_elapsed=on_elapsed, **limit)
     payload = experiment_input(model, user_input, strict=strict)
     if reasoning_effort is not None:
         payload["reasoning"] = {"effort": reasoning_effort}
