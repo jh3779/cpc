@@ -450,7 +450,7 @@ class Pipeline:
     def _restore_unreadable(self, item: Item) -> list[str]:
         """복원 검사가 끝났지만 성공도 실패도 아닌 상태(상한 도달 `BUDGET_EXHAUSTED`·모르는 이름)인 볼륨 ID. 게이트는 이를 보류로 읽는다(`restore_pending`) —
         보류할 것이 확실하면 사람에게 승인을 묻지 않는다. 진행 중(`RUNNING`)이거나 요청 전인 검사는 여기서 세지 않는다(기존대로 게이트가 판정).
-        LangGraph 판 흐름(`graph.py`)에는 아직 같은 처리가 없다 — 승인을 먼저 묻고 게이트가 보류한다(막힘 쪽). 그 환경에서 시험할 수 있을 때 맞춘다."""
+        LangGraph 판 흐름(`graph.py`의 `_prepare_backup_node`)도 같은 처리를 쓴다(`tests/test_graph_restore_hold.py`)."""
         return [v for v in self._volumes_of(item.resource_id, item.kind)
                 if (st := self.verifier.status(v)) and st.check and st.check.status not in ("RUNNING", "SUCCEEDED", "FAILED")]
 
