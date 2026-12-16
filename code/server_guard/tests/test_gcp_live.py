@@ -538,6 +538,14 @@ def test_teardown_can_be_run_again_with_disable_apis_after_the_account_is_gone(w
     assert g.enabled == {"logging.googleapis.com"}
 
 
+def test_setup_can_start_again_in_a_project_where_the_tester_account_was_deleted(world):
+    """지운 적 있는 이름은 조회가 NOT_FOUND가 아니라 권한 거부로 온다 — 충돌 확인(2/7)에서 멈추면 안 된다(#332 소유자 재현)."""
+    g, state = world
+    g.gone.add(f"{gcp_live.TESTER}@{PROJ}.iam.gserviceaccount.com")
+    gcp_live.setup(PROJ, state, read_only=True)
+    assert len(g.sas) == 1 and g.bindings
+
+
 def test_read_only_setup_does_not_stop_for_or_touch_full_setup_names_it_does_not_make(world):
     g, state = world
     g.disks["sg-t1"] = {"env": "test"}                                         # 전체 setup의 고정 이름 — 읽기 전용 준비는 디스크를 건드리지 않는다
