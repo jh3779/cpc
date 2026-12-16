@@ -143,6 +143,21 @@ def _lookup(args: list[str], project: str, what: str) -> Any:
     raise LiveError(f"{what} 조회 실패(종료 코드 {out.returncode}): {tail[:200]}")
 
 
+def _lookup_sa(name: str, project: str, what: str) -> Any:
+    """서비스 계정 조회. 방금 지운 계정은 NOT_FOUND가 아니라 PERMISSION_DENIED로 답할 수 있다(2026-12-16 실제 실행). 그때만 목록을 받아
+    이름이 없으면 「없음」(None)으로 본다. 목록에 있거나 목록 조회가 실패하면 원래 오류로 멈춘다(권한 문제를 「지워짐」으로 읽지 않는다)."""
+    email = _sa(name, project)
+    try:
+        return _lookup(["iam", "service-accounts", "describe", email], project, what)
+    except LiveError as e:
+        if "PERMISSION_DENIED" not in str(e):
+            raise
+        listed = _lookup(["iam", "service-accounts", "list"], project, what)
+        if not isinstance(listed, list) or any(a.get("email") == email for a in listed):
+            raise e
+        return None
+
+
 def _enabled(project: str) -> set[str]:
     return set(_gcloud(["services", "list", "--enabled", "--format=value(config.name)"], project, what="켜진 API 목록").split())
 
@@ -181,7 +196,7 @@ def setup(project: str, state_path: str, *, read_only: bool = False) -> None:
         _gcloud(["services", "enable", *to_enable], project, what="API 켜기")
     _say("2/7 같은 이름의 기존 자원이 없는지 확인(있으면 멈춘다 — 남의 자원을 시험에 쓰거나 지우지 않는다)")
     made_sas = (TESTER,) if read_only else (TESTER, SA_USED, SA_UNUSED)             # 읽기 전용 준비는 자기가 만드는 것만 확인한다
-    clash = [n for n in made_sas if _lookup(["iam", "service-accounts", "describe", _sa(n, project)], project, n) is not None]
+    clash = [n for n in made_sas if _lookup_sa(n, project, n) is not None]
     if not read_only:
         clash += [n for n in (*DISKS, VM_BOOT) if _lookup(["compute", "disks", "describe", n, f"--zone={DEFAULT_ZONE}"], project, n) is not None]
         clash += [VM] if _lookup(["compute", "instances", "describe", VM, f"--zone={DEFAULT_ZONE}"], project, VM) is not None else []
@@ -302,7 +317,7 @@ def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> di
             skipped.append(f"role:{role}"); continue
         _gcloud(["iam", "roles", "delete", role], project, what=f"{role} 삭제")
     for n in st["service_accounts"]:
-        d = _lookup(["iam", "service-accounts", "describe", _sa(n, project)], project, f"서비스 계정 {n}")
+        d = _lookup_sa(n, project, f"서비스 계정 {n}")
         if d is None:
             continue
         if f"{RUN_LABEL}={run}" not in str(d.get("description", "")):
@@ -321,8 +336,7 @@ def remaining_of(project: str, st: dict[str, Any]) -> dict[str, list[str]]:
         "instances": [n for n in st["instances"] if _lookup(["compute", "instances", "describe", n, zone], project, n) is not None],
         "disks": [n for n in st["disks"] + st["restore_disks"] if _lookup(["compute", "disks", "describe", n, zone], project, n) is not None],
         "snapshots": [n for n in st["snapshots"] if _lookup(["compute", "snapshots", "describe", n], project, n) is not None],
-        "service_accounts": [n for n in st["service_accounts"]
-                             if _lookup(["iam", "service-accounts", "describe", _sa(n, project)], project, n) is not None],
+        "service_accounts": [n for n in st["service_accounts"] if _lookup_sa(n, project, n) is not None],
         "roles": [r for r in st["roles"] if (lambda d: d is not None and not d.get("deleted"))(_role(project, r))],
     }
     member = f"serviceAccount:{_sa(TESTER, project)}"
