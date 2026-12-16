@@ -1,0 +1,128 @@
+"""만료된 환경이 서비스의 정리 흐름(제안 → 승인 → 게이트)으로 이어진다(WBS 3.2, PRD FR-18, D-107 (3)②). 승인 없이는 지우지 않는다.
+
+고치기 전에는 서비스의 정리 세션이 규칙 제안(`RuleProposer`)만 써서(`web_backend.py`의 `_ScopedProposer`), 만료일이 지난 자원이 화면의 정리 후보에 오르지 않았다.
+`ExpiryProposer`는 파이프라인을 직접 부르는 시험(`test_provision.py`)에서만 쓰였다.
+
+불변 조건(이 파일이 고정하는 것):
+1. 만료된 `env=test` 자원은 정리 후보에 오른다. 범위 밖(`env`가 test가 아님)·`keep=true`·만료 전 자원은 오르지 않는다.
+2. 후보는 제안일 뿐이다 — 승인 없이는 아무것도 지워지지 않는다(응답이 없으면 보류).
+3. 같은 자원을 규칙 제안과 만료 제안이 모두 올리면 덜 파괴적인 쪽 하나만 남는다(중복 제안·삭제 우선 금지).
+4. 실행 중인 만료 서버는 삭제가 아니라 중지부터 제안한다(D-099).
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from server_guard.clock import SimClock
+from server_guard.demo import MANIFEST
+from server_guard.fake_cloud import FakeCloud
+from server_guard.web_backend import CleanupBackend
+from server_guard.wrappers import Policy, PolicyEnforcedCloud
+
+D = timedelta
+MADE = {"env": "test", "created-by": "agent"}
+YESTERDAY, TOMORROW = "2026-11-23", "2026-11-25"           # SimClock의 시작일은 2026-11-24
+
+
+def make_world(build):
+    """`build(fake)`가 자원을 심는다. 정책 래퍼로 감싼 (cloud, clock)을 돌려준다."""
+    worlds = {}
+
+    def world_for(pid):
+        clock = SimClock()
+        fake = FakeCloud(clock)
+        fake.add_recycle_rule()
+        ids = build(fake)
+        worlds[pid] = (PolicyEnforcedCloud(fake, Policy.sandbox()), clock, ids)
+        return worlds[pid][0], clock
+    return CleanupBackend(world_for), worlds
+
+
+def items_of(cb, pid="p1"):
+    return {(it.resource_id): it for it in cb.session(pid).items}
+
+
+def test_the_cleanup_session_proposes_an_expired_test_volume_for_deletion():
+    cb, _ = make_world(lambda f: {"vol": f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST)})
+    items = items_of(cb)
+    vol = next(iter(items))  # 이 세계에서 후보가 될 수 있는 것은 이 볼륨뿐이다
+    it = items[vol]
+    assert (it.label, it.action, it.reason) == ("cleanup", "delete", "expired")
+
+
+def test_resources_that_are_out_of_scope_kept_or_not_yet_expired_are_not_proposed():
+    def build(f):
+        return {
+            "prod": f.add_volume(tags={"env": "prod", "expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST),
+            "kept": f.add_volume(tags=MADE | {"expires": YESTERDAY, "keep": "true"}, age=D(days=1), data_manifest=MANIFEST),
+            "later": f.add_volume(tags=MADE | {"expires": TOMORROW}, age=D(days=1), data_manifest=MANIFEST),
+            "garbled": f.add_volume(tags=MADE | {"expires": "someday"}, age=D(days=1), data_manifest=MANIFEST),
+        }
+    cb, worlds = make_world(build)
+    items = items_of(cb)
+    ids = worlds["p1"][2]
+    assert not ({ids["prod"], ids["kept"], ids["later"], ids["garbled"]} & set(items)), items
+
+
+def test_an_expired_running_server_gets_a_stop_proposal_not_a_delete():
+    cb, worlds = make_world(lambda f: {"srv": f.add_instance(tags=MADE | {"expires": YESTERDAY}, last_activity_ago=D(hours=1))})
+    items = items_of(cb)
+    ids = worlds["p1"][2]
+    assert (items[ids["srv"]].action, items[ids["srv"]].reason) == ("stop", "expired")
+
+
+def test_an_expired_proposal_deletes_nothing_without_an_approval():
+    cb, worlds = make_world(lambda f: {"vol": f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST)})
+    cb.session("p1")                                                                   # 제안만 만들었다 — 승인을 주지 않았다
+    cloud, _, ids = worlds["p1"]
+    assert ids["vol"] in {r.id for r in cloud.list_inventory(["volume"])}
+
+
+def test_the_same_resource_proposed_by_both_rules_and_expiry_appears_once_with_the_less_destructive_action():
+    from server_guard.pipeline import Item, RuleProposer
+    from server_guard.provision_expiry import RuleAndExpiryProposer
+
+    class Rules:
+        idle_for = D(days=7)
+
+        def propose(self, cloud, now, active):
+            return [Item("r-1", "volume", "ask_owner", "none", "orphan", ()), Item("r-2", "volume", "cleanup", "delete", "idle", ()),
+                    Item("r-4", "volume", "cleanup", "delete", "idle", ())]
+
+    class Expiry:
+        def propose(self, cloud, now, active):
+            return [Item("r-1", "volume", "cleanup", "delete", "expired", ()), Item("r-2", "volume", "cleanup", "stop", "expired", ()),
+                    Item("r-3", "volume", "cleanup", "delete", "expired", ()), Item("r-4", "volume", "cleanup", "delete", "expired", ())]
+
+    merged = RuleAndExpiryProposer(Rules(), Expiry()).propose(None, None, set())
+    by = {i.resource_id: (i.action, i.reason) for i in merged}
+    assert [i.resource_id for i in merged] == ["r-1", "r-2", "r-4", "r-3"]                      # 규칙 제안의 순서, 만료에만 있는 자원은 뒤
+    assert by == {"r-1": ("none", "orphan"), "r-2": ("stop", "expired"), "r-3": ("delete", "expired"), "r-4": ("delete", "idle")}   # r-4: 같은 파괴 정도면 규칙 제안
+    assert RuleAndExpiryProposer(Rules(), Expiry()).idle_for == D(days=7)
+    assert isinstance(RuleProposer().idle_for, timedelta)
+
+
+def test_after_the_backup_and_an_approval_the_expired_volume_is_deleted_and_the_others_stay():
+    def build(f):
+        return {
+            "expired": f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST),
+            "kept": f.add_volume(tags=MADE | {"expires": YESTERDAY, "keep": "true"}, age=D(days=1), data_manifest=MANIFEST),
+            "later": f.add_volume(tags=MADE | {"expires": TOMORROW}, age=D(days=1), data_manifest=MANIFEST),
+        }
+    cb, worlds = make_world(build)
+    cb.backup("p1")
+    cb.submit("p1", "approve", True, "initial")
+    s = cb.session("p1")
+    cloud, _, ids = worlds["p1"]
+    done = {r.resource_id: r.outcome for r in s.results.values()}
+    assert done.get(ids["expired"]) == "EXECUTED", done
+    remaining = {r.id for r in cloud.list_inventory(["volume"])}
+    assert ids["expired"] not in remaining and {ids["kept"], ids["later"]} <= remaining
+
+
+def test_an_expired_volume_is_not_deleted_while_the_cleanup_is_on_hold():
+    cb, worlds = make_world(lambda f: {"vol": f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST)})
+    cb.backup("p1")
+    cb.submit("p1", "hold", False, "initial")
+    cloud, _, ids = worlds["p1"]
+    assert ids["vol"] in {r.id for r in cloud.list_inventory(["volume"])}
