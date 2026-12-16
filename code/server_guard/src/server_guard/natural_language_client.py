@@ -68,8 +68,8 @@ class ResponsesHTTPClient:
         self._transport = transport
         self._experiment_ledger = experiment_ledger
 
-    async def count(self, payload: dict, api_key: str) -> int:
-        response = await self._post("count", f"{_URL}/input_tokens", payload, api_key)
+    async def count(self, payload: dict, api_key: str, *, context: dict | None = None) -> int:
+        response = await self._post("count", f"{_URL}/input_tokens", payload, api_key, context=context)
         try:
             envelope = load_strict_json(response.content) if response.is_success else None
             if isinstance(envelope, dict) and envelope.get("object") == "response.input_tokens":
@@ -83,17 +83,20 @@ class ResponsesHTTPClient:
     async def generate(
         self, payload: dict, api_key: str, max_output_tokens: int, *,
         before_send: Callable[[], None] | None = None,
+        context: dict | None = None,
     ) -> httpx.Response:
         return await self._post(
             "generate", _URL,
             generation_payload(payload, max_output_tokens),
             api_key,
             before_send=before_send,
+            context=context,
         )
 
     async def _post(
         self, kind: CallKind, url: str, payload: dict, api_key: str, *,
         before_send: Callable[[], None] | None = None,
+        context: dict | None = None,
     ) -> httpx.Response:
         try:
             async with httpx.AsyncClient(
@@ -107,7 +110,7 @@ class ResponsesHTTPClient:
                         return await client.post(url, json=payload, headers={"Authorization": f"Bearer {api_key}"})
 
                 if self._experiment_ledger is not None:
-                    return await self._experiment_ledger.call(kind, send, payload=payload)
+                    return await self._experiment_ledger.call(kind, send, payload=payload, context=context)
                 return await send()
         except (TimeoutError, httpx.TimeoutException):
             raise NaturalLanguageTransportError("timeout") from None

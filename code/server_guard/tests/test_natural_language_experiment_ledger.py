@@ -5,6 +5,7 @@ import select
 import stat
 import subprocess
 import sys
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -18,13 +19,14 @@ WORKER = """
 import asyncio
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 
 from server_guard import natural_language_experiment_ledger as ledgers
 from server_guard.natural_language_client import ResponsesHTTPClient, responses_input
 
-issue, kind, path, report_lock = sys.argv[1:]
+issue, kind, path, report_lock, round_id = sys.argv[1:]
 issue = int(issue)
 if issue == 340:
     ledgers._FINAL_PATH = Path(path)
@@ -45,11 +47,12 @@ def transport(request):
 ledger = ledgers.ExperimentCallLedger(issue, path=path if issue == 342 else None)
 client = ResponsesHTTPClient(transport=httpx.MockTransport(transport), experiment_ledger=ledger)
 payload = responses_input("test-model", "<input>synthetic</input>")
+context = {"strict": False, "input_id": round_id or uuid4().hex, "repetition": 1}
 try:
     if kind == "generate":
-        asyncio.run(client.generate(payload, "fake-key", 100))
+        asyncio.run(client.generate(payload, "fake-key", 100, context=context))
     else:
-        asyncio.run(client.count(payload, "fake-key"))
+        asyncio.run(client.count(payload, "fake-key", context=context))
 except ledgers.ExperimentCallDenied as exc:
     print(exc)
 """
@@ -89,21 +92,25 @@ def make_client(paths, issue, requests, on_send=None):
     )
 
 
-def count(client):
-    return asyncio.run(client.count(PAYLOAD, "fake-key"))
+def count(client, payload=PAYLOAD, *, round_id=None):
+    return asyncio.run(client.count(payload, "fake-key", context={
+        "strict": False, "input_id": round_id or uuid4().hex, "repetition": 1,
+    }))
 
 
-def generate(client):
-    return asyncio.run(client.generate(PAYLOAD, "fake-key", 100))
+def generate(client, payload=PAYLOAD):
+    return asyncio.run(client.generate(payload, "fake-key", 100, context={
+        "strict": False, "input_id": uuid4().hex, "repetition": 1,
+    }))
 
 
-def worker_command(paths, issue, kind, *, report_lock=False):
-    return [sys.executable, "-c", WORKER, str(issue), kind, str(paths[issue]), str(report_lock)]
+def worker_command(paths, issue, kind, *, report_lock=False, round_id=""):
+    return [sys.executable, "-c", WORKER, str(issue), kind, str(paths[issue]), str(report_lock), round_id]
 
 
-def another_process(paths, issue, kind="generate"):
+def another_process(paths, issue, kind="generate", *, round_id=""):
     result = subprocess.run(
-        worker_command(paths, issue, kind), check=True, capture_output=True, text=True, timeout=5,
+        worker_command(paths, issue, kind, round_id=round_id), check=True, capture_output=True, text=True, timeout=5,
     )
     return result.stdout.splitlines()
 
@@ -121,7 +128,7 @@ def test_final_path_is_fixed_and_tuning_path_must_be_separate(paths):
     assert json.loads(paths[342].read_text()) == {"version": 2, "issue": 342}
 
 
-@pytest.mark.parametrize(("issue", "limit"), [(340, 121), (342, 272)])
+@pytest.mark.parametrize(("issue", "limit"), [(340, 121)])
 def test_count_and_generation_records_share_ids_with_their_completions(paths, issue, limit):
     requests = []
     first = make_client(paths, issue, requests)
@@ -153,8 +160,12 @@ def test_count_and_generation_records_share_ids_with_their_completions(paths, is
 def test_tuning_count_limit_blocks_273rd_request_before_dispatch(paths):
     requests = []
     client = make_client(paths, 342, requests)
-    for _ in range(272):
-        assert count(client) == 10
+    for payload in (PAYLOAD, PAYLOAD | {"instructions": "second"}):
+        for _ in range(136):
+            assert count(client, payload) == 10
+        if payload is PAYLOAD:
+            with pytest.raises(ExperimentCallDenied, match="^instruction_call_limit$"):
+                count(client)
 
     restarted = make_client(paths, 342, requests)
     with pytest.raises(ExperimentCallDenied, match="^call_limit$"):
@@ -163,6 +174,38 @@ def test_tuning_count_limit_blocks_273rd_request_before_dispatch(paths):
     assert requests == ["/v1/responses/input_tokens"] * 272
     entries = [json.loads(line) for line in paths[342].read_text().splitlines()][1:]
     assert sum(entry.get("event") == "reserved" and entry.get("kind") == "count" for entry in entries) == 272
+
+
+def test_tuning_generation_hash_and_round_limits(paths):
+    requests = []
+    client = make_client(paths, 342, requests)
+    second = PAYLOAD | {"instructions": "second"}
+    third = PAYLOAD | {"instructions": "third"}
+    for _ in range(136):
+        assert generate(client).is_success
+    with pytest.raises(ExperimentCallDenied, match="^instruction_call_limit$"):
+        generate(client)
+    assert generate(client, second).is_success
+    for send in (count, generate):
+        with pytest.raises(ExperimentCallDenied, match="^instruction_hash_limit$"):
+            send(client, third)
+    for _ in range(135):
+        assert generate(client, second).is_success
+    with pytest.raises(ExperimentCallDenied, match="^call_limit$"):
+        generate(client, second)
+    assert requests == ["/v1/responses"] * 272
+
+
+def test_tuning_duplicate_persists_across_processes_and_requires_context(paths):
+    requests = []
+    client = make_client(paths, 342, requests)
+    with pytest.raises(ExperimentCallDenied, match="^missing_round_context$"):
+        asyncio.run(client.count(PAYLOAD, "fake-key"))
+    assert count(client, round_id="same") == 10
+    with pytest.raises(ExperimentCallDenied, match="^duplicate_round$"):
+        count(make_client(paths, 342, requests), round_id="same")
+    assert another_process(paths, 342, "count", round_id="same") == ["duplicate_round"]
+    assert requests == ["/v1/responses/input_tokens"]
 
 
 def test_two_processes_cannot_reserve_the_last_generation(paths, monkeypatch):

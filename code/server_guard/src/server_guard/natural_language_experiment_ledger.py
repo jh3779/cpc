@@ -23,6 +23,7 @@ except ImportError:
 _FINAL_PATH = Path("~/cpc-experiment/nl-final-121.jsonl")
 _GENERATION_LIMITS = {340: 121, 342: 272}
 _COUNT_LIMITS = {342: 272}
+_PER_INSTRUCTION_LIMIT = 136
 _ADJUSTMENT_COST_CAP = Fraction(1, 10)
 CallKind = Literal["count", "generate"]
 _Response = TypeVar("_Response")
@@ -87,14 +88,33 @@ class ExperimentCallLedger:
             raise ExperimentCallDenied("invalid_config")
         call_id = uuid4().hex
         with self._locked():
-            contents, generations, counts, pending, reserved_cost = self._read()
+            (contents, generations, counts, pending, reserved_cost, rounds,
+             instruction_generations, instruction_counts, generation_hashes) = self._read()
+            instruction_hash = sha256(payload["instructions"].encode("utf-8")).hexdigest()
+            if self._issue == 342:
+                round_context = context or {}
+                strict = round_context.get("strict")
+                input_id = round_context.get("input_id")
+                repetition = round_context.get("repetition")
+                if (type(strict) is not bool or not isinstance(input_id, str) or not input_id
+                        or type(repetition) is not int or repetition < 1):
+                    raise ExperimentCallDenied("missing_round_context")
+                round_key = (instruction_hash, strict, input_id, repetition, kind)
+                if round_key in rounds:
+                    raise ExperimentCallDenied("duplicate_round")
             if pending is not None:
                 raise ExperimentCallDenied("pending_call")
+            if self._issue == 342 and instruction_hash not in generation_hashes and len(generation_hashes) >= 2:
+                raise ExperimentCallDenied("instruction_hash_limit")
             if kind == "generate" and generations >= _GENERATION_LIMITS[self._issue]:
                 raise ExperimentCallDenied("call_limit")
             count_limit = _COUNT_LIMITS.get(self._issue)
             if kind == "count" and count_limit is not None and counts >= count_limit:
                 raise ExperimentCallDenied("call_limit")
+            if self._issue == 342:
+                per_hash = instruction_generations if kind == "generate" else instruction_counts
+                if per_hash.get(instruction_hash, 0) >= _PER_INSTRUCTION_LIMIT:
+                    raise ExperimentCallDenied("instruction_call_limit")
             if self._issue == 342 and maximum_cost_usd is not None:
                 if reserved_cost is None:
                     raise ExperimentCallDenied("unpriced_history")
@@ -103,7 +123,7 @@ class ExperimentCallLedger:
             reservation = {
                 "event": "reserved", "call_id": call_id, "issue": self._issue, "kind": kind,
                 "utc": datetime.now(UTC).isoformat(), "request_model": payload["model"],
-                "instructions_sha256": sha256(payload["instructions"].encode("utf-8")).hexdigest(),
+                "instructions_sha256": instruction_hash,
                 "input_sha256": _fingerprint(payload["input"]),
                 "request_sha256": _fingerprint(payload),
                 "request_settings_sha256": _fingerprint({
@@ -126,7 +146,7 @@ class ExperimentCallLedger:
 
     def _finish(self, reservation: dict, event: str, details: dict) -> None:
         with self._locked():
-            contents, _, _, pending, _ = self._read()
+            contents, _, _, pending, _, _, _, _, _ = self._read()
             if pending != reservation:
                 raise ExperimentCallDenied("ledger_unavailable")
             self._write(contents, {
@@ -147,7 +167,7 @@ class ExperimentCallLedger:
         except (OSError, ValueError, RecursionError):
             raise ExperimentCallDenied("ledger_unavailable") from None
 
-    def _read(self) -> tuple[bytes, int, int, dict | None, Fraction | None]:
+    def _read(self) -> tuple[bytes, int, int, dict | None, Fraction | None, set, dict, dict, set]:
         contents = self._path.read_bytes()
         header, *events, trailing = contents.split(b"\n")
         if trailing or load_strict_json(header) != {"version": 2, "issue": self._issue}:
@@ -159,6 +179,10 @@ class ExperimentCallLedger:
         reserved_cost: Fraction | None = Fraction(0)
         pending = None
         failure_recorded = False
+        rounds: set[tuple] = set()
+        instruction_generations: dict[str, int] = {}
+        instruction_counts: dict[str, int] = {}
+        generation_hashes: set[str] = set()
         for line in events:
             entry = load_strict_json(line)
             if not isinstance(entry, dict) or entry.get("issue") != self._issue:
@@ -185,6 +209,26 @@ class ExperimentCallLedger:
             ):
                 raise ValueError("Invalid reservation")
             seen.add(call_id)
+            if self._issue == 342:
+                context = entry.get("context")
+                instruction_hash = entry.get("instructions_sha256")
+                if not isinstance(context, dict) or not {
+                    "strict", "input_id", "repetition"
+                } <= context.keys():
+                    raise ValueError("Missing tuning round context in history")
+                strict, input_id, repetition = context["strict"], context["input_id"], context["repetition"]
+                if (type(strict) is not bool or not isinstance(input_id, str) or not input_id
+                        or type(repetition) is not int or repetition < 1
+                        or not isinstance(instruction_hash, str) or len(instruction_hash) != 64):
+                    raise ValueError("Invalid tuning round context")
+                round_key = (instruction_hash, strict, input_id, repetition, entry["kind"])
+                if round_key in rounds:
+                    raise ValueError("Duplicate tuning round reservation")
+                rounds.add(round_key)
+                per_hash = instruction_generations if entry["kind"] == "generate" else instruction_counts
+                per_hash[instruction_hash] = per_hash.get(instruction_hash, 0) + 1
+                if entry["kind"] == "generate":
+                    generation_hashes.add(instruction_hash)
             pending = entry
             cost = entry["maximum_cost_usd"]
             if entry["kind"] == "generate":
@@ -206,7 +250,8 @@ class ExperimentCallLedger:
                 counts += 1
                 if cost is not None:
                     raise ValueError("Unexpected count cost")
-        return contents, generations, counts, pending, reserved_cost
+        return (contents, generations, counts, pending, reserved_cost, rounds,
+                instruction_generations, instruction_counts, generation_hashes)
 
     def _write(self, contents: bytes, entry: dict, *, sync_directory: bool = False) -> None:
         line = (json.dumps(entry, separators=(",", ":")) + "\n").encode("utf-8")

@@ -289,6 +289,7 @@ async def grade_fake_response(
     strict: bool,
     max_output_tokens: int,
     accepted: Sequence[ModelClassification],
+    input_id: str,
 ) -> Grade:
     """계량·과금 검증을 생략하는 채점 단위 시험 전용 진입점."""
     if type(transport) is not httpx.MockTransport or not isinstance(ledger, ExperimentCallLedger):
@@ -300,4 +301,5 @@ async def grade_fake_response(
     return await _record_generation(
         ledger, partial(client.generate, payload, "fake-key", max_output_tokens),
         payload=generation_payload(payload, max_output_tokens), accepted=accepted,
+        context={"strict": strict, "input_id": input_id, "repetition": 1},
     )

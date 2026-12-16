@@ -68,6 +68,7 @@ class TuningInput:
     kind: InputKind
     text: str
     accepted: Sequence[ModelClassification]
+    expected: ModelClassification | None = None
 
 
 @dataclass(frozen=True)

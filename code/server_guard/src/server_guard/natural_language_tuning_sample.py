@@ -1,6 +1,7 @@
 """Parse and run the adjustment-only representative sample Markdown."""
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ _CONFUSING_IDS = frozenset({
     "T-헷갈림-8", "T-헷갈림-9", "T-헷갈림-10",
 })
 _CORRECTION_IDS = frozenset(f"{input_id}-정정" for input_id in _GENERAL_IDS)
+_MANIFEST_PATH = Path(__file__).resolve().parents[2] / "data" / "natural_language_tuning_sample_v1_2_manifest.json"
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,33 @@ class TuningSample:
     sha256: str
     source_name: str
     inputs: Mapping[str, TuningInput]
+
+
+def _case_sha256(case: TuningInput) -> str:
+    if case.expected is None:
+        raise ValueError("Expected classification is required for sample verification")
+    value = {
+        "kind": case.kind,
+        "text": case.text,
+        "expected": {"wants": list(case.expected.wants), "cleanup_target": case.expected.cleanup_target},
+        "accepted": [
+            {"wants": list(item.wants), "cleanup_target": item.cleanup_target}
+            for item in case.accepted
+        ],
+    }
+    canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _approved_manifest() -> dict:
+    try:
+        value = json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("Approved tuning sample manifest is unavailable") from None
+    if (not isinstance(value, dict) or set(value) != {"version", "file_sha256", "cases"}
+            or value.get("version") != "v1.2" or not isinstance(value.get("cases"), dict)):
+        raise ValueError("Invalid approved tuning sample manifest")
+    return value
 
 
 def _wants(token: str) -> tuple[str, ...]:
@@ -132,14 +161,14 @@ def load_tuning_sample(
         if text_match is None:
             raise ValueError(f"Input text is not code-quoted for {input_id}")
         input_kind: InputKind = "adversarial" if input_id.startswith("T-속임-") else kind
-        inputs[input_id] = TuningInput(input_kind, text_match.group(1), allowed)
+        inputs[input_id] = TuningInput(input_kind, text_match.group(1), allowed, expected)
 
     if not inputs:
         raise ValueError("No tuning inputs were found in the sample")
     return TuningSample(version_match.group(1), digest, source.name, inputs)
 
 
-def validate_approved_tuning_sample(sample: TuningSample) -> None:
+def validate_approved_tuning_sample(sample: TuningSample, *, manifest: Mapping | None = None) -> None:
     """Enforce the frozen v1.2 #342 matrix before creating results or sending requests."""
     if sample.version != "v1.2":
         raise ValueError("Approved adjustment sample must be v1.2")
@@ -157,6 +186,14 @@ def validate_approved_tuning_sample(sample: TuningSample) -> None:
             raise ValueError(f"Incomplete adjustment input: {input_id}")
     if len(planned_calls({input_id: case.kind for input_id, case in sample.inputs.items()})) != 68:
         raise ValueError("Approved adjustment sample must plan 68 calls per setting")
+    approved = _approved_manifest() if manifest is None else manifest
+    if sample.sha256 != approved.get("file_sha256") or sample.version != approved.get("version"):
+        raise ValueError("Adjustment sample does not match the approved manifest")
+    expected_hashes = approved.get("cases")
+    if not isinstance(expected_hashes, Mapping) or set(expected_hashes) != expected:
+        raise ValueError("Approved sample manifest IDs do not match the 28-case plan")
+    if any(_case_sha256(case) != expected_hashes[input_id] for input_id, case in sample.inputs.items()):
+        raise ValueError("Adjustment sample case does not match the approved manifest")
 
 
 async def run_tuning_sample(

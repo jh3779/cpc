@@ -106,11 +106,12 @@ def mock_ledger(tmp_path):
     return ledger, path
 
 
-def grade_over_mock(ledger, handler, *, strict=False, accepted=(DEPLOY,)):
+def grade_over_mock(ledger, handler, *, strict=False, accepted=(DEPLOY,), input_id="synthetic-1"):
     return asyncio.run(scorer.grade_fake_response(
         ledger=ledger, transport=httpx.MockTransport(handler),
         model="test-model", user_input="합성 입력",
         strict=strict, max_output_tokens=100, accepted=accepted,
+        input_id=input_id,
     ))
 
 
@@ -182,17 +183,18 @@ def test_transport_failures_are_outside_format_total_and_reserve_one_call(mock_l
     assert failed["event"] == "execution_failed"
     assert failed["details"]["response_status"] == status
     assert failed["call_id"] == reserved["call_id"] == grade.call_id
-    with pytest.raises(ExperimentCallDenied, match="^pending_call$"):
+    with pytest.raises(ExperimentCallDenied, match="^duplicate_round$"):
         grade_over_mock(ledger, lambda request: pytest.fail("Unexpected second transmission"))
 
 
 POLICY = ModelBudget(20, 10, Decimal("2500"), Decimal("2500"))
 
 
-def priced_case(ledger, handler, *, policy=POLICY, strict=True, user_input="합성 배포", reasoning_effort=None):
+def priced_case(ledger, handler, *, policy=POLICY, strict=True, user_input="합성 배포", reasoning_effort=None,
+                input_id="synthetic-1"):
     return asyncio.run(scorer.run_experiment_case(
         ledger=ledger, api_key="fake-key", model="test-model", user_input=user_input,
-        strict=strict, policy=policy, accepted=[DEPLOY], input_id="synthetic-1", repetition=1,
+        strict=strict, policy=policy, accepted=[DEPLOY], input_id=input_id, repetition=1,
         reasoning_effort=reasoning_effort,
         transport=httpx.MockTransport(handler),
     ))
@@ -252,9 +254,9 @@ def test_cost_cap_is_inclusive_and_persists_across_restarts(mock_ledger):
 
     assert priced_case(ledger, provider).passed
     restarted = ExperimentCallLedger(342, path=path)
-    assert priced_case(restarted, provider).passed
+    assert priced_case(restarted, provider, input_id="synthetic-2").passed
     with pytest.raises(ExperimentCallDenied, match="^cost_limit$"):
-        priced_case(ExperimentCallLedger(342, path=path), provider)
+        priced_case(ExperimentCallLedger(342, path=path), provider, input_id="synthetic-3")
     assert requests.count("/v1/responses") == 2
     assert requests.count("/v1/responses/input_tokens") == 3
 
@@ -267,7 +269,8 @@ def test_missing_or_unverified_usage_leaves_generation_pending(mock_ledger):
     assert rows[-1]["event"] == "execution_failed"
     assert rows[-1]["call_id"] == grade.call_id == rows[-2]["call_id"]
     with pytest.raises(ExperimentCallDenied, match="^pending_call$"):
-        priced_case(ExperimentCallLedger(342, path=path), lambda _: pytest.fail("sent after unverifiable cost"))
+        priced_case(ExperimentCallLedger(342, path=path), lambda _: pytest.fail("sent after unverifiable cost"),
+                    input_id="synthetic-2")
 
 
 def test_input_limit_prevents_generation(mock_ledger):
@@ -319,7 +322,7 @@ def test_generation_completion_failure_blocks_after_restart(mock_ledger, monkeyp
 
     for blocked_ledger in (ledger, ExperimentCallLedger(342, path=path)):
         with pytest.raises(ExperimentCallDenied, match="^pending_call$"):
-            priced_case(blocked_ledger, blocked_send)
+            priced_case(blocked_ledger, blocked_send, input_id="synthetic-2")
 
 
 def test_first_input_requires_three_format_and_classification_passes():
