@@ -1,0 +1,46 @@
+"""삭제 게이트의 소유자 대조 정책(WBS 3.3, 모의까지) — 남의 자원은 지우지 않는다.
+
+`gate.evaluate_delete(..., ownership=OwnershipPolicy(...))`가 승인·범위·태그 지문 검사 **뒤에** 부른다. 넘기지 않으면 검사하지 않는다(기본 꺼짐).
+- 요청자의 계정 또는 팀이 자원을 만든 사람과 같으면 통과한다. 같은 팀 안의 요청은 거부하지 않는다(D-108 ⑯: 알림만 — 알림은 이 모듈이 하지 않는다).
+- 계정도 팀도 다르면 거부(`owner_mismatch`).
+- 요청자나 만든 사람을 알 수 없으면 거부가 아니라 **보류**한다(`requester_unknown`·`owner_unknown`·`owner_unreadable`) — 사람이 결정한다.
+신원은 로그인 계정 기록이다(`owner_of`가 읽는다). 태그에 사람이 적은 글자는 신원이 아니다. 문자열은 **정규화하지 않는다**(대소문자·공백이 다르면 다른 사람, 빈 값은 모름).
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from .gate import Decision, Verdict
+
+
+@dataclass(frozen=True)
+class Requester:
+    """요청자 또는 만든 사람의 신원. `account`는 로그인 계정, `team`은 소속 팀(없으면 None)."""
+    account: str
+    team: str | None = None
+
+
+def _hold(code: str) -> Decision:
+    return Decision(Verdict.HOLD, code, (code,))
+
+
+class OwnershipPolicy:
+    def __init__(self, requester: Requester, owner_of: Callable[[Any], Requester | None]) -> None:
+        self.requester, self.owner_of = requester, owner_of
+
+    def __call__(self, res: Any) -> Decision | None:
+        """통과하면 None, 아니면 판정(DENY 또는 HOLD). 읽는 도중 어떤 예외든 보류로 닫는다."""
+        me = self.requester
+        if not me.account:
+            return _hold("requester_unknown")
+        try:
+            owner = self.owner_of(res)
+        except Exception:                                          # noqa: BLE001 — 기록을 읽지 못한 모든 이유는 보류다(지우지 않는다)
+            return _hold("owner_unreadable")
+        if owner is None or not owner.account:
+            return _hold("owner_unknown")
+        if owner.account == me.account or (me.team and owner.team and me.team == owner.team):
+            return None
+        return Decision(Verdict.DENY, "owner_mismatch", ("owner_mismatch",))
