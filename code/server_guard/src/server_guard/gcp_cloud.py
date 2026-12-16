@@ -566,7 +566,7 @@ class GcpCloud:
         if p.get("public_ip", False) is not False:
             raise NotSupported("public_ip")
         disks: list[dict[str, Any]] = [{"boot": True, "autoDelete": True,
-                                        "initializeParams": {"sourceImage": BOOT_IMAGE, "labels": labels}}]
+                                        "initializeParams": {"sourceImage": BOOT_IMAGE, "labels": labels, "description": description}}]
         data_name = None
         if "data_volume_gb" in p:
             data_name = self._create_name(f"{name}-data", "disk")

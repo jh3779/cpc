@@ -673,6 +673,16 @@ def test_data_disk_keeps_the_original_tags_even_when_the_server_is_gone():
     assert cloud.get("sg-web-1-data", "volume").tags == TAGS
 
 
+def test_boot_disk_also_keeps_the_original_tags():
+    # 부트 디스크도 라벨만으로는 `시험 배포 A`→`------a`로 읽힌다(#343 팀원 리뷰). 디스크 자신의 설명에도 원래 태그를 싣는다
+    cloud, fake = make()
+    cloud.create(_spec("instance", "sg-web-1"))
+    (body,) = _posted(fake, f"/zones/{ZONE}/instances")
+    (boot,) = [d for d in body["disks"] if d.get("boot")]
+    assert boot["initializeParams"]["description"] == body["description"]
+    assert cloud.get("sg-web-1", "volume").tags == TAGS
+
+
 def test_a_missing_name_gets_a_prefixed_random_one():
     cloud, _ = make()
     vm, disk = cloud.create(_spec("instance")), cloud.create(_spec("volume"))
