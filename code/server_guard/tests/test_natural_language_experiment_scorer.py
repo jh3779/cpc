@@ -239,9 +239,10 @@ def test_priced_run_links_count_reservation_usage_and_grade(mock_ledger):
     assert completed["call_id"] == grade.call_id == generation["call_id"]
     assert completed["details"] == {
         "actual_model": "test-model", "input_tokens": 8, "output_tokens": 4,
-        "cost_usd": "3/100", "response_status": "completed",
+        "cost_usd": "3/100", "response_status": "completed", "elapsed_ms": completed["details"]["elapsed_ms"],
         "grade": json.loads(json.dumps(grade.record())),
     }
+    assert type(completed["details"]["elapsed_ms"]) is int
 
 
 def test_cost_cap_is_inclusive_and_persists_across_restarts(mock_ledger):

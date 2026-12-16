@@ -81,6 +81,7 @@ class ExperimentCallLedger:
         maximum_cost_usd: Fraction | None = None,
         context: dict | None = None,
         completed: Callable[[_Response, str], dict] | None = None,
+        elapsed_ms: Callable[[], int | None] | None = None,
     ) -> _Response:
         if kind not in ("count", "generate") or (
             maximum_cost_usd is not None and (kind != "generate" or maximum_cost_usd <= 0)
@@ -134,14 +135,18 @@ class ExperimentCallLedger:
             }
             self._write(contents, reservation, sync_directory=True)
 
+        def timed(details: dict) -> dict:
+            value = elapsed_ms() if elapsed_ms is not None else None
+            return details if value is None else details | {"elapsed_ms": value}
+
         try:
             response = await send()
             details = completed(response, call_id) if completed is not None else {}
         except ExperimentExecutionFailed as exc:
-            self._finish(reservation, "execution_failed", {"response_status": exc.reason})
+            self._finish(reservation, "execution_failed", timed({"response_status": exc.reason}))
             exc.call_id = call_id
             raise
-        self._finish(reservation, "completed", details)
+        self._finish(reservation, "completed", timed(details))
         return response
 
     def _finish(self, reservation: dict, event: str, details: dict) -> None:

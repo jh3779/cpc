@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -21,7 +22,8 @@ from .natural_language_client import generation_payload
 from .natural_language_experiment_ledger import ExperimentCallDenied, ExperimentCallLedger
 from .natural_language_experiment_scorer import experiment_input, grading_fingerprints
 from .natural_language_tuning import (
-    TUNING_BUDGET, TUNING_LEDGER_PATH, TUNING_MODEL, TUNING_RESULTS_DIR,
+    SERVICE_LIMIT_SECONDS, TUNING_BUDGET, TUNING_LEDGER_PATH, TUNING_MODEL, TUNING_RESULTS_DIR,
+    TUNING_TIMEOUT_SECONDS,
 )
 from .natural_language_tuning_sample import (
     load_tuning_sample, run_tuning_sample, validate_approved_tuning_sample,
@@ -123,6 +125,7 @@ def _preflight(
     maximum = 272 * TUNING_BUDGET.maximum_cost_usd()
     print(f"생성 272회 최대 비용: ${Decimal(maximum.numerator) / Decimal(maximum.denominator):f}")
     print("계량은 비용을 예약하지 않습니다.")
+    print(f"응답 제한(실험): {TUNING_TIMEOUT_SECONDS}초 / 서비스 기준: {SERVICE_LIMIT_SECONDS}초")
     print("OPENAI_API_KEY: " + ("있음" if key_present else "없음"))
     print(f"실행 확인 토큰: {token or '확인 불가'}")
     return 0
@@ -132,6 +135,7 @@ def main(
     argv: Sequence[str], env: Mapping[str, str], *,
     transport: httpx.MockTransport | None = None,
     git_probe: Callable[[], tuple[str, bool]] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     parser = _Parser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -209,7 +213,7 @@ def main(
     try:
         result = asyncio.run(run_tuning_sample(
             api_key=key, sample_path=args.sample, expected_sha256=digest, ledger_path=ledger_path,
-            results_dir=results_dir, transport=transport, run_context={
+            results_dir=results_dir, transport=transport, clock=clock, run_context={
                 "code_sha": sha, "count_free_confirmation": memo, "second_run_notice": notice,
             },
         ))
@@ -221,6 +225,15 @@ def main(
         return 2
     for label, score in (("A", result.comparison.score_a), ("B", result.comparison.score_b)):
         print(f"{label}: {json.dumps(asdict(score)) if score is not None else '비교 미완료'}")
+    for label, times in (result.latency or {}).items():
+        first, middle, longest = (
+            "없음" if times[name] is None else f"{times[name]}ms"
+            for name in ("first_generation_elapsed_ms", "median_elapsed_ms", "max_elapsed_ms")
+        )
+        print(
+            f"{label} 응답 시간: 첫 생성 {first}, 중앙값 {middle}, 최대 {longest}, "
+            f"{SERVICE_LIMIT_SECONDS}초 초과 {times['over_10s_count']}건 (생성 {times['calls']}회)"
+        )
     print(f"중단 사유: {result.stopped_reason or '없음'}")
     print(f"결과 파일: {result.result_path}")
     return 0 if result.comparison.winner is not None else 2

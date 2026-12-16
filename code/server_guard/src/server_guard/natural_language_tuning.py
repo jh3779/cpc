@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from base64 import b64encode
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -11,6 +12,7 @@ from decimal import Decimal
 from functools import partial
 from itertools import product
 from pathlib import Path
+from statistics import median
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
@@ -21,12 +23,15 @@ from .natural_language_budget import ModelBudget
 from .natural_language_experiment_comparison import (
     Call, Comparison, InputKind, TrialResults, compare_settings, planned_calls,
 )
-from .natural_language_experiment_ledger import ExperimentCallDenied, ExperimentCallLedger
+from .natural_language_experiment_ledger import CallKind, ExperimentCallDenied, ExperimentCallLedger
 from .natural_language_experiment_scorer import Grade, grading_fingerprints, run_experiment_case
 
 TUNING_LEDGER_PATH = Path("~/cpc-experiment/nl-tuning-272.jsonl")
 TUNING_RESULTS_DIR = Path("~/cpc-experiment/results")
 TUNING_MODEL = "gpt-6-luna"
+# 실험 중 응답 제한은 멈춘 요청만 막는다. 서비스 기준을 넘긴 호출은 실패가 아니라 따로 센다.
+TUNING_TIMEOUT_SECONDS = 60
+SERVICE_LIMIT_SECONDS = 10
 TUNING_BUDGET = ModelBudget(
     max_input_tokens=1024,
     max_output_tokens=256,
@@ -46,6 +51,8 @@ async def run_tuning_case(
     ledger_path: Path = TUNING_LEDGER_PATH,
     transport: httpx.AsyncBaseTransport | None = None,
     archive_response: Callable[[httpx.Response, str], None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    on_elapsed: Callable[[CallKind, int], None] | None = None,
 ) -> Grade:
     """초기화된 #342 원장에 예약하고, 확정한 조건으로 한 회차를 처리한다."""
     def guarded_archive(response: httpx.Response, call_id: str) -> None:
@@ -68,6 +75,9 @@ async def run_tuning_case(
         transport=transport,
         reasoning_effort="none",
         archive_response=guarded_archive if archive_response is not None else None,
+        timeout_seconds=TUNING_TIMEOUT_SECONDS,
+        clock=clock,
+        on_elapsed=on_elapsed,
     )
 
 
@@ -86,6 +96,18 @@ class TuningRun:
     b: TrialResults
     stopped_reason: str | None = None
     result_path: Path | None = None
+    latency: Mapping[str, Mapping[str, int | None]] | None = None
+
+
+def _latency_summary(elapsed: Sequence[int]) -> dict[str, int | None]:
+    """한 설정에서 실제로 보낸 생성 호출의 소요 시간(밀리초) 집계."""
+    return {
+        "first_generation_elapsed_ms": elapsed[0] if elapsed else None,
+        "calls": len(elapsed),
+        "median_elapsed_ms": round(median(elapsed)) if elapsed else None,
+        "max_elapsed_ms": max(elapsed, default=None),
+        "over_10s_count": sum(value > SERVICE_LIMIT_SECONDS * 1000 for value in elapsed),
+    }
 
 
 def _write_result(path: Path, record: dict) -> None:
@@ -132,7 +154,10 @@ def _contains_key(body: bytes, api_key: str) -> bool:
 
 
 def _archive_response(path: Path, response: httpx.Response, call_id: str) -> None:
-    record = {"call_id": call_id, "status_code": response.status_code}
+    record = {
+        "call_id": call_id, "status_code": response.status_code,
+        "elapsed_ms": response.extensions.get("elapsed_ms"),
+    }
     try:
         record["body"] = response.content.decode("utf-8")
     except UnicodeDecodeError:
@@ -155,6 +180,7 @@ async def run_tuning_comparison(
     results_dir: Path = TUNING_RESULTS_DIR,
     sample_metadata: Mapping[str, str] | None = None,
     run_context: Mapping[str, str | None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> TuningRun:
     """호출자가 제공한 한 차례의 입력을 A/B로 짝지어 실행하고 별도 모듈에서 비교한다."""
     kinds = {input_id: case.kind for input_id, case in inputs.items()}
@@ -187,6 +213,11 @@ async def run_tuning_comparison(
     a: dict[Call, Grade] = {}
     b: dict[Call, Grade] = {}
     stopped_reason = None
+    generation_times: dict[bool, list[int]] = {False: [], True: []}
+
+    def observe(times: list[int], kind: CallKind, elapsed_ms: int) -> None:
+        if kind == "generate":
+            times.append(elapsed_ms)
 
     for (input_id, repetition), (strict, grades) in product(calls, ((False, a), (True, b))):
         case = inputs[input_id]
@@ -195,6 +226,7 @@ async def run_tuning_comparison(
                 api_key=api_key, user_input=case.text, strict=strict, accepted=case.accepted,
                 input_id=input_id, repetition=repetition, ledger_path=ledger_path, transport=transport,
                 archive_response=partial(_archive_response, archive_path),
+                clock=clock, on_elapsed=partial(observe, generation_times[strict]),
             )
         except ExperimentCallDenied as exc:
             stopped_reason = str(exc)
@@ -207,10 +239,12 @@ async def run_tuning_comparison(
     results_a = TrialResults(instructions_hash, a)
     results_b = TrialResults(instructions_hash, b)
     comparison = compare_settings(kinds, results_a, results_b)
+    latency = {"A": _latency_summary(generation_times[False]), "B": _latency_summary(generation_times[True])}
     _write_result(result_path, record | {
         "status": "complete" if comparison.winner is not None else "incomplete",
         "stopped_reason": stopped_reason,
         "comparison": asdict(comparison),
+        "latency": latency,
         "rounds": {
             setting: [
                 {"input_id": input_id, "repetition": repetition, "grade": grade.record()}
@@ -219,4 +253,4 @@ async def run_tuning_comparison(
             for setting, grades in (("A", a), ("B", b))
         },
     })
-    return TuningRun(comparison, results_a, results_b, stopped_reason, result_path)
+    return TuningRun(comparison, results_a, results_b, stopped_reason, result_path, latency)

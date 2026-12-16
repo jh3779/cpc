@@ -293,3 +293,24 @@ def test_http_count_rechecks_budget_before_generation(setup):
     with pytest.raises(budgets.BudgetDenied, match="^invalid_request$"):
         invoke(client, first)
     assert [request.url.path for request in requests] == ["/v1/responses/input_tokens"]
+
+
+def test_default_response_limit_stays_ten_seconds(monkeypatch):
+    deadlines = []
+    limits = []
+    real_timeout = asyncio.timeout
+
+    def recording_timeout(delay):
+        deadlines.append(delay)
+        return real_timeout(delay)
+
+    def provider(request):
+        limits.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 1})
+
+    monkeypatch.setattr(clients.asyncio, "timeout", recording_timeout)
+    client = clients.ResponsesHTTPClient(transport=httpx.MockTransport(provider))
+    payload = clients.responses_input("synthetic-model", "합성 입력")
+    assert asyncio.run(client.count(payload, "fake-key")) == 1
+    assert deadlines == [10]
+    assert [set(limit.values()) for limit in limits] == [{10}]

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -205,6 +206,7 @@ async def run_tuning_sample(
     transport: httpx.AsyncBaseTransport | None = None,
     results_dir: Path = TUNING_RESULTS_DIR,
     run_context: Mapping[str, str | None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> TuningRun:
     """Verify the pinned adjustment sample, construct TuningInputs, and run its A/B matrix."""
     sample = load_tuning_sample(sample_path, expected_sha256=expected_sha256)
@@ -216,6 +218,7 @@ async def run_tuning_sample(
         transport=transport,
         results_dir=results_dir,
         run_context=run_context,
+        clock=clock,
         sample_metadata={
             "version": sample.version,
             "sha256": sample.sha256,

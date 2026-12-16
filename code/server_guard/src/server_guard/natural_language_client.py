@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from copy import deepcopy
 from fractions import Fraction
@@ -62,11 +63,18 @@ class ResponsesHTTPClient:
         self, *,
         transport: httpx.AsyncBaseTransport | None = None,
         experiment_ledger: ExperimentCallLedger | None = None,
+        timeout_seconds: float = _TIMEOUT_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        on_elapsed: Callable[[CallKind, int], None] | None = None,
     ) -> None:
         if experiment_ledger is not None and type(transport) is not httpx.MockTransport:
             raise ExperimentCallDenied("use_metered_execution")
         self._transport = transport
         self._experiment_ledger = experiment_ledger
+        self._timeout_seconds = timeout_seconds
+        self._clock = clock
+        self._on_elapsed = on_elapsed
+        self.elapsed_ms: int | None = None  # 마지막 전송 한 구간. 보내지 않았으면 None
 
     async def count(self, payload: dict, api_key: str, *, context: dict | None = None) -> int:
         response = await self._post("count", f"{_URL}/input_tokens", payload, api_key, context=context)
@@ -98,16 +106,28 @@ class ResponsesHTTPClient:
         before_send: Callable[[], None] | None = None,
         context: dict | None = None,
     ) -> httpx.Response:
+        self.elapsed_ms = None
         try:
             async with httpx.AsyncClient(
-                transport=self._transport, timeout=_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False,
+                transport=self._transport, timeout=self._timeout_seconds, follow_redirects=False, trust_env=False,
             ) as client:
                 if before_send is not None:
                     before_send()
 
                 async def send() -> httpx.Response:
-                    async with asyncio.timeout(_TIMEOUT_SECONDS):
-                        return await client.post(url, json=payload, headers={"Authorization": f"Bearer {api_key}"})
+                    started = self._clock()
+                    try:
+                        async with asyncio.timeout(self._timeout_seconds):
+                            response = await client.post(
+                                url, json=payload, headers={"Authorization": f"Bearer {api_key}"},
+                            )
+                    finally:
+                        # 시간 초과·전송 실패도 측정값을 남긴다.
+                        self.elapsed_ms = round((self._clock() - started) * 1000)
+                        if self._on_elapsed is not None:
+                            self._on_elapsed(kind, self.elapsed_ms)
+                    response.extensions["elapsed_ms"] = self.elapsed_ms
+                    return response
 
                 if self._experiment_ledger is not None:
                     return await self._experiment_ledger.call(kind, send, payload=payload, context=context)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
@@ -21,6 +22,7 @@ from .natural_language import (
 )
 from .natural_language_budget import ModelBudget
 from .natural_language_client import (
+    _TIMEOUT_SECONDS,
     NaturalLanguageClientError,
     NaturalLanguageTransportError,
     ResponsesHTTPClient,
@@ -30,7 +32,7 @@ from .natural_language_client import (
     responses_input,
     verify_usage,
 )
-from .natural_language_experiment_ledger import ExperimentCallLedger, ExperimentExecutionFailed
+from .natural_language_experiment_ledger import CallKind, ExperimentCallLedger, ExperimentExecutionFailed
 
 _SCHEMA = {
     "type": "object",
@@ -186,6 +188,7 @@ async def _record_generation(
     context: dict | None = None,
     verify: Callable[[httpx.Response], dict] | None = None,
     archive_response: Callable[[httpx.Response, str], None] | None = None,
+    elapsed_ms: Callable[[], int | None] | None = None,
 ) -> Grade:
     grade = None
 
@@ -204,6 +207,7 @@ async def _record_generation(
         await ledger.call(
             "generate", partial(_send, send), payload=payload,
             maximum_cost_usd=maximum_cost_usd, context=context, completed=completed,
+            elapsed_ms=elapsed_ms,
         )
     except ExperimentExecutionFailed as exc:
         return Grade(exc.reason, call_id=exc.call_id)
@@ -225,12 +229,17 @@ async def run_experiment_case(
     transport: httpx.AsyncBaseTransport | None = None,
     reasoning_effort: Literal["none"] | None = None,
     archive_response: Callable[[httpx.Response, str], None] | None = None,
+    timeout_seconds: float = _TIMEOUT_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    on_elapsed: Callable[[CallKind, int], None] | None = None,
 ) -> Grade:
     """계량·예약·검증을 연결한다. 사용자 원문을 전처리한다. 승인된 모델·단가·한도는 호출자가 공급한다."""
     if not accepted or not input_id or type(repetition) is not int or repetition < 1:
         raise ValueError("Expected classifications, input ID and repetition are required")
     policy.maximum_cost_usd()  # 계량 전에 토큰 상한과 단가도 검증한다.
-    client = ResponsesHTTPClient(transport=transport)
+    client = ResponsesHTTPClient(
+        transport=transport, timeout_seconds=timeout_seconds, clock=clock, on_elapsed=on_elapsed,
+    )
     payload = experiment_input(model, user_input, strict=strict)
     if reasoning_effort is not None:
         payload["reasoning"] = {"effort": reasoning_effort}
@@ -247,6 +256,7 @@ async def run_experiment_case(
         count = await ledger.call(
             "count", partial(_send, partial(client.count, payload, api_key), count=True),
             payload=payload, context=context, completed=count_completed,
+            elapsed_ms=lambda: client.elapsed_ms,
         )
     except ExperimentExecutionFailed as exc:
         return Grade(exc.reason, call_id=exc.call_id)
@@ -277,6 +287,7 @@ async def run_experiment_case(
         accepted=accepted, maximum_cost_usd=maximum_cost,
         context=context | {"count_call_id": count_call_id}, verify=verify,
         archive_response=archive_response,
+        elapsed_ms=lambda: client.elapsed_ms,
     )
 
 
