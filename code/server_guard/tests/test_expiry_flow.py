@@ -126,3 +126,57 @@ def test_an_expired_volume_is_not_deleted_while_the_cleanup_is_on_hold():
     cb.submit("p1", "hold", False, "initial")
     cloud, _, ids = worlds["p1"]
     assert ids["vol"] in {r.id for r in cloud.list_inventory(["volume"])}
+
+
+# ---- 후보를 만든 뒤 보존 표시(`keep=true`)가 붙은 경우 (자동 리뷰 #374 1차)
+class _KeepAfterProposal:
+    """제안자가 후보를 돌려준 **직후** 사람이 보존 표시를 붙이는 경쟁을 만든다 — 후보 계산과 실행 사이의 틈."""
+
+    def __init__(self, inner, cloud, value="true"):
+        self.inner, self.cloud, self.value = inner, cloud, value
+        self.idle_for = getattr(inner, "idle_for", None)
+
+    def propose(self, cloud, now, active):
+        items = self.inner.propose(cloud, now, active)
+        for it in items:
+            self.cloud.set_tag(it.resource_id, "keep", self.value)
+        return items
+
+
+def approve_with_keep_added_after_the_proposal(build, add_keep):
+    cb, worlds = make_world(build)
+    cb.backup("p1")
+    s = cb.session("p1")
+    cloud, _, ids = worlds["p1"]
+    if add_keep:
+        s.pipeline.proposer = _KeepAfterProposal(s.pipeline.proposer, cloud._inner, "true" if add_keep is True else add_keep)      # 사람이 콘솔에서 붙이는 것이라 정책 래퍼 밖(FakeCloud)에 직접 붙인다
+    cb.submit("p1", "approve", True, "initial")
+    return cb.session("p1"), cloud, ids
+
+
+def test_an_expired_running_server_is_stopped_after_approval_when_nothing_changed():
+    """대조군: 경쟁이 없으면 중지가 실행된다 — 아래 시험이 이 경로를 막아서 통과하는 것이 아님을 보인다."""
+    s, cloud, ids = approve_with_keep_added_after_the_proposal(
+        lambda f: {"srv": f.add_instance(tags=MADE | {"expires": YESTERDAY}, last_activity_ago=D(days=3))}, add_keep=False)
+    assert s.results[ids["srv"]].outcome == "EXECUTED" and cloud.get(ids["srv"]).state == "stopped", {k: v.outcome for k, v in s.results.items()}
+
+
+def test_a_keep_tag_added_after_the_proposal_blocks_the_stop():
+    s, cloud, ids = approve_with_keep_added_after_the_proposal(
+        lambda f: {"srv": f.add_instance(tags=MADE | {"expires": YESTERDAY}, last_activity_ago=D(days=3))}, add_keep=True)
+    r = s.results[ids["srv"]]
+    assert (r.outcome, r.code) == ("DENIED", "kept_by_owner") and cloud.get(ids["srv"]).state == "running"
+
+
+def test_a_keep_tag_added_after_the_proposal_blocks_the_deletion():
+    s, cloud, ids = approve_with_keep_added_after_the_proposal(
+        lambda f: {"vol": f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST)}, add_keep=True)
+    r = s.results[ids["vol"]]
+    assert (r.outcome, r.code) == ("DENIED", "kept_by_owner") and ids["vol"] in {x.id for x in cloud.list_inventory(["volume"])}
+
+
+def test_only_keep_true_blocks_the_execution():
+    """`keep=false` 같은 다른 값은 막지 않는다 — 제안자의 판정(`keep == "true"`)과 같은 기준이다."""
+    s, cloud, ids = approve_with_keep_added_after_the_proposal(
+        lambda f: {"vol": f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST)}, add_keep="false")
+    assert s.results[ids["vol"]].outcome == "EXECUTED"
