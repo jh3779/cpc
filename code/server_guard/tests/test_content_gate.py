@@ -3,6 +3,7 @@
 고치기 전에는 `check_content`를 부르는 곳이 시험뿐이라(`grep`), 게이트는 격리 복원이 돌았는지와 무관한 모의 비교(`restore_check_status`)만 읽었다.
 
 불변 조건(이 파일이 고정하는 것 — 게이트·검증기 의미는 바꾸지 않는다):
+0. **검증 실패·읽기 실패는 거부가 아니라 보류다**(D-107 (3)①, K-35). 같은 판정(`HOLD`)이어야 하고 `DENY`로 읽히면 안 된다 — 일시적인 읽기 오류가 「백업이 틀렸다」는 최종 거부가 되지 않게 한다.
 1. ALLOW는 격리 복원(볼륨 복원+임시 서버)이 **실제로 돌고** 목록이 기준과 같았을 때만 나온다. 복원이 안 돌았으면 ALLOW가 아니다.
 2. 목록이 다르거나 임시 자원이 남으면 ALLOW가 아니다. 읽지 못하거나 상한에 닿거나 의도 기록을 못 쓰면 ALLOW가 아니고 **새 임시 자원을 만들지 않는다.**
 3. 기준 목록이 없으면 `content`가 아니라 깊이 부족 보류다.
@@ -76,10 +77,11 @@ def test_a_delete_is_not_allowed_when_the_restore_was_never_requested():
     assert port.calls == []                                                             # 판정만으로 복원을 일으키지 않는다
 
 
-def test_a_restored_list_that_differs_from_the_reference_is_denied_and_leaves_nothing():
+def test_a_restored_list_that_differs_from_the_reference_is_held_and_leaves_nothing():
     w, vid, port = build(MockIsolatedRestore(ENTRIES + [("/c", 1, "cc")]))
     d = judge(w, vid)
-    assert (d.verdict, d.code) == (Verdict.DENY, "restore_failed")
+    assert (d.verdict, d.code) == (Verdict.HOLD, "restore_pending")
+    assert w.verifier.status(vid).check.reason.startswith("manifest_mismatch")          # 보류해도 이유는 남는다
     assert port.live() == []
 
 
@@ -89,34 +91,37 @@ def test_without_a_reference_list_the_check_cannot_reach_content_and_the_delete_
     assert (d.verdict, d.code) == (Verdict.HOLD, "restore_depth_insufficient")
 
 
-def test_leftover_temp_resources_never_allow_the_delete():
+def test_leftover_temp_resources_hold_the_delete():
     w, vid, port = build(MockIsolatedRestore(ENTRIES, delete_is_noop=True))
-    assert judge(w, vid).verdict is not Verdict.ALLOW
+    assert (judge(w, vid).verdict, judge(w, vid).code) == (Verdict.HOLD, "restore_pending")
 
 
 @pytest.mark.parametrize("fault", [dict(read_error=CloudUnavailable("x")), dict(never_ready=True), dict(raw_result="garbage"), dict(raw_result="error:disk")])
-def test_an_unreadable_or_malformed_result_never_allows_the_delete(fault):
+def test_an_unreadable_or_malformed_result_holds_the_delete(fault):
     w, vid, port = build(MockIsolatedRestore(ENTRIES, **fault))
-    assert judge(w, vid).verdict is not Verdict.ALLOW
+    d = judge(w, vid)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "restore_pending")                     # 읽기 실패는 거부가 아니라 보류다(D-107)
     assert port.live() == []
 
 
-def test_the_daily_limit_blocks_the_delete_and_creates_nothing_more():
+def test_the_daily_limit_holds_the_delete_and_creates_nothing_more():
     ledger = InMemoryContentLedger()
     for i in range(CHECKS_PER_DAY):                                                    # 오늘 상한을 다른 검사들이 이미 썼다
         for api in APIS:
             ledger.finish(ledger.reserve(check_id=f"other-{i}", api=api, day=DAY, account=ACCT, region=REGION), ok=True)
     w, vid, port = build(ledger=ledger)
-    assert judge(w, vid).verdict is not Verdict.ALLOW
+    d = judge(w, vid)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "restore_pending")
     assert creates(port) == []
 
 
-def test_an_unreadable_intent_log_creates_nothing_and_never_allows_the_delete():
+def test_an_unreadable_intent_log_creates_nothing_and_holds_the_delete():
     class Broken(IntentLog):
         def pending(self):
             raise IntentLogUnreadable("x")
     w, vid, port = build(intents=Broken())
-    assert judge(w, vid).verdict is not Verdict.ALLOW
+    d = judge(w, vid)
+    assert (d.verdict, d.code) == (Verdict.HOLD, "restore_pending")
     assert port.calls == []
 
 
@@ -169,3 +174,20 @@ def test_when_the_daily_limit_is_reached_the_pipeline_holds_without_asking_a_per
     assert out[vid][0] == "HELD", out
     assert [e for e in audit.entries if e["event"] == "owner_asked" and e["resource_id"] == vid] == []         # 보류할 것이 확실한데 승인을 묻지 않는다
     assert vid in {r.id for r in w.fake.list_inventory(["volume"])}
+
+
+def test_when_the_restore_result_cannot_be_read_the_pipeline_holds_without_asking_a_person():
+    w, vid = _expired_world(port=MockIsolatedRestore(ENTRIES, read_error=CloudUnavailable("x")))
+    pl, audit = _pipeline(w, vid, (1, "approve", "owner"))
+    out = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
+    assert out[vid] == ("HELD", "restore_pending"), out
+    assert [e for e in audit.entries if e["event"] == "owner_asked" and e["resource_id"] == vid] == []
+    assert vid in {r.id for r in w.fake.list_inventory(["volume"])}
+
+
+def test_when_the_restored_list_differs_the_pipeline_holds_without_asking_a_person():
+    w, vid = _expired_world(port=MockIsolatedRestore(ENTRIES + [("/c", 1, "cc")]))
+    pl, audit = _pipeline(w, vid, (1, "approve", "owner"))
+    out = {r.resource_id: (r.outcome, r.code) for r in pl.run()}
+    assert out[vid] == ("HELD", "restore_pending"), out
+    assert [e for e in audit.entries if e["event"] == "owner_asked" and e["resource_id"] == vid] == []
