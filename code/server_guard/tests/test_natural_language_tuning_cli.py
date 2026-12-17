@@ -166,11 +166,13 @@ def test_complete_matrix_records_context_scores_and_normal_raw_response(local, s
 def test_changed_instructions_cannot_start_another_run(local, sample, capsys, monkeypatch, first_run_fails):
     ledger, results = local
     init(ledger)
-    if first_run_fails:  # 계량에서 멈춰 생성 예약이 없는 경우
+    if first_run_fails:  # 계량은 끝났지만 입력 상한을 넘어 생성 예약 없이 멈춘 경우
         def provider(request):
-            raise httpx.ReadTimeout("synthetic timeout")
+            assert request.url.path.endswith("input_tokens")
+            return httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 1_025})
 
         assert run(sample, handler=provider) == 2
+        assert {row["kind"] for row in entries(ledger)[1:]} == {"count"}
     else:
         assert run(sample, handler=matrix_provider(sample, [])) == 0
     before = ledger.read_bytes()
