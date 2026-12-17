@@ -287,8 +287,12 @@ def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> di
         if not _owned(d.get("labels"), run):
             skipped.append(f"instance:{n}"); continue
         _gcloud(["compute", "instances", "delete", n, zone, "--delete-disks=boot"], project, what=f"인스턴스 {n} 삭제")
+    # 기록되지 않은 스냅샷·복원 검사 디스크를 목록으로 찾는 것은 **이 실행의 디스크가 기록돼 있을 때만** 한다. 둘 다 이 실행의 디스크에서만
+    # 생기므로(스냅샷은 출처 디스크로, 복원 검사 디스크는 run 중에만) 디스크 기록이 없으면 찾을 것이 없다. 읽기 전용 준비·1/7 실패 뒤에는
+    # Compute API가 꺼져 있을 수 있어, 묻지 않아야 「확인 필요」 안내까지 간다(K-66, #378 자동 리뷰).
+    discover = bool(st["disks"])
     snaps = set(st["snapshots"])                                    # 기록 + 이 실행의 디스크에서 뜨고 실행 ID 라벨이 맞는 것(기록 전에 멈춘 경우)
-    for s in _lookup(["compute", "snapshots", "list"], project, "스냅샷 목록") or []:
+    for s in (_lookup(["compute", "snapshots", "list"], project, "스냅샷 목록") or []) if discover else []:
         src = str(s.get("sourceDisk", ""))
         if src.rsplit("/", 1)[-1] in st["disks"] and f"/zones/{DEFAULT_ZONE}/" in src and _owned(s.get("labels"), run):
             snaps.add(str(s.get("name")))
@@ -299,7 +303,8 @@ def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> di
         if not _owned(d.get("labels"), run):
             skipped.append(f"snapshot:{n}"); continue
         _gcloud(["compute", "snapshots", "delete", n], project, what=f"스냅샷 {n} 삭제")
-    found = [str(d.get("name")) for d in _lookup(["compute", "disks", "list", f"--zones={DEFAULT_ZONE}"], project, "디스크 목록") or []
+    found = [str(d.get("name")) for d in ((_lookup(["compute", "disks", "list", f"--zones={DEFAULT_ZONE}"], project, "디스크 목록") or [])
+                                          if discover else [])
              if str(d.get("name", "")).startswith(f"{NAME_PREFIX}restore-") and (d.get("labels") or {}).get("sg-restore-check") == "true"
              and _owned(d.get("labels"), run) and str(d.get("name")) not in st["disks"] + st["restore_disks"]]   # 복원 검사 디스크만(#199 리뷰 4차)
     if found:                                                       # 기록 전에 멈춘 실행의 디스크(실행 ID 라벨로 찾는다)

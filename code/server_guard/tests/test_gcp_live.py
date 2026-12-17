@@ -170,6 +170,10 @@ class FakeGcloud:
     def _do(self, a, line, sp, cmd):
         ok = lambda out="": sp.CompletedProcess(cmd, 0, out, "")
         nf = sp.CompletedProcess(cmd, 1, "", "ERROR: NOT_FOUND: was not found")
+        api = {"compute": "compute.googleapis.com", "iam": "iam.googleapis.com"}.get(a[0])
+        if api and api not in self.enabled:                       # 실제 GCP처럼: 꺼진 API의 명령은 실패한다
+            return sp.CompletedProcess(cmd, 1, "", f"ERROR: PERMISSION_DENIED: {api} has not been used in project {PROJ} before or it is "
+                                                   "disabled.\n  reason: SERVICE_DISABLED")
         if any(f in line for f in self.fail):
             return sp.CompletedProcess(cmd, 1, "", f"ERROR: PERMISSION_DENIED projects/{PROJ}")
         if any(f in line for f in self.noop):
@@ -397,6 +401,30 @@ def test_a_crash_right_after_enable_leaves_the_apis_for_a_person_to_check(world)
     g.die_after = None
     left = gcp_live.teardown(PROJ, state, disable_apis=True)
     assert left["unconfirmed_apis"] == sorted(gcp_live.APIS) and set(gcp_live.APIS) <= g.enabled
+
+
+def test_a_failed_enable_with_compute_still_off_reaches_the_check_request(world):
+    """K-66 실제 경로: 1/7이 실패해 Compute API가 꺼진 채다. 정리는 Compute 목록을 묻다 멈추지 않고 「확인 필요」까지 가야 한다."""
+    g, state = world
+    g.enabled.add("iam.googleapis.com")                                        # 하나만 다른 실행이 켰다
+    g.fail.add("services enable")
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.setup(PROJ, state, read_only=True)
+    g.fail.clear()
+    assert "compute.googleapis.com" not in g.enabled
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert left["unconfirmed_apis"] == [] and not _left({k: v for k, v in left.items() if k != "unconfirmed_apis"})
+    assert not any(c.startswith("compute ") for c in g.calls)                   # 기록된 디스크가 없으면 Compute를 묻지 않는다
+
+
+def test_a_read_only_teardown_does_not_need_compute_at_all(world):
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    g.enabled.discard("compute.googleapis.com")                                # 누가 먼저 껐다
+    before = len(g.calls)
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert not _left(left) and not g.sas
+    assert not any(c.startswith("compute ") for c in g.calls[before:])
 
 
 def test_teardown_still_turns_off_the_confirmed_apis_when_others_are_unconfirmed(world):
