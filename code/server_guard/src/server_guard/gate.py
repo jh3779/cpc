@@ -135,7 +135,7 @@ def evaluate_delete(
     resource_id: str, action: str, now: datetime, policy_version: str,
     approvers: frozenset[str], max_backup_age: timedelta, scope: tuple[str, str] = ("env", "test"),
     scope_prefixes: tuple[str, ...] = (), db_verifier: DbBackupVerifier | None = None,
-    profile: ProviderProfile = AWS, required_depth: str = "content",
+    profile: ProviderProfile = AWS, required_depth: str = "content", ownership: Any = None,
 ) -> Decision:
     # 1~7. 승인 자체의 유효성
     if approval is None:
@@ -162,12 +162,12 @@ def evaluate_delete(
         return _hold("resource_ambiguous")              # 같은 ID가 둘 이상의 종류에 걸쳐 있어 어느 자원인지 모른다 — 추측하지 않고 보류
     except (CloudTimeout, CloudUnavailable, AccessDenied):
         return _hold("collection_failed")
-    if not in_scope(res, scope, scope_prefixes):
-        return _deny("out_of_scope")
+    if not in_scope(res, scope, scope_prefixes): return _deny("out_of_scope")
     if approval.target_tag_digest is not None and tag_digest(res) != approval.target_tag_digest:
         return _deny("tags_changed_after_approval")     # 확인·승인을 받은 뒤 태그가 하나라도 바뀌었다(D-101 ②)
     if res.tags.get("keep") == "true": return _deny("kept_by_owner")   # 후보를 만든 뒤 소유자가 보존 표시를 붙였다 — 실행 직전에 다시 본다(#374)
     # 종류별 사전 조건
+    if ownership is not None and (owner_decision := ownership(res)) is not None: return owner_decision   # 소유자 대조(WBS 3.3) — 선택, 넘기지 않으면 검사하지 않는다. 정책이 읽기 실패를 보류로 닫는다
     if isinstance(res, LogGroup):
         return _hold("log_data_needs_decision") if res.stored_bytes > 0 else Decision(Verdict.ALLOW, "ok", ("ok",))
     if isinstance(res, Role):
