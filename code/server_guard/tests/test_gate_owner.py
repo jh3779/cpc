@@ -4,7 +4,8 @@
 이 파일은 선택 인자 `ownership`(`ownership.OwnershipPolicy`)을 넘겼을 때의 판정을 고정한다.
 
 가정(소유자가 PR에서 확인한다 — 이 파일이 고정하는 것):
-- 「남의 자원」은 **다른 계정이면서 같은 팀도 아닌** 자원이다 → 거부(`owner_mismatch`). 같은 팀 안은 거부하지 않는다(D-108 ⑯: 알림만, 알림은 이 PR 범위 밖).
+- 「남의 자원」은 **다른 계정이면서 두 팀이 모두 확인되고 서로 다른** 자원이다 → 거부(`owner_mismatch`). 같은 팀 안은 거부하지 않는다(D-108 ⑯: 알림만, 알림은 이 PR 범위 밖).
+- **팀을 모르면**(한쪽이라도 팀 기록이 없거나 비어 있으면) 「다른 팀」으로 확인된 것이 아니므로 거부가 아니라 **보류**(`owner_team_unknown`)다 — 팀을 모르는 것과 팀이 다르다고 확인한 것을 구분한다(`Moreumi` 님 #375 질문 2번, 소유자 결정 2026-12-17(목)).
 - 만든 사람 기록이 없거나 읽지 못하면 거부가 아니라 **보류**(`owner_unknown`·`owner_unreadable`)다 — 사람이 결정한다.
 - 신원은 **로그인 계정 기록**이다. 태그에 사람이 적은 글자(요청 본문의 `owner`)는 신원으로 쓰지 않는다 — 정책이 `owner_of`로 기록을 읽어 온다.
 - 정규화하지 않는다: 대소문자·앞뒤 공백이 다르면 다른 사람이다. 빈 값은 「모름」이다.
@@ -64,7 +65,7 @@ def test_the_owner_and_a_teammate_may_delete():
     assert judge(w, vid, policy(A2, A)).verdict is Verdict.ALLOW          # 같은 팀: 거부하지 않는다(D-108 ⑯)
 
 
-@pytest.mark.parametrize("requester", [Requester("ACCT-A", "team-9"), Requester(" acct-A", "team-9"), Requester("acct-A ", None), Requester("acct-A2", "Team-1")])
+@pytest.mark.parametrize("requester", [Requester("ACCT-A", "team-9"), Requester(" acct-A", "team-9"), Requester("acct-A ", "team-9"), Requester("acct-A2", "Team-1")])
 def test_look_alike_identities_are_different_people(requester):
     w, vid = world()
     assert (judge(w, vid, policy(requester, A)).verdict, judge(w, vid, policy(requester, A)).code) == (Verdict.DENY, "owner_mismatch")
@@ -94,10 +95,46 @@ def test_an_unknown_requester_is_held(requester):
 
 
 def test_an_empty_team_is_not_a_team():
-    """팀 값이 둘 다 비어 있어도 같은 팀으로 보지 않는다."""
+    """팀 값이 둘 다 비어 있어도 같은 팀으로 보지 않는다 — 그렇다고 다른 팀으로 확인된 것도 아니므로 보류한다."""
     w, vid = world()
     d = judge(w, vid, policy(Requester("acct-B", ""), Requester("acct-A", "")))
-    assert (d.verdict, d.code) == (Verdict.DENY, "owner_mismatch")
+    assert (d.verdict, d.code) == (Verdict.HOLD, "owner_team_unknown")
+
+
+@pytest.mark.parametrize("requester,owner", [
+    (Requester("acct-B", None), Requester("acct-A", "team-1")),         # 요청자의 팀을 모름
+    (Requester("acct-B", ""), Requester("acct-A", "team-1")),           # 요청자의 팀이 빈 값
+    (Requester("acct-B", "team-2"), Requester("acct-A", None)),         # 만든 사람의 팀을 모름
+    (Requester("acct-B", "team-2"), Requester("acct-A", "")),           # 만든 사람의 팀이 빈 값
+    (Requester("acct-B", None), Requester("acct-A", None)),             # 둘 다 모름
+    (Requester("acct-A ", None), Requester("acct-A", "team-1")),        # 닮은 계정이라도 팀을 모르면 거부하지 않고 사람이 본다
+])
+def test_a_different_account_with_an_unknown_team_is_held_not_denied(requester, owner):
+    """팀을 모르는 것과 팀이 다르다고 확인한 것은 다르다. 모르면 거부(사람 없이 끝)가 아니라 보류(사람이 결정)다."""
+    w, vid = world()
+    d = judge(w, vid, policy(requester, owner))
+    assert (d.verdict, d.code) == (Verdict.HOLD, "owner_team_unknown")
+
+
+def test_the_same_account_passes_even_when_no_team_is_known():
+    """계정이 같으면 팀 기록이 없어도 통과한다(계정이 팀보다 먼저 본다)."""
+    w, vid = world()
+    assert judge(w, vid, policy(Requester("acct-A", None), Requester("acct-A", None))).verdict is Verdict.ALLOW
+
+
+def test_two_known_and_different_teams_are_still_denied_and_two_known_same_teams_pass():
+    w, vid = world()
+    assert judge(w, vid, policy(Requester("acct-B", "team-2"), Requester("acct-A", "team-1"))).code == "owner_mismatch"
+    assert judge(w, vid, policy(Requester("acct-B", "team-1"), Requester("acct-A", "team-1"))).verdict is Verdict.ALLOW
+
+
+def test_a_held_unknown_team_deletes_nothing_and_does_not_spend_the_approval():
+    w, vid = world()
+    res = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=IntentLog(), **w.gate(w.approval(vid), vid, "delete"),
+                         ownership=policy(Requester("acct-B", None), A))
+    assert res.decision.code == "owner_team_unknown" and res.status != "DELETED"
+    assert vid in {r.id for r in w.fake.list_inventory(["volume"])}
+    assert w.ledger.spent == set()
 
 
 def test_earlier_checks_keep_their_codes():
