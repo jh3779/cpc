@@ -42,9 +42,10 @@ def test_a_one_person_team_approves_itself_and_records_it():
 
 def test_self_approval_depends_on_the_member_count_not_the_approver_count():
     # 팀원이 둘인데 승인자가 한 명(요청자 본인) — 본인 승인으로 끝나지 않는다(㊶)
-    two = Roster(members=frozenset({"alice", "bob"}), approvers=frozenset({"alice"}), admins=frozenset({"alice"}))
-    d = ask(two, "alice", "alice")
-    assert d.outcome == "hold" and d.audit is None                 # 독립된 결정자가 없어 대기
+    for requester, other in (("alice", "bob"), ("bob", "alice")):  # 두 사람 모두 요청자로 — 집합에서 먼저 나오는 사람(해시 시드)에 기대지 않는다
+        two = Roster(members=frozenset({requester, other}), approvers=frozenset({requester}), admins=frozenset({requester}))
+        d = ask(two, requester, requester)
+        assert d.outcome == "hold" and d.audit is None             # 독립된 결정자가 없어 대기
 
 
 def test_an_outsider_cannot_approve_a_one_person_teams_request():
