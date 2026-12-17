@@ -82,7 +82,8 @@ def test_the_extra_resource_screen_recognises_the_new_tag_name():
 
 # ---------- 새 IAM 정책 판(-r1): 허용 태그 목록에 `responsible`만 더했다 ----------
 POLICIES = Path(__file__).resolve().parents[3] / "docs" / "02_technical-design" / "policies"
-REVISIONS = [("IAM정책-시작용-v03.json", "IAM정책-시작용-v03-r1.json"), ("IAM정책-v05.json", "IAM정책-v05-r1.json")]
+REVISIONS = [("IAM정책-시작용-v03.json", "IAM정책-시작용-v03-r1.json"), ("IAM정책-v04.json", "IAM정책-v04-r1.json"),
+             ("IAM정책-v05.json", "IAM정책-v05-r1.json")]
 
 
 def _tag_key_lists(node):
