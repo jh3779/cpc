@@ -3,9 +3,11 @@
 지키는 것: ① 모든 gcloud 호출에 --project와 --quiet(API 켜기 질문에 답하지 않는다) ② Compute API가 꺼져 있으면 compute 목록을 부르지 않는다
 ③ 권한 확인은 디스크·서버 두 곳만 묻고 프로젝트 주소는 부르지 않는다 ④ 토큰은 curl 인자에 넣지 않는다 ⑤ 실패한 요청은 HTTP 상태와 본문을 보이고
 남은 요청을 보내지 않는다 ⑥ 출력에서 프로젝트 ID·프로젝트 번호를 가린다 ⑦ 조회가 실패하면 「통과」를 내지 않는다
-⑧ 파일로 실행하므로 어떤 결과로 끝나도 부른 셸은 계속된다(2026-12-17 B 실행에서 붙여넣은 명령이 셸을 닫았다)."""
+⑧ 파일로 실행하므로 어떤 결과로 끝나도 부른 셸은 계속된다(2026-12-17 B 실행에서 붙여넣은 명령이 셸을 닫았다)
+⑨ after는 기준선에 묶인 이 프로젝트·이 실행의 상태 파일로만 판정한다(#383 자동 리뷰: 다른 상태 파일로 「통과」하던 틈)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -19,6 +21,8 @@ NUMBER = "123456789012"
 TOKEN = "ya29.fake-secret-token"
 BASE = ["logging.googleapis.com", "serviceusage.googleapis.com"]
 OURS = ["compute.googleapis.com", "iam.googleapis.com", "iamcredentials.googleapis.com"]
+FP = hashlib.sha256(PROJECT.encode()).hexdigest()[:16]   # gcp_live._project_fp
+RUN = "a1b2c3d4"
 
 FAKE_GCLOUD = r"""#!/bin/bash
 echo "$*" >> "$FAKE_LOG"
@@ -115,15 +119,23 @@ def test_baseline_saves_sorted_names(world):
     p = run(world, "baseline")
     assert p.returncode == 0 and last(p) == "기준선 저장됨: 2개"
     assert (world["dir"] / "gcp_services_before.txt").read_text() == "logging.googleapis.com\nserviceusage.googleapis.com\n"
+    assert json.loads((world["dir"] / "gcp_services_before.json").read_text()) == {"project_fp": FP, "run": None}
     assert_clean(world, p)
+
+
+def test_baseline_fp_matches_gcp_live():
+    from server_guard import gcp_live
+    assert gcp_live._project_fp(PROJECT) == FP
 
 
 def test_baseline_failure_leaves_no_file(world):
     world["dir"].mkdir()
     (world["dir"] / "gcp_services_before.txt").write_text("old\n")
+    (world["dir"] / "gcp_services_before.json").write_text(json.dumps({"project_fp": FP, "run": "old"}))
     p = run(world, "baseline", FAKE_SVC_FAIL="1")
     assert p.returncode == 2 and last(p) == "오류"
     assert not (world["dir"] / "gcp_services_before.txt").exists()
+    assert not (world["dir"] / "gcp_services_before.json").exists()
     assert not list(world["dir"].glob("*.tmp"))
     assert PROJECT not in p.stderr and "<ID>" in p.stderr
 
@@ -214,15 +226,64 @@ def test_perm_token_failure_masks_and_sends_nothing(world):
 
 # ---- after ----
 
-def make_state(world, enabled=OURS, pending=()):
-    path = world["tmp"] / "state.json"
-    path.write_text(json.dumps({"enabled_apis": list(enabled), "pending_apis": list(pending)}), encoding="utf-8")
+def make_state(world, enabled=OURS, pending=(), run_id=RUN, fp=FP, name="state.json", old_format=False):
+    path = world["tmp"] / name
+    st = {"run": run_id, "project_fp": fp, "enabled_apis": list(enabled), "pending_apis": list(pending)}
+    if old_format:
+        del st["pending_apis"]
+    path.write_text(json.dumps(st), encoding="utf-8")
     return str(path)
 
 
-def baseline(world, names=BASE):
+def baseline(world, names=BASE, bound=RUN, fp=FP):
     world["dir"].mkdir(exist_ok=True)
     (world["dir"] / "gcp_services_before.txt").write_text("".join(n + "\n" for n in sorted(names)), encoding="utf-8")
+    (world["dir"] / "gcp_services_before.json").write_text(json.dumps({"project_fp": fp, "run": bound}), encoding="utf-8")
+
+
+def meta(world):
+    return json.loads((world["dir"] / "gcp_services_before.json").read_text())
+
+
+# ---- bind ----
+
+def test_bind_ties_baseline_to_run(world):
+    baseline(world, bound=None)
+    p = run(world, "bind", make_state(world))
+    assert p.returncode == 0 and last(p) == f"기준선을 실행 {RUN}에 묶었다"
+    assert meta(world) == {"project_fp": FP, "run": RUN}
+    assert not calls(world), "bind가 GCP를 불렀다"
+
+
+def test_bind_same_run_again_is_ok(world):
+    baseline(world)
+    assert run(world, "bind", make_state(world)).returncode == 0
+
+
+def test_bind_refuses_baseline_of_other_run(world):
+    baseline(world, bound="ffff0000")
+    p = run(world, "bind", make_state(world))
+    assert p.returncode == 2 and "다른 실행(ffff0000)" in p.stderr
+    assert meta(world)["run"] == "ffff0000"
+
+
+@pytest.mark.parametrize("kw, msg", [({"fp": "0" * 16}, "지금 프로젝트의 것이 아니다"), ({"old_format": True}, "#378 이전 형식")])
+def test_bind_refuses_wrong_state(world, kw, msg):
+    baseline(world, bound=None)
+    p = run(world, "bind", make_state(world, **kw))
+    assert p.returncode == 2 and msg in p.stderr
+    assert meta(world)["run"] is None
+
+
+def test_bind_refuses_baseline_of_other_project(world):
+    baseline(world, bound=None, fp="0" * 16)
+    p = run(world, "bind", make_state(world))
+    assert p.returncode == 2 and "baseline을 다시" in p.stderr
+
+
+def test_bind_without_baseline_is_error(world):
+    p = run(world, "bind", make_state(world))
+    assert p.returncode == 2 and "baseline" in p.stderr
 
 
 def test_after_pass(world):
@@ -269,6 +330,44 @@ def test_after_query_failure_is_not_pass(world):
 def test_after_without_baseline_is_error(world):
     p = run(world, "after", make_state(world))
     assert p.returncode == 2 and "1절 6번" in p.stderr
+
+
+def test_after_old_state_of_other_run_is_not_pass(world):
+    """리뷰 재현: enabled_apis가 빈 다른 실행의 상태 파일을 넣으면, 남은 Compute가 「늘어난 서비스」로만 보여 통과하던 경우."""
+    baseline(world)
+    set_services(world, BASE + ["compute.googleapis.com"])
+    p = run(world, "after", make_state(world, enabled=[], run_id="0ld0ld00", name="old.json"))
+    assert p.returncode == 2 and "통과" not in p.stdout and "다른 실행의 상태 파일" in p.stderr
+
+
+def test_after_state_of_other_project_is_not_pass(world):
+    baseline(world)
+    p = run(world, "after", make_state(world, fp="0" * 16))
+    assert p.returncode == 2 and "지금 프로젝트의 것이 아니다" in p.stderr
+
+
+def test_after_baseline_of_other_project_is_not_pass(world):
+    baseline(world, fp="0" * 16)
+    p = run(world, "after", make_state(world))
+    assert p.returncode == 2 and "통과" not in p.stdout
+
+
+def test_after_unbound_baseline_is_not_pass(world):
+    baseline(world, bound=None)
+    p = run(world, "after", make_state(world))
+    assert p.returncode == 2 and "bind를 먼저" in p.stderr
+
+
+def test_after_old_format_state_is_refused(world):
+    baseline(world)
+    p = run(world, "after", make_state(world, old_format=True))
+    assert p.returncode == 2 and "#378 이전 형식" in p.stderr
+
+
+def test_baseline_resets_binding(world):
+    baseline(world)
+    assert run(world, "baseline").returncode == 0
+    assert meta(world)["run"] is None
 
 
 # ---- 공통 ----
