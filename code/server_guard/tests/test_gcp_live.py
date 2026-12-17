@@ -349,7 +349,7 @@ def test_setup_refuses_when_a_fixed_name_already_exists_and_touches_nothing_of_i
 
 
 @pytest.mark.parametrize("step", ["disks create sg-ok", "instances create", "service-accounts create sg-role-used",
-                                  "roles create sgGcpMutate", "services enable"])
+                                  "roles create sgGcpMutate"])
 def test_a_crash_right_after_a_create_still_leaves_it_in_the_record(world, step):
     g, state = world
     g.die_after = step
@@ -360,6 +360,75 @@ def test_a_crash_right_after_a_create_still_leaves_it_in_the_record(world, step)
     assert not _left(left), left
     assert not g.sas and not g.instances and all(r["deleted"] for r in g.roles.values())
     assert not [d for d, lb in g.disks.items() if lb.get("sg-run")] and "compute.googleapis.com" not in g.enabled
+
+
+def test_apis_are_recorded_as_ours_only_after_the_enable_call_succeeds(world):
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    st = json.loads(open(state).read())
+    assert st["enabled_apis"] == list(gcp_live.APIS) and st["pending_apis"] == []
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert not _left(left) and left["unconfirmed_apis"] == [] and not set(gcp_live.APIS) & g.enabled
+
+
+def test_a_failed_enable_is_not_recorded_as_ours_and_teardown_does_not_turn_it_off(world):
+    """K-66: 1/7이 실패한 사이 다른 실행이 같은 API를 켰다. 이 상태 파일로 정리해도 그 API를 끄지 않고, 확인할 이름으로 돌려준다."""
+    g, state = world
+    g.fail.add("services enable")
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.setup(PROJ, state, read_only=True)
+    st = json.loads(open(state).read())
+    assert st["enabled_apis"] == [] and st["pending_apis"] == list(gcp_live.APIS)
+    g.fail.clear()
+    g.enabled |= {"compute.googleapis.com", "iam.googleapis.com"}               # 다른 실행이 켰다
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert left["unconfirmed_apis"] == ["compute.googleapis.com", "iam.googleapis.com"]
+    assert not _left({k: v for k, v in left.items() if k != "unconfirmed_apis"})
+    assert {"compute.googleapis.com", "iam.googleapis.com"} <= g.enabled
+    assert not any(c.startswith("services disable") for c in g.calls)
+
+
+def test_a_crash_right_after_enable_leaves_the_apis_for_a_person_to_check(world):
+    """켜기 직후 멈추면 켜졌는지·누가 켰는지 모르는 상태다. 끄지 않고(남의 것일 수 있다) 이름을 돌려준다 — 켜 둔 API만으로는 요금이 나가지 않는다."""
+    g, state = world
+    g.die_after = "services enable"
+    with pytest.raises(KeyboardInterrupt):
+        gcp_live.setup(PROJ, state)
+    g.die_after = None
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert left["unconfirmed_apis"] == sorted(gcp_live.APIS) and set(gcp_live.APIS) <= g.enabled
+
+
+def test_teardown_still_turns_off_the_confirmed_apis_when_others_are_unconfirmed(world):
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    st = json.loads(open(state).read())
+    st["enabled_apis"], st["pending_apis"] = ["iamcredentials.googleapis.com"], ["compute.googleapis.com"]
+    open(state, "w").write(json.dumps(st))
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert left["unconfirmed_apis"] == ["compute.googleapis.com"]
+    assert "iamcredentials.googleapis.com" not in g.enabled and "compute.googleapis.com" in g.enabled
+
+
+def test_an_old_state_file_without_pending_apis_still_tears_down(world):
+    g, state = world
+    gcp_live.setup(PROJ, state, read_only=True)
+    st = json.loads(open(state).read()); del st["pending_apis"]
+    open(state, "w").write(json.dumps(st))
+    left = gcp_live.teardown(PROJ, state, disable_apis=True)
+    assert not _left(left) and not set(gcp_live.APIS) & g.enabled
+
+
+def test_main_names_unconfirmed_apis_and_exits_non_zero(world, monkeypatch, capsys):
+    g, state = world
+    g.fail.add("services enable")
+    with pytest.raises(gcp_live.LiveError):
+        gcp_live.setup(PROJ, state, read_only=True)
+    g.fail.clear(); g.enabled.add("compute.googleapis.com")
+    monkeypatch.setenv(gcp_live.ENV_ALLOW, "1"); monkeypatch.setenv(gcp_live.ENV_PROJECT, PROJ)
+    rc = gcp_live.main(["teardown", "--approve", "--state", state, "--disable-apis"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "확인 필요(끄지 않음): compute.googleapis.com" in out and PROJ not in out
 
 
 def test_a_resource_in_the_record_but_with_another_run_label_is_not_deleted(world):

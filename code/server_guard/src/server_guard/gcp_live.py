@@ -97,7 +97,7 @@ def _say(text: str) -> None:
 # 설명에 실행 ID를 단다. 맞춤 역할 ID도 실행마다 새로 만든다(삭제 상태인 남의 역할을 되살리지 않는다). teardown은 기록에 있고 실행 ID가 맞는
 # 것만 지우고, API는 이번 실행이 켠 것만 끈다. 상태 파일에는 프로젝트 ID·계정을 쓰지 않는다.
 RUN_LABEL = "sg-run"
-LISTS = ("enabled_apis", "service_accounts", "roles", "bindings", "disks", "restore_disks", "instances", "snapshots")
+LISTS = ("enabled_apis", "pending_apis", "service_accounts", "roles", "bindings", "disks", "restore_disks", "instances", "snapshots")
 
 
 def _project_fp(project: str) -> str:
@@ -192,8 +192,12 @@ def setup(project: str, state_path: str, *, read_only: bool = False) -> None:
     _say("1/7 API 켜기(이미 켜져 있던 것은 기록하지 않는다)")
     to_enable = sorted(set(APIS) - _enabled(project))
     if to_enable:
-        _note(state_path, st, "enabled_apis", *to_enable)
+        # 켜기 **전에는** 「켜려 함」(pending_apis)에만 적는다. 켜기 호출이 성공한 뒤에야 「이번 실행이 켠 것」(enabled_apis)으로 옮긴다.
+        # 켜기가 실패하거나 그 사이 멈추면 「켜려 함」에 남는다 — 같은 시간에 다른 실행이 켰을 수 있어 teardown이 끄지 않고 확인을 요청한다(K-66).
+        _note(state_path, st, "pending_apis", *to_enable)
         _gcloud(["services", "enable", *to_enable], project, what="API 켜기")
+        st["pending_apis"] = [x for x in st["pending_apis"] if x not in to_enable]
+        _note(state_path, st, "enabled_apis", *to_enable)
     _say("2/7 같은 이름의 기존 자원이 없는지 확인(있으면 멈춘다 — 남의 자원을 시험에 쓰거나 지우지 않는다)")
     made_sas = (TESTER,) if read_only else (TESTER, SA_USED, SA_UNUSED)             # 읽기 전용 준비는 자기가 만드는 것만 확인한다
     clash = [n for n in made_sas if _lookup_sa(n, project, n) is not None]
@@ -268,6 +272,9 @@ def _owned(labels: dict[str, Any] | None, run: str) -> bool:
     return (labels or {}).get(RUN_LABEL) == run
 
 
+ADVISORY = ("skipped_not_owned", "unconfirmed_apis")              # 남은 것이 아니라 사람이 볼 것 — API 끄기를 막지 않는다
+
+
 def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> dict[str, list[str]]:
     """상태 파일에 적힌, 실행 ID가 맞는 자원만 지운다. 남은 것(역할·바인딩 포함)을 다시 조회해 돌려주고, 하나도 없을 때만 이번 실행이 켠 API를 끈다."""
     st = _state_load(state_path, project)                          # 다른 프로젝트의 상태 파일이면 아무것도 바꾸기 전에 멈춘다
@@ -325,7 +332,9 @@ def teardown(project: str, state_path: str, *, disable_apis: bool = False) -> di
         _gcloud(["iam", "service-accounts", "delete", _sa(n, project)], project, what=f"서비스 계정 {n} 삭제")
     remaining = remaining_of(project, st)                          # **API를 끄기 전에** 확인한다(12-03 실행에서 겪음) — 역할·바인딩까지
     remaining["skipped_not_owned"] = sorted(skipped)
-    if disable_apis and not any(v for k, v in remaining.items() if k != "skipped_not_owned") and st["enabled_apis"]:
+    # 켜려다 결과를 모르는 API 가운데 지금 켜져 있는 것: 다른 실행이 켰을 수 있으므로 끄지 않고 사람에게 넘긴다(K-66).
+    remaining["unconfirmed_apis"] = sorted(set(st["pending_apis"]) & _enabled(project)) if st["pending_apis"] else []
+    if disable_apis and not any(v for k, v in remaining.items() if k not in ADVISORY) and st["enabled_apis"]:
         _gcloud(["services", "disable", *st["enabled_apis"], "--force"], project, what="API 끄기")   # 이번 실행이 켠 것만
     return remaining
 
@@ -527,6 +536,9 @@ def main(argv: list[str] | None = None) -> int:
         if a.command == "teardown":
             left = teardown(project, a.state, disable_apis=a.disable_apis)
             _say("남은 것: " + json.dumps({k: len(v) for k, v in left.items()}, ensure_ascii=False))
+            if left.get("unconfirmed_apis"):
+                _say("확인 필요(끄지 않음): " + ", ".join(left["unconfirmed_apis"])
+                     + " — 이번 실행이 켜려다 결과를 모르는 API입니다. 같은 시간에 다른 실행이 없었다면 직접 끄세요(절차서 2절).")
             return 0 if not any(left.values()) else 1
         cloud = GcpCloud(config_from_env(project))
         if a.command == "check":
