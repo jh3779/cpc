@@ -447,6 +447,13 @@ class Pipeline:
                 if (st := self.verifier.status(v)) and st.check and st.check.status == "SUCCEEDED"
                 and not restore_depth_ok(st.check.level, self.required_restore_depth)]
 
+    def _restore_unreadable(self, item: Item) -> list[str]:
+        """복원 검사가 끝났지만 성공도 실패도 아닌 상태(상한 도달 `BUDGET_EXHAUSTED`·모르는 이름)인 볼륨 ID. 게이트는 이를 보류로 읽는다(`restore_pending`) —
+        보류할 것이 확실하면 사람에게 승인을 묻지 않는다. 진행 중(`RUNNING`)이거나 요청 전인 검사는 여기서 세지 않는다(기존대로 게이트가 판정).
+        LangGraph 판 흐름(`graph.py`의 `_prepare_backup_node`)도 같은 처리를 쓴다(`tests/test_graph_restore_hold.py`)."""
+        return [v for v in self._volumes_of(item.resource_id, item.kind)
+                if (st := self.verifier.status(v)) and st.check and st.check.status not in ("RUNNING", "SUCCEEDED", "FAILED")]
+
     def _next_request_id(self) -> str:
         self.request_seq += 1
         return f"{self.request_prefix}-{self.request_seq:04d}"
@@ -535,6 +542,9 @@ class Pipeline:
             if (shallow := self._below_required_depth(it)):                                   # 게이트가 보류할 것이 확실하면 사람에게 승인을 묻지 않는다
                 self.audit.append("held", resource_id=it.resource_id, code="restore_depth_insufficient", details={"volumes": shallow})
                 self._rec(it, "HELD", "restore_depth_insufficient"); return
+            if (pending := self._restore_unreadable(it)):                                     # 상한 도달 같은 성공도 실패도 아닌 결과 — 게이트가 보류할 것이 확실하다
+                self.audit.append("held", resource_id=it.resource_id, code="restore_pending", details={"volumes": pending})
+                self._rec(it, "HELD", "restore_pending"); return
             if (unready := unready or self._delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
                 self.audit.append("held", resource_id=it.resource_id, code=unready)
                 self._rec(it, "HELD", unready); return
