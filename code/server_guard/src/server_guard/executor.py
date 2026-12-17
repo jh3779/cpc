@@ -414,8 +414,8 @@ def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froze
         return "target_unavailable"
     if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
         return "out_of_scope"
-    if (code := protection_hold(res, "stop", cloud)) is not None:        # 승인 뒤에 중지 보호가 켜졌다 — 보존한다(D-099 3번). 모르면(None) 시도하고 클라우드가 거부하게 둔다
-        return code
+    if res.tags.get("keep") == "true": return "kept_by_owner"            # 후보를 만든 뒤 소유자가 보존 표시를 붙였다 — 실행 직전에 다시 본다(#374)
+    if (code := protection_hold(res, "stop", cloud)) is not None: return code   # 승인 뒤에 중지 보호가 켜졌다 — 보존한다(D-099 3번). 모르면(None) 시도하고 클라우드가 거부하게 둔다
     last = getattr(res, "last_activity_at", None)
     if last is None:                                              # 활동 시각을 읽지 못했다 — "활동 없음"으로 읽지 않는다(보류 쪽, #162 자동 리뷰)
         return "activity_unknown"
