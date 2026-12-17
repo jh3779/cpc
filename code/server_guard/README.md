@@ -80,6 +80,7 @@
 | `natural_language_tuning.py` | 고정 표본을 두 출력 설정으로 실행하는 #342 조정 실험 흐름 |
 | `natural_language_tuning_cli.py` | #342 조정 실험의 사전 점검, 원장 초기화, 확인 토큰을 받는 실행 명령 |
 | `natural_language_tuning_sample.py` | 조정 전용 표본 Markdown을 읽어 사례와 기대값을 검증 |
+| `natural_language_final_eval.py`·`natural_language_final_eval_cli.py` | **#340 자연어 최종 평가 실행기** — 고정한 51개 입력, 평가 ID별 시작 행, 생성 121회 상한. 가짜 전송 시험만 했고 실제 호출은 승인 조건(실행 전 보고) 뒤에 한다 |
 
 ## 실행
 

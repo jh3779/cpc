@@ -254,3 +254,11 @@ async def run_tuning_comparison(
         },
     })
     return TuningRun(comparison, results_a, results_b, stopped_reason, result_path, latency)
+
+
+# #340 최종 평가 실행기가 같은 저장 규칙을 쓴다.
+write_result = _write_result
+create_response_archive = _create_response_archive
+archive_response = _archive_response
+contains_key = _contains_key
+latency_summary = _latency_summary
