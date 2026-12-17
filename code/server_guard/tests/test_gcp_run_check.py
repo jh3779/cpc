@@ -4,7 +4,8 @@
 ③ 권한 확인은 디스크·서버 두 곳만 묻고 프로젝트 주소는 부르지 않는다 ④ 토큰은 curl 인자에 넣지 않는다 ⑤ 실패한 요청은 HTTP 상태와 본문을 보이고
 남은 요청을 보내지 않는다 ⑥ 출력에서 프로젝트 ID·프로젝트 번호를 가린다 ⑦ 조회가 실패하면 「통과」를 내지 않는다
 ⑧ 파일로 실행하므로 어떤 결과로 끝나도 부른 셸은 계속된다(2026-12-17 B 실행에서 붙여넣은 명령이 셸을 닫았다)
-⑨ after는 기준선에 묶인 이 프로젝트·이 실행의 상태 파일로만 판정한다(#383 자동 리뷰: 다른 상태 파일로 「통과」하던 틈)."""
+⑨ after는 기준선에 묶인 이 프로젝트·이 실행의 상태 파일로만 판정한다(#383 자동 리뷰: 다른 상태 파일로 「통과」하던 틈)
+⑩ IAM API가 꺼져 목록을 못 읽으면 0으로 적되, 읽히면 남은 계정을 센다 ⑪ 정렬은 로케일과 상관없이 문자 코드 순 ⑫ 빈 서비스 목록은 오류(#383 소유자 리뷰)."""
 from __future__ import annotations
 
 import hashlib
@@ -30,6 +31,7 @@ case " $* " in *" --quiet "*) ;; *) echo "NOQUIET $*" >> "$FAKE_LOG" ;; esac
 case "$1 $2" in
   "services list")
     [ -n "${FAKE_SVC_FAIL:-}" ] && { echo "ERROR: denied on $FAKE_PROJECT" >&2; exit 1; }
+    [ -n "${FAKE_SVC_EMPTY:-}" ] && exit 0
     case " $* " in *" --project=$FAKE_PROJECT "*) ;; *) echo "NOPROJECT $*" >> "$FAKE_LOG" ;; esac
     cat "$FAKE_SERVICES" ;;
   "compute instances"|"compute disks"|"compute snapshots")
@@ -39,6 +41,9 @@ case "$1 $2" in
   "iam service-accounts")
     case " $* " in *" --project=$FAKE_PROJECT "*) ;; *) echo "NOPROJECT $*" >> "$FAKE_LOG" ;; esac
     [ -n "${FAKE_SA_FAIL:-}" ] && { echo "ERROR: boom" >&2; exit 1; }
+    if [ -n "${FAKE_SA_FAIL_WHEN_IAM_OFF:-}" ] && ! grep -qx iam.googleapis.com "$FAKE_SERVICES"; then
+      echo "API [iam.googleapis.com] not enabled on project [$FAKE_PROJECT]." >&2; exit 1
+    fi
     printf '%b' "${FAKE_SA:-}" ;;
   "auth print-access-token")
     [ -n "${FAKE_TOKEN_FAIL:-}" ] && { echo "ERROR: cannot impersonate sg-gcp-tester@$FAKE_PROJECT.iam.gserviceaccount.com" >&2; exit 1; }
@@ -168,8 +173,31 @@ def test_leftover_clean_with_compute_on(world):
 
 
 def test_leftover_query_error_is_not_pass(world):
+    set_services(world, BASE + OURS)                      # IAM이 켜져 있는데 못 읽음 → 오류
     p = run(world, "leftover", FAKE_SA_FAIL="1")
     assert p.returncode == 2 and last(p) == "오류"
+
+
+def test_leftover_iam_off_unreadable_is_zero(world):
+    """12-17 기준선처럼 Compute·IAM이 꺼져 있고 서비스 계정 목록을 못 읽으면 시작 전에 막히지 않는다."""
+    p = run(world, "leftover", FAKE_SA_FAIL_WHEN_IAM_OFF="1")
+    assert p.returncode == 0 and last(p) == "통과"
+    assert "service-accounts(sg-): 0(IAM API 꺼짐 — 목록을 읽지 못함)" in p.stdout
+    assert_clean(world, p)
+
+
+def test_leftover_iam_off_but_readable_counts_leftover(world):
+    """IAM이 꺼져 있어도 읽히면(12-17 실제) 이전 실행이 남긴 계정을 놓치지 않는다."""
+    p = run(world, "leftover", FAKE_SA=f"sg-old@{PROJECT}.iam.gserviceaccount.com\\n")
+    assert p.returncode == 1 and last(p) == "남은 것 있음"
+    assert "sg-old@<ID>" in p.stdout
+
+
+@pytest.mark.parametrize("cmd", ["baseline", "leftover"])
+def test_empty_service_list_is_error(world, cmd):
+    p = run(world, cmd, FAKE_SVC_EMPTY="1")
+    assert p.returncode == 2 and last(p) == "오류"
+    assert not (world["dir"] / "gcp_services_before.txt").exists()
 
 
 # ---- perm ----
@@ -325,6 +353,25 @@ def test_after_query_failure_is_not_pass(world):
     baseline(world)
     p = run(world, "after", make_state(world), FAKE_SVC_FAIL="1")
     assert p.returncode == 2 and last(p) == "오류" and "통과" not in p.stdout
+
+
+def test_after_empty_service_list_is_not_pass(world):
+    baseline(world)
+    p = run(world, "after", make_state(world), FAKE_SVC_EMPTY="1")
+    assert p.returncode == 2 and "통과" not in p.stdout
+
+
+def test_after_sort_order_does_not_depend_on_locale(world):
+    """C가 아닌 로케일에서 순서가 다른 sort를 흉내 낸다. 스크립트가 LC_ALL=C로 고정하지 않으면 남은 API를 놓친다."""
+    fake_sort = world["tmp"] / "bin" / "sort"
+    fake_sort.write_text('#!/bin/bash\nif [ "${LC_ALL:-}" = C ]; then exec /usr/bin/sort "$@"; else exec /usr/bin/sort -r "$@"; fi\n')
+    fake_sort.chmod(0o755)
+    names = BASE + ["iam.googleapis.com", "iam-x.googleapis.com", "aaa.googleapis.com"]
+    baseline(world, names=BASE + ["iam-x.googleapis.com", "aaa.googleapis.com"])
+    set_services(world, names)
+    p = run(world, "after", make_state(world), LC_ALL="en_US.UTF-8")
+    assert p.returncode == 1 and last(p) == "실패", p.stdout + p.stderr
+    assert "우리가 켰는데 남은 API: iam.googleapis.com" in p.stdout
 
 
 def test_after_without_baseline_is_error(world):
