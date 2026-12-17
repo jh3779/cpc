@@ -166,7 +166,7 @@ def evaluate_delete(
         return _deny("out_of_scope")
     if approval.target_tag_digest is not None and tag_digest(res) != approval.target_tag_digest:
         return _deny("tags_changed_after_approval")     # 확인·승인을 받은 뒤 태그가 하나라도 바뀌었다(D-101 ②)
-
+    if res.tags.get("keep") == "true": return _deny("kept_by_owner")   # 후보를 만든 뒤 소유자가 보존 표시를 붙였다 — 실행 직전에 다시 본다(#374)
     # 종류별 사전 조건
     if isinstance(res, LogGroup):
         return _hold("log_data_needs_decision") if res.stored_bytes > 0 else Decision(Verdict.ALLOW, "ok", ("ok",))
