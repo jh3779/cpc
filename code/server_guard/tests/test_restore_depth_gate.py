@@ -39,7 +39,7 @@ class Stub:
 
 
 def test_grades_are_ordered_and_unknown_names_never_satisfy():
-    assert RESTORE_LEVELS == ("shallow", "block_integrity", "content")
+    assert RESTORE_LEVELS == ("shallow", "block_integrity", "filesystem_readable", "content")
     assert restore_depth_ok("content", "content") and restore_depth_ok("content", "shallow")
     assert restore_depth_ok("block_integrity", "block_integrity") and not restore_depth_ok("block_integrity", "content")
     assert not restore_depth_ok("shallow", "block_integrity")
