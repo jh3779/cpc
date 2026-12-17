@@ -1365,7 +1365,7 @@ class OpsTargetOut(BaseModel):
 class OpsActionsOut(BaseModel):
     mode: str
     cleanup_candidates: list[OpsTargetOut]       # 정리 제안 — 「정리 검토로 이동」
-    expiry_not_proposed: list[OpsTargetOut]      # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원(정리에는 만료일 규칙이 없다)
+    expiry_not_proposed: list[OpsTargetOut]      # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원(아직 만료 전인 것·범위 밖·읽지 못한 것 등)
     stoppable: list[OpsTargetOut]                # 하나씩 중지할 수 있는 서버
     stop_blocked_reason: str | None = None       # 지금 중지를 받지 않는 이유(있으면 화면이 버튼을 막는다)
     restartable: list[OpsTargetOut]              # 이 백엔드가 중지해 다시 시작할 수 있는 서버(화면은 이 목록에만 「다시 시작」을 그린다)
