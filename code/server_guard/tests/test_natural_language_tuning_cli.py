@@ -147,7 +147,8 @@ def test_complete_matrix_records_context_scores_and_normal_raw_response(local, s
     [path] = run_files(results)
     result = json.loads(path.read_bytes())
     assert result["run_context"] == {
-        "code_sha": SHA, "count_free_confirmation": MEMO, "second_run_notice": None,
+        "code_sha": SHA, "count_cost_status": "confirmed_free", "count_cost_evidence": MEMO,
+        "second_run_notice": None,
     }
     assert result["status"] == "complete"
     archive = path.with_name(result["raw_responses_file"])
@@ -373,3 +374,40 @@ def test_timeout_after_experiment_limit_stops_and_records_elapsed_ms(local, samp
     assert result["latency"]["A"]["max_elapsed_ms"] == (60_001 if fail_at else None)
     assert result["latency"]["B"]["calls"] == 0
     assert "중단 사유: timeout" in capsys.readouterr().out
+
+
+def waiver_argv(sample, *options):
+    return ["run", "--sample", str(sample), "--confirm", token(), *options]
+
+
+def test_cost_waiver_is_recorded_apart_from_free_confirmation(local, sample, capsys):
+    ledger, results = local
+    init(ledger)
+    code = cli.main(
+        waiver_argv(sample, "--count-cost-waiver", "synthetic approval"), {"OPENAI_API_KEY": KEY},
+        transport=httpx.MockTransport(matrix_provider(sample, [])), git_probe=lambda: (SHA, False),
+    )
+    assert code == 0
+    [path] = run_files(results)
+    context = json.loads(path.read_bytes())["run_context"]
+    assert context["count_cost_status"] == "waived_unknown"
+    assert context["count_cost_evidence"] == "synthetic approval"
+    assert "계량 비용 상태: waived_unknown" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("options", [
+    (),
+    ("--count-free-confirmed", MEMO, "--count-cost-waiver", "synthetic approval"),
+    ("--count-cost-waiver", "  "),
+    ("--count-cost-waiver", KEY),
+])
+def test_run_requires_exactly_one_nonempty_cost_basis(local, sample, options):
+    ledger, results = local
+    init(ledger)
+    before = ledger.read_bytes()
+    code = cli.main(
+        waiver_argv(sample, *options), {"OPENAI_API_KEY": KEY},
+        transport=httpx.MockTransport(no_send), git_probe=lambda: (SHA, False),
+    )
+    assert code == 1
+    assert ledger.read_bytes() == before and not results.exists()

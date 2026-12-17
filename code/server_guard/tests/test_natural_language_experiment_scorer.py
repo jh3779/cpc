@@ -73,6 +73,17 @@ def test_allowed_alternatives_order_and_cleanup_target():
     ).classification_passed
 
 
+@pytest.mark.parametrize(("raw", "expected", "classification_passed"), [
+    ('{"wants":[]}', EMPTY, True),
+    ('{"wants":["cleanup"],"cleanup_target":"unknown"}', UNKNOWN, True),
+])
+def test_missing_or_unlisted_target_fixes_format_intent_and_service_results(raw, expected, classification_passed):
+    grade = scorer.grade_response(envelope(raw), [expected])
+    assert grade.format_failed
+    assert grade.classification_passed is classification_passed
+    assert validate_llm_response(raw) == validate_llm_response("not json")
+
+
 def test_screen_fallback_cannot_turn_wrong_model_intent_into_a_pass():
     raw = '{"wants":["cleanup"],"cleanup_target":"specific"}'
     assert apply_initial_screen_contract(validate_llm_response(raw))["intent"] == "unclear"

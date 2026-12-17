@@ -144,7 +144,9 @@ def main(
     run = commands.add_parser("run")
     run.add_argument("--sample", type=Path, required=True)
     run.add_argument("--confirm", required=True)
-    run.add_argument("--count-free-confirmed", required=True)
+    count_cost = run.add_mutually_exclusive_group(required=True)
+    count_cost.add_argument("--count-free-confirmed", help="계량 무료를 확인한 메모")
+    count_cost.add_argument("--count-cost-waiver", help="계량 비용을 확인하지 못한 채 실행하는 예외 승인 근거")
     run.add_argument("--second-run-notice")
 
     try:
@@ -180,12 +182,15 @@ def main(
             raise _Denied("작업 트리에 변경이 있거나 Git 상태를 확인할 수 없습니다.")
         if args.confirm != token:
             raise _Denied("실행 확인 토큰이 일치하지 않습니다.")
-        memo = args.count_free_confirmed.strip()
+        if args.count_cost_waiver is None:
+            cost_status, evidence = "confirmed_free", args.count_free_confirmed.strip()
+        else:
+            cost_status, evidence = "waived_unknown", args.count_cost_waiver.strip()
         notice = args.second_run_notice.strip() if args.second_run_notice else None
-        if not memo:
-            raise _Denied("계량 무료 확인 메모가 비어 있습니다.")
+        if not evidence:
+            raise _Denied("계량 비용 확인 메모 또는 예외 승인 근거가 비어 있습니다.")
         if any(key in value for value in (
-            memo, notice or "", args.sample.name, str(ledger_path.resolve()), str(results_dir.resolve()),
+            evidence, notice or "", args.sample.name, str(ledger_path.resolve()), str(results_dir.resolve()),
         )):
             raise _Denied("실행 인자 또는 경로에 키가 포함돼 있습니다.")
         history = _history(ledger_path)
@@ -214,7 +219,8 @@ def main(
         result = asyncio.run(run_tuning_sample(
             api_key=key, sample_path=args.sample, expected_sha256=digest, ledger_path=ledger_path,
             results_dir=results_dir, transport=transport, clock=clock, run_context={
-                "code_sha": sha, "count_free_confirmation": memo, "second_run_notice": notice,
+                "code_sha": sha, "count_cost_status": cost_status, "count_cost_evidence": evidence,
+                "second_run_notice": notice,
             },
         ))
     except (ValueError, RecursionError):
@@ -234,6 +240,7 @@ def main(
             f"{label} 응답 시간: 첫 생성 {first}, 중앙값 {middle}, 최대 {longest}, "
             f"{SERVICE_LIMIT_SECONDS}초 초과 {times['over_10s_count']}건 (생성 {times['calls']}회)"
         )
+    print(f"계량 비용 상태: {cost_status}")
     print(f"중단 사유: {result.stopped_reason or '없음'}")
     print(f"결과 파일: {result.result_path}")
     return 0 if result.comparison.winner is not None else 2
