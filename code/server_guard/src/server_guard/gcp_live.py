@@ -145,7 +145,7 @@ def _lookup(args: list[str], project: str, what: str) -> Any:
 
 def _lookup_sa(name: str, project: str, what: str) -> Any:
     """서비스 계정 조회. 방금 지운 계정은 NOT_FOUND가 아니라 PERMISSION_DENIED로 답할 수 있다(2026-12-16 실제 실행). 그때만 목록을 받아
-    이름이 없으면 「없음」(None)으로 본다. 목록에 있거나 목록 조회가 실패하면 원래 오류로 멈춘다(권한 문제를 「지워짐」으로 읽지 않는다)."""
+    이름이 없으면 「없음」(None)으로 본다. 목록에 있으면 원래 조회 오류로, 목록 조회가 실패하면 그 목록 조회의 오류로 멈춘다(권한 문제를 「지워짐」으로 읽지 않는다)."""
     email = _sa(name, project)
     try:
         return _lookup(["iam", "service-accounts", "describe", email], project, what)
