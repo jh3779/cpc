@@ -48,12 +48,10 @@ def token():
     return f"{SHA[:8]}-{cli.grading_fingerprints()['instructions_sha256'][:8]}"
 
 
-def run(sample, *, handler=no_send, key=KEY, memo=MEMO, confirm=None, notice=None,
+def run(sample, *, handler=no_send, key=KEY, memo=MEMO, confirm=None,
         git_probe=lambda: (SHA, False)):
     argv = ["run", "--sample", str(sample), "--confirm", token() if confirm is None else confirm,
             "--count-free-confirmed", memo]
-    if notice is not None:
-        argv += ["--second-run-notice", notice]
     return cli.main(argv, {"OPENAI_API_KEY": key}, transport=httpx.MockTransport(handler), git_probe=git_probe)
 
 
@@ -148,7 +146,6 @@ def test_complete_matrix_records_context_scores_and_normal_raw_response(local, s
     result = json.loads(path.read_bytes())
     assert result["run_context"] == {
         "code_sha": SHA, "count_cost_status": "confirmed_free", "count_cost_evidence": MEMO,
-        "second_run_notice": None,
     }
     assert result["status"] == "complete"
     archive = path.with_name(result["raw_responses_file"])
@@ -161,30 +158,26 @@ def test_complete_matrix_records_context_scores_and_normal_raw_response(local, s
         output.out, output.err, path.read_text(), ledger.read_text(), archive.read_text(),
     ))
     assert run(sample) == 1
-    assert "같은 지시문" in capsys.readouterr().out
+    assert "새 승인" in capsys.readouterr().out
     assert run_files(results) == [path]
 
 
-def test_second_instruction_requires_notice_and_third_is_denied(local, sample, capsys, monkeypatch):
+@pytest.mark.parametrize("first_run_fails", [False, True])
+def test_changed_instructions_cannot_start_another_run(local, sample, capsys, monkeypatch, first_run_fails):
     ledger, results = local
     init(ledger)
-    assert run(sample, handler=matrix_provider(sample, [])) == 0
+    if first_run_fails:  # 계량에서 멈춰 생성 예약이 없는 경우
+        def provider(request):
+            raise httpx.ReadTimeout("synthetic timeout")
+
+        assert run(sample, handler=provider) == 2
+    else:
+        assert run(sample, handler=matrix_provider(sample, [])) == 0
     before = ledger.read_bytes()
     monkeypatch.setattr(client, "_INSTRUCTIONS", "synthetic second instruction")
     assert run(sample) == 1
-    assert "--second-run-notice" in capsys.readouterr().out
+    assert "새 승인" in capsys.readouterr().out
     assert len(run_files(results)) == 1 and ledger.read_bytes() == before
-    notice = "https://example.test/pull/342#issuecomment-1"
-    requests = []
-    assert run(sample, handler=matrix_provider(sample, requests), notice=notice) == 0
-    assert len(requests) == 272
-    assert {json.loads(p.read_bytes())["run_context"]["second_run_notice"] for p in run_files(results)} == {
-        None, notice,
-    }
-    monkeypatch.setattr(client, "_INSTRUCTIONS", "synthetic third instruction")
-    assert run(sample, notice=notice) == 1
-    assert "세 번째" in capsys.readouterr().out
-    assert len(run_files(results)) == 2
 
 
 @pytest.mark.parametrize("phase", ["generate", "count"])

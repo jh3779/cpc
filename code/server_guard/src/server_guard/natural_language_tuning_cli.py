@@ -57,7 +57,6 @@ def _git_probe() -> tuple[str, bool]:
 @dataclass(frozen=True)
 class _History:
     instructions: set[str]
-    generated: set[str]
     pending: bool
 
 
@@ -68,7 +67,7 @@ def _history(path: Path) -> _History | None:
     # 예약과 같은 파서와 잠금으로 읽는다. CLI는 원장을 쓰지 않는다.
     with ledger._locked():
         _, _, _, pending, _, _, generations, counts, _ = ledger._read()
-    return _History(generations.keys() | counts.keys(), set(generations), pending is not None)
+    return _History(generations.keys() | counts.keys(), pending is not None)
 
 
 def _settings(strict: bool) -> dict:
@@ -147,7 +146,6 @@ def main(
     count_cost = run.add_mutually_exclusive_group(required=True)
     count_cost.add_argument("--count-free-confirmed", help="계량 무료를 확인한 메모")
     count_cost.add_argument("--count-cost-waiver", help="계량 비용을 확인하지 못한 채 실행하는 예외 승인 근거")
-    run.add_argument("--second-run-notice")
 
     try:
         args = parser.parse_args(argv)
@@ -186,24 +184,20 @@ def main(
             cost_status, evidence = "confirmed_free", args.count_free_confirmed.strip()
         else:
             cost_status, evidence = "waived_unknown", args.count_cost_waiver.strip()
-        notice = args.second_run_notice.strip() if args.second_run_notice else None
         if not evidence:
             raise _Denied("계량 비용 확인 메모 또는 예외 승인 근거가 비어 있습니다.")
         if any(key in value for value in (
-            evidence, notice or "", args.sample.name, str(ledger_path.resolve()), str(results_dir.resolve()),
+            evidence, args.sample.name, str(ledger_path.resolve()), str(results_dir.resolve()),
         )):
             raise _Denied("실행 인자 또는 경로에 키가 포함돼 있습니다.")
         history = _history(ledger_path)
         if history is None:
             raise _Denied("원장이 초기화되지 않았습니다.")
-        if instructions in history.instructions:
-            raise _Denied("원장에 같은 지시문 해시의 예약이 있습니다.")
         if history.pending:
             raise _Denied("원장에 미확정 예약이 있습니다.")
-        if len(history.generated) >= 2:
-            raise _Denied("세 번째 지시문으로 실행할 수 없습니다.")
-        if history.generated and not notice:
-            raise _Denied("두 번째 지시문에는 --second-run-notice가 필요합니다.")
+        # 승인받은 비교는 한 번이다. 계량만 하고 멈춘 경우도 다시 실행하지 않는다.
+        if history.instructions:
+            raise _Denied("원장에 이미 실행 기록이 있습니다. 다시 실행하려면 새 승인이 필요합니다.")
         try:
             digest = _sample_digest(args.sample)
         except (OSError, ValueError, RecursionError):
@@ -220,7 +214,6 @@ def main(
             api_key=key, sample_path=args.sample, expected_sha256=digest, ledger_path=ledger_path,
             results_dir=results_dir, transport=transport, clock=clock, run_context={
                 "code_sha": sha, "count_cost_status": cost_status, "count_cost_evidence": evidence,
-                "second_run_notice": notice,
             },
         ))
     except (ValueError, RecursionError):
