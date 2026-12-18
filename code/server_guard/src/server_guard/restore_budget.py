@@ -48,9 +48,9 @@ class Reservation:
     rid: str = ""                                           # 예약마다 새로 만드는 식별자 — 원장을 되돌려 번호가 다시 쓰여도 이전 호출의 결과 기록이 새 예약을 닫지 못한다
 
 
-def _validate(check_id: str, api: str, day: str, account: str, region: str) -> None:
-    if api not in APIS:
-        raise ValueError(f"api must be one of {APIS}")
+def _validate(check_id: str, api: str, day: str, account: str, region: str, apis: tuple[str, ...] = APIS) -> None:
+    if api not in apis:
+        raise ValueError(f"api must be one of {apis}")
     if not (check_id and account and region and _DAY.match(day or "")):
         raise ValueError("check_id, account, region and an ISO UTC day are required")
 
@@ -64,21 +64,25 @@ def _count(records: list[dict[str, Any]], check_id: str) -> int:
 
 
 class _Base:
-    """원장 공통 논리. 하위 클래스는 `_transaction`(전체 기록을 읽고 바꿔 저장하는 잠긴 구간)만 구현한다."""
+    """원장 공통 논리. 하위 클래스는 `_transaction`(전체 기록을 읽고 바꿔 저장하는 잠긴 구간)만 구현한다.
+    상한과 허용 API는 클래스 속성이다(기본은 블록 검사 값) — `content` 검증기(`content_check.py`)가 임시 자원 호출용 값으로 바꿔 쓴다."""
+    PER_CHECK = CALLS_PER_CHECK
+    PER_DAY = CALLS_PER_DAY
+    ALLOWED_APIS: tuple[str, ...] = APIS
 
     def _transaction(self) -> contextlib.AbstractContextManager[list[dict[str, Any]]]:    # pragma: no cover
         raise NotImplementedError
 
     def reserve(self, *, check_id: str, api: str, day: str, account: str, region: str) -> Reservation:
-        _validate(check_id, api, day, account, region)
+        _validate(check_id, api, day, account, region, self.ALLOWED_APIS)
         refused: str | None = None
         reservation: Reservation | None = None
         try:
             with self._transaction() as records:
-                if _count(records, check_id) >= CALLS_PER_CHECK:
+                if _count(records, check_id) >= self.PER_CHECK:
                     refused = "check"
                 # 하루 합계는 모든 검사의 예약을 센다
-                elif sum(1 for r in _calls(records) if (r["day"], r["account"], r["region"]) == (day, account, region)) >= CALLS_PER_DAY:
+                elif sum(1 for r in _calls(records) if (r["day"], r["account"], r["region"]) == (day, account, region)) >= self.PER_DAY:
                     refused = "day"
                 seq = (records[-1]["seq"] + 1) if records else 1
                 row = {"seq": seq, "check_id": check_id, "api": api, "day": day, "account": account, "region": region}
