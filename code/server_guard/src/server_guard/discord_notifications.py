@@ -74,6 +74,17 @@ class Claim:
     search_from: datetime | None = None
 
 
+class NotificationTransport(Transport, Protocol):
+    @property
+    def post_timeout(self) -> timedelta:
+        """Maximum elapsed time for a POST to return or raise TransportError.
+
+        The transport must enforce this bound across the entire request, including
+        connection setup and reading the response. A socket idle timeout alone
+        does not satisfy this contract.
+        """
+
+
 class HistoryLookup(Protocol):
     def __call__(self, channel_id: str, notice_id: str, since: datetime) -> tuple[str, datetime] | None:
         """Return a matching bot message and its time, or None after a complete, authorized search.
@@ -108,7 +119,14 @@ class DeliveryStore:
                 )
             """)
 
-            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS notification_claim ON notification_delivery(token) WHERE token IS NOT NULL")
+            db.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS notification_claim
+                ON notification_delivery(token) WHERE token IS NOT NULL
+            """)
+            db.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS notification_channel_notice
+                ON notification_delivery(channel_id, notice_id)
+            """)
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=5)
@@ -150,13 +168,16 @@ class DeliveryStore:
             # Expiry allows recovery only after the previous worker's lease and a settling period.
             available_at = (now + lease + confirmation_delay).timestamp()
             if row is None:
-                db.execute("""
+                inserted = db.execute("""
                     INSERT INTO notification_delivery
                         (resource_id, kind, day, assignment_number, destination, notice_id,
                          channel_id, state, token, search_from, available_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(channel_id, notice_id) DO NOTHING
                 """, (*key, notice.notice_id, destination.channel_id,
                       DeliveryState.SENDING, token, now.timestamp(), available_at))
+                if inserted.rowcount == 0:
+                    raise ValueError("같은 채널에서 알림 ID를 다른 알림에 사용할 수 없습니다")
             else:
                 db.execute(f"""
                     UPDATE notification_delivery
@@ -213,12 +234,15 @@ class NotificationDelivery:
     """Send one pre-routed notice. The caller supplies a bounded transport and history lookup."""
 
     def __init__(
-        self, store: DeliveryStore, transport: Transport, lookup: HistoryLookup,
+        self, store: DeliveryStore, transport: NotificationTransport, lookup: HistoryLookup,
         can_view: Callable[[Destination], bool], now: Callable[[], datetime],
         *, lease: timedelta, confirmation_delay: timedelta, retry_delay: timedelta,
     ) -> None:
-        if lease <= timedelta(0) or min(confirmation_delay, retry_delay) <= timedelta(0):
-            raise ValueError("선점과 재시도 간격은 양수여야 합니다")
+        post_timeout = getattr(transport, "post_timeout", None)
+        if not isinstance(post_timeout, timedelta) or not timedelta(0) < post_timeout < lease:
+            raise ValueError("전송 전체 제한 시간은 양수이고 전송 선점 임대보다 짧아야 합니다")
+        if min(confirmation_delay, retry_delay) <= timedelta(0):
+            raise ValueError("확인 대기와 재시도 간격은 양수여야 합니다")
         self.store = store
         self.transport = transport
         self.lookup = lookup
@@ -229,6 +253,8 @@ class NotificationDelivery:
         self.retry_delay = retry_delay
 
     def deliver(self, notice: ExpiryNotice, destination: Destination) -> DeliveryRecord:
+        if not notice.notice_id.strip() or notice.notice_id.splitlines() != [notice.notice_id]:
+            raise ValueError("알림 ID는 비어 있지 않은 한 줄이어야 합니다")
         notice.render(notice.notice_id)
         claim = self.store.claim(notice, destination, self.now(), self.lease, self.confirmation_delay)
         token = claim.token

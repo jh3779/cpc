@@ -24,6 +24,8 @@ class SimulatedCrash(Exception):
 
 
 class FakeDiscord:
+    post_timeout = 4 * SECOND
+
     def __init__(self, now):
         self.now = now
         self.messages = {}
@@ -67,10 +69,10 @@ def setup_delivery(tmp_path):
     )
     destination = Destination(CHANNEL_ID)
 
-    def build(*, can_view=lambda _: True, lookup=None):
+    def build(*, can_view=lambda _: True, lookup=None, lease=5 * SECOND):
         return NotificationDelivery(
             DeliveryStore(database), fake, lookup or fake.find, can_view, now,
-            lease=5 * SECOND, confirmation_delay=2 * SECOND, retry_delay=SECOND,
+            lease=lease, confirmation_delay=2 * SECOND, retry_delay=SECOND,
         )
 
     return build, fake, notice, destination, clock
@@ -256,3 +258,75 @@ def test_expired_worker_cannot_send_after_slow_permission_check(setup_delivery):
     clock[0] += 2 * SECOND
     assert build().deliver(notice, destination).state == DeliveryState.DELIVERED
     assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("post_timeout", [None, timedelta(0), 5 * SECOND, 10 * SECOND])
+def test_delivery_rejects_missing_or_unsafe_post_timeout(setup_delivery, post_timeout):
+    build, fake, _, _, _ = setup_delivery
+    fake.post_timeout = post_timeout
+
+    with pytest.raises(ValueError, match="전송 전체 제한 시간"):
+        build()
+
+    assert fake.calls == []
+
+
+def test_slow_post_cannot_be_reclaimed_before_its_deadline(setup_delivery, monkeypatch):
+    build, fake, notice, destination, clock = setup_delivery
+    fake.post_timeout = 10 * SECOND
+    first = build(lease=11 * SECOND)
+    second = build(lease=11 * SECOND)
+    entered = Event()
+    release = Event()
+    request = fake.request
+
+    def slow_post(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return request(*args, **kwargs)
+
+    monkeypatch.setattr(fake, "request", slow_post)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sending = pool.submit(first.deliver, notice, destination)
+        try:
+            assert entered.wait(5)
+            clock[0] += 8 * SECOND
+            assert second.deliver(notice, destination).state == DeliveryState.SENDING
+            assert fake.lookups == []
+        finally:
+            release.set()
+        assert sending.result(timeout=5).state == DeliveryState.DELIVERED
+
+    assert len(fake.calls) == 1
+
+
+def test_other_notice_cannot_recover_with_same_channel_marker(setup_delivery):
+    build, fake, notice, destination, _ = setup_delivery
+    assert build().deliver(notice, destination).state == DeliveryState.DELIVERED
+
+    other = replace(notice, resource_id="another-resource")
+    reopened = build()
+    with pytest.raises(ValueError, match="같은 채널에서 알림 ID"):
+        reopened.deliver(other, destination)
+
+    assert reopened.store.get(other, destination) is None
+    assert len(fake.calls) == 1
+    assert fake.lookups == []
+
+
+def test_same_marker_can_be_used_in_a_different_channel(setup_delivery):
+    build, fake, notice, destination, _ = setup_delivery
+    assert build().deliver(notice, destination).state == DeliveryState.DELIVERED
+    other = Destination("323456789012345678")
+    assert build().deliver(notice, other).state == DeliveryState.DELIVERED
+    assert len(fake.calls) == 2
+
+
+@pytest.mark.parametrize("notice_id", [" ", "notice-1\nnotice-2"])
+def test_notification_marker_must_be_one_nonempty_line(setup_delivery, notice_id):
+    build, fake, notice, destination, _ = setup_delivery
+
+    with pytest.raises(ValueError, match="알림 ID"):
+        build().deliver(replace(notice, notice_id=notice_id), destination)
+
+    assert fake.calls == []
