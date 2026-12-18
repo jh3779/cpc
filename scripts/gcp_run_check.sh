@@ -121,18 +121,13 @@ cmd_leftover() {
   else
     echo "instances·disks·snapshots: 0(Compute API 꺼짐 — 조회하지 않음)"
   fi
-  # 서비스 계정은 IAM API가 꺼져 있어도 남을 수 있어 먼저 읽어 본다(12-17 실제 실행에서는 꺼진 상태에서도 읽혔다).
-  # 읽지 못했을 때 IAM이 꺼져 있으면 0으로 적고, 켜져 있으면 오류로 멈춘다(정리 직후에는 켜져 있다).
-  if names=$(g iam service-accounts list --filter='email~^sg-' --format='value(email)' 2>"${T}/i.err"); then
-    n=$(count "${names}"); total=$((total + n))
-    echo "service-accounts(sg-): ${n}"
-    [ "${n}" = 0 ] || printf '%s\n' "${names}" | mask | sed 's/^/  - /'
-  elif ! grep -qx 'iam.googleapis.com' "${T}/now.txt"; then
-    echo "service-accounts(sg-): 0(IAM API 꺼짐 — 목록을 읽지 못함)"
-    mask < "${T}/i.err" | sed 's/^/  (참고) /' >&2
-  else
-    mask < "${T}/i.err" >&2; fail "서비스 계정 목록을 읽지 못했다."
-  fi
+  # 서비스 계정은 IAM API가 꺼져 있어도 남을 수 있어 IAM 상태와 상관없이 읽는다(12-17 실제 실행에서는 꺼진 상태에서도 읽혔다).
+  # 읽지 못하면 이유와 상관없이 오류로 멈춘다 — 읽지 못한 것은 0개라는 증거가 아니다(#383 자동 리뷰·소유자 정정).
+  names=$(g iam service-accounts list --filter='email~^sg-' --format='value(email)' 2>"${T}/i.err") \
+    || { mask < "${T}/i.err" >&2; fail "서비스 계정 목록을 읽지 못했다 — 0으로 보지 않는다. 「통과」가 아니다."; }
+  n=$(count "${names}"); total=$((total + n))
+  echo "service-accounts(sg-): ${n}"
+  [ "${n}" = 0 ] || printf '%s\n' "${names}" | mask | sed 's/^/  - /'
   [ "${total}" = 0 ] && { echo "통과"; exit 0; }
   echo "남은 것 있음"; exit 1
 }

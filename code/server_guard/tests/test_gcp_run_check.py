@@ -5,7 +5,7 @@
 남은 요청을 보내지 않는다 ⑥ 출력에서 프로젝트 ID·프로젝트 번호를 가린다 ⑦ 조회가 실패하면 「통과」를 내지 않는다
 ⑧ 파일로 실행하므로 어떤 결과로 끝나도 부른 셸은 계속된다(2026-12-17 B 실행에서 붙여넣은 명령이 셸을 닫았다)
 ⑨ after는 기준선에 묶인 이 프로젝트·이 실행의 상태 파일로만 판정한다(#383 자동 리뷰: 다른 상태 파일로 「통과」하던 틈)
-⑩ IAM API가 꺼져 목록을 못 읽으면 0으로 적되, 읽히면 남은 계정을 센다 ⑪ 정렬은 로케일과 상관없이 문자 코드 순 ⑫ 빈 서비스 목록은 오류(#383 소유자 리뷰)."""
+⑩ 서비스 계정 목록은 IAM 상태와 상관없이 읽고, 못 읽으면 0이 아니라 오류다(읽히면 남은 계정을 센다) ⑪ 정렬은 로케일과 상관없이 문자 코드 순 ⑫ 빈 서비스 목록은 오류(#383 소유자 리뷰)."""
 from __future__ import annotations
 
 import hashlib
@@ -178,11 +178,12 @@ def test_leftover_query_error_is_not_pass(world):
     assert p.returncode == 2 and last(p) == "오류"
 
 
-def test_leftover_iam_off_unreadable_is_zero(world):
-    """12-17 기준선처럼 Compute·IAM이 꺼져 있고 서비스 계정 목록을 못 읽으면 시작 전에 막히지 않는다."""
-    p = run(world, "leftover", FAKE_SA_FAIL_WHEN_IAM_OFF="1")
-    assert p.returncode == 0 and last(p) == "통과"
-    assert "service-accounts(sg-): 0(IAM API 꺼짐 — 목록을 읽지 못함)" in p.stdout
+def test_leftover_iam_off_unreadable_is_not_pass(world):
+    """IAM이 꺼져 목록을 못 읽어도 0개라는 증거가 아니다 — 남은 계정을 놓친 「통과」를 내지 않는다(#383 자동 리뷰 `e7e7ee95`)."""
+    p = run(world, "leftover", FAKE_SA_FAIL_WHEN_IAM_OFF="1", FAKE_SA="sg-old@x\\n")
+    assert p.returncode == 2 and last(p) == "오류"
+    assert "통과" not in p.stdout and "service-accounts(sg-): 0" not in p.stdout
+    assert "0으로 보지 않는다" in p.stderr
     assert_clean(world, p)
 
 
