@@ -10,6 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .model import DbInstance, DbSnapshot, RestoreCheck
 from .port import CloudUnavailable, NotFound, NotPermitted
+from .tag_keys import responsible_tag_key
 
 
 class _DbMixin:
@@ -132,7 +133,7 @@ class _DbMixin:
             self.rds.restore_db_instance_from_db_snapshot(
                 DBInstanceIdentifier=temp_id, DBSnapshotIdentifier=snapshot_id, PubliclyAccessible=False,
                 Tags=[{"Key": "env", "Value": "test"}, {"Key": "purpose", "Value": "restore-check"},
-                      {"Key": "owner", "Value": "server-guard"}, {"Key": "expires", "Value": expires}])
+                      {"Key": responsible_tag_key(), "Value": "server-guard"}, {"Key": "expires", "Value": expires}])
         except ClientError as exc:
             self._checks[tid] = RestoreCheck("FAILED", "shallow", exc.response["Error"]["Code"])
             return tid
