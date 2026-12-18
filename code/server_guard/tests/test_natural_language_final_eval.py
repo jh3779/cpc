@@ -66,17 +66,17 @@ def provider(requests, *, wrong=(), fail_at=None):
     return handler
 
 
-def command(name, inputs, evaluation_id="E1", *, handler=None):
+def command(name, inputs, evaluation_id="E1", *, handler=None, sha=SHA):
     argv = [name, "--inputs", str(inputs), "--evaluation-id", evaluation_id]
     if name == "run":
         files = final.frozen_files(inputs)
-        argv += ["--confirm", f"{SHA[:8]}-{files['inputs'][:8]}", "--count-cost-waiver", "synthetic approval"]
+        argv += ["--confirm", f"{sha[:8]}-{files['inputs'][:8]}", "--count-cost-waiver", "synthetic approval"]
 
     def no_send(_):
         pytest.fail("unexpected HTTP request")
 
     return cli.main(argv, {"OPENAI_API_KEY": KEY}, transport=httpx.MockTransport(handler or no_send),
-                    git_probe=lambda _: (SHA, True))
+                    git_probe=lambda _: (sha, True))
 
 
 def result_of(results, evaluation_id="E1"):
@@ -131,6 +131,32 @@ def test_run_without_start_row_or_with_changed_input_sends_nothing(local, capsys
     assert "frozen_files_changed" in capsys.readouterr().out
     assert command("start", inputs) == 1
     assert ledger.read_bytes() == before and not results.exists()
+
+
+def test_run_from_a_different_commit_than_start_sends_nothing(local, capsys):
+    _, results, inputs = local
+    assert command("start", inputs) == 0
+    requests = []
+    other_sha = "1234abcd" * 5
+    assert command("run", inputs, handler=provider(requests), sha=other_sha) == 1
+    assert "evaluation_commit_changed" in capsys.readouterr().out
+    assert requests == [] and not results.exists()
+
+
+def test_frozen_files_cover_every_execution_condition_module(tmp_path, monkeypatch):
+    package = tmp_path / "server_guard"
+    package.mkdir()
+    for name in final._FROZEN_MODULES:
+        (package / name).write_text(f"# {name}\n", encoding="utf-8")
+    inputs = tmp_path / "inputs.json"
+    inputs.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(final, "__file__", str(package / "natural_language_final_eval.py"))
+
+    before = final.frozen_files(inputs)
+    assert set(final._FROZEN_MODULES).issubset(before)
+    (package / "natural_language_experiment_ledger.py").write_text("# changed\n", encoding="utf-8")
+    after = final.frozen_files(inputs)
+    assert before["natural_language_experiment_ledger.py"] != after["natural_language_experiment_ledger.py"]
 
 
 def test_new_evaluation_id_shares_the_121_limit_and_keeps_old_start_row(local):

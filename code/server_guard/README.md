@@ -167,6 +167,10 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 - **실제 AWS(L2) 시험(11-19)**: 스냅샷 생성 41초, 복원 검사(얕은 검증) 성공, 태그 없는 스냅샷·스냅샷 삭제·허용 밖 태그 키·`env` 태그 변경은 거부, CloudTrail 조회로 생성 이력 확인. 빈 `TagSpecifications`는 입력 오류 없이 권한 단계까지 간다(moto와 다름).
 - **장애 주입 설계 오류를 비교로 발견**: 장애를 '호출 순서'에 묶으면 구성마다 다른 요청이 피해를 받아 게이트가 과잉 보류한 것처럼 보였다(43건). 자원별 장애(`resource_id`)로 바꾸자 0건이 되었다 — 비교 실험에서는 장애를 자원에 묶어야 공정하다.
 
+## 2026-12-18 자동 리뷰 보완 검증
+
+- #340 최종 평가 실행 조건의 커밋 고정·모듈 해시 보완 뒤 전체 시험을 실행했다: Python 3.12, 4,898 passed, 49 skipped, 2 xfailed, 4 warnings. 명령: `PYTHONPATH=src .venv/bin/python -m pytest -p no:cacheprovider -n 4 --dist worksteal --tb=short --durations=15`.
+
 ## 한계
 
 - 기대 결과는 기획서 판정표에서 가져온 **초안**이다. 평가용 정답 데이터는 팀이 확정해야 한다.

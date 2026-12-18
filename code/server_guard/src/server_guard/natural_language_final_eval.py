@@ -27,6 +27,17 @@ SCHEMA_PREFIX = "86afc8a6"
 FINAL_RESULTS_DIR = Path("~/cpc-experiment/results")
 _KIND_COUNTS = {"first": 16, "correction": 16, "guard": 19}
 _CORRECTION_SUFFIX = "-정정"
+_FROZEN_MODULES = (
+    "natural_language.py",
+    "natural_language_budget.py",
+    "natural_language_client.py",
+    "natural_language_experiment_comparison.py",
+    "natural_language_experiment_ledger.py",
+    "natural_language_experiment_scorer.py",
+    "natural_language_final_eval.py",
+    "natural_language_final_eval_cli.py",
+    "natural_language_tuning.py",
+)
 
 
 @dataclass(frozen=True)
@@ -71,13 +82,9 @@ def load_final_inputs(raw: bytes) -> tuple[str, dict[str, FinalInput]]:
 
 
 def frozen_files(inputs_path: Path) -> dict[str, str]:
-    """시작 행에 남기고 보내기 전에 다시 대조하는 입력·정답·판정 파일의 SHA-256."""
+    """시작 행에 남기고 보내기 전에 대조하는 입력과 실행 조건 파일의 SHA-256."""
     package = Path(__file__).parent
-    names = (
-        "natural_language.py", "natural_language_client.py",
-        "natural_language_experiment_scorer.py", "natural_language_final_eval.py",
-    )
-    files = {name: sha256((package / name).read_bytes()).hexdigest() for name in names}
+    files = {name: sha256((package / name).read_bytes()).hexdigest() for name in _FROZEN_MODULES}
     files["inputs"] = sha256(inputs_path.read_bytes()).hexdigest()
     return files
 
@@ -104,6 +111,7 @@ class _EvaluationLedger(ExperimentCallLedger):
 async def run_final_evaluation(
     *,
     api_key: str,
+    code_sha: str,
     evaluation_id: str,
     inputs_path: Path,
     results_dir: Path = FINAL_RESULTS_DIR,
@@ -121,6 +129,8 @@ async def run_final_evaluation(
     start = evaluations.get(evaluation_id)
     if start is None:
         raise ExperimentCallDenied("evaluation_not_started")
+    if start["commit"] != code_sha:
+        raise ExperimentCallDenied("evaluation_commit_changed")
     files = frozen_files(inputs_path)
     if start["files"] != files or files["inputs"] != sha256(raw).hexdigest():
         raise ExperimentCallDenied("frozen_files_changed")

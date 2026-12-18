@@ -13,7 +13,7 @@
   },
   "settings": {
     "model": "gpt-6-luna",
-    "service_tier": "standard",
+    "service_tier": "default",
     "strict": true,
     "reasoning_effort": "none",
     "store": false,

@@ -94,7 +94,8 @@ def main(
             print(f"입력 버전: {version}")
             for name, value in files.items():
                 print(f"{name}: {value}")
-            print("시작 행: " + ("없음" if started is None else "일치" if started["files"] == files else "불일치"))
+            start_matches = started is not None and started["files"] == files and started["commit"] == sha
+            print("시작 행: " + ("일치" if start_matches else "없음" if started is None else "불일치"))
             print(f"이 평가 ID의 예약: {reservations.get(args.evaluation_id, 0)}")
             print(f"생성 예약 누계: {generations}/121")
             print("미확정 예약: " + ("있음" if pending else "없음"))
@@ -121,7 +122,7 @@ def main(
         if any(key in value for value in (evidence, args.evaluation_id, str(args.inputs))):
             raise _Denied("실행 인자에 키가 포함돼 있습니다.")
         result = asyncio.run(run_final_evaluation(
-            api_key=key, evaluation_id=args.evaluation_id, inputs_path=args.inputs,
+            api_key=key, code_sha=sha, evaluation_id=args.evaluation_id, inputs_path=args.inputs,
             results_dir=FINAL_RESULTS_DIR.expanduser(), transport=transport, clock=clock,
             run_context={"code_sha": sha, "count_cost_status": cost_status, "count_cost_evidence": evidence},
         ))
