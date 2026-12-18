@@ -193,8 +193,9 @@ ACCESS_EVENTS: dict[str, str] = {"StartSession": "target", "SendSSHPublicKey": "
 
 
 # 복원 검사의 깊이(낮은 것부터, D-067 ②). shallow = 복원이 만들어지는지·상태만 · block_integrity = 스냅샷 블록이 손상 없이 읽힘
-# (원본과 같다는 뜻이 아니다 — 실제 어댑터 구현 ⬜) · content = 백업 때 저장한 기준 목록과 복원 결과가 같음.
-RESTORE_LEVELS: tuple[str, ...] = ("shallow", "block_integrity", "content")
+# (원본과 같다는 뜻이 아니다 — 실제 어댑터 구현 ⬜) · filesystem_readable = 스냅샷을 격리 복원해 파일 시스템으로 읽을 수 있고 목록을 계산함
+# (**기준 목록이 없으니 원본과 같다는 뜻이 아니다** — 소유자 결정 ①, 복원-검사-2단계-설계 3-1의 B) · content = 백업 때 원본에서 저장한 기준 목록과 복원 결과가 같음.
+RESTORE_LEVELS: tuple[str, ...] = ("shallow", "block_integrity", "filesystem_readable", "content")
 
 
 def restore_depth_ok(level: str, required: str) -> bool:
