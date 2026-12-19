@@ -256,6 +256,43 @@
       }
     },
     {
+      "Sid": "DenyWritingLifecycleTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:RunInstances",
+        "ec2:CreateVolume",
+        "ec2:CreateSnapshot",
+        "ec2:CreateSecurityGroup",
+        "lambda:CreateFunction",
+        "logs:CreateLogGroup",
+        "rds:CreateDBInstance",
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "expires",
+            "keep",
+            "delete-lock"
+          ]
+        }
+      }
+    },
+    {
       "Sid": "DenyClaimingResourcesWithoutOwnerTag",
       "Effect": "Deny",
       "Action": [
