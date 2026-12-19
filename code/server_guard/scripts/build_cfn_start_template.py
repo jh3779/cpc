@@ -289,9 +289,9 @@ def build_org() -> dict[str, Any]:
             "TagPrefix": {"Type": "String", "Default": "cpc-", "AllowedPattern": "^[a-z][a-z0-9-]{1,14}-$",
                           "Description": "태그 키 접두어(기관 등록 때 정해 이후 바꾸지 않는다). 필수 태그는 `<접두어>owner` 하나다.",
                           "ConstraintDescription": "소문자로 시작, 소문자·숫자·하이픈, 하이픈으로 끝남(3~16자)"},
-            "BrokerPrincipalArn": {"Type": "String", "AllowedPattern": "^arn:aws:iam::[0-9]{12}:(root|role/[A-Za-z0-9+=,.@_/-]{1,512})$",
+            "BrokerPrincipalArn": {"Type": "String", "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/([A-Za-z0-9+=,.@_-]{1,64}/)*[A-Za-z0-9+=,.@_-]{1,64}$",   # 역할 ARN만 — `:root`는 그 계정 전체를 신뢰한다(자동 리뷰 #397)
                                    "Description": f"서비스 브로커 주체 ARN — 서비스 화면이 알려 주는 값. 모양: {BROKER_PRINCIPAL_PLACEHOLDER}",
-                                   "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름> 모양"},
+                                   "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름>(경로 가능) 모양의 역할 ARN만 — 계정 root는 받지 않는다"},
         },
         "Resources": resources,
         "Outputs": {

@@ -306,6 +306,21 @@ def test_parameters_are_exactly_external_id_tag_prefix_and_broker_with_safe_defa
     assert "<서비스 브로커 계정 번호>" in params["BrokerPrincipalArn"]["Description"]                      # 자리표시값은 설명에만 있다
 
 
+def test_broker_principal_accepts_only_a_role_arn_never_a_whole_account(template):
+    """자동 리뷰 #397 필수 보완 ①: `...:root`는 그 계정 전체(External ID와 AssumeRole 권한이 있는 다른 주체 포함)를 신뢰한다 — 특정 브로커 역할만 받는다."""
+    pat = template["Parameters"]["BrokerPrincipalArn"]["AllowedPattern"]
+    acct = "1" * 12                                                                        # 시험용 모양(파일에는 12자리 숫자를 쓰지 않는다)
+    ok = [f"arn:aws:iam::{acct}:role/broker", f"arn:aws:iam::{acct}:role/path/to/broker", f"arn:aws:iam::{acct}:role/aws-reserved/sso.amazonaws.com/x_Y+=,.@-1"]
+    bad = [f"arn:aws:iam::{acct}:root", f"arn:aws:iam::{acct}:role/", f"arn:aws:iam::{acct}:role//x", f"arn:aws:iam::{acct}:role/x/", f"arn:aws:iam::{acct}:role/*",
+           f"arn:aws:iam::{acct}:role/a*b", f"arn:aws:iam::{acct}:role/${{aws:username}}", f"arn:aws:iam::{acct}:user/broker", f"arn:aws:iam::{acct}:Root", f"arn:aws:iam::{acct}:ROOT",
+           f"arn:aws:iam::{acct}:role/broker\n", f"arn:aws:iam::{acct}:role/x:root", "arn:aws:iam::*:root", acct, "*",
+           f"arn:aws-cn:iam::{acct}:role/broker", f"arn:aws-us-gov:iam::{acct}:role/broker",    # 이 템플릿은 `arn:aws:` 파티션만 쓴다(다른 파티션은 정책 ARN도 어긋난다) — 거부가 기본
+           f"arn:aws:iam::{acct[:-1]}:role/broker", f"arn:aws:iam::{acct}1:role/broker"]
+    assert [a for a in ok if not re.fullmatch(pat, a)] == []
+    assert [a for a in bad if re.fullmatch(pat, a)] == []
+    assert "root" not in pat and "role/" in pat
+
+
 def test_outputs_are_the_three_role_arns_and_the_template_version(template, gen):
     out = template["Outputs"]
     assert set(out) == {"ReadRoleArn", "DeleteRoleArn", "TagRoleArn", "TemplateVersion"}

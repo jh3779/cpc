@@ -39,9 +39,9 @@
     },
     "BrokerPrincipalArn": {
       "Type": "String",
-      "AllowedPattern": "^arn:aws:iam::[0-9]{12}:(root|role/[A-Za-z0-9+=,.@_/-]{1,512})$",
+      "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/([A-Za-z0-9+=,.@_-]{1,64}/)*[A-Za-z0-9+=,.@_-]{1,64}$",
       "Description": "서비스 브로커 주체 ARN — 서비스 화면이 알려 주는 값. 모양: arn:aws:iam::<서비스 브로커 계정 번호>:role/<브로커 역할 이름>",
-      "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름> 모양"
+      "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름>(경로 가능) 모양의 역할 ARN만 — 계정 root는 받지 않는다"
     }
   },
   "Resources": {
