@@ -25,6 +25,7 @@ from typing import Any
 from .detectors import find_idle_instances
 from .model import LogGroup
 from .port import CloudError
+from .tag_keys import responsible_of
 
 OPS_KINDS = ("instance", "volume", "log_group", "role")        # 기본 전체 조회에 들어 있는 종류만(DB·함수·접속용 자원은 이번 범위 밖)
 IDLE_FOR = timedelta(hours=12)                                 # 시험용 값 — 근거 없음(PLAN 11절)
@@ -269,7 +270,7 @@ def collect_ops_status(
                     flags.append("expiring_soon")
             items.append(OpsItem(
                 id=r.id, kind=kind, state=str(getattr(r, "state", "") or "존재"), age_days=max(0, (now - r.created_at).days),
-                owner=r.tags.get("owner", "-"), purpose=r.tags.get("purpose", "-"),
+                owner=responsible_of(r.tags) or "-", purpose=r.tags.get("purpose", "-"),
                 last_activity_at=last, idle_hours=idle_hours, expires=expires, days_left=days_left,
                 flags=tuple(f for f in _FLAG_ORDER if f in flags)))
     ordered = tuple(sorted(items, key=lambda i: (min((_FLAG_ORDER.index(f) for f in i.flags if f != "keep"), default=len(_FLAG_ORDER)), i.kind, i.id)))

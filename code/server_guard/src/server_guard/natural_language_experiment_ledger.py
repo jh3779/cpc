@@ -22,7 +22,7 @@ except ImportError:
 
 _FINAL_PATH = Path("~/cpc-experiment/nl-final-121.jsonl")
 _GENERATION_LIMITS = {340: 121, 342: 272}
-_COUNT_LIMITS = {342: 272}
+_COUNT_LIMITS = {340: 121, 342: 272}
 _PER_INSTRUCTION_LIMIT = 136
 _ADJUSTMENT_COST_CAP = Fraction(1, 10)
 CallKind = Literal["count", "generate"]
@@ -45,6 +45,20 @@ class ExperimentExecutionFailed(Exception):
 def _fingerprint(value: object) -> str:
     canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _final_round(context: dict, kind: str) -> tuple:
+    return context["evaluation_id"], context.get("input_id"), context.get("repetition"), kind
+
+
+def _valid_start(entry: dict) -> bool:
+    files = entry.get("files")
+    return (
+        isinstance(entry.get("evaluation_id"), str) and bool(entry["evaluation_id"])
+        and isinstance(entry.get("commit"), str) and bool(entry["commit"])
+        and isinstance(files, dict) and bool(files)
+        and all(isinstance(value, str) and len(value) == 64 for value in files.values())
+    )
 
 
 class ExperimentCallLedger:
@@ -75,6 +89,28 @@ class ExperimentCallLedger:
                 raise ExperimentCallDenied("ledger_unavailable")
             self._write(b"", {"version": 2, "issue": self._issue}, sync_directory=True)
 
+    def start_evaluation(self, evaluation_id: str, files: dict[str, str], commit: str) -> None:
+        """#340의 고정한 파일 해시를 평가 ID마다 한 번만 남긴다. 기존 시작 행은 고치지 않는다."""
+        entry = {
+            "event": "evaluation_start", "issue": self._issue, "evaluation_id": evaluation_id,
+            "files": files, "commit": commit, "utc": datetime.now(UTC).isoformat(),
+        }
+        if self._issue != 340 or not _valid_start(entry):
+            raise ExperimentCallDenied("invalid_config")
+        with self._locked():
+            contents, _, _, pending, *_ = self._read()
+            if pending is not None:
+                raise ExperimentCallDenied("pending_call")
+            if evaluation_id in self._evaluations:
+                raise ExperimentCallDenied("evaluation_exists")
+            self._write(contents, entry, sync_directory=True)
+
+    def history(self) -> tuple[dict[str, dict], dict[str, int], int, bool]:
+        """평가 ID별 시작 행, 평가 ID별 예약 수, 전체 생성 예약 수, 미확정 여부. 쓰지 않는다."""
+        with self._locked():
+            _, generations, _, pending, *_ = self._read()
+        return self._evaluations, self._reservations, generations, pending is not None
+
     async def call(
         self, kind: CallKind, send: Callable[[], Awaitable[_Response]], *,
         payload: dict,
@@ -102,6 +138,11 @@ class ExperimentCallLedger:
                     raise ExperimentCallDenied("missing_round_context")
                 round_key = (instruction_hash, strict, input_id, repetition, kind)
                 if round_key in rounds:
+                    raise ExperimentCallDenied("duplicate_round")
+            if self._issue == 340 and "evaluation_id" in (context or {}):
+                if context["evaluation_id"] not in self._evaluations:
+                    raise ExperimentCallDenied("evaluation_not_started")
+                if _final_round(context, kind) in rounds:
                     raise ExperimentCallDenied("duplicate_round")
             if pending is not None:
                 raise ExperimentCallDenied("pending_call")
@@ -188,6 +229,8 @@ class ExperimentCallLedger:
         instruction_generations: dict[str, int] = {}
         instruction_counts: dict[str, int] = {}
         generation_hashes: set[str] = set()
+        self._evaluations: dict[str, dict] = {}
+        self._reservations: dict[str, int] = {}
         for line in events:
             entry = load_strict_json(line)
             if not isinstance(entry, dict) or entry.get("issue") != self._issue:
@@ -204,6 +247,11 @@ class ExperimentCallLedger:
                     failure_recorded = True
                 else:
                     raise ValueError("Invalid ledger result")
+                continue
+            if self._issue == 340 and entry.get("event") == "evaluation_start":
+                if not _valid_start(entry) or entry["evaluation_id"] in self._evaluations:
+                    raise ValueError("Invalid evaluation start")
+                self._evaluations[entry["evaluation_id"]] = entry
                 continue
             call_id = entry.get("call_id")
             if (
@@ -234,6 +282,16 @@ class ExperimentCallLedger:
                 per_hash[instruction_hash] = per_hash.get(instruction_hash, 0) + 1
                 if entry["kind"] == "generate":
                     generation_hashes.add(instruction_hash)
+            if self._issue == 340 and isinstance(entry["context"], dict) and "evaluation_id" in entry["context"]:
+                context = entry["context"]
+                if context["evaluation_id"] not in self._evaluations:
+                    raise ValueError("Reservation without evaluation start")
+                round_key = _final_round(context, entry["kind"])
+                if round_key in rounds:
+                    raise ValueError("Duplicate evaluation round reservation")
+                rounds.add(round_key)
+                evaluation = context["evaluation_id"]
+                self._reservations[evaluation] = self._reservations.get(evaluation, 0) + 1
             pending = entry
             cost = entry["maximum_cost_usd"]
             if entry["kind"] == "generate":

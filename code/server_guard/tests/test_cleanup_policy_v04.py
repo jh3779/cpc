@@ -80,8 +80,13 @@ def test_the_names_and_tags_in_the_policy_match_what_the_adapter_uses():
     src = "\n".join(f.read_text(encoding="utf-8") for f in sorted(Path(m.__file__).parent.glob("boto3_*.py")))
     assert "restore_db_instance_from_db_snapshot" in src, "RDS 어댑터(#58·#60)는 main에 병합돼 있다 — 못 찾으면 대조가 빠진 것이다"
     assert "sg-dbsnap-" in src and "sg-restore-" in src
-    for tag in ("env", "purpose", "owner", "expires"):
+    for tag in ("env", "purpose", "expires"):
         assert f'"Key": "{tag}"' in src
+    assert '"Key": responsible_tag_key()' in src                           # 책임자 표시 태그는 이름 정하는 함수로 붙인다(D-125 2단계) — 값은 아래에서 정책과 대조
+    from server_guard.tag_keys import responsible_tag_key
+    lists = [st["Condition"]["ForAllValues:StringEquals"]["aws:TagKeys"] for st in V04["Statement"]
+             if "expires" in st.get("Condition", {}).get("ForAllValues:StringEquals", {}).get("aws:TagKeys", [])]   # 임시 복원 DB에 태그를 다는 문장만
+    assert lists and all(responsible_tag_key() in keys for keys in lists)   # 지금 어댑터가 붙이는 키를 현행(적용된) 정책이 허용한다 — 켜기 전에 새 판 적용이 먼저다
 
 
 def test_weakening_v04_is_caught_by_the_cases():
