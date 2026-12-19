@@ -307,7 +307,7 @@ class NotificationDelivery:
                 notice, destination, token, DeliveryState.DELIVERED, now,
                 message_id=message_id, response_code=code, sent_at=now,
             )
-        if code in (200, 201) or 400 <= code < 500:
+        if 400 <= code < 500:
             return self._finish(notice, destination, token, DeliveryState.FAILED, code)
         return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, code)
 

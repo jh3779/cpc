@@ -96,7 +96,7 @@ def test_notice_delivered_and_survives_restart(setup_delivery, code):
     })]
 
 
-@pytest.mark.parametrize("response", [(429, {}), (403, {}), (404, {}), (200, {}), (201, {"id": "bad"})])
+@pytest.mark.parametrize("response", [(429, {}), (403, {}), (404, {})])
 def test_definite_failure_can_retry_after_delay(setup_delivery, response):
     build, fake, notice, destination, clock = setup_delivery
     fake.response = response
@@ -330,3 +330,21 @@ def test_notification_marker_must_be_one_nonempty_line(setup_delivery, notice_id
         build().deliver(replace(notice, notice_id=notice_id), destination)
 
     assert fake.calls == []
+
+
+@pytest.mark.parametrize("response", [(200, None), (200, {}), (201, {"id": "bad"}), (201, {"id": 123})])
+def test_success_without_valid_id_recovers_without_duplicate(setup_delivery, response):
+    build, fake, notice, destination, clock = setup_delivery
+    fake.response = response
+    first = build().deliver(notice, destination)
+    assert first.state == DeliveryState.NEEDS_CHECK
+    assert first.response_code == response[0]
+    assert first.message_id is None
+    # The server created the message even though its response was unusable.
+    fake.messages[(f"/channels/{CHANNEL_ID}/messages", f"알림 ID: {notice.notice_id}")] = (MESSAGE_ID, clock[0])
+    clock[0] += 2 * SECOND
+    recovered = build().deliver(notice, destination)
+    assert recovered.state == DeliveryState.DELIVERED
+    assert recovered.message_id == MESSAGE_ID
+    assert len(fake.calls) == 1
+    assert len(fake.lookups) == 1
