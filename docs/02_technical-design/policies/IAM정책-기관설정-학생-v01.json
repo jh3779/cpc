@@ -152,7 +152,7 @@
       ],
       "Resource": "*",
       "Condition": {
-        "ForAnyValue:StringEquals": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
             "${TagPrefix}owner"
           ]
@@ -180,7 +180,7 @@
       ],
       "Resource": "*",
       "Condition": {
-        "ForAnyValue:StringEquals": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
             "${TagPrefix}owner"
           ]
@@ -247,7 +247,7 @@
       ],
       "Resource": "*",
       "Condition": {
-        "ForAnyValue:StringEquals": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
             "env",
             "provision-id"
@@ -283,12 +283,31 @@
       ],
       "Resource": "*",
       "Condition": {
-        "ForAnyValue:StringEquals": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
             "expires",
             "keep",
             "delete-lock"
           ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyRemovingTagsWithoutKeyList",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:DeleteTags",
+        "rds:RemoveTagsFromResource",
+        "lambda:UntagResource",
+        "logs:UntagResource",
+        "logs:UntagLogGroup",
+        "tag:UntagResources",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:TagKeys": "true"
         }
       }
     },

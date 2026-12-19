@@ -340,11 +340,11 @@
                   {
                     "Ref": "TagPrefix"
                   },
-                  "owner}\"}}},{\"Sid\":\"DenyChangingOrRemovingOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"",
+                  "owner}\"}}},{\"Sid\":\"DenyChangingOrRemovingOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEqualsIgnoreCase\":{\"aws:TagKeys\":[\"",
                   {
                     "Ref": "TagPrefix"
                   },
-                  "owner\"]}}}]}"
+                  "owner\"]}}},{\"Sid\":\"DenyRemovingTagsWithoutKeyList\",\"Effect\":\"Deny\",\"Action\":[\"ec2:DeleteTags\",\"rds:RemoveTagsFromResource\",\"lambda:UntagResource\",\"logs:UntagResource\",\"logs:UntagLogGroup\",\"tag:UntagResources\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:TagKeys\":\"true\"}}}]}"
                 ]
               ]
             }
@@ -490,11 +490,11 @@
                   {
                     "Ref": "TagPrefix"
                   },
-                  "owner\":\"true\"}}},{\"Sid\":\"DenyWritingOwnerEnvOrPlanTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"",
+                  "owner\":\"true\"}}},{\"Sid\":\"DenyWritingOwnerEnvOrPlanTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEqualsIgnoreCase\":{\"aws:TagKeys\":[\"",
                   {
                     "Ref": "TagPrefix"
                   },
-                  "owner\",\"env\",\"provision-id\"]}}}]}"
+                  "owner\",\"env\",\"provision-id\"]}}},{\"Sid\":\"DenyRemovingTagsWithoutKeyList\",\"Effect\":\"Deny\",\"Action\":[\"ec2:DeleteTags\",\"rds:RemoveTagsFromResource\",\"lambda:UntagResource\",\"logs:UntagResource\",\"logs:UntagLogGroup\",\"tag:UntagResources\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:TagKeys\":\"true\"}}}]}"
                 ]
               ]
             }
@@ -647,11 +647,11 @@
               {
                 "Ref": "TagPrefix"
               },
-              "owner\":\"true\"}}},{\"Sid\":\"DenyRemovingOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:DeleteTags\",\"rds:RemoveTagsFromResource\",\"lambda:UntagResource\",\"logs:UntagResource\",\"logs:UntagLogGroup\",\"tag:UntagResources\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"",
+              "owner\":\"true\"}}},{\"Sid\":\"DenyRemovingOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:DeleteTags\",\"rds:RemoveTagsFromResource\",\"lambda:UntagResource\",\"logs:UntagResource\",\"logs:UntagLogGroup\",\"tag:UntagResources\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEqualsIgnoreCase\":{\"aws:TagKeys\":[\"",
               {
                 "Ref": "TagPrefix"
               },
-              "owner\"]}}},{\"Sid\":\"DenyWritingOwnerTagValueOtherThanOwn\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"",
+              "owner\"]}}},{\"Sid\":\"DenyWritingOwnerTagValueOtherThanOwn\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEqualsIgnoreCase\":{\"aws:TagKeys\":[\"",
               {
                 "Ref": "TagPrefix"
               },
@@ -675,7 +675,7 @@
               {
                 "Ref": "TagPrefix"
               },
-              "owner}\"}}},{\"Sid\":\"DenyWritingEnvOrPlanTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:CreateSecurityGroup\",\"lambda:CreateFunction\",\"logs:CreateLogGroup\",\"rds:CreateDBInstance\",\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"env\",\"provision-id\"]}}},{\"Sid\":\"DenyWritingLifecycleTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:CreateSecurityGroup\",\"lambda:CreateFunction\",\"logs:CreateLogGroup\",\"rds:CreateDBInstance\",\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"expires\",\"keep\",\"delete-lock\"]}}},{\"Sid\":\"DenyClaimingResourcesWithoutOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:ResourceTag/",
+              "owner}\"}}},{\"Sid\":\"DenyWritingEnvOrPlanTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:CreateSecurityGroup\",\"lambda:CreateFunction\",\"logs:CreateLogGroup\",\"rds:CreateDBInstance\",\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEqualsIgnoreCase\":{\"aws:TagKeys\":[\"env\",\"provision-id\"]}}},{\"Sid\":\"DenyWritingLifecycleTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:CreateSecurityGroup\",\"lambda:CreateFunction\",\"logs:CreateLogGroup\",\"rds:CreateDBInstance\",\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEqualsIgnoreCase\":{\"aws:TagKeys\":[\"expires\",\"keep\",\"delete-lock\"]}}},{\"Sid\":\"DenyRemovingTagsWithoutKeyList\",\"Effect\":\"Deny\",\"Action\":[\"ec2:DeleteTags\",\"rds:RemoveTagsFromResource\",\"lambda:UntagResource\",\"logs:UntagResource\",\"logs:UntagLogGroup\",\"tag:UntagResources\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:TagKeys\":\"true\"}}},{\"Sid\":\"DenyClaimingResourcesWithoutOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:ResourceTag/",
               {
                 "Ref": "TagPrefix"
               },
