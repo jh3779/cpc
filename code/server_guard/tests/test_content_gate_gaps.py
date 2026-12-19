@@ -88,3 +88,18 @@ def test_without_a_day_the_utc_date_is_used_even_when_the_clock_shows_another_ti
     d = _judge(w, vid)
     assert (d.verdict, d.code) == (Verdict.HOLD, "restore_pending")
     assert [c for c in port.calls if c[0] in ("restore_volume", "launch_checker")] == []
+
+
+def test_a_snapshot_older_than_the_max_age_holds_with_backup_stale_and_a_fresh_one_passes():
+    """스냅샷 나이(`BackupStatus.age`)가 게이트의 신선도 한도(24시간)와 비교된다 — 나이가 항상 0으로 읽히면 오래된 백업도 신선하다고 통과한다."""
+    def judged(age):
+        w = World()
+        vid = w.fake.add_volume(tags={"env": "test"}, age=timedelta(days=12), data_manifest=build_manifest(ENTRIES))
+        w.backup(vid, age=age, verify=False)
+        w.verifier = ContentBackupVerifier(w.cloud, w.clock.now, MockIsolatedRestore(ENTRIES), InMemoryContentLedger(), IntentLog(),
+                                           account=ACCT, region=REGION, sleep=lambda s: None)
+        return _judge(w, vid)
+
+    assert judged(timedelta(hours=1)).verdict is Verdict.ALLOW                    # 대조군: 신선하면 통과한다
+    stale = judged(timedelta(hours=30))
+    assert (stale.verdict, stale.code) == (Verdict.HOLD, "backup_stale")

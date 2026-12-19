@@ -122,12 +122,17 @@ def test_a_volume_on_a_server_that_is_deleted_in_the_same_run_is_proposed_for_de
     assert items[srv].action == "delete" and (items[vol].label, items[vol].action) == ("cleanup", "delete")
 
 
-def test_a_volume_on_a_server_that_is_not_expired_is_proposed_for_deletion_by_this_rule():
-    """붙은 서버가 이번 실행의 후보가 아니면 이 규칙은 막지 않는다(막는 것은 파이프라인·게이트의 몫) — 현재 동작을 고정한다."""
+@pytest.mark.xfail(strict=True, reason="D-101 ④ 볼륨 조건(붙어 있지 않을 때만 삭제)이 제안자·게이트에 아직 구현되지 않았다 — 지금은 클라우드의 ResourceInUse(executor.py)가 마지막에야 막는다")
+def test_a_volume_on_a_server_that_is_not_expired_is_not_proposed_for_deletion():
+    """원하는 동작(D-101 ④: 볼륨은 붙어 있지 않을 때만 삭제 조건을 통과한다): 만료되지 않은 서버에 붙은 볼륨은 삭제 후보로 올리지 않고 묻는다.
+    현재 동작은 `cleanup/delete`다 — 제안자(`_held_by_a_kept_server`)는 **이번 실행에서 지우지 않는 만료 서버**만 보고 `attached_to` 자체는 보지 않으며,
+    삭제 게이트의 볼륨 분기(`gate.py` `isinstance(res, Volume)`)도 붙음 여부를 보지 않는다. 그래서 백업·복원 검사·승인을 거친 뒤 삭제 호출에서야 `ResourceInUse`로 막힌다.
+    구현되면 이 시험이 통과해 strict xfail이 실패한다 — 그때 `xfail` 표시를 지운다."""
     f, c = fake()
     vol = f.add_volume(tags=MADE | {"expires": YESTERDAY}, age=D(days=1), data_manifest=MANIFEST)
     f.add_instance(tags=MADE | {"expires": TOMORROW}, volume_ids=[vol], last_activity_ago=D(days=3))
-    assert (propose(f, c)[vol].label, propose(f, c)[vol].action) == ("cleanup", "delete")
+    it = propose(f, c)[vol]
+    assert (it.label, it.action) == ("ask_owner", "none")
 
 
 def test_a_volume_that_cannot_be_read_is_left_to_the_pipeline_and_the_gate():
