@@ -237,12 +237,21 @@ def violations(r: dict) -> list[str]:
         v.append("STU-OVERWRITE: 소유 태그를 남의 값으로 쓰는 것을 막는 Deny가 없다")
     if not (_deny_covers(stu, TAG_WRITE_ACTIONS, "Null", "aws:ResourceTag/cpc-owner", "false") and _deny_covers(stu, TAG_WRITE_ACTIONS, "StringNotEquals", "aws:ResourceTag/cpc-owner", own)):
         v.append("STU-OTHERS: 남의 자원에 태그를 쓰는 것을 막는 Deny가 없다")
+    # 학생은 env·계획 태그를 쓸 수 없다 — 이 둘은 제공 경로(브로커)만 쓴다. 학생이 쓸 수 있으면 삭제 역할의 세 조건을 스스로 맞출 수 있다
+    if not _deny_covers(stu, CREATE_ACTIONS | TAG_WRITE_ACTIONS, "ForAnyValue:StringEquals", "aws:TagKeys", ["env", "provision-id"]):
+        v.append("STU-ENVPLAN: 학생이 env·provision-id 태그를 쓰는 것을 막는 Deny가 없다")
+    # 소유 태그가 없는 기존 자원의 소유권 주장 불가 — 생성 시점(ec2:CreateAction이 있는 요청)만 소유 태그 없는 자원에 쓸 수 있다
+    if not any(TAG_WRITE_ACTIONS <= _acts(s) and s.get("Condition", {}).get("Null") == {"aws:ResourceTag/cpc-owner": "true", "ec2:CreateAction": "true"} for s in _stmts(stu, "Deny")):
+        v.append("STU-CLAIM: 소유 태그 없는 기존 자원에 태그를 쓰는(소유권 주장) 경로를 막는 Deny가 없다")
     for st in _stmts(stu, "Allow"):
         if not _acts(st) <= TAG_WRITE_ACTIONS:
             v.append(f"STU-ALLOW: 학생 정책이 태그 쓰기 밖의 동작을 허용한다 {st['Sid']}")
         eq = st.get("Condition", {}).get("StringEquals", {})
-        if own not in (eq.get("aws:ResourceTag/cpc-owner"), eq.get("aws:RequestTag/cpc-owner")):
-            v.append(f"STU-ALLOWOWN: 허용이 소유 태그 일치 조건을 갖지 않는다 {st['Sid']}")
+        if eq.get("aws:ResourceTag/cpc-owner") == own:
+            continue                                                                   # 이미 자기 소유 태그가 붙은 자원만
+        at_creation = eq.get("aws:RequestTag/cpc-owner") == own and _acts(st) == {"ec2:CreateTags"} and bool(eq.get("ec2:CreateAction"))
+        if not at_creation:                                                            # 그 밖의 허용은 생성 시점(EC2 CreateAction)으로만 묶여야 한다 — 비EC2 태그 쓰기는 생성 시점을 구분할 수 없어 허용하지 않는다
+            v.append(f"STU-ALLOWCLAIM: 허용이 자기 소유 자원이나 EC2 생성 시점으로 묶여 있지 않다(기존 자원 소유권 주장 가능) {st['Sid']}")
     return v
 
 
@@ -443,7 +452,16 @@ def _m_wildcard_resource(r): r["delete"]["policy"]["Statement"][0]["Resource"] =
 def _m_student_create_deny(r): _remove_statement(r["student"], "DenyCreateWithoutOwnerTag")
 def _m_student_remove_deny(r): _remove_statement(r["student"], "DenyRemovingOwnerTag")
 def _m_student_others_deny(r): _remove_statement(r["student"], "DenyTaggingResourcesOwnedBySomeoneElse")
-def _m_student_own_condition(r): r["student"]["Statement"][2]["Condition"] = {"StringEquals": {}}
+def _stu(r, sid): return next(st for st in r["student"]["Statement"] if st["Sid"] == sid)
+def _m_student_own_condition(r): _stu(r, "ChangeTagsOnlyOfOwnResources")["Condition"] = {"StringEquals": {}}
+def _m_student_envplan_deny(r): _remove_statement(r["student"], "DenyWritingEnvOrPlanTag")
+def _m_student_envplan_deny_narrowed(r): _stu(r, "DenyWritingEnvOrPlanTag")["Condition"]["ForAnyValue:StringEquals"]["aws:TagKeys"].remove("provision-id")
+def _m_student_nonec2_create_time_allow(r): r["student"]["Statement"].append({"Sid": "TagOthersAtCreation", "Effect": "Allow", "Action": ["rds:AddTagsToResource", "lambda:TagResource", "logs:TagResource"],
+                                                                        "Resource": ["arn:aws:rds:*:ACCOUNT:db:*"], "Condition": {"StringEquals": {"aws:RequestTag/cpc-owner": "${aws:PrincipalTag/cpc-owner}"}}})
+def _m_student_ec2_allow_without_create_action(r): _stu(r, "TagEc2AtCreationWithOwnTag")["Condition"]["StringEquals"].pop("ec2:CreateAction")
+def _m_student_claim_deny(r): _remove_statement(r["student"], "DenyClaimingResourcesWithoutOwnerTag")
+def _m_student_claim_deny_without_create_action(r): _stu(r, "DenyClaimingResourcesWithoutOwnerTag")["Condition"]["Null"].pop("ec2:CreateAction")
+def _m_student_claim_deny_narrowed(r): _stu(r, "DenyClaimingResourcesWithoutOwnerTag")["Action"] = ["ec2:CreateTags"]
 def _m_student_allow_create(r): r["student"]["Statement"].append({"Sid": "X", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": ["arn:aws:ec2:*:ACCOUNT:instance/*"]})
 
 
@@ -473,8 +491,15 @@ MUTATIONS = [
     ("학생: 소유 태그 없는 생성 Deny 제거", _m_student_create_deny, "STU-CREATE"),
     ("학생: 소유 태그 삭제 Deny 제거", _m_student_remove_deny, "STU-REMOVE"),
     ("학생: 남의 자원 태그 쓰기 Deny 제거", _m_student_others_deny, "STU-OTHERS"),
-    ("학생: 자기 자원 조건 제거", _m_student_own_condition, "STU-ALLOWOWN"),
+    ("학생: 자기 자원 조건 제거", _m_student_own_condition, "STU-ALLOWCLAIM"),
     ("학생: 생성 허용 추가", _m_student_allow_create, "STU-ALLOW"),
+    ("학생: env·provision-id 태그 쓰기 Deny 제거", _m_student_envplan_deny, "STU-ENVPLAN"),
+    ("학생: provision-id만 Deny에서 빼기", _m_student_envplan_deny_narrowed, "STU-ENVPLAN"),
+    ("학생: 비EC2 태그 쓰기를 생성 시점 조건 없이 owner로 허용", _m_student_nonec2_create_time_allow, "STU-ALLOWCLAIM"),
+    ("학생: EC2 태그 허용에서 CreateAction 조건 제거", _m_student_ec2_allow_without_create_action, "STU-ALLOWCLAIM"),
+    ("학생: 소유 태그 없는 기존 자원 소유권 주장 Deny 제거", _m_student_claim_deny, "STU-CLAIM"),
+    ("학생: 소유권 주장 Deny에서 CreateAction 조건 제거", _m_student_claim_deny_without_create_action, "STU-CLAIM"),
+    ("학생: 소유권 주장 Deny 대상 동작 축소", _m_student_claim_deny_narrowed, "STU-CLAIM"),
 ]
 
 

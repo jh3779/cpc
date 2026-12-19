@@ -551,27 +551,7 @@
               {
                 "Ref": "TagPrefix"
               },
-              "owner}\",\"ec2:CreateAction\":[\"RunInstances\",\"CreateVolume\",\"CreateSnapshot\",\"CreateSecurityGroup\"]}}},{\"Sid\":\"TagOtherServicesAtCreationWithOwnTag\",\"Effect\":\"Allow\",\"Action\":[\"rds:AddTagsToResource\",\"lambda:TagResource\",\"logs:TagResource\"],\"Resource\":[\"arn:aws:rds:*:",
-              {
-                "Ref": "AWS::AccountId"
-              },
-              ":db:*\",\"arn:aws:lambda:*:",
-              {
-                "Ref": "AWS::AccountId"
-              },
-              ":function:*\",\"arn:aws:logs:*:",
-              {
-                "Ref": "AWS::AccountId"
-              },
-              ":log-group:*\"],\"Condition\":{\"StringEquals\":{\"aws:RequestTag/",
-              {
-                "Ref": "TagPrefix"
-              },
-              "owner\":\"${aws:PrincipalTag/",
-              {
-                "Ref": "TagPrefix"
-              },
-              "owner}\"}}},{\"Sid\":\"ChangeTagsOnlyOfOwnResources\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\"],\"Resource\":[\"arn:aws:ec2:*:",
+              "owner}\",\"ec2:CreateAction\":[\"RunInstances\",\"CreateVolume\",\"CreateSnapshot\",\"CreateSecurityGroup\"]}}},{\"Sid\":\"ChangeTagsOnlyOfOwnResources\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\"],\"Resource\":[\"arn:aws:ec2:*:",
               {
                 "Ref": "AWS::AccountId"
               },
@@ -695,7 +675,11 @@
               {
                 "Ref": "TagPrefix"
               },
-              "owner}\"}}}]}"
+              "owner}\"}}},{\"Sid\":\"DenyWritingEnvOrPlanTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:CreateSecurityGroup\",\"lambda:CreateFunction\",\"logs:CreateLogGroup\",\"rds:CreateDBInstance\",\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"env\",\"provision-id\"]}}},{\"Sid\":\"DenyClaimingResourcesWithoutOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:ResourceTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"true\",\"ec2:CreateAction\":\"true\"}}}]}"
             ]
           ]
         }
