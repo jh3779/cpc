@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -26,7 +27,7 @@ class Clock:
         return self.t
 
 
-def make_desk(allow=None, *, login_members=None, administrators=None) -> tuple[ButtonDesk, Clock]:
+def make_desk(allow=None, *, login_members=None, administrators=None, database=None) -> tuple[ButtonDesk, Clock]:
     clock = Clock()
     approvers = allow if allow is not None else {OWNER: "owner"}
     members = login_members if login_members is not None else approvers.keys()
@@ -37,6 +38,7 @@ def make_desk(allow=None, *, login_members=None, administrators=None) -> tuple[B
         login_members=lambda: members,
         administrators=lambda: managers,
         now=clock,
+        database=database,
     ), clock
 
 
@@ -300,10 +302,205 @@ def test_sole_approver_requester_hold_or_deny_is_not_marked_as_self_approval(cho
     assert desk.answer("req-1") == (choice, "owner")
 
 
-@pytest.mark.parametrize("age", [timedelta(seconds=3), timedelta(minutes=2), timedelta(seconds=-1)])
+@pytest.mark.parametrize("age", [timedelta(seconds=3), timedelta(minutes=2), timedelta(seconds=-2)])
 def test_late_or_future_interaction_is_not_recorded(age):
     desk, _ = make_desk()
     ids = register(desk)
     assert click(desk, ids["approve"], OWNER, age=age).reason == "stale_interaction"
     assert desk.answer("req-1") is None
     assert click(desk, ids["approve"], OWNER).reason == "recorded"
+
+
+@pytest.mark.parametrize("ahead", [timedelta(milliseconds=200), timedelta(milliseconds=500), timedelta(seconds=1)])
+def test_interaction_up_to_one_second_ahead_of_our_clock_is_recorded(ahead):
+    # 이 컴퓨터 시계가 Discord보다 조금 느리면 상호작용 시각이 「미래」로 보인다 — 1초까지는 정상 누름으로 받는다(설계 5-2절 2단계)
+    desk, _ = make_desk()
+    ids = register(desk)
+    assert click(desk, ids["approve"], OWNER, age=-ahead).reason == "recorded"
+    assert desk.answer("req-1") == ("approve", "owner")
+
+
+def test_custom_id_with_trailing_newline_is_refused_by_shape():
+    desk, _ = make_desk()
+    ids = register(desk)
+    assert click(desk, ids["approve"] + "\n", OWNER).reason == "bad_custom_id"
+    assert desk.answer("req-1") is None
+
+
+def test_refusal_notes_are_capped():
+    from server_guard.discord_buttons import NOTES_MAX
+
+    desk, _ = make_desk()
+    ids = register(desk)
+    for _ in range(NOTES_MAX + 50):
+        click(desk, ids["approve"], OUTSIDER)
+    assert len(desk.notes) == NOTES_MAX
+
+
+def test_role_lookup_runs_outside_the_write_lock(tmp_path):
+    # 한 누름의 역할 조회가 오래 걸려도 같은 파일을 쓰는 다른 누름은 「database is locked」 없이 처리된다
+    import threading
+
+    database = tmp_path / "buttons.sqlite3"
+    roles = {OWNER: "owner", OWNER2: "owner2"}
+    slow, _ = make_desk(roles, database=database)
+    ids = register(slow)
+    fast, _ = make_desk(roles, database=database)
+    entered, release, out = threading.Event(), threading.Event(), {}
+
+    def slow_roles():
+        entered.set()
+        release.wait(10)
+        return roles
+
+    slow._approvers = slow_roles
+    worker = threading.Thread(target=lambda: out.setdefault("slow", click(slow, ids["approve"], OWNER)))
+    worker.start()
+    try:
+        assert entered.wait(10)
+        assert click(fast, ids["deny"], OWNER2).reason == "recorded"
+    finally:
+        release.set()
+        worker.join(10)
+        slow.close()
+        fast.close()
+    assert out["slow"].reason == "already_decided"
+
+
+def test_role_function_may_read_the_desk_without_deadlock():
+    import threading
+
+    desk, _ = make_desk()
+    ids = register(desk)
+    desk._approvers = lambda: (desk.answer("req-1"), {OWNER: "owner"})[1]
+    out = {}
+    worker = threading.Thread(target=lambda: out.setdefault("r", click(desk, ids["approve"], OWNER)), daemon=True)
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive() and out["r"].reason == "recorded"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="파일 권한 비트는 POSIX에서만 의미가 있다")
+def test_database_file_is_owner_only(tmp_path):
+    database = tmp_path / "buttons.sqlite3"
+    desk, _ = make_desk(database=database)
+    try:
+        ids = register(desk)
+        assert click(desk, ids["approve"], OWNER).reason == "recorded"
+    finally:
+        desk.close()
+    assert database.stat().st_mode & 0o777 == 0o600
+
+
+# ---------- 저장(SQLite): 다시 열어도 이어지고, 동시에 눌러도 확정은 하나 ----------
+def test_default_desk_is_in_memory_and_creates_no_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    desk, _ = make_desk()
+    try:
+        ids = register(desk)
+        assert click(desk, ids["approve"], OWNER).reason == "recorded"
+    finally:
+        desk.close()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_decision_survives_reopen_with_flags_and_first_click_still_wins(tmp_path):
+    database = tmp_path / "buttons.sqlite3"
+    desk, _ = make_desk({OWNER: "owner"}, database=database)
+    ids = register(desk, requester_id=OWNER)
+    first = click(desk, ids["approve"], OWNER)
+    desk.close()
+    assert first.reason == "recorded" and first.self_approval
+
+    desk, _ = make_desk({OWNER: "owner"}, database=database)
+    try:
+        assert desk.answer("req-1") == ("approve", "owner")
+        again = click(desk, ids["approve"], OWNER)
+        assert (again.reason, again.self_approval, again.manager_decision) == ("duplicate", True, False)
+        assert click(desk, ids["deny"], OWNER).reason == "already_decided"
+        with pytest.raises(ValueError):              # 다시 열어도 같은 요청 ID는 다시 올릴 수 없다
+            register(desk)
+    finally:
+        desk.close()
+
+
+def test_manager_decision_flag_is_kept_after_reopen(tmp_path):
+    database = tmp_path / "buttons.sqlite3"
+    roles = dict(allow={OWNER: "owner"}, login_members={OWNER, OWNER2}, administrators={OWNER2: "admin"})
+    desk, _ = make_desk(**roles, database=database)
+    ids = register(desk, requester_id=OWNER)
+    assert click(desk, ids["hold"], OWNER2).manager_decision
+    desk.close()
+
+    desk, _ = make_desk(**roles, database=database)
+    try:
+        assert desk.answer("req-1") == ("hold", "admin")
+        assert click(desk, ids["hold"], OWNER2).manager_decision
+    finally:
+        desk.close()
+
+
+def test_roles_are_not_stored_and_expiry_still_applies_after_reopen(tmp_path):
+    database = tmp_path / "buttons.sqlite3"
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
+    ids = register(desk)
+    assert click(desk, ids["approve"], OWNER).reason == "recorded"
+    desk.close()
+
+    desk, clock = make_desk({OWNER2: "owner2"}, database=database)   # 다시 열 때의 역할 목록이 기준이다
+    try:
+        assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+        clock.t = T0 + timedelta(minutes=31)
+        assert desk.answer("req-1") is None
+        assert click(desk, ids["approve"], OWNER2).reason == "expired"
+    finally:
+        desk.close()
+
+
+def _click_in_process(database, custom_id, user_id, ready, results):
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
+    try:
+        ready.wait(timeout=10)
+        results.put(click(desk, custom_id, user_id))
+    finally:
+        desk.close()
+
+
+def test_concurrent_processes_record_one_decision_and_reopen(tmp_path):
+    import multiprocessing
+
+    database = tmp_path / "buttons.sqlite3"
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
+    ids = register(desk)
+    desk.close()
+
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Barrier(2)
+    results = ctx.Queue()
+    workers = [
+        ctx.Process(target=_click_in_process, args=(database, ids[choice], user, ready, results))
+        for choice, user in (("approve", OWNER), ("deny", OWNER2))
+    ]
+    for worker in workers:
+        worker.start()
+    try:
+        clicks = [results.get(timeout=15) for _ in workers]
+        for worker in workers:
+            worker.join(timeout=5)
+            assert worker.exitcode == 0
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+            worker.join()
+        results.close()
+
+    assert sorted(c.reason for c in clicks) == ["already_decided", "recorded"]
+    winner = next(c for c in clicks if c.reason == "recorded")
+    winning_user, winning_name = (OWNER, "owner") if winner.decision == "approve" else (OWNER2, "owner2")
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
+    try:
+        assert desk.answer("req-1") == (winner.decision, winning_name)
+        assert click(desk, ids[winner.decision], winning_user).reason == "duplicate"
+    finally:
+        desk.close()
