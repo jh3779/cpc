@@ -1,0 +1,738 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "CPC 기관 설정 템플릿(org-setup-v01) — 읽기·삭제·태그 역할과 학생 권한 정책. 정책 본문은 저장소 정책 JSON과 같다.",
+  "Metadata": {
+    "com.aws.cloudformation.Context": {
+      "arch": "역할 3개(읽기·삭제·태그, 서비스 브로커 주체가 External ID로 맡음) + 학생 권한 정책 1개. 기관 관리자가 자기 콘솔에서 직접 승인한다(CAPABILITY_NAMED_IAM)",
+      "must": [
+        "정책 본문 = 저장소 정책 JSON(생성기가 복사) — 정책 JSON을 고친 뒤 --target org --write",
+        "계정당 스택 1개(역할·정책 이름이 접두어로 고정) — 같은 계정에 서비스 인스턴스를 하나만 연결한다(D-117 ④)",
+        "이 템플릿은 AWS가 받아들이는지 확인하지 않았다 — 실제 배포 전 승인된 시험이 필요하다"
+      ],
+      "ref": [
+        "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md",
+        "docs/02_technical-design/policies/IAM신뢰정책-기관설정-세션태그-v01.json",
+        "docs/02_technical-design/policies/IAM신뢰정책-기관설정-읽기-v01.json",
+        "docs/02_technical-design/policies/IAM정책-기관설정-삭제-v01.json",
+        "docs/02_technical-design/policies/IAM정책-기관설정-읽기-v01.json",
+        "docs/02_technical-design/policies/IAM정책-기관설정-태그-v01.json",
+        "docs/02_technical-design/policies/IAM정책-기관설정-학생-v01.json",
+        "code/server_guard/scripts/build_cfn_start_template.py"
+      ]
+    }
+  },
+  "Parameters": {
+    "ExternalId": {
+      "Type": "String",
+      "MinLength": 16,
+      "MaxLength": 128,
+      "AllowedPattern": "^[A-Za-z0-9+=,.@:/_-]{16,128}$",
+      "Description": "기관마다 서비스가 발급한 추측할 수 없는 값(대리인 혼동 방지). 서비스 화면의 값을 그대로 붙여 넣는다.",
+      "ConstraintDescription": "16~128자, 영문·숫자와 + = , . @ : / _ - 만"
+    },
+    "TagPrefix": {
+      "Type": "String",
+      "Default": "cpc-",
+      "AllowedPattern": "^[a-z][a-z0-9-]{1,14}-$",
+      "Description": "태그 키 접두어(기관 등록 때 정해 이후 바꾸지 않는다). 필수 태그는 `<접두어>owner` 하나다.",
+      "ConstraintDescription": "소문자로 시작, 소문자·숫자·하이픈, 하이픈으로 끝남(3~16자)"
+    },
+    "BrokerPrincipalArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:iam::[0-9]{12}:(root|role/[A-Za-z0-9+=,.@_/-]{1,512})$",
+      "Description": "서비스 브로커 주체 ARN — 서비스 화면이 알려 주는 값. 모양: arn:aws:iam::<서비스 브로커 계정 번호>:role/<브로커 역할 이름>",
+      "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름> 모양"
+    }
+  },
+  "Resources": {
+    "ReadRole": {
+      "Type": "AWS::IAM::Role",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "서비스가 자원 목록·태그를 읽고 연결을 점검하는 역할 — 읽기만, 태그 쓰기는 명시적 Deny",
+          "must": [
+            "정책 본문 = 저장소 정책 JSON(IAM정책-기관설정-읽기-v01.json·IAM신뢰정책-기관설정-읽기-v01.json) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 `--target org --write`",
+            "신뢰 정책은 서비스 브로커 주체 + External ID 조건(대리인 혼동 방지). 학생별 권한 구분이 아니다(D-118 ④)",
+            "다른 인라인·관리형 정책을 붙이지 말 것 — 권한 설명서(후속 PR)의 표와 어긋난다"
+          ]
+        }
+      },
+      "Properties": {
+        "RoleName": {
+          "Fn::Sub": "${TagPrefix}read"
+        },
+        "Description": "CPC read-only role for the service broker",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "BrokerWithExternalIdOnly",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "BrokerPrincipalArn"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "sts:ExternalId": {
+                    "Ref": "ExternalId"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "org-read-v01",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadInventoryWithoutResourceLevel",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:DescribeInstances",
+                    "ec2:DescribeInstanceStatus",
+                    "ec2:DescribeVolumes",
+                    "ec2:DescribeSnapshots",
+                    "ec2:DescribeSecurityGroups",
+                    "ec2:DescribeTags",
+                    "ec2:DescribeRegions",
+                    "lambda:ListFunctions",
+                    "logs:DescribeLogGroups",
+                    "rds:DescribeDBInstances",
+                    "iam:ListRoles",
+                    "cloudwatch:GetMetricStatistics",
+                    "cloudwatch:GetMetricData",
+                    "cloudwatch:ListMetrics",
+                    "tag:GetResources",
+                    "tag:GetTagKeys"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "ReadFunctionDbAndRoleDetails",
+                  "Effect": "Allow",
+                  "Action": [
+                    "lambda:GetFunction",
+                    "lambda:GetFunctionConfiguration",
+                    "lambda:ListTags",
+                    "rds:ListTagsForResource"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:lambda:*:${AWS::AccountId}:function:*"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:rds:*:${AWS::AccountId}:db:*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "ReadOwnAccountRoles",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:GetRole",
+                    "iam:ListRoleTags"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/*"
+                  }
+                },
+                {
+                  "Sid": "DenyAnyTagWrite",
+                  "Effect": "Deny",
+                  "Action": [
+                    "ec2:CreateTags",
+                    "ec2:DeleteTags",
+                    "rds:AddTagsToResource",
+                    "rds:RemoveTagsFromResource",
+                    "lambda:TagResource",
+                    "lambda:UntagResource",
+                    "logs:TagResource",
+                    "logs:UntagResource",
+                    "logs:TagLogGroup",
+                    "logs:UntagLogGroup",
+                    "tag:TagResources",
+                    "tag:UntagResources",
+                    "iam:TagRole",
+                    "iam:UntagRole"
+                  ],
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": {
+              "Fn::Sub": "${TagPrefix}template-version"
+            },
+            "Value": "org-setup-v01"
+          }
+        ]
+      }
+    },
+    "DeleteRole": {
+      "Type": "AWS::IAM::Role",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "승인 뒤에만 맡는 삭제 역할 — 자원 env=test·계획 태그 일치·owner 태그 일치를 모두 만족할 때만 삭제(D-117 ①), owner 태그 변경·삭제는 Deny",
+          "must": [
+            "정책 본문 = 저장소 정책 JSON(IAM정책-기관설정-삭제-v01.json·IAM신뢰정책-기관설정-세션태그-v01.json) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 `--target org --write`",
+            "신뢰 정책은 서비스 브로커 주체 + External ID 조건(대리인 혼동 방지). 학생별 권한 구분이 아니다(D-118 ④)",
+            "다른 인라인·관리형 정책을 붙이지 말 것 — 권한 설명서(후속 PR)의 표와 어긋난다"
+          ]
+        }
+      },
+      "Properties": {
+        "RoleName": {
+          "Fn::Sub": "${TagPrefix}delete"
+        },
+        "Description": "CPC delete role (assumed only after approval)",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "BrokerWithExternalIdOnly",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "BrokerPrincipalArn"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "sts:ExternalId": {
+                    "Ref": "ExternalId"
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "BrokerMayTagSessionWithPlanAndOwnerOnly",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "BrokerPrincipalArn"
+                }
+              },
+              "Action": "sts:TagSession",
+              "Condition": {
+                "Null": {
+                  "aws:TagKeys": "false"
+                },
+                "ForAllValues:StringEquals": {
+                  "aws:TagKeys": [
+                    "provision-id",
+                    {
+                      "Fn::Sub": "${TagPrefix}owner"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "org-delete-v01",
+            "PolicyDocument": {
+              "Fn::Join": [
+                "",
+                [
+                  "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"DeleteInstancesOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:TerminateInstances\"],\"Resource\":\"arn:aws:ec2:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":instance/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"}}},{\"Sid\":\"DeleteVolumesOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DeleteVolume\"],\"Resource\":\"arn:aws:ec2:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":volume/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"}}},{\"Sid\":\"DeleteSnapshotsOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DeleteSnapshot\"],\"Resource\":\"arn:aws:ec2:*::snapshot/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"}}},{\"Sid\":\"DeleteSecurityGroupsOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:DeleteSecurityGroup\"],\"Resource\":\"arn:aws:ec2:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":security-group/*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"}}},{\"Sid\":\"DeleteFunctionsOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"lambda:DeleteFunction\"],\"Resource\":\"arn:aws:lambda:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":function:*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"}}},{\"Sid\":\"DeleteLogGroupsOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"logs:DeleteLogGroup\"],\"Resource\":\"arn:aws:logs:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":log-group:*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"}}},{\"Sid\":\"DeleteDbInstancesOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"rds:DeleteDBInstance\"],\"Resource\":\"arn:aws:rds:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":db:*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"}}},{\"Sid\":\"DenyDeleteWithoutPlanSessionTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\",\"ec2:DeleteSecurityGroup\",\"lambda:DeleteFunction\",\"logs:DeleteLogGroup\",\"rds:DeleteDBInstance\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/provision-id\":\"true\"}}},{\"Sid\":\"DenyDeleteWithoutOwnerSessionTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\",\"ec2:DeleteSecurityGroup\",\"lambda:DeleteFunction\",\"logs:DeleteLogGroup\",\"rds:DeleteDBInstance\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"true\"}}},{\"Sid\":\"DenyDeleteOutsideEnvTest\",\"Effect\":\"Deny\",\"Action\":[\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\",\"ec2:DeleteSecurityGroup\",\"lambda:DeleteFunction\",\"logs:DeleteLogGroup\",\"rds:DeleteDBInstance\"],\"Resource\":\"*\",\"Condition\":{\"StringNotEquals\":{\"aws:ResourceTag/env\":\"test\"}}},{\"Sid\":\"DenyDeleteOfOtherPlansResources\",\"Effect\":\"Deny\",\"Action\":[\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\",\"ec2:DeleteSecurityGroup\",\"lambda:DeleteFunction\",\"logs:DeleteLogGroup\",\"rds:DeleteDBInstance\"],\"Resource\":\"*\",\"Condition\":{\"StringNotEquals\":{\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\"}}},{\"Sid\":\"DenyDeleteOfOtherOwnersResources\",\"Effect\":\"Deny\",\"Action\":[\"ec2:TerminateInstances\",\"ec2:DeleteVolume\",\"ec2:DeleteSnapshot\",\"ec2:DeleteSecurityGroup\",\"lambda:DeleteFunction\",\"logs:DeleteLogGroup\",\"rds:DeleteDBInstance\"],\"Resource\":\"*\",\"Condition\":{\"StringNotEquals\":{\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"}}},{\"Sid\":\"DenyChangingOrRemovingOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\"]}}}]}"
+                ]
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": {
+              "Fn::Sub": "${TagPrefix}template-version"
+            },
+            "Value": "org-setup-v01"
+          }
+        ]
+      }
+    },
+    "TagRole": {
+      "Type": "AWS::IAM::Role",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "연장·유지·삭제 잠금 태그(expires·keep·delete-lock)만 쓰는 서비스용 역할 — owner·env·계획 태그는 쓰지 못한다(D-117 ①)",
+          "must": [
+            "정책 본문 = 저장소 정책 JSON(IAM정책-기관설정-태그-v01.json·IAM신뢰정책-기관설정-세션태그-v01.json) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 `--target org --write`",
+            "신뢰 정책은 서비스 브로커 주체 + External ID 조건(대리인 혼동 방지). 학생별 권한 구분이 아니다(D-118 ④)",
+            "다른 인라인·관리형 정책을 붙이지 말 것 — 권한 설명서(후속 PR)의 표와 어긋난다"
+          ]
+        }
+      },
+      "Properties": {
+        "RoleName": {
+          "Fn::Sub": "${TagPrefix}tag"
+        },
+        "Description": "CPC tag role (extend, keep and lock keys only)",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "BrokerWithExternalIdOnly",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "BrokerPrincipalArn"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "sts:ExternalId": {
+                    "Ref": "ExternalId"
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "BrokerMayTagSessionWithPlanAndOwnerOnly",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "BrokerPrincipalArn"
+                }
+              },
+              "Action": "sts:TagSession",
+              "Condition": {
+                "Null": {
+                  "aws:TagKeys": "false"
+                },
+                "ForAllValues:StringEquals": {
+                  "aws:TagKeys": [
+                    "provision-id",
+                    {
+                      "Fn::Sub": "${TagPrefix}owner"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "org-tag-v01",
+            "PolicyDocument": {
+              "Fn::Join": [
+                "",
+                [
+                  "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"TagEc2ServiceKeysOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\"],\"Resource\":[\"arn:aws:ec2:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":instance/*\",\"arn:aws:ec2:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":volume/*\",\"arn:aws:ec2:*::snapshot/*\",\"arn:aws:ec2:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":security-group/*\"],\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"expires\",\"keep\",\"delete-lock\"]}}},{\"Sid\":\"TagRdsServiceKeysOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\"],\"Resource\":\"arn:aws:rds:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":db:*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"expires\",\"keep\",\"delete-lock\"]}}},{\"Sid\":\"TagLambdaServiceKeysOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"lambda:TagResource\",\"lambda:UntagResource\"],\"Resource\":\"arn:aws:lambda:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":function:*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"expires\",\"keep\",\"delete-lock\"]}}},{\"Sid\":\"TagLogsServiceKeysOnlyWhenEnvPlanAndOwnerMatch\",\"Effect\":\"Allow\",\"Action\":[\"logs:TagResource\",\"logs:UntagResource\"],\"Resource\":\"arn:aws:logs:*:",
+                  {
+                    "Ref": "AWS::AccountId"
+                  },
+                  ":log-group:*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/env\":\"test\",\"aws:ResourceTag/provision-id\":\"${aws:PrincipalTag/provision-id}\",\"aws:ResourceTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"${aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner}\"},\"Null\":{\"aws:TagKeys\":\"false\"},\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"expires\",\"keep\",\"delete-lock\"]}}},{\"Sid\":\"DenyTagWriteWithoutPlanSessionTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/provision-id\":\"true\"}}},{\"Sid\":\"DenyTagWriteWithoutOwnerSessionTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\":\"true\"}}},{\"Sid\":\"DenyWritingOwnerEnvOrPlanTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"",
+                  {
+                    "Ref": "TagPrefix"
+                  },
+                  "owner\",\"env\",\"provision-id\"]}}}]}"
+                ]
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": {
+              "Fn::Sub": "${TagPrefix}template-version"
+            },
+            "Value": "org-setup-v01"
+          }
+        ]
+      }
+    },
+    "StudentPolicy": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "학생 권한 정책(가드레일) — 생성 때 소유 태그 필수, 태그는 자기 자원만 변경, 소유 태그 삭제 금지(D-117 ②). 기관이 학생 사용자·그룹에 직접 붙인다",
+          "must": [
+            "이 템플릿은 누구에게도 붙이지 않는다 — 붙이는 것은 기관 관리자의 몫",
+            "학생 IAM 주체에는 `<접두어>owner` 태그(서비스가 발급한 학생 ID)가 있어야 한다 — 없으면 생성·태그 쓰기가 Deny다",
+            "허용 정책이 아니라 가드레일이다 — 자원을 만드는 권한 자체는 기관이 따로 준다"
+          ]
+        }
+      },
+      "Properties": {
+        "ManagedPolicyName": {
+          "Fn::Sub": "${TagPrefix}student"
+        },
+        "Description": "CPC student guardrail (owner tag required at creation, own resources only)",
+        "PolicyDocument": {
+          "Fn::Join": [
+            "",
+            [
+              "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"TagEc2AtCreationWithOwnTag\",\"Effect\":\"Allow\",\"Action\":\"ec2:CreateTags\",\"Resource\":[\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":instance/*\",\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":volume/*\",\"arn:aws:ec2:*::snapshot/*\",\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":security-group/*\"],\"Condition\":{\"StringEquals\":{\"aws:RequestTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"${aws:PrincipalTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner}\",\"ec2:CreateAction\":[\"RunInstances\",\"CreateVolume\",\"CreateSnapshot\",\"CreateSecurityGroup\"]}}},{\"Sid\":\"TagOtherServicesAtCreationWithOwnTag\",\"Effect\":\"Allow\",\"Action\":[\"rds:AddTagsToResource\",\"lambda:TagResource\",\"logs:TagResource\"],\"Resource\":[\"arn:aws:rds:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":db:*\",\"arn:aws:lambda:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":function:*\",\"arn:aws:logs:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":log-group:*\"],\"Condition\":{\"StringEquals\":{\"aws:RequestTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"${aws:PrincipalTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner}\"}}},{\"Sid\":\"ChangeTagsOnlyOfOwnResources\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\"],\"Resource\":[\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":instance/*\",\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":volume/*\",\"arn:aws:ec2:*::snapshot/*\",\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":security-group/*\",\"arn:aws:rds:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":db:*\",\"arn:aws:lambda:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":function:*\",\"arn:aws:logs:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":log-group:*\"],\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"${aws:PrincipalTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner}\"}}},{\"Sid\":\"DenyCreateWithoutOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:CreateSecurityGroup\",\"lambda:CreateFunction\",\"logs:CreateLogGroup\",\"rds:CreateDBInstance\"],\"Resource\":[\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":instance/*\",\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":volume/*\",\"arn:aws:ec2:*::snapshot/*\",\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":security-group/*\",\"arn:aws:lambda:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":function:*\",\"arn:aws:logs:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":log-group:*\",\"arn:aws:rds:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":db:*\"],\"Condition\":{\"Null\":{\"aws:RequestTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"true\"}}},{\"Sid\":\"DenyCreateWithSomeoneElsesOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:CreateSecurityGroup\",\"lambda:CreateFunction\",\"logs:CreateLogGroup\",\"rds:CreateDBInstance\"],\"Resource\":[\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":instance/*\",\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":volume/*\",\"arn:aws:ec2:*::snapshot/*\",\"arn:aws:ec2:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":security-group/*\",\"arn:aws:lambda:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":function:*\",\"arn:aws:logs:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":log-group:*\",\"arn:aws:rds:*:",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":db:*\"],\"Condition\":{\"StringNotEquals\":{\"aws:RequestTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"${aws:PrincipalTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner}\"}}},{\"Sid\":\"DenyCreateOrTagWithoutOwnTagOnPrincipal\",\"Effect\":\"Deny\",\"Action\":[\"ec2:RunInstances\",\"ec2:CreateVolume\",\"ec2:CreateSnapshot\",\"ec2:CreateSecurityGroup\",\"lambda:CreateFunction\",\"logs:CreateLogGroup\",\"rds:CreateDBInstance\",\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:PrincipalTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"true\"}}},{\"Sid\":\"DenyRemovingOwnerTag\",\"Effect\":\"Deny\",\"Action\":[\"ec2:DeleteTags\",\"rds:RemoveTagsFromResource\",\"lambda:UntagResource\",\"logs:UntagResource\",\"logs:UntagLogGroup\",\"tag:UntagResources\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\"]}}},{\"Sid\":\"DenyWritingOwnerTagValueOtherThanOwn\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\"]},\"StringNotEquals\":{\"aws:RequestTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"${aws:PrincipalTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner}\"}}},{\"Sid\":\"DenyTaggingResourcesOwnedBySomeoneElse\",\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTags\",\"ec2:DeleteTags\",\"rds:AddTagsToResource\",\"rds:RemoveTagsFromResource\",\"lambda:TagResource\",\"lambda:UntagResource\",\"logs:TagResource\",\"logs:UntagResource\",\"logs:TagLogGroup\",\"logs:UntagLogGroup\",\"tag:TagResources\",\"tag:UntagResources\",\"iam:TagRole\",\"iam:UntagRole\"],\"Resource\":\"*\",\"Condition\":{\"Null\":{\"aws:ResourceTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"false\"},\"StringNotEquals\":{\"aws:ResourceTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner\":\"${aws:PrincipalTag/",
+              {
+                "Ref": "TagPrefix"
+              },
+              "owner}\"}}}]}"
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ReadRoleArn": {
+      "Description": "서비스에 등록할 읽기 역할 ARN(cloud_accounts.read_role_ref)",
+      "Value": {
+        "Fn::GetAtt": [
+          "ReadRole",
+          "Arn"
+        ]
+      }
+    },
+    "DeleteRoleArn": {
+      "Description": "서비스에 등록할 삭제 역할 ARN(cloud_accounts.delete_role_ref)",
+      "Value": {
+        "Fn::GetAtt": [
+          "DeleteRole",
+          "Arn"
+        ]
+      }
+    },
+    "TagRoleArn": {
+      "Description": "서비스에 등록할 태그 역할 ARN(cloud_accounts.tag_role_ref)",
+      "Value": {
+        "Fn::GetAtt": [
+          "TagRole",
+          "Arn"
+        ]
+      }
+    },
+    "TemplateVersion": {
+      "Description": "이 템플릿의 버전(cloud_accounts.template_version)",
+      "Value": "org-setup-v01"
+    }
+  }
+}

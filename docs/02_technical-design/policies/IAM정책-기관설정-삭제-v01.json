@@ -1,0 +1,233 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DeleteInstancesOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:TerminateInstances"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteVolumesOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteVolume"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteSnapshotsOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteSnapshot"
+      ],
+      "Resource": "arn:aws:ec2:*::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteSecurityGroupsOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteSecurityGroup"
+      ],
+      "Resource": "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteFunctionsOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:DeleteFunction"
+      ],
+      "Resource": "arn:aws:lambda:*:${AWS::AccountId}:function:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteLogGroupsOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "logs:DeleteLogGroup"
+      ],
+      "Resource": "arn:aws:logs:*:${AWS::AccountId}:log-group:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteDbInstancesOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DeleteDBInstance"
+      ],
+      "Resource": "arn:aws:rds:*:${AWS::AccountId}:db:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDeleteWithoutPlanSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteSecurityGroup",
+        "lambda:DeleteFunction",
+        "logs:DeleteLogGroup",
+        "rds:DeleteDBInstance"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/provision-id": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDeleteWithoutOwnerSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteSecurityGroup",
+        "lambda:DeleteFunction",
+        "logs:DeleteLogGroup",
+        "rds:DeleteDBInstance"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/${TagPrefix}owner": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDeleteOutsideEnvTest",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteSecurityGroup",
+        "lambda:DeleteFunction",
+        "logs:DeleteLogGroup",
+        "rds:DeleteDBInstance"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/env": "test"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDeleteOfOtherPlansResources",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteSecurityGroup",
+        "lambda:DeleteFunction",
+        "logs:DeleteLogGroup",
+        "rds:DeleteDBInstance"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyDeleteOfOtherOwnersResources",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteSecurityGroup",
+        "lambda:DeleteFunction",
+        "logs:DeleteLogGroup",
+        "rds:DeleteDBInstance"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyChangingOrRemovingOwnerTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "${TagPrefix}owner"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,242 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TagEc2AtCreationWithOwnTag",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
+        "arn:aws:ec2:*::snapshot/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}",
+          "ec2:CreateAction": [
+            "RunInstances",
+            "CreateVolume",
+            "CreateSnapshot",
+            "CreateSecurityGroup"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagOtherServicesAtCreationWithOwnTag",
+      "Effect": "Allow",
+      "Action": [
+        "rds:AddTagsToResource",
+        "lambda:TagResource",
+        "logs:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:rds:*:${AWS::AccountId}:db:*",
+        "arn:aws:lambda:*:${AWS::AccountId}:function:*",
+        "arn:aws:logs:*:${AWS::AccountId}:log-group:*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "ChangeTagsOnlyOfOwnResources",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
+        "arn:aws:ec2:*::snapshot/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
+        "arn:aws:rds:*:${AWS::AccountId}:db:*",
+        "arn:aws:lambda:*:${AWS::AccountId}:function:*",
+        "arn:aws:logs:*:${AWS::AccountId}:log-group:*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyCreateWithoutOwnerTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:RunInstances",
+        "ec2:CreateVolume",
+        "ec2:CreateSnapshot",
+        "ec2:CreateSecurityGroup",
+        "lambda:CreateFunction",
+        "logs:CreateLogGroup",
+        "rds:CreateDBInstance"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
+        "arn:aws:ec2:*::snapshot/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
+        "arn:aws:lambda:*:${AWS::AccountId}:function:*",
+        "arn:aws:logs:*:${AWS::AccountId}:log-group:*",
+        "arn:aws:rds:*:${AWS::AccountId}:db:*"
+      ],
+      "Condition": {
+        "Null": {
+          "aws:RequestTag/${TagPrefix}owner": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyCreateWithSomeoneElsesOwnerTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:RunInstances",
+        "ec2:CreateVolume",
+        "ec2:CreateSnapshot",
+        "ec2:CreateSecurityGroup",
+        "lambda:CreateFunction",
+        "logs:CreateLogGroup",
+        "rds:CreateDBInstance"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
+        "arn:aws:ec2:*::snapshot/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
+        "arn:aws:lambda:*:${AWS::AccountId}:function:*",
+        "arn:aws:logs:*:${AWS::AccountId}:log-group:*",
+        "arn:aws:rds:*:${AWS::AccountId}:db:*"
+      ],
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyCreateOrTagWithoutOwnTagOnPrincipal",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:RunInstances",
+        "ec2:CreateVolume",
+        "ec2:CreateSnapshot",
+        "ec2:CreateSecurityGroup",
+        "lambda:CreateFunction",
+        "logs:CreateLogGroup",
+        "rds:CreateDBInstance",
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/${TagPrefix}owner": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyRemovingOwnerTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:DeleteTags",
+        "rds:RemoveTagsFromResource",
+        "lambda:UntagResource",
+        "logs:UntagResource",
+        "logs:UntagLogGroup",
+        "tag:UntagResources",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "${TagPrefix}owner"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyWritingOwnerTagValueOtherThanOwn",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "${TagPrefix}owner"
+          ]
+        },
+        "StringNotEquals": {
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyTaggingResourcesOwnedBySomeoneElse",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/${TagPrefix}owner": "false"
+        },
+        "StringNotEquals": {
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    }
+  ]
+}

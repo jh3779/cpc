@@ -1,0 +1,196 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TagEc2ServiceKeysOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
+        "arn:aws:ec2:*::snapshot/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "expires",
+            "keep",
+            "delete-lock"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagRdsServiceKeysOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource"
+      ],
+      "Resource": "arn:aws:rds:*:${AWS::AccountId}:db:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "expires",
+            "keep",
+            "delete-lock"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagLambdaServiceKeysOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:TagResource",
+        "lambda:UntagResource"
+      ],
+      "Resource": "arn:aws:lambda:*:${AWS::AccountId}:function:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "expires",
+            "keep",
+            "delete-lock"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagLogsServiceKeysOnlyWhenEnvPlanAndOwnerMatch",
+      "Effect": "Allow",
+      "Action": [
+        "logs:TagResource",
+        "logs:UntagResource"
+      ],
+      "Resource": "arn:aws:logs:*:${AWS::AccountId}:log-group:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/env": "test",
+          "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+          "aws:ResourceTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        },
+        "Null": {
+          "aws:TagKeys": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "expires",
+            "keep",
+            "delete-lock"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyTagWriteWithoutPlanSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/provision-id": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyTagWriteWithoutOwnerSessionTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "aws:PrincipalTag/${TagPrefix}owner": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyWritingOwnerEnvOrPlanTag",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "${TagPrefix}owner",
+            "env",
+            "provision-id"
+          ]
+        }
+      }
+    }
+  ]
+}
