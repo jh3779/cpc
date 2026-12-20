@@ -17,11 +17,14 @@ MCP 판 흐름은 `tests/test_ledger_write_failure_mcp.py`(mcp가 있는 환경�
 """
 from __future__ import annotations
 
+import re
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Callable
 
 import pytest
 
+import server_guard
 from server_guard.backup import BackupVerifier
 from server_guard.demo import build_world, script_for
 from server_guard.gate import Approval
@@ -186,6 +189,22 @@ def web_cleanup_racing_snapshot(k: int | None, once: bool = False) -> Run:
 
 SCENARIOS = [pipeline_cleanup, pipeline_restart, pipeline_retention, provision, web_cleanup, web_ops_stop_and_restart,
              pipeline_cleanup_racing_snapshot, web_cleanup_racing_snapshot]
+
+# 변경 메서드 가운데 제품 실행 경로가 부르지 않는 것 — 감싸기(`wrappers.py`)·실제 어댑터(`boto3_*.py`)만 넘겨 부르고,
+# RDS 백업은 게이트가 상태만 읽는다(`DbBackupVerifier.request`를 부르는 곳이 없다).
+NO_PRODUCT_CALLER = frozenset({"set_tag", "create_db_snapshot", "start_db_restore_check"})
+_PASS_THROUGH = re.compile(r"^(wrappers|backup|boto3_\w+)\.py$")
+
+
+def test_the_scenarios_call_every_change_method_that_a_product_path_calls():
+    """위 시나리오가 실제로 부르는 변경 메서드 = 변경 메서드 전체 − 제품 경로가 부르지 않는 것. 제품 코드가 그중 하나를 부르기 시작하면
+    아래 두 번째 단언이 실패한다 — 그때 그 경로의 시나리오를 더하고 `NO_PRODUCT_CALLER`에서 뺀다(#404 자동 리뷰 2차 선택 개선)."""
+    called = {m for sc in SCENARIOS for m, _ in sc(None).trace.calls()}
+    assert called == set(CHANGES) - NO_PRODUCT_CALLER, sorted(called)
+    calls_one = re.compile(r"\.(" + "|".join(sorted(NO_PRODUCT_CALLER)) + r")\(|\bDbBackupVerifier\(")
+    src = Path(server_guard.__file__).parent
+    callers = sorted(p.name for p in src.glob("*.py") if not _PASS_THROUGH.match(p.name) and calls_one.search(p.read_text(encoding="utf-8")))
+    assert callers == [], callers
 
 
 # ---------------------------------------------------------------- 시험

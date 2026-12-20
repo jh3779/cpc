@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import functools
 import secrets
+import threading
 import uuid
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -68,6 +69,9 @@ class GuardSession:
     audit_path: str | None = None                          # 감사 기록 파일. 의도 파일을 쓰는데 주지 않으면 `<의도 파일 이름>.audit.jsonl`(즉시 저장, 재시작 뒤에도 남음)
 
     def __post_init__(self) -> None:
+        # 이 세션의 상태를 바꾸는 도구는 모두 이 잠금 안에서 돈다(`_serialized`). MCP SDK는 동기 도구를 작업 스레드에서 돌리므로
+        # 겹친 호출이 「대기·사용 여부 확인 → 원장 기록 → 상태 변경」 사이에 끼어들 수 있다(#404 자동 리뷰 2차). 한 세션 = 한 운영 흐름이라 직렬화해도 된다.
+        self.lock = threading.RLock()
         self.clock, self.fake, self.cloud, self.names = self.world or build_world()
         if self.intents_path and not self.audit_path:
             self.audit_path = str(Path(self.intents_path).with_suffix(".audit.jsonl"))
@@ -124,6 +128,17 @@ def _json_safe(x: Any) -> Any:
 
 
 # ---------------------------------------------------------------- 도구 본문(세션을 인자로 받는 모듈 함수 — 등록용 얇은 함수는 build_server 쪽에 있다)
+def _serialized(fn):
+    """도구 본문 전체를 세션 잠금 안에서 실행한다. 검사·원장 기록·상태 변경이 한 임계 구역에 있어야
+    겹친 승인·거부가 둘 다 통과하거나, 같은 승인으로 두 번 실행하거나, 같은 자원에 대기 요청이 둘 생기지 않는다."""
+    @functools.wraps(fn)
+    def inner(session: GuardSession, *a: Any, **kw: Any) -> Any:
+        with session.lock:
+            return fn(session, *a, **kw)
+    return inner
+
+
+@_serialized
 def _tool_propose_cleanup(session: GuardSession, request_text: str) -> dict[str, Any]:
     now = session.clock.now()
     items = session.pl.proposer.propose(session.cloud, now, session.active_functions)
@@ -136,6 +151,7 @@ def _tool_propose_cleanup(session: GuardSession, request_text: str) -> dict[str,
     return {"items": [session._item_json(i) for i in items], "notes": notes}
 
 
+@_serialized
 def _tool_prepare_backup(session: GuardSession, resource_id: str) -> dict[str, Any]:
     it = session.proposals.get(resource_id)
     if it is None or it.label != "cleanup" or it.action != "delete":
@@ -157,6 +173,7 @@ def _tool_prepare_backup(session: GuardSession, resource_id: str) -> dict[str, A
     return {"status": "PREPARED", **session.backup_view(resource_id)}
 
 
+@_serialized
 def _tool_request_approval(session: GuardSession, resource_id: str) -> dict[str, Any]:
     it = session.proposals.get(resource_id)
     if it is None:
@@ -206,6 +223,7 @@ def _stop_denial_code(session: GuardSession, resource_id: str, request_id: str) 
     return code
 
 
+@_serialized
 def _tool_execute_stop(session: GuardSession, resource_id: str, request_id: str) -> dict[str, Any]:
     code = _stop_denial_code(session, resource_id, request_id)
     if code:
@@ -223,6 +241,7 @@ def _tool_execute_stop(session: GuardSession, resource_id: str, request_id: str)
     return {"outcome": out, "code": out}
 
 
+@_serialized
 def _tool_execute_delete(session: GuardSession, resource_id: str, request_id: str) -> dict[str, Any]:
     rec = session.requests.get(request_id)
     approval = None
@@ -239,12 +258,14 @@ def _tool_execute_delete(session: GuardSession, resource_id: str, request_id: st
             "reasons": list(d.reasons) if d else []}
 
 
+@_serialized
 def _tool_audit_tail(session: GuardSession, n: int) -> dict[str, Any]:
     n = max(1, min(int(n), 200))
     return {"total": len(session.audit.entries), "entries": [{k: _json_safe(v) if k != "details" else v for k, v in e.items()}
                                                             for e in session.audit.entries[-n:]]}
 
 
+@_serialized
 def _tool_submit_approval(session: GuardSession, request_id: str, decision: str, approver: str, credential: str) -> dict[str, Any]:
     if session.approver_credentials.get(approver) is None or not secrets.compare_digest(
             session.approver_credentials[approver], credential):
@@ -274,8 +295,9 @@ def _tool_decorators(srv: MCPServer, session: GuardSession, role: str):
     def logged(fn):
         @functools.wraps(fn)
         def inner(*a, **kw):
-            session.tool_log.append((fn.__name__, dict(kw)))
-            return fn(*a, **kw)
+            with session.lock:                                   # 읽기 도구도 다른 호출이 상태를 바꾸는 도중에는 읽지 않는다
+                session.tool_log.append((fn.__name__, dict(kw)))
+                return fn(*a, **kw)
         return inner
 
     def agent_tool(**kw):
