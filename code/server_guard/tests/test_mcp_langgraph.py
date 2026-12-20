@@ -261,12 +261,13 @@ def test_mcp_happy_path_idle_server_and_leftover_log_group_with_verified_audit_c
             assert ver["ok"] is True and ver["problems"] == [] and ver["entries"] == len(s.audit.entries)
             tail = await call(agent, "audit_tail", n=100)
         assert lg not in inventory_ids(s.fake) and deletions(s.fake, s.clock) == [lg]
-        # 감사 기록 순서: 질문 → 승인 → 게이트 판정 → 실행 (삭제), 질문 → 승인 → 중지
+        # 감사 기록 순서: 질문 → 승인 → 게이트 판정 → 실행 (삭제), 질문 → 승인 → 중지 의도 → 중지(의도는 실행 도구 안의 호출 전 기록, D-123 ⑩ ㉢)
         evs = [(e["event"], e["code"]) for e in tail["entries"] if e["resource_id"] == lg]
         names = [n for n, _ in evs]
         assert names.index("owner_asked") < names.index("approval_issued") < names.index("gate_decision") < names.index("executed")
         assert ("gate_decision", "ok") in evs
-        assert [e["event"] for e in s.audit.entries if e["resource_id"] == idle][-2:] == ["approval_issued", "stopped"]
+        assert [(e["event"], e["code"]) for e in s.audit.entries if e["resource_id"] == idle][-3:] == [
+            ("approval_issued", "stop"), ("intent", "stop"), ("stopped", "EXECUTED")]
         assert s.audit.verify() == []
         # 변조하면 체인 검증이 잡는다
         s.audit.entries[3]["code"] = "tampered"

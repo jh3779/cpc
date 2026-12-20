@@ -36,9 +36,10 @@ class ContentBackupVerifier(BackupVerifier):
         self._sleep, self._monotonic = sleep, monotonic
         self._results: dict[str, RestoreCheck] = {}  # snapshot_id -> 결과
 
-    def request(self, volume_id: str, request_id: str | None = None) -> str | None:
-        """최신 완료 스냅샷을 격리 복원으로 검사한다. `request_id`는 받기만 한다(검사가 자기 요청 태그를 만든다). 이미 검사한 스냅샷이면 다시 돌리지 않는다."""
-        snap = self._newest_completed(volume_id)
+    def request(self, volume_id: str, request_id: str | None = None, snapshot_id: str | None = None) -> str | None:
+        """최신 완료 스냅샷(`snapshot_id`를 주면 그 스냅샷만)을 격리 복원으로 검사한다. `request_id`는 받기만 한다(검사가 자기 요청 태그를 만든다).
+        이미 검사한 스냅샷이면 다시 돌리지 않는다."""
+        snap = self._pick(volume_id, snapshot_id)
         if snap is None:
             return None
         if snap.id not in self._results:
