@@ -5,7 +5,7 @@
 
 1. custom_id 모양 — 정해진 모양이 아니면 거절(`bad_custom_id`)
 2. 대기 표 조회 — 없는 값이면 거절(`unknown_button`). 요청 ID·선택은 custom_id가 아니라 **대기 표에서** 읽는다
-3. 누른 사람 — 로그인 허용 목록·승인자 목록·관리자 목록의 합집합으로 현재 팀원 수를 계산한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
+3. 누른 사람 — 로그인 허용 목록으로 현재 팀원을 정하고, 그 안의 승인자와 관리자만 인정한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
 4. 만료와 누름 시각 — 만료된 요청 또는 3초가 지난 상호작용은 거절
 5. 기록 — 같은 사람의 같은 선택은 한 번만(`duplicate`)
 
@@ -19,6 +19,8 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping
+
+from .approval_roles import Roster, decide_roster_approval
 
 CUSTOM_ID_MAX = 100                                  # Discord 버튼 custom_id 길이 한도
 EPHEMERAL = 1 << 6                                   # 메시지 플래그: 누른 사람에게만 보임
@@ -69,7 +71,7 @@ class ButtonDesk:
 
     호출 측은 요청자의 연결된 Discord ID와 검증된 상호작용의 ID를 전달한다.
     approvers·administrators·login_members는 누를 때마다 현재 역할 목록을 돌려준다.
-    팀원 수는 로그인 허용 목록·승인자·관리자 ID의 합집합으로 계산한다.
+    login_members가 현재 팀원 명단이며, 판정에는 팀원인 승인자·관리자만 포함한다.
     """
 
     def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
@@ -142,21 +144,11 @@ class ButtonDesk:
         uid = user_id if isinstance(user_id, str) else ""
         names = self._current_approvers()
         administrators = self._current_administrators()
-        members = self._current_login_members() | set(names) | set(administrators)
-        one_person_project = len(members) == 1
-        requester_is_sole_approver = (
-            not one_person_project and len(names) == 1 and p.requester_id in names
-        )
-        manager_decision = False
-        if uid == p.requester_id:
-            if not one_person_project or uid not in names:
-                return self._refuse(rid, "not_allowed")
-        elif requester_is_sole_approver:
-            if uid not in administrators:
-                return self._refuse(rid, "not_allowed")
-            manager_decision = True
-        elif uid not in names:
+        roster = Roster(frozenset(self._current_login_members()), frozenset(names), frozenset(administrators))
+        authorization = decide_roster_approval(roster, p.requester_id, uid)
+        if authorization.outcome != "approve":
             return self._refuse(rid, "not_allowed")
+        manager_decision = authorization.code == "admin_decision"
         now = self.now()
         if now >= p.expires_at:
             return self._refuse(rid, "expired")
@@ -173,9 +165,9 @@ class ButtonDesk:
                 return ClickResult(True, "duplicate", rid, btn.choice,
                                    p.first.self_approval, p.first.manager_decision)
             return self._refuse(rid, "already_decided")
-        self_approval = uid == p.requester_id and btn.choice == "approve"
+        self_approval = authorization.code == "self_approval_sole_member" and btn.choice == "approve"
         p.first = ClickResult(True, "recorded", rid, btn.choice, self_approval, manager_decision)
-        p.responder_id, p.responder_name = uid, names[uid] if uid in names else administrators[uid]
+        p.responder_id, p.responder_name = uid, administrators[uid] if manager_decision else names[uid]
         return p.first
 
     def _refuse(self, request_id: str, reason: str) -> ClickResult:

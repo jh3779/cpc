@@ -14,6 +14,7 @@ from server_guard.discord_buttons import (CUSTOM_ID_MAX, EPHEMERAL, ButtonDesk, 
 BOT = "700000000000000002"
 OWNER = "700000000000000011"
 OWNER2 = "700000000000000012"
+REQUESTER = "700000000000000013"
 OUTSIDER = "700000000000000099"
 T0 = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
 
@@ -29,7 +30,7 @@ class Clock:
 def make_desk(allow=None, *, login_members=None, administrators=None) -> tuple[ButtonDesk, Clock]:
     clock = Clock()
     approvers = allow if allow is not None else {OWNER: "owner"}
-    members = login_members if login_members is not None else approvers.keys()
+    members = login_members if login_members is not None else set(approvers) | {REQUESTER}
     managers = administrators if administrators is not None else {}
     return ButtonDesk(
         bot_user_id=BOT,
@@ -40,7 +41,7 @@ def make_desk(allow=None, *, login_members=None, administrators=None) -> tuple[B
     ), clock
 
 
-def register(desk: ButtonDesk, request_id: str = "req-1", minutes: int = 30, requester_id: str = OUTSIDER) -> dict[str, str]:
+def register(desk: ButtonDesk, request_id: str = "req-1", minutes: int = 30, requester_id: str = REQUESTER) -> dict[str, str]:
     return desk.register(request_id, ("approve", "hold", "deny"), requester_id=requester_id, expires_at=T0 + timedelta(minutes=minutes))
 
 
@@ -283,6 +284,46 @@ def test_requester_as_only_administrator_must_wait_for_another_approver():
     assert not result.manager_decision and not result.self_approval
 
 
+def test_departed_approver_cannot_decide():
+    members = {OWNER, OWNER2, OUTSIDER}
+    desk, _ = make_desk({OWNER2: "owner2", OUTSIDER: "departed"}, login_members=members)
+    ids = register(desk, requester_id=OWNER)
+    members.remove(OUTSIDER)
+
+    assert click(desk, ids["approve"], OUTSIDER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+    assert click(desk, ids["approve"], OWNER2).reason == "recorded"
+
+
+def test_departed_administrator_cannot_decide():
+    desk, _ = make_desk(
+        {OWNER: "owner"}, login_members={OWNER, OWNER2}, administrators={OUTSIDER: "departed"}
+    )
+    ids = register(desk, requester_id=OWNER)
+
+    assert click(desk, ids["approve"], OUTSIDER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+
+
+def test_departed_approver_does_not_block_current_administrator():
+    desk, _ = make_desk(
+        {OWNER: "owner", OUTSIDER: "departed"}, login_members={OWNER, OWNER2}, administrators={OWNER2: "admin"}
+    )
+    ids = register(desk, requester_id=OWNER)
+
+    result = click(desk, ids["approve"], OWNER2)
+    assert result.reason == "recorded" and result.manager_decision and not result.self_approval
+    assert desk.answer("req-1") == ("approve", "admin")
+
+
+def test_departed_approver_does_not_allow_self_approval_in_a_team():
+    desk, _ = make_desk({OWNER: "owner", OUTSIDER: "departed"}, login_members={OWNER, OWNER2})
+    ids = register(desk, requester_id=OWNER)
+
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+
+
 def test_requester_can_self_approve_in_a_single_member_project():
     desk, _ = make_desk({OWNER: "owner"}, login_members={OWNER})
     result = click(desk, register(desk, requester_id=OWNER)["approve"], OWNER)
@@ -292,7 +333,7 @@ def test_requester_can_self_approve_in_a_single_member_project():
 
 @pytest.mark.parametrize("choice", ["hold", "deny"])
 def test_sole_approver_requester_hold_or_deny_is_not_marked_as_self_approval(choice):
-    desk, _ = make_desk()
+    desk, _ = make_desk(login_members={OWNER})
     ids = register(desk, requester_id=OWNER)
     result = click(desk, ids[choice], OWNER)
     assert result.accepted and result.reason == "recorded"
