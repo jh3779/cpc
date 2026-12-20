@@ -5,6 +5,7 @@ S0(docs/01_canonical/S0-시작-구현-인터페이스-성공기준-20261125.md) 
 """
 from __future__ import annotations
 
+import ast
 import fnmatch
 import json
 import os
@@ -38,6 +39,11 @@ _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi"
 _JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
 _SPRING_WEB_MARKER = "spring-boot-starter-web"
+# 웹 앱 판정에 요구하는 「서버를 띄우는 코드」 근거(D-132). 진입 파일 이름과 의존성 파일만으로는 웹 앱으로 보지 않는다 —
+# 데스크톱 앱(`main.py`)·React Native(`index.js`)·Firebase 함수·람다 처리기가 같은 이름을 쓴다.
+_PY_WEB_MODULES = frozenset({"flask", "fastapi", "django", "starlette", "bottle", "tornado", "sanic", "falcon", "quart", "litestar", "streamlit", "gradio", "dash"})
+_PY_WEB_SUBMODULES = frozenset({"aiohttp.web"})
+_SPRING_WEB_SERVER_COORDS = frozenset({("org.springframework.boot", "spring-boot-starter-web"), ("org.springframework.boot", "spring-boot-starter-webflux")})   # `aiohttp`는 HTTP 클라이언트로 더 흔히 쓰여 서버 모듈(`aiohttp.web`)만 근거로 본다
 # 정적 판정(D-090)을 막는 신호 — 이 중 하나라도 있으면 서버가 섞였을 수 있다. 다른 런타임은 매니페스트 파일 이름(소문자), Node 서버는 의존성 이름.
 _OTHER_RUNTIME_MANIFESTS = _PY_DEP_FILES + _JAVA_DEP_FILES + ("go.mod", "gemfile", "composer.json", "cargo.toml")
 _NODE_SERVER_DEPS = ("express", "fastify", "koa", "hono", "@nestjs/core", "@hapi/hapi")
@@ -294,8 +300,11 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         return
 
     if web_entry:
+        runtime = "python" if (py_dep and py_entry) else "node" if (node_dep and node_entry) else "java"
+        if not _has_server_evidence(root, runtime, web_entry, java_dep):
+            return  # 진입 파일 이름만으로는 웹 앱이 아니다(D-132): 서버를 띄우는 근거가 없으면 unknown — 다른 종류(함수·정적)로 바꾸지 않고 사용자에게 묻는다
         profile.kind, profile.entry = "web_app", _rel(root, web_entry)
-        profile.runtime = "python" if (py_dep and py_entry) else "node" if (node_dep and node_entry) else "java"
+        profile.runtime = runtime
         profile.evidence.append(Evidence("kind", _rel(root, web_entry), web_entry.name))
         return
 
@@ -314,6 +323,48 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     names = set(by_name)
     if names and all(n.endswith(_STATIC_EXT) or n == "favicon.ico" for n in names):
         profile.kind = "static_site"
+
+
+def _has_server_evidence(root: Path, runtime: str, entry: Path, java_dep: Path | None) -> bool:
+    """웹 앱 후보(의존성 파일 + 진입 파일)에 「서버를 띄우는 코드」 근거가 있는가(D-132). 이 검사는 웹 앱 판정을 **좁히기만** 한다 —
+    근거가 없으면 결과는 unknown이고, 함수·정적 사이트 같은 다른 판정으로 넘어가지 않는다(그 판정들의 전제인 「웹 진입 파일이 없다」가 성립하지 않으므로)."""
+    if runtime == "python":
+        return _python_server_import(root, entry)
+    if runtime == "node":
+        return _node_server_call(root, entry)
+    return java_dep is not None and _java_web_dependency(root, java_dep)
+
+
+def _python_server_import(root: Path, entry: Path) -> bool:
+    """Python 진입 파일이 웹 서버 프레임워크를 **가져오는가**(D-132). 문법 트리로 `import`·`from … import`만 보므로 주석·문자열·변수 이름 속 문구는 근거가 아니다.
+    상대 가져오기(`from .app import app`)는 이 파일만으로 무엇인지 모르므로 근거로 보지 않는다. 파일이 상한(20KB)에서 잘렸거나 문법 오류면 근거 없음."""
+    try:
+        tree = ast.parse(_read_text(entry, root))
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            modules = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+        else:
+            continue
+        for name in modules:
+            if name.split(".", 1)[0] in _PY_WEB_MODULES or any(name == m or name.startswith(m + ".") for m in _PY_WEB_SUBMODULES):
+                return True
+    return False
+
+
+def _node_server_call(root: Path, entry: Path) -> bool:
+    """Node 진입 파일에 `.listen(`·`createServer(` 호출이 있는가(주석·문자열 속 문구 제외, D-132). 의존성에 `express`가 있다는 것만으로는 보지 않는다."""
+    return _NODE_WEB_ENTRY_CODE.search(_mask_js_noncode(_read_text(entry, root))) is not None
+
+
+def _java_web_dependency(root: Path, dep_file: Path) -> bool:
+    """Spring Boot 앱이 웹 서버 의존성(`spring-boot-starter-web`·`-webflux`)을 **실행 범위**로 선언했는가(D-132). DB 드라이버와 같은 파서를 써서
+    주석·시험 전용(`testImplementation`, Maven `test` 범위)·버전 관리 블록·플러그인 의존성은 근거로 보지 않는다. 없으면 배치·명령줄 앱일 수 있다."""
+    deps = _java_runtime_dependencies(_read_text(dep_file, root), xml=dep_file.name.lower() == "pom.xml")
+    return any((group, artifact) in _SPRING_WEB_SERVER_COORDS for group, artifact, _ in deps)
 
 
 def _static_frontend_entry(root: Path, node_dep: Path, by_name: dict[str, Path], paths: list[Path]) -> Path | None:
