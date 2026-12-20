@@ -18,6 +18,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import Any, Callable, Iterable, Mapping
 
 from .approval_roles import Roster, decide_roster_approval
@@ -80,6 +81,7 @@ class ButtonDesk:
     team_members는 Discord를 연결하지 않은 사람도 포함하는 현재 팀 소속 명단이다.
     현직 팀장은 login_members에 없어도 팀원 수에 든다(D-124).
     현재 소속이 확인되지 않은 ID는 세 등록 목록에 남아 있어도 판정에서 제외한다.
+    계정·역할 조회는 잠금 밖에서 하고, 대기 표 변경과 첫 응답 확인·기록은 같은 잠금에서 처리한다.
     """
 
     def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
@@ -96,6 +98,7 @@ class ButtonDesk:
         self._current_login_members()
         self._current_team_members()
         self._current_administrators()
+        self._lock = Lock()
         self._buttons: dict[str, _Button] = {}
         self._pending: dict[str, _Pending] = {}
         self.notes: list[str] = []
@@ -144,35 +147,38 @@ class ButtonDesk:
             raise ValueError("선택은 approve·hold·deny 중에서 겹치지 않게 골라야 합니다")
         if expires_at <= self.now():
             raise ValueError("이미 만료된 요청은 올릴 수 없습니다")
-        if request_id in self._pending:
-            raise ValueError("이미 올린 요청입니다")
-        self._pending[request_id] = _Pending(expires_at, requester_id)
-        out: dict[str, str] = {}
-        for c in choices:
-            cid = _PREFIX + secrets.token_urlsafe(16)
-            while cid in self._buttons:              # 128비트라 사실상 일어나지 않지만, 겹치면 다른 요청을 가리키게 된다
+        with self._lock:
+            if request_id in self._pending:
+                raise ValueError("이미 올린 요청입니다")
+            self._pending[request_id] = _Pending(expires_at, requester_id)
+            out: dict[str, str] = {}
+            for c in choices:
                 cid = _PREFIX + secrets.token_urlsafe(16)
-            self._buttons[cid] = _Button(request_id, c)
-            out[c] = cid
-        return out
+                while cid in self._buttons:              # 128비트라 사실상 일어나지 않지만, 겹치면 다른 요청을 가리키게 된다
+                    cid = _PREFIX + secrets.token_urlsafe(16)
+                self._buttons[cid] = _Button(request_id, c)
+                out[c] = cid
+            return out
 
     def expire_requests_for_account(self, account_id: str) -> None:
         """연결 변경 전에 이 CPC 계정이 올린 요청과 이미 기록된 응답을 만료시킨다."""
         if not isinstance(account_id, str) or not _ACCOUNT_ID.fullmatch(account_id):
             raise ValueError("CPC 계정 ID가 필요합니다")
-        for pending in self._pending.values():
-            if pending.requester_id == account_id:
-                pending.expires_at = _INVALIDATED_AT
+        with self._lock:
+            for pending in self._pending.values():
+                if pending.requester_id == account_id:
+                    pending.expires_at = _INVALIDATED_AT
 
     # -- 누름 --
     def click(self, custom_id: Any, user_id: Any, *, interaction_id: str) -> ClickResult:
         if not isinstance(custom_id, str) or len(custom_id) > CUSTOM_ID_MAX or not _CUSTOM_ID.match(custom_id):
             return self._refuse("-", "bad_custom_id")
-        btn = self._buttons.get(custom_id)
-        if btn is None:
-            return self._refuse("-", "unknown_button")
-        rid = btn.request_id
-        p = self._pending[rid]
+        with self._lock:
+            btn = self._buttons.get(custom_id)
+            if btn is None:
+                return self._refuse("-", "unknown_button")
+            rid = btn.request_id
+            p = self._pending[rid]
         uid = self._responder_account(user_id)
         if uid is None:
             return self._refuse(rid, "not_allowed")
@@ -185,26 +191,27 @@ class ButtonDesk:
         if authorization.outcome != "approve":
             return self._refuse(rid, "not_allowed")
         manager_decision = authorization.code == "admin_decision"
-        now = self.now()
-        if now >= p.expires_at:
-            return self._refuse(rid, "expired")
-        if not isinstance(interaction_id, str) or not SNOWFLAKE.fullmatch(interaction_id):
-            return self._refuse(rid, "stale_interaction")
-        snowflake = int(interaction_id)
-        if snowflake >= 1 << 64:
-            return self._refuse(rid, "stale_interaction")
-        created_at = _DISCORD_EPOCH + timedelta(milliseconds=snowflake >> 22)
-        if not timedelta(0) <= now - created_at < _REPLY_WINDOW:
-            return self._refuse(rid, "stale_interaction")
-        if p.first is not None:
-            if p.responder_id == uid and p.first.decision == btn.choice:
-                return ClickResult(True, "duplicate", rid, btn.choice,
-                                   p.first.self_approval, p.first.manager_decision)
-            return self._refuse(rid, "already_decided")
-        self_approval = authorization.code == "self_approval_sole_member" and btn.choice == "approve"
-        p.first = ClickResult(True, "recorded", rid, btn.choice, self_approval, manager_decision)
-        p.responder_id, p.responder_name = uid, administrators[uid] if manager_decision else names[uid]
-        return p.first
+        with self._lock:
+            now = self.now()
+            if now >= p.expires_at:
+                return self._refuse(rid, "expired")
+            if not isinstance(interaction_id, str) or not SNOWFLAKE.fullmatch(interaction_id):
+                return self._refuse(rid, "stale_interaction")
+            snowflake = int(interaction_id)
+            if snowflake >= 1 << 64:
+                return self._refuse(rid, "stale_interaction")
+            created_at = _DISCORD_EPOCH + timedelta(milliseconds=snowflake >> 22)
+            if not timedelta(0) <= now - created_at < _REPLY_WINDOW:
+                return self._refuse(rid, "stale_interaction")
+            if p.first is not None:
+                if p.responder_id == uid and p.first.decision == btn.choice:
+                    return ClickResult(True, "duplicate", rid, btn.choice,
+                                       p.first.self_approval, p.first.manager_decision)
+                return self._refuse(rid, "already_decided")
+            self_approval = authorization.code == "self_approval_sole_member" and btn.choice == "approve"
+            p.first = ClickResult(True, "recorded", rid, btn.choice, self_approval, manager_decision)
+            p.responder_id, p.responder_name = uid, administrators[uid] if manager_decision else names[uid]
+            return p.first
 
     def _refuse(self, request_id: str, reason: str) -> ClickResult:
         self.notes.append(f"{request_id}: {reason}")
@@ -212,13 +219,14 @@ class ButtonDesk:
 
     # -- Channel 프로토콜의 answer와 같은 모양 --
     def answer(self, request_id: str) -> tuple[str, str] | None:
-        p = self._pending.get(request_id)
-        if p is None or p.first is None:
-            return None
-        if self.now() >= p.expires_at:
-            return None                              # 만료 뒤에는 응답 없음(discord_channel.answer와 같음)
-        assert p.first.decision is not None and p.responder_name is not None
-        return p.first.decision, p.responder_name
+        with self._lock:
+            p = self._pending.get(request_id)
+            if p is None or p.first is None:
+                return None
+            if self.now() >= p.expires_at:
+                return None                              # 만료 뒤에는 응답 없음(discord_channel.answer와 같음)
+            assert p.first.decision is not None and p.responder_name is not None
+            return p.first.decision, p.responder_name
 
 
 def interaction_reply(result: ClickResult) -> dict[str, Any]:

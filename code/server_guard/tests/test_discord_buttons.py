@@ -278,6 +278,40 @@ def test_another_administrator_decides_when_requester_is_sole_approver():
 
 
 
+def test_concurrent_clicks_record_exactly_one_first_response(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from time import sleep
+
+    from server_guard import discord_buttons
+
+    desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"})
+    ids = register(desk)
+    simultaneous = Barrier(2, timeout=5)
+    read_roles = desk._approvers
+    make_result = discord_buttons.ClickResult
+
+    def synchronized_roles():
+        simultaneous.wait()
+        return read_roles()
+
+    def delayed_record(accepted, reason, *args, **kwargs):
+        if reason == "recorded":
+            sleep(0.05)  # 저장 객체 생성 중에도 다른 누름이 먼저 기록되지 않아야 한다
+        return make_result(accepted, reason, *args, **kwargs)
+
+    monkeypatch.setattr(desk, "_approvers", synchronized_roles)
+    monkeypatch.setattr(discord_buttons, "ClickResult", delayed_record)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        approval = workers.submit(click, desk, ids["approve"], OWNER)
+        denial = workers.submit(click, desk, ids["deny"], OWNER2)
+        results = [approval.result(timeout=5), denial.result(timeout=5)]
+
+    assert sorted(result.reason for result in results) == ["already_decided", "recorded"]
+    winner = next(result for result in results if result.accepted)
+    assert desk.answer("req-1") == (winner.decision, "owner" if winner.decision == "approve" else "owner2")
+
+
 def test_account_link_lookup_failure_leaves_request_pending():
     desk, _ = make_desk()
     ids = register(desk)
