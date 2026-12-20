@@ -12,7 +12,7 @@ from server_guard.discord_notifications import (
 )
 from server_guard.discord_responses import LinkedAccount, ResponseStore
 
-from test_discord_integration_local import A, B, CHANNEL, MESSAGE, Clock
+from test_discord_integration_local import A, B, CHANNEL, MESSAGE, Clock, Discord
 
 APPROVER_CHANNEL = Destination(CHANNEL)
 TEAM_CHANNEL = Destination("700000000000000023")
@@ -120,3 +120,84 @@ def test_team_reminder_does_not_change_the_deletion_deadline(expiry):
     assert responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
         "A later team reminder must not extend the original deadline"
     )
+
+
+def reminder_delivery(clock, database, transport):
+    return NotificationDelivery(
+        DeliveryStore(database), transport, lambda *_: None, lambda _: True,
+        clock, lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2),
+        retry_delay=timedelta(seconds=1),
+    )
+
+
+def due_notice_for(clock):
+    return ExpiryNotice(
+        "d120-due", RESOURCE, "expiry_due", clock().date(), 1,
+        "Expiry notice", "https://example.invalid/resource",
+    )
+
+
+def test_due_delivery_schedules_one_team_reminder_across_restart(expiry):
+    clock, database, responses = expiry
+
+    original_expiry = clock()
+    clock.value += timedelta(hours=6)
+    due_notice = due_notice_for(clock)
+    first_transport = Discord()
+    delivery = reminder_delivery(clock, database, first_transport)
+    due = delivery.deliver(due_notice, APPROVER_CHANNEL)
+    assert due.state == DeliveryState.DELIVERED
+    assert due.sent_at == clock()
+    channels = dict(approver_channel=APPROVER_CHANNEL, team_channel=TEAM_CHANNEL)
+    clock.value = due.sent_at + timedelta(hours=24) - timedelta(seconds=1)
+    assert responses.deliver_team_reminder(due_notice, 0, delivery=delivery, **channels) is None
+    assert len(first_transport.posts) == 1
+
+    clock.value += timedelta(seconds=1)
+    reminder = responses.deliver_team_reminder(due_notice, 0, delivery=delivery, **channels)
+    assert reminder is not None and reminder.state == DeliveryState.DELIVERED
+    assert reminder.sent_at == due.sent_at + timedelta(hours=24)
+    assert [path for _, path, _ in first_transport.posts] == [
+        f"/channels/{APPROVER_CHANNEL.channel_id}/messages",
+        f"/channels/{TEAM_CHANNEL.channel_id}/messages",
+    ]
+    deadline = original_expiry + timedelta(hours=72)
+    assert deadline < reminder.sent_at + timedelta(hours=48)
+    assert deadline.isoformat(timespec="seconds") in first_transport.posts[-1][2]["content"]
+
+    reopened = ResponseStore(database, account_of=responses.account_of, is_approver=responses.is_approver, now=clock)
+    restarted_transport = Discord()
+    restarted_delivery = reminder_delivery(clock, database, restarted_transport)
+    clock.value += timedelta(days=1)
+    assert restarted_delivery.deliver(due_notice, APPROVER_CHANNEL) == due
+    assert reopened.deliver_team_reminder(due_notice, 0, delivery=restarted_delivery, **channels) == reminder
+    assert restarted_transport.posts == []
+
+    clock.value = deadline - timedelta(seconds=1)
+    assert not reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    clock.value = deadline
+    assert reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+
+
+def test_team_reminder_waits_for_verified_due_delivery(expiry):
+    clock, database, responses = expiry
+    due_notice = due_notice_for(clock)
+    delivery = reminder_delivery(clock, database, DiscordTransport(403))
+    assert delivery.deliver(due_notice, APPROVER_CHANNEL).state == DeliveryState.FAILED
+    clock.value += timedelta(hours=24)
+    assert responses.deliver_team_reminder(
+        due_notice, 0, approver_channel=APPROVER_CHANNEL, team_channel=TEAM_CHANNEL, delivery=delivery,
+    ) is None
+
+
+def test_approver_stop_suppresses_team_reminder(expiry):
+    clock, database, responses = expiry
+    due_notice = due_notice_for(clock)
+    delivery = reminder_delivery(clock, database, DiscordTransport(201))
+    assert delivery.deliver(due_notice, APPROVER_CHANNEL).state == DeliveryState.DELIVERED
+    button = responses.issue_button(RESOURCE, "approver", 1, "stop", expires=clock() + timedelta(minutes=5))
+    assert responses.press(button, B, clock.interaction()).status == "applied"
+    clock.value += timedelta(hours=24)
+    assert responses.deliver_team_reminder(
+        due_notice, 0, approver_channel=APPROVER_CHANNEL, team_channel=TEAM_CHANNEL, delivery=delivery,
+    ) is None

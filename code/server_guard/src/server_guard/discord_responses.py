@@ -12,10 +12,12 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from .discord_notifications import DeliveryState, Destination
+from .discord_notifications import (
+    DeliveryRecord, DeliveryState, Destination, ExpiryNotice, NotificationDelivery,
+)
 
 _ID = re.compile(r"[0-9]{15,20}")
 _BUTTON = re.compile(r"cpc:expiry:[A-Za-z0-9_-]{22}")
@@ -209,6 +211,37 @@ class ResponseStore:
                 WHERE resource_id=? AND assignment=? AND generation=? AND phase='open'""",
                 (resource_id, assignment, generation)).rowcount == 1
 
+    @staticmethod
+    def _expiry_delivery(
+        db: sqlite3.Connection, resource_id: str, assignment: int, generation: int,
+        approver_channel: Destination, now: datetime,
+    ) -> tuple[sqlite3.Row, date, datetime] | None:
+        resource = db.execute("""SELECT expires FROM response_resources
+            WHERE resource_id=? AND assignment=? AND generation=? AND phase='open'""",
+            (resource_id, assignment, generation)).fetchone()
+        if resource is None or resource["expires"] is None:
+            return None
+        if db.execute("SELECT 1 FROM expiry_approver_stops WHERE resource_id=? AND assignment=?",
+                      (resource_id, assignment)).fetchone():
+            return None
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_delivery'").fetchone():
+            return None
+        expired_at = datetime.fromtimestamp(resource["expires"], timezone.utc)
+        expiry_day = expired_at.astimezone(now.tzinfo).date()
+        evidence = db.execute("""SELECT sent_at, kind, day, notice_id FROM notification_delivery
+            WHERE resource_id=? AND assignment_number=? AND destination=?
+              AND state=? AND message_id IS NOT NULL AND message_id != ''
+              AND sent_at <= ?
+              AND ((kind='expiry_due' AND day=?) OR (kind='expiry_due_reissued' AND day>=?))
+            ORDER BY sent_at DESC, day DESC, kind DESC LIMIT 1""",
+            (resource_id, assignment, approver_channel.key, DeliveryState.DELIVERED,
+             now.timestamp(), expiry_day.isoformat(), expiry_day.isoformat())).fetchone()
+        if evidence is None:
+            return None
+        sent_at = datetime.fromtimestamp(evidence["sent_at"], timezone.utc)
+        deadline = max(expired_at + timedelta(hours=72), sent_at + timedelta(hours=48))
+        return evidence, expiry_day, deadline
+
     def confirm_automatic_deletion(
         self, resource_id: str, assignment: int, generation: int, *, approver_channel: Destination,
     ) -> bool:
@@ -217,34 +250,45 @@ class ResponseStore:
             return False
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            resource = db.execute("""SELECT expires FROM response_resources
-                WHERE resource_id=? AND assignment=? AND generation=? AND phase='open'""",
-                (resource_id, assignment, generation)).fetchone()
-            if resource is None or resource["expires"] is None:
-                return False
-            if db.execute("SELECT 1 FROM expiry_approver_stops WHERE resource_id=? AND assignment=?",
-                          (resource_id, assignment)).fetchone():
-                return False
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_delivery'").fetchone():
-                return False
             now = self.now()
-            expiry_day = datetime.fromtimestamp(resource["expires"], now.tzinfo).date().isoformat()
-            evidence = db.execute("""SELECT sent_at FROM notification_delivery
-                WHERE resource_id=? AND assignment_number=? AND destination=?
-                  AND state=? AND message_id IS NOT NULL AND message_id != ''
-                  AND sent_at <= ?
-                  AND ((kind='expiry_due' AND day=?) OR (kind='expiry_due_reissued' AND day>=?))
-                ORDER BY sent_at DESC LIMIT 1""",
-                (resource_id, assignment, approver_channel.key, DeliveryState.DELIVERED,
-                 now.timestamp(), expiry_day, expiry_day)).fetchone()
-            if evidence is None:
-                return False
-            deadline = max(resource["expires"] + timedelta(hours=72).total_seconds(),
-                           evidence["sent_at"] + timedelta(hours=48).total_seconds())
-            if now.timestamp() < deadline:
+            delivery = self._expiry_delivery(db, resource_id, assignment, generation, approver_channel, now)
+            if delivery is None or now < delivery[2]:
                 return False
             return db.execute("UPDATE response_resources SET phase='confirmed' WHERE resource_id=?",
                               (resource_id,)).rowcount == 1
+
+    def deliver_team_reminder(
+        self, due_notice: ExpiryNotice, generation: int, *, approver_channel: Destination,
+        team_channel: Destination, delivery: NotificationDelivery,
+    ) -> DeliveryRecord | None:
+        """Poll after the due notice and reuse the same team delivery key on restart."""
+        if (approver_channel.is_dm or team_channel.is_dm or approver_channel.key == team_channel.key
+                or delivery.store.database.resolve() != self.database.resolve()):
+            raise ValueError("a shared ledger and two distinct channels are required")
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN")
+            now = self.now()
+            current = self._expiry_delivery(
+                db, due_notice.resource_id, due_notice.assignment_number, generation, approver_channel, now,
+            )
+            if current is None:
+                return None
+            evidence, expiry_day, deadline = current
+            if (evidence["kind"], evidence["day"], evidence["notice_id"]) != (
+                due_notice.kind, due_notice.day.isoformat(), due_notice.notice_id,
+            ) or now.timestamp() < evidence["sent_at"] + timedelta(hours=24).total_seconds():
+                return None
+
+        reminder = ExpiryNotice(
+            notice_id=f"{due_notice.notice_id}-team-reminder",
+            resource_id=due_notice.resource_id,
+            kind="expiry_team_reminder",
+            day=expiry_day,
+            assignment_number=due_notice.assignment_number,
+            text=f"{due_notice.text}\n자동 삭제 마감: {deadline.astimezone(now.tzinfo).isoformat(timespec='seconds')}",
+            dashboard_url=due_notice.dashboard_url,
+        )
+        return delivery.deliver(reminder, team_channel)
 
     def mark_deleting(self, resource_id: str) -> bool:
         """늦은 응답이 먼저 기록됐으면 삭제 시작 표시를 거부한다."""
