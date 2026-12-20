@@ -456,6 +456,7 @@ def test_session_recovery_audit_survives_a_restart_and_a_failed_save_keeps_the_i
     def broken(self, *a, **k):
         raise OSError("disk full")
 
+    # 복구의 append_once는 append를 거치지 않고 잠금 안에서 파일에 쓴다.
     monkeypatch.setattr(FileAuditLog, "_append_locked", broken)
     with pytest.raises(OSError):
         GuardSession(intents_path=str(q))
