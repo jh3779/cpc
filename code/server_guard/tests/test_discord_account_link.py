@@ -317,3 +317,132 @@ def test_unavailable_verification_does_not_authorize(authenticated, failure):
         flow.store.verify_notice = unavailable
         assert not flow.store.confirm_first_notice(NoticeEvidence(1, 1, CHANNEL, MESSAGE))
         assert not flow.store.deletion_ready(1)
+
+
+class FakeLinkGitHub:
+    def __init__(self):
+        self.uid = 1
+        self.exchanges = 0
+        self.fail = False
+
+    def exchange(self, code, redirect_uri):
+        from server_guard.web_auth import GitHubError
+        self.exchanges += 1
+        assert redirect_uri.endswith("/api/auth/callback/discord-link")
+        if self.fail:
+            raise GitHubError("unavailable")
+        return "fake-access-token"
+
+    def user(self, token):
+        assert token == "fake-access-token"
+        return self.uid, "test-user"
+
+
+@pytest.fixture
+def oauth(authenticated):
+    from server_guard.discord_account_link import MockableLinkOAuth
+    flow, session, _, clock, policy = authenticated
+    gh = FakeLinkGitHub()
+    return MockableLinkOAuth(flow, gh), flow, session, gh, clock, policy
+
+
+def oauth_start(oauth):
+    client, flow, session, _, clock, _ = oauth
+    attempt = flow.start(session, A, kind="first")
+    assert confirm(flow.store, clock, attempt, A) == "confirmed"
+    result = client.start(attempt.attempt_id, session)
+    assert result
+    return result
+
+
+def test_link_oauth_redirect_and_single_use_callback(oauth):
+    from urllib.parse import parse_qs, urlparse
+    client, flow, session, gh, _, _ = oauth
+    state, url = oauth_start(oauth)
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    assert (parsed.scheme, parsed.netloc, parsed.path) == ("https", "github.com", "/login/oauth/authorize")
+    assert query["state"] == [state]
+    assert query["redirect_uri"] == [flow.auth.callback_url + "/discord-link"]
+    assert "fake-access-token" not in url
+    args = dict(code="fake-code", state=state, cookie_state=state, session=session)
+    assert client.callback(**args) == "linked"
+    assert client.callback(**args) == "invalid_state"
+    assert gh.exchanges == 1
+    assert rows(flow.store, "SELECT discord_id, github_id FROM account_links") == [(A, 1)]
+
+
+def test_link_oauth_rejects_cookie_and_session_before_exchange(oauth):
+    client, flow, session, gh, _, _ = oauth
+    state, _ = oauth_start(oauth)
+    assert client.callback(code="x", state=state, cookie_state="wrong", session=session) == "invalid_state"
+    assert client.callback(code="x", state=state, cookie_state=state, session="bad") == "invalid_session"
+    login_state, _ = flow.auth.start_login()
+    _, other = flow.auth.finish_login("fake-code", login_state, login_state)
+    assert client.callback(code="x", state=state, cookie_state=state, session=other) == "invalid_state"
+    assert gh.exchanges == 0
+    assert client.callback(code="x", state=state, cookie_state=state, session=session) == "linked"
+
+
+@pytest.mark.parametrize("failure", ["github", "identity", "expired"])
+def test_link_oauth_failure_never_links_or_reuses_state(oauth, failure):
+    client, flow, session, gh, clock, _ = oauth
+    state, _ = oauth_start(oauth)
+    if failure == "github":
+        gh.fail = True
+    elif failure == "identity":
+        gh.uid = 2
+    else:
+        clock.value += timedelta(minutes=30)
+    args = dict(code="x", state=state, cookie_state=state, session=session)
+    expected = {"github": "github_unavailable", "identity": "wrong_github", "expired": "invalid_state"}
+    assert client.callback(**args) == expected[failure]
+    assert client.callback(**args) == "invalid_state"
+    assert gh.exchanges == (0 if failure == "expired" else 1)
+    assert rows(flow.store, "SELECT * FROM account_links") == []
+
+
+def test_link_oauth_concurrent_callback_exchanges_once(oauth):
+    client, flow, session, gh, _, _ = oauth
+    state, _ = oauth_start(oauth)
+    barrier = Barrier(2)
+
+    def callback(_):
+        barrier.wait()
+        return client.callback(code="x", state=state, cookie_state=state, session=session)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(callback, range(2)))
+    assert sorted(results) == ["invalid_state", "linked"]
+    assert gh.exchanges == 1
+    assert len(rows(flow.store, "SELECT * FROM account_links")) == 1
+
+
+def test_link_oauth_rechecks_session_after_exchange(oauth, monkeypatch):
+    client, flow, session, gh, _, _ = oauth
+    state, _ = oauth_start(oauth)
+    exchange = gh.exchange
+
+    def revoke(code, redirect_uri):
+        token = exchange(code, redirect_uri)
+        flow.auth.logout(session)
+        return token
+
+    monkeypatch.setattr(gh, "exchange", revoke)
+    assert client.callback(code="x", state=state, cookie_state=state, session=session) == "invalid_session"
+    assert rows(flow.store, "SELECT * FROM account_links") == []
+
+
+def test_link_oauth_user_lookup_failure_discards_claim(oauth, monkeypatch):
+    from server_guard.web_auth import GitHubError
+    client, flow, session, gh, _, _ = oauth
+    state, _ = oauth_start(oauth)
+
+    def unavailable(token):
+        raise GitHubError("unavailable")
+
+    monkeypatch.setattr(gh, "user", unavailable)
+    assert client.callback(code="x", state=state, cookie_state=state, session=session) == "github_unavailable"
+    assert rows(flow.store, "SELECT state_hash FROM link_attempts") == [(None,)]
+    assert client.callback(code="x", state=state, cookie_state=state, session=session) == "invalid_state"
+    assert rows(flow.store, "SELECT * FROM account_links") == []

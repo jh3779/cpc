@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from server_guard.web_auth import WebAuth
+    from server_guard.web_auth import GitHubClient, WebAuth
 
 _ID = re.compile(r"[0-9]{15,20}")
 _EPOCH_MS = 1420070400000
@@ -154,6 +154,25 @@ class LinkStore:
                 (_digest(state), attempt_id, github_id, _digest(session), self.now().timestamp())).rowcount
             return state if changed == 1 else None
 
+
+    def claim_reauth(self, state: str, session: str) -> str | None:
+        """OAuth 교환 전에 상태를 한 번만 내부 확인값으로 바꾼다."""
+        if not state or not session or not self.login_enabled:
+            return None
+        claim = secrets.token_urlsafe(32)
+        with closing(self._connect()) as db, db:
+            changed = db.execute("""UPDATE link_attempts SET state_hash=?
+                WHERE state_hash=? AND session_hash=? AND status='dm_confirmed' AND expires>?""",
+                (_digest(claim), _digest(state), _digest(session), self.now().timestamp())).rowcount
+            return claim if changed == 1 else None
+
+
+    def discard_reauth(self, claim: str, session: str) -> None:
+        """실패한 교환의 내부 확인값을 폐기한다."""
+        with closing(self._connect()) as db, db:
+            db.execute("""UPDATE link_attempts SET state_hash=NULL
+                WHERE state_hash=? AND session_hash=?""", (_digest(claim), _digest(session)))
+
     def finish_reauth(self, state: str, session: str, verified_github_id: int) -> str:
         """verified_github_id는 GitHub에서 검증한 숫자 ID만 허용하는 내부 경계다."""
         if not self.login_enabled or not state or not session or type(verified_github_id) is not int:
@@ -241,6 +260,25 @@ class AuthenticatedLinkFlow:
     def begin_reauth(self, attempt_id: str, session: str) -> str | None:
         return self.store.begin_reauth(attempt_id, self._user_id(session), session)
 
+
+    def claim_reauth(self, state: str, session: str) -> str | None:
+        """OAuth 교환 전에 상태를 한 번만 내부 확인값으로 바꾼다."""
+        if not state or not session or not self.login_enabled:
+            return None
+        claim = secrets.token_urlsafe(32)
+        with closing(self._connect()) as db, db:
+            changed = db.execute("""UPDATE link_attempts SET state_hash=?
+                WHERE state_hash=? AND session_hash=? AND status='dm_confirmed' AND expires>?""",
+                (_digest(claim), _digest(state), _digest(session), self.now().timestamp())).rowcount
+            return claim if changed == 1 else None
+
+
+    def discard_reauth(self, claim: str, session: str) -> None:
+        """실패한 교환의 내부 확인값을 폐기한다."""
+        with closing(self._connect()) as db, db:
+            db.execute("""UPDATE link_attempts SET state_hash=NULL
+                WHERE state_hash=? AND session_hash=?""", (_digest(claim), _digest(session)))
+
     def finish_reauth(self, state: str, session: str, verified_github_id: int) -> str:
         try:
             user_id = self._user_id(session)
@@ -250,3 +288,48 @@ class AuthenticatedLinkFlow:
             self.store.finish_reauth(state, session, -1)  # 확인된 상태는 재사용하지 않는다
             return "wrong_github"
         return self.store.finish_reauth(state, session, verified_github_id)
+
+
+class MockableLinkOAuth:
+    """연결 전용 OAuth 조정 모형. HTTP 경로와 실제 GitHub 클라이언트는 등록하지 않는다.
+
+    호출 측은 state를 HttpOnly·SameSite=Lax 쿠키에 보관하고 콜백에서 삭제해야 한다.
+    HTTPS 배포에서는 Secure도 설정한다. github는 시험용 클라이언트를 주입한다.
+    """
+    def __init__(self, flow: AuthenticatedLinkFlow, github: GitHubClient) -> None:
+        self.flow, self.github = flow, github
+
+    def start(self, attempt_id: str, session: str) -> tuple[str, str] | None:
+        from urllib.parse import urlencode
+        from server_guard.web_auth import AUTHORIZE_URL
+
+        state = self.flow.begin_reauth(attempt_id, session)
+        if state is None:
+            return None
+        auth = self.flow.auth
+        query = urlencode({"client_id": auth.client_id, "redirect_uri": auth.callback_url + "/discord-link",
+                           "state": state, "allow_signup": "false"})
+        return state, f"{AUTHORIZE_URL}?{query}"
+
+    def callback(self, *, code: str, state: str, cookie_state: str, session: str) -> str:
+        from server_guard.web_auth import GitHubError
+
+        if not code or not state or not cookie_state or not secrets.compare_digest(state.encode(), cookie_state.encode()):
+            return "invalid_state"
+        try:
+            self.flow._user_id(session)
+        except ValueError:
+            return "invalid_session"
+        claim = self.flow.store.claim_reauth(state, session)
+        if claim is None:
+            return "invalid_state"
+        try:
+            token = self.github.exchange(code, self.flow.auth.callback_url + "/discord-link")
+            uid, _ = self.github.user(token)
+        except GitHubError:
+            self.flow.store.discard_reauth(claim, session)
+            return "github_unavailable"
+        if type(uid) is not int or uid <= 0:
+            self.flow.store.discard_reauth(claim, session)
+            return "github_unavailable"
+        return self.flow.finish_reauth(claim, session, uid)
