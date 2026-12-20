@@ -27,15 +27,16 @@ class Clock:
         return self.t
 
 
-def make_desk(allow=None, *, login_members=None, administrators=None) -> tuple[ButtonDesk, Clock]:
+def make_desk(allow=None, *, team_members=None, login_members=None, administrators=None) -> tuple[ButtonDesk, Clock]:
     clock = Clock()
     approvers = allow if allow is not None else {OWNER: "owner"}
-    members = login_members if login_members is not None else set(approvers) | {REQUESTER}
+    members = team_members if team_members is not None else set(approvers) | {REQUESTER}
     managers = administrators if administrators is not None else {}
     return ButtonDesk(
         bot_user_id=BOT,
         approvers=lambda: approvers,
-        login_members=lambda: members,
+        team_members=lambda: members,
+        login_members=lambda: members if login_members is None else login_members,
         administrators=lambda: managers,
         now=clock,
     ), clock
@@ -55,10 +56,10 @@ def click(desk, custom_id, user_id, *, age=timedelta(0)):
 def test_allowlist_must_be_numeric_ids_and_not_the_bot():
     with pytest.raises(ValueError):
         ButtonDesk(bot_user_id=BOT, approvers=lambda: {"someone#1234": "x"}, now=Clock(),
-                   login_members=lambda: {OWNER}, administrators=lambda: {})
+                   team_members=lambda: {OWNER}, login_members=lambda: {OWNER}, administrators=lambda: {})
     with pytest.raises(ValueError):
         ButtonDesk(bot_user_id=BOT, approvers=lambda: {BOT: "bot"}, now=Clock(),
-                   login_members=lambda: {OWNER}, administrators=lambda: {})
+                   team_members=lambda: {OWNER}, login_members=lambda: {OWNER}, administrators=lambda: {})
 
 
 def test_custom_ids_are_unpredictable_unique_and_fit_discord_limit():
@@ -245,7 +246,7 @@ def test_notes_record_refusals_without_custom_id_values():
 
 def test_requester_cannot_self_approve_in_a_team_even_when_sole_approver():
     approvers = {OWNER: "owner"}
-    desk, _ = make_desk(approvers, login_members={OWNER, OWNER2})
+    desk, _ = make_desk(approvers, team_members={OWNER, OWNER2})
     ids = register(desk, requester_id=OWNER)
     approvers[OWNER2] = "owner2"
     assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
@@ -257,7 +258,7 @@ def test_requester_cannot_self_approve_in_a_team_even_when_sole_approver():
 
 def test_another_administrator_decides_when_requester_is_sole_approver():
     desk, _ = make_desk(
-        {OWNER: "owner"}, login_members={OWNER, OWNER2}, administrators={OWNER2: "admin"}
+        {OWNER: "owner"}, team_members={OWNER, OWNER2}, administrators={OWNER2: "admin"}
     )
     ids = register(desk, requester_id=OWNER)
     assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
@@ -268,10 +269,43 @@ def test_another_administrator_decides_when_requester_is_sole_approver():
     assert desk.answer("req-1") == ("hold", "admin")
 
 
+
+def test_current_team_leader_without_web_login_counts_and_decides():
+    desk, _ = make_desk(
+        {OWNER: "owner"},
+        login_members={OWNER},
+        team_members={OWNER, OWNER2},
+        administrators={OWNER2: "team leader"},
+    )
+    ids = register(desk, requester_id=OWNER)
+
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+    result = click(desk, ids["approve"], OWNER2)
+    assert result.reason == "recorded" and result.manager_decision and not result.self_approval
+    assert desk.answer("req-1") == ("approve", "team leader")
+
+
+def test_removed_team_leader_cannot_decide_with_stale_login_and_admin_entries():
+    team = {OWNER, OWNER2, REQUESTER}
+    desk, _ = make_desk(
+        {OWNER: "owner"},
+        login_members={OWNER, OWNER2, REQUESTER},
+        team_members=team,
+        administrators={OWNER2: "team leader"},
+    )
+    ids = register(desk, requester_id=OWNER)
+    team.remove(OWNER2)
+
+    assert click(desk, ids["approve"], OWNER2).reason == "not_allowed"
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+
+
 def test_requester_as_only_administrator_must_wait_for_another_approver():
     approvers = {OWNER: "owner"}
     desk, _ = make_desk(
-        approvers, login_members={OWNER, OWNER2}, administrators={OWNER: "owner"}
+        approvers, team_members={OWNER, OWNER2}, administrators={OWNER: "owner"}
     )
     ids = register(desk, requester_id=OWNER)
     assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
@@ -286,7 +320,7 @@ def test_requester_as_only_administrator_must_wait_for_another_approver():
 
 def test_departed_approver_cannot_decide():
     members = {OWNER, OWNER2, OUTSIDER}
-    desk, _ = make_desk({OWNER2: "owner2", OUTSIDER: "departed"}, login_members=members)
+    desk, _ = make_desk({OWNER2: "owner2", OUTSIDER: "departed"}, team_members=members)
     ids = register(desk, requester_id=OWNER)
     members.remove(OUTSIDER)
 
@@ -297,7 +331,7 @@ def test_departed_approver_cannot_decide():
 
 def test_departed_administrator_cannot_decide():
     desk, _ = make_desk(
-        {OWNER: "owner"}, login_members={OWNER, OWNER2}, administrators={OUTSIDER: "departed"}
+        {OWNER: "owner"}, team_members={OWNER, OWNER2}, administrators={OUTSIDER: "departed"}
     )
     ids = register(desk, requester_id=OWNER)
 
@@ -307,7 +341,7 @@ def test_departed_administrator_cannot_decide():
 
 def test_departed_approver_does_not_block_current_administrator():
     desk, _ = make_desk(
-        {OWNER: "owner", OUTSIDER: "departed"}, login_members={OWNER, OWNER2}, administrators={OWNER2: "admin"}
+        {OWNER: "owner", OUTSIDER: "departed"}, team_members={OWNER, OWNER2}, administrators={OWNER2: "admin"}
     )
     ids = register(desk, requester_id=OWNER)
 
@@ -317,7 +351,7 @@ def test_departed_approver_does_not_block_current_administrator():
 
 
 def test_departed_approver_does_not_allow_self_approval_in_a_team():
-    desk, _ = make_desk({OWNER: "owner", OUTSIDER: "departed"}, login_members={OWNER, OWNER2})
+    desk, _ = make_desk({OWNER: "owner", OUTSIDER: "departed"}, team_members={OWNER, OWNER2})
     ids = register(desk, requester_id=OWNER)
 
     assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
@@ -325,7 +359,7 @@ def test_departed_approver_does_not_allow_self_approval_in_a_team():
 
 
 def test_requester_can_self_approve_in_a_single_member_project():
-    desk, _ = make_desk({OWNER: "owner"}, login_members={OWNER})
+    desk, _ = make_desk({OWNER: "owner"}, team_members={OWNER})
     result = click(desk, register(desk, requester_id=OWNER)["approve"], OWNER)
     assert result.accepted and result.reason == "recorded"
     assert result.self_approval and not result.manager_decision
@@ -333,7 +367,7 @@ def test_requester_can_self_approve_in_a_single_member_project():
 
 @pytest.mark.parametrize("choice", ["hold", "deny"])
 def test_sole_approver_requester_hold_or_deny_is_not_marked_as_self_approval(choice):
-    desk, _ = make_desk(login_members={OWNER})
+    desk, _ = make_desk(team_members={OWNER})
     ids = register(desk, requester_id=OWNER)
     result = click(desk, ids[choice], OWNER)
     assert result.accepted and result.reason == "recorded"

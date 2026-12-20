@@ -5,7 +5,7 @@
 
 1. custom_id 모양 — 정해진 모양이 아니면 거절(`bad_custom_id`)
 2. 대기 표 조회 — 없는 값이면 거절(`unknown_button`). 요청 ID·선택은 custom_id가 아니라 **대기 표에서** 읽는다
-3. 누른 사람 — 로그인 허용 목록으로 현재 팀원을 정하고, 그 안의 승인자와 관리자만 인정한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
+3. 누른 사람 — 로그인 허용·승인자·관리자 목록의 합집합에서 현재 소속을 확인한 팀원만 센다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
 4. 만료와 누름 시각 — 만료된 요청 또는 3초가 지난 상호작용은 거절
 5. 기록 — 같은 사람의 같은 선택은 한 번만(`duplicate`)
 
@@ -70,19 +70,23 @@ class ButtonDesk:
     """메모리에 둔 2차 승인 대기 표.
 
     호출 측은 요청자의 연결된 Discord ID와 검증된 상호작용의 ID를 전달한다.
-    approvers·administrators·login_members는 누를 때마다 현재 역할 목록을 돌려준다.
-    login_members가 현재 팀원 명단이며, 판정에는 팀원인 승인자·관리자만 포함한다.
+    approvers·administrators·login_members·team_members는 누를 때마다 현재 목록을 돌려준다.
+    team_members는 호출 측이 별도의 소속 기록에서 조회한 현재 팀원의 Discord ID다.
+    현직 팀장은 login_members에 없어도 팀원 수에 든다(D-124).
+    현재 소속이 확인되지 않은 ID는 세 등록 목록에 남아 있어도 판정에서 제외한다.
     """
 
     def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
                  now: Callable[[], datetime], *, login_members: Callable[[], Iterable[str]],
+                 team_members: Callable[[], Iterable[str]],
                  administrators: Callable[[], Mapping[str, str]]) -> None:
         if not SNOWFLAKE.fullmatch(bot_user_id):
             raise ValueError("봇 ID는 Discord 숫자 ID여야 합니다")
         self.bot_user_id, self._approvers, self._login_members = bot_user_id, approvers, login_members
-        self._administrators, self.now = administrators, now
+        self._administrators, self._team_members, self.now = administrators, team_members, now
         self._current_approvers()
         self._current_login_members()
+        self._current_team_members()
         self._current_administrators()
         self._buttons: dict[str, _Button] = {}
         self._pending: dict[str, _Pending] = {}
@@ -103,6 +107,9 @@ class ButtonDesk:
 
     def _current_login_members(self) -> set[str]:
         return self._validate_role_ids(self._login_members(), "로그인 허용 목록")
+
+    def _current_team_members(self) -> set[str]:
+        return self._validate_role_ids(self._team_members(), "현재 팀원")
 
     def _current_administrators(self) -> dict[str, str]:
         names = dict(self._administrators())
@@ -144,7 +151,9 @@ class ButtonDesk:
         uid = user_id if isinstance(user_id, str) else ""
         names = self._current_approvers()
         administrators = self._current_administrators()
-        roster = Roster(frozenset(self._current_login_members()), frozenset(names), frozenset(administrators))
+        registered = self._current_login_members() | names.keys() | administrators.keys()
+        members = registered & self._current_team_members()
+        roster = Roster(frozenset(members), frozenset(names), frozenset(administrators))
         authorization = decide_roster_approval(roster, p.requester_id, uid)
         if authorization.outcome != "approve":
             return self._refuse(rid, "not_allowed")
