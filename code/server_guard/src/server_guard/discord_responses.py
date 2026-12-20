@@ -195,6 +195,14 @@ class ResponseStore:
                 WHERE resource_id=? AND assignment=? AND phase IN ('open','confirmed')""",
                 (owner, resource_id, assignment)).rowcount == 1
 
+
+    def current_owner(self, resource_id: str) -> tuple[str, int] | None:
+        """응답 시점의 담당 계정과 담당 번호를 조회한다."""
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT owner,assignment FROM response_resources WHERE resource_id=?",
+                             (resource_id,)).fetchone()
+            return (row["owner"], row["assignment"]) if row and row["owner"] is not None else None
+
     def report_delivery(self, report_id: str, notice_id: str, channel_id: str, message_id: str) -> str:
         """봇의 보고를 보관한다. 이 기록 자체는 전달 증거가 아니다."""
         if not report_id or not notice_id or not _ID.fullmatch(channel_id) or not _ID.fullmatch(message_id):

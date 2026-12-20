@@ -133,6 +133,13 @@ class WatchStore:
             raise ValueError("invalid worker")
 
 
+    def lease_for(self, worker: str, generation: int) -> Lease | None:
+        """봇이 제시한 세대의 실제 만료 시각은 저장소에서 읽는다."""
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT * FROM watch_lease WHERE singleton=1 AND worker=? AND generation=?",
+                             (worker, generation)).fetchone()
+            return Lease(worker, generation, datetime.fromtimestamp(row["expires"], self.now().tzinfo)) if row else None
+
     def tick(self, worker: str, lease: Lease | None, *, discord_connected: bool) -> Lease | None:
         """호출 측이 주기적으로 실행한다. 연결된 실행기만 갱신하거나 인수한다."""
         self._worker(worker)
@@ -231,3 +238,19 @@ def deliver_watch_notice(store: WatchStore, lease: Lease, notice: WatchNotice, d
             if notice.has_snooze else "확인하지 못한 자원이 있습니다. 운영 화면에서 이유를 확인해 주세요.")
     message = ExpiryNotice(notice_id, notice.resource, notice.kind, notice.day, assignment, text, dashboard_url)
     return delivery.deliver(message, destination)
+
+
+def prepare_snooze_button(store: WatchStore, notice: WatchNotice, *, expires: datetime,
+                          owner_of: Callable[[str], tuple[str, int] | None],
+                          version_of: Callable[[str], int | None]) -> str | None:
+    """현재 담당과 연결 버전을 확인한 방치 알림에만 버튼을 발급한다."""
+    if not notice.has_snooze or store.snoozed(notice.resource):
+        return None
+    try:
+        owner = owner_of(notice.resource)
+        version = version_of(owner[0]) if owner else None
+    except Exception:
+        return None
+    if not owner or version is None:
+        return None
+    return store.issue_snooze(notice.resource, owner[0], owner[1], version, expires)

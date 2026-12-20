@@ -216,6 +216,27 @@ class LinkStore:
                        (a["github_id"], version, "invalidate_pending_and_audit", now))
             return "linked"
 
+
+
+    def account_version(self, account: str) -> int | None:
+        """연결된 CPC 계정의 현재 버전. 연결이 없으면 버튼을 발급하지 않는다."""
+        if not self.login_enabled or not isinstance(account, str) or not account.isascii() or not account.isdecimal():
+            return None
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT a.version FROM link_accounts a
+                WHERE a.github_id=? AND EXISTS
+                (SELECT 1 FROM account_links l WHERE l.github_id=a.github_id)""", (account,)).fetchone()
+            return row["version"] if row else None
+
+    def linked_account(self, discord_id: str):
+        """현재 연결과 버전을 읽는다. 봇이 전달한 CPC 계정은 신뢰하지 않는다."""
+        from .discord_responses import LinkedAccount
+        if not self.login_enabled or not isinstance(discord_id, str) or not _ID.fullmatch(discord_id):
+            return None
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT github_id,version FROM account_links WHERE discord_id=?", (discord_id,)).fetchone()
+            return LinkedAccount(str(row["github_id"]), row["version"]) if row else None
+
     def confirm_first_notice(self, evidence: NoticeEvidence) -> bool:
         """서비스의 독립 조회기가 메시지·작성자·계정·버전을 확인한 뒤에만 기록한다."""
         if not _ID.fullmatch(evidence.channel_id) or not _ID.fullmatch(evidence.message_id): return False
@@ -260,24 +281,6 @@ class AuthenticatedLinkFlow:
     def begin_reauth(self, attempt_id: str, session: str) -> str | None:
         return self.store.begin_reauth(attempt_id, self._user_id(session), session)
 
-
-    def claim_reauth(self, state: str, session: str) -> str | None:
-        """OAuth 교환 전에 상태를 한 번만 내부 확인값으로 바꾼다."""
-        if not state or not session or not self.login_enabled:
-            return None
-        claim = secrets.token_urlsafe(32)
-        with closing(self._connect()) as db, db:
-            changed = db.execute("""UPDATE link_attempts SET state_hash=?
-                WHERE state_hash=? AND session_hash=? AND status='dm_confirmed' AND expires>?""",
-                (_digest(claim), _digest(state), _digest(session), self.now().timestamp())).rowcount
-            return claim if changed == 1 else None
-
-
-    def discard_reauth(self, claim: str, session: str) -> None:
-        """실패한 교환의 내부 확인값을 폐기한다."""
-        with closing(self._connect()) as db, db:
-            db.execute("""UPDATE link_attempts SET state_hash=NULL
-                WHERE state_hash=? AND session_hash=?""", (_digest(claim), _digest(session)))
 
     def finish_reauth(self, state: str, session: str, verified_github_id: int) -> str:
         try:
