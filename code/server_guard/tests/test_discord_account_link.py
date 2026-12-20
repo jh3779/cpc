@@ -222,3 +222,97 @@ def test_attempt_and_notice_survive_reopening(store):
     state = reopened.begin_reauth(a.attempt_id, 1, "session")
     assert reopened.finish_reauth(state, "session", 1) == "linked"
     assert not reopened.deletion_ready(1)
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.uid = 1
+
+    def exchange(self, code, redirect_uri):
+        return "fake-token"
+
+    def user(self, token):
+        return self.uid, "test-user"
+
+
+@pytest.fixture
+def authenticated(store, tmp_path):
+    from server_guard.discord_account_link import AuthenticatedLinkFlow
+    from server_guard.web_auth import WebAuth
+
+    s, clock, policy = store
+    gh = FakeGitHub()
+    auth = WebAuth(enabled=True, db_path=tmp_path / "web.db", client_id="test",
+                   allowed=frozenset({1, 2}), public_url="http://127.0.0.1", github=gh)
+    state, _ = auth.start_login()
+    _, session = auth.finish_login("fake-code", state, state)
+    return AuthenticatedLinkFlow(s, auth), session, gh, clock, policy
+
+
+def test_web_session_rechecked_after_logout(authenticated):
+    flow, session, _, clock, _ = authenticated
+    attempt = flow.start(session, A, kind="first")
+    confirm(flow.store, clock, attempt, A)
+    state = flow.begin_reauth(attempt.attempt_id, session)
+    flow.auth.logout(session)
+    with pytest.raises(ValueError):
+        flow.start(session, B, kind="first")
+    with pytest.raises(ValueError):
+        flow.begin_reauth(attempt.attempt_id, session)
+    assert flow.finish_reauth(state, session, 1) == "invalid_session"
+    assert rows(flow.store, "SELECT * FROM account_links") == []
+
+
+def test_web_session_expiry_blocks_completion(authenticated, monkeypatch):
+    import server_guard.web_auth as wa
+
+    flow, session, _, clock, _ = authenticated
+    attempt = flow.start(session, A, kind="first")
+    confirm(flow.store, clock, attempt, A)
+    state = flow.begin_reauth(attempt.attempt_id, session)
+    monkeypatch.setattr(wa, "_now", lambda: wa.datetime.now(wa.timezone.utc) + timedelta(days=30))
+    assert flow.finish_reauth(state, session, 1) == "invalid_session"
+    assert rows(flow.store, "SELECT * FROM account_links") == []
+
+
+def test_removed_allowlist_and_different_identity_fail_closed(authenticated):
+    flow, session, _, clock, _ = authenticated
+    attempt = flow.start(session, A, kind="first")
+    confirm(flow.store, clock, attempt, A)
+    state = flow.begin_reauth(attempt.attempt_id, session)
+    assert flow.finish_reauth(state, session, 2) == "wrong_github"
+    flow.auth.allowed = frozenset()
+    assert flow.finish_reauth(state, session, 1) == "invalid_session"
+    assert rows(flow.store, "SELECT * FROM account_links") == []
+
+
+def test_new_web_session_cannot_finish_old_attempt(authenticated):
+    flow, session, _, clock, _ = authenticated
+    attempt = flow.start(session, A, kind="first")
+    confirm(flow.store, clock, attempt, A)
+    state = flow.begin_reauth(attempt.attempt_id, session)
+    login_state, _ = flow.auth.start_login()
+    _, other_session = flow.auth.finish_login("fake-code", login_state, login_state)
+    assert flow.finish_reauth(state, other_session, 1) == "invalid_state"
+    assert flow.finish_reauth(state, session, 1) == "linked"
+
+
+@pytest.mark.parametrize("failure", ["view", "notice"])
+def test_unavailable_verification_does_not_authorize(authenticated, failure):
+    flow, session, _, clock, _ = authenticated
+
+    def unavailable(_):
+        raise OSError("unavailable")
+
+    attempt = flow.start(session, A, kind="first")
+    confirm(flow.store, clock, attempt, A)
+    state = flow.begin_reauth(attempt.attempt_id, session)
+    if failure == "view":
+        flow.store.can_view_team = unavailable
+        assert flow.finish_reauth(state, session, 1) == "verification_unavailable"
+        assert rows(flow.store, "SELECT * FROM account_links") == []
+    else:
+        assert flow.finish_reauth(state, session, 1) == "linked"
+        flow.store.verify_notice = unavailable
+        assert not flow.store.confirm_first_notice(NoticeEvidence(1, 1, CHANNEL, MESSAGE))
+        assert not flow.store.deletion_ready(1)

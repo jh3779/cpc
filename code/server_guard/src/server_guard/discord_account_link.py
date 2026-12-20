@@ -14,6 +14,10 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from server_guard.web_auth import WebAuth
 
 _ID = re.compile(r"[0-9]{15,20}")
 _EPOCH_MS = 1420070400000
@@ -212,3 +216,36 @@ class LinkStore:
             row = db.execute("SELECT notice_confirmed FROM link_accounts WHERE github_id=?", (github_id,)).fetchone()
         return bool(row and row["notice_confirmed"] is not None
                     and self.now().timestamp() >= row["notice_confirmed"] + timedelta(hours=24).total_seconds())
+
+
+class AuthenticatedLinkFlow:
+    """웹 세션을 매 단계 확인하는 오프라인 연결 경계. HTTP 경로는 등록하지 않는다.
+
+    재인증 ID는 별도 OAuth 콜백이 새로 검증한 결과만 전달해야 한다.
+    """
+    def __init__(self, store: LinkStore, auth: WebAuth) -> None:
+        self.store, self.auth = store, auth
+
+    def _user_id(self, session: str | None) -> int:
+        if not self.auth.enabled or not session:
+            raise ValueError("authenticated session required")
+        user = self.auth.user_for(session)
+        if user is None:
+            raise ValueError("authenticated session required")
+        return user.github_id
+
+    def start(self, session: str, new_id: str, *, kind: str,
+              old_id: str | None = None) -> LinkAttempt:
+        return self.store.start(self._user_id(session), session, new_id, kind=kind, old_id=old_id)
+
+    def begin_reauth(self, attempt_id: str, session: str) -> str | None:
+        return self.store.begin_reauth(attempt_id, self._user_id(session), session)
+
+    def finish_reauth(self, state: str, session: str, verified_github_id: int) -> str:
+        try:
+            user_id = self._user_id(session)
+        except ValueError:
+            return "invalid_session"
+        if user_id != verified_github_id:
+            return "wrong_github"
+        return self.store.finish_reauth(state, session, verified_github_id)
