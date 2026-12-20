@@ -15,6 +15,7 @@ from server_guard.discord_buttons import (CUSTOM_ID_MAX, EPHEMERAL, ButtonDesk, 
 BOT = "700000000000000002"
 OWNER = "700000000000000011"
 OWNER2 = "700000000000000012"
+REQUESTER = "700000000000000013"
 OUTSIDER = "700000000000000099"
 T0 = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
 
@@ -30,7 +31,7 @@ class Clock:
 def make_desk(allow=None, *, login_members=None, administrators=None, database=None) -> tuple[ButtonDesk, Clock]:
     clock = Clock()
     approvers = allow if allow is not None else {OWNER: "owner"}
-    members = login_members if login_members is not None else approvers.keys()
+    members = login_members if login_members is not None else set(approvers) | {REQUESTER}
     managers = administrators if administrators is not None else {}
     return ButtonDesk(
         bot_user_id=BOT,
@@ -42,7 +43,7 @@ def make_desk(allow=None, *, login_members=None, administrators=None, database=N
     ), clock
 
 
-def register(desk: ButtonDesk, request_id: str = "req-1", minutes: int = 30, requester_id: str = OUTSIDER) -> dict[str, str]:
+def register(desk: ButtonDesk, request_id: str = "req-1", minutes: int = 30, requester_id: str = REQUESTER) -> dict[str, str]:
     return desk.register(request_id, ("approve", "hold", "deny"), requester_id=requester_id, expires_at=T0 + timedelta(minutes=minutes))
 
 
@@ -285,6 +286,46 @@ def test_requester_as_only_administrator_must_wait_for_another_approver():
     assert not result.manager_decision and not result.self_approval
 
 
+def test_departed_approver_cannot_decide():
+    members = {OWNER, OWNER2, OUTSIDER}
+    desk, _ = make_desk({OWNER2: "owner2", OUTSIDER: "departed"}, login_members=members)
+    ids = register(desk, requester_id=OWNER)
+    members.remove(OUTSIDER)
+
+    assert click(desk, ids["approve"], OUTSIDER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+    assert click(desk, ids["approve"], OWNER2).reason == "recorded"
+
+
+def test_departed_administrator_cannot_decide():
+    desk, _ = make_desk(
+        {OWNER: "owner"}, login_members={OWNER, OWNER2}, administrators={OUTSIDER: "departed"}
+    )
+    ids = register(desk, requester_id=OWNER)
+
+    assert click(desk, ids["approve"], OUTSIDER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+
+
+def test_departed_approver_does_not_block_current_administrator():
+    desk, _ = make_desk(
+        {OWNER: "owner", OUTSIDER: "departed"}, login_members={OWNER, OWNER2}, administrators={OWNER2: "admin"}
+    )
+    ids = register(desk, requester_id=OWNER)
+
+    result = click(desk, ids["approve"], OWNER2)
+    assert result.reason == "recorded" and result.manager_decision and not result.self_approval
+    assert desk.answer("req-1") == ("approve", "admin")
+
+
+def test_departed_approver_does_not_allow_self_approval_in_a_team():
+    desk, _ = make_desk({OWNER: "owner", OUTSIDER: "departed"}, login_members={OWNER, OWNER2})
+    ids = register(desk, requester_id=OWNER)
+
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+
+
 def test_requester_can_self_approve_in_a_single_member_project():
     desk, _ = make_desk({OWNER: "owner"}, login_members={OWNER})
     result = click(desk, register(desk, requester_id=OWNER)["approve"], OWNER)
@@ -294,7 +335,7 @@ def test_requester_can_self_approve_in_a_single_member_project():
 
 @pytest.mark.parametrize("choice", ["hold", "deny"])
 def test_sole_approver_requester_hold_or_deny_is_not_marked_as_self_approval(choice):
-    desk, _ = make_desk()
+    desk, _ = make_desk(login_members={OWNER})
     ids = register(desk, requester_id=OWNER)
     result = click(desk, ids[choice], OWNER)
     assert result.accepted and result.reason == "recorded"
@@ -337,11 +378,41 @@ def test_refusal_notes_are_capped():
     assert len(desk.notes) == NOTES_MAX
 
 
-def test_role_lookup_runs_outside_the_write_lock(tmp_path):
+def test_unknown_button_skips_role_lookup():
+    desk, _ = make_desk()
+    ids = register(desk)
+    unregistered_id = ids["approve"][:-1] + ("B" if ids["approve"].endswith("A") else "A")
+
+    def unexpected_lookup():
+        pytest.fail("미등록 버튼에 역할을 조회했습니다")
+
+    desk._approvers = desk._administrators = desk._login_members = unexpected_lookup
+    try:
+        assert click(desk, unregistered_id, OWNER).reason == "unknown_button"
+    finally:
+        desk.close()
+
+
+def test_file_database_is_rejected_without_posix(tmp_path, monkeypatch):
+    database = tmp_path / "buttons.sqlite3"
+    with monkeypatch.context() as platform:
+        platform.setattr(os, "name", "nt")
+        with pytest.raises(ValueError, match="POSIX"):
+            make_desk(database=database)
+    assert not database.exists()
+
+
+@pytest.fixture
+def database(tmp_path):
+    if os.name != "posix":
+        pytest.skip("버튼 DB 파일 저장은 POSIX 전용입니다")
+    return tmp_path / "buttons.sqlite3"
+
+
+def test_role_lookup_runs_outside_the_write_lock(database):
     # 한 누름의 역할 조회가 오래 걸려도 같은 파일을 쓰는 다른 누름은 「database is locked」 없이 처리된다
     import threading
 
-    database = tmp_path / "buttons.sqlite3"
     roles = {OWNER: "owner", OWNER2: "owner2"}
     slow, _ = make_desk(roles, database=database)
     ids = register(slow)
@@ -380,9 +451,7 @@ def test_role_function_may_read_the_desk_without_deadlock():
     assert not worker.is_alive() and out["r"].reason == "recorded"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="파일 권한 비트는 POSIX에서만 의미가 있다")
-def test_database_file_is_owner_only(tmp_path):
-    database = tmp_path / "buttons.sqlite3"
+def test_database_file_is_owner_only(database):
     desk, _ = make_desk(database=database)
     try:
         ids = register(desk)
@@ -404,15 +473,14 @@ def test_default_desk_is_in_memory_and_creates_no_file(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_decision_survives_reopen_with_flags_and_first_click_still_wins(tmp_path):
-    database = tmp_path / "buttons.sqlite3"
-    desk, _ = make_desk({OWNER: "owner"}, database=database)
+def test_decision_survives_reopen_with_flags_and_first_click_still_wins(database):
+    desk, _ = make_desk({OWNER: "owner"}, login_members={OWNER}, database=database)
     ids = register(desk, requester_id=OWNER)
     first = click(desk, ids["approve"], OWNER)
     desk.close()
     assert first.reason == "recorded" and first.self_approval
 
-    desk, _ = make_desk({OWNER: "owner"}, database=database)
+    desk, _ = make_desk({OWNER: "owner"}, login_members={OWNER}, database=database)
     try:
         assert desk.answer("req-1") == ("approve", "owner")
         again = click(desk, ids["approve"], OWNER)
@@ -424,8 +492,7 @@ def test_decision_survives_reopen_with_flags_and_first_click_still_wins(tmp_path
         desk.close()
 
 
-def test_manager_decision_flag_is_kept_after_reopen(tmp_path):
-    database = tmp_path / "buttons.sqlite3"
+def test_manager_decision_flag_is_kept_after_reopen(database):
     roles = dict(allow={OWNER: "owner"}, login_members={OWNER, OWNER2}, administrators={OWNER2: "admin"})
     desk, _ = make_desk(**roles, database=database)
     ids = register(desk, requester_id=OWNER)
@@ -440,8 +507,7 @@ def test_manager_decision_flag_is_kept_after_reopen(tmp_path):
         desk.close()
 
 
-def test_roles_are_not_stored_and_expiry_still_applies_after_reopen(tmp_path):
-    database = tmp_path / "buttons.sqlite3"
+def test_roles_are_not_stored_and_expiry_still_applies_after_reopen(database):
     desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
     ids = register(desk)
     assert click(desk, ids["approve"], OWNER).reason == "recorded"
@@ -466,10 +532,9 @@ def _click_in_process(database, custom_id, user_id, ready, results):
         desk.close()
 
 
-def test_concurrent_processes_record_one_decision_and_reopen(tmp_path):
+def test_concurrent_processes_record_one_decision_and_reopen(database):
     import multiprocessing
 
-    database = tmp_path / "buttons.sqlite3"
     desk, _ = make_desk({OWNER: "owner", OWNER2: "owner2"}, database=database)
     ids = register(desk)
     desk.close()

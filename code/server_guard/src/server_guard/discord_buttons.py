@@ -5,7 +5,7 @@
 
 1. custom_id 모양 — 정해진 모양이 아니면 거절(`bad_custom_id`)
 2. 대기 표 조회 — 없는 값이면 거절(`unknown_button`). 요청 ID·선택은 custom_id가 아니라 **대기 표에서** 읽는다
-3. 누른 사람 — 로그인 허용 목록·승인자 목록·관리자 목록의 합집합으로 현재 팀원 수를 계산한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
+3. 누른 사람 — 로그인 허용 목록으로 현재 팀원을 정하고, 그 안의 승인자와 관리자만 인정한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
 4. 만료와 누름 시각 — 만료된 요청 또는 3초가 지난 상호작용은 거절. 이 컴퓨터 시계가 Discord보다 조금 느린 경우를 위해 미래 쪽은 1초까지 받는다
 5. 기록 — 같은 사람의 같은 선택은 한 번만(`duplicate`)
 
@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, Iterable, Mapping
+
+from .approval_roles import Roster, decide_roster_approval
 
 CUSTOM_ID_MAX = 100                                  # Discord 버튼 custom_id 길이 한도
 EPHEMERAL = 1 << 6                                   # 메시지 플래그: 누른 사람에게만 보임
@@ -62,10 +65,10 @@ class ButtonDesk:
 
     호출 측은 요청자의 연결된 Discord ID와 검증된 상호작용의 ID를 전달한다.
     approvers·administrators·login_members는 누를 때마다 현재 역할 목록을 돌려준다(저장하지 않는다).
-    팀원 수는 로그인 허용 목록·승인자·관리자 ID의 합집합으로 계산한다.
+    login_members가 현재 팀원 명단이며, 판정에는 팀원인 승인자·관리자만 포함한다.
 
     경로를 주면 같은 호스트의 작업자가 같은 파일을 쓸 수 있고, 다시 열어도 유효 기간 안의 확정 응답을 읽는다.
-    파일은 소유자만 읽고 쓸 수 있게(0600) 둔다.
+    파일 저장은 POSIX 전용이며, 파일의 접근 권한을 0600으로 제한한다.
     누름 판정과 「첫 유효 응답 확정」은 한 쓰기 트랜잭션(`BEGIN IMMEDIATE`)에서 처리하므로
     서로 다른 프로세스가 동시에 눌러도 확정은 하나뿐이다. 역할 목록은 쓰기 잠금을 잡기 **전에** 읽는다 —
     역할 조회가 느려도 다른 누름의 쓰기를 막지 않고, 역할 함수가 이 객체를 다시 불러도 멈추지 않는다.
@@ -77,6 +80,8 @@ class ButtonDesk:
                  administrators: Callable[[], Mapping[str, str]], database: Path | None = None) -> None:
         if not SNOWFLAKE.fullmatch(bot_user_id):
             raise ValueError("봇 ID는 Discord 숫자 ID여야 합니다")
+        if database is not None and os.name != "posix":
+            raise ValueError("버튼 DB 파일 저장은 POSIX에서만 지원합니다")
         self.bot_user_id, self._approvers, self._login_members = bot_user_id, approvers, login_members
         self._administrators, self.now = administrators, now
         self._current_approvers()
@@ -86,6 +91,8 @@ class ButtonDesk:
         if database is not None:                     # 같은 컴퓨터의 다른 사용자가 요청·응답자 정보를 읽지 못하게
             os.close(os.open(database, os.O_RDWR | os.O_CREAT, 0o600))
             os.chmod(database, 0o600)
+            if stat.S_IMODE(database.stat().st_mode) != 0o600:
+                raise PermissionError("버튼 DB 파일 권한은 0600이어야 합니다")
         self._db = sqlite3.connect(database or ":memory:", timeout=1, check_same_thread=False, isolation_level=None)
         self._db.executescript("""
             PRAGMA foreign_keys = ON;
@@ -183,11 +190,17 @@ class ButtonDesk:
     def click(self, custom_id: Any, user_id: Any, *, interaction_id: str) -> ClickResult:
         if not isinstance(custom_id, str) or len(custom_id) > CUSTOM_ID_MAX or not _CUSTOM_ID.fullmatch(custom_id):
             return self._refuse("-", "bad_custom_id")
+        with self._lock:
+            button_exists = self._db.execute(
+                "SELECT 1 FROM buttons WHERE custom_id = ?", (custom_id,),
+            ).fetchone()
+        if button_exists is None:
+            return self._refuse("-", "unknown_button")
         # 역할은 쓰기 잠금 밖에서 읽는다 — 느린 역할 조회가 다른 누름을 「database is locked」로 만들지 않게.
         # 누를 때마다 현재 목록으로 판정하는 규칙은 같다(읽은 뒤 바뀐 역할은 다음 누름부터 반영).
         names = self._current_approvers()
         administrators = self._current_administrators()
-        members = self._current_login_members() | set(names) | set(administrators)
+        roster = Roster(frozenset(self._current_login_members()), frozenset(names), frozenset(administrators))
         with self._write() as db:                    # 판정과 확정을 한 트랜잭션에서 — 동시에 눌러도 확정은 하나
             row = db.execute(
                 "SELECT b.request_id, b.choice, r.expires_at, r.requester_id, r.choice, r.responder_id, "
@@ -201,20 +214,10 @@ class ButtonDesk:
              first_self_approval, first_manager_decision) = row
             expires_at = datetime.fromisoformat(expires_at)
             uid = user_id if isinstance(user_id, str) else ""
-            one_person_project = len(members) == 1
-            requester_is_sole_approver = (
-                not one_person_project and len(names) == 1 and requester_id in names
-            )
-            manager_decision = False
-            if uid == requester_id:
-                if not one_person_project or uid not in names:
-                    return self._refuse(rid, "not_allowed")
-            elif requester_is_sole_approver:
-                if uid not in administrators:
-                    return self._refuse(rid, "not_allowed")
-                manager_decision = True
-            elif uid not in names:
+            authorization = decide_roster_approval(roster, requester_id, uid)
+            if authorization.outcome != "approve":
                 return self._refuse(rid, "not_allowed")
+            manager_decision = authorization.code == "admin_decision"
             now = self.now()
             if now >= expires_at:
                 return self._refuse(rid, "expired")
@@ -231,11 +234,11 @@ class ButtonDesk:
                     return ClickResult(True, "duplicate", rid, choice,
                                        bool(first_self_approval), bool(first_manager_decision))
                 return self._refuse(rid, "already_decided")
-            self_approval = uid == requester_id and choice == "approve"
+            self_approval = authorization.code == "self_approval_sole_member" and choice == "approve"
             updated = db.execute(
                 "UPDATE button_requests SET choice = ?, responder_id = ?, responder_name = ?, "
                 "self_approval = ?, manager_decision = ? WHERE request_id = ? AND choice IS NULL",
-                (choice, uid, names[uid] if uid in names else administrators[uid],
+                (choice, uid, administrators[uid] if manager_decision else names[uid],
                  int(self_approval), int(manager_decision), rid),
             )
             if updated.rowcount != 1:
