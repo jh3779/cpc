@@ -32,6 +32,7 @@ from .approval_roles import Roster, decide_roster_approval
 CUSTOM_ID_MAX = 100                                  # Discord 버튼 custom_id 길이 한도
 EPHEMERAL = 1 << 6                                   # 메시지 플래그: 누른 사람에게만 보임
 SNOWFLAKE = re.compile(r"^\d{15,20}$")               # discord_channel.SNOWFLAKE와 같은 모양
+_ACCOUNT_ID = re.compile(r"github:[1-9][0-9]*")           # web_auth의 승인 정책 계정 표현
 _PREFIX = "cpc:v1:"
 _CUSTOM_ID = re.compile(r"^cpc:v1:[A-Za-z0-9_\-]{22}$")   # secrets.token_urlsafe(16) = 22자
 _DISCORD_EPOCH = datetime(2015, 1, 1, tzinfo=timezone.utc)
@@ -63,14 +64,16 @@ class ClickResult:
 class ButtonDesk:
     """2차 승인 대기 표. 기본은 메모리이고, `database`에 경로를 주면 SQLite 파일에 둔다.
 
-    호출 측은 요청자의 연결된 Discord ID와 검증된 상호작용의 ID를 전달한다.
+    호출 측은 요청자의 CPC 계정 ID(github:<숫자>)와 검증된 Discord 상호작용 ID를 전달한다.
+    account_for_discord는 누른 Discord 사용자의 검증된 연결을 CPC 계정 ID로 읽고,
+    연결을 확인할 수 없으면 None을 돌려준다. 모든 역할과 소속 명단은 CPC 계정 기준이다.
     approvers·administrators·login_members·team_members는 누를 때마다 현재 목록을 돌려준다(저장하지 않는다).
-    team_members는 호출 측이 별도의 소속 기록에서 조회한 현재 팀원의 Discord ID다.
+    team_members는 Discord를 연결하지 않은 사람도 포함하는 현재 팀 소속 명단이다.
     현직 팀장은 login_members에 없어도 팀원 수에 든다(D-124).
     현재 소속이 확인되지 않은 ID는 세 등록 목록에 남아 있어도 판정에서 제외한다.
 
     경로를 주면 같은 호스트의 작업자가 같은 파일을 쓸 수 있고, 다시 열어도 유효 기간 안의 확정 응답을 읽는다.
-    파일 저장은 POSIX 전용이며, 파일의 접근 권한을 0600으로 제한한다.
+    파일 저장은 POSIX 전용이며, 파일의 접근 권한을 0600으로 제한한다. 이전 초안의 Discord ID 행은 응답으로 읽지 않는다.
     누름 판정과 「첫 유효 응답 확정」은 한 쓰기 트랜잭션(`BEGIN IMMEDIATE`)에서 처리하므로
     서로 다른 프로세스가 동시에 눌러도 확정은 하나뿐이다. 역할 목록은 쓰기 잠금을 잡기 **전에** 읽는다 —
     역할 조회가 느려도 다른 누름의 쓰기를 막지 않고, 역할 함수가 이 객체를 다시 불러도 멈추지 않는다.
@@ -80,6 +83,7 @@ class ButtonDesk:
     def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
                  now: Callable[[], datetime], *, login_members: Callable[[], Iterable[str]],
                  team_members: Callable[[], Iterable[str]],
+                 account_for_discord: Callable[[str], str | None],
                  administrators: Callable[[], Mapping[str, str]], database: Path | None = None) -> None:
         if not SNOWFLAKE.fullmatch(bot_user_id):
             raise ValueError("봇 ID는 Discord 숫자 ID여야 합니다")
@@ -87,6 +91,7 @@ class ButtonDesk:
             raise ValueError("버튼 DB 파일 저장은 POSIX에서만 지원합니다")
         self.bot_user_id, self._approvers, self._login_members = bot_user_id, approvers, login_members
         self._administrators, self._team_members, self.now = administrators, team_members, now
+        self._account_for_discord = account_for_discord
         self._current_approvers()
         self._current_login_members()
         self._current_team_members()
@@ -140,10 +145,10 @@ class ButtonDesk:
 
     def _validate_role_ids(self, ids: Iterable[str], role: str) -> set[str]:
         if isinstance(ids, (str, bytes)):
-            raise ValueError(f"{role} 목록은 Discord 사용자 ID의 묶음이어야 합니다")
+            raise ValueError(f"{role} 목록은 CPC 계정 ID의 묶음이어야 합니다")
         values = set(ids)
-        if self.bot_user_id in values or any(not isinstance(uid, str) or not SNOWFLAKE.fullmatch(uid) for uid in values):
-            raise ValueError(f"{role}는 봇을 제외한 Discord 숫자 ID여야 합니다")
+        if any(not isinstance(uid, str) or not _ACCOUNT_ID.fullmatch(uid) for uid in values):
+            raise ValueError(f"{role}는 github:<숫자> 형식의 CPC 계정 ID여야 합니다")
         return values
 
     def _current_approvers(self) -> dict[str, str]:
@@ -157,6 +162,12 @@ class ButtonDesk:
     def _current_team_members(self) -> set[str]:
         return self._validate_role_ids(self._team_members(), "현재 팀원")
 
+    def _responder_account(self, discord_id: Any) -> str | None:
+        if not isinstance(discord_id, str) or not SNOWFLAKE.fullmatch(discord_id) or discord_id == self.bot_user_id:
+            return None
+        account = self._account_for_discord(discord_id)
+        return account if isinstance(account, str) and _ACCOUNT_ID.fullmatch(account) else None
+
     def _current_administrators(self) -> dict[str, str]:
         names = dict(self._administrators())
         self._validate_role_ids(names, "관리자")
@@ -166,8 +177,8 @@ class ButtonDesk:
     def register(self, request_id: str, choices: Iterable[str], *, requester_id: str,
                  expires_at: datetime) -> dict[str, str]:
         """요청 하나의 버튼들을 대기 표에 적고 {선택: custom_id}를 돌려준다."""
-        if not SNOWFLAKE.fullmatch(requester_id) or requester_id == self.bot_user_id:
-            raise ValueError("요청자는 연결된 Discord 사용자여야 합니다")
+        if not isinstance(requester_id, str) or not _ACCOUNT_ID.fullmatch(requester_id):
+            raise ValueError("요청자는 CPC 계정 ID여야 합니다")
         choices = tuple(choices)
         if not choices or any(c not in CHOICES for c in choices) or len(set(choices)) != len(choices):
             raise ValueError("선택은 approve·hold·deny 중에서 겹치지 않게 골라야 합니다")
@@ -198,11 +209,14 @@ class ButtonDesk:
         if not isinstance(custom_id, str) or len(custom_id) > CUSTOM_ID_MAX or not _CUSTOM_ID.fullmatch(custom_id):
             return self._refuse("-", "bad_custom_id")
         with self._lock:
-            button_exists = self._db.execute(
-                "SELECT 1 FROM buttons WHERE custom_id = ?", (custom_id,),
+            button = self._db.execute(
+                "SELECT request_id FROM buttons WHERE custom_id = ?", (custom_id,),
             ).fetchone()
-        if button_exists is None:
+        if button is None:
             return self._refuse("-", "unknown_button")
+        uid = self._responder_account(user_id)
+        if uid is None:
+            return self._refuse(button[0], "not_allowed")
         # 역할은 쓰기 잠금 밖에서 읽는다 — 느린 역할 조회가 다른 누름을 「database is locked」로 만들지 않게.
         # 누를 때마다 현재 목록으로 판정하는 규칙은 같다(읽은 뒤 바뀐 역할은 다음 누름부터 반영).
         names = self._current_approvers()
@@ -222,7 +236,6 @@ class ButtonDesk:
             (rid, choice, expires_at, requester_id, first_choice, first_user,
              first_self_approval, first_manager_decision) = row
             expires_at = datetime.fromisoformat(expires_at)
-            uid = user_id if isinstance(user_id, str) else ""
             authorization = decide_roster_approval(roster, requester_id, uid)
             if authorization.outcome != "approve":
                 return self._refuse(rid, "not_allowed")
@@ -262,12 +275,15 @@ class ButtonDesk:
     def answer(self, request_id: str) -> tuple[str, str] | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT choice, responder_name, expires_at FROM button_requests WHERE request_id = ?",
+                "SELECT choice, responder_name, expires_at, requester_id, responder_id FROM button_requests WHERE request_id = ?",
                 (request_id,),
             ).fetchone()
         if row is None or row[0] is None:
             return None
-        choice, responder_name, expires_at = row
+        choice, responder_name, expires_at, requester_id, responder_id = row
+        # 이전 초안의 Discord ID 행은 CPC 계정에 연결했다고 간주할 수 없다.
+        if not _ACCOUNT_ID.fullmatch(requester_id) or responder_id is None or not _ACCOUNT_ID.fullmatch(responder_id):
+            return None
         if self.now() >= datetime.fromisoformat(expires_at):
             return None                              # 만료 뒤에는 응답 없음(discord_channel.answer와 같음)
         return choice, responder_name
