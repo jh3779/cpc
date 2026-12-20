@@ -38,6 +38,7 @@
 | `pipeline.py` · `demo.py` | **통합 흐름**: 수집 → 판정(규칙/LLM) → 백업·복원 검사 → 승인 채널 → 중지·삭제(게이트) → 감사 기록. `python -m server_guard.demo`로 11개 자원 시연 → `results/demo_run.md`. 보존 기간 설정 승인 요청은 `retention_request`(되돌릴 수 없음으로 표시, 되돌릴 수 있는 조치는 `REVERSIBLE_ACTIONS` = 중지·다시 시작) |
 | `mcp_server.py` · `graph.py` | **MCP 서버**(승인 도구는 별도 승인자 서버에만)와 **LangGraph**(`interrupt()` 승인 대기·재시작 후 재개). `lg_cns` 환경에서 `tests/test_mcp_langgraph.py` 직접 실행 → `results/mcp_langgraph.md`. 실제 stdio 프로세스 연결은 `tests/test_mcp_stdio.py`(모의 L0, 아래 「MCP 클라이언트 연결」) |
 | `discord_channel.py` · `dashboard.py` | **Discord 승인 채널**(반응 기반, 모의 전송기로만 시험)과 **읽기 전용 대시보드 HTML**(자원 이름·태그·설명·근거·승인자 등 외부에서 온 값에는 점선 밑줄 「외부 입력」 표지와 상단 안내문, B-6 초안 — 코드가 쓰는 상수와 똑같은 값은 표지하지 않음, #328) → `results/discord_dashboard.md`, `results/dashboard_demo.html` |
+| `discord_watchdog.py` | S5 방치·확인 불가 알림 계획, 7일 재질문과 봇 임대의 로컬 모형. 실제 연결·전송·클라우드 실행은 별도 |
 | `discord_account_link.py` | S4 계정 연결 모의 원장. 인증된 세션·재로그인 신원과 채널 확인을 주입하며 실제 OAuth·Discord·삭제 게이트는 연결하지 않음 |
 | `discord_responses.py` · `discord_bot_api.py` | 만료 연장·유지 응답과 실행 확정의 조건부 기록, 인증 범위를 주입하는 봇 창구의 오프라인 시험 구현. 운영 저장소·웹 앱·실제 Discord 연결은 별도 |
 | `discord_notifications.py` | **Discord 만료 알림 전송과 전달 기록**. 전송기·채널 기록 조회기를 주입하고, SQLite에 전달 상태를 남겨 중복 전송을 방지하고 중단 뒤 기록을 복구 |

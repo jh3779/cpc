@@ -1,0 +1,233 @@
+"""방치 알림 계획과 봇 임대의 SQLite 모형. 실제 전송·클라우드 호출은 하지 않는다."""
+from __future__ import annotations
+
+import re
+import secrets
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
+
+from .discord_responses import LinkedAccount
+
+if TYPE_CHECKING:
+    from .ops_status import OpsReport
+
+IDLE_FOR = timedelta(days=3)
+SNOOZE_FOR = timedelta(days=7)
+RENEW_EVERY = timedelta(minutes=1)
+LEASE_FOR = timedelta(minutes=3)
+_KST = ZoneInfo("Asia/Seoul")
+_ID = re.compile(r"[0-9]{15,20}")
+_BUTTON = re.compile(r"cpc:idle:[A-Za-z0-9_-]{22}")
+_EPOCH_MS = 1420070400000
+
+
+@dataclass(frozen=True)
+class WatchNotice:
+    resource: str
+    kind: str
+    day: date
+    idle_days: int | None = None
+
+    @property
+    def has_snooze(self) -> bool:
+        return self.kind == "idle_candidate"
+
+
+@dataclass(frozen=True)
+class Lease:
+    worker: str
+    generation: int
+    expires: datetime
+
+
+class WatchStore:
+    """공유 SQLite 모형. 임대와 알림 응답은 별도 표에서 판정한다."""
+
+    def __init__(self, database: str, *, now: Callable[[], datetime]) -> None:
+        self.database, self.now = database, now
+        with closing(self._connect()) as db, db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS watch_lease (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    worker TEXT NOT NULL, generation INTEGER NOT NULL, expires REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS watch_heartbeat (
+                    worker TEXT PRIMARY KEY, seen REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS idle_snooze (
+                    resource TEXT PRIMARY KEY, until_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS idle_button (
+                    button TEXT PRIMARY KEY, resource TEXT NOT NULL, account TEXT NOT NULL,
+                    assignment INTEGER NOT NULL, link_version INTEGER NOT NULL,
+                    expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0
+                );
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database, timeout=5)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def snoozed(self, resource: str) -> bool:
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT until_at FROM idle_snooze WHERE resource=?", (resource,)).fetchone()
+            return bool(row and self.now().timestamp() < row[0])
+
+    def issue_snooze(self, resource: str, account: str, assignment: int,
+                     link_version: int, expires: datetime) -> str:
+        if not resource or not account or assignment < 1 or link_version < 1 or expires <= self.now():
+            raise ValueError("invalid idle button")
+        button = "cpc:idle:" + secrets.token_urlsafe(16)
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT INTO idle_button(button,resource,account,assignment,link_version,expires) VALUES (?,?,?,?,?,?)",
+                       (button, resource, account, assignment, link_version, expires.timestamp()))
+        return button
+
+    def snooze(self, button: str, discord_id: str, interaction_id: str, *,
+               account_of: Callable[[str], LinkedAccount | None],
+               owner_of: Callable[[str], tuple[str, int] | None]) -> str:
+        if not _BUTTON.fullmatch(button) or not _ID.fullmatch(discord_id) or not _ID.fullmatch(interaction_id):
+            return "invalid"
+        stamp = int(interaction_id)
+        now = self.now()
+        if stamp >= 1 << 64 or not 0 <= int(now.timestamp() * 1000) - (_EPOCH_MS + (stamp >> 22)) < 3000:
+            return "stale"
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            b = db.execute("SELECT * FROM idle_button WHERE button=?", (button,)).fetchone()
+            if not b or now.timestamp() >= b["expires"]:
+                return "expired"
+            try:
+                link, owner = account_of(discord_id), owner_of(b["resource"])
+                if not link or link.account != b["account"] or link.version != b["link_version"]:
+                    return "unlinked"
+                if owner != (b["account"], b["assignment"]):
+                    return "assignment_changed"
+            except Exception:
+                return "verification_unavailable"
+            if b["used"]:
+                return "duplicate"
+            previous = db.execute("SELECT until_at FROM idle_snooze WHERE resource=?", (b["resource"],)).fetchone()
+            if previous and previous[0] > now.timestamp():
+                return "already_snoozed"
+            db.execute("UPDATE idle_button SET used=1 WHERE button=?", (button,))
+            db.execute("""INSERT INTO idle_snooze VALUES (?,?) ON CONFLICT(resource)
+                DO UPDATE SET until_at=excluded.until_at""", (b["resource"], (now + SNOOZE_FOR).timestamp()))
+            return "snoozed"
+
+    def heartbeat(self, worker: str) -> None:
+        self._worker(worker)
+        with closing(self._connect()) as db, db:
+            db.execute("""INSERT INTO watch_heartbeat VALUES (?,?) ON CONFLICT(worker)
+                DO UPDATE SET seen=excluded.seen""", (worker, self.now().timestamp()))
+
+    @staticmethod
+    def _worker(worker: str) -> None:
+        if not isinstance(worker, str) or not worker or len(worker) > 80:
+            raise ValueError("invalid worker")
+
+
+    def tick(self, worker: str, lease: Lease | None, *, discord_connected: bool) -> Lease | None:
+        """호출 측이 주기적으로 실행한다. 연결된 실행기만 갱신하거나 인수한다."""
+        self._worker(worker)
+        if lease is not None and lease.worker != worker:
+            raise ValueError("lease belongs to another worker")
+        if discord_connected is not True:
+            return None
+        self.heartbeat(worker)
+        if lease is not None and self.active(lease):
+            if self.now() < lease.expires - LEASE_FOR + RENEW_EVERY:
+                return lease
+            renewed = self.renew(lease, discord_connected=True)
+            if renewed is not None:
+                return renewed
+        return self.acquire(worker, discord_connected=True)
+    def acquire(self, worker: str, *, discord_connected: bool) -> Lease | None:
+        self._worker(worker)
+        if discord_connected is not True:
+            return None
+        now = self.now()
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM watch_lease WHERE singleton=1").fetchone()
+            if row and row["expires"] > now.timestamp():
+                return None
+            generation = row["generation"] + 1 if row else 1
+            expires = now + LEASE_FOR
+            db.execute("""INSERT INTO watch_lease VALUES (1,?,?,?) ON CONFLICT(singleton)
+                DO UPDATE SET worker=excluded.worker,generation=excluded.generation,expires=excluded.expires""",
+                       (worker, generation, expires.timestamp()))
+            return Lease(worker, generation, expires)
+
+    def renew(self, lease: Lease, *, discord_connected: bool) -> Lease | None:
+        if discord_connected is not True:
+            return None
+        now = self.now()
+        expires = now + LEASE_FOR
+        with closing(self._connect()) as db, db:
+            changed = db.execute("""UPDATE watch_lease SET expires=? WHERE singleton=1
+                AND worker=? AND generation=? AND expires>?""",
+                (expires.timestamp(), lease.worker, lease.generation, now.timestamp())).rowcount
+            return Lease(lease.worker, lease.generation, expires) if changed == 1 else None
+
+    def active(self, lease: Lease) -> bool:
+        with closing(self._connect()) as db:
+            return db.execute("""SELECT 1 FROM watch_lease WHERE singleton=1 AND worker=?
+                AND generation=? AND expires>?""", (lease.worker, lease.generation, self.now().timestamp())).fetchone() is not None
+
+
+def collect_watch_status(cloud, now: datetime, *, idle_for: timedelta = IDLE_FOR) -> OpsReport:
+    from .ops_status import collect_ops_status
+    if idle_for <= timedelta(0):
+        raise ValueError("idle threshold must be positive")
+    return collect_ops_status(cloud, now, idle_for=idle_for)
+
+
+def plan_watch_notices(report: OpsReport, store: WatchStore, *, idle_for: timedelta = IDLE_FOR) -> tuple[WatchNotice, ...]:
+    """운영 현황의 판정을 알림으로 옮긴다. 확인 불가에는 응답 버튼을 붙이지 않는다."""
+    from .ops_status import AttentionCode
+    if idle_for <= timedelta(0) or report.idle_for != idle_for:
+        raise ValueError("invalid idle threshold")
+    day = report.taken_at.astimezone(_KST).date()
+    items = {(i.kind, i.id): i for i in report.items}
+    notices: dict[tuple[str, str], WatchNotice] = {}
+    for entry in report.attention:
+        resource = f"kind:{entry.kind}" if entry.whole_kind else f"{entry.kind}:{entry.target}"
+        for reason in entry.reasons:
+            if reason.code == AttentionCode.UNCHECKED:
+                notices[(resource, "unchecked")] = WatchNotice(resource, "unchecked", day)
+            elif reason.code == AttentionCode.IDLE_CANDIDATE and not entry.whole_kind:
+                item = items.get((entry.kind, entry.target))
+                if (item and item.kind == "instance" and item.state == "running"
+                        and item.last_activity_at is not None and item.idle_hours is not None
+                        and item.idle_hours * 3600 >= report.idle_for.total_seconds()
+                        and not store.snoozed(resource)):
+                    notices[(resource, "idle_candidate")] = WatchNotice(
+                        resource, "idle_candidate", day, item.idle_hours // 24)
+    return tuple(notices[k] for k in sorted(notices))
+
+
+def deliver_watch_notice(store: WatchStore, lease: Lease, notice: WatchNotice, delivery,
+                         destination, *, assignment: int, dashboard_url: str):
+    """활성 임대를 확인하고 기존 전송 원장에 맡긴다. 실제 전송기는 호출 측이 주입한다."""
+    import hashlib
+    import json
+    from .discord_notifications import ExpiryNotice
+
+    if notice.kind not in ("idle_candidate", "unchecked") or assignment < 1:
+        raise ValueError("invalid watch notice")
+    if not store.active(lease) or (notice.has_snooze and store.snoozed(notice.resource)):
+        return None
+    key = json.dumps([notice.resource, notice.kind, notice.day.isoformat(), assignment, destination.key],
+                     ensure_ascii=True, separators=(",", ":"))
+    notice_id = "watch-" + hashlib.sha256(key.encode()).hexdigest()
+    text = (f"마지막 활동 뒤 {notice.idle_days}일째 사용하지 않은 서버가 있습니다."
+            if notice.has_snooze else "확인하지 못한 자원이 있습니다. 운영 화면에서 이유를 확인해 주세요.")
+    message = ExpiryNotice(notice_id, notice.resource, notice.kind, notice.day, assignment, text, dashboard_url)
+    return delivery.deliver(message, destination)
