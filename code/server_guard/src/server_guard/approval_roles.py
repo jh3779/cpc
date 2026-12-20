@@ -1,8 +1,8 @@
 """삭제의 2차 승인을 누가 할 수 있는지 판정하는 순수 정책(WBS 5.1, 모의까지) — 요청자≠승인자, 1인 팀만 본인 승인.
 
 설계: `docs/02_technical-design/모듈-지도-설계안-20261210.md` 3-3절(D-108 ⑮~⑲, 11차 ㊶)과 D-119 ③④.
-이 모듈은 **어디에도 연결되지 않은 판정 함수**다 — 로그인·Discord·웹 서버가 이 함수를 부르도록 잇는 일은 뒤 단계 ⬜.
-**로그인을 켠 웹 서비스 전용**이다(D-119 ④의 적용 범위). 로그인을 끈 로컬 서버는 Discord 연결 정보가 없어 이 함수로 승인하면 늘 보류되므로 호출하지 않는다.
+Discord 버튼 검사와 역할 판정을 공유한다. 로그인·Discord Gateway·웹 서버와의 연결은 뒤 단계에서 다룬다.
+`decide_second_approval()`는 **로그인을 켠 웹 서비스 전용**이다(D-119 ④의 적용 범위). 로그인을 끈 로컬 서버는 Discord 연결 정보가 없어 이 함수로 승인하면 늘 보류되므로 호출하지 않는다.
 신원은 로그인 계정 문자열이고 **정규화하지 않는다**(대소문자·공백이 다르면 다른 사람, 빈 값은 모름).
 
 판정 규칙(위에서 아래로, 먼저 맞는 것):
@@ -55,6 +55,11 @@ def decide_second_approval(roster: Roster, requester: str, approver: str, discor
         return _hold("discord_unreadable")
     if not linked:
         return _hold("discord_not_linked")
+    return decide_roster_approval(roster, requester, approver)
+
+
+def decide_roster_approval(roster: Roster, requester: str, approver: str) -> RoleDecision:
+    """신원과 Discord 연결을 호출 측에서 확인한 뒤 팀 명단으로 응답 권한을 판정한다."""
     if not roster.members:
         return _hold("roster_empty")
     approvers = roster.approvers & roster.members                  # 팀을 떠난 사람이 목록에 남아 있어도 세지 않는다
