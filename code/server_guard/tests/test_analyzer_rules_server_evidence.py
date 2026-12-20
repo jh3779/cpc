@@ -79,6 +79,27 @@ def test_a_python_entry_truncated_at_the_read_limit_is_unknown(tmp_path):
     assert kind_of(root) == ("unknown", "unknown", "unknown")
 
 
+@pytest.mark.parametrize("tail", [
+    "",                                  # 상한 뒤도 문법상 완전한 주석뿐: 앞부분은 파싱되지만 다 읽지 못했다
+    "def broken(:\n",                    # 상한 뒤에 문법 오류: 앞부분만 파싱하면 놓친다
+])
+def test_review_a_python_entry_whose_parsable_prefix_hides_the_rest_is_unknown(tmp_path, tail):
+    """자동 리뷰(#405 `bb3327cf`): 잘린 앞부분이 주석으로 끝나 문법상 완전하면 파싱에 성공해 web_app이 됐다. 잘렸으면 내용과 상관없이 근거가 없다."""
+    source = "import flask\napp = flask.Flask(__name__)\n" + "# 설명\n" * 4_000 + tail
+    assert len(source) > 20_000
+    root = put(tmp_path, {"requirements.txt": "flask\n", "app.py": source})
+    assert kind_of(root) == ("unknown", "unknown", "unknown")
+
+
+def test_a_python_entry_exactly_at_the_read_limit_still_counts(tmp_path):
+    """경계: 상한(20,000자)에 꼭 맞는 파일은 잘리지 않았으므로 근거로 본다(잘림 판정이 정상 파일까지 막지 않는다)."""
+    head = "import flask\napp = flask.Flask(__name__)\n"
+    source = head + "#" * (20_000 - len(head) - 1) + "\n"
+    assert len(source) == 20_000
+    root = put(tmp_path, {"requirements.txt": "flask\n", "app.py": source})
+    assert kind_of(root)[:2] == ("web_app", "python")
+
+
 # ---- Node: 진입 파일이 서버를 띄워야 웹 앱이다 ----
 
 @pytest.mark.parametrize("source", [

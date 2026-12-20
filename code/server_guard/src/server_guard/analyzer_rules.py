@@ -202,7 +202,18 @@ def _rel(root: Path, path: Path) -> str:
 
 
 def _read_text(path: Path, root: Path) -> str:
-    """20KB까지만 읽는다. 키 파일(.env 등)은 열지 않는다(S0 2절 규칙 ⑥).
+    """20KB까지만 읽는다(아래 `_read_text_upto`의 상한 판)."""
+    return _read_text_upto(path, root, MAX_FILE_BYTES)
+
+
+def _read_text_whole(path: Path, root: Path) -> str | None:
+    """상한 안에 다 들어오면 전체를, 상한을 넘으면(잘림) None을 돌려준다. 잘린 앞부분만으로 판정하면 안 되는 검사(D-132 ① Python)용."""
+    text = _read_text_upto(path, root, MAX_FILE_BYTES + 1)
+    return None if len(text) > MAX_FILE_BYTES else text
+
+
+def _read_text_upto(path: Path, root: Path, limit: int) -> str:
+    """`limit` 글자까지만 읽는다. 키 파일(.env 등)은 열지 않는다(S0 2절 규칙 ⑥).
 
     심볼릭 링크 등으로 분석 루트 밖을 가리키는 경로는 읽지 않는다(외부 입력 경계, DEC-011).
     """
@@ -219,7 +230,7 @@ def _read_text(path: Path, root: Path) -> str:
         if fd is None:
             return ""
         with os.fdopen(fd, "r", encoding="utf-8", errors="ignore") as f:
-            return f.read(MAX_FILE_BYTES)
+            return f.read(limit)
     except OSError:
         return ""
 
@@ -338,8 +349,11 @@ def _has_server_evidence(root: Path, runtime: str, entry: Path, java_dep: Path |
 def _python_server_import(root: Path, entry: Path) -> bool:
     """Python 진입 파일이 웹 서버 프레임워크를 **가져오는가**(D-132). 문법 트리로 `import`·`from … import`만 보므로 주석·문자열·변수 이름 속 문구는 근거가 아니다.
     상대 가져오기(`from .app import app`)는 이 파일만으로 무엇인지 모르므로 근거로 보지 않는다. 파일이 상한(20KB)에서 잘렸거나 문법 오류면 근거 없음."""
+    source = _read_text_whole(entry, root)
+    if source is None:                                                    # 상한을 넘어 잘렸다: 읽힌 앞부분이 문법상 완전해도 근거로 보지 않는다
+        return False
     try:
-        tree = ast.parse(_read_text(entry, root))
+        tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return False
     for node in ast.walk(tree):
