@@ -28,7 +28,7 @@ from mcp_types import ToolAnnotations
 from .audit import AuditLog, FileAuditLog
 from .backup import BackupVerifier
 from .demo import build_world
-from .executor import STOP_AUDIT_EVENTS, DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop_traced as raw_execute_stop, resume, stop_denial
+from .executor import INTENT_EVENT, STOP_AUDIT_EVENTS, STOP_INTENT_CODE, DurableIntentLog, IntentLog, execute_delete as gated_execute_delete, execute_stop_traced as raw_execute_stop, resume, stop_denial
 from .gate import Approval, Ledger
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, format_request
 from .provider_profile import AWS, ProviderProfile
@@ -211,6 +211,9 @@ def _tool_execute_stop(session: GuardSession, resource_id: str, request_id: str)
     if code:
         session.audit.append("denied", request_id=request_id, resource_id=resource_id, code=code)
         return {"outcome": "DENIED", "code": code}
+    # 승인 발급 기록은 앞선 다른 도구(`submit_approval`)가 남겼다 — 이 도구 안에서 원장 쓰기를 확인한 뒤에만 부른다(D-123 ④·⑩ ㉢).
+    # 저장하지 못하면 예외로 멈춰 중지하지 않는다(승인은 쓰지 않은 채 남는다).
+    session.audit.append(INTENT_EVENT, request_id=request_id, resource_id=resource_id, code=STOP_INTENT_CODE)
     call = raw_execute_stop(session.cloud, resource_id)
     out = call.outcome
     session.audit.append(STOP_AUDIT_EVENTS[out], request_id=request_id, resource_id=resource_id, code=out,
