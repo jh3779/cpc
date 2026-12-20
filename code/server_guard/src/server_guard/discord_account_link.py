@@ -1,0 +1,214 @@
+"""Discord 계정 연결의 오프라인 서비스 모형.
+
+웹 세션과 GitHub 재로그인 결과는 신뢰된 서비스가 검증해 전달해야 한다.
+실제 OAuth, Discord, 운영 DB 및 삭제 게이트에는 연결하지 않는다.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+_ID = re.compile(r"[0-9]{15,20}")
+_EPOCH_MS = 1420070400000
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class LinkAttempt:
+    attempt_id: str
+    buttons: dict[str, str]
+
+
+@dataclass(frozen=True)
+class NoticeEvidence:
+    github_id: int
+    version: int
+    channel_id: str
+    message_id: str
+
+
+class LinkStore:
+    """시험용 연결 원장. 호출자는 세션과 OAuth 신원을 직접 검증한 서비스여야 한다."""
+
+    def __init__(self, database: Path, *, login_enabled: bool, now: Callable[[], datetime],
+                 can_view_team: Callable[[str], bool], emergency_open: Callable[[int], bool],
+                 verify_notice: Callable[[NoticeEvidence], bool]) -> None:
+        self.database, self.now = database, now
+        self.login_enabled = login_enabled
+        self.can_view_team, self.emergency_open = can_view_team, emergency_open
+        self.verify_notice = verify_notice
+        with closing(self._connect()) as db, db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS link_attempts (
+                    id TEXT PRIMARY KEY, github_id INTEGER NOT NULL, session_hash TEXT NOT NULL,
+                    kind TEXT NOT NULL, old_id TEXT, new_id TEXT NOT NULL, expires REAL NOT NULL,
+                    status TEXT NOT NULL, old_seen INTEGER NOT NULL DEFAULT 0,
+                    new_seen INTEGER NOT NULL DEFAULT 0, state_hash TEXT UNIQUE
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS active_link_attempt
+                    ON link_attempts(github_id) WHERE status IN ('pending','dm_confirmed');
+                CREATE TABLE IF NOT EXISTS link_buttons (
+                    token_hash TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, role TEXT NOT NULL,
+                    discord_id TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS account_links (
+                    discord_id TEXT PRIMARY KEY, github_id INTEGER NOT NULL, version INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS link_accounts (
+                    github_id INTEGER PRIMARY KEY, version INTEGER NOT NULL,
+                    notice_version INTEGER NOT NULL, notice_confirmed REAL
+                );
+                CREATE TABLE IF NOT EXISTS link_events (
+                    seq INTEGER PRIMARY KEY, github_id INTEGER NOT NULL, version INTEGER NOT NULL,
+                    event TEXT NOT NULL, at REAL NOT NULL
+                );
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database, timeout=5)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def start(self, github_id: int, session: str, new_id: str, *, kind: str,
+              old_id: str | None = None) -> LinkAttempt:
+        """github_id와 session은 인증된 웹 세션에서만 전달한다."""
+        if not self.login_enabled or type(github_id) is not int or github_id <= 0 or not session:
+            raise ValueError("authenticated session required")
+        if kind not in ("first", "add", "replace") or not _ID.fullmatch(new_id):
+            raise ValueError("invalid link request")
+        if kind == "first" and old_id is not None:
+            raise ValueError("first link has no old account")
+        if kind != "first" and (not old_id or not _ID.fullmatch(old_id) or old_id == new_id):
+            raise ValueError("old account required")
+        if kind != "first" and self.emergency_open(github_id) is not False:
+            raise ValueError("emergency approval open")
+        now = self.now()
+        aid = secrets.token_urlsafe(24)
+        buttons = {}
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            links = {r["discord_id"] for r in db.execute(
+                "SELECT discord_id FROM account_links WHERE github_id=?", (github_id,))}
+            if (kind == "first" and links) or (kind != "first" and old_id not in links):
+                raise ValueError("current link mismatch")
+            if new_id in links:
+                raise ValueError("already linked")
+            db.execute("""UPDATE link_attempts SET status='cancelled', state_hash=NULL
+                WHERE github_id=? AND status IN ('pending','dm_confirmed')""", (github_id,))
+            db.execute("""INSERT INTO link_attempts(id,github_id,session_hash,kind,old_id,new_id,expires,status)
+                VALUES (?,?,?,?,?,?,?,'pending')""",
+                (aid, github_id, _digest(session), kind, old_id, new_id, (now + timedelta(minutes=30)).timestamp()))
+            for role, uid in (("new", new_id), ("old", old_id)):
+                if uid is None: continue
+                token = secrets.token_urlsafe(32)
+                db.execute("INSERT INTO link_buttons(token_hash,attempt_id,role,discord_id) VALUES (?,?,?,?)",
+                           (_digest(token), aid, role, uid))
+                buttons[role] = token
+        return LinkAttempt(aid, buttons)
+
+    def confirm_dm(self, token: str, discord_id: str, interaction_id: str) -> str:
+        """봇이 전달한 누름을 확인한다. 이 단계만으로 연결을 확정하지 않는다."""
+        if not token or not _ID.fullmatch(discord_id) or not _ID.fullmatch(interaction_id):
+            return "invalid"
+        stamp = int(interaction_id)
+        if stamp >= 1 << 64: return "stale"
+        now = self.now()
+        age = int(now.timestamp() * 1000) - (_EPOCH_MS + (stamp >> 22))
+        if not 0 <= age < 3000: return "stale"
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT b.*, a.status,a.expires,a.kind FROM link_buttons b
+                JOIN link_attempts a ON a.id=b.attempt_id WHERE token_hash=?""", (_digest(token),)).fetchone()
+            if row is None or row["used"] or row["status"] != "pending": return "invalid"
+            if now.timestamp() >= row["expires"]: return "expired"
+            if row["discord_id"] != discord_id: return "wrong_account"
+            db.execute("UPDATE link_buttons SET used=1 WHERE token_hash=?", (_digest(token),))
+            field = "old_seen" if row["role"] == "old" else "new_seen"
+            db.execute(f"UPDATE link_attempts SET {field}=1 WHERE id=?", (row["attempt_id"],))
+            db.execute("""UPDATE link_attempts SET status='dm_confirmed'
+                WHERE id=? AND new_seen=1 AND (kind='first' OR old_seen=1)""", (row["attempt_id"],))
+            return "confirmed" if db.execute("SELECT status FROM link_attempts WHERE id=?",
+                                             (row["attempt_id"],)).fetchone()[0] == "dm_confirmed" else "waiting"
+
+    def begin_reauth(self, attempt_id: str, github_id: int, session: str) -> str | None:
+        """재로그인 state를 시도·기존 브라우저 세션에 묶는다."""
+        if not self.login_enabled or not session: return None
+        state = secrets.token_urlsafe(32)
+        with closing(self._connect()) as db, db:
+            changed = db.execute("""UPDATE link_attempts SET state_hash=?
+                WHERE id=? AND github_id=? AND session_hash=? AND status='dm_confirmed' AND expires>?""",
+                (_digest(state), attempt_id, github_id, _digest(session), self.now().timestamp())).rowcount
+            return state if changed == 1 else None
+
+    def finish_reauth(self, state: str, session: str, verified_github_id: int) -> str:
+        """verified_github_id는 GitHub에서 검증한 숫자 ID만 허용하는 내부 경계다."""
+        if not self.login_enabled or not state or not session or type(verified_github_id) is not int:
+            return "invalid"
+        now = self.now().timestamp()
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            a = db.execute("SELECT * FROM link_attempts WHERE state_hash=?", (_digest(state),)).fetchone()
+            if a is None or a["session_hash"] != _digest(session): return "invalid_state"
+            db.execute("UPDATE link_attempts SET state_hash=NULL WHERE id=?", (a["id"],))
+            if a["status"] != "dm_confirmed" or now >= a["expires"]: return "expired"
+            if a["github_id"] != verified_github_id: return "wrong_github"
+            try:
+                if self.can_view_team(a["new_id"]) is not True: return "channel_unconfirmed"
+                if a["kind"] != "first" and self.emergency_open(a["github_id"]) is not False:
+                    return "emergency_open"
+            except Exception:
+                return "verification_unavailable"
+            existing = db.execute("SELECT github_id FROM account_links WHERE discord_id=?", (a["new_id"],)).fetchone()
+            if existing: return "discord_in_use"
+            links = {r[0] for r in db.execute("SELECT discord_id FROM account_links WHERE github_id=?",
+                                              (a["github_id"],))}
+            if (a["kind"] == "first" and links) or (a["kind"] != "first" and a["old_id"] not in links):
+                return "link_changed"
+            account = db.execute("SELECT * FROM link_accounts WHERE github_id=?", (a["github_id"],)).fetchone()
+            version = account["version"] + 1 if account else 1
+            if account is None:
+                db.execute("INSERT INTO link_accounts VALUES (?,?,?,NULL)", (a["github_id"], version, version))
+            else:
+                db.execute("UPDATE link_accounts SET version=? WHERE github_id=?", (version, a["github_id"]))
+            if a["kind"] == "replace":
+                db.execute("DELETE FROM account_links WHERE discord_id=? AND github_id=?", (a["old_id"], a["github_id"]))
+            db.execute("INSERT INTO account_links VALUES (?,?,?)", (a["new_id"], a["github_id"], version))
+            # 기존 연결의 버전도 갱신한다. 이전 버전에 묶인 요청은 재사용할 수 없다.
+            db.execute("UPDATE account_links SET version=? WHERE github_id=?", (version, a["github_id"]))
+            db.execute("UPDATE link_attempts SET status='complete' WHERE id=?", (a["id"],))
+            if account is None:
+                db.execute("INSERT INTO link_events(github_id,version,event,at) VALUES (?,?,?,?)",
+                           (a["github_id"], version, "first_link_team_notice", now))
+            db.execute("INSERT INTO link_events(github_id,version,event,at) VALUES (?,?,?,?)",
+                       (a["github_id"], version, "invalidate_pending_and_audit", now))
+            return "linked"
+
+    def confirm_first_notice(self, evidence: NoticeEvidence) -> bool:
+        """서비스의 독립 조회기가 메시지·작성자·계정·버전을 확인한 뒤에만 기록한다."""
+        if not _ID.fullmatch(evidence.channel_id) or not _ID.fullmatch(evidence.message_id): return False
+        try:
+            if self.verify_notice(evidence) is not True: return False
+        except Exception:
+            return False
+        with closing(self._connect()) as db, db:
+            return db.execute("""UPDATE link_accounts SET notice_confirmed=?
+                WHERE github_id=? AND notice_version=? AND notice_confirmed IS NULL""",
+                (self.now().timestamp(), evidence.github_id, evidence.version)).rowcount == 1
+
+    def deletion_ready(self, github_id: int) -> bool:
+        """첫 연결 대기 조건만 확인한다. 다른 삭제 승인 조건은 별도 게이트가 검사한다."""
+        if not self.login_enabled: return False
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT notice_confirmed FROM link_accounts WHERE github_id=?", (github_id,)).fetchone()
+        return bool(row and row["notice_confirmed"] is not None
+                    and self.now().timestamp() >= row["notice_confirmed"] + timedelta(hours=24).total_seconds())

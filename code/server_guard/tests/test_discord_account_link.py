@@ -1,0 +1,224 @@
+"""S4 계정 연결 모형 시험. 실제 GitHub·Discord는 호출하지 않는다."""
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from threading import Barrier
+
+import pytest
+
+from server_guard.discord_account_link import LinkStore, NoticeEvidence
+
+A = "700000000000000011"
+B = "700000000000000012"
+C = "700000000000000013"
+CHANNEL = "700000000000000021"
+MESSAGE = "700000000000000022"
+T0 = datetime(2026, 12, 20, 3, tzinfo=timezone.utc)
+
+
+class Clock:
+    def __init__(self):
+        self.value = T0
+
+    def __call__(self):
+        return self.value
+
+
+@pytest.fixture
+def store(tmp_path):
+    clock = Clock()
+    policy = {"view": True, "emergency": False, "verified": True}
+    s = LinkStore(tmp_path / "links.db", login_enabled=True, now=clock,
+                  can_view_team=lambda _: policy["view"],
+                  emergency_open=lambda _: policy["emergency"],
+                  verify_notice=lambda _: policy["verified"])
+    return s, clock, policy
+
+
+def interaction(clock, offset=0):
+    return str((int(clock().timestamp() * 1000) - 1420070400000 + offset) << 22)
+
+
+def confirm(s, clock, attempt, uid, role="new"):
+    return s.confirm_dm(attempt.buttons[role], uid, interaction(clock))
+
+
+def first(s, clock, github=1, uid=A, session="session"):
+    attempt = s.start(github, session, uid, kind="first")
+    assert confirm(s, clock, attempt, uid) == "confirmed"
+    state = s.begin_reauth(attempt.attempt_id, github, session)
+    assert state
+    assert s.finish_reauth(state, session, github) == "linked"
+    return attempt
+
+
+def rows(s, sql):
+    with sqlite3.connect(s.database) as db:
+        return db.execute(sql).fetchall()
+
+
+def test_first_requires_both_dm_and_reauthentication(store):
+    s, clock, _ = store
+    a = s.start(1, "session", A, kind="first")
+    assert s.begin_reauth(a.attempt_id, 1, "session") is None
+    assert confirm(s, clock, a, B) == "wrong_account"
+    assert confirm(s, clock, a, A) == "confirmed"
+    assert rows(s, "SELECT * FROM account_links") == []
+    state = s.begin_reauth(a.attempt_id, 1, "session")
+    assert state and s.finish_reauth(state, "session", 1) == "linked"
+    assert s.finish_reauth(state, "session", 1) == "invalid_state"
+    assert rows(s, "SELECT discord_id,github_id,version FROM account_links") == [(A, 1, 1)]
+    assert ("first_link_team_notice",) in rows(s, "SELECT event FROM link_events")
+
+
+def test_browser_and_github_identity_must_match(store):
+    s, clock, _ = store
+    a = s.start(1, "session", A, kind="first")
+    confirm(s, clock, a, A)
+    assert s.begin_reauth(a.attempt_id, 2, "session") is None
+    assert s.begin_reauth(a.attempt_id, 1, "other") is None
+    state = s.begin_reauth(a.attempt_id, 1, "session")
+    assert s.finish_reauth(state, "other", 1) == "invalid_state"
+    assert s.finish_reauth(state, "session", 2) == "wrong_github"
+    assert s.finish_reauth(state, "session", 1) == "invalid_state"
+    assert rows(s, "SELECT * FROM account_links") == []
+
+
+def test_new_attempt_cancels_old_state_and_buttons(store):
+    s, clock, _ = store
+    old = s.start(1, "session", A, kind="first")
+    confirm(s, clock, old, A)
+    state = s.begin_reauth(old.attempt_id, 1, "session")
+    s.start(1, "session", B, kind="first")
+    assert s.finish_reauth(state, "session", 1) == "invalid_state"
+    assert confirm(s, clock, old, A) == "invalid"
+
+
+def test_expired_and_stale_clicks_are_not_accepted(store):
+    s, clock, _ = store
+    a = s.start(1, "session", A, kind="first")
+    assert s.confirm_dm(a.buttons["new"], A, interaction(clock, -3000)) == "stale"
+    clock.value += timedelta(minutes=30)
+    assert confirm(s, clock, a, A) == "expired"
+
+
+def test_state_expires_even_after_dm(store):
+    s, clock, _ = store
+    a = s.start(1, "session", A, kind="first")
+    confirm(s, clock, a, A)
+    state = s.begin_reauth(a.attempt_id, 1, "session")
+    clock.value += timedelta(minutes=30)
+    assert s.finish_reauth(state, "session", 1) == "expired"
+    assert rows(s, "SELECT * FROM account_links") == []
+
+
+@pytest.mark.parametrize("kind", ["add", "replace"])
+def test_add_and_replace_require_both_confirmations(store, kind):
+    s, clock, _ = store
+    first(s, clock)
+    a = s.start(1, "session", B, kind=kind, old_id=A)
+    assert confirm(s, clock, a, B) == "waiting"
+    assert s.begin_reauth(a.attempt_id, 1, "session") is None
+    assert confirm(s, clock, a, B, "old") == "wrong_account"
+    assert confirm(s, clock, a, A, "old") == "confirmed"
+    state = s.begin_reauth(a.attempt_id, 1, "session")
+    assert s.finish_reauth(state, "session", 1) == "linked"
+    links = rows(s, "SELECT discord_id,version FROM account_links ORDER BY discord_id")
+    assert links == ([(A, 2), (B, 2)] if kind == "add" else [(B, 2)])
+    assert len(rows(s, "SELECT * FROM link_events WHERE event='first_link_team_notice'")) == 1
+
+
+def test_emergency_approval_blocks_changes_at_start_and_finish(store):
+    s, clock, policy = store
+    first(s, clock)
+    policy["emergency"] = True
+    with pytest.raises(ValueError):
+        s.start(1, "session", B, kind="replace", old_id=A)
+    policy["emergency"] = False
+    a = s.start(1, "session", B, kind="replace", old_id=A)
+    confirm(s, clock, a, A, "old")
+    confirm(s, clock, a, B)
+    state = s.begin_reauth(a.attempt_id, 1, "session")
+    policy["emergency"] = True
+    assert s.finish_reauth(state, "session", 1) == "emergency_open"
+    assert rows(s, "SELECT discord_id FROM account_links") == [(A,)]
+
+
+def test_team_visibility_is_required(store):
+    s, clock, policy = store
+    a = s.start(1, "session", A, kind="first")
+    confirm(s, clock, a, A)
+    state = s.begin_reauth(a.attempt_id, 1, "session")
+    policy["view"] = None
+    assert s.finish_reauth(state, "session", 1) == "channel_unconfirmed"
+    assert rows(s, "SELECT * FROM account_links") == []
+
+
+def test_disabled_login_is_outside_scope(store):
+    s, _, _ = store
+    s.login_enabled = False
+    with pytest.raises(ValueError):
+        s.start(1, "session", A, kind="first")
+    assert not s.deletion_ready(1)
+
+
+def test_first_notice_requires_independent_verification_and_wait(store):
+    s, clock, policy = store
+    first(s, clock)
+    evidence = NoticeEvidence(1, 1, CHANNEL, MESSAGE)
+    assert not s.deletion_ready(1)
+    policy["verified"] = False
+    assert not s.confirm_first_notice(evidence)
+    policy["verified"] = True
+    assert not s.confirm_first_notice(NoticeEvidence(1, 2, CHANNEL, MESSAGE))
+    assert s.confirm_first_notice(evidence)
+    clock.value += timedelta(hours=23, minutes=59)
+    assert not s.deletion_ready(1)
+    assert not s.confirm_first_notice(evidence)
+    clock.value += timedelta(minutes=1)
+    assert s.deletion_ready(1)
+
+
+def test_addition_inherits_first_notice_wait(store):
+    s, clock, _ = store
+    first(s, clock)
+    assert s.confirm_first_notice(NoticeEvidence(1, 1, CHANNEL, MESSAGE))
+    clock.value += timedelta(hours=25)
+    assert s.deletion_ready(1)
+    a = s.start(1, "session", B, kind="add", old_id=A)
+    confirm(s, clock, a, A, "old")
+    confirm(s, clock, a, B)
+    state = s.begin_reauth(a.attempt_id, 1, "session")
+    assert s.finish_reauth(state, "session", 1) == "linked"
+    assert s.deletion_ready(1)
+
+
+def test_same_discord_id_cannot_link_two_accounts(store):
+    s, clock, _ = store
+    a = s.start(1, "s1", A, kind="first")
+    b = s.start(2, "s2", A, kind="first")
+    confirm(s, clock, a, A)
+    confirm(s, clock, b, A)
+    x = s.begin_reauth(a.attempt_id, 1, "s1")
+    y = s.begin_reauth(b.attempt_id, 2, "s2")
+    barrier = Barrier(2)
+
+    def finish(args):
+        barrier.wait()
+        return s.finish_reauth(*args)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(finish, [(x, "s1", 1), (y, "s2", 2)]))
+    assert sorted(results) == ["discord_in_use", "linked"]
+    assert len(rows(s, "SELECT * FROM account_links")) == 1
+
+
+def test_attempt_and_notice_survive_reopening(store):
+    s, clock, _ = store
+    a = s.start(1, "session", A, kind="first")
+    reopened = LinkStore(s.database, login_enabled=True, now=clock, can_view_team=lambda _: True,
+                         emergency_open=lambda _: False, verify_notice=lambda _: True)
+    assert confirm(reopened, clock, a, A) == "confirmed"
+    state = reopened.begin_reauth(a.attempt_id, 1, "session")
+    assert reopened.finish_reauth(state, "session", 1) == "linked"
+    assert not reopened.deletion_ready(1)
