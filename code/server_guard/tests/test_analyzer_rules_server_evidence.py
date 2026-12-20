@@ -5,11 +5,13 @@
 """
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
 
 from server_guard.analyzer_rules import analyze_rules
+from server_guard.webapp_flow import suggest_design
 
 SPRING_MAIN = (
     "package a;\n\n"
@@ -148,8 +150,10 @@ def test_a_weak_node_entry_in_a_vite_project_stays_unknown_not_static_site(tmp_p
     assert kind_of(root) == ("unknown", "unknown", "unknown")
 
 
-def test_without_a_kind_no_framework_db_or_port_is_proposed(tmp_path):
-    """종류를 모르면 프레임워크·DB·포트도 채우지 않는다(기존 순서 그대로 — 설계가 이 값을 근거로 자원을 만들지 않게)."""
+def test_without_a_kind_no_design_is_proposed_even_with_web_and_db_dependencies(tmp_path):
+    """서버 근거가 없으면 웹·DB 의존성이 있어도 설계를 제안하지 않는다(서버·DB 자원 0개). 종류가 unknown일 때 프레임워크 등을 채울지는
+    D-093 ③의 정답 관례 문제라 여기서 고정하지 않는다 — 이 시험은 「설계가 나오지 않는다」만 본다."""
     root = put(tmp_path, {"requirements.txt": "flask\npsycopg2-binary\n", "main.py": "print('hi')\n"})
     p = analyze_rules(root)
-    assert (p.kind, p.framework, p.needs.db, p.port) == ("unknown", "unknown", "unknown", "unknown")
+    assert p.kind == "unknown"
+    assert suggest_design(dataclasses.asdict(p)) is None
