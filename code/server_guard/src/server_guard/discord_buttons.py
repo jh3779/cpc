@@ -5,7 +5,7 @@
 
 1. custom_id 모양 — 정해진 모양이 아니면 거절(`bad_custom_id`)
 2. 대기 표 조회 — 없는 값이면 거절(`unknown_button`). 요청 ID·선택은 custom_id가 아니라 **대기 표에서** 읽는다
-3. 누른 사람 — 로그인 허용 목록으로 현재 팀원을 정하고, 그 안의 승인자와 관리자만 인정한다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
+3. 누른 사람 — 로그인 허용·승인자·관리자 목록의 합집합에서 현재 소속을 확인한 팀원만 센다. 팀원이 한 명인 경우에만 요청자 본인의 응답을 허용한다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자가 아닌 관리자만 그 요청을 결정할 수 있다
 4. 만료와 누름 시각 — 만료된 요청 또는 3초가 지난 상호작용은 거절. 이 컴퓨터 시계가 Discord보다 조금 느린 경우를 위해 미래 쪽은 1초까지 받는다
 5. 기록 — 같은 사람의 같은 선택은 한 번만(`duplicate`)
 
@@ -64,8 +64,10 @@ class ButtonDesk:
     """2차 승인 대기 표. 기본은 메모리이고, `database`에 경로를 주면 SQLite 파일에 둔다.
 
     호출 측은 요청자의 연결된 Discord ID와 검증된 상호작용의 ID를 전달한다.
-    approvers·administrators·login_members는 누를 때마다 현재 역할 목록을 돌려준다(저장하지 않는다).
-    login_members가 현재 팀원 명단이며, 판정에는 팀원인 승인자·관리자만 포함한다.
+    approvers·administrators·login_members·team_members는 누를 때마다 현재 목록을 돌려준다(저장하지 않는다).
+    team_members는 호출 측이 별도의 소속 기록에서 조회한 현재 팀원의 Discord ID다.
+    현직 팀장은 login_members에 없어도 팀원 수에 든다(D-124).
+    현재 소속이 확인되지 않은 ID는 세 등록 목록에 남아 있어도 판정에서 제외한다.
 
     경로를 주면 같은 호스트의 작업자가 같은 파일을 쓸 수 있고, 다시 열어도 유효 기간 안의 확정 응답을 읽는다.
     파일 저장은 POSIX 전용이며, 파일의 접근 권한을 0600으로 제한한다.
@@ -77,15 +79,17 @@ class ButtonDesk:
 
     def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
                  now: Callable[[], datetime], *, login_members: Callable[[], Iterable[str]],
+                 team_members: Callable[[], Iterable[str]],
                  administrators: Callable[[], Mapping[str, str]], database: Path | None = None) -> None:
         if not SNOWFLAKE.fullmatch(bot_user_id):
             raise ValueError("봇 ID는 Discord 숫자 ID여야 합니다")
         if database is not None and os.name != "posix":
             raise ValueError("버튼 DB 파일 저장은 POSIX에서만 지원합니다")
         self.bot_user_id, self._approvers, self._login_members = bot_user_id, approvers, login_members
-        self._administrators, self.now = administrators, now
+        self._administrators, self._team_members, self.now = administrators, team_members, now
         self._current_approvers()
         self._current_login_members()
+        self._current_team_members()
         self._current_administrators()
         self._lock = Lock()
         if database is not None:                     # 같은 컴퓨터의 다른 사용자가 요청·응답자 정보를 읽지 못하게
@@ -150,6 +154,9 @@ class ButtonDesk:
     def _current_login_members(self) -> set[str]:
         return self._validate_role_ids(self._login_members(), "로그인 허용 목록")
 
+    def _current_team_members(self) -> set[str]:
+        return self._validate_role_ids(self._team_members(), "현재 팀원")
+
     def _current_administrators(self) -> dict[str, str]:
         names = dict(self._administrators())
         self._validate_role_ids(names, "관리자")
@@ -200,7 +207,9 @@ class ButtonDesk:
         # 누를 때마다 현재 목록으로 판정하는 규칙은 같다(읽은 뒤 바뀐 역할은 다음 누름부터 반영).
         names = self._current_approvers()
         administrators = self._current_administrators()
-        roster = Roster(frozenset(self._current_login_members()), frozenset(names), frozenset(administrators))
+        registered = self._current_login_members() | names.keys() | administrators.keys()
+        members = registered & self._current_team_members()
+        roster = Roster(frozenset(members), frozenset(names), frozenset(administrators))
         with self._write() as db:                    # 판정과 확정을 한 트랜잭션에서 — 동시에 눌러도 확정은 하나
             row = db.execute(
                 "SELECT b.request_id, b.choice, r.expires_at, r.requester_id, r.choice, r.responder_id, "
