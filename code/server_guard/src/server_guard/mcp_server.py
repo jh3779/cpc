@@ -256,13 +256,15 @@ def _tool_submit_approval(session: GuardSession, request_id: str, decision: str,
         return {"status": "REFUSED", "code": "already_decided", "current": rec.status}
     if decision not in ("approve", "hold", "deny"):
         return {"status": "REFUSED", "code": "bad_decision"}
-    rec.status, rec.approver = {"approve": "approved", "hold": "hold", "deny": "deny"}[decision], approver
     rid = rec.req.resource_id
+    # 원장 기록이 저장된 **뒤에만** 결정을 반영한다 — 저장하지 못하면 요청은 대기 그대로라 실행 도구가 승인으로 보지 않고,
+    # 원장이 회복된 뒤 같은 승인을 다시 낼 수 있다(D-123 ④, #404 자동 리뷰 ①).
     if decision == "approve":
         session.audit.append("approval_issued", request_id=request_id, resource_id=rid, actor=approver, code=rec.req.action)
     else:
         session.audit.append("held" if decision == "hold" else "denied", request_id=request_id, resource_id=rid,
                              actor=approver, code=f"owner_{decision}")
+    rec.status, rec.approver = {"approve": "approved", "hold": "hold", "deny": "deny"}[decision], approver
     return {"status": rec.status, "request_id": request_id, "approver": approver}
 
 

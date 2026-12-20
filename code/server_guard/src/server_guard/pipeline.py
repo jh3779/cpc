@@ -436,10 +436,11 @@ class Pipeline:
                 sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
                 self._await(lambda: (x := self.verifier.status(vid)) is not None and (server is None or x.snapshot_id == sid),
                             self.backup_max_wait)                                                  # 스냅샷 완료
-            if (pre := self.verifier.status(vid)) is not None and pre.check is None:                 # 아직 검사하지 않은 스냅샷 → 아래 요청이 임시 볼륨을 만드는 호출이다
-                self.audit.append(INTENT_EVENT, request_id=f"rc-{pre.snapshot_id}", resource_id=pre.snapshot_id,
-                                  code=BACKUP_RESTORE_CHECK_CODE, details={"volume": vid})            # 호출 전 기록(웹 경로 `_record`와 같은 이름·대상)
-            self.verifier.request(vid)
+            if (pre := self.verifier.status(vid)) is not None:
+                if pre.check is None:                                                                # 아직 검사하지 않은 스냅샷 → 아래 요청이 임시 볼륨을 만드는 호출이다
+                    self.audit.append(INTENT_EVENT, request_id=f"rc-{pre.snapshot_id}", resource_id=pre.snapshot_id,
+                                      code=BACKUP_RESTORE_CHECK_CODE, details={"volume": vid})        # 호출 전 기록(웹 경로 `_record`와 같은 이름·대상)
+                self.verifier.request(vid, snapshot_id=pre.snapshot_id)                              # 기록한 그 스냅샷만 — 사이에 더 새 것이 생겨도 다시 고르지 않는다(그 새 것은 검사 전이라 게이트가 보류)
             self._await(lambda: (st := self.verifier.status(vid)) is not None and st.check is not None
                         and st.check.status != "RUNNING", self.backup_max_wait)                    # 복원 검사 완료
             self.audit.append("proposed", resource_id=vid, code="backup_prepared",

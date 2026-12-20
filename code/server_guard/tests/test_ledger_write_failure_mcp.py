@@ -23,13 +23,13 @@ from server_guard import mcp_server as ms  # noqa: E402
 from server_guard.backup import BackupVerifier  # noqa: E402
 from server_guard.demo import build_world  # noqa: E402
 
-from ledger_harness import LedgerDown, Run, Trace, Traced, is_pre_record, sweep  # noqa: E402
+from ledger_harness import LedgerDown, Run, Trace, Traced, attempt, is_pre_record, sweep, weaker_calls  # noqa: E402
 
 
-def _session(trace: Trace) -> ms.GuardSession:
+def _session(trace: Trace, once: bool = False) -> ms.GuardSession:
     clock, fake, cloud, names = build_world()
     s = ms.GuardSession(world=(clock, fake, Traced(cloud, trace), names))
-    s.audit = LedgerDown(clock.now, trace)
+    s.audit = LedgerDown(clock.now, trace, once)
     s.verifier = BackupVerifier(s.cloud, clock.now)
     s.pl.audit, s.pl.verifier = s.audit, s.verifier
     return s
@@ -53,9 +53,9 @@ def _candidate(s: ms.GuardSession, action: str, *, needs_backup: bool = False) -
     raise AssertionError(f"demo 세계에 {action} 후보가 없다: {items}")
 
 
-def mcp_stop(k: int | None) -> Run:
+def mcp_stop(k: int | None, once: bool = False) -> Run:
     trace = Trace()
-    s = _session(trace)
+    s = _session(trace, once)
     rid = _candidate(s, "stop")
     req = _approved(s, rid)
     s.audit.arm(k)                                   # 승인과 실행 사이에 원장이 끊겼다
@@ -66,9 +66,9 @@ def mcp_stop(k: int | None) -> Run:
     return Run(trace, s.audit)
 
 
-def mcp_delete(k: int | None) -> Run:
+def mcp_delete(k: int | None, once: bool = False) -> Run:
     trace = Trace()
-    s = _session(trace)
+    s = _session(trace, once)
     rid = _candidate(s, "delete")
     ms._tool_prepare_backup(s, rid)
     req = _approved(s, rid)
@@ -80,10 +80,10 @@ def mcp_delete(k: int | None) -> Run:
     return Run(trace, s.audit)
 
 
-def mcp_backup(k: int | None) -> Run:
+def mcp_backup(k: int | None, once: bool = False) -> Run:
     """백업 준비 도구(스냅샷 생성·복원 검사 요청) — 공용 도우미 `Pipeline._prepare_backup`을 거친다."""
     trace = Trace()
-    s = _session(trace)
+    s = _session(trace, once)
     rid = _candidate(s, "delete", needs_backup=True)
     s.audit.arm(k)
     try:
@@ -94,6 +94,43 @@ def mcp_backup(k: int | None) -> Run:
 
 
 SCENARIOS = [mcp_stop, mcp_delete, mcp_backup]
+
+
+def _flow(k: int | None, once: bool, action: str) -> Run:
+    """에이전트·승인자의 도구 순서 전체(제안 → 백업 준비(삭제만) → 승인 요청 → 승인 → 실행). 도구가 원장 실패로 멈추면 한 번 더 부른다."""
+    trace = Trace()
+    s = _session(trace, once)
+    s.audit.arm(k)
+    attempt(lambda: ms._tool_propose_cleanup(s, "정리해 줘"))
+    rid = next(i.resource_id for i in s.proposals.values() if i.label == "cleanup" and i.action == action)
+    if action == "delete":
+        attempt(lambda: ms._tool_prepare_backup(s, rid))
+    req: dict = {}
+    attempt(lambda: req.update(ms._tool_request_approval(s, rid)))
+    if "request_id" not in req:
+        return Run(trace, s.audit)
+    attempt(lambda: ms._tool_submit_approval(s, req["request_id"], "approve", "owner", s.approver_credentials["owner"]))
+    run = ms._tool_execute_stop if action == "stop" else ms._tool_execute_delete
+    attempt(lambda: run(s, rid, req["request_id"]))
+    return Run(trace, s.audit)
+
+
+def mcp_stop_flow(k: int | None, once: bool = False) -> Run:
+    return _flow(k, once, "stop")
+
+
+def mcp_delete_flow(k: int | None, once: bool = False) -> Run:
+    return _flow(k, once, "delete")
+
+
+FLOWS = [mcp_stop_flow, mcp_delete_flow]
+
+
+def _check_once(scenario) -> None:
+    """(D) 원장 쓰기가 한 번만 실패하고 회복된 뒤 다시 불러도, 정상 실행보다 적은 호출 전 기록으로 나가는 호출이 없다(#404 자동 리뷰 ①)."""
+    clean, runs = sweep(scenario, once=True)
+    bad = [(k, b) for k, r in runs if (b := weaker_calls(clean, r))]
+    assert bad == [], (scenario.__name__, bad)
 
 
 def _check(scenario) -> None:
@@ -116,12 +153,16 @@ if pytest is not None:
     def test_an_mcp_execution_tool_makes_no_cloud_change_once_the_ledger_is_down(scenario):
         _check(scenario)
 
+    @pytest.mark.parametrize("scenario", FLOWS, ids=lambda f: f.__name__)
+    def test_a_ledger_write_that_fails_once_never_lets_an_mcp_retry_skip_a_pre_record(scenario):
+        _check_once(scenario)
+
 
 if __name__ == "__main__":
     failed = 0
-    for sc in SCENARIOS:
+    for sc, check in [*((x, _check) for x in SCENARIOS), *((x, _check_once) for x in FLOWS)]:
         try:
-            _check(sc)
+            check(sc)
             print("ok  ", sc.__name__)
         except Exception:                                                     # noqa: BLE001 — 러너는 실패를 모아 보고한다
             failed += 1

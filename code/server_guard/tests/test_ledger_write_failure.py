@@ -30,7 +30,8 @@ from server_guard.port import METHODS
 from server_guard.provision import ProvisionPolicy, ProvisionRequest, build_plan, execute_provision, plan_digest
 
 from conftest import World
-from ledger_harness import CHANGES, LedgerDown, Run, Trace, Traced, is_pre_record, sweep
+from ledger_harness import CHANGES, LedgerDown, Run, Trace, Traced, attempt, is_pre_record, sweep, weaker_calls
+
 
 def test_the_change_list_is_every_state_changing_cloud_method():
     """새 변경 메서드가 생기면 이 목록부터 늘린다 — 목록 밖의 메서드는 아래 시험이 세지 않는다."""
@@ -40,26 +41,32 @@ def test_the_change_list_is_every_state_changing_cloud_method():
 
 
 # ---------------------------------------------------------------- 시험 도구
-def _run(fn: Callable[[], Any]) -> None:
-    try:
-        fn()
-    except OSError:                                 # 원장 실패가 위로 올라온 것 — 흐름이 멈춘 것이 맞다
-        pass
+def _newer_snapshot_on_restore_intent(audit: LedgerDown, fake: Any) -> None:
+    """복원 검사 의도가 저장된 **직후** 같은 볼륨에 더 새 완료 스냅샷이 생긴다(다른 실행·사람이 뜬 백업) — 기록한 대상과 호출 대상이 갈라질 수 있는 순간."""
+    def hook(event: str, kw: dict[str, Any]) -> None:
+        if event == "intent" and kw.get("code") == "backup_restore_check":
+            vol = fake._resources[kw["resource_id"]].volume_id
+            fake.clock.advance(timedelta(seconds=1))
+            fake.seed_snapshot(vol, age=timedelta(0), tags={"env": "test"})
+    audit.after_record = hook
 
 
 # ---------------------------------------------------------------- 흐름(제품 실행 경로)
-def pipeline_cleanup(k: int | None) -> Run:
-    """정리 파이프라인 한 바퀴: 승인 중지·무응답 사전 동의 중지·삭제·응답 유실 삭제·백업과 복원 검사 뒤 삭제·복원 실패(`demo` 세계)."""
+def pipeline_cleanup(k: int | None, once: bool = False, race: bool = False) -> Run:
+    """정리 파이프라인 한 바퀴: 승인 중지·무응답 사전 동의 중지·삭제·응답 유실 삭제·백업과 복원 검사 뒤 삭제·복원 실패(`demo` 세계).
+    멈추면 같은 파이프라인으로 한 번 더 돌린다(`attempt`)."""
     clock, fake, cloud, names = build_world()
     ids = {v[0]: key for key, v in names.items() if key != "_ids"}
     cloud.inject("delete", "drop_response", resource_id=ids["⑧"])
     trace = Trace()
-    audit = LedgerDown(clock.now, trace)
+    audit = LedgerDown(clock.now, trace, once)
+    if race:
+        _newer_snapshot_on_restore_intent(audit, fake)
     tc = Traced(cloud, trace)
     pl = Pipeline(cloud=tc, clock=clock, channel=ScriptedChannel(clock, script_for(names)), audit=audit,
                   verifier=BackupVerifier(tc, clock.now), auto_stop_on_timeout=True)
     audit.arm(k)
-    _run(pl.run)
+    attempt(pl.run)
     return Run(trace, audit)
 
 
@@ -78,35 +85,35 @@ def _one_server_pipeline(w: World, trace: Trace, iid: str, audit: LedgerDown) ->
                     proposer=_Fixed([Item(iid, "instance", "cleanup", "stop", "idle", (("state", "running"),))]))
 
 
-def pipeline_restart(k: int | None) -> Run:
+def pipeline_restart(k: int | None, once: bool = False) -> Run:
     """되돌리기: 이 기록이 멈춘 서버를 승인 뒤 다시 시작한다(실패는 시작 단계에만 건다)."""
     w = World()
     iid = w.fake.add_instance(tags={"env": "test"}, last_activity_ago=timedelta(days=3))
     trace = Trace()
-    audit = LedgerDown(w.clock.now, trace)
+    audit = LedgerDown(w.clock.now, trace, once)
     pl = _one_server_pipeline(w, trace, iid, audit)
     pl.run()
     audit.arm(k)
-    _run(lambda: pl.run_start(iid))
+    attempt(lambda: pl.run_start(iid))
     return Run(trace, audit)
 
 
-def pipeline_retention(k: int | None) -> Run:
+def pipeline_retention(k: int | None, once: bool = False) -> Run:
     """로그 그룹 보존 기간 설정(되돌릴 수 없음)."""
     w = World()
     group = "/aws/lambda/ledger-failure-fn"                 # 함수가 남긴 로그 그룹(보존 기간 설정 대상의 조건, `test_ops_retention.py`와 같은 모양)
     w.fake.add_log_group(group, tags={"env": "test"})
     trace = Trace()
-    audit = LedgerDown(w.clock.now, trace)
+    audit = LedgerDown(w.clock.now, trace, once)
     tc = Traced(w.cloud, trace)
     pl = Pipeline(cloud=tc, clock=w.clock, channel=ScriptedChannel(w.clock, {group: (0, "approve", "owner")}), audit=audit,
                   verifier=BackupVerifier(tc, w.clock.now), intents=w.intents)
     audit.arm(k)
-    _run(lambda: pl.run_retention(group))
+    attempt(lambda: pl.run_retention(group))
     return Run(trace, audit)
 
 
-def provision(k: int | None) -> Run:
+def provision(k: int | None, once: bool = False) -> Run:
     """승인된 배포 계획의 자원 생성(여러 자원)."""
     w = World()
     plan = build_plan(ProvisionRequest("web_app_server", "ledger-app", owner="a-ssi", purpose="원장 실패 시험", ttl_days=7), w.clock.now())
@@ -114,62 +121,71 @@ def provision(k: int | None) -> Run:
                         issued_at=w.clock.now(), expires_at=w.clock.now() + timedelta(hours=1), policy_version=w.policy_version,
                         plan_digest=plan_digest(plan))
     trace = Trace()
-    audit = LedgerDown(w.clock.now, trace)
+    audit = LedgerDown(w.clock.now, trace, once)
     audit.arm(k)
-    _run(lambda: execute_provision(cloud=Traced(w.cloud, trace), ledger=w.ledger, audit=audit, approval=approval, plan=plan,
+    attempt(lambda: execute_provision(cloud=Traced(w.cloud, trace), ledger=w.ledger, audit=audit, approval=approval, plan=plan,
                                    now=w.clock.now(), policy_version=w.policy_version, approvers=w.approvers, policy=ProvisionPolicy()))
     return Run(trace, audit)
 
 
-def _web_cleanup_backend(trace: Trace, audit: LedgerDown):
+def _web_cleanup_backend(trace: Trace, audit: LedgerDown, race: bool = False):
     wb = pytest.importorskip("server_guard.web_backend")
 
     def world_for(pid: str):
         cloud, clock = wb.engine_world(pid)
         audit.now = clock.now
+        if race:
+            _newer_snapshot_on_restore_intent(audit, cloud._inner)       # engine_world: PolicyEnforcedCloud(FakeCloud)
         return Traced(cloud, trace), clock
     return wb, wb.CleanupBackend(world_for, audit=audit)
 
 
-def web_cleanup(k: int | None) -> Run:
-    """웹 정리(engine 모드): 백업·복원 검사 → 확인 체크와 승인 → 파이프라인 삭제."""
+def web_cleanup(k: int | None, once: bool = False, race: bool = False) -> Run:
+    """웹 정리(engine 모드): 백업·복원 검사 → 확인 체크와 승인 → 파이프라인 삭제. 멈추면 화면에서 다시 누르듯 한 번 더 한다."""
     from server_guard.clock import SimClock
     trace = Trace()
-    audit = LedgerDown(SimClock().now, trace)
-    wb, cb = _web_cleanup_backend(trace, audit)
+    audit = LedgerDown(SimClock().now, trace, once)
+    wb, cb = _web_cleanup_backend(trace, audit, race)
     audit.arm(k)
 
-    def flow() -> None:
+    def backup() -> None:
         s = cb.session("ledger-web")
         cb.backup("ledger-web")
         if s.error == "OSError":                    # 화면이 멈추지 않게 작업 스레드가 예외 종류만 남긴다(`_run`) — 원장 실패면 승인으로 가지 않는다
             raise OSError("ledger unavailable")
-        cb.submit("ledger-web", "approve", True, "initial")
-    try:
-        flow()
-    except (OSError, wb.WebActionError):            # 웹 계층은 원장 실패를 503 등으로 바꿔 알린다
-        pass
+    errors = (OSError, wb.WebActionError)            # 웹 계층은 원장 실패를 503 등으로 바꿔 알린다
+    attempt(backup, errors)
+    attempt(lambda: cb.submit("ledger-web", "approve", True, "initial"), errors)
     return Run(trace, audit)
 
 
-def web_ops_stop_and_restart(k: int | None) -> Run:
+def web_ops_stop_and_restart(k: int | None, once: bool = False) -> Run:
     """운영 화면 조치(engine 모드): 서버 하나 중지 → 그 서버 다시 시작."""
     from server_guard.clock import SimClock
     trace = Trace()
-    audit = LedgerDown(SimClock().now, trace)
+    audit = LedgerDown(SimClock().now, trace, once)
     wb, cb = _web_cleanup_backend(trace, audit)
     s = cb.session("ledger-ops")
     rid = next(it.resource_id for it in cb.ops_stop_targets(s))
     audit.arm(k)
-    try:
-        cb.ops_stop("ledger-ops", rid)
-        cb.ops_start("ledger-ops", rid)
-    except (OSError, wb.WebActionError):
-        pass
+    errors = (OSError, wb.WebActionError)
+    attempt(lambda: cb.ops_stop("ledger-ops", rid), errors)
+    attempt(lambda: cb.ops_start("ledger-ops", rid), errors)
     return Run(trace, audit)
 
 
-SCENARIOS = [pipeline_cleanup, pipeline_restart, pipeline_retention, provision, web_cleanup, web_ops_stop_and_restart]
+def pipeline_cleanup_racing_snapshot(k: int | None, once: bool = False) -> Run:
+    """`pipeline_cleanup`에서 복원 검사 의도를 기록한 직후 더 새 스냅샷이 생긴다."""
+    return pipeline_cleanup(k, once, race=True)
+
+
+def web_cleanup_racing_snapshot(k: int | None, once: bool = False) -> Run:
+    """`web_cleanup`에서 복원 검사 의도를 기록한 직후 더 새 스냅샷이 생긴다."""
+    return web_cleanup(k, once, race=True)
+
+
+SCENARIOS = [pipeline_cleanup, pipeline_restart, pipeline_retention, provision, web_cleanup, web_ops_stop_and_restart,
+             pipeline_cleanup_racing_snapshot, web_cleanup_racing_snapshot]
 
 
 # ---------------------------------------------------------------- 시험
@@ -207,6 +223,15 @@ def test_every_cloud_change_is_preceded_by_its_own_saved_pre_execution_record(sc
         last = next((row for row in reversed(rows[:i]) if row[0] == "rec" and row[2] == target), None)
         if not is_pre_record(last):
             bad.append((method, target, last[1:3] if last else None))
+    assert bad == [], bad
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda f: f.__name__)
+def test_a_ledger_write_that_fails_once_never_lets_a_later_retry_skip_a_pre_record(scenario):
+    """(D) 원장 쓰기가 **한 번만** 실패하고 회복된 뒤 다시 시도해도, 어떤 변경 호출도 정상 실행보다 적은 호출 전 기록으로 나가지 않는다.
+    기록은 실패했는데 승인·선점 같은 상태만 바뀌어 남는 경로를 잡는다(#404 자동 리뷰 ①)."""
+    clean, runs = sweep(scenario, once=True)
+    bad = [(k, b) for k, r in runs if (b := weaker_calls(clean, r))]
     assert bad == [], bad
 
 
