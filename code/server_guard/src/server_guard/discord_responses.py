@@ -1,0 +1,219 @@
+"""Discord 만료 응답의 로컬 검증용 저장소.
+
+실제 자원 태그 변경이나 삭제를 실행하지 않는다. 서비스가 소유한 버튼 표와
+현재 계정 연결을 대조하고, 실행 확정과 응답을 같은 SQLite 쓰기 잠금에서 판정한다.
+운영 저장소와 삭제 게이트의 연결은 별도 작업이다.
+"""
+from __future__ import annotations
+
+import re
+import secrets
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+_ID = re.compile(r"[0-9]{15,20}")
+_BUTTON = re.compile(r"cpc:expiry:[A-Za-z0-9_-]{22}")
+_EPOCH_MS = 1420070400000
+
+
+@dataclass(frozen=True)
+class LinkedAccount:
+    account: str
+    version: int
+
+
+@dataclass(frozen=True)
+class ResponseResult:
+    status: str
+    resource_id: str | None = None
+    generation: int | None = None
+
+
+class ResponseStore:
+    """시험용 서비스 저장소. 계정과 승인자 조회는 신뢰할 수 있는 서비스가 주입한다."""
+
+    def __init__(
+        self, database: Path, *, account_of: Callable[[str], LinkedAccount | None],
+        is_approver: Callable[[str], bool], now: Callable[[], datetime],
+    ) -> None:
+        self.database = database
+        self.account_of = account_of
+        self.is_approver = is_approver
+        self.now = now
+        with closing(self._connect()) as db, db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS response_resources (
+                    resource_id TEXT PRIMARY KEY, owner TEXT, assignment INTEGER NOT NULL,
+                    expires REAL, generation INTEGER NOT NULL DEFAULT 0,
+                    phase TEXT NOT NULL DEFAULT 'open', late INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS response_buttons (
+                    button TEXT PRIMARY KEY, resource_id TEXT NOT NULL,
+                    account TEXT NOT NULL, link_version INTEGER NOT NULL,
+                    assignment INTEGER NOT NULL, generation INTEGER NOT NULL,
+                    action TEXT NOT NULL, days INTEGER, expires REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS response_events (
+                    interaction_id TEXT PRIMARY KEY, resource_id TEXT NOT NULL,
+                    account TEXT NOT NULL, action TEXT NOT NULL, days INTEGER,
+                    status TEXT NOT NULL, at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS bot_delivery_reports (
+                    report_id TEXT PRIMARY KEY, notice_id TEXT NOT NULL,
+                    channel_id TEXT NOT NULL, message_id TEXT NOT NULL, reported_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS bot_liveness (
+                    worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL
+                );
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database, timeout=5)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def add_resource(self, resource_id: str, owner: str | None, assignment: int,
+                     expires: datetime | None) -> None:
+        """시험에서 서비스의 자원 원장을 준비한다."""
+        if not resource_id or assignment < 1:
+            raise ValueError("invalid resource")
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT INTO response_resources(resource_id,owner,assignment,expires) VALUES (?,?,?,?)",
+                       (resource_id, owner, assignment, expires.timestamp() if expires else None))
+
+    def issue_button(self, resource_id: str, account: str, link_version: int,
+                     action: str, *, days: int | None = None, expires: datetime) -> str:
+        """서비스가 발급한 값만 버튼에 넣는다. 동작과 일수는 요청 본문에서 받지 않는다."""
+        if action not in ("extend", "keep"):
+            raise ValueError("unsupported action")
+        if action == "extend" and (type(days) is not int or not 1 <= days <= 30):
+            raise ValueError("days must be 1..30")
+        if action == "keep" and days is not None:
+            raise ValueError("keep has no days")
+        if not account or link_version < 1 or expires <= self.now():
+            raise ValueError("invalid button")
+        button = "cpc:expiry:" + secrets.token_urlsafe(16)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM response_resources WHERE resource_id=?", (resource_id,)).fetchone()
+            if row is None:
+                raise ValueError("unknown resource")
+            db.execute("INSERT INTO response_buttons VALUES (?,?,?,?,?,?,?,?,?)",
+                       (button, resource_id, account, link_version, row["assignment"],
+                        row["generation"], action, days, expires.timestamp()))
+        return button
+
+    def press(self, button: str, discord_id: str, interaction_id: str) -> ResponseResult:
+        if not isinstance(button, str) or not _BUTTON.fullmatch(button):
+            return ResponseResult("unknown_button")
+        if not isinstance(discord_id, str) or not _ID.fullmatch(discord_id):
+            return ResponseResult("unlinked")
+        if not isinstance(interaction_id, str) or not _ID.fullmatch(interaction_id):
+            return ResponseResult("stale")
+        stamp = int(interaction_id)
+        if stamp >= 1 << 64:
+            return ResponseResult("stale")
+        now = self.now()
+        age_ms = int(now.timestamp() * 1000) - (_EPOCH_MS + (stamp >> 22))
+        if not 0 <= age_ms < 3000:
+            return ResponseResult("stale")
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            b = db.execute("SELECT * FROM response_buttons WHERE button=?", (button,)).fetchone()
+            if b is None:
+                return ResponseResult("unknown_button")
+            if now.timestamp() >= b["expires"]:
+                return ResponseResult("expired")
+            try:
+                linked = self.account_of(discord_id)
+                allowed = linked is not None and linked.account == b["account"] and linked.version == b["link_version"]
+            except Exception:
+                return ResponseResult("identity_unavailable")
+            if not allowed:
+                return ResponseResult("unlinked")
+            r = db.execute("SELECT * FROM response_resources WHERE resource_id=?", (b["resource_id"],)).fetchone()
+            if r is None or r["assignment"] != b["assignment"]:
+                return ResponseResult("assignment_changed")
+            if r["owner"] is not None:
+                if r["owner"] != b["account"]:
+                    return ResponseResult("not_allowed")
+            else:
+                try:
+                    if self.is_approver(b["account"]) is not True:
+                        return ResponseResult("not_allowed")
+                except Exception:
+                    return ResponseResult("identity_unavailable")
+            rid = b["resource_id"]
+            prior = db.execute("SELECT * FROM response_events WHERE interaction_id=?", (interaction_id,)).fetchone()
+            if prior is not None:
+                if prior["resource_id"] != rid or prior["account"] != b["account"] or prior["action"] != b["action"] or prior["days"] != b["days"]:
+                    return ResponseResult("interaction_conflict", rid)
+                return ResponseResult("duplicate", rid, r["generation"])
+            if r["phase"] == "deleting":
+                return ResponseResult("already_deleting", rid)
+            if r["phase"] == "confirmed":
+                db.execute("UPDATE response_resources SET late=1 WHERE resource_id=?", (rid,))
+                db.execute("INSERT INTO response_events VALUES (?,?,?,?,?,?,?)",
+                           (interaction_id, rid, b["account"], b["action"], b["days"], "late", now.timestamp()))
+                return ResponseResult("late", rid, r["generation"])
+            if r["phase"] != "open" or r["generation"] != b["generation"]:
+                # 응답이 겹친 경우의 최종 정책은 미결정이다. 자동 적용하지 않는다.
+                return ResponseResult("response_changed", rid, r["generation"])
+            if b["action"] == "extend":
+                base = max(now.timestamp(), r["expires"] if r["expires"] is not None else now.timestamp())
+                expires = base + timedelta(days=b["days"]).total_seconds()
+            else:
+                expires = None
+            db.execute("UPDATE response_resources SET expires=?, generation=generation+1 WHERE resource_id=?",
+                       (expires, rid))
+            db.execute("INSERT INTO response_events VALUES (?,?,?,?,?,?,?)",
+                       (interaction_id, rid, b["account"], b["action"], b["days"], "applied", now.timestamp()))
+            return ResponseResult("applied", rid, r["generation"] + 1)
+
+    def confirm_execution(self, resource_id: str, assignment: int, generation: int) -> bool:
+        """삭제 게이트 연결 시험용 조건부 표시. 클라우드 실행 권한을 발급하지 않는다."""
+        with closing(self._connect()) as db, db:
+            return db.execute("""UPDATE response_resources SET phase='confirmed'
+                WHERE resource_id=? AND assignment=? AND generation=? AND phase='open'""",
+                (resource_id, assignment, generation)).rowcount == 1
+
+    def mark_deleting(self, resource_id: str) -> bool:
+        """늦은 응답이 먼저 기록됐으면 삭제 시작 표시를 거부한다."""
+        with closing(self._connect()) as db, db:
+            return db.execute("""UPDATE response_resources SET phase='deleting'
+                WHERE resource_id=? AND phase='confirmed' AND late=0""", (resource_id,)).rowcount == 1
+
+    def change_owner(self, resource_id: str, owner: str | None, assignment: int) -> bool:
+        """담당 변경은 번호를 올린다. 확정 뒤에는 삭제를 보류하고 삭제 시작 뒤에는 거절한다."""
+        with closing(self._connect()) as db, db:
+            return db.execute("""UPDATE response_resources SET owner=?, assignment=assignment+1,
+                phase=CASE WHEN phase='confirmed' THEN 'hold_assignment' ELSE phase END
+                WHERE resource_id=? AND assignment=? AND phase IN ('open','confirmed')""",
+                (owner, resource_id, assignment)).rowcount == 1
+
+    def report_delivery(self, report_id: str, notice_id: str, channel_id: str, message_id: str) -> str:
+        """봇의 보고를 보관한다. 이 기록 자체는 전달 증거가 아니다."""
+        if not report_id or not notice_id or not _ID.fullmatch(channel_id) or not _ID.fullmatch(message_id):
+            raise ValueError("invalid report")
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            old = db.execute("SELECT * FROM bot_delivery_reports WHERE report_id=?", (report_id,)).fetchone()
+            if old:
+                if (old["notice_id"], old["channel_id"], old["message_id"]) != (notice_id, channel_id, message_id):
+                    return "conflict"
+                return "duplicate"
+            db.execute("INSERT INTO bot_delivery_reports VALUES (?,?,?,?,?)",
+                       (report_id, notice_id, channel_id, message_id, self.now().timestamp()))
+            return "unverified"
+
+    def heartbeat(self, worker_id: str) -> None:
+        if not worker_id or len(worker_id) > 80:
+            raise ValueError("invalid worker")
+        with closing(self._connect()) as db, db:
+            db.execute("""INSERT INTO bot_liveness VALUES (?,?)
+                ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at""",
+                (worker_id, self.now().timestamp()))
