@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .discord_notifications import DeliveryState, Destination
+
 _ID = re.compile(r"[0-9]{15,20}")
 _BUTTON = re.compile(r"cpc:expiry:[A-Za-z0-9_-]{22}")
 _EPOCH_MS = 1420070400000
@@ -39,10 +41,12 @@ class ResponseStore:
     def __init__(
         self, database: Path, *, account_of: Callable[[str], LinkedAccount | None],
         is_approver: Callable[[str], bool], now: Callable[[], datetime],
+        is_team_member: Callable[[str, str], bool] | None = None,
     ) -> None:
         self.database = database
         self.account_of = account_of
         self.is_approver = is_approver
+        self.is_team_member = is_team_member
         self.now = now
         with closing(self._connect()) as db, db:
             db.executescript("""
@@ -61,6 +65,10 @@ class ResponseStore:
                     interaction_id TEXT PRIMARY KEY, resource_id TEXT NOT NULL,
                     account TEXT NOT NULL, action TEXT NOT NULL, days INTEGER,
                     status TEXT NOT NULL, at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS expiry_approver_stops (
+                    resource_id TEXT NOT NULL, assignment INTEGER NOT NULL,
+                    PRIMARY KEY (resource_id, assignment)
                 );
                 CREATE TABLE IF NOT EXISTS bot_delivery_reports (
                     report_id TEXT PRIMARY KEY, notice_id TEXT NOT NULL,
@@ -88,12 +96,12 @@ class ResponseStore:
     def issue_button(self, resource_id: str, account: str, link_version: int,
                      action: str, *, days: int | None = None, expires: datetime) -> str:
         """서비스가 발급한 값만 버튼에 넣는다. 동작과 일수는 요청 본문에서 받지 않는다."""
-        if action not in ("extend", "keep"):
+        if action not in ("extend", "keep", "stop"):
             raise ValueError("unsupported action")
         if action == "extend" and (type(days) is not int or not 1 <= days <= 30):
             raise ValueError("days must be 1..30")
-        if action == "keep" and days is not None:
-            raise ValueError("keep has no days")
+        if action in ("keep", "stop") and days is not None:
+            raise ValueError(f"{action} has no days")
         if not account or link_version < 1 or expires <= self.now():
             raise ValueError("invalid button")
         button = "cpc:expiry:" + secrets.token_urlsafe(16)
@@ -138,7 +146,15 @@ class ResponseStore:
             r = db.execute("SELECT * FROM response_resources WHERE resource_id=?", (b["resource_id"],)).fetchone()
             if r is None or r["assignment"] != b["assignment"]:
                 return ResponseResult("assignment_changed")
-            if r["owner"] is not None:
+            stop_counts_as_response = False
+            if b["action"] == "stop":
+                try:
+                    if self.is_team_member is None or self.is_team_member(b["resource_id"], b["account"]) is not True:
+                        return ResponseResult("not_allowed")
+                    stop_counts_as_response = self.is_approver(b["account"]) is True
+                except Exception:
+                    return ResponseResult("identity_unavailable")
+            elif r["owner"] is not None:
                 if r["owner"] != b["account"]:
                     return ResponseResult("not_allowed")
             else:
@@ -155,6 +171,12 @@ class ResponseStore:
                 return ResponseResult("duplicate", rid, r["generation"])
             if r["phase"] == "deleting":
                 return ResponseResult("already_deleting", rid)
+            if b["action"] == "stop" and not stop_counts_as_response:
+                if r["phase"] not in ("open", "confirmed"):
+                    return ResponseResult("response_changed", rid, r["generation"])
+                db.execute("INSERT INTO response_events VALUES (?,?,?,?,?,?,?)",
+                           (interaction_id, rid, b["account"], "stop", None, "applied", now.timestamp()))
+                return ResponseResult("applied", rid, r["generation"])
             if r["phase"] == "confirmed":
                 db.execute("UPDATE response_resources SET late=1 WHERE resource_id=?", (rid,))
                 db.execute("INSERT INTO response_events VALUES (?,?,?,?,?,?,?)",
@@ -163,6 +185,12 @@ class ResponseStore:
             if r["phase"] != "open" or r["generation"] != b["generation"]:
                 # 응답이 겹친 경우의 최종 정책은 미결정이다. 자동 적용하지 않는다.
                 return ResponseResult("response_changed", rid, r["generation"])
+            if b["action"] == "stop":
+                db.execute("INSERT OR IGNORE INTO expiry_approver_stops VALUES (?,?)",
+                           (rid, r["assignment"]))
+                db.execute("INSERT INTO response_events VALUES (?,?,?,?,?,?,?)",
+                           (interaction_id, rid, b["account"], "stop", None, "applied", now.timestamp()))
+                return ResponseResult("applied", rid, r["generation"])
             if b["action"] == "extend":
                 base = max(now.timestamp(), r["expires"] if r["expires"] is not None else now.timestamp())
                 expires = base + timedelta(days=b["days"]).total_seconds()
@@ -180,6 +208,43 @@ class ResponseStore:
             return db.execute("""UPDATE response_resources SET phase='confirmed'
                 WHERE resource_id=? AND assignment=? AND generation=? AND phase='open'""",
                 (resource_id, assignment, generation)).rowcount == 1
+
+    def confirm_automatic_deletion(
+        self, resource_id: str, assignment: int, generation: int, *, approver_channel: Destination,
+    ) -> bool:
+        """Confirm an unattended expiry against the shared local delivery ledger."""
+        if approver_channel.is_dm:
+            return False
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            resource = db.execute("""SELECT expires FROM response_resources
+                WHERE resource_id=? AND assignment=? AND generation=? AND phase='open'""",
+                (resource_id, assignment, generation)).fetchone()
+            if resource is None or resource["expires"] is None:
+                return False
+            if db.execute("SELECT 1 FROM expiry_approver_stops WHERE resource_id=? AND assignment=?",
+                          (resource_id, assignment)).fetchone():
+                return False
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_delivery'").fetchone():
+                return False
+            now = self.now()
+            expiry_day = datetime.fromtimestamp(resource["expires"], now.tzinfo).date().isoformat()
+            evidence = db.execute("""SELECT sent_at FROM notification_delivery
+                WHERE resource_id=? AND assignment_number=? AND destination=?
+                  AND state=? AND message_id IS NOT NULL AND message_id != ''
+                  AND sent_at <= ?
+                  AND ((kind='expiry_due' AND day=?) OR (kind='expiry_due_reissued' AND day>=?))
+                ORDER BY sent_at DESC LIMIT 1""",
+                (resource_id, assignment, approver_channel.key, DeliveryState.DELIVERED,
+                 now.timestamp(), expiry_day, expiry_day)).fetchone()
+            if evidence is None:
+                return False
+            deadline = max(resource["expires"] + timedelta(hours=72).total_seconds(),
+                           evidence["sent_at"] + timedelta(hours=48).total_seconds())
+            if now.timestamp() < deadline:
+                return False
+            return db.execute("UPDATE response_resources SET phase='confirmed' WHERE resource_id=?",
+                              (resource_id,)).rowcount == 1
 
     def mark_deleting(self, resource_id: str) -> bool:
         """늦은 응답이 먼저 기록됐으면 삭제 시작 표시를 거부한다."""
