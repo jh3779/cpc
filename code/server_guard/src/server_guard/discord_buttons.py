@@ -140,11 +140,11 @@ class ButtonDesk:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 yield self._db
-            except BaseException:
-                self._db.execute("ROLLBACK")
-                raise
-            else:
                 self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
 
     def _validate_role_ids(self, ids: Iterable[str], role: str) -> set[str]:
         if isinstance(ids, (str, bytes)):

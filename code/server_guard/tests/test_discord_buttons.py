@@ -598,6 +598,27 @@ def test_decision_survives_reopen_with_flags_and_first_click_still_wins(database
 
 
 
+def test_failed_commit_rolls_back_before_answer_and_allows_retry(database):
+    desk, _ = make_desk(database=database)
+    ids = register(desk)
+    desk._db.execute("PRAGMA busy_timeout = 0")
+    reader = sqlite3.connect(database, isolation_level=None)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT choice FROM button_requests").fetchall()
+
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            click(desk, ids["approve"], OWNER)
+        assert desk.answer("req-1") is None
+
+        reader.execute("ROLLBACK")
+        assert click(desk, ids["deny"], OWNER).reason == "recorded"
+        assert desk.answer("req-1") == ("deny", "owner")
+    finally:
+        reader.close()
+        desk.close()
+
+
 def test_account_link_change_expiry_survives_reopen(database):
     links = {OWNER: account(OWNER)}
     desk, _ = make_desk(team_members={OWNER}, discord_accounts=links, database=database)
