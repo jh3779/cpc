@@ -278,6 +278,42 @@ def test_another_administrator_decides_when_requester_is_sole_approver():
 
 
 
+def test_account_link_lookup_failure_leaves_request_pending():
+    desk, _ = make_desk()
+    ids = register(desk)
+
+    def failed_lookup(discord_id):
+        raise RuntimeError("connection store unavailable")
+
+    desk._account_for_discord = failed_lookup
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+    desk._account_for_discord = account
+    assert click(desk, ids["approve"], OWNER).reason == "recorded"
+
+
+def test_account_link_change_expires_pending_and_recorded_requests():
+    discord_accounts = {OWNER: account(OWNER), OWNER2: account(OWNER2)}
+    desk, _ = make_desk(
+        {OWNER: "owner", OWNER2: "owner2"},
+        team_members={OWNER, OWNER2},
+        discord_accounts=discord_accounts,
+    )
+    pending = register(desk, "pending", requester_id=OWNER)
+    recorded = register(desk, "recorded", requester_id=OWNER)
+    other = register(desk, "other", requester_id=OWNER2)
+    assert click(desk, recorded["approve"], OWNER2).reason == "recorded"
+
+    desk.expire_requests_for_account(account(OWNER))
+    del discord_accounts[OWNER]
+    discord_accounts[OUTSIDER] = account(OWNER)
+
+    assert click(desk, pending["approve"], OWNER2).reason == "expired"
+    assert desk.answer("pending") is None
+    assert desk.answer("recorded") is None
+    assert click(desk, other["approve"], OUTSIDER).reason == "recorded"
+
+
 def test_unlinked_current_member_still_blocks_self_approval():
     desk, _ = make_desk(
         {OWNER: "owner", OWNER2: "other approver"},

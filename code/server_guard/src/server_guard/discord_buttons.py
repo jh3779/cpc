@@ -28,6 +28,7 @@ SNOWFLAKE = re.compile(r"^\d{15,20}$")               # discord_channel.SNOWFLAKE
 _ACCOUNT_ID = re.compile(r"github:[1-9][0-9]*")           # web_auth의 승인 정책 계정 표현
 _PREFIX = "cpc:v1:"
 _CUSTOM_ID = re.compile(r"^cpc:v1:[A-Za-z0-9_\-]{22}$")   # secrets.token_urlsafe(16) = 22자
+_INVALIDATED_AT = datetime.min.replace(tzinfo=timezone.utc)
 _DISCORD_EPOCH = datetime(2015, 1, 1, tzinfo=timezone.utc)
 _REPLY_WINDOW = timedelta(seconds=3)
 CHOICES = ("approve", "hold", "deny")
@@ -72,7 +73,9 @@ class ButtonDesk:
 
     호출 측은 요청자의 CPC 계정 ID(github:<숫자>)와 검증된 Discord 상호작용 ID를 전달한다.
     account_for_discord는 누른 Discord 사용자의 검증된 연결을 CPC 계정 ID로 읽고,
-    연결을 확인할 수 없으면 None을 돌려준다. 모든 역할과 소속 명단은 CPC 계정 기준이다.
+    연결을 확인할 수 없으면 None을 돌려준다. 조회 예외도 승인하지 않는 거절로 돌아간다.
+    모든 역할과 소속 명단은 CPC 계정 기준이다. 계정 연결 변경과 요청 등록은 호출 측에서
+    직렬화하고, 새 연결을 반영하기 전에 해당 계정의 요청을 expire_requests_for_account()로 만료시킨다.
     approvers·administrators·login_members·team_members는 누를 때마다 현재 목록을 돌려준다.
     team_members는 Discord를 연결하지 않은 사람도 포함하는 현재 팀 소속 명단이다.
     현직 팀장은 login_members에 없어도 팀원 수에 든다(D-124).
@@ -119,7 +122,10 @@ class ButtonDesk:
     def _responder_account(self, discord_id: Any) -> str | None:
         if not isinstance(discord_id, str) or not SNOWFLAKE.fullmatch(discord_id) or discord_id == self.bot_user_id:
             return None
-        account = self._account_for_discord(discord_id)
+        try:
+            account = self._account_for_discord(discord_id)
+        except Exception:  # noqa: BLE001 — 연결 조회 실패는 승인할 수 없다
+            return None
         return account if isinstance(account, str) and _ACCOUNT_ID.fullmatch(account) else None
 
     def _current_administrators(self) -> dict[str, str]:
@@ -149,6 +155,14 @@ class ButtonDesk:
             self._buttons[cid] = _Button(request_id, c)
             out[c] = cid
         return out
+
+    def expire_requests_for_account(self, account_id: str) -> None:
+        """연결 변경 전에 이 CPC 계정이 올린 요청과 이미 기록된 응답을 만료시킨다."""
+        if not isinstance(account_id, str) or not _ACCOUNT_ID.fullmatch(account_id):
+            raise ValueError("CPC 계정 ID가 필요합니다")
+        for pending in self._pending.values():
+            if pending.requester_id == account_id:
+                pending.expires_at = _INVALIDATED_AT
 
     # -- 누름 --
     def click(self, custom_id: Any, user_id: Any, *, interaction_id: str) -> ClickResult:
