@@ -281,6 +281,7 @@ def test_removed_allowlist_and_different_identity_fail_closed(authenticated):
     confirm(flow.store, clock, attempt, A)
     state = flow.begin_reauth(attempt.attempt_id, session)
     assert flow.finish_reauth(state, session, 2) == "wrong_github"
+    assert flow.finish_reauth(state, session, 1) == "invalid_state"
     flow.auth.allowed = frozenset()
     assert flow.finish_reauth(state, session, 1) == "invalid_session"
     assert rows(flow.store, "SELECT * FROM account_links") == []

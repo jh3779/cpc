@@ -247,5 +247,6 @@ class AuthenticatedLinkFlow:
         except ValueError:
             return "invalid_session"
         if user_id != verified_github_id:
+            self.store.finish_reauth(state, session, -1)  # 확인된 상태는 재사용하지 않는다
             return "wrong_github"
         return self.store.finish_reauth(state, session, verified_github_id)
