@@ -75,8 +75,11 @@ class ButtonDesk:
     호출 측은 요청자의 CPC 계정 ID(github:<숫자>)와 검증된 Discord 상호작용 ID를 전달한다.
     account_for_discord는 누른 Discord 사용자의 검증된 연결을 CPC 계정 ID로 읽고,
     연결을 확인할 수 없으면 None을 돌려준다. 조회 예외도 승인하지 않는 거절로 돌아간다.
-    모든 역할과 소속 명단은 CPC 계정 기준이다. 계정 연결 변경과 요청 등록은 호출 측에서
-    직렬화하고, 새 연결을 반영하기 전에 해당 계정의 요청을 expire_requests_for_account()로 만료시킨다.
+    모든 역할과 소속 명단은 CPC 계정 기준이다. 통합 호출부는 동일한 동기화 수단으로
+    등록·클릭·연결 변경을 직렬화한다. 클릭은 연결 조회 전부터 승인 기록 또는 거절 결과가
+    확정될 때까지 이 범위를 유지한다. 연결 변경은 해당 계정의 요청을
+    expire_requests_for_account()로 만료시킨 뒤 새 연결을 반영할 때까지 같은 범위를 유지한다.
+    여러 작업자가 파일 DB를 공유하면 이 동기화도 작업자 간에 공유해야 한다.
     approvers·administrators·login_members·team_members는 누를 때마다 현재 목록을 돌려준다.
     team_members는 Discord를 연결하지 않은 사람도 포함하는 현재 팀 소속 명단이다.
     현직 팀장은 login_members에 없어도 팀원 수에 든다(D-124).
