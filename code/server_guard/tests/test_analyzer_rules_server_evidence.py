@@ -100,6 +100,32 @@ def test_a_python_entry_exactly_at_the_read_limit_still_counts(tmp_path):
     assert kind_of(root)[:2] == ("web_app", "python")
 
 
+def _korean_padded(total_bytes: int) -> str:
+    """`import flask` 뒤를 한글 주석(글자당 3바이트)으로 채워 UTF-8로 정확히 `total_bytes`바이트가 되게 한다."""
+    head = "import flask\napp = flask.Flask(__name__)\n# "
+    body_bytes = total_bytes - len(head.encode()) - 1                          # 끝의 줄바꿈 1바이트
+    source = head + "가" * (body_bytes // 3) + "#" * (body_bytes % 3) + "\n"
+    assert len(source.encode()) == total_bytes
+    return source
+
+
+def test_review_the_read_limit_counts_bytes_not_characters(tmp_path):
+    """자동 리뷰(#405 `85e23f9e`): 글자 수로 세면 한글 주석 3,000줄(27,041바이트·15,041글자) 파일이 20KB를 넘어도 web_app이 됐다."""
+    source = "import flask\napp = flask.Flask(__name__)\n" + "# 설명\n" * 3_000
+    assert len(source) < 20_000 < len(source.encode())
+    root = put(tmp_path, {"requirements.txt": "flask\n", "app.py": source})
+    assert kind_of(root) == ("unknown", "unknown", "unknown")
+
+
+@pytest.mark.parametrize(("total_bytes", "expected"), [
+    (20_000, ("web_app", "python")),         # 상한에 꼭 맞으면 잘리지 않았다
+    (20_001, ("unknown", "unknown")),        # 1바이트라도 넘으면 근거 없음
+])
+def test_the_multibyte_read_limit_boundary(tmp_path, total_bytes, expected):
+    root = put(tmp_path, {"requirements.txt": "flask\n", "app.py": _korean_padded(total_bytes)})
+    assert kind_of(root)[:2] == expected
+
+
 # ---- Node: 진입 파일이 서버를 띄워야 웹 앱이다 ----
 
 @pytest.mark.parametrize("source", [

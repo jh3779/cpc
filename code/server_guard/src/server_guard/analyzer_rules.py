@@ -202,37 +202,49 @@ def _rel(root: Path, path: Path) -> str:
 
 
 def _read_text(path: Path, root: Path) -> str:
-    """20KB까지만 읽는다(아래 `_read_text_upto`의 상한 판)."""
-    return _read_text_upto(path, root, MAX_FILE_BYTES)
-
-
-def _read_text_whole(path: Path, root: Path) -> str | None:
-    """상한 안에 다 들어오면 전체를, 상한을 넘으면(잘림) None을 돌려준다. 잘린 앞부분만으로 판정하면 안 되는 검사(D-132 ① Python)용."""
-    text = _read_text_upto(path, root, MAX_FILE_BYTES + 1)
-    return None if len(text) > MAX_FILE_BYTES else text
-
-
-def _read_text_upto(path: Path, root: Path, limit: int) -> str:
-    """`limit` 글자까지만 읽는다. 키 파일(.env 등)은 열지 않는다(S0 2절 규칙 ⑥).
-
-    심볼릭 링크 등으로 분석 루트 밖을 가리키는 경로는 읽지 않는다(외부 입력 경계, DEC-011).
-    """
-    if is_secret_file(path.name.lower()):
-        return ""
+    """20KB까지만 읽는다(글자 단위 — 기존 동작 그대로). 키 파일·루트 밖 경로는 `_open_checked`가 막는다."""
     try:
-        real = path.resolve()
-        if not real.is_relative_to(root.resolve()):
-            return ""
-        if is_secret_file(real.name.lower()):                       # 링크의 대상이 키 파일이면 이름이 달라도 열지 않는다(D-070 보안-4)
-            return ""
-        # 검사한 확정 경로 `real`을 연다(원래 링크 `path`를 다시 열면 검사와 열기 사이에 링크를 바꿔 우회할 수 있다, 자동 리뷰 #191).
-        fd = _open_verified_regular_file(real)
+        fd = _open_checked(path, root)
         if fd is None:
             return ""
         with os.fdopen(fd, "r", encoding="utf-8", errors="ignore") as f:
-            return f.read(limit)
+            return f.read(MAX_FILE_BYTES)
     except OSError:
         return ""
+
+
+def _read_text_whole(path: Path, root: Path) -> str | None:
+    """파일이 상한(`MAX_FILE_BYTES` **바이트**) 안이면 전체를, 넘으면(잘림) None을 돌려준다.
+
+    바이트로 센다: 글자 수로 세면 한글처럼 여러 바이트인 글자가 많은 파일이 20KB를 넘어도 통과한다(자동 리뷰 #405 `85e23f9e`).
+    잘린 앞부분만으로 판정하면 안 되는 검사(D-132 ① Python)용. 읽지 못하면 빈 문자열(근거 없음)."""
+    try:
+        fd = _open_checked(path, root)
+        if fd is None:
+            return ""
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        return ""
+    if len(data) > MAX_FILE_BYTES:
+        return None
+    return data.decode("utf-8", errors="ignore")
+
+
+def _open_checked(path: Path, root: Path) -> int | None:
+    """검사를 통과한 일반 파일의 파일 기술자를 연다. 키 파일(.env 등)은 열지 않는다(S0 2절 규칙 ⑥).
+
+    심볼릭 링크 등으로 분석 루트 밖을 가리키는 경로는 읽지 않는다(외부 입력 경계, DEC-011). `OSError`는 부르는 쪽이 처리한다.
+    """
+    if is_secret_file(path.name.lower()):
+        return None
+    real = path.resolve()
+    if not real.is_relative_to(root.resolve()):
+        return None
+    if is_secret_file(real.name.lower()):                       # 링크의 대상이 키 파일이면 이름이 달라도 열지 않는다(D-070 보안-4)
+        return None
+    # 검사한 확정 경로 `real`을 연다(원래 링크 `path`를 다시 열면 검사와 열기 사이에 링크를 바꿔 우회할 수 있다, 자동 리뷰 #191).
+    return _open_verified_regular_file(real)
 
 
 def is_link_or_reparse_point(info: os.stat_result) -> bool:
