@@ -24,10 +24,17 @@ class BackupVerifier:
         snaps = [s for s in self.cloud.list_snapshots(volume_id) if s.state == "completed"]
         return max(snaps, key=lambda s: s.created_at) if snaps else None
 
-    def request(self, volume_id: str, request_id: str | None = None) -> str | None:
+    def _pick(self, volume_id: str, snapshot_id: str | None):
+        """검사할 스냅샷: `snapshot_id`를 주면 그 완료 스냅샷만(없거나 완료 전이면 None), 주지 않으면 가장 최근 완료 스냅샷."""
+        if snapshot_id is None:
+            return self._newest_completed(volume_id)
+        return next((s for s in self.cloud.list_snapshots(volume_id) if s.id == snapshot_id and s.state == "completed"), None)
+
+    def request(self, volume_id: str, request_id: str | None = None, snapshot_id: str | None = None) -> str | None:
         """`request_id`(선택): 어댑터가 복원 검사 임시 볼륨에 요청 태그를 달 수 있으면(`supports_restore_request_tag`) 그 값을 넘긴다.
-        주지 않으면 지금까지와 같이 부른다."""
-        snap = self._newest_completed(volume_id)
+        `snapshot_id`(선택): 호출 전 기록에 적은 바로 그 스냅샷만 검사한다 — 기록과 호출 사이에 더 새 스냅샷이 생겨도 다시 고르지 않는다(D-123 ④).
+        둘 다 주지 않으면 지금까지와 같이 부른다."""
+        snap = self._pick(volume_id, snapshot_id)
         if snap is None:
             return None
         if snap.id not in self._tasks:
