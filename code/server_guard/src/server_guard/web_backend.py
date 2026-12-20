@@ -1325,7 +1325,7 @@ class CleanupBackend:
             return False
         if st.check is None:                                  # 아직 요청하지 않았다 → 임시 볼륨을 만드는 호출이다
             rid = self._record(s, "restore_check", st.snapshot_id)
-            v.request(vid, request_id=rid)                    # 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
+            v.request(vid, request_id=rid, snapshot_id=st.snapshot_id)   # 기록한 그 스냅샷만(D-123 ④). 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
             try:
                 left = sorted(self._temps_of(s.cloud, rid))   # 지우지 못하고 남은 이 요청의 임시 볼륨(요청 태그로 찾은 실제 ID)
             except CloudError:
