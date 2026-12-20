@@ -14,6 +14,7 @@ from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
+    BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE,
     INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOP_AUDIT_EVENTS, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
@@ -431,10 +432,15 @@ class Pipeline:
                 rid = f"bk{self.request_prefix[3:]}-{self.request_seq}"
                 if server is not None:      # 서버 백업은 기동 시각까지 넣는다 — 지난 실행의 같은 번호를 「이미 만든 스냅샷」으로 집지 않게
                     rid += f"-s{int(server.last_started_at.timestamp())}"
+                self.audit.append(INTENT_EVENT, request_id=rid, resource_id=vid, code=BACKUP_SNAPSHOT_CODE)   # 호출 전 기록(D-123 ④) — 저장하지 못하면 예외로 멈춰 만들지 않는다
                 sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
                 self._await(lambda: (x := self.verifier.status(vid)) is not None and (server is None or x.snapshot_id == sid),
                             self.backup_max_wait)                                                  # 스냅샷 완료
-            self.verifier.request(vid)
+            if (pre := self.verifier.status(vid)) is not None:
+                if pre.check is None:                                                                # 아직 검사하지 않은 스냅샷 → 아래 요청이 임시 볼륨을 만드는 호출이다
+                    self.audit.append(INTENT_EVENT, request_id=f"rc-{pre.snapshot_id}", resource_id=pre.snapshot_id,
+                                      code=BACKUP_RESTORE_CHECK_CODE, details={"volume": vid})        # 호출 전 기록(웹 경로 `_record`와 같은 이름·대상)
+                self.verifier.request(vid, snapshot_id=pre.snapshot_id)                              # 기록한 그 스냅샷만 — 사이에 더 새 것이 생겨도 다시 고르지 않는다(그 새 것은 검사 전이라 게이트가 보류)
             self._await(lambda: (st := self.verifier.status(vid)) is not None and st.check is not None
                         and st.check.status != "RUNNING", self.backup_max_wait)                    # 복원 검사 완료
             self.audit.append("proposed", resource_id=vid, code="backup_prepared",
