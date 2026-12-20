@@ -25,6 +25,7 @@ from .approval_roles import Roster, decide_roster_approval
 CUSTOM_ID_MAX = 100                                  # Discord 버튼 custom_id 길이 한도
 EPHEMERAL = 1 << 6                                   # 메시지 플래그: 누른 사람에게만 보임
 SNOWFLAKE = re.compile(r"^\d{15,20}$")               # discord_channel.SNOWFLAKE와 같은 모양
+_ACCOUNT_ID = re.compile(r"github:[1-9][0-9]*")           # web_auth의 승인 정책 계정 표현
 _PREFIX = "cpc:v1:"
 _CUSTOM_ID = re.compile(r"^cpc:v1:[A-Za-z0-9_\-]{22}$")   # secrets.token_urlsafe(16) = 22자
 _DISCORD_EPOCH = datetime(2015, 1, 1, tzinfo=timezone.utc)
@@ -69,9 +70,11 @@ class _Pending:
 class ButtonDesk:
     """메모리에 둔 2차 승인 대기 표.
 
-    호출 측은 요청자의 연결된 Discord ID와 검증된 상호작용의 ID를 전달한다.
+    호출 측은 요청자의 CPC 계정 ID(github:<숫자>)와 검증된 Discord 상호작용 ID를 전달한다.
+    account_for_discord는 누른 Discord 사용자의 검증된 연결을 CPC 계정 ID로 읽고,
+    연결을 확인할 수 없으면 None을 돌려준다. 모든 역할과 소속 명단은 CPC 계정 기준이다.
     approvers·administrators·login_members·team_members는 누를 때마다 현재 목록을 돌려준다.
-    team_members는 호출 측이 별도의 소속 기록에서 조회한 현재 팀원의 Discord ID다.
+    team_members는 Discord를 연결하지 않은 사람도 포함하는 현재 팀 소속 명단이다.
     현직 팀장은 login_members에 없어도 팀원 수에 든다(D-124).
     현재 소속이 확인되지 않은 ID는 세 등록 목록에 남아 있어도 판정에서 제외한다.
     """
@@ -79,11 +82,13 @@ class ButtonDesk:
     def __init__(self, bot_user_id: str, approvers: Callable[[], Mapping[str, str]],
                  now: Callable[[], datetime], *, login_members: Callable[[], Iterable[str]],
                  team_members: Callable[[], Iterable[str]],
+                 account_for_discord: Callable[[str], str | None],
                  administrators: Callable[[], Mapping[str, str]]) -> None:
         if not SNOWFLAKE.fullmatch(bot_user_id):
             raise ValueError("봇 ID는 Discord 숫자 ID여야 합니다")
         self.bot_user_id, self._approvers, self._login_members = bot_user_id, approvers, login_members
         self._administrators, self._team_members, self.now = administrators, team_members, now
+        self._account_for_discord = account_for_discord
         self._current_approvers()
         self._current_login_members()
         self._current_team_members()
@@ -94,10 +99,10 @@ class ButtonDesk:
 
     def _validate_role_ids(self, ids: Iterable[str], role: str) -> set[str]:
         if isinstance(ids, (str, bytes)):
-            raise ValueError(f"{role} 목록은 Discord 사용자 ID의 묶음이어야 합니다")
+            raise ValueError(f"{role} 목록은 CPC 계정 ID의 묶음이어야 합니다")
         values = set(ids)
-        if self.bot_user_id in values or any(not isinstance(uid, str) or not SNOWFLAKE.fullmatch(uid) for uid in values):
-            raise ValueError(f"{role}는 봇을 제외한 Discord 숫자 ID여야 합니다")
+        if any(not isinstance(uid, str) or not _ACCOUNT_ID.fullmatch(uid) for uid in values):
+            raise ValueError(f"{role}는 github:<숫자> 형식의 CPC 계정 ID여야 합니다")
         return values
 
     def _current_approvers(self) -> dict[str, str]:
@@ -111,6 +116,12 @@ class ButtonDesk:
     def _current_team_members(self) -> set[str]:
         return self._validate_role_ids(self._team_members(), "현재 팀원")
 
+    def _responder_account(self, discord_id: Any) -> str | None:
+        if not isinstance(discord_id, str) or not SNOWFLAKE.fullmatch(discord_id) or discord_id == self.bot_user_id:
+            return None
+        account = self._account_for_discord(discord_id)
+        return account if isinstance(account, str) and _ACCOUNT_ID.fullmatch(account) else None
+
     def _current_administrators(self) -> dict[str, str]:
         names = dict(self._administrators())
         self._validate_role_ids(names, "관리자")
@@ -120,8 +131,8 @@ class ButtonDesk:
     def register(self, request_id: str, choices: Iterable[str], *, requester_id: str,
                  expires_at: datetime) -> dict[str, str]:
         """요청 하나의 버튼들을 대기 표에 적고 {선택: custom_id}를 돌려준다."""
-        if not SNOWFLAKE.fullmatch(requester_id) or requester_id == self.bot_user_id:
-            raise ValueError("요청자는 연결된 Discord 사용자여야 합니다")
+        if not isinstance(requester_id, str) or not _ACCOUNT_ID.fullmatch(requester_id):
+            raise ValueError("요청자는 CPC 계정 ID여야 합니다")
         choices = tuple(choices)
         if not choices or any(c not in CHOICES for c in choices) or len(set(choices)) != len(choices):
             raise ValueError("선택은 approve·hold·deny 중에서 겹치지 않게 골라야 합니다")
@@ -148,7 +159,9 @@ class ButtonDesk:
             return self._refuse("-", "unknown_button")
         rid = btn.request_id
         p = self._pending[rid]
-        uid = user_id if isinstance(user_id, str) else ""
+        uid = self._responder_account(user_id)
+        if uid is None:
+            return self._refuse(rid, "not_allowed")
         names = self._current_approvers()
         administrators = self._current_administrators()
         registered = self._current_login_members() | names.keys() | administrators.keys()

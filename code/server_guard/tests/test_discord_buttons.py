@@ -27,23 +27,28 @@ class Clock:
         return self.t
 
 
-def make_desk(allow=None, *, team_members=None, login_members=None, administrators=None) -> tuple[ButtonDesk, Clock]:
+def account(fixture_id: str) -> str:
+    return f"github:{fixture_id}"
+
+
+def make_desk(allow=None, *, team_members=None, login_members=None, administrators=None, discord_accounts=None) -> tuple[ButtonDesk, Clock]:
     clock = Clock()
     approvers = allow if allow is not None else {OWNER: "owner"}
     members = team_members if team_members is not None else set(approvers) | {REQUESTER}
     managers = administrators if administrators is not None else {}
     return ButtonDesk(
         bot_user_id=BOT,
-        approvers=lambda: approvers,
-        team_members=lambda: members,
-        login_members=lambda: members if login_members is None else login_members,
-        administrators=lambda: managers,
+        approvers=lambda: {account(uid): name for uid, name in approvers.items()},
+        team_members=lambda: {account(uid) for uid in members},
+        login_members=lambda: {account(uid) for uid in (members if login_members is None else login_members)},
+        account_for_discord=account if discord_accounts is None else discord_accounts.get,
+        administrators=lambda: {account(uid): name for uid, name in managers.items()},
         now=clock,
     ), clock
 
 
 def register(desk: ButtonDesk, request_id: str = "req-1", minutes: int = 30, requester_id: str = REQUESTER) -> dict[str, str]:
-    return desk.register(request_id, ("approve", "hold", "deny"), requester_id=requester_id, expires_at=T0 + timedelta(minutes=minutes))
+    return desk.register(request_id, ("approve", "hold", "deny"), requester_id=account(requester_id), expires_at=T0 + timedelta(minutes=minutes))
 
 
 # ---------- 만들기 ----------
@@ -53,13 +58,15 @@ def click(desk, custom_id, user_id, *, age=timedelta(0)):
     return desk.click(custom_id, user_id, interaction_id=str(milliseconds << 22))
 
 
-def test_allowlist_must_be_numeric_ids_and_not_the_bot():
+def test_role_lists_require_cpc_account_ids():
     with pytest.raises(ValueError):
         ButtonDesk(bot_user_id=BOT, approvers=lambda: {"someone#1234": "x"}, now=Clock(),
-                   team_members=lambda: {OWNER}, login_members=lambda: {OWNER}, administrators=lambda: {})
+                   team_members=lambda: {account(OWNER)}, login_members=lambda: {account(OWNER)},
+                   account_for_discord=account, administrators=lambda: {})
     with pytest.raises(ValueError):
-        ButtonDesk(bot_user_id=BOT, approvers=lambda: {BOT: "bot"}, now=Clock(),
-                   team_members=lambda: {OWNER}, login_members=lambda: {OWNER}, administrators=lambda: {})
+        ButtonDesk(bot_user_id=BOT, approvers=lambda: {OWNER: "raw Discord ID"}, now=Clock(),
+                   team_members=lambda: {account(OWNER)}, login_members=lambda: {account(OWNER)},
+                   account_for_discord=account, administrators=lambda: {})
 
 
 def test_custom_ids_are_unpredictable_unique_and_fit_discord_limit():
@@ -75,9 +82,9 @@ def test_custom_ids_are_unpredictable_unique_and_fit_discord_limit():
 def test_register_refuses_unknown_choice_and_past_expiry_and_duplicate_request():
     desk, _ = make_desk()
     with pytest.raises(ValueError):
-        desk.register("r", ("approve", "delete_everything"), requester_id=OUTSIDER, expires_at=T0 + timedelta(minutes=5))
+        desk.register("r", ("approve", "delete_everything"), requester_id=account(OUTSIDER), expires_at=T0 + timedelta(minutes=5))
     with pytest.raises(ValueError):
-        desk.register("r", ("approve",), requester_id=OUTSIDER, expires_at=T0)
+        desk.register("r", ("approve",), requester_id=account(OUTSIDER), expires_at=T0)
     register(desk, "r2")
     with pytest.raises(ValueError):
         register(desk, "r2")
@@ -268,6 +275,32 @@ def test_another_administrator_decides_when_requester_is_sole_approver():
     assert not result.self_approval
     assert desk.answer("req-1") == ("hold", "admin")
 
+
+
+
+def test_unlinked_current_member_still_blocks_self_approval():
+    desk, _ = make_desk(
+        {OWNER: "owner", OWNER2: "other approver"},
+        team_members={OWNER, OWNER2},
+        discord_accounts={OWNER: account(OWNER)},
+    )
+    ids = register(desk, requester_id=OWNER)
+
+    assert click(desk, ids["approve"], OWNER).reason == "not_allowed"
+    assert click(desk, ids["approve"], OWNER2).reason == "not_allowed"
+    assert desk.answer("req-1") is None
+
+
+def test_second_discord_identity_cannot_decide_for_same_cpc_requester():
+    desk, _ = make_desk(
+        {OWNER: "owner", OWNER2: "other approver"},
+        team_members={OWNER, OWNER2},
+        discord_accounts={OWNER: account(OWNER), OUTSIDER: account(OWNER), OWNER2: account(OWNER2)},
+    )
+    ids = register(desk, requester_id=OWNER)
+
+    assert click(desk, ids["approve"], OUTSIDER).reason == "not_allowed"
+    assert click(desk, ids["approve"], OWNER2).reason == "recorded"
 
 
 def test_current_team_leader_without_web_login_counts_and_decides():
