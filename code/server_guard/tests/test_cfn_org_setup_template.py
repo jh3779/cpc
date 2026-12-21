@@ -50,6 +50,13 @@ EXISTING_RESOURCE_TYPES = {
     "ec2:CreateVolume": {"ec2:snapshot"}, "ec2:CreateSnapshot": {"ec2:volume"}, "ec2:CreateSecurityGroup": {"ec2:vpc"},
     "lambda:CreateFunction": set(), "logs:CreateLogGroup": set(), "rds:CreateDBInstance": {"rds:subgrp", "rds:og", "rds:pg", "rds:secgrp", "rds:cluster"},
 }
+# 생성 동작마다 그 요청이 **새로 만드는** 자원 종류 — 요청 태그 Deny 두 조건(태그 없음·남의 값) 모두 이 종류를 대상에 넣어야 한다.
+# 동작만 있고 대상에서 이 종류가 빠지면(예: 스냅샷 생성 Deny에서 `snapshot/*`만 지움) 그 생성에는 Deny가 걸리지 않는다(PR #397 자동 리뷰 `688fe453` 선택 개선)
+CREATED_RESOURCE_TYPES = {
+    "ec2:RunInstances": {"ec2:instance", "ec2:volume"}, "ec2:CreateVolume": {"ec2:volume"}, "ec2:CreateSnapshot": {"ec2:snapshot"},
+    "ec2:CreateSecurityGroup": {"ec2:security-group"}, "lambda:CreateFunction": {"lambda:function"}, "logs:CreateLogGroup": {"logs:log-group"},
+    "rds:CreateDBInstance": {"rds:db"},
+}
 IAM_USER_TAG_ACTIONS = {"iam:TagUser", "iam:UntagUser"}   # 학생 신원은 주체의 owner 태그다 — 사용자 주체의 태그를 바꾸면 남의 ID로 행세할 수 있다
 REMOVE_ACTIONS = {"ec2:DeleteTags", "rds:RemoveTagsFromResource", "lambda:UntagResource", "logs:UntagResource"}
 UNTAG_ACTIONS = {"ec2:DeleteTags", "rds:RemoveTagsFromResource", "lambda:UntagResource", "logs:UntagResource", "logs:UntagLogGroup", "tag:UntagResources", "iam:UntagRole"}   # 태그를 지우는 동작 — 키 목록 없이 부르면 모든 태그를 지울 수 있다(EC2)
@@ -139,6 +146,20 @@ def _deny_union_covers(doc, actions, op, key, value) -> bool:
         if _cond(st, op, key) == value:
             got |= _acts(st)
     return actions <= got
+
+
+def _created_types_missing(doc, op, key, value) -> list[str]:
+    """같은 조건의 Deny 문장들 가운데 생성 동작 `act`를 가진 문장의 대상 종류를 합쳐, `CREATED_RESOURCE_TYPES[act]`에서 빠진 것을 돌려준다."""
+    missing = []
+    for act in sorted(CREATE_ACTIONS):
+        types = set()
+        for st in _stmts(doc, "Deny"):
+            if _cond(st, op, key) == value and act in _acts(st):
+                types |= {_resource_type(a) for a in _l(st.get("Resource", []))}
+        lack = CREATED_RESOURCE_TYPES[act] - types
+        if lack:
+            missing.append(f"{act}→{sorted(lack)}")
+    return missing
 
 
 def _resource_type(arn: str) -> str:
@@ -265,6 +286,10 @@ def violations(r: dict) -> list[str]:
         v.append("STU-CREATE: 소유 태그 없이 만들면 막는 Deny가 없다")
     if not _deny_union_covers(stu, CREATE_ACTIONS, "StringNotEquals", "aws:RequestTag/cpc-owner", own):
         v.append("STU-CREATEVALUE: 자기 것이 아닌 소유 태그로 만들면 막는 Deny가 없다")
+    for op, val, label in (("Null", "true", "STU-CREATE"), ("StringNotEquals", own, "STU-CREATEVALUE")):
+        lack = _created_types_missing(stu, op, "aws:RequestTag/cpc-owner", val)
+        if lack:
+            v.append(f"{label}-TARGET: 요청 태그 Deny의 대상에 새로 만드는 자원이 빠졌다 {lack}")
     # 요청 태그 Deny는 새로 만드는 자원에만 — 기존 자원(보안 그룹·원본 볼륨·원본 스냅샷)이 대상에 있으면 태그를 맞게 붙인 정상 생성도 막힌다
     for st in _stmts(stu, "Deny"):
         if not _request_tag_absent_is_true(st):
@@ -399,7 +424,19 @@ def test_the_template_holds_no_account_number_secret_or_placeholder_and_fits_clo
         assert len(json.dumps(r[key]["policy"], separators=(",", ":"))) <= 10_240       # 역할 인라인 정책 합계 한도
         assert len(json.dumps(r[key]["trust"], separators=(",", ":"))) <= 2_048         # 신뢰 정책 한도(기본 2,048자)
     real = resolved(template, {**PARAMS, "AWS::AccountId": "123456789012"})              # 계정 번호는 실제로 12자리다 — 「ACCOUNT」(7자)로 재면 22곳에서 110자를 덜 센다
-    assert len(json.dumps(real["student"], separators=(",", ":"))) <= 6_144             # 고객 관리형 정책 한도(기본 접두어 기준 — 긴 접두어는 설계 문서 2절 ⚠️)
+    assert len(json.dumps(real["student"], separators=(",", ":"))) <= 6_144             # 고객 관리형 정책 한도(기본 접두어 `cpc-`)
+
+
+def test_every_tag_prefix_the_parameter_accepts_keeps_the_student_policy_under_the_limit(template):
+    """접두어는 학생 정책에 20번 들어간다 — 받는 접두어 중 가장 긴 것으로도 한도(6,144자) 안이어야 한다(PR #397 자동 리뷰 `688fe453`: 7자부터 6,150자)."""
+    pat = template["Parameters"]["TagPrefix"]["AllowedPattern"]
+    accepted = [n for n in range(2, 65) if re.fullmatch(pat, "a" + "b" * (n - 2) + "-")]
+    assert accepted and max(accepted) == 6 and min(accepted) == 3                        # 3~6자(ConstraintDescription과 같다)
+    assert "3~6자" in template["Parameters"]["TagPrefix"]["ConstraintDescription"]
+    for n in accepted:
+        prefix = "a" + "b" * (n - 2) + "-"
+        real = resolved(template, {**PARAMS, "TagPrefix": prefix, "AWS::AccountId": "123456789012"})
+        assert len(json.dumps(real["student"], separators=(",", ":"))) <= 6_144, prefix
 
 
 def test_iam_descriptions_use_only_characters_iam_accepts(template):
@@ -553,6 +590,10 @@ def _m_student_createvalue_deny(r): r["student"]["Statement"] = [s for s in r["s
 def _m_student_runinstances_sg(r): _stu(r, "DenyCreateWithoutOwnerTag")["Resource"].append("arn:aws:ec2:*:ACCOUNT:security-group/*")   # 지적된 원래 모양
 def _m_student_snapshot_source_volume(r): _stu(r, "DenyCreateWithSomeoneElsesOwnerTagSnapshotOrSg")["Resource"].append("arn:aws:ec2:*:ACCOUNT:volume/*")
 def _m_student_createvolume_source_snapshot(r): _stu(r, "DenyCreateWithoutOwnerTag")["Resource"].append("arn:aws:ec2:*::snapshot/*")
+def _m_student_create_drop_snapshot_target(r):                            # 동작은 두고 대상에서 스냅샷만 뺌 — 스냅샷 생성에 Deny가 안 걸린다
+    for sid in ("DenyCreateWithoutOwnerTagSnapshotOrSg", "DenyCreateWithSomeoneElsesOwnerTagSnapshotOrSg"):
+        _stu(r, sid)["Resource"] = [a for a in _stu(r, sid)["Resource"] if "snapshot/" not in a]
+def _m_student_create_drop_instance_target(r): _stu(r, "DenyCreateWithoutOwnerTag")["Resource"] = [a for a in _stu(r, "DenyCreateWithoutOwnerTag")["Resource"] if "instance/" not in a]
 def _m_student_create_star(r): _stu(r, "DenyCreateWithoutOwnerTag")["Resource"] = "*"
 def _m_student_create_merged_back(r):                                   # 고치기 전 모양: 두 문장을 하나로 합침
     a, b = _stu(r, "DenyCreateWithoutOwnerTag"), _stu(r, "DenyCreateWithoutOwnerTagSnapshotOrSg")
@@ -620,6 +661,8 @@ MUTATIONS = [
     ("학생: 요청 태그 Deny 대상을 * 로", _m_student_create_star, "STU-REQTAG-SCOPE"),
     ("학생: IAM 사용자 소유 태그 Deny 제거", _m_student_iam_user_deny, "STU-IAMUSER"),
     ("학생: IAM 사용자 소유 태그 Deny에서 UntagUser 빼기", _m_student_iam_user_deny_narrowed, "STU-IAMUSER"),
+    ("학생: 스냅샷·보안 그룹 생성 Deny 두 문장에서 스냅샷 대상만 빼기", _m_student_create_drop_snapshot_target, "STU-CREATE-TARGET"),
+    ("학생: 태그 없는 생성 Deny에서 인스턴스 대상만 빼기", _m_student_create_drop_instance_target, "STU-CREATE-TARGET"),
 ]
 
 

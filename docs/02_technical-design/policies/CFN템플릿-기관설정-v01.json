@@ -33,9 +33,9 @@
     "TagPrefix": {
       "Type": "String",
       "Default": "cpc-",
-      "AllowedPattern": "^[a-z][a-z0-9-]{1,14}-$",
+      "AllowedPattern": "^[a-z][a-z0-9-]{1,4}-$",
       "Description": "태그 키 접두어(기관 등록 때 정해 이후 바꾸지 않는다). 필수 태그는 `<접두어>owner` 하나다.",
-      "ConstraintDescription": "소문자로 시작, 소문자·숫자·하이픈, 하이픈으로 끝남(3~16자)"
+      "ConstraintDescription": "소문자로 시작, 소문자·숫자·하이픈, 하이픈으로 끝남(3~6자)"
     },
     "BrokerPrincipalArn": {
       "Type": "String",
