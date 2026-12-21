@@ -241,18 +241,29 @@ class NaturalLanguageHTTPClient:
                     envelope, model=reservation.model, policy=policy,
                     counted_input_tokens=input_tokens, maximum_cost_usd=reservation.maximum_cost_usd,
                 )
-            with _diagnostic_stage("usage_record"):
-                self._budget.record_usage(
-                    reservation,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    calculated_cost_usd=calculated_cost_usd,
-                )
+            try:
+                with _diagnostic_stage("usage_record"):
+                    self._budget.record_usage(
+                        reservation,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        calculated_cost_usd=calculated_cost_usd,
+                    )
+            except Exception:
+                # 정상 응답 뒤 사용량 보존에 실패하면 그 예약일의 추가 호출을 차단한다.
+                with _diagnostic_stage("usage_block"):
+                    self._budget.block_day(reservation)
+                raise
         except (ValueError, RecursionError, NaturalLanguageClientError):
             self._budget.block_day(reservation)
             raise NaturalLanguageClientError("Response model or usage could not be verified") from None
         with _diagnostic_stage("output_decode"):
-            _, text = decode_responses_output(envelope)
+            output_status, text = decode_responses_output(envelope)
+            if output_status != "text":
+                _DIAGNOSTICS.warning(
+                    "natural_language_failure stage=output_decode reason=%s status=%s",
+                    output_status, response.status_code,
+                )
         return text
 
 

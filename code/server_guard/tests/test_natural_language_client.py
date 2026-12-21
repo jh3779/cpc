@@ -297,12 +297,49 @@ def test_concurrent_dispatch_waits_for_in_progress_block_and_is_denied(setup, mo
                  "content": [{"type": "output_text", "text": RAW},
                              {"type": "refusal", "refusal": "synthetic refusal"}]}]},
 ])
-def test_refusal_or_incomplete_returns_no_text_with_verified_usage(setup, changes):
+def test_refusal_or_incomplete_returns_no_text_with_verified_usage_and_safe_log(setup, caplog, changes):
     make, ledger, _, _ = setup
     budget, client, requests = make(lambda request: response(**changes))
     assert invoke(client, budget.reserve(request_id="one", model=MODEL)) is None
     assert len(requests) == 1
+    expected_reason = "incomplete" if changes.get("status") == "incomplete" else "refusal"
+    assert f"stage=output_decode reason={expected_reason} status=200" in caplog.text
+    assert "synthetic refusal" not in caplog.text
+    assert "fake-key" not in caplog.text
     ledger().reserve(request_id="next", model=MODEL)
+
+
+def test_response_output_shape_error_is_logged_without_response_body(setup, caplog):
+    make, _, _, _ = setup
+    budget, client, requests = make(lambda request: response(output=[{"type": "tool_call"}]))
+    assert invoke(client, budget.reserve(request_id="bad-output", model=MODEL)) is None
+    assert len(requests) == 1
+    assert "stage=output_decode reason=response_error status=200" in caplog.text
+    assert "tool_call" not in caplog.text
+    assert "fake-key" not in caplog.text
+
+
+def test_usage_write_failure_blocks_the_reservation_day(setup, monkeypatch, caplog):
+    make, ledger, _, _ = setup
+    budget, client, requests = make(lambda request: response())
+    reservation = budget.reserve(request_id="usage-write-failure", model=MODEL)
+    original_write = budgets._write_ledger
+    write_calls = 0
+
+    def fail_usage_write(path, data):
+        nonlocal write_calls
+        write_calls += 1
+        if write_calls == 2:  # dispatch marker is first; verified usage is second
+            raise budgets.BudgetDenied("ledger_unavailable")
+        return original_write(path, data)
+
+    monkeypatch.setattr(budgets, "_write_ledger", fail_usage_write)
+    with pytest.raises(budgets.BudgetDenied, match="^ledger_unavailable$"):
+        invoke(client, reservation)
+    with pytest.raises(budgets.BudgetDenied, match="^daily_blocked$"):
+        ledger().reserve(request_id="after-usage-write-failure", model=MODEL)
+    assert len(requests) == 1
+    assert "stage=usage_record reason=ledger_unavailable" in caplog.text
 
 
 @pytest.mark.parametrize("count", [True, 0, 1001])
