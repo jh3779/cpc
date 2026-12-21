@@ -198,6 +198,31 @@ def test_successful_usage_at_exact_reserved_cost_is_allowed(setup):
     ledger().reserve(request_id="next", model=MODEL)
 
 
+def test_response_after_utc_midnight_records_usage_on_reservation_day(setup):
+    make, ledger, path, now = setup
+
+    def after_midnight(request):
+        now[0] = datetime(2026, 12, 14, tzinfo=UTC)
+        return response()
+
+    budget, client, requests = make(after_midnight)
+    assert invoke(client, budget.reserve(request_id="before-midnight", model=MODEL)) == RAW
+    entry = json.loads(path.read_text())["2026-12-13"]["before-midnight"]
+    assert entry["usage"]["input_tokens"] == 800
+    assert entry["usage"]["output_tokens"] == 30
+    assert len(requests) == 1
+    ledger().reserve(request_id="next-day", model=MODEL)
+
+
+def test_product_uses_the_approved_strict_schema():
+    from server_guard.natural_language_schema import INTENT_SCHEMA
+
+    payload = clients.responses_input(MODEL, "합성 입력")
+    assert payload["text"]["format"] == {
+        "type": "json_schema", "name": "nl_intent", "strict": True, "schema": INTENT_SCHEMA,
+    }
+
+
 def test_same_reservation_cannot_send_again_after_restart(setup):
     make, _, _, _ = setup
     budget, client, requests = make(lambda request: response())

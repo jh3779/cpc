@@ -163,7 +163,12 @@ class NaturalLanguageBudget:
             "calculated_cost_usd": str(calculated_cost_usd),
             "pricing_version": reservation.policy.pricing_version,
         }
-        with self._dispatch_entry(reservation) as (path, ledger, entries):
+        # 응답이 UTC 자정을 넘겨도 예약한 날짜의 사용량을 기록한다.
+        # 전송 전 검사는 _dispatch_entry에서 현재 날짜를 계속 확인한다.
+        path = self._ledger_path()
+        with _locked_ledger(path) as (_, initialized, _):
+            ledger = _require_reservation(path, initialized, reservation)
+            entries = ledger[reservation.utc_day.isoformat()]
             entry = entries[reservation.request_id]
             if not isinstance(entry, dict) or entry.get("dispatched") is not True or "usage" in entry:
                 raise BudgetDenied("duplicate")

@@ -4,7 +4,8 @@
 `webapp.py`에서 그대로 가져와 JSON으로만 돌려준다(화면은 프론트엔드가 그린다). 로직을 두 번 쓰지 않도록
 `check_folder`·`suggest_design`·`prepare_preview`를 그대로 재사용한다.
 
-안전 경계: LLM을 부르지 않는다. `/api/design/prepare`는 게이트 판정을 "미리 보여줄" 뿐 실제 생성은 하지 않는다.
+안전 경계: 기본 꺼짐인 `/api/agent/interpret`만 설정을 갖춘 경우 자연어 해석을 위해 LLM을 부른다.
+`/api/design/prepare`는 게이트 판정을 "미리 보여줄" 뿐 실제 생성은 하지 않는다.
 배포·정리 화면의 엔드포인트가 무엇과 대화하는지는 `SERVER_GUARD_WEB_BACKEND`(서버 시작 때 한 번)로 정한다 — `web_backend.py` 머리글 참고.
 기본(`mock`)은 지금까지의 스텁 그대로(실제 AWS·게이트 미연결)이고, `engine`은 가상 환경에서 실제 게이트·파이프라인을, `aws`는 실제 AWS에서
 같은 엔진을 돌린다(`aws_session`의 승인 표시·MFA 가드가 맞지 않으면 서버가 시작되지 않는다). 알 수 없는 값이면 시작하지 않는다.

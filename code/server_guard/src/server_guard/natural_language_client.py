@@ -15,6 +15,7 @@ import httpx
 
 from .natural_language import load_strict_json
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget, Reservation
+from .natural_language_schema import INTENT_SCHEMA
 from .natural_language_experiment_ledger import CallKind, ExperimentCallDenied, ExperimentCallLedger
 
 _URL = "https://api.openai.com/v1/responses"
@@ -179,7 +180,9 @@ def responses_input(model: str, user_input: str) -> dict:
         "model": model,
         "instructions": _INSTRUCTIONS,
         "input": [{"role": "user", "content": user_input}],
-        "text": {"format": {"type": "json_object"}},
+        "text": {"format": {
+            "type": "json_schema", "name": "nl_intent", "strict": True, "schema": deepcopy(INTENT_SCHEMA),
+        }},
     }
 
 
