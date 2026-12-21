@@ -1,4 +1,5 @@
 """Exercise the real gate and executor with local ledgers and a fake provider."""
+from functools import partial
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -18,6 +19,8 @@ from server_guard.port import CloudTimeout, CloudUnavailable, NotPermitted
 
 from test_discord_d120_policy import APPROVER_CHANNEL, reminder_delivery
 from test_discord_integration_local import A, Clock, Discord
+_PlainResponseStore = ResponseStore  # 전환 전 기본값(버튼 없음) 시험용
+ResponseStore = partial(ResponseStore, buttons_enabled=True)  # 전환 뒤(HTTP 수신) 버튼 동작을 시험한다
 
 
 @pytest.fixture
@@ -367,7 +370,7 @@ def test_verified_release_resumes_after_intent_closed_before_sqlite(world, flow,
         raise RuntimeError("interrupted before reopening SQLite")
 
     with monkeypatch.context() as context:
-        context.setattr(ResponseStore, "release_automatic_deletion", interrupt)
+        context.setattr(_PlainResponseStore, "release_automatic_deletion", interrupt)
         with pytest.raises(RuntimeError, match="interrupted before reopening"):
             resolve()
 

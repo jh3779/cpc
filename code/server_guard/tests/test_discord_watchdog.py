@@ -1,4 +1,5 @@
 """S5 로컬 모형 시험. 외부 서비스는 호출하지 않는다."""
+from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
@@ -10,6 +11,8 @@ from server_guard.discord_watchdog import (
     IDLE_FOR, LEASE_FOR, WatchStore, collect_watch_status, plan_watch_notices,
 )
 from server_guard.ops_status import collect_ops_status
+_PlainWatchStore = WatchStore  # 전환 전 기본값(버튼 없음) 시험용
+WatchStore = partial(WatchStore, buttons_enabled=True)  # 전환 뒤 버튼 동작을 시험한다
 
 USER = "700000000000000011"
 T0 = datetime(2026, 12, 20, 3, tzinfo=timezone.utc)
@@ -168,3 +171,11 @@ def test_watch_delivery_uses_existing_dedup_and_stops_after_takeover(store, tmp_
     assert s.acquire("b", discord_connected=True)
     assert deliver_watch_notice(s, lease, notice, delivery, destination, **args) is None
     assert len(transport.posts) == 1
+
+
+def test_snooze_buttons_are_not_issued_before_http_receive(tmp_path):
+    """D-120(2026-12-21 A안): 전환 전 방치 알림에는 동작 버튼을 두지 않는다."""
+    store = _PlainWatchStore(str(tmp_path / "watch.db"), now=lambda: datetime(2026, 12, 21, tzinfo=timezone.utc))
+    assert store.buttons_enabled is False
+    with pytest.raises(ValueError, match="not enabled"):
+        store.issue_snooze("r", "alice", 1, 1, datetime(2026, 12, 22, tzinfo=timezone.utc))

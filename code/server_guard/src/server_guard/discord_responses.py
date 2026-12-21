@@ -44,11 +44,13 @@ class ResponseStore:
         self, database: Path, *, account_of: Callable[[str], LinkedAccount | None],
         is_approver: Callable[[str], bool], now: Callable[[], datetime],
         is_team_member: Callable[[str, str], bool] | None = None,
+        buttons_enabled: bool = False,
     ) -> None:
         self.database = database
         self.account_of = account_of
         self.is_approver = is_approver
         self.is_team_member = is_team_member
+        self.buttons_enabled = buttons_enabled  # D-120: HTTP 수신 전환 전에는 알림에 동작 버튼을 두지 않는다(대시보드 링크만)
         self.now = now
         with closing(self._connect()) as db, db:
             db.executescript("""
@@ -100,7 +102,12 @@ class ResponseStore:
 
     def issue_button(self, resource_id: str, account: str, link_version: int,
                      action: str, *, days: int | None = None, expires: datetime) -> str:
-        """서비스가 발급한 값만 버튼에 넣는다. 동작과 일수는 요청 본문에서 받지 않는다."""
+        """서비스가 발급한 값만 버튼에 넣는다. 동작과 일수는 요청 본문에서 받지 않는다.
+
+        전환(HTTP 수신) 전에는 `buttons_enabled=False`라 발급하지 않는다(D-120, 2026-12-21 A안).
+        """
+        if not self.buttons_enabled:
+            raise ValueError("buttons are not enabled before the HTTP-receive transition")
         if action not in ("extend", "keep", "stop"):
             raise ValueError("unsupported action")
         if action == "extend" and (type(days) is not int or not 1 <= days <= 30):

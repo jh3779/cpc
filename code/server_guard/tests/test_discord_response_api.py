@@ -1,4 +1,5 @@
 """S2·S3 오프라인 시험. 실제 Discord·클라우드·운영 API는 호출하지 않는다."""
+from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
@@ -9,6 +10,8 @@ from fastapi.testclient import TestClient
 
 from server_guard.discord_bot_api import BotPrincipal, bot_router
 from server_guard.discord_responses import LinkedAccount, ResponseStore
+_PlainResponseStore = ResponseStore  # 전환 전 기본값(버튼 없음) 시험용
+ResponseStore = partial(ResponseStore, buttons_enabled=True)  # 전환 뒤(HTTP 수신) 버튼 동작을 시험한다
 
 NOW = datetime(2026, 12, 20, 3, tzinfo=timezone.utc)
 USER = "700000000000000011"
@@ -265,3 +268,13 @@ def test_d120_creator_and_approver(setup_store, action, account, user, expected)
         assert after == before
     else:
         assert after["expires"] == ((NOW + timedelta(days=9)).timestamp() if action == "extend" else None)
+
+
+def test_expiry_buttons_are_not_issued_before_http_receive(tmp_path):
+    """D-120(2026-12-21 A안): 전환 전 만료 알림에는 연장·유지 버튼도 두지 않는다(대시보드 링크만)."""
+    store = _PlainResponseStore(tmp_path / "plain.db", account_of=lambda _: LinkedAccount("alice", 1),
+                                is_approver=lambda a: a == "alice", now=lambda: NOW)
+    store.add_resource("r", "alice", 1, NOW + timedelta(days=2))
+    assert store.buttons_enabled is False
+    with pytest.raises(ValueError, match="not enabled"):
+        store.issue_button("r", "alice", 1, "keep", expires=NOW + timedelta(minutes=1))

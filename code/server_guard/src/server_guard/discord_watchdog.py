@@ -48,8 +48,9 @@ class Lease:
 class WatchStore:
     """공유 SQLite 모형. 임대와 알림 응답은 별도 표에서 판정한다."""
 
-    def __init__(self, database: str, *, now: Callable[[], datetime]) -> None:
+    def __init__(self, database: str, *, now: Callable[[], datetime], buttons_enabled: bool = False) -> None:
         self.database, self.now = database, now
+        self.buttons_enabled = buttons_enabled  # D-120: HTTP 수신 전환 전에는 방치 알림에도 동작 버튼을 두지 않는다
         with closing(self._connect()) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS watch_lease (
@@ -81,6 +82,8 @@ class WatchStore:
 
     def issue_snooze(self, resource: str, account: str, assignment: int,
                      link_version: int, expires: datetime) -> str:
+        if not self.buttons_enabled:
+            raise ValueError("buttons are not enabled before the HTTP-receive transition")
         if not resource or not account or assignment < 1 or link_version < 1 or expires <= self.now():
             raise ValueError("invalid idle button")
         button = "cpc:idle:" + secrets.token_urlsafe(16)
@@ -244,7 +247,7 @@ def prepare_snooze_button(store: WatchStore, notice: WatchNotice, *, expires: da
                           owner_of: Callable[[str], tuple[str, int] | None],
                           version_of: Callable[[str], int | None]) -> str | None:
     """현재 담당과 연결 버전을 확인한 방치 알림에만 버튼을 발급한다."""
-    if not notice.has_snooze or store.snoozed(notice.resource):
+    if not store.buttons_enabled or not notice.has_snooze or store.snoozed(notice.resource):
         return None
     try:
         owner = owner_of(notice.resource)

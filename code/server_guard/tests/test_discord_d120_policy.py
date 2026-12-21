@@ -1,4 +1,5 @@
 """D-120 acceptance scenarios for the local Discord model, without service calls."""
+from functools import partial
 from dataclasses import replace
 from datetime import timedelta
 
@@ -15,6 +16,7 @@ from server_guard.discord_notifications import (
 from server_guard.discord_responses import LinkedAccount, ResponseStore
 
 from test_discord_integration_local import A, B, CHANNEL, MESSAGE, Clock, Discord
+ResponseStore = partial(ResponseStore, buttons_enabled=True)  # 전환 뒤(HTTP 수신) 버튼 동작을 시험한다
 
 APPROVER_CHANNEL = Destination(CHANNEL)
 TEAM_CHANNEL = Destination("700000000000000023")

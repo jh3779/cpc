@@ -1,4 +1,5 @@
 """S2~S5 연결 모형 시험. 외부 서비스·실제 HTTP 인증은 사용하지 않는다."""
+from functools import partial
 from datetime import timedelta
 
 from fastapi import FastAPI
@@ -14,6 +15,8 @@ from server_guard.discord_watchdog import (
     WatchStore, collect_watch_status, deliver_watch_notice, plan_watch_notices, prepare_snooze_button,
 )
 from server_guard.web_auth import WebAuth
+ResponseStore = partial(ResponseStore, buttons_enabled=True)  # 전환 뒤(HTTP 수신) 버튼 동작을 시험한다
+WatchStore = partial(WatchStore, buttons_enabled=True)
 
 A = "700000000000000011"
 B = "700000000000000012"

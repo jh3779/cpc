@@ -1,4 +1,5 @@
 """Explicit entry point for unattended Discord expiry using the existing deletion gate."""
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -7,6 +8,30 @@ from .discord_notifications import Destination
 from .discord_responses import ResponseStore
 from .executor import DurableIntentLog, ExecResult, execute_delete, resolve_unknown_dispatch
 from .gate import Approval, Decision, Ledger, Verdict
+
+
+class _ExpiryChanged(Exception):
+    """The reservation failed right before dispatch; nothing was sent to the cloud."""
+
+
+class _ReservingIntents:
+    """Delegates to the real intent log and reserves the expiry just before the dispatch mark.
+
+    A raise here is released by the executor's existing `except BaseException` path (the intent
+    is freed and the cloud is never called), so `executor.py` needs no change.
+    """
+
+    def __init__(self, inner: DurableIntentLog, reserve: Callable[[], bool]) -> None:
+        self._inner = inner
+        self._reserve = reserve
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def dispatching(self, request_id: str, at: str = "") -> bool:
+        if not self._reserve():
+            raise _ExpiryChanged()
+        return self._inner.dispatching(request_id, at)
 
 
 def execute_expiry_deletion(
@@ -29,11 +54,13 @@ def execute_expiry_deletion(
     with intents.exclusive_resolve():
         if not store.automatic_deletion_ready(*key, approver_channel=approver_channel):
             return ExecResult("HELD", Decision(Verdict.HOLD, "expiry_not_ready", ("expiry_not_ready",)))
-        return execute_delete(
-            cloud=cloud, ledger=ledger, intents=intents, resource_id=resource_id,
-            approval=approval, action="delete", now=store.now(),
-            reserve_dispatch=reserve_dispatch, **gate,
-        )
+        try:
+            return execute_delete(
+                cloud=cloud, ledger=ledger, intents=_ReservingIntents(intents, reserve_dispatch),
+                resource_id=resource_id, approval=approval, action="delete", now=store.now(), **gate,
+            )
+        except _ExpiryChanged:
+            return ExecResult("HELD", Decision(Verdict.HOLD, "expiry_changed", ("expiry_changed",)))
 
 
 def recover_expiry_reservation(*, store: ResponseStore, resource_id: str, intents: DurableIntentLog) -> bool:
