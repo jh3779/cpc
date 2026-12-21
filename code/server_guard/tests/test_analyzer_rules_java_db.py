@@ -57,7 +57,7 @@ def test_a_gradle_postgresql_driver_is_recognised_as_sql_postgres(tmp_path):
 def test_a_pom_xml_mysql_connector_is_recognised_as_sql_mysql(tmp_path):
     pom = (
         "<project><dependencies>"
-        "<dependency><artifactId>spring-boot-starter-web</artifactId></dependency>"
+        "<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>"
         "<dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId></dependency>"
         "</dependencies></project>\n"
     )
@@ -69,6 +69,7 @@ def test_both_mysql_and_postgres_markers_present_is_sql_with_unknown_engine(tmp_
     """추측 금지: 엔진이 둘 이상 매칭되면 sql은 확정하되 어느 엔진인지는 모른다(python·node 분기와 같은 원칙)."""
     gradle = (
         "dependencies {\n"
+        "    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
         "    runtimeOnly 'com.mysql:mysql-connector-j'\n"
         "    runtimeOnly 'org.postgresql:postgresql'\n"
         "}\n"
@@ -99,7 +100,7 @@ def test_a_gradle_spring_data_mongodb_starter_is_recognised_as_nosql(tmp_path):
 def test_a_pom_xml_redis_client_is_recognised_as_nosql(tmp_path):
     pom = (
         "<project><dependencies>"
-        "<dependency><artifactId>spring-boot-starter-web</artifactId></dependency>"
+        "<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>"
         "<dependency><groupId>redis.clients</groupId><artifactId>jedis</artifactId></dependency>"
         "</dependencies></project>\n"
     )
@@ -111,6 +112,7 @@ def test_a_sql_engine_marker_takes_priority_over_a_nosql_marker(tmp_path):
     """SQL 엔진이 하나라도 매칭되면 그 쪽이 확정되고 NoSQL 검사로 내려가지 않는다(python·node 분기와 같은 순서)."""
     gradle = (
         "dependencies {\n"
+        "    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
         "    runtimeOnly 'com.mysql:mysql-connector-j'\n"
         "    implementation 'org.springframework.boot:spring-boot-starter-data-redis'\n"
         "}\n"
@@ -122,8 +124,23 @@ def test_a_sql_engine_marker_takes_priority_over_a_nosql_marker(tmp_path):
 # ---- 실행 범위 의존성 선언만 근거로 본다(#237 소유자 쪽 리뷰) ----
 # 마커가 줄 어디엔가 들어 있기만 하면 근거로 쓰면, 시험 전용 의존성·버전 속성 이름·버전 관리 블록이 실제 DB처럼 잡혀
 # DB 자원 제안이 나온다(추측 채움). Python 분기가 개발 의존성을 근거에서 빼는 것과 같은 원칙으로, 실행에 쓰이는 선언만 본다.
+# D-132: 웹 의존성(`spring-boot-starter-web`)이 없으면 웹 앱이 아니라 unknown이 되어 DB 검사가 아예 돌지 않는다.
+# 그러면 「DB는 unknown」을 기대하는 시험이 헛돌므로, 웹 의존성을 넣고 웹 앱 전제를 먼저 확인한다(DB 마커와는 무관한 줄이다).
+_WEB_DEPENDENCY = {
+    "build.gradle": ("dependencies {\n", "dependencies {\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n"),
+    "build.gradle.kts": ("dependencies {\n", 'dependencies {\n    implementation("org.springframework.boot:spring-boot-starter-web")\n'),
+    "pom.xml": ("<project>", "<project><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>"),
+}
+
+
 def _java(tmp_path, name: str, text: str):
-    return analyze_rules(put(tmp_path, {name: text, "src/main/java/a/A.java": SPRING_MAIN}))
+    if "spring-boot-starter-web" not in text:
+        old, new = _WEB_DEPENDENCY[name]
+        assert old in text
+        text = text.replace(old, new, 1)
+    p = analyze_rules(put(tmp_path, {name: text, "src/main/java/a/A.java": SPRING_MAIN}))
+    assert (p.kind, p.runtime) == ("web_app", "java")
+    return p
 
 
 def test_a_test_only_testcontainers_postgres_module_is_not_a_runtime_db(tmp_path):
