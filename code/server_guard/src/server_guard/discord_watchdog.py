@@ -94,7 +94,8 @@ class WatchStore:
 
     def snooze(self, button: str, discord_id: str, interaction_id: str, *,
                account_of: Callable[[str], LinkedAccount | None],
-               owner_of: Callable[[str], tuple[str, int] | None]) -> str:
+               owner_of: Callable[[str], tuple[str, int] | None],
+               is_approver: Callable[[str], bool]) -> str:
         if not _BUTTON.fullmatch(button) or not _ID.fullmatch(discord_id) or not _ID.fullmatch(interaction_id):
             return "invalid"
         stamp = int(interaction_id)
@@ -112,6 +113,8 @@ class WatchStore:
                     return "unlinked"
                 if owner != (b["account"], b["assignment"]):
                     return "assignment_changed"
+                if is_approver(b["account"]) is not True:   # 7일 재질문은 승인자만(설계 4절); 조회가 실패하면 거부한다
+                    return "not_approver"
             except Exception:
                 return "verification_unavailable"
             if b["used"]:
@@ -245,8 +248,9 @@ def deliver_watch_notice(store: WatchStore, lease: Lease, notice: WatchNotice, d
 
 def prepare_snooze_button(store: WatchStore, notice: WatchNotice, *, expires: datetime,
                           owner_of: Callable[[str], tuple[str, int] | None],
-                          version_of: Callable[[str], int | None]) -> str | None:
-    """현재 담당과 연결 버전을 확인한 방치 알림에만 버튼을 발급한다."""
+                          version_of: Callable[[str], int | None],
+                          is_approver: Callable[[str], bool]) -> str | None:
+    """현재 담당·연결 버전을 확인하고, 그 사람이 승인자일 때만 방치 알림에 버튼을 발급한다."""
     if not store.buttons_enabled or not notice.has_snooze or store.snoozed(notice.resource):
         return None
     try:
@@ -255,5 +259,10 @@ def prepare_snooze_button(store: WatchStore, notice: WatchNotice, *, expires: da
     except Exception:
         return None
     if not owner or version is None:
+        return None
+    try:
+        if is_approver(owner[0]) is not True:
+            return None
+    except Exception:
         return None
     return store.issue_snooze(notice.resource, owner[0], owner[1], version, expires)

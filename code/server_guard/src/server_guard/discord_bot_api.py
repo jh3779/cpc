@@ -70,7 +70,8 @@ def bot_router(store: ResponseStore, authenticate: Callable[[str], BotPrincipal 
     def press(body: Press) -> dict:
         if watch is not None and body.custom_id.startswith("cpc:idle:"):
             status = watch.snooze(body.custom_id, body.discord_user_id, body.interaction_id,
-                                  account_of=store.account_of, owner_of=store.current_owner)
+                                  account_of=store.account_of, owner_of=store.current_owner,
+                                  is_approver=store.is_approver)
             return {"status": status, "resource_id": None, "generation": None}
         result = store.press(body.custom_id, body.discord_user_id, body.interaction_id)
         return {"status": result.status, "resource_id": result.resource_id, "generation": result.generation}

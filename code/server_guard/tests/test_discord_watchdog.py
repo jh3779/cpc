@@ -72,10 +72,17 @@ def test_snooze_authorization_persistence_and_boundary(world, store):
     resource = f"instance:{iid}"
     button = s.issue_snooze(resource, "alice", 2, 3, clock() + timedelta(days=1))
     other = s.issue_snooze(resource, "alice", 2, 3, clock() + timedelta(days=1))
-    auth = dict(account_of=lambda _: LinkedAccount("alice", 3), owner_of=lambda _: ("alice", 2))
+    auth = dict(account_of=lambda _: LinkedAccount("alice", 3), owner_of=lambda _: ("alice", 2),
+                is_approver=lambda account: account == "alice")
     assert s.snooze(button, USER, interaction(clock, -3000), **auth) == "stale"
     assert s.snooze(button, USER, interaction(clock), **{**auth, "account_of": lambda _: None}) == "unlinked"
     assert s.snooze(button, USER, interaction(clock), **{**auth, "owner_of": lambda _: ("alice", 3)}) == "assignment_changed"
+    assert s.snooze(button, USER, interaction(clock), **{**auth, "is_approver": lambda _: False}) == "not_approver"
+
+    def approver_lookup_down(_):
+        raise OSError("unavailable")
+
+    assert s.snooze(button, USER, interaction(clock), **{**auth, "is_approver": approver_lookup_down}) == "verification_unavailable"
     assert s.snooze(button, USER, interaction(clock), **auth) == "snoozed"
     assert s.snooze(button, USER, interaction(clock), **auth) == "duplicate"
     assert s.snooze(other, USER, interaction(clock), **auth) == "already_snoozed"
@@ -98,7 +105,8 @@ def test_snooze_verification_failure_is_closed(store):
     def fail(_):
         raise OSError("unavailable")
 
-    assert s.snooze(b, USER, interaction(clock), account_of=fail, owner_of=lambda _: None) == "verification_unavailable"
+    assert s.snooze(b, USER, interaction(clock), account_of=fail, owner_of=lambda _: None,
+                   is_approver=lambda _: True) == "verification_unavailable"
     assert not s.snoozed("instance:x")
 
 

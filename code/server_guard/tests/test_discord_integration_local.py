@@ -99,7 +99,8 @@ def test_link_notice_response_snooze_and_takeover(world, tmp_path):
     assert len(transport.posts) == 1
 
     snooze = prepare_snooze_button(watch, notice, expires=clock() + timedelta(minutes=5),
-                                   owner_of=responses.current_owner, version_of=links.account_version)
+                                   owner_of=responses.current_owner, version_of=links.account_version,
+                                   is_approver=responses.is_approver)
     assert snooze
     extend = responses.issue_button(resource, "101", 1, "extend", days=7, expires=clock() + timedelta(minutes=5))
     principals = {"ok": BotPrincipal("primary", frozenset({"presses", "deliveries", "heartbeat"})),
@@ -163,7 +164,7 @@ def test_changed_owner_rejects_idle_and_expiry_buttons(world, tmp_path):
     expiry = responses.issue_button(resource, "101", 1, "keep", expires=clock() + timedelta(minutes=5))
     assert responses.change_owner(resource, "102", 1)
     assert watch.snooze(idle, A, clock.interaction(), account_of=accounts.get,
-                        owner_of=responses.current_owner) == "assignment_changed"
+                        owner_of=responses.current_owner, is_approver=lambda _: True) == "assignment_changed"
     assert responses.press(expiry, A, clock.interaction()).status == "assignment_changed"
     assert not watch.snoozed(resource)
 
@@ -232,7 +233,8 @@ def test_unchecked_and_unlinked_notices_never_get_buttons(tmp_path, world):
     store = WatchStore(tmp_path / "watch.db", now=clock)
     unchecked = WatchNotice("instance:x", "unchecked", clock().date())
     idle = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
-    args = dict(expires=clock() + timedelta(minutes=5), owner_of=lambda _: ("101", 1), version_of=lambda _: 1)
+    args = dict(expires=clock() + timedelta(minutes=5), owner_of=lambda _: ("101", 1), version_of=lambda _: 1,
+                is_approver=lambda _: True)
     assert prepare_snooze_button(store, unchecked, **args) is None
     assert prepare_snooze_button(store, idle, **{**args, "version_of": lambda _: None}) is None
 
@@ -240,3 +242,19 @@ def test_unchecked_and_unlinked_notices_never_get_buttons(tmp_path, world):
         raise OSError("unavailable")
 
     assert prepare_snooze_button(store, idle, **{**args, "owner_of": unavailable}) is None
+
+
+def test_idle_snooze_button_is_only_for_approvers(tmp_path, world):
+    """7일 뒤 다시 묻기는 승인자만 — 만든 사람이 승인자가 아니면 발급하지 않고, 조회가 실패해도 거부한다."""
+    from server_guard.discord_watchdog import WatchNotice
+    clock = Clock(world.clock.now())
+    store = WatchStore(tmp_path / "watch.db", now=clock)
+    idle = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
+    args = dict(expires=clock() + timedelta(minutes=5), owner_of=lambda _: ("101", 1), version_of=lambda _: 1)
+
+    def unavailable(_):
+        raise OSError("unavailable")
+
+    assert prepare_snooze_button(store, idle, is_approver=lambda _: False, **args) is None
+    assert prepare_snooze_button(store, idle, is_approver=unavailable, **args) is None
+    assert prepare_snooze_button(store, idle, is_approver=lambda account: account == "101", **args)

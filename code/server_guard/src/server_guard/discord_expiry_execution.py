@@ -1,4 +1,9 @@
-"""Explicit entry point for unattended Discord expiry using the existing deletion gate."""
+"""Entry point for an *approved* expiry deletion, driven from Discord state, using the existing deletion gate.
+
+This is NOT the no-response automatic deletion of FR-36: the existing gate still needs a human
+`Approval`, so calling it with none is refused (`no_approval`). The unattended path needs a separate
+permit and gate and is not built here. Names containing `automatic` in `ResponseStore` are historical.
+"""
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
@@ -8,6 +13,9 @@ from .discord_notifications import Destination
 from .discord_responses import ResponseStore
 from .executor import DurableIntentLog, ExecResult, execute_delete, resolve_unknown_dispatch
 from .gate import Approval, Decision, Ledger, Verdict
+
+
+_NOT_DELETED_CODES = frozenset({"access_denied", "not_permitted", "resource_in_use"})
 
 
 class _ExpiryChanged(Exception):
@@ -39,28 +47,52 @@ def execute_expiry_deletion(
     approver_channel: Destination, approval: Approval | None, cloud: Any,
     ledger: Ledger, intents: DurableIntentLog, **gate: Any,
 ) -> ExecResult:
-    """Require external approval and recheck expiry immediately before dispatch."""
+    """Delete an expired resource only with a human `Approval`; recheck expiry right before dispatch.
+
+    No approval means `DENIED/no_approval` (this is not the FR-36 no-response deletion). When the
+    provider definitively refuses (nothing was deleted), the expiry reservation is released so the
+    same approval can be retried.
+    """
     if not isinstance(intents, DurableIntentLog):
         raise ValueError("expiry deletion requires a durable intent log")
     key = (resource_id, assignment, generation)
 
+    intent_path = str(intents.path.resolve())
+    reserved = False
+
     def reserve_dispatch() -> bool:
+        nonlocal reserved
         assert approval is not None
-        return store.reserve_automatic_deletion(
+        reserved = store.reserve_automatic_deletion(
             *key, approver_channel=approver_channel, request_id=approval.request_id,
-            intent_path=str(intents.path.resolve()),
+            intent_path=intent_path,
         )
+        return reserved
 
     with intents.exclusive_resolve():
         if not store.automatic_deletion_ready(*key, approver_channel=approver_channel):
             return ExecResult("HELD", Decision(Verdict.HOLD, "expiry_not_ready", ("expiry_not_ready",)))
         try:
-            return execute_delete(
+            result = execute_delete(
                 cloud=cloud, ledger=ledger, intents=_ReservingIntents(intents, reserve_dispatch),
                 resource_id=resource_id, approval=approval, action="delete", now=store.now(), **gate,
             )
         except _ExpiryChanged:
             return ExecResult("HELD", Decision(Verdict.HOLD, "expiry_changed", ("expiry_changed",)))
+        except BaseException:
+            # The executor released the intent and re-raised (for example the dispatch mark could not be
+            # saved). With no intent left nothing was sent, so reopen the expiry reservation.
+            if reserved and approval is not None and intents.entry(approval.request_id) is None:
+                try:
+                    store.release_automatic_deletion(resource_id, approval.request_id, intent_path)
+                except Exception:  # noqa: BLE001 - recovery can still close it later
+                    pass
+            raise
+        if (reserved and approval is not None and result.status == "DENIED" and result.decision is not None
+                and result.decision.code in _NOT_DELETED_CODES):
+            # The provider definitively refused: the executor freed the intent, so free the reservation too.
+            store.release_automatic_deletion(resource_id, approval.request_id, intent_path)
+        return result
 
 
 def recover_expiry_reservation(*, store: ResponseStore, resource_id: str, intents: DurableIntentLog) -> bool:

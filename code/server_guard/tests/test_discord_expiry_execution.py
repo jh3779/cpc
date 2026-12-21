@@ -15,7 +15,7 @@ from server_guard.discord_expiry_execution import (
 from server_guard.discord_notifications import DeliveryState, ExpiryNotice
 from server_guard.discord_responses import LinkedAccount, ResponseStore
 from server_guard.executor import DurableIntentLog, EvidenceNotVerified, IntentLog, resume
-from server_guard.port import CloudTimeout, CloudUnavailable, NotPermitted
+from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotPermitted, ResourceInUse
 
 from test_discord_d120_policy import APPROVER_CHANNEL, reminder_delivery
 from test_discord_integration_local import A, Clock, Discord
@@ -380,3 +380,50 @@ def test_verified_release_resumes_after_intent_closed_before_sqlite(world, flow,
     assert open_store().automatic_deletion_reservation(resource) is None
     assert [e["event"] for e in FileAuditLog(audit_path, world.clock.now).entries] == ["dispatch_resolved"]
     assert world.cloud.calls["delete"] == before
+
+
+@pytest.mark.parametrize("error, code", [
+    (AccessDenied, "access_denied"), (NotPermitted, "not_permitted"), (ResourceInUse, "resource_in_use"),
+])
+def test_definite_provider_refusal_reopens_the_reservation_for_a_retry(world, flow, monkeypatch, error, code):
+    """공급자가 삭제를 확정적으로 거부하면 의도와 함께 만료 예약도 풀려, 같은 승인으로 다시 시도할 수 있다."""
+    run, store, _, _, resource, path = flow
+
+    def refuse(_resource_id):
+        raise error("provider refused")
+
+    with monkeypatch.context() as context:
+        context.setattr(world.cloud, "delete", refuse)
+        refused = run()
+    assert refused.status == "DENIED" and refused.decision.code == code
+    assert store.automatic_deletion_reservation(resource) is None
+    assert not DurableIntentLog(path).unresolved_dispatch(resource)
+    retried = run()
+    assert retried.status == "EXECUTED"
+    assert world.cloud.calls["delete"] == 1
+
+
+def test_dispatch_mark_save_failure_reopens_the_reservation(world, flow):
+    """호출 직전 표시를 저장하지 못하면 클라우드를 부르지 않고, 예약도 풀려 다시 시도할 수 있다."""
+    run, store, _, _, resource, path = flow
+    intents = DurableIntentLog(path)
+
+    def cannot_save(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    intents.dispatching = cannot_save
+    with pytest.raises(OSError, match="disk full"):
+        run(intents=intents)
+    assert world.cloud.calls.get("delete", 0) == 0
+    assert store.automatic_deletion_reservation(resource) is None
+    assert run().status == "EXECUTED"
+    assert world.cloud.calls["delete"] == 1
+
+
+def test_no_approval_is_refused_not_deleted_automatically(world, flow):
+    """이 진입점은 무응답 자동 삭제(FR-36)가 아니다 — 사람 승인이 없으면 `no_approval`로 거부한다."""
+    run, store, _, _, resource, _ = flow
+    result = run(delete_approval=None)
+    assert result.status == "DENIED" and result.decision.code == "no_approval"
+    assert world.cloud.calls.get("delete", 0) == 0
+    assert store.automatic_deletion_reservation(resource) is None
