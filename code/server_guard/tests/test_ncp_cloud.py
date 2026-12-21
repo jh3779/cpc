@@ -970,9 +970,13 @@ def test_a_volume_with_a_running_operation_is_not_deleted_even_if_its_status_loo
     assert not fake.mutations
 
 
-def test_tag_keys_are_lowercased_because_ncp_does_not_distinguish_case_so_a_keep_mark_is_not_missed():
-    f = FakeRM([rm_item(1, {"Keep": "true", "ENV": "test"})])
-    assert rm(f)("instance", "1") == {"keep": "true", "env": "test"}
+def test_only_the_protective_keep_mark_ignores_case_while_scope_keys_keep_their_exact_spelling():
+    """보존 표시를 놓치면 지우면 안 되는 것을 지울 수 있다(열린 쪽) → `Keep`도 `keep`으로 본다. 범위 키(`env`)를 소문자로 합치면 `ENV=test`가 정리 범위로 들어온다(범위가 넓어진다) → 그대로 둔다."""
+    f = FakeRM([rm_item(1, {"Keep": "true", "ENV": "test", "Owner": "team-a"})])
+    assert rm(f)("instance", "1") == {"keep": "true", "ENV": "test", "Owner": "team-a"}
+    f2 = FakeRM([rm_item(1, {"KEEP": "true", "keep": "true"})])                       # 같은 키가 대소문자만 달리 겹치면 여전히 실패
+    with pytest.raises(CloudUnavailable, match="tags_conflict"):
+        rm(f2)("instance", "1")
 
 
 def test_codes_from_the_response_that_do_not_look_like_codes_never_reach_messages():

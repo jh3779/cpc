@@ -24,7 +24,8 @@
 - **`NotFound`는 200 응답의 빈 목록에서만 난다**: 읽기의 HTTP 404는 `CloudUnavailable`이다(경로·게이트웨이 문제일 수 있다 — 「자원 없음」으로 읽으면 삭제 못 한 것을 삭제했다고 보고한다).
 - **작업 상태(`…Operation`)를 모르면 건드리지 않는다**: 필드가 없거나 모양이 틀리면 `operation_unknown`. 유휴 값은 `NULL`(문서 예시)만 인정한다 ⬜(실제 값은 `ncp_live`가 관측).
 - 오류 본문의 코드 칸은 코드처럼 생겼을 때만 쓴다(`[A-Za-z0-9_.-]{1,16}`) — 아니면 `unparsable`(서버가 넣은 자원 이름·번호가 메시지에 새지 않게).
-- 태그 키는 **소문자로** 합친다(NCP는 키 대소문자를 구분하지 않는다 — 문서). 값의 대소문자는 그대로다 — `keep=True`를 보존 표시로 칠지는 소유자 결정 ⬜.
+- 태그 키: NCP는 대소문자를 구분하지 않는다(문서)지만 **보존 표시(`keep`)만** 대소문자를 무시하고 합친다 — 놓치면 지우면 안 되는 것을 지울 수 있다. 범위 키(`env`)는 철자 그대로다:
+  소문자로 합치면 `ENV=test`가 정리 범위로 들어와 **범위가 넓어진다**(어긋나면 범위 밖 = 닫힌 쪽). 값의 대소문자는 그대로다 — `keep=True`를 보존 표시로 칠지는 소유자 결정 ⬜.
 
 알려진 한계(게이트가 닫힌 쪽으로 읽는다)
 - 서버 반납(`delete`)은 붙은 추가 블록 스토리지를 어댑터 안에서 확인하지 않는다 — 서비스의 거부(오류 코드 10501, Classic 값 ⬜)에 기댄다. 부팅 볼륨도 목록에 나오는지 몰라 「볼륨이 있으면 거부」로 막지 못했다(모두 막힌다). 게이트 경로는 `volume_ids`로 백업을 검사한다.
@@ -536,6 +537,7 @@ class NcpCloud:
 RM_HOST = "https://resourcemanager.apigw.ntruss.com"
 RM_RESOURCES = "/api/v1/resources"                       # v1(운영 호스트). v2는 문서 예시가 beta 호스트뿐이라 쓰지 않았다 ⬜
 RM_PAGE_SIZE = 100                                       # v1 문서 1~100
+_PROTECTIVE_KEYS = frozenset({"keep"})                    # 지우지 말라는 표시 — 정리 쪽이 소문자 `keep`만 본다(`gate.py`·`executor.py`·`detectors.py`)
 RM_TYPES: dict[str, tuple[str, str]] = {"instance": ("VPCServer", "Server")}   # 종류 → (상품, 유형). 문서 예시에 서버만 있다 — 블록 스토리지·스냅샷 이름은 ⬜(없으면 태그 `{}`)
 
 
@@ -612,7 +614,8 @@ class NcpResourceTags:
             if t["tagKey"].lower() in seen:
                 raise CloudUnavailable("tags_conflict")
             seen.add(t["tagKey"].lower())
-            tags[t["tagKey"].lower()] = t["tagValue"]     # NCP는 태그 키의 대소문자를 구분하지 않는다(문서) — 소비 쪽은 소문자 `keep`·`env`를 본다. 값의 대소문자는 바꾸지 않는다
+            k = t["tagKey"]
+            tags["keep" if k.lower() in _PROTECTIVE_KEYS else k] = t["tagValue"]   # 보존 표시만 대소문자를 무시한다(놓치면 열린 쪽). 범위 키(`env`)는 철자 그대로(합치면 `ENV=test`가 범위로 들어와 넓어진다). 값은 바꾸지 않는다
         return tags
 
 
