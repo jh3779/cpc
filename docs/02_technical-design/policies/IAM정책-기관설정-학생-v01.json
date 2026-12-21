@@ -57,8 +57,6 @@
       "Action": [
         "ec2:RunInstances",
         "ec2:CreateVolume",
-        "ec2:CreateSnapshot",
-        "ec2:CreateSecurityGroup",
         "lambda:CreateFunction",
         "logs:CreateLogGroup",
         "rds:CreateDBInstance"
@@ -66,11 +64,26 @@
       "Resource": [
         "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
         "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
-        "arn:aws:ec2:*::snapshot/*",
-        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
         "arn:aws:lambda:*:${AWS::AccountId}:function:*",
         "arn:aws:logs:*:${AWS::AccountId}:log-group:*",
         "arn:aws:rds:*:${AWS::AccountId}:db:*"
+      ],
+      "Condition": {
+        "Null": {
+          "aws:RequestTag/${TagPrefix}owner": "true"
+        }
+      }
+    },
+    {
+      "Sid": "DenyCreateWithoutOwnerTagSnapshotOrSg",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateSnapshot",
+        "ec2:CreateSecurityGroup"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*::snapshot/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*"
       ],
       "Condition": {
         "Null": {
@@ -84,8 +97,6 @@
       "Action": [
         "ec2:RunInstances",
         "ec2:CreateVolume",
-        "ec2:CreateSnapshot",
-        "ec2:CreateSecurityGroup",
         "lambda:CreateFunction",
         "logs:CreateLogGroup",
         "rds:CreateDBInstance"
@@ -93,11 +104,26 @@
       "Resource": [
         "arn:aws:ec2:*:${AWS::AccountId}:instance/*",
         "arn:aws:ec2:*:${AWS::AccountId}:volume/*",
-        "arn:aws:ec2:*::snapshot/*",
-        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*",
         "arn:aws:lambda:*:${AWS::AccountId}:function:*",
         "arn:aws:logs:*:${AWS::AccountId}:log-group:*",
         "arn:aws:rds:*:${AWS::AccountId}:db:*"
+      ],
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestTag/${TagPrefix}owner": "${aws:PrincipalTag/${TagPrefix}owner}"
+        }
+      }
+    },
+    {
+      "Sid": "DenyCreateWithSomeoneElsesOwnerTagSnapshotOrSg",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateSnapshot",
+        "ec2:CreateSecurityGroup"
+      ],
+      "Resource": [
+        "arn:aws:ec2:*::snapshot/*",
+        "arn:aws:ec2:*:${AWS::AccountId}:security-group/*"
       ],
       "Condition": {
         "StringNotEquals": {
@@ -151,6 +177,22 @@
         "iam:UntagRole"
       ],
       "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "${TagPrefix}owner"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyChangingOwnerTagOnIamUsers",
+      "Effect": "Deny",
+      "Action": [
+        "iam:TagUser",
+        "iam:UntagUser"
+      ],
+      "Resource": "arn:aws:iam::${AWS::AccountId}:user/*",
       "Condition": {
         "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
@@ -220,7 +262,7 @@
       }
     },
     {
-      "Sid": "DenyWritingEnvOrPlanTag",
+      "Sid": "DenyWritingServiceOnlyTags",
       "Effect": "Deny",
       "Action": [
         "ec2:RunInstances",
@@ -250,41 +292,7 @@
         "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
             "env",
-            "provision-id"
-          ]
-        }
-      }
-    },
-    {
-      "Sid": "DenyWritingLifecycleTag",
-      "Effect": "Deny",
-      "Action": [
-        "ec2:RunInstances",
-        "ec2:CreateVolume",
-        "ec2:CreateSnapshot",
-        "ec2:CreateSecurityGroup",
-        "lambda:CreateFunction",
-        "logs:CreateLogGroup",
-        "rds:CreateDBInstance",
-        "ec2:CreateTags",
-        "ec2:DeleteTags",
-        "rds:AddTagsToResource",
-        "rds:RemoveTagsFromResource",
-        "lambda:TagResource",
-        "lambda:UntagResource",
-        "logs:TagResource",
-        "logs:UntagResource",
-        "logs:TagLogGroup",
-        "logs:UntagLogGroup",
-        "tag:TagResources",
-        "tag:UntagResources",
-        "iam:TagRole",
-        "iam:UntagRole"
-      ],
-      "Resource": "*",
-      "Condition": {
-        "ForAnyValue:StringEqualsIgnoreCase": {
-          "aws:TagKeys": [
+            "provision-id",
             "expires",
             "keep",
             "delete-lock"

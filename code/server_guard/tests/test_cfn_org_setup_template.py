@@ -42,6 +42,15 @@ DELETE_ACTIONS = {"ec2:TerminateInstances", "ec2:DeleteVolume", "ec2:DeleteSnaps
 TAG_ROLE_ACTIONS = {"ec2:CreateTags", "ec2:DeleteTags", "rds:AddTagsToResource", "rds:RemoveTagsFromResource", "lambda:TagResource", "lambda:UntagResource", "logs:TagResource", "logs:UntagResource"}
 TAG_ROLE_KEYS = {"expires", "keep", "delete-lock"}      # 연장·유지·삭제 잠금 키. `keep`·`expires`는 코드가 쓰는 키, `delete-lock`은 이 PR이 가정한 이름이다 🟡
 CREATE_ACTIONS = {"ec2:RunInstances", "ec2:CreateVolume", "ec2:CreateSnapshot", "ec2:CreateSecurityGroup", "lambda:CreateFunction", "logs:CreateLogGroup", "rds:CreateDBInstance"}
+# 생성 동작마다 그 요청이 **기존 자원으로** 평가하는 자원 종류(서비스 권한 참조의 자원 표 기준 — 새로 만드는 자원은 넣지 않는다).
+# 기존 자원에는 aws:RequestTag가 없어 `Null`·`StringNotEquals` Deny가 참이 된다 — 그 Deny의 대상에 이 종류가 있으면 태그를 맞게 붙인 정상 생성도 막힌다.
+# (RunInstances의 보안 그룹·AMI 스냅샷, 스냅샷에서 만드는 CreateVolume의 원본 스냅샷, CreateSnapshot의 원본 볼륨 — PR #397 `jeonggyoungkim` 님 의견)
+EXISTING_RESOURCE_TYPES = {
+    "ec2:RunInstances": {"ec2:security-group", "ec2:snapshot", "ec2:image", "ec2:subnet", "ec2:network-interface", "ec2:key-pair", "ec2:launch-template", "ec2:placement-group"},
+    "ec2:CreateVolume": {"ec2:snapshot"}, "ec2:CreateSnapshot": {"ec2:volume"}, "ec2:CreateSecurityGroup": {"ec2:vpc"},
+    "lambda:CreateFunction": set(), "logs:CreateLogGroup": set(), "rds:CreateDBInstance": {"rds:subgrp", "rds:og", "rds:pg", "rds:secgrp", "rds:cluster"},
+}
+IAM_USER_TAG_ACTIONS = {"iam:TagUser", "iam:UntagUser"}   # 학생 신원은 주체의 owner 태그다 — 사용자 주체의 태그를 바꾸면 남의 ID로 행세할 수 있다
 REMOVE_ACTIONS = {"ec2:DeleteTags", "rds:RemoveTagsFromResource", "lambda:UntagResource", "logs:UntagResource"}
 UNTAG_ACTIONS = {"ec2:DeleteTags", "rds:RemoveTagsFromResource", "lambda:UntagResource", "logs:UntagResource", "logs:UntagLogGroup", "tag:UntagResources", "iam:UntagRole"}   # 태그를 지우는 동작 — 키 목록 없이 부르면 모든 태그를 지울 수 있다(EC2)
 READ_VERB = re.compile(r"^[a-z0-9]+:(Describe|List|Get)[A-Za-z]*$")
@@ -120,6 +129,32 @@ def _deny_covers(doc, actions, op, key, value=None) -> bool:
             continue
         if value is None or got == value or (isinstance(got, list) and set(_l(value)) <= set(got)):
             return True
+    return False
+
+
+def _deny_union_covers(doc, actions, op, key, value) -> bool:
+    """같은 조건(`Condition[op][key] == value`)을 가진 Deny 문장들을 합쳐 `actions`를 모두 덮는다(동작별로 문장을 나눈 경우)."""
+    got = set()
+    for st in _stmts(doc, "Deny"):
+        if _cond(st, op, key) == value:
+            got |= _acts(st)
+    return actions <= got
+
+
+def _resource_type(arn: str) -> str:
+    """`arn:aws:ec2:*:ACCOUNT:instance/*` → `ec2:instance`, `arn:aws:logs:*:ACCOUNT:log-group:*` → `logs:log-group`. `*`는 그대로."""
+    if arn == "*":
+        return "*"
+    parts = arn.split(":", 5)
+    return f"{parts[2]}:{re.split(r'[/:]', parts[5])[0]}"
+
+
+def _request_tag_absent_is_true(st) -> bool:
+    """요청 태그가 없는 자원(기존 자원)에서 참이 되는 조건 — `Null: aws:RequestTag/* = true` 또는 `StringNot*: aws:RequestTag/*`."""
+    for op, kv in st.get("Condition", {}).items():
+        for key, val in kv.items():
+            if key.startswith("aws:RequestTag/") and ((op == "Null" and val == "true") or op.startswith("StringNot")):
+                return True
     return False
 
 
@@ -226,10 +261,24 @@ def violations(r: dict) -> list[str]:
     # 학생 권한 정책 — 생성 때 소유 태그 필수, 태그는 자기 자원만, 소유 태그 삭제 금지
     stu = r["student"]
     own = "${aws:PrincipalTag/cpc-owner}"
-    if not _deny_covers(stu, CREATE_ACTIONS, "Null", "aws:RequestTag/cpc-owner", "true"):
+    if not _deny_union_covers(stu, CREATE_ACTIONS, "Null", "aws:RequestTag/cpc-owner", "true"):
         v.append("STU-CREATE: 소유 태그 없이 만들면 막는 Deny가 없다")
-    if not _deny_covers(stu, CREATE_ACTIONS, "StringNotEquals", "aws:RequestTag/cpc-owner", own):
+    if not _deny_union_covers(stu, CREATE_ACTIONS, "StringNotEquals", "aws:RequestTag/cpc-owner", own):
         v.append("STU-CREATEVALUE: 자기 것이 아닌 소유 태그로 만들면 막는 Deny가 없다")
+    # 요청 태그 Deny는 새로 만드는 자원에만 — 기존 자원(보안 그룹·원본 볼륨·원본 스냅샷)이 대상에 있으면 태그를 맞게 붙인 정상 생성도 막힌다
+    for st in _stmts(stu, "Deny"):
+        if not _request_tag_absent_is_true(st):
+            continue
+        types = {_resource_type(a) for a in _l(st.get("Resource", []))}
+        for act in sorted(_acts(st) & CREATE_ACTIONS):                 # 태그 쓰기 동작은 쓰는 자원만 평가한다 — 기존 자원을 함께 평가하는 것은 생성 동작이다
+            if act not in EXISTING_RESOURCE_TYPES:
+                v.append(f"STU-REQTAG-SCOPE: {st['Sid']}의 {act}는 기존 자원 종류 표에 없다 — 표에 먼저 더한다")
+                continue
+            bad = types & (EXISTING_RESOURCE_TYPES[act] | {"*"})
+            if bad:
+                v.append(f"STU-REQTAG-SCOPE: {st['Sid']}의 {act}가 기존 자원 {sorted(bad)}까지 요청 태그로 막는다(정상 생성 거부)")
+    if not any(IAM_USER_TAG_ACTIONS <= _acts(s) and s.get("Condition") == {"ForAnyValue:StringEqualsIgnoreCase": {"aws:TagKeys": ["cpc-owner"]}} for s in _stmts(stu, "Deny")):
+        v.append("STU-IAMUSER: 학생이 IAM 사용자 주체의 소유 태그를 바꾸거나 지우는 것을 막는 Deny가 없다")
     if not _deny_covers(stu, CREATE_ACTIONS | TAG_WRITE_ACTIONS, "Null", "aws:PrincipalTag/cpc-owner", "true"):
         v.append("STU-NOPRINCIPALTAG: 학생 주체에 소유 태그가 없으면 막는 Deny가 없다")
     if not any(REMOVE_ACTIONS <= _acts(s) and s.get("Condition") == {"ForAnyValue:StringEqualsIgnoreCase": {"aws:TagKeys": ["cpc-owner"]}} for s in _stmts(stu, "Deny")):
@@ -349,7 +398,8 @@ def test_the_template_holds_no_account_number_secret_or_placeholder_and_fits_clo
     for key in ("read", "delete", "tag"):
         assert len(json.dumps(r[key]["policy"], separators=(",", ":"))) <= 10_240       # 역할 인라인 정책 합계 한도
         assert len(json.dumps(r[key]["trust"], separators=(",", ":"))) <= 2_048         # 신뢰 정책 한도(기본 2,048자)
-    assert len(json.dumps(r["student"], separators=(",", ":"))) <= 6_144                # 고객 관리형 정책 한도
+    real = resolved(template, {**PARAMS, "AWS::AccountId": "123456789012"})              # 계정 번호는 실제로 12자리다 — 「ACCOUNT」(7자)로 재면 22곳에서 110자를 덜 센다
+    assert len(json.dumps(real["student"], separators=(",", ":"))) <= 6_144             # 고객 관리형 정책 한도(기본 접두어 기준 — 긴 접두어는 설계 문서 2절 ⚠️)
 
 
 def test_iam_descriptions_use_only_characters_iam_accepts(template):
@@ -479,13 +529,13 @@ def _m_student_remove_deny(r): _remove_statement(r["student"], "DenyRemovingOwne
 def _m_student_others_deny(r): _remove_statement(r["student"], "DenyTaggingResourcesOwnedBySomeoneElse")
 def _stu(r, sid): return next(st for st in r["student"]["Statement"] if st["Sid"] == sid)
 def _m_student_own_condition(r): _stu(r, "ChangeTagsOnlyOfOwnResources")["Condition"] = {"StringEquals": {}}
-def _m_student_envplan_deny(r): _remove_statement(r["student"], "DenyWritingEnvOrPlanTag")
-def _m_student_envplan_deny_narrowed(r): _stu(r, "DenyWritingEnvOrPlanTag")["Condition"]["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"].remove("provision-id")
+def _m_student_envplan_deny(r): _remove_statement(r["student"], "DenyWritingServiceOnlyTags")
+def _m_student_envplan_deny_narrowed(r): _stu(r, "DenyWritingServiceOnlyTags")["Condition"]["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"].remove("provision-id")
 def _m_student_nonec2_create_time_allow(r): r["student"]["Statement"].append({"Sid": "TagOthersAtCreation", "Effect": "Allow", "Action": ["rds:AddTagsToResource", "lambda:TagResource", "logs:TagResource"],
                                                                         "Resource": ["arn:aws:rds:*:ACCOUNT:db:*"], "Condition": {"StringEquals": {"aws:RequestTag/cpc-owner": "${aws:PrincipalTag/cpc-owner}"}}})
 def _m_student_ec2_allow_without_create_action(r): _stu(r, "TagEc2AtCreationWithOwnTag")["Condition"]["StringEquals"].pop("ec2:CreateAction")
-def _m_student_lifecycle_deny(r): _remove_statement(r["student"], "DenyWritingLifecycleTag")
-def _m_student_without(key): return lambda r: _stu(r, "DenyWritingLifecycleTag")["Condition"]["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"].remove(key)
+def _m_student_lifecycle_deny(r): _remove_statement(r["student"], "DenyWritingServiceOnlyTags")
+def _m_student_without(key): return lambda r: _stu(r, "DenyWritingServiceOnlyTags")["Condition"]["ForAnyValue:StringEqualsIgnoreCase"]["aws:TagKeys"].remove(key)
 def _case_sensitive(who, sid):
     def mutate(r):
         doc = r[who]["policy"] if who != "student" else r["student"]
@@ -498,6 +548,17 @@ def _narrow_untag_deny(r): next(x for x in r["student"]["Statement"] if x["Sid"]
 def _m_student_claim_deny(r): _remove_statement(r["student"], "DenyClaimingResourcesWithoutOwnerTag")
 def _m_student_claim_deny_without_create_action(r): _stu(r, "DenyClaimingResourcesWithoutOwnerTag")["Condition"]["Null"].pop("ec2:CreateAction")
 def _m_student_claim_deny_narrowed(r): _stu(r, "DenyClaimingResourcesWithoutOwnerTag")["Action"] = ["ec2:CreateTags"]
+def _m_student_create_one_action_missing(r): r["student"]["Statement"] = [s for s in r["student"]["Statement"] if s["Sid"] != "DenyCreateWithoutOwnerTagSnapshotOrSg"]   # 문장 하나(동작 둘)만 빠져도 잡는다
+def _m_student_createvalue_deny(r): r["student"]["Statement"] = [s for s in r["student"]["Statement"] if not s["Sid"].startswith("DenyCreateWithSomeoneElsesOwnerTag")]
+def _m_student_runinstances_sg(r): _stu(r, "DenyCreateWithoutOwnerTag")["Resource"].append("arn:aws:ec2:*:ACCOUNT:security-group/*")   # 지적된 원래 모양
+def _m_student_snapshot_source_volume(r): _stu(r, "DenyCreateWithSomeoneElsesOwnerTagSnapshotOrSg")["Resource"].append("arn:aws:ec2:*:ACCOUNT:volume/*")
+def _m_student_createvolume_source_snapshot(r): _stu(r, "DenyCreateWithoutOwnerTag")["Resource"].append("arn:aws:ec2:*::snapshot/*")
+def _m_student_create_star(r): _stu(r, "DenyCreateWithoutOwnerTag")["Resource"] = "*"
+def _m_student_create_merged_back(r):                                   # 고치기 전 모양: 두 문장을 하나로 합침
+    a, b = _stu(r, "DenyCreateWithoutOwnerTag"), _stu(r, "DenyCreateWithoutOwnerTagSnapshotOrSg")
+    a["Action"] = _l(a["Action"]) + _l(b["Action"]); a["Resource"] = _l(a["Resource"]) + _l(b["Resource"])
+def _m_student_iam_user_deny(r): _remove_statement(r["student"], "DenyChangingOwnerTagOnIamUsers")
+def _m_student_iam_user_deny_narrowed(r): _stu(r, "DenyChangingOwnerTagOnIamUsers")["Action"] = ["iam:TagUser"]
 def _m_student_allow_create(r): r["student"]["Statement"].append({"Sid": "X", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": ["arn:aws:ec2:*:ACCOUNT:instance/*"]})
 
 
@@ -537,8 +598,8 @@ MUTATIONS = [
     ("학생: expires를 Deny에서 빼기", _m_student_without("expires"), "STU-LIFECYCLE: 학생이 expires"),
     ("학생: keep을 Deny에서 빼기", _m_student_without("keep"), "STU-LIFECYCLE: 학생이 keep"),
     ("학생: delete-lock을 Deny에서 빼기", _m_student_without("delete-lock"), "STU-LIFECYCLE: 학생이 delete-lock"),
-    ("학생: env·계획 키 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingEnvOrPlanTag"), "STU-ENVPLAN"),
-    ("학생: 수명 키 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingLifecycleTag"), "STU-LIFECYCLE"),
+    ("학생: env·계획 키 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingServiceOnlyTags"), "STU-ENVPLAN"),
+    ("학생: 수명 키 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingServiceOnlyTags"), "STU-LIFECYCLE"),
     ("학생: owner 삭제 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyRemovingOwnerTag"), "STU-REMOVE"),
     ("학생: owner 값 Deny를 대소문자 구분 비교로", _case_sensitive("student", "DenyWritingOwnerTagValueOtherThanOwn"), "STU-OVERWRITE"),
     ("삭제 역할: owner Deny를 대소문자 구분 비교로", _case_sensitive("delete", "DenyChangingOrRemovingOwnerTag"), "DEL-OWNERDENY"),
@@ -550,6 +611,15 @@ MUTATIONS = [
     ("학생: 소유 태그 없는 기존 자원 소유권 주장 Deny 제거", _m_student_claim_deny, "STU-CLAIM"),
     ("학생: 소유권 주장 Deny에서 CreateAction 조건 제거", _m_student_claim_deny_without_create_action, "STU-CLAIM"),
     ("학생: 소유권 주장 Deny 대상 동작 축소", _m_student_claim_deny_narrowed, "STU-CLAIM"),
+    ("학생: 생성 Deny에서 동작 하나(CreateSnapshot) 빠짐", _m_student_create_one_action_missing, "STU-CREATE"),
+    ("학생: 남의 소유 태그로 생성 Deny 제거", _m_student_createvalue_deny, "STU-CREATEVALUE"),
+    ("학생: RunInstances 요청 태그 Deny에 보안 그룹 포함", _m_student_runinstances_sg, "STU-REQTAG-SCOPE"),
+    ("학생: CreateSnapshot 요청 태그 Deny에 원본 볼륨 포함", _m_student_snapshot_source_volume, "STU-REQTAG-SCOPE"),
+    ("학생: CreateVolume 요청 태그 Deny에 원본 스냅샷 포함", _m_student_createvolume_source_snapshot, "STU-REQTAG-SCOPE"),
+    ("학생: 생성 Deny 두 문장을 고치기 전처럼 하나로 합침", _m_student_create_merged_back, "STU-REQTAG-SCOPE"),
+    ("학생: 요청 태그 Deny 대상을 * 로", _m_student_create_star, "STU-REQTAG-SCOPE"),
+    ("학생: IAM 사용자 소유 태그 Deny 제거", _m_student_iam_user_deny, "STU-IAMUSER"),
+    ("학생: IAM 사용자 소유 태그 Deny에서 UntagUser 빼기", _m_student_iam_user_deny_narrowed, "STU-IAMUSER"),
 ]
 
 
