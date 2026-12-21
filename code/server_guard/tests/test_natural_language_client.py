@@ -325,3 +325,20 @@ def test_default_response_limit_stays_ten_seconds(monkeypatch):
     assert asyncio.run(client.count(payload, "fake-key")) == 1
     assert deadlines == [10]
     assert [set(limit.values()) for limit in limits] == [{10}]
+
+
+@pytest.mark.parametrize("counter, path, expected_stage", [
+    (None, "/v1/responses/input_tokens", "count_response"),
+    (lambda **request: 900, "/v1/responses", "usage_verification"),
+])
+def test_failed_http_stage_logs_only_safe_metadata(setup, caplog, counter, path, expected_stage):
+    make, _, _, _ = setup
+    budget, client, requests = make(
+        lambda request: httpx.Response(429, json={"error": "SECRET_RESPONSE_BODY"}), counter=counter,
+    )
+    with pytest.raises(clients.NaturalLanguageClientError):
+        invoke(client, budget.reserve(request_id="one", model=MODEL))
+    assert [request.url.path for request in requests] == [path]
+    assert f"stage={expected_stage} reason=http_status status=429" in caplog.text
+    assert "SECRET_RESPONSE_BODY" not in caplog.text
+    assert "fake-key" not in caplog.text
