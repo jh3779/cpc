@@ -1,0 +1,473 @@
+"""NCP 어댑터(탐침 1단계, 모의 시험만) — `CloudPort`를 NAVER Cloud Platform의 Server(VPC) API로 구현한다.
+
+**지원 범위는 여전히 AWS다.** 이 모듈은 「NCP에서도 같은 게이트가 도는가」를 가늠하는 **탐침**이고 「NCP 지원」이 아니다(`gcp_cloud`와 같은 위치).
+실제 NCP를 한 번도 부르지 않았다 — 모든 사양은 공개 API 문서(2026-12-21 읽음)에서 옮겼고, 아래 ⬜는 **문서에 없거나 실제 호출로 확인하지 못한 것**이다.
+
+지원하는 종류: 서버(`instance`)·블록 스토리지(`volume`)·블록 스토리지 스냅샷(`snapshot`). 그 밖(공인 IP·NIC·NAS·이미지·DB·로그 그룹·함수)은 없다.
+바꾸는 호출은 서버 **중지·반납**과 블록 스토리지 **삭제**뿐이다. 시작·스냅샷 만들기/지우기·태그·만들기·복원 검사는 `NotSupported`다 —
+해당 API 이름·파라미터를 문서에서 읽지 못했으므로 추측해 부르지 않는다 ⬜.
+
+안전 규칙(GCP 어댑터와 같은 구조, DEC-006 보탬 3 — 우리가 만들지 않은 계정)
+- **가드**: `SERVER_GUARD_ALLOW_REAL_NCP=1`이고 접근 키·비밀 키가 있고 승인한 리전일 때만 만들어진다. 아니면 서명하기 전·네트워크를 부르기 전에 `NcpGuardError`.
+  키 값은 `repr`·오류 메시지·기록 어디에도 내지 않는다.
+- **GET만 쓴다**: 문서가 서명 규칙을 GET 기준으로만 적었다(POST 서명 ⬜). 바꾸는 호출도 문서가 허용한 GET을 쓴다 — 응답이 유실되면 반영 여부를 모른다(`CloudTimeout`).
+- **이름 가드**: 바꾸는 호출은 자원의 **이름**이 `sg-`로 시작할 때만 한다. NCP 자원 ID는 숫자라서 이름을 먼저 읽어 확인한다(호출 전 거부, 1겹째).
+- **반납 보호**: 서버의 `isProtectServerTermination`·블록 스토리지의 `isReturnProtection`이 **거짓이 아니면**(켜짐·읽지 못함) 지우지 않는다(`NotPermitted`) — 이 어댑터는 보호를 켜지도 풀지도 않는다.
+- **끝까지 읽지 못한 목록을 전체로 쓰지 않는다**: NCP 목록은 `pageSize` 기본값이 1이라 안 주면 한 건만 온다 — 항상 명시하고, 전체 건수에 못 미치면 실패한다.
+- **리디렉션을 따라가지 않는다**(인증 헤더가 다른 곳으로 가지 않게).
+
+알려진 한계(게이트가 닫힌 쪽으로 읽는다)
+- 목록 응답에 **태그가 없다** → `tags={}`. Resource Manager로 태그를 합치는 일은 하지 않았다 ⬜.
+- 서버 응답에 블록 스토리지 번호가, 블록 스토리지 응답에 연결 서버 번호가 없다 → 서버의 `volume_ids`는 서버마다 **필터 조회를 한 번 더** 해서 채우고(실패하면 목록이 실패 — 「볼륨 없음」으로 읽지 않는다),
+  볼륨의 `attached_to`는 알 수 없어 `None`이다(`state`는 `ATTAC` → `in-use`).
+- 서버의 활동 신호는 읽지 않는다(`last_activity_at=None`) — 중지 직전 재확인은 `activity_unknown`으로 보류한다.
+- 블록 스토리지의 반납 보호는 모델(`Volume`)에 필드가 없어 **게이트가 보지 못한다** — 어댑터의 `delete`가 직접 거부한다(핵심 모델 변경 ⬜).
+- 응답의 `totalRows`가 전체 건수인지 쪽 건수인지 문서가 말하지 않는다 ⬜ — 쪽이 꽉 찼으면 다음 쪽을 읽고, 짧은 쪽이 오면 `totalRows`와 맞는지 확인한다.
+- 블록 스토리지 `blockStorageSize`의 단위를 문서가 말하지 않는다(예시 값 10737418240) ⬜ — 2^30 이상이면 바이트로 보고 GiB로 바꾼다."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterable
+
+from .model import Instance, Resource, RestoreCheck, Snapshot, Volume
+from .port import (AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported,
+                   ResourceInUse)
+from .provider_profile import ProviderProfile
+
+ENV_ALLOW = "SERVER_GUARD_ALLOW_REAL_NCP"
+ENV_ACCESS_KEY = "SERVER_GUARD_NCP_ACCESS_KEY"
+ENV_SECRET_KEY = "SERVER_GUARD_NCP_SECRET_KEY"
+ENV_REGION = "SERVER_GUARD_NCP_REGION"
+DEFAULT_REGION = "KR"
+APPROVED_REGIONS = frozenset({"KR"})                    # 한국 리전만. 넓히려면 결정 기록을 먼저 고친다
+NAME_PREFIX = "sg-"
+HOST = "https://ncloud.apigw.ntruss.com"
+VSERVER = "/vserver/v2"
+PAGE_SIZE = 1000                                        # 문서가 허용하는 최대(1~1000). 기본값이 1이라 항상 명시한다
+MAX_PAGES = 50                                          # 이보다 길면 목록이 잘린 것으로 보고 실패한다(fail-closed)
+MAX_BODY = 5 * 1024 * 1024
+
+# 응답 코드 → 포트 오류. 21001·24073·10501은 **Classic API 문서의 오류 목록**에서 읽었다 — VPC 문서에서는 확인하지 못했다 ⬜.
+# 모르는 코드는 「실패」로 둔다(성공으로 읽지 않는다).
+_PROTECTED_CODES = frozenset({"21001"})                 # 반납 보호가 켜져 있어 반납하지 못함
+_IN_USE_CODES = frozenset({"24073", "10501"})           # 공인 IP가 붙어 있음 / 추가 스토리지를 먼저 지워야 함
+_NAME_OK = re.compile(r"[a-z0-9-]{3,63}")
+_ID = re.compile(r"[0-9]{1,20}")
+
+
+class NcpGuardError(ValueError):
+    """가드가 막았다(승인 표시·키·리전). 네트워크를 부르기 전에 난다. 메시지에 키 값을 넣지 않는다."""
+
+
+Transport = Callable[[str, str, "dict[str, str]", float], "tuple[int, dict[str, Any]]"]
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001 — urllib 시그니처
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+class _NetError(Exception):
+    """응답을 받지 못했다(연결·시간 초과). 요청이 반영됐는지는 모른다."""
+
+
+def http_transport(method: str, url: str, headers: dict[str, str], timeout: float) -> tuple[int, dict[str, Any]]:
+    """기본 전송. 상태 코드와 JSON 본문을 돌려주고 HTTP 오류도 예외로 던지지 않는다(어댑터가 분류한다). 리디렉션은 따라가지 않고 그 상태 코드를 돌려준다."""
+    req = urllib.request.Request(url, method=method, headers=headers)
+    try:
+        with _OPENER.open(req, timeout=timeout) as r:
+            raw = r.read(MAX_BODY + 1)
+            status = r.status
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read(MAX_BODY + 1)
+        except Exception:                                  # noqa: BLE001 — 본문을 못 읽어도 상태 코드로 분류한다
+            raw = b""
+        status = e.code
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise _NetError(type(e).__name__) from None
+    if len(raw) > MAX_BODY:
+        return 502, {}
+    try:
+        parsed = json.loads(raw) if raw else {}
+    except ValueError:
+        parsed = {}                                        # XML 등 JSON이 아닌 본문 — 어댑터는 항상 JSON을 요청한다
+    return status, parsed if isinstance(parsed, dict) else {}
+
+
+def sign(method: str, uri: str, timestamp_ms: str, access_key: str, secret_key: str) -> str:
+    """`x-ncp-apigw-signature-v2` 값. 문서: `METHOD + " " + URI + "\\n" + TIMESTAMP + "\\n" + ACCESS_KEY`를 비밀 키로 HmacSHA256한 뒤 Base64.
+    `uri`는 **호스트를 뺀 경로 + 쿼리 문자열**이다(문서 예시에서 읽은 해석 ⬜ — 실제 호출로 확인하지 못했다). 보낸 쿼리와 정확히 같아야 한다."""
+    message = f"{method} {uri}\n{timestamp_ms}\n{access_key}"
+    digest = hmac.new(secret_key.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+_GUARDED = object()                                      # config_from_env만 붙이는 표식 — 직접 만든 NcpConfig로는 어댑터가 동작하지 않는다
+
+
+@dataclass(frozen=True)
+class NcpConfig:
+    region: str = DEFAULT_REGION
+    access_key: str = field(default="", repr=False)
+    secret_key: str = field(default="", repr=False)
+    guard: object = field(default=None, repr=False, compare=False)
+
+    def __repr__(self) -> str:                             # 키를 기록·출력에 내지 않는다
+        return f"NcpConfig(region={self.region!r})"
+
+
+def config_from_env(env: dict[str, str] | None = None) -> NcpConfig:
+    """가드: 승인 표시 → 키 두 개 → 승인 리전. 하나라도 어긋나면 네트워크 전에 멈춘다."""
+    e = os.environ if env is None else env
+    if e.get(ENV_ALLOW) != "1":
+        raise NcpGuardError(f"실제 NCP 호출 승인 표시({ENV_ALLOW}=1)가 없습니다.")
+    ak, sk = e.get(ENV_ACCESS_KEY, ""), e.get(ENV_SECRET_KEY, "")
+    if not re.fullmatch(r"\S{8,128}", ak) or not re.fullmatch(r"\S{8,128}", sk):
+        raise NcpGuardError(f"{ENV_ACCESS_KEY}·{ENV_SECRET_KEY}가 비었거나 형식이 틀렸습니다.")
+    region = e.get(ENV_REGION, DEFAULT_REGION)
+    if region not in APPROVED_REGIONS:
+        raise NcpGuardError("승인한 리전이 아닙니다.")
+    return NcpConfig(region=region, access_key=ak, secret_key=sk, guard=_GUARDED)
+
+
+def _ts(text: Any) -> datetime:
+    """`2025-06-11T17:00:14+0900`(오프셋에 콜론 없음). 읽지 못하면 실패한다 — 생성 시각을 모르는 자원을 「오래됨」으로 읽으면 안 된다."""
+    try:
+        return datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%S%z").astimezone(timezone.utc)
+    except (ValueError, TypeError):
+        raise CloudUnavailable("created_at_unreadable") from None
+
+
+def _code(d: dict[str, Any], key: str) -> str:
+    v = d.get(key)
+    return str(v.get("code", "")) if isinstance(v, dict) else ""
+
+
+def _gb(value: Any) -> int:
+    n = int(value or 0)
+    return n // (1 << 30) if n >= (1 << 30) else n        # 단위 ⬜ — 모듈 설명 참고
+
+
+def _error_code(data: Any) -> str:
+    """오류 본문의 코드. 문서마다 모양이 둘이다 — `error.errorCode`(공통)와 `responseError.returnCode`·`…Response.returnCode`(Server). 메시지는 읽지 않는다."""
+    if not isinstance(data, dict):
+        return ""
+    err = data.get("error")
+    if isinstance(err, dict):
+        return str(err.get("errorCode", ""))
+    resp = data.get("responseError")
+    if isinstance(resp, dict):
+        return str(resp.get("returnCode", ""))
+    for v in data.values():
+        if isinstance(v, dict) and "returnCode" in v:
+            return str(v["returnCode"])
+    return ""
+
+
+def _classify(status: int, data: Any, mutating: bool) -> CloudError:
+    """HTTP 응답 → 포트 오류. 바꾸는 호출의 5xx·429·3xx는 **반영 여부 모름**(`CloudTimeout`) — 성공으로도 실패로도 세지 않는다."""
+    code = _error_code(data)
+    if status in (401, 403):
+        return AccessDenied(f"http_{status}:{code}")
+    if status == 404:
+        return NotFound(f"http_404:{code}")
+    if mutating and (status == 429 or status >= 500 or 300 <= status < 400):
+        return CloudTimeout(f"http_{status}:{code}")
+    if code in _PROTECTED_CODES:
+        return NotPermitted(f"code_{code}")
+    if code in _IN_USE_CODES:
+        return ResourceInUse(f"code_{code}")
+    return CloudUnavailable(f"http_{status}:{code}")
+
+
+class NcpCloud:
+    """`CloudPort`의 NCP(VPC) 구현. 자원 ID는 **숫자 번호**(서버·블록 스토리지·스냅샷)다. 번호 공간이 종류마다 따로라 같은 번호가 여러 종류에 있을 수 있어
+    `get`은 추측하지 않고 `AmbiguousResource`를 낸다(포트 계약)."""
+
+    def __init__(self, config: NcpConfig, *, transport: Transport | None = None, clock: Callable[[], float] = time.time,
+                 timeout: float = 30.0, op_timeout: float = 300.0, sleep: Callable[[float], None] = time.sleep,
+                 monotonic: Callable[[], float] = time.monotonic,
+                 tag_source: Callable[[str, str], dict[str, str]] | None = None) -> None:
+        """`tag_source(종류, 번호)`: 목록 응답에 없는 태그를 채우는 이음매(Resource Manager 연결이 들어올 자리 ⬜). 없으면 태그는 비어 있다.
+        읽지 못하면 **예외를 내야 한다** — 빈 사전을 돌려주면 「태그 없음」으로 읽힌다."""
+        if not isinstance(config, NcpConfig) or config.guard is not _GUARDED:
+            raise NcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
+        self.cfg = config
+        self._transport = transport or http_transport
+        self._clock, self.timeout, self.op_timeout, self._sleep, self._mono = clock, timeout, op_timeout, sleep, monotonic
+        self._tag_source = tag_source
+
+    def __repr__(self) -> str:
+        return f"NcpCloud(region={self.cfg.region!r})"
+
+    # ---- 전송·오류 분류 -------------------------------------------------------------------------
+    def _get_body(self, op: str, root: str, params: dict[str, Any] | None = None, *, mutating: bool = False) -> dict[str, Any]:
+        """`GET /vserver/v2/<op>`를 서명해 부르고 `<root>` 아래 본문을 돌려준다. 보낸 쿼리와 서명한 URI는 같은 문자열이다."""
+        query = {"regionCode": self.cfg.region, **(params or {}), "responseFormatType": "json"}
+        uri = f"{VSERVER}/{op}?{urllib.parse.urlencode(query)}"
+        ts = str(int(self._clock() * 1000))
+        headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
+                   "x-ncp-apigw-signature-v2": sign("GET", uri, ts, self.cfg.access_key, self.cfg.secret_key),
+                   "Accept": "application/json"}
+        try:
+            status, data = self._transport("GET", HOST + uri, headers, self.timeout)
+        except _NetError:
+            raise CloudTimeout("network") from None        # 응답 유실 — 반영 여부 모름
+        if not 200 <= status < 300:
+            raise _classify(status, data, mutating)
+        body = data.get(root) if isinstance(data, dict) else None
+        if not isinstance(body, dict):                     # 성공 코드인데 읽을 수 없는 본문 — 바꾸는 호출이면 반영 여부 모름
+            raise (CloudTimeout if mutating else CloudUnavailable)("bad_response")
+        if str(body.get("returnCode", "")) != "0":         # 문서의 성공 예시는 returnCode "0"이다. 없거나 다르면 성공으로 읽지 않는다
+            raise _classify(400, {"responseError": {"returnCode": body.get("returnCode", "")}}, mutating)
+        return body
+
+    def _list(self, op: str, root: str, key: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for page in range(MAX_PAGES):
+            body = self._get_body(op, root, {**(params or {}), "pageNo": page, "pageSize": PAGE_SIZE})
+            got = body.get(key, [])
+            total = body.get("totalRows")
+            if not isinstance(got, list) or not isinstance(total, int) or isinstance(total, bool):
+                raise CloudUnavailable("bad_response")
+            items.extend(x for x in got if isinstance(x, dict))
+            if len(got) < PAGE_SIZE:                       # 짧은 쪽 = 마지막 쪽. 전체 건수에 못 미치면 잘린 것이다
+                if len(items) < total:
+                    raise CloudUnavailable("list_truncated")
+                return items
+        raise CloudUnavailable("list_truncated")           # 끝까지 읽지 못한 목록을 전체로 쓰지 않는다
+
+    # ---- 원본 읽기 -------------------------------------------------------------------------------
+    _KINDS: dict[str, tuple[str, str, str, str, str, str]] = {
+        # 종류 → (목록 API, 응답 루트, 목록 키, 번호 필드, 번호 필터, 이름 필드)
+        "instance": ("getServerInstanceList", "getServerInstanceListResponse", "serverInstanceList",
+                     "serverInstanceNo", "serverInstanceNoList.1", "serverName"),
+        "volume": ("getBlockStorageInstanceList", "getBlockStorageInstanceListResponse", "blockStorageInstanceList",
+                   "blockStorageInstanceNo", "blockStorageInstanceNoList.1", "blockStorageName"),
+        "snapshot": ("getBlockStorageSnapshotInstanceList", "getBlockStorageSnapshotInstanceListResponse", "blockStorageSnapshotInstanceList",
+                     "blockStorageSnapshotInstanceNo", "blockStorageSnapshotInstanceNoList.1", "blockStorageSnapshotName"),
+    }
+
+    def _raw_list(self, kind: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        op, root, key, num, _flt, _name = self._KINDS[kind]
+        rows = self._list(op, root, key, params)
+        if any(not _ID.fullmatch(str(r.get(num, ""))) for r in rows):
+            raise CloudUnavailable("bad_response")         # 번호를 읽을 수 없는 자원은 어느 자원을 가리키는지 모른다
+        return rows
+
+    def _raw(self, kind: str, resource_id: str) -> dict[str, Any]:
+        """번호 하나의 원본 기록. 없으면 `NotFound`. 필터가 안 먹고 다른 자원이 오면 실패한다(엉뚱한 자원을 돌려주지 않는다)."""
+        if not _ID.fullmatch(resource_id or ""):
+            raise NotFound("bad_id")                       # 쿼리를 바꾸는 ID는 받지 않는다
+        flt = self._KINDS[kind][4]
+        rows = self._raw_list(kind, {flt: resource_id})
+        mine = [r for r in rows if str(r.get(self._KINDS[kind][3])) == resource_id]
+        if len(mine) != len(rows):
+            raise CloudUnavailable("filter_ignored")
+        if not mine:
+            raise NotFound(resource_id)
+        return mine[0]
+
+    def _server_volume_ids(self, server_no: str) -> list[str]:
+        rows = self._raw_list("volume", {"serverInstanceNo": server_no})
+        return sorted(str(r["blockStorageInstanceNo"]) for r in rows)
+
+    # ---- 자원 변환 -------------------------------------------------------------------------------
+    def _instance(self, d: dict[str, Any]) -> Instance:
+        status, op = _code(d, "serverInstanceStatus"), _code(d, "serverInstanceOperation")
+        state = {"RUN": "running", "NSTOP": "stopped", "INIT": "pending", "CREAT": "pending"}.get(status, status.lower())
+        if op == "SHTDN":
+            state = "stopping"
+        elif op == "TERMT":
+            state = "terminating"
+        no = str(d["serverInstanceNo"])
+        prot = d.get("isProtectServerTermination")
+        return Instance(id=no, tags={}, created_at=_ts(d.get("createDate")), state=state, volume_ids=self._server_volume_ids(no),
+                        last_activity_at=None, instance_type=str(d.get("serverSpecCode", "") or ""), image_id=str(d.get("serverImageNo", "") or ""),
+                        public_ip=bool(d["publicIp"]) if "publicIp" in d else None,
+                        termination_protection=prot if isinstance(prot, bool) else None)
+
+    @staticmethod
+    def _volume(d: dict[str, Any]) -> Volume:
+        status, op = _code(d, "blockStorageInstanceStatus"), _code(d, "blockStorageInstanceOperation")
+        state = {"CREAT": "available", "ATTAC": "in-use", "INIT": "pending"}.get(status, status.lower())
+        if op == "TERMT":
+            state = "terminating"
+        return Volume(id=str(d["blockStorageInstanceNo"]), tags={}, created_at=_ts(d.get("createDate")), size_gb=_gb(d.get("blockStorageSize")),
+                      state=state, attached_to=None, az=str(d.get("zoneCode", "") or ""))
+
+    @staticmethod
+    def _snapshot(d: dict[str, Any]) -> Snapshot:
+        status = _code(d, "blockStorageSnapshotInstanceStatus")
+        state = {"CREAT": "completed", "INIT": "pending"}.get(status, "error")
+        return Snapshot(id=str(d["blockStorageSnapshotInstanceNo"]), tags={}, created_at=_ts(d.get("createDate")),
+                        volume_id=str(d.get("originalBlockStorageInstanceNo", "") or ""), state=state)
+
+    def _build(self, kind: str, d: dict[str, Any]) -> Resource:
+        res = {"instance": self._instance, "volume": self._volume, "snapshot": self._snapshot}[kind](d)
+        if self._tag_source is not None:
+            res.tags = {str(k): str(v) for k, v in self._tag_source(kind, res.id).items()}
+        return res
+
+    # ---- 읽기 ------------------------------------------------------------------------------------
+    def list_inventory(self, kinds: Iterable[str] | None = None) -> list[Resource]:
+        want = None if kinds is None else set(kinds)
+        out: list[Resource] = []
+        for kind in self._KINDS:
+            if want is None or kind in want:
+                out += [self._build(kind, d) for d in self._raw_list(kind)]
+        return out                                         # 그 밖의 종류(공인 IP·NIC·NAS·DB·로그 그룹·함수 등)는 이 어댑터에 없다 — 빈 목록
+
+    def get(self, resource_id: str, kind: str | None = None) -> Resource:
+        if kind is not None:
+            if kind not in self._KINDS:
+                raise NotSupported(kind)
+            return self._build(kind, self._raw(kind, resource_id))
+        if not _ID.fullmatch(resource_id or ""):
+            raise NotFound("bad_id")
+        found: list[Resource] = []
+        for k in self._KINDS:
+            try:
+                found.append(self._build(k, self._raw(k, resource_id)))
+            except NotFound:
+                continue
+        if not found:
+            raise NotFound(resource_id)
+        if len(found) > 1:
+            raise AmbiguousResource(resource_id)           # 번호 공간이 종류마다 따로다 — 추측하지 않는다
+        return found[0]
+
+    def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
+        snaps = [self._snapshot(d) for d in self._raw_list("snapshot")]
+        return [s for s in snaps if volume_id is None or s.volume_id == volume_id]
+
+    # ---- 바꾸는 호출(이름 가드 → 반납 보호 → 상태 확인 → 호출 → 끝날 때까지 기다림) -------------------------------
+    def _guarded(self, kind: str, resource_id: str) -> dict[str, Any]:
+        d = self._raw(kind, resource_id)
+        name = str(d.get(self._KINDS[kind][5], ""))
+        if not name.startswith(NAME_PREFIX) or not _NAME_OK.fullmatch(name):
+            raise AccessDenied("name_guard")               # 바꾸는 호출 전에 막는다(1겹째)
+        return d
+
+    def _wait(self, kind: str, resource_id: str, done: Callable[[dict[str, Any] | None], bool]) -> None:
+        """NCP 호출은 접수만 하고 비동기로 진행한다. `done(원본 기록 또는 None=사라짐)`이 참일 때까지 기다린다. 시간 안에 안 끝나면 `CloudTimeout`(반영 여부 모름)."""
+        deadline = self._mono() + self.op_timeout
+        while True:
+            try:
+                d: dict[str, Any] | None = self._raw(kind, resource_id)
+            except NotFound:
+                d = None
+            except (CloudUnavailable, CloudTimeout):
+                d = {}                                     # 읽지 못했다 — 끝났다고 보지 않고 시간 안에서 다시 묻는다
+            except CloudError:
+                raise CloudTimeout("operation_unreadable") from None   # 요청은 이미 받아들여졌으므로 「반영 여부 모름」이다
+            if d != {} and done(d):
+                return
+            if self._mono() > deadline:
+                raise CloudTimeout("operation_timeout")
+            self._sleep(2.0)
+
+    def stop(self, resource_id: str) -> None:
+        d = self._guarded("instance", resource_id)
+        if _code(d, "serverInstanceStatus") == "NSTOP" and _code(d, "serverInstanceOperation") in ("", "NULL"):
+            return                                         # 이미 멈춰 있다
+        self._get_body("stopServerInstances", "stopServerInstancesResponse", {"serverInstanceNoList.1": resource_id}, mutating=True)
+        self._wait("instance", resource_id, lambda r: r is not None and _code(r, "serverInstanceStatus") == "NSTOP"
+                   and _code(r, "serverInstanceOperation") in ("", "NULL"))
+
+    def delete(self, resource_id: str, kind: str | None = None) -> None:
+        k = kind or self.get(resource_id).kind
+        if k == "instance":
+            d = self._guarded("instance", resource_id)
+            if d.get("isProtectServerTermination") is not False:   # 켜짐 또는 읽지 못함 — 모르면 지우지 않는다
+                raise NotPermitted("termination_protection")
+            if _code(d, "serverInstanceStatus") != "NSTOP" or _code(d, "serverInstanceOperation") not in ("", "NULL"):
+                raise ResourceInUse("not_stopped")         # 문서: 반납은 정지 상태 서버만
+            self._get_body("terminateServerInstances", "terminateServerInstancesResponse", {"serverInstanceNoList.1": resource_id}, mutating=True)
+            self._wait("instance", resource_id, lambda r: r is None)
+        elif k == "volume":
+            d = self._guarded("volume", resource_id)
+            if d.get("isReturnProtection") is not False:
+                raise NotPermitted("return_protection")
+            if _code(d, "blockStorageInstanceStatus") != "CREAT":
+                raise ResourceInUse("attached_or_busy")    # 서버에 붙어 있거나(ATTAC) 만드는 중(INIT)이면 지우지 않는다
+            self._get_body("deleteBlockStorageInstances", "deleteBlockStorageInstancesResponse", {"blockStorageInstanceNoList.1": resource_id},
+                           mutating=True)
+            self._wait("volume", resource_id, lambda r: r is None)
+        else:
+            raise NotSupported(k)                          # 스냅샷 삭제 API는 문서에서 읽지 못했다 ⬜
+
+    # ---- 지원하지 않는 것 --------------------------------------------------------------------------
+    def start(self, resource_id: str) -> None:
+        raise NotSupported("start")                        # 시작 API 문서를 읽지 못했다 ⬜
+
+    def set_tag(self, resource_id: str, key: str, value: str) -> None:
+        raise NotSupported("tags")                         # Resource Manager 태그는 POST 서명 규칙이 필요하다 ⬜
+
+    def create(self, spec: Any) -> str:
+        raise NotSupported("create")
+
+    def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
+        raise NotSupported("snapshot_create")
+
+    def start_restore_check(self, snapshot_id: str) -> str:
+        raise NotSupported("restore_check")
+
+    def restore_check_status(self, task_id: str) -> RestoreCheck:
+        raise NotSupported("restore_check")
+
+    def lookup_events(self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None) -> list[Any]:
+        raise NotSupported("lookup_events")                # Cloud Activity Tracer 연결은 하지 않았다 ⬜
+
+    def stop_events(self, resource_id: str, since: datetime) -> list[Any]:
+        raise NotSupported("stop_events")
+
+    def attach_events(self, volume_id: str, since: datetime) -> list[Any]:
+        raise NotSupported("attach_events")
+
+    def delete_calls(self, resource_id: str, kind: str | None, since: datetime) -> list[Any]:
+        raise NotSupported("delete_calls")                 # 「기록 없음」으로 읽히면 안 되므로 빈 목록이 아니라 예외다(포트 계약)
+
+    def recycle_bin_rules(self) -> list[dict[str, Any]]:
+        raise NotSupported("recycle_bin_rules")            # NCP에 대응 기능이 문서에 없다
+
+    def oldest_log_event(self, group: str) -> Any:
+        raise NotSupported("log_groups")
+
+    def set_log_retention(self, group: str, days: int) -> None:
+        raise NotSupported("log_groups")
+
+    def create_db_snapshot(self, db_instance_id: str, tags: dict[str, str] | None = None) -> str:
+        raise NotSupported("db")
+
+    def list_db_snapshots(self, db_instance_id: str | None = None) -> list[Any]:
+        return []
+
+    def start_db_restore_check(self, snapshot_id: str) -> str:
+        raise NotSupported("db")
+
+    def db_restore_check_status(self, task_id: str) -> RestoreCheck:
+        raise NotSupported("db")
+
+
+def ncp_identity_users(cloud: Any, role_id: str) -> list[str]:
+    """NCP: 이 신원을 쓰는 곳은 확인하는 방법을 읽지 못했다 — `CloudUnavailable`을 내면 게이트는 보류로 다룬다(fail-closed)."""
+    raise CloudUnavailable("identity_users_unsupported")
+
+
+NCP = ProviderProfile(name="ncp", identity_users=ncp_identity_users, leftover_log_prefixes=(), volume_safety_nets=False)   # Recycle Bin은 AWS 개념
