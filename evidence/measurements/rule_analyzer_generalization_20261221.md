@@ -9,9 +9,13 @@
 
 ## 방법
 1. 이 컴퓨터의 실제 프로젝트 10개를 12-01과 같은 유형으로 골랐다(Streamlit 앱, FastAPI+Postgres 둘, FastAPI+Dockerfile, CLI, 디스코드 봇, 데스크톱 앱, Astro, Next.js 둘).
-2. **분석기를 돌리기 전에**(2026-12-21 13:20:40 KST) 매니페스트·진입 파일·Dockerfile을 읽어 정답을 적었다(`.env*`·키 파일은 읽지 않음). 정답 규칙은 아래와 같다.
-   - **포트**: 코드·Dockerfile·설정에 적힌 값만 정답이다. 프레임워크 기본값(8000·8501 등)은 적힌 것이 아니라 `unknown`이다.
+2. **분석기를 돌리기 전에**(2026-12-21 13:20:40 KST) 매니페스트·진입 파일·Dockerfile을 읽어 정답을 적었다(`.env*`·키 파일은 읽지 않음). 정답 규칙은 [S0의 정답 작성 관례](../../docs/01_canonical/S0-시작-구현-인터페이스-성공기준-20261125.md)(D-093)를 따른다.
+   - **포트**(관례 ①): 서버를 실제로 여는 코드·실행 명령에 적힌 값만 정답이다. `Dockerfile`의 `EXPOSE`만 있으면 `unknown`이고, 프레임워크 기본값(8000·8501 등)도 적힌 것이 아니라 `unknown`이다.
+   - **런타임**(관례 ③): 종류와 따로 정한다. 종류가 `unknown`이어도 의존성 파일로 언어가 확인되면 채운다.
    - **프레임워크·종류**: 분석기 값 목록 밖이면 `unknown`이 정답이다. 프레임워크 목록은 flask·django·fastapi·express·spring이므로 Streamlit·Next·Astro·discord.py·PySide6은 `unknown`이다. 종류 목록은 web_app·function·static_site이므로 CLI·봇·데스크톱·Cloudflare Workers는 `unknown`이다.
+   - **포트 규칙 정정(2026-12-21 리뷰 대응)**: 처음 적은 정답 메모는 포트를 「코드·Dockerfile·설정에 적힌 값」으로 적어 관례 ①보다 넓었다. 관례 ①로 다시 대조해도 **바뀌는 칸은 없다**. 포트 정답이 숫자인 프로젝트는 B·J 둘뿐이고 둘 다 실행 명령에 포트가 있다.
+     - B: Dockerfile `CMD`가 `uvicorn … --port 8000`이다.
+     - J: Dockerfile `CMD`가 `uvicorn … --port ${PORT}`이고, 같은 Dockerfile의 `ENV PORT=8000`이 값을 준다. 환경변수를 거치므로 판단이 들어간 칸이다(「한계」).
 3. 같은 10개에 세 가지 코드를 읽기 전용으로 돌렸다.
    - 12-01 코드 `240f164`
    - 현재 `main` `bea47c18` — 평가 기준선 경로(`analyze_rules(path)`)와 웹 API 경로(`analyze_rules(path, read_pep621=True)`, `api.py:178`) 두 가지
@@ -52,12 +56,12 @@
 | 1 | Java Spring(`spring-boot-starter-web` + Postgres 드라이버) | 전 필드 unknown | **`web_app / java / spring / postgres`**, 진입 `@SpringBootApplication` 클래스 | 현재와 같음 |
 | 2~6 | Go(net/http)·Ruby(Rails)·PHP(Laravel)·.NET·Rust(actix) | 전 필드 unknown | 전 필드 unknown | 전 필드 unknown |
 | 7 | Java 백엔드 + React 프런트(`frontend/package.json`·`frontend/src/index.js`) 한 저장소 | **`web_app / node / frontend/src/index.js`로 오판** | **오판 그대로** | 전 필드 unknown(오판 사라짐) |
-| 8 | Go + Dockerfile(`EXPOSE 9090`) | 전 필드 unknown | 전 필드 unknown(**포트도 읽지 않음**) | 현재와 같음 |
+| 8 | Go + Dockerfile(`EXPOSE 9090`), `main.go`가 `http.ListenAndServe(":9090", nil)`로 포트를 엶 | 전 필드 unknown | 전 필드 unknown(**여는 코드에 적힌 포트 9090도 비움**) | 현재와 같음 |
 
 ## 원인 (현재 `main` `bea47c18` 코드로 확인)
 1. **데스크톱 앱·Java+React 오판 — 12-01 원인 1이 그대로다.** `analyzer_rules.py:265-270`의 `web_entry`는 의존성 파일과 진입 파일 이름(`main.py`·`index.js` 등)이 함께 있으면 웹 앱으로 확정한다. 웹 프레임워크가 있는지는 보지 않는다. #405(D-132)가 이 조건에 「서버를 띄우는 코드 근거」를 더하는 변경이며, 이번 측정에서 틀린 값 2칸과 다른 언어 7번의 오판이 사라졌다. 다만 #405는 미병합이고 `main`과 충돌이 있다.
 2. **`pyproject.toml` PEP 621 목록은 웹 API 경로에서만 읽는다.** `analyze_rules`의 `read_pep621`은 기본이 꺼짐이고(`analyzer_rules.py:111-115`, ①-A 평가 기준선 보존), 웹 API만 켠다(`api.py:178`). 그래서 B·C는 경로에 따라 4/6과 6/6으로 갈린다.
-3. **종류가 unknown이면 나머지를 건너뛴다.** `analyzer_rules.py:126-131`에서 프레임워크·포트·DB는 종류가 `web_app`·`function`일 때만 찾는다. 다른 언어 8번의 Dockerfile 포트를 읽지 않는 원인이 이것이다. D~F·I(#405)의 런타임 unknown은 런타임을 종류 판정과 함께 정하기 때문이다(`analyzer_rules.py:296-298`). 매니페스트로 언어가 분명해도 비운다.
+3. **종류가 unknown이면 나머지를 건너뛴다.** `analyzer_rules.py:126-131`에서 프레임워크·포트·DB는 종류가 `web_app`·`function`일 때만 찾는다. 다른 언어 8번에서 포트를 비우는 원인이 이것이다(그 구성의 포트 정답은 `main.go`가 여는 9090). D~F·I(#405)의 런타임 unknown은 런타임을 종류 판정과 함께 정하기 때문이다(`analyzer_rules.py:296-298`). 매니페스트로 언어가 분명해도 비운다.
 4. **값 목록 밖의 프레임워크는 인식하지 않는다.** Next.js(G·H)와 Streamlit(A)은 종류까지 unknown이 된다. 정답 규칙상 프레임워크 칸은 unknown이 정답이지만, 종류·런타임·진입 파일 칸을 놓친다.
 
 ## 남은 「모름」 11칸의 분포 (#405 머리, 웹 API 경로 기준)
@@ -67,13 +71,22 @@
 | Next.js를 인식하지 못함 | 4 | G·H의 종류·런타임 |
 | Streamlit을 인식하지 못함 | 3 | A의 종류·런타임·진입 파일 |
 
+## 검산 자료 (`analyzer-remeasure-20261221/`)
+- `results.json`: 익명 ID A~J별 6칸 정답과, 다섯 실행 각각의 칸별 출력·판정·합계, 다른 언어 8개의 실행별 출력이 들어 있다. 프로젝트 이름·경로와 분석 결과의 `project` 칸은 뺐다.
+  - 비공개 정답 원본의 SHA-256과 작성 시각도 남겼다(`private_truth`). 원본은 작성 시각 13:20:40 KST 이후 바뀌지 않았다.
+- `fixtures/S1-…`~`S8-…`: 다른 언어 최소 구성 8개의 실제 파일이다(작성자가 만든 것).
+- `rescore.py`(네트워크·클라우드 호출 없음):
+  - 인자 없이 실행하면 `results.json`의 정답·출력으로 판정과 합계를 다시 계산해 기록과 대조한다.
+  - `--src <code/server_guard/src> --run <실행 id>`를 주면 그 코드로 `fixtures/`를 다시 분석해 기록된 출력과 대조한다.
+  - 작성 시 확인 결과: 합계 재계산 통과. `240f164`·`bea47c18`(두 경로)·`c76a45ac`(웹 API 경로)로 다시 분석한 결과도 기록과 같았다. 기록의 판정 한 칸이나 분석기 출력 한 칸을 일부러 바꾸면 「검산 실패」로 잡히는 것도 확인했다.
+
 ## 한계
 - 정답은 작성자(에이전트)가 매니페스트를 읽고 쓴 것이며 팀 확정 전이다(⬜). 판단이 들어간 칸은 다음 세 가지다.
   - F: Cloudflare Workers 배포라 서버도 순수 정적도 아니므로 종류를 unknown으로 두었다.
   - G: `next.config`에 `output` 설정이 없어 `next start` 서버로 보고 종류를 web_app으로 두었다.
-  - J: 외부 관리형 DB를 HTTP 클라이언트로 쓰므로 우리가 만들 DB가 없다고 보고 DB를 unknown으로 두었다.
+  - J: 외부 관리형 DB를 HTTP 클라이언트로 쓰므로 우리가 만들 DB가 없다고 보고 DB를 unknown으로 두었다. 포트는 실행 명령이 환경변수 `PORT`를 쓰고 같은 Dockerfile의 `ENV`가 8000을 주므로 8000으로 두었다.
 - 표본이 10개라 비율은 참고용이다. 묶음이 12-01과 달라 두 측정의 비율을 이어서 읽지 않는다.
 - 다른 언어는 최소 구성이라 실제 대형 프로젝트의 결과는 측정하지 않았다(⬜).
 - #405 머리 값은 미병합 브랜치의 참고 값이다. 병합 뒤 `main`에서 다시 확인해야 한다(⬜).
-- 실제 프로젝트 이름·경로와 정답 원본은 공개 저장소에 두지 않는다. 재현하려면 `analyze_rules`에 폴더 경로를 넣고(웹 API 경로는 `read_pep621=True`) 위 정답 규칙과 판정으로 비교하면 된다.
+- 실제 프로젝트 이름·경로와 정답 원본은 공개 저장소에 두지 않는다. 실제 프로젝트 10개는 남이 다시 분석할 수 없고, 아래 「검산 자료」로 기록된 출력과 판정·합계가 맞는지만 확인할 수 있다.
 - 이 측정은 분석기를 고치지 않았다. 고칠지와 순서는 D-062의 변경 절차에 따라 정한다.

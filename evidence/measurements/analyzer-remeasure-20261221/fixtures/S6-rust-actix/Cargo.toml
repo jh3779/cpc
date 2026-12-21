@@ -1,0 +1,5 @@
+[package]
+name = "s6"
+version = "0.1.0"
+[dependencies]
+actix-web = "4"
