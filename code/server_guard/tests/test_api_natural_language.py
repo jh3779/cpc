@@ -31,7 +31,12 @@ def unclear(message):
 def site(monkeypatch):
     monkeypatch.setenv("SERVER_GUARD_WEB_BACKEND", "mock")
     for name in ("SERVER_GUARD_WEB_AUTH", "SERVER_GUARD_WEB_DB", "SERVER_GUARD_WEB_PUBLIC_URL",
-                 "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED", "OPENAI_API_KEY"):
+                 "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED", "SERVER_GUARD_NATURAL_LANGUAGE_MODEL",
+                 "SERVER_GUARD_NATURAL_LANGUAGE_LEDGER", "SERVER_GUARD_NATURAL_LANGUAGE_MAX_INPUT_TOKENS",
+                 "SERVER_GUARD_NATURAL_LANGUAGE_MAX_OUTPUT_TOKENS",
+                 "SERVER_GUARD_NATURAL_LANGUAGE_INPUT_USD_PER_MILLION",
+                 "SERVER_GUARD_NATURAL_LANGUAGE_OUTPUT_USD_PER_MILLION",
+                 "SERVER_GUARD_NATURAL_LANGUAGE_PRICING_VERSION", "OPENAI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     from server_guard import api
 
@@ -93,6 +98,62 @@ def test_interpret_accepts_the_design_shape_and_is_disabled_by_default(site):
     result = post(client)
     assert result.status_code == 200
     assert result.json() == unclear(DISABLED)
+
+
+def test_startup_loads_model_budget_and_ledger_from_environment(site, monkeypatch, tmp_path):
+    api, _ = site
+    settings = {
+        "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED": "1",
+        "SERVER_GUARD_NATURAL_LANGUAGE_MODEL": MODEL,
+        "SERVER_GUARD_NATURAL_LANGUAGE_LEDGER": str(tmp_path / "budget.json"),
+        "SERVER_GUARD_NATURAL_LANGUAGE_MAX_INPUT_TOKENS": "1000",
+        "SERVER_GUARD_NATURAL_LANGUAGE_MAX_OUTPUT_TOKENS": "100",
+        "SERVER_GUARD_NATURAL_LANGUAGE_INPUT_USD_PER_MILLION": "0.50",
+        "SERVER_GUARD_NATURAL_LANGUAGE_OUTPUT_USD_PER_MILLION": "5.00",
+        "SERVER_GUARD_NATURAL_LANGUAGE_PRICING_VERSION": "test-pricing-v1",
+        "OPENAI_API_KEY": "fake-api-key",
+        "SERVER_GUARD_WEB_PUBLIC_URL": "http://localhost",
+    }
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+
+    with TestClient(api.app, base_url="http://localhost", headers={"Origin": ORIGIN}):
+        service = api.app.state.natural_language_service
+        assert service._config.enabled is True
+        assert service._config.model == MODEL
+        assert service._budget._models[MODEL] == replace(POLICY, pricing_version="test-pricing-v1")
+        assert not (tmp_path / "budget.json").exists()
+
+
+def test_startup_with_incomplete_environment_configuration_stays_disabled(site, monkeypatch):
+    api, _ = site
+    monkeypatch.setenv("SERVER_GUARD_NATURAL_LANGUAGE_ENABLED", "1")
+    monkeypatch.setenv("SERVER_GUARD_NATURAL_LANGUAGE_MODEL", MODEL)
+    with TestClient(api.app, base_url="http://localhost", headers={"Origin": ORIGIN}):
+        service = api.app.state.natural_language_service
+        assert service._config.enabled is True
+        assert service._budget is None
+        assert service._client is None
+
+
+def test_startup_with_invalid_budget_values_stays_disabled(site, monkeypatch):
+    api, _ = site
+    settings = {
+        "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED": "1",
+        "SERVER_GUARD_NATURAL_LANGUAGE_MODEL": MODEL,
+        "SERVER_GUARD_NATURAL_LANGUAGE_LEDGER": "/tmp/nl-budget-test.json",
+        "SERVER_GUARD_NATURAL_LANGUAGE_MAX_INPUT_TOKENS": "0",
+        "SERVER_GUARD_NATURAL_LANGUAGE_MAX_OUTPUT_TOKENS": "100",
+        "SERVER_GUARD_NATURAL_LANGUAGE_INPUT_USD_PER_MILLION": "0.50",
+        "SERVER_GUARD_NATURAL_LANGUAGE_OUTPUT_USD_PER_MILLION": "5.00",
+        "SERVER_GUARD_NATURAL_LANGUAGE_PRICING_VERSION": "test-pricing-v1",
+    }
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    with TestClient(api.app, base_url="http://localhost", headers={"Origin": ORIGIN}):
+        service = api.app.state.natural_language_service
+        assert service._budget is None
+        assert service._client is None
 
 
 @pytest.mark.parametrize(("text", "message"), [
@@ -231,6 +292,12 @@ def test_invalid_model_pricing_and_unreadable_ledger_disable_calls(configure):
         "정리할 대상을 확인하지 못했어요. 안 쓰거나 남은 자원을 찾아 정리하려는 건가요, "
         "직접 고른 배포를 지우려는 건가요? 정리 대상을 포함해 전체 요청을 다시 적어 주세요."
     )),
+    ('{"wants":["deploy","cleanup"],"cleanup_target":"unused"}', {
+        "intent": "unclear",
+        "message": "두 가지를 말씀하셨네요. 먼저 할 일을 골라 주세요.",
+        "hint": "two_requests",
+        "choices": ["start_deploy", "start_cleanup"],
+    }),
     ('{"wants":["cleanup"],"cleanup_target":"specific"}', unclear(
         "배포를 고르는 기능이 아직 준비되지 않아, 정리하거나 운영할 배포를 선택해 해당 화면으로 이동할 수 없어요."
     )),
@@ -257,7 +324,17 @@ def test_api_uses_the_reserved_client_path_and_initial_screen_contract(configure
     assert len(requests) == 1
     days = json.loads(ledger_path.read_text(encoding="utf-8"))
     assert [row for entries in days.values() for row in entries.values()] == [
-        {"cost": "1/1000", "dispatched": True},
+        {
+            "cost": "1/1000",
+            "dispatched": True,
+            "usage": {
+                "model": MODEL,
+                "input_tokens": 600,
+                "output_tokens": 30,
+                "calculated_cost_usd": "9/20000",
+                "pricing_version": "unversioned",
+            },
+        },
     ]
 
 

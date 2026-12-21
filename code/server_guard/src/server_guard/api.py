@@ -22,6 +22,7 @@ import re
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
@@ -35,7 +36,7 @@ from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
 from .executor import RETENTION_DAYS, RETENTION_SUMMARY
 from .natural_language import Choice, Hint, Interpretation
-from .natural_language_budget import ModelBudget, NaturalLanguageBudget
+from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
@@ -81,9 +82,9 @@ def _disabled_natural_language_service() -> NaturalLanguageService:
 
 @asynccontextmanager
 async def _lifespan(application: FastAPI):
-    service = getattr(application.state, "natural_language_service", None)
-    if service is None:
-        service = _disabled_natural_language_service()
+    service = _natural_language_service_from_env() if os.environ.get(
+        "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED"
+    ) == "1" else _disabled_natural_language_service()
     application.state.natural_language_service = service
     try:
         yield
@@ -94,6 +95,29 @@ async def _lifespan(application: FastAPI):
 
 app = FastAPI(title="server-guard API", version="0.1.0", lifespan=_lifespan)
 app.state.natural_language_service = _disabled_natural_language_service()
+
+
+def _natural_language_service_from_env() -> NaturalLanguageService:
+    """서버 시작 때만 읽는 모델·예산 설정. 설정이 빠지거나 잘못되면 기능을 끈다."""
+    model = os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_MODEL", "").strip()
+    ledger_path = os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_LEDGER", "").strip()
+    try:
+        model_budget = ModelBudget(
+            max_input_tokens=int(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_MAX_INPUT_TOKENS"]),
+            max_output_tokens=int(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_MAX_OUTPUT_TOKENS"]),
+            input_usd_per_million=Decimal(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_INPUT_USD_PER_MILLION"]),
+            output_usd_per_million=Decimal(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_OUTPUT_USD_PER_MILLION"]),
+            pricing_version=os.environ["SERVER_GUARD_NATURAL_LANGUAGE_PRICING_VERSION"].strip(),
+        )
+        model_budget.maximum_cost_usd()
+    except (BudgetDenied, KeyError, ValueError, InvalidOperation):
+        model_budget = None
+    configure_natural_language(
+        model=model or None,
+        model_budget=model_budget,
+        ledger_path=ledger_path or None,
+    )
+    return app.state.natural_language_service
 
 
 def configure_natural_language(

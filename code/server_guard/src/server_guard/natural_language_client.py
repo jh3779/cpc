@@ -196,9 +196,15 @@ class NaturalLanguageHTTPClient:
             if not response.is_success:
                 raise NaturalLanguageClientError("Response did not contain verified usage")
             envelope = load_strict_json(response.content)
-            verify_usage(
+            input_tokens, output_tokens, calculated_cost_usd = verify_usage(
                 envelope, model=reservation.model, policy=policy,
                 counted_input_tokens=input_tokens, maximum_cost_usd=reservation.maximum_cost_usd,
+            )
+            self._budget.record_usage(
+                reservation,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                calculated_cost_usd=calculated_cost_usd,
             )
         except (ValueError, RecursionError, NaturalLanguageClientError):
             self._budget.block_day(reservation)

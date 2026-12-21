@@ -13,7 +13,7 @@ from server_guard import natural_language_client as clients
 from server_guard.natural_language import validate_llm_response
 
 MODEL = "test-model"
-POLICY = budgets.ModelBudget(1000, 100, Decimal("0.50"), Decimal("5.00"))
+POLICY = budgets.ModelBudget(1000, 100, Decimal("0.50"), Decimal("5.00"), pricing_version="test-pricing-v1")
 RAW = '{"wants":["deploy"],"cleanup_target":null}'
 UNCLEAR = "요청을 해석하는 중 문제가 생겼어요. 아래 버튼으로 작업을 시작해 주세요."
 DISPATCHED = {"cost": "1/1000", "dispatched": True}
@@ -183,7 +183,18 @@ def test_successful_usage_at_exact_reserved_cost_is_allowed(setup):
     )
     assert invoke(client, budget.reserve(request_id="exact", model=MODEL)) == RAW
     assert len(requests) == 1
-    assert json.loads(path.read_text())["2026-12-13"] == {"exact": DISPATCHED}
+    entry = json.loads(path.read_text())["2026-12-13"]["exact"]
+    assert entry == {
+        **DISPATCHED,
+        "usage": {
+            "model": MODEL,
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "calculated_cost_usd": "1/1000",
+            "pricing_version": "test-pricing-v1",
+        },
+    }
+    assert RAW not in path.read_text() and "fake-key" not in path.read_text()
     ledger().reserve(request_id="next", model=MODEL)
 
 
