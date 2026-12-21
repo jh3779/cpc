@@ -1,0 +1,204 @@
+"""NCP 읽기 전용 실호출 확인(`check`) — `ncp_cloud`의 ⬜ 가정을 **실제 NCP가 열리는 날** 한 번에 관측해 「확인 / 어긋남 / 관측 못 함」으로 적는다.
+
+계정이 없는 지금은 가짜 전송 시험만 한다(`tests/test_ncp_live.py`). 이 모듈은 **바꾸는 호출을 하나도 하지 않는다**: 목록 읽기(서버·블록 스토리지·스냅샷)와
+Resource Manager 조회, 그리고 일부러 틀린 서명·없는 번호로 부르는 읽기 호출뿐이다. 반납 보호·실행 중 거부 등 **바꾸는 호출에서만 드러나는 가정**
+(오류 코드 21001·24073·10501의 VPC 값, 스냅샷 만들기·복원)은 시험 전용 자원이 생긴 뒤의 별도 단계다 — 여기서는 「관측 못 함」으로 남긴다.
+
+출력에는 자원 이름·번호·계정을 쓰지 않는다 — **필드 이름·건수·형식(숫자를 9로 바꾼 모양)·코드 값**만 남긴다.
+공통 가드: `SERVER_GUARD_ALLOW_REAL_NCP=1`, 접근·비밀 키, 한국 리전, 승인 표시 `--approve`.
+사용: `PYTHONPATH=src python -m server_guard.ncp_live check --approve [--out 결과.json]`"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from .ncp_cloud import NcpCloud, NcpGuardError, NcpResourceTags, NetError, config_from_env, error_code
+from .port import AccessDenied, CloudError
+
+CONFIRMED, CONTRADICTED, UNOBSERVED = "확인", "어긋남", "관측 못 함"
+_SERVER_EXPECTED = ("serverInstanceNo", "serverName", "serverInstanceStatus", "serverInstanceOperation", "createDate", "isProtectServerTermination",
+                    "serverSpecCode", "serverImageNo", "publicIp")
+_VOLUME_EXPECTED = ("blockStorageInstanceNo", "blockStorageName", "blockStorageInstanceStatus", "createDate", "blockStorageSize", "isReturnProtection")
+_SNAPSHOT_EXPECTED = ("blockStorageSnapshotInstanceNo", "blockStorageSnapshotName", "blockStorageSnapshotInstanceStatus", "createDate",
+                      "originalBlockStorageInstanceNo")
+
+
+@dataclass(frozen=True)
+class Finding:
+    key: str                  # 가정의 이름(ncp_cloud 문서의 ⬜ 항목)
+    assumption: str           # 코드가 믿고 있는 것
+    observed: str             # 실제로 본 것(이름·번호 없이)
+    verdict: str              # 확인 | 어긋남 | 관측 못 함
+
+
+def _shape(v: Any) -> str:
+    """값의 모양만: 문자열은 숫자를 9로, 그 밖은 형 이름. 이름·번호가 결과에 남지 않게 한다."""
+    return re.sub(r"[0-9]", "9", v)[:40] if isinstance(v, str) else type(v).__name__
+
+
+def _body_root(op: str, data: dict[str, Any]) -> dict[str, Any]:
+    r = data.get(op + "Response") if isinstance(data, dict) else None
+    return r if isinstance(r, dict) else {}
+
+
+def _keys(rows: list[dict[str, Any]]) -> set[str]:
+    return set().union(*(r.keys() for r in rows)) if rows else set()
+
+
+def run_check(cloud: NcpCloud, tags: NcpResourceTags) -> list[Finding]:
+    """읽기만 한다. 처음 호출(서명·권한)이 실패하면 나머지는 「관측 못 함」으로 두고 거기서 멈춘다."""
+    out: list[Finding] = []
+    add = lambda key, assumption, observed, verdict: out.append(Finding(key, assumption, observed, verdict))     # noqa: E731
+
+    # 1. 서명·권한 — 첫 목록 읽기가 되면 문서의 서명 규칙(헤더 이름 `-v2`, 쿼리 포함 URI)이 맞다
+    try:
+        servers = cloud.raw_rows("instance")
+        volumes = cloud.raw_rows("volume")
+        snaps = cloud.raw_rows("snapshot")
+    except AccessDenied:
+        add("서명·권한", "헤더 `x-ncp-apigw-signature-v2`, 서명 URI = 경로+쿼리(문서). SDK는 `-v1`을 쓴다", "401·403 — 서명 형식이 틀렸거나 키 권한이 없다", CONTRADICTED)
+        return out
+    except (CloudError, NetError) as e:
+        add("서명·권한", "목록을 읽을 수 있다", f"읽지 못함({type(e).__name__}:{e})", UNOBSERVED)
+        return out
+    add("서명·권한", "헤더 `x-ncp-apigw-signature-v2`, 서명 URI = 경로+쿼리(문서). SDK는 `-v1`을 쓴다", "목록 세 종류를 읽었다", CONFIRMED)
+    counts = f"서버 {len(servers)}·블록 스토리지 {len(volumes)}·스냅샷 {len(snaps)}"
+
+    # 2. 응답 필드 — 코드가 읽는 필드가 있는가, 그 밖에 어떤 필드가 있는가(마지막 시작 시각 후보를 찾는다)
+    for label, rows, expected in (("서버", servers, _SERVER_EXPECTED), ("블록 스토리지", volumes, _VOLUME_EXPECTED), ("스냅샷", snaps, _SNAPSHOT_EXPECTED)):
+        if not rows:
+            add(f"{label} 필드", "코드가 읽는 필드가 모두 있다", f"{label}가 없어 관측 못 함({counts})", UNOBSERVED)
+            continue
+        have = _keys(rows)
+        missing = [k for k in expected if k not in have]
+        extra = sorted(have - set(expected))
+        add(f"{label} 필드", "코드가 읽는 필드가 모두 있다", f"빠진 것 {missing or '없음'} · 그 밖의 필드 {extra}", CONTRADICTED if missing else CONFIRMED)
+    vol_keys = _keys(volumes)
+    if volumes:
+        add("블록 스토리지의 연결 서버 필드", "응답에 연결 서버 번호가 없다(문서) — 서버마다 필터 조회로 채운다",
+            f"서버 번호 관련 필드: {sorted(k for k in vol_keys if 'erver' in k)}", CONFIRMED if not any(k == 'serverInstanceNo' for k in vol_keys) else CONTRADICTED)
+
+    # 3. 날짜 형식·`uptime`의 뜻
+    if servers:
+        shapes = sorted({_shape(s.get("createDate")) for s in servers})
+        add("생성 시각 형식", "`2025-06-11T17:00:14+0900` — 콜론 없는 오프셋", f"모양 {shapes}", CONFIRMED if shapes == ["9999-99-99T99:99:99+9999"] else CONTRADICTED)
+        ups = [(s.get("serverInstanceStatus", {}).get("code"), _shape(s.get("uptime"))) for s in servers if "uptime" in s]
+        add("`uptime`의 뜻", "문서에 정의가 없어 마지막 시작 시각으로 쓰지 않는다",
+            f"(상태, 모양) {sorted(set(map(str, ups)))} — 정지 상태에서 값이 바뀌지 않는지는 시작·정지를 한 번 해 봐야 안다", UNOBSERVED)
+    else:
+        add("생성 시각 형식", "`2025-06-11T17:00:14+0900`", "서버가 없어 관측 못 함", UNOBSERVED)
+
+    # 4. 쪽 번호·totalRows — pageSize=1로 쪽을 넘겨 보며 문서의 「0과 1은 같은 쪽」, 「totalRows는 전체 건수」를 본다
+    if len(servers) >= 2:
+        pages = {}
+        for no in (0, 1, 2):
+            _, d = cloud.probe("getServerInstanceList", {"pageNo": no, "pageSize": 1})
+            r = _body_root("getServerInstanceList", d)
+            pages[no] = ([str(x.get("serverInstanceNo")) for x in r.get("serverInstanceList", []) if isinstance(x, dict)], r.get("totalRows"))
+        same01 = pages[0][0] == pages[1][0] and bool(pages[0][0])
+        add("pageNo 0과 1", "0과 1은 같은 첫 쪽(문서) — 그래서 1부터 센다", f"0과 1이 같다={same01} · 2는 다르다={pages[2][0] != pages[1][0]}",
+            CONFIRMED if same01 and pages[2][0] and pages[2][0] != pages[1][0] else CONTRADICTED)
+        tot = {t for _, t in pages.values()}
+        add("totalRows의 뜻", "전체 건수(문서)", f"쪽 크기 1에서 totalRows={sorted(map(str, tot))}, 실제 서버 수 {len(servers)}",
+            CONFIRMED if tot == {len(servers)} else CONTRADICTED)
+    else:
+        add("pageNo 0과 1", "0과 1은 같은 첫 쪽(문서)", "서버가 2대 미만이라 관측 못 함", UNOBSERVED)
+        add("totalRows의 뜻", "전체 건수(문서)", "서버가 2대 미만이라 관측 못 함", UNOBSERVED)
+    status, d = cloud.probe("getServerInstanceList", {})                                  # pageNo·pageSize를 안 준 호출
+    r = _body_root("getServerInstanceList", d)
+    n = len(r.get("serverInstanceList", [])) if status == 200 else -1
+    add("pageSize 기본값", "안 주면 1건만 온다(문서)", f"서버 {len(servers)}대일 때 {n}건 받음", CONFIRMED if len(servers) >= 2 and n == 1 else UNOBSERVED)
+
+    # 5. 블록 스토리지 크기 단위
+    sizes = [v.get("blockStorageSize") for v in volumes if isinstance(v.get("blockStorageSize"), (int, float)) and not isinstance(v.get("blockStorageSize"), bool)]
+    if sizes:
+        m = int(min(sizes))
+        add("blockStorageSize 단위", "2^30 이상이면 바이트로 보고 GiB로 바꾼다(문서 예시 10737418240)", f"가장 작은 값 {m}",
+            CONFIRMED if m >= (1 << 30) else CONTRADICTED)
+    else:
+        add("blockStorageSize 단위", "2^30 이상이면 바이트", "블록 스토리지가 없어 관측 못 함", UNOBSERVED)
+
+    # 6. 오류 본문 모양 — 읽기 호출로만: 틀린 서명, 없는 번호
+    status, d = cloud.probe("getServerInstanceList", {"pageNo": 1, "pageSize": 1}, secret=cloud.cfg.secret_key[::-1] + "x")
+    add("틀린 서명의 응답", "401 + `error.errorCode`(공통 레거시: 200 인증 실패)", f"HTTP {status} · 코드 {error_code(d) or '없음'} · 최상위 키 {sorted(d)[:5]}",
+        CONFIRMED if status == 401 else CONTRADICTED)
+    status, d = cloud.probe("getServerInstanceList", {"serverInstanceNoList.1": "999999999999", "pageNo": 1, "pageSize": 1})
+    r = _body_root("getServerInstanceList", d)
+    add("없는 번호로 조회", "오류가 아니라 빈 목록(필터가 안 먹으면 `filter_ignored`로 실패한다)",
+        f"HTTP {status} · returnCode {r.get('returnCode', error_code(d) or '없음')} · totalRows {r.get('totalRows')} · 받은 건수 {len(r.get('serverInstanceList', [])) if r else '—'}",
+        UNOBSERVED if status != 200 else (CONFIRMED if r.get("totalRows") == 0 else CONTRADICTED))
+
+    # 7. Resource Manager — 서버 태그 읽기와, 블록 스토리지·스냅샷의 상품·유형 이름
+    if servers:
+        try:
+            got = tags("instance", str(servers[0]["serverInstanceNo"]))
+            add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", f"읽음 — 태그 {len(got)}개(키 이름: {sorted(got)[:8]})", CONFIRMED)
+        except CloudError as e:
+            add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", f"실패({type(e).__name__}:{e})", CONTRADICTED)
+    else:
+        add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", "서버가 없어 관측 못 함", UNOBSERVED)
+    for label, rows, no_f, name_f in (("블록 스토리지", volumes, "blockStorageInstanceNo", "blockStorageName"),
+                                      ("스냅샷", snaps, "blockStorageSnapshotInstanceNo", "blockStorageSnapshotName")):
+        if not rows:
+            add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다", f"{label}가 없어 관측 못 함", UNOBSERVED)
+            continue
+        try:
+            data = tags.search({"regionCode": cloud.cfg.region, "resourceName": rows[0][name_f], "page": 0, "size": 100})
+            pairs = sorted({(str(i.get("productName")), str(i.get("resourceType")), str(i.get("platformType"))) for i in data["items"]
+                            if isinstance(i, dict) and str(i.get("resourceId")) == str(rows[0][no_f]) and i.get("resourceName") == rows[0][name_f]})
+            add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다 → 태그를 읽지 않는다(`{}`)", f"(상품, 유형, 플랫폼) {pairs or '조회되지 않음'}",
+                CONFIRMED if len(pairs) == 1 else UNOBSERVED)
+        except CloudError as e:
+            add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다", f"실패({type(e).__name__}:{e})", UNOBSERVED)
+
+    # 8. 바꾸는 호출에서만 드러나는 가정 — 여기서는 보지 않는다
+    for key, assumption in (("반납 보호·실행 중 거부의 오류 코드(VPC)", "21001·24073·10501 — Classic 문서 값, VPC 문서에 오류 표 없음"),
+                            ("스냅샷 만들기·복원 검사", "KVM 구성(zoneCode·볼륨 종류)·비용·태그 부착 순서"),
+                            ("서버 마지막 시작 시각", "`uptime`이 시작 시각인지는 시작·정지를 한 번 해 봐야 안다")):
+        add(key, assumption, "읽기만 하는 이 도구로는 볼 수 없다 — 시험 전용 자원이 생긴 뒤 별도 단계", UNOBSERVED)
+    return out
+
+
+def render(findings: list[Finding]) -> str:
+    lines = ["# NCP 읽기 전용 실호출 확인", ""]
+    for f in findings:
+        lines.append(f"- [{f.verdict}] **{f.key}** — 가정: {f.assumption} / 관측: {f.observed}")
+    c = {v: sum(1 for f in findings if f.verdict == v) for v in (CONFIRMED, CONTRADICTED, UNOBSERVED)}
+    lines += ["", f"합계: {CONFIRMED} {c[CONFIRMED]} · {CONTRADICTED} {c[CONTRADICTED]} · {UNOBSERVED} {c[UNOBSERVED]}"]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="ncp_live", description="NCP 읽기 전용 실호출 확인")
+    ap.add_argument("command", choices=["check"])
+    ap.add_argument("--approve", action="store_true", help="실제 NCP를 읽는 것을 승인한다")
+    ap.add_argument("--out", help="결과 JSON 경로(이름·번호·계정 없음)")
+    a = ap.parse_args(argv)
+    if not a.approve:
+        print("실제 NCP를 읽습니다. 확인했으면 --approve를 붙이십시오.", file=sys.stderr)
+        return 2
+    try:
+        cfg = config_from_env()
+    except NcpGuardError as e:
+        print(f"가드: {e}", file=sys.stderr)
+        return 2
+    cloud = NcpCloud(cfg)
+    try:
+        findings = run_check(cloud, NcpResourceTags(cfg))
+    except NetError as e:                                  # 연결 실패 — 키가 들어 있는 추적 정보를 내지 않는다
+        print(f"연결하지 못했습니다({type(e).__name__}).", file=sys.stderr)
+        return 1
+    print(render(findings))
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as fh:
+            json.dump({"findings": [asdict(f) for f in findings], "at": int(time.time())}, fh, ensure_ascii=False, indent=2)
+    return 1 if any(f.verdict == CONTRADICTED for f in findings) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

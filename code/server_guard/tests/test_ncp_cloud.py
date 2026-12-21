@@ -98,8 +98,8 @@ class FakeNcp:
             self.flaky_reads -= 1
             return 500, {}
         if op in self.net_error:
-            from server_guard.ncp_cloud import _NetError
-            raise _NetError("Timeout")
+            from server_guard.ncp_cloud import NetError
+            raise NetError("Timeout")
         if op in self.fail:
             return self.fail[op]
         if op in self.raw_ok:
@@ -614,7 +614,7 @@ def test_redirects_are_not_followed_so_credentials_do_not_travel():
 
 def test_a_network_failure_is_reported_as_lost_response():
     cloud, fake, _ = make()
-    cloud._transport = lambda *a, **k: (_ for _ in ()).throw(ncp_cloud._NetError("x"))
+    cloud._transport = lambda *a, **k: (_ for _ in ()).throw(ncp_cloud.NetError("x"))
     with pytest.raises(CloudTimeout):
         cloud.list_inventory(["instance"])
 
@@ -757,8 +757,8 @@ def test_a_snapshot_delete_that_never_finishes_is_an_unknown_outcome():
     ({"error": {"errorCode": "210"}}, CloudUnavailable),
 ])
 def test_all_three_documented_error_body_shapes_yield_a_code_and_never_a_success(body, exc):
-    from server_guard.ncp_cloud import _error_code
-    assert _error_code(body) == "210"
+    from server_guard.ncp_cloud import error_code
+    assert error_code(body) == "210"
     cloud, fake, _ = make()
     fake.servers["1"] = server(1)
     fake.fail["getServerInstanceList"] = (400, body)
@@ -798,8 +798,8 @@ class FakeRM:
         req = json.loads(body)
         self.requests.append(req)
         if self.net_error:
-            from server_guard.ncp_cloud import _NetError
-            raise _NetError("Timeout")
+            from server_guard.ncp_cloud import NetError
+            raise NetError("Timeout")
         if self.status != 200:
             return self.status, {}
         if self.raw is not None:

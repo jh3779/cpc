@@ -88,7 +88,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-class _NetError(Exception):
+class NetError(Exception):
     """응답을 받지 못했다(연결·시간 초과). 요청이 반영됐는지는 모른다."""
 
 
@@ -106,7 +106,7 @@ def http_transport(method: str, url: str, headers: dict[str, str], timeout: floa
             raw = b""
         status = e.code
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise _NetError(type(e).__name__) from None
+        raise NetError(type(e).__name__) from None
     if len(raw) > MAX_BODY:
         return 502, {}
     try:
@@ -170,7 +170,7 @@ def _gb(value: Any) -> int:
     return n // (1 << 30) if n >= (1 << 30) else n        # 단위 ⬜ — 모듈 설명 참고
 
 
-def _error_code(data: Any) -> str:
+def error_code(data: Any) -> str:
     """오류 본문의 코드. 문서마다 모양이 셋이다 — `error.errorCode`(공통 오류 문서)·`responseError.returnCode`·`…Response.returnCode`(Server)·`status.code`(공통 레거시). 메시지는 읽지 않는다."""
     if not isinstance(data, dict):
         return ""
@@ -191,7 +191,7 @@ def _error_code(data: Any) -> str:
 
 def _classify(status: int, data: Any, mutating: bool) -> CloudError:
     """HTTP 응답 → 포트 오류. 바꾸는 호출의 5xx·429·3xx는 **반영 여부 모름**(`CloudTimeout`) — 성공으로도 실패로도 세지 않는다."""
-    code = _error_code(data)
+    code = error_code(data)
     if status in (401, 403):
         return AccessDenied(f"http_{status}:{code}")
     if status == 404:
@@ -236,7 +236,7 @@ class NcpCloud:
                    "Accept": "application/json"}
         try:
             status, data = self._transport("GET", HOST + uri, headers, self.timeout)
-        except _NetError:
+        except NetError:
             raise CloudTimeout("network") from None        # 응답 유실 — 반영 여부 모름
         if not 200 <= status < 300:
             raise _classify(status, data, mutating)
@@ -268,6 +268,21 @@ class NcpCloud:
                     raise CloudUnavailable("list_truncated")
                 return items
         raise CloudUnavailable("list_truncated")           # 끝까지 읽지 못한 목록을 전체로 쓰지 않는다
+
+    # ---- 진단용(읽기 전용 실호출 확인 `ncp_live`이 쓴다) ----------------------------------------------------
+    def probe(self, op: str, params: dict[str, Any] | None = None, *, secret: str | None = None) -> tuple[int, dict[str, Any]]:
+        """`GET /vserver/v2/<op>` 한 번의 **응답 코드와 본문 그대로**(분류·검증 없음). `secret`을 주면 일부러 틀린 서명으로 부른다. 읽기 호출에만 쓴다."""
+        query = {"regionCode": self.cfg.region, **(params or {}), "responseFormatType": "json"}
+        uri = f"{VSERVER}/{op}?{urllib.parse.urlencode(query)}"
+        ts = str(int(self._clock() * 1000))
+        headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
+                   "x-ncp-apigw-signature-v2": sign("GET", uri, ts, self.cfg.access_key, secret if secret is not None else self.cfg.secret_key),
+                   "Accept": "application/json"}
+        return self._transport("GET", HOST + uri, headers, self.timeout)
+
+    def raw_rows(self, kind: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """목록의 원본 기록(변환 전). 끝까지 읽지 못하면 실패한다 — `list_inventory`와 같은 규칙."""
+        return self._raw_list(kind, params)
 
     # ---- 원본 읽기 -------------------------------------------------------------------------------
     _KINDS: dict[str, tuple[str, str, str, str, str, str]] = {
@@ -521,13 +536,17 @@ class NcpResourceTags:
                    "Accept": "application/json", "Content-Type": "application/json"}
         try:
             status, data = self._transport("POST", RM_HOST + RM_RESOURCES, headers, self.timeout, json.dumps(payload).encode("utf-8"))
-        except _NetError:
+        except NetError:
             raise CloudTimeout("network") from None
         if not 200 <= status < 300:
             raise _classify(status, data, False)
         if not isinstance(data, dict) or not isinstance(data.get("items"), list) or not isinstance(data.get("hasMore"), bool):
             raise CloudUnavailable("bad_response")
         return data
+
+    def search(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Resource Manager 조회 한 쪽의 본문(`items`·`hasMore` 확인만 한다). 진단용 — 상품·유형 이름을 찾을 때 쓴다."""
+        return self._post(payload)
 
     def __call__(self, kind: str, resource_id: str) -> dict[str, str]:
         wanted = self._types.get(kind)

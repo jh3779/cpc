@@ -1,0 +1,195 @@
+"""NCP 읽기 전용 실호출 확인(`ncp_live.check`) 시험 — 가짜 전송으로 「확인 / 어긋남 / 관측 못 함」 판정과 **읽기만 한다·이름·번호가 결과에 안 남는다**를 확인한다.
+
+불변 조건
+1. 바꾸는 호출(stop·terminate·delete·create)을 하나도 부르지 않는다.
+2. 서명·권한이 어긋나면 거기서 멈추고 나머지를 읽지 않는다.
+3. 자원 이름·번호·계정이 렌더링 결과와 JSON에 나오지 않는다(필드 이름·건수·모양만).
+4. 승인 표시·가드가 없으면 네트워크 전에 멈춘다.
+5. 관측하지 못한 것(자원 없음·읽기만으로 볼 수 없는 것)은 「확인」이 아니라 「관측 못 함」이다."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from server_guard import ncp_live
+from server_guard.ncp_cloud import NcpCloud, NcpResourceTags, config_from_env
+from server_guard.ncp_live import CONFIRMED, CONTRADICTED, UNOBSERVED, render, run_check
+from test_ncp_cloud import AK, ENV, SK, CLOCK, FakeNcp, FakeRM, rm_item, server, snapshot, storage
+
+NAMES = ("sg-alpha", "sg-bravo", "sg-charlie")
+
+
+def world(sizes=(10737418240, 53687091200)):
+    fake = FakeNcp()
+    for i, n in enumerate(NAMES):
+        fake.servers[str(777000 + i)] = server(777000 + i, name=n)
+    for i, sz in enumerate(sizes):
+        fake.storages[str(888000 + i)] = storage(888000 + i, name=f"sg-disk{i}", size=sz)
+    fake.snaps["999000"] = snapshot(999000, name="sg-snapx", volume=888000)
+    return fake
+
+
+def rm_for(fake, **kw):
+    items = [rm_item(777000, {"env": "test"})]
+    items += [rm_item(888000, {"env": "test"}, product="VPCBlockStorage", rtype="BlockStorage", resourceName="sg-disk0")]
+    items += [rm_item(999000, {}, product="VPCBlockStorage", rtype="Snapshot", resourceName="sg-snapx")]
+    f = FakeRM(items)
+    f.ignore_filters = True                         # 상품·유형 이름을 모르는 채 이름으로 찾는 호출이다
+    return f
+
+
+def check(fake, rmf):
+    cloud = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK)
+    return run_check(cloud, NcpResourceTags(config_from_env(ENV), transport=rmf, clock=lambda: CLOCK))
+
+
+def verdicts(fs):
+    return {f.key: f.verdict for f in fs}
+
+
+def test_a_complete_account_confirms_the_documented_assumptions_and_never_changes_anything():
+    fake = world()
+    fs = check(fake, rm_for(fake))
+    v = verdicts(fs)
+    for key in ("서명·권한", "서버 필드", "블록 스토리지 필드", "스냅샷 필드", "생성 시각 형식", "pageNo 0과 1", "totalRows의 뜻", "pageSize 기본값",
+                "blockStorageSize 단위", "틀린 서명의 응답", "없는 번호로 조회", "Resource Manager(서버)", "블록 스토리지의 연결 서버 필드"):
+        assert v[key] == CONFIRMED, (key, [f for f in fs if f.key == key])
+    assert not fake.mutations and all(op.startswith("get") for op, _ in fake.calls)         # 읽기만 부른다
+
+
+def test_what_a_read_only_tool_cannot_see_stays_unobserved_not_confirmed():
+    fs = check(world(), rm_for(None))
+    v = verdicts(fs)
+    for key in ("반납 보호·실행 중 거부의 오류 코드(VPC)", "스냅샷 만들기·복원 검사", "서버 마지막 시작 시각", "`uptime`의 뜻"):
+        assert v[key] == UNOBSERVED, key
+
+
+def test_an_empty_account_observes_nothing_and_does_not_crash():
+    fake = FakeNcp()
+    fs = check(fake, FakeRM())
+    v = verdicts(fs)
+    assert v["서명·권한"] == CONFIRMED                                                   # 빈 목록도 읽긴 읽었다
+    assert v["서버 필드"] == UNOBSERVED and v["pageNo 0과 1"] == UNOBSERVED and v["blockStorageSize 단위"] == UNOBSERVED
+    assert not any(x == CONFIRMED for k, x in v.items() if k.startswith(("Resource Manager", "totalRows", "pageNo")))
+    assert not fake.mutations
+
+
+def test_a_unit_that_is_not_bytes_is_reported_as_a_contradiction():
+    fs = check(world(sizes=(10, 20)), rm_for(None))                                    # GB로 오면 코드의 단위 가정이 어긋난 것이다
+    assert verdicts(fs)["blockStorageSize 단위"] == CONTRADICTED
+
+
+def test_a_wrong_key_stops_at_the_first_finding_and_reads_nothing_else():
+    fake = world()
+    bad = dict(ENV, SERVER_GUARD_NCP_SECRET_KEY="WRONGSECRET123456")
+    cloud = NcpCloud(config_from_env(bad), transport=fake, clock=lambda: CLOCK)
+    fs = run_check(cloud, NcpResourceTags(config_from_env(bad), transport=FakeRM(), clock=lambda: CLOCK))
+    assert [f.key for f in fs] == ["서명·권한"] and fs[0].verdict == CONTRADICTED
+    assert not fake.calls
+
+
+def test_resource_manager_names_for_storage_and_snapshots_are_reported_but_unknown_ones_stay_unobserved():
+    fake = world()
+    fs = check(fake, rm_for(fake))
+    by = {f.key: f for f in fs}
+    assert "BlockStorage" in by["Resource Manager 상품·유형(블록 스토리지)"].observed and "Snapshot" in by["Resource Manager 상품·유형(스냅샷)"].observed
+    nothing = FakeRM([])
+    nothing.ignore_filters = True
+    assert verdicts(check(fake, nothing))["Resource Manager 상품·유형(블록 스토리지)"] == UNOBSERVED             # 조회되지 않으면 확인이 아니다
+
+
+def test_output_never_contains_resource_names_ids_or_keys():
+    fake = world()
+    fs = check(fake, rm_for(fake))
+    text = render(fs) + json.dumps([f.__dict__ for f in fs], ensure_ascii=False)
+    for secret in (*NAMES, "sg-disk0", "sg-snapx", "777000", "888000", "999000", AK, SK):
+        assert secret not in text, secret
+
+
+def test_the_command_refuses_without_approval_or_guard_and_writes_a_clean_json(monkeypatch, tmp_path, capsys):
+    assert ncp_live.main(["check"]) == 2                                              # --approve 없음
+    for k in ENV:
+        monkeypatch.delenv(k, raising=False)
+    assert ncp_live.main(["check", "--approve"]) == 2                                 # 가드(승인 표시·키) 없음 — 네트워크 전에 멈춘다
+    for k, val in ENV.items():
+        monkeypatch.setenv(k, val)
+    fake = world()
+    rmf = rm_for(fake)
+    monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
+    monkeypatch.setattr(ncp_live, "NcpResourceTags", lambda cfg: NcpResourceTags(cfg, transport=rmf, clock=lambda: CLOCK))
+    out = tmp_path / "r.json"
+    assert ncp_live.main(["check", "--approve", "--out", str(out)]) == 0               # 어긋남 없음 → 0
+    body = out.read_text(encoding="utf-8")
+    assert json.loads(body)["findings"] and "sg-alpha" not in body and AK not in body and SK not in body
+    assert "합계" in capsys.readouterr().out
+
+
+# ---- 문서와 다르게 동작하는 서비스: 「어긋남」을 잡아야 한다 ---------------------------------------------------
+from server_guard.ncp_cloud import HOST                                                    # noqa: E402
+from test_ncp_cloud import _ref_sign                                                       # noqa: E402
+
+
+class ZeroDiffers(FakeNcp):
+    """pageNo=0이 첫 쪽이 아니라 둘째 쪽을 돌려준다(문서의 「0 또는 1」과 다르다). 1부터 세는 어댑터는 영향이 없다."""
+
+    def _page(self, op, key, rows, params, ident):
+        if params.get("pageNo") == "0":
+            params = {**params, "pageNo": "2"}
+        return super()._page(op, key, rows, params, ident)
+
+
+class TotalIsPageCount(FakeNcp):
+    def _page(self, op, key, rows, params, ident):
+        r = super()._page(op, key, rows, params, ident)
+        body = r[op + "Response"]
+        body["totalRows"] = len(body[key])
+        return r
+
+
+class IgnoresFilter(FakeNcp):
+    def _getServerInstanceList(self, p):
+        return super()._getServerInstanceList({k: v for k, v in p.items() if k != "serverInstanceNoList.1"})
+
+
+class AcceptsAnySignature(FakeNcp):
+    def __call__(self, method, url, headers, timeout, body=None):
+        headers = {**headers, "x-ncp-apigw-signature-v2": _ref_sign("GET", url[len(HOST):], headers["x-ncp-apigw-timestamp"])}
+        return super().__call__(method, url, headers, timeout, body)
+
+
+def _populate(fake):
+    for i, n in enumerate(NAMES):
+        fake.servers[str(777000 + i)] = server(777000 + i, name=n)
+    fake.storages["888000"] = storage(888000, name="sg-disk0")
+    return fake
+
+
+@pytest.mark.parametrize("cls, key", [
+    (ZeroDiffers, "pageNo 0과 1"),
+    (TotalIsPageCount, "totalRows의 뜻"),
+    (IgnoresFilter, "없는 번호로 조회"),
+    (AcceptsAnySignature, "틀린 서명의 응답"),
+])
+def test_a_service_that_behaves_differently_from_the_documentation_is_reported_as_a_contradiction(cls, key):
+    fs = check(_populate(cls()), FakeRM())
+    assert verdicts(fs)[key] == CONTRADICTED, [f for f in fs if f.key == key]
+
+
+def test_a_changed_date_format_or_missing_fields_are_contradictions():
+    fake = _populate(FakeNcp())
+    fake.servers["777000"]["createDate"] = "2025-06-11T17:00:14Z"                    # 오프셋이 다른 모양
+    for s in fake.servers.values():                                                   # 한 대에서만 빠지는 것은 정상일 수 있다(어댑터는 그 한 대를 지우지 않는다) — 전부 없어야 어긋남
+        del s["isProtectServerTermination"]
+    v = verdicts(check(fake, FakeRM()))
+    assert v["생성 시각 형식"] == CONTRADICTED and v["서버 필드"] == CONTRADICTED
+
+
+def test_the_command_exits_nonzero_when_any_assumption_is_contradicted(monkeypatch, tmp_path):
+    for k, val in ENV.items():
+        monkeypatch.setenv(k, val)
+    fake = _populate(FakeNcp())
+    fake.storages["888000"] = storage(888000, name="sg-disk0", size=10)               # 단위가 바이트가 아니다
+    monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
+    monkeypatch.setattr(ncp_live, "NcpResourceTags", lambda cfg: NcpResourceTags(cfg, transport=FakeRM(), clock=lambda: CLOCK))
+    assert ncp_live.main(["check", "--approve"]) == 1
