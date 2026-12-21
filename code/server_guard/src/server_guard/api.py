@@ -17,8 +17,10 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import tempfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
@@ -32,6 +34,10 @@ from pydantic import BaseModel, Field
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
 from .executor import RETENTION_DAYS, RETENTION_SUMMARY
+from .natural_language import Choice, Hint, Interpretation
+from .natural_language_budget import ModelBudget, NaturalLanguageBudget
+from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
+from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
@@ -39,7 +45,7 @@ from .web_backend import display_name as _item_name
 from .web_backend import CONSOLE_IAM_USERS, START_STACK_NAME, stack_console_link
 from .aws_session import APPROVED_REGIONS
 from .webapp_render import START_TEMPLATE_FILENAME
-from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
+from .web_auth import ENV_PUBLIC_URL, SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import HistoryStore
 from .designer import START_PLAN_PREFIX
@@ -69,7 +75,55 @@ def check_startup(auth: WebAuth, mode: str) -> None:
 
 check_startup(AUTH, BACKEND.mode)
 
-app = FastAPI(title="server-guard API", version="0.1.0")
+def _disabled_natural_language_service() -> NaturalLanguageService:
+    return NaturalLanguageService(NaturalLanguageConfig(), None, None, auth_enabled=AUTH.enabled)
+
+
+@asynccontextmanager
+async def _lifespan(application: FastAPI):
+    service = getattr(application.state, "natural_language_service", None)
+    if service is None:
+        service = _disabled_natural_language_service()
+    application.state.natural_language_service = service
+    try:
+        yield
+    finally:
+        # 시작 전에 구성한 서비스를 보존하고 실행 중 교체된 상태는 다음 실행에 넘기지 않는다.
+        application.state.natural_language_service = service
+
+
+app = FastAPI(title="server-guard API", version="0.1.0", lifespan=_lifespan)
+app.state.natural_language_service = _disabled_natural_language_service()
+
+
+def configure_natural_language(
+    *,
+    model: str | None,
+    model_budget: ModelBudget | None,
+    ledger_path: str | Path | None,
+    token_counter: InputTokenCounter | None = None,
+) -> None:
+    """모델별 정책을 공급한다. 별도 계량기가 없으면 Responses 계량을 사용한다."""
+    config = NaturalLanguageConfig(
+        enabled=os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_ENABLED") == "1",
+        api_key=os.environ.get("OPENAI_API_KEY"),
+        public_url=AUTH.public_url if AUTH.enabled else os.environ.get(ENV_PUBLIC_URL),
+        model=model,
+    )
+    budget: NaturalLanguageBudget | None = None
+    client: NaturalLanguageHTTPClient | None = None
+    if (
+        config.enabled
+        and isinstance(model, str) and model.strip()
+        and isinstance(ledger_path, (str, Path))
+        and isinstance(model_budget, ModelBudget)
+        and (token_counter is None or callable(token_counter))
+    ):
+        budget = NaturalLanguageBudget(ledger_path, {model: model_budget})
+        client = NaturalLanguageHTTPClient(budget, token_counter)
+    app.state.natural_language_service = NaturalLanguageService(
+        config, budget, client, auth_enabled=AUTH.enabled,
+    )
 
 
 @app.exception_handler(RequestValidationError)
@@ -147,6 +201,23 @@ def _own(request: Request, plan_id: str) -> None:
 def _approver(request: Request) -> tuple[str, str]:
     user = _user(request)
     return (user.approver, f"@{user.login}") if user else ("owner", "owner")
+
+
+class AgentInterpretRequest(BaseModel):
+    text: str = Field(strict=True)
+
+
+class AgentInterpretResponse(BaseModel):
+    intent: Literal["start_deploy", "start_cleanup", "unclear"]
+    message: str
+    hint: Hint | None
+    choices: list[Choice]
+
+
+@app.post("/api/agent/interpret", response_model=AgentInterpretResponse)
+def agent_interpret(req: AgentInterpretRequest, request: Request) -> Interpretation:
+    service: NaturalLanguageService = request.app.state.natural_language_service
+    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start")
 
 
 class AnalyzeRequest(BaseModel):
