@@ -25,7 +25,7 @@ def interaction(offset_ms=0):
 def setup_store(tmp_path):
     links = {USER: LinkedAccount("alice", 1), OTHER: LinkedAccount("bob", 1)}
     store = ResponseStore(tmp_path / "responses.db", account_of=links.get,
-                          is_approver=lambda a: a == "bob", now=lambda: NOW)
+                          is_approver=lambda a: a in {"alice", "bob"}, now=lambda: NOW)
     store.add_resource("r", "alice", 1, NOW + timedelta(days=2))
     return store, links
 
@@ -51,7 +51,7 @@ def test_extend_and_replay_persist_once(setup_store):
     assert r["expires"] == (NOW + timedelta(days=9)).timestamp()
     assert r["generation"] == 1
     reopened = ResponseStore(store.database, account_of=lambda _: LinkedAccount("alice", 1),
-                             is_approver=lambda _: False, now=lambda: NOW)
+                             is_approver=lambda a: a == "alice", now=lambda: NOW)
     assert reopened.press(b, USER, interaction()).status == "duplicate"
 
 
@@ -235,8 +235,33 @@ def test_owner_cannot_change_after_deletion_starts(setup_store):
     assert not store.change_owner("r", "bob", 1)
 
 
-def test_wrong_owner_cannot_use_a_service_issued_button(setup_store):
+def test_revoked_approver_cannot_use_a_service_issued_button(setup_store):
     store, _ = setup_store
     b = store.issue_button("r", "bob", 1, "keep", expires=NOW + timedelta(minutes=1))
+    store.is_approver = lambda a: a == "alice"
     assert store.press(b, OTHER, interaction()).status == "not_allowed"
     assert resource(store)["generation"] == 0
+
+
+@pytest.mark.parametrize("action", ["extend", "keep"])
+@pytest.mark.parametrize("account,user,expected", [
+    ("alice", USER, "not_allowed"),
+    ("bob", OTHER, "applied"),
+])
+def test_d120_creator_and_approver(setup_store, action, account, user, expected):
+    # Every case starts from the same resource, owner, expiry and assignment.
+    store, _ = setup_store
+    store.is_approver = lambda a: a == "bob"
+    before = resource(store)
+    issued = store.issue_button("r", account, 1, action,
+                                days=7 if action == "extend" else None,
+                                expires=NOW + timedelta(minutes=5))
+    result = store.press(issued, user, interaction())
+    after = resource(store)
+    assert (result.status, after["generation"]) == (
+        expected, before["generation"] + int(expected == "applied"),
+    )
+    if expected == "not_allowed":
+        assert after == before
+    else:
+        assert after["expires"] == ((NOW + timedelta(days=9)).timestamp() if action == "extend" else None)

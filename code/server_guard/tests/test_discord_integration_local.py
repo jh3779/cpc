@@ -77,7 +77,7 @@ def test_link_notice_response_snooze_and_takeover(world, tmp_path):
 
     iid = world.fake.add_instance(tags={"env": "test", "owner": "alice"}, last_activity_ago=timedelta(days=4))
     resource = f"instance:{iid}"
-    responses = ResponseStore(db, account_of=links.linked_account, is_approver=lambda _: False, now=clock)
+    responses = ResponseStore(db, account_of=links.linked_account, is_approver=lambda account: account == "101", now=clock)
     responses.add_resource(resource, "101", 1, clock() + timedelta(days=2))
     watch = WatchStore(db, now=clock)
     lease = watch.tick("primary", None, discord_connected=True)
@@ -121,7 +121,7 @@ def test_link_notice_response_snooze_and_takeover(world, tmp_path):
     assert plan_watch_notices(collect_watch_status(world.cloud, world.clock.now()), watch) == ()
     assert press(extend).json()["status"] == "applied"
     assert press(extend).json()["status"] == "duplicate"
-    reopened_responses = ResponseStore(db, account_of=links.linked_account, is_approver=lambda _: False, now=clock)
+    reopened_responses = ResponseStore(db, account_of=links.linked_account, is_approver=lambda account: account == "101", now=clock)
     assert reopened_responses.press(extend, A, clock.interaction()).status == "duplicate"
     assert DeliveryStore(db).get(ExpiryNotice(
         sent.notice_id, notice.resource, notice.kind, notice.day, 1, "", ""), destination) == sent

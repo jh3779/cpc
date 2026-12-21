@@ -68,6 +68,9 @@ class ResponseStore:
                     account TEXT NOT NULL, action TEXT NOT NULL, days INTEGER,
                     status TEXT NOT NULL, at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS expiry_delete_reservations (
+                    resource_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, intent_path TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS expiry_approver_stops (
                     resource_id TEXT NOT NULL, assignment INTEGER NOT NULL,
                     PRIMARY KEY (resource_id, assignment)
@@ -156,15 +159,14 @@ class ResponseStore:
                     stop_counts_as_response = self.is_approver(b["account"]) is True
                 except Exception:
                     return ResponseResult("identity_unavailable")
-            elif r["owner"] is not None:
-                if r["owner"] != b["account"]:
-                    return ResponseResult("not_allowed")
-            else:
+            elif b["action"] in ("extend", "keep"):
                 try:
                     if self.is_approver(b["account"]) is not True:
                         return ResponseResult("not_allowed")
                 except Exception:
                     return ResponseResult("identity_unavailable")
+            else:
+                return ResponseResult("not_allowed")
             rid = b["resource_id"]
             prior = db.execute("SELECT * FROM response_events WHERE interaction_id=?", (interaction_id,)).fetchone()
             if prior is not None:
@@ -246,20 +248,66 @@ class ResponseStore:
         self, resource_id: str, assignment: int, generation: int, *, approver_channel: Destination,
     ) -> bool:
         """Confirm an unattended expiry against the shared local delivery ledger."""
+        return self._check_automatic_deletion(resource_id, assignment, generation, approver_channel, "confirmed")
+
+    def automatic_deletion_ready(
+        self, resource_id: str, assignment: int, generation: int, *, approver_channel: Destination,
+    ) -> bool:
+        return self._check_automatic_deletion(resource_id, assignment, generation, approver_channel, None)
+
+    def reserve_automatic_deletion(
+        self, resource_id: str, assignment: int, generation: int, *, approver_channel: Destination,
+        request_id: str, intent_path: str,
+    ) -> bool:
+        """Recheck and bind the deletion reservation to its durable intent."""
+        return self._check_automatic_deletion(
+            resource_id, assignment, generation, approver_channel, "deleting", (request_id, intent_path),
+        )
+
+    def automatic_deletion_reservation(self, resource_id: str) -> tuple[str, str] | None:
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT request_id, intent_path FROM expiry_delete_reservations WHERE resource_id=?", (resource_id,),
+            ).fetchone()
+            return (row["request_id"], row["intent_path"]) if row is not None else None
+
+    def release_automatic_deletion(self, resource_id: str, request_id: str, intent_path: str) -> bool:
+        """Release the matching reservation after its unflagged intent has been closed."""
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            removed = db.execute(
+                "DELETE FROM expiry_delete_reservations WHERE resource_id=? AND request_id=? AND intent_path=?",
+                (resource_id, request_id, intent_path),
+            )
+            if removed.rowcount != 1:
+                return False
+            return db.execute(
+                "UPDATE response_resources SET phase='open' WHERE resource_id=? AND phase='deleting'",
+                (resource_id,),
+            ).rowcount == 1
+
+    def _check_automatic_deletion(
+        self, resource_id: str, assignment: int, generation: int,
+        approver_channel: Destination, next_phase: str | None, reservation: tuple[str, str] | None = None,
+    ) -> bool:
         if approver_channel.is_dm:
             return False
         with closing(self._connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN IMMEDIATE" if next_phase is not None else "BEGIN")
             now = self.now()
             delivery = self._expiry_delivery(db, resource_id, assignment, generation, approver_channel, now)
             if delivery is None or now < delivery[2]:
                 return False
-            return db.execute("UPDATE response_resources SET phase='confirmed' WHERE resource_id=?",
-                              (resource_id,)).rowcount == 1
+            if next_phase is None:
+                return True
+            if reservation is not None:
+                db.execute("INSERT INTO expiry_delete_reservations VALUES (?,?,?)", (resource_id, *reservation))
+            return db.execute("UPDATE response_resources SET phase=? WHERE resource_id=?",
+                              (next_phase, resource_id)).rowcount == 1
 
     def deliver_team_reminder(
         self, due_notice: ExpiryNotice, generation: int, *, approver_channel: Destination,
-        team_channel: Destination, delivery: NotificationDelivery,
+        team_channel: Destination, delivery: NotificationDelivery, schedule_review: bool = False,
     ) -> DeliveryRecord | None:
         """Poll after the due notice and reuse the same team delivery key on restart."""
         if (approver_channel.is_dm or team_channel.is_dm or approver_channel.key == team_channel.key
@@ -289,7 +337,10 @@ class ResponseStore:
             dashboard_url=due_notice.dashboard_url,
         )
         # A missing history entry may be a delayed read after a successful POST.
-        return delivery.deliver(reminder, team_channel, retry_on_history_miss=False)
+        return delivery.deliver(
+            reminder, team_channel, retry_on_history_miss=False,
+            review_deadline=deadline if schedule_review else None,
+        )
 
     def mark_deleting(self, resource_id: str) -> bool:
         """늦은 응답이 먼저 기록됐으면 삭제 시작 표시를 거부한다."""

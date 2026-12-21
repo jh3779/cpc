@@ -309,3 +309,78 @@ def test_team_reminder_recovers_after_post_before_sqlite_finish(expiry, monkeypa
     clock.value = deadline
     assert reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
     assert DeliveryStore(database).get(reminder_notice, TEAM_CHANNEL) == result
+
+
+@pytest.mark.parametrize("early_deadline", [False, True], ids=["30-minute-review", "deadline-first"])
+def test_team_reminder_review_schedule_survives_restarts(expiry, early_deadline):
+    clock, database, responses = expiry
+    deadline = clock() + timedelta(hours=72)
+    due_notice = due_notice_for(clock)
+    first_transport = Discord()
+    assert reminder_delivery(clock, database, first_transport).deliver(
+        due_notice, APPROVER_CHANNEL,
+    ).state == DeliveryState.DELIVERED
+    clock.value = deadline - timedelta(minutes=10) if early_deadline else clock() + timedelta(hours=24)
+    started = clock()
+    channels = dict(approver_channel=APPROVER_CHANNEL, team_channel=TEAM_CHANNEL)
+    reminder_notice = replace(
+        due_notice, notice_id=f"{due_notice.notice_id}-team-reminder", kind="expiry_team_reminder",
+    )
+
+    class AmbiguousDiscord(Discord):
+        def request(self, method, path, *, body=None, query=None):
+            super().request(method, path, body=body, query=query)
+            return 201, {}
+
+    ambiguous_transport = AmbiguousDiscord()
+    first = reminder_delivery(clock, database, ambiguous_transport)
+    waiting = responses.deliver_team_reminder(due_notice, 0, delivery=first, schedule_review=True, **channels)
+    assert waiting.state == DeliveryState.NEEDS_CHECK
+    assert len(ambiguous_transport.posts) == 1
+    review_key = (TEAM_CHANNEL.channel_id, reminder_notice.notice_id)
+    assert first.store.operator_review_at(*review_key) is None
+    lookups = []
+
+    def lookup(channel_id, notice_id, since):
+        assert (channel_id, notice_id) == review_key
+        assert since == started
+        lookups.append(clock())
+        return None
+
+    def poll_after_restart(at):
+        clock.value = at
+        reopened = ResponseStore(database, account_of=responses.account_of, is_approver=responses.is_approver, now=clock)
+        transport = Discord()
+        delivery = reminder_delivery(clock, database, transport)
+        delivery.lookup = lookup
+        record = reopened.deliver_team_reminder(due_notice, 0, delivery=delivery, schedule_review=True, **channels)
+        assert record.state == DeliveryState.NEEDS_CHECK
+        assert record.message_id is None and record.sent_at is None
+        assert delivery.store.get(reminder_notice, TEAM_CHANNEL) == record
+        assert transport.posts == []
+        return delivery.store.operator_review_at(*review_key)
+
+    offsets = (5,) if early_deadline else (5, 15, 30)
+    attempts = []
+    for minutes in offsets:
+        at = started + timedelta(minutes=minutes)
+        assert poll_after_restart(at - timedelta(seconds=1)) is None
+        assert lookups == attempts
+        attempts.append(at)
+        assert poll_after_restart(at) == (at if minutes == 30 else None)
+        assert lookups == attempts
+
+    handoff = deadline if early_deadline else started + timedelta(minutes=30)
+    if early_deadline:
+        assert poll_after_restart(deadline - timedelta(seconds=1)) is None
+        assert not responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert poll_after_restart(handoff) == handoff
+    assert lookups == attempts
+
+    if not early_deadline:
+        assert poll_after_restart(deadline - timedelta(seconds=1)) == handoff
+        assert not responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    clock.value = deadline
+    assert responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert DeliveryStore(database).operator_review_at(*review_key) == handoff
+    assert lookups == attempts
