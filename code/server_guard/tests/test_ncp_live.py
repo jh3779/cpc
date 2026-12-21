@@ -119,7 +119,7 @@ def test_a_wrong_key_stops_at_the_first_finding_and_reads_nothing_else():
     cloud = NcpCloud(config_from_env(bad), transport=fake, clock=lambda: CLOCK)
     fs = run_check(cloud, NcpResourceTags(config_from_env(bad), transport=FakeRM(), clock=lambda: CLOCK))
     assert [f.key for f in fs] == ["서명·권한"] and fs[0].verdict == CONTRADICTED
-    assert not fake.calls
+    assert not fake.calls, "서명이 거절되면 가짜 서비스는 호출을 기록하지 않는다 — 기록이 있으면 그 뒤로 더 읽은 것이다"
 
 
 def test_resource_manager_names_for_storage_and_snapshots_are_reported_but_unknown_ones_stay_unobserved():
@@ -412,21 +412,20 @@ def test_resource_manager_failures_are_unobserved_not_a_wrong_assumption():
     assert verdicts(check(world(), rmf))["Resource Manager(서버)"] == UNOBSERVED
 
 
-def test_a_failing_not_found_probe_means_the_post_delete_absence_check_does_not_hold():
-    fake = world()
-    fake.fail_after_mutation = {}
-    class FourXX(FakeNcp):
-        def _getServerInstanceList(self, p):
-            if "serverInstanceNoList.1" in p:
-                raise_ = (404, {})
-                return raise_
-            return super()._getServerInstanceList(p)
-    f = FourXX()
+def test_a_non_200_answer_to_the_missing_number_lookup_is_a_contradiction_not_an_absence():
+    """404를 「없음」으로 읽으면 삭제 뒤 사라짐 확인이 거짓이 된다 — 어댑터는 200 + 빈 목록만 「없음」으로 본다."""
+    class Filtered404(FakeNcp):
+        def __call__(self, method, url, headers, timeout, body=None):
+            if "serverInstanceNoList.1%3D" in url or "serverInstanceNoList.1=" in url:
+                self.filtered_seen = True
+                return 404, {}
+            return super().__call__(method, url, headers, timeout, body)
+    f = Filtered404()
+    f.filtered_seen = False
     for i, n in enumerate(NAMES):
         f.servers[str(777000 + i)] = server(777000 + i, name=n)
-    # `FourXX`는 필터 조회에 404를 돌려주는 서비스 — 어댑터 `_wait`는 삭제 뒤 「사라짐」을 확인하지 못해 `CloudTimeout`으로 끝난다
     out = _by_key(check(f, FakeRM()), "없는 번호로 조회")
-    assert out.verdict == CONTRADICTED
+    assert f.filtered_seen and out.verdict == CONTRADICTED and "404" in out.observed
 
 
 def _by_key(fs, key):
