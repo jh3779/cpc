@@ -23,7 +23,10 @@
 
 - **`NotFound`는 200 응답의 빈 목록에서만 난다**: 읽기의 HTTP 404는 `CloudUnavailable`이다(경로·게이트웨이 문제일 수 있다 — 「자원 없음」으로 읽으면 삭제 못 한 것을 삭제했다고 보고한다).
 - **작업 상태(`…Operation`)를 모르면 건드리지 않는다**: 필드가 없거나 모양이 틀리면 `operation_unknown`. 유휴 값은 `NULL`(문서 예시)만 인정한다 ⬜(실제 값은 `ncp_live`가 관측).
-- 오류 본문의 코드 칸은 코드처럼 생겼을 때만 쓴다(`[A-Za-z0-9_.-]{1,16}`) — 아니면 `unparsable`(서버가 넣은 자원 이름·번호가 메시지에 새지 않게).
+- 오류 본문의 코드 칸은 **숫자 1~8자리**일 때만 쓴다(문서의 코드는 모두 숫자) — 아니면 `unparsable`(서버가 넣은 자원 이름·번호가 메시지에 새지 않게). 응답 본문의 `NaN`·`Infinity`는 읽을 수 없는 본문이다.
+- **호출 전 거절은 `NotSent`(`AccessDenied`의 하위)로 낸다**: 이름 가드·반납 보호·작업 상태 모름·확인 단계 읽기 실패·자원 없음. 실행기는 `AccessDenied`를 「호출이 일어나지 않았다」로 읽어 승인을 풀고,
+  `CloudUnavailable`은 「나갔을 수 있다」로 닫는다 — 이 어댑터는 호출 기록 조회가 없어(`delete_calls`는 `NotSupported`) 후자는 사람이 풀 수 없다. 핵심에 「호출 전 거절」 전용 예외가 생기면 바꾼다(소유자 결정 ⬜).
+  바꾸는 호출을 **보낸 뒤**의 실패(읽기 실패 포함)는 모두 `CloudTimeout`(반영 여부 모름)이다. `stop`도 같은 확인 단계를 거친 뒤에만 호출한다.
 - 태그 키: NCP는 대소문자를 구분하지 않는다(문서)지만 **보존 표시(`keep`)만** 대소문자를 무시하고 합친다 — 놓치면 지우면 안 되는 것을 지울 수 있다. 범위 키(`env`)는 철자 그대로다:
   소문자로 합치면 `ENV=test`가 정리 범위로 들어와 **범위가 넓어진다**(어긋나면 범위 밖 = 닫힌 쪽). 값의 대소문자는 그대로다 — `keep=True`를 보존 표시로 칠지는 소유자 결정 ⬜.
 
@@ -44,6 +47,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import time
@@ -80,6 +84,11 @@ _NAME_OK = re.compile(r"[a-z0-9-]{3,63}")
 _ID = re.compile(r"[0-9]{1,20}")
 
 
+class NotSent(AccessDenied):
+    """바꾸는 호출을 **보내기 전에** 멈췄다(확인 단계의 읽기 실패·작업 상태 모름·자원 없음). 실행기는 `AccessDenied`를 「호출이 일어나지 않았다」로 읽어 승인을 풀어 준다.
+    `CloudUnavailable`로 내면 「나갔을 수 있다」로 닫혀 사람이 풀 수 없다(이 어댑터에는 호출 기록 조회가 없다). 핵심 쪽에 「호출 전 거절」 예외가 생기면 그것으로 바꾼다 ⬜."""
+
+
 class NcpGuardError(ValueError):
     """가드가 막았다(승인 표시·키·리전). 네트워크를 부르기 전에 난다. 메시지에 키 값을 넣지 않는다."""
 
@@ -97,6 +106,10 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 
 class NetError(Exception):
     """응답을 받지 못했다(연결·시간 초과). 요청이 반영됐는지는 모른다."""
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(name)                                 # `NaN`·`Infinity` 리터럴은 숫자가 아니다 — 읽을 수 없는 본문으로 다룬다
 
 
 def http_transport(method: str, url: str, headers: dict[str, str], timeout: float, body: bytes | None = None) -> tuple[int, dict[str, Any]]:
@@ -117,7 +130,7 @@ def http_transport(method: str, url: str, headers: dict[str, str], timeout: floa
     if len(raw) > MAX_BODY:
         return 502, {}
     try:
-        parsed = json.loads(raw) if raw else {}
+        parsed = json.loads(raw, parse_constant=_no_constant) if raw else {}
     except ValueError:
         parsed = {}                                        # XML 등 JSON이 아닌 본문 — 어댑터는 항상 JSON을 요청한다
     return status, parsed if isinstance(parsed, dict) else {}
@@ -181,13 +194,13 @@ def _idle(d: dict[str, Any], key: str) -> bool:
 
 
 def _gb(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         raise CloudUnavailable("bad_response")             # 크기를 모르는 볼륨을 0GB로 읽지 않는다(ValueError로 새지도 않는다)
     n = int(value)
     return n // (1 << 30) if n >= (1 << 30) else n        # 단위 ⬜ — 모듈 설명 참고
 
 
-_SAFE_CODE = re.compile(r"[A-Za-z0-9_.-]{1,16}")
+_SAFE_CODE = re.compile(r"[0-9]{1,8}")                  # 문서의 코드(0·210·20000·21001)는 모두 숫자다 — 문자가 섞이면 자원 이름일 수 있다(코드가 문자를 쓰면 `unparsable`로 보이지만 어댑터는 숫자 코드만 매핑하므로 닫힌 쪽)
 
 
 def error_code(data: Any) -> str:
@@ -304,7 +317,10 @@ class NcpCloud:
         headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
                    "x-ncp-apigw-signature-v2": sign("GET", uri, ts, self.cfg.access_key, secret if secret is not None else self.cfg.secret_key),
                    "Accept": "application/json"}
-        return self._transport("GET", HOST + uri, headers, self.timeout)
+        try:
+            return self._transport("GET", HOST + uri, headers, self.timeout)
+        except NetError:
+            raise CloudTimeout("network") from None
 
     def raw_rows(self, kind: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """목록의 원본 기록(변환 전). 끝까지 읽지 못하면 실패한다 — `list_inventory`와 같은 규칙."""
@@ -421,7 +437,7 @@ class NcpCloud:
     def _guarded(self, kind: str, resource_id: str) -> dict[str, Any]:
         d = self._raw(kind, resource_id)
         name = str(d.get(self._KINDS[kind][5], ""))
-        if not name.startswith(NAME_PREFIX) or not _NAME_OK.fullmatch(name):
+        if not name.startswith(NAME_PREFIX) or len(name) <= len(NAME_PREFIX) or not _NAME_OK.fullmatch(name):   # 접두어만(`sg-`)인 이름도 막는다
             raise AccessDenied("name_guard")               # 바꾸는 호출 전에 막는다(1겹째)
         return d
 
@@ -444,41 +460,54 @@ class NcpCloud:
             self._sleep(2.0)
 
     def stop(self, resource_id: str) -> None:
-        d = self._guarded("instance", resource_id)
-        if _code(d, "serverInstanceStatus") == "NSTOP" and _idle(d, "serverInstanceOperation"):
-            return                                         # 이미 멈춰 있다(작업 상태를 모르면 `operation_unknown` — 다시 부르지도 않는다)
+        try:
+            d = self._guarded("instance", resource_id)
+            idle = _idle(d, "serverInstanceOperation")     # 작업 상태를 모르면 예외 — 실행 중인 서버라도 모르는 채로 멈추지 않는다
+            status = _code(d, "serverInstanceStatus")
+            if not status:
+                raise CloudUnavailable("status_unknown")
+            if not idle:
+                raise CloudUnavailable("operation_in_progress")   # 켜는·끄는·바꾸는 중에는 다시 부르지 않는다
+        except (CloudUnavailable, CloudTimeout, NotFound, AmbiguousResource) as e:
+            raise NotSent(f"precheck:{e}") from None       # 호출 전 거절 — 실행기가 승인을 풀 수 있게 한다
+        if status == "NSTOP":
+            return                                         # 이미 멈춰 있다
         self._get_body("stopServerInstances", "stopServerInstancesResponse", {"serverInstanceNoList.1": resource_id}, mutating=True)
         self._wait("instance", resource_id, lambda r: r is not None and _code(r, "serverInstanceStatus") == "NSTOP"
                    and _code(r, "serverInstanceOperation") == "NULL")     # 모르면 끝난 것이 아니다 — 시간 안에 다시 묻다가 「모름」으로 끝난다
 
     def delete(self, resource_id: str, kind: str | None = None) -> None:
-        k = kind or self.get(resource_id).kind
-        if k == "instance":
-            d = self._guarded("instance", resource_id)
-            if d.get("isProtectServerTermination") is not False:   # 켜짐 또는 읽지 못함 — 모르면 지우지 않는다
-                raise NotPermitted("termination_protection")
-            if _code(d, "serverInstanceStatus") != "NSTOP" or not _idle(d, "serverInstanceOperation"):
-                raise ResourceInUse("not_stopped")         # 문서: 반납은 정지 상태 서버만
+        try:                                               # ① 확인 단계 — 여기서 멈추면 호출은 나가지 않았다(`NotSent`·`AccessDenied`·`NotPermitted`·`ResourceInUse`)
+            k = kind or self.get(resource_id).kind
+            if k == "instance":
+                d = self._guarded("instance", resource_id)
+                if d.get("isProtectServerTermination") is not False:   # 켜짐 또는 읽지 못함 — 모르면 지우지 않는다
+                    raise NotPermitted("termination_protection")
+                if _code(d, "serverInstanceStatus") != "NSTOP" or not _idle(d, "serverInstanceOperation"):
+                    raise ResourceInUse("not_stopped")     # 문서: 반납은 정지 상태 서버만
+            elif k == "volume":
+                d = self._guarded("volume", resource_id)
+                if d.get("isReturnProtection") is not False:
+                    raise NotPermitted("return_protection")
+                if _code(d, "blockStorageInstanceStatus") != "CREAT" or not _idle(d, "blockStorageInstanceOperation"):
+                    raise ResourceInUse("attached_or_busy")    # 서버에 붙어 있거나(ATTAC)·만드는 중(INIT)·붙이거나 지우는 작업 중이면 지우지 않는다
+            elif k == "snapshot":
+                d = self._guarded("snapshot", resource_id)     # 스냅샷에는 반납 보호가 없다(문서에 없음) — 이름 가드와 완료 상태만 본다
+                if _code(d, "blockStorageSnapshotInstanceStatus") != "CREAT" or not _idle(d, "blockStorageSnapshotInstanceOperation"):
+                    raise ResourceInUse("snapshot_busy")       # 만드는 중(INIT)·지우는 중이면 건드리지 않는다
+            else:
+                raise NotSupported(k)
+        except (CloudUnavailable, CloudTimeout, NotFound, AmbiguousResource) as e:
+            raise NotSent(f"precheck:{e}") from None
+        if k == "instance":                                # ② 바꾸는 호출 — 여기서부터의 실패는 「반영 여부 모름」이다(`CloudTimeout`)
             self._get_body("terminateServerInstances", "terminateServerInstancesResponse", {"serverInstanceNoList.1": resource_id}, mutating=True)
-            self._wait("instance", resource_id, lambda r: r is None)
         elif k == "volume":
-            d = self._guarded("volume", resource_id)
-            if d.get("isReturnProtection") is not False:
-                raise NotPermitted("return_protection")
-            if _code(d, "blockStorageInstanceStatus") != "CREAT" or not _idle(d, "blockStorageInstanceOperation"):
-                raise ResourceInUse("attached_or_busy")    # 서버에 붙어 있거나(ATTAC)·만드는 중(INIT)·붙이거나 지우는 작업 중이면 지우지 않는다
             self._get_body("deleteBlockStorageInstances", "deleteBlockStorageInstancesResponse", {"blockStorageInstanceNoList.1": resource_id},
                            mutating=True)
-            self._wait("volume", resource_id, lambda r: r is None)
-        elif k == "snapshot":
-            d = self._guarded("snapshot", resource_id)     # 스냅샷에는 반납 보호가 없다(문서에 없음) — 이름 가드와 완료 상태만 본다
-            if _code(d, "blockStorageSnapshotInstanceStatus") != "CREAT" or not _idle(d, "blockStorageSnapshotInstanceOperation"):
-                raise ResourceInUse("snapshot_busy")       # 만드는 중(INIT)·지우는 중이면 건드리지 않는다
-            self._get_body("deleteBlockStorageSnapshotInstances", "deleteBlockStorageSnapshotInstancesResponse",
-                           {"blockStorageSnapshotInstanceNoList.1": resource_id}, mutating=True)
-            self._wait("snapshot", resource_id, lambda r: r is None)   # 서버 이미지에 쓰인 KVM 스냅샷은 서비스가 거부한다(문서) — 오류 코드로 실패한다
         else:
-            raise NotSupported(k)
+            self._get_body("deleteBlockStorageSnapshotInstances", "deleteBlockStorageSnapshotInstancesResponse",
+                           {"blockStorageSnapshotInstanceNoList.1": resource_id}, mutating=True)   # 서버 이미지에 쓰인 KVM 스냅샷은 서비스가 거부한다(문서) — 오류 코드로 실패한다
+        self._wait(k, resource_id, lambda r: r is None)
 
     # ---- 지원하지 않는 것 --------------------------------------------------------------------------
     def start(self, resource_id: str) -> None:
@@ -611,11 +640,12 @@ class NcpResourceTags:
         for t in raw:
             if not isinstance(t, dict) or not isinstance(t.get("tagKey"), str) or not isinstance(t.get("tagValue"), str):
                 raise CloudUnavailable("bad_response")
-            if t["tagKey"].lower() in seen:
+            norm = t["tagKey"].strip().lower()
+            if norm in seen:
                 raise CloudUnavailable("tags_conflict")
-            seen.add(t["tagKey"].lower())
+            seen.add(norm)
             k = t["tagKey"]
-            tags["keep" if k.lower() in _PROTECTIVE_KEYS else k] = t["tagValue"]   # 보존 표시만 대소문자를 무시한다(놓치면 열린 쪽). 범위 키(`env`)는 철자 그대로(합치면 `ENV=test`가 범위로 들어와 넓어진다). 값은 바꾸지 않는다
+            tags["keep" if k.strip().lower() in _PROTECTIVE_KEYS else k] = t["tagValue"]   # 보존 표시만 대소문자를 무시한다(놓치면 열린 쪽). 범위 키(`env`)는 철자 그대로(합치면 `ENV=test`가 범위로 들어와 넓어진다). 값은 바꾸지 않는다
         return tags
 
 

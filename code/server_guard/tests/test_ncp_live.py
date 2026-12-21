@@ -16,7 +16,7 @@ import pytest
 
 from server_guard import ncp_live
 from server_guard.ncp_cloud import NcpActivityTracer, NcpCloud, NcpResourceTags, config_from_env
-from server_guard.ncp_live import CONFIRMED, CONTRADICTED, INFO, UNOBSERVED, render, run_check
+from server_guard.ncp_live import BEYOND_READ, CONFIRMED, CONTRADICTED, INFO, UNOBSERVED, render, run_check
 from test_ncp_cloud import AK, ENV, SK, CLOCK, FakeNcp, FakeRM, _ref_sign, rm_item, server, snapshot, storage
 
 NAMES = ("sg-alpha", "sg-bravo", "sg-charlie")
@@ -95,7 +95,7 @@ def test_what_a_read_only_tool_cannot_see_stays_unobserved_not_confirmed():
     fs = check(world(), rm_for(None))
     v = verdicts(fs)
     for key in ("반납 보호·실행 중 거부의 오류 코드(VPC)", "스냅샷 만들기·복원 검사", "서버 마지막 시작 시각", "`uptime`의 뜻"):
-        assert v[key] == UNOBSERVED, key
+        assert v[key] == BEYOND_READ, key                                              # 읽기로는 원래 못 본다 — 「관측 못 함」(종료 코드 3)과 구분한다
 
 
 def test_an_empty_account_observes_nothing_and_does_not_crash():
@@ -151,7 +151,10 @@ def test_the_command_refuses_without_approval_or_guard_and_writes_a_clean_json(m
     rmf = rm_for(fake)
     monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
     monkeypatch.setattr(ncp_live, "NcpResourceTags", lambda cfg: NcpResourceTags(cfg, transport=rmf, clock=lambda: CLOCK))
-    monkeypatch.setattr(ncp_live, "NcpActivityTracer", lambda cfg: NcpActivityTracer(cfg, transport=FakeAT(), clock=lambda: CLOCK))     # 진짜 네트워크로 나가지 않게
+    monkeypatch.setattr(ncp_live, "NcpActivityTracer", lambda cfg: NcpActivityTracer(cfg, transport=FakeAT([at_row(777000, "Stop Server", days=75)]),
+                                                                                    clock=lambda: CLOCK))    # 진짜 네트워크로 나가지 않게 — 이력이 60일 넘게 있어야 보관 기간까지 관측된다
+    import types
+    monkeypatch.setattr(ncp_live, "time", types.SimpleNamespace(time=lambda: CLOCK))   # `main`이 창을 만드는 시계를 시험의 고정 시각에 맞춘다
     out = tmp_path / "r.json"
     assert ncp_live.main(["check", "--approve", "--out", str(out)]) == 0               # 어긋남 없음 → 0
     body = out.read_text(encoding="utf-8")
@@ -363,3 +366,109 @@ def test_tag_key_names_are_not_printed_because_they_are_free_text():
     f = FakeRM([rm_item(777000, {"customer-acme-secret": "x"})])
     text = render(check(fake, f))
     assert "customer-acme-secret" not in text and "태그 1개" in text
+
+
+# ---- 14. 2차 독립 검토 반영 ---------------------------------------------------------------------------------
+def test_a_sparse_account_is_incomplete_and_exits_with_3_even_when_the_first_read_worked(monkeypatch):
+    assert _run_main(monkeypatch, FakeNcp()) == 3                                      # 서명은 됐지만 자원이 없어 대부분 관측 못 함 — 「어긋남 없음」이 아니다
+
+
+def test_the_operation_rule_is_the_adapters_rule_not_a_looser_one():
+    for bad in ({"code": None}, {"code": 5}, {"code": ""}):                            # 어댑터 `_idle`이 거부하는 모양
+        f = world()
+        f.servers["777001"]["serverInstanceOperation"] = bad
+        assert verdicts(check(f, FakeRM()))["서버 작업 상태 필드"] == CONTRADICTED, bad
+    for codes in ("IDLE", "null"):                                                     # `NULL`이 한 행도 없으면 어댑터는 아무것도 지우지 못한다
+        f = world()
+        for s_ in f.servers.values():
+            s_["serverInstanceOperation"] = {"code": codes}
+        assert verdicts(check(f, FakeRM()))["서버 작업 상태 필드"] == CONTRADICTED, codes
+    f = world()                                                                        # 볼륨·스냅샷 행도 같은 규칙
+    del f.storages["888000"]["blockStorageInstanceOperation"]
+    assert verdicts(check(f, FakeRM()))["블록 스토리지 작업 상태 필드"] == CONTRADICTED
+    f = world()
+    f.snaps["999000"]["blockStorageSnapshotInstanceOperation"] = {"code": None}
+    assert verdicts(check(f, FakeRM()))["스냅샷 작업 상태 필드"] == CONTRADICTED
+
+
+def test_a_missing_expected_field_in_volumes_or_snapshots_is_a_contradiction():
+    f = world()
+    for s_ in f.storages.values():
+        del s_["isReturnProtection"]                                                   # 어댑터가 반납 보호를 읽는 유일한 필드
+    for s_ in f.snaps.values():
+        del s_["originalBlockStorageInstanceNo"]
+    v = verdicts(check(f, FakeRM()))
+    assert v["블록 스토리지 필드"] == CONTRADICTED and v["스냅샷 필드"] == CONTRADICTED
+
+
+def test_resource_manager_failures_are_unobserved_not_a_wrong_assumption():
+    for status in (401, 500):
+        rmf = FakeRM()
+        rmf.status = status
+        v = verdicts(check(world(), rmf))
+        assert v["Resource Manager(서버)"] == UNOBSERVED and v["Resource Manager 상품·유형(블록 스토리지)"] == UNOBSERVED, status
+    rmf = FakeRM()
+    rmf.net_error = True
+    assert verdicts(check(world(), rmf))["Resource Manager(서버)"] == UNOBSERVED
+
+
+def test_a_failing_not_found_probe_means_the_post_delete_absence_check_does_not_hold():
+    fake = world()
+    fake.fail_after_mutation = {}
+    class FourXX(FakeNcp):
+        def _getServerInstanceList(self, p):
+            if "serverInstanceNoList.1" in p:
+                raise_ = (404, {})
+                return raise_
+            return super()._getServerInstanceList(p)
+    f = FourXX()
+    for i, n in enumerate(NAMES):
+        f.servers[str(777000 + i)] = server(777000 + i, name=n)
+    # `FourXX`는 필터 조회에 404를 돌려주는 서비스 — 어댑터 `_wait`는 삭제 뒤 「사라짐」을 확인하지 못해 `CloudTimeout`으로 끝난다
+    out = _by_key(check(f, FakeRM()), "없는 번호로 조회")
+    assert out.verdict == CONTRADICTED
+
+
+def _by_key(fs, key):
+    return {f.key: f for f in fs}[key]
+
+
+def test_a_short_history_cannot_confirm_the_retention_period():
+    fs = check(world(), FakeRM(), FakeAT([at_row(777000, days=3)]))
+    assert _by(fs, ": 보관 기간").verdict == UNOBSERVED                                  # 3일치 이력으로 「90일」을 확인할 수 없다
+    fs = check(world(), FakeRM(), FakeAT([at_row(777000, days=75)]))
+    assert _by(fs, ": 보관 기간").verdict == CONFIRMED
+
+
+def test_the_activity_request_asks_for_the_120_day_window_with_both_ends():
+    at = FakeAT([at_row(777000, days=75)])
+    check(world(), FakeRM(), at)
+    q = at.requests[0]
+    frm, to = datetime.fromisoformat(q["fromDateTime"]), datetime.fromisoformat(q["toDateTime"])
+    assert (to - frm).days == 120 and abs(to.timestamp() - CLOCK) < 2 and q["pageNo"] == "0" and q["pageSize"] == "1000"
+    assert all("resourceId" not in r or r["resourceId"] == "777000" for r in at.requests[1:])
+
+
+def test_the_connected_server_filter_confirms_only_when_it_returns_different_sets_per_server():
+    fake = world()
+    fake.attached["888000"] = "777000"                                                 # 서버 777000에만 볼륨 하나가 붙어 있다
+    out = _by_key(check(fake, FakeRM()), "블록 스토리지의 연결 서버 필드")
+    assert out.verdict == CONFIRMED and "[1, 0, 0]" in out.observed
+    one = FakeNcp()
+    one.servers["777000"] = server(777000)
+    one.storages["888000"] = storage(888000)
+    assert _by_key(check(one, FakeRM()), "블록 스토리지의 연결 서버 필드").verdict == UNOBSERVED     # 서버·볼륨이 둘 미만
+
+
+def test_a_network_error_in_the_middle_of_the_check_keeps_findings_and_exits_3(monkeypatch, capsys):
+    from server_guard.port import CloudTimeout
+    def lost(*a, **k):
+        raise CloudTimeout("network")
+    monkeypatch.setattr(NcpCloud, "probe", lost)
+    assert _run_main(monkeypatch, world()) == 3
+    assert "검사 중단" in capsys.readouterr().out
+
+
+def test_non_finite_sizes_are_reported_not_crashing_the_tool():
+    f = world(sizes=(float("inf"), 5))
+    assert verdicts(check(f, FakeRM()))["blockStorageSize 단위"] == CONTRADICTED

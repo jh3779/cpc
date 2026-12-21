@@ -26,7 +26,7 @@ import pytest
 
 from server_guard import ncp_cloud
 from server_guard.model import Instance, Snapshot, Volume
-from server_guard.ncp_cloud import (HOST, NCP, NcpCloud, NcpConfig, NcpGuardError, config_from_env, http_transport, sign)
+from server_guard.ncp_cloud import (HOST, NCP, NcpCloud, NcpConfig, NcpGuardError, NotSent, config_from_env, http_transport, sign)
 from server_guard.port import (AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported,
                                ResourceInUse)
 
@@ -361,9 +361,11 @@ def test_bad_ids_are_refused_on_every_path_that_reaches_the_service():
     """`get(id)`뿐 아니라 종류를 준 `get`·`stop`·`delete`도 형식이 틀린 ID로는 **호출을 만들지 않는다**(쿼리 인코딩에만 기대지 않는다)."""
     cloud, fake, _ = make()
     for bad in ("", "1&x=2", "1/2", "abc", "1 2", "١٢٣"):                       # 아랍-인도 숫자도 거른다
-        for call in (lambda: cloud.get(bad, "instance"), lambda: cloud.get(bad, "volume"), lambda: cloud.stop(bad),
-                     lambda: cloud.delete(bad, "instance"), lambda: cloud.delete(bad, "volume")):
+        for call in (lambda: cloud.get(bad, "instance"), lambda: cloud.get(bad, "volume")):
             with pytest.raises(NotFound):
+                call()
+        for call in (lambda: cloud.stop(bad), lambda: cloud.delete(bad, "instance"), lambda: cloud.delete(bad, "volume")):
+            with pytest.raises(NotSent):                                              # 바꾸는 쪽은 「호출 안 나감」(승인을 풀 수 있다)
                 call()
     assert not fake.calls
 
@@ -950,11 +952,11 @@ def test_a_missing_or_malformed_operation_field_means_unknown_so_nothing_is_chan
     fake.snaps["9"] = snapshot(9)
     fake.snaps["9"]["blockStorageSnapshotInstanceOperation"] = "NULL"                    # dict가 아니다
     for call in (lambda: cloud.delete("1"), lambda: cloud.delete("5"), lambda: cloud.delete("9", "snapshot")):
-        with pytest.raises(CloudUnavailable, match="operation_unknown"):
+        with pytest.raises(AccessDenied, match="operation_unknown"):                         # 호출 전 거절 — `NotSent`(AccessDenied 계열)
             call()
     fake.servers["2"] = server(2, name="sg-stopped")
     del fake.servers["2"]["serverInstanceOperation"]
-    with pytest.raises(CloudUnavailable, match="operation_unknown"):                     # 이미 멈췄는지도 모른다 — 다시 부르지도 않는다
+    with pytest.raises(AccessDenied, match="operation_unknown"):                         # 이미 멈췄는지도 모른다 — 다시 부르지도 않는다
         cloud.stop("2")
     assert not fake.mutations
 
@@ -1018,3 +1020,258 @@ def test_a_stop_is_not_finished_while_the_operation_state_cannot_be_read_after_t
     fake.servers["1"] = server(1, status="RUN")
     with pytest.raises(CloudTimeout, match="operation_timeout"):
         cloud.stop("1")
+
+
+# ---- 14. 2차 독립 검토(2026-12-21): 직전 수정이 만든·덜 막은 경로 ------------------------------------------------
+
+
+def test_a_refusal_before_the_changing_call_is_reported_as_not_sent_so_the_executor_can_release_the_approval():
+    """실행기는 `CloudUnavailable`을 「호출이 나갔을 수 있음」으로 닫아 사람이 못 푼다(이 어댑터에는 호출 기록 조회가 없다). 호출 전 거절은 `AccessDenied` 계열이어야 승인이 풀린다."""
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    del fake.servers["1"]["serverInstanceOperation"]                                       # 작업 상태를 모른다
+    fake.storages["5"] = storage(5)
+    fake.snaps["9"] = snapshot(9)
+    fake.storages["6"] = storage(6, name="sg-gone")
+    for call in (lambda: cloud.delete("1"), lambda: cloud.delete("99", "instance")):       # 모름 / 사라짐
+        with pytest.raises(NotSent) as e:
+            call()
+        assert isinstance(e.value, AccessDenied)
+    fake.fail["getBlockStorageInstanceList"] = (503, {})                                   # 확인 단계의 읽기 실패 한 번
+    with pytest.raises(NotSent):
+        cloud.delete("5")
+    fake.fail.clear()
+    fake.fail["getBlockStorageSnapshotInstanceList"] = (500, {})
+    with pytest.raises(NotSent):
+        cloud.delete("9", "snapshot")
+    assert not fake.mutations                                                              # 호출은 나가지 않았다
+
+
+def test_the_unchanged_executor_releases_the_approval_after_a_refusal_before_the_call_instead_of_locking_the_resource(monkeypatch):
+    """게이트가 ALLOW라고 가정하고 **고치지 않은 실행기**의 호출 전·후 처리를 본다 — `CloudUnavailable`이었다면 `UNKNOWN`이 되고 같은 대상의 새 승인이 `call_outcome_unknown`으로 막혔다."""
+    from server_guard import executor
+    from server_guard.gate import Decision
+    monkeypatch.setattr(executor, "evaluate_delete", lambda **k: Decision(Verdict.ALLOW, "ok", ()))
+    fake = FakeNcp()
+    cloud = _tagged(fake)
+    fake.storages["6"] = storage(6, name="sg-free")
+    saved = fake.storages["6"].pop("blockStorageInstanceOperation")                          # 작업 상태를 모른다
+    intents, ledger = IntentLog(), Ledger()
+    kw = dict(cloud=cloud, ledger=ledger, intents=intents, verifier=BackupVerifier(cloud, lambda: NOW), resource_id="6", action="delete", now=NOW,
+              policy_version="v03", approvers=frozenset({"owner"}), max_backup_age=timedelta(hours=24), profile=NCP)
+    r1 = execute_delete(approval=_approval("6"), **kw)
+    assert (r1.status, r1.decision.code) == ("DENIED", "access_denied") and not fake.mutations      # 호출 전 거절 — `UNKNOWN`이 아니다
+    fake.storages["6"]["blockStorageInstanceOperation"] = saved                                       # 필드가 정상으로 돌아오면
+    fake.storages["6"]["blockStorageSnapshotInstanceNoList"] = []
+    r2 = execute_delete(approval=Approval(request_id="req-6b", resource_id="6", action="delete", approver="owner", issued_at=NOW - timedelta(minutes=5),
+                                          expires_at=NOW + timedelta(hours=1), policy_version="v03"), **kw)
+    assert r2.decision is None or r2.decision.code != "call_outcome_unknown"                          # 새 승인이 교착으로 막히지 않는다
+
+
+def test_stop_refuses_before_the_call_when_the_operation_state_is_unknown_or_busy_even_if_the_server_is_running():
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1, status="RUN")
+    del fake.servers["1"]["serverInstanceOperation"]
+    fake.servers["2"] = server(2, name="sg-busy", status="RUN", op="CHNG")
+    fake.servers["3"] = server(3, name="sg-odd", status="RUN")
+    fake.servers["3"]["serverInstanceOperation"] = "TERMT"                                 # dict가 아니다
+    for rid in ("1", "2", "3"):
+        with pytest.raises(NotSent):
+            cloud.stop(rid)
+    del fake.servers["1"]["serverInstanceStatus"]                                          # 상태 코드 자체가 없다
+    fake.servers["1"]["serverInstanceOperation"] = {"code": "NULL"}
+    with pytest.raises(NotSent):
+        cloud.stop("1")
+    assert not fake.mutations
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), 1e999])
+def test_a_non_finite_size_is_unknown_not_an_exception_that_escapes_the_port(bad):
+    cloud, fake, _ = make()
+    fake.storages["5"] = storage(5, size=bad)
+    with pytest.raises(CloudUnavailable, match="bad_response"):
+        cloud.list_inventory(["volume"])
+
+
+def test_nan_and_infinity_literals_in_a_response_body_are_not_parsed_as_numbers():
+    import json as _json, threading, http.server
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"getBlockStorageInstanceListResponse": {"totalRows": NaN, "returnCode": "0"}}'
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        status, data = http_transport("GET", f"http://127.0.0.1:{srv.server_address[1]}/x", {}, 5.0)
+    finally:
+        srv.shutdown()
+    assert status == 200 and data == {}                                                    # 읽을 수 없는 본문 — 상위가 `bad_response`로 다룬다
+    assert _json.loads("1") == 1
+
+
+def test_error_codes_are_digits_only_so_short_resource_names_cannot_ride_through():
+    from server_guard.ncp_cloud import error_code
+    for leaked in ("sg-prod-db-01", "ABC", "a.b", "12345678901"):
+        assert error_code({"error": {"errorCode": leaked}}) == "unparsable", leaked
+    for ok in ("0", "210", "20000", "21001"):
+        assert error_code({"error": {"errorCode": ok}}) == ok
+    assert error_code({"error": {"errorCode": 210}}) == "210"                              # 숫자로 온 코드도 문자열로 읽는다
+
+
+def test_a_protective_key_with_padding_is_still_the_protective_key():
+    f = FakeRM([rm_item(1, {" Keep ": "true"})])
+    assert rm(f)("instance", "1") == {"keep": "true"}
+
+
+# ---- 15. 시험 검토가 찾은 공백(변조해도 통과하던 곳) --------------------------------------------------------------
+_MUT_CASES = [
+    # (이름, 세팅, 호출, 바꾸는 작업, 그 뒤 읽는 작업)
+    ("terminate", lambda f: f.servers.update({"1": server(1)}), lambda c: c.delete("1"), "terminateServerInstances", "getServerInstanceList"),
+    ("stop", lambda f: f.servers.update({"1": server(1, status="RUN")}), lambda c: c.stop("1"), "stopServerInstances", "getServerInstanceList"),
+    ("volume", lambda f: f.storages.update({"5": storage(5)}), lambda c: c.delete("5"), "deleteBlockStorageInstances", "getBlockStorageInstanceList"),
+    ("snapshot", lambda f: f.snaps.update({"9": snapshot(9)}), lambda c: c.delete("9", "snapshot"), "deleteBlockStorageSnapshotInstances",
+     "getBlockStorageSnapshotInstanceList"),
+]
+_IDS = [c[0] for c in _MUT_CASES]
+
+
+@pytest.mark.parametrize("name, setup, call, mut_op, read_op", _MUT_CASES, ids=_IDS)
+@pytest.mark.parametrize("status", [401, 403])
+def test_an_auth_failure_while_waiting_after_the_call_is_an_unknown_outcome_not_a_denial(name, setup, call, mut_op, read_op, status):
+    """호출은 이미 접수됐다 — 이 뒤 읽기가 401·403이어도 `AccessDenied`로 새면 실행기가 「삭제가 일어나지 않았음」으로 승인을 풀어 준다."""
+    cloud, fake, _ = make()
+    setup(fake)
+    fake.fail_after_mutation[read_op] = (status, {})
+    with pytest.raises(CloudTimeout, match="operation_unreadable"):
+        call(cloud)
+    assert mutated(fake) == [mut_op]
+
+
+@pytest.mark.parametrize("name, setup, call, mut_op, read_op", _MUT_CASES, ids=_IDS)
+@pytest.mark.parametrize("failure", [(500, {}), (502, {}), (503, {}), (504, {}), (429, {}), (302, {}), "net", "bad"])
+def test_every_changing_call_treats_an_unreadable_outcome_as_unknown(name, setup, call, mut_op, read_op, failure):
+    cloud, fake, _ = make()
+    setup(fake)
+    if failure == "net":
+        fake.net_error.add(mut_op)
+    elif failure == "bad":
+        fake.raw_ok[mut_op] = {"unexpected": True}
+    else:
+        fake.fail[mut_op] = failure
+    with pytest.raises(CloudTimeout):                                                   # 반영 여부 모름 — `CloudUnavailable`(「반영 안 됨 → 재시도」)이면 안 된다
+        call(cloud)
+
+
+def test_a_stop_that_was_accepted_but_changed_nothing_is_not_a_success():
+    class NoEffect(FakeNcp):
+        def _stopServerInstances(self, p):
+            return self._ok("stopServerInstances")                                      # 접수만 하고 상태는 그대로 RUN/NULL
+    cloud, fake, _ = make(NoEffect())
+    fake.servers["1"] = server(1, status="RUN")
+    with pytest.raises(CloudTimeout, match="operation_timeout"):
+        cloud.stop("1")
+
+
+def test_a_volume_delete_waits_until_the_volume_is_gone_and_never_finishing_is_unknown():
+    cloud, fake, tm = make()
+    fake.storages["5"] = storage(5)
+    fake.reads_until_done = 3
+    cloud.delete("5")
+    assert "5" not in fake.storages and tm.sleeps >= 1                                  # 처음 두 번 읽을 때는 아직 지우는 중이다
+    cloud2, fake2, _ = make()
+    fake2.storages["5"] = storage(5)
+    fake2.never_finishes = True
+    with pytest.raises(CloudTimeout, match="operation_timeout"):
+        cloud2.delete("5")
+
+
+def test_snapshots_are_filtered_by_volume_and_only_finished_ones_count_as_completed():
+    cloud, fake, _ = make()
+    fake.snaps["900"] = snapshot(900, volume=6)
+    fake.snaps["901"] = snapshot(901, volume=7)                                         # 다른 볼륨
+    fake.snaps["902"] = snapshot(902, volume=6, status="INIT")                          # 만드는 중
+    fake.snaps["903"] = snapshot(903, volume=6, status="WEIRD")                         # 모르는 상태
+    got = {s.id: s.state for s in cloud.list_snapshots("6")}
+    assert got == {"900": "completed", "902": "pending", "903": "error"}                # 백업으로 인정되는 것은 완료뿐이다
+    assert {s.id for s in cloud.list_snapshots()} == {"900", "901", "902", "903"}
+
+
+def test_status_and_operation_codes_map_to_states_without_defaulting_to_a_safe_looking_one():
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1, status="NSTOP", op="TERMT")
+    fake.servers["2"] = server(2, name="sg-w", status="WEIRD")
+    fake.servers["3"] = server(3, name="sg-sd", status="RUN", op="SHTDN")
+    fake.storages["5"] = storage(5, status="CREAT", op="TERMT")
+    fake.storages["6"] = storage(6, name="sg-w", status="WEIRD")
+    assert cloud.get("1", "instance").state == "terminating"                            # 삭제 중인 서버가 「stopped」로 읽히면 게이트 문턱이 풀린다
+    assert cloud.get("2", "instance").state == "weird" and cloud.get("3", "instance").state == "stopping"
+    assert cloud.get("5", "volume").state == "terminating"
+    assert cloud.get("6", "volume").state == "weird"                                    # 「available」로 읽지 않는다
+
+
+@pytest.mark.parametrize("bad", [{"code": ""}, {"code": None}, {"code": 5}, {"code": "null"}, {"code": " NULL"}])
+def test_only_the_exact_idle_code_counts_as_idle(bad):
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.servers["1"]["serverInstanceOperation"] = bad
+    with pytest.raises((NotSent, ResourceInUse)):                                       # 모름(NotSent) 또는 바쁨(ResourceInUse) — 어느 쪽이든 호출은 없다
+        cloud.delete("1")
+    assert not fake.mutations
+
+
+@pytest.mark.parametrize("name", ["prod-sg-db", "xsg-vm", "sg-Upper", "sg-a b", "sg-" + "a" * 61, "sg-", "SG-vm", " sg-vm", "sg-vm\n"])
+def test_the_name_guard_rejects_names_that_merely_contain_or_resemble_the_prefix(name):
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1, name=name, status="RUN")
+    for call in (lambda: cloud.stop("1"), lambda: cloud.delete("1", "instance")):
+        with pytest.raises(AccessDenied, match="name_guard"):
+            call()
+    assert not fake.mutations
+    ok, f2, _ = make()
+    f2.servers["1"] = server(1, name="sg-" + "a" * 60, status="RUN")                    # 63자는 통과한다
+    ok.stop("1")
+    assert mutated(f2) == ["stopServerInstances"]
+
+
+def test_a_resource_manager_entry_must_match_product_and_type_each():
+    only_product = rm_item(1, {"env": "test"}, product="Other", rtype="Server")
+    only_type = rm_item(1, {"env": "test"}, product="VPCServer", rtype="Subnet")
+    assert rm(FakeRM([only_product]))("instance", "1") == {} and rm(FakeRM([only_type]))("instance", "1") == {}
+    assert rm(FakeRM([only_product]), types={"instance": ("VPCServer", "Server")}).read("instance", "1") is None
+    assert rm(FakeRM([rm_item(1, {"env": "test"})]))("instance", "1") == {"env": "test"}
+
+
+@pytest.mark.parametrize("body, why", [
+    ({"getServerInstanceListResponse": {"serverInstanceList": [], "returnCode": "0"}}, "totalRows 없음"),
+    ({"getServerInstanceListResponse": {"totalRows": "5", "serverInstanceList": [], "returnCode": "0"}}, "totalRows가 문자열"),
+    ({"getServerInstanceListResponse": {"totalRows": True, "serverInstanceList": [], "returnCode": "0"}}, "totalRows가 bool"),
+    ({"getServerInstanceListResponse": {"totalRows": 0, "serverInstanceList": "x", "returnCode": "0"}}, "목록이 list가 아님"),
+    ({"getServerInstanceListResponse": {"totalRows": 1, "serverInstanceList": [server(1)]}}, "returnCode 없음"),
+])
+def test_a_malformed_list_body_fails_instead_of_being_read_as_an_empty_or_complete_list(body, why):
+    cloud, fake, _ = make()
+    fake.raw_ok["getServerInstanceList"] = body
+    with pytest.raises(CloudUnavailable):
+        cloud.list_inventory(["instance"])
+
+
+def test_duplicate_or_malformed_numbers_inside_one_page_fail():
+    cloud, fake, _ = make()
+    fake.raw_ok["getServerInstanceList"] = {"getServerInstanceListResponse": {"totalRows": 2, "serverInstanceList": [server(1), server(1)], "returnCode": "0"}}
+    with pytest.raises(CloudUnavailable, match="list_duplicate"):
+        cloud.list_inventory(["instance"])
+    bad = server(2)
+    bad["serverInstanceNo"] = "abc"
+    fake.raw_ok["getServerInstanceList"] = {"getServerInstanceListResponse": {"totalRows": 1, "serverInstanceList": [bad], "returnCode": "0"}}
+    with pytest.raises(CloudUnavailable, match="bad_response"):
+        cloud.list_inventory(["instance"])
+
+
+def test_the_activity_tracer_needs_a_guarded_config_and_rejects_an_empty_body():
+    from server_guard.ncp_cloud import NcpActivityTracer
+    with pytest.raises(NcpGuardError):
+        NcpActivityTracer(NcpConfig(access_key=AK, secret_key=SK))
+    t = NcpActivityTracer(config_from_env(ENV), transport=lambda *a, **k: (200, {}), clock=lambda: CLOCK)       # JSON이 아닌 200 본문은 `{}`가 된다
+    with pytest.raises(CloudUnavailable, match="bad_response"):
+        t.search({})
