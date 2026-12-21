@@ -252,7 +252,9 @@ class NotificationDelivery:
         self.confirmation_delay = confirmation_delay
         self.retry_delay = retry_delay
 
-    def deliver(self, notice: ExpiryNotice, destination: Destination) -> DeliveryRecord:
+    def deliver(
+        self, notice: ExpiryNotice, destination: Destination, *, retry_on_history_miss: bool = True,
+    ) -> DeliveryRecord:
         if not notice.notice_id.strip() or notice.notice_id.splitlines() != [notice.notice_id]:
             raise ValueError("알림 ID는 비어 있지 않은 한 줄이어야 합니다")
         notice.render(notice.notice_id)
@@ -274,6 +276,9 @@ class NotificationDelivery:
                     notice, destination, token, DeliveryState.DELIVERED,
                     self.now(), message_id=message_id, sent_at=sent_at,
                 )
+
+            if not retry_on_history_miss:
+                return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK)
 
         # A stored DM key points to the original channel for the lifetime of the record.
         if claim.record.channel_id != destination.channel_id:

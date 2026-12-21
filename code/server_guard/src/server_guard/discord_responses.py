@@ -288,7 +288,8 @@ class ResponseStore:
             text=f"{due_notice.text}\n자동 삭제 마감: {deadline.astimezone(now.tzinfo).isoformat(timespec='seconds')}",
             dashboard_url=due_notice.dashboard_url,
         )
-        return delivery.deliver(reminder, team_channel)
+        # A missing history entry may be a delayed read after a successful POST.
+        return delivery.deliver(reminder, team_channel, retry_on_history_miss=False)
 
     def mark_deleting(self, resource_id: str) -> bool:
         """늦은 응답이 먼저 기록됐으면 삭제 시작 표시를 거부한다."""
