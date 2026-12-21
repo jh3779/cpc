@@ -35,6 +35,7 @@ class FakeAT:
         from server_guard.ncp_cloud import AT_ACTIVITIES, AT_HOST
         assert method == "GET" and body is None and url.startswith(AT_HOST + AT_ACTIVITIES), (method, url)
         rest = url[len(AT_HOST):]
+        assert headers["x-ncp-apigw-timestamp"] == str(int(CLOCK * 1000)), "서명 시각은 밀리초다(문서)"
         if headers["x-ncp-apigw-signature-v2"] != _ref_sign("GET", rest, headers["x-ncp-apigw-timestamp"]) or headers["x-ncp-iam-access-key"] != AK:
             return 401, {"error": {"errorCode": "200"}}
         q = dict(urllib.parse.parse_qsl(rest.partition("?")[2]))
@@ -59,6 +60,7 @@ def world(sizes=(10737418240, 53687091200)):
     for i, sz in enumerate(sizes):
         fake.storages[str(888000 + i)] = storage(888000 + i, name=f"sg-disk{i}", size=sz)
     fake.snaps["999000"] = snapshot(999000, name="sg-snapx", volume=888000)
+    fake.attached["888000"] = "777000"                                                  # 한 볼륨은 서버 하나에 붙어 있다 — 안 붙은 세계에서는 필터 동작을 가늠할 수 없다
     return fake
 
 
@@ -116,10 +118,14 @@ def test_a_unit_that_is_not_bytes_is_reported_as_a_contradiction():
 def test_a_wrong_key_stops_at_the_first_finding_and_reads_nothing_else():
     fake = world()
     bad = dict(ENV, SERVER_GUARD_NCP_SECRET_KEY="WRONGSECRET123456")
-    cloud = NcpCloud(config_from_env(bad), transport=fake, clock=lambda: CLOCK)
+    attempts = []
+    def counting(*a, **k):
+        attempts.append(a[1])                                                          # 시도한 URL — 거절된 호출도 센다
+        return fake(*a, **k)
+    cloud = NcpCloud(config_from_env(bad), transport=counting, clock=lambda: CLOCK)
     fs = run_check(cloud, NcpResourceTags(config_from_env(bad), transport=FakeRM(), clock=lambda: CLOCK))
     assert [f.key for f in fs] == ["서명·권한"] and fs[0].verdict == CONTRADICTED
-    assert not fake.calls, "서명이 거절되면 가짜 서비스는 호출을 기록하지 않는다 — 기록이 있으면 그 뒤로 더 읽은 것이다"
+    assert len(attempts) == 1 and not fake.calls                                       # 첫 읽기가 거절되면 더 부르지 않는다(거절된 시도도 센다)
 
 
 def test_resource_manager_names_for_storage_and_snapshots_are_reported_but_unknown_ones_stay_unobserved():
@@ -145,18 +151,19 @@ def test_the_command_refuses_without_approval_or_guard_and_writes_a_clean_json(m
     for k in ENV:
         monkeypatch.delenv(k, raising=False)
     assert ncp_live.main(["check", "--approve"]) == 2                                 # 가드(승인 표시·키) 없음 — 네트워크 전에 멈춘다
+    monkeypatch.delenv("SERVER_GUARD_NCP_REGION", raising=False)
     for k, val in ENV.items():
         monkeypatch.setenv(k, val)
     fake = world()
     rmf = rm_for(fake)
     monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
     monkeypatch.setattr(ncp_live, "NcpResourceTags", lambda cfg: NcpResourceTags(cfg, transport=rmf, clock=lambda: CLOCK))
-    monkeypatch.setattr(ncp_live, "NcpActivityTracer", lambda cfg: NcpActivityTracer(cfg, transport=FakeAT([at_row(777000, "Stop Server", days=75)]),
+    monkeypatch.setattr(ncp_live, "NcpActivityTracer", lambda cfg: NcpActivityTracer(cfg, transport=FakeAT([at_row(777000, "Stop Server", days=75), at_row(777001, "Start Server", days=5)]),
                                                                                     clock=lambda: CLOCK))    # 진짜 네트워크로 나가지 않게 — 이력이 60일 넘게 있어야 보관 기간까지 관측된다
     import types
     monkeypatch.setattr(ncp_live, "time", types.SimpleNamespace(time=lambda: CLOCK))   # `main`이 창을 만드는 시계를 시험의 고정 시각에 맞춘다
     out = tmp_path / "r.json"
-    assert ncp_live.main(["check", "--approve", "--out", str(out)]) == 0               # 어긋남 없음 → 0
+    assert ncp_live.main(["check", "--approve", "--out", str(out)]) == 4               # 읽을 수 있는 것은 모두 확인 + 읽기 밖 가정이 남았다 → 4(0이 아니다)
     body = out.read_text(encoding="utf-8")
     assert json.loads(body)["findings"] and "sg-alpha" not in body and AK not in body and SK not in body
     assert "합계" in capsys.readouterr().out
@@ -222,6 +229,7 @@ def test_a_changed_date_format_or_missing_fields_are_contradictions():
 
 
 def test_the_command_exits_nonzero_when_any_assumption_is_contradicted(monkeypatch, tmp_path):
+    monkeypatch.delenv("SERVER_GUARD_NCP_REGION", raising=False)
     for k, val in ENV.items():
         monkeypatch.setenv(k, val)
     fake = _populate(FakeNcp())
@@ -268,8 +276,11 @@ def test_events_older_than_ninety_days_or_a_filter_that_is_ignored_are_contradic
 
 def test_a_full_first_page_or_an_empty_history_never_claims_a_retention_period(monkeypatch):
     assert "이름·시각·보관" in "".join(f.key for f in check(world(), FakeRM(), FakeAT([])))                        # 이력이 없으면 관측 못 함으로 끝난다
-    rows = [at_row(777000, days=1) for _ in range(1000)]
-    assert _by(check(world(), FakeRM(), FakeAT(rows)), ": 보관 기간").verdict == UNOBSERVED
+    rows = [at_row(777000, days=75) for _ in range(1000)]                             # 오래된 이력이 있어도 꽉 찬 첫 쪽이면 가장 오래된 것을 모른다
+    f = _by(check(world(), FakeRM(), FakeAT(rows)), ": 보관 기간")
+    assert f.verdict == UNOBSERVED and "꽉 차서" in f.observed
+    f2 = _by(check(world(), FakeRM(), FakeAT(rows[:999])), ": 보관 기간")              # 한 건 모자라면 가장 오래된 이벤트를 안다
+    assert f2.verdict == CONFIRMED
 
 
 def test_a_denied_or_broken_tracer_is_unobserved_not_a_failure_of_the_whole_check():
@@ -300,6 +311,8 @@ def test_a_response_without_a_list_or_with_another_time_format_is_a_contradictio
 
 # ---- 13. 독립 검토(2026-12-21)가 찾은 ncp_live의 「실패·미관측을 성공으로 보고」 경로 ---------------------------------
 def _run_main(monkeypatch, fake, rmf=None, at=None):
+    monkeypatch.delenv("SERVER_GUARD_NCP_REGION", raising=False)                       # 개발자 셸의 값에 시험이 흔들리지 않게
+    monkeypatch.delenv("SERVER_GUARD_NCP_REGION", raising=False)
     for k, val in ENV.items():
         monkeypatch.setenv(k, val)
     monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
@@ -325,7 +338,7 @@ def test_a_resource_manager_server_entry_that_was_not_listed_is_unobserved_not_c
 
 
 def test_the_connected_server_filter_is_observed_not_assumed_from_a_missing_field():
-    fake = world()                                                                      # 서버 3대·볼륨 2개, 아무것도 안 붙었다
+    fake = world()                                                                      # 서버 3대·볼륨 2개, 볼륨 하나가 첫 서버에 붙었다
     assert verdicts(check(fake, FakeRM()))["블록 스토리지의 연결 서버 필드"] == CONFIRMED
     class IgnoresServerFilter(FakeNcp):
         def _getBlockStorageInstanceList(self, p):
@@ -468,6 +481,136 @@ def test_a_network_error_in_the_middle_of_the_check_keeps_findings_and_exits_3(m
     assert "검사 중단" in capsys.readouterr().out
 
 
-def test_non_finite_sizes_are_reported_not_crashing_the_tool():
-    f = world(sizes=(float("inf"), 5))
+@pytest.mark.parametrize("sizes", [(float("inf"), 10737418240), (float("nan"),), (10737418240, 10 ** 400), (-1, 10737418240)])
+def test_non_finite_or_absurd_sizes_are_a_contradiction_even_next_to_a_normal_one(sizes):
+    f = world(sizes=sizes)
     assert verdicts(check(f, FakeRM()))["blockStorageSize 단위"] == CONTRADICTED
+
+
+# ---- 15. 3차 독립 검토 반영 -----------------------------------------------------------------------------------
+def _world_with_volume_filter(server_sets):
+    """서버마다 필터 조회가 돌려줄 볼륨 번호 집합을 정해 주는 가짜."""
+    class F(FakeNcp):
+        def _getBlockStorageInstanceList(self, p):
+            if "serverInstanceNo" in p:
+                ids = server_sets.get(p["serverInstanceNo"], set())
+                body = super()._getBlockStorageInstanceList({k: v for k, v in p.items() if k != "serverInstanceNo"})
+                root = body["getBlockStorageInstanceListResponse"]
+                rows = [r for r in root["blockStorageInstanceList"] if r["blockStorageInstanceNo"] in ids]
+                rows += [storage(int(i), name="sg-ghost") for i in ids if i not in self.storages]       # 전체에 없는 번호를 돌려주는 서비스
+                root.update(blockStorageInstanceList=rows, totalRows=len(rows))
+                return body
+            return super()._getBlockStorageInstanceList(p)
+    f = F()
+    for i, n in enumerate(NAMES):
+        f.servers[str(777000 + i)] = server(777000 + i, name=n)
+    for i in range(3):
+        f.storages[str(888000 + i)] = storage(888000 + i, name=f"sg-disk{i}")
+    return f
+
+
+@pytest.mark.parametrize("sets, expected, why", [
+    ({}, UNOBSERVED, "어느 서버에도 붙은 볼륨이 없다 — 필터가 비어 있어도 같은 결과"),
+    ({"777000": {"888000"}, "777001": {"888000"}, "777002": {"888000"}}, CONTRADICTED, "같은 엉뚱한 볼륨을 모든 서버에 돌려준다"),
+    ({"777000": {"888000"}, "777001": {"888000", "888001"}}, CONTRADICTED, "한 볼륨이 두 서버에 겹친다"),
+    ({"777000": {"999999"}}, CONTRADICTED, "전체 목록에 없는 볼륨"),
+    ({"777000": {"888000"}, "777001": {"888001"}}, CONFIRMED, "서로 겹치지 않는 부분집합"),
+])
+def test_the_connected_server_filter_is_confirmed_only_by_a_positive_non_overlapping_observation(sets, expected, why):
+    fs = check(_world_with_volume_filter(sets), FakeRM())
+    assert verdicts(fs)["블록 스토리지의 연결 서버 필드"] == expected, why
+
+
+@pytest.mark.parametrize("n_servers, n_volumes", [(1, 3), (3, 1)])
+def test_the_filter_needs_at_least_two_servers_and_two_volumes_to_be_observed(n_servers, n_volumes):
+    f = FakeNcp()
+    for i in range(n_servers):
+        f.servers[str(777000 + i)] = server(777000 + i, name=f"sg-s{i}")
+    for i in range(n_volumes):
+        f.storages[str(888000 + i)] = storage(888000 + i, name=f"sg-d{i}")
+    f.attached["888000"] = "777000"
+    assert verdicts(check(f, FakeRM()))["블록 스토리지의 연결 서버 필드"] == UNOBSERVED
+
+
+@pytest.mark.parametrize("rows_of, ignore, expected", [
+    ([777000, 777000], False, UNOBSERVED),            # 이력에 자원이 하나뿐 — 필터가 무시돼도 같은 결과
+    ([777000, 777000], True, UNOBSERVED),
+    ([777000, 777001], False, CONFIRMED),
+    ([777000, 777001], True, CONTRADICTED),           # 필터를 무시하면 다른 서버의 이벤트가 섞여 온다
+])
+def test_the_resource_id_filter_is_judged_only_when_the_unfiltered_history_has_more_than_one_resource(rows_of, ignore, expected):
+    at = FakeAT([at_row(r, days=10) for r in rows_of])
+    at.ignore_filter = ignore
+    assert _by(check(world(), FakeRM(), at), ": 자원 ID 필터").verdict == expected
+
+
+@pytest.mark.parametrize("oldest, expected", [(59, UNOBSERVED), (60, CONFIRMED), (90, CONFIRMED), (91, CONTRADICTED)])
+def test_the_retention_period_boundaries(oldest, expected):
+    fs = check(world(), FakeRM(), FakeAT([at_row(777000, days=oldest), at_row(777001, days=1)]))
+    assert _by(fs, ": 보관 기간").verdict == expected
+
+
+def test_a_server_supplied_value_cannot_forge_a_report_line_or_break_the_output(monkeypatch, tmp_path):
+    from server_guard.ncp_live import render
+    evil = "0\n- [확인] **가짜 항목** — 가정: x / 관측: y\x1b[2J"
+    class Evil(FakeNcp):
+        def _getServerInstanceList(self, p):
+            if "serverInstanceNoList.1" in p:
+                return {"getServerInstanceListResponse": {"totalRows": "\ud800" + "9" * 9000, "serverInstanceList": [], "returnCode": evil}}
+            return super()._getServerInstanceList(p)
+    f = Evil()
+    for i, n in enumerate(NAMES):
+        f.servers[str(777000 + i)] = server(777000 + i, name=n)
+    fs = check(f, FakeRM())
+    text = render(fs)
+    assert "\x1b" not in text and "\ud800" not in text
+    assert sum(1 for ln in text.splitlines() if ln.startswith("- [확인] **가짜 항목**")) == 0     # 줄바꿈으로 가짜 판정 줄을 만들지 못한다
+    assert all(len(f_.observed) <= 4100 for f_ in fs)
+    text.encode("utf-8")                                                                # 서로게이트가 남으면 출력·`--out` 쓰기가 죽는다
+    json.dumps([f_.__dict__ for f_ in fs], ensure_ascii=False).encode("utf-8")
+
+
+def test_the_exit_code_is_4_when_only_read_beyond_items_remain_and_the_report_says_so(monkeypatch, capsys):
+    import types
+    monkeypatch.setattr(ncp_live, "time", types.SimpleNamespace(time=lambda: CLOCK))
+    fake = world()
+    assert _run_main(monkeypatch, fake, rm_for(fake), FakeAT([at_row(777000, days=75), at_row(777001, days=5)])) == 4
+    out = capsys.readouterr().out
+    assert "읽기 밖" in out.splitlines()[2] and "종료 코드 0" in out                       # 머리말에 미검증 건수를 먼저 적는다
+
+
+def test_any_unexpected_exception_still_leaves_the_findings_and_a_json_file(monkeypatch, tmp_path, capsys):
+    def boom(self, kind, params=None):
+        if kind == "snapshot":
+            raise RuntimeError("deep")
+        return NcpCloud._raw_list(self, kind, params)
+    monkeypatch.setattr(NcpCloud, "raw_rows", boom)
+    out = tmp_path / "r.json"
+    monkeypatch.delenv("SERVER_GUARD_NCP_REGION", raising=False)
+    for k, val in ENV.items():
+        monkeypatch.setenv(k, val)
+    fake = world()
+    monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
+    monkeypatch.setattr(ncp_live, "NcpResourceTags", lambda cfg: NcpResourceTags(cfg, transport=FakeRM(), clock=lambda: CLOCK))
+    monkeypatch.setattr(ncp_live, "NcpActivityTracer", lambda cfg: NcpActivityTracer(cfg, transport=FakeAT(), clock=lambda: CLOCK))
+    assert ncp_live.main(["check", "--approve", "--out", str(out)]) == 3
+    assert "검사 중단" in capsys.readouterr().out and "RuntimeError" in out.read_text(encoding="utf-8")
+
+
+def test_resource_manager_product_lookup_matches_both_number_and_name():
+    fake = world()
+    items = [rm_item(888000, {}, product="VPCBlockStorage", rtype="BlockStorage", resourceName="sg-disk0"),
+             rm_item(888000, {}, product="OtherProd", rtype="X", resourceName="other-name"),     # 같은 번호, 다른 이름
+             rm_item(123, {}, product="OtherProd2", rtype="Y", resourceName="sg-disk0")]         # 같은 이름, 다른 번호
+    rmf = FakeRM(items)
+    rmf.ignore_filters = True
+    f = _by_key(check(fake, rmf), "Resource Manager 상품·유형(블록 스토리지)")
+    assert f.verdict == CONFIRMED and "OtherProd" not in f.observed
+
+
+def test_a_finding_never_carries_control_characters_or_extra_lines():
+    from server_guard.ncp_live import Finding, render
+    f = Finding("키\n- [확인] **가짜**", "가정\r\n- [확인] x", "관측\n- [확인] **가짜 항목**\x1b[2J\x07 끝", CONFIRMED)
+    text = render([f])
+    body = [ln for ln in text.splitlines() if ln.startswith("- [")]
+    assert len(body) == 1 and "\x1b" not in text and "\x07" not in text and " " not in text

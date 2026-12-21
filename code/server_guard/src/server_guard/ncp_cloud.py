@@ -27,10 +27,17 @@
 - **호출 전 거절은 `NotSent`(`AccessDenied`의 하위)로 낸다**: 이름 가드·반납 보호·작업 상태 모름·확인 단계 읽기 실패·자원 없음. 실행기는 `AccessDenied`를 「호출이 일어나지 않았다」로 읽어 승인을 풀고,
   `CloudUnavailable`은 「나갔을 수 있다」로 닫는다 — 이 어댑터는 호출 기록 조회가 없어(`delete_calls`는 `NotSupported`) 후자는 사람이 풀 수 없다. 핵심에 「호출 전 거절」 전용 예외가 생기면 바꾼다(소유자 결정 ⬜).
   바꾸는 호출을 **보낸 뒤**의 실패(읽기 실패 포함)는 모두 `CloudTimeout`(반영 여부 모름)이다. `stop`도 같은 확인 단계를 거친 뒤에만 호출한다.
+- **확실한 거절은 `Rejected`(`NotSent`의 하위)**: 바꾸는 호출에 서비스가 **읽을 수 있는 숫자 코드**로 답했고(HTTP 4xx(408·429 제외) 또는 200 + `returnCode`≠0) 코드표에 없는 값이어도 반영되지 않았다고 본다 —
+  `CloudUnavailable`로 내면 실행기가 의도를 `dispatching`으로 남겨 그 자원이 영영 잠긴다. 5xx·429·408·3xx·코드를 읽을 수 없는 4xx·404는 그대로 「모름」이다.
+  서비스가 비동기 처리 뒤에 4xx를 낼 수 있는지·접수 응답이 대상 번호를 담는지·반납된 서버가 목록에서 사라지는지는 문서에 없다 ⬜(`ncp_live`의 「읽기 밖」 항목).
+- **전송층**: 응답 전체에 시간 상한이 있다(소켓 읽기마다가 아니다). 상태 줄이 깨졌거나 본문이 잘린 응답(`http.client.HTTPException`)은 `NetError`, 너무 깊게 중첩된 JSON은 읽을 수 없는 본문이다.
+  가드를 거친 설정이라도 리전은 생성자에서 다시 확인하고, 호출자의 `params`는 `regionCode`를 덮어쓰지 못한다. 읽을 수 없는 행(객체가 아님)이 있는 목록은 실패한다(버리면 「0건」으로 읽힌다).
 - 태그 키: NCP는 대소문자를 구분하지 않는다(문서)지만 **보존 표시(`keep`)만** 대소문자를 무시하고 합친다 — 놓치면 지우면 안 되는 것을 지울 수 있다. 범위 키(`env`)는 철자 그대로다:
   소문자로 합치면 `ENV=test`가 정리 범위로 들어와 **범위가 넓어진다**(어긋나면 범위 밖 = 닫힌 쪽). 값의 대소문자는 그대로다 — `keep=True`를 보존 표시로 칠지는 소유자 결정 ⬜.
 
 알려진 한계(게이트가 닫힌 쪽으로 읽는다)
+- 호출 전 거절(`NotSent`·`Rejected`)이 감사 기록에서는 고정 코드 `access_denied`로 보이고 사유(`precheck:…`·서비스 코드)가 남지 않는다 — 실행기(`executor.py`)의 고정 `Decision` 때문이며 핵심에 「호출 전 거절」 전용 예외가 생길 때 함께 풀린다(소유자 결정 ⬜).
+- 실행기는 `stop` 호출 전에 `called=True`를 세운다 — 어댑터가 사전 확인에서 이미 `NSTOP`이라 호출 없이 돌아오면 그 사이 남이 멈춘 서버를 우리가 멈춘 것으로 기록할 수 있다. NCP는 `start`가 없어 지금은 피해가 없다(핵심 쪽).
 - 서버 반납(`delete`)은 붙은 추가 블록 스토리지를 어댑터 안에서 확인하지 않는다 — 서비스의 거부(오류 코드 10501, Classic 값 ⬜)에 기댄다. 부팅 볼륨도 목록에 나오는지 몰라 「볼륨이 있으면 거부」로 막지 못했다(모두 막힌다). 게이트 경로는 `volume_ids`로 백업을 검사한다.
 - 목록 응답에 **태그가 없다** → 기본은 `tags={}`. `NcpResourceTags`를 `tag_source`로 넘기면 Resource Manager(v1, POST)에서 읽어 합친다 —
   서버(`VPCServer`/`Server`)만 상품·유형 이름이 문서에 있어 다른 종류는 `{}`(= 범위 밖, 닫힌 쪽)다 ⬜.
@@ -46,6 +53,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import os
@@ -89,6 +97,12 @@ class NotSent(AccessDenied):
     `CloudUnavailable`로 내면 「나갔을 수 있다」로 닫혀 사람이 풀 수 없다(이 어댑터에는 호출 기록 조회가 없다). 핵심 쪽에 「호출 전 거절」 예외가 생기면 그것으로 바꾼다 ⬜."""
 
 
+class Rejected(NotSent):
+    """바꾸는 호출에 서비스가 **읽을 수 있는 숫자 오류 코드로 거절**했다(HTTP 4xx(408·429 제외) 또는 200 + `returnCode`≠0). 호출은 반영되지 않았다고 본다 —
+    이것을 `CloudUnavailable`(「나갔을 수 있다」)로 내면 실행기가 의도를 `dispatching`으로 남겨 그 자원이 영영 잠긴다(이 어댑터는 호출 기록 조회가 없다).
+    서비스가 비동기 처리 뒤에 4xx를 낼 수 있는지는 문서에 없다 ⬜ — 다시 승인받아도 같은 거절이 나오고, 삭제는 되풀이해도 `NotFound`로 끝나 해롭지 않다."""
+
+
 class NcpGuardError(ValueError):
     """가드가 막았다(승인 표시·키·리전). 네트워크를 부르기 전에 난다. 메시지에 키 값을 넣지 않는다."""
 
@@ -112,27 +126,45 @@ def _no_constant(name: str) -> Any:
     raise ValueError(name)                                 # `NaN`·`Infinity` 리터럴은 숫자가 아니다 — 읽을 수 없는 본문으로 다룬다
 
 
+def _read_capped(resp: Any, deadline: float) -> bytes:
+    """본문을 `MAX_BODY + 1`바이트까지, `deadline`(monotonic) 안에서만 읽는다. 넘으면 `NetError`(응답을 다 받지 못했다)."""
+    chunks: list[bytes] = []
+    got = 0
+    while got <= MAX_BODY:
+        if time.monotonic() > deadline:
+            raise NetError("Timeout")
+        chunk = getattr(resp, "read1", resp.read)(min(65536, MAX_BODY + 1 - got))      # `read(n)`은 n바이트가 찰 때까지 막힌다 — 한 번에 온 만큼만 받고 시계를 다시 본다
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return b"".join(chunks)
+
+
 def http_transport(method: str, url: str, headers: dict[str, str], timeout: float, body: bytes | None = None) -> tuple[int, dict[str, Any]]:
     """기본 전송. 상태 코드와 JSON 본문을 돌려주고 HTTP 오류도 예외로 던지지 않는다(어댑터가 분류한다). 리디렉션은 따라가지 않고 그 상태 코드를 돌려준다."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    deadline = time.monotonic() + timeout                  # 소켓 시간 제한은 읽기 한 번마다라 바이트를 천천히 흘리면 끝나지 않는다 — 응답 전체에 상한을 둔다
     try:
         with _OPENER.open(req, timeout=timeout) as r:
-            raw = r.read(MAX_BODY + 1)
+            raw = _read_capped(r, deadline)
             status = r.status
     except urllib.error.HTTPError as e:
         try:
-            raw = e.read(MAX_BODY + 1)
+            raw = _read_capped(e, deadline)
+        except NetError:
+            raise
         except Exception:                                  # noqa: BLE001 — 본문을 못 읽어도 상태 코드로 분류한다
             raw = b""
         status = e.code
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:     # 상태 줄이 깨졌거나(BadStatusLine) 본문이 잘린(IncompleteRead) 응답은 OSError가 아니다
         raise NetError(type(e).__name__) from None
     if len(raw) > MAX_BODY:
         return 502, {}
     try:
         parsed = json.loads(raw, parse_constant=_no_constant) if raw else {}
-    except ValueError:
-        parsed = {}                                        # XML 등 JSON이 아닌 본문 — 어댑터는 항상 JSON을 요청한다
+    except (ValueError, RecursionError):
+        parsed = {}                                        # XML 등 JSON이 아닌 본문, 너무 깊게 중첩된 본문 — 어댑터는 항상 JSON을 요청한다
     return status, parsed if isinstance(parsed, dict) else {}
 
 
@@ -158,6 +190,12 @@ class NcpConfig:
         return f"NcpConfig(region={self.region!r})"
 
 
+def _check_config(config: Any) -> None:
+    """가드를 거친 설정만 받는다. `dataclasses.replace`는 가드 표식을 그대로 복사하므로 승인 리전을 다시 확인한다."""
+    if not isinstance(config, NcpConfig) or config.guard is not _GUARDED or config.region not in APPROVED_REGIONS:
+        raise NcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
+
+
 def config_from_env(env: dict[str, str] | None = None) -> NcpConfig:
     """가드: 승인 표시 → 키 두 개 → 승인 리전. 하나라도 어긋나면 네트워크 전에 멈춘다."""
     e = os.environ if env is None else env
@@ -176,7 +214,7 @@ def _ts(text: Any) -> datetime:
     """`2025-06-11T17:00:14+0900`(오프셋에 콜론 없음). 읽지 못하면 실패한다 — 생성 시각을 모르는 자원을 「오래됨」으로 읽으면 안 된다."""
     try:
         return datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%S%z").astimezone(timezone.utc)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):         # 0001-01-01처럼 UTC로 바꾸면 범위를 벗어나는 시각도 읽지 못한 시각이다
         raise CloudUnavailable("created_at_unreadable") from None
 
 
@@ -194,7 +232,11 @@ def _idle(d: dict[str, Any], key: str) -> bool:
 
 
 def _gb(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+    try:
+        ok = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
+    except OverflowError:                                  # 10**400은 float로 바꿀 수 없다
+        ok = False
+    if not ok:
         raise CloudUnavailable("bad_response")             # 크기를 모르는 볼륨을 0GB로 읽지 않는다(ValueError로 새지도 않는다)
     n = int(value)
     return n // (1 << 30) if n >= (1 << 30) else n        # 단위 ⬜ — 모듈 설명 참고
@@ -241,6 +283,8 @@ def _classify(status: int, data: Any, mutating: bool) -> CloudError:
         return NotPermitted(f"code_{code}")
     if code in _IN_USE_CODES:
         return ResourceInUse(f"code_{code}")
+    if mutating and code.isdigit() and (400 <= status < 500 and status not in (408, 429)):
+        return Rejected(f"http_{status}:{code}")           # 읽을 수 있는 숫자 코드로 확실히 거절 — 반영되지 않았다
     return CloudUnavailable(f"http_{status}:{code}")
 
 
@@ -254,8 +298,7 @@ class NcpCloud:
                  tag_source: Callable[[str, str], dict[str, str]] | None = None) -> None:
         """`tag_source(종류, 번호)`: 목록 응답에 없는 태그를 채우는 이음매(`NcpResourceTags`가 Resource Manager에서 읽는다). 없으면 태그는 비어 있다.
         읽지 못하면 **예외를 내야 한다** — 빈 사전을 돌려주면 「태그 없음」으로 읽힌다."""
-        if not isinstance(config, NcpConfig) or config.guard is not _GUARDED:
-            raise NcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
+        _check_config(config)
         self.cfg = config
         self._transport = transport or http_transport
         self._clock, self.timeout, self.op_timeout, self._sleep, self._mono = clock, timeout, op_timeout, sleep, monotonic
@@ -267,7 +310,7 @@ class NcpCloud:
     # ---- 전송·오류 분류 -------------------------------------------------------------------------
     def _get_body(self, op: str, root: str, params: dict[str, Any] | None = None, *, mutating: bool = False) -> dict[str, Any]:
         """`GET /vserver/v2/<op>`를 서명해 부르고 `<root>` 아래 본문을 돌려준다. 보낸 쿼리와 서명한 URI는 같은 문자열이다."""
-        query = {"regionCode": self.cfg.region, **(params or {}), "responseFormatType": "json"}
+        query = {**(params or {}), "regionCode": self.cfg.region, "responseFormatType": "json"}       # 호출자의 params가 리전을 덮어쓰지 못하게 뒤에 둔다
         uri = f"{VSERVER}/{op}?{urllib.parse.urlencode(query)}"
         ts = str(int(self._clock() * 1000))
         headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
@@ -296,6 +339,8 @@ class NcpCloud:
             if not isinstance(got, list) or not isinstance(total, int) or isinstance(total, bool):
                 raise CloudUnavailable("bad_response")
             rows = [x for x in got if isinstance(x, dict)]
+            if len(rows) != len(got):
+                raise CloudUnavailable("bad_response")     # 읽을 수 없는 행을 버리면 건수가 줄어 「없음」으로 읽힌다
             if ident is not None:
                 ids = [str(x.get(ident, "")) for x in rows]
                 if len(set(ids)) != len(ids) or seen & set(ids):
@@ -311,7 +356,7 @@ class NcpCloud:
     # ---- 진단용(읽기 전용 실호출 확인 `ncp_live`이 쓴다) ----------------------------------------------------
     def probe(self, op: str, params: dict[str, Any] | None = None, *, secret: str | None = None) -> tuple[int, dict[str, Any]]:
         """`GET /vserver/v2/<op>` 한 번의 **응답 코드와 본문 그대로**(분류·검증 없음). `secret`을 주면 일부러 틀린 서명으로 부른다. 읽기 호출에만 쓴다."""
-        query = {"regionCode": self.cfg.region, **(params or {}), "responseFormatType": "json"}
+        query = {**(params or {}), "regionCode": self.cfg.region, "responseFormatType": "json"}       # 호출자의 params가 리전을 덮어쓰지 못하게 뒤에 둔다
         uri = f"{VSERVER}/{op}?{urllib.parse.urlencode(query)}"
         ts = str(int(self._clock() * 1000))
         headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
@@ -580,8 +625,7 @@ class NcpResourceTags:
 
     def __init__(self, config: NcpConfig, *, transport: Transport | None = None, clock: Callable[[], float] = time.time, timeout: float = 30.0,
                  types: dict[str, tuple[str, str]] | None = None) -> None:
-        if not isinstance(config, NcpConfig) or config.guard is not _GUARDED:
-            raise NcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
+        _check_config(config)
         self.cfg, self._transport, self._clock, self.timeout = config, transport or http_transport, clock, timeout
         self._types = dict(RM_TYPES if types is None else types)
 
@@ -659,15 +703,14 @@ class NcpActivityTracer:
     중지·삭제 기록으로 쓰지 않는다 — `ncp_live check`가 실제 계정에서 이름과 모양을 관측하는 용도다. 읽기 호출만 한다."""
 
     def __init__(self, config: NcpConfig, *, transport: Transport | None = None, clock: Callable[[], float] = time.time, timeout: float = 30.0) -> None:
-        if not isinstance(config, NcpConfig) or config.guard is not _GUARDED:
-            raise NcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
+        _check_config(config)
         self.cfg, self._transport, self._clock, self.timeout = config, transport or http_transport, clock, timeout
 
     def __repr__(self) -> str:
         return f"NcpActivityTracer(region={self.cfg.region!r})"
 
     def search(self, params: dict[str, Any]) -> dict[str, Any]:
-        uri = f"{AT_ACTIVITIES}?{urllib.parse.urlencode({'regionCode': self.cfg.region, **params})}"
+        uri = f"{AT_ACTIVITIES}?{urllib.parse.urlencode({**params, 'regionCode': self.cfg.region})}"
         ts = str(int(self._clock() * 1000))
         headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
                    "x-ncp-apigw-signature-v2": sign("GET", uri, ts, self.cfg.access_key, self.cfg.secret_key), "Accept": "application/json"}

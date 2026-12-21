@@ -26,7 +26,7 @@ import pytest
 
 from server_guard import ncp_cloud
 from server_guard.model import Instance, Snapshot, Volume
-from server_guard.ncp_cloud import (HOST, NCP, NcpCloud, NcpConfig, NcpGuardError, NotSent, config_from_env, http_transport, sign)
+from server_guard.ncp_cloud import (HOST, NCP, NcpCloud, NcpConfig, NcpGuardError, NotSent, Rejected, config_from_env, http_transport, sign)
 from server_guard.port import (AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported,
                                ResourceInUse)
 
@@ -87,6 +87,7 @@ class FakeNcp:
         assert method == "GET" and body is None and url.startswith(HOST), (method, url)
         rest = url[len(HOST):]
         path, _, qs = rest.partition("?")
+        assert headers["x-ncp-apigw-timestamp"] == str(int(CLOCK * 1000)), "서명 시각은 밀리초다(문서)"
         if headers["x-ncp-apigw-signature-v2"] != _ref_sign("GET", rest, headers["x-ncp-apigw-timestamp"]) \
                 or headers["x-ncp-iam-access-key"] != AK:
             return 401, {"error": {"errorCode": "200", "message": "Authentication Failed"}}
@@ -219,6 +220,9 @@ def test_the_guard_stops_before_anything_is_signed_or_sent(env, why):
     with pytest.raises(NcpGuardError) as e:
         config_from_env(env)
     assert SK not in str(e.value) and AK not in str(e.value), why
+    for v in env.values():                                                                 # 잘못 입력한 값 자체도 메시지에 없어야 한다
+        if len(v) > 4:
+            assert v not in str(e.value), why
 
 
 def test_a_hand_made_config_does_not_work_and_keys_never_appear_in_repr():
@@ -497,7 +501,7 @@ def test_a_wait_that_can_only_read_errors_ends_as_an_unknown_outcome():
 # ---- 5. 오류 분류 -------------------------------------------------------------------------------
 @pytest.mark.parametrize("status, body, mutating, exc", [
     (401, {"error": {"errorCode": "210", "message": "Permission Denied"}}, False, AccessDenied),
-    (403, {}, True, AccessDenied),
+    (403, {}, True, AccessDenied),                                         # 서비스의 권한 거부 — 호출 전 거절(`NotSent`)과 다른 클래스로 와야 한다
     (404, {"error": {"errorCode": "300"}}, False, CloudUnavailable),       # 읽기의 404는 「자원 없음」이 아니다(경로·게이트웨이 문제일 수 있다)
     (500, {}, False, CloudUnavailable),
     (429, {"error": {"errorCode": "410"}}, False, CloudUnavailable),
@@ -507,7 +511,7 @@ def test_a_wait_that_can_only_read_errors_ends_as_an_unknown_outcome():
     (400, {"responseError": {"returnCode": "21001", "returnMessage": "protected"}}, True, NotPermitted),
     (400, {"responseError": {"returnCode": "24073"}}, True, ResourceInUse),
     (400, {"terminateServerInstancesResponse": {"returnCode": "10501"}}, True, ResourceInUse),
-    (400, {"responseError": {"returnCode": "99999"}}, True, CloudUnavailable),      # 모르는 코드는 실패다(성공이 아니다)
+    (400, {"responseError": {"returnCode": "99999"}}, True, Rejected),              # 읽을 수 있는 숫자 코드로 거절 — 반영되지 않았다(성공도 「모름」도 아니다)
     (400, {}, True, CloudUnavailable),
 ])
 def test_http_responses_are_classified_into_port_errors(status, body, mutating, exc):
@@ -517,8 +521,11 @@ def test_http_responses_are_classified_into_port_errors(status, body, mutating, 
     if mutating:
         cloud.get("1", "instance")                               # 이름·상태 확인(읽기)은 통과시키고 바꾸는 호출만 실패시킨다
     fake.fail[op] = (status, body)
-    with pytest.raises(exc):
+    with pytest.raises(exc) as e:
         cloud.delete("1") if mutating else cloud.list_inventory(["instance"])
+    assert type(e.value) is exc                                  # 하위 클래스(`NotSent`·`Rejected`)로 바뀌어도 통과하던 `AccessDenied` 사례를 막는다
+    if mutating:
+        assert mutated(fake) == ["terminateServerInstances"]     # 바꾸는 호출이 실제로 나갔다 — 호출 전 거절이 아니다
 
 
 def test_a_success_status_with_an_error_code_or_an_unreadable_body():
@@ -798,6 +805,7 @@ class FakeRM:
 
     def __call__(self, method, url, headers, timeout, body=None):
         assert method == "POST" and url == RM_HOST + RM_RESOURCES and body is not None, (method, url)
+        assert headers["x-ncp-apigw-timestamp"] == str(int(CLOCK * 1000)), "서명 시각은 밀리초다(문서)"
         if headers["x-ncp-apigw-signature-v2"] != _ref_sign("POST", RM_RESOURCES, headers["x-ncp-apigw-timestamp"]) \
                 or headers["x-ncp-iam-access-key"] != AK or headers["Content-Type"] != "application/json":
             return 401, {"error": {"errorCode": "200"}}
@@ -1062,10 +1070,9 @@ def test_the_unchanged_executor_releases_the_approval_after_a_refusal_before_the
     r1 = execute_delete(approval=_approval("6"), **kw)
     assert (r1.status, r1.decision.code) == ("DENIED", "access_denied") and not fake.mutations      # 호출 전 거절 — `UNKNOWN`이 아니다
     fake.storages["6"]["blockStorageInstanceOperation"] = saved                                       # 필드가 정상으로 돌아오면
-    fake.storages["6"]["blockStorageSnapshotInstanceNoList"] = []
     r2 = execute_delete(approval=Approval(request_id="req-6b", resource_id="6", action="delete", approver="owner", issued_at=NOW - timedelta(minutes=5),
                                           expires_at=NOW + timedelta(hours=1), policy_version="v03"), **kw)
-    assert r2.decision is None or r2.decision.code != "call_outcome_unknown"                          # 새 승인이 교착으로 막히지 않는다
+    assert r2.status == "EXECUTED" and mutated(fake) == ["deleteBlockStorageInstances"]               # 새 승인이 교착으로 막히지 않고 실제로 지워진다
 
 
 def test_stop_refuses_before_the_call_when_the_operation_state_is_unknown_or_busy_even_if_the_server_is_running():
@@ -1101,11 +1108,12 @@ def test_nan_and_infinity_literals_in_a_response_body_are_not_parsed_as_numbers(
             self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         def log_message(self, *a): pass
     srv = http.server.HTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
     try:
         status, data = http_transport("GET", f"http://127.0.0.1:{srv.server_address[1]}/x", {}, 5.0)
     finally:
-        srv.shutdown()
+        srv.shutdown(); srv.server_close(); th.join(2)
     assert status == 200 and data == {}                                                    # 읽을 수 없는 본문 — 상위가 `bad_response`로 다룬다
     assert _json.loads("1") == 1
 
@@ -1275,3 +1283,243 @@ def test_the_activity_tracer_needs_a_guarded_config_and_rejects_an_empty_body():
     t = NcpActivityTracer(config_from_env(ENV), transport=lambda *a, **k: (200, {}), clock=lambda: CLOCK)       # JSON이 아닌 200 본문은 `{}`가 된다
     with pytest.raises(CloudUnavailable, match="bad_response"):
         t.search({})
+
+
+# ---- 16. 3차 독립 검토 반영(실패 경로·보안·시험) ---------------------------------------------------------------
+def _serve(handler_body):
+    """로컬 HTTP 서버를 띄우고 (url, 종료 함수)를 돌려준다. `handler_body(self)`가 응답을 쓴다 — 실제 urllib 경로를 탄다."""
+    import threading, http.server
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def do_GET(self):
+            handler_body(self)
+        def log_message(self, *a): pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    def close():
+        srv.shutdown(); srv.server_close(); th.join(2)
+    return f"http://127.0.0.1:{srv.server_address[1]}/x", close
+
+
+@pytest.mark.parametrize("kind", ["bad_status_line", "truncated_chunked", "slow_trickle"])
+def test_a_broken_or_endless_response_is_a_net_error_never_a_raw_exception(kind):
+    """`BadStatusLine`·`IncompleteRead`는 OSError가 아니다 — 그대로 새면 실행기가 날 예외로 중단되고 의도가 `dispatching`으로 남는다. 느리게 흘리는 응답은 전체 시간에 상한이 있어야 한다."""
+    import time as _t
+    from server_guard.ncp_cloud import NetError
+    def body(h):
+        if kind == "bad_status_line":
+            h.wfile.write(b"GARBAGE\r\n\r\n"); h.wfile.flush(); h.close_connection = True
+        elif kind == "truncated_chunked":
+            h.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"); h.wfile.flush(); h.close_connection = True
+        else:
+            h.send_response(200); h.send_header("Content-Length", "100"); h.end_headers()
+            for _ in range(100):
+                try:
+                    h.wfile.write(b" "); h.wfile.flush()
+                except OSError:
+                    return
+                _t.sleep(0.2)
+    url, stop = _serve(body)
+    started = _t.monotonic()
+    try:
+        with pytest.raises(NetError):
+            http_transport("GET", url, {}, 1.0)
+    finally:
+        stop()
+    assert _t.monotonic() - started < 5.0                                                  # 느린 응답이 20초 동안 붙잡지 못한다
+
+
+def test_a_deeply_nested_json_body_is_an_unreadable_body_not_a_recursion_error():
+    def body(h):
+        data = b"[" * 200000
+        h.send_response(200); h.send_header("Content-Length", str(len(data))); h.end_headers(); h.wfile.write(data)
+    url, stop = _serve(body)
+    try:
+        status, parsed = http_transport("GET", url, {}, 5.0)
+    finally:
+        stop()
+    assert status == 200 and parsed == {}
+
+
+def test_a_transport_failure_after_the_changing_call_is_unknown_not_a_raw_exception():
+    from http.client import IncompleteRead
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    real = cloud._transport
+    def flaky(method, url, headers, timeout, body=None):
+        if "terminateServerInstances" in url:
+            raise IncompleteRead(b"")
+        return real(method, url, headers, timeout, body)
+    from server_guard.ncp_cloud import NetError
+    def wrapped(*a, **k):
+        try:
+            return flaky(*a, **k)
+        except IncompleteRead:
+            raise NetError("IncompleteRead") from None                                     # 실제 전송층이 하는 변환
+    cloud._transport = wrapped
+    with pytest.raises(CloudTimeout):
+        cloud.delete("1")
+
+
+@pytest.mark.parametrize("failure", [(400, {"responseError": {"returnCode": "1500001"}}), (422, {"error": {"errorCode": "7"}}),
+                                     (200, {"terminateServerInstancesResponse": {"returnCode": "1500001", "returnMessage": "x"}})])
+def test_a_definite_refusal_with_a_readable_numeric_code_is_a_refusal_before_the_effect_not_an_unknown_outcome(failure):
+    """서비스가 숫자 코드로 확실히 거절했다 — `CloudUnavailable`이면 실행기가 의도를 `dispatching`으로 남겨 그 자원이 영영 잠긴다(`delete_calls`가 없어 풀 수 없다)."""
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.fail["terminateServerInstances" if failure[0] != 200 else "terminateServerInstances"] = failure
+    if failure[0] == 200:
+        del fake.fail["terminateServerInstances"]
+        fake.raw_ok["terminateServerInstances"] = failure[1]
+    with pytest.raises(Rejected):
+        cloud.delete("1")
+    assert isinstance(Rejected("x"), NotSent) and isinstance(Rejected("x"), AccessDenied)
+
+
+@pytest.mark.parametrize("failure", [(400, {}), (400, {"responseError": {"returnCode": "sg-prod-db"}}), (404, {"error": {"errorCode": "5"}}),
+                                     (408, {"error": {"errorCode": "5"}}), (429, {"error": {"errorCode": "5"}}), (500, {"error": {"errorCode": "5"}}),
+                                     (302, {})])
+def test_an_unreadable_or_transient_answer_is_never_read_as_a_refusal(failure):
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.fail["terminateServerInstances"] = failure
+    with pytest.raises((CloudTimeout, CloudUnavailable)) as e:
+        cloud.delete("1")
+    assert not isinstance(e.value, Rejected)
+
+
+def test_an_unmapped_code_on_a_read_is_not_a_refusal():
+    cloud, fake, _ = make()
+    fake.fail["getServerInstanceList"] = (400, {"responseError": {"returnCode": "1500001"}})
+    with pytest.raises(CloudUnavailable) as e:
+        cloud.list_inventory(["instance"])
+    assert not isinstance(e.value, Rejected)
+
+
+def test_the_unchanged_executor_releases_the_approval_after_a_definite_refusal_so_the_resource_is_not_locked(monkeypatch):
+    from server_guard import executor
+    from server_guard.gate import Decision
+    monkeypatch.setattr(executor, "evaluate_delete", lambda **k: Decision(Verdict.ALLOW, "ok", ()))
+    fake = FakeNcp()
+    cloud = _tagged(fake)
+    fake.storages["6"] = storage(6, name="sg-free")
+    fake.fail["deleteBlockStorageInstances"] = (400, {"responseError": {"returnCode": "1500001"}})
+    intents, ledger = IntentLog(), Ledger()
+    kw = dict(cloud=cloud, ledger=ledger, intents=intents, verifier=BackupVerifier(cloud, lambda: NOW), resource_id="6", action="delete", now=NOW,
+              policy_version="v03", approvers=frozenset({"owner"}), max_backup_age=timedelta(hours=24), profile=NCP)
+    r1 = execute_delete(approval=_approval("6"), **kw)
+    assert r1.status == "DENIED" and r1.status != "UNKNOWN"
+    fake.fail.clear()
+    r2 = execute_delete(approval=Approval(request_id="req-6b", resource_id="6", action="delete", approver="owner", issued_at=NOW - timedelta(minutes=5),
+                                          expires_at=NOW + timedelta(hours=1), policy_version="v03"), **kw)
+    assert r2.status == "EXECUTED"                                                                    # 잠기지 않고 다시 승인받아 실행된다
+
+
+def test_out_of_range_numbers_and_dates_are_unreadable_not_overflow_errors():
+    cloud, fake, _ = make()
+    fake.storages["5"] = storage(5)
+    fake.storages["5"]["blockStorageSize"] = 10 ** 400
+    with pytest.raises(CloudUnavailable, match="bad_response"):
+        cloud.list_inventory(["volume"])
+    cloud2, fake2, _ = make()
+    fake2.servers["1"] = server(1, created="0001-01-01T00:00:00+0900")
+    with pytest.raises(CloudUnavailable, match="created_at_unreadable"):
+        cloud2.list_inventory(["instance"])
+    with pytest.raises(CloudUnavailable):
+        cloud2.get("1", "instance")
+
+
+def test_a_list_row_that_is_not_an_object_fails_instead_of_shrinking_the_list():
+    cloud, fake, _ = make()
+    fake.raw_ok["getServerInstanceList"] = {"getServerInstanceListResponse": {"totalRows": 0, "serverInstanceList": ["ghost"], "returnCode": "0"}}
+    with pytest.raises(CloudUnavailable, match="bad_response"):
+        cloud.list_inventory(["instance"])                                                 # 「0건」으로 읽으면 삭제 뒤 「사라짐」이 거짓으로 확인된다
+
+
+def test_a_copied_guard_cannot_widen_the_region_and_params_cannot_override_it():
+    import dataclasses
+    from server_guard.ncp_cloud import NcpActivityTracer
+    cfg = config_from_env(ENV)
+    bad = dataclasses.replace(cfg, region="JPN")                                           # 가드 표식은 복사된다
+    for ctor in (NcpCloud, NcpResourceTags, NcpActivityTracer):
+        with pytest.raises(NcpGuardError):
+            ctor(bad)
+    cloud, fake, _ = make()
+    cloud.probe("getServerInstanceList", {"regionCode": "JPN", "pageNo": 1, "pageSize": 1})
+    assert fake.calls[-1][1]["regionCode"] == "KR"                                         # 호출자의 값이 리전을 덮어쓰지 못한다
+    seen = []
+    tracer = NcpActivityTracer(cfg, transport=lambda m, u, h, t, body=None: (seen.append(u) or (200, {"activities": []})), clock=lambda: CLOCK)
+    tracer.search({"regionCode": "JPN"})
+    assert "regionCode=KR" in seen[0] and "JPN" not in seen[0]
+
+
+def test_total_rows_false_is_not_read_as_zero():
+    cloud, fake, _ = make()
+    fake.raw_ok["getServerInstanceList"] = {"getServerInstanceListResponse": {"totalRows": False, "serverInstanceList": [], "returnCode": "0"}}
+    with pytest.raises(CloudUnavailable, match="bad_response"):
+        cloud.list_inventory(["instance"])                                                 # `False == 0`이라 형을 보지 않으면 「0건」으로 읽힌다
+
+
+def test_tracer_read_errors_are_classified_as_reads():
+    from server_guard.ncp_cloud import NcpActivityTracer
+    for status, exc in ((401, AccessDenied), (403, AccessDenied), (404, CloudUnavailable), (429, CloudUnavailable), (500, CloudUnavailable)):
+        t = NcpActivityTracer(config_from_env(ENV), transport=lambda m, u, h, to, body=None, s=status: (s, {}), clock=lambda: CLOCK)
+        with pytest.raises(exc) as e:
+            t.search({})
+        assert type(e.value) is exc, status                                                # 읽기는 응답이 불확실해도 `CloudTimeout`(반영 여부 모름)이 아니다
+
+
+# ---- 진짜 전송(`http_transport`)을 로컬 서버로 시험한다 — 가짜 전송은 이 경로를 건너뛴다 -------------------------------------------
+def _echo_server(status=200, reply=b"{}"):
+    import threading, http.server
+    seen = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def _go(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            seen.append({"method": self.command, "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": self.rfile.read(n)})
+            self.send_response(status); self.send_header("Content-Length", str(len(reply))); self.end_headers(); self.wfile.write(reply)
+        do_GET = do_POST = _go
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    def close():
+        srv.shutdown(); srv.server_close(); th.join(2)
+    return f"http://127.0.0.1:{srv.server_address[1]}", seen, close
+
+
+def test_the_real_transport_sends_the_signature_headers_and_the_post_body_and_reads_error_bodies():
+    url, seen, close = _echo_server(400, b'{"responseError": {"returnCode": "21001"}}')
+    try:
+        headers = {"x-ncp-apigw-timestamp": "1", "x-ncp-iam-access-key": AK, "x-ncp-apigw-signature-v2": "SIG", "Accept": "application/json"}
+        status, data = http_transport("POST", url + "/api/v1/resources", headers, 5.0, b'{"page": 0}')
+    finally:
+        close()
+    assert status == 400 and data == {"responseError": {"returnCode": "21001"}}            # 4xx 본문도 읽어 분류에 쓴다
+    got = seen[0]
+    assert got["method"] == "POST" and got["body"] == b'{"page": 0}'
+    assert got["headers"]["x-ncp-iam-access-key"] == AK and got["headers"]["x-ncp-apigw-signature-v2"] == "SIG" and got["headers"]["x-ncp-apigw-timestamp"] == "1"
+
+
+def test_the_real_transport_turns_a_refused_connection_into_a_net_error_and_a_non_object_body_into_empty():
+    from server_guard.ncp_cloud import NetError
+    import socket
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()    # 아무도 듣지 않는 포트
+    with pytest.raises(NetError):
+        http_transport("GET", f"http://127.0.0.1:{port}/x", {}, 2.0)
+    url, _, close = _echo_server(200, b"[1, 2, 3]")
+    try:
+        assert http_transport("GET", url + "/x", {}, 5.0) == (200, {})                      # JSON이어도 객체가 아니면 읽을 수 없는 본문이다
+    finally:
+        close()
+
+
+def test_the_real_transport_refuses_a_body_over_the_cap(monkeypatch):
+    from server_guard import ncp_cloud
+    monkeypatch.setattr(ncp_cloud, "MAX_BODY", 1000)
+    url, _, close = _echo_server(200, b'{"a": "' + b"x" * 5000 + b'"}')
+    try:
+        assert http_transport("GET", url + "/x", {}, 5.0) == (502, {})                      # 잘라 읽은 본문으로 판정하지 않는다
+    finally:
+        close()

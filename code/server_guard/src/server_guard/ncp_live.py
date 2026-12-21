@@ -6,11 +6,13 @@ Resource Manager 조회, 그리고 일부러 틀린 서명·없는 번호로 부
 
 출력에는 자원 이름·번호·계정을 쓰지 않는다 — **필드 이름·건수·형식(숫자를 9로 바꾼 모양)·코드 값**만 남긴다.
 공통 가드: `SERVER_GUARD_ALLOW_REAL_NCP=1`, 접근·비밀 키, 한국 리전, 승인 표시 `--approve`.
+종료 코드: 0 = 전부 확인(읽기 밖 항목 없음) · 1 = 어긋남 있음 · 2 = 가드·승인 · 3 = 관측 못 함·중단 있음 · 4 = 읽을 수 있는 것은 모두 확인, 읽기 밖 가정이 남음(이 도구에서는 늘 이 경우가 최선이다).
 사용: `PYTHONPATH=src python -m server_guard.ncp_live check --approve [--out 결과.json]`"""
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -37,10 +39,31 @@ class Finding:
     observed: str             # 실제로 본 것(이름·번호 없이)
     verdict: str              # 확인 | 어긋남 | 관측 못 함
 
+    def __post_init__(self) -> None:
+        for name, limit in (("key", 200), ("assumption", 600), ("observed", 4000)):
+            object.__setattr__(self, name, _clean(getattr(self, name), limit))
+
+
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _clean(text: Any, limit: int) -> str:
+    """보고서에 서버가 보낸 값이 줄바꿈·제어 문자(터미널 이스케이프)·짝 없는 서로게이트로 들어와 줄을 위조하거나 출력을 끊지 못하게 한다."""
+    t = str(text).encode("utf-8", "backslashreplace").decode("utf-8")
+    t = _CTRL.sub(" ", t)
+    return t if len(t) <= limit else t[:limit] + "…(잘림)"
+
 
 def _shape(v: Any) -> str:
     """값의 모양만: 문자열은 숫자를 9로, 그 밖은 형 이름. 이름·번호가 결과에 남지 않게 한다."""
     return re.sub(r"[0-9]", "9", v)[:40] if isinstance(v, str) else type(v).__name__
+
+
+def _sane_size(x: Any) -> bool:
+    try:
+        return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x >= 0
+    except OverflowError:                                                                                          # 10**400은 float로 바꿀 수 없다
+        return False
 
 
 def _body_root(op: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -104,7 +127,9 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
         vol_keys = _keys(volumes)
         fields = sorted(k for k in vol_keys if "erver" in k)
         try:
-            per_server = [len(cloud.raw_rows("volume", {"serverInstanceNo": str(x["serverInstanceNo"])})) for x in servers[:5]]
+            sets = [{str(r.get("blockStorageInstanceNo")) for r in cloud.raw_rows("volume", {"serverInstanceNo": str(x["serverInstanceNo"])})} for x in servers[:5]]
+            per_server = [len(x) for x in sets]
+            all_ids = {str(v.get("blockStorageInstanceNo")) for v in volumes}
         except CloudError as e:
             add("블록 스토리지의 연결 서버 필드", "응답에 연결 서버 번호가 없어(문서) 서버마다 필터 조회로 채운다", f"필터 조회 실패({type(e).__name__}:{e})", UNOBSERVED)
         else:
@@ -115,8 +140,14 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
                 add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 서버·볼륨이 둘 미만이라 필터 동작은 관측 못 함", UNOBSERVED)
             elif all(n == len(volumes) for n in per_server):
                 add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 서버마다 전체가 돌아오면 필터가 무시된 것이다", CONTRADICTED)
+            elif any(x - all_ids for x in sets):
+                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 전체 목록에 없는 볼륨이 돌아왔다", CONTRADICTED)
+            elif any(a & b for i, a in enumerate(sets) for b in sets[i + 1:]):
+                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 한 볼륨이 여러 서버에 붙을 수 없는데 겹친다(필터가 무시되거나 엉뚱하다)", CONTRADICTED)
+            elif not any(sets):
+                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 어느 서버에도 붙은 볼륨이 없어 필터가 동작하는지 관측 못 함", UNOBSERVED)
             else:
-                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " · 기본(부팅) 볼륨이 포함되는지는 이 도구로 볼 수 없다", CONFIRMED)
+                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " · 서로 겹치지 않고 전체의 부분집합이다(어느 서버에 붙었는지가 맞는지는 이 도구로 볼 수 없다) · 기본(부팅) 볼륨이 포함되는지도 볼 수 없다", CONFIRMED)
 
     # 3. 날짜 형식·`uptime`의 뜻
     if servers:
@@ -150,9 +181,10 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
     add("pageSize 기본값", "안 주면 1건만 온다(문서)", f"서버 {len(servers)}대일 때 {n}건 받음", CONFIRMED if len(servers) >= 2 and n == 1 else UNOBSERVED)
 
     # 5. 블록 스토리지 크기 단위
-    sizes = [v.get("blockStorageSize") for v in volumes if isinstance(v.get("blockStorageSize"), (int, float)) and not isinstance(v.get("blockStorageSize"), bool)]
-    if any(x != x or abs(x) == float("inf") for x in sizes):
-        add("blockStorageSize 단위", "2^30 이상이면 바이트", "유한하지 않은 숫자가 있다(NaN·Infinity) — 어댑터는 그 볼륨을 읽지 못한 것으로 다룬다", CONTRADICTED)
+    raw_sizes = [v.get("blockStorageSize") for v in volumes]
+    sizes = [x for x in raw_sizes if _sane_size(x)]
+    if len(sizes) != len(raw_sizes):                                                                               # 어댑터(`_gb`)와 같은 기준 — 읽을 수 없는 크기가 하나라도 있으면 그 볼륨을 못 읽는다
+        add("blockStorageSize 단위", "2^30 이상이면 바이트", f"읽을 수 없는 크기가 {len(raw_sizes) - len(sizes)}/{len(raw_sizes)}개 있다(NaN·Infinity·음수·너무 큰 수·숫자가 아님) — 어댑터는 그 볼륨을 읽지 못한 것으로 다룬다", CONTRADICTED)
     elif sizes:
         m = int(min(sizes))
         add("blockStorageSize 단위", "2^30 이상이면 바이트로 보고 GiB로 바꾼다(문서 예시 10737418240)", f"가장 작은 값 {m}",
@@ -167,7 +199,7 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
     status, d = cloud.probe("getServerInstanceList", {"serverInstanceNoList.1": "999999999999", "pageNo": 1, "pageSize": 1})
     r = _body_root("getServerInstanceList", d)
     add("없는 번호로 조회", "오류가 아니라 200 + 빈 목록(어댑터의 삭제 뒤 「사라짐」 확인이 이것에 기댄다 — 4xx면 삭제 뒤 결과가 UNKNOWN으로 남는다)",
-        f"HTTP {status} · returnCode {r.get('returnCode', error_code(d) or '없음')} · totalRows {r.get('totalRows')} · 받은 건수 {len(r.get('serverInstanceList', [])) if r else '—'}",
+        f"HTTP {status} · returnCode {error_code({'x': {'returnCode': r['returnCode']}}) if 'returnCode' in r else (error_code(d) or '없음')} · totalRows {_shape(r.get('totalRows')) if not isinstance(r.get('totalRows'), int) else r.get('totalRows')} · 받은 건수 {len(r['serverInstanceList']) if isinstance(r.get('serverInstanceList'), list) else '—'}",
         CONTRADICTED if status != 200 else (CONFIRMED if r.get("totalRows") == 0 else CONTRADICTED))
 
     # 7. Resource Manager — 서버 태그 읽기와, 블록 스토리지·스냅샷의 상품·유형 이름
@@ -202,7 +234,9 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
     # 9. 바꾸는 호출에서만 드러나는 가정 — 여기서는 보지 않는다
     for key, assumption in (("반납 보호·실행 중 거부의 오류 코드(VPC)", "21001·24073·10501 — Classic 문서 값, VPC 문서에 오류 표 없음"),
                             ("스냅샷 만들기·복원 검사", "KVM 구성(zoneCode·볼륨 종류)·비용·태그 부착 순서"),
-                            ("서버 마지막 시작 시각", "`uptime`이 시작 시각인지, 활동 이력에 시작 이벤트가 남는지는 시작·정지를 한 번 해 봐야 안다")):
+                            ("서버 마지막 시작 시각", "`uptime`이 시작 시각인지, 활동 이력에 시작 이벤트가 남는지는 시작·정지를 한 번 해 봐야 안다"),
+                            ("반납한 서버가 목록에서 사라지는지", "어댑터는 목록에서의 부재만 「반납됨」으로 읽는다 — `TERMT` 상태로 계속 보이면 성공한 삭제도 모름(UNKNOWN)으로 남는다"),
+                            ("바꾸는 호출의 응답·거절 모양", "접수 응답이 대상 번호를 담는지, 거절이 숫자 코드(HTTP 4xx 또는 200 + `returnCode`≠0)로 오는지 — 거절을 「호출 전 거절」로 읽는 근거")):
         add(key, assumption, "읽기만 하는 이 도구로는 볼 수 없다 — 시험 전용 자원이 생긴 뒤 별도 단계", BEYOND_READ)
     return out
 
@@ -245,9 +279,12 @@ def _activity_findings(cloud: NcpCloud, tracer: NcpActivityTracer | None, server
             one = tracer.search({**window, "resourceId": rid})
             got = next((v for v in one.values() if isinstance(v, list)), [])
             same = [str(x.get("resourceId")) == rid for x in got if isinstance(x, dict)]
+            distinct = {str(r.get("resourceId")) for r in rows}                                      # 거르지 않은 첫 쪽에 자원이 둘 이상 있어야 필터가 무시됐는지 가려진다
+            judged = UNOBSERVED if not same or len(distinct) < 2 else (CONFIRMED if all(same) else CONTRADICTED)
+            note = "" if len(distinct) >= 2 else " · 거르지 않은 이력에 자원이 하나뿐이라 필터가 무시돼도 같은 결과다 — 관측 못 함"
             f.append(Finding(f"{A}: 자원 ID 필터", "`resourceId`로 거르면 그 서버의 이벤트만 온다",
-                             f"서버 한 대의 120일 이력 {len(same)}건, 번호가 같은 것 {sum(same)}건 · 이름 {sorted({str(x.get('actionDisplayName'))[:60] for x in got if isinstance(x, dict)})}",
-                             UNOBSERVED if not same else (CONFIRMED if all(same) else CONTRADICTED)))
+                             f"서버 한 대의 120일 이력 {len(same)}건, 번호가 같은 것 {sum(same)}건(거르지 않은 첫 쪽의 자원 종류 {len(distinct)}) · 이름 {sorted({str(x.get('actionDisplayName'))[:60] for x in got if isinstance(x, dict)})}{note}",
+                             judged))
         except (CloudError, NetError) as e:
             f.append(Finding(f"{A}: 자원 ID 필터", "`resourceId`로 거르면 그 서버의 이벤트만 온다", f"읽지 못함({type(e).__name__}:{e})", UNOBSERVED))
     else:
@@ -257,6 +294,9 @@ def _activity_findings(cloud: NcpCloud, tracer: NcpActivityTracer | None, server
 
 def render(findings: list[Finding]) -> str:
     lines = ["# NCP 읽기 전용 실호출 확인", ""]
+    beyond = sum(1 for f in findings if f.verdict == BEYOND_READ)
+    if beyond:
+        lines += [f"> 읽기 밖 {beyond}건은 이 도구로 검증되지 않았다(바꾸는 호출이 필요) — 종료 코드 0이 「가정 검증 끝」이 아니다.", ""]
     for f in findings:
         lines.append(f"- [{f.verdict}] **{f.key}** — 가정: {f.assumption} / 관측: {f.observed}")
     c = {v: sum(1 for f in findings if f.verdict == v) for v in (CONFIRMED, CONTRADICTED, UNOBSERVED, INFO, BEYOND_READ)}
@@ -282,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     sink: list[Finding] = []
     try:
         run_check(cloud, NcpResourceTags(cfg), NcpActivityTracer(cfg), sink=sink)
-    except (CloudError, NetError, KeyError, AttributeError, TypeError, ValueError, OverflowError) as e:     # 연결 실패·모양이 틀린 응답 — 그때까지의 판정은 남기고 중단을 적는다(키가 든 추적 정보는 내지 않는다)
+    except Exception as e:                                                                                # noqa: BLE001 — 도구의 경계: 어떤 예외든 그때까지의 판정을 남기고 형 이름만 적는다     # 연결 실패·모양이 틀린 응답 — 그때까지의 판정은 남기고 중단을 적는다(키가 든 추적 정보는 내지 않는다)
         sink.append(Finding("검사 중단", "응답이 문서의 모양이다", f"중간에 멈췄다({type(e).__name__}) — 그 뒤 항목은 관측 못 함", UNOBSERVED))
     findings = sink
     print(render(findings))
@@ -291,7 +331,9 @@ def main(argv: list[str] | None = None) -> int:
             json.dump({"findings": [asdict(f) for f in findings], "at": int(time.time())}, fh, ensure_ascii=False, indent=2)
     if any(f.verdict == CONTRADICTED for f in findings):
         return 1
-    return 3 if not findings or any(f.verdict == UNOBSERVED for f in findings) else 0      # 3 = 관측이 덜 끝났다(어긋남 없음과 다르다 — 중단도 위의 「검사 중단」 항목이 관측 못 함으로 센다). 「읽기 밖」은 세지 않는다
+    if not findings or any(f.verdict == UNOBSERVED for f in findings):
+        return 3                                                                           # 관측이 덜 끝났다(어긋남 없음과 다르다 — 중단도 위의 「검사 중단」 항목이 관측 못 함으로 센다)
+    return 4 if any(f.verdict == BEYOND_READ for f in findings) else 0                     # 4 = 읽어서 볼 수 있는 것은 모두 확인했으나 읽기 밖 가정이 남았다(핵심 가정이라 0으로 덮지 않는다)
 
 
 if __name__ == "__main__":
