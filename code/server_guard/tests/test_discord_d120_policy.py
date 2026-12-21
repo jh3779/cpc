@@ -205,7 +205,7 @@ def test_approver_stop_suppresses_team_reminder(expiry):
     ) is None
 
 
-@pytest.mark.parametrize("history", ["found", "unavailable", "delayed"])
+@pytest.mark.parametrize("history", ["found", "unavailable", "delayed", "never-found"])
 def test_team_reminder_recovers_after_post_before_sqlite_finish(expiry, monkeypatch, history):
     clock, database, responses = expiry
     expired_at = clock()
@@ -251,7 +251,7 @@ def test_team_reminder_recovers_after_post_before_sqlite_finish(expiry, monkeypa
         lookups.append((channel_id, notice_id, since))
         if history == "unavailable":
             raise TransportError("history unavailable")
-        if history == "delayed" and len(lookups) == 1:
+        if history == "never-found" or (history == "delayed" and len(lookups) == 1):
             return None
         assert f"알림 ID: {notice_id}" in body["content"]
         return MESSAGE, posted_at
@@ -284,12 +284,28 @@ def test_team_reminder_recovers_after_post_before_sqlite_finish(expiry, monkeypa
         assert DeliveryStore(database).get(reminder_notice, TEAM_CHANNEL) == result
         assert retry_transport.posts == []
 
+    if history == "never-found":
+        reopened = ResponseStore(
+            database, account_of=responses.account_of, is_approver=responses.is_approver, now=clock,
+        )
+        retry_transport = Discord()
+        restarted = reminder_delivery(clock, database, retry_transport)
+        restarted.lookup = lookup
+        assert restarted.store.get(reminder_notice, TEAM_CHANNEL) == result
+
+        clock.value = posted_at + timedelta(hours=1)
+        assert reopened.deliver_team_reminder(due_notice, 0, delivery=restarted, **channels) == result
+        assert lookups == [expected_lookup] * 2
+        assert retry_transport.posts == []
+
     deadline = expired_at + timedelta(hours=72)
     assert deadline < posted_at + timedelta(hours=48)
     clock.value = deadline - timedelta(seconds=1)
     assert reopened.deliver_team_reminder(due_notice, 0, delivery=restarted, **channels) == result
-    assert lookups == [expected_lookup] * (1 if history == "found" else 2)
+    expected_lookup_count = {"found": 1, "unavailable": 2, "delayed": 2, "never-found": 3}
+    assert lookups == [expected_lookup] * expected_lookup_count[history]
     assert retry_transport.posts == []
     assert not reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
     clock.value = deadline
     assert reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert DeliveryStore(database).get(reminder_notice, TEAM_CHANNEL) == result
