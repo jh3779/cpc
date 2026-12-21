@@ -293,3 +293,73 @@ def test_a_response_without_a_list_or_with_another_time_format_is_a_contradictio
     assert _by(check(world(), FakeRM(), FakeAT([odd])), ": 시각 형식").verdict == CONTRADICTED
     other = FakeAT([at_row(777001)])                                                                                # 첫 서버(777000)의 이력은 없다
     assert _by(check(world(), FakeRM(), other), ": 자원 ID 필터").verdict == UNOBSERVED
+
+
+# ---- 13. 독립 검토(2026-12-21)가 찾은 ncp_live의 「실패·미관측을 성공으로 보고」 경로 ---------------------------------
+def _run_main(monkeypatch, fake, rmf=None, at=None):
+    for k, val in ENV.items():
+        monkeypatch.setenv(k, val)
+    monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
+    monkeypatch.setattr(ncp_live, "NcpResourceTags", lambda cfg: NcpResourceTags(cfg, transport=rmf or FakeRM(), clock=lambda: CLOCK))
+    monkeypatch.setattr(ncp_live, "NcpActivityTracer", lambda cfg: NcpActivityTracer(cfg, transport=at or FakeAT(), clock=lambda: CLOCK))
+    return ncp_live.main(["check", "--approve"])
+
+
+def test_when_nothing_could_be_observed_the_exit_code_is_not_zero(monkeypatch):
+    fake = world()
+    fake.fail["getServerInstanceList"] = (500, {})                                     # 목록 읽기가 서명 오류 외 이유로 실패
+    assert _run_main(monkeypatch, fake) == 3                                           # 「어긋남 없음(0)」과 구분한다
+    fs = check(fake, FakeRM())
+    assert [f.verdict for f in fs] == [UNOBSERVED]
+
+
+def test_a_resource_manager_server_entry_that_was_not_listed_is_unobserved_not_confirmed():
+    fake = world()
+    fs = check(fake, FakeRM([]))                                                        # 200 + 빈 목록: 상품·유형 이름이 틀렸거나 아직 안 보인다
+    assert verdicts(fs)["Resource Manager(서버)"] == UNOBSERVED
+    fs2 = check(fake, FakeRM([rm_item(777000, {})]))                                    # 조회되고 태그가 0개인 것은 확인이다
+    assert verdicts(fs2)["Resource Manager(서버)"] == CONFIRMED
+
+
+def test_the_connected_server_filter_is_observed_not_assumed_from_a_missing_field():
+    fake = world()                                                                      # 서버 3대·볼륨 2개, 아무것도 안 붙었다
+    assert verdicts(check(fake, FakeRM()))["블록 스토리지의 연결 서버 필드"] == CONFIRMED
+    class IgnoresServerFilter(FakeNcp):
+        def _getBlockStorageInstanceList(self, p):
+            return super()._getBlockStorageInstanceList({k: v for k, v in p.items() if k != "serverInstanceNo"})
+    ign = IgnoresServerFilter()
+    for i, n in enumerate(NAMES):
+        ign.servers[str(777000 + i)] = server(777000 + i, name=n)
+    for i in range(2):
+        ign.storages[str(888000 + i)] = storage(888000 + i, name=f"sg-disk{i}")
+    assert verdicts(check(ign, FakeRM()))["블록 스토리지의 연결 서버 필드"] == CONTRADICTED   # 서버마다 전체 볼륨이 돌아오면 필터가 무시된 것이다
+
+
+def test_an_operation_field_missing_from_even_one_row_is_a_contradiction_because_the_adapter_will_not_touch_that_resource():
+    fake = world()
+    del fake.servers["777001"]["serverInstanceOperation"]                              # 합집합 검사로는 놓치던 경우: 한 행에서만 빠졌다
+    v = verdicts(check(fake, FakeRM()))
+    assert v["서버 작업 상태 필드"] == CONTRADICTED and verdicts(check(world(), FakeRM()))["서버 작업 상태 필드"] == CONFIRMED
+
+
+def test_a_malformed_status_does_not_crash_the_tool_and_is_reported_as_a_contradiction(monkeypatch):
+    fake = world()
+    fake.servers["777001"]["serverInstanceStatus"] = "RUN"                             # dict가 아니다 — 예전에는 AttributeError로 판정이 모두 사라졌다
+    assert verdicts(check(fake, FakeRM()))["서버 작업 상태 필드"] == CONTRADICTED
+    assert _run_main(monkeypatch, fake) == 1
+
+
+def test_an_exception_in_the_middle_keeps_the_findings_collected_so_far_and_exits_nonzero(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise KeyError("x")                                                            # 예상 못 한 응답 모양
+    monkeypatch.setattr(ncp_live, "_activity_findings", boom)
+    assert _run_main(monkeypatch, world()) == 3
+    out = capsys.readouterr().out
+    assert "서명·권한" in out and "검사 중단" in out and "KeyError" in out
+
+
+def test_tag_key_names_are_not_printed_because_they_are_free_text():
+    fake = world()
+    f = FakeRM([rm_item(777000, {"customer-acme-secret": "x"})])
+    text = render(check(fake, f))
+    assert "customer-acme-secret" not in text and "태그 1개" in text

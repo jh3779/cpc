@@ -21,7 +21,13 @@
   문서가 `pageNo`를 「첫 쪽은 0 또는 1」이라 적었으므로 **1부터** 센다(0으로 시작하면 1쪽이 첫 쪽과 같아 건이 겹칠 수 있다). 쪽 사이에 같은 번호가 다시 나오면 실패한다.
 - **리디렉션을 따라가지 않는다**(인증 헤더가 다른 곳으로 가지 않게).
 
+- **`NotFound`는 200 응답의 빈 목록에서만 난다**: 읽기의 HTTP 404는 `CloudUnavailable`이다(경로·게이트웨이 문제일 수 있다 — 「자원 없음」으로 읽으면 삭제 못 한 것을 삭제했다고 보고한다).
+- **작업 상태(`…Operation`)를 모르면 건드리지 않는다**: 필드가 없거나 모양이 틀리면 `operation_unknown`. 유휴 값은 `NULL`(문서 예시)만 인정한다 ⬜(실제 값은 `ncp_live`가 관측).
+- 오류 본문의 코드 칸은 코드처럼 생겼을 때만 쓴다(`[A-Za-z0-9_.-]{1,16}`) — 아니면 `unparsable`(서버가 넣은 자원 이름·번호가 메시지에 새지 않게).
+- 태그 키는 **소문자로** 합친다(NCP는 키 대소문자를 구분하지 않는다 — 문서). 값의 대소문자는 그대로다 — `keep=True`를 보존 표시로 칠지는 소유자 결정 ⬜.
+
 알려진 한계(게이트가 닫힌 쪽으로 읽는다)
+- 서버 반납(`delete`)은 붙은 추가 블록 스토리지를 어댑터 안에서 확인하지 않는다 — 서비스의 거부(오류 코드 10501, Classic 값 ⬜)에 기댄다. 부팅 볼륨도 목록에 나오는지 몰라 「볼륨이 있으면 거부」로 막지 못했다(모두 막힌다). 게이트 경로는 `volume_ids`로 백업을 검사한다.
 - 목록 응답에 **태그가 없다** → 기본은 `tags={}`. `NcpResourceTags`를 `tag_source`로 넘기면 Resource Manager(v1, POST)에서 읽어 합친다 —
   서버(`VPCServer`/`Server`)만 상품·유형 이름이 문서에 있어 다른 종류는 `{}`(= 범위 밖, 닫힌 쪽)다 ⬜.
 - 서버 응답에 블록 스토리지 번호가, 블록 스토리지 응답에 연결 서버 번호가 없다 → 서버의 `volume_ids`는 서버마다 **필터 조회를 한 번 더** 해서 채우고(실패하면 목록이 실패 — 「볼륨 없음」으로 읽지 않는다),
@@ -165,12 +171,31 @@ def _code(d: dict[str, Any], key: str) -> str:
     return str(v.get("code", "")) if isinstance(v, dict) else ""
 
 
+def _idle(d: dict[str, Any], key: str) -> bool:
+    """작업 상태가 「없음(`NULL`)」인가. 필드가 없거나 모양이 틀리면 **모른다** → 예외 — 「작업 중 아님」으로 읽으면 연결·삭제 중인 자원을 건드린다."""
+    v = d.get(key)
+    if not isinstance(v, dict) or not isinstance(v.get("code"), str) or not v["code"]:
+        raise CloudUnavailable("operation_unknown")
+    return v["code"] == "NULL"
+
+
 def _gb(value: Any) -> int:
-    n = int(value or 0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise CloudUnavailable("bad_response")             # 크기를 모르는 볼륨을 0GB로 읽지 않는다(ValueError로 새지도 않는다)
+    n = int(value)
     return n // (1 << 30) if n >= (1 << 30) else n        # 단위 ⬜ — 모듈 설명 참고
 
 
+_SAFE_CODE = re.compile(r"[A-Za-z0-9_.-]{1,16}")
+
+
 def error_code(data: Any) -> str:
+    """오류 코드. 코드처럼 생기지 않은 값(긴 문장·객체)은 `unparsable`로 바꾼다 — 서버가 코드 칸에 넣은 자원 이름·번호가 메시지·출력에 새지 않게."""
+    c = _error_code(data)
+    return c if c == "" or _SAFE_CODE.fullmatch(c) else "unparsable"
+
+
+def _error_code(data: Any) -> str:
     """오류 본문의 코드. 문서마다 모양이 셋이다 — `error.errorCode`(공통 오류 문서)·`responseError.returnCode`·`…Response.returnCode`(Server)·`status.code`(공통 레거시). 메시지는 읽지 않는다."""
     if not isinstance(data, dict):
         return ""
@@ -194,8 +219,8 @@ def _classify(status: int, data: Any, mutating: bool) -> CloudError:
     code = error_code(data)
     if status in (401, 403):
         return AccessDenied(f"http_{status}:{code}")
-    if status == 404:
-        return NotFound(f"http_404:{code}")
+    if status == 404:                                      # 경로·게이트웨이 문제일 수 있다 — 「자원 없음」으로 읽으면 삭제 못 한 것을 삭제했다고 보고한다.
+        return CloudUnavailable(f"http_404:{code}")        # `NotFound`는 200 응답의 빈 목록에서만 낸다(`_raw`)
     if mutating and (status == 429 or status >= 500 or 300 <= status < 400):
         return CloudTimeout(f"http_{status}:{code}")
     if code in _PROTECTED_CODES:
@@ -331,7 +356,7 @@ class NcpCloud:
         prot = d.get("isProtectServerTermination")
         return Instance(id=no, tags={}, created_at=_ts(d.get("createDate")), state=state, volume_ids=self._server_volume_ids(no),
                         last_activity_at=None, instance_type=str(d.get("serverSpecCode", "") or ""), image_id=str(d.get("serverImageNo", "") or ""),
-                        public_ip=bool(d["publicIp"]) if "publicIp" in d else None,
+                        public_ip=bool(d["publicIp"]) if isinstance(d.get("publicIp"), str) else None,   # null·누락은 「모름」(없음이 아니다)
                         termination_protection=prot if isinstance(prot, bool) else None)
 
     @staticmethod
@@ -353,7 +378,10 @@ class NcpCloud:
     def _build(self, kind: str, d: dict[str, Any]) -> Resource:
         res = {"instance": self._instance, "volume": self._volume, "snapshot": self._snapshot}[kind](d)
         if self._tag_source is not None:
-            res.tags = {str(k): str(v) for k, v in self._tag_source(kind, res.id).items()}
+            try:
+                res.tags = {str(k): str(v) for k, v in self._tag_source(kind, res.id).items()}
+            except NotFound:
+                raise CloudUnavailable("tag_source_not_found") from None     # 태그를 못 읽은 것이 자원의 부재가 되면 안 된다
         return res
 
     # ---- 읽기 ------------------------------------------------------------------------------------
@@ -372,17 +400,17 @@ class NcpCloud:
             return self._build(kind, self._raw(kind, resource_id))
         if not _ID.fullmatch(resource_id or ""):
             raise NotFound("bad_id")
-        found: list[Resource] = []
+        found: list[tuple[str, dict[str, Any]]] = []
         for k in self._KINDS:
             try:
-                found.append(self._build(k, self._raw(k, resource_id)))
+                found.append((k, self._raw(k, resource_id)))   # 읽기 실패는 그대로 올린다 — 한 종류를 못 읽었다고 「없음」으로 세지 않는다
             except NotFound:
                 continue
         if not found:
             raise NotFound(resource_id)
         if len(found) > 1:
             raise AmbiguousResource(resource_id)           # 번호 공간이 종류마다 따로다 — 추측하지 않는다
-        return found[0]
+        return self._build(*found[0])                      # 태그 읽기는 `NotFound`를 삼키는 반복문 **밖**에서 한다
 
     def list_snapshots(self, volume_id: str | None = None) -> list[Snapshot]:
         snaps = [self._snapshot(d) for d in self._raw_list("snapshot")]
@@ -416,11 +444,11 @@ class NcpCloud:
 
     def stop(self, resource_id: str) -> None:
         d = self._guarded("instance", resource_id)
-        if _code(d, "serverInstanceStatus") == "NSTOP" and _code(d, "serverInstanceOperation") in ("", "NULL"):
-            return                                         # 이미 멈춰 있다
+        if _code(d, "serverInstanceStatus") == "NSTOP" and _idle(d, "serverInstanceOperation"):
+            return                                         # 이미 멈춰 있다(작업 상태를 모르면 `operation_unknown` — 다시 부르지도 않는다)
         self._get_body("stopServerInstances", "stopServerInstancesResponse", {"serverInstanceNoList.1": resource_id}, mutating=True)
         self._wait("instance", resource_id, lambda r: r is not None and _code(r, "serverInstanceStatus") == "NSTOP"
-                   and _code(r, "serverInstanceOperation") in ("", "NULL"))
+                   and _code(r, "serverInstanceOperation") == "NULL")     # 모르면 끝난 것이 아니다 — 시간 안에 다시 묻다가 「모름」으로 끝난다
 
     def delete(self, resource_id: str, kind: str | None = None) -> None:
         k = kind or self.get(resource_id).kind
@@ -428,7 +456,7 @@ class NcpCloud:
             d = self._guarded("instance", resource_id)
             if d.get("isProtectServerTermination") is not False:   # 켜짐 또는 읽지 못함 — 모르면 지우지 않는다
                 raise NotPermitted("termination_protection")
-            if _code(d, "serverInstanceStatus") != "NSTOP" or _code(d, "serverInstanceOperation") not in ("", "NULL"):
+            if _code(d, "serverInstanceStatus") != "NSTOP" or not _idle(d, "serverInstanceOperation"):
                 raise ResourceInUse("not_stopped")         # 문서: 반납은 정지 상태 서버만
             self._get_body("terminateServerInstances", "terminateServerInstancesResponse", {"serverInstanceNoList.1": resource_id}, mutating=True)
             self._wait("instance", resource_id, lambda r: r is None)
@@ -436,15 +464,15 @@ class NcpCloud:
             d = self._guarded("volume", resource_id)
             if d.get("isReturnProtection") is not False:
                 raise NotPermitted("return_protection")
-            if _code(d, "blockStorageInstanceStatus") != "CREAT":
-                raise ResourceInUse("attached_or_busy")    # 서버에 붙어 있거나(ATTAC) 만드는 중(INIT)이면 지우지 않는다
+            if _code(d, "blockStorageInstanceStatus") != "CREAT" or not _idle(d, "blockStorageInstanceOperation"):
+                raise ResourceInUse("attached_or_busy")    # 서버에 붙어 있거나(ATTAC)·만드는 중(INIT)·붙이거나 지우는 작업 중이면 지우지 않는다
             self._get_body("deleteBlockStorageInstances", "deleteBlockStorageInstancesResponse", {"blockStorageInstanceNoList.1": resource_id},
                            mutating=True)
             self._wait("volume", resource_id, lambda r: r is None)
         elif k == "snapshot":
             d = self._guarded("snapshot", resource_id)     # 스냅샷에는 반납 보호가 없다(문서에 없음) — 이름 가드와 완료 상태만 본다
-            if _code(d, "blockStorageSnapshotInstanceStatus") != "CREAT":
-                raise ResourceInUse("snapshot_busy")       # 만드는 중(INIT)이면 건드리지 않는다
+            if _code(d, "blockStorageSnapshotInstanceStatus") != "CREAT" or not _idle(d, "blockStorageSnapshotInstanceOperation"):
+                raise ResourceInUse("snapshot_busy")       # 만드는 중(INIT)·지우는 중이면 건드리지 않는다
             self._get_body("deleteBlockStorageSnapshotInstances", "deleteBlockStorageSnapshotInstancesResponse",
                            {"blockStorageSnapshotInstanceNoList.1": resource_id}, mutating=True)
             self._wait("snapshot", resource_id, lambda r: r is None)   # 서버 이미지에 쓰인 KVM 스냅샷은 서비스가 거부한다(문서) — 오류 코드로 실패한다
@@ -549,9 +577,13 @@ class NcpResourceTags:
         return self._post(payload)
 
     def __call__(self, kind: str, resource_id: str) -> dict[str, str]:
+        return self.read(kind, resource_id) or {}          # 조회되지 않은 자원·이름을 모르는 종류는 태그 없음 = 범위 밖(닫힌 쪽)
+
+    def read(self, kind: str, resource_id: str) -> dict[str, str] | None:
+        """태그. **Resource Manager에서 그 자원이 조회되지 않았거나 이 종류의 상품·유형 이름을 모르면 `None`**(태그가 0개인 `{}`와 구분한다 — 관측 도구가 쓴다)."""
         wanted = self._types.get(kind)
         if wanted is None:
-            return {}
+            return None
         if not _ID.fullmatch(resource_id or ""):
             raise CloudUnavailable("bad_id")
         product, rtype = wanted
@@ -568,7 +600,7 @@ class NcpResourceTags:
         if len(mine) > 1:
             raise CloudUnavailable("tags_ambiguous")
         if not mine:
-            return {}
+            return None
         raw = mine[0].get("tag", [])
         if not isinstance(raw, list):
             raise CloudUnavailable("bad_response")
@@ -580,7 +612,7 @@ class NcpResourceTags:
             if t["tagKey"].lower() in seen:
                 raise CloudUnavailable("tags_conflict")
             seen.add(t["tagKey"].lower())
-            tags[t["tagKey"]] = t["tagValue"]
+            tags[t["tagKey"].lower()] = t["tagValue"]     # NCP는 태그 키의 대소문자를 구분하지 않는다(문서) — 소비 쪽은 소문자 `keep`·`env`를 본다. 값의 대소문자는 바꾸지 않는다
         return tags
 
 

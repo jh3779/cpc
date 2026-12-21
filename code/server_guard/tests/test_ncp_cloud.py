@@ -55,9 +55,10 @@ def storage(no, name="sg-disk", status="CREAT", op="NULL", protect=False, size=1
             "zoneCode": "KR-1"}
 
 
-def snapshot(no, name="sg-snap", status="CREAT", volume="500", created="2025-06-21T10:00:00+0900"):
+def snapshot(no, name="sg-snap", status="CREAT", volume="500", created="2025-06-21T10:00:00+0900", op="NULL"):
     return {"blockStorageSnapshotInstanceNo": str(no), "blockStorageSnapshotName": name,
-            "blockStorageSnapshotInstanceStatus": {"code": status}, "originalBlockStorageInstanceNo": str(volume), "createDate": created}
+            "blockStorageSnapshotInstanceStatus": {"code": status}, "blockStorageSnapshotInstanceOperation": {"code": op},
+            "originalBlockStorageInstanceNo": str(volume), "createDate": created}
 
 
 class FakeNcp:
@@ -79,6 +80,7 @@ class FakeNcp:
         self.endless = False
         self.ignore_page_no = False                      # 쪽 번호를 무시하고 늘 첫 쪽을 주는 서비스
         self.flaky_reads = 0                             # 바꾸는 호출 뒤 이만큼의 읽기를 500으로 실패시킨다
+        self.fail_after_mutation: dict[str, tuple[int, object]] = {}   # 바꾸는 호출이 한 번이라도 있은 **뒤에만** 이 작업을 이 응답으로 실패시킨다
 
     # --- 가짜 전송 ---
     def __call__(self, method, url, headers, timeout, body=None):
@@ -97,6 +99,8 @@ class FakeNcp:
         if self.flaky_reads and self.mutations and op.startswith("get"):
             self.flaky_reads -= 1
             return 500, {}
+        if self.mutations and op in self.fail_after_mutation:
+            return self.fail_after_mutation[op]
         if op in self.net_error:
             from server_guard.ncp_cloud import NetError
             raise NetError("Timeout")
@@ -492,7 +496,7 @@ def test_a_wait_that_can_only_read_errors_ends_as_an_unknown_outcome():
 @pytest.mark.parametrize("status, body, mutating, exc", [
     (401, {"error": {"errorCode": "210", "message": "Permission Denied"}}, False, AccessDenied),
     (403, {}, True, AccessDenied),
-    (404, {"error": {"errorCode": "300"}}, False, NotFound),
+    (404, {"error": {"errorCode": "300"}}, False, CloudUnavailable),       # 읽기의 404는 「자원 없음」이 아니다(경로·게이트웨이 문제일 수 있다)
     (500, {}, False, CloudUnavailable),
     (429, {"error": {"errorCode": "410"}}, False, CloudUnavailable),
     (500, {}, True, CloudTimeout),
@@ -870,7 +874,7 @@ def test_unknown_kinds_and_resources_not_yet_listed_have_no_tags_which_is_the_cl
 
 
 def test_http_failures_are_classified_and_a_bad_id_never_reaches_the_service():
-    for status, exc in ((401, AccessDenied), (500, CloudUnavailable), (404, NotFound)):
+    for status, exc in ((401, AccessDenied), (500, CloudUnavailable), (404, CloudUnavailable)):          # 404도 「자원 없음」이 아니다
         f = FakeRM()
         f.status = status
         with pytest.raises(exc):
@@ -901,3 +905,112 @@ def test_resource_manager_tags_open_the_gate_scope_but_nothing_else():
     assert (d1.verdict, d1.code) == (Verdict.HOLD, "start_time_unknown")     # 범위 안으로 들어왔고, 다음 관문(시작 시각 ⬜)에서 보류
     assert (d2.verdict, d2.code) == (Verdict.DENY, "out_of_scope")           # 태그 없음 = 범위 밖
     assert not fake.mutations
+
+
+# ---- 13. 독립 검토(2026-12-21)가 찾은 「모르면 지우지 않는다」 위반 경로의 반례 -------------------------------------
+def test_a_read_404_is_never_read_as_the_resource_being_gone_after_a_delete_call():
+    """404는 경로·게이트웨이 문제일 수 있다. `NotFound`는 200 응답의 빈 목록에서만 나와야 한다 — 아니면 삭제 못 한 것을 삭제했다고 보고한다."""
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.fail_after_mutation["getServerInstanceList"] = (404, {})
+    with pytest.raises(CloudTimeout, match="operation_timeout"):
+        cloud.delete("1")
+    assert "1" in fake.servers and mutated(fake) == ["terminateServerInstances"]       # 서버는 그대로이고 어댑터는 「모름」으로 끝났다
+
+
+def test_a_404_from_the_tag_source_or_one_kind_cannot_turn_an_existing_resource_into_not_found_or_hide_an_ambiguity():
+    fake = FakeNcp()
+    fake.servers["1"] = server(1)
+    rmf = FakeRM()
+    rmf.status = 404
+    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=NcpResourceTags(config_from_env(ENV), transport=rmf, clock=lambda: CLOCK))
+    with pytest.raises(CloudUnavailable):                                              # 태그를 못 읽은 것이지 서버가 없는 것이 아니다
+        c.get("1")
+
+    def gone(kind, no):
+        raise NotFound("x")                                                            # 이음매가 NotFound를 내도 자원의 부재로 읽히지 않는다
+    c2 = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=gone)
+    with pytest.raises(CloudUnavailable, match="tag_source_not_found"):
+        c2.get("1")
+    both = FakeNcp()
+    both.servers["7"] = server(7)
+    both.storages["7"] = storage(7)
+    both.fail["getBlockStorageInstanceList"] = (404, {})                               # 볼륨 쪽 읽기만 404 — 모호성 검사를 우회하면 안 된다
+    c3, _, _ = make(both)
+    with pytest.raises(CloudUnavailable):
+        c3.get("7")
+
+
+def test_a_missing_or_malformed_operation_field_means_unknown_so_nothing_is_changed():
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    del fake.servers["1"]["serverInstanceOperation"]
+    fake.storages["5"] = storage(5)
+    del fake.storages["5"]["blockStorageInstanceOperation"]
+    fake.snaps["9"] = snapshot(9)
+    fake.snaps["9"]["blockStorageSnapshotInstanceOperation"] = "NULL"                    # dict가 아니다
+    for call in (lambda: cloud.delete("1"), lambda: cloud.delete("5"), lambda: cloud.delete("9", "snapshot")):
+        with pytest.raises(CloudUnavailable, match="operation_unknown"):
+            call()
+    fake.servers["2"] = server(2, name="sg-stopped")
+    del fake.servers["2"]["serverInstanceOperation"]
+    with pytest.raises(CloudUnavailable, match="operation_unknown"):                     # 이미 멈췄는지도 모른다 — 다시 부르지도 않는다
+        cloud.stop("2")
+    assert not fake.mutations
+
+
+def test_a_volume_with_a_running_operation_is_not_deleted_even_if_its_status_looks_free():
+    cloud, fake, _ = make()
+    fake.storages["5"] = storage(5, op="ATTAC")                                          # 붙이는 중
+    with pytest.raises(ResourceInUse):
+        cloud.delete("5")
+    fake.snaps["9"] = snapshot(9, op="TERMT")                                            # 이미 지우는 중
+    with pytest.raises(ResourceInUse):
+        cloud.delete("9", "snapshot")
+    assert not fake.mutations
+
+
+def test_tag_keys_are_lowercased_because_ncp_does_not_distinguish_case_so_a_keep_mark_is_not_missed():
+    f = FakeRM([rm_item(1, {"Keep": "true", "ENV": "test"})])
+    assert rm(f)("instance", "1") == {"keep": "true", "env": "test"}
+
+
+def test_codes_from_the_response_that_do_not_look_like_codes_never_reach_messages():
+    from server_guard.ncp_cloud import error_code
+    for body in ({"error": {"errorCode": "server sg-secret-name 777000 not found AKTESTACCESS1234"}},
+                 {"responseError": {"returnCode": {"id": "777000", "name": "sg-x"}}},
+                 {"error": {"errorCode": "9" * 40}}):
+        assert error_code(body) == "unparsable"
+    assert error_code({"error": {"errorCode": "210"}}) == "210" and error_code({}) == ""
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.fail["getServerInstanceList"] = (400, {"error": {"errorCode": "server sg-secret-name 777000 AKTESTACCESS1234"}})
+    with pytest.raises(CloudUnavailable) as e:
+        cloud.list_inventory(["instance"])
+    assert "sg-secret-name" not in str(e.value) and "777000" not in str(e.value) and AK not in str(e.value)
+
+
+def test_a_size_or_public_ip_that_cannot_be_read_is_unknown_not_zero_or_absent():
+    for bad in (None, "10 GB", True, -5):
+        cloud, fake, _ = make()
+        fake.storages["5"] = storage(5, size=bad)
+        with pytest.raises(CloudUnavailable, match="bad_response"):                      # 크기 0으로 읽거나 ValueError로 새지 않는다
+            cloud.list_inventory(["volume"])
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.servers["1"]["publicIp"] = None
+    assert cloud.get("1", "instance").public_ip is None                                  # null은 「없음」이 아니라 「모름」
+    fake.servers["1"]["publicIp"] = ""
+    assert cloud.get("1", "instance").public_ip is False
+
+
+def test_a_stop_is_not_finished_while_the_operation_state_cannot_be_read_after_the_call():
+    class DropsOperation(FakeNcp):
+        def _stopServerInstances(self, p):
+            r = super()._stopServerInstances(p)
+            del self.servers[p["serverInstanceNoList.1"]]["serverInstanceOperation"]     # 멈춘 것처럼 보이지만 작업 상태를 모른다
+            return r
+    cloud, fake, _ = make(DropsOperation())
+    fake.servers["1"] = server(1, status="RUN")
+    with pytest.raises(CloudTimeout, match="operation_timeout"):
+        cloud.stop("1")

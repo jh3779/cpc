@@ -52,9 +52,16 @@ def _keys(rows: list[dict[str, Any]]) -> set[str]:
     return set().union(*(r.keys() for r in rows)) if rows else set()
 
 
-def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer | None = None, now: float | None = None) -> list[Finding]:
-    """읽기만 한다. 처음 호출(서명·권한)이 실패하면 나머지는 「관측 못 함」으로 두고 거기서 멈춘다."""
-    out: list[Finding] = []
+def _c(d: Any, key: str) -> str:
+    """`{key: {"code": …}}`의 코드. 모양이 틀리면 빈 문자열 — 응답이 이상해도 도구가 죽지 않는다."""
+    v = d.get(key) if isinstance(d, dict) else None
+    return str(v.get("code", "")) if isinstance(v, dict) else ""
+
+
+def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer | None = None, now: float | None = None,
+              sink: list[Finding] | None = None) -> list[Finding]:
+    """읽기만 한다. 처음 호출(서명·권한)이 실패하면 나머지는 「관측 못 함」으로 두고 거기서 멈춘다. `sink`를 주면 도중에 예외가 나도 그때까지의 판정이 남는다."""
+    out: list[Finding] = [] if sink is None else sink
     add = lambda key, assumption, observed, verdict: out.append(Finding(key, assumption, observed, verdict))     # noqa: E731
 
     # 1. 서명·권한 — 첫 목록 읽기가 되면 문서의 서명 규칙(헤더 이름 `-v2`, 쿼리 포함 URI)이 맞다
@@ -80,16 +87,35 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
         missing = [k for k in expected if k not in have]
         extra = sorted(have - set(expected))
         add(f"{label} 필드", "코드가 읽는 필드가 모두 있다", f"빠진 것 {missing or '없음'} · 그 밖의 필드 {extra}", CONTRADICTED if missing else CONFIRMED)
-    vol_keys = _keys(volumes)
+        op_key = {"서버": "serverInstanceOperation", "블록 스토리지": "blockStorageInstanceOperation", "스냅샷": "blockStorageSnapshotInstanceOperation"}[label]
+        st_key = op_key.replace("Operation", "Status")
+        lacking = sum(1 for r in rows if not _c(r, op_key) or not _c(r, st_key))                                # 합집합이 아니라 **행마다** — 한 행에서만 빠져도 어댑터는 그 자원을 건드리지 않는다
+        pairs = sorted({f"{_c(r, st_key) or '?'}/{_c(r, op_key) or '?'}" for r in rows})
+        add(f"{label} 작업 상태 필드", "모든 행에 상태·작업 코드가 있다(없으면 어댑터는 그 자원을 지우지 않는다). 유휴 값은 `NULL`(문서 예시)",
+            f"읽지 못한 행 {lacking}/{len(rows)} · (상태/작업) 값 {pairs}", CONTRADICTED if lacking else CONFIRMED)
     if volumes:
-        add("블록 스토리지의 연결 서버 필드", "응답에 연결 서버 번호가 없다(문서) — 서버마다 필터 조회로 채운다",
-            f"서버 번호 관련 필드: {sorted(k for k in vol_keys if 'erver' in k)}", CONFIRMED if not any(k == 'serverInstanceNo' for k in vol_keys) else CONTRADICTED)
+        vol_keys = _keys(volumes)
+        fields = sorted(k for k in vol_keys if "erver" in k)
+        try:
+            per_server = [len(cloud.raw_rows("volume", {"serverInstanceNo": str(x["serverInstanceNo"])})) for x in servers[:5]]
+        except CloudError as e:
+            add("블록 스토리지의 연결 서버 필드", "응답에 연결 서버 번호가 없어(문서) 서버마다 필터 조회로 채운다", f"필터 조회 실패({type(e).__name__}:{e})", UNOBSERVED)
+        else:
+            base = f"응답의 서버 관련 필드 {fields} · 서버별 필터 결과 건수 {per_server} / 전체 {len(volumes)}"
+            if "serverInstanceNo" in vol_keys:
+                add("블록 스토리지의 연결 서버 필드", "응답에 연결 서버 번호가 없다(문서)", base, CONTRADICTED)
+            elif len(servers) < 2 or len(volumes) < 2:
+                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 서버·볼륨이 둘 미만이라 필터 동작은 관측 못 함", UNOBSERVED)
+            elif all(n == len(volumes) for n in per_server):
+                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 서버마다 전체가 돌아오면 필터가 무시된 것이다", CONTRADICTED)
+            else:
+                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " · 기본(부팅) 볼륨이 포함되는지는 이 도구로 볼 수 없다", CONFIRMED)
 
     # 3. 날짜 형식·`uptime`의 뜻
     if servers:
         shapes = sorted({_shape(s.get("createDate")) for s in servers})
         add("생성 시각 형식", "`2025-06-11T17:00:14+0900` — 콜론 없는 오프셋", f"모양 {shapes}", CONFIRMED if shapes == ["9999-99-99T99:99:99+9999"] else CONTRADICTED)
-        ups = [(s.get("serverInstanceStatus", {}).get("code"), _shape(s.get("uptime"))) for s in servers if "uptime" in s]
+        ups = [(_c(s, "serverInstanceStatus"), _shape(s.get("uptime"))) for s in servers if "uptime" in s]
         add("`uptime`의 뜻", "문서에 정의가 없어 마지막 시작 시각으로 쓰지 않는다",
             f"(상태, 모양) {sorted(set(map(str, ups)))} — 정지 상태에서 값이 바뀌지 않는지는 시작·정지를 한 번 해 봐야 안다", UNOBSERVED)
     else:
@@ -138,8 +164,11 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
     # 7. Resource Manager — 서버 태그 읽기와, 블록 스토리지·스냅샷의 상품·유형 이름
     if servers:
         try:
-            got = tags("instance", str(servers[0]["serverInstanceNo"]))
-            add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", f"읽음 — 태그 {len(got)}개(키 이름: {sorted(got)[:8]})", CONFIRMED)
+            got = tags.read("instance", str(servers[0]["serverInstanceNo"]))
+            if got is None:
+                add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", "응답은 왔지만 그 서버가 조회되지 않았다 — 상품·유형 이름이 다르거나 아직 안 보인다", UNOBSERVED)
+            else:
+                add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", f"조회됨 — 태그 {len(got)}개(키 이름은 자유 입력이라 적지 않는다)", CONFIRMED)
         except CloudError as e:
             add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", f"실패({type(e).__name__}:{e})", CONTRADICTED)
     else:
@@ -241,16 +270,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"가드: {e}", file=sys.stderr)
         return 2
     cloud = NcpCloud(cfg)
+    sink: list[Finding] = []
+    interrupted = False
     try:
-        findings = run_check(cloud, NcpResourceTags(cfg), NcpActivityTracer(cfg))
-    except NetError as e:                                  # 연결 실패 — 키가 들어 있는 추적 정보를 내지 않는다
-        print(f"연결하지 못했습니다({type(e).__name__}).", file=sys.stderr)
-        return 1
+        run_check(cloud, NcpResourceTags(cfg), NcpActivityTracer(cfg), sink=sink)
+    except (NetError, KeyError, AttributeError, TypeError, ValueError) as e:     # 연결 실패·모양이 틀린 응답 — 그때까지의 판정은 남기고 중단을 적는다(키가 든 추적 정보는 내지 않는다)
+        sink.append(Finding("검사 중단", "응답이 문서의 모양이다", f"중간에 멈췄다({type(e).__name__}) — 그 뒤 항목은 관측 못 함", UNOBSERVED))
+        interrupted = True
+    findings = sink
     print(render(findings))
     if a.out:
         with open(a.out, "w", encoding="utf-8") as fh:
             json.dump({"findings": [asdict(f) for f in findings], "at": int(time.time())}, fh, ensure_ascii=False, indent=2)
-    return 1 if any(f.verdict == CONTRADICTED for f in findings) else 0
+    if any(f.verdict == CONTRADICTED for f in findings):
+        return 1
+    return 3 if interrupted or not findings or findings[0].verdict != CONFIRMED else 0      # 3 = 관측하지 못했다(어긋남 없음과 다르다)
 
 
 if __name__ == "__main__":
