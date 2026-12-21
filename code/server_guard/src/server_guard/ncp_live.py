@@ -14,13 +14,15 @@ import json
 import re
 import sys
 import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .ncp_cloud import NcpCloud, NcpGuardError, NcpResourceTags, NetError, config_from_env, error_code
+from .ncp_cloud import NcpActivityTracer, NcpCloud, NcpGuardError, NcpResourceTags, NetError, config_from_env, error_code
 from .port import AccessDenied, CloudError
 
-CONFIRMED, CONTRADICTED, UNOBSERVED = "확인", "어긋남", "관측 못 함"
+CONFIRMED, CONTRADICTED, UNOBSERVED, INFO = "확인", "어긋남", "관측 못 함", "참고"       # 참고 = 사람이 읽고 정할 관측값(맞다/틀리다가 아니다)
 _SERVER_EXPECTED = ("serverInstanceNo", "serverName", "serverInstanceStatus", "serverInstanceOperation", "createDate", "isProtectServerTermination",
                     "serverSpecCode", "serverImageNo", "publicIp")
 _VOLUME_EXPECTED = ("blockStorageInstanceNo", "blockStorageName", "blockStorageInstanceStatus", "createDate", "blockStorageSize", "isReturnProtection")
@@ -50,7 +52,7 @@ def _keys(rows: list[dict[str, Any]]) -> set[str]:
     return set().union(*(r.keys() for r in rows)) if rows else set()
 
 
-def run_check(cloud: NcpCloud, tags: NcpResourceTags) -> list[Finding]:
+def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer | None = None, now: float | None = None) -> list[Finding]:
     """읽기만 한다. 처음 호출(서명·권한)이 실패하면 나머지는 「관측 못 함」으로 두고 거기서 멈춘다."""
     out: list[Finding] = []
     add = lambda key, assumption, observed, verdict: out.append(Finding(key, assumption, observed, verdict))     # noqa: E731
@@ -156,20 +158,71 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags) -> list[Finding]:
         except CloudError as e:
             add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다", f"실패({type(e).__name__}:{e})", UNOBSERVED)
 
-    # 8. 바꾸는 호출에서만 드러나는 가정 — 여기서는 보지 않는다
+    # 8. Cloud Activity Tracer(읽기) — 이벤트 이름·시각 형식·보관 기간·자원 ID 필터. 서버 마지막 시작 시각과 중지·삭제 기록을 이 이력으로 풀 수 있는지 가늠한다
+    out += _activity_findings(cloud, tracer, servers, time.time() if now is None else now)
+
+    # 9. 바꾸는 호출에서만 드러나는 가정 — 여기서는 보지 않는다
     for key, assumption in (("반납 보호·실행 중 거부의 오류 코드(VPC)", "21001·24073·10501 — Classic 문서 값, VPC 문서에 오류 표 없음"),
                             ("스냅샷 만들기·복원 검사", "KVM 구성(zoneCode·볼륨 종류)·비용·태그 부착 순서"),
-                            ("서버 마지막 시작 시각", "`uptime`이 시작 시각인지는 시작·정지를 한 번 해 봐야 안다")):
+                            ("서버 마지막 시작 시각", "`uptime`이 시작 시각인지, 활동 이력에 시작 이벤트가 남는지는 시작·정지를 한 번 해 봐야 안다")):
         add(key, assumption, "읽기만 하는 이 도구로는 볼 수 없다 — 시험 전용 자원이 생긴 뒤 별도 단계", UNOBSERVED)
     return out
+
+
+def _activity_findings(cloud: NcpCloud, tracer: NcpActivityTracer | None, servers: list[dict[str, Any]], now: float) -> list[Finding]:
+    A = "활동 이력(Cloud Activity Tracer v2 GET /activities)"
+    if tracer is None:
+        return [Finding(A, "읽을 수 있다", "도구를 받지 못해 관측 못 함", UNOBSERVED)]
+    t = datetime.fromtimestamp(now, tz=timezone.utc)
+    window = {"fromDateTime": (t - timedelta(days=120)).isoformat(timespec="seconds"), "toDateTime": t.isoformat(timespec="seconds"), "pageNo": 0, "pageSize": 1000}
+    try:
+        data = tracer.search(window)
+    except (CloudError, NetError) as e:
+        return [Finding(A, "읽을 수 있다(권한 액션 이름은 문서에 없다)", f"읽지 못함({type(e).__name__}:{e}) — 권한·호스트·경로 중 하나", UNOBSERVED)]
+    key, rows = next(((k, v) for k, v in data.items() if isinstance(v, list) and all(isinstance(x, dict) for x in v)), (None, []))
+    f = [Finding(A, "응답에서 이력 목록을 찾을 수 있다", f"최상위 키 {sorted(data)} · 목록 키 {key!r} · 120일 구간 첫 쪽 {len(rows)}건 · 항목 필드 {sorted(_keys(rows))}",
+                 CONFIRMED if key else CONTRADICTED)]
+    if not rows:
+        return f + [Finding(f"{A}: 이벤트 이름·시각·보관", "서버 시작·정지·반납 이벤트 이름을 알 수 있다", "이력이 없어 관측 못 함", UNOBSERVED)]
+    names = Counter(str(r.get("actionDisplayName"))[:60] for r in rows).most_common(40)
+    f.append(Finding(f"{A}: 이벤트 이름", "서버 시작·정지·반납·블록 스토리지 삭제·스냅샷 이벤트 이름이 문서에 없다 → 이름을 보고 정한다",
+                     f"actionDisplayName(건수) {names} · actionResultType {sorted({str(r.get('actionResultType')) for r in rows})} · sourceType {sorted({str(r.get('sourceType')) for r in rows})}", INFO))
+    shapes = sorted({_shape(r.get("eventDateTime")) for r in rows})
+    f.append(Finding(f"{A}: 시각 형식", "`2020-05-06T14:30:00+09:00`(문서)", f"모양 {shapes}", CONFIRMED if shapes == ["9999-99-99T99:99:99+99:99"] else CONTRADICTED))
+    if len(rows) < window["pageSize"]:                          # 한 쪽에 다 담겼을 때만 가장 오래된 이벤트가 진짜 가장 오래된 것이다
+        ages = []
+        for r in rows:
+            try:
+                ages.append((t - datetime.fromisoformat(str(r["eventDateTime"]))).days)
+            except (KeyError, ValueError, TypeError):                # 오프셋이 없는 시각(naive)은 비교할 수 없다 — 읽지 못한 시각으로 둔다
+                pass
+        f.append(Finding(f"{A}: 보관 기간", "90일(이 문서들에는 없다 ⬜) — 120일을 물어도 90일 안쪽만 돌아온다",
+                         f"가장 오래된 이벤트 {max(ages)}일 전" if ages else "시각을 읽지 못함",
+                         UNOBSERVED if not ages else (CONFIRMED if max(ages) <= 90 else CONTRADICTED)))
+    else:
+        f.append(Finding(f"{A}: 보관 기간", "90일 ⬜", "첫 쪽이 꽉 차서 가장 오래된 이벤트를 모른다", UNOBSERVED))
+    if servers:
+        rid = str(servers[0]["serverInstanceNo"])
+        try:
+            one = tracer.search({**window, "resourceId": rid})
+            got = next((v for v in one.values() if isinstance(v, list)), [])
+            same = [str(x.get("resourceId")) == rid for x in got if isinstance(x, dict)]
+            f.append(Finding(f"{A}: 자원 ID 필터", "`resourceId`로 거르면 그 서버의 이벤트만 온다",
+                             f"서버 한 대의 120일 이력 {len(same)}건, 번호가 같은 것 {sum(same)}건 · 이름 {sorted({str(x.get('actionDisplayName'))[:60] for x in got if isinstance(x, dict)})}",
+                             UNOBSERVED if not same else (CONFIRMED if all(same) else CONTRADICTED)))
+        except (CloudError, NetError) as e:
+            f.append(Finding(f"{A}: 자원 ID 필터", "`resourceId`로 거르면 그 서버의 이벤트만 온다", f"읽지 못함({type(e).__name__}:{e})", UNOBSERVED))
+    else:
+        f.append(Finding(f"{A}: 자원 ID 필터", "`resourceId`로 거른다", "서버가 없어 관측 못 함", UNOBSERVED))
+    return f
 
 
 def render(findings: list[Finding]) -> str:
     lines = ["# NCP 읽기 전용 실호출 확인", ""]
     for f in findings:
         lines.append(f"- [{f.verdict}] **{f.key}** — 가정: {f.assumption} / 관측: {f.observed}")
-    c = {v: sum(1 for f in findings if f.verdict == v) for v in (CONFIRMED, CONTRADICTED, UNOBSERVED)}
-    lines += ["", f"합계: {CONFIRMED} {c[CONFIRMED]} · {CONTRADICTED} {c[CONTRADICTED]} · {UNOBSERVED} {c[UNOBSERVED]}"]
+    c = {v: sum(1 for f in findings if f.verdict == v) for v in (CONFIRMED, CONTRADICTED, UNOBSERVED, INFO)}
+    lines += ["", f"합계: {CONFIRMED} {c[CONFIRMED]} · {CONTRADICTED} {c[CONTRADICTED]} · {UNOBSERVED} {c[UNOBSERVED]} · {INFO} {c[INFO]}"]
     return "\n".join(lines)
 
 
@@ -189,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     cloud = NcpCloud(cfg)
     try:
-        findings = run_check(cloud, NcpResourceTags(cfg))
+        findings = run_check(cloud, NcpResourceTags(cfg), NcpActivityTracer(cfg))
     except NetError as e:                                  # 연결 실패 — 키가 들어 있는 추적 정보를 내지 않는다
         print(f"연결하지 못했습니다({type(e).__name__}).", file=sys.stderr)
         return 1

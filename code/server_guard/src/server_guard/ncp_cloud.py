@@ -584,6 +584,39 @@ class NcpResourceTags:
         return tags
 
 
+# ---- Cloud Activity Tracer 읽기(진단용) -----------------------------------------------------------------
+AT_HOST = "https://cloudactivitytracer.apigw.ntruss.com"
+AT_ACTIVITIES = "/api/v2/activities"                     # v2 GET(문서). v1은 POST `/api/v1/activities` — 두 문서가 상충하고 v1 폐기 여부는 문서에 없다 ⬜
+
+
+class NcpActivityTracer:
+    """활동 이력 한 쪽의 **본문 그대로**를 읽는다(해석하지 않는다). 이벤트 이름 목록·보관 기간·기록 지연·필요한 권한 이름이 문서에 없어(⬜) 서버 마지막 시작 시각·
+    중지·삭제 기록으로 쓰지 않는다 — `ncp_live check`가 실제 계정에서 이름과 모양을 관측하는 용도다. 읽기 호출만 한다."""
+
+    def __init__(self, config: NcpConfig, *, transport: Transport | None = None, clock: Callable[[], float] = time.time, timeout: float = 30.0) -> None:
+        if not isinstance(config, NcpConfig) or config.guard is not _GUARDED:
+            raise NcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
+        self.cfg, self._transport, self._clock, self.timeout = config, transport or http_transport, clock, timeout
+
+    def __repr__(self) -> str:
+        return f"NcpActivityTracer(region={self.cfg.region!r})"
+
+    def search(self, params: dict[str, Any]) -> dict[str, Any]:
+        uri = f"{AT_ACTIVITIES}?{urllib.parse.urlencode({'regionCode': self.cfg.region, **params})}"
+        ts = str(int(self._clock() * 1000))
+        headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
+                   "x-ncp-apigw-signature-v2": sign("GET", uri, ts, self.cfg.access_key, self.cfg.secret_key), "Accept": "application/json"}
+        try:
+            status, data = self._transport("GET", AT_HOST + uri, headers, self.timeout)
+        except NetError:
+            raise CloudTimeout("network") from None
+        if not 200 <= status < 300:
+            raise _classify(status, data, False)
+        if not isinstance(data, dict) or not data:
+            raise CloudUnavailable("bad_response")
+        return data
+
+
 def ncp_identity_users(cloud: Any, role_id: str) -> list[str]:
     """NCP: 이 신원을 쓰는 곳은 확인하는 방법을 읽지 못했다 — `CloudUnavailable`을 내면 게이트는 보류로 다룬다(fail-closed)."""
     raise CloudUnavailable("identity_users_unsupported")

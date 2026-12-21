@@ -9,15 +9,47 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from server_guard import ncp_live
-from server_guard.ncp_cloud import NcpCloud, NcpResourceTags, config_from_env
-from server_guard.ncp_live import CONFIRMED, CONTRADICTED, UNOBSERVED, render, run_check
-from test_ncp_cloud import AK, ENV, SK, CLOCK, FakeNcp, FakeRM, rm_item, server, snapshot, storage
+from server_guard.ncp_cloud import NcpActivityTracer, NcpCloud, NcpResourceTags, config_from_env
+from server_guard.ncp_live import CONFIRMED, CONTRADICTED, INFO, UNOBSERVED, render, run_check
+from test_ncp_cloud import AK, ENV, SK, CLOCK, FakeNcp, FakeRM, _ref_sign, rm_item, server, snapshot, storage
 
 NAMES = ("sg-alpha", "sg-bravo", "sg-charlie")
+
+
+class FakeAT:
+    """Cloud Activity Tracer v2 `GET /activities`만 흉내 낸다. 서명은 독립 계산으로 대조하고 `resourceId` 필터를 따른다(`ignore_filter`면 무시)."""
+
+    def __init__(self, rows=None):
+        self.rows = rows or []
+        self.requests: list[dict] = []
+        self.ignore_filter = False
+        self.status = 200
+
+    def __call__(self, method, url, headers, timeout, body=None):
+        from server_guard.ncp_cloud import AT_ACTIVITIES, AT_HOST
+        assert method == "GET" and body is None and url.startswith(AT_HOST + AT_ACTIVITIES), (method, url)
+        rest = url[len(AT_HOST):]
+        if headers["x-ncp-apigw-signature-v2"] != _ref_sign("GET", rest, headers["x-ncp-apigw-timestamp"]) or headers["x-ncp-iam-access-key"] != AK:
+            return 401, {"error": {"errorCode": "200"}}
+        q = dict(urllib.parse.parse_qsl(rest.partition("?")[2]))
+        self.requests.append(q)
+        if self.status != 200:
+            return self.status, {}
+        rows = [r for r in self.rows if self.ignore_filter or "resourceId" not in q or r["resourceId"] == q["resourceId"]]
+        return 200, {"pageNo": 0, "pageSize": int(q["pageSize"]), "totalElements": len(rows), "activities": rows}
+
+
+def at_row(rid, name="Stop Server", days=3, result="SUCCESS", **extra):
+    when = datetime.fromtimestamp(CLOCK, tz=timezone.utc) - timedelta(days=days)
+    return {"historyId": "h", "nrn": "n", "eventDateTime": when.astimezone(timezone(timedelta(hours=9))).isoformat(timespec="seconds"),
+            "productName": "VPCServer", "resourceType": "Server", "resourceId": str(rid), "resourceName": "x", "actionDisplayName": name,
+            "actionResultType": result, "sourceType": "API", **extra}
 
 
 def world(sizes=(10737418240, 53687091200)):
@@ -39,9 +71,10 @@ def rm_for(fake, **kw):
     return f
 
 
-def check(fake, rmf):
+def check(fake, rmf, at=None):
     cloud = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK)
-    return run_check(cloud, NcpResourceTags(config_from_env(ENV), transport=rmf, clock=lambda: CLOCK))
+    tracer = None if at is None else NcpActivityTracer(config_from_env(ENV), transport=at, clock=lambda: CLOCK)
+    return run_check(cloud, NcpResourceTags(config_from_env(ENV), transport=rmf, clock=lambda: CLOCK), tracer, now=CLOCK)
 
 
 def verdicts(fs):
@@ -118,6 +151,7 @@ def test_the_command_refuses_without_approval_or_guard_and_writes_a_clean_json(m
     rmf = rm_for(fake)
     monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
     monkeypatch.setattr(ncp_live, "NcpResourceTags", lambda cfg: NcpResourceTags(cfg, transport=rmf, clock=lambda: CLOCK))
+    monkeypatch.setattr(ncp_live, "NcpActivityTracer", lambda cfg: NcpActivityTracer(cfg, transport=FakeAT(), clock=lambda: CLOCK))     # 진짜 네트워크로 나가지 않게
     out = tmp_path / "r.json"
     assert ncp_live.main(["check", "--approve", "--out", str(out)]) == 0               # 어긋남 없음 → 0
     body = out.read_text(encoding="utf-8")
@@ -127,7 +161,6 @@ def test_the_command_refuses_without_approval_or_guard_and_writes_a_clean_json(m
 
 # ---- 문서와 다르게 동작하는 서비스: 「어긋남」을 잡아야 한다 ---------------------------------------------------
 from server_guard.ncp_cloud import HOST                                                    # noqa: E402
-from test_ncp_cloud import _ref_sign                                                       # noqa: E402
 
 
 class ZeroDiffers(FakeNcp):
@@ -192,4 +225,71 @@ def test_the_command_exits_nonzero_when_any_assumption_is_contradicted(monkeypat
     fake.storages["888000"] = storage(888000, name="sg-disk0", size=10)               # 단위가 바이트가 아니다
     monkeypatch.setattr(ncp_live, "NcpCloud", lambda cfg: NcpCloud(cfg, transport=fake, clock=lambda: CLOCK))
     monkeypatch.setattr(ncp_live, "NcpResourceTags", lambda cfg: NcpResourceTags(cfg, transport=FakeRM(), clock=lambda: CLOCK))
+    monkeypatch.setattr(ncp_live, "NcpActivityTracer", lambda cfg: NcpActivityTracer(cfg, transport=FakeAT(), clock=lambda: CLOCK))
     assert ncp_live.main(["check", "--approve"]) == 1
+
+
+# ---- 12. 활동 이력(Cloud Activity Tracer) --------------------------------------------------------------------
+A = "활동 이력(Cloud Activity Tracer v2 GET /activities)"
+
+
+def _by(fs, suffix=""):
+    return {f.key: f for f in fs}[A + suffix]
+
+
+def test_without_a_tracer_the_activity_history_is_unobserved():
+    assert _by(check(world(), FakeRM())).verdict == UNOBSERVED
+
+
+def test_activity_names_formats_and_filters_are_observed_and_names_are_information_not_confirmation():
+    fake = world()
+    at = FakeAT([at_row(777000, "Start Server", days=5), at_row(777000, "Stop Server", days=4), at_row(777001, "Create Server", days=40),
+                 at_row(777002, "Stop Server", days=80, result="FAIL")])
+    fs = check(fake, FakeRM(), at)
+    assert _by(fs).verdict == CONFIRMED
+    names = _by(fs, ": 이벤트 이름")
+    assert names.verdict == INFO and "Start Server" in names.observed and "Stop Server" in names.observed        # 이름 목록이 관측으로 남는다
+    assert _by(fs, ": 시각 형식").verdict == CONFIRMED and _by(fs, ": 보관 기간").verdict == CONFIRMED          # 80일 전 이벤트까지만
+    flt = _by(fs, ": 자원 ID 필터")
+    assert flt.verdict == CONFIRMED and "2건" in flt.observed
+    assert not fake.mutations and all(r.get("regionCode") == "KR" for r in at.requests)
+
+
+def test_events_older_than_ninety_days_or_a_filter_that_is_ignored_are_contradictions():
+    fs = check(world(), FakeRM(), FakeAT([at_row(777000, days=100)]))
+    assert _by(fs, ": 보관 기간").verdict == CONTRADICTED                                                         # 90일 가정이 틀렸다
+    at = FakeAT([at_row(777001), at_row(777000)])
+    at.ignore_filter = True
+    assert _by(check(world(), FakeRM(), at), ": 자원 ID 필터").verdict == CONTRADICTED
+
+
+def test_a_full_first_page_or_an_empty_history_never_claims_a_retention_period(monkeypatch):
+    assert "이름·시각·보관" in "".join(f.key for f in check(world(), FakeRM(), FakeAT([])))                        # 이력이 없으면 관측 못 함으로 끝난다
+    rows = [at_row(777000, days=1) for _ in range(1000)]
+    assert _by(check(world(), FakeRM(), FakeAT(rows)), ": 보관 기간").verdict == UNOBSERVED
+
+
+def test_a_denied_or_broken_tracer_is_unobserved_not_a_failure_of_the_whole_check():
+    at = FakeAT()
+    at.status = 403
+    fs = check(world(), FakeRM(), at)
+    assert _by(fs).verdict == UNOBSERVED and verdicts(fs)["서명·권한"] == CONFIRMED
+
+
+def test_activity_output_never_carries_resource_names_ids_or_the_event_actor():
+    fs = check(world(), FakeRM(), FakeAT([at_row(777000, actionSubAccountNo="SECRETSUB", actionIdNo="SECRETID", sourceIp="203.0.113.9")]))
+    text = render(fs)
+    for secret in ("SECRETSUB", "SECRETID", "203.0.113.9", "777000"):                          # 값은 나오지 않는다(필드 이름은 나온다)
+        assert secret not in text, secret
+
+
+def test_a_response_without_a_list_or_with_another_time_format_is_a_contradiction_and_an_empty_filter_result_is_not_a_confirmation():
+    class NoList(FakeAT):
+        def __call__(self, *a, **k):
+            return 200, {"pageNo": 0, "note": "x"}
+    assert _by(check(world(), FakeRM(), NoList())).verdict == CONTRADICTED                                         # 이력 목록을 찾지 못했다
+    odd = at_row(777000)
+    odd["eventDateTime"] = "2020-05-06 14:30:00"                                                                    # 문서와 다른 모양
+    assert _by(check(world(), FakeRM(), FakeAT([odd])), ": 시각 형식").verdict == CONTRADICTED
+    other = FakeAT([at_row(777001)])                                                                                # 첫 서버(777000)의 이력은 없다
+    assert _by(check(world(), FakeRM(), other), ": 자원 ID 필터").verdict == UNOBSERVED
