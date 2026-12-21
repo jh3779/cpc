@@ -11,7 +11,7 @@
 5. 바꾸는 호출의 5xx·429·3xx·응답 유실·읽을 수 없는 성공 본문은 「반영 여부 모름」(`CloudTimeout`)이다.
 6. 오류 메시지에 응답 문구·키 값이 들어가지 않는다.
 7. 리디렉션을 따라가지 않는다(인증 헤더가 다른 주소로 가지 않는다) — 진짜 로컬 HTTP 서버로 확인.
-8. 알 수 없는 것은 「없음」이 아니라 예외다(`delete_calls`·시작·태그·스냅샷 만들기·삭제는 `NotSupported`)."""
+8. 알 수 없는 것은 「없음」이 아니라 예외다(`delete_calls`·시작·태그 쓰기·스냅샷 만들기는 `NotSupported`)."""
 from __future__ import annotations
 
 import base64
@@ -77,11 +77,12 @@ class FakeNcp:
         self.reads_until_done = 1
         self._pending: dict[tuple[str, str], int] = {}
         self.endless = False
+        self.ignore_page_no = False                      # 쪽 번호를 무시하고 늘 첫 쪽을 주는 서비스
         self.flaky_reads = 0                             # 바꾸는 호출 뒤 이만큼의 읽기를 500으로 실패시킨다
 
     # --- 가짜 전송 ---
-    def __call__(self, method, url, headers, timeout):
-        assert method == "GET" and url.startswith(HOST), (method, url)
+    def __call__(self, method, url, headers, timeout, body=None):
+        assert method == "GET" and body is None and url.startswith(HOST), (method, url)
         rest = url[len(HOST):]
         path, _, qs = rest.partition("?")
         if headers["x-ncp-apigw-signature-v2"] != _ref_sign("GET", rest, headers["x-ncp-apigw-timestamp"]) \
@@ -106,11 +107,13 @@ class FakeNcp:
         return 200, getattr(self, "_" + op)(params)
 
     # --- 목록 ---
-    def _page(self, op, key, rows, params):
+    def _page(self, op, key, rows, params, ident):
         size = int(params.get("pageSize", 1))           # 함정 재현: 안 주면 1건
-        no = int(params.get("pageNo", 0))
+        no = max(int(params.get("pageNo", 0)), 1) - 1   # 문서: 첫 쪽은 0 또는 1 — 0과 1이 같은 쪽이다(0부터 세면 건이 겹친다)
+        if self.ignore_page_no:
+            no = 0
         if self.endless:
-            page = rows[:1] * size
+            page = [{**rows[0], ident: str(100_000 + no * size + i)} for i in range(size)]    # 끝나지 않는 목록(번호는 모두 다르다)
         else:
             page = rows[no * size:(no + 1) * size]
         return {op + "Response": {"totalRows": len(rows), key: page, "requestId": "r", "returnCode": "0", "returnMessage": "success"}}
@@ -127,7 +130,7 @@ class FakeNcp:
         for no in list(self.servers):
             self._advance("s", self.servers, no)
         rows = [v for v in self.servers.values() if "serverInstanceNoList.1" not in p or v["serverInstanceNo"] == p["serverInstanceNoList.1"]]
-        return self._page("getServerInstanceList", "serverInstanceList", rows, p)
+        return self._page("getServerInstanceList", "serverInstanceList", rows, p, "serverInstanceNo")
 
     def _getBlockStorageInstanceList(self, p):
         for no in list(self.storages):
@@ -135,11 +138,14 @@ class FakeNcp:
         rows = [v for v in self.storages.values()
                 if ("blockStorageInstanceNoList.1" not in p or v["blockStorageInstanceNo"] == p["blockStorageInstanceNoList.1"])
                 and ("serverInstanceNo" not in p or self.attached.get(v["blockStorageInstanceNo"]) == p["serverInstanceNo"])]
-        return self._page("getBlockStorageInstanceList", "blockStorageInstanceList", rows, p)
+        return self._page("getBlockStorageInstanceList", "blockStorageInstanceList", rows, p, "blockStorageInstanceNo")
 
     def _getBlockStorageSnapshotInstanceList(self, p):
-        rows = list(self.snaps.values())
-        return self._page("getBlockStorageSnapshotInstanceList", "blockStorageSnapshotInstanceList", rows, p)
+        for no in list(self.snaps):
+            self._advance("n", self.snaps, no)
+        rows = [v for v in self.snaps.values()
+                if "blockStorageSnapshotInstanceNoList.1" not in p or v["blockStorageSnapshotInstanceNo"] == p["blockStorageSnapshotInstanceNoList.1"]]
+        return self._page("getBlockStorageSnapshotInstanceList", "blockStorageSnapshotInstanceList", rows, p, "blockStorageSnapshotInstanceNo")
 
     # --- 바꾸는 호출 ---
     def _ok(self, op):
@@ -158,6 +164,12 @@ class FakeNcp:
         s["serverInstanceOperation"] = {"code": "TERMT"}
         self._pending[("s", s["serverInstanceNo"])] = self.reads_until_done
         return self._ok("terminateServerInstances")
+
+    def _deleteBlockStorageSnapshotInstances(self, p):
+        s = self.snaps[p["blockStorageSnapshotInstanceNoList.1"]]
+        s["blockStorageSnapshotInstanceOperation"] = {"code": "TERMT"}
+        self._pending[("n", s["blockStorageSnapshotInstanceNo"])] = self.reads_until_done
+        return self._ok("deleteBlockStorageSnapshotInstances")
 
     def _deleteBlockStorageInstances(self, p):
         s = self.storages[p["blockStorageInstanceNoList.1"]]
@@ -245,7 +257,7 @@ def test_list_calls_always_send_page_number_and_page_size():
     assert [r.id for r in got] == ["1", "2"]                       # pageSize를 안 주면 가짜는 한 건만 준다 — 둘 다 읽었다면 명시한 것이다
     for op, p in fake.calls:
         if op.startswith("get"):
-            assert p["pageSize"] == "1000" and p["pageNo"].isdigit(), (op, p)
+            assert p["pageSize"] == "1000" and p["pageNo"] == "1", (op, p)      # 1부터 센다(0은 1과 같은 쪽이라 겹칠 수 있다)
 
 
 def test_a_full_page_makes_the_adapter_read_the_next_page(monkeypatch):
@@ -255,7 +267,7 @@ def test_a_full_page_makes_the_adapter_read_the_next_page(monkeypatch):
         fake.servers[str(i)] = server(i, name=f"sg-vm{i}")
     assert sorted(r.id for r in cloud.list_inventory(["instance"])) == ["1", "2", "3", "4", "5"]
     pages = [p["pageNo"] for op, p in fake.calls if op == "getServerInstanceList"]
-    assert pages == ["0", "1", "2"]
+    assert pages == ["1", "2", "3"]
 
 
 def test_a_list_that_never_ends_or_is_cut_short_fails_instead_of_being_used_as_complete(monkeypatch):
@@ -265,6 +277,10 @@ def test_a_list_that_never_ends_or_is_cut_short_fails_instead_of_being_used_as_c
         fake.servers[str(i)] = server(i)
     fake.endless = True
     with pytest.raises(CloudUnavailable, match="list_truncated"):
+        cloud.list_inventory(["instance"])
+    fake.endless = False
+    fake.ignore_page_no = True                                                       # 쪽 번호를 무시하면 같은 건이 다시 온다 — 겹침으로 실패한다
+    with pytest.raises(CloudUnavailable, match="list_duplicate"):
         cloud.list_inventory(["instance"])
     monkeypatch.undo()
     cloud2, f2, _ = make()
@@ -547,9 +563,6 @@ def test_what_the_adapter_cannot_do_is_an_error_not_an_empty_answer():
                  lambda: cloud.create_db_snapshot("x"), lambda: cloud.start_db_restore_check("x")):
         with pytest.raises(NotSupported):
             call()
-    fake.snaps["9"] = snapshot(9)
-    with pytest.raises(NotSupported):
-        cloud.delete("9", "snapshot")                            # 스냅샷 삭제 API는 문서에서 읽지 못했다
     assert not fake.mutations
 
 
@@ -625,7 +638,8 @@ def test_the_tag_source_fills_tags_and_its_failure_is_never_read_as_no_tags():
 
 # ---- 9. 고치지 않은 게이트·실행기가 이 어댑터 위에서 어떻게 판정하는가 ----------------------------------------
 # 지금의 NCP 어댑터로는 삭제가 **끝까지 가지 못한다** — 아래가 막히는 지점이다. 모두 닫힌 쪽(거부·보류)이고 바꾸는 호출은 한 번도 없다.
-# 풀어야 할 것: ① 태그(Resource Manager) ② 서버 마지막 시작 시각(`uptime`의 뜻을 실제로 확인한 뒤) ③ 스냅샷 만들기 API ④ 복원 검사 방법.
+# 풀어야 할 것: ① 태그(읽기는 `NcpResourceTags`로 풀었다 — 실호출 확인 ⬜) ② 서버 마지막 시작 시각(`uptime`의 뜻을 실제로 확인한 뒤)
+# ③ 스냅샷 만들기(만들 때 태그를 못 싣는다 — 태그 쓰기 ⬜) ④ 복원 검사 방법(KVM 구성·비용 ⬜).
 from datetime import timedelta                                   # noqa: E402
 
 from server_guard.backup import BackupVerifier                   # noqa: E402
@@ -685,7 +699,8 @@ def test_a_backup_that_cannot_be_restore_checked_holds_the_delete():
     with pytest.raises(NotSupported):
         v.request("6")                                                              # 복원 검사를 시작할 수 없다
     d = _gate(cloud, "6", v)
-    assert d.verdict is Verdict.HOLD and d.code == "collection_failed" and not fake.mutations
+    # 복원 검사가 한 번도 시작되지 않았으니 「복원 결과 없음」 = 보류다. (이전 판은 가짜가 스냅샷 번호 필터를 무시해 `collection_failed`가 났다 — 엉뚱한 이유였다.)
+    assert d.verdict is Verdict.HOLD and d.code == "restore_pending" and not fake.mutations
 
 
 def test_a_volume_return_protection_is_invisible_to_the_gate_but_the_adapter_still_refuses():
@@ -707,3 +722,182 @@ def test_the_stop_precheck_holds_without_activity_signals_but_a_direct_stop_work
                          issued_at=NOW - timedelta(minutes=5), expires_at=NOW + timedelta(hours=1), now=NOW)
     assert denial == "activity_unknown" and not fake.mutations                      # 활동 신호를 읽지 않으니 사전 확인이 보류한다
     assert execute_stop(cloud, "1") == "EXECUTED" and fake.servers["1"]["serverInstanceStatus"]["code"] == "NSTOP"
+
+
+# ---- 10. 스냅샷 삭제 · 오류 본문 모양 ---------------------------------------------------------------
+def test_a_completed_sg_snapshot_is_deleted_and_the_adapter_waits_until_it_is_gone():
+    cloud, fake, tm = make()
+    fake.snaps["9"] = snapshot(9)
+    fake.reads_until_done = 3                                        # 처음 두 번 읽을 때는 아직 지우는 중이다
+    cloud.delete("9", "snapshot")
+    assert mutated(fake) == ["deleteBlockStorageSnapshotInstances"] and "9" not in fake.snaps and tm.sleeps >= 1
+
+
+def test_a_snapshot_that_is_not_ours_or_not_finished_is_not_deleted():
+    cloud, fake, _ = make()
+    fake.snaps["9"] = snapshot(9, name="prod-backup")
+    fake.snaps["10"] = snapshot(10, status="INIT")                   # 만드는 중
+    with pytest.raises(AccessDenied, match="name_guard"):
+        cloud.delete("9", "snapshot")
+    with pytest.raises(ResourceInUse, match="snapshot_busy"):
+        cloud.delete("10", "snapshot")
+    assert not fake.mutations
+
+
+def test_a_snapshot_delete_that_never_finishes_is_an_unknown_outcome():
+    cloud, fake, _ = make()
+    fake.snaps["9"] = snapshot(9)
+    fake.never_finishes = True
+    with pytest.raises(CloudTimeout, match="operation_timeout"):
+        cloud.delete("9", "snapshot")
+
+
+@pytest.mark.parametrize("body, exc", [
+    ({"status": {"code": "210", "message": "Permission Denied"}}, CloudUnavailable),          # 공통 레거시 모양도 읽는다(코드만 — 문구는 안 읽는다)
+    ({"error": {"errorCode": "210"}}, CloudUnavailable),
+])
+def test_all_three_documented_error_body_shapes_yield_a_code_and_never_a_success(body, exc):
+    from server_guard.ncp_cloud import _error_code
+    assert _error_code(body) == "210"
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.fail["getServerInstanceList"] = (400, body)
+    with pytest.raises(exc):
+        cloud.list_inventory(["instance"])
+
+
+# ---- 11. Resource Manager 태그 읽기(POST) -------------------------------------------------------------
+import json                                                      # noqa: E402
+
+from server_guard.ncp_cloud import RM_HOST, RM_RESOURCES, NcpResourceTags   # noqa: E402
+
+
+def rm_item(rid, tags=None, product="VPCServer", rtype="Server", **extra):
+    d = {"nrn": f"nrn:PUB:VPC::acct:{rtype}/{rid}", "platformType": "VPC", "productName": product, "resourceType": rtype,
+         "resourceId": str(rid), "resourceName": "x", "tag": [{"tagKey": k, "tagValue": v} for k, v in (tags or {}).items()]}
+    d.update(extra)
+    return d
+
+
+class FakeRM:
+    """Resource Manager v1 `POST /api/v1/resources`만 흉내 낸다. 서명은 독립 계산으로 대조하고, 본문이 서명에 들어가지 않는다는 해석 그대로 둔다."""
+
+    def __init__(self, items=None):
+        self.items = items or []
+        self.requests: list[dict] = []
+        self.ignore_filters = False                      # 필터를 무시하고 전부 주는 서비스
+        self.status = 200
+        self.raw: dict | None = None
+        self.net_error = False
+
+    def __call__(self, method, url, headers, timeout, body=None):
+        assert method == "POST" and url == RM_HOST + RM_RESOURCES and body is not None, (method, url)
+        if headers["x-ncp-apigw-signature-v2"] != _ref_sign("POST", RM_RESOURCES, headers["x-ncp-apigw-timestamp"]) \
+                or headers["x-ncp-iam-access-key"] != AK or headers["Content-Type"] != "application/json":
+            return 401, {"error": {"errorCode": "200"}}
+        req = json.loads(body)
+        self.requests.append(req)
+        if self.net_error:
+            from server_guard.ncp_cloud import _NetError
+            raise _NetError("Timeout")
+        if self.status != 200:
+            return self.status, {}
+        if self.raw is not None:
+            return 200, self.raw
+        rows = self.items if self.ignore_filters else [i for i in self.items if i["resourceId"] == req.get("resourceId")]
+        size, page = req["size"], req["page"]
+        return 200, {"page": page, "size": size, "itemCount": len(rows[page * size:(page + 1) * size]),
+                     "hasMore": (page + 1) * size < len(rows), "items": rows[page * size:(page + 1) * size]}
+
+
+def rm(fake, **kw):
+    return NcpResourceTags(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, **kw)
+
+
+def test_resource_manager_tags_are_read_with_a_signed_post_and_exact_filters():
+    f = FakeRM([rm_item(1, {"env": "test", "owner": "team-a"}), rm_item(2, {"env": "prod"})])
+    assert rm(f)("instance", "1") == {"env": "test", "owner": "team-a"}
+    assert f.requests == [{"regionCode": "KR", "productName": "VPCServer", "resourceType": "Server", "resourceId": "1", "page": 0, "size": 100}]
+    f.raw = None
+
+
+def test_a_service_that_ignores_filters_never_leaks_another_resources_tags():
+    f = FakeRM([rm_item(2, {"env": "test"}), rm_item(1, {"keep": "yes"}), rm_item(1, {"env": "test"}, rtype="Subnet", product="VPCNetwork")])
+    f.ignore_filters = True
+    assert rm(f)("instance", "1") == {"keep": "yes"}             # 번호가 같아도 유형·상품이 다른 항목(서브넷)은 쓰지 않는다
+
+
+def test_pages_are_followed_until_the_service_says_there_is_no_more(monkeypatch):
+    monkeypatch.setattr(ncp_cloud, "RM_PAGE_SIZE", 2)
+    f = FakeRM([rm_item(i, {"env": "test"}) for i in (7, 8, 9)] + [rm_item(1, {"env": "test"})])
+    f.ignore_filters = True
+    assert rm(f)("instance", "1") == {"env": "test"}
+    assert [r["page"] for r in f.requests] == [0, 1]
+
+
+def test_a_list_that_never_ends_fails_instead_of_returning_partial_tags(monkeypatch):
+    monkeypatch.setattr(ncp_cloud, "RM_PAGE_SIZE", 1)
+    f = FakeRM()
+    f.raw = {"items": [], "hasMore": True}
+    with pytest.raises(CloudUnavailable, match="tags_truncated"):
+        rm(f)("instance", "1")
+
+
+def test_ambiguous_conflicting_or_unreadable_tags_fail_and_are_never_read_as_empty():
+    f = FakeRM([rm_item(1, {"env": "test"}), rm_item(1, {"env": "prod"})])
+    with pytest.raises(CloudUnavailable, match="tags_ambiguous"):
+        rm(f)("instance", "1")
+    f2 = FakeRM([rm_item(1)])
+    f2.items[0]["tag"] = [{"tagKey": "Env", "tagValue": "test"}, {"tagKey": "env", "tagValue": "prod"}]   # NCP는 대소문자를 구분하지 않는다
+    with pytest.raises(CloudUnavailable, match="tags_conflict"):
+        rm(f2)("instance", "1")
+    for bad in ({"items": "x", "hasMore": False}, {"items": [], "hasMore": "no"}, {}, {"unexpected": 1}):
+        f3 = FakeRM()
+        f3.raw = bad
+        with pytest.raises(CloudUnavailable, match="bad_response"):
+            rm(f3)("instance", "1")
+    f4 = FakeRM([rm_item(1)])
+    f4.items[0]["tag"] = [{"tagKey": "env"}]                                                                # 값이 없는 태그
+    with pytest.raises(CloudUnavailable, match="bad_response"):
+        rm(f4)("instance", "1")
+
+
+def test_unknown_kinds_and_resources_not_yet_listed_have_no_tags_which_is_the_closed_direction():
+    f = FakeRM([rm_item(1, {"env": "test"})])
+    assert rm(f)("volume", "5") == {} and not f.requests         # 상품·유형 이름을 문서에서 읽지 못한 종류는 부르지도 않는다
+    assert rm(f)("instance", "99") == {}                         # 아직 안 보이는 자원 — 태그 없음 = 범위 밖
+    assert rm(f, types={"volume": ("VPCBlockStorage", "BlockStorage")})("volume", "5") == {}    # 이름을 주입해도 같은 규칙
+
+
+def test_http_failures_are_classified_and_a_bad_id_never_reaches_the_service():
+    for status, exc in ((401, AccessDenied), (500, CloudUnavailable), (404, NotFound)):
+        f = FakeRM()
+        f.status = status
+        with pytest.raises(exc):
+            rm(f)("instance", "1")
+    f = FakeRM()
+    f.net_error = True
+    with pytest.raises(CloudTimeout):
+        rm(f)("instance", "1")
+    f2 = FakeRM()
+    with pytest.raises(CloudUnavailable, match="bad_id"):
+        rm(f2)("instance", "1&x=2")
+    assert not f2.requests
+    with pytest.raises(NcpGuardError):
+        NcpResourceTags(NcpConfig(access_key=AK, secret_key=SK))
+    assert AK not in repr(rm(FakeRM())) and SK not in repr(rm(FakeRM()))
+
+
+def test_resource_manager_tags_open_the_gate_scope_but_nothing_else():
+    """실제 태그 읽기를 이음매에 꽂은 어댑터 위에서 **고치지 않은** 게이트가 어떻게 판정하는가 — 범위는 열리지만 시작 시각·복원 검사가 여전히 막는다."""
+    fake = FakeNcp()
+    fake.servers["1"] = server(1)
+    fake.servers["2"] = server(2, name="sg-other")
+    fake.storages["6"] = storage(6, name="sg-free")
+    tags = FakeRM([rm_item(1, {"env": "test"})])                  # 서버 1만 태그가 있다(서버 2는 태그 없음, 볼륨은 이름을 모르는 종류)
+    cloud = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=rm(tags))
+    assert {r.id: r.tags for r in cloud.list_inventory()} == {"1": {"env": "test"}, "2": {}, "6": {}}
+    d1, d2 = _gate(cloud, "1"), _gate(cloud, "2")
+    assert (d1.verdict, d1.code) == (Verdict.HOLD, "start_time_unknown")     # 범위 안으로 들어왔고, 다음 관문(시작 시각 ⬜)에서 보류
+    assert (d2.verdict, d2.code) == (Verdict.DENY, "out_of_scope")           # 태그 없음 = 범위 밖
+    assert not fake.mutations

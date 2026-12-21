@@ -2,27 +2,34 @@
 
 **지원 범위는 여전히 AWS다.** 이 모듈은 「NCP에서도 같은 게이트가 도는가」를 가늠하는 **탐침**이고 「NCP 지원」이 아니다(`gcp_cloud`와 같은 위치).
 실제 NCP를 한 번도 부르지 않았다 — 모든 사양은 공개 API 문서(2026-12-21 읽음)에서 옮겼고, 아래 ⬜는 **문서에 없거나 실제 호출로 확인하지 못한 것**이다.
+(이름: 문서는 서명 헤더를 `x-ncp-apigw-signature-v2`라 하고 공개 Python SDK는 `-v1`을 쓴다 — 문서 쪽을 따랐다 ⬜.)
 
 지원하는 종류: 서버(`instance`)·블록 스토리지(`volume`)·블록 스토리지 스냅샷(`snapshot`). 그 밖(공인 IP·NIC·NAS·이미지·DB·로그 그룹·함수)은 없다.
-바꾸는 호출은 서버 **중지·반납**과 블록 스토리지 **삭제**뿐이다. 시작·스냅샷 만들기/지우기·태그·만들기·복원 검사는 `NotSupported`다 —
-해당 API 이름·파라미터를 문서에서 읽지 못했으므로 추측해 부르지 않는다 ⬜.
+바꾸는 호출은 서버 **중지·반납**, 블록 스토리지 **삭제**, 블록 스토리지 스냅샷 **삭제**뿐이다. 시작·스냅샷 만들기·태그 쓰기·만들기·복원 검사는 `NotSupported`다 —
+스냅샷 만들기·복원은 API 이름·파라미터는 문서에 있으나(`createBlockStorageSnapshotInstance`·`createBlockStorageInstance`의 `blockStorageSnapshotInstanceNo`),
+**태그를 만들 때 지정할 수 없고**(Resource Manager POST로 따로 붙여야 하며 NRN이 필요하다) 복원은 KVM 구성 파라미터·비용이 확인되지 않았다 ⬜ — 게이트는 만드는 쪽에 항상 태그를 싣는다.
+태그를 **쓰는** 호출은 일부러 만들지 않았다: 태그가 정리 범위(`env=test`)를 정하므로 잘못 붙이면 범위가 넓어진다.
 
 안전 규칙(GCP 어댑터와 같은 구조, DEC-006 보탬 3 — 우리가 만들지 않은 계정)
 - **가드**: `SERVER_GUARD_ALLOW_REAL_NCP=1`이고 접근 키·비밀 키가 있고 승인한 리전일 때만 만들어진다. 아니면 서명하기 전·네트워크를 부르기 전에 `NcpGuardError`.
   키 값은 `repr`·오류 메시지·기록 어디에도 내지 않는다.
-- **GET만 쓴다**: 문서가 서명 규칙을 GET 기준으로만 적었다(POST 서명 ⬜). 바꾸는 호출도 문서가 허용한 GET을 쓴다 — 응답이 유실되면 반영 여부를 모른다(`CloudTimeout`).
+- **Server API는 GET만 쓴다**: 문서가 가이드를 GET 기준으로 적었다. 바꾸는 호출도 문서가 허용한 GET을 쓴다 — 응답이 유실되면 반영 여부를 모른다(`CloudTimeout`).
+  Resource Manager(`NcpResourceTags`)만 POST(JSON)다 — 서명 문자열에는 본문이 들어가지 않고 URI에는 쿼리가 없다(문서·SDK에서 읽은 해석 ⬜).
 - **이름 가드**: 바꾸는 호출은 자원의 **이름**이 `sg-`로 시작할 때만 한다. NCP 자원 ID는 숫자라서 이름을 먼저 읽어 확인한다(호출 전 거부, 1겹째).
 - **반납 보호**: 서버의 `isProtectServerTermination`·블록 스토리지의 `isReturnProtection`이 **거짓이 아니면**(켜짐·읽지 못함) 지우지 않는다(`NotPermitted`) — 이 어댑터는 보호를 켜지도 풀지도 않는다.
 - **끝까지 읽지 못한 목록을 전체로 쓰지 않는다**: NCP 목록은 `pageSize` 기본값이 1이라 안 주면 한 건만 온다 — 항상 명시하고, 전체 건수에 못 미치면 실패한다.
+  문서가 `pageNo`를 「첫 쪽은 0 또는 1」이라 적었으므로 **1부터** 센다(0으로 시작하면 1쪽이 첫 쪽과 같아 건이 겹칠 수 있다). 쪽 사이에 같은 번호가 다시 나오면 실패한다.
 - **리디렉션을 따라가지 않는다**(인증 헤더가 다른 곳으로 가지 않게).
 
 알려진 한계(게이트가 닫힌 쪽으로 읽는다)
-- 목록 응답에 **태그가 없다** → `tags={}`. Resource Manager로 태그를 합치는 일은 하지 않았다 ⬜.
+- 목록 응답에 **태그가 없다** → 기본은 `tags={}`. `NcpResourceTags`를 `tag_source`로 넘기면 Resource Manager(v1, POST)에서 읽어 합친다 —
+  서버(`VPCServer`/`Server`)만 상품·유형 이름이 문서에 있어 다른 종류는 `{}`(= 범위 밖, 닫힌 쪽)다 ⬜.
 - 서버 응답에 블록 스토리지 번호가, 블록 스토리지 응답에 연결 서버 번호가 없다 → 서버의 `volume_ids`는 서버마다 **필터 조회를 한 번 더** 해서 채우고(실패하면 목록이 실패 — 「볼륨 없음」으로 읽지 않는다),
   볼륨의 `attached_to`는 알 수 없어 `None`이다(`state`는 `ATTAC` → `in-use`).
 - 서버의 활동 신호는 읽지 않는다(`last_activity_at=None`) — 중지 직전 재확인은 `activity_unknown`으로 보류한다.
 - 블록 스토리지의 반납 보호는 모델(`Volume`)에 필드가 없어 **게이트가 보지 못한다** — 어댑터의 `delete`가 직접 거부한다(핵심 모델 변경 ⬜).
-- 응답의 `totalRows`가 전체 건수인지 쪽 건수인지 문서가 말하지 않는다 ⬜ — 쪽이 꽉 찼으면 다음 쪽을 읽고, 짧은 쪽이 오면 `totalRows`와 맞는지 확인한다.
+- `totalRows`는 문서가 「페이징 처리 요청의 경우 전체 개수」라 적었다(확정, 실호출 ⬜) — 쪽이 꽉 찼으면 다음 쪽을 읽고, 짧은 쪽이 오면 `totalRows`와 맞는지 확인한다.
+- 서버의 `uptime`은 문서가 「업타임」이라고만 적고 뜻을 정의하지 않는다(예시에서 `createDate`보다 뒤) — 마지막 시작 시각으로 쓸 근거가 없어 매핑하지 않았다 ⬜.
 - 블록 스토리지 `blockStorageSize`의 단위를 문서가 말하지 않는다(예시 값 10737418240) ⬜ — 2^30 이상이면 바이트로 보고 GiB로 바꾼다."""
 from __future__ import annotations
 
@@ -70,7 +77,7 @@ class NcpGuardError(ValueError):
     """가드가 막았다(승인 표시·키·리전). 네트워크를 부르기 전에 난다. 메시지에 키 값을 넣지 않는다."""
 
 
-Transport = Callable[[str, str, "dict[str, str]", float], "tuple[int, dict[str, Any]]"]
+Transport = Callable[..., "tuple[int, dict[str, Any]]"]      # (method, url, headers, timeout[, body]) — 본문은 POST(Resource Manager)에서만 넘긴다
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -85,9 +92,9 @@ class _NetError(Exception):
     """응답을 받지 못했다(연결·시간 초과). 요청이 반영됐는지는 모른다."""
 
 
-def http_transport(method: str, url: str, headers: dict[str, str], timeout: float) -> tuple[int, dict[str, Any]]:
+def http_transport(method: str, url: str, headers: dict[str, str], timeout: float, body: bytes | None = None) -> tuple[int, dict[str, Any]]:
     """기본 전송. 상태 코드와 JSON 본문을 돌려주고 HTTP 오류도 예외로 던지지 않는다(어댑터가 분류한다). 리디렉션은 따라가지 않고 그 상태 코드를 돌려준다."""
-    req = urllib.request.Request(url, method=method, headers=headers)
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with _OPENER.open(req, timeout=timeout) as r:
             raw = r.read(MAX_BODY + 1)
@@ -164,7 +171,7 @@ def _gb(value: Any) -> int:
 
 
 def _error_code(data: Any) -> str:
-    """오류 본문의 코드. 문서마다 모양이 둘이다 — `error.errorCode`(공통)와 `responseError.returnCode`·`…Response.returnCode`(Server). 메시지는 읽지 않는다."""
+    """오류 본문의 코드. 문서마다 모양이 셋이다 — `error.errorCode`(공통 오류 문서)·`responseError.returnCode`·`…Response.returnCode`(Server)·`status.code`(공통 레거시). 메시지는 읽지 않는다."""
     if not isinstance(data, dict):
         return ""
     err = data.get("error")
@@ -173,6 +180,9 @@ def _error_code(data: Any) -> str:
     resp = data.get("responseError")
     if isinstance(resp, dict):
         return str(resp.get("returnCode", ""))
+    st = data.get("status")                                # 공통 레거시 응답 모양(`status.code` — 성공 예시가 20000)
+    if isinstance(st, dict) and "code" in st:
+        return str(st["code"])
     for v in data.values():
         if isinstance(v, dict) and "returnCode" in v:
             return str(v["returnCode"])
@@ -203,7 +213,7 @@ class NcpCloud:
                  timeout: float = 30.0, op_timeout: float = 300.0, sleep: Callable[[float], None] = time.sleep,
                  monotonic: Callable[[], float] = time.monotonic,
                  tag_source: Callable[[str, str], dict[str, str]] | None = None) -> None:
-        """`tag_source(종류, 번호)`: 목록 응답에 없는 태그를 채우는 이음매(Resource Manager 연결이 들어올 자리 ⬜). 없으면 태그는 비어 있다.
+        """`tag_source(종류, 번호)`: 목록 응답에 없는 태그를 채우는 이음매(`NcpResourceTags`가 Resource Manager에서 읽는다). 없으면 태그는 비어 있다.
         읽지 못하면 **예외를 내야 한다** — 빈 사전을 돌려주면 「태그 없음」으로 읽힌다."""
         if not isinstance(config, NcpConfig) or config.guard is not _GUARDED:
             raise NcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
@@ -237,15 +247,22 @@ class NcpCloud:
             raise _classify(400, {"responseError": {"returnCode": body.get("returnCode", "")}}, mutating)
         return body
 
-    def _list(self, op: str, root: str, key: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    def _list(self, op: str, root: str, key: str, params: dict[str, Any] | None = None, ident: str | None = None) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
-        for page in range(MAX_PAGES):
+        seen: set[str] = set()
+        for page in range(1, MAX_PAGES + 1):               # 1부터: 문서가 「첫 쪽은 0 또는 1」이라 0으로 시작하면 1쪽이 겹칠 수 있다
             body = self._get_body(op, root, {**(params or {}), "pageNo": page, "pageSize": PAGE_SIZE})
             got = body.get(key, [])
             total = body.get("totalRows")
             if not isinstance(got, list) or not isinstance(total, int) or isinstance(total, bool):
                 raise CloudUnavailable("bad_response")
-            items.extend(x for x in got if isinstance(x, dict))
+            rows = [x for x in got if isinstance(x, dict)]
+            if ident is not None:
+                ids = [str(x.get(ident, "")) for x in rows]
+                if len(set(ids)) != len(ids) or seen & set(ids):
+                    raise CloudUnavailable("list_duplicate")   # 쪽이 겹쳤거나 쪽 번호를 무시했다 — 건수를 믿을 수 없다
+                seen.update(ids)
+            items.extend(rows)
             if len(got) < PAGE_SIZE:                       # 짧은 쪽 = 마지막 쪽. 전체 건수에 못 미치면 잘린 것이다
                 if len(items) < total:
                     raise CloudUnavailable("list_truncated")
@@ -265,7 +282,7 @@ class NcpCloud:
 
     def _raw_list(self, kind: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         op, root, key, num, _flt, _name = self._KINDS[kind]
-        rows = self._list(op, root, key, params)
+        rows = self._list(op, root, key, params, ident=num)
         if any(not _ID.fullmatch(str(r.get(num, ""))) for r in rows):
             raise CloudUnavailable("bad_response")         # 번호를 읽을 수 없는 자원은 어느 자원을 가리키는지 모른다
         return rows
@@ -409,15 +426,22 @@ class NcpCloud:
             self._get_body("deleteBlockStorageInstances", "deleteBlockStorageInstancesResponse", {"blockStorageInstanceNoList.1": resource_id},
                            mutating=True)
             self._wait("volume", resource_id, lambda r: r is None)
+        elif k == "snapshot":
+            d = self._guarded("snapshot", resource_id)     # 스냅샷에는 반납 보호가 없다(문서에 없음) — 이름 가드와 완료 상태만 본다
+            if _code(d, "blockStorageSnapshotInstanceStatus") != "CREAT":
+                raise ResourceInUse("snapshot_busy")       # 만드는 중(INIT)이면 건드리지 않는다
+            self._get_body("deleteBlockStorageSnapshotInstances", "deleteBlockStorageSnapshotInstancesResponse",
+                           {"blockStorageSnapshotInstanceNoList.1": resource_id}, mutating=True)
+            self._wait("snapshot", resource_id, lambda r: r is None)   # 서버 이미지에 쓰인 KVM 스냅샷은 서비스가 거부한다(문서) — 오류 코드로 실패한다
         else:
-            raise NotSupported(k)                          # 스냅샷 삭제 API는 문서에서 읽지 못했다 ⬜
+            raise NotSupported(k)
 
     # ---- 지원하지 않는 것 --------------------------------------------------------------------------
     def start(self, resource_id: str) -> None:
         raise NotSupported("start")                        # 시작 API 문서를 읽지 못했다 ⬜
 
     def set_tag(self, resource_id: str, key: str, value: str) -> None:
-        raise NotSupported("tags")                         # Resource Manager 태그는 POST 서명 규칙이 필요하다 ⬜
+        raise NotSupported("tags")                         # 태그를 쓰면 정리 범위가 바뀐다 — 읽기(`NcpResourceTags`)만 만들었다
 
     def create(self, spec: Any) -> str:
         raise NotSupported("create")
@@ -463,6 +487,82 @@ class NcpCloud:
 
     def db_restore_check_status(self, task_id: str) -> RestoreCheck:
         raise NotSupported("db")
+
+
+# ---- Resource Manager 태그 읽기(POST) ----------------------------------------------------------------
+RM_HOST = "https://resourcemanager.apigw.ntruss.com"
+RM_RESOURCES = "/api/v1/resources"                       # v1(운영 호스트). v2는 문서 예시가 beta 호스트뿐이라 쓰지 않았다 ⬜
+RM_PAGE_SIZE = 100                                       # v1 문서 1~100
+RM_TYPES: dict[str, tuple[str, str]] = {"instance": ("VPCServer", "Server")}   # 종류 → (상품, 유형). 문서 예시에 서버만 있다 — 블록 스토리지·스냅샷 이름은 ⬜(없으면 태그 `{}`)
+
+
+class NcpResourceTags:
+    """`NcpCloud(tag_source=…)`에 넘기는 태그 읽기. 번호 하나의 태그를 Resource Manager에서 **그때그때** 읽는다(캐시 없음 — 태그를 지운 직후의 오래된 값으로 판정하지 않는다).
+
+    - 상품·유형·번호가 **모두** 맞는 항목만 쓴다(필터를 서비스가 무시해도 엉뚱한 자원의 태그를 읽지 않는다). 번호 공간이 종류마다 따로라 유형까지 맞춰야 한다.
+    - 같은 자원이 둘 이상이거나 같은 태그 키(대소문자 무시, NCP가 구분하지 않는다)가 겹치면 실패한다. 끝까지 읽지 못해도 실패한다.
+    - 이름을 모르는 종류, 또는 Resource Manager에 아직 안 보이는 자원은 `{}`다 — 태그 없음 = 범위 밖이라 **닫힌 쪽**이다(삭제는 `env` 태그가 있어야 열린다).
+    - 읽기만 한다. 태그를 붙이거나 지우지 않는다."""
+
+    def __init__(self, config: NcpConfig, *, transport: Transport | None = None, clock: Callable[[], float] = time.time, timeout: float = 30.0,
+                 types: dict[str, tuple[str, str]] | None = None) -> None:
+        if not isinstance(config, NcpConfig) or config.guard is not _GUARDED:
+            raise NcpGuardError("가드를 거친 설정이 필요합니다(config_from_env로 만든다).")
+        self.cfg, self._transport, self._clock, self.timeout = config, transport or http_transport, clock, timeout
+        self._types = dict(RM_TYPES if types is None else types)
+
+    def __repr__(self) -> str:
+        return f"NcpResourceTags(region={self.cfg.region!r})"
+
+    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+        ts = str(int(self._clock() * 1000))
+        headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
+                   "x-ncp-apigw-signature-v2": sign("POST", RM_RESOURCES, ts, self.cfg.access_key, self.cfg.secret_key),   # 쿼리 없음·본문은 서명하지 않는다
+                   "Accept": "application/json", "Content-Type": "application/json"}
+        try:
+            status, data = self._transport("POST", RM_HOST + RM_RESOURCES, headers, self.timeout, json.dumps(payload).encode("utf-8"))
+        except _NetError:
+            raise CloudTimeout("network") from None
+        if not 200 <= status < 300:
+            raise _classify(status, data, False)
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list) or not isinstance(data.get("hasMore"), bool):
+            raise CloudUnavailable("bad_response")
+        return data
+
+    def __call__(self, kind: str, resource_id: str) -> dict[str, str]:
+        wanted = self._types.get(kind)
+        if wanted is None:
+            return {}
+        if not _ID.fullmatch(resource_id or ""):
+            raise CloudUnavailable("bad_id")
+        product, rtype = wanted
+        mine: list[dict[str, Any]] = []
+        for page in range(MAX_PAGES):
+            data = self._post({"regionCode": self.cfg.region, "productName": product, "resourceType": rtype, "resourceId": resource_id,
+                               "page": page, "size": RM_PAGE_SIZE})
+            mine += [i for i in data["items"] if isinstance(i, dict) and str(i.get("resourceId", "")) == resource_id
+                     and i.get("productName") == product and i.get("resourceType") == rtype]
+            if not data["hasMore"]:
+                break
+        else:
+            raise CloudUnavailable("tags_truncated")
+        if len(mine) > 1:
+            raise CloudUnavailable("tags_ambiguous")
+        if not mine:
+            return {}
+        raw = mine[0].get("tag", [])
+        if not isinstance(raw, list):
+            raise CloudUnavailable("bad_response")
+        tags: dict[str, str] = {}
+        seen: set[str] = set()
+        for t in raw:
+            if not isinstance(t, dict) or not isinstance(t.get("tagKey"), str) or not isinstance(t.get("tagValue"), str):
+                raise CloudUnavailable("bad_response")
+            if t["tagKey"].lower() in seen:
+                raise CloudUnavailable("tags_conflict")
+            seen.add(t["tagKey"].lower())
+            tags[t["tagKey"]] = t["tagValue"]
+        return tags
 
 
 def ncp_identity_users(cloud: Any, role_id: str) -> list[str]:
