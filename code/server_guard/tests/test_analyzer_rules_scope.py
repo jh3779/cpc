@@ -71,7 +71,7 @@ def test_a_spring_boot_main_class_with_build_gradle_is_a_web_app(tmp_path):
 
 
 def test_a_pom_xml_with_a_spring_boot_main_class_is_a_web_app(tmp_path):
-    pom = "<project><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>\n"
+    pom = "<project><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>\n"
     p = analyze_rules(put(tmp_path, {"pom.xml": pom, "src/main/java/com/example/demo/DemoApplication.java": SPRING_MAIN}))
     assert (p.kind, p.runtime, p.framework) == ("web_app", "java", "spring")
 
@@ -223,21 +223,22 @@ def test_a_file_listing_cut_at_the_cap_blocks_the_static_verdict(tmp_path):
 
 # ---- Spring 의존성 줄의 주석(D-090 보완) ----
 def test_a_commented_out_spring_web_dependency_in_build_gradle_is_not_a_framework_signal(tmp_path):
+    """주석 처리된 웹 의존성은 프레임워크 근거도, 웹 앱 근거도 아니다(D-132 — 웹 의존성이 없는 Spring Boot는 배치·명령줄 앱일 수 있어 unknown)."""
     gradle = "dependencies {\n    implementation 'org.springframework.boot:spring-boot-starter'\n    // implementation 'org.springframework.boot:spring-boot-starter-web'\n}\n"
     p = analyze_rules(put(tmp_path, {"build.gradle": gradle, "src/main/java/a/App.java": SPRING_MAIN}))
-    assert (p.kind, p.runtime, p.framework) == ("web_app", "java", "unknown")
+    assert (p.kind, p.runtime, p.framework) == ("unknown", "unknown", "unknown")
 
 
 def test_a_spring_web_dependency_inside_a_gradle_block_comment_is_not_a_framework_signal(tmp_path):
     gradle = "dependencies {\n    /*\n    implementation 'org.springframework.boot:spring-boot-starter-web'\n    */\n}\n"
     p = analyze_rules(put(tmp_path, {"build.gradle.kts": gradle, "src/main/java/a/App.java": SPRING_MAIN}))
-    assert p.framework == "unknown"
+    assert (p.kind, p.framework) == ("unknown", "unknown")  # 주석 속 웹 의존성은 웹 앱 근거도 아니다(D-132)
 
 
 def test_a_spring_web_dependency_inside_an_xml_comment_in_pom_xml_is_not_a_framework_signal(tmp_path):
-    pom = "<project><dependencies>\n<!--\n<dependency><artifactId>spring-boot-starter-web</artifactId></dependency>\n-->\n</dependencies></project>\n"
+    pom = "<project><dependencies>\n<!--\n<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>\n-->\n</dependencies></project>\n"
     p = analyze_rules(put(tmp_path, {"pom.xml": pom, "src/main/java/a/App.java": SPRING_MAIN}))
-    assert p.framework == "unknown"
+    assert (p.kind, p.framework) == ("unknown", "unknown")  # 주석 속 웹 의존성은 웹 앱 근거도 아니다(D-132)
 
 
 def test_the_framework_evidence_is_the_original_dependency_line(tmp_path):
