@@ -800,9 +800,12 @@ def start_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froz
     return start_target_denial(cloud, resource_id, power_marks(audit_entries), scope=scope)
 
 
-def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
+def execute_delete(
+    *, cloud: Any, ledger: Ledger, intents: IntentLog,
+    reserve_dispatch: Callable[[], bool] | None = None, **gate: Any,
+) -> ExecResult:
     alog = gate.get("audit")
-    result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, **gate)
+    result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, reserve_dispatch=reserve_dispatch, **gate)
     notable = result.status == "UNKNOWN" or (                    # EXECUTED는 _execute_delete가 의도를 확정하기 **전에** 이미 남겼다
         result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use", "not_permitted", "call_outcome_unknown")
         and "approval_claimed" not in result.decision.reasons) or (
@@ -815,7 +818,10 @@ def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: An
     return result
 
 
-def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
+def _execute_delete(
+    *, cloud: Any, ledger: Ledger, intents: IntentLog,
+    reserve_dispatch: Callable[[], bool] | None = None, **gate: Any,
+) -> ExecResult:
     alog = gate.pop("audit", None)   # 선택: AuditLog. 있으면 판정·실행을 기록한다
     approval: Approval | None = gate.get("approval")
     rid0 = gate["resource_id"]
@@ -838,6 +844,9 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
         return ExecResult("DENIED", Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)))  # 다른 실행이 먼저 썼거나 진행 중
     call_time = gate["now"].isoformat() if gate.get("now") is not None else ""
     try:
+        if reserve_dispatch is not None and not reserve_dispatch():
+            intents.release(approval.request_id)
+            return ExecResult("HELD", Decision(Verdict.HOLD, "expiry_changed", ("expiry_changed",)))
         marked = intents.dispatching(approval.request_id, call_time)   # **호출 직전** 표시(와 시각) — 디스크에 저장된 뒤에만 아래 호출로 간다(저장하지 못하면 호출하지 않는다)
     except BaseException:
         try:
