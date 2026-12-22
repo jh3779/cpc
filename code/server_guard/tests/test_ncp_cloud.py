@@ -569,9 +569,14 @@ def test_a_wait_that_can_only_read_errors_ends_as_an_unknown_outcome():
     (500, {}, True, CloudTimeout),
     (429, {"error": {"errorCode": "410"}}, True, CloudTimeout),
     (302, {}, True, CloudTimeout),
-    (400, {"responseError": {"returnCode": "21001", "returnMessage": "protected"}}, True, NotPermitted),
-    (400, {"responseError": {"returnCode": "24073"}}, True, ResourceInUse),
-    (400, {"terminateServerInstancesResponse": {"returnCode": "10501"}}, True, ResourceInUse),
+    (400, {"responseError": {"returnCode": "1101007", "returnMessage": "return protection status is set"}}, True, NotPermitted),   # 2026-12-22 실호출: 반납 보호(실행 중·정지 모두)
+    (400, {"responseError": {"returnCode": "3001008"}}, True, ResourceInUse),                                                    # 2026-12-22 실호출: 스토리지를 조작하는 중
+    (400, {"terminateServerInstancesResponse": {"returnCode": "1101007"}}, True, NotPermitted),                                  # 코드가 응답 이름 아래에 와도 같다
+    (400, {"responseError": {"returnCode": "21001"}}, True, Rejected),                    # Classic 문서의 코드 — VPC에서는 다른 뜻일 수 있어 특별 취급하지 않는다(일반 거절)
+    (400, {"responseError": {"returnCode": "24073"}}, True, Rejected),
+    (400, {"responseError": {"returnCode": "10501"}}, True, Rejected),
+    (400, {"responseError": {"returnCode": "1101064"}}, True, Rejected),                  # 관측: Micro를 시간 요금제로 생성 — 반납과 무관한 거절은 일반 거절
+    (400, {"responseError": {"returnCode": "1101006"}}, True, Rejected),                  # 관측: 이미 같은 반납 보호 상태
     (400, {"responseError": {"returnCode": "99999"}}, True, Rejected),              # 읽을 수 있는 숫자 코드로 거절 — 반영되지 않았다(성공도 「모름」도 아니다)
     (400, {}, True, CloudUnavailable),
 ])
@@ -592,7 +597,7 @@ def test_http_responses_are_classified_into_port_errors(status, body, mutating, 
 def test_a_success_status_with_an_error_code_or_an_unreadable_body():
     cloud, fake, _ = make()
     fake.servers["1"] = server(1)
-    fake.raw_ok["terminateServerInstances"] = {"terminateServerInstancesResponse": {"returnCode": "21001"}}
+    fake.raw_ok["terminateServerInstances"] = {"terminateServerInstancesResponse": {"returnCode": "1101007"}}
     with pytest.raises(NotPermitted):                            # 200이어도 returnCode가 0이 아니면 실패다
         cloud.delete("1")
     fake.raw_ok["terminateServerInstances"] = {"unexpected": True}
@@ -1676,3 +1681,18 @@ def test_the_real_transport_refuses_a_body_over_the_cap(monkeypatch):
         assert http_transport("GET", url + "/x", {}, 5.0) == (502, {})                      # 잘라 읽은 본문으로 판정하지 않는다
     finally:
         close()
+
+
+def test_a_stop_refused_because_the_volume_is_still_being_worked_on_is_read_as_in_use_not_as_a_plain_rejection():
+    # 2026-12-22 실호출: 생성 직후(볼륨 `OPTMZ`) 정지가 HTTP 400·코드 3001008로 거절됐다 — 지금은 안 되고 나중에 다시 해야 하는 거절이다
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1, status="RUN")                  # 켜진 서버(이미 멈춘 서버는 호출 없이 끝난다)
+    fake.fail["stopServerInstances"] = (400, {"responseError": {"returnCode": "3001008", "returnMessage": "storage is being manipulated"}})
+    with pytest.raises(ResourceInUse) as e:
+        cloud.stop("1")
+    assert type(e.value) is ResourceInUse and mutated(fake) == ["stopServerInstances"]       # 호출은 나갔고 서비스가 거절했다
+
+
+def test_the_classic_codes_are_not_special_in_vpc():
+    from server_guard import ncp_cloud
+    assert ncp_cloud._PROTECTED_CODES == frozenset({"1101007"}) and ncp_cloud._IN_USE_CODES == frozenset({"3001008"})
