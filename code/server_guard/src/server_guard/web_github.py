@@ -39,6 +39,7 @@ _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _FULL_NAME = re.compile(r"(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/(?P<repo>[A-Za-z0-9_.-]{1,100})")
 _API_VERSION = "2022-11-28"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+COMPARE_FILES_PER_PAGE = 100                    # 비교 응답 한 쪽의 파일 수. 이 수에 닿으면 「더 있을 수 있다」고 본다
 
 
 class RepoError(Exception):
@@ -111,6 +112,10 @@ class RepoSource(Protocol):
     def head_commit(self, full_name: str, branch: str, *, token: str | None) -> str: ...
 
     def download(self, full_name: str, dest: Path, *, token: str | None, ref: str | None = None) -> None: ...
+
+
+class RepoCompareSource(Protocol):
+    def changed_files(self, full_name: str, base: str, head: str, *, token: str | None) -> tuple[list[str], bool]: ...
 
 
 class UrllibRepoSource:
@@ -199,6 +204,23 @@ class UrllibRepoSource:
         if not _COMMIT.fullmatch(sha):
             raise RepoError(502, "GitHub가 커밋을 알려 주지 않았어요.")
         return sha
+
+    def changed_files(self, full_name: str, base: str, head: str, *, token: str | None) -> tuple[list[str], bool]:
+        """두 커밋 사이에 바뀐 파일 경로(이름이 바뀐 파일은 옛 경로도)와 「잘렸을 수 있음」 여부. `api.github.com` 고정, 커밋은 40자리만 받는다."""
+        if not valid_full_name(full_name) or not _COMMIT.fullmatch(base or "") or not _COMMIT.fullmatch(head or ""):
+            raise RepoError(400, "저장소 이름이나 커밋이 올바르지 않아요.")
+        data = self._json(f"{API_ROOT}/repos/{full_name}/compare/{base}...{head}?per_page={COMPARE_FILES_PER_PAGE}", token)
+        files = data.get("files") if isinstance(data, dict) else None
+        if not isinstance(files, list):
+            raise RepoError(502, "GitHub 응답 형식이 예상과 달라요.")
+        paths: list[str] = []
+        for item in files:
+            if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
+                raise RepoError(502, "GitHub 응답 형식이 예상과 달라요.")
+            paths.append(item["filename"])
+            if isinstance(item.get("previous_filename"), str):
+                paths.append(item["previous_filename"])
+        return paths, len(files) >= COMPARE_FILES_PER_PAGE
 
     def download(self, full_name: str, dest: Path, *, token: str | None, ref: str | None = None) -> None:
         if not valid_full_name(full_name) or (ref is not None and not _COMMIT.fullmatch(ref)):
