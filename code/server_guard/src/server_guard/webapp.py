@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from .analyzer_rules import analyze_rules
+from .provision_plan import DEFAULT_TTL_DAYS
 from .audit import AuditLog
 from .cleanup_demo import CleanupDemo, run_cleanup_demo
 from .clock import SimClock
@@ -92,7 +93,7 @@ class WebApp:
         self.state.profile = profile
         design = suggest_design(profile)
         self.state.design_text = json.dumps(design, ensure_ascii=False, indent=2) if design else json.dumps(
-            {"project": profile["project"], "ttl_days": 7, "access": "ssm", "resources": [{"kind": "log_group", "params": {"retention_days": 14}}]},
+            {"project": profile["project"], "ttl_days": DEFAULT_TTL_DAYS, "access": "ssm", "resources": [{"kind": "log_group", "params": {"retention_days": 14}}]},
             ensure_ascii=False, indent=2)
 
     def prepare(self, design_text: str, owner: str, purpose: str) -> None:
