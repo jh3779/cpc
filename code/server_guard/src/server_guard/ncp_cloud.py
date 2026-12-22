@@ -292,6 +292,38 @@ def _error_code(data: Any) -> str:
     return ""
 
 
+_LONG_NUMBER = re.compile(r"[0-9]{6,}")                   # 자원·계정 번호
+_LONG_TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{16,}")        # 키·토큰·긴 이름 — 서비스가 되돌려 보내는 값이 출력에 새지 않게
+SHAPE_MAX = 800
+
+
+def _shape_key(k: Any) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "?", str(k))[:60]
+
+
+def _shape(v: Any, depth: int) -> str:
+    if isinstance(v, dict):
+        if depth >= 3:
+            return "{…}"
+        return "{" + ", ".join(f"{_shape_key(k)}: {_shape(x, depth + 1)}" for k, x in list(v.items())[:12]) + "}"
+    if isinstance(v, list):
+        if depth >= 3:
+            return "[…]"
+        return "[" + ", ".join(_shape(x, depth + 1) for x in v[:3]) + (f", …(+{len(v) - 3}건)" if len(v) > 3 else "") + "]"
+    if isinstance(v, (bool, int, float)) or v is None:
+        return _LONG_NUMBER.sub("<번호>", str(v))                  # 숫자·참거짓·없음은 따옴표 없이(문장과 구별)
+    text = "".join(ch if ch.isprintable() else " " for ch in str(v))
+    return '"' + _LONG_TOKEN.sub("<긴값>", _LONG_NUMBER.sub("<번호>", text))[:160] + '"'
+
+
+def error_shape(status: int, data: Any) -> str:
+    """거절·이상 응답의 **가린 요약** — 라이브 시험 도구가 원인을 볼 수 있게 한다(어댑터의 예외 메시지에는 쓰지 않는다: 메시지에는 자원 이름이 섞일 수 있고 실행기·기록이 읽는다).
+    모양(키)과 문장은 보이되 긴 숫자·긴 토큰은 가리고, 제어 문자는 공백으로, 깊이 3·길이 `SHAPE_MAX`로 자른다."""
+    body = _shape(data, 0) if isinstance(data, dict) and data else "빈 본문"
+    out = f"HTTP {status}: {body}"
+    return out if len(out) <= SHAPE_MAX else out[:SHAPE_MAX - 1] + "…"
+
+
 def _classify(status: int, data: Any, mutating: bool) -> CloudError:
     """HTTP 응답 → 포트 오류. 바꾸는 호출의 5xx·429·3xx는 **반영 여부 모름**(`CloudTimeout`) — 성공으로도 실패로도 세지 않는다."""
     code = error_code(data)
@@ -778,6 +810,7 @@ class NcpResourceTags:
         _check_config(config)
         self.cfg, self._transport, self._clock, self.timeout = config, transport or http_transport, clock, timeout
         self._types = dict(RM_TYPES if types is None else types)
+        self.last_error = ""                                  # 마지막 부착이 거절·이상이었을 때의 가린 응답 요약(`error_shape`) — 진단용, 예외 메시지에는 안 쓴다
 
     def __repr__(self) -> str:
         return f"NcpResourceTags(region={self.cfg.region!r})"
@@ -859,13 +892,17 @@ class NcpResourceTags:
                    "x-ncp-apigw-signature-v2": sign("POST", RM_TAGS, ts, self.cfg.access_key, self.cfg.secret_key),
                    "Accept": "application/json", "Content-Type": "application/json"}
         body = json.dumps({"nrnList": [{"nrn": nrn}], "tagKey": key, "tagValue": value}).encode("utf-8")
+        self.last_error = ""
         try:
             status, data = self._transport("POST", RM_HOST + RM_TAGS, headers, self.timeout, body)
         except NetError:
+            self.last_error = "network"
             raise CloudTimeout("network") from None
         if not 200 <= status < 300:
+            self.last_error = error_shape(status, data)
             raise _classify(status, data, True)
         if not isinstance(data, dict) or data.get("success") is not True:
+            self.last_error = error_shape(status, data)
             raise CloudTimeout("bad_response")
 
 

@@ -528,3 +528,97 @@ def test_tagging_a_server_makes_the_gate_see_it_in_scope():
     assert _gate(c).code == "out_of_scope"                                        # 태그가 없다 — 범위 밖
     c.set_tag("1", "env", "test")
     assert _gate(c).code != "out_of_scope"                                        # 태그를 붙이면 범위 안 — 이제 다른 검사가 판정한다
+
+
+# ---- 거절 본문 진단(`last_error`) — 예외 메시지는 그대로 두고, 라이브 도구만 읽는 가린 요약 ------------------------------
+def _attacher(status, body):
+    tags = NcpResourceTags(config_from_env(ENV), transport=lambda m, u, h, t, b=None: (status, body), clock=lambda: CLOCK)
+    return tags
+
+
+def test_a_refused_attach_leaves_a_masked_summary_of_the_response_body_for_the_live_tool_but_not_in_the_exception():
+    body = {"error": {"errorCode": "400", "message": "Invalid nrn Server/123456789 for acct 98765432", "details": "tagKey is required"}}
+    tags = _attacher(400, body)
+    with pytest.raises(Rejected) as ei:
+        tags.attach("nrn:PUB:VPC::acct:Server/123456789", "env", "test")
+    assert str(ei.value) == "http_400:400"                                      # 예외 메시지는 코드뿐(실행기·기록에 자원 이름이 새지 않는다)
+    seen = tags.last_error
+    assert seen.startswith("HTTP 400")
+    assert "errorCode" in seen and "tagKey is required" in seen and "Invalid nrn" in seen   # 모양과 문장은 보인다
+    assert "123456789" not in seen and "98765432" not in seen                    # 긴 숫자는 가린다
+    assert "123456789" not in repr(tags) and "tagKey is required" not in repr(tags)
+
+
+def test_an_unreadable_success_body_is_summarized_too_and_a_good_attach_clears_it():
+    tags = _attacher(200, {"unexpected": [1, 2]})
+    with pytest.raises(CloudTimeout):
+        tags.attach("nrn:x", "env", "test")
+    assert tags.last_error.startswith("HTTP 200") and "unexpected" in tags.last_error
+    tags._transport = lambda m, u, h, t, b=None: (200, {"success": True})
+    tags.attach("nrn:x", "env", "test")
+    assert tags.last_error == ""
+
+
+def test_a_network_failure_leaves_no_body_summary():
+    def boom(*a, **k):
+        raise NetError("Timeout")
+    tags = NcpResourceTags(config_from_env(ENV), transport=boom, clock=lambda: CLOCK)
+    with pytest.raises(CloudTimeout):
+        tags.attach("nrn:x", "env", "test")
+    assert tags.last_error == "network"
+
+
+@pytest.mark.parametrize("secret", [AK, "A" * 40, "abcdEFGH1234abcdEFGH1234"])
+def test_the_summary_never_carries_long_tokens_such_as_a_key_the_service_might_echo(secret):
+    tags = _attacher(400, {"error": {"errorCode": "400", "message": f"bad key {secret} here"}})
+    with pytest.raises(Rejected):
+        tags.attach("nrn:x", "env", "test")
+    assert secret not in tags.last_error and "bad key" in tags.last_error
+
+
+def test_the_summary_is_bounded_and_printable_whatever_the_service_sends():
+    huge = {"error": {"errorCode": "400", "message": "x" * 5000 + "\x00\x1b[31m\nline2", "list": list(range(500)),
+                      "deep": {"a": {"b": {"c": {"d": {"e": "too deep"}}}}}, ("k" * 300): "long key"}}
+    tags = _attacher(400, huge)
+    with pytest.raises(Rejected):
+        tags.attach("nrn:x", "env", "test")
+    s = tags.last_error
+    assert len(s) <= 800 and s.isprintable() and "\x1b" not in s and "\n" not in s
+    assert "too deep" not in s                                                  # 깊이 제한
+
+
+def test_a_non_dict_or_empty_body_is_summarized_as_such():
+    from server_guard.port import CloudError
+    for body in ({}, []):
+        tags = _attacher(400, body)
+        with pytest.raises(CloudError):
+            tags.attach("nrn:x", "env", "test")
+        assert tags.last_error.startswith("HTTP 400") and "빈 본문" in tags.last_error
+
+
+def _shape_of(body):
+    from server_guard.port import CloudError
+    tags = _attacher(400, body)
+    with pytest.raises(CloudError):
+        tags.attach("nrn:x", "env", "test")
+    return tags.last_error
+
+
+def test_every_bound_of_the_summary_holds_on_its_own():
+    words = ("word " * 100).strip()                                              # 긴 토큰이 아니라 공백 낀 긴 문장 — 값 길이 한도만 걸린다
+    one = _shape_of({"error": {"errorCode": "400", "message": words}})
+    assert 'message: "' + words[:160] + '"' in one and words[:161] not in one
+    keys = _shape_of({f"k{i:02d}": "v" for i in range(20)})
+    assert "k11" in keys and "k12" not in keys                                   # 키는 12개까지
+    items = _shape_of({"list": ["a", "b", "c", "d", "e", "f"]})
+    assert '"c"' in items and '"d"' not in items and "(+3건)" in items          # 목록은 3건까지, 나머지는 건수만
+    wide = _shape_of({f"k{i:02d}": ("w " * 75).strip() for i in range(12)})      # 12 × 150자 — 전체 한도만 걸린다
+    assert len(wide) == 800 and wide.endswith("…")
+    odd = _shape_of({"bad key\n\x1b[": "v", "k" * 300: "v"})
+    assert "bad?key???:" in odd and "k" * 61 not in odd and odd.isprintable()    # 키는 안전한 글자 60자까지
+
+
+def test_null_and_boolean_values_are_shown_as_themselves_not_as_text():
+    s = _shape_of({"a": None, "b": True, "c": 7})
+    assert "a: None" in s and "b: True" in s and "c: 7" in s and 'a: "None"' not in s
+    assert "<번호>" in _shape_of({"n": 1234567890}) and "1234567890" not in _shape_of({"n": 1234567890})   # 긴 숫자는 숫자여도 가린다
