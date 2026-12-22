@@ -788,7 +788,7 @@ class NcpCloud:
 RM_HOST = "https://resourcemanager.apigw.ntruss.com"
 RM_RESOURCES = "/api/v1/resources"                       # v1(운영 호스트). v2는 문서 예시가 beta 호스트뿐이라 쓰지 않았다 ⬜
 RM_PAGE_SIZE = 100                                       # v1 문서 1~100
-RM_TAGS = "/api/v1/resource-tags"                        # v1 태그 부착(문서: `nrnList`·`tagKey`·`tagValue`, 같은 키는 값만 갱신, 응답 `{"success": true}`) — 2026-12-22 문서 읽음, 실호출 ⬜
+RM_TAGS = "/api/v1/resource-tags"                        # v1 태그 부착(문서: `nrnList`(문자열 배열)·`tagKey`·`tagValue`, 같은 키는 값만 갱신, 응답 `success`) — 첫 실호출은 객체 모양 `[{"nrn":…}]`으로 400(2026-12-22), 문서 예시의 문자열 배열로 바꿈 ⬜ 재확인
 _TAG_KEY = re.compile(r"[A-Za-z0-9_./=+@-]{1,128}")      # 문서: 1~128자, 특수 문자 `_ . / = + - @`
 _TAG_VALUE_MAX = 256                                     # 문서: 1~256자(허용 문자는 문서에 없다 — 눈에 보이는 문자만 보낸다)
 ACTIVITY_WINDOW = timedelta(days=89)                     # 이력 보관은 최대 90일(문서). 승인이 이보다 오래됐으면 앞쪽이 잘려 있어 「접속 없음」을 말할 수 없다
@@ -884,14 +884,14 @@ class NcpResourceTags:
         return tags
 
     def attach(self, nrn: str, key: str, value: str) -> None:
-        """`POST /api/v1/resource-tags` — 태그 하나를 NRN 하나에 **더한다**(같은 키는 값만 갱신, 떼는 호출은 이 클래스에 없다). 서명은 경로만(읽기와 같은 해석, 본문은 서명하지 않는다).
+        """`POST /api/v1/resource-tags` — 태그 하나를 NRN 하나에 **더한다**(본문의 `nrnList`는 NRN **문자열**의 배열)(같은 키는 값만 갱신, 떼는 호출은 이 클래스에 없다). 서명은 경로만(읽기와 같은 해석, 본문은 서명하지 않는다).
         실패 분류는 바꾸는 호출의 규칙: 읽을 수 있는 숫자 코드의 4xx는 `Rejected`, 5xx·429·응답 유실은 `CloudTimeout`(반영 여부 모름), 2xx인데 `{"success": true}`가 아니면 성공으로 읽지 않는다.
         입력 검사·이름 가드는 부르는 쪽(`NcpCloud.set_tag`)이 한다."""
         ts = str(int(self._clock() * 1000))
         headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
                    "x-ncp-apigw-signature-v2": sign("POST", RM_TAGS, ts, self.cfg.access_key, self.cfg.secret_key),
                    "Accept": "application/json", "Content-Type": "application/json"}
-        body = json.dumps({"nrnList": [{"nrn": nrn}], "tagKey": key, "tagValue": value}).encode("utf-8")
+        body = json.dumps({"nrnList": [nrn], "tagKey": key, "tagValue": value}).encode("utf-8")      # 문자열 배열 — 문서 curl 예시(필드 표는 객체처럼 읽히지만 예시가 실제 모양이다)
         self.last_error = ""
         try:
             status, data = self._transport("POST", RM_HOST + RM_TAGS, headers, self.timeout, body)
@@ -901,7 +901,8 @@ class NcpResourceTags:
         if not 200 <= status < 300:
             self.last_error = error_shape(status, data)
             raise _classify(status, data, True)
-        if not isinstance(data, dict) or data.get("success") is not True:
+        ok = isinstance(data, dict) and (data.get("success") is True or (isinstance(data.get("success"), str) and data["success"] == "true"))   # 문서 예시는 문자열 "true"
+        if not ok:
             self.last_error = error_shape(status, data)
             raise CloudTimeout("bad_response")
 

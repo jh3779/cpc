@@ -268,6 +268,7 @@ class WritableRM(FakeRM):
         self.attach_net_error = False
         self.visible = True                                   # 부착이 바로 읽기에 보이는가(False면 색인이 늦다)
         self.stored_value: str | None = None                  # 서비스가 받은 값과 다르게 저장한다(있으면 그 값으로)
+        self.success_value: object = True                     # 부착 응답의 `success` 값(문서 예시는 문자열 "true")
         self.break_reads_after_attach: int | bool = False     # 부착 뒤에는 읽기가 이 상태 코드로 실패한다(True는 500)
 
     def __call__(self, method, url, headers, timeout, body=None):
@@ -278,6 +279,9 @@ class WritableRM(FakeRM):
                 return 401, {"error": {"errorCode": "200"}}
             req = json.loads(body)
             self.attaches.append(req)
+            nrns = req.get("nrnList")
+            if not isinstance(nrns, list) or not nrns or any(not isinstance(n, str) for n in nrns):   # 문서 curl 예시는 문자열 배열이다 — 필드 표처럼 객체로 보내면 서비스가 못 읽는다
+                return 400, {"error": {"errorCode": "400", "message": " 'nrnList' cannot be empty."}}
             if self.attach_net_error:
                 raise NetError("Timeout")
             if self.attach_status != 200:
@@ -287,10 +291,10 @@ class WritableRM(FakeRM):
             if self.visible:
                 for entry in req["nrnList"]:
                     for item in self.items:
-                        if item["nrn"] == entry["nrn"]:
+                        if item["nrn"] == entry:
                             value = self.stored_value if self.stored_value is not None else req["tagValue"]
                             item["tag"] = [t for t in item["tag"] if t["tagKey"].lower() != req["tagKey"].lower()] + [{"tagKey": req["tagKey"], "tagValue": value}]
-            return 200, {"success": True}
+            return 200, {"success": self.success_value}
         if self.break_reads_after_attach and self.attaches:
             return (500 if self.break_reads_after_attach is True else self.break_reads_after_attach), {}
         return super().__call__(method, url, headers, timeout, body)
@@ -310,7 +314,7 @@ def tag_cloud(items=None, fake=None, **kw):
 def test_a_new_tag_is_attached_with_an_exact_signed_post_and_verified_by_reading_it_back():
     c, fake, wrm, _ = tag_cloud()
     c.set_tag("1", "env", "test")
-    assert wrm.attaches == [{"nrnList": [{"nrn": "nrn:PUB:VPC::acct:Server/1"}], "tagKey": "env", "tagValue": "test"}]
+    assert wrm.attaches == [{"nrnList": ["nrn:PUB:VPC::acct:Server/1"], "tagKey": "env", "tagValue": "test"}]
     assert c.get("1").tags == {"env": "test"}
     assert not fake.mutations                                                   # 서버 쪽 바꾸는 호출은 하나도 없다
 
@@ -318,7 +322,7 @@ def test_a_new_tag_is_attached_with_an_exact_signed_post_and_verified_by_reading
 def test_a_volume_can_be_tagged_too():
     c, _, wrm, _ = tag_cloud()
     c.set_tag("6", "env", "test")
-    assert wrm.attaches[0]["nrnList"] == [{"nrn": "nrn:PUB:VPC::acct:Storage/6"}] and c.get("6").tags == {"env": "test"}
+    assert wrm.attaches[0]["nrnList"] == ["nrn:PUB:VPC::acct:Storage/6"] and c.get("6").tags == {"env": "test"}
 
 
 def test_the_same_tag_again_sends_nothing():
@@ -434,7 +438,7 @@ def test_a_rejected_write_is_a_known_refusal_and_an_unclear_one_is_an_unknown_ou
     wrm3.attach_net_error = True
     with pytest.raises(CloudTimeout):
         c3.set_tag("1", "env", "test")
-    for bad in ({}, {"success": False}, {"success": "true"}, {"unexpected": 1}):
+    for bad in ({}, {"success": False}, {"success": "false"}, {"success": "True"}, {"success": 1}, {"success": None}, {"unexpected": 1}):
         c4, _, wrm4, _ = tag_cloud()
         wrm4.attach_body = bad
         with pytest.raises(CloudTimeout, match="bad_response"):                  # 2xx인데 성공이라고 말하지 않았다 — 읽어서 확인하기 전에 성공으로 읽지 않는다
@@ -515,7 +519,7 @@ def test_the_resource_tags_writer_signs_only_the_path_and_sends_the_nrn_it_was_g
     wrm = WritableRM([rm_item(1, {})])
     reader = NcpResourceTags(config_from_env(ENV), transport=wrm, clock=lambda: CLOCK)
     reader.attach("nrn:PUB:VPC::acct:Server/1", "env", "test")
-    assert wrm.attaches == [{"nrnList": [{"nrn": "nrn:PUB:VPC::acct:Server/1"}], "tagKey": "env", "tagValue": "test"}]
+    assert wrm.attaches == [{"nrnList": ["nrn:PUB:VPC::acct:Server/1"], "tagKey": "env", "tagValue": "test"}]
     assert ncp_cloud.RM_TAGS == RM_TAGS
 
 
@@ -622,3 +626,26 @@ def test_null_and_boolean_values_are_shown_as_themselves_not_as_text():
     s = _shape_of({"a": None, "b": True, "c": 7})
     assert "a: None" in s and "b: True" in s and "c: 7" in s and 'a: "None"' not in s
     assert "<번호>" in _shape_of({"n": 1234567890}) and "1234567890" not in _shape_of({"n": 1234567890})   # 긴 숫자는 숫자여도 가린다
+
+
+
+def test_the_documents_own_success_example_is_a_string_true_and_is_read_as_success_once_the_tag_reads_back():
+    c, _, wrm, _ = tag_cloud()
+    wrm.success_value = "true"                                                   # 문서 예시: "success": "true"
+    c.set_tag("1", "env", "test")
+    assert c.get("1").tags == {"env": "test"}
+
+
+def test_a_string_true_without_the_tag_ever_reading_back_is_still_not_a_success():
+    c, _, wrm, _ = tag_cloud()
+    wrm.success_value = "true"
+    wrm.visible = False
+    with pytest.raises(CloudTimeout, match="tag_unverified"):                    # 응답 모양이 아니라 다시 읽은 값이 성공을 정한다
+        c.set_tag("1", "env", "test")
+
+
+def test_the_nrn_list_is_a_list_of_plain_strings_as_in_the_documents_curl_example_never_objects():
+    c, _, wrm, _ = tag_cloud()
+    c.set_tag("1", "env", "test")
+    c.set_tag("6", "env", "test")
+    assert all(isinstance(n, str) for a in wrm.attaches for n in a["nrnList"]) and len(wrm.attaches) == 2
