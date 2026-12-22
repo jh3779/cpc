@@ -233,8 +233,9 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
             entries.append(f"{_c(s, 'serverInstanceStatus') or '?'}: uptime {_age_text(up)} · 모양 {_shape(s.get('uptime'))} "
                            f"(생성 {_age_text(made)})")          # 시각 값은 남기지 않고 지금으로부터의 경과 분만 — 정지·시작 전후를 견줄 수 있다
         more = f" · 그 밖 {len(servers) - 10}대는 생략" if len(servers) > 10 else ""
-        add("`uptime`의 뜻", "문서에 정의가 없어 마지막 시작 시각으로 쓰지 않는다",
-            f"{entries}{more} — 정지 상태에서 값이 바뀌지 않는지, 시작하면 시작 시각이 되는지는 시작·정지를 한 번 해 봐야 안다", BEYOND_READ)
+        add("`uptime`의 뜻", "문서에 정의가 없어 마지막 시작 시각으로 쓰지 않는다 — 2026-12-22 콘솔에서 정지→시작을 한 번 해 본 결과 "
+            "정지 중에는 값이 바뀌지 않고 시작하면 0분 전 근처로 리셋됐다(서버 안 재부팅·콘솔 재시작은 시험하지 않았다)",
+            f"{entries}{more} — 정지 전후·시작 직후의 경과 분을 견주면 같은 일을 볼 수 있다. 재부팅·재시작과 도구가 직접 일으킨 시작·정지는 따로 해 봐야 안다", BEYOND_READ)
     else:
         add("생성 시각 형식", "`2025-06-11T17:00:14+0900`", "서버가 없어 관측 못 함", UNOBSERVED)
 
@@ -329,7 +330,8 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
     # 9. 바꾸는 호출에서만 드러나는 가정 — 여기서는 보지 않는다
     for key, assumption in (("반납 보호·실행 중 거부의 오류 코드(VPC)", "21001·24073·10501 — Classic 문서 값, VPC 문서에 오류 표 없음"),
                             ("스냅샷 만들기·복원 검사", "KVM 구성(zoneCode·볼륨 종류)·비용·태그 부착 순서"),
-                            ("서버 마지막 시작 시각", "`uptime`이 시작 시각인지, 활동 이력에 시작 이벤트가 남는지는 시작·정지를 한 번 해 봐야 안다"),
+                            ("서버 마지막 시작 시각", "`uptime`이 시작 시각인지: 2026-12-22 콘솔 정지→시작 한 사이클에서 `uptime`이 활동 이력의 시작 이벤트와 같은 분으로 맞았다 — "
+                             "한 번의 관찰이고 재부팅·재시작은 시험하지 않았고 도구가 직접 일으킨 시작도 아니라 읽기 밖으로 둔다"),
                             ("반납한 서버가 목록에서 사라지는지", "어댑터는 목록에서의 부재만 「반납됨」으로 읽는다 — `TERMT` 상태로 계속 보이면 성공한 삭제도 모름(UNKNOWN)으로 남는다"),
                             ("바꾸는 호출의 응답·거절 모양", "접수 응답이 대상 번호를 담는지, 거절이 숫자 코드(HTTP 4xx 또는 200 + `returnCode`≠0)로 오는지 — 거절을 「호출 전 거절」로 읽는 근거")):
         add(key, assumption, "읽기만 하는 이 도구로는 볼 수 없다 — 시험 전용 자원이 생긴 뒤 별도 단계", BEYOND_READ)
@@ -358,7 +360,7 @@ def _activity_findings(cloud: NcpCloud, tracer: NcpActivityTracer | None, server
         if key not in newest or (age is not None and (newest[key] is None or age < newest[key])):       # 가장 최근(경과가 가장 짧은) 시각
             newest[key] = age
     names = [(n, c, f"최근 {_age_text(newest.get(n))}") for n, c in Counter(str(r.get("actionDisplayName"))[:60] for r in rows).most_common(40)]
-    f.append(Finding(f"{A}: 이벤트 이름", "서버 시작·정지·반납·블록 스토리지 삭제·스냅샷 이벤트 이름이 문서에 없다 → 이름을 보고 정한다",
+    f.append(Finding(f"{A}: 이벤트 이름", "서버 정지·시작 이벤트 이름은 2026-12-22 콘솔 시험에서 `Shutdown Server Instance`·`Start Server Instance`로 관측됐다. 반납·블록 스토리지 삭제·스냅샷 이벤트 이름은 문서에 없다 → 이름을 보고 정한다",
                      f"actionDisplayName(건수, 가장 최근 이벤트) {names} · actionResultType {sorted({str(r.get('actionResultType')) for r in rows})} · sourceType {sorted({str(r.get('sourceType')) for r in rows})}", INFO))
     shapes = sorted({_shape(r.get("eventDateTime")) for r in rows})
     f.append(Finding(f"{A}: 시각 형식", "ISO 8601, 콜론 있는 오프셋(`+09:00`), 소수 초는 없거나 1~9자리 — 문서 예시 `2020-05-06T14:30:00+09:00`에는 소수 초가 없지만 2026-12-22 실호출은 `.99`·`.999`를 돌려줬다",

@@ -876,6 +876,22 @@ def test_the_newest_event_age_is_shown_per_event_name():
     assert names.verdict == INFO
 
 
+def test_the_wording_records_what_one_console_stop_start_cycle_showed_and_what_it_did_not():
+    """2026-12-22 콘솔 정지→시작 한 사이클: 정지 중 uptime 고정, 시작하면 시작 이벤트와 같은 분으로 리셋. 그래도 도구는 「읽기 밖」으로 둔다."""
+    fs = check(world(), FakeRM(), FakeAT([at_row(777000, "Start Server Instance", days=1)]))
+    up = _by_key(fs, "`uptime`의 뜻")
+    last = _by_key(fs, "서버 마지막 시작 시각")
+    names = _by(fs, ": 이벤트 이름")
+    for f in (up, last):
+        assert f.verdict == BEYOND_READ                                                    # 사람이 콘솔에서 한 한 사이클이라 도구 판정은 그대로
+        assert "2026-12-22" in f.assumption + f.observed and "재부팅" in f.assumption + f.observed    # 관측한 날과 시험하지 않은 것을 함께 적는다
+    assert "정지 중" in up.assumption and "리셋" in up.assumption
+    assert "시작 이벤트와 같은 분" in last.assumption
+    assert "Shutdown Server Instance" in names.assumption and "Start Server Instance" in names.assumption
+    assert "반납" in names.assumption and "문서에 없다" in names.assumption                    # 정지·시작만 관측했고 반납·삭제·스냅샷 이름은 아직 모른다
+    assert names.verdict == INFO
+
+
 def test_a_finding_never_carries_control_characters_or_extra_lines():
     from server_guard.ncp_live import Finding, render
     f = Finding("키\n- [확인] **가짜**", "가정\r\n- [확인] x", "관측\n- [확인] **가짜 항목**\x1b[2J\x07 끝", CONFIRMED)
