@@ -1,7 +1,7 @@
 """기관 AWS 계정 연결의 자격 층(`org_aws`, D-137·D-117 ①·D-118 ④) 시험.
 
 지키는 것:
-- 연결 기록은 기관 설정 템플릿 v01이 만드는 모양(`<접두어>read|delete|tag` 역할 셋, 같은 계정, External ID 형식)만 받는다.
+- 연결 기록은 기관 설정 템플릿(v02)이 만드는 모양(`<접두어>read|delete|tag` 역할 셋, 같은 계정, External ID 형식)만 받는다.
 - 역할 맡기는 **주입받은 STS 클라이언트로만** 한다(주변 자격·기본 프로파일로 넘어가지 않는다). 어긋난 입력은 STS를 부르기 **전에** 막는다.
 - 읽기 역할에는 세션 태그를 붙이지 않고, 삭제·태그 역할에는 `provision-id`와 `<접두어>owner` 둘을 반드시 붙인다(템플릿 신뢰 정책·삭제 Deny와 같은 모양).
 - 맡은 결과의 계정·역할 이름이 요청과 다르면 임시 자격을 쓰지 않는다.
@@ -29,7 +29,7 @@ from server_guard.org_aws import (
 ACCT = "111122223333"
 OTHER = "444455556666"
 EXT = "Ab3_dEf-ghIjk.LmNoPqRs"           # 22자, 템플릿 AllowedPattern 안
-TEMPLATE_PATTERN = re.compile(r"^[A-Za-z0-9+=,.@:/_-]{16,128}$")   # CFN템플릿-기관설정-v01.json의 ExternalId AllowedPattern
+TEMPLATE_PATTERN = re.compile(r"^[A-Za-z0-9+=,.@:/_-]{16,128}$")   # CFN템플릿-기관설정-v02.json의 ExternalId AllowedPattern
 
 
 def _account(**over) -> OrgCloudAccount:
@@ -41,7 +41,7 @@ def _account(**over) -> OrgCloudAccount:
         read_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-read",
         delete_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-delete",
         tag_role_arn=f"arn:aws:iam::{ACCT}:role/cpc-tag",
-        template_version="org-setup-v01",
+        template_version="org-setup-v02",
     )
     fields.update(over)
     return OrgCloudAccount(**fields)
@@ -238,11 +238,11 @@ def test_module_has_no_default_sts_path():
 
 
 def test_shape_rules_match_the_org_setup_template():
-    """연결 기록의 규칙이 템플릿 v01의 매개변수·출력·역할 이름과 같다 — 템플릿이 바뀌면 여기서 먼저 깨진다."""
+    """연결 기록의 규칙이 템플릿 v02의 매개변수·출력·역할 이름과 같다 — 템플릿이 바뀌면 여기서 먼저 깨진다."""
     import json
     from pathlib import Path
     template = json.loads((Path(__file__).resolve().parents[3] / "docs" / "02_technical-design" / "policies"
-                           / "CFN템플릿-기관설정-v01.json").read_text(encoding="utf-8"))
+                           / "CFN템플릿-기관설정-v02.json").read_text(encoding="utf-8"))
     params = template["Parameters"]
     assert params["TagPrefix"]["AllowedPattern"] == "^" + org_aws._TAG_PREFIX.pattern + "$"
     assert params["ExternalId"]["AllowedPattern"] == "^" + org_aws._EXTERNAL_ID.pattern + "$"

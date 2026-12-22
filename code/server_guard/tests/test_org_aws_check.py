@@ -1,9 +1,10 @@
-"""기관 AWS 계정 연결 점검(`org_aws.check_connection`, D-137 ① 1.1.2) 시험.
+"""기관 AWS 계정 연결 점검(`org_aws.check_connection`, D-137 ① 1.1.2, 템플릿 v02) 시험.
 
 지키는 것:
 - 점검은 **읽기 역할만** 맡는다(삭제·태그 역할은 맡지 않는다). 맡기에 실패하면 IAM을 부르지 않고 그 사실만 결과로 낸다.
 - 세 역할을 조회해 템플릿 v01이 만든 모양인지 대조한다 — 역할 존재·ARN, `<접두어>template-version` 태그, 신뢰 정책(브로커 하나만·
   `sts:AssumeRole`은 External ID 조건이 있어야·삭제·태그 역할의 `sts:TagSession`은 `provision-id`·`<접두어>owner` 두 키만).
+- 권한 정책(v02부터): 역할마다 인라인 정책은 템플릿의 그 하나뿐이고 본문이 템플릿과 같아야 하며, 관리형 정책은 붙어 있지 않아야 한다.
 - **실제 템플릿 JSON으로 만든 역할은 통과한다**(점검 규칙이 템플릿과 어긋나면 이 시험이 깨진다).
 - 하나라도 어긋나면 `ok`가 거짓이다(실패-폐쇄). 결과 메시지에 계정 번호·External ID를 싣지 않는다.
 """
@@ -28,7 +29,7 @@ BROKER_ACCT = "999988887777"
 OTHER = "444455556666"
 BROKER = f"arn:aws:iam::{BROKER_ACCT}:role/cpc-broker"
 PREFIX = "cpc-"
-TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v01.json"
+TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v02.json"
 ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole"}
 
 
@@ -37,18 +38,22 @@ def _account(**over) -> OrgCloudAccount:
                   read_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}read",
                   delete_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}delete",
                   tag_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}tag",
-                  template_version="org-setup-v01")
+                  template_version="org-setup-v02")
     fields.update(over)
     return OrgCloudAccount(**fields)
 
 
 def _resolve(node, params):
-    """템플릿의 `Ref`·`Fn::Sub`만 풀어 실제 배포 뒤 IAM이 돌려줄 문서 모양을 만든다(신뢰 정책·태그에 쓰이는 함수는 이 둘뿐)."""
+    """템플릿의 `Ref`·`Fn::Sub`·`Fn::Join`을 풀어 실제 배포 뒤 IAM이 돌려줄 문서 모양을 만든다(이 템플릿이 쓰는 함수는 이 셋뿐).
+    `org_aws`의 풀이와 따로 쓴 것이다 — 둘이 같은 결과를 내야 통과 시험이 통과한다."""
     if isinstance(node, dict):
         if set(node) == {"Ref"}:
             return params[node["Ref"]]
         if set(node) == {"Fn::Sub"}:
             return re.sub(r"\$\{([^}]+)\}", lambda m: params[m[1]], node["Fn::Sub"])
+        if set(node) == {"Fn::Join"}:
+            sep, parts = node["Fn::Join"]
+            return sep.join(_resolve(x, params) for x in parts)
         return {k: _resolve(v, params) for k, v in node.items()}
     if isinstance(node, list):
         return [_resolve(v, params) for v in node]
@@ -68,7 +73,13 @@ def _template_roles(*, prefix=PREFIX, external_id=EXT, broker=BROKER) -> dict[st
             "MaxSessionDuration": props["MaxSessionDuration"],
             "Tags": _resolve(props.get("Tags", []), params),
         }
+        policy = props["Policies"][0]
+        doc = _resolve(policy["PolicyDocument"], params)
+        INLINE[name] = {policy["PolicyName"]: json.loads(doc) if isinstance(doc, str) else doc}
     return roles
+
+
+INLINE: dict[str, dict[str, dict]] = {}       # `_template_roles`가 채운다 — 역할 이름 → {인라인 정책 이름: 본문}
 
 
 class FakeSts:
@@ -87,10 +98,40 @@ class FakeSts:
 
 
 class FakeIam:
-    def __init__(self, roles: dict[str, dict], *, errors: dict[str, Exception] | None = None):
+    def __init__(self, roles: dict[str, dict], *, errors: dict[str, Exception] | None = None,
+                 inline: dict[str, dict[str, object]] | None = None, attached: dict[str, list[dict]] | None = None,
+                 op_errors: dict[tuple[str, str], Exception] | None = None, page_size: int = 100):
         self.roles = roles
         self.errors = errors or {}
+        self.inline = copy.deepcopy(INLINE) if inline is None else inline
+        self.attached = attached or {}
+        self.op_errors = op_errors or {}
+        self.page_size = page_size
         self.calls: list[str] = []
+        self.op_calls: list[tuple[str, str]] = []
+
+    def _op(self, op, role):
+        self.op_calls.append((op, role))
+        if (op, role) in self.op_errors:
+            raise self.op_errors[(op, role)]
+
+    def _page(self, items, key, marker):
+        start = int(marker or 0)
+        chunk = items[start:start + self.page_size]
+        more = start + self.page_size < len(items)
+        return {key: chunk, "IsTruncated": more, **({"Marker": str(start + self.page_size)} if more else {})}
+
+    def list_role_policies(self, *, RoleName, Marker=None):
+        self._op("list_role_policies", RoleName)
+        return self._page(sorted(self.inline.get(RoleName, {})), "PolicyNames", Marker)
+
+    def list_attached_role_policies(self, *, RoleName, Marker=None):
+        self._op("list_attached_role_policies", RoleName)
+        return self._page(self.attached.get(RoleName, []), "AttachedPolicies", Marker)
+
+    def get_role_policy(self, *, RoleName, PolicyName):
+        self._op("get_role_policy", RoleName)
+        return {"RoleName": RoleName, "PolicyName": PolicyName, "PolicyDocument": copy.deepcopy(self.inline[RoleName][PolicyName])}
 
     def get_role(self, *, RoleName):
         self.calls.append(RoleName)
@@ -235,7 +276,7 @@ def test_role_arn_must_match_the_stored_link():
     ([], "version_tag_missing"),
     (None, "version_tag_missing"),
     ([{"Key": "cpc-template-version", "Value": "org-setup-v00"}], "version_mismatch"),
-    ([{"Key": "other-template-version", "Value": "org-setup-v01"}], "version_tag_missing"),
+    ([{"Key": "other-template-version", "Value": "org-setup-v02"}], "version_tag_missing"),
 ])
 def test_template_version_tag_is_checked_on_each_role(tags, code):
     roles = _template_roles()
@@ -395,3 +436,109 @@ def test_every_finding_code_is_declared_and_details_hide_secrets():
         assert f.code in org_aws.CHECK_CODES
         assert ACCT not in f.detail and EXT not in f.detail and BROKER_ACCT not in f.detail
     assert ACCT not in repr(result) and EXT not in repr(result)
+
+
+# ---- 권한 정책(v02) ----
+
+def test_old_template_version_is_no_longer_accepted():
+    with pytest.raises(OrgAwsError):
+        _account(template_version="org-setup-v01")         # v01은 배포 전 초안 — 정책 조회 권한이 없어 점검을 마칠 수 없다
+
+
+def test_policies_are_read_for_each_role_after_get_role():
+    iam = FakeIam(_template_roles())
+    result, _ = _check(iam)
+    assert result.ok, result.findings
+    for name in ("cpc-read", "cpc-delete", "cpc-tag"):
+        assert {op for op, role in iam.op_calls if role == name} == {"list_role_policies", "list_attached_role_policies", "get_role_policy"}
+
+
+def test_paged_policy_lists_are_followed_to_the_end():
+    roles = _template_roles()
+    inline = copy.deepcopy(INLINE)
+    attached = {}
+    iam = FakeIam(roles, inline=inline, attached=attached, page_size=1)
+    result, _ = _check(iam)
+    assert result.ok, result.findings
+    inline["cpc-tag"]["zz-extra"] = {"Version": "2012-10-17", "Statement": []}   # 둘째 쪽에만 있는 추가 정책도 놓치지 않는다
+    result, _ = _check(FakeIam(roles, inline=inline, page_size=1))
+    assert _codes(result) == {("policy_inline_mismatch", "tag")}
+
+
+def test_extra_inline_policy_is_rejected():
+    roles = _template_roles()
+    inline = copy.deepcopy(INLINE)
+    inline["cpc-delete"]["allow-everything"] = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
+    result, _ = _check(FakeIam(roles, inline=inline))
+    assert _codes(result) == {("policy_inline_mismatch", "delete")}
+    assert not result.ok
+
+
+def test_renamed_inline_policy_is_rejected_without_reading_it():
+    roles = _template_roles()
+    inline = copy.deepcopy(INLINE)
+    inline["cpc-read"] = {"renamed": inline["cpc-read"].pop("org-read-v02")}
+    iam = FakeIam(roles, inline=inline)
+    result, _ = _check(iam)
+    assert _codes(result) == {("policy_inline_mismatch", "read")}
+    assert ("get_role_policy", "cpc-read") not in iam.op_calls
+
+
+def test_attached_managed_policy_is_rejected():
+    roles = _template_roles()
+    attached = {"cpc-delete": [{"PolicyName": "AdministratorAccess", "PolicyArn": "arn:aws:iam::aws:policy/AdministratorAccess"}]}
+    result, _ = _check(FakeIam(roles, attached=attached))
+    assert _codes(result) == {("policy_attached", "delete")}
+    assert all("AdministratorAccess" not in f.detail or f.code == "policy_attached" for f in result.findings)
+
+
+@pytest.mark.parametrize("purpose, mutate", [
+    ("delete", lambda d: d["Statement"][0]["Condition"]["StringEquals"].pop("aws:ResourceTag/env")),
+    ("tag", lambda d: d["Statement"].pop()),
+    ("read", lambda d: d["Statement"][0]["Action"].append("ec2:TerminateInstances")),
+    ("read", lambda d: d["Statement"].append({"Effect": "Allow", "Action": "iam:PassRole", "Resource": "*"})),
+])
+def test_changed_policy_document_is_rejected(purpose, mutate):
+    roles = _template_roles()
+    inline = copy.deepcopy(INLINE)
+    name = f"cpc-{purpose}"
+    mutate(next(iter(inline[name].values())))
+    result, _ = _check(FakeIam(roles, inline=inline))
+    assert _codes(result) == {("policy_mismatch", purpose)}
+
+
+def test_policy_document_as_url_encoded_string_matches():
+    roles = _template_roles()
+    inline = {role: {n: quote(json.dumps(d)) for n, d in docs.items()} for role, docs in INLINE.items()}
+    result, _ = _check(FakeIam(roles, inline=inline))
+    assert result.ok, result.findings
+
+
+@pytest.mark.parametrize("op", ["list_role_policies", "list_attached_role_policies", "get_role_policy"])
+def test_denied_policy_read_means_that_role_is_not_checked(op):
+    err = ClientError({"Error": {"Code": "AccessDenied", "Message": ACCT}}, op)
+    result, _ = _check(FakeIam(_template_roles(), op_errors={(op, "cpc-tag"): err}))
+    assert _codes(result) == {("read_denied", "tag")}
+    assert result.checked_roles == ("read", "delete") and not result.ok
+
+
+def test_missing_template_reference_stops_before_any_call(monkeypatch, tmp_path):
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v02", tmp_path / "없음.json")
+    org_aws._load_template.cache_clear()
+    sts, iam = FakeSts(), FakeIam(_template_roles())
+    try:
+        with pytest.raises(OrgAwsError):
+            check_connection(_account(), sts=sts, broker_principal_arn=BROKER, session_name="cpc-connect-check",
+                             region="ap-northeast-2", iam_factory=lambda s: iam)
+    finally:
+        org_aws._load_template.cache_clear()
+    assert sts.calls == [] and iam.calls == []
+
+
+def test_template_files_known_to_the_code_match_the_generator():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gen", Path(__file__).resolve().parents[1] / "scripts/build_cfn_start_template.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    assert org_aws.TEMPLATE_VERSIONS == {gen.ORG_TEMPLATE_VERSION}
+    assert org_aws.ORG_TEMPLATE_FILES[gen.ORG_TEMPLATE_VERSION].resolve() == gen.ORG_OUT_FILE.resolve()

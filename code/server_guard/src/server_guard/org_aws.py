@@ -1,6 +1,6 @@
 """기관 AWS 계정 연결의 자격 층(WBS 1.1.2, D-137 — 기관 모드 먼저).
 
-기관(기관 모드) 또는 사용자 본인(개인·소규모 팀 모드)이 자기 AWS 계정에 기관 설정 템플릿 v01
+기관(기관 모드) 또는 사용자 본인(개인·소규모 팀 모드)이 자기 AWS 계정에 기관 설정 템플릿 v02
 (`docs/02_technical-design/기관-설정-템플릿-초안-20261219.md`)로 역할 셋을 만들면, 서비스는 그 역할을 **AssumeRole + External ID**로 맡아
 일한다. 액세스 키는 받지도 저장하지도 않는다(D-117 ①, D-137 ③).
 
@@ -10,9 +10,10 @@
 - `assume_org_role`: 연결 기록의 한 역할을 맡아 임시 자격 세션(`AwsSession`)을 만든다. 읽기 역할은 세션 태그 없이, 삭제·태그 역할은
   `provision-id`(계획 ID)와 `<접두어>owner`(서비스가 발급한 불투명 ID) **둘 다**를 붙여 맡는다 — 템플릿 신뢰 정책이 이 두 키만 받고,
   삭제 정책이 둘 중 하나라도 없으면 거부한다(D-117 ①·④). 어긋난 입력은 STS를 부르기 **전에** 막는다.
-- `check_connection`: **읽기 역할만** 맡아 세 역할을 조회하고 템플릿 v01 모양과 대조한다(역할 존재·ARN, `<접두어>template-version` 태그,
+- `check_connection`: **읽기 역할만** 맡아 세 역할을 조회하고 템플릿 v02 모양과 대조한다(역할 존재·ARN, `<접두어>template-version` 태그,
   신뢰 정책이 브로커 하나·External ID 조건·세션 태그 두 키로만 열려 있는지). 결과는 화면에 보여 줄 수 있는 `ConnectionCheck`이고
-  어긋남이 하나라도 있으면 `ok`가 거짓이다. 권한 정책 본문은 읽기 역할로 읽을 수 없어 점검하지 않는다(후속 ⬜).
+  어긋남이 하나라도 있으면 `ok`가 거짓이다. 권한 정책은 인라인 정책이 템플릿의 그 하나뿐이고 본문이 같은지, 관리형 정책이 붙지 않았는지까지 본다
+  (v02에서 읽기 역할에 세 역할의 정책 조회 권한을 더했다 — 12-22 소유자 지시).
 - `CloudAccountStore`: 연결 기록 저장의 약속. **한 기관의 요청은 그 기관에 연결된 계정으로만 풀리고**(`resolve`), **한 AWS 계정은 한
   기관에만 연결된다**(`put`). 공용 DB의 표·DDL은 `Moreumi` 님 담당(D-131 ①)이라 여기서는 메모리 구현만 두고, DB 쪽 구현이 같은 약속을 따른다.
 
@@ -33,6 +34,8 @@ import secrets
 import threading
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.parse import unquote
 
@@ -41,9 +44,14 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .aws_session import SESSION_TAG_KEY, AwsSession
 
-PURPOSES = ("read", "delete", "tag")                    # 템플릿 v01의 역할 셋 — 이름은 `<접두어><목적>`
+PURPOSES = ("read", "delete", "tag")                    # 템플릿의 역할 셋 — 이름은 `<접두어><목적>`
 TAGGED_PURPOSES = frozenset({"delete", "tag"})          # 세션 태그(계획·owner)를 붙여 맡는 역할(신뢰 정책에 `sts:TagSession`이 있는 쪽)
-TEMPLATE_VERSIONS = frozenset({"org-setup-v01"})        # 이 코드가 아는 템플릿 버전(템플릿 출력 `TemplateVersion`) — 새 버전은 정책 대조를 갖춘 뒤 더한다
+REPO_ROOT = Path(__file__).resolve().parents[4]          # code/server_guard/src/server_guard/이 파일 → 저장소 루트
+ORG_TEMPLATE_FILES = {                                   # 이 코드가 아는 템플릿 버전 → 그 버전의 템플릿 원본(연결 점검이 권한 정책 본문을 여기서 만들어 대조한다)
+    "org-setup-v02": REPO_ROOT / "docs/02_technical-design/policies/CFN템플릿-기관설정-v02.json",
+}                                                        # v01은 배포 전 초안이고 읽기 역할에 정책 조회 권한이 없어 받지 않는다(12-22 소유자 지시로 v02)
+TEMPLATE_VERSIONS = frozenset(ORG_TEMPLATE_FILES)       # 템플릿 출력 `TemplateVersion` — 새 버전은 정책 대조를 갖춘 뒤 더한다
+_ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole"}   # 템플릿 안의 역할 자원 이름
 MIN_SESSION_SECONDS = 900                               # STS 하한
 MAX_SESSION_SECONDS = 3600                              # 템플릿 `MaxSessionDuration`, 역할 연쇄 상한(D-118 ②)
 
@@ -75,7 +83,7 @@ def new_external_id() -> str:
 
 @dataclass(frozen=True)
 class OrgCloudAccount:
-    """한 기관의 AWS 계정 연결 기록(템플릿 v01 출력 + 서비스가 발급한 값). 만들 때 모양을 모두 검사하고, 틀리면 만들어지지 않는다."""
+    """한 기관의 AWS 계정 연결 기록(템플릿 출력 + 서비스가 발급한 값). 만들 때 모양을 모두 검사하고, 틀리면 만들어지지 않는다."""
 
     org_ref: str                                        # 서비스가 발급한 불투명 기관 ID
     account_id: str = field(repr=False)                 # AWS 계정 번호 12자리 — repr에 싣지 않는다
@@ -181,7 +189,7 @@ def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session
 CHECK_CODES = frozenset({
     "assume_failed",               # 읽기 역할을 맡지 못했다(신뢰 정책·External ID·브로커 신원 문제) — 나머지 점검은 하지 않는다
     "role_missing",                # 그 역할이 계정에 없다
-    "read_denied",                 # 읽기 역할로 역할을 조회할 수 없다(템플릿의 `iam:GetRole` 허용이 빠졌다)
+    "read_denied",                 # 읽기 역할로 역할·정책을 조회할 수 없다(템플릿의 `iam:GetRole`·v02 정책 조회 허용이 빠졌다)
     "iam_error",                   # 그 밖의 조회 오류(오류 코드만 남긴다)
     "role_shape_unexpected",       # 조회 응답이 알던 모양이 아니다
     "role_arn_mismatch",           # 조회한 ARN이 연결 기록과 다르다(경로가 붙었거나 다른 역할)
@@ -196,7 +204,11 @@ CHECK_CODES = frozenset({
     "trust_tag_session_on_read",   # 읽기 역할이 세션 태그를 받는다(템플릿과 다르다)
     "trust_no_tag_session",        # 삭제·태그 역할에 `sts:TagSession` 허용이 없다(계획·owner 태그를 붙일 수 없다)
     "trust_tag_keys_mismatch",     # `sts:TagSession` 허용이 `provision-id`·`<접두어>owner` 두 키로만 묶여 있지 않다
+    "policy_inline_mismatch",      # 인라인 정책이 템플릿의 그 하나(이름)뿐이 아니다 — 더 있거나 이름이 다르다
+    "policy_attached",             # 관리형 정책이 붙어 있다(템플릿은 붙이지 않는다 — 권한이 넓어질 수 있다)
+    "policy_mismatch",             # 인라인 정책 본문이 템플릿과 다르다
 })
+_MAX_PAGES = 20                     # 정책 목록 쪽 넘김 상한 — 넘으면 조회 오류로 본다(실패-폐쇄)
 _ALLOWED_TRUST_ACTIONS = frozenset({"sts:assumerole", "sts:tagsession"})
 
 
@@ -309,7 +321,8 @@ def _trust_findings(statements: list[dict[str, Any]], account: OrgCloudAccount, 
     return [CheckFinding(code, purpose, detail) for code, detail in found.items()]
 
 
-def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str) -> tuple[list[CheckFinding], bool]:
+def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str,
+                   expected: tuple[str, dict[str, Any]]) -> tuple[list[CheckFinding], bool]:
     """한 역할 조회·대조. (어긋남 목록, 조회에 성공해 대조까지 했는지)."""
     name = f"{account.tag_prefix}{purpose}"
     try:
@@ -342,7 +355,120 @@ def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str
         findings.append(CheckFinding("trust_unreadable", purpose, "신뢰 정책 문서를 읽을 수 없다"))
     else:
         findings.extend(_trust_findings(statements, account, purpose, broker))
+    policy_findings, policies_examined = _policy_findings(iam, name, purpose, expected)
+    findings.extend(policy_findings)
+    return findings, policies_examined
+
+
+def _iam_call_finding(exc: Exception, purpose: str, what: str) -> CheckFinding:
+    if isinstance(exc, ClientError):
+        code = str(exc.response.get("Error", {}).get("Code", "unknown"))
+        if code in ("AccessDenied", "AccessDeniedException"):
+            return CheckFinding("read_denied", purpose, f"읽기 역할로 {what}할 수 없다(템플릿 v02의 정책 조회 허용 확인)")
+        return CheckFinding("iam_error", purpose, f"{what} 실패: {code}")
+    return CheckFinding("iam_error", purpose, f"{what} 실패: {type(exc).__name__}")
+
+
+def _list_all(call: Callable[..., Any], key: str, role_name: str) -> list[Any]:
+    """`IsTruncated`·`Marker` 쪽 넘김을 끝까지 따라간다. 모양이 어긋나거나 상한을 넘으면 `ValueError`."""
+    items: list[Any] = []
+    marker = None
+    for _ in range(_MAX_PAGES):
+        resp = call(RoleName=role_name, **({"Marker": marker} if marker else {}))
+        page = resp.get(key) if isinstance(resp, dict) else None
+        if not isinstance(page, list):
+            raise ValueError("목록 응답 모양이 다르다")
+        items.extend(page)
+        if not resp.get("IsTruncated"):
+            return items
+        marker = resp.get("Marker")
+        if not isinstance(marker, str) or not marker:
+            raise ValueError("다음 쪽 표지가 없다")
+    raise ValueError("쪽 넘김 상한을 넘었다")
+
+
+def _policy_doc(raw: Any) -> Any:
+    if isinstance(raw, str):
+        try:
+            return json.loads(unquote(raw))
+        except ValueError:
+            return None
+    return raw
+
+
+def _policy_findings(iam: Any, role_name: str, purpose: str, expected: tuple[str, dict[str, Any]]) -> tuple[list[CheckFinding], bool]:
+    """인라인 정책은 템플릿의 그 하나(이름·본문 일치)뿐이고 관리형 정책은 없어야 한다. (어긋남, 끝까지 조회했는지)."""
+    expected_name, expected_doc = expected
+    try:
+        names = _list_all(iam.list_role_policies, "PolicyNames", role_name)
+        attached = _list_all(iam.list_attached_role_policies, "AttachedPolicies", role_name)
+    except (ClientError, BotoCoreError) as exc:
+        return [_iam_call_finding(exc, purpose, "정책 목록을 조회")], False
+    except ValueError:
+        return [CheckFinding("role_shape_unexpected", purpose, "정책 목록 응답이 알던 모양이 아니다")], False
+    findings: list[CheckFinding] = []
+    if attached:
+        findings.append(CheckFinding("policy_attached", purpose, f"관리형 정책 {len(attached)}개가 붙어 있다 — 템플릿은 붙이지 않는다"))
+    if names != [expected_name]:
+        findings.append(CheckFinding("policy_inline_mismatch", purpose,
+                                     f"인라인 정책이 템플릿의 {expected_name} 하나뿐이 아니다(지금 {len(names)}개)"))
+    if expected_name in names:
+        try:
+            resp = iam.get_role_policy(RoleName=role_name, PolicyName=expected_name)
+        except (ClientError, BotoCoreError) as exc:
+            return findings + [_iam_call_finding(exc, purpose, "정책 본문을 조회")], False
+        actual = _policy_doc(resp.get("PolicyDocument")) if isinstance(resp, dict) else None
+        if actual != expected_doc:
+            findings.append(CheckFinding("policy_mismatch", purpose, f"{expected_name} 본문이 템플릿과 다르다 — 스택을 템플릿 그대로 다시 만든다"))
     return findings, True
+
+
+_SUB_VAR = re.compile(r"\$\{(!?)([^}]+)\}")
+
+
+def _cfn_resolve(node: Any, params: dict[str, str]) -> Any:
+    """템플릿의 `Ref`·`Fn::Sub`·`Fn::Join`을 연결 기록 값으로 푼다(이 템플릿이 정책에 쓰는 함수는 이 셋뿐). 모르는 함수·변수는 `KeyError`."""
+    if isinstance(node, dict):
+        if len(node) == 1:
+            ((fn, arg),) = node.items()
+            if fn == "Ref":
+                return params[arg]
+            if fn == "Fn::Sub":
+                return _SUB_VAR.sub(lambda m: "${" + m[2] + "}" if m[1] else params[m[2]], arg)
+            if fn == "Fn::Join":
+                sep, parts = arg
+                return sep.join(_cfn_resolve(p, params) for p in parts)
+            if fn.startswith("Fn::"):
+                raise KeyError(fn)
+        return {k: _cfn_resolve(v, params) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_cfn_resolve(v, params) for v in node]
+    return node
+
+
+@lru_cache(maxsize=4)
+def _load_template(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _expected_policies(account: OrgCloudAccount, broker: str) -> dict[str, tuple[str, dict[str, Any]]]:
+    """연결 기록의 템플릿 버전 원본에서 역할별 (인라인 정책 이름, 본문)을 만든다. 원본을 못 읽으면 `OrgAwsError`(서버 설정 문제)."""
+    path = ORG_TEMPLATE_FILES.get(account.template_version)
+    try:
+        template = _load_template(path) if path is not None else None
+        params = {"TagPrefix": account.tag_prefix, "AWS::AccountId": account.account_id,
+                  "ExternalId": account.external_id, "BrokerPrincipalArn": broker}
+        out: dict[str, tuple[str, dict[str, Any]]] = {}
+        for purpose, rid in _ROLE_RESOURCES.items():
+            (policy,) = template["Resources"][rid]["Properties"]["Policies"]
+            doc = _cfn_resolve(policy["PolicyDocument"], params)
+            doc = json.loads(doc) if isinstance(doc, str) else doc
+            if not isinstance(policy["PolicyName"], str) or not isinstance(doc, dict):
+                raise ValueError
+            out[purpose] = (policy["PolicyName"], doc)
+        return out
+    except (OSError, ValueError, KeyError, TypeError):
+        raise OrgAwsError("템플릿 원본에서 권한 정책을 만들 수 없다 — 서버의 템플릿 파일을 확인한다") from None
 
 
 def _default_iam(session: AwsSession) -> Any:
@@ -351,17 +477,20 @@ def _default_iam(session: AwsSession) -> Any:
 
 def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn: str, session_name: str, region: str,
                      iam_factory: Callable[[AwsSession], Any] | None = None) -> ConnectionCheck:
-    """연결 기록이 실제 계정의 템플릿 v01 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
+    """연결 기록이 실제 계정의 템플릿(v02) 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
 
     ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 실패하면 `assume_failed`
-    하나만 내고 끝낸다 ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다.
+    하나만 내고 끝낸다 ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다
+    ④ 역할마다 인라인 정책 목록·관리형 정책 목록(쪽 넘김 끝까지)과 인라인 정책 본문을 연결 기록의 템플릿 버전 원본(`ORG_TEMPLATE_FILES`)에서
+    만든 본문과 비교한다. 원본을 못 읽으면 아무것도 부르기 전에 `OrgAwsError`다.
 
-    점검하지 않는 것: **권한 정책 본문**(읽기 역할에 `iam:GetRolePolicy`·`iam:ListRolePolicies`가 없다 — 템플릿을 넓힐지는 후속 ⬜),
+    점검하지 않는 것: 권한 경계(좁히기만 한다), 서비스 제어 정책 등 계정 밖 정책,
     삭제·태그 역할을 실제로 맡아 보기(계획·owner 태그가 있어야 하고 승인 전 삭제 자격을 만들지 않는다), IAM이 정책을 실제로 그렇게
     평가하는지(실제 계정 시험 ⬜, DEC-006). 결과는 화면에 보여 줄 수 있게 계정 번호·External ID·브로커 ARN을 싣지 않는다."""
     if not isinstance(broker_principal_arn, str) or not _BROKER_ARN.fullmatch(broker_principal_arn):
         raise OrgAwsError("브로커 신원은 IAM 역할·사용자 ARN이어야 한다(계정 루트·와일드카드 불가)")
     _check_call_inputs(sts=sts, session_name=session_name, region=region, duration_seconds=MIN_SESSION_SECONDS)
+    expected = _expected_policies(account, broker_principal_arn)
     try:
         session = assume_org_role(account, "read", sts=sts, session_name=session_name, region=region,
                                   duration_seconds=MIN_SESSION_SECONDS)
@@ -371,7 +500,7 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
     findings: list[CheckFinding] = []
     checked: list[str] = []
     for purpose in PURPOSES:
-        role_findings, examined = _role_findings(iam, account, purpose, broker_principal_arn)
+        role_findings, examined = _role_findings(iam, account, purpose, broker_principal_arn, expected[purpose])
         findings.extend(role_findings)
         if examined:
             checked.append(purpose)
