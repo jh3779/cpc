@@ -16,7 +16,7 @@ from server_guard.audit import FileAuditLog
 from server_guard.executor import (DurableIntentLog, EvidenceNotVerified, PROVIDER_CLOCK_SKEW, execute_delete,
                                    resolve_unknown_dispatch, resume)
 from server_guard.gate import Ledger
-from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotSupported
+from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotPermitted, NotSupported, ResourceInUse
 
 from conftest import World
 
@@ -435,3 +435,63 @@ def test_a_resolve_waiting_behind_a_crashed_one_can_still_proceed(tmp_path):
     with pytest.raises(_Died):
         _resolve(w, p, ap, tmp_path, cloud=_Crash(w.cloud))
     assert _resolve(w, p, ap, tmp_path) is True and _phases(p) == ["closed"]
+
+
+# ---- 확정 거부(권한·보호·사용 중)에서도 풀기 **전에** 요청 ID를 남긴다(#413) ----
+# 만료 삭제 진입점처럼 의도 기록을 감싸 `release()`에서 다른 저장(예약 해제)을 먼저 하는 호출자가 그 사이에 멈추면, 의도는 「호출 표시 있음」으로 남는다.
+# 그때 남은 의도를 사람이 `provider_call_failed`로 닫으려면 이 호출의 공급자 요청 ID가 의도에 있어야 한다 — 없으면 닫을 정상 절차가 없다.
+class _Died(BaseException):
+    """풀기 도중 프로세스가 멈춘 것을 흉내 낸다(실행기의 `except Exception`에 잡히지 않는다)."""
+
+
+class _DiesOnRelease(DurableIntentLog):
+    def release(self, request_id):
+        raise _Died()
+
+
+def _refuse_with(w, exc_type):
+    def refuse(resource_id, res):
+        raise exc_type(resource_id)
+    w.fake._delete_checked = refuse
+
+
+@pytest.mark.parametrize("exc_type, code", [(AccessDenied, "access_denied"), (NotPermitted, "not_permitted"), (ResourceInUse, "resource_in_use")])
+def test_a_definite_refusal_keeps_the_request_id_before_releasing(tmp_path, exc_type, code):
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    _refuse_with(w, exc_type)
+    with pytest.raises(_Died):
+        execute_delete(cloud=w.cloud, ledger=w.ledger, intents=_DiesOnRelease(p), **w.gate(ap, iid))
+    [entry] = json.loads(p.read_text(encoding="utf-8"))
+    assert entry["phase"] == "intent" and entry["dispatching"] and entry["provider_request_id"] == "fake-req-1"
+    # 멈춘 뒤: 새 승인은 막히고(안전 쪽), 사람이 공급자의 실패 기록으로 닫을 수 있다 — 닫은 뒤에는 새 승인이 다시 게이트를 통과한다
+    assert resume(w.cloud, Ledger(), DurableIntentLog(p)) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
+    assert _resolve(w, p, ap, tmp_path, "provider_call_failed") is True
+    assert _phases(p) == ["closed"] and _resolved_events(tmp_path)[0]["details"]["evidence_kind"] == "provider_call_failed"
+    assert w.cloud.calls.get("delete", 0) == 1
+
+
+@pytest.mark.parametrize("exc_type, code", [(AccessDenied, "access_denied"), (NotPermitted, "not_permitted"), (ResourceInUse, "resource_in_use")])
+def test_without_a_stop_the_refusal_still_frees_the_approval(tmp_path, exc_type, code):
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    _refuse_with(w, exc_type)
+    r = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=DurableIntentLog(p), **w.gate(ap, iid))
+    assert r.status == "DENIED" and r.decision.code == code
+    assert json.loads(p.read_text(encoding="utf-8")) == []          # 선점이 풀려 같은 승인을 다시 쓸 수 있다(D-071)
+
+
+def test_a_refusal_without_a_request_id_is_still_released(tmp_path):
+    """요청 ID가 없는 거부(응답 메타데이터 없음)도 전처럼 풀린다 — 남길 값이 없을 뿐이다."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+
+    def refuse(rid, kind=None):
+        raise AccessDenied("no metadata")
+    w.fake.delete = refuse
+    r = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=DurableIntentLog(p), **w.gate(ap, iid))
+    assert r.status == "DENIED" and r.decision.code == "access_denied"
+    assert json.loads(p.read_text(encoding="utf-8")) == []
