@@ -14,7 +14,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from .discord_responses import ResponseStore
 
 if TYPE_CHECKING:
+    from .discord_account_link import LinkStore
     from .discord_watchdog import WatchStore
+
+# 연결 DM 확인 버튼 값의 접두어. `/bot/presses`는 이 접두어가 붙은 값만 받는다(설계 7절, D1).
+LINK_BUTTON_PREFIX = "cpc:link:"
 
 
 class _Body(BaseModel):
@@ -46,8 +50,12 @@ class BotPrincipal:
 
 def bot_router(store: ResponseStore, authenticate: Callable[[str], BotPrincipal | None],
                *, watch: WatchStore | None = None,
-               connected: Callable[[str], bool] | None = None) -> APIRouter:
-    """인증기는 봇 전용 자격과 범위를 검증해야 한다. 기본 허용 자격은 없다."""
+               connected: Callable[[str], bool] | None = None,
+               links: LinkStore | None = None) -> APIRouter:
+    """인증기는 봇 전용 자격과 범위를 검증해야 한다. 기본 허용 자격은 없다.
+
+    `/presses`는 연결 DM 확인(`cpc:link:` 버튼)만 받는다. 만료·방치 알림 응답은 봇 키로 적용하지 않고,
+    Discord 서명을 검증하는 서비스 진입점(`discord_interactions`)에서만 적용한다(설계 7절)."""
     router = APIRouter(prefix="/bot")
 
     def require(scope: str):
@@ -68,13 +76,13 @@ def bot_router(store: ResponseStore, authenticate: Callable[[str], BotPrincipal 
 
     @router.post("/presses", dependencies=[Depends(require("presses"))])
     def press(body: Press) -> dict:
-        if watch is not None and body.custom_id.startswith("cpc:idle:"):
-            status = watch.snooze(body.custom_id, body.discord_user_id, body.interaction_id,
-                                  account_of=store.account_of, owner_of=store.current_owner,
-                                  is_approver=store.is_approver)
-            return {"status": status, "resource_id": None, "generation": None}
-        result = store.press(body.custom_id, body.discord_user_id, body.interaction_id)
-        return {"status": result.status, "resource_id": result.resource_id, "generation": result.generation}
+        if not body.custom_id.startswith(LINK_BUTTON_PREFIX):   # 만료·방치·그 밖의 값은 이 창구로 받지 않는다
+            raise HTTPException(status_code=403, detail="press_kind_not_allowed")
+        if links is None:
+            raise HTTPException(status_code=503, detail="link_confirmation_unavailable")
+        status = links.confirm_dm(body.custom_id.removeprefix(LINK_BUTTON_PREFIX),
+                                  body.discord_user_id, body.interaction_id)
+        return {"status": status}
 
     @router.post("/deliveries", dependencies=[Depends(require("deliveries"))])
     def delivery(body: DeliveryReport) -> dict:
