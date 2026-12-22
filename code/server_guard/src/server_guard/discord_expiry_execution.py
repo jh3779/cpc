@@ -33,8 +33,7 @@ class _ReservingIntents:
       `resolve_unknown_dispatch(..., evidence_kind="provider_call_failed")`. Known limit: when the refusal
       carried no request ID, or saving it failed, the intent stays blocked with no normal procedure
       (`DUPLICATE_DELETE_HARMLESS_KINDS` is empty, so `no_call_record_after_wait` is refused). This entry
-      point has no product caller (a local mock), so production cannot reach it; `executor.py` is not
-      changed here.
+      point has no product caller (a local mock), so production cannot reach it.
     """
 
     def __init__(self, inner: DurableIntentLog, reserve: Callable[[], bool],
