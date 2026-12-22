@@ -3,7 +3,7 @@
 // API로 꺼내지 않았다 — api.py docstring). 그래서 배포 전 확인·승인 요청서는 Design 화면과 같은 방식으로
 // `data` prop 기본값(mock)으로 받고, 실제 백엔드가 생기면 DesignPageContainer처럼 DeployPageContainer가
 // lib/serverGuardApi.ts 호출 결과를 매핑해 내려주면 된다. AWS 연결·승인 제출만 사람이 트리거하는 비동기
-// 동작이라 `pages/Deploy/deployActions.ts`를 거친다(지금은 그 파일 안에서만 모의 처리).
+// 동작이라 `legacy/pages/Deploy/deployActions.ts`를 거친다(지금은 그 파일 안에서만 모의 처리).
 
 import type { GateVerdict } from './designDocument'
 
