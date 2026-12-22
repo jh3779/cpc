@@ -9,7 +9,7 @@
 
 import { apiGet, apiPost, ApiError } from '../lib/apiClient'
 import { freshBackendGuard } from '../hooks/useBackendMode'
-import { MOCK_PLAN_ID } from '../pages/Deploy/deploy.mock'
+import { MOCK_PLAN_ID } from '../legacy/pages/Deploy/deploy.mock'
 import { normalizeOpsActions } from '../types/opsActions'
 import type { OpsActionResult, OpsActionsData, OpsActionsResponse, OpsActionVerb } from '../types/opsActions'
 

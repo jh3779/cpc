@@ -566,7 +566,7 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
 
 
 # ---- 03 배포(Deploy) ----
-# frontend/src/pages/Deploy/가 쓰는 JSON API. engine·aws-start 모드는 `BACKEND.deploy`(web_backend.DeployBackend)가
+# frontend/src/legacy/pages/Deploy/가 쓰는 JSON API. engine·aws-start 모드는 `BACKEND.deploy`(web_backend.DeployBackend)가
 # 보관한 계획의 지문과 대조한 뒤 게이트(gate.py)·생성(provision.py)을 실제로 부른다. mock 모드(`BACKEND.deploy is None`)만
 # 아래 `_deploy_state`의 메모리 상태로 같은 모양의 응답을 돌려주는 스텁이다(서버를 다시 시작하면 사라진다).
 # 승인은 Deploy의 feeConfirmed와 같은 원칙을 따른다: 체크박스는 화면에서만 막지 말고 서버도 다시 검사한다.
@@ -694,7 +694,7 @@ def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApp
 
 
 # ---- 05 정리(Cleanup) 화면 ----
-# frontend/src/pages/Cleanup/이 쓰는 JSON API. engine·aws 모드는 `BACKEND.cleanup`(web_backend.CleanupBackend)이
+# frontend/src/legacy/pages/Cleanup/이 쓰는 JSON API. engine·aws 모드는 `BACKEND.cleanup`(web_backend.CleanupBackend)이
 # 백업·복원 검사(backup.py)·승인 게이트·실행기(executor.py)를 거치는 정리 파이프라인을 실제로 돌린다.
 # mock 모드(`BACKEND.cleanup is None`)만 아래 예시 값과 프로세스 메모리 상태로 같은 모양의 응답을 돌려주는 스텁이다
 # (서버를 다시 시작하면 사라지고, 실제 감사 기록이 아님). aws-start 모드는 정리 화면을 닫는다(`_cleanup_open`).
