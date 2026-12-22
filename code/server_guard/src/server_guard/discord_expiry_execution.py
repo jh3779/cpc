@@ -27,8 +27,13 @@ class _ReservingIntents:
     - `release()` reopens the SQLite reservation **first**, then frees the intent. The executor calls
       `release()` when the provider definitively refused and when the dispatch mark could not be saved.
       If the process dies between the two steps the intent stays flagged as dispatched, which is the
-      safe side: recovery opens it as an unknown call outcome and blocks new approvals for the target
-      until a person closes it with `resolve_unknown_dispatch` (`executor.py` is not changed).
+      safe side: recovery opens it as an unknown call outcome and blocks new approvals for the target.
+      Known limit: today there is no normal procedure to close that leftover intent. The definite-refusal
+      branch of `executor.py` records no provider request ID (`provider_call_failed` needs one) and
+      `DUPLICATE_DELETE_HARMLESS_KINDS` is empty (`no_call_record_after_wait` is refused). This entry point
+      has no product caller (a local mock), so production cannot reach it. The owner (jh3779) is fixing the
+      executor side in #414 (keep the provider request ID before the intent is released); `executor.py`
+      is not changed here.
     """
 
     def __init__(self, inner: DurableIntentLog, reserve: Callable[[], bool],
@@ -126,8 +131,9 @@ def resolve_expiry_unknown_dispatch(
 
     Returns False when no matching reservation exists. That includes the case where a definite provider
     refusal reopened the reservation first and the process died before the intent was freed: the intent
-    is then an unknown call outcome with no reservation, so close it with `resolve_unknown_dispatch`
-    directly instead of this function.
+    is then an unknown call outcome with no reservation, and this function cannot close it. Until #414
+    lands there is also no normal procedure to close it (see `_ReservingIntents`); after #414 a person can
+    use `resolve_unknown_dispatch` with `provider_call_failed` directly instead of this function.
     """
     if not isinstance(intents, DurableIntentLog) or not isinstance(audit, FileAuditLog):
         raise ValueError("durable intents and audit are required")

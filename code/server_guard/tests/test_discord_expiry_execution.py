@@ -458,7 +458,7 @@ def test_expiry_deletion_requires_a_durable_audit_log(world, flow):
 
 
 def test_death_between_reservation_and_intent_release_stays_on_the_safe_side(world, flow, monkeypatch):
-    """확정 거부 뒤 예약은 풀렸는데 의도를 풀기 전에 죽으면, 의도가 「호출 표시 있음」으로 남아 새 승인을 막고 사람이 닫을 수 있다."""
+    """확정 거부 뒤 예약은 풀렸는데 의도를 풀기 전에 죽으면, 의도가 「호출 표시 있음」으로 남아 새 승인을 막는다(지금은 사람이 정상 절차로 닫을 방법이 없다 — 호출자 없는 모의 경로의 알려진 한계, executor 쪽은 #414)."""
     run, store, _, _, resource, path = flow
 
     def refuse(_resource_id):
