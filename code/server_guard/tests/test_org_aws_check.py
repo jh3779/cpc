@@ -6,8 +6,9 @@
   `sts:AssumeRole`은 External ID 조건이 있어야·삭제·태그 역할의 `sts:TagSession`은 `provision-id`·`<접두어>owner` 두 키만).
 - 권한 정책(v02부터): 역할마다 인라인 정책은 템플릿의 그 하나뿐이고 본문이 템플릿과 같아야 하며, 관리형 정책은 붙어 있지 않아야 한다.
 - **실제 템플릿 JSON으로 만든 역할은 통과한다**(점검 규칙이 템플릿과 어긋나면 이 시험이 깨진다).
-- 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22): 점검 지역에서 감시 키(`env`·`provision-id`·`expires`·`keep`·`delete-lock`·
-  `<접두어>owner`, 대소문자 무시)가 붙었는데 `<접두어>owner`가 없는 자원이 있으면 충돌이다. 태그 조회를 끝까지 못 하면 미검증이다.
+- 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22·12-23): 점검 지역에서 감시 키(`env`·`provision-id`·`expires`·`keep`·`delete-lock`·
+  `<접두어>owner`, 대소문자 무시)가 붙었는데 `<접두어>owner`가 없거나 그 값이 서비스가 그 기관에 발급한 owner ID가 아닌 자원이 있으면
+  충돌이다(첫 연결은 발급 목록이 비어 감시 키가 붙은 자원이 모두 충돌). 태그 조회를 끝까지 못 하면 미검증이다.
 - 하나라도 어긋나면 `ok`가 거짓이다(실패-폐쇄). 결과 메시지에 계정 번호·External ID를 싣지 않는다.
 """
 from __future__ import annotations
@@ -184,7 +185,10 @@ class FakeTagging:
         return self._page(found, "ResourceTagMappingList", PaginationToken)
 
 
-def _check(iam: FakeIam, *, sts=None, account=None, tagging: FakeTagging | None = None):
+ISSUED = frozenset({"student-0001", "student-0002"})
+
+
+def _check(iam: FakeIam, *, sts=None, account=None, tagging: FakeTagging | None = None, issued=ISSUED):
     sessions = []
     tagging_sessions = []
 
@@ -198,7 +202,7 @@ def _check(iam: FakeIam, *, sts=None, account=None, tagging: FakeTagging | None 
 
     result = check_connection(account or _account(), sts=sts or FakeSts(), broker_principal_arn=BROKER,
                               session_name="cpc-connect-check", region="ap-northeast-2", iam_factory=factory,
-                              tagging_factory=tag_factory)
+                              tagging_factory=tag_factory, issued_owner_ids=issued)
     sessions.extend(("tagging", s) for s in tagging_sessions)
     return result, sessions
 
@@ -273,7 +277,7 @@ def test_assume_failure_is_reported_and_iam_is_not_called():
 def test_bad_inputs_raise_before_any_call(kwargs):
     sts, iam = FakeSts(), FakeIam(_template_roles())
     args = dict(sts=sts, broker_principal_arn=BROKER, session_name="cpc-connect-check", region="ap-northeast-2",
-                iam_factory=lambda s: iam)
+                iam_factory=lambda s: iam, issued_owner_ids=ISSUED)
     args.update(kwargs)
     with pytest.raises(OrgAwsError):
         check_connection(_account(), **args)
@@ -583,7 +587,7 @@ def test_missing_template_reference_stops_before_any_call(monkeypatch, tmp_path)
     try:
         with pytest.raises(OrgAwsError):
             check_connection(_account(), sts=sts, broker_principal_arn=BROKER, session_name="cpc-connect-check",
-                             region="ap-northeast-2", iam_factory=lambda s: iam)
+                             region="ap-northeast-2", iam_factory=lambda s: iam, issued_owner_ids=ISSUED)
     finally:
         org_aws._load_template.cache_clear()
     assert sts.calls == [] and iam.calls == []
@@ -749,3 +753,57 @@ def test_assume_failure_does_not_call_the_tag_api():
     result, _ = _check(FakeIam(_template_roles()), sts=FakeSts(error="AccessDenied"), tagging=tagging)
     assert [f.code for f in result.findings] == ["assume_failed"]
     assert tagging.calls == []
+
+
+# ---- owner 값 대조(자동 리뷰 b37390dd, 소유자 선택 2026-12-23) ----
+
+def test_owner_value_not_issued_by_the_service_is_a_conflict():
+    """기관이 연결 전부터 `<접두어>owner`를 자기 뜻(담당자 이름 등)으로 쓰던 자원은 owner 키가 있어도 충돌이다."""
+    tagging = FakeTagging([{f"{PREFIX}owner": "kim-team-lead", "env": "prod"}, CPC_RESOURCE])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    assert not result.ok and result.tags_checked
+    conflicts = {f.detail.split("`")[1]: f.detail for f in result.findings if f.code == "tag_key_conflict"}
+    assert sorted(conflicts) == ["cpc-owner", "env"]
+    assert all("1개" in d for d in conflicts.values())
+    assert all("kim-team-lead" not in d for d in conflicts.values())      # 기관이 적은 값은 결과에 싣지 않는다
+
+
+def test_owner_key_alone_with_a_foreign_value_is_a_conflict():
+    tagging = FakeTagging([{f"{PREFIX}owner": "someone-else-01"}])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    assert [f.detail.split("`")[1] for f in result.findings] == ["cpc-owner"]
+
+
+def test_first_connection_with_no_issued_ids_flags_every_watched_resource():
+    tagging = FakeTagging([CPC_RESOURCE, {"Name": "plain"}])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging, issued=frozenset())
+    keys = sorted(f.detail.split("`")[1] for f in result.findings if f.code == "tag_key_conflict")
+    assert keys == ["cpc-owner", "delete-lock", "env", "expires", "keep", "provision-id"]
+    assert not result.ok
+
+
+def test_owner_tag_without_a_value_is_a_conflict():
+    tagging = FakeTagging(mapping_override={"ResourceTagMappingList": [
+        {"ResourceARN": "a", "Tags": [{"Key": "env", "Value": "test"}, {"Key": f"{PREFIX}owner"}]}], "PaginationToken": ""},
+        resources=[{"env": "test"}])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    assert [f.code for f in result.findings] == ["tag_key_conflict"]
+
+
+@pytest.mark.parametrize("issued", [
+    None, ["student-0001"], ("student-0001",), "student-0001", {"student-0001": 1},
+    frozenset({"kim@example.com"}), frozenset({"short"}), frozenset({3}),
+])
+def test_issued_owner_ids_must_be_a_set_of_service_ids_before_any_call(issued):
+    sts, iam = FakeSts(), FakeIam(_template_roles())
+    with pytest.raises(OrgAwsError):
+        check_connection(_account(), sts=sts, broker_principal_arn=BROKER, session_name="cpc-connect-check",
+                         region="ap-northeast-2", iam_factory=lambda s: iam, tagging_factory=lambda s: FakeTagging(),
+                         issued_owner_ids=issued)
+    assert sts.calls == [] and iam.calls == []
+
+
+def test_issued_owner_ids_is_required():
+    with pytest.raises(TypeError):
+        check_connection(_account(), sts=FakeSts(), broker_principal_arn=BROKER, session_name="cpc-connect-check",
+                         region="ap-northeast-2")

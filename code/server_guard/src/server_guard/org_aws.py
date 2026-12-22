@@ -208,7 +208,7 @@ CHECK_CODES = frozenset({
     "policy_inline_mismatch",      # 인라인 정책이 템플릿의 그 하나(이름)뿐이 아니다 — 더 있거나 이름이 다르다
     "policy_attached",             # 관리형 정책이 붙어 있다(템플릿은 붙이지 않는다 — 권한이 넓어질 수 있다)
     "policy_mismatch",             # 인라인 정책 본문이 템플릿과 다르다
-    "tag_key_conflict",            # 감시 키가 붙었는데 `<접두어>owner`가 없는 자원이 있다 — 사람이 확인한다(D-117 ②)
+    "tag_key_conflict",            # 감시 키가 붙었는데 `<접두어>owner`가 없거나 서비스가 발급한 owner ID가 아닌 자원이 있다 — 사람이 확인한다(D-117 ②)
     "tag_check_incomplete",        # 태그 키 조회를 끝까지 못 했다(권한·오류·응답 모양·쪽 넘김 상한) — 미검증
 })
 _MAX_PAGES = 20                     # 정책·태그 목록 쪽 넘김 상한 — 넘으면 조회 오류로 본다(실패-폐쇄)
@@ -536,12 +536,14 @@ def _paged(call: Callable[..., Any], key: str, **kwargs: Any) -> list[Any]:
     raise ValueError("쪽 넘김 상한을 넘었다")
 
 
-def _tag_findings(tagging: Any, tag_prefix: str) -> tuple[list[CheckFinding], bool]:
-    """점검 지역의 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22(화)).
+def _tag_findings(tagging: Any, tag_prefix: str, issued_owner_ids: frozenset[str]) -> tuple[list[CheckFinding], bool]:
+    """점검 지역의 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22(화)·12-23(수)).
 
-    감시 키는 `WATCHED_TAG_KEYS`와 `<접두어>owner`이고 대소문자를 무시해 찾는다. 그 키가 붙었는데 `<접두어>owner`(정확히 그 이름)가 없는
-    자원이 있으면 키마다 `tag_key_conflict` 하나를 낸다 — 서비스·학생 자원은 항상 owner가 있어 연결 뒤에 다시 점검해도 우리 자원은 걸리지 않는다.
-    조회를 끝까지 못 하면 `tag_check_incomplete` 하나와 함께 완료 아님(미검증)을 돌려준다. 자원 ARN·계정 번호는 싣지 않는다."""
+    감시 키는 `WATCHED_TAG_KEYS`와 `<접두어>owner`이고 대소문자를 무시해 찾는다. 그 키가 붙었는데 `<접두어>owner`(정확히 그 이름)가 없거나
+    **그 값이 서비스가 이 기관에 발급한 owner ID(`issued_owner_ids`)가 아닌** 자원이 있으면 키마다 `tag_key_conflict` 하나를 낸다. 기관이 연결
+    전부터 같은 키를 자기 뜻(담당자 이름 등)으로 쓰던 자원을 걸러내기 위해서다(자동 리뷰 `b37390dd`). 첫 연결은 발급 목록이 비어 감시 키가
+    붙은 자원이 모두 충돌이고, 연결 뒤 다시 점검하면 서비스가 발급한 owner를 단 우리 자원은 걸리지 않는다. 조회를 끝까지 못 하면
+    `tag_check_incomplete` 하나와 함께 완료 아님(미검증)을 돌려준다. 자원 ARN·계정 번호·기관이 적은 태그 값은 싣지 않는다."""
     owner_key = f"{tag_prefix}owner"
     watched = {k.lower() for k in WATCHED_TAG_KEYS} | {owner_key.lower()}
     try:
@@ -556,14 +558,14 @@ def _tag_findings(tagging: Any, tag_prefix: str) -> tuple[list[CheckFinding], bo
                 tags = mapping.get("Tags") if isinstance(mapping, dict) else None
                 if not isinstance(tags, list) or not all(isinstance(t, dict) and isinstance(t.get("Key"), str) for t in tags):
                     raise ValueError("자원 태그 모양이 다르다")
-                names = {t["Key"] for t in tags}
+                names = {t["Key"]: t.get("Value") for t in tags}
                 if key not in names:
                     raise ValueError("찾은 자원에 그 키가 없다")
-                if owner_key not in names:
+                if names.get(owner_key) not in issued_owner_ids:
                     without_owner += 1
             if without_owner:
                 findings.append(CheckFinding("tag_key_conflict", None,
-                                             f"`{key}` 태그가 붙었는데 `{owner_key}`가 없는 자원 {without_owner}개 — 서비스가 그 키에 뜻을 붙이므로 사람이 확인한다"))
+                                             f"`{key}` 태그가 붙었는데 `{owner_key}`가 없거나 서비스가 발급한 값이 아닌 자원 {without_owner}개 — 서비스가 그 키에 뜻을 붙이므로 사람이 확인한다"))
         return findings, True
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", "unknown"))
@@ -578,7 +580,8 @@ def _tag_findings(tagging: Any, tag_prefix: str) -> tuple[list[CheckFinding], bo
 
 def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn: str, session_name: str, region: str,
                      iam_factory: Callable[[AwsSession], Any] | None = None,
-                     tagging_factory: Callable[[AwsSession], Any] | None = None) -> ConnectionCheck:
+                     tagging_factory: Callable[[AwsSession], Any] | None = None,
+                     issued_owner_ids: frozenset[str] | set[str]) -> ConnectionCheck:
     """연결 기록이 실제 계정의 템플릿(v02) 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
 
     ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 실패하면 `assume_failed`
@@ -586,6 +589,7 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
     ④ 역할마다 인라인 정책 목록·관리형 정책 목록(쪽 넘김 끝까지)과 인라인 정책 본문을 연결 기록의 템플릿 버전 원본(`ORG_TEMPLATE_FILES`)에서
     만든 본문과 비교한다. 원본을 못 읽으면 아무것도 부르기 전에 `OrgAwsError`다 ⑤ 같은 읽기 세션으로 `region`(한 지역)의 태그 키 충돌을
     본다(`_tag_findings`, D-117 ②) — 역할이 어긋나도 이 검사는 한다. 끝까지 못 보면 미검증이라 `ok`가 나오지 않는다.
+    `issued_owner_ids`는 서비스가 이 기관에 발급한 owner ID 집합이다(첫 연결은 빈 집합). 기본값이 없다 — 빠뜨려 검사가 넓어지지 않게.
 
     점검하지 않는 것: 권한 경계(좁히기만 한다), 서비스 제어 정책 등 계정 밖 정책, 다른 지역과 태그 API가 다루지 않는 자원의 태그,
     삭제·태그 역할을 실제로 맡아 보기(계획·owner 태그가 있어야 하고 승인 전 삭제 자격을 만들지 않는다), IAM이 정책을 실제로 그렇게
@@ -593,6 +597,10 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
     if not isinstance(broker_principal_arn, str) or not _BROKER_ARN.fullmatch(broker_principal_arn):
         raise OrgAwsError("브로커 신원은 IAM 역할·사용자 ARN이어야 한다(계정 루트·와일드카드 불가)")
     _check_call_inputs(sts=sts, session_name=session_name, region=region, duration_seconds=MIN_SESSION_SECONDS)
+    if not isinstance(issued_owner_ids, (set, frozenset)) or not all(
+            isinstance(o, str) and _OPAQUE_ID.fullmatch(o) for o in issued_owner_ids):
+        raise OrgAwsError("발급 owner ID는 서비스 발급 ID 모양의 문자열 집합이어야 한다(첫 연결은 빈 집합)")
+    issued = frozenset(issued_owner_ids)
     expected = _expected_policies(account, broker_principal_arn)
     try:
         session = assume_org_role(account, "read", sts=sts, session_name=session_name, region=region,
@@ -607,7 +615,7 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
         findings.extend(role_findings)
         if examined:
             checked.append(purpose)
-    tag_findings, tags_checked = _tag_findings((tagging_factory or _default_tagging)(session), account.tag_prefix)
+    tag_findings, tags_checked = _tag_findings((tagging_factory or _default_tagging)(session), account.tag_prefix, issued)
     findings.extend(tag_findings)
     return ConnectionCheck(tuple(findings), tuple(checked), tags_checked)
 
