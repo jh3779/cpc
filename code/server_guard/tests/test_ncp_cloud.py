@@ -712,8 +712,9 @@ def test_the_tag_source_fills_tags_and_its_failure_is_never_read_as_no_tags():
 
 # ---- 9. 고치지 않은 게이트·실행기가 이 어댑터 위에서 어떻게 판정하는가 ----------------------------------------
 # 지금의 NCP 어댑터로는 삭제가 **끝까지 가지 못한다** — 아래가 막히는 지점이다. 모두 닫힌 쪽(거부·보류)이고 바꾸는 호출은 한 번도 없다.
-# 풀어야 할 것: ① 태그(읽기는 `NcpResourceTags`로 풀었다 — 실호출 확인 ⬜) ② 서버 마지막 시작 시각(`uptime`의 뜻을 실제로 확인한 뒤)
+# 풀어야 할 것: ① 태그(읽기는 `NcpResourceTags`로 풀었다 — 실호출 확인 ⬜) ② 서버 마지막 시작 시각(`uptime`으로 풀었다 — 한 사이클 관찰, 접속 기록 `access_events`는 아직 못 읽는다)
 # ③ 스냅샷 만들기(만들 때 태그를 못 싣는다 — 태그 쓰기 ⬜) ④ 복원 검사 방법(KVM 구성·비용 ⬜).
+from dataclasses import replace                                  # noqa: E402
 from datetime import timedelta                                   # noqa: E402
 
 from server_guard.backup import BackupVerifier                   # noqa: E402
@@ -759,8 +760,73 @@ def test_with_tags_the_gate_still_stops_where_the_adapter_cannot_help_and_never_
     fake.storages["6"] = storage(6, name="sg-free")
     d1, d2, d6 = _gate(cloud, "1"), _gate(cloud, "2"), _gate(cloud, "6")
     assert (d2.verdict, d2.code) == (Verdict.HOLD, "protected_from_termination")      # 반납 보호는 게이트가 본다(서버)
-    assert (d1.verdict, d1.code) == (Verdict.HOLD, "start_time_unknown")              # 마지막 시작 시각을 읽지 않는다(`uptime`의 뜻 ⬜)
+    assert (d1.verdict, d1.code) == (Verdict.HOLD, "start_time_unknown")              # 이 서버 응답에는 `uptime`이 없다 — 모름
     assert (d6.verdict, d6.code) == (Verdict.DENY, "no_backup")                       # 백업이 없다
+    assert not fake.mutations
+
+
+# ---- 서버 마지막 시작 시각(`uptime`) ----------------------------------------------------------------------------
+# 2026-12-22 실호출(콘솔 정지→시작 한 사이클): 정지 중 값 불변, 시작하면 시작 이벤트와 같은 분으로 리셋. 읽지 못하거나 말이 안 되는 값은 「모름」(None)이다
+# — 게이트가 `start_time_unknown`으로 보류한다. 값을 잘못 채우는 쪽이 위험하다: 승인 뒤에 켠 서버를 못 알아보면 지워서는 안 되는 서버를 지운다.
+BOOT = "2026-12-20T09:30:15+0900"
+BOOT_UTC = datetime(2026, 12, 20, 0, 30, 15, tzinfo=timezone.utc)
+
+
+def _read_server(**fields):
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1, **fields)
+    return cloud.get("1", "instance")
+
+
+@pytest.mark.parametrize("status,state", [("NSTOP", "stopped"), ("RUN", "running")])
+def test_the_start_time_is_read_from_uptime_in_a_settled_server(status, state):
+    inst = _read_server(status=status, uptime=BOOT)
+    assert inst.state == state and inst.last_started_at == BOOT_UTC
+
+
+@pytest.mark.parametrize("uptime", [
+    "MISSING", None, "", 0, 1_766_300_000, True, ["x"], {}, "not-a-time", "2026-12-20T09:30:15",       # 필드 없음·형이 다름·읽지 못함·오프셋 없음
+    "2026-12-20 09:30:15+0900", "0001-01-01T00:00:00+0900", "2025-06-11T17:00:13+0900"])               # 모양이 다름·UTC 범위 밖·생성 시각보다 앞(불가능)
+def test_an_unreadable_or_impossible_uptime_is_unknown_not_a_guess(uptime):
+    fields = {} if uptime == "MISSING" else {"uptime": uptime}
+    inst = _read_server(status="NSTOP", **fields)
+    assert inst.last_started_at is None                                              # 목록은 실패하지 않는다(생성 시각과 달리) — 이 서버만 「모름」
+
+
+def test_the_start_time_equal_to_the_creation_time_is_allowed():
+    inst = _read_server(status="NSTOP", created="2025-06-11T17:00:14+0900", uptime="2025-06-11T17:00:14+0900")
+    assert inst.last_started_at == datetime(2025, 6, 11, 8, 0, 14, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("status,op", [("INIT", "NULL"), ("CREAT", "NULL"), ("RUN", "SHTDN"), ("NSTOP", "TERMT"), ("WEIRD", "NULL"), ("RUN", "STOP"), ("RUN", "RESTA"), ("NSTOP", "START")])
+def test_a_server_in_the_middle_of_a_change_has_no_start_time(status, op):
+    inst = _read_server(status=status, op=op, uptime=BOOT)
+    assert inst.last_started_at is None                                              # 바뀌는 중에는 관측한 적 없는 값이다
+
+
+def test_a_bad_uptime_in_one_server_does_not_hide_the_others():
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1, name="sg-a", uptime="garbage")
+    fake.servers["2"] = server(2, name="sg-b", uptime=BOOT)
+    got = {i.id: i.last_started_at for i in cloud.list_inventory(["instance"])}
+    assert got == {"1": None, "2": BOOT_UTC}
+
+
+def test_a_start_after_the_approval_denies_a_stopped_server_and_an_unchanged_one_goes_on_to_the_next_check():
+    """승인을 받을 때 멈춰 있던 서버를 그 뒤에 한 번 켜면 `uptime`이 바뀌어 게이트가 알아본다(D-099 ②). 같으면 다음 검사(접속 기록)로 간다."""
+    fake = FakeNcp()
+    cloud = _tagged(fake)
+    fake.servers["1"] = server(1, status="NSTOP", uptime=BOOT)
+    at_approval = cloud.get("1", "instance").last_started_at
+    same = evaluate_delete(cloud=cloud, verifier=BackupVerifier(cloud, lambda: NOW), ledger=Ledger(), approval=replace(_approval("1"), target_started_at=at_approval),
+                           resource_id="1", action="delete", now=NOW, policy_version="v03", approvers=frozenset({"owner"}),
+                           max_backup_age=timedelta(hours=24), profile=NCP)
+    assert (same.verdict, same.code) == (Verdict.HOLD, "activity_unknown")            # 접속 기록을 읽지 못하는 어댑터 — 보류로 닫힌다
+    fake.servers["1"]["uptime"] = "2026-12-21T10:00:00+0900"                         # 승인 뒤에 한 번 켰다 껐다
+    moved = evaluate_delete(cloud=cloud, verifier=BackupVerifier(cloud, lambda: NOW), ledger=Ledger(), approval=replace(_approval("1"), target_started_at=at_approval),
+                            resource_id="1", action="delete", now=NOW, policy_version="v03", approvers=frozenset({"owner"}),
+                            max_backup_age=timedelta(hours=24), profile=NCP)
+    assert (moved.verdict, moved.code) == (Verdict.DENY, "activity_after_approval")
     assert not fake.mutations
 
 

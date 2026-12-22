@@ -48,7 +48,10 @@
 - 서버의 활동 신호는 읽지 않는다(`last_activity_at=None`) — 중지 직전 재확인은 `activity_unknown`으로 보류한다.
 - 블록 스토리지의 반납 보호는 모델(`Volume`)에 필드가 없어 **게이트가 보지 못한다** — 어댑터의 `delete`가 직접 거부한다(핵심 모델 변경 ⬜).
 - `totalRows`는 문서가 「페이징 처리 요청의 경우 전체 개수」라 적었다(확정, 실호출 ⬜) — 쪽이 꽉 찼으면 다음 쪽을 읽고, 짧은 쪽이 오면 `totalRows`와 맞는지 확인한다.
-- 서버의 `uptime`은 문서가 「업타임」이라고만 적고 뜻을 정의하지 않는다(예시에서 `createDate`보다 뒤) — 마지막 시작 시각으로 쓸 근거가 없어 매핑하지 않았다 ⬜.
+- 서버의 `uptime`은 문서가 「업타임」이라고만 적고 뜻을 정의하지 않는다(예시에서 `createDate`보다 뒤). 2026-12-22 콘솔에서 정지→시작을 한 번 해 본 결과 정지 중에는 값이 바뀌지 않고
+  시작하면 활동 이력의 시작 이벤트와 같은 분으로 리셋됐다 — 그래서 `last_started_at`으로 읽는다(안정된 `running`·`stopped`일 때만). 읽지 못하거나 생성 시각보다 앞선 값, 바뀌는 중인
+  서버는 `None`(모름 → 게이트 `start_time_unknown` 보류)이다. 한 사이클뿐인 관찰이고 서버 안 재부팅·콘솔 재시작은 시험하지 않았다 ⬜.
+  게이트는 이 값으로 「승인 뒤에 켠 적 없음」을 보지만, 접속 기록(`access_events`)은 여전히 읽지 못해 서버 삭제는 `activity_unknown`으로 보류된다.
 - 블록 스토리지 `blockStorageSize`의 단위를 문서가 말하지 않는다(예시 값 10737418240) ⬜ — 2^30 이상이면 바이트로 보고 GiB로 바꾼다."""
 from __future__ import annotations
 
@@ -218,6 +221,20 @@ def _ts(text: Any) -> datetime:
         return datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%S%z").astimezone(timezone.utc)
     except (ValueError, TypeError, OverflowError):         # 0001-01-01처럼 UTC로 바꾸면 범위를 벗어나는 시각도 읽지 못한 시각이다
         raise CloudUnavailable("created_at_unreadable") from None
+
+
+def _started_at(d: dict[str, Any], created: datetime, state: str, op: str) -> datetime | None:
+    """서버의 마지막 시작 시각 — `uptime`(2026-12-22 콘솔 정지→시작 한 사이클: 정지 중 불변, 시작하면 시작 이벤트와 같은 분으로 리셋). 모르면 `None` —
+    게이트가 `start_time_unknown`으로 보류한다. 값을 잘못 채우는 쪽이 위험하다(승인 뒤에 켠 서버를 못 알아본다).
+    읽지 못하거나 말이 안 되는 값(생성 시각보다 앞)과, 관측한 적 없는 바뀌는 중의 상태(작업 코드가 유휴 `NULL`이 아닌 것 포함 — 재시작 중처럼 상태 이름은 그대로인 작업이 있다)는
+    모두 「모름」이다. 한 서버의 값이 나빠도 목록은 실패하지 않는다."""
+    if state not in ("running", "stopped") or op != "NULL":
+        return None
+    try:
+        started = _ts(d.get("uptime"))
+    except CloudUnavailable:
+        return None
+    return started if started >= created else None
 
 
 def _code(d: dict[str, Any], key: str) -> str:
@@ -420,8 +437,9 @@ class NcpCloud:
             state = "terminating"
         no = str(d["serverInstanceNo"])
         prot = d.get("isProtectServerTermination")
-        return Instance(id=no, tags={}, created_at=_ts(d.get("createDate")), state=state, volume_ids=self._server_volume_ids(no),
-                        last_activity_at=None, instance_type=str(d.get("serverSpecCode", "") or ""), image_id=str(d.get("serverImageNo", "") or ""),
+        created = _ts(d.get("createDate"))
+        return Instance(id=no, tags={}, created_at=created, state=state, volume_ids=self._server_volume_ids(no),
+                        last_started_at=_started_at(d, created, state, op), last_activity_at=None, instance_type=str(d.get("serverSpecCode", "") or ""), image_id=str(d.get("serverImageNo", "") or ""),
                         public_ip=bool(d["publicIp"]) if isinstance(d.get("publicIp"), str) else None,   # null·누락은 「모름」(없음이 아니다)
                         termination_protection=prot if isinstance(prot, bool) else None)
 
