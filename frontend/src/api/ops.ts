@@ -1,4 +1,4 @@
-// 04 운영 화면의 조치(D-089)가 쓰는 API. 읽기 전용 현황(`GET /api/ops/status`)은 `pages/Ops/opsActions.ts`가 맡고,
+// 04 운영 화면의 조치(D-089)가 쓰는 API. 읽기 전용 현황(`GET /api/ops/status`)은 `legacy/pages/Ops/opsActions.ts`가 맡고,
 // 이 파일은 조치 대상 조회를 맡는다.
 //
 // 엔드포인트
