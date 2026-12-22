@@ -553,6 +553,8 @@ def test_template_files_known_to_the_code_match_the_generator():
     {"Effect": "Deny", "Principal": "*", "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:PrincipalAccount": BROKER_ACCT}}},
     {"Effect": "Deny", "NotPrincipal": {"AWS": f"arn:aws:iam::{OTHER}:root"}, "Action": "sts:AssumeRole"},
     {"Effect": "Deny", "Principal": "*", "NotAction": "sts:GetCallerIdentity"},
+    {"Effect": "Deny", "Principal": {"AWS": f"arn:aws:iam::{BROKER_ACCT}:root"}, "Action": "sts:AssumeRole"},   # 계정 주체는 그 계정의 모든 주체(브로커 포함)
+    {"Effect": "Deny", "Principal": {"AWS": [f"arn:aws:iam::{OTHER}:root", BROKER_ACCT]}, "Action": "sts:AssumeRole"},
 ])
 def test_deny_that_can_block_the_broker_is_a_finding(deny):
     roles = _template_roles()

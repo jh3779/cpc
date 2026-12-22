@@ -280,7 +280,7 @@ _BROKER_ACTIONS = ("sts:assumerole", "sts:tagsession")
 
 def _deny_may_block(st: dict[str, Any], broker: str) -> bool:
     """이 거부 문장이 브로커의 `sts:AssumeRole`·`sts:TagSession`에 걸릴 수 있는가. 모르면 걸린다고 본다(실패-폐쇄).
-    걸리지 않는다고 보는 것: 다른 특정 주체만 대상, 두 동작과 무관한 동작만 대상, 조건이 「HTTPS가 아닐 때」(`Bool aws:SecureTransport=false`) 하나뿐."""
+    걸리지 않는다고 보는 것: 다른 특정 주체만 대상(브로커 계정 전체를 가리키는 `:root`·계정 번호는 브로커를 포함한다), 두 동작과 무관한 동작만 대상, 조건이 「HTTPS가 아닐 때」(`Bool aws:SecureTransport=false`) 하나뿐."""
     if "NotPrincipal" in st:
         excluded = st["NotPrincipal"].get("AWS") if isinstance(st["NotPrincipal"], dict) else None
         if broker in _as_list(excluded):
@@ -288,7 +288,9 @@ def _deny_may_block(st: dict[str, Any], broker: str) -> bool:
     else:
         principal = st.get("Principal")
         aws = principal.get("AWS") if isinstance(principal, dict) else None
-        if principal != "*" and "*" not in _as_list(aws) and broker not in _as_list(aws):
+        broker_account = broker.split(":")[4]                               # 계정 주체(`:root`·12자리)는 그 계정의 모든 주체 — 브로커도 걸린다
+        covers_broker = {"*", broker, broker_account, f"arn:aws:iam::{broker_account}:root"}
+        if principal != "*" and not covers_broker & {a for a in _as_list(aws) if isinstance(a, str)}:
             return False
     if "NotAction" in st:
         patterns = [a.lower() for a in _as_list(st["NotAction"]) if isinstance(a, str)]
