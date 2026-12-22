@@ -1,0 +1,1830 @@
+{
+ "measured_at": "2026-12-21 (KST)",
+ "fields": [
+  "kind",
+  "runtime",
+  "framework",
+  "entry",
+  "port",
+  "db_engine"
+ ],
+ "verdicts": {
+  "ok": "일치(✓)",
+  "unknown": "정답이 있는데 unknown(○)",
+  "wrong": "다른 값을 채움(✗)"
+ },
+ "private_truth": {
+  "written_at": "2026-12-21 13:20:40 KST",
+  "sha256": "d76518484e6cb04d4a30990059c5696f6dabe0a1aab56df40aa4084c701e36f8",
+  "note": "정답 원본에는 실제 프로젝트 경로가 있어 공개하지 않는다. 아래 truth 값은 그 원본에서 경로만 뺀 것이다."
+ },
+ "projects": {
+  "A": {
+   "type": "파이썬 Streamlit 앱",
+   "truth": {
+    "kind": "web_app",
+    "runtime": "python",
+    "framework": "unknown",
+    "entry": "app/Home.py",
+    "port": "unknown",
+    "db_engine": "unknown"
+   }
+  },
+  "B": {
+   "type": "FastAPI+Postgres+Docker+스케줄러",
+   "truth": {
+    "kind": "web_app",
+    "runtime": "python",
+    "framework": "fastapi",
+    "entry": "app/main.py",
+    "port": 8000,
+    "db_engine": "postgres"
+   }
+  },
+  "C": {
+   "type": "FastAPI+Postgres",
+   "truth": {
+    "kind": "web_app",
+    "runtime": "python",
+    "framework": "fastapi",
+    "entry": "app/main.py",
+    "port": "unknown",
+    "db_engine": "postgres"
+   }
+  },
+  "D": {
+   "type": "파이썬 CLI 도구",
+   "truth": {
+    "kind": "unknown",
+    "runtime": "python",
+    "framework": "unknown",
+    "entry": "unknown",
+    "port": "unknown",
+    "db_engine": "unknown"
+   }
+  },
+  "E": {
+   "type": "파이썬 디스코드 봇",
+   "truth": {
+    "kind": "unknown",
+    "runtime": "python",
+    "framework": "unknown",
+    "entry": "unknown",
+    "port": "unknown",
+    "db_engine": "unknown"
+   }
+  },
+  "F": {
+   "type": "Astro+Cloudflare Workers",
+   "truth": {
+    "kind": "unknown",
+    "runtime": "node",
+    "framework": "unknown",
+    "entry": "unknown",
+    "port": "unknown",
+    "db_engine": "unknown"
+   }
+  },
+  "G": {
+   "type": "Next.js 서버 앱",
+   "truth": {
+    "kind": "web_app",
+    "runtime": "node",
+    "framework": "unknown",
+    "entry": "unknown",
+    "port": "unknown",
+    "db_engine": "unknown"
+   }
+  },
+  "H": {
+   "type": "Next.js 정적 내보내기",
+   "truth": {
+    "kind": "static_site",
+    "runtime": "node",
+    "framework": "unknown",
+    "entry": "unknown",
+    "port": "unknown",
+    "db_engine": "unknown"
+   }
+  },
+  "I": {
+   "type": "파이썬 데스크톱(PySide6)",
+   "truth": {
+    "kind": "unknown",
+    "runtime": "python",
+    "framework": "unknown",
+    "entry": "unknown",
+    "port": "unknown",
+    "db_engine": "unknown"
+   }
+  },
+  "J": {
+   "type": "FastAPI+Dockerfile+외부 관리형 DB",
+   "truth": {
+    "kind": "web_app",
+    "runtime": "python",
+    "framework": "fastapi",
+    "entry": "app/main.py",
+    "port": 8000,
+    "db_engine": "unknown"
+   }
+  }
+ },
+ "runs": [
+  {
+   "id": "c240f164-base",
+   "label": "12-01 코드 240f164, 평가 기준선 경로",
+   "commit": "240f1648",
+   "read_pep621": false,
+   "totals": {
+    "ok": 44,
+    "unknown": 14,
+    "wrong": 2
+   },
+   "projects": {
+    "A": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "B": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "unknown"
+     }
+    },
+    "C": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "unknown"
+     }
+    },
+    "D": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "E": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "F": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "G": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "H": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "I": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "wrong"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "wrong"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "J": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    }
+   },
+   "fixtures": {
+    "S1-java-spring": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S2-go-nethttp": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S3-ruby-rails": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S4-php-laravel": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S5-dotnet": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S6-rust-actix": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S7-java-plus-react": {
+     "kind": "web_app",
+     "runtime": "node",
+     "framework": "unknown",
+     "entry": "frontend/src/index.js",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S8-go-dockerfile": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    }
+   }
+  },
+  {
+   "id": "main-bea47c18-base",
+   "label": "현재 main bea47c18, 평가 기준선 경로",
+   "commit": "bea47c18",
+   "read_pep621": false,
+   "totals": {
+    "ok": 44,
+    "unknown": 14,
+    "wrong": 2
+   },
+   "projects": {
+    "A": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "B": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "unknown"
+     }
+    },
+    "C": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "unknown"
+     }
+    },
+    "D": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "E": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "F": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "G": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "H": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "I": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "wrong"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "wrong"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "J": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    }
+   },
+   "fixtures": {
+    "S1-java-spring": {
+     "kind": "web_app",
+     "runtime": "java",
+     "framework": "spring",
+     "entry": "src/main/java/a/App.java",
+     "port": "unknown",
+     "db_engine": "postgres"
+    },
+    "S2-go-nethttp": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S3-ruby-rails": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S4-php-laravel": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S5-dotnet": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S6-rust-actix": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S7-java-plus-react": {
+     "kind": "web_app",
+     "runtime": "node",
+     "framework": "unknown",
+     "entry": "frontend/src/index.js",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S8-go-dockerfile": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    }
+   }
+  },
+  {
+   "id": "main-bea47c18-web",
+   "label": "현재 main bea47c18, 웹 API 경로(read_pep621=True)",
+   "commit": "bea47c18",
+   "read_pep621": true,
+   "totals": {
+    "ok": 48,
+    "unknown": 10,
+    "wrong": 2
+   },
+   "projects": {
+    "A": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "B": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "postgres",
+      "verdict": "ok"
+     }
+    },
+    "C": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "postgres",
+      "verdict": "ok"
+     }
+    },
+    "D": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "E": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "F": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "G": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "H": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "I": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "wrong"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "wrong"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "J": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    }
+   },
+   "fixtures": {
+    "S1-java-spring": {
+     "kind": "web_app",
+     "runtime": "java",
+     "framework": "spring",
+     "entry": "src/main/java/a/App.java",
+     "port": "unknown",
+     "db_engine": "postgres"
+    },
+    "S2-go-nethttp": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S3-ruby-rails": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S4-php-laravel": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S5-dotnet": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S6-rust-actix": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S7-java-plus-react": {
+     "kind": "web_app",
+     "runtime": "node",
+     "framework": "unknown",
+     "entry": "frontend/src/index.js",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S8-go-dockerfile": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    }
+   }
+  },
+  {
+   "id": "pr405-c76a45ac-base",
+   "label": "(참고) #405 머리 c76a45ac, 평가 기준선 경로",
+   "commit": "c76a45ac",
+   "read_pep621": false,
+   "totals": {
+    "ok": 45,
+    "unknown": 15,
+    "wrong": 0
+   },
+   "projects": {
+    "A": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "B": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "unknown"
+     }
+    },
+    "C": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "unknown"
+     }
+    },
+    "D": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "E": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "F": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "G": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "H": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "I": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "J": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    }
+   },
+   "fixtures": {
+    "S1-java-spring": {
+     "kind": "web_app",
+     "runtime": "java",
+     "framework": "spring",
+     "entry": "src/main/java/a/App.java",
+     "port": "unknown",
+     "db_engine": "postgres"
+    },
+    "S2-go-nethttp": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S3-ruby-rails": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S4-php-laravel": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S5-dotnet": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S6-rust-actix": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S7-java-plus-react": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S8-go-dockerfile": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    }
+   }
+  },
+  {
+   "id": "pr405-c76a45ac-web",
+   "label": "(참고) #405 머리 c76a45ac, 웹 API 경로",
+   "commit": "c76a45ac",
+   "read_pep621": true,
+   "totals": {
+    "ok": 49,
+    "unknown": 11,
+    "wrong": 0
+   },
+   "projects": {
+    "A": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "B": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "postgres",
+      "verdict": "ok"
+     }
+    },
+    "C": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "postgres",
+      "verdict": "ok"
+     }
+    },
+    "D": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "E": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "F": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "G": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "H": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "I": {
+     "kind": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "unknown",
+      "verdict": "unknown"
+     },
+     "framework": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": "unknown",
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    },
+    "J": {
+     "kind": {
+      "output": "web_app",
+      "verdict": "ok"
+     },
+     "runtime": {
+      "output": "python",
+      "verdict": "ok"
+     },
+     "framework": {
+      "output": "fastapi",
+      "verdict": "ok"
+     },
+     "entry": {
+      "output": "app/main.py",
+      "verdict": "ok"
+     },
+     "port": {
+      "output": 8000,
+      "verdict": "ok"
+     },
+     "db_engine": {
+      "output": "unknown",
+      "verdict": "ok"
+     }
+    }
+   },
+   "fixtures": {
+    "S1-java-spring": {
+     "kind": "web_app",
+     "runtime": "java",
+     "framework": "spring",
+     "entry": "src/main/java/a/App.java",
+     "port": "unknown",
+     "db_engine": "postgres"
+    },
+    "S2-go-nethttp": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S3-ruby-rails": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S4-php-laravel": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S5-dotnet": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S6-rust-actix": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S7-java-plus-react": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    },
+    "S8-go-dockerfile": {
+     "kind": "unknown",
+     "runtime": "unknown",
+     "framework": "unknown",
+     "entry": "unknown",
+     "port": "unknown",
+     "db_engine": "unknown"
+    }
+   }
+  }
+ ]
+}

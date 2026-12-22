@@ -19,7 +19,7 @@ from .port import DB_KINDS, CloudError, NotFound
 from .tag_digest import digest_of
 
 CHOICES = ("cleanup", "keep")
-KNOWN_TAGS = ("env", "expires", "keep", "owner")                    # 태그 인식: 이 키만 뜻을 안다(나머지는 키 이름만 보여 준다)
+KNOWN_TAGS = ("env", "expires", "keep", "owner", "responsible")                    # 태그 인식: 이 키만 뜻을 안다(나머지는 키 이름만 보여 준다)
 EXTRA_UNCONFIRMED = "extra_resource_unconfirmed"
 EXTRA_CHANGED = "extra_resource_changed_since_confirmation"
 EXTRA_UNREADABLE = "extra_resource_tags_unreadable"

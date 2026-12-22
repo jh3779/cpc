@@ -14,6 +14,7 @@ from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
+    BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE,
     INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOP_AUDIT_EVENTS, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
@@ -431,10 +432,15 @@ class Pipeline:
                 rid = f"bk{self.request_prefix[3:]}-{self.request_seq}"
                 if server is not None:      # 서버 백업은 기동 시각까지 넣는다 — 지난 실행의 같은 번호를 「이미 만든 스냅샷」으로 집지 않게
                     rid += f"-s{int(server.last_started_at.timestamp())}"
+                self.audit.append(INTENT_EVENT, request_id=rid, resource_id=vid, code=BACKUP_SNAPSHOT_CODE)   # 호출 전 기록(D-123 ④) — 저장하지 못하면 예외로 멈춰 만들지 않는다
                 sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
                 self._await(lambda: (x := self.verifier.status(vid)) is not None and (server is None or x.snapshot_id == sid),
                             self.backup_max_wait)                                                  # 스냅샷 완료
-            self.verifier.request(vid)
+            if (pre := self.verifier.status(vid)) is not None:
+                if pre.check is None:                                                                # 아직 검사하지 않은 스냅샷 → 아래 요청이 임시 볼륨을 만드는 호출이다
+                    self.audit.append(INTENT_EVENT, request_id=f"rc-{pre.snapshot_id}", resource_id=pre.snapshot_id,
+                                      code=BACKUP_RESTORE_CHECK_CODE, details={"volume": vid})        # 호출 전 기록(웹 경로 `_record`와 같은 이름·대상)
+                self.verifier.request(vid, snapshot_id=pre.snapshot_id)                              # 기록한 그 스냅샷만 — 사이에 더 새 것이 생겨도 다시 고르지 않는다(그 새 것은 검사 전이라 게이트가 보류)
             self._await(lambda: (st := self.verifier.status(vid)) is not None and st.check is not None
                         and st.check.status != "RUNNING", self.backup_max_wait)                    # 복원 검사 완료
             self.audit.append("proposed", resource_id=vid, code="backup_prepared",
@@ -446,6 +452,13 @@ class Pipeline:
         return [v for v in self._volumes_of(item.resource_id, item.kind)
                 if (st := self.verifier.status(v)) and st.check and st.check.status == "SUCCEEDED"
                 and not restore_depth_ok(st.check.level, self.required_restore_depth)]
+
+    def _restore_unreadable(self, item: Item) -> list[str]:
+        """복원 검사가 끝났지만 성공도 실패도 아닌 상태(상한 도달 `BUDGET_EXHAUSTED`·모르는 이름)인 볼륨 ID. 게이트는 이를 보류로 읽는다(`restore_pending`) —
+        보류할 것이 확실하면 사람에게 승인을 묻지 않는다. 진행 중(`RUNNING`)이거나 요청 전인 검사는 여기서 세지 않는다(기존대로 게이트가 판정).
+        LangGraph 판 흐름(`graph.py`의 `_prepare_backup_node`)도 같은 처리를 쓴다(`tests/test_graph_restore_hold.py`)."""
+        return [v for v in self._volumes_of(item.resource_id, item.kind)
+                if (st := self.verifier.status(v)) and st.check and st.check.status not in ("RUNNING", "SUCCEEDED", "FAILED")]
 
     def _next_request_id(self) -> str:
         self.request_seq += 1
@@ -535,6 +548,9 @@ class Pipeline:
             if (shallow := self._below_required_depth(it)):                                   # 게이트가 보류할 것이 확실하면 사람에게 승인을 묻지 않는다
                 self.audit.append("held", resource_id=it.resource_id, code="restore_depth_insufficient", details={"volumes": shallow})
                 self._rec(it, "HELD", "restore_depth_insufficient"); return
+            if (pending := self._restore_unreadable(it)):                                     # 상한 도달 같은 성공도 실패도 아닌 결과 — 게이트가 보류할 것이 확실하다
+                self.audit.append("held", resource_id=it.resource_id, code="restore_pending", details={"volumes": pending})
+                self._rec(it, "HELD", "restore_pending"); return
             if (unready := unready or self._delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
                 self.audit.append("held", resource_id=it.resource_id, code=unready)
                 self._rec(it, "HELD", unready); return

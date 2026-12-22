@@ -414,8 +414,8 @@ def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froze
         return "target_unavailable"
     if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
         return "out_of_scope"
-    if (code := protection_hold(res, "stop", cloud)) is not None:        # 승인 뒤에 중지 보호가 켜졌다 — 보존한다(D-099 3번). 모르면(None) 시도하고 클라우드가 거부하게 둔다
-        return code
+    if res.tags.get("keep") == "true": return "kept_by_owner"            # 후보를 만든 뒤 소유자가 보존 표시를 붙였다 — 실행 직전에 다시 본다(#374)
+    if (code := protection_hold(res, "stop", cloud)) is not None: return code   # 승인 뒤에 중지 보호가 켜졌다 — 보존한다(D-099 3번). 모르면(None) 시도하고 클라우드가 거부하게 둔다
     last = getattr(res, "last_activity_at", None)
     if last is None:                                              # 활동 시각을 읽지 못했다 — "활동 없음"으로 읽지 않는다(보류 쪽, #162 자동 리뷰)
         return "activity_unknown"
@@ -739,7 +739,7 @@ class PowerMark(Enum):
 
 
 STOPPED_EVENT = "stopped"
-INTENT_EVENT, START_INTENT_CODE = "intent", "start"   # 시작 호출 **직전**의 의도 기록(다른 과금·삭제 호출 전 기록과 같은 이벤트 이름)
+INTENT_EVENT, START_INTENT_CODE, STOP_INTENT_CODE, BACKUP_SNAPSHOT_CODE, BACKUP_RESTORE_CHECK_CODE = "intent", "start", "stop", "backup_snapshot", "backup_restore_check"   # 변경 호출 **직전**의 의도 기록: 시작·중지(승인 발급과 실행이 다른 호출로 나뉘는 MCP 경로)·백업(스냅샷·복원 검사 — 웹 경로 `backup_{종류}`와 같은 이름). `power_marks`는 시작 의도만 본다
 STOP_AUDIT_EVENTS: dict[PowerOutcome, str] = {"EXECUTED": STOPPED_EVENT, "UNKNOWN": "unknown", "DENIED": "denied"}   # 중지 결과 → 감사 이벤트. 거부(권한·보호)는 서버 상태를 바꾸지 않았으므로 「결과 불명」이 아니다
 START_AUDIT_EVENTS: dict[PowerOutcome, str] = {"EXECUTED": "started", "UNKNOWN": "start_unknown", "DENIED": "denied"}   # 시작 결과 → 감사 이벤트
 _START_ATTEMPTS = frozenset({START_AUDIT_EVENTS["EXECUTED"], START_AUDIT_EVENTS["UNKNOWN"]})   # 서버 상태를 바꿨을 수 있는 시작(거부는 아무것도 바꾸지 않았다)
