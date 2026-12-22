@@ -1,0 +1,38 @@
+.badge {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.neutral {
+  background: #edf0f4;
+  color: var(--text-muted);
+}
+
+.info {
+  background: var(--primary-soft);
+  color: var(--primary-text);
+}
+
+.ok {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.danger {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.accent {
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}

@@ -1,0 +1,97 @@
+/* 새 화면의 색·글꼴·간격 기준(목업 v2). 컴포넌트는 색 값을 직접 쓰지 않고 이 변수를 쓴다. */
+:root {
+  color-scheme: light;
+
+  --bg: #f6f7fb;
+  --surface: #ffffff;
+  --surface-soft: #f4f6fb;
+  --text: #283349;
+  --text-muted: #5c6981;
+  --border: #e1e5ec;
+  --border-strong: #7b8aa3; /* 입력칸 테두리: 흰 바탕 대비 3:1 이상 */
+
+  --primary: #586c93;
+  --primary-hover: #465b80;
+  --primary-soft: #ecf0f8;
+  --primary-text: #435c89;
+  --focus: #5b7ec2;
+
+  --ok-bg: #e1f1eb;
+  --ok-text: #2f6b56;
+  --warn-bg: #faf0dd;
+  --warn-text: #83582c;
+  --danger-bg: #f8e5df;
+  --danger-text: #93402c;
+  --accent-bg: #eeeaf7;
+  --accent-text: #625086;
+
+  --radius-s: 9px;
+  --radius-m: 12px;
+  --radius-l: 18px;
+  --sidebar-width: 217px;
+
+  font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  letter-spacing: -0.25px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  word-break: keep-all;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 28px;
+  line-height: 1.35;
+  letter-spacing: -1px;
+}
+
+h2 {
+  font-size: 19px;
+  letter-spacing: -0.5px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 850px) {
+  h1 {
+    font-size: 23px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

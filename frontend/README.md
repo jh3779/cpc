@@ -1,3 +1,34 @@
+# CPC 프론트엔드
+
+## 실행
+
+API 서버를 먼저 띄운다. `engine` 모드는 가상 환경에서 실제 게이트를 돌리며 AWS를 부르지 않는다.
+
+```bash
+cd code/server_guard && SERVER_GUARD_WEB_BACKEND=engine PYTHONPATH=src uvicorn server_guard.api:app --port 8000
+```
+
+다른 터미널에서 화면을 띄운다.
+
+```bash
+cd frontend && npm ci && npm run dev
+```
+
+| 주소 | 화면 |
+|---|---|
+| `http://127.0.0.1:5173/` | 옛 화면(`src/legacy`) — 배포본도 이 화면이다 |
+| `http://127.0.0.1:5173/new/` | 만들고 있는 새 화면(`src/pages`) — 개발 서버에서만 열린다 |
+| `http://127.0.0.1:5173/new/ui` | 새 화면의 공통 컴포넌트 모음 |
+
+## 새 화면의 규칙
+
+- 옛 화면(`src/legacy`)은 고치지 않는다. `api`·`lib`·`hooks`·`types`는 같이 쓴다.
+- 색은 `src/styles/global.css`의 변수를 쓰고, 화면별 스타일은 CSS Modules(`*.module.css`)로 둔다.
+- 서버에 **아직 없는** API만 `src/mocks/handlers.ts`에서 가짜로 응답한다. 서버에 같은 경로가 생기면 `npm test`가 실패하니 그때 지운다.
+- 가짜 응답으로 채운 값 옆에는 `SampleBadge`(「예시 데이터」)를 붙인다.
+
+---
+
 # React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
