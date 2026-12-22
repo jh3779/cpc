@@ -1,4 +1,5 @@
 """S2~S5 연결 모형 시험. 외부 서비스·실제 HTTP 인증은 사용하지 않는다."""
+import json
 from functools import partial
 from datetime import timedelta
 
@@ -9,6 +10,7 @@ from server_guard.discord_account_link import (
     AuthenticatedLinkFlow, LinkStore, MockableLinkOAuth, NoticeEvidence,
 )
 from server_guard.discord_bot_api import BotPrincipal, bot_router
+from server_guard.discord_interactions import ServiceInteractionEntry
 from server_guard.discord_notifications import DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery
 from server_guard.discord_responses import ResponseStore
 from server_guard.discord_watchdog import (
@@ -106,7 +108,7 @@ def test_link_notice_response_snooze_and_takeover(world, tmp_path):
     principals = {"ok": BotPrincipal("primary", frozenset({"presses", "deliveries", "heartbeat"})),
                   "limited": BotPrincipal("standby", frozenset({"heartbeat"}))}
     app = FastAPI()
-    app.include_router(bot_router(responses, principals.get, watch=watch))
+    app.include_router(bot_router(responses, principals.get, watch=watch, links=links))
     client = TestClient(app)
     report = {"report_id": "r1", "notice_id": sent.notice_id, "channel_id": CHANNEL, "message_id": MESSAGE}
     headers = {"Authorization": "Bearer ok"}
@@ -118,13 +120,26 @@ def test_link_notice_response_snooze_and_takeover(world, tmp_path):
         return client.post("/bot/presses", headers={"Authorization": "Bearer " + token},
                            json={"custom_id": button, "discord_user_id": user, "interaction_id": clock.interaction()})
 
+    # 전환 뒤 알림 응답은 봇 키가 아니라 서명을 검증하는 서비스 진입점에서만 적용한다(설계 7절).
+    entry = ServiceInteractionEntry(responses, verify=lambda body, signature, timestamp: signature == "valid", watch=watch)
+
+    def signed(button, user=A, signature="valid"):
+        body = json.dumps({"id": clock.interaction(), "data": {"custom_id": button},
+                           "member": {"user": {"id": user}}}).encode()
+        return entry.handle(body, signature, "1")
+
     assert press(snooze, token="limited").status_code == 403
-    assert press(snooze, user=B).json()["status"] == "unlinked"
-    assert press(snooze).json()["status"] == "snoozed"
-    assert press(snooze).json()["status"] == "duplicate"
+    for button in (snooze, extend):   # 봇 창구는 연결 DM 확인만 받는다 — 자격이 있어도 만료·방치 응답은 거절한다
+        refused = press(button)
+        assert refused.status_code == 403 and refused.json() == {"detail": "press_kind_not_allowed"}
+    assert signed(snooze, signature="forged")["status"] == "signature_invalid"   # 서명이 틀리면 아무것도 적용되지 않는다
+    assert signed(extend, signature="forged")["status"] == "signature_invalid"
+    assert signed(snooze, user=B)["status"] == "unlinked"
+    assert signed(snooze)["status"] == "snoozed"
+    assert signed(snooze)["status"] == "duplicate"
     assert plan_watch_notices(collect_watch_status(world.cloud, world.clock.now()), watch) == ()
-    assert press(extend).json()["status"] == "applied"
-    assert press(extend).json()["status"] == "duplicate"
+    assert signed(extend)["status"] == "applied"
+    assert signed(extend)["status"] == "duplicate"
     reopened_responses = ResponseStore(db, account_of=links.linked_account, is_approver=lambda account: account == "101", now=clock)
     assert reopened_responses.press(extend, A, clock.interaction()).status == "duplicate"
     assert DeliveryStore(db).get(ExpiryNotice(
@@ -136,7 +151,7 @@ def test_link_notice_response_snooze_and_takeover(world, tmp_path):
     link(flow, oauth, clock, session, B, old=A)
     assert links.linked_account(A).version == 2
     assert links.account_version("101") == 2
-    assert press(old_button).json()["status"] == "unlinked"
+    assert signed(old_button)["status"] == "unlinked"
 
     # 같은 파일을 다시 열어도 기록과 임대 세대가 유지된다.
     reopened = WatchStore(db, now=clock)

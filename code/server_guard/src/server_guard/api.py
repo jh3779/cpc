@@ -4,7 +4,8 @@
 `webapp.py`에서 그대로 가져와 JSON으로만 돌려준다(화면은 프론트엔드가 그린다). 로직을 두 번 쓰지 않도록
 `check_folder`·`suggest_design`·`prepare_preview`를 그대로 재사용한다.
 
-안전 경계: LLM을 부르지 않는다. `/api/design/prepare`는 게이트 판정을 "미리 보여줄" 뿐 실제 생성은 하지 않는다.
+안전 경계: 기본 꺼짐인 `/api/agent/interpret`만 설정을 갖춘 경우 자연어 해석을 위해 LLM을 부른다.
+`/api/design/prepare`는 게이트 판정을 "미리 보여줄" 뿐 실제 생성은 하지 않는다.
 배포·정리 화면의 엔드포인트가 무엇과 대화하는지는 `SERVER_GUARD_WEB_BACKEND`(서버 시작 때 한 번)로 정한다 — `web_backend.py` 머리글 참고.
 기본(`mock`)은 지금까지의 스텁 그대로(실제 AWS·게이트 미연결)이고, `engine`은 가상 환경에서 실제 게이트·파이프라인을, `aws`는 실제 AWS에서
 같은 엔진을 돌린다(`aws_session`의 승인 표시·MFA 가드가 맞지 않으면 서버가 시작되지 않는다). 알 수 없는 값이면 시작하지 않는다.
@@ -17,9 +18,12 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import tempfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
@@ -32,6 +36,10 @@ from pydantic import BaseModel, Field
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
 from .executor import RETENTION_DAYS, RETENTION_SUMMARY
+from .natural_language import Choice, Hint, Interpretation
+from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
+from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
+from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
@@ -39,7 +47,7 @@ from .web_backend import display_name as _item_name
 from .web_backend import CONSOLE_IAM_USERS, START_STACK_NAME, stack_console_link
 from .aws_session import APPROVED_REGIONS
 from .webapp_render import START_TEMPLATE_FILENAME
-from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
+from .web_auth import ENV_PUBLIC_URL, SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
 from .web_history import HistoryStore
 from .designer import DEFAULT_TTL_DAYS, START_PLAN_PREFIX
@@ -69,7 +77,78 @@ def check_startup(auth: WebAuth, mode: str) -> None:
 
 check_startup(AUTH, BACKEND.mode)
 
-app = FastAPI(title="server-guard API", version="0.1.0")
+def _disabled_natural_language_service() -> NaturalLanguageService:
+    return NaturalLanguageService(NaturalLanguageConfig(), None, None, auth_enabled=AUTH.enabled)
+
+
+@asynccontextmanager
+async def _lifespan(application: FastAPI):
+    service = _natural_language_service_from_env() if os.environ.get(
+        "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED"
+    ) == "1" else _disabled_natural_language_service()
+    application.state.natural_language_service = service
+    try:
+        yield
+    finally:
+        # 시작 전에 구성한 서비스를 보존하고 실행 중 교체된 상태는 다음 실행에 넘기지 않는다.
+        application.state.natural_language_service = service
+
+
+app = FastAPI(title="server-guard API", version="0.1.0", lifespan=_lifespan)
+app.state.natural_language_service = _disabled_natural_language_service()
+
+
+def _natural_language_service_from_env() -> NaturalLanguageService:
+    """서버 시작 때만 읽는 모델·예산 설정. 설정이 빠지거나 잘못되면 기능을 끈다."""
+    model = os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_MODEL", "").strip()
+    ledger_path = os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_LEDGER", "").strip()
+    try:
+        model_budget = ModelBudget(
+            max_input_tokens=int(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_MAX_INPUT_TOKENS"]),
+            max_output_tokens=int(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_MAX_OUTPUT_TOKENS"]),
+            input_usd_per_million=Decimal(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_INPUT_USD_PER_MILLION"]),
+            output_usd_per_million=Decimal(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_OUTPUT_USD_PER_MILLION"]),
+            pricing_version=os.environ["SERVER_GUARD_NATURAL_LANGUAGE_PRICING_VERSION"].strip(),
+        )
+        model_budget.maximum_cost_usd()
+    except (BudgetDenied, KeyError, ValueError, InvalidOperation):
+        model_budget = None
+    configure_natural_language(
+        model=model or None,
+        model_budget=model_budget,
+        ledger_path=ledger_path or None,
+    )
+    return app.state.natural_language_service
+
+
+def configure_natural_language(
+    *,
+    model: str | None,
+    model_budget: ModelBudget | None,
+    ledger_path: str | Path | None,
+    token_counter: InputTokenCounter | None = None,
+) -> None:
+    """모델별 정책을 공급한다. 별도 계량기가 없으면 Responses 계량을 사용한다."""
+    config = NaturalLanguageConfig(
+        enabled=os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_ENABLED") == "1",
+        api_key=os.environ.get("OPENAI_API_KEY"),
+        public_url=AUTH.public_url if AUTH.enabled else os.environ.get(ENV_PUBLIC_URL),
+        model=model,
+    )
+    budget: NaturalLanguageBudget | None = None
+    client: NaturalLanguageHTTPClient | None = None
+    if (
+        config.enabled
+        and isinstance(model, str) and model.strip()
+        and isinstance(ledger_path, (str, Path))
+        and isinstance(model_budget, ModelBudget)
+        and (token_counter is None or callable(token_counter))
+    ):
+        budget = NaturalLanguageBudget(ledger_path, {model: model_budget})
+        client = NaturalLanguageHTTPClient(budget, token_counter)
+    app.state.natural_language_service = NaturalLanguageService(
+        config, budget, client, auth_enabled=AUTH.enabled,
+    )
 
 
 @app.exception_handler(RequestValidationError)
@@ -147,6 +226,23 @@ def _own(request: Request, plan_id: str) -> None:
 def _approver(request: Request) -> tuple[str, str]:
     user = _user(request)
     return (user.approver, f"@{user.login}") if user else ("owner", "owner")
+
+
+class AgentInterpretRequest(BaseModel):
+    text: str = Field(strict=True)
+
+
+class AgentInterpretResponse(BaseModel):
+    intent: Literal["start_deploy", "start_cleanup", "unclear"]
+    message: str
+    hint: Hint | None
+    choices: list[Choice]
+
+
+@app.post("/api/agent/interpret", response_model=AgentInterpretResponse)
+def agent_interpret(req: AgentInterpretRequest, request: Request) -> Interpretation:
+    service: NaturalLanguageService = request.app.state.natural_language_service
+    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start")
 
 
 class AnalyzeRequest(BaseModel):
