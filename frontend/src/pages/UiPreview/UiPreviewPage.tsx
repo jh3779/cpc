@@ -22,7 +22,7 @@ const COLUMNS: Column<Row>[] = [
   { key: 'action', header: '작업', cell: () => <Button variant="text">열기 ›</Button> },
 ]
 
-// 공통 컴포넌트를 한눈에 보는 개발용 화면(/new/ui). 배포본에는 주소가 없다.
+// 공통 컴포넌트를 한눈에 보는 개발용 화면(/ui). 배포본에는 주소가 없다.
 function UiPreviewPage() {
   usePageTitle('공통 컴포넌트')
   return (

@@ -23,7 +23,7 @@ const mocksOn = await startMocks()
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <MocksContext.Provider value={mocksOn}>
-      <BrowserRouter basename="/new">
+      <BrowserRouter>
         <App />
       </BrowserRouter>
     </MocksContext.Provider>
