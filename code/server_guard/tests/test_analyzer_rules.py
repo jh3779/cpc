@@ -116,7 +116,7 @@ def test_empty_folder_is_unknown(tmp_path: Path) -> None:
 def test_secret_file_content_never_read(tmp_path: Path) -> None:
     root = tmp_path / "with-secret"
     _write(root, "requirements.txt", "flask==3.0.0\n")
-    _write(root, "app.py", "app.run(port=5000)\n")
+    _write(root, "app.py", "from flask import Flask\napp = Flask(__name__)\napp.run(port=5000)\n")
     _write(root, ".env", "DB_PASSWORD=super-secret\n")
 
     profile = analyze_rules(root)
@@ -212,7 +212,7 @@ def test_comment_line_is_not_matched_as_dependency(tmp_path: Path) -> None:
 # ---- pyproject.toml의 표준 의존성(PEP 621): 웹에서만 켜는 선택 읽기. 기본 동작(①-A 평가·①-B 보완 구도)은 그대로다 ----
 def _pyproject_service(tmp_path: Path, body: str) -> tuple[Path, str]:
     root = tmp_path / "svc"
-    _write(root, "main.py", "app = None\n")
+    _write(root, "main.py", "from fastapi import FastAPI\napp = FastAPI()\n")
     text = f'[project]\nname = "svc"\nversion = "0"\ndescription = "flask psycopg"\n{body}\n'
     _write(root, "pyproject.toml", text)
     return root, text
@@ -246,7 +246,7 @@ def test_pep621_dev_and_optional_dependencies_are_not_evidence(tmp_path: Path, e
 @pytest.mark.parametrize("flag", [False, True])
 def test_poetry_style_pyproject_works_either_way(tmp_path: Path, flag: bool) -> None:
     root = tmp_path / "svc"
-    _write(root, "main.py", "app = None\n")
+    _write(root, "main.py", "from flask import Flask\napp = Flask(__name__)\n")
     _write(root, "pyproject.toml", '[tool.poetry.dependencies]\npython = "^3.12"\nflask = "^3.0"\npsycopg2-binary = "^2.9"\n')
     profile = analyze_rules(root, read_pep621=flag)
     assert (profile.framework, profile.needs.db_engine) == ("flask", "postgres")
@@ -271,7 +271,7 @@ def test_two_files_that_disagree_leave_the_value_unknown(tmp_path: Path) -> None
 
 def test_the_evidence_is_the_dependency_entry_not_a_description_with_the_same_text(tmp_path: Path) -> None:
     root = tmp_path / "svc"
-    _write(root, "main.py", "app = None\n")
+    _write(root, "main.py", "from fastapi import FastAPI\napp = FastAPI()\n")
     _write(root, "pyproject.toml", '[project]\nname = "svc"\nversion = "0"\ndescription = "fastapi>=0.1"\ndependencies = ["fastapi>=0.1"]\n')
     ev = [e for e in analyze_rules(root, read_pep621=True).evidence if e.field == "framework"]
     assert len(ev) == 1 and ev[0].value == "fastapi>=0.1" and "description" not in ev[0].value

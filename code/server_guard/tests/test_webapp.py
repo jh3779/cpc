@@ -57,6 +57,7 @@ def test_the_suggested_design_follows_the_analysis_and_never_invents_a_db(tmp_pa
     from server_guard.analyzer_rules import analyze_rules
     prof = asdict(analyze_rules(make_web_project(tmp_path, "with-db", db=True)))
     d = w.suggest_design(prof)
+    assert d["ttl_days"] == 30
     assert prof["kind"] == "web_app" and [r["kind"] for r in d["resources"]] == ["instance", "db_instance", "log_group"]
     assert d["resources"][1]["params"]["engine"] == prof["needs"]["db_engine"] and d["access"] == "ssm"
     prof2 = asdict(analyze_rules(make_web_project(tmp_path, "no-db", db=False)))
