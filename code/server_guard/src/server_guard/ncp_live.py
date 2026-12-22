@@ -7,22 +7,32 @@ Resource Manager 조회, 그리고 일부러 틀린 서명·없는 번호로 부
 출력에는 자원 이름·번호·계정을 쓰지 않는다 — **필드 이름·건수·형식(숫자를 9로 바꾼 모양)·코드 값**만 남긴다.
 공통 가드: `SERVER_GUARD_ALLOW_REAL_NCP=1`, 접근·비밀 키, 한국 리전, 승인 표시 `--approve`.
 종료 코드: 0 = 전부 확인(읽기 밖 항목 없음) · 1 = 어긋남 있음 · 2 = 가드·승인 · 3 = 관측 못 함·중단 있음 · 4 = 읽을 수 있는 것은 모두 확인, 읽기 밖 가정이 남음(이 도구에서는 늘 이 경우가 최선이다).
-사용: `PYTHONPATH=src python -m server_guard.ncp_live check --approve [--out 결과.json]`"""
+사용: `PYTHONPATH=src python -m server_guard.ncp_live check --approve [--out 결과.json]`
+
+`gate`(S1): **우리 게이트(`evaluate_delete`·`stop_denial`)를 실제 자원에 그대로 돌려 판정 코드만** 본다. 바꾸는 호출은 **두 겹으로 막는다** — 전송층(`read_only_transport`: 읽기 모양의
+호출만 지나간다)과 어댑터 껍데기(`_ProbeCloud`: 정지·삭제 등은 `NotSupported`로 돌려주고 시도를 센다). 판정은 두 번 낸다: 실제 태그 그대로, 그리고 「`env=test` 태그가 있다고 치면」(가정, 태그 쓰기가 없어서
+태그 뒤의 문을 보려는 것 — 실제 판정이 아니다). 출력은 종류·상태·태그 개수·판정 코드뿐이다(이름·번호 없음)."""
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import re
 import sys
 import time
+import urllib.parse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .ncp_cloud import RM_TYPES, NcpActivityTracer, NcpCloud, NcpGuardError, NcpResourceTags, NetError, config_from_env, error_code
-from .port import AccessDenied, CloudError
+from .backup import BackupVerifier
+from .executor import stop_denial
+from .gate import Approval, Ledger, evaluate_delete
+from .ncp_cloud import (AT_ACTIVITIES, AT_HOST, HOST, NCP, RM_HOST, RM_RESOURCES, RM_TYPES, VSERVER, NcpActivityTracer, NcpCloud, NcpGuardError,
+                        NcpResourceTags, NetError, Transport, config_from_env, error_code, http_transport)
+from .port import AccessDenied, CloudError, NotSupported
 
 CONFIRMED, CONTRADICTED, UNOBSERVED, INFO, BEYOND_READ = "확인", "어긋남", "관측 못 함", "참고", "읽기 밖"       # 참고 = 사람이 읽고 정할 관측값, 읽기 밖 = 읽기 호출로는 원래 볼 수 없는 것(관측 못 함과 달리 종료 코드에 영향 없음)
 _SERVER_EXPECTED = ("serverInstanceNo", "serverName", "serverInstanceStatus", "serverInstanceOperation", "createDate", "isProtectServerTermination",
@@ -396,6 +406,111 @@ def _activity_findings(cloud: NcpCloud, tracer: NcpActivityTracer | None, server
     return f
 
 
+class ReadOnlyViolation(Exception):
+    """읽기 전용 전송층이 읽기 모양이 아닌 호출을 막았다. `CloudError`가 아니다 — 어댑터가 「모름」으로 삼키지 못하고 도구가 멈춘다."""
+
+
+_READ_OP = re.compile(r"get[A-Za-z]+")
+
+
+def read_only_transport(inner: Transport) -> Transport:
+    """읽기 모양의 호출만 `inner`로 넘긴다: VPC Server `GET /vserver/v2/get…`, Resource Manager `POST /api/v1/resources`(조회), Activity Tracer `GET /api/v2/activities`.
+    그 밖(정지·반납·생성 같은 이름, 다른 호스트·경로, 다른 방법)은 네트워크 전에 `ReadOnlyViolation`이다. 메시지에는 방법과 경로(작업 이름)만 쓴다 — 쿼리의 번호는 안 쓴다."""
+    def guarded(method: str, url: str, headers: dict[str, str], timeout: float, body: bytes | None = None) -> Any:
+        u = urllib.parse.urlsplit(url)
+        origin = f"{u.scheme}://{u.netloc}"
+        ok = ((method == "GET" and origin == HOST and u.path.startswith(VSERVER + "/") and _READ_OP.fullmatch(u.path[len(VSERVER) + 1:]) is not None)
+              or (method == "POST" and origin == RM_HOST and u.path == RM_RESOURCES)
+              or (method == "GET" and origin == AT_HOST and u.path == AT_ACTIVITIES))
+        if not ok:
+            raise ReadOnlyViolation(f"{method} {u.path[:80]}")
+        return inner(method, url, headers, timeout, body)
+    return guarded
+
+
+class _ProbeCloud:
+    """어댑터를 감싼 읽기 전용 껍데기. 바꾸는 메서드는 부르지 않고 `NotSupported`를 내며 시도를 `blocked`에 적는다(어댑터가 실제로 지원하지 않는 것도 같은 예외라 게이트가 보는 동작은 같다).
+    그 밖의 이름은 어댑터에 그대로 넘긴다 — 어댑터에 없는 메서드는 `AttributeError` 그대로다(게이트가 「모름」으로 읽는 예외).
+    `extra_tags`를 주면 `get`이 돌려주는 자원에 그 태그를 더한다 — **가정 판정용**이고 실제 태그는 건드리지 않는다."""
+    _CHANGING = frozenset({"stop", "start", "delete", "create", "create_snapshot", "set_tag", "start_restore_check", "create_db_snapshot", "start_db_restore_check"})
+
+    def __init__(self, cloud: Any, extra_tags: dict[str, str] | None = None) -> None:
+        self._cloud, self._extra, self.blocked = cloud, dict(extra_tags or {}), []
+
+    def get(self, resource_id: str, kind: str | None = None) -> Any:
+        res = self._cloud.get(resource_id, kind)
+        return dataclasses.replace(res, tags={**res.tags, **self._extra}) if self._extra else res
+
+    def __getattr__(self, name: str) -> Any:
+        if name in self._CHANGING:
+            def refuse(*_a: Any, **_k: Any) -> Any:
+                self.blocked.append(name)
+                raise NotSupported(f"read_only_probe:{name}")
+            return refuse
+        return getattr(self._cloud, name)
+
+
+@dataclass
+class GateRow:
+    kind: str
+    label: str
+    state: str
+    tags: int                     # 실제로 읽은 태그 개수(이름은 적지 않는다)
+    as_is: str                    # 삭제 게이트의 실제 판정 `판정:코드`
+    what_if: str                  # 「`env=test` 태그가 있다고 치면」 판정(가정)
+    stop_as_is: str               # 정지 재확인의 거부 코드(`OK` = 거부 없음, `-` = 서버가 아님)
+    stop_what_if: str
+    blocked: int                  # 이 행에서 바꾸는 호출을 시도해 막힌 횟수
+
+
+_WHAT_IF_TAGS = {"env": "test"}
+
+
+def run_gate(cloud: NcpCloud, now: datetime) -> list[GateRow]:
+    """모든 서버·볼륨·스냅샷에 삭제 게이트를, 서버에는 정지 재확인을 돌린다. 승인은 이 도구가 만든 가짜(승인자 `probe`)이고 **게이트가 어디서 닫히는지만** 본다."""
+    issued, expires = now - timedelta(minutes=5), now + timedelta(hours=1)
+    counts: dict[str, int] = {}
+    rows: list[GateRow] = []
+    for res in cloud.list_inventory(["instance", "volume", "snapshot"]):
+        counts[res.kind] = counts.get(res.kind, 0) + 1
+        started = res.last_started_at if res.kind == "instance" and res.state == "stopped" else None     # 멈춘 서버를 보고 한 승인처럼(D-099 ①②)
+        approval = Approval(request_id=f"probe-{len(rows)}", resource_id=res.id, action="delete", approver="probe", issued_at=issued,
+                            expires_at=expires, policy_version="probe", target_started_at=started)
+        out: dict[str, str] = {}
+        blocked = 0
+        for pass_name, extra in (("as_is", None), ("what_if", _WHAT_IF_TAGS)):
+            probe = _ProbeCloud(cloud, extra)
+            try:
+                d = evaluate_delete(cloud=probe, verifier=BackupVerifier(probe, lambda: now), ledger=Ledger(), approval=approval, resource_id=res.id,
+                                    action="delete", now=now, policy_version="probe", approvers=frozenset({"probe"}),
+                                    max_backup_age=timedelta(hours=24), profile=NCP)
+                out[pass_name] = f"{d.verdict.name}:{d.code}"
+            except Exception as e:                                                       # noqa: BLE001 — 도구의 경계: 판정을 못 낸 것도 한 줄로 남기고 다음으로 간다
+                out[pass_name] = f"예외:{type(e).__name__}"
+            stop = "-"
+            if res.kind == "instance":
+                try:
+                    code = stop_denial(probe, resource_id=res.id, approver="probe", approvers=frozenset({"probe"}), req_resource_id=res.id,
+                                       req_action="stop", issued_at=issued, expires_at=expires, now=now)
+                    stop = code or "OK"
+                except Exception as e:                                                   # noqa: BLE001
+                    stop = f"예외:{type(e).__name__}"
+            out["stop_" + pass_name] = stop
+            blocked += len(probe.blocked)
+        rows.append(GateRow(res.kind, f"{res.kind} {counts[res.kind]}", res.state, len(res.tags), out["as_is"], out["what_if"],
+                            out["stop_as_is"], out["stop_what_if"], blocked))
+    return rows
+
+
+def render_gate(rows: list[GateRow]) -> str:
+    lines = ["# NCP 게이트 판정(S1) — 실제 자원에 우리 게이트를 돌려 판정만 본다", "",
+             "> 바꾸는 호출은 전송층과 어댑터 껍데기에서 두 겹으로 막았다. 「가정」 열은 `env=test` 태그가 있다고 친 판정이며 실제 판정이 아니다. 이름·번호는 적지 않는다.", "",
+             "| 자원 | 상태 | 태그 | 삭제 판정(실제) | 삭제 판정(가정) | 정지 재확인(실제) | 정지 재확인(가정) | 막힌 시도 |", "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    lines += [f"| {r.label} | {r.state} | {r.tags} | {r.as_is} | {r.what_if} | {r.stop_as_is} | {r.stop_what_if} | {r.blocked} |" for r in rows]
+    lines += ["", f"합계: 자원 {len(rows)} · 바꾸는 호출 시도(막힘) {sum(r.blocked for r in rows)}"]
+    return "\n".join(lines)
+
+
 def render(findings: list[Finding]) -> str:
     lines = ["# NCP 읽기 전용 실호출 확인", ""]
     beyond = sum(1 for f in findings if f.verdict == BEYOND_READ)
@@ -410,7 +525,7 @@ def render(findings: list[Finding]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ncp_live", description="NCP 읽기 전용 실호출 확인")
-    ap.add_argument("command", choices=["check"])
+    ap.add_argument("command", choices=["check", "gate"])
     ap.add_argument("--approve", action="store_true", help="실제 NCP를 읽는 것을 승인한다")
     ap.add_argument("--out", help="결과 JSON 경로(이름·번호·계정 없음)")
     a = ap.parse_args(argv)
@@ -422,6 +537,8 @@ def main(argv: list[str] | None = None) -> int:
     except NcpGuardError as e:
         print(f"가드: {e}", file=sys.stderr)
         return 2
+    if a.command == "gate":
+        return _main_gate(cfg, a.out)
     cloud = NcpCloud(cfg)
     sink: list[Finding] = []
     try:
@@ -438,6 +555,22 @@ def main(argv: list[str] | None = None) -> int:
     if not findings or any(f.verdict == UNOBSERVED for f in findings):
         return 3                                                                           # 관측이 덜 끝났다(어긋남 없음과 다르다 — 중단도 위의 「검사 중단」 항목이 관측 못 함으로 센다)
     return 4 if any(f.verdict == BEYOND_READ for f in findings) else 0                     # 4 = 읽어서 볼 수 있는 것은 모두 확인했으나 읽기 밖 가정이 남았다(핵심 가정이라 0으로 덮지 않는다)
+
+
+def _main_gate(cfg: Any, out: str | None) -> int:
+    """종료 코드: 0 = 끝까지 돌았고 바꾸는 호출 시도 없음 · 3 = 읽다가 멈춤 · 5 = 게이트 경로가 바꾸는 호출을 시도했다(막았다 — 이상 신호)."""
+    ro = read_only_transport(http_transport)
+    cloud = NcpCloud(cfg, transport=ro, tag_source=NcpResourceTags(cfg, transport=ro))
+    try:
+        rows = run_gate(cloud, datetime.now(timezone.utc))
+    except Exception as e:                                                                  # noqa: BLE001 — 도구의 경계: 형 이름만 적는다
+        print(f"중간에 멈췄다({type(e).__name__})", file=sys.stderr)
+        return 3
+    print(render_gate(rows))
+    if out:
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump({"rows": [asdict(r) for r in rows], "at": int(time.time())}, fh, ensure_ascii=False, indent=2)
+    return 5 if any(r.blocked for r in rows) else 0
 
 
 if __name__ == "__main__":

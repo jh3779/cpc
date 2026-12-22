@@ -16,7 +16,7 @@ import pytest
 
 from server_guard import ncp_live
 from server_guard.ncp_cloud import NcpActivityTracer, NcpCloud, NcpResourceTags, config_from_env
-from server_guard.ncp_live import BEYOND_READ, CONFIRMED, CONTRADICTED, INFO, UNOBSERVED, render, run_check
+from server_guard.ncp_live import BEYOND_READ, CONFIRMED, CONTRADICTED, INFO, UNOBSERVED, ReadOnlyViolation, render, render_gate, read_only_transport, run_check, run_gate
 from test_ncp_cloud import AK, ENV, SK, CLOCK, FakeNcp, FakeRM, _ref_sign, _strip_owner, _two_servers_two_volumes, rm_item, server, snapshot, storage
 
 NAMES = ("sg-alpha", "sg-bravo", "sg-charlie")
@@ -898,3 +898,164 @@ def test_a_finding_never_carries_control_characters_or_extra_lines():
     text = render([f])
     body = [ln for ln in text.splitlines() if ln.startswith("- [")]
     assert len(body) == 1 and "\x1b" not in text and "\x07" not in text and " " not in text
+
+
+# ---- S1: 우리 게이트를 실제 자원에 그대로 돌려 판정만 본다(`gate`) ---------------------------------------------------------
+# 불변 조건: ① 바꾸는 호출은 전송층에서도(`read_only_transport`), 어댑터 껍데기에서도 막힌다 ② 판정은 코드만 남기고 이름·번호는 남기지 않는다
+# ③ 「가정: env=test 태그가 있다고 치면」 판정은 실제 판정과 따로 표시한다 ④ 게이트의 정지·삭제 판정이 설계대로 닫힌 쪽으로 나온다.
+GATE_NOW = datetime.fromtimestamp(CLOCK, tz=timezone.utc)
+
+
+def gate_cloud(fake, rmf=None):
+    ro = read_only_transport(fake)
+    cfg = config_from_env(ENV)
+    return NcpCloud(cfg, transport=ro, clock=lambda: CLOCK, tag_source=NcpResourceTags(cfg, transport=rmf or rm_for(fake), clock=lambda: CLOCK))
+
+
+def _row(rows, **want):
+    hit = [r for r in rows if all(getattr(r, k) == v for k, v in want.items())]
+    assert len(hit) == 1, (want, [(r.label, r.state, r.tags) for r in rows])
+    return hit[0]
+
+
+def test_the_read_only_transport_stops_every_changing_call_before_the_network_and_lets_reads_through():
+    fake = world()
+    fake.servers["777000"]["serverInstanceStatus"] = {"code": "RUN"}
+    cloud = gate_cloud(fake)
+    with pytest.raises(ReadOnlyViolation):
+        cloud.stop("777000")                                    # 정지 호출이 전송층에서 막힌다
+    fake.servers["777001"]["serverInstanceStatus"] = {"code": "NSTOP"}
+    with pytest.raises(ReadOnlyViolation):
+        cloud.delete("777001", "instance")                      # 반납도 막힌다
+    assert not fake.mutations
+    assert len(cloud.list_inventory(["instance"])) == 3         # 읽기는 지나간다
+
+
+@pytest.mark.parametrize("method,url", [("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/stopServerInstances?x=1"),
+                                        ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/terminateServerInstances"),
+                                        ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/createServerInstances"),
+                                        ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/deleteBlockStorageInstances"),
+                                        ("POST", "https://ncloud.apigw.ntruss.com/vserver/v2/getServerInstanceList"),     # 읽기 이름이어도 POST는 막는다
+                                        ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/getServerInstanceList/../stopServerInstances"),
+                                        ("GET", "https://ncloud.apigw.ntruss.com/other/v2/getServerInstanceList"),
+                                        ("DELETE", "https://resourcemanager.apigw.ntruss.com/api/v1/resources"),
+                                        ("POST", "https://resourcemanager.apigw.ntruss.com/api/v1/tags"),
+                                        ("GET", "https://evil.example.com/vserver/v2/getServerInstanceList"),                  # 호스트가 다르다
+                                        ("GET", "https://resourcemanager.apigw.ntruss.com/vserver/v2/getServerInstanceList"),   # 다른 서비스의 호스트에 읽기 이름
+                                        ("GET", "https://cloudactivitytracer.apigw.ntruss.com/api/v2/other"),                  # 활동 이력 호스트의 다른 경로
+                                        ("POST", "https://cloudactivitytracer.apigw.ntruss.com/api/v2/activities"),
+                                        ("GET", "https://evil.example.com/api/v2/activities"),
+                                        ("POST", "https://evil.example.com/api/v1/resources"),                                 # 조회 경로여도 다른 호스트
+                                        ("POST", "https://ncloud.apigw.ntruss.com/api/v1/resources")])
+def test_the_read_only_transport_allows_only_known_read_shapes(method, url):
+    calls = []
+    t = read_only_transport(lambda *a, **k: calls.append(a) or (200, {}))
+    with pytest.raises(ReadOnlyViolation):
+        t(method, url, {}, 5.0)
+    assert not calls
+
+
+@pytest.mark.parametrize("method,url", [("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/getServerInstanceList?responseFormat=json"),
+                                        ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/getBlockStorageInstanceList"),
+                                        ("POST", "https://resourcemanager.apigw.ntruss.com/api/v1/resources"),
+                                        ("GET", "https://cloudactivitytracer.apigw.ntruss.com/api/v2/activities?pageSize=1")])
+def test_the_read_only_transport_passes_the_reads_the_tools_use(method, url):
+    t = read_only_transport(lambda *a, **k: (200, {"ok": True}))
+    assert t(method, url, {}, 5.0, b"{}" if method == "POST" else None) == (200, {"ok": True})
+
+
+def test_the_gate_probe_labels_every_resource_without_names_or_numbers_and_changes_nothing():
+    fake = world()
+    rows = run_gate(gate_cloud(fake), GATE_NOW)
+    assert sorted(r.kind for r in rows) == ["instance"] * 3 + ["snapshot"] + ["volume"] * 2
+    text = render_gate(rows)
+    for secret in (*NAMES, "sg-disk0", "sg-snapx", "777000", "888000", "999000", AK, SK):
+        assert secret not in text and secret not in json.dumps([r.__dict__ for r in rows], ensure_ascii=False), secret
+    assert not fake.mutations
+
+
+def test_without_scope_tags_the_real_gate_denies_and_the_what_if_pass_shows_the_next_closed_gate():
+    fake = world()
+    rows = run_gate(gate_cloud(fake), GATE_NOW)
+    untagged = [r for r in rows if r.kind == "instance" and r.tags == 0]
+    assert len(untagged) == 2 and all(r.as_is == "DENY:out_of_scope" for r in untagged)         # 태그 없음 = 범위 밖(닫힌 쪽)
+    assert all(r.what_if != r.as_is for r in untagged)                                           # 「태그가 있다고 치면」은 그 뒤의 문을 보여 준다
+    assert all(r.what_if == "HOLD:start_time_unknown" for r in untagged)                         # 멈춘 서버인데 마지막 시작 시각(`uptime`)이 응답에 없다
+
+
+def test_a_stopped_server_with_a_start_time_goes_on_to_the_access_check_and_holds_there():
+    fake = world()
+    fake.servers["777000"]["uptime"] = "2025-06-12T09:00:00+0900"
+    rows = run_gate(gate_cloud(fake), GATE_NOW)
+    tagged = _row(rows, kind="instance", tags=1)
+    assert tagged.as_is == "HOLD:activity_unknown"                                               # 접속 기록을 못 읽는다 — 서버 삭제는 여기서 닫힌다
+    assert tagged.stop_as_is == "activity_unknown"                                               # 정지 재확인도 활동 시각이 없어 닫힌다
+
+
+def test_a_running_server_holds_before_anything_else_and_no_changing_call_is_attempted():
+    fake = world()
+    fake.servers["777000"]["serverInstanceStatus"] = {"code": "RUN"}
+    fake.servers["777000"]["uptime"] = "2025-06-12T09:00:00+0900"
+    cloud = gate_cloud(fake)
+    rows = run_gate(cloud, GATE_NOW)
+    tagged = _row(rows, kind="instance", tags=1)
+    assert tagged.state == "running" and tagged.as_is == "HOLD:activity_unknown" and tagged.stop_as_is == "activity_unknown"
+    assert not fake.mutations
+
+
+def test_a_volume_in_scope_holds_at_the_restore_check_when_a_snapshot_exists_and_is_denied_without_one():
+    fake = world()
+    rows = run_gate(gate_cloud(fake), GATE_NOW)
+    vol = _row(rows, kind="volume", tags=1)
+    assert vol.as_is == "HOLD:restore_pending" and vol.stop_as_is == "-" and vol.blocked == 0     # 복원 검사를 시작할 수 없어 닫힌다 — 시작하려는 시도조차 하지 않는다
+    assert _row(rows, kind="snapshot").as_is == "DENY:out_of_scope"                                # 스냅샷은 태그가 없어 범위 밖
+    fake.snaps.clear()
+    assert _row(run_gate(gate_cloud(fake), GATE_NOW), kind="volume", tags=1).as_is == "DENY:no_backup"     # 백업이 없다
+
+
+def test_the_probe_cloud_counts_attempted_changes_and_keeps_the_real_missing_method_behaviour():
+    from server_guard.ncp_live import _ProbeCloud
+    from server_guard.port import NotSupported
+    probe = _ProbeCloud(gate_cloud(world()))
+    for name, args in (("stop", ("777000",)), ("delete", ("777000",)), ("create_snapshot", ("888000",)), ("set_tag", ("1", "a", "b"))):
+        with pytest.raises(NotSupported):
+            getattr(probe, name)(*args)
+    assert probe.blocked == ["stop", "delete", "create_snapshot", "set_tag"]
+    with pytest.raises(AttributeError):
+        probe.access_events                                                                    # 어댑터에 없는 메서드는 없는 그대로(게이트가 이 예외를 「모름」으로 읽는다)
+
+
+def test_the_what_if_pass_adds_the_scope_tag_without_touching_the_real_tags():
+    from server_guard.ncp_live import _ProbeCloud
+    base = gate_cloud(world())
+    plain, hypothetical = _ProbeCloud(base), _ProbeCloud(base, extra_tags={"env": "test"})
+    assert plain.get("777001").tags == {} and hypothetical.get("777001").tags == {"env": "test"}
+    assert base.get("777001").tags == {}
+    rmf = FakeRM([rm_item(777001, {"team": "a", "keep": "true"})])
+    rmf.ignore_filters = True
+    mixed = gate_cloud(world(), rmf)
+    assert _ProbeCloud(mixed).get("777001").tags == {"team": "a", "keep": "true"}
+    assert _ProbeCloud(mixed, extra_tags={"env": "test"}).get("777001").tags == {"team": "a", "keep": "true", "env": "test"}   # 실제 태그는 지우지 않고 더한다
+
+
+def test_the_gate_command_needs_the_approval_flag_and_the_guard_before_any_network(monkeypatch, capsys):
+    monkeypatch.setattr("server_guard.ncp_cloud.http_transport", lambda *a, **k: pytest.fail("네트워크를 부르면 안 된다"))
+    assert ncp_live.main(["gate"]) == 2                                                          # 승인 표시 없음
+    monkeypatch.delenv("SERVER_GUARD_ALLOW_REAL_NCP", raising=False)
+    assert ncp_live.main(["gate", "--approve"]) == 2                                              # 가드(환경 변수) 없음
+
+
+def test_every_attempt_to_change_something_during_the_gate_is_counted_per_row_and_shown_in_the_total(monkeypatch):
+    from server_guard.gate import Decision, Verdict
+    from server_guard.port import NotSupported
+
+    def pushy_gate(*, cloud, **_kw):
+        with pytest.raises(NotSupported):
+            cloud.stop("777000")                                                                 # 게이트 경로가 정지를 시도했다고 하자 — 껍데기가 막고 센다
+        return Decision(Verdict.HOLD, "x", ("x",))
+    monkeypatch.setattr(ncp_live, "evaluate_delete", pushy_gate)
+    fake = world()
+    rows = run_gate(gate_cloud(fake), GATE_NOW)
+    assert all(r.blocked == 2 for r in rows)                                                     # 실제·가정 두 번의 판정에서 한 번씩
+    assert "바꾸는 호출 시도(막힘) 12" in render_gate(rows)
+    assert not fake.mutations
