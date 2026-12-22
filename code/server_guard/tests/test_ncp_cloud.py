@@ -636,8 +636,8 @@ def test_what_the_adapter_cannot_do_is_an_error_not_an_empty_answer():
     cloud, fake, _ = make()
     now = datetime(2026, 12, 21, tzinfo=timezone.utc)
     for call in (lambda: cloud.start("1"), lambda: cloud.set_tag("1", "k", "v"), lambda: cloud.create(object()),
-                 lambda: cloud.create_snapshot("1"), lambda: cloud.start_restore_check("1"), lambda: cloud.restore_check_status("t"),
-                 lambda: cloud.lookup_events(now), lambda: cloud.stop_events("1", now), lambda: cloud.attach_events("1", now),
+                 lambda: cloud.start_restore_check("1"), lambda: cloud.restore_check_status("t"),
+                 lambda: cloud.lookup_events(now), lambda: cloud.attach_events("1", now),
                  lambda: cloud.delete_calls("1", "instance", now), lambda: cloud.recycle_bin_rules(),
                  lambda: cloud.create_db_snapshot("x"), lambda: cloud.start_db_restore_check("x")):
         with pytest.raises(NotSupported):

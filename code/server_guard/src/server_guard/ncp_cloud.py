@@ -78,6 +78,7 @@ from .model import Event, Instance, Resource, RestoreCheck, Snapshot, Volume
 from .port import (AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported,
                    ResourceInUse)
 from .provider_profile import ProviderProfile
+from .stop_proof import INSTANCE_TAG, STARTED_TAG
 
 ENV_ALLOW = "SERVER_GUARD_ALLOW_REAL_NCP"
 ENV_ACCESS_KEY = "SERVER_GUARD_NCP_ACCESS_KEY"
@@ -326,6 +327,46 @@ def error_shape(status: int, data: Any) -> str:
     return out if len(out) <= SHAPE_MAX else out[:SHAPE_MAX - 1] + "…"
 
 
+# 스냅샷 설명 필드의 증명. NCP 스냅샷 만들기에는 태그 파라미터가 없고 스냅샷의 Resource Manager 태그 지원도 문서에 없다 — 코어가 스냅샷에 붙이는 태그 중
+# 백업 증명(`stop_proof`)과 중복 생성 방지(`executor.ensure_snapshot`의 요청 태그)에 쓰는 것만 **설명(0~1000바이트)** 에 JSON으로 싣고, `list_snapshots`가 그 키만 되읽는다.
+# 범위 키(`env`)·보존 표시(`keep`)는 되읽지 않는다 — 설명은 콘솔에서 고칠 수 있어, 읽으면 정리 범위를 설명 한 줄로 넓힐 수 있다.
+_PROOF_VERSION = 1
+_PROOF_KEYS = frozenset({INSTANCE_TAG, STARTED_TAG, "cleanup-request-id"})
+_PROOF_VALUE_MAX = 128
+_DESC_MAX_BYTES = 900                                    # 문서: 0~1000바이트 — 여유를 둔다
+SNAPSHOT_NAME_PREFIX = "sg-bk-"
+STOP_EVENT_NAME = "Shutdown Server Instance"             # 2026-12-22 관측: 콘솔·API가 같은 이름이다. 서버 안에서 끈 경우에는 기록이 없다
+
+
+def _printable_text(v: Any, limit: int) -> bool:
+    return isinstance(v, str) and 0 < len(v) <= limit and v.isprintable()
+
+
+def _proof_encode(tags: Any) -> str | None:
+    """코어가 준 태그를 설명 문자열로. 모양이 틀리거나 너무 길면 `None`(호출하지 않는다) — 일부만 싣지 않는다."""
+    if not isinstance(tags, dict) or not tags:
+        return None
+    if not all(_printable_text(k, 128) and _printable_text(v, 256) for k, v in tags.items()):
+        return None
+    text = json.dumps({"cpc-proof": _PROOF_VERSION, "tags": tags}, separators=(",", ":"), sort_keys=True)     # ASCII로 이스케이프 — 바이트 수가 글자 수와 같다
+    return text if len(text.encode("utf-8")) <= _DESC_MAX_BYTES else None
+
+
+def _proof_decode(description: Any) -> dict[str, str]:
+    """설명에서 우리 증명 키만 되읽는다. 우리 모양이 아니면 빈 사전(= 증명 없음, 닫힌 쪽)."""
+    if not isinstance(description, str) or not description.startswith("{"):
+        return {}
+    try:
+        data = json.loads(description, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        return {}
+    version = data.get("cpc-proof") if isinstance(data, dict) else None
+    tags = data.get("tags") if isinstance(data, dict) else None
+    if isinstance(version, bool) or version != _PROOF_VERSION or not isinstance(tags, dict):
+        return {}
+    return {k: v for k, v in tags.items() if k in _PROOF_KEYS and _printable_text(v, _PROOF_VALUE_MAX)}
+
+
 def _classify(status: int, data: Any, mutating: bool) -> CloudError:
     """HTTP 응답 → 포트 오류. 바꾸는 호출의 5xx·429·3xx는 **반영 여부 모름**(`CloudTimeout`) — 성공으로도 실패로도 세지 않는다."""
     code = error_code(data)
@@ -521,13 +562,20 @@ class NcpCloud:
 
     @staticmethod
     def _snapshot(d: dict[str, Any]) -> Snapshot:
-        status = _code(d, "blockStorageSnapshotInstanceStatus")
-        state = {"CREAT": "completed", "INIT": "pending"}.get(status, "error")
-        return Snapshot(id=str(d["blockStorageSnapshotInstanceNo"]), tags={}, created_at=_ts(d.get("createDate")),
-                        volume_id=str(d.get("originalBlockStorageInstanceNo", "") or ""), state=state)
+        status, op = _code(d, "blockStorageSnapshotInstanceStatus"), _code(d, "blockStorageSnapshotInstanceOperation")
+        if status == "CREAT" and op == "NULL":             # 완료 = 「사용 가능」이고 작업이 없다. 삭제 중(`CREAT`+`TERMT`)·작업 상태를 모르는 것은 백업으로 치지 않는다
+            state = "completed"
+        elif status in ("CREAT", "INIT"):
+            state = "pending"
+        else:
+            state = "error"
+        return Snapshot(id=str(d["blockStorageSnapshotInstanceNo"]), tags=_proof_decode(d.get("blockStorageSnapshotDescription")),
+                        created_at=_ts(d.get("createDate")), volume_id=str(d.get("originalBlockStorageInstanceNo", "") or ""), state=state)
 
     def _build(self, kind: str, d: dict[str, Any]) -> Resource:
         res = {"instance": self._instance, "volume": self._volume, "snapshot": self._snapshot}[kind](d)
+        if kind == "snapshot":
+            res.tags = {}                                  # 설명의 증명은 `list_snapshots`만 읽는다 — 범위·보존 판단은 Resource Manager 태그(스냅샷은 아직 `{}`)로만
         if self._tag_source is not None:
             try:
                 res.tags = {str(k): str(v) for k, v in self._tag_source(kind, res.id).items()}
@@ -689,12 +737,8 @@ class NcpCloud:
                 raise CloudTimeout("tag_unverified")
             self._sleep(2.0)
 
-    def access_events(self, resource_id: str, since: datetime) -> list[Event]:
-        """`since` 뒤 이 서버에 **사람이나 도구가 낸** 활동 이벤트(Cloud Activity Tracer). 접속 이벤트의 이름 목록이 문서에 없고 실호출로 본 것은 콘솔 접속 하나뿐이라,
-        이름으로 고르지 않는다 — 출처(`sourceType`)가 정확히 `SYSTEM`인 것만 빼고 모두 센다(출처를 읽을 수 없어도 센다: 닫힌 쪽). 정지한 서버에 승인 뒤 생길 수 있는
-        사람의 활동은 시작(`uptime`이 따로 막는다)과 콘솔 접속 정도다. **서버 안 SSH는 이 이력에 없다**(AWS CloudTrail도 같다).
-        읽지 못하거나 필터가 무시됐거나 끝까지 못 읽었거나 보관 기간(90일)에 걸치면 「없음」이 아니라 오류다 — 게이트는 보류한다.
-        이 이력이 몇 분 늦게 보이는지는 못 쟀다 ⬜(승인 직후의 활동이 안 보일 수 있다)."""
+    def _activity_rows(self, resource_id: str, since: datetime) -> list[dict[str, Any]]:
+        """이 자원의 활동 이력 행을 **끝까지** 읽어 돌려준다(접속 신호·중지 기록이 함께 쓴다). 읽지 못하거나 필터가 무시됐거나 끝까지 못 읽었거나 보관 기간(90일)에 걸치면 오류다."""
         src = self._activity_source
         if src is None:
             raise CloudUnavailable("activity_source_missing")
@@ -724,10 +768,19 @@ class NcpCloud:
                 break
         else:
             raise CloudUnavailable("history_truncated")               # 끝까지 읽지 못한 이력을 「없음」으로 쓰지 않는다
-        out: list[Event] = []
         for r in rows:
             if str(r.get("resourceId", "")) != resource_id:
                 raise CloudUnavailable("filter_ignored")              # 필터가 무시됐다 — 남의 이벤트로는 어느 쪽 답도 믿을 수 없다
+        return rows
+
+    def access_events(self, resource_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 서버에 **사람이나 도구가 낸** 활동 이벤트(Cloud Activity Tracer). 접속 이벤트의 이름 목록이 문서에 없고 실호출로 본 것은 콘솔 접속 하나뿐이라,
+        이름으로 고르지 않는다 — 출처(`sourceType`)가 정확히 `SYSTEM`인 것만 빼고 모두 센다(출처를 읽을 수 없어도 센다: 닫힌 쪽). 정지한 서버에 승인 뒤 생길 수 있는
+        사람의 활동은 시작(`uptime`이 따로 막는다)과 콘솔 접속 정도다. **서버 안 SSH는 이 이력에 없다**(AWS CloudTrail도 같다).
+        읽지 못하거나 필터가 무시됐거나 끝까지 못 읽었거나 보관 기간(90일)에 걸치면 「없음」이 아니라 오류다 — 게이트는 보류한다.
+        이 이력이 몇 분 늦게 보이는지는 못 쟀다 ⬜(승인 직후의 활동이 안 보일 수 있다)."""
+        out: list[Event] = []
+        for r in self._activity_rows(resource_id, since):
             when = _event_time(r.get("eventDateTime"))
             if when < since or r.get("sourceType") == "SYSTEM":
                 continue
@@ -744,7 +797,38 @@ class NcpCloud:
         raise NotSupported("create")
 
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
-        raise NotSupported("snapshot_create")
+        """볼륨의 스냅샷을 **요청**하고 번호를 돌려준다(완료는 기다리지 않는다 — 검증기가 `completed`를 본다). 실호출 ⬜(문서 기준 2026-12-22).
+        태그는 만들 때 한 번에 설명 필드에 싣는다(`_proof_encode`) — 스냅샷 만들기에는 태그 파라미터가 없다. 보내기 전: 번호 모양 → 태그 모양 → 이름 가드(`sg-`) → 볼륨 작업 중 아님.
+        보낸 뒤의 이상 응답(접수 응답에 우리 스냅샷이 하나로 보이지 않음)은 반영 여부 모름이다 — 코어가 요청 태그로 다시 찾는다."""
+        if not isinstance(volume_id, str) or not _ID.fullmatch(volume_id):
+            raise NotSent("bad_id")
+        description = None
+        if tags:
+            description = _proof_encode(tags)
+            if description is None:
+                raise NotSent("bad_tags")
+        elif tags is not None and not isinstance(tags, dict):
+            raise NotSent("bad_tags")
+        try:
+            d = self._guarded("volume", volume_id)
+            if not _idle(d, "blockStorageInstanceOperation"):
+                raise CloudUnavailable("operation_in_progress")      # 문서: 볼륨을 조작하는 중에는 스냅샷도 만들 수 없다
+        except (CloudUnavailable, CloudTimeout, NotFound, AmbiguousResource) as e:
+            raise NotSent(f"precheck:{e}") from None
+        stamp = datetime.fromtimestamp(self._clock(), tz=timezone.utc).strftime("%y%m%d%H%M%S")
+        params: dict[str, Any] = {"originalBlockStorageInstanceNo": volume_id, "blockStorageSnapshotName": f"{SNAPSHOT_NAME_PREFIX}{volume_id[-8:]}-{stamp}"}   # 문서: 3~30자, 영문자로 시작·영문자나 숫자로 끝
+        if description is not None:
+            params["blockStorageSnapshotDescription"] = description
+        body = self._get_body("createBlockStorageSnapshotInstance", "createBlockStorageSnapshotInstanceResponse", params, mutating=True)
+        rows = body.get("blockStorageSnapshotInstanceList")
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise CloudTimeout("bad_response")
+        no, orig = rows[0].get("blockStorageSnapshotInstanceNo"), rows[0].get("originalBlockStorageInstanceNo")
+        if isinstance(no, bool) or not isinstance(no, (str, int)) or not _ID.fullmatch(str(no)):
+            raise CloudTimeout("bad_response")
+        if orig not in (None, "") and str(orig) != volume_id:
+            raise CloudTimeout("target_mismatch")                    # 다른 볼륨의 스냅샷으로 답했다 — 성공으로 읽지 않는다
+        return str(no)
 
     def start_restore_check(self, snapshot_id: str) -> str:
         raise NotSupported("restore_check")
@@ -755,8 +839,17 @@ class NcpCloud:
     def lookup_events(self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None) -> list[Any]:
         raise NotSupported("lookup_events")                # Cloud Activity Tracer 연결은 하지 않았다 ⬜
 
-    def stop_events(self, resource_id: str, since: datetime) -> list[Any]:
-        raise NotSupported("stop_events")
+    def stop_events(self, resource_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 서버가 **멈췄다는** 활동 이력(`Shutdown Server Instance`, 결과가 정확히 `SUCCESS`). 콘솔·API·시스템 모두 센다 — 「멈췄다」의 증거이므로 출처를 가리지 않는다.
+        읽는 쪽 오류는 `access_events`와 같다(읽지 못하면 오류 — 증명 쪽이 보류한다). 서버 안에서 끈 경우(OS 종료)는 기록이 없다."""
+        out = []
+        for r in self._activity_rows(resource_id, since):
+            when = _event_time(r.get("eventDateTime"))
+            if when < since or r.get("actionDisplayName") != STOP_EVENT_NAME or r.get("actionResultType") != "SUCCESS":
+                continue
+            actor = r.get("actionUserType")
+            out.append(Event(when, STOP_EVENT_NAME, resource_id, actor if isinstance(actor, str) else ""))
+        return sorted(out, key=lambda e: e.time)
 
     def attach_events(self, volume_id: str, since: datetime) -> list[Any]:
         raise NotSupported("attach_events")
