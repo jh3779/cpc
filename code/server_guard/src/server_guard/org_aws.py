@@ -10,6 +10,9 @@
 - `assume_org_role`: 연결 기록의 한 역할을 맡아 임시 자격 세션(`AwsSession`)을 만든다. 읽기 역할은 세션 태그 없이, 삭제·태그 역할은
   `provision-id`(계획 ID)와 `<접두어>owner`(서비스가 발급한 불투명 ID) **둘 다**를 붙여 맡는다 — 템플릿 신뢰 정책이 이 두 키만 받고,
   삭제 정책이 둘 중 하나라도 없으면 거부한다(D-117 ①·④). 어긋난 입력은 STS를 부르기 **전에** 막는다.
+- `check_connection`: **읽기 역할만** 맡아 세 역할을 조회하고 템플릿 v01 모양과 대조한다(역할 존재·ARN, `<접두어>template-version` 태그,
+  신뢰 정책이 브로커 하나·External ID 조건·세션 태그 두 키로만 열려 있는지). 결과는 화면에 보여 줄 수 있는 `ConnectionCheck`이고
+  어긋남이 하나라도 있으면 `ok`가 거짓이다. 권한 정책 본문은 읽기 역할로 읽을 수 없어 점검하지 않는다(후속 ⬜).
 - `CloudAccountStore`: 연결 기록 저장의 약속. **한 기관의 요청은 그 기관에 연결된 계정으로만 풀리고**(`resolve`), **한 AWS 계정은 한
   기관에만 연결된다**(`put`). 공용 DB의 표·DDL은 `Moreumi` 님 담당(D-131 ①)이라 여기서는 메모리 구현만 두고, DB 쪽 구현이 같은 약속을 따른다.
 
@@ -17,18 +20,21 @@
 - **STS 클라이언트를 스스로 만들지 않는다.** 서비스 브로커 신원(D-118 ②, Roles Anywhere 우선 시험 ⬜)이 정해지기 전이라, 호출하는 쪽이
   브로커 자격으로 만든 STS 클라이언트를 넘겨야 한다. 주변 자격(기본 프로파일·환경 변수)으로 넘어가는 경로는 일부러 두지 않았다.
 - 실제 AWS 호출(DEC-006 — 작업별 승인), 웹 API 연결(`api.py`의 로그인 서버 거부 `check_startup` 풀기는 사용자→기관 소속 정보가 생긴 뒤),
-  연결 점검(읽기 역할로 정책·버전 대조), 허용 리전 제한(템플릿 문서 「리전·계정」 ⬜), 세션 이름 규칙(소유 대조 게이트 설계의 미결 항목).
+  허용 리전 제한(템플릿 문서 「리전·계정」 ⬜), 세션 이름 규칙(소유 대조 게이트 설계의 미결 항목).
 
 메시지·`repr`에는 계정 번호와 External ID를 싣지 않는다(기존 `aws_session`과 같은 규칙). External ID는 AWS 문서상 비밀값은 아니지만
 기관마다 추측할 수 없게 발급하는 값(D-118 ④)이라 화면·기록에 흘리지 않는다.
 """
 from __future__ import annotations
 
+import json
 import re
 import secrets
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from fnmatch import fnmatchcase
+from typing import Any, Callable, Protocol
+from urllib.parse import unquote
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -51,6 +57,7 @@ _OPAQUE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}")        # 서비스
 _SESSION_NAME = re.compile(r"[A-Za-z0-9+=,._-]{2,64}")               # AWS RoleSessionName 문자 집합에서 `@`를 뺐다 — 세션 이름은 CloudTrail에 남으므로 이메일을 넣지 못하게
 _ROLE_ARN = re.compile(r"arn:aws:iam::(?P<account>[0-9]{12}):role/(?P<name>[A-Za-z0-9+=,.@_-]{1,64})")   # 템플릿은 경로 없이 역할을 만든다
 _ASSUMED_ARN = re.compile(r"arn:aws:sts::(?P<account>[0-9]{12}):assumed-role/(?P<name>[A-Za-z0-9+=,.@_-]{1,64})/[A-Za-z0-9+=,.@_-]{2,64}")
+_BROKER_ARN = re.compile(r"arn:aws:iam::[0-9]{12}:(?:role|user)/(?:[A-Za-z0-9+=,.@_-]+/)*[A-Za-z0-9+=,.@_-]{1,64}")   # 브로커 신원 — 계정 루트·`*`는 받지 않는다
 
 
 class OrgAwsError(ValueError):
@@ -124,6 +131,18 @@ def _session_tags(account: OrgCloudAccount, purpose: str, plan_id: str | None, o
     return [{"Key": SESSION_TAG_KEY, "Value": plan_id}, {"Key": account.owner_tag_key, "Value": owner_ref}]
 
 
+def _check_call_inputs(*, sts: Any, session_name: Any, region: Any, duration_seconds: Any) -> None:
+    """역할 맡기 호출 인자 검사 — 어긋나면 STS를 부르기 전에 `OrgAwsError`."""
+    if not isinstance(session_name, str) or not _SESSION_NAME.fullmatch(session_name):
+        raise OrgAwsError("세션 이름은 2~64자 영문·숫자·+=,._-만 쓴다(이메일·이름을 넣지 않는다)")
+    if not isinstance(region, str) or not REGION_PATTERN.fullmatch(region):
+        raise OrgAwsError("리전 형식이 올바르지 않다")
+    if not isinstance(duration_seconds, int) or not MIN_SESSION_SECONDS <= duration_seconds <= MAX_SESSION_SECONDS:
+        raise OrgAwsError("세션 기간은 900~3600초다(역할 연쇄 상한 1시간)")
+    if sts is None:
+        raise OrgAwsError("브로커 STS 클라이언트가 없다 — 주변 자격으로 역할을 맡지 않는다")
+
+
 def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session_name: str, region: str,
                     plan_id: str | None = None, owner_ref: str | None = None,
                     duration_seconds: int = MAX_SESSION_SECONDS) -> AwsSession:
@@ -134,14 +153,7 @@ def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session
     if purpose not in PURPOSES:
         raise OrgAwsError("역할 목적은 read·delete·tag 중 하나다")
     tags = _session_tags(account, purpose, plan_id, owner_ref)
-    if not isinstance(session_name, str) or not _SESSION_NAME.fullmatch(session_name):
-        raise OrgAwsError("세션 이름은 2~64자 영문·숫자·+=,._-만 쓴다(이메일·이름을 넣지 않는다)")
-    if not isinstance(region, str) or not REGION_PATTERN.fullmatch(region):
-        raise OrgAwsError("리전 형식이 올바르지 않다")
-    if not isinstance(duration_seconds, int) or not MIN_SESSION_SECONDS <= duration_seconds <= MAX_SESSION_SECONDS:
-        raise OrgAwsError("세션 기간은 900~3600초다(역할 연쇄 상한 1시간)")
-    if sts is None:
-        raise OrgAwsError("브로커 STS 클라이언트가 없다 — 주변 자격으로 역할을 맡지 않는다")
+    _check_call_inputs(sts=sts, session_name=session_name, region=region, duration_seconds=duration_seconds)
 
     role_arn = account.role_arn(purpose)
     extra: dict[str, Any] = {"Tags": tags} if tags else {}
@@ -162,6 +174,208 @@ def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session
     session = boto3.Session(aws_access_key_id=creds["AccessKeyId"], aws_secret_access_key=creds["SecretAccessKey"],
                             aws_session_token=creds["SessionToken"], region_name=region)
     return AwsSession(session, region, creds.get("Expiration"), role_arn)
+
+
+# ---- 연결 점검(읽기 역할로 템플릿 모양 대조) ----
+
+CHECK_CODES = frozenset({
+    "assume_failed",               # 읽기 역할을 맡지 못했다(신뢰 정책·External ID·브로커 신원 문제) — 나머지 점검은 하지 않는다
+    "role_missing",                # 그 역할이 계정에 없다
+    "read_denied",                 # 읽기 역할로 역할을 조회할 수 없다(템플릿의 `iam:GetRole` 허용이 빠졌다)
+    "iam_error",                   # 그 밖의 조회 오류(오류 코드만 남긴다)
+    "role_shape_unexpected",       # 조회 응답이 알던 모양이 아니다
+    "role_arn_mismatch",           # 조회한 ARN이 연결 기록과 다르다(경로가 붙었거나 다른 역할)
+    "version_tag_missing",         # `<접두어>template-version` 태그가 없다
+    "version_mismatch",            # 그 태그 값이 연결 기록의 템플릿 버전과 다르다
+    "trust_unreadable",            # 신뢰 정책 문서를 읽을 수 없다
+    "trust_extra_principal",       # 허용 문장에 브로커 말고 다른 주체가 있다(혼동된 대리인 위험)
+    "trust_extra_action",          # 허용 문장에 `sts:AssumeRole`·`sts:TagSession` 말고 다른 동작(또는 와일드카드·NotAction)이 있다
+    "trust_no_assume",             # 브로커가 그 역할을 맡을 허용 문장이 없다
+    "trust_no_external_id",        # `sts:AssumeRole` 허용에 `StringEquals sts:ExternalId` 조건이 없다
+    "trust_external_id_mismatch",  # 그 조건 값이 연결 기록의 External ID와 다르다
+    "trust_tag_session_on_read",   # 읽기 역할이 세션 태그를 받는다(템플릿과 다르다)
+    "trust_no_tag_session",        # 삭제·태그 역할에 `sts:TagSession` 허용이 없다(계획·owner 태그를 붙일 수 없다)
+    "trust_tag_keys_mismatch",     # `sts:TagSession` 허용이 `provision-id`·`<접두어>owner` 두 키로만 묶여 있지 않다
+})
+_ALLOWED_TRUST_ACTIONS = frozenset({"sts:assumerole", "sts:tagsession"})
+
+
+@dataclass(frozen=True)
+class CheckFinding:
+    """점검에서 어긋난 한 가지. `detail`에는 계정 번호·External ID·브로커 ARN을 싣지 않는다."""
+
+    code: str
+    purpose: str | None
+    detail: str
+
+
+@dataclass(frozen=True)
+class ConnectionCheck:
+    """연결 점검 결과. 어긋남이 하나도 없고 **세 역할을 모두 조회했을 때만** `ok`다(실패-폐쇄)."""
+
+    findings: tuple[CheckFinding, ...]
+    checked_roles: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return not self.findings and self.checked_roles == PURPOSES
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value]
+
+
+def _ci_get(mapping: Any, key: str) -> Any:
+    """조건 키는 대소문자를 가리지 않는다(IAM 규칙)."""
+    if not isinstance(mapping, dict):
+        return None
+    for k, v in mapping.items():
+        if isinstance(k, str) and k.lower() == key.lower():
+            return v
+    return None
+
+
+def _trust_document(raw: Any) -> list[dict[str, Any]] | None:
+    """신뢰 정책 문장 목록. boto3는 보통 사전으로 풀어 주지만, URL 인코딩 문자열로 와도 읽는다. 못 읽으면 None."""
+    doc = raw
+    if isinstance(raw, str):
+        try:
+            doc = json.loads(unquote(raw))
+        except ValueError:
+            return None
+    if not isinstance(doc, dict):
+        return None
+    statements = _as_list(doc.get("Statement"))
+    if not statements or not all(isinstance(st, dict) for st in statements):
+        return None
+    return statements
+
+
+def _only_broker(principal: Any, broker: str) -> bool:
+    if not isinstance(principal, dict) or set(principal) != {"AWS"}:
+        return False
+    return _as_list(principal["AWS"]) == [broker]
+
+
+def _single_value(value: Any) -> Any:
+    values = _as_list(value)
+    return values[0] if len(values) == 1 else None
+
+
+def _trust_findings(statements: list[dict[str, Any]], account: OrgCloudAccount, purpose: str, broker: str) -> list[CheckFinding]:
+    found: dict[str, str] = {}
+    grants_assume = grants_tag = False
+    expected_keys = {SESSION_TAG_KEY, account.owner_tag_key}
+    for st in statements:
+        effect = st.get("Effect")
+        if effect == "Deny":
+            continue                                    # 거부 문장은 좁히기만 한다
+        if effect != "Allow":
+            found.setdefault("trust_unreadable", "신뢰 정책 문장의 Effect가 Allow·Deny가 아니다")
+            continue
+        if "NotPrincipal" in st or not _only_broker(st.get("Principal"), broker):
+            found.setdefault("trust_extra_principal", "신뢰 정책이 서비스 브로커 말고 다른 주체에게도 열려 있다")
+        if "NotAction" in st:
+            found.setdefault("trust_extra_action", "신뢰 정책에 NotAction 허용이 있다(사실상 다른 동작을 연다)")
+            actions: list[str] = ["*"]
+        else:
+            actions = [a.lower() for a in _as_list(st.get("Action")) if isinstance(a, str)]
+            if not actions or len(actions) != len(_as_list(st.get("Action"))):
+                found.setdefault("trust_unreadable", "신뢰 정책 문장의 Action을 읽을 수 없다")
+                continue
+            if any(a not in _ALLOWED_TRUST_ACTIONS for a in actions):
+                found.setdefault("trust_extra_action", "신뢰 정책이 역할 맡기·세션 태그 말고 다른 동작도 허용한다")
+        condition = st.get("Condition") if isinstance(st.get("Condition"), dict) else {}
+        if any(fnmatchcase("sts:assumerole", a) for a in actions):
+            grants_assume = True
+            value = _single_value(_ci_get(condition.get("StringEquals"), "sts:ExternalId"))
+            if not isinstance(value, str):
+                found.setdefault("trust_no_external_id", "역할 맡기 허용에 External ID 일치 조건(StringEquals)이 없다")
+            elif not secrets.compare_digest(value, account.external_id):
+                found.setdefault("trust_external_id_mismatch", "신뢰 정책의 External ID가 연결 기록과 다르다")
+        if any(fnmatchcase("sts:tagsession", a) for a in actions):
+            grants_tag = True
+            if purpose not in TAGGED_PURPOSES:
+                found.setdefault("trust_tag_session_on_read", "읽기 역할이 세션 태그를 받는다(템플릿은 받지 않는다)")
+                continue
+            keys = _as_list(_ci_get(condition.get("ForAllValues:StringEquals"), "aws:TagKeys"))
+            not_null = str(_ci_get(condition.get("Null"), "aws:TagKeys")).lower() == "false"
+            if not not_null or not all(isinstance(k, str) for k in keys) or set(keys) != expected_keys:
+                found.setdefault("trust_tag_keys_mismatch", "세션 태그 허용이 계획 ID·owner 두 키로만 묶여 있지 않다")
+    if not grants_assume:
+        found.setdefault("trust_no_assume", "서비스 브로커가 이 역할을 맡을 허용 문장이 없다")
+    if purpose in TAGGED_PURPOSES and not grants_tag:
+        found.setdefault("trust_no_tag_session", "삭제·태그 역할에 세션 태그 허용이 없다")
+    return [CheckFinding(code, purpose, detail) for code, detail in found.items()]
+
+
+def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str) -> tuple[list[CheckFinding], bool]:
+    """한 역할 조회·대조. (어긋남 목록, 조회에 성공해 대조까지 했는지)."""
+    name = f"{account.tag_prefix}{purpose}"
+    try:
+        resp = iam.get_role(RoleName=name)
+    except ClientError as exc:
+        code = str(exc.response.get("Error", {}).get("Code", "unknown"))
+        if code == "NoSuchEntity":
+            return [CheckFinding("role_missing", purpose, "이 역할이 계정에 없다 — 템플릿 스택을 확인한다")], False
+        if code in ("AccessDenied", "AccessDeniedException"):
+            return [CheckFinding("read_denied", purpose, "읽기 역할로 이 역할을 조회할 수 없다(iam:GetRole 허용 확인)")], False
+        return [CheckFinding("iam_error", purpose, f"역할 조회 실패: {code}")], False
+    except BotoCoreError as exc:
+        return [CheckFinding("iam_error", purpose, f"역할 조회 실패: {type(exc).__name__}")], False
+    role = resp.get("Role") if isinstance(resp, dict) else None
+    if not isinstance(role, dict):
+        return [CheckFinding("role_shape_unexpected", purpose, "역할 조회 응답이 알던 모양이 아니다")], False
+
+    findings: list[CheckFinding] = []
+    if role.get("Arn") != account.role_arn(purpose):
+        findings.append(CheckFinding("role_arn_mismatch", purpose, "조회한 역할 ARN이 연결 기록과 다르다"))
+    tags = role.get("Tags") if isinstance(role.get("Tags"), list) else []   # 태그가 없는 역할은 `Tags` 키 자체가 없다
+    version_key = f"{account.tag_prefix}template-version"
+    versions = [t.get("Value") for t in tags if isinstance(t, dict) and t.get("Key") == version_key]
+    if not versions:
+        findings.append(CheckFinding("version_tag_missing", purpose, f"{version_key} 태그가 없다"))
+    elif versions != [account.template_version]:
+        findings.append(CheckFinding("version_mismatch", purpose, "템플릿 버전 태그가 연결 기록과 다르다 — 같은 버전으로 다시 연결한다"))
+    statements = _trust_document(role.get("AssumeRolePolicyDocument"))
+    if statements is None:
+        findings.append(CheckFinding("trust_unreadable", purpose, "신뢰 정책 문서를 읽을 수 없다"))
+    else:
+        findings.extend(_trust_findings(statements, account, purpose, broker))
+    return findings, True
+
+
+def _default_iam(session: AwsSession) -> Any:
+    return session.session.client("iam")
+
+
+def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn: str, session_name: str, region: str,
+                     iam_factory: Callable[[AwsSession], Any] | None = None) -> ConnectionCheck:
+    """연결 기록이 실제 계정의 템플릿 v01 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
+
+    ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 실패하면 `assume_failed`
+    하나만 내고 끝낸다 ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다.
+
+    점검하지 않는 것: **권한 정책 본문**(읽기 역할에 `iam:GetRolePolicy`·`iam:ListRolePolicies`가 없다 — 템플릿을 넓힐지는 후속 ⬜),
+    삭제·태그 역할을 실제로 맡아 보기(계획·owner 태그가 있어야 하고 승인 전 삭제 자격을 만들지 않는다), IAM이 정책을 실제로 그렇게
+    평가하는지(실제 계정 시험 ⬜, DEC-006). 결과는 화면에 보여 줄 수 있게 계정 번호·External ID·브로커 ARN을 싣지 않는다."""
+    if not isinstance(broker_principal_arn, str) or not _BROKER_ARN.fullmatch(broker_principal_arn):
+        raise OrgAwsError("브로커 신원은 IAM 역할·사용자 ARN이어야 한다(계정 루트·와일드카드 불가)")
+    _check_call_inputs(sts=sts, session_name=session_name, region=region, duration_seconds=MIN_SESSION_SECONDS)
+    try:
+        session = assume_org_role(account, "read", sts=sts, session_name=session_name, region=region,
+                                  duration_seconds=MIN_SESSION_SECONDS)
+    except OrgAwsError as exc:
+        return ConnectionCheck((CheckFinding("assume_failed", "read", str(exc)),), ())
+    iam = (iam_factory or _default_iam)(session)
+    findings: list[CheckFinding] = []
+    checked: list[str] = []
+    for purpose in PURPOSES:
+        role_findings, examined = _role_findings(iam, account, purpose, broker_principal_arn)
+        findings.extend(role_findings)
+        if examined:
+            checked.append(purpose)
+    return ConnectionCheck(tuple(findings), tuple(checked))
 
 
 class CloudAccountStore(Protocol):
