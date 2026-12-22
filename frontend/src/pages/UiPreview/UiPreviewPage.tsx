@@ -5,7 +5,6 @@ import Card from '../../components/Card/Card'
 import DataTable from '../../components/DataTable/DataTable'
 import type { Column } from '../../components/DataTable/DataTable'
 import { usePageTitle } from '../../hooks/usePageTitle'
-import styles from './UiPreviewPage.module.css'
 
 type Row = { name: string; region: string; tone: BadgeTone; state: string }
 
@@ -27,10 +26,10 @@ const COLUMNS: Column<Row>[] = [
 function UiPreviewPage() {
   usePageTitle('공통 컴포넌트')
   return (
-    <div className={styles.page}>
+    <div className="grid gap-4">
       <h1>공통 컴포넌트</h1>
       <Card title="버튼">
-        <div className={styles.row}>
+        <div className="flex flex-wrap items-center gap-2.5">
           <Button variant="primary">새 프로젝트 시작</Button>
           <Button>이전</Button>
           <Button variant="text">자세히 보기</Button>
@@ -40,7 +39,7 @@ function UiPreviewPage() {
         </div>
       </Card>
       <Card title="상태 표시">
-        <div className={styles.row}>
+        <div className="flex flex-wrap items-center gap-2.5">
           <Badge tone="info">배포됨</Badge>
           <Badge tone="ok">통과</Badge>
           <Badge tone="warn">보류</Badge>

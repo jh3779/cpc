@@ -1,8 +1,0 @@
-.page {
-  display: grid;
-  gap: 20px;
-}
-
-.text {
-  color: var(--text-muted);
-}

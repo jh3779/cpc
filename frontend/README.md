@@ -23,7 +23,7 @@ cd frontend && npm ci && npm run dev
 ## 새 화면의 규칙
 
 - 옛 화면(`src/legacy`)은 고치지 않는다. `api`·`lib`·`hooks`·`types`는 같이 쓴다.
-- 색은 `src/styles/global.css`의 변수를 쓰고, 화면별 스타일은 CSS Modules(`*.module.css`)로 둔다.
+- 스타일은 Tailwind CSS 클래스로 쓴다. 색·모서리·글자 크기·화면 너비 기준은 `src/styles/global.css`의 `@theme`에 있다(예: `bg-primary`, `rounded-panel`, `max-desktop:`). 여러 화면에서 쓰는 모양은 `src/components`의 컴포넌트로 만든다.
 - 서버에 **아직 없는** API만 `src/mocks/handlers.ts`에서 가짜로 응답한다. 서버에 같은 경로가 생기면 `npm test`가 실패하니 그때 지운다.
 - 가짜 응답으로 채운 값 옆에는 `SampleBadge`(「예시 데이터」)를 붙인다.
 
