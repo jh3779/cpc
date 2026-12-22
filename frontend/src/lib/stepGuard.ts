@@ -1,7 +1,7 @@
 // 단계 이동 조건을 한 곳에서 정한다 — 사이드바·「다음」 버튼·App의 화면 전환이 모두 이 함수를 쓴다(#218 리뷰).
 // 막히면 이유 문장을, 열려 있으면 null을 돌려준다. 시작·설계는 늘 열려 있고, 정리는 실제 배포 모드(aws-start)만 빼고 열려 있다
 // (정리는 배포 없이도 기존 시험 자원을 다루는 입구다).
-import type { StepKey } from '../components/Sidebar/Sidebar'
+import type { StepKey } from '../legacy/components/Sidebar/Sidebar'
 import type { DesignResult } from '../types/designResult'
 import type { BackendMode } from './serverGuardApi'
 import type { GateVerdict } from '../types/deploy'

@@ -122,14 +122,14 @@ FRONTEND = Path(__file__).resolve().parents[3] / "frontend" / "src"
 def test_the_operations_and_cleanup_screens_fall_back_to_the_same_plan_id(monkeypatch):
     """설계를 거치지 않으면 `App.tsx`는 두 화면에 계획 ID를 주지 않는다. 각 화면의 기본값이 다르면 engine 모드에서 정리 화면이 중지한 서버가
     운영 화면에는 「실행 중」으로 보인다. 화면 시험 도구가 없어 소스의 기본값을 읽고, 그 ID로 서버 흐름을 끝까지 돌린다."""
-    cleanup_src = (FRONTEND / "pages" / "Cleanup" / "CleanupPage.tsx").read_text(encoding="utf-8")
-    ops_src = (FRONTEND / "pages" / "Ops" / "opsActions.ts").read_text(encoding="utf-8")
+    cleanup_src = (FRONTEND / "legacy" / "pages" / "Cleanup" / "CleanupPage.tsx").read_text(encoding="utf-8")
+    ops_src = (FRONTEND / "legacy" / "pages" / "Ops" / "opsActions.ts").read_text(encoding="utf-8")
     cleanup_default = re.search(r"planId = (\w+),", cleanup_src).group(1)
     ops_default = re.search(r"getOpsStatus\(planId (?:\|\||\?\?) ([^)]+)\)", ops_src).group(1).strip()
     assert ops_default == cleanup_default == "MOCK_PLAN_ID"
     ops_actions_src = (FRONTEND / "api" / "ops.ts").read_text(encoding="utf-8")      # 운영 화면 조치(D-089)도 같은 계획을 본다
     assert set(re.findall(r"planId \?\? (\w+)", ops_actions_src)) == {cleanup_default}
-    pid = re.search(r"export const MOCK_PLAN_ID = '([^']+)'", (FRONTEND / "pages" / "Deploy" / "deploy.mock.ts").read_text(encoding="utf-8")).group(1)
+    pid = re.search(r"export const MOCK_PLAN_ID = '([^']+)'", (FRONTEND / "legacy" / "pages" / "Deploy" / "deploy.mock.ts").read_text(encoding="utf-8")).group(1)
     c = client(monkeypatch)
     c.get(f"/api/cleanup/{pid}")
     guard = {"expected_mode": "engine", "server_instance": api.BACKEND.instance}

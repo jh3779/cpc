@@ -30,9 +30,23 @@ class ExpiryNotice:
     assignment_number: int
     text: str
     dashboard_url: str
+    # 서버가 기록한 만든 사람의 Discord 숫자 ID(D-120 ③). 없으면 멘션 없이 올린다(설계 6-2절).
+    creator_discord_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.creator_discord_id is not None and not SNOWFLAKE.fullmatch(self.creator_discord_id):
+            raise ValueError("만든 사람 ID는 Discord 숫자 ID여야 합니다")
+
+    @property
+    def allowed_mentions(self) -> dict:
+        # parse: []는 그대로 두고 만든 사람 한 명만 연다. 본문 속 @everyone 등은 호출되지 않는다.
+        if self.creator_discord_id is None:
+            return {"parse": []}
+        return {"parse": [], "users": [self.creator_discord_id]}
 
     def render(self, notice_id: str) -> str:
-        content = f"{self.text}\n대시보드: {self.dashboard_url}\n알림 ID: {notice_id}"
+        mention = f"<@{self.creator_discord_id}> " if self.creator_discord_id else ""
+        content = f"{mention}{self.text}\n대시보드: {self.dashboard_url}\n알림 ID: {notice_id}"
         if len(content) > MAX_CONTENT:
             raise ValueError("Discord 알림이 메시지 길이 한도를 넘었습니다")
         return content
@@ -93,6 +107,9 @@ class HistoryLookup(Protocol):
         """
 
 
+_REVIEW_OFFSETS = tuple(timedelta(minutes=minutes) for minutes in (5, 15, 30))
+
+
 class DeliveryStore:
     """An on-disk database shared by delivery workers."""
 
@@ -116,6 +133,14 @@ class DeliveryStore:
                     response_code INTEGER,
                     sent_at REAL,
                     PRIMARY KEY (resource_id, kind, day, assignment_number, destination)
+                )
+            """)
+
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS notification_review (
+                    channel_id TEXT NOT NULL, notice_id TEXT NOT NULL,
+                    started_at REAL NOT NULL, operator_at REAL,
+                    PRIMARY KEY (channel_id, notice_id)
                 )
             """)
 
@@ -148,7 +173,7 @@ class DeliveryStore:
 
     def claim(
         self, notice: ExpiryNotice, destination: Destination, now: datetime,
-        lease: timedelta, confirmation_delay: timedelta,
+        lease: timedelta, confirmation_delay: timedelta, *, review_deadline: datetime | None = None,
     ) -> Claim:
         key = self._key(notice, destination)
         condition = "resource_id=? AND kind=? AND day=? AND assignment_number=? AND destination=?"
@@ -156,10 +181,21 @@ class DeliveryStore:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(f"SELECT * FROM notification_delivery WHERE {condition}", key).fetchone()
-            if row is not None and (
-                row["state"] == DeliveryState.DELIVERED or row["available_at"] > now.timestamp()
-            ):
-                return Claim(self._record(row), None)
+            if row is not None:
+                if row["state"] == DeliveryState.DELIVERED:
+                    return Claim(self._record(row), None)
+                review_key = (row["channel_id"], row["notice_id"])
+                if db.execute("""SELECT 1 FROM notification_review
+                    WHERE channel_id=? AND notice_id=? AND operator_at IS NOT NULL""", review_key).fetchone():
+                    return Claim(self._record(row), None)
+                if (row["state"] == DeliveryState.NEEDS_CHECK
+                        and review_deadline is not None and now >= review_deadline):
+                    db.execute("""INSERT INTO notification_review VALUES (?,?,?,?)
+                        ON CONFLICT(channel_id, notice_id) DO UPDATE SET operator_at=excluded.operator_at
+                        WHERE operator_at IS NULL""", (*review_key, now.timestamp(), now.timestamp()))
+                    return Claim(self._record(row), None)
+                if row["available_at"] > now.timestamp():
+                    return Claim(self._record(row), None)
 
             search_from = None
             if row is not None and row["state"] in (DeliveryState.SENDING, DeliveryState.NEEDS_CHECK):
@@ -205,8 +241,15 @@ class DeliveryStore:
         self, notice: ExpiryNotice, destination: Destination, token: str,
         state: DeliveryState, available_at: datetime, *,
         message_id: str | None = None, response_code: int | None = None, sent_at: datetime | None = None,
+        review_now: datetime | None = None, review_deadline: datetime | None = None,
     ) -> DeliveryRecord:
         with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if state == DeliveryState.NEEDS_CHECK and review_now is not None and review_deadline is not None:
+                active = db.execute("""SELECT channel_id, notice_id FROM notification_delivery
+                    WHERE token=? AND state=?""", (token, DeliveryState.SENDING)).fetchone()
+                if active is not None:
+                    available_at = self._schedule_review(db, active, review_now, review_deadline)
             db.execute("""
                 UPDATE notification_delivery
                 SET state=?, token=NULL, available_at=?, message_id=?, response_code=?, sent_at=?
@@ -220,6 +263,30 @@ class DeliveryStore:
                 WHERE resource_id=? AND kind=? AND day=? AND assignment_number=? AND destination=?
             """, self._key(notice, destination)).fetchone()
             return self._record(row)
+
+    @staticmethod
+    def _schedule_review(
+        db: sqlite3.Connection, delivery: sqlite3.Row, now: datetime, deadline: datetime,
+    ) -> datetime:
+        key = (delivery["channel_id"], delivery["notice_id"])
+        db.execute("INSERT OR IGNORE INTO notification_review VALUES (?,?,?,NULL)", (*key, now.timestamp()))
+        review = db.execute("""SELECT started_at FROM notification_review
+            WHERE channel_id=? AND notice_id=?""", key).fetchone()
+        started = datetime.fromtimestamp(review["started_at"], timezone.utc)
+        next_check = next((started + offset for offset in _REVIEW_OFFSETS if started + offset > now), None)
+        if next_check is None or now >= deadline:
+            db.execute("""UPDATE notification_review SET operator_at=?
+                WHERE channel_id=? AND notice_id=? AND operator_at IS NULL""", (now.timestamp(), *key))
+            return now
+        return min(next_check, deadline)
+
+    def operator_review_at(self, channel_id: str, notice_id: str) -> datetime | None:
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT operator_at FROM notification_review
+                WHERE channel_id=? AND notice_id=?""", (channel_id, notice_id)).fetchone()
+            if row is None or row["operator_at"] is None:
+                return None
+            return datetime.fromtimestamp(row["operator_at"], timezone.utc)
 
     def get(self, notice: ExpiryNotice, destination: Destination) -> DeliveryRecord | None:
         with closing(self._connect()) as db:
@@ -252,11 +319,16 @@ class NotificationDelivery:
         self.confirmation_delay = confirmation_delay
         self.retry_delay = retry_delay
 
-    def deliver(self, notice: ExpiryNotice, destination: Destination) -> DeliveryRecord:
+    def deliver(
+        self, notice: ExpiryNotice, destination: Destination, *, retry_on_history_miss: bool = True,
+        review_deadline: datetime | None = None,
+    ) -> DeliveryRecord:
         if not notice.notice_id.strip() or notice.notice_id.splitlines() != [notice.notice_id]:
             raise ValueError("알림 ID는 비어 있지 않은 한 줄이어야 합니다")
         notice.render(notice.notice_id)
-        claim = self.store.claim(notice, destination, self.now(), self.lease, self.confirmation_delay)
+        claim = self.store.claim(
+            notice, destination, self.now(), self.lease, self.confirmation_delay, review_deadline=review_deadline,
+        )
         token = claim.token
         if token is None:
             return claim.record
@@ -265,15 +337,18 @@ class NotificationDelivery:
             try:
                 found = self.lookup(claim.record.channel_id, claim.record.notice_id, claim.search_from)
             except TransportError:
-                return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK)
+                return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, review_deadline=review_deadline)
             if found is not None:
                 message_id, sent_at = found
                 if not SNOWFLAKE.fullmatch(message_id):
-                    return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK)
+                    return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, review_deadline=review_deadline)
                 return self.store.finish(
                     notice, destination, token, DeliveryState.DELIVERED,
                     self.now(), message_id=message_id, sent_at=sent_at,
                 )
+
+            if not retry_on_history_miss or review_deadline is not None:
+                return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, review_deadline=review_deadline)
 
         # A stored DM key points to the original channel for the lifetime of the record.
         if claim.record.channel_id != destination.channel_id:
@@ -295,10 +370,10 @@ class NotificationDelivery:
         try:
             code, body = self.transport.request(
                 "POST", f"/channels/{destination.channel_id}/messages",
-                body={"content": content, "allowed_mentions": {"parse": []}},
+                body={"content": content, "allowed_mentions": notice.allowed_mentions},
             )
         except TransportError:
-            return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK)
+            return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, review_deadline=review_deadline)
 
         message_id = body.get("id") if isinstance(body, dict) else None
         if code in (200, 201) and isinstance(message_id, str) and SNOWFLAKE.fullmatch(message_id):
@@ -309,13 +384,15 @@ class NotificationDelivery:
             )
         if 400 <= code < 500:
             return self._finish(notice, destination, token, DeliveryState.FAILED, code)
-        return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, code)
+        return self._finish(notice, destination, token, DeliveryState.NEEDS_CHECK, code, review_deadline=review_deadline)
 
     def _finish(
         self, notice: ExpiryNotice, destination: Destination, token: str,
-        state: DeliveryState, code: int | None = None,
+        state: DeliveryState, code: int | None = None, *, review_deadline: datetime | None = None,
     ) -> DeliveryRecord:
         delay = self.confirmation_delay if state == DeliveryState.NEEDS_CHECK else self.retry_delay
+        now = self.now()
         return self.store.finish(
-            notice, destination, token, state, self.now() + delay, response_code=code,
+            notice, destination, token, state, now + delay, response_code=code,
+            review_now=now, review_deadline=review_deadline,
         )
