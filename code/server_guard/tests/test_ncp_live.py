@@ -404,6 +404,54 @@ def test_the_operation_rule_is_the_adapters_rule_not_a_looser_one():
     assert verdicts(check(f, FakeRM()))["스냅샷 작업 상태 필드"] == CONTRADICTED
 
 
+def _only_op(f, bag, key, code):
+    for r in bag.values():
+        r[key] = {"code": code}
+
+
+@pytest.mark.parametrize("label, bag_name, key, code", [
+    ("블록 스토리지", "storages", "blockStorageInstanceOperation", "OPTMZ"),     # 2026-12-22 생성 직후 실호출: 볼륨이 `ATTAC/OPTMZ`였다가 90초 뒤 `NULL`
+    ("서버", "servers", "serverInstanceOperation", "SHTDN"),                      # 정지 호출 직후 `RUN/SHTDN`
+    ("서버", "servers", "serverInstanceOperation", "TERMT"),                      # 반납 직후 `NSTOP/TERMT`
+    ("서버", "servers", "serverInstanceOperation", "START"),                      # 생성 중 `CREAT/START`
+])
+def test_a_resource_seen_only_in_an_observed_transient_operation_is_unobserved_not_a_contradiction(monkeypatch, label, bag_name, key, code):
+    f = world()
+    _only_op(f, getattr(f, bag_name), key, code)
+    fs = check(f, FakeRM())
+    one = next(x for x in fs if x.key == f"{label} 작업 상태 필드")
+    assert one.verdict == UNOBSERVED and "일시" in one.observed and "다시 읽" in one.observed
+    assert code in one.observed                                                     # 어떤 값을 봤는지는 그대로 보인다
+    assert _run_main(monkeypatch, f) == 3                                           # 「어긋남」(1)이 아니라 관측이 덜 끝난 것(3)이다 — 0으로 덮이지도 않는다
+
+
+def test_one_idle_row_confirms_the_operation_field_even_when_another_row_is_in_a_transient_operation():
+    f = world()
+    f.storages["888000"]["blockStorageInstanceOperation"] = {"code": "OPTMZ"}
+    assert verdicts(check(f, FakeRM()))["블록 스토리지 작업 상태 필드"] == CONFIRMED    # 다른 행이 `NULL`이면 유휴 값이 `NULL`이라는 가정은 관측된 것이다
+
+
+def test_an_unobserved_operation_code_is_still_a_contradiction_even_next_to_a_transient_one():
+    f = world()
+    f.storages["888000"]["blockStorageInstanceOperation"] = {"code": "OPTMZ"}
+    f.storages["888001"]["blockStorageInstanceOperation"] = {"code": "IDLE"}        # 관측한 적 없는 값 — 유휴 값이 `NULL`이 아닐 수 있다
+    assert verdicts(check(f, FakeRM()))["블록 스토리지 작업 상태 필드"] == CONTRADICTED
+
+
+def test_a_row_missing_its_status_code_is_a_contradiction_even_when_its_operation_is_a_transient_one():
+    f = world()
+    _only_op(f, f.storages, "blockStorageInstanceOperation", "OPTMZ")
+    del f.storages["888000"]["blockStorageInstanceStatus"]                          # 작업 코드는 일시 값이지만 상태 코드를 못 읽는 행 — 어댑터는 그 자원을 건드리지 않는다
+    assert verdicts(check(f, FakeRM()))["블록 스토리지 작업 상태 필드"] == CONTRADICTED
+
+
+def test_a_row_without_an_operation_code_stays_a_contradiction_even_if_the_others_are_transient():
+    f = world()
+    f.storages["888000"]["blockStorageInstanceOperation"] = {"code": "OPTMZ"}
+    del f.storages["888001"]["blockStorageInstanceOperation"]
+    assert verdicts(check(f, FakeRM()))["블록 스토리지 작업 상태 필드"] == CONTRADICTED
+
+
 def test_a_missing_expected_field_in_volumes_or_snapshots_is_a_contradiction():
     f = world()
     for s_ in f.storages.values():

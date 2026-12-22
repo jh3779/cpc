@@ -38,6 +38,7 @@ CONFIRMED, CONTRADICTED, UNOBSERVED, INFO, BEYOND_READ = "확인", "어긋남", 
 _SERVER_EXPECTED = ("serverInstanceNo", "serverName", "serverInstanceStatus", "serverInstanceOperation", "createDate", "isProtectServerTermination",
                     "serverSpecCode", "serverImageNo")                      # `publicIp`는 공인 IP가 없으면 응답에 없다(2026-12-22 실호출) — 아래 별도 판정
 _VOLUME_EXPECTED = ("blockStorageInstanceNo", "blockStorageName", "blockStorageInstanceStatus", "createDate", "blockStorageSize", "isReturnProtection")
+_TRANSIENT_OPS = frozenset({"OPTMZ", "SHTDN", "TERMT", "START"})            # 2026-12-22 실호출에서 본 일시 작업 코드: 볼륨 생성 직후 `OPTMZ`(90초 뒤 `NULL`), 서버 정지 직후 `SHTDN`·반납 직후 `TERMT`·생성 중 `START`. 본 적 없는 값은 넣지 않는다
 _SNAPSHOT_EXPECTED = ("blockStorageSnapshotInstanceNo", "blockStorageSnapshotName", "blockStorageSnapshotInstanceStatus", "createDate",
                       "originalBlockStorageInstanceNo")
 
@@ -174,8 +175,14 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
         lacking = sum(1 for r in rows if not _has_code(r, op_key) or not _has_code(r, st_key))                  # 합집합이 아니라 **행마다**, 어댑터와 같은 기준 — 한 행에서만 빠져도 어댑터는 그 자원을 건드리지 않는다
         pairs = sorted({f"{_c(r, st_key) or '?'}/{_c(r, op_key) or '?'}" for r in rows})
         idle_seen = any(_c(r, op_key) == "NULL" for r in rows)                                                   # 어댑터는 `NULL`만 유휴로 본다 — 한 행도 없으면 아무것도 지우지 못한다
+        transient_only = all(_c(r, op_key) in _TRANSIENT_OPS for r in rows)                                       # 아래 판정 순서에서만 쓴다(읽지 못한 행·`NULL` 행이 먼저 걸러진다)
+        verdict = (CONTRADICTED if lacking                                                                         # 한 행이라도 못 읽으면 어댑터는 그 자원을 건드리지 않는다 — 일시 값이 섞여도 어긋남
+                   else CONFIRMED if idle_seen                                                                     # 유휴 값 `NULL`을 한 행이라도 봤다
+                   else UNOBSERVED if transient_only                                                               # 모든 행이 관측한 일시 값뿐 — 가정이 틀린 것이 아니라 아직 못 본 것
+                   else CONTRADICTED)                                                                              # 본 적 없는 값뿐 — 유휴 값이 `NULL`이 아닐 수 있다
+        note = f" — 관측한 일시 상태({sorted({_c(r, op_key) for r in rows})})로만 보였다. 생성·정지·반납 직후일 수 있어 잠시 뒤 다시 읽는다" if verdict == UNOBSERVED else ""
         add(f"{label} 작업 상태 필드", "모든 행에 상태·작업 코드가 있고 유휴 값은 `NULL`이다(어댑터는 `NULL`만 유휴로 읽는다 — 문서 예시 ⬜)",
-            f"읽지 못한 행 {lacking}/{len(rows)} · `NULL`인 행 {'있음' if idle_seen else '없음'} · (상태/작업) 값 {pairs}", CONTRADICTED if lacking or not idle_seen else CONFIRMED)
+            f"읽지 못한 행 {lacking}/{len(rows)} · `NULL`인 행 {'있음' if idle_seen else '없음'} · (상태/작업) 값 {pairs}{note}", verdict)
     pub_key = "서버 publicIp 필드"
     pub_want = "공인 IP가 붙은 서버에서는 문자열로 온다. 없는 서버는 빈 문자열·null·필드 없음 중 하나다 — 어댑터는 문자열이 아니면 「모름」으로 읽고 빈 문자열만 「없음」으로 읽는다"
     if not servers:
