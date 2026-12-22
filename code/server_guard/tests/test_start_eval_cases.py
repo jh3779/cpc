@@ -17,6 +17,7 @@ import pytest
 
 from server_guard.analyzer_rules import analyze_rules
 from server_guard.designer import design_to_plan
+from server_guard.provision_plan import MAX_TTL_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
 EVAL = ROOT / "evaluation"
@@ -60,7 +61,7 @@ def test_design_case_answer_follows_rubric(case):
     assert exp["compute_kind"] == {"web_app": "instance", "function": "function"}[p["kind"]]
     assert exp["db_presence"] is needs_db
     assert exp["db_engine"] == (p["needs"]["db_engine"] if needs_db else "none")
-    assert exp["ttl_days"] == req["ttl_days"] and 1 <= req["ttl_days"] <= 14
+    assert exp["ttl_days"] == req["ttl_days"] and 1 <= req["ttl_days"] <= MAX_TTL_DAYS
     assert exp["access"] == req["access"] and req["access"] in ("none", "ssm")
 
 
