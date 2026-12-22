@@ -820,6 +820,62 @@ def test_a_product_and_type_different_from_the_adapters_mapping_is_a_contradicti
     assert f.verdict == CONTRADICTED and "BlockStorage" in f.observed
 
 
+def _kst(minutes_ago, fmt="%Y-%m-%dT%H:%M:%S%z"):
+    when = datetime.fromtimestamp(CLOCK, tz=timezone.utc) - timedelta(minutes=minutes_ago)
+    return when.astimezone(timezone(timedelta(hours=9))).strftime(fmt)
+
+
+def _uptime_finding(fake, **kw):
+    return _by_key(check(fake, FakeRM(), **kw), "`uptime`의 뜻")
+
+
+def test_the_uptime_finding_reports_how_many_minutes_ago_it_was_and_how_long_ago_the_server_was_created():
+    fake = FakeNcp()
+    fake.servers["777000"] = server(777000, status="RUN", created=_kst(300), uptime=_kst(125))
+    out = _uptime_finding(fake)
+    assert out.verdict == BEYOND_READ and "125분 전" in out.observed and "생성 300분 전" in out.observed and "RUN" in out.observed
+    assert _kst(125) not in out.observed and _kst(300) not in out.observed              # 시각 값 자체는 남기지 않는다 — 경과 시간만
+
+
+def test_a_stopped_server_and_a_restarted_one_are_told_apart_by_state_and_age():
+    fake = FakeNcp()
+    fake.servers["777000"] = server(777000, status="NSTOP", created=_kst(600), uptime=_kst(400))
+    fake.servers["777001"] = server(777001, status="RUN", created=_kst(600), uptime=_kst(7))
+    out = _uptime_finding(fake)
+    assert "NSTOP" in out.observed and "400분 전" in out.observed and "7분 전" in out.observed
+
+
+@pytest.mark.parametrize("uptime, expect", [
+    ("not a time", "읽지 못함"),
+    ("", "읽지 못함"),
+    (None, "읽지 못함"),
+    (12345, "읽지 못함"),
+    ("2026-12-22T09:41:51", "읽지 못함"),                  # 오프셋 없는 시각은 비교할 수 없다
+])
+def test_an_unreadable_uptime_is_reported_not_guessed(uptime, expect):
+    fake = FakeNcp()
+    fake.servers["777000"] = server(777000, status="RUN", uptime=uptime)
+    out = _uptime_finding(fake)
+    assert expect in out.observed and "분 전" not in out.observed.split("(생성")[0]
+
+
+def test_an_uptime_in_the_future_is_flagged_and_a_missing_field_is_not_an_error():
+    fake = FakeNcp()
+    fake.servers["777000"] = server(777000, status="RUN", uptime=_kst(-30))
+    assert "시계보다 앞" in _uptime_finding(fake).observed                                  # 로컬 시계가 틀렸거나 uptime이 시작 시각이 아니다
+    bare = FakeNcp()
+    bare.servers["777000"] = server(777000, status="RUN")
+    out = _uptime_finding(bare)
+    assert out.verdict == BEYOND_READ and "uptime 필드 없음" in out.observed                  # 필드가 없어도 도구가 죽지 않고, 「읽지 못함」과 구분해 말한다
+
+
+def test_the_newest_event_age_is_shown_per_event_name():
+    at = FakeAT([at_row(777000, "Stop Server", days=4), at_row(777000, "Stop Server", days=1), at_row(777000, "Start Server", days=2)])
+    names = _by(check(world(), FakeRM(), at), ": 이벤트 이름")
+    assert "('Stop Server', 2, '최근 1440분 전')" in names.observed and "('Start Server', 1, '최근 2880분 전')" in names.observed
+    assert names.verdict == INFO
+
+
 def test_a_finding_never_carries_control_characters_or_extra_lines():
     from server_guard.ncp_live import Finding, render
     f = Finding("키\n- [확인] **가짜**", "가정\r\n- [확인] x", "관측\n- [확인] **가짜 항목**\x1b[2J\x07 끝", CONFIRMED)

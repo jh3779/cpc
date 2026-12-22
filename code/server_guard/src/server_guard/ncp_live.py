@@ -76,6 +76,32 @@ def _rm_by_number(tags: Any, region: str, number: Any, name: Any) -> str:
     return f"번호만 맞는 것 {pairs or '없음'}(그중 이름도 같은 항목 {named}개){more}"
 
 
+def _parse_server_time(text: str) -> datetime:
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S%z")                      # 서버 응답의 시각 형식(`+0900`·`+09:00` 둘 다 받는다)
+
+
+def _age_minutes(value: Any, now: datetime, parse: Any) -> int | None:
+    """지금으로부터 몇 분 전인가(음수 = 미래). 읽지 못하거나 오프셋이 없으면 `None` — 값을 짐작하지 않는다."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = parse(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if when.tzinfo is None:
+        return None
+    try:
+        return int((now - when).total_seconds() // 60)
+    except OverflowError:
+        return None
+
+
+def _age_text(minutes: int | None) -> str:
+    if minutes is None:
+        return "읽지 못함"
+    return f"{minutes}분 전" if minutes >= 0 else f"시계보다 앞(+{-minutes}분)"
+
+
 def _sane_size(x: Any) -> bool:
     try:
         return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x >= 0
@@ -196,9 +222,19 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
     if servers:
         shapes = sorted({_shape(s.get("createDate")) for s in servers})
         add("생성 시각 형식", "`2025-06-11T17:00:14+0900` — 콜론 없는 오프셋", f"모양 {shapes}", CONFIRMED if shapes == ["9999-99-99T99:99:99+9999"] else CONTRADICTED)
-        ups = [(_c(s, "serverInstanceStatus"), _shape(s.get("uptime"))) for s in servers if "uptime" in s]
+        t_now = datetime.fromtimestamp(time.time() if now is None else now, tz=timezone.utc)
+        entries = []
+        for s in servers[:10]:
+            if "uptime" not in s:
+                entries.append(f"{_c(s, 'serverInstanceStatus') or '?'}: uptime 필드 없음")
+                continue
+            up = _age_minutes(s.get("uptime"), t_now, _parse_server_time)
+            made = _age_minutes(s.get("createDate"), t_now, _parse_server_time)
+            entries.append(f"{_c(s, 'serverInstanceStatus') or '?'}: uptime {_age_text(up)} · 모양 {_shape(s.get('uptime'))} "
+                           f"(생성 {_age_text(made)})")          # 시각 값은 남기지 않고 지금으로부터의 경과 분만 — 정지·시작 전후를 견줄 수 있다
+        more = f" · 그 밖 {len(servers) - 10}대는 생략" if len(servers) > 10 else ""
         add("`uptime`의 뜻", "문서에 정의가 없어 마지막 시작 시각으로 쓰지 않는다",
-            f"(상태, 모양) {sorted(set(map(str, ups)))} — 정지 상태에서 값이 바뀌지 않는지는 시작·정지를 한 번 해 봐야 안다", BEYOND_READ)
+            f"{entries}{more} — 정지 상태에서 값이 바뀌지 않는지, 시작하면 시작 시각이 되는지는 시작·정지를 한 번 해 봐야 안다", BEYOND_READ)
     else:
         add("생성 시각 형식", "`2025-06-11T17:00:14+0900`", "서버가 없어 관측 못 함", UNOBSERVED)
 
@@ -315,9 +351,15 @@ def _activity_findings(cloud: NcpCloud, tracer: NcpActivityTracer | None, server
                  CONFIRMED if key else CONTRADICTED)]
     if not rows:
         return f + [Finding(f"{A}: 이벤트 이름·시각·보관", "서버 시작·정지·반납 이벤트 이름을 알 수 있다", "이력이 없어 관측 못 함", UNOBSERVED)]
-    names = Counter(str(r.get("actionDisplayName"))[:60] for r in rows).most_common(40)
+    newest: dict[str, int | None] = {}
+    for r in rows:
+        key = str(r.get("actionDisplayName"))[:60]
+        age = _age_minutes(r.get("eventDateTime"), t, datetime.fromisoformat)
+        if key not in newest or (age is not None and (newest[key] is None or age < newest[key])):       # 가장 최근(경과가 가장 짧은) 시각
+            newest[key] = age
+    names = [(n, c, f"최근 {_age_text(newest.get(n))}") for n, c in Counter(str(r.get("actionDisplayName"))[:60] for r in rows).most_common(40)]
     f.append(Finding(f"{A}: 이벤트 이름", "서버 시작·정지·반납·블록 스토리지 삭제·스냅샷 이벤트 이름이 문서에 없다 → 이름을 보고 정한다",
-                     f"actionDisplayName(건수) {names} · actionResultType {sorted({str(r.get('actionResultType')) for r in rows})} · sourceType {sorted({str(r.get('sourceType')) for r in rows})}", INFO))
+                     f"actionDisplayName(건수, 가장 최근 이벤트) {names} · actionResultType {sorted({str(r.get('actionResultType')) for r in rows})} · sourceType {sorted({str(r.get('sourceType')) for r in rows})}", INFO))
     shapes = sorted({_shape(r.get("eventDateTime")) for r in rows})
     f.append(Finding(f"{A}: 시각 형식", "ISO 8601, 콜론 있는 오프셋(`+09:00`), 소수 초는 없거나 1~9자리 — 문서 예시 `2020-05-06T14:30:00+09:00`에는 소수 초가 없지만 2026-12-22 실호출은 `.99`·`.999`를 돌려줬다",
                      f"모양 {shapes}", CONFIRMED if shapes and all(_EVENT_TIME.fullmatch(s) for s in shapes) else CONTRADICTED))
