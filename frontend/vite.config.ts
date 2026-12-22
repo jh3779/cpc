@@ -1,3 +1,4 @@
+import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
@@ -5,7 +6,7 @@ import { defineConfig } from 'vite'
 // 화면과 API를 같은 출처로 둔다: 브라우저는 127.0.0.1:5173의 /api로 요청하고, 개발 서버가 API 서버(127.0.0.1:8000)로 넘긴다.
 // 같은 출처라야 로그인 쿠키가 붙고, 배포(같은 주소의 /api)와 구조가 같다. localhost와 127.0.0.1을 섞으면 쿠키가 달라지므로 127.0.0.1로 고정한다.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   server: {
     host: '127.0.0.1',
     port: 5173,
