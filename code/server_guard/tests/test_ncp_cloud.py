@@ -939,9 +939,35 @@ def test_ambiguous_conflicting_or_unreadable_tags_fail_and_are_never_read_as_emp
 
 def test_unknown_kinds_and_resources_not_yet_listed_have_no_tags_which_is_the_closed_direction():
     f = FakeRM([rm_item(1, {"env": "test"})])
-    assert rm(f)("volume", "5") == {} and not f.requests         # 상품·유형 이름을 문서에서 읽지 못한 종류는 부르지도 않는다
+    assert rm(f)("snapshot", "5") == {} and not f.requests       # 상품·유형 이름을 모르는 종류(스냅샷)는 부르지도 않는다
     assert rm(f)("instance", "99") == {}                         # 아직 안 보이는 자원 — 태그 없음 = 범위 밖
-    assert rm(f, types={"volume": ("VPCBlockStorage", "BlockStorage")})("volume", "5") == {}    # 이름을 주입해도 같은 규칙
+    assert rm(f)("volume", "99") == {}                           # 블록 스토리지도 같다 — 생성 직후에는 늦게 보인다(2026-12-22 실호출)
+    assert rm(f, types={"snapshot": ("VPCBlockStorage", "Snapshot")})("snapshot", "5") == {}    # 이름을 주입해도 같은 규칙
+
+
+def test_block_storage_tags_are_read_with_the_product_and_type_seen_in_the_real_resource_list():
+    from server_guard.ncp_cloud import RM_TYPES
+    assert RM_TYPES["volume"] == ("VPCServer", "Storage") and RM_TYPES["instance"] == ("VPCServer", "Server") and "snapshot" not in RM_TYPES
+    f = FakeRM([rm_item(5, {"env": "test", "owner": "a"}, product="VPCServer", rtype="Storage"),
+                rm_item(5, {"env": "prod"}, product="VPCServer", rtype="Server")])                  # 번호 공간이 종류마다 따로라 같은 번호의 서버가 있을 수 있다
+    f.ignore_filters = True
+    assert rm(f)("volume", "5") == {"env": "test", "owner": "a"}
+    assert rm(f)("instance", "5") == {"env": "prod"}
+    g = FakeRM([rm_item(5, {"env": "test"}, product="VPCServer", rtype="Storage")])
+    rm(g)("volume", "5")
+    assert g.requests[0]["productName"] == "VPCServer" and g.requests[0]["resourceType"] == "Storage" and g.requests[0]["resourceId"] == "5"
+    only_server = FakeRM([rm_item(5, {"env": "test"}, product="VPCServer", rtype="Server")])
+    only_server.ignore_filters = True
+    assert rm(only_server)("volume", "5") == {}                                                   # 유형이 다른 항목의 태그를 볼륨 것으로 읽지 않는다
+
+
+def test_a_volume_that_resource_manager_does_not_list_yet_stays_out_of_scope():
+    c = NcpCloud(config_from_env(ENV), transport=(fk := FakeNcp()), clock=lambda: CLOCK, tag_source=rm(FakeRM([])))
+    fk.storages["5"] = storage(5)
+    assert c.get("5", "volume").tags == {}                                                        # 안 보이면 태그 없음 = 범위 밖(닫힌 쪽)
+    c2 = NcpCloud(config_from_env(ENV), transport=fk, clock=lambda: CLOCK,
+                  tag_source=rm(FakeRM([rm_item(5, {"env": "test"}, product="VPCServer", rtype="Storage")])))
+    assert c2.get("5", "volume").tags == {"env": "test"}
 
 
 def test_http_failures_are_classified_and_a_bad_id_never_reaches_the_service():

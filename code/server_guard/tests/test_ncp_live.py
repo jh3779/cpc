@@ -56,7 +56,7 @@ def at_row(rid, name="Stop Server", days=3, result="SUCCESS", **extra):
 def world(sizes=(10737418240, 53687091200)):
     fake = FakeNcp()
     for i, n in enumerate(NAMES):
-        fake.servers[str(777000 + i)] = server(777000 + i, name=n)
+        fake.servers[str(777000 + i)] = server(777000 + i, name=n, **({"publicIp": "203.0.113.5"} if i == 0 else {}))    # 한 대는 공인 IP가 있다
     for i, sz in enumerate(sizes):
         fake.storages[str(888000 + i)] = storage(888000 + i, name=f"sg-disk{i}", size=sz)
     fake.snaps["999000"] = snapshot(999000, name="sg-snapx", volume=888000)
@@ -66,7 +66,7 @@ def world(sizes=(10737418240, 53687091200)):
 
 def rm_for(fake, **kw):
     items = [rm_item(777000, {"env": "test"})]
-    items += [rm_item(888000, {"env": "test"}, product="VPCBlockStorage", rtype="BlockStorage", resourceName="sg-disk0")]
+    items += [rm_item(888000, {"env": "test"}, product="VPCServer", rtype="Storage", resourceName="sg-disk0")]      # 2026-12-22 실호출·콘솔 목록 그대로
     items += [rm_item(999000, {}, product="VPCBlockStorage", rtype="Snapshot", resourceName="sg-snapx")]
     f = FakeRM(items)
     f.ignore_filters = True                         # 상품·유형 이름을 모르는 채 이름으로 찾는 호출이다
@@ -132,7 +132,7 @@ def test_resource_manager_names_for_storage_and_snapshots_are_reported_but_unkno
     fake = world()
     fs = check(fake, rm_for(fake))
     by = {f.key: f for f in fs}
-    assert "BlockStorage" in by["Resource Manager 상품·유형(블록 스토리지)"].observed and "Snapshot" in by["Resource Manager 상품·유형(스냅샷)"].observed
+    assert "Storage" in by["Resource Manager 상품·유형(블록 스토리지)"].observed and "Snapshot" in by["Resource Manager 상품·유형(스냅샷)"].observed
     nothing = FakeRM([])
     nothing.ignore_filters = True
     assert verdicts(check(fake, nothing))["Resource Manager 상품·유형(블록 스토리지)"] == UNOBSERVED             # 조회되지 않으면 확인이 아니다
@@ -667,7 +667,7 @@ def test_any_unexpected_exception_still_leaves_the_findings_and_a_json_file(monk
 
 def test_resource_manager_product_lookup_matches_both_number_and_name():
     fake = world()
-    items = [rm_item(888000, {}, product="VPCBlockStorage", rtype="BlockStorage", resourceName="sg-disk0"),
+    items = [rm_item(888000, {}, product="VPCServer", rtype="Storage", resourceName="sg-disk0"),
              rm_item(888000, {}, product="OtherProd", rtype="X", resourceName="other-name"),     # 같은 번호, 다른 이름
              rm_item(123, {}, product="OtherProd2", rtype="Y", resourceName="sg-disk0")]         # 같은 이름, 다른 번호
     rmf = FakeRM(items)
@@ -749,8 +749,75 @@ def test_a_unique_match_by_number_and_name_is_still_confirmed_and_needs_no_secon
     rmf.ignore_filters = True                                                           # 이름으로 찾는 호출이 전부 돌려준다
     f = _by_key(check(fake, rmf), KEY_VOL_RM)
     assert f.verdict == CONFIRMED
-    by_number_only = [r for r in rmf.requests if r.get("resourceId") == "888000" and "resourceName" not in r]
-    assert by_number_only == []                                                         # 이름과 번호로 확정되면 번호만으로 다시 묻지 않는다
+    by_number_only = [r for r in rmf.requests if r.get("resourceId") == "888000" and "resourceName" not in r and "productName" not in r]
+    assert by_number_only == []                                                         # 이름과 번호로 확정되면 번호만으로(상품·유형 필터도 없이) 다시 묻지 않는다
+
+
+KEY_PUB = "서버 publicIp 필드"
+KEY_RM_VOL = "Resource Manager(블록 스토리지)"
+
+
+def _servers_with_public_ip(values):
+    """서버마다 `publicIp` 값을 정한 세계. `...`(Ellipsis)는 필드가 없다는 뜻."""
+    fake = world()
+    for no, v in zip(sorted(fake.servers), values):
+        if v is ...:
+            fake.servers[no].pop("publicIp", None)
+        else:
+            fake.servers[no]["publicIp"] = v
+    return fake
+
+
+def test_a_server_without_a_public_ip_may_lack_the_field_and_that_is_not_a_missing_required_field():
+    fake = _servers_with_public_ip([..., ..., ...])                                      # 2026-12-22 실호출: 공인 IP 없는 서버의 응답에는 필드가 없다
+    assert verdicts(check(fake, FakeRM()))["서버 필드"] == CONFIRMED
+
+
+@pytest.mark.parametrize("values, expected", [
+    ([..., ..., ...], UNOBSERVED),                          # 공인 IP가 붙은 서버를 못 봤다 — 필드 모양을 모른다
+    (["", "", ""], UNOBSERVED),
+    ([None, ..., ""], UNOBSERVED),
+    (["203.0.113.7", ..., ""], CONFIRMED),                  # 붙은 서버에서 문자열로 온다
+    (["203.0.113.7", "203.0.113.8", "203.0.113.9"], CONFIRMED),
+    ([123, ..., ""], CONTRADICTED),                         # 문자열도 null도 아닌 값
+    (["203.0.113.7", ["x"], ...], CONTRADICTED),
+    ([True, "", ""], CONTRADICTED),
+])
+def test_the_public_ip_field_is_confirmed_only_by_seeing_one_on_a_server_that_has_an_address(values, expected):
+    fs = check(_servers_with_public_ip(values), FakeRM())
+    assert _by_key(fs, KEY_PUB).verdict == expected
+
+
+def test_the_public_ip_finding_reports_counts_by_shape_and_never_the_address():
+    fs = check(_servers_with_public_ip(["203.0.113.7", "", ...]), FakeRM())
+    out = _by_key(fs, KEY_PUB)
+    assert "문자열 1" in out.observed and "빈 문자열 1" in out.observed and "없음 1" in out.observed
+    text = render(fs) + json.dumps([f.__dict__ for f in fs], ensure_ascii=False)
+    assert "203.0.113.7" not in text
+    out = _by_key(check(_servers_with_public_ip(["203.0.113.7", None, ...]), FakeRM()), KEY_PUB)
+    assert "null 1" in out.observed and "없음 1" in out.observed                          # null과 필드 없음은 다른 모양이다 — 구분해 센다
+
+
+def test_block_storage_tags_are_read_through_the_adapters_own_mapping_and_judged_like_the_server():
+    fake = world()
+    listed = FakeRM([rm_item(888000, {"env": "test"}, product="VPCServer", rtype="Storage", resourceName="sg-disk0")])
+    assert _by_key(check(fake, listed), KEY_RM_VOL).verdict == CONFIRMED
+    assert "VPCServer`/`Storage" in _by_key(check(fake, listed), KEY_RM_VOL).assumption   # 도구는 어댑터의 매핑을 그대로 보여 준다
+    unlisted = FakeRM([])
+    f = _by_key(check(fake, unlisted), KEY_RM_VOL)
+    assert f.verdict == UNOBSERVED and "늦게 보일 수 있다" in f.observed                   # 안 보이는 것은 확인이 아니다 — 생성 직후 지연이 관측됐다
+    broken = FakeRM([])
+    broken.status = 500
+    assert _by_key(check(fake, broken), KEY_RM_VOL).verdict == UNOBSERVED
+    assert _by_key(check(FakeNcp(), FakeRM()), KEY_RM_VOL).verdict == UNOBSERVED         # 볼륨이 없다
+
+
+def test_a_product_and_type_different_from_the_adapters_mapping_is_a_contradiction():
+    fake = world()
+    rmf = FakeRM([rm_item(888000, {}, product="VPCBlockStorage", rtype="BlockStorage", resourceName="sg-disk0")])
+    rmf.ignore_filters = True                                                            # 어댑터는 `VPCServer`/`Storage`로 읽는데 서비스는 다르게 부른다
+    f = _by_key(check(fake, rmf), "Resource Manager 상품·유형(블록 스토리지)")
+    assert f.verdict == CONTRADICTED and "BlockStorage" in f.observed
 
 
 def test_a_finding_never_carries_control_characters_or_extra_lines():

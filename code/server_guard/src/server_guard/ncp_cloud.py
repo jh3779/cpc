@@ -40,7 +40,8 @@
 - 실행기는 `stop` 호출 전에 `called=True`를 세운다 — 어댑터가 사전 확인에서 이미 `NSTOP`이라 호출 없이 돌아오면 그 사이 남이 멈춘 서버를 우리가 멈춘 것으로 기록할 수 있다. NCP는 `start`가 없어 지금은 피해가 없다(핵심 쪽).
 - 서버 반납(`delete`)은 붙은 추가 블록 스토리지를 어댑터 안에서 확인하지 않는다 — 서비스의 거부(오류 코드 10501, Classic 값 ⬜)에 기댄다. 부팅 볼륨도 목록에 나오는지 몰라 「볼륨이 있으면 거부」로 막지 못했다(모두 막힌다). 게이트 경로는 `volume_ids`로 백업을 검사한다.
 - 목록 응답에 **태그가 없다** → 기본은 `tags={}`. `NcpResourceTags`를 `tag_source`로 넘기면 Resource Manager(v1, POST)에서 읽어 합친다 —
-  서버(`VPCServer`/`Server`)만 상품·유형 이름이 문서에 있어 다른 종류는 `{}`(= 범위 밖, 닫힌 쪽)다 ⬜.
+  서버(`VPCServer`/`Server`)와 블록 스토리지(`VPCServer`/`Storage`, 2026-12-22 실호출)만 이름을 알아 스냅샷은 `{}`(= 범위 밖, 닫힌 쪽)다 ⬜.
+  자원을 만든 직후에는 Resource Manager에 늦게 보여(관측) 그동안도 `{}`다 — 같은 닫힌 쪽.
 - 서버 응답에는 블록 스토리지 번호가 없다 → 서버의 `volume_ids`는 서버마다 **필터 조회를 한 번 더** 해서 채우고(실패하면 목록이 실패 — 「볼륨 없음」으로 읽지 않는다),
   필터 결과의 각 행이 그 서버의 번호(`serverInstanceNo`)를 담고 있는지 대조한다(다르거나 없으면 `filter_ignored`). 붙은 볼륨 응답에는 연결 서버 번호가 있다(2026-12-22 실호출, Micro 서버 1대) —
   볼륨의 `attached_to`는 그 번호다(없으면 `None` = 붙지 않았거나 모름, 숫자가 아니면 `bad_response`). 필터가 실제로 걸러 내는지는 서버·볼륨이 둘 이상일 때만 가려진다 ⬜.
@@ -622,7 +623,8 @@ RM_HOST = "https://resourcemanager.apigw.ntruss.com"
 RM_RESOURCES = "/api/v1/resources"                       # v1(운영 호스트). v2는 문서 예시가 beta 호스트뿐이라 쓰지 않았다 ⬜
 RM_PAGE_SIZE = 100                                       # v1 문서 1~100
 _PROTECTIVE_KEYS = frozenset({"keep"})                    # 지우지 말라는 표시 — 정리 쪽이 소문자 `keep`만 본다(`gate.py`·`executor.py`·`detectors.py`)
-RM_TYPES: dict[str, tuple[str, str]] = {"instance": ("VPCServer", "Server")}   # 종류 → (상품, 유형). 문서 예시에 서버만 있다 — 블록 스토리지·스냅샷 이름은 ⬜(없으면 태그 `{}`)
+RM_TYPES: dict[str, tuple[str, str]] = {"instance": ("VPCServer", "Server"),
+                                        "volume": ("VPCServer", "Storage")}     # 종류 → (상품, 유형). 서버는 문서 예시, 블록 스토리지는 2026-12-22 실호출(이름·번호로 하나) — 스냅샷은 ⬜(없으면 태그 `{}`)
 
 
 class NcpResourceTags:

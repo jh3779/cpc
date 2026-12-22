@@ -21,12 +21,12 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .ncp_cloud import NcpActivityTracer, NcpCloud, NcpGuardError, NcpResourceTags, NetError, config_from_env, error_code
+from .ncp_cloud import RM_TYPES, NcpActivityTracer, NcpCloud, NcpGuardError, NcpResourceTags, NetError, config_from_env, error_code
 from .port import AccessDenied, CloudError
 
 CONFIRMED, CONTRADICTED, UNOBSERVED, INFO, BEYOND_READ = "확인", "어긋남", "관측 못 함", "참고", "읽기 밖"       # 참고 = 사람이 읽고 정할 관측값, 읽기 밖 = 읽기 호출로는 원래 볼 수 없는 것(관측 못 함과 달리 종료 코드에 영향 없음)
 _SERVER_EXPECTED = ("serverInstanceNo", "serverName", "serverInstanceStatus", "serverInstanceOperation", "createDate", "isProtectServerTermination",
-                    "serverSpecCode", "serverImageNo", "publicIp")
+                    "serverSpecCode", "serverImageNo")                      # `publicIp`는 공인 IP가 없으면 응답에 없다(2026-12-22 실호출) — 아래 별도 판정
 _VOLUME_EXPECTED = ("blockStorageInstanceNo", "blockStorageName", "blockStorageInstanceStatus", "createDate", "blockStorageSize", "isReturnProtection")
 _SNAPSHOT_EXPECTED = ("blockStorageSnapshotInstanceNo", "blockStorageSnapshotName", "blockStorageSnapshotInstanceStatus", "createDate",
                       "originalBlockStorageInstanceNo")
@@ -140,6 +140,20 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
         idle_seen = any(_c(r, op_key) == "NULL" for r in rows)                                                   # 어댑터는 `NULL`만 유휴로 본다 — 한 행도 없으면 아무것도 지우지 못한다
         add(f"{label} 작업 상태 필드", "모든 행에 상태·작업 코드가 있고 유휴 값은 `NULL`이다(어댑터는 `NULL`만 유휴로 읽는다 — 문서 예시 ⬜)",
             f"읽지 못한 행 {lacking}/{len(rows)} · `NULL`인 행 {'있음' if idle_seen else '없음'} · (상태/작업) 값 {pairs}", CONTRADICTED if lacking or not idle_seen else CONFIRMED)
+    pub_key = "서버 publicIp 필드"
+    pub_want = "공인 IP가 붙은 서버에서는 문자열로 온다. 없는 서버는 빈 문자열·null·필드 없음 중 하나다 — 어댑터는 문자열이 아니면 「모름」으로 읽고 빈 문자열만 「없음」으로 읽는다"
+    if not servers:
+        add(pub_key, pub_want, "서버가 없어 관측 못 함", UNOBSERVED)
+    else:
+        shape = Counter("없음" if "publicIp" not in r else "null" if r["publicIp"] is None else ("빈 문자열" if r["publicIp"] == "" else "문자열")
+                        if isinstance(r["publicIp"], str) else "그 밖" for r in servers)
+        seen = f"문자열 {shape['문자열']} · 빈 문자열 {shape['빈 문자열']} · null {shape['null']} · 없음 {shape['없음']} · 그 밖의 형 {shape['그 밖']}"
+        if shape["그 밖"]:
+            add(pub_key, pub_want, seen + " — 문자열도 null도 아닌 값이 있다", CONTRADICTED)
+        elif shape["문자열"]:
+            add(pub_key, pub_want, seen, CONFIRMED)
+        else:
+            add(pub_key, pub_want, seen + " — 공인 IP가 붙은 서버가 없어 필드 모양을 모른다(없는 서버의 응답에 필드가 없다는 것까지만 안다)", UNOBSERVED)
     if volumes:
         key = "블록 스토리지의 연결 서버 필드"
         want = "볼륨 응답이 연결 서버 번호(`serverInstanceNo`)를 담고, 서버별 필터 조회가 그 서버의 볼륨만 돌려준다 — 어댑터는 번호로 대조한다"
@@ -243,20 +257,35 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
             add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", f"읽지 못함({type(e).__name__}:{e}) — 권한·호스트·일시 장애일 수 있어 가정이 틀렸다고 보지 않는다", UNOBSERVED)
     else:
         add("Resource Manager(서버)", "v1 POST로 읽히고 `VPCServer`/`Server`로 맞는다", "서버가 없어 관측 못 함", UNOBSERVED)
-    for label, rows, no_f, name_f in (("블록 스토리지", volumes, "blockStorageInstanceNo", "blockStorageName"),
-                                      ("스냅샷", snaps, "blockStorageSnapshotInstanceNo", "blockStorageSnapshotName")):
+    vol_pair = RM_TYPES["volume"]
+    vol_want = f"v1 POST로 읽히고 `{vol_pair[0]}`/`{vol_pair[1]}`로 맞는다(어댑터의 매핑)"
+    if volumes:
+        try:
+            got = tags.read("volume", str(volumes[0]["blockStorageInstanceNo"]))
+            if got is None:
+                add("Resource Manager(블록 스토리지)", vol_want, "응답은 왔지만 그 볼륨이 조회되지 않았다 — 상품·유형 이름이 다르거나 아직 안 보인다(생성 직후에는 늦게 보일 수 있다 — 2026-12-22 실호출)", UNOBSERVED)
+            else:
+                add("Resource Manager(블록 스토리지)", vol_want, f"조회됨 — 태그 {len(got)}개(키 이름은 자유 입력이라 적지 않는다)", CONFIRMED)
+        except CloudError as e:
+            add("Resource Manager(블록 스토리지)", vol_want, f"읽지 못함({type(e).__name__}:{e}) — 권한·호스트·일시 장애일 수 있어 가정이 틀렸다고 보지 않는다", UNOBSERVED)
+    else:
+        add("Resource Manager(블록 스토리지)", vol_want, "블록 스토리지가 없어 관측 못 함", UNOBSERVED)
+    for label, kind, rows, no_f, name_f in (("블록 스토리지", "volume", volumes, "blockStorageInstanceNo", "blockStorageName"),
+                                            ("스냅샷", "snapshot", snaps, "blockStorageSnapshotInstanceNo", "blockStorageSnapshotName")):
+        mapped = RM_TYPES.get(kind)                                                              # 어댑터가 읽는 (상품, 유형) — 스냅샷은 아직 없다
+        want = f"어댑터가 `{mapped[0]}`/`{mapped[1]}`로 읽는다" if mapped else "문서에 이름이 없다 → 태그를 읽지 않는다(`{}`)"
         if not rows:
-            add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다", f"{label}가 없어 관측 못 함", UNOBSERVED)
+            add(f"Resource Manager 상품·유형({label})", want, f"{label}가 없어 관측 못 함", UNOBSERVED)
             continue
         try:
             data = tags.search({"regionCode": cloud.cfg.region, "resourceName": rows[0][name_f], "page": 0, "size": 100})
             pairs = sorted({(str(i.get("productName")), str(i.get("resourceType")), str(i.get("platformType"))) for i in data["items"]
                             if isinstance(i, dict) and str(i.get("resourceId")) == str(rows[0][no_f]) and i.get("resourceName") == rows[0][name_f]})
             note = "" if len(pairs) == 1 else " · " + _rm_by_number(tags, cloud.cfg.region, rows[0][no_f], rows[0][name_f])    # 이름이 다르면 번호로만 찾아 후보를 보여 준다
-            add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다 → 태그를 읽지 않는다(`{}`)", f"(상품, 유형, 플랫폼) 이름과 번호가 모두 맞는 것 {pairs or '조회되지 않음'}{note}",
-                CONFIRMED if len(pairs) == 1 else UNOBSERVED)
+            judged = UNOBSERVED if len(pairs) != 1 else (CONFIRMED if mapped is None or pairs[0][:2] == mapped else CONTRADICTED)   # 매핑이 있으면 그것과 같아야 확인이다
+            add(f"Resource Manager 상품·유형({label})", want, f"(상품, 유형, 플랫폼) 이름과 번호가 모두 맞는 것 {pairs or '조회되지 않음'}{note}", judged)
         except CloudError as e:
-            add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다", f"실패({type(e).__name__}:{e})", UNOBSERVED)
+            add(f"Resource Manager 상품·유형({label})", want, f"실패({type(e).__name__}:{e})", UNOBSERVED)
 
     # 8. Cloud Activity Tracer(읽기) — 이벤트 이름·시각 형식·보관 기간·자원 ID 필터. 서버 마지막 시작 시각과 중지·삭제 기록을 이 이력으로 풀 수 있는지 가늠한다
     out += _activity_findings(cloud, tracer, servers, time.time() if now is None else now)
