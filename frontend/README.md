@@ -14,12 +14,7 @@ cd code/server_guard && SERVER_GUARD_WEB_BACKEND=engine PYTHONPATH=src uvicorn s
 cd frontend && npm ci && npm run dev
 ```
 
-| 주소 | 화면 |
-|---|---|
-| `http://127.0.0.1:5173/` | 만들고 있는 새 화면(`src/pages`) |
-| `http://127.0.0.1:5173/ui` | 새 화면에서 같이 쓰는 버튼·카드·표를 모아 둔 견본 |
-| `http://127.0.0.1:5173/legacy/` | 옛 화면(`src/legacy`) — 비교용 |
-
+`http://127.0.0.1:5173/`을 열면 새 화면(`src/pages`)이 나온다.
 배포본(`npm run build`)은 새 화면이 완성될 때까지 옛 화면으로 만든다.
 
 ## 새 화면의 규칙

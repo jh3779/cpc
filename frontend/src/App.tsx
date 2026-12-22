@@ -2,7 +2,6 @@ import { Navigate, Route, Routes } from 'react-router'
 import AppLayout from './layouts/AppLayout/AppLayout'
 import NotFoundPage from './pages/NotFound/NotFoundPage'
 import PlaceholderPage from './pages/Placeholder/PlaceholderPage'
-import UiPreviewPage from './pages/UiPreview/UiPreviewPage'
 
 // 화면 주소 한 곳. 화면이 완성될 때마다 PlaceholderPage를 실제 화면으로 바꾼다.
 function App() {
@@ -25,7 +24,6 @@ function App() {
         <Route path="approvals" element={<PlaceholderPage title="승인 요청" />} />
         <Route path="notifications" element={<PlaceholderPage title="알림" />} />
         <Route path="settings" element={<PlaceholderPage title="팀 설정" />} />
-        {import.meta.env.DEV && <Route path="ui" element={<UiPreviewPage />} />}
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>
