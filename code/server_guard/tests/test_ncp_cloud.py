@@ -95,7 +95,7 @@ class FakeNcp:
         assert params.pop("responseFormatType") == "json" and params["regionCode"] == "KR"
         op = path.rsplit("/", 1)[1]
         self.calls.append((op, params))
-        if op.startswith(("stop", "terminate", "delete")):
+        if op.startswith(("start", "stop", "terminate", "delete")):
             self.mutations.append((op, params))
         if self.flaky_reads and self.mutations and op.startswith("get"):
             self.flaky_reads -= 1
@@ -165,6 +165,14 @@ class FakeNcp:
         else:
             s["serverInstanceOperation"] = {"code": "SHTDN"}
         return self._ok("stopServerInstances")
+
+    def _startServerInstances(self, p):
+        s = self.servers[p["serverInstanceNoList.1"]]
+        if not self.never_finishes:
+            s["serverInstanceStatus"], s["serverInstanceOperation"] = {"code": "RUN"}, {"code": "NULL"}
+        else:
+            s["serverInstanceOperation"] = {"code": "START"}
+        return self._ok("startServerInstances")
 
     def _terminateServerInstances(self, p):
         s = self.servers[p["serverInstanceNoList.1"]]
@@ -482,8 +490,8 @@ def test_a_non_sg_name_is_refused_before_any_changing_api_is_called():
     fake.servers["2"] = server(2, name="SG-upper")
     fake.servers["3"] = server(3, name="sg")                     # 접두어 `sg-`가 아니다
     fake.storages["5"] = storage(5, name="data")
-    for call in (lambda: cloud.stop("1"), lambda: cloud.delete("1"), lambda: cloud.delete("2"), lambda: cloud.delete("3"),
-                 lambda: cloud.delete("5")):
+    for call in (lambda: cloud.stop("1"), lambda: cloud.start("1"), lambda: cloud.start("2"), lambda: cloud.start("3"), lambda: cloud.delete("1"),
+                 lambda: cloud.delete("2"), lambda: cloud.delete("3"), lambda: cloud.delete("5")):
         with pytest.raises(AccessDenied, match="name_guard"):
             call()
     assert not fake.mutations
@@ -635,7 +643,7 @@ def test_error_messages_never_carry_response_text_or_keys():
 def test_what_the_adapter_cannot_do_is_an_error_not_an_empty_answer():
     cloud, fake, _ = make()
     now = datetime(2026, 12, 21, tzinfo=timezone.utc)
-    for call in (lambda: cloud.start("1"), lambda: cloud.set_tag("1", "k", "v"), lambda: cloud.create(object()),
+    for call in (lambda: cloud.set_tag("1", "k", "v"), lambda: cloud.create(object()),
                  lambda: cloud.lookup_events(now), lambda: cloud.attach_events("1", now),
                  lambda: cloud.delete_calls("1", "instance", now), lambda: cloud.recycle_bin_rules(),
                  lambda: cloud.create_db_snapshot("x"), lambda: cloud.start_db_restore_check("x")):
@@ -1292,6 +1300,7 @@ _MUT_CASES = [
     # (이름, 세팅, 호출, 바꾸는 작업, 그 뒤 읽는 작업)
     ("terminate", lambda f: f.servers.update({"1": server(1)}), lambda c: c.delete("1"), "terminateServerInstances", "getServerInstanceList"),
     ("stop", lambda f: f.servers.update({"1": server(1, status="RUN")}), lambda c: c.stop("1"), "stopServerInstances", "getServerInstanceList"),
+    ("start", lambda f: f.servers.update({"1": server(1)}), lambda c: c.start("1"), "startServerInstances", "getServerInstanceList"),
     ("volume", lambda f: f.storages.update({"5": storage(5)}), lambda c: c.delete("5"), "deleteBlockStorageInstances", "getBlockStorageInstanceList"),
     ("snapshot", lambda f: f.snaps.update({"9": snapshot(9)}), lambda c: c.delete("9", "snapshot"), "deleteBlockStorageSnapshotInstances",
      "getBlockStorageSnapshotInstanceList"),
@@ -1693,3 +1702,118 @@ def test_a_stop_refused_because_the_volume_is_still_being_worked_on_is_read_as_i
 def test_the_classic_codes_are_not_special_in_vpc():
     from server_guard import ncp_cloud
     assert ncp_cloud._PROTECTED_CODES == frozenset({"1101007"}) and ncp_cloud._IN_USE_CODES == frozenset({"3001008"})
+
+
+# ---- 16. 서버 시작(2026-12-22(화) 시작 시험 준비) ----------------------------------------------------------------
+def test_start_calls_once_waits_for_running_and_a_running_server_is_not_called_again():
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)                                                      # NSTOP/NULL
+    cloud.start("1")
+    assert mutated(fake) == ["startServerInstances"]
+    assert fake.servers["1"]["serverInstanceStatus"]["code"] == "RUN" and fake.servers["1"]["serverInstanceOperation"]["code"] == "NULL"
+    cloud.start("1")
+    assert mutated(fake) == ["startServerInstances"]                                   # 이미 켜져 있으면 다시 부르지 않는다
+
+
+def test_start_sends_only_the_target_number():
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.servers["2"] = server(2, name="sg-other")
+    cloud.start("1")
+    assert fake.mutations == [("startServerInstances", {"regionCode": "KR", "serverInstanceNoList.1": "1"})]
+    assert fake.servers["2"]["serverInstanceStatus"]["code"] == "NSTOP"                # 다른 서버는 건드리지 않는다
+
+
+def test_start_refuses_before_the_call_when_the_operation_or_status_is_unknown_or_busy():
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    del fake.servers["1"]["serverInstanceOperation"]
+    fake.servers["2"] = server(2, name="sg-busy", op="CHNG")
+    fake.servers["3"] = server(3, name="sg-odd")
+    fake.servers["3"]["serverInstanceOperation"] = "TERMT"                             # dict가 아니다
+    fake.servers["4"] = server(4, name="sg-nostatus")
+    del fake.servers["4"]["serverInstanceStatus"]
+    for rid in ("1", "2", "3", "4"):
+        with pytest.raises(NotSent):
+            cloud.start(rid)
+    assert not fake.mutations
+
+
+@pytest.mark.parametrize("status", ["INIT", "CREAT", "SHTDN", "TERMT", "NEW"])
+def test_start_is_refused_before_the_call_unless_the_server_is_stopped_or_already_running(status):
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1, status=status)
+    with pytest.raises(ResourceInUse, match="not_stopped"):
+        cloud.start("1")
+    assert not fake.mutations
+
+
+def test_a_start_that_never_finishes_or_changed_nothing_is_an_unknown_outcome():
+    cloud, fake, _ = make(op_timeout=10.0)
+    fake.servers["1"] = server(1)
+    fake.never_finishes = True
+    with pytest.raises(CloudTimeout, match="operation_timeout"):
+        cloud.start("1")
+
+    class NoEffect(FakeNcp):
+        def _startServerInstances(self, p):
+            return self._ok("startServerInstances")                                    # 접수만 하고 상태는 그대로 NSTOP
+    cloud2, fake2, _ = make(NoEffect(), op_timeout=10.0)
+    fake2.servers["1"] = server(1)
+    with pytest.raises(CloudTimeout, match="operation_timeout"):
+        cloud2.start("1")
+    assert mutated(fake2) == ["startServerInstances"]
+
+
+def test_a_start_is_not_finished_while_the_operation_state_cannot_be_read_after_the_call():
+    class DropsOperation(FakeNcp):
+        def _startServerInstances(self, p):
+            r = super()._startServerInstances(p)
+            del self.servers[p["serverInstanceNoList.1"]]["serverInstanceOperation"]   # 켜진 것처럼 보이지만 작업 상태를 모른다
+            return r
+    cloud, fake, _ = make(DropsOperation(), op_timeout=10.0)
+    fake.servers["1"] = server(1)
+    with pytest.raises(CloudTimeout, match="operation_timeout"):
+        cloud.start("1")
+
+
+def test_a_start_refused_by_the_service_is_read_by_its_code_and_the_call_counts_as_sent():
+    cloud, fake, _ = make()
+    fake.servers["1"] = server(1)
+    fake.fail["startServerInstances"] = (400, {"responseError": {"returnCode": "3001008", "returnMessage": "storage is being manipulated"}})
+    with pytest.raises(ResourceInUse):
+        cloud.start("1")
+    assert mutated(fake) == ["startServerInstances"]                                   # 호출은 나갔고 서비스가 거절했다
+
+
+def test_start_of_an_unknown_or_missing_server_is_refused_before_the_call():
+    cloud, fake, _ = make()
+    with pytest.raises(NotSent):
+        cloud.start("99")
+    with pytest.raises(NotSent):
+        cloud.start("not-a-number")
+    assert not fake.mutations
+
+
+def test_a_start_is_not_finished_while_the_server_is_in_a_state_that_is_neither_stopped_nor_running():
+    """정지도 켜짐도 아닌 중간 상태(`INIT` 등)를 「시작됨」으로 읽지 않는다 — 켜짐(`RUN`)+작업 없음을 읽을 때까지 기다린다."""
+    class Transitional(FakeNcp):
+        def __init__(self):
+            super().__init__()
+            self.started, self.reads_after_start = False, 0
+
+        def _startServerInstances(self, p):
+            self.started = True
+            return self._ok("startServerInstances")                                     # 접수만 한다 — 상태는 읽을 때 바뀐다
+
+        def _getServerInstanceList(self, p):
+            if self.started:
+                self.reads_after_start += 1
+                s = self.servers["1"]
+                s["serverInstanceStatus"] = {"code": "INIT" if self.reads_after_start == 1 else "RUN"}
+                s["serverInstanceOperation"] = {"code": "NULL"}
+            return super()._getServerInstanceList(p)
+    cloud, fake, tm = make(Transitional(), op_timeout=60.0)
+    fake.servers["1"] = server(1)
+    cloud.start("1")
+    assert fake.servers["1"]["serverInstanceStatus"]["code"] == "RUN" and fake.reads_after_start >= 2 and tm.sleeps >= 1

@@ -980,6 +980,7 @@ def test_the_read_only_transport_stops_every_changing_call_before_the_network_an
 
 
 @pytest.mark.parametrize("method,url", [("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/stopServerInstances?x=1"),
+                                        ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/startServerInstances?x=1"),
                                         ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/terminateServerInstances"),
                                         ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/createServerInstances"),
                                         ("GET", "https://ncloud.apigw.ntruss.com/vserver/v2/deleteBlockStorageInstances"),

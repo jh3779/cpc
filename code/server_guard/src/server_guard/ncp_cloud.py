@@ -5,7 +5,7 @@
 (이름: 문서는 서명 헤더를 `x-ncp-apigw-signature-v2`라 하고 공개 Python SDK는 `-v1`을 쓴다 — 문서 쪽을 따랐다 ⬜.)
 
 지원하는 종류: 서버(`instance`)·블록 스토리지(`volume`)·블록 스토리지 스냅샷(`snapshot`). 그 밖(공인 IP·NIC·NAS·이미지·DB·로그 그룹·함수)은 없다.
-바꾸는 호출은 서버 **중지·반납**, 블록 스토리지 **삭제**, 블록 스토리지 스냅샷 **만들기·삭제**, 복원 확인의 **임시 블록 스토리지 만들기**(`start_restore_check`, 곧바로 지운다), **태그 더하기**(`set_tag`, `tag_writer`를 받았을 때만)뿐이다. 서버 시작·자원 만들기는 `NotSupported`다 — 스냅샷 만들기·복원 확인은 모의 시험까지만 했고 실호출은 아직 없다(문서 기준 2026-12-22) ⬜.
+바꾸는 호출은 서버 **중지·시작·반납**(시작은 2026-12-22(화) 구현, 실계정 확인 ⬜), 블록 스토리지 **삭제**, 블록 스토리지 스냅샷 **만들기·삭제**, 복원 확인의 **임시 블록 스토리지 만들기**(`start_restore_check`, 곧바로 지운다), **태그 더하기**(`set_tag`, `tag_writer`를 받았을 때만)뿐이다. 자원 만들기는 `NotSupported`다 — 스냅샷 만들기·복원 확인은 모의 시험까지만 했고 실호출은 아직 없다(문서 기준 2026-12-22) ⬜.
 스냅샷 만들기·복원의 API 이름·파라미터는 문서에 있다(`createBlockStorageSnapshotInstance`·`createBlockStorageInstance`의 `blockStorageSnapshotInstanceNo`),
 **스냅샷에는 태그를 만들 때 지정할 수 없어** 백업 증명은 설명 필드에 싣고(`_proof_encode`), 복원 확인은 KVM만 한다(XEN은 서버 번호가 필수) — 판정 깊이는 `shallow`이고 비용은 확인되지 않았다 ⬜. 게이트는 만드는 쪽에 항상 태그를 싣는다.
 태그를 쓰는 호출은 정리 범위(`env=test`)를 정하므로 잘못 붙이면 범위가 넓어진다 — 그래서 더하기만 하고 덮어쓰지 않는다(아래 알려진 한계).
@@ -802,7 +802,26 @@ class NcpCloud:
 
     # ---- 지원하지 않는 것 --------------------------------------------------------------------------
     def start(self, resource_id: str) -> None:
-        raise NotSupported("start")                        # 시작 API 문서를 읽지 못했다 ⬜
+        """정지한 서버를 시작한다(`startServerInstances` — 문서: 정지 상태 서버만, 요청·응답 모양은 정지와 같다). 호출 전에 이름 가드·작업 상태·상태 코드를 읽고
+        하나라도 모르면 부르지 않는다(`NotSent`). 이미 켜져 있으면 다시 부르지 않고, 정지도 켜짐도 아닌 상태(만드는 중·반납 중 등)에는 부르지 않는다(`ResourceInUse`).
+        호출 뒤에는 켜짐(`RUN`)+작업 없음을 읽을 때까지 기다리고, 시간 안에 못 읽으면 `CloudTimeout`(반영 여부 모름)이다. 실계정 확인은 시작 시험 전까지 ⬜."""
+        try:
+            d = self._guarded("instance", resource_id)
+            idle = _idle(d, "serverInstanceOperation")     # 작업 상태를 모르면 예외 — 정지 서버라도 모르는 채로 켜지 않는다
+            status = _code(d, "serverInstanceStatus")
+            if not status:
+                raise CloudUnavailable("status_unknown")
+            if not idle:
+                raise CloudUnavailable("operation_in_progress")   # 켜는·끄는·바꾸는 중에는 다시 부르지 않는다
+        except (CloudUnavailable, CloudTimeout, NotFound, AmbiguousResource) as e:
+            raise NotSent(f"precheck:{e}") from None       # 호출 전 거절 — 실행기가 승인을 풀 수 있게 한다
+        if status == "RUN":
+            return                                         # 이미 켜져 있다
+        if status != "NSTOP":
+            raise ResourceInUse("not_stopped")             # 문서: 시작은 정지 상태 서버만 — 만드는 중(INIT·CREAT)·끄는 중·반납 중이면 부르지 않는다
+        self._get_body("startServerInstances", "startServerInstancesResponse", {"serverInstanceNoList.1": resource_id}, mutating=True)
+        self._wait("instance", resource_id, lambda r: r is not None and _code(r, "serverInstanceStatus") == "RUN"
+                   and _code(r, "serverInstanceOperation") == "NULL")     # 모르면 끝난 것이 아니다 — 시간 안에 다시 묻다가 「모름」으로 끝난다
 
     def create(self, spec: Any) -> str:
         raise NotSupported("create")
