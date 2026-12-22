@@ -17,7 +17,7 @@ import pytest
 from server_guard import ncp_live
 from server_guard.ncp_cloud import NcpActivityTracer, NcpCloud, NcpResourceTags, config_from_env
 from server_guard.ncp_live import BEYOND_READ, CONFIRMED, CONTRADICTED, INFO, UNOBSERVED, render, run_check
-from test_ncp_cloud import AK, ENV, SK, CLOCK, FakeNcp, FakeRM, _ref_sign, rm_item, server, snapshot, storage
+from test_ncp_cloud import AK, ENV, SK, CLOCK, FakeNcp, FakeRM, _ref_sign, _strip_owner, _two_servers_two_volumes, rm_item, server, snapshot, storage
 
 NAMES = ("sg-alpha", "sg-bravo", "sg-charlie")
 
@@ -488,8 +488,8 @@ def test_non_finite_or_absurd_sizes_are_a_contradiction_even_next_to_a_normal_on
 
 
 # ---- 15. 3차 독립 검토 반영 -----------------------------------------------------------------------------------
-def _world_with_volume_filter(server_sets):
-    """서버마다 필터 조회가 돌려줄 볼륨 번호 집합을 정해 주는 가짜."""
+def _world_with_volume_filter(server_sets, owner_of=lambda asked: asked):
+    """서버마다 필터 조회가 돌려줄 볼륨 번호 집합을 정해 주는 가짜. 필터 결과 행은 `owner_of(조회한 서버)`를 연결 서버 번호로 담는다(실제 응답 모양)."""
     class F(FakeNcp):
         def _getBlockStorageInstanceList(self, p):
             if "serverInstanceNo" in p:
@@ -498,6 +498,7 @@ def _world_with_volume_filter(server_sets):
                 root = body["getBlockStorageInstanceListResponse"]
                 rows = [r for r in root["blockStorageInstanceList"] if r["blockStorageInstanceNo"] in ids]
                 rows += [storage(int(i), name="sg-ghost") for i in ids if i not in self.storages]       # 전체에 없는 번호를 돌려주는 서비스
+                rows = [{**r, "serverInstanceNo": owner_of(p["serverInstanceNo"])} for r in rows]
                 root.update(blockStorageInstanceList=rows, totalRows=len(rows))
                 return body
             return super()._getBlockStorageInstanceList(p)
@@ -519,6 +520,73 @@ def _world_with_volume_filter(server_sets):
 def test_the_connected_server_filter_is_confirmed_only_by_a_positive_non_overlapping_observation(sets, expected, why):
     fs = check(_world_with_volume_filter(sets), FakeRM())
     assert verdicts(fs)["블록 스토리지의 연결 서버 필드"] == expected, why
+
+
+def test_a_filtered_volume_that_names_another_server_is_a_contradiction():
+    sets = {"777000": {"888000"}, "777001": {"888001"}}
+    fs = check(_world_with_volume_filter(sets, owner_of=lambda asked: "999999"), FakeRM())
+    assert verdicts(fs)["블록 스토리지의 연결 서버 필드"] == CONTRADICTED           # 필터 결과가 서로 안 겹쳐도, 응답이 가리키는 서버가 조회한 서버가 아니면 믿지 못한다
+    fs = check(_world_with_volume_filter(sets, owner_of=lambda asked: str(int(asked) + 1)), FakeRM())
+    assert verdicts(fs)["블록 스토리지의 연결 서버 필드"] == CONTRADICTED
+    for nothing in (None, ""):                                                          # 필터 결과 행에 번호가 비어 있어도 같다 — 번호 없음은 「조회한 서버의 것」이 아니다
+        fs = check(_world_with_volume_filter(sets, owner_of=lambda asked, n=nothing: n), FakeRM())
+        assert verdicts(fs)["블록 스토리지의 연결 서버 필드"] == CONTRADICTED, repr(nothing)
+
+
+def test_an_attached_volume_in_the_full_list_without_a_server_number_is_a_contradiction_even_when_the_filter_looks_right():
+    f = _world_with_volume_filter({"777000": {"888000"}, "777001": {"888001"}})        # 필터 결과 행은 올바른 번호를 담는다
+    for no in ("888000", "888001"):
+        f.storages[no]["blockStorageInstanceStatus"] = {"code": "ATTAC"}                # 그런데 전체 목록의 붙은 볼륨 행에는 번호가 없다
+    out = _by_key(check(f, FakeRM()), "블록 스토리지의 연결 서버 필드")
+    assert out.verdict == CONTRADICTED and "번호 없음 2" in out.observed
+
+
+def test_a_filtered_volume_without_its_server_number_is_a_contradiction():
+    fake = _strip_owner(FakeNcp)()
+    _two_servers_two_volumes(fake)
+    out = _by_key(check(fake, FakeRM()), "블록 스토리지의 연결 서버 필드")
+    assert out.verdict == CONTRADICTED and "번호" in out.observed                      # 어댑터는 번호로 대조한다 — 없으면 볼륨을 서버에 붙이지 못한다
+
+
+def test_an_attached_volume_naming_a_server_that_is_not_listed_is_a_contradiction():
+    fake = world()
+    fake.attached["888000"] = "123456789"                                               # 서버 목록에 없는 서버에 붙었다고 한다
+    assert verdicts(check(fake, FakeRM()))["블록 스토리지의 연결 서버 필드"] == CONTRADICTED
+
+
+def test_one_server_with_one_attached_volume_is_unobserved_but_reports_that_the_number_matches():
+    one = FakeNcp()
+    one.servers["777000"] = server(777000)
+    one.storages["888000"] = storage(888000, status="ATTAC")
+    one.attached["888000"] = "777000"
+    out = _by_key(check(one, FakeRM()), "블록 스토리지의 연결 서버 필드")
+    assert out.verdict == UNOBSERVED and "일치" in out.observed                         # 필터가 걸러 내는지는 볼륨이 둘 이상이어야 가려진다. 번호 대조 결과는 말해 준다
+
+
+@pytest.mark.parametrize("when, expected", [
+    ("2026-12-22T09:41:51+09:00", CONFIRMED),
+    ("2026-12-22T09:41:51.99+09:00", CONFIRMED),                    # 2026-12-22 실호출: 소수 초 두 자리
+    ("2026-12-22T09:41:51.999+09:00", CONFIRMED),                   # 세 자리
+    ("2026-12-22T09:41:51.123456+09:00", CONFIRMED),
+    ("2026-12-22T09:41:51-05:00", CONFIRMED),
+    ("2026-12-22T09:41:51+0900", CONTRADICTED),                     # 콜론 없는 오프셋은 생성 시각 형식이다 — 이력 시각이 아니다
+    ("2026-12-22T09:41:51.999", CONTRADICTED),                      # 오프셋 없음
+    ("2026-12-22T09:41:51.999Z", CONTRADICTED),
+    ("2026-12-22T09:41:51.+09:00", CONTRADICTED),                   # 소수점만 있고 숫자가 없다
+    ("2026-12-22T09:41:51.1234567890+09:00", CONTRADICTED),         # 열 자리 — 파서가 받을 수 있는 범위를 넘는다
+    ("2026-12-22 09:41:51.999+09:00", CONTRADICTED),                # 공백 구분
+    ("2026-12-22T09:41:51.999+09", CONTRADICTED),
+    ("", CONTRADICTED),
+])
+def test_the_activity_time_format_accepts_only_iso_with_a_colon_offset_and_an_optional_fraction(when, expected):
+    fs = check(world(), FakeRM(), FakeAT([at_row(777000, days=3, eventDateTime=when)]))
+    assert _by(fs, ": 시각 형식").verdict == expected
+
+
+def test_one_bad_activity_time_among_good_ones_is_a_contradiction():
+    rows = [at_row(777000, days=3), at_row(777000, days=4, eventDateTime="2026-12-22T09:41:51.999+09:00"),
+            at_row(777000, days=5, eventDateTime="2026-12-22T09:41:51+0900")]
+    assert _by(check(world(), FakeRM(), FakeAT(rows)), ": 시각 형식").verdict == CONTRADICTED
 
 
 @pytest.mark.parametrize("n_servers, n_volumes", [(1, 3), (3, 1)])

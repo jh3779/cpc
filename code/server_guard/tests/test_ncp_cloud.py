@@ -143,6 +143,8 @@ class FakeNcp:
         rows = [v for v in self.storages.values()
                 if ("blockStorageInstanceNoList.1" not in p or v["blockStorageInstanceNo"] == p["blockStorageInstanceNoList.1"])
                 and ("serverInstanceNo" not in p or self.attached.get(v["blockStorageInstanceNo"]) == p["serverInstanceNo"])]
+        rows = [({**v, "serverInstanceNo": self.attached[v["blockStorageInstanceNo"]]} if v["blockStorageInstanceNo"] in self.attached else v)
+                for v in rows]                           # 붙은 볼륨의 응답에는 연결 서버 번호가 있다(2026-12-22 실호출)
         return self._page("getBlockStorageInstanceList", "blockStorageInstanceList", rows, p, "blockStorageInstanceNo")
 
     def _getBlockStorageSnapshotInstanceList(self, p):
@@ -316,7 +318,7 @@ def test_resources_are_converted_with_protection_state_and_attached_volumes():
     assert a.created_at == datetime(2025, 6, 11, 8, 0, 14, tzinfo=timezone.utc)      # +0900을 UTC로
     assert a.tags == {} and a.last_activity_at is None and a.stop_protection is None
     v = got["500"]
-    assert isinstance(v, Volume) and v.state == "in-use" and v.size_gb == 10 and v.attached_to is None and v.az == "KR-1"
+    assert isinstance(v, Volume) and v.state == "in-use" and v.size_gb == 10 and v.attached_to == "1" and v.az == "KR-1"      # 연결 서버 번호는 응답의 `serverInstanceNo`(2026-12-22 실호출)
     assert got["501"].state == "available"
     s = got["900"]
     assert isinstance(s, Snapshot) and s.state == "completed" and s.volume_id == "500"
@@ -387,6 +389,65 @@ def test_a_filter_that_the_service_ignores_never_returns_a_different_resource():
     f2.servers.update(fake.servers)
     with pytest.raises(CloudUnavailable, match="filter_ignored"):
         c2.get("1", "instance")
+
+
+def _two_servers_two_volumes(fake):
+    fake.servers["1"] = server(1)
+    fake.servers["2"] = server(2)
+    fake.storages["10"] = storage(10, status="ATTAC")
+    fake.storages["11"] = storage(11, status="ATTAC")
+    fake.attached.update({"10": "1", "11": "2"})
+    return fake
+
+
+def _strip_owner(fake_cls):
+    """볼륨 응답에서 연결 서버 번호를 빼는 가짜 — 실제로는 서비스가 번호를 안 줄 때."""
+    class NoOwner(fake_cls):
+        def _getBlockStorageInstanceList(self, p):
+            body = super()._getBlockStorageInstanceList(p)
+            for r in body["getBlockStorageInstanceListResponse"]["blockStorageInstanceList"]:
+                r.pop("serverInstanceNo", None)
+            return body
+    return NoOwner
+
+
+def test_a_server_volume_filter_the_service_ignores_never_gives_a_server_another_servers_volume():
+    class IgnoresServerFilter(FakeNcp):
+        def _getBlockStorageInstanceList(self, p):
+            return super()._getBlockStorageInstanceList({k: v for k, v in p.items() if k != "serverInstanceNo"})
+    cloud, fake, _ = make(IgnoresServerFilter())
+    _two_servers_two_volumes(fake)
+    with pytest.raises(CloudUnavailable, match="filter_ignored"):
+        cloud.get("1", "instance")                          # 서버 1의 볼륨 목록에 서버 2의 볼륨(11)이 섞여 온다
+    with pytest.raises(CloudUnavailable, match="filter_ignored"):
+        cloud.list_inventory()                              # 목록 경로도 같다
+
+
+def test_a_volume_row_that_does_not_name_its_server_is_unknown_not_assumed_to_belong_to_the_filtered_server():
+    cloud, fake, _ = make(_strip_owner(FakeNcp)())
+    _two_servers_two_volumes(fake)
+    with pytest.raises(CloudUnavailable, match="filter_ignored"):
+        cloud.get("1", "instance")                          # 번호가 없으면 어느 서버의 것인지 모른다 — 필터만 믿고 붙이지 않는다
+
+
+def test_a_volume_knows_the_server_it_is_attached_to():
+    cloud, fake, _ = make()
+    _two_servers_two_volumes(fake)
+    fake.storages["12"] = storage(12, name="sg-free")
+    got = {r.id: r for r in cloud.list_inventory() if isinstance(r, Volume)}
+    assert got["10"].attached_to == "1" and got["11"].attached_to == "2"
+    assert got["12"].attached_to is None                    # 붙지 않은 볼륨
+    assert cloud.get("10", "volume").attached_to == "1"
+    assert cloud.get("1", "instance").volume_ids == ["10"] and cloud.get("2", "instance").volume_ids == ["11"]
+
+
+@pytest.mark.parametrize("owner", ["abc", "1; DROP", "1.5", "-1", " 1", "9" * 21, True, [], {}])
+def test_an_unreadable_attached_server_number_is_a_bad_response_not_none(owner):
+    cloud, fake, _ = make()
+    _two_servers_two_volumes(fake)
+    fake.attached["10"] = owner
+    with pytest.raises(CloudUnavailable, match="bad_response"):
+        cloud.get("10", "volume")                           # 「붙은 서버를 모름」(None)과 「응답이 깨짐」을 구분한다
 
 
 def test_unsupported_kinds_are_empty_lists_and_unknown_kinds_are_errors():

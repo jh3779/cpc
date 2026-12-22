@@ -54,6 +54,9 @@ def _clean(text: Any, limit: int) -> str:
     return t if len(t) <= limit else t[:limit] + "…(잘림)"
 
 
+_EVENT_TIME = re.compile(r"9999-99-99T99:99:99(\.9{1,9})?[+-]99:99")        # `_shape`가 숫자를 9로 바꾼 뒤의 모양
+
+
 def _shape(v: Any) -> str:
     """값의 모양만: 문자열은 숫자를 9로, 그 밖은 형 이름. 이름·번호가 결과에 남지 않게 한다."""
     return re.sub(r"[0-9]", "9", v)[:40] if isinstance(v, str) else type(v).__name__
@@ -124,30 +127,42 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
         add(f"{label} 작업 상태 필드", "모든 행에 상태·작업 코드가 있고 유휴 값은 `NULL`이다(어댑터는 `NULL`만 유휴로 읽는다 — 문서 예시 ⬜)",
             f"읽지 못한 행 {lacking}/{len(rows)} · `NULL`인 행 {'있음' if idle_seen else '없음'} · (상태/작업) 값 {pairs}", CONTRADICTED if lacking or not idle_seen else CONFIRMED)
     if volumes:
-        vol_keys = _keys(volumes)
-        fields = sorted(k for k in vol_keys if "erver" in k)
+        key = "블록 스토리지의 연결 서버 필드"
+        want = "볼륨 응답이 연결 서버 번호(`serverInstanceNo`)를 담고, 서버별 필터 조회가 그 서버의 볼륨만 돌려준다 — 어댑터는 번호로 대조한다"
+        server_ids = {str(x["serverInstanceNo"]) for x in servers}
         try:
-            sets = [{str(r.get("blockStorageInstanceNo")) for r in cloud.raw_rows("volume", {"serverInstanceNo": str(x["serverInstanceNo"])})} for x in servers[:5]]
+            asked = [str(x["serverInstanceNo"]) for x in servers[:5]]
+            filtered = [cloud.raw_rows("volume", {"serverInstanceNo": s}) for s in asked]
+            sets = [{str(r.get("blockStorageInstanceNo")) for r in rows} for rows in filtered]
             per_server = [len(x) for x in sets]
             all_ids = {str(v.get("blockStorageInstanceNo")) for v in volumes}
         except CloudError as e:
-            add("블록 스토리지의 연결 서버 필드", "응답에 연결 서버 번호가 없어(문서) 서버마다 필터 조회로 채운다", f"필터 조회 실패({type(e).__name__}:{e})", UNOBSERVED)
+            add(key, want, f"필터 조회 실패({type(e).__name__}:{e})", UNOBSERVED)
         else:
-            base = f"응답의 서버 관련 필드 {fields} · 서버별 필터 결과 건수 {per_server} / 전체 {len(volumes)}"
-            if "serverInstanceNo" in vol_keys:
-                add("블록 스토리지의 연결 서버 필드", "응답에 연결 서버 번호가 없다(문서)", base, CONTRADICTED)
+            attached = [v for v in volumes if _c(v, "blockStorageInstanceStatus") == "ATTAC"]
+            owner_missing = sum(1 for v in attached if not str(v.get("serverInstanceNo", "")).isdigit())
+            owner_dangling = sum(1 for v in volumes if v.get("serverInstanceNo") not in (None, "") and str(v["serverInstanceNo"]) not in server_ids)   # 상태와 상관없이 번호가 있는 행 전부
+            wrong_owner = sum(1 for s, rows in zip(asked, filtered) for r in rows if str(r.get("serverInstanceNo")) != s)
+            base = f"붙은(ATTAC) 볼륨 {len(attached)}개 중 번호 없음 {owner_missing}·번호가 서버 목록에 없는 볼륨 {owner_dangling} · 서버별 필터 결과 건수 {per_server} / 전체 {len(volumes)} · 필터 결과 중 조회한 서버와 다른 번호·번호 없음 {wrong_owner}행"
+            if owner_missing:
+                add(key, want, base + " — 붙은 볼륨의 응답에 연결 서버 번호가 없다(어댑터가 서버에 붙이지 못한다)", CONTRADICTED)
+            elif owner_dangling:
+                add(key, want, base + " — 서버 목록에 없는 서버를 가리킨다", CONTRADICTED)
+            elif wrong_owner:
+                add(key, want, base + " — 필터 결과의 연결 서버 번호가 조회한 서버와 다르거나 없다(필터가 무시되거나 응답을 믿을 수 없다)", CONTRADICTED)
             elif len(servers) < 2 or len(volumes) < 2:
-                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 서버·볼륨이 둘 미만이라 필터 동작은 관측 못 함", UNOBSERVED)
+                matched = " · 응답의 연결 서버 번호는 서버 번호와 일치한다" if attached else ""
+                add(key, want, base + matched + " — 서버·볼륨이 둘 미만이라 필터가 걸러 내는지는 관측 못 함", UNOBSERVED)
             elif all(n == len(volumes) for n in per_server):
-                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 서버마다 전체가 돌아오면 필터가 무시된 것이다", CONTRADICTED)
+                add(key, want, base + " — 서버마다 전체가 돌아오면 필터가 무시된 것이다", CONTRADICTED)
             elif any(x - all_ids for x in sets):
-                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 전체 목록에 없는 볼륨이 돌아왔다", CONTRADICTED)
+                add(key, want, base + " — 전체 목록에 없는 볼륨이 돌아왔다", CONTRADICTED)
             elif any(a & b for i, a in enumerate(sets) for b in sets[i + 1:]):
-                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 한 볼륨이 여러 서버에 붙을 수 없는데 겹친다(필터가 무시되거나 엉뚱하다)", CONTRADICTED)
+                add(key, want, base + " — 한 볼륨이 여러 서버에 붙을 수 없는데 겹친다(필터가 무시되거나 엉뚱하다)", CONTRADICTED)
             elif not any(sets):
-                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " — 어느 서버에도 붙은 볼륨이 없어 필터가 동작하는지 관측 못 함", UNOBSERVED)
+                add(key, want, base + " — 어느 서버에도 붙은 볼륨이 없어 필터가 동작하는지 관측 못 함", UNOBSERVED)
             else:
-                add("블록 스토리지의 연결 서버 필드", "서버마다 필터 조회가 그 서버의 볼륨만 돌려준다", base + " · 서로 겹치지 않고 전체의 부분집합이다(어느 서버에 붙었는지가 맞는지는 이 도구로 볼 수 없다) · 기본(부팅) 볼륨이 포함되는지도 볼 수 없다", CONFIRMED)
+                add(key, want, base + " · 서로 겹치지 않고 전체의 부분집합이고 번호가 모두 조회한 서버와 같다 · 기본(부팅) 볼륨이 목록에 포함되는지는 볼륨 종류 값으로 따로 본다", CONFIRMED)
 
     # 3. 날짜 형식·`uptime`의 뜻
     if servers:
@@ -260,7 +275,8 @@ def _activity_findings(cloud: NcpCloud, tracer: NcpActivityTracer | None, server
     f.append(Finding(f"{A}: 이벤트 이름", "서버 시작·정지·반납·블록 스토리지 삭제·스냅샷 이벤트 이름이 문서에 없다 → 이름을 보고 정한다",
                      f"actionDisplayName(건수) {names} · actionResultType {sorted({str(r.get('actionResultType')) for r in rows})} · sourceType {sorted({str(r.get('sourceType')) for r in rows})}", INFO))
     shapes = sorted({_shape(r.get("eventDateTime")) for r in rows})
-    f.append(Finding(f"{A}: 시각 형식", "`2020-05-06T14:30:00+09:00`(문서)", f"모양 {shapes}", CONFIRMED if shapes == ["9999-99-99T99:99:99+99:99"] else CONTRADICTED))
+    f.append(Finding(f"{A}: 시각 형식", "ISO 8601, 콜론 있는 오프셋(`+09:00`), 소수 초는 없거나 1~9자리 — 문서 예시 `2020-05-06T14:30:00+09:00`에는 소수 초가 없지만 2026-12-22 실호출은 `.99`·`.999`를 돌려줬다",
+                     f"모양 {shapes}", CONFIRMED if shapes and all(_EVENT_TIME.fullmatch(s) for s in shapes) else CONTRADICTED))
     if len(rows) < window["pageSize"]:                          # 한 쪽에 다 담겼을 때만 가장 오래된 이벤트가 진짜 가장 오래된 것이다
         ages = []
         for r in rows:

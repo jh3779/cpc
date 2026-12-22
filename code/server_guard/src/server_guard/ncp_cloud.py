@@ -41,8 +41,9 @@
 - 서버 반납(`delete`)은 붙은 추가 블록 스토리지를 어댑터 안에서 확인하지 않는다 — 서비스의 거부(오류 코드 10501, Classic 값 ⬜)에 기댄다. 부팅 볼륨도 목록에 나오는지 몰라 「볼륨이 있으면 거부」로 막지 못했다(모두 막힌다). 게이트 경로는 `volume_ids`로 백업을 검사한다.
 - 목록 응답에 **태그가 없다** → 기본은 `tags={}`. `NcpResourceTags`를 `tag_source`로 넘기면 Resource Manager(v1, POST)에서 읽어 합친다 —
   서버(`VPCServer`/`Server`)만 상품·유형 이름이 문서에 있어 다른 종류는 `{}`(= 범위 밖, 닫힌 쪽)다 ⬜.
-- 서버 응답에 블록 스토리지 번호가, 블록 스토리지 응답에 연결 서버 번호가 없다 → 서버의 `volume_ids`는 서버마다 **필터 조회를 한 번 더** 해서 채우고(실패하면 목록이 실패 — 「볼륨 없음」으로 읽지 않는다),
-  볼륨의 `attached_to`는 알 수 없어 `None`이다(`state`는 `ATTAC` → `in-use`).
+- 서버 응답에는 블록 스토리지 번호가 없다 → 서버의 `volume_ids`는 서버마다 **필터 조회를 한 번 더** 해서 채우고(실패하면 목록이 실패 — 「볼륨 없음」으로 읽지 않는다),
+  필터 결과의 각 행이 그 서버의 번호(`serverInstanceNo`)를 담고 있는지 대조한다(다르거나 없으면 `filter_ignored`). 붙은 볼륨 응답에는 연결 서버 번호가 있다(2026-12-22 실호출, Micro 서버 1대) —
+  볼륨의 `attached_to`는 그 번호다(없으면 `None` = 붙지 않았거나 모름, 숫자가 아니면 `bad_response`). 필터가 실제로 걸러 내는지는 서버·볼륨이 둘 이상일 때만 가려진다 ⬜.
 - 서버의 활동 신호는 읽지 않는다(`last_activity_at=None`) — 중지 직전 재확인은 `activity_unknown`으로 보류한다.
 - 블록 스토리지의 반납 보호는 모델(`Volume`)에 필드가 없어 **게이트가 보지 못한다** — 어댑터의 `delete`가 직접 거부한다(핵심 모델 변경 ⬜).
 - `totalRows`는 문서가 「페이징 처리 요청의 경우 전체 개수」라 적었다(확정, 실호출 ⬜) — 쪽이 꽉 찼으면 다음 쪽을 읽고, 짧은 쪽이 오면 `totalRows`와 맞는지 확인한다.
@@ -404,6 +405,8 @@ class NcpCloud:
 
     def _server_volume_ids(self, server_no: str) -> list[str]:
         rows = self._raw_list("volume", {"serverInstanceNo": server_no})
+        if any(str(r.get("serverInstanceNo")) != server_no for r in rows):
+            raise CloudUnavailable("filter_ignored")       # 필터가 무시됐거나 응답이 어느 서버 것인지 말하지 않는다 — 남의 볼륨을 이 서버 것으로 읽지 않는다
         return sorted(str(r["blockStorageInstanceNo"]) for r in rows)
 
     # ---- 자원 변환 -------------------------------------------------------------------------------
@@ -427,8 +430,15 @@ class NcpCloud:
         state = {"CREAT": "available", "ATTAC": "in-use", "INIT": "pending"}.get(status, status.lower())
         if op == "TERMT":
             state = "terminating"
+        owner = d.get("serverInstanceNo")                  # 붙은 볼륨 응답에만 있다(2026-12-22 실호출). 없으면 붙지 않았거나 모른다 → None
+        if owner is None or owner == "":
+            attached = None
+        elif _ID.fullmatch(str(owner)):                     # `True` 같은 값은 문자열이 `True`라 여기서 걸러진다
+            attached = str(owner)
+        else:
+            raise CloudUnavailable("bad_response")         # 읽을 수 없는 서버 번호를 「붙은 서버를 모름」으로 넘기지 않는다
         return Volume(id=str(d["blockStorageInstanceNo"]), tags={}, created_at=_ts(d.get("createDate")), size_gb=_gb(d.get("blockStorageSize")),
-                      state=state, attached_to=None, az=str(d.get("zoneCode", "") or ""))
+                      state=state, attached_to=attached, az=str(d.get("zoneCode", "") or ""))
 
     @staticmethod
     def _snapshot(d: dict[str, Any]) -> Snapshot:
