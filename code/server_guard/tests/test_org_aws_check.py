@@ -542,3 +542,31 @@ def test_template_files_known_to_the_code_match_the_generator():
     spec.loader.exec_module(gen)
     assert org_aws.TEMPLATE_VERSIONS == {gen.ORG_TEMPLATE_VERSION}
     assert org_aws.ORG_TEMPLATE_FILES[gen.ORG_TEMPLATE_VERSION].resolve() == gen.ORG_OUT_FILE.resolve()
+
+
+# ---- 거부 문장(자동 리뷰 669551dc 선택 개선) ----
+
+@pytest.mark.parametrize("deny", [
+    {"Effect": "Deny", "Principal": {"AWS": BROKER}, "Action": "sts:AssumeRole"},
+    {"Effect": "Deny", "Principal": "*", "Action": "sts:*"},
+    {"Effect": "Deny", "Principal": {"AWS": "*"}, "Action": "sts:TagSession"},
+    {"Effect": "Deny", "Principal": "*", "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:PrincipalAccount": BROKER_ACCT}}},
+    {"Effect": "Deny", "NotPrincipal": {"AWS": f"arn:aws:iam::{OTHER}:root"}, "Action": "sts:AssumeRole"},
+    {"Effect": "Deny", "Principal": "*", "NotAction": "sts:GetCallerIdentity"},
+])
+def test_deny_that_can_block_the_broker_is_a_finding(deny):
+    roles = _template_roles()
+    _statements(roles, "delete").append(deny)
+    result, _ = _check(FakeIam(roles))
+    assert ("trust_deny_blocks", "delete") in _codes(result)
+    assert not result.ok
+
+
+def test_deny_for_another_principal_or_plain_http_only_does_not_block():
+    roles = _template_roles()
+    _statements(roles, "tag").append({"Effect": "Deny", "Principal": {"AWS": f"arn:aws:iam::{OTHER}:root"}, "Action": "sts:AssumeRole"})
+    _statements(roles, "tag").append({"Effect": "Deny", "Principal": "*", "Action": "sts:AssumeRole",
+                                      "Condition": {"Bool": {"aws:SecureTransport": "false"}}})
+    _statements(roles, "tag").append({"Effect": "Deny", "Principal": "*", "Action": "sts:AssumeRoleWithSAML"})
+    result, _ = _check(FakeIam(roles))
+    assert result.ok, result.findings

@@ -203,6 +203,7 @@ CHECK_CODES = frozenset({
     "trust_external_id_mismatch",  # 그 조건 값이 연결 기록의 External ID와 다르다
     "trust_tag_session_on_read",   # 읽기 역할이 세션 태그를 받는다(템플릿과 다르다)
     "trust_no_tag_session",        # 삭제·태그 역할에 `sts:TagSession` 허용이 없다(계획·owner 태그를 붙일 수 없다)
+    "trust_deny_blocks",           # 거부 문장이 브로커의 역할 맡기·세션 태그를 막을 수 있다(명시적 거부가 허용보다 앞선다)
     "trust_tag_keys_mismatch",     # `sts:TagSession` 허용이 `provision-id`·`<접두어>owner` 두 키로만 묶여 있지 않다
     "policy_inline_mismatch",      # 인라인 정책이 템플릿의 그 하나(이름)뿐이 아니다 — 더 있거나 이름이 다르다
     "policy_attached",             # 관리형 정책이 붙어 있다(템플릿은 붙이지 않는다 — 권한이 넓어질 수 있다)
@@ -274,6 +275,36 @@ def _single_value(value: Any) -> Any:
     return values[0] if len(values) == 1 else None
 
 
+_BROKER_ACTIONS = ("sts:assumerole", "sts:tagsession")
+
+
+def _deny_may_block(st: dict[str, Any], broker: str) -> bool:
+    """이 거부 문장이 브로커의 `sts:AssumeRole`·`sts:TagSession`에 걸릴 수 있는가. 모르면 걸린다고 본다(실패-폐쇄).
+    걸리지 않는다고 보는 것: 다른 특정 주체만 대상, 두 동작과 무관한 동작만 대상, 조건이 「HTTPS가 아닐 때」(`Bool aws:SecureTransport=false`) 하나뿐."""
+    if "NotPrincipal" in st:
+        excluded = st["NotPrincipal"].get("AWS") if isinstance(st["NotPrincipal"], dict) else None
+        if broker in _as_list(excluded):
+            return False
+    else:
+        principal = st.get("Principal")
+        aws = principal.get("AWS") if isinstance(principal, dict) else None
+        if principal != "*" and "*" not in _as_list(aws) and broker not in _as_list(aws):
+            return False
+    if "NotAction" in st:
+        patterns = [a.lower() for a in _as_list(st["NotAction"]) if isinstance(a, str)]
+        if all(any(fnmatchcase(act, p) for p in patterns) for act in _BROKER_ACTIONS):
+            return False
+    else:
+        patterns = [a.lower() for a in _as_list(st.get("Action")) if isinstance(a, str)]
+        if patterns and not any(fnmatchcase(act, p) for act in _BROKER_ACTIONS for p in patterns):
+            return False
+    condition = st.get("Condition")
+    if isinstance(condition, dict) and set(condition) == {"Bool"} and isinstance(condition["Bool"], dict) \
+            and len(condition["Bool"]) == 1 and str(_ci_get(condition["Bool"], "aws:SecureTransport")).lower() == "false":
+        return False
+    return True
+
+
 def _trust_findings(statements: list[dict[str, Any]], account: OrgCloudAccount, purpose: str, broker: str) -> list[CheckFinding]:
     found: dict[str, str] = {}
     grants_assume = grants_tag = False
@@ -281,7 +312,9 @@ def _trust_findings(statements: list[dict[str, Any]], account: OrgCloudAccount, 
     for st in statements:
         effect = st.get("Effect")
         if effect == "Deny":
-            continue                                    # 거부 문장은 좁히기만 한다
+            if _deny_may_block(st, broker):             # 명시적 거부는 허용보다 앞선다 — 브로커의 맡기·세션 태그에 걸릴 수 있으면 실패로 본다
+                found.setdefault("trust_deny_blocks", "거부 문장이 서비스 브로커의 역할 맡기·세션 태그를 막을 수 있다")
+            continue
         if effect != "Allow":
             found.setdefault("trust_unreadable", "신뢰 정책 문장의 Effect가 Allow·Deny가 아니다")
             continue
