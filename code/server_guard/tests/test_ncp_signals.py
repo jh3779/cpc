@@ -268,7 +268,7 @@ class WritableRM(FakeRM):
         self.attach_net_error = False
         self.visible = True                                   # 부착이 바로 읽기에 보이는가(False면 색인이 늦다)
         self.stored_value: str | None = None                  # 서비스가 받은 값과 다르게 저장한다(있으면 그 값으로)
-        self.break_reads_after_attach = False                 # 부착 뒤에는 읽기가 실패한다
+        self.break_reads_after_attach: int | bool = False     # 부착 뒤에는 읽기가 이 상태 코드로 실패한다(True는 500)
 
     def __call__(self, method, url, headers, timeout, body=None):
         if url.endswith(RM_TAGS):
@@ -292,7 +292,7 @@ class WritableRM(FakeRM):
                             item["tag"] = [t for t in item["tag"] if t["tagKey"].lower() != req["tagKey"].lower()] + [{"tagKey": req["tagKey"], "tagValue": value}]
             return 200, {"success": True}
         if self.break_reads_after_attach and self.attaches:
-            return 500, {}
+            return (500 if self.break_reads_after_attach is True else self.break_reads_after_attach), {}
         return super().__call__(method, url, headers, timeout, body)
 
 
@@ -463,6 +463,15 @@ def test_a_read_back_that_keeps_failing_is_not_a_success():
     with pytest.raises(CloudTimeout, match="tag_unverified"):
         c.set_tag("1", "env", "test")
     assert len(wrm.attaches) == 1 and tm.sleeps >= 1
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_read_back_refused_after_the_send_is_an_unknown_outcome_not_a_call_that_never_happened(status):
+    c, _, wrm, _ = tag_cloud()
+    wrm.break_reads_after_attach = status                                         # `AccessDenied`가 그대로 나가면 실행기는 「호출이 일어나지 않았다」로 읽는다 — 이미 보냈다
+    with pytest.raises(CloudTimeout, match="tag_unreadable"):
+        c.set_tag("1", "env", "test")
+    assert len(wrm.attaches) == 1
 
 
 def test_a_write_that_becomes_visible_later_succeeds_without_a_second_send():

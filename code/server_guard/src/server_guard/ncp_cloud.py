@@ -647,6 +647,8 @@ class NcpCloud:
                 seen = writer.tags_of(item2) if item2 is not None else {}
             except (CloudUnavailable, CloudTimeout):
                 seen = {}                                  # 읽지 못했다 — 확인된 것이 아니니 시간 안에서 다시 묻는다
+            except CloudError:
+                raise CloudTimeout("tag_unreadable") from None   # 권한 거부 등 — 호출은 이미 나갔다. `AccessDenied`로 두면 실행기가 「호출이 없었다」로 읽는다(`_wait`와 같은 규칙)
             if any(k.lower() == key.lower() and v == value for k, v in seen.items()):
                 return
             if self._mono() > deadline:
