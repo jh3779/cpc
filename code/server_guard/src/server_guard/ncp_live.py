@@ -62,6 +62,20 @@ def _shape(v: Any) -> str:
     return re.sub(r"[0-9]", "9", v)[:40] if isinstance(v, str) else type(v).__name__
 
 
+def _rm_by_number(tags: Any, region: str, number: Any, name: Any) -> str:
+    """이름으로 못 찾았을 때만 부른다 — 번호만 맞는 항목의 (상품, 유형, 플랫폼)을 후보로 보여 준다. 번호 공간이 종류마다 따로라 겹칠 수 있어 **확인으로 올리지 않는다**.
+    이름·번호는 결과에 남기지 않는다."""
+    try:
+        data = tags.search({"regionCode": region, "resourceId": str(number), "page": 0, "size": 100})
+    except CloudError as e:
+        return f"번호로만 조회 실패({type(e).__name__}:{e})"
+    hits = [i for i in data["items"] if isinstance(i, dict) and str(i.get("resourceId")) == str(number)]
+    pairs = sorted({(str(i.get("productName")), str(i.get("resourceType")), str(i.get("platformType"))) for i in hits})
+    named = sum(1 for i in hits if i.get("resourceName") == name)
+    more = " · 첫 쪽만 읽었다(더 있다)" if data["hasMore"] else ""
+    return f"번호만 맞는 것 {pairs or '없음'}(그중 이름도 같은 항목 {named}개){more}"
+
+
 def _sane_size(x: Any) -> bool:
     try:
         return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x >= 0
@@ -238,7 +252,8 @@ def run_check(cloud: NcpCloud, tags: NcpResourceTags, tracer: NcpActivityTracer 
             data = tags.search({"regionCode": cloud.cfg.region, "resourceName": rows[0][name_f], "page": 0, "size": 100})
             pairs = sorted({(str(i.get("productName")), str(i.get("resourceType")), str(i.get("platformType"))) for i in data["items"]
                             if isinstance(i, dict) and str(i.get("resourceId")) == str(rows[0][no_f]) and i.get("resourceName") == rows[0][name_f]})
-            add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다 → 태그를 읽지 않는다(`{}`)", f"(상품, 유형, 플랫폼) {pairs or '조회되지 않음'}",
+            note = "" if len(pairs) == 1 else " · " + _rm_by_number(tags, cloud.cfg.region, rows[0][no_f], rows[0][name_f])    # 이름이 다르면 번호로만 찾아 후보를 보여 준다
+            add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다 → 태그를 읽지 않는다(`{}`)", f"(상품, 유형, 플랫폼) 이름과 번호가 모두 맞는 것 {pairs or '조회되지 않음'}{note}",
                 CONFIRMED if len(pairs) == 1 else UNOBSERVED)
         except CloudError as e:
             add(f"Resource Manager 상품·유형({label})", "문서에 이름이 없다", f"실패({type(e).__name__}:{e})", UNOBSERVED)

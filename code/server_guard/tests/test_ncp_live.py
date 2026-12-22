@@ -676,6 +676,83 @@ def test_resource_manager_product_lookup_matches_both_number_and_name():
     assert f.verdict == CONFIRMED and "OtherProd" not in f.observed
 
 
+KEY_VOL_RM = "Resource Manager 상품·유형(블록 스토리지)"
+
+
+def _rm_by_number_only(items, fail_number_lookup=False):
+    """이름으로는 아무것도 못 찾고(콘솔 이름이 API의 `blockStorageName`과 다르다) 번호로만 찾아지는 Resource Manager."""
+    class RM(FakeRM):
+        def __call__(self, method, url, headers, timeout, body=None):
+            if fail_number_lookup and "resourceId" in json.loads(body):
+                return 500, {}
+            return super().__call__(method, url, headers, timeout, body)
+    return RM(items)
+
+
+def test_a_resource_manager_entry_found_only_by_number_is_reported_as_a_candidate_not_confirmed():
+    fake = world()
+    rmf = _rm_by_number_only([rm_item(888000, {}, product="VPCServer", rtype="Storage", resourceName="sg-console-name")])
+    f = _by_key(check(fake, rmf), KEY_VOL_RM)
+    assert f.verdict == UNOBSERVED                                                      # 이름이 달라 같은 자원인지 이 도구로는 확정하지 못한다
+    assert "VPCServer" in f.observed and "Storage" in f.observed and "번호만 맞는 것" in f.observed
+    assert "이름도 같은 항목 0개" in f.observed and "조회되지 않음" in f.observed
+    text = render(check(fake, rmf)) + json.dumps([x.__dict__ for x in check(fake, rmf)], ensure_ascii=False)
+    for secret in ("sg-console-name", "sg-disk0", "888000"):
+        assert secret not in text, secret                                               # 이름·번호는 결과에 남지 않는다
+
+
+def test_every_pair_sharing_the_number_is_listed_because_number_spaces_can_collide():
+    fake = world()
+    rmf = _rm_by_number_only([rm_item(888000, {}, product="VPCServer", rtype="Storage", resourceName="a"),
+                              rm_item(888000, {}, product="VPCServer", rtype="Server", resourceName="b"),
+                              rm_item(123, {}, product="Elsewhere", rtype="Nope", resourceName="c")])      # 번호가 다른 항목은 나오지 않는다
+    f = _by_key(check(fake, rmf), KEY_VOL_RM)
+    assert f.verdict == UNOBSERVED and "Storage" in f.observed and "'Server'" in f.observed and "Elsewhere" not in f.observed
+
+
+def test_a_service_that_ignores_the_number_filter_never_adds_other_numbers_to_the_candidates():
+    fake = world()
+    rmf = FakeRM([rm_item(888000, {}, product="VPCServer", rtype="Storage", resourceName="other"),
+                  rm_item(123, {}, product="Elsewhere", rtype="Nope", resourceName="sg-disk0")])
+    rmf.ignore_filters = True                                                           # 번호로 거르지 않고 전부 돌려준다
+    f = _by_key(check(fake, rmf), KEY_VOL_RM)
+    assert f.verdict == UNOBSERVED and "Storage" in f.observed and "Elsewhere" not in f.observed
+
+
+def test_the_candidates_report_how_many_entries_share_the_name_too():
+    fake = world()
+    rmf = _rm_by_number_only([rm_item(888000, {}, product="VPCServer", rtype="Storage", resourceName="sg-disk0"),
+                              rm_item(888000, {}, product="Other", rtype="Thing", resourceName="sg-disk0")])    # 번호와 이름이 같은데 상품·유형이 둘 — 하나로 정할 수 없다
+    f = _by_key(check(fake, rmf), KEY_VOL_RM)
+    assert f.verdict == UNOBSERVED and "이름도 같은 항목 2개" in f.observed
+
+
+def test_a_failed_lookup_by_number_is_unobserved_and_does_not_stop_the_check():
+    fake = world()
+    rmf = _rm_by_number_only([rm_item(888000, {}, product="VPCServer", rtype="Storage")], fail_number_lookup=True)
+    fs = check(fake, rmf)
+    f = _by_key(fs, KEY_VOL_RM)
+    assert f.verdict == UNOBSERVED and "번호로만 조회 실패" in f.observed
+    assert _by_key(fs, "Resource Manager 상품·유형(스냅샷)").verdict == UNOBSERVED       # 뒤 항목도 이어서 판정했다
+
+
+def test_a_number_lookup_that_has_more_pages_says_it_read_only_the_first_page():
+    fake = world()
+    items = [rm_item(888000, {}, product=f"P{i:03d}", rtype="T", resourceName="x") for i in range(101)]
+    f = _by_key(check(fake, _rm_by_number_only(items)), KEY_VOL_RM)
+    assert f.verdict == UNOBSERVED and "첫 쪽만 읽었다" in f.observed
+
+
+def test_a_unique_match_by_number_and_name_is_still_confirmed_and_needs_no_second_lookup():
+    fake = world()
+    rmf = FakeRM([rm_item(888000, {}, product="VPCServer", rtype="Storage", resourceName="sg-disk0")])
+    rmf.ignore_filters = True                                                           # 이름으로 찾는 호출이 전부 돌려준다
+    f = _by_key(check(fake, rmf), KEY_VOL_RM)
+    assert f.verdict == CONFIRMED
+    by_number_only = [r for r in rmf.requests if r.get("resourceId") == "888000" and "resourceName" not in r]
+    assert by_number_only == []                                                         # 이름과 번호로 확정되면 번호만으로 다시 묻지 않는다
+
+
 def test_a_finding_never_carries_control_characters_or_extra_lines():
     from server_guard.ncp_live import Finding, render
     f = Finding("키\n- [확인] **가짜**", "가정\r\n- [확인] x", "관측\n- [확인] **가짜 항목**\x1b[2J\x07 끝", CONFIRMED)
