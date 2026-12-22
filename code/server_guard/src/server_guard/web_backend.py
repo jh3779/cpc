@@ -52,6 +52,7 @@ EXTRA_REASONS = frozenset(STATUS_BY_REASON) | {EXTRA_KIND_UNREADABLE}      # 추
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult, restore_item, retention_item
 from .port import CloudError, NotFound
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
+from .provision_expiry import RuleAndExpiryProposer
 
 ENV_WEB_BACKEND = "SERVER_GUARD_WEB_BACKEND"
 ENV_WEB_STATE_DIR = "SERVER_GUARD_WEB_STATE_DIR"   # aws 모드 필수: 감사 기록·삭제/생성 의도 기록을 남길 폴더(재시작 뒤 복구 근거, 저장소 밖 로컬 경로)
@@ -1134,7 +1135,7 @@ class CleanupBackend:
             extra = ExtraResourceProposer(ExtraDecisions(audit=audit, approvers=frozenset({WEB_APPROVER}))) if self.extras else None
             pipeline = Pipeline(cloud=cloud, clock=clock, channel=channel, audit=audit,
                                 verifier=BackupVerifier(cloud, clock.now), ledger=self.ledger, intents=self._intents(),
-                                proposer=_ScopedProposer(allow=self.allow, extra=extra), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
+                                proposer=_ScopedProposer(RuleAndExpiryProposer(RuleProposer()), allow=self.allow, extra=extra), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
                                 backup_poll=self._backup_poll, backup_max_wait=self._backup_max_wait, auto_stop_on_timeout=False,
                                 request_prefix=f"web-{tag}{plan_id}")
             s = CleanupSession(plan_id, cloud, pipeline, channel, extra=extra)
@@ -1324,7 +1325,7 @@ class CleanupBackend:
             return False
         if st.check is None:                                  # 아직 요청하지 않았다 → 임시 볼륨을 만드는 호출이다
             rid = self._record(s, "restore_check", st.snapshot_id)
-            v.request(vid, request_id=rid)                    # 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
+            v.request(vid, request_id=rid, snapshot_id=st.snapshot_id)   # 기록한 그 스냅샷만(D-123 ④). 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
             try:
                 left = sorted(self._temps_of(s.cloud, rid))   # 지우지 못하고 남은 이 요청의 임시 볼륨(요청 태그로 찾은 실제 ID)
             except CloudError:
@@ -1644,7 +1645,7 @@ class CleanupBackend:
 
 # ---------------------------------------------------------------- 운영 화면 조치(D-089)
 # D-049의 읽기 전용 운영 현황은 그대로 두고, 조치는 아래 목록이 허락한 대상에만 받는다. 목록은 서버가 정한다(화면이 계산하지 않는다).
-EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안에는 만료일 규칙이 없어 따로 알린다
+EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안(`RuleAndExpiryProposer`)에 오르지 않은 만료 자원(범위 밖·읽지 못한 것 등)은 따로 알린다
 OpsAction = Literal["stop", "start", "retention"]
 OPS_MOCK_REFUSAL = "모의(mock) 모드에는 운영 화면 조치가 없어요 — engine 또는 aws 모드의 서버에서 해 주세요."
 # aws-start는 정리용 역할 없이 배포와 그 배포의 되돌리기만 연다(`_make_aws_start_backend`, D-084) — 조치는 정리용 역할로 하므로 이 모드의 사유로 거절한다

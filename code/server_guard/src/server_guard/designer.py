@@ -17,6 +17,7 @@ from typing import Any
 
 from .app_run import validate_app
 from .model import ResourceSpec
+from .tag_keys import responsible_tag_key
 from .provision import (DB_CLASSES, tag_specs, DB_PARAMS, DB_ENGINES, DB_STORAGE_GB, DESIGN_TEMPLATE_ID, LOG_PREFIX, MAX_DESIGN_RESOURCES, SSM_POLICY_ARN,
                         ProvisionPlan, profile_get, profile_kind_resolved, slug)
 from .provision_plan import DEFAULT_TTL_DAYS, MAX_TTL_DAYS
@@ -169,7 +170,7 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
     if plan_prefix not in _PLAN_PREFIXES:                            # 정해 둔 접두어만(임의 문자열로 신뢰 정책의 태그 조건을 맞추지 못하게)
         return _reject("bad_identifier", "plan_prefix")
     plan_id = f"plan-{plan_prefix}{name}-{now:%Y%m%d%H%M}" + (f"-{run_id}" if run_id else "")
-    tags = {"env": "test", "owner": owner, "purpose": purpose, "expires": (now.date() + timedelta(days=ttl_days)).isoformat(),
+    tags = {"env": "test", responsible_tag_key(): owner, "purpose": purpose, "expires": (now.date() + timedelta(days=ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
     # 접속용 자원 이름은 **서로 달라야 한다**: 어댑터가 자원 ID를 이름으로 쓰면(모의 환경의 로그 그룹·역할·함수처럼) 같은 이름의 역할과 프로파일이 서로를 덮어쓴다. 접두어 `sg-<project>-ssm`은 S0 3절 그대로.
     sfx = f"-{run_id}" if run_id else ""                              # 이름 있는 자원도 배포마다 달라야 한다(같은 프로젝트의 두 배포가 이름 충돌로 실패하거나 서로의 자원을 오인하지 않게)
