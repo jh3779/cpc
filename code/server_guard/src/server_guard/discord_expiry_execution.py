@@ -15,23 +15,27 @@ from .executor import DurableIntentLog, ExecResult, execute_delete, resolve_unkn
 from .gate import Approval, Decision, Ledger, Verdict
 
 
-_NOT_DELETED_CODES = frozenset({"access_denied", "not_permitted", "resource_in_use"})
-
-
 class _ExpiryChanged(Exception):
     """The reservation failed right before dispatch; nothing was sent to the cloud."""
 
 
 class _ReservingIntents:
-    """Delegates to the real intent log and reserves the expiry just before the dispatch mark.
+    """Delegates to the real intent log, reserving the expiry just before the dispatch mark.
 
-    A raise here is released by the executor's existing `except BaseException` path (the intent
-    is freed and the cloud is never called), so `executor.py` needs no change.
+    - `dispatching()` reserves first; a failed reservation raises `_ExpiryChanged`, which the executor's
+      existing `except BaseException` path turns into "intent released, cloud never called".
+    - `release()` reopens the SQLite reservation **first**, then frees the intent. The executor calls
+      `release()` when the provider definitively refused and when the dispatch mark could not be saved.
+      If the process dies between the two steps the intent stays flagged as dispatched, which is the
+      safe side: recovery opens it as an unknown call outcome and blocks new approvals for the target
+      until a person closes it with `resolve_unknown_dispatch` (`executor.py` is not changed).
     """
 
-    def __init__(self, inner: DurableIntentLog, reserve: Callable[[], bool]) -> None:
+    def __init__(self, inner: DurableIntentLog, reserve: Callable[[], bool],
+                 unreserve: Callable[[str], None]) -> None:
         self._inner = inner
         self._reserve = reserve
+        self._unreserve = unreserve
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -41,22 +45,28 @@ class _ReservingIntents:
             raise _ExpiryChanged()
         return self._inner.dispatching(request_id, at)
 
+    def release(self, request_id: str) -> None:
+        self._unreserve(request_id)
+        self._inner.release(request_id)
+
 
 def execute_expiry_deletion(
     *, store: ResponseStore, resource_id: str, assignment: int, generation: int,
     approver_channel: Destination, approval: Approval | None, cloud: Any,
-    ledger: Ledger, intents: DurableIntentLog, **gate: Any,
+    ledger: Ledger, intents: DurableIntentLog, audit: FileAuditLog, **gate: Any,
 ) -> ExecResult:
     """Delete an expired resource only with a human `Approval`; recheck expiry right before dispatch.
 
-    No approval means `DENIED/no_approval` (this is not the FR-36 no-response deletion). When the
-    provider definitively refuses (nothing was deleted), the expiry reservation is released so the
-    same approval can be retried.
+    No approval means `DENIED/no_approval` (this is not the FR-36 no-response deletion). `audit` is
+    required: without it the gate decision and execution are not recorded and the "no call if the record
+    cannot be saved" guarantee is lost. When the provider definitively refuses (nothing was deleted), the
+    expiry reservation is released so the same approval can be retried.
     """
     if not isinstance(intents, DurableIntentLog):
         raise ValueError("expiry deletion requires a durable intent log")
+    if not isinstance(audit, FileAuditLog):
+        raise ValueError("expiry deletion requires a durable audit log")
     key = (resource_id, assignment, generation)
-
     intent_path = str(intents.path.resolve())
     reserved = False
 
@@ -69,30 +79,21 @@ def execute_expiry_deletion(
         )
         return reserved
 
+    def unreserve(request_id: str) -> None:
+        if reserved:   # only what this call reserved; a failed reservation has nothing to reopen
+            store.release_automatic_deletion(resource_id, request_id, intent_path)
+
     with intents.exclusive_resolve():
         if not store.automatic_deletion_ready(*key, approver_channel=approver_channel):
             return ExecResult("HELD", Decision(Verdict.HOLD, "expiry_not_ready", ("expiry_not_ready",)))
         try:
-            result = execute_delete(
-                cloud=cloud, ledger=ledger, intents=_ReservingIntents(intents, reserve_dispatch),
-                resource_id=resource_id, approval=approval, action="delete", now=store.now(), **gate,
+            return execute_delete(
+                cloud=cloud, ledger=ledger, intents=_ReservingIntents(intents, reserve_dispatch, unreserve),
+                resource_id=resource_id, approval=approval, action="delete", now=store.now(),
+                audit=audit, **gate,
             )
         except _ExpiryChanged:
             return ExecResult("HELD", Decision(Verdict.HOLD, "expiry_changed", ("expiry_changed",)))
-        except BaseException:
-            # The executor released the intent and re-raised (for example the dispatch mark could not be
-            # saved). With no intent left nothing was sent, so reopen the expiry reservation.
-            if reserved and approval is not None and intents.entry(approval.request_id) is None:
-                try:
-                    store.release_automatic_deletion(resource_id, approval.request_id, intent_path)
-                except Exception:  # noqa: BLE001 - recovery can still close it later
-                    pass
-            raise
-        if (reserved and approval is not None and result.status == "DENIED" and result.decision is not None
-                and result.decision.code in _NOT_DELETED_CODES):
-            # The provider definitively refused: the executor freed the intent, so free the reservation too.
-            store.release_automatic_deletion(resource_id, approval.request_id, intent_path)
-        return result
 
 
 def recover_expiry_reservation(*, store: ResponseStore, resource_id: str, intents: DurableIntentLog) -> bool:
@@ -121,7 +122,13 @@ def resolve_expiry_unknown_dispatch(
     cloud: Any, audit: FileAuditLog, operator: str, authorized_operators: frozenset[str],
     evidence_ref: str, min_wait: timedelta,
 ) -> bool:
-    """Reopen only the reservation backed by a recorded, verified final provider failure."""
+    """Reopen only the reservation backed by a recorded, verified final provider failure.
+
+    Returns False when no matching reservation exists. That includes the case where a definite provider
+    refusal reopened the reservation first and the process died before the intent was freed: the intent
+    is then an unknown call outcome with no reservation, so close it with `resolve_unknown_dispatch`
+    directly instead of this function.
+    """
     if not isinstance(intents, DurableIntentLog) or not isinstance(audit, FileAuditLog):
         raise ValueError("durable intents and audit are required")
     if not operator.strip() or operator not in authorized_operators:

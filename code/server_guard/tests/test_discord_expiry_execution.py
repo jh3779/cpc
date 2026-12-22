@@ -32,6 +32,7 @@ def flow(world, tmp_path):
     clock = Clock(expired_at)
     database = tmp_path / "responses.db"
     intents_path = tmp_path / "intents.json"
+    execution_audit_path = tmp_path / "execution-audit.jsonl"
 
     def open_store():
         return ResponseStore(
@@ -46,7 +47,7 @@ def flow(world, tmp_path):
     clock.value = now
     approval = world.approval(resource)
 
-    def run(*, response_store=store, intents=None, delete_approval=approval, ledger=None):
+    def run(*, response_store=store, intents=None, delete_approval=approval, ledger=None, audit=None):
         gate = world.gate(delete_approval, resource)
         for name in ("approval", "resource_id", "action", "now"):
             del gate[name]
@@ -54,7 +55,8 @@ def flow(world, tmp_path):
             store=response_store, resource_id=resource, assignment=1, generation=0,
             approver_channel=APPROVER_CHANNEL, approval=delete_approval,
             cloud=world.cloud, ledger=world.ledger if ledger is None else ledger,
-            intents=DurableIntentLog(intents_path) if intents is None else intents, **gate,
+            intents=DurableIntentLog(intents_path) if intents is None else intents,
+            audit=FileAuditLog(execution_audit_path, world.clock.now) if audit is None else audit, **gate,
         )
 
     return run, store, open_store, clock, resource, intents_path
@@ -427,3 +429,51 @@ def test_no_approval_is_refused_not_deleted_automatically(world, flow):
     assert result.status == "DENIED" and result.decision.code == "no_approval"
     assert world.cloud.calls.get("delete", 0) == 0
     assert store.automatic_deletion_reservation(resource) is None
+
+
+def test_audit_log_write_failure_means_no_cloud_call_and_no_reservation(world, flow):
+    """감사 기록을 쓰지 못하면 `cloud.delete`는 0회이고 만료 예약도 잡히지 않아, 기록이 돌아오면 다시 시도할 수 있다."""
+    run, store, _, _, resource, path = flow
+
+    class BrokenAudit(FileAuditLog):
+        def append(self, *args, **kwargs):
+            raise OSError("audit disk full")
+
+    with pytest.raises(OSError, match="audit disk full"):
+        run(audit=BrokenAudit(path.parent / "broken-audit.jsonl", world.clock.now))
+    assert world.cloud.calls.get("delete", 0) == 0
+    assert store.automatic_deletion_reservation(resource) is None
+    assert not DurableIntentLog(path).unresolved_dispatch(resource)
+    assert run().status == "EXECUTED"
+    assert world.cloud.calls["delete"] == 1
+
+
+def test_expiry_deletion_requires_a_durable_audit_log(world, flow):
+    """`audit`는 필수다 — 메모리 기록이나 없음은 거부하고 클라우드를 부르지 않는다."""
+    run, store, _, _, resource, _ = flow
+    with pytest.raises(ValueError, match="durable audit log"):
+        run(audit=object())
+    assert world.cloud.calls.get("delete", 0) == 0
+    assert store.automatic_deletion_reservation(resource) is None
+
+
+def test_death_between_reservation_and_intent_release_stays_on_the_safe_side(world, flow, monkeypatch):
+    """확정 거부 뒤 예약은 풀렸는데 의도를 풀기 전에 죽으면, 의도가 「호출 표시 있음」으로 남아 새 승인을 막고 사람이 닫을 수 있다."""
+    run, store, _, _, resource, path = flow
+
+    def refuse(_resource_id):
+        raise AccessDenied("provider refused")
+
+    def die_before_releasing_the_intent(self, request_id):
+        raise OSError("process died")
+
+    with monkeypatch.context() as context:
+        context.setattr(world.cloud, "delete", refuse)
+        context.setattr(DurableIntentLog, "release", die_before_releasing_the_intent)
+        with pytest.raises(OSError, match="process died"):
+            run()
+    assert store.automatic_deletion_reservation(resource) is None          # 예약은 먼저 풀렸다
+    assert DurableIntentLog(path).unresolved_dispatch(resource)             # 의도는 안전 쪽으로 남았다
+    again = run(delete_approval=world.approval(resource, request_id="after-the-crash"))
+    assert again.status == "DENIED" and again.decision.code == "call_outcome_unknown"
+    assert world.cloud.calls.get("delete", 0) == 0
