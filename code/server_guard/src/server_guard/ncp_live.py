@@ -567,7 +567,7 @@ def main(argv: list[str] | None = None) -> int:
 def _main_gate(cfg: Any, out: str | None) -> int:
     """종료 코드: 0 = 끝까지 돌았고 바꾸는 호출 시도 없음 · 3 = 읽다가 멈춤 · 5 = 게이트 경로가 바꾸는 호출을 시도했다(막았다 — 이상 신호)."""
     ro = read_only_transport(http_transport)
-    cloud = NcpCloud(cfg, transport=ro, tag_source=NcpResourceTags(cfg, transport=ro))
+    cloud = NcpCloud(cfg, transport=ro, tag_source=NcpResourceTags(cfg, transport=ro), activity_source=NcpActivityTracer(cfg, transport=ro))   # 접속 신호도 읽기 전용 전송으로
     try:
         rows = run_gate(cloud, datetime.now(timezone.utc))
     except Exception as e:                                                                  # noqa: BLE001 — 도구의 경계: 형 이름만 적는다

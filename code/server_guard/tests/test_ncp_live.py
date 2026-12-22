@@ -1063,14 +1063,18 @@ def test_a_volume_in_scope_holds_at_the_restore_check_when_a_snapshot_exists_and
 
 def test_the_probe_cloud_counts_attempted_changes_and_keeps_the_real_missing_method_behaviour():
     from server_guard.ncp_live import _ProbeCloud
-    from server_guard.port import NotSupported
+    from server_guard.port import CloudUnavailable, NotSupported
     probe = _ProbeCloud(gate_cloud(world()))
     for name, args in (("stop", ("777000",)), ("delete", ("777000",)), ("create_snapshot", ("888000",)), ("set_tag", ("1", "a", "b"))):
         with pytest.raises(NotSupported):
             getattr(probe, name)(*args)
     assert probe.blocked == ["stop", "delete", "create_snapshot", "set_tag"]
     with pytest.raises(AttributeError):
-        probe.access_events                                                                    # 어댑터에 없는 메서드는 없는 그대로(게이트가 이 예외를 「모름」으로 읽는다)
+        probe.no_such_method                                                                   # 어댑터에 없는 메서드는 없는 그대로(게이트가 이 예외를 「모름」으로 읽는다)
+    assert probe.blocked == ["stop", "delete", "create_snapshot", "set_tag"]                  # 읽기 신호(`access_events`)는 막지 않고 그대로 어댑터로 간다
+    with pytest.raises(CloudUnavailable):
+        probe.access_events("777000", GATE_NOW)                                                # 이 어댑터에는 이력 읽기 도구가 없어 「모름」이다 — 막힌 시도로 세지 않는다
+    assert probe.blocked == ["stop", "delete", "create_snapshot", "set_tag"]
 
 
 def test_the_what_if_pass_adds_the_scope_tag_without_touching_the_real_tags():
@@ -1107,3 +1111,21 @@ def test_every_attempt_to_change_something_during_the_gate_is_counted_per_row_an
     assert all(r.blocked == 2 for r in rows)                                                     # 실제·가정 두 번의 판정에서 한 번씩
     assert "바꾸는 호출 시도(막힘) 12" in render_gate(rows)
     assert not fake.mutations
+
+
+def test_the_gate_command_builds_its_cloud_with_the_read_only_tracer_so_access_events_are_read(monkeypatch):
+    seen = {}
+    real = ncp_live.NcpCloud
+
+    def spy(cfg, **kw):
+        seen.update(kw)
+        return real(cfg, **kw)
+    monkeypatch.setattr(ncp_live, "NcpCloud", spy)
+    monkeypatch.setattr(ncp_live, "run_gate", lambda cloud, now: [])
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    assert ncp_live.main(["gate", "--approve"]) == 0
+    assert isinstance(seen["activity_source"], ncp_live.NcpActivityTracer) and seen["tag_source"] is not None
+    assert "tag_writer" not in seen                                                       # 읽기 도구는 쓰기 이음매를 받지 않는다
+    import inspect
+    assert "read_only_transport" in inspect.getsource(ncp_live._main_gate)                # 두 이음매 모두 읽기 전용 전송을 쓴다

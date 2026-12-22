@@ -5,10 +5,10 @@
 (이름: 문서는 서명 헤더를 `x-ncp-apigw-signature-v2`라 하고 공개 Python SDK는 `-v1`을 쓴다 — 문서 쪽을 따랐다 ⬜.)
 
 지원하는 종류: 서버(`instance`)·블록 스토리지(`volume`)·블록 스토리지 스냅샷(`snapshot`). 그 밖(공인 IP·NIC·NAS·이미지·DB·로그 그룹·함수)은 없다.
-바꾸는 호출은 서버 **중지·반납**, 블록 스토리지 **삭제**, 블록 스토리지 스냅샷 **삭제**뿐이다. 시작·스냅샷 만들기·태그 쓰기·만들기·복원 검사는 `NotSupported`다 —
+바꾸는 호출은 서버 **중지·반납**, 블록 스토리지 **삭제**, 블록 스토리지 스냅샷 **삭제**, **태그 더하기**(`set_tag`, `tag_writer`를 받았을 때만)뿐이다. 시작·스냅샷 만들기·만들기·복원 검사는 `NotSupported`다 —
 스냅샷 만들기·복원은 API 이름·파라미터는 문서에 있으나(`createBlockStorageSnapshotInstance`·`createBlockStorageInstance`의 `blockStorageSnapshotInstanceNo`),
 **태그를 만들 때 지정할 수 없고**(Resource Manager POST로 따로 붙여야 하며 NRN이 필요하다) 복원은 KVM 구성 파라미터·비용이 확인되지 않았다 ⬜ — 게이트는 만드는 쪽에 항상 태그를 싣는다.
-태그를 **쓰는** 호출은 일부러 만들지 않았다: 태그가 정리 범위(`env=test`)를 정하므로 잘못 붙이면 범위가 넓어진다.
+태그를 쓰는 호출은 정리 범위(`env=test`)를 정하므로 잘못 붙이면 범위가 넓어진다 — 그래서 더하기만 하고 덮어쓰지 않는다(아래 알려진 한계).
 
 안전 규칙(GCP 어댑터와 같은 구조, DEC-006 보탬 3 — 우리가 만들지 않은 계정)
 - **가드**: `SERVER_GUARD_ALLOW_REAL_NCP=1`이고 접근 키·비밀 키가 있고 승인한 리전일 때만 만들어진다. 아니면 서명하기 전·네트워크를 부르기 전에 `NcpGuardError`.
@@ -51,7 +51,10 @@
 - 서버의 `uptime`은 문서가 「업타임」이라고만 적고 뜻을 정의하지 않는다(예시에서 `createDate`보다 뒤). 2026-12-22 콘솔에서 정지→시작을 한 번 해 본 결과 정지 중에는 값이 바뀌지 않고
   시작하면 활동 이력의 시작 이벤트와 같은 분으로 리셋됐다 — 그래서 `last_started_at`으로 읽는다(안정된 `running`·`stopped`일 때만). 읽지 못하거나 생성 시각보다 앞선 값, 바뀌는 중인
   서버는 `None`(모름 → 게이트 `start_time_unknown` 보류)이다. 한 사이클뿐인 관찰이고 서버 안 재부팅·콘솔 재시작은 시험하지 않았다 ⬜.
-  게이트는 이 값으로 「승인 뒤에 켠 적 없음」을 보지만, 접속 기록(`access_events`)은 여전히 읽지 못해 서버 삭제는 `activity_unknown`으로 보류된다.
+  게이트는 이 값으로 「승인 뒤에 켠 적 없음」을 보고, 접속 신호(`access_events`)는 활동 이력 읽기 도구(`activity_source`)를 받았을 때만 읽는다 — 이름 목록이 아니라 출처가 `SYSTEM`이 아닌 이벤트를
+  모두 센다(아래 `access_events`). 도구가 없으면 서버 삭제는 `activity_unknown`으로 보류된다. 서버 안 SSH는 이 이력에 없다.
+- **태그 쓰기(`set_tag`)**는 `tag_writer`(Resource Manager `POST /api/v1/resource-tags`, 2026-12-22 문서 기준·실호출 ⬜)를 받았을 때만 된다: 더하기만 하고 이미 있는 키를 다른 값으로 덮어쓰지 않으며(`keep=true`로 덮는 것만 허용),
+  이름 가드(`sg-`)·Resource Manager 항목(NRN) 확인을 거치고, 보낸 뒤 다시 읽어 확인한다. 만들 때 태그를 싣는 방법은 VPC 생성 API에 없다(만든 뒤에 붙인다).
 - 블록 스토리지 `blockStorageSize`의 단위를 문서가 말하지 않는다(예시 값 10737418240) ⬜ — 2^30 이상이면 바이트로 보고 GiB로 바꾼다."""
 from __future__ import annotations
 
@@ -68,10 +71,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
-from .model import Instance, Resource, RestoreCheck, Snapshot, Volume
+from .model import Event, Instance, Resource, RestoreCheck, Snapshot, Volume
 from .port import (AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported,
                    ResourceInUse)
 from .provider_profile import ProviderProfile
@@ -307,6 +310,24 @@ def _classify(status: int, data: Any, mutating: bool) -> CloudError:
     return CloudUnavailable(f"http_{status}:{code}")
 
 
+def _tag_value_ok(value: Any) -> bool:
+    """태그 값: 1~256자, 눈에 보이는 문자만(제어 문자·줄바꿈·탭 없음). 허용 문자는 문서에 없어 좁게 잡는다."""
+    return isinstance(value, str) and 1 <= len(value) <= _TAG_VALUE_MAX and all(c.isprintable() for c in value)
+
+
+def _event_time(text: Any) -> datetime:
+    """활동 이력의 시각(ISO 8601, 콜론 있는 오프셋, 소수 초 가능). 오프셋이 없으면 비교할 수 없다."""
+    if not isinstance(text, str):
+        raise CloudUnavailable("bad_response")
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        raise CloudUnavailable("bad_response") from None
+    if when.tzinfo is None:
+        raise CloudUnavailable("bad_response")
+    return when
+
+
 class NcpCloud:
     """`CloudPort`의 NCP(VPC) 구현. 자원 ID는 **숫자 번호**(서버·블록 스토리지·스냅샷)다. 번호 공간이 종류마다 따로라 같은 번호가 여러 종류에 있을 수 있어
     `get`은 추측하지 않고 `AmbiguousResource`를 낸다(포트 계약)."""
@@ -314,14 +335,19 @@ class NcpCloud:
     def __init__(self, config: NcpConfig, *, transport: Transport | None = None, clock: Callable[[], float] = time.time,
                  timeout: float = 30.0, op_timeout: float = 300.0, sleep: Callable[[float], None] = time.sleep,
                  monotonic: Callable[[], float] = time.monotonic,
-                 tag_source: Callable[[str, str], dict[str, str]] | None = None) -> None:
+                 tag_source: Callable[[str, str], dict[str, str]] | None = None, tag_writer: Any | None = None,
+                 activity_source: Any | None = None) -> None:
         """`tag_source(종류, 번호)`: 목록 응답에 없는 태그를 채우는 이음매(`NcpResourceTags`가 Resource Manager에서 읽는다). 없으면 태그는 비어 있다.
-        읽지 못하면 **예외를 내야 한다** — 빈 사전을 돌려주면 「태그 없음」으로 읽힌다."""
+        읽지 못하면 **예외를 내야 한다** — 빈 사전을 돌려주면 「태그 없음」으로 읽힌다.
+        `tag_writer`: 태그를 붙이는 이음매(`NcpResourceTags`의 `item`·`tags_of`·`attach`). 없으면 `set_tag`는 지원하지 않는다.
+        `activity_source`: 활동 이력 읽기(`NcpActivityTracer.search`). 없으면 `access_events`는 「모름」(오류)이다."""
         _check_config(config)
         self.cfg = config
         self._transport = transport or http_transport
         self._clock, self.timeout, self.op_timeout, self._sleep, self._mono = clock, timeout, op_timeout, sleep, monotonic
         self._tag_source = tag_source
+        self._tag_writer = tag_writer
+        self._activity_source = activity_source
 
     def __repr__(self) -> str:
         return f"NcpCloud(region={self.cfg.region!r})"
@@ -583,12 +609,100 @@ class NcpCloud:
                            {"blockStorageSnapshotInstanceNoList.1": resource_id}, mutating=True)   # 서버 이미지에 쓰인 KVM 스냅샷은 서비스가 거부한다(문서) — 오류 코드로 실패한다
         self._wait(k, resource_id, lambda r: r is None)
 
+    # ---- 태그 쓰기 · 접속 신호 -----------------------------------------------------------------------------
+    def set_tag(self, resource_id: str, key: str, value: str) -> None:
+        """Resource Manager로 태그를 **더한다**(2026-12-22 문서 기준, 실호출 ⬜). 태그를 쓰면 정리 범위가 바뀌므로 아래를 모두 통과한 뒤에만 보낸다:
+        입력 검사 → 자원 확인(번호 공간 모호·없음 불가) → 이름 가드(`sg-`) → Resource Manager 항목과 NRN 확인 → 이미 있는 키 검사.
+        이미 같은 값이면 보내지 않고, **다른 값이면 덮어쓰지 않는다**(범위 키 `env`가 옮겨 가면 정리 범위가 넓어진다 — 보존 표시 `keep=true`로 덮는 것만 허용). 떼는 호출은 없다.
+        보낸 뒤에는 다시 읽어 확인한다 — 시간 안에 보이지 않으면 `CloudTimeout`(반영 여부 모름, 다시 보내지 않는다)."""
+        writer = self._tag_writer
+        if writer is None:
+            raise NotSupported("tags")
+        if not isinstance(key, str) or not _TAG_KEY.fullmatch(key) or not _tag_value_ok(value):
+            raise NotSent("bad_tag")
+        try:
+            res = self.get(resource_id)                    # 번호 공간이 종류마다 따로다 — 모호하면 추측하지 않는다
+            if res.kind not in ("instance", "volume"):
+                raise NotSent("unsupported_kind")          # 스냅샷의 Resource Manager 상품·유형 이름을 모른다
+            self._guarded(res.kind, resource_id)
+            item = writer.item(res.kind, resource_id)
+            if item is None:
+                raise CloudUnavailable("not_indexed")      # 생성 직후에는 늦게 보인다(약 3분) — NRN을 지어내지 않는다
+            nrn = item.get("nrn")
+            if not isinstance(nrn, str) or not nrn.startswith("nrn:"):
+                raise CloudUnavailable("bad_nrn")
+            current = writer.tags_of(item)
+        except (CloudUnavailable, CloudTimeout, NotFound, AmbiguousResource) as e:
+            raise NotSent(f"precheck:{e}") from None
+        same = {k: v for k, v in current.items() if k.lower() == key.lower()}
+        if value in same.values():
+            return                                         # 이미 있다
+        if same and not (key.lower() in _PROTECTIVE_KEYS and value == "true"):
+            raise NotSent("tag_conflict")
+        writer.attach(nrn, key, value)                     # 여기서부터의 실패는 「반영 여부 모름」이거나 확실한 거절(`Rejected`)이다
+        deadline = self._mono() + self.op_timeout
+        while True:
+            try:
+                item2 = writer.item(res.kind, resource_id)
+                seen = writer.tags_of(item2) if item2 is not None else {}
+            except (CloudUnavailable, CloudTimeout):
+                seen = {}                                  # 읽지 못했다 — 확인된 것이 아니니 시간 안에서 다시 묻는다
+            if any(k.lower() == key.lower() and v == value for k, v in seen.items()):
+                return
+            if self._mono() > deadline:
+                raise CloudTimeout("tag_unverified")
+            self._sleep(2.0)
+
+    def access_events(self, resource_id: str, since: datetime) -> list[Event]:
+        """`since` 뒤 이 서버에 **사람이나 도구가 낸** 활동 이벤트(Cloud Activity Tracer). 접속 이벤트의 이름 목록이 문서에 없고 실호출로 본 것은 콘솔 접속 하나뿐이라,
+        이름으로 고르지 않는다 — 출처(`sourceType`)가 정확히 `SYSTEM`인 것만 빼고 모두 센다(출처를 읽을 수 없어도 센다: 닫힌 쪽). 정지한 서버에 승인 뒤 생길 수 있는
+        사람의 활동은 시작(`uptime`이 따로 막는다)과 콘솔 접속 정도다. **서버 안 SSH는 이 이력에 없다**(AWS CloudTrail도 같다).
+        읽지 못하거나 필터가 무시됐거나 끝까지 못 읽었거나 보관 기간(90일)에 걸치면 「없음」이 아니라 오류다 — 게이트는 보류한다.
+        이 이력이 몇 분 늦게 보이는지는 못 쟀다 ⬜(승인 직후의 활동이 안 보일 수 있다)."""
+        src = self._activity_source
+        if src is None:
+            raise CloudUnavailable("activity_source_missing")
+        if not _ID.fullmatch(resource_id or ""):
+            raise CloudUnavailable("bad_id")
+        if not isinstance(since, datetime) or since.tzinfo is None:
+            raise CloudUnavailable("bad_time")
+        now = datetime.fromtimestamp(self._clock(), tz=timezone.utc)
+        if now - since > ACTIVITY_WINDOW:
+            raise CloudUnavailable("history_window")
+        window = {"resourceId": resource_id, "fromDateTime": since.astimezone(timezone.utc).isoformat(timespec="seconds"),
+                  "toDateTime": (now + timedelta(minutes=5)).isoformat(timespec="seconds"), "pageSize": PAGE_SIZE}   # 시계 어긋남을 조금 덮는다
+        rows: list[dict[str, Any]] = []
+        for page in range(MAX_PAGES):
+            data = src.search({**window, "pageNo": page})
+            got = data.get("activities")
+            if not isinstance(got, list) or any(not isinstance(r, dict) for r in got):
+                raise CloudUnavailable("bad_response")
+            rows += got
+            pages, total = data.get("totalPages"), data.get("totalElements")
+            last = page + 1 >= pages if isinstance(pages, int) and not isinstance(pages, bool) else len(got) < PAGE_SIZE
+            if last:
+                if total is not None and (not isinstance(total, int) or isinstance(total, bool)):
+                    raise CloudUnavailable("bad_response")
+                if total is not None and total != len(rows):
+                    raise CloudUnavailable("history_truncated")       # 건수와 받은 수가 다르다 — 일부만 읽었다
+                break
+        else:
+            raise CloudUnavailable("history_truncated")               # 끝까지 읽지 못한 이력을 「없음」으로 쓰지 않는다
+        out: list[Event] = []
+        for r in rows:
+            if str(r.get("resourceId", "")) != resource_id:
+                raise CloudUnavailable("filter_ignored")              # 필터가 무시됐다 — 남의 이벤트로는 어느 쪽 답도 믿을 수 없다
+            when = _event_time(r.get("eventDateTime"))
+            if when < since or r.get("sourceType") == "SYSTEM":
+                continue
+            name = r.get("actionDisplayName") or r.get("actionName") or "unknown"
+            actor = r.get("actionUserType")
+            out.append(Event(when, str(name)[:80], resource_id, actor if isinstance(actor, str) else ""))
+        return sorted(out, key=lambda e: e.time)
+
     # ---- 지원하지 않는 것 --------------------------------------------------------------------------
     def start(self, resource_id: str) -> None:
         raise NotSupported("start")                        # 시작 API 문서를 읽지 못했다 ⬜
-
-    def set_tag(self, resource_id: str, key: str, value: str) -> None:
-        raise NotSupported("tags")                         # 태그를 쓰면 정리 범위가 바뀐다 — 읽기(`NcpResourceTags`)만 만들었다
 
     def create(self, spec: Any) -> str:
         raise NotSupported("create")
@@ -640,6 +754,10 @@ class NcpCloud:
 RM_HOST = "https://resourcemanager.apigw.ntruss.com"
 RM_RESOURCES = "/api/v1/resources"                       # v1(운영 호스트). v2는 문서 예시가 beta 호스트뿐이라 쓰지 않았다 ⬜
 RM_PAGE_SIZE = 100                                       # v1 문서 1~100
+RM_TAGS = "/api/v1/resource-tags"                        # v1 태그 부착(문서: `nrnList`·`tagKey`·`tagValue`, 같은 키는 값만 갱신, 응답 `{"success": true}`) — 2026-12-22 문서 읽음, 실호출 ⬜
+_TAG_KEY = re.compile(r"[A-Za-z0-9_./=+@-]{1,128}")      # 문서: 1~128자, 특수 문자 `_ . / = + - @`
+_TAG_VALUE_MAX = 256                                     # 문서: 1~256자(허용 문자는 문서에 없다 — 눈에 보이는 문자만 보낸다)
+ACTIVITY_WINDOW = timedelta(days=89)                     # 이력 보관은 최대 90일(문서). 승인이 이보다 오래됐으면 앞쪽이 잘려 있어 「접속 없음」을 말할 수 없다
 _PROTECTIVE_KEYS = frozenset({"keep"})                    # 지우지 말라는 표시 — 정리 쪽이 소문자 `keep`만 본다(`gate.py`·`executor.py`·`detectors.py`)
 RM_TYPES: dict[str, tuple[str, str]] = {"instance": ("VPCServer", "Server"),
                                         "volume": ("VPCServer", "Storage")}     # 종류 → (상품, 유형). 서버는 문서 예시, 블록 스토리지는 2026-12-22 실호출(이름·번호로 하나) — 스냅샷은 ⬜(없으면 태그 `{}`)
@@ -686,6 +804,11 @@ class NcpResourceTags:
 
     def read(self, kind: str, resource_id: str) -> dict[str, str] | None:
         """태그. **Resource Manager에서 그 자원이 조회되지 않았거나 이 종류의 상품·유형 이름을 모르면 `None`**(태그가 0개인 `{}`와 구분한다 — 관측 도구가 쓴다)."""
+        item = self.item(kind, resource_id)
+        return None if item is None else self.tags_of(item)
+
+    def item(self, kind: str, resource_id: str) -> dict[str, Any] | None:
+        """Resource Manager의 그 자원 **항목 하나**(NRN·태그가 든 원본). 상품·유형·번호가 모두 맞는 것만 쓰고, 둘 이상이거나 끝까지 못 읽으면 실패한다. 없으면 `None`."""
         wanted = self._types.get(kind)
         if wanted is None:
             return None
@@ -704,9 +827,12 @@ class NcpResourceTags:
             raise CloudUnavailable("tags_truncated")
         if len(mine) > 1:
             raise CloudUnavailable("tags_ambiguous")
-        if not mine:
-            return None
-        raw = mine[0].get("tag", [])
+        return mine[0] if mine else None
+
+    @staticmethod
+    def tags_of(item: dict[str, Any]) -> dict[str, str]:
+        """항목의 태그. 읽을 수 없는 모양이나 대소문자만 다른 같은 키는 실패한다(빈 사전으로 읽지 않는다)."""
+        raw = item.get("tag", [])
         if not isinstance(raw, list):
             raise CloudUnavailable("bad_response")
         tags: dict[str, str] = {}
@@ -721,6 +847,24 @@ class NcpResourceTags:
             k = t["tagKey"]
             tags["keep" if k.strip().lower() in _PROTECTIVE_KEYS else k] = t["tagValue"]   # 보존 표시만 대소문자를 무시한다(놓치면 열린 쪽). 범위 키(`env`)는 철자 그대로(합치면 `ENV=test`가 범위로 들어와 넓어진다). 값은 바꾸지 않는다
         return tags
+
+    def attach(self, nrn: str, key: str, value: str) -> None:
+        """`POST /api/v1/resource-tags` — 태그 하나를 NRN 하나에 **더한다**(같은 키는 값만 갱신, 떼는 호출은 이 클래스에 없다). 서명은 경로만(읽기와 같은 해석, 본문은 서명하지 않는다).
+        실패 분류는 바꾸는 호출의 규칙: 읽을 수 있는 숫자 코드의 4xx는 `Rejected`, 5xx·429·응답 유실은 `CloudTimeout`(반영 여부 모름), 2xx인데 `{"success": true}`가 아니면 성공으로 읽지 않는다.
+        입력 검사·이름 가드는 부르는 쪽(`NcpCloud.set_tag`)이 한다."""
+        ts = str(int(self._clock() * 1000))
+        headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
+                   "x-ncp-apigw-signature-v2": sign("POST", RM_TAGS, ts, self.cfg.access_key, self.cfg.secret_key),
+                   "Accept": "application/json", "Content-Type": "application/json"}
+        body = json.dumps({"nrnList": [{"nrn": nrn}], "tagKey": key, "tagValue": value}).encode("utf-8")
+        try:
+            status, data = self._transport("POST", RM_HOST + RM_TAGS, headers, self.timeout, body)
+        except NetError:
+            raise CloudTimeout("network") from None
+        if not 200 <= status < 300:
+            raise _classify(status, data, True)
+        if not isinstance(data, dict) or data.get("success") is not True:
+            raise CloudTimeout("bad_response")
 
 
 # ---- Cloud Activity Tracer 읽기(진단용) -----------------------------------------------------------------
