@@ -208,8 +208,11 @@ CHECK_CODES = frozenset({
     "policy_inline_mismatch",      # 인라인 정책이 템플릿의 그 하나(이름)뿐이 아니다 — 더 있거나 이름이 다르다
     "policy_attached",             # 관리형 정책이 붙어 있다(템플릿은 붙이지 않는다 — 권한이 넓어질 수 있다)
     "policy_mismatch",             # 인라인 정책 본문이 템플릿과 다르다
+    "tag_key_conflict",            # 감시 키가 붙었는데 `<접두어>owner`가 없는 자원이 있다 — 사람이 확인한다(D-117 ②)
+    "tag_check_incomplete",        # 태그 키 조회를 끝까지 못 했다(권한·오류·응답 모양·쪽 넘김 상한) — 미검증
 })
-_MAX_PAGES = 20                     # 정책 목록 쪽 넘김 상한 — 넘으면 조회 오류로 본다(실패-폐쇄)
+_MAX_PAGES = 20                     # 정책·태그 목록 쪽 넘김 상한 — 넘으면 조회 오류로 본다(실패-폐쇄)
+WATCHED_TAG_KEYS = ("env", "provision-id", "expires", "keep", "delete-lock")   # 서비스가 뜻을 붙이는 키(학생 정책이 막는 키) — `<접두어>owner`와 함께 감시
 _ALLOWED_TRUST_ACTIONS = frozenset({"sts:assumerole", "sts:tagsession"})
 
 
@@ -224,14 +227,15 @@ class CheckFinding:
 
 @dataclass(frozen=True)
 class ConnectionCheck:
-    """연결 점검 결과. 어긋남이 하나도 없고 **세 역할을 모두 조회했을 때만** `ok`다(실패-폐쇄)."""
+    """연결 점검 결과. 어긋남이 하나도 없고 **세 역할을 모두 조회했고 태그 키 충돌 검사도 끝까지 했을 때만** `ok`다(실패-폐쇄)."""
 
     findings: tuple[CheckFinding, ...]
     checked_roles: tuple[str, ...]
+    tags_checked: bool = False
 
     @property
     def ok(self) -> bool:
-        return not self.findings and self.checked_roles == PURPOSES
+        return not self.findings and self.checked_roles == PURPOSES and self.tags_checked is True
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -510,16 +514,80 @@ def _default_iam(session: AwsSession) -> Any:
     return session.session.client("iam")
 
 
+def _default_tagging(session: AwsSession) -> Any:
+    return session.session.client("resourcegroupstaggingapi", region_name=session.region)
+
+
+def _paged(call: Callable[..., Any], key: str, **kwargs: Any) -> list[Any]:
+    """태그 API의 `PaginationToken` 쪽 넘김을 끝까지 따라간다(빈 표지 = 끝). 모양이 어긋나거나 상한을 넘으면 `ValueError`."""
+    items: list[Any] = []
+    token = ""
+    for _ in range(_MAX_PAGES):
+        resp = call(**kwargs, PaginationToken=token)
+        page = resp.get(key) if isinstance(resp, dict) else None
+        if not isinstance(page, list):
+            raise ValueError("목록 응답 모양이 다르다")
+        items.extend(page)
+        token = resp.get("PaginationToken", "")
+        if not isinstance(token, str):
+            raise ValueError("다음 쪽 표지 모양이 다르다")
+        if not token:
+            return items
+    raise ValueError("쪽 넘김 상한을 넘었다")
+
+
+def _tag_findings(tagging: Any, tag_prefix: str) -> tuple[list[CheckFinding], bool]:
+    """점검 지역의 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22(화)).
+
+    감시 키는 `WATCHED_TAG_KEYS`와 `<접두어>owner`이고 대소문자를 무시해 찾는다. 그 키가 붙었는데 `<접두어>owner`(정확히 그 이름)가 없는
+    자원이 있으면 키마다 `tag_key_conflict` 하나를 낸다 — 서비스·학생 자원은 항상 owner가 있어 연결 뒤에 다시 점검해도 우리 자원은 걸리지 않는다.
+    조회를 끝까지 못 하면 `tag_check_incomplete` 하나와 함께 완료 아님(미검증)을 돌려준다. 자원 ARN·계정 번호는 싣지 않는다."""
+    owner_key = f"{tag_prefix}owner"
+    watched = {k.lower() for k in WATCHED_TAG_KEYS} | {owner_key.lower()}
+    try:
+        keys = _paged(tagging.get_tag_keys, "TagKeys")
+        if not all(isinstance(k, str) for k in keys):
+            raise ValueError("태그 키 모양이 다르다")
+        findings: list[CheckFinding] = []
+        for key in sorted({k for k in keys if k.lower() in watched}):
+            mappings = _paged(tagging.get_resources, "ResourceTagMappingList", TagFilters=[{"Key": key}], ResourcesPerPage=100)
+            without_owner = 0
+            for mapping in mappings:
+                tags = mapping.get("Tags") if isinstance(mapping, dict) else None
+                if not isinstance(tags, list) or not all(isinstance(t, dict) and isinstance(t.get("Key"), str) for t in tags):
+                    raise ValueError("자원 태그 모양이 다르다")
+                names = {t["Key"] for t in tags}
+                if key not in names:
+                    raise ValueError("찾은 자원에 그 키가 없다")
+                if owner_key not in names:
+                    without_owner += 1
+            if without_owner:
+                findings.append(CheckFinding("tag_key_conflict", None,
+                                             f"`{key}` 태그가 붙었는데 `{owner_key}`가 없는 자원 {without_owner}개 — 서비스가 그 키에 뜻을 붙이므로 사람이 확인한다"))
+        return findings, True
+    except ClientError as exc:
+        code = str(exc.response.get("Error", {}).get("Code", "unknown"))
+        hint = "(읽기 역할의 `tag:GetTagKeys`·`tag:GetResources` 허용 확인)" if code in ("AccessDenied", "AccessDeniedException") else ""
+        detail = f"태그 키를 조회하지 못했다: {code}{hint}"
+    except BotoCoreError as exc:
+        detail = f"태그 키를 조회하지 못했다: {type(exc).__name__}"
+    except (ValueError, TypeError, AttributeError) as exc:
+        detail = f"태그 조회 응답을 끝까지 읽지 못했다: {exc}"
+    return [CheckFinding("tag_check_incomplete", None, detail + " — 충돌 여부를 모르므로 미검증으로 둔다")], False
+
+
 def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn: str, session_name: str, region: str,
-                     iam_factory: Callable[[AwsSession], Any] | None = None) -> ConnectionCheck:
+                     iam_factory: Callable[[AwsSession], Any] | None = None,
+                     tagging_factory: Callable[[AwsSession], Any] | None = None) -> ConnectionCheck:
     """연결 기록이 실제 계정의 템플릿(v02) 역할과 맞는지 **읽기 역할만** 맡아 점검한다(D-137 ①, 1.1.2).
 
     ① 인자 검사(어긋나면 `OrgAwsError`, 아무것도 부르지 않는다) ② 읽기 역할을 External ID로 맡는다 — 실패하면 `assume_failed`
     하나만 내고 끝낸다 ③ 그 세션의 IAM으로 세 역할을 `GetRole`해 ARN·`<접두어>template-version` 태그·신뢰 정책을 대조한다
     ④ 역할마다 인라인 정책 목록·관리형 정책 목록(쪽 넘김 끝까지)과 인라인 정책 본문을 연결 기록의 템플릿 버전 원본(`ORG_TEMPLATE_FILES`)에서
-    만든 본문과 비교한다. 원본을 못 읽으면 아무것도 부르기 전에 `OrgAwsError`다.
+    만든 본문과 비교한다. 원본을 못 읽으면 아무것도 부르기 전에 `OrgAwsError`다 ⑤ 같은 읽기 세션으로 `region`(한 지역)의 태그 키 충돌을
+    본다(`_tag_findings`, D-117 ②) — 역할이 어긋나도 이 검사는 한다. 끝까지 못 보면 미검증이라 `ok`가 나오지 않는다.
 
-    점검하지 않는 것: 권한 경계(좁히기만 한다), 서비스 제어 정책 등 계정 밖 정책,
+    점검하지 않는 것: 권한 경계(좁히기만 한다), 서비스 제어 정책 등 계정 밖 정책, 다른 지역과 태그 API가 다루지 않는 자원의 태그,
     삭제·태그 역할을 실제로 맡아 보기(계획·owner 태그가 있어야 하고 승인 전 삭제 자격을 만들지 않는다), IAM이 정책을 실제로 그렇게
     평가하는지(실제 계정 시험 ⬜, DEC-006). 결과는 화면에 보여 줄 수 있게 계정 번호·External ID·브로커 ARN을 싣지 않는다."""
     if not isinstance(broker_principal_arn, str) or not _BROKER_ARN.fullmatch(broker_principal_arn):
@@ -539,7 +607,9 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
         findings.extend(role_findings)
         if examined:
             checked.append(purpose)
-    return ConnectionCheck(tuple(findings), tuple(checked))
+    tag_findings, tags_checked = _tag_findings((tagging_factory or _default_tagging)(session), account.tag_prefix)
+    findings.extend(tag_findings)
+    return ConnectionCheck(tuple(findings), tuple(checked), tags_checked)
 
 
 class CloudAccountStore(Protocol):

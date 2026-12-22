@@ -6,6 +6,8 @@
   `sts:AssumeRole`은 External ID 조건이 있어야·삭제·태그 역할의 `sts:TagSession`은 `provision-id`·`<접두어>owner` 두 키만).
 - 권한 정책(v02부터): 역할마다 인라인 정책은 템플릿의 그 하나뿐이고 본문이 템플릿과 같아야 하며, 관리형 정책은 붙어 있지 않아야 한다.
 - **실제 템플릿 JSON으로 만든 역할은 통과한다**(점검 규칙이 템플릿과 어긋나면 이 시험이 깨진다).
+- 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22): 점검 지역에서 감시 키(`env`·`provision-id`·`expires`·`keep`·`delete-lock`·
+  `<접두어>owner`, 대소문자 무시)가 붙었는데 `<접두어>owner`가 없는 자원이 있으면 충돌이다. 태그 조회를 끝까지 못 하면 미검증이다.
 - 하나라도 어긋나면 `ok`가 거짓이다(실패-폐쇄). 결과 메시지에 계정 번호·External ID를 싣지 않는다.
 """
 from __future__ import annotations
@@ -142,15 +144,62 @@ class FakeIam:
         return {"Role": copy.deepcopy(self.roles[RoleName])}
 
 
-def _check(iam: FakeIam, *, sts=None, account=None):
+class FakeTagging:
+    """태그 API(`resourcegroupstaggingapi`) 대역. `resources`는 자원마다 태그 사전 하나."""
+
+    def __init__(self, resources: list[dict[str, str]] | None = None, *, page_size: int = 100,
+                 error: Exception | None = None, endless: bool = False, keys_override=None, mapping_override=None):
+        self.resources = resources or []
+        self.page_size = page_size
+        self.error = error
+        self.endless = endless
+        self.keys_override = keys_override
+        self.mapping_override = mapping_override
+        self.calls: list[tuple[str, object]] = []
+
+    def _page(self, items, key, token):
+        if self.endless:
+            return {key: items[:1], "PaginationToken": "again"}
+        start = int(token or 0)
+        chunk = items[start:start + self.page_size]
+        more = start + self.page_size < len(items)
+        return {key: chunk, "PaginationToken": str(start + self.page_size) if more else ""}
+
+    def get_tag_keys(self, *, PaginationToken=""):
+        self.calls.append(("get_tag_keys", PaginationToken))
+        if self.error:
+            raise self.error
+        if self.keys_override is not None:
+            return self.keys_override
+        return self._page(sorted({k for r in self.resources for k in r}), "TagKeys", PaginationToken)
+
+    def get_resources(self, *, TagFilters, ResourcesPerPage=100, PaginationToken=""):
+        self.calls.append(("get_resources", TagFilters[0]["Key"]))
+        if self.mapping_override is not None:
+            return self.mapping_override
+        key = TagFilters[0]["Key"]
+        found = [{"ResourceARN": f"arn:aws:ec2:ap-northeast-2:{ACCT}:instance/i-{n:08x}",
+                  "Tags": [{"Key": k, "Value": v} for k, v in r.items()]}
+                 for n, r in enumerate(self.resources) if key in r]
+        return self._page(found, "ResourceTagMappingList", PaginationToken)
+
+
+def _check(iam: FakeIam, *, sts=None, account=None, tagging: FakeTagging | None = None):
     sessions = []
+    tagging_sessions = []
 
     def factory(session):
         sessions.append(session)
         return iam
 
+    def tag_factory(session):
+        tagging_sessions.append(session)
+        return tagging if tagging is not None else FakeTagging()
+
     result = check_connection(account or _account(), sts=sts or FakeSts(), broker_principal_arn=BROKER,
-                              session_name="cpc-connect-check", region="ap-northeast-2", iam_factory=factory)
+                              session_name="cpc-connect-check", region="ap-northeast-2", iam_factory=factory,
+                              tagging_factory=tag_factory)
+    sessions.extend(("tagging", s) for s in tagging_sessions)
     return result, sessions
 
 
@@ -420,9 +469,14 @@ def test_unreadable_trust_document_is_a_finding():
 # ---- 결과 ----
 
 def test_ok_requires_all_three_roles_checked_even_without_findings():
-    result = org_aws.ConnectionCheck(findings=(), checked_roles=("read", "delete"))
+    result = org_aws.ConnectionCheck(findings=(), checked_roles=("read", "delete"), tags_checked=True)
     assert not result.ok
-    assert org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES).ok
+    assert org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, tags_checked=True).ok
+
+
+def test_ok_requires_the_tag_key_check_to_finish():
+    assert not org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES).ok
+    assert not org_aws.ConnectionCheck(findings=(), checked_roles=org_aws.PURPOSES, tags_checked=False).ok
 
 
 def test_every_finding_code_is_declared_and_details_hide_secrets():
@@ -572,3 +626,126 @@ def test_deny_for_another_principal_or_plain_http_only_does_not_block():
     _statements(roles, "tag").append({"Effect": "Deny", "Principal": "*", "Action": "sts:AssumeRoleWithSAML"})
     result, _ = _check(FakeIam(roles))
     assert result.ok, result.findings
+
+
+# ---- 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22) ----
+
+CPC_RESOURCE = {f"{PREFIX}owner": "student-0001", "provision-id": "plan-abc", "env": "test", "expires": "2030-01-01",
+                "keep": "no", "delete-lock": "x", "Name": "web"}
+
+
+def _tag_codes(result):
+    return [(f.code, f.detail) for f in result.findings if f.code.startswith("tag_")]
+
+
+def test_empty_account_passes_and_marks_tags_checked():
+    tagging = FakeTagging()
+    result, sessions = _check(FakeIam(_template_roles()), tagging=tagging)
+    assert result.ok and result.tags_checked
+    assert tagging.calls == [("get_tag_keys", "")]
+
+
+def test_service_and_student_resources_with_owner_are_not_conflicts():
+    tagging = FakeTagging([CPC_RESOURCE, {f"{PREFIX}owner": "student-0002", "Name": "mine"}])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    assert result.ok, result.findings
+
+
+@pytest.mark.parametrize("key", ["env", "provision-id", "expires", "keep", "delete-lock"])
+def test_watched_key_without_owner_is_a_conflict(key):
+    tagging = FakeTagging([{key: "prod", "Name": "theirs"}, {key: "x"}, CPC_RESOURCE])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    assert not result.ok and result.tags_checked
+    conflicts = [f for f in result.findings if f.code == "tag_key_conflict"]
+    assert len(conflicts) == 1
+    assert f"`{key}`" in conflicts[0].detail and "2개" in conflicts[0].detail
+    assert ACCT not in conflicts[0].detail and "arn:" not in conflicts[0].detail
+
+
+def test_watched_key_case_variants_are_conflicts_too():
+    tagging = FakeTagging([{"Env": "prod"}, {"PROVISION-ID": "p"}])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    keys = sorted(f.detail.split("`")[1] for f in result.findings if f.code == "tag_key_conflict")
+    assert keys == ["Env", "PROVISION-ID"]
+    assert not result.ok
+
+
+def test_owner_key_must_match_exactly_to_count_as_ours():
+    tagging = FakeTagging([{"env": "prod", f"{PREFIX.upper()}OWNER": "student-0001"}])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    keys = sorted(f.detail.split("`")[1] for f in result.findings if f.code == "tag_key_conflict")
+    assert keys == [f"{PREFIX.upper()}OWNER", "env"]          # 대소문자만 다른 owner 키도 감시 키라 함께 걸린다
+    assert {f.code for f in result.findings} == {"tag_key_conflict"}
+
+
+def test_other_keys_are_not_checked():
+    tagging = FakeTagging([{"Name": "x", "team": "a", "environment": "prod", "owner": "kim"}])
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    assert result.ok
+    assert [c for c in tagging.calls if c[0] == "get_resources"] == []
+
+
+def test_paged_tag_responses_are_followed_to_the_end():
+    tagging = FakeTagging([{"env": f"e{n}"} for n in range(5)] + [{"zz-key": "v"}], page_size=2)
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    conflicts = [f for f in result.findings if f.code == "tag_key_conflict"]
+    assert len(conflicts) == 1 and "5개" in conflicts[0].detail
+    assert result.tags_checked
+
+
+def test_endless_paging_means_the_check_is_incomplete():
+    result, _ = _check(FakeIam(_template_roles()), tagging=FakeTagging([{"Name": "x"}], endless=True))
+    assert [f.code for f in result.findings] == ["tag_check_incomplete"]
+    assert not result.ok and not result.tags_checked
+
+
+@pytest.mark.parametrize("error", [
+    ClientError({"Error": {"Code": "AccessDeniedException", "Message": ACCT}}, "GetTagKeys"),
+    ClientError({"Error": {"Code": "ThrottlingException", "Message": ACCT}}, "GetTagKeys"),
+    EndpointConnectionError(endpoint_url="https://tagging.ap-northeast-2.amazonaws.com"),
+])
+def test_tag_api_errors_mean_unverified(error):
+    result, _ = _check(FakeIam(_template_roles()), tagging=FakeTagging(error=error))
+    assert [f.code for f in result.findings] == ["tag_check_incomplete"]
+    assert not result.ok and not result.tags_checked
+    assert ACCT not in result.findings[0].detail
+
+
+@pytest.mark.parametrize("override", [
+    {"keys_override": {"TagKeys": "env"}},
+    {"keys_override": {"TagKeys": ["env", 3]}},
+    {"keys_override": {"Keys": []}},
+    {"mapping_override": {"ResourceTagMappingList": [{"ResourceARN": "a"}], "PaginationToken": ""}},
+    {"mapping_override": {"ResourceTagMappingList": [{"Tags": [{"Key": "Name", "Value": "x"}]}], "PaginationToken": ""}},
+    {"mapping_override": {"ResourceTagMappingList": "x", "PaginationToken": ""}},
+    {"mapping_override": {"ResourceTagMappingList": [{"ResourceARN": "a", "Tags": [{"Key": "env", "Value": "p"}, {"Value": "x"}]}],
+                          "PaginationToken": ""}},
+])
+def test_unexpected_tag_response_shape_means_unverified(override):
+    tagging = FakeTagging([{"env": "prod"}], **override)
+    result, _ = _check(FakeIam(_template_roles()), tagging=tagging)
+    assert [f.code for f in result.findings] == ["tag_check_incomplete"]
+    assert not result.ok and not result.tags_checked
+
+
+def test_tag_check_runs_even_when_roles_mismatch():
+    roles = _template_roles()
+    roles["cpc-tag"]["Tags"] = []
+    result, _ = _check(FakeIam(roles), tagging=FakeTagging([{"env": "prod"}]))
+    codes = {f.code for f in result.findings}
+    assert {"version_tag_missing", "tag_key_conflict"} <= codes
+
+
+def test_tag_client_uses_the_read_session_in_the_checked_region():
+    result, sessions = _check(FakeIam(_template_roles()))
+    tag_sessions = [x[1] for x in sessions if isinstance(x, tuple)]
+    assert len(tag_sessions) == 1
+    assert tag_sessions[0].region == "ap-northeast-2"
+    assert tag_sessions[0].role_arn.endswith(":role/cpc-read")
+
+
+def test_assume_failure_does_not_call_the_tag_api():
+    tagging = FakeTagging([{"env": "prod"}])
+    result, _ = _check(FakeIam(_template_roles()), sts=FakeSts(error="AccessDenied"), tagging=tagging)
+    assert [f.code for f in result.findings] == ["assume_failed"]
+    assert tagging.calls == []
