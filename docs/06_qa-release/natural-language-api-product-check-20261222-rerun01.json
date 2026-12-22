@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "record_id": "natural-language-api-product-check-20261222-rerun01",
+  "purpose": "Record one authorized localhost product interpretation request and its verified usage without retaining input or response text.",
+  "run": {
+    "observed_at_utc": "2026-12-22T00:52Z",
+    "time_precision": "minute",
+    "source_time": "2026-12-22 09:52 KST",
+    "git_commit": "59de2ad48acb3cb5081d02943a7bcf4e6863c82f",
+    "product_requests": 1,
+    "retry_count": 0,
+    "redirect_count": 0,
+    "backend": "mock",
+    "deployment_or_aws_action_performed": false
+  },
+  "authorization": {
+    "basis": "User explicitly instructed to proceed with one new call in this session.",
+    "max_product_requests": 1,
+    "approval_reference_id": null
+  },
+  "provider": {
+    "api": "OpenAI Responses API",
+    "requested_model_id": "gpt-6-luna",
+    "provider_model_snapshot": null,
+    "model_snapshot_note": "A provider snapshot identifier was not retained; the usage ledger verifies the requested model ID only.",
+    "pricing_tier": "Standard",
+    "service_tier_parameter": "default",
+    "strict_schema": true,
+    "store": false,
+    "http_requests": {
+      "input_token_count": 1,
+      "generation": 1,
+      "total": 2
+    },
+    "model_id_version_recorded": "gpt-6-luna (requested and verified model ID; provider snapshot unavailable)"
+  },
+  "prompt_fingerprints": {
+    "synthetic_input_sha256": "6a397aedcffcf30d568490d544f752968b3cf98aff0ef4517aade5c2ca30f716",
+    "instructions_sha256": "106487cf6e9bd05ca41dc7ef0f5a0101a67e090d581356363de578fa3525fca9",
+    "prepared_prompt_sha256": "8a0615b536415412e881b0428dccdd337dd33a73e47a10d311bc67db84446a29",
+    "prepared_prompt_hash_definition": "SHA-256 over UTF-8 bytes of _INSTRUCTIONS + newline + ---USER_INPUT--- + newline + prepare_user_input(the synthetic service fixture). The raw text is not stored here."
+  },
+  "limits": {
+    "daily_budget_usd": 0.1,
+    "max_input_tokens": 4096,
+    "max_output_tokens": 64,
+    "reserved_max_cost_usd": 0.0004416
+  },
+  "product_response": {
+    "local_http_status": 200,
+    "intent": "start_deploy",
+    "hint": null,
+    "choices": [],
+    "response_body_bytes": 139,
+    "response_body_sha256": "19c1b69f13567c39297f45cbbadd60acd010c0e322cabbc6db70850b8a6c7100"
+  },
+  "usage": {
+    "dispatched": true,
+    "input_tokens": 367,
+    "output_tokens": 44,
+    "pricing_version": "openai-gpt-6-luna-standard-2026-12-22",
+    "unit_prices_usd_per_million_tokens": {
+      "input": 0.1,
+      "output": 0.5
+    },
+    "calculated_generation_cost_usd": "0.0000587",
+    "cost_formula": "367 * 0.10 / 1000000 + 44 * 0.50 / 1000000",
+    "input_token_count_request_cost_included": false,
+    "invoice_verified": false,
+    "pricing_source_url": "https://developers.openai.com/api/docs/models/gpt-6-luna"
+  },
+  "evidence": {
+    "ledger_sha256": "94819cf10465a3312c783f00fe9ca6b50ebe8fb3741cc967b5a424b29342aa43",
+    "ledger_bytes": 270,
+    "ledger_mode_observed": "0600",
+    "raw_api_response_sha256": "19c1b69f13567c39297f45cbbadd60acd010c0e322cabbc6db70850b8a6c7100",
+    "raw_response_artifact_name": "interpret-response-20261222-rerun01.json",
+    "detailed_report_name": "자연어-API-intent-정합성-20261222.md",
+    "raw_input_or_response_in_repository": false,
+    "provider_request_ids_in_repository": false,
+    "ledger_artifact_name": "usage-ledger.json"
+  },
+  "hypotheses": {
+    "preregistered": false,
+    "post_hoc": [
+      {
+        "id": "H1",
+        "claim": "One authorized localhost request returns HTTP 200 and records generation usage.",
+        "result": "supported"
+      },
+      {
+        "id": "H2",
+        "claim": "The single-deploy fixture is interpreted as start_deploy without choices.",
+        "result": "supported"
+      },
+      {
+        "id": "H3",
+        "claim": "The returned intent matches CPC's existing single-deploy response contract.",
+        "result": "supported for this fixture; not an independent gold-label evaluation"
+      }
+    ]
+  },
+  "limitations": [
+    "One synthetic input does not establish general intent accuracy or performance for other intents.",
+    "The CPC downstream backend was mock; no deployment, AWS, deletion, or operations action ran.",
+    "The provider model snapshot and invoice charge were not retained or independently checked.",
+    "The input-token-count endpoint cost, if any, is excluded from calculated_generation_cost_usd."
+  ]
+}

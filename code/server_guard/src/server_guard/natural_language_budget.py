@@ -31,7 +31,20 @@ class _Dispatched(TypedDict):
     dispatched: Literal[True]
 
 
-_Ledger = dict[str, dict[str, str | _Dispatched]]
+class _Usage(TypedDict):
+    model: str
+    input_tokens: int
+    output_tokens: int
+    calculated_cost_usd: str
+    pricing_version: str
+
+
+class _UsageDispatched(_Dispatched):
+    usage: _Usage
+
+
+_LedgerEntry = str | _Dispatched | _UsageDispatched
+_Ledger = dict[str, dict[str, _LedgerEntry]]
 
 
 class BudgetDenied(Exception):
@@ -48,13 +61,14 @@ class ModelBudget:
     max_output_tokens: int
     input_usd_per_million: Decimal
     output_usd_per_million: Decimal
+    pricing_version: str = "unversioned"
 
     def maximum_cost_usd(self) -> Fraction:
         caps = (self.max_input_tokens, self.max_output_tokens)
         rates = (self.input_usd_per_million, self.output_usd_per_million)
         if any(type(cap) is not int or cap <= 0 for cap in caps) or any(
             not isinstance(rate, Decimal) or not rate.is_finite() or rate <= 0 for rate in rates
-        ):
+        ) or not isinstance(self.pricing_version, str) or not self.pricing_version.strip():
             raise BudgetDenied("invalid_config")
 
         return self.cost_usd(self.max_input_tokens, self.max_output_tokens)
@@ -130,6 +144,39 @@ class NaturalLanguageBudget:
             entries[reservation.request_id] = {"cost": str(reservation.maximum_cost_usd), "dispatched": True}
             _write_ledger(path, ledger)
 
+    def record_usage(
+        self, reservation: Reservation, *, input_tokens: int, output_tokens: int, calculated_cost_usd: Fraction,
+    ) -> None:
+        """검증된 응답의 집계값만 원장에 더한다. 입력·응답 원문은 받지 않는다."""
+        if (
+            type(input_tokens) is not int or not 0 < input_tokens <= reservation.policy.max_input_tokens
+            or type(output_tokens) is not int or not 0 <= output_tokens <= reservation.policy.max_output_tokens
+            or not isinstance(calculated_cost_usd, Fraction)
+            or calculated_cost_usd <= 0 or calculated_cost_usd > reservation.maximum_cost_usd
+            or calculated_cost_usd != reservation.policy.cost_usd(input_tokens, output_tokens)
+        ):
+            raise BudgetDenied("invalid_request")
+        usage: _Usage = {
+            "model": reservation.model,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "calculated_cost_usd": str(calculated_cost_usd),
+            "pricing_version": reservation.policy.pricing_version,
+        }
+        # 응답이 UTC 자정을 넘겨도 예약한 날짜의 사용량을 기록한다.
+        # 전송 전 검사는 _dispatch_entry에서 현재 날짜를 계속 확인한다.
+        path = self._ledger_path()
+        with _locked_ledger(path) as (_, initialized, _):
+            ledger = _require_reservation(path, initialized, reservation)
+            entries = ledger[reservation.utc_day.isoformat()]
+            entry = entries[reservation.request_id]
+            if not isinstance(entry, dict) or entry.get("dispatched") is not True or "usage" in entry:
+                raise BudgetDenied("duplicate")
+            entries[reservation.request_id] = {
+                "cost": str(reservation.maximum_cost_usd), "dispatched": True, "usage": usage,
+            }
+            _write_ledger(path, ledger)
+
     def check_dispatch(self, reservation: Reservation) -> None:
         """계량 뒤 생성 직전에 같은 예약의 날짜와 차단 상태를 재확인한다."""
         with self._dispatch_entry(reservation) as (_, _, entries):
@@ -139,7 +186,7 @@ class NaturalLanguageBudget:
     @contextmanager
     def _dispatch_entry(
         self, reservation: Reservation,
-    ) -> Iterator[tuple[Path, _Ledger, dict[str, str | _Dispatched]]]:
+    ) -> Iterator[tuple[Path, _Ledger, dict[str, _LedgerEntry]]]:
         path = self._ledger_path()
         with _locked_ledger(path) as (_, initialized, blocked):
             day = self._utc_day()
@@ -234,9 +281,33 @@ def _require_reservation(path: Path, initialized: bool, reservation: Reservation
 def _stored_cost(entry: object) -> str:
     if isinstance(entry, str):
         return entry
-    if isinstance(entry, dict) and entry.keys() == {"cost", "dispatched"} and entry["dispatched"] is True:
+    if (
+        isinstance(entry, dict)
+        and entry.keys() in ({"cost", "dispatched"}, {"cost", "dispatched", "usage"})
+        and entry["dispatched"] is True
+    ):
         cost = entry["cost"]
         if isinstance(cost, str):
+            if "usage" in entry:
+                usage = entry["usage"]
+                expected_keys = {"model", "input_tokens", "output_tokens", "calculated_cost_usd", "pricing_version"}
+                if not isinstance(usage, dict) or usage.keys() != expected_keys:
+                    raise ValueError("Invalid usage record")
+                if (
+                    not isinstance(usage["model"], str) or not usage["model"].strip()
+                    or type(usage["input_tokens"]) is not int or usage["input_tokens"] <= 0
+                    or type(usage["output_tokens"]) is not int or usage["output_tokens"] < 0
+                    or not isinstance(usage["pricing_version"], str) or not usage["pricing_version"].strip()
+                    or not isinstance(usage["calculated_cost_usd"], str)
+                ):
+                    raise ValueError("Invalid usage record")
+                try:
+                    calculated = Fraction(usage["calculated_cost_usd"])
+                    reserved = Fraction(cost)
+                except (ValueError, ZeroDivisionError) as exc:
+                    raise ValueError("Invalid usage cost") from exc
+                if str(calculated) != usage["calculated_cost_usd"] or calculated <= 0 or calculated > reserved:
+                    raise ValueError("Invalid usage cost")
             return cost
     raise ValueError("Invalid reservation entry")
 
