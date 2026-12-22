@@ -1,4 +1,4 @@
-"""04 운영 화면의 응답 매핑(`frontend/src/pages/Ops/mapApiToOpsData.ts`)이 「먼저 볼 것」을 옮기는지 — 화면 시험 도구가 없어 Node의 타입 제거 실행으로 매핑 함수만 직접 부른다.
+"""04 운영 화면의 응답 매핑(`frontend/src/legacy/pages/Ops/mapApiToOpsData.ts`)이 「먼저 볼 것」을 옮기는지 — 화면 시험 도구가 없어 Node의 타입 제거 실행으로 매핑 함수만 직접 부른다.
 
 불변 조건: 주의 목록이 없는 옛 서버 응답에도 깨지지 않고, 그때는 「주의 없음」이 아니라 「확인 못 함」으로 보인다(fail-closed).
 Node가 없거나 `.ts` 파일의 타입 제거 실행을 지원하지 않으면(22.6 미만) 건너뛴다.
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-MAPPER = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Ops" / "mapApiToOpsData.ts"
+MAPPER = Path(__file__).resolve().parents[3] / "frontend" / "src" / "legacy" / "pages" / "Ops" / "mapApiToOpsData.ts"
 NODE = shutil.which("node")
 STRIP_TYPES = ("--experimental-strip-types", "--no-warnings")
 MIN_NODE = (22, 6)                              # `.ts` 파일의 타입 제거 실행이 들어온 판
