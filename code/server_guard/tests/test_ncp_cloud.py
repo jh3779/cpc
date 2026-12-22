@@ -636,7 +636,6 @@ def test_what_the_adapter_cannot_do_is_an_error_not_an_empty_answer():
     cloud, fake, _ = make()
     now = datetime(2026, 12, 21, tzinfo=timezone.utc)
     for call in (lambda: cloud.start("1"), lambda: cloud.set_tag("1", "k", "v"), lambda: cloud.create(object()),
-                 lambda: cloud.start_restore_check("1"), lambda: cloud.restore_check_status("t"),
                  lambda: cloud.lookup_events(now), lambda: cloud.attach_events("1", now),
                  lambda: cloud.delete_calls("1", "instance", now), lambda: cloud.recycle_bin_rules(),
                  lambda: cloud.create_db_snapshot("x"), lambda: cloud.start_db_restore_check("x")):
@@ -835,17 +834,15 @@ def test_a_start_after_the_approval_denies_a_stopped_server_and_an_unchanged_one
     assert not fake.mutations
 
 
-def test_a_backup_that_cannot_be_restore_checked_holds_the_delete():
+def test_a_backup_that_cannot_be_restore_checked_does_not_let_the_delete_through():
     fake = FakeNcp()
     cloud = _tagged(fake)
     fake.storages["6"] = storage(6, name="sg-free")
-    fake.snaps["900"] = snapshot(900, name="sg-snap", volume=6, created="2026-12-21T11:50:00+0900")      # 콘솔에서 미리 만든 스냅샷
+    fake.snaps["900"] = snapshot(900, name="sg-snap", volume=6, created="2026-12-21T11:50:00+0900")      # 콘솔에서 미리 만든 스냅샷 — 하이퍼바이저·볼륨 유형·크기 정보가 없다
     v = BackupVerifier(cloud, lambda: NOW)
-    with pytest.raises(NotSupported):
-        v.request("6")                                                              # 복원 검사를 시작할 수 없다
+    assert v.request("6") == "900"                                                  # 복원 확인은 시작되지만, 확인할 수 없는 스냅샷은 만들지 않고 실패로 끝난다
     d = _gate(cloud, "6", v)
-    # 복원 검사가 한 번도 시작되지 않았으니 「복원 결과 없음」 = 보류다. (이전 판은 가짜가 스냅샷 번호 필터를 무시해 `collection_failed`가 났다 — 엉뚱한 이유였다.)
-    assert d.verdict is Verdict.HOLD and d.code == "restore_pending" and not fake.mutations
+    assert d.verdict is Verdict.DENY and d.code == "restore_failed" and not fake.mutations      # 복원 검사 실패 = 삭제 거부, 바꾸는 호출은 한 번도 나가지 않았다
 
 
 def test_a_volume_return_protection_is_invisible_to_the_gate_but_the_adapter_still_refuses():

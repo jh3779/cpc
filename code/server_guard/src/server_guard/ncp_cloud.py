@@ -5,9 +5,9 @@
 (이름: 문서는 서명 헤더를 `x-ncp-apigw-signature-v2`라 하고 공개 Python SDK는 `-v1`을 쓴다 — 문서 쪽을 따랐다 ⬜.)
 
 지원하는 종류: 서버(`instance`)·블록 스토리지(`volume`)·블록 스토리지 스냅샷(`snapshot`). 그 밖(공인 IP·NIC·NAS·이미지·DB·로그 그룹·함수)은 없다.
-바꾸는 호출은 서버 **중지·반납**, 블록 스토리지 **삭제**, 블록 스토리지 스냅샷 **삭제**, **태그 더하기**(`set_tag`, `tag_writer`를 받았을 때만)뿐이다. 시작·스냅샷 만들기·만들기·복원 검사는 `NotSupported`다 —
-스냅샷 만들기·복원은 API 이름·파라미터는 문서에 있으나(`createBlockStorageSnapshotInstance`·`createBlockStorageInstance`의 `blockStorageSnapshotInstanceNo`),
-**태그를 만들 때 지정할 수 없고**(Resource Manager POST로 따로 붙여야 하며 NRN이 필요하다) 복원은 KVM 구성 파라미터·비용이 확인되지 않았다 ⬜ — 게이트는 만드는 쪽에 항상 태그를 싣는다.
+바꾸는 호출은 서버 **중지·반납**, 블록 스토리지 **삭제**, 블록 스토리지 스냅샷 **만들기·삭제**, 복원 확인의 **임시 블록 스토리지 만들기**(`start_restore_check`, 곧바로 지운다), **태그 더하기**(`set_tag`, `tag_writer`를 받았을 때만)뿐이다. 서버 시작·자원 만들기는 `NotSupported`다 — 스냅샷 만들기·복원 확인은 모의 시험까지만 했고 실호출은 아직 없다(문서 기준 2026-12-22) ⬜.
+스냅샷 만들기·복원의 API 이름·파라미터는 문서에 있다(`createBlockStorageSnapshotInstance`·`createBlockStorageInstance`의 `blockStorageSnapshotInstanceNo`),
+**스냅샷에는 태그를 만들 때 지정할 수 없어** 백업 증명은 설명 필드에 싣고(`_proof_encode`), 복원 확인은 KVM만 한다(XEN은 서버 번호가 필수) — 판정 깊이는 `shallow`이고 비용은 확인되지 않았다 ⬜. 게이트는 만드는 쪽에 항상 태그를 싣는다.
 태그를 쓰는 호출은 정리 범위(`env=test`)를 정하므로 잘못 붙이면 범위가 넓어진다 — 그래서 더하기만 하고 덮어쓰지 않는다(아래 알려진 한계).
 
 안전 규칙(GCP 어댑터와 같은 구조, DEC-006 보탬 3 — 우리가 만들지 않은 계정)
@@ -335,6 +335,9 @@ _PROOF_KEYS = frozenset({INSTANCE_TAG, STARTED_TAG, "cleanup-request-id"})
 _PROOF_VALUE_MAX = 128
 _DESC_MAX_BYTES = 900                                    # 문서: 0~1000바이트 — 여유를 둔다
 SNAPSHOT_NAME_PREFIX = "sg-bk-"
+RESTORE_NAME_PREFIX = "sg-rc-"                           # 복원 확인의 임시 볼륨 이름(`sg-` 가드를 통과해야 우리가 다시 지울 수 있다)
+_ZONE_OK = re.compile(r"[A-Za-z0-9-]{2,20}")
+_VOLUME_TYPES = frozenset({"SSD", "HDD", "CB1", "FB1"})
 STOP_EVENT_NAME = "Shutdown Server Instance"             # 2026-12-22 관측: 콘솔·API가 같은 이름이다. 서버 안에서 끈 경우에는 기록이 없다
 
 
@@ -423,6 +426,14 @@ class NcpCloud:
         self._tag_source = tag_source
         self._tag_writer = tag_writer
         self._activity_source = activity_source
+        self._checks: dict[str, RestoreCheck] = {}         # 복원 확인 결과(이 객체 안에서만 산다 — AWS 어댑터와 같다)
+        self._leftovers: list[str] = []
+
+    @property
+    def restore_leftovers(self) -> list[str]:
+        """복원 확인이 만들었지만 **지워진 것을 확인하지 못한** 임시 볼륨의 번호(번호를 알 수 없으면 `name:<이름>`). 과금되므로 사람이 콘솔에서 확인해 지운다.
+        비어 있지 않으면 해당 확인은 성공이 아니라 실패로 끝났다. 복사본을 돌려준다."""
+        return list(self._leftovers)
 
     def __repr__(self) -> str:
         return f"NcpCloud(region={self.cfg.region!r})"
@@ -831,10 +842,123 @@ class NcpCloud:
         return str(no)
 
     def start_restore_check(self, snapshot_id: str) -> str:
-        raise NotSupported("restore_check")
+        """얕은 복원 확인(`shallow`, 실호출 ⬜ — 문서 기준 2026-12-22): 완료된 스냅샷에서 **서버에 붙이지 않는 임시 볼륨**을 만들어 보고, 만들어지면 지우고, 사라진 것까지 확인한다.
+        끝까지 이 호출 안에서 한다(AWS 어댑터와 같다) — 지우지 못한 임시 볼륨이 남는 길을 줄이려는 것이다. 결과는 `restore_check_status`로 읽는다.
+        확인할 수 없는 것이 하나라도 있으면(스냅샷 상태·이름·하이퍼바이저·볼륨 유형·크기·원본 볼륨의 존) **만들지 않고** 실패로 돌린다. 내용 검사는 하지 않는다 — 판정 깊이는 `shallow`다."""
+        tid = f"ncp-rc-{len(self._checks) + 1}"
+        self._checks[tid] = self._restore_check(snapshot_id)
+        return tid
 
     def restore_check_status(self, task_id: str) -> RestoreCheck:
-        raise NotSupported("restore_check")
+        if task_id not in self._checks:
+            raise NotFound(task_id)
+        return self._checks[task_id]
+
+    def _restore_check(self, snapshot_id: str) -> RestoreCheck:
+        def fail(reason: str) -> RestoreCheck:
+            return RestoreCheck("FAILED", "shallow", reason)
+
+        # ① 만들기 전 확인 — 모두 읽기다. 하나라도 모르면 만들지 않는다.
+        try:
+            d = self._guarded("snapshot", snapshot_id)
+        except NotFound:
+            return fail("snapshot_missing")
+        except AccessDenied:
+            return fail("snapshot_name_guard")
+        except CloudError:
+            return fail("snapshot_unreadable")
+        if _code(d, "blockStorageSnapshotInstanceStatus") != "CREAT" or _code(d, "blockStorageSnapshotInstanceOperation") != "NULL":
+            return fail("snapshot_not_completed")
+        if _code(d, "hypervisorType") != "KVM":
+            return fail("hypervisor_unsupported")                  # XEN은 만들 때 서버 번호가 필수라 붙이지 않는 확인을 할 수 없다(문서)
+        vtype = _code(d, "blockStorageVolumeType")
+        if vtype not in _VOLUME_TYPES:
+            return fail("volume_type_unknown")
+        try:
+            raw = d.get("blockStorageSnapshotVolumeSize")
+            _gb(raw)                                               # 모양 검사(숫자·유한·음수 아님)
+            size_bytes = int(raw)
+        except (CloudError, TypeError, ValueError):
+            return fail("size_unknown")
+        if size_bytes <= 0:
+            return fail("size_unknown")
+        gib = -(-size_bytes // (1 << 30)) if size_bytes >= (1 << 30) else 1       # 문서: 바이트. 올림해 스냅샷 이상으로 잡는다(`_gb`의 단위 ⬜는 여기서 피한다)
+        size = max(10, -(-gib // 10) * 10)                         # 문서: 10GB 단위
+        original = str(d.get("originalBlockStorageInstanceNo", "") or "")
+        try:
+            zone = str(self._raw("volume", original).get("zoneCode", "") or "")
+        except CloudError:
+            return fail("zone_unknown")                            # 존을 원본 볼륨에서 읽는다 — 없으면 어디에 만들지 모른다
+        if not _ZONE_OK.fullmatch(zone):
+            return fail("zone_unknown")
+
+        # ② 임시 볼륨 만들기 — 여기서부터는 만든 것을 지우려 한다
+        stamp = datetime.fromtimestamp(self._clock(), tz=timezone.utc).strftime("%y%m%d%H%M%S")
+        name = f"{RESTORE_NAME_PREFIX}{snapshot_id[-8:]}-{stamp}"  # 문서: 3~30자 — 6+8+1+12=27
+        params = {"zoneCode": zone, "blockStorageName": name, "blockStorageVolumeTypeCode": vtype, "blockStorageSize": size,
+                  "blockStorageSnapshotInstanceNo": snapshot_id, "blockStorageDescription": "cpc restore check"}
+        reason = ""
+        volume_ids: list[str] = []
+        try:
+            body = self._get_body("createBlockStorageInstance", "createBlockStorageInstanceResponse", params, mutating=True)
+        except (AccessDenied, NotPermitted, ResourceInUse):
+            return fail("create_rejected")                         # 서비스가 읽을 수 있는 코드로 거절했다 — 만들어지지 않았다
+        except CloudError:
+            body = None                                            # 나갔을 수 있다 — 아래에서 이름으로 찾는다
+        if body is not None:
+            rows = body.get("blockStorageInstanceList")
+            row = rows[0] if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) else {}
+            no = row.get("blockStorageInstanceNo")
+            if isinstance(no, str) and _ID.fullmatch(no) and row.get("blockStorageName") == name:
+                volume_ids = [no]
+        if not volume_ids:
+            reason = "create_unknown"                              # 응답이 우리 볼륨 하나로 읽히지 않는다 — 성공으로 읽지 않고, 이름으로 찾아 지운다
+            try:
+                volume_ids = [str(r["blockStorageInstanceNo"]) for r in self._raw_list("volume") if r.get("blockStorageName") == name]
+            except CloudError:
+                self._leftovers.append(f"name:{name}")             # 만들어졌는지·번호가 무엇인지 모른다 — 이름만 남긴다
+                return fail("temp_volume_left")
+
+        # ③ 확인한 뒤 지운다
+        ok = True
+        for vid in volume_ids:
+            if not reason:
+                try:
+                    self._wait("volume", vid, self._temp_volume_ready)
+                except CloudError:
+                    reason = "restore_timeout"                     # 시간 안에 안 만들어졌다 — 그래도 지우려 한다
+            if not self._discard_temp_volume(vid):
+                self._leftovers.append(vid)
+                ok = False
+        if not ok:
+            return fail("temp_volume_left")
+        return fail(reason) if reason else RestoreCheck("SUCCEEDED", "shallow", "")
+
+    @staticmethod
+    def _temp_volume_ready(d: dict[str, Any] | None) -> bool:
+        try:
+            return d is not None and _code(d, "blockStorageInstanceStatus") == "CREAT" and _idle(d, "blockStorageInstanceOperation")
+        except CloudUnavailable:
+            return False
+
+    def _discard_temp_volume(self, vid: str) -> bool:
+        """임시 볼륨을 지우고 사라진 것을 확인하면 참. 지우는 호출은 한 번만 보내고 다시 보내지 않는다(`delete`가 보호·상태를 먼저 확인한다)."""
+        gone = False
+
+        def deletable(d: dict[str, Any] | None) -> bool:
+            nonlocal gone
+            if d is None:
+                gone = True
+                return True
+            return self._temp_volume_ready(d)
+
+        try:
+            self._wait("volume", vid, deletable)                   # 만드는 중에는 지우지 않는다(문서: 진행 중 작업이 있으면 조작 불가)
+            if not gone:
+                self.delete(vid, "volume")
+        except CloudError:
+            return False
+        return True
 
     def lookup_events(self, since: datetime, until: datetime | None = None, names: Iterable[str] | None = None) -> list[Any]:
         raise NotSupported("lookup_events")                # Cloud Activity Tracer 연결은 하지 않았다 ⬜
