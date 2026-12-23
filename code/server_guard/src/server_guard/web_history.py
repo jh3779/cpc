@@ -75,7 +75,7 @@ def summarize_deployments(events: Iterable[DeploymentEvent]) -> list[DeploymentS
     first_at: dict[str, str] = {}
     summaries: dict[str, DeploymentSummary] = {}
     for row in events:
-        if row.plan_id == "ops-view":
+        if row.plan_id == "ops-view" or "<ACCT>" in row.plan_id:  # 과거 기록에서 원래 ID를 추측하지 않는다
             continue
         first_at.setdefault(row.plan_id, row.at)
         if row.created_resources:

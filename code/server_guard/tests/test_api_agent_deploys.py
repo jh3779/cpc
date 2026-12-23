@@ -1,4 +1,4 @@
-"""배포 목록 API는 가짜 기록 저장소로만 시험한다."""
+"""배포 목록 API와 로컬 SQLite 기록의 연동 시험."""
 from types import SimpleNamespace
 
 import pytest
@@ -166,3 +166,41 @@ def test_api_reads_sqlite_without_changing_deployment_history(site, tmp_path, mo
     row, = response.json()["deploys"]
     assert (row["plan_id"], row["project"], row["status"]) == ("plan-shop", "shop", "removed")
     assert path.read_bytes() == before
+
+
+def test_account_shaped_project_keeps_owned_plan_id(site, tmp_path, monkeypatch):
+    from datetime import datetime
+
+    from server_guard.designer import design_to_plan
+    from server_guard.web_history import HistoryStore
+
+    api, client, _ = site
+    project = "shop-111111111111"
+    design = {"project": project, "access": "none", "resources": [
+        {"kind": "log_group", "params": {"retention_days": 14}}]}
+    result = design_to_plan({"project": project, "kind": "web_app", "needs": {}}, design, now=datetime(2026, 12, 13),
+                            owner="test", purpose="test", run_id="abcdef123456")
+    assert result.ok, result
+    plan_id = result.plan.plan_id
+    user = User(1, "test-user")
+    auth = WebAuth(enabled=True, db_path=tmp_path / "auth.db")
+    auth.set_owner(plan_id, user)
+    monkeypatch.setattr(api, "AUTH", SimpleNamespace(
+        enabled=True, public_host="localhost", public_origin="http://localhost",
+        user_for=lambda cookie: user, owns=auth.owns))
+    history = HistoryStore(tmp_path / "history.db")
+    monkeypatch.setattr(api, "HISTORY", history)
+    for key in (plan_id, f"plan-{project}-202612120000-fedcba"):
+        history.record("design", mode="engine", project=project, plan_id=key, github_id=1)
+        history.record("deploy", mode="engine", plan_id=key, github_id=1, status="created",
+                       detail={"status": "created", "created": ["i-demo"]})
+    response = client.get(ROUTE)
+    assert "111111111111" not in response.text
+    row, = response.json()["deploys"]
+    selected = row["plan_id"]
+    assert selected == plan_id
+    assert row["project"] == "shop-<ACCT>"
+    api.BACKEND.deploy = None
+    assert client.get("/api/deploy/teardown", params={"plan_id": selected}).status_code == 409
+    request = SimpleNamespace(state=SimpleNamespace(user=user))
+    api._ops_plan(request, selected)
