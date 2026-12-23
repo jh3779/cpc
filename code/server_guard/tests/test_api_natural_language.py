@@ -251,7 +251,10 @@ def test_configured_login_origin_controls_local_only_activation(site, configure,
         user_for=lambda cookie: User(123, "fake-user"),
     ))
     setup()
-    assert post(client).json() == unclear(DISABLED)
+    assert post(client).status_code == 403
+    response = post(client, headers={"Host": "external.example", "Origin": "https://external.example"})
+    assert response.status_code == 200
+    assert response.json() == unclear(DISABLED)
     assert not requests and not ledger_path.exists()
 
 
