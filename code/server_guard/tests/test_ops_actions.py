@@ -585,7 +585,7 @@ def test_retention_is_offered_only_where_the_permission_policy_allows_it(monkeyp
     monkeypatch.setattr(api.BACKEND.cleanup, "allow", lambda item, resource: item.action != RETENTION_ACTION)   # 삭제는 되고 보존 기간은 안 되는 정책
     assert actions(c)["retention_targets"] == []
     r = act(c, "retention", gid)
-    assert r.status_code == 409 and wb.OPS_CODE_KO["policy_not_allowed"] in r.json()["detail"]
+    assert r.status_code == 409 and r.json()["detail"] == wb.OPS_NOT_RETENTION_TARGET
     assert fake_of().get(gid).retention_days is None
 
 
@@ -596,7 +596,7 @@ def test_a_group_that_can_no_longer_be_read_is_neither_offered_nor_written(monke
     writes = retention_writes(monkeypatch)
     assert actions(c)["retention_targets"] == []
     r = act(c, "retention", gid)
-    assert r.status_code == 409 and wb.OPS_CODE_KO["target_unavailable"] in r.json()["detail"] and writes == [] and no_approval_was_issued()
+    assert r.status_code == 409 and r.json()["detail"] == wb.OPS_NOT_RETENTION_TARGET and writes == [] and no_approval_was_issued()
 
 
 def test_a_retention_reports_what_the_cloud_says_now(monkeypatch):
@@ -674,3 +674,38 @@ def test_ops_rechecks_membership_after_listing(monkeypatch, verb, tag, value):
     assert events_for(rid) == before
     for field in ("stoppable", "restartable", "retention_targets", "cleanup_candidates"):
         assert rid not in ids(actions(c)[field])
+
+
+def test_log_group_membership_is_not_disclosed(monkeypatch):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    fake_of().set_tag(gid, "provision-id", "plan-elsewhere")
+    foreign = act(c, "retention", gid)
+    fake_of().human_delete(gid)
+    missing = act(c, "retention", gid)
+    assert foreign.status_code == missing.status_code == 409
+    assert foreign.content == missing.content
+    assert writes == [] and no_approval_was_issued()
+
+
+@pytest.mark.parametrize("verb", ["stop", "start"])
+def test_ops_rechecks_plan_on_last_power_read(monkeypatch, verb):
+    from server_guard import pipeline
+    c = client(monkeypatch)
+    rid = the_idle_server(c)
+    if verb == "start":
+        assert act(c, "stop", rid).json()["ok"]
+    fake = fake_of()
+    before = fake.get(rid).state
+    name = "execute_start" if verb == "start" else "execute_stop_traced"
+    execute = getattr(pipeline, name)
+
+    def change_plan(*args, **kwargs):
+        fake.set_tag(rid, "provision-id", "plan-elsewhere")
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, name, change_plan)
+    monkeypatch.setattr(fake, verb, lambda *a, **kw: pytest.fail("plan changed"))
+    assert act(c, verb, rid).json()["outcome"] == "DENIED"
+    assert fake.get(rid).state == before

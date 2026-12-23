@@ -279,6 +279,7 @@ class Pipeline:
     # 요청 ID 앞부분. 의도 파일을 실행 사이에 이어 쓰는 경로(실제 AWS `l2_demo`, MCP `--intents`)는 실행마다 다른 값을 줘야
     # 지난 실행의 `req-0001`과 새 요청이 겹쳐 `approval_reused`로 막히지 않는다(#161 자동 리뷰). 기본 "req"는 메모리 기록용.
     request_prefix: str = "req"
+    expected_plan_id: str | None = None
 
     # -- 도우미 --
     def _rec(self, item: Item, outcome: str, code: str = "", detail: str = "") -> StepResult:
@@ -568,11 +569,11 @@ class Pipeline:
         if it.action == "stop":                                                              # 5a. 중지(되돌릴 수 있음)
             code = stop_denial(self.cloud, resource_id=it.resource_id, approver=who, approvers=self.approvers,
                                req_resource_id=req.resource_id, req_action=req.action, issued_at=req.issued_at,
-                               expires_at=req.expires_at, now=self.clock.now(), opt_in=opted_in)   # 중지 직전 재확인(보안-2)
+                               expires_at=req.expires_at, now=self.clock.now(), opt_in=opted_in, expected_plan_id=self.expected_plan_id)   # 중지 직전 재확인(보안-2)
             if code:
                 self.audit.append("denied", request_id=req.request_id, resource_id=it.resource_id, code=code)
                 self._rec(it, "DENIED", code); return
-            call = execute_stop_traced(self.cloud, it.resource_id)
+            call = execute_stop_traced(self.cloud, it.resource_id, expected_plan_id=self.expected_plan_id)
             out = call.outcome
             # 되돌리기는 이 기록(우리가 요청한 중지)만 근거로 쓴다. 이 기록을 저장하지 못하면 근거가 없을 뿐이라 되돌리지 못하는 쪽(안전 쪽)으로 실패한다
             # — 그래서 시작과 달리 호출 전 의도 기록을 두지 않는다(시험: test_start_path_security.test_a_lost_stop_record_fails_on_the_safe_side).
@@ -610,13 +611,13 @@ class Pipeline:
             return self._refused(it, decision, who, req)
         self.audit.append("approval_issued", request_id=req.request_id, resource_id=resource_id, actor=who, code=it.action)
         code = start_denial(self.cloud, resource_id=resource_id, approver=who, approvers=self.approvers, req_resource_id=req.resource_id,
-                            req_action=req.action, expires_at=req.expires_at, now=self.clock.now(), audit_entries=self.audit.entries)
+                            req_action=req.action, expires_at=req.expires_at, now=self.clock.now(), audit_entries=self.audit.entries, expected_plan_id=self.expected_plan_id)
         if code:
             self.audit.append("denied", request_id=req.request_id, resource_id=resource_id, code=code)
             return self._rec(it, "DENIED", code)
         # 호출 전에 의도를 먼저 남긴다: 저장하지 못하면 예외로 멈춰 시작하지 않고, 저장되면 그 뒤 결과 기록이 사라져도 이 서버는 「우리가 멈춘 서버」가 아니다
         self.audit.append(INTENT_EVENT, request_id=req.request_id, resource_id=resource_id, code=START_INTENT_CODE)
-        out = execute_start(self.cloud, resource_id)
+        out = execute_start(self.cloud, resource_id, expected_plan_id=self.expected_plan_id)
         self.audit.append(START_AUDIT_EVENTS[out], request_id=req.request_id, resource_id=resource_id, code=out)
         return self._rec(it, out, out)
 

@@ -1555,8 +1555,6 @@ class CleanupBackend:
         try:
             target = session.cloud.get(rid, kind)
         except CloudError:
-            if kind == "log_group":
-                reason += f" ({ops_reason('target_unavailable')})"
             raise WebActionError(409, reason) from None
         if target.tags.get("env") != "test" or target.tags.get("provision-id") != plan_id:
             raise WebActionError(409, reason)
@@ -1623,7 +1621,7 @@ class CleanupBackend:
             self._require_ops_target(s, resource_id, "log_group", OPS_NOT_RETENTION_TARGET)
             code = self._retention_refusal(s, resource_id)
             if code is not None:
-                raise WebActionError(409, f"{OPS_NOT_RETENTION_TARGET} ({ops_reason(code)})")
+                raise WebActionError(409, OPS_NOT_RETENTION_TARGET)
             self._guard()
             return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_retention(resource_id)))
 
@@ -1638,6 +1636,7 @@ class CleanupBackend:
         channel = _WebChannel()
         channel.approved, channel.approver = frozenset({resource_id}), approver
         p = dataclasses.replace(s.pipeline, channel=channel, proposer=_OnlyTargets(s.pipeline.proposer, {resource_id}),
+                                expected_plan_id=s.plan_id,
                                 approvers=frozenset({approver}), results=[])
         try:
             r = run(p)
@@ -1938,7 +1937,10 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
     backup_intents = state_dir / BACKUP_INTENTS_FILE
     DurableIntentLog(backup_intents)
     # ② 정리용 세션: 승인 표시·역할·MFA·계정·리전이 맞지 않으면 MFA 코드를 묻기 전에 예외로 멈춘다(서버가 뜨지 않는다)
-    cleanup_session = aws.create_session(aws.config_from_env(env), token_provider=token_provider, sts=sts, env=env)
+    # 운영자 설정으로 고정한다. 요청의 plan_id로 역할 범위를 넓히지 않는다.
+    power_plan = env.get("SERVER_GUARD_WEB_POWER_PLAN_ID", "")
+    cleanup_session = aws.create_session(aws.config_from_env(env), token_provider=token_provider, sts=sts, env=env,
+                                         web_power_plan=power_plan)
     cleanup_session.require_valid()
     backend = WebBackend("aws")
 
@@ -1947,8 +1949,14 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
         cleanup_session.require_valid()
         return Boto3Cloud(cleanup_session.region, session=cleanup_session.session), RealClock()
 
+    def web_allows(item: Item, resource: Any) -> bool:
+        if item.action in ("stop", "start"):
+            if not power_plan or resource.tags.get("provision-id") != power_plan:
+                return False
+        return v03_allows(item, resource)
+
     cleanup = CleanupBackend(cloud_and_clock, background=True, backup_poll=timedelta(seconds=15), backup_max_wait=timedelta(minutes=15),
-                             before_call=cleanup_session.require_valid, allow=v03_allows, audit=audit, intents_path=cleanup_intents,
+                             before_call=cleanup_session.require_valid, allow=web_allows, audit=audit, intents_path=cleanup_intents,
                              backup_intents_path=backup_intents, request_tag=backend.instance)
     deploy = DeployBackend(None, audit=audit, disabled_reason=AWS_DEPLOY_CLOSED)
     # ③ 요청을 받기 전에 지난 실행의 미완료 삭제·백업 호출을 확정한다(읽기만). 남은 것이 없으면 클라우드를 부르지 않는다.
