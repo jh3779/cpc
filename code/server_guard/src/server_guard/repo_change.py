@@ -2,6 +2,7 @@
 
 - 판정은 **바뀐 파일 경로만** 본다(모델 호출 없음). 문서로 확실한 것만 「문서」이고, 애매하면 「코드」로 센다 — 놓치는 쪽이 더 나쁘다.
 - 바뀐 파일을 다 못 받았거나(잘림) 이전 커밋을 비교할 수 없으면(강제 푸시 등) 「코드」로 센다.
+- GitHub 비교 상태가 `ahead`(이전 머리가 지금 머리의 조상)일 때만 경로로 판정한다. 갈라졌거나(`diverged`) 되돌아갔거나(`behind`) 모르는 상태이면 세 점 비교가 한쪽 갈래의 변화만 보여 줄 수 있어 「코드」로 센다.
 - 이 모듈은 읽기만 한다: `check_head_change`는 저장하지 않는다. 분석을 마친 쪽이 `RepoHeadStore.save`로 「본 머리」를 갱신한다
   (분석이 실패했는데 먼저 갱신해 버리면 다음에 변화를 놓친다).
 - 저장은 `repo_heads` 표(저장소·브랜치 → 마지막으로 본 머리 SHA, 본 시각). 팀 ERD에 없는 표라 jeong에게 알렸다.
@@ -16,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-from .web_github import RepoCompareSource, RepoError, RepoSource, valid_full_name
+from .web_github import RepoError, RepoSource, valid_full_name
 
 FIRST_SEEN = "first_seen"        # 이전에 본 머리가 없다 — 비교할 것이 없다
 UNCHANGED = "unchanged"          # 머리가 같다
@@ -108,12 +109,15 @@ def check_head_change(source: RepoSource, store: RepoHeadStore, full_name: str, 
     if compare is None:
         return HeadChange(CODE_CHANGED, current, previous, reason="바뀐 파일을 가져올 수 없는 소스라 코드 변경으로 센다")
     try:
-        paths, truncated = compare(full_name, previous, current, token=token)
+        comparison = compare(full_name, previous, current, token=token)
     except RepoError as exc:
         if exc.status in (404, 422):
             return HeadChange(CODE_CHANGED, current, previous, reason="이전 커밋을 비교할 수 없다(강제 푸시 등) — 코드 변경으로 센다")
         raise
-    if truncated:
+    paths = comparison.paths
+    if comparison.status != "ahead":
+        return HeadChange(CODE_CHANGED, current, previous, tuple(paths), f"두 커밋의 관계가 「이전 머리가 지금 머리의 조상」이 아니다(상태 {comparison.status or '모름'}) — 코드 변경으로 센다")
+    if comparison.truncated:
         return HeadChange(CODE_CHANGED, current, previous, tuple(paths), "바뀐 파일이 많아 다 받지 못했다 — 코드 변경으로 센다")
     kind = classify_paths(paths)
     reason = "바뀐 파일이 모두 문서다" if kind == DOCS_ONLY else ("바뀐 파일이 없다(커밋만 다르다) — 코드 변경으로 센다" if not paths else "문서가 아닌 파일이 바뀌었다")

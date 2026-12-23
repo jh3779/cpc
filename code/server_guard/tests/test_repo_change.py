@@ -34,8 +34,8 @@ class FakeOpener:
 
 
 class FakeSource:
-    def __init__(self, head=NEW, files=(), truncated=False, error: wg.RepoError | None = None):
-        self.head, self.files, self.truncated, self.error, self.compared = head, list(files), truncated, error, []
+    def __init__(self, head=NEW, files=(), truncated=False, error: wg.RepoError | None = None, status="ahead"):
+        self.head, self.files, self.truncated, self.error, self.status, self.compared = head, list(files), truncated, error, status, []
 
     def head_commit(self, full_name, branch, *, token):
         return self.head
@@ -44,7 +44,7 @@ class FakeSource:
         self.compared.append((base, head))
         if self.error:
             raise self.error
-        return list(self.files), self.truncated
+        return wg.Comparison(list(self.files), self.truncated, self.status)
 
 
 def _store(tmp_path, seen: str | None = OLD) -> rc.RepoHeadStore:
@@ -135,16 +135,16 @@ def test_a_store_that_cannot_open_raises_a_store_error(tmp_path):
 
 
 def test_the_compare_call_goes_only_to_the_fixed_github_address_and_reads_renames():
-    body = b'{"files":[{"filename":"docs/b.md","previous_filename":"docs/a.md"},{"filename":"src/x.py"}]}'
+    body = b'{"status":"ahead","files":[{"filename":"docs/b.md","previous_filename":"docs/a.md"},{"filename":"src/x.py"}]}'
     op = FakeOpener(body)
-    paths, truncated = wg.UrllibRepoSource(json_opener=op).changed_files("jh/shop", OLD, NEW, token=None)
-    assert paths == ["docs/b.md", "docs/a.md", "src/x.py"] and truncated is False
+    result = wg.UrllibRepoSource(json_opener=op).changed_files("jh/shop", OLD, NEW, token=None)
+    assert result.paths == ["docs/b.md", "docs/a.md", "src/x.py"] and result.truncated is False and result.status == "ahead"
     assert op.urls == [f"https://api.github.com/repos/jh/shop/compare/{OLD}...{NEW}?per_page=100"]
 
 
 def test_a_full_page_of_files_is_reported_as_possibly_truncated():
-    body = ("{\"files\":[" + ",".join('{"filename":"f%d.md"}' % i for i in range(wg.COMPARE_FILES_PER_PAGE)) + "]}").encode()
-    assert wg.UrllibRepoSource(json_opener=FakeOpener(body)).changed_files("jh/shop", OLD, NEW, token=None)[1] is True
+    body = ("{\"status\":\"ahead\",\"files\":[" + ",".join('{"filename":"f%d.md"}' % i for i in range(wg.COMPARE_FILES_PER_PAGE)) + "]}").encode()
+    assert wg.UrllibRepoSource(json_opener=FakeOpener(body)).changed_files("jh/shop", OLD, NEW, token=None).truncated is True
 
 
 @pytest.mark.parametrize("args", [("jh/shop", "main", NEW), ("jh/shop", OLD, "main"), ("../x", OLD, NEW), ("jh/shop", OLD, NEW[:-1])])
@@ -167,3 +167,56 @@ def test_a_missing_base_commit_on_github_surfaces_as_a_404_that_the_check_turns_
     with pytest.raises(wg.RepoError) as exc:
         wg.UrllibRepoSource(json_opener=FakeOpener(error=err)).changed_files("jh/shop", OLD, NEW, token=None)
     assert exc.value.status == 404
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://api.github.com/x", code, "x", Message(), None)
+
+
+def test_a_real_http_422_keeps_its_status_through_the_compare_call():
+    with pytest.raises(wg.RepoError) as exc:
+        wg.UrllibRepoSource(json_opener=FakeOpener(error=_http_error(422))).changed_files("jh/shop", OLD, NEW, token=None)
+    assert exc.value.status == 422
+
+
+def test_other_http_failures_still_become_a_bad_gateway_error_in_the_compare_call():
+    with pytest.raises(wg.RepoError) as exc:
+        wg.UrllibRepoSource(json_opener=FakeOpener(error=_http_error(500))).changed_files("jh/shop", OLD, NEW, token=None)
+    assert exc.value.status == 502
+
+
+@pytest.mark.parametrize("code", [404, 422])
+def test_an_http_error_from_github_ends_as_code_changed_through_the_real_source(tmp_path, code):
+    """가짜가 이미 바뀐 오류를 던지는 것이 아니라, 실제 소스의 HTTP 오류 변환을 지나 `code_changed`로 끝난다(#431 자동 리뷰 지적 1)."""
+    class Real(wg.UrllibRepoSource):
+        def head_commit(self, full_name, branch, *, token):
+            return NEW
+
+    src = Real(json_opener=FakeOpener(error=_http_error(code)))
+    result = rc.check_head_change(src, _store(tmp_path), "jh/shop", "main", token=None)
+    assert result.kind == rc.CODE_CHANGED and "비교할 수 없다" in result.reason
+
+
+@pytest.mark.parametrize("status", ["diverged", "behind", "identical", ""])
+def test_only_an_ahead_comparison_is_judged_by_paths_and_anything_else_counts_as_code(tmp_path, status):
+    """이전 갈래에 코드 변경이 있었는데 새 갈래는 문서만 바꾼 경우(강제 푸시)를 `docs_only`로 보지 않는다(#431 자동 리뷰 지적 2)."""
+    src = FakeSource(files=["README.md"], status=status)
+    result = rc.check_head_change(src, _store(tmp_path), "jh/shop", "main", token=None)
+    assert result.kind == rc.CODE_CHANGED and "조상" in result.reason
+
+
+def test_the_compare_status_is_read_from_the_response_and_a_missing_one_is_unknown():
+    body = b'{"status":"diverged","files":[{"filename":"README.md"}]}'
+    assert wg.UrllibRepoSource(json_opener=FakeOpener(body)).changed_files("jh/shop", OLD, NEW, token=None).status == "diverged"
+    body = b'{"files":[{"filename":"README.md"}]}'
+    assert wg.UrllibRepoSource(json_opener=FakeOpener(body)).changed_files("jh/shop", OLD, NEW, token=None).status == ""
+
+
+def test_a_diverged_history_through_the_real_source_is_not_docs_only(tmp_path):
+    class Real(wg.UrllibRepoSource):
+        def head_commit(self, full_name, branch, *, token):
+            return NEW
+
+    body = b'{"status":"diverged","files":[{"filename":"README.md"}]}'
+    result = rc.check_head_change(Real(json_opener=FakeOpener(body)), _store(tmp_path), "jh/shop", "main", token=None)
+    assert result.kind == rc.CODE_CHANGED

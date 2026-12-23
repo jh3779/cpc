@@ -114,8 +114,15 @@ class RepoSource(Protocol):
     def download(self, full_name: str, dest: Path, *, token: str | None, ref: str | None = None) -> None: ...
 
 
+@dataclass(frozen=True)
+class Comparison:
+    paths: list[str]                                 # 바뀐 파일(이름이 바뀐 파일은 옛 경로도)
+    truncated: bool                                  # 한 쪽 상한에 닿았다 — 더 있을 수 있다
+    status: str                                      # GitHub 비교 상태: `ahead`(이전 머리가 지금 머리의 조상)·`diverged`·`behind`·`identical`, 모르면 빈 문자열
+
+
 class RepoCompareSource(Protocol):
-    def changed_files(self, full_name: str, base: str, head: str, *, token: str | None) -> tuple[list[str], bool]: ...
+    def changed_files(self, full_name: str, base: str, head: str, *, token: str | None) -> Comparison: ...
 
 
 class UrllibRepoSource:
@@ -144,11 +151,14 @@ class UrllibRepoSource:
             return RepoError(404, "저장소나 계정을 찾지 못했어요(또는 접근 권한이 없어요)." + hint)
         return RepoError(502, f"GitHub가 요청을 처리하지 못했어요(HTTP {exc.code}).")
 
-    def _json(self, url: str, token: str | None) -> Any:
+    def _json(self, url: str, token: str | None, *, keep_status: frozenset[int] = frozenset()) -> Any:
+        """`keep_status`에 든 HTTP 상태는 502로 뭉개지 않고 그 숫자 그대로 `RepoError`로 올린다(비교 불가 422를 부른 쪽이 가려 쓰게)."""
         try:
             with self._json_opener.open(self._request(url, token), timeout=HTTP_TIMEOUT_S) as res:  # noqa: S310 — api.github.com 고정
                 raw = res.read(MAX_JSON_BYTES + 1)
         except urllib.error.HTTPError as exc:
+            if exc.code in keep_status:
+                raise RepoError(exc.code, f"GitHub가 요청을 처리하지 못했어요(HTTP {exc.code}).") from None
             raise self._http_error(exc, signed_in=bool(token)) from None
         except (urllib.error.URLError, OSError) as exc:
             raise RepoError(502, f"GitHub에 연결하지 못했어요({type(exc).__name__}).") from None
@@ -205,11 +215,11 @@ class UrllibRepoSource:
             raise RepoError(502, "GitHub가 커밋을 알려 주지 않았어요.")
         return sha
 
-    def changed_files(self, full_name: str, base: str, head: str, *, token: str | None) -> tuple[list[str], bool]:
-        """두 커밋 사이에 바뀐 파일 경로(이름이 바뀐 파일은 옛 경로도)와 「잘렸을 수 있음」 여부. `api.github.com` 고정, 커밋은 40자리만 받는다."""
+    def changed_files(self, full_name: str, base: str, head: str, *, token: str | None) -> Comparison:
+        """두 커밋 사이에 바뀐 파일 경로(이름이 바뀐 파일은 옛 경로도), 「잘렸을 수 있음」 여부, GitHub 비교 상태(`status`). `api.github.com` 고정, 커밋은 40자리만 받는다."""
         if not valid_full_name(full_name) or not _COMMIT.fullmatch(base or "") or not _COMMIT.fullmatch(head or ""):
             raise RepoError(400, "저장소 이름이나 커밋이 올바르지 않아요.")
-        data = self._json(f"{API_ROOT}/repos/{full_name}/compare/{base}...{head}?per_page={COMPARE_FILES_PER_PAGE}", token)
+        data = self._json(f"{API_ROOT}/repos/{full_name}/compare/{base}...{head}?per_page={COMPARE_FILES_PER_PAGE}", token, keep_status=frozenset({422}))
         files = data.get("files") if isinstance(data, dict) else None
         if not isinstance(files, list):
             raise RepoError(502, "GitHub 응답 형식이 예상과 달라요.")
@@ -220,7 +230,8 @@ class UrllibRepoSource:
             paths.append(item["filename"])
             if isinstance(item.get("previous_filename"), str):
                 paths.append(item["previous_filename"])
-        return paths, len(files) >= COMPARE_FILES_PER_PAGE
+        status = data.get("status") if isinstance(data.get("status"), str) else ""
+        return Comparison(paths, len(files) >= COMPARE_FILES_PER_PAGE, status)
 
     def download(self, full_name: str, dest: Path, *, token: str | None, ref: str | None = None) -> None:
         if not valid_full_name(full_name) or (ref is not None and not _COMMIT.fullmatch(ref)):
