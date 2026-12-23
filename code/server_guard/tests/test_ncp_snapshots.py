@@ -388,7 +388,7 @@ def test_executor_reconciles_a_late_snapshot_after_408_without_resending():
 
         def __call__(self, method, url, headers, timeout, body=None):
             status, data = super().__call__(method, url, headers, timeout, body)
-            if "/createBlockStorageSnapshotInstance" in url:
+            if "/createBlockStorageSnapshotInstance" in url and len(self.creates) == 1:
                 return 408, {}
             if "/getBlockStorageSnapshotInstanceList" in url and self.creates:
                 self.reads_after_create += 1
@@ -402,4 +402,61 @@ def test_executor_reconciles_a_late_snapshot_after_408_without_resending():
     cloud = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK)
     assert ensure_snapshot(cloud, "6", "req-late") == "700"
     assert fake.reads_after_create >= 2
+    assert len(fake.creates) == 1
+
+    assert ensure_snapshot(cloud, "6", "req-late") == "700"
+    assert ensure_snapshot(cloud, "6", "req-next") == "701"
+    assert len(fake.creates) == 2
+
+
+@pytest.mark.parametrize("evidence", ["missing", "wrong_request", "wrong_volume", "ambiguous", "no_request"])
+def test_unknown_create_still_blocks_new_request_without_unique_evidence(evidence):
+    cloud, fake = vol_world()
+    op = "createBlockStorageSnapshotInstance"
+    fake.fail[op] = (408, {})
+    with pytest.raises(CloudTimeout):
+        cloud.create_snapshot("6", {} if evidence == "no_request" else {"cleanup-request-id": "first"})
+    fake.fail.clear()
+    if evidence != "missing":
+        for no in ([700, 701] if evidence == "ambiguous" else [700]):
+            req = "other" if evidence == "wrong_request" else "first"
+            row = snapshot(no, volume=7 if evidence == "wrong_volume" else 6)
+            row["blockStorageSnapshotDescription"] = json.dumps({"cpc-proof": 1, "tags": {"cleanup-request-id": req}})
+            fake.snaps[str(no)] = row
+    with pytest.raises(CloudTimeout, match="previous_create_unknown"):
+        cloud.create_snapshot("6", {"cleanup-request-id": "next"})
+    assert sum(o == op for o, _ in fake.mutations) == 1
+
+
+def test_concurrent_reconciliation_allows_only_one_new_create(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    cloud, fake = vol_world()
+    op = "createBlockStorageSnapshotInstance"
+    fake.fail[op] = (408, {})
+    with pytest.raises(CloudTimeout):
+        cloud.create_snapshot("6", {"cleanup-request-id": "first"})
+    fake.fail.clear()
+    row = snapshot(699, volume=6)
+    row["blockStorageSnapshotDescription"] = json.dumps({"cpc-proof": 1, "tags": {"cleanup-request-id": "first"}})
+    fake.snaps["699"] = row
+    original = cloud.list_snapshots
+    barrier = Barrier(2, timeout=5)
+
+    def same_evidence(volume_id):
+        rows = original(volume_id)
+        barrier.wait()
+        return rows
+
+    def attempt(request):
+        try:
+            return cloud.create_snapshot("6", {"cleanup-request-id": request})
+        except CloudTimeout as exc:
+            return str(exc)
+
+    monkeypatch.setattr(cloud, "list_snapshots", same_evidence)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, ["next-a", "next-b"]))
+    assert sorted(results) == ["700", "previous_create_unknown"]
     assert len(fake.creates) == 1

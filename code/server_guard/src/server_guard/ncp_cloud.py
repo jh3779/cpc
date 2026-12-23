@@ -438,7 +438,7 @@ class NcpCloud(_ReadOnlyProbe):
         self._tag_writer = tag_writer
         self._activity_source = activity_source
         self._create_lock = threading.Lock()
-        self._pending_snapshots: set[str] = set()
+        self._pending_snapshots: dict[str, str | None] = {}  # None은 진행 중이거나 대조할 요청 ID가 없음
         self._pending_restores: set[str] = set()
         self._checks: dict[str, RestoreCheck] = {}         # 복원 확인 결과(이 객체 안에서만 산다 — AWS 어댑터와 같다)
         self._leftovers: list[str] = []
@@ -874,16 +874,43 @@ class NcpCloud(_ReadOnlyProbe):
         params: dict[str, Any] = {"originalBlockStorageInstanceNo": volume_id, "blockStorageSnapshotName": f"{SNAPSHOT_NAME_PREFIX}{volume_id[-8:]}-{stamp}"}   # 문서: 3~30자, 영문자로 시작·영문자나 숫자로 끝
         if description is not None:
             params["blockStorageSnapshotDescription"] = description
-        with self._create_lock:
-            if volume_id in self._pending_snapshots:
-                raise CloudTimeout("previous_create_unknown")
-            self._pending_snapshots.add(volume_id)
+        request_id = (tags or {}).get("cleanup-request-id")
+        self._reserve_snapshot(volume_id, request_id)
         try:
-            body = self._get_body("createBlockStorageSnapshotInstance", "createBlockStorageSnapshotInstanceResponse", params, mutating=True)
+            no = self._create_snapshot_once(volume_id, params)
         except (AccessDenied, NotPermitted, ResourceInUse):
             with self._create_lock:
-                self._pending_snapshots.discard(volume_id)
+                del self._pending_snapshots[volume_id]
             raise
+        except CloudTimeout:
+            with self._create_lock:
+                self._pending_snapshots[volume_id] = request_id
+            raise
+        with self._create_lock:
+            del self._pending_snapshots[volume_id]
+        return no
+
+    def _reserve_snapshot(self, volume_id: str, request_id: str | None) -> None:
+        """새 요청은 같은 볼륨의 미확정 요청이 유일한 스냅샷으로 확인된 경우에만 진행한다."""
+        with self._create_lock:
+            if volume_id not in self._pending_snapshots:
+                self._pending_snapshots[volume_id] = None
+                return
+            previous = self._pending_snapshots[volume_id]
+            if not previous or not request_id or previous == request_id:
+                raise CloudTimeout("previous_create_unknown")
+        # 목록을 읽는 동안 다른 요청이 선점하거나 종료했을 수 있다. 읽기 중에는 잠금을 잡지 않는다.
+        try:
+            matches = sum(s.tags.get("cleanup-request-id") == previous for s in self.list_snapshots(volume_id))
+        except CloudError:
+            raise CloudTimeout("previous_create_unknown") from None
+        with self._create_lock:
+            if matches != 1 or self._pending_snapshots.get(volume_id) != previous:
+                raise CloudTimeout("previous_create_unknown")
+            self._pending_snapshots[volume_id] = None
+
+    def _create_snapshot_once(self, volume_id: str, params: dict[str, Any]) -> str:
+        body = self._get_body("createBlockStorageSnapshotInstance", "createBlockStorageSnapshotInstanceResponse", params, mutating=True)
         rows = body.get("blockStorageSnapshotInstanceList")
         if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
             raise CloudTimeout("bad_response")
@@ -892,8 +919,6 @@ class NcpCloud(_ReadOnlyProbe):
             raise CloudTimeout("bad_response")
         if orig not in (None, "") and str(orig) != volume_id:
             raise CloudTimeout("target_mismatch")                    # 다른 볼륨의 스냅샷으로 답했다 — 성공으로 읽지 않는다
-        with self._create_lock:
-            self._pending_snapshots.discard(volume_id)
         return str(no)
 
     def start_restore_check(self, snapshot_id: str) -> str:
