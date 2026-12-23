@@ -1027,7 +1027,7 @@ def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Per
 
 
 def _keep_provider_request_id(intents: Any, request_id: str, exc: BaseException) -> None:
-    """공급자의 오류 응답이 돌려준 요청 ID가 있으면 의도에 남긴다. 남기지 못해도(없음·저장 실패) 결과(불명·확정 거부)는 바뀌지 않는다 — 요청 ID가 없으면 실패 해제가 닫히지 않을 뿐이다(실패-폐쇄)."""
+    """공급자의 오류 응답이 돌려준 요청 ID가 있으면 의도에 남긴다. 남기지 못해도(없음·저장 실패) 결과(「불명」·확정 거부)는 바뀌지 않는다 — 요청 ID가 없으면 실패 해제가 닫히지 않을 뿐이다(실패-폐쇄)."""
     rid = getattr(exc, "request_id", None)
     if isinstance(rid, str) and rid:
         try:
