@@ -17,10 +17,10 @@ import pytest
 from server_guard import ncp_cloud
 from server_guard.backup import BackupVerifier
 from server_guard.gate import Ledger, Verdict, evaluate_delete
-from server_guard.ncp_cloud import (AT_ACTIVITIES, AT_HOST, NCP, NcpActivityTracer, NcpCloud, NcpResourceTags, NetError, NotSent, Rejected,
+from server_guard.ncp_cloud import (AT_ACTIVITIES, AT_HOST, NCP, NcpActivityTracer, NetError, NotSent, Rejected,
                                     config_from_env)
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotSupported
-from test_ncp_cloud import AK, CLOCK, ENV, FakeNcp, FakeRM, Time, _approval, _ref_sign, rm_item, server, storage
+from test_ncp_cloud import SimulatedCloud, SimulatedTags, AK, CLOCK, ENV, FakeNcp, FakeRM, Time, _approval, _ref_sign, rm_item, server, storage
 
 RM_TAGS = "/api/v1/resource-tags"
 T0 = datetime.fromtimestamp(CLOCK, tz=timezone.utc)
@@ -71,7 +71,7 @@ def tracer(fake):
 def cloud_with(at=None, fake=None, **kw):
     fake = fake or FakeNcp()
     tm = Time()
-    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now,
+    c = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now,
                  activity_source=tracer(at) if at is not None else None, **kw)
     return c, fake, tm
 
@@ -220,7 +220,7 @@ def _gate_world(at, tags=None):
     fake = FakeNcp()
     fake.servers["1"] = server(1, uptime=BOOT)
     fake.storages["6"] = storage(6, name="sg-boot")
-    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, activity_source=tracer(at) if at is not None else None,
+    c = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, activity_source=tracer(at) if at is not None else None,
                  tag_source=lambda kind, no: tags if tags is not None else {"env": "test"})
     return c, fake
 
@@ -305,9 +305,9 @@ def tag_cloud(items=None, fake=None, **kw):
     fake.servers.setdefault("1", server(1))
     fake.storages.setdefault("6", storage(6, name="sg-disk"))
     wrm = WritableRM(items if items is not None else [rm_item(1, {}), rm_item(6, {}, product="VPCServer", rtype="Storage")])
-    reader = NcpResourceTags(config_from_env(ENV), transport=wrm, clock=lambda: CLOCK)
+    reader = SimulatedTags(config_from_env(ENV), transport=wrm, clock=lambda: CLOCK)
     tm = Time()
-    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now, tag_source=reader, tag_writer=reader, **kw)
+    c = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now, tag_source=reader, tag_writer=reader, **kw)
     return c, fake, wrm, tm
 
 
@@ -492,9 +492,9 @@ def test_a_write_that_becomes_visible_later_succeeds_without_a_second_send():
                     if item["resourceId"] == "1" and item["resourceType"] == "Server":
                         item["tag"] = [{"tagKey": "env", "tagValue": "test"}]
         return real(method, url, headers, timeout, body)
-    reader = NcpResourceTags(config_from_env(ENV), transport=lagging, clock=lambda: CLOCK)
+    reader = SimulatedTags(config_from_env(ENV), transport=lagging, clock=lambda: CLOCK)
     tm2 = Time()
-    c2 = NcpCloud(config_from_env(ENV), transport=c._transport, clock=lambda: CLOCK, sleep=tm2.sleep, monotonic=tm2.now, tag_source=reader, tag_writer=reader)
+    c2 = SimulatedCloud(config_from_env(ENV), transport=c._transport, clock=lambda: CLOCK, sleep=tm2.sleep, monotonic=tm2.now, tag_source=reader, tag_writer=reader)
     c2.set_tag("1", "env", "test")
     assert len(wrm.attaches) == 1 and tm2.sleeps >= 1
 
@@ -502,7 +502,7 @@ def test_a_write_that_becomes_visible_later_succeeds_without_a_second_send():
 def test_without_a_tag_writer_tagging_is_not_supported_and_nothing_is_sent():
     fake = FakeNcp()
     fake.servers["1"] = server(1)
-    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK)
+    c = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK)
     with pytest.raises(NotSupported):
         c.set_tag("1", "env", "test")
     assert not fake.mutations
@@ -517,7 +517,7 @@ def test_tag_writing_never_removes_a_tag_and_never_touches_the_server_apis():
 
 def test_the_resource_tags_writer_signs_only_the_path_and_sends_the_nrn_it_was_given():
     wrm = WritableRM([rm_item(1, {})])
-    reader = NcpResourceTags(config_from_env(ENV), transport=wrm, clock=lambda: CLOCK)
+    reader = SimulatedTags(config_from_env(ENV), transport=wrm, clock=lambda: CLOCK)
     reader.attach("nrn:PUB:VPC::acct:Server/1", "env", "test")
     assert wrm.attaches == [{"nrnList": ["nrn:PUB:VPC::acct:Server/1"], "tagKey": "env", "tagValue": "test"}]
     assert ncp_cloud.RM_TAGS == RM_TAGS
@@ -527,8 +527,8 @@ def test_tagging_a_server_makes_the_gate_see_it_in_scope():
     fake = FakeNcp()
     fake.servers["1"] = server(1, uptime=BOOT)
     wrm = WritableRM([rm_item(1, {})])
-    reader = NcpResourceTags(config_from_env(ENV), transport=wrm, clock=lambda: CLOCK)
-    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=reader, tag_writer=reader, activity_source=tracer(PagedAT([])))
+    reader = SimulatedTags(config_from_env(ENV), transport=wrm, clock=lambda: CLOCK)
+    c = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=reader, tag_writer=reader, activity_source=tracer(PagedAT([])))
     assert _gate(c).code == "out_of_scope"                                        # 태그가 없다 — 범위 밖
     c.set_tag("1", "env", "test")
     assert _gate(c).code != "out_of_scope"                                        # 태그를 붙이면 범위 안 — 이제 다른 검사가 판정한다
@@ -536,7 +536,7 @@ def test_tagging_a_server_makes_the_gate_see_it_in_scope():
 
 # ---- 거절 본문 진단(`last_error`) — 예외 메시지는 그대로 두고, 라이브 도구만 읽는 가린 요약 ------------------------------
 def _attacher(status, body):
-    tags = NcpResourceTags(config_from_env(ENV), transport=lambda m, u, h, t, b=None: (status, body), clock=lambda: CLOCK)
+    tags = SimulatedTags(config_from_env(ENV), transport=lambda m, u, h, t, b=None: (status, body), clock=lambda: CLOCK)
     return tags
 
 
@@ -566,7 +566,7 @@ def test_an_unreadable_success_body_is_summarized_too_and_a_good_attach_clears_i
 def test_a_network_failure_leaves_no_body_summary():
     def boom(*a, **k):
         raise NetError("Timeout")
-    tags = NcpResourceTags(config_from_env(ENV), transport=boom, clock=lambda: CLOCK)
+    tags = SimulatedTags(config_from_env(ENV), transport=boom, clock=lambda: CLOCK)
     with pytest.raises(CloudTimeout):
         tags.attach("nrn:x", "env", "test")
     assert tags.last_error == "network"

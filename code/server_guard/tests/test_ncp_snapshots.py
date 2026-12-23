@@ -13,7 +13,7 @@ from server_guard.model import Instance
 from server_guard.ncp_cloud import NcpCloud, NotSent, Rejected, config_from_env
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable
 from server_guard.stop_proof import INSTANCE_TAG, STARTED_TAG, backup_after_stop_hold
-from test_ncp_cloud import CLOCK, ENV, FakeNcp, Time, mutated, snapshot, storage
+from test_ncp_cloud import SimulatedCloud, CLOCK, ENV, FakeNcp, Time, mutated, snapshot, storage
 from test_ncp_signals import PagedAT, cloud_with, ev
 
 T0 = datetime.fromtimestamp(CLOCK, tz=timezone.utc)
@@ -55,7 +55,7 @@ class SnapNcp(FakeNcp):
 def make(**kw):
     fake = SnapNcp()
     tm = Time()
-    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now, **kw)
+    c = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now, **kw)
     return c, fake
 
 
@@ -353,3 +353,53 @@ def test_a_backup_without_the_matching_proof_tags_is_not_proven(tags):
 def test_without_a_stop_record_the_backup_is_held():
     c = proof_world(snapshot_at=STARTED + timedelta(minutes=45), with_stop=False)
     assert backup_after_stop_hold(c, stopped_instance(), {"6": "900"}) == "stop_record_missing"
+
+
+@pytest.mark.parametrize("status", [404, 408, 429, 500])
+def test_timeout_never_creates_a_second_snapshot(status):
+    c, fake = vol_world()
+    op = "createBlockStorageSnapshotInstance"
+    fake.fail[op] = (status, {"responseError": {"returnCode": "400"}})
+    with pytest.raises(CloudTimeout):
+        c.create_snapshot("6", PROOF)
+    fake.fail.clear()
+    with pytest.raises(CloudTimeout):
+        c.create_snapshot("6", PROOF)
+    assert sum(o == op for o, _ in fake.mutations) == 1
+
+
+def test_real_transport_refuses_unverified_account_before_network(monkeypatch):
+    from server_guard import ncp_cloud as ncp
+    monkeypatch.setattr(ncp._OPENER, "open", lambda *a, **kw: pytest.fail("network"))
+    c = NcpCloud(config_from_env(ENV))
+    with pytest.raises(ncp.NotSent):
+        c.probe("stopServerInstances")
+    with pytest.raises(ncp.NotSent):
+        ncp.http_transport("POST", ncp.RM_HOST + ncp.RM_TAGS, {}, 1)
+    with pytest.raises(ncp.NotSent):
+        ncp.http_transport("GET", ncp.HOST + ncp.VSERVER + "/createBlockStorageInstance", {}, 1)
+
+
+def test_executor_reconciles_a_late_snapshot_after_408_without_resending():
+    from server_guard.executor import ensure_snapshot
+
+    class DelayedSnapshot(SnapNcp):
+        reads_after_create = 0
+
+        def __call__(self, method, url, headers, timeout, body=None):
+            status, data = super().__call__(method, url, headers, timeout, body)
+            if "/createBlockStorageSnapshotInstance" in url:
+                return 408, {}
+            if "/getBlockStorageSnapshotInstanceList" in url and self.creates:
+                self.reads_after_create += 1
+                if self.reads_after_create == 1:
+                    return 200, {"getBlockStorageSnapshotInstanceListResponse": {
+                        "returnCode": "0", "totalRows": 0, "blockStorageSnapshotInstanceList": []}}
+            return status, data
+
+    fake = DelayedSnapshot()
+    fake.storages["6"] = storage(6, name="sg-disk")
+    cloud = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK)
+    assert ensure_snapshot(cloud, "6", "req-late") == "700"
+    assert fake.reads_after_create >= 2
+    assert len(fake.creates) == 1

@@ -1,16 +1,14 @@
-"""NCP 어댑터(탐침 1단계, 모의 시험만) — `CloudPort`를 NAVER Cloud Platform의 Server(VPC) API로 구현한다.
+"""NCP 탐침 — Server(VPC) API로 서버·블록 스토리지·스냅샷을 조회한다. 제품 지원 범위는 AWS다.
 
-**지원 범위는 여전히 AWS다.** 이 모듈은 「NCP에서도 같은 게이트가 도는가」를 가늠하는 **탐침**이고 「NCP 지원」이 아니다(`gcp_cloud`와 같은 위치).
-실제 NCP를 한 번도 부르지 않았다 — 모든 사양은 공개 API 문서(2026-12-21 읽음)에서 옮겼고, 아래 ⬜는 **문서에 없거나 실제 호출로 확인하지 못한 것**이다.
-(이름: 문서는 서명 헤더를 `x-ncp-apigw-signature-v2`라 하고 공개 Python SDK는 `-v1`을 쓴다 — 문서 쪽을 따랐다 ⬜.)
-
-지원하는 종류: 서버(`instance`)·블록 스토리지(`volume`)·블록 스토리지 스냅샷(`snapshot`). 그 밖(공인 IP·NIC·NAS·이미지·DB·로그 그룹·함수)은 없다.
-바꾸는 호출은 서버 **중지·시작·반납**(시작은 2026-12-22(화) 구현, 실계정 확인 ⬜), 블록 스토리지 **삭제**, 블록 스토리지 스냅샷 **만들기·삭제**, 복원 확인의 **임시 블록 스토리지 만들기**(`start_restore_check`, 곧바로 지운다), **태그 더하기**(`set_tag`, `tag_writer`를 받았을 때만)뿐이다. 자원 만들기는 `NotSupported`다 — 스냅샷 만들기·복원 확인은 모의 시험까지만 했고 실호출은 아직 없다(문서 기준 2026-12-22) ⬜.
+2026-12-22 시험 계정에서 조회와 서버 정지·시작·반납, 태그 추가, 스냅샷 생성·삭제, 임시 볼륨을 이용한 얕은 복원 확인을 관측했다.
+근거는 docs/06_qa-release/NCP-실행시험-기록-20261222.md 0·6·7절이다. 비용·최소 권한·접속 신호의 범위는 8절에 남아 있다.
+현재 승인 계정과 키 소유자를 독립적으로 대조할 수 없어 변경 메서드는 전송 전 거부한다. 아래 변경 절차는 시험 대역에서만 검증한다.
 스냅샷 만들기·복원의 API 이름·파라미터는 문서에 있다(`createBlockStorageSnapshotInstance`·`createBlockStorageInstance`의 `blockStorageSnapshotInstanceNo`),
 **스냅샷에는 태그를 만들 때 지정할 수 없어** 백업 증명은 설명 필드에 싣고(`_proof_encode`), 복원 확인은 KVM만 한다(XEN은 서버 번호가 필수) — 판정 깊이는 `shallow`이고 비용은 확인되지 않았다 ⬜. 게이트는 만드는 쪽에 항상 태그를 싣는다.
 태그를 쓰는 호출은 정리 범위(`env=test`)를 정하므로 잘못 붙이면 범위가 넓어진다 — 그래서 더하기만 하고 덮어쓰지 않는다(아래 알려진 한계).
 
 안전 규칙(GCP 어댑터와 같은 구조, DEC-006 보탬 3 — 우리가 만들지 않은 계정)
+- **실행 범위**: 승인 계정을 독립적으로 대조할 수 없어 기본 HTTP 전송은 조회 전용이다. 변경 시험은 전송 대역에서만 수행한다.
 - **가드**: `SERVER_GUARD_ALLOW_REAL_NCP=1`이고 접근 키·비밀 키가 있고 승인한 리전일 때만 만들어진다. 아니면 서명하기 전·네트워크를 부르기 전에 `NcpGuardError`.
   키 값은 `repr`·오류 메시지·기록 어디에도 내지 않는다.
 - **Server API는 GET만 쓴다**: 문서가 가이드를 GET 기준으로 적었다. 바꾸는 호출도 문서가 허용한 GET을 쓴다 — 응답이 유실되면 반영 여부를 모른다(`CloudTimeout`).
@@ -27,7 +25,7 @@
 - **호출 전 거절은 `NotSent`(`AccessDenied`의 하위)로 낸다**: 이름 가드·반납 보호·작업 상태 모름·확인 단계 읽기 실패·자원 없음. 실행기는 `AccessDenied`를 「호출이 일어나지 않았다」로 읽어 승인을 풀고,
   `CloudUnavailable`은 「나갔을 수 있다」로 닫는다 — 이 어댑터는 호출 기록 조회가 없어(`delete_calls`는 `NotSupported`) 후자는 사람이 풀 수 없다. 핵심에 「호출 전 거절」 전용 예외가 생기면 바꾼다(소유자 결정 ⬜).
   바꾸는 호출을 **보낸 뒤**의 실패(읽기 실패 포함)는 모두 `CloudTimeout`(반영 여부 모름)이다. `stop`도 같은 확인 단계를 거친 뒤에만 호출한다.
-- **확실한 거절은 `Rejected`(`NotSent`의 하위)**: 바꾸는 호출에 서비스가 **읽을 수 있는 숫자 코드**로 답했고(HTTP 4xx(408·429 제외) 또는 200 + `returnCode`≠0) 코드표에 없는 값이어도 반영되지 않았다고 본다 —
+- **확실한 거절은 `Rejected`(`NotSent`의 하위)**: 바꾸는 호출에 서비스가 **읽을 수 있는 숫자 코드**로 답했고(HTTP 4xx(404·408·429 제외) 또는 200 + `returnCode`≠0) 코드표에 없는 값이어도 반영되지 않았다고 본다 —
   `CloudUnavailable`로 내면 실행기가 의도를 `dispatching`으로 남겨 그 자원이 영영 잠긴다. 5xx·429·408·3xx·코드를 읽을 수 없는 4xx·404는 그대로 「모름」이다.
   서비스가 비동기 처리 뒤에 4xx를 낼 수 있는지·접수 응답이 대상 번호를 담는지·반납된 서버가 목록에서 사라지는지는 문서에 없다 ⬜(`ncp_live`의 「읽기 밖」 항목).
 - **전송층**: 응답 전체에 시간 상한이 있다(소켓 읽기마다가 아니다). 상태 줄이 깨졌거나 본문이 잘린 응답(`http.client.HTTPException`)은 `NetError`, 너무 깊게 중첩된 JSON은 읽을 수 없는 본문이다.
@@ -37,7 +35,7 @@
 
 알려진 한계(게이트가 닫힌 쪽으로 읽는다)
 - 호출 전 거절(`NotSent`·`Rejected`)이 감사 기록에서는 고정 코드 `access_denied`로 보이고 사유(`precheck:…`·서비스 코드)가 남지 않는다 — 실행기(`executor.py`)의 고정 `Decision` 때문이며 핵심에 「호출 전 거절」 전용 예외가 생길 때 함께 풀린다(소유자 결정 ⬜).
-- 실행기는 `stop` 호출 전에 `called=True`를 세운다 — 어댑터가 사전 확인에서 이미 `NSTOP`이라 호출 없이 돌아오면 그 사이 남이 멈춘 서버를 우리가 멈춘 것으로 기록할 수 있다. NCP는 `start`가 없어 지금은 피해가 없다(핵심 쪽).
+- 실행기는 `stop` 호출 전에 `called=True`를 세운다 — 어댑터가 사전 확인에서 이미 `NSTOP`이라 호출 없이 돌아오면 그 사이 남이 멈춘 서버를 우리가 멈춘 것으로 기록할 수 있다. 현재 실제 중지·시작은 모두 차단한다.
 - 서버 반납(`delete`)은 붙은 추가 블록 스토리지를 어댑터 안에서 확인하지 않는다 — 서비스의 거부에 기댄다(그 거절 코드는 아직 못 봤다 ⬜ — 일반 거절 `Rejected`로 읽힌다). 부팅 볼륨도 목록에 나오는지 몰라 「볼륨이 있으면 거부」로 막지 못했다(모두 막힌다). 게이트 경로는 `volume_ids`로 백업을 검사한다.
 - 목록 응답에 **태그가 없다** → 기본은 `tags={}`. `NcpResourceTags`를 `tag_source`로 넘기면 Resource Manager(v1, POST)에서 읽어 합친다 —
   서버(`VPCServer`/`Server`)와 블록 스토리지(`VPCServer`/`Storage`, 2026-12-22 실호출)만 이름을 알아 스냅샷은 `{}`(= 범위 밖, 닫힌 쪽)다 ⬜.
@@ -53,7 +51,7 @@
   서버는 `None`(모름 → 게이트 `start_time_unknown` 보류)이다. 한 사이클뿐인 관찰이고 서버 안 재부팅·콘솔 재시작은 시험하지 않았다 ⬜.
   게이트는 이 값으로 「승인 뒤에 켠 적 없음」을 보고, 접속 신호(`access_events`)는 활동 이력 읽기 도구(`activity_source`)를 받았을 때만 읽는다 — 이름 목록이 아니라 출처가 `SYSTEM`이 아닌 이벤트를
   모두 센다(아래 `access_events`). 도구가 없으면 서버 삭제는 `activity_unknown`으로 보류된다. 서버 안 SSH는 이 이력에 없다.
-- **태그 쓰기(`set_tag`)**는 `tag_writer`(Resource Manager `POST /api/v1/resource-tags`, 2026-12-22 문서 기준·실호출 ⬜)를 받았을 때만 된다: 더하기만 하고 이미 있는 키를 다른 값으로 덮어쓰지 않으며(`keep=true`로 덮는 것만 허용),
+- **대역 시험의 태그 쓰기(`set_tag`)**는 `tag_writer`(Resource Manager `POST /api/v1/resource-tags`, 2026-12-22 시험 기록 6절)를 받았을 때만 된다: 더하기만 하고 이미 있는 키를 다른 값으로 덮어쓰지 않으며(`keep=true`로 덮는 것만 허용),
   이름 가드(`sg-`)·Resource Manager 항목(NRN) 확인을 거치고, 보낸 뒤 다시 읽어 확인한다. 만들 때 태그를 싣는 방법은 VPC 생성 API에 없다(만든 뒤에 붙인다).
 - 블록 스토리지 `blockStorageSize`의 단위를 문서가 말하지 않는다(예시 값 10737418240) ⬜ — 2^30 이상이면 바이트로 보고 GiB로 바꾼다."""
 from __future__ import annotations
@@ -63,6 +61,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import threading
 import math
 import os
 import re
@@ -109,7 +108,7 @@ class NotSent(AccessDenied):
 
 
 class Rejected(NotSent):
-    """바꾸는 호출에 서비스가 **읽을 수 있는 숫자 오류 코드로 거절**했다(HTTP 4xx(408·429 제외) 또는 200 + `returnCode`≠0). 호출은 반영되지 않았다고 본다 —
+    """바꾸는 호출에 서비스가 **읽을 수 있는 숫자 오류 코드로 거절**했다(HTTP 4xx(404·408·429 제외) 또는 200 + `returnCode`≠0). 호출은 반영되지 않았다고 본다 —
     이것을 `CloudUnavailable`(「나갔을 수 있다」)로 내면 실행기가 의도를 `dispatching`으로 남겨 그 자원이 영영 잠긴다(이 어댑터는 호출 기록 조회가 없다).
     서비스가 비동기 처리 뒤에 4xx를 낼 수 있는지는 문서에 없다 ⬜ — 다시 승인받아도 같은 거절이 나오고, 삭제는 되풀이해도 `NotFound`로 끝나 해롭지 않다."""
 
@@ -152,8 +151,14 @@ def _read_capped(resp: Any, deadline: float) -> bytes:
     return b"".join(chunks)
 
 
+_READ_OPERATIONS = frozenset({"getServerInstanceList", "getBlockStorageInstanceList",
+                              "getBlockStorageSnapshotInstanceList"})
+
+
 def http_transport(method: str, url: str, headers: dict[str, str], timeout: float, body: bytes | None = None) -> tuple[int, dict[str, Any]]:
     """기본 전송. 상태 코드와 JSON 본문을 돌려주고 HTTP 오류도 예외로 던지지 않는다(어댑터가 분류한다). 리디렉션은 따라가지 않고 그 상태 코드를 돌려준다."""
+    if (method, url.partition("?")[0]) not in _READ_ENDPOINTS:
+        raise NotSent("account_not_verified")
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     deadline = time.monotonic() + timeout                  # 소켓 시간 제한은 읽기 한 번마다라 바이트를 천천히 흘리면 끝나지 않는다 — 응답 전체에 상한을 둔다
     try:
@@ -371,21 +376,21 @@ def _proof_decode(description: Any) -> dict[str, str]:
 
 
 def _classify(status: int, data: Any, mutating: bool) -> CloudError:
-    """HTTP 응답 → 포트 오류. 바꾸는 호출의 5xx·429·3xx는 **반영 여부 모름**(`CloudTimeout`) — 성공으로도 실패로도 세지 않는다."""
+    """HTTP 응답 → 포트 오류. 바꾸는 호출의 404·408·429·5xx·3xx와 해석 불가 응답은 **반영 여부 모름**(`CloudTimeout`) — 성공으로도 실패로도 세지 않는다."""
     code = error_code(data)
     if status in (401, 403):
         return AccessDenied(f"http_{status}:{code}")
-    if status == 404:                                      # 경로·게이트웨이 문제일 수 있다 — 「자원 없음」으로 읽으면 삭제 못 한 것을 삭제했다고 보고한다.
+    if status == 404 and not mutating:                     # 경로·게이트웨이 문제일 수 있다 — 「자원 없음」으로 읽으면 삭제 못 한 것을 삭제했다고 보고한다.
         return CloudUnavailable(f"http_404:{code}")        # `NotFound`는 200 응답의 빈 목록에서만 낸다(`_raw`)
-    if mutating and (status == 429 or status >= 500 or 300 <= status < 400):
+    if mutating and (status in (404, 408, 429) or status >= 500 or 300 <= status < 400):
         return CloudTimeout(f"http_{status}:{code}")
     if code in _PROTECTED_CODES:
         return NotPermitted(f"code_{code}")
     if code in _IN_USE_CODES:
         return ResourceInUse(f"code_{code}")
-    if mutating and code.isdigit() and (400 <= status < 500 and status not in (408, 429)):
+    if mutating and code.isdigit() and 400 <= status < 500:
         return Rejected(f"http_{status}:{code}")           # 읽을 수 있는 숫자 코드로 확실히 거절 — 반영되지 않았다
-    return CloudUnavailable(f"http_{status}:{code}")
+    return (CloudTimeout if mutating else CloudUnavailable)(f"http_{status}:{code}")
 
 
 def _tag_value_ok(value: Any) -> bool:
@@ -406,7 +411,13 @@ def _event_time(text: Any) -> datetime:
     return when
 
 
-class NcpCloud:
+class _ReadOnlyProbe:
+    def _require_simulation(self) -> None:
+        """전송 함수를 주입해도 쓰기를 허용하지 않는다. 시험 전용 하위 클래스만 이 검사를 대체한다."""
+        raise NotSupported("account_not_verified")
+
+
+class NcpCloud(_ReadOnlyProbe):
     """`CloudPort`의 NCP(VPC) 구현. 자원 ID는 **숫자 번호**(서버·블록 스토리지·스냅샷)다. 번호 공간이 종류마다 따로라 같은 번호가 여러 종류에 있을 수 있어
     `get`은 추측하지 않고 `AmbiguousResource`를 낸다(포트 계약)."""
 
@@ -426,12 +437,15 @@ class NcpCloud:
         self._tag_source = tag_source
         self._tag_writer = tag_writer
         self._activity_source = activity_source
+        self._create_lock = threading.Lock()
+        self._pending_snapshots: set[str] = set()
+        self._pending_restores: set[str] = set()
         self._checks: dict[str, RestoreCheck] = {}         # 복원 확인 결과(이 객체 안에서만 산다 — AWS 어댑터와 같다)
         self._leftovers: list[str] = []
 
     @property
     def restore_leftovers(self) -> list[str]:
-        """복원 확인이 만들었지만 **지워진 것을 확인하지 못한** 임시 볼륨의 번호(번호를 알 수 없으면 `name:<이름>`). 과금되므로 사람이 콘솔에서 확인해 지운다.
+        """복원 확인에서 정리를 확인하지 못한 번호 또는 생성 여부가 불명인 `name:<이름>` 단서. 이름만으로 삭제하지 않는다.
         비어 있지 않으면 해당 확인은 성공이 아니라 실패로 끝났다. 복사본을 돌려준다."""
         return list(self._leftovers)
 
@@ -441,6 +455,10 @@ class NcpCloud:
     # ---- 전송·오류 분류 -------------------------------------------------------------------------
     def _get_body(self, op: str, root: str, params: dict[str, Any] | None = None, *, mutating: bool = False) -> dict[str, Any]:
         """`GET /vserver/v2/<op>`를 서명해 부르고 `<root>` 아래 본문을 돌려준다. 보낸 쿼리와 서명한 URI는 같은 문자열이다."""
+        if mutating:
+            self._require_simulation()
+        elif op not in _READ_OPERATIONS:
+            raise NotSent("probe_read_only")
         query = {**(params or {}), "regionCode": self.cfg.region, "responseFormatType": "json"}       # 호출자의 params가 리전을 덮어쓰지 못하게 뒤에 둔다
         uri = f"{VSERVER}/{op}?{urllib.parse.urlencode(query)}"
         ts = str(int(self._clock() * 1000))
@@ -487,6 +505,8 @@ class NcpCloud:
     # ---- 진단용(읽기 전용 실호출 확인 `ncp_live`이 쓴다) ----------------------------------------------------
     def probe(self, op: str, params: dict[str, Any] | None = None, *, secret: str | None = None) -> tuple[int, dict[str, Any]]:
         """`GET /vserver/v2/<op>` 한 번의 **응답 코드와 본문 그대로**(분류·검증 없음). `secret`을 주면 일부러 틀린 서명으로 부른다. 읽기 호출에만 쓴다."""
+        if op not in _READ_OPERATIONS:
+            raise NotSent("probe_read_only")
         query = {**(params or {}), "regionCode": self.cfg.region, "responseFormatType": "json"}       # 호출자의 params가 리전을 덮어쓰지 못하게 뒤에 둔다
         uri = f"{VSERVER}/{op}?{urllib.parse.urlencode(query)}"
         ts = str(int(self._clock() * 1000))
@@ -653,6 +673,7 @@ class NcpCloud:
             self._sleep(2.0)
 
     def stop(self, resource_id: str) -> None:
+        self._require_simulation()
         try:
             d = self._guarded("instance", resource_id)
             idle = _idle(d, "serverInstanceOperation")     # 작업 상태를 모르면 예외 — 실행 중인 서버라도 모르는 채로 멈추지 않는다
@@ -670,6 +691,7 @@ class NcpCloud:
                    and _code(r, "serverInstanceOperation") == "NULL")     # 모르면 끝난 것이 아니다 — 시간 안에 다시 묻다가 「모름」으로 끝난다
 
     def delete(self, resource_id: str, kind: str | None = None) -> None:
+        self._require_simulation()
         try:                                               # ① 확인 단계 — 여기서 멈추면 호출은 나가지 않았다(`NotSent`·`AccessDenied`·`NotPermitted`·`ResourceInUse`)
             k = kind or self.get(resource_id).kind
             if k == "instance":
@@ -704,10 +726,11 @@ class NcpCloud:
 
     # ---- 태그 쓰기 · 접속 신호 -----------------------------------------------------------------------------
     def set_tag(self, resource_id: str, key: str, value: str) -> None:
-        """Resource Manager로 태그를 **더한다**(2026-12-22 문서 기준, 실호출 ⬜). 태그를 쓰면 정리 범위가 바뀌므로 아래를 모두 통과한 뒤에만 보낸다:
+        """Resource Manager로 태그를 **더한다**(2026-12-22 시험 기록 6절). 태그를 쓰면 정리 범위가 바뀌므로 아래를 모두 통과한 뒤에만 보낸다:
         입력 검사 → 자원 확인(번호 공간 모호·없음 불가) → 이름 가드(`sg-`) → Resource Manager 항목과 NRN 확인 → 이미 있는 키 검사.
         이미 같은 값이면 보내지 않고, **다른 값이면 덮어쓰지 않는다**(범위 키 `env`가 옮겨 가면 정리 범위가 넓어진다 — 보존 표시 `keep=true`로 덮는 것만 허용). 떼는 호출은 없다.
         보낸 뒤에는 다시 읽어 확인한다 — 시간 안에 보이지 않으면 `CloudTimeout`(반영 여부 모름, 다시 보내지 않는다)."""
+        self._require_simulation()
         writer = self._tag_writer
         if writer is None:
             raise NotSupported("tags")
@@ -805,6 +828,7 @@ class NcpCloud:
         """정지한 서버를 시작한다(`startServerInstances` — 문서: 정지 상태 서버만, 요청·응답 모양은 정지와 같다). 호출 전에 이름 가드·작업 상태·상태 코드를 읽고
         하나라도 모르면 부르지 않는다(`NotSent`). 이미 켜져 있으면 다시 부르지 않고, 정지도 켜짐도 아닌 상태(만드는 중·반납 중 등)에는 부르지 않는다(`ResourceInUse`).
         호출 뒤에는 켜짐(`RUN`)+작업 없음을 읽을 때까지 기다리고, 시간 안에 못 읽으면 `CloudTimeout`(반영 여부 모름)이다. 실계정 확인은 시작 시험 전까지 ⬜."""
+        self._require_simulation()
         try:
             d = self._guarded("instance", resource_id)
             idle = _idle(d, "serverInstanceOperation")     # 작업 상태를 모르면 예외 — 정지 서버라도 모르는 채로 켜지 않는다
@@ -827,9 +851,10 @@ class NcpCloud:
         raise NotSupported("create")
 
     def create_snapshot(self, volume_id: str, tags: dict[str, str] | None = None) -> str:
-        """볼륨의 스냅샷을 **요청**하고 번호를 돌려준다(완료는 기다리지 않는다 — 검증기가 `completed`를 본다). 실호출 ⬜(문서 기준 2026-12-22).
+        """볼륨의 스냅샷을 **요청**하고 번호를 돌려준다(완료는 기다리지 않는다 — 검증기가 `completed`를 본다). 2026-12-22 시험 기록 6절 참조.
         태그는 만들 때 한 번에 설명 필드에 싣는다(`_proof_encode`) — 스냅샷 만들기에는 태그 파라미터가 없다. 보내기 전: 번호 모양 → 태그 모양 → 이름 가드(`sg-`) → 볼륨 작업 중 아님.
         보낸 뒤의 이상 응답(접수 응답에 우리 스냅샷이 하나로 보이지 않음)은 반영 여부 모름이다 — 코어가 요청 태그로 다시 찾는다."""
+        self._require_simulation()
         if not isinstance(volume_id, str) or not _ID.fullmatch(volume_id):
             raise NotSent("bad_id")
         description = None
@@ -849,7 +874,16 @@ class NcpCloud:
         params: dict[str, Any] = {"originalBlockStorageInstanceNo": volume_id, "blockStorageSnapshotName": f"{SNAPSHOT_NAME_PREFIX}{volume_id[-8:]}-{stamp}"}   # 문서: 3~30자, 영문자로 시작·영문자나 숫자로 끝
         if description is not None:
             params["blockStorageSnapshotDescription"] = description
-        body = self._get_body("createBlockStorageSnapshotInstance", "createBlockStorageSnapshotInstanceResponse", params, mutating=True)
+        with self._create_lock:
+            if volume_id in self._pending_snapshots:
+                raise CloudTimeout("previous_create_unknown")
+            self._pending_snapshots.add(volume_id)
+        try:
+            body = self._get_body("createBlockStorageSnapshotInstance", "createBlockStorageSnapshotInstanceResponse", params, mutating=True)
+        except (AccessDenied, NotPermitted, ResourceInUse):
+            with self._create_lock:
+                self._pending_snapshots.discard(volume_id)
+            raise
         rows = body.get("blockStorageSnapshotInstanceList")
         if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
             raise CloudTimeout("bad_response")
@@ -858,14 +892,27 @@ class NcpCloud:
             raise CloudTimeout("bad_response")
         if orig not in (None, "") and str(orig) != volume_id:
             raise CloudTimeout("target_mismatch")                    # 다른 볼륨의 스냅샷으로 답했다 — 성공으로 읽지 않는다
+        with self._create_lock:
+            self._pending_snapshots.discard(volume_id)
         return str(no)
 
     def start_restore_check(self, snapshot_id: str) -> str:
-        """얕은 복원 확인(`shallow`, 실호출 ⬜ — 문서 기준 2026-12-22): 완료된 스냅샷에서 **서버에 붙이지 않는 임시 볼륨**을 만들어 보고, 만들어지면 지우고, 사라진 것까지 확인한다.
+        """얕은 복원 확인(`shallow`, 2026-12-22 시험 기록 6절): 완료된 스냅샷에서 **서버에 붙이지 않는 임시 볼륨**을 만들어 보고, 만들어지면 지우고, 사라진 것까지 확인한다.
         끝까지 이 호출 안에서 한다(AWS 어댑터와 같다) — 지우지 못한 임시 볼륨이 남는 길을 줄이려는 것이다. 결과는 `restore_check_status`로 읽는다.
         확인할 수 없는 것이 하나라도 있으면(스냅샷 상태·이름·하이퍼바이저·볼륨 유형·크기·원본 볼륨의 존) **만들지 않고** 실패로 돌린다. 내용 검사는 하지 않는다 — 판정 깊이는 `shallow`다."""
-        tid = f"ncp-rc-{len(self._checks) + 1}"
-        self._checks[tid] = self._restore_check(snapshot_id)
+        self._require_simulation()
+        with self._create_lock:
+            tid = f"ncp-rc-{len(self._checks) + 1}"
+            if snapshot_id in self._pending_restores:
+                self._checks[tid] = RestoreCheck("FAILED", "shallow", "create_unknown")
+                return tid
+            self._pending_restores.add(snapshot_id)
+            self._checks[tid] = RestoreCheck("FAILED", "shallow", "create_unknown")
+        check = self._restore_check(snapshot_id)
+        with self._create_lock:
+            self._checks[tid] = check
+            if check.reason not in ("create_unknown", "temp_volume_left"):
+                self._pending_restores.discard(snapshot_id)
         return tid
 
     def restore_check_status(self, task_id: str) -> RestoreCheck:
@@ -917,39 +964,31 @@ class NcpCloud:
         params = {"zoneCode": zone, "blockStorageName": name, "blockStorageVolumeTypeCode": vtype, "blockStorageSize": size,
                   "blockStorageSnapshotInstanceNo": snapshot_id, "blockStorageDescription": "cpc restore check"}
         reason = ""
-        volume_ids: list[str] = []
+        vid = None
         try:
             body = self._get_body("createBlockStorageInstance", "createBlockStorageInstanceResponse", params, mutating=True)
         except (AccessDenied, NotPermitted, ResourceInUse):
             return fail("create_rejected")                         # 서비스가 읽을 수 있는 코드로 거절했다 — 만들어지지 않았다
         except CloudError:
-            body = None                                            # 나갔을 수 있다 — 아래에서 이름으로 찾는다
+            body = None                                            # 나갔을 수 있다 — 사람이 대조할 단서만 남긴다
         if body is not None:
             rows = body.get("blockStorageInstanceList")
             row = rows[0] if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) else {}
             no = row.get("blockStorageInstanceNo")
             if isinstance(no, str) and _ID.fullmatch(no) and row.get("blockStorageName") == name:
-                volume_ids = [no]
-        if not volume_ids:
-            reason = "create_unknown"                              # 응답이 우리 볼륨 하나로 읽히지 않는다 — 성공으로 읽지 않고, 이름으로 찾아 지운다
-            try:
-                volume_ids = [str(r["blockStorageInstanceNo"]) for r in self._raw_list("volume") if r.get("blockStorageName") == name]
-            except CloudError:
-                self._leftovers.append(f"name:{name}")             # 만들어졌는지·번호가 무엇인지 모른다 — 이름만 남긴다
-                return fail("temp_volume_left")
+                vid = no
+        if vid is None or vid == original:
+            # 이름은 사람이 대조할 단서일 뿐, 이 실행이 생성했다는 증거가 아니다.
+            self._leftovers.append(f"name:{name}")
+            return fail("create_unknown")
 
-        # ③ 확인한 뒤 지운다
-        ok = True
-        for vid in volume_ids:
-            if not reason:
-                try:
-                    self._wait("volume", vid, self._temp_volume_ready)
-                except CloudError:
-                    reason = "restore_timeout"                     # 시간 안에 안 만들어졌다 — 그래도 지우려 한다
-            if not self._discard_temp_volume(vid):
-                self._leftovers.append(vid)
-                ok = False
-        if not ok:
+        # ③ 생성 응답에서 확인한 임시 볼륨 한 개만 정리한다.
+        try:
+            self._wait("volume", vid, self._temp_volume_ready)
+        except CloudError:
+            reason = "restore_timeout"
+        if not self._discard_temp_volume(vid):
+            self._leftovers.append(vid)
             return fail("temp_volume_left")
         return fail(reason) if reason else RestoreCheck("SUCCEEDED", "shallow", "")
 
@@ -1035,7 +1074,7 @@ RM_TYPES: dict[str, tuple[str, str]] = {"instance": ("VPCServer", "Server"),
                                         "volume": ("VPCServer", "Storage")}     # 종류 → (상품, 유형). 서버는 문서 예시, 블록 스토리지는 2026-12-22 실호출(이름·번호로 하나) — 스냅샷은 ⬜(없으면 태그 `{}`)
 
 
-class NcpResourceTags:
+class NcpResourceTags(_ReadOnlyProbe):
     """`NcpCloud(tag_source=…)`에 넘기는 태그 읽기. 번호 하나의 태그를 Resource Manager에서 **그때그때** 읽는다(캐시 없음 — 태그를 지운 직후의 오래된 값으로 판정하지 않는다).
 
     - 상품·유형·번호가 **모두** 맞는 항목만 쓴다(필터를 서비스가 무시해도 엉뚱한 자원의 태그를 읽지 않는다). 번호 공간이 종류마다 따로라 유형까지 맞춰야 한다.
@@ -1123,8 +1162,9 @@ class NcpResourceTags:
 
     def attach(self, nrn: str, key: str, value: str) -> None:
         """`POST /api/v1/resource-tags` — 태그 하나를 NRN 하나에 **더한다**(본문의 `nrnList`는 NRN **문자열**의 배열)(같은 키는 값만 갱신, 떼는 호출은 이 클래스에 없다). 서명은 경로만(읽기와 같은 해석, 본문은 서명하지 않는다).
-        실패 분류는 바꾸는 호출의 규칙: 읽을 수 있는 숫자 코드의 4xx는 `Rejected`, 5xx·429·응답 유실은 `CloudTimeout`(반영 여부 모름), 2xx인데 `{"success": true}`가 아니면 성공으로 읽지 않는다.
+        실패 분류는 바꾸는 호출의 규칙: 404·408·429를 제외한 숫자 코드의 4xx는 거절로, 404·408·429·5xx·응답 유실은 `CloudTimeout`(반영 여부 모름), 2xx인데 `{"success": true}`가 아니면 성공으로 읽지 않는다.
         입력 검사·이름 가드는 부르는 쪽(`NcpCloud.set_tag`)이 한다."""
+        self._require_simulation()
         ts = str(int(self._clock() * 1000))
         headers = {"x-ncp-apigw-timestamp": ts, "x-ncp-iam-access-key": self.cfg.access_key,
                    "x-ncp-apigw-signature-v2": sign("POST", RM_TAGS, ts, self.cfg.access_key, self.cfg.secret_key),
@@ -1148,6 +1188,13 @@ class NcpResourceTags:
 # ---- Cloud Activity Tracer 읽기(진단용) -----------------------------------------------------------------
 AT_HOST = "https://cloudactivitytracer.apigw.ntruss.com"
 AT_ACTIVITIES = "/api/v2/activities"                     # v2 GET(문서). v1은 POST `/api/v1/activities` — 두 문서가 상충하고 v1 폐기 여부는 문서에 없다 ⬜
+
+
+_READ_ENDPOINTS = frozenset({
+    *(("GET", HOST + VSERVER + "/" + op) for op in _READ_OPERATIONS),
+    ("POST", RM_HOST + RM_RESOURCES),
+    ("GET", AT_HOST + AT_ACTIVITIES),
+})
 
 
 class NcpActivityTracer:

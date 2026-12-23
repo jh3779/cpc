@@ -26,7 +26,7 @@ import pytest
 
 from server_guard import ncp_cloud
 from server_guard.model import Instance, Snapshot, Volume
-from server_guard.ncp_cloud import (HOST, NCP, NcpCloud, NcpConfig, NcpGuardError, NotSent, Rejected, config_from_env, http_transport, sign)
+from server_guard.ncp_cloud import (HOST, NCP, NcpCloud, NcpConfig, NcpGuardError, NotSent, Rejected, config_from_env, sign)
 from server_guard.port import (AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported,
                                ResourceInUse)
 
@@ -34,6 +34,25 @@ AK = "AKTESTACCESS1234"
 SK = "SKTESTSECRET1234567890"
 ENV = {"SERVER_GUARD_ALLOW_REAL_NCP": "1", "SERVER_GUARD_NCP_ACCESS_KEY": AK, "SERVER_GUARD_NCP_SECRET_KEY": SK}
 CLOCK = 1_766_300_000.123          # 고정 시각(초)
+
+
+def loopback_transport(method, url, *args):
+    """로컬 서버 응답 처리 시험에서만 해당 주소 하나를 허용한다."""
+    assert url.startswith("http://127.0.0.1:")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ncp_cloud, "_READ_ENDPOINTS", {(method, url)})
+        return ncp_cloud.http_transport(method, url, *args)
+
+
+class SimulatedCloud(NcpCloud):
+    """변경 경로는 실제 HTTP를 쓰지 않는 시험에서만 연다."""
+    def _require_simulation(self):
+        assert self._transport is not ncp_cloud.http_transport
+
+
+class SimulatedTags(ncp_cloud.NcpResourceTags):
+    def _require_simulation(self):
+        assert self._transport is not ncp_cloud.http_transport
 
 
 def _ref_sign(method: str, uri: str, ts: str) -> str:
@@ -209,7 +228,7 @@ class Time:
 def make(fake=None, **kw):
     fake = fake or FakeNcp()
     tm = Time()
-    cloud = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now, **kw)
+    cloud = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now, **kw)
     return cloud, fake, tm
 
 
@@ -586,7 +605,9 @@ def test_a_wait_that_can_only_read_errors_ends_as_an_unknown_outcome():
     (400, {"responseError": {"returnCode": "1101064"}}, True, Rejected),                  # 관측: Micro를 시간 요금제로 생성 — 반납과 무관한 거절은 일반 거절
     (400, {"responseError": {"returnCode": "1101006"}}, True, Rejected),                  # 관측: 이미 같은 반납 보호 상태
     (400, {"responseError": {"returnCode": "99999"}}, True, Rejected),              # 읽을 수 있는 숫자 코드로 거절 — 반영되지 않았다(성공도 「모름」도 아니다)
-    (400, {}, True, CloudUnavailable),
+    (400, {}, True, CloudTimeout),
+    (404, {"error": {"errorCode": "5"}}, True, CloudTimeout),
+    (408, {"error": {"errorCode": "5"}}, True, CloudTimeout),
 ])
 def test_http_responses_are_classified_into_port_errors(status, body, mutating, exc):
     cloud, fake, _ = make()
@@ -690,7 +711,7 @@ def test_redirects_are_not_followed_so_credentials_do_not_travel():
     threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in (target, origin)]
     [t.start() for t in threads]
     try:
-        status, body = http_transport("GET", f"http://127.0.0.1:{origin.server_address[1]}/x", {"x-ncp-iam-access-key": AK}, 5.0)
+        status, body = loopback_transport("GET", f"http://127.0.0.1:{origin.server_address[1]}/x", {"x-ncp-iam-access-key": AK}, 5.0)
     finally:
         for s in (target, origin):
             s.shutdown()
@@ -711,13 +732,13 @@ def test_the_tag_source_fills_tags_and_its_failure_is_never_read_as_no_tags():
     fake.servers["1"] = server(1)
     fake.storages["5"] = storage(5)
     seen = []
-    cloud = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=lambda k, n: seen.append((k, n)) or {"env": "test"})
+    cloud = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=lambda k, n: seen.append((k, n)) or {"env": "test"})
     got = {r.id: r.tags for r in cloud.list_inventory()}
     assert got == {"1": {"env": "test"}, "5": {"env": "test"}} and ("instance", "1") in seen
 
     def broken(kind, no):
         raise CloudUnavailable("tags_unreadable")
-    c2 = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=broken)
+    c2 = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=broken)
     with pytest.raises(CloudUnavailable):
         c2.list_inventory(["instance"])
 
@@ -748,7 +769,7 @@ def _gate(cloud, rid, verifier=None):
 
 
 def _tagged(fake):
-    return NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=lambda kind, no: {"env": "test"})
+    return SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=lambda kind, no: {"env": "test"})
 
 
 def test_without_tags_the_unchanged_gate_denies_everything_as_out_of_scope_and_changes_nothing():
@@ -1038,10 +1059,10 @@ def test_block_storage_tags_are_read_with_the_product_and_type_seen_in_the_real_
 
 
 def test_a_volume_that_resource_manager_does_not_list_yet_stays_out_of_scope():
-    c = NcpCloud(config_from_env(ENV), transport=(fk := FakeNcp()), clock=lambda: CLOCK, tag_source=rm(FakeRM([])))
+    c = SimulatedCloud(config_from_env(ENV), transport=(fk := FakeNcp()), clock=lambda: CLOCK, tag_source=rm(FakeRM([])))
     fk.storages["5"] = storage(5)
     assert c.get("5", "volume").tags == {}                                                        # 안 보이면 태그 없음 = 범위 밖(닫힌 쪽)
-    c2 = NcpCloud(config_from_env(ENV), transport=fk, clock=lambda: CLOCK,
+    c2 = SimulatedCloud(config_from_env(ENV), transport=fk, clock=lambda: CLOCK,
                   tag_source=rm(FakeRM([rm_item(5, {"env": "test"}, product="VPCServer", rtype="Storage")])))
     assert c2.get("5", "volume").tags == {"env": "test"}
 
@@ -1072,7 +1093,7 @@ def test_resource_manager_tags_open_the_gate_scope_but_nothing_else():
     fake.servers["2"] = server(2, name="sg-other")
     fake.storages["6"] = storage(6, name="sg-free")
     tags = FakeRM([rm_item(1, {"env": "test"})])                  # 서버 1만 태그가 있다(서버 2는 태그 없음, 볼륨은 이름을 모르는 종류)
-    cloud = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=rm(tags))
+    cloud = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=rm(tags))
     assert {r.id: r.tags for r in cloud.list_inventory()} == {"1": {"env": "test"}, "2": {}, "6": {}}
     d1, d2 = _gate(cloud, "1"), _gate(cloud, "2")
     assert (d1.verdict, d1.code) == (Verdict.HOLD, "start_time_unknown")     # 범위 안으로 들어왔고, 다음 관문(시작 시각 ⬜)에서 보류
@@ -1096,13 +1117,13 @@ def test_a_404_from_the_tag_source_or_one_kind_cannot_turn_an_existing_resource_
     fake.servers["1"] = server(1)
     rmf = FakeRM()
     rmf.status = 404
-    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=NcpResourceTags(config_from_env(ENV), transport=rmf, clock=lambda: CLOCK))
+    c = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=NcpResourceTags(config_from_env(ENV), transport=rmf, clock=lambda: CLOCK))
     with pytest.raises(CloudUnavailable):                                              # 태그를 못 읽은 것이지 서버가 없는 것이 아니다
         c.get("1")
 
     def gone(kind, no):
         raise NotFound("x")                                                            # 이음매가 NotFound를 내도 자원의 부재로 읽히지 않는다
-    c2 = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=gone)
+    c2 = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, tag_source=gone)
     with pytest.raises(CloudUnavailable, match="tag_source_not_found"):
         c2.get("1")
     both = FakeNcp()
@@ -1274,7 +1295,7 @@ def test_nan_and_infinity_literals_in_a_response_body_are_not_parsed_as_numbers(
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     try:
-        status, data = http_transport("GET", f"http://127.0.0.1:{srv.server_address[1]}/x", {}, 5.0)
+        status, data = loopback_transport("GET", f"http://127.0.0.1:{srv.server_address[1]}/x", {}, 5.0)
     finally:
         srv.shutdown(); srv.server_close(); th.join(2)
     assert status == 200 and data == {}                                                    # 읽을 수 없는 본문 — 상위가 `bad_response`로 다룬다
@@ -1488,7 +1509,7 @@ def test_a_broken_or_endless_response_is_a_net_error_never_a_raw_exception(kind)
     started = _t.monotonic()
     try:
         with pytest.raises(NetError):
-            http_transport("GET", url, {}, 1.0)
+            loopback_transport("GET", url, {}, 1.0)
     finally:
         stop()
     assert _t.monotonic() - started < 5.0                                                  # 느린 응답이 20초 동안 붙잡지 못한다
@@ -1500,7 +1521,7 @@ def test_a_deeply_nested_json_body_is_an_unreadable_body_not_a_recursion_error()
         h.send_response(200); h.send_header("Content-Length", str(len(data))); h.end_headers(); h.wfile.write(data)
     url, stop = _serve(body)
     try:
-        status, parsed = http_transport("GET", url, {}, 5.0)
+        status, parsed = loopback_transport("GET", url, {}, 5.0)
     finally:
         stop()
     assert status == 200 and parsed == {}
@@ -1548,7 +1569,7 @@ def test_an_unreadable_or_transient_answer_is_never_read_as_a_refusal(failure):
     cloud, fake, _ = make()
     fake.servers["1"] = server(1)
     fake.fail["terminateServerInstances"] = failure
-    with pytest.raises((CloudTimeout, CloudUnavailable)) as e:
+    with pytest.raises(CloudTimeout) as e:
         cloud.delete("1")
     assert not isinstance(e.value, Rejected)
 
@@ -1657,7 +1678,7 @@ def test_the_real_transport_sends_the_signature_headers_and_the_post_body_and_re
     url, seen, close = _echo_server(400, b'{"responseError": {"returnCode": "21001"}}')
     try:
         headers = {"x-ncp-apigw-timestamp": "1", "x-ncp-iam-access-key": AK, "x-ncp-apigw-signature-v2": "SIG", "Accept": "application/json"}
-        status, data = http_transport("POST", url + "/api/v1/resources", headers, 5.0, b'{"page": 0}')
+        status, data = loopback_transport("POST", url + "/api/v1/resources", headers, 5.0, b'{"page": 0}')
     finally:
         close()
     assert status == 400 and data == {"responseError": {"returnCode": "21001"}}            # 4xx 본문도 읽어 분류에 쓴다
@@ -1671,10 +1692,10 @@ def test_the_real_transport_turns_a_refused_connection_into_a_net_error_and_a_no
     import socket
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()    # 아무도 듣지 않는 포트
     with pytest.raises(NetError):
-        http_transport("GET", f"http://127.0.0.1:{port}/x", {}, 2.0)
+        loopback_transport("GET", f"http://127.0.0.1:{port}/x", {}, 2.0)
     url, _, close = _echo_server(200, b"[1, 2, 3]")
     try:
-        assert http_transport("GET", url + "/x", {}, 5.0) == (200, {})                      # JSON이어도 객체가 아니면 읽을 수 없는 본문이다
+        assert loopback_transport("GET", url + "/x", {}, 5.0) == (200, {})                      # JSON이어도 객체가 아니면 읽을 수 없는 본문이다
     finally:
         close()
 
@@ -1684,7 +1705,7 @@ def test_the_real_transport_refuses_a_body_over_the_cap(monkeypatch):
     monkeypatch.setattr(ncp_cloud, "MAX_BODY", 1000)
     url, _, close = _echo_server(200, b'{"a": "' + b"x" * 5000 + b'"}')
     try:
-        assert http_transport("GET", url + "/x", {}, 5.0) == (502, {})                      # 잘라 읽은 본문으로 판정하지 않는다
+        assert loopback_transport("GET", url + "/x", {}, 5.0) == (502, {})                      # 잘라 읽은 본문으로 판정하지 않는다
     finally:
         close()
 
@@ -1817,3 +1838,43 @@ def test_a_start_is_not_finished_while_the_server_is_in_a_state_that_is_neither_
     fake.servers["1"] = server(1)
     cloud.start("1")
     assert fake.servers["1"]["serverInstanceStatus"]["code"] == "RUN" and fake.reads_after_start >= 2 and tm.sleeps >= 1
+
+
+@pytest.mark.parametrize("injected", [False, True])
+@pytest.mark.parametrize("operation,args", [
+    ("stop", ("1",)), ("start", ("1",)), ("delete", ("1",)),
+    ("create_snapshot", ("6",)), ("start_restore_check", ("900",)),
+    ("set_tag", ("1", "env", "test")), ("attach", ("nrn", "env", "test")),
+])
+def test_unverified_account_blocks_changes_before_any_lookup(monkeypatch, injected, operation, args):
+    def fail(*args, **kwargs):
+        pytest.fail("unexpected network or injected transport call")
+    monkeypatch.setattr(ncp_cloud._OPENER, "open", fail)
+    cls = NcpResourceTags if operation == "attach" else NcpCloud
+    adapter = cls(config_from_env(ENV), transport=fail if injected else None)
+    with pytest.raises(NotSupported, match="account_not_verified"):
+        getattr(adapter, operation)(*args)
+
+
+@pytest.mark.parametrize("method,endpoint", [
+    ("GET", HOST + ncp_cloud.VSERVER + "/getServerInstanceList"),
+    ("GET", HOST + ncp_cloud.VSERVER + "/getBlockStorageInstanceList"),
+    ("GET", HOST + ncp_cloud.VSERVER + "/getBlockStorageSnapshotInstanceList"),
+    ("POST", RM_HOST + RM_RESOURCES),
+    ("GET", ncp_cloud.AT_HOST + ncp_cloud.AT_ACTIVITIES),
+])
+def test_http_transport_only_allows_the_exact_read_endpoints(monkeypatch, method, endpoint):
+    calls = []
+
+    def observe(request, **kwargs):
+        calls.append(request.full_url)
+        raise TimeoutError
+
+    monkeypatch.setattr(ncp_cloud._OPENER, "open", observe)
+    with pytest.raises(ncp_cloud.NetError):
+        ncp_cloud.http_transport(method, endpoint + "?regionCode=KR", {}, 1)
+    with pytest.raises(NotSent):
+        ncp_cloud.http_transport("POST" if method == "GET" else "GET", endpoint, {}, 1)
+    with pytest.raises(NotSent):
+        ncp_cloud.http_transport(method, endpoint + "/other", {}, 1)
+    assert len(calls) == 1

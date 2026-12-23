@@ -2,7 +2,7 @@
 
 실호출은 하지 않는다(가짜 전송). 문서 근거(2026-12-22): `createBlockStorageInstance`에 `blockStorageSnapshotInstanceNo`를 주면 스냅샷으로 만든다. KVM은 `zoneCode`·
 `blockStorageVolumeTypeCode`가 필수이고, 만들면서 서버에 붙일 수 없고, 크기는 스냅샷 크기 이상(10GB 단위)이다. XEN은 서버 번호가 필수라 붙이지 않는 확인을 할 수 없다.
-이 확인이 지키는 불변 조건: ① 만든 임시 볼륨은 모든 경로에서 지우려 한다 ② 지운 것이 확인되지 않으면 성공이라 하지 않고 번호를 남긴다 ③ 원본 볼륨·스냅샷은 건드리지 않는다
+이 확인이 지키는 불변 조건: ① 생성 응답에서 번호와 이름이 일치한 임시 볼륨만 정리한다 ② 지운 것이 확인되지 않으면 성공이라 하지 않고 번호를 남긴다 ③ 원본 볼륨·스냅샷은 건드리지 않는다
 ④ 확인할 수 없으면(모르는 것이 있으면) 호출하지 않고 실패로 돌린다."""
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ import pytest
 from server_guard.backup import BackupVerifier
 from server_guard.gate import _check_backup_restore
 from server_guard.model import RestoreCheck
-from server_guard.ncp_cloud import NcpCloud, config_from_env
+from server_guard.ncp_cloud import config_from_env
 from server_guard.port import NotFound
-from test_ncp_cloud import CLOCK, ENV, FakeNcp, Time, mutated, snapshot, storage
+from test_ncp_cloud import SimulatedCloud, CLOCK, ENV, FakeNcp, Time, mutated, snapshot, storage
 
 GIB = 1 << 30
 NOW = datetime.fromtimestamp(CLOCK, tz=timezone.utc)
@@ -104,7 +104,7 @@ def world(cls=RestoreNcp, snap=None, with_volume=True):
         fake.storages["6"] = storage(6, name="sg-disk", status="ATTAC")
         fake.attached["6"] = "1"
     tm = Time()
-    c = NcpCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now)
+    c = SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, sleep=tm.sleep, monotonic=tm.now)
     return c, fake
 
 
@@ -231,29 +231,22 @@ def test_a_rejected_create_fails_with_nothing_left_behind():
     assert new_volumes(fake) == [] and deletes(fake) == [] and c.restore_leftovers == []
 
 
-def test_a_lost_reply_is_resolved_by_finding_our_volume_by_name_and_removing_it():
+def test_lost_reply_does_not_delete_by_name_or_repeat_create():
     c, fake = world(cls=DropRestoreNcp)
     fake.drop_reply = True
     check = run(c)
     assert check.status == "FAILED" and check.reason == "create_unknown"                       # 만들어졌는지 응답으로는 몰랐다 — 성공으로 읽지 않는다
-    assert new_volumes(fake) == [] and deletes(fake) == ["8000"] and c.restore_leftovers == []
-
-
-def test_when_even_the_lookup_by_name_fails_the_name_is_kept_for_a_person_to_check():
-    c, fake = world(cls=DropRestoreNcp)
-    fake.drop_reply = True
-    fake.flaky_reads = 1                                                                        # 만들기 뒤 첫 읽기(이름 찾기)가 실패한다
-    check = run(c)
-    assert check.status == "FAILED" and check.reason == "temp_volume_left"
-    left = c.restore_leftovers
-    assert len(left) == 1 and left[0].startswith("name:sg-rc-") and deletes(fake) == []
+    assert new_volumes(fake) == ["8000"] and deletes(fake) == []
+    assert c.restore_leftovers[0].startswith("name:sg-rc-")
+    assert run(c).reason == "create_unknown"
+    assert sum(op == CREATE for op, _ in fake.mutations) == 1
 
 
 def test_a_lost_reply_for_a_volume_that_was_never_made_leaves_nothing_to_delete():
     c, fake = world(cls=DropRestoreNcp)
     fake.fail[CREATE] = (500, {})
     check = run(c)
-    assert check.status == "FAILED" and check.reason == "create_unknown" and deletes(fake) == [] and c.restore_leftovers == []
+    assert check.status == "FAILED" and check.reason == "create_unknown" and deletes(fake) == [] and c.restore_leftovers
 
 
 class ForeignReplyNcp(RestoreNcp):
@@ -265,12 +258,12 @@ class ForeignReplyNcp(RestoreNcp):
             {"blockStorageInstanceNo": "6", "blockStorageName": "sg-disk"}]}}
 
 
-def test_a_reply_that_names_a_foreign_volume_is_not_trusted_and_the_real_temp_volume_is_found_by_name():
+def test_foreign_reply_never_allows_name_based_deletion():
     c, fake = world(cls=ForeignReplyNcp)
     check = run(c)
     assert check.status == "FAILED" and check.reason == "create_unknown"                        # 응답의 이름이 우리 것이 아니면 응답을 믿지 않는다
     assert "6" in fake.storages and "6" not in deletes(fake)                                     # 원본 볼륨은 건드리지 않았다
-    assert new_volumes(fake) == [] and deletes(fake) == ["8000"] and c.restore_leftovers == []   # 이름으로 찾은 진짜 임시 볼륨만 지웠고, 남은 것이 없다
+    assert deletes(fake) == [] and new_volumes(fake) == ["8000"] and c.restore_leftovers
 
 
 # ================================ ④ 지우기가 안 되는 경로 — 임시 볼륨을 남기지 않거나 남긴 것을 알린다 ==================
@@ -335,14 +328,14 @@ def test_a_rejected_delete_is_listed_and_not_retried():
     assert deletes(fake) == ["8000"]
 
 
-def test_leftovers_accumulate_across_checks_and_are_a_copy():
+def test_unresolved_leftover_blocks_another_create_and_results_are_a_copy():
     c, fake = world()
     fake.delete_sticks = True
     run(c)
-    run(c)
-    assert c.restore_leftovers == ["8000", "8001"]
+    assert run(c).reason == "create_unknown"
+    assert c.restore_leftovers == ["8000"]
     c.restore_leftovers.append("x")
-    assert c.restore_leftovers == ["8000", "8001"]
+    assert c.restore_leftovers == ["8000"]
 
 
 # ================================ ⑤ 코어와의 연결 ===========================================================
@@ -374,3 +367,16 @@ def test_a_failed_check_denies_the_delete():
 def test_the_request_tag_is_not_claimed_because_this_adapter_cannot_tag_the_temp_volume():
     c, _ = world()
     assert getattr(c, "supports_restore_request_tag", False) is False
+
+
+def test_lost_create_never_deletes_another_volume_with_the_same_name():
+    class Collision(DropRestoreNcp):
+        def _createBlockStorageInstance(self, p):
+            self.storages["7000"] = storage(7000, name=p["blockStorageName"])
+            return super()._createBlockStorageInstance(p)
+
+    c, fake = world(cls=Collision)
+    fake.drop_reply = True
+    assert run(c).reason == "create_unknown"
+    assert fake.storages["7000"]["blockStorageName"] == fake.storages["8000"]["blockStorageName"]
+    assert deletes(fake) == []

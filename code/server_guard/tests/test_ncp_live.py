@@ -17,7 +17,7 @@ import pytest
 from server_guard import ncp_live
 from server_guard.ncp_cloud import NcpActivityTracer, NcpCloud, NcpResourceTags, config_from_env
 from server_guard.ncp_live import BEYOND_READ, CONFIRMED, CONTRADICTED, INFO, UNOBSERVED, ReadOnlyViolation, render, render_gate, read_only_transport, run_check, run_gate
-from test_ncp_cloud import AK, ENV, SK, CLOCK, FakeNcp, FakeRM, _ref_sign, _strip_owner, _two_servers_two_volumes, rm_item, server, snapshot, storage
+from test_ncp_cloud import SimulatedCloud, AK, ENV, SK, CLOCK, FakeNcp, FakeRM, _ref_sign, _strip_owner, _two_servers_two_volumes, rm_item, server, snapshot, storage
 
 NAMES = ("sg-alpha", "sg-bravo", "sg-charlie")
 
@@ -969,7 +969,8 @@ def _row(rows, **want):
 def test_the_read_only_transport_stops_every_changing_call_before_the_network_and_lets_reads_through():
     fake = world()
     fake.servers["777000"]["serverInstanceStatus"] = {"code": "RUN"}
-    cloud = gate_cloud(fake)
+    # 어댑터의 사전 차단과 별도로 전송층에서도 변경 호출을 막는지 확인한다.
+    cloud = SimulatedCloud(config_from_env(ENV), transport=read_only_transport(fake), clock=lambda: CLOCK)
     with pytest.raises(ReadOnlyViolation):
         cloud.stop("777000")                                    # 정지 호출이 전송층에서 막힌다
     fake.servers["777001"]["serverInstanceStatus"] = {"code": "NSTOP"}
