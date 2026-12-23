@@ -14,9 +14,11 @@ class AccessLogFilter(logging.Filter):
         args = record.args
         if not isinstance(args, tuple) or len(args) != 5:
             return False
-        _, method, _, _, status = args
-        record.msg = "HTTP %s %s"
-        record.args = (method if method in {"GET", "POST", "OPTIONS", "HEAD"} else "other",
+        _, method, _, version, status = args
+        # 기본 AccessFormatter가 받는 다섯 필드를 유지하고 주소와 원본 URL은 버린다.
+        record.msg = '%s - "%s %s HTTP/%s" %s'
+        record.args = ("-", method if method in {"GET", "POST", "OPTIONS", "HEAD"} else "other",
+                       "-", version if version in {"1.0", "1.1", "2", "3"} else "-",
                        status if isinstance(status, int) else 0)
         record.exc_info = record.exc_text = record.stack_info = None
         return True

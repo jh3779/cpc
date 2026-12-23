@@ -135,6 +135,10 @@ def test_private_diagnostics_and_exception(site, monkeypatch, caplog):
                                (marker, "GET", "/api/auth/callback?code=" + marker, "1", 302), None)
     assert logging.getLogger("uvicorn.access").filter(record)
     assert marker not in record.getMessage() and "302" in record.getMessage()
+    from uvicorn.logging import AccessFormatter
+    formatter = AccessFormatter(fmt="%(client_addr)s %(request_line)s %(status_code)s", use_colors=False)
+    line = formatter.format(record)
+    assert marker not in line and "GET" in line and "302" in line
 
 
 def test_pkce_rotation_revocation_and_idle(site, monkeypatch):
