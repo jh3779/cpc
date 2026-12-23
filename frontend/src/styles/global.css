@@ -1,0 +1,40 @@
+/* 새 화면의 Tailwind 설정. 새 화면을 만들 때 불러온다(옛 화면 legacy에는 쓰지 않는다). */
+@import 'tailwindcss' source('..');
+@source not '../legacy';
+
+/* 목업의 색·글자·모서리. 이름이 그대로 클래스가 된다(--color-primary → bg-primary, text-primary). */
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif;
+
+  --color-canvas: #f6f7fb;
+  --color-surface: #ffffff;
+  --color-soft: #f4f6fb;
+  --color-ink: #283349;
+  --color-muted: #5c6981;
+  --color-line: #e1e5ec;
+
+  --color-primary: #586c93;
+  --color-primary-hover: #465b80;
+  --color-primary-soft: #ecf0f8;
+  --color-primary-ink: #435c89;
+
+  /* 상태 색: 이름만 쓰면 바탕, -ink는 그 위의 글자 */
+  --color-ok: #e1f1eb;
+  --color-ok-ink: #2f6b56;
+  --color-warn: #faf0dd;
+  --color-warn-ink: #83582c;
+  --color-danger: #f8e5df;
+  --color-danger-ink: #93402c;
+  --color-accent: #eeeaf7;
+  --color-accent-ink: #625086;
+
+  --text-xs: 12px;
+  --text-xs--line-height: 1.6;
+  --text-caption: 13px;
+  --text-caption--line-height: 1.6;
+  --text-sm: 14px;
+  --text-sm--line-height: 1.6;
+
+  --radius-control: 9px;
+  --radius-panel: 18px;
+}
