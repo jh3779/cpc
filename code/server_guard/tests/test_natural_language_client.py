@@ -13,7 +13,7 @@ from server_guard import natural_language_client as clients
 from server_guard.natural_language import validate_llm_response
 
 MODEL = "test-model"
-POLICY = budgets.ModelBudget(1000, 100, Decimal("0.50"), Decimal("5.00"))
+POLICY = budgets.ModelBudget(1000, 100, Decimal("0.50"), Decimal("5.00"), pricing_version="test-pricing-v1")
 RAW = '{"wants":["deploy"],"cleanup_target":null}'
 UNCLEAR = "요청을 해석하는 중 문제가 생겼어요. 아래 버튼으로 작업을 시작해 주세요."
 DISPATCHED = {"cost": "1/1000", "dispatched": True}
@@ -183,8 +183,44 @@ def test_successful_usage_at_exact_reserved_cost_is_allowed(setup):
     )
     assert invoke(client, budget.reserve(request_id="exact", model=MODEL)) == RAW
     assert len(requests) == 1
-    assert json.loads(path.read_text())["2026-12-13"] == {"exact": DISPATCHED}
+    entry = json.loads(path.read_text())["2026-12-13"]["exact"]
+    assert entry == {
+        **DISPATCHED,
+        "usage": {
+            "model": MODEL,
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "calculated_cost_usd": "1/1000",
+            "pricing_version": "test-pricing-v1",
+        },
+    }
+    assert RAW not in path.read_text() and "fake-key" not in path.read_text()
     ledger().reserve(request_id="next", model=MODEL)
+
+
+def test_response_after_utc_midnight_records_usage_on_reservation_day(setup):
+    make, ledger, path, now = setup
+
+    def after_midnight(request):
+        now[0] = datetime(2026, 12, 14, tzinfo=UTC)
+        return response()
+
+    budget, client, requests = make(after_midnight)
+    assert invoke(client, budget.reserve(request_id="before-midnight", model=MODEL)) == RAW
+    entry = json.loads(path.read_text())["2026-12-13"]["before-midnight"]
+    assert entry["usage"]["input_tokens"] == 800
+    assert entry["usage"]["output_tokens"] == 30
+    assert len(requests) == 1
+    ledger().reserve(request_id="next-day", model=MODEL)
+
+
+def test_product_uses_the_approved_strict_schema():
+    from server_guard.natural_language_schema import INTENT_SCHEMA
+
+    payload = clients.responses_input(MODEL, "합성 입력")
+    assert payload["text"]["format"] == {
+        "type": "json_schema", "name": "nl_intent", "strict": True, "schema": INTENT_SCHEMA,
+    }
 
 
 def test_same_reservation_cannot_send_again_after_restart(setup):
@@ -261,12 +297,49 @@ def test_concurrent_dispatch_waits_for_in_progress_block_and_is_denied(setup, mo
                  "content": [{"type": "output_text", "text": RAW},
                              {"type": "refusal", "refusal": "synthetic refusal"}]}]},
 ])
-def test_refusal_or_incomplete_returns_no_text_with_verified_usage(setup, changes):
+def test_refusal_or_incomplete_returns_no_text_with_verified_usage_and_safe_log(setup, caplog, changes):
     make, ledger, _, _ = setup
     budget, client, requests = make(lambda request: response(**changes))
     assert invoke(client, budget.reserve(request_id="one", model=MODEL)) is None
     assert len(requests) == 1
+    expected_reason = "incomplete" if changes.get("status") == "incomplete" else "refusal"
+    assert f"stage=output_decode reason={expected_reason} status=200" in caplog.text
+    assert "synthetic refusal" not in caplog.text
+    assert "fake-key" not in caplog.text
     ledger().reserve(request_id="next", model=MODEL)
+
+
+def test_response_output_shape_error_is_logged_without_response_body(setup, caplog):
+    make, _, _, _ = setup
+    budget, client, requests = make(lambda request: response(output=[{"type": "tool_call"}]))
+    assert invoke(client, budget.reserve(request_id="bad-output", model=MODEL)) is None
+    assert len(requests) == 1
+    assert "stage=output_decode reason=response_error status=200" in caplog.text
+    assert "tool_call" not in caplog.text
+    assert "fake-key" not in caplog.text
+
+
+def test_usage_write_failure_blocks_the_reservation_day(setup, monkeypatch, caplog):
+    make, ledger, _, _ = setup
+    budget, client, requests = make(lambda request: response())
+    reservation = budget.reserve(request_id="usage-write-failure", model=MODEL)
+    original_write = budgets._write_ledger
+    write_calls = 0
+
+    def fail_usage_write(path, data):
+        nonlocal write_calls
+        write_calls += 1
+        if write_calls == 2:  # dispatch marker is first; verified usage is second
+            raise budgets.BudgetDenied("ledger_unavailable")
+        return original_write(path, data)
+
+    monkeypatch.setattr(budgets, "_write_ledger", fail_usage_write)
+    with pytest.raises(budgets.BudgetDenied, match="^ledger_unavailable$"):
+        invoke(client, reservation)
+    with pytest.raises(budgets.BudgetDenied, match="^daily_blocked$"):
+        ledger().reserve(request_id="after-usage-write-failure", model=MODEL)
+    assert len(requests) == 1
+    assert "stage=usage_record reason=ledger_unavailable" in caplog.text
 
 
 @pytest.mark.parametrize("count", [True, 0, 1001])
@@ -314,3 +387,20 @@ def test_default_response_limit_stays_ten_seconds(monkeypatch):
     assert asyncio.run(client.count(payload, "fake-key")) == 1
     assert deadlines == [10]
     assert [set(limit.values()) for limit in limits] == [{10}]
+
+
+@pytest.mark.parametrize("counter, path, expected_stage", [
+    (None, "/v1/responses/input_tokens", "count_response"),
+    (lambda **request: 900, "/v1/responses", "usage_verification"),
+])
+def test_failed_http_stage_logs_only_safe_metadata(setup, caplog, counter, path, expected_stage):
+    make, _, _, _ = setup
+    budget, client, requests = make(
+        lambda request: httpx.Response(429, json={"error": "SECRET_RESPONSE_BODY"}), counter=counter,
+    )
+    with pytest.raises(clients.NaturalLanguageClientError):
+        invoke(client, budget.reserve(request_id="one", model=MODEL))
+    assert [request.url.path for request in requests] == [path]
+    assert f"stage={expected_stage} reason=http_status status=429" in caplog.text
+    assert "SECRET_RESPONSE_BODY" not in caplog.text
+    assert "fake-key" not in caplog.text
