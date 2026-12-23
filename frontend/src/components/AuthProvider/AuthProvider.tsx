@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AuthContext } from '../../hooks/useAuth'
 import type { AuthState } from '../../hooks/useAuth'
@@ -9,7 +9,6 @@ import type { MeResponse } from '../../lib/serverGuardApi'
 function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeResponse | null>(null)
   const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let ignore = false
@@ -20,11 +19,6 @@ function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       ignore = true
     }
-  }, [attempt])
-
-  const retry = useCallback(() => {
-    setFailed(false)
-    setAttempt((n) => n + 1)
   }, [])
 
   const value = useMemo<AuthState>(
@@ -32,9 +26,8 @@ function AuthProvider({ children }: { children: ReactNode }) {
       status: me ? 'ready' : failed ? 'error' : 'loading',
       enabled: me?.enabled ?? false,
       user: me?.user ?? null,
-      retry,
     }),
-    [me, failed, retry],
+    [me, failed],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

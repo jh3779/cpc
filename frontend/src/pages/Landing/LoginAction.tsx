@@ -14,7 +14,7 @@ const SIZES = {
 }
 
 function LoginAction({ size, note = false }: { size: keyof typeof SIZES; note?: boolean }) {
-  const { status, enabled, user, retry } = useAuth()
+  const { status, enabled, user } = useAuth()
   const className = `${BASE} ${SIZES[size]}`
 
   let action
@@ -25,14 +25,8 @@ function LoginAction({ size, note = false }: { size: keyof typeof SIZES; note?: 
         확인 중…
       </button>
     )
-  } else if (status === 'error') {
-    text = '서버에 연결하지 못했어요. 서버가 실행 중인지 확인해 주세요.'
-    action = (
-      <button type="button" className={className} onClick={retry}>
-        다시 시도
-      </button>
-    )
-  } else if (enabled && !user) {
+  } else if (status === 'error' || (enabled && !user)) {
+    // 서버에 닿지 못해도 GitHub 로그인 버튼을 보여 준다. 서버가 없으면 누른 뒤 이동에서 실패한다
     text = 'CPC GitHub App을 설치한 저장소를 읽기 전용으로 사용해요.'
     action = (
       // 서버가 GitHub로 보내는 주소라 화면 안 이동(Link)이 아니라 일반 링크로 연다
@@ -54,7 +48,7 @@ function LoginAction({ size, note = false }: { size: keyof typeof SIZES; note?: 
     <>
       {action}
       {note && (
-        <p className="mt-3.5 text-caption text-muted" role={status === 'error' ? 'alert' : undefined}>
+        <p className="mt-3.5 text-caption text-muted">
           {text}
         </p>
       )}
