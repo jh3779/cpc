@@ -455,6 +455,8 @@ class FakeCloud:
             self._counters["failed_call"] = self._counters.get("failed_call", 0) + 1
             self._failed_calls.append(Event(self.clock.now(), self._DELETE_NAMES.get(res.kind, "Delete"), resource_id, "agent", type(exc).__name__,
                                             f"fake-req-{self._counters['failed_call']}"))
+            if not getattr(exc, "request_id", None):               # 실제 어댑터처럼 오류 응답의 요청 ID를 예외에 싣는다(`boto3_cloud._translate`) — 실행기가 의도에 남겨 기록과 대조한다
+                exc.request_id = f"fake-req-{self._counters['failed_call']}"   # type: ignore[attr-defined]
             raise
 
     def _delete_checked(self, resource_id: str, res: Any) -> None:
