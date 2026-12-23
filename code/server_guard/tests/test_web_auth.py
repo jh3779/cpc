@@ -33,7 +33,8 @@ class FakeGitHub:
         self.codes[code] = (f"ghu_token_{user[1]}_{len(self.codes)}", user)
         return code
 
-    def exchange(self, code: str, redirect_uri: str) -> str:
+    def exchange(self, code: str, redirect_uri: str, *, code_verifier: str) -> str:
+        self.verifier = code_verifier
         self.calls.append(f"exchange {redirect_uri}")
         if self.fail or code not in self.codes:
             raise wa.GitHubError("bad_verification_code")
@@ -120,6 +121,108 @@ def test_every_route_except_public_ones_needs_a_session(site):
 
 
 # ---- ② 로그인 흐름 ----
+def test_private_diagnostics_and_exception(site, monkeypatch, caplog):
+    import logging
+    marker = "private-placeholder-885"
+    caplog.set_level(logging.INFO, logger="server_guard.requests")
+    monkeypatch.setattr(api.AUTH, "user_for", lambda _: (_ for _ in ()).throw(RuntimeError(marker)))
+    r = browser().get("/api/backend?code=" + marker, headers={"Authorization": marker, "Cookie": "sg_session=" + marker})
+    assert r.status_code == 500 and marker not in r.text
+    assert r.headers["cache-control"] == "no-store" and r.headers["x-frame-options"] == "DENY"
+    assert r.headers["x-request-id"] in caplog.text
+    assert all(marker not in rec.getMessage() for rec in caplog.records if rec.name == "server_guard.requests")
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "%s %s %s %s %s",
+                               (marker, "GET", "/api/auth/callback?code=" + marker, "1", 302), None)
+    assert logging.getLogger("uvicorn.access").filter(record)
+    assert marker not in record.getMessage() and "302" in record.getMessage()
+
+
+def test_pkce_rotation_revocation_and_idle(site, monkeypatch):
+    gh, _ = site
+    auth = api.AUTH
+    state, url = auth.start_login()
+    query = parse_qs(urlparse(url).query)
+    assert query["code_challenge_method"] == ["S256"]
+    user, old = auth.finish_login(gh.code_for(A), state, state)
+    digest = wa.hashlib.sha256(gh.verifier.encode()).digest()
+    assert query["code_challenge"] == [wa.base64.urlsafe_b64encode(digest).rstrip(b"=").decode()]
+    assert gh.verifier not in url
+    c = browser()
+    c.cookies.set(wa.SESSION_COOKIE, old, domain="127.0.0.1", path="/api")
+    login(c, gh, A)
+    assert auth.github_token_for(old) is None
+    auth.revoke_user(user.github_id)
+    assert c.get("/api/history").status_code == 401 and not auth._gh_tokens
+    auth.idle_timeout = wa.timedelta(seconds=60)
+    login(c, gh, A)
+    boundary = wa._now() + auth.idle_timeout
+    monkeypatch.setattr(wa, "_now", lambda: boundary)
+    assert c.get("/api/history").status_code == 401 and not auth._gh_tokens
+
+
+def test_revoked_session_is_rechecked_before_approval(site, monkeypatch):
+    gh, _ = site
+    c = browser()
+    login(c, gh, A)
+    plan = design(c)["plan_id"]
+    original = api._own
+
+    def revoke_after_owner_check(request, plan_id):
+        original(request, plan_id)
+        api.AUTH.revoke_user(A[0])
+
+    monkeypatch.setattr(api, "_own", revoke_after_owner_check)
+    monkeypatch.setattr(api.BACKEND, "ops_stop", lambda *a, **kw: pytest.fail("revoked session"))
+    r = c.post(f"/api/ops/{plan}/stop", json={"resource_id": "unused", "checked": True,
+             "expected_mode": api.BACKEND.mode, "server_instance": api.BACKEND.instance})
+    assert r.status_code == 401
+    assert not api.AUTH._gh_tokens
+
+
+def test_independent_request_limits(site, monkeypatch):
+    from server_guard.web_limits import WebLimits
+    clock = [0]
+    limits = WebLimits({k: dict(requests=1, seconds=5, concurrent=1, body_bytes=32)
+                        for k in ("login", "upload", "github", "approval")}, lambda: clock[0])
+    monkeypatch.setattr(api, "WEB_LIMITS", limits)
+    c = browser()
+    assert c.get("/api/auth/login").status_code == 302
+    retry = c.get("/api/auth/login")
+    assert retry.status_code == 429 and retry.headers["retry-after"] == "5"
+    assert c.post("/api/analyze/upload", content=b"x" * 33).status_code == 413
+    assert c.get("/api/github/repos").status_code == 401
+    assert c.post("/api/cleanup/x/approval", json={}).status_code == 401
+    clock[0] += 5
+    assert c.get("/api/auth/login").status_code == 302
+
+
+def test_concurrent_budget_recovers_on_failure_and_keeps_groups_separate():
+    import asyncio
+    from starlette.requests import Request
+    from starlette.responses import Response
+    from server_guard.web_limits import WebLimits
+
+    limits = WebLimits({k: dict(requests=10, seconds=5, concurrent=1, body_bytes=64)
+                        for k in ("login", "upload", "github", "approval")})
+    login_request = Request({"type": "http", "method": "GET", "path": "/api/auth/login", "headers": []})
+    other_request = Request({"type": "http", "method": "GET", "path": "/api/github/repos", "headers": []})
+
+    async def ok(_):
+        return Response(status_code=200)
+
+    async def while_busy(_):
+        assert (await limits.run(login_request, ok)).status_code == 429
+        assert (await limits.run(other_request, ok)).status_code == 200
+        raise RuntimeError("fake error")
+
+    async def scenario():
+        with pytest.raises(RuntimeError):
+            await limits.run(login_request, while_busy)
+        assert (await limits.run(login_request, ok)).status_code == 200
+
+    asyncio.run(scenario())
+
+
 def test_an_allowed_user_logs_in_and_nothing_secret_is_stored(site):
     gh, db = site
     c = browser()
@@ -327,7 +430,11 @@ def test_a_public_https_address_makes_cookies_secure(tmp_path, monkeypatch):
     gh = FakeGitHub()
     env = _env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: "https://cpc.example.com"})
     monkeypatch.setattr(api, "AUTH", wa.WebAuth.from_env(env, github=gh))
-    r = browser().get("/api/auth/login")
+    assert browser().get("/api/auth/login").status_code == 403
+    public = TestClient(api.app, base_url="https://cpc.example.com")
+    assert public.post("/api/auth/logout", headers={"Origin": PUBLIC_URL}).status_code == 403
+    assert public.get("/api/auth/me", headers={"host": "cpc.example.com:444"}).status_code == 403
+    r = TestClient(api.app, base_url="https://cpc.example.com", follow_redirects=False).get("/api/auth/login")
     assert "Secure" in r.headers["set-cookie"] and "redirect_uri=https%3A%2F%2Fcpc.example.com%2Fapi%2Fauth%2Fcallback" in r.headers["location"]
 
 

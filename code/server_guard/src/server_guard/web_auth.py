@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -67,6 +68,7 @@ def normalise_public_origin(raw: str) -> str:
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS users (github_id INTEGER PRIMARY KEY, login TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS oauth_states (state_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS session_activity (token_hash TEXT PRIMARY KEY, seen_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, github_id INTEGER NOT NULL, expires_at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS plan_owners (plan_id TEXT PRIMARY KEY, github_id INTEGER NOT NULL, created_at TEXT NOT NULL)",
 )
@@ -109,7 +111,7 @@ class User:
 
 
 class GitHubClient(Protocol):
-    def exchange(self, code: str, redirect_uri: str) -> str: ...
+    def exchange(self, code: str, redirect_uri: str, *, code_verifier: str | None = None) -> str: ...
 
     def user(self, token: str) -> tuple[int, str]: ...
 
@@ -127,8 +129,9 @@ class UrllibGitHub:
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise GitHubError(type(exc).__name__) from None
 
-    def exchange(self, code: str, redirect_uri: str) -> str:
-        body = urllib.parse.urlencode({"client_id": self._id, "client_secret": self._secret, "code": code, "redirect_uri": redirect_uri}).encode()
+    def exchange(self, code: str, redirect_uri: str, *, code_verifier: str | None = None) -> str:
+        body = urllib.parse.urlencode({"client_id": self._id, "client_secret": self._secret, "code": code, "redirect_uri": redirect_uri,
+                                       **({"code_verifier": code_verifier} if code_verifier else {})}).encode()
         data = self._json(urllib.request.Request(TOKEN_URL, data=body, headers={"Accept": "application/json"}, method="POST"))
         token = data.get("access_token") if isinstance(data, dict) else None
         if not isinstance(token, str) or not token:
@@ -150,6 +153,8 @@ class WebAuth:
         self.enabled, self.path, self.client_id, self.allowed, self.public_url, self.github = enabled, db_path, client_id, allowed, public_url, github
         self._gh_tokens: dict[str, tuple[str, int, datetime]] = {}   # 세션 해시 → (GitHub 토큰, 숫자 ID, 세션 만료 시각) — 메모리에만(D-092 초안)
         self._gh_lock = threading.Lock()
+        self._pkce: dict[str, tuple[str, datetime]] = {}
+        self.idle_timeout: timedelta | None = None
         if not enabled:
             return
         try:
@@ -182,8 +187,13 @@ class WebAuth:
         db = env.get(ENV_WEB_DB, "").strip()
         if not db:
             raise AuthConfigError(f"로그인을 켜면 {ENV_WEB_DB}(세션·계획 주인을 둘 파일)가 필요하다")
-        return cls(enabled=True, db_path=Path(db).expanduser(), client_id=client_id, allowed=frozenset(int(p) for p in parts), public_url=public,
+        auth = cls(enabled=True, db_path=Path(db).expanduser(), client_id=client_id, allowed=frozenset(int(p) for p in parts), public_url=public,
                    github=github or UrllibGitHub(client_id, secret))
+        if value := env.get("SERVER_GUARD_IDLE_SECONDS"):
+            if not value.isascii() or not value.isdecimal() or not 0 < int(value) <= SESSION_TTL.total_seconds():
+                raise AuthConfigError("invalid idle timeout")
+            auth.idle_timeout = timedelta(seconds=int(value))
+        return auth
 
     @property
     def callback_url(self) -> str:
@@ -213,15 +223,21 @@ class WebAuth:
 
     # ---- 로그인 ----
     def start_login(self) -> tuple[str, str]:
-        """(state, GitHub 승인 주소). state는 쿠키로도 브라우저에 준다."""
+        """state와 승인 주소를 만든다. PKCE 검증값은 같은 프로세스에서 한 번만 교환한다."""
         state = secrets.token_urlsafe(32)
         expires = (_now() + STATE_TTL).isoformat()
         self._run(lambda db: (db.execute("DELETE FROM oauth_states WHERE expires_at < ?", (_now().isoformat(),)),
                               db.execute("INSERT INTO oauth_states VALUES (?, ?)", (_hash(state), expires))))
-        query = urllib.parse.urlencode({"client_id": self.client_id, "redirect_uri": self.callback_url, "state": state, "allow_signup": "false"})
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        with self._gh_lock:
+            self._pkce = {k: v for k, v in self._pkce.items() if v[1] > _now()}
+            self._pkce[_hash(state)] = (verifier, datetime.fromisoformat(expires))
+        query = urllib.parse.urlencode({"code_challenge": challenge, "code_challenge_method": "S256",
+                                        "client_id": self.client_id, "redirect_uri": self.callback_url, "state": state, "allow_signup": "false"})
         return state, f"{AUTHORIZE_URL}?{query}"
 
-    def finish_login(self, code: str, state: str, cookie_state: str) -> tuple[User, str]:
+    def finish_login(self, code: str, state: str, cookie_state: str, *, previous: str | None = None) -> tuple[User, str]:
         """콜백 처리. 성공하면 (사용자, 새 세션 값). 실패는 `LoginFailed`(세션을 만들지 않는다)."""
         if not code or not state or not cookie_state or not secrets.compare_digest(state.encode(), cookie_state.encode()):
             raise LoginFailed("failed")
@@ -234,7 +250,11 @@ class WebAuth:
             raise LoginFailed("failed")
         assert self.github is not None
         try:
-            gh_token = self.github.exchange(code, self.callback_url)
+            with self._gh_lock:
+                proof = self._pkce.pop(_hash(state), None)
+            if proof is None or proof[1] <= _now():
+                raise LoginFailed("failed")
+            gh_token = self.github.exchange(code, self.callback_url, code_verifier=proof[0])
             uid, login = self.github.user(gh_token)
         except GitHubError:
             raise LoginFailed("failed") from None
@@ -244,12 +264,16 @@ class WebAuth:
         now = _now()
 
         def save(db: sqlite3.Connection) -> None:
-            db.execute("DELETE FROM sessions WHERE expires_at < ?", (now.isoformat(),))
+            db.execute("DELETE FROM sessions WHERE expires_at <= ? OR token_hash = ?", (now.isoformat(), _hash(previous or "")))
+            db.execute("DELETE FROM session_activity WHERE token_hash NOT IN (SELECT token_hash FROM sessions)")
+            db.execute("INSERT INTO session_activity VALUES (?, ?)", (_hash(token), now.isoformat()))
             db.execute("INSERT INTO users VALUES (?, ?, ?, ?) ON CONFLICT(github_id) DO UPDATE SET login = excluded.login, last_seen = excluded.last_seen",
                        (uid, login, now.isoformat(), now.isoformat()))
             db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (_hash(token), uid, (now + SESSION_TTL).isoformat()))
         self._run(save)
         with self._gh_lock:
+            if previous:
+                self._gh_tokens.pop(_hash(previous), None)
             self._gh_tokens[_hash(token)] = (gh_token, uid, now + SESSION_TTL)   # 메모리에만 — DB에는 세션 해시만 있다
         self._purge_tokens()
         return User(uid, login), token
@@ -267,11 +291,38 @@ class WebAuth:
         self._purge_tokens()
         if not token:
             return None
-        row = self._run(lambda db: db.execute("SELECT s.github_id, s.expires_at, u.login FROM sessions s JOIN users u ON u.github_id = s.github_id "
-                                              "WHERE s.token_hash = ?", (_hash(token),)).fetchone())
-        if row is None or datetime.fromisoformat(row[1]) <= _now() or row[0] not in self.allowed:
-            return None
-        return User(row[0], row[2])
+        key = _hash(token)
+
+        def check(db):
+            db.execute("BEGIN IMMEDIATE")
+            now = _now()
+            row = db.execute("""SELECT s.github_id, s.expires_at, u.login, a.seen_at
+                FROM sessions s JOIN users u ON u.github_id=s.github_id
+                LEFT JOIN session_activity a ON a.token_hash=s.token_hash WHERE s.token_hash=?""", (key,)).fetchone()
+            if row is None:
+                return None
+            if (row[0] not in self.allowed or datetime.fromisoformat(row[1]) <= now
+                    or (self.idle_timeout and (not row[3] or datetime.fromisoformat(row[3]) + self.idle_timeout <= now))):
+                db.execute("DELETE FROM sessions WHERE token_hash=?", (key,))
+                db.execute("DELETE FROM session_activity WHERE token_hash=?", (key,))
+                return None
+            db.execute("UPDATE session_activity SET seen_at=? WHERE token_hash=?", (now.isoformat(), key))
+            return User(row[0], row[2])
+
+        user = self._run(check)
+        if user is None:
+            with self._gh_lock:
+                self._gh_tokens.pop(key, None)
+        return user
+
+    def revoke_user(self, uid: int) -> None:
+        """소속 또는 권한 변경 시 호출한다. 다음 요청에는 다시 로그인해야 한다."""
+        def revoke(db):
+            db.execute("DELETE FROM session_activity WHERE token_hash IN (SELECT token_hash FROM sessions WHERE github_id=?)", (uid,))
+            db.execute("DELETE FROM sessions WHERE github_id=?", (uid,))
+        self._run(revoke)
+        with self._gh_lock:
+            self._gh_tokens = {k: v for k, v in self._gh_tokens.items() if v[1] != uid}
 
     def github_token_for(self, token: str | None) -> str | None:
         """세션의 GitHub 토큰(메모리). 세션이 없거나 만료됐거나 허용 목록에서 빠졌으면 지우고 None. 로그인을 끈 서버는 늘 None."""
@@ -291,7 +342,8 @@ class WebAuth:
         if token:
             with self._gh_lock:
                 self._gh_tokens.pop(_hash(token), None)
-            self._run(lambda db: db.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash(token),)))
+            self._run(lambda db: (db.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash(token),)),
+                                  db.execute("DELETE FROM session_activity WHERE token_hash = ?", (_hash(token),))))
 
     # ---- 계획 주인 ----
     def set_owner(self, plan_id: str, user: User) -> None:
