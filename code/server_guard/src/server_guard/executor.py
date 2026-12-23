@@ -862,13 +862,16 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
     except CloudUnavailable as exc:
         _keep_provider_request_id(intents, approval.request_id, exc)   # 오류 응답을 받았다면 그 요청 ID를 남겨 둔다 — 나중에 실패 기록이 이 호출의 것인지 대조한다
         return ExecResult("UNKNOWN", decision, audit)
-    except AccessDenied:
+    except AccessDenied as exc:
+        _keep_provider_request_id(intents, approval.request_id, exc)   # 풀기 **전에** 요청 ID를 남긴다 — 감싼 의도 기록이 다른 저장을 먼저 하고 풀다 멈추면 남은 의도를 `provider_call_failed`로 닫을 근거가 된다(#413)
         intents.release(approval.request_id)                      # 권한이 막아 삭제가 일어나지 않았음이 확실하다 — 선점을 푼다(승인은 쓰지 않음)
         return ExecResult("DENIED", Decision(Verdict.DENY, "access_denied", ("access_denied",)), audit)
-    except NotPermitted:                                          # 서비스가 호출을 거부했다(승인 뒤에 켠 종료·삭제 보호 등) — 삭제가 일어나지 않았음이 확실하다(D-099 3번)
+    except NotPermitted as exc:                                   # 서비스가 호출을 거부했다(승인 뒤에 켠 종료·삭제 보호 등) — 삭제가 일어나지 않았음이 확실하다(D-099 3번)
+        _keep_provider_request_id(intents, approval.request_id, exc)   # 위 AccessDenied와 같다
         intents.release(approval.request_id)                      # 선점을 풀어 승인은 쓰지 않는다(보호를 푼 뒤 같은 승인으로 다시 시도할 수 있다)
         return ExecResult("DENIED", Decision(Verdict.DENY, "not_permitted", ("not_permitted",)), audit)
-    except ResourceInUse:                                         # 클라우드가 「아직 쓰는 중」이라 거부(예: 프로파일이 담은 역할, 붙어 있는 볼륨)
+    except ResourceInUse as exc:                                  # 클라우드가 「아직 쓰는 중」이라 거부(예: 프로파일이 담은 역할, 붙어 있는 볼륨)
+        _keep_provider_request_id(intents, approval.request_id, exc)   # 위 AccessDenied와 같다
         intents.release(approval.request_id)                      # 삭제가 일어나지 않았음이 확실하다 — 선점을 풀어 승인은 쓰지 않는다(D-071, 같은 승인 재실행 가능)
         return ExecResult("DENIED", Decision(Verdict.DENY, "resource_in_use", ("resource_in_use",)), audit)
 
@@ -886,7 +889,7 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
 
 
 def _keep_provider_request_id(intents: Any, request_id: str, exc: BaseException) -> None:
-    """공급자의 오류 응답이 돌려준 요청 ID가 있으면 의도에 남긴다. 남기지 못해도(없음·저장 실패) 결과는 그대로 「불명」이다 — 요청 ID가 없으면 실패 해제가 닫히지 않을 뿐이다(실패-폐쇄)."""
+    """공급자의 오류 응답이 돌려준 요청 ID가 있으면 의도에 남긴다. 남기지 못해도(없음·저장 실패) 결과(「불명」·확정 거부)는 바뀌지 않는다 — 요청 ID가 없으면 실패 해제가 닫히지 않을 뿐이다(실패-폐쇄)."""
     rid = getattr(exc, "request_id", None)
     if isinstance(rid, str) and rid:
         try:
