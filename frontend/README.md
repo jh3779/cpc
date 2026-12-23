@@ -1,3 +1,10 @@
+# CPC 프론트엔드
+
+- Node 22.12 이상이 필요하다(가짜 API 응답 도구 MSW의 최소 버전, `package.json`의 `engines`).
+- 실행: `npm ci && npm run dev` · 시험: `npm test`
+
+---
+
 # React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
