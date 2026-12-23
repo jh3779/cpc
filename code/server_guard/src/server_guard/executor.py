@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import tempfile
@@ -20,7 +21,7 @@ except ImportError:                                               # pragma: no c
 from .detectors import function_of_log_group
 from .gate import Approval, Decision, Ledger, Verdict, decide_delete, delete_permit, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
-from .permit import DurablePermitStore, MemoryPermitStore, Permit, PermitCode, PermitKind, PermitState, PermitStore, ReconcileAction, reconcile_action
+from .permit import DurablePermitStore, MemoryPermitStore, Permit, PermitCode, PermitKind, PermitRecord, PermitState, PermitStore, ReconcileAction, reconcile_action
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, protection_hold, recheck_after_delete
@@ -40,6 +41,22 @@ class IntentLog:
     permits: PermitStore = field(default_factory=MemoryPermitStore, init=False, repr=False, compare=False)
     _mutex: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
     _retry_lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    _dispatches: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+
+    @contextlib.contextmanager
+    def dispatch_lease(self, request_id: str) -> Iterator[bool]:
+        """호출 표시 저장부터 결과 기록까지 요청별로 차지한다. 복구는 기다리지 않는다."""
+        with self._mutex:
+            acquired = request_id not in self._dispatches
+            if acquired:
+                self._dispatches.add(request_id)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                with self._mutex:
+                    self._dispatches.remove(request_id)
 
     def exclusive_retry(self) -> Any:
         """되돌림 표시를 본 복구가 다음 시도의 의도를 지우지 않도록 표시→해제→되돌림을 직렬화한다."""
@@ -205,6 +222,21 @@ class DurableIntentLog(IntentLog):
         self._lock_path = Path(str(path) + ".lock")
         self._refresh()
         self.permits = DurablePermitStore(str(self.path) + ".permits")
+
+    @contextlib.contextmanager
+    def dispatch_lease(self, request_id: str) -> Iterator[bool]:
+        # 파일명에 요청 원문을 쓰지 않는다. 잠금 파일은 남기고 프로세스 종료 시 OS가 잠금을 푼다.
+        key = hashlib.sha256(request_id.encode()).hexdigest()
+        fd = os.open(f"{self.path}.dispatch-{key}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
+        finally:
+            os.close(fd)
 
     def exclusive_retry(self) -> Any:
         return self._locked(True, retry=True)
@@ -926,12 +958,23 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: P
             return _denied("call_outcome_unknown")
         return _denied("approval_reused")
 
+    with intents.dispatch_lease(req) as acquired:
+        if not acquired:
+            return _denied("resource_busy")
+        return _dispatch_delete(cloud, ledger, intents, permit, alog, gate, confirmed.record, plan)
+
+
+def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Permit, alog: Any,
+                     gate: dict[str, Any], confirmed_record: PermitRecord, plan: DeletePlan | None) -> ExecResult:
+    req, rid, now = permit.permit_id, gate["resource_id"], gate["now"]
+    approval = gate["approval"]
+    store = intents.permits
     try:
         # 선점 대기 중 권한·보존 표시·연결·복원 근거가 달라질 수 있다.
         decision = evaluate_delete(cloud=cloud, ledger=ledger, **gate)
         if decision.verdict is Verdict.ALLOW:
             current = store.get(req)
-            if current != confirmed.record:
+            if current != confirmed_record:
                 return _denied("approval_reused")
             marked = intents.dispatching(req, now.isoformat())
     except BaseException:
@@ -1154,6 +1197,18 @@ def _finish_permit(intents: IntentLog, entry: dict[str, str]) -> None:
         intents.permits.settle(req, PermitState.DONE)
 
 
+def _defer_dispatch(intents: IntentLog, entry: dict[str, str] | None) -> bool:
+    """표시 전에는 복구가 먼저 닫을 수 있다. 표시 후에는 실행 중이거나 이미 바뀐 항목을 건너뛴다."""
+    if not entry or entry["action"] != "delete" or not entry.get("dispatching"):
+        return False
+    req = entry["request_id"]
+    with intents.dispatch_lease(req) as acquired:
+        if not acquired or intents.entry(req) != entry:
+            return True
+        record = intents.permits.get(req)
+        return bool(record and record.retry_marked)
+
+
 def _reconcile(intents: IntentLog, ledger: Ledger, audit: Any, outcome: dict[str, str], *, marked: bool) -> None:
     """설계 3-5. 저장소 사이에서 중단된 경우에도 의도 선점 없이 허가만 풀지 않는다."""
     store = intents.permits
@@ -1165,6 +1220,8 @@ def _reconcile(intents: IntentLog, ledger: Ledger, audit: Any, outcome: dict[str
             continue
         req, rid = p.permit_id, p.resource_ids[0]
         entry = intents.entry(req)
+        if not marked and _defer_dispatch(intents, entry):
+            continue
         action = reconcile_action(rec.state, retry_marked=marked, intent_phase=entry["phase"] if entry else None,
                                   dispatched=bool(entry and entry.get("dispatching")))
         if (p.request_id != req or p.action != "delete"
@@ -1216,6 +1273,8 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
 
 def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, outcome: dict[str, str]) -> None:
     for e in intents.pending():
+        if _defer_dispatch(intents, e):
+            continue
         rid = e["request_id"]
         if e["phase"] == "closing":                                # 앞선 복구가 「호출 전 중단」으로 닫는 도중 멈췄다 — 실행 쪽 표시는 이미 막혔으니 기록(이미 있으면 다시 쓰지 않음)을 마치고 닫는다
             _record_closed_before_dispatch(audit, rid, e["resource_id"])
@@ -1259,6 +1318,8 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
                 continue
             else:
                 now_e = intents.entry(rid)
+                if _defer_dispatch(intents, now_e):
+                    continue
                 if now_e is not None and now_e["phase"] == "intent" and now_e.get("dispatching"):
                     result = "UNKNOWN_CALL_OUTCOME"                # 방금 표시가 저장됐다 — 열어 둔다
                 else:

@@ -447,3 +447,66 @@ def test_stale_confirmation_at_dispatch_is_not_executable(log, monkeypatch):
     monkeypatch.setattr(log.permits, "get", lambda req: issued)
     assert execute_permit(intents=log, permit=p, **args).status == "DENIED"
     assert not w.cloud.calls.get("delete") and not log.unresolved_dispatch(iid)
+
+
+def _recover_in_peer(path):
+    w, _ = _world()
+    resume(w.cloud, Ledger(), DurableIntentLog(path))
+
+
+def test_resume_during_refusal_keeps_original_approval_retryable(log, monkeypatch):
+    """공급자 확정 거부가 기록되기 직전에 복구가 겹쳐도 살아 있는 요청은 건드리지 않는다."""
+    w, iid = _world()
+    ap = w.approval(iid)
+    args = dict(cloud=w.cloud, ledger=w.ledger, intents=log, **w.gate(ap, iid))
+
+    def refuse(_):
+        if isinstance(log, DurableIntentLog):
+            peer = multiprocessing.get_context("spawn").Process(target=_recover_in_peer, args=(log.path,))
+            peer.start()
+            peer.join(20)
+            if peer.is_alive():
+                peer.terminate()
+                peer.join()
+                pytest.fail("실행 중인 삭제와 복구가 서로 기다린다")
+            assert peer.exitcode == 0
+        else:
+            resume(w.cloud, w.ledger, log)
+        raise AccessDenied("refused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(w.cloud, "delete", refuse)
+        assert execute_delete(**args).status == "DENIED"
+    assert log.permits.get(ap.request_id).state is PermitState.ISSUED
+    assert not log.pending() and not w.ledger.spent
+    assert execute_delete(**args).status == "EXECUTED"
+    assert w.cloud.calls["delete"] == 1
+
+
+def _hold_until_terminated(path, ready, stop):
+    log = DurableIntentLog(path)
+    with log.dispatch_lease("running") as acquired:
+        assert acquired and log.dispatching("running")
+        ready.set()
+        stop.wait(30)
+
+
+def test_live_lease_skips_only_its_request_and_process_death_releases_it(tmp_path):
+    w, iid = _world()
+    path = tmp_path / "intents.json"
+    log = DurableIntentLog(path)
+    assert log.claim("running", "delete", iid)
+    assert log.claim("other", "delete", iid)
+    ctx = multiprocessing.get_context("spawn")
+    ready, stop = ctx.Event(), ctx.Event()
+    peer = ctx.Process(target=_hold_until_terminated, args=(path, ready, stop))
+    peer.start()
+    try:
+        assert ready.wait(20)
+        assert resume(w.cloud, Ledger(), log) == {"other": "NEW_APPROVAL_REQUIRED"}
+    finally:
+        peer.terminate()
+        peer.join(20)
+    assert not peer.is_alive()
+    assert resume(w.cloud, Ledger(), log) == {"running": "UNKNOWN_CALL_OUTCOME"}
+    assert not w.cloud.calls.get("delete")
