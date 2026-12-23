@@ -101,6 +101,36 @@ def design(c: TestClient) -> dict:
     return d.json()
 
 
+def test_ops_filters_before_counting_and_action(site, monkeypatch):
+    gh, _ = site
+    a, b = browser(), browser()
+    login(a, gh, A)
+    login(b, gh, B)
+    first, second, foreign = design(a)["plan_id"], design(a)["plan_id"], design(b)["plan_id"]
+    backend = api.BACKEND.cleanup
+    cloud, clock = wb.engine_world(first, with_extra=True)
+    from datetime import timedelta
+    hidden = []
+    for pid in (second, foreign, "unknown"):
+        hidden.append(cloud._inner.add_instance(tags={"env": "test", "provision-id": pid,
+                                                     "expires": "2000-01-01"}, last_activity_ago=timedelta(days=8)))
+    monkeypatch.setattr(backend, "_world_for", lambda pid: (cloud, clock))
+    url = "/api/ops/status"
+    for pid in (foreign, "unknown", "ops-view"):
+        assert a.get(url, params={"plan_id": pid}).status_code == 404
+    report = a.get(url, params={"plan_id": first}).json()
+    assert len(report["items"]) == 4 and report["out_of_scope"] == 0
+    assert len(a.get(url, params={"plan_id": second}).json()["items"]) == 1
+    actions = a.get(f"/api/ops/{first}/actions").json()
+    assert len(actions["stoppable"]) == 1
+    for rid in hidden:
+        assert rid not in str(report) and rid not in str(actions)
+        r = a.post(f"/api/ops/{first}/stop", json={"resource_id": rid, "checked": True, "expected_mode": "engine",
+                                                   "server_instance": api.BACKEND.instance})
+        assert r.status_code == 409
+        assert cloud.get(rid).state == "running"
+
+
 # ---- ① 세션 없이 열리는 것은 공개 경로뿐 ----
 def test_every_route_except_public_ones_needs_a_session(site):
     c = browser()

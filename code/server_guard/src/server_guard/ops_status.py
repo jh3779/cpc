@@ -213,7 +213,7 @@ def describe_attention(reason: AttentionReason, idle_for: timedelta) -> str:
 
 def collect_ops_status(
     cloud: Any, now: datetime, *, scope: tuple[str, str] = ("env", "test"),
-    idle_for: timedelta = IDLE_FOR, expiring_within: timedelta = EXPIRING_WITHIN,
+    plan_id: str | None = None, idle_for: timedelta = IDLE_FOR, expiring_within: timedelta = EXPIRING_WITHIN,
 ) -> OpsReport:
     items: list[OpsItem] = []
     unchecked: list[tuple[str, str]] = []
@@ -237,6 +237,10 @@ def collect_ops_status(
                 idle_known = False
                 unchecked.append((_IDLE_DETECTOR, type(exc).__name__))
         for r in resources:
+            # 다른 계획은 제외 건수나 경고에도 나타내지 않는다.
+            if plan_id is not None and (not plan_id or r.tags.get("provision-id") != plan_id
+                                        or r.tags.get("env") != "test"):
+                continue
             if r.tags.get(scope[0]) != scope[1]:
                 out_of_scope += 1                                # 범위 밖은 보여 주지 않는다(개수만)
                 continue

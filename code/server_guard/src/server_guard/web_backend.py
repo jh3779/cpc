@@ -1546,12 +1546,28 @@ class CleanupBackend:
         blocked = self.blocked_reason()
         return f"{blocked} — 확정한 뒤 다시 시도해 주세요." if blocked else None
 
+    @staticmethod
+    def _require_ops_target(session: CleanupSession, rid: str, kind: str, reason: str) -> None:
+        """세션 잠금 안에서 실제 조치 대상의 현재 소속을 다시 읽는다."""
+        plan_id = session.plan_id
+        if not plan_id or plan_id == "ops-view":
+            raise WebActionError(409, reason)
+        try:
+            target = session.cloud.get(rid, kind)
+        except CloudError:
+            if kind == "log_group":
+                reason += f" ({ops_reason('target_unavailable')})"
+            raise WebActionError(409, reason) from None
+        if target.tags.get("env") != "test" or target.tags.get("provision-id") != plan_id:
+            raise WebActionError(409, reason)
+
     def ops_stop(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
         """운영 화면에서 서버 하나를 중지한다. 대상은 이 세션의 중지 제안뿐이고, 정리와 같은 경로(다시 제안 → 승인 → `stop_denial` → `execute_stop_traced` → 감사)를
         그 서버 하나에 대해 돌린다. 정리 승인 상태(승인·대상·결과)는 바꾸지 않는다."""
         s = self.session(plan_id)
         with s.lock:
             self._refuse_if_blocked(s, "stop")
+            self._require_ops_target(s, resource_id, "instance", OPS_NOT_STOP_TARGET)
             if resource_id not in {it.resource_id for it in self.stops(s)}:
                 raise WebActionError(409, OPS_NOT_STOP_TARGET)
             if resource_id in self.stopped_by_us(s):
@@ -1568,6 +1584,7 @@ class CleanupBackend:
         s = self.session(plan_id)
         with s.lock:
             self._refuse_if_blocked(s, "start")
+            self._require_ops_target(s, resource_id, "instance", OPS_NOT_RESTART_TARGET)
             code = self._start_refusal(s, resource_id, power_marks(s.pipeline.audit.entries))
             if code is not None:
                 raise WebActionError(409, f"{OPS_NOT_RESTART_TARGET} ({ops_reason(code)})")
@@ -1603,6 +1620,7 @@ class CleanupBackend:
         s = self.session(plan_id)
         with s.lock:
             self._refuse_if_blocked(s, "retention")
+            self._require_ops_target(s, resource_id, "log_group", OPS_NOT_RETENTION_TARGET)
             code = self._retention_refusal(s, resource_id)
             if code is not None:
                 raise WebActionError(409, f"{OPS_NOT_RETENTION_TARGET} ({ops_reason(code)})")
@@ -1777,14 +1795,14 @@ class WebBackend:
         if self.mode == "aws-start" and self.deploy is not None:
             cloud = self.deploy.reader(plan_id)
             try:
-                return collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG)
+                return collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id)
             except Exception as exc:
                 raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
         if self.cleanup is None:
             raise WebActionError(409, "모의(mock) 모드에는 운영 현황이 없어요 — engine 또는 aws 모드의 서버에서 조회해 주세요.")
         try:
             cloud, clock = self.cleanup.read_world(plan_id)
-            return collect_ops_status(cloud, clock.now(), scope=SCOPE_TAG)
+            return collect_ops_status(cloud, clock.now(), scope=SCOPE_TAG, plan_id=None if plan_id == "ops-view" else plan_id)
         except WebActionError:
             raise
         except Exception as exc:                                    # 원문에는 계정 번호가 든 ARN이 있을 수 있어 종류만 알린다
@@ -1800,17 +1818,18 @@ class WebBackend:
         cb = self._ops_cleanup()
         s = cb.session(plan_id)
         report = self.ops_report(plan_id)
-        proposals = [it for it in s.items if it.label == "cleanup"]           # 정리 화면이 승인받는 것과 같은 대상
+        visible = {(i.kind, i.id) for i in report.items}
+        proposals = [it for it in s.items if it.label == "cleanup" and (it.kind, it.resource_id) in visible]
         proposed = {it.resource_id for it in proposals}
         return OpsActions(
             cleanup_candidates=tuple(_target(it) for it in proposals),
             expiry_not_proposed=tuple(OpsTarget(i.id, kind_and_id(i.kind, i.id)) for i in report.items
                                       if EXPIRY_FLAGS & set(i.flags) and i.id not in proposed),
-            stoppable=tuple(_target(it) for it in cb.ops_stop_targets(s)),
+            stoppable=tuple(_target(it) for it in cb.ops_stop_targets(s) if (it.kind, it.resource_id) in visible),
             stop_blocked_reason=cb.ops_blocked_reason(s, "stop"),
-            restartable=tuple(OpsTarget(rid, kind_and_id("instance", rid)) for rid in cb.restart_targets(s)),
+            restartable=tuple(OpsTarget(rid, kind_and_id("instance", rid)) for rid in cb.restart_targets(s) if ("instance", rid) in visible),
             start_blocked_reason=cb.ops_blocked_reason(s, "start"),
-            retention_targets=tuple(_target(it) for it in cb.retention_targets(s)),
+            retention_targets=tuple(_target(it) for it in cb.retention_targets(s) if (it.kind, it.resource_id) in visible),
             retention_blocked_reason=cb.ops_blocked_reason(s, "retention"))
 
     def ops_stop(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
@@ -1847,7 +1866,7 @@ def engine_world(plan_id: str, *, with_extra: bool = False) -> tuple[Any, Any]:
     fake = FakeCloud(clock)
     fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     d = timedelta
-    made = {"env": "test", "created-by": "agent"}      # CPC가 만든 자원의 표시(추가 자원이 아니다) — 이 무대의 자원은 CPC가 만든 것으로 둔다
+    made = {"env": "test", "created-by": "agent", "provision-id": plan_id}      # CPC가 만든 자원의 표시(추가 자원이 아니다) — 이 무대의 자원은 CPC가 만든 것으로 둔다
     attached = fake.add_volume(tags=dict(made), age=d(days=12), data_manifest=MANIFEST)
     fake.add_volume(tags=dict(made), age=d(days=15), data_manifest=MANIFEST)
     fake.add_instance(tags=dict(made), volume_ids=[attached], last_activity_ago=d(days=3))

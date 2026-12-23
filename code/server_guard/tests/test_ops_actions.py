@@ -103,7 +103,7 @@ def test_expiring_items_outside_the_cleanup_proposals_get_a_note(monkeypatch):
     c = client(monkeypatch)
     actions(c)
     fake = fake_of()
-    young = fake.add_volume(tags={"env": "test", "expires": "2000-01-01"}, age=timedelta(days=1))   # 만료는 지났지만 정리 규칙(방치 7일)에는 아직 안 걸린다
+    young = fake.add_volume(tags={"env": "test", "provision-id": PID, "expires": "2000-01-01"}, age=timedelta(days=1))   # 만료는 지났지만 정리 규칙(방치 7일)에는 아직 안 걸린다
     proposed = next(t["id"] for t in actions(c)["cleanup_candidates"] if t["id"].startswith("vol-"))
     fake.set_tag(proposed, "expires", "2000-01-01")                       # 정리 후보이면서 만료된 자원은 이미 정리 화면에 나온다 — 안내하지 않는다
     body = actions(c)
@@ -654,3 +654,23 @@ def test_the_web_layer_never_calls_a_cloud_change_directly(module):
     direct = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
               and n.func.attr in ("stop", "start", "set_log_retention") and (n.args or n.keywords)]
     assert direct == []
+
+
+@pytest.mark.parametrize("verb", ["stop", "start", "retention"])
+@pytest.mark.parametrize("tag,value", [("provision-id", "different-plan"), ("env", "prod")])
+def test_ops_rechecks_membership_after_listing(monkeypatch, verb, tag, value):
+    c = client(monkeypatch)
+    if verb == "retention":
+        rid = actions(c)["retention_targets"][0]["id"]
+    else:
+        rid = the_idle_server(c)
+        if verb == "start":
+            assert act(c, "stop", rid).json()["ok"]
+            assert rid in ids(actions(c)["restartable"])
+    fake = fake_of()
+    fake.set_tag(rid, tag, value)
+    before = events_for(rid)
+    assert act(c, verb, rid).status_code == 409
+    assert events_for(rid) == before
+    for field in ("stoppable", "restartable", "retention_targets", "cleanup_candidates"):
+        assert rid not in ids(actions(c)[field])
