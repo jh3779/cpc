@@ -342,6 +342,7 @@ class ResponseStore:
             assignment_number=due_notice.assignment_number,
             text=f"{due_notice.text}\n자동 삭제 마감: {deadline.astimezone(now.tzinfo).isoformat(timespec='seconds')}",
             dashboard_url=due_notice.dashboard_url,
+            creator_discord_id=due_notice.creator_discord_id,  # 팀 채널 재알림도 만든 사람을 부른다(D-120 ③)
         )
         # A missing history entry may be a delayed read after a successful POST.
         return delivery.deliver(

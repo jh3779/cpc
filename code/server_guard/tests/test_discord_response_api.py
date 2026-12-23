@@ -210,8 +210,11 @@ def test_api_press_rejects_client_chosen_action(client, setup_store):
     store, _ = setup_store
     body = {"custom_id": button(store), "discord_user_id": USER, "interaction_id": interaction()}
     assert client.post("/bot/presses", json={**body, "action": "delete"}, headers=auth()).status_code == 422
+    before = resource(store)
+    # 만료 버튼 응답은 봇 창구로 받지 않는다(설계 7절). 적용은 서명을 검증하는 서비스 진입점에서만 한다.
     response = client.post("/bot/presses", json=body, headers=auth())
-    assert response.status_code == 200 and response.json()["status"] == "applied"
+    assert response.status_code == 403 and response.json() == {"detail": "press_kind_not_allowed"}
+    assert resource(store) == before
 
 
 def test_delivery_is_unverified_and_idempotent(client):

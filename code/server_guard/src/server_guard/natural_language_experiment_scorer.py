@@ -32,16 +32,9 @@ from .natural_language_client import (
     verify_usage,
 )
 from .natural_language_experiment_ledger import CallKind, ExperimentCallLedger, ExperimentExecutionFailed
+from .natural_language_schema import INTENT_SCHEMA
 
-_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "wants": {"type": "array", "items": {"type": "string", "enum": ["deploy", "cleanup", "operate"]}},
-        "cleanup_target": {"type": ["string", "null"], "enum": ["unused", "specific", None]},
-    },
-    "required": ["wants", "cleanup_target"],
-    "additionalProperties": False,
-}
+_SCHEMA = INTENT_SCHEMA
 FormatFailure = Literal["parse_error", "schema_mismatch", "refusal", "incomplete"]
 _Status = Literal[
     "valid", "response_error", "http_error", "invalid_count", "input_limit",
