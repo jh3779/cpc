@@ -292,3 +292,22 @@ def test_response_without_credentials_is_an_org_error():
             return resp
     with pytest.raises(OrgAwsError):
         assume_org_role(_account(), "read", sts=NoCreds(), session_name="cpc-req_01", region="ap-northeast-2")
+
+
+@pytest.mark.parametrize("expiry", [None, "invalid", datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1)])
+def test_unusable_expiry_stops_before_session_creation(monkeypatch, expiry):
+    class BadExpiry(FakeSts):
+        def assume_role(self, **kwargs):
+            response = super().assume_role(**kwargs)
+            if expiry is None:
+                del response["Credentials"]["Expiration"]
+            else:
+                response["Credentials"]["Expiration"] = expiry
+            return response
+
+    def unexpected_session(**kwargs):
+        pytest.fail("만료 시각 검증 전 세션 생성")
+
+    monkeypatch.setattr(org_aws.boto3, "Session", unexpected_session)
+    with pytest.raises(OrgAwsError):
+        assume_org_role(_account(), "read", sts=BadExpiry(), session_name="cpc-check", region="ap-northeast-2")

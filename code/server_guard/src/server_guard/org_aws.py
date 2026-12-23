@@ -33,6 +33,7 @@ import re
 import secrets
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
@@ -179,9 +180,12 @@ def assume_org_role(account: OrgCloudAccount, purpose: str, *, sts: Any, session
     creds = resp.get("Credentials") or {}
     if not all(isinstance(creds.get(k), str) and creds.get(k) for k in ("AccessKeyId", "SecretAccessKey", "SessionToken")):
         raise OrgAwsError("역할 맡기 응답에 임시 자격이 없다")
+    expires_at = creds.get("Expiration")
+    if not isinstance(expires_at, datetime) or expires_at.utcoffset() is None or expires_at <= datetime.now(timezone.utc):
+        raise OrgAwsError("임시 자격의 만료 시각을 확인할 수 없거나 이미 만료됐다")
     session = boto3.Session(aws_access_key_id=creds["AccessKeyId"], aws_secret_access_key=creds["SecretAccessKey"],
                             aws_session_token=creds["SessionToken"], region_name=region)
-    return AwsSession(session, region, creds.get("Expiration"), role_arn)
+    return AwsSession(session, region, expires_at, role_arn)
 
 
 # ---- 연결 점검(읽기 역할로 템플릿 모양 대조) ----
