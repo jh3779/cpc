@@ -24,7 +24,7 @@
   허용 리전 제한(템플릿 문서 「리전·계정」 ⬜), 세션 이름 규칙(소유 대조 게이트 설계의 미결 항목).
 
 메시지·`repr`에는 계정 번호와 External ID를 싣지 않는다(기존 `aws_session`과 같은 규칙). External ID는 AWS 문서상 비밀값은 아니지만
-기관마다 추측할 수 없게 발급하는 값(D-118 ④)이라 화면·기록에 흘리지 않는다.
+연결마다 추측할 수 없게 발급하는 값(D-118 ④, D-137 ⑥)이라 화면·기록에 흘리지 않는다.
 """
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ class CloudAccountConflict(OrgAwsError):
 
 
 def new_external_id() -> str:
-    """기관마다 새 External ID를 발급한다 — 서비스가 추측할 수 없는 값(D-118 ④). 43자 URL 안전 문자라 템플릿 AllowedPattern 안이다."""
+    """AWS 계정 연결마다 새 External ID를 발급한다(D-137 ⑥) — 서비스가 추측할 수 없는 값(D-118 ④). 43자 URL 안전 문자라 템플릿 AllowedPattern 안이다."""
     return secrets.token_urlsafe(32)
 
 
@@ -624,7 +624,7 @@ class CloudAccountStore(Protocol):
     """연결 기록 저장의 약속. DB 구현(D-131, `Moreumi` 님 담당 DAL)도 같은 동작을 지켜야 한다."""
 
     def put(self, account: OrgCloudAccount) -> None:
-        """연결을 넣거나 같은 기관의 같은 계정 연결을 바꾼다. 그 계정이 다른 기관에 연결돼 있으면 `CloudAccountConflict`."""
+        """연결을 넣거나 같은 기관의 같은 계정 연결을 바꾼다. 그 계정이 다른 기관에 연결돼 있거나, 그 External ID를 다른 계정의 연결이 쓰고 있으면 `CloudAccountConflict`(D-137 ⑥ 연결마다 다른 값)."""
 
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:
         """그 기관에 연결된 그 계정의 기록. 없거나 다른 기관의 계정이면 `OrgAwsError`(어느 쪽인지 메시지로 가르지 않는다)."""
@@ -647,6 +647,9 @@ class InMemoryCloudAccountStore:
             current = self._by_account.get(account.account_id)
             if current is not None and current.org_ref != account.org_ref:
                 raise CloudAccountConflict("이 AWS 계정은 이미 다른 기관에 연결돼 있다")
+            if any(other.external_id == account.external_id for account_id, other in self._by_account.items()
+                   if account_id != account.account_id):
+                raise CloudAccountConflict("이 External ID는 다른 연결이 쓰고 있다 — 연결마다 새로 발급한다")
             self._by_account[account.account_id] = account
 
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:

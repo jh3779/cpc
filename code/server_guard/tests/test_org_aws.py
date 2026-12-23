@@ -223,6 +223,30 @@ def test_one_aws_account_links_to_one_org_only():
     assert store.resolve("org_7f3a9c21", ACCT).org_ref == "org_7f3a9c21"   # 실패한 넣기는 기존 연결을 바꾸지 않는다
 
 
+def _other_account(**over) -> OrgCloudAccount:
+    fields = dict(
+        account_id=OTHER,
+        read_role_arn=f"arn:aws:iam::{OTHER}:role/cpc-read",
+        delete_role_arn=f"arn:aws:iam::{OTHER}:role/cpc-delete",
+        tag_role_arn=f"arn:aws:iam::{OTHER}:role/cpc-tag",
+    )
+    fields.update(over)
+    return _account(**fields)
+
+
+@pytest.mark.parametrize("org_ref", ["org_7f3a9c21", "org_00000000"])   # 같은 기관의 둘째 계정도, 다른 기관도
+def test_one_external_id_never_serves_two_connections(org_ref):
+    store = InMemoryCloudAccountStore()
+    store.put(_account())
+    with pytest.raises(CloudAccountConflict) as exc:
+        store.put(_other_account(org_ref=org_ref))                          # External ID가 첫 연결과 같다
+    assert EXT not in str(exc.value) and ACCT not in str(exc.value)
+    with pytest.raises(OrgAwsError):
+        store.resolve(org_ref, OTHER)                                       # 거부한 연결은 남지 않는다
+    store.put(_other_account(org_ref=org_ref, external_id=new_external_id()))   # 새로 발급하면 받는다
+    store.put(_account())                                                   # 자기 연결을 다시 넣는 것은 그대로 된다
+
+
 def test_same_org_may_replace_its_own_link():
     store = InMemoryCloudAccountStore()
     store.put(_account())
