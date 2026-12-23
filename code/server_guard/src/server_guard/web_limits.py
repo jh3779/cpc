@@ -21,7 +21,9 @@ class Budget:
 
 
 def category(path):
-    if path in ("/api/auth/login", "/api/auth/callback"):
+    if path == "/api/auth/callback":
+        return "callback"
+    if path == "/api/auth/login":
         return "login"
     if path == "/api/analyze/upload":
         return "upload"
@@ -35,6 +37,8 @@ def category(path):
 class WebLimits:
     def __init__(self, policy, clock=monotonic):
         self._policy = {key: Budget(**policy[key]) for key in ("login", "upload", "github", "approval")}
+        # 시작과 콜백의 설정은 공유하되 요청 횟수와 동시 처리 수는 따로 센다.
+        self._policy["callback"] = self._policy["login"]
         self._clock = clock
         self._lock = Lock()
         self._recent = {k: deque() for k in self._policy}

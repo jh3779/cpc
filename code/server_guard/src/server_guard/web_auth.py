@@ -154,7 +154,7 @@ class WebAuth:
         self._gh_tokens: dict[str, tuple[str, int, datetime]] = {}   # 세션 해시 → (GitHub 토큰, 숫자 ID, 세션 만료 시각) — 메모리에만(D-092 초안)
         self._gh_lock = threading.Lock()
         self._pkce: dict[str, tuple[str, datetime]] = {}
-        self.idle_timeout: timedelta | None = None
+        self.idle_timeout = timedelta(minutes=30)
         if not enabled:
             return
         try:
@@ -302,7 +302,7 @@ class WebAuth:
             if row is None:
                 return None
             if (row[0] not in self.allowed or datetime.fromisoformat(row[1]) <= now
-                    or (self.idle_timeout and (not row[3] or datetime.fromisoformat(row[3]) + self.idle_timeout <= now))):
+                    or (not row[3] or datetime.fromisoformat(row[3]) + self.idle_timeout <= now)):
                 db.execute("DELETE FROM sessions WHERE token_hash=?", (key,))
                 db.execute("DELETE FROM session_activity WHERE token_hash=?", (key,))
                 return None

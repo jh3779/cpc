@@ -183,6 +183,33 @@ def test_revoked_session_is_rechecked_before_approval(site, monkeypatch):
     assert not api.AUTH._gh_tokens
 
 
+@pytest.mark.parametrize("elapsed, status", [(1799, 200), (1800, 401)])
+def test_default_idle_boundary(site, monkeypatch, elapsed, status):
+    gh, _ = site
+    now = wa._now()
+    monkeypatch.setattr(wa, "_now", lambda: now)
+    c = browser()
+    login(c, gh)
+    now += wa.timedelta(seconds=elapsed)
+    assert c.get("/api/history").status_code == status
+    if status == 401:
+        assert not api.AUTH._gh_tokens
+
+
+def test_login_and_callback_each_have_the_full_budget(site, monkeypatch):
+    from server_guard.web_limits import WebLimits
+    gh, _ = site
+    limits = WebLimits({k: dict(requests=1, seconds=60, concurrent=1, body_bytes=128)
+                        for k in ("login", "github", "approval", "upload")}, lambda: 0)
+    monkeypatch.setattr(api, "WEB_LIMITS", limits)
+    c = browser()
+    login(c, gh)
+    assert me(c)["user"]["github_id"] == A[0]
+    for endpoint in ("login", "callback"):
+        retry = c.get("/api/auth/" + endpoint)
+        assert retry.status_code == 429 and retry.headers["retry-after"] == "60"
+
+
 def test_independent_request_limits(site, monkeypatch):
     from server_guard.web_limits import WebLimits
     clock = [0]
