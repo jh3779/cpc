@@ -95,11 +95,11 @@ def test_the_screen_reads_the_same_start_template_fields_as_the_server():
     prep = prep[:prep.index("}")]
     assert "start_template: StartTemplateOut | null" in prep and "start_template_error: string | null" in prep
     assert {"start_template", "start_template_error"} <= set(api.PrepareResponse.model_fields)
-    mapper = (REPO / "frontend/src/pages/Design/mapApiToDesignDocument.ts").read_text(encoding="utf-8")
+    mapper = (REPO / "frontend/src/legacy/pages/Design/mapApiToDesignDocument.ts").read_text(encoding="utf-8")
     for field in ("prepared.start_template", "start_template_error", ".download_path", ".console_url", ".sha256", ".filename", ".stack_name", ".tester_console_url"):
         assert field in mapper, field
-    page = (REPO / "frontend/src/pages/Design/DesignPage.tsx").read_text(encoding="utf-8")
-    mock = (REPO / "frontend/src/pages/Design/designDocument.mock.ts").read_text(encoding="utf-8")
+    page = (REPO / "frontend/src/legacy/pages/Design/DesignPage.tsx").read_text(encoding="utf-8")
+    mock = (REPO / "frontend/src/legacy/pages/Design/designDocument.mock.ts").read_text(encoding="utf-8")
     for text in (page, mapper, mock):                                          # 동작하지 않던 선택 카드(문구·데이터)는 없앤다
         assert "'직접 설정'" not in text and "iamOptions" not in text
     assert "download=" in page and 'target="_blank"' in page and 'rel="noopener noreferrer"' in page

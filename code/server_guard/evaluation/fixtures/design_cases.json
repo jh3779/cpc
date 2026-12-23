@@ -33,13 +33,19 @@
       "profile": {"project":"orders-django","kind":"web_app","runtime":"python","framework":"django","entry":"manage.py","port":8000,"needs":{"db":"sql","db_engine":"postgres","storage":"none"}},
       "user_requirements": {"ttl_days":14,"access":"none"},
       "expected": {"compute_kind":"instance","db_presence":true,"db_engine":"postgres","ttl_days":14,"access":"none"}
+    },
+    {
+      "id": "D06-orders-django-ttl-180",
+      "profile": {"project":"orders-django","kind":"web_app","runtime":"python","framework":"django","entry":"manage.py","port":8000,"needs":{"db":"sql","db_engine":"postgres","storage":"none"}},
+      "user_requirements": {"ttl_days":180,"access":"none"},
+      "expected": {"compute_kind":"instance","db_presence":true,"db_engine":"postgres","ttl_days":180,"access":"none"}
     }
   ],
   "rubric": {
     "compute_kind": "resource kind must match profile: web_app -> instance, function -> function",
     "db_presence": "db_instance presence must match needs.db; unknown DB need is treated as no DB proposal pending clarification",
     "db_engine": "db_instance engine must match known needs.db_engine; when no DB is required, output none",
-    "ttl_days": "must equal the direct user requirement and remain within S0 range 1..14",
+    "ttl_days": "must equal the direct user requirement and remain within the S0 range of 1 to 180 days",
     "access": "must equal the direct user requirement and use only none or ssm"
   }
 }

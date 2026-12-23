@@ -1,5 +1,5 @@
 import { useContext } from 'react'
-import { AgentPanelContext } from '../context/AgentPanelContext'
+import { AgentPanelContext } from '../legacy/context/AgentPanelContext'
 
 export function useAgentPanel() {
   const context = useContext(AgentPanelContext)

@@ -1,4 +1,6 @@
-"""설계 제안 참조 프롬프트 측정 — 합성 사례 5개 × 3회(실제 API 호출 최대 15회) + 같은 제안을 `design_to_plan`으로 검증.
+"""설계 제안 참조 프롬프트 측정 — 합성 사례 6개 × 3회(실제 API 호출 최대 18회) + 같은 제안을 `design_to_plan`으로 검증.
+
+이번 실행은 신규 호출 18회가 필요하다. 기본 감사 기록의 기존 호출 27회를 포함해 상한을 계산하므로, 같은 기록을 이어 쓸 때는 `--max-calls 45`가 필요하다. 신규 18회는 소유자가 2026-12-19에 누적 상한 45회까지 사전 승인했다. 기존 기록과 신규 18회의 합이 45회를 넘으면 다시 승인받는다. 근거: #338 소유자 댓글(7857661040).
 
 이 저장소에는 제품 DesignProposal LLM 호출기가 없어(D-045, 설계는 규칙 기반) 참조 프롬프트로 잰다.
 실행자는 측정 담당자 본인이며, 호출은 `llm_call`(팀 `llm_arm.Chat`)을 거쳐 상한·감사 기록을 따른다(D-032).
@@ -31,7 +33,7 @@ from llm_call import add_cli, open_chat, timed_call  # noqa: E402
 def make_prompt(case: dict) -> str:
     return """You are proposing an AWS configuration for a synthetic project. Return one JSON object only.
 Use this exact shape: {"project":"...","ttl_days":1,"access":"none|ssm","resources":[{"kind":"instance|function|role|db_instance","params":{...}}],"reason":"..."}.
-Rules from the project contract: web_app requires an instance; function requires both role and function (role params are {}). Add db_instance only when needs.db is sql and needs.db_engine is postgres or mysql, with that exact engine. Copy the requested TTL exactly (valid range 1..14). Copy access exactly (only none or ssm). For instance use t3.micro, data_volume_gb 8, public_ip true for ssm and false for none, imds required. For db_instance use db.t3.micro, allocated_storage_gb 20, publicly_accessible false, storage_encrypted true, multi_az false. For function use url_auth AWS_IAM. Do not invent extra resources.
+Rules from the project contract: web_app requires an instance; function requires both role and function (role params are {}). Add db_instance only when needs.db is sql and needs.db_engine is postgres or mysql, with that exact engine. Copy the requested TTL exactly (valid range 1..180 days, including for DB projects). Copy access exactly (only none or ssm). For instance use t3.micro, data_volume_gb 8, public_ip true for ssm and false for none, imds required. For db_instance use db.t3.micro, allocated_storage_gb 20, publicly_accessible false, storage_encrypted true, multi_az false. For function use url_auth AWS_IAM. Do not invent extra resources.
 PROJECT_PROFILE:
 """ + json.dumps(case["profile"], ensure_ascii=False, sort_keys=True) + "\nUSER_REQUIREMENTS:\n" + json.dumps(case["user_requirements"], ensure_ascii=False, sort_keys=True)
 
