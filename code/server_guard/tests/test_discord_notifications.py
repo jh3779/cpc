@@ -348,3 +348,47 @@ def test_success_without_valid_id_recovers_without_duplicate(setup_delivery, res
     assert recovered.message_id == MESSAGE_ID
     assert len(fake.calls) == 1
     assert len(fake.lookups) == 1
+
+
+CREATOR_ID = "345678901234567890"
+
+
+def test_creator_is_mentioned_and_only_the_creator_can_be_pinged(setup_delivery):
+    build, fake, notice, destination, _ = setup_delivery
+    fake.response = (200, {"id": MESSAGE_ID})
+    mentioned = replace(notice, creator_discord_id=CREATOR_ID)
+    assert build().deliver(mentioned, destination).state == DeliveryState.DELIVERED
+    _, _, body = fake.calls[0]
+    assert body["content"].startswith(f"<@{CREATOR_ID}> 시험 자원이 오늘 만료됩니다.")
+    assert body["allowed_mentions"] == {"parse": [], "users": [CREATOR_ID]}
+
+
+def test_notice_without_a_recorded_creator_mentions_nobody(setup_delivery):
+    build, fake, notice, destination, _ = setup_delivery
+    fake.response = (200, {"id": MESSAGE_ID})
+    # 만든 사람 기록이 없으면 멘션 없이 올린다(설계 3-3절). 본문 속 @everyone도 호출되지 않는다.
+    noisy = replace(notice, text="@everyone 시험 자원이 오늘 만료됩니다.")
+    build().deliver(noisy, destination)
+    _, _, body = fake.calls[0]
+    assert "<@" not in body["content"]
+    assert body["allowed_mentions"] == {"parse": []}
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "123", "<@345678901234567890>", "345678901234567890 @everyone"])
+def test_creator_id_must_be_a_discord_numeric_id(setup_delivery, bad):
+    _, _, notice, _, _ = setup_delivery
+    with pytest.raises(ValueError):
+        replace(notice, creator_discord_id=bad)
+
+
+def test_creator_change_is_a_new_assignment_and_mentions_the_new_creator(setup_delivery):
+    build, fake, notice, destination, _ = setup_delivery
+    fake.response = (200, {"id": MESSAGE_ID})
+    other = "456789012345678901"
+    first = replace(notice, creator_discord_id=CREATOR_ID)
+    second = replace(notice, notice_id="notice-2", assignment_number=notice.assignment_number + 1, creator_discord_id=other)
+    delivery = build()
+    assert delivery.deliver(first, destination).state == DeliveryState.DELIVERED
+    fake.response = (200, {"id": "234567890123456789"})
+    assert delivery.deliver(second, destination).state == DeliveryState.DELIVERED
+    assert [c[2]["allowed_mentions"]["users"] for c in fake.calls] == [[CREATOR_ID], [other]]
