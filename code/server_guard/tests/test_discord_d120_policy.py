@@ -183,6 +183,39 @@ def test_due_delivery_schedules_one_team_reminder_across_restart(expiry):
     assert reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
 
 
+def test_team_reminder_mentions_only_the_creator_like_the_due_notice(expiry):
+    clock, database, responses = expiry
+    clock.value += timedelta(hours=6)
+    due_notice = replace(due_notice_for(clock), creator_discord_id="700000000000000099")
+    transport = Discord()
+    delivery = reminder_delivery(clock, database, transport)
+    due = delivery.deliver(due_notice, APPROVER_CHANNEL)
+    clock.value = due.sent_at + timedelta(hours=24)
+    channels = dict(approver_channel=APPROVER_CHANNEL, team_channel=TEAM_CHANNEL)
+    reminder = responses.deliver_team_reminder(due_notice, 0, delivery=delivery, **channels)
+    assert reminder is not None and reminder.state == DeliveryState.DELIVERED
+    expected = {"parse": [], "users": ["700000000000000099"]}
+    for _, path, body in transport.posts:  # 승인자 채널 알림과 팀 채널 재알림 모두
+        assert body["content"].startswith("<@700000000000000099> ")
+        assert body["allowed_mentions"] == expected
+    assert [path for _, path, _ in transport.posts][-1] == f"/channels/{TEAM_CHANNEL.channel_id}/messages"
+
+
+def test_team_reminder_without_a_recorded_creator_mentions_nobody(expiry):
+    clock, database, responses = expiry
+    clock.value += timedelta(hours=6)
+    due_notice = due_notice_for(clock)
+    transport = Discord()
+    delivery = reminder_delivery(clock, database, transport)
+    due = delivery.deliver(due_notice, APPROVER_CHANNEL)
+    clock.value = due.sent_at + timedelta(hours=24)
+    channels = dict(approver_channel=APPROVER_CHANNEL, team_channel=TEAM_CHANNEL)
+    assert responses.deliver_team_reminder(due_notice, 0, delivery=delivery, **channels) is not None
+    assert len(transport.posts) == 2
+    for _, _, body in transport.posts:
+        assert body["allowed_mentions"] == {"parse": []} and "<@" not in body["content"]
+
+
 def test_team_reminder_waits_for_verified_due_delivery(expiry):
     clock, database, responses = expiry
     due_notice = due_notice_for(clock)
