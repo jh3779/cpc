@@ -248,7 +248,7 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
                    session_tags: Mapping[str, str] | None = None, web_power_plan: str | None = None) -> AwsSession:
     """실제 AWS 호출용 세션을 만든다. 순서: ① **승인 표시** 없으면 중단 ② **역할 ARN·MFA 시리얼이 모두 있어야 한다**(기본 프로파일 자격으로는 만들지 않는다 —
     잘못된 계정의 자원을 건드리는 것을 막는다) ③ MFA로 역할을 맡고, 돌려받은 **계정이 역할 ARN의 계정과 같은지 확인**한 뒤 임시 자격 세션을 돌려준다.
-    `web_power_plan`은 정리 역할의 웹 전용 설정이다. 빈 값은 중지·시작을 닫고 지정한 계획은 세션 정책과 태그로 제한한다.
+    `web_power_plan`은 정리 역할의 웹 전용 설정이다. 빈 값은 중지·시작을 닫고 지정한 계획은 세션 정책에서 자원 태그와 직접 대조한다.
     `sts`는 시험용(가짜 클라이언트)이다. `session_tags`(시작용만): 역할을 맡을 때 세션 태그를 붙인다 — 신뢰 정책 v02가 `sts:TagSession`을 허용해야 한다(없으면 맡기 단계에서 거부된다)."""
     env = os.environ if env is None else env
     if purpose not in _PURPOSES:
@@ -257,10 +257,8 @@ def create_session(config: SessionConfig, *, token_provider: Callable[[], str] |
     if web_power_plan is not None:
         if purpose != "cleanup" or not isinstance(web_power_plan, str):
             raise SessionConfigError("웹 운영 계획은 정리용 역할에서만 지정한다")
-        if web_power_plan:
-            if not re.fullmatch(r"plan-[A-Za-z0-9_.-]{1,95}", web_power_plan):
-                raise SessionConfigError("웹 운영 계획 ID가 올바르지 않다")
-            tags = [{"Key": SESSION_TAG_KEY, "Value": web_power_plan}]
+        if web_power_plan and not re.fullmatch(r"plan-[A-Za-z0-9_.-]{1,95}", web_power_plan):
+            raise SessionConfigError("웹 운영 계획 ID가 올바르지 않다")
     approval_env, role_name = _PURPOSES[purpose]                            # 시작·비교 시험은 **자기 승인 표시·자기 역할**만 쓴다(서로 열어 주지 않는다)
     approved = allow_real_calls if allow_real_calls is not None else env.get(approval_env) == "1"
     if not approved:
@@ -357,8 +355,7 @@ def _web_power_policy(plan_id: str) -> str:
             "Effect": "Allow", "Action": actions, "Resource": "arn:aws:ec2:*:*:instance/*",
             "Condition": {"StringEquals": {
                 "aws:ResourceTag/env": "test",
-                "aws:PrincipalTag/provision-id": plan_id,
-                "aws:ResourceTag/provision-id": "${aws:PrincipalTag/provision-id}",
+                "aws:ResourceTag/provision-id": plan_id,
             }},
         })
     return json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":"))

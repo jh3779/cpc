@@ -637,7 +637,7 @@ class Pipeline:
         approval = Approval(req.request_id, resource_id, req.action, who, req.issued_at, req.expires_at, req.policy_version)
         res = execute_set_retention(self.cloud, approval=approval, resource_id=resource_id, approvers=self.approvers, now=self.clock.now(),
                                     policy_version=self.policy_version, intents=self.intents, audit=self.audit,
-                                    scope_prefixes=self.log_group_scope_prefixes)   # 범위는 삭제 게이트와 같다(태그, 설정한 경우만 이름 접두어)
+                                    scope_prefixes=self.log_group_scope_prefixes, expected_plan_id=self.expected_plan_id)
         return self._rec(it, res.status, res.decision.code if res.decision else "")
 
     # -- 기록 --

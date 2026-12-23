@@ -709,3 +709,19 @@ def test_ops_rechecks_plan_on_last_power_read(monkeypatch, verb):
     monkeypatch.setattr(fake, verb, lambda *a, **kw: pytest.fail("plan changed"))
     assert act(c, verb, rid).json()["outcome"] == "DENIED"
     assert fake.get(rid).state == before
+
+
+def test_retention_rechecks_plan_before_writing(monkeypatch):
+    from server_guard import pipeline
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    execute = pipeline.execute_set_retention
+
+    def change_plan(*args, **kwargs):
+        fake_of().set_tag(gid, "provision-id", "plan-elsewhere")
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute_set_retention", change_plan)
+    assert act(c, "retention", gid).json()["outcome"] == "DENIED"
+    assert writes == []
