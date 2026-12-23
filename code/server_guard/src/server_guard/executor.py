@@ -632,9 +632,8 @@ def retention_denial(cloud: Any, *, approval: Approval, resource_id: str, approv
     쓸 것이 없다) → 기록을 만드는 함수가 **없음** → 가장 오래된 기록이 **알려져 있고** `RETENTION_SAFE_AGE`보다 새로움 순으로 본다.
     읽기에 실패하면 통과시키지 않는다. 범위는 삭제 게이트와 같은 `gate.in_scope`(태그, 또는 로그 그룹만 이름 접두어 `scope_prefixes`)다.
     같은 승인이 이미 쓰였는지(`approval_reused`)는 의도 기록이 있어야 알 수 있어 `execute_set_retention`만 본다."""
-    return _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now,
-                            policy_version=policy_version, scope=scope, scope_prefixes=scope_prefixes,
-                            profile=profile, expected_plan_id=expected_plan_id).refusal
+    return _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now, policy_version=policy_version,
+                            scope=scope, scope_prefixes=scope_prefixes, profile=profile, expected_plan_id=expected_plan_id).refusal
 
 
 _RETENTION_DONE = _decision(Verdict.ALLOW, RetentionCode.SET)
@@ -643,8 +642,7 @@ _RETENTION_INTENT = Decision(Verdict.ALLOW, RETENTION_ACTION, (RETENTION_ACTION,
 
 def execute_set_retention(cloud: Any, *, approval: Approval, resource_id: str, approvers: frozenset[str], now: datetime,
                           policy_version: str, intents: IntentLog, audit: Any, scope: tuple[str, str] = ("env", "test"),
-                          scope_prefixes: tuple[str, ...] = (), profile: ProviderProfile = AWS,
-                          expected_plan_id: str | None = None) -> ExecResult:
+                          scope_prefixes: tuple[str, ...] = (), profile: ProviderProfile = AWS, expected_plan_id: str | None = None) -> ExecResult:
     """로그 그룹 보존 기간을 `RETENTION_DAYS`로 정한다 — `RETENTION_SUMMARY`(실행 조건과 설정 뒤의 효과, 되돌릴 수 없음).
     쓰기 **직전에** `retention_denial`과 같은 재확인을 하고, 통과하면 요청 ID를 `intents`에 **선점**한 뒤(삭제 경로와 같은 `claim` —
     `DurableIntentLog`면 디스크에 즉시 저장된다) **한 번** 쓴다(다시 시도하지 않는다). 이미 쓰인 요청 ID(끝남·결과 불명·닫힘)는 `approval_reused`로 거부한다.
@@ -663,9 +661,8 @@ def execute_set_retention(cloud: Any, *, approval: Approval, resource_id: str, a
 
     if any(e["request_id"] == approval.request_id for e in intents.to_list()):   # 삭제 게이트처럼 재사용을 먼저 본다(지금 상태와 상관없이 같은 답)
         return reused()
-    check = _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now,
-                             policy_version=policy_version, scope=scope, scope_prefixes=scope_prefixes,
-                             profile=profile, expected_plan_id=expected_plan_id)
+    check = _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now, policy_version=policy_version,
+                             scope=scope, scope_prefixes=scope_prefixes, profile=profile, expected_plan_id=expected_plan_id)
     if check.refusal is not None:
         denied = check.refusal.verdict is Verdict.DENY
         note("denied" if denied else "held", check.refusal)
