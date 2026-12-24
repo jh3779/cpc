@@ -5,7 +5,7 @@ run_arm1(record0, case_root, chat) -> record      record0은 바꾸지 않는다
 write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 있으면 FileExistsError
 
 - 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. 근거가 **보낸 파일의 실제 줄**이 아니면 버린다.
-- 파일 본문은 키 파일을 빼고, 비밀값 모양과 비밀 이름 뒤의 값을 가린 뒤 보낸다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
+- 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄과 그에 딸린 값 줄을 통째로 가린 뒤 보낸다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
 
 실행(0안만): PYTHONPATH=src python -m server_guard.poc_runner --case 01 --case-root <폴더> --commit <SHA> --out <폴더>
 """
@@ -26,7 +26,7 @@ from .entry_port import analyze_entry_port
 from .poc_fields import FIELD_NAMES, STATUSES, field
 from .poc_measure import measure
 from .secret_values import redact_secrets
-from .start_command import SENSITIVE_PATTERN, analyze_start_command, has_secret_sign
+from .start_command import analyze_start_command, has_secret_sign
 from .web_auth import restrict_demo_tools
 
 ENV_FIELDS = ("env_names", "db_candidates")
@@ -34,10 +34,9 @@ MAX_SENT_FILES = 12
 MAX_SENT_BYTES = 60_000
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
                  "build.gradle.kts", "src/main/resources/application.properties", "src/main/resources/application.yml")
-# 보낼 파일은 넓게 가린다(더 가려도 잃는 것은 LLM의 정보뿐이다).
-_ASSIGNED_SECRET = re.compile(r"(?i)^(.*?" + SENSITIVE_PATTERN + r"[\w.\-]*[\"']?(?:\s*[=:]\s*|\s+))(\S.*)$")
-_URL_SECRET = re.compile(r"(://[^/\s:@]*:)[^\s\"']+(@)|(://)[^/\s:@\"']+(@)")
-_AUTH_VALUE = re.compile(r"(?i)\b(bearer|basic)(\s+)[^\s\"']+")
+# 보낼 파일은 모양별로 가리지 않고 줄째 가린다(더 가려도 잃는 것은 LLM의 정보뿐이다).
+_SENSITIVE_LINE = re.compile(r"(?i)secret|token|pass|pwd|key|auth|cred|cookie|session|signature|sig=|bearer|basic\s|://[^/\s\"']*@")
+_OPENS_VALUE = ("=", ":", "(", "{", "[", ">", "|", "\\", ",", "-", "+")       # 값이 다음 줄에 올 수 있는 줄 끝
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
 Part = Callable[[Path], dict[str, Any]]
@@ -125,16 +124,33 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, build: Part | 
 
 # ---- 1안 ----
 def _masked(text: str) -> str:
-    """보내기 전에 가린다. 줄 수는 바꾸지 않는다(근거 줄 번호가 원본과 같아야 한다)."""
+    """보내기 전에 가린다. 줄 수는 바꾸지 않는다(근거 줄 번호가 원본과 같아야 한다).
+
+    비밀 이름이 있는 줄은 통째로 가리고, 그 줄이 값을 다음 줄로 넘기면 다음 줄과 더 깊이 들여쓴 줄들도 가린다.
+    이름 없이 적힌 값은 알아보지 못한다 — 실제 호출은 비밀값 없는 합성 프로젝트로 제한한다(D-032).
+    """
     lines = redact_secrets(text)[0].split("\n")
-    if len(lines) != len(text.split("\n")):                  # 여러 줄짜리 키 블록을 가리면 줄이 줄어든다 — 그 파일은 보내지 않는다
+    if len(lines) != len(text.split("\n")):              # 여러 줄짜리 키 블록을 가리면 줄이 줄어든다 — 그 파일은 보내지 않는다
         return ""
-    return "\n".join(_mask_line(line) for line in lines)
-
-
-def _mask_line(line: str) -> str:
-    line = _URL_SECRET.sub(lambda m: f"{m[1] or m[3]}<redacted>{m[2] or m[4]}", line)
-    return _ASSIGNED_SECRET.sub(r"\1<redacted>", _AUTH_VALUE.sub(r"\1\2<redacted>", line))
+    out: list[str] = []
+    block: int | None = None                              # 이 들여쓰기보다 깊은 줄은 가린 이름에 딸린 값이다
+    pending = False
+    for line in lines:
+        indent = len(line) - len(line.lstrip())
+        named = bool(_SENSITIVE_LINE.search(line))
+        if not line.strip():
+            out.append(line)
+            continue
+        if named or pending or (block is not None and indent > block):
+            out.append("<redacted>")
+            opens = line.rstrip().endswith(_OPENS_VALUE)
+            if named and opens:
+                block = indent if block is None else min(block, indent)
+            pending = opens
+        else:
+            out.append(line)
+            block = None
+    return "\n".join(out)
 
 
 def _select(record: dict[str, Any], root: Path) -> dict[str, str]:

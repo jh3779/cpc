@@ -131,3 +131,32 @@ def test_a_start_command_with_a_secret_sign_from_the_llm_is_rejected(tmp_path):
     reply = {"fields": {"start_command": {"status": "confirmed", "value": {"argv": ["node", "s.js", "--token", "v"], "condition": "docker"},
                                           "evidence": [{"path": "main.py", "line_start": 1, "line_end": 1}]}}}
     assert poc_runner.run_arm1(base, root, FakeChat(reply))["fields"]["start_command"] == base["fields"]["start_command"]
+
+
+@pytest.mark.parametrize("name, text", [
+    ("Dockerfile", 'FROM python:3.12\nos.environ["DB_PASSWORD"] = "abc123secretvalue"\n'),
+    ("pom.xml", "<server>\n  <password>abc123secretvalue</password>\n</server>\n"),
+    ("pom.xml", "<server>\n  <password>\n    abc123secretvalue\n  </password>\n</server>\n"),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nlogin(password, "abc123secretvalue")\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nk = os.getenv("API_KEY", "abc123secretvalue")\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nAPI_KEY = (\n    "abc123secretvalue"\n)\n'),
+    ("src/main/resources/application.yml", "secrets:\n  db:\n    value: abc123secretvalue\n"),
+    ("package.json", '{\n  "credentials": {\n    "a": "abc123secretvalue"\n  }\n}\n'),
+])
+def test_values_around_a_secret_name_are_not_sent(tmp_path, name, text):
+    root = _case(tmp_path)
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text(text, encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    poc_runner.run_arm1(base, root, chat)
+    assert f"=== {name} ===" in chat.prompts[0] and "abc123secretvalue" not in chat.prompts[0]
+
+
+def test_masking_keeps_line_numbers_and_ordinary_lines(tmp_path):
+    root = _case(tmp_path)
+    (root / "Dockerfile").write_text('FROM python:3.12\nENV TOKEN=x\nEXPOSE 8000\n', encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    poc_runner.run_arm1(base, root, chat)
+    assert "1: FROM python:3.12\n2: <redacted>\n3: EXPOSE 8000" in chat.prompts[0]
