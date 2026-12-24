@@ -123,6 +123,7 @@ def revoke(guard, member, revoke_user):
 class SessionGuard:
     def __init__(self, app, *, auth, guard, bindings, policy, max_age):
         self.app, self.auth, self.guard, self.bindings = app, auth, guard, bindings
+        self.max_age = max_age
         self.guarded = GuardedRequests(self._run, guard=guard, category=self.group, policy=policy, resolve=self.resolve,
                                        rotate_after=max_age, response_limit=RESPONSE_LIMIT, diagnostic=self._diagnostic)
 
@@ -216,7 +217,7 @@ class SessionGuard:
                 # 지금 계약대로 앱이 401을 답한다. 가드가 확인하지 못한 쿠키는 앱에 넘기지 않는다.
                 bare = [(k, v) for k, v in scope["headers"] if k.lower() != b"cookie"]
                 return await self.app(dict(scope, headers=bare), receive, send)
-            if bound is None:
+            if bound is None or self.guard.clock() - bound[2] >= self.max_age:   # 수명이 지난 세션도 다시 로그인
                 return await _answer(send, group, 401, "다시 로그인해 주세요.")
 
         async def paced(message):                                  # 읽지 않는 클라이언트가 공개 잠금을 붙잡지 못한다
