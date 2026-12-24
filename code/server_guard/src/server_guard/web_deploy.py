@@ -103,6 +103,16 @@ class DeployLedger:
         """세션을 만들지 못해 AWS를 부르지 않은 시작만 되돌린다."""
         self._locked(lambda fh: self._append(fh, "released", plan_id, why=why))
 
+    def note_teardown_once(self, plan_id: str, attempt: str, outcome: str, left: int) -> None:
+        def record(fh: Any) -> None:
+            for row in self._events(fh):
+                if row.get("event") == "teardown" and row.get("attempt") == attempt:
+                    if (row.get("plan"), row.get("outcome"), row.get("left")) != (plan_id, outcome, left):
+                        raise LedgerError("conflicting teardown")
+                    return
+            self._append(fh, "teardown", plan_id, attempt=attempt, outcome=outcome, left=left)
+        self._locked(record)
+
     def note(self, event: str, plan_id: str, **info: Any) -> None:
         """배포 결과·되돌리기 결과(호출 수 대신 결과와 만든 자원 수만 — ID·계정 번호는 쓰지 않는다)."""
         self._locked(lambda fh: self._append(fh, event, plan_id, **info))

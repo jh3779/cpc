@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, TypeVar
 
-from .audit import AuditLog
+from .audit import AuditLog, AuditLogCorrupt
 from .backup import BackupVerifier
 from .clock import SimClock
 from .deployer import Deployment, make_approval, recover_deployments, resume_deployment, run_deployment
@@ -341,11 +341,19 @@ class DeployStateStore:
         body = json.dumps({"version": self.VERSION, "plans": plans}, ensure_ascii=False, sort_keys=True).encode("utf-8")
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".deploy-state-")
         try:
-            os.write(fd, body)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(body)
+                stream.flush()
             os.fsync(fd)
         finally:
             os.close(fd)
         os.replace(tmp, self.path)
+        if os.name == "posix":
+            directory = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
 
 
 def _timer(delay: float, fn: Callable[[], None]) -> Any:
@@ -401,11 +409,25 @@ class DeployBackend:
         shared = CreateIntentLog()
         self._intents_factory = intents_factory or (lambda: shared)
         self._store_broken = False                   # 실행 기록을 쓰지 못한 적이 있다 — 새 배포를 막는다(다시 켜야 풀린다)
+        self._journal_lock = threading.Lock()
+        self._replay_scheduled = False
         if store is not None:
+            seen_attempts: set[str] = set()
             for plan_id, rec in store.load().items():
                 td = dict(rec.get("teardown") or {})
+                pending = td.get("ledger_pending", [])
+                if not isinstance(pending, list):
+                    raise ValueError("invalid teardown journal")
+                for item in pending:
+                    if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                            or not re.fullmatch("[0-9a-f]{32}", item["id"]) or item["id"] in seen_attempts
+                            or item.get("outcome", "") not in (None, "done", "left", "failed")
+                            or type(item.get("left_count")) is not int or item["left_count"] < 0
+                            or not all(type(item.get(k)) is bool for k in ("intent_written", "auto", "audit_due", "note_due"))):
+                        raise ValueError("invalid teardown record")
+                    seen_attempts.add(item["id"])
                 if td.get("status") == "running":            # 지우는 도중에 서버가 멈췄다 — 결과를 모르므로 다시 지울 대상이다
-                    td = {"status": "failed", "left": [], "errors": ["서버가 정리 도중 멈춤 — 다시 지워요"], "auto": bool(td.get("auto"))}
+                    td = {**td, "status": "failed", "left": [], "errors": ["서버가 정리 도중 멈춤 — 다시 지워요"], "auto": bool(td.get("auto"))}
                 interrupted = rec.get("phase") == "executing"   # 만드는 도중에 서버가 멈췄다 — 무엇이 만들어졌는지 모르니 바로 지울 대상이다
                 if interrupted and not td:
                     td = {"status": "failed", "left": [], "errors": ["서버가 배포 도중 멈춤 — 만든 것을 지워요"], "auto": True}
@@ -414,6 +436,64 @@ class DeployBackend:
                                         "kinds": list(rec.get("kinds", [])), "started_at": started, "phase": "executed",
                                         "executed_at": datetime.fromisoformat(rec["executed_at"]) if rec.get("executed_at") else started,
                                         "teardown": td or None, "unknown": list(rec.get("unknown") or []), "app": rec.get("app")}
+
+            self.replay_teardown_records()
+
+    def _try_teardown_audit(self, event: str, **kwargs: Any) -> bool:
+        try:
+            if "request_id" in kwargs:
+                row = self.audit.append_once(event, **kwargs)
+                return row["resource_id"] == kwargs["resource_id"] and row["details"] == kwargs["details"]
+            self.audit.append(event, **kwargs)
+            return True
+        except (OSError, AuditLogCorrupt):
+            if self._store is None:
+                raise
+            return False
+
+    def replay_teardown_records(self) -> None:
+        """클라우드 세션 없이 확정된 결과만 대조한다. 시도별 항목은 항상 교체한다."""
+        from .web_deploy import LedgerError
+        retry = False
+        with self._journal_lock:
+            with self._lock:
+                work = [(pid, item) for pid, st in self._state.items()
+                        for item in (st.get("teardown") or {}).get("ledger_pending", [])
+                        if item["outcome"] is not None]
+            for pid, item in work:
+                outcome, attempt, left = item["outcome"], item["id"], item["left_count"]
+                updated = dict(item)
+                if item["audit_due"]:
+                    updated["audit_due"] = not self._try_teardown_audit(
+                        "executed" if outcome == "done" else "held", request_id="teardown/" + attempt,
+                        resource_id=pid, code="deploy_teardown_" + outcome,
+                        details={"left": left, "intent_written": item["intent_written"], "auto": item["auto"]})
+                if item["note_due"] and self.run_ledger is not None:
+                    try:
+                        self.run_ledger.note_teardown_once(pid, attempt, outcome, left)
+                        updated["note_due"] = False
+                    except (LedgerError, OSError):
+                        pass
+                due = updated["audit_due"] or updated["note_due"]
+                retry |= due
+                with self._lock:
+                    td = self._state[pid]["teardown"]
+                    if item not in td["ledger_pending"]:
+                        continue
+                    td["ledger_pending"] = [updated if x == item else x for x in td["ledger_pending"]
+                                            if x != item or due]
+            if work and not self._persist():
+                self._store_broken = True
+            schedule = retry and not self._replay_scheduled
+            if schedule:
+                self._replay_scheduled = True
+        if schedule:
+            self._schedule(TEARDOWN_RETRY_SECONDS, self._retry_journal)
+
+    def _retry_journal(self) -> None:
+        with self._journal_lock:
+            self._replay_scheduled = False
+        self.replay_teardown_records()
 
     @property
     def intents(self) -> CreateIntentLog:
@@ -647,7 +727,7 @@ class DeployBackend:
         try:
             self.teardown(plan_id, auto=True)
         except WebActionError as exc:
-            self.audit.append("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
+            self._try_teardown_audit("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
 
     def adopt_recovered(self, plan_id: str, created: list[str], kinds: list[str], unknown: list[Any] = ()) -> None:
         """다시 켤 때 의도 기록에서 확정한 배포(만든 자원 ID)를 실행 기록에 넣는다 — 기록이 없던 배포도 되돌리기·자동 정리 대상이 된다(#221 리뷰)."""
@@ -687,11 +767,11 @@ class DeployBackend:
             td = ((self._state.get(plan_id) or {}).get("teardown") or {}).get("status")
         if td in ("done", "running"):
             return
-        self.audit.append("resumed", resource_id=plan_id, code="deploy_auto_teardown", details={"previous": td or "not_started"})
+        self._try_teardown_audit("resumed", resource_id=plan_id, code="deploy_auto_teardown", details={"previous": td or "not_started"})
         try:
             self.teardown(plan_id, auto=True)
         except WebActionError as exc:
-            self.audit.append("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
+            self._try_teardown_audit("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
 
     def resume(self) -> list[str]:
         """서버를 다시 켰을 때: 지우지 않은 배포마다 — 기한이 지났거나 지우다 멈췄으면 바로, 아니면 기한에 — 정리를 건다. 건 계획 ID를 돌려준다."""
@@ -724,8 +804,18 @@ class DeployBackend:
             if current.get("status") == "done":
                 raise WebActionError(409, "이미 되돌린 배포예요.")
             state["teardown"] = {"status": "running", "left": [], "errors": [], "auto": auto, "attempts": int(current.get("attempts", 0))}
+            attempt = secrets.token_hex(16)
+            record = {"id": attempt, "outcome": None, "auto": auto, "left_count": 0, "intent_written": False,
+                      "audit_due": True, "note_due": self.run_ledger is not None}
+            if self._store is not None:
+                state["teardown"].update(attempt_id=attempt, ledger_pending=[*current.get("ledger_pending", []), record])
             created, kinds = list(state.get("created", [])), list(state.get("kinds", []))
-        self._persist()                                     # 지우기 **전에** 「지우는 중」을 남긴다 — 도중에 멈추면 다시 켤 때 이어서 지운다
+        if not self._persist():
+            self._store_broken = True
+        written = False
+        if self._store is not None:
+            written = self._try_teardown_audit("intent", request_id="teardown/" + attempt, resource_id=plan_id,
+                                               code="deploy_teardown_intent", details={"auto": auto})
 
         def work() -> None:
             from .l2_start_check import sweep_run
@@ -766,12 +856,20 @@ class DeployBackend:
                 if attempts <= TEARDOWN_MAX_RETRIES:
                     result["next_retry_at"] = (self._now() + timedelta(seconds=TEARDOWN_RETRY_SECONDS)).isoformat(timespec="seconds")
             with self._lock:
+                if self._store is not None:
+                    completed = dict(record, outcome=result["status"], left_count=len(result["left"]), intent_written=written)
+                    result.update(attempt_id=attempt, ledger_pending=[
+                        completed if x["id"] == attempt else x for x in state["teardown"]["ledger_pending"]])
                 state["teardown"] = result
-            self._persist()
+            if not self._persist():
+                self._store_broken = True
             if result.get("next_retry_at"):
                 self._schedule(TEARDOWN_RETRY_SECONDS, lambda: self._auto_teardown(plan_id))
             elif result["status"] != "done" and self.auto_teardown_after is not None:
-                self.audit.append("held", resource_id=plan_id, code="deploy_auto_teardown_gave_up", details={"attempts": result.get("attempts")})
+                self._try_teardown_audit("held", resource_id=plan_id, code="deploy_auto_teardown_gave_up", details={"attempts": result.get("attempts")})
+            if self._store is not None:
+                self.replay_teardown_records()
+                return
             self.audit.append("executed" if result["status"] == "done" else "held", resource_id=plan_id, code=f"deploy_teardown_{result['status']}",
                               details={"left": len(result["left"])})
             if self.run_ledger is not None:
@@ -789,6 +887,13 @@ class DeployBackend:
                    "executed_at": executed_at.isoformat(timespec="seconds") if executed_at else None,
                    "can_teardown": state.get("approval") == "executed", "auto": bool(td.get("auto")),
                    "next_retry_at": td.get("next_retry_at"), "attempts": int(td.get("attempts", 0)), "has_app": False}
+            pending = td.get("ledger_pending", [])
+            warning = None
+            if any(x["outcome"] is None and (td.get("status") != "running" or x["id"] != td.get("attempt_id")) for x in pending):
+                warning = "reconcile_required"
+            elif pending:
+                warning = "audit_pending" if any(x["audit_due"] for x in pending) else "note_pending"
+            out.update(ledger_pending=bool(pending), ledger_warning=warning)
         at = self.auto_teardown_at(plan_id)
         out["auto_teardown_at"] = at.isoformat(timespec="seconds") if at else None
         out["has_app"] = self._app_of(plan_id) is not None

@@ -1,0 +1,182 @@
+"""K-79 acceptance tests for the existing aws-start FakeCloud fixtures.
+
+These tests require the original modules to be on the pytest import path.
+Recovery must not issue a second cloud request.
+"""
+import json
+import threading
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+pytest.importorskip("fastapi")
+from server_guard.fake_cloud import FakeCloud
+from test_web_aws_start import conn_check, fixed_commit, no_real_profiles  # noqa: F401
+from test_web_aws_start import _deployed, World, wait_teardown, state_file, mine
+
+
+def _results(backend, plan):
+    return [e for e in backend.deploy.audit.entries
+            if e.get("resource_id") == plan and e.get("code") == "deploy_teardown_done"]
+
+
+def _exercise(tmp_path, fault="none", *, automatic=False):
+    world, plan = _deployed(tmp_path)
+    assert isinstance(world.fake, FakeCloud)
+    record = json.loads(state_file(tmp_path).read_text())["plans"][plan]
+    # The default inventory intentionally omits access resources.
+    # The attached volume comes from the plan inventory, not the create receipt.
+    targets = set(record["created"]) | {item.id for item in mine(world.fake, plan)}
+    assert all(world.fake.get(rid).tags.get("provision-id") == plan for rid in targets)
+    assert targets, "fixture must deploy something"
+    deploy = world.backend.deploy
+    used = deploy.run_ledger.used()
+    deleted, before, errors, order = [], [], [], []
+    original = world.fake.delete
+
+    def snapshot():
+        return json.loads(state_file(tmp_path).read_text())["plans"][plan]["teardown"]
+
+    def delete(resource_id, kind=None):
+        if not deleted:
+            before.append(snapshot())
+        order.append("delete")
+        deleted.append(resource_id)
+        return original(resource_id, kind)
+
+    def intercept(method):
+        def call(event, **kwargs):
+            code = kwargs.get("code")
+            order.append(code)
+            if fault == "all" or (fault == "result" and code == "deploy_teardown_done"):
+                raise OSError("test-only audit outage")
+            return method(event, **kwargs)
+        return call
+
+    def observe_error(args):
+        if args.thread.name == f"teardown-{plan}":
+            errors.append(args.exc_type.__name__)
+        else:
+            prior_hook(args)
+
+    prior_hook = threading.excepthook
+    with (patch.object(world.fake, "delete", side_effect=delete),
+          patch.object(threading, "excepthook", observe_error)):
+        with (patch.object(deploy.audit, "append", side_effect=intercept(deploy.audit.append)),
+              patch.object(deploy.audit, "append_once", side_effect=intercept(deploy.audit.append_once))):
+            if automatic:
+                try:
+                    world.timers.fire()
+                except OSError:
+                    pytest.fail("audit I/O error escaped the auto-teardown callback")
+            else:
+                deploy.teardown(plan)
+            status = wait_teardown(world.backend, plan)
+        assert status["status"] == "done"
+        assert deleted and not mine(world.fake, plan)
+        assert set(deleted) == targets and len(set(deleted)) == len(deleted)
+        stop_count = len(deleted)
+        persisted = snapshot()
+        results = []
+        for _ in range(2):
+            fresh = World(tmp_path, fake=world.fake)
+            assert fresh.prompt.calls == 0, "journal-only recovery must not request MFA"
+            assert fresh.backend.deploy.run_ledger.used() == used
+            assert not fresh.backend.deploy.pending_teardowns()
+            assert len(deleted) == stop_count, "journal replay repeated deletion"
+            results.append(_results(fresh.backend, plan))
+        return SimpleNamespace(order=order, before=before[0], persisted=persisted, status=status,
+                               errors=errors, results=results, final=snapshot())
+
+
+def test_healthy_control_keeps_one_result_after_two_restarts(tmp_path):
+    run = _exercise(tmp_path)
+    assert not run.errors
+    assert [len(a) for a in run.results] == [1, 1]
+    assert not run.final.get("ledger_pending")
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["manual", "timer"])
+def test_intent_is_attempted_before_first_delete(tmp_path, automatic):
+    run = _exercise(tmp_path, automatic=automatic)
+    assert "deploy_teardown_intent" in run.order[:run.order.index("delete")]
+
+
+def test_replay_identity_is_durable_before_the_first_delete(tmp_path):
+    run = _exercise(tmp_path)
+    attempt_id = run.before.get("attempt_id")
+    assert attempt_id and any(x["id"] == attempt_id for x in run.before.get("ledger_pending", []))
+    assert run.results[0][0]["request_id"] == "teardown/" + attempt_id
+
+
+def test_auto_teardown_survives_audit_outage(tmp_path):
+    run = _exercise(tmp_path, "all", automatic=True)
+    assert not run.errors
+    assert [len(a) for a in run.results] == [1, 1]
+
+
+def test_result_failure_is_visible_and_persisted(tmp_path):
+    run = _exercise(tmp_path, "result")
+    assert run.status.get("ledger_pending") is True
+    assert run.persisted.get("ledger_pending")
+    assert run.persisted["ledger_pending"][0]["outcome"] == "done"
+    assert not run.final.get("ledger_pending")
+
+
+def test_result_write_error_does_not_escape_the_worker(tmp_path):
+    run = _exercise(tmp_path, "result")
+    assert not run.errors, "audit failure must be durable and visible, not an unhandled exception"
+
+
+@pytest.mark.parametrize("fault", ["all", "result"])
+def test_missing_results_are_replayed_exactly_once(tmp_path, fault):
+    run = _exercise(tmp_path, fault)
+    assert [len(a) for a in run.results] == [1, 1]
+    assert run.results[0][0]["request_id"] == run.results[1][0]["request_id"]
+    assert not run.final.get("ledger_pending")
+
+
+
+def test_note_outage_recovers_without_another_delete_or_audit(tmp_path):
+    world, plan = _deployed(tmp_path)
+    deploy = world.backend.deploy
+    with patch.object(deploy.run_ledger, "note_teardown_once", side_effect=OSError):
+        deploy.teardown(plan)
+        assert wait_teardown(world.backend, plan)["ledger_warning"] == "note_pending"
+    with patch.object(world.fake, "delete", side_effect=AssertionError) as delete:
+        world.timers.fire()
+        deploy.replay_teardown_records()
+        assert not delete.called
+    assert len(_results(world.backend, plan)) == 1
+    assert not deploy.teardown_status(plan)["ledger_pending"]
+    rows = [json.loads(line) for line in deploy.run_ledger.path.read_text().splitlines()]
+    assert sum(row["event"] == "teardown" for row in rows) == 1
+
+
+def test_post_write_interruption_keeps_a_single_result(tmp_path):
+    world, plan = _deployed(tmp_path)
+    deploy = world.backend.deploy
+    append = deploy.audit.append_once
+
+    def interrupted(event, **kw):
+        row = append(event, **kw)
+        if kw["code"] == "deploy_teardown_done":
+            raise OSError("test only")
+        return row
+
+    with patch.object(deploy.audit, "append_once", side_effect=interrupted):
+        deploy.teardown(plan)
+        assert wait_teardown(world.backend, plan)["ledger_pending"]
+    fresh = World(tmp_path, fake=world.fake)
+    assert len(_results(fresh.backend, plan)) == 1
+    assert not fresh.backend.deploy.teardown_status(plan)["ledger_pending"]
+
+
+def test_bad_journal_is_not_treated_as_an_empty_history(tmp_path):
+    world, plan = _deployed(tmp_path)
+    path = state_file(tmp_path)
+    body = json.loads(path.read_text())
+    body["plans"][plan]["teardown"] = {"status": "done", "ledger_pending": [{}]}
+    path.write_text(json.dumps(body))
+    with pytest.raises(ValueError, match="invalid teardown record"):
+        World(tmp_path, fake=world.fake)
