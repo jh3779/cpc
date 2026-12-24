@@ -1,8 +1,11 @@
 """기존 자연어 원장의 범위별 예약과 전송 경계. 서버가 검증한 불투명 키만 사용한다."""
 from contextlib import closing
+from datetime import date
+from decimal import Decimal
+import json
 import sqlite3
 
-from .natural_language_budget import BudgetDenied
+from .natural_language_budget import BudgetDenied, ModelBudget, Reservation
 
 
 class ScopedBudget:
@@ -12,6 +15,10 @@ class ScopedBudget:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS budget_jobs (job TEXT PRIMARY KEY, state TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS budget_slots (scope TEXT, job TEXT, PRIMARY KEY(scope,job));
+            CREATE TABLE IF NOT EXISTS budget_receipts(
+                job TEXT PRIMARY KEY, model TEXT NOT NULL, day TEXT NOT NULL, policy TEXT NOT NULL,
+                inputs INTEGER NOT NULL, outputs INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS budget_recorded(scope TEXT, job TEXT, PRIMARY KEY(scope,job));
             """)
 
     def _claim(self, job, scopes):
@@ -40,28 +47,74 @@ class ScopedBudget:
         except sqlite3.Error:
             return False
 
-        state = "denied"
+        reservations = []
         try:
-            reservations = [(self.stores[s], self.stores[s].reserve(request_id=job, model=model)) for s in scopes]
-            if any(r.policy != reservations[0][1].policy or r.utc_day != reservations[0][1].utc_day
-                   for _, r in reservations):
+            for scope in scopes:
+                reservations.append(self.stores[scope].reserve(request_id=job, model=model))
+            first = reservations[0]
+            if any(r.policy != first.policy or r.utc_day != first.utc_day or r.request_id != job
+                   or r.model != model for r in reservations):
                 return False
-            for ledger, reservation in reservations:
-                ledger.confirm_dispatch(reservation)
-            for ledger, reservation in reservations:
-                ledger.check_dispatch(reservation)
-            state = "unknown"
+            for scope, reservation in zip(scopes, reservations):
+                self.stores[scope].confirm_dispatch(reservation)
+            # 여기부터 프로세스가 사라지면 전송 여부를 추정하지 않는다.
+            with closing(sqlite3.connect(self.path)) as db, db:
+                if db.execute("UPDATE budget_jobs SET state='unknown' WHERE job=? AND state='reserved'",
+                              (job,)).rowcount != 1:
+                    return False
+            for scope, reservation in zip(scopes, reservations):
+                self.stores[scope].check_dispatch(reservation)
             inputs, outputs = send()
-            for ledger, reservation in reservations:
-                ledger.record_usage(reservation, input_tokens=inputs, output_tokens=outputs,
-                                    calculated_cost_usd=reservation.policy.cost_usd(inputs, outputs))
-            state = "recorded"
-            return True
-        except BudgetDenied:
+            policy = first.policy
+            if (type(inputs) is not int or type(outputs) is not int or not 0 < inputs <= policy.max_input_tokens
+                    or not 0 <= outputs <= policy.max_output_tokens):
+                return False
+            snapshot = json.dumps([policy.max_input_tokens, policy.max_output_tokens,
+                                   str(policy.input_usd_per_million), str(policy.output_usd_per_million),
+                                   policy.pricing_version])
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("INSERT INTO budget_receipts VALUES(?,?,?,?,?,?)",
+                           (job, model, first.utc_day.isoformat(), snapshot, inputs, outputs))
+            return self.reconcile(job)
+        except (BudgetDenied, sqlite3.Error):
             return False
         finally:
-            # 중간 원장의 예약을 환급하지 않는다. 연결이 끊긴 작업의 재개는 대조가 필요하다.
+            # 일부 예약이라도 발급됐으면 독립 대조 전까지 슬롯을 풀지 않는다.
+            if not reservations:
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    if db.execute("UPDATE budget_jobs SET state='denied' WHERE job=? AND state='reserved'",
+                                  (job,)).rowcount:
+                        db.execute("DELETE FROM budget_slots WHERE job=?", (job,))
+
+    def reconcile(self, job):
+        """저장한 사용량으로 누락 범위만 정산한다. 응답 없는 작업은 재전송도 해제도 하지 않는다."""
+        try:
             with closing(sqlite3.connect(self.path)) as db, db:
-                db.execute("UPDATE budget_jobs SET state=? WHERE job=?", (state, job))
-                if state != "unknown":
-                    db.execute("DELETE FROM budget_slots WHERE job=?", (job,))
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT model,day,policy,inputs,outputs FROM budget_receipts "
+                                 "JOIN budget_jobs USING(job) WHERE job=? AND state='unknown'", (job,)).fetchone()
+                if not row:
+                    return False
+                model, day, snapshot, inputs, outputs = row
+                a, b, rate_in, rate_out, version = json.loads(snapshot)
+                policy = ModelBudget(a, b, Decimal(rate_in), Decimal(rate_out), version)
+                reservation = Reservation(job, date.fromisoformat(day), policy.maximum_cost_usd(), model, policy)
+                scopes = [r[0] for r in db.execute("SELECT scope FROM budget_slots WHERE job=? ORDER BY scope", (job,))]
+                if (len(scopes) != 3 or "total" not in scopes or not any(s.startswith("org-") for s in scopes)
+                        or not any(s.startswith("user-") for s in scopes) or any(s not in self.stores for s in scopes)):
+                    return False
+                for scope in scopes:
+                    if db.execute("SELECT 1 FROM budget_recorded WHERE scope=? AND job=?", (scope, job)).fetchone():
+                        continue
+                    try:
+                        self.stores[scope].record_usage(reservation, input_tokens=inputs, output_tokens=outputs,
+                                                        calculated_cost_usd=policy.cost_usd(inputs, outputs))
+                    except (BudgetDenied, OSError):
+                        # 이미 기록했는지 알 수 없는 범위는 자동 완료로 간주하지 않는다.
+                        return False
+                    db.execute("INSERT INTO budget_recorded VALUES(?,?)", (scope, job))
+                db.execute("UPDATE budget_jobs SET state='recorded' WHERE job=?", (job,))
+                db.execute("DELETE FROM budget_slots WHERE job=?", (job,))
+            return True
+        except (sqlite3.Error, TypeError, ValueError, BudgetDenied, ArithmeticError):
+            return False

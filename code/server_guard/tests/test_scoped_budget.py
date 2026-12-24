@@ -71,3 +71,53 @@ def test_response_loss_across_workers(tmp_path):
 def test_missing_scope_performs_no_call(tmp_path):
     stores = fixtures(tmp_path)
     assert not service(tmp_path, stores).submit("bad", "absent", "x", model="mock", send=lambda: pytest.fail())
+
+
+def test_unknown_is_durable_before_dispatch_without_response(tmp_path):
+    from contextlib import closing
+    import sqlite3
+    client = service(tmp_path, fixtures(tmp_path))
+
+    class Crash(BaseException):
+        pass
+
+    def stop():
+        with closing(sqlite3.connect(client.path)) as db:
+            assert db.execute("SELECT state FROM budget_jobs").fetchone() == ("unknown",)
+        raise Crash()
+
+    with pytest.raises(Crash):
+        client.submit("lost", "a", "x", model="mock", send=stop)
+    fresh = service(tmp_path, fixtures(tmp_path))
+    assert not fresh.reconcile("lost")
+    assert not fresh.submit("lost", "a", "x", model="mock", send=lambda: pytest.fail())
+
+
+def test_partial_usage_recovers_only_the_missing_ledgers(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    ledgers = fixtures(tmp_path)
+    client = service(tmp_path, ledgers)
+    send = Mock(return_value=(2, 3))
+    recorded = Mock(wraps=ledgers["org-x"].record_usage)
+    monkeypatch.setattr(ledgers["org-x"], "record_usage", recorded)
+    with monkeypatch.context() as m:
+        m.setattr(ledgers["total"], "record_usage", Mock(side_effect=OSError("interrupted")))
+        assert not client.submit("j", "a", "x", model="mock", send=send)
+        assert not client.submit("another", "a", "x", model="mock", send=send)
+    fresh = service(tmp_path, ledgers)
+    assert fresh.reconcile("j")
+    assert not fresh.reconcile("j")
+    assert send.call_count == recorded.call_count == 1
+    assert not fresh.submit("j", "a", "x", model="mock", send=send)
+    assert fresh.submit("another", "a", "x", model="mock", send=send)
+    assert send.call_count == 2
+
+
+def test_partial_reservation_never_sends_or_frees_the_occupied_slot(tmp_path):
+    ledgers = fixtures(tmp_path)
+    ledgers["org-x"] = NaturalLanguageBudget(None, {})
+    assert not service(tmp_path, ledgers).submit("j", "a", "x", model="mock", send=lambda: pytest.fail())
+    fresh = service(tmp_path, fixtures(tmp_path))
+    assert not fresh.reconcile("j")
+    assert not fresh.submit("next", "b", "x", model="mock", send=lambda: pytest.fail())
