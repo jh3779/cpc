@@ -1,7 +1,7 @@
 """#417 PoC 0안(규칙)·1안(규칙 + LLM 1회) 실행기.
 
 run_arm0(case_root, *, case_id, commit, build=None, inspect_env=None) -> record
-run_arm1(record0, case_root, chat) -> record      record0은 바꾸지 않는다. chat.json_call은 많아야 한 번 부른다.
+run_arm1(record0, case_root, chat, synthetic_case=True) -> record     record0은 바꾸지 않는다. chat.json_call은 많아야 한 번 부른다.
 write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 있으면 FileExistsError
 
 - 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. 근거가 **보낸 파일의 실제 줄**이 아니면 버린다.
@@ -37,6 +37,7 @@ _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.to
 # 보낼 파일은 모양별로 가리지 않고 줄째 가린다(더 가려도 잃는 것은 LLM의 정보뿐이다).
 _SENSITIVE_LINE = re.compile(r"(?i)secret|token|pass|pwd|key|auth|cred|cookie|session|signature|sig=|bearer|basic\s|://[^/\s\"']*@")
 _OPEN_END = ("=", ":", "(", "{", "[", "|", "\\", ",", "-", "+")              # 줄이 이렇게 끝나면 값이 다음 줄로 이어질 수 있다
+_TRAILING_COMMENT = re.compile(r"\s+(?:#|//|<!--).*$")
 _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|true|false|null)\s*,')
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
@@ -128,13 +129,17 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, build: Part | 
 def _may_continue(line: str, following: str | None) -> bool:
     """이 줄의 값이 이 줄에서 끝나지 않을 조짐. 애매하면 참이다."""
     stripped = line.rstrip()
-    if following is not None and len(following) - len(following.lstrip()) > len(line) - len(line.lstrip()):
-        return True
-    if stripped.endswith(_OPEN_END) and not _JSON_PAIR.fullmatch(stripped):
-        return True
-    if stripped.endswith(">") and "</" not in stripped and not stripped.endswith("/>"):
-        return True
-    if any(stripped.count(mark) % 2 for mark in ('\"""', "'''", '"', "'")):
+    indent = len(line) - len(line.lstrip())
+    if following is not None:
+        deeper = len(following) - len(following.lstrip()) - indent
+        if deeper > 0 or (deeper == 0 and following.lstrip().startswith("- ")):
+            return True
+    for code in (stripped, _TRAILING_COMMENT.sub("", stripped)):    # 주석을 뗀 줄과 원문을 둘 다 본다
+        if code.endswith(_OPEN_END) and not _JSON_PAIR.fullmatch(code):
+            return True
+        if code.endswith(">") and "</" not in code and not code.endswith("/>"):
+            return True
+    if "<<" in stripped or any(stripped.count(mark) % 2 for mark in ('\"""', "'''", '"', "'", "`")):
         return True
     return sum(map(stripped.count, "([{")) != sum(map(stripped.count, ")]}"))
 
@@ -143,8 +148,8 @@ def _masked(text: str) -> str:
     """보내기 전에 가린다. 줄 수는 바꾸지 않는다(근거 줄 번호가 원본과 같아야 한다). 빈 문자열이면 그 파일은 보내지 않는다.
 
     비밀 이름이 있는 줄은 통째로 가린다. 그 값이 다음 줄로 이어질 조짐이 있으면 어디서 끝나는지 따지지 않고 **파일 전체를
-    보내지 않는다**(잃는 것은 LLM의 정보뿐이다). 이름 없이 적힌 값은 알아보지 못한다 — 실제 호출은 비밀값 없는 합성
-    프로젝트로 제한한다(D-032).
+    보내지 않는다**(잃는 것은 LLM의 정보뿐이다). 이 가리기는 어림이며 **안전 경계가 아니다** — 이름 없이 적힌 값이나 처음 보는 모양은 놓칠 수 있다. 경계는 `run_arm1`의
+    `synthetic_case` 선언이다(D-032).
     """
     lines = redact_secrets(text)[0].split("\n")
     if len(lines) != len(text.split("\n")):              # 여러 줄짜리 키 블록을 가리면 줄이 줄어든다
@@ -158,8 +163,8 @@ def _masked(text: str) -> str:
         if _may_continue(lines[n], None if after is None else lines[after]):
             return ""
         hidden.add(n)
-        neighbours = filled[max(position - 1, 0):position] + ([] if after is None else [after])
-        hidden.update(m for m in neighbours if _VALUE_LINE.search(lines[m]))
+    if hidden and any(_VALUE_LINE.search(line) for line in lines):   # 이름과 값을 따로 적는 설정은 짝을 따지지 않는다
+        return ""
     return "\n".join("<redacted>" if n in hidden else line for n, line in enumerate(lines))
 
 
@@ -249,7 +254,11 @@ def _usage(entries: list[dict[str, Any]], failed: bool) -> dict[str, Any]:
             "unmeasured_calls": 0 if measured else calls}
 
 
-def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any) -> dict[str, Any]:
+def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synthetic_case: bool) -> dict[str, Any]:
+    """1안. `synthetic_case=True`는 부르는 쪽이 「비밀값이 없는 합성 사례」라고 선언하는 것이다. 내용을 검사해 확인하지는
+    않으므로 실제 저장소에는 쓰지 않는다."""
+    if synthetic_case is not True:
+        raise ValueError("비밀값이 없는 합성 사례라고 선언한 경우에만 파일을 LLM에 보낸다(D-032)")
     record = copy.deepcopy(record0)
     record.update(arm=1, model_config={"model": getattr(chat, "model", None)})
     targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]

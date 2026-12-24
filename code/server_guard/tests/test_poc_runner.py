@@ -44,7 +44,7 @@ def test_arm1_calls_once_and_leaves_arm0_untouched(tmp_path):
     root = _case(tmp_path)
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     before, chat = copy.deepcopy(base), FakeChat()
-    record = poc_runner.run_arm1(base, root, chat)
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
     assert base == before and record["arm"] == 1 and len(chat.prompts) == 1
     assert "do-not-send" not in chat.prompts[0]
 
@@ -52,7 +52,7 @@ def test_arm1_calls_once_and_leaves_arm0_untouched(tmp_path):
 def test_arm1_failure_keeps_rule_result(tmp_path):
     root = _case(tmp_path)
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
-    record = poc_runner.run_arm1(base, root, FakeChat(error=SystemExit("boom")))
+    record = poc_runner.run_arm1(base, root, FakeChat(error=SystemExit("boom")), synthetic_case=True)
     assert record["run_status"] == "partial_failure"
     assert record["fields"] == base["fields"]
     assert record["errors"][-1]["code"] == "llm_call_failed"
@@ -63,7 +63,7 @@ def test_arm1_rejects_value_without_real_evidence(tmp_path):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     reply = {"fields": {"version": {"status": "confirmed", "value": "3.12",
                                     "evidence": [{"path": "Dockerfile", "line_start": 1, "line_end": 1}]}}}
-    assert poc_runner.run_arm1(base, root, FakeChat(reply))["fields"]["version"] == base["fields"]["version"]
+    assert poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)["fields"]["version"] == base["fields"]["version"]
 
 
 def test_record_is_never_overwritten(tmp_path):
@@ -75,23 +75,23 @@ def test_record_is_never_overwritten(tmp_path):
 
 
 @pytest.mark.parametrize("line", [
-    "spring.datasource.password=abc123secretvalue",
-    "ENV DB_PASSWORD abc123secretvalue",
-    '  "apiKey": "abc123secretvalue",',
-    "signingKey: abc123secretvalue",
-    "PGPASS=abc123secretvalue",
-    "mysql --dbpass abc123secretvalue",
-    "DATABASE_URL=postgres://app:p@abc123secretvalue@db/x",
-    "GIT=https://abc123secretvalue@example.test/x",
-    'headers = {"X-A": "Bearer abc123secretvalue"}',
+    "spring.datasource.password=Zq9xV2mN7rT4",
+    "ENV DB_PASSWORD Zq9xV2mN7rT4",
+    '  "apiKey": "Zq9xV2mN7rT4",',
+    "signingKey: Zq9xV2mN7rT4",
+    "PGPASS=Zq9xV2mN7rT4",
+    "mysql --dbpass Zq9xV2mN7rT4",
+    "DATABASE_URL=postgres://app:p@Zq9xV2mN7rT4@db/x",
+    "GIT=https://Zq9xV2mN7rT4@example.test/x",
+    'headers = {"X-A": "Bearer Zq9xV2mN7rT4"}',
 ])
 def test_secret_values_in_files_are_masked_before_sending(tmp_path, line):
     root = _case(tmp_path)
     (root / "Dockerfile").write_text(f"FROM python:3.12\n{line}\n", encoding="utf-8")
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
-    poc_runner.run_arm1(base, root, chat)
-    assert "=== Dockerfile ===" in chat.prompts[0] and "abc123secretvalue" not in chat.prompts[0]
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert "=== Dockerfile ===" in chat.prompts[0] and "Zq9xV2mN7rT4" not in chat.prompts[0]
 
 
 def test_accepted_llm_value_needs_evidence_in_a_sent_file(tmp_path):
@@ -102,7 +102,7 @@ def test_accepted_llm_value_needs_evidence_in_a_sent_file(tmp_path):
                         "port": {"status": "confirmed", "value": "8000", "evidence": proof},
                         "language": {"status": "confirmed", "value": "go", "evidence": proof},
                         "build_tool": {"status": "confirmed", "value": "pip", "evidence": [{**proof[0], "line_end": 99}]}}}
-    record = poc_runner.run_arm1(base, root, FakeChat(reply))
+    record = poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)
     assert record["fields"]["version"]["value"] == "3.12" and record["fields"]["version"]["reason"] == "llm"
     assert record["fields"]["language"] == base["fields"]["language"]          # 규칙 확정값은 덮지 않는다
     assert record["fields"]["port"] == base["fields"]["port"] and record["fields"]["build_tool"] == base["fields"]["build_tool"]
@@ -114,7 +114,7 @@ def test_no_call_is_made_on_a_server_with_login(tmp_path, monkeypatch):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     monkeypatch.setenv("SERVER_GUARD_WEB_AUTH", "github")
     chat = FakeChat()
-    record = poc_runner.run_arm1(base, root, chat)
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
     assert not chat.prompts and record["errors"][-1]["code"] == "service_disabled"
 
 
@@ -130,25 +130,32 @@ def test_a_start_command_with_a_secret_sign_from_the_llm_is_rejected(tmp_path):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     reply = {"fields": {"start_command": {"status": "confirmed", "value": {"argv": ["node", "s.js", "--token", "v"], "condition": "docker"},
                                           "evidence": [{"path": "main.py", "line_start": 1, "line_end": 1}]}}}
-    assert poc_runner.run_arm1(base, root, FakeChat(reply))["fields"]["start_command"] == base["fields"]["start_command"]
+    assert poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)["fields"]["start_command"] == base["fields"]["start_command"]
 
 
 @pytest.mark.parametrize("name, text", [
-    ("Dockerfile", 'FROM python:3.12\nos.environ["DB_PASSWORD"] = "abc123secretvalue"\n'),
-    ("pom.xml", "<server>\n  <password>abc123secretvalue</password>\n</server>\n"),
-    ("pom.xml", "<server>\n  <password>\n    abc123secretvalue\n  </password>\n</server>\n"),
-    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nlogin(password, "abc123secretvalue")\n'),
-    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nk = os.getenv("API_KEY", "abc123secretvalue")\n'),
-    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nAPI_KEY = (\n    "abc123secretvalue"\n)\n'),
-    ("src/main/resources/application.yml", "secrets:\n  db:\n    value: abc123secretvalue\n"),
-    ("package.json", '{\n  "credentials": {\n    "a": "abc123secretvalue"\n  }\n}\n'),
-    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nSECRET_KEY = \"\"\"\nabc123secretvalue\n\"\"\"\n'),
-    ("src/main/resources/application.yml", "api_tokens:\n- abc123secretvalue\n"),
-    ("src/main/resources/application.yml", "password: |  # multi\n  abc123secretvalue\n"),
-    ("src/main/resources/application.yml", "- name: DB_PASSWORD\n  value: abc123secretvalue\n"),
-    ("src/main/resources/application.yml", "- value: abc123secretvalue\n  name: DB_PASSWORD\n"),
-    ("pom.xml", "<name>db.password</name>\n<value>abc123secretvalue</value>\n"),
-    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\npassword = load(1,\n"abc123secretvalue")\n'),
+    ("Dockerfile", 'FROM python:3.12\nos.environ["DB_PASSWORD"] = "Zq9xV2mN7rT4"\n'),
+    ("pom.xml", "<server>\n  <password>Zq9xV2mN7rT4</password>\n</server>\n"),
+    ("pom.xml", "<server>\n  <password>\n    Zq9xV2mN7rT4\n  </password>\n</server>\n"),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nlogin(password, "Zq9xV2mN7rT4")\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nk = os.getenv("API_KEY", "Zq9xV2mN7rT4")\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nAPI_KEY = (\n    "Zq9xV2mN7rT4"\n)\n'),
+    ("src/main/resources/application.yml", "secrets:\n  db:\n    value: Zq9xV2mN7rT4\n"),
+    ("package.json", '{\n  "credentials": {\n    "a": "Zq9xV2mN7rT4"\n  }\n}\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nSECRET_KEY = \"\"\"\nZq9xV2mN7rT4\n\"\"\"\n'),
+    ("src/main/resources/application.yml", "api_tokens:\n- Zq9xV2mN7rT4\n"),
+    ("src/main/resources/application.yml", "password: |  # multi\n  Zq9xV2mN7rT4\n"),
+    ("src/main/resources/application.yml", "- name: DB_PASSWORD\n  value: Zq9xV2mN7rT4\n"),
+    ("src/main/resources/application.yml", "- value: Zq9xV2mN7rT4\n  name: DB_PASSWORD\n"),
+    ("pom.xml", "<name>db.password</name>\n<value>Zq9xV2mN7rT4</value>\n"),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\npassword = load(1,\n"Zq9xV2mN7rT4")\n'),
+    ("server.js", "const password = `\nZq9xV2mN7rT4\n`;\n"),
+    ("Dockerfile", "FROM python:3.12\nRUN cat <<EOF > /etc/token\nZq9xV2mN7rT4\nEOF\n"),
+    ("src/main/resources/application.yml", "password: # list\n- Zq9xV2mN7rT4\n"),
+    ("server.js", "const token = // next line\n\"Zq9xV2mN7rT4\";\n"),
+    ("src/main/resources/application.yml", "- name: DB_PASSWORD\n  description: db\n  value: Zq9xV2mN7rT4\n"),
+    ("pom.xml", "<name>db.password</name>\n<description>db</description>\n<value>Zq9xV2mN7rT4</value>\n"),
+    ("src/main/resources/application.yml", "name: DB_PASSWORD\nvalue: >-\n  Zq9xV2mN7rT4\n"),
 ])
 def test_values_around_a_secret_name_are_not_sent(tmp_path, name, text):
     root = _case(tmp_path)
@@ -156,8 +163,8 @@ def test_values_around_a_secret_name_are_not_sent(tmp_path, name, text):
     (root / name).write_text(text, encoding="utf-8")
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
-    poc_runner.run_arm1(base, root, chat)
-    assert chat.prompts and "abc123secretvalue" not in chat.prompts[0]
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert chat.prompts and "Zq9xV2mN7rT4" not in chat.prompts[0]
 
 
 def test_masking_keeps_line_numbers_and_ordinary_lines(tmp_path):
@@ -165,7 +172,7 @@ def test_masking_keeps_line_numbers_and_ordinary_lines(tmp_path):
     (root / "Dockerfile").write_text('FROM python:3.12\nENV TOKEN=x\nEXPOSE 8000\n', encoding="utf-8")
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
-    poc_runner.run_arm1(base, root, chat)
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
     assert "1: FROM python:3.12\n2: <redacted>\n3: EXPOSE 8000" in chat.prompts[0]
 
 
@@ -174,5 +181,17 @@ def test_single_line_secrets_keep_the_rest_of_the_file(tmp_path):
     (root / "package.json").write_text('{\n  "dependencies": {\n    "passport": "^0.7.0",\n    "express": "^5.0.0"\n  }\n}\n', encoding="utf-8")
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
-    poc_runner.run_arm1(base, root, chat)
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
     assert '3: <redacted>\n4:     "express": "^5.0.0"' in chat.prompts[0]
+
+
+def test_arm1_refuses_a_case_not_declared_synthetic(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    for declared in (False, None, 1, "yes"):
+        with pytest.raises(ValueError):
+            poc_runner.run_arm1(base, root, chat, synthetic_case=declared)
+    with pytest.raises(TypeError):
+        poc_runner.run_arm1(base, root, chat)
+    assert not chat.prompts
