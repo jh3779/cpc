@@ -38,7 +38,7 @@ class Clock:
 
 
 class GitHub:
-    def exchange(self, code, redirect_uri):
+    def exchange(self, code, redirect_uri, *, code_verifier=None):
         return "fake-token"
 
     def user(self, token):
