@@ -29,6 +29,9 @@ FIXTURES: dict[str, dict[str, str]] = {
         "package.json": '{\n  "scripts": {\n    "build": "tsc",\n    "start": "node dist/boot.js"\n  }\n}\n',
         "Dockerfile": 'FROM node:20-alpine\nCOPY . .\nRUN npm ci && npm run build\nCMD ["node", "dist/server.js"]\n',
     },
+    "insufficient_evidence": {
+        "package.json": '{\n  "name": "sample-api",\n  "dependencies": {"express": "^4.19.2"}\n}\n',
+    },
     "partial_failure": {
         "package.json": '{\n  "scripts": {"start": "node server.js"},\n}\n',  # 끝의 쉼표 때문에 파싱 실패
         "Dockerfile": 'FROM node:20-alpine\nCOPY . .\nCMD ["node", "server.js"]\n',
@@ -71,6 +74,12 @@ RESPONSES: dict[str, dict[str, Any]] = {
             {**_cmd(["node", "dist/boot.js"], "package_script"), "evidence": [_ev("package.json", 4)]},
             {**_cmd(["node", "dist/server.js"], "docker"), "evidence": [_ev("Dockerfile", 4)]},
         ], reason="execution_condition_not_selected"),
+    }),
+    # 분석은 성공했지만 명령을 확정할 근거가 없다. 실행 오류가 아니며, 「빌드 불필요」가 아니라 「명령 미확인」이다.
+    "insufficient_evidence": _response("success", {
+        "build_tool": _field("confirmed", "npm", [_ev("package.json", 1, 4)]),
+        "build_command": _field("unknown", reason="no_build_command"),
+        "start_command": _field("unknown", reason="no_run_command"),
     }),
     # 설정 파일 하나를 읽지 못해도 읽은 결과는 남긴다(X-03).
     "partial_failure": _response("partial_failure", {

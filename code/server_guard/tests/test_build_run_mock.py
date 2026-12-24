@@ -70,10 +70,17 @@ def test_the_cited_line_really_contains_the_start_command(scenario, name, field)
         assert all(arg in line for arg in command["argv"]), (command["argv"], line)
 
 
+def test_missing_evidence_is_not_an_execution_error():
+    response = RESPONSES["insufficient_evidence"]
+    assert response["run_status"] == "success" and not response["errors"]
+    assert response["fields"]["start_command"]["status"] == "unknown"
+
+
 def test_the_partial_failure_fixture_really_fails_to_parse():
     with pytest.raises(json.JSONDecodeError):
         json.loads(FIXTURES["partial_failure"]["package.json"])
-    json.loads(FIXTURES["candidate"]["package.json"])
+    for scenario in ("candidate", "insufficient_evidence"):
+        json.loads(FIXTURES[scenario]["package.json"])
 
 
 def test_callers_cannot_change_the_stored_responses():
