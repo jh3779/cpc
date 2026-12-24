@@ -637,6 +637,8 @@ class OpsStatusOut(BaseModel):
 def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
     if not _OPS_PLAN_ID.fullmatch(plan_id):
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    if AUTH.enabled and plan_id == "ops-view":
+        raise HTTPException(404, "이 계정의 계획이 아니에요.")
     _own(request, plan_id)
     try:
         report = BACKEND.ops_report(plan_id)
@@ -1495,6 +1497,8 @@ def _ops_plan(request: Request, plan_id: str) -> None:
     계획을 통과한 뒤 그 계획 안에서 대상이 아닌 자원 ID는 백엔드가 409로 답한다 — 계획 소유 거절과 섞지 않는다."""
     if not _OPS_PLAN_ID.fullmatch(plan_id):
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    if plan_id == "ops-view":
+        raise HTTPException(404, "이 계정의 계획이 아니에요.")
     _own(request, plan_id)
 
 

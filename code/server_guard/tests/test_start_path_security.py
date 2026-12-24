@@ -250,3 +250,12 @@ def test_a_lost_stop_record_fails_on_the_safe_side():
         pl.run()
     assert fake.get(iid).state == "stopped" and iid not in power_marks(pl.audit.entries)
     assert start_target_denial(cloud, iid, power_marks(pl.audit.entries), scope=SCOPE) == "not_stopped_by_us"
+
+
+def test_start_final_recheck_requires_the_selected_plan():
+    clock, fake, cloud = _world()
+    iid = fake.add_instance(tags={"env": "test", "provision-id": "plan-b"})
+    fake.stop(iid)
+    base = _start_args(clock, iid, [_stopped(iid)])
+    assert start_denial(cloud, **base, expected_plan_id="plan-a") == "out_of_scope"
+    assert cloud.calls.get("start", 0) == 0
