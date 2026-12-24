@@ -1,0 +1,308 @@
+"""웹 정리 실행 앞의 공용 영속 선점. 설정(SERVER_GUARD_CLAIM_*)이 있을 때만 쓴다.
+
+삭제 호출 직전에 `RecoveryStore.persist`로 자원을 선점하고, 선점이 확인되지 않으면 클라우드를 부르지 않는다.
+처리 중 표(guard_inflight)는 복구 전환 전에 실행 중인 호출이 없는지 확인하는 근거다.
+운영 명령: python -m server_guard.shared_claims {init,freeze,restore,status,confirm-stopped}
+"""
+import argparse
+import hashlib
+import json
+import logging
+import os
+import sqlite3
+import sys
+import uuid
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+from .port import AccessDenied, NotPermitted, ResourceInUse
+from .recovery_barrier import Record
+from .recovery_store import RecoveryStore
+
+ENV_DB = "SERVER_GUARD_CLAIM_DB"
+ENV_SCOPE = "SERVER_GUARD_CLAIM_SCOPE"
+ENV_HEAD = "SERVER_GUARD_CLAIM_HEAD_FILE"
+ENV_TIMEOUT = "SERVER_GUARD_CLAIM_TIMEOUT"
+_NOTHING_HAPPENED = (AccessDenied, NotPermitted, ResourceInUse)   # executor가 「아무 일도 없었다」로 보는 거부와 같은 집합
+_log = logging.getLogger(__name__)
+
+
+class ClaimConfigError(Exception):
+    pass
+
+
+def resource_key(namespace, resource_id):
+    """저장 키(255바이트 한도). 긴 이름은 해시로 줄인다."""
+    raw = f"{namespace}/{resource_id}"
+    if len(raw.encode()) <= 255:
+        return raw
+    return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _text(value):
+    return value.decode() if isinstance(value, (bytes, bytearray)) else value
+
+
+class SharedClaims(RecoveryStore):
+    """RecoveryStore에 처리 중 표와 확정 거부 때의 해제를 더한다. 선점 판정 자체는 바꾸지 않는다."""
+
+    _latched = False
+
+    def initialize_schema(self):
+        self.initialize_test_schema()
+        with self._transaction() as cur:
+            cur.execute("CREATE TABLE guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY(255) NOT NULL, "
+                        "state VARCHAR(16) NOT NULL, PRIMARY KEY(scope, claim_id))" + (" ENGINE=InnoDB" if self.mysql else ""))
+
+    def status(self):
+        with self._transaction() as cur:
+            epoch = self._epoch(cur)
+            cur.execute(self._sql("SELECT claim_id, resource, state FROM guard_inflight WHERE scope=?"), (self.scope,))
+            inflight = [{"claim": _text(c), "resource": _text(r), "state": s} for c, r, s in cur.fetchall()]
+            cur.execute(self._sql("SELECT COUNT(*) FROM guard_claim WHERE scope=?"), (self.scope,))
+            claims = cur.fetchone()[0]
+        head = self.verified_head()
+        return {"epoch": None if epoch is None else dict(zip(("generation", "tail", "ready"), epoch)),
+                "head": list(head) if head else None, "claims": claims, "inflight": inflight}
+
+    def acquire(self, resource):
+        """성공하면 선점 ID, 아니면 NotPermitted(클라우드를 부르지 않는다)."""
+        if self._latched:
+            raise NotPermitted("선점 저장 결과를 확인하지 못한 적이 있다 — 상태를 확인하고 서버를 다시 시작한다")
+        claim = uuid.uuid4().hex
+        try:
+            generation = self._enter(claim, resource)
+        except Exception as exc:
+            _log.warning("선점 거부: 저장소 오류 %s", type(exc).__name__)
+            raise NotPermitted(f"선점 저장소를 쓸 수 없다({type(exc).__name__})") from None
+        if generation is None:
+            _log.warning("선점 거부: 복구 중이거나 원장 세대 불일치")
+            raise NotPermitted("복구 중이거나 원장 세대가 맞지 않아 실행하지 않는다")
+        try:
+            claimed = self.persist(generation, claim, [resource])
+        except Exception as exc:
+            # 커밋됐는지 알 수 없다. 점유는 남긴 채 이 프로세스의 실행을 닫는다.
+            self._latched = True
+            _log.warning("선점 결과 불명: %s — 이 프로세스의 실행을 닫는다", type(exc).__name__)
+            self._leave(claim)
+            raise NotPermitted(f"선점 결과를 확인하지 못했다({type(exc).__name__})") from None
+        if not claimed:
+            self._leave(claim)
+            raise NotPermitted("이미 다른 실행이 맡았거나 지금은 선점할 수 없는 자원이다")
+        return claim
+
+    def _enter(self, claim, resource):
+        with self._transaction() as cur:
+            epoch = self._epoch(cur)
+            if not epoch or epoch[2] != 1 or not self._matches(epoch[0], epoch[1]):
+                return None
+            cur.execute(self._sql("INSERT INTO guard_inflight VALUES(?,?,?,'running')"),
+                        (self.scope, claim.encode(), resource.encode()))
+            return epoch[0]
+
+    def _best_effort(self, *statements):
+        try:
+            with self._transaction() as cur:
+                for statement, args in statements:
+                    cur.execute(self._sql(statement), args)
+            return True
+        except Exception as exc:                                    # noqa: BLE001 — 남는 행은 실행을 더 막는 쪽이다
+            _log.warning("선점 기록 갱신 실패: %s", type(exc).__name__)
+            return False
+
+    def _leave(self, claim):
+        return self._best_effort(("DELETE FROM guard_inflight WHERE scope=? AND claim_id=?", (self.scope, claim.encode())))
+
+    def finished(self, claim):
+        """호출이 끝났다. 점유는 영구히 남는다."""
+        self._leave(claim)
+
+    def refused(self, claim):
+        """공급자가 확정 거부해 아무 일도 없었다 — 다시 시도할 수 있게 점유를 푼다."""
+        args = (self.scope, claim.encode())
+        self._best_effort(("DELETE FROM guard_claim WHERE scope=? AND request_id=?", args),
+                          ("DELETE FROM guard_request WHERE scope=? AND request_id=?", args),
+                          ("DELETE FROM guard_inflight WHERE scope=? AND claim_id=?", args))
+
+    def unknown(self, claim):
+        """결과를 모른다. 점유와 처리 중 행을 남긴다(운영자가 종료를 확인해야 전환할 수 있다)."""
+        self._best_effort(("UPDATE guard_inflight SET state='unknown' WHERE scope=? AND claim_id=?", (self.scope, claim.encode())))
+
+    def confirm_stopped(self, claim):
+        """운영자가 그 실행의 종료를 확인했다. 자원 점유는 풀지 않는다."""
+        with self._transaction() as cur:
+            cur.execute(self._sql("DELETE FROM guard_inflight WHERE scope=? AND claim_id=?"), (self.scope, claim.encode()))
+            return cur.rowcount == 1
+
+    def cutover(self, generation, events, *, verified_tail, identities_restored, notifications_restored):
+        """동결했고 처리 중인 호출이 없을 때만 `restore`한다. 외부 원장에서 시작·불명·완료인 자원은 선점해 둔다."""
+        with self._transaction() as cur:
+            epoch = self._epoch(cur)
+            if epoch is not None and epoch[2] != 0:
+                return "not_frozen"
+            cur.execute(self._sql("SELECT COUNT(*) FROM guard_inflight WHERE scope=?"), (self.scope,))
+            if cur.fetchone()[0]:
+                return "inflight"
+        events = list(events)
+        if self.restore(generation, events, verified_tail=verified_tail, identities_restored=identities_restored,
+                        notifications_restored=notifications_restored) is None:
+            return "rejected"
+        approved, used = {}, set()
+        for event in events:
+            targets = approved.pop(event.request_id, ())
+            if event.state == "approved":
+                approved[event.request_id] = event.resource_ids
+            elif event.state in ("started", "unknown", "completed"):
+                used.update(targets)
+                used.update(event.resource_ids)
+        for resource in sorted(used):
+            self.persist(generation, f"ledger:{uuid.uuid4().hex}", [resource])   # 이미 점유된 자원이면 False — 그대로 막혀 있다
+        return "ready"
+
+
+class ClaimingCloud:
+    """`delete`만 가로채고 나머지는 안쪽 클라우드 그대로다."""
+
+    def __init__(self, inner, claims, namespace):
+        self._inner, self._claims, self._namespace = inner, claims, namespace
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def delete(self, resource_id, *args, **kwargs):
+        claim = self._claims.acquire(resource_key(self._namespace, resource_id))
+        try:
+            self._inner.delete(resource_id, *args, **kwargs)
+        except _NOTHING_HAPPENED:
+            self._claims.refused(claim)
+            raise
+        except BaseException:
+            self._claims.unknown(claim)
+            raise
+        self._claims.finished(claim)
+
+
+def head_reader(path):
+    """DB 밖의 원장 머리. 읽지 못하거나 모양이 다르면 None(선점 거부)."""
+    def read():
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            head = (data["generation"], data["tail"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return head if all(type(n) is int for n in head) else None
+    return read
+
+
+def connector(url, timeout):
+    """`mysql://사용자:암호@호스트:포트/DB[?ssl_ca=/경로 | ?ssl=disabled]` 또는 `sqlite:////절대/경로`. 오류 문구에 주소를 싣지 않는다."""
+    parts = urlsplit(url)
+    if parts.scheme == "sqlite" and parts.path.startswith("/") and not parts.netloc:
+        path = unquote(parts.path[1:]) if parts.path.startswith("//") else unquote(parts.path)
+        return (lambda: sqlite3.connect(path, timeout=timeout, isolation_level=None)), "sqlite"
+    if parts.scheme == "mysql" and parts.hostname and parts.username and len(parts.path) > 1:
+        try:
+            import pymysql
+        except ImportError:
+            raise ClaimConfigError("MySQL 선점에는 PyMySQL이 필요하다") from None
+        options = dict(host=parts.hostname, port=parts.port or 3306, user=unquote(parts.username),
+                       password=unquote(parts.password or ""), database=parts.path[1:], autocommit=False,
+                       connect_timeout=timeout, read_timeout=timeout, write_timeout=timeout)
+        query = parse_qsl(parts.query, keep_blank_values=True)
+        if query:
+            if len(query) == 1 and query[0] == ("ssl", "disabled"):
+                options["ssl_disabled"] = True
+            elif len(query) == 1 and query[0][0] == "ssl_ca" and os.path.isfile(query[0][1]):
+                options.update(ssl_ca=query[0][1], ssl_verify_cert=True, ssl_verify_identity=True)
+            else:
+                raise ClaimConfigError(f"{ENV_DB}의 선택지는 ssl_ca=<파일> 또는 ssl=disabled 하나다")
+        return (lambda: pymysql.connect(**options)), "mysql"
+    raise ClaimConfigError(f"{ENV_DB}는 mysql:// 또는 sqlite:/// 주소여야 한다")
+
+
+def from_env(env=None):
+    """설정이 하나도 없으면 None. 일부만 있거나 저장소를 읽지 못하면 시작을 거부한다."""
+    env = os.environ if env is None else env
+    values = [env.get(name, "").strip() for name in (ENV_DB, ENV_SCOPE, ENV_HEAD)]
+    if not any(values):
+        return None
+    if not all(values):
+        raise ClaimConfigError(f"{ENV_DB}·{ENV_SCOPE}·{ENV_HEAD}는 함께 설정한다")
+    url, scope, head_file = values
+    try:
+        timeout = int(env.get(ENV_TIMEOUT, "5"))
+    except ValueError:
+        timeout = 0
+    if not 1 <= timeout <= 60:
+        raise ClaimConfigError(f"{ENV_TIMEOUT}는 1~60 사이의 정수(초)다")
+    connect, dialect = connector(url, timeout)
+    claims = SharedClaims(connect, scope, dialect=dialect, verified_head=head_reader(head_file))
+    return claims
+
+
+def open_checked(env=None):
+    """서버 시작용: 표를 읽을 수 있는지 확인한다(없거나 접속 실패면 시작하지 않는다)."""
+    claims = from_env(env)
+    if claims is not None:
+        try:
+            claims.status()
+        except Exception as exc:
+            raise ClaimConfigError(f"선점 저장소를 읽지 못했다({type(exc).__name__}) — init 명령과 접속 설정을 확인한다") from None
+    return claims
+
+
+def _records(path):
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    return [Record(r["sequence"], r["request_id"], r["state"], tuple(r.get("resource_ids", ()))) for r in rows]
+
+
+def main(argv=None, env=None):
+    parser = argparse.ArgumentParser(prog="python -m server_guard.shared_claims")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("init", help="빈 DB에 표를 만든다")
+    sub.add_parser("status")
+    freeze = sub.add_parser("freeze", help="복구 전환 전에 새 선점을 닫는다")
+    freeze.add_argument("--generation", type=int, required=True)
+    freeze.add_argument("--tail", type=int, required=True)
+    restore = sub.add_parser("restore", help="동결·처리 중 0건에서 새 세대로 연다")
+    restore.add_argument("--generation", type=int, required=True)
+    restore.add_argument("--events", required=True, help="검증한 외부 원장(JSON 배열)")
+    restore.add_argument("--identities-restored", action="store_true")
+    restore.add_argument("--notifications-restored", action="store_true")
+    stop = sub.add_parser("confirm-stopped", help="종료를 확인한 처리 중 행을 지운다(점유는 유지)")
+    stop.add_argument("--claim", required=True)
+    args = parser.parse_args(argv)
+    try:
+        claims = from_env(env)
+        if claims is None:
+            raise ClaimConfigError(f"{ENV_DB}·{ENV_SCOPE}·{ENV_HEAD}를 설정한다")
+        if args.command == "init":
+            claims.initialize_schema()
+            result, ok = "initialized", True
+        elif args.command == "status":
+            result, ok = claims.status(), True
+        elif args.command == "freeze":
+            ok = claims.freeze_for_cutover(args.generation, args.tail)
+            result = "frozen" if ok else "rejected"
+        elif args.command == "restore":
+            events = _records(args.events)
+            result = claims.cutover(args.generation, events, verified_tail=len(events),
+                                    identities_restored=args.identities_restored,
+                                    notifications_restored=args.notifications_restored)
+            ok = result == "ready"
+        else:
+            ok = claims.confirm_stopped(args.claim)
+            result = "removed" if ok else "not_found"
+    except ClaimConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except Exception as exc:                                        # noqa: BLE001 — 접속 정보가 섞인 예외 문구를 내지 않는다
+        print(f"실패: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
