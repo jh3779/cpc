@@ -34,7 +34,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from .web_limits import WebLimits
+from .web_limits import WebLimits, session_subject
 from .web_privacy import AccessLogFilter, protect_response
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
@@ -223,24 +223,13 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
     return await call_next(request)
 
 
-def _limit_subject(request: Request) -> str:
-    """요청 한도를 셀 주체. 유효한 세션의 사용자만 자기 칸을 갖는다 — 쿠키·헤더 값 자체는 칸을 나누지 않는다."""
-    try:
-        user = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
-    except AuthStoreError:
-        return ""
-    return str(user.github_id) if user else ""
-
-
 # 가장 바깥에서 인증 전 거절과 예외 응답에도 같은 보호를 적용한다.
 @app.middleware("http")
 async def _private_responses(request: Request, call_next):
     if not AUTH.enabled:
         return await call_next(request)
     async def limited(req):
-        if not WEB_LIMITS:
-            return await call_next(req)
-        return await WEB_LIMITS.run(req, call_next, lambda: _limit_subject(req))
+        return await WEB_LIMITS.run(req, call_next, lambda: session_subject(AUTH, req.cookies.get(SESSION_COOKIE))) if WEB_LIMITS else await call_next(req)
     return await protect_response(request, limited)
 
 

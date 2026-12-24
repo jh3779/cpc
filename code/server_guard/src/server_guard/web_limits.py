@@ -7,6 +7,8 @@ from time import monotonic
 
 from fastapi.responses import JSONResponse
 
+from .web_auth import AuthStoreError
+
 
 @dataclass(frozen=True)
 class Budget:
@@ -32,6 +34,15 @@ def category(path):
     if "/approval" in path or path.endswith(("/stop", "/start", "/retention")):
         return "approval"
     return None
+
+
+def session_subject(auth, token):
+    """요청 한도를 셀 주체. 유효한 세션의 사용자만 자기 칸을 갖는다 — 쿠키·헤더 값 자체는 칸을 나누지 않는다."""
+    try:
+        user = auth.user_for(token)
+    except AuthStoreError:
+        return ""
+    return str(user.github_id) if user else ""
 
 
 class WebLimits:
