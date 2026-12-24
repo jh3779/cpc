@@ -101,6 +101,91 @@ def test_a_session_that_survives_a_failed_deletion_is_still_refused(guarded):
     assert a.get("/api/history").status_code == 403
 
 
+@pytest.mark.parametrize("prefix", ["x; ", "a b; ", '"; ', "=; "])
+def test_a_malformed_cookie_header_cannot_slip_past_the_guard(guarded, prefix):
+    """앱과 가드가 쿠키를 다르게 읽으면, 가드는 「익명」으로 넘기고 앱은 로그인으로 처리한다."""
+    gh, build = guarded
+    client, guard, _ = build()
+    a = client()
+    login(a, gh, A)
+    token = a.cookies.get(SESSION_COOKIE)
+    a.cookies.clear()
+    header = {"Cookie": f"{prefix}{SESSION_COOKIE}={token}"}
+    guard.revoke(A[0], lambda _member: None)
+    response = a.get("/api/history", headers=header)
+    assert response.status_code in (401, 403), response.text
+
+
+def test_the_app_never_sees_a_cookie_the_guard_could_not_resolve(guarded):
+    gh, build = guarded
+    client, _, _ = build()
+    a = client()
+    login(a, gh, A)
+    seen = []
+    real = a.app.app
+
+    async def record(scope, receive, send):
+        seen.append(dict(scope["headers"]).get(b"cookie"))
+        await real(scope, receive, send)
+    a.app.app = record
+    anonymous = client()
+    anonymous.app.app = record
+    assert anonymous.get("/api/history", headers={"Cookie": "other=1"}).status_code == 401
+    assert seen == [None]
+
+
+def _change(name):
+    """상태를 바꾸는 경로와 그 본문·백엔드 호출. 로그인을 켠 서버의 승인 화면은 보류만 받는다."""
+    client_check = {"expected_mode": api.BACKEND.mode, "server_instance": api.BACKEND.instance}
+    return {"backup": ("/api/cleanup/{plan}/backup", client_check, "backup"),
+            "submit": ("/api/cleanup/{plan}/approval", {"action": "hold", "checked": False, "context": "initial"}, "submit")}[name]
+
+
+@pytest.mark.parametrize("name", ["backup", "submit"])
+@pytest.mark.parametrize("revoked", [False, True])
+def test_a_revocation_before_a_change_stops_the_change(guarded, monkeypatch, name, revoked):
+    gh, build = guarded
+    client, guard, _ = build()
+    a = client()
+    login(a, gh, A)
+    plan = design(a)["plan_id"]
+    path, body, target = _change(name)
+    calls = []
+    monkeypatch.setattr(api.BACKEND.cleanup, target, lambda *args, **kwargs: calls.append(args))
+    real = api.AUTH.owns
+
+    def revoke_after_the_guard_let_it_in(user, plan_id):
+        owned = real(user, plan_id)
+        if revoked:
+            guard.revoke(A[0], lambda _member: None)
+        return owned
+    monkeypatch.setattr(api.AUTH, "owns", revoke_after_the_guard_let_it_in)
+    response = a.post(path.format(plan=plan), json=body)
+    if revoked:
+        assert response.status_code == 403 and calls == []
+    else:
+        assert len(calls) == 1                                      # 대조군: 회수가 없으면 호출된다
+
+
+def test_the_approver_is_checked_again_just_before_it_is_used(guarded, monkeypatch):
+    gh, build = guarded
+    client, guard, _ = build()
+    a = client()
+    login(a, gh, A)
+    plan = design(a)["plan_id"]
+    path, body, target = _change("submit")
+    calls = []
+    monkeypatch.setattr(api.BACKEND.cleanup, target, lambda *args, **kwargs: calls.append(args))
+    real = api._own
+
+    def revoke_after_ownership(request, plan_id):
+        real(request, plan_id)
+        guard.revoke(A[0], lambda _member: None)
+    monkeypatch.setattr(api, "_own", revoke_after_ownership)
+    response = a.post(path.format(plan=plan), json=body)
+    assert response.status_code == 403 and calls == []
+
+
 def test_a_revocation_during_the_request_keeps_the_answer_back(guarded, monkeypatch):
     gh, build = guarded
     client, guard, _ = build()

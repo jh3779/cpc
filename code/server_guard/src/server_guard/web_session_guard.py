@@ -4,6 +4,7 @@
 - 로그인(콜백) 때 그 세션에 지금의 회수 세대를 적는다. 요청마다, 그리고 응답을 내보내기 직전에 다시 대조한다.
 - 회수하면 진행 중인 응답도 내보내지 않는다. 적힌 세대가 없는 세션(가드를 켜기 전의 것)은 다시 로그인한다.
 - 로그인하지 않은 요청과 공개 경로는 앱의 지금 응답(401 등)을 그대로 둔다.
+- 계획 소유·승인자를 확인하는 곳(`api._own`·`api._approver`)에서 한 번 더 대조한다. 이미 시작한 조치는 끊지 못한다.
 운영 명령: python -m server_guard.web_session_guard {revoke,clear-slots}
 """
 import argparse
@@ -15,7 +16,9 @@ import sqlite3
 import sys
 import time
 from contextlib import closing
-from http.cookies import CookieError, SimpleCookie
+from http.cookies import SimpleCookie
+
+from starlette.requests import HTTPConnection
 
 from .web_auth import SESSION_COOKIE, SESSION_TTL, AuthConfigError, AuthStoreError, WebAuth
 from .web_limits import Budget, category
@@ -57,17 +60,9 @@ def _hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _cookie(headers):
-    for name, value in headers:
-        if name.lower() == b"cookie":
-            jar = SimpleCookie()
-            try:
-                jar.load(value.decode("latin-1"))
-            except CookieError:
-                return None
-            if SESSION_COOKIE in jar:
-                return jar[SESSION_COOKIE].value
-    return None
+def _cookie(scope):
+    """앱(`request.cookies`)과 **같은 해석기**로 읽는다. 다르게 읽으면 가드는 익명으로 넘기고 앱은 로그인으로 처리한다."""
+    return HTTPConnection(scope).cookies.get(SESSION_COOKIE)
 
 
 class SessionGuard:
@@ -87,7 +82,7 @@ class SessionGuard:
         _log.info("guarded request %s group=%s status=%s", trace, group, status)
 
     def resolve(self, scope):
-        token = _cookie(scope["headers"])
+        token = _cookie(scope)
         user = self.auth.user_for(token) if token else None
         row = self.bindings.get(token) if user else None
         if row is None or row[0] != user.github_id:
@@ -122,14 +117,16 @@ class SessionGuard:
         if group is None:
             return await self.app(scope, receive, send)
         if group not in ("login", "callback"):
-            token = _cookie(scope["headers"])
+            token = _cookie(scope)
             try:
                 user = self.auth.user_for(token) if token else None
                 bound = self.bindings.get(token) if user else None
             except (AuthStoreError, sqlite3.Error):
                 return await _answer(send, 503, "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
             if user is None:
-                return await self.app(scope, receive, send)        # 지금 계약대로 앱이 401을 답한다
+                # 지금 계약대로 앱이 401을 답한다. 가드가 확인하지 못한 쿠키는 앱에 넘기지 않는다.
+                bare = [(k, v) for k, v in scope["headers"] if k.lower() != b"cookie"]
+                return await self.app(dict(scope, headers=bare), receive, send)
             if bound is None:
                 return await _answer(send, 401, "다시 로그인해 주세요.")
         await self.guarded(scope, receive, send)

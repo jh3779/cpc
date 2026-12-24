@@ -239,6 +239,19 @@ def _uid(request: Request) -> int | None:
     return user.github_id if user else None
 
 
+def _require_current(request: Request) -> None:
+    """세션 가드를 켠 서버: 상태를 바꾸기 직전에 회수 여부를 다시 확인한다(요청 본문을 받는 사이의 회수)."""
+    check = request.scope.get("cpc.require_current")
+    if check is None:
+        return
+    try:
+        check()
+    except PermissionError:
+        raise HTTPException(403, "권한이 회수됐어요. 다시 로그인해 주세요.") from None
+    except Exception:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
+
+
 def _own(request: Request, plan_id: str) -> None:
     """로그인을 켠 서버: 이 사람이 설계한 계획만. 남의 계획과 없는 계획은 똑같이 404(있는지 알려 주지 않는다)."""
     user = _user(request)
@@ -250,6 +263,7 @@ def _own(request: Request, plan_id: str) -> None:
         raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
     if not mine:
         raise HTTPException(404, "이 계정의 계획이 아니에요.")
+    _require_current(request)
 
 
 def _approver(request: Request) -> tuple[str, str]:
@@ -263,6 +277,7 @@ def _approver(request: Request) -> tuple[str, str]:
         raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
     if current is None or user is None or current.github_id != user.github_id:
         raise HTTPException(401, "다시 로그인해 주세요.")
+    _require_current(request)
     return current.approver, f"@{current.login}"
 
 
