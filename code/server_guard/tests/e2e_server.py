@@ -4,7 +4,7 @@
 - 모델 공급자: `httpx.MockTransport`. 보낸 요청을 파일에 한 줄씩 남긴다. 실제 모델은 부르지 않는다.
 - 클라우드: 제품의 가상 AWS(`FakeCloud`). 시험이 「바깥에서 생긴 변화」를 넣고 호출 기록을 읽도록 `/_e2e/` 라우트를 더한다.
 
-`E2E_DIR`의 표시 파일로 지연·중단 지점을 만든다: `hang-provider`·`hang-restore`·`slow-page`, `arm`(승인 직후의 변화: `keep-tag`·`expire`)."""
+`E2E_DIR`의 표시 파일로 지연·중단 지점을 만든다: `hang-provider`·`hang-restore`·`slow-page`·`hang-start`, `arm`(승인 직후의 변화: `keep-tag`·`expire`)."""
 import json
 import os
 import sys
@@ -140,4 +140,5 @@ def corrupt_backup(plan: str):
 
 
 if __name__ == "__main__":
+    wait_if("hang-start", 600)                                            # 살아 있지만 준비되지 않는 서버
     uvicorn.run(api.app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

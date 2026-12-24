@@ -32,6 +32,20 @@ ALICE, BOB = 101, 202
 LIMITS = {name: {"requests": 100, "seconds": 60, "concurrent": 8, "body_bytes": 1_000_000} for name in ("login", "upload", "github", "approval")}
 
 
+def mysql_admin(parts, seconds=90):
+    """방금 띄운 컨테이너의 MySQL은 잠시 접속을 받지 않는다 — 접속 실패만 정해진 시간 동안 다시 시도한다."""
+    import pymysql
+
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return pymysql.connect(host=parts.hostname, port=parts.port or 3306, user=parts.username, password=parts.password or "", autocommit=True)
+        except pymysql.err.OperationalError as exc:
+            if exc.args[0] not in (2003, 2013) or time.monotonic() >= deadline:     # 접속 거부·응답 전 끊김만
+                raise
+            time.sleep(1)
+
+
 def free_port():
     with closing(socket.socket()) as s:
         s.bind(("127.0.0.1", 0))
@@ -40,6 +54,8 @@ def free_port():
 
 class Server:
     """설정 하나로 띄우는 서버 프로세스. 사용자 환경의 `SERVER_GUARD_*`·키는 물려주지 않는다."""
+
+    START_SECONDS = 30
 
     def __init__(self, box: Path, settings: dict[str, str], port: int | None = None):
         box.mkdir(parents=True, exist_ok=True)
@@ -58,7 +74,7 @@ class Server:
         log = open(self.box / "server.log", "ab")
         self.process = subprocess.Popen([sys.executable, str(HERE / "e2e_server.py"), str(self.port)], env=self.env, stdout=log, stderr=log)
         log.close()
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + self.START_SECONDS
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 break
@@ -67,6 +83,7 @@ class Server:
                     return
             except httpx.HTTPError:
                 time.sleep(0.1)
+        self.stop()                                  # 만들다 실패한 객체는 정리 목록에 없으므로 여기서 끝낸다
         raise AssertionError("서버가 뜨지 않았다:\n" + (self.box / "server.log").read_text()[-3000:])
 
     def kill(self):
@@ -165,6 +182,23 @@ def login(server, uid=ALICE):
 def rows(path, sql):
     with closing(sqlite3.connect(path)) as db:
         return db.execute(sql).fetchall()
+
+
+def test_a_server_that_does_not_come_up_is_not_left_running(tmp_path, monkeypatch):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "hang-start").touch()
+    started, real = [], subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(real(*a, **k)) or started[-1])
+    monkeypatch.setattr(Server, "START_SECONDS", 2)
+    try:
+        with pytest.raises(AssertionError, match="서버가 뜨지 않았다"):
+            Server(tmp_path / "s", {"SERVER_GUARD_WEB_BACKEND": "engine"})
+        assert len(started) == 1 and started[0].poll() is not None
+    finally:
+        for process in started:                                    # 이 시험이 띄운 프로세스만 정리한다
+            if process.poll() is None:
+                process.kill()
+                process.wait(10)
 
 
 def test_a_member_reads_their_plan_and_nobody_elses(servers, organizations, tmp_path):
@@ -293,10 +327,8 @@ def claims(request, tmp_path):
     elif not MYSQL:
         pytest.skip("SERVER_GUARD_TEST_MYSQL_URL이 없다")
     else:
-        import pymysql
-
         parts, name = urlsplit(MYSQL), "e2e_" + uuid.uuid4().hex
-        admin = pymysql.connect(host=parts.hostname, port=parts.port or 3306, user=parts.username, password=parts.password or "", autocommit=True)
+        admin = mysql_admin(parts)
         with admin.cursor() as cur:
             cur.execute(f"CREATE DATABASE {name}")
         url = f"mysql://{parts.netloc}/{name}?ssl=disabled"
