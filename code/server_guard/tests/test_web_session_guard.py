@@ -291,6 +291,30 @@ def test_an_old_session_must_sign_in_again(guarded):
     assert a.get("/api/history").status_code == 200
 
 
+@pytest.mark.parametrize("cause", ["expired", "made-without-the-guard", "revoked-but-row-survives"])
+def test_the_login_state_never_shows_a_user_the_guard_would_refuse(guarded, cause):
+    """불변 조건: 보호 API가 거절할 세션을 로그인 상태 조회가 「로그인됨」으로 답하지 않는다(화면의 로그인 버튼이 남아야 한다)."""
+    gh, build = guarded
+    client, guard, clock = build(max_age=60)
+    a = client()
+    if cause == "made-without-the-guard":
+        plain = TestClient(api.app, base_url="http://127.0.0.1", headers={"Origin": PUBLIC_URL}, follow_redirects=False)
+        login(plain, gh, A)
+        a.cookies.set(SESSION_COOKIE, plain.cookies.get(SESSION_COOKIE), path="/api")
+    else:
+        login(a, gh, A)
+        assert a.get("/api/auth/me").json()["user"]["login"]
+        if cause == "expired":
+            clock.now += 61
+        else:
+            guard.revoke(A[0], lambda _member: None)
+    assert a.get("/api/history").status_code != 200
+    assert a.get("/api/auth/me").json() == {"enabled": True, "user": None}
+    a.cookies.clear()
+    login(a, gh, A)
+    assert a.get("/api/auth/me").json()["user"]["login"]
+
+
 def test_approval_limit_answers_429_and_a_failed_request_frees_its_place(guarded, monkeypatch):
     gh, build = guarded
     limits = {**WIDE, "approval": {"requests": 3, "seconds": 60, "concurrent": 1, "body_bytes": 10_000}}
