@@ -2,20 +2,24 @@
 
 `SERVER_GUARD_SESSION_GUARD_DB`가 있고 로그인을 켠 서버에서만 붙는다. 한도는 `SERVER_GUARD_WEB_LIMITS`(#436)를 함께 쓴다.
 - 로그인(콜백) 때 그 세션에 지금의 회수 세대를 적는다. 요청마다, 그리고 응답을 내보내기 직전에 다시 대조한다.
-- 회수하면 진행 중인 응답도 내보내지 않는다. 적힌 세대가 없는 세션(가드를 켜기 전의 것)은 다시 로그인한다.
+- 회수하면 진행 중인 응답도 내보내지 않는다(403). 적힌 세대가 없는 세션(가드를 켜기 전의 것)은 다시 로그인한다.
+- 회수 명령은 진행 중인 요청이 끝난 뒤에 완료된다. 완료 뒤에는 회수 전 세션으로 시작되는 호출(외부 호출·상태 변경)이 없다.
+  회수가 끝난 뒤의 요청은 세션이 지워져 401이고, 세션 행이 남았으면 403이다.
 - 로그인하지 않은 요청과 공개 경로는 앱의 지금 응답(401 등)을 그대로 둔다.
-- 계획 소유·승인자를 확인하는 곳(`api._own`·`api._approver`)에서 한 번 더 대조한다. 이미 시작한 조치는 끊지 못한다.
+- 계획 소유·승인자를 확인하는 곳(`api._own`·`api._approver`)에서 한 번 더 대조한다. 이미 시작한 조치는 끊지 않고 끝까지 기다린다.
 운영 명령: python -m server_guard.web_session_guard {revoke,clear-slots}
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from http.cookies import SimpleCookie
 
 from starlette.requests import HTTPConnection
@@ -63,6 +67,29 @@ def _hash(token):
 def _cookie(scope):
     """앱(`request.cookies`)과 **같은 해석기**로 읽는다. 다르게 읽으면 가드는 익명으로 넘기고 앱은 로그인으로 처리한다."""
     return HTTPConnection(scope).cookies.get(SESSION_COOKIE)
+
+
+@contextmanager
+def _operations(path, member, epoch, *, drain=False):
+    """(회원, 회수 세대)의 실행 중 조치 잠금. 요청은 실행부터 전송까지 공유로 잡고, 회수는 배타로 기다린다.
+
+    세대마다 파일이 달라, 회수 뒤에 다시 로그인한 세션이 이전 세대의 회수를 굶기지 않는다.
+    """
+    key = hashlib.sha256(f"{member}:{epoch}".encode()).hexdigest()
+    fd = os.open(f"{os.path.realpath(path)}.operate.{key}", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if drain else fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def revoke(guard, member, revoke_user):
+    """세대를 올려 새 조치를 막고 세션을 지운 뒤, 이전 세대로 실행 중인 조치가 끝나야 돌아온다."""
+    guard.revoke(member, revoke_user)
+    for epoch in range(guard.epoch(member)):
+        with _operations(guard.path, member, epoch, drain=True):
+            pass
 
 
 class SessionGuard:
@@ -116,27 +143,40 @@ class SessionGuard:
         group = self.group(scope["path"].rstrip("/"))
         if group is None:
             return await self.app(scope, receive, send)
+        running = nullcontext()
         if group not in ("login", "callback"):
             token = _cookie(scope)
             try:
                 user = self.auth.user_for(token) if token else None
                 bound = self.bindings.get(token) if user else None
             except (AuthStoreError, sqlite3.Error):
-                return await _answer(send, 503, "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
+                return await _answer(send, group, 503, "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
             if user is None:
                 # 지금 계약대로 앱이 401을 답한다. 가드가 확인하지 못한 쿠키는 앱에 넘기지 않는다.
                 bare = [(k, v) for k, v in scope["headers"] if k.lower() != b"cookie"]
                 return await self.app(dict(scope, headers=bare), receive, send)
             if bound is None:
-                return await _answer(send, 401, "다시 로그인해 주세요.")
-        await self.guarded(scope, receive, send)
+                return await _answer(send, group, 401, "다시 로그인해 주세요.")
+            member, epoch, _ = bound
+            if epoch == self.guard.epoch(member):                  # 지난 세대는 잠금 없이 넘긴다(안에서 거절)
+                running = _operations(self.guard.path, member, epoch)
+        try:
+            # 잠금을 잡은 **뒤에** 안쪽 검사가 세대를 다시 읽는다. 그래서 회수 완료 뒤에 시작되는 조치가 없다.
+            with running:
+                await self.guarded(scope, receive, send)
+        except BlockingIOError:                                    # 회수가 마무리되는 순간
+            await _answer(send, group, 403, "권한이 회수됐어요. 다시 로그인해 주세요.")
 
 
-async def _answer(send, status, detail):
+async def _answer(send, group, status, detail):
+    """가드가 직접 만드는 거절. 다른 응답처럼 추적 ID를 달고 진단 로그를 남긴다."""
+    trace = secrets.token_hex(16)
     body = json.dumps({"detail": detail}, ensure_ascii=False).encode()
     await send({"type": "http.response.start", "status": status, "headers": [
-        (b"content-type", b"application/json"), (b"cache-control", b"no-store"), (b"content-length", str(len(body)).encode())]})
+        (b"content-type", b"application/json"), (b"cache-control", b"no-store"), (b"x-request-id", trace.encode()),
+        (b"content-length", str(len(body)).encode())]})
     await send({"type": "http.response.body", "body": body})
+    SessionGuard._diagnostic(trace, group, status)
 
 
 def _policy(raw):
@@ -188,7 +228,7 @@ def main(argv=None, env=None):
             if not auth.enabled:
                 print("로그인 설정(서버와 같은 환경 변수)이 필요하다", file=sys.stderr)
                 return 2
-            guard.revoke(args.member, auth.revoke_user)
+            revoke(guard, args.member, auth.revoke_user)          # 실행 중인 조치가 끝날 때까지 기다린다
         else:
             with guard.transaction() as db:
                 db.execute("UPDATE web_slots SET active=0")

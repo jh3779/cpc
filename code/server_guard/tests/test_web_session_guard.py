@@ -1,5 +1,8 @@
 """세션 가드를 실제 앱 바깥에 건 상태의 HTTP 시험(GitHub는 가짜, 클라우드는 모의)."""
 import json
+import threading
+import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -40,6 +43,73 @@ def guarded(site, tmp_path):
     return gh, build
 
 
+def start_revocation(guard, member):
+    """운영 명령처럼 다른 스레드에서 회수한다. 세대는 곧바로 올라가고, 진행 중인 요청이 있으면 완료는 그 뒤다."""
+    before = guard.epoch(member)
+    worker = threading.Thread(target=wsg.revoke, args=(guard, member, lambda _member: None), daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 5
+    while guard.epoch(member) == before and time.monotonic() < deadline:
+        time.sleep(0.01)
+    worker.join(0.3)
+    return worker
+
+
+def test_a_revocation_does_not_complete_while_a_paid_call_can_still_start(guarded, monkeypatch):
+    """불변 조건: 회수 명령이 끝난 뒤에는 회수 전 세션이 외부 호출을 시작하지 않는다."""
+    gh, build = guarded
+    client, guard, _ = build()
+    a = client()
+    login(a, gh, A)
+    seen, workers = [], []
+    real = api.app.state.natural_language_service.interpret
+
+    def paid_call(text, **kwargs):
+        workers.append(start_revocation(guard, A[0]))              # 검사를 통과한 뒤, 호출 직전에 회수
+        seen.append(workers[0].is_alive())                         # 호출 시점에 회수가 아직 완료 전이어야 한다
+        return real(text, **kwargs)
+    monkeypatch.setattr(api.app.state.natural_language_service, "interpret", paid_call)
+    response = a.post("/api/agent/interpret", json={"text": "서버 올려 줘"})
+    assert seen == [True]
+    assert response.status_code == 403 and response.content == b""
+    workers[0].join(5)
+    assert not workers[0].is_alive()                                # 요청이 끝나면 회수가 완료된다
+    assert a.post("/api/agent/interpret", json={"text": "서버 올려 줘"}).status_code == 403
+    assert seen == [True]
+
+
+def test_a_revocation_that_completes_before_the_lock_is_taken_stops_the_call(guarded, monkeypatch):
+    gh, build = guarded
+    client, guard, _ = build()
+    a = client()
+    login(a, gh, A)
+    real, done, seen = wsg._operations, [], []
+
+    @contextmanager
+    def operations(path, member, epoch, *, drain=False):
+        if not drain and not done:
+            done.append(True)
+            wsg.revoke(guard, member, lambda _member: None)         # 세대 확인과 잠금 사이에 회수가 끝난다
+        with real(path, member, epoch, drain=drain):
+            yield
+    monkeypatch.setattr(wsg, "_operations", operations)
+    monkeypatch.setattr(api.app.state.natural_language_service, "interpret", lambda *args, **kwargs: seen.append(args))
+    response = a.post("/api/agent/interpret", json={"text": "서버 올려 줘"})
+    assert done and seen == [] and response.status_code == 403
+
+
+def test_a_new_session_does_not_hold_up_the_revocation_of_the_old_one(guarded):
+    gh, build = guarded
+    client, guard, _ = build()
+    a = client()
+    login(a, gh, A)
+    with wsg._operations(guard.path, A[0], 1):                      # 다음 세대의 요청이 실행 중
+        worker = threading.Thread(target=wsg.revoke, args=(guard, A[0], lambda _member: None), daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive()
+
+
 def test_a_signed_in_user_works_and_the_answer_is_not_cached(guarded):
     gh, build = guarded
     client, _, _ = build()
@@ -71,6 +141,7 @@ def test_a_session_made_without_the_guard_must_sign_in_again(guarded):
     later.cookies.set(SESSION_COOKIE, plain.cookies.get(SESSION_COOKIE), path="/api")
     response = later.get("/api/history")
     assert response.status_code == 401 and "다시 로그인" in response.json()["detail"]
+    assert response.headers["x-request-id"] and response.headers["cache-control"] == "no-store"
 
 
 def test_revocation_ends_the_member_sessions_only(guarded):
@@ -114,6 +185,7 @@ def test_a_malformed_cookie_header_cannot_slip_past_the_guard(guarded, prefix):
     guard.revoke(A[0], lambda _member: None)
     response = a.get("/api/history", headers=header)
     assert response.status_code in (401, 403), response.text
+    assert response.headers["x-request-id"]
 
 
 def test_the_app_never_sees_a_cookie_the_guard_could_not_resolve(guarded):
@@ -157,7 +229,7 @@ def test_a_revocation_before_a_change_stops_the_change(guarded, monkeypatch, nam
     def revoke_after_the_guard_let_it_in(user, plan_id):
         owned = real(user, plan_id)
         if revoked:
-            guard.revoke(A[0], lambda _member: None)
+            start_revocation(guard, A[0])
         return owned
     monkeypatch.setattr(api.AUTH, "owns", revoke_after_the_guard_let_it_in)
     response = a.post(path.format(plan=plan), json=body)
@@ -180,7 +252,7 @@ def test_the_approver_is_checked_again_just_before_it_is_used(guarded, monkeypat
 
     def revoke_after_ownership(request, plan_id):
         real(request, plan_id)
-        guard.revoke(A[0], lambda _member: None)
+        start_revocation(guard, A[0])
     monkeypatch.setattr(api, "_own", revoke_after_ownership)
     response = a.post(path.format(plan=plan), json=body)
     assert response.status_code == 403 and calls == []
@@ -196,7 +268,7 @@ def test_a_revocation_during_the_request_keeps_the_answer_back(guarded, monkeypa
 
     def revoke_while_working(plan_id):
         session = real(plan_id)
-        guard.revoke(A[0], lambda _member: None)                    # 세션 행은 남아도 세대가 올라간다
+        start_revocation(guard, A[0])                                  # 세션 행은 남아도 세대가 올라간다
         return session
     monkeypatch.setattr(api.BACKEND.cleanup, "session", revoke_while_working)
     response = a.get(f"/api/cleanup/{plan}")
