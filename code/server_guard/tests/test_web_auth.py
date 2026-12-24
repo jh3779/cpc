@@ -257,6 +257,44 @@ def test_independent_request_limits(site, monkeypatch):
     assert c.get("/api/auth/login").status_code == 302
 
 
+def _one_request_budget(monkeypatch):
+    from server_guard.web_limits import WebLimits
+    limits = WebLimits({k: dict(requests=1, seconds=60, concurrent=1, body_bytes=128)
+                        for k in ("login", "upload", "github", "approval")}, lambda: 0)
+    monkeypatch.setattr(api, "WEB_LIMITS", limits)
+
+
+def test_anonymous_requests_do_not_use_up_a_signed_in_users_budget(site, monkeypatch):
+    gh, _ = site
+    alice, stranger = browser(), browser()
+    login(alice, gh, A)
+    _one_request_budget(monkeypatch)
+    assert stranger.post("/api/cleanup/x/approval", json={}).status_code == 401
+    assert stranger.post("/api/cleanup/x/approval", json={}).status_code == 429
+    assert alice.post("/api/cleanup/x/approval", json={}).status_code != 429
+    assert alice.post("/api/cleanup/x/approval", json={}).status_code == 429
+
+
+def test_each_signed_in_user_has_a_separate_budget_shared_by_their_sessions(site, monkeypatch):
+    gh, _ = site
+    alice, alice_again, bob = browser(), browser(), browser()
+    login(alice, gh, A)
+    login(alice_again, gh, A)
+    login(bob, gh, B)
+    _one_request_budget(monkeypatch)
+    assert alice.get("/api/github/repos").status_code != 429
+    assert alice_again.get("/api/github/repos").status_code == 429
+    assert bob.get("/api/github/repos").status_code != 429
+
+
+def test_values_the_caller_controls_do_not_open_a_new_budget(site, monkeypatch):
+    _one_request_budget(monkeypatch)
+    first, forged = browser(), browser()
+    forged.cookies.set("sg_session", "made-up-session-value")
+    assert first.get("/api/github/repos").status_code == 401
+    assert forged.get("/api/github/repos", headers={"x-forwarded-for": "203.0.113.9"}).status_code == 429
+
+
 def test_concurrent_budget_recovers_on_failure_and_keeps_groups_separate():
     import asyncio
     from starlette.requests import Request
