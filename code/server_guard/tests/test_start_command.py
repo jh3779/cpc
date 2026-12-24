@@ -226,3 +226,15 @@ def test_a_service_root_that_is_a_link_is_refused(tmp_path):
     link.symlink_to(outside, target_is_directory=True)
     result = analyze_start_command(link)
     assert result["field"]["status"] == "unknown" and result["errors"] == [{"code": "invalid_root", "path": None}]
+
+
+@pytest.mark.parametrize("argv", [
+    ["dotnet", "a.dll", "--Jwt:Secret", "abc123secretvalue"],
+    ["dotnet", "a.dll", "--ConnectionStrings:Password", "abc123secretvalue"],
+    ["node", "s.js", "--password=", "abc123secretvalue"],
+    ["node", "s.js", "password abc123secretvalue: rest"],
+    ["node", "s.js", "Bearer abc123secretvalue token=1"],
+])
+def test_secret_values_next_to_or_before_the_name_are_masked(tmp_path, argv):
+    root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
+    assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))

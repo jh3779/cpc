@@ -206,29 +206,35 @@ def _package_script(root: Path, errors: list[dict[str, Any]]) -> _Found | None:
     return _Found(argv, (evidence("package.json", _script_line(text)),))
 
 
+def _expects_value(token: str) -> bool:
+    """비밀 이름의 플래그라서 값이 다음 인자에 오는지(`--password`·`--Jwt:Secret`·`--password=`)."""
+    name = _SECRET_NAME.search(token)
+    if not name or not token.startswith("-"):
+        return False
+    separator = _SECRET_SEPARATOR.search(token, name.end())
+    return separator is None or separator.end() == len(token)
+
+
 def _mask(argv: list[str]) -> list[str]:
-    """비밀값 모양이거나 비밀 이름 뒤에 오는 부분을 가린다. 이름은 인자 어디에 있어도 본다(URL 질의·연결 문자열·헤더)."""
+    """비밀값 모양이거나 비밀 이름과 함께 있는 값을 가린다. 이름은 인자 어디에 있어도 본다(URL 질의·연결 문자열·헤더)."""
     masked: list[str] = []
     hide_next = False
     for token in argv:
-        flag = token.startswith("-") and not _SECRET_SEPARATOR.search(token) and bool(_SECRET_NAME.search(token))
         if hide_next:                                           # 값이 `-`로 시작해도 가린다
             masked.append("***")
-            hide_next = flag
-            continue
-        if SECRET_VALUE.search(token):
+        elif SECRET_VALUE.search(token):
             masked.append("***")
-            continue
-        shown = _URL_PASSWORD.sub(r"\1***\2", token)
-        name = _SECRET_NAME.search(shown)
-        if name:
-            separator = _SECRET_SEPARATOR.search(shown, name.end())
-            if separator:
-                shown = shown[:separator.end()] + "***"
-            elif " " in shown:
-                shown = "***"
-        masked.append(shown)
-        hide_next = flag
+        else:
+            shown = _URL_PASSWORD.sub(r"\1***\2", token)
+            name = _SECRET_NAME.search(shown)
+            if name:
+                separator = _SECRET_SEPARATOR.search(shown, name.end())
+                if any(c.isspace() for c in shown):             # 값이 이름 앞뒤 어디든 있을 수 있어 통째로 가린다
+                    shown = "***"
+                elif separator and separator.end() < len(shown):
+                    shown = shown[:separator.end()] + "***"
+            masked.append(shown)
+        hide_next = _expects_value(token)
     return masked
 
 
