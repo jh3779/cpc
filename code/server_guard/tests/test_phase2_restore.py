@@ -81,3 +81,16 @@ def test_missing_creation_history_never_closes_previous_attempt(tmp_path):
     run(port=DelayedInventory(ENTRIES), intents=journal)
     result, = recover_content_checks(MockIsolatedRestore(ENTRIES), journal)
     assert result.check.reason == "temp_resources_unverified" and journal.pending()
+
+
+def test_partial_creation_history_cannot_confirm_hidden_resources(tmp_path):
+    class Incomplete(DelayedInventory):
+        def created_temps(self, request_id):
+            return frozenset({("volume", "unrelated")})
+
+    port = Incomplete(ENTRIES)
+    journal = DurableIntentLog(tmp_path / "journal")
+    result, _, _, _ = run(port=port, intents=journal)
+    assert result.check.reason == "temp_resources_unverified"
+    assert len(port.live()) == 2 and journal.pending()
+    assert not any(call[0] == "delete_temp" for call in port.calls)

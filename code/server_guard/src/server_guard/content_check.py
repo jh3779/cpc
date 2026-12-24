@@ -109,11 +109,12 @@ def _fail(reason: str, level: str = "filesystem_readable") -> RestoreCheck:
     return RestoreCheck("FAILED", level, reason)
 
 
-def _teardown(port: IsolatedRestorePort, request_id: str, require_evidence: bool) -> tuple[tuple[tuple[str, str], ...], bool]:
+def _teardown(port: IsolatedRestorePort, request_id: str, require_evidence: bool, observed) -> tuple[tuple[tuple[str, str], ...], bool]:
     """목록과 생성 근거가 모두 맞는 임시 자원만 처리한다. 빈 목록만으로 의도를 닫지 않는다."""
     try:
         created = port.created_temps(request_id)
-        if created is None or (require_evidence and not created) or any(k not in ("instance", "volume") or not rid for k, rid in created):
+        if (type(created) is not frozenset or (require_evidence and not created) or not observed <= created
+                or any(k not in ("instance", "volume") or type(rid) is not str or not rid.strip() for k, rid in created)):
             return (), True
         visible = set(port.list_temps(request_id))
         if visible - created:
@@ -132,9 +133,9 @@ def _teardown(port: IsolatedRestorePort, request_id: str, require_evidence: bool
         return (), True
 
 
-def _settle(port: IsolatedRestorePort, intents, request_id: str, outcome: RestoreCheck) -> ContentCheckResult:
+def _settle(port: IsolatedRestorePort, intents, request_id: str, outcome: RestoreCheck, observed=frozenset()) -> ContentCheckResult:
     require_evidence = outcome.status == "SUCCEEDED" or outcome.reason in ("previous_check_unfinished", "recovered_cleaned")
-    left, unverified = _teardown(port, request_id, require_evidence)
+    left, unverified = _teardown(port, request_id, require_evidence, observed)
     if left:
         return ContentCheckResult(_fail("temp_resources_left", outcome.level), left, request_id)       # 의도는 열어 둔다 — 복구가 이어서 정리한다
     if unverified:
@@ -171,14 +172,15 @@ def _check_locked(port, ledger, intents, check_id, snapshot_id, reference, day, 
         intents.record(request_id, ACTION, snapshot_id)                        # 임시 자원을 만들기 전에 — 저장하지 못하면(기록 손상 포함) 호출하지 않는다
     except (OSError, IntentLogUnreadable):
         return ContentCheckResult(_fail("intent_unavailable"), (), request_id)
+    observed = set()
     try:
-        outcome = _run(port, ledger, request_id, check_id, snapshot_id, reference, day, account, region, sleep, monotonic)
+        outcome = _run(port, observed, ledger, request_id, check_id, snapshot_id, reference, day, account, region, sleep, monotonic)
     except Exception as exc:                                                   # 예상 밖 오류도 임시 자원 정리는 거친다(프로세스 종료 같은 BaseException은 그대로 올라간다)
         outcome = _fail(f"check_error:{type(exc).__name__}")
-    return _settle(port, intents, request_id, outcome)
+    return _settle(port, intents, request_id, outcome, observed)
 
 
-def _run(port, ledger, request_id, check_id, snapshot_id, reference, day, account, region, sleep, monotonic) -> RestoreCheck:
+def _run(port, observed, ledger, request_id, check_id, snapshot_id, reference, day, account, region, sleep, monotonic) -> RestoreCheck:
     def reserve(api: str):
         return ledger.reserve(check_id=check_id, api=api, day=day() if callable(day) else day, account=account, region=region)    # 호출마다 그 시각의 UTC 날짜
 
@@ -194,6 +196,7 @@ def _run(port, ledger, request_id, check_id, snapshot_id, reference, day, accoun
             return None, _fail("ledger_unavailable")
         try:
             value = call()
+            observed.add(("volume" if api == "CreateVolume" else "instance", value))
         except CloudError as exc:
             return None, (_fail("ledger_record_failed") if not ledger.finish(res, ok=False) else _fail(f"{failure}:{type(exc).__name__}"))
         if not ledger.finish(res, ok=True):                                    # 호출은 됐는데 기록하지 못했다 — 이어가지 않는다(만든 자원은 정리한다)
