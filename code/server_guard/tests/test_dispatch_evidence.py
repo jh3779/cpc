@@ -71,3 +71,37 @@ def test_clock_after_dispatch_mark_is_authoritative(world, tmp_path, monkeypatch
     if change != "ok":
         assert result.decision.code == "approval_expired"
         assert not intents.pending() and not world.ledger.spent
+
+
+@pytest.mark.parametrize("change", ["keep", "scope", "missing_backup", "plan"])
+def test_dispatch_mark_wait_requires_fresh_target_and_plan(world, tmp_path, monkeypatch, change):
+    rid, volume = world.instance_with_volume()
+    snapshot = world.backup(volume)
+    approval = world.approval(rid)
+    intents = executor.DurableIntentLog(tmp_path / "intents")
+    audit = AuditLog(world.clock.now)
+    mark, plan = intents.dispatching, executor.plan_delete
+    saved = []
+
+    def delayed(*args):
+        saved.append(mark(*args))
+        if change == "keep":
+            world.fake._resources[rid].tags["keep"] = "true"
+        elif change == "scope":
+            world.fake._resources[rid].tags.pop("env")
+        elif change == "missing_backup":
+            world.fake._resources.pop(snapshot)
+        else:
+            monkeypatch.setattr(executor, "plan_delete", lambda *a: replace(plan(*a), backups={volume: "other"}))
+        return saved[-1]
+
+    monkeypatch.setattr(intents, "dispatching", delayed)
+    result = executor.execute_delete(cloud=world.cloud, ledger=world.ledger, intents=intents, audit=audit,
+                                     dispatch_now=world.clock.now, **world.gate(approval, rid))
+    assert saved == [True]
+    assert world.cloud.calls.get("delete", 0) == 0
+    assert result.status in {"DENIED", "HELD"}
+    if change == "plan":
+        assert result.decision.code == "delete_plan_changed"
+    assert not intents.pending() and not world.ledger.spent
+    assert not audit.verify()
