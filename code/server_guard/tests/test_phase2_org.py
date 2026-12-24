@@ -113,3 +113,67 @@ def test_page_delivery_is_all_or_nothing(monkeypatch, case):
             query()
         assert "private" not in str(err.value)
     assert len(sts.calls) == len(calls) == (0 if case in {"wrong_plan", "malformed", "store_error"} else 2)
+
+
+@pytest.mark.parametrize("case", ["revoked", "expired", "during_delivery", "missing_lease", "missing_delivery"])
+def test_plan_publication_lease(monkeypatch, case):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    from threading import Event, Lock
+
+    from server_guard.org_read_guard import read_plan_pages
+
+    account, sts = _account(), FakeSts()
+    region = "ap-southeast-2"
+    binding = ReadBinding("actor", account.org_ref, 1, 2, account, frozenset({region}), account.template_version)
+    monkeypatch.setattr(org_aws.boto3, "Session", Mock(return_value=object()))
+    active, clock = binding, datetime.now(timezone.utc)
+    lock, attempted, revoked = Lock(), Event(), Event()
+    sent = []
+    expiry = None
+
+    def fetch(session, plan, cursor):
+        nonlocal expiry
+        expiry = session.expires_at
+        return ("result",), None
+
+    def revoke():
+        nonlocal active
+        attempted.set()
+        with lock:
+            active = None
+            revoked.set()
+
+    @contextmanager
+    def lease(scope, plan):
+        nonlocal clock
+        assert (scope, plan) == (binding, "mine")
+        if case == "revoked":
+            pool.submit(revoke).result(timeout=3)
+        if case == "expired":
+            clock = expiry
+        with lock:
+            yield
+
+    def send(rows):
+        pool.submit(revoke)
+        assert attempted.wait(timeout=3) and lock.locked() and not revoked.is_set()
+        sent.append(rows)
+        return "sent"
+
+    def query():
+        return read_plan_pages(binding, plan_id="mine", region=region,
+                               resolve_plan=lambda *_: active, sts=sts, session_name="cpc-check",
+                               fetch_page=fetch, page_limit=1, now=lambda: clock,
+                               publication=None if case == "missing_lease" else lease,
+                               deliver=None if case == "missing_delivery" else send)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if case == "during_delivery":
+            assert query() == "sent"
+        else:
+            with pytest.raises(ValueError if case.startswith("missing") else PermissionError):
+                query()
+    assert revoked.is_set() == (case in {"revoked", "during_delivery"})
+    assert sent == ([("result",)] if case == "during_delivery" else [])
+    assert len(sts.calls) == int(not case.startswith("missing"))
