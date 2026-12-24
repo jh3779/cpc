@@ -49,13 +49,8 @@ def _sync_dir(directory: Path) -> None:
 
 def claim_state_dir(path: Path, mode: str) -> str:
     """폴더의 주인 모드를 정하고, 이미 정해졌으면 그 값을 돌려준다. 확인과 표시가 한 번의 작업이다 — 다 쓴 임시 파일을 링크로 붙이며,
-    표시가 이미 있으면 링크가 실패한다. 두 모드가 동시에 시작해도 한쪽만 주인이 된다. 표시와 새 폴더를 디스크에 확정하지 못하면
+    표시가 이미 있으면 링크가 실패한다. 두 모드가 동시에 시작해도 한쪽만 주인이 된다. 표시와 상위 폴더 항목을 디스크에 확정하지 못하면
     `OSError`다 — 전원이 끊겨 표시만 사라지면 다른 모드가 남은 기록을 열 수 있다."""
-    created: list[Path] = []                                   # 이번에 처음 만드는 폴더
-    folder = path
-    while not folder.exists() and folder != folder.parent:
-        created.append(folder)
-        folder = folder.parent
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path, prefix=".mode-")
     try:
@@ -70,9 +65,14 @@ def claim_state_dir(path: Path, mode: str) -> str:
             pass
     finally:
         os.unlink(tmp)
-    # 먼저 붙인 쪽이 아직 동기화하지 않았을 수 있으므로, 늦게 온 쪽도 확정한 뒤에 읽는다
-    for directory in dict.fromkeys([path, path.parent, *(made.parent for made in created)]):
-        _sync_dir(directory)
+    # 상위 폴더까지 모두 확정한 뒤에 읽는다. 「이미 있다」는 「저장됐다」가 아니다 — 먼저 온 쪽이 만들고 아직 동기화하지 않았을 수 있다
+    real = path.resolve()
+    for directory in (real, *real.parents):
+        try:
+            _sync_dir(directory)
+        except OSError:
+            if os.access(directory, os.W_OK):          # 쓸 수 없는 폴더의 항목은 우리가 만든 것일 수 없다
+                raise
     return (path / MARKER_FILE).read_text(encoding="utf-8")
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
 from pathlib import Path
 
 import pytest
@@ -171,6 +172,50 @@ def test_a_late_starter_also_waits_for_the_mark_to_be_on_disk(tmp_path, monkeypa
     monkeypatch.setattr(engine_state, "_sync_dir", synced.append)
     make_backend(env(tmp_path))
     assert tmp_path / "state" in synced and tmp_path in synced
+
+
+@pytest.mark.parametrize("failing", ["", "base"])
+def test_a_start_that_finds_the_folders_already_made_still_syncs_every_parent(tmp_path, monkeypatch, failing):
+    """먼저 온 시작이 폴더를 만들고 동기화 전에 멈췄을 수 있다 — 늦게 온 쪽은 「이미 있다」를 「저장됐다」로 읽지 않는다."""
+    state = tmp_path / "base" / "new" / "state"
+    state.mkdir(parents=True)                                     # 먼저 온 쪽이 만들기만 한 상태
+    synced, real = [], engine_state._sync_dir
+
+    def sync(directory):
+        synced.append(directory)
+        if failing and directory == (tmp_path / failing).resolve():
+            raise OSError("fsync failed")
+        real(directory)
+
+    monkeypatch.setattr(engine_state, "_sync_dir", sync)
+    settings = {ENV_WEB_STATE_DIR: str(state)}
+    if failing:
+        with pytest.raises(WebBackendConfigError):
+            prepare_state_dir(settings)
+    else:
+        prepare_state_dir(settings)
+        resolved = state.resolve()
+        assert {resolved, *resolved.parents} <= set(synced)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="권한 비트를 무시하는 환경")
+def test_a_parent_nobody_here_can_write_to_does_not_block_the_start(tmp_path, monkeypatch):
+    """쓸 수 없는 상위 폴더의 항목은 이 서비스가 방금 만든 것일 수 없다 — 그 폴더를 동기화하지 못해도 시작한다."""
+    locked = tmp_path / "locked"
+    (locked / "state").mkdir(parents=True)
+    real = engine_state._sync_dir
+
+    def sync(directory):
+        if directory == locked.resolve():
+            raise PermissionError("not readable")
+        real(directory)
+
+    monkeypatch.setattr(engine_state, "_sync_dir", sync)
+    locked.chmod(0o500)
+    try:
+        assert prepare_state_dir({ENV_WEB_STATE_DIR: str(locked / "state")}) == locked / "state"
+    finally:
+        locked.chmod(0o700)
 
 
 def _start_together(mode, folders, barrier, results):
