@@ -198,3 +198,31 @@ def test_sample_cases_match_their_answers(case_id):
     answer = json.loads((DATA / "answers" / f"{case_id}.json").read_text(encoding="utf-8"))["fields"]["start_command"]
     got = _field(DATA / "cases" / case_id)
     assert (got["status"], got["value"], got["evidence"]) == (answer["status"], answer["value"], answer["evidence"])
+
+
+@pytest.mark.parametrize("argv", [
+    ["java", "-jar", "a.jar", "--db=jdbc:mysql://db/x?user=app&password=abc123secretvalue"],
+    ["java", "-Dspring.datasource.url=jdbc:sqlserver://db;password=abc123secretvalue", "-jar", "a.jar"],
+    ["node", "s.js", "--db=postgres://app:p@abc123secretvalue@db/x"],
+    ["node", "s.js", "--token", "--password", "abc123secretvalue"],
+    ["node", "s.js", "Authorization:abc123secretvalue"],
+    ["node", "s.js", '{"password":"abc123secretvalue"}'],
+])
+def test_secret_parts_inside_an_argument_are_masked(tmp_path, argv):
+    root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
+    result = json.dumps(analyze_start_command(root))
+    assert "abc123secretvalue" not in result and "***" in result
+
+
+def test_file_names_that_mention_a_secret_word_are_kept(tmp_path):
+    root = _repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "src/token.js"]\n')
+    assert _field(root)["value"]["argv"] == ["node", "src/token.js"]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="심볼릭 링크 필요")
+def test_a_service_root_that_is_a_link_is_refused(tmp_path):
+    outside = _repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "outside.js"]\n')
+    link = tmp_path / "service"
+    link.symlink_to(outside, target_is_directory=True)
+    result = analyze_start_command(link)
+    assert result["field"]["status"] == "unknown" and result["errors"] == [{"code": "invalid_root", "path": None}]

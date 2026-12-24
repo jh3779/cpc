@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
+from .analyzer_rules import is_link_or_reparse_point
 from .poc_fields import evidence, field
 from .secret_values import SECRET_VALUE
 
@@ -31,8 +32,9 @@ _FOLLOWED_STARTS = (["npm", "start"], ["npm", "run", "start"], ["yarn", "start"]
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
 _HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
-_SECRET_NAME = re.compile(r"(secret|token|passw|pwd|api[_-]?key|credential|authorization|private[_-]?key)", re.I)
-_URL_PASSWORD = re.compile(r"(://[^/\s:@]*:)[^/\s@]+(@)")
+_SECRET_NAME = re.compile(r"(secret|token|passw|pwd|api[_-]?key|access[_-]?key|credential|authorization|private[_-]?key)", re.I)
+_SECRET_SEPARATOR = re.compile(r"[=:]")
+_URL_PASSWORD = re.compile(r"(://[^/\s:@]*:)\S+(@)")             # 비밀번호 속 `@`까지 가리려고 마지막 `@`까지 잡는다
 
 
 @dataclass(frozen=True)
@@ -205,20 +207,28 @@ def _package_script(root: Path, errors: list[dict[str, Any]]) -> _Found | None:
 
 
 def _mask(argv: list[str]) -> list[str]:
+    """비밀값 모양이거나 비밀 이름 뒤에 오는 부분을 가린다. 이름은 인자 어디에 있어도 본다(URL 질의·연결 문자열·헤더)."""
     masked: list[str] = []
     hide_next = False
     for token in argv:
-        name, separator, _ = token.partition("=")
-        if hide_next:
+        flag = token.startswith("-") and not _SECRET_SEPARATOR.search(token) and bool(_SECRET_NAME.search(token))
+        if hide_next:                                           # 값이 `-`로 시작해도 가린다
             masked.append("***")
-            hide_next = False
-        elif separator and _SECRET_NAME.search(name):
-            masked.append(f"{name}=***")
-        elif SECRET_VALUE.search(token) or (" " in token and _SECRET_NAME.search(token)):
+            hide_next = flag
+            continue
+        if SECRET_VALUE.search(token):
             masked.append("***")
-        else:
-            masked.append(_URL_PASSWORD.sub(r"\1***\2", token))
-            hide_next = token.startswith("-") and not separator and bool(_SECRET_NAME.search(token))
+            continue
+        shown = _URL_PASSWORD.sub(r"\1***\2", token)
+        name = _SECRET_NAME.search(shown)
+        if name:
+            separator = _SECRET_SEPARATOR.search(shown, name.end())
+            if separator:
+                shown = shown[:separator.end()] + "***"
+            elif " " in shown:
+                shown = "***"
+        masked.append(shown)
+        hide_next = flag
     return masked
 
 
@@ -244,10 +254,13 @@ def _decide(docker: _Found | None, script: _Found | None, errors: list[dict[str,
 
 
 def analyze_start_command(service_root: str | Path) -> dict[str, Any]:
-    """서비스 루트의 시작 명령 하나를 판정한다."""
+    """서비스 루트의 시작 명령 하나를 판정한다.
+
+    서비스 루트 자체가 링크면 읽지 않는다. 루트가 저장소 안에 있는지(중간 경로의 링크 포함)는 부르는 쪽이 확인해야 한다.
+    """
     errors: list[dict[str, Any]] = []
     root = Path(service_root)
-    if not root.is_dir():
+    if not root.is_dir() or is_link_or_reparse_point(root.lstat()):
         return {"field": field("unknown", reason="invalid_root"), "errors": [{"code": "invalid_root", "path": None}]}
     root = root.resolve()
 
