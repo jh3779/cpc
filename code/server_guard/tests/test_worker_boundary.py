@@ -58,3 +58,42 @@ def test_response_guard(tmp_path, case, status):
         assert not calls
     if case == "limit":
         assert dict(events[0]["headers"])[b"retry-after"] == b"1"
+
+
+def _peer_revoke(path, member):
+    WorkerGuard(path).revoke(member, lambda _: None)
+
+
+def test_other_process_revokes_during_buffered_response(tmp_path):
+    from multiprocessing import get_context
+
+    path = tmp_path / "sessions"
+    guard = WorkerGuard(path, clock=lambda: 10)
+    events, logs, actions = [], [], []
+    markers = [b"private-query", b"private-cookie", b"private-header", b"private-payload"]
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"set-cookie", markers[1])]})
+        await send({"type": "http.response.body", "body": (await receive())["body"], "more_body": True})
+        peer = get_context("spawn").Process(target=_peer_revoke, args=(path, 11))
+        peer.start()
+        peer.join(15)
+        assert peer.exitcode == 0
+        scope["cpc.require_current"]()
+        actions.append(1)
+
+    async def record(event):
+        events.append(event)
+
+    async def receive():
+        return {"type": "http.request", "body": markers[3]}
+
+    api = GuardedRequests(app, guard=guard, category=lambda _: "approval",
+                          policy={"approval": SimpleNamespace(requests=3, concurrent=1, seconds=60)},
+                          resolve=lambda _: (11, 0, 9), rotate_after=30, response_limit=256,
+                          diagnostic=lambda *row: logs.append(row))
+    asyncio.run(api({"type": "http", "path": "/approval", "query_string": markers[0],
+                     "headers": [(b"cookie", markers[1]), (b"x-example", markers[2])]}, receive, record))
+    assert events[0]["status"] == 403 and events[1]["body"] == b""
+    assert guard.epoch(11) == 1 and not actions
+    assert all(value.decode() not in repr((logs, events)) for value in markers)
