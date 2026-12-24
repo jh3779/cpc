@@ -34,6 +34,7 @@
 | `permit.py` | **허가 표**(1단계 PR 1-a, 팀 합의 ⬜ — 설계 `docs/02_technical-design/허가-표-1단계-상세설계-20261216.md`): ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 직전에 **한 번만** 확정하는 표와 저장소. `Permit`(불변 값)·`PermitStore` 인터페이스·`MemoryPermitStore`·`DurablePermitStore`(파일 잠금 + 원자적 쓰기, 읽을 수 없는 파일은 멈춤). `confirm`이 한 잠금 안에서 상태·만료·같은 자원의 다른 표·세대 번호를 모두 확인하고, 허용 전이는 설계 3-5의 표가 전부다. `reconcile_action`은 재시작 복구 대조 규칙의 순수 판정 표. **아직 `executor`·`gate`에 연결하지 않았다**(연결은 1-b) — 지금 코드의 삭제 경로는 바뀌지 않았다. 시험: `tests/test_permit_store.py`·`tests/test_permit_durable.py`·`tests/test_permit_reconcile.py`·`tests/test_permit_claim_gap.py` |
 | `provider_profile.py` | 클라우드별 규칙 묶음(D-072): 역할을 쓰는 곳을 어디서 찾을지, 남은 로그 그룹의 이름 접두어. 기본 `AWS`(GCP 묶음은 `gcp_cloud.GCP`, 실행 시험용 — D-082), 게이트·탐지기는 묶음만 본다 |
 | `scoped_budget.py` | 기관·회원·전체 원장 예약 및 SQLite 동시성 검사. 입력 원문 없이 논리 작업 키로 중복 전송을 차단. 공용 서버 미연결 |
+| `budget_wiring.py` | `scoped_budget`을 자연어 호출 경로에 연결(담당자 파일은 감싸기만), 요청 식별값 중복 차단, 시작 때 정산. `SERVER_GUARD_SCOPED_BUDGET_DIR`가 있을 때만 |
 | `detectors.py` | 규칙 기준선(B0): 방치 인스턴스·잔존 자원 탐지, **근거 인용 검증**, 역순 정리 계획. 로그 그룹 이름에서 함수 이름 읽기(`function_of_log_group` — 함수 이름 모양이 아니면 단정하지 않음)는 보존 기간 설정의 생산자 확인과 같이 쓴다 |
 | `proposals.py` | 정리 요청→중지 제안(S02), 주입 문장을 데이터로만 취급(S09), 사람의 직접 삭제 사후 감지(S11), 공개 함수 URL 경고(S17) |
 | `interpreters.py` | 자유 응답 구조화(S05): 규칙 해석기·재생형 LLM 슬롯·채점기·정답 초안 12문장 |
@@ -215,6 +216,17 @@ python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitH
 ```bash
 python -m server_guard.web_session_guard revoke --member <GitHub 숫자 ID>   # 서버와 같은 로그인 환경 변수가 필요하다
 python -m server_guard.web_session_guard clear-slots                        # 서버를 모두 멈춘 뒤에만
+**범위 예산(선택, 자연어 시작을 켠 서버)** — `SERVER_GUARD_SCOPED_BUDGET_DIR=/경로`에 `config.json`을 둔다. `limits`는 범위마다 **정산이 끝나지 않은 호출의 최대 수**이고, `members`는 사용자(GitHub 숫자 ID, 로그인을 끈 서버는 `local`)의 기관 배정이다(임시 — 회원 서버가 생기면 바꾼다). 배정이 없는 사용자는 호출하지 않는다.
+
+```json
+{"limits": {"total": 20, "org": 10, "user": 2}, "members": {"101": "org-a"}}
+```
+
+`POST /api/agent/interpret`에 `Idempotency-Key` 머리글(8~64자 영문·숫자·`_-`)을 주면 같은 값은 다시 보내지 않는다. 일일 금액 상한은 범위 원장마다 기존 원장과 같은 값이다.
+
+```bash
+python -m server_guard.budget_wiring status            # 정산하지 못한 작업
+python -m server_guard.budget_wiring release --job <ID> # 공급자에서 확인한 뒤 처리 중 칸만 비운다(예약액은 남는다)
 ```
 
 ## 시나리오 커버리지 (기획서 6절)
