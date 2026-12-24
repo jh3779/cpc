@@ -96,3 +96,22 @@ def test_unknown_snapshot_time_is_inconclusive(monkeypatch):
     monkeypatch.setattr(world.cloud, "list_snapshots", lambda _: [replace(snap, created_at=None)])
     assert judge(world, volume).verdict is Verdict.HOLD
     assert not world.cloud.calls.get("delete")
+
+
+@pytest.mark.parametrize("invalid_first", [True, False])
+@pytest.mark.parametrize("fault", ["missing", "naive"])
+def test_mixed_completed_times_hold_before_selecting_snapshot(monkeypatch, invalid_first, fault):
+    from server_guard.port import CloudUnavailable
+
+    world, volume, port = build()
+    snap, = world.cloud.list_snapshots(volume)
+    invalid = replace(snap, created_at=None if fault == "missing" else snap.created_at.replace(tzinfo=None))
+    valid = replace(snap, id="older", created_at=snap.created_at - timedelta(minutes=1))
+    mixed = [invalid, valid] if invalid_first else [valid, invalid]
+    with monkeypatch.context() as patch:
+        patch.setattr(world.cloud, "list_snapshots", lambda _: mixed)
+        assert judge(world, volume).verdict is Verdict.HOLD
+        with pytest.raises(CloudUnavailable):
+            world.verifier.request(volume)
+    assert judge(world, volume).verdict is Verdict.HOLD
+    assert len(creates(port)) == 2 and not world.cloud.calls.get("delete")

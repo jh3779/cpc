@@ -75,6 +75,16 @@ class ContentBackupVerifier(BackupVerifier):
         self._evidence, self._resolve_evidence = evidence, resolve_evidence
         self._results: dict[str, tuple[tuple | None, RestoreCheck]] = {}
 
+    def _newest_completed(self, volume_id):
+        """시각을 모르는 완료본이 하나라도 있으면 다른 스냅샷을 최신으로 간주하지 않는다."""
+        completed = [s for s in self.cloud.list_snapshots(volume_id) if s.state == "completed"]
+        invalid = [s for s in completed if not _aware(s.created_at)]
+        if invalid:
+            for snap in invalid:
+                self._invalidate(snap.id)
+            raise CloudUnavailable("snapshot time unavailable")
+        return max(completed, key=lambda s: s.created_at, default=None)
+
     def _binding(self, volume_id, snap, now):
         if (not _aware(now) or not _aware(snap.created_at) or snap.created_at > now
                 or snap.volume_id != volume_id or any(type(v) is not str or not v.strip()
