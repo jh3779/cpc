@@ -33,6 +33,9 @@ _SHELLS = frozenset({"sh", "bash", "dash", "ash", "zsh", "ksh", "pwsh", "powersh
 _PACKAGE_RUNNERS = frozenset({"npm", "yarn", "pnpm", "bun"})
 _FOLLOWED_STARTS = (["npm", "start"], ["npm", "run", "start"], ["yarn", "start"], ["pnpm", "start"])
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
+# 셸 명령의 프로그램 자리에 오면 그 단어가 띄우는 것이 아닌 말(내장 명령·예약어).
+_NOT_A_PROGRAM = frozenset({"exec", "!", "time", "command", "builtin", "eval", "cd", "export", "source", ".", "set", "unset",
+                            "umask", "ulimit", "trap", "if", "for", "while", "until", "case", "{", "}"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
 _HEREDOC = re.compile(r"<<(-?)\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
@@ -142,7 +145,20 @@ def _split_shell(raw: str) -> list[str] | None:
         tokens = shlex.split(raw)
     except ValueError:
         return None
-    return (tokens[1:] if tokens[:1] == ["exec"] else tokens) or None
+    return tokens or None
+
+
+def _shell_command(argv: list[str]) -> list[str] | None:
+    """셸이 읽는 명령은 「`이름=값`… → `exec`(선택) → 프로그램」 순서만 받는다. `exec`를 뺀 목록을 돌려주고, 그 밖의 모양은 None."""
+    end = 0
+    while end < len(argv) and _ASSIGNMENT.fullmatch(argv[end]):
+        end += 1
+    rest = argv[end + 1:] if argv[end:end + 1] == ["exec"] else argv[end:]
+    if not rest or rest[0] in _NOT_A_PROGRAM or rest[0].startswith(("(", "{")) or _ASSIGNMENT.fullmatch(rest[0]):
+        return None
+    if any(token.startswith("~") for token in rest):            # 셸이 홈 경로로 바꾼다
+        return None
+    return argv[:end] + rest
 
 
 def _assignments(argv: list[str]) -> tuple[int, int]:
@@ -167,12 +183,9 @@ def _has_assignment(argv: list[str]) -> bool:
 
 
 def _without_assignments(argv: list[str]) -> list[str]:
-    """실행할 인자 목록: 셸 명령 맨 앞의 `이름=값` 대입(과 그 뒤의 `exec`)을 뺀다."""
+    """실행할 인자 목록: 셸 명령 맨 앞의 `이름=값` 대입을 뺀다."""
     start, end = _assignments(argv)
-    if end == start:
-        return argv
-    rest = argv[end:]                                       # 대입이 남아 있는 명령은 `_runnable`이 맨 앞의 것만 통과시킨다
-    return rest[1:] if rest[:1] == ["exec"] else rest
+    return argv if end == start else argv[end:]             # 대입이 남아 있는 명령은 `_runnable`이 맨 앞의 것만 통과시킨다
 
 
 def _base(argv: list[str]) -> str:
@@ -192,8 +205,10 @@ def _is_static(argv: list[str]) -> bool:
 
 def _runnable(argv: list[str] | None, shell: bool) -> list[str] | None:
     """`이름=값`은 셸이 읽는 명령의 맨 앞에서만 대입이다. 배열형이나 init 래퍼 뒤에서는 실행 파일 이름이라 띄울 수 없으므로,
-    지워서 다른 명령을 만들지 않고 분석 대상에서 뺀다(None)."""
-    if argv is None:
+    지워서 다른 명령을 만들지 않고 분석 대상에서 뺀다(None). `exec`는 셸 말이라 배열형의 프로그램 자리에 와도 띄울 수 없다."""
+    if argv is not None and shell:
+        argv = _shell_command(argv)
+    if argv is None or _program(argv)[:1] == ["exec"]:
         return None
     start, end = _assignments(argv)
     return None if end > start and not (shell and start == 0) else argv
