@@ -1,0 +1,83 @@
+"""D-114 ⑤. 일시적으로 빈 목록은 정리 성공 증거가 아니다."""
+import pytest
+from server_guard.content_check import recover_content_checks
+from server_guard.content_check_mock import MockIsolatedRestore
+from server_guard.executor import DurableIntentLog
+from test_content_check import ENTRIES, creates, run
+
+
+class DelayedInventory(MockIsolatedRestore):
+    visible = False
+
+    def list_temps(self, request_id):
+        return super().list_temps(request_id) if self.visible else []
+
+
+@pytest.mark.parametrize("visible_at_start", [True, False])
+def test_invisible_temps_cannot_finish_and_recovery_only_cleans(tmp_path, visible_at_start):
+    path = tmp_path / "intent.jsonl"
+    port = DelayedInventory(ENTRIES)
+    port.visible = visible_at_start
+    result, _, _, _ = run(port=port, intents=DurableIntentLog(path))
+    before = list(creates(port))
+    assert len(before) == 2
+    restarted = DurableIntentLog(path)
+    if visible_at_start:
+        assert result.check.status == "SUCCEEDED"
+        assert not port.live() and not restarted.pending()
+    else:
+        assert port.live()
+        assert result.check.status != "SUCCEEDED"
+        assert len(restarted.pending()) == 1
+        port.visible = True
+        recover_content_checks(port, restarted)
+        assert not port.live() and not DurableIntentLog(path).pending()
+    assert recover_content_checks(port, DurableIntentLog(path)) == []
+    assert creates(port) == before
+
+
+def test_same_request_tag_is_not_ownership():
+    port = MockIsolatedRestore(ENTRIES)
+    rid = port.add_foreign({"cleanup-request-id": "content-vol-1:snap-1"})
+    result, _, _, intents = run(port=port)
+    assert result.check.status == "FAILED" and intents.pending()
+    assert rid in port.live() and ("delete_temp", rid) not in port.calls
+
+
+def test_recovery_skips_active_check_and_second_request_cannot_create(tmp_path):
+    path = tmp_path / "intents"
+    port = MockIsolatedRestore(ENTRIES)
+    launch = port.launch_checker
+
+    def concurrent(*args):
+        assert recover_content_checks(port, DurableIntentLog(path)) == []
+        blocked, *_ = run(port=port, intents=DurableIntentLog(path))
+        assert blocked.check.reason == "check_in_progress"
+        return launch(*args)
+
+    port.launch_checker = concurrent
+    assert run(port=port, intents=DurableIntentLog(path))[0].check.status == "SUCCEEDED"
+    assert len(creates(port)) == 2 and not port.live()
+
+
+def test_delayed_reconciliation_uses_the_original_attempt_only(tmp_path):
+    port = DelayedInventory(ENTRIES)
+    journal = DurableIntentLog(tmp_path / "intents")
+    run(port=port, intents=journal)
+    waits = []
+
+    def advance(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            port.visible = True
+
+    result, = recover_content_checks(port, journal, sleep=advance, retry_delays=(1, 2, 4))
+    assert waits == [1, 2] and not journal.pending() and not port.live()
+    assert result.check.status == "FAILED" and len(creates(port)) == 2
+
+
+def test_missing_creation_history_never_closes_previous_attempt(tmp_path):
+    journal = DurableIntentLog(tmp_path / "intents")
+    run(port=DelayedInventory(ENTRIES), intents=journal)
+    result, = recover_content_checks(MockIsolatedRestore(ENTRIES), journal)
+    assert result.check.reason == "temp_resources_unverified" and journal.pending()

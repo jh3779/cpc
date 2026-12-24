@@ -68,6 +68,12 @@ class IsolatedRestorePort(Protocol):
     def list_temps(self, request_id: str) -> list[tuple[str, str]]:
         """`cleanup-request-id` 태그가 `request_id`인 임시 자원 (종류, ID) — 태그로만 찾는다."""
         ...
+    def created_temps(self, request_id: str) -> frozenset[tuple[str, str]] | None:
+        """독립된 생성 이력. 응답 유실 등으로 전체 생성 내역을 알 수 없으면 None."""
+        ...
+    def confirmed_absent(self, kind: str, resource_id: str) -> bool:
+        """목록과 독립적으로 해당 자원의 종료가 확인된 경우만 True."""
+        ...
     def delete_temp(self, kind: str, resource_id: str) -> None: ...
 
 
@@ -103,27 +109,32 @@ def _fail(reason: str, level: str = "filesystem_readable") -> RestoreCheck:
     return RestoreCheck("FAILED", level, reason)
 
 
-def _teardown(port: IsolatedRestorePort, request_id: str) -> tuple[tuple[tuple[str, str], ...], bool]:
-    """태그로 찾은 임시 자원을 지우고(서버 먼저, 볼륨 나중) **다시 조회한다**. (남은 자원, 확인하지 못했는가). 처음 조회에서 없으면 그것이 확인이다."""
+def _teardown(port: IsolatedRestorePort, request_id: str, require_evidence: bool) -> tuple[tuple[tuple[str, str], ...], bool]:
+    """목록과 생성 근거가 모두 맞는 임시 자원만 처리한다. 빈 목록만으로 의도를 닫지 않는다."""
     try:
-        temps = port.list_temps(request_id)
-    except CloudError:
-        return (), True
-    if not temps:
-        return (), False
-    for kind, rid in sorted(temps, key=lambda t: 0 if t[0] == "instance" else 1):
-        try:
-            port.delete_temp(kind, rid)
-        except CloudError:
-            pass                                                              # 지우지 못한 것은 아래 재조회에서 남은 자원으로 드러난다
-    try:
+        created = port.created_temps(request_id)
+        if created is None or (require_evidence and not created) or any(k not in ("instance", "volume") or not rid for k, rid in created):
+            return (), True
+        visible = set(port.list_temps(request_id))
+        if visible - created:
+            return (), True
+        for kind, rid in sorted(created):  # instance 종료 확인이 volume 삭제보다 먼저다.
+            if (kind, rid) in visible:
+                try:
+                    port.delete_temp(kind, rid)
+                except CloudError:
+                    pass
+            if port.confirmed_absent(kind, rid) is not True:
+                left = tuple(port.list_temps(request_id))
+                return left, not left
         return tuple(port.list_temps(request_id)), False
-    except CloudError:
+    except (CloudError, OSError):
         return (), True
 
 
 def _settle(port: IsolatedRestorePort, intents, request_id: str, outcome: RestoreCheck) -> ContentCheckResult:
-    left, unverified = _teardown(port, request_id)
+    require_evidence = outcome.status == "SUCCEEDED" or outcome.reason in ("previous_check_unfinished", "recovered_cleaned")
+    left, unverified = _teardown(port, request_id, require_evidence)
     if left:
         return ContentCheckResult(_fail("temp_resources_left", outcome.level), left, request_id)       # 의도는 열어 둔다 — 복구가 이어서 정리한다
     if unverified:
@@ -131,13 +142,24 @@ def _settle(port: IsolatedRestorePort, intents, request_id: str, outcome: Restor
     try:
         intents.done(request_id)
     except (OSError, IntentLogUnreadable):
-        pass                                                                  # 닫지 못해도(저장 실패·기록 손상) 자원은 없다 — 결과를 잃지 않는다. 손상된 기록은 시작 경로가 멈춘다
+        if outcome.status == "SUCCEEDED":
+            return ContentCheckResult(_fail("intent_unavailable", outcome.level), (), request_id)
     return ContentCheckResult(outcome, (), request_id)
 
 
 def check_content(port: IsolatedRestorePort, ledger, intents, *, volume_id: str, snapshot_id: str, reference: dict | None, day: str | Callable[[], str],
                   account: str, region: str, sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic) -> ContentCheckResult:
     check_id = f"{volume_id}:{snapshot_id}"
+    try:
+        with intents.dispatch_lease(_request_id(check_id)) as acquired:
+            if not acquired:
+                return ContentCheckResult(_fail("check_in_progress"), (), _request_id(check_id))
+            return _check_locked(port, ledger, intents, check_id, snapshot_id, reference, day, account, region, sleep, monotonic)
+    except (OSError, IntentLogUnreadable):
+        return ContentCheckResult(_fail("intent_unavailable"), (), _request_id(check_id))
+
+
+def _check_locked(port, ledger, intents, check_id, snapshot_id, reference, day, account, region, sleep, monotonic):
     request_id = _request_id(check_id)
     try:
         unfinished = any(e["request_id"] == request_id for e in intents.pending())
@@ -214,11 +236,21 @@ def _run(port, ledger, request_id, check_id, snapshot_id, reference, day, accoun
     return RestoreCheck(status, "content", reason)
 
 
-def recover_content_checks(port: IsolatedRestorePort, intents) -> list[ContentCheckResult]:
+def recover_content_checks(port: IsolatedRestorePort, intents, *, retry_delays: tuple[float, ...] = (),
+                           sleep: Callable[[float], None] = time.sleep) -> list[ContentCheckResult]:
     """중단된 검사의 정리를 잇는다(서버 시작 때). 열린 `content_check` 의도마다 요청 태그로 찾은 임시 자원만 지우고 다시 조회한다 — **새로 만들지 않는다.**
     깨끗하면 의도를 닫는다(`recovered_cleaned`). 남았거나 확인하지 못하면 열어 둔다. 의도 기록을 읽을 수 없으면(`IntentLogUnreadable`) 결과로 바꾸지 않고
     **예외를 그대로 낸다** — 시작 경로가 깨진 기록에서 멈추는 쪽이다(`web_backend._make_aws_backend` ①)."""
     out: list[ContentCheckResult] = []
     for e in [x for x in intents.pending() if x.get("action") == ACTION]:
-        out.append(_settle(port, intents, e["request_id"], RestoreCheck("FAILED", "shallow", "recovered_cleaned")))
+        with intents.dispatch_lease(e["request_id"]) as acquired:
+            if acquired and e in intents.pending():
+                prior = _fail("recovered_cleaned")
+                result = _settle(port, intents, e["request_id"], prior)
+                for delay in retry_delays:
+                    if result.check.reason != "temp_resources_unverified":
+                        break
+                    sleep(delay)
+                    result = _settle(port, intents, e["request_id"], prior)
+                out.append(result)
     return out
