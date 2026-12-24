@@ -301,7 +301,7 @@ def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
             detail = (f"스냅샷 {_x(st.snapshot_id)} · {_hours(st.age)} 전 · {_ko(LEVEL_KO, st.check.level)}{stale}"
                       + (f" · 사유 {_v(st.check.reason)}" if st.check.reason else ""))
         rows.append(f"<tr><td><code>{_x(vid)}</code></td><td>{_badge(state, cls, external=state_ext)}</td><td>{detail}</td>"
-                    f"<td>{_v(_final_state(pl, vid, "volume"))}</td></tr>")
+                    f"<td>{_v(_final_state(pl, vid, 'volume'))}</td></tr>")
     note = f'<p class="muted">연결된 볼륨을 조회하지 못한 서버 {unread}대 — 아래 목록에서 빠졌을 수 있습니다.</p>' if unread else ""
     if not rows:
         return note or '<p class="muted">볼륨이 없습니다.</p>'

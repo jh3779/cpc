@@ -1,10 +1,15 @@
 """대시보드는 조회 실패를 「삭제됨」이나 「없음」으로 보이지 않는다."""
 from __future__ import annotations
 
+import inspect
+import io
 import re
+import sys
+import tokenize
 
 import pytest
 
+from server_guard import dashboard
 from server_guard.dashboard import (ResourceView, WorldSnapshot, _backup_rows, _resource_cards, render_dashboard,
                                     run_demo_flow, snapshot_world)
 from server_guard.port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound
@@ -115,3 +120,22 @@ def test_the_backup_table_reads_a_shared_number_as_a_server_and_a_volume(flow):
     rows = {re.sub("<[^>]+>", "", row.split("</code>", 1)[0]): row for row in table.split("<tr><td><code>")[1:]}
     assert set(rows) == {"600", "7"}                      # 600은 서버 7에 붙은 볼륨
     assert "running" not in rows["7"] and "조회 불가" not in rows["7"].rsplit("<td>", 1)[1]
+
+
+def test_the_dashboard_source_is_readable_by_python_3_11():
+    """자동 리뷰: f-string의 `{…}` 안에서 바깥과 같은 따옴표나 역슬래시를 쓰면 3.12에서는 읽히지만
+    지원 하한인 3.11에서는 구문 오류다(CI는 3.12만 돈다)."""
+    if sys.version_info < (3, 12):
+        return                                                      # 이 파일이 import한 것으로 이미 확인됐다
+    source = inspect.getsource(dashboard)
+    quotes, bad = [], []                                            # quotes: 지금 감싸고 있는 f-string의 따옴표
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tok.type == tokenize.FSTRING_END:
+            quotes.pop()
+            continue
+        if quotes and tok.type in (tokenize.STRING, tokenize.FSTRING_START):
+            if "\\" in tok.string or any(q in tok.string for q in quotes):
+                bad.append((tok.start[0], tok.string))
+        if tok.type == tokenize.FSTRING_START:
+            quotes.append(tok.string.lstrip("rRfFbB"))
+    assert bad == []
