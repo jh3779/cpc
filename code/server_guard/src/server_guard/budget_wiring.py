@@ -183,9 +183,12 @@ class ScopedClient:
                 answer.append(self.inner(user_input, api_key=api_key, model=model, reservation=reservation))
             except Exception as exc:                                   # 서비스가 지금의 안내문을 고르도록 그대로 올린다
                 failure.append(exc)
-                raise
             used = self.recording.usage.value
-            return used[1:] if used and used[0] == reservation.request_id else (None, None)
+            if used and used[0] == reservation.request_id:
+                return used[1:]                                        # 검증된 사용량은 서비스 원장 기록이 실패해도 남긴다
+            if failure:
+                raise failure[0]
+            return None, None
 
         # 범위 원장의 작업 ID는 논리 작업(job)이다.
         settled = self.scoped.budget.submit(request.job, request.user, request.org, model=model, send=send, claimed=True)

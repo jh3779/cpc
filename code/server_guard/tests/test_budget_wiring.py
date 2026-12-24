@@ -224,3 +224,26 @@ def test_abandon_never_frees_a_job_that_has_a_receipt(scoped, monkeypatch):
     budget = bw.Scoped(folder, {MODEL: POLICY}).budget
     assert budget.abandon("local:request-0001") is False and budget.abandon("local:request-0001", forget=True) is False
     assert slots(folder) != []
+
+
+@pytest.mark.parametrize("broken", [("budget.json",), ("budget.json", "ledger-org-org-a.json")])
+def test_verified_usage_is_kept_when_the_service_ledger_cannot_record_it(scoped, configure, monkeypatch, broken):
+    start, requests, folder, _ = scoped
+    client = start()
+    real = bw.NaturalLanguageBudget.record_usage
+
+    def fail(self, reservation, **usage):
+        if self._path.name in broken:
+            raise OSError("disk")
+        real(self, reservation, **usage)
+    monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", fail)
+    assert send(client, "request-0001") == unclear(CALL_ERROR)         # 서비스의 지금 동작(그날 차단)은 그대로
+    if len(broken) == 2:
+        assert slots(folder) == [{"job": "local:request-0001", "state": "unknown", "receipt": True}]
+        monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", real)
+        start()                                                        # 재시작 때 정산
+    assert slots(folder) == [] and len(requests) == 1
+    for scope in ("total", "org-org-a", "user-local"):
+        (entry,) = entries(folder, scope)
+        assert entry["usage"]["input_tokens"] == 600 and entry["usage"]["output_tokens"] == 30
+    assert "usage" not in service_entries(configure)[0]
