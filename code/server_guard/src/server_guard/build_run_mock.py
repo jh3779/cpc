@@ -68,16 +68,17 @@ RESPONSES: dict[str, dict[str, Any]] = {
     }),
     # 실행 방식에 따라 시작 명령이 달라 하나를 고르지 않는다. 분석 자체는 성공이다.
     "candidate": _response("success", {
-        "build_tool": _field("confirmed", "npm", [_ev("package.json", 3), _ev("Dockerfile", 3)]),
+        "build_tool": _field("confirmed", "npm", [_ev("Dockerfile", 3)]),
         "build_command": _field("confirmed", "npm run build", [_ev("package.json", 3), _ev("Dockerfile", 3)]),
         "start_command": _field("candidate", candidates=[
             {**_cmd(["node", "dist/boot.js"], "package_script"), "evidence": [_ev("package.json", 4)]},
             {**_cmd(["node", "dist/server.js"], "docker"), "evidence": [_ev("Dockerfile", 4)]},
         ], reason="execution_condition_not_selected"),
     }),
-    # 분석은 성공했지만 명령을 확정할 근거가 없다. 실행 오류가 아니며, 「빌드 불필요」가 아니라 「명령 미확인」이다.
+    # 분석은 성공했지만 확정할 근거가 없다. 실행 오류가 아니며, 「빌드 불필요」가 아니라 「명령 미확인」이다.
+    # `package.json`만으로는 npm·Yarn·pnpm을 가르지 못하므로 빌드 도구도 확정하지 않는다.
     "insufficient_evidence": _response("success", {
-        "build_tool": _field("confirmed", "npm", [_ev("package.json", 1, 4)]),
+        "build_tool": _field("unknown", reason="no_package_manager_evidence"),
         "build_command": _field("unknown", reason="no_build_command"),
         "start_command": _field("unknown", reason="no_run_command"),
     }),

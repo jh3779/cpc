@@ -70,10 +70,18 @@ def test_the_cited_line_really_contains_the_start_command(scenario, name, field)
         assert all(arg in line for arg in command["argv"]), (command["argv"], line)
 
 
+@pytest.mark.parametrize("scenario,name,field", [f for f in _fields() if f[1] == "build_tool" and f[2]["status"] == "confirmed"])
+def test_a_confirmed_build_tool_is_named_by_a_cited_line(scenario, name, field):
+    """`package.json`은 npm·Yarn·pnpm이 함께 쓴다. 도구 이름이 적힌 줄이 근거에 없으면 확정하지 않는다."""
+    cited = [line for item in field["evidence"]
+             for line in FIXTURES[scenario][item["path"]].splitlines()[item["line_start"] - 1:item["line_end"]]]
+    assert any(field["value"] in line for line in cited), (field["value"], cited)
+
+
 def test_missing_evidence_is_not_an_execution_error():
     response = RESPONSES["insufficient_evidence"]
     assert response["run_status"] == "success" and not response["errors"]
-    assert response["fields"]["start_command"]["status"] == "unknown"
+    assert {name: f["status"] for name, f in response["fields"].items()} == dict.fromkeys(FIELD_NAMES, "unknown")
 
 
 def test_the_partial_failure_fixture_really_fails_to_parse():
