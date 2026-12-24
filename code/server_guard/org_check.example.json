@@ -7,6 +7,6 @@
   "delete_role_arn": "arn:aws:iam::<ACCT>:role/cpc-delete",
   "tag_role_arn": "arn:aws:iam::<ACCT>:role/cpc-tag",
   "template_version": "org-setup-v02",
-  "broker_principal_arn": "arn:aws:iam::<ACCT>:role/<브로커 역할 이름>",
+  "broker_principal_arn": "arn:aws:iam::<BROKER_ACCT>:role/<브로커 역할 이름>",
   "issued_owner_ids": []
 }

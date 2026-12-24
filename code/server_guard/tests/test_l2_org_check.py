@@ -15,6 +15,7 @@ import pytest
 from botocore.exceptions import ClientError, ProfileNotFound
 
 from server_guard import l2_org_check as runner
+from server_guard import org_aws
 from server_guard.aws_session import RealCallNotApproved
 from server_guard.org_aws import CheckFinding, ConnectionCheck, OrgAwsError
 
@@ -41,6 +42,13 @@ def _config(**over) -> dict:
 def _write(tmp_path: Path, data) -> Path:
     path = tmp_path / "org_check.json"
     path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+    return path
+
+
+def _pin(tmp_path: Path, arn: str = BROKER) -> Path:
+    """설정 파일과 따로 둔 승인 브로커 ARN 파일."""
+    path = tmp_path / "approved_broker_role_arn"
+    path.write_text(arn + "\n", encoding="utf-8")
     return path
 
 
@@ -97,11 +105,16 @@ class Checker:
         return self.result
 
 
-def _run(tmp_path, *, data=None, env=None, sessions=None, checker=None, approve=False, dry_run=False, now=NOW):
+def _run(tmp_path, *, data=None, env=None, sessions=None, checker=None, approve=False, dry_run=False, now=NOW, pin=BROKER):
+    env = dict(_env() if env is None else env)
+    if pin is not None:
+        env.setdefault("SERVER_GUARD_APPROVED_BROKER_FILE", str(_pin(tmp_path, pin)))
+    else:
+        env["SERVER_GUARD_APPROVED_BROKER_FILE"] = str(tmp_path / "no-such-pin")
     lines: list[str] = []
     sessions = sessions or Sessions()
     checker = checker or Checker()
-    code = runner.run(config_path=_write(tmp_path, _config() if data is None else data), env=_env() if env is None else env,
+    code = runner.run(config_path=_write(tmp_path, _config() if data is None else data), env=env,
                       approve=approve, dry_run=dry_run, out_dir=tmp_path / "results", session_factory=sessions,
                       checker=checker, now=now, say=lines.append)
     return code, "\n".join(lines), sessions, checker
@@ -198,7 +211,8 @@ def test_a_caller_that_is_not_the_broker_role_stops_the_check(tmp_path, caller):
 
 
 def test_a_broker_role_with_a_path_matches_its_assumed_session(tmp_path):
-    code, _, _, checker = _run(tmp_path, data=_config(broker_principal_arn=f"arn:aws:iam::{BROKER_ACCT}:role/service/cpc-broker"))
+    broker = f"arn:aws:iam::{BROKER_ACCT}:role/service/cpc-broker"
+    code, _, _, checker = _run(tmp_path, data=_config(broker_principal_arn=broker), pin=broker)
     assert code == 0 and len(checker.calls) == 1
 
 
@@ -243,7 +257,7 @@ def test_a_passing_check_writes_a_passing_report(tmp_path):
 def test_the_real_check_is_wired_to_the_broker_sts(tmp_path):
     sessions = Sessions(FakeSts(assume_error="AccessDenied"))
     lines: list[str] = []
-    code = runner.run(config_path=_write(tmp_path, _config()), env=_env(), approve=False, dry_run=False,
+    code = runner.run(config_path=_write(tmp_path, _config()), env=_env(SERVER_GUARD_APPROVED_BROKER_FILE=str(_pin(tmp_path))), approve=False, dry_run=False,
                       out_dir=tmp_path / "results", session_factory=sessions, now=NOW, say=lines.append)
     (call,) = sessions.sts.assumed
     assert code == 1 and call["RoleArn"].endswith(":role/cpc-read") and call["ExternalId"] == EXT
@@ -263,3 +277,131 @@ def test_main_reports_a_setup_problem_with_exit_code_two(tmp_path, monkeypatch, 
     monkeypatch.setenv("SERVER_GUARD_ACCOUNT_ID", ACCT)
     assert runner.main(["--config", str(tmp_path / "none.json"), "--dry-run"]) == 2
     assert "설정 파일" in capsys.readouterr().out
+
+
+# ---- 승인한 서비스 브로커는 설정 파일과 따로 고정한다(D-118 ② 브로커 계정 하나) ----
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("pin", [
+    None,                                                       # 승인 파일 없음
+    "",
+    "not-an-arn",
+    f"arn:aws:iam::{BROKER_ACCT}:role/other-broker",            # 설정의 브로커가 승인한 것이 아니다
+    f"arn:aws:iam::{ACCT}:role/cpc-broker",
+])
+def test_a_broker_that_is_not_the_pinned_one_stops_before_aws(tmp_path, pin, dry_run):
+    sessions = Sessions()
+    with pytest.raises(runner.CheckConfigError) as caught:
+        _run(tmp_path, sessions=sessions, pin=pin, dry_run=dry_run)
+    assert sessions.made == []
+    assert not any(secret in str(caught.value) for secret in SECRETS)
+
+
+def test_a_broker_inside_the_checked_account_is_refused_even_when_pinned(tmp_path):
+    inside = f"arn:aws:iam::{ACCT}:role/cpc-broker"
+    sessions = Sessions(FakeSts(f"arn:aws:sts::{ACCT}:assumed-role/cpc-broker/s-1"))
+    with pytest.raises(runner.CheckConfigError, match="다른 계정"):
+        _run(tmp_path, data=_config(broker_principal_arn=inside), pin=inside, sessions=sessions)
+    assert sessions.made == []
+
+
+def test_a_pin_file_inside_the_repository_is_refused(tmp_path):
+    inside = Path(runner.__file__).resolve().parents[2] / "org_check.example.json"
+    sessions = Sessions()
+    with pytest.raises(runner.CheckConfigError, match="저장소 밖"):
+        _run(tmp_path, env=_env(SERVER_GUARD_APPROVED_BROKER_FILE=str(inside)), sessions=sessions)
+    assert sessions.made == []
+
+
+# ---- AWS를 부른 실행은 반드시 기록이 남는다 ----
+
+def test_nothing_is_called_when_the_report_cannot_be_created(tmp_path):
+    (tmp_path / "results").write_text("디렉터리가 아니다", encoding="utf-8")
+    sessions = Sessions()
+    with pytest.raises(runner.CheckConfigError, match="AWS를 부르지 않았다"):
+        _run(tmp_path, sessions=sessions)
+    assert sessions.made == []
+
+
+def test_the_start_record_exists_before_the_first_aws_call(tmp_path):
+    seen: list[str] = []
+
+    class Looking(Sessions):
+        def __call__(self, **kwargs):
+            seen.extend(p.read_text(encoding="utf-8") for p in _reports(tmp_path))
+            return super().__call__(**kwargs)
+
+    _run(tmp_path, sessions=Looking())
+    assert len(seen) == 1 and "끝나지 않음" in seen[0]
+    final = _reports(tmp_path)
+    assert len(final) == 1 and "끝나지 않음" not in final[0].read_text(encoding="utf-8")
+
+
+def test_a_stopped_identity_check_is_recorded(tmp_path):
+    sessions = Sessions(FakeSts(f"arn:aws:iam::{BROKER_ACCT}:user/admin"))
+    with pytest.raises(runner.CheckConfigError):
+        _run(tmp_path, sessions=sessions)
+    (report,) = _reports(tmp_path)
+    text = report.read_text(encoding="utf-8")
+    assert "결과: 중단" in text and not any(secret in text for secret in SECRETS)
+
+
+def test_an_unexpected_failure_is_recorded_and_still_raised(tmp_path):
+    def boom(account, **_):
+        raise RuntimeError(f"{ACCT} {EXT}")
+
+    with pytest.raises(RuntimeError):
+        _run(tmp_path, checker=boom)
+    (report,) = _reports(tmp_path)
+    text = report.read_text(encoding="utf-8")
+    assert "결과: 중단" in text and "RuntimeError" in text and not any(secret in text for secret in SECRETS)
+
+
+def test_a_failed_final_write_keeps_the_start_record_and_says_so(tmp_path, monkeypatch):
+    def full(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runner.os, "replace", full)
+    code, out, *_ = _run(tmp_path)
+    (report,) = _reports(tmp_path)
+    assert code == 2 and "합격" in out and "기록하지 못했다" in out
+    assert "끝나지 않음" in report.read_text(encoding="utf-8")
+    assert [p.name for p in (tmp_path / "results").iterdir()] == [report.name]      # 임시 파일을 남기지 않는다
+
+
+def test_runs_without_an_aws_call_leave_no_record(tmp_path):
+    with pytest.raises(RealCallNotApproved):
+        _run(tmp_path, env=_env(SERVER_GUARD_ALLOW_ORG_CHECK=None))
+    with pytest.raises(runner.CheckConfigError):
+        _run(tmp_path, env=_env(SERVER_GUARD_BROKER_PROFILE=None))
+    assert _reports(tmp_path) == []
+
+
+# ---- 점검이 AWS를 부르기 전에 거부하는 것은 dry-run도 거부한다 ----
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("owner", ["short", "name@example.com", "has space 1234", ""])
+def test_a_wrong_owner_id_is_refused_before_aws(tmp_path, owner, dry_run):
+    sessions = Sessions()
+    with pytest.raises(OrgAwsError):
+        _run(tmp_path, data=_config(issued_owner_ids=[owner]), sessions=sessions, dry_run=dry_run)
+    assert sessions.made == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_an_unreadable_template_is_refused_before_aws(tmp_path, monkeypatch, dry_run):
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v02", tmp_path / "missing-template.json")
+    sessions = Sessions()
+    with pytest.raises(OrgAwsError):
+        _run(tmp_path, sessions=sessions, dry_run=dry_run)
+    assert sessions.made == []
+
+
+def test_main_does_not_print_the_message_of_an_unexpected_error(monkeypatch, capsys):
+    def boom(**_):
+        raise RuntimeError(f"{ACCT} {EXT}")
+
+    monkeypatch.setattr(runner, "run", boom)
+    assert runner.main(["--approve"]) == 2
+    out = capsys.readouterr()
+    assert "RuntimeError" in out.out and not any(secret in out.out + out.err for secret in SECRETS)
