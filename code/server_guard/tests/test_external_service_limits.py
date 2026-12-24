@@ -36,7 +36,7 @@ def test_service_cannot_load_demo_llm_credentials(monkeypatch):
 
 
 @pytest.mark.parametrize("origin", ["http://localhost", "http://127.0.0.1", "https://LOCALHOST:443",
-                                    "http://127.0.0.1:5173", ""])
+                                    "http://127.0.0.1:5173", "http://localhost/", "http://127.0.0.1:5173/", ""])
 def test_local_url_alone_preserves_experiments(origin, monkeypatch, tmp_path):
     from server_guard import llm_arm, web_auth
     from server_guard.analyzer_rules import ProjectProfile
@@ -50,7 +50,7 @@ def test_local_url_alone_preserves_experiments(origin, monkeypatch, tmp_path):
     assert suggest_profile(tmp_path, ProjectProfile("demo"), lambda *_: pytest.fail()).status != "service_disabled"
 
 
-@pytest.mark.parametrize("origin", ["http://localhost", "http://127.0.0.1"])
+@pytest.mark.parametrize("origin", ["http://localhost", "http://127.0.0.1", "http://localhost/", "http://127.0.0.1:5173/"])
 @pytest.mark.parametrize("role", ["all", "approver"])
 def test_local_mcp_roles_remain_available(origin, role, monkeypatch):
     pytest.importorskip("mcp")
@@ -62,6 +62,7 @@ def test_local_mcp_roles_remain_available(origin, role, monkeypatch):
 
 @pytest.mark.parametrize("origin,mode", [
     ("http://localhost", "github"), ("http://localhost", "invalid"), ("https://example.invalid", ""),
+    ("http://localhost/path/", ""), ("https://example.invalid/", ""), ("/", ""), ("http://localhost/", "github"),
     ("http://localhost.example.invalid", ""), ("http://127.0.0.1:99999", ""), ("http://localhost@site", ""),
 ])
 def test_bad_or_nonlocal_configuration_fails_closed(origin, mode, monkeypatch):

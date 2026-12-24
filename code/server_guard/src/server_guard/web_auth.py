@@ -312,7 +312,7 @@ def restrict_demo_tools(env: Mapping[str, str] | None = None) -> bool:
     if not raw:
         return False
     try:
-        origin = normalise_public_origin(raw)
+        origin = normalise_public_origin(raw.rstrip("/"))
     except AuthConfigError:
         return True
     return urllib.parse.urlsplit(origin).hostname not in LOCAL_HOSTS
