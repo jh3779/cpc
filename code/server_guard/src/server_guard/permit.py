@@ -1,7 +1,7 @@
-"""허가 표(permit) — ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 **직전에 한 번만** 확정하는 표와 그 저장소(WBS 1.3.3, 1단계 PR 1-a).
+"""허가 표(permit) — ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 **직전에 한 번만** 확정하는 표와 그 저장소(WBS 1.3.3, 1단계).
 설계: docs/02_technical-design/허가-표-1단계-상세설계-20261216.md (합의 미확인 — 소유자 결정 6건은 문서의 「권장」안으로 진행).
 
-이 모듈은 **저장소와 규칙만** 가진다. 클라우드·게이트·실행기를 모르고 표준 라이브러리만 쓴다 — 1-b에서 `gate`·`executor`가 이 모듈을 가져오므로 되돌아 가져오면 순환이 된다.
+이 모듈은 **저장소와 규칙만** 가진다. 클라우드·게이트·실행기를 모르고 표준 라이브러리만 쓴다 — `gate`·`executor`가 이 모듈을 가져오므로 되돌아 가져오면 순환이 된다.
  * 표는 값이 아니라 **저장소의 기록**이 진짜다: `verify`는 넘겨받은 `Permit` 객체를 믿지 않고 `permit_id`로 저장소를 다시 읽어 모든 필드를 대조한다.
  * `confirm`은 한 잠금 안에서 모든 조건(상태·만료·같은 자원의 다른 표·세대 번호)을 확인하고 「실행 확정」으로 바꾼다. 성공한 호출자만 클라우드를 부를 수 있다.
  * 허용 전이는 3-5의 표가 전부이고, 표에 없는 전이는 어느 구현에서도 거부된다. 끝 상태(`끝남`·`호출 전 중단`·`만료됨`)는 어떤 함수도 바꾸지 못한다.
@@ -108,10 +108,12 @@ _ROLLBACK_BOUND_KEYS = frozenset({"plan_id", "selected_resource_ids"})
 
 
 def _check_bound(kind: "PermitKind", resource_ids: tuple[str, ...], bound: Mapping[str, Any]) -> None:
-    """종류별 묶음 칸(설계 3-1). 키 이름은 이 PR에서 정했다(문서는 내용만 열거) 🟡."""
+    """종류별 묶음 칸(설계 3-1)."""
     if kind is PermitKind.GATE_PASS:
-        if bound:
-            raise ValueError("게이트 통과 표의 묶음 칸은 비어 있어야 한다")
+        # 1-a의 빈 표도 읽되, 실행기는 승인 당시의 시각·대상 증거까지 묶인 표만 받는다.
+        if bound and (not isinstance(bound, Mapping) or set(bound) != {"approved_at", "target_started_at", "target_tag_digest", "plan_digest"}
+                      or not all(v is None or isinstance(v, str) for v in bound.values())):
+            raise ValueError("게이트 통과 표의 승인 정보가 다르다")
     elif kind is PermitKind.ROLLBACK_REVIEW:
         if set(bound) != _ROLLBACK_BOUND_KEYS:
             raise ValueError(f"되돌리기 검토 표의 묶음 칸은 {sorted(_ROLLBACK_BOUND_KEYS)}이어야 한다")
@@ -154,7 +156,7 @@ class Permit:
     policy_version: str
     issued_at: datetime
     expires_at: datetime
-    bound: Mapping[str, Any] = field(default_factory=dict)        # 종류별 묶음 칸 — 게이트 통과 표는 비어 있다
+    bound: Mapping[str, Any] = field(default_factory=dict)        # 종류별 묶음 칸 — 게이트 통과 표는 승인 당시의 증거
 
     def __post_init__(self) -> None:
         for name in ("permit_id", "action", "request_id", "approver", "policy_version"):
@@ -346,8 +348,9 @@ class PermitStore(ABC):
         """⑥이 호출 직전에 하는 읽기 대조: 저장소의 `발급됨` 기록과 넘겨받은 객체·자원·동작이 모두 같고 만료 전인가. 아무것도 바꾸지 않는다."""
 
     @abstractmethod
-    def confirm(self, permit_id: str, now: datetime, bound_generation: int | None = None) -> StoreResult:
-        """`발급됨` → `실행 확정`. 한 잠금 안에서 상태·만료·같은 자원의 다른 표·(만료 무응답 표의) 세대 번호를 모두 확인한다. 성공한 호출자만 클라우드를 부른다."""
+    def confirm(self, permit_id: str, now: datetime, bound_generation: int | None = None, *,
+                expected: Permit | None = None) -> StoreResult:
+        """`발급됨` → `실행 확정`. 한 잠금 안에서 실행기가 대조한 표(expected)·상태·만료·같은 자원의 다른 표·(만료 무응답 표의) 세대 번호를 모두 확인한다. 성공한 호출자만 클라우드를 부른다."""
 
     @abstractmethod
     def mark_retry(self, permit_id: str) -> StoreResult:
@@ -402,9 +405,17 @@ class _MapStore(PermitStore):
         ids = tuple(resource_ids)
         return self._transact(lambda r: _verify(r, permit, ids, action, now), write=False)
 
-    def confirm(self, permit_id: str, now: datetime, bound_generation: int | None = None) -> StoreResult:
+    def confirm(self, permit_id: str, now: datetime, bound_generation: int | None = None, *,
+                expected: Permit | None = None) -> StoreResult:
         _aware("now", now)
-        return self._transact(lambda r: _confirm(r, permit_id, now, bound_generation), write=True)
+
+        def checked(records: Records) -> Outcome:
+            cur = records.get(permit_id)
+            if expected is not None and cur is not None and cur.permit != expected:
+                return _no(PermitCode.PERMIT_MISMATCH, cur), False
+            return _confirm(records, permit_id, now, bound_generation)
+
+        return self._transact(checked, write=True)
 
     def mark_retry(self, permit_id: str) -> StoreResult:
         return self._transact(lambda r: _step(r, permit_id, frm=PermitState.CONFIRMED, to=PermitState.CONFIRMED, marked=False, set_mark=True), write=True)
@@ -518,7 +529,7 @@ class DurablePermitStore(_MapStore):
 
 # ------------------------------------------------------------------ 복구 대조 규칙(설계 3-5) — 순수 함수
 class ReconcileAction(StrEnum):
-    """재시작 때 허가 하나에 해야 할 **첫 동작**. 실행은 1-b의 복구가 한다(선점·`release`·`finish_close`는 의도 기록의 일이다)."""
+    """재시작 때 허가 하나에 해야 할 **첫 동작**. 실행은 executor.resume이 한다(선점·`release`·`finish_close`는 의도 기록의 일이다)."""
     NOTHING = "nothing"                                           # 복구할 것 없음
     KEEP = "keep"                                                 # 건드리지 않는다 — 다른 복구·사람 해제가 끝난 뒤 다음 시작에 다시 대조
     CLAIM_THEN_ABORT = "claim_then_abort"                         # 의도 기록에서 같은 요청 ID를 먼저 선점한 뒤에만 `호출 전 중단`(3-3). 선점이 거부되면 허가를 건드리지 않는다

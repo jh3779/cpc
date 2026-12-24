@@ -16,6 +16,7 @@ from server_guard.audit import FileAuditLog
 from server_guard.executor import (DurableIntentLog, EvidenceNotVerified, PROVIDER_CLOCK_SKEW, execute_delete,
                                    resolve_unknown_dispatch, resume)
 from server_guard.gate import Ledger
+from server_guard.permit import PermitState
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotPermitted, NotSupported, ResourceInUse
 
 from conftest import World
@@ -439,7 +440,8 @@ def test_a_resolve_waiting_behind_a_crashed_one_can_still_proceed(tmp_path):
 
 # ---- 확정 거부(권한·보호·사용 중)에서도 풀기 **전에** 요청 ID를 남긴다(#413) ----
 # 만료 삭제 진입점처럼 의도 기록을 감싸 `release()`에서 다른 저장(예약 해제)을 먼저 하는 호출자가 그 사이에 멈추면, 의도는 「호출 표시 있음」으로 남는다.
-# 그때 남은 의도를 사람이 `provider_call_failed`로 닫으려면 이 호출의 공급자 요청 ID가 의도에 있어야 한다 — 없으면 닫을 정상 절차가 없다.
+# 허가 표 1-b에서 되돌림 표시가 저장됐으면 복구가 선점을 푼다(Y1). 표시 저장 전 중단이면(Y4)
+# 사람이 `provider_call_failed`로 닫을 수 있도록 그보다 먼저 공급자 요청 ID를 의도에 기록한다.
 class _StoppedDuringRelease(BaseException):
     """풀기 도중 프로세스가 멈춘 것을 흉내 낸다(실행기의 `except Exception`에 잡히지 않는다)."""
 
@@ -465,8 +467,35 @@ def test_a_definite_refusal_keeps_the_request_id_before_releasing(tmp_path, exc_
         execute_delete(cloud=w.cloud, ledger=w.ledger, intents=_DiesOnRelease(p), **w.gate(ap, iid))
     [entry] = json.loads(p.read_text(encoding="utf-8"))
     assert entry["phase"] == "intent" and entry["dispatching"] and entry["provider_request_id"] == "fake-req-1"
-    # 멈춘 뒤: 재시작 점검은 이 의도를 결과 불명으로 보고, 사람이 공급자의 실패 기록으로 닫을 수 있다.
-    # 닫은 뒤 새 승인이 게이트를 다시 통과하는지는 이 시험이 보지 않는다(#413 감싸개를 거치는 시험에서 다룬다).
+    # Y1. 확정 거부를 저장한 후 release 도중 중단되면 같은 승인과 원래 만료 시각을 복원한다.
+    restarted = DurableIntentLog(p)
+    assert restarted.permits.get(ap.request_id).retry_marked
+    ledger = Ledger()
+    assert resume(w.cloud, ledger, restarted) == {}
+    record = restarted.permits.get(ap.request_id)
+    assert not restarted.pending() and not ledger.spent
+    assert record.state is PermitState.ISSUED and not record.retry_marked
+    assert record.permit.expires_at == ap.expires_at
+    assert w.cloud.calls.get("delete", 0) == 1
+
+
+@pytest.mark.parametrize("exc_type", [AccessDenied, NotPermitted, ResourceInUse])
+def test_refusal_interrupted_before_retry_mark_requires_provider_evidence(tmp_path, monkeypatch, exc_type):
+    # Y4. 호출 표시만 있고 확정 거부의 되돌림 표시가 없으면 복구가 자동으로 풀어서는 안 된다.
+    w, iid = _world()
+    ap = w.approval(iid)
+    p = tmp_path / "intents.json"
+    log = DurableIntentLog(p)
+    _refuse_with(w, exc_type)
+
+    def crash_before_mark(request_id):
+        assert log.entry(request_id)["provider_request_id"] == "fake-req-1"
+        raise _StoppedDuringRelease()
+
+    monkeypatch.setattr(log.permits, "mark_retry", crash_before_mark)
+    with pytest.raises(_StoppedDuringRelease):
+        execute_delete(cloud=w.cloud, ledger=w.ledger, intents=log, **w.gate(ap, iid))
+    assert not DurableIntentLog(p).permits.get(ap.request_id).retry_marked
     assert resume(w.cloud, Ledger(), DurableIntentLog(p)) == {ap.request_id: "UNKNOWN_CALL_OUTCOME"}
     assert _resolve(w, p, ap, tmp_path, "provider_call_failed") is True
     assert _phases(p) == ["closed"] and _resolved_events(tmp_path)[0]["details"]["evidence_kind"] == "provider_call_failed"
