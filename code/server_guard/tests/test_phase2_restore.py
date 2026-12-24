@@ -94,3 +94,29 @@ def test_partial_creation_history_cannot_confirm_hidden_resources(tmp_path):
     assert result.check.reason == "temp_resources_unverified"
     assert len(port.live()) == 2 and journal.pending()
     assert not any(call[0] == "delete_temp" for call in port.calls)
+
+
+@pytest.mark.parametrize("stage", ["before", "legacy", "dispatch"])
+def test_empty_creation_history_only_closes_a_proven_pre_call_crash(tmp_path, stage):
+    path = tmp_path / "intent"
+    journal = DurableIntentLog(path)
+    port = MockIsolatedRestore(ENTRIES)
+    journal.record("job", "content_check", "snapshot", track_creation=stage != "legacy")
+    if stage == "dispatch":
+        assert journal.dispatching("job")
+    result, = recover_content_checks(port, DurableIntentLog(path))
+    assert not creates(port)
+    assert bool(DurableIntentLog(path).pending()) == (stage != "before")
+    if stage == "before":
+        assert (result.check.status, result.check.level, result.check.reason) == ("FAILED", "shallow", "recovered_cleaned")
+
+
+def test_crash_after_launch_recovery_never_claims_filesystem_readable(tmp_path):
+    path = tmp_path / "intent"
+    port = MockIsolatedRestore(ENTRIES, crash_after_launch=KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        run(port=port, intents=DurableIntentLog(path))
+    assert DurableIntentLog(path).pending()[0]["dispatching"] == "1"
+    result, = recover_content_checks(port, DurableIntentLog(path))
+    assert (result.check.level, result.check.status) == ("shallow", "FAILED")
+    assert not port.live() and not DurableIntentLog(path).pending()
