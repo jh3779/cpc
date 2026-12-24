@@ -36,9 +36,26 @@ class MixedState(ValueError):
     """모의 기록과 실제 AWS 기록이 같은 폴더에 있다."""
 
 
+def _sync_dir(directory: Path) -> None:
+    """디렉터리에 새로 생긴 항목(파일 이름)을 디스크에 확정한다. Windows는 디렉터리를 열어 동기화할 수 없어 건너뛴다."""
+    if os.name == "nt":
+        return
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def claim_state_dir(path: Path, mode: str) -> str:
     """폴더의 주인 모드를 정하고, 이미 정해졌으면 그 값을 돌려준다. 확인과 표시가 한 번의 작업이다 — 다 쓴 임시 파일을 링크로 붙이며,
-    표시가 이미 있으면 링크가 실패한다. 두 모드가 동시에 시작해도 한쪽만 주인이 된다."""
+    표시가 이미 있으면 링크가 실패한다. 두 모드가 동시에 시작해도 한쪽만 주인이 된다. 표시와 새 폴더를 디스크에 확정하지 못하면
+    `OSError`다 — 전원이 끊겨 표시만 사라지면 다른 모드가 남은 기록을 열 수 있다."""
+    created: list[Path] = []                                   # 이번에 처음 만드는 폴더
+    folder = path
+    while not folder.exists() and folder != folder.parent:
+        created.append(folder)
+        folder = folder.parent
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path, prefix=".mode-")
     try:
@@ -53,6 +70,9 @@ def claim_state_dir(path: Path, mode: str) -> str:
             pass
     finally:
         os.unlink(tmp)
+    # 먼저 붙인 쪽이 아직 동기화하지 않았을 수 있으므로, 늦게 온 쪽도 확정한 뒤에 읽는다
+    for directory in dict.fromkeys([path, path.parent, *(made.parent for made in created)]):
+        _sync_dir(directory)
     return (path / MARKER_FILE).read_text(encoding="utf-8")
 
 

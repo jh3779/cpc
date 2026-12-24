@@ -1973,7 +1973,7 @@ def prepare_state_dir(env: Mapping[str, str]) -> Path:
     from .engine_state import claim_state_dir
 
     try:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        owner = claim_state_dir(path, "aws")          # 기록 파일을 열기 **전에** 폴더의 주인이 된다(새 폴더도 여기서 만든다)
         fd, tmp = tempfile.mkstemp(dir=path, prefix=".write-check-")
         try:
             os.write(fd, b"ok")
@@ -1981,7 +1981,6 @@ def prepare_state_dir(env: Mapping[str, str]) -> Path:
         finally:
             os.close(fd)
             os.unlink(tmp)
-        owner = claim_state_dir(path, "aws")          # 기록 파일을 열기 **전에** 폴더의 주인이 된다
     except OSError as exc:
         raise WebBackendConfigError(f"{ENV_WEB_STATE_DIR}에 기록을 저장할 수 없다({type(exc).__name__}) — 서버를 시작하지 않는다") from None
     if owner != "aws":
