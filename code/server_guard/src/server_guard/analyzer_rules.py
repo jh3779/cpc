@@ -27,6 +27,8 @@ IGNORED_DIR_NAMES = {".git", "node_modules", "venv", ".venv", "__pycache__"}
 _PACKAGE_NAME_BOUNDARY = re.compile(r"[\s=<>!~\[;]")
 
 _PY_DEP_FILES = ("requirements.txt", "pyproject.toml", "pipfile")
+_NODE_RUNTIME_SECTIONS = ("dependencies",)                     # package.json의 실행 의존성
+_NODE_ALL_SECTIONS = ("dependencies", "devDependencies")      # 프레임워크·빌드 도구(vite) 판정은 개발 의존성도 본다
 _NODE_DEP_FILES = ("package.json",)
 _ENTRY_FILES = {"python": ("app.py", "main.py", "manage.py", "wsgi.py"), "node": ("server.js", "index.js", "app.js")}
 _FUNCTION_FILES = ("lambda_function.py", "handler.py", "serverless.yml", "serverless.yaml")
@@ -552,13 +554,50 @@ def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProf
         profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
 
 
+def _python_entry_port(text: str) -> tuple[int, str] | None:
+    """Python 진입 파일의 `…app.run(port=<정수>)`, 없으면 `….listen(<정수>)` 호출을 문법 트리에서 찾아 (포트, 원문)을 돌려준다.
+    주석·문자열 속 문구는 호출이 아니므로 근거가 되지 않는다. 같은 종류가 여럿이면 글에서 가장 앞의 것이다. 문법 오류면 None(추측하지 않는다)."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    runs: list[tuple[int, int, int, ast.Call]] = []
+    listens: list[tuple[int, int, int, ast.Call]] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        owner = node.func.value
+        owner_name = owner.id if isinstance(owner, ast.Name) else owner.attr if isinstance(owner, ast.Attribute) else ""
+        if node.func.attr == "run" and owner_name.endswith("app"):
+            found, value = runs, next((k.value for k in node.keywords if k.arg == "port"), None)
+        elif node.func.attr == "listen" and node.args:
+            found, value = listens, node.args[0]
+        else:
+            continue
+        if isinstance(value, ast.Constant) and type(value.value) is int:
+            found.append((node.lineno, node.col_offset, value.value, node))
+    for found in (runs, listens):
+        if found:
+            _, _, port, call = min(found, key=lambda item: item[:2])
+            return port, ast.get_source_segment(text, call) or ""
+    return None
+
+
+def _js_like_entry_port(text: str) -> tuple[int, str] | None:
+    """Python이 아닌 진입 파일의 포트 (포트, 원문). 주석·문자열을 가린 글에서 찾고(`_mask_js_noncode`), 근거는 같은 자리의 원문이다."""
+    code = _mask_js_noncode(text)
+    match = re.search(r"app\.run\([^)]*port\s*=\s*(\d+)[^)]*\)", code) or re.search(r"\.listen\(\s*(\d+)", code)
+    return (int(match.group(1)), text[match.start():match.end()]) if match else None
+
+
 def _detect_port(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
     if profile.entry != "unknown":
         text = _read_text(root / profile.entry, root)
-        match = re.search(r"app\.run\([^)]*port\s*=\s*(\d+)[^)]*\)", text) or re.search(r"\.listen\(\s*(\d+)", text)
-        if match:
-            profile.port = int(match.group(1))
-            profile.evidence.append(Evidence("port", profile.entry, match.group(0)))
+        read_port = _python_entry_port if profile.entry.lower().endswith(".py") else _js_like_entry_port
+        found = read_port(text)
+        if found is not None:
+            profile.port = found[0]
+            profile.evidence.append(Evidence("port", profile.entry, found[1]))
             return
 
     dockerfile = by_name.get("dockerfile")
@@ -581,7 +620,7 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, re
         node_only = _NODE_ONLY_DB_MARKERS if dep_file.name.lower() in _NODE_DEP_FILES else {}
         for engine, markers in _DB_ENGINE_MARKERS.items():
             for marker in markers + node_only.get(engine, ()):
-                line = _find_line(text, marker, read_pep621)
+                line = _find_line(text, marker, read_pep621, sections=_NODE_RUNTIME_SECTIONS)
                 if line is not None:
                     found.setdefault(engine, (dep_file, line))
                     break
@@ -598,7 +637,7 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, re
         return
     for dep_file, text in files:
         for marker in _NOSQL_MARKERS:
-            line = _find_line(text, marker, read_pep621)
+            line = _find_line(text, marker, read_pep621, sections=_NODE_RUNTIME_SECTIONS)
             if line is not None:
                 profile.needs.db = "nosql"
                 profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
@@ -659,14 +698,15 @@ def _detect_db_java(root: Path, by_name: dict[str, Path], profile: ProjectProfil
         profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
 
 
-def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:
-    """package.json은 JSON으로, 그 외는 줄 단위로 찾아 원문 그대로 근거 값을 돌려준다."""
+def _find_line(text: str, marker: str, read_pep621: bool = False, *, sections: tuple[str, ...] = _NODE_ALL_SECTIONS) -> str | None:
+    """package.json은 JSON으로, 그 외는 줄 단위로 찾아 원문 그대로 근거 값을 돌려준다. `sections`는 package.json에서 볼 의존성 구역이다 —
+    DB 판정은 실행 의존성만 본다(개발 의존성의 드라이버는 근거가 아니다, `_detect_db_java`·①-B 검증기와 같은 원칙)."""
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, ValueError):
         data = None
     if isinstance(data, dict):
-        for section in ("dependencies", "devDependencies"):
+        for section in sections:
             deps = data.get(section) or {}
             if marker in deps:
                 return f'"{marker}": "{deps[marker]}"'
