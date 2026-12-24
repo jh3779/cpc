@@ -1,10 +1,14 @@
 """대시보드는 조회 실패를 「삭제됨」이나 「없음」으로 보이지 않는다."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
-from server_guard.dashboard import render_dashboard, run_demo_flow, snapshot_world
+from server_guard.dashboard import (ResourceView, WorldSnapshot, _backup_rows, _resource_cards, render_dashboard,
+                                    run_demo_flow, snapshot_world)
 from server_guard.port import AccessDenied, AmbiguousResource, CloudTimeout, CloudUnavailable, NotFound
+from test_ncp_cloud import make, server, storage
 
 # 자원이 없다고 알려 주는 것(NotFound)만 「삭제됨」이다. 나머지는 읽지 못한 것이다.
 FAILURES = (CloudUnavailable("x"), CloudTimeout("x"), AccessDenied("x"), AmbiguousResource("x"), RuntimeError("x"))
@@ -68,3 +72,46 @@ def test_no_announcement_when_nothing_failed(flow, error):
     if error is not None:
         pl.cloud = _Broken(pl.cloud, error, only="i-")
     assert "연결된 볼륨을 조회하지 못한 서버" not in render_dashboard(pl, before)
+
+
+# NCP는 번호 공간이 종류마다 따로라 서버와 볼륨이 같은 번호를 가질 수 있다. 다시 읽을 때 종류를 넘기지 않으면 남의 상태를 보이거나 읽지 못한다.
+def _ncp_world(flow, *, volume_exists: bool):
+    pl, _ = flow
+    cloud, fake, _ = make()
+    fake.servers["7"] = server(7, status="RUN")
+    fake.storages["600"] = storage(600)
+    fake.attached["600"] = "7"
+    if volume_exists:
+        fake.storages["7"] = storage(7)
+    pl.cloud = cloud
+    views = tuple(ResourceView("7", kind, (), "before", 1) for kind in ("instance", "volume"))
+    return pl, WorldSnapshot(pl.clock.now(), views)
+
+
+def _after(cards_html: str, n: int) -> str:
+    """n번째 자원 카드의 「상태」 칸에서 화살표 뒤 값."""
+    card = cards_html.split(f'id="r-{n}"', 1)[1]
+    return card.split("<dt>상태</dt><dd>", 1)[1].split("</dd>", 1)[0].split("→", 1)[1]
+
+
+def test_a_deleted_volume_does_not_show_the_state_of_a_server_with_the_same_number(flow):
+    pl, before = _ncp_world(flow, volume_exists=False)
+    cards = _resource_cards(pl, before, {})
+    assert "running" in _after(cards, 1)
+    assert "삭제됨" in _after(cards, 2)
+
+
+def test_resources_sharing_a_number_are_each_read_by_their_kind(flow):
+    pl, before = _ncp_world(flow, volume_exists=True)
+    cards = _resource_cards(pl, before, {})
+    assert "running" in _after(cards, 1)
+    assert "조회 불가" not in _after(cards, 2) and "삭제됨" not in _after(cards, 2) and "running" not in _after(cards, 2)
+
+
+def test_the_backup_table_reads_a_shared_number_as_a_server_and_a_volume(flow):
+    pl, before = _ncp_world(flow, volume_exists=True)
+    table = _backup_rows(pl, before)
+    assert "연결된 볼륨을 조회하지 못한 서버" not in table
+    rows = {re.sub("<[^>]+>", "", row.split("</code>", 1)[0]): row for row in table.split("<tr><td><code>")[1:]}
+    assert set(rows) == {"600", "7"}                      # 600은 서버 7에 붙은 볼륨
+    assert "running" not in rows["7"] and "조회 불가" not in rows["7"].rsplit("<td>", 1)[1]

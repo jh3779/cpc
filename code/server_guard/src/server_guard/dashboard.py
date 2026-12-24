@@ -229,9 +229,9 @@ def _tags_html(tags: tuple[tuple[str, str], ...]) -> str:
     return " ".join(f'<span class="tag"><code>{_x(k)}</code>=<code>{_x(_short(v, 300))}</code></span>' for k, v in tags)
 
 
-def _final_state(pl: Pipeline, rid: str) -> str:
+def _final_state(pl: Pipeline, rid: str, kind: str) -> str:
     try:
-        r = pl.cloud.get(rid)
+        r = pl.cloud.get(rid, kind)                      # 종류마다 번호가 따로인 클라우드(NCP)가 있다
     except NotFound:
         return "삭제됨"
     except Exception:
@@ -263,7 +263,7 @@ def _resource_cards(pl: Pipeline, before: WorldSnapshot, notes: dict[str, str]) 
         cards.append(
             f'<article class="card" id="r-{n}"><h3><code>{_x(v.id)}</code> <span class="kind">{_ko(KIND_KO, v.kind)}</span></h3>'
             f'{note}<p class="tags">{_tags_html(v.tags)}</p>'
-            f'<dl class="meta"><dt>상태</dt><dd>{_v(v.state)} → {_v(_final_state(pl, v.id))}</dd><dt>생성 후</dt><dd>{v.age_days}일</dd>{extra}{desc}</dl>'
+            f'<dl class="meta"><dt>상태</dt><dd>{_v(v.state)} → {_v(_final_state(pl, v.id, v.kind))}</dd><dt>생성 후</dt><dd>{v.age_days}일</dd>{extra}{desc}</dl>'
             f'{"".join(blocks)}</article>')
     return '<div class="cards">' + "".join(cards) + "</div>"
 
@@ -276,7 +276,7 @@ def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
             vols.append(v.id)
         elif v.kind == "instance":
             try:
-                vols += list(getattr(pl.cloud.get(v.id), "volume_ids", []))
+                vols += list(getattr(pl.cloud.get(v.id, "instance"), "volume_ids", []))
             except NotFound:
                 pass
             except Exception:
@@ -301,7 +301,7 @@ def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
             detail = (f"스냅샷 {_x(st.snapshot_id)} · {_hours(st.age)} 전 · {_ko(LEVEL_KO, st.check.level)}{stale}"
                       + (f" · 사유 {_v(st.check.reason)}" if st.check.reason else ""))
         rows.append(f"<tr><td><code>{_x(vid)}</code></td><td>{_badge(state, cls, external=state_ext)}</td><td>{detail}</td>"
-                    f"<td>{_v(_final_state(pl, vid))}</td></tr>")
+                    f"<td>{_v(_final_state(pl, vid, "volume"))}</td></tr>")
     note = f'<p class="muted">연결된 볼륨을 조회하지 못한 서버 {unread}대 — 아래 목록에서 빠졌을 수 있습니다.</p>' if unread else ""
     if not rows:
         return note or '<p class="muted">볼륨이 없습니다.</p>'
