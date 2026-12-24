@@ -3,7 +3,7 @@
 소속·연결·계획·관리자 이력의 원본은 **회원 서버(3.1·3.3)가 생기기 전의 임시 SQLite**다 — 바꿔 끼울 지점은 `OrgStore` 하나다.
 조회는 `org_read_guard.read_plan_pages`를 거치고, 응답은 회수와 같은 원본의 읽기 임대 안에서 내보낸다.
 STS는 가상(`EngineSts`)이라 실제 AWS를 부르지 않는다.
-운영 명령: python -m server_guard.org_access {init,connect,add-member,revoke-member,disconnect,add-plan,load-admin}
+운영 명령: python -m server_guard.org_access {init,connect,add-member,revoke-member,disconnect,add-plan,load-admin,set-admin-head}
 """
 import argparse
 import json
@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS members(org TEXT NOT NULL, member TEXT NOT NULL, role
     active INTEGER NOT NULL, PRIMARY KEY(org, member));
 CREATE TABLE IF NOT EXISTS plans(plan_id TEXT PRIMARY KEY, org TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_history(org TEXT NOT NULL, team TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(org, team));
+CREATE TABLE IF NOT EXISTS admin_heads(org TEXT NOT NULL, team TEXT NOT NULL, generation INTEGER NOT NULL, event_id TEXT NOT NULL,
+    membership_version INTEGER NOT NULL, PRIMARY KEY(org, team));
 """
 
 
@@ -64,7 +66,7 @@ class OrgStore:
 
     def check(self):
         with self._db("BEGIN") as db:
-            for table in ("orgs", "members", "plans", "admin_history"):
+            for table in ("orgs", "members", "plans", "admin_history", "admin_heads"):
                 db.execute(f"SELECT 1 FROM {table} LIMIT 1")
 
     # ---- 운영 쓰기(회수 포함) ----
@@ -99,11 +101,13 @@ class OrgStore:
         with self._db("BEGIN IMMEDIATE") as db:
             db.execute("INSERT OR REPLACE INTO admin_history VALUES(?,?,?)", (org, team, json.dumps(document)))
 
+    def set_admin_head(self, org, team, generation, event_id, membership_version):
+        """권한 원본의 최신 사건. 이력 문서와 따로 넣는다 — 문서가 스스로 최신이라고 말하지 못하게."""
+        with self._db("BEGIN IMMEDIATE") as db:
+            db.execute("INSERT OR REPLACE INTO admin_heads VALUES(?,?,?,?,?)",
+                       (org, team, int(generation), str(UUID(event_id)), int(membership_version)))
+
     # ---- 읽기 ----
-    def role_of(self, member, org):
-        with self._db("BEGIN") as db:
-            row = db.execute("SELECT role FROM members WHERE org=? AND member=? AND active=1", (org, member)).fetchone()
-        return None if row is None else row[0]
 
     def org_of_plan(self, plan_id):
         with self._db("BEGIN") as db:
@@ -134,10 +138,15 @@ class OrgStore:
                 raise PermissionError("inactive binding")
             yield
 
-    def admin_document(self, org, team):
+    def admin_record(self, member, org, team):
+        """한 트랜잭션에서 읽은 (현재 역할·소속 세대, 최신 사건, 이력 문서). 소속이 없거나 이력이 없으면 None."""
         with self._db("BEGIN") as db:
+            state = db.execute("SELECT role, membership_version FROM members WHERE org=? AND member=? AND active=1", (org, member)).fetchone()
+            head = db.execute("SELECT generation, event_id, membership_version FROM admin_heads WHERE org=? AND team=?", (org, team)).fetchone()
             row = db.execute("SELECT document FROM admin_history WHERE org=? AND team=?", (org, team)).fetchone()
-        return None if row is None else json.loads(row[0])
+        if state is None or head is None or row is None:
+            return None
+        return state, head, json.loads(row[0])
 
 
 def _account(org, account_id, tag_prefix, external_id, template):
@@ -156,9 +165,8 @@ class EngineSts:
                                 "Expiration": datetime.now(timezone.utc) + timedelta(seconds=DurationSeconds)}}
 
 
-def admin_check(document, org, team):
-    """저장한 원본 문서로 `verify_admin_history`를 돌려 확인된 현재 관리자를 돌려준다."""
-    head = document["head"]
+def admin_check(document, head, org, team):
+    """저장한 이력 문서를 권한 원본의 최신 사건(`head`)과 `verify_admin_history`로 대조한다."""
     events = []
     for raw in document["events"]:
         event = dict(raw)
@@ -173,7 +181,7 @@ def admin_check(document, org, team):
         events.append(event)
 
     def read_head(org_id, team_id):
-        return AdminHead(org_id, team_id, head["generation"], UUID(head["event_id"]), head["membership_version"])
+        return AdminHead(org_id, team_id, head[0], UUID(head[1]), head[2])
 
     refs = {UUID(raw["event_id"]): raw.get("source_ref", "") for raw in document["events"]}
 
@@ -267,17 +275,16 @@ def build_router(store, *, auth, rows_for, sts=None, on_page=None):
     def team_admin(org: str, team: str, request: Request):
         """호출자가 권한 원본과 대조해 확인된 그 팀의 현재 관리자일 때만 답한다. 관리자를 지정·변경하지 않는다."""
         member, _ = member_of(request)
-        if store.role_of(member, org) is None:
+        record = store.admin_record(member, org, team)
+        if record is None:
             raise HTTPException(404, "그 팀을 찾을 수 없어요.")
-        document = store.admin_document(org, team)
-        if document is None:
-            raise HTTPException(404, "그 팀을 찾을 수 없어요.")
+        (role, version), head, document = record
         try:
-            target = admin_check(document, org, team)
+            target = admin_check(document, head, org, team)
         except (ValueError, KeyError, TypeError) as exc:
             _log.warning("관리자 이력 대조 실패: %s", type(exc).__name__)
             raise HTTPException(503, "관리자 이력을 확인할 수 없어요.") from None
-        if target.member != member or store.role_of(member, org) != "admin":
+        if target.member != member or role != "admin" or version != target.head.membership_version:
             raise HTTPException(403, "이 팀의 관리자가 아니에요.")
         return {"teamId": team, "generation": target.head.generation}
 
@@ -325,7 +332,10 @@ def main(argv=None, env=None):
     plan = sub.add_parser("add-plan")
     plan.add_argument("--org", required=True)
     plan.add_argument("--plan", required=True)
-    admin = sub.add_parser("load-admin", help="검증한 관리자 이력 원본(head·events·targets)을 넣는다")
+    head = sub.add_parser("set-admin-head", help="권한 원본의 최신 관리자 사건")
+    for name in ("org", "team", "event", "generation", "membership-version"):
+        head.add_argument(f"--{name}", required=True)
+    admin = sub.add_parser("load-admin", help="검증한 관리자 이력(events·targets)을 넣는다")
     for name in ("org", "team", "file"):
         admin.add_argument(f"--{name}", required=True)
     args = parser.parse_args(argv)
@@ -347,6 +357,8 @@ def main(argv=None, env=None):
             store.disconnect(args.org)
         elif args.command == "add-plan":
             store.add_plan(args.org, args.plan)
+        elif args.command == "set-admin-head":
+            store.set_admin_head(args.org, args.team, args.generation, args.event, args.membership_version)
         else:
             with open(args.file, encoding="utf-8") as handle:
                 store.load_admin(args.org, args.team, json.load(handle))

@@ -104,6 +104,17 @@ def test_a_revocation_cannot_commit_while_a_response_holds_the_lease(org):
             pytest.fail("revoked binding must not be leased")
 
 
+def test_an_admin_removed_and_added_again_needs_a_newer_history(org):
+    store, gh, _, _ = org
+    url = f"/api/org/{ORG}/teams/{TEAM}/admin"
+    _load(store)
+    admin = signed_in(gh, A)
+    assert admin.get(url).status_code == 200
+    store.set_member(ORG, str(A[0]), None, False)
+    store.set_member(ORG, str(A[0]), "admin", True)                 # 다시 넣으면 소속 세대가 바뀐다
+    assert admin.get(url).status_code == 403
+
+
 def test_a_lease_refuses_a_binding_from_an_older_connection(org):
     store, _, _, _ = org
     expected = store.binding(str(A[0]), ORG, ACCOUNT, PLAN)
@@ -113,12 +124,16 @@ def test_a_lease_refuses_a_binding_from_an_older_connection(org):
             pytest.fail("older connection generation must not be leased")
 
 
-def _history(member=str(A[0]), head_event=EVENT):
+def _history(member=str(A[0])):
     event = {"event_id": EVENT, "subject_org_id": ORG, "team_id": TEAM, "generation": 1, "operation": "admin_replaced",
              "result": "completed", "actor": "human", "actor_org_id": ORG, "actor_id": "55555555-5555-4555-8555-555555555555",
              "source_ref": "ledger:1"}
-    return {"head": {"generation": 1, "event_id": head_event, "membership_version": 1}, "events": [event],
-            "targets": [{"source_ref": "ledger:1", "member": member, "active": True}]}
+    return {"events": [event], "targets": [{"source_ref": "ledger:1", "member": member, "active": True}]}
+
+
+def _load(store, head_event=EVENT):
+    store.load_admin(ORG, TEAM, _history())
+    store.set_admin_head(ORG, TEAM, 1, head_event, 1)
 
 
 def test_only_the_verified_current_admin_passes(org):
@@ -127,16 +142,21 @@ def test_only_the_verified_current_admin_passes(org):
     admin = signed_in(gh, A)
     assert admin.get(url).status_code == 404                        # 이력이 없다
     store.load_admin(ORG, TEAM, _history())
+    assert admin.get(url).status_code == 404                        # 최신 사건(권한 원본)이 없다
+    store.set_admin_head(ORG, TEAM, 1, EVENT, 1)
     assert admin.get(url).json() == {"teamId": TEAM, "generation": 1}
     assert signed_in(gh, B).get(url).status_code == 404             # 다른 기관
     store.set_member(ORG, str(B[0]), "member", True)
     assert signed_in(gh, B).get(url).status_code == 403
     store.set_member(ORG, str(B[0]), "admin", True)
+    store.set_admin_head(ORG, TEAM, 1, EVENT, 2)                     # B의 소속 세대와 맞춰도
     assert signed_in(gh, B).get(url).status_code == 403             # 관리자 역할이어도 이 팀 이력의 대상이 아니다
-    store.load_admin(ORG, TEAM, _history(head_event="66666666-6666-4666-8666-666666666666"))
+    _load(store, head_event="66666666-6666-4666-8666-666666666666")
     assert admin.get(url).status_code == 503                        # 원본과 이력이 어긋난다
-    store.load_admin(ORG, TEAM, _history())
+    _load(store)
     store.set_member(ORG, str(A[0]), "member", True)                # 관리자 권한 회수
+    assert admin.get(url).status_code == 403
+    store.set_admin_head(ORG, TEAM, 1, EVENT, 2)                     # 소속 세대를 맞춰도 역할이 없으면 거부
     assert admin.get(url).status_code == 403
 
 
@@ -162,7 +182,9 @@ def test_operator_commands(tmp_path):
     document.write_text(json.dumps(_history()))
     connect = ["connect", "--org", ORG, "--account", ACCOUNT, "--tag-prefix", "cpc-", "--template", "org-setup-v02", "--region", "ap-northeast-2"]
     for command in (["init"], connect, ["add-plan", "--org", ORG, "--plan", PLAN], ["add-member", "--org", ORG, "--member", "101"],
-                    ["load-admin", "--org", ORG, "--team", TEAM, "--file", str(document)], ["revoke-member", "--org", ORG, "--member", "101"],
+                    ["load-admin", "--org", ORG, "--team", TEAM, "--file", str(document)],
+                    ["set-admin-head", "--org", ORG, "--team", TEAM, "--event", EVENT, "--generation", "1", "--membership-version", "1"],
+                    ["revoke-member", "--org", ORG, "--member", "101"],
                     ["disconnect", "--org", ORG]):
         assert oa.main(command, env) == 0, command
     assert oa.main(["add-plan", "--org", OTHER, "--plan", PLAN], env) == 1     # 계획의 기관은 바꾸지 않는다

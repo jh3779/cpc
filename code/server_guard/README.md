@@ -165,7 +165,7 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 | 요청 | 뜻 |
 |---|---|
 | `GET /api/org/plans/{plan_id}` | 그 계획의 기관에 속한 회원에게만 정리 계획 행을 답한다. 조회 중 회수·연결 해제·세션 만료면 403, 남의 기관·없는 계획은 404 |
-| `GET /api/org/{org}/teams/{team}/admin` | 권한 원본 대조를 통과한 그 팀의 현재 관리자에게만 200 |
+| `GET /api/org/{org}/teams/{team}/admin` | 권한 원본(`set-admin-head`) 대조를 통과하고, 지금도 같은 소속 세대의 관리자 역할인 사람에게만 200 |
 
 ```bash
 export SERVER_GUARD_ORG_DB=/경로/org.db SERVER_GUARD_ORG_EXTERNAL_ID=<16자 이상>
