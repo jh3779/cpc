@@ -30,6 +30,7 @@ _PY_DEP_FILES = ("requirements.txt", "pyproject.toml", "pipfile")
 _NODE_RUNTIME_SECTIONS = ("dependencies",)                     # package.json의 실행 의존성
 _NODE_ALL_SECTIONS = ("dependencies", "devDependencies")      # 프레임워크·빌드 도구(vite) 판정은 개발 의존성도 본다
 _NODE_DEP_FILES = ("package.json",)
+_JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _ENTRY_FILES = {"python": ("app.py", "main.py", "manage.py", "wsgi.py"), "node": ("server.js", "index.js", "app.js")}
 _FUNCTION_FILES = ("lambda_function.py", "handler.py", "serverless.yml", "serverless.yaml")
 _STATIC_EXT = (".html", ".css")
@@ -37,8 +38,10 @@ _STATIC_FRONTEND_ENTRY = "index.html"
 _STATIC_FRONTEND_BUILD_TOOL = "vite"                             # 「Vite류」 정적 프론트의 적극적 근거(D-090)
 
 # D-090(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
+# 런타임별 의존성 파일. `_dependency_index`가 실행 대상에 적용할 파일을 고를 때 쓴다.
+_RUNTIME_DEP_FILES = {"python": _PY_DEP_FILES, "node": _NODE_DEP_FILES, "java": _JAVA_DEP_FILES}
+_ALL_DEP_FILES = _PY_DEP_FILES + _NODE_DEP_FILES + _JAVA_DEP_FILES
 _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi", "express": "express"}
-_JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
 _SPRING_WEB_MARKER = "spring-boot-starter-web"
 # 웹 앱 판정에 요구하는 「서버를 띄우는 코드」 근거(D-132). 진입 파일 이름과 의존성 파일만으로는 웹 앱으로 보지 않는다 —
@@ -132,11 +135,12 @@ def analyze_rules(project_dir: str | Path, *, read_pep621: bool = False) -> Proj
 
     _detect_kind_and_runtime(root, by_name, profile, paths)
     if profile.kind in ("web_app", "function"):
-        _detect_framework(root, by_name, profile, read_pep621)
+        service = _dependency_index(by_name, paths, root / profile.entry, profile.runtime)
+        _detect_framework(root, service, profile, read_pep621)
         _detect_port(root, by_name, profile)
         if profile.kind == "function":
             profile.needs.db = "none"
-        _detect_db(root, by_name, profile, read_pep621)
+        _detect_db(root, service, profile, read_pep621)
     return profile
 
 
@@ -185,6 +189,20 @@ def _index_by_basename(root: Path, paths: list[Path]) -> dict[str, Path]:
     for p in paths:
         name = p.name.lower()
         index.setdefault(name, p)
+    return index
+
+
+def _dependency_index(by_name: dict[str, Path], paths: list[Path], entry: Path, runtime: str) -> dict[str, Path]:
+    """`by_name`에서 의존성 파일만 `entry`에 적용되는 것으로 바꾼 색인. 다른 서비스 폴더의 의존성을 섞지 않는다.
+
+    적용되는 것은 `entry`를 담은 폴더와 그 상위 폴더의 파일이고, `runtime`을 알면 그 런타임의 파일뿐이다.
+    같은 이름이 그 안에 여럿이면 `_index_by_basename`과 같이 가장 얕은 것을 쓴다(`paths`는 얕은 것부터다)."""
+    wanted = _RUNTIME_DEP_FILES.get(runtime, _ALL_DEP_FILES)
+    index = {name: path for name, path in by_name.items() if name not in _ALL_DEP_FILES}
+    for path in paths:
+        name = path.name.lower()
+        if name in wanted and path.parent in entry.parents:
+            index.setdefault(name, path)
     return index
 
 
@@ -288,11 +306,18 @@ def _find_first(by_name: dict[str, Path], names: tuple[str, ...]) -> Path | None
 
 
 def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: ProjectProfile, paths: list[Path]) -> None:
+    def dep_for(entry: Path | None, runtime: str) -> Path | None:
+        """진입 파일이 있으면 그 파일에 적용되는 의존성 파일, 없으면 트리에서 처음 나온 것."""
+        index = by_name if entry is None else _dependency_index(by_name, paths, entry, runtime)
+        return _find_first(index, _RUNTIME_DEP_FILES[runtime])
+
     fn_file = _find_first(by_name, _FUNCTION_FILES)
-    py_dep, py_entry = _find_first(by_name, _PY_DEP_FILES), _find_first(by_name, _ENTRY_FILES["python"])
-    node_dep, node_entry = _find_first(by_name, _NODE_DEP_FILES), _find_first(by_name, _ENTRY_FILES["node"])
-    java_dep = _find_first(by_name, _JAVA_DEP_FILES)
-    java_entry = _find_spring_boot_main_file(root, by_name) if java_dep else None  # 애너테이션이 둘 이상이면 모호해서 None(추측 금지)
+    py_entry = _find_first(by_name, _ENTRY_FILES["python"])
+    node_entry = _find_first(by_name, _ENTRY_FILES["node"])
+    py_dep, node_dep = dep_for(py_entry, "python"), dep_for(node_entry, "node")
+    # 애너테이션이 둘 이상이면 모호해서 None(추측 금지)
+    java_entry = _find_spring_boot_main_file(root, by_name) if _find_first(by_name, _JAVA_DEP_FILES) else None
+    java_dep = dep_for(java_entry, "java")
     web_entry = (
         py_entry if (py_dep and py_entry)
         else node_entry if (node_dep and node_entry)
