@@ -50,13 +50,14 @@ def open_state_dir(path: Path, aws_files: tuple[str, ...]) -> Path:
 
 
 class _PlanLedger:
-    """모의 세계는 계획마다 자원 ID가 같은 번호에서 시작한다 — 검사별 상한이 다른 계획과 섞이지 않게 검사 ID에 계획을 붙인다(하루 상한은 공용)."""
+    """모의 세계는 계획마다, 서버를 띄울 때마다 자원 ID가 같은 번호에서 시작한다 — 검사별 상한이 다른 세계와 섞이지 않게
+    검사 ID에 서버 인스턴스와 계획을 붙인다(하루 상한은 공용)."""
 
-    def __init__(self, ledger: Any, plan_id: str) -> None:
-        self._ledger, self._plan = ledger, plan_id
+    def __init__(self, ledger: Any, world: str) -> None:
+        self._ledger, self._world = ledger, world
 
     def reserve(self, *, check_id: str, **kwargs: Any) -> Any:
-        return self._ledger.reserve(check_id=f"{self._plan}|{check_id}", **kwargs)
+        return self._ledger.reserve(check_id=f"{self._world}|{check_id}", **kwargs)
 
     def finish(self, reservation: Any, *, ok: bool) -> bool:
         return self._ledger.finish(reservation, ok=ok)
@@ -65,8 +66,8 @@ class _PlanLedger:
 class EngineState:
     """기록 폴더 하나에 매인 것들. `content`가 참이면 복원 검증기도 만든다."""
 
-    def __init__(self, path: Path, *, content: bool, port_factory: Callable[[], Any] | None = None) -> None:
-        self.path, self.content = path, content
+    def __init__(self, path: Path, *, instance: str, content: bool, port_factory: Callable[[], Any] | None = None) -> None:
+        self.path, self.content, self.instance = path, content, instance
         self.content_intents = path / CONTENT_INTENTS_FILE
         self._port_factory = port_factory or (lambda: MockIsolatedRestore(DEMO_FILES))
         DurableIntentLog(self.content_intents)                                     # 깨진 기록이면 여기서 멈춘다(서버를 띄우지 않는다)
@@ -80,7 +81,7 @@ class EngineState:
         return FileAuditLog(self.path / f"audit-{name}.jsonl", clock.now)
 
     def verifier_for(self, plan_id: str, cloud: Any, clock: Any) -> ContentBackupVerifier:
-        return ContentBackupVerifier(cloud, clock.now, self._port_factory(), _PlanLedger(self._ledger, plan_id),
+        return ContentBackupVerifier(cloud, clock.now, self._port_factory(), _PlanLedger(self._ledger, f"{self.instance}|{plan_id}"),
                                      DurableIntentLog(self.content_intents), account=MOCK_ACCOUNT, region=MOCK_REGION,
                                      day=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d"))      # 상한은 실제 날짜로 센다(모의 시계는 멈춰 있다)
 

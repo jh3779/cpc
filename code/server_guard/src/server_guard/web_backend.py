@@ -1944,7 +1944,7 @@ def _engine_cleanup(env: Mapping[str, str], instance: str, restore_check: str, p
     except OSError as exc:
         raise WebBackendConfigError(f"{ENV_WEB_STATE_DIR}에 기록을 저장할 수 없다({type(exc).__name__}) — 서버를 시작하지 않는다") from None
     content = restore_check == "content"
-    state = EngineState(state_dir, content=content, port_factory=port_factory)
+    state = EngineState(state_dir, instance=instance, content=content, port_factory=port_factory)
     cleanup_intents, backup_intents = state_dir / CLEANUP_INTENTS_FILE, state_dir / BACKUP_INTENTS_FILE
     DurableIntentLog(cleanup_intents)
     DurableIntentLog(backup_intents)
