@@ -20,20 +20,23 @@ class RecoveryBarrier:
         self._active: dict[str, tuple[str, ...]] = {}
         self._busy: set[str] = set()
         self._generation = 0
+        self._can_reconcile = False
         self._ready = False
 
     def freeze(self, generation: int) -> int:
         with self._lock:
             self._ready = False
+            self._can_reconcile = False
             if type(generation) is not int or generation <= self._generation:
                 raise ValueError("fresh external generation required")
             self._generation = generation
+            self._can_reconcile = True
             return self._generation
 
     def reconcile(self, generation: int, records: Iterable[Record], *, verified_tail: int,
                   identities_restored: bool, notifications_restored: bool) -> bool:
         with self._lock:
-            if type(generation) is not int or generation != self._generation or self._ready:
+            if not self._can_reconcile or type(generation) is not int or generation != self._generation:
                 return False
             if (generation <= 0 or identities_restored is not True or notifications_restored is not True
                     or type(verified_tail) is not int or verified_tail < 0):
@@ -69,6 +72,7 @@ class RecoveryBarrier:
                 return False
             self._busy = busy
             self._active = pending
+            self._can_reconcile = False
             self._ready = True
             return True
 

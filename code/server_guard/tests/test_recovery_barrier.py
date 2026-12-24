@@ -68,3 +68,18 @@ def test_unknown_prevents_reapproval_for_same_target():
 def test_invalid_record_never_opens_barrier(rows):
     b = RecoveryBarrier()
     assert not restore(b, b.freeze(1), rows, 1)
+
+
+def test_ambiguous_claim_requires_a_fresh_generation_before_reconciliation():
+    b = RecoveryBarrier()
+    g = b.freeze(9)
+    rows = [Record(1, "r", "approved", ("v",))]
+    assert restore(b, g, rows, 1)
+    assert not b.claim(g, "r", lambda *_: None)
+    assert not restore(b, g, rows, 1)
+    assert not b.claim(g, "r", lambda *_: pytest.fail())
+    with pytest.raises(ValueError):
+        b.freeze(g)
+    assert not restore(b, g, rows, 1)
+    assert restore(b, b.freeze(10), rows + [Record(2, "r", "unknown")])
+    assert not b.claim(10, "r", lambda *_: pytest.fail())
