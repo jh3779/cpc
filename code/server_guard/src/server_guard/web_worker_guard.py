@@ -69,3 +69,81 @@ class WorkerGuard:
         if (type(expected) is not int or self.epoch(member) != expected
                 or not 0 <= self.clock() - issued_at < rotate_after):
             raise PermissionError("reauthentication required")
+
+
+class GuardedRequests:
+    """#436의 분류·정책을 주입하는 비스트리밍 API용 ASGI 경계. 로그인 자체는 기존 서버가 담당한다.
+
+    resolve(scope)는 서버의 인증된 (회원, 발급 당시 회수 세대, 발급 시각)을 돌려준다.
+    민감 작업은 호출 직전에 scope["cpc.require_current"]()로 다시 확인한다.
+    """
+    def __init__(self, app, *, guard, category, policy, resolve, rotate_after, response_limit, diagnostic):
+        if any(type(n) is not int or n <= 0 for n in (rotate_after, response_limit)):
+            raise ValueError("invalid request policy")
+        self.app, self.guard, self.category = app, guard, category
+        self.policy, self.resolve, self.diagnostic = policy, resolve, diagnostic
+        self.rotate_after, self.response_limit = rotate_after, response_limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        group = self.category(scope["path"].rstrip("/"))
+        if group is None:
+            return await self.app(scope, receive, send)
+        trace = secrets.token_hex(16)
+        headers = [(b"cache-control", b"no-store"), (b"x-request-id", trace.encode())]
+        status, body = 503, bytearray()
+        response = None
+        complete = False
+
+        async def collect(message):
+            nonlocal response, complete
+            if message["type"] == "http.response.start" and response is None:
+                response = message
+            elif message["type"] == "http.response.body" and response is not None and not complete:
+                part = message.get("body", b"")
+                if len(body) + len(part) > self.response_limit:
+                    raise OverflowError("response too large")
+                body.extend(part)
+                complete = not message.get("more_body", False)
+            else:
+                raise ValueError("unsupported response")
+
+        try:
+            limit = self.policy[group]
+            with self.guard.slot(group, limit):
+                if group not in ("login", "callback"):
+                    session = self.resolve(scope)
+                    if session is None:
+                        raise PermissionError()
+                    member, epoch, issued = session
+
+                    def check():
+                        if self.resolve(scope) != session:
+                            raise PermissionError()
+                        self.guard.require_current(member, epoch, issued_at=issued, rotate_after=self.rotate_after)
+
+                    check()
+                    scope = dict(scope, **{"cpc.require_current": check})
+                await self.app(scope, receive, collect)
+                if not complete:
+                    raise ValueError("incomplete response")
+            if group not in ("login", "callback"):
+                check()
+            status = response["status"]
+            headers.extend((k, v) for k, v in response.get("headers", ())
+                           if k.lower() not in {b"cache-control", b"x-request-id"})
+        except RequestLimited as exc:
+            status = 429
+            headers.append((b"retry-after", str(exc.retry_after).encode()))
+            body.clear()
+        except PermissionError:
+            status = 403
+            body.clear()
+        except Exception:
+            # 예외 메시지와 부분 응답을 외부 진단이나 클라이언트에 전달하지 않는다.
+            status = 503
+            body.clear()
+        self.diagnostic(trace, group, status)
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": bytes(body)})
