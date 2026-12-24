@@ -1,7 +1,15 @@
 import { Link } from 'react-router'
 import { useAuth } from '../../hooks/useAuth'
 import { apiUrl } from '../../lib/apiClient'
-import { GitHubMark } from './LandingArt'
+import { GITHUB_PATH } from '../../lib/githubPath'
+
+function GitHubMark() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d={GITHUB_PATH} />
+    </svg>
+  )
+}
 
 // 로그인 상태에 맞는 시작 버튼. note를 켜면 버튼 아래에 설명을 붙인다.
 const BASE =
@@ -13,7 +21,7 @@ const SIZES = {
   compact: 'px-4 py-2.5 text-caption', // 위쪽 줄
 }
 
-function LoginAction({ size, note = false }: { size: keyof typeof SIZES; note?: boolean }) {
+function LoginButton({ size, note = false }: { size: keyof typeof SIZES; note?: boolean }) {
   const { status, enabled, user } = useAuth()
   const className = `${BASE} ${SIZES[size]}`
 
@@ -56,4 +64,4 @@ function LoginAction({ size, note = false }: { size: keyof typeof SIZES; note?: 
   )
 }
 
-export default LoginAction
+export default LoginButton

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useLocation } from 'react-router'
+import LoginButton from '../../components/LoginButton/LoginButton'
 import Logo from '../../components/Logo/Logo'
 import { usePageTitle } from '../../hooks/usePageTitle'
 import { loginNotice } from '../../lib/loginNotice'
 import { CloudArt, DesignGraph } from './LandingArt'
-import LoginAction from './LoginAction'
 
 type Stage = {
   label: string
@@ -109,7 +109,7 @@ function LandingPage() {
     <div className="bg-[#fafbfd]">
       <header className="fixed inset-x-0 top-0 z-5 flex h-[74px] items-center justify-between gap-3 bg-[#fafbfded] px-[4vw] backdrop-blur-md max-desktop:h-16">
         <Logo />
-        {active > 0 && <LoginAction size="compact" />}
+        {active > 0 && <LoginButton size="compact" />}
       </header>
 
       {/* 낮은 화면이나 움직임을 줄인 설정에서는 한 칸씩 강제로 맞추지 않는다 */}
@@ -131,7 +131,7 @@ function LandingPage() {
                 {notice.text}
               </p>
             )}
-            <LoginAction size="intro" note />
+            <LoginButton size="intro" note />
           </div>
           <button type="button" className={MORE} onClick={() => goTo(1)}>
             CPC 둘러보기 <span aria-hidden="true">↓</span>
@@ -153,7 +153,7 @@ function LandingPage() {
                     {stage.title[1]}
                   </h2>
                   <p className={LEAD}>{stage.description}</p>
-                  {last && <LoginAction size="inline" />}
+                  {last && <LoginButton size="inline" />}
                 </div>
                 <div className={`rounded-[22px] bg-surface p-[25px] shadow-[0_30px_70px_#48587a18,0_3px_12px_#52638c08] max-desktop:p-[18px] ${shown ? 'animate-rise' : ''}`}>
                   <div className="mb-[18px] flex items-center justify-between gap-2.5 max-desktop:mb-2.5">
