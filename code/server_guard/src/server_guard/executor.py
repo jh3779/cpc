@@ -976,7 +976,7 @@ def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Per
             current = store.get(req)
             if current != confirmed_record:
                 return _denied("approval_reused")
-            marked = intents.dispatching(req, now.isoformat())
+            marked, decision = _check_marked(intents.dispatching(req, now.isoformat()), now, clock, approval, decision)
     except BaseException:
         _retry(intents, permit, alog, claimed=True)
         raise
@@ -1344,6 +1344,15 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
         elif result == "UNKNOWN_CALL_OUTCOME":
             ledger.spent.add(rid)                                  # 그 승인은 끝이다 — 의도는 열어 두고 같은 대상의 새 승인도 막는다(`resolve_unknown_dispatch`로 사람이 닫는다)
         outcome[rid] = result
+
+
+def _check_marked(marked, now, clock, approval, decision):
+    """호출 표시를 영속화하는 동안 승인이 만료되면 호출 전 실패로 정리한다."""
+    if marked and clock is not None:
+        final = clock()
+        if final < now or final >= approval.expires_at:
+            return marked, Decision(Verdict.DENY, "approval_expired", ("approval_expired",))
+    return marked, decision
 
 
 def _dispatch_decision(cloud, ledger, gate, plan, clock):
