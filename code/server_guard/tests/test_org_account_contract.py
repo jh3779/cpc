@@ -1,4 +1,4 @@
-"""#425의 구현을 가져오지 않고 후보 브랜치에 적용하는 저장소 계약 시험."""
+"""기관 계정의 동시 등록과 읽기 역할 격리를 정식 대역으로 검증한다."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from threading import Barrier
