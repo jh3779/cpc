@@ -10,15 +10,18 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
+from pathlib import Path
 
 import pytest
 
 from server_guard.backup import BackupVerifier
 from server_guard.content_check_mock import MockIsolatedRestore
 from server_guard.content_gate import ContentBackupVerifier
+from server_guard import engine_state
 from server_guard.engine_state import DEMO_FILES, MARKER_FILE
 from server_guard.executor import DurableIntentLog, IntentLog
-from server_guard.web_backend import (AUDIT_FILE, CLEANUP_INTENTS_FILE, WebActionError, WebBackendConfigError, make_backend,
+from server_guard.web_backend import (AUDIT_FILE, CLEANUP_INTENTS_FILE, ENV_WEB_STATE_DIR, WebActionError, WebBackendConfigError, make_backend,
                                       prepare_state_dir)
 
 ENGINE = {"SERVER_GUARD_WEB_BACKEND": "engine"}
@@ -122,6 +125,53 @@ def test_aws_modes_refuse_a_folder_that_holds_mock_records(tmp_path):
     make_backend(env(tmp_path))
     with pytest.raises(WebBackendConfigError):
         prepare_state_dir(env(tmp_path))
+
+
+@pytest.mark.parametrize("first", ["engine", "aws"])
+def test_the_other_mode_claiming_in_the_middle_of_a_start_refuses_the_late_one(tmp_path, monkeypatch, first):
+    """불변 조건: 폴더의 주인 모드는 하나다. 확인과 표시 사이에 상대 모드가 끼어들어도 둘 다 열지 못한다."""
+    real, settings = engine_state.claim_state_dir, env(tmp_path)
+
+    def start_the_other_first(path, mode):
+        monkeypatch.setattr(engine_state, "claim_state_dir", real)
+        if first == "engine":
+            prepare_state_dir(settings)
+        else:
+            make_backend(settings)
+        return real(path, mode)
+
+    monkeypatch.setattr(engine_state, "claim_state_dir", start_the_other_first)
+    with pytest.raises(WebBackendConfigError):
+        make_backend(settings) if first == "engine" else prepare_state_dir(settings)
+
+
+def _start_together(mode, folders, barrier, results):
+    for folder in folders:
+        barrier.wait(30)
+        try:
+            if mode == "engine":
+                engine_state.open_state_dir(Path(folder), (AUDIT_FILE, CLEANUP_INTENTS_FILE))
+            else:
+                prepare_state_dir({ENV_WEB_STATE_DIR: folder})
+        except (engine_state.MixedState, WebBackendConfigError):
+            results.put((folder, None))
+        else:
+            results.put((folder, mode))
+
+
+def test_two_processes_starting_together_leave_exactly_one_owner(tmp_path):
+    context = multiprocessing.get_context("spawn")
+    folders = [str(tmp_path / f"state-{n}") for n in range(40)]
+    barrier, results = context.Barrier(2), context.Queue()
+    workers = [context.Process(target=_start_together, args=(mode, folders, barrier, results)) for mode in ("engine", "aws")]
+    for worker in workers:
+        worker.start()
+    answers = [results.get(timeout=60) for _ in range(len(folders) * 2)]
+    for worker in workers:
+        worker.join(30)
+    for folder in folders:
+        (owner,) = [mode for found, mode in answers if found == folder and mode]
+        assert (Path(folder) / MARKER_FILE).read_text() == owner
 
 
 def test_an_engine_restart_on_its_own_folder_is_accepted(tmp_path):

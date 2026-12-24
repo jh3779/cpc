@@ -194,7 +194,7 @@ guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY
 
 | 환경 변수 | 값 |
 |---|---|
-| `SERVER_GUARD_WEB_STATE_DIR` | 감사 기록(계획마다 `audit-<해시>.jsonl`)·삭제/백업 의도 기록을 둘 폴더. 실제 AWS 모드의 기록 폴더와 **다른 폴더**여야 한다(섞여 있으면 어느 모드도 시작하지 않는다) |
+| `SERVER_GUARD_WEB_STATE_DIR` | 감사 기록(계획마다 `audit-<해시>.jsonl`)·삭제/백업 의도 기록을 둘 폴더. 실제 AWS 모드의 기록 폴더와 **다른 폴더**여야 한다(폴더의 주인 모드를 `state-folder-mode`에 처음 한 번 정한다. 다른 모드는 동시에 시작해도 거부된다) |
 | `SERVER_GUARD_WEB_RESTORE_CHECK` | `content`면 삭제 게이트의 복원 검증기를 격리 복원 검사(`content_gate`, 모의 포트)로 바꾼다. 기록 폴더가 필요하다 |
 
 - 모의 세계는 서버를 다시 띄우면 처음 상태가 된다. 그래서 지난 실행의 삭제·백업 의도를 그 세계와 대조해 확정하지 **않는다**. 열린 의도가 남아 있으면 새 백업·승인을 거절한다(409). 모의 시험을 처음부터 다시 하려면 새 폴더를 지정한다. 실제 AWS 기록에는 이 방법을 쓰지 않는다.

@@ -1970,8 +1970,8 @@ def prepare_state_dir(env: Mapping[str, str]) -> Path:
     if not raw:
         raise WebBackendConfigError(f"aws 모드에는 {ENV_WEB_STATE_DIR}(감사·의도 기록 폴더)가 필요하다 — 기록 없이 실제 AWS를 바꾸지 않는다")
     path = Path(raw).expanduser()
-    if (path / "engine-mock-state").exists():
-        raise WebBackendConfigError(f"{ENV_WEB_STATE_DIR}에 engine 모드의 모의 기록이 있다 — 실제 AWS 기록은 다른 폴더에 남긴다")
+    from .engine_state import claim_state_dir
+
     try:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path, prefix=".write-check-")
@@ -1981,8 +1981,11 @@ def prepare_state_dir(env: Mapping[str, str]) -> Path:
         finally:
             os.close(fd)
             os.unlink(tmp)
+        owner = claim_state_dir(path, "aws")          # 기록 파일을 열기 **전에** 폴더의 주인이 된다
     except OSError as exc:
         raise WebBackendConfigError(f"{ENV_WEB_STATE_DIR}에 기록을 저장할 수 없다({type(exc).__name__}) — 서버를 시작하지 않는다") from None
+    if owner != "aws":
+        raise WebBackendConfigError(f"{ENV_WEB_STATE_DIR}에 engine 모드의 모의 기록이 있다 — 실제 AWS 기록은 다른 폴더에 남긴다")
     return path
 
 
