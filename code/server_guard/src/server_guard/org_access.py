@@ -2,15 +2,20 @@
 
 소속·연결·계획·관리자 이력의 원본은 **회원 서버(3.1·3.3)가 생기기 전의 임시 SQLite**다 — 바꿔 끼울 지점은 `OrgStore` 하나다.
 조회는 `org_read_guard.read_plan_pages`를 거치고, 응답은 회수와 같은 원본의 읽기 임대 안에서 내보낸다.
+앱의 HTTP 미들웨어가 응답을 중간에서 받으므로, 임대만으로는 실제 전송까지 덮지 못한다. 그래서 가장 바깥의
+`OrgSendGuard`가 파일 잠금을 **마지막 전송이 끝날 때까지** 잡고, 소속·연결·관리자 원본의 변경은 그 잠금을 기다린다.
 STS는 가상(`EngineSts`)이라 실제 AWS를 부르지 않는다.
 운영 명령: python -m server_guard.org_access {init,connect,add-member,revoke-member,disconnect,add-plan,load-admin,set-admin-head}
 """
 import argparse
+import asyncio
+import fcntl
 import json
 import logging
 import os
 import sqlite3
 import sys
+import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
@@ -27,6 +32,8 @@ from .web_auth import SESSION_COOKIE
 ENV_DB = "SERVER_GUARD_ORG_DB"
 ROLES = ("member", "admin")
 PAGE_SIZE, PAGE_LIMIT, SEND_SECONDS = 2, 50, 10.0
+PREFIX = "/api/org/"
+HELD = "cpc.org_held"                  # 요청이 잡은 읽기 잠금(파일 번호). `OrgSendGuard`가 전송 뒤에 닫는다
 _log = logging.getLogger(__name__)
 
 _SCHEMA = """
@@ -47,8 +54,53 @@ class OrgStore:
     def __init__(self, path, timeout=30.0, read_timeout=2.0):
         self.path, self.timeout, self.read_timeout = str(path), timeout, min(read_timeout, timeout)
 
+    def _lock_file(self, suffix):
+        return os.open(os.path.realpath(self.path) + suffix, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+
+    def hold(self):
+        """응답을 다 내보낼 때까지의 읽기 잠금(파일 번호, 호출부가 닫는다). 변경이 기다리는 중이면 거절한다."""
+        gate, readers = self._lock_file(".gate"), self._lock_file(".readers")
+        try:
+            fcntl.flock(gate, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(readers, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(readers)
+            raise PermissionError("changing") from None
+        finally:
+            os.close(gate)
+        return readers
+
+    @contextmanager
+    def _writing(self):
+        """새 읽기를 막고(gate), 내보내는 중인 응답이 끝나기를 기다린다. `timeout`을 넘으면 실패한다."""
+        files = [self._lock_file(".gate"), self._lock_file(".readers")]
+        deadline = time.monotonic() + self.timeout
+        try:
+            for fd in files:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise sqlite3.OperationalError("organization responses still in flight") from None
+                        time.sleep(0.02)
+            yield
+        finally:
+            for fd in files:
+                os.close(fd)
+
     @contextmanager
     def _db(self, begin):
+        if begin != "BEGIN":
+            with self._writing(), self._transaction(begin) as db:
+                yield db
+            return
+        with self._transaction(begin) as db:
+            yield db
+
+    @contextmanager
+    def _transaction(self, begin):
         timeout = self.read_timeout if begin == "BEGIN" else self.timeout
         with closing(sqlite3.connect(self.path, timeout=timeout, isolation_level=None)) as db:
             db.execute(begin)
@@ -192,6 +244,33 @@ def admin_check(document, head, org, team):
                                 source_ref=lambda event: refs[event["event_id"]], resolve_targets=resolve_targets)
 
 
+class OrgSendGuard:
+    """가장 바깥의 ASGI 층. 기관 조회의 읽기 잠금을 실제 전송이 끝난 뒤에 닫고, 전송에 시간 상한을 둔다."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith(PREFIX):
+            return await self.app(scope, receive, send)
+        held = []
+
+        async def paced(message):                                  # 읽지 않는 상대가 회수를 붙잡지 못한다
+            await asyncio.wait_for(send(message), SEND_SECONDS)
+        try:
+            await self.app(dict(scope, **{HELD: held}), receive, paced)
+        finally:
+            for fd in held:
+                os.close(fd)
+
+
+def _hold(store, request):
+    held = request.scope.get(HELD)
+    if held is None:                                               # 바깥 층 없이는 전송까지 지킬 수 없다
+        raise PermissionError("unguarded")
+    held.append(store.hold())
+
+
 class _LeasedRows(Response):
     """`read_plan_pages`를 작업 스레드에서 돌리고, 읽기 임대 안에서 응답을 내보낸다."""
 
@@ -263,10 +342,14 @@ def build_router(store, *, auth, rows_for, sts=None, on_page=None):
             current = auth.user_for(token)
             return current is not None and current.github_id == user.github_id
 
+        def publication(current, plan):
+            _hold(store, request)                                  # 임대보다 먼저: 전송이 끝날 때까지 남는다
+            return store.lease(current, plan, alive)
+
         def produce(publish):
             read_plan_pages(expected, plan_id=plan_id, region=next(iter(expected.regions)), resolve_plan=store.binding, sts=sts,
                             session_name="cpc-org-read", fetch_page=fetch_page, page_limit=PAGE_LIMIT,
-                            publication=lambda e, p: store.lease(e, p, alive),
+                            publication=publication,
                             deliver=lambda rows: publish(json.dumps({"planId": plan_id, "orgId": org, "rows": list(rows)}, ensure_ascii=False)))
 
         return _LeasedRows(produce)
@@ -275,6 +358,10 @@ def build_router(store, *, auth, rows_for, sts=None, on_page=None):
     def team_admin(org: str, team: str, request: Request):
         """호출자가 권한 원본과 대조해 확인된 그 팀의 현재 관리자일 때만 답한다. 관리자를 지정·변경하지 않는다."""
         member, _ = member_of(request)
+        try:
+            _hold(store, request)                                  # 확인한 뒤 전송이 끝날 때까지 원본이 바뀌지 않는다
+        except PermissionError:
+            raise HTTPException(403, "조회 권한이 바뀌었거나 확인할 수 없어요.") from None
         record = store.admin_record(member, org, team)
         if record is None:
             raise HTTPException(404, "그 팀을 찾을 수 없어요.")
@@ -310,6 +397,7 @@ def install(app, *, auth, mode, rows_for, env=None):
         store.check()
     except sqlite3.Error as exc:
         raise OrgAccessConfigError(f"기관 저장소를 읽지 못했다({type(exc).__name__})") from None
+    app.add_middleware(OrgSendGuard)                               # 마지막에 더해 가장 바깥에 둔다
     app.include_router(build_router(store, auth=auth, rows_for=rows_for))
     return True
 

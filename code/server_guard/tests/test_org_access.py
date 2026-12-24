@@ -1,11 +1,18 @@
 """기관 조회 라우트 — 실제 로그인 세션을 거친다(GitHub는 가짜, AWS 호출 없음)."""
+import asyncio
 import json
+import os
 import sqlite3
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("fastapi")
 pytest.importorskip("boto3")
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, org_access as oa  # noqa: E402
 from server_guard.web_auth import SESSION_COOKIE  # noqa: E402
@@ -35,6 +42,8 @@ def org(site, tmp_path, monkeypatch):
         return api._org_plan_rows(plan_id)
 
     monkeypatch.setattr(api.app.router, "routes", list(api.app.router.routes))
+    monkeypatch.setattr(api.app, "user_middleware", list(api.app.user_middleware))
+    monkeypatch.setattr(api.app, "middleware_stack", None)             # 앞선 시험이 앱을 이미 띄웠다
     assert oa.install(api.app, auth=api.AUTH, mode="engine", rows_for=rows_for, env={oa.ENV_DB: str(store.path)})
     return store, gh, web_db, hook
 
@@ -191,3 +200,110 @@ def test_operator_commands(tmp_path):
     assert oa.main(["revoke-member", "--org", ORG, "--member", "404"], env) == 1
     assert oa.main(connect, {oa.ENV_DB: env[oa.ENV_DB]}) == 1                   # External ID 없이 연결하지 않는다
     assert oa.main(["init"], {}) == 2
+
+
+def _stalled_get(path, token, during):
+    """앱을 ASGI로 직접 부른다. 응답 본문의 **바깥** 전송을 붙잡은 채 `during`을 실행하고 놓아 준다."""
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"", "client": ("127.0.0.1", 1),
+             "server": ("127.0.0.1", 80), "headers": [(b"host", b"127.0.0.1"), (b"cookie", f"{SESSION_COOKIE}={token}".encode())]}
+    sent, result = [], []
+
+    async def scenario():
+        sending, release, asked = asyncio.Event(), asyncio.Event(), []
+
+        async def receive():
+            if not asked:
+                asked.append(True)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.Event().wait()
+
+        async def send(message):
+            if message["type"] == "http.response.body" and message.get("body"):
+                sending.set()
+                await release.wait()
+            sent.append(message)
+        call = asyncio.create_task(api.app(scope, receive, send))
+        await asyncio.wait_for(sending.wait(), 10)
+        await asyncio.sleep(0.2)                                       # 안쪽 처리는 끝날 시간
+        result.append(await asyncio.to_thread(during))
+        release.set()
+        await asyncio.wait_for(call, 10)
+    asyncio.run(scenario())
+    return sent, result[0]
+
+
+@pytest.mark.parametrize("path", [f"/api/org/plans/{PLAN}", f"/api/org/{ORG}/teams/{TEAM}/admin"])
+def test_a_revocation_cannot_complete_while_the_answer_is_still_being_sent(org, path):
+    store, gh, _, _ = org
+    _load(store)
+    token = signed_in(gh, A).cookies.get(SESSION_COOKIE)
+    hurried = oa.OrgStore(store.path, timeout=0.3)
+
+    def revoke():
+        try:
+            hurried.set_member(ORG, str(A[0]), None, False)
+            return "committed"
+        except sqlite3.OperationalError:
+            return "waiting"
+    sent, outcome = _stalled_get(path, token, revoke)
+    assert outcome == "waiting" and sent[0]["status"] == 200
+    assert revoke() == "committed"                                     # 전송이 끝나면 회수가 들어간다
+    assert signed_in(gh, A).get(path).status_code in (403, 404)
+
+
+def test_a_waiting_revocation_is_not_starved_by_new_reads(org):
+    store, gh, _, _ = org
+    client = signed_in(gh, A)
+    first = store.hold()
+    done = threading.Event()
+    writer = threading.Thread(target=lambda: (store.set_member(ORG, str(A[0]), None, False), done.set()), daemon=True)
+    writer.start()
+    assert not done.wait(0.3)
+    assert client.get(f"/api/org/plans/{PLAN}").status_code == 403     # 회수가 기다리는 동안 새 조회는 받지 않는다
+    os.close(first)
+    assert done.wait(5)
+
+
+def test_a_client_that_does_not_read_cannot_hold_the_organization(org, monkeypatch):
+    store, gh, _, _ = org
+    token = signed_in(gh, A).cookies.get(SESSION_COOKIE)
+    monkeypatch.setattr(oa, "SEND_SECONDS", 0.3)
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": f"/api/org/plans/{PLAN}", "raw_path": f"/api/org/plans/{PLAN}".encode(), "root_path": "",
+             "query_string": b"", "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80),
+             "headers": [(b"host", b"127.0.0.1"), (b"cookie", f"{SESSION_COOKIE}={token}".encode())]}
+
+    async def scenario():
+        asked = []
+
+        async def receive():
+            if not asked:
+                asked.append(True)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.Event().wait()
+
+        async def send(message):
+            if message["type"] == "http.response.body" and message.get("body"):
+                await asyncio.sleep(30)
+        with pytest.raises(BaseException):
+            await asyncio.wait_for(api.app(scope, receive, send), 10)
+    started = time.monotonic()
+    asyncio.run(scenario())
+    assert time.monotonic() - started < 5                              # 전송 상한이 끊었다(시험의 10초가 아니다)
+    oa.OrgStore(store.path, timeout=0.3).set_member(ORG, str(A[0]), None, False)
+
+
+@pytest.mark.parametrize("path", [f"/api/org/plans/{PLAN}", f"/api/org/{ORG}/teams/{TEAM}/admin"])
+def test_the_routes_refuse_when_the_outer_guard_is_missing(org, path):
+    store, _, _, _ = org
+    _load(store)
+    user = SimpleNamespace(github_id=A[0])
+    bare = FastAPI()
+
+    @bare.middleware("http")
+    async def sign_in(request, call_next):
+        request.state.user = user
+        return await call_next(request)
+    bare.include_router(oa.build_router(store, auth=SimpleNamespace(user_for=lambda _: user), rows_for=api._org_plan_rows))
+    assert TestClient(bare).get(path).status_code == 403

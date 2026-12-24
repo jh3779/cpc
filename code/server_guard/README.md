@@ -170,11 +170,13 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 ```bash
 export SERVER_GUARD_ORG_DB=/경로/org.db SERVER_GUARD_ORG_EXTERNAL_ID=<16자 이상>
 python -m server_guard.org_access init
-python -m server_guard.org_access connect --org <기관 ID> --account <ACCT> --tag-prefix cpc- --template v02 --region ap-northeast-2
+python -m server_guard.org_access connect --org <기관 ID> --account <ACCT> --tag-prefix cpc- --template org-setup-v02 --region ap-northeast-2
 python -m server_guard.org_access add-plan --org <기관 ID> --plan <계획 ID>
 python -m server_guard.org_access add-member --org <기관 ID> --member <GitHub 숫자 ID>
 python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitHub 숫자 ID>   # 바로 반영
 ```
+
+회수·연결 변경·관리자 원본 변경 명령은 내보내는 중인 기관 응답이 끝난 뒤에 반영된다(30초 안에 안 끝나면 실패한다). 저장소 옆의 `.gate`·`.readers` 파일이 그 잠금이라 같은 컴퓨터의 프로세스만 지원하고, 응답 전송은 10초 상한이다.
 
 ## 시나리오 커버리지 (기획서 6절)
 
