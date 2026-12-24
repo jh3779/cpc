@@ -259,3 +259,37 @@ def test_path_preserving_copies_stay_confirmed(tmp_path, copies):
                             "Dockerfile": "FROM node:20\n" + copies + "CMD [\"node\", \"src/server.js\"]\n"})
     entry, port = _run(root, _start("node", "src/server.js"))
     assert (entry["status"], port["status"], port["value"]) == ("confirmed", "confirmed", 3000)
+
+
+@pytest.mark.parametrize("copies", ["", "WORKDIR /app\n", "WORKDIR /app\nCOPY package.json .\n",
+                                    "WORKDIR /app\nCOPY --from=build /app/node_modules ./node_modules\n"])
+def test_a_container_without_a_copy_of_the_file_does_not_confirm_it(tmp_path, copies):
+    root = _repo(tmp_path, {"server.js": "app.listen(3000);\n", "package.json": "{}\n",
+                            "Dockerfile": "FROM company/app\n" + copies + "CMD [\"node\", \"server.js\"]\n"})
+    entry, port = _run(root, _start("node", "server.js"))
+    assert entry["status"] != "confirmed" and port["status"] != "confirmed", (entry, port)
+
+
+@pytest.mark.parametrize("change", [
+    "({ port } = config);", "[port] = args;", "[first, port] = args;", "({ listen: port } = config);",
+    "for ({ port } of list) {}", "for ([port] of list) {}", "({ a: { port } } = config);",
+])
+def test_a_destructuring_write_stops_the_port_from_being_confirmed(tmp_path, change):
+    root = _repo(tmp_path, {"server.js": f"let port = 3000;\n{change}\napp.listen(port);\n"})
+    _, port = _run(root, _start("node", "server.js"))
+    assert port["status"] != "confirmed", port
+
+
+@pytest.mark.parametrize("use", ["handlers[port] = app;", "const opts = { port };", "if (used[port] in seen) {}"])
+def test_reading_the_name_does_not_count_as_a_write(tmp_path, use):
+    root = _repo(tmp_path, {"server.js": f"const port = 3000;\n{use}\napp.listen(port);\n"})
+    _, port = _run(root, _start("node", "server.js"))
+    assert (port["status"], port["value"]) == ("confirmed", 3000)
+
+
+@pytest.mark.parametrize("copies,confirmed", [("COPY app app\n", True), ("COPY . .\n", True), ("COPY requirements.txt .\n", False)])
+def test_a_module_entry_is_confirmed_only_when_its_file_is_copied(tmp_path, copies, confirmed):
+    root = _repo(tmp_path, {"app/main.py": "app = FastAPI()\n", "requirements.txt": "fastapi\n",
+                            "Dockerfile": "FROM python:3.12\nWORKDIR /srv\n" + copies + "CMD [\"uvicorn\", \"app.main:app\"]\n"})
+    entry, _ = _run(root, _start("uvicorn", "app.main:app"))
+    assert (entry["status"] == "confirmed") is confirmed, entry

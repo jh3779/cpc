@@ -1,7 +1,9 @@
 """④ 도구의 실제 연결(#417 PoC). B의 빌드 함수는 주입으로 대신한다(인터페이스는 가정, 확인 전)."""
 from __future__ import annotations
 
-from server_guard.build_run import analyze_build_run
+import pytest
+
+from server_guard.build_run import analyze_build_run, run_part
 from server_guard.build_run_mock import mock_analyze_build_run
 from server_guard.poc_fields import field
 
@@ -48,3 +50,55 @@ def test_paths_and_free_text_from_the_build_function_are_not_passed_through(tmp_
     result = analyze_build_run(_root(tmp_path), build=leaky)
     assert "/private/x" not in str(result) and "Traceback" not in str(result)
     assert result["run_status"] == "partial_failure" and result["fields"]["build_command"]["reason"] == "build_analysis_failed"
+
+
+def _fields(**items):
+    def build(_root):
+        return {"fields": {"build_tool": field("confirmed", "pip"), "build_command": field("not_applicable"), **items}, "errors": []}
+    return build
+
+
+def test_candidates_are_rebuilt_from_allowed_keys_only(tmp_path):
+    proof = [{"path": "/private/x/requirements.txt", "line_start": 1, "line_end": 1},
+             {"path": "requirements.txt", "line_start": 1, "line_end": 1, "text": "/private/x"}]
+    item = field("candidate", candidates=[{"value": "pip", "evidence": proof, "note": "/private/x"}])
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_tool=item))
+    assert "/private/x" not in str(result)
+    assert result["fields"]["build_tool"]["candidates"] == [
+        {"value": "pip", "evidence": [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]}]
+
+
+@pytest.mark.parametrize("value", [
+    "/Users/someone/venv/bin/pip install .", "pip install -r /private/x/requirements.txt", "make -I/home/someone/include",
+    "pip install --index-url https://user:Zq9xV2mN7rT4@host/simple", "npm run build\nZq9xV2mN7rT4",
+    {"raw": "Zq9xV2mN7rT4"}, ["Zq9xV2mN7rT4"],
+])
+@pytest.mark.parametrize("as_candidate", [False, True])
+def test_an_unsafe_build_value_is_dropped(tmp_path, value, as_candidate):
+    item = (field("candidate", candidates=[{"value": value, "evidence": []}]) if as_candidate else field("confirmed", value))
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=item))
+    assert "Zq9xV2mN7rT4" not in str(result) and "/private/x" not in str(result) and "someone" not in str(result)
+    assert (result["fields"]["build_command"]["status"], result["run_status"]) == ("unknown", "partial_failure")
+
+
+@pytest.mark.parametrize("value", ["npm run build", "./gradlew build -x test", "pip install -r requirements.txt"])
+def test_an_ordinary_build_command_is_kept(tmp_path, value):
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
+    assert result["fields"]["build_command"]["value"] == value
+
+
+def test_environment_names_that_mention_secrets_are_kept_but_values_are_not(tmp_path):
+    def inspect(_root):
+        return {"fields": {"env_names": field("confirmed", ["DB_PASSWORD", "API_TOKEN"]),
+                           "db_candidates": field("confirmed", candidates=[{"value": "mysql", "evidence": []}])}, "errors": []}
+
+    fields, errors = run_part(inspect, _root(tmp_path), ("env_names", "db_candidates"), "env_analysis_failed")
+    assert fields["env_names"]["value"] == ["DB_PASSWORD", "API_TOKEN"] and not errors
+    assert [c["value"] for c in fields["db_candidates"]["candidates"]] == ["mysql"]
+
+    def leaky(_root):
+        return {"fields": {"env_names": field("confirmed", ["DB_PASSWORD=Zq9xV2mN7rT4"]),
+                           "db_candidates": field("candidate", candidates=[{"value": "mysql://u:Zq9xV2mN7rT4@h/d"}])}}
+
+    fields, errors = run_part(leaky, _root(tmp_path), ("env_names", "db_candidates"), "env_analysis_failed")
+    assert "Zq9xV2mN7rT4" not in str(fields) and errors

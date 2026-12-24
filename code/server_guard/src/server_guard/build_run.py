@@ -15,29 +15,65 @@ from typing import Any
 
 from .analyzer_rules import is_link_or_reparse_point
 from .build_run_mock import TOOL
-from .poc_fields import STATUSES, field
-from .start_command import analyze_start_command
+from .poc_fields import SET_FIELDS, STATUSES, field
+from .start_command import analyze_start_command, has_secret_sign
 
 BUILD_FIELDS = ("build_tool", "build_command")
 _CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 __all__ = ["BUILD_FIELDS", "TOOL", "analyze_build_run", "run_part"]
 
 
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.+-]{0,99}")
+# 절대 경로·홈 경로·드라이브 경로. 플래그에 붙은 로컬 경로(`-I/home/…`)도 잡는다.
+_LOCAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>])(?:/|~|\\|[A-Za-z]:[\\/])|/(?:Users|home|root|private|var/folders)/|[A-Za-z]:\\")
+_MAX_ITEMS = 100
+
+
 def _relative(path: Any) -> str | None:
-    if not isinstance(path, str) or os.path.isabs(path) or re.match(r"^[A-Za-z]:|^\\\\", path) or ".." in Path(path).parts:
+    if not isinstance(path, str) or os.path.isabs(path) or path.startswith(("~", "\\")) or _LOCAL_PATH.search(path) or ".." in Path(path).parts:
         return None
     return path
 
 
-def _clean_field(item: Any) -> dict[str, Any] | None:
-    """약속한 키만 옮긴다. 상태가 모르는 값이면 None."""
+def _name(value: Any) -> bool:
+    return isinstance(value, str) and _NAME.fullmatch(value) is not None
+
+
+def _text(value: Any) -> bool:
+    return (isinstance(value, str) and 0 < len(value.strip()) <= 200 and value.isprintable()
+            and not _LOCAL_PATH.search(value) and not has_secret_sign(value.split()))
+
+
+def _safe(name: str, value: Any) -> bool:
+    """후보 하나의 값이 결과에 실어도 되는 모양인지. 집합 필드의 후보는 이름 하나다."""
+    return _text(value) if name == "build_command" else _name(value)
+
+
+def _proof(items: Any) -> list[dict[str, Any]]:
+    return [{"path": path, "line_start": e["line_start"], "line_end": e["line_end"]}
+            for e in items or [] if isinstance(e, dict) and (path := _relative(e.get("path"))) is not None
+            and type(e.get("line_start")) is int and type(e.get("line_end")) is int]
+
+
+def _clean_field(name: str, item: Any) -> dict[str, Any] | None:
+    """약속한 키만 새로 만든다. 상태가 모르는 값이거나 값·후보의 모양이 틀리면 None."""
     if not isinstance(item, dict) or item.get("status") not in STATUSES:
         return None
-    proof = [{"path": path, "line_start": e["line_start"], "line_end": e["line_end"]}
-             for e in item.get("evidence") or [] if isinstance(e, dict) and (path := _relative(e.get("path"))) is not None
-             and type(e.get("line_start")) is int and type(e.get("line_end")) is int]
+    value, options = item.get("value"), item.get("candidates") or []
+    if not isinstance(options, list) or len(options) > _MAX_ITEMS or not all(isinstance(o, dict) and _safe(name, o.get("value")) for o in options):
+        return None
+    if value is not None:
+        if name in SET_FIELDS:
+            if not (isinstance(value, list) and len(value) <= _MAX_ITEMS and all(map(_name, value))):
+                return None
+            value = list(value)
+        elif not _safe(name, value):
+            return None
+    elif item["status"] == "confirmed" and not (name in SET_FIELDS and options):
+        return None
     reason = item.get("reason")
-    return field(item["status"], item.get("value"), proof, item.get("candidates") or [],
+    return field(item["status"], value, _proof(item.get("evidence")),
+                 [{"value": o["value"], "evidence": _proof(o.get("evidence"))} for o in options],
                  reason if isinstance(reason, str) and _CODE.match(reason) else None)
 
 
@@ -48,7 +84,7 @@ def run_part(part: Callable[[Path], dict[str, Any]] | None, root: Path, names: t
         return {name: field("unknown", reason="not_implemented") for name in names}, []
     try:
         result = part(root)
-        fields = {name: _clean_field(result["fields"].get(name)) for name in names}
+        fields = {name: _clean_field(name, result["fields"].get(name)) for name in names}
         errors = [{"code": e["code"] if _CODE.match(str(e.get("code", ""))) else failure, "path": _relative(e.get("path"))}
                   for e in result.get("errors") or []]
     except Exception:                                    # 다른 분석의 결과는 남긴다. 예외 문구에는 경로·값이 섞일 수 있어 버린다

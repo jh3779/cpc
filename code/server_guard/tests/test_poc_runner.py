@@ -306,3 +306,22 @@ def test_mixed_runtimes_do_not_confirm_language_or_framework(tmp_path, files):
         (root / name).write_text(text, encoding="utf-8")
     fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
     assert all(fields[name]["status"] != "confirmed" for name in ("is_server", "language", "framework")), fields
+
+
+def test_arm1_does_not_count_another_runs_requests_in_a_shared_audit_file(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = _real_chat(tmp_path, monkeypatch)
+    other = llm_arm.Chat("not-a-key", "m", audit_path=chat.audit_path, max_calls=10)
+    send, started = llm_arm._open, []
+
+    def interleaved(request, timeout):
+        if not started:                                  # 내 요청이 나가 있는 동안 다른 실행이 같은 프롬프트를 보낸다
+            started.append(True)
+            other.json_call(json.loads(request.data)["messages"][0]["content"])
+        return send(request, timeout)
+
+    monkeypatch.setattr(llm_arm, "_open", interleaved)
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert (record["usage"]["calls"], record["usage"]["input_tokens"], len(record["llm_calls"])) == (1, 10, 1)

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import json
 import os
 import re
@@ -295,17 +294,22 @@ def _audit_end(chat: Any) -> int:
     return os.path.getsize(path) if path and os.path.exists(path) else 0
 
 
-def _attempts(chat: Any, offset: int, succeeded: int, prompt: str) -> tuple[list[dict[str, Any]], bool]:
+def _attempts(chat: Any, offset: int, succeeded: int, reserved: int) -> tuple[list[dict[str, Any]], bool]:
     """(이번 호출의 요청 목록, 요청 수를 셀 수 있었는지). 감사 기록이 있으면 재시도·실패까지 예약 줄에서 센다.
 
-    감사 기록이 없으면 `Chat`은 성공한 응답만 들고 있어 재시도 횟수를 알 수 없다."""
-    path = getattr(chat, "audit_path", None)
-    sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    try:
-        with open(path, "rb") as handle:                                        # type: ignore[arg-type]
-            handle.seek(offset)
-            lines = handle.read().decode("utf-8", errors="replace").splitlines()
-    except (OSError, TypeError):
+    감사 파일은 여러 실행이 함께 쓸 수 있으므로 `Chat`이 이번에 예약한 `call_id`의 줄만 모은다.
+    감사 기록이 없거나 `call_id`를 알 수 없으면 `Chat`은 성공한 응답만 들고 있어 재시도 횟수를 알 수 없다."""
+    path, ids = getattr(chat, "audit_path", None), getattr(chat, "call_ids", None)
+    mine = set(ids[reserved:]) if isinstance(ids, list) else None
+    lines = None
+    if mine is not None:
+        try:
+            with open(path, "rb") as handle:                                    # type: ignore[arg-type]
+                handle.seek(offset)
+                lines = handle.read().decode("utf-8", errors="replace").splitlines()
+        except (OSError, TypeError):
+            pass
+    if lines is None:
         return [{"role": None, "status": "ok", **{key: e.get(key) for key in _META_KEYS}}
                 for e in getattr(chat, "record", [])[succeeded:]], False
     found: dict[str, dict[str, Any]] = {}
@@ -314,7 +318,7 @@ def _attempts(chat: Any, offset: int, succeeded: int, prompt: str) -> tuple[list
             row = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if not isinstance(row, dict) or row.get("prompt_sha256") != sha or not isinstance(row.get("call_id"), str):
+        if not isinstance(row, dict) or not isinstance(row.get("call_id"), str) or row["call_id"] not in mine:
             continue
         entry = found.setdefault(row["call_id"], {"role": None, "status": "error", **dict.fromkeys(_META_KEYS)})
         entry.update({key: row[key] for key in _META_KEYS if row.get(key) is not None})
@@ -354,6 +358,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         return record
     prompt = _prompt(targets, sent)
     before, offset = len(getattr(chat, "record", [])), _audit_end(chat)
+    reserved = len(getattr(chat, "call_ids", []))
     failure, stop = None, "error"
 
     def call() -> Any:
@@ -367,7 +372,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         return None
 
     reply, measurements = measure(call)
-    entries, counted = _attempts(chat, offset, before, prompt)
+    entries, counted = _attempts(chat, offset, before, reserved)
     record["llm_calls"] = entries
     record["usage"] = _usage(entries, counted)
     for key in ("elapsed_ms", "cpu_ms"):

@@ -35,7 +35,11 @@ _FOLLOWED_STARTS = (["npm", "start"], ["npm", "run", "start"], ["yarn", "start"]
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
 # 셸 명령의 프로그램 자리에 오면 그 단어가 띄우는 것이 아닌 말(내장 명령·예약어).
 _NOT_A_PROGRAM = frozenset({"exec", "!", "time", "command", "builtin", "eval", "cd", "export", "source", ".", "set", "unset",
-                            "umask", "ulimit", "trap", "if", "for", "while", "until", "case", "{", "}"})
+                            "umask", "ulimit", "trap", "if", "for", "while", "until", "case", "{", "}",
+                            "read", "readonly", "wait", "exit", "return", "break", "continue", "shift", "getopts", "local",
+                            "alias", "unalias", "hash", "type", "pwd", "times", "kill", "jobs", "fg", "bg", "let", "declare",
+                            "typeset", "shopt", "enable", "logout", ":", "true", "false", "echo", "printf", "test", "[", "[[",
+                            "then", "else", "elif", "fi", "do", "done", "esac", "select", "function", "coproc", "in"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
 _HEREDOC = re.compile(r"<<(-?)\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)

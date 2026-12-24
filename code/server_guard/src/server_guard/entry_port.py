@@ -15,6 +15,7 @@ analyze_entry_port(service_root, start_field) -> {"fields": {"entry", "port"}, "
 from __future__ import annotations
 
 import ast
+import fnmatch
 import json
 import os
 import posixpath
@@ -253,8 +254,19 @@ def _within(path: str, base: str) -> bool:
     return path == base or path.startswith(base.rstrip("/") + "/")
 
 
-def _paths_preserved(reader: _Reader) -> bool:
-    """마지막 단계의 작업 폴더에서 본 상대 경로가 저장소의 상대 경로와 같은지. 확인하지 못하는 복사가 있으면 거짓."""
+def _covers(root: Path, relative: str, target: str) -> bool:
+    """복사 원본 `relative`가 저장소의 파일 `target`을 담는지."""
+    if relative == ".":
+        return True
+    if any(mark in relative for mark in "*?["):
+        return posixpath.dirname(relative) == posixpath.dirname(target) and fnmatch.fnmatchcase(
+            posixpath.basename(target), posixpath.basename(relative))
+    return _within(target, relative) if (root / relative).is_dir() else target == relative
+
+
+def _paths_preserved(reader: _Reader, wanted: str) -> bool:
+    """마지막 단계의 작업 폴더에서 본 상대 경로가 저장소의 상대 경로와 같고, 파일 `wanted`를 복사해 넣는 줄이 있는지.
+    확인하지 못하는 복사가 있거나 넣는 줄이 없으면(파일이 기반 이미지의 것일 수 있다) 거짓."""
     text = reader.read("Dockerfile")
     if text is None:
         return True
@@ -271,6 +283,7 @@ def _paths_preserved(reader: _Reader) -> bool:
             target = posixpath.normpath(posixpath.join(workdir, parts[-1]))
             directory = parts[-1].endswith("/") or parts[-1] == "."
             copies += [(staged, source, target, directory) for source in parts[:-1]]
+    covered = False
     for staged, source, target, directory in copies:
         if not (_within(target, workdir) or _within(workdir, target)):
             continue                                                    # 작업 폴더와 상관없는 곳으로 가는 복사
@@ -293,7 +306,8 @@ def _paths_preserved(reader: _Reader) -> bool:
             expected = [at(posixpath.dirname(relative))] if directory else [at(relative)]
         if target not in expected:
             return False
-    return True
+        covered = covered or bool(wanted) and _covers(reader.root, relative, posixpath.normpath(wanted))
+    return covered
 
 
 def _unverified(item: dict[str, Any]) -> dict[str, Any]:
@@ -337,6 +351,22 @@ def _js_value(expression: str, original: str, proof: list) -> Finding:
     return "dynamic", None, proof
 
 
+def _destructured(code: str, word: str) -> bool:
+    """`({port} = c)`·`[port] = a`·`for ({port} of x)`처럼 묶음 모양의 왼쪽에 이름이 있는지. `a[port] =`(원소 쓰기)는 아니다."""
+    for close in re.finditer(r"[}\]]\s*(?:=(?![=>])|(?:of|in)(?![\w$]))", code):
+        depth, start = 0, close.start()
+        while start >= 0:
+            depth += {"}": 1, "]": 1, "{": -1, "[": -1}.get(code[start], 0)
+            if depth == 0:
+                break
+            start -= 1
+        if start < 0 or (code[start] == "[" and start and (code[start - 1].isalnum() or code[start - 1] in "_$)]")):
+            continue
+        if re.search(word, code[start:close.start() + 1]):
+            return True
+    return False
+
+
 def _js_declaration(code: str, name: str, used_at: int) -> re.Match | None:
     """`name`이 파일에서 선언 한 번으로만 묶이고 그 선언이 쓰는 자리에서 보일 때만 그 선언. 애매하면 None."""
     escaped = re.escape(name)
@@ -348,7 +378,7 @@ def _js_declaration(code: str, name: str, used_at: int) -> re.Match | None:
         rf"\bfunction\b[^(]*\([^)]*{word}", rf"\bfor\s*\([^)]*{word}\s+(?:of|in)\b", rf"\bimport\s+{word}",
         rf"\b(?:const|let|var|import)\s*[\{{\[][^=;]*{word}", rf"\b(?:const|let|var)\b[^=;\n]*,\s*{word}",
     )
-    if len(declarations) != 1 or len(writes) != 1 or any(re.search(pattern, code) for pattern in other_bindings):
+    if len(declarations) != 1 or len(writes) != 1 or _destructured(code, word) or any(re.search(pattern, code) for pattern in other_bindings):
         return None
     for call in re.finditer(rf"(?<![\w$])([A-Za-z_$][\w$]*)\s*\(([^()]*{word}[^()]*)\)\s*\{{", code):   # 메서드·catch의 매개변수
         if call.group(1) not in ("if", "while", "switch", "for"):
@@ -604,12 +634,12 @@ def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) ->
 
     conditions = ([start_field["value"].get("condition")] if start_field["status"] == "confirmed"
                   else [c.get("condition") for c in start_field["candidates"] if "argv" in c])
-    preserved = _paths_preserved(reader)
     entries, ports = [], []
     for (argv, proof), condition in zip(commands, conditions):
         entry, source = _entry(reader, argv, list(proof))
         in_container = condition == "docker" or any(item["path"].endswith("Dockerfile") for item in proof)
-        remapped = not preserved and in_container and _command_shape(argv)[0] != "java"   # Spring 진입점은 경로로 찾지 않는다
+        wanted = source or (entry["evidence"][-1]["path"] if entry["status"] == "confirmed" else "")   # 모듈 진입점은 마지막 근거가 그 파일이다
+        remapped = in_container and _command_shape(argv)[0] != "java" and not _paths_preserved(reader, wanted)   # Spring 진입점은 경로로 찾지 않는다
         entries.append(_unverified(entry) if remapped else entry)
         ports.append(_port(reader, argv, list(proof), source, remapped))
     if len(commands) == 1 and settled:
