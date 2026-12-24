@@ -9,7 +9,9 @@ from .natural_language_budget import BudgetDenied, ModelBudget, Reservation
 
 
 class ScopedBudget:
-    def __init__(self, path, stores, limits):
+    def __init__(self, path, stores, limits, *, read_usage=None):
+        # 운영자는 동일한 원장의 검증된 읽기 경로만 주입한다. 미연결 상태에서 중복은 계속 보류한다.
+        self.read_usage = read_usage
         self.path, self.stores, self.limits = path, stores, limits
         with closing(sqlite3.connect(path)) as db:
             db.executescript("""
@@ -86,6 +88,28 @@ class ScopedBudget:
                                   (job,)).rowcount:
                         db.execute("DELETE FROM budget_slots WHERE job=?", (job,))
 
+    def _matches_usage(self, scope, reservation, inputs, outputs):
+        """읽기 계약은 (범위, UTC 날짜, 작업 ID)에 묶인 영수증과 동일한 세 키를 돌려준다."""
+        if self.read_usage is None:
+            return False
+        key = (scope, reservation.utc_day.isoformat(), reservation.request_id)
+        try:
+            returned_key, row = self.read_usage(*key)
+        except Exception:
+            return False
+        if type(returned_key) is not tuple or returned_key != key or type(row) is not dict:
+            return False
+        usage = row.get("usage")
+        if (type(usage) is not dict or type(usage.get("input_tokens")) is not int
+                or type(usage.get("output_tokens")) is not int or row.get("dispatched") is not True):
+            return False
+        return row == {
+            "cost": str(reservation.maximum_cost_usd), "dispatched": True,
+            "usage": {"model": reservation.model, "pricing_version": reservation.policy.pricing_version,
+                      "input_tokens": inputs, "output_tokens": outputs,
+                      "calculated_cost_usd": str(reservation.policy.cost_usd(inputs, outputs))},
+        }
+
     def reconcile(self, job):
         """저장한 사용량으로 누락 범위만 정산한다. 응답 없는 작업은 재전송도 해제도 하지 않는다."""
         try:
@@ -109,8 +133,10 @@ class ScopedBudget:
                     try:
                         self.stores[scope].record_usage(reservation, input_tokens=inputs, output_tokens=outputs,
                                                         calculated_cost_usd=policy.cost_usd(inputs, outputs))
-                    except (BudgetDenied, OSError):
-                        # 이미 기록했는지 알 수 없는 범위는 자동 완료로 간주하지 않는다.
+                    except BudgetDenied as exc:
+                        if exc.reason != "duplicate" or not self._matches_usage(scope, reservation, inputs, outputs):
+                            return False
+                    except OSError:
                         return False
                     db.execute("INSERT INTO budget_recorded VALUES(?,?)", (scope, job))
                 db.execute("UPDATE budget_jobs SET state='recorded' WHERE job=?", (job,))
