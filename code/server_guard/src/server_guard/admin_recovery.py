@@ -162,7 +162,8 @@ def verify_admin_history(events, org, team, *, read_head, source_ref, resolve_ta
         target = candidates[0]
         if (type(target) is not AdminTarget or target.head != expected or target.active is not True
                 or type(target.head.generation) is not int or type(target.head.membership_version) is not int
-                or type(target.member) is not str or not target.member.strip() or target.member in _RESERVED_IDS):
+                or type(target.member) is not str or not target.member or target.member != target.member.strip()
+                or target.member in _RESERVED_IDS):
             raise ValueError("unverified membership")
         return target
 
