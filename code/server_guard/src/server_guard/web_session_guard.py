@@ -34,7 +34,8 @@ ENV_DB = "SERVER_GUARD_SESSION_GUARD_DB"
 ENV_LIMITS = "SERVER_GUARD_WEB_LIMITS"
 ENV_MAX_AGE = "SERVER_GUARD_SESSION_MAX_SECONDS"
 CALLBACK = "/api/auth/callback"
-UNGUARDED = frozenset({"/api/health", "/api/auth/me", "/api/auth/logout"})
+LOGIN_STATE = "/api/auth/me"
+UNGUARDED = frozenset({"/api/health", LOGIN_STATE, "/api/auth/logout"})
 RESPONSE_LIMIT = 8 * 1024 * 1024
 BODY_BYTES = 1024 * 1024                                            # 분류 한도가 없는 경로의 본문 상한
 BODY_SECONDS = 60
@@ -200,9 +201,26 @@ class SessionGuard:
         if user is not None:
             self.bindings.add(token, user.github_id, self.guard.epoch(user.github_id), self.guard.clock())
 
+    def _stale(self, bound):
+        """적힌 세대가 없거나 수명이 지난 세션 — 다시 로그인한다."""
+        return bound is None or self.guard.clock() - bound[2] >= self.max_age
+
+    async def _login_state(self, scope, receive, send):
+        """화면이 로그인 여부를 묻는 곳. 보호 API가 거절할 세션은 로그인하지 않은 것으로 답해야 로그인 버튼이 남는다."""
+        token = _cookie(scope)
+        try:
+            user = self.auth.user_for(token) if token else None
+            bound = self.bindings.get(token) if user else None
+            refused = user is None or self._stale(bound) or bound[0] != user.github_id or bound[1] != self.guard.epoch(bound[0])
+        except (AuthStoreError, sqlite3.Error):
+            return await _answer(send, "session", 503, "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
+        await self.app(_without_cookie(scope) if refused else scope, receive, send)
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] == "OPTIONS":
             return await self.app(scope, receive, send)
+        if scope["path"].rstrip("/") == LOGIN_STATE:
+            return await self._login_state(scope, receive, send)
         group = self.group(scope["path"].rstrip("/"))
         if group is None:
             return await self.app(scope, receive, send)
@@ -215,14 +233,17 @@ class SessionGuard:
                 return await _answer(send, group, 503, "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
             if user is None:
                 # 지금 계약대로 앱이 401을 답한다. 가드가 확인하지 못한 쿠키는 앱에 넘기지 않는다.
-                bare = [(k, v) for k, v in scope["headers"] if k.lower() != b"cookie"]
-                return await self.app(dict(scope, headers=bare), receive, send)
-            if bound is None or self.guard.clock() - bound[2] >= self.max_age:   # 수명이 지난 세션도 다시 로그인
+                return await self.app(_without_cookie(scope), receive, send)
+            if self._stale(bound):
                 return await _answer(send, group, 401, "다시 로그인해 주세요.")
 
         async def paced(message):                                  # 읽지 않는 클라이언트가 공개 잠금을 붙잡지 못한다
             await asyncio.wait_for(send(message), SEND_SECONDS)
         await self.guarded(scope, receive, paced)
+
+
+def _without_cookie(scope):
+    return dict(scope, headers=[(k, v) for k, v in scope["headers"] if k.lower() != b"cookie"])
 
 
 def _replay(body, receive):
