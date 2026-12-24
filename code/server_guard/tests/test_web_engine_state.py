@@ -145,6 +145,34 @@ def test_the_other_mode_claiming_in_the_middle_of_a_start_refuses_the_late_one(t
         make_backend(settings) if first == "engine" else prepare_state_dir(settings)
 
 
+@pytest.mark.parametrize("failing", ["folder", "parent"])
+@pytest.mark.parametrize("mode", ["engine", "aws"])
+def test_nothing_is_opened_until_the_owner_mark_is_on_disk(tmp_path, monkeypatch, mode, failing):
+    """불변 조건: 주인 표시가 디스크에 확정되기 전에는 기록 파일을 열지 않는다 — 표시만 사라지면 다른 모드가 그 기록을 연다."""
+    state, real = tmp_path / "new" / "state", engine_state._sync_dir
+    broken = state if failing == "folder" else state.parent.parent          # parent: 새로 만든 폴더 항목을 담은 상위
+
+    def sync(directory):
+        if directory == broken:
+            raise OSError("fsync failed")
+        real(directory)
+
+    monkeypatch.setattr(engine_state, "_sync_dir", sync)
+    settings = {**ENGINE, ENV_WEB_STATE_DIR: str(state)}
+    with pytest.raises(WebBackendConfigError):
+        make_backend(settings) if mode == "engine" else prepare_state_dir(settings)
+    assert not [p.name for p in state.iterdir() if p.name.endswith(".json") or p.name.endswith(".jsonl")]
+
+
+def test_a_late_starter_also_waits_for_the_mark_to_be_on_disk(tmp_path, monkeypatch):
+    """표시를 먼저 붙인 쪽이 동기화하기 전에 온 두 번째 시작도, 스스로 동기화한 뒤에만 연다."""
+    make_backend(env(tmp_path))
+    synced = []
+    monkeypatch.setattr(engine_state, "_sync_dir", synced.append)
+    make_backend(env(tmp_path))
+    assert tmp_path / "state" in synced and tmp_path in synced
+
+
 def _start_together(mode, folders, barrier, results):
     for folder in folders:
         barrier.wait(30)
