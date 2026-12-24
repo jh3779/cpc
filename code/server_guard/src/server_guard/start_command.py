@@ -37,7 +37,9 @@ _HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
 SENSITIVE_PATTERN = r"(?:secret|token|pass|pwd|key|auth|cred|cookie|session|sig)"
 _SENSITIVE = re.compile(SENSITIVE_PATTERN, re.I)
 _AUTH_SCHEME = re.compile(r"(?i)(?:^|[\s=:\"'])(?:bearer|basic)(?![a-z])")
-_SENSITIVE_WORD = re.compile(r"(?i)[\"']?(?:authorization|password|passwd|pass|token|secret|api[_-]?key)[\"']?:?")
+_SENSITIVE_WORD = re.compile(r"(?i)[\"']?(?:[a-z0-9]+[-_])*"                  # `Proxy-Authorization`·`X-API-Key`처럼 홀로 선 이름
+                             r"(?:authorization|cookie|api[-_]?key|token|secret|password|passwd|pass)[\"']?:?")
+_HEADER_OPTIONS = frozenset({"-H", "--header"})
 _URL_USERINFO = re.compile(r"://\S*@")
 _APP_TARGET = re.compile(r"[A-Za-z_][\w.]*:(?:app|application|api|asgi|wsgi|server|main|create_app)(?:\(\))?")
 
@@ -210,24 +212,14 @@ def _package_script(root: Path, errors: list[dict[str, Any]]) -> _Found | None:
     return _Found(argv, (evidence("package.json", _script_line(text)),))
 
 
-def _expects_value(token: str) -> bool:
-    """값이 다음 인자에 오는 모양인지: 비밀 이름의 플래그(`--password`·`--Jwt:Secret`), `이름=`·`이름:`, `Bearer`·`Authorization`."""
-    if _VALUE_FOLLOWS.fullmatch(token):
-        return True
-    name = _SECRET_NAME.search(token)
-    if not name:
-        return False
-    if token.endswith(("=", ":")):
-        return True
-    return token.startswith("-") and "=" not in token[name.end():]      # `:`는 이름의 일부일 수 있다
-
-
 def has_secret_sign(argv: list[str]) -> bool:
     """인자에 비밀값의 흔적(값 모양·URL 사용자 정보·인증 방식·비밀 이름이 붙은 플래그·대입·헤더)이 있는지.
 
     이름 없는 값(`-p <값>` 같은 한 글자 옵션, 위치 인자)은 알아볼 수 없다.
     """
-    for token in argv:
+    for previous, token in zip(["", *argv], argv):
+        if previous in _HEADER_OPTIONS and _SENSITIVE.search(token):
+            return True
         if SECRET_VALUE.search(token) or _URL_USERINFO.search(token) or _AUTH_SCHEME.search(token) or _SENSITIVE_WORD.fullmatch(token):
             return True
         marked = token.startswith("-") or any(c in "=:" or c.isspace() for c in token)

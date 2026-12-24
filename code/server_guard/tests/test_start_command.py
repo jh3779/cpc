@@ -296,6 +296,11 @@ def test_secret_shapes_in_names_headers_and_urls_are_masked(tmp_path, argv):
     ["node", "s.js", "--url=https://abc123secretvalue:x-oauth-basic@host/x"],
     ["node", "s.js", "--header=Bearer", "abc123secretvalue"],
     ["node", "s.js", "-H", "Authorization:Bearer", "abc123secretvalue"],
+    ["node", "s.js", "-H", "Proxy-Authorization", "abc123secretvalue"],
+    ["node", "s.js", "Set-Cookie", "abc123secretvalue"],
+    ["node", "s.js", "X-API-Key", "abc123secretvalue"],
+    ["node", "s.js", "X-Auth-Token", "abc123secretvalue"],
+    ["node", "s.js", "--header", "My-Session", "abc123secretvalue"],
 ])
 def test_a_command_with_any_secret_sign_is_withheld(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
