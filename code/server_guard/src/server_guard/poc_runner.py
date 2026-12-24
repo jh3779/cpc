@@ -5,7 +5,7 @@ run_arm1(record0, case_root, chat) -> record      record0은 바꾸지 않는다
 write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 있으면 FileExistsError
 
 - 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. 근거가 **보낸 파일의 실제 줄**이 아니면 버린다.
-- 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄과 그에 딸린 값 줄을 통째로 가린 뒤 보낸다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
+- 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄은 통째로 가려 보내고, 그 값이 여러 줄일 수 있는 파일은 보내지 않는다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
 
 실행(0안만): PYTHONPATH=src python -m server_guard.poc_runner --case 01 --case-root <폴더> --commit <SHA> --out <폴더>
 """
@@ -36,7 +36,9 @@ _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.to
                  "build.gradle.kts", "src/main/resources/application.properties", "src/main/resources/application.yml")
 # 보낼 파일은 모양별로 가리지 않고 줄째 가린다(더 가려도 잃는 것은 LLM의 정보뿐이다).
 _SENSITIVE_LINE = re.compile(r"(?i)secret|token|pass|pwd|key|auth|cred|cookie|session|signature|sig=|bearer|basic\s|://[^/\s\"']*@")
-_OPENS_VALUE = ("=", ":", "(", "{", "[", ">", "|", "\\", ",", "-", "+")       # 값이 다음 줄에 올 수 있는 줄 끝
+_OPEN_END = ("=", ":", "(", "{", "[", "|", "\\", ",", "-", "+")              # 줄이 이렇게 끝나면 값이 다음 줄로 이어질 수 있다
+_JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|true|false|null)\s*,')
+_VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
 Part = Callable[[Path], dict[str, Any]]
@@ -123,34 +125,42 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, build: Part | 
 
 
 # ---- 1안 ----
-def _masked(text: str) -> str:
-    """보내기 전에 가린다. 줄 수는 바꾸지 않는다(근거 줄 번호가 원본과 같아야 한다).
+def _may_continue(line: str, following: str | None) -> bool:
+    """이 줄의 값이 이 줄에서 끝나지 않을 조짐. 애매하면 참이다."""
+    stripped = line.rstrip()
+    if following is not None and len(following) - len(following.lstrip()) > len(line) - len(line.lstrip()):
+        return True
+    if stripped.endswith(_OPEN_END) and not _JSON_PAIR.fullmatch(stripped):
+        return True
+    if stripped.endswith(">") and "</" not in stripped and not stripped.endswith("/>"):
+        return True
+    if any(stripped.count(mark) % 2 for mark in ('\"""', "'''", '"', "'")):
+        return True
+    return sum(map(stripped.count, "([{")) != sum(map(stripped.count, ")]}"))
 
-    비밀 이름이 있는 줄은 통째로 가리고, 그 줄이 값을 다음 줄로 넘기면 다음 줄과 더 깊이 들여쓴 줄들도 가린다.
-    이름 없이 적힌 값은 알아보지 못한다 — 실제 호출은 비밀값 없는 합성 프로젝트로 제한한다(D-032).
+
+def _masked(text: str) -> str:
+    """보내기 전에 가린다. 줄 수는 바꾸지 않는다(근거 줄 번호가 원본과 같아야 한다). 빈 문자열이면 그 파일은 보내지 않는다.
+
+    비밀 이름이 있는 줄은 통째로 가린다. 그 값이 다음 줄로 이어질 조짐이 있으면 어디서 끝나는지 따지지 않고 **파일 전체를
+    보내지 않는다**(잃는 것은 LLM의 정보뿐이다). 이름 없이 적힌 값은 알아보지 못한다 — 실제 호출은 비밀값 없는 합성
+    프로젝트로 제한한다(D-032).
     """
     lines = redact_secrets(text)[0].split("\n")
-    if len(lines) != len(text.split("\n")):              # 여러 줄짜리 키 블록을 가리면 줄이 줄어든다 — 그 파일은 보내지 않는다
+    if len(lines) != len(text.split("\n")):              # 여러 줄짜리 키 블록을 가리면 줄이 줄어든다
         return ""
-    out: list[str] = []
-    block: int | None = None                              # 이 들여쓰기보다 깊은 줄은 가린 이름에 딸린 값이다
-    pending = False
-    for line in lines:
-        indent = len(line) - len(line.lstrip())
-        named = bool(_SENSITIVE_LINE.search(line))
-        if not line.strip():
-            out.append(line)
+    filled = [n for n, line in enumerate(lines) if line.strip()]
+    hidden: set[int] = set()
+    for position, n in enumerate(filled):
+        if not _SENSITIVE_LINE.search(lines[n]):
             continue
-        if named or pending or (block is not None and indent > block):
-            out.append("<redacted>")
-            opens = line.rstrip().endswith(_OPENS_VALUE)
-            if named and opens:
-                block = indent if block is None else min(block, indent)
-            pending = opens
-        else:
-            out.append(line)
-            block = None
-    return "\n".join(out)
+        after = filled[position + 1] if position + 1 < len(filled) else None
+        if _may_continue(lines[n], None if after is None else lines[after]):
+            return ""
+        hidden.add(n)
+        neighbours = filled[max(position - 1, 0):position] + ([] if after is None else [after])
+        hidden.update(m for m in neighbours if _VALUE_LINE.search(lines[m]))
+    return "\n".join("<redacted>" if n in hidden else line for n, line in enumerate(lines))
 
 
 def _select(record: dict[str, Any], root: Path) -> dict[str, str]:

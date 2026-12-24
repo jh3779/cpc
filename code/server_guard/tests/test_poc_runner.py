@@ -142,6 +142,13 @@ def test_a_start_command_with_a_secret_sign_from_the_llm_is_rejected(tmp_path):
     ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nAPI_KEY = (\n    "abc123secretvalue"\n)\n'),
     ("src/main/resources/application.yml", "secrets:\n  db:\n    value: abc123secretvalue\n"),
     ("package.json", '{\n  "credentials": {\n    "a": "abc123secretvalue"\n  }\n}\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nSECRET_KEY = \"\"\"\nabc123secretvalue\n\"\"\"\n'),
+    ("src/main/resources/application.yml", "api_tokens:\n- abc123secretvalue\n"),
+    ("src/main/resources/application.yml", "password: |  # multi\n  abc123secretvalue\n"),
+    ("src/main/resources/application.yml", "- name: DB_PASSWORD\n  value: abc123secretvalue\n"),
+    ("src/main/resources/application.yml", "- value: abc123secretvalue\n  name: DB_PASSWORD\n"),
+    ("pom.xml", "<name>db.password</name>\n<value>abc123secretvalue</value>\n"),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\npassword = load(1,\n"abc123secretvalue")\n'),
 ])
 def test_values_around_a_secret_name_are_not_sent(tmp_path, name, text):
     root = _case(tmp_path)
@@ -150,7 +157,7 @@ def test_values_around_a_secret_name_are_not_sent(tmp_path, name, text):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     chat = FakeChat()
     poc_runner.run_arm1(base, root, chat)
-    assert f"=== {name} ===" in chat.prompts[0] and "abc123secretvalue" not in chat.prompts[0]
+    assert chat.prompts and "abc123secretvalue" not in chat.prompts[0]
 
 
 def test_masking_keeps_line_numbers_and_ordinary_lines(tmp_path):
@@ -160,3 +167,12 @@ def test_masking_keeps_line_numbers_and_ordinary_lines(tmp_path):
     chat = FakeChat()
     poc_runner.run_arm1(base, root, chat)
     assert "1: FROM python:3.12\n2: <redacted>\n3: EXPOSE 8000" in chat.prompts[0]
+
+
+def test_single_line_secrets_keep_the_rest_of_the_file(tmp_path):
+    root = _case(tmp_path)
+    (root / "package.json").write_text('{\n  "dependencies": {\n    "passport": "^0.7.0",\n    "express": "^5.0.0"\n  }\n}\n', encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    poc_runner.run_arm1(base, root, chat)
+    assert '3: <redacted>\n4:     "express": "^5.0.0"' in chat.prompts[0]
