@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import stat
 
+from .web_auth import restrict_demo_tools
 from .analyzer_rules import (
     ProjectProfile, MAX_FILES, MAX_FILE_BYTES,
     IGNORED_DIR_NAMES, is_secret_file, is_link_or_reparse_point,
@@ -353,7 +354,7 @@ def suggest_profile(project_dir: str | Path, rule_profile: ProjectProfile,
     secret-free synthetic projects and owner-operated calls.
     This function does not enforce that operational restriction.
     """
-    if os.getenv("SERVER_GUARD_WEB_AUTH") or os.getenv("SERVER_GUARD_WEB_PUBLIC_URL"):
+    if restrict_demo_tools():
         return SuggestionResult("service_disabled")
     baseline = profile_values(rule_profile)
     targets = tuple(select_unknown_fields(rule_profile))

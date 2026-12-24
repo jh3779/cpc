@@ -19,7 +19,6 @@ import secrets
 import threading
 import uuid
 from pathlib import Path
-import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -27,6 +26,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
+from .web_auth import restrict_demo_tools
 from .audit import AuditLog, FileAuditLog
 from .backup import BackupVerifier
 from .demo import build_world
@@ -394,7 +394,7 @@ def _register_approver_tools(session: GuardSession, approver_tool, ro: ToolAnnot
 def _check_role(role: str) -> None:
     if role not in ("agent", "approver", "all"):
         raise ValueError("unknown role")
-    if role != "agent" and (os.getenv("SERVER_GUARD_WEB_AUTH") or os.getenv("SERVER_GUARD_WEB_PUBLIC_URL")):
+    if role != "agent" and restrict_demo_tools():
         raise PermissionError("service allows only the agent role")
 
 

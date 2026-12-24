@@ -18,6 +18,7 @@ import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from .web_auth import restrict_demo_tools
 from .clock import SimClock
 from .detectors import Finding, find_idle_instances, find_leftovers, verify_evidence
 from .fake_cloud import FakeCloud
@@ -33,7 +34,7 @@ KEY_ENV = "OPENAI_API_KEY"
 def load_key() -> str:
     """키를 **환경 변수 OPENAI_API_KEY에서만** 읽는다(D-026·D-032: 키는 본인 로컬 환경 변수에만 두고 파일을 읽지도 만들지도 않는다 — K-16).
     파일 경로를 받는 입력은 없다. 키 값은 오류 문구에도 쓰지 않는다."""
-    if os.getenv("SERVER_GUARD_WEB_AUTH") or os.getenv("SERVER_GUARD_WEB_PUBLIC_URL"):
+    if restrict_demo_tools():
         raise PermissionError("local experiment disabled on service")
     key = os.environ.get(KEY_ENV, "").strip().strip("\"'")
     if key:
@@ -183,7 +184,7 @@ class Chat:
     감사 기록이 없으면 상한은 이 프로세스 안에서만 센다."""
 
     def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None) -> None:
-        if os.getenv("SERVER_GUARD_WEB_AUTH") or os.getenv("SERVER_GUARD_WEB_PUBLIC_URL"):
+        if restrict_demo_tools():
             raise PermissionError("local experiment disabled on service")
         self._key, self.model, self.calls, self.record = key, model, 0, []
         self.max_calls = _max_calls(max_calls)
