@@ -191,6 +191,15 @@ def test_two_plans_do_not_share_the_per_check_limit(tmp_path):
     assert backend.cleanup.session("b").backup == "done"
 
 
+def test_a_new_mock_world_after_a_restart_can_be_checked_again(tmp_path):
+    """모의 자원 ID는 재시작하면 같은 번호에서 다시 시작한다 — 지난 실행의 검사별 상한이 새 세계의 검사를 막으면 안 된다."""
+    for _ in range(3):
+        backend = make_backend(env(tmp_path, check="content"), restore_port_factory=Ports())
+        backup(backend, "p")
+        assert backend.cleanup.session("p").backup == "done"
+    assert (tmp_path / "state" / "web_content_ledger.json").read_text().count('"CreateVolume"') == 3      # 하루 상한은 계속 함께 센다
+
+
 def test_changed_backup_evidence_holds_the_delete(tmp_path):
     backend = make_backend(env(tmp_path, check="content"), restore_port_factory=Ports())
     backup(backend, "p")
