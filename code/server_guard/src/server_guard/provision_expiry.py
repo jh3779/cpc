@@ -52,15 +52,18 @@ def _server_item(cloud: Any, f: Finding) -> Item:
     return Item(f.resource_id, f.kind, "cleanup", action, EXPIRED_REASON, f.evidence)
 
 
-def _held_by_a_kept_server(cloud: Any, volume_id: str, items: list[Item]) -> bool:
-    """이 볼륨이 이번 실행에서 중지만 하거나 묻기만 하는 만료 서버에 붙어 있는가(그러면 지울 수 없다). 읽지 못하면 아니라고 두고 파이프라인·게이트가 판정한다."""
-    kept = {i.resource_id for i in items if i.kind == "instance" and i.action != "delete"}
-    if not kept:
-        return False
+def _volume_hold(cloud: Any, volume_id: str, items: list[Item]) -> str | None:
+    """같은 작업에서 먼저 없앨 서버만 예외로 둔다. 실행 시 게이트는 분리 여부를 다시 확인한다."""
     try:
-        return cloud.get(volume_id).attached_to in kept
+        volume = cloud.get(volume_id)
     except CloudError:
-        return False
+        return "expired_volume_unverified"
+    if volume.attached_to is None:
+        return None if volume.state == "available" else "expired_volume_unverified"
+    if volume.state == "in-use" and any(i.kind == "instance" and i.action == "delete"
+                                         and i.resource_id == volume.attached_to for i in items):
+        return None
+    return "expired_volume_attached"
 
 
 class ExpiryProposer:
@@ -76,8 +79,8 @@ class ExpiryProposer:
                 out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_function_manual", f.evidence))
             elif f.kind == "instance":
                 out.append(_server_item(cloud, f))
-            elif f.kind == "volume" and _held_by_a_kept_server(cloud, f.resource_id, out):   # 서버가 먼저 정렬되므로 `out`에 서버 판단이 모두 있다
-                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_volume_attached", f.evidence))
+            elif f.kind == "volume" and (hold := _volume_hold(cloud, f.resource_id, out)):   # 서버가 먼저 정렬되므로 `out`에 서버 판단이 모두 있다
+                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", hold, f.evidence))
             else:
                 out.append(Item(f.resource_id, f.kind, "cleanup", "delete", EXPIRED_REASON, f.evidence))
         if unchecked:                                  # DB를 못 읽었다 — 조용히 빼지 않고 알림 항목으로 남긴다(자원을 건드리지 않는다, `warn`은 알리기만 한다)
