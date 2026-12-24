@@ -4,10 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any
+from typing import Any, Callable
 
 from .backup import BackupVerifier, DbBackupVerifier
 from .model import DbInstance, Instance, InstanceProfile, LogGroup, Role, SecurityGroup, Volume, restore_depth_ok
+from .permit import Permit, PermitKind, PermitStore
 from .port import AccessDenied, AmbiguousResource, CloudError, CloudTimeout, CloudUnavailable, NotFound
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import protection_hold, volume_safety_hold
@@ -245,3 +246,32 @@ def evaluate_delete(
         if code is not None:
             return _hold(code)
     return decision
+
+
+def delete_permit(approval: Approval, requester: str | None, issued_at: datetime) -> Permit:
+    """승인 시각과 허가 발급 시각은 다르다. 재시도 때도 최초 승인의 근거를 바꿀 수 없다."""
+    return Permit(
+        permit_id=approval.request_id, kind=PermitKind.GATE_PASS, resource_ids=(approval.resource_id,),
+        action=approval.action, request_id=approval.request_id, requester=requester, approver=approval.approver,
+        policy_version=approval.policy_version, issued_at=issued_at, expires_at=approval.expires_at,
+        bound={"approved_at": approval.issued_at.isoformat(), "plan_digest": approval.plan_digest,
+               "target_started_at": approval.target_started_at.isoformat() if approval.target_started_at else None,
+               "target_tag_digest": approval.target_tag_digest},
+    )
+
+
+def decide_delete(*, store: PermitStore, requester: str | None = None,
+                  evaluate: Callable[..., Decision] = evaluate_delete, **gate: Any) -> tuple[Decision, Permit | None]:
+    """⑤ 게이트 통과 표만 발급한다. 같은 승인으로 다시 시도해도 만료 시각은 연장하지 않는다."""
+    decision = evaluate(**gate)
+    if decision.verdict is not Verdict.ALLOW:
+        return decision, None
+    approval = gate["approval"]
+    if approval.action != "delete":
+        return _deny("action_mismatch"), None
+    if gate["now"] < approval.issued_at:
+        return _deny("approval_not_yet_valid"), None
+    issued = store.issue_or_get(delete_permit(approval, requester, gate["now"]))
+    if not issued.ok:
+        return Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)), None
+    return decision, issued.record.permit
