@@ -1,5 +1,6 @@
 """이름 변경(`assignment` → `creator_seq`) 전에 만든 DB 파일을 새 코드가 제자리에서 옮기는지 본다. 실제 Discord·클라우드는 호출하지 않는다."""
 import sqlite3
+import threading
 from datetime import datetime, timezone
 
 import pytest
@@ -121,6 +122,50 @@ def test_a_new_database_is_created_with_the_new_names(tmp_path):
 def test_renaming_a_column_of_a_table_that_does_not_exist_yet_does_nothing(tmp_path):
     with sqlite3.connect(tmp_path / "empty.db") as db:
         rename_legacy_column(db, "no_such_table", "assignment", "creator_seq")
+
+
+def test_two_workers_opening_the_same_old_database_at_once_both_start(tmp_path):
+    """열 확인과 이름 변경이 한 잠금 안에 있지 않으면, 둘 다 옛 이름을 본 뒤 한쪽이 `no such column`으로 시작에 실패한다."""
+    workers = 6
+    for round_ in range(5):
+        folder = tmp_path / f"r{round_}"
+        folder.mkdir()
+        path = _old_shared_db(folder)
+        barrier = threading.Barrier(workers)
+        errors = []
+
+        def open_store():
+            try:
+                barrier.wait()
+                DeliveryStore(path)
+            except Exception as error:  # noqa: BLE001 — 어떤 실패든 모아서 한 번에 보인다
+                errors.append(f"{type(error).__name__}: {error}")
+
+        threads = [threading.Thread(target=open_store) for _ in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert errors == [], errors
+        columns = _columns(path, "notification_delivery")
+        assert "creator_seq" in columns and "assignment_number" not in columns
+        with sqlite3.connect(path) as db:
+            assert db.execute("SELECT creator_seq FROM notification_delivery").fetchall() == [(3,)]  # 행은 한 번만 옮겨졌다
+
+
+def test_inside_a_transaction_the_caller_holds_the_rename_joins_it_and_leaves_the_commit_to_the_caller(tmp_path):
+    path = tmp_path / "joined.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE t (a INTEGER, assignment INTEGER)")
+    db = sqlite3.connect(path)
+    try:
+        db.execute("BEGIN")
+        rename_legacy_column(db, "t", "assignment", "creator_seq")
+        assert db.in_transaction  # 스스로 확정하지 않았다
+        db.rollback()
+    finally:
+        db.close()
+    assert _columns(path, "t") == ["a", "assignment"]  # 호출한 쪽이 되돌리면 이름 변경도 되돌아간다
 
 
 @pytest.mark.parametrize("table, old, new", [
