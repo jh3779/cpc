@@ -102,7 +102,8 @@ def test_non_text_session_is_rejected():
 
 
 @pytest.mark.parametrize("change", ["ok", "ambiguous", "left", "other", "old", "duplicate", "unknown",
-                                    "foreign_event", "rotated", "new_generation", "mismatch", "reserved", "space"])
+                                    "foreign_event", "rotated", "new_generation", "mismatch", "space",
+                                    "service", "all", "global", "system", "external", "unmapped"])
 def test_authoritative_recovery_requires_one_current_target(change):
     from dataclasses import replace
     from server_guard.admin_recovery import AdminHead, AdminTarget, verify_admin_history
@@ -122,7 +123,8 @@ def test_authoritative_recovery_requires_one_current_target(change):
         "ambiguous": [candidate, candidate], "left": [replace(candidate, active=False)],
         "other": [replace(candidate, head=replace(head, org=uuid4()))],
         "old": [replace(candidate, head=replace(head, membership_version=4))],
-        "reserved": [replace(candidate, member=" system ")],
+        **{value: [replace(candidate, member=value)]
+           for value in ("service", "all", "global", "system", "external", "unmapped")},
         "space": [replace(candidate, member="target_member ")],
         "unknown": [],
     }.get(change, [candidate])
