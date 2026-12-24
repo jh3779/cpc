@@ -421,7 +421,15 @@ def test_two_servers_approving_the_same_resource_delete_it_at_most_once(servers,
     settings, query = claims
     first = ready(servers(tmp_path / "a", cleanup_settings(tmp_path, settings, state="state-a")))
     second = ready(servers(tmp_path / "b", cleanup_settings(tmp_path, settings, state="state-b")))
+    boxes = [first.server.box, second.server.box]
+    for box in boxes:
+        (box / "hold-claim").touch()
     runs = [in_thread(first.approve), in_thread(second.approve)]
+    # 두 서버가 모두 앞의 검사를 마치고 선점 직전에 이른 뒤에야 풀어 준다 — 차례로 실행돼 통과하는 일이 없다
+    wait_until(lambda: first.server.lines("claim.log") and second.server.lines("claim.log"), "두 서버가 선점 지점에 함께 이르지 않았다")
+    assert first.server.lines("claim.log") == second.server.lines("claim.log")          # 같은 자원
+    for box in boxes:
+        (box / "hold-claim").unlink()
     for thread, _ in runs:
         thread.join(30)
     assert [box["value"].status_code for _, box in runs] == [200, 200], runs

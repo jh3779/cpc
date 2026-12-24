@@ -4,7 +4,7 @@
 - 모델 공급자: `httpx.MockTransport`. 보낸 요청을 파일에 한 줄씩 남긴다. 실제 모델은 부르지 않는다.
 - 클라우드: 제품의 가상 AWS(`FakeCloud`). 시험이 「바깥에서 생긴 변화」를 넣고 호출 기록을 읽도록 `/_e2e/` 라우트를 더한다.
 
-`E2E_DIR`의 표시 파일로 지연·중단 지점을 만든다: `hang-provider`·`hang-restore`·`slow-page`·`hang-start`, `arm`(승인 직후의 변화: `keep-tag`·`expire`)."""
+`E2E_DIR`의 표시 파일로 지연·중단 지점을 만든다: `hang-provider`·`hang-restore`·`slow-page`·`hang-start`·`hold-claim`, `arm`(승인 직후의 변화: `keep-tag`·`expire`)."""
 import json
 import os
 import sys
@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 import uvicorn
 
-from server_guard import content_check_mock, natural_language_client, web_backend
+from server_guard import content_check_mock, natural_language_client, shared_claims, web_backend
 
 BOX = Path(os.environ["E2E_DIR"])
 MODEL = "e2e-model"
@@ -26,6 +26,22 @@ def record(name, line):
         fh.write(line + "\n")
         fh.flush()
         os.fsync(fh.fileno())
+
+
+_real_acquire = shared_claims.SharedClaims.acquire
+
+
+def held_acquire(self, resource):
+    """`hold-claim`이 있으면 선점 저장 **직전**에 멈춘다 — 두 서버가 함께 여기까지 온 것을 확인한 뒤 풀어 준다."""
+    if (BOX / "hold-claim").exists():
+        record("claim.log", resource)
+        deadline = time.monotonic() + 30
+        while (BOX / "hold-claim").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    return _real_acquire(self, resource)
+
+
+shared_claims.SharedClaims.acquire = held_acquire
 
 
 def wait_if(flag, seconds):
