@@ -1,4 +1,4 @@
-"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v01.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
+"""기관 설정 CloudFormation 템플릿(`CFN템플릿-기관설정-v02.json`, D-117 ②) 정적 시험 — AWS를 호출하지 않는다.
 
 이 시험이 보장하는 것: 템플릿이 정책 JSON(단일 원본)과 같고, 역할 4종의 정책이 D-117 ①이 정한 조건·Deny를 **문자 그대로** 담고 있다
 (삭제 역할의 env·계획 태그·owner 태그 일치, owner 태그 변경 Deny, 태그 역할의 허용 키 제한, 읽기 역할의 태그 쓰기 없음, 신뢰 정책의 External ID, 학생 가드레일).
@@ -399,7 +399,7 @@ def test_outputs_are_the_three_role_arns_and_the_template_version(template, gen)
     out = template["Outputs"]
     assert set(out) == {"ReadRoleArn", "DeleteRoleArn", "TagRoleArn", "TemplateVersion"}
     assert [out[k]["Value"] for k in ("ReadRoleArn", "DeleteRoleArn", "TagRoleArn")] == [{"Fn::GetAtt": [rid, "Arn"]} for rid in ("ReadRole", "DeleteRole", "TagRole")]
-    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v01"
+    assert out["TemplateVersion"]["Value"] == gen.ORG_TEMPLATE_VERSION == "org-setup-v02"
     for rid in ("ReadRole", "DeleteRole", "TagRole"):
         assert template["Resources"][rid]["Properties"]["Tags"] == [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": gen.ORG_TEMPLATE_VERSION}]
 
@@ -676,3 +676,13 @@ def test_removing_or_widening_one_condition_makes_the_checks_fail(template, labe
 
 def test_at_least_eight_distinct_mutation_kinds_are_pinned():
     assert len({marker for _, _, marker in MUTATIONS}) >= 8
+
+
+def test_read_role_reads_inline_and_attached_policies_of_the_three_template_roles_only(docs):
+    """v02(연결 점검, 12-22): 읽기 역할의 정책 조회 권한은 이 템플릿의 세 역할에만 — 계정의 다른 역할(`role/*`) 정책은 읽지 않는다."""
+    policy_reads = {"iam:ListRolePolicies", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies"}
+    stmts = [s for s in _stmts(docs["read"]["policy"], "Allow") if _acts(s) & policy_reads]
+    assert len(stmts) == 1 and _acts(stmts[0]) == policy_reads
+    assert sorted(_l(stmts[0]["Resource"])) == sorted(f"arn:aws:iam::ACCOUNT:role/cpc-{p}" for p in ("read", "delete", "tag"))
+    for who in ("delete", "tag"):
+        assert not any(_acts(s) & policy_reads for s in _stmts(docs[who]["policy"], "Allow"))
