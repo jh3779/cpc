@@ -39,7 +39,8 @@ _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _FULL_NAME = re.compile(r"(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/(?P<repo>[A-Za-z0-9_.-]{1,100})")
 _API_VERSION = "2022-11-28"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-COMPARE_FILES_PER_PAGE = 100                    # 비교 응답 한 쪽의 파일 수. 이 수에 닿으면 「더 있을 수 있다」고 본다
+COMPARE_PER_PAGE = 100                           # GitHub 비교 API의 per_page는 커밋 목록 페이지 크기다
+COMPARE_FILES_SAFE_LIMIT = 100                   # 파일 목록은 별도 페이지 크기를 보장하지 않아 이 수 이상이면 문서 전용 판정을 보류한다
 
 
 class RepoError(Exception):
@@ -151,7 +152,7 @@ class UrllibRepoSource:
             return RepoError(404, "저장소나 계정을 찾지 못했어요(또는 접근 권한이 없어요)." + hint)
         return RepoError(502, f"GitHub가 요청을 처리하지 못했어요(HTTP {exc.code}).")
 
-    def _json(self, url: str, token: str | None, *, keep_status: frozenset[int] = frozenset()) -> Any:
+    def _json(self, url: str, token: str | None, *, keep_status: frozenset[int] = frozenset(), oversize_status: int = 502) -> Any:
         """`keep_status`에 든 HTTP 상태는 502로 뭉개지 않고 그 숫자 그대로 `RepoError`로 올린다(비교 불가 422를 부른 쪽이 가려 쓰게)."""
         try:
             with self._json_opener.open(self._request(url, token), timeout=HTTP_TIMEOUT_S) as res:  # noqa: S310 — api.github.com 고정
@@ -163,6 +164,8 @@ class UrllibRepoSource:
         except (urllib.error.URLError, OSError) as exc:
             raise RepoError(502, f"GitHub에 연결하지 못했어요({type(exc).__name__}).") from None
         if len(raw) > MAX_JSON_BYTES:
+            if oversize_status == 413:
+                raise RepoError(413, "GitHub 비교 응답이 너무 커요.")
             raise RepoError(502, "GitHub 응답이 너무 커요.")
         try:
             return json.loads(raw)
@@ -219,7 +222,8 @@ class UrllibRepoSource:
         """두 커밋 사이에 바뀐 파일 경로(이름이 바뀐 파일은 옛 경로도), 「잘렸을 수 있음」 여부, GitHub 비교 상태(`status`). `api.github.com` 고정, 커밋은 40자리만 받는다."""
         if not valid_full_name(full_name) or not _COMMIT.fullmatch(base or "") or not _COMMIT.fullmatch(head or ""):
             raise RepoError(400, "저장소 이름이나 커밋이 올바르지 않아요.")
-        data = self._json(f"{API_ROOT}/repos/{full_name}/compare/{base}...{head}?per_page={COMPARE_FILES_PER_PAGE}", token, keep_status=frozenset({422}))
+        data = self._json(f"{API_ROOT}/repos/{full_name}/compare/{base}...{head}?per_page={COMPARE_PER_PAGE}",
+                          token, keep_status=frozenset({422}), oversize_status=413)
         files = data.get("files") if isinstance(data, dict) else None
         if not isinstance(files, list):
             raise RepoError(502, "GitHub 응답 형식이 예상과 달라요.")
@@ -231,7 +235,7 @@ class UrllibRepoSource:
             if isinstance(item.get("previous_filename"), str):
                 paths.append(item["previous_filename"])
         status = data.get("status") if isinstance(data.get("status"), str) else ""
-        return Comparison(paths, len(files) >= COMPARE_FILES_PER_PAGE, status)
+        return Comparison(paths, len(files) >= COMPARE_FILES_SAFE_LIMIT, status)
 
     def download(self, full_name: str, dest: Path, *, token: str | None, ref: str | None = None) -> None:
         if not valid_full_name(full_name) or (ref is not None and not _COMMIT.fullmatch(ref)):

@@ -143,7 +143,7 @@ def test_the_compare_call_goes_only_to_the_fixed_github_address_and_reads_rename
 
 
 def test_a_full_page_of_files_is_reported_as_possibly_truncated():
-    body = ("{\"status\":\"ahead\",\"files\":[" + ",".join('{"filename":"f%d.md"}' % i for i in range(wg.COMPARE_FILES_PER_PAGE)) + "]}").encode()
+    body = ("{\"status\":\"ahead\",\"files\":[" + ",".join('{"filename":"f%d.md"}' % i for i in range(wg.COMPARE_FILES_SAFE_LIMIT)) + "]}").encode()
     assert wg.UrllibRepoSource(json_opener=FakeOpener(body)).changed_files("jh/shop", OLD, NEW, token=None).truncated is True
 
 
@@ -177,6 +177,29 @@ def test_a_real_http_422_keeps_its_status_through_the_compare_call():
     with pytest.raises(wg.RepoError) as exc:
         wg.UrllibRepoSource(json_opener=FakeOpener(error=_http_error(422))).changed_files("jh/shop", OLD, NEW, token=None)
     assert exc.value.status == 422
+
+
+def test_oversized_compare_body_has_a_distinct_status_but_other_json_stays_502():
+    body = b"x" * (wg.MAX_JSON_BYTES + 1)
+    source = wg.UrllibRepoSource(json_opener=FakeOpener(body))
+    with pytest.raises(wg.RepoError) as compare_error:
+        source.changed_files("jh/shop", OLD, NEW, token=None)
+    assert compare_error.value.status == 413
+    with pytest.raises(wg.RepoError) as regular_error:
+        source.head_commit("jh/shop", "main", token=None)
+    assert regular_error.value.status == 502
+
+
+def test_an_oversized_compare_response_through_the_real_source_counts_as_code_changed(tmp_path):
+    """Oversized compare responses traverse the real source and conservatively count as code changes."""
+    class Real(wg.UrllibRepoSource):
+        def head_commit(self, full_name, branch, *, token):
+            return NEW
+
+    source = Real(json_opener=FakeOpener(b"x" * (wg.MAX_JSON_BYTES + 1)))
+    result = rc.check_head_change(source, _store(tmp_path), "jh/shop", "main", token=None)
+    assert result.kind == rc.CODE_CHANGED
+    assert "응답이 크기 상한" in result.reason
 
 
 def test_other_http_failures_still_become_a_bad_gateway_error_in_the_compare_call():

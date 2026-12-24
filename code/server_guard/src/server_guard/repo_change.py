@@ -5,7 +5,7 @@
 - GitHub 비교 상태가 `ahead`(이전 머리가 지금 머리의 조상)일 때만 경로로 판정한다. 갈라졌거나(`diverged`) 되돌아갔거나(`behind`) 모르는 상태이면 세 점 비교가 한쪽 갈래의 변화만 보여 줄 수 있어 「코드」로 센다.
 - 이 모듈은 읽기만 한다: `check_head_change`는 저장하지 않는다. 분석을 마친 쪽이 `RepoHeadStore.save`로 「본 머리」를 갱신한다
   (분석이 실패했는데 먼저 갱신해 버리면 다음에 변화를 놓친다).
-- 저장은 `repo_heads` 표(저장소·브랜치 → 마지막으로 본 머리 SHA, 본 시각). 팀 ERD에 없는 표라 jeong에게 알렸다.
+- 저장은 `repo_heads` 표(저장소·브랜치 → 마지막으로 본 머리 SHA, 본 시각). 표 정의는 팀 ERD 문서에 추가했다.
 - GitHub 호출은 `web_github`의 고정 주소 방식(`api.github.com`)만 쓴다.
 """
 from __future__ import annotations
@@ -111,6 +111,8 @@ def check_head_change(source: RepoSource, store: RepoHeadStore, full_name: str, 
     try:
         comparison = compare(full_name, previous, current, token=token)
     except RepoError as exc:
+        if exc.status == 413:
+            return HeadChange(CODE_CHANGED, current, previous, reason="GitHub 비교 응답이 크기 상한을 넘었다 — 코드 변경으로 센다")
         if exc.status in (404, 422):
             return HeadChange(CODE_CHANGED, current, previous, reason="이전 커밋을 비교할 수 없다(강제 푸시 등) — 코드 변경으로 센다")
         raise
