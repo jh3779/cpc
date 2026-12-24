@@ -15,22 +15,74 @@ class ReadBinding:
     template: str
 
 
+def _valid(binding):
+    return (type(binding) is ReadBinding
+            and all(type(v) is str and v.strip() for v in (binding.member, binding.org, binding.template))
+            and type(binding.regions) is frozenset
+            and all(type(v) is int and v > 0 for v in (binding.membership_version, binding.connection_version)))
+
+
 def read_once(expected: ReadBinding, *, region: str, resolve, assume_read, consume, now=None):
-    """expected는 서버가 보관한 요청이다. resolve는 현재 활성 소속과 연결만 반환한다."""
-    if (not expected.member or not expected.org or expected.org != expected.account.org_ref
-            or not region or region not in expected.regions or expected.template != expected.account.template_version
-            or any(type(v) is not int or v <= 0 for v in (expected.membership_version, expected.connection_version))):
+    """consume은 외부에 전송하지 않고 한 페이지의 평가가 끝난 결과만 반환한다."""
+    if (not _valid(expected) or expected.org != expected.account.org_ref
+            or not region or region not in expected.regions or expected.template != expected.account.template_version):
         raise PermissionError("invalid binding")
 
-    def current():
-        return resolve(expected.member, expected.org, expected.account.account_id) == expected
+    def require_binding():
+        try:
+            actual = resolve(expected.member, expected.org, expected.account.account_id)
+        except Exception:
+            raise PermissionError("binding unavailable") from None
+        if not _valid(actual) or actual != expected:
+            raise PermissionError("inactive binding")
 
-    if not current():
-        raise PermissionError("inactive binding")
+    require_binding()
     session = assume_read(expected.account, region)
-    expires = session.expires_at
-    if (session.role_arn != expected.account.read_role_arn or session.region != region
-            or not isinstance(expires, datetime) or expires.utcoffset() is None or not current()
-            or expires <= (now() if now else datetime.now(timezone.utc))):
-        raise PermissionError("unusable session")
-    return consume(session)
+
+    def require_session():
+        require_binding()
+        expires = session.expires_at
+        if (session.role_arn != expected.account.read_role_arn or session.region != region
+                or not isinstance(expires, datetime) or expires.utcoffset() is None
+                or expires <= (now() if now else datetime.now(timezone.utc))):
+            raise PermissionError("unusable session")
+
+    require_session()
+    result = consume(session)
+    require_session()
+    return result
+
+
+def read_plan_pages(expected: ReadBinding, *, plan_id: str, region: str, resolve_plan, sts,
+                    session_name: str, fetch_page, page_limit: int, now=None):
+    """기관·계획 권한 원본과 읽기 브로커를 주입한다. 완료 전에는 어떤 페이지도 넘기지 않는다.
+
+    resolve_plan(member, org, account_id, plan_id)은 활성 권한과 연결을 함께 대조한다.
+    fetch_page는 해당 계획으로 필터링한 불변 응답 행 묶음과 다음 커서를 돌려준다.
+    """
+    from .org_aws import assume_org_role
+
+    if type(plan_id) is not str or not plan_id.strip() or type(page_limit) is not int or page_limit < 1:
+        raise PermissionError("invalid plan query")
+
+    def resolve(member, org, account_id):
+        return resolve_plan(member, org, account_id, plan_id)
+
+    def issue(account, target):
+        return assume_org_role(account, "read", sts=sts, session_name=session_name, region=target)
+
+    rows, seen, cursor = [], set(), None
+    for _ in range(page_limit):
+        def consume(session):
+            page, next_cursor = fetch_page(session, plan_id, cursor)
+            return tuple(page), next_cursor
+
+        page, cursor = read_once(expected, region=region, resolve=resolve, assume_read=issue,
+                                 consume=consume, now=now)
+        rows.extend(page)
+        if cursor is None:
+            return tuple(rows)
+        if type(cursor) is not str or not cursor or cursor in seen:
+            raise PermissionError("invalid pagination")
+        seen.add(cursor)
+    raise PermissionError("page limit reached")
