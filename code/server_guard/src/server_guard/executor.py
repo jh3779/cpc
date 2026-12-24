@@ -1346,6 +1346,20 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
         outcome[rid] = result
 
 
+def _dispatch_decision(cloud, ledger, gate, plan, clock):
+    """선점 대기 후 판정과 선기록한 파괴 대상·복원 근거가 함께 유효해야 한다."""
+    now = clock() if clock is not None else gate["now"]
+    decision = evaluate_delete(cloud=cloud, ledger=ledger, **dict(gate, now=now))
+    if decision.verdict is not Verdict.ALLOW:
+        return decision, now
+    if plan is None or plan != plan_delete(cloud, gate["resource_id"], gate.get("verifier")):
+        return Decision(Verdict.HOLD, "delete_plan_changed", ("delete_plan_changed",)), now
+    final = clock() if clock is not None else now
+    if final < now or now < gate["now"] or final >= gate["approval"].expires_at:
+        return Decision(Verdict.DENY, "approval_expired", ("approval_expired",)), final
+    return decision, final
+
+
 def _power_target_matches(resource: Any, scope: tuple[str, str], expected_plan_id: str | None) -> bool:
     """중지·시작 직전에 읽은 서버가 실행 범위와 선택 계획에 속하는지 확인한다."""
     if getattr(resource, "kind", None) != "instance" or resource.tags.get(scope[0]) != scope[1]:
@@ -1363,17 +1377,3 @@ def _power_state(cloud: Any, instance_id: str, plan_id: str | None) -> str:
     if plan_id is not None and not _power_target_matches(resource, ("env", "test"), plan_id):
         raise AccessDenied("out_of_scope")
     return resource.state
-
-
-def _dispatch_decision(cloud, ledger, gate, plan, clock):
-    """선점 대기 후 판정과 선기록한 파괴 대상·복원 근거가 함께 유효해야 한다."""
-    now = clock() if clock is not None else gate["now"]
-    decision = evaluate_delete(cloud=cloud, ledger=ledger, **dict(gate, now=now))
-    if decision.verdict is not Verdict.ALLOW:
-        return decision, now
-    if plan is None or plan != plan_delete(cloud, gate["resource_id"], gate.get("verifier")):
-        return Decision(Verdict.HOLD, "delete_plan_changed", ("delete_plan_changed",)), now
-    final = clock() if clock is not None else now
-    if final < now or now < gate["now"] or final >= gate["approval"].expires_at:
-        return Decision(Verdict.DENY, "approval_expired", ("approval_expired",)), final
-    return decision, final
