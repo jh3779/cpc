@@ -850,11 +850,11 @@ def start_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froz
     return start_target_denial(cloud, resource_id, power_marks(audit_entries), scope=scope, expected_plan_id=expected_plan_id)
 
 
-def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
+def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, dispatch_now: Callable[[], datetime] | None = None, **gate: Any) -> ExecResult:
     """기존 호출자는 의도 기록의 수명과 같은 저장소를 공유한다."""
     audit = gate.pop("audit", None)
     decision, permit = decide_delete(store=intents.permits, evaluate=evaluate_delete, cloud=cloud, ledger=ledger, **gate)
-    return execute_permit(cloud=cloud, ledger=ledger, intents=intents, permit=permit, audit=audit, decision=decision, **gate)
+    return execute_permit(cloud=cloud, ledger=ledger, intents=intents, permit=permit, audit=audit, decision=decision, dispatch_now=dispatch_now, **gate)
 
 
 def _denied(code: str) -> ExecResult:
@@ -863,7 +863,7 @@ def _denied(code: str) -> ExecResult:
 
 
 def execute_permit(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: Permit | None,
-                   decision: Decision | None = None, audit: Any = None, requester: str | None = None, **gate: Any) -> ExecResult:
+                   decision: Decision | None = None, audit: Any = None, requester: str | None = None, dispatch_now: Callable[[], datetime] | None = None, **gate: Any) -> ExecResult:
     """⑥ 저장된 게이트 통과 표 한 장만 실행한다. 다른 종류·묶음 실행은 닫혀 있다."""
     if decision is None:
         decision = evaluate_delete(cloud=cloud, ledger=ledger, **gate)
@@ -877,7 +877,7 @@ def execute_permit(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: Pe
     if permit is None:
         return _denied("not_issued")
     result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, permit=permit,
-                             alog=audit, requester=requester, **gate)
+                             alog=audit, requester=requester, dispatch_now=dispatch_now, **gate)
     if audit is not None and result.status != "EXECUTED":
         provider_id = result.audit[0].get("provider_request_id") if result.audit else None
         audit.append(result.status.lower(), request_id=permit.permit_id, resource_id=gate["resource_id"],
@@ -970,8 +970,8 @@ def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Per
     approval = gate["approval"]
     store = intents.permits
     try:
-        # 선점 대기 중 권한·보존 표시·연결·복원 근거가 달라질 수 있다.
-        decision = evaluate_delete(cloud=cloud, ledger=ledger, **gate)
+        clock = gate.pop("dispatch_now", None)
+        decision, now = _dispatch_decision(cloud, ledger, gate, plan, clock)
         if decision.verdict is Verdict.ALLOW:
             current = store.get(req)
             if current != confirmed_record:
@@ -1363,3 +1363,17 @@ def _power_state(cloud: Any, instance_id: str, plan_id: str | None) -> str:
     if plan_id is not None and not _power_target_matches(resource, ("env", "test"), plan_id):
         raise AccessDenied("out_of_scope")
     return resource.state
+
+
+def _dispatch_decision(cloud, ledger, gate, plan, clock):
+    """선점 대기 후 판정과 선기록한 파괴 대상·복원 근거가 함께 유효해야 한다."""
+    now = clock() if clock is not None else gate["now"]
+    decision = evaluate_delete(cloud=cloud, ledger=ledger, **dict(gate, now=now))
+    if decision.verdict is not Verdict.ALLOW:
+        return decision, now
+    if plan is None or plan != plan_delete(cloud, gate["resource_id"], gate.get("verifier")):
+        return Decision(Verdict.HOLD, "delete_plan_changed", ("delete_plan_changed",)), now
+    final = clock() if clock is not None else now
+    if final < now or now < gate["now"] or final >= gate["approval"].expires_at:
+        return Decision(Verdict.DENY, "approval_expired", ("approval_expired",)), final
+    return decision, final
