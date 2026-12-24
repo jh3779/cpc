@@ -221,7 +221,7 @@ def evaluate_delete(
             return _deny("no_backup")
         ids, backup_verifier = list(res.volume_ids), verifier
     elif isinstance(res, Volume):
-        if res.attached_to is not None or res.state != "available":
+        if profile.volume_safety_nets and (res.attached_to is not None or res.state != "available"):
             return _hold("volume_not_available")
         ids, backup_verifier = [res.id], verifier
     elif isinstance(res, DbInstance):
