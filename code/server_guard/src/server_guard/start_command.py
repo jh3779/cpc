@@ -10,7 +10,8 @@ value·candidates의 명령은 {"argv": [...], "condition": "docker" | "package_
 - 셸 연산자·환경변수·셸 스크립트·다른 스크립트 호출·`prestart`가 있으면 확정하지 않는다(`dynamic_or_multi_step`).
 - 근거가 없으면 unknown(`no_run_command`). 파일 하나를 읽지 못하면 errors에 남기고 나머지로 판정한다.
 
-파일은 `analyzer_llm.read_safe_bytes`로만 읽는다(링크·키 파일·하드링크 거부, 크기 상한). 비밀값 모양의 인자는 가려서 돌려준다.
+파일은 `analyzer_llm.read_safe_bytes`로만 읽는다(링크·키 파일·하드링크 거부, 크기 상한). 인자에 비밀값의 흔적이 있으면
+명령을 내보내지 않고 `secret_like_argument`로 남긴다(근거 줄은 남으므로 사람이 파일에서 확인한다).
 """
 from __future__ import annotations
 
@@ -32,19 +33,13 @@ _FOLLOWED_STARTS = (["npm", "start"], ["npm", "run", "start"], ["yarn", "start"]
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
 _HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
-# 인자·설정의 이름에 이 조각이 있으면 비밀값이 뒤따른다고 본다. 긴 조각은 어디에 있어도, 짧은 조각(pass·auth·key·sig)은
-# 단어의 시작(`--key`, `KEY=`)이나 낙타 표기의 새 단어(`signingKey`)일 때만 — `monkey`·`keyboard`·`author`는 건드리지 않는다.
-SECRET_NAME_PATTERN = (r"(?:(?i:secret|token|passw|passphrase|pwd|api[_-]?key|access[_-]?key|account[_-]?key|credential|requirepass|masterauth"
-                       r"|authorization|private[_-]?key|signature|cookie)"
-                       r"|(?<![A-Za-z])(?i:pass|auth|key|sig)(?![a-z])"
-                       r"|(?<=[a-z0-9])(?:Key|Pass|Auth|Sig)(?![a-z]))")
-_SECRET_NAME = re.compile(SECRET_NAME_PATTERN)
-_AUTH_SCHEME = re.compile(r"(?i)(?:^|[\s=:\"'])(?:bearer|basic)\s+\S")
-_VALUE_FOLLOWS = re.compile(r"(?i)\s*[\"']?(?:bearer|basic|(?:proxy-)?authorization)[\"']?\s*:?\s*")
-_SECRET_SEPARATOR = re.compile(r"[=:]")
-_URL_PASSWORD = re.compile(r"(://[^/\s:@]*:)\S+(@)")             # 비밀번호 속 `@`까지 가리려고 마지막 `@`까지 잡는다
-_URL_USER = re.compile(r"(://)[^/\s:@]+(@)")                        # `https://<토큰>@host`
-
+# 비밀값은 일부만 가리면 모양마다 새는 자리가 생긴다. 흔적이 하나라도 있으면 그 명령을 통째로 내보내지 않는다.
+SENSITIVE_PATTERN = r"(?:secret|token|pass|pwd|key|auth|cred|cookie|session|sig)"
+_SENSITIVE = re.compile(SENSITIVE_PATTERN, re.I)
+_AUTH_SCHEME = re.compile(r"(?i)(?:^|[\s=:\"'])(?:bearer|basic)(?![a-z])")
+_SENSITIVE_WORD = re.compile(r"(?i)[\"']?(?:authorization|password|passwd|pass|token|secret|api[_-]?key)[\"']?:?")
+_URL_USERINFO = re.compile(r"://\S*@")
+_APP_TARGET = re.compile(r"[A-Za-z_][\w.]*:(?:app|application|api|asgi|wsgi|server|main|create_app)(?:\(\))?")
 
 @dataclass(frozen=True)
 class _Found:
@@ -227,47 +222,37 @@ def _expects_value(token: str) -> bool:
     return token.startswith("-") and "=" not in token[name.end():]      # `:`는 이름의 일부일 수 있다
 
 
-def _mask(argv: list[str]) -> list[str]:
-    """비밀값 모양이거나 비밀 이름과 함께 있는 값을 가린다. 이름은 인자 어디에 있어도 본다(URL 질의·연결 문자열·헤더).
+def has_secret_sign(argv: list[str]) -> bool:
+    """인자에 비밀값의 흔적(값 모양·URL 사용자 정보·인증 방식·비밀 이름이 붙은 플래그·대입·헤더)이 있는지.
 
-    이름과 모양으로 어림하는 것이라 모든 비밀값을 잡지는 못한다. 이름이 드러나지 않는 값(`-p <값>` 같은 한 글자 옵션,
-    위치 인자)은 그대로 남으므로 결과 기록은 비밀값이 없는 저장소를 전제로 다룬다.
+    이름 없는 값(`-p <값>` 같은 한 글자 옵션, 위치 인자)은 알아볼 수 없다.
     """
-    masked: list[str] = []
-    hide_next = False
     for token in argv:
-        if hide_next:                                           # 값이 `-`로 시작해도 가린다
-            masked.append("***")
-        elif SECRET_VALUE.search(token) or _AUTH_SCHEME.search(token):
-            masked.append("***")
-        else:
-            shown = _URL_USER.sub(r"\1***\2", _URL_PASSWORD.sub(r"\1***\2", token))
-            name = _SECRET_NAME.search(shown)
-            if name:
-                separator = _SECRET_SEPARATOR.search(shown, name.end())
-                if any(c.isspace() for c in shown):             # 값이 이름 앞뒤 어디든 있을 수 있어 통째로 가린다
-                    shown = "***"
-                elif separator and separator.end() < len(shown):
-                    shown = shown[:separator.end()] + "***"
-            masked.append(shown)
-        hide_next = _expects_value(token)
-    return masked
+        if SECRET_VALUE.search(token) or _URL_USERINFO.search(token) or _AUTH_SCHEME.search(token) or _SENSITIVE_WORD.fullmatch(token):
+            return True
+        marked = token.startswith("-") or any(c in "=:" or c.isspace() for c in token)
+        if marked and not _APP_TARGET.fullmatch(token) and _SENSITIVE.search(token):
+            return True
+    return False
 
 
 def _command(found: _Found, condition: str) -> dict[str, Any]:
-    return {"argv": _mask(found.argv or []), "condition": condition}
+    return {"argv": list(found.argv or []), "condition": condition}
 
 
 def _decide(docker: _Found | None, script: _Found | None, errors: list[dict[str, Any]]) -> dict[str, Any]:
     present = [(item, condition) for item, condition in ((docker, "docker"), (script, "package_script")) if item is not None]
     if not present:
         return field("unknown", reason=errors[0]["code"] if errors else "no_run_command")
-    confirmed = [(item, condition) for item, condition in present if item.argv is not None and _is_static(item.argv)]
+    secret = any(item.argv is not None and has_secret_sign(item.argv) for item, _ in present)
+    confirmed = [(item, condition) for item, condition in present
+                 if item.argv is not None and _is_static(item.argv) and not has_secret_sign(item.argv)]
     every_evidence = [entry for item, _ in present for entry in item.evidence]
     candidates = [{**_command(item, condition), "evidence": list(item.evidence)} for item, condition in confirmed]
     if len(confirmed) != len(present):
         return field("candidate" if candidates else "unknown", candidates=candidates,
-                     evidence=[] if candidates else every_evidence, reason="dynamic_or_multi_step")
+                     evidence=[] if candidates else every_evidence,
+                     reason="secret_like_argument" if secret else "dynamic_or_multi_step")
     if len({tuple(item.argv or []) for item, _ in confirmed}) == 1:
         first, condition = confirmed[0]
         merged = list({(e["path"], e["line_start"]): e for e in every_evidence}.values())

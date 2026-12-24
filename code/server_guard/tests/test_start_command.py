@@ -210,8 +210,10 @@ def test_sample_cases_match_their_answers(case_id):
 ])
 def test_secret_parts_inside_an_argument_are_masked(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
-    result = json.dumps(analyze_start_command(root))
-    assert "abc123secretvalue" not in result and "***" in result
+    result = analyze_start_command(root)
+    assert "abc123secretvalue" not in json.dumps(result)
+    assert (result["field"]["status"], result["field"]["reason"]) == ("unknown", "secret_like_argument")
+    assert result["field"]["evidence"] == [{"path": "Dockerfile", "line_start": 2, "line_end": 2}]
 
 
 def test_file_names_that_mention_a_secret_word_are_kept(tmp_path):
@@ -255,9 +257,13 @@ def test_more_secret_argument_shapes_are_masked(tmp_path, argv):
     assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))
 
 
-@pytest.mark.parametrize("argv", [["node", "src/passthrough.js"], ["node", "keyboard.js", "--monkey", "1"],
-                                  ["node", "author.js", "--passive", "yes"]])
-def test_words_that_only_contain_a_secret_fragment_are_kept(tmp_path, argv):
+@pytest.mark.parametrize("argv", [
+    ["node", "src/auth/keyboard.js"], ["node", "src/passthrough.js"], ["node", "src/token.js"],
+    ["uvicorn", "auth.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers"],
+    ["gunicorn", "-b", "0.0.0.0:8000", "-k", "uvicorn.workers.UvicornWorker", "session_service.wsgi:application"],
+    ["java", "-Dserver.port=8080", "-jar", "app.jar", "--spring.profiles.active=prod"],
+])
+def test_ordinary_commands_are_still_returned(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
     assert _field(root)["value"]["argv"] == argv
 
@@ -279,3 +285,27 @@ def test_words_that_only_contain_a_secret_fragment_are_kept(tmp_path, argv):
 def test_secret_shapes_in_names_headers_and_urls_are_masked(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
     assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))
+
+
+@pytest.mark.parametrize("argv", [
+    ["node", "s.js", "--dbpass", "abc123secretvalue"],
+    ["node", "s.js", "PGPASS=abc123secretvalue"],
+    ["node", "s.js", "DBPass=abc123secretvalue"],
+    ["node", "s.js", "--proxyauth", "abc123secretvalue"],
+    ["node", "s.js", "--url=https://abc123secretvalue:@host/x"],
+    ["node", "s.js", "--url=https://abc123secretvalue:x-oauth-basic@host/x"],
+    ["node", "s.js", "--header=Bearer", "abc123secretvalue"],
+    ["node", "s.js", "-H", "Authorization:Bearer", "abc123secretvalue"],
+])
+def test_a_command_with_any_secret_sign_is_withheld(tmp_path, argv):
+    root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
+    result = analyze_start_command(root)
+    assert "abc123secretvalue" not in json.dumps(result) and result["field"]["value"] is None
+
+
+def test_a_secret_in_one_of_two_commands_keeps_only_the_other(tmp_path):
+    root = _repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "s.js", "--token", "abc123secretvalue"]\n',
+                 **{"package.json": _pkg("node s.js")})
+    field = _field(root)
+    assert (field["status"], field["reason"]) == ("candidate", "secret_like_argument")
+    assert [c["condition"] for c in field["candidates"]] == ["package_script"]
