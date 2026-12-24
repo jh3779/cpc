@@ -240,3 +240,95 @@ def test_legacy_state_upgrades_once_and_old_reader_rejects_new_state(tmp_path):
     with patch.object(store, "VERSION", 1), pytest.raises(ValueError):
         store.load()
     assert json.loads(path.read_text()) == persisted
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("note_offline", [False, True])
+def test_restart_recovers_audited_result_after_all_post_delete_saves_fail(tmp_path, automatic, note_offline):
+    world, plan = _deployed(tmp_path)
+    deploy = world.backend.deploy
+    save, note = deploy._store.save, deploy.run_ledger.note_teardown_once
+
+    def fail_after_delete(plans):
+        if plans[plan]["teardown"]["status"] == "done":
+            raise OSError("test-only state file outage")
+        save(plans)
+
+    with (patch.object(deploy._store, "save", side_effect=fail_after_delete),
+          patch.object(deploy.run_ledger, "note_teardown_once", side_effect=OSError if note_offline else note)):
+        if automatic:
+            world.timers.fire()
+        else:
+            deploy.teardown(plan)
+        assert wait_teardown(world.backend, plan)["status"] == "done"
+
+    path = state_file(tmp_path)
+    stale = json.loads(path.read_text())["plans"][plan]["teardown"]
+    assert stale["status"] == "running" and stale["ledger_pending"][0]["outcome"] is None
+    assert _results(world.backend, plan)[0]["request_id"] == "teardown/" + stale["attempt_id"]
+    with patch.object(world.fake, "delete", side_effect=AssertionError) as delete:
+        for _ in range(2):
+            fresh = World(tmp_path, fake=world.fake)
+            status = fresh.backend.deploy.teardown_status(plan)
+            assert fresh.prompt.calls == 0 and not fresh.boundaries and not fresh.timers.pending
+            assert status["status"] == "done" and status["auto"] is automatic
+            assert not status["ledger_pending"] and status["ledger_warning"] is None
+            assert len(_results(fresh.backend, plan)) == 1
+            assert not fresh.backend.deploy.pending_teardowns()
+        assert not delete.called
+    assert json.loads(path.read_text())["plans"][plan]["teardown"]["status"] == "done"
+    notes = [json.loads(line) for line in deploy.run_ledger.path.read_text().splitlines()]
+    assert [r["attempt"] for r in notes if r["event"] == "teardown"] == [stale["attempt_id"]]
+
+
+@pytest.mark.parametrize("fault", ["wrong_plan", "duplicate", "bad_count", "wrong_event", "wrong_auto"])
+def test_inconsistent_audit_cannot_close_a_teardown(tmp_path, fault):
+    from server_guard.audit import AuditLogCorrupt
+
+    world, plan = _deployed(tmp_path)
+    deploy = world.backend.deploy
+    path = state_file(tmp_path)
+    body = json.loads(path.read_text())
+    attempt = "a" * 32
+    item = dict(id=attempt, outcome=None, left_count=0, intent_written=False,
+                auto=False, audit_due=True, note_due=True)
+    body["plans"][plan]["teardown"] = dict(status="running", attempt_id=attempt, ledger_pending=[item])
+    path.write_text(json.dumps(body))
+    for _ in range(2 if fault == "duplicate" else 1):
+        deploy.audit.append("held" if fault == "wrong_event" else "executed", request_id="teardown/" + attempt,
+                            resource_id="other" if fault == "wrong_plan" else plan, code="deploy_teardown_done",
+                            details=dict(left=1 if fault == "bad_count" else 0, auto=fault == "wrong_auto",
+                                         intent_written=False))
+    with pytest.raises(AuditLogCorrupt):
+        World(tmp_path, fake=world.fake)
+    assert mine(world.fake, plan)
+
+
+@pytest.mark.parametrize("outcome,left", [("left", 3), ("failed", 0), (None, 0)])
+def test_restart_does_not_treat_a_held_result_or_intent_as_success(tmp_path, outcome, left):
+    from server_guard.web_backend import DeployBackend, DeployStateStore
+
+    world, plan = _deployed(tmp_path)
+    deploy = world.backend.deploy
+    path = state_file(tmp_path)
+    body = json.loads(path.read_text())
+    attempt = "b" * 32
+    item = dict(id=attempt, outcome=None, left_count=0, intent_written=False,
+                auto=True, audit_due=True, note_due=True)
+    body["plans"][plan]["teardown"] = dict(status="running", attempt_id=attempt, ledger_pending=[item], auto=True)
+    path.write_text(json.dumps(body))
+    deploy.audit.append("intent", request_id="teardown/" + attempt, resource_id=plan,
+                        code="deploy_teardown_intent", details={"auto": True})
+    if outcome is not None:
+        deploy.audit.append("held", request_id="teardown/" + attempt, resource_id=plan,
+                            code="deploy_teardown_" + outcome, details=dict(left=left, auto=True, intent_written=True))
+    fresh = DeployBackend(None, store=DeployStateStore(path), audit=deploy.audit, ledger=deploy.run_ledger)
+    assert fresh.pending_teardowns() == [plan]
+    status = fresh.teardown_status(plan)
+    assert status["status"] == (outcome or "failed")
+    if outcome is None:
+        assert status["ledger_warning"] == "reconcile_required"
+    else:
+        assert not status["ledger_pending"]
+        notes = [json.loads(line) for line in deploy.run_ledger.path.read_text().splitlines()]
+        assert [(r["outcome"], r["left"]) for r in notes if r["event"] == "teardown"] == [(outcome, left)]

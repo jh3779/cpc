@@ -435,6 +435,8 @@ class DeployBackend:
                             or not all(type(item.get(k)) is bool for k in ("intent_written", "auto", "audit_due", "note_due"))):
                         raise ValueError("invalid teardown record")
                     seen_attempts.add(item["id"])
+                    if item["outcome"] is None:
+                        self._restore_teardown_result(plan_id, td, item)
                 if td.get("status") == "running":            # 지우는 도중에 서버가 멈췄다 — 결과를 모르므로 다시 지울 대상이다
                     td = {**td, "status": "failed", "left": [], "errors": ["서버가 정리 도중 멈춤 — 다시 지워요"], "auto": bool(td.get("auto"))}
                 interrupted = rec.get("phase") == "executing"   # 만드는 도중에 서버가 멈췄다 — 무엇이 만들어졌는지 모르니 바로 지울 대상이다
@@ -447,6 +449,38 @@ class DeployBackend:
                                         "teardown": td or None, "unknown": list(rec.get("unknown") or []), "app": rec.get("app")}
 
             self.replay_teardown_records()
+
+    def _restore_teardown_result(self, plan_id: str, td: dict[str, Any], item: dict[str, Any]) -> None:
+        """시작 시 검증된 감사 원장에서 상태 파일에 빠진 결과를 찾는다. 세션 준비보다 먼저 실행한다."""
+        rows = self.audit.for_request("teardown/" + item["id"])
+        results = [row for row in rows if row.get("event") != "intent"]
+        if not results:
+            return  # 의도만으로 성공을 추정하지 않는다.
+        if len(results) != 1:
+            raise AuditLogCorrupt("conflicting teardown results")
+        row = results[0]
+        details = row.get("details")
+        outcomes = {"deploy_teardown_done": "done", "deploy_teardown_left": "left",
+                    "deploy_teardown_failed": "failed"}
+        outcome = outcomes.get(row.get("code"))
+        if (not outcome or row.get("resource_id") != plan_id
+                or row.get("event") != ("executed" if outcome == "done" else "held")
+                or not isinstance(details, dict) or details.get("auto") is not item["auto"]
+                or type(details.get("intent_written")) is not bool
+                or type(details.get("left")) is not int or details["left"] < 0
+                or (details["left"] > 0) != (outcome == "left")):
+            raise AuditLogCorrupt("inconsistent teardown result")
+        item.update(outcome=outcome, left_count=details["left"], intent_written=details["intent_written"],
+                    audit_due=False)
+        # 과거 시도는 기록만 보정한다. 더 나중 시도의 상태를 덮지 않는다.
+        if td.get("attempt_id") != item["id"]:
+            return
+        td.update(status=outcome, auto=item["auto"], left=[], errors=[])
+        td.pop("next_retry_at", None)
+        if outcome == "left":
+            td["left"] = [f"감사 원장에 남은 자원 {details['left']}건 — 상세 확인 필요"]
+        elif outcome == "failed":
+            td["errors"] = ["감사 원장에서 정리 실패 확인 — 잔여 자원 확인 필요"]
 
     def _try_teardown_audit(self, event: str, **kwargs: Any) -> bool:
         try:
