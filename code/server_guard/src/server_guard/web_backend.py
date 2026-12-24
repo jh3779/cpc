@@ -323,7 +323,7 @@ class DeployStateStore:
     서버를 다시 켜도 「이번 배포 되돌리기」와 자동 정리가 이어지게 한다(#221 리뷰). 임시 파일 → fsync → 이름 바꾸기로 원자적으로 쓴다.
     계정 번호는 쓰지 않는다(자원 ID·상태만, 오류 문장은 가린 뒤)."""
 
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -333,8 +333,17 @@ class DeployStateStore:
         if not self.path.exists():
             return {}
         data = json.loads(self.path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("version") != self.VERSION or not isinstance(data.get("plans"), dict):
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] not in (1, self.VERSION) or not isinstance(data.get("plans"), dict)):
             raise ValueError("배포 기록 형식이 예상과 다르다")
+        if data["version"] == 1:
+            # 이전 파일은 읽기만 한다. 다음 원자적 저장부터 v2로 기록해 v1 실행기의 시작을 막는다.
+            for plan in data["plans"].values():
+                if not isinstance(plan, dict):
+                    raise ValueError("invalid deployment")
+                td = plan.get("teardown")
+                if isinstance(td, dict) and td:
+                    td.setdefault("ledger_pending", [])
         return data["plans"]
 
     def save(self, plans: dict[str, dict[str, Any]]) -> None:
@@ -657,9 +666,11 @@ class DeployBackend:
             if unconfirmed:
                 state["unknown"] = sorted({str(x) for x in (state.get("unknown") or [])} | {UNCONFIRMED_MARK})
         if not self._persist():                         # 기록 없이 성공이라고 답하지 않는다 — 방금 만든 것을 바로 지우기 시작한다
-            self._store_failed_after_run(plan_id)
+            started = self._store_failed_after_run(plan_id)
             if self.run_ledger is not None:
                 self._ledger_quiet("finish", plan_id, outcome="state_write_failed", created=len(res.created))
+            if not started:
+                raise WebActionError(503, "배포 기록을 저장하지 못해 정리를 시작하지 못했어요. 서버를 유지하고 저장소를 복구해 주세요.")
             raise WebActionError(500, "배포는 실행됐지만 배포 기록 파일에 쓰지 못해, 방금 만든 자원을 바로 지우기 시작했어요 — "
                                       "서버를 끄지 말고 「이번 배포 되돌리기」의 결과를 확인해 주세요.")
         self._arm_auto_teardown(plan_id)
@@ -699,7 +710,7 @@ class DeployBackend:
             self._store.save(plans)
             return True
         except OSError as exc:
-            self.audit.append("held", resource_id="", code="deploy_state_write_failed", details={"error": type(exc).__name__})
+            self._try_teardown_audit("held", resource_id="", code="deploy_state_write_failed", details={"error": type(exc).__name__})
             return False
 
     def _unconfirmed(self, plan_id: str) -> bool:
@@ -720,14 +731,16 @@ class DeployBackend:
                 state.pop(key, None)
         self._persist()
 
-    def _store_failed_after_run(self, plan_id: str) -> None:
+    def _store_failed_after_run(self, plan_id: str) -> bool:
         """만든 뒤 기록을 쓰지 못했다: 다시 켜면 근거가 없으니 새 배포를 막고 **지금 바로** 지우기 시작한다(#221 리뷰)."""
         self._store_broken = True
-        self.audit.append("held", resource_id=plan_id, code="deploy_state_lost_teardown_now", details={})
+        self._try_teardown_audit("held", resource_id=plan_id, code="deploy_state_lost_teardown_now", details={})
         try:
             self.teardown(plan_id, auto=True)
+            return True
         except WebActionError as exc:
             self._try_teardown_audit("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
+            return False
 
     def adopt_recovered(self, plan_id: str, created: list[str], kinds: list[str], unknown: list[Any] = ()) -> None:
         """다시 켤 때 의도 기록에서 확정한 배포(만든 자원 ID)를 실행 기록에 넣는다 — 기록이 없던 배포도 되돌리기·자동 정리 대상이 된다(#221 리뷰)."""
@@ -811,7 +824,23 @@ class DeployBackend:
                 state["teardown"].update(attempt_id=attempt, ledger_pending=[*current.get("ledger_pending", []), record])
             created, kinds = list(state.get("created", [])), list(state.get("kinds", []))
         if not self._persist():
+            # 정리 시도 자체를 복구할 수 없으면 삭제 전에 멈춘다. 이전 시도의 보정은 보존한다.
             self._store_broken = True
+            with self._lock:
+                pending = [x for x in state["teardown"]["ledger_pending"] if x["id"] != attempt]
+                failed = dict(current, status="failed", auto=auto, ledger_pending=pending,
+                              errors=["정리 시작 기록 저장 실패 — 저장소 복구 후 다시 시도해 주세요."])
+                count = int(current.get("attempts", 0)) + 1
+                failed["attempts"] = count
+                retry = auto and count <= TEARDOWN_MAX_RETRIES
+                if retry:
+                    failed["next_retry_at"] = (self._now() + timedelta(seconds=TEARDOWN_RETRY_SECONDS)).isoformat(timespec="seconds")
+                else:
+                    failed.pop("next_retry_at", None)
+                state["teardown"] = failed
+            if retry:
+                self._schedule(TEARDOWN_RETRY_SECONDS, lambda: self._auto_teardown(plan_id))
+            raise WebActionError(503, failed["errors"][0])
         written = False
         if self._store is not None:
             written = self._try_teardown_audit("intent", request_id="teardown/" + attempt, resource_id=plan_id,
@@ -887,9 +916,10 @@ class DeployBackend:
                    "executed_at": executed_at.isoformat(timespec="seconds") if executed_at else None,
                    "can_teardown": state.get("approval") == "executed", "auto": bool(td.get("auto")),
                    "next_retry_at": td.get("next_retry_at"), "attempts": int(td.get("attempts", 0)), "has_app": False}
-            pending = td.get("ledger_pending", [])
+            pending = [x for x in td.get("ledger_pending", [])
+                       if not (td.get("status") == "running" and x["outcome"] is None and x["id"] == td.get("attempt_id"))]
             warning = None
-            if any(x["outcome"] is None and (td.get("status") != "running" or x["id"] != td.get("attempt_id")) for x in pending):
+            if any(x["outcome"] is None for x in pending):
                 warning = "reconcile_required"
             elif pending:
                 warning = "audit_pending" if any(x["audit_due"] for x in pending) else "note_pending"

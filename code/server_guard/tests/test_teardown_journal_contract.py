@@ -180,3 +180,63 @@ def test_bad_journal_is_not_treated_as_an_empty_history(tmp_path):
     path.write_text(json.dumps(body))
     with pytest.raises(ValueError, match="invalid teardown record"):
         World(tmp_path, fake=world.fake)
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_storage_failure_prevents_delete_until_durable_retry(tmp_path, automatic):
+    from server_guard.web_backend import WebActionError
+
+    world, plan = _deployed(tmp_path)
+    deploy = world.backend.deploy
+    with patch.object(world.fake, "delete", wraps=world.fake.delete) as delete:
+        with (patch.object(deploy._store, "save", side_effect=OSError("disk full")),
+              patch.object(deploy.audit, "append", side_effect=OSError("offline"))):
+            if automatic:
+                world.timers.fire()
+            else:
+                with pytest.raises(WebActionError) as failure:
+                    deploy.teardown(plan)
+                assert failure.value.status == 503
+            assert deploy.teardown_status(plan)["status"] == "failed"
+            assert not delete.called and mine(world.fake, plan)
+        if automatic:
+            world.timers.fire()
+        else:
+            deploy.teardown(plan)
+        assert wait_teardown(world.backend, plan)["status"] == "done"
+        assert delete.called and not mine(world.fake, plan)
+
+
+def test_running_attempt_has_no_false_warning_in_api(tmp_path):
+    from server_guard import api
+    world, plan = _deployed(tmp_path)
+    original = world.fake.delete
+    seen = []
+
+    def inspect(resource_id, kind=None):
+        status = api._teardown_out(plan)
+        seen.append((status.status, status.ledger_pending, status.ledger_warning))
+        return original(resource_id, kind)
+
+    with patch.object(api, "BACKEND", world.backend), patch.object(world.fake, "delete", side_effect=inspect):
+        world.backend.deploy.teardown(plan)
+        assert wait_teardown(world.backend, plan)["status"] == "done"
+    assert seen and set(seen) == {("running", False, None)}
+
+
+def test_legacy_state_upgrades_once_and_old_reader_rejects_new_state(tmp_path):
+    from server_guard.web_backend import DeployStateStore
+    path = tmp_path / "deploy.json"
+    legacy = {"version": 1, "plans": {"p": {"teardown": {"status": "done"}}}}
+    path.write_text(json.dumps(legacy))
+    store = DeployStateStore(path)
+    plans = store.load()
+    assert plans["p"]["teardown"]["ledger_pending"] == []
+    assert json.loads(path.read_text()) == legacy
+    store.save(plans)
+    persisted = json.loads(path.read_text())
+    assert persisted["version"] == 2 and store.load() == plans
+    # the v1 reader requires version == 1
+    with patch.object(store, "VERSION", 1), pytest.raises(ValueError):
+        store.load()
+    assert json.loads(path.read_text()) == persisted
