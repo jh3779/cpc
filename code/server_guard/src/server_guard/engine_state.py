@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -20,7 +21,7 @@ from .content_gate import ContentBackupVerifier
 from .executor import DurableIntentLog
 from .manifest import build_manifest
 
-MARKER_FILE = "engine-mock-state"
+MARKER_FILE = "state-folder-mode"      # 폴더의 주인 모드(`engine` 또는 `aws`). 한 번 정해지면 바꾸지 않는다
 CONTENT_INTENTS_FILE = "web_content_intents.json"
 CONTENT_LEDGER_FILE = "web_content_ledger.json"
 MOCK_ACCOUNT, MOCK_REGION = "engine-mock", "local"
@@ -35,17 +36,34 @@ class MixedState(ValueError):
     """모의 기록과 실제 AWS 기록이 같은 폴더에 있다."""
 
 
+def claim_state_dir(path: Path, mode: str) -> str:
+    """폴더의 주인 모드를 정하고, 이미 정해졌으면 그 값을 돌려준다. 확인과 표시가 한 번의 작업이다 — 다 쓴 임시 파일을 링크로 붙이며,
+    표시가 이미 있으면 링크가 실패한다. 두 모드가 동시에 시작해도 한쪽만 주인이 된다."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path, prefix=".mode-")
+    try:
+        try:
+            os.write(fd, mode.encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, path / MARKER_FILE)
+        except FileExistsError:
+            pass
+    finally:
+        os.unlink(tmp)
+    return (path / MARKER_FILE).read_text(encoding="utf-8")
+
+
 def open_state_dir(path: Path, aws_files: tuple[str, ...]) -> Path:
-    """폴더를 모의 기록용으로 연다. 표시 없이 실제 AWS의 기록이 이미 있으면 거부한다(아무것도 쓰지 않는다)."""
-    marker = path / MARKER_FILE
-    if not marker.exists():
+    """폴더를 모의 기록용으로 연다. 주인 표시 없이 실제 AWS의 기록이 이미 있거나 주인이 다른 모드면 거부한다."""
+    if not (path / MARKER_FILE).exists():
         found = [name for name in aws_files if (path / name).exists()]
         if found:
             raise MixedState(f"이 폴더에는 실제 AWS 모드의 기록({found[0]})이 있다 — engine 모드는 다른 폴더를 쓴다")
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with open(marker, "a", encoding="utf-8") as fh:
-            fh.flush()
-            os.fsync(fh.fileno())
+    if claim_state_dir(path, "engine") != "engine":
+        raise MixedState("이 폴더는 실제 AWS 모드의 기록 폴더다 — engine 모드는 다른 폴더를 쓴다")
     return path
 
 
@@ -87,4 +105,4 @@ class EngineState:
 
 
 __all__ = ["AuditLogCorrupt", "CONTENT_INTENTS_FILE", "CONTENT_LEDGER_FILE", "DEMO_FILES", "DEMO_MANIFEST", "EngineState",
-           "MARKER_FILE", "MixedState", "RESTORE_CHECKS", "open_state_dir"]
+           "MARKER_FILE", "MixedState", "RESTORE_CHECKS", "claim_state_dir", "open_state_dir"]
