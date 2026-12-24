@@ -142,7 +142,7 @@ class HistoryStore:
 
     def record(self, kind: str, *, mode: str, project: str = "", plan_id: str = "", status: str = "",
                detail: Mapping[str, Any] | None = None, once: bool = False, github_id: int | None = None) -> None:
-        """`once`: 같은 종류·계획·상태·내용이 이미 있으면 다시 쓰지 않는다(화면이 결과를 되풀이해 조회한다). `github_id`: 로그인한 사용자(없으면 주인 없음)."""
+        """`once`: 같은 계획의 마지막 기록과 같을 때만 다시 쓰지 않는다. `github_id`: 로그인한 사용자(없으면 주인 없음)."""
         if kind not in KINDS:
             raise ValueError(f"모르는 기록 종류: {kind}")
         if not self.enabled:
@@ -154,8 +154,10 @@ class HistoryStore:
                 db.isolation_level = None
                 db.execute("BEGIN IMMEDIATE")                         # 확인과 쓰기를 한 번에: 같은 결과를 동시에 조회해도 한 줄만 남는다
                 try:
-                    if not (once and db.execute("SELECT 1 FROM history WHERE kind=? AND mode=? AND project=? AND plan_id=? AND status=? AND detail=? "
-                                                "AND github_id IS ? LIMIT 1", (*row, github_id)).fetchone()):
+                    latest = db.execute("SELECT kind, mode, project, plan_id, status, detail FROM history "
+                                        "WHERE plan_id=? AND github_id IS ? ORDER BY id DESC LIMIT 1",
+                                        (row[3], github_id)).fetchone() if once else None
+                    if not (once and latest == row):
                         db.execute("INSERT INTO history (at, kind, mode, project, plan_id, status, detail, github_id) VALUES (?,?,?,?,?,?,?,?)",
                                    (datetime.now(timezone.utc).isoformat(timespec="seconds"), *row, github_id))
                     db.execute("COMMIT")

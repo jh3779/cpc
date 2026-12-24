@@ -46,6 +46,30 @@ def test_repeated_results_are_written_once(tmp_path):
     assert [r["status"] for r in store.recent()] == ["retry", "done"]
 
 
+def test_once_compares_with_the_plans_latest_record(tmp_path):
+    store = wh.HistoryStore(tmp_path / "h.db")
+    result = {"action": "teardown", "left": 1}
+    store.record("deploy", mode="engine", plan_id=PLAN, status="teardown_failed", detail=result, once=True)
+    store.record("deploy", mode="engine", plan_id=PLAN, status="teardown_started", detail={"action": "teardown"})
+    store.record("deploy", mode="engine", plan_id=PLAN, status="teardown_failed", detail=result, once=True)
+
+    assert [(row["status"], row["detail"]) for row in reversed(store.recent())] == [
+        ("teardown_failed", result),
+        ("teardown_started", {"action": "teardown"}),
+        ("teardown_failed", result),
+    ]
+
+
+def test_once_cleanup_result_is_recorded_again_after_an_intervening_plan_event(tmp_path):
+    store = wh.HistoryStore(tmp_path / "h.db")
+    result = {"rows": 1}
+    store.record("cleanup_result", mode="engine", plan_id=PLAN, status="recorded", detail=result, once=True)
+    store.record("deploy", mode="engine", plan_id=PLAN, status="teardown_started", detail={"action": "teardown"})
+    store.record("cleanup_result", mode="engine", plan_id=PLAN, status="recorded", detail=result, once=True)
+
+    assert [row["kind"] for row in reversed(store.recent())] == ["cleanup_result", "deploy", "cleanup_result"]
+
+
 def test_a_configured_file_that_cannot_be_opened_stops_the_server(tmp_path):
     with pytest.raises(wh.HistoryConfigError):
         wh.HistoryStore(tmp_path)                                   # 폴더를 파일로 가리켰다
@@ -140,7 +164,7 @@ def test_two_simultaneous_identical_results_are_written_once(tmp_path):
     class Slow(sqlite3.Connection):                                         # 「없음」을 확인한 뒤 잠시 멈춰, 두 요청이 같은 판단을 하게 만든다
         def execute(self, sql, *args):
             cur = super().execute(sql, *args)
-            if sql.startswith("SELECT 1 FROM history"):
+            if sql.startswith("SELECT kind, mode, project, plan_id, status, detail FROM history"):
                 time.sleep(0.3)
             return cur
     store = wh.HistoryStore(tmp_path / "h.db")

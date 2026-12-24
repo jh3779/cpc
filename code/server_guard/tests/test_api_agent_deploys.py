@@ -8,7 +8,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
 from server_guard.web_auth import AuthStoreError, User, WebAuth
-from server_guard.web_history import DeploymentEvent, HistoryReadError
+from server_guard.web_history import DeploymentEvent, HistoryReadError, HistoryStore
 
 ROUTE = "/api/agent/deploys"
 NOT_AVAILABLE = "배포 기록을 볼 수 없어요. 아래 버튼으로 바로 시작할 수 있어요."
@@ -166,6 +166,44 @@ def test_api_reads_sqlite_without_changing_deployment_history(site, tmp_path, mo
     row, = response.json()["deploys"]
     assert (row["plan_id"], row["project"], row["status"]) == ("plan-shop", "shop", "removed")
     assert path.read_bytes() == before
+
+
+def test_repeated_teardown_failure_after_retry_stays_check_needed(site, tmp_path, monkeypatch):
+    api, client, _ = site
+    plan_id = "plan-retry"
+    history = HistoryStore(tmp_path / "history.db")
+    monkeypatch.setattr(api, "HISTORY", history)
+    history.record("design", mode="engine", project="retry", plan_id=plan_id)
+    history.record("deploy", mode="engine", project="retry", plan_id=plan_id, status="created",
+                   detail={"status": "created", "created": ["i-demo"]})
+
+    class FailedDeploy:
+        def teardown(self, _plan_id):
+            return None
+
+        def teardown_status(self, _plan_id):
+            return {"status": "failed", "left": ["i-demo"], "errors": ["timeout"],
+                    "executed_at": None, "can_teardown": True}
+
+    monkeypatch.setattr(api, "BACKEND", SimpleNamespace(
+        mode="engine", deploy=FailedDeploy(), mfa=None, check_client=lambda *_: None,
+    ))
+    post_headers = {"Origin": "http://localhost:5173"}
+
+    for _ in range(2):
+        started = client.post("/api/deploy/teardown", json={"plan_id": plan_id}, headers=post_headers)
+        assert started.status_code == 200
+        result = client.get("/api/deploy/teardown", params={"plan_id": plan_id})
+        assert result.status_code == 200 and result.json()["status"] == "failed"
+
+    response = client.get(ROUTE)
+    assert response.status_code == 200
+    row, = response.json()["deploys"]
+    assert row["plan_id"] == plan_id and row["status"] == "check_needed"
+    deploy_rows = [row for row in reversed(history.recent(limit=20)) if row["kind"] == "deploy"]
+    assert [row["status"] for row in deploy_rows] == [
+        "created", "teardown_started", "teardown_failed", "teardown_started", "teardown_failed",
+    ]
 
 
 def test_account_shaped_project_keeps_owned_plan_id(site, tmp_path, monkeypatch):
