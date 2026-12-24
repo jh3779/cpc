@@ -1,0 +1,86 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadInventoryWithoutResourceLevel",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeInstanceStatus",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeSnapshots",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeTags",
+        "ec2:DescribeRegions",
+        "lambda:ListFunctions",
+        "logs:DescribeLogGroups",
+        "rds:DescribeDBInstances",
+        "iam:ListRoles",
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics",
+        "tag:GetResources",
+        "tag:GetTagKeys"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadFunctionDbAndRoleDetails",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:ListTags",
+        "rds:ListTagsForResource"
+      ],
+      "Resource": [
+        "arn:aws:lambda:*:${AWS::AccountId}:function:*",
+        "arn:aws:rds:*:${AWS::AccountId}:db:*"
+      ]
+    },
+    {
+      "Sid": "ReadOwnAccountRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole",
+        "iam:ListRoleTags"
+      ],
+      "Resource": "arn:aws:iam::${AWS::AccountId}:role/*"
+    },
+    {
+      "Sid": "ReadTemplateRolePoliciesForConnectionCheck",
+      "Effect": "Allow",
+      "Action": [
+        "iam:ListRolePolicies",
+        "iam:GetRolePolicy",
+        "iam:ListAttachedRolePolicies"
+      ],
+      "Resource": [
+        "arn:aws:iam::${AWS::AccountId}:role/${TagPrefix}read",
+        "arn:aws:iam::${AWS::AccountId}:role/${TagPrefix}delete",
+        "arn:aws:iam::${AWS::AccountId}:role/${TagPrefix}tag"
+      ]
+    },
+    {
+      "Sid": "DenyAnyTagWrite",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "tag:TagResources",
+        "tag:UntagResources",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
