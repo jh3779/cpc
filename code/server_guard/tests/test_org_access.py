@@ -3,8 +3,11 @@ import asyncio
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -307,3 +310,21 @@ def test_the_routes_refuse_when_the_outer_guard_is_missing(org, path):
         return await call_next(request)
     bare.include_router(oa.build_router(store, auth=SimpleNamespace(user_for=lambda _: user), rows_for=api._org_plan_rows))
     assert TestClient(bare).get(path).status_code == 403
+
+
+def test_a_system_without_posix_file_locks_refuses_the_setting_instead_of_failing_at_import(tmp_path):
+    """`fcntl`이 없는 운영체제(Windows)에서는 모듈을 읽을 수 있고, 기관 기능을 켠 경우만 이유를 말하며 시작하지 않는다."""
+    script = ("import sys; sys.modules['fcntl'] = None\n"
+              "from server_guard import org_access\n"
+              "class Auth: enabled = True\n"
+              "try:\n"
+              "    org_access.install(None, auth=Auth(), mode='engine', rows_for=None, env={org_access.ENV_DB: sys.argv[1]})\n"
+              "except org_access.OrgAccessConfigError as exc:\n"
+              "    print('refused', exc)\n"
+              "print('off', org_access.install(None, auth=Auth(), mode='engine', rows_for=None, env={}))\n")
+    db = tmp_path / "org.db"
+    db.write_bytes(b"")
+    done = subprocess.run([sys.executable, "-c", script, str(db)], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
+    assert done.returncode == 0, done.stderr
+    assert "refused" in done.stdout and "POSIX" in done.stdout and "off False" in done.stdout

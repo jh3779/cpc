@@ -9,7 +9,6 @@ STS는 가상(`EngineSts`)이라 실제 AWS를 부르지 않는다.
 """
 import argparse
 import asyncio
-import fcntl
 import json
 import logging
 import os
@@ -28,6 +27,12 @@ from .admin_recovery import AdminHead, AdminTarget, verify_admin_history
 from .org_aws import OrgAwsError, OrgCloudAccount
 from .org_read_guard import ReadBinding, read_plan_pages
 from .web_auth import SESSION_COOKIE
+
+try:
+    import fcntl                               # POSIX(Linux·macOS) 전용 — 없는 운영체제에서는 기관 기능을 켤 수 없다(`install`·`main`)
+except ImportError:
+    fcntl = None
+POSIX_ONLY = "기관 조회는 POSIX(Linux·macOS)에서만 쓴다 — 회수와 응답 전송을 맞추는 파일 잠금이 필요하다"
 
 ENV_DB = "SERVER_GUARD_ORG_DB"
 ROLES = ("member", "admin")
@@ -388,6 +393,8 @@ def install(app, *, auth, mode, rows_for, env=None):
     path = env.get(ENV_DB, "").strip()
     if not path:
         return False
+    if fcntl is None:
+        raise OrgAccessConfigError(f"{ENV_DB}: {POSIX_ONLY}")
     if not auth.enabled or mode != "engine":
         raise OrgAccessConfigError(f"{ENV_DB}는 로그인을 켠 engine 모드에서만 쓴다")
     if not os.path.isfile(path):
@@ -405,6 +412,8 @@ def install(app, *, auth, mode, rows_for, env=None):
 def main(argv=None, env=None):
     env = os.environ if env is None else env
     parser = argparse.ArgumentParser(prog="python -m server_guard.org_access")
+    if fcntl is None:
+        parser.error(POSIX_ONLY)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init")
     connect = sub.add_parser("connect", help="기관 계정 연결(다시 실행하면 연결 세대가 오른다). External ID는 SERVER_GUARD_ORG_EXTERNAL_ID로 준다")
