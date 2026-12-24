@@ -408,3 +408,33 @@ def test_a_non_default_port_is_kept(tmp_path):
 def test_an_impossible_port_stops_the_server(tmp_path, bad):
     with pytest.raises(wa.AuthConfigError):
         wa.WebAuth.from_env(_env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: bad}), github=FakeGitHub())
+
+
+@pytest.mark.parametrize("mode", ["mock", "engine"])
+def test_session_does_not_authorize_cleanup(site, monkeypatch, mode):
+    gh, _ = site
+    c, other = browser(), browser()
+    login(c, gh, A)
+    login(other, gh, B)
+    plan = design(c)["plan_id"]
+    backend = wb.make_backend({"SERVER_GUARD_WEB_BACKEND": mode})
+    monkeypatch.setattr(api, "BACKEND", backend)
+    url = f"/api/cleanup/{plan}/approval"
+    guard = {"checked": True, "expected_mode": mode, "server_instance": c.get("/api/backend").json()["instance"],
+             "verified": True, "approver": "owner"}
+    assert c.get(url).status_code == 200
+    assert c.post(url, json={"action": "hold"}).status_code == 200
+    if backend.cleanup:
+        monkeypatch.setattr(backend.cleanup, "submit", lambda *a, **kw: pytest.fail("unverified submit"))
+    for action in ("resume", "approve", "approve"):
+        payload = dict(guard, action=action)
+        assert other.post(url, json=payload).status_code == 404
+        for context in ("initial", "retry"):
+            response = c.post(url, params={"context": context}, json=payload)
+            assert response.status_code == 403
+            assert "재인증" in response.json()["detail"]
+    assert c.get(url).json()["held"]
+    if backend.cleanup:
+        session = backend.cleanup.session(plan)
+        assert not session.approved_at
+        assert not any(e["event"] == "approval_issued" for e in session.pipeline.audit.entries)
