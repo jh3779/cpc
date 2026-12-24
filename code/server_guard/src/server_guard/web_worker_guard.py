@@ -1,5 +1,5 @@
 """공유 저장소가 필요한 웹 요청 제한과 권한 회수의 로컬 SQLite 구현."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import asyncio
 import fcntl
 import hashlib
@@ -159,8 +159,8 @@ class GuardedRequests:
             await publish()
 
         try:
-            limit = self.policy[group]
-            with self.guard.slot(group, limit):
+            limit = self.policy[group]                              # None: 한도 없이 세션 확인만 하는 묶음
+            with (nullcontext() if limit is None else self.guard.slot(group, limit)):
                 if group not in ("login", "callback"):
                     session = self.resolve(scope)
                     if session is None:

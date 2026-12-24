@@ -223,6 +223,13 @@ async def _private_responses(request: Request, call_next):
     return await protect_response(request, limited)
 
 
+# ---- 작업 프로세스 공용 세션 회수·한도(설정했을 때만, `web_session_guard` 머리글). 마지막에 더해 가장 바깥에 둔다 ----
+if os.environ.get("SERVER_GUARD_SESSION_GUARD_DB", "").strip():
+    from .web_session_guard import install as _install_session_guard
+
+    _install_session_guard(app, auth=AUTH)
+
+
 def _user(request: Request) -> User | None:
     return getattr(request.state, "user", None)
 

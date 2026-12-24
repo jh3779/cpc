@@ -1,0 +1,206 @@
+"""여러 작업 프로세스가 함께 쓰는 세션 회수·요청 한도(`web_worker_guard`)를 실제 ASGI 앱 바깥에 건다.
+
+`SERVER_GUARD_SESSION_GUARD_DB`가 있고 로그인을 켠 서버에서만 붙는다. 한도는 `SERVER_GUARD_WEB_LIMITS`(#436)를 함께 쓴다.
+- 로그인(콜백) 때 그 세션에 지금의 회수 세대를 적는다. 요청마다, 그리고 응답을 내보내기 직전에 다시 대조한다.
+- 회수하면 진행 중인 응답도 내보내지 않는다. 적힌 세대가 없는 세션(가드를 켜기 전의 것)은 다시 로그인한다.
+- 로그인하지 않은 요청과 공개 경로는 앱의 지금 응답(401 등)을 그대로 둔다.
+운영 명령: python -m server_guard.web_session_guard {revoke,clear-slots}
+"""
+import argparse
+import hashlib
+import json
+import logging
+import os
+import sqlite3
+import sys
+import time
+from contextlib import closing
+from http.cookies import CookieError, SimpleCookie
+
+from .web_auth import SESSION_COOKIE, SESSION_TTL, AuthConfigError, AuthStoreError, WebAuth
+from .web_limits import Budget, category
+from .web_worker_guard import GuardedRequests, WorkerGuard
+
+ENV_DB = "SERVER_GUARD_SESSION_GUARD_DB"
+ENV_LIMITS = "SERVER_GUARD_WEB_LIMITS"
+ENV_MAX_AGE = "SERVER_GUARD_SESSION_MAX_SECONDS"
+CALLBACK = "/api/auth/callback"
+UNGUARDED = frozenset({"/api/health", "/api/auth/me", "/api/auth/logout"})
+RESPONSE_LIMIT = 8 * 1024 * 1024
+_log = logging.getLogger(__name__)
+
+
+class SessionGuardConfigError(Exception):
+    pass
+
+
+class Bindings:
+    """세션 값의 해시 → (회원, 발급 때의 회수 세대, 발급 시각). 세션 값 자체는 저장하지 않는다."""
+
+    def __init__(self, path):
+        self.path = path
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS guard_sessions(token_hash TEXT PRIMARY KEY, member INTEGER NOT NULL, "
+                       "epoch INTEGER NOT NULL, issued REAL NOT NULL)")
+
+    def add(self, token, member, epoch, issued):
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("DELETE FROM guard_sessions WHERE issued<?", (issued - SESSION_TTL.total_seconds(),))
+            db.execute("INSERT OR REPLACE INTO guard_sessions VALUES(?,?,?,?)", (_hash(token), member, epoch, issued))
+
+    def get(self, token):
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            return db.execute("SELECT member, epoch, issued FROM guard_sessions WHERE token_hash=?", (_hash(token),)).fetchone()
+
+
+def _hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _cookie(headers):
+    for name, value in headers:
+        if name.lower() == b"cookie":
+            jar = SimpleCookie()
+            try:
+                jar.load(value.decode("latin-1"))
+            except CookieError:
+                return None
+            if SESSION_COOKIE in jar:
+                return jar[SESSION_COOKIE].value
+    return None
+
+
+class SessionGuard:
+    def __init__(self, app, *, auth, guard, bindings, policy, max_age):
+        self.app, self.auth, self.guard, self.bindings = app, auth, guard, bindings
+        self.guarded = GuardedRequests(self._bind_new_sessions, guard=guard, category=self.group, policy=policy, resolve=self.resolve,
+                                       rotate_after=max_age, response_limit=RESPONSE_LIMIT, diagnostic=self._diagnostic)
+
+    @staticmethod
+    def group(path):
+        if not path.startswith("/api/") or path in UNGUARDED:
+            return None
+        return category(path) or "session"
+
+    @staticmethod
+    def _diagnostic(trace, group, status):
+        _log.info("guarded request %s group=%s status=%s", trace, group, status)
+
+    def resolve(self, scope):
+        token = _cookie(scope["headers"])
+        user = self.auth.user_for(token) if token else None
+        row = self.bindings.get(token) if user else None
+        if row is None or row[0] != user.github_id:
+            return None
+        return row
+
+    async def _bind_new_sessions(self, scope, receive, send):
+        if scope["path"].rstrip("/") != CALLBACK:
+            return await self.app(scope, receive, send)
+
+        async def tap(message):
+            if message["type"] == "http.response.start":
+                for name, value in message.get("headers", ()):
+                    if name.lower() == b"set-cookie":
+                        self._bind(value.decode("latin-1"))
+            await send(message)
+
+        await self.app(scope, receive, tap)
+
+    def _bind(self, header):
+        jar = SimpleCookie()
+        jar.load(header)
+        token = jar[SESSION_COOKIE].value if SESSION_COOKIE in jar else ""
+        user = self.auth.user_for(token) if token else None
+        if user is not None:
+            self.bindings.add(token, user.github_id, self.guard.epoch(user.github_id), self.guard.clock())
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] == "OPTIONS":
+            return await self.app(scope, receive, send)
+        group = self.group(scope["path"].rstrip("/"))
+        if group is None:
+            return await self.app(scope, receive, send)
+        if group not in ("login", "callback"):
+            token = _cookie(scope["headers"])
+            try:
+                user = self.auth.user_for(token) if token else None
+                bound = self.bindings.get(token) if user else None
+            except (AuthStoreError, sqlite3.Error):
+                return await _answer(send, 503, "로그인 정보를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
+            if user is None:
+                return await self.app(scope, receive, send)        # 지금 계약대로 앱이 401을 답한다
+            if bound is None:
+                return await _answer(send, 401, "다시 로그인해 주세요.")
+        await self.guarded(scope, receive, send)
+
+
+async def _answer(send, status, detail):
+    body = json.dumps({"detail": detail}, ensure_ascii=False).encode()
+    await send({"type": "http.response.start", "status": status, "headers": [
+        (b"content-type", b"application/json"), (b"cache-control", b"no-store"), (b"content-length", str(len(body)).encode())]})
+    await send({"type": "http.response.body", "body": body})
+
+
+def _policy(raw):
+    try:
+        data = json.loads(raw)
+        budgets = {name: Budget(**data[name]) for name in ("login", "upload", "github", "approval")}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SessionGuardConfigError(f"{ENV_LIMITS}를 읽지 못했다({type(exc).__name__})") from None
+    return {**budgets, "callback": budgets["login"], "session": None}
+
+
+def install(app, *, auth, env=None):
+    """설정이 없으면 아무것도 붙이지 않는다. 있는데 조건이 안 맞으면 시작하지 않는다."""
+    env = os.environ if env is None else env
+    path = env.get(ENV_DB, "").strip()
+    if not path:
+        return False
+    if not auth.enabled:
+        raise SessionGuardConfigError(f"{ENV_DB}는 로그인을 켠 서버에서만 쓴다")
+    policy = _policy(env.get(ENV_LIMITS, ""))
+    try:
+        max_age = int(env.get(ENV_MAX_AGE, int(SESSION_TTL.total_seconds())))
+        if max_age <= 0:
+            raise ValueError
+        guard, bindings = WorkerGuard(path), Bindings(path)
+        os.chmod(path, 0o600)
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        raise SessionGuardConfigError(f"세션 가드를 준비하지 못했다({type(exc).__name__})") from None
+    app.add_middleware(SessionGuard, auth=auth, guard=guard, bindings=bindings, policy=policy, max_age=max_age)
+    return True
+
+
+def main(argv=None, env=None):
+    env = os.environ if env is None else env
+    parser = argparse.ArgumentParser(prog="python -m server_guard.web_session_guard")
+    sub = parser.add_subparsers(dest="command", required=True)
+    revoke = sub.add_parser("revoke", help="회원의 모든 세션과 진행 중인 응답을 막는다")
+    revoke.add_argument("--member", type=int, required=True, help="GitHub 숫자 사용자 ID")
+    sub.add_parser("clear-slots", help="서버를 모두 멈춘 뒤, 죽은 프로세스가 남긴 처리 중 칸을 비운다")
+    args = parser.parse_args(argv)
+    path = env.get(ENV_DB, "").strip()
+    if not path:
+        print(f"{ENV_DB}를 설정한다", file=sys.stderr)
+        return 2
+    try:
+        guard = WorkerGuard(path, clock=time.time)
+        if args.command == "revoke":
+            auth = WebAuth.from_env(env)
+            if not auth.enabled:
+                print("로그인 설정(서버와 같은 환경 변수)이 필요하다", file=sys.stderr)
+                return 2
+            guard.revoke(args.member, auth.revoke_user)
+        else:
+            with guard.transaction() as db:
+                db.execute("UPDATE web_slots SET active=0")
+    except (AuthConfigError, AuthStoreError, sqlite3.Error, OSError) as exc:
+        print(f"실패: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print("ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
