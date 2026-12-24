@@ -102,10 +102,13 @@ def _operations(path, member, epoch, *, drain=False):
 def revoke(guard, member, revoke_user):
     """세대를 올려 새 조치를 막고 세션을 지운 뒤, 이전 세대로 실행 중인 조치가 끝나야 돌아온다.
 
-    `DRAIN_SECONDS` 안에 끝나지 않으면 `RevocationPending` — 다시 실행하면 이어서 기다린다.
+    응답 공개 대기와 조치 대기를 합쳐 `DRAIN_SECONDS` 안에 끝나지 않으면 `RevocationPending` — 다시 실행하면 이어서 기다린다.
     """
-    guard.revoke(member, revoke_user)
     deadline = time.monotonic() + DRAIN_SECONDS
+    try:
+        guard.revoke(member, revoke_user, deadline=deadline)
+    except TimeoutError:
+        raise RevocationPending() from None
     for epoch in range(guard.epoch(member)):
         while True:
             try:

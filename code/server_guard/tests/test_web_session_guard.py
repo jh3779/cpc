@@ -462,3 +462,21 @@ def test_a_client_that_does_not_read_cannot_hold_the_publication(guarded, monkey
     asyncio.run(scenario())
     assert time.monotonic() - started < 5
     wsg.revoke(guard, A[0], lambda _member: None)
+
+
+def test_the_deadline_covers_the_publication_wait_too(guarded, site, monkeypatch, capsys):
+    """응답 공개 대기와 실행 중 조치 대기가 마감 하나를 함께 쓴다."""
+    _, build = guarded
+    _, guard, _ = build()
+    monkeypatch.setattr(wsg, "DRAIN_SECONDS", 0.4)
+    env = {**_env(site[1]), wsg.ENV_DB: guard.path}
+    codes = []
+    with guard.publication(A[0]), wsg._operations(guard.path, A[0], 0):
+        started = time.monotonic()
+        worker = threading.Thread(target=lambda: codes.append(wsg.main(["revoke", "--member", str(A[0])], env)), daemon=True)
+        worker.start()
+        worker.join(5)
+        waited = time.monotonic() - started
+    assert codes == [3] and waited < 2, (codes, waited)
+    assert guard.epoch(A[0]) == 1 and "실행 중" in capsys.readouterr().err
+    assert wsg.main(["revoke", "--member", str(A[0])], env) == 0       # 끝난 뒤 다시 실행하면 완료된다

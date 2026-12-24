@@ -64,8 +64,11 @@ class WorkerGuard:
             return row[0] if row else 0
 
     @contextmanager
-    def publication(self, member, *, drain=False):
-        """동일 호스트의 응답 공개와 회수 완료를 직렬화한다. DB 쓰기 잠금은 전송 중 잡지 않는다."""
+    def publication(self, member, *, drain=False, deadline=None):
+        """동일 호스트의 응답 공개와 회수 완료를 직렬화한다. DB 쓰기 잠금은 전송 중 잡지 않는다.
+
+        `deadline`(time.monotonic)을 준 회수는 그때까지만 기다리고 `TimeoutError`를 낸다.
+        """
         if type(member) is not int:
             raise PermissionError()
         key = hashlib.sha256(str(member).encode()).hexdigest()
@@ -82,7 +85,17 @@ class WorkerGuard:
                 else:
                     # 이벤트 루프를 막지 않는다. 진행 중인 공개가 있으면 동기 호출은 완료를 보고하지 않는다.
                     flags |= fcntl.LOCK_NB
-            fcntl.flock(fd, flags)
+            if drain and deadline is not None:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("publication still in flight") from None
+                        time.sleep(0.05)
+            else:
+                fcntl.flock(fd, flags)
             yield
         finally:
             os.close(fd)
@@ -91,13 +104,13 @@ class WorkerGuard:
         """진행 중인 응답 종료를 기다려야 하는 ASGI 호출부용."""
         await asyncio.to_thread(self.revoke, member, revoke_user)
 
-    def revoke(self, member, revoke_user):
+    def revoke(self, member, revoke_user, *, deadline=None):
         """세션 삭제가 실패해도 진행 중 작업의 이전 세대는 되살리지 않는다."""
         with self.transaction() as db:
             db.execute("INSERT INTO web_epochs VALUES (?,1) ON CONFLICT(member) DO UPDATE SET epoch=epoch+1", (member,))
         # 새 요청을 먼저 차단한 뒤 이미 공개 중인 응답까지 끝나야 회수가 완료된다.
         revoke_user(member)
-        with self.publication(member, drain=True):
+        with self.publication(member, drain=True, deadline=deadline):
             pass
 
     def require_current(self, member, expected, *, issued_at, rotate_after):
