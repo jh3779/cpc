@@ -169,3 +169,93 @@ def test_linked_entry_file_and_linked_root_are_not_read(tmp_path):
     link = tmp_path / "service"
     link.symlink_to(root, target_is_directory=True)
     assert analyze_entry_port(link, _start("node", "server.js"))["errors"] == [{"code": "invalid_root", "path": None}]
+
+
+# ---- 확정하면 안 되는 모양: 값이 바뀔 수 있는 변수 ----
+@pytest.mark.parametrize("name, source", [
+    ("server.js", "let port = 3000;\nif (process.env.PORT) port = process.env.PORT;\napp.listen(port);\n"),
+    ("server.js", "function fixture() {\n  const port = 9999;\n}\nfunction main(port) {\n  app.listen(port);\n}\nmain(process.env.PORT);\n"),
+    ("server.js", "function fixture() {\n  const port = 9999;\n}\napp.listen(port);\n"),
+    ("server.js", "const port = 3000;\nconst run = port => app.listen(port);\nrun(process.env.PORT);\n"),
+    ("server.js", "var port = 3000;\nconst { port } = require('./config');\napp.listen(port);\n"),
+    ("server.js", "let port = 3000;\nport++;\napp.listen(port);\n"),
+    ("main.py", "import os\nPORT = 8000\nif os.getenv('PROD'):\n    PORT = 80\napp.run(port=PORT)\n"),
+    ("main.py", "PORT = 8000\nPORT += 1\napp.run(port=PORT)\n"),
+    ("main.py", "def fixture():\n    port = 5555\ndef main(port):\n    app.run(port=port)\n"),
+    ("main.py", "def fixture():\n    port = 5555\napp.run(port=port)\n"),
+    ("main.py", "from settings import port\ndef fixture():\n    port = 5555\napp.run(port=port)\n"),
+])
+def test_a_rebindable_port_name_is_not_confirmed(tmp_path, name, source):
+    root = _repo(tmp_path, {name: source})
+    _, port = _run(root, _start("node" if name.endswith(".js") else "python", name))
+    assert port["status"] != "confirmed", port
+
+
+@pytest.mark.parametrize("name, source, number", [
+    ("server.js", "const PORT = 3000;\nif (ready) {\n  app.listen(PORT, () => log(`on ${PORT}`));\n}\n", 3000),
+    ("server.js", "var port = 3001;\nserver.listen({ port: port });\n", 3001),
+    ("main.py", "PORT = 8000\nif __name__ == '__main__':\n    app.run(port=PORT)\n", 8000),
+    ("main.py", "def main():\n    port = 8002\n    app.run(port=port)\n", 8002),
+])
+def test_a_single_binding_is_still_followed(tmp_path, name, source, number):
+    root = _repo(tmp_path, {name: source})
+    _, port = _run(root, _start("node" if name.endswith(".js") else "python", name))
+    assert (port["status"], port["value"]) == ("confirmed", number)
+
+
+# ---- 확정하면 안 되는 모양: Spring의 다른 설정 ----
+_PROPERTIES = "src/main/resources/application.properties"
+_YML = "src/main/resources/application.yml"
+
+
+@pytest.mark.parametrize("files", [
+    {_PROPERTIES: "server.port=8080\n", "Dockerfile": "FROM x\nENV SERVER_PORT=9000\n"},
+    {_PROPERTIES: "server.port=8080\n", "Dockerfile": "FROM x\nENV SPRING_PROFILES_ACTIVE prod\n",
+     "src/main/resources/application-prod.properties": "server.port=80\n"},
+    {_PROPERTIES: "server.port=8080\n", "Dockerfile": 'FROM x\nENV JAVA_TOOL_OPTIONS="-Dserver.port=9000"\n'},
+    {_PROPERTIES: "spring.profiles.active=prod\nserver.port=8080\n",
+     "src/main/resources/application-prod.properties": "server.port=80\n"},
+    {_YML: "spring:\n  profiles:\n    active: prod\nserver:\n  port: 8080\n"},
+    {_YML: "spring:\n  application:\n    name: a\n---\nspring:\n  config:\n    activate:\n      on-profile: local\nserver:\n  port: 9090\n"},
+    {_PROPERTIES: "spring.config.import=optional:file:./extra.properties\nserver.port=8080\n"},
+])
+def test_spring_override_signs_keep_the_port_a_candidate(tmp_path, files):
+    root = _repo(tmp_path, files)
+    _, port = _run(root, _start("java", "-jar", "app.jar"))
+    assert port["status"] != "confirmed", port
+
+
+# ---- 확정하면 안 되는 모양: 컨테이너 안의 경로가 저장소 경로와 다름 ----
+_SERVERS = {"server.js": "app.listen(3000);\n", "api/server.js": "app.listen(8080);\n"}
+
+
+@pytest.mark.parametrize("dockerfile", [
+    "FROM node:20\nWORKDIR /app\nCOPY . .\nWORKDIR /app/api\nCMD [\"node\", \"server.js\"]\n",
+    "FROM node:20\nWORKDIR /app\nCOPY api/ .\nCMD [\"node\", \"server.js\"]\n",
+    "FROM node:20\nWORKDIR /app\nCOPY api/server.js server.js\nCMD [\"node\", \"server.js\"]\n",
+    "FROM node:20 AS build\nCOPY . /src\nFROM node:20\nWORKDIR /app\nCOPY --from=build /src/api .\nCMD [\"node\", \"server.js\"]\n",
+])
+def test_a_remapped_container_path_is_not_confirmed(tmp_path, dockerfile):
+    root = _repo(tmp_path, {**_SERVERS, "Dockerfile": dockerfile})
+    entry, port = _run(root, _start("node", "server.js"))
+    assert entry["status"] != "confirmed" and port["status"] != "confirmed", (entry, port)
+
+
+def test_a_remapped_container_keeps_the_command_line_port(tmp_path):
+    root = _repo(tmp_path, {"api/app.py": "app = 1\n", "app.py": "app = 2\n",
+                            "Dockerfile": "FROM x\nWORKDIR /app\nCOPY api/ .\n"})
+    entry, port = _run(root, _start("uvicorn", "app:app", "--port", "8000"))
+    assert entry["status"] != "confirmed" and (port["status"], port["value"]) == ("confirmed", 8000)
+
+
+@pytest.mark.parametrize("copies", [
+    "WORKDIR /app\nCOPY package*.json ./\nCOPY . .\n",
+    "WORKDIR /app\nCOPY package.json .\nCOPY src ./src\n",
+    "COPY . /srv/app\nWORKDIR /srv/app\n",
+    "WORKDIR /app\nCOPY [\"src/\", \"src/\"]\n",
+])
+def test_path_preserving_copies_stay_confirmed(tmp_path, copies):
+    root = _repo(tmp_path, {"src/server.js": "app.listen(3000);\n", "package.json": "{}\n",
+                            "Dockerfile": "FROM node:20\n" + copies + "CMD [\"node\", \"src/server.js\"]\n"})
+    entry, port = _run(root, _start("node", "src/server.js"))
+    assert (entry["status"], port["status"], port["value"]) == ("confirmed", "confirmed", 3000)

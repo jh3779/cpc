@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 from pathlib import Path
 
@@ -238,3 +239,70 @@ def test_every_candidate_entry_carries_an_evidence_key(tmp_path):
                                     "evidence": [{"path": "package.json", "line_start": 1, "line_end": 1}]}}}
     record = poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)
     assert record["fields"]["version"]["candidates"] == [{"value": "20", "evidence": record["fields"]["version"]["evidence"]}]
+
+
+# ---- 독립 검토에서 재현한 것 ----
+def test_arm1_ignores_evidence_whose_path_is_not_a_string(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    reply = {"fields": {"version": {"status": "confirmed", "value": "3.12",
+                                    "evidence": [{"path": ["requirements.txt"], "line_start": 1, "line_end": 1}]}}}
+    record = poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)
+    assert record["fields"]["version"] == base["fields"]["version"]
+
+
+def _real_chat(tmp_path, monkeypatch, *codes, max_calls=10):
+    """진짜 `llm_arm.Chat`에 가짜 전송만 끼운다(네트워크 없음). `codes`는 앞에서 실패할 HTTP 상태."""
+    from server_guard import llm_arm
+    remaining = list(codes)
+
+    def fake_open(request, timeout):
+        if remaining:
+            raise llm_arm.urllib.error.HTTPError("u", remaining.pop(0), "busy", None, io.BytesIO(b"busy"))
+        body = {"model": "m-1", "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+                "choices": [{"message": {"content": "{\"fields\": {}}"}}]}
+        return io.BytesIO(json.dumps(body).encode())
+
+    monkeypatch.setattr(llm_arm, "_open", fake_open)
+    monkeypatch.setattr(llm_arm.time, "sleep", lambda seconds: None)
+    return llm_arm.Chat("not-a-key", "m", audit_path=str(tmp_path / "audit.jsonl"), max_calls=max_calls)
+
+
+def test_arm1_counts_every_request_including_retries(tmp_path, monkeypatch):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, _real_chat(tmp_path, monkeypatch, 429, 429, 429), synthetic_case=True)
+    assert [call["status"] for call in record["llm_calls"]] == ["error", "error", "error", "ok"]
+    assert record["usage"] == {"calls": 4, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": 3}
+    assert record["run_status"] == "success" and record["stop_reason"] is None
+
+
+def test_arm1_clean_call_is_fully_measured(tmp_path, monkeypatch):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, _real_chat(tmp_path, monkeypatch), synthetic_case=True)
+    assert record["usage"] == {"calls": 1, "input_tokens": 10, "output_tokens": 2, "cost_usd": None, "unmeasured_calls": 0}
+    assert [(c["role"], c["status"], c["model_actual"]) for c in record["llm_calls"]] == [(None, "ok", "m-1")]
+
+
+def test_arm1_call_cap_is_not_counted_as_a_request(tmp_path, monkeypatch):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, _real_chat(tmp_path, monkeypatch, max_calls=0), synthetic_case=True)
+    assert (record["stop_reason"], record["usage"]["calls"], record["llm_calls"]) == ("calls", 0, [])
+
+
+@pytest.mark.parametrize("files", [
+    {"build.gradle": "implementation 'org.springframework.boot:spring-boot-starter-web'\n",
+     "src/main/java/a/App.java": "@SpringBootApplication\nclass App {}\n", "Dockerfile": "FROM x\nCMD [\"java\", \"-jar\", \"app.jar\"]\n",
+     "frontend/package.json": "{\"dependencies\": {\"express\": \"4\"}}\n", "frontend/server.js": "app.listen(3000)\n"},
+    {"package.json": "{\"dependencies\": {\"express\": \"4\"}}\n", "server.js": "require('express')().listen(3000)\n",
+     "Dockerfile": "FROM x\nCMD [\"java\", \"-jar\", \"app.jar\"]\n"},
+])
+def test_mixed_runtimes_do_not_confirm_language_or_framework(tmp_path, files):
+    root = tmp_path / "case"
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
+    assert all(fields[name]["status"] != "confirmed" for name in ("is_server", "language", "framework")), fields

@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -23,10 +25,11 @@ from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules, is_link_or_reparse_point
 from .build_run import BUILD_FIELDS, run_part
 from .entry_port import analyze_entry_port
+from .llm_arm import CallCapReached
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
 from .poc_measure import measure
 from .secret_values import redact_secrets
-from .start_command import analyze_start_command, has_secret_sign
+from .start_command import analyze_start_command, has_secret_sign, program_argv
 from .web_auth import restrict_demo_tools
 
 ENV_FIELDS = ("env_names", "db_candidates")
@@ -42,6 +45,11 @@ _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
+_MANIFESTS = {"package.json": "node", "requirements.txt": "python", "pyproject.toml": "python", "setup.py": "python",
+              "Pipfile": "python", "pom.xml": "java", "build.gradle": "java", "build.gradle.kts": "java"}
+_STARTERS = {"java": "java", "node": "node", "nodejs": "node", "npm": "node", "yarn": "node", "pnpm": "node",
+             "python": "python", "python3": "python", "uvicorn": "python", "gunicorn": "python"}
+_SKIPPED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", "target", "build", "dist"})
 Part = Callable[[Path], dict[str, Any]]
 
 
@@ -61,7 +69,25 @@ def _text(root: Path, relative: str) -> str | None:
     return None if "\x00" in text else text
 
 
-def _rule_fields(root: Path) -> dict[str, dict[str, Any]]:
+def _mixed_runtimes(root: Path, runtime: str, start: dict[str, Any]) -> bool:
+    """규칙 분석기가 고른 런타임과 다른 신호가 있는지: 다른 런타임의 선언 파일, 또는 다른 런타임의 시작 명령."""
+    at_root = {found for name, found in _MANIFESTS.items() if (root / name).is_file()}
+    if at_root - {runtime}:
+        return True
+    if runtime not in at_root:
+        for _, directories, names in os.walk(root, followlinks=False):
+            directories[:] = [d for d in directories if d not in _SKIPPED_DIRS]
+            if any(_MANIFESTS.get(name, runtime) != runtime for name in names):
+                return True
+    values = [start["value"]] if start["status"] == "confirmed" else start["candidates"]
+    for value in values:
+        program = program_argv(value.get("argv") or [])
+        if program and _STARTERS.get(program[0].rsplit("/", 1)[-1].lower(), runtime) != runtime:
+            return True
+    return False
+
+
+def _rule_fields(root: Path, start: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """기존 규칙 분석기의 결과 중 is_server·language·framework를 옮긴다. 줄을 못 찾은 근거는 지어내지 않는다."""
     profile = analyze_rules(root)
 
@@ -85,12 +111,18 @@ def _rule_fields(root: Path) -> dict[str, dict[str, Any]]:
         language_field = field("unknown", reason=none)
     else:
         language_field = field("confirmed", language, proof("kind"))
-    return {
+    fields = {
         "is_server": field("confirmed", True, proof("kind")) if profile.kind == "web_app" else field("unknown", reason=none),
         "language": language_field,
         "framework": field("unknown", reason=none) if profile.framework == "unknown"
         else field("confirmed", profile.framework, proof("framework")),
     }
+    if profile.runtime != "unknown" and _mixed_runtimes(root, profile.runtime, start):
+        for name, item in fields.items():
+            if item["status"] == "confirmed":
+                fields[name] = field("candidate", candidates=[{"value": item["value"], "evidence": item["evidence"]}],
+                                     reason="mixed_runtimes")
+    return fields
 
 
 def _collect(root: Path, build: Part | None, inspect_env: Part | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -98,7 +130,7 @@ def _collect(root: Path, build: Part | None, inspect_env: Part | None) -> tuple[
     entry_port = analyze_entry_port(root, start["field"])
     built, build_errors = run_part(build, root, BUILD_FIELDS, "build_analysis_failed")
     environment, env_errors = run_part(inspect_env, root, ENV_FIELDS, "env_analysis_failed")
-    fields = {**_rule_fields(root), "version": field("unknown", reason="not_implemented"), **entry_port["fields"],
+    fields = {**_rule_fields(root, start["field"]), "version": field("unknown", reason="not_implemented"), **entry_port["fields"],
               **environment, **built, "start_command": start["field"]}
     errors: list[dict[str, Any]] = []
     for item in start["errors"] + entry_port["errors"] + build_errors + env_errors:
@@ -233,7 +265,7 @@ def _accept(name: str, item: Any, sent: dict[str, str]) -> dict[str, Any] | None
         return None
     clean = []
     for entry in proof:
-        if not isinstance(entry, dict) or entry.get("path") not in sent:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or entry["path"] not in sent:
             return None
         start, end = entry.get("line_start"), entry.get("line_end")
         if type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(sent[entry["path"]].split("\n")):
@@ -258,13 +290,48 @@ def _accept(name: str, item: Any, sent: dict[str, str]) -> dict[str, Any] | None
     return field(status, evidence=clean, reason="llm")
 
 
-def _usage(entries: list[dict[str, Any]], failed: bool) -> dict[str, Any]:
-    tokens = [(e.get("usage") or {}).get("prompt_tokens") for e in entries], [(e.get("usage") or {}).get("completion_tokens") for e in entries]
-    measured = not failed and bool(entries) and all(type(v) is int for column in tokens for v in column)
-    calls = max(len(entries), 1)
-    return {"calls": calls, "input_tokens": sum(tokens[0]) if measured else None,
-            "output_tokens": sum(tokens[1]) if measured else None, "cost_usd": None,
-            "unmeasured_calls": 0 if measured else calls}
+def _audit_end(chat: Any) -> int:
+    path = getattr(chat, "audit_path", None)
+    return os.path.getsize(path) if path and os.path.exists(path) else 0
+
+
+def _attempts(chat: Any, offset: int, succeeded: int, prompt: str) -> tuple[list[dict[str, Any]], bool]:
+    """(이번 호출의 요청 목록, 요청 수를 셀 수 있었는지). 감사 기록이 있으면 재시도·실패까지 예약 줄에서 센다.
+
+    감사 기록이 없으면 `Chat`은 성공한 응답만 들고 있어 재시도 횟수를 알 수 없다."""
+    path = getattr(chat, "audit_path", None)
+    sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    try:
+        with open(path, "rb") as handle:                                        # type: ignore[arg-type]
+            handle.seek(offset)
+            lines = handle.read().decode("utf-8", errors="replace").splitlines()
+    except (OSError, TypeError):
+        return [{"role": None, "status": "ok", **{key: e.get(key) for key in _META_KEYS}}
+                for e in getattr(chat, "record", [])[succeeded:]], False
+    found: dict[str, dict[str, Any]] = {}
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(row, dict) or row.get("prompt_sha256") != sha or not isinstance(row.get("call_id"), str):
+            continue
+        entry = found.setdefault(row["call_id"], {"role": None, "status": "error", **dict.fromkeys(_META_KEYS)})
+        entry.update({key: row[key] for key in _META_KEYS if row.get(key) is not None})
+        if row.get("status") == "ok":
+            entry["status"] = "ok"
+    return list(found.values()), True
+
+
+def _usage(entries: list[dict[str, Any]], counted: bool) -> dict[str, Any]:
+    """측정하지 못한 값은 null이다. 토큰을 모르는 요청이 하나라도 있으면 토큰 합계도 null이다."""
+    if not counted:
+        return {"calls": None, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": None}
+    tokens = [((e.get("usage") or {}).get("prompt_tokens"), (e.get("usage") or {}).get("completion_tokens")) for e in entries]
+    unmeasured = sum(not (type(sent) is int and type(got) is int) for sent, got in tokens)
+    return {"calls": len(entries), "input_tokens": None if unmeasured else sum(sent for sent, _ in tokens),
+            "output_tokens": None if unmeasured else sum(got for _, got in tokens), "cost_usd": None,
+            "unmeasured_calls": unmeasured}
 
 
 def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synthetic_case: bool) -> dict[str, Any]:
@@ -285,28 +352,31 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     sent = _select(record, root)
     if not sent:
         return record
-    before = len(getattr(chat, "record", []))
-    failure = None
+    prompt = _prompt(targets, sent)
+    before, offset = len(getattr(chat, "record", [])), _audit_end(chat)
+    failure, stop = None, "error"
 
     def call() -> Any:
-        nonlocal failure
+        nonlocal failure, stop
         try:
-            return chat.json_call(_prompt(targets, sent))
-        except (Exception, SystemExit):                      # `Chat`은 상한·API 오류를 SystemExit으로 알린다. 문구는 남기지 않는다
+            return chat.json_call(prompt)
+        except CallCapReached:
+            failure, stop = "llm_call_cap", "calls"
+        except (Exception, SystemExit):                      # `Chat`은 API 오류를 SystemExit으로 알린다. 문구는 남기지 않는다
             failure = "llm_call_failed"
-            return None
+        return None
 
     reply, measurements = measure(call)
-    entries = [{key: e.get(key) for key in _META_KEYS} for e in getattr(chat, "record", [])[before:]]
+    entries, counted = _attempts(chat, offset, before, prompt)
     record["llm_calls"] = entries
-    record["usage"] = _usage(entries, failure is not None)
+    record["usage"] = _usage(entries, counted)
     for key in ("elapsed_ms", "cpu_ms"):
         record["measurements"][key] = record["measurements"][key] + measurements[key]
     record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
     if failure is None and not (isinstance(reply, dict) and isinstance(reply.get("fields"), dict)):
         failure = "llm_bad_response"
     if failure:
-        record["run_status"], record["stop_reason"] = "partial_failure", "error"      # 원인 코드는 `errors`에 남긴다
+        record["run_status"], record["stop_reason"] = "partial_failure", stop      # 원인 코드는 `errors`에 남긴다
         record["errors"].append({"code": failure, "path": None})
         return record
     for name, item in reply["fields"].items():

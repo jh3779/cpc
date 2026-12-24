@@ -7,6 +7,8 @@ analyze_entry_port(service_root, start_field) -> {"fields": {"entry", "port"}, "
 - 포트 우선순위: ① 명령 인자 ② 직접 실행하는 파일의 코드(node·python) ③ Spring 설정 파일(java).
   환경변수 기본값은 candidate(`env_default`), `EXPOSE`만 있으면 unknown(`expose_only`). 프레임워크 기본 포트는 추정하지 않는다.
 - 시작 명령이 조건에 따라 갈리면(candidate) 후보마다 판정해 같을 때만 확정한다.
+- 확정하지 않는 것: 파일 안에서 두 번 이상 묶일 수 있는 이름의 포트, 다른 설정이 덮을 수 있는 Spring 파일 포트
+  (`override_possible`), 컨테이너 안 경로가 저장소 경로와 다를 수 있는 Docker 명령의 파일·코드 판정(`container_path_unverified`).
 
 파일은 `analyzer_llm.read_safe_bytes`로만 읽는다(링크·키 파일·하드링크 거부, 크기 상한).
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
@@ -218,6 +221,87 @@ def _entry(reader: _Reader, argv: list[str], proof: list) -> tuple[dict[str, Any
     return field("confirmed", path, proof), path
 
 
+# ---- 컨테이너 경로 ----
+_INSTALLED_DIRS = frozenset({"node_modules", ".venv", "venv"})            # 다른 단계에서 가져와도 소스 경로를 바꾸지 않는다
+
+
+def _instructions(text: str) -> list[tuple[str, str]]:
+    """Dockerfile의 (명령, 인자). 주석 줄을 빼고 `\\`로 이어진 줄을 합친다."""
+    joined = re.sub(r"\\[ \t]*\n", " ", "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#")))
+    return [(match.group(1).upper(), match.group(2).strip())
+            for match in re.finditer(r"^[ \t]*([A-Za-z]+)[ \t]+(.*)$", joined, re.M)]
+
+
+def _copy_arguments(value: str) -> tuple[bool, list[str]]:
+    """(다른 단계에서 가져오는지, [원본…, 대상])."""
+    flags = []
+    while value.startswith("--"):
+        flag, _, value = value.partition(" ")
+        flags.append(flag)
+        value = value.lstrip()
+    if value.startswith("["):
+        try:
+            parts = [item for item in json.loads(value) if isinstance(item, str)]
+        except (ValueError, RecursionError):
+            parts = []
+    else:
+        parts = value.split()
+    return any(flag.startswith("--from=") for flag in flags), parts
+
+
+def _within(path: str, base: str) -> bool:
+    return path == base or path.startswith(base.rstrip("/") + "/")
+
+
+def _paths_preserved(reader: _Reader) -> bool:
+    """마지막 단계의 작업 폴더에서 본 상대 경로가 저장소의 상대 경로와 같은지. 확인하지 못하는 복사가 있으면 거짓."""
+    text = reader.read("Dockerfile")
+    if text is None:
+        return True
+    workdir, copies = "/__base__", []
+    for name, value in _instructions(text):
+        if name == "FROM":
+            workdir, copies = "/__base__", []
+        elif name == "WORKDIR":
+            workdir = posixpath.normpath(posixpath.join(workdir, value.strip("\"'")))
+        elif name in ("COPY", "ADD"):
+            staged, parts = _copy_arguments(value)
+            if len(parts) < 2:
+                return False
+            target = posixpath.normpath(posixpath.join(workdir, parts[-1]))
+            directory = parts[-1].endswith("/") or parts[-1] == "."
+            copies += [(staged, source, target, directory) for source in parts[:-1]]
+    for staged, source, target, directory in copies:
+        if not (_within(target, workdir) or _within(workdir, target)):
+            continue                                                    # 작업 폴더와 상관없는 곳으로 가는 복사
+        if staged:
+            if posixpath.basename(target) in _INSTALLED_DIRS:
+                continue
+            return False
+        relative = posixpath.normpath(source.lstrip("/") or ".")
+        if relative == ".." or relative.startswith("../") or "://" in source or "$" in source + target:
+            return False
+        def at(part: str) -> str:
+            return posixpath.normpath(posixpath.join(workdir, part or "."))
+        if relative == ".":
+            expected = [workdir]
+        elif any(mark in relative for mark in "*?["):
+            expected = [at(posixpath.dirname(relative))]
+        elif (reader.root / relative).is_dir():
+            expected = [at(relative)]
+        else:
+            expected = [at(posixpath.dirname(relative))] if directory else [at(relative)]
+        if target not in expected:
+            return False
+    return True
+
+
+def _unverified(item: dict[str, Any]) -> dict[str, Any]:
+    if item["status"] != "confirmed":
+        return item
+    return field("candidate", candidates=[{"value": item["value"], "evidence": item["evidence"]}], reason="container_path_unverified")
+
+
 # ---- 포트 ----
 def _number(value: str | int, kind: str, proof: list) -> Finding:
     text = str(value).strip()
@@ -253,6 +337,32 @@ def _js_value(expression: str, original: str, proof: list) -> Finding:
     return "dynamic", None, proof
 
 
+def _js_declaration(code: str, name: str, used_at: int) -> re.Match | None:
+    """`name`이 파일에서 선언 한 번으로만 묶이고 그 선언이 쓰는 자리에서 보일 때만 그 선언. 애매하면 None."""
+    escaped = re.escape(name)
+    word = rf"(?<![\w$.]){escaped}(?![\w$])"
+    declarations = list(re.finditer(rf"\b(?:const|let|var)\s+{escaped}(?![\w$])\s*=(?![=>])\s*([^;\n]+)", code))
+    writes = re.findall(rf"{word}\s*(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*/%&|^])?=(?![=>])", code)
+    other_bindings = (
+        rf"(?:\+\+|--)\s*{word}", rf"{word}\s*(?:\+\+|--)", rf"{word}\s*=>", rf"\([^()]*{word}[^()]*\)\s*=>",
+        rf"\bfunction\b[^(]*\([^)]*{word}", rf"\bfor\s*\([^)]*{word}\s+(?:of|in)\b", rf"\bimport\s+{word}",
+        rf"\b(?:const|let|var|import)\s*[\{{\[][^=;]*{word}", rf"\b(?:const|let|var)\b[^=;\n]*,\s*{word}",
+    )
+    if len(declarations) != 1 or len(writes) != 1 or any(re.search(pattern, code) for pattern in other_bindings):
+        return None
+    for call in re.finditer(rf"(?<![\w$])([A-Za-z_$][\w$]*)\s*\(([^()]*{word}[^()]*)\)\s*\{{", code):   # 메서드·catch의 매개변수
+        if call.group(1) not in ("if", "while", "switch", "for"):
+            return None
+    declared, depth = declarations[0], 0
+    if declared.start() > used_at:
+        return None
+    for character in code[declared.start():used_at]:
+        depth += {"{": 1, "}": -1}.get(character, 0)
+        if depth < 0:                                   # 선언이 있던 블록이 쓰기 전에 끝났다
+            return None
+    return declared
+
+
 def _js_ports(text: str, path: str) -> list[Finding]:
     code, found = _mask_noise(text), []
     for call in re.finditer(r"\.listen\s*\(", code):
@@ -272,7 +382,7 @@ def _js_ports(text: str, path: str) -> list[Finding]:
             expression = member.group(1).strip()
         line = _line_of(text, start)
         if re.fullmatch(r"[A-Za-z_$][\w$]*", expression):
-            declared = re.search(rf"\b(?:const|let|var)\s+{re.escape(expression)}\s*=\s*([^;\n]+)", code)
+            declared = _js_declaration(code, expression, call.start())
             if declared:
                 start, line = declared.start(1), _line_of(text, declared.start(1))
                 expression = declared.group(1).strip()
@@ -306,12 +416,51 @@ def _python_value(node: ast.expr, assigned: dict[str, ast.expr], proof: list, de
     return "dynamic", None, proof
 
 
+def _python_scopes(tree: ast.AST) -> dict[ast.AST, ast.AST | None]:
+    """노드마다 가장 가까운 함수·클래스(없으면 None = 모듈)."""
+    scopes: dict[ast.AST, ast.AST | None] = {}
+    pending: list[tuple[ast.AST, ast.AST | None]] = [(tree, None)]
+    while pending:
+        node, scope = pending.pop()
+        scopes[node] = scope
+        inner = node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)) else scope
+        pending += [(child, inner) for child in ast.iter_child_nodes(node)]
+    return scopes
+
+
+def _bound_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Name):
+        return [] if isinstance(node.ctx, ast.Load) else [node.id]
+    if isinstance(node, ast.arg):
+        return [node.arg]
+    if isinstance(node, ast.alias):
+        return [(node.asname or node.name).split(".")[0]]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return [node.name] if node.name else []
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return list(node.names)
+    return []
+
+
+def _single_assignments(tree: ast.AST, scopes: dict[ast.AST, ast.AST | None]) -> dict[str, tuple[ast.expr, ast.AST | None]]:
+    """파일 전체에서 단순 대입 한 번으로만 묶이는 이름 → (값 식, 그 대입의 범위)."""
+    counts: dict[str, int] = {}
+    for node in scopes:
+        for name in _bound_names(node):
+            counts[name] = counts.get(name, 0) + 1
+    if "*" in counts:                                   # `from x import *`는 무엇을 묶는지 모른다
+        return {}
+    return {target.id: (node.value, scopes[node]) for node in scopes if isinstance(node, ast.Assign)
+            for target in node.targets if isinstance(target, ast.Name) and counts[target.id] == 1}
+
+
 def _python_ports(text: str, path: str) -> list[Finding]:
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return []
-    assigned = {t.id: n.value for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    scopes = _python_scopes(tree)
+    single = _single_assignments(tree, scopes)
     found = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run"):
@@ -319,7 +468,8 @@ def _python_ports(text: str, path: str) -> list[Finding]:
         owner = ast.unparse(node.func.value)
         value = next((k.value for k in node.keywords if k.arg == "port"), None)
         if value is not None and (owner == "uvicorn" or owner.endswith("app")):
-            found.append(_python_value(value, assigned, [evidence(path, value.lineno)]))
+            visible = {name: bound for name, (bound, scope) in single.items() if scope is None or scope is scopes[node]}
+            found.append(_python_value(value, visible, [evidence(path, value.lineno)]))
     return found
 
 
@@ -352,9 +502,31 @@ def _file_ports(text: str, path: str) -> list[Finding]:
     return found
 
 
-def _spring_ports(reader: _Reader, argv: list[str]) -> list[Finding]:
+def _spring_configs(reader: _Reader) -> list[str]:
     paths, _ = reader.walk((".properties", ".yml", ".yaml"))
-    configs = [p for p in paths if Path(p).name.startswith("application") and Path(p).parent.name in ("resources", "config", "")]
+    return [p for p in paths if Path(p).name.startswith("application") and Path(p).parent.name in ("resources", "config", "")]
+
+
+def _spring_override(reader: _Reader, argv: list[str]) -> bool:
+    """설정 파일의 포트를 다른 곳이 덮을 수 있는 신호. 무엇이 이기는지 풀지 않고 신호가 있으면 참."""
+    if any(re.search(r"spring\.(config|application\.json)", token, re.I) for token in argv):
+        return True
+    for name, value in _instructions(reader.read("Dockerfile") or ""):
+        if name in ("ENV", "ARG") and (re.search(r"\bSERVER_PORT\b|\bSPRING_", value)
+                                       or re.search(r"(?:-D|--)(?:server|spring)\.", value)):
+            return True
+    for path in _spring_configs(reader):
+        text = reader.read(path) or ""
+        if re.search(r"spring\.(profiles\.(active|include|group)|config\.)|^[#!]---", text, re.M):
+            return True
+        if path.endswith((".yml", ".yaml")) and (re.search(r"^\s*(profiles|config|on-profile)\s*:", text, re.M)
+                                                 or re.search(r"\S[\s\S]*^---", text, re.M)):
+            return True
+    return False
+
+
+def _spring_ports(reader: _Reader, argv: list[str]) -> list[Finding]:
+    configs = _spring_configs(reader)
     profiles = [name.strip() for token in argv for match in [_PROFILE_OPTION.fullmatch(token)] if match for name in match.group(1).split(",")]
     for names in ([f"application-{p}" for p in profiles], ["application"]):
         found = [item for p in configs if Path(p).stem in names for text in [reader.read(p)] if text is not None for item in _file_ports(text, p)]
@@ -363,8 +535,9 @@ def _spring_ports(reader: _Reader, argv: list[str]) -> list[Finding]:
     return []
 
 
-def _port(reader: _Reader, argv: list[str], proof: list, source: str) -> dict[str, Any]:
+def _port(reader: _Reader, argv: list[str], proof: list, source: str, remapped: bool) -> dict[str, Any]:
     arguments = _argument_ports(argv, proof)
+    overridable = False
     code: list[Finding] = []
     if source:
         text = reader.read(source) or ""
@@ -376,6 +549,7 @@ def _port(reader: _Reader, argv: list[str], proof: list, source: str) -> dict[st
         found = code
     else:
         found = _spring_ports(reader, argv) if _command_shape(argv)[0] == "java" else []
+        overridable = bool(found) and _spring_override(reader, argv)
     if not found:
         docker = reader.read("Dockerfile") or ""
         exposed = re.search(r"^\s*EXPOSE\s+\S", docker, re.M | re.I)
@@ -386,9 +560,12 @@ def _port(reader: _Reader, argv: list[str], proof: list, source: str) -> dict[st
     if not values:
         kinds = {kind for kind, _, _ in found}
         return field("unknown", evidence=all_evidence, reason="env_dynamic" if "env" in kinds else "dynamic_value")
-    if len(values) == 1 and all(kind == "literal" for kind, _, _ in found):
-        return field("confirmed", values[0], all_evidence)
-    reason = "env_default" if len(values) == 1 and {kind for kind, _, _ in found} == {"default"} else "conflicting_values"
+    literal = len(values) == 1 and all(kind == "literal" for kind, _, _ in found)
+    if literal and not overridable:
+        result = field("confirmed", values[0], all_evidence)
+        return _unverified(result) if remapped and not arguments else result      # 명령 인자의 포트는 경로와 무관하다
+    reason = ("override_possible" if literal else
+              "env_default" if len(values) == 1 and {kind for kind, _, _ in found} == {"default"} else "conflicting_values")
     return field("candidate", candidates=[{"value": v, "evidence": [e for _, value, items in found if value == v for e in items]}
                                           for v in values], reason=reason)
 
@@ -425,11 +602,16 @@ def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) ->
         unknown = field("unknown", reason="no_start_command")
         return {"fields": {"entry": unknown, "port": dict(unknown)}, "errors": errors}
 
+    conditions = ([start_field["value"].get("condition")] if start_field["status"] == "confirmed"
+                  else [c.get("condition") for c in start_field["candidates"] if "argv" in c])
+    preserved = _paths_preserved(reader)
     entries, ports = [], []
-    for argv, proof in commands:
+    for (argv, proof), condition in zip(commands, conditions):
         entry, source = _entry(reader, argv, list(proof))
-        entries.append(entry)
-        ports.append(_port(reader, argv, list(proof), source))
+        in_container = condition == "docker" or any(item["path"].endswith("Dockerfile") for item in proof)
+        remapped = not preserved and in_container and _command_shape(argv)[0] != "java"   # Spring 진입점은 경로로 찾지 않는다
+        entries.append(_unverified(entry) if remapped else entry)
+        ports.append(_port(reader, argv, list(proof), source, remapped))
     if len(commands) == 1 and settled:
         return {"fields": {"entry": entries[0], "port": ports[0]}, "errors": errors}
     return {"fields": {"entry": _merge(entries, settled), "port": _merge(ports, settled)}, "errors": errors}
