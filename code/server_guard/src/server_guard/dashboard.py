@@ -25,6 +25,7 @@ from .backup import BackupVerifier
 from .detectors import LEFTOVER_LOG_GROUP, ORPHAN_SNAPSHOT, find_leftovers
 from .ops_status import OpsReport, external as _x, render_ops_section_html
 from .pipeline import EXPIRED_REASON, RETENTION_REASON, Pipeline, ScriptedChannel, StepResult
+from .port import NotFound
 from .safety_nets import GOING_AWAY, PROTECTED_DELETION, PROTECTED_STOP, PROTECTED_TERMINATION, PROTECTION_UNKNOWN
 
 KIND_KO = {"instance": "서버", "volume": "볼륨", "log_group": "로그 그룹", "role": "역할", "function": "함수",
@@ -69,7 +70,7 @@ OUR_CODES: frozenset[str] = frozenset({
     PROTECTION_UNKNOWN,
     *(f"{label}:{action}" for label in LABEL_KO for action in ACTION_KO), *ACTION_KO, *OUTCOME_KO,
     # 화면이 정하는 상태 글자
-    "삭제됨", "존재", "해당 없음", "-",
+    "삭제됨", "조회 불가", "존재", "해당 없음", "-",
 })
 
 
@@ -231,8 +232,10 @@ def _tags_html(tags: tuple[tuple[str, str], ...]) -> str:
 def _final_state(pl: Pipeline, rid: str) -> str:
     try:
         r = pl.cloud.get(rid)
-    except Exception:
+    except NotFound:
         return "삭제됨"
+    except Exception:
+        return "조회 불가"                                    # 읽지 못한 것은 없어진 것이 아니다
     return str(getattr(r, "state", "존재"))
 
 
@@ -267,14 +270,17 @@ def _resource_cards(pl: Pipeline, before: WorldSnapshot, notes: dict[str, str]) 
 
 def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
     vols: list[str] = []
+    unread = 0
     for v in before.resources:
         if v.kind == "volume":
             vols.append(v.id)
         elif v.kind == "instance":
             try:
                 vols += list(getattr(pl.cloud.get(v.id), "volume_ids", []))
-            except Exception:
+            except NotFound:
                 pass
+            except Exception:
+                unread += 1
     rows = []
     for vid in dict.fromkeys(vols):
         try:
@@ -296,9 +302,10 @@ def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
                       + (f" · 사유 {_v(st.check.reason)}" if st.check.reason else ""))
         rows.append(f"<tr><td><code>{_x(vid)}</code></td><td>{_badge(state, cls, external=state_ext)}</td><td>{detail}</td>"
                     f"<td>{_v(_final_state(pl, vid))}</td></tr>")
+    note = f'<p class="muted">연결된 볼륨을 조회하지 못한 서버 {unread}대 — 아래 목록에서 빠졌을 수 있습니다.</p>' if unread else ""
     if not rows:
-        return '<p class="muted">볼륨이 없습니다.</p>'
-    return ('<div class="scroll"><table><thead><tr><th>볼륨</th><th>복원 검사</th><th>스냅샷·나이</th><th>볼륨 현재 상태</th></tr></thead><tbody>'
+        return note or '<p class="muted">볼륨이 없습니다.</p>'
+    return (note + '<div class="scroll"><table><thead><tr><th>볼륨</th><th>복원 검사</th><th>스냅샷·나이</th><th>볼륨 현재 상태</th></tr></thead><tbody>'
             + "".join(rows) + "</tbody></table></div>")
 
 
