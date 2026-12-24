@@ -186,7 +186,7 @@ def test_oversized_compare_body_has_a_distinct_status_but_other_json_stays_502()
         source.changed_files("jh/shop", OLD, NEW, token=None)
     assert compare_error.value.status == 413
     with pytest.raises(wg.RepoError) as regular_error:
-        source.head_commit("jh/shop", "main", token=None)
+        source.repo("jh/shop", token=None)
     assert regular_error.value.status == 502
 
 
