@@ -1,5 +1,9 @@
 """공유 저장소가 필요한 웹 요청 제한과 권한 회수의 로컬 SQLite 구현."""
 from contextlib import closing, contextmanager
+import asyncio
+import fcntl
+import hashlib
+import os
 import math
 import secrets
 import sqlite3
@@ -59,11 +63,42 @@ class WorkerGuard:
             row = db.execute("SELECT epoch FROM web_epochs WHERE member=?", (member,)).fetchone()
             return row[0] if row else 0
 
+    @contextmanager
+    def publication(self, member, *, drain=False):
+        """동일 호스트의 응답 공개와 회수 완료를 직렬화한다. DB 쓰기 잠금은 전송 중 잡지 않는다."""
+        if type(member) is not int:
+            raise PermissionError()
+        key = hashlib.sha256(str(member).encode()).hexdigest()
+        path = os.path.realpath(self.path) + ".publish." + key
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            flags = fcntl.LOCK_SH | fcntl.LOCK_NB
+            if drain:
+                flags = fcntl.LOCK_EX
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    pass
+                else:
+                    # 이벤트 루프를 막지 않는다. 진행 중인 공개가 있으면 동기 호출은 완료를 보고하지 않는다.
+                    flags |= fcntl.LOCK_NB
+            fcntl.flock(fd, flags)
+            yield
+        finally:
+            os.close(fd)
+
+    async def revoke_async(self, member, revoke_user):
+        """진행 중인 응답 종료를 기다려야 하는 ASGI 호출부용."""
+        await asyncio.to_thread(self.revoke, member, revoke_user)
+
     def revoke(self, member, revoke_user):
         """세션 삭제가 실패해도 진행 중 작업의 이전 세대는 되살리지 않는다."""
         with self.transaction() as db:
             db.execute("INSERT INTO web_epochs VALUES (?,1) ON CONFLICT(member) DO UPDATE SET epoch=epoch+1", (member,))
+        # 새 요청을 먼저 차단한 뒤 이미 공개 중인 응답까지 끝나야 회수가 완료된다.
         revoke_user(member)
+        with self.publication(member, drain=True):
+            pass
 
     def require_current(self, member, expected, *, issued_at, rotate_after):
         if (type(expected) is not int or self.epoch(member) != expected
@@ -109,6 +144,20 @@ class GuardedRequests:
             else:
                 raise ValueError("unsupported response")
 
+        started = False
+
+        async def publish():
+            nonlocal started
+            started = True
+            await send({"type": "http.response.start", "status": status, "headers": headers})
+            await send({"type": "http.response.body", "body": bytes(body)})
+            self.diagnostic(trace, group, status)
+
+        async def deliver():
+            headers.extend((k, v) for k, v in response.get("headers", ())
+                           if k.lower() not in {b"cache-control", b"x-request-id"})
+            await publish()
+
         try:
             limit = self.policy[group]
             with self.guard.slot(group, limit):
@@ -128,22 +177,22 @@ class GuardedRequests:
                 await self.app(scope, receive, collect)
                 if not complete:
                     raise ValueError("incomplete response")
-            if group not in ("login", "callback"):
-                check()
-            status = response["status"]
-            headers.extend((k, v) for k, v in response.get("headers", ())
-                           if k.lower() not in {b"cache-control", b"x-request-id"})
-        except RequestLimited as exc:
-            status = 429
-            headers.append((b"retry-after", str(exc.retry_after).encode()))
+                status = response["status"]
+                if group in ("login", "callback"):
+                    await deliver()
+                else:
+                    with self.guard.publication(member):
+                        check()
+                        await deliver()
+                return
+        except Exception as exc:
+            if started:
+                raise  # 헤더가 전송됐을 수 있다. 두 번째 응답은 내보내지 않는다.
+            headers = [(b"cache-control", b"no-store"), (b"x-request-id", trace.encode())]
             body.clear()
-        except PermissionError:
-            status = 403
-            body.clear()
-        except Exception:
-            # 예외 메시지와 부분 응답을 외부 진단이나 클라이언트에 전달하지 않는다.
-            status = 503
-            body.clear()
-        self.diagnostic(trace, group, status)
-        await send({"type": "http.response.start", "status": status, "headers": headers})
-        await send({"type": "http.response.body", "body": bytes(body)})
+            if isinstance(exc, RequestLimited):
+                status = 429
+                headers.append((b"retry-after", str(exc.retry_after).encode()))
+            else:
+                status = 403 if isinstance(exc, PermissionError) else 503
+        await publish()

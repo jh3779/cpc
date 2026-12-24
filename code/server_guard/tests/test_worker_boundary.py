@@ -97,3 +97,52 @@ def test_other_process_revokes_during_buffered_response(tmp_path):
     assert events[0]["status"] == 403 and events[1]["body"] == b""
     assert guard.epoch(11) == 1 and not actions
     assert all(value.decode() not in repr((logs, events)) for value in markers)
+
+
+@pytest.mark.parametrize("disconnect", [True, False])
+def test_publication_drains_before_revoke_returns_and_holds_slot(tmp_path, disconnect):
+    import threading
+    path = tmp_path / "worker"
+    first, peer = [WorkerGuard(path, clock=lambda: 10) for _ in range(2)]
+    limits = SimpleNamespace(requests=10, concurrent=1, seconds=60)
+    changed = threading.Event()
+    statuses, events = [], []
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200})
+        await send({"type": "http.response.body", "body": b"reply"})
+
+    api = GuardedRequests(app, guard=first, category=lambda _: "github", policy={"github": limits},
+                          resolve=lambda _: (1, 0, 9), rotate_after=30, response_limit=128,
+                          diagnostic=lambda *args: None)
+
+    async def scenario():
+        scope = {"type": "http", "path": "/api"}
+        revocations = []
+
+        async def capture(message):
+            if "status" in message:
+                statuses.append(message["status"])
+
+        async def slow(message):
+            events.append(message["type"])
+            if "status" in message:
+                revocations.append(asyncio.create_task(peer.revoke_async(1, lambda _: changed.set())))
+                assert await asyncio.to_thread(changed.wait, 5)
+                assert not revocations[0].done()
+                await api(scope, None, capture)
+                assert statuses == [429]
+            elif disconnect:
+                raise ConnectionError()
+
+        if disconnect:
+            with pytest.raises(ConnectionError):
+                await api(scope, None, slow)
+        else:
+            await api(scope, None, slow)
+        await asyncio.wait_for(revocations[0], 5)
+        await api(scope, None, capture)
+        assert statuses == [429, 403]
+        assert events == ["http.response.start", "http.response.body"]
+
+    asyncio.run(scenario())
