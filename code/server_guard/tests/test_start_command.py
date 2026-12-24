@@ -318,10 +318,8 @@ def test_a_secret_in_one_of_two_commands_keeps_only_the_other(tmp_path):
 
 @pytest.mark.parametrize("files, argvs", [
     ({"Dockerfile": "FROM node:20\nCMD PORT=8000 node server.js\n"}, [["node", "server.js"]]),
-    ({"Dockerfile": 'FROM node:20\nCMD ["PORT=8000", "node", "server.js"]\n'}, [["node", "server.js"]]),
     ({"package.json": _pkg("NODE_ENV=production PORT=3000 node server.js")}, [["node", "server.js"]]),
     ({"package.json": _pkg("NODE_ENV=production exec node server.js")}, [["node", "server.js"]]),
-    ({"Dockerfile": "FROM node:20\nCMD tini -- MODE=x node server.js\n"}, [["tini", "--", "node", "server.js"]]),
     ({"Dockerfile": "FROM node:20\nCMD NODE_ENV=production npm start\n", "package.json": _pkg("node boot.js")}, [["node", "boot.js"]]),
     ({"Dockerfile": 'FROM node:20\nCMD ["npm", "start"]\n', "package.json": _pkg("NODE_ENV=production node boot.js")}, [["node", "boot.js"]]),
 ])
@@ -329,6 +327,24 @@ def test_an_environment_assignment_is_never_part_of_a_confirmed_command(tmp_path
     field = _field(_repo(tmp_path, **files))
     assert (field["status"], field["value"], field["reason"]) == ("candidate", None, "environment_assignment")
     assert [c["argv"] for c in field["candidates"]] == argvs
+
+
+@pytest.mark.parametrize("dockerfile", [
+    'CMD ["PORT=8000", "node", "server.js"]\n',
+    "CMD tini -- MODE=x node server.js\n",
+    'CMD ["tini", "--", "MODE=x", "node", "server.js"]\n',
+    'ENTRYPOINT ["tini", "--"]\nCMD ["MODE=x", "node", "server.js"]\n',
+    'ENTRYPOINT ["MODE=x"]\nCMD ["node", "server.js"]\n',
+])
+def test_an_assignment_outside_a_shell_is_a_program_name_and_is_not_rewritten(tmp_path, dockerfile):
+    """배열형과 init 래퍼 뒤의 `이름=값`은 대입이 아니라 실행 파일 이름이다. 지워서 없는 명령을 만들지 않는다."""
+    field = _field(_repo(tmp_path, Dockerfile="FROM node:20\n" + dockerfile))
+    assert (field["status"], field["value"], field["candidates"]) == ("unknown", None, [])
+
+
+def test_a_package_script_assignment_after_an_init_wrapper_is_not_rewritten(tmp_path):
+    field = _field(_repo(tmp_path, **{"package.json": _pkg("tini -- MODE=x node server.js")}))
+    assert (field["status"], field["value"], field["candidates"]) == ("unknown", None, [])
 
 
 @pytest.mark.parametrize("text, line", [

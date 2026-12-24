@@ -8,7 +8,8 @@ value·candidates의 명령은 {"argv": [...], "condition": "docker" | "package_
 - Docker 명령이 `npm start`면 `scripts.start`를 한 번만 따라가 **따라간 명령**을 적고 근거를 두 곳 남긴다.
 - 명령이 하나거나 같으면 confirmed, 서로 다르면 candidate(`execution_condition_not_selected`).
 - 셸 연산자·환경변수 치환·셸 스크립트·다른 스크립트 호출·`prestart`가 있으면 확정하지 않는다(`dynamic_or_multi_step`).
-- 앞에 `이름=값` 대입이 있으면 대입을 뺀 인자 목록을 candidate로만 낸다(`environment_assignment`).
+- 셸 명령 맨 앞에 `이름=값` 대입이 있으면 대입을 뺀 인자 목록을 candidate로만 낸다(`environment_assignment`). 배열형이나
+  init 래퍼 뒤의 `이름=값`은 실행 파일 이름이라 띄울 수 없는 명령으로 보고 내지 않는다.
 - 근거가 없으면 unknown(`no_run_command`). 파일 하나를 읽지 못하면 errors에 남기고 나머지로 판정한다.
 
 파일은 `analyzer_llm.read_safe_bytes`로만 읽는다(링크·키 파일·하드링크 거부, 크기 상한). 인자에 비밀값의 흔적이 있으면
@@ -166,10 +167,12 @@ def _has_assignment(argv: list[str]) -> bool:
 
 
 def _without_assignments(argv: list[str]) -> list[str]:
-    """실행할 인자 목록: init 래퍼는 두고 `이름=값` 대입(과 그 뒤의 `exec`)만 뺀다."""
+    """실행할 인자 목록: 셸 명령 맨 앞의 `이름=값` 대입(과 그 뒤의 `exec`)을 뺀다."""
     start, end = _assignments(argv)
-    rest = argv[end:]
-    return argv[:start] + (rest[1:] if end > start and rest[:1] == ["exec"] else rest)
+    if end == start:
+        return argv
+    rest = argv[end:]                                       # 대입이 남아 있는 명령은 `_runnable`이 맨 앞의 것만 통과시킨다
+    return rest[1:] if rest[:1] == ["exec"] else rest
 
 
 def _base(argv: list[str]) -> str:
@@ -187,6 +190,15 @@ def _is_static(argv: list[str]) -> bool:
     return not any(token.endswith(".sh") for token in program)
 
 
+def _runnable(argv: list[str] | None, shell: bool) -> list[str] | None:
+    """`이름=값`은 셸이 읽는 명령의 맨 앞에서만 대입이다. 배열형이나 init 래퍼 뒤에서는 실행 파일 이름이라 띄울 수 없으므로,
+    지워서 다른 명령을 만들지 않고 분석 대상에서 뺀다(None)."""
+    if argv is None:
+        return None
+    start, end = _assignments(argv)
+    return None if end > start and not (shell and start == 0) else argv
+
+
 def _docker_argv(entrypoint: tuple[str, int, int] | None, command: tuple[str, int, int] | None) -> _Found | None:
     used = [item for item in (entrypoint, command) if item is not None]
     if not used:
@@ -196,14 +208,14 @@ def _docker_argv(entrypoint: tuple[str, int, int] | None, command: tuple[str, in
     if entrypoint is not None and entrypoint[0] not in ("", "[]"):
         head = _exec_form(entrypoint[0])
         if head is None:                                        # shell 형식 ENTRYPOINT는 CMD를 무시한다
-            return _Found(_split_shell(entrypoint[0]), (evidence("Dockerfile", entrypoint[1], entrypoint[2]),))
+            return _Found(_runnable(_split_shell(entrypoint[0]), True), (evidence("Dockerfile", entrypoint[1], entrypoint[2]),))
         tail = [] if command is None else _exec_form(command[0])
-        argv = None if tail is None else head + tail            # exec ENTRYPOINT + shell CMD는 `/bin/sh -c`가 인자로 붙는다
+        argv = None if tail is None else _runnable(head + tail, False)   # exec ENTRYPOINT + shell CMD는 `/bin/sh -c`가 인자로 붙는다
     elif command is not None:
         exec_form = _exec_form(command[0])
         if exec_form == []:
             return None
-        argv = exec_form if exec_form is not None else _split_shell(command[0])
+        argv = _runnable(exec_form, False) if exec_form is not None else _runnable(_split_shell(command[0]), True)
     else:
         return None
     return _Found(argv, lines)
@@ -247,7 +259,7 @@ def _package_script(root: Path, errors: list[dict[str, Any]]) -> _Found | None:
     start = scripts.get("start") if isinstance(scripts, dict) else None
     if not isinstance(start, str) or not start.strip():
         return None
-    argv = _split_shell(start)
+    argv = _runnable(_split_shell(start), True)
     if argv is not None and (_base(argv) in _PACKAGE_RUNNERS or "prestart" in scripts or "poststart" in scripts):
         argv = None                                             # 다른 스크립트를 함께 부른다(다단계)
     return _Found(argv, (evidence("package.json", _script_line(text)),))
