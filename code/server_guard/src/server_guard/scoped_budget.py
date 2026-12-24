@@ -38,15 +38,40 @@ class ScopedBudget:
             db.executemany("INSERT INTO budget_slots VALUES (?,?)", [(scope, job) for scope in scopes])
         return True
 
-    def submit(self, job, user, org, *, model, send):
-        """같은 논리 작업을 재전송하지 않는다. 응답 불명·정산 실패는 대조 때까지 점유한다."""
+    def claim(self, job, user, org):
+        """호출부가 다른 비용을 쓰기 전에 세 범위의 칸을 먼저 잡는다. `submit(..., claimed=True)`나 `abandon`으로 끝낸다."""
+        if not all(type(s) is str and s.strip() for s in (job, user, org)):
+            return False
+        try:
+            return self._claim(job, ("total", "org-" + org, "user-" + user))
+        except sqlite3.Error:
+            return False
+
+    def abandon(self, job, *, forget=False):
+        """생성 요청을 보내지 않은 것이 **확실한** 작업의 칸을 푼다. forget이면 식별값도 지워 다시 쓸 수 있다."""
+        try:
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT state FROM budget_jobs WHERE job=?", (job,)).fetchone()
+                if (not row or row[0] not in ("reserved", "unknown", "denied")
+                        or db.execute("SELECT 1 FROM budget_receipts WHERE job=?", (job,)).fetchone()):
+                    return False
+                db.execute("DELETE FROM budget_slots WHERE job=?", (job,))
+                db.execute("DELETE FROM budget_jobs WHERE job=?" if forget else
+                           "UPDATE budget_jobs SET state='unsent' WHERE job=?", (job,))
+            return True
+        except sqlite3.Error:
+            return False
+
+    def submit(self, job, user, org, *, model, send, claimed=False):
+        """같은 논리 작업을 재전송하지 않는다. 응답 불명·정산 실패는 대조 때까지 점유한다.
+
+        claimed=True는 `claim`에 성공한 호출부만 쓴다.
+        """
         if not all(type(s) is str and s.strip() for s in (job, user, org, model)):
             return False
         scopes = ("total", "org-" + org, "user-" + user)
-        try:
-            if not self._claim(job, scopes):
-                return False
-        except sqlite3.Error:
+        if not claimed and not self.claim(job, user, org):
             return False
 
         reservations = []

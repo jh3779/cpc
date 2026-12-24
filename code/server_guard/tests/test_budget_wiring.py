@@ -19,21 +19,22 @@ def scoped(configure, monkeypatch, tmp_path):
     setup, client, requests, ledger_path = configure
     folder = tmp_path / "scoped"
     folder.mkdir()
-    state = {"reply": mock_provider}
+    state = {"reply": mock_provider,
+             "count": lambda: httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 800})}
     real_client = bw.NaturalLanguageHTTPClient
 
-    def start(limits=None, members=None):
+    def start(limits=None, members=None, counter=True):
         (folder / "config.json").write_text(json.dumps({"limits": limits or {"total": 5, "org": 3, "user": 2},
                                                         "members": {"local": "org-a"} if members is None else members}))
         monkeypatch.setenv(bw.ENV_DIR, str(folder))
 
         def handle(request):
             requests.append(request)
-            return state["reply"]()
+            return state["count" if request.url.path.endswith("/input_tokens") else "reply"]()
 
         monkeypatch.setattr(bw, "NaturalLanguageHTTPClient",
                             lambda budget, counter: real_client(budget, counter, transport=httpx.MockTransport(handle)))
-        setup()
+        setup(omit=None if counter else "counter")
         return client
 
     return start, requests, folder, state
@@ -157,3 +158,69 @@ def test_without_the_setting_the_service_is_unchanged(configure, monkeypatch):
     for _ in range(2):
         assert send(client, "request-0001")["intent"] == DEPLOY
     assert len(requests) == 2 and bw.main(["status"], {}) == 2
+
+
+def service_entries(configure):
+    return [e for day in json.loads(configure[3].read_text()).values() for e in day.values()]
+
+
+def test_a_request_refused_by_a_scope_limit_does_not_spend_the_shared_ledger(scoped, configure):
+    start, requests, folder, state = scoped
+
+    def lost():
+        raise httpx.ReadTimeout("gone")
+    state["reply"] = lost
+    client = start(limits={"total": 5, "org": 5, "user": 1})
+    send(client, "request-0001")
+    for n in range(3):
+        assert send(client, f"request-100{n}") == unclear(bw._BUSY_MESSAGE)
+    assert len(service_entries(configure)) == 1 and len(entries(folder, "total")) == 1 and len(requests) == 1
+
+
+@pytest.mark.parametrize("count", [
+    lambda: httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 5000}),
+    lambda: httpx.Response(500, json={}),
+])
+def test_a_failure_before_generation_frees_the_place_but_keeps_the_key(scoped, count):
+    start, requests, folder, state = scoped
+    good, state["count"] = state["count"], count
+    client = start(limits={"total": 5, "org": 5, "user": 1}, counter=False)
+    assert send(client, "request-0001")["intent"] == "unclear"
+    assert slots(folder) == [] and len(requests) == 1                  # 계량만 나갔다
+    state["count"] = good
+    assert send(client, "request-0001") == unclear(bw._DUPLICATE_MESSAGE)
+    assert send(client, "request-0002")["intent"] == DEPLOY
+    assert len(entries(folder, "total")) == 2                          # 예약액은 남는다
+
+
+def test_a_lost_generation_after_a_remote_count_keeps_the_place(scoped):
+    start, requests, folder, state = scoped
+
+    def lost():
+        raise httpx.ReadTimeout("gone")
+    state["reply"] = lost
+    send(start(counter=False), "request-0001")
+    assert slots(folder) == [{"job": "local:request-0001", "state": "unknown", "receipt": False}]
+    assert len(requests) == 2
+
+
+def test_a_request_that_never_reached_the_model_can_reuse_its_key(scoped):
+    start, requests, folder, _ = scoped
+    client = start()
+    response = post(client, "  ", headers={"Origin": ORIGIN, "Idempotency-Key": "request-0001"})
+    assert response.status_code == 200 and requests == [] and slots(folder) == []
+    assert send(client, "request-0001")["intent"] == DEPLOY
+
+
+def test_abandon_never_frees_a_job_that_has_a_receipt(scoped, monkeypatch):
+    start, _, folder, _ = scoped
+    client = start()
+
+    def fail(self, reservation, **usage):
+        if self._path.name == "ledger-total.json":
+            raise OSError("disk")
+    monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", fail)
+    send(client, "request-0001")
+    budget = bw.Scoped(folder, {MODEL: POLICY}).budget
+    assert budget.abandon("local:request-0001") is False and budget.abandon("local:request-0001", forget=True) is False
+    assert slots(folder) != []

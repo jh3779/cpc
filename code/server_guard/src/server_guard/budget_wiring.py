@@ -2,8 +2,10 @@
 
 `natural_language_*`(담당자 파일)는 고치지 않는다: 서비스가 쓰는 클라이언트와 서비스 객체를 감싼다.
 - 호출 전 세 범위에 예약하고, 응답 사용량을 영수증으로 남긴 뒤 세 원장에 정산한다.
+- 서비스가 자기 원장에 예약하기 **전에** 범위의 칸을 잡는다. 범위 한도로 거절한 요청은 공용 원장을 쓰지 않는다.
 - 요청의 `Idempotency-Key`가 같으면 다시 보내지 않는다(응답을 잃은 뒤의 재전송 포함).
-- 응답을 모르면 처리 중 칸을 잡은 채 둔다. 시작할 때 영수증이 있는 작업만 다시 정산한다.
+- 생성 요청이 나가지 않은 것이 확실하면(계량 실패·상한 초과 등) 칸을 푼다. 식별값과 예약액은 남는다.
+- 생성 요청을 보낸 뒤 응답을 모르면 처리 중 칸을 잡은 채 둔다. 시작할 때 영수증이 있는 작업만 다시 정산한다.
 - 서비스 원장은 지금 그대로 남는다(범위 원장은 추가 회계다).
 기관 배정은 설정 파일의 임시 표다 — 회원 서버(3.1)가 생기면 그 원본으로 바꾼다.
 운영 명령: python -m server_guard.budget_wiring {status,release}
@@ -18,7 +20,9 @@ import sys
 import threading
 from contextlib import closing
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 from .natural_language import unclear_interpretation
 from .natural_language_budget import BudgetDenied, NaturalLanguageBudget
@@ -29,12 +33,22 @@ ENV_DIR = "SERVER_GUARD_SCOPED_BUDGET_DIR"
 JOB_KEY = re.compile(r"[A-Za-z0-9_-]{8,64}")
 _ORG = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _DUPLICATE_MESSAGE = "이미 사용한 요청 식별값이에요. 다시 보내지 않았고, 아래 버튼으로 바로 시작할 수 있어요."
+_BUSY_MESSAGE = "지금은 처리 중인 요청이 많아요. 잠시 뒤 다시 보내거나 아래 버튼으로 바로 시작할 수 있어요."
 _context = ContextVar("cpc_budget_request", default=None)
 _log = logging.getLogger(__name__)
 
 
 class BudgetWiringError(Exception):
     pass
+
+
+@dataclass
+class _Request:
+    user: str
+    org: str
+    job: str
+    reached: bool = False       # 모델 클라이언트까지 왔다
+    dispatched: bool = False    # 생성 요청이 나갔을 수 있다
 
 
 class _Stores:
@@ -119,14 +133,31 @@ class Scoped:
         return True
 
 
-class _Recording:
-    """서비스 원장은 그대로 쓰면서, 클라이언트가 기록한 사용량을 영수증 값으로 받아 둔다."""
+def _mark_dispatched():
+    request = _context.get()
+    if request is not None:
+        request.dispatched = True
 
-    def __init__(self, inner):
-        self._inner, self.usage = inner, threading.local()
+
+class _Recording:
+    """서비스 원장은 그대로 쓰면서, 생성 전송 시점과 기록한 사용량(영수증 값)을 받아 둔다."""
+
+    def __init__(self, inner, *, local_count):
+        self._inner, self._local_count, self.usage = inner, local_count, threading.local()
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
+
+    # 클라이언트는 생성 직전에 하나를 부른다: 자체 계량기가 있으면 confirm_dispatch, 없으면 check_dispatch
+    # (이때의 confirm_dispatch는 계량 요청 앞이라 생성 전송이 아니다).
+    def confirm_dispatch(self, reservation):
+        self._inner.confirm_dispatch(reservation)
+        if self._local_count:
+            _mark_dispatched()
+
+    def check_dispatch(self, reservation):
+        self._inner.check_dispatch(reservation)
+        _mark_dispatched()
 
     def record_usage(self, reservation, *, input_tokens, output_tokens, calculated_cost_usd):
         self.usage.value = (reservation.request_id, input_tokens, output_tokens)
@@ -142,8 +173,7 @@ class ScopedClient:
         request = _context.get()
         if request is None:                                           # 사용자·기관을 모르면 보내지 않는다
             raise BudgetDenied("invalid_config")
-        user, org, key = request
-        job = f"{user}:{key}" if key else reservation.request_id
+        request.reached = True
         answer, failure, sent = [], [], []
 
         def send():
@@ -158,9 +188,9 @@ class ScopedClient:
             return used[1:] if used and used[0] == reservation.request_id else (None, None)
 
         # 범위 원장의 작업 ID는 논리 작업(job)이다.
-        settled = self.scoped.budget.submit(job, user, org, model=model, send=send)
+        settled = self.scoped.budget.submit(request.job, request.user, request.org, model=model, send=send, claimed=True)
         if not sent:
-            raise BudgetDenied("duplicate" if self.scoped.seen(job) else "daily_limit")
+            raise BudgetDenied("daily_limit")
         if failure:
             raise failure[0]
         if not settled:
@@ -179,16 +209,19 @@ class ScopedService:
         org = self.scoped.members.get(user)
         if org is None:
             return unclear_interpretation("지금은 말로 시작할 수 없어요. 아래 버튼으로 바로 시작할 수 있어요.")
-        if job_key is not None:
-            if not JOB_KEY.fullmatch(job_key):
-                return unclear_interpretation("요청 식별값의 형식이 올바르지 않아요.")
-            if self.scoped.seen(f"{user}:{job_key}"):                  # 서비스 원장에 새 예약을 만들기 전에 거른다
-                return unclear_interpretation(_DUPLICATE_MESSAGE)
-        token = _context.set((user, org, job_key))
+        if job_key is not None and not JOB_KEY.fullmatch(job_key):
+            return unclear_interpretation("요청 식별값의 형식이 올바르지 않아요.")
+        request = _Request(user, org, f"{user}:{job_key or uuid4().hex}")
+        # 서비스 원장에 예약하기 전에 범위의 칸과 식별값을 잡는다.
+        if not self.scoped.budget.claim(request.job, user, org):
+            return unclear_interpretation(_DUPLICATE_MESSAGE if job_key and self.scoped.seen(request.job) else _BUSY_MESSAGE)
+        token = _context.set(request)
         try:
             return self.inner.interpret(text, github_id=github_id, aws_start=aws_start)
         finally:
             _context.reset(token)
+            if not request.dispatched:
+                self.scoped.budget.abandon(request.job, forget=not request.reached)
 
 
 def client_for(budget, token_counter, *, models, env=None):
@@ -198,7 +231,7 @@ def client_for(budget, token_counter, *, models, env=None):
     recovered = scoped.reconcile_pending()
     if recovered:
         _log.info("시작 때 정산 %d건", len(recovered))
-    recording = _Recording(budget)
+    recording = _Recording(budget, local_count=token_counter is not None)
     inner = NaturalLanguageHTTPClient(recording, token_counter)
     return scoped, ScopedClient(scoped, recording, inner)
 
