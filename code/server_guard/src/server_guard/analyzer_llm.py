@@ -353,6 +353,8 @@ def suggest_profile(project_dir: str | Path, rule_profile: ProjectProfile,
     secret-free synthetic projects and owner-operated calls.
     This function does not enforce that operational restriction.
     """
+    if os.getenv("SERVER_GUARD_WEB_AUTH") or os.getenv("SERVER_GUARD_WEB_PUBLIC_URL"):
+        return SuggestionResult("service_disabled")
     baseline = profile_values(rule_profile)
     targets = tuple(select_unknown_fields(rule_profile))
     if not targets:
