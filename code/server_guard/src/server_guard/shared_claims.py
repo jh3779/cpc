@@ -17,13 +17,14 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .port import AccessDenied, NotPermitted, ResourceInUse
-from .recovery_barrier import Record
+from .recovery_barrier import Record, RecoveryBarrier
 from .recovery_store import RecoveryStore
 
 ENV_DB = "SERVER_GUARD_CLAIM_DB"
 ENV_SCOPE = "SERVER_GUARD_CLAIM_SCOPE"
 ENV_HEAD = "SERVER_GUARD_CLAIM_HEAD_FILE"
 ENV_TIMEOUT = "SERVER_GUARD_CLAIM_TIMEOUT"
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
 _NOTHING_HAPPENED = (AccessDenied, NotPermitted, ResourceInUse)   # executor가 「아무 일도 없었다」로 보는 거부와 같은 집합
 _log = logging.getLogger(__name__)
 
@@ -32,12 +33,28 @@ class ClaimConfigError(Exception):
     pass
 
 
-def resource_key(namespace, resource_id):
-    """저장 키(255바이트 한도). 긴 이름은 해시로 줄인다."""
-    raw = f"{namespace}/{resource_id}"
+def normalize_key(raw):
+    """저장 키(255바이트 한도). 긴 이름은 해시로 줄인다. 선점과 원장 반영이 같은 규칙을 쓴다."""
     if len(raw.encode()) <= 255:
         return raw
     return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
+
+
+def resource_key(namespace, resource_id):
+    return normalize_key(f"{namespace}/{resource_id}")
+
+
+def _ledger_resources(events):
+    """원장에서 시작·불명·완료인 자원의 저장 키."""
+    approved, used = {}, set()
+    for event in events:
+        targets = approved.pop(event.request_id, ())
+        if event.state == "approved":
+            approved[event.request_id] = event.resource_ids
+        elif event.state in ("started", "unknown", "completed"):
+            used.update(targets)
+            used.update(event.resource_ids)
+    return sorted({normalize_key(resource) for resource in used})
 
 
 def _text(value):
@@ -136,28 +153,43 @@ class SharedClaims(RecoveryStore):
             return cur.rowcount == 1
 
     def cutover(self, generation, events, *, verified_tail, identities_restored, notifications_restored):
-        """동결했고 처리 중인 호출이 없을 때만 `restore`한다. 외부 원장에서 시작·불명·완료인 자원은 선점해 둔다."""
+        """동결했고 처리 중인 호출이 없을 때만 `restore`한다.
+
+        외부 원장에서 시작·불명·완료인 자원은 **아직 닫혀 있을 때** 점유해 둔다 — 열린 뒤에 넣으면 그 사이 실행이 끼어든다."""
+        events = list(events)
+        if type(generation) is not int or type(verified_tail) is not int:
+            return "rejected"
+        check = RecoveryBarrier()
+        try:
+            check.freeze(generation)
+        except ValueError:
+            return "rejected"
+        if not check.reconcile(generation, events, verified_tail=verified_tail, identities_restored=identities_restored,
+                               notifications_restored=notifications_restored):
+            return "rejected"
+        resources = _ledger_resources(events)
         with self._transaction() as cur:
             epoch = self._epoch(cur)
             if epoch is not None and epoch[2] != 0:
                 return "not_frozen"
+            if epoch is not None and epoch[0] >= generation:
+                return "rejected"
             cur.execute(self._sql("SELECT COUNT(*) FROM guard_inflight WHERE scope=?"), (self.scope,))
             if cur.fetchone()[0]:
                 return "inflight"
-        events = list(events)
+            if not self._matches(generation, verified_tail):
+                return "rejected"
+            for resource in resources:
+                key = resource.encode()
+                cur.execute(self._sql("SELECT 1 FROM guard_claim WHERE scope=? AND resource=?"), (self.scope, key))
+                if cur.fetchone():
+                    continue
+                request = f"ledger:{uuid.uuid4().hex}".encode()
+                cur.execute(self._sql("INSERT INTO guard_request VALUES(?,?,?)"), (self.scope, request, generation))
+                cur.execute(self._sql("INSERT INTO guard_claim VALUES(?,?,?)"), (self.scope, key, request))
         if self.restore(generation, events, verified_tail=verified_tail, identities_restored=identities_restored,
                         notifications_restored=notifications_restored) is None:
             return "rejected"
-        approved, used = {}, set()
-        for event in events:
-            targets = approved.pop(event.request_id, ())
-            if event.state == "approved":
-                approved[event.request_id] = event.resource_ids
-            elif event.state in ("started", "unknown", "completed"):
-                used.update(targets)
-                used.update(event.resource_ids)
-        for resource in sorted(used):
-            self.persist(generation, f"ledger:{uuid.uuid4().hex}", [resource])   # 이미 점유된 자원이면 False — 그대로 막혀 있다
         return "ready"
 
 
@@ -196,7 +228,7 @@ def head_reader(path):
 
 
 def connector(url, timeout):
-    """`mysql://사용자:암호@호스트:포트/DB[?ssl_ca=/경로 | ?ssl=disabled]` 또는 `sqlite:////절대/경로`. 오류 문구에 주소를 싣지 않는다."""
+    """`mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로 (같은 컴퓨터의 DB만 ?ssl=disabled)` 또는 `sqlite:////절대/경로`. 오류 문구에 주소를 싣지 않는다."""
     parts = urlsplit(url)
     if parts.scheme == "sqlite" and parts.path.startswith("/") and not parts.netloc:
         path = unquote(parts.path[1:]) if parts.path.startswith("//") else unquote(parts.path)
@@ -210,13 +242,12 @@ def connector(url, timeout):
                        password=unquote(parts.password or ""), database=parts.path[1:], autocommit=False,
                        connect_timeout=timeout, read_timeout=timeout, write_timeout=timeout)
         query = parse_qsl(parts.query, keep_blank_values=True)
-        if query:
-            if len(query) == 1 and query[0] == ("ssl", "disabled"):
-                options["ssl_disabled"] = True
-            elif len(query) == 1 and query[0][0] == "ssl_ca" and os.path.isfile(query[0][1]):
-                options.update(ssl_ca=query[0][1], ssl_verify_cert=True, ssl_verify_identity=True)
-            else:
-                raise ClaimConfigError(f"{ENV_DB}의 선택지는 ssl_ca=<파일> 또는 ssl=disabled 하나다")
+        if query == [("ssl", "disabled")] and parts.hostname in _LOOPBACK:
+            options["ssl_disabled"] = True
+        elif len(query) == 1 and query[0][0] == "ssl_ca" and os.path.isfile(query[0][1]):
+            options.update(ssl_ca=query[0][1], ssl_verify_cert=True, ssl_verify_identity=True)
+        else:                                                       # 지정하지 않으면 거부 — 평문으로 조용히 붙지 않는다
+            raise ClaimConfigError(f"{ENV_DB}에는 ssl_ca=<파일>을 붙인다(ssl=disabled는 같은 컴퓨터의 DB에만)")
         return (lambda: pymysql.connect(**options)), "mysql"
     raise ClaimConfigError(f"{ENV_DB}는 mysql:// 또는 sqlite:/// 주소여야 한다")
 

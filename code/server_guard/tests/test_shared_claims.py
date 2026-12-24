@@ -24,7 +24,7 @@ def _mysql_database():
     admin = pymysql.connect(host=parts.hostname, port=parts.port or 3306, user=parts.username, password=parts.password or "", autocommit=True)
     with admin.cursor() as cur:
         cur.execute(f"CREATE DATABASE {name}")
-    return admin, name, f"mysql://{parts.netloc}/{name}"
+    return admin, name, f"mysql://{parts.netloc}/{name}?ssl=disabled"
 
 
 @pytest.fixture(params=["sqlite", "mysql"])
@@ -162,6 +162,63 @@ def test_cutover_needs_a_freeze_and_no_call_in_flight(env, tmp_path):
     assert blocked.calls == ["vol-2"]
 
 
+def _frozen(env):
+    claims = sc.from_env(env)
+    assert claims.freeze_for_cutover(1, 0)
+    return claims
+
+
+def _head(env, generation, tail):
+    with open(env[sc.ENV_HEAD], "w") as handle:
+        json.dump({"generation": generation, "tail": tail}, handle)
+
+
+def test_ledger_resources_are_already_claimed_when_the_store_reopens(env):
+    claims = _frozen(env)
+    _head(env, 2, 2)
+    events = [Record(1, "a", "approved", ("engine/p1/vol-7",)), Record(2, "a", "unknown")]
+    reopen, seen = claims.restore, Cloud()
+
+    def request_arrives_right_after_reopening(*args, **kwargs):
+        gate = reopen(*args, **kwargs)
+        with pytest.raises(NotPermitted):
+            wrap(env, seen).delete("vol-7")
+        return gate
+    claims.restore = request_arrives_right_after_reopening
+    assert claims.cutover(2, events, verified_tail=2, identities_restored=True, notifications_restored=True) == "ready"
+    assert seen.calls == []
+
+
+def test_a_long_ledger_resource_stays_blocked_and_so_do_the_ones_after_it(env):
+    claims = _frozen(env)
+    _head(env, 2, 2)
+    group = "/aws/lambda/" + "x" * 300
+    events = [Record(1, "a", "approved", (f"engine/p1/{group}", "engine/p1/zz-last")), Record(2, "a", "unknown")]
+    assert claims.cutover(2, events, verified_tail=2, identities_restored=True, notifications_restored=True) == "ready"
+    cloud = Cloud()
+    for resource in (group, "zz-last"):
+        with pytest.raises(NotPermitted):
+            wrap(env, cloud).delete(resource)
+    assert cloud.calls == []
+
+
+def test_a_rejected_ledger_leaves_no_claim_and_stays_closed(env):
+    claims = _frozen(env)
+    _head(env, 2, 1)
+    events = [Record(1, "a", "unknown", ("engine/p1/vol-7",))]
+    assert claims.cutover(2, events, verified_tail=1, identities_restored=False, notifications_restored=True) == "rejected"
+    state = claims.status()
+    assert state["claims"] == 0 and state["epoch"]["ready"] == 0
+
+
+def test_mysql_needs_an_explicit_transport_choice():
+    pytest.importorskip("pymysql")
+    for url in ("mysql://u:p@127.0.0.1:1/d", "mysql://u:p@db.internal:1/d", "mysql://u:p@db.internal:1/d?ssl=disabled"):
+        with pytest.raises(sc.ClaimConfigError):
+            sc.connector(url, 1)
+    assert sc.connector("mysql://u:p@localhost:1/d?ssl=disabled", 1)[1] == "mysql"
+
+
 def _contend(values, barrier, out):
     cloud = Cloud()
     guarded = wrap(values, cloud)
@@ -251,11 +308,16 @@ def test_operator_commands(tmp_path, capsys):
     values = {sc.ENV_DB: f"sqlite:///{tmp_path / 'c.db'}", sc.ENV_SCOPE: "s", sc.ENV_HEAD: str(head)}
     restore = ["restore", "--generation", "1", "--events", str(events)]
     assert sc.main(["init"], values) == 0
+    confirmed = ["--identities-restored", "--notifications-restored"]
     assert sc.main(restore, values) == 1                            # 사람·알림 복구 확인 표시 없이는 열지 않는다
-    assert sc.main(restore + ["--identities-restored", "--notifications-restored"], values) == 1   # 같은 세대 재사용 거부
+    assert sc.main(restore + confirmed, values) == 0
     head.write_text(json.dumps({"generation": 2, "tail": 0}))
     restore[2] = "2"
-    assert sc.main(restore + ["--identities-restored", "--notifications-restored"], values) == 0
+    assert sc.main(restore + confirmed, values) == 1                # 동결하지 않은 채로는 새 세대를 열지 않는다
+    head.write_text(json.dumps({"generation": 1, "tail": 0}))
+    assert sc.main(["freeze", "--generation", "1", "--tail", "0"], values) == 0
+    head.write_text(json.dumps({"generation": 2, "tail": 0}))
+    assert sc.main(restore + confirmed, values) == 0
     assert sc.main(["status"], values) == 0
     assert '"ready": 1' in capsys.readouterr().out
     assert sc.main(["freeze", "--generation", "2", "--tail", "0"], values) == 0
