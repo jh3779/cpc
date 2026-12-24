@@ -293,3 +293,39 @@ def test_a_module_entry_is_confirmed_only_when_its_file_is_copied(tmp_path, copi
                             "Dockerfile": "FROM python:3.12\nWORKDIR /srv\n" + copies + "CMD [\"uvicorn\", \"app.main:app\"]\n"})
     entry, _ = _run(root, _start("uvicorn", "app.main:app"))
     assert (entry["status"] == "confirmed") is confirmed, entry
+
+
+_SERVER = {"server.js": "app.listen(3000);\n", "src/server.js": "app.listen(3000);\n", "package.json": "{}\n"}
+_COPY_ALL = "FROM node:20\nWORKDIR /app\nCOPY . .\nCMD [\"node\", \"src/server.js\"]\n"
+
+
+@pytest.mark.parametrize("name", [".dockerignore", "Dockerfile.dockerignore"])
+@pytest.mark.parametrize("rules", [
+    "src/server.js\n", "/src/server.js\n", "src\n", "src/\n", "./src\n", "**/server.js\n", "**/*.js\n", "src/*.js\n", "*\n",
+    "*\n!src\n", "s?c\n", "**/src/**\n",
+])
+def test_a_file_left_out_of_the_build_context_is_not_confirmed(tmp_path, name, rules):
+    root = _repo(tmp_path, {**_SERVER, "Dockerfile": _COPY_ALL, name: rules})
+    entry, port = _run(root, _start("node", "src/server.js"))
+    assert entry["status"] != "confirmed" and port["status"] != "confirmed", (entry, port)
+
+
+@pytest.mark.parametrize("rules", ["node_modules\n.git\n*.md\n", "# src\n\n!src/server.js\n", "**/*.log\ntests\n.env*\n"])
+def test_unrelated_ignore_rules_keep_the_file_confirmed(tmp_path, rules):
+    root = _repo(tmp_path, {**_SERVER, "Dockerfile": _COPY_ALL, ".dockerignore": rules})
+    entry, port = _run(root, _start("node", "src/server.js"))
+    assert (entry["status"], port["status"]) == ("confirmed", "confirmed"), (entry, port)
+
+
+@pytest.mark.parametrize("flags", ["--exclude=src/server.js", "--exclude=*.js", "--parents", "--some-new-flag"])
+def test_a_copy_flag_that_may_change_what_lands_stops_confirmation(tmp_path, flags):
+    root = _repo(tmp_path, {**_SERVER, "Dockerfile": _COPY_ALL.replace("COPY . .", f"COPY {flags} . .")})
+    entry, port = _run(root, _start("node", "src/server.js"))
+    assert entry["status"] != "confirmed" and port["status"] != "confirmed", (entry, port)
+
+
+@pytest.mark.parametrize("flags", ["--chown=node:node", "--chmod=755", "--link"])
+def test_copy_flags_that_keep_the_content_stay_confirmed(tmp_path, flags):
+    root = _repo(tmp_path, {**_SERVER, "Dockerfile": _COPY_ALL.replace("COPY . .", f"COPY {flags} . .")})
+    entry, port = _run(root, _start("node", "src/server.js"))
+    assert (entry["status"], port["status"]) == ("confirmed", "confirmed"), (entry, port)

@@ -223,6 +223,7 @@ def _entry(reader: _Reader, argv: list[str], proof: list) -> tuple[dict[str, Any
 
 
 # ---- 컨테이너 경로 ----
+_PLAIN_COPY_FLAGS = frozenset({"--from", "--chown", "--chmod", "--link", "--checksum"})   # 내용과 자리를 바꾸지 않는 것
 _INSTALLED_DIRS = frozenset({"node_modules", ".venv", "venv"})            # 다른 단계에서 가져와도 소스 경로를 바꾸지 않는다
 
 
@@ -247,6 +248,8 @@ def _copy_arguments(value: str) -> tuple[bool, list[str]]:
             parts = []
     else:
         parts = value.split()
+    if any(flag.partition("=")[0] not in _PLAIN_COPY_FLAGS for flag in flags):   # `--exclude`·`--parents` 등은 무엇이 들어가는지 바꾼다
+        parts = []
     return any(flag.startswith("--from=") for flag in flags), parts
 
 
@@ -262,6 +265,31 @@ def _covers(root: Path, relative: str, target: str) -> bool:
         return posixpath.dirname(relative) == posixpath.dirname(target) and fnmatch.fnmatchcase(
             posixpath.basename(target), posixpath.basename(relative))
     return _within(target, relative) if (root / relative).is_dir() else target == relative
+
+
+def _left_out(reader: _Reader, wanted: str) -> bool:
+    """`.dockerignore`가 `wanted`(또는 그 상위 폴더)를 빌드에서 뺄 수 있는지. 규칙을 다 풀지 않고 넓게 본다:
+    `*`가 `/`를 넘어서 맞는 것으로 치고, 되살리는 `!` 줄은 보지 않는다. 읽지 못하는 제외 파일도 뺀 것으로 친다."""
+    parts = posixpath.normpath(wanted).split("/")
+    paths = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+    for name in (".dockerignore", "Dockerfile.dockerignore"):
+        if not os.path.lexists(reader.root / name):
+            continue
+        text = reader.read(name)
+        if text is None:
+            return True
+        for line in text.splitlines():
+            rule = line.strip()
+            if not rule or rule.startswith(("#", "!")):
+                continue
+            if "\\" in rule:
+                return True
+            rule = posixpath.normpath(rule).lstrip("/")
+            forms = {rule, rule.replace("**/", ""), rule.removesuffix("/**")}
+            forms |= {form.replace("**/", "") for form in forms}
+            if any(fnmatch.fnmatchcase(path, form) for path in paths for form in forms):
+                return True
+    return False
 
 
 def _paths_preserved(reader: _Reader, wanted: str) -> bool:
@@ -307,7 +335,7 @@ def _paths_preserved(reader: _Reader, wanted: str) -> bool:
         if target not in expected:
             return False
         covered = covered or bool(wanted) and _covers(reader.root, relative, posixpath.normpath(wanted))
-    return covered
+    return covered and not _left_out(reader, wanted)
 
 
 def _unverified(item: dict[str, Any]) -> dict[str, Any]:

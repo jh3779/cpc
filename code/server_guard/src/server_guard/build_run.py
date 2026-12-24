@@ -16,6 +16,7 @@ from typing import Any
 from .analyzer_rules import is_link_or_reparse_point
 from .build_run_mock import TOOL
 from .poc_fields import SET_FIELDS, STATUSES, field
+from .secret_values import SECRET_VALUE
 from .start_command import analyze_start_command, has_secret_sign
 
 BUILD_FIELDS = ("build_tool", "build_command")
@@ -36,7 +37,7 @@ def _relative(path: Any) -> str | None:
 
 
 def _name(value: Any) -> bool:
-    return isinstance(value, str) and _NAME.fullmatch(value) is not None
+    return isinstance(value, str) and _NAME.fullmatch(value) is not None and not SECRET_VALUE.search(value)
 
 
 def _text(value: Any) -> bool:

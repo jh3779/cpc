@@ -102,3 +102,24 @@ def test_environment_names_that_mention_secrets_are_kept_but_values_are_not(tmp_
 
     fields, errors = run_part(leaky, _root(tmp_path), ("env_names", "db_candidates"), "env_analysis_failed")
     assert "Zq9xV2mN7rT4" not in str(fields) and errors
+
+
+_TOKEN_SHAPED = "AKIA" + "Q7" * 8                        # 키 형식만 흉내 낸 값(실제 키가 아니다)
+
+
+@pytest.mark.parametrize("name,item", [
+    ("build_tool", field("confirmed", _TOKEN_SHAPED)),
+    ("build_tool", field("candidate", candidates=[{"value": _TOKEN_SHAPED, "evidence": []}])),
+])
+def test_a_key_shaped_name_is_not_passed_through(tmp_path, name, item):
+    result = analyze_build_run(_root(tmp_path), build=_fields(**{name: item}))
+    assert _TOKEN_SHAPED not in str(result) and result["fields"][name]["status"] == "unknown"
+
+
+def test_a_key_shaped_environment_or_database_name_is_not_passed_through(tmp_path):
+    def inspect(_root):
+        return {"fields": {"env_names": field("confirmed", [_TOKEN_SHAPED]),
+                           "db_candidates": field("candidate", candidates=[{"value": _TOKEN_SHAPED, "evidence": []}])}}
+
+    fields, errors = run_part(inspect, _root(tmp_path), ("env_names", "db_candidates"), "env_analysis_failed")
+    assert _TOKEN_SHAPED not in str(fields) and errors

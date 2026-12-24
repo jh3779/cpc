@@ -27,7 +27,7 @@ from .entry_port import analyze_entry_port
 from .llm_arm import CallCapReached
 from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
 from .poc_measure import measure
-from .secret_values import redact_secrets
+from .secret_values import SECRET_VALUE, redact_secrets
 from .start_command import analyze_start_command, has_secret_sign, program_argv
 from .web_auth import restrict_demo_tools
 
@@ -236,7 +236,7 @@ def _prompt(targets: list[str], sent: dict[str, str]) -> str:
 
 def _valid_value(name: str, value: Any) -> bool:
     def text(item: Any) -> bool:
-        return isinstance(item, str) and 0 < len(item.strip()) <= 200
+        return isinstance(item, str) and 0 < len(item.strip()) <= 200 and not SECRET_VALUE.search(item)
 
     if name == "is_server":
         return isinstance(value, bool)

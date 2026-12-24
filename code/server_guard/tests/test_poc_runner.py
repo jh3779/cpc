@@ -325,3 +325,12 @@ def test_arm1_does_not_count_another_runs_requests_in_a_shared_audit_file(tmp_pa
     monkeypatch.setattr(llm_arm, "_open", interleaved)
     record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
     assert (record["usage"]["calls"], record["usage"]["input_tokens"], len(record["llm_calls"])) == (1, 10, 1)
+
+
+def test_arm1_rejects_a_key_shaped_value_from_the_model(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    token = "AKIA" + "Q7" * 8                             # 키 형식만 흉내 낸 값
+    assert poc_runner._valid_value("build_tool", "pip") and not poc_runner._valid_value("build_tool", token)
+    assert not poc_runner._valid_value("env_names", [token]) and poc_runner._valid_value("env_names", ["API_TOKEN"])
+    assert base["case_id"] == "01"
