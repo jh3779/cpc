@@ -1,0 +1,87 @@
+"""#417 PoC 필드 채점.
+
+score_field(name, answer_field, got_field) -> {"outcome", "tp", "fp", "fn"}
+score_record(answer_fields, got_fields, scorers=None) -> {"fields": {이름: 결과}, "totals": {outcome: 개수}}
+
+outcome
+- correct: 정답이 confirmed·not_applicable이고 같게 냈다.
+- wrong_confirmed(오확정): 근거가 정답과 다른 값을 확정했거나 「해당 없음」이라고 했다.
+- missed(누락): 정답이 있는데 후보·미확인으로 남겼다.
+- correct_abstain(올바른 보류): 정답이 미확인·후보이고 확정하지 않았다.
+- needs_review: 정답이 unknown인데 candidate·not_applicable을 냈다. 판정 기준이 정해지기 전이라 사람이 본다.
+- execution_error: 결과에 그 필드가 없다(실행 오류는 누락과 섞지 않는다).
+
+`env_names`·`db_candidates`는 집합으로 비교해 tp·fp·fn을 센다. 더 낸 것이 있으면 오확정, 아니고 빠진 것이 있으면 누락이다.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from .poc_fields import FIELD_NAMES, SET_FIELDS
+
+Scorer = Callable[[str, dict[str, Any], dict[str, Any]], dict[str, Any]]
+_DECIDED = ("confirmed", "not_applicable")
+
+
+def _key(value: Any) -> str:
+    """비교 키. 문자열은 앞뒤 공백만 지우고, 자료형이 다르면 다른 값이다(1과 True, 8000과 "8000")."""
+    if isinstance(value, str):
+        value = value.strip()
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def _candidate_keys(item: dict[str, Any]) -> set[str]:
+    return {_key(c["value"] if "value" in c else {"argv": c.get("argv"), "condition": c.get("condition")})
+            for c in item["candidates"]}
+
+
+def _result(outcome: str, tp: int = 0, fp: int = 0, fn: int = 0) -> dict[str, Any]:
+    return {"outcome": outcome, "tp": tp, "fp": fp, "fn": fn}
+
+
+def _set_values(item: dict[str, Any]) -> set[str]:
+    return {_key(v) for v in item["value"] or []} if item["status"] == "confirmed" else set()
+
+
+def score_field(name: str, answer: dict[str, Any], got: dict[str, Any]) -> dict[str, Any]:
+    if name not in FIELD_NAMES:
+        raise ValueError(name)
+    expected, actual = answer["status"], got["status"]
+    tp = fp = fn = 0
+    if name in SET_FIELDS:
+        wanted, produced = _set_values(answer), _set_values(got)
+        tp, fp, fn = len(wanted & produced), len(produced - wanted), len(wanted - produced)
+
+    if actual == "confirmed":
+        if expected != "confirmed":
+            outcome = "wrong_confirmed"
+        elif name in SET_FIELDS:
+            outcome = "wrong_confirmed" if fp else "missed" if fn else "correct"
+        else:
+            outcome = "correct" if _key(answer["value"]) == _key(got["value"]) else "wrong_confirmed"
+    elif expected == "unknown":
+        outcome = "correct_abstain" if actual == "unknown" else "needs_review"
+    elif actual == "not_applicable":
+        outcome = "correct" if expected == "not_applicable" else "wrong_confirmed"
+    elif expected == "candidate" and actual == "candidate" and _candidate_keys(answer) == _candidate_keys(got):
+        outcome = "correct_abstain"
+    else:
+        outcome = "missed"
+    return _result(outcome, tp, fp, fn)
+
+
+def score_record(answer: Mapping[str, dict[str, Any]], got: Mapping[str, dict[str, Any]],
+                 scorers: Mapping[str, Scorer] | None = None) -> dict[str, Any]:
+    """정답이 있는 필드를 모두 채점한다. `scorers`에 필드 이름으로 다른 채점 함수를 등록할 수 있다."""
+    results: dict[str, dict[str, Any]] = {}
+    for name, expected in answer.items():
+        if name not in got:
+            results[name] = _result("execution_error")
+        else:
+            results[name] = (scorers or {}).get(name, score_field)(name, expected, got[name])
+    totals: dict[str, int] = {}
+    for result in results.values():
+        totals[result["outcome"]] = totals.get(result["outcome"], 0) + 1
+    return {"fields": results, "totals": totals}

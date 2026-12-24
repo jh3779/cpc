@@ -138,7 +138,7 @@ def _split_shell(raw: str) -> list[str] | None:
     return (tokens[1:] if tokens[:1] == ["exec"] else tokens) or None
 
 
-def _program(argv: list[str]) -> list[str]:
+def program_argv(argv: list[str]) -> list[str]:
     """앞의 init 래퍼(`tini --`)와 `이름=값` 대입을 뺀 명령."""
     index = 0
     if argv and argv[0].rsplit("/", 1)[-1] in _INIT_WRAPPERS and "--" in argv:
@@ -149,12 +149,12 @@ def _program(argv: list[str]) -> list[str]:
 
 
 def _base(argv: list[str]) -> str:
-    program = _program(argv)
+    program = program_argv(argv)
     return program[0].rsplit("/", 1)[-1].lower() if program else ""
 
 
 def _is_static(argv: list[str]) -> bool:
-    program = _program(argv)
+    program = program_argv(argv)
     if not program or program[0].startswith("-") or any("$" in token or "`" in token for token in argv):
         return False
     base = _base(argv)
@@ -270,7 +270,7 @@ def analyze_start_command(service_root: str | Path) -> dict[str, Any]:
     docker = None if text is None else _docker_argv(*_final_stage(text))
 
     if docker is not None and docker.argv is not None:
-        if _program(docker.argv) in _FOLLOWED_STARTS:
+        if program_argv(docker.argv) in _FOLLOWED_STARTS:
             if script is None:                                  # 따라갈 스크립트가 없으면 무엇이 뜨는지 알 수 없다
                 reason = "parse_error" if any(e["path"] == "package.json" for e in errors) else "no_start_script"
                 return {"field": field("unknown", evidence=list(docker.evidence), reason=reason), "errors": errors}
