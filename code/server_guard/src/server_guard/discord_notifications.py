@@ -27,7 +27,7 @@ class ExpiryNotice:
     resource_id: str
     kind: str
     day: date
-    assignment_number: int
+    creator_seq: int
     text: str
     dashboard_url: str
     # 서버가 기록한 만든 사람의 Discord 숫자 ID(D-120 ③). 없으면 멘션 없이 올린다(설계 6-2절).
@@ -110,6 +110,19 @@ class HistoryLookup(Protocol):
 _REVIEW_OFFSETS = tuple(timedelta(minutes=minutes) for minutes in (5, 15, 30))
 
 
+def rename_legacy_column(db: sqlite3.Connection, table: str, old: str, new: str) -> None:
+    """Rename a column that a database file made before the rename still has under its old name.
+
+    Does nothing when the table does not exist yet, already has the new name, or never had the old one.
+    The names are code constants, never user input; anything else is refused.
+    """
+    if not (table.isidentifier() and old.isidentifier() and new.isidentifier()):
+        raise ValueError("table and column names must be plain identifiers")
+    columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+    if old in columns and new not in columns:
+        db.execute(f"ALTER TABLE {table} RENAME COLUMN {old} TO {new}")
+
+
 class DeliveryStore:
     """An on-disk database shared by delivery workers."""
 
@@ -121,7 +134,7 @@ class DeliveryStore:
                     resource_id TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     day TEXT NOT NULL,
-                    assignment_number INTEGER NOT NULL,
+                    creator_seq INTEGER NOT NULL,
                     destination TEXT NOT NULL,
                     notice_id TEXT NOT NULL,
                     channel_id TEXT NOT NULL,
@@ -132,9 +145,10 @@ class DeliveryStore:
                     message_id TEXT,
                     response_code INTEGER,
                     sent_at REAL,
-                    PRIMARY KEY (resource_id, kind, day, assignment_number, destination)
+                    PRIMARY KEY (resource_id, kind, day, creator_seq, destination)
                 )
             """)
+            rename_legacy_column(db, "notification_delivery", "assignment_number", "creator_seq")
 
             db.execute("""
                 CREATE TABLE IF NOT EXISTS notification_review (
@@ -169,14 +183,14 @@ class DeliveryStore:
 
     @staticmethod
     def _key(notice: ExpiryNotice, destination: Destination) -> tuple[str, str, str, int, str]:
-        return notice.resource_id, notice.kind, notice.day.isoformat(), notice.assignment_number, destination.key
+        return notice.resource_id, notice.kind, notice.day.isoformat(), notice.creator_seq, destination.key
 
     def claim(
         self, notice: ExpiryNotice, destination: Destination, now: datetime,
         lease: timedelta, confirmation_delay: timedelta, *, review_deadline: datetime | None = None,
     ) -> Claim:
         key = self._key(notice, destination)
-        condition = "resource_id=? AND kind=? AND day=? AND assignment_number=? AND destination=?"
+        condition = "resource_id=? AND kind=? AND day=? AND creator_seq=? AND destination=?"
         token = uuid4().hex
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -206,7 +220,7 @@ class DeliveryStore:
             if row is None:
                 inserted = db.execute("""
                     INSERT INTO notification_delivery
-                        (resource_id, kind, day, assignment_number, destination, notice_id,
+                        (resource_id, kind, day, creator_seq, destination, notice_id,
                          channel_id, state, token, search_from, available_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(channel_id, notice_id) DO NOTHING
@@ -260,7 +274,7 @@ class DeliveryStore:
             ))
             row = db.execute("""
                 SELECT * FROM notification_delivery
-                WHERE resource_id=? AND kind=? AND day=? AND assignment_number=? AND destination=?
+                WHERE resource_id=? AND kind=? AND day=? AND creator_seq=? AND destination=?
             """, self._key(notice, destination)).fetchone()
             return self._record(row)
 
@@ -292,7 +306,7 @@ class DeliveryStore:
         with closing(self._connect()) as db:
             row = db.execute("""
                 SELECT * FROM notification_delivery
-                WHERE resource_id=? AND kind=? AND day=? AND assignment_number=? AND destination=?
+                WHERE resource_id=? AND kind=? AND day=? AND creator_seq=? AND destination=?
             """, self._key(notice, destination)).fetchone()
             return self._record(row) if row is not None else None
 
