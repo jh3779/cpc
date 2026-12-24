@@ -14,7 +14,9 @@ from server_guard.discord_expiry_execution import (
 )
 from server_guard.discord_notifications import DeliveryState, ExpiryNotice
 from server_guard.discord_responses import LinkedAccount, ResponseStore
-from server_guard.executor import DurableIntentLog, EvidenceNotVerified, IntentLog, resume
+from server_guard.executor import (
+    DurableIntentLog, EvidenceNotVerified, IntentLog, resolve_unknown_dispatch, resume,
+)
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotPermitted, ResourceInUse
 
 from test_discord_d120_policy import APPROVER_CHANNEL, reminder_delivery
@@ -477,3 +479,64 @@ def test_death_between_reservation_and_intent_release_stays_on_the_safe_side(wor
     again = run(delete_approval=world.approval(resource, request_id="after-the-crash"))
     assert again.status == "DENIED" and again.decision.code == "call_outcome_unknown"
     assert world.cloud.calls.get("delete", 0) == 0
+
+
+def test_refusal_keeps_the_provider_request_id_so_a_person_can_close_a_death_between_the_two_releases(
+    world, flow, monkeypatch, tmp_path,
+):
+    """#414 뒤: 확정 거부 직후 예약만 풀고 의도를 풀기 전에 죽어도, 감싸개를 거쳐 공급자 요청 ID가 의도에 남는다.
+
+    그래서 사람이 `resolve_unknown_dispatch`를 `provider_call_failed`로 써서 남은 의도를 닫을 수 있고,
+    닫은 뒤에는 새 승인이 통과한다. 닫기 전에는 새 승인이 계속 막힌다(안전한 쪽).
+    """
+    run, store, open_store, clock, resource, path = flow
+    request_id = world.approval(resource).request_id
+    sent_at = world.clock.now()
+
+    def die_before_releasing_the_intent(self, request_id):
+        raise OSError("process died")
+
+    original_delete = world.cloud.delete
+
+    def refused_by_the_service(resource_id):
+        # 호출이 닿은 순간에만 보호를 켜 서비스가 실제로 거부하게 한다(게이트는 보호 상태를 미리 보고 막는다).
+        # 가짜 공급자가 실패 호출 기록과 요청 ID를 남기고 그 ID를 예외에 싣는다.
+        world.fake.protect(resource_id, termination_protection=True)
+        try:
+            original_delete(resource_id)
+        finally:
+            world.fake.protect(resource_id, termination_protection=False)
+
+    with monkeypatch.context() as context:
+        context.setattr(world.cloud, "delete", refused_by_the_service)
+        context.setattr(DurableIntentLog, "release", die_before_releasing_the_intent)
+        with pytest.raises(OSError, match="process died"):
+            run()
+    record, = world.fake.delete_calls(resource, "instance", sent_at)
+    provider_id = record.request_id
+    assert provider_id
+
+    assert store.automatic_deletion_reservation(resource) is None            # 예약은 먼저 풀렸다
+    assert DurableIntentLog(path).entry(request_id)["provider_request_id"] == provider_id   # 요청 ID가 감싸개를 거쳐 남았다
+    assert DurableIntentLog(path).unresolved_dispatch(resource)              # 의도는 안전 쪽으로 남았다
+    blocked = run(delete_approval=world.approval(resource, request_id="after-the-crash"))
+    assert blocked.status == "DENIED" and blocked.decision.code == "call_outcome_unknown"
+
+    clock.value += timedelta(minutes=30)
+    world.clock.advance(timedelta(minutes=30))
+    before = world.cloud.calls.get("delete", 0)
+    audit_path = tmp_path / "resolve-audit.jsonl"
+    resolve_unknown_dispatch(
+        DurableIntentLog(path), request_id, cloud=world.cloud, audit=FileAuditLog(audit_path, world.clock.now),
+        resolved_by="reviewer", evidence_kind="provider_call_failed", evidence_ref=provider_id,
+        now=world.clock.now(), min_wait=timedelta(minutes=30),
+    )
+    assert world.cloud.calls.get("delete", 0) == before                      # 닫기는 클라우드를 부르지 않는다
+    assert DurableIntentLog(path).entry(request_id)["phase"] == "closed"
+    assert not DurableIntentLog(path).unresolved_dispatch(resource)
+    resolved = [e for e in FileAuditLog(audit_path, world.clock.now).entries if e["event"] == "dispatch_resolved"]
+    assert len(resolved) == 1 and resolved[0]["details"]["evidence_kind"] == "provider_call_failed"
+
+    fresh = world.approval(resource, request_id="after-the-resolution")
+    assert run(response_store=open_store(), delete_approval=fresh).status == "EXECUTED"
+    assert world.cloud.calls.get("delete", 0) == before + 1
