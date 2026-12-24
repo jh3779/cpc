@@ -451,7 +451,7 @@ def test_after_a_restart_the_claim_and_the_audit_remain_and_nothing_is_deleted_a
     assert len(again.audit()) > before
 
 
-@pytest.mark.parametrize("change, reason", [("keep-tag", "kept_by_owner"), ("expire", "approval_expired")])
+@pytest.mark.parametrize("change, reason", [("keep-tag", "kept_by_owner"), ("expire", "approval_expired"), ("attach", "volume_not_available")])
 def test_a_change_after_the_approval_deletes_nothing(servers, claims, tmp_path, change, reason):
     settings, _ = claims
     screen = ready(servers(tmp_path / "s", cleanup_settings(tmp_path, settings)))

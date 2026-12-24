@@ -4,7 +4,7 @@
 - 모델 공급자: `httpx.MockTransport`. 보낸 요청을 파일에 한 줄씩 남긴다. 실제 모델은 부르지 않는다.
 - 클라우드: 제품의 가상 AWS(`FakeCloud`). 시험이 「바깥에서 생긴 변화」를 넣고 호출 기록을 읽도록 `/_e2e/` 라우트를 더한다.
 
-`E2E_DIR`의 표시 파일로 지연·중단 지점을 만든다: `hang-provider`·`hang-restore`·`slow-page`·`hang-start`·`hold-claim`, `arm`(승인 직후의 변화: `keep-tag`·`expire`)."""
+`E2E_DIR`의 표시 파일로 지연·중단 지점을 만든다: `hang-provider`·`hang-restore`·`slow-page`·`hang-start`·`hold-claim`, `arm`(승인 직후의 변화: `keep-tag`·`expire`·`attach`)."""
 import json
 import os
 import sys
@@ -109,9 +109,12 @@ def _answer_then_change(self, request_id):
             if session.channel is self:
                 if arm.read_text() == "expire":
                     session.pipeline.clock.advance(timedelta(days=3))
-                else:
-                    resources = session.cloud._inner._resources
-                    resources[self._rid[request_id]].tags["keep"] = "true"
+                    continue
+                target = session.cloud._inner._resources[self._rid[request_id]]
+                if arm.read_text() == "attach" and hasattr(target, "attached_to"):
+                    target.state, target.attached_to = "in-use", "i-0001"
+                elif arm.read_text() == "keep-tag":
+                    target.tags["keep"] = "true"
     return answer
 
 
