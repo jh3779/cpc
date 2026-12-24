@@ -23,7 +23,7 @@ from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules, is_link_or_reparse_point
 from .build_run import BUILD_FIELDS, run_part
 from .entry_port import analyze_entry_port
-from .poc_fields import FIELD_NAMES, STATUSES, field
+from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
 from .poc_measure import measure
 from .secret_values import redact_secrets
 from .start_command import analyze_start_command, has_secret_sign
@@ -79,7 +79,8 @@ def _rule_fields(root: Path) -> dict[str, dict[str, Any]]:
     none = "rule_no_evidence"
     language = {"node": "javascript"}.get(profile.runtime, profile.runtime)
     if language == "javascript" and (root / "tsconfig.json").is_file():
-        language_field = field("candidate", candidates=[{"value": "javascript"}, {"value": "typescript"}], reason="tsconfig_present")
+        language_field = field("candidate", candidates=[{"value": v, "evidence": []} for v in ("javascript", "typescript")],
+                               reason="tsconfig_present")
     elif language == "unknown":
         language_field = field("unknown", reason=none)
     else:
@@ -219,6 +220,10 @@ def _valid_value(name: str, value: Any) -> bool:
     return text(value)
 
 
+def _options(values: list, proof: list) -> list[dict[str, Any]]:
+    return [{"value": value, "evidence": proof} for value in values]
+
+
 def _accept(name: str, item: Any, sent: dict[str, str]) -> dict[str, Any] | None:
     """LLM이 낸 필드 하나를 검사한다. 받아들일 수 없으면 None."""
     if not isinstance(item, dict) or item.get("status") not in STATUSES or item["status"] == "unknown":
@@ -236,12 +241,20 @@ def _accept(name: str, item: Any, sent: dict[str, str]) -> dict[str, Any] | None
         clean.append({"path": entry["path"], "line_start": start, "line_end": end})
     status = item["status"]
     if status == "confirmed":
-        return field(status, item["value"], clean, reason="llm") if _valid_value(name, item.get("value")) else None
+        value = item.get("value")
+        if not _valid_value(name, value):
+            return None
+        if name == "db_candidates":      # 결과 형식 초안(#459): DB는 확정이어도 `candidates`에 두고 `value`는 비운다
+            return field(status, candidates=_options(value, clean), evidence=clean, reason="llm")
+        return field(status, value, clean, reason="llm")
     if status == "candidate":
         options = item.get("candidates")
-        if not isinstance(options, list) or not options or not all(isinstance(o, dict) and _valid_value(name, o.get("value")) for o in options):
+        if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
             return None
-        return field(status, candidates=[{"value": o["value"]} for o in options], evidence=clean, reason="llm")
+        values = [o.get("value") for o in options]
+        if not all(_valid_value(name, [v] if name in SET_FIELDS else v) for v in values):   # 집합 필드의 후보 하나는 이름 하나다
+            return None
+        return field(status, candidates=_options(values, clean), evidence=clean, reason="llm")
     return field(status, evidence=clean, reason="llm")
 
 
@@ -260,7 +273,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     if synthetic_case is not True:
         raise ValueError("비밀값이 없는 합성 사례라고 선언한 경우에만 파일을 LLM에 보낸다(D-032)")
     record = copy.deepcopy(record0)
-    record.update(arm=1, model_config={"model": getattr(chat, "model", None)})
+    record.update(arm=1, model_config=getattr(chat, "model", None))
     targets = [name for name, item in record["fields"].items() if item["status"] not in ("confirmed", "not_applicable")]
     root = _root(case_root)
     if root is None or not targets:
@@ -293,7 +306,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     if failure is None and not (isinstance(reply, dict) and isinstance(reply.get("fields"), dict)):
         failure = "llm_bad_response"
     if failure:
-        record["run_status"], record["stop_reason"] = "partial_failure", failure
+        record["run_status"], record["stop_reason"] = "partial_failure", "error"      # 원인 코드는 `errors`에 남긴다
         record["errors"].append({"code": failure, "path": None})
         return record
     for name, item in reply["fields"].items():

@@ -41,8 +41,12 @@ def _result(outcome: str, tp: int = 0, fp: int = 0, fn: int = 0) -> dict[str, An
     return {"outcome": outcome, "tp": tp, "fp": fp, "fn": fn}
 
 
-def _set_values(item: dict[str, Any]) -> set[str]:
-    return {_key(v) for v in item["value"] or []} if item["status"] == "confirmed" else set()
+def _set_values(name: str, item: dict[str, Any]) -> set[str]:
+    if item["status"] != "confirmed":
+        return set()
+    if name == "db_candidates":          # 결과 형식 초안(#459): DB 값은 `candidates`에서만 읽는다
+        return {_key(c["value"]) for c in item["candidates"]}
+    return {_key(v) for v in item["value"] or []}
 
 
 def score_field(name: str, answer: dict[str, Any], got: dict[str, Any]) -> dict[str, Any]:
@@ -51,7 +55,7 @@ def score_field(name: str, answer: dict[str, Any], got: dict[str, Any]) -> dict[
     expected, actual = answer["status"], got["status"]
     tp = fp = fn = 0
     if name in SET_FIELDS:
-        wanted, produced = _set_values(answer), _set_values(got)
+        wanted, produced = _set_values(name, answer), _set_values(name, got)
         tp, fp, fn = len(wanted & produced), len(produced - wanted), len(wanted - produced)
 
     if actual == "confirmed":

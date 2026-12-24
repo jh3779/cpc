@@ -69,3 +69,18 @@ def test_record_totals_keep_execution_errors_apart():
 def test_a_registered_scorer_replaces_the_default_for_its_field():
     result = score_record({"port": CONF(1)}, {"port": CONF(2)}, {"port": lambda *_: {"outcome": "custom", "tp": 0, "fp": 0, "fn": 0}})
     assert result["totals"] == {"custom": 1}
+
+
+def _databases(*names):
+    """결과 형식 초안(#459): DB는 확정이어도 `candidates`에 두고 `value`는 비운다."""
+    return field("confirmed", candidates=[{"value": name, "evidence": []} for name in names])
+
+
+@pytest.mark.parametrize("got, outcome, counts", [
+    (("postgresql", "redis"), "correct", (2, 0, 0)),
+    (("redis",), "missed", (1, 0, 1)),
+    (("mysql",), "wrong_confirmed", (0, 1, 2)),
+])
+def test_database_values_are_read_from_candidates(got, outcome, counts):
+    result = score_field("db_candidates", _databases("postgresql", "redis"), _databases(*got))
+    assert (result["outcome"], (result["tp"], result["fp"], result["fn"])) == (outcome, counts)

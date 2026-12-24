@@ -195,3 +195,46 @@ def test_arm1_refuses_a_case_not_declared_synthetic(tmp_path):
     with pytest.raises(TypeError):
         poc_runner.run_arm1(base, root, chat)
     assert not chat.prompts
+
+
+# ---- 결과 형식 초안(#459)과 맞추기 ----
+def _reply(name: str, item: dict) -> dict:
+    return {"fields": {name: {"evidence": [{"path": "requirements.txt", "line_start": 1, "line_end": 1}], **item}}}
+
+
+def test_arm1_record_uses_the_draft_spelling(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, FakeChat(), synthetic_case=True)
+    assert record["model_config"] == "fake"
+    failed = poc_runner.run_arm1(base, root, FakeChat(error=SystemExit("boom")), synthetic_case=True)
+    assert failed["stop_reason"] == "error" and failed["errors"][-1]["code"] == "llm_call_failed"
+
+
+@pytest.mark.parametrize("item", [
+    {"status": "confirmed", "value": ["postgresql", "redis"]},
+    {"status": "candidate", "candidates": [{"value": "postgresql"}, {"value": "redis"}]},
+])
+def test_arm1_db_answers_go_into_candidates_with_evidence(tmp_path, item):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    got = poc_runner.run_arm1(base, root, FakeChat(_reply("db_candidates", item)), synthetic_case=True)["fields"]["db_candidates"]
+    assert (got["status"], got["value"]) == (item["status"], None)
+    assert [c["value"] for c in got["candidates"]] == ["postgresql", "redis"]
+    assert all(c["evidence"] == got["evidence"] for c in got["candidates"])
+
+
+def test_every_candidate_entry_carries_an_evidence_key(tmp_path):
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "package.json").write_text(
+        '{"name": "a", "scripts": {"start": "node server.js"}, "dependencies": {"express": "4"}}\n', encoding="utf-8")
+    (root / "server.js").write_text("require('express')().listen(3000)\n", encoding="utf-8")
+    (root / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    assert base["fields"]["language"]["status"] == "candidate"
+    assert all("evidence" in c for f in base["fields"].values() for c in f["candidates"])
+    reply = {"fields": {"version": {"status": "candidate", "candidates": [{"value": "20"}],
+                                    "evidence": [{"path": "package.json", "line_start": 1, "line_end": 1}]}}}
+    record = poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)
+    assert record["fields"]["version"]["candidates"] == [{"value": "20", "evidence": record["fields"]["version"]["evidence"]}]
