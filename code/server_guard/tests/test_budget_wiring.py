@@ -1,0 +1,159 @@
+"""범위 예산을 자연어 POST 경로에 건 상태의 HTTP 시험(공급자는 가짜)."""
+import json
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+import httpx
+
+from server_guard import budget_wiring as bw
+from test_api_natural_language import (CALL_ERROR, MODEL, ORIGIN, POLICY, configure, mock_provider, post,  # noqa: F401
+                                       site, unclear)
+
+DEPLOY = "start_deploy"
+
+
+@pytest.fixture
+def scoped(configure, monkeypatch, tmp_path):
+    setup, client, requests, ledger_path = configure
+    folder = tmp_path / "scoped"
+    folder.mkdir()
+    state = {"reply": mock_provider}
+    real_client = bw.NaturalLanguageHTTPClient
+
+    def start(limits=None, members=None):
+        (folder / "config.json").write_text(json.dumps({"limits": limits or {"total": 5, "org": 3, "user": 2},
+                                                        "members": {"local": "org-a"} if members is None else members}))
+        monkeypatch.setenv(bw.ENV_DIR, str(folder))
+
+        def handle(request):
+            requests.append(request)
+            return state["reply"]()
+
+        monkeypatch.setattr(bw, "NaturalLanguageHTTPClient",
+                            lambda budget, counter: real_client(budget, counter, transport=httpx.MockTransport(handle)))
+        setup()
+        return client
+
+    return start, requests, folder, state
+
+
+def send(client, key=None):
+    response = post(client, headers={"Origin": ORIGIN, **({"Idempotency-Key": key} if key else {})})
+    assert response.status_code == 200
+    return response.json()
+
+
+def entries(folder, scope):
+    path = folder / f"ledger-{scope}.json"
+    return [e for day in json.loads(path.read_text()).values() for e in day.values()] if path.exists() else []
+
+
+def slots(folder):
+    return bw.Scoped(folder, {MODEL: POLICY}).jobs()
+
+
+def test_one_call_is_recorded_in_every_scope_and_in_the_service_ledger(scoped, configure):
+    start, requests, folder, _ = scoped
+    assert send(start())["intent"] == DEPLOY
+    assert len(requests) == 1 and slots(folder) == []
+    for scope in ("total", "org-org-a", "user-local"):
+        (entry,) = entries(folder, scope)
+        assert entry["usage"]["input_tokens"] == 600 and entry["usage"]["output_tokens"] == 30
+    (service_entry,) = [e for day in json.loads(configure[3].read_text()).values() for e in day.values()]
+    assert service_entry["usage"]["output_tokens"] == 30
+
+
+def test_the_same_key_is_never_sent_twice(scoped):
+    start, requests, folder, _ = scoped
+    client = start()
+    assert send(client, "request-0001")["intent"] == DEPLOY
+    assert send(client, "request-0001") == unclear(bw._DUPLICATE_MESSAGE)
+    assert len(requests) == 1 and len(entries(folder, "total")) == 1
+    assert send(client, "request-0002")["intent"] == DEPLOY
+
+
+@pytest.mark.parametrize("key", ["short", "a" * 65, "with space 1", "semi;colon-1"])
+def test_a_malformed_key_sends_nothing(scoped, key):
+    start, requests, _, _ = scoped
+    assert send(start(), key)["intent"] == "unclear"
+    assert requests == []
+
+
+def test_a_lost_response_keeps_the_place_and_blocks_the_retry(scoped):
+    start, requests, folder, state = scoped
+
+    def lost():
+        raise httpx.ReadTimeout("gone")
+    state["reply"] = lost
+    client = start(limits={"total": 5, "org": 5, "user": 1})
+    assert send(client, "request-0001") == unclear(CALL_ERROR)
+    assert slots(folder) == [{"job": "local:request-0001", "state": "unknown", "receipt": False}]
+    state["reply"] = mock_provider
+    assert send(client, "request-0001") == unclear(bw._DUPLICATE_MESSAGE)
+    assert send(client, "request-0002")["intent"] == "unclear"         # 사용자 한도 1칸이 아직 점유 중
+    assert len(requests) == 1
+
+
+def test_an_operator_release_frees_the_place_but_not_the_job(scoped):
+    start, requests, folder, state = scoped
+
+    def lost():
+        raise httpx.ReadTimeout("gone")
+    state["reply"] = lost
+    client = start(limits={"total": 5, "org": 5, "user": 1})
+    send(client, "request-0001")
+    env = {bw.ENV_DIR: str(folder)}
+    assert bw.main(["release", "--job", "local:request-0001"], env) == 0
+    assert bw.main(["release", "--job", "local:request-0001"], env) == 1
+    state["reply"] = mock_provider
+    assert send(client, "request-0001") == unclear(bw._DUPLICATE_MESSAGE)
+    assert send(client, "request-0002")["intent"] == DEPLOY
+    assert len(entries(folder, "total")) == 2                          # 풀어도 예약액은 남는다
+
+
+def test_a_settlement_stopped_halfway_is_finished_once_at_the_next_start(scoped, monkeypatch):
+    start, requests, folder, _ = scoped
+    client = start()
+    real = bw.NaturalLanguageBudget.record_usage
+
+    def fail_for_org(self, reservation, **usage):
+        if self._path.name == "ledger-org-org-a.json":
+            raise OSError("disk")
+        real(self, reservation, **usage)
+    monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", fail_for_org)
+    assert send(client, "request-0001")["intent"] == DEPLOY            # 응답은 검증됐다. 정산만 남는다
+    assert slots(folder) == [{"job": "local:request-0001", "state": "unknown", "receipt": True}]
+    assert "usage" not in entries(folder, "org-org-a")[0]
+    monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", real)
+    client = start()                                                   # 재시작
+    assert slots(folder) == [] and len(requests) == 1
+    for scope in ("total", "org-org-a", "user-local"):
+        (entry,) = entries(folder, scope)
+        assert entry["usage"]["output_tokens"] == 30
+    start()
+    assert len(entries(folder, "total")) == 1
+
+
+def test_a_user_without_an_org_is_not_sent(scoped):
+    start, requests, _, _ = scoped
+    assert send(start(members={}))["intent"] == "unclear"
+    assert requests == []
+
+
+def test_a_bad_setting_stops_the_start(scoped):
+    start, _, folder, _ = scoped
+    for limits, members in (({"total": 0, "org": 1, "user": 1}, None), ({"total": 1, "org": 1}, None),
+                            (None, {"local": "../x"})):
+        with pytest.raises(bw.BudgetWiringError):
+            start(limits=limits, members=members)
+
+
+def test_without_the_setting_the_service_is_unchanged(configure, monkeypatch):
+    setup, client, requests, _ = configure
+    monkeypatch.delenv(bw.ENV_DIR, raising=False)
+    setup()
+    for _ in range(2):
+        assert send(client, "request-0001")["intent"] == DEPLOY
+    assert len(requests) == 2 and bw.main(["status"], {}) == 2
