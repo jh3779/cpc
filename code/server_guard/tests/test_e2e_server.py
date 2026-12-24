@@ -198,6 +198,7 @@ def test_an_expired_session_has_to_sign_in_again(servers, organizations, tmp_pat
     assert alice.get("/api/org/plans/plan-a").status_code == 200
     time.sleep(2.5)
     assert alice.get("/api/org/plans/plan-a").status_code == 401
+    assert alice.get("/api/auth/me").json()["user"] is None                  # 화면에 로그인 버튼이 남는다
     assert login(server).get("/api/org/plans/plan-a").status_code == 200
 
 
