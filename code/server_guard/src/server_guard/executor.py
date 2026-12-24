@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import tempfile
@@ -18,8 +19,9 @@ except ImportError:                                               # pragma: no c
     fcntl = None  # type: ignore[assignment]
 
 from .detectors import function_of_log_group
-from .gate import Approval, Decision, Ledger, Verdict, evaluate_delete, in_scope
+from .gate import Approval, Decision, Ledger, Verdict, decide_delete, delete_permit, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
+from .permit import DurablePermitStore, MemoryPermitStore, Permit, PermitCode, PermitKind, PermitRecord, PermitState, PermitStore, ReconcileAction, reconcile_action
 from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, protection_hold, recheck_after_delete
@@ -35,6 +37,30 @@ UNRESOLVED_RESULTS = frozenset({"UNKNOWN", "UNKNOWN_CALL_OUTCOME"})   # `resume`
 class IntentLog:
     """외부 호출 전에 의도를 먼저 적는다(재시작 뒤 복구용). 영속화는 to_list/from_list로."""
     entries: list[dict[str, str]] = field(default_factory=list)
+
+    permits: PermitStore = field(default_factory=MemoryPermitStore, init=False, repr=False, compare=False)
+    _mutex: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+    _retry_lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    _dispatches: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+
+    @contextlib.contextmanager
+    def dispatch_lease(self, request_id: str) -> Iterator[bool]:
+        """호출 표시 저장부터 결과 기록까지 요청별로 차지한다. 복구는 기다리지 않는다."""
+        with self._mutex:
+            acquired = request_id not in self._dispatches
+            if acquired:
+                self._dispatches.add(request_id)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                with self._mutex:
+                    self._dispatches.remove(request_id)
+
+    def exclusive_retry(self) -> Any:
+        """되돌림 표시를 본 복구가 다음 시도의 의도를 지우지 않도록 표시→해제→되돌림을 직렬화한다."""
+        return self._retry_lock
 
     def record(self, request_id: str, action: str, resource_id: str) -> None:
         self.entries.append({"request_id": request_id, "action": action, "resource_id": resource_id, "phase": "intent"})
@@ -53,13 +79,14 @@ class IntentLog:
     # 표시 필드가 없는 옛 기록은 표시 없음으로 읽는다(전과 같은 동작).
     def dispatching(self, request_id: str, at: str = "") -> bool:
         """열린 의도에 표시(와 호출 시각 `at`)를 남긴다. **이미 닫혔거나 없으면 False** — 다른 프로세스의 복구가 먼저 닫았다는 뜻이라 실행은 호출하지 않는다(#300 자동 리뷰)."""
-        for e in self.entries:
-            if e["request_id"] == request_id and e["phase"] == "intent":
-                e["dispatching"] = "1"
-                if at:
-                    e["dispatched_at"] = at
-                return True
-        return False
+        with self._mutex:
+            for e in self.entries:
+                if e["request_id"] == request_id and e["phase"] == "intent":
+                    e["dispatching"] = "1"
+                    if at:
+                        e["dispatched_at"] = at
+                    return True
+            return False
 
     def note_provider_request_id(self, request_id: str, provider_request_id: str) -> bool:
         """호출 때 공급자가 오류 응답과 함께 돌려준 **요청 ID**를 열린 삭제 의도에 남긴다 — 나중에 `provider_call_failed` 해제가 공급자의 실패한 호출 기록이 **이 호출의 것인지** 대조하는 근거다.
@@ -73,18 +100,20 @@ class IntentLog:
     def begin_close_unflagged(self, request_id: str) -> bool:
         """복구의 「호출 전 중단」 닫기 **1단계**: 호출 표시가 **없는** 열린 의도를 「닫는 중」(`closing`)으로 바꾼다. 표시가 있거나 이미 열려 있지 않으면 False — 판단과 저장을 같은 잠금 안에서 한다.
         이 순간부터 실행 쪽의 호출 표시는 거부되고(`dispatching`은 열린 의도에만 된다), 다음 시작의 복구가 감사 기록을 마치고 닫는다(#300 3차 자동 리뷰)."""
-        for e in self.entries:
-            if e["request_id"] == request_id and e["phase"] == "intent":
-                if e.get("dispatching"):
-                    return False
-                e["phase"] = "closing"
-                return True
-        return False
+        with self._mutex:
+            for e in self.entries:
+                if e["request_id"] == request_id and e["phase"] == "intent":
+                    if e.get("dispatching"):
+                        return False
+                    e["phase"] = "closing"
+                    return True
+            return False
 
     def finish_close(self, request_id: str) -> None:
         """`closing` 의도를 `closed`로 마무리한다(감사 기록 저장 뒤)."""
         for e in self.entries:
             if e["request_id"] == request_id and e["phase"] == "closing":
+                _finish_permit(self, e)
                 e["phase"] = "closed"
 
     @contextlib.contextmanager
@@ -147,17 +176,19 @@ class IntentLog:
     # 남은 선점은 재시작 복구(resume)가 클라우드를 읽어 확정하고, 대상이 아직 있으면 닫는다(closed — 그 승인은 끝, 새 승인 필요).
     def claim(self, request_id: str, action: str, resource_id: str, plan: str | None = None) -> bool:
         """`plan`(삭제의 재검사 계획 JSON)을 주면 의도와 **같은 저장**에 담는다 — 삭제 호출 전에 디스크에 있어야 중단 뒤 복구가 재검사할 수 있다."""
-        if any(e["request_id"] == request_id for e in self.entries):
-            return False
-        if action == "delete" and IntentLog.unresolved_dispatch(self, resource_id):   # 하위 클래스의 다시 읽는 조회를 부르지 않는다(이미 잠금 안). 같은 대상에 결과 불명의 호출이 열려 있으면 다른 승인도 선점하지 못한다(같은 잠금 안에서 본다)
-            return False
-        IntentLog.record(self, request_id, action, resource_id)          # 하위 클래스의 잠금 있는 record를 다시 부르지 않는다(이미 잠금 안)
-        if plan is not None:
-            self.entries[-1]["plan"] = plan
-        return True
+        with self._mutex:
+            if any(e["request_id"] == request_id for e in self.entries):
+                return False
+            if action == "delete" and IntentLog.unresolved_dispatch(self, resource_id):   # 하위 클래스의 다시 읽는 조회를 부르지 않는다(이미 잠금 안). 같은 대상에 결과 불명의 호출이 열려 있으면 다른 승인도 선점하지 못한다(같은 잠금 안에서 본다)
+                return False
+            IntentLog.record(self, request_id, action, resource_id)          # 하위 클래스의 잠금 있는 record를 다시 부르지 않는다(이미 잠금 안)
+            if plan is not None:
+                self.entries[-1]["plan"] = plan
+            return True
 
     def release(self, request_id: str) -> None:
-        self.entries = [e for e in self.entries if not (e["request_id"] == request_id and e["phase"] == "intent")]
+        with self._mutex:
+            self.entries = [e for e in self.entries if not (e["request_id"] == request_id and e["phase"] == "intent")]
 
     def close(self, request_id: str) -> None:
         for e in self.entries:
@@ -190,10 +221,29 @@ class DurableIntentLog(IntentLog):
         self.path = Path(path)
         self._lock_path = Path(str(path) + ".lock")
         self._refresh()
+        self.permits = DurablePermitStore(str(self.path) + ".permits")
 
     @contextlib.contextmanager
-    def _locked(self, exclusive: bool) -> Iterator[None]:
-        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    def dispatch_lease(self, request_id: str) -> Iterator[bool]:
+        # 파일명에 요청 원문을 쓰지 않는다. 잠금 파일은 남기고 프로세스 종료 시 OS가 잠금을 푼다.
+        key = hashlib.sha256(request_id.encode()).hexdigest()
+        fd = os.open(f"{self.path}.dispatch-{key}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
+        finally:
+            os.close(fd)
+
+    def exclusive_retry(self) -> Any:
+        return self._locked(True, retry=True)
+
+    @contextlib.contextmanager
+    def _locked(self, exclusive: bool, *, retry: bool = False) -> Iterator[None]:
+        fd = os.open(str(self.path) + ".retry.lock" if retry else self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
             yield
@@ -801,79 +851,166 @@ def start_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froz
 
 
 def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
-    alog = gate.get("audit")
-    result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, **gate)
-    notable = result.status == "UNKNOWN" or (                    # EXECUTED는 _execute_delete가 의도를 확정하기 **전에** 이미 남겼다
-        result.status == "DENIED" and result.decision is not None and result.decision.code in ("access_denied", "resource_in_use", "not_permitted", "call_outcome_unknown")
-        and "approval_claimed" not in result.decision.reasons) or (
-        result.status == "DENIED" and result.decision is not None and "approval_claimed" in result.decision.reasons)
-    if alog is not None and notable:   # 게이트 판정 자체는 _execute_delete가 이미 기록했다
-        ap = gate.get("approval")
-        alog.append({"EXECUTED": "executed", "UNKNOWN": "unknown", "DENIED": "denied"}[result.status],
-                    request_id=ap.request_id if ap else "", resource_id=gate["resource_id"],
-                    code=result.decision.code if result.decision else "")
+    """기존 호출자는 의도 기록의 수명과 같은 저장소를 공유한다."""
+    audit = gate.pop("audit", None)
+    decision, permit = decide_delete(store=intents.permits, evaluate=evaluate_delete, cloud=cloud, ledger=ledger, **gate)
+    return execute_permit(cloud=cloud, ledger=ledger, intents=intents, permit=permit, audit=audit, decision=decision, **gate)
+
+
+def _denied(code: str) -> ExecResult:
+    reason = "approval_claimed" if code == "approval_reused" else code
+    return ExecResult("DENIED", Decision(Verdict.DENY, code, (reason,)))
+
+
+def execute_permit(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: Permit | None,
+                   decision: Decision | None = None, audit: Any = None, requester: str | None = None, **gate: Any) -> ExecResult:
+    """⑥ 저장된 게이트 통과 표 한 장만 실행한다. 다른 종류·묶음 실행은 닫혀 있다."""
+    if decision is None:
+        decision = evaluate_delete(cloud=cloud, ledger=ledger, **gate)
+    approval = gate.get("approval")
+    req = approval.request_id if approval else ""
+    if audit is not None:
+        audit.append("gate_decision", request_id=req, resource_id=gate["resource_id"], code=decision.code,
+                     details={"verdict": decision.verdict.value, "reasons": list(decision.reasons)})
+    if decision.verdict is not Verdict.ALLOW:
+        return ExecResult("HELD" if decision.verdict is Verdict.HOLD else "DENIED", decision)
+    if permit is None:
+        return _denied("not_issued")
+    result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, permit=permit,
+                             alog=audit, requester=requester, **gate)
+    if audit is not None and result.status != "EXECUTED":
+        provider_id = result.audit[0].get("provider_request_id") if result.audit else None
+        audit.append(result.status.lower(), request_id=permit.permit_id, resource_id=gate["resource_id"],
+                     code=result.decision.code, details={"provider_request_id": provider_id} if provider_id else {})
     return result
 
 
-def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
-    alog = gate.pop("audit", None)   # 선택: AuditLog. 있으면 판정·실행을 기록한다
-    approval: Approval | None = gate.get("approval")
-    rid0 = gate["resource_id"]
-    req = approval.request_id if approval else ""
-    decision = evaluate_delete(cloud=cloud, ledger=ledger, **gate)
-    if alog is not None:
-        alog.append("gate_decision", request_id=req, resource_id=rid0, code=decision.code,
-                     details={"verdict": decision.verdict.value, "reasons": list(decision.reasons)})
-    if decision.verdict is Verdict.DENY:
-        return ExecResult("DENIED", decision)
-    if decision.verdict is Verdict.HOLD:
-        return ExecResult("HELD", decision)
-
-    assert approval is not None
-    rid = gate["resource_id"]
-    plan = plan_delete(cloud, rid, gate.get("verifier"))          # 재검사를 위해 **지우기 전에** 무엇이 사라져야 하는지·어떤 백업을 믿었는지 적는다(D-099) — 의도와 함께 저장한다
-    if not intents.claim(approval.request_id, "delete", rid, plan.to_json() if plan is not None else None):     # 호출 전에 승인 선점 + 의도 기록(한 번에, D-067 ①)
-        if intents.unresolved_dispatch(rid) and not any(e["request_id"] == approval.request_id for e in intents.to_list()):
-            return ExecResult("DENIED", Decision(Verdict.DENY, "call_outcome_unknown", ("call_outcome_unknown",)))   # 같은 대상에 호출이 나갔을 수 있는 결과 불명의 삭제가 열려 있다 — 사람이 확인하기 전에는 새 승인도 부르지 못한다
-        return ExecResult("DENIED", Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)))  # 다른 실행이 먼저 썼거나 진행 중
-    call_time = gate["now"].isoformat() if gate.get("now") is not None else ""
+def _settle(intents: IntentLog, permit: Permit, audit: Any, state: PermitState) -> None:
+    """정산 저장 실패는 호출 결과를 바꾸지 않는다. 남은 확정 표는 resume이 대조한다."""
     try:
-        marked = intents.dispatching(approval.request_id, call_time)   # **호출 직전** 표시(와 시각) — 디스크에 저장된 뒤에만 아래 호출로 간다(저장하지 못하면 호출하지 않는다)
-    except BaseException:
+        if state is PermitState.ISSUED:
+            result = intents.permits.revert(permit.permit_id)
+        else:
+            result = intents.permits.settle(permit.permit_id, state)
+        if result.ok:
+            return
+    except (OSError, ValueError):
+        pass
+    if audit is not None:
+        audit.append("unknown", request_id=permit.permit_id, resource_id=permit.resource_ids[0], code="permit_settle_failed")
+
+
+def _retry(intents: IntentLog, permit: Permit, audit: Any, *, claimed: bool) -> None:
+    """D-071. 호출 전 실패·확정 거부만 해당한다. 표시 저장에 실패하면 선점을 풀지 않는다."""
+    req = permit.permit_id
+    with intents.exclusive_retry():
         try:
-            intents.release(approval.request_id)                  # 호출이 나가지 않았음이 확실하다 — 선점을 풀어 같은 승인을 다시 쓸 수 있게 한다
-        except Exception:
-            pass                                                  # 풀지 못해도 표시가 없으므로 다음 복구가 「호출 전 중단」으로 닫는다
+            if not intents.permits.mark_retry(req).ok:
+                return
+        except (OSError, ValueError):
+            if audit is not None:
+                audit.append("unknown", request_id=req, resource_id=permit.resource_ids[0], code="permit_settle_failed")
+            return
+        if claimed:
+            intents.release(req)
+        if intents.entry(req) is None:
+            _settle(intents, permit, audit, PermitState.ISSUED)
+
+
+def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: Permit,
+                    requester: str | None, alog: Any, **gate: Any) -> ExecResult:
+    store = intents.permits
+    req, rid, now = permit.permit_id, gate["resource_id"], gate["now"]
+    approval: Approval | None = gate.get("approval")
+    if approval is None:
+        return _denied("no_approval")
+    if req in ledger.spent:
+        return _denied("approval_reused")
+    if permit.kind is not PermitKind.GATE_PASS or permit.action != "delete" or gate["action"] != "delete":
+        return _denied("action_mismatch")
+    if (approval.expires_at != permit.expires_at or approval.issued_at > permit.issued_at
+            or permit != delete_permit(approval, requester, permit.issued_at)):
+        return _denied("permit_mismatch")
+    if approval.policy_version != gate["policy_version"]:
+        return _denied("policy_version_changed")
+    checked = store.verify(permit, resource_ids=(rid,), action=gate["action"], now=now)
+    if not checked.ok:
+        if checked.code is PermitCode.EXPIRED:
+            store.expire(req, now)
+        return _denied("approval_reused" if checked.code is PermitCode.NOT_ISSUED else checked.code.value)
+    confirmed = store.confirm(req, now, expected=permit)
+    if not confirmed.ok:
+        if confirmed.code is PermitCode.RESOURCE_BUSY:
+            return _denied("call_outcome_unknown" if intents.unresolved_dispatch(rid) else "resource_busy")
+        return _denied("approval_reused" if confirmed.code is PermitCode.NOT_ISSUED else confirmed.code.value)
+
+    try:
+        plan = plan_delete(cloud, rid, gate.get("verifier"))
+        claimed = intents.claim(req, "delete", rid, plan.to_json() if plan is not None else None)
+    except Exception:
+        # 저장 성공 여부가 불명확하면 이미 있는 항목을 지우지 않는다.
+        if intents.entry(req) is None:
+            _retry(intents, permit, alog, claimed=False)
         raise
-    if not marked:                                                # 선점과 표시 사이에 다른 프로세스의 복구가 이 의도를 닫았다 — 호출하지 않는다(승인은 쓰인 것)
-        return ExecResult("DENIED", Decision(Verdict.DENY, "approval_reused", ("approval_claimed",)))
-    audit = [{"event": "intent", "request_id": approval.request_id, "resource_id": rid}]
+    if not claimed:
+        if intents.entry(req) is None:
+            _retry(intents, permit, alog, claimed=False)
+            return _denied("call_outcome_unknown")
+        return _denied("approval_reused")
+
+    with intents.dispatch_lease(req) as acquired:
+        if not acquired:
+            return _denied("resource_busy")
+        return _dispatch_delete(cloud, ledger, intents, permit, alog, gate, confirmed.record, plan)
+
+
+def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Permit, alog: Any,
+                     gate: dict[str, Any], confirmed_record: PermitRecord, plan: DeletePlan | None) -> ExecResult:
+    req, rid, now = permit.permit_id, gate["resource_id"], gate["now"]
+    approval = gate["approval"]
+    store = intents.permits
+    try:
+        # 선점 대기 중 권한·보존 표시·연결·복원 근거가 달라질 수 있다.
+        decision = evaluate_delete(cloud=cloud, ledger=ledger, **gate)
+        if decision.verdict is Verdict.ALLOW:
+            current = store.get(req)
+            if current != confirmed_record:
+                return _denied("approval_reused")
+            marked = intents.dispatching(req, now.isoformat())
+    except BaseException:
+        _retry(intents, permit, alog, claimed=True)
+        raise
+    if decision.verdict is not Verdict.ALLOW:
+        _retry(intents, permit, alog, claimed=True)
+        return ExecResult("HELD" if decision.verdict is Verdict.HOLD else "DENIED", decision)
+    if not marked:
+        return _denied("approval_reused")
+
+    audit = [{"event": "intent", "request_id": req, "resource_id": rid}]
     try:
         cloud.delete(rid)
-    except CloudTimeout:                                          # 반영 여부 불명 → 재조회
-        try:
-            cloud.get(rid)
-        except NotFound:
-            pass                                                  # 이미 사라짐 = 반영됨
-        except (CloudTimeout, CloudUnavailable):
-            return ExecResult("UNKNOWN", decision, audit)         # 성공으로 세지 않고 보류
-        else:
-            return ExecResult("UNKNOWN", decision, audit)         # 아직 있음 → 재게이트 뒤 다시
-    except CloudUnavailable as exc:
-        _keep_provider_request_id(intents, approval.request_id, exc)   # 오류 응답을 받았다면 그 요청 ID를 남겨 둔다 — 나중에 실패 기록이 이 호출의 것인지 대조한다
-        return ExecResult("UNKNOWN", decision, audit)
-    except AccessDenied as exc:
-        _keep_provider_request_id(intents, approval.request_id, exc)   # 풀기 **전에** 요청 ID를 남긴다 — 감싼 의도 기록이 다른 저장을 먼저 하고 풀다 멈추면 남은 의도를 `provider_call_failed`로 닫을 근거가 된다(#413)
-        intents.release(approval.request_id)                      # 권한이 막아 삭제가 일어나지 않았음이 확실하다 — 선점을 푼다(승인은 쓰지 않음)
-        return ExecResult("DENIED", Decision(Verdict.DENY, "access_denied", ("access_denied",)), audit)
-    except NotPermitted as exc:                                   # 서비스가 호출을 거부했다(승인 뒤에 켠 종료·삭제 보호 등) — 삭제가 일어나지 않았음이 확실하다(D-099 3번)
-        _keep_provider_request_id(intents, approval.request_id, exc)   # 위 AccessDenied와 같다
-        intents.release(approval.request_id)                      # 선점을 풀어 승인은 쓰지 않는다(보호를 푼 뒤 같은 승인으로 다시 시도할 수 있다)
-        return ExecResult("DENIED", Decision(Verdict.DENY, "not_permitted", ("not_permitted",)), audit)
-    except ResourceInUse as exc:                                  # 클라우드가 「아직 쓰는 중」이라 거부(예: 프로파일이 담은 역할, 붙어 있는 볼륨)
-        _keep_provider_request_id(intents, approval.request_id, exc)   # 위 AccessDenied와 같다
-        intents.release(approval.request_id)                      # 삭제가 일어나지 않았음이 확실하다 — 선점을 풀어 승인은 쓰지 않는다(D-071, 같은 승인 재실행 가능)
-        return ExecResult("DENIED", Decision(Verdict.DENY, "resource_in_use", ("resource_in_use",)), audit)
+    except (CloudTimeout, CloudUnavailable) as exc:
+        _keep_provider_request_id(intents, req, exc)
+        gone = False
+        if isinstance(exc, CloudTimeout):
+            try:
+                cloud.get(rid)
+            except NotFound:
+                gone = True
+            except CloudError:
+                pass
+        if not gone:
+            _settle(intents, permit, alog, PermitState.UNKNOWN)
+            return ExecResult("UNKNOWN", decision, audit)
+    except (AccessDenied, NotPermitted, ResourceInUse) as exc:
+        _keep_provider_request_id(intents, req, exc)
+        provider_id = getattr(exc, "request_id", None)
+        if isinstance(provider_id, str) and provider_id:
+            audit[0]["provider_request_id"] = provider_id
+        _retry(intents, permit, alog, claimed=True)
+        code = "access_denied" if isinstance(exc, AccessDenied) else (
+            "not_permitted" if isinstance(exc, NotPermitted) else "resource_in_use")
+        return ExecResult("DENIED", Decision(Verdict.DENY, code, (code,)), audit)
 
     if alog is not None:                                          # 감사 기록을 **먼저** 남기고(즉시 저장되는 기록이면 디스크에) 그다음 의도를 확정한다
         alog.append("executed", request_id=approval.request_id, resource_id=rid, code=decision.code)   # — 사이에서 죽으면 복구가 이 기록을 보고 중복 없이 마무리한다
@@ -885,6 +1022,7 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: A
         intents.done(approval.request_id)
     audit.append({"event": "executed", "request_id": approval.request_id, "resource_id": rid})
     audit.append({"event": "post_delete_check", "request_id": approval.request_id, "resource_id": rid, "code": code, "findings": ",".join(findings)})
+    _settle(intents, permit, alog, PermitState.DONE)
     return ExecResult("EXECUTED", decision, audit)
 
 
@@ -966,6 +1104,7 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
             # 이전 실행이 증거 검증을 마치고 해제 기록(`dispatch_resolved`)까지 저장한 뒤 닫기만 못 했다 — 그 기록이 영수증이다. 공급자·대상을 다시 조회하면(그 사이 대상이 사라졌거나 조회가 실패하면)
             # 의도를 열린 쪽으로 되돌려 기록(「소유자가 해제를 확인했다」)과 의도가 어긋나므로, 다시 확인하지 않고 닫기만 이어 한다(#305 3차 자동 리뷰). 기다린 시간·입력 값도 이미 통과한 것이다.
             intents.finish_resolve(request_id)
+            _finish_permit(intents, entry)
             return True
         try:
             dispatched = datetime.fromisoformat(entry["dispatched_at"])
@@ -996,6 +1135,7 @@ def resolve_unknown_dispatch(intents: IntentLog, request_id: str, *, cloud: Any,
                           details={"resolved_by": resolved_by.strip(), "evidence_kind": evidence_kind, "evidence_ref": evidence_ref.strip(),
                                    "dispatched_at": entry["dispatched_at"], "min_wait": str(min_wait)})   # 2단계: 기록이 이미 있으면(저장 뒤 닫기 전에 멈췄다 다시 온 경우) 다시 쓰지 않고 닫기만 이어 한다
         intents.finish_resolve(request_id)                                # 3단계: 닫는다 — 기록 저장이 실패하면 `resolving`으로 남아 새 승인을 계속 막고 같은 명령을 다시 실행하면 이어진다
+        _finish_permit(intents, entry)
         return True
 
 
@@ -1043,6 +1183,77 @@ def _record_closed_before_dispatch(audit: Any, request_id: str, resource_id: str
     _audit_once(audit, "resumed", request_id=request_id, resource_id=resource_id, code="NEW_APPROVAL_REQUIRED")      # 확인과 저장을 파일 잠금 안에서 — 복구 둘이 겹쳐도 한 번만 남는다(#300 자동 리뷰)
 
 
+def _finish_permit(intents: IntentLog, entry: dict[str, str]) -> None:
+    """호출 전 닫기 또는 증거로 확인한 사람 해제. 별도 예약 경로도 이 전이를 쓴다."""
+    req = entry["request_id"]
+    rec = intents.permits.get(req)
+    if rec is None or rec.permit.resource_ids != (entry["resource_id"],) or entry["action"] != "delete":
+        return
+    if not entry.get("dispatching"):
+        intents.permits.abort_before_call(req)
+    elif rec.state is PermitState.UNKNOWN:
+        intents.permits.resolve(req)
+    elif rec.state is PermitState.CONFIRMED:
+        intents.permits.settle(req, PermitState.DONE)
+
+
+def _defer_dispatch(intents: IntentLog, entry: dict[str, str] | None) -> bool:
+    """표시 전에는 복구가 먼저 닫을 수 있다. 표시 후에는 실행 중이거나 이미 바뀐 항목을 건너뛴다."""
+    if not entry or entry["action"] != "delete" or not entry.get("dispatching"):
+        return False
+    req = entry["request_id"]
+    with intents.dispatch_lease(req) as acquired:
+        if not acquired or intents.entry(req) != entry:
+            return True
+        record = intents.permits.get(req)
+        return bool(record and record.retry_marked)
+
+
+def _reconcile(intents: IntentLog, ledger: Ledger, audit: Any, outcome: dict[str, str], *, marked: bool) -> None:
+    """설계 3-5. 저장소 사이에서 중단된 경우에도 의도 선점 없이 허가만 풀지 않는다."""
+    store = intents.permits
+    for rec in store.records():
+        if rec.state not in (PermitState.CONFIRMED, PermitState.UNKNOWN) or rec.retry_marked != marked:
+            continue
+        p = rec.permit
+        if p.kind is not PermitKind.GATE_PASS:
+            continue
+        req, rid = p.permit_id, p.resource_ids[0]
+        entry = intents.entry(req)
+        if not marked and _defer_dispatch(intents, entry):
+            continue
+        action = reconcile_action(rec.state, retry_marked=marked, intent_phase=entry["phase"] if entry else None,
+                                  dispatched=bool(entry and entry.get("dispatching")))
+        if (p.request_id != req or p.action != "delete"
+                or entry and (entry["action"] != p.action or entry["resource_id"] != rid)):
+            action = ReconcileAction.INCONSISTENT
+        if action is ReconcileAction.INCONSISTENT:
+            if audit is not None:
+                _audit_once(audit, "resumed", request_id=req, resource_id=rid, code="permit_inconsistent")
+            outcome[req] = "UNKNOWN"
+        elif action in (ReconcileAction.REVERT, ReconcileAction.RELEASE_THEN_REVERT):
+            if action is ReconcileAction.RELEASE_THEN_REVERT:
+                intents.release(req)
+            if intents.entry(req) is None:
+                store.revert(req)
+        elif action in (ReconcileAction.CLAIM_THEN_ABORT, ReconcileAction.CLOSE_THEN_ABORT):
+            if action is ReconcileAction.CLAIM_THEN_ABORT and not intents.claim(req, "delete", rid):
+                continue  # 늦은 실행기가 먼저 선점했다. 허가는 그대로 둔다.
+            if intents.begin_close_unflagged(req):
+                _record_closed_before_dispatch(audit, req, rid)
+                ledger.spent.add(req)
+                intents.finish_close(req)
+                outcome[req] = "NEW_APPROVAL_REQUIRED"
+        elif action is ReconcileAction.ABORT:
+            store.abort_before_call(req)
+        elif action is ReconcileAction.MARK_UNKNOWN:
+            store.settle(req, PermitState.UNKNOWN)
+        elif action is ReconcileAction.SETTLE_DONE:
+            store.settle(req, PermitState.DONE)
+        elif action is ReconcileAction.RESOLVE_DONE:
+            store.resolve(req)
+
+
 def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) -> dict[str, str]:
     """재시작 뒤: 의도(선점)만 남은 요청은 실제 상태를 읽어 확정한다. 사라졌으면 실행된 것으로 확정하고, 아직 남아 있으면 삭제 의도는 **호출 표시(`dispatching`)에 따라 갈린다** —
     표시가 **없으면** 호출이 나가지 않았음이 확실해 **선점을 닫는다**(그 승인은 끝 — 같은 승인으로 다시 실행하지 않고 새 승인을 받는다, D-067 ①), 표시가 **있으면** 호출이 나갔을 수 있어
@@ -1052,7 +1263,18 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
     `audit`(선택)을 주면 결과마다 `resumed`를 **먼저** 남기고, 기록이 저장된 뒤에만 의도를 확정한다(#161 자동 리뷰) —
     `FileAuditLog`처럼 저장에 실패하면 예외를 올리는 기록을 주면, 저장하지 못한 복구는 의도로 남아 다음 시작에서 다시 확정된다."""
     outcome: dict[str, str] = {}
+    with intents.exclusive_retry():
+        _reconcile(intents, ledger, audit, outcome, marked=True)
+    _resume_intents(cloud, ledger, intents, audit, outcome)
+    with intents.exclusive_retry():
+        _reconcile(intents, ledger, audit, outcome, marked=False)
+    return outcome
+
+
+def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, outcome: dict[str, str]) -> None:
     for e in intents.pending():
+        if _defer_dispatch(intents, e):
+            continue
         rid = e["request_id"]
         if e["phase"] == "closing":                                # 앞선 복구가 「호출 전 중단」으로 닫는 도중 멈췄다 — 실행 쪽 표시는 이미 막혔으니 기록(이미 있으면 다시 쓰지 않음)을 마치고 닫는다
             _record_closed_before_dispatch(audit, rid, e["resource_id"])
@@ -1067,7 +1289,11 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
             outcome[rid] = "UNKNOWN_CALL_OUTCOME"
             continue
         confirm = _resume_retention if e["action"] == RETENTION_ACTION else _resume_delete   # 보존 기간 의도는 「사라졌는가」가 아니라 「값이 목표인가」로 본다
-        result = confirm(cloud, e["resource_id"])
+        # 1-b 표와 함께 남은 표시 없는 의도는 삭제가 나간 적이 없다. 옛 의도의 복구 계약은 유지한다.
+        if e["action"] == "delete" and not e.get("dispatching") and intents.permits.get(rid) is not None:
+            result = "NEW_APPROVAL_REQUIRED"
+        else:
+            result = confirm(cloud, e["resource_id"])
         if e["phase"] == "recovering" and result != "RECOVERED_EXECUTED":
             intents.abort_recover(rid)                             # 앞선 복구가 선점한 채 멈췄는데 이번에는 대상이 사라졌다고 보이지 않는다 — 열린 의도로 되돌려 아래에서 다시 판단한다
         if result == "RECOVERED_EXECUTED" and e["action"] == "delete" and e.get("dispatching"):
@@ -1092,6 +1318,8 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
                 continue
             else:
                 now_e = intents.entry(rid)
+                if _defer_dispatch(intents, now_e):
+                    continue
                 if now_e is not None and now_e["phase"] == "intent" and now_e.get("dispatching"):
                     result = "UNKNOWN_CALL_OUTCOME"                # 방금 표시가 저장됐다 — 열어 둔다
                 else:
@@ -1116,4 +1344,3 @@ def resume(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any = None) ->
         elif result == "UNKNOWN_CALL_OUTCOME":
             ledger.spent.add(rid)                                  # 그 승인은 끝이다 — 의도는 열어 두고 같은 대상의 새 승인도 막는다(`resolve_unknown_dispatch`로 사람이 닫는다)
         outcome[rid] = result
-    return outcome
