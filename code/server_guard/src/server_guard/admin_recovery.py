@@ -1,7 +1,10 @@
 """기관 관리자 변경의 조회 사본. 신원은 별도 검증된 복구 기록에서만 찾는다."""
 from dataclasses import dataclass
-import re
 from uuid import UUID
+
+
+# 감사 원장 필드 계약의 예약 값. 사람 ID의 발급 형식은 초대·로그인 서버가 정한다.
+_RESERVED_IDS = frozenset({"service", "all", "global", "system", "external", "unmapped"})
 
 
 @dataclass(frozen=True)
@@ -17,7 +20,7 @@ class AdminCopy:
 
 @dataclass(frozen=True)
 class InternalAdminCopy(AdminCopy):
-    actor_id: UUID
+    actor_id: UUID | str
     role_session_name: str | None
 
 
@@ -30,7 +33,9 @@ def _actor_fields(event, org):
     if actor != "human":
         if principal != "system" or source != "service":
             raise ValueError("invalid system actor")
-    elif type(principal) is not UUID:
+    elif type(principal) is not UUID and (
+        type(principal) is not str or not principal.strip() or principal.strip() in _RESERVED_IDS
+    ):
         raise ValueError("invalid human actor")
     if source == "service":
         return actor, "service"
@@ -54,7 +59,7 @@ def project_admin_event(event: dict, org: UUID) -> AdminCopy | None:
     if source != org:
         return AdminCopy(*fields)
     session = event.get("role_session_name")
-    if session is not None and (not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_+=,.@-]{2,64}", session)):
+    if session is not None and type(session) is not str:
         raise ValueError("invalid role session")
     return InternalAdminCopy(*fields, event["actor_id"], session)
 

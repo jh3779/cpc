@@ -66,3 +66,36 @@ def test_external_copy_has_no_person_or_session_fields(kind):
             project_admin_event(dict(event, actor_org_id=other), org)
     with pytest.raises(ValueError):
         project_admin_event(dict(event, actor="private"), org)
+
+
+def _internal_event(org):
+    return dict(subject_org_id=org, team_id=uuid4(), operation="admin_recovered", generation=1,
+                event_id=uuid4(), result="completed", actor="human", actor_org_id=org,
+                actor_id="member_opaque", role_session_name="session/name")
+
+
+@pytest.mark.parametrize("session", ["session/name", "s", "session/" + "x" * 80, None])
+def test_issuer_values_are_preserved_only_for_internal_actors(session):
+    from dataclasses import asdict
+    from server_guard.admin_recovery import index_admin_events
+
+    org = uuid4()
+    event = dict(_internal_event(org), role_session_name=session)
+    row, = index_admin_events([event, dict(event)], org, event["team_id"])
+    assert (row.actor_id, row.role_session_name) == ("member_opaque", session)
+    for source in ("service", uuid4()):
+        copy = asdict(project_admin_event(dict(event, actor_org_id=source), org))
+        assert "actor_id" not in copy and "role_session_name" not in copy
+
+
+@pytest.mark.parametrize("value", ["service", "all", "global", "system", "external", "unmapped", "", " ", None, 1, {}])
+def test_reserved_or_missing_human_id_is_rejected(value):
+    org = uuid4()
+    with pytest.raises(ValueError, match="human actor"):
+        project_admin_event(dict(_internal_event(org), actor_id=value), org)
+
+
+def test_non_text_session_is_rejected():
+    org = uuid4()
+    with pytest.raises(ValueError, match="role session"):
+        project_admin_event(dict(_internal_event(org), role_session_name={"nested": "private"}), org)
