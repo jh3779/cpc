@@ -165,15 +165,26 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 
 | 환경 변수 | 값 |
 |---|---|
-| `SERVER_GUARD_CLAIM_DB` | `mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로`(`ssl_ca`는 필수. 같은 컴퓨터의 DB에만 `?ssl=disabled`) 또는 `sqlite:////절대/경로`. MySQL은 PyMySQL을 따로 설치한다(의존성 파일에는 아직 없다) |
+| `SERVER_GUARD_CLAIM_DB` | `mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로`(`ssl_ca`는 필수. 같은 컴퓨터의 DB에만 `?ssl=disabled`) 또는 `sqlite:////절대/경로`. MySQL은 `uv sync --group mysql`(pip은 `pip install -r requirements-mysql.txt`) |
 | `SERVER_GUARD_CLAIM_SCOPE` | 배포 하나를 가리키는 키 |
 | `SERVER_GUARD_CLAIM_HEAD_FILE` | DB 밖에 두는 원장 머리 `{"generation": 1, "tail": 0}` |
 
 ```bash
-python -m server_guard.shared_claims init      # 빈 DB에 표 만들기
+python -m server_guard.shared_claims init-test-schema   # 빈 시험 DB 전용(SQLite·같은 컴퓨터의 MySQL)
 echo '[]' > events.json
 python -m server_guard.shared_claims restore --generation 1 --events events.json --identities-restored --notifications-restored
 python -m server_guard.shared_claims status    # 세대·점유 수·처리 중 행
+```
+
+원장(`--events`)의 자원은 선점과 같은 키로 적는다: `engine/<계획 ID>/<자원 ID>` 또는 `aws/<리전>/<자원 ID>`. `--namespace`(`engine` 또는 `aws/<리전>`, 여러 번)로 준 접두어에 속하지 않는 자원이 하나라도 있으면 거부한다.
+
+**운영 MySQL의 표**는 D-131 담당(데이터 접근 층·이전)이 만든다. 필요한 모양(제안, 모두 InnoDB):
+
+```sql
+guard_epoch(scope VARBINARY(255) PRIMARY KEY, generation BIGINT NOT NULL, tail BIGINT NOT NULL, ready INT NOT NULL)
+guard_request(scope VARBINARY(255), request_id VARBINARY(255), generation BIGINT NOT NULL, PRIMARY KEY(scope, request_id))
+guard_claim(scope VARBINARY(255), resource VARBINARY(255), request_id VARBINARY(255) NOT NULL, PRIMARY KEY(scope, resource))
+guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY(255) NOT NULL, state VARCHAR(16) NOT NULL, PRIMARY KEY(scope, claim_id))
 ```
 
 복구 전환 순서: ① `freeze --generation G --tail T` ② 실행 중인 서버를 모두 멈추고 `status`의 처리 중 행마다 종료를 확인해 `confirm-stopped --claim <ID>` ③ DB를 되돌렸다면 원장 머리 파일을 새 세대로 바꾼 뒤 `restore`. 동결 전이거나 처리 중 행이 남아 있으면 `restore`가 거부한다. 원장에서 시작·불명·완료인 자원은 다시 열기 **전에** 점유한다. 선점 저장에 실패하면 클라우드를 부르지 않고, 저장 결과를 알 수 없으면 그 서버 프로세스는 다시 켤 때까지 삭제하지 않는다. 결과를 모르는 호출의 점유를 푸는 명령은 없다.

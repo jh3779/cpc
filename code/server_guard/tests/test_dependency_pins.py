@@ -61,6 +61,10 @@ def test_requirements_sdk_txt_matches_the_sdk_group():
     assert _req("requirements-sdk.txt") == _group("sdk")
 
 
+def test_requirements_mysql_txt_matches_the_mysql_group():
+    assert _req("requirements-mysql.txt") == _group("mysql")
+
+
 def test_pins_compare_extras_and_reject_duplicates():
     """선택 기능만 다른 두 줄을 같다고 보지 않는다. 같은 패키지 두 줄은 실패한다(자동 리뷰가 든 반례)."""
     assert _pins(["moto[ssm]==5.2.5"]) != _pins(["moto[ssm,s3]==5.2.5"])
@@ -72,7 +76,7 @@ def test_pins_compare_extras_and_reject_duplicates():
 def test_the_lock_file_pins_the_same_versions_and_extras_as_pyproject():
     locked = {_norm(p["name"]): p["version"] for p in LOCK["package"] if "version" in p}
     project = next(p for p in LOCK["package"] if p.get("source", {}).get("virtual") == ".")
-    for group in ("dev", "sdk"):
+    for group in ("dev", "sdk", "mysql"):
         locked_group = {_norm(d["name"]): (_extras(",".join(d.get("extras", []))), d["specifier"].removeprefix("=="))
                         for d in project["metadata"]["requires-dev"][group]}
         assert locked_group == _group(group), f"uv.lock의 {group} 묶음이 pyproject와 다르다 — `uv lock`을 다시 돌린다"

@@ -2,13 +2,15 @@
 
 삭제 호출 직전에 `RecoveryStore.persist`로 자원을 선점하고, 선점이 확인되지 않으면 클라우드를 부르지 않는다.
 처리 중 표(guard_inflight)는 복구 전환 전에 실행 중인 호출이 없는지 확인하는 근거다.
-운영 명령: python -m server_guard.shared_claims {init,freeze,restore,status,confirm-stopped}
+운영 명령: python -m server_guard.shared_claims {init-test-schema,freeze,restore,status,confirm-stopped}
+운영 MySQL의 표·이전은 D-131 담당의 접근 층에서 만든다. `init-test-schema`는 시험 DB(SQLite·같은 컴퓨터의 MySQL) 전용이다.
 """
 import argparse
 import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import uuid
@@ -27,6 +29,8 @@ ENV_TIMEOUT = "SERVER_GUARD_CLAIM_TIMEOUT"
 _LOOPBACK = ("127.0.0.1", "::1", "localhost")
 _NOTHING_HAPPENED = (AccessDenied, NotPermitted, ResourceInUse)   # executor가 「아무 일도 없었다」로 보는 거부와 같은 집합
 _log = logging.getLogger(__name__)
+_NAMESPACE = re.compile(r"engine|aws/[a-z]{2}(?:-[a-z]+)+-[0-9]")
+_HASHED = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 class ClaimConfigError(Exception):
@@ -42,6 +46,20 @@ def normalize_key(raw):
 
 def resource_key(namespace, resource_id):
     return normalize_key(f"{namespace}/{resource_id}")
+
+
+def _in_namespace(resource, namespaces):
+    """원장의 자원이 삭제 선점과 같은 키 모양인가: `engine/<계획>/<자원>`·`aws/<리전>/<자원>`(긴 이름은 해시)."""
+    if _HASHED.fullmatch(resource):
+        return True
+    for namespace in namespaces:
+        if resource.startswith(namespace + "/"):
+            rest = resource[len(namespace) + 1:]
+            if namespace != "engine":
+                return bool(rest)
+            plan, _, resource_id = rest.partition("/")
+            return bool(plan and resource_id)
+    return False
 
 
 def _ledger_resources(events):
@@ -67,10 +85,21 @@ class SharedClaims(RecoveryStore):
     _latched = False
 
     def initialize_schema(self):
+        """빈 **시험** DB에만 쓴다. 운영 표의 생성·이전은 D-131 담당의 접근 층이 맡는다."""
         self.initialize_test_schema()
         with self._transaction() as cur:
             cur.execute("CREATE TABLE guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY(255) NOT NULL, "
                         "state VARCHAR(16) NOT NULL, PRIMARY KEY(scope, claim_id))" + (" ENGINE=InnoDB" if self.mysql else ""))
+
+    def check_schema(self):
+        """네 표와 필요한 열이 있는지 읽어 본다(없으면 예외)."""
+        with self._transaction() as cur:
+            for statement in ("SELECT scope, generation, tail, ready FROM guard_epoch",
+                              "SELECT scope, request_id, generation FROM guard_request",
+                              "SELECT scope, resource, request_id FROM guard_claim",
+                              "SELECT scope, claim_id, resource, state FROM guard_inflight"):
+                cur.execute(statement + " LIMIT 1")
+                cur.fetchall()
 
     def status(self):
         with self._transaction() as cur:
@@ -152,11 +181,14 @@ class SharedClaims(RecoveryStore):
             cur.execute(self._sql("DELETE FROM guard_inflight WHERE scope=? AND claim_id=?"), (self.scope, claim.encode()))
             return cur.rowcount == 1
 
-    def cutover(self, generation, events, *, verified_tail, identities_restored, notifications_restored):
+    def cutover(self, generation, events, *, verified_tail, identities_restored, notifications_restored,
+                namespaces=()):
         """동결했고 처리 중인 호출이 없을 때만 `restore`한다.
 
         외부 원장에서 시작·불명·완료인 자원은 **아직 닫혀 있을 때** 점유해 둔다 — 열린 뒤에 넣으면 그 사이 실행이 끼어든다."""
-        events = list(events)
+        events, namespaces = list(events), tuple(namespaces)
+        if not all(_NAMESPACE.fullmatch(name) for name in namespaces):
+            return "rejected"
         if type(generation) is not int or type(verified_tail) is not int:
             return "rejected"
         check = RecoveryBarrier()
@@ -167,6 +199,8 @@ class SharedClaims(RecoveryStore):
         if not check.reconcile(generation, events, verified_tail=verified_tail, identities_restored=identities_restored,
                                notifications_restored=notifications_restored):
             return "rejected"
+        if not all(_in_namespace(resource, namespaces) for event in events for resource in event.resource_ids):
+            return "rejected"                                        # 접두어 없는 자원 ID는 선점과 맞지 않아 막지 못한다
         resources = _ledger_resources(events)
         with self._transaction() as cur:
             epoch = self._epoch(cur)
@@ -277,9 +311,9 @@ def open_checked(env=None):
     claims = from_env(env)
     if claims is not None:
         try:
-            claims.status()
+            claims.check_schema()
         except Exception as exc:
-            raise ClaimConfigError(f"선점 저장소를 읽지 못했다({type(exc).__name__}) — init 명령과 접속 설정을 확인한다") from None
+            raise ClaimConfigError(f"선점 저장소를 읽지 못했다({type(exc).__name__}) — 표(README의 공용 선점 절)와 접속 설정을 확인한다") from None
     return claims
 
 
@@ -291,7 +325,7 @@ def _records(path):
 def main(argv=None, env=None):
     parser = argparse.ArgumentParser(prog="python -m server_guard.shared_claims")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("init", help="빈 DB에 표를 만든다")
+    sub.add_parser("init-test-schema", help="빈 시험 DB에 표를 만든다(SQLite·같은 컴퓨터의 MySQL만)")
     sub.add_parser("status")
     freeze = sub.add_parser("freeze", help="복구 전환 전에 새 선점을 닫는다")
     freeze.add_argument("--generation", type=int, required=True)
@@ -299,6 +333,7 @@ def main(argv=None, env=None):
     restore = sub.add_parser("restore", help="동결·처리 중 0건에서 새 세대로 연다")
     restore.add_argument("--generation", type=int, required=True)
     restore.add_argument("--events", required=True, help="검증한 외부 원장(JSON 배열)")
+    restore.add_argument("--namespace", action="append", default=[], help="원장 자원 키의 접두어: engine 또는 aws/<리전>")
     restore.add_argument("--identities-restored", action="store_true")
     restore.add_argument("--notifications-restored", action="store_true")
     stop = sub.add_parser("confirm-stopped", help="종료를 확인한 처리 중 행을 지운다(점유는 유지)")
@@ -308,7 +343,10 @@ def main(argv=None, env=None):
         claims = from_env(env)
         if claims is None:
             raise ClaimConfigError(f"{ENV_DB}·{ENV_SCOPE}·{ENV_HEAD}를 설정한다")
-        if args.command == "init":
+        if args.command == "init-test-schema":
+            url = urlsplit((os.environ if env is None else env).get(ENV_DB, "").strip())
+            if url.scheme != "sqlite" and url.hostname not in _LOOPBACK:
+                raise ClaimConfigError("다른 컴퓨터의 DB에는 표를 만들지 않는다 — 운영 표는 D-131 담당의 이전 절차로 만든다")
             claims.initialize_schema()
             result, ok = "initialized", True
         elif args.command == "status":
@@ -320,7 +358,7 @@ def main(argv=None, env=None):
             events = _records(args.events)
             result = claims.cutover(args.generation, events, verified_tail=len(events),
                                     identities_restored=args.identities_restored,
-                                    notifications_restored=args.notifications_restored)
+                                    notifications_restored=args.notifications_restored, namespaces=args.namespace)
             ok = result == "ready"
         else:
             ok = claims.confirm_stopped(args.claim)

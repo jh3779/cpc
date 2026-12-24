@@ -141,7 +141,7 @@ def test_cutover_needs_a_freeze_and_no_call_in_flight(env, tmp_path):
     with open(env[sc.ENV_HEAD], "w") as handle:
         json.dump({"generation": 1, "tail": 0}, handle)
     events = [Record(1, "a", "approved", ("engine/p1/vol-7",)), Record(2, "a", "unknown")]
-    done = dict(verified_tail=2, identities_restored=True, notifications_restored=True)
+    done = dict(verified_tail=2, identities_restored=True, notifications_restored=True, namespaces=("engine",))
     assert claims.cutover(2, events, **done) == "not_frozen"
     with pytest.raises(CloudTimeout):
         wrap(env, Cloud(CloudTimeout("?"))).delete("vol-1")
@@ -185,7 +185,7 @@ def test_ledger_resources_are_already_claimed_when_the_store_reopens(env):
             wrap(env, seen).delete("vol-7")
         return gate
     claims.restore = request_arrives_right_after_reopening
-    assert claims.cutover(2, events, verified_tail=2, identities_restored=True, notifications_restored=True) == "ready"
+    assert claims.cutover(2, events, verified_tail=2, identities_restored=True, notifications_restored=True, namespaces=("engine",)) == "ready"
     assert seen.calls == []
 
 
@@ -194,7 +194,7 @@ def test_a_long_ledger_resource_stays_blocked_and_so_do_the_ones_after_it(env):
     _head(env, 2, 2)
     group = "/aws/lambda/" + "x" * 300
     events = [Record(1, "a", "approved", (f"engine/p1/{group}", "engine/p1/zz-last")), Record(2, "a", "unknown")]
-    assert claims.cutover(2, events, verified_tail=2, identities_restored=True, notifications_restored=True) == "ready"
+    assert claims.cutover(2, events, verified_tail=2, identities_restored=True, notifications_restored=True, namespaces=("engine",)) == "ready"
     cloud = Cloud()
     for resource in (group, "zz-last"):
         with pytest.raises(NotPermitted):
@@ -217,6 +217,34 @@ def test_mysql_needs_an_explicit_transport_choice():
         with pytest.raises(sc.ClaimConfigError):
             sc.connector(url, 1)
     assert sc.connector("mysql://u:p@localhost:1/d?ssl=disabled", 1)[1] == "mysql"
+
+
+@pytest.mark.parametrize("resource", ["vol-7", "engine/vol-7", "aws/ap-northeast-2/vol-7", "p1/vol-7", "engine/p1/"])
+def test_a_ledger_resource_outside_the_stated_namespace_keeps_the_store_closed(env, resource):
+    claims = _frozen(env)
+    _head(env, 2, 2)
+    events = [Record(1, "a", "approved", (resource,)), Record(2, "a", "unknown")]
+    assert claims.cutover(2, events, verified_tail=2, identities_restored=True, notifications_restored=True,
+                          namespaces=("engine",)) == "rejected"
+    state = claims.status()
+    assert state["claims"] == 0 and state["epoch"]["ready"] == 0
+
+
+def test_the_test_schema_command_is_refused_for_a_database_on_another_computer(tmp_path, capsys):
+    pytest.importorskip("pymysql")
+    values = {sc.ENV_DB: "mysql://u:p@db.internal:3306/d?ssl_ca=" + str(tmp_path / "ca.pem"), sc.ENV_SCOPE: "s", sc.ENV_HEAD: str(tmp_path / "h")}
+    (tmp_path / "ca.pem").write_text("x")
+    assert sc.main(["init-test-schema"], values) == 2
+    assert "D-131" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("missing", ["guard_request", "guard_claim", "guard_inflight", "guard_epoch"])
+def test_a_missing_table_refuses_to_start(env, missing):
+    claims = sc.from_env(env)
+    with claims._transaction() as cur:
+        cur.execute(f"DROP TABLE {missing}")                        # 이 시험이 만든 임시 DB의 표만
+    with pytest.raises(sc.ClaimConfigError):
+        sc.open_checked(env)
 
 
 def _contend(values, barrier, out):
@@ -307,7 +335,7 @@ def test_operator_commands(tmp_path, capsys):
     events.write_text("[]")
     values = {sc.ENV_DB: f"sqlite:///{tmp_path / 'c.db'}", sc.ENV_SCOPE: "s", sc.ENV_HEAD: str(head)}
     restore = ["restore", "--generation", "1", "--events", str(events)]
-    assert sc.main(["init"], values) == 0
+    assert sc.main(["init-test-schema"], values) == 0
     confirmed = ["--identities-restored", "--notifications-restored"]
     assert sc.main(restore, values) == 1                            # 사람·알림 복구 확인 표시 없이는 열지 않는다
     assert sc.main(restore + confirmed, values) == 0
