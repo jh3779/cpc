@@ -221,6 +221,8 @@ def evaluate_delete(
             return _deny("no_backup")
         ids, backup_verifier = list(res.volume_ids), verifier
     elif isinstance(res, Volume):
+        if res.attached_to is not None or res.state != "available":
+            return _hold("volume_not_available")
         ids, backup_verifier = [res.id], verifier
     elif isinstance(res, DbInstance):
         if (code := protection_hold(res, "delete")) is not None:    # DB 삭제 보호(D-099 3번)
