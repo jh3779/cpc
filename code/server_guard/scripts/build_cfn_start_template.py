@@ -10,7 +10,7 @@
     python3 code/server_guard/scripts/build_cfn_start_template.py --write   # 정책 JSON이 바뀐 뒤 템플릿을 다시 만든다
     python3 code/server_guard/scripts/build_cfn_start_template.py --check   # 파일이 최신인지 확인(다르면 종료 코드 1)
 
-**기관 설정 템플릿(D-117 ②)**: 같은 도구가 `--target org`로 기관 설정용 템플릿(`CFN템플릿-기관설정-v01.json`)도 만든다 — 읽기·삭제·태그 역할 3개와 학생 권한 정책 1개.
+**기관 설정 템플릿(D-117 ②)**: 같은 도구가 `--target org`로 기관 설정용 템플릿(`CFN템플릿-기관설정-v02.json` — v01은 배포 전 초안으로 남겨 둔 기록이고 생성기는 v02만 만든다)도 만든다 — 읽기·삭제·태그 역할 3개와 학생 권한 정책 1개.
 `--target`을 쓰지 않으면 지금까지처럼 시작용 템플릿만 만든다(동작·출력 그대로). 기관 설정용 정책 본문도 `policies/`의 정책 JSON이 단일 원본이다.
 정책 JSON 안의 `${TagPrefix}`·`${ExternalId}`·`${BrokerPrincipalArn}`·`${AWS::AccountId}`만 템플릿 매개변수로 바뀌고, `${aws:...}`는 IAM 정책 변수라 그대로 둔다.
     python3 code/server_guard/scripts/build_cfn_start_template.py --target org --write
@@ -140,11 +140,11 @@ def build() -> dict[str, Any]:
 
 
 # ---------- 기관 설정 템플릿 (D-117 ②, 정책 본문은 policies/의 JSON이 단일 원본) ----------
-ORG_OUT_FILE = POLICY_DIR / "CFN템플릿-기관설정-v01.json"
-ORG_TEMPLATE_VERSION = "org-setup-v01"      # 출력 TemplateVersion과 역할 태그의 값 — 템플릿 내용이 바뀌면 새 파일(-v02)로 올린다
+ORG_OUT_FILE = POLICY_DIR / "CFN템플릿-기관설정-v02.json"
+ORG_TEMPLATE_VERSION = "org-setup-v02"      # 출력 TemplateVersion과 역할 태그의 값 — 템플릿 내용이 바뀌면 새 파일(-v03)로 올린다. v02: 연결 점검용 정책 조회 권한(읽기 역할, 12-22 소유자 지시)
 ORG_DOC = "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md"
 ORG_POLICY_FILES = {                         # 자원 → (정책 JSON, 종류). 신뢰 정책은 읽기 역할과 세션 태그를 쓰는 역할(삭제·태그)이 다르다
-    "ReadRole": ("IAM정책-기관설정-읽기-v01.json", "IAM신뢰정책-기관설정-읽기-v01.json"),
+    "ReadRole": ("IAM정책-기관설정-읽기-v02.json", "IAM신뢰정책-기관설정-읽기-v01.json"),
     "DeleteRole": ("IAM정책-기관설정-삭제-v01.json", "IAM신뢰정책-기관설정-세션태그-v01.json"),
     "TagRole": ("IAM정책-기관설정-태그-v01.json", "IAM신뢰정책-기관설정-세션태그-v01.json"),
 }
@@ -229,6 +229,14 @@ def _walk_values(node: Any):
         yield node
 
 
+def _file_version(policy_file: str) -> str:
+    """정책 파일 이름 끝의 버전(`...-v02.json` → `v02`) — 인라인 정책 이름이 정책 본문의 버전을 따라가게 한다(연결 점검이 이름으로 대조)."""
+    m = re.search(r"-(v[0-9]{2})\.json$", policy_file)
+    if not m:
+        raise ValueError(f"{policy_file}: 파일 이름이 -vNN.json으로 끝나지 않는다")
+    return m[1]
+
+
 def build_org() -> dict[str, Any]:
     """기관 설정 템플릿 — 읽기·삭제·태그 역할 3개 + 학생 권한 정책 1개. 입력은 External ID·태그 접두어·브로커 주체 세 가지뿐이다."""
     version_tag = [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": ORG_TEMPLATE_VERSION}]
@@ -254,7 +262,7 @@ def build_org() -> dict[str, Any]:
                 "Description": descriptions[rid],                                         # IAM은 라틴 문자만 받는다(E3031)
                 "MaxSessionDuration": 3600,                                              # 역할 연쇄 세션은 1시간이 상한이다 — 연쇄 상한은 시험으로 정한다 ⬜(D-118 ②)
                 "AssumeRolePolicyDocument": _org_document(trust_file),
-                "Policies": [{"PolicyName": f"org-{names[rid]}-v01", "PolicyDocument": _org_document(policy_file)}],
+                "Policies": [{"PolicyName": f"org-{names[rid]}-{_file_version(policy_file)}", "PolicyDocument": _org_document(policy_file)}],
                 "Tags": version_tag,
             },
         }
