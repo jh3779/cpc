@@ -27,6 +27,7 @@
 | `stop_proof.py` | **서버의 백업이 멈춘 뒤에 뜬 것인지 증명**(D-099 ④): CPC가 스냅샷을 뜨기 직전에 붙인 태그(원본 서버·마지막 기동 시각)와 마지막 기동 뒤의 `StopInstances` 기록(CloudTrail)을 **둘 다** 요구한다. 읽지 못하면 보류. 서버 안에서 끈 경우·90일보다 오래전에 멈춘 서버는 기록이 없어 보류되고, 실제 AWS의 현재 정리 정책은 증명 태그와 서버 삭제를 허용하지 않는다(새 정책 필요, 실제 AWS ⬜) |
 | `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 운영 DB 연결 전 |
 | `recovery_store.py` | 복구 세대와 자원 묶음 선점 트랜잭션. 시험용 스키마와 운영 이전은 분리 |
+| `shared_claims.py` | 웹 정리 삭제 호출 앞의 공용 선점(`recovery_store` 연결), 처리 중 표, 복구 전환 명령. `SERVER_GUARD_CLAIM_*` 설정이 있을 때만 |
 | `safety_nets.py` | **삭제 안전망**(D-099 ⑤와 보호 존중): ⓪ **종료·중지·삭제 보호를 켠 자원은 보존**(`protection_hold` — 서버의 종료 보호·DB의 삭제 보호가 켜져 있거나 읽지 못하면 삭제 보류, 중지는 중지 보호가 켜진 것이 확인될 때만 거름, CPC는 보호를 켜지도 풀지도 않음) **삭제로 사라지는 볼륨의 안전망**: ① Recycle Bin이 **그 볼륨을 실제로 보관할 때만** 삭제 허용(규칙 종류 `EBS_VOLUME`·적용 중·리전/태그 범위·제외 태그가 볼륨과 맞아야 하고, 태그 수준은 모든 쌍이 맞을 때만, 값 없는 쌍·조회 실패는 보류) ② 백업을 뜬 뒤의 붙임·뗌 기록(`AttachVolume`·`DetachVolume`)이 있으면 보류 ③ 지운 뒤 남은 것 재검사(대상·함께 지워졌어야 할 볼륨·판정에 쓴 백업)를 감사 기록에 `clean`·`residual`·`unknown`으로 남긴다(삭제 결과는 바꾸지 않음). GCP 묶음은 끈다(AWS 개념) — 게이트뿐 아니라 파이프라인·LangGraph·MCP의 사전 보류도 같은 묶음(`profile`)을 따른다. 실제 AWS는 규칙 범위를 읽는 `rbin:GetRule`과 보호 설정을 읽는 `ec2:DescribeInstanceAttribute` 등 새 읽기 권한이 필요하고(CloudTrail 조회는 정리용 정책에 이미 있음) CloudTrail은 늦게 보일 수 있다(실제 AWS ⬜) |
 | `executor.py` | 의도 기록·재조회·멱등 중지·스냅샷 중복 방지·재시작 복구(`resume`). **로그 그룹 보존 기간 설정**(`retention_denial`·`execute_set_retention`) — 「기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정 — 설정 뒤에는 지금 남은 기록도 생긴 지 7일이 지나면 지워지고 백업은 없음(되돌릴 수 없음)」: 승인 일치(같은 요청 ID 재사용은 `approval_reused`)·범위 안 로그 그룹·현재 보존 기간 없음·`/aws/lambda/<함수>`의 함수가 살아 있는 함수 목록에 없음·모든 기록이 6일(7일 − 하루 여유) 이내일 때만, 요청 ID를 의도 기록에 선점(실제 실행은 즉시 저장되는 `DurableIntentLog`)한 뒤 7일을 한 번 쓰고 다시 읽어 확인한다(읽기 실패·확인 못 함은 보류, 쓰기 재시도 없음, 감사·의도 기록은 필수 인자). 재시작 때 남은 보존 기간 의도는 `resume`이 값만 읽어 확정한다. 남는 위험: 확인 직후 같은 이름의 함수가 다시 생겨 과거 시각의 기록을 넣는 경합. 시험 `tests/test_log_retention.py`·`tests/test_boto3_log_retention.py` |
 | `permit.py` | **허가 표**(1단계 PR 1-a, 팀 합의 ⬜ — 설계 `docs/02_technical-design/허가-표-1단계-상세설계-20261216.md`): ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 직전에 **한 번만** 확정하는 표와 저장소. `Permit`(불변 값)·`PermitStore` 인터페이스·`MemoryPermitStore`·`DurablePermitStore`(파일 잠금 + 원자적 쓰기, 읽을 수 없는 파일은 멈춤). `confirm`이 한 잠금 안에서 상태·만료·같은 자원의 다른 표·세대 번호를 모두 확인하고, 허용 전이는 설계 3-5의 표가 전부다. `reconcile_action`은 재시작 복구 대조 규칙의 순수 판정 표. **아직 `executor`·`gate`에 연결하지 않았다**(연결은 1-b) — 지금 코드의 삭제 경로는 바뀌지 않았다. 시험: `tests/test_permit_store.py`·`tests/test_permit_durable.py`·`tests/test_permit_reconcile.py`·`tests/test_permit_claim_gap.py` |
@@ -161,6 +162,34 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 - `a2a_aws.py`의 복원 원본은 계정마다 다르므로 `SERVER_GUARD_SNAPSHOT_ID`로 바꾼다(형식 `snap-<16진수>`, 기본값은 서울 계정의 이전 시험 스냅샷).
 - **정책도 리전별이다**: 정리용 v01~v04·v03-r1 파일의 자원 ARN은 `ap-northeast-2`로 쓰여 있어 시드니에서는 리전 코드를 바꾼 판을 붙인다 — v03 시드니 판은 팀 시험 계정 적용본을 [`IAM정책-v03-시드니.json`](../../docs/02_technical-design/policies/IAM정책-v03-시드니.json)으로 넣었고(서울 판과의 차이는 리전 코드와 `rbin:ListRules` 읽기 문장 1개, 2026-12-04(금) 00:26 KST 적용 상태 확인 — [확인 기록](../../docs/02_technical-design/정리용-정책-v03-시드니-적용확인-20261204.md), 실제 권한 동작 시험 ⬜), v04 시드니 판은 소유자 개인 계정에 적용됐지만(D-084) 저장소에는 서울 원본만 있다(`l2_start_policy_check`의 `V04_SHA256`). 시작용(v01~v03·CFN 템플릿)과 비교 시험 정책·템플릿은 처음부터 `ap-southeast-2`다.
 - 암호화된 볼륨의 스냅샷·복원 권한: 2026-11-26(목) 통합 흐름 1회에서 복원 검사 통과를 확인했다(얕은 검증). 스냅샷·복원 볼륨의 **암호화 속성 자체는 조회하지 않았다(⬜)**. 통합 흐름이 남긴 스냅샷은 정책상 지울 수 없어 계정 관리자가 삭제해야 하며, 삭제 확인은 `l2_survey`의 스냅샷 개수로 한다.
+
+**공용 선점(웹 서버 여러 대·재시작 사이의 중복 삭제 방지, 선택)** — 설정하지 않으면 지금 동작 그대로다. 적용 범위는 **웹 정리 삭제**뿐이다(MCP·Discord·명령줄 경로는 연결 전).
+
+| 환경 변수 | 값 |
+|---|---|
+| `SERVER_GUARD_CLAIM_DB` | `mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로`(`ssl_ca`는 필수. 같은 컴퓨터의 DB에만 `?ssl=disabled`) 또는 `sqlite:////절대/경로`. MySQL은 `uv sync --group mysql`(pip은 `pip install -r requirements-mysql.txt`) |
+| `SERVER_GUARD_CLAIM_SCOPE` | 배포 하나를 가리키는 키 |
+| `SERVER_GUARD_CLAIM_HEAD_FILE` | DB 밖에 두는 원장 머리 `{"generation": 1, "tail": 0}` |
+
+```bash
+python -m server_guard.shared_claims init-test-schema   # 빈 시험 DB 전용(SQLite·같은 컴퓨터의 MySQL)
+echo '[]' > events.json
+python -m server_guard.shared_claims restore --generation 1 --events events.json --identities-restored --notifications-restored
+python -m server_guard.shared_claims status    # 세대·점유 수·처리 중 행
+```
+
+원장(`--events`)의 자원은 선점과 같은 키로 적는다: `engine/<계획 ID>/<자원 ID>` 또는 `aws/<리전>/<자원 ID>`. `--namespace`(`engine` 또는 `aws/<리전>`, 여러 번)로 준 접두어에 속하지 않는 자원이 하나라도 있으면 거부한다. 긴 이름도 원문으로 적는다 — 해시(`sha256:…`)는 어느 자원인지 확인할 수 없어 받지 않는다.
+
+**운영 MySQL의 표**는 D-131 담당(데이터 접근 층·이전)이 만든다. 필요한 모양(제안, 모두 InnoDB):
+
+```sql
+guard_epoch(scope VARBINARY(255) PRIMARY KEY, generation BIGINT NOT NULL, tail BIGINT NOT NULL, ready INT NOT NULL)
+guard_request(scope VARBINARY(255), request_id VARBINARY(255), generation BIGINT NOT NULL, PRIMARY KEY(scope, request_id))
+guard_claim(scope VARBINARY(255), resource VARBINARY(255), request_id VARBINARY(255) NOT NULL, PRIMARY KEY(scope, resource))
+guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY(255) NOT NULL, state VARCHAR(16) NOT NULL, PRIMARY KEY(scope, claim_id))
+```
+
+복구 전환 순서: ① `freeze --generation G --tail T` ② 실행 중인 서버를 모두 멈추고 `status`의 처리 중 행마다 종료를 확인해 `confirm-stopped --claim <ID>` ③ DB를 되돌렸다면 원장 머리 파일을 새 세대로 바꾼 뒤 `restore`. 동결 전이거나 처리 중 행이 남아 있으면 `restore`가 거부한다. 원장에서 시작·불명·완료인 자원은 다시 열기 **전에** 점유한다. 선점 저장에 실패하면 클라우드를 부르지 않고, 저장 결과를 알 수 없으면 그 서버 프로세스는 다시 켤 때까지 삭제하지 않는다. 결과를 모르는 호출의 점유를 푸는 명령은 없다.
 
 ## 시나리오 커버리지 (기획서 6절)
 
