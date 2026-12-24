@@ -1,0 +1,12 @@
+{
+  "org_ref": "<기관 ID, 영문·숫자 8자 이상>",
+  "account_id": "<ACCT>",
+  "tag_prefix": "cpc-",
+  "external_id": "<new_external_id()로 만든 값>",
+  "read_role_arn": "arn:aws:iam::<ACCT>:role/cpc-read",
+  "delete_role_arn": "arn:aws:iam::<ACCT>:role/cpc-delete",
+  "tag_role_arn": "arn:aws:iam::<ACCT>:role/cpc-tag",
+  "template_version": "org-setup-v02",
+  "broker_principal_arn": "arn:aws:iam::<ACCT>:role/<브로커 역할 이름>",
+  "issued_owner_ids": []
+}
