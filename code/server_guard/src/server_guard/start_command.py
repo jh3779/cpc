@@ -7,7 +7,8 @@ value·candidates의 명령은 {"argv": [...], "condition": "docker" | "package_
 - 서비스 루트의 `Dockerfile` 마지막 단계의 ENTRYPOINT + CMD(앞 단계를 `FROM <이름>`으로 이으면 물려받는다)와 `package.json`의 `scripts.start`를 본다.
 - Docker 명령이 `npm start`면 `scripts.start`를 한 번만 따라가 **따라간 명령**을 적고 근거를 두 곳 남긴다.
 - 명령이 하나거나 같으면 confirmed, 서로 다르면 candidate(`execution_condition_not_selected`).
-- 셸 연산자·환경변수·셸 스크립트·다른 스크립트 호출·`prestart`가 있으면 확정하지 않는다(`dynamic_or_multi_step`).
+- 셸 연산자·환경변수 치환·셸 스크립트·다른 스크립트 호출·`prestart`가 있으면 확정하지 않는다(`dynamic_or_multi_step`).
+- 앞에 `이름=값` 대입이 있으면 대입을 뺀 인자 목록을 candidate로만 낸다(`environment_assignment`).
 - 근거가 없으면 unknown(`no_run_command`). 파일 하나를 읽지 못하면 errors에 남기고 나머지로 판정한다.
 
 파일은 `analyzer_llm.read_safe_bytes`로만 읽는다(링크·키 파일·하드링크 거부, 크기 상한). 인자에 비밀값의 흔적이 있으면
@@ -32,7 +33,9 @@ _PACKAGE_RUNNERS = frozenset({"npm", "yarn", "pnpm", "bun"})
 _FOLLOWED_STARTS = (["npm", "start"], ["npm", "run", "start"], ["yarn", "start"], ["pnpm", "start"])
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
-_HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_HEREDOC = re.compile(r"<<(-?)\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+_JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
 # 비밀값은 일부만 가리면 모양마다 새는 자리가 생긴다. 흔적이 하나라도 있으면 그 명령을 통째로 내보내지 않는다.
 SENSITIVE_PATTERN = r"(?:secret|token|pass|pwd|key|auth|cred|cookie|session|sig)"
 _SENSITIVE = re.compile(SENSITIVE_PATTERN, re.I)
@@ -47,6 +50,7 @@ _APP_TARGET = re.compile(r"[A-Za-z_][\w.]*:(?:app|application|api|asgi|wsgi|serv
 class _Found:
     argv: list[str] | None          # None이면 읽었지만 정적으로 확정할 수 없다
     evidence: tuple[dict[str, Any], ...]
+    env: bool = False               # 따라가기 전의 명령에 `이름=값` 대입이 있었다
 
 
 def read_service_text(root: Path, name: str) -> tuple[str | None, str | None]:
@@ -72,7 +76,9 @@ def _instructions(text: str) -> list[tuple[str, str, int, int]]:
     buffer, start, waiting = "", 0, []
     for number, line in enumerate(text.split("\n"), 1):
         if waiting:                                             # heredoc 본문 — 끝 표시까지 건너뛴다
-            if line.strip() == waiting[0]:
+            tabbed, word = waiting[0]                           # 끝 표시는 줄 전체가 같아야 한다(`<<-`만 앞 탭을 뺀다)
+            closing = line.rstrip("\r")
+            if (closing.lstrip("\t") if tabbed else closing) == word:
                 waiting.pop(0)
             continue
         stripped = line.strip()
@@ -91,7 +97,7 @@ def _instructions(text: str) -> list[tuple[str, str, int, int]]:
         name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
         out.append((name, args, start, number))
         if name in ("RUN", "COPY", "ADD"):
-            waiting = [match.group(2) for match in _HEREDOC.finditer(args)]
+            waiting = [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
     return out
 
 
@@ -138,14 +144,32 @@ def _split_shell(raw: str) -> list[str] | None:
     return (tokens[1:] if tokens[:1] == ["exec"] else tokens) or None
 
 
+def _assignments(argv: list[str]) -> tuple[int, int]:
+    """(init 래퍼 뒤 첫 자리, 그 자리부터 이어지는 `이름=값` 대입의 끝)."""
+    start = 0
+    if argv and argv[0].rsplit("/", 1)[-1] in _INIT_WRAPPERS and "--" in argv:
+        start = argv.index("--") + 1
+    end = start
+    while end < len(argv) and _ASSIGNMENT.fullmatch(argv[end]):
+        end += 1
+    return start, end
+
+
 def _program(argv: list[str]) -> list[str]:
     """앞의 init 래퍼(`tini --`)와 `이름=값` 대입을 뺀 명령."""
-    index = 0
-    if argv and argv[0].rsplit("/", 1)[-1] in _INIT_WRAPPERS and "--" in argv:
-        index = argv.index("--") + 1
-    while index < len(argv) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[index], re.S):
-        index += 1
-    return argv[index:]
+    return argv[_assignments(argv)[1]:]
+
+
+def _has_assignment(argv: list[str]) -> bool:
+    start, end = _assignments(argv)
+    return end > start
+
+
+def _without_assignments(argv: list[str]) -> list[str]:
+    """실행할 인자 목록: init 래퍼는 두고 `이름=값` 대입(과 그 뒤의 `exec`)만 뺀다."""
+    start, end = _assignments(argv)
+    rest = argv[end:]
+    return argv[:start] + (rest[1:] if end > start and rest[:1] == ["exec"] else rest)
 
 
 def _base(argv: list[str]) -> str:
@@ -186,9 +210,26 @@ def _docker_argv(entrypoint: tuple[str, int, int] | None, command: tuple[str, in
 
 
 def _script_line(text: str) -> int:
-    scripts = text.find('"scripts"')
-    match = re.compile(r'"start"\s*:').search(text, max(scripts, 0))
-    return text.count("\n", 0, match.start()) + 1 if match else 1
+    """최상위 `scripts.start` 키가 있는 줄. 같은 키가 겹치면 JSON 해석과 같이 마지막 것이다."""
+    open_keys: list[str | None] = []                    # 열려 있는 객체·배열이 어느 키 아래에 있는지
+    key: str | None = None
+    position = 0
+    tokens = list(_JSON_TOKEN.finditer(text))
+    for index, match in enumerate(tokens):
+        token = match.group()
+        if token in ("{", "["):
+            open_keys.append(key)
+            key = None
+        elif token in ("}", "]"):
+            if open_keys:
+                open_keys.pop()
+        elif token == ",":
+            key = None
+        elif token.startswith('"') and index + 1 < len(tokens) and tokens[index + 1].group() == ":":
+            key = json.loads(token)
+            if key == "start" and open_keys[1:] == ["scripts"]:
+                position = match.start()
+    return text.count("\n", 0, position) + 1
 
 
 def _package_script(root: Path, errors: list[dict[str, Any]]) -> _Found | None:
@@ -229,7 +270,7 @@ def has_secret_sign(argv: list[str]) -> bool:
 
 
 def _command(found: _Found, condition: str) -> dict[str, Any]:
-    return {"argv": list(found.argv or []), "condition": condition}
+    return {"argv": _without_assignments(found.argv or []), "condition": condition}
 
 
 def _decide(docker: _Found | None, script: _Found | None, errors: list[dict[str, Any]]) -> dict[str, Any]:
@@ -245,6 +286,8 @@ def _decide(docker: _Found | None, script: _Found | None, errors: list[dict[str,
         return field("candidate" if candidates else "unknown", candidates=candidates,
                      evidence=[] if candidates else every_evidence,
                      reason="secret_like_argument" if secret else "dynamic_or_multi_step")
+    if any(item.env or _has_assignment(item.argv or []) for item, _ in confirmed):
+        return field("candidate", candidates=candidates, reason="environment_assignment")     # 값이 동작을 바꾼다
     if len({tuple(item.argv or []) for item, _ in confirmed}) == 1:
         first, condition = confirmed[0]
         merged = list({(e["path"], e["line_start"]): e for e in every_evidence}.values())
@@ -274,7 +317,7 @@ def analyze_start_command(service_root: str | Path) -> dict[str, Any]:
             if script is None:                                  # 따라갈 스크립트가 없으면 무엇이 뜨는지 알 수 없다
                 reason = "parse_error" if any(e["path"] == "package.json" for e in errors) else "no_start_script"
                 return {"field": field("unknown", evidence=list(docker.evidence), reason=reason), "errors": errors}
-            docker, script = _Found(script.argv, docker.evidence + script.evidence), None
+            docker, script = _Found(script.argv, docker.evidence + script.evidence, _has_assignment(docker.argv)), None
         elif _base(docker.argv) in _PACKAGE_RUNNERS:
             docker = _Found(None, docker.evidence)              # `npm run serve`처럼 다른 스크립트를 부른다
 
