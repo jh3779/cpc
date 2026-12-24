@@ -77,3 +77,37 @@ def test_duplicate_and_dead_database_never_authorize(tmp_path):
     assert not db.persist(7, "right", ("vol:a",))
     with pytest.raises(sqlite3.OperationalError):
         store(tmp_path / "empty").persist(7, "other", ("vol:d",))
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_lost_commit_confirmation_blocks_old_worker_and_preserves_claim(tmp_path, committed):
+    path = tmp_path / "claims"
+    db = store(path)
+    db.initialize_test_schema()
+    gate = db.restore(7, ROWS, **OK)
+
+    class Lost(sqlite3.Connection):
+        def commit(self):
+            if committed:
+                super().commit()
+            raise sqlite3.OperationalError("lost commit confirmation")
+
+    broken = RecoveryStore(lambda: sqlite3.connect(path, factory=Lost), "test-scope",
+                           dialect="sqlite", verified_head=lambda: (7, 2))
+    assert not gate.claim(7, "left", broken.persist)
+    assert not gate.claim(7, "right", db.persist)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT count(*) FROM guard_claim").fetchone() == (2 if committed else 0,)
+    # 외부 대조에서 미실행으로 확인한 경우에만 다음 세대에서 재개한다.
+    new = store(path, lambda: (8, 2))
+    recovered = new.restore(8, ROWS, **OK)
+    assert recovered.claim(8, "left", new.persist) is (not committed)
+    assert not recovered.claim(8, "right", new.persist)
+
+
+def test_disjoint_requests_persist_independently(tmp_path):
+    db = store(tmp_path / "claims")
+    db.initialize_test_schema()
+    rows = [ROWS[0], Record(2, "right", "approved", ("vol:c",))]
+    gate = db.restore(7, rows, **OK)
+    assert all(gate.claim(7, row.request_id, db.persist) for row in rows)
