@@ -62,3 +62,32 @@ def test_snapshots_are_counted_so_leftovers_of_a_test_run_can_be_confirmed_gone(
     f.human_delete(sid)
     s2 = summarize(f.list_inventory(), c.now(), [])
     assert (s2["snapshots_total"], s2["snapshots_env_test"]) == (0, 0) and "0개 (env=test 0개)" in render(s2, c.now())
+
+
+def test_listing_rule_does_not_promise_recovery_when_detail_is_denied():
+    c, f = world()
+    incomplete = {"resource_type": "EBS_VOLUME", "status": None, "tags": None,
+                  "exclude_tags": None, "retention_days": 7}
+    summary = summarize(f.list_inventory(), c.now(), [incomplete])
+    report = render(summary, c.now())
+    assert "기간 내 복구" not in report
+    assert "적용 확인 0개 · 미적용 0개 · 미확인 1개" in report
+    assert "vol-" not in report
+
+
+def test_survey_distinguishes_matching_excluded_and_unverified_volumes():
+    c, f = world()
+    f.add_volume(tags={"env": "test", "skip": "yes"})
+    rule = dict(resource_type="EBS_VOLUME", status="available", tags=[("env", "test")],
+                exclude_tags=[("skip", "yes")], retention_days=7)
+    cases = [
+        ([rule], (1, 1, 0)),
+        ([rule, {"resource_type": "EBS_VOLUME"}], (1, 0, 1)),
+        (None, (0, 0, 2)),
+        ([], (0, 2, 0)),
+        ([dict(rule, retention_days=0)], (0, 1, 1)),
+    ]
+    for rules, (matched, excluded, unknown) in cases:
+        report = render(summarize(iter(f.list_inventory()), c.now(), rules), c.now())
+        assert f"적용 확인 {matched}개 · 미적용 {excluded}개 · 미확인 {unknown}개" in report
+        assert "vol-" not in report and "skip" not in report

@@ -15,22 +15,43 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from .safety_nets import rule_covers
+
 UTC = timezone.utc
+
+
+def _coverage(volume, rules) -> str:
+    """규칙 목록만으로 복구를 약속하지 않는다. 삭제 게이트와 같은 태그 판정을 쓴다."""
+    if rules is None:
+        return "unknown"
+    unknown = False
+    for rule in rules:
+        match = rule_covers(rule, volume)
+        if match is False:
+            continue
+        days = rule.get("retention_days")
+        if match is True and type(days) is int and days > 0 and rule.get("unit", "DAYS") == "DAYS":
+            return "covered"
+        unknown = True
+    return "unknown" if unknown else "excluded"
 
 
 def summarize(resources: Iterable[Any], now: datetime, rbin_rules: list[dict] | None, with_ids: bool = False) -> dict[str, Any]:
     """순수 함수 — 자원 목록과 Recycle Bin 규칙만 받아 개수를 센다(모의 환경으로 시험 가능)."""
+    resources = list(resources)
     inst = [r for r in resources if r.kind == "instance"]
     vols = [r for r in resources if r.kind == "volume"]
     logs = [r for r in resources if r.kind == "log_group"]
     snaps = [r for r in resources if r.kind == "snapshot"]
     detached = [v for v in vols if not v.attached_to]
+    coverage = [_coverage(v, rbin_rules) for v in detached]
     no_retention = [g for g in logs if g.retention_days is None]
     out: dict[str, Any] = {
         "instances_total": len(inst),
         "instances_running": sum(1 for i in inst if i.state == "running"),
         "instances_no_tags": sum(1 for i in inst if not i.tags),
         "volumes_total": len(vols),
+        "detached_coverage": {key: coverage.count(key) for key in ("covered", "excluded", "unknown")},
         "volumes_detached": len(detached),
         "volumes_detached_oldest_days": max(((now - v.created_at).days for v in detached), default=None),
         "snapshots_total": len(snaps),
@@ -49,8 +70,8 @@ def summarize(resources: Iterable[Any], now: datetime, rbin_rules: list[dict] | 
 def render(s: dict[str, Any], when: datetime) -> str:
     def pct(a: int, b: int) -> str:
         return f"{a}/{b}" + (f" ({100 * a / b:.0f}%)" if b else "")
-    rb = {"volume_rule": "볼륨 규칙 있음(삭제해도 기간 내 복구)", "no_volume_rule": "**볼륨 규칙 없음(삭제하면 영구 삭제)**",
-          "unknown": "확인 불가(조회 권한 없음)"}[s["recycle_bin"]]
+    rb = {"volume_rule": "볼륨 규칙 있음", "no_volume_rule": "**볼륨 규칙 없음(삭제하면 영구 삭제)**",
+          "unknown": "규칙 목록 조회 불가"}[s["recycle_bin"]]
     days = s["volumes_detached_oldest_days"]
     oldest = f", 가장 오래된 것 생성 후 {days}일" if days is not None else ""        # 연결 안 된 볼륨이 없으면 값이 없다("None일"로 찍지 않는다)
     lines = [f"# 읽기 전용 계정 점검 — {when:%Y-%m-%d %H:%M}(UTC)", "",
@@ -62,6 +83,9 @@ def render(s: dict[str, Any], when: datetime) -> str:
              f"| 태그 없는 인스턴스 | {pct(s['instances_no_tags'], s['instances_total'])} |",
              f"| 실행 중인 인스턴스 | {pct(s['instances_running'], s['instances_total'])} |",
              f"| EBS Recycle Bin | {rb} |", ""]
+    scope = s.get("detached_coverage")
+    if scope is not None:
+        lines.insert(-1, f"| 미연결 볼륨의 휴지통 규칙 | 적용 확인 {scope['covered']}개 · 미적용 {scope['excluded']}개 · 미확인 {scope['unknown']}개 |")
     if "ids" in s:
         lines += ["## 자원 ID(요청 시에만 기록)", "", f"- 연결 안 된 볼륨: {', '.join(s['ids']['volumes_detached']) or '-'}",
                   f"- 보존 없는 로그 그룹: {', '.join(s['ids']['log_groups_no_retention']) or '-'}", ""]
