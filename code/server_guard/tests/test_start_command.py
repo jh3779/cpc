@@ -132,8 +132,8 @@ def test_stage_based_on_earlier_stage_inherits_cmd(tmp_path):
 
 
 def test_secret_looking_argument_is_masked(tmp_path):
-    root = _repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "server.js", "--api-key=abc123secretvalue"]\n')
-    assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))
+    root = _repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "server.js", "--api-key=Zq9xV2mN7rT4"]\n')
+    assert "Zq9xV2mN7rT4" not in json.dumps(analyze_start_command(root))
 
 
 def test_missing_root_is_an_error(tmp_path):
@@ -181,13 +181,13 @@ def test_heredoc_body_is_not_an_instruction(tmp_path):
 
 
 @pytest.mark.parametrize("command", [
-    'CMD ["node", "s.js", "--header", "Authorization: Bearer abc123secretvalue"]',
-    'CMD ["node", "s.js", "--token", "abc123secretvalue"]',
-    'CMD ["node", "s.js", "--db=postgres://app:abc123secretvalue@db/x"]',
-    "CMD DB_PASSWORD=abc123secretvalue node s.js",
+    'CMD ["node", "s.js", "--header", "Authorization: Bearer Zq9xV2mN7rT4"]',
+    'CMD ["node", "s.js", "--token", "Zq9xV2mN7rT4"]',
+    'CMD ["node", "s.js", "--db=postgres://app:Zq9xV2mN7rT4@db/x"]',
+    "CMD DB_PASSWORD=Zq9xV2mN7rT4 node s.js",
 ])
 def test_secret_values_in_commands_are_never_returned(tmp_path, command):
-    assert "abc123secretvalue" not in json.dumps(analyze_start_command(_repo(tmp_path, Dockerfile=f"FROM node:20\n{command}\n")))
+    assert "Zq9xV2mN7rT4" not in json.dumps(analyze_start_command(_repo(tmp_path, Dockerfile=f"FROM node:20\n{command}\n")))
 
 
 DATA = Path(__file__).resolve().parent / "data" / "poc"
@@ -201,17 +201,17 @@ def test_sample_cases_match_their_answers(case_id):
 
 
 @pytest.mark.parametrize("argv", [
-    ["java", "-jar", "a.jar", "--db=jdbc:mysql://db/x?user=app&password=abc123secretvalue"],
-    ["java", "-Dspring.datasource.url=jdbc:sqlserver://db;password=abc123secretvalue", "-jar", "a.jar"],
-    ["node", "s.js", "--db=postgres://app:p@abc123secretvalue@db/x"],
-    ["node", "s.js", "--token", "--password", "abc123secretvalue"],
-    ["node", "s.js", "Authorization:abc123secretvalue"],
-    ["node", "s.js", '{"password":"abc123secretvalue"}'],
+    ["java", "-jar", "a.jar", "--db=jdbc:mysql://db/x?user=app&password=Zq9xV2mN7rT4"],
+    ["java", "-Dspring.datasource.url=jdbc:sqlserver://db;password=Zq9xV2mN7rT4", "-jar", "a.jar"],
+    ["node", "s.js", "--db=postgres://app:p@Zq9xV2mN7rT4@db/x"],
+    ["node", "s.js", "--token", "--password", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "Authorization:Zq9xV2mN7rT4"],
+    ["node", "s.js", '{"password":"Zq9xV2mN7rT4"}'],
 ])
 def test_secret_parts_inside_an_argument_are_masked(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
     result = analyze_start_command(root)
-    assert "abc123secretvalue" not in json.dumps(result)
+    assert "Zq9xV2mN7rT4" not in json.dumps(result)
     assert (result["field"]["status"], result["field"]["reason"]) == ("unknown", "secret_like_argument")
     assert result["field"]["evidence"] == [{"path": "Dockerfile", "line_start": 2, "line_end": 2}]
 
@@ -231,30 +231,30 @@ def test_a_service_root_that_is_a_link_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("argv", [
-    ["dotnet", "a.dll", "--Jwt:Secret", "abc123secretvalue"],
-    ["dotnet", "a.dll", "--ConnectionStrings:Password", "abc123secretvalue"],
-    ["node", "s.js", "--password=", "abc123secretvalue"],
-    ["node", "s.js", "password abc123secretvalue: rest"],
-    ["node", "s.js", "Bearer abc123secretvalue token=1"],
+    ["dotnet", "a.dll", "--Jwt:Secret", "Zq9xV2mN7rT4"],
+    ["dotnet", "a.dll", "--ConnectionStrings:Password", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--password=", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "password Zq9xV2mN7rT4: rest"],
+    ["node", "s.js", "Bearer Zq9xV2mN7rT4 token=1"],
 ])
 def test_secret_values_next_to_or_before_the_name_are_masked(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
-    assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))
+    assert "Zq9xV2mN7rT4" not in json.dumps(analyze_start_command(root))
 
 
 @pytest.mark.parametrize("argv", [
-    ["dotnet", "a.dll", "--Secrets:ApiKey", "abc123secretvalue"],
-    ["dotnet", "a.dll", "--Credentials:Password", "abc123secretvalue"],
-    ["node", "s.js", "--pass", "abc123secretvalue"],
-    ["node", "s.js", "--requirepass", "abc123secretvalue"],
-    ["node", "s.js", "--auth", "abc123secretvalue"],
-    ["node", "s.js", "--key=abc123secretvalue"],
-    ["node", "s.js", "-H", "Authorization", "Bearer abc123secretvalue"],
-    ["node", "s.js", "REDIS_PASS=abc123secretvalue"],
+    ["dotnet", "a.dll", "--Secrets:ApiKey", "Zq9xV2mN7rT4"],
+    ["dotnet", "a.dll", "--Credentials:Password", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--pass", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--requirepass", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--auth", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--key=Zq9xV2mN7rT4"],
+    ["node", "s.js", "-H", "Authorization", "Bearer Zq9xV2mN7rT4"],
+    ["node", "s.js", "REDIS_PASS=Zq9xV2mN7rT4"],
 ])
 def test_more_secret_argument_shapes_are_masked(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
-    assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))
+    assert "Zq9xV2mN7rT4" not in json.dumps(analyze_start_command(root))
 
 
 @pytest.mark.parametrize("argv", [
@@ -269,48 +269,90 @@ def test_ordinary_commands_are_still_returned(tmp_path, argv):
 
 
 @pytest.mark.parametrize("argv", [
-    ["node", "s.js", "--encryptionKey", "abc123secretvalue"],
-    ["node", "s.js", "--signingKey=abc123secretvalue"],
-    ["node", "s.js", "--authKey", "abc123secretvalue"],
-    ["node", "s.js", "AccountKey=abc123secretvalue"],
-    ["node", "s.js", "--header=Bearer abc123secretvalue"],
-    ["node", "s.js", "-H", "X: Basic abc123secretvalue"],
-    ["node", "s.js", "Bearer", "abc123secretvalue"],
-    ["node", "s.js", "-H", "Authorization", "abc123secretvalue"],
-    ["node", "s.js", "-H", "Authorization:", "Bearer", "abc123secretvalue"],
-    ["node", "s.js", "--url=https://abc123secretvalue@example.test/x"],
-    ["node", "s.js", "--url=https://example.test/x?sig=abc123secretvalue"],
-    ["node", "s.js", "--session-cookie", "abc123secretvalue"],
+    ["node", "s.js", "--encryptionKey", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--signingKey=Zq9xV2mN7rT4"],
+    ["node", "s.js", "--authKey", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "AccountKey=Zq9xV2mN7rT4"],
+    ["node", "s.js", "--header=Bearer Zq9xV2mN7rT4"],
+    ["node", "s.js", "-H", "X: Basic Zq9xV2mN7rT4"],
+    ["node", "s.js", "Bearer", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "-H", "Authorization", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "-H", "Authorization:", "Bearer", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--url=https://Zq9xV2mN7rT4@example.test/x"],
+    ["node", "s.js", "--url=https://example.test/x?sig=Zq9xV2mN7rT4"],
+    ["node", "s.js", "--session-cookie", "Zq9xV2mN7rT4"],
 ])
 def test_secret_shapes_in_names_headers_and_urls_are_masked(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
-    assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))
+    assert "Zq9xV2mN7rT4" not in json.dumps(analyze_start_command(root))
 
 
 @pytest.mark.parametrize("argv", [
-    ["node", "s.js", "--dbpass", "abc123secretvalue"],
-    ["node", "s.js", "PGPASS=abc123secretvalue"],
-    ["node", "s.js", "DBPass=abc123secretvalue"],
-    ["node", "s.js", "--proxyauth", "abc123secretvalue"],
-    ["node", "s.js", "--url=https://abc123secretvalue:@host/x"],
-    ["node", "s.js", "--url=https://abc123secretvalue:x-oauth-basic@host/x"],
-    ["node", "s.js", "--header=Bearer", "abc123secretvalue"],
-    ["node", "s.js", "-H", "Authorization:Bearer", "abc123secretvalue"],
-    ["node", "s.js", "-H", "Proxy-Authorization", "abc123secretvalue"],
-    ["node", "s.js", "Set-Cookie", "abc123secretvalue"],
-    ["node", "s.js", "X-API-Key", "abc123secretvalue"],
-    ["node", "s.js", "X-Auth-Token", "abc123secretvalue"],
-    ["node", "s.js", "--header", "My-Session", "abc123secretvalue"],
+    ["node", "s.js", "--dbpass", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "PGPASS=Zq9xV2mN7rT4"],
+    ["node", "s.js", "DBPass=Zq9xV2mN7rT4"],
+    ["node", "s.js", "--proxyauth", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--url=https://Zq9xV2mN7rT4:@host/x"],
+    ["node", "s.js", "--url=https://Zq9xV2mN7rT4:x-oauth-basic@host/x"],
+    ["node", "s.js", "--header=Bearer", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "-H", "Authorization:Bearer", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "-H", "Proxy-Authorization", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "Set-Cookie", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "X-API-Key", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "X-Auth-Token", "Zq9xV2mN7rT4"],
+    ["node", "s.js", "--header", "My-Session", "Zq9xV2mN7rT4"],
 ])
 def test_a_command_with_any_secret_sign_is_withheld(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
     result = analyze_start_command(root)
-    assert "abc123secretvalue" not in json.dumps(result) and result["field"]["value"] is None
+    assert "Zq9xV2mN7rT4" not in json.dumps(result) and result["field"]["value"] is None
 
 
 def test_a_secret_in_one_of_two_commands_keeps_only_the_other(tmp_path):
-    root = _repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "s.js", "--token", "abc123secretvalue"]\n',
+    root = _repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "s.js", "--token", "Zq9xV2mN7rT4"]\n',
                  **{"package.json": _pkg("node s.js")})
     field = _field(root)
     assert (field["status"], field["reason"]) == ("candidate", "secret_like_argument")
     assert [c["condition"] for c in field["candidates"]] == ["package_script"]
+
+
+@pytest.mark.parametrize("files, argvs", [
+    ({"Dockerfile": "FROM node:20\nCMD PORT=8000 node server.js\n"}, [["node", "server.js"]]),
+    ({"Dockerfile": 'FROM node:20\nCMD ["PORT=8000", "node", "server.js"]\n'}, [["node", "server.js"]]),
+    ({"package.json": _pkg("NODE_ENV=production PORT=3000 node server.js")}, [["node", "server.js"]]),
+    ({"package.json": _pkg("NODE_ENV=production exec node server.js")}, [["node", "server.js"]]),
+    ({"Dockerfile": "FROM node:20\nCMD tini -- MODE=x node server.js\n"}, [["tini", "--", "node", "server.js"]]),
+    ({"Dockerfile": "FROM node:20\nCMD NODE_ENV=production npm start\n", "package.json": _pkg("node boot.js")}, [["node", "boot.js"]]),
+    ({"Dockerfile": 'FROM node:20\nCMD ["npm", "start"]\n', "package.json": _pkg("NODE_ENV=production node boot.js")}, [["node", "boot.js"]]),
+])
+def test_an_environment_assignment_is_never_part_of_a_confirmed_command(tmp_path, files, argvs):
+    field = _field(_repo(tmp_path, **files))
+    assert (field["status"], field["value"], field["reason"]) == ("candidate", None, "environment_assignment")
+    assert [c["argv"] for c in field["candidates"]] == argvs
+
+
+@pytest.mark.parametrize("text, line", [
+    ('{\n  "config": {"scripts": {\n    "start": "node wrong.js"}},\n  "scripts": {\n    "start": "node right.js"\n  }\n}\n', 5),
+    ('{\n  "scripts": {\n    "x": {"start": "node wrong.js"},\n    "start": "node right.js"\n  },\n  "start": "node wrong.js"\n}\n', 4),
+    ('{\n  "scripts": {"start": "node wrong.js"},\n  "scripts": {\n    "start": "node right.js"\n  }\n}\n', 4),
+    ('{\n  "description": "\\"scripts\\": {\\"start\\": 1}",\n  "scripts": {\n    "st\\u0061rt": "node right.js"\n  }\n}\n', 4),
+])
+def test_the_evidence_line_is_the_top_level_start_script(tmp_path, text, line):
+    field = _field(_repo(tmp_path, **{"package.json": text}))
+    assert field["value"]["argv"] == ["node", "right.js"]
+    assert field["evidence"] == [{"path": "package.json", "line_start": line, "line_end": line}]
+
+
+@pytest.mark.parametrize("body", [
+    'RUN <<-EOF\n EOF\n CMD ["node", "fake.js"]\n\tEOF\n',
+    'RUN <<EOF\n\tEOF\nCMD ["node", "fake.js"]\nEOF\n',
+    'RUN <<EOF\nEOF \nCMD ["node", "fake.js"]\nEOF\n',
+])
+def test_only_an_exact_terminator_closes_a_heredoc(tmp_path, body):
+    field = _field(_repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "server.js"]\n' + body))
+    assert field["value"]["argv"] == ["node", "server.js"]
+
+
+def test_tab_indented_terminator_closes_a_dash_heredoc(tmp_path):
+    text = 'FROM node:20\nRUN <<-EOF\n\techo hi\n\tEOF\nCMD ["node", "server.js"]\n'
+    assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
