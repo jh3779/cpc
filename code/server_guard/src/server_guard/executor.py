@@ -917,6 +917,21 @@ def _retry(intents: IntentLog, permit: Permit, audit: Any, *, claimed: bool) -> 
             _settle(intents, permit, audit, PermitState.ISSUED)
 
 
+def rollback_targets_match(cloud: Any, permit: Permit, plan_id: str, selected: tuple[str, ...]) -> bool:
+    """1-c의 실행 직전 읽기 검사. 검토 표 자체에는 삭제 실행 권한이 없다."""
+    if (permit.kind is not PermitKind.ROLLBACK_REVIEW or permit.action != "delete"
+            or permit.bound["plan_id"] != plan_id or sorted(selected) != sorted(permit.resource_ids)):
+        return False
+    try:
+        for rid in selected:
+            resource = cloud.get(rid)
+            if resource.id != rid or not resource.tags or resource.tags.get("provision-id") != plan_id:
+                return False
+    except CloudError:
+        return False
+    return True
+
+
 def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: Permit,
                     requester: str | None, alog: Any, **gate: Any) -> ExecResult:
     store = intents.permits
