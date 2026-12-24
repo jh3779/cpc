@@ -28,6 +28,7 @@
 | `stop_proof.py` | **서버의 백업이 멈춘 뒤에 뜬 것인지 증명**(D-099 ④): CPC가 스냅샷을 뜨기 직전에 붙인 태그(원본 서버·마지막 기동 시각)와 마지막 기동 뒤의 `StopInstances` 기록(CloudTrail)을 **둘 다** 요구한다. 읽지 못하면 보류. 서버 안에서 끈 경우·90일보다 오래전에 멈춘 서버는 기록이 없어 보류되고, 실제 AWS의 현재 정리 정책은 증명 태그와 서버 삭제를 허용하지 않는다(새 정책 필요, 실제 AWS ⬜) |
 | `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 운영 DB 연결 전 |
 | `recovery_store.py` | 복구 세대와 자원 묶음 선점 트랜잭션. 시험용 스키마와 운영 이전은 분리 |
+| `engine_state.py` | engine 모드의 선택형 영속 기록(감사·의도)과 `content` 복원 검사 연결(모의 포트). `SERVER_GUARD_WEB_STATE_DIR`·`SERVER_GUARD_WEB_RESTORE_CHECK` 설정이 있을 때만 |
 | `shared_claims.py` | 웹 정리 삭제 호출 앞의 공용 선점(`recovery_store` 연결), 처리 중 표, 복구 전환 명령. `SERVER_GUARD_CLAIM_*` 설정이 있을 때만 |
 | `safety_nets.py` | **삭제 안전망**(D-099 ⑤와 보호 존중): ⓪ **종료·중지·삭제 보호를 켠 자원은 보존**(`protection_hold` — 서버의 종료 보호·DB의 삭제 보호가 켜져 있거나 읽지 못하면 삭제 보류, 중지는 중지 보호가 켜진 것이 확인될 때만 거름, CPC는 보호를 켜지도 풀지도 않음) **삭제로 사라지는 볼륨의 안전망**: ① Recycle Bin이 **그 볼륨을 실제로 보관할 때만** 삭제 허용(규칙 종류 `EBS_VOLUME`·적용 중·리전/태그 범위·제외 태그가 볼륨과 맞아야 하고, 태그 수준은 모든 쌍이 맞을 때만, 값 없는 쌍·조회 실패는 보류) ② 백업을 뜬 뒤의 붙임·뗌 기록(`AttachVolume`·`DetachVolume`)이 있으면 보류 ③ 지운 뒤 남은 것 재검사(대상·함께 지워졌어야 할 볼륨·판정에 쓴 백업)를 감사 기록에 `clean`·`residual`·`unknown`으로 남긴다(삭제 결과는 바꾸지 않음). GCP 묶음은 끈다(AWS 개념) — 게이트뿐 아니라 파이프라인·LangGraph·MCP의 사전 보류도 같은 묶음(`profile`)을 따른다. 실제 AWS는 규칙 범위를 읽는 `rbin:GetRule`과 보호 설정을 읽는 `ec2:DescribeInstanceAttribute` 등 새 읽기 권한이 필요하고(CloudTrail 조회는 정리용 정책에 이미 있음) CloudTrail은 늦게 보일 수 있다(실제 AWS ⬜) |
 | `executor.py` | 의도 기록·재조회·멱등 중지·스냅샷 중복 방지·재시작 복구(`resume`). **로그 그룹 보존 기간 설정**(`retention_denial`·`execute_set_retention`) — 「기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정 — 설정 뒤에는 지금 남은 기록도 생긴 지 7일이 지나면 지워지고 백업은 없음(되돌릴 수 없음)」: 승인 일치(같은 요청 ID 재사용은 `approval_reused`)·범위 안 로그 그룹·현재 보존 기간 없음·`/aws/lambda/<함수>`의 함수가 살아 있는 함수 목록에 없음·모든 기록이 6일(7일 − 하루 여유) 이내일 때만, 요청 ID를 의도 기록에 선점(실제 실행은 즉시 저장되는 `DurableIntentLog`)한 뒤 7일을 한 번 쓰고 다시 읽어 확인한다(읽기 실패·확인 못 함은 보류, 쓰기 재시도 없음, 감사·의도 기록은 필수 인자). 재시작 때 남은 보존 기간 의도는 `resume`이 값만 읽어 확정한다. 남는 위험: 확인 직후 같은 이름의 함수가 다시 생겨 과거 시각의 기록을 넣는 경합. 시험 `tests/test_log_retention.py`·`tests/test_boto3_log_retention.py` |
@@ -228,6 +229,18 @@ python -m server_guard.web_session_guard clear-slots                        # �
 python -m server_guard.budget_wiring status            # 정산하지 못한 작업
 python -m server_guard.budget_wiring release --job <ID> # 공급자에서 확인한 뒤 처리 중 칸만 비운다(예약액은 남는다)
 ```
+
+**engine 모드의 영속 기록과 복원 검사(선택, 모의)** — 설정하지 않으면 지금처럼 메모리에만 둔다. 실제 AWS는 부르지 않는다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `SERVER_GUARD_WEB_STATE_DIR` | 감사 기록(계획마다 `audit-<해시>.jsonl`)·삭제/백업 의도 기록을 둘 폴더. 실제 AWS 모드의 기록 폴더와 **다른 폴더**여야 한다(섞여 있으면 어느 모드도 시작하지 않는다) |
+| `SERVER_GUARD_WEB_RESTORE_CHECK` | `content`면 삭제 게이트의 복원 검증기를 격리 복원 검사(`content_gate`, 모의 포트)로 바꾼다. 기록 폴더가 필요하다 |
+
+- 모의 세계는 서버를 다시 띄우면 처음 상태가 된다. 그래서 지난 실행의 삭제·백업 의도를 그 세계와 대조해 확정하지 **않는다**. 열린 의도가 남아 있으면 새 백업·승인을 거절한다(409). 모의 시험을 처음부터 다시 하려면 새 폴더를 지정한다. 실제 AWS 기록에는 이 방법을 쓰지 않는다.
+- 만든 뒤 중단된 복원 검사도 같은 이유로 열린 채 남고, 다시 만들지 않는다. 만들기 전에 끊긴 검사만 시작 때 닫는다.
+- 호출 상한 원장은 실제 UTC 날짜로 센다(하루 5건).
+- 원본 원장 대조(`content_gate.RestoreEvidence`)는 서비스에 그 원장이 없어 **연결하지 않았다** ⬜. 스냅샷 시각·기준값이 검사 뒤 바뀌면 보류하는 대조는 동작한다.
 
 ## 시나리오 커버리지 (기획서 6절)
 
