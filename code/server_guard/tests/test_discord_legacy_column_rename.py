@@ -153,19 +153,20 @@ def test_two_workers_opening_the_same_old_database_at_once_both_start(tmp_path):
             assert db.execute("SELECT creator_seq FROM notification_delivery").fetchall() == [(3,)]  # 행은 한 번만 옮겨졌다
 
 
-def test_inside_a_transaction_the_caller_holds_the_rename_joins_it_and_leaves_the_commit_to_the_caller(tmp_path):
+def test_inside_a_transaction_the_rename_is_refused_and_the_callers_transaction_is_left_alone(tmp_path):
     path = tmp_path / "joined.db"
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE t (a INTEGER, assignment INTEGER)")
     db = sqlite3.connect(path)
     try:
-        db.execute("BEGIN")
-        rename_legacy_column(db, "t", "assignment", "creator_seq")
-        assert db.in_transaction  # 스스로 확정하지 않았다
+        db.execute("BEGIN")  # 쓰기 잠금을 아직 잡지 않는 일반 트랜잭션: 합류하면 동시 보호가 사라지므로 거부한다
+        with pytest.raises(RuntimeError):
+            rename_legacy_column(db, "t", "assignment", "creator_seq")
+        assert db.in_transaction  # 호출한 쪽의 트랜잭션은 그대로다
         db.rollback()
     finally:
         db.close()
-    assert _columns(path, "t") == ["a", "assignment"]  # 호출한 쪽이 되돌리면 이름 변경도 되돌아간다
+    assert _columns(path, "t") == ["a", "assignment"]  # 이름은 바뀌지 않았다
 
 
 @pytest.mark.parametrize("table, old, new", [

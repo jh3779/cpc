@@ -117,24 +117,22 @@ def rename_legacy_column(db: sqlite3.Connection, table: str, old: str, new: str)
     The names are code constants, never user input; anything else is refused.
 
     Two workers may open the same old file at once, so the check and the rename run under one write lock
-    (BEGIN IMMEDIATE): the second worker waits, then sees the new name and does nothing. Called inside a
-    transaction the caller already holds, it joins that one.
+    (BEGIN IMMEDIATE): the second worker waits, then sees the new name and does nothing. A lazy transaction
+    the caller already holds would not hold that lock, so the call is refused inside any transaction.
     """
     if not (table.isidentifier() and old.isidentifier() and new.isidentifier()):
         raise ValueError("table and column names must be plain identifiers")
-    own = not db.in_transaction
-    if own:
-        db.execute("BEGIN IMMEDIATE")
+    if db.in_transaction:
+        raise RuntimeError("rename_legacy_column must be called outside a transaction")
+    db.execute("BEGIN IMMEDIATE")
     try:
         columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
         if old in columns and new not in columns:
             db.execute(f"ALTER TABLE {table} RENAME COLUMN {old} TO {new}")
     except BaseException:
-        if own:
-            db.rollback()
+        db.rollback()
         raise
-    if own:
-        db.commit()
+    db.commit()
 
 
 class DeliveryStore:
