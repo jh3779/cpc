@@ -99,3 +99,41 @@ def test_non_text_session_is_rejected():
     org = uuid4()
     with pytest.raises(ValueError, match="role session"):
         project_admin_event(dict(_internal_event(org), role_session_name={"nested": "private"}), org)
+
+
+@pytest.mark.parametrize("change", ["ok", "ambiguous", "left", "other", "old", "duplicate", "unknown",
+                                    "foreign_event", "rotated", "new_generation", "mismatch"])
+def test_authoritative_recovery_requires_one_current_target(change):
+    from dataclasses import replace
+    from server_guard.admin_recovery import AdminHead, AdminTarget, verify_admin_history
+
+    org, team, event_id = uuid4(), uuid4(), uuid4()
+    head = AdminHead(org, team, 1, event_id, 5)
+    event = dict(_internal_event(org), team_id=team, event_id=event_id, actor_org_id="service", ref="first")
+    events = [dict(event, subject_org_id=uuid4()), event, dict(event)]
+    if change == "duplicate":
+        events[-1].update(actor_id="member_other", ref="second")
+    if change == "foreign_event":
+        events = events[:1]
+    if change == "mismatch":
+        head = replace(head, event_id=uuid4())
+    candidate = AdminTarget(head, "target_member", True)
+    candidates = {
+        "ambiguous": [candidate, candidate], "left": [replace(candidate, active=False)],
+        "other": [replace(candidate, head=replace(head, org=uuid4()))],
+        "old": [replace(candidate, head=replace(head, membership_version=4))],
+        "unknown": [],
+    }.get(change, [candidate])
+    final = {"rotated": replace(head, membership_version=6), "new_generation": replace(head, generation=2)}.get(change, head)
+    heads = iter([head, final])
+
+    def run():
+        return verify_admin_history(events, org, team, read_head=lambda *_: next(heads),
+                                    source_ref=lambda e: e["ref"], resolve_targets=lambda *_: candidates)
+
+    if change == "ok":
+        assert run() == candidate
+        assert candidate.member != event["actor_id"] and candidate.member not in repr(candidate)
+    else:
+        with pytest.raises(ValueError):
+            run()
