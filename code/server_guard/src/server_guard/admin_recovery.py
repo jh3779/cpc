@@ -1,5 +1,6 @@
 """기관 관리자 변경의 조회 사본. 신원은 별도 검증된 복구 기록에서만 찾는다."""
 from dataclasses import dataclass
+import re
 from uuid import UUID
 
 
@@ -10,10 +11,36 @@ class AdminCopy:
     team_id: UUID
     generation: int
     operation: str
+    actor: str
+    actor_org_id: UUID | str
+
+
+@dataclass(frozen=True)
+class InternalAdminCopy(AdminCopy):
+    actor_id: UUID
+    role_session_name: str | None
+
+
+def _actor_fields(event, org):
+    actor = event.get("actor")
+    source = event.get("actor_org_id")
+    principal = event.get("actor_id")
+    if actor not in ("human", "agent", "rule", "llm", "policy", "bot"):
+        raise ValueError("invalid actor category")
+    if actor != "human":
+        if principal != "system" or source != "service":
+            raise ValueError("invalid system actor")
+    elif type(principal) is not UUID:
+        raise ValueError("invalid human actor")
+    if source == "service":
+        return actor, "service"
+    if type(source) is not UUID:
+        raise ValueError("invalid actor organization")
+    return actor, org if source == org else "external"
 
 
 def project_admin_event(event: dict, org: UUID) -> AdminCopy | None:
-    # D-134. details, 태그, 사람 식별자와 타 기관의 행위자 정보를 복사하지 않는다.
+    # D-129·D-134. 외부 사건의 주체는 종류와 소속 구분만, 내부는 검증된 주 행위자만 남긴다.
     if event.get("subject_org_id") != org or event.get("result") != "completed":
         return None
     if event.get("operation") not in ("admin_replaced", "admin_recovered"):
@@ -22,7 +49,14 @@ def project_admin_event(event: dict, org: UUID) -> AdminCopy | None:
         raise ValueError("invalid reference")
     if type(event.get("generation")) is not int or event["generation"] <= 0:
         raise ValueError("invalid generation")
-    return AdminCopy(event["event_id"], org, event["team_id"], event["generation"], event["operation"])
+    actor, source = _actor_fields(event, org)
+    fields = (event["event_id"], org, event["team_id"], event["generation"], event["operation"], actor, source)
+    if source != org:
+        return AdminCopy(*fields)
+    session = event.get("role_session_name")
+    if session is not None and (not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_+=,.@-]{2,64}", session)):
+        raise ValueError("invalid role session")
+    return InternalAdminCopy(*fields, event["actor_id"], session)
 
 
 def reconstruct_admin(rows, org, team, *, verified_generation, resolve_member):
