@@ -1,5 +1,7 @@
 """세션 가드를 실제 앱 바깥에 건 상태의 HTTP 시험(GitHub는 가짜, 클라우드는 모의)."""
+import asyncio
 import json
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -12,7 +14,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from server_guard import api, web_session_guard as wsg  # noqa: E402
 from server_guard.web_auth import SESSION_COOKIE  # noqa: E402
 from server_guard.web_worker_guard import WorkerGuard  # noqa: E402
-from test_web_auth import A, B, PUBLIC_URL, design, login, site  # noqa: E402,F401
+from test_web_auth import A, B, PUBLIC_URL, _env, design, login, site  # noqa: E402,F401
 
 WIDE = {name: {"requests": 100, "seconds": 60, "concurrent": 10, "body_bytes": 10_000_000} for name in ("login", "upload", "github", "approval")}
 
@@ -336,3 +338,127 @@ def test_the_setting_is_optional_and_checked(site, tmp_path):
     assert wsg.main(["clear-slots"], {}) == 2
     assert wsg.main(["revoke", "--member", "101"], {wsg.ENV_DB: path}) == 2      # 로그인 설정 없이는 회수하지 않는다
     assert wsg.main(["clear-slots"], {wsg.ENV_DB: path}) == 0
+
+
+def test_the_operator_command_revokes_a_member(guarded, site, tmp_path, capsys):
+    gh, build = guarded
+    client, guard, _ = build()
+    a = client()
+    login(a, gh, A)
+    env = {**_env(site[1]), wsg.ENV_DB: guard.path}
+    assert wsg.main(["revoke", "--member", str(A[0])], env) == 0, capsys.readouterr().err
+    assert guard.epoch(A[0]) == 1 and a.get("/api/history").status_code == 401
+
+
+def test_the_operator_command_says_when_work_is_still_running(guarded, site, monkeypatch, capsys):
+    _, build = guarded
+    _, guard, _ = build()
+    monkeypatch.setattr(wsg, "DRAIN_SECONDS", 0.2)
+    env = {**_env(site[1]), wsg.ENV_DB: guard.path}
+    with wsg._operations(guard.path, A[0], 0):
+        assert wsg.main(["revoke", "--member", str(A[0])], env) == 3
+    assert guard.epoch(A[0]) == 1 and "실행 중" in capsys.readouterr().err
+
+
+def _call(app, token, messages, *, body_path="/api/agent/interpret"):
+    """본문을 원하는 속도로 주는 ASGI 호출. messages는 receive가 차례로 돌려줄 값(코루틴 함수 가능)."""
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+             "path": body_path, "raw_path": body_path.encode(), "root_path": "", "query_string": b"",
+             "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80),
+             "headers": [(b"host", b"127.0.0.1"), (b"origin", PUBLIC_URL.encode()), (b"content-type", b"application/json"),
+                         (b"cookie", f"{SESSION_COOKIE}={token}".encode())]}
+    sent, queue = [], list(messages)
+
+    async def receive():
+        item = queue.pop(0) if queue else {"type": "http.disconnect"}
+        return await item() if callable(item) else item
+
+    async def send(message):
+        sent.append(message)
+    return app(scope, receive, send), sent
+
+
+def _signed_in(build, gh):
+    client, guard, _ = build()
+    a = client()
+    login(a, gh, A)
+    return a.app, a.cookies.get(SESSION_COOKIE), guard
+
+
+def test_a_slow_request_body_does_not_hold_up_the_revocation(guarded, monkeypatch):
+    gh, build = guarded
+    app, token, guard = _signed_in(build, gh)
+    seen = []
+    monkeypatch.setattr(api.app.state.natural_language_service, "interpret", lambda *args, **kwargs: seen.append(args))
+
+    async def scenario():
+        finish = asyncio.Event()
+
+        async def later():
+            await finish.wait()
+            return {"type": "http.request", "body": b'text": "x"}', "more_body": False}
+        call, sent = _call(app, token, [{"type": "http.request", "body": b'{"', "more_body": True}, later])
+        task = asyncio.create_task(call)
+        await asyncio.sleep(0.3)
+        await asyncio.wait_for(asyncio.to_thread(wsg.revoke, guard, A[0], lambda _member: None), 5)
+        finish.set()
+        await asyncio.wait_for(task, 5)
+        return sent
+    sent = asyncio.run(scenario())
+    assert sent[0]["status"] == 403 and seen == []
+
+
+@pytest.mark.parametrize("case, status", [("over", 413), ("declared", 413), ("never", 503)])
+def test_the_body_is_bounded_in_size_and_time(guarded, monkeypatch, case, status):
+    gh, build = guarded
+    app, token, guard = _signed_in(build, gh)
+    monkeypatch.setattr(wsg, "BODY_BYTES", 16)
+    monkeypatch.setattr(wsg, "BODY_SECONDS", 0.3)
+    seen = []
+    monkeypatch.setattr(api.app.state.natural_language_service, "interpret", lambda *args, **kwargs: seen.append(args))
+
+    async def never():
+        await asyncio.sleep(30)
+    messages = {"over": [{"type": "http.request", "body": b"x" * 10, "more_body": True},
+                         {"type": "http.request", "body": b"x" * 10, "more_body": False}],
+                "declared": [], "never": [never]}[case]
+    call, sent = _call(app, token, messages)
+    if case == "declared":
+        call.close()
+        real_call, sent = _call(app, token, [never])
+        real_call.close()
+        a = TestClient(app, base_url="http://127.0.0.1", headers={"Origin": PUBLIC_URL}, raise_server_exceptions=False)
+        response = a.post("/api/agent/interpret", content=b"x" * 100, headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert response.status_code == 413
+    else:
+        asyncio.run(asyncio.wait_for(call, 5))
+        assert sent[0]["status"] == status
+    assert seen == []
+    with wsg._operations(guard.path, A[0], 0, drain=True):          # 잠금이 남지 않았다
+        pass
+
+
+def test_a_client_that_does_not_read_cannot_hold_the_publication(guarded, monkeypatch):
+    gh, build = guarded
+    app, token, guard = _signed_in(build, gh)
+    monkeypatch.setattr(wsg, "SEND_SECONDS", 0.3)
+
+    async def scenario():
+        scope_call, _ = _call(app, token, [])
+        scope_call.close()
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def stuck(message):
+            await asyncio.sleep(30)
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+                 "path": "/api/history", "raw_path": b"/api/history", "root_path": "", "query_string": b"",
+                 "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80),
+                 "headers": [(b"host", b"127.0.0.1"), (b"cookie", f"{SESSION_COOKIE}={token}".encode())]}
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(app(scope, receive, stuck), 10)
+    started = time.monotonic()
+    asyncio.run(scenario())
+    assert time.monotonic() - started < 5
+    wsg.revoke(guard, A[0], lambda _member: None)
