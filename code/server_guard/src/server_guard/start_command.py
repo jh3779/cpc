@@ -32,7 +32,11 @@ _FOLLOWED_STARTS = (["npm", "start"], ["npm", "run", "start"], ["yarn", "start"]
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
 _HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
-_SECRET_NAME = re.compile(r"(secret|token|passw|pwd|api[_-]?key|access[_-]?key|credential|authorization|private[_-]?key)", re.I)
+# 인자·설정의 이름에 이 조각이 있으면 비밀값이 뒤따른다고 본다. 짧은 조각(pass·auth·key)은 뒤에(key는 앞에도) 글자가 없을 때만.
+SECRET_NAME_PATTERN = (r"(?:secret|token|passw|passphrase|pwd|api[_-]?key|access[_-]?key|credential|authorization|private[_-]?key"
+                       r"|pass(?![a-z])|auth(?![a-z])|(?<![a-z])key(?![a-z]))")
+_SECRET_NAME = re.compile(SECRET_NAME_PATTERN, re.I)
+_AUTH_SCHEME = re.compile(r"(?i)^\s*(bearer|basic)\s+\S")
 _SECRET_SEPARATOR = re.compile(r"[=:]")
 _URL_PASSWORD = re.compile(r"(://[^/\s:@]*:)\S+(@)")             # 비밀번호 속 `@`까지 가리려고 마지막 `@`까지 잡는다
 
@@ -211,8 +215,8 @@ def _expects_value(token: str) -> bool:
     name = _SECRET_NAME.search(token)
     if not name or not token.startswith("-"):
         return False
-    separator = _SECRET_SEPARATOR.search(token, name.end())
-    return separator is None or separator.end() == len(token)
+    separator = token.find("=", name.end())                 # `:`는 이름의 일부일 수 있다(`--Secrets:ApiKey`)
+    return separator < 0 or separator == len(token) - 1
 
 
 def _mask(argv: list[str]) -> list[str]:
@@ -222,7 +226,7 @@ def _mask(argv: list[str]) -> list[str]:
     for token in argv:
         if hide_next:                                           # 값이 `-`로 시작해도 가린다
             masked.append("***")
-        elif SECRET_VALUE.search(token):
+        elif SECRET_VALUE.search(token) or _AUTH_SCHEME.match(token):
             masked.append("***")
         else:
             shown = _URL_PASSWORD.sub(r"\1***\2", token)

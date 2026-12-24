@@ -238,3 +238,25 @@ def test_a_service_root_that_is_a_link_is_refused(tmp_path):
 def test_secret_values_next_to_or_before_the_name_are_masked(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
     assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))
+
+
+@pytest.mark.parametrize("argv", [
+    ["dotnet", "a.dll", "--Secrets:ApiKey", "abc123secretvalue"],
+    ["dotnet", "a.dll", "--Credentials:Password", "abc123secretvalue"],
+    ["node", "s.js", "--pass", "abc123secretvalue"],
+    ["node", "s.js", "--requirepass", "abc123secretvalue"],
+    ["node", "s.js", "--auth", "abc123secretvalue"],
+    ["node", "s.js", "--key=abc123secretvalue"],
+    ["node", "s.js", "-H", "Authorization", "Bearer abc123secretvalue"],
+    ["node", "s.js", "REDIS_PASS=abc123secretvalue"],
+])
+def test_more_secret_argument_shapes_are_masked(tmp_path, argv):
+    root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
+    assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))
+
+
+@pytest.mark.parametrize("argv", [["node", "src/passthrough.js"], ["node", "keyboard.js", "--monkey", "1"],
+                                  ["node", "author.js", "--passive", "yes"]])
+def test_words_that_only_contain_a_secret_fragment_are_kept(tmp_path, argv):
+    root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
+    assert _field(root)["value"]["argv"] == argv
