@@ -111,3 +111,52 @@ def test_disjoint_requests_persist_independently(tmp_path):
     rows = [ROWS[0], Record(2, "right", "approved", ("vol:c",))]
     gate = db.restore(7, rows, **OK)
     assert all(gate.claim(7, row.request_id, db.persist) for row in rows)
+
+
+def test_freeze_precedes_external_publication_and_drains_claims(tmp_path):
+    path = tmp_path / "claims"
+    db = store(path)
+    db.initialize_test_schema()
+    old = db.restore(7, ROWS, **OK)
+    assert not db.freeze_for_cutover(6, 2)
+    assert db.freeze_for_cutover(7, 2)
+    assert not db.freeze_for_cutover(7, 2)
+    assert not old.claim(7, "left", db.persist)
+    new = store(path, lambda: (8, 2))
+    gate = new.restore(8, ROWS, **OK)
+    assert not db.freeze_for_cutover(7, 2)
+    assert gate.claim(8, "right", new.persist)
+
+
+def test_authority_rotates_between_last_check_and_commit(tmp_path):
+    from threading import Event, Thread
+
+    path = tmp_path / "claims"
+    db = store(path)
+    db.initialize_test_schema()
+    old = db.restore(7, ROWS, **OK)
+    committing, changed = Event(), Event()
+
+    class Delayed(sqlite3.Connection):
+        def commit(self):
+            committing.set()
+            assert changed.wait(5)
+            super().commit()
+
+    def publish():
+        assert committing.wait(5)
+        changed.set()
+
+    racing = RecoveryStore(lambda: sqlite3.connect(path, factory=Delayed), "test-scope",
+                           dialect="sqlite", verified_head=lambda: (8 if changed.is_set() else 7, 2))
+    worker = Thread(target=publish)
+    worker.start()
+    assert not old.claim(7, "left", racing.persist)
+    worker.join(6)
+    assert changed.is_set() and not worker.is_alive()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT count(*) FROM guard_claim").fetchone() == (2,)
+    assert not old.claim(7, "right", db.persist)
+    new = store(path, lambda: (8, 2))
+    gate = new.restore(8, ROWS, **OK)
+    assert not gate.claim(8, "right", new.persist)
