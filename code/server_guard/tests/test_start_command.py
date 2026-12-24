@@ -372,3 +372,31 @@ def test_only_an_exact_terminator_closes_a_heredoc(tmp_path, body):
 def test_tab_indented_terminator_closes_a_dash_heredoc(tmp_path):
     text = 'FROM node:20\nRUN <<-EOF\n\techo hi\n\tEOF\nCMD ["node", "server.js"]\n'
     assert _field(_repo(tmp_path, Dockerfile=text))["value"]["argv"] == ["node", "server.js"]
+
+
+# ---- 셸 명령은 「대입 → exec(선택) → 프로그램」 순서만 받는다 ----
+@pytest.mark.parametrize("command", [
+    "exec MODE=x node server.js", "MODE=x exec Y=1 node server.js", "exec exec node server.js", "MODE=x exec",
+    "cd app", ". ./env.cfg", "source env.cfg", "export A=1", "umask 022", "! node server.js", "time node server.js",
+    "command node server.js", "(node server.js)", "node ~/server.js",
+])
+@pytest.mark.parametrize("where", ["dockerfile", "package_script"])
+def test_a_shell_word_that_is_not_the_program_is_never_reported_as_the_command(tmp_path, command, where):
+    files = {"Dockerfile": f"FROM node:20\nCMD {command}\n"} if where == "dockerfile" else {"package.json": _pkg(command)}
+    field = _field(_repo(tmp_path, **files))
+    assert (field["status"], field["value"], field["candidates"]) == ("unknown", None, [])
+
+
+@pytest.mark.parametrize("command", ['["exec", "node", "server.js"]', '["tini", "--", "exec", "node", "server.js"]'])
+def test_exec_is_not_a_program_in_the_array_form(tmp_path, command):
+    field = _field(_repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {command}\n"))
+    assert (field["status"], field["candidates"]) == ("unknown", [])
+
+
+@pytest.mark.parametrize("files", [
+    {"Dockerfile": "FROM node:20\nCMD exec node server.js\n"},
+    {"package.json": _pkg("exec node server.js")},
+])
+def test_a_leading_exec_is_still_dropped(tmp_path, files):
+    field = _field(_repo(tmp_path, **files))
+    assert (field["status"], field["value"]["argv"]) == ("confirmed", ["node", "server.js"])
