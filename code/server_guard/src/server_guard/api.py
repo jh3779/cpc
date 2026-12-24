@@ -637,6 +637,8 @@ class OpsStatusOut(BaseModel):
 def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
     if not _OPS_PLAN_ID.fullmatch(plan_id):
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    if AUTH.enabled and plan_id == "ops-view":
+        raise HTTPException(404, "이 계정의 계획이 아니에요.")
     _own(request, plan_id)
     try:
         report = BACKEND.ops_report(plan_id)
@@ -1129,9 +1131,7 @@ def cleanup_approval(plan_id: str, request: Request, context: str = "initial") -
 
 class CleanupApprovalAction(BaseModel):
     action: str  # "approve" | "hold" | "resume"
-    # 사람이 "삭제 대상과 남는 백업을 확인했어요" 체크박스를 눌렀는지. 화면은 버튼을 비활성화해서 막지만,
-    # 그건 이 클라이언트 하나만의 방어선이라 서버도 같은 조건을 다시 검사한다(Deploy의 feeConfirmed와 같다) —
-    # 체크 없이 삭제를 승인하는 요청은 어떤 경로로 오든 거부한다.
+    # 로그인 없는 로컬 경로도 확인란을 서버에서 검사한다. 확인란은 요청별 재인증 증거가 아니다.
     checked: bool = False
     expected_mode: str | None = None       # 승인(approve)일 때: 화면이 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수)
     server_instance: str | None = None
@@ -1149,6 +1149,8 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, request: R
     _own(request, plan_id)
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
+    if AUTH.enabled and req.action != "hold":
+        raise HTTPException(403, "요청별 재인증이 필요해요. 현재 로그인한 웹에서는 보류만 할 수 있어요.")
     if req.action == "approve" and not req.checked:
         raise HTTPException(400, "삭제 대상과 남는 백업을 확인했다는 체크 없이는 승인할 수 없어요.")
     if req.action == "approve":
@@ -1495,6 +1497,8 @@ def _ops_plan(request: Request, plan_id: str) -> None:
     계획을 통과한 뒤 그 계획 안에서 대상이 아닌 자원 ID는 백엔드가 409로 답한다 — 계획 소유 거절과 섞지 않는다."""
     if not _OPS_PLAN_ID.fullmatch(plan_id):
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    if plan_id == "ops-view":
+        raise HTTPException(404, "이 계정의 계획이 아니에요.")
     _own(request, plan_id)
 
 

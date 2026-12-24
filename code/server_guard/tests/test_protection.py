@@ -345,3 +345,14 @@ def test_a_delete_whose_refusal_cannot_be_confirmed_is_unknown_and_keeps_the_cla
     assert res.status == "UNKNOWN"
     assert intents.claim(approval.request_id, "delete", iid, None) is False        # 호출이 어떻게 됐는지 모르므로 선점을 풀지 않는다
     assert [e["event"] for e in audit.entries if e["event"] in ("unknown", "executed")] == ["unknown"]
+
+
+def test_ops_stop_final_recheck_requires_the_selected_plan():
+    w = World()
+    iid = w.fake.add_instance(tags={"env": "test", "provision-id": "plan-b"}, last_activity_ago=timedelta(days=2))
+    result = stop_denial(w.cloud, resource_id=iid, approver="owner", approvers=frozenset({"owner"}),
+                         req_resource_id=iid, req_action="stop", issued_at=w.clock.now(),
+                         expires_at=w.clock.now() + timedelta(hours=1), now=w.clock.now(),
+                         expected_plan_id="plan-a")
+    assert result == "out_of_scope"
+    assert w.cloud.calls.get("stop", 0) == 0
