@@ -1,4 +1,5 @@
 """웹 정리 실행 앞의 공용 선점. 기본은 SQLite, SERVER_GUARD_TEST_MYSQL_URL(전용 시험 MySQL의 관리 계정)이 있으면 MySQL도 돈다."""
+import hashlib
 import json
 import os
 import socket
@@ -219,7 +220,13 @@ def test_mysql_needs_an_explicit_transport_choice():
     assert sc.connector("mysql://u:p@localhost:1/d?ssl=disabled", 1)[1] == "mysql"
 
 
-@pytest.mark.parametrize("resource", ["vol-7", "engine/vol-7", "aws/ap-northeast-2/vol-7", "p1/vol-7", "engine/p1/"])
+_DIGEST = hashlib.sha256(b"engine/p1/vol-7").hexdigest()
+
+
+@pytest.mark.parametrize("resource", ["vol-7", "engine/vol-7", "aws/ap-northeast-2/vol-7", "p1/vol-7", "engine/p1/",
+                                      "sha256:" + hashlib.sha256(b"vol-7").hexdigest(),          # 자원 ID만 해시
+                                      "sha256:" + hashlib.sha256(b"aws/r/vol-7").hexdigest(),     # 다른 이름공간의 해시
+                                      "sha256:" + _DIGEST])                                       # 원문을 확인할 수 없다
 def test_a_ledger_resource_outside_the_stated_namespace_keeps_the_store_closed(env, resource):
     claims = _frozen(env)
     _head(env, 2, 2)

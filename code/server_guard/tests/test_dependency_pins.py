@@ -99,9 +99,16 @@ def _installed(name: str) -> str | None:
         return None
 
 
+def test_a_different_installed_mysql_driver_is_reported(monkeypatch):
+    real = _installed
+    monkeypatch.setitem(globals(), "_installed", lambda name: "0.0" if name.lower() == "pymysql" else real(name))
+    with pytest.raises(AssertionError, match="(?i)pymysql"):
+        test_the_running_environment_has_the_pinned_versions()
+
+
 def test_the_running_environment_has_the_pinned_versions():
-    """시험을 돌리는 환경이 고정 버전과 다르면 실패한다 — dev 묶음은 반드시, sdk 묶음은 설치된 것만(없으면 해당 시험이 건너뛰어진다)."""
+    """시험을 돌리는 환경이 고정 버전과 다르면 실패한다 — dev 묶음은 반드시, sdk·mysql 묶음은 설치된 것만(없으면 해당 시험이 건너뛰어진다)."""
     wrong = [f"{n}: 설치 {_installed(n)} ≠ 고정 {v}" for n, (_, v) in _group("dev").items() if _installed(n) != v]
-    wrong += [f"{n}: 설치 {_installed(n)} ≠ 고정 {v}" for n, (_, v) in _group("sdk").items()
+    wrong += [f"{n}: 설치 {_installed(n)} ≠ 고정 {v}" for group in ("sdk", "mysql") for n, (_, v) in _group(group).items()
               if _installed(n) is not None and _installed(n) != v]
     assert not wrong, "시험 환경이 고정 버전과 다르다 — `uv sync --locked`(또는 pip install -r requirements*.txt) 뒤 다시 돌린다:\n" + "\n".join(wrong)

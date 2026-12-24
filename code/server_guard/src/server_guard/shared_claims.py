@@ -30,7 +30,6 @@ _LOOPBACK = ("127.0.0.1", "::1", "localhost")
 _NOTHING_HAPPENED = (AccessDenied, NotPermitted, ResourceInUse)   # executor가 「아무 일도 없었다」로 보는 거부와 같은 집합
 _log = logging.getLogger(__name__)
 _NAMESPACE = re.compile(r"engine|aws/[a-z]{2}(?:-[a-z]+)+-[0-9]")
-_HASHED = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 class ClaimConfigError(Exception):
@@ -49,9 +48,10 @@ def resource_key(namespace, resource_id):
 
 
 def _in_namespace(resource, namespaces):
-    """원장의 자원이 삭제 선점과 같은 키 모양인가: `engine/<계획>/<자원>`·`aws/<리전>/<자원>`(긴 이름은 해시)."""
-    if _HASHED.fullmatch(resource):
-        return True
+    """원장의 자원이 삭제 선점과 같은 키 모양인가: `engine/<계획>/<자원>`·`aws/<리전>/<자원>`.
+
+    원장에는 **원문**만 받는다. 해시는 어느 자원·이름공간에서 만들었는지 확인할 수 없어 거부한다(저장할 때 줄인다).
+    """
     for namespace in namespaces:
         if resource.startswith(namespace + "/"):
             rest = resource[len(namespace) + 1:]

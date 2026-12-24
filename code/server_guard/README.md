@@ -176,7 +176,7 @@ python -m server_guard.shared_claims restore --generation 1 --events events.json
 python -m server_guard.shared_claims status    # 세대·점유 수·처리 중 행
 ```
 
-원장(`--events`)의 자원은 선점과 같은 키로 적는다: `engine/<계획 ID>/<자원 ID>` 또는 `aws/<리전>/<자원 ID>`. `--namespace`(`engine` 또는 `aws/<리전>`, 여러 번)로 준 접두어에 속하지 않는 자원이 하나라도 있으면 거부한다.
+원장(`--events`)의 자원은 선점과 같은 키로 적는다: `engine/<계획 ID>/<자원 ID>` 또는 `aws/<리전>/<자원 ID>`. `--namespace`(`engine` 또는 `aws/<리전>`, 여러 번)로 준 접두어에 속하지 않는 자원이 하나라도 있으면 거부한다. 긴 이름도 원문으로 적는다 — 해시(`sha256:…`)는 어느 자원인지 확인할 수 없어 받지 않는다.
 
 **운영 MySQL의 표**는 D-131 담당(데이터 접근 층·이전)이 만든다. 필요한 모양(제안, 모두 InnoDB):
 
