@@ -260,3 +260,22 @@ def test_more_secret_argument_shapes_are_masked(tmp_path, argv):
 def test_words_that_only_contain_a_secret_fragment_are_kept(tmp_path, argv):
     root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
     assert _field(root)["value"]["argv"] == argv
+
+
+@pytest.mark.parametrize("argv", [
+    ["node", "s.js", "--encryptionKey", "abc123secretvalue"],
+    ["node", "s.js", "--signingKey=abc123secretvalue"],
+    ["node", "s.js", "--authKey", "abc123secretvalue"],
+    ["node", "s.js", "AccountKey=abc123secretvalue"],
+    ["node", "s.js", "--header=Bearer abc123secretvalue"],
+    ["node", "s.js", "-H", "X: Basic abc123secretvalue"],
+    ["node", "s.js", "Bearer", "abc123secretvalue"],
+    ["node", "s.js", "-H", "Authorization", "abc123secretvalue"],
+    ["node", "s.js", "-H", "Authorization:", "Bearer", "abc123secretvalue"],
+    ["node", "s.js", "--url=https://abc123secretvalue@example.test/x"],
+    ["node", "s.js", "--url=https://example.test/x?sig=abc123secretvalue"],
+    ["node", "s.js", "--session-cookie", "abc123secretvalue"],
+])
+def test_secret_shapes_in_names_headers_and_urls_are_masked(tmp_path, argv):
+    root = _repo(tmp_path, Dockerfile=f"FROM node:20\nCMD {json.dumps(argv)}\n")
+    assert "abc123secretvalue" not in json.dumps(analyze_start_command(root))

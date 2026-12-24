@@ -32,13 +32,18 @@ _FOLLOWED_STARTS = (["npm", "start"], ["npm", "run", "start"], ["yarn", "start"]
 _INIT_WRAPPERS = frozenset({"tini", "dumb-init"})
 _SHELL_OPERATORS = re.compile(r"&|\||;|<|>|\$|`|\*|\n|(?:^|\s)#")
 _HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
-# 인자·설정의 이름에 이 조각이 있으면 비밀값이 뒤따른다고 본다. 짧은 조각(pass·auth·key)은 뒤에(key는 앞에도) 글자가 없을 때만.
-SECRET_NAME_PATTERN = (r"(?:secret|token|passw|passphrase|pwd|api[_-]?key|access[_-]?key|credential|authorization|private[_-]?key"
-                       r"|pass(?![a-z])|auth(?![a-z])|(?<![a-z])key(?![a-z]))")
-_SECRET_NAME = re.compile(SECRET_NAME_PATTERN, re.I)
-_AUTH_SCHEME = re.compile(r"(?i)^\s*(bearer|basic)\s+\S")
+# 인자·설정의 이름에 이 조각이 있으면 비밀값이 뒤따른다고 본다. 긴 조각은 어디에 있어도, 짧은 조각(pass·auth·key·sig)은
+# 단어의 시작(`--key`, `KEY=`)이나 낙타 표기의 새 단어(`signingKey`)일 때만 — `monkey`·`keyboard`·`author`는 건드리지 않는다.
+SECRET_NAME_PATTERN = (r"(?:(?i:secret|token|passw|passphrase|pwd|api[_-]?key|access[_-]?key|account[_-]?key|credential|requirepass|masterauth"
+                       r"|authorization|private[_-]?key|signature|cookie)"
+                       r"|(?<![A-Za-z])(?i:pass|auth|key|sig)(?![a-z])"
+                       r"|(?<=[a-z0-9])(?:Key|Pass|Auth|Sig)(?![a-z]))")
+_SECRET_NAME = re.compile(SECRET_NAME_PATTERN)
+_AUTH_SCHEME = re.compile(r"(?i)(?:^|[\s=:\"'])(?:bearer|basic)\s+\S")
+_VALUE_FOLLOWS = re.compile(r"(?i)\s*[\"']?(?:bearer|basic|(?:proxy-)?authorization)[\"']?\s*:?\s*")
 _SECRET_SEPARATOR = re.compile(r"[=:]")
 _URL_PASSWORD = re.compile(r"(://[^/\s:@]*:)\S+(@)")             # 비밀번호 속 `@`까지 가리려고 마지막 `@`까지 잡는다
+_URL_USER = re.compile(r"(://)[^/\s:@]+(@)")                        # `https://<토큰>@host`
 
 
 @dataclass(frozen=True)
@@ -211,25 +216,32 @@ def _package_script(root: Path, errors: list[dict[str, Any]]) -> _Found | None:
 
 
 def _expects_value(token: str) -> bool:
-    """비밀 이름의 플래그라서 값이 다음 인자에 오는지(`--password`·`--Jwt:Secret`·`--password=`)."""
+    """값이 다음 인자에 오는 모양인지: 비밀 이름의 플래그(`--password`·`--Jwt:Secret`), `이름=`·`이름:`, `Bearer`·`Authorization`."""
+    if _VALUE_FOLLOWS.fullmatch(token):
+        return True
     name = _SECRET_NAME.search(token)
-    if not name or not token.startswith("-"):
+    if not name:
         return False
-    separator = token.find("=", name.end())                 # `:`는 이름의 일부일 수 있다(`--Secrets:ApiKey`)
-    return separator < 0 or separator == len(token) - 1
+    if token.endswith(("=", ":")):
+        return True
+    return token.startswith("-") and "=" not in token[name.end():]      # `:`는 이름의 일부일 수 있다
 
 
 def _mask(argv: list[str]) -> list[str]:
-    """비밀값 모양이거나 비밀 이름과 함께 있는 값을 가린다. 이름은 인자 어디에 있어도 본다(URL 질의·연결 문자열·헤더)."""
+    """비밀값 모양이거나 비밀 이름과 함께 있는 값을 가린다. 이름은 인자 어디에 있어도 본다(URL 질의·연결 문자열·헤더).
+
+    이름과 모양으로 어림하는 것이라 모든 비밀값을 잡지는 못한다. 이름이 드러나지 않는 값(`-p <값>` 같은 한 글자 옵션,
+    위치 인자)은 그대로 남으므로 결과 기록은 비밀값이 없는 저장소를 전제로 다룬다.
+    """
     masked: list[str] = []
     hide_next = False
     for token in argv:
         if hide_next:                                           # 값이 `-`로 시작해도 가린다
             masked.append("***")
-        elif SECRET_VALUE.search(token) or _AUTH_SCHEME.match(token):
+        elif SECRET_VALUE.search(token) or _AUTH_SCHEME.search(token):
             masked.append("***")
         else:
-            shown = _URL_PASSWORD.sub(r"\1***\2", token)
+            shown = _URL_USER.sub(r"\1***\2", _URL_PASSWORD.sub(r"\1***\2", token))
             name = _SECRET_NAME.search(shown)
             if name:
                 separator = _SECRET_SEPARATOR.search(shown, name.end())
