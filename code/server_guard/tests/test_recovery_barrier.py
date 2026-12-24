@@ -83,3 +83,47 @@ def test_ambiguous_claim_requires_a_fresh_generation_before_reconciliation():
     assert not restore(b, g, rows, 1)
     assert restore(b, b.freeze(10), rows + [Record(2, "r", "unknown")])
     assert not b.claim(10, "r", lambda *_: pytest.fail())
+
+
+def test_distinct_barriers_share_an_atomic_durable_resource_claim(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from threading import Barrier
+
+    path = tmp_path / "claims.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            CREATE TABLE epoch(value INTEGER);
+            INSERT INTO epoch VALUES(7);
+            CREATE TABLE claims(resource TEXT PRIMARY KEY, request TEXT NOT NULL);
+        """)
+    contenders = Barrier(2, timeout=10)
+
+    def persist(generation, request, targets):
+        with closing(sqlite3.connect(path)) as db:
+            contenders.wait()
+            try:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if db.execute("SELECT value FROM epoch").fetchone() != (generation,):
+                        return False
+                    db.executemany("INSERT INTO claims VALUES(?,?)", [(key, request) for key in targets])
+            except sqlite3.IntegrityError:
+                return False
+        return True
+
+    rows = [Record(1, "one", "approved", ("a", "shared")), Record(2, "two", "approved", ("b", "shared"))]
+
+    def compete(row):
+        barrier = RecoveryBarrier()
+        generation = barrier.freeze(7)
+        assert restore(barrier, generation, rows)
+        return barrier.claim(generation, row.request_id, persist)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(compete, rows))
+    assert sum(results) == 1 and not contenders.broken
+    winner = rows[results.index(True)]
+    with closing(sqlite3.connect(path)) as db:
+        assert set(db.execute("SELECT resource,request FROM claims")) == {
+            (key, winner.request_id) for key in winner.resource_ids}

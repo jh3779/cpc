@@ -92,3 +92,18 @@ class RecoveryBarrier:
             except Exception:
                 self._ready = False
                 return False
+
+
+def cutover_notifications(source, target, *, verify_history) -> bool:
+    """서로 잠금을 공유하지 않는 알림 저장소의 단방향 전환 계약.
+
+    freeze는 기존 선점을 막는 영속 변경이다. 반환 뒤 원본을 다시 열지 않는다.
+    임대가 모두 종료되면 불변인 최종 행을 읽고 검증한다. 대상은 빈 비활성
+    저장소에 복사와 활성화를 한 트랜잭션으로 적용해야 한다.
+    """
+    if source.freeze() is not True:
+        return False
+    rows = source.drained_snapshot()
+    if rows is None or verify_history(rows) is not True:
+        return False
+    return target.install_and_enable(rows) is True
