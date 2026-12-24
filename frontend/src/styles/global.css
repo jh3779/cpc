@@ -37,4 +37,57 @@
 
   --radius-control: 9px;
   --radius-panel: 18px;
+
+  /* max-desktop: 850px 이하 */
+  --breakpoint-desktop: 53.1875rem;
+
+  --animate-rise: rise 0.58s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+  --animate-rise-fast: rise 0.48s ease-out both;
+  --animate-fill: fill 0.8s 0.2s both;
+  --animate-flow: flow 1.2s linear 3;
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(34px);
+    }
+  }
+
+  @keyframes fill {
+    from {
+      width: 0;
+    }
+  }
+
+  @keyframes flow {
+    to {
+      stroke-dashoffset: -45;
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+
+  body {
+    @apply bg-canvas text-sm text-ink;
+    letter-spacing: -0.25px;
+    word-break: keep-all;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
 }

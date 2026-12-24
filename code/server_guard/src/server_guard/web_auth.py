@@ -353,3 +353,18 @@ class WebAuth:
     def owns(self, user: User, plan_id: str) -> bool:
         row = self._run(lambda db: db.execute("SELECT github_id FROM plan_owners WHERE plan_id = ?", (plan_id,)).fetchone())
         return row is not None and row[0] == user.github_id
+
+
+def restrict_demo_tools(env: Mapping[str, str] | None = None) -> bool:
+    """로그인 없는 로컬 환경에서만 시연용 도구를 허용한다."""
+    env = os.environ if env is None else env
+    if env.get(ENV_AUTH, "").strip():
+        return True
+    raw = env.get(ENV_PUBLIC_URL, "").strip()
+    if not raw:
+        return False
+    try:
+        origin = normalise_public_origin(raw.rstrip("/"))
+    except AuthConfigError:
+        return True
+    return urllib.parse.urlsplit(origin).hostname not in LOCAL_HOSTS

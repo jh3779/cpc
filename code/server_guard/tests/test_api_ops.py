@@ -32,7 +32,7 @@ def test_the_mock_mode_has_no_operations_view_and_says_so(monkeypatch):
 def test_the_engine_mode_lists_only_test_tagged_resources_and_invents_nothing(monkeypatch):
     body = client(monkeypatch).get("/api/ops/status", params={"plan_id": "plan-demo"}).json()
     assert body["mode"] == "engine" and body["label"] == wb.MODE_LABELS["engine"] and body["scope"] == "env=test"
-    assert {i["kind"] for i in body["items"]} >= {"instance", "volume"} and body["out_of_scope"] >= 1        # env=prod 볼륨은 목록에 없고 개수만
+    assert {i["kind"] for i in body["items"]} >= {"instance", "volume"} and body["out_of_scope"] == 0        # 다른 계획의 자원은 집계도 하지 않는다
     assert body["server_state"] == "running" and any("방치" in f for i in body["items"] for f in i["flags"])
     assert body["reachable"] is False and body["reachable_checked"] is False
     assert body["ttl_days"] is None and body["elapsed_days"] is None and body["test_url"] is None            # 서버가 모르는 값은 비운다

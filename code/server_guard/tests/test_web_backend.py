@@ -514,7 +514,9 @@ def test_aws_mode_keeps_audit_and_intents_in_files_and_records_the_start():
     assert b.cleanup.backup_intents_path == STATE["dir"] / "web_backup_intents.json"
     lines = (STATE["dir"] / "web_audit.jsonl").read_text(encoding="utf-8").splitlines()
     assert any('"web_server_started"' in ln and b.instance in ln for ln in lines)
-    assert b.cleanup.allow is wb.v03_allows                        # ③ aws 모드는 정책이 허용하는 조치만
+    from types import SimpleNamespace
+    item = SimpleNamespace(kind="instance", action="stop")
+    assert not b.cleanup.allow(item, SimpleNamespace(tags={"env": "test", "provision-id": "plan-a"}))
 
 
 def durable_cleanup(state_dir, world_for=None, tag="srv1"):
@@ -1277,3 +1279,38 @@ def test_the_boto3_adapter_tags_the_restore_check_volume_with_the_request_id(mon
         c.start_restore_check(sid)
         assert seen == [{"env": "test", "purpose": "restore-check", "cleanup-request-id": "web-p1-rc-snap-1-1"},
                         {"env": "test", "purpose": "restore-check"}]
+
+
+def test_aws_web_power_session_binds_the_server_plan():
+    from types import SimpleNamespace
+    sts = FakeSts()
+    backend = make_backend(aws_env(SERVER_GUARD_WEB_POWER_PLAN_ID="plan-a"), token_provider=Prompt(), sts=sts)
+    call, = sts.calls
+    assert "Tags" not in call  # 정리 역할 신뢰 정책은 세션 태그를 허용하지 않는다.
+    other, power = json.loads(call["Policy"])["Statement"]
+    assert set(other["NotAction"]) == set(power["Action"]) == {"ec2:StartInstances", "ec2:StopInstances"}
+    assert power["Condition"]["StringEquals"] == {
+        "aws:ResourceTag/env": "test",
+        "aws:ResourceTag/provision-id": "plan-a",
+    }
+    for action in ("start", "stop"):
+        item = SimpleNamespace(kind="instance", action=action)
+        for plan in ("plan-a", "plan-b", None):
+            assert backend.cleanup.allow(item, SimpleNamespace(tags={"env": "test", "provision-id": plan})) == (plan == "plan-a")
+
+
+def test_aws_web_power_without_a_plan_is_closed():
+    sts = FakeSts()
+    make_backend(aws_env(), token_provider=Prompt(), sts=sts)
+    call, = sts.calls
+    assert "Tags" not in call
+    stmt, = json.loads(call["Policy"])["Statement"]
+    assert set(stmt["NotAction"]) == {"ec2:StartInstances", "ec2:StopInstances"}
+
+
+@pytest.mark.parametrize("invalid", ["plan-*", "plan-${aws:username}", "plan-a\n", "plan-"])
+def test_web_power_rejects_nonliteral_plan_before_mfa(invalid):
+    sts, prompt = FakeSts(), Prompt()
+    with pytest.raises(aws.SessionConfigError):
+        make_backend(aws_env(SERVER_GUARD_WEB_POWER_PLAN_ID=invalid), token_provider=prompt, sts=sts)
+    assert prompt.calls == 0 and not sts.calls

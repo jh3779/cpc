@@ -102,6 +102,36 @@ def design(c: TestClient) -> dict:
     return d.json()
 
 
+def test_ops_filters_before_counting_and_action(site, monkeypatch):
+    gh, _ = site
+    a, b = browser(), browser()
+    login(a, gh, A)
+    login(b, gh, B)
+    first, second, foreign = design(a)["plan_id"], design(a)["plan_id"], design(b)["plan_id"]
+    backend = api.BACKEND.cleanup
+    cloud, clock = wb.engine_world(first, with_extra=True)
+    from datetime import timedelta
+    hidden = []
+    for pid in (second, foreign, "unknown"):
+        hidden.append(cloud._inner.add_instance(tags={"env": "test", "provision-id": pid,
+                                                     "expires": "2000-01-01"}, last_activity_ago=timedelta(days=8)))
+    monkeypatch.setattr(backend, "_world_for", lambda pid: (cloud, clock))
+    url = "/api/ops/status"
+    for pid in (foreign, "unknown", "ops-view"):
+        assert a.get(url, params={"plan_id": pid}).status_code == 404
+    report = a.get(url, params={"plan_id": first}).json()
+    assert len(report["items"]) == 4 and report["out_of_scope"] == 0
+    assert len(a.get(url, params={"plan_id": second}).json()["items"]) == 1
+    actions = a.get(f"/api/ops/{first}/actions").json()
+    assert len(actions["stoppable"]) == 1
+    for rid in hidden:
+        assert rid not in str(report) and rid not in str(actions)
+        r = a.post(f"/api/ops/{first}/stop", json={"resource_id": rid, "checked": True, "expected_mode": "engine",
+                                                   "server_instance": api.BACKEND.instance})
+        assert r.status_code == 409
+        assert cloud.get(rid).state == "running"
+
+
 # ---- ① 세션 없이 열리는 것은 공개 경로뿐 ----
 def test_every_route_except_public_ones_needs_a_session(site):
     c = browser()
@@ -546,3 +576,33 @@ def test_a_non_default_port_is_kept(tmp_path):
 def test_an_impossible_port_stops_the_server(tmp_path, bad):
     with pytest.raises(wa.AuthConfigError):
         wa.WebAuth.from_env(_env(tmp_path / "web.db", **{wa.ENV_PUBLIC_URL: bad}), github=FakeGitHub())
+
+
+@pytest.mark.parametrize("mode", ["mock", "engine"])
+def test_session_does_not_authorize_cleanup(site, monkeypatch, mode):
+    gh, _ = site
+    c, other = browser(), browser()
+    login(c, gh, A)
+    login(other, gh, B)
+    plan = design(c)["plan_id"]
+    backend = wb.make_backend({"SERVER_GUARD_WEB_BACKEND": mode})
+    monkeypatch.setattr(api, "BACKEND", backend)
+    url = f"/api/cleanup/{plan}/approval"
+    guard = {"checked": True, "expected_mode": mode, "server_instance": c.get("/api/backend").json()["instance"],
+             "verified": True, "approver": "owner"}
+    assert c.get(url).status_code == 200
+    assert c.post(url, json={"action": "hold"}).status_code == 200
+    if backend.cleanup:
+        monkeypatch.setattr(backend.cleanup, "submit", lambda *a, **kw: pytest.fail("unverified submit"))
+    for action in ("resume", "approve", "approve"):
+        payload = dict(guard, action=action)
+        assert other.post(url, json=payload).status_code == 404
+        for context in ("initial", "retry"):
+            response = c.post(url, params={"context": context}, json=payload)
+            assert response.status_code == 403
+            assert "재인증" in response.json()["detail"]
+    assert c.get(url).json()["held"]
+    if backend.cleanup:
+        session = backend.cleanup.session(plan)
+        assert not session.approved_at
+        assert not any(e["event"] == "approval_issued" for e in session.pipeline.audit.entries)
