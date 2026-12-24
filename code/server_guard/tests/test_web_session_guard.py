@@ -284,7 +284,11 @@ def test_an_old_session_must_sign_in_again(guarded):
     login(a, gh, A)
     assert a.get("/api/history").status_code == 200
     clock.now += 61
-    assert a.get("/api/history").status_code == 403
+    response = a.get("/api/history")
+    assert response.status_code == 401 and response.json()["detail"] == "다시 로그인해 주세요."
+    assert response.headers["cache-control"] == "no-store"
+    login(a, gh, A)
+    assert a.get("/api/history").status_code == 200
 
 
 def test_approval_limit_answers_429_and_a_failed_request_frees_its_place(guarded, monkeypatch):
