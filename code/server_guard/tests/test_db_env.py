@@ -1,0 +1,196 @@
+"""③ DB·환경변수 분석(`db_env`)이 지켜야 할 약속. 예시 파일은 모두 가짜다."""
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from server_guard.db_env import TOOL, analyze_env_db
+
+def _project(tmp_path, files: dict[str, str]):
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def _env(response):
+    return response["fields"]["env_names"]
+
+
+def _dbs(response):
+    return {c["value"]: c["evidence"] for c in response["fields"]["db_candidates"]["candidates"]}
+
+
+def test_tool_takes_only_the_project_root():
+    assert TOOL["name"] == "analyze_env_db"
+    assert TOOL["parameters"]["required"] == ["project_root"]
+    assert TOOL["parameters"]["additionalProperties"] is False
+
+
+def test_a_missing_project_root_fails_without_fields(tmp_path):
+    response = analyze_env_db(tmp_path / "없는-폴더")
+    assert response == {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root"}]}
+
+
+# ---- C-02: 환경변수 이름 ----
+
+def test_python_env_names_come_with_line_evidence(tmp_path):
+    root = _project(tmp_path, {"app.py": 'import os\n'
+                                         'A = os.getenv("DATABASE_URL")\n'
+                                         'B = os.environ["REDIS_URL"]\n'
+                                         'C = os.environ.get("APP_MODE", "dev")\n'
+                                         '# os.getenv("ONLY_IN_COMMENT")\n'})
+    field = _env(analyze_env_db(root))
+    assert field["status"] == "confirmed"
+    assert field["value"] == ["APP_MODE", "DATABASE_URL", "REDIS_URL"]
+    assert {(e["path"], e["line_start"]) for e in field["evidence"]} == {("app.py", 2), ("app.py", 3), ("app.py", 4)}
+
+
+def test_node_env_names(tmp_path):
+    root = _project(tmp_path, {"server.js": 'const a = process.env.DATABASE_URL;\n'
+                                            'const b = process.env["REDIS_URL"];\n'
+                                            '// process.env.ONLY_IN_COMMENT\n'})
+    assert _env(analyze_env_db(root))["value"] == ["DATABASE_URL", "REDIS_URL"]
+
+
+def test_spring_placeholders(tmp_path):
+    root = _project(tmp_path, {"src/main/resources/application.properties":
+                               "spring.datasource.url=${DATABASE_URL}\nserver.port=${APP_PORT:8080}\n"})
+    assert _env(analyze_env_db(root))["value"] == ["APP_PORT", "DATABASE_URL"]
+
+
+# ---- X-02: 값이 새지 않는다 ----
+
+def test_values_and_defaults_never_reach_the_result(tmp_path):
+    root = _project(tmp_path, {
+        "app.py": 'import os\nA = os.getenv("DATABASE_URL", "postgresql://u:fake-pass-123@db/app")\n',
+        ".env": "SECRET_ONLY_IN_DOTENV=fake-value-456\n",
+    })
+    text = json.dumps(analyze_env_db(root), ensure_ascii=False)
+    assert "DATABASE_URL" in text
+    assert "fake-pass-123" not in text
+    assert "fake-value-456" not in text and "SECRET_ONLY_IN_DOTENV" not in text
+
+
+# ---- C-01: DB 후보 ----
+
+def test_every_datastore_is_kept_with_its_evidence(tmp_path):
+    root = _project(tmp_path, {"requirements.txt": "flask\npsycopg2-binary\nredis\n"})
+    response = analyze_env_db(root)
+    field = response["fields"]["db_candidates"]
+    assert (field["status"], field["value"], field["reason"]) == ("candidate", None, "multiple_datastores")
+    assert _dbs(response) == {
+        "postgres": [{"path": "requirements.txt", "line_start": 2, "line_end": 2}],
+        "redis": [{"path": "requirements.txt", "line_start": 3, "line_end": 3}],
+    }
+
+
+def test_a_driver_declaration_alone_is_only_a_candidate(tmp_path):
+    root = _project(tmp_path, {"requirements.txt": "psycopg2-binary\n"})
+    response = analyze_env_db(root)
+    assert response["fields"]["db_candidates"]["status"] == "candidate"
+    assert list(_dbs(response)) == ["postgres"]
+
+
+# ---- X-03: 파일 하나가 깨져도 나머지는 남긴다 ----
+
+def test_a_broken_config_keeps_the_rest(tmp_path):
+    root = _project(tmp_path, {
+        "package.json": '{"dependencies": {"pg": "1.0.0"},}',   # 끝의 쉼표 때문에 파싱 실패
+        "server.js": "const a = process.env.DATABASE_URL;\n",
+    })
+    response = analyze_env_db(root)
+    assert response["run_status"] == "partial_failure"
+    assert [e["code"] for e in response["errors"]] == ["parse_error"]
+    assert _env(response)["value"] == ["DATABASE_URL"]
+
+
+# ---- 신호가 없거나, 읽는 코드가 아닌 경우 ----
+
+def test_no_signal_is_unknown_not_an_empty_confirmation(tmp_path):
+    response = analyze_env_db(_project(tmp_path, {"app.py": "print('hello')\n"}))
+    for name in ("env_names", "db_candidates"):
+        field = response["fields"][name]
+        assert (field["status"], field["value"], field["candidates"], field["reason"]) == ("unknown", None, [], "no_signal")
+
+
+def test_writing_an_env_var_is_not_reading_it(tmp_path):
+    root = _project(tmp_path, {"app.py": 'import os\nos.environ["SET_HERE"] = "1"\n',
+                               "server.js": 'process.env.ALSO_SET = "1";\n'})
+    assert _env(analyze_env_db(root))["status"] == "unknown"
+
+
+def test_js_destructuring_and_java_getenv(tmp_path):
+    root = _project(tmp_path, {"config.ts": "const {\n  DATABASE_URL,\n  APP_PORT: port = 3000,\n} = process.env;\n",
+                               "Main.java": 'class Main { String u = System.getenv("JAVA_URL"); // System.getenv("NO")\n}\n'})
+    field = _env(analyze_env_db(root))
+    assert field["value"] == ["APP_PORT", "DATABASE_URL", "JAVA_URL"]
+    assert {"path": "config.ts", "line_start": 3, "line_end": 3} in field["evidence"]
+
+
+def test_development_dependencies_are_not_evidence(tmp_path):
+    root = _project(tmp_path, {
+        "package.json": '{\n "dependencies": {"ioredis": "5"},\n "devDependencies": {"pg": "8"}\n}\n',
+        "build.gradle": "dependencies {\n  runtimeOnly 'org.postgresql:postgresql'\n  testImplementation 'com.mysql:mysql-connector-j'\n}\n",
+    })
+    assert _dbs(analyze_env_db(root)) == {
+        "postgres": [{"path": "build.gradle", "line_start": 2, "line_end": 2}],
+        "redis": [{"path": "package.json", "line_start": 2, "line_end": 2}],
+    }
+
+
+def test_pyproject_runtime_dependencies_only(tmp_path):
+    root = _project(tmp_path, {"pyproject.toml": '[project]\ndependencies = [\n  "asyncpg>=0.29",\n]\n'
+                                                 '[tool.poetry.group.dev.dependencies]\nredis = "*"\n'})
+    assert _dbs(analyze_env_db(root)) == {"postgres": [{"path": "pyproject.toml", "line_start": 3, "line_end": 3}]}
+
+
+def test_an_unreadable_source_file_is_reported(tmp_path):
+    root = _project(tmp_path, {"bad.py": "def (:\n", "app.py": 'import os\nos.getenv("APP_MODE")\n'})
+    response = analyze_env_db(root)
+    assert response["errors"] == [{"code": "parse_error", "path": "bad.py"}]
+    assert _env(response)["value"] == ["APP_MODE"]
+
+
+# ---- 읽지 않는 파일 (#483 초안의 오류 코드) ----
+
+def test_a_hardlink_is_not_read(tmp_path):
+    outside = tmp_path / "outside.py"
+    outside.write_text('import os\nos.getenv("FROM_OUTSIDE")\n', encoding="utf-8")
+    root = tmp_path / "service"
+    root.mkdir()
+    os.link(outside, root / "app.py")
+    response = analyze_env_db(root)
+    assert response["errors"] == [{"code": "unsafe_file", "path": "app.py"}]
+    assert "FROM_OUTSIDE" not in json.dumps(response)
+
+
+def test_a_link_to_a_secret_file_is_not_read(tmp_path):
+    root = _project(tmp_path, {".env": "A=fake-value-789\n"})
+    try:
+        os.symlink(root / ".env", root / "application.properties")
+    except OSError:
+        pytest.skip("심볼릭 링크를 만들 수 없는 환경")
+    response = analyze_env_db(root)
+    assert response["errors"] == [{"code": "unsafe_file", "path": "application.properties"}]
+    assert "fake-value-789" not in json.dumps(response)
+
+
+def test_a_large_file_is_reported_and_skipped(tmp_path):
+    root = _project(tmp_path, {"big.py": "#" * 30_000 + "\n"})
+    assert analyze_env_db(root)["errors"] == [{"code": "too_large", "path": "big.py"}]
+
+
+def test_test_and_build_output_folders_are_not_read(tmp_path):
+    root = _project(tmp_path, {
+        "app.py": 'import os\nos.getenv("DATABASE_URL")\n',
+        "test/test_app.py": 'import os\nos.getenv("TEST_DB_URL")\n',
+        "dist/bundle.js": "process.env.OLD_NAME;\n",
+        "test/requirements.txt": "redis\n",
+    })
+    response = analyze_env_db(root)
+    assert _env(response)["value"] == ["DATABASE_URL"]
+    assert _dbs(response) == {}
