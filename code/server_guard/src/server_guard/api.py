@@ -139,7 +139,8 @@ def configure_natural_language(
         model=model,
     )
     budget: NaturalLanguageBudget | None = None
-    client: NaturalLanguageHTTPClient | None = None
+    client: Any = None
+    scoped = None
     if (
         config.enabled
         and isinstance(model, str) and model.strip()
@@ -148,10 +149,18 @@ def configure_natural_language(
         and (token_counter is None or callable(token_counter))
     ):
         budget = NaturalLanguageBudget(ledger_path, {model: model_budget})
-        client = NaturalLanguageHTTPClient(budget, token_counter)
-    app.state.natural_language_service = NaturalLanguageService(
-        config, budget, client, auth_enabled=AUTH.enabled,
-    )
+        if os.environ.get("SERVER_GUARD_SCOPED_BUDGET_DIR", "").strip():   # 전체·기관·사용자 범위 예산(`budget_wiring`)
+            from .budget_wiring import client_for
+
+            scoped, client = client_for(budget, token_counter, models={model: model_budget})
+        else:
+            client = NaturalLanguageHTTPClient(budget, token_counter)
+    service: Any = NaturalLanguageService(config, budget, client, auth_enabled=AUTH.enabled)
+    if scoped is not None:
+        from .budget_wiring import ScopedService
+
+        service = ScopedService(scoped, service)
+    app.state.natural_language_service = service
 
 
 @app.exception_handler(RequestValidationError)
@@ -295,7 +304,8 @@ class AgentInterpretResponse(BaseModel):
 @app.post("/api/agent/interpret", response_model=AgentInterpretResponse)
 def agent_interpret(req: AgentInterpretRequest, request: Request) -> Interpretation:
     service: NaturalLanguageService = request.app.state.natural_language_service
-    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start")
+    extra = {"job_key": request.headers.get("idempotency-key")} if getattr(service, "accepts_job_key", False) else {}
+    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start", **extra)
 
 
 class AnalyzeRequest(BaseModel):
@@ -1639,3 +1649,15 @@ def ops_retention(plan_id: str, req: OpsActionIn, request: Request) -> OpsAction
     """로그 그룹 하나의 보존 기간 설정(되돌릴 수 없음). 대상은 이 계획의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」이면서 지금 보존 기간이 없는 것뿐이고,
     승인 → 실행기(쓰기 직전 재확인 → 의도 선점 → 한 번 쓰기 → 다시 읽기 → 감사)를 거친다. 무응답 자동 실행은 없다."""
     return _ops_run(request, plan_id, req, BACKEND.ops_retention)
+
+
+# ---- 기관 소속을 거치는 읽기 조회(설정했을 때만, `org_access` 머리글) ----
+def _org_plan_rows(plan_id: str) -> list[dict[str, str]]:
+    assert BACKEND.cleanup is not None
+    return [{"id": it.resource_id, "kind": it.kind, "action": it.action, "label": it.label} for it in BACKEND.cleanup.session(plan_id).items]
+
+
+if os.environ.get("SERVER_GUARD_ORG_DB", "").strip():                      # boto3가 없는 설치는 이 모듈을 읽지 않는다
+    from .org_access import install as _install_org_access
+
+    _install_org_access(app, auth=AUTH, mode=BACKEND.mode, rows_for=_org_plan_rows)
