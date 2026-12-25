@@ -585,7 +585,7 @@ class Pipeline:
                             target_started_at=req.target_started_at, target_tag_digest=req.target_tag_digest)   # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
         res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,
                              verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
-                             now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,
+                             dispatch_now=self.clock.now, now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,
                              max_backup_age=self.max_backup_age, scope_prefixes=self.log_group_scope_prefixes,
                              required_depth=self.required_restore_depth, profile=self.profile)
         self._rec(it, res.status, res.decision.code if res.decision else "")

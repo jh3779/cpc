@@ -136,13 +136,15 @@ def test_approval_message_shows_whether_recycle_bin_really_keeps_the_volume():
         return text, next(t for _, t in chan.sent if ids["①"] in t), {r.resource_id: r.code for r in pl.results}[ids["⑨"]]
 
     def rule(**over):
-        return {"resource_type": "EBS_VOLUME", "retention_days": 7, "status": "available", "tags": [], "exclude_tags": [], **over}
+        return {"resource_type": "EBS_VOLUME", "retention_days": 7, "unit": "DAYS", "status": "available", "tags": [], "exclude_tags": [], **over}
 
     text, stop_msg, _ = run([rule()])
     assert "Recycle Bin이 이 볼륨을 보관함(최대 7일 복구)" in text and "Recycle Bin" not in stop_msg   # 중지(볼륨 없음)에는 붙지 않음
     for rules, code in (([], "recycle_bin_not_covering"),                                        # 규칙 없음
                         ([rule(resource_type="EBS_SNAPSHOT", retention_days=30)], "recycle_bin_not_covering"),   # 스냅샷 규칙은 볼륨 삭제를 지켜 주지 않는다
                         ([rule(tags=[("env", "prod")])], "recycle_bin_not_covering"),             # 다른 태그 범위
+                        ([rule(retention_days=None)], "recycle_bin_unknown"),
+                        ([rule(unit=None)], "recycle_bin_unknown"),
                         (RuntimeError("denied"), "recycle_bin_unknown")):                          # 규칙을 읽지 못함
         text, _, held = run(rules)
         assert text is None and held == code, (rules, text, held)                                 # 묻지 않고 보류

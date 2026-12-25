@@ -61,6 +61,10 @@ def test_requirements_sdk_txt_matches_the_sdk_group():
     assert _req("requirements-sdk.txt") == _group("sdk")
 
 
+def test_requirements_mysql_txt_matches_the_mysql_group():
+    assert _req("requirements-mysql.txt") == _group("mysql")
+
+
 def test_pins_compare_extras_and_reject_duplicates():
     """선택 기능만 다른 두 줄을 같다고 보지 않는다. 같은 패키지 두 줄은 실패한다(자동 리뷰가 든 반례)."""
     assert _pins(["moto[ssm]==5.2.5"]) != _pins(["moto[ssm,s3]==5.2.5"])
@@ -72,7 +76,7 @@ def test_pins_compare_extras_and_reject_duplicates():
 def test_the_lock_file_pins_the_same_versions_and_extras_as_pyproject():
     locked = {_norm(p["name"]): p["version"] for p in LOCK["package"] if "version" in p}
     project = next(p for p in LOCK["package"] if p.get("source", {}).get("virtual") == ".")
-    for group in ("dev", "sdk"):
+    for group in ("dev", "sdk", "mysql"):
         locked_group = {_norm(d["name"]): (_extras(",".join(d.get("extras", []))), d["specifier"].removeprefix("=="))
                         for d in project["metadata"]["requires-dev"][group]}
         assert locked_group == _group(group), f"uv.lock의 {group} 묶음이 pyproject와 다르다 — `uv lock`을 다시 돌린다"
@@ -95,9 +99,16 @@ def _installed(name: str) -> str | None:
         return None
 
 
+def test_a_different_installed_mysql_driver_is_reported(monkeypatch):
+    real = _installed
+    monkeypatch.setitem(globals(), "_installed", lambda name: "0.0" if name.lower() == "pymysql" else real(name))
+    with pytest.raises(AssertionError, match="(?i)pymysql"):
+        test_the_running_environment_has_the_pinned_versions()
+
+
 def test_the_running_environment_has_the_pinned_versions():
-    """시험을 돌리는 환경이 고정 버전과 다르면 실패한다 — dev 묶음은 반드시, sdk 묶음은 설치된 것만(없으면 해당 시험이 건너뛰어진다)."""
+    """시험을 돌리는 환경이 고정 버전과 다르면 실패한다 — dev 묶음은 반드시, sdk·mysql 묶음은 설치된 것만(없으면 해당 시험이 건너뛰어진다)."""
     wrong = [f"{n}: 설치 {_installed(n)} ≠ 고정 {v}" for n, (_, v) in _group("dev").items() if _installed(n) != v]
-    wrong += [f"{n}: 설치 {_installed(n)} ≠ 고정 {v}" for n, (_, v) in _group("sdk").items()
+    wrong += [f"{n}: 설치 {_installed(n)} ≠ 고정 {v}" for group in ("sdk", "mysql") for n, (_, v) in _group(group).items()
               if _installed(n) is not None and _installed(n) != v]
     assert not wrong, "시험 환경이 고정 버전과 다르다 — `uv sync --locked`(또는 pip install -r requirements*.txt) 뒤 다시 돌린다:\n" + "\n".join(wrong)
