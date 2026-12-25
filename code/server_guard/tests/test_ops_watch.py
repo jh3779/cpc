@@ -63,10 +63,22 @@ def test_a_vanished_change_says_cleared_only_if_something_was_delivered(store):
 def test_confirm_moves_the_baseline_to_what_the_user_saw(store):
     watch = register(store)
     store.apply_analysis(watch, B, port(9000))
-    store.acknowledge(watch, B)
+    store.acknowledge(watch, B, store.view("plan-1")["watch"]["revision"])
     view = store.view("plan-1")
     assert view["watch"]["baseline_sha"] == B and view["notices"] == [] and view["changes"] == []
     assert len(view["history"]) == 1                      # 기록은 남는다
+
+
+def test_confirm_is_refused_when_the_same_commit_was_analyzed_again(store):
+    watch = register(store)
+    store.apply_analysis(watch, B, port(9000))
+    seen = store.view("plan-1")["watch"]["revision"]
+    store.apply_analysis(watch, B, port(9000))                       # 같은 결과는 판이 그대로다
+    assert store.view("plan-1")["watch"]["revision"] == seen
+    store.apply_analysis(watch, B, port(9001))
+    with pytest.raises(ow.Conflict):
+        store.acknowledge(watch, B, seen)
+    assert open_kinds(store) == ["check_config"]
 
 
 def test_confirm_is_refused_when_a_newer_commit_arrived(store):
@@ -74,7 +86,7 @@ def test_confirm_is_refused_when_a_newer_commit_arrived(store):
     store.apply_analysis(watch, B, port(9000))
     store.apply_analysis(watch, C, port(9001))
     with pytest.raises(ow.Conflict):
-        store.acknowledge(watch, B)
+        store.acknowledge(watch, B, 1)
     assert store.view("plan-1")["watch"]["baseline_sha"] == A
 
 
@@ -148,7 +160,7 @@ def web(monkeypatch, store):
 def test_the_view_shows_changes_and_confirm_clears_them(web):
     body = web.get("/api/ops/changes", params={"plan_id": "plan-1"}).json()
     assert body["changes"][0]["field"] == "port" and body["watch"]["latest_sha"] == B
-    r = web.post("/api/ops/changes/confirm", json={"plan_id": "plan-1", "seen_sha": B}, headers=ORIGIN)
+    r = web.post("/api/ops/changes/confirm", json={"plan_id": "plan-1", "seen_sha": B, "seen_revision": 1}, headers=ORIGIN)
     assert r.status_code == 200 and r.json()["notices"] == []
 
 
@@ -165,7 +177,7 @@ def test_someone_who_does_not_own_the_plan_is_refused_everywhere(web, monkeypatc
 
     monkeypatch.setattr(api, "_own", refuse)
     assert web.get("/api/ops/changes", params={"plan_id": "plan-1"}).status_code == 404
-    for path, extra in (("confirm", {"seen_sha": B}), ("respond", {"notice_id": "x", "action": "adopt"})):
+    for path, extra in (("confirm", {"seen_sha": B, "seen_revision": 1}), ("respond", {"notice_id": "x", "action": "adopt"})):
         assert web.post(f"/api/ops/changes/{path}", json={"plan_id": "plan-1", **extra}, headers=ORIGIN).status_code == 404
 
 

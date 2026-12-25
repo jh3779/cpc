@@ -138,3 +138,10 @@ def test_the_change_key_ignores_the_current_commit_and_follows_the_content():
     key = lambda r, watch="w1", base="a" * 40: oc.notices(r, watch, base)[0].change_key
     assert key(one) == key(again)
     assert len({key(one), key(other), key(one, "w2"), key(one, base="b" * 40)}) == 4
+
+
+def test_a_partly_failed_analysis_is_unverified_even_when_values_look_the_same():
+    partial = {**record(), "run_status": "partial_failure", "errors": [{"code": "parse_error"}]}
+    report = oc.compare(record(), partial)
+    assert kinds(report) == ["unverified"]
+    assert set(report.unverified) == set(oc.FIELDS)

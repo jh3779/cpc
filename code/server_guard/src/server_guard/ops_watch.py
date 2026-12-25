@@ -23,7 +23,8 @@ MAX_REASON = 500
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ops_watches (watch_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,
     repo TEXT NOT NULL, branch TEXT NOT NULL, last_seen_sha TEXT NOT NULL, last_checked_at TEXT,
-    baseline_sha TEXT NOT NULL, baseline_result TEXT NOT NULL, latest_sha TEXT, latest_result TEXT);
+    baseline_sha TEXT NOT NULL, baseline_result TEXT NOT NULL, latest_sha TEXT, latest_result TEXT,
+    revision INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS ops_notices (notice_id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, kind TEXT NOT NULL,
     change_key TEXT NOT NULL, fields TEXT NOT NULL, baseline_sha TEXT NOT NULL, created_at TEXT NOT NULL,
     status TEXT NOT NULL, delivered_at TEXT, response TEXT, reason TEXT, responded_by TEXT, responded_at TEXT);
@@ -90,7 +91,7 @@ class OpsWatchStore:
             if old:
                 for table in ("ops_notices", "ops_history", "ops_watches"):
                     db.execute(f"DELETE FROM {table} WHERE watch_id=?", (old["watch_id"],))
-            db.execute("INSERT INTO ops_watches VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL)",
+            db.execute("INSERT INTO ops_watches VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0)",
                        (watch_id, plan_id, user_id, repo, branch, baseline_sha, None, baseline_sha, _slim(result)))
         return watch_id
 
@@ -101,8 +102,9 @@ class OpsWatchStore:
             watch = self._watch(db, watch_id)
             base, stored, now = watch["baseline_sha"], _slim(result), _now()
             report = oc.compare(json.loads(watch["baseline_result"]), json.loads(stored))
-            db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, last_seen_sha=?, last_checked_at=? WHERE watch_id=?",
-                       (sha, stored, sha, now, watch_id))
+            bumped = int((sha, stored) != (watch["latest_sha"], watch["latest_result"]))   # 같은 커밋도 결과가 다르면 새 판
+            db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, last_seen_sha=?, last_checked_at=?, revision=revision+?"
+                       " WHERE watch_id=?", (sha, stored, sha, now, bumped, watch_id))
             wanted = {n.change_key: n for n in oc.notices(report, watch_id, base)}
             rows = db.execute("SELECT notice_id, kind, change_key FROM ops_notices WHERE watch_id=? AND status='open'",
                               (watch_id,)).fetchall()
@@ -136,12 +138,12 @@ class OpsWatchStore:
             if not db.execute("UPDATE ops_notices SET delivered_at=? WHERE notice_id=?", (_now(), notice_id)).rowcount:
                 raise NotFound(notice_id)
 
-    def acknowledge(self, watch_id: str, seen_sha: str) -> None:
-        """사용자가 본 커밋까지를 새 기준으로 삼는다. 그사이 더 새 커밋이 반영됐으면 거부한다."""
+    def acknowledge(self, watch_id: str, seen_sha: str, seen_revision: int) -> None:
+        """사용자가 본 분석까지를 새 기준으로 삼는다. 그사이 커밋이나 분석 결과가 바뀌었으면 거부한다."""
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             watch = self._watch(db, watch_id)
-            if watch["latest_sha"] != seen_sha:
+            if (watch["latest_sha"], watch["revision"]) != (seen_sha, seen_revision):
                 raise Conflict("changed")
             db.execute("UPDATE ops_watches SET baseline_sha=latest_sha, baseline_result=latest_result WHERE watch_id=?", (watch_id,))
             db.execute("UPDATE ops_notices SET status='confirmed' WHERE watch_id=? AND status='open'", (watch_id,))
@@ -166,8 +168,8 @@ class OpsWatchStore:
             watch = db.execute("SELECT * FROM ops_watches WHERE plan_id=?", (plan_id,)).fetchone()
             if watch is None:
                 return out
-            out["watch"] = {k: watch[k] for k in ("watch_id", "repo", "branch", "baseline_sha", "latest_sha", "last_checked_at")}
-            if watch["latest_result"] is not None and watch["latest_sha"] != watch["baseline_sha"]:
+            out["watch"] = {k: watch[k] for k in ("watch_id", "repo", "branch", "baseline_sha", "latest_sha", "revision", "last_checked_at")}
+            if watch["latest_result"] not in (None, watch["baseline_result"]):
                 report = oc.compare(json.loads(watch["baseline_result"]), json.loads(watch["latest_result"]))
                 out.update(_changes(report), still_unknown=list(report.still_unknown))
             for row in db.execute("SELECT * FROM ops_notices WHERE watch_id=? AND status='open' ORDER BY created_at, kind",

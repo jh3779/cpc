@@ -25,6 +25,7 @@ class _Body(BaseModel):
 
 class ConfirmIn(_Body):
     seen_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    seen_revision: int = Field(ge=0)
 
 
 class RespondIn(_Body):
@@ -68,7 +69,7 @@ def router(get_store: Callable[[], OpsWatchStore | None], own: Callable[[Request
     def confirm(body: ConfirmIn, request: Request) -> dict:
         store = opened(request, body.plan_id)
         watch = watch_id(store, body.plan_id)
-        apply(lambda: store.acknowledge(watch, body.seen_sha))
+        apply(lambda: store.acknowledge(watch, body.seen_sha, body.seen_revision))
         return store.view(body.plan_id)
 
     @r.post("/respond")
