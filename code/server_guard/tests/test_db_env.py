@@ -77,6 +77,7 @@ def test_a_directory_that_cannot_be_opened_is_reported(tmp_path, monkeypatch):
     'environ = {}\nA = environ["COLOR"]\nB = environ.get("COLOR")\n',
     'from settings import getenv\nA = getenv("COLOR")\n',
     'from os import getenv\ndef f(getenv):\n    return getenv("COLOR")\n',
+    'def f(c):\n    return c.getenv("COLOR"), c.environ["SIZE"], c.environ.get("SHAPE")\n',
 ])
 def test_own_names_are_not_taken_for_os(tmp_path, source):
     assert _env(analyze_env_db(_project(tmp_path, {"app.py": source})))["status"] == "unknown"
@@ -183,6 +184,40 @@ def test_js_destructuring_and_java_getenv(tmp_path):
     field = _env(analyze_env_db(root))
     assert field["value"] == ["APP_PORT", "DATABASE_URL", "JAVA_URL"]
     assert {"path": "config.ts", "line_start": 3, "line_end": 3} in field["evidence"]
+
+
+def test_evidence_points_into_dependencies_not_other_sections(tmp_path):
+    root = _project(tmp_path, {"package.json": '{\n "scripts": {\n  "redis": "docker run redis",\n  "pg": "psql {x}"\n },\n'
+                                               ' "dependencies": {\n  "pg": "^8",\n  "redis": "^4"\n }\n}\n'})
+    assert _dbs(analyze_env_db(root)) == {"postgres": [{"path": "package.json", "line_start": 7, "line_end": 7}],
+                                          "redis": [{"path": "package.json", "line_start": 8, "line_end": 8}]}
+
+
+def test_a_line_that_cannot_be_found_is_not_made_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_env, "pep621_dependencies", lambda text: ["asyncpg>=0.29"])
+    root = _project(tmp_path, {"pyproject.toml": "[project]\nname = 'x'\n"})
+    assert _dbs(analyze_env_db(root)) == {"postgres": []}
+
+
+@pytest.mark.parametrize("name, source", [
+    ("app.py", 'import os\nA = os.getenv("KNOWN")\nB = os.getenv(f"PREFIX_{A}")\n'),
+    ("app.py", 'import os\nA = os.environ["KNOWN"]\nB = os.environ[A]\n'),
+    ("app.py", 'import os\nA = os.getenv(key="KNOWN")\nB = os.environ.get(A)\n'),
+    ("server.js", "const a = process.env.KNOWN;\nconst b = process.env[a];\n"),
+    ("Main.java", 'class Main { String a = System.getenv("KNOWN"); String b = System.getenv(a); }\n'),
+])
+def test_an_unreadable_name_keeps_the_list_open(tmp_path, name, source):
+    field = _env(analyze_env_db(_project(tmp_path, {name: source})))
+    assert (field["status"], field["value"], field["reason"]) == ("candidate", None, "dynamic_name")
+    assert [c["value"] for c in field["candidates"]] == ["KNOWN"]
+
+
+def test_only_unreadable_names_are_unknown_and_writes_do_not_count(tmp_path):
+    only = _project(tmp_path / "only", {"server.js": "const b = process.env[name];\n"})
+    assert (_env(analyze_env_db(only))["status"], _env(analyze_env_db(only))["reason"]) == ("unknown", "dynamic_name")
+    writes = _project(tmp_path / "writes", {"server.js": "process.env[name] = 1;\nconst a = process.env.KNOWN;\n",
+                                            "Main.java": "class Main { Object all = System.getenv(); }\n"})
+    assert _env(analyze_env_db(writes))["status"] == "confirmed"
 
 
 def test_development_dependencies_are_not_evidence(tmp_path):

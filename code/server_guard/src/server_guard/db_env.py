@@ -5,15 +5,20 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 약속:
 - 저장소의 파일은 읽기만 한다. `.env*` 같은 비밀 파일은 열지 않는다. 링크·하드링크 파일도 읽지 않는다(`read_safe_bytes`).
 - 서비스 루트 자체가 링크(심볼릭 링크·정션)면 `invalid_root`로 거절한다.
+- 루트가 허용 범위 안인지(상위 폴더의 링크 포함)는 부르는 쪽이 확인한다. 여기서는 마지막 폴더만 본다.
 - 파일·폴더 상한에 걸리면 `explore_limit`, 읽지 못한 폴더는 `unreadable`로 남기고 `partial_failure`로 답한다.
 - 오류는 `{"code", "path"}`로 남긴다(가리킬 파일이 없으면 `path`는 `None`). 코드 이름은 도구 공통 규칙 초안(#483, 확정 전)을 따른다.
 - 환경변수는 **이름만** 돌려준다. 값과 기본값은 결과 어디에도 넣지 않는다.
 - DB는 후보와 근거를 모두 남긴다. 드라이버 선언만으로 운영 DB를 확정하지 않는다.
 - 탐색이 잘렸거나 환경변수를 볼 폴더·파일을 읽지 못했으면 `env_names`를 확정하지 않는다. 찾은 이름이 있으면 `candidate`, 없으면 `unknown`이고 이유는 `incomplete_scan`이다.
+- 이름을 읽을 수 없는 접근(`os.getenv(f"P_{x}")`, `process.env[key]`)이 있으면 `env_names`를 확정하지 않는다. 이유는 `dynamic_name`이다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
+  다만 탐색 상한에는 이 폴더들도 들어가, 파일이 많으면 서비스 코드를 다 못 읽을 수 있다(`incomplete_scan`).
 - 확정하지 않는 것: DB 엔진(선언만으로는 후보), `pydantic` 설정 클래스의 환경변수, JS 템플릿 문자열 안의 `process.env`.
+- 놓치는 모양: `import os as o`의 `o.getenv`, `"X" in os.environ`, `process?.env?.X`, `import.meta.env.X`.
+- 환경 전체를 읽는 `os.environ.items()`·`dict(os.environ)`·`Object.keys(process.env)`는 이름을 알 수 없는데도 확정을 막지 않는다.
 """
 from __future__ import annotations
 
@@ -38,6 +43,8 @@ _SKIPPED_DIRS = frozenset({"target", "build", "dist", ".gradle", ".idea", "test"
 _JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
 _JS_ENV = re.compile(r"""process\.env(?:\.([A-Za-z_]\w*)|\[\s*(['"])([A-Za-z_]\w*)\2\s*\])""")
 _JS_ENV_DESTRUCTURE = re.compile(r"\{([^{}]*)\}\s*=\s*process\.env(?![\w.\[])")
+_JS_ENV_INDEX = re.compile(r"process\.env\[")
+_JAVA_ENV_CALL = re.compile(r"System\.getenv\((?!\s*\))")
 _JAVA_ENV = re.compile(r'''System\.getenv\(\s*"([A-Za-z_]\w*)"\s*\)''')
 _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:properties|ya?ml)$")
 _SPRING_PLACEHOLDER = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[:}])")     # 점이 있는 이름은 다른 설정 키 참조라 뺀다
@@ -113,6 +120,7 @@ def _scan_gaps(root: Path) -> tuple[bool, list[str]]:
 def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]]) -> dict[str, Any]:
     """C-02: `os.getenv`·`os.environ`·`process.env`·`System.getenv`·Spring 설정의 `${이름}`에서 이름을 모은다."""
     found: list[tuple[str, str, int]] = []                              # (이름, 파일, 줄)
+    unnamed = False                                                      # 이름을 읽지 못한 접근이 있었나
     for path in paths:
         name = path.name.lower()
         if name.endswith(".py"):
@@ -129,19 +137,22 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
         if not text:
             continue
         try:
-            found += [(env, rel(root, path), line) for env, line in scan(text)]
+            hits = scan(text)
+            unnamed = unnamed or any(env is None for env, _ in hits)
+            found += [(env, rel(root, path), line) for env, line in hits if env is not None]
         except (SyntaxError, ValueError, RecursionError):
             errors.append({"code": "parse_error", "path": rel(root, path)})
     if not found:       # 못 읽은 곳이 있으면 신호가 없는 것이 아니라 다 보지 못한 것이다
-        return _field("unknown", reason="incomplete_scan" if errors else "no_signal")
+        return _field("unknown", reason="incomplete_scan" if errors else "dynamic_name" if unnamed else "no_signal")
     places = sorted({(path, line) for _, path, line in found})
     names = sorted({env for env, _, _ in found})
     evidence = [_ev(path, line) for path, line in places]
-    if errors:      # 여기까지의 오류는 탐색 상한과 env 파일 읽기다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
+    if errors or unnamed:      # 다 보지 못했다. 확정값은 에이전트가 고칠 수 없어 후보로 남긴다
         candidates = [{"value": name, "evidence": [_ev(path, line) for path, line in
                                                    sorted({(p, n) for env, p, n in found if env == name})]}
                       for name in names]
-        return _field("candidate", evidence=evidence, candidates=candidates, reason="incomplete_scan")
+        return _field("candidate", evidence=evidence, candidates=candidates,
+                      reason="incomplete_scan" if errors else "dynamic_name")
     return _field("confirmed", names, evidence)
 
 
@@ -163,8 +174,11 @@ def _names_from_os(tree: ast.AST) -> dict[str, str]:
     return {name: origin for name, origin in imported.items() if name not in rebound}
 
 
-def _python_env(text: str) -> list[tuple[str, int]]:
-    """구문 트리로 읽어 주석과 문자열 속 코드는 걸리지 않는다. 환경변수에 **쓰는** 코드는 읽는 것이 아니라 뺀다."""
+def _python_env(text: str) -> list[tuple[str | None, int]]:
+    """구문 트리로 읽어 주석과 문자열 속 코드는 걸리지 않는다. 환경변수에 **쓰는** 코드는 읽는 것이 아니라 뺀다.
+
+    이름을 읽을 수 없는 접근은 이름 자리에 None을 넣는다(`_js_env`·`_java_env`도 같다).
+    """
     tree = ast.parse(text.lstrip("\ufeff"))
     from_os = _names_from_os(tree)
 
@@ -173,27 +187,31 @@ def _python_env(text: str) -> list[tuple[str, int]]:
             return from_os.get(node.id) == "environ"
         return isinstance(node, ast.Attribute) and node.attr == "environ" and getattr(node.value, "id", None) == "os"
 
-    out: list[tuple[str, int]] = []
+    out: list[tuple[str | None, int]] = []
     for node in ast.walk(tree):
         key = None
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and is_environ(node.value):
             key = node.slice
-        elif isinstance(node, ast.Call) and node.args:
+        elif isinstance(node, ast.Call):
             func = node.func
             getenv = (isinstance(func, ast.Name) and from_os.get(func.id) == "getenv") or (
                 isinstance(func, ast.Attribute) and func.attr == "getenv" and getattr(func.value, "id", None) == "os")
             method = isinstance(func, ast.Attribute) and func.attr in ("get", "pop", "setdefault") and is_environ(func.value)
             if getenv or method:
-                key = node.args[0]
-        if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value.isidentifier():
-            out.append((key.value, node.lineno))
+                key = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "key"), None)
+        if key is not None:
+            named = isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value.isidentifier()
+            out.append((key.value if named else None, node.lineno))
     return out
 
 
-def _js_env(text: str) -> list[tuple[str, int]]:
+def _js_env(text: str) -> list[tuple[str | None, int]]:
     """주석·문자열을 가린 글에서 코드인지 확인하고, 이름은 원문에서 읽는다. 템플릿 문자열 안의 `${process.env.X}`는 놓친다."""
     code = mask_js_noncode(text)
-    out: list[tuple[str, int]] = []
+    out: list[tuple[str | None, int]] = []
+    for m in _JS_ENV_INDEX.finditer(code):
+        if not _JS_ENV.match(text, m.start()) and not _assigned_after_bracket(code, m.end()):
+            out.append((None, _line_of(text, m.start())))
     for m in _JS_ENV.finditer(text):
         if code.startswith("process.env", m.start()) and not re.match(r"\s*=(?!=)", text[m.end():]):
             out.append((m.group(1) or m.group(3), _line_of(text, m.start())))
@@ -207,9 +225,24 @@ def _js_env(text: str) -> list[tuple[str, int]]:
     return out
 
 
-def _java_env(text: str) -> list[tuple[str, int]]:
+def _assigned_after_bracket(code: str, start: int) -> bool:
+    """`[` 다음 위치에서 짝이 되는 `]`를 찾아, 그 뒤가 대입(`=`)인지 본다."""
+    depth = 1
+    for position in range(start, len(code)):
+        depth += {"[": 1, "]": -1}.get(code[position], 0)
+        if not depth:
+            return bool(re.match(r"\s*=(?!=)", code[position + 1:position + 80]))
+    return False
+
+
+def _java_env(text: str) -> list[tuple[str | None, int]]:
     code = mask_js_noncode(text)                                       # Java의 주석·문자열 표기는 JS와 같다
-    return [(m.group(1), _line_of(text, m.start())) for m in _JAVA_ENV.finditer(text) if code.startswith("System", m.start())]
+    out: list[tuple[str | None, int]] = []
+    for m in _JAVA_ENV_CALL.finditer(text):
+        if code.startswith("System", m.start()):
+            named = _JAVA_ENV.match(text, m.start())
+            out.append((named.group(1) if named else None, _line_of(text, m.start())))
+    return out
 
 
 def _spring_env(text: str) -> list[tuple[str, int]]:
@@ -238,31 +271,49 @@ def _find_db_candidates(root: Path, paths: list[Path], errors: list[dict[str, An
             errors.append({"code": "parse_error", "path": rel(root, path)})
             continue
         for engine, line in hits:
-            evidence = _ev(rel(root, path), line)
-            if evidence not in found.setdefault(engine, []):
-                found[engine].append(evidence)
+            places = found.setdefault(engine, [])
+            if line is not None and (evidence := _ev(rel(root, path), line)) not in places:   # 줄을 못 찾으면 근거를 만들지 않는다
+                places.append(evidence)
     if not found:
         return _field("unknown", reason="no_signal")
     return _field("candidate", candidates=[{"value": engine, "evidence": found[engine]} for engine in sorted(found)],
                   reason="multiple_datastores" if len(found) > 1 else "declared_dependency_only")
 
 
-def _node_db(text: str) -> list[tuple[str, int]]:
-    data = json.loads(text.lstrip("\ufeff"))
-    deps = data.get("dependencies") if isinstance(data, dict) else None
-    out: list[tuple[str, int]] = []
-    for package in deps if isinstance(deps, dict) else {}:
-        if package in _NODE_MARKERS:
-            at = re.search(rf'"{re.escape(package)}"\s*:', text)
-            out.append((_NODE_MARKERS[package], _line_of(text, at.start()) if at else 1))
+def _dependency_positions(text: str) -> dict[str, int]:
+    """최상위 `dependencies` 안의 키 위치. `scripts`처럼 다른 구역의 같은 이름은 근거가 아니다."""
+    depth, section, out = 0, None, {}
+    for m in re.finditer(r'"(?:\\.|[^"\\])*"(\s*:)?|[{}\[\]]', text):
+        token = m.group(0)
+        if token in ("{", "["):
+            depth += 1
+        elif token in ("}", "]"):
+            depth -= 1
+        elif m.group(1):
+            name = json.loads(token[:m.start(1) - m.start()])
+            if depth == 1:
+                section = name
+            elif depth == 2 and section == "dependencies":
+                out[name] = m.start()
     return out
 
 
-def _python_db(text: str, name: str) -> list[tuple[str, int]]:
+def _node_db(text: str) -> list[tuple[str, int | None]]:
+    data = json.loads(text.lstrip("\ufeff"))
+    deps = data.get("dependencies") if isinstance(data, dict) else None
+    out: list[tuple[str, int | None]] = []
+    at = _dependency_positions(text)
+    for package in deps if isinstance(deps, dict) else {}:
+        if package in _NODE_MARKERS:
+            out.append((_NODE_MARKERS[package], _line_of(text, at[package]) if package in at else None))
+    return out
+
+
+def _python_db(text: str, name: str) -> list[tuple[str, int | None]]:
     """requirements.txt는 모든 줄을, Pipfile·pyproject.toml은 실행 의존성 구역만 본다(개발 의존성은 근거가 아니다)."""
     lines = text.lstrip("\ufeff").split("\n")
     wanted = {"requirements.txt": None, "pipfile": "packages", "pyproject.toml": "tool.poetry.dependencies"}[name]
-    out: list[tuple[str, int]] = []
+    out: list[tuple[str, int | None]] = []
     if name != "requirements.txt":
         tomllib.loads(text.lstrip("\ufeff"))                                # 깨진 파일은 오류로 남긴다
     section = None
@@ -275,11 +326,11 @@ def _python_db(text: str, name: str) -> list[tuple[str, int]]:
     if name == "pyproject.toml":
         for spec in pep621_dependencies(text):
             if engine := _PY_MARKERS.get(package_name(spec) or ""):
-                out.append((engine, next((n for n, line in enumerate(lines, 1) if spec in line), 1)))
+                out.append((engine, next((n for n, line in enumerate(lines, 1) if spec in line), None)))
     return out
 
 
-def _java_db(text: str, *, xml: bool) -> list[tuple[str, int]]:
+def _java_db(text: str, *, xml: bool) -> list[tuple[str, int | None]]:
     markers = {coord: engine for engine, coords in JAVA_DB_ENGINE_MARKERS.items() for coord in coords}
     for group, artifact in JAVA_NOSQL_MARKERS:
         markers[(group, artifact)] = "mongodb" if "mongo" in artifact else "redis"
@@ -287,7 +338,7 @@ def _java_db(text: str, *, xml: bool) -> list[tuple[str, int]]:
     if xml:
         visible = blank_matches(visible, MAVEN_NON_PROJECT_BLOCKS)
     numbered = [line.strip() for line in visible.split("\n")]
-    return [(markers[(group, artifact)], next((n for n, seen in enumerate(numbered, 1) if seen == line), 1))
+    return [(markers[(group, artifact)], next((n for n, seen in enumerate(numbered, 1) if seen == line), None))
             for group, artifact, line in java_runtime_dependencies(text, xml=xml) if (group, artifact) in markers]
 
 
