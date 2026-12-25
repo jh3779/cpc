@@ -88,10 +88,12 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     out = Path("results"); out.mkdir(exist_ok=True)
     if aws is None:                                      # 단독 실행: 실제 변경(보존 기간 설정, 분리된 env=test 볼륨의 백업·삭제 시도)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다)
         require_change_confirmation("[잔존물(l2_leftovers)] 보존 기간이 없는(무기한) 로그 그룹만 7일로 설정하고(되돌릴 수 없는 설정 — 7일보다 오래된 기록은 삭제되며, 이미 보존 기간이 있는 그룹은 건드리지 않음. 그중 기록을 쓰는 함수가 남아 있는 그룹, 6일(7일에서 하루 여유)보다 오래된 기록이 있는 그룹도 건드리지 않음 — 이 확인 직후 같은 이름의 함수가 다시 생겨 과거 시각의 기록을 넣는 경합은 막지 못함. 쓰기는 IAM이 `/aws/lambda/guard-test-*` 그룹으로만 허용), 7일 이상 분리된 env=test 볼륨이 있으면 백업·삭제 시도까지 합니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
+    from .shared_claims import entry_claims, guard_entry
+    claims = entry_claims()
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region
-    cloud = Boto3Cloud(region, session=session)
+    cloud = guard_entry(Boto3Cloud(region, session=session), claims, f"aws/{region}")
     lam = session.client("lambda")
     clock = RealClock()
     run_tag = uuid.uuid4().hex[:8]                       # 요청 ID를 실행마다 다르게 — 의도 파일을 이어 써도 지난 실행의 승인과 겹치지 않는다(l2_demo와 같다)

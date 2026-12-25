@@ -1,0 +1,2 @@
+# 공용 선점(shared_claims)을 MySQL에 둘 때만 설치한다. 기준은 pyproject.toml의 mysql 묶음이다.
+PyMySQL==1.2.4
