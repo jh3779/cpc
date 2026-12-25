@@ -206,7 +206,7 @@ def test_usage_is_recovered_from_the_service_ledger_when_only_the_receipt_was_lo
         assert entry["usage"]["input_tokens"] == 600 and entry["usage"]["output_tokens"] == 30
 
 
-@pytest.mark.parametrize("ledger", ["no_usage", "other_model", "other_tokens", "over_limit", "unreadable"])
+@pytest.mark.parametrize("ledger", ["no_usage", "other_model", "other_tokens", "over_limit", "unreadable", "duplicate_key"])
 def test_a_receipt_is_not_made_up_when_the_service_ledger_does_not_prove_the_usage(scoped, configure, ledger):
     start, requests, folder, state = scoped
     job, db = "local:request-0001", folder / "scoped.db"
@@ -231,7 +231,15 @@ def test_a_receipt_is_not_made_up_when_the_service_ledger_does_not_prove_the_usa
     elif ledger == "over_limit":                                       # 금액까지 앞뒤가 맞아도 상한 밖의 토큰 수는 받지 않는다
         tokens = POLICY.max_input_tokens + 1
         entry["usage"].update(input_tokens=tokens, calculated_cost_usd=str(POLICY.cost_usd(tokens, 30)))
-    path.write_text("{" if ledger == "unreadable" else json.dumps(data))
+    text = "{" if ledger == "unreadable" else json.dumps(data)
+    if ledger == "duplicate_key":                                      # 서비스 원장이 손상으로 보는 파일: 같은 요청 ID가 두 번
+        (day, day_entries), = data.items()
+        (request_id, good), = day_entries.items()
+        other = json.loads(json.dumps(good))
+        other["usage"].update(output_tokens=29, calculated_cost_usd=str(POLICY.cost_usd(600, 29)))
+        text = "{%s: {%s: %s, %s: %s}}" % (json.dumps(day), json.dumps(request_id), json.dumps(other),
+                                             json.dumps(request_id), json.dumps(good))
+    path.write_text(text)
     pending = [{"job": job, "state": "unknown", "receipt": False}]
     assert bw.Scoped(folder, {MODEL: POLICY}).reconcile_pending(bw._service_reader(path)) == []
     assert slots(folder) == pending and "usage" not in entries(folder, "total")[0]

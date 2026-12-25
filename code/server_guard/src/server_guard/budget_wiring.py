@@ -26,7 +26,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .natural_language import unclear_interpretation
-from .natural_language_budget import BudgetDenied, NaturalLanguageBudget
+from .natural_language_budget import BudgetDenied, NaturalLanguageBudget, _locked_ledger, _read_ledger
 from .natural_language_client import NaturalLanguageHTTPClient
 from .scoped_budget import ScopedBudget
 
@@ -101,12 +101,18 @@ def _reader(stores):
 
 
 def _service_reader(path):
-    """서비스 원장(파일)의 한 항목을 읽는 함수. 경로를 모르면 None(되살리지 않는다)."""
+    """서비스 원장(파일)의 한 항목을 읽는 함수. 경로를 모르면 None(되살리지 않는다).
+
+    서비스 원장이 쓰는 잠금·검증 읽기를 그대로 거친다: 그 원장이 손상으로 보는 파일(같은 요청 ID 중복, 형식 오류)은
+    여기서도 예외가 되어 영수증을 되살리지 않는다. 담당자 파일은 고치지 않고 읽기 함수만 빌린다.
+    """
     if path is None:
         return None
+    path = Path(path).resolve()
 
     def read_service(day, request_id):
-        return json.loads(Path(path).read_text(encoding="utf-8"))[day][request_id]
+        with _locked_ledger(path) as (_, initialized, _blocked):
+            return _read_ledger(path, initialized=initialized)[day][request_id]
     return read_service
 
 
