@@ -2,7 +2,8 @@
 
 - 입력은 #417 PoC 결과 형식(초안 #459)의 `run_status`·`errors`·`fields`다. 근거 줄은 비교하지 않는다(줄이 밀려도 변화가 아니다).
 - 서버 여부·DB 후보가 달라지면 「서버 구성 검토」, 나머지 항목이 달라지면 「설정 확인」이다.
-- 알던 항목이 `unknown`·빠진 칸이 되었거나 분석이 잘리거나 전부·일부 실패하면 「확인하지 못함」이다.
+- 알던 항목이 `unknown`·빠진 칸이 되었거나 **지금 분석이** 잘리거나 전부·일부 실패하면 「확인하지 못함」이다.
+- 기준(배포 때) 분석이 불완전했어도 지금 분석이 온전하면 전부를 「확인하지 못함」으로 묶지 않는다. 기준에서 몰랐던 항목에 값이 나오면 아래 규칙대로 알린다.
 - 배포 때도 지금도 모르는 항목은 알리지 않고 `still_unknown`에 둔다(화면 표시용).
 - 배포 때는 몰랐는데 값이 나오면 알린다(DB가 없던 앱에 DB가 생기면 분석기는 `unknown`에서 값으로 바뀐다).
 - 환경변수는 이름만 다룬다. 이 모듈은 저장·호출을 하지 않는다.
@@ -80,7 +81,7 @@ def _incomplete(result: Mapping[str, Any]) -> bool:
 
 
 def compare(baseline: Mapping[str, Any], current: Mapping[str, Any]) -> ChangeReport:
-    cut_before, cut_after = _incomplete(baseline), _incomplete(current)
+    cut_after = _incomplete(current)
     design: list[Change] = []
     config: list[Change] = []
     unverified: list[str] = []
@@ -88,7 +89,7 @@ def compare(baseline: Mapping[str, Any], current: Mapping[str, Any]) -> ChangeRe
     for name in FIELDS:
         old_item, new_item = baseline["fields"].get(name), current["fields"].get(name)
         old, new = _values(name, old_item), _values(name, new_item)
-        if cut_before or cut_after or (new is None and old is not None):
+        if cut_after or (new is None and old is not None):
             unverified.append(name)
         elif old is None and new is None:
             still_unknown.append(name)

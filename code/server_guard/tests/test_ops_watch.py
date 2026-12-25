@@ -90,6 +90,15 @@ def test_a_confirmed_notice_stays_closed_when_the_same_analysis_is_saved_again(s
     assert open_kinds(store) == []
 
 
+def test_after_confirming_a_partial_analysis_a_complete_one_with_the_same_values_is_quiet(store):
+    watch = register(store)
+    partial = {**record(), "run_status": "partial_failure", "errors": [{"code": "parse_error"}]}
+    store.apply_analysis(watch, B, partial)
+    store.acknowledge(watch, B, store.view("plan-1")["watch"]["revision"])
+    store.apply_analysis(watch, C, record())
+    assert open_kinds(store) == []
+
+
 def test_a_new_commit_with_identical_results_still_lists_unknown_fields(store):
     unknown = record(version=f("unknown"))
     watch = register(store, result=unknown)

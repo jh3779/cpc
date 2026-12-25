@@ -145,3 +145,15 @@ def test_a_partly_failed_analysis_is_unverified_even_when_values_look_the_same()
     report = oc.compare(record(), partial)
     assert kinds(report) == ["unverified"]
     assert set(report.unverified) == set(oc.FIELDS)
+
+
+def test_an_incomplete_baseline_does_not_make_a_complete_analysis_unverified():
+    baseline = {**record(), "run_status": "partial_failure", "errors": [{"code": "parse_error"}]}
+    assert kinds(oc.compare(baseline, record())) == []
+
+
+def test_an_incomplete_baseline_still_reports_a_value_that_was_unknown_in_it():
+    baseline = {**record(db_candidates=f("unknown")), "run_status": "partial_failure", "errors": [{"code": "parse_error"}]}
+    report = oc.compare(baseline, record())
+    assert kinds(report) == ["review_design"] and report.design[0].before is None
+
