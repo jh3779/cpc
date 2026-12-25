@@ -49,7 +49,7 @@ def test_unknown_field_name_is_rejected():
 
 @pytest.mark.parametrize("answer, got, outcome", [
     (UNK, field("candidate", candidates=[{"value": 1}]), "needs_review"),
-    (UNK, field("not_applicable"), "needs_review"),
+    (UNK, field("not_applicable"), "wrong_confirmed"),
     (field("candidate", candidates=[{"value": 1}, {"value": 2}]), field("candidate", candidates=[{"value": 2}, {"value": 1}]), "correct_abstain"),
     (field("candidate", candidates=[{"value": 1}, {"value": 2}]), field("candidate", candidates=[{"value": 1}]), "missed"),
     (CONF(1), CONF(True), "wrong_confirmed"),

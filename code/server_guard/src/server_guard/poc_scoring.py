@@ -5,10 +5,10 @@ score_record(answer_fields, got_fields, scorers=None) -> {"fields": {이름: 결
 
 outcome
 - correct: 정답이 confirmed·not_applicable이고 같게 냈다.
-- wrong_confirmed(오확정): 근거가 정답과 다른 값을 확정했거나 「해당 없음」이라고 했다.
+- wrong_confirmed(오확정): 정답과 다른 값을 확정했거나, 정답이 「해당 없음」이 아닌데 「해당 없음」이라고 했다(정답이 미확인이어도 같다).
 - missed(누락): 정답이 있는데 후보·미확인으로 남겼다.
 - correct_abstain(올바른 보류): 정답이 미확인·후보이고 확정하지 않았다.
-- needs_review: 정답이 unknown인데 candidate·not_applicable을 냈다. 판정 기준이 정해지기 전이라 사람이 본다.
+- needs_review: 정답이 unknown인데 candidate를 냈다. 사람이 본다.
 - execution_error: 결과에 그 필드가 없다(실행 오류는 누락과 섞지 않는다).
 
 `env_names`·`db_candidates`는 집합으로 비교해 tp·fp·fn을 센다. 더 낸 것이 있으면 오확정, 아니고 빠진 것이 있으면 누락이다.
@@ -65,10 +65,10 @@ def score_field(name: str, answer: dict[str, Any], got: dict[str, Any]) -> dict[
             outcome = "wrong_confirmed" if fp else "missed" if fn else "correct"
         else:
             outcome = "correct" if _key(answer["value"]) == _key(got["value"]) else "wrong_confirmed"
-    elif expected == "unknown":
-        outcome = "correct_abstain" if actual == "unknown" else "needs_review"
     elif actual == "not_applicable":
         outcome = "correct" if expected == "not_applicable" else "wrong_confirmed"
+    elif expected == "unknown":
+        outcome = "correct_abstain" if actual == "unknown" else "needs_review"
     elif expected == "candidate" and actual == "candidate" and _candidate_keys(answer) == _candidate_keys(got):
         outcome = "correct_abstain"
     else:

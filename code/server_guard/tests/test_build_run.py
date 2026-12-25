@@ -87,6 +87,36 @@ def test_an_ordinary_build_command_is_kept(tmp_path, value):
     assert result["fields"]["build_command"]["value"] == value
 
 
+@pytest.mark.parametrize("value", [
+    "npm run build:auth", "npm run build:token", "pnpm run auth:build", "yarn build:oauth", "yarn run build:author",
+    "npm --prefix web run build:auth", "npm run build:auth -- --prod", "./gradlew :auth-service:bootJar",
+    "gradle :auth:compileJava :auth:bootJar", "./gradlew :auth:bootJar -x test",
+])
+def test_a_script_or_task_name_that_mentions_secrets_is_kept(tmp_path, value):
+    """`build:auth`의 `auth`는 스크립트 이름이지 비밀값이 아니다."""
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
+    assert result["fields"]["build_command"]["value"] == value
+
+
+@pytest.mark.parametrize("value", [
+    "npm run set-token Zq9xV2mN7rT4", "npm run token:set Zq9xV2mN7rT4", "npm run token -- Zq9xV2mN7rT4",
+    "yarn auth:login Zq9xV2mN7rT4", "./gradlew :token:set Zq9xV2mN7rT4", "npm run db:pass -pZq9xV2mN7rT4",
+    "npm run build:auth -- --token=Zq9xV2mN7rT4", "npm run build -- --api-key Zq9xV2mN7rT4",
+    "npm run token=Zq9xV2mN7rT4", "gradle -Pauth.password=Zq9xV2mN7rT4 :auth:bootJar",
+    "yarn config set npmAuthToken:Zq9xV2mN7rT4", "echo build:token:Zq9xV2mN7rT4",
+])
+def test_a_value_next_to_a_secret_name_is_still_dropped(tmp_path, value):
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
+    assert "Zq9xV2mN7rT4" not in str(result)
+    assert result["fields"]["build_command"]["status"] == "unknown"
+
+
+def test_a_key_shaped_script_name_is_still_dropped(tmp_path):
+    key = "AKIA" + "Q" * 16
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", f"npm run {key}")))
+    assert key not in str(result)
+
+
 def test_environment_names_that_mention_secrets_are_kept_but_values_are_not(tmp_path):
     def inspect(_root):
         return {"fields": {"env_names": field("confirmed", ["DB_PASSWORD", "API_TOKEN"]),

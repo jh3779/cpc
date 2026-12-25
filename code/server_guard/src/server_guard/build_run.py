@@ -28,6 +28,8 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.+-]{0,99}")
 # 절대 경로·홈 경로·드라이브 경로. 플래그에 붙은 로컬 경로(`-I/home/…`)도 잡는다.
 _LOCAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>])(?:/|~|\\|[A-Za-z]:[\\/])|/(?:Users|home|root|private|var/folders)/|[A-Za-z]:\\")
 _MAX_ITEMS = 100
+_TASK_NAME = re.compile(r":?[A-Za-z0-9_][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)*")
+_BARE_FLAG = re.compile(r"--(?:[A-Za-z][A-Za-z-]*)?")          # 값을 품지 않는 긴 옵션과 `--`
 
 
 def _relative(path: Any) -> str | None:
@@ -40,9 +42,34 @@ def _name(value: Any) -> bool:
     return isinstance(value, str) and _NAME.fullmatch(value) is not None and not SECRET_VALUE.search(value)
 
 
+def _without_names(tokens: list[str]) -> list[str]:
+    """npm·pnpm·yarn의 스크립트 이름과 Gradle 태스크 이름을 중립 낱말로 바꾼 사본.
+
+    `build:auth`의 `auth`는 이름이지 값이 아니라서 비밀 낱말 판정에서 뺀다. 키 모양의 이름은 바꾸지 않고,
+    이름 뒤에 값이 될 수 있는 인자가 하나라도 있으면(`token:set <값>`) 아무것도 바꾸지 않는다.
+    """
+    head = tokens[0].rsplit("/", 1)[-1] if tokens else ""
+    gradle = head in ("gradle", "gradlew")
+    if gradle:
+        first = next((i for i, token in enumerate(tokens) if i and ":" in token and _TASK_NAME.fullmatch(token)), None)
+    elif head in ("npm", "pnpm", "yarn") and "run" in tokens[1:]:
+        first = tokens.index("run", 1) + 1
+    else:
+        first = 1 if head in ("pnpm", "yarn") else None
+    if first is None or first >= len(tokens) or not _TASK_NAME.fullmatch(tokens[first]):
+        return tokens
+    names = [first]
+    for i in range(first + 1, len(tokens)):
+        if gradle and ":" in tokens[i] and _TASK_NAME.fullmatch(tokens[i]):
+            names.append(i)
+        elif not (_BARE_FLAG.fullmatch(tokens[i]) or gradle and "-x" in (tokens[i], tokens[i - 1])):
+            return tokens
+    return ["name" if i in names and not SECRET_VALUE.search(token) else token for i, token in enumerate(tokens)]
+
+
 def _text(value: Any) -> bool:
     return (isinstance(value, str) and 0 < len(value.strip()) <= 200 and value.isprintable()
-            and not _LOCAL_PATH.search(value) and not has_secret_sign(value.split()))
+            and not _LOCAL_PATH.search(value) and not has_secret_sign(_without_names(value.split())))
 
 
 def _safe(name: str, value: Any) -> bool:
