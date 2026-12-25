@@ -22,7 +22,7 @@ from .detectors import function_of_log_group
 from .gate import Approval, Decision, Ledger, Verdict, decide_delete, delete_permit, evaluate_delete, in_scope
 from .model import LogGroup, OldestLogEvent
 from .permit import DurablePermitStore, MemoryPermitStore, Permit, PermitCode, PermitKind, PermitRecord, PermitState, PermitStore, ReconcileAction, reconcile_action
-from .port import AccessDenied, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported, ResourceInUse
+from .port import AccessDenied, ClaimingDeletePort, CloudError, CloudTimeout, CloudUnavailable, NotFound, NotPermitted, NotSupported, ResourceInUse
 from .provider_profile import AWS, ProviderProfile
 from .safety_nets import DeletePlan, is_going_away, is_pending_check, plan_delete, protection_hold, recheck_after_delete
 
@@ -964,6 +964,15 @@ def _execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: P
         return _dispatch_delete(cloud, ledger, intents, permit, alog, gate, confirmed.record, plan)
 
 
+class _DispatchBlocked(NotPermitted):
+    """공급자 호출 전에 거절된 경우만 공용 선점을 반납하고 기존 판정 사유를 전달한다."""
+
+    def __init__(self, decision: Decision, *, verified: bool):
+        super().__init__(decision.code)
+        self.decision = decision
+        self.verified = verified
+
+
 def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Permit, alog: Any,
                      gate: dict[str, Any], confirmed_record: PermitRecord, plan: DeletePlan | None) -> ExecResult:
     req, rid, now = permit.permit_id, gate["resource_id"], gate["now"]
@@ -986,9 +995,32 @@ def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Per
     if decision.verdict is not Verdict.ALLOW:
         _retry(intents, permit, alog, claimed=True)
         return ExecResult("HELD" if decision.verdict is Verdict.HOLD else "DENIED", decision)
+
+    def recheck() -> None:
+        # 공용 DB의 선점 대기까지 끝난 시점에 기존 확정 표와 실행 조건을 다시 확인한다.
+        verified = False
+        try:
+            verified = store.get(req) == confirmed_record
+            if not verified:
+                latest = Decision(Verdict.DENY, "approval_reused", ("approval_reused",))
+            elif clock is None:
+                latest = Decision(Verdict.HOLD, "dispatch_clock_missing", ("dispatch_clock_missing",))
+            else:
+                latest, _ = _dispatch_decision(cloud, ledger, dict(gate, now=now), plan, clock)
+        except Exception:
+            # 이 시점은 아직 공급자 호출 전이다. 검사 중 시간 초과를 삭제 응답 유실로 처리하지 않는다.
+            latest = Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))
+        if latest.verdict is not Verdict.ALLOW:
+            raise _DispatchBlocked(latest, verified=verified)
+
     audit = [{"event": "intent", "request_id": req, "resource_id": rid}]
     try:
-        cloud.delete(rid)
+        options = {"recheck": recheck} if isinstance(cloud, ClaimingDeletePort) else {}
+        cloud.delete(rid, **options)
+    except _DispatchBlocked as exc:
+        if exc.verified:  # 다른 세대이거나 확정 표를 확인할 수 없으면 의도와 표를 되돌리지 않는다.
+            _retry(intents, permit, alog, claimed=True)
+        return ExecResult("HELD" if exc.decision.verdict is Verdict.HOLD else "DENIED", exc.decision)
     except (CloudTimeout, CloudUnavailable) as exc:
         _keep_provider_request_id(intents, req, exc)
         gone = False

@@ -18,7 +18,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from .port import AccessDenied, NotPermitted, ResourceInUse
+from .port import AccessDenied, ClaimingDeletePort, CloudUnavailable, NotPermitted, ResourceInUse
 from .recovery_barrier import Record, RecoveryBarrier
 from .recovery_store import RecoveryStore
 
@@ -138,6 +138,28 @@ class SharedClaims(RecoveryStore):
             raise NotPermitted("이미 다른 실행이 맡았거나 지금은 선점할 수 없는 자원이다")
         return claim
 
+    def ensure_current(self, claim, resource):
+        """선점 반환 뒤 대기한 동안 동결되거나 대상·세대가 바뀌었으면 위임하지 않는다."""
+        try:
+            with self._transaction() as cur:
+                epoch = self._epoch(cur)
+                cur.execute(self._sql("""SELECT r.generation FROM guard_claim c
+                    JOIN guard_request r ON r.scope=c.scope AND r.request_id=c.request_id
+                    JOIN guard_inflight i ON i.scope=c.scope AND i.claim_id=c.request_id AND i.resource=c.resource
+                    WHERE c.scope=? AND c.resource=? AND c.request_id=? AND i.state='running'"""),
+                            (self.scope, resource.encode(), claim.encode()))
+                ticket = cur.fetchone()
+                owned = bool(epoch and ticket and ticket[0] == epoch[0])
+                ready = owned and not self._latched and epoch[2] == 1 and self._matches(epoch[0], epoch[1])
+        except Exception as exc:
+            _log.warning("선점 재확인 실패: %s", type(exc).__name__)
+            raise CloudUnavailable("선점 상태를 확인하지 못했다") from None
+        if not owned:
+            # 다른 세대의 점유나 이미 결과 불명인 기록은 확정 거부로 풀지 않는다.
+            raise CloudUnavailable("현재 실행의 점유를 확인하지 못했다")
+        if not ready:
+            raise NotPermitted("복구 중이거나 원장 세대가 맞지 않아 실행하지 않는다")
+
     def _enter(self, claim, resource):
         with self._transaction() as cur:
             epoch = self._epoch(cur)
@@ -227,7 +249,7 @@ class SharedClaims(RecoveryStore):
         return "ready"
 
 
-class ClaimingCloud:
+class ClaimingCloud(ClaimingDeletePort):
     """`delete`만 가로채고 나머지는 안쪽 클라우드 그대로다."""
 
     def __init__(self, inner, claims, namespace):
@@ -236,8 +258,14 @@ class ClaimingCloud:
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
-    def delete(self, resource_id, *args, **kwargs):
-        with deletion_claim(self._claims, self._namespace, resource_id):
+    def delete(self, resource_id, *args, recheck=None, **kwargs):
+        with deletion_claim(self._claims, self._namespace, resource_id) as claim:
+            if recheck is not None:
+                self._claims.ensure_current(claim, resource_key(self._namespace, resource_id))
+                if isinstance(self._inner, ClaimingDeletePort):
+                    kwargs["recheck"] = recheck
+                else:
+                    recheck()
             self._inner.delete(resource_id, *args, **kwargs)
 
 
@@ -249,7 +277,7 @@ def deletion_claim(claims, namespace, resource_id):
         return
     claim = claims.acquire(resource_key(namespace, resource_id))
     try:
-        yield
+        yield claim
     except _NOTHING_HAPPENED:
         claims.refused(claim)
         raise
