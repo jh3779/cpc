@@ -113,6 +113,10 @@ class SplitCloud:
         self.others, self.dbs, self.db_denied, self.db_in_default = others, dbs, db_denied, db_in_default
         self.db_reads = 0
 
+    def get(self, resource_id, kind=None):
+        # 만료 볼륨의 연결 재조회는 DB 목록을 추가로 읽지 않는다.
+        return next(r for r in self.others if r.id == resource_id and (kind is None or r.kind == kind))
+
     def list_inventory(self, kinds=None):
         wanted = None if kinds is None else set(kinds)
         out = [r for r in self.others if wanted is None or r.kind in wanted]

@@ -591,3 +591,24 @@ def test_the_mcp_flow_follows_the_profile():
     rec = s.requests[asked["request_id"]]
     rec.status, rec.approver = "approved", "owner"
     assert _tool_execute_delete(s, vid, asked["request_id"])["outcome"] == "EXECUTED"
+
+
+@pytest.mark.parametrize("state,owner", [("in-use", "server"), ("in-use", None), ("available", "server"), ("creating", None)])
+def test_direct_volume_delete_requires_explicitly_available_and_detached(monkeypatch, state, owner):
+    from dataclasses import replace
+
+    w = World()
+    vid = lone_volume(w)
+    approval = w.approval(vid)
+    get = w.cloud.get
+
+    def current(rid, *args, **kwargs):
+        item = get(rid, *args, **kwargs)
+        return replace(item, state=state, attached_to=owner) if rid == vid else item
+
+    monkeypatch.setattr(w.cloud, "get", current)
+    log = AuditLog(w.clock.now)
+    result = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, audit=log,
+                            **w.gate(approval, vid, "delete"))
+    assert (result.status, result.decision.code) == ("HELD", "volume_not_available")
+    assert w.cloud.calls.get("delete", 0) == 0 and not w.ledger.spent and not log.verify()
