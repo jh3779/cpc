@@ -6,7 +6,8 @@ detect_build(root) -> {"fields": {"build_tool", "build_command"}, "errors": [{"c
 - 빌드 도구: 잠금 파일·Gradle/Maven 설정 파일의 존재와 Dockerfile `RUN`의 명령을 본다. 서로 다르면 candidate.
   `package.json`·`requirements.txt`만으로는 확정하지 않는다.
 - 빌드 명령: Dockerfile `RUN`의 빌드 명령과 `package.json`의 `scripts.build`를 본다. 하나면 confirmed, 다르면 candidate.
-  설치 명령은 빌드 명령이 아니다.
+  설치 명령은 빌드 명령이 아니다. 무엇을 하는지 모르는 단계가 하나라도 있으면 찾은 명령도 고르지 않고 unknown이다.
+- 하위 명령 앞의 옵션이 값을 받는지 모르면 다음 낱말이 값인지 명령인지 알 수 없으므로 모르는 단계로 본다.
 - not_applicable은 빌드 명령이 없고, 모르는 명령도 없고, 시작 명령이 소스를 바로 실행할 때만 낸다. 그 밖에는 unknown이다.
 - 파일을 읽지 못하면 errors에 남긴다. `package.json`을 읽지 못하면 빌드 명령은 unknown이고, 그 밖의 파일이면 다른 파일에서
   찾은 빌드 명령을 candidate로 낮춘다. 빌드 도구는 읽은 근거만으로 판정한다.
@@ -47,6 +48,43 @@ _MAVEN_BUILD = frozenset({"compile", "package", "verify", "install"})
 _PYTHON_SERVERS = frozenset({"uvicorn", "gunicorn", "hypercorn", "daphne", "flask", "fastapi"})
 _OUTPUT_FOLDERS = frozenset({"dist", "build", "out", "target", ".next", ".output"})
 _MAX_COMMAND = 200
+# 도구별 (값을 받지 않는 옵션, 다음 인자를 값으로 받는 옵션). 어느 쪽에도 없는 옵션 뒤의 낱말은 값인지 명령인지 모른다.
+_PYTHON_FOLDER = ("--directory", "--project", "-C", "-P")
+_NPX_OPTIONS = (frozenset({"-y", "--yes", "--no", "--no-install", "-q", "--quiet"}), frozenset({"-p", "--package"}))
+_NODE_OPTIONS = (
+    frozenset({"-s", "--silent", "-q", "--quiet", "--verbose", "--if-present", "--no-audit", "--no-fund", "--no-progress", "--frozen-lockfile",
+               "--non-interactive", "--ignore-scripts", "--legacy-peer-deps", "--force", "--offline", "--prefer-offline",
+               "-g", "--global", "--production", "--prod"}),
+    frozenset({"--loglevel", "--registry", "--cache", "--userconfig", "--network-timeout", "--cache-folder"}))
+_BUNDLER_OPTIONS = (frozenset(), frozenset({"-c", "--config", "-m", "--mode"}))
+_PIP_OPTIONS = (
+    frozenset({"--no-cache-dir", "-q", "--quiet", "-v", "--verbose", "--disable-pip-version-check", "--no-input", "--isolated",
+               "--require-virtualenv", "--no-color"}),
+    frozenset({"--log", "--proxy", "--timeout", "--retries", "--cache-dir", "--cert", "--trusted-host", "--python"}))
+_PYTHON_OPTIONS = {
+    "poetry": (frozenset({"-n", "--no-interaction", "--no-ansi", "-q", "--quiet", "-v", "-vv", "-vvv", "--verbose", "--no-cache",
+                          "--no-plugins"}),
+               frozenset(_PYTHON_FOLDER)),
+    "uv": (frozenset({"-q", "--quiet", "-v", "--verbose", "-n", "--no-cache", "--offline", "--no-progress", "--no-config", "--native-tls"}),
+           frozenset({"--directory", "--project", "--cache-dir", "--config-file", "--color"})),
+}
+_JAVA_OPTIONS = {
+    "gradle": (frozenset({"-q", "-w", "-i", "-d", "-s", "-S", "-a", "-m", "-t", "--", "--quiet", "--warn", "--info", "--debug", "--stacktrace",
+                          "--full-stacktrace", "--daemon", "--no-daemon", "--parallel", "--no-parallel", "--offline",
+                          "--refresh-dependencies", "--continue", "--build-cache", "--no-build-cache", "--configuration-cache",
+                          "--no-configuration-cache", "--scan", "--no-scan", "--rerun-tasks", "--profile", "--dry-run", "--no-watch-fs"}),
+               frozenset({"-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file", "-I", "--init-script",
+                          "-g", "--gradle-user-home", "-D", "--system-prop", "-P", "--project-prop", "--max-workers", "--console",
+                          "--warning-mode", "--priority", "--include-build", "--project-cache-dir", "--args", "--tests"})),
+    "maven": (frozenset({"-B", "--batch-mode", "-q", "--quiet", "-U", "--update-snapshots", "-o", "--offline", "-e", "--errors", "-X", "--debug",
+                         "-ntp", "--no-transfer-progress", "-am", "--also-make", "-amd", "--also-make-dependents", "-C", "--strict-checksums",
+                         "-c", "--lax-checksums", "-N", "--non-recursive", "-nsu", "--no-snapshot-updates", "-fae", "--fail-at-end", "-ff",
+                         "--fail-fast", "-fn", "--fail-never", "-V", "--show-version"}),
+              frozenset({"-s", "--settings", "-gs", "--global-settings", "-t", "--toolchains", "-f", "--file", "-pl", "--projects",
+                         "-P", "--activate-profiles", "-T", "--threads", "-D", "--define", "-l", "--log-file", "-rf", "--resume-from",
+                         "-b", "--builder"})),
+}
+_JAVA_ATTACHED = re.compile(r"-[DPT].+", re.S)                  # `-DskipTests`·`-Pprod`·`-T1C`처럼 값이 붙은 옵션
 _HEREDOC = re.compile(r"<<(-?)\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
 
@@ -167,8 +205,37 @@ def _program(argv: list[str]) -> list[str]:
     return argv[start:]
 
 
-def _words(args: list[str]) -> list[str]:
-    return [arg for arg in args if not arg.startswith("-")]
+def _positions(args: list[str], options: tuple[frozenset[str], frozenset[str]], need: int | None = None) -> list[int] | None:
+    """옵션과 그 값을 뺀 인자의 자리. 값을 받는지 모르는 옵션 바로 뒤에 낱말이 오면 None.
+
+    `need`개를 찾은 뒤(하위 명령을 안 뒤)에는 `-`로 시작하는 것만 뺀다.
+    """
+    switches, takes_value = options
+    out: list[int] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if not arg.startswith("-"):
+            out.append(i)
+        elif need is None or len(out) < need:
+            if arg in takes_value:
+                i += 1
+            elif arg not in switches and "=" not in arg and i + 1 < len(args) and not args[i + 1].startswith("-"):
+                return None
+        i += 1
+    return out
+
+
+def _words(args: list[str], options: tuple[frozenset[str], frozenset[str]], need: int | None = None) -> list[str] | None:
+    found = _positions(args, options, need)
+    return None if found is None else [args[i] for i in found]
+
+
+def _node_words(args: list[str]) -> list[str] | None:
+    """npm·yarn·pnpm의 낱말들. `run` 뒤에는 스크립트 이름까지 옵션을 가려 읽는다. `--` 뒤는 스크립트에 넘기는 인자다."""
+    args = args[:args.index("--")] if "--" in args else args
+    words = _words(args, _NODE_OPTIONS, 1)
+    return _words(args, _NODE_OPTIONS, 2) if words and words[0] in ("run", "run-script") else words
 
 
 def _has_option(args: list[str], names: tuple[str, ...]) -> bool:
@@ -184,7 +251,7 @@ def script_name(argv: list[str]) -> str | None:
     """npm·yarn·pnpm 명령이 부르는 `package.json` 스크립트 이름."""
     if not argv or argv[0] not in _NODE_TOOLS:
         return None
-    words = _words(argv[1:argv.index("--")] if "--" in argv else argv[1:])
+    words = _node_words(argv[1:]) or []
     if words[:1] in (["run"], ["run-script"]):
         return words[1] if len(words) > 1 else None
     short = words[0] if words and argv[0] != "npm" else ""       # yarn·pnpm은 `run`을 생략할 수 있다
@@ -200,42 +267,57 @@ def _classify(argv: list[str]) -> tuple[str | None, str]:
         program, args = args[1].lower(), args[2:]
         if program not in ("pip", "poetry", "uv"):
             return None, "unknown"
-    words = _words(args)
     if re.fullmatch(r"pip[\d.]*", program):
+        words = _words(args, _PIP_OPTIONS, 1)
+        if words is None:
+            return "pip", "unknown"
         if words[:1] == ["install"]:
             return (None, "harmless") if _installs_only_tools(words[1:]) else ("pip", "install")
         return ("pip", "unclear") if words[:1] == ["wheel"] else (None, "harmless")
     if program in ("uv", "poetry"):
+        words = _words(args, _PYTHON_OPTIONS[program], 1)
+        if words is None:
+            return program, "unknown"
         if words[:1] == ["build"]:
-            return program, "build"
+            return program, "unclear" if _has_option(args, _PYTHON_FOLDER) else "build"
         installs = ("sync", "pip", "venv", "lock", "add") if program == "uv" else ("install", "lock", "add")
         if words[:1] and words[0] in installs:
             return program, "install"
         return program, "harmless" if words[:1] in (["config"], ["cache"]) else "unknown"
     if program in _NODE_TOOLS:
+        words = _node_words(args)
+        if words is None:
+            return program, "unknown"
         name = script_name([program, *args])
         if name == "build" or (name or "").startswith("build:"):
             return program, "unclear" if _has_option(args, _OTHER_FOLDER) else "build"
         if name is not None:
             return program, "harmless" if name in ("lint", "test") else "unclear"
-        if words[:1] in (["install"], ["ci"], ["i"], ["add"]) or (program == "yarn" and not words):
+        if words[:1] in (["install"], ["ci"], ["i"], ["add"]) or (program == "yarn" and not words and "--" not in args):
             return (None, "harmless") if _installs_only_tools(words[1:]) else (program, "install")
-        return (None, "harmless") if words[:1] in (["cache"], ["config"], ["set"], ["store"]) else (program, "unknown")
+        return (None, "harmless") if words[:1] in (["cache"], ["config"], ["set"], ["store"], ["prune"]) else (program, "unknown")
     if program == "npx":
-        kind = _classify(words)[1] if words else "unknown"
+        found = _positions(args, _NPX_OPTIONS, 1)
+        if not found:
+            return None, "unknown" if found is None else "unclear"
+        inner = args[found[0]:]
+        kind = "unclear" if inner[0] == "npx" else _classify(inner)[1]
         return None, kind if kind == "build" else "unclear"
     if program in _BUNDLERS:
-        needed = _BUNDLERS[program]
-        return None, "build" if needed is None or words[:1] == [needed] else "unknown"
+        needed, words = _BUNDLERS[program], _words(args, _BUNDLER_OPTIONS, 1)
+        return None, "build" if needed is None or (words is not None and words[:1] == [needed]) else "unknown"
     if program in ("gradle", "gradlew", "mvn", "mvnw"):
         tool, goals = ("gradle", _GRADLE_BUILD) if program.startswith("gradle") else ("maven", _MAVEN_BUILD)
-        # `:app:bootJar`는 마지막 이름으로 본다. `-x test`의 test는 빌드 이름이 아니라 영향이 없다.
-        skipped = {args[i + 1] for i, arg in enumerate(args[:-1]) if arg in ("-x", "--exclude-task")}
-        tasks = [word for word in words if word not in skipped]
+        tasks = _words([arg for arg in args if not _JAVA_ATTACHED.fullmatch(arg)], _JAVA_OPTIONS[tool])
+        if tasks is None:
+            return tool, "unknown"
+        if any(args[i] in ("-x", "--exclude-task") and args[i + 1] in tasks for i in range(len(args) - 1)):
+            return tool, "unclear"                              # 부른 태스크를 스스로 뺀다
+        # `:app:bootJar`는 마지막 이름으로 본다.
         if any(task.rsplit(":", 1)[-1].lower() in goals for task in tasks if not task.startswith("dependency:")):
             return tool, "unclear" if _has_option(args, _JAVA_OTHER_FOLDER) else "build"
         prepares = not tasks or all(task.startswith("dependency:") or task == "dependencies" for task in tasks)
-        return tool, "install" if prepares else "unclear"
+        return tool, "install" if prepares and not _has_option(args, _JAVA_OTHER_FOLDER) else "unclear"
     if program in ("make", "sh", "bash", "ant", "bazel") or program.endswith(".sh"):
         return None, "unclear"
     return None, "harmless" if program in _HARMLESS else "unknown"
@@ -391,13 +473,23 @@ def _runs_source(root: Path, argv: list[str]) -> bool:
     if program in _PYTHON_SERVERS:
         return True
     if re.fullmatch(r"python[\d.]*", program):
-        return bool(args) and (args[0].endswith(".py") or (args[0] == "-m" and len(args) > 1 and args[1] in _PYTHON_SERVERS))
-    if program != "node" or not args or not args[0].endswith((".js", ".mjs", ".cjs")):
+        if args[:1] == ["-m"]:
+            return len(args) > 1 and args[1] in _PYTHON_SERVERS
+        suffixes: tuple[str, ...] = (".py",)
+    elif program == "node":
+        suffixes = (".js", ".mjs", ".cjs")
+    else:
+        return False
+    if not args or not args[0].endswith(suffixes):
         return False
     path = Path(args[0])
     if path.is_absolute() or ".." in path.parts or _OUTPUT_FOLDERS & set(path.parts):
         return False
-    return (root / path).is_file()                              # 저장소에 없으면 빌드가 만드는 파일일 수 있다
+    try:                                                        # 저장소에 없으면 빌드가 만드는 파일일 수 있다
+        info = (root / path).lstat()
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and (root / path).resolve().is_relative_to(root)
+    except (OSError, ValueError):                               # 운영체제가 열 수 없는 이름도 없는 파일로 본다
+        return False
 
 
 def _without_build(root: Path, run: _Run, errors: list[dict[str, Any]]) -> dict[str, Any]:
@@ -450,6 +542,10 @@ def _decide_command(root: Path, run: _Run, scripts: dict[str, Any], package_text
         reason = reason or (None if known else "no_package_manager_evidence")
     if not found and not held:
         return _without_build(root, run, errors)
+    if run.unknown:                                             # 모르는 단계가 빌드의 일부이거나 다른 폴더의 빌드일 수 있다
+        lines = [e for items in found.values() for e in items] + [line for _, line in held] + run.unknown
+        return field("unknown", evidence=_unique(lines),
+                     reason=errors[0]["code"] if errors else held[0][0] if held else "dynamic_or_multi_step")
     if len(found) + len(held) > 1:
         reason = "conflicting_evidence" if docker_count + len(held) > 1 else "execution_condition_not_selected"
     if run.unclear:
@@ -482,5 +578,6 @@ def detect_build(root: str | Path) -> dict[str, Any]:
     declared = _pyproject_tools(root, errors)
     markers = [(tool, evidence(name, 1)) for name, tool in _MARKERS if _present(root, name, errors)]
     tool = _decide_tool(markers + run.tools, declared, errors)
-    return {"fields": {"build_tool": tool, "build_command": _decide_command(root, run, scripts, package_text, tool, errors)},
+    command = _decide_command(root, run, scripts, package_text, tool, errors)
+    return {"fields": {"build_tool": tool, "build_command": command},
             "errors": errors}

@@ -224,6 +224,89 @@ def test_links_are_not_followed(tmp_path):
     assert {(e["code"], e["path"]) for e in result["errors"]} == {("unsafe_file", "Dockerfile"), ("unsafe_file", "yarn.lock")}
 
 
+@pytest.mark.parametrize("runs", [
+    ["custom-transform && vite build"], ["custom-transform", "vite build"], ["vite build", "custom-transform"],
+])
+def test_an_unknown_step_next_to_a_build_leaves_the_command_unknown(tmp_path, runs):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(*runs)})
+    assert (command["status"], command["value"], command["candidates"], command["reason"]) == ("unknown", None, [], "dynamic_or_multi_step")
+    assert {e["line_start"] for e in command["evidence"]} == {3 + i for i in range(len(runs))}     # 모르는 단계의 줄도 남긴다
+
+
+@pytest.mark.parametrize("run", [
+    "npm --prefix client run build", "turbo run build --filter=web", "nx build api", "bun run build",
+    "yarn workspace web build", "pnpm --filter web build",
+])
+def test_a_workspace_build_does_not_confirm_the_root_script(tmp_path, run):
+    lock = {"yarn": "yarn.lock", "pnpm": "pnpm-lock.yaml"}.get(run.split()[0], "package-lock.json")
+    _, command, _ = _detect(tmp_path, {lock: "", "package.json": _pkg(build="tsc"), "Dockerfile": _docker(run)})
+    assert (command["status"], command["value"], command["candidates"]) == ("unknown", None, [])
+    assert ("Dockerfile", 3) in [(e["path"], e["line_start"]) for e in command["evidence"]]
+
+
+@pytest.mark.parametrize("run", ["npm run build && npm prune --omit=dev", "npm -g install pnpm && npm run build", "apt-get update && npm run build"])
+def test_a_known_harmless_step_does_not_hide_the_build(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"package-lock.json": "{}", "package.json": _pkg(build="tsc"), "Dockerfile": _docker(run)})
+    assert (command["status"], command["value"]) == ("confirmed", "npm run build")
+
+
+@pytest.mark.parametrize("run,tool", [
+    ("poetry --directory build install", "poetry"), ("poetry -C build install", "poetry"), ("uv --directory build sync", "uv"),
+    ("yarn --network-timeout 100000", "yarn"), ("pip --no-cache-dir install -r requirements.txt", "pip"),
+    ("./gradlew -g build dependencies", "gradle"), ("mvn -P package dependency:go-offline", "maven"),
+])
+def test_an_option_value_is_not_the_subcommand(tmp_path, run, tool):
+    found, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run)})
+    assert (found["status"], found["value"]) == ("confirmed", tool)
+    assert (command["status"], command["reason"]) == ("not_applicable", "install_only")
+
+
+@pytest.mark.parametrize("run", [
+    "poetry --not-known build install", "uv --not-known sync build", "yarn --not-known build install", "npm run --not-known build compile",
+    "./gradlew --not-known build dependencies", "mvn --not-known package validate", "npx -p tsc other", "vite --not-known build preview",
+    "poetry --directory client build", "uv build --directory client",
+    "yarn -- build", "./gradlew -p client", "./gradlew build -x build",
+])
+def test_an_option_that_may_take_a_value_is_not_confirmed(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run)})          # 설치로 잘못 읽으면 not_applicable이 된다
+    assert (command["status"], command["value"]) == ("unknown", None)
+
+
+@pytest.mark.parametrize("run", [
+    "npm --loglevel warn run build", "npm run --silent build", "yarn --silent build", "npx --yes tsc -p .", "poetry -n build",
+    "mvn -B -ntp -DskipTests -s settings.xml clean package", "./gradlew --no-daemon -Pprod --console plain build",
+])
+def test_known_options_before_the_subcommand_keep_the_build(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"package.json": _pkg(**{"build": "tsc"}) if "npx" not in run else _pkg(), "Dockerfile": _docker(run)})
+    assert run in ([command["value"]] + _values(command))
+
+
+@pytest.mark.parametrize("start", [
+    "python generated.py", "python dist/app.py", "python ../app.py", "python " + "a" * 400 + ".py", "node " + "a" * 400 + ".js",
+])
+def test_a_source_file_that_is_not_there_is_not_run_directly(tmp_path, start):
+    files = {"Dockerfile": f"FROM base\nCMD {json.dumps(start.split())}\n", "dist/app.py": "", "requirements.txt": ""}
+    _, command, _ = _detect(tmp_path, files)
+    assert (command["status"], command["reason"]) == ("unknown", "no_build_command")
+
+
+def test_an_existing_python_file_is_run_directly(tmp_path):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": 'FROM base\nCMD ["python", "app.py"]\n', "app.py": ""})
+    assert (command["status"], command["reason"]) == ("not_applicable", "runs_source_directly")
+
+
+def test_a_linked_source_file_is_not_run_directly(tmp_path):
+    root = _repo(tmp_path, {"Dockerfile": 'FROM base\nCMD ["python", "app.py"]\n'})
+    (tmp_path / "outside.py").write_text("", encoding="utf-8")
+    (root / "app.py").symlink_to(tmp_path / "outside.py")
+    assert detect_build(root)["fields"]["build_command"]["status"] == "unknown"
+
+
+def test_repeated_npx_does_not_stop_the_analysis(tmp_path):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker("npx " * 3000 + "tsc")})
+    assert command["status"] == "unknown"
+
+
 def test_a_missing_root_is_an_error(tmp_path):
     result = detect_build(tmp_path / "nope")
     assert result["errors"] == [{"code": "invalid_root", "path": None}]
