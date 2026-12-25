@@ -63,7 +63,7 @@ class _Reader:
 
     def _failed(self, code: str, path: str) -> None:
         item = {"code": code, "path": Path(path).as_posix()}
-        if item not in self.errors and (self.root / path).is_file():
+        if item not in self.errors and os.path.isfile(self.root / path):     # 열 수 없는 이름이어도 예외를 내지 않는다
             self.errors.append(item)
 
     def walk(self, suffixes: tuple[str, ...]) -> tuple[list[str], bool]:
@@ -264,7 +264,7 @@ def _covers(root: Path, relative: str, target: str) -> bool:
     if any(mark in relative for mark in "*?["):
         return posixpath.dirname(relative) == posixpath.dirname(target) and fnmatch.fnmatchcase(
             posixpath.basename(target), posixpath.basename(relative))
-    return _within(target, relative) if (root / relative).is_dir() else target == relative
+    return _within(target, relative) if os.path.isdir(root / relative) else target == relative
 
 
 def _left_out(reader: _Reader, wanted: str) -> bool:
@@ -328,7 +328,7 @@ def _paths_preserved(reader: _Reader, wanted: str) -> bool:
             expected = [workdir]
         elif any(mark in relative for mark in "*?["):
             expected = [at(posixpath.dirname(relative))]
-        elif (reader.root / relative).is_dir():
+        elif os.path.isdir(reader.root / relative):
             expected = [at(relative)]
         else:
             expected = [at(posixpath.dirname(relative))] if directory else [at(relative)]

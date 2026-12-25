@@ -357,3 +357,24 @@ def test_run_status_follows_the_errors(tmp_path):
     missing = analyze_entry_port(tmp_path / "none", _start("node", "server.js"))
     assert (missing["run_status"], missing["fields"]) == ("failure", {})
 
+
+
+_LONG = "a" * 400          # 파일 이름 한 칸의 운영체제 상한(255)을 넘는 이름
+_DEEP = "d/" * 3000        # 경로 전체 상한을 넘는 경로
+
+
+@pytest.mark.parametrize("argv", [
+    ("node", _LONG + ".js"), ("node", _DEEP + "a.js"), ("python", _LONG + ".py"), ("uvicorn", _LONG + ":app"),
+    ("java", "-jar", _LONG + ".jar"),
+])
+def test_a_name_the_system_cannot_open_is_not_an_exception(tmp_path, argv):
+    """저장소가 적은 이름은 어떤 것이든 파일이 없는 것으로 판정하고 예외를 내지 않는다."""
+    result = analyze_entry_port(_repo(tmp_path, {"server.js": "app.listen(3000)\n"}), _start(*argv))
+    assert result["run_status"] == "success" and result["fields"]["entry"]["status"] != "confirmed"
+
+
+@pytest.mark.parametrize("source", [_LONG, _DEEP + "src"])
+def test_a_copy_source_the_system_cannot_open_is_not_an_exception(tmp_path, source):
+    root = _repo(tmp_path, {"Dockerfile": f"FROM a\nWORKDIR /app\nCOPY . .\nCOPY {source} ./\n", "server.js": "app.listen(3000)\n"})
+    result = analyze_entry_port(root, _start("node", "server.js"))
+    assert result["run_status"] == "success"
