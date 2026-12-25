@@ -99,3 +99,41 @@ def test_partial_config_stops_cli_before_aws(monkeypatch, name, value):
     for cli in (l2_demo, l2_leftovers):
         with pytest.raises(sc.ClaimConfigError):
             cli.main([], aws=object())
+
+
+@pytest.mark.parametrize("code", ["UnauthorizedOperation", "AccessDenied", "VolumeInUse"])
+def test_emergency_cleanup_releases_confirmed_refusal(env, monkeypatch, code):
+    from server_guard.l2_demo import cleanup_test_volume
+
+    configure(env, monkeypatch)
+    claims = sc.entry_claims()
+    ec2 = Ec2(vol(), delete_error=code)
+    options = dict(claims=claims, region="ap-southeast-2")
+    msg = cleanup_test_volume(ec2, "vol-1", print, **options)
+    assert f"삭제 실패({code})" in msg and not ec2.deleted
+    state = claims.status()
+    assert state["claims"] == 0 and state["inflight"] == []
+    ec2.delete_error = None
+    cleanup_test_volume(ec2, "vol-1", print, **options)
+    assert ec2.deleted == ["vol-1"] and claims.status()["claims"] == 1
+
+
+@pytest.mark.parametrize("case", ["timeout", "other", "retried"])
+def test_emergency_cleanup_keeps_unknown_result(env, monkeypatch, case):
+    from botocore.exceptions import ClientError, ReadTimeoutError
+    from server_guard.l2_demo import cleanup_test_volume
+
+    configure(env, monkeypatch)
+    claims = sc.entry_claims()
+    error = {"timeout": ReadTimeoutError(endpoint_url="http://example.invalid"),
+             "other": "InternalError",
+             "retried": ClientError({"Error": {"Code": "UnauthorizedOperation"},
+                                     "ResponseMetadata": {"RetryAttempts": 1}}, "DeleteVolume")}[case]
+    ec2 = Ec2(vol(), delete_error=error)
+    options = dict(claims=claims, region="ap-southeast-2")
+    assert "결과 불명" in cleanup_test_volume(ec2, "vol-1", print, **options)
+    state = claims.status()
+    assert state["claims"] == 1 and [r["state"] for r in state["inflight"]] == ["unknown"]
+    ec2.delete_error = None
+    assert "선점 거부" in cleanup_test_volume(ec2, "vol-1", print, **options)
+    assert not ec2.deleted

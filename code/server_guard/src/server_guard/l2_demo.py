@@ -127,14 +127,28 @@ def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts:
     if tags.get("env") != "test" or tags.get("purpose") != "restore-check":
         return f"태그가 달라 지우지 않음 — {vid}를 직접 확인한다"
     from .shared_claims import deletion_claim
-    from .port import NotPermitted
+    from .port import AccessDenied, NotPermitted, ResourceInUse
     try:
         with deletion_claim(claims, f"aws/{region}", vid):
-            ec2.delete_volume(VolumeId=vid)
+            try:
+                ec2.delete_volume(VolumeId=vid)
+            except ClientError as exc:
+                # 앞선 SDK 시도의 결과를 알 수 없으면 마지막 거부만으로 점유를 풀지 않는다.
+                if exc.response.get("ResponseMetadata", {}).get("RetryAttempts", 0) != 0:
+                    raise
+                code = exc.response.get("Error", {}).get("Code")
+                if code in ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException",
+                            "UnauthorizedAccess", "AuthFailure", "OperationNotPermitted"):
+                    raise AccessDenied(code) from exc
+                if code in ("VolumeInUse", "IncorrectState"):
+                    raise ResourceInUse(code) from exc
+                raise
     except NotPermitted:
         return f"공용 선점 거부 — {vid}의 실행 기록과 실제 상태를 대조한다"
+    except (AccessDenied, ResourceInUse) as exc:
+        return f"삭제 실패({exc}) — {manual}"
     except ClientError as exc:
-        return f"삭제 실패({exc.response.get('Error', {}).get('Code', 'unknown')}) — {manual}"
+        return f"삭제 호출 결과 불명({exc.response.get('Error', {}).get('Code', 'unknown')}) — {manual}"
     except (BotoCoreError, OSError) as exc:
         return f"삭제 호출 결과 불명({type(exc).__name__}) — {manual}"
     for _ in range(attempts):                                    # 삭제됐는지 조회로 확인한다(요청만 하고 끝내지 않는다)
