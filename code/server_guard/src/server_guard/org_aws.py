@@ -582,6 +582,18 @@ def _tag_findings(tagging: Any, tag_prefix: str, issued_owner_ids: frozenset[str
     return [CheckFinding("tag_check_incomplete", None, detail + " — 충돌 여부를 모르므로 미검증으로 둔다")], False
 
 
+def prepare_check(account: OrgCloudAccount, *, broker_principal_arn: str,
+                  issued_owner_ids: frozenset[str] | set[str]) -> tuple[frozenset[str], dict[str, tuple[str, dict[str, Any]]]]:
+    """`check_connection`이 AWS를 부르기 전에 하는 설정 검사(브로커 ARN·발급 owner ID·템플릿 원본). 어긋나면 `OrgAwsError`.
+    실행기의 설정 검사(`l2_org_check --dry-run`)도 같은 함수를 써서, 점검이 거부할 설정이 그 검사를 통과하지 않게 한다."""
+    if not isinstance(broker_principal_arn, str) or not _BROKER_ARN.fullmatch(broker_principal_arn):
+        raise OrgAwsError("브로커 신원은 IAM 역할·사용자 ARN이어야 한다(계정 루트·와일드카드 불가)")
+    if not isinstance(issued_owner_ids, (set, frozenset)) or not all(
+            isinstance(o, str) and _OPAQUE_ID.fullmatch(o) for o in issued_owner_ids):
+        raise OrgAwsError("발급 owner ID는 서비스 발급 ID 모양의 문자열 집합이어야 한다(첫 연결은 빈 집합)")
+    return frozenset(issued_owner_ids), _expected_policies(account, broker_principal_arn)
+
+
 def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn: str, session_name: str, region: str,
                      iam_factory: Callable[[AwsSession], Any] | None = None,
                      tagging_factory: Callable[[AwsSession], Any] | None = None,
@@ -598,14 +610,8 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
     점검하지 않는 것: 권한 경계(좁히기만 한다), 서비스 제어 정책 등 계정 밖 정책, 다른 지역과 태그 API가 다루지 않는 자원의 태그,
     삭제·태그 역할을 실제로 맡아 보기(계획·owner 태그가 있어야 하고 승인 전 삭제 자격을 만들지 않는다), IAM이 정책을 실제로 그렇게
     평가하는지(실제 계정 시험 ⬜, DEC-006). 결과는 화면에 보여 줄 수 있게 계정 번호·External ID·브로커 ARN을 싣지 않는다."""
-    if not isinstance(broker_principal_arn, str) or not _BROKER_ARN.fullmatch(broker_principal_arn):
-        raise OrgAwsError("브로커 신원은 IAM 역할·사용자 ARN이어야 한다(계정 루트·와일드카드 불가)")
+    issued, expected = prepare_check(account, broker_principal_arn=broker_principal_arn, issued_owner_ids=issued_owner_ids)
     _check_call_inputs(sts=sts, session_name=session_name, region=region, duration_seconds=MIN_SESSION_SECONDS)
-    if not isinstance(issued_owner_ids, (set, frozenset)) or not all(
-            isinstance(o, str) and _OPAQUE_ID.fullmatch(o) for o in issued_owner_ids):
-        raise OrgAwsError("발급 owner ID는 서비스 발급 ID 모양의 문자열 집합이어야 한다(첫 연결은 빈 집합)")
-    issued = frozenset(issued_owner_ids)
-    expected = _expected_policies(account, broker_principal_arn)
     try:
         session = assume_org_role(account, "read", sts=sts, session_name=session_name, region=region,
                                   duration_seconds=MIN_SESSION_SECONDS)
