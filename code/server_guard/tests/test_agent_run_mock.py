@@ -59,3 +59,22 @@ def test_responses_do_not_share_objects():
 def test_unknown_name_is_an_error(role, scenario):
     with pytest.raises(KeyError):
         mock_run_agent(role, scenario)
+
+
+def test_call_ids_stay_unique_across_roles():
+    ids = [call["call_id"] for role in ROLE_FIELDS for call in mock_run_agent(role)["llm_calls"]]
+    assert len(set(ids)) == len(ids) == 8
+
+
+def test_changing_argv_does_not_change_the_next_response():
+    argv = mock_run_agent("build_run")["fields"]["start_command"]["value"]["argv"]
+    original = list(argv)
+    argv.append("--reload")
+    assert mock_run_agent("build_run")["fields"]["start_command"]["value"]["argv"] == original
+
+
+def test_audit_failure_is_reported_with_the_call_unmeasured():
+    got = mock_run_agent("db_env", "audit_failed")
+    assert [error["code"] for error in got["errors"]] == ["audit_failed"]
+    assert got["llm_calls"][-1]["status"] == "unknown"
+    assert got["usage"]["unmeasured_calls"] == 1

@@ -3,7 +3,9 @@
 3안 취합을 실제 함수보다 먼저 만들 때 쓴다. 모양은 `docs/02_technical-design/PoC-실행함수-명세-20261225.md`를 따른다."""
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
+from uuid import uuid4
 
 from .poc_fields import FIELD_NAMES, evidence, field
 from .poc_role_prompts import ROLE_FIELDS as _PROMPT_FIELDS
@@ -17,7 +19,7 @@ ROLE_TOOLS = {"language": "analyze_stack", "entrypoint": "analyze_entry_port",
               "db_env": "analyze_env_db", "build_run": "analyze_build_run"}
 
 SCENARIOS = ("success", "insufficient_evidence", "tool_error", "llm_error", "calls_limit", "tokens_limit",
-             "cost_limit", "partial_result", "repeated_calls", "start_rejected", "call_cap", "invalid_answer")
+             "cost_limit", "partial_result", "repeated_calls", "start_rejected", "call_cap", "invalid_answer", "audit_failed")
 
 # 값은 모양을 보이는 가짜 예시다. 본 실험 사례와 무관하다.
 _VALUES: dict[str, Any] = {
@@ -36,6 +38,7 @@ _FAILURES: dict[str, tuple[str, tuple[str, ...], int, bool]] = {
     "start_rejected": ("error", ("llm_config_missing",), 0, False),
     "call_cap": ("calls", ("llm_call_cap",), 2, True),
     "invalid_answer": ("error", ("invalid_answer",), 2, True),
+    "audit_failed": ("error", ("audit_failed",), 2, True),
 }
 
 
@@ -45,9 +48,7 @@ def _confirmed(name: str) -> dict[str, Any]:
         return field("not_applicable", evidence=proof, reason="install_only")
     if name == "db_candidates":
         return field("confirmed", candidates=[{"value": _VALUES[name], "evidence": proof}])
-    value = _VALUES[name]
-    return field("confirmed", dict(value) if isinstance(value, dict) else
-                 list(value) if isinstance(value, list) else value, proof)
+    return field("confirmed", deepcopy(_VALUES[name]), proof)
 
 
 def _unknown(reason: str) -> dict[str, Any]:
@@ -88,12 +89,14 @@ def mock_run_agent(role: str | None, scenario: str = "success") -> dict[str, Any
             file_calls, rejected = used, 3
             log += [{"tool": "read_file", "code": None}] * used + [{"tool": "read_file", "code": "call_limit_reached"}] * 3
 
+    # 마지막 요청의 결과를 모르는 상황: 응답을 못 받았거나(llm_error), 받았지만 완료 줄을 못 남겼다(audit_failed).
+    lost = {"llm_error": "error", "audit_failed": "unknown"}.get(scenario)
     tag = {"role": role} if role else {}
     return {
         "role": role, "run_status": run_status, "stop_reason": stop_reason,
         "errors": [{"code": code, **tag} for code in codes], "fields": fields,
-        "usage": _usage(calls, scenario == "llm_error", file_calls, rejected),
-        "llm_calls": [_llm_call(role, i, scenario == "llm_error" and i == calls - 1) for i in range(calls)],
+        "usage": _usage(calls, lost is not None, file_calls, rejected),
+        "llm_calls": [_llm_call(role, lost if i == calls - 1 else None) for i in range(calls)],
         "tool_log": [dict(entry) for entry in log], "elapsed_ms": 100 * calls,
     }
 
@@ -105,8 +108,10 @@ def _usage(calls: int, unmeasured: bool, file_calls: int, rejected: int) -> dict
             "unmeasured_calls": 1 if unmeasured else 0, "tool_calls": file_calls, "tool_calls_rejected": rejected}
 
 
-def _llm_call(role: str | None, index: int, failed: bool) -> dict[str, Any]:
-    return {"call_id": f"{index:032x}", "role": role, "status": "error" if failed else "ok",
+def _llm_call(role: str | None, lost: str | None) -> dict[str, Any]:
+    failed = lost is not None
+    # 역할·사례를 합쳐도 겹치지 않게 요청마다 새 식별자를 만든다(#459는 같은 call_id를 한 건으로 합친다).
+    return {"call_id": uuid4().hex, "role": role, "status": lost or "ok",
             "billed": None if failed else True, "ts": "2026-12-31T01:00:00+00:00", "model_requested": "mock",
             "model_actual": None if failed else "mock", "prompt_sha256": "0" * 64,
             "usage": None if failed else {"prompt_tokens": 1000, "completion_tokens": 100}}
