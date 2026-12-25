@@ -252,7 +252,7 @@ def _tool_execute_delete(session: GuardSession, resource_id: str, request_id: st
                             target_started_at=r.target_started_at, target_tag_digest=r.target_tag_digest)
     res = gated_execute_delete(cloud=session.cloud, ledger=session.ledger, intents=session.intents, audit=session.audit,
                                verifier=session.verifier, approval=approval, resource_id=resource_id, action="delete",
-                               now=session.clock.now(), policy_version=session.policy_version, approvers=session.approvers,
+                               dispatch_now=session.clock.now, now=session.clock.now(), policy_version=session.policy_version, approvers=session.approvers,
                                max_backup_age=session.max_backup_age, profile=session.profile)
     d = res.decision
     return {"outcome": res.status, "verdict": d.verdict.value if d else None, "code": d.code if d else "",

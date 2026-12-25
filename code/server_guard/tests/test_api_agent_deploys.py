@@ -240,5 +240,5 @@ def test_account_shaped_project_keeps_owned_plan_id(site, tmp_path, monkeypatch)
     assert row["project"] == "shop-<ACCT>"
     api.BACKEND.deploy = None
     assert client.get("/api/deploy/teardown", params={"plan_id": selected}).status_code == 409
-    request = SimpleNamespace(state=SimpleNamespace(user=user))
+    request = SimpleNamespace(state=SimpleNamespace(user=user), scope={})
     api._ops_plan(request, selected)
