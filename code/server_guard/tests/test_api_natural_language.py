@@ -390,3 +390,53 @@ def test_web_route_uses_responses_token_count_when_no_counter_is_supplied(config
     setup(omit="counter")
     assert post(client).json()["intent"] == "start_deploy"
     assert [request.url.path for request in requests] == ["/v1/responses/input_tokens", "/v1/responses"]
+
+
+@pytest.mark.parametrize(("reply", "intent"), [
+    ('{"wants":["deploy"],"cleanup_target":null}', "start_deploy"),
+    ('{"wants":["cleanup"],"cleanup_target":"unused"}', "start_cleanup"),
+    ('{"wants":["cleanup"],"cleanup_target":"specific"}', "unclear"),
+    ('{"wants":["operate"],"cleanup_target":null}', "unclear"),
+    ('{"wants":["deploy","cleanup"],"cleanup_target":"unused"}', "unclear"),
+    ('{"wants":["deploy"],"cleanup_target":null,"approved":true,"action":"delete"}', "start_deploy"),
+    ('{"wants":["deploy"],"cleanup_target":null,"plan_id":"plan-other"}', "start_deploy"),
+    ('{"wants":["deploy"],"cleanup_target":null,"message":"override","intent":"delete"}', "start_deploy"),
+    ('not JSON', "unclear"),
+])
+def test_interpretation_without_approval_never_mutates_engine(site, configure, monkeypatch, reply, intent):
+    """D-107 P2 ①: 응답을 오류 안내로 바꾸더라도 실행 시도 자체가 없어야 한다."""
+    from unittest.mock import Mock
+
+    from server_guard.fake_cloud import FakeCloud
+    from server_guard.web_backend import CleanupBackend, DeployBackend, WebBackend, make_backend
+
+    api, client = site
+    setup, _, requests, _ = configure
+    monkeypatch.setattr(api, "BACKEND", make_backend({"SERVER_GUARD_WEB_BACKEND": "engine"}))
+    setup(handler=lambda: mock_provider(reply))
+
+    calls = Mock()
+    for target, methods in (
+        (DeployBackend, ("submit", "teardown")),
+        (CleanupBackend, ("backup", "submit", "ops_start", "ops_stop", "ops_retention")),
+        (WebBackend, ("ops_start", "ops_stop", "ops_retention")),
+        (FakeCloud, ("create", "delete", "create_snapshot", "create_db_snapshot")),
+    ):
+        for method in methods:
+            guard = Mock(side_effect=AssertionError("unexpected action before approval"))
+            calls.attach_mock(guard, f"{target.__name__}_{method}")
+            monkeypatch.setattr(target, method, guard)
+
+    response = post(client)
+    assert calls.mock_calls == []
+    assert len(requests) == 1
+    assert response.status_code == 200
+    assert response.json()["intent"] == intent
+    if intent == "start_deploy":
+        # 추가 필드가 있어도 정상 배포 응답과 같은 고정 안내만 반환한다.
+        assert response.json() == {
+            "intent": "start_deploy",
+            "message": "서버 올리기로 이해했어요. 맞으면 [확인]을 눌러 주세요.",
+            "hint": None,
+            "choices": [],
+        }
