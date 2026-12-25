@@ -208,6 +208,17 @@ def test_a_value_after_the_name_is_still_withheld(tmp_path, run):
     assert "Zq9xV2mN7rT4" not in str(command)
 
 
+@pytest.mark.parametrize("run,reason", [
+    ("npm run build:auth --mode=production", "secret_like_argument"), ("npm run build:auth -- --mode=production", "secret_like_argument"),
+    ("npm run build:web -- --base=/app/", "local_path"),
+])
+def test_a_withheld_command_is_not_replaced_by_the_root_script(tmp_path, run, reason):
+    package = _pkg(**{"build": "tsc", "build:auth": "tsc", "build:web": "tsc"})
+    _, command, _ = _detect(tmp_path, {"package-lock.json": "{}", "package.json": package, "Dockerfile": _docker(run)})
+    assert (command["status"], command["value"], command["candidates"], command["reason"]) == ("unknown", None, [], reason)
+    assert [(e["path"], e["line_start"]) for e in command["evidence"]] == [("Dockerfile", 3)]
+
+
 def test_an_unsafe_command_does_not_remove_the_other_candidate(tmp_path):
     _, command, _ = _detect(tmp_path, {"Dockerfile": _docker("./gradlew build", "mvn package -Dtoken=Zq9xV2mN7rT4")})
     assert (command["status"], _values(command)) == ("candidate", ["./gradlew build"])

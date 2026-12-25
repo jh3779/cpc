@@ -535,7 +535,8 @@ def _decide_command(root: Path, run: _Run, scripts: dict[str, Any], package_text
     if broken:                                                  # 스크립트를 확인할 수 없으니 다른 파일의 명령도 고르지 않는다
         return field("unknown", evidence=_unique([line for _, line in run.builds]), reason=broken)
     docker_count = len(found)
-    if script("build") and "build" not in called:
+    # Dockerfile이 부른 명령을 내보내지 못하면, 부르지 않은 `scripts.build`를 대신 후보로 내지 않는다
+    if script("build") and "build" not in called and not held:
         known = tool["status"] == "confirmed" and tool["value"] in _NODE_TOOLS
         found.setdefault(f"{tool['value'] if known else 'npm'} run build", []).append(
             evidence("package.json", _script_line(package_text, "build")))
