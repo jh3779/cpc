@@ -49,7 +49,7 @@ class Price:
     item: str
     unit_price: Decimal
     collected_date: str
-    verified: bool = True              # SKU·적용일·수집일이 모두 확인됐는가
+    verified: bool = True              # SKU·적용일·수집일이 확인됐고 출처 주소가 있는가
 
 
 @dataclass(frozen=True)
@@ -102,14 +102,15 @@ def load_prices(path: Path = PRICE_TABLE) -> dict[tuple[str, str], Price]:
             key = (r["region"], r["item"])
             if not value.is_finite() or value < 0 or r["currency"] != "USD" or key in prices:
                 raise PriceTableError("bad_row")
-            if r["unit"] != UNITS.get((r["cloud"], r["item"])) or not r["sku"] or not r["source"]:
+            unit = UNITS.get((r["cloud"], r["item"]))
+            if unit is None or r["unit"] != unit or not r["sku"] or not r["source"]:
                 raise PriceTableError("bad_row")
             if clouds.setdefault(r["region"], r["cloud"]) != r["cloud"]:
                 raise PriceTableError("bad_row")
             for day in (r["effective_date"], r["collected_date"]):
                 if day != UNCHECKED:
                     date.fromisoformat(day)
-            verified = UNCHECKED not in (r["sku"], r["effective_date"], r["collected_date"])
+            verified = UNCHECKED not in (r["sku"], r["effective_date"], r["collected_date"]) and r["source"].startswith("https://")
             prices[key] = Price(r["cloud"], r["region"], r["item"], value, r["collected_date"], verified)
     except (OSError, UnicodeError, csv.Error, KeyError, TypeError, ValueError, InvalidOperation) as exc:
         raise PriceTableError(type(exc).__name__) from exc

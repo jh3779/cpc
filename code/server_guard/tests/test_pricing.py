@@ -76,7 +76,7 @@ def test_missing_price_row_is_reported():
 
 
 HEADER = "cloud,region,item,sku,unit_price,unit,currency,effective_date,collected_date,source\n"
-ROW = "aws,r,disk,S,1,GB-Mo,USD,2026-12-01,2026-12-24,src\n"
+ROW = "aws,r,disk,S,1,GB-Mo,USD,2026-12-01,2026-12-24,https://example.com/p\n"
 
 
 def test_a_well_formed_row_loads(tmp_path):
@@ -96,11 +96,26 @@ def test_a_well_formed_row_loads(tmp_path):
     ROW.replace(",disk,", ",dsk,"),
     ROW.replace(",S,", ",,"),
     ROW.replace("2026-12-24", "어제"),
-    ROW + "gcp,r,e2_vcpu,S,1,h,USD,2026-12-01,2026-12-24,src\n",
+    ROW + "gcp,r,e2_vcpu,S,1,h,USD,2026-12-01,2026-12-24,https://example.com/p\n",
 ])
 def test_broken_price_table_is_an_error(tmp_path, body):
     path = tmp_path / "p.csv"
     path.write_text(HEADER + body, encoding="utf-8")
+    with pytest.raises(PriceTableError):
+        load_prices(path)
+
+
+@pytest.mark.parametrize("source", ["확인 필요", "AWS Price List (pricing.us-east-1.amazonaws.com)"])
+def test_a_row_without_a_source_address_is_not_verified(tmp_path, source):
+    path = tmp_path / "p.csv"
+    path.write_text(HEADER + ROW.replace("https://example.com/p", source), encoding="utf-8")
+    assert not load_prices(path)[("r", "disk")].verified
+
+
+def test_an_unregistered_cloud_without_a_unit_is_rejected(tmp_path):
+    path = tmp_path / "p.csv"
+    path.write_text("cloud,region,item,sku,unit_price,currency,effective_date,collected_date,source,unit\n"
+                    "gcq,r,disk,S,1,USD,2026-12-01,2026-12-24,https://example.com/p\n", encoding="utf-8")
     with pytest.raises(PriceTableError):
         load_prices(path)
 
