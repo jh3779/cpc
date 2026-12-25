@@ -187,3 +187,50 @@ def test_snooze_buttons_are_not_issued_before_http_receive(tmp_path):
     assert store.buttons_enabled is False
     with pytest.raises(ValueError, match="not enabled"):
         store.issue_snooze("r", "alice", 1, 1, datetime(2026, 12, 22, tzinfo=timezone.utc))
+
+
+def test_watch_notice_mentions_the_creator_only_when_the_ledger_names_one(store, tmp_path):
+    """F-6: 연결 원장에서 읽은 만든 사람만 부르고, 읽지 못하면 멘션 없이 올린다(D-120 ③·설계 3-3절)."""
+    import sqlite3
+
+    from server_guard.discord_account_link import LinkStore
+    from server_guard.discord_notifications import DeliveryStore, Destination, NotificationDelivery
+    from server_guard.discord_watchdog import WatchNotice, deliver_watch_notice
+    s, clock = store
+    creator = "700000000000000033"
+    links = LinkStore(tmp_path / "links.db", login_enabled=True, now=clock, can_view_team=lambda _: True,
+                      emergency_open=lambda _: False, verify_notice=lambda _: True)
+    with sqlite3.connect(links.database) as db:
+        db.execute("INSERT INTO account_links VALUES (?,?,?)", (creator, 7, 1))
+    lease = s.acquire("a", discord_connected=True)
+    notice = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
+    destination = Destination("700000000000000021", USER, True)
+
+    def posted(account, name):
+        class Transport:
+            post_timeout = timedelta(seconds=1)
+
+            def __init__(self):
+                self.posts = []
+
+            def request(self, method, path, *, body=None, query=None):
+                self.posts.append(body)
+                return 201, {"id": "700000000000000022"}
+
+        transport = Transport()
+        delivery = NotificationDelivery(DeliveryStore(tmp_path / f"{name}.db"), transport, lambda *_: None,
+                                        lambda _: True, clock, lease=timedelta(seconds=5),
+                                        confirmation_delay=timedelta(seconds=2), retry_delay=timedelta(seconds=1))
+        deliver_watch_notice(s, lease, notice, delivery, destination, creator_seq=1,
+                             dashboard_url="https://example.invalid/resource",
+                             creator_discord_id=links.creator_discord_id(account))
+        assert len(transport.posts) == 1
+        return transport.posts[0]
+
+    named = posted("7", "named")
+    assert named["allowed_mentions"] == {"parse": [], "users": [creator]}
+    assert named["content"].startswith(f"<@{creator}> ")
+    for account, name in (("8", "unlinked"), ("not-a-number", "malformed")):
+        body = posted(account, name)
+        assert body["allowed_mentions"] == {"parse": []}
+        assert "<@" not in body["content"]

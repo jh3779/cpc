@@ -237,6 +237,20 @@ class LinkStore:
             row = db.execute("SELECT github_id,version FROM account_links WHERE discord_id=?", (discord_id,)).fetchone()
             return LinkedAccount(str(row["github_id"]), row["version"]) if row else None
 
+    def creator_discord_id(self, account: str) -> str | None:
+        """만든 사람 계정에 연결된 Discord ID(만료·방치 알림 멘션용, D-120 ③·설계 6-2절).
+
+        멘션할 사람이 하나로 정해질 때만 돌려준다. 연결이 없거나(연결 전·해제 뒤), 한 계정에
+        Discord 계정이 둘 이상 붙어 어느 쪽을 부를지 정해져 있지 않으면 None — 멘션 없이 올린다.
+        호출자가 넘긴 계정 문자열은 믿지 않고 자리 모양만 확인한 뒤 원장에서 읽는다.
+        """
+        if not self.login_enabled or not isinstance(account, str) or not account.isascii() or not account.isdecimal():
+            return None
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT discord_id FROM account_links WHERE github_id=? LIMIT 2",
+                              (account,)).fetchall()
+        return rows[0]["discord_id"] if len(rows) == 1 else None
+
     def confirm_first_notice(self, evidence: NoticeEvidence) -> bool:
         """서비스의 독립 조회기가 메시지·작성자·계정·버전을 확인한 뒤에만 기록한다."""
         if not _ID.fullmatch(evidence.channel_id) or not _ID.fullmatch(evidence.message_id): return False
