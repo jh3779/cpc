@@ -1,0 +1,61 @@
+import pytest
+
+from server_guard.agent_run_mock import ROLE_FIELDS, SCENARIOS, mock_run_agent
+from server_guard.poc_fields import FIELD_NAMES, STATUSES
+
+ROLES = (None, "language", "entrypoint", "db_env", "build_run")
+KEYS = {"role", "run_status", "stop_reason", "errors", "fields", "usage", "llm_calls", "tool_log", "elapsed_ms"}
+
+
+def test_role_fields_cover_every_field_once():
+    assert sorted(name for names in ROLE_FIELDS.values() for name in names) == sorted(FIELD_NAMES)
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.parametrize("role", ROLES)
+def test_every_response_has_the_same_shape(role, scenario):
+    got = mock_run_agent(role, scenario)
+    assert set(got) == KEYS
+    assert set(got["fields"]) == set(FIELD_NAMES if role is None else ROLE_FIELDS[role])
+    assert got["run_status"] in ("success", "partial_failure", "failure")
+    assert got["stop_reason"] in (None, "calls", "tokens", "cost", "error")
+    assert (got["run_status"] == "failure") == (got["stop_reason"] is not None)
+    usage = got["usage"]
+    assert usage["calls"] == len(got["llm_calls"])
+    assert (usage["input_tokens"] is None) == (usage["unmeasured_calls"] > 0)
+    # 분석 도구는 파일 도구 횟수에 세지 않는다.
+    files = [e for e in got["tool_log"] if not e["tool"].startswith("analyze_")]
+    assert usage["tool_calls"] + usage["tool_calls_rejected"] == len(files)
+    for name, item in got["fields"].items():
+        assert item["status"] in STATUSES
+        if item["status"] != "confirmed":
+            assert item["value"] is None
+        if item["status"] == "confirmed":
+            assert item["evidence"] or item["candidates"]
+        if name == "db_candidates":
+            assert item["value"] is None
+
+
+def test_failure_keeps_analysis_results():
+    fields = mock_run_agent("build_run", "llm_error")["fields"]
+    assert fields["build_tool"]["status"] == "confirmed"
+    assert fields["start_command"]["reason"] == "role_failed"
+
+
+def test_start_rejected_calls_nothing():
+    got = mock_run_agent(None, "start_rejected")
+    assert got["llm_calls"] == got["tool_log"] == []
+    assert {item["status"] for item in got["fields"].values()} == {"unknown"}
+
+
+def test_responses_do_not_share_objects():
+    mock_run_agent("db_env")["fields"]["env_names"]["value"].append("X")
+    mock_run_agent("build_run")["fields"]["start_command"]["value"]["condition"] = "x"
+    assert mock_run_agent("db_env")["fields"]["env_names"]["value"] == ["DATABASE_URL"]
+    assert mock_run_agent("build_run")["fields"]["start_command"]["value"]["condition"] == "docker"
+
+
+@pytest.mark.parametrize("role, scenario", [("nobody", "success"), ("build_run", "nothing")])
+def test_unknown_name_is_an_error(role, scenario):
+    with pytest.raises(KeyError):
+        mock_run_agent(role, scenario)

@@ -1,0 +1,110 @@
+"""공통 실행 함수의 모의 응답 (#417 PoC, 팀 합의 ⬜). 모델도 도구도 부르지 않고 정해 둔 값을 돌려준다.
+
+3안 취합을 실제 함수보다 먼저 만들 때 쓴다. 모양은 `docs/02_technical-design/PoC-실행함수-명세-20261225.md`를 따른다."""
+from __future__ import annotations
+
+from typing import Any
+
+from .poc_fields import FIELD_NAMES, evidence, field
+from .poc_role_prompts import ROLE_FIELDS as _PROMPT_FIELDS
+
+ROLE_FIELDS: dict[str, tuple[str, ...]] = {
+    "language": ("is_server", "language", "version", "framework"),
+    "db_env": ("env_names", "db_candidates"),
+    **_PROMPT_FIELDS,
+}
+ROLE_TOOLS = {"language": "analyze_stack", "entrypoint": "analyze_entry_port",
+              "db_env": "analyze_env_db", "build_run": "analyze_build_run"}
+
+SCENARIOS = ("success", "insufficient_evidence", "tool_error", "llm_error", "calls_limit", "tokens_limit",
+             "cost_limit", "partial_result", "repeated_calls", "start_rejected")
+
+# 값은 모양을 보이는 가짜 예시다. 본 실험 사례와 무관하다.
+_VALUES: dict[str, Any] = {
+    "is_server": True, "language": "python", "version": "3.12", "framework": "fastapi", "entry": "app.main:app",
+    "port": 9000, "env_names": ["DATABASE_URL"], "db_candidates": "postgres", "build_tool": "pip",
+    "build_command": None, "start_command": {"argv": ["uvicorn", "app.main:app", "--port", "9000"], "condition": "docker"},
+}
+
+# 답을 받지 못한 종료: (stop_reason, 오류 코드들, LLM 호출 수, 분석 도구 결과가 있는가)
+_FAILURES: dict[str, tuple[str, tuple[str, ...], int, bool]] = {
+    "llm_error": ("error", ("llm_call_failed",), 2, True),
+    "calls_limit": ("calls", (), 3, True),
+    "tokens_limit": ("tokens", (), 2, True),
+    "cost_limit": ("cost", (), 2, True),
+    "repeated_calls": ("error", ("call_limit_reached", "tool_loop_stopped"), 4, True),
+    "start_rejected": ("error", ("llm_config_missing",), 0, False),
+}
+
+
+def _confirmed(name: str) -> dict[str, Any]:
+    proof = [evidence("Dockerfile", 3)]
+    if name == "build_command":
+        return field("not_applicable", evidence=proof, reason="install_only")
+    if name == "db_candidates":
+        return field("confirmed", candidates=[{"value": _VALUES[name], "evidence": proof}])
+    value = _VALUES[name]
+    return field("confirmed", dict(value) if isinstance(value, dict) else
+                 list(value) if isinstance(value, list) else value, proof)
+
+
+def _unknown(reason: str) -> dict[str, Any]:
+    return field("unknown", reason=reason)
+
+
+def mock_run_agent(role: str | None, scenario: str = "success") -> dict[str, Any]:
+    """`role`이 None이면 2안(11개 필드). 없는 역할·시나리오는 `KeyError`다. 호출마다 새 객체를 돌려준다."""
+    if scenario not in SCENARIOS:
+        raise KeyError(scenario)
+    names = FIELD_NAMES if role is None else ROLE_FIELDS[role]
+    tools = [ROLE_TOOLS[r] for r in ([role] if role else ROLE_TOOLS)]
+    log = [{"tool": tool, "code": None} for tool in tools]
+    fields = {name: _confirmed(name) for name in names}
+    run_status, stop_reason, codes, calls = "success", None, (), 2
+    file_calls, rejected = 0, 0
+
+    if scenario == "insufficient_evidence":
+        fields = {name: _unknown("no_signal") for name in names}
+    elif scenario == "tool_error":
+        log += [{"tool": "read_file", "code": "not_found"}, {"tool": "list_files", "code": None}]
+        codes, file_calls = ("not_found",), 2
+    elif scenario == "partial_result":
+        run_status, codes = "partial_failure", ("parse_error",)
+        log[0]["code"] = "parse_error"
+        fields[names[-1]] = _unknown("parse_error")
+    elif scenario in _FAILURES:
+        stop_reason, codes, calls, analyzed = _FAILURES[scenario]
+        run_status = "failure"
+        # 분석 도구가 낸 결과는 남기고, 도구 결과가 없던 필드만 비운다(예시에서는 마지막 담당 필드).
+        if not analyzed:
+            fields, log = {name: _unknown("role_failed") for name in names}, []
+        elif len(names) > 1:
+            fields[names[-1]] = _unknown("role_failed")
+        if scenario == "repeated_calls":
+            # 3안 역할의 파일 도구 몫 5회를 다 쓴 뒤 거절 1번 + 다시 2번.
+            used = 5 if role else 20
+            file_calls, rejected = used, 3
+            log += [{"tool": "read_file", "code": None}] * used + [{"tool": "read_file", "code": "call_limit_reached"}] * 3
+
+    tag = {"role": role} if role else {}
+    return {
+        "role": role, "run_status": run_status, "stop_reason": stop_reason,
+        "errors": [{"code": code, **tag} for code in codes], "fields": fields,
+        "usage": _usage(calls, scenario == "llm_error", file_calls, rejected),
+        "llm_calls": [_llm_call(role, i, scenario == "llm_error" and i == calls - 1) for i in range(calls)],
+        "tool_log": [dict(entry) for entry in log], "elapsed_ms": 100 * calls,
+    }
+
+
+def _usage(calls: int, unmeasured: bool, file_calls: int, rejected: int) -> dict[str, Any]:
+    # 사용량을 모르는 호출이 있으면 합계는 0이 아니라 null이다(#459).
+    total = (lambda each: None) if unmeasured else (lambda each: each * calls)
+    return {"calls": calls, "input_tokens": total(1000), "output_tokens": total(100), "cost_usd": total(0.001),
+            "unmeasured_calls": 1 if unmeasured else 0, "tool_calls": file_calls, "tool_calls_rejected": rejected}
+
+
+def _llm_call(role: str | None, index: int, failed: bool) -> dict[str, Any]:
+    return {"call_id": f"{index:032x}", "role": role, "status": "error" if failed else "ok",
+            "billed": None if failed else True, "ts": "2026-12-31T01:00:00+00:00", "model_requested": "mock",
+            "model_actual": None if failed else "mock", "prompt_sha256": "0" * 64,
+            "usage": None if failed else {"prompt_tokens": 1000, "completion_tokens": 100}}
