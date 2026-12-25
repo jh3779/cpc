@@ -168,7 +168,7 @@ def test_watch_delivery_uses_existing_dedup_and_stops_after_takeover(store, tmp_
                                     lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2),
                                     retry_delay=timedelta(seconds=1))
     notice = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
-    destination = Destination("700000000000000021", USER, True)
+    destination = Destination("700000000000000021")
     lease = s.acquire("a", discord_connected=True)
     args = dict(creator_seq=1, dashboard_url="https://example.invalid/resource")
     first = deliver_watch_notice(s, lease, notice, delivery, destination, **args)
@@ -204,7 +204,7 @@ def test_watch_notice_mentions_the_creator_only_when_the_ledger_names_one(store,
         db.execute("INSERT INTO account_links VALUES (?,?,?)", (creator, 7, 1))
     lease = s.acquire("a", discord_connected=True)
     notice = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
-    destination = Destination("700000000000000021", USER, True)
+    destination = Destination("700000000000000021")
 
     def posted(account, name):
         class Transport:
@@ -234,3 +234,16 @@ def test_watch_notice_mentions_the_creator_only_when_the_ledger_names_one(store,
         body = posted(account, name)
         assert body["allowed_mentions"] == {"parse": []}
         assert "<@" not in body["content"]
+
+
+def test_watch_notice_is_never_sent_by_dm(store, tmp_path):
+    """방치·확인 못 함 알림은 팀 채널로만 보낸다(설계 6-2절). DM 목적지는 전송 전에 거부한다."""
+    from server_guard.discord_notifications import Destination
+    from server_guard.discord_watchdog import WatchNotice, deliver_watch_notice
+    s, clock = store
+    lease = s.acquire("a", discord_connected=True)
+    notice = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
+    destination = Destination("700000000000000021", USER, True)
+    with pytest.raises(ValueError, match="team channel"):
+        deliver_watch_notice(s, lease, notice, None, destination, creator_seq=1,
+                             dashboard_url="https://example.invalid/resource")

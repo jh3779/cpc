@@ -93,7 +93,7 @@ def test_link_notice_response_snooze_and_takeover(world, tmp_path):
     delivery = NotificationDelivery(DeliveryStore(db), transport, lambda *_: None, lambda _: True, clock,
                                     lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2),
                                     retry_delay=timedelta(seconds=1))
-    destination = Destination(CHANNEL, A, True)
+    destination = Destination(CHANNEL)
     args = dict(creator_seq=1, dashboard_url="https://example.invalid/resource")
     sent = deliver_watch_notice(watch, lease, notice, delivery, destination, **args)
     assert sent.state == DeliveryState.DELIVERED
