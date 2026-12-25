@@ -54,6 +54,7 @@ def test_the_directory_limit_is_reported(tmp_path, monkeypatch):
     response = analyze_env_db(root)
     assert response["run_status"] == "partial_failure"
     assert response["errors"] == [{"code": "explore_limit", "path": None}]
+    assert (_env(response)["status"], _env(response)["reason"]) == ("unknown", "incomplete_scan")
 
 
 def test_a_directory_that_cannot_be_opened_is_reported(tmp_path, monkeypatch):

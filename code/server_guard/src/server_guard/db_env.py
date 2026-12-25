@@ -9,7 +9,7 @@ analyze_env_db(project_root) -> {"run_status", "fields": {"env_names", "db_candi
 - 오류는 `{"code", "path"}`로 남긴다(가리킬 파일이 없으면 `path`는 `None`). 코드 이름은 도구 공통 규칙 초안(#483, 확정 전)을 따른다.
 - 환경변수는 **이름만** 돌려준다. 값과 기본값은 결과 어디에도 넣지 않는다.
 - DB는 후보와 근거를 모두 남긴다. 드라이버 선언만으로 운영 DB를 확정하지 않는다.
-- 탐색이 잘렸거나 환경변수를 볼 폴더·파일을 읽지 못했으면 `env_names`를 확정하지 않고 `candidate`(`incomplete_scan`)로 낸다.
+- 탐색이 잘렸거나 환경변수를 볼 폴더·파일을 읽지 못했으면 `env_names`를 확정하지 않는다. 찾은 이름이 있으면 `candidate`, 없으면 `unknown`이고 이유는 `incomplete_scan`이다.
 - 신호가 없으면 `unknown`이다. 못 찾은 것이지 없다고 확인한 것이 아니다.
 - 응답 모양은 `build_run_mock`(④)과 같고, 결과 기록 형식(docs/02_technical-design/PoC-결과기록-형식-20261224.md)을 따른다.
 - `test`·`build`·`dist`·`target` 같은 폴더는 서비스 실행에 쓰는 코드가 아니라고 보고 건너뛴다(②와 같은 목록).
@@ -132,8 +132,8 @@ def _find_env_names(root: Path, paths: list[Path], errors: list[dict[str, Any]])
             found += [(env, rel(root, path), line) for env, line in scan(text)]
         except (SyntaxError, ValueError, RecursionError):
             errors.append({"code": "parse_error", "path": rel(root, path)})
-    if not found:
-        return _field("unknown", reason="no_signal")
+    if not found:       # 못 읽은 곳이 있으면 신호가 없는 것이 아니라 다 보지 못한 것이다
+        return _field("unknown", reason="incomplete_scan" if errors else "no_signal")
     places = sorted({(path, line) for _, path, line in found})
     names = sorted({env for env, _, _ in found})
     evidence = [_ev(path, line) for path, line in places]
