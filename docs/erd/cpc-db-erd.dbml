@@ -2,7 +2,7 @@
 // 모든 표와 칼럼은 초안 기준이며, 제안/미확정 칼럼도 포함합니다.
 // 점선 논리 연결은 실제 FK로 만들지 않았으며, 아래 주석으로 보존했습니다.
 // 2026-12-25: llm_usage_records 표, institutions·courses·usage_records 칼럼 추가(D-139, 팀 합의 미확인).
-// 2026-12-25: usage_events 표, llm_usage_records.adjusted_cost_usd 추가(D-141, 팀 합의 미확인).
+// 2026-12-25: usage_events 표, llm_usage_records.adjusted_cost_usd, usage_records.location 추가(D-141, 팀 합의 미확인).
 // audit_view의 기관 ID는 D-131 ③에 따라 actor_org_id·subject_org_id 둘입니다.
 // audit_view의 schema_version과 자원 식별 네 칸은 D-136 ①, cloud_accounts.external_id(institutions에서 옮김)는 D-137 ⑥을 따릅니다.
 
@@ -112,6 +112,7 @@ Table usage_records {
   ended_at text
   size_gb real
   region text [note: '추가, 단가 선택']
+  location text [note: 'D-141, usage_events의 location을 옮김. 자원을 가리는 데 사용']
   spec text [note: '추가, 서버 사양 또는 디스크 종류']
   event_source text [note: '추가, 시각의 근거']
   collected_at text [note: '추가, 수집 시각']
@@ -401,4 +402,4 @@ Ref: cloud_accounts.cloud_account_id < bot_buttons.cloud_account_id
 // bot_deliveries .. permits : bound 안 alert_id 논리
 // account_links .. bot_deliveries : discord_user_id 논리
 // members .. audit_view : actor_id 논리
-// usage_events .. usage_records : cloud_account_id·resource_id 논리 (사건으로 계산)
+// usage_events .. usage_records : cloud_account_id·location·resource_kind·resource_id 논리 (이 네 칸이 같은 사건끼리 묶어 계산)
