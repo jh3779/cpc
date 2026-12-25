@@ -1,7 +1,7 @@
 // CPC 공용 DB ERD — D-128의 27개 표 + D-139 추가 (설계 단계, 구현 전)
 // 모든 표와 칼럼은 초안 기준이며, 제안/미확정 칼럼도 포함합니다.
 // 점선 논리 연결은 실제 FK로 만들지 않았으며, 아래 주석으로 보존했습니다.
-// 2026-12-25: llm_usage_records 표, courses·usage_records 칼럼 추가(D-139, 팀 합의 미확인).
+// 2026-12-25: llm_usage_records 표, institutions·courses·usage_records 칼럼 추가(D-139, 팀 합의 미확인).
 // audit_view의 기관 ID는 D-131 ③에 따라 actor_org_id·subject_org_id 둘입니다.
 
 Table institutions {
@@ -13,6 +13,11 @@ Table institutions {
   verify_status text [note: '미검증 표시']
   default_retention_days integer [note: '기본 14']
   member_cap integer [note: '기본 30']
+  notice_pct integer [note: '추가, 안내 비율, 기본 50, 기관이 바꿀 수 있음(D-121 ④)']
+  warn_pct integer [note: '추가, 주의 비율, 기본 70']
+  block_pct integer [note: '추가, 생성 제한 비율, 기본 80']
+  stop_pct integer [note: '추가, 중지 비율, 기본 90']
+  auto_stop_enabled integer [note: '추가, 기관이 켜는 자동 중지 설정 0 또는 1, 교육생 동의(consents)와 둘 다 있을 때만 중지(D-121 ⑤)']
   created_at text
 }
 
@@ -40,12 +45,7 @@ Table courses {
   course_tag text [note: '접두어course 값']
   starts_on text
   ends_on text
-  budget_limit_usd text [note: '추가, 과정 예산 상한(USD)']
-  notice_pct integer [note: '추가, 안내 비율, 기본 50']
-  warn_pct integer [note: '추가, 주의 비율, 기본 70']
-  block_pct integer [note: '추가, 생성 제한 비율, 기본 80']
-  stop_pct integer [note: '추가, 중지 비율, 기본 90']
-  stop_at_90_enabled integer [note: '추가, 자동 중지 설정 0 또는 1']
+  budget_limit_usd text [note: '추가, 과정 예산 상한(USD), 과정 기간 전체에 하나(D-121 ③)']
 }
 
 Table teams {
