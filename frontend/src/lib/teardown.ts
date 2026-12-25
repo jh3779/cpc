@@ -7,7 +7,7 @@ export const TEARDOWN_POLL_MS = 3000
 export const TEARDOWN_WARNING_TEXT: Record<NonNullable<TeardownResponse['ledger_warning']>, string> = {
   audit_pending: '감사 기록을 저장하지 못해 기다리고 있어요. 기록을 위해 다시 지우지 않아도 돼요.',
   note_pending: '실행 기록을 저장하지 못해 기다리고 있어요. 기록을 위해 다시 지우지 않아도 돼요.',
-  reconcile_required: '삭제 결과가 확인되지 않았어요. 성공으로 보지 말고 콘솔과 기록을 대조해 주세요.',
+  reconcile_required: '결과를 확인하지 못한 삭제 시도가 있어요. 콘솔과 기록을 대조해 주세요.',
 }
 
 /** 삭제가 도는 중이거나 기록이 남아 있으면 계속 묻는다. */

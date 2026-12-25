@@ -65,6 +65,15 @@ describe('되돌리기 상태 조회', () => {
     assert.equal(t.calls.start, 0)
   })
 
+  it('모두 지운 뒤에도 앞선 시도의 대조 필요 경고는 남고 계속 묻는다', async () => {
+    const unchecked = response({ status: 'done', ledger_pending: true, ledger_warning: 'reconcile_required' })
+    const t = setup([unchecked, unchecked])
+    await t.controller.refresh()
+    await t.tick()
+    assert.equal(t.view().data?.ledger_warning, 'reconcile_required')
+    assert.equal(t.scheduled(), true)
+  })
+
   it('조회가 한 번 실패해도 앞 상태를 두고 다시 묻는다', async () => {
     const t = setup([DONE_PENDING, new Error('끊김'), DONE])
     await t.controller.refresh()
