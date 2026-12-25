@@ -48,6 +48,13 @@ def test_failure_keeps_analysis_results(role, reason):
     assert got["fields"]["start_command"]["reason"] == reason
 
 
+def test_interrupted_role_with_env_names_left_is_partial():
+    """3안은 이 값을 결과 파일의 `roles`에 그대로 옮긴다(명세 5절)."""
+    got = mock_run_agent("db_env", "llm_error")
+    assert got["fields"]["env_names"]["status"] == "confirmed"
+    assert got["run_status"] == "partial_failure"
+
+
 @pytest.mark.parametrize("role", ROLES)
 def test_failure_with_nothing_left(role):
     got = mock_run_agent(role, "llm_error_first")
