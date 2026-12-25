@@ -27,7 +27,7 @@ Table cloud_accounts {
   institution_id text
   provider text [note: 'aws 또는 gcp']
   account_ref text [note: 'provider와 함께 고유']
-  external_id text [unique, note: '연결마다 서비스가 새로 발급, 다시 연결하면 새 값(D-137 ⑥), provider가 aws이면 필수(DDL 조건), 비밀값으로 다룰지 미정']
+  external_id text [unique, note: '연결마다 서비스가 새로 발급, 다시 연결하면 새 값(D-137 ⑥), provider가 aws이면 필수(DDL 조건), 해당 연결의 관리자에게만 보여 주고, 로그·오류 문구·다른 기관의 응답에는 싣지 않는 값. 원래 값 저장(해시 아님)']
   read_role_ref text
   delete_role_ref text
   tag_role_ref text
@@ -121,11 +121,11 @@ Table usage_records {
 Table usage_events {
   usage_event_id text [pk]
   cloud_account_id text [not null]
-  region text
+  location text [not null, note: 'AWS는 리전, GCP 서버·디스크는 zone, GCP 스냅샷처럼 위치가 전역이면 global']
   resource_id text [not null]
-  resource_kind text [note: '서버 디스크 스냅샷']
+  resource_kind text [not null, note: '서버 디스크 스냅샷']
   event_type text [not null, note: '생성, 시작, 중지, 삭제']
-  occurred_at text [not null, note: '사건이 일어난 시각']
+  occurred_at text [not null, note: '사건이 일어난 시각, UTC ISO 8601']
   collected_at text [note: '수집 시각']
   event_source text [note: 'cloud_audit, resource_read, cpc_record']
   details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지']
@@ -133,13 +133,13 @@ Table usage_events {
   Note: '과금의 원본 사건, 사건 하나가 한 행. usage_records는 이 사건으로 계산한 결과. 보관 기간 미정'
 
   indexes {
-    (cloud_account_id, resource_id, event_type, occurred_at) [unique]
+    (cloud_account_id, location, resource_kind, resource_id, event_type, occurred_at) [unique]
   }
 }
 
 Table llm_usage_records {
   llm_usage_id text [pk]
-  request_id text [unique, not null, note: '같은 호출 중복 합산 방지']
+  request_id text [unique, not null, note: '호출 하나마다의 ID(같은 호출 중복 합산 방지), 다른 표의 request_id와 연결하지 않음']
   github_id integer [note: '호출한 사람']
   member_id text [note: '소속 없으면 NULL']
   team_id text [note: '호출 시점의 값']
