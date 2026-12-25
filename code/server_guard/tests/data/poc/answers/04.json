@@ -109,11 +109,17 @@
       "reason": "lock 파일 없음(npm·Yarn·pnpm 구분 불가)"
     },
     "build_command": {
-      "status": "unknown",
+      "status": "not_applicable",
       "value": null,
       "candidates": [],
-      "evidence": [],
-      "reason": "빌드 스크립트 없음 — unknown / not_applicable 확정 전"
+      "evidence": [
+        {
+          "path": "package.json",
+          "line_start": 5,
+          "line_end": 5
+        }
+      ],
+      "reason": "runs_source_directly"
     },
     "start_command": {
       "status": "confirmed",
