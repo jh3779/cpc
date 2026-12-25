@@ -460,3 +460,45 @@ def test_concurrent_reconciliation_allows_only_one_new_create(monkeypatch):
         results = list(pool.map(attempt, ["next-a", "next-b"]))
     assert sorted(results) == ["700", "previous_create_unknown"]
     assert len(fake.creates) == 1
+
+
+@pytest.mark.parametrize("result", ["timeout", "success", "lost"])
+def test_persistent_snapshot_claim_survives_a_new_adapter(tmp_path, result):
+    from server_guard.snapshot_journal import SnapshotJournal
+    path = tmp_path / "journal"
+    _, fake = vol_world()
+
+    def reopen(run):
+        journal = SnapshotJournal(path, run=run, plan="p")
+        return SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, snapshot_journal=journal)
+
+    op = "createBlockStorageSnapshotInstance"
+    cloud = reopen("one")
+    proof = {"cleanup-request-id": "r"}
+    if result == "success":
+        assert cloud.create_snapshot("6", proof) == "700"
+    else:
+        if result == "timeout":
+            fake.fail[op] = (408, {})
+        else:
+            fake.reply = {}
+        with pytest.raises(CloudTimeout):
+            cloud.create_snapshot("6", proof)
+        fake.fail.clear()
+        fake.reply = None
+        with pytest.raises(CloudTimeout):
+            reopen("other").create_snapshot("6", {"cleanup-request-id": "another"})
+    with pytest.raises(CloudTimeout):
+        reopen("one").create_snapshot("6", proof)
+    assert sum(o == op for o, _ in fake.mutations) == 1
+
+
+def test_foreign_run_cannot_release_a_snapshot_claim(tmp_path):
+    from server_guard.snapshot_journal import SnapshotJournal
+    first = SnapshotJournal(tmp_path / "log", run="one", plan="a")
+    first.reserve("v", "req")
+    second = SnapshotJournal(tmp_path / "log", run="two", plan="a")
+    with pytest.raises(CloudTimeout):
+        second.finish("v", "req", receipt="fake")
+    with pytest.raises(CloudTimeout):
+        second.reserve("v", "next")
