@@ -46,7 +46,7 @@ class RestoreEvidence:
     checksum: str
 
 
-def _manifest_key(reference):
+def manifest_key(reference):
     if type(reference) is not dict:
         return None
     count, size, digest = (reference.get(key) for key in ("files", "bytes", "checksum"))
@@ -64,7 +64,8 @@ class ContentBackupVerifier(BackupVerifier):
     def __init__(self, cloud: Any, now: Callable[[], datetime], port: IsolatedRestorePort, ledger: Any, intents: Any, *, account: str, region: str,
                  day: str | Callable[[], str] | None = None, sleep: Callable[[float], None] = time.sleep,
                  monotonic: Callable[[], float] = time.monotonic,
-                 evidence: RestoreEvidence | None = None, resolve_evidence: Callable[[str], RestoreEvidence] | None = None) -> None:
+                 evidence: RestoreEvidence | None = None, resolve_evidence: Callable[[str], RestoreEvidence] | None = None,
+                 source_ledger: Any = None) -> None:
         super().__init__(cloud, now)
         self.port, self.ledger, self.intents = port, ledger, intents
         self.account, self.region = account, region
@@ -72,7 +73,12 @@ class ContentBackupVerifier(BackupVerifier):
         self._sleep, self._monotonic = sleep, monotonic
         if (evidence is None) != (resolve_evidence is None):
             raise ValueError("both evidence and its source are required")
-        self._evidence, self._resolve_evidence = evidence, resolve_evidence
+        if source_ledger is not None and evidence is not None:
+            raise ValueError("choose one evidence source")
+        self.source_ledger = source_ledger
+        self._proofs: dict[str, RestoreEvidence] = {}
+        self._evidence = evidence
+        self._resolve_evidence = source_ledger.resolve if source_ledger is not None else resolve_evidence
         self._results: dict[str, tuple[tuple | None, RestoreCheck]] = {}
 
     def _newest_completed(self, volume_id):
@@ -90,10 +96,10 @@ class ContentBackupVerifier(BackupVerifier):
                 or snap.volume_id != volume_id or any(type(v) is not str or not v.strip()
                                                        for v in (volume_id, snap.id, self.account, self.region))):
             return None
-        key = _manifest_key(snap.reference)
+        key = manifest_key(snap.reference)
         if snap.reference is not None and key is None:
             return None
-        proof = self._evidence
+        proof = self._proofs.get(snap.id, self._evidence)
         if proof is not None:
             if (type(proof) is not RestoreEvidence or type(proof.request_id) is not str or not proof.request_id.strip()
                     or type(proof.generation) is not int or proof.generation <= 0
@@ -120,6 +126,17 @@ class ContentBackupVerifier(BackupVerifier):
         snap = self._pick(volume_id, snapshot_id)
         if snap is None:
             return None
+        if self.source_ledger is not None:
+            if snap.id in self._results and self._results[snap.id][0] is None:
+                return None
+            if snap.id not in self._proofs:
+                try:
+                    self._proofs[snap.id] = self.source_ledger.bind(volume_id, snap.id, request_id)
+                except CloudUnavailable:
+                    self._invalidate(snap.id)
+                    return None
+            if self._proofs[snap.id].request_id != request_id:
+                return None
         binding = self._binding(volume_id, snap, self.now())
         if self._evidence is not None and (type(self._evidence) is not RestoreEvidence or request_id != self._evidence.request_id):
             return None
@@ -139,7 +156,7 @@ class ContentBackupVerifier(BackupVerifier):
 
     def _invalidate(self, snapshot_id):
         check = RestoreCheck(INCONCLUSIVE, "content", "restore_evidence_changed")
-        if snapshot_id in self._results:
+        if self.source_ledger is not None or snapshot_id in self._results:
             self._results[snapshot_id] = None, check
         return check
 
