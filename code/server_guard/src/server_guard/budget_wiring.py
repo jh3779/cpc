@@ -108,11 +108,11 @@ def _service_reader(path):
     """
     if path is None:
         return None
-    path = Path(path).resolve()
 
     def read_service(day, request_id):
-        with _locked_ledger(path) as (_, initialized, _blocked):
-            return _read_ledger(path, initialized=initialized)[day][request_id]
+        ledger_path = Path(path).resolve()                             # 서비스 원장이 잠그는 경로와 같게 푼다
+        with _locked_ledger(ledger_path) as (_, initialized, _blocked):
+            return _read_ledger(ledger_path, initialized=initialized)[day][request_id]
     return read_service
 
 
