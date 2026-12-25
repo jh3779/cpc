@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -33,6 +34,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
+from .web_limits import WebLimits
+from .web_privacy import AccessLogFilter, protect_response
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
 from .executor import RETENTION_DAYS, RETENTION_SUMMARY
@@ -49,7 +52,7 @@ from .aws_session import APPROVED_REGIONS
 from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import ENV_PUBLIC_URL, SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
-from .web_history import HistoryStore
+from .web_history import DeploymentStatus, HistoryReadError, HistoryStore, summarize_deployments
 from .designer import DEFAULT_TTL_DAYS, START_PLAN_PREFIX
 from .webapp import check_folder, generate_start_template, prepare_preview, suggest_design
 
@@ -174,10 +177,17 @@ app.add_middleware(
 )
 
 
+logging.getLogger("uvicorn.access").addFilter(AccessLogFilter())
+_limit_policy = os.environ.get("SERVER_GUARD_WEB_LIMITS")
+WEB_LIMITS = WebLimits(json.loads(_limit_policy)) if _limit_policy else None
+
+
 def _allowed() -> tuple[set[str], set[str]]:
-    """받는 Host 이름과 POST Origin. 로그인을 켠 서버는 설정한 공개 주소(SERVER_GUARD_WEB_PUBLIC_URL) 하나를 더 받는다 — 그 밖의 주소는 여전히 거부."""
+    """받는 Host 이름과 POST Origin. 공개 HTTPS에서는 설정한 주소만 받는다. 로컬 HTTP에서만 개발 주소도 허용한다."""
     hosts, origins = set(ALLOWED_HOST_NAMES), set(ALLOWED_ORIGINS)
     if AUTH.enabled:
+        if AUTH.public_origin.startswith("https://"):
+            return {AUTH.public_host}, {AUTH.public_origin}
         hosts.add(AUTH.public_host)
         origins.add(AUTH.public_origin)
     return hosts, origins
@@ -192,7 +202,9 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
     POST까지 허용하면 Origin을 안 보내는 비-브라우저 요청으로 가장한 공격을 막지 못한다 — POST는
     Origin이 있고 허용 목록에 있을 때만 통과시킨다(curl 등 수동 호출은 `-H "Origin: ..."`로 맞춘다)."""
     hosts, origins = _allowed()
-    hostname = request.headers.get("host", "").split(":")[0]
+    hostname = request.headers.get("host", "").lower().split(":")[0]
+    if AUTH.enabled and AUTH.public_origin.startswith("https://") and request.headers.get("host", "").lower() != AUTH.public_origin.split("://")[1]:
+        return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
     if hostname not in hosts:
         return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
     if request.method == "POST" and request.headers.get("origin") not in origins:
@@ -208,6 +220,16 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
             return JSONResponse({"detail": "여러 사람이 쓰는 서버에서는 서버 폴더 경로 분석을 쓰지 않아요 — 폴더를 끌어다 놓아 주세요."}, status_code=403)
         request.state.user = user
     return await call_next(request)
+
+
+# 가장 바깥에서 인증 전 거절과 예외 응답에도 같은 보호를 적용한다.
+@app.middleware("http")
+async def _private_responses(request: Request, call_next):
+    if not AUTH.enabled:
+        return await call_next(request)
+    async def limited(req):
+        return await WEB_LIMITS.run(req, call_next) if WEB_LIMITS else await call_next(req)
+    return await protect_response(request, limited)
 
 
 def _user(request: Request) -> User | None:
@@ -234,7 +256,16 @@ def _own(request: Request, plan_id: str) -> None:
 
 def _approver(request: Request) -> tuple[str, str]:
     user = _user(request)
-    return (user.approver, f"@{user.login}") if user else ("owner", "owner")
+    if not AUTH.enabled:
+        return "owner", "owner"
+    # 요청 본문 처리 중 권한이 회수되었으면 앞서 캐시한 신원을 승인자로 넘기지 않는다.
+    try:
+        current = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
+    if current is None or user is None or current.github_id != user.github_id:
+        raise HTTPException(401, "다시 로그인해 주세요.")
+    return current.approver, f"@{current.login}"
 
 
 class AgentInterpretRequest(BaseModel):
@@ -1322,6 +1353,29 @@ def history(request: Request, limit: int = 50) -> HistoryOut:
     return HistoryOut(enabled=HISTORY.enabled, error=HISTORY.last_error, items=[HistoryItemOut(**i) for i in items])
 
 
+class AgentDeploymentOut(BaseModel):
+    plan_id: str
+    project: str
+    deployed_at: str
+    status: DeploymentStatus
+
+
+class AgentDeploysOut(BaseModel):
+    deploys: list[AgentDeploymentOut]
+
+
+@app.get("/api/agent/deploys", response_model=AgentDeploysOut)
+def agent_deploys(request: Request) -> AgentDeploysOut:
+    unavailable = "배포 기록을 볼 수 없어요. 아래 버튼으로 바로 시작할 수 있어요."
+    if not HISTORY.enabled:
+        raise HTTPException(503, unavailable)
+    try:
+        events = HISTORY.deployment_events(owner=_uid(request), owned_only=AUTH.enabled)
+    except HistoryReadError:
+        raise HTTPException(503, unavailable) from None
+    return AgentDeploysOut(deploys=[AgentDeploymentOut(**row) for row in summarize_deployments(events)])
+
+
 # ---- GitHub 로그인(web_auth) ----
 def _no_auth() -> HTTPException:
     return HTTPException(404, "이 서버는 로그인을 쓰지 않아요.")
@@ -1346,7 +1400,7 @@ def auth_callback(request: Request, code: str = "", state: str = "") -> Redirect
     if not AUTH.enabled:
         raise _no_auth()
     try:
-        _, token = AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""))
+        _, token = AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""), previous=request.cookies.get(SESSION_COOKIE))
     except LoginFailed as exc:
         res = RedirectResponse(f"{AUTH.public_url}/?login={exc.reason}", status_code=302)
     except AuthStoreError:
