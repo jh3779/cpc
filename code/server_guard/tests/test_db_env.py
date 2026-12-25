@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from server_guard import analyzer_rules, db_env
 from server_guard.db_env import TOOL, analyze_env_db
 
 def _project(tmp_path, files: dict[str, str]):
@@ -32,7 +33,58 @@ def test_tool_takes_only_the_project_root():
 
 def test_a_missing_project_root_fails_without_fields(tmp_path):
     response = analyze_env_db(tmp_path / "없는-폴더")
-    assert response == {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root"}]}
+    assert response == {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
+
+
+def test_a_linked_project_root_is_refused(tmp_path):
+    outside = _project(tmp_path / "outside", {"app.py": 'import os\nA = os.getenv("OUTSIDE_NAME")\n'})
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("심볼릭 링크를 만들 수 없는 환경")
+    response = analyze_env_db(link)
+    assert response == {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
+
+
+def test_the_directory_limit_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_env, "MAX_DIRS", 2)
+    monkeypatch.setattr(analyzer_rules, "MAX_DIRS", 2)
+    root = _project(tmp_path, {"a/one.py": "", "b/two.py": 'import os\nA = os.getenv("NEVER_SEEN")\n'})
+    response = analyze_env_db(root)
+    assert response["run_status"] == "partial_failure"
+    assert response["errors"] == [{"code": "explore_limit", "path": None}]
+
+
+def test_a_directory_that_cannot_be_opened_is_reported(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"locked/a.py": "", "app.py": ""})
+    real = os.scandir
+
+    def scandir(path="."):
+        if os.path.basename(os.fspath(path)) == "locked":
+            raise PermissionError("locked")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    response = analyze_env_db(root)
+    assert response["run_status"] == "partial_failure"
+    assert {"code": "unreadable", "path": "locked"} in response["errors"]
+
+
+@pytest.mark.parametrize("source", [
+    'def getenv(name):\n    return name\nA = getenv("COLOR")\n',
+    'environ = {}\nA = environ["COLOR"]\nB = environ.get("COLOR")\n',
+    'from settings import getenv\nA = getenv("COLOR")\n',
+    'from os import getenv\ndef f(getenv):\n    return getenv("COLOR")\n',
+])
+def test_own_names_are_not_taken_for_os(tmp_path, source):
+    assert _env(analyze_env_db(_project(tmp_path, {"app.py": source})))["status"] == "unknown"
+
+
+def test_names_imported_from_os_are_read(tmp_path):
+    root = _project(tmp_path, {"app.py": 'from os import environ, getenv as env\n'
+                                         'A = env("A_NAME")\nB = environ["B_NAME"]\n'})
+    assert _env(analyze_env_db(root))["value"] == ["A_NAME", "B_NAME"]
 
 
 # ---- C-02: 환경변수 이름 ----
@@ -105,6 +157,7 @@ def test_a_broken_config_keeps_the_rest(tmp_path):
     response = analyze_env_db(root)
     assert response["run_status"] == "partial_failure"
     assert [e["code"] for e in response["errors"]] == ["parse_error"]
+    assert _env(response)["status"] == "confirmed"      # DB 선언 파일의 오류는 env 확정에 영향이 없다
     assert _env(response)["value"] == ["DATABASE_URL"]
 
 
@@ -152,7 +205,10 @@ def test_an_unreadable_source_file_is_reported(tmp_path):
     root = _project(tmp_path, {"bad.py": "def (:\n", "app.py": 'import os\nos.getenv("APP_MODE")\n'})
     response = analyze_env_db(root)
     assert response["errors"] == [{"code": "parse_error", "path": "bad.py"}]
-    assert _env(response)["value"] == ["APP_MODE"]
+    field = _env(response)
+    assert field["status"] == "candidate" and field["value"] is None and field["reason"] == "incomplete_scan"
+    assert field["candidates"] == [{"value": "APP_MODE",
+                                    "evidence": [{"path": "app.py", "line_start": 2, "line_end": 2}]}]
 
 
 # ---- 읽지 않는 파일 (#483 초안의 오류 코드) ----
