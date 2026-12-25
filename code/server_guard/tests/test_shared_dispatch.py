@@ -6,7 +6,7 @@ import pytest
 
 from server_guard import executor, shared_claims as sc
 from server_guard.audit import AuditLog
-from server_guard.port import CloudTimeout
+from server_guard.port import ClaimingDeletePort, CloudTimeout
 from test_shared_claims import env
 
 
@@ -99,6 +99,109 @@ def test_shared_claim_wait_needs_a_fresh_decision(world, env, tmp_path, monkeypa
             assert result.decision.code == "dispatch_clock_missing"
         if change == "check_timeout":
             assert result.decision.code == "collection_failed"
+
+
+@pytest.mark.parametrize("nth", [1, 2, 3])
+def test_no_delete_follows_a_freeze_during_a_permit_read(world, env, tmp_path, monkeypatch, nth):
+    """선점 뒤 확정 표(허가 파일)를 읽는 어느 시점에 동결돼도 그 뒤에 삭제가 나가지 않는다."""
+    rid, volume = world.instance_with_volume()
+    world.backup(volume)
+    approval = world.approval(rid)
+    audit = AuditLog(world.clock.now)
+    intents = executor.DurableIntentLog(tmp_path / "intents")
+    claims = sc.open_checked(env)
+    cloud = sc.ClaimingCloud(world.cloud, claims, "engine/p1")
+    acquire, read = claims.acquire, intents.permits.get
+    tickets, reads, frozen = [], [], []
+
+    def delayed(key):
+        tickets.append(acquire(key))
+        return tickets[-1]
+
+    def waiting(req):
+        # 다른 요청이 허가 파일을 쓰는 동안 기다린 것처럼, 읽기가 끝나기 전에 운영자가 동결을 마친다.
+        if tickets:
+            reads.append(req)
+            if len(reads) == nth:
+                frozen.append(sc.open_checked(env).freeze_for_cutover(1, 0))
+        return read(req)
+
+    monkeypatch.setattr(claims, "acquire", delayed)
+    monkeypatch.setattr(intents.permits, "get", waiting)
+    result = executor.execute_delete(cloud=cloud, ledger=world.ledger, intents=intents, audit=audit,
+                                     dispatch_now=world.clock.now, **world.gate(approval, rid))
+    assert reads and (frozen or nth > 1)                               # 선점 뒤 확정 표를 적어도 한 번은 읽는다
+    if frozen:
+        assert frozen == [True] and not world.cloud.calls.get("delete", 0)
+        assert (result.status, result.decision.code) == ("DENIED", "not_permitted")
+        assert not sc.open_checked(env).status()["inflight"]
+    else:                                                              # 그 차례의 읽기가 없으면 동결도 없었다
+        assert result.status == "EXECUTED" and world.cloud.calls.get("delete", 0) == 1
+
+
+def test_only_the_clock_is_read_between_the_last_claim_check_and_the_delete(world, env, tmp_path, monkeypatch):
+    """마지막 점유·동결 대조 뒤에 다시 기다릴 수 있는 읽기(허가 파일·클라우드·공용 DB)가 없어야 그 대조가 유효하다."""
+    rid, volume = world.instance_with_volume()
+    world.backup(volume)
+    approval = world.approval(rid)
+    audit = AuditLog(world.clock.now)
+    intents = executor.DurableIntentLog(tmp_path / "intents")
+    claims = sc.open_checked(env)
+    cloud = sc.ClaimingCloud(world.cloud, claims, "engine/p1")
+    current, read, delete = claims.ensure_current, intents.permits.get, world.cloud.delete
+    log = []
+
+    def checked(*a):
+        current(*a)
+        log.append(("claim", dict(world.cloud.calls)))
+
+    def permit(req):
+        log.append(("permit", None))
+        return read(req)
+
+    def now():
+        log.append(("clock", None))
+        return world.clock.now()
+
+    def deleting(*a, **k):
+        log.append(("delete", dict(world.cloud.calls)))
+        return delete(*a, **k)
+
+    monkeypatch.setattr(claims, "ensure_current", checked)
+    monkeypatch.setattr(intents.permits, "get", permit)
+    monkeypatch.setattr(world.cloud, "delete", deleting)
+    result = executor.execute_delete(cloud=cloud, ledger=world.ledger, intents=intents, audit=audit,
+                                     dispatch_now=now, **world.gate(approval, rid))
+    assert result.status == "EXECUTED"
+    kinds = [k for k, _ in log]
+    last = len(kinds) - 1 - kinds[::-1].index("claim")
+    end = kinds.index("delete")
+    assert last < end and set(kinds[last + 1:end]) == {"clock"}        # 시계는 읽되(만료 확인), 다른 읽기는 없다
+    assert log[last][1] == log[end][1]                                 # 그 사이 클라우드 호출 0회
+
+
+def test_the_last_check_alone_does_not_allow_a_delete(world, tmp_path):
+    """마지막 확인(시계만 읽음)은 바로 앞의 재확인이 통과했을 때만 뜻이 있다. 그 재확인 없이 불리면 보류한다."""
+    class OnlyLast(ClaimingDeletePort):
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def delete(self, resource_id, *args, recheck=None, **kwargs):
+            recheck(final=True)
+            self._inner.delete(resource_id, *args, **kwargs)
+
+    rid, volume = world.instance_with_volume()
+    world.backup(volume)
+    approval = world.approval(rid)
+    audit = AuditLog(world.clock.now)
+    intents = executor.DurableIntentLog(tmp_path / "intents")
+    result = executor.execute_delete(cloud=OnlyLast(world.cloud), ledger=world.ledger, intents=intents, audit=audit,
+                                     dispatch_now=world.clock.now, **world.gate(approval, rid))
+    assert (result.status, result.decision.code) == ("HELD", "collection_failed")
+    assert not world.cloud.calls.get("delete", 0) and not world.ledger.spent and not audit.verify()
 
 
 @pytest.mark.parametrize("fault, status, code", [

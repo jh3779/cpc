@@ -996,24 +996,34 @@ def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Per
         _retry(intents, permit, alog, claimed=True)
         return ExecResult("HELD" if decision.verdict is Verdict.HOLD else "DENIED", decision)
 
-    seen = [now]
+    seen: list[Any] = [None]                                           # 선점 뒤 재확인이 통과한 시각(통과 전에는 None)
 
     def recheck(final: bool = False) -> None:
         # 공용 DB의 선점 대기까지 끝난 시점에 기존 확정 표와 실행 조건을 다시 확인한다.
-        # final=True는 선점 쪽의 마지막 점유·동결 대조(DB 대기)까지 끝난 뒤다: 클라우드를 다시 읽지 않고
-        # 확정 표와 승인 만료만 본다 — 이 검사 뒤에는 공급자 호출만 남는다.
+        if final:
+            # 선점 쪽의 마지막 점유·동결 대조(DB 대기)까지 끝난 뒤다. 여기서 허가 파일이나 클라우드를 다시 읽으면
+            # 그 대기 동안 동결될 수 있으므로 **시계만** 읽어 승인 만료를 본다 — 이 뒤에는 공급자 호출만 남는다.
+            # 확정 표 일치는 바로 앞의 재확인(final=False)이 확인했다. 그 재확인 없이 불리면 보류한다.
+            try:
+                at = clock() if clock is not None and seen[0] is not None else None
+            except Exception:
+                at = None
+            if at is None:
+                raise _DispatchBlocked(Decision(Verdict.HOLD, "collection_failed", ("collection_failed",)), verified=seen[0] is not None)
+            if not seen[0] <= at < approval.expires_at:
+                raise _DispatchBlocked(Decision(Verdict.DENY, "approval_expired", ("approval_expired",)), verified=True)
+            return
         verified = False
+        seen[0] = None
         try:
             verified = store.get(req) == confirmed_record
             if not verified:
                 latest = Decision(Verdict.DENY, "approval_reused", ("approval_reused",))
             elif clock is None:
                 latest = Decision(Verdict.HOLD, "dispatch_clock_missing", ("dispatch_clock_missing",))
-            elif final:
-                at = clock()
-                latest = decision if seen[0] <= at < approval.expires_at else Decision(Verdict.DENY, "approval_expired", ("approval_expired",))
             else:
-                latest, seen[0] = _dispatch_decision(cloud, ledger, dict(gate, now=now), plan, clock)
+                latest, at = _dispatch_decision(cloud, ledger, dict(gate, now=now), plan, clock)
+                seen[0] = at if latest.verdict is Verdict.ALLOW else None
         except Exception:
             # 이 시점은 아직 공급자 호출 전이다. 검사 중 시간 초과를 삭제 응답 유실로 처리하지 않는다.
             latest = Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))

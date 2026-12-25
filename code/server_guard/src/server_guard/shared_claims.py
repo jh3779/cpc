@@ -265,7 +265,7 @@ class ClaimingCloud(ClaimingDeletePort):
                 self._claims.ensure_current(claim, key)                # 이미 동결됐거나 세대가 다르면 다시 읽지 않고 끝낸다
 
                 def after_wait(final=False):
-                    # 순서: 대상·백업 재조회(시간이 걸린다) → 점유·세대·동결 대조(DB 대기) → 조회 없는 승인 만료 확인.
+                    # 순서: 확정 표·대상·백업 재조회(시간이 걸린다) → 점유·세대·동결 대조(DB 대기) → 시계만 읽는 승인 만료 확인.
                     # 재조회나 DB 대기 사이에 동결·만료가 일어나도 공급자 호출 전에 걸린다.
                     recheck(final=final)
                     if not final:
