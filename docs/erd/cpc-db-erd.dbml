@@ -3,13 +3,13 @@
 // 점선 논리 연결은 실제 FK로 만들지 않았으며, 아래 주석으로 보존했습니다.
 // 2026-12-25: llm_usage_records 표, institutions·courses·usage_records 칼럼 추가(D-139, 팀 합의 미확인).
 // audit_view의 기관 ID는 D-131 ③에 따라 actor_org_id·subject_org_id 둘입니다.
+// audit_view의 schema_version과 자원 식별 네 칸은 D-136 ①, cloud_accounts.external_id(institutions에서 옮김)는 D-137 ⑥을 따릅니다.
 
 Table institutions {
   institution_id text [pk]
   name text
   mode text [note: 'academy 또는 personal']
   tag_prefix text [note: '기본 cpc-, 바꾸지 않음']
-  external_id text [unique]
   verify_status text [note: '미검증 표시']
   default_retention_days integer [note: '기본 14']
   member_cap integer [note: '기본 30']
@@ -26,6 +26,7 @@ Table cloud_accounts {
   institution_id text
   provider text [note: 'aws 또는 gcp']
   account_ref text [note: 'provider와 함께 고유']
+  external_id text [unique, note: '연결마다 서비스가 새로 발급, 다시 연결하면 새 값(D-137 ⑥), 비밀값으로 다룰지 미정']
   read_role_ref text
   delete_role_ref text
   tag_role_ref text
@@ -150,6 +151,11 @@ Table audit_view {
   role_session_name text [note: '제안']
   actor_org_id text [note: '행위자 소속 기관, D-131']
   subject_org_id text [note: '대상 기관, D-131']
+  schema_version integer [note: '기록 형식 번호, D-136 ①']
+  cloud_provider text [note: 'D-136 ①, 사건별 필수 여부 미정']
+  cloud_account_id text [note: 'D-136 ①, 사건별 필수 여부 미정']
+  region text [note: 'D-136 ①, 리전 없는 자원의 예약 값 이름 미정']
+  resource_type text [note: 'D-136 ①, 값 집합 미정']
 }
 
 Table users {
