@@ -71,3 +71,98 @@ def test_response_loss_across_workers(tmp_path):
 def test_missing_scope_performs_no_call(tmp_path):
     stores = fixtures(tmp_path)
     assert not service(tmp_path, stores).submit("bad", "absent", "x", model="mock", send=lambda: pytest.fail())
+
+
+def test_unknown_is_durable_before_dispatch_without_response(tmp_path):
+    from contextlib import closing
+    import sqlite3
+    client = service(tmp_path, fixtures(tmp_path))
+
+    class Crash(BaseException):
+        pass
+
+    def stop():
+        with closing(sqlite3.connect(client.path)) as db:
+            assert db.execute("SELECT state FROM budget_jobs").fetchone() == ("unknown",)
+        raise Crash()
+
+    with pytest.raises(Crash):
+        client.submit("lost", "a", "x", model="mock", send=stop)
+    fresh = service(tmp_path, fixtures(tmp_path))
+    assert not fresh.reconcile("lost")
+    assert not fresh.submit("lost", "a", "x", model="mock", send=lambda: pytest.fail())
+
+
+def test_partial_usage_recovers_only_the_missing_ledgers(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    ledgers = fixtures(tmp_path)
+    client = service(tmp_path, ledgers)
+    send = Mock(return_value=(2, 3))
+    recorded = Mock(wraps=ledgers["org-x"].record_usage)
+    monkeypatch.setattr(ledgers["org-x"], "record_usage", recorded)
+    with monkeypatch.context() as m:
+        m.setattr(ledgers["total"], "record_usage", Mock(side_effect=OSError("interrupted")))
+        assert not client.submit("j", "a", "x", model="mock", send=send)
+        assert not client.submit("another", "a", "x", model="mock", send=send)
+    fresh = service(tmp_path, ledgers)
+    assert fresh.reconcile("j")
+    assert not fresh.reconcile("j")
+    assert send.call_count == recorded.call_count == 1
+    assert not fresh.submit("j", "a", "x", model="mock", send=send)
+    assert fresh.submit("another", "a", "x", model="mock", send=send)
+    assert send.call_count == 2
+
+
+def test_partial_reservation_never_sends_or_frees_the_occupied_slot(tmp_path):
+    ledgers = fixtures(tmp_path)
+    ledgers["org-x"] = NaturalLanguageBudget(None, {})
+    assert not service(tmp_path, ledgers).submit("j", "a", "x", model="mock", send=lambda: pytest.fail())
+    fresh = service(tmp_path, fixtures(tmp_path))
+    assert not fresh.reconcile("j")
+    assert not fresh.submit("next", "b", "x", model="mock", send=lambda: pytest.fail())
+
+
+@pytest.mark.parametrize("fault", ["ok", "scope", "day", "job", "model", "pricing_version", "input_tokens",
+                                   "output_tokens", "calculated_cost_usd", "cost", "no_reader", "error"])
+def test_restart_between_ledger_and_marker_uses_only_exact_receipt(tmp_path, monkeypatch, fault):
+    import json
+    from unittest.mock import Mock
+
+    ledgers = fixtures(tmp_path)
+    client = service(tmp_path, ledgers)
+    send = Mock(return_value=(1, 2))
+    original = ledgers["org-x"].record_usage
+
+    class Interrupted(BaseException):
+        pass
+
+    def crash(*args, **kwargs):
+        original(*args, **kwargs)
+        raise Interrupted()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledgers["org-x"], "record_usage", crash)
+        with pytest.raises(Interrupted):
+            client.submit("job", "a", "x", model="mock", send=send)
+
+    def read(scope, day, job):
+        assert (scope, job) == ("org-x", "job")
+        if fault == "error":
+            raise OSError()
+        row = json.loads((tmp_path / scope).read_text())[day][job]
+        if fault == "cost":
+            row["cost"] = "0"
+        if fault in row["usage"]:
+            row["usage"][fault] = True if fault == "input_tokens" else "other"
+        return ("org-y" if fault == "scope" else scope, "old" if fault == "day" else day,
+                "different" if fault == "job" else job), row
+
+    before = (tmp_path / "org-x").read_bytes()
+    fresh = ScopedBudget(client.path, fixtures(tmp_path), client.limits,
+                         read_usage=None if fault == "no_reader" else read)
+    assert fresh.reconcile("job") is (fault == "ok")
+    assert (tmp_path / "org-x").read_bytes() == before
+    assert not fresh.submit("job", "a", "x", model="mock", send=send)
+    assert send.call_count == 1
+    assert fresh.submit("next", "a", "x", model="mock", send=send) is (fault == "ok")

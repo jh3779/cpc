@@ -15,44 +15,144 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
+from string import hexdigits
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .backup import BackupStatus, BackupVerifier
 from .content_check import IsolatedRestorePort, check_content
 from .model import RestoreCheck
+from .port import CloudUnavailable
 
 INCONCLUSIVE = "INCONCLUSIVE"        # 성공도 실패도 아닌 상태 — 게이트가 보류로 읽는다(모르는 상태 이름은 성공으로 읽지 않는다)
+
+
+@dataclass(frozen=True, repr=False)
+class RestoreEvidence:
+    """이미 검증된 원본 원장의 한 행. 권한 부여나 스냅샷의 소유권 검증을 대신하지 않는다."""
+    request_id: str
+    generation: int
+    account: str
+    region: str
+    volume_id: str
+    snapshot_id: str
+    captured_at: datetime
+    completed_at: datetime
+    expires_at: datetime
+    algorithm: str
+    files: int
+    size: int
+    checksum: str
+
+
+def _manifest_key(reference):
+    if type(reference) is not dict:
+        return None
+    count, size, digest = (reference.get(key) for key in ("files", "bytes", "checksum"))
+    if (type(count) is not int or count < 0 or type(size) is not int or size < 0
+            or type(digest) is not str or len(digest) != 64 or not all(c in hexdigits for c in digest)):
+        return None
+    return count, size, digest
+
+
+def _aware(value):
+    return type(value) is datetime and value.utcoffset() is not None
 
 
 class ContentBackupVerifier(BackupVerifier):
     def __init__(self, cloud: Any, now: Callable[[], datetime], port: IsolatedRestorePort, ledger: Any, intents: Any, *, account: str, region: str,
                  day: str | Callable[[], str] | None = None, sleep: Callable[[float], None] = time.sleep,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+                 monotonic: Callable[[], float] = time.monotonic,
+                 evidence: RestoreEvidence | None = None, resolve_evidence: Callable[[str], RestoreEvidence] | None = None) -> None:
         super().__init__(cloud, now)
         self.port, self.ledger, self.intents = port, ledger, intents
         self.account, self.region = account, region
         self._day = day if day is not None else (lambda: self.now().astimezone(timezone.utc).strftime("%Y-%m-%d"))     # 호출마다 그 시각의 UTC 날짜
         self._sleep, self._monotonic = sleep, monotonic
-        self._results: dict[str, RestoreCheck] = {}  # snapshot_id -> 결과
+        if (evidence is None) != (resolve_evidence is None):
+            raise ValueError("both evidence and its source are required")
+        self._evidence, self._resolve_evidence = evidence, resolve_evidence
+        self._results: dict[str, tuple[tuple | None, RestoreCheck]] = {}
+
+    def _newest_completed(self, volume_id):
+        """시각을 모르는 완료본이 하나라도 있으면 다른 스냅샷을 최신으로 간주하지 않는다."""
+        completed = [s for s in self.cloud.list_snapshots(volume_id) if s.state == "completed"]
+        invalid = [s for s in completed if not _aware(s.created_at)]
+        if invalid:
+            for snap in invalid:
+                self._invalidate(snap.id)
+            raise CloudUnavailable("snapshot time unavailable")
+        return max(completed, key=lambda s: s.created_at, default=None)
+
+    def _binding(self, volume_id, snap, now):
+        if (not _aware(now) or not _aware(snap.created_at) or snap.created_at > now
+                or snap.volume_id != volume_id or any(type(v) is not str or not v.strip()
+                                                       for v in (volume_id, snap.id, self.account, self.region))):
+            return None
+        key = _manifest_key(snap.reference)
+        if snap.reference is not None and key is None:
+            return None
+        proof = self._evidence
+        if proof is not None:
+            if (type(proof) is not RestoreEvidence or type(proof.request_id) is not str or not proof.request_id.strip()
+                    or type(proof.generation) is not int or proof.generation <= 0
+                    or proof.algorithm != "manifest-v1" or not key or not key[0]
+                    or (proof.account, proof.region, proof.volume_id, proof.snapshot_id)
+                    != (self.account, self.region, volume_id, snap.id)
+                    or type(proof.files) is not int or type(proof.size) is not int
+                    or (proof.files, proof.size, proof.checksum) != key
+                    or not all(_aware(t) for t in (proof.captured_at, proof.completed_at, proof.expires_at))
+                    or not proof.captured_at <= snap.created_at <= proof.completed_at <= now < proof.expires_at):
+                return None
+            try:
+                live = self._resolve_evidence(proof.request_id)
+            except Exception:
+                return None
+            if (type(live) is not RestoreEvidence or type(live.generation) is not int
+                    or type(live.files) is not int or type(live.size) is not int or live != proof):
+                return None
+        return self.account, self.region, volume_id, snap.id, snap.created_at, key, proof
 
     def request(self, volume_id: str, request_id: str | None = None, snapshot_id: str | None = None) -> str | None:
-        """최신 완료 스냅샷(`snapshot_id`를 주면 그 스냅샷만)을 격리 복원으로 검사한다. `request_id`는 받기만 한다(검사가 자기 요청 태그를 만든다).
+        """최신 완료 스냅샷(`snapshot_id`를 주면 그 스냅샷만)을 격리 복원으로 검사한다. 원본 근거를 지정하면 `request_id`도 일치해야 한다.
         이미 검사한 스냅샷이면 다시 돌리지 않는다."""
         snap = self._pick(volume_id, snapshot_id)
         if snap is None:
             return None
-        if snap.id not in self._results:
-            res = check_content(self.port, self.ledger, self.intents, volume_id=volume_id, snapshot_id=snap.id, reference=snap.reference, day=self._day,
-                                account=self.account, region=self.region, sleep=self._sleep, monotonic=self._monotonic)
-            check = res.check
-            if check.status == "FAILED":                                       # 검증 실패·읽기 실패는 보류다(D-107) — 거부(`restore_failed`)로 굳히지 않는다
-                check = RestoreCheck(INCONCLUSIVE, check.level, check.reason)
-            self._results[snap.id] = check
+        binding = self._binding(volume_id, snap, self.now())
+        if self._evidence is not None and (type(self._evidence) is not RestoreEvidence or request_id != self._evidence.request_id):
+            return None
+        if binding is None or (snap.id in self._results and self._results[snap.id][0] != binding):
+            self._invalidate(snap.id)
+            return None
+        if snap.id in self._results:
+            return snap.id
+        reference = dict(snap.reference) if snap.reference is not None else None
+        res = check_content(self.port, self.ledger, self.intents, volume_id=volume_id, snapshot_id=snap.id, reference=reference, day=self._day,
+                            account=self.account, region=self.region, sleep=self._sleep, monotonic=self._monotonic)
+        check = res.check
+        if check.status == "FAILED":
+            check = RestoreCheck(INCONCLUSIVE, check.level, check.reason)
+        self._results[snap.id] = binding, check
         return snap.id
+
+    def _invalidate(self, snapshot_id):
+        check = RestoreCheck(INCONCLUSIVE, "content", "restore_evidence_changed")
+        if snapshot_id in self._results:
+            self._results[snapshot_id] = None, check
+        return check
 
     def status(self, volume_id: str) -> BackupStatus | None:
         snap = self._newest_completed(volume_id)
         if snap is None:
             return None
-        return BackupStatus(snap.id, self.now() - snap.created_at, self._results.get(snap.id))          # 요청하지 않았으면 None — 게이트가 보류로 읽는다
+        now = self.now()
+        if not _aware(snap.created_at) or not _aware(now):
+            self._invalidate(snap.id)
+            raise CloudUnavailable("snapshot time unavailable")
+        binding = self._binding(volume_id, snap, now)
+        saved, check = self._results.get(snap.id, (None, None))
+        if binding is None or (saved is not None and binding != saved):
+            check = self._invalidate(snap.id)
+        return BackupStatus(snap.id, now - snap.created_at, check)
