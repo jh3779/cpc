@@ -1,0 +1,206 @@
+"""④ 빌드 도구·빌드 명령 판정(#417 PoC). 저장소의 명령은 읽기만 하고 실행하지 않는다."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from server_guard.build_rules import detect_build
+from server_guard.build_run_mock import FIXTURES, RESPONSES
+
+CASES = Path(__file__).parent / "data" / "poc"
+UVICORN = 'CMD ["uvicorn", "app.main:app"]\n'
+
+
+def _repo(tmp_path: Path, files: dict[str, str]) -> Path:
+    root = tmp_path / "repo"
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def _detect(tmp_path: Path, files: dict[str, str]) -> tuple[dict, dict, list]:
+    result = detect_build(_repo(tmp_path, files))
+    return result["fields"]["build_tool"], result["fields"]["build_command"], result["errors"]
+
+
+def _docker(*runs: str, tail: str = UVICORN) -> str:
+    return "FROM base\nCOPY . .\n" + "".join(f"RUN {run}\n" for run in runs) + tail
+
+
+def _pkg(**scripts: str) -> str:
+    return json.dumps({"scripts": scripts}, indent=2) + "\n"
+
+
+def _values(item: dict) -> list[str]:
+    return [option["value"] for option in item["candidates"]]
+
+
+@pytest.mark.parametrize("scenario", list(FIXTURES))
+def test_fixtures_give_the_agreed_status_and_value(tmp_path, scenario):
+    tool, command, errors = _detect(tmp_path, FIXTURES[scenario])
+    expected = RESPONSES[scenario]
+    for actual, name in ((tool, "build_tool"), (command, "build_command")):
+        wanted = expected["fields"][name]
+        assert (actual["status"], actual["value"], actual["reason"]) == (wanted["status"], wanted["value"], wanted["reason"])
+    assert errors == expected["errors"]
+
+
+def test_case_01_matches_the_draft_answer():
+    answer = json.loads((CASES / "answers/01.json").read_text(encoding="utf-8"))["fields"]
+    fields = detect_build(CASES / "cases/01")["fields"]
+    assert fields == {name: answer[name] for name in ("build_tool", "build_command")}
+
+
+def test_case_04_needs_no_build_and_does_not_guess_npm():
+    fields = detect_build(CASES / "cases/04")["fields"]
+    assert (fields["build_tool"]["status"], fields["build_tool"]["reason"]) == ("unknown", "no_package_manager_evidence")
+    assert (fields["build_command"]["status"], fields["build_command"]["reason"]) == ("not_applicable", "runs_source_directly")
+
+
+def test_lock_file_and_build_script(tmp_path):
+    tool, command, _ = _detect(tmp_path, {"package-lock.json": "{}", "package.json": _pkg(build="tsc", start="node dist/s.js")})
+    assert (tool["value"], tool["evidence"]) == ("npm", [{"path": "package-lock.json", "line_start": 1, "line_end": 1}])
+    assert (command["value"], command["evidence"]) == ("npm run build", [{"path": "package.json", "line_start": 3, "line_end": 3}])
+
+
+def test_a_large_lock_file_is_still_evidence(tmp_path):
+    tool, _, errors = _detect(tmp_path, {"yarn.lock": "x" * 100_000, "package.json": _pkg(build="tsc")})
+    assert tool["value"] == "yarn" and not errors
+
+
+def test_build_script_without_a_package_manager_is_only_a_candidate(tmp_path):
+    tool, command, _ = _detect(tmp_path, {"package.json": _pkg(build="tsc")})
+    assert tool["status"] == "unknown"
+    assert (command["status"], _values(command), command["reason"]) == ("candidate", ["npm run build"], "no_package_manager_evidence")
+
+
+def test_docker_command_and_script_are_both_cited(tmp_path):
+    _, command, _ = _detect(tmp_path, {"package.json": _pkg(build="tsc"), "Dockerfile": _docker("cd /app && npm run build")})
+    assert command["value"] == "npm run build"
+    assert [(e["path"], e["line_start"]) for e in command["evidence"]] == [("package.json", 3), ("Dockerfile", 3)]
+
+
+@pytest.mark.parametrize("run,tool,value", [
+    ("./gradlew bootJar", "gradle", "./gradlew bootJar"),
+    ("chmod +x gradlew && ./gradlew :app:bootJar -x test --no-daemon", "gradle", "./gradlew :app:bootJar -x test --no-daemon"),
+    ("mvn -B package -DskipTests", "maven", "mvn -B package -DskipTests"),
+    ("pip install poetry && poetry build", "poetry", "poetry build"),
+    ("--mount=type=cache,target=/root/.m2 ./mvnw clean package", "maven", "./mvnw clean package"),
+    ('["gradle", "build"]', "gradle", "gradle build"),
+])
+def test_docker_build_commands(tmp_path, run, tool, value):
+    found, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run, tail='CMD ["java", "-jar", "app.jar"]\n')})
+    assert (found["status"], found["value"]) == ("confirmed", tool)
+    assert (command["status"], command["value"]) == ("confirmed", value)
+
+
+def test_gradle_file_alone_does_not_invent_a_command(tmp_path):
+    tool, command, _ = _detect(tmp_path, {"build.gradle": "plugins {}\n"})
+    assert tool["value"] == "gradle"
+    assert (command["status"], command["reason"]) == ("unknown", "no_build_command")
+
+
+@pytest.mark.parametrize("run,tool", [
+    ("pip install -r requirements.txt", "pip"), ("python -m pip install -r requirements.txt", "pip"),
+    ("uv pip install -r requirements.txt", "uv"), ("pip install uv && uv sync", "uv"),
+    ("pip install --upgrade pip && pip install poetry==1.8 && poetry install", "poetry"),
+])
+def test_install_commands_name_the_tool_but_are_not_builds(tmp_path, run, tool):
+    found, command, _ = _detect(tmp_path, {"requirements.txt": "fastapi\n", "Dockerfile": _docker(run)})
+    assert (found["status"], found["value"]) == ("confirmed", tool)
+    assert (command["status"], command["reason"]) == ("not_applicable", "install_only")
+
+
+def test_requirements_alone_do_not_confirm_pip(tmp_path):
+    tool, _, _ = _detect(tmp_path, {"requirements.txt": "fastapi\n"})
+    assert (tool["status"], tool["reason"]) == ("unknown", "no_package_manager_evidence")
+
+
+def test_pyproject_table_alone_is_only_a_candidate(tmp_path):
+    tool, _, _ = _detect(tmp_path, {"pyproject.toml": "[tool.poetry]\nname = 'x'\n"})
+    assert (tool["status"], _values(tool)) == ("candidate", ["poetry"])
+
+
+def test_different_tools_are_candidates(tmp_path):
+    tool, _, _ = _detect(tmp_path, {"package-lock.json": "{}", "Dockerfile": _docker("yarn install")})
+    assert (tool["status"], _values(tool), tool["reason"]) == ("candidate", ["npm", "yarn"], "conflicting_evidence")
+
+
+def test_different_build_commands_are_candidates(tmp_path):
+    _, command, _ = _detect(tmp_path, {"package-lock.json": "{}", "package.json": _pkg(build="tsc"), "Dockerfile": _docker("npx tsc -p .")})
+    assert (command["status"], _values(command)) == ("candidate", ["npx tsc -p .", "npm run build"])
+    assert command["reason"] == "execution_condition_not_selected"
+
+
+@pytest.mark.parametrize("run", [
+    "make", "bash build.sh", "./gradlew $TASK", "npm run compile", "npm --prefix client run build", "cd client && npm run build", "cd /srv/client && npm run build",
+    "(npm run build)", "npm run build > log", "<<EOF\nnpm run build\nEOF", "playwright install", "python manage.py collectstatic",
+])
+def test_an_unclear_step_is_neither_confirmed_nor_called_unnecessary(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": "FROM base\nWORKDIR /srv\n" + f"RUN {run}\n" + UVICORN})
+    assert (command["status"], command["value"]) == ("unknown", None)
+
+
+def test_a_build_after_moving_to_another_folder_is_not_confirmed(tmp_path):
+    docker = "FROM node:20\nWORKDIR /srv\nRUN npm ci\nWORKDIR /srv/client\nRUN npm run build\n" + UVICORN
+    _, command, _ = _detect(tmp_path, {"package.json": _pkg(build="tsc"), "Dockerfile": docker})
+    assert (command["status"], command["reason"]) == ("candidate", "dynamic_or_multi_step")
+
+
+def test_an_assignment_before_the_command_is_kept(tmp_path):
+    _, command, _ = _detect(tmp_path, {"package.json": _pkg(build="tsc"), "Dockerfile": _docker("NODE_ENV=production npm run build")})
+    assert (command["status"], command["value"]) == ("confirmed", "NODE_ENV=production npm run build")
+
+
+def test_a_called_script_that_does_not_exist_is_not_confirmed(tmp_path):
+    _, command, _ = _detect(tmp_path, {"package.json": _pkg(start="node s.js"), "Dockerfile": _docker("npm run build")})
+    assert (command["status"], command["reason"]) == ("candidate", "conflicting_evidence")
+
+
+@pytest.mark.parametrize("start", ["node dist/server.js", "node server.js", "java -jar app.jar"])
+def test_a_start_command_that_needs_a_missing_build_is_unknown(tmp_path, start):
+    _, command, _ = _detect(tmp_path, {"package.json": _pkg(start=start)})
+    assert (command["status"], command["reason"]) == ("unknown", "no_build_command")
+
+
+def test_an_unreadable_file_lowers_the_other_files_command(tmp_path):
+    tool, command, errors = _detect(tmp_path, {"package.json": "{", "Dockerfile": _docker("npm run build")})
+    assert tool["value"] == "npm"
+    assert (command["status"], command["reason"], _values(command)) == ("candidate", "parse_error", ["npm run build"])
+    assert errors == [{"code": "parse_error", "path": "package.json"}]
+
+
+@pytest.mark.parametrize("run,reason", [
+    ("mvn package -Dtoken=Zq9xV2mN7rT4", "secret_like_argument"), ("mvn package -Dcache=/Users/someone/x", "local_path"),
+])
+def test_unsafe_commands_are_withheld_but_cited(tmp_path, run, reason):
+    _, command, errors = _detect(tmp_path, {"Dockerfile": _docker(run)})
+    assert (command["status"], command["reason"], command["evidence"][0]["line_start"]) == ("unknown", reason, 3)
+    assert "Zq9xV2mN7rT4" not in str(command) and "someone" not in str(command) and not errors
+
+
+def test_an_unsafe_command_does_not_remove_the_other_candidate(tmp_path):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker("./gradlew build", "mvn package -Dtoken=Zq9xV2mN7rT4")})
+    assert (command["status"], _values(command)) == ("candidate", ["./gradlew build"])
+
+
+def test_links_are_not_followed(tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text("RUN npm run build\n", encoding="utf-8")
+    root = _repo(tmp_path, {"README.md": ""})
+    (root / "Dockerfile").symlink_to(outside)
+    os.link(outside, root / "yarn.lock")
+    result = detect_build(root)
+    assert [item["status"] for item in result["fields"].values()] == ["unknown", "unknown"]
+    assert {(e["code"], e["path"]) for e in result["errors"]} == {("unsafe_file", "Dockerfile"), ("unsafe_file", "yarn.lock")}
+
+
+def test_a_missing_root_is_an_error(tmp_path):
+    result = detect_build(tmp_path / "nope")
+    assert result["errors"] == [{"code": "invalid_root", "path": None}]
+    assert {item["reason"] for item in result["fields"].values()} == {"invalid_root"}
