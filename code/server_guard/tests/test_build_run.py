@@ -104,6 +104,7 @@ def test_a_script_or_task_name_that_mentions_secrets_is_kept(tmp_path, value):
     "npm run build:auth -- --token=Zq9xV2mN7rT4", "npm run build -- --api-key Zq9xV2mN7rT4",
     "npm run token=Zq9xV2mN7rT4", "gradle -Pauth.password=Zq9xV2mN7rT4 :auth:bootJar",
     "yarn config set npmAuthToken:Zq9xV2mN7rT4", "echo build:token:Zq9xV2mN7rT4",
+    "./gradlew :token:set -x -pZq9xV2mN7rT4", "gradle token:set -x --value=Zq9xV2mN7rT4",
 ])
 def test_a_value_next_to_a_secret_name_is_still_dropped(tmp_path, value):
     result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))

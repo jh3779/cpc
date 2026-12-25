@@ -62,7 +62,8 @@ def _without_names(tokens: list[str]) -> list[str]:
     for i in range(first + 1, len(tokens)):
         if gradle and ":" in tokens[i] and _TASK_NAME.fullmatch(tokens[i]):
             names.append(i)
-        elif not (_BARE_FLAG.fullmatch(tokens[i]) or gradle and "-x" in (tokens[i], tokens[i - 1])):
+        elif not (_BARE_FLAG.fullmatch(tokens[i]) or gradle and (tokens[i] == "-x"                         # `-x` 뒤는 뺄 태스크 이름만
+                                                              or tokens[i - 1] == "-x" and _TASK_NAME.fullmatch(tokens[i]))):
             return tokens
     return ["name" if i in names and not SECRET_VALUE.search(token) else token for i, token in enumerate(tokens)]
 
