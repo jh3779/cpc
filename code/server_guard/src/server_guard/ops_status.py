@@ -215,12 +215,13 @@ def describe_attention(reason: AttentionReason, idle_for: timedelta) -> str:
 def collect_ops_status(
     cloud: Any, now: datetime, *, scope: tuple[str, str] = ("env", "test"),
     plan_id: str | None = None, idle_for: timedelta = IDLE_FOR, expiring_within: timedelta = EXPIRING_WITHIN,
+    kinds: tuple[str, ...] = OPS_KINDS,
 ) -> OpsReport:
     items: list[OpsItem] = []
     unchecked: list[tuple[str, str]] = []
     out_of_scope = 0
     tags_not_read = getattr(cloud, "TAGS_NOT_READ", frozenset())       # 어댑터가 태그를 읽지 않는 종류(실제 AWS의 로그 그룹 등 — `boto3_cloud.py`)
-    for kind in OPS_KINDS:
+    for kind in kinds:
         if kind in tags_not_read:
             unchecked.append((kind, f"{_TAGS_NOT_READ}(이 어댑터는 이 종류의 태그를 읽지 않아 범위를 판단하지 못함)"))   # 읽지 못한 태그를 "범위 밖"으로 읽지 않는다
             continue
