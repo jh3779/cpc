@@ -179,3 +179,29 @@ def test_emergency_cleanup_checks_again_after_the_claim_wait(env, monkeypatch, c
         assert state["claims"] == 1 and [r["state"] for r in state["inflight"]] == ["unknown"]
     else:                                                              # 호출 전 거절은 점유를 정리한다
         assert state["claims"] == 0 and state["inflight"] == []
+
+
+@pytest.mark.parametrize("change", ["freeze", "head"])
+def test_a_delete_without_a_recheck_still_checks_the_claim_before_delegating(env, monkeypatch, change):
+    """재확인 함수를 받지 못한 삭제(실행기를 거치지 않는 호출)도 선점 응답 뒤의 동결·세대 변경을 본다."""
+    configure(env, monkeypatch)
+    claims = sc.entry_claims()
+    inner = Cloud()
+    acquire = claims.acquire
+
+    def delayed(key):
+        ticket = acquire(key)
+        if change == "freeze":
+            assert sc.open_checked(env).freeze_for_cutover(1, 0)
+        else:
+            with open(env[sc.ENV_HEAD], "w") as stream:
+                stream.write('{"generation":2,"tail":0}')
+        return ticket
+
+    monkeypatch.setattr(claims, "acquire", delayed)
+    with pytest.raises(NotPermitted):
+        sc.ClaimingCloud(inner, claims, "aws/ap-southeast-2").delete("vol-1")
+    assert inner.calls == []
+    state = sc.open_checked(env).status()
+    assert state["claims"] == 0 and state["inflight"] == []
+

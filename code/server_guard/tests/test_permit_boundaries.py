@@ -117,13 +117,16 @@ def test_shared_claim_is_acquired_before_forwarding_delete(accepted):
             raise NotPermitted("not claimed")
         return "ticket"
 
-    claims = SimpleNamespace(acquire=acquire, finished=lambda ticket: events.append(("finish", ticket)))
+    claims = SimpleNamespace(acquire=acquire, finished=lambda ticket: events.append(("finish", ticket)),
+                             ensure_current=lambda ticket, key: events.append(("check", ticket, key)))
     inner = SimpleNamespace(delete=lambda rid, kind: events.append(("delete", rid, kind)))
     cloud = ClaimingCloud(inner, claims, "engine/p1")
     expected = [("acquire", resource_key("engine/p1", "target"))]
     if accepted:
         cloud.delete("target", kind="volume")
-        expected.extend([("delete", "target", "volume"), ("finish", "ticket")])
+        # 선점 응답 뒤에 점유·세대·동결을 한 번 대조하고 나서 위임한다.
+        expected.extend([("check", "ticket", resource_key("engine/p1", "target")),
+                         ("delete", "target", "volume"), ("finish", "ticket")])
     else:
         with pytest.raises(NotPermitted):
             cloud.delete("target", kind="volume")

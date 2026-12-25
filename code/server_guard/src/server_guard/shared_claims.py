@@ -260,9 +260,10 @@ class ClaimingCloud(ClaimingDeletePort):
 
     def delete(self, resource_id, *args, recheck=None, **kwargs):
         with deletion_claim(self._claims, self._namespace, resource_id) as claim:
+            key = resource_key(self._namespace, resource_id)
+            # 선점 응답을 기다리는 동안 동결됐거나 세대가 달라졌으면 위임하지 않는다(재확인 함수가 없는 호출도 같다).
+            self._claims.ensure_current(claim, key)
             if recheck is not None:
-                key = resource_key(self._namespace, resource_id)
-                self._claims.ensure_current(claim, key)                # 이미 동결됐거나 세대가 다르면 다시 읽지 않고 끝낸다
 
                 def after_wait(final=False):
                     # 순서: 확정 표·대상·백업 재조회(시간이 걸린다) → 점유·세대·동결 대조(DB 대기) → 시계만 읽는 승인 만료 확인.
