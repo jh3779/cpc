@@ -8,10 +8,13 @@ import pytest
 from server_guard.build_run_mock import TOOL as BUILD_TOOL
 from server_guard.entry_port_tool import TOOL as ENTRY_PORT_TOOL
 from server_guard.poc_fields import FIELD_NAMES, STATUSES
-from server_guard.poc_role_prompts import ROLE_FIELDS, ROLE_INSTRUCTIONS, ROLE_TOOLS
+from server_guard.poc_role_prompts import ROLE_FIELDS, ROLE_INSTRUCTIONS, ROLE_TOOLS, compose_instructions
 from server_guard.start_command import analyze_start_command
 
 ROLES = sorted(ROLE_FIELDS)
+# 도구 인자 초안(#483)의 「오류를 받은 에이전트가 다음에 할 일」 표에 있는 코드
+ERROR_CODES = ("invalid_root", "path_outside_root", "invalid_arguments", "not_found", "secret_file", "unsafe_file",
+               "unreadable", "too_large", "parse_error", "explore_limit", "build_analysis_failed", "call_limit_reached")
 
 
 def test_each_role_owns_its_fields_and_tool():
@@ -56,3 +59,27 @@ def test_the_start_command_rules_cover_the_single_candidates_of_the_analyzer(tmp
     text = ROLE_INSTRUCTIONS["build_run"]
     assert "`이름=값` 대입이 있으면 대입을 뺀 명령을 candidate" in text
     assert "한쪽에서만 정적 명령" in text and "어느 쪽에서도" in text
+
+
+def _guidance(text):
+    """「오류를 받으면」 절의 안내 줄."""
+    section = text.split("오류를 받으면", 1)[1].split("\n상태\n", 1)[0]
+    return [line for line in section.split("\n") if line.startswith("- ")]
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_error_code_has_exactly_one_next_step(role):
+    lines = _guidance(ROLE_INSTRUCTIONS[role])
+    assert {code: sum(f"`{code}`" in line.split(":", 1)[0] for line in lines) for code in ERROR_CODES} == dict.fromkeys(ERROR_CODES, 1)
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_rejected_analysis_call_may_be_made_once_more(role):
+    assert "`invalid_root`·`invalid_arguments`로 거절된 호출은 이 한 번으로 세지 않고 한 번 더 부른다" in ROLE_INSTRUCTIONS[role]
+
+
+def test_another_role_can_reuse_the_common_part():
+    text = compose_instructions("analyze_stack", "\n담당 필드\n- language: 언어\n")
+    assert "`analyze_stack`" in text and "- language: 언어" in text and "{tool}" not in text
+    assert _guidance(text) == _guidance(ROLE_INSTRUCTIONS["entrypoint"])
+    assert '{"fields":' in text

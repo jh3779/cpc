@@ -2,10 +2,11 @@
 
 필드 뜻과 상태 기준은 0안의 규칙(`start_command`·`entry_port`)과 도구 인자·빌드 결과 형식 초안(#483)을 따른다.
 분석 도구가 확정한 값을 바꾸지 않는 것은 1안과 같은 조건으로 비교하기 위해서다.
+오류를 받았을 때 다음에 할 일은 같은 초안의 안내표를 옮겼다(2안과 같은 안내). 초안이 바뀌면 함께 고친다.
 """
 from __future__ import annotations
 
-__all__ = ["ROLE_FIELDS", "ROLE_INSTRUCTIONS", "ROLE_TOOLS"]
+__all__ = ["ROLE_FIELDS", "ROLE_INSTRUCTIONS", "ROLE_TOOLS", "compose_instructions"]
 
 # 역할 이름은 예산 객체 초안(#459)의 역할 이름과 같다.
 ROLE_FIELDS: dict[str, tuple[str, ...]] = {
@@ -19,11 +20,22 @@ _COMMON = """너는 저장소 분석에서 한 역할만 맡는다. 담당 필�
 
 순서
 1. 분석 도구 `{tool}`을 {{"project_root": "."}}로 한 번 부른다.
+   `invalid_root`·`invalid_arguments`로 거절된 호출은 이 한 번으로 세지 않고 한 번 더 부른다.
 2. 분석 도구가 confirmed 또는 not_applicable로 낸 필드는 그대로 답한다.
 3. candidate·unknown인 필드만 파일 도구(list_files, search_files, read_file)로 확인한다. 분석 도구의 candidate는
    그 이유를 없애는 근거 줄을 찾았을 때만 confirmed로 바꾸고, 못 찾으면 후보를 그대로 둔다. 호출 횟수에는 상한이 있으므로
-   담당 필드의 근거가 있을 만한 파일부터 읽는다. call_limit_reached가 나오면 더 부르지 않고 모은 근거로 답한다.
-4. secret_file·unsafe_file·unreadable·too_large가 난 파일은 다시 부르지 않고 다른 파일에서 근거를 찾는다.
+   담당 필드의 근거가 있을 만한 파일부터 읽는다.
+
+오류를 받으면 (다시 부르기는 호출 상한 안에서만 한다)
+- `invalid_root`: project_root를 "."으로 바꿔 한 번 다시 부른다.
+- `path_outside_root`: 서비스 루트 안의 상대 경로로 바꿔 한 번 다시 부른다.
+- `invalid_arguments`: 인자를 고쳐 한 번 다시 부른다.
+- `not_found`: list_files로 경로를 확인한 뒤 다시 부른다.
+- `secret_file`·`unsafe_file`·`unreadable`·`too_large`: 같은 파일을 다시 부르지 않고 다른 파일에서 근거를 찾는다.
+- `parse_error`: 분석 도구에서 났으면 path의 파일을 read_file로 직접 본다.
+- `explore_limit`: 파일 도구는 path로 범위를 좁혀 다시 부른다. 분석 도구는 받은 결과까지만 쓴다.
+- `build_analysis_failed`: 받은 시작 명령은 쓰고, 빌드 설정 파일을 read_file로 직접 본다.
+- `call_limit_reached`: 도구를 더 부르지 않고 모은 근거로 답한다.
 
 상태
 - confirmed: 근거 줄이 값을 직접 뒷받침한다.
@@ -70,9 +82,10 @@ not_applicable은 build_command에만 쓴다.
 """
 
 
-def _instructions(role: str, duty: str) -> str:
-    return _COMMON.format(tool=ROLE_TOOLS[role]) + duty + _ANSWER
+def compose_instructions(tool: str, duty: str) -> str:
+    """역할 하나의 지시문 = 공통 순서·오류 안내·상태 + 담당 필드(`duty`) + 답 모양. 다른 역할도 이 함수로 만든다."""
+    return _COMMON.format(tool=tool) + duty + _ANSWER
 
 
-ROLE_INSTRUCTIONS: dict[str, str] = {"entrypoint": _instructions("entrypoint", _ENTRY_PORT),
-                                     "build_run": _instructions("build_run", _BUILD_RUN)}
+ROLE_INSTRUCTIONS: dict[str, str] = {role: compose_instructions(ROLE_TOOLS[role], duty)
+                                     for role, duty in (("entrypoint", _ENTRY_PORT), ("build_run", _BUILD_RUN))}
