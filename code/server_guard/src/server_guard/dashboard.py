@@ -468,7 +468,9 @@ def render_dashboard(pl: Pipeline, before: WorldSnapshot, *, title: str = "serve
 def run_demo_flow() -> tuple[Pipeline, WorldSnapshot, dict[str, str]]:
     """demo.py의 시연 세계를 코드로 돌려(ScriptedChannel) 끝난 Pipeline과 실행 전 스냅샷을 돌려준다."""
     from .demo import build_world, script_for
+    from .shared_claims import entry_claims, guard_entry
     clock, _fake, cloud, names = build_world()
+    cloud = guard_entry(cloud, entry_claims(), "engine/demo")
     ids = {v[0]: k for k, v in names.items() if k != "_ids"}
     cloud.inject("delete", "drop_response", resource_id=ids["⑧"])
     before = snapshot_world(cloud, clock.now())
