@@ -32,7 +32,8 @@ def test_recycle_bin_states_and_ids_are_off_by_default():
     assert summarize(inv, c.now(), None)["recycle_bin"] == "unknown"
     s = summarize(inv, c.now(), [])
     assert "ids" not in s and "vol-" not in render(s, c.now())      # 기본은 개수만
-    assert "vol-" in render(summarize(inv, c.now(), [], with_ids=True), c.now())
+    detailed = render(summarize(inv, c.now(), [], with_ids=True), c.now())
+    assert "vol-" in detailed and "기록하지 않았다" not in detailed
 
 
 def test_empty_account_does_not_divide_by_zero():
@@ -79,7 +80,7 @@ def test_survey_distinguishes_matching_excluded_and_unverified_volumes():
     c, f = world()
     f.add_volume(tags={"env": "test", "skip": "yes"})
     rule = dict(resource_type="EBS_VOLUME", status="available", tags=[("env", "test")],
-                exclude_tags=[("skip", "yes")], retention_days=7)
+                exclude_tags=[("skip", "yes")], retention_days=7, unit="DAYS")
     cases = [
         ([rule], (1, 1, 0)),
         ([rule, {"resource_type": "EBS_VOLUME"}], (1, 0, 1)),
@@ -91,3 +92,26 @@ def test_survey_distinguishes_matching_excluded_and_unverified_volumes():
         report = render(summarize(iter(f.list_inventory()), c.now(), rules), c.now())
         assert f"적용 확인 {matched}개 · 미적용 {excluded}개 · 미확인 {unknown}개" in report
         assert "vol-" not in report and "skip" not in report
+
+
+def test_ambiguous_attachment_is_not_a_detached_volume_or_an_id():
+    from dataclasses import replace
+
+    c, f = world()
+    source = next(v for v in f.list_inventory() if v.kind == "volume" and v.attached_to is None)
+    cases = [("in-use", None), ("available", ""), ("available", "attached"), ("creating", None)]
+    inventory = [replace(source, id=f"ambiguous-{i}", state=state, attached_to=owner)
+                 for i, (state, owner) in enumerate(cases)]
+    inventory.append(replace(source, id="busy", state="in-use", attached_to="instance"))
+    s = summarize(inventory, c.now(), [], with_ids=True)
+    assert s["volumes_detached"] == 0 and not s["ids"]["volumes_detached"]
+    assert s["volumes_detached_oldest_days"] is None
+    assert sum(s["detached_coverage"].values()) == 0
+    assert s["volumes_attachment_unknown"] == 4
+    assert "연결 상태 미확인" in render(s, c.now()) and "ambiguous-" not in render(s, c.now())
+
+
+def test_a_missing_unit_is_not_confirmed_retention():
+    c, f = world()
+    rule = dict(resource_type="EBS_VOLUME", status="available", tags=[], exclude_tags=[], retention_days=7)
+    assert summarize(f.list_inventory(), c.now(), [rule])["detached_coverage"]["unknown"] == 1
