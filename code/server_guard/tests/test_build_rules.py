@@ -168,11 +168,18 @@ def test_a_start_command_that_needs_a_missing_build_is_unknown(tmp_path, start):
     assert (command["status"], command["reason"]) == ("unknown", "no_build_command")
 
 
-def test_an_unreadable_file_lowers_the_other_files_command(tmp_path):
-    tool, command, errors = _detect(tmp_path, {"package.json": "{", "Dockerfile": _docker("npm run build")})
-    assert tool["value"] == "npm"
-    assert (command["status"], command["reason"], _values(command)) == ("candidate", "parse_error", ["npm run build"])
+@pytest.mark.parametrize("run", ["npm run build", "./gradlew bootJar", "npm ci"])
+def test_an_unreadable_package_json_leaves_the_command_unknown(tmp_path, run):
+    tool, command, errors = _detect(tmp_path, {"package.json": "{", "Dockerfile": _docker(run)})
+    assert tool["status"] == "confirmed"                        # 도구는 Dockerfile의 명령 줄이 직접 뒷받침한다
+    assert (command["status"], command["value"], command["candidates"], command["reason"]) == ("unknown", None, [], "parse_error")
     assert errors == [{"code": "parse_error", "path": "package.json"}]
+
+
+def test_another_unreadable_file_lowers_the_command_to_a_candidate(tmp_path):
+    _, command, errors = _detect(tmp_path, {"pyproject.toml": "[", "Dockerfile": _docker("npx tsc")})
+    assert (command["status"], command["reason"], _values(command)) == ("candidate", "parse_error", ["npx tsc"])
+    assert errors == [{"code": "parse_error", "path": "pyproject.toml"}]
 
 
 @pytest.mark.parametrize("run,reason", [

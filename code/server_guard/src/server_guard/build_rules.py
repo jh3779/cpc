@@ -8,7 +8,8 @@ detect_build(root) -> {"fields": {"build_tool", "build_command"}, "errors": [{"c
 - 빌드 명령: Dockerfile `RUN`의 빌드 명령과 `package.json`의 `scripts.build`를 본다. 하나면 confirmed, 다르면 candidate.
   설치 명령은 빌드 명령이 아니다.
 - not_applicable은 빌드 명령이 없고, 모르는 명령도 없고, 시작 명령이 소스를 바로 실행할 때만 낸다. 그 밖에는 unknown이다.
-- 파일을 읽지 못하면 errors에 남기고, 다른 파일에서 찾은 빌드 명령은 candidate로 낮춘다.
+- 파일을 읽지 못하면 errors에 남긴다. `package.json`을 읽지 못하면 빌드 명령은 unknown이고, 그 밖의 파일이면 다른 파일에서
+  찾은 빌드 명령을 candidate로 낮춘다. 빌드 도구는 읽은 근거만으로 판정한다.
 - 절대 경로·비밀값의 흔적이 있는 명령은 내보내지 않는다(근거 줄만 남긴다).
 """
 from __future__ import annotations
@@ -395,6 +396,9 @@ def _decide_command(root: Path, run: _Run, scripts: dict[str, Any], package_text
             held.append((problem, line))
         else:
             found.setdefault(text, []).extend(proof)
+    broken = next((e["code"] for e in errors if e["path"] == "package.json"), None)
+    if broken:                                                  # 스크립트를 확인할 수 없으니 다른 파일의 명령도 고르지 않는다
+        return field("unknown", evidence=_unique([line for _, line in run.builds]), reason=broken)
     docker_count = len(found)
     if script("build") and "build" not in called:
         known = tool["status"] == "confirmed" and tool["value"] in _NODE_TOOLS
