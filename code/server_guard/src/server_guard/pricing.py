@@ -2,6 +2,7 @@
 
 계획의 자원 목록과 리전·운영 일수를 받아 항목별 금액을 낸다. **실제 청구 금액이 아니다.**
 단가가 없거나 지원하지 않는 자원은 추정하지 않고 「계산 못 함」으로 남기며, 그때 합계는 아는 금액의 소계다.
+단가표에 「확인 필요」가 남은 행을 쓰면 금액은 내되 완전한 견적(`complete`)으로 보지 않는다.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import csv
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
@@ -22,6 +24,12 @@ MINIMUM_SECONDS = 60                    # AWS·GCP 서버의 최소 과금 시�
 BOOT_DISK_GB = {"aws": 8, "gcp": 10}
 DEFAULT_INSTANCE_TYPE = {"aws": "t3.micro", "gcp": "e2-micro"}
 E2_SHAPES = {"e2-micro": (Decimal("0.25"), Decimal(1)), "e2-small": (Decimal("0.5"), Decimal(2))}   # (과금 vCPU, GiB)
+UNCHECKED = "확인 필요"               # 단가표에서 아직 확인하지 못한 값
+# 항목별로 계산식이 전제하는 단위. 여기 없는 클라우드·항목·단위는 단가표 오류다.
+UNITS = {
+    ("aws", "t3.micro"): "Hrs", ("aws", "disk"): "GB-Mo", ("aws", "public_ipv4"): "Hrs",
+    ("gcp", "e2_vcpu"): "h", ("gcp", "e2_memory"): "GiBy.h", ("gcp", "disk"): "GiBy.mo", ("gcp", "public_ipv4"): "h",
+}
 NO_CHARGE_KINDS = frozenset({"security_group", "role", "instance_profile"})
 ASSUMPTIONS = (
     "운영 기간 내내 24시간 켜 두는 것으로 계산",
@@ -41,6 +49,7 @@ class Price:
     item: str
     unit_price: Decimal
     collected_date: str
+    verified: bool = True              # SKU·적용일·수집일이 모두 확인됐는가
 
 
 @dataclass(frozen=True)
@@ -64,14 +73,15 @@ class Estimate:
     uncosted: tuple[Uncosted, ...]
     assumptions: tuple[str, ...]
     price_dates: tuple[str, ...]        # 쓴 단가의 확인일
+    unverified: tuple[str, ...] = ()    # 확인이 끝나지 않은 단가를 쓴 항목
 
     @property
     def complete(self) -> bool:
-        return not self.uncosted
+        return not self.uncosted and not self.unverified
 
     @property
     def subtotal(self) -> Decimal:
-        """아는 금액의 합. `complete`가 아니면 총액이 아니다."""
+        """계산한 금액의 합. `uncosted`가 있으면 총액이 아니고, `unverified`가 있으면 확인 전 단가를 썼다."""
         return sum((i.amount for i in self.items), Decimal(0))
 
 
@@ -86,13 +96,22 @@ def load_prices(path: Path = PRICE_TABLE) -> dict[tuple[str, str], Price]:
         with path.open(encoding="utf-8", newline="") as f:
             rows = list(csv.DictReader(f))
         prices: dict[tuple[str, str], Price] = {}
+        clouds: dict[str, str] = {}
         for r in rows:
             value = Decimal(r["unit_price"])
             key = (r["region"], r["item"])
             if not value.is_finite() or value < 0 or r["currency"] != "USD" or key in prices:
                 raise PriceTableError("bad_row")
-            prices[key] = Price(r["cloud"], r["region"], r["item"], value, r["collected_date"])
-    except (OSError, UnicodeError, csv.Error, KeyError, TypeError, InvalidOperation) as exc:
+            if r["unit"] != UNITS.get((r["cloud"], r["item"])) or not r["sku"] or not r["source"]:
+                raise PriceTableError("bad_row")
+            if clouds.setdefault(r["region"], r["cloud"]) != r["cloud"]:
+                raise PriceTableError("bad_row")
+            for day in (r["effective_date"], r["collected_date"]):
+                if day != UNCHECKED:
+                    date.fromisoformat(day)
+            verified = UNCHECKED not in (r["sku"], r["effective_date"], r["collected_date"])
+            prices[key] = Price(r["cloud"], r["region"], r["item"], value, r["collected_date"], verified)
+    except (OSError, UnicodeError, csv.Error, KeyError, TypeError, ValueError, InvalidOperation) as exc:
         raise PriceTableError(type(exc).__name__) from exc
     if not prices:
         raise PriceTableError("empty")
@@ -118,9 +137,10 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
     items: list[CostItem] = []
     uncosted: list[Uncosted] = []
     dates: set[str] = set()
+    unverified: set[str] = set()
 
     def result() -> Estimate:
-        return Estimate(region, days, tuple(items), tuple(uncosted), ASSUMPTIONS, tuple(sorted(dates)))
+        return Estimate(region, days, tuple(items), tuple(uncosted), ASSUMPTIONS, tuple(sorted(dates)), tuple(sorted(unverified)))
 
     if prices is None:
         try:
@@ -136,6 +156,8 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         if found is None:
             return None
         dates.add(found.collected_date)
+        if not found.verified:
+            unverified.add(item)
         return found.unit_price
 
     def add_disk(kind: str, label: str, size: object) -> None:

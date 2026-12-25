@@ -28,7 +28,7 @@ def server(itype, data=10, public_ip=False):
 def test_server_with_boot_and_data_disk_matches_hand_calculation(region, itype, one_day, five_days):
     for days, expected in ((1, one_day), (5, five_days)):
         result = estimate([server(itype)], region=region, days=days)
-        assert result.complete
+        assert not result.uncosted and result.complete == (region in (SEOUL_AWS, SYDNEY_AWS))
         assert display(result.subtotal) == expected
 
 
@@ -75,18 +75,41 @@ def test_missing_price_row_is_reported():
     assert not result.complete and [u.reason for u in result.uncosted] == ["no_price"]
 
 
-@pytest.mark.parametrize("text", [
-    "",
-    "cloud,region,item,unit_price,currency,collected_date\naws,r,disk,abc,USD,d\n",
-    "cloud,region,item,unit_price,currency,collected_date\naws,r,disk,-1,USD,d\n",
-    "cloud,region,item,unit_price,currency,collected_date\naws,r,disk,1,KRW,d\n",
-    "cloud,region,item,unit_price,currency,collected_date\naws,r,disk,1,USD,d\naws,r,disk,2,USD,d\n",
-])
-def test_broken_price_table_is_an_error(tmp_path, text):
+HEADER = "cloud,region,item,sku,unit_price,unit,currency,effective_date,collected_date,source\n"
+ROW = "aws,r,disk,S,1,GB-Mo,USD,2026-12-01,2026-12-24,src\n"
+
+
+def test_a_well_formed_row_loads(tmp_path):
     path = tmp_path / "p.csv"
-    path.write_text(text, encoding="utf-8")
+    path.write_text(HEADER + ROW, encoding="utf-8")
+    assert load_prices(path)[("r", "disk")].verified
+
+
+@pytest.mark.parametrize("body", [
+    "",
+    ROW.replace(",1,", ",abc,"),
+    ROW.replace(",1,", ",-1,"),
+    ROW.replace("USD", "KRW"),
+    ROW + ROW,
+    ROW.replace("aws,", "gcq,"),
+    ROW.replace("GB-Mo", "Hrs"),
+    ROW.replace(",disk,", ",dsk,"),
+    ROW.replace(",S,", ",,"),
+    ROW.replace("2026-12-24", "어제"),
+    ROW + "gcp,r,e2_vcpu,S,1,h,USD,2026-12-01,2026-12-24,src\n",
+])
+def test_broken_price_table_is_an_error(tmp_path, body):
+    path = tmp_path / "p.csv"
+    path.write_text(HEADER + body, encoding="utf-8")
     with pytest.raises(PriceTableError):
         load_prices(path)
+
+
+@pytest.mark.parametrize("region,itype", [(SEOUL_GCP, "e2-micro"), (SYDNEY_GCP, "e2-small")])
+def test_an_unchecked_price_is_used_but_not_called_complete(region, itype):
+    result = estimate([server(itype, public_ip=True)], region=region, days=1)
+    assert not result.complete and not result.uncosted and result.subtotal > 0
+    assert result.unverified == ("disk", "e2_memory", "e2_vcpu", "public_ipv4")
 
 
 @pytest.mark.parametrize("days", [0, -1, True, 1.5])
