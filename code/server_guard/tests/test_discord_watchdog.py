@@ -76,7 +76,7 @@ def test_snooze_authorization_persistence_and_boundary(world, store):
                 is_approver=lambda account: account == "alice")
     assert s.snooze(button, USER, interaction(clock, -3000), **auth) == "stale"
     assert s.snooze(button, USER, interaction(clock), **{**auth, "account_of": lambda _: None}) == "unlinked"
-    assert s.snooze(button, USER, interaction(clock), **{**auth, "owner_of": lambda _: ("alice", 3)}) == "assignment_changed"
+    assert s.snooze(button, USER, interaction(clock), **{**auth, "owner_of": lambda _: ("alice", 3)}) == "creator_changed"
     assert s.snooze(button, USER, interaction(clock), **{**auth, "is_approver": lambda _: False}) == "not_approver"
 
     def approver_lookup_down(_):
@@ -170,7 +170,7 @@ def test_watch_delivery_uses_existing_dedup_and_stops_after_takeover(store, tmp_
     notice = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
     destination = Destination("700000000000000021", USER, True)
     lease = s.acquire("a", discord_connected=True)
-    args = dict(assignment=1, dashboard_url="https://example.invalid/resource")
+    args = dict(creator_seq=1, dashboard_url="https://example.invalid/resource")
     first = deliver_watch_notice(s, lease, notice, delivery, destination, **args)
     assert first.state == DeliveryState.DELIVERED
     assert deliver_watch_notice(s, lease, notice, delivery, destination, **args) == first
