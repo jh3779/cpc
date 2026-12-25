@@ -15,7 +15,7 @@ def test_bound_read(fault):
     binding = ReadBinding("who", "o", 1, 1, account, frozenset({"allowed"}), "v")
     active = {"membership": replace(binding, membership_version=2),
               "connection": replace(binding, connection_version=2), "inactive": None}.get(fault, binding)
-    current = Mock(side_effect=[active, None if fault == "revoked_during_call" else binding])
+    current = Mock(side_effect=[active, None if fault == "revoked_during_call" else binding, binding])
     now = datetime.now(timezone.utc)
     issue = Mock(return_value=SimpleNamespace(expires_at=now if fault == "expired" else now + timedelta(minutes=1),
                  role_arn="other" if fault == "role" else "read", region="allowed"))
