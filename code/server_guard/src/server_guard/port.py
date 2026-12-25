@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Iterable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 from .model import DbSnapshot, Event, OldestLogEvent, ResourceSpec, RestoreCheck, Resource, Snapshot
 
@@ -60,6 +60,13 @@ class AmbiguousResource(CloudError):
 # DB 종류. 어댑터가 종류를 안 좁힌 전체 조회에서 이 종류를 빼는 것이 정상이다(`boto3_cloud._ON_REQUEST_ONLY`, #114) — RDS 읽기 권한이 없는 자격에서도 기본 조회가 깨지지 않게.
 # DB가 필요한 호출부는 이 종류를 **명시해서** 읽는다(생성 상한·생성 직전 ID 집합·만료 탐지·`get()`의 마지막 대안). FakeCloud는 종류 미지정에도 DB를 돌려주므로 ID로 합쳐 중복을 거른다.
 DB_KINDS: tuple[str, ...] = ("db_instance", "db_snapshot")
+
+
+class ClaimingDeletePort:
+    """공용 선점으로 호출이 지연되는 어댑터. 선점 후 공급자 위임 직전에 전달받은 검사를 실행한다."""
+
+    def delete(self, resource_id: str, kind: str | None = None, *, recheck: Callable[[], None] | None = None) -> None:
+        raise NotImplementedError
 
 
 class CloudPort(Protocol):
