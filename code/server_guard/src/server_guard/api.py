@@ -139,7 +139,8 @@ def configure_natural_language(
         model=model,
     )
     budget: NaturalLanguageBudget | None = None
-    client: NaturalLanguageHTTPClient | None = None
+    client: Any = None
+    scoped = None
     if (
         config.enabled
         and isinstance(model, str) and model.strip()
@@ -148,10 +149,18 @@ def configure_natural_language(
         and (token_counter is None or callable(token_counter))
     ):
         budget = NaturalLanguageBudget(ledger_path, {model: model_budget})
-        client = NaturalLanguageHTTPClient(budget, token_counter)
-    app.state.natural_language_service = NaturalLanguageService(
-        config, budget, client, auth_enabled=AUTH.enabled,
-    )
+        if os.environ.get("SERVER_GUARD_SCOPED_BUDGET_DIR", "").strip():   # 전체·기관·사용자 범위 예산(`budget_wiring`)
+            from .budget_wiring import client_for
+
+            scoped, client = client_for(budget, token_counter, models={model: model_budget})
+        else:
+            client = NaturalLanguageHTTPClient(budget, token_counter)
+    service: Any = NaturalLanguageService(config, budget, client, auth_enabled=AUTH.enabled)
+    if scoped is not None:
+        from .budget_wiring import ScopedService
+
+        service = ScopedService(scoped, service)
+    app.state.natural_language_service = service
 
 
 @app.exception_handler(RequestValidationError)
@@ -295,7 +304,8 @@ class AgentInterpretResponse(BaseModel):
 @app.post("/api/agent/interpret", response_model=AgentInterpretResponse)
 def agent_interpret(req: AgentInterpretRequest, request: Request) -> Interpretation:
     service: NaturalLanguageService = request.app.state.natural_language_service
-    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start")
+    extra = {"job_key": request.headers.get("idempotency-key")} if getattr(service, "accepts_job_key", False) else {}
+    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start", **extra)
 
 
 class AnalyzeRequest(BaseModel):
