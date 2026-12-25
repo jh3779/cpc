@@ -233,12 +233,12 @@ def test_stale_worker_cannot_replace_recovered_result(setup_delivery):
     assert len(fake.calls) == 1
 
 
-def test_assignment_day_and_destination_are_part_of_key(setup_delivery):
+def test_creator_seq_day_and_destination_are_part_of_key(setup_delivery):
     build, fake, notice, destination, clock = setup_delivery
     delivery = build()
     assert delivery.deliver(notice, destination).state == DeliveryState.DELIVERED
     variants = [
-        (replace(notice, assignment_number=5, notice_id="notice-2"), destination),
+        (replace(notice, creator_seq=5, notice_id="notice-2"), destination),
         (replace(notice, day=clock[0].date() + timedelta(days=1), notice_id="notice-3"), destination),
         (replace(notice, notice_id="notice-4"), Destination("323456789012345678")),
     ]
@@ -381,12 +381,12 @@ def test_creator_id_must_be_a_discord_numeric_id(setup_delivery, bad):
         replace(notice, creator_discord_id=bad)
 
 
-def test_creator_change_is_a_new_assignment_and_mentions_the_new_creator(setup_delivery):
+def test_creator_change_is_a_new_creator_seq_and_mentions_the_new_creator(setup_delivery):
     build, fake, notice, destination, _ = setup_delivery
     fake.response = (200, {"id": MESSAGE_ID})
     other = "456789012345678901"
     first = replace(notice, creator_discord_id=CREATOR_ID)
-    second = replace(notice, notice_id="notice-2", assignment_number=notice.assignment_number + 1, creator_discord_id=other)
+    second = replace(notice, notice_id="notice-2", creator_seq=notice.creator_seq + 1, creator_discord_id=other)
     delivery = build()
     assert delivery.deliver(first, destination).state == DeliveryState.DELIVERED
     fake.response = (200, {"id": "234567890123456789"})
