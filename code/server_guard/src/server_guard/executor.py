@@ -62,8 +62,8 @@ class IntentLog:
         """되돌림 표시를 본 복구가 다음 시도의 의도를 지우지 않도록 표시→해제→되돌림을 직렬화한다."""
         return self._retry_lock
 
-    def record(self, request_id: str, action: str, resource_id: str) -> None:
-        self.entries.append({"request_id": request_id, "action": action, "resource_id": resource_id, "phase": "intent"})
+    def record(self, request_id: str, action: str, resource_id: str, *, track_creation: bool = False) -> None:
+        self.entries.append(dict(request_id=request_id, action=action, resource_id=resource_id, phase="intent", **({"dispatching": "not_started"} if track_creation else {})))
 
     def done(self, request_id: str) -> None:
         for e in self.entries:
@@ -293,10 +293,10 @@ class DurableIntentLog(IntentLog):
                 pass
             raise
 
-    def record(self, request_id: str, action: str, resource_id: str) -> None:
+    def record(self, request_id: str, action: str, resource_id: str, *, track_creation: bool = False) -> None:
         with self._locked(True):
             self._load()                                                        # 다른 객체가 쓴 최신 내용 위에서 바꾼다
-            super().record(request_id, action, resource_id)
+            super().record(request_id, action, resource_id, track_creation=track_creation)
             self._write()
 
     def done(self, request_id: str) -> None:
@@ -850,11 +850,11 @@ def start_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froz
     return start_target_denial(cloud, resource_id, power_marks(audit_entries), scope=scope, expected_plan_id=expected_plan_id)
 
 
-def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
+def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, dispatch_now: Callable[[], datetime] | None = None, **gate: Any) -> ExecResult:
     """기존 호출자는 의도 기록의 수명과 같은 저장소를 공유한다."""
     audit = gate.pop("audit", None)
     decision, permit = decide_delete(store=intents.permits, evaluate=evaluate_delete, cloud=cloud, ledger=ledger, **gate)
-    return execute_permit(cloud=cloud, ledger=ledger, intents=intents, permit=permit, audit=audit, decision=decision, **gate)
+    return execute_permit(cloud=cloud, ledger=ledger, intents=intents, permit=permit, audit=audit, decision=decision, dispatch_now=dispatch_now, **gate)
 
 
 def _denied(code: str) -> ExecResult:
@@ -863,7 +863,7 @@ def _denied(code: str) -> ExecResult:
 
 
 def execute_permit(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: Permit | None,
-                   decision: Decision | None = None, audit: Any = None, requester: str | None = None, **gate: Any) -> ExecResult:
+                   decision: Decision | None = None, audit: Any = None, requester: str | None = None, dispatch_now: Callable[[], datetime] | None = None, **gate: Any) -> ExecResult:
     """⑥ 저장된 게이트 통과 표 한 장만 실행한다. 다른 종류·묶음 실행은 닫혀 있다."""
     if decision is None:
         decision = evaluate_delete(cloud=cloud, ledger=ledger, **gate)
@@ -877,7 +877,7 @@ def execute_permit(*, cloud: Any, ledger: Ledger, intents: IntentLog, permit: Pe
     if permit is None:
         return _denied("not_issued")
     result = _execute_delete(cloud=cloud, ledger=ledger, intents=intents, permit=permit,
-                             alog=audit, requester=requester, **gate)
+                             alog=audit, requester=requester, dispatch_now=dispatch_now, **gate)
     if audit is not None and result.status != "EXECUTED":
         provider_id = result.audit[0].get("provider_request_id") if result.audit else None
         audit.append(result.status.lower(), request_id=permit.permit_id, resource_id=gate["resource_id"],
@@ -970,22 +970,22 @@ def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Per
     approval = gate["approval"]
     store = intents.permits
     try:
-        # 선점 대기 중 권한·보존 표시·연결·복원 근거가 달라질 수 있다.
-        decision = evaluate_delete(cloud=cloud, ledger=ledger, **gate)
+        clock = gate.pop("dispatch_now", None)
+        decision, now = _dispatch_decision(cloud, ledger, gate, plan, clock)
         if decision.verdict is Verdict.ALLOW:
             current = store.get(req)
             if current != confirmed_record:
                 return _denied("approval_reused")
-            marked = intents.dispatching(req, now.isoformat())
+            if not intents.dispatching(req, now.isoformat()):
+                return _denied("approval_reused")
+            # 호출 표시의 잠금과 동기화가 끝나면 대상과 백업을 다시 읽고 마지막에 시각을 확인한다.
+            decision, now = _dispatch_decision(cloud, ledger, dict(gate, now=now), plan, clock)
     except BaseException:
         _retry(intents, permit, alog, claimed=True)
         raise
     if decision.verdict is not Verdict.ALLOW:
         _retry(intents, permit, alog, claimed=True)
         return ExecResult("HELD" if decision.verdict is Verdict.HOLD else "DENIED", decision)
-    if not marked:
-        return _denied("approval_reused")
-
     audit = [{"event": "intent", "request_id": req, "resource_id": rid}]
     try:
         cloud.delete(rid)
@@ -1346,6 +1346,20 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
         outcome[rid] = result
 
 
+def _dispatch_decision(cloud, ledger, gate, plan, clock):
+    """선점 대기 후 판정과 선기록한 파괴 대상·복원 근거가 함께 유효해야 한다."""
+    now = clock() if clock is not None else gate["now"]
+    decision = evaluate_delete(cloud=cloud, ledger=ledger, **dict(gate, now=now))
+    if decision.verdict is not Verdict.ALLOW:
+        return decision, now
+    if plan is None or plan != plan_delete(cloud, gate["resource_id"], gate.get("verifier")):
+        return Decision(Verdict.HOLD, "delete_plan_changed", ("delete_plan_changed",)), now
+    final = clock() if clock is not None else now
+    if final < now or now < gate["now"] or final >= gate["approval"].expires_at:
+        return Decision(Verdict.DENY, "approval_expired", ("approval_expired",)), final
+    return decision, final
+
+
 def _power_target_matches(resource: Any, scope: tuple[str, str], expected_plan_id: str | None) -> bool:
     """중지·시작 직전에 읽은 서버가 실행 범위와 선택 계획에 속하는지 확인한다."""
     if getattr(resource, "kind", None) != "instance" or resource.tags.get(scope[0]) != scope[1]:
@@ -1363,3 +1377,18 @@ def _power_state(cloud: Any, instance_id: str, plan_id: str | None) -> str:
     if plan_id is not None and not _power_target_matches(resource, ("env", "test"), plan_id):
         raise AccessDenied("out_of_scope")
     return resource.state
+
+
+def rollback_targets_match(cloud: Any, permit: Permit, plan_id: str, selected: tuple[str, ...]) -> bool:
+    """1-c의 실행 직전 읽기 검사. 검토 표 자체에는 삭제 실행 권한이 없다."""
+    if (permit.kind is not PermitKind.ROLLBACK_REVIEW or permit.action != "delete"
+            or permit.bound["plan_id"] != plan_id or sorted(selected) != sorted(permit.resource_ids)):
+        return False
+    try:
+        for rid in selected:
+            resource = cloud.get(rid)
+            if resource.id != rid or not resource.tags or resource.tags.get("provision-id") != plan_id:
+                return False
+    except CloudError:
+        return False
+    return True
