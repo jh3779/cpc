@@ -1328,6 +1328,12 @@ class CleanupBackend:
         s.pipeline.audit.append("executed", request_id=rid, resource_id=target, code=f"backup_{kind}", details=details)
         self._backup_intents().done(rid)
 
+    def _source_hold(self, s: CleanupSession, rid: str, target: str) -> bool:
+        """원본 확인 단계에서 호출하지 않은 요청만 보류 기록 후 닫는다."""
+        s.pipeline.audit.append("held", request_id=rid, resource_id=target, code="backup_source_unavailable")
+        self._backup_intents().done(rid)
+        return False
+
     def _snapshot(self, s: CleanupSession, vid: str) -> bool:
         v = s.pipeline.verifier
         st = v.status(vid)
@@ -1336,9 +1342,18 @@ class CleanupBackend:
         if any(sn.state != "completed" for sn in s.cloud.list_snapshots(vid)):   # 만드는 중인 스냅샷이 있다(재시작 전 요청 등) → 중복으로 만들지 않고 다음에 다시
             return False
         rid = self._record(s, "snapshot", vid)
+        source = getattr(v, "source_ledger", None)
+        if source is not None:
+            try:
+                captured = source.capture(vid, rid)
+            except CloudError:
+                return self._source_hold(s, rid, vid)
         sid = ensure_snapshot(s.cloud, vid, rid)
         self._done(s, rid, "snapshot", vid, {"snapshot": sid})
-        return s.pipeline._await(lambda: (x := v.status(vid)) is not None and x.snapshot_id == sid, self._backup_max_wait)
+        complete = s.pipeline._await(lambda: (x := v.status(vid)) is not None and x.snapshot_id == sid, self._backup_max_wait)
+        if complete and source is not None:
+            source.complete(captured, sid)
+        return complete
 
     def _restore_check(self, s: CleanupSession, vid: str) -> bool:
         v = s.pipeline.verifier
@@ -1347,7 +1362,9 @@ class CleanupBackend:
             return False
         if st.check is None:                                  # 아직 요청하지 않았다 → 임시 볼륨을 만드는 호출이다
             rid = self._record(s, "restore_check", st.snapshot_id)
-            v.request(vid, request_id=rid, snapshot_id=st.snapshot_id)   # 기록한 그 스냅샷만(D-123 ④). 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
+            requested = v.request(vid, request_id=rid, snapshot_id=st.snapshot_id)   # 기록한 그 스냅샷만(D-123 ④). 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
+            if requested is None and getattr(v, "source_ledger", None) is not None:
+                return self._source_hold(s, rid, st.snapshot_id)
             try:
                 left = sorted(self._temps_of(s.cloud, rid))   # 지우지 못하고 남은 이 요청의 임시 볼륨(요청 태그로 찾은 실제 ID)
             except CloudError:
