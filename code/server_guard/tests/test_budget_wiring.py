@@ -114,6 +114,66 @@ def test_an_operator_release_frees_the_place_but_not_the_job(scoped):
     assert len(entries(folder, "total")) == 2                          # 풀어도 예약액은 남는다
 
 
+def test_a_release_is_refused_once_the_usage_is_verified(scoped, monkeypatch, capsys):
+    """자동 리뷰: 응답은 검증됐고 원장 쓰기만 실패한 작업을 운영자가 비우면 사용량을 다시 정산할 길이 없었다."""
+    start, requests, folder, _ = scoped
+    limits = {"total": 5, "org": 5, "user": 1}
+    client = start(limits=limits)
+    real = bw.NaturalLanguageBudget.record_usage
+
+    def fail_for_org(self, reservation, **usage):
+        if self._path.name == "ledger-org-org-a.json":
+            raise OSError("disk")
+        real(self, reservation, **usage)
+    monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", fail_for_org)
+    assert send(client, "request-0001")["intent"] == DEPLOY
+    pending = [{"job": "local:request-0001", "state": "unknown", "receipt": True}]
+    assert slots(folder) == pending
+    capsys.readouterr()
+    assert bw.main(["release", "--job", "local:request-0001"], {bw.ENV_DIR: str(folder)}) == 1
+    assert capsys.readouterr().out.strip() == "needs_settlement"
+    assert slots(folder) == pending
+    assert send(client, "request-0002") == unclear(bw._BUSY_MESSAGE)   # 정산 전까지 칸은 그대로다
+    monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", real)
+    start(limits=limits)                                               # 재시작
+    assert slots(folder) == [] and len(requests) == 1
+    for scope in ("total", "org-org-a", "user-local"):
+        (entry,) = entries(folder, scope)
+        assert entry["usage"]["output_tokens"] == 30
+
+
+@pytest.mark.parametrize("disk_fails", [False, True])
+def test_usage_verified_after_an_operator_release_is_still_settled(scoped, monkeypatch, disk_fails):
+    """응답을 기다리는 사이 운영자가 칸을 비워도, 뒤늦게 검증된 사용량은 세 범위 원장에 들어간다."""
+    start, requests, folder, state = scoped
+    released = []
+
+    def reply_after_release():
+        released.append(bw.main(["release", "--job", "local:request-0001"], {bw.ENV_DIR: str(folder)}))
+        return mock_provider()
+    state["reply"] = reply_after_release
+    client = start()
+    real = bw.NaturalLanguageBudget.record_usage
+
+    def fail_for_org(self, reservation, **usage):
+        if disk_fails and self._path.name == "ledger-org-org-a.json":
+            raise OSError("disk")
+        real(self, reservation, **usage)
+    monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", fail_for_org)
+    assert send(client, "request-0001")["intent"] == DEPLOY
+    assert released == [0]
+    if disk_fails:
+        assert slots(folder) == [{"job": "local:request-0001", "state": "released", "receipt": True}]
+        monkeypatch.setattr(bw.NaturalLanguageBudget, "record_usage", real)
+        start()                                                        # 재시작 때 정산
+    assert slots(folder) == [] and len(requests) == 1
+    for scope in ("total", "org-org-a", "user-local"):
+        (entry,) = entries(folder, scope)
+        assert entry["usage"]["output_tokens"] == 30
+    assert send(client, "request-0001") == unclear(bw._DUPLICATE_MESSAGE)
+    assert len(requests) == 1
+
+
 def test_a_settlement_stopped_halfway_is_finished_once_at_the_next_start(scoped, monkeypatch):
     start, requests, folder, _ = scoped
     client = start()

@@ -118,19 +118,18 @@ class Scoped:
         with closing(sqlite3.connect(self.db, timeout=5)) as db:
             return [{"job": j, "state": s, "receipt": bool(r)} for j, s, r in db.execute(
                 "SELECT b.job, b.state, r.job IS NOT NULL FROM budget_jobs b LEFT JOIN budget_receipts r USING(job) "
-                "WHERE b.state IN ('reserved','unknown')")]
+                "WHERE b.state IN ('reserved','unknown') OR (b.state='released' AND r.job IS NOT NULL)")]
 
     def reconcile_pending(self):
         """영수증이 있는 작업만 정산한다. 다시 보내지 않는다."""
         return [row["job"] for row in self.jobs() if row["receipt"] and self.budget.reconcile(row["job"])]
 
     def release(self, job):
-        """공급자에서 확인한 운영자가 처리 중 칸만 비운다. 범위 원장의 예약액은 그대로 남고, 같은 작업은 다시 보내지 않는다."""
-        with closing(sqlite3.connect(self.db, timeout=5)) as db, db:
-            if db.execute("UPDATE budget_jobs SET state='released' WHERE job=? AND state IN ('reserved','unknown')", (job,)).rowcount != 1:
-                return False
-            db.execute("DELETE FROM budget_slots WHERE job=?", (job,))
-        return True
+        """공급자에서 확인한 운영자가 처리 중 칸만 비운다. 범위 원장의 예약액은 그대로 남고, 같은 작업은 다시 보내지 않는다.
+
+        결과는 released·receipt·not_found. 검증된 사용량이 있는 작업(receipt)은 비우지 않는다 — 다음 시작 때 정산한다.
+        """
+        return self.budget.release(job)
 
 
 def _mark_dispatched():
@@ -243,7 +242,7 @@ def main(argv=None, env=None):
     env = os.environ if env is None else env
     parser = argparse.ArgumentParser(prog="python -m server_guard.budget_wiring")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("status", help="정산하지 못한 작업")
+    sub.add_parser("status", help="정산하지 못한 작업(칸을 비운 뒤 사용량이 확인된 작업 포함)")
     sub.add_parser("release", help="공급자에서 확인한 작업의 처리 중 칸만 비운다").add_argument("--job", required=True)
     args = parser.parse_args(argv)
     folder = env.get(ENV_DIR, "").strip()
@@ -255,12 +254,14 @@ def main(argv=None, env=None):
         if args.command == "status":
             print(json.dumps(scoped.jobs(), ensure_ascii=False))
             return 0
-        ok = scoped.release(args.job)
+        outcome = scoped.release(args.job)
     except (BudgetWiringError, sqlite3.Error) as exc:
         print(f"실패: {type(exc).__name__}", file=sys.stderr)
         return 1
-    print("ok" if ok else "not_found")
-    return 0 if ok else 1
+    if outcome == "receipt":
+        print("확인된 사용량이 있는 작업이라 비우지 않았다. 원장 쓰기 문제를 고치고 서버를 다시 시작하면 정산한다", file=sys.stderr)
+    print({"released": "ok", "receipt": "needs_settlement"}.get(outcome, "not_found"))
+    return 0 if outcome == "released" else 1
 
 
 if __name__ == "__main__":

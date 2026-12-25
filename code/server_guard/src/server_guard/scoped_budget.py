@@ -21,6 +21,7 @@ class ScopedBudget:
                 job TEXT PRIMARY KEY, model TEXT NOT NULL, day TEXT NOT NULL, policy TEXT NOT NULL,
                 inputs INTEGER NOT NULL, outputs INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS budget_recorded(scope TEXT, job TEXT, PRIMARY KEY(scope,job));
+            CREATE TABLE IF NOT EXISTS budget_released(scope TEXT, job TEXT, PRIMARY KEY(scope,job));
             """)
 
     def _claim(self, job, scopes):
@@ -62,6 +63,24 @@ class ScopedBudget:
             return True
         except sqlite3.Error:
             return False
+
+    def release(self, job):
+        """응답을 모르는 작업의 처리 중 칸만 비운다(운영자가 공급자에서 확인한 뒤). 결과: released·receipt·not_found.
+
+        검증된 사용량(영수증)이 있으면 비우지 않는다 — 정산이 남은 작업이다.
+        비울 때는 범위 목록을 따로 남겨, 비운 뒤에 도착한 영수증도 `reconcile`이 정산할 수 있게 한다.
+        """
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT state FROM budget_jobs WHERE job=?", (job,)).fetchone()
+            if not row or row[0] not in ("reserved", "unknown"):
+                return "not_found"
+            if db.execute("SELECT 1 FROM budget_receipts WHERE job=?", (job,)).fetchone():
+                return "receipt"
+            db.execute("INSERT OR IGNORE INTO budget_released SELECT scope, job FROM budget_slots WHERE job=?", (job,))
+            db.execute("DELETE FROM budget_slots WHERE job=?", (job,))
+            db.execute("UPDATE budget_jobs SET state='released' WHERE job=?", (job,))
+        return "released"
 
     def submit(self, job, user, org, *, model, send, claimed=False):
         """같은 논리 작업을 재전송하지 않는다. 응답 불명·정산 실패는 대조 때까지 점유한다.
@@ -136,19 +155,23 @@ class ScopedBudget:
         }
 
     def reconcile(self, job):
-        """저장한 사용량으로 누락 범위만 정산한다. 응답 없는 작업은 재전송도 해제도 하지 않는다."""
+        """저장한 사용량으로 누락 범위만 정산한다. 응답 없는 작업은 재전송도 해제도 하지 않는다.
+
+        운영자가 칸을 비운(`released`) 작업도 영수증이 있으면 남겨 둔 범위 목록으로 정산한다.
+        """
         try:
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute("SELECT model,day,policy,inputs,outputs FROM budget_receipts "
-                                 "JOIN budget_jobs USING(job) WHERE job=? AND state='unknown'", (job,)).fetchone()
+                                 "JOIN budget_jobs USING(job) WHERE job=? AND state IN ('unknown','released')", (job,)).fetchone()
                 if not row:
                     return False
                 model, day, snapshot, inputs, outputs = row
                 a, b, rate_in, rate_out, version = json.loads(snapshot)
                 policy = ModelBudget(a, b, Decimal(rate_in), Decimal(rate_out), version)
                 reservation = Reservation(job, date.fromisoformat(day), policy.maximum_cost_usd(), model, policy)
-                scopes = [r[0] for r in db.execute("SELECT scope FROM budget_slots WHERE job=? ORDER BY scope", (job,))]
+                scopes = [r[0] for r in db.execute("SELECT scope FROM budget_slots WHERE job=?1 UNION "
+                                                   "SELECT scope FROM budget_released WHERE job=?1 ORDER BY scope", (job,))]
                 if (len(scopes) != 3 or "total" not in scopes or not any(s.startswith("org-") for s in scopes)
                         or not any(s.startswith("user-") for s in scopes) or any(s not in self.stores for s in scopes)):
                     return False
@@ -166,6 +189,7 @@ class ScopedBudget:
                     db.execute("INSERT INTO budget_recorded VALUES(?,?)", (scope, job))
                 db.execute("UPDATE budget_jobs SET state='recorded' WHERE job=?", (job,))
                 db.execute("DELETE FROM budget_slots WHERE job=?", (job,))
+                db.execute("DELETE FROM budget_released WHERE job=?", (job,))
             return True
         except (sqlite3.Error, TypeError, ValueError, BudgetDenied, ArithmeticError):
             return False
