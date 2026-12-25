@@ -126,7 +126,7 @@ Table llm_usage_records {
   model text
   input_tokens integer [note: '미확정이면 NULL']
   output_tokens integer [note: '미확정이면 NULL']
-  cost_usd text [note: '실제 원가, 미확정이면 NULL']
+  cost_usd text [note: '계산 원가(토큰 수 × 호출 시점 단가, 공급자 청구액 아님), 미확정이면 NULL']
   pricing_version text
   reserved_cost_usd text [not null, note: '호출 전에 잡은 최대 비용']
   state text [not null, note: '확정 또는 미확정']
