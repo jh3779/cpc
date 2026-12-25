@@ -198,7 +198,7 @@ python -m server_guard.budget_wiring status            # 정산하지 못한 작
 python -m server_guard.budget_wiring release --job <ID> # 공급자에서 확인한 뒤 처리 중 칸만 비운다(예약액은 남는다)
 ```
 
-`release`는 응답을 모르는 작업에만 쓴다. 사용량이 이미 확인된 작업(`status`의 `receipt`가 `true`)은 비우지 않고 `needs_settlement`를 출력한다 — 원장 쓰기 문제를 고치고 서버를 다시 시작하면 정산된다. 칸을 비운 뒤에 사용량이 확인되면 그때 정산하고, 정산하지 못하면 `status`에 `released`로 남아 다음 시작 때 정산된다.
+`release`는 응답을 모르는 작업에만 쓴다. 사용량이 이미 확인된 작업(`status`의 `receipt`가 `true`)은 비우지 않고 `needs_settlement`를 출력한다 — 원장 쓰기 문제를 고치고 서버를 다시 시작하면 정산된다. 칸을 비운 뒤에 사용량이 확인되면 그때 정산하고, 정산하지 못하면 `status`에 `released`로 남아 다음 시작 때 정산된다. 응답은 검증됐는데 범위 영수증 쓰기만 실패한 작업은, 다음 시작 때 서비스 원장에 남은 검증 사용량으로 영수증을 되살려 정산한다(서비스 원장에도 사용량이 없으면 되살리지 않는다).
 
 ## 시나리오 커버리지 (기획서 6절)
 

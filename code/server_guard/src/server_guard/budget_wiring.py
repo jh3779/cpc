@@ -6,6 +6,7 @@
 - 요청의 `Idempotency-Key`가 같으면 다시 보내지 않는다(응답을 잃은 뒤의 재전송 포함).
 - 생성 요청이 나가지 않은 것이 확실하면(계량 실패·상한 초과 등) 칸을 푼다. 식별값과 예약액은 남는다.
 - 생성 요청을 보낸 뒤 응답을 모르면 처리 중 칸을 잡은 채 둔다. 시작할 때 영수증이 있는 작업만 다시 정산한다.
+- 영수증 쓰기만 실패한 작업은, 전송 전에 남긴 연결로 서비스 원장의 검증 사용량을 찾아 시작할 때 영수증을 되살린다.
 - 서비스 원장은 지금 그대로 남는다(범위 원장은 추가 회계다).
 기관 배정은 설정 파일의 임시 표다 — 회원 서버(3.1)가 생기면 그 원본으로 바꾼다.
 운영 명령: python -m server_guard.budget_wiring {status,release}
@@ -99,6 +100,16 @@ def _reader(stores):
     return read_usage
 
 
+def _service_reader(path):
+    """서비스 원장(파일)의 한 항목을 읽는 함수. 경로를 모르면 None(되살리지 않는다)."""
+    if path is None:
+        return None
+
+    def read_service(day, request_id):
+        return json.loads(Path(path).read_text(encoding="utf-8"))[day][request_id]
+    return read_service
+
+
 class Scoped:
     def __init__(self, folder, models):
         folder = Path(folder)
@@ -120,8 +131,14 @@ class Scoped:
                 "SELECT b.job, b.state, r.job IS NOT NULL FROM budget_jobs b LEFT JOIN budget_receipts r USING(job) "
                 "WHERE b.state IN ('reserved','unknown') OR (b.state='released' AND r.job IS NOT NULL)")]
 
-    def reconcile_pending(self):
-        """영수증이 있는 작업만 정산한다. 다시 보내지 않는다."""
+    def reconcile_pending(self, read_service=None):
+        """영수증이 있는 작업만 정산한다. 다시 보내지 않는다.
+
+        read_service가 있으면 먼저, 영수증 쓰기만 실패한 작업의 영수증을 서비스 원장의 검증 사용량으로 되살린다.
+        """
+        if read_service is not None:
+            for job in self.budget.unreceipted():
+                self.budget.recover_receipt(job, read_service)
         return [row["job"] for row in self.jobs() if row["receipt"] and self.budget.reconcile(row["job"])]
 
     def release(self, job):
@@ -190,7 +207,9 @@ class ScopedClient:
             return None, None
 
         # 범위 원장의 작업 ID는 논리 작업(job)이다.
-        settled = self.scoped.budget.submit(request.job, request.user, request.org, model=model, send=send, claimed=True)
+        # 서비스 원장의 요청 ID를 전송 전에 남긴다: 영수증 쓰기만 실패해도 다음 시작 때 그 원장의 사용량으로 정산한다.
+        settled = self.scoped.budget.submit(request.job, request.user, request.org, model=model, send=send, claimed=True,
+                                            link=(reservation.request_id, reservation.utc_day.isoformat()))
         if not sent:
             raise BudgetDenied("daily_limit")
         if failure:
@@ -230,7 +249,7 @@ def client_for(budget, token_counter, *, models, env=None):
     """(범위 예산, 감싼 클라이언트). 호출자는 `SERVER_GUARD_SCOPED_BUDGET_DIR`가 있을 때만 부른다."""
     env = os.environ if env is None else env
     scoped = Scoped(env.get(ENV_DIR, "").strip(), models)
-    recovered = scoped.reconcile_pending()
+    recovered = scoped.reconcile_pending(_service_reader(getattr(budget, "_path", None)))   # 서비스 원장은 담당자 파일이라 경로만 읽는다
     if recovered:
         _log.info("시작 때 정산 %d건", len(recovered))
     recording = _Recording(budget, local_count=token_counter is not None)
