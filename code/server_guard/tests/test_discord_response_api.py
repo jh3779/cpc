@@ -127,7 +127,7 @@ def test_owner_change_invalidates_old_button(setup_store):
     store, _ = setup_store
     b = button(store)
     assert store.change_owner("r", "bob", 1)
-    assert store.press(b, USER, interaction()).status == "assignment_changed"
+    assert store.press(b, USER, interaction()).status == "creator_changed"
     assert not store.confirm_execution("r", 1, 0)
 
 
@@ -229,9 +229,9 @@ def test_owner_change_after_confirmation_holds_deletion(setup_store):
     b = button(store)
     assert store.confirm_execution("r", 1, 0)
     assert store.change_owner("r", "bob", 1)
-    assert resource(store)["phase"] == "hold_assignment"
+    assert resource(store)["phase"] == "hold_creator_change"
     assert not store.mark_deleting("r")
-    assert store.press(b, USER, interaction()).status == "assignment_changed"
+    assert store.press(b, USER, interaction()).status == "creator_changed"
 
 
 def test_owner_cannot_change_after_deletion_starts(setup_store):
@@ -255,7 +255,7 @@ def test_revoked_approver_cannot_use_a_service_issued_button(setup_store):
     ("bob", OTHER, "applied"),
 ])
 def test_d120_creator_and_approver(setup_store, action, account, user, expected):
-    # Every case starts from the same resource, owner, expiry and assignment.
+    # Every case starts from the same resource, owner, expiry and creator_seq.
     store, _ = setup_store
     store.is_approver = lambda a: a == "bob"
     before = resource(store)
