@@ -191,6 +191,23 @@ def test_unsafe_commands_are_withheld_but_cited(tmp_path, run, reason):
     assert "Zq9xV2mN7rT4" not in str(command) and "someone" not in str(command) and not errors
 
 
+@pytest.mark.parametrize("run", [
+    "npm run build:auth", "npm run build:token", "yarn build:oauth", "npm run build:auth -- --prod",
+    "./gradlew :auth-service:bootJar", "./gradlew build -x :auth:test",
+])
+def test_a_script_or_task_name_is_not_a_secret(tmp_path, run):
+    package = _pkg(**{"build:auth": "tsc", "build:token": "tsc", "build:oauth": "tsc"})
+    _, command, _ = _detect(tmp_path, {"package.json": package, "Dockerfile": _docker(run)})
+    assert (command["status"], command["value"]) == ("confirmed", run)
+
+
+@pytest.mark.parametrize("run", ["npm run build:auth -- --token=Zq9xV2mN7rT4", "./gradlew build --args token:Zq9xV2mN7rT4"])
+def test_a_value_after_the_name_is_still_withheld(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"package.json": _pkg(**{"build:auth": "tsc"}), "Dockerfile": _docker(run)})
+    assert (command["status"], command["reason"]) == ("unknown", "secret_like_argument")
+    assert "Zq9xV2mN7rT4" not in str(command)
+
+
 def test_an_unsafe_command_does_not_remove_the_other_candidate(tmp_path):
     _, command, _ = _detect(tmp_path, {"Dockerfile": _docker("./gradlew build", "mvn package -Dtoken=Zq9xV2mN7rT4")})
     assert (command["status"], _values(command)) == ("candidate", ["./gradlew build"])

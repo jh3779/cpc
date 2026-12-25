@@ -25,6 +25,7 @@ from typing import Any
 
 from .analyzer_rules import is_link_or_reparse_point
 from .poc_fields import evidence, field
+from .secret_values import SECRET_VALUE
 from .start_command import analyze_start_command, has_secret_sign, read_service_text
 
 # 존재 자체가 근거인 파일. 잠금 파일은 읽기 상한(20KB)을 넘기 쉬워 내용은 읽지 않는다.
@@ -186,7 +187,8 @@ def script_name(argv: list[str]) -> str | None:
     words = _words(argv[1:argv.index("--")] if "--" in argv else argv[1:])
     if words[:1] in (["run"], ["run-script"]):
         return words[1] if len(words) > 1 else None
-    return "build" if argv[0] != "npm" and words[:1] == ["build"] else None
+    short = words[0] if words and argv[0] != "npm" else ""       # yarn·pnpm은 `run`을 생략할 수 있다
+    return short if short == "build" or short.startswith("build:") else None
 
 
 def _classify(argv: list[str]) -> tuple[str | None, str]:
@@ -331,9 +333,50 @@ def _decide_tool(found: list[tuple[str, dict[str, Any]]], declared: list[str], e
     return field("unknown", reason=errors[0]["code"] if errors else "no_package_manager_evidence")
 
 
+# 스크립트·태스크 이름을 비밀값 검사에서 빼는 규칙. #462 `build_run`의 비공개 함수와 같다(병합 뒤 하나로 합칠지 정한다).
+_TASK_NAME = re.compile(r":?[A-Za-z0-9_][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)*")
+_BARE_FLAG = re.compile(r"--(?:[A-Za-z][A-Za-z-]*)?")
+_GRADLE_SWITCHES = frozenset({
+    "-x", "-q", "-w", "-i", "-d", "-s", "-S", "-a", "-m", "-t", "--quiet", "--warn", "--info", "--debug", "--stacktrace",
+    "--full-stacktrace", "--daemon", "--no-daemon", "--parallel", "--no-parallel", "--offline", "--refresh-dependencies",
+    "--continue", "--build-cache", "--no-build-cache", "--configuration-cache", "--no-configuration-cache", "--scan",
+    "--no-scan", "--rerun-tasks", "--profile", "--dry-run"})
+
+
+def _gradle_task(tokens: list[str], i: int) -> bool:
+    previous = tokens[i - 1]
+    return bool(":" in tokens[i] and _TASK_NAME.fullmatch(tokens[i])) and (not previous.startswith("-") or previous in _GRADLE_SWITCHES)
+
+
+def _without_names(tokens: list[str]) -> list[str]:
+    """npm·pnpm·yarn의 스크립트 이름과 Gradle 태스크 이름을 중립 낱말로 바꾼 사본.
+
+    `build:auth`의 `auth`는 이름이지 값이 아니라서 비밀 낱말 판정에서 뺀다. 키 모양의 이름은 바꾸지 않고,
+    이름 뒤에 값이 될 수 있는 인자가 하나라도 있으면(`token:set <값>`) 아무것도 바꾸지 않는다.
+    """
+    head = tokens[0].rsplit("/", 1)[-1] if tokens else ""
+    gradle = head in ("gradle", "gradlew")
+    if gradle:
+        first = next((i for i in range(1, len(tokens)) if _gradle_task(tokens, i)), None)
+    elif head in ("npm", "pnpm", "yarn") and "run" in tokens[1:]:
+        first = tokens.index("run", 1) + 1
+    else:
+        first = 1 if head in ("pnpm", "yarn") else None
+    if first is None or first >= len(tokens) or not _TASK_NAME.fullmatch(tokens[first]):
+        return tokens
+    names = [first]
+    for i in range(first + 1, len(tokens)):
+        if gradle and _gradle_task(tokens, i):
+            names.append(i)
+        elif not (_BARE_FLAG.fullmatch(tokens[i]) or gradle and (tokens[i] == "-x"                         # `-x` 뒤는 뺄 태스크 이름만
+                                                              or tokens[i - 1] == "-x" and _TASK_NAME.fullmatch(tokens[i]))):
+            return tokens
+    return ["name" if i in names and not SECRET_VALUE.search(token) else token for i, token in enumerate(tokens)]
+
+
 def _problem(argv: list[str], text: str) -> str | None:
     """결과에 싣지 않을 명령이면 그 이유."""
-    if has_secret_sign(argv):
+    if has_secret_sign(_without_names(argv)):
         return "secret_like_argument"
     if any(_LOCAL_PATH.search(token) for token in argv):
         return "local_path"
