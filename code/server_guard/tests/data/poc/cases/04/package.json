@@ -1,0 +1,10 @@
+{
+  "name": "sample-orders-api",
+  "private": true,
+  "scripts": {
+    "start": "node src/server/boot.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}

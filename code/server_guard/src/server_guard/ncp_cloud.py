@@ -425,7 +425,7 @@ class NcpCloud(_ReadOnlyProbe):
                  timeout: float = 30.0, op_timeout: float = 300.0, sleep: Callable[[float], None] = time.sleep,
                  monotonic: Callable[[], float] = time.monotonic,
                  tag_source: Callable[[str, str], dict[str, str]] | None = None, tag_writer: Any | None = None,
-                 activity_source: Any | None = None) -> None:
+                 activity_source: Any | None = None, snapshot_journal: Any | None = None) -> None:
         """`tag_source(종류, 번호)`: 목록 응답에 없는 태그를 채우는 이음매(`NcpResourceTags`가 Resource Manager에서 읽는다). 없으면 태그는 비어 있다.
         읽지 못하면 **예외를 내야 한다** — 빈 사전을 돌려주면 「태그 없음」으로 읽힌다.
         `tag_writer`: 태그를 붙이는 이음매(`NcpResourceTags`의 `item`·`tags_of`·`attach`). 없으면 `set_tag`는 지원하지 않는다.
@@ -437,6 +437,7 @@ class NcpCloud(_ReadOnlyProbe):
         self._tag_source = tag_source
         self._tag_writer = tag_writer
         self._activity_source = activity_source
+        self._snapshot_journal = snapshot_journal
         self._create_lock = threading.Lock()
         self._pending_snapshots: dict[str, str | None] = {}  # None은 진행 중이거나 대조할 요청 ID가 없음
         self._pending_restores: set[str] = set()
@@ -875,19 +876,30 @@ class NcpCloud(_ReadOnlyProbe):
         if description is not None:
             params["blockStorageSnapshotDescription"] = description
         request_id = (tags or {}).get("cleanup-request-id")
-        self._reserve_snapshot(volume_id, request_id)
+        journal = self._snapshot_journal
+        if journal is not None:
+            journal.reserve(volume_id, request_id)
+        else:
+            self._reserve_snapshot(volume_id, request_id)
         try:
             no = self._create_snapshot_once(volume_id, params)
         except (AccessDenied, NotPermitted, ResourceInUse):
-            with self._create_lock:
-                del self._pending_snapshots[volume_id]
+            if journal is not None:
+                journal.finish(volume_id, request_id)
+            else:
+                with self._create_lock:
+                    del self._pending_snapshots[volume_id]
             raise
         except CloudTimeout:
-            with self._create_lock:
-                self._pending_snapshots[volume_id] = request_id
+            if journal is None:
+                with self._create_lock:
+                    self._pending_snapshots[volume_id] = request_id
             raise
-        with self._create_lock:
-            del self._pending_snapshots[volume_id]
+        if journal is not None:
+            journal.finish(volume_id, request_id, receipt=no)
+        else:
+            with self._create_lock:
+                del self._pending_snapshots[volume_id]
         return no
 
     def _reserve_snapshot(self, volume_id: str, request_id: str | None) -> None:
