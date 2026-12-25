@@ -1,4 +1,5 @@
 """발급 전부터 응답 반환 직전까지의 기관 조회 계약. 외부 연결 없는 대역 전용."""
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from unittest.mock import Mock
@@ -101,18 +102,46 @@ def test_page_delivery_is_all_or_nothing(monkeypatch, case):
             active = None
         return iter(["last"]), "next" if case == "loop" else None
 
+    publish = Mock(return_value="sent")
+
     def query():
         return read_plan_pages(binding, plan_id="other" if case == "wrong_plan" else "mine",
                                region=region, resolve_plan=resolve, sts=sts, session_name="cpc-check",
-                               fetch_page=page, page_limit=2)
+                               fetch_page=page, page_limit=2,
+                               publication=lambda *_: nullcontext(), deliver=publish)
 
     if case == "normal":
-        assert query() == ("first", "last")
+        assert query() == "sent"
+        publish.assert_called_once_with(("first", "last"))
     else:
         with pytest.raises(PermissionError) as err:
             query()
         assert "private" not in str(err.value)
+        publish.assert_not_called()
     assert len(sts.calls) == len(calls) == (0 if case in {"wrong_plan", "malformed", "store_error"} else 2)
+
+
+@pytest.mark.parametrize("options, error", [
+    ({}, TypeError),
+    ({"publication": None, "deliver": None}, ValueError),
+    ({"publication": False, "deliver": tuple}, ValueError),
+    ({"publication": lambda *_: nullcontext(), "deliver": False}, ValueError),
+])
+def test_plan_delivery_contract_is_required_before_assuming_a_role(monkeypatch, options, error):
+    from server_guard.org_read_guard import read_plan_pages
+
+    account, sts = _account(), FakeSts()
+    region = "ap-southeast-2"
+    binding = ReadBinding("actor", account.org_ref, 1, 2, account, frozenset({region}), account.template_version)
+    monkeypatch.setattr(org_aws.boto3, "Session", Mock(return_value=object()))
+    resolve = Mock(return_value=binding)
+    fetch = Mock(return_value=(("result",), None))
+    with pytest.raises(error):
+        read_plan_pages(binding, plan_id="mine", region=region, resolve_plan=resolve, sts=sts,
+                        session_name="cpc-check", fetch_page=fetch, page_limit=1, **options)
+    resolve.assert_not_called()
+    assert not sts.calls
+    fetch.assert_not_called()
 
 
 @pytest.mark.parametrize("case", ["revoked", "expired", "during_delivery", "missing_lease", "missing_delivery"])
