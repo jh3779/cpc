@@ -2,7 +2,7 @@
 
 This is NOT the no-response automatic deletion of FR-36: the existing gate still needs a human
 `Approval`, so calling it with none is refused (`no_approval`). The unattended path needs a separate
-permit and gate and is not built here. Names containing `automatic` in `ResponseStore` are historical.
+permit and gate and is not built here.
 """
 from collections.abc import Callable
 from datetime import timedelta
@@ -56,7 +56,7 @@ class _ReservingIntents:
 
 
 def execute_expiry_deletion(
-    *, store: ResponseStore, resource_id: str, assignment: int, generation: int,
+    *, store: ResponseStore, resource_id: str, creator_seq: int, generation: int,
     approver_channel: Destination, approval: Approval | None, cloud: Any,
     ledger: Ledger, intents: DurableIntentLog, audit: FileAuditLog, **gate: Any,
 ) -> ExecResult:
@@ -71,14 +71,14 @@ def execute_expiry_deletion(
         raise ValueError("expiry deletion requires a durable intent log")
     if not isinstance(audit, FileAuditLog):
         raise ValueError("expiry deletion requires a durable audit log")
-    key = (resource_id, assignment, generation)
+    key = (resource_id, creator_seq, generation)
     intent_path = str(intents.path.resolve())
     reserved = False
 
     def reserve_dispatch() -> bool:
         nonlocal reserved
         assert approval is not None
-        reserved = store.reserve_automatic_deletion(
+        reserved = store.reserve_expiry_deletion(
             *key, approver_channel=approver_channel, request_id=approval.request_id,
             intent_path=intent_path,
         )
@@ -86,10 +86,10 @@ def execute_expiry_deletion(
 
     def unreserve(request_id: str) -> None:
         if reserved:   # only what this call reserved; a failed reservation has nothing to reopen
-            store.release_automatic_deletion(resource_id, request_id, intent_path)
+            store.release_expiry_deletion(resource_id, request_id, intent_path)
 
     with intents.exclusive_resolve():
-        if not store.automatic_deletion_ready(*key, approver_channel=approver_channel):
+        if not store.expiry_deletion_ready(*key, approver_channel=approver_channel):
             return ExecResult("HELD", Decision(Verdict.HOLD, "expiry_not_ready", ("expiry_not_ready",)))
         try:
             return execute_delete(
@@ -104,7 +104,7 @@ def execute_expiry_deletion(
 def recover_expiry_reservation(*, store: ResponseStore, resource_id: str, intents: DurableIntentLog) -> bool:
     """Close an unflagged intent before reopening its matching expiry reservation."""
     with intents.exclusive_resolve():
-        reservation = store.automatic_deletion_reservation(resource_id)
+        reservation = store.expiry_deletion_reservation(resource_id)
         intent_path = str(intents.path.resolve())
         if reservation is None or reservation[1] != intent_path:
             return False
@@ -119,7 +119,7 @@ def recover_expiry_reservation(*, store: ResponseStore, resource_id: str, intent
         elif entry["phase"] not in ("closing", "closed"):
             return False
         intents.finish_close(request_id)
-        return store.release_automatic_deletion(resource_id, request_id, intent_path)
+        return store.release_expiry_deletion(resource_id, request_id, intent_path)
 
 
 def resolve_expiry_unknown_dispatch(
@@ -142,7 +142,7 @@ def resolve_expiry_unknown_dispatch(
     if not evidence_ref.strip() or min_wait < timedelta(0):
         raise ValueError("an evidence reference and a nonnegative wait are required")
     intent_path = str(intents.path.resolve())
-    if store.automatic_deletion_reservation(resource_id) != (request_id, intent_path):
+    if store.expiry_deletion_reservation(resource_id) != (request_id, intent_path):
         return False
     entry = intents.entry(request_id)
     if (entry is None or entry["resource_id"] != resource_id or entry["action"] != "delete"
@@ -166,4 +166,4 @@ def resolve_expiry_unknown_dispatch(
                and event.get("details", {}).get("evidence_kind") == "provider_call_failed"
                for event in audit.entries):
         return False
-    return store.release_automatic_deletion(resource_id, request_id, intent_path)
+    return store.release_expiry_deletion(resource_id, request_id, intent_path)
