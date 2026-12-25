@@ -447,7 +447,7 @@ def ensure_snapshot(cloud: Any, volume_id: str, request_id: str, max_attempts: i
 
 def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: frozenset[str], req_resource_id: str,
                 req_action: str, issued_at: datetime, expires_at: datetime, now: datetime, opt_in: bool = False,
-                scope: tuple[str, str] = ("env", "test"), max_unobserved: timedelta = timedelta(minutes=15)) -> str | None:
+                scope: tuple[str, str] = ("env", "test"), expected_plan_id: str | None = None, max_unobserved: timedelta = timedelta(minutes=15)) -> str | None:
     """중지 직전 재확인(보안-2, D-070 ②) — 거부 이유의 첫 코드(없으면 None). 중지는 삭제 게이트를 거치지 않으므로 여기서
     승인자·대상·조치·만료·허용 범위·승인 뒤 활동을 다시 본다. 사전 동의 자동 중지(`opt_in`)는 승인자 검사만 건너뛴다."""
     if not opt_in and approver not in approvers:
@@ -462,7 +462,7 @@ def stop_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froze
         res = cloud.get(resource_id)
     except CloudError:
         return "target_unavailable"
-    if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
+    if not _power_target_matches(res, scope, expected_plan_id):
         return "out_of_scope"
     if res.tags.get("keep") == "true": return "kept_by_owner"            # 후보를 만든 뒤 소유자가 보존 표시를 붙였다 — 실행 직전에 다시 본다(#374)
     if (code := protection_hold(res, "stop", cloud)) is not None: return code   # 승인 뒤에 중지 보호가 켜졌다 — 보존한다(D-099 3번). 모르면(None) 시도하고 클라우드가 거부하게 둔다
@@ -500,11 +500,11 @@ class StopCall:
     called: bool
 
 
-def execute_stop_traced(cloud: Any, instance_id: str) -> StopCall:
+def execute_stop_traced(cloud: Any, instance_id: str, *, expected_plan_id: str | None = None) -> StopCall:
     """멱등한 중지. 응답이 유실돼도 상태를 다시 읽어 확정한다."""
     called = False
     try:
-        if cloud.get(instance_id).state == STATE_STOPPED:
+        if _power_state(cloud, instance_id, expected_plan_id) == STATE_STOPPED:
             return StopCall("EXECUTED", called)
         called = True
         cloud.stop(instance_id)
@@ -529,11 +529,11 @@ def execute_stop(cloud: Any, instance_id: str) -> str:
     return execute_stop_traced(cloud, instance_id).outcome
 
 
-def execute_start(cloud: Any, instance_id: str) -> PowerOutcome:
+def execute_start(cloud: Any, instance_id: str, *, expected_plan_id: str | None = None) -> PowerOutcome:
     """멱등한 시작(되돌리기). 이미 실행 중이면 부르지 않고 성공, 응답을 잃으면 다시 읽어 확정한다(`execute_stop_traced`와 같은 모양).
     결과를 모르면(반영 전 실패·다시 읽어도 실행 중이 아님) 성공으로 세지 않는다."""
     try:
-        if cloud.get(instance_id).state == STATE_RUNNING:
+        if _power_state(cloud, instance_id, expected_plan_id) == STATE_RUNNING:
             return "EXECUTED"
         cloud.start(instance_id)
         return "EXECUTED"
@@ -638,7 +638,7 @@ def _producer_refusal(cloud: Any, group: LogGroup, profile: ProviderProfile) -> 
 
 def _check_retention(cloud: Any, *, approval: Approval, resource_id: str, approvers: frozenset[str], now: datetime,
                      policy_version: str, scope: tuple[str, str], scope_prefixes: tuple[str, ...],
-                     profile: ProviderProfile) -> _RetentionCheck:
+                     profile: ProviderProfile, expected_plan_id: str | None) -> _RetentionCheck:
     if approval.approver not in approvers:
         return _refuse(Verdict.DENY, RetentionCode.UNAUTHORIZED_APPROVER)
     if approval.resource_id != resource_id:
@@ -655,7 +655,7 @@ def _check_retention(cloud: Any, *, approval: Approval, resource_id: str, approv
         return _read_refusal(exc)
     if not isinstance(res, LogGroup):
         return _refuse(Verdict.DENY, RetentionCode.NOT_A_LOG_GROUP)
-    if not in_scope(res, scope, scope_prefixes):
+    if not in_scope(res, scope, scope_prefixes) or not _matches_plan(res, expected_plan_id):
         return _refuse(Verdict.DENY, RetentionCode.OUT_OF_SCOPE)
     if res.retention_days == RETENTION_DAYS:
         return _RetentionCheck(None, at_target=True)
@@ -676,14 +676,14 @@ def _check_retention(cloud: Any, *, approval: Approval, resource_id: str, approv
 
 def retention_denial(cloud: Any, *, approval: Approval, resource_id: str, approvers: frozenset[str], now: datetime,
                      policy_version: str, scope: tuple[str, str] = ("env", "test"), scope_prefixes: tuple[str, ...] = (),
-                     profile: ProviderProfile = AWS) -> Decision | None:
+                     profile: ProviderProfile = AWS, expected_plan_id: str | None = None) -> Decision | None:
     """보존 기간 설정 직전 재확인 — 거부(DENY)·보류(HOLD) 판정, 통과면 None. 쓰지 않는다(미리 보기에도 쓸 수 있다).
     승인(승인자·대상·조치·정책 버전·만료) → 대상(로그 그룹·허용 범위) → 현재 보존 기간이 **없음**(이미 `RETENTION_DAYS`면 통과 —
     쓸 것이 없다) → 기록을 만드는 함수가 **없음** → 가장 오래된 기록이 **알려져 있고** `RETENTION_SAFE_AGE`보다 새로움 순으로 본다.
     읽기에 실패하면 통과시키지 않는다. 범위는 삭제 게이트와 같은 `gate.in_scope`(태그, 또는 로그 그룹만 이름 접두어 `scope_prefixes`)다.
     같은 승인이 이미 쓰였는지(`approval_reused`)는 의도 기록이 있어야 알 수 있어 `execute_set_retention`만 본다."""
-    return _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now,
-                            policy_version=policy_version, scope=scope, scope_prefixes=scope_prefixes, profile=profile).refusal
+    return _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now, policy_version=policy_version,
+                            scope=scope, scope_prefixes=scope_prefixes, profile=profile, expected_plan_id=expected_plan_id).refusal
 
 
 _RETENTION_DONE = _decision(Verdict.ALLOW, RetentionCode.SET)
@@ -692,7 +692,7 @@ _RETENTION_INTENT = Decision(Verdict.ALLOW, RETENTION_ACTION, (RETENTION_ACTION,
 
 def execute_set_retention(cloud: Any, *, approval: Approval, resource_id: str, approvers: frozenset[str], now: datetime,
                           policy_version: str, intents: IntentLog, audit: Any, scope: tuple[str, str] = ("env", "test"),
-                          scope_prefixes: tuple[str, ...] = (), profile: ProviderProfile = AWS) -> ExecResult:
+                          scope_prefixes: tuple[str, ...] = (), profile: ProviderProfile = AWS, expected_plan_id: str | None = None) -> ExecResult:
     """로그 그룹 보존 기간을 `RETENTION_DAYS`로 정한다 — `RETENTION_SUMMARY`(실행 조건과 설정 뒤의 효과, 되돌릴 수 없음).
     쓰기 **직전에** `retention_denial`과 같은 재확인을 하고, 통과하면 요청 ID를 `intents`에 **선점**한 뒤(삭제 경로와 같은 `claim` —
     `DurableIntentLog`면 디스크에 즉시 저장된다) **한 번** 쓴다(다시 시도하지 않는다). 이미 쓰인 요청 ID(끝남·결과 불명·닫힘)는 `approval_reused`로 거부한다.
@@ -711,8 +711,8 @@ def execute_set_retention(cloud: Any, *, approval: Approval, resource_id: str, a
 
     if any(e["request_id"] == approval.request_id for e in intents.to_list()):   # 삭제 게이트처럼 재사용을 먼저 본다(지금 상태와 상관없이 같은 답)
         return reused()
-    check = _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now,
-                             policy_version=policy_version, scope=scope, scope_prefixes=scope_prefixes, profile=profile)
+    check = _check_retention(cloud, approval=approval, resource_id=resource_id, approvers=approvers, now=now, policy_version=policy_version,
+                             scope=scope, scope_prefixes=scope_prefixes, profile=profile, expected_plan_id=expected_plan_id)
     if check.refusal is not None:
         denied = check.refusal.verdict is Verdict.DENY
         note("denied" if denied else "held", check.refusal)
@@ -818,7 +818,7 @@ StartDenial = Literal["unauthorized_approver", "resource_mismatch", "action_mism
 
 
 def start_target_denial(cloud: Any, resource_id: str, marks: Mapping[str, PowerMark], *,
-                        scope: tuple[str, str] = ("env", "test")) -> StartDenial | None:
+                        scope: tuple[str, str] = ("env", "test"), expected_plan_id: str | None = None) -> StartDenial | None:
     """다시 시작할 수 있는 서버인가 — 승인과 무관한 대상 조건만 본 거부 이유의 첫 코드(없으면 None). 다시 시작할 수 있는 목록도 이 규칙으로 만든다.
     근거가 먼저다: 감사 기록(`marks`)상 **우리가 마지막으로 멈춘** 서버가 아니면 클라우드도 읽지 않는다(남이 멈춘 서버를 켜지 않는다)."""
     if marks.get(resource_id) is not PowerMark.STOPPED_BY_US:
@@ -827,7 +827,7 @@ def start_target_denial(cloud: Any, resource_id: str, marks: Mapping[str, PowerM
         res = cloud.get(resource_id)
     except CloudError:
         return "target_unavailable"
-    if getattr(res, "kind", None) != "instance" or res.tags.get(scope[0]) != scope[1]:
+    if not _power_target_matches(res, scope, expected_plan_id):
         return "out_of_scope"
     if getattr(res, "state", None) != STATE_STOPPED:                  # 누가 이미 켰거나 멈추는 중이다 — 지금 상태가 우리 중지의 결과라고 볼 수 없다
         return "not_stopped"
@@ -836,7 +836,7 @@ def start_target_denial(cloud: Any, resource_id: str, marks: Mapping[str, PowerM
 
 def start_denial(cloud: Any, *, resource_id: str, approver: str, approvers: frozenset[str], req_resource_id: str, req_action: str,
                  expires_at: datetime, now: datetime, audit_entries: Iterable[Mapping[str, Any]],
-                 scope: tuple[str, str] = ("env", "test")) -> StartDenial | None:
+                 scope: tuple[str, str] = ("env", "test"), expected_plan_id: str | None = None) -> StartDenial | None:
     """시작 직전 재확인(D-089, `stop_denial`과 같은 모양) — 거부 이유의 첫 코드(없으면 None). 승인자·대상·조치·만료를 본 뒤
     대상 조건(`start_target_denial`: 이 감사 기록이 멈춘 서버·허용 범위·지금 멈춰 있음)을 본다. 사전 동의 자동 시작은 없다."""
     if approver not in approvers:
@@ -847,7 +847,7 @@ def start_denial(cloud: Any, *, resource_id: str, approver: str, approvers: froz
         return "action_mismatch"
     if now >= expires_at:
         return "approval_expired"
-    return start_target_denial(cloud, resource_id, power_marks(audit_entries), scope=scope)
+    return start_target_denial(cloud, resource_id, power_marks(audit_entries), scope=scope, expected_plan_id=expected_plan_id)
 
 
 def execute_delete(*, cloud: Any, ledger: Ledger, intents: IntentLog, **gate: Any) -> ExecResult:
@@ -1344,3 +1344,22 @@ def _resume_intents(cloud: Any, ledger: Ledger, intents: IntentLog, audit: Any, 
         elif result == "UNKNOWN_CALL_OUTCOME":
             ledger.spent.add(rid)                                  # 그 승인은 끝이다 — 의도는 열어 두고 같은 대상의 새 승인도 막는다(`resolve_unknown_dispatch`로 사람이 닫는다)
         outcome[rid] = result
+
+
+def _power_target_matches(resource: Any, scope: tuple[str, str], expected_plan_id: str | None) -> bool:
+    """중지·시작 직전에 읽은 서버가 실행 범위와 선택 계획에 속하는지 확인한다."""
+    if getattr(resource, "kind", None) != "instance" or resource.tags.get(scope[0]) != scope[1]:
+        return False
+    return _matches_plan(resource, expected_plan_id)
+
+
+def _matches_plan(resource: Any, expected_plan_id: str | None) -> bool:
+    """계획을 지정한 웹 조치는 마지막 조회에서도 같은 계획 태그가 있어야 한다."""
+    return expected_plan_id is None or (bool(expected_plan_id) and resource.tags.get("provision-id") == expected_plan_id)
+
+
+def _power_state(cloud: Any, instance_id: str, plan_id: str | None) -> str:
+    resource = cloud.get(instance_id)
+    if plan_id is not None and not _power_target_matches(resource, ("env", "test"), plan_id):
+        raise AccessDenied("out_of_scope")
+    return resource.state

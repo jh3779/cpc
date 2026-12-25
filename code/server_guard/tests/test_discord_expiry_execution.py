@@ -14,7 +14,9 @@ from server_guard.discord_expiry_execution import (
 )
 from server_guard.discord_notifications import DeliveryState, ExpiryNotice
 from server_guard.discord_responses import LinkedAccount, ResponseStore
-from server_guard.executor import DurableIntentLog, EvidenceNotVerified, IntentLog, resume
+from server_guard.executor import (
+    DurableIntentLog, EvidenceNotVerified, IntentLog, resolve_unknown_dispatch, resume,
+)
 from server_guard.port import AccessDenied, CloudTimeout, CloudUnavailable, NotPermitted, ResourceInUse
 
 from test_discord_d120_policy import APPROVER_CHANNEL, reminder_delivery
@@ -52,7 +54,7 @@ def flow(world, tmp_path):
         for name in ("approval", "resource_id", "action", "now"):
             del gate[name]
         return execute_expiry_deletion(
-            store=response_store, resource_id=resource, assignment=1, generation=0,
+            store=response_store, resource_id=resource, creator_seq=1, generation=0,
             approver_channel=APPROVER_CHANNEL, approval=delete_approval,
             cloud=world.cloud, ledger=world.ledger if ledger is None else ledger,
             intents=DurableIntentLog(intents_path) if intents is None else intents,
@@ -86,7 +88,7 @@ def test_expiry_execution_blocks_provider_calls(world, flow, blocked_by):
     assert world.fake.get(resource).id == resource
 
 
-@pytest.mark.parametrize("change", ["response", "assignment"])
+@pytest.mark.parametrize("change", ["response", "creator_seq"])
 def test_late_change_before_dispatch_blocks_delete(world, flow, monkeypatch, change):
     run, store, _, clock, resource, intents_path = flow
     intents = DurableIntentLog(intents_path)
@@ -168,7 +170,7 @@ def interrupt_before_provider(world, flow, *, flagged=False):
     return entry["request_id"]
 
 
-@pytest.mark.parametrize("change", ["none", "response", "assignment"])
+@pytest.mark.parametrize("change", ["none", "response", "creator_seq"])
 def test_recover_unflagged_expiry_then_recheck(world, flow, change):
     run, _, open_store, clock, resource, path = flow
     request_id = interrupt_before_provider(world, flow)
@@ -176,11 +178,11 @@ def test_recover_unflagged_expiry_then_recheck(world, flow, change):
     intents = DurableIntentLog(path)
     assert recover_expiry_reservation(store=reopened, resource_id=resource, intents=intents)
     assert intents.entry(request_id)["phase"] == "closed"
-    assert reopened.automatic_deletion_reservation(resource) is None
+    assert reopened.expiry_deletion_reservation(resource) is None
     if change == "response":
         button = reopened.issue_button(resource, "approver", 1, "keep", expires=clock() + timedelta(minutes=1))
         assert reopened.press(button, A, clock.interaction()).status == "applied"
-    elif change == "assignment":
+    elif change == "creator_seq":
         assert reopened.change_owner(resource, "new-creator", 1)
     result = run(response_store=reopened, delete_approval=world.approval(resource, request_id="retry"))
     assert result.status == ("EXECUTED" if change == "none" else "HELD")
@@ -326,7 +328,7 @@ def test_unverified_expiry_release_keeps_both_holds(world, flow, unknown_flow, m
     with pytest.raises(EvidenceNotVerified):
         resolve()
     assert DurableIntentLog(path).unresolved_dispatch(resource) == [request_id]
-    assert open_store().automatic_deletion_reservation(resource) is not None
+    assert open_store().expiry_deletion_reservation(resource) is not None
     assert FileAuditLog(audit_path, world.clock.now).entries == []
     assert world.cloud.calls["delete"] == before
 
@@ -338,7 +340,7 @@ def test_unapproved_operator_cannot_release_expiry(world, flow, unknown_flow):
     with pytest.raises(PermissionError):
         resolve(operator="other-user")
     assert DurableIntentLog(path).unresolved_dispatch(resource) == [request_id]
-    assert open_store().automatic_deletion_reservation(resource) is not None
+    assert open_store().expiry_deletion_reservation(resource) is not None
     assert FileAuditLog(audit_path, world.clock.now).entries == []
     assert world.cloud.calls["delete"] == before
 
@@ -358,7 +360,7 @@ def test_concurrent_verified_release_writes_once_without_delete(world, flow, unk
         second = workers.submit(attempt)
         assert sorted([first.result(timeout=10), second.result(timeout=10)]) == [False, True]
     assert not resolve()
-    assert open_store().automatic_deletion_reservation(resource) is None
+    assert open_store().expiry_deletion_reservation(resource) is None
     assert [e["event"] for e in FileAuditLog(audit_path, world.clock.now).entries] == ["dispatch_resolved"]
     assert world.cloud.calls["delete"] == before
 
@@ -372,14 +374,14 @@ def test_verified_release_resumes_after_intent_closed_before_sqlite(world, flow,
         raise RuntimeError("interrupted before reopening SQLite")
 
     with monkeypatch.context() as context:
-        context.setattr(_PlainResponseStore, "release_automatic_deletion", interrupt)
+        context.setattr(_PlainResponseStore, "release_expiry_deletion", interrupt)
         with pytest.raises(RuntimeError, match="interrupted before reopening"):
             resolve()
 
     assert DurableIntentLog(path).entry(request_id)["phase"] == "closed"
-    assert open_store().automatic_deletion_reservation(resource) is not None
+    assert open_store().expiry_deletion_reservation(resource) is not None
     assert resolve()
-    assert open_store().automatic_deletion_reservation(resource) is None
+    assert open_store().expiry_deletion_reservation(resource) is None
     assert [e["event"] for e in FileAuditLog(audit_path, world.clock.now).entries] == ["dispatch_resolved"]
     assert world.cloud.calls["delete"] == before
 
@@ -398,7 +400,7 @@ def test_definite_provider_refusal_reopens_the_reservation_for_a_retry(world, fl
         context.setattr(world.cloud, "delete", refuse)
         refused = run()
     assert refused.status == "DENIED" and refused.decision.code == code
-    assert store.automatic_deletion_reservation(resource) is None
+    assert store.expiry_deletion_reservation(resource) is None
     assert not DurableIntentLog(path).unresolved_dispatch(resource)
     retried = run()
     assert retried.status == "EXECUTED"
@@ -417,7 +419,7 @@ def test_dispatch_mark_save_failure_reopens_the_reservation(world, flow):
     with pytest.raises(OSError, match="disk full"):
         run(intents=intents)
     assert world.cloud.calls.get("delete", 0) == 0
-    assert store.automatic_deletion_reservation(resource) is None
+    assert store.expiry_deletion_reservation(resource) is None
     assert run().status == "EXECUTED"
     assert world.cloud.calls["delete"] == 1
 
@@ -428,7 +430,7 @@ def test_no_approval_is_refused_not_deleted_automatically(world, flow):
     result = run(delete_approval=None)
     assert result.status == "DENIED" and result.decision.code == "no_approval"
     assert world.cloud.calls.get("delete", 0) == 0
-    assert store.automatic_deletion_reservation(resource) is None
+    assert store.expiry_deletion_reservation(resource) is None
 
 
 def test_audit_log_write_failure_means_no_cloud_call_and_no_reservation(world, flow):
@@ -442,7 +444,7 @@ def test_audit_log_write_failure_means_no_cloud_call_and_no_reservation(world, f
     with pytest.raises(OSError, match="audit disk full"):
         run(audit=BrokenAudit(path.parent / "broken-audit.jsonl", world.clock.now))
     assert world.cloud.calls.get("delete", 0) == 0
-    assert store.automatic_deletion_reservation(resource) is None
+    assert store.expiry_deletion_reservation(resource) is None
     assert not DurableIntentLog(path).unresolved_dispatch(resource)
     assert run().status == "EXECUTED"
     assert world.cloud.calls["delete"] == 1
@@ -454,7 +456,7 @@ def test_expiry_deletion_requires_a_durable_audit_log(world, flow):
     with pytest.raises(ValueError, match="durable audit log"):
         run(audit=object())
     assert world.cloud.calls.get("delete", 0) == 0
-    assert store.automatic_deletion_reservation(resource) is None
+    assert store.expiry_deletion_reservation(resource) is None
 
 
 def test_death_between_reservation_and_intent_release_stays_on_the_safe_side(world, flow, monkeypatch):
@@ -472,8 +474,69 @@ def test_death_between_reservation_and_intent_release_stays_on_the_safe_side(wor
         context.setattr(DurableIntentLog, "release", die_before_releasing_the_intent)
         with pytest.raises(OSError, match="process died"):
             run()
-    assert store.automatic_deletion_reservation(resource) is None          # 예약은 먼저 풀렸다
+    assert store.expiry_deletion_reservation(resource) is None          # 예약은 먼저 풀렸다
     assert DurableIntentLog(path).unresolved_dispatch(resource)             # 의도는 안전 쪽으로 남았다
     again = run(delete_approval=world.approval(resource, request_id="after-the-crash"))
     assert again.status == "DENIED" and again.decision.code == "call_outcome_unknown"
     assert world.cloud.calls.get("delete", 0) == 0
+
+
+def test_refusal_keeps_the_provider_request_id_so_a_person_can_close_a_death_between_the_two_releases(
+    world, flow, monkeypatch, tmp_path,
+):
+    """#414 뒤: 확정 거부 직후 예약만 풀고 의도를 풀기 전에 죽어도, 감싸개를 거쳐 공급자 요청 ID가 의도에 남는다.
+
+    그래서 사람이 `resolve_unknown_dispatch`를 `provider_call_failed`로 써서 남은 의도를 닫을 수 있고,
+    닫은 뒤에는 새 승인이 통과한다. 닫기 전에는 새 승인이 계속 막힌다(안전한 쪽).
+    """
+    run, store, open_store, clock, resource, path = flow
+    request_id = world.approval(resource).request_id
+    sent_at = world.clock.now()
+
+    def die_before_releasing_the_intent(self, request_id):
+        raise OSError("process died")
+
+    original_delete = world.cloud.delete
+
+    def refused_by_the_service(resource_id):
+        # 호출이 닿은 순간에만 보호를 켜 서비스가 실제로 거부하게 한다(게이트는 보호 상태를 미리 보고 막는다).
+        # 가짜 공급자가 실패 호출 기록과 요청 ID를 남기고 그 ID를 예외에 싣는다.
+        world.fake.protect(resource_id, termination_protection=True)
+        try:
+            original_delete(resource_id)
+        finally:
+            world.fake.protect(resource_id, termination_protection=False)
+
+    with monkeypatch.context() as context:
+        context.setattr(world.cloud, "delete", refused_by_the_service)
+        context.setattr(DurableIntentLog, "release", die_before_releasing_the_intent)
+        with pytest.raises(OSError, match="process died"):
+            run()
+    record, = world.fake.delete_calls(resource, "instance", sent_at)
+    provider_id = record.request_id
+    assert provider_id
+
+    assert store.expiry_deletion_reservation(resource) is None            # 예약은 먼저 풀렸다
+    assert DurableIntentLog(path).entry(request_id)["provider_request_id"] == provider_id   # 요청 ID가 감싸개를 거쳐 남았다
+    assert DurableIntentLog(path).unresolved_dispatch(resource)              # 의도는 안전 쪽으로 남았다
+    blocked = run(delete_approval=world.approval(resource, request_id="after-the-crash"))
+    assert blocked.status == "DENIED" and blocked.decision.code == "call_outcome_unknown"
+
+    clock.value += timedelta(minutes=30)
+    world.clock.advance(timedelta(minutes=30))
+    before = world.cloud.calls.get("delete", 0)
+    audit_path = tmp_path / "resolve-audit.jsonl"
+    resolve_unknown_dispatch(
+        DurableIntentLog(path), request_id, cloud=world.cloud, audit=FileAuditLog(audit_path, world.clock.now),
+        resolved_by="reviewer", evidence_kind="provider_call_failed", evidence_ref=provider_id,
+        now=world.clock.now(), min_wait=timedelta(minutes=30),
+    )
+    assert world.cloud.calls.get("delete", 0) == before                      # 닫기는 클라우드를 부르지 않는다
+    assert DurableIntentLog(path).entry(request_id)["phase"] == "closed"
+    assert not DurableIntentLog(path).unresolved_dispatch(resource)
+    resolved = [e for e in FileAuditLog(audit_path, world.clock.now).entries if e["event"] == "dispatch_resolved"]
+    assert len(resolved) == 1 and resolved[0]["details"]["evidence_kind"] == "provider_call_failed"
+
+    fresh = world.approval(resource, request_id="after-the-resolution")
+    assert run(response_store=open_store(), delete_approval=fresh).status == "EXECUTED"
+    assert world.cloud.calls.get("delete", 0) == before + 1

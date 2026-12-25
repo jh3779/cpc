@@ -228,3 +228,80 @@ def test_failed_directory_sync_denies_the_call_and_keeps_a_visible_reservation(l
 
     with pytest.raises(budgets.BudgetDenied, match="^duplicate$"):
         make_budget(ledger_path, clock).reserve(request_id="uncertain", model=MODEL)
+
+
+def _dispatched(ledger_path, clock):
+    ledger = make_budget(ledger_path, clock)
+    reservation = ledger.reserve(request_id="first", model=MODEL)
+    ledger.confirm_dispatch(reservation)
+    return ledger, reservation
+
+
+def test_usage_is_recorded_only_when_the_cost_matches_the_recalculated_cost(ledger_path, clock):
+    """호출자가 넘긴 비용이 토큰 수로 다시 계산한 값과 다르면 원장에 쓰지 않는다(상한 안쪽이어도)."""
+    ledger, reservation = _dispatched(ledger_path, clock)
+    assert POLICY.cost_usd(100, 40) == Fraction(1, 50)
+    before = ledger_path.read_bytes()
+
+    # 0보다 크고 예약액(1/20) 이하라서 재계산 대조만이 이 값을 막는다.
+    with pytest.raises(budgets.BudgetDenied, match="^invalid_request$"):
+        ledger.record_usage(reservation, input_tokens=100, output_tokens=40, calculated_cost_usd=Fraction(1, 40))
+    assert ledger_path.read_bytes() == before
+
+    ledger.record_usage(reservation, input_tokens=100, output_tokens=40, calculated_cost_usd=Fraction(1, 50))
+    assert json.loads(ledger_path.read_text())["2026-12-13"]["first"] == {
+        "cost": "1/20",
+        "dispatched": True,
+        "usage": {
+            "model": MODEL,
+            "input_tokens": 100,
+            "output_tokens": 40,
+            "calculated_cost_usd": "1/50",
+            "pricing_version": "unversioned",
+        },
+    }
+
+
+def test_a_second_usage_record_for_the_same_reservation_is_refused(ledger_path, clock):
+    """같은 예약의 사용량은 한 번만 쓴다. 두 번째 기록이 첫 기록을 덮어쓰지 않는다."""
+    ledger, reservation = _dispatched(ledger_path, clock)
+    ledger.record_usage(reservation, input_tokens=100, output_tokens=40, calculated_cost_usd=Fraction(1, 50))
+    before = ledger_path.read_bytes()
+
+    # 두 번째 값도 그 자체로는 유효하다(재계산과 일치, 상한 안쪽). 중복 검사만이 이것을 막는다.
+    assert POLICY.cost_usd(50, 20) == Fraction(1, 100)
+    with pytest.raises(budgets.BudgetDenied, match="^duplicate$"):
+        ledger.record_usage(reservation, input_tokens=50, output_tokens=20, calculated_cost_usd=Fraction(1, 100))
+    assert ledger_path.read_bytes() == before
+
+
+def _ledger_with_usage_cost(calculated):
+    entry = {
+        "cost": "1/20",
+        "dispatched": True,
+        "usage": {
+            "model": MODEL,
+            "input_tokens": 1,
+            "output_tokens": 0,
+            "calculated_cost_usd": calculated,
+            "pricing_version": "unversioned",
+        },
+    }
+    return json.dumps({"2026-12-13": {"old": entry}}).encode()
+
+
+def test_a_stored_usage_cost_above_its_reservation_is_refused_on_read(ledger_path, clock):
+    """원장에 적힌 사용 비용이 그 예약액보다 크면 원장을 믿지 않고 새 예약을 거절한다(원장은 그대로 둔다)."""
+    contents = _ledger_with_usage_cost("1/10")
+    ledger_path.write_bytes(contents)
+    with pytest.raises(budgets.BudgetDenied, match="^ledger_unavailable$"):
+        make_budget(ledger_path, clock).reserve(request_id="first", model=MODEL)
+    assert ledger_path.read_bytes() == contents
+
+
+def test_a_stored_usage_cost_equal_to_its_reservation_is_accepted_on_read(ledger_path, clock):
+    """상한은 예약액과 같을 때까지 허용한다(경계)."""
+    ledger_path.write_bytes(_ledger_with_usage_cost("1/20"))
+    reservation = make_budget(ledger_path, clock).reserve(request_id="first", model=MODEL)
+    assert reservation.maximum_cost_usd == Fraction(1, 20)
+
