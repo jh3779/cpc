@@ -211,3 +211,24 @@ def test_an_attach_record_whose_volume_cannot_be_read_is_unknown_not_unrelated(m
     monkeypatch.setattr(moto.cloud.ct, "lookup_events", lambda **kw: {"Events": [rec] if kw["LookupAttributes"][0]["AttributeValue"] == "AttachVolume" else []})
     with pytest.raises(CloudUnavailable):
         moto.cloud.attach_events("vol-mine", now - timedelta(days=1))
+
+
+@pytest.mark.parametrize("missing", ["unit", "period", "null"])
+def test_missing_wire_retention_is_unknown(moto, monkeypatch, missing):
+    rbin = FakeRbin([VOLUME_RULE])
+    listing = rbin.list_rules
+
+    def without_unit(**kw):
+        response = listing(**kw)
+        for entry in response["Rules"]:
+            if missing == "unit":
+                entry["RetentionPeriod"].pop("RetentionPeriodUnit")
+            elif missing == "period":
+                entry.pop("RetentionPeriod")
+            else:
+                entry["RetentionPeriod"] = None
+        return response
+
+    monkeypatch.setattr(rbin, "list_rules", without_unit)
+    monkeypatch.setattr(moto.cloud, "rbin", rbin)
+    assert recycle_bin_hold(moto.cloud, [vol()]) == "recycle_bin_unknown"
