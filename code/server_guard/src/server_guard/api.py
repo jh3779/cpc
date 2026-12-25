@@ -1639,3 +1639,15 @@ def ops_retention(plan_id: str, req: OpsActionIn, request: Request) -> OpsAction
     """로그 그룹 하나의 보존 기간 설정(되돌릴 수 없음). 대상은 이 계획의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」이면서 지금 보존 기간이 없는 것뿐이고,
     승인 → 실행기(쓰기 직전 재확인 → 의도 선점 → 한 번 쓰기 → 다시 읽기 → 감사)를 거친다. 무응답 자동 실행은 없다."""
     return _ops_run(request, plan_id, req, BACKEND.ops_retention)
+
+
+# ---- 기관 소속을 거치는 읽기 조회(설정했을 때만, `org_access` 머리글) ----
+def _org_plan_rows(plan_id: str) -> list[dict[str, str]]:
+    assert BACKEND.cleanup is not None
+    return [{"id": it.resource_id, "kind": it.kind, "action": it.action, "label": it.label} for it in BACKEND.cleanup.session(plan_id).items]
+
+
+if os.environ.get("SERVER_GUARD_ORG_DB", "").strip():                      # boto3가 없는 설치는 이 모듈을 읽지 않는다
+    from .org_access import install as _install_org_access
+
+    _install_org_access(app, auth=AUTH, mode=BACKEND.mode, rows_for=_org_plan_rows)

@@ -36,6 +36,7 @@
 | `l2_compare.py` | **도구 비교 시험 하네스(D-081, 실제 AWS 실행 ✅ 네 단계 실행(`backup_restore` 2회, 나머지 1회 — `explorer`는 측정 결함을 고쳐 다시 잰 값) — 소유자 개인 계정 시드니 2026-12-03(목), 결과는 계획 문서 9절, 실행 보고서 정제본 `evidence/measurements/tool-compare-20261203/`(#205) — 「AWS 도구보다 빠르다·낫다」로 말하지 않음, 청구액 ⬜. 팀 계정 추가 실측 ✅ 2026-12-03(목) 20:32~21:09(시작 5/5 사용, 정상·복원 대기 중 중단·시간 상한, 결과는 계획 10-5, 정제 기록 `evidence/measurements/tool-compare-team-20261203/`), 시험 뒤 정리 ⬜ — D-086 초안, `--account team`)**: Resource Explorer·CloudFormation 삭제·AWS Backup 복원·CloudWatch 알람 중지를 우리 구현과 **같은 시나리오·같은 지표**로 잰다. 기본은 드라이런(계획·예상 비용만 출력), 실제 실행은 소유자가 `--approve`·MFA·단계별 y/N으로 직접 한다. **비교용 역할(`sg-compare-test`)·별도 승인 표시**(`aws_session`)로만 실행하고 단계가 선언한 API 호출만 허용한다(`ActionGuard`). 정책 `IAM정책-비교시험-v01.json`·설정 스택 `CFN템플릿-비교시험-v01.json`, 계획 [도구 비교 시험 계획](../../docs/06_qa-release/도구-비교-시험-계획-20261203.md). 시험은 `tests/` 아래 l2_compare·compare_policy·aws_session_compare 3개 파일(AWS 호출 없음). **템플릿**: 개인 계정은 `CFN템플릿-비교시험-v01.json`, 팀(공유) 계정은 `CFN템플릿-비교시험-팀-v01.json` — **팀 계정에 개인용 템플릿을 쓰지 않는다**(태그 조건 없는 복구 지점 삭제·인덱스 삭제 권한이 열린다). 팀 실행은 승인 파일과 실행 원장(시작 5회 상한, AWS 호출은 보내기 전에 한 줄씩 기록)이 필요하다(계획 10절) |
 | `backup.py` · `gate.py` | 백업 검증기와 **삭제 게이트**(7-2절 판정표, 승인 바인딩 포함) |
 | `org_read_guard.py` | 기관 조회 전후의 회원·연결 세대와 읽기 세션을 대조하는 함수. 실제 연결과 권한 원본은 별도 |
+| `org_access.py` | 기관 소속·연결 세대를 대조하는 읽기 조회 라우트(`org_read_guard`·`admin_recovery` 연결)와 임시 SQLite 원본. `SERVER_GUARD_ORG_DB`가 있고 로그인을 켠 engine 모드일 때만 |
 | `ownership.py` | **삭제 게이트의 소유자 대조 정책**(WBS 3.3, 모의까지): `gate.evaluate_delete(..., ownership=OwnershipPolicy(...))`가 승인·범위·태그 지문 검사 뒤에 부른다. 다른 계정이면서 두 팀이 모두 확인되고 서로 다르면 거부(`owner_mismatch`), 팀을 모르면 보류(`owner_team_unknown`), 요청자·만든 사람을 모르거나 기록을 읽지 못해도 보류. `owner_of`는 계획을 만든 사람을 돌려준다(지금 `plan_owners`는 로그인 계정만 기록하고 만들 당시의 팀 저장·조회는 호출자 연결과 함께 구현 ⬜). 자원을 가진 사람(A)이 다르면 그 필드도 나중에 더한다 ⬜. **넘기지 않으면 검사하지 않고(기본 꺼짐) 요청자 신원을 채워 넘기는 호출자 연결은 아직 없다** ⬜ |
 | `stop_proof.py` | **서버의 백업이 멈춘 뒤에 뜬 것인지 증명**(D-099 ④): CPC가 스냅샷을 뜨기 직전에 붙인 태그(원본 서버·마지막 기동 시각)와 마지막 기동 뒤의 `StopInstances` 기록(CloudTrail)을 **둘 다** 요구한다. 읽지 못하면 보류. 서버 안에서 끈 경우·90일보다 오래전에 멈춘 서버는 기록이 없어 보류되고, 실제 AWS의 현재 정리 정책은 증명 태그와 서버 삭제를 허용하지 않는다(새 정책 필요, 실제 AWS ⬜) |
 | `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 운영 DB 연결 전 |
@@ -186,13 +187,6 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 - **정책도 리전별이다**: 정리용 v01~v04·v03-r1 파일의 자원 ARN은 `ap-northeast-2`로 쓰여 있어 시드니에서는 리전 코드를 바꾼 판을 붙인다 — v03 시드니 판은 팀 시험 계정 적용본을 [`IAM정책-v03-시드니.json`](../../docs/02_technical-design/policies/IAM정책-v03-시드니.json)으로 넣었고(서울 판과의 차이는 리전 코드와 `rbin:ListRules` 읽기 문장 1개, 2026-12-04(금) 00:26 KST 적용 상태 확인 — [확인 기록](../../docs/02_technical-design/정리용-정책-v03-시드니-적용확인-20261204.md), 실제 권한 동작 시험 ⬜), v04 시드니 판은 소유자 개인 계정에 적용됐지만(D-084) 저장소에는 서울 원본만 있다(`l2_start_policy_check`의 `V04_SHA256`). 시작용(v01~v03·CFN 템플릿)과 비교 시험 정책·템플릿은 처음부터 `ap-southeast-2`다.
 - 암호화된 볼륨의 스냅샷·복원 권한: 2026-11-26(목) 통합 흐름 1회에서 복원 검사 통과를 확인했다(얕은 검증). 스냅샷·복원 볼륨의 **암호화 속성 자체는 조회하지 않았다(⬜)**. 통합 흐름이 남긴 스냅샷은 정책상 지울 수 없어 계정 관리자가 삭제해야 하며, 삭제 확인은 `l2_survey`의 스냅샷 개수로 한다.
 
-**작업 프로세스 공용 세션 회수·한도(선택, 로그인을 켠 서버)** — `SERVER_GUARD_SESSION_GUARD_DB=/경로/guard.db`와 `SERVER_GUARD_WEB_LIMITS`를 함께 준다. 같은 컴퓨터의 작업 프로세스들이 이 파일을 함께 쓴다(여러 컴퓨터는 지원하지 않는다). 세션 최대 수명은 `SERVER_GUARD_SESSION_MAX_SECONDS`(기본 12시간)이며 지나면 401로 다시 로그인하게 하고, 로그인 상태 조회(`/api/auth/me`)도 로그인하지 않은 것으로 답한다. 켜기 전에 만든 세션은 다시 로그인해야 한다. `revoke`는 그 회원의 진행 중인 요청이 끝난 뒤에 완료된다(긴 조치가 돌고 있으면 그동안 기다린다). 완료 뒤에는 회수 전 세션으로 시작되는 외부 호출·상태 변경이 없고, 그 세션의 다음 요청은 401이다(처리 중이던 응답은 본문 없는 403). 조치가 10분 안에 끝나지 않으면 종료 코드 3으로 알린다(세션은 이미 회수됐고, 같은 명령을 다시 실행하면 이어서 기다린다). 요청 본문은 60초, 응답 전송은 30초 안에 끝나야 하고, 분류 한도가 없는 경로의 본문 상한은 1 MiB다.
-
-```bash
-python -m server_guard.web_session_guard revoke --member <GitHub 숫자 ID>   # 서버와 같은 로그인 환경 변수가 필요하다
-python -m server_guard.web_session_guard clear-slots                        # 서버를 모두 멈춘 뒤에만
-```
-
 **공용 선점(중복 삭제 방지, 선택)** — 웹 정리와 명령줄·MCP가 같은 DB, 배포 범위와 원장 머리를 사용하면 하나의 자원을 한 번만 선점한다. 설정하지 않으면 기존 동작을 유지한다. 명령줄·MCP에 일부 항목만 설정하면 실행을 거절한다.
 
 - 공용 선점을 쓰는 승인 삭제는 선점 후에 확정 표와 승인 시각, 대상, 백업을 다시 대조한다. 실행 시계(`dispatch_now`)가 없으면 보류한다. 이미 결과 불명인 점유는 재시작해도 자동으로 풀지 않는다.
@@ -225,6 +219,31 @@ guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY
 ```
 
 복구 전환 순서: ① `freeze --generation G --tail T` ② 실행 중인 서버를 모두 멈추고 `status`의 처리 중 행마다 종료를 확인해 `confirm-stopped --claim <ID>` ③ DB를 되돌렸다면 원장 머리 파일을 새 세대로 바꾼 뒤 `restore`. 동결 전이거나 처리 중 행이 남아 있으면 `restore`가 거부한다. 원장에서 시작·불명·완료인 자원은 다시 열기 **전에** 점유한다. 선점 저장에 실패하면 클라우드를 부르지 않고, 저장 결과를 알 수 없으면 그 서버 프로세스는 다시 켤 때까지 삭제하지 않는다. 결과를 모르는 호출의 점유를 푸는 명령은 없다.
+
+**기관 조회(임시 원본, 선택)** — `SERVER_GUARD_ORG_DB`를 주면 로그인을 켠 **engine 모드** 서버에 읽기 라우트 둘이 생긴다. 회원 서버(3.1·3.3)가 생기면 `org_access.OrgStore`를 그 원본으로 바꾼다. STS는 가상이라 AWS를 부르지 않는다. 파일 잠금을 쓰므로 **Linux·macOS에서만** 켤 수 있다(Windows에서는 설정을 주면 이유를 말하고 시작하지 않는다). 기관 저장소는 로그인 저장소(`SERVER_GUARD_WEB_DB`)와 **다른 파일**이어야 한다 — 같은 파일(다른 이름·링크 포함)이면 시작하지 않는다(조회 중 로그인 재확인의 쓰기가 조회의 읽기 잠금에 막힌다).
+
+| 요청 | 뜻 |
+|---|---|
+| `GET /api/org/plans/{plan_id}` | 그 계획의 기관에 속한 회원에게만 정리 계획 행을 답한다. 조회 중 회수·연결 해제·세션 만료면 403, 남의 기관·없는 계획은 404 |
+| `GET /api/org/{org}/teams/{team}/admin` | 권한 원본(`set-admin-head`) 대조를 통과하고, 지금도 같은 소속 세대의 관리자 역할인 사람에게만 200 |
+
+```bash
+export SERVER_GUARD_ORG_DB=/경로/org.db SERVER_GUARD_ORG_EXTERNAL_ID=<16자 이상>
+python -m server_guard.org_access init
+python -m server_guard.org_access connect --org <기관 ID> --account <ACCT> --tag-prefix cpc- --template org-setup-v02 --region ap-northeast-2
+python -m server_guard.org_access add-plan --org <기관 ID> --plan <계획 ID>
+python -m server_guard.org_access add-member --org <기관 ID> --member <GitHub 숫자 ID>
+python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitHub 숫자 ID>   # 바로 반영
+```
+
+회수·연결 변경·관리자 원본 변경 명령은 내보내는 중인 기관 응답이 끝난 뒤에 반영된다(30초 안에 안 끝나면 실패한다). 저장소 옆의 `.gate`·`.readers` 파일이 그 잠금이라 같은 컴퓨터의 프로세스만 지원하고, 응답 전송은 10초 상한이다.
+
+**작업 프로세스 공용 세션 회수·한도(선택, 로그인을 켠 서버)** — `SERVER_GUARD_SESSION_GUARD_DB=/경로/guard.db`와 `SERVER_GUARD_WEB_LIMITS`를 함께 준다. 같은 컴퓨터의 작업 프로세스들이 이 파일을 함께 쓴다(여러 컴퓨터는 지원하지 않는다). 세션 최대 수명은 `SERVER_GUARD_SESSION_MAX_SECONDS`(기본 12시간)이며 지나면 401로 다시 로그인하게 하고, 로그인 상태 조회(`/api/auth/me`)도 로그인하지 않은 것으로 답한다. 켜기 전에 만든 세션은 다시 로그인해야 한다. `revoke`는 그 회원의 진행 중인 요청이 끝난 뒤에 완료된다(긴 조치가 돌고 있으면 그동안 기다린다). 완료 뒤에는 회수 전 세션으로 시작되는 외부 호출·상태 변경이 없고, 그 세션의 다음 요청은 401이다(처리 중이던 응답은 본문 없는 403). 조치가 10분 안에 끝나지 않으면 종료 코드 3으로 알린다(세션은 이미 회수됐고, 같은 명령을 다시 실행하면 이어서 기다린다). 요청 본문은 60초, 응답 전송은 30초 안에 끝나야 하고, 분류 한도가 없는 경로의 본문 상한은 1 MiB다.
+
+```bash
+python -m server_guard.web_session_guard revoke --member <GitHub 숫자 ID>   # 서버와 같은 로그인 환경 변수가 필요하다
+python -m server_guard.web_session_guard clear-slots                        # 서버를 모두 멈춘 뒤에만
+```
 
 ## 시나리오 커버리지 (기획서 6절)
 
