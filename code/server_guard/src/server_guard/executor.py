@@ -1363,3 +1363,18 @@ def _power_state(cloud: Any, instance_id: str, plan_id: str | None) -> str:
     if plan_id is not None and not _power_target_matches(resource, ("env", "test"), plan_id):
         raise AccessDenied("out_of_scope")
     return resource.state
+
+
+def rollback_targets_match(cloud: Any, permit: Permit, plan_id: str, selected: tuple[str, ...]) -> bool:
+    """1-c의 실행 직전 읽기 검사. 검토 표 자체에는 삭제 실행 권한이 없다."""
+    if (permit.kind is not PermitKind.ROLLBACK_REVIEW or permit.action != "delete"
+            or permit.bound["plan_id"] != plan_id or sorted(selected) != sorted(permit.resource_ids)):
+        return False
+    try:
+        for rid in selected:
+            resource = cloud.get(rid)
+            if resource.id != rid or not resource.tags or resource.tags.get("provision-id") != plan_id:
+                return False
+    except CloudError:
+        return False
+    return True
