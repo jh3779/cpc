@@ -105,7 +105,7 @@ def _usage(calls: int, unmeasured: bool, file_calls: int, rejected: int) -> dict
     # 사용량을 모르는 호출이 있으면 합계는 0이 아니라 null이다(#459).
     total = (lambda each: None) if unmeasured else (lambda each: each * calls)
     return {"calls": calls, "input_tokens": total(1000), "output_tokens": total(100), "cost_usd": total(0.001),
-            "unmeasured_calls": 1 if unmeasured else 0, "tool_calls": file_calls, "tool_calls_rejected": rejected}
+            "unmeasured_calls": 1 if unmeasured else 0, "unreadable_audit_lines": 0, "tool_calls": file_calls, "tool_calls_rejected": rejected}
 
 
 def _llm_call(role: str | None, lost: str | None) -> dict[str, Any]:

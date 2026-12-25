@@ -78,3 +78,9 @@ def test_audit_failure_is_reported_with_the_call_unmeasured():
     assert [error["code"] for error in got["errors"]] == ["audit_failed"]
     assert got["llm_calls"][-1]["status"] == "unknown"
     assert got["usage"]["unmeasured_calls"] == 1
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_unreadable_audit_lines_are_reported_separately(scenario):
+    # 깨진 줄은 역할의 호출 수에 섞지 않고 따로 돌려준다. 모의 응답에는 깨진 줄이 없다.
+    assert mock_run_agent("build_run", scenario)["usage"]["unreadable_audit_lines"] == 0
