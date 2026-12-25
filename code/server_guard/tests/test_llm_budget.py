@@ -187,3 +187,47 @@ def test_output_token_limit_is_sent_with_every_request(server):
 def test_output_token_limit_must_be_a_positive_integer(value):
     with pytest.raises(ValueError):
         llm_arm.Chat("k", "m", max_output_tokens=value)
+
+
+@pytest.mark.parametrize("reply, usage", [(answer(content="not json"), USAGE), (http_error(503), None)])
+def test_audit_line_is_kept_even_if_the_budget_cannot_record(server, tmp_path, reply, usage):
+    class Broken(FakeBudget):
+        def record(self, usage):
+            super().record(usage)
+            raise OSError("budget")
+    log, budget = tmp_path / "a.jsonl", Broken()
+    server.replies = [reply, answer()]
+    with pytest.raises(OSError, match="budget") as error:
+        llm_arm.Chat("k", "m", audit_path=str(log), budget=budget).json_call("p")
+    assert [line["status"] for line in lines(log)] == ["reserved", "error"] and lines(log)[1].get("usage") == usage
+    assert len(server.sent) == 1 and budget.recorded == [usage]      # 더 보내지 않는다
+    assert error.value.__context__ is not None                       # 원래 요청 오류도 함께 보인다
+
+
+def test_budget_is_recorded_even_if_the_audit_step_is_interrupted(server, monkeypatch):
+    def interrupted(*a):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(llm_arm.Chat, "_finish_error", interrupted)
+    server.replies = [answer(content="not json")]
+    budget = FakeBudget()
+    with pytest.raises(KeyboardInterrupt):
+        llm_arm.Chat("k", "m", budget=budget).json_call("p")
+    assert budget.recorded == [USAGE]
+
+
+def test_usage_is_kept_when_the_user_stops_after_the_response(server, monkeypatch, tmp_path):
+    real = json.loads
+
+    def stop(text, **kwargs):
+        if text == '{"ok": true}':                                   # 응답 본문은 읽었고 모델 답을 읽는 순간
+            raise KeyboardInterrupt
+        return real(text, **kwargs)
+    log, budget = tmp_path / "a.jsonl", FakeBudget()
+    server.replies = [answer()]
+    chat = llm_arm.Chat("k", "m", audit_path=str(log), budget=budget)
+    with monkeypatch.context() as m:
+        m.setattr(llm_arm.json, "loads", stop)
+        with pytest.raises(KeyboardInterrupt):
+            chat.json_call("p")
+    assert budget.recorded == [USAGE]
+    assert (lines(log)[1]["billed"], lines(log)[1]["usage"]) == (True, USAGE)

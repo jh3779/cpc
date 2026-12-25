@@ -262,17 +262,21 @@ class Chat:
             try:
                 out, usage = self._call(prompt, cid)
             except _Uncertain as exc:
-                self._spend(None)
-                self._finish_error(cid, sha, None, exc, exc)
+                try:
+                    self._finish_error(cid, sha, None, exc, exc)
+                finally:
+                    self._spend(None)
                 if exc.code in _RETRY_CODES and attempt < 3:
                     time.sleep(2 ** attempt)
                     continue
                 raise SystemExit(str(exc)) from None
             except BaseException as exc:
-                self._spend(exc.usage or None if isinstance(exc, _Billed) else None)
                 billed: bool | None = True if isinstance(exc, _Billed) else False if isinstance(exc, _Rejected) else None
                 err = exc.args[0] if billed else exc
-                self._finish_error(cid, sha, billed, err, exc)
+                try:                                             # 예산 기록이 실패해도 과금된 요청의 감사 줄은 남게 감사 기록을 먼저 쓴다
+                    self._finish_error(cid, sha, billed, err, exc)
+                finally:
+                    self._spend(exc.usage or None if isinstance(exc, _Billed) else None)
                 if billed:
                     raise err from None
                 raise
@@ -297,20 +301,17 @@ class Chat:
             if 400 <= e.code < 500 and e.code not in (408, 429):        # 확실한 거절(4xx, 408·429 제외)만 예약을 돌려준다
                 raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
             raise _Uncertain(e.code, repr(e.read()[:200]))               # 그 밖(408·429·5xx·3xx 등)은 처리 여부를 알 수 없다 — 다시 시도는 _RETRY_CODES만
-        try:
+        try:                                                     # 응답은 받았다(과금) — 여기서부터는 해석·기록 실패나 사용자의 중단에도 받은 사용량을 들고 가고 상한에서 돌려주지 않는다
             content = data["choices"][0]["message"]["content"]
             out = json.loads(content)
-        except Exception as e:
-            raise _Billed(e, data.get("usage") if isinstance(data, dict) else None, data.get("model") if isinstance(data, dict) else None)
-        entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
-                 "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                 "model_actual": data.get("model"), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
-        self.calls += 1
-        self.record.append(entry)
-        try:
+            entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
+                     "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
+                     "model_actual": data.get("model"), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
+            self.calls += 1
+            self.record.append(entry)
             _append_audit(self.audit_path, {"status": "ok", "call_id": cid, **entry})
-        except BaseException as e:                               # 응답은 받았다(과금) — 기록 실패여도 상한에서 돌려주지 않는다
-            raise _Billed(e, data.get("usage"), data.get("model")) from None
+        except BaseException as e:
+            raise _Billed(e, data.get("usage") if isinstance(data, dict) else None, data.get("model") if isinstance(data, dict) else None) from None
         return out, data.get("usage")
 
 
