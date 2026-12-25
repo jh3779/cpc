@@ -62,8 +62,8 @@ class IntentLog:
         """되돌림 표시를 본 복구가 다음 시도의 의도를 지우지 않도록 표시→해제→되돌림을 직렬화한다."""
         return self._retry_lock
 
-    def record(self, request_id: str, action: str, resource_id: str) -> None:
-        self.entries.append({"request_id": request_id, "action": action, "resource_id": resource_id, "phase": "intent"})
+    def record(self, request_id: str, action: str, resource_id: str, *, track_creation: bool = False) -> None:
+        self.entries.append(dict(request_id=request_id, action=action, resource_id=resource_id, phase="intent", **({"dispatching": "not_started"} if track_creation else {})))
 
     def done(self, request_id: str) -> None:
         for e in self.entries:
@@ -293,10 +293,10 @@ class DurableIntentLog(IntentLog):
                 pass
             raise
 
-    def record(self, request_id: str, action: str, resource_id: str) -> None:
+    def record(self, request_id: str, action: str, resource_id: str, *, track_creation: bool = False) -> None:
         with self._locked(True):
             self._load()                                                        # 다른 객체가 쓴 최신 내용 위에서 바꾼다
-            super().record(request_id, action, resource_id)
+            super().record(request_id, action, resource_id, track_creation=track_creation)
             self._write()
 
     def done(self, request_id: str) -> None:
