@@ -42,6 +42,19 @@ def _name(value: Any) -> bool:
     return isinstance(value, str) and _NAME.fullmatch(value) is not None and not SECRET_VALUE.search(value)
 
 
+# 값을 받지 않는 Gradle 플래그. 이 밖의 플래그 바로 뒤 토큰은 그 플래그의 값일 수 있어 태스크 이름으로 보지 않는다(`-x`의 값은 태스크 이름).
+_GRADLE_SWITCHES = frozenset({
+    "-x", "-q", "-w", "-i", "-d", "-s", "-S", "-a", "-m", "-t", "--quiet", "--warn", "--info", "--debug", "--stacktrace",
+    "--full-stacktrace", "--daemon", "--no-daemon", "--parallel", "--no-parallel", "--offline", "--refresh-dependencies",
+    "--continue", "--build-cache", "--no-build-cache", "--configuration-cache", "--no-configuration-cache", "--scan",
+    "--no-scan", "--rerun-tasks", "--profile", "--dry-run"})
+
+
+def _gradle_task(tokens: list[str], i: int) -> bool:
+    previous = tokens[i - 1]
+    return bool(":" in tokens[i] and _TASK_NAME.fullmatch(tokens[i])) and (not previous.startswith("-") or previous in _GRADLE_SWITCHES)
+
+
 def _without_names(tokens: list[str]) -> list[str]:
     """npm·pnpm·yarn의 스크립트 이름과 Gradle 태스크 이름을 중립 낱말로 바꾼 사본.
 
@@ -51,7 +64,7 @@ def _without_names(tokens: list[str]) -> list[str]:
     head = tokens[0].rsplit("/", 1)[-1] if tokens else ""
     gradle = head in ("gradle", "gradlew")
     if gradle:
-        first = next((i for i, token in enumerate(tokens) if i and ":" in token and _TASK_NAME.fullmatch(token)), None)
+        first = next((i for i in range(1, len(tokens)) if _gradle_task(tokens, i)), None)
     elif head in ("npm", "pnpm", "yarn") and "run" in tokens[1:]:
         first = tokens.index("run", 1) + 1
     else:
@@ -60,7 +73,7 @@ def _without_names(tokens: list[str]) -> list[str]:
         return tokens
     names = [first]
     for i in range(first + 1, len(tokens)):
-        if gradle and ":" in tokens[i] and _TASK_NAME.fullmatch(tokens[i]):
+        if gradle and _gradle_task(tokens, i):
             names.append(i)
         elif not (_BARE_FLAG.fullmatch(tokens[i]) or gradle and (tokens[i] == "-x"                         # `-x` 뒤는 뺄 태스크 이름만
                                                               or tokens[i - 1] == "-x" and _TASK_NAME.fullmatch(tokens[i]))):

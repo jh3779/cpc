@@ -91,6 +91,7 @@ def test_an_ordinary_build_command_is_kept(tmp_path, value):
     "npm run build:auth", "npm run build:token", "pnpm run auth:build", "yarn build:oauth", "yarn run build:author",
     "npm --prefix web run build:auth", "npm run build:auth -- --prod", "./gradlew :auth-service:bootJar",
     "gradle :auth:compileJava :auth:bootJar", "./gradlew :auth:bootJar -x test",
+    "./gradlew --no-daemon :auth:bootJar", "gradle -q :auth:bootJar --stacktrace :token:test",
 ])
 def test_a_script_or_task_name_that_mentions_secrets_is_kept(tmp_path, value):
     """`build:auth`의 `auth`는 스크립트 이름이지 비밀값이 아니다."""
@@ -105,6 +106,8 @@ def test_a_script_or_task_name_that_mentions_secrets_is_kept(tmp_path, value):
     "npm run token=Zq9xV2mN7rT4", "gradle -Pauth.password=Zq9xV2mN7rT4 :auth:bootJar",
     "yarn config set npmAuthToken:Zq9xV2mN7rT4", "echo build:token:Zq9xV2mN7rT4",
     "./gradlew :token:set -x -pZq9xV2mN7rT4", "gradle token:set -x --value=Zq9xV2mN7rT4",
+    "./gradlew build:auth --args token:Zq9xV2mN7rT4", "./gradlew --args token:Zq9xV2mN7rT4",
+    "gradle -p token:Zq9xV2mN7rT4 build", "gradle :auth:bootRun --project-prop token:Zq9xV2mN7rT4",
 ])
 def test_a_value_next_to_a_secret_name_is_still_dropped(tmp_path, value):
     result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
