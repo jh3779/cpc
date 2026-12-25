@@ -141,7 +141,7 @@
 cd code/server_guard
 uv sync && source .venv/bin/activate                      # 기준(D-075): .python-version(3.12)·uv.lock 그대로 .venv를 만든다(시험 도구·API 서버 포함). SDK 경로 시험까지는 uv sync --group sdk. .venv는 추적하지 않는다
 # uv 없이(pip): python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt   # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패), fastapi 0.120.1·uvicorn 0.38.0·python-multipart 0.0.34·httpx 0.28.1(프론트엔드용 api.py에 필요, 없으면 test_api.py를 건너뛰고 의존성 일치 시험 1건이 실패한다) — 고정 버전은 pyproject.toml과 같다(tests/test_dependency_pins.py)
-PYTHONPATH=src python -m pytest                           # 기대: 8,182 통과, 242 건너뜀, 2 예상 실패(2026-12-26 01:06 KST, macOS·Python 3.12.14·sqlite 3.53.1·기본 uv 잠금 환경(`uv sync --frozen`, sdk 묶음 없음)·scripts/local_ci.sh @ `499c66ddfe8b33634d37188e0fcdaa670b5fedac` — `main` `8efec0be` 위에 서버 종단 시험(#482)를 더한 트리, 23 warnings, 종료 코드 0. 이전 정본: 7,797 통과, 156 건너뜀, 2 예상 실패(2026-12-25 22:04 KST, `aa66f211`, 같은 환경))
+PYTHONPATH=src python -m pytest                           # 기대: 8,203 통과, 242 건너뜀, 2 예상 실패(2026-12-26 01:30 KST, macOS·Python 3.12.14·sqlite 3.53.1·기본 uv 잠금 환경(`uv sync --frozen`, sdk 묶음 없음)·scripts/local_ci.sh @ `6bc4703cb016698429677c48964b3a6678eada55` — `main` `a12b5c05` 위에 NCP 스냅샷 저널의 거절된 요청 재선점 시험 21건(#506)을 더한 트리, 23 warnings, 종료 코드 0. 이전 정본: 8,182 통과, 242 건너뜀, 2 예상 실패(2026-12-26 01:06 KST, `499c66dd`, 같은 환경))
 
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 # 프론트엔드용 API 서버 실행: PYTHONPATH=src uvicorn server_guard.api:app --reload --port 8000 (127.0.0.1·localhost 외 Host는 403으로 거부됨)
