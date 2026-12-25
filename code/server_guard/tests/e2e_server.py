@@ -108,7 +108,10 @@ def _answer_then_change(self, request_id):
         for session in SESSIONS.values():
             if session.channel is self:
                 if arm.read_text() == "expire":
-                    session.pipeline.clock.advance(timedelta(days=3))
+                    # 볼륨 삭제 승인에만 건다. 앞선 승인(서버 중지 등)에서 시간을 넘기면 흐름이 볼륨 승인까지
+                    # 가지 않아(볼륨에 대한 판정 기록 없음) 이 시험이 보려는 「승인 만료」 판정이 생기지 않는다.
+                    if str(self._rid[request_id]).startswith("vol-"):
+                        session.pipeline.clock.advance(timedelta(days=3))
                     continue
                 target = session.cloud._inner._resources[self._rid[request_id]]
                 if arm.read_text() == "attach" and hasattr(target, "attached_to"):
