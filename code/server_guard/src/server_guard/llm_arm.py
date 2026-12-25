@@ -310,8 +310,10 @@ class Chat:
             try:
                 out, usage = self._call(prompt, sha, body, read, cid)
             except _Uncertain as exc:
-                self._spend(None)
-                failed = self._finish_error(cid, sha, None, exc, exc)
+                try:
+                    failed = self._finish_error(cid, sha, None, exc, exc)
+                finally:
+                    self._spend(None)
                 if strict and failed:
                     raise AuditFailed(f"감사 기록에 오류 줄을 쓰지 못해 멈춥니다: {failed}") from exc
                 if exc.code in _RETRY_CODES and attempt < 3:
@@ -319,13 +321,14 @@ class Chat:
                     continue
                 raise SystemExit(str(exc)) from None
             except BaseException as exc:
-                self._spend(exc.usage or None if isinstance(exc, _Billed) else None)
                 billed: bool | None = True if isinstance(exc, _Billed) else False if isinstance(exc, _Rejected) else None
                 err = exc.args[0] if billed else exc
-                failed = self._finish_error(cid, sha, billed, err, exc)
-                if strict and isinstance(err, (Exception, SystemExit)):
-                    if isinstance(exc, _AuditLost) or failed:
-                        raise AuditFailed(f"응답 뒤 감사 기록을 쓰지 못해 멈춥니다: {failed or err}") from err
+                try:                                             # 예산 기록이 실패해도 과금된 요청의 감사 줄은 남게 감사 기록을 먼저 쓴다
+                    failed = self._finish_error(cid, sha, billed, err, exc)
+                finally:
+                    self._spend(exc.usage or None if isinstance(exc, _Billed) else None)
+                if strict and isinstance(err, (Exception, SystemExit)) and (failed or isinstance(exc, _AuditLost)):
+                    raise AuditFailed(f"응답 뒤 감사 기록을 쓰지 못해 멈춥니다: {failed or err}") from err
                 if billed:
                     raise err from None
                 raise
@@ -349,19 +352,18 @@ class Chat:
             if 400 <= e.code < 500 and e.code not in (408, 429):        # 확실한 거절(4xx, 408·429 제외)만 예약을 돌려준다
                 raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
             raise _Uncertain(e.code, repr(e.read()[:200]))               # 그 밖(408·429·5xx·3xx 등)은 처리 여부를 알 수 없다 — 다시 시도는 _RETRY_CODES만
-        try:
+        kind = _Billed
+        try:                                                     # 응답은 받았다(과금) — 여기서부터는 해석·기록 실패나 사용자의 중단에도 받은 사용량을 들고 가고 상한에서 돌려주지 않는다
             out = read(data["choices"][0]["message"])
-        except Exception as e:
-            raise _Billed(e, data.get("usage") if isinstance(data, dict) else None, data.get("model") if isinstance(data, dict) else None)
-        entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
-                 "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
-                 "model_actual": data.get("model"), "prompt_sha256": sha}
-        self.calls += 1
-        self.record.append(entry)
-        try:
+            entry = {"prompt": prompt, "output": out, "usage": data.get("usage", {}),
+                     "ts": datetime.now(timezone.utc).isoformat(), "model_requested": self.model,
+                     "model_actual": data.get("model"), "prompt_sha256": sha}
+            self.calls += 1
+            self.record.append(entry)
+            kind = _AuditLost
             _append_audit(self.audit_path, {"status": "ok", "call_id": cid, **entry})
-        except BaseException as e:                               # 응답은 받았다(과금) — 기록 실패여도 상한에서 돌려주지 않는다
-            raise _AuditLost(e, data.get("usage"), data.get("model")) from None
+        except BaseException as e:
+            raise kind(e, data.get("usage") if isinstance(data, dict) else None, data.get("model") if isinstance(data, dict) else None) from None
         return out, data.get("usage")
 
 
