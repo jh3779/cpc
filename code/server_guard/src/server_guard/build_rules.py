@@ -487,7 +487,8 @@ def _runs_source(root: Path, argv: list[str]) -> bool:
         return False
     try:                                                        # 저장소에 없으면 빌드가 만드는 파일일 수 있다
         info = (root / path).lstat()
-        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and (root / path).resolve().is_relative_to(root)
+        # 풀어 본 경로가 적힌 경로와 다르면 중간 폴더나 파일이 링크다(`root`는 이미 풀어 둔 경로)
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and (root / path).resolve() == root / path
     except (OSError, ValueError):                               # 운영체제가 열 수 없는 이름도 없는 파일로 본다
         return False
 

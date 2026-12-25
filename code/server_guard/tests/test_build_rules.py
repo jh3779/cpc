@@ -313,6 +313,16 @@ def test_a_linked_source_file_is_not_run_directly(tmp_path):
     assert detect_build(root)["fields"]["build_command"]["status"] == "unknown"
 
 
+@pytest.mark.parametrize("folder", ["build", "src"])
+@pytest.mark.parametrize("start", ["python current/app.py", "node current/app.js"])
+def test_a_source_file_behind_a_linked_folder_is_not_run_directly(tmp_path, start, folder):
+    docker = f"FROM base\nCMD {json.dumps(start.split())}\n"
+    root = _repo(tmp_path, {"Dockerfile": docker, f"{folder}/app.py": "", f"{folder}/app.js": ""})
+    (root / "current").symlink_to(folder, target_is_directory=True)          # 이전 빌드의 산출물을 가리킬 수 있다
+    command = detect_build(root)["fields"]["build_command"]
+    assert (command["status"], command["reason"]) == ("unknown", "no_build_command")
+
+
 def test_repeated_npx_does_not_stop_the_analysis(tmp_path):
     _, command, _ = _detect(tmp_path, {"Dockerfile": _docker("npx " * 3000 + "tsc")})
     assert command["status"] == "unknown"
