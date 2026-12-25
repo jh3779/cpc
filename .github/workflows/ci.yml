@@ -46,20 +46,34 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          code=true
-          if [ "$EVENT" = pull_request ] && git fetch -q --no-tags --depth=1 origin "$BASE" && changed="$(git diff --name-only "$BASE" HEAD)"; then
-            echo "$changed" | grep -Eq '^(code/|scripts/|\.github/workflows/)' || code=false
+          set -o pipefail
+          if [ "$EVENT" = pull_request ] && git fetch -q --no-tags --depth=1 origin "$BASE"; then
+            git diff --no-renames --name-only -z "$BASE" HEAD | python3 scripts/ci_scope.py >> "$GITHUB_OUTPUT"
+          else
+            printf 'code=true\nfrontend=true\n' >> "$GITHUB_OUTPUT"
           fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "코드 시험 실행 여부: $code"
+
+      - if: steps.scope.outputs.frontend == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38  # v6.5.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: 프런트 시험과 빌드
+        if: steps.scope.outputs.frontend == 'true'
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
 
       - if: steps.scope.outputs.code == 'true'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
-      - name: "코드 시험 (uv.lock 그대로 설치 → pytest 병렬, 선택 의존성 a2a·mcp 미설치 시 4건 건너뜀)"
+      - name: "코드 시험 (uv.lock 그대로 설치 → pytest 병렬, SDK 필수 시험 확인)"
         if: steps.scope.outputs.code == 'true'
         working-directory: code/server_guard
         run: |
-          python -m pip install uv==0.12.5 && uv sync --locked --python "$(command -v python)"
-          PYTHONPATH=src .venv/bin/python -m pytest -n auto --dist worksteal --durations=15
+          python -m pip install uv==0.12.5 && uv sync --locked --group sdk --python "$(command -v python)"
+          PYTHONPATH=src .venv/bin/python -m pytest -n auto --dist worksteal --durations=15 --junitxml="$RUNNER_TEMP/sdk.xml"
+          python ../../scripts/check_sdk_results.py "$RUNNER_TEMP/sdk.xml"
