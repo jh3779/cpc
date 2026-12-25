@@ -19,7 +19,8 @@ ROLE_TOOLS = {"language": "analyze_stack", "entrypoint": "analyze_entry_port",
               "db_env": "analyze_env_db", "build_run": "analyze_build_run"}
 
 SCENARIOS = ("success", "insufficient_evidence", "tool_error", "llm_error", "calls_limit", "tokens_limit",
-             "cost_limit", "partial_result", "repeated_calls", "start_rejected", "call_cap", "invalid_answer", "audit_failed")
+             "cost_limit", "partial_result", "repeated_calls", "start_rejected", "call_cap", "invalid_answer", "audit_failed",
+             "llm_error_first")
 
 # 값은 모양을 보이는 가짜 예시다. 본 실험 사례와 무관하다.
 _VALUES: dict[str, Any] = {
@@ -39,6 +40,7 @@ _FAILURES: dict[str, tuple[str, tuple[str, ...], int, bool]] = {
     "call_cap": ("calls", ("llm_call_cap",), 2, True),
     "invalid_answer": ("error", ("invalid_answer",), 2, True),
     "audit_failed": ("error", ("audit_failed",), 2, True),
+    "llm_error_first": ("error", ("llm_call_failed",), 1, False),
 }
 
 
@@ -77,12 +79,14 @@ def mock_run_agent(role: str | None, scenario: str = "success") -> dict[str, Any
         fields[names[-1]] = _unknown("parse_error")
     elif scenario in _FAILURES:
         stop_reason, codes, calls, analyzed = _FAILURES[scenario]
-        run_status = "failure"
+        empty = _unknown("role_failed" if role else "agent_failed")
         # 분석 도구가 낸 결과는 남기고, 도구 결과가 없던 필드만 비운다(예시에서는 마지막 담당 필드).
         if not analyzed:
-            fields, log = {name: _unknown("role_failed") for name in names}, []
+            fields, log = {name: deepcopy(empty) for name in names}, []
         elif len(names) > 1:
-            fields[names[-1]] = _unknown("role_failed")
+            fields[names[-1]] = empty
+        # 남은 결과가 하나라도 있으면 부분 실패다(#459 합의, 2안·3안 같음).
+        run_status = "partial_failure" if any(f["status"] != "unknown" for f in fields.values()) else "failure"
         if scenario == "repeated_calls":
             # 3안 역할의 파일 도구 몫 5회를 다 쓴 뒤 거절 1번 + 다시 2번.
             used = 5 if role else 20
@@ -90,7 +94,7 @@ def mock_run_agent(role: str | None, scenario: str = "success") -> dict[str, Any
             log += [{"tool": "read_file", "code": None}] * used + [{"tool": "read_file", "code": "call_limit_reached"}] * 3
 
     # 마지막 요청의 결과를 모르는 상황: 응답을 못 받았거나(llm_error), 받았지만 완료 줄을 못 남겼다(audit_failed).
-    lost = {"llm_error": "error", "audit_failed": "unknown"}.get(scenario)
+    lost = {"llm_error": "error", "llm_error_first": "error", "audit_failed": "unknown"}.get(scenario)
     tag = {"role": role} if role else {}
     return {
         "role": role, "run_status": run_status, "stop_reason": stop_reason,

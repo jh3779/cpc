@@ -19,7 +19,11 @@ def test_every_response_has_the_same_shape(role, scenario):
     assert set(got["fields"]) == set(FIELD_NAMES if role is None else ROLE_FIELDS[role])
     assert got["run_status"] in ("success", "partial_failure", "failure")
     assert got["stop_reason"] in (None, "calls", "tokens", "cost", "error")
-    assert (got["run_status"] == "failure") == (got["stop_reason"] is not None)
+    if got["stop_reason"]:                       # 끊겼으면 남은 결과가 있는지로 나눈다(#459)
+        left = any(item["status"] != "unknown" for item in got["fields"].values())
+        assert got["run_status"] == ("partial_failure" if left else "failure")
+    else:
+        assert got["run_status"] != "failure"
     usage = got["usage"]
     assert usage["calls"] == len(got["llm_calls"])
     assert (usage["input_tokens"] is None) == (usage["unmeasured_calls"] > 0)
@@ -36,10 +40,25 @@ def test_every_response_has_the_same_shape(role, scenario):
             assert item["value"] is None
 
 
-def test_failure_keeps_analysis_results():
-    fields = mock_run_agent("build_run", "llm_error")["fields"]
-    assert fields["build_tool"]["status"] == "confirmed"
-    assert fields["start_command"]["reason"] == "role_failed"
+@pytest.mark.parametrize("role, reason", [("build_run", "role_failed"), (None, "agent_failed")])
+def test_failure_keeps_analysis_results(role, reason):
+    got = mock_run_agent(role, "llm_error")
+    assert got["run_status"] == "partial_failure"
+    assert got["fields"]["build_tool"]["status"] == "confirmed"
+    assert got["fields"]["start_command"]["reason"] == reason
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_failure_with_nothing_left(role):
+    got = mock_run_agent(role, "llm_error_first")
+    assert got["run_status"] == "failure"
+    assert {item["reason"] for item in got["fields"].values()} == {"role_failed" if role else "agent_failed"}
+
+
+def test_experiment_cap_is_told_apart_from_the_case_budget():
+    cap, budget = mock_run_agent("db_env", "call_cap"), mock_run_agent("db_env", "calls_limit")
+    assert cap["stop_reason"] == budget["stop_reason"] == "calls"
+    assert [e["code"] for e in cap["errors"]] == ["llm_call_cap"] and budget["errors"] == []
 
 
 def test_start_rejected_calls_nothing():
