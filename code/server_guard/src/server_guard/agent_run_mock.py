@@ -17,7 +17,7 @@ ROLE_TOOLS = {"language": "analyze_stack", "entrypoint": "analyze_entry_port",
               "db_env": "analyze_env_db", "build_run": "analyze_build_run"}
 
 SCENARIOS = ("success", "insufficient_evidence", "tool_error", "llm_error", "calls_limit", "tokens_limit",
-             "cost_limit", "partial_result", "repeated_calls", "start_rejected")
+             "cost_limit", "partial_result", "repeated_calls", "start_rejected", "call_cap", "invalid_answer")
 
 # 값은 모양을 보이는 가짜 예시다. 본 실험 사례와 무관하다.
 _VALUES: dict[str, Any] = {
@@ -34,6 +34,8 @@ _FAILURES: dict[str, tuple[str, tuple[str, ...], int, bool]] = {
     "cost_limit": ("cost", (), 2, True),
     "repeated_calls": ("error", ("call_limit_reached", "tool_loop_stopped"), 4, True),
     "start_rejected": ("error", ("llm_config_missing",), 0, False),
+    "call_cap": ("calls", ("llm_call_cap",), 2, True),
+    "invalid_answer": ("error", ("invalid_answer",), 2, True),
 }
 
 
