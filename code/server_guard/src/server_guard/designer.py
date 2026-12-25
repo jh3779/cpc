@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -169,7 +170,12 @@ def design_to_plan(profile: Any, design: Any, *, now: datetime, owner: str, purp
         return _reject("bad_identifier", "run_id")
     if plan_prefix not in _PLAN_PREFIXES:                            # 정해 둔 접두어만(임의 문자열로 신뢰 정책의 태그 조건을 맞추지 못하게)
         return _reject("bad_identifier", "plan_prefix")
-    plan_id = f"plan-{plan_prefix}{name}-{now:%Y%m%d%H%M}" + (f"-{run_id}" if run_id else "")
+    # 작업 기록에서 계정 번호로 가려지면 소유권 키와 달라진다. 자원 이름은 그대로 둔다.
+    plan_name = name
+    if re.search(r"(?<![0-9])[0-9]{12}(?![0-9])", name):
+        digest = hashlib.sha256(name.encode()).hexdigest()[:20]
+        plan_name = "p-" + digest.translate(str.maketrans("0123456789", "ghijklmnop"))
+    plan_id = f"plan-{plan_prefix}{plan_name}-{now:%Y%m%d%H%M}" + (f"-{run_id}" if run_id else "")
     tags = {"env": "test", responsible_tag_key(): owner, "purpose": purpose, "expires": (now.date() + timedelta(days=ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
     # 접속용 자원 이름은 **서로 달라야 한다**: 어댑터가 자원 ID를 이름으로 쓰면(모의 환경의 로그 그룹·역할·함수처럼) 같은 이름의 역할과 프로파일이 서로를 덮어쓴다. 접두어 `sg-<project>-ssm`은 S0 3절 그대로.
