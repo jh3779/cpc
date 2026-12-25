@@ -234,7 +234,7 @@ def deliver_watch_notice(store: WatchStore, lease: Lease, notice: WatchNotice, d
     """활성 임대를 확인하고 기존 전송 원장에 맡긴다. 실제 전송기는 호출 측이 주입한다.
 
     creator_discord_id는 `LinkStore.creator_discord_id(만든 사람 계정)`이 돌려준 값만 넘긴다.
-    None이면 멘션 없이 올린다(D-120 ③, 설계 3-3절). 값이 바뀌어도 알림 키(자원·종류·날·담당 번호·채널)는
+    None이면 멘션 없이 올린다(D-120 ③, Discord 봇 설계 4-4절). 값이 바뀌어도 알림 키(자원·종류·날·담당 번호·채널)는
     그대로라 이미 올린 알림을 다시 올리지는 않는다.
 
     방치·확인 못 함 알림은 팀 채널로만 보낸다(설계 6-2절). DM 목적지는 거부한다.

@@ -243,6 +243,7 @@ class LinkStore:
         멘션할 사람이 하나로 정해질 때만 돌려준다. 연결이 없거나(연결 전·해제 뒤), 한 계정에
         Discord 계정이 둘 이상 붙어 어느 쪽을 부를지 정해져 있지 않으면 None — 멘션 없이 올린다.
         호출자가 넘긴 계정 문자열은 믿지 않고 자리 모양만 확인한 뒤 원장에서 읽는다.
+        `account`는 숫자만 든 문자열(GitHub ID)이어야 하며, `github:<ID>` 모양을 그대로 넘기면 None이다.
         """
         if not self.login_enabled or not isinstance(account, str) or not account.isascii() or not account.isdecimal():
             return None

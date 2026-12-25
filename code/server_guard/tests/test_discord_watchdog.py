@@ -190,7 +190,7 @@ def test_snooze_buttons_are_not_issued_before_http_receive(tmp_path):
 
 
 def test_watch_notice_mentions_the_creator_only_when_the_ledger_names_one(store, tmp_path):
-    """F-6: 연결 원장에서 읽은 만든 사람만 부르고, 읽지 못하면 멘션 없이 올린다(D-120 ③·설계 3-3절)."""
+    """F-6: 연결 원장에서 읽은 만든 사람만 부르고, 읽지 못하면 멘션 없이 올린다(D-120 ③·Discord 봇 설계 4-4절)."""
     import sqlite3
 
     from server_guard.discord_account_link import LinkStore
