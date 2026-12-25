@@ -26,7 +26,7 @@ Table cloud_accounts {
   institution_id text
   provider text [note: 'aws 또는 gcp']
   account_ref text [note: 'provider와 함께 고유']
-  external_id text [unique, note: '연결마다 서비스가 새로 발급, 다시 연결하면 새 값(D-137 ⑥), 비밀값으로 다룰지 미정']
+  external_id text [unique, note: '연결마다 서비스가 새로 발급, 다시 연결하면 새 값(D-137 ⑥), provider가 aws이면 필수(DDL 조건), 비밀값으로 다룰지 미정']
   read_role_ref text
   delete_role_ref text
   tag_role_ref text
@@ -151,7 +151,7 @@ Table audit_view {
   role_session_name text [note: '제안']
   actor_org_id text [note: '행위자 소속 기관, D-131']
   subject_org_id text [note: '대상 기관, D-131']
-  schema_version integer [note: '기록 형식 번호, D-136 ①']
+  schema_version integer [not null, note: '기록 형식 번호, 값이 없으면 사본 행을 만들지 않음, D-136 ①']
   cloud_provider text [note: 'D-136 ①, 사건별 필수 여부 미정']
   cloud_account_id text [note: 'D-136 ①, 사건별 필수 여부 미정']
   region text [note: 'D-136 ①, 리전 없는 자원의 예약 값 이름 미정']
