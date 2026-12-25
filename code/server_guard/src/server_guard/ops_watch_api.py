@@ -24,6 +24,7 @@ class _Body(BaseModel):
 
 
 class ConfirmIn(_Body):
+    watch_id: str = Field(min_length=1, max_length=64)      # 다시 등록한 감시 대상에 예전 화면의 확인이 닿지 않게
     seen_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
     seen_revision: int = Field(ge=0)
 
@@ -69,6 +70,8 @@ def router(get_store: Callable[[], OpsWatchStore | None], own: Callable[[Request
     def confirm(body: ConfirmIn, request: Request) -> dict:
         store = opened(request, body.plan_id)
         watch = watch_id(store, body.plan_id)
+        if body.watch_id != watch:
+            raise HTTPException(409, "그사이 내용이 바뀌었어요. 다시 확인해 주세요.")
         apply(lambda: store.acknowledge(watch, body.seen_sha, body.seen_revision))
         return store.view(body.plan_id)
 

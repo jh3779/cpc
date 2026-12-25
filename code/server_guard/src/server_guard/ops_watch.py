@@ -101,10 +101,12 @@ class OpsWatchStore:
             db.execute("BEGIN IMMEDIATE")
             watch = self._watch(db, watch_id)
             base, stored, now = watch["baseline_sha"], _slim(result), _now()
+            if (sha, stored) == (watch["latest_sha"], watch["latest_result"]):     # 같은 분석을 다시 저장하면 알림 상태를 그대로 둔다
+                db.execute("UPDATE ops_watches SET last_seen_sha=?, last_checked_at=? WHERE watch_id=?", (sha, now, watch_id))
+                return
             report = oc.compare(json.loads(watch["baseline_result"]), json.loads(stored))
-            bumped = int((sha, stored) != (watch["latest_sha"], watch["latest_result"]))   # 같은 커밋도 결과가 다르면 새 판
-            db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, last_seen_sha=?, last_checked_at=?, revision=revision+?"
-                       " WHERE watch_id=?", (sha, stored, sha, now, bumped, watch_id))
+            db.execute("UPDATE ops_watches SET latest_sha=?, latest_result=?, last_seen_sha=?, last_checked_at=?, revision=revision+1"
+                       " WHERE watch_id=?", (sha, stored, sha, now, watch_id))           # 같은 커밋도 결과가 다르면 새 판
             wanted = {n.change_key: n for n in oc.notices(report, watch_id, base)}
             rows = db.execute("SELECT notice_id, kind, change_key FROM ops_notices WHERE watch_id=? AND status='open'",
                               (watch_id,)).fetchall()
@@ -169,7 +171,8 @@ class OpsWatchStore:
             if watch is None:
                 return out
             out["watch"] = {k: watch[k] for k in ("watch_id", "repo", "branch", "baseline_sha", "latest_sha", "revision", "last_checked_at")}
-            if watch["latest_result"] not in (None, watch["baseline_result"]):
+            if watch["latest_result"] is not None and (watch["latest_sha"], watch["latest_result"]) != (
+                    watch["baseline_sha"], watch["baseline_result"]):
                 report = oc.compare(json.loads(watch["baseline_result"]), json.loads(watch["latest_result"]))
                 out.update(_changes(report), still_unknown=list(report.still_unknown))
             for row in db.execute("SELECT * FROM ops_notices WHERE watch_id=? AND status='open' ORDER BY created_at, kind",

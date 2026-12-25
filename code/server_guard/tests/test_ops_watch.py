@@ -81,6 +81,23 @@ def test_confirm_is_refused_when_the_same_commit_was_analyzed_again(store):
     assert open_kinds(store) == ["check_config"]
 
 
+def test_a_confirmed_notice_stays_closed_when_the_same_analysis_is_saved_again(store):
+    watch = register(store)
+    partial = {**record(), "run_status": "partial_failure", "errors": [{"code": "parse_error"}]}
+    store.apply_analysis(watch, B, partial)
+    store.acknowledge(watch, B, store.view("plan-1")["watch"]["revision"])
+    store.apply_analysis(watch, B, partial)
+    assert open_kinds(store) == []
+
+
+def test_a_new_commit_with_identical_results_still_lists_unknown_fields(store):
+    unknown = record(version=f("unknown"))
+    watch = register(store, result=unknown)
+    store.apply_analysis(watch, B, unknown)
+    view = store.view("plan-1")
+    assert view["still_unknown"] == ["version"] and view["notices"] == []
+
+
 def test_confirm_is_refused_when_a_newer_commit_arrived(store):
     watch = register(store)
     store.apply_analysis(watch, B, port(9000))
@@ -160,7 +177,10 @@ def web(monkeypatch, store):
 def test_the_view_shows_changes_and_confirm_clears_them(web):
     body = web.get("/api/ops/changes", params={"plan_id": "plan-1"}).json()
     assert body["changes"][0]["field"] == "port" and body["watch"]["latest_sha"] == B
-    r = web.post("/api/ops/changes/confirm", json={"plan_id": "plan-1", "seen_sha": B, "seen_revision": 1}, headers=ORIGIN)
+    seen = {"plan_id": "plan-1", "watch_id": body["watch"]["watch_id"], "seen_sha": B, "seen_revision": 1}
+    stale = web.post("/api/ops/changes/confirm", json={**seen, "watch_id": "before-re-register"}, headers=ORIGIN)
+    assert stale.status_code == 409
+    r = web.post("/api/ops/changes/confirm", json=seen, headers=ORIGIN)
     assert r.status_code == 200 and r.json()["notices"] == []
 
 
@@ -177,7 +197,7 @@ def test_someone_who_does_not_own_the_plan_is_refused_everywhere(web, monkeypatc
 
     monkeypatch.setattr(api, "_own", refuse)
     assert web.get("/api/ops/changes", params={"plan_id": "plan-1"}).status_code == 404
-    for path, extra in (("confirm", {"seen_sha": B, "seen_revision": 1}), ("respond", {"notice_id": "x", "action": "adopt"})):
+    for path, extra in (("confirm", {"watch_id": "w", "seen_sha": B, "seen_revision": 1}), ("respond", {"notice_id": "x", "action": "adopt"})):
         assert web.post(f"/api/ops/changes/{path}", json={"plan_id": "plan-1", **extra}, headers=ORIGIN).status_code == 404
 
 
