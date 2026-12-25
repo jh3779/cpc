@@ -307,7 +307,12 @@ def test_repeated_npx_does_not_stop_the_analysis(tmp_path):
     assert command["status"] == "unknown"
 
 
-def test_a_missing_root_is_an_error(tmp_path):
-    result = detect_build(tmp_path / "nope")
-    assert result["errors"] == [{"code": "invalid_root", "path": None}]
-    assert {item["reason"] for item in result["fields"].values()} == {"invalid_root"}
+def test_run_status_tells_a_partial_failure(tmp_path):
+    root = _repo(tmp_path, {"package.json": _pkg(build="tsc")})
+    assert detect_build(root)["run_status"] == "success"
+    (root / "package.json").write_text("{", encoding="utf-8")
+    assert detect_build(root)["run_status"] == "partial_failure"
+
+
+def test_a_missing_root_is_a_failure(tmp_path):
+    assert detect_build(tmp_path / "nope") == {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}

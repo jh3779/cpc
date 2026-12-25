@@ -1,6 +1,6 @@
 """④ 빌드 도구·빌드 명령 판정(#417 PoC, 기준은 #483 초안). 저장소 파일만 읽고 명령은 실행하지 않는다.
 
-detect_build(root) -> {"fields": {"build_tool", "build_command"}, "errors": [{"code", "path"}]}
+detect_build(root) -> {"run_status", "fields": {"build_tool", "build_command"}, "errors": [{"code", "path"}]}
 `root`는 서비스 루트이고 근거 경로도 이 폴더 기준이다. build_command의 값은 한 줄 문자열이다.
 
 - 빌드 도구: 잠금 파일·Gradle/Maven 설정 파일의 존재와 Dockerfile `RUN`의 명령을 본다. 서로 다르면 candidate.
@@ -566,8 +566,7 @@ def detect_build(root: str | Path) -> dict[str, Any]:
     """서비스 루트의 빌드 도구와 빌드 명령을 판정한다. 루트가 허용 범위 안인지는 부르는 쪽이 확인해야 한다."""
     root = Path(root)
     if not root.is_dir() or is_link_or_reparse_point(root.lstat()):
-        return {"fields": {name: field("unknown", reason="invalid_root") for name in ("build_tool", "build_command")},
-                "errors": [{"code": "invalid_root", "path": None}]}
+        return {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
     root = root.resolve()
     errors: list[dict[str, Any]] = []
     docker, problem = read_service_text(root, "Dockerfile")
@@ -579,5 +578,5 @@ def detect_build(root: str | Path) -> dict[str, Any]:
     markers = [(tool, evidence(name, 1)) for name, tool in _MARKERS if _present(root, name, errors)]
     tool = _decide_tool(markers + run.tools, declared, errors)
     command = _decide_command(root, run, scripts, package_text, tool, errors)
-    return {"fields": {"build_tool": tool, "build_command": command},
+    return {"run_status": "partial_failure" if errors else "success", "fields": {"build_tool": tool, "build_command": command},
             "errors": errors}
