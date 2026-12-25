@@ -114,7 +114,7 @@
 - 만료 연장·유지 응답은 서비스가 발급한 버튼, 현재 계정 연결과 담당 번호를 확인한다. SQLite 모형에서 실행 확정과 응답을 같은 트랜잭션으로 대조하고 늦은 응답은 적용하지 않는다.
 - 응답이 겹치면 오래된 세대의 응답을 자동 적용하지 않는다. 최종 겹침 처리 정책은 팀 결정 후 연결한다.
 - 봇 창구 라우터는 인증기와 권한 범위를 주입해야 열리며, 전달 보고는 미검증으로만 보관한다. 생존 시각은 인증된 작업자와 서비스 시계로 기록한다.
-- 웹 앱 등록, 운영 공용 DB·삭제 게이트·클라우드 태그 연결, 실제 Discord 호출과 자격 발급·회전은 아직 하지 않는다. 시험은 tests/test_discord_response_api.py에서 확인한다.
+- 수신 주소 등록(CPC 서비스의 공개 주소를 Discord 개발자 포털의 봇 설정에 적는 일), 운영 공용 DB·삭제 게이트·클라우드 태그 연결, 실제 Discord 호출과 자격 발급·회전은 아직 하지 않는다. 시험은 tests/test_discord_response_api.py에서 확인한다.
 
 ## 실행
 
@@ -124,7 +124,7 @@
 cd code/server_guard
 uv sync && source .venv/bin/activate                      # 기준(D-075): .python-version(3.12)·uv.lock 그대로 .venv를 만든다(시험 도구·API 서버 포함). SDK 경로 시험까지는 uv sync --group sdk. .venv는 추적하지 않는다
 # uv 없이(pip): python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt   # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패), fastapi 0.120.1·uvicorn 0.38.0·python-multipart 0.0.34·httpx 0.28.1(프론트엔드용 api.py에 필요, 없으면 test_api.py를 건너뛰고 의존성 일치 시험 1건이 실패한다) — 고정 버전은 pyproject.toml과 같다(tests/test_dependency_pins.py)
-PYTHONPATH=src python -m pytest                           # 기대: 7,709 통과, 156 건너뜀, 3 예상 실패(2026-12-25 16:31 KST, macOS·Python 3.12.14·sqlite 3.53.1·기본 uv 잠금 환경(`uv sync --frozen`, sdk 묶음 없음)·scripts/local_ci.sh @ `abec1675e49d17c79681a519d9dbbcf30260351a` — `main` `62a99e90` 위에 저장소 분석 PoC(#460·#462·#499)를 더한 트리, 23 warnings, 종료 코드 0. 이전 정본: 7,704 통과, 156 건너뜀, 3 예상 실패(2026-12-25 15:58 KST, `e3d3dddf`, 같은 환경))
+PYTHONPATH=src python -m pytest                           # 기대: 7,688 통과, 156 건너뜀, 3 예상 실패(2026-12-25 19:30 KST, macOS·Python 3.12.14·sqlite 3.53.1·기본 uv 잠금 환경(`uv sync --frozen`, sdk 묶음 없음)·scripts/local_ci.sh @ `9a73377aac326684c5beeef09c5bc42668ea5466` — `main` `b0ac72d1` 위에 저장소 분석 PoC(#462)를 더한 트리, 23 warnings, 종료 코드 0. 이전 정본: 7,688 통과, 156 건너뜀, 3 예상 실패(2026-12-25 15:36 KST, `240b32c2`, 같은 환경))
 
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 # 프론트엔드용 API 서버 실행: PYTHONPATH=src uvicorn server_guard.api:app --reload --port 8000 (127.0.0.1·localhost 외 Host는 403으로 거부됨)
