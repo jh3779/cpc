@@ -55,19 +55,19 @@ def read_once(expected: ReadBinding, *, region: str, resolve, assume_read, consu
 
 
 def read_plan_pages(expected: ReadBinding, *, plan_id: str, region: str, resolve_plan, sts,
-                    session_name: str, fetch_page, page_limit: int, now=None, publication=None, deliver=None):
+                    session_name: str, fetch_page, page_limit: int, publication, deliver, now=None):
     """기관·계획 권한 원본과 읽기 브로커를 주입한다. 완료 전에는 어떤 페이지도 넘기지 않는다.
 
     resolve_plan(member, org, account_id, plan_id)은 활성 권한과 연결을 함께 대조한다.
     fetch_page는 해당 계획으로 필터링한 불변 응답 행 묶음과 다음 커서를 돌려준다.
-    기본 반환값은 최종 검사 시점의 내부 자료다. 외부 전달 시 두 인자를 함께 지정한다.
+    조회 결과를 직접 반환하지 않는다. 임대와 전달 함수는 첫 역할 발급 전부터 필수다.
     publication(expected, plan_id)은 회수와 같은 권한 원본의 읽기 임대다.
     deliver(rows)는 임대 안에서 동기적으로 응답을 확정하고 전송 결과를 반환한다.
     """
     from .org_aws import assume_org_role
 
-    if (publication is None) != (deliver is None):
-        raise ValueError("publication and deliver must be paired")
+    if not callable(publication) or not callable(deliver):
+        raise ValueError("publication and deliver must be callable")
     if type(plan_id) is not str or not plan_id.strip() or type(page_limit) is not int or page_limit < 1:
         raise PermissionError("invalid plan query")
 
@@ -88,9 +88,6 @@ def read_plan_pages(expected: ReadBinding, *, plan_id: str, region: str, resolve
         rows.extend(page)
         if cursor is None:
             result = tuple(rows)
-            if publication is None:
-                _require_session(expected, resolve, session, region, now)
-                return result
             with publication(expected, plan_id):
                 _require_session(expected, resolve, session, region, now)
                 return deliver(result)

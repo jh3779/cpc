@@ -1,4 +1,4 @@
-"""웹 정리 실행 앞의 공용 영속 선점. 설정(SERVER_GUARD_CLAIM_*)이 있을 때만 쓴다.
+"""웹·명령줄·MCP 정리 실행 앞의 공용 영속 선점. 설정(SERVER_GUARD_CLAIM_*)이 있을 때만 쓴다.
 
 삭제 호출 직전에 `RecoveryStore.persist`로 자원을 선점하고, 선점이 확인되지 않으면 클라우드를 부르지 않는다.
 처리 중 표(guard_inflight)는 복구 전환 전에 실행 중인 호출이 없는지 확인하는 근거다.
@@ -14,11 +14,11 @@ import re
 import sqlite3
 import sys
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from .port import AccessDenied, NotPermitted, ResourceInUse
+from .port import AccessDenied, ClaimingDeletePort, CloudUnavailable, NotPermitted, ResourceInUse
 from .recovery_barrier import Record, RecoveryBarrier
 from .recovery_store import RecoveryStore
 
@@ -138,6 +138,28 @@ class SharedClaims(RecoveryStore):
             raise NotPermitted("이미 다른 실행이 맡았거나 지금은 선점할 수 없는 자원이다")
         return claim
 
+    def ensure_current(self, claim, resource):
+        """선점 반환 뒤 대기한 동안 동결되거나 대상·세대가 바뀌었으면 위임하지 않는다."""
+        try:
+            with self._transaction() as cur:
+                epoch = self._epoch(cur)
+                cur.execute(self._sql("""SELECT r.generation FROM guard_claim c
+                    JOIN guard_request r ON r.scope=c.scope AND r.request_id=c.request_id
+                    JOIN guard_inflight i ON i.scope=c.scope AND i.claim_id=c.request_id AND i.resource=c.resource
+                    WHERE c.scope=? AND c.resource=? AND c.request_id=? AND i.state='running'"""),
+                            (self.scope, resource.encode(), claim.encode()))
+                ticket = cur.fetchone()
+                owned = bool(epoch and ticket and ticket[0] == epoch[0])
+                ready = owned and not self._latched and epoch[2] == 1 and self._matches(epoch[0], epoch[1])
+        except Exception as exc:
+            _log.warning("선점 재확인 실패: %s", type(exc).__name__)
+            raise CloudUnavailable("선점 상태를 확인하지 못했다") from None
+        if not owned:
+            # 다른 세대의 점유나 이미 결과 불명인 기록은 확정 거부로 풀지 않는다.
+            raise CloudUnavailable("현재 실행의 점유를 확인하지 못했다")
+        if not ready:
+            raise NotPermitted("복구 중이거나 원장 세대가 맞지 않아 실행하지 않는다")
+
     def _enter(self, claim, resource):
         with self._transaction() as cur:
             epoch = self._epoch(cur)
@@ -227,7 +249,7 @@ class SharedClaims(RecoveryStore):
         return "ready"
 
 
-class ClaimingCloud:
+class ClaimingCloud(ClaimingDeletePort):
     """`delete`만 가로채고 나머지는 안쪽 클라우드 그대로다."""
 
     def __init__(self, inner, claims, namespace):
@@ -236,17 +258,60 @@ class ClaimingCloud:
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
-    def delete(self, resource_id, *args, **kwargs):
-        claim = self._claims.acquire(resource_key(self._namespace, resource_id))
-        try:
+    def delete(self, resource_id, *args, recheck=None, **kwargs):
+        with deletion_claim(self._claims, self._namespace, resource_id) as claim:
+            key = resource_key(self._namespace, resource_id)
+            # 선점 응답을 기다리는 동안 동결됐거나 세대가 달라졌으면 위임하지 않는다(재확인 함수가 없는 호출도 같다).
+            self._claims.ensure_current(claim, key)
+            if recheck is not None:
+
+                def after_wait(final=False):
+                    # 순서: 확정 표·대상·백업 재조회(시간이 걸린다) → 점유·세대·동결 대조(DB 대기) → 시계만 읽는 승인 만료 확인.
+                    # 재조회나 DB 대기 사이에 동결·만료가 일어나도 공급자 호출 전에 걸린다.
+                    recheck(final=final)
+                    if not final:
+                        self._claims.ensure_current(claim, key)
+                        recheck(final=True)
+
+                if isinstance(self._inner, ClaimingDeletePort):
+                    kwargs["recheck"] = after_wait                     # 안쪽 선점도 자기 대조 뒤에 final 검사로 끝낸다
+                else:
+                    after_wait()
             self._inner.delete(resource_id, *args, **kwargs)
-        except _NOTHING_HAPPENED:
-            self._claims.refused(claim)
-            raise
-        except BaseException:
-            self._claims.unknown(claim)
-            raise
-        self._claims.finished(claim)
+
+
+@contextmanager
+def deletion_claim(claims, namespace, resource_id):
+    """삭제 위임과 시험 볼륨 정리 양쪽에서 같은 점유·결과 처리를 쓴다."""
+    if claims is None:
+        yield
+        return
+    claim = claims.acquire(resource_key(namespace, resource_id))
+    try:
+        yield claim
+    except _NOTHING_HAPPENED:
+        claims.refused(claim)
+        raise
+    except BaseException:
+        claims.unknown(claim)
+        raise
+    claims.finished(claim)
+
+
+def entry_claims():
+    """명령줄·MCP에서 설정 오류를 단일 프로세스 모드로 해석하지 않는다."""
+    if any(k in os.environ for k in (ENV_DB, ENV_SCOPE, ENV_HEAD, ENV_TIMEOUT)):
+        if not all(os.environ.get(k, "").strip() for k in (ENV_DB, ENV_SCOPE, ENV_HEAD)):
+            raise ClaimConfigError("공용 선점 DB·범위·원장 머리를 함께 설정한다")
+    return open_checked()
+
+
+def guard_entry(cloud, claims, namespace):
+    if claims is None:
+        return cloud
+    if not isinstance(namespace, str) or not re.fullmatch(r"engine/[^/\s]+|aws/[a-z]{2}(?:-[a-z]+)+-[0-9]", namespace):
+        raise ClaimConfigError("공용 선점 대상의 계획 또는 리전이 필요하다")
+    return ClaimingCloud(cloud, claims, namespace)
 
 
 def head_reader(path):

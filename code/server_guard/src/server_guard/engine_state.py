@@ -4,7 +4,7 @@
 - `SERVER_GUARD_WEB_RESTORE_CHECK=content`: 삭제 게이트의 복원 검증기를 `content_gate.ContentBackupVerifier`(격리 복원, 모의 포트)로 바꾼다. 기록 폴더가 필요하다.
 
 모의 세계는 서버를 다시 띄우면 처음 상태가 된다. 그래서 지난 실행의 삭제·백업 의도를 그 세계와 대조해 확정하지 않는다 — 열린 채 남겨 새 실행을 막는다.
-원본 원장 대조(`RestoreEvidence`)는 서비스에 그 원장이 없어 연결하지 않는다."""
+content 검사에서는 모의 원본을 스냅샷 생성 전에 수집해 별도 원장과 대조한다."""
 from __future__ import annotations
 
 import hashlib
@@ -20,6 +20,7 @@ from .content_check_mock import MockIsolatedRestore
 from .content_gate import ContentBackupVerifier
 from .executor import DurableIntentLog
 from .manifest import build_manifest
+from . import engine_evidence
 
 MARKER_FILE = "state-folder-mode"      # 폴더의 주인 모드(`engine` 또는 `aws`). 한 번 정해지면 바꾸지 않는다
 CONTENT_INTENTS_FILE = "web_content_intents.json"
@@ -110,6 +111,7 @@ class EngineState:
         self._port_factory = port_factory or (lambda: MockIsolatedRestore(DEMO_FILES))
         DurableIntentLog(self.content_intents)                                     # 깨진 기록이면 여기서 멈춘다(서버를 띄우지 않는다)
         if content:
+            engine_evidence.initialize(path / engine_evidence.EVIDENCE_FILE)
             self._ledger = FileContentLedger(path / CONTENT_LEDGER_FILE)
             # 지난 실행이 만들기 전에 끊긴 검사만 닫힌다. 만든 뒤 끊긴 것은 새 모의 포트가 확인할 수 없어 열린 채 남는다.
             recover_content_checks(self._port_factory(), DurableIntentLog(self.content_intents))
@@ -119,8 +121,11 @@ class EngineState:
         return FileAuditLog(self.path / f"audit-{name}.jsonl", clock.now)
 
     def verifier_for(self, plan_id: str, cloud: Any, clock: Any) -> ContentBackupVerifier:
+        source = engine_evidence.EngineEvidence(self.path / engine_evidence.EVIDENCE_FILE, self.instance,
+                                                plan_id, cloud, clock, MOCK_ACCOUNT, MOCK_REGION)
         return ContentBackupVerifier(cloud, clock.now, self._port_factory(), _PlanLedger(self._ledger, f"{self.instance}|{plan_id}"),
                                      DurableIntentLog(self.content_intents), account=MOCK_ACCOUNT, region=MOCK_REGION,
+                                     source_ledger=source,
                                      day=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d"))      # 상한은 실제 날짜로 센다(모의 시계는 멈춰 있다)
 
 

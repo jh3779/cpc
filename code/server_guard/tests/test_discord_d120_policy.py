@@ -46,14 +46,14 @@ def expiry(world, tmp_path):
     return clock, database, responses
 
 
-def deliver(clock, database, destination, *, assignment=1, status=201, kind="expiry_due"):
+def deliver(clock, database, destination, *, creator_seq=1, status=201, kind="expiry_due"):
     delivery = NotificationDelivery(
         DeliveryStore(database), DiscordTransport(status), lambda *_: None, lambda _: True,
         clock, lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2),
         retry_delay=timedelta(seconds=1),
     )
     notice = ExpiryNotice(
-        f"{kind}-{assignment}", RESOURCE, kind, clock().date(), assignment,
+        f"{kind}-{creator_seq}", RESOURCE, kind, clock().date(), creator_seq,
         "Expiry notice", "https://example.invalid/resource",
     )
     return delivery.deliver(notice, destination)
@@ -70,38 +70,38 @@ def test_non_approver_stop_does_not_count_as_expiry_response(expiry):
     assert responses.press(button, A, clock.interaction()).status == "applied"
     assert responses.press(button, A, clock.interaction()).status == "duplicate"
     clock.value += timedelta(hours=72)
-    assert responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
+    assert responses.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
         "A non-approver's stop must leave the unattended-expiry path eligible"
     )
 
 
-def test_failed_due_notice_holds_automatic_deletion(expiry):
+def test_failed_due_notice_holds_expiry_deletion(expiry):
     clock, database, responses = expiry
     assert deliver(clock, database, APPROVER_CHANNEL, status=403).state == DeliveryState.FAILED
     clock.value += timedelta(hours=96)
 
-    assert not responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
-        "The resource cannot be confirmed for automatic deletion without due-day delivery"
+    assert not responses.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
+        "The resource cannot be confirmed for expiry deletion without due-day delivery"
     )
 
 
 def test_changed_creator_requires_fresh_due_notice_evidence(expiry):
     clock, database, responses = expiry
     assert deliver(clock, database, APPROVER_CHANNEL).state == DeliveryState.DELIVERED
-    assert responses.change_owner(RESOURCE, "approver", assignment=1)
+    assert responses.change_owner(RESOURCE, "approver", creator_seq=1)
     clock.value += timedelta(hours=96)
-    assert not responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert not responses.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
 
-    assert not responses.confirm_automatic_deletion(RESOURCE, 2, 0, approver_channel=APPROVER_CHANNEL), (
-        "The prior creator's delivery must not authorize the new assignment"
+    assert not responses.confirm_expiry_deletion(RESOURCE, 2, 0, approver_channel=APPROVER_CHANNEL), (
+        "The prior creator's delivery must not authorize the new creator_seq"
     )
 
-    reissued = deliver(clock, database, APPROVER_CHANNEL, assignment=2, kind="expiry_due_reissued")
+    reissued = deliver(clock, database, APPROVER_CHANNEL, creator_seq=2, kind="expiry_due_reissued")
     assert reissued.state == DeliveryState.DELIVERED
     clock.value = reissued.sent_at + timedelta(hours=48) - timedelta(seconds=1)
-    assert not responses.confirm_automatic_deletion(RESOURCE, 2, 0, approver_channel=APPROVER_CHANNEL)
+    assert not responses.confirm_expiry_deletion(RESOURCE, 2, 0, approver_channel=APPROVER_CHANNEL)
     clock.value += timedelta(seconds=1)
-    assert responses.confirm_automatic_deletion(RESOURCE, 2, 0, approver_channel=APPROVER_CHANNEL)
+    assert responses.confirm_expiry_deletion(RESOURCE, 2, 0, approver_channel=APPROVER_CHANNEL)
 
 
 def test_team_reminder_does_not_change_the_deletion_deadline(expiry):
@@ -117,11 +117,11 @@ def test_team_reminder_does_not_change_the_deletion_deadline(expiry):
     assert reminder.state == DeliveryState.DELIVERED
     assert reminder.sent_at + timedelta(hours=48) > due_deadline
     clock.value = due_deadline - timedelta(seconds=1)
-    assert not responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
+    assert not responses.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
         "The original due notice still sets the earliest deletion time"
     )
     clock.value = due_deadline
-    assert responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
+    assert responses.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL), (
         "A later team reminder must not extend the original deadline"
     )
 
@@ -178,9 +178,9 @@ def test_due_delivery_schedules_one_team_reminder_across_restart(expiry):
     assert restarted_transport.posts == []
 
     clock.value = deadline - timedelta(seconds=1)
-    assert not reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert not reopened.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
     clock.value = deadline
-    assert reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert reopened.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
 
 
 def test_team_reminder_mentions_only_the_creator_like_the_due_notice(expiry):
@@ -340,9 +340,9 @@ def test_team_reminder_recovers_after_post_before_sqlite_finish(expiry, monkeypa
     expected_lookup_count = {"found": 1, "unavailable": 2, "delayed": 2, "never-found": 3}
     assert lookups == [expected_lookup] * expected_lookup_count[history]
     assert retry_transport.posts == []
-    assert not reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert not reopened.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
     clock.value = deadline
-    assert reopened.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert reopened.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
     assert DeliveryStore(database).get(reminder_notice, TEAM_CHANNEL) == result
 
 
@@ -408,14 +408,14 @@ def test_team_reminder_review_schedule_survives_restarts(expiry, early_deadline)
     handoff = deadline if early_deadline else started + timedelta(minutes=30)
     if early_deadline:
         assert poll_after_restart(deadline - timedelta(seconds=1)) is None
-        assert not responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+        assert not responses.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
     assert poll_after_restart(handoff) == handoff
     assert lookups == attempts
 
     if not early_deadline:
         assert poll_after_restart(deadline - timedelta(seconds=1)) == handoff
-        assert not responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+        assert not responses.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
     clock.value = deadline
-    assert responses.confirm_automatic_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
+    assert responses.confirm_expiry_deletion(RESOURCE, 1, 0, approver_channel=APPROVER_CHANNEL)
     assert DeliveryStore(database).operator_review_at(*review_key) == handoff
     assert lookups == attempts

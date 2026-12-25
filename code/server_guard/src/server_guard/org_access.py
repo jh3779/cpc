@@ -27,6 +27,7 @@ from .admin_recovery import AdminHead, AdminTarget, verify_admin_history
 from .org_aws import OrgAwsError, OrgCloudAccount
 from .org_read_guard import ReadBinding, read_plan_pages
 from .web_auth import SESSION_COOKIE
+from .web_history import ENV_WEB_DB
 
 try:
     import fcntl                               # POSIX(Linux·macOS) 전용 — 없는 운영체제에서는 기관 기능을 켤 수 없다(`install`·`main`)
@@ -387,6 +388,14 @@ class OrgAccessConfigError(Exception):
     pass
 
 
+def _same_file(a, b):
+    """같은 파일을 가리키는가(다른 이름·심볼릭 링크·하드 링크 포함). 한쪽이 아직 없으면 풀어 쓴 경로로 비교한다."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
 def install(app, *, auth, mode, rows_for, env=None):
     """설정이 없으면 아무 라우트도 더하지 않는다. 있는데 조건이 안 맞으면 시작하지 않는다."""
     env = os.environ if env is None else env
@@ -399,6 +408,9 @@ def install(app, *, auth, mode, rows_for, env=None):
         raise OrgAccessConfigError(f"{ENV_DB}는 로그인을 켠 engine 모드에서만 쓴다")
     if not os.path.isfile(path):
         raise OrgAccessConfigError("기관 저장소가 없다 — init 명령으로 만든다")
+    if _same_file(path, auth.path):
+        # 조회는 기관 저장소의 읽기 잠금을 쥔 채 로그인 세션을 다시 확인하고, 그 확인은 로그인 저장소에 마지막 활동 시각을 쓴다.
+        raise OrgAccessConfigError(f"{ENV_DB}는 로그인 저장소({ENV_WEB_DB})와 다른 파일이어야 한다")
     store = OrgStore(path)
     try:
         store.check()

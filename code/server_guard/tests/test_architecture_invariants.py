@@ -20,7 +20,7 @@ README = Path(__file__).resolve().parents[1] / "README.md"
 MODULES = sorted(p.stem for p in PKG.glob("*.py") if p.stem != "__init__")
 
 # 안전 핵심: 승인·게이트·백업·실행·모의 환경·감사. 이 모듈들은 아래 "바깥" 모듈을 알면 안 된다.
-CORE = {"model", "port", "clock", "audit", "backup", "gate", "tag_digest", "detectors", "executor", "proposals", "reproposal",
+CORE = {"permit", "model", "port", "clock", "audit", "backup", "gate", "tag_digest", "detectors", "executor", "proposals", "reproposal",
         "fake_cloud", "wrappers", "pipeline", "interpreters", "manifest", "provider_profile",
         "provision", "provision_recognition", "provision_plan", "provision_intent", "provision_audit_gap", "provision_expiry"}          # 생성 게이트도 안전 핵심(코드 협업 가이드)
 # 바깥: 측정 하네스·실험(LLM 구성·A2A·MCP·LangGraph·조건 비교)·UI·Discord·실제 AWS 스크립트
@@ -36,6 +36,10 @@ OUTSIDE = {"llm_arm", "llm_arm2", "runner", "separation", "mcp_server", "graph",
 ALLOWED_PRIVATE_IMPORTS = {
     ("analyzer", "analyzer_rules", "_DB_ENGINE_MARKERS"),
     ("analyzer", "analyzer_rules", "_NOSQL_MARKERS"),
+    # 범위 예산의 영수증 되살리기는 서비스 원장을 **그 원장의 잠금·검증 읽기 그대로** 읽어야 한다(같은 요청 ID 중복 등
+    # 그 원장이 손상으로 보는 파일을 따로 만든 읽기로 통과시키지 않는다). 읽기만 빌리고 쓰기 함수는 가져오지 않는다.
+    ("budget_wiring", "natural_language_budget", "_locked_ledger"),
+    ("budget_wiring", "natural_language_budget", "_read_ledger"),
 }
 
 
