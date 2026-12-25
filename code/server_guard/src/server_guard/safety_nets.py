@@ -42,18 +42,18 @@ def rule_covers(rule: Mapping[str, Any], volume: Volume) -> bool | None:
     if rule.get("resource_type") != RECYCLE_RESOURCE_TYPE:
         return False
     status = rule.get("status")
-    if status is None:
-        return None                                              # 적용 중인지 모른다
     if status != "available":
-        return False                                             # 만들었지만 아직 적용 전
+        return None if status is None else False                 # 상태 미확인과 적용 전을 구분한다
     include, exclude = rule.get("tags"), rule.get("exclude_tags")
     if include is None or exclude is None:
         return None                                              # 범위를 읽지 못했다
     if any(value is None for _, value in (*include, *exclude)):
         return None                                              # 값 없는 태그 쌍은 어디까지 맞는지 확정하지 못한다
-    if any(_pair_matches(volume.tags, p) for p in exclude):
+    if (any(_pair_matches(volume.tags, p) for p in exclude)
+            or not all(_pair_matches(volume.tags, p) for p in include)):
         return False
-    return all(_pair_matches(volume.tags, p) for p in include)    # 비어 있으면 리전 수준(그 종류 전체)
+    days = rule.get("retention_days")
+    return True if type(days) is int and days > 0 and rule.get("unit") == "DAYS" else None
 
 
 def recycle_bin_coverage(cloud: Any, volumes: list[Volume]) -> tuple[str, int]:
@@ -70,7 +70,7 @@ def recycle_bin_coverage(cloud: Any, volumes: list[Volume]) -> tuple[str, int]:
         verdicts = [(r, rule_covers(r, vol)) for r in rules]
         kept = [r for r, v in verdicts if v is True]
         if kept:
-            days.append(max(int(r.get("retention_days") or 0) for r in kept))
+            days.append(max(r["retention_days"] for r in kept))
         elif any(v is None for _, v in verdicts):
             unknown = True
         else:
