@@ -92,6 +92,7 @@ def test_survey_requires_explicit_days_in_list_rules(moto, monkeypatch, with_uni
     expected = "적용 확인 1개 · 미적용 0개 · 미확인 0개" if with_unit else "적용 확인 0개 · 미적용 0개 · 미확인 1개"
     assert expected in render(summary, volume.created_at)
     assert rules[0]["unit"] == ("DAYS" if with_unit else None)
+    assert recycle_bin_hold(moto.cloud, [volume]) == (None if with_unit else "recycle_bin_unknown")
 
 
 @pytest.mark.parametrize("failure", ["denied", "network", "no_status", "tag_without_key"])

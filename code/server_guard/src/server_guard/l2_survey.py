@@ -21,18 +21,16 @@ UTC = timezone.utc
 
 
 def _coverage(volume, rules) -> str:
-    """규칙 목록만으로 복구를 약속하지 않는다. 삭제 게이트와 같은 태그 판정을 쓴다."""
+    """규칙 목록만으로 복구를 약속하지 않는다. 삭제 게이트와 같은 태그·보관 기간 판정을 쓴다."""
     if rules is None:
         return "unknown"
     unknown = False
     for rule in rules:
         match = rule_covers(rule, volume)
-        if match is False:
-            continue
-        days = rule.get("retention_days")
-        if match is True and type(days) is int and days > 0 and rule.get("unit") == "DAYS":
+        if match is True:
             return "covered"
-        unknown = True
+        if match is None:
+            unknown = True
     return "unknown" if unknown else "excluded"
 
 
