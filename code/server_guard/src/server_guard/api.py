@@ -40,6 +40,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
+from . import ops_watch_api
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
@@ -1586,3 +1587,7 @@ def ops_retention(plan_id: str, req: OpsActionIn, request: Request) -> OpsAction
     """로그 그룹 하나의 보존 기간 설정(되돌릴 수 없음). 대상은 이 계획의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」이면서 지금 보존 기간이 없는 것뿐이고,
     승인 → 실행기(쓰기 직전 재확인 → 의도 선점 → 한 번 쓰기 → 다시 읽기 → 감사)를 거친다. 무응답 자동 실행은 없다."""
     return _ops_run(request, plan_id, req, BACKEND.ops_retention)
+
+
+OPS_WATCH = ops_watch_api.store_from_env()                                 # 운영 변경 알림(`ops_watch_api`)
+app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0]))
