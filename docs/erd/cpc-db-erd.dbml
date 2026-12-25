@@ -126,7 +126,7 @@ Table usage_events {
   resource_id text [not null]
   resource_kind text [not null, note: '서버 디스크 스냅샷']
   event_type text [not null, note: '생성, 시작, 중지, 삭제']
-  occurred_at text [not null, note: '사건이 일어난 시각, UTC ISO 8601']
+  occurred_at text [not null, note: '사건이 일어난 시각, UTC 초 단위 YYYY-MM-DDTHH:MM:SSZ, 초 미만 버림']
   collected_at text [note: '수집 시각']
   event_source text [note: 'cloud_audit, resource_read, cpc_record']
   details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지']
