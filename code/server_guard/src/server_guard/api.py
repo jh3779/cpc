@@ -232,6 +232,13 @@ async def _private_responses(request: Request, call_next):
     return await protect_response(request, limited)
 
 
+# ---- 작업 프로세스 공용 세션 회수·한도(설정했을 때만, `web_session_guard` 머리글). 마지막에 더해 가장 바깥에 둔다 ----
+if os.environ.get("SERVER_GUARD_SESSION_GUARD_DB", "").strip():
+    from .web_session_guard import install as _install_session_guard
+
+    _install_session_guard(app, auth=AUTH)
+
+
 def _user(request: Request) -> User | None:
     return getattr(request.state, "user", None)
 
@@ -239,6 +246,19 @@ def _user(request: Request) -> User | None:
 def _uid(request: Request) -> int | None:
     user = _user(request)
     return user.github_id if user else None
+
+
+def _require_current(request: Request) -> None:
+    """세션 가드를 켠 서버: 상태를 바꾸기 직전에 회수 여부를 다시 확인한다(요청 본문을 받는 사이의 회수)."""
+    check = request.scope.get("cpc.require_current")
+    if check is None:
+        return
+    try:
+        check()
+    except PermissionError:
+        raise HTTPException(403, "권한이 회수됐어요. 다시 로그인해 주세요.") from None
+    except Exception:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
 
 
 def _own(request: Request, plan_id: str) -> None:
@@ -252,6 +272,7 @@ def _own(request: Request, plan_id: str) -> None:
         raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
     if not mine:
         raise HTTPException(404, "이 계정의 계획이 아니에요.")
+    _require_current(request)
 
 
 def _approver(request: Request) -> tuple[str, str]:
@@ -265,6 +286,7 @@ def _approver(request: Request) -> tuple[str, str]:
         raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
     if current is None or user is None or current.github_id != user.github_id:
         raise HTTPException(401, "다시 로그인해 주세요.")
+    _require_current(request)
     return current.approver, f"@{current.login}"
 
 
