@@ -107,7 +107,7 @@ def wait_volume_gone(ec2: Any, vid: str, *, sleep=time.sleep, attempts: int = 12
     return False, last
 
 
-def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts: int = 6) -> str:
+def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts: int = 6, claims=None, region=None) -> str:
     """예외로 중단됐을 때 방금 만든 시험 볼륨을 지우고 **삭제됐는지 조회로 확인**한다. **태그(env=test·purpose=restore-check)를 다시 확인한 볼륨만** 지우고,
     연결·타임아웃 같은 SDK 오류까지 포함해 실패는 숨기지 않고 자원 ID와 수동 정리 필요를 알린다(원래 오류를 가리지 않도록 이 함수는 예외를 내지 않는다)."""
     manual = f"콘솔에서 {vid}를 직접 확인·삭제한다"
@@ -126,10 +126,29 @@ def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts:
     tags = {t["Key"]: t["Value"] for t in v.get("Tags", [])}
     if tags.get("env") != "test" or tags.get("purpose") != "restore-check":
         return f"태그가 달라 지우지 않음 — {vid}를 직접 확인한다"
+    from .shared_claims import deletion_claim
+    from .port import AccessDenied, NotPermitted, ResourceInUse
     try:
-        ec2.delete_volume(VolumeId=vid)
+        with deletion_claim(claims, f"aws/{region}", vid):
+            try:
+                ec2.delete_volume(VolumeId=vid)
+            except ClientError as exc:
+                # 앞선 SDK 시도의 결과를 알 수 없으면 마지막 거부만으로 점유를 풀지 않는다.
+                if exc.response.get("ResponseMetadata", {}).get("RetryAttempts", 0) != 0:
+                    raise
+                code = exc.response.get("Error", {}).get("Code")
+                if code in ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException",
+                            "UnauthorizedAccess", "AuthFailure", "OperationNotPermitted"):
+                    raise AccessDenied(code) from exc
+                if code in ("VolumeInUse", "IncorrectState"):
+                    raise ResourceInUse(code) from exc
+                raise
+    except NotPermitted:
+        return f"공용 선점 거부 — {vid}의 실행 기록과 실제 상태를 대조한다"
+    except (AccessDenied, ResourceInUse) as exc:
+        return f"삭제 실패({exc}) — {manual}"
     except ClientError as exc:
-        return f"삭제 실패({exc.response.get('Error', {}).get('Code', 'unknown')}) — {manual}"
+        return f"삭제 호출 결과 불명({exc.response.get('Error', {}).get('Code', 'unknown')}) — {manual}"
     except (BotoCoreError, OSError) as exc:
         return f"삭제 호출 결과 불명({type(exc).__name__}) — {manual}"
     for _ in range(attempts):                                    # 삭제됐는지 조회로 확인한다(요청만 하고 끝내지 않는다)
@@ -157,10 +176,12 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     out = Path(a.out); out.mkdir(exist_ok=True)
     if aws is None:                                      # 단독 실행: 실제 변경(시험 볼륨 생성·삭제)이 있으므로 실행마다 확인을 받는다(실행기는 이미 물었다 — 정경님 리뷰 #50)
         require_change_confirmation("[시연(l2_demo)] 시험 계정에 시험 볼륨 1개를 만들고(스냅샷에서 복원 검사) 그 볼륨을 지웁니다(실제 변경, 삭제는 IAM이 시험 임시 볼륨 외에는 거부).")
+    from .shared_claims import entry_claims, guard_entry
+    claims = entry_claims()
     aws = aws or session_from_env()                      # 리전·역할·MFA는 SERVER_GUARD_* 설정(aws_session.py 머리글), 키는 프로파일에만 있다
     aws.require_valid()
     session, region = aws.session, aws.region
-    cloud = Boto3Cloud(region, session=session)
+    cloud = guard_entry(Boto3Cloud(region, session=session), claims, f"aws/{region}")
     ec2 = cloud.ec2
     t0 = datetime.now(UTC)
     log: list[str] = []
@@ -231,7 +252,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
         for n, r in denials:
             note(f"거부 시험 — {n}: {r}")
     except BaseException as exc:                          # 어떤 이유로든 중간에 끊기면 방금 만든 시험 볼륨이 남지 않게 정리한다(비용·다음 시험 인벤토리 오염 방지)
-        note(f"중단: {type(exc).__name__}. 시험 볼륨 정리 → {cleanup_test_volume(ec2, vid, note)}")
+        note(f"중단: {type(exc).__name__}. 시험 볼륨 정리 → {cleanup_test_volume(ec2, vid, note, claims=claims, region=region)}")
         raise
 
     # 4. CloudTrail에 쓰기 이벤트가 보이기까지의 지연(사후 감지 시나리오 11의 감지 지연 하한)
@@ -272,7 +293,7 @@ def main(argv: list[str] | None = None, aws: Any | None = None) -> None:
     problems = demo_problems(results, gone, last_state, vid)
     if problems:                                                    # 기록은 남겼다. 성공으로 끝내지 않는다 — 실행기가 후속 실제 변경 시험으로 넘어가지 않게(자동 리뷰)
         if not gone:                                                # 이 흐름이 만든 시험 볼륨(태그 재확인)이 남아 있으면 비용이 나지 않게 한 번 더 정리를 시도한다
-            note(f"남은 시험 볼륨 정리 시도 → {cleanup_test_volume(ec2, vid, note)}")
+            note(f"남은 시험 볼륨 정리 시도 → {cleanup_test_volume(ec2, vid, note, claims=claims, region=region)}")
         raise DemoIncompleteError("통합 흐름이 정상으로 끝나지 않았다 — " + "; ".join(problems)[:300] + ". 결과 파일을 확인하고 시험 볼륨이 남았는지 콘솔에서 본다")
 
 

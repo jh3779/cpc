@@ -1,4 +1,4 @@
-"""웹 정리 실행 앞의 공용 영속 선점. 설정(SERVER_GUARD_CLAIM_*)이 있을 때만 쓴다.
+"""웹·명령줄·MCP 정리 실행 앞의 공용 영속 선점. 설정(SERVER_GUARD_CLAIM_*)이 있을 때만 쓴다.
 
 삭제 호출 직전에 `RecoveryStore.persist`로 자원을 선점하고, 선점이 확인되지 않으면 클라우드를 부르지 않는다.
 처리 중 표(guard_inflight)는 복구 전환 전에 실행 중인 호출이 없는지 확인하는 근거다.
@@ -14,7 +14,7 @@ import re
 import sqlite3
 import sys
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -237,16 +237,42 @@ class ClaimingCloud:
         return getattr(self._inner, name)
 
     def delete(self, resource_id, *args, **kwargs):
-        claim = self._claims.acquire(resource_key(self._namespace, resource_id))
-        try:
+        with deletion_claim(self._claims, self._namespace, resource_id):
             self._inner.delete(resource_id, *args, **kwargs)
-        except _NOTHING_HAPPENED:
-            self._claims.refused(claim)
-            raise
-        except BaseException:
-            self._claims.unknown(claim)
-            raise
-        self._claims.finished(claim)
+
+
+@contextmanager
+def deletion_claim(claims, namespace, resource_id):
+    """삭제 위임과 시험 볼륨 정리 양쪽에서 같은 점유·결과 처리를 쓴다."""
+    if claims is None:
+        yield
+        return
+    claim = claims.acquire(resource_key(namespace, resource_id))
+    try:
+        yield
+    except _NOTHING_HAPPENED:
+        claims.refused(claim)
+        raise
+    except BaseException:
+        claims.unknown(claim)
+        raise
+    claims.finished(claim)
+
+
+def entry_claims():
+    """명령줄·MCP에서 설정 오류를 단일 프로세스 모드로 해석하지 않는다."""
+    if any(k in os.environ for k in (ENV_DB, ENV_SCOPE, ENV_HEAD, ENV_TIMEOUT)):
+        if not all(os.environ.get(k, "").strip() for k in (ENV_DB, ENV_SCOPE, ENV_HEAD)):
+            raise ClaimConfigError("공용 선점 DB·범위·원장 머리를 함께 설정한다")
+    return open_checked()
+
+
+def guard_entry(cloud, claims, namespace):
+    if claims is None:
+        return cloud
+    if not isinstance(namespace, str) or not re.fullmatch(r"engine/[^/\s]+|aws/[a-z]{2}(?:-[a-z]+)+-[0-9]", namespace):
+        raise ClaimConfigError("공용 선점 대상의 계획 또는 리전이 필요하다")
+    return ClaimingCloud(cloud, claims, namespace)
 
 
 def head_reader(path):
