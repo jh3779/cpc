@@ -1,6 +1,10 @@
 # server_guard — 측정 환경(L0 FakeCloud · L1 moto)과 삭제 게이트
 
+[운영 화면의 계획 선택 계약](OPS_SELECTION.md)
+
 기획서 [7-1 측정 환경 설계 · 7-2 삭제 실행 범위(B안)](../../docs/00_project-overview/비운영자-기획-v01-20261119.md)를 코드로 옮긴 **시험 장치**다.
+
+[로그인 시 정리 보류 계약](CLEANUP_HOLD.md)
 **자동 시험(`pytest`)은 실제 AWS를 호출하지 않는다**(자격증명 없음, 가짜 자격증명 + moto 안에서만 돈다). 실제 AWS를 호출하는 L2 스크립트(`l2_*.py`)는 소유자의 명시 승인(DEC-006) 뒤에 별도로 실행한다.
 
 ## 구성
@@ -28,7 +32,7 @@
 | `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 영속 선점과 운영 DB 연결 전 |
 | `safety_nets.py` | **삭제 안전망**(D-099 ⑤와 보호 존중): ⓪ **종료·중지·삭제 보호를 켠 자원은 보존**(`protection_hold` — 서버의 종료 보호·DB의 삭제 보호가 켜져 있거나 읽지 못하면 삭제 보류, 중지는 중지 보호가 켜진 것이 확인될 때만 거름, CPC는 보호를 켜지도 풀지도 않음) **삭제로 사라지는 볼륨의 안전망**: ① Recycle Bin이 **그 볼륨을 실제로 보관할 때만** 삭제 허용(규칙 종류 `EBS_VOLUME`·적용 중·리전/태그 범위·제외 태그가 볼륨과 맞아야 하고, 태그 수준은 모든 쌍이 맞을 때만, 값 없는 쌍·조회 실패는 보류) ② 백업을 뜬 뒤의 붙임·뗌 기록(`AttachVolume`·`DetachVolume`)이 있으면 보류 ③ 지운 뒤 남은 것 재검사(대상·함께 지워졌어야 할 볼륨·판정에 쓴 백업)를 감사 기록에 `clean`·`residual`·`unknown`으로 남긴다(삭제 결과는 바꾸지 않음). GCP 묶음은 끈다(AWS 개념) — 게이트뿐 아니라 파이프라인·LangGraph·MCP의 사전 보류도 같은 묶음(`profile`)을 따른다. 실제 AWS는 규칙 범위를 읽는 `rbin:GetRule`과 보호 설정을 읽는 `ec2:DescribeInstanceAttribute` 등 새 읽기 권한이 필요하고(CloudTrail 조회는 정리용 정책에 이미 있음) CloudTrail은 늦게 보일 수 있다(실제 AWS ⬜) |
 | `executor.py` | 의도 기록·재조회·멱등 중지·스냅샷 중복 방지·재시작 복구(`resume`). **로그 그룹 보존 기간 설정**(`retention_denial`·`execute_set_retention`) — 「기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정 — 설정 뒤에는 지금 남은 기록도 생긴 지 7일이 지나면 지워지고 백업은 없음(되돌릴 수 없음)」: 승인 일치(같은 요청 ID 재사용은 `approval_reused`)·범위 안 로그 그룹·현재 보존 기간 없음·`/aws/lambda/<함수>`의 함수가 살아 있는 함수 목록에 없음·모든 기록이 6일(7일 − 하루 여유) 이내일 때만, 요청 ID를 의도 기록에 선점(실제 실행은 즉시 저장되는 `DurableIntentLog`)한 뒤 7일을 한 번 쓰고 다시 읽어 확인한다(읽기 실패·확인 못 함은 보류, 쓰기 재시도 없음, 감사·의도 기록은 필수 인자). 재시작 때 남은 보존 기간 의도는 `resume`이 값만 읽어 확정한다. 남는 위험: 확인 직후 같은 이름의 함수가 다시 생겨 과거 시각의 기록을 넣는 경합. 시험 `tests/test_log_retention.py`·`tests/test_boto3_log_retention.py` |
-| `permit.py` | **허가 표**(1단계 PR 1-a, 팀 합의 ⬜ — 설계 `docs/02_technical-design/허가-표-1단계-상세설계-20261216.md`): ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 직전에 **한 번만** 확정하는 표와 저장소. `Permit`(불변 값)·`PermitStore` 인터페이스·`MemoryPermitStore`·`DurablePermitStore`(파일 잠금 + 원자적 쓰기, 읽을 수 없는 파일은 멈춤). `confirm`이 한 잠금 안에서 상태·만료·같은 자원의 다른 표·세대 번호를 모두 확인하고, 허용 전이는 설계 3-5의 표가 전부다. `reconcile_action`은 재시작 복구 대조 규칙의 순수 판정 표. **아직 `executor`·`gate`에 연결하지 않았다**(연결은 1-b) — 지금 코드의 삭제 경로는 바뀌지 않았다. 시험: `tests/test_permit_store.py`·`tests/test_permit_durable.py`·`tests/test_permit_reconcile.py`·`tests/test_permit_claim_gap.py` |
+| `permit.py` | **허가 표**(1단계 PR 1-a, 팀 합의 ⬜ — 설계 `docs/02_technical-design/허가-표-1단계-상세설계-20261216.md`): ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 직전에 **한 번만** 확정하는 표와 저장소. `Permit`(불변 값)·`PermitStore` 인터페이스·`MemoryPermitStore`·`DurablePermitStore`(파일 잠금 + 원자적 쓰기, 읽을 수 없는 파일은 멈춤). `confirm`이 한 잠금 안에서 상태·만료·같은 자원의 다른 표·세대 번호를 모두 확인하고, 허용 전이는 설계 3-5의 표가 전부다. `reconcile_action`은 재시작 복구 대조 규칙의 순수 판정 표. 일반 삭제는 `gate.decide_delete`에서 발급하고 `executor._execute_delete`에서 확정한다. 되돌리기 검토 표는 `rollback_targets_match`로 전체 선택과 계획 태그를 재확인하는 단계까지다. 직접 삭제를 새로 허용하지 않는다. `tests/test_permit_boundaries.py`에서 포트의 직접 참조와 허가 표 발급·확정 지점을 고정한다. 동적 호출 전체를 보장하지 않는다. 시험: `tests/test_permit_store.py`·`tests/test_permit_durable.py`·`tests/test_permit_reconcile.py`·`tests/test_permit_claim_gap.py` |
 | `provider_profile.py` | 클라우드별 규칙 묶음(D-072): 역할을 쓰는 곳을 어디서 찾을지, 남은 로그 그룹의 이름 접두어. 기본 `AWS`(GCP 묶음은 `gcp_cloud.GCP`, 실행 시험용 — D-082), 게이트·탐지기는 묶음만 본다 |
 | `scoped_budget.py` | 기관·회원·전체 원장 예약 및 SQLite 동시성 검사. 입력 원문 없이 논리 작업 키로 중복 전송을 차단. 공용 서버 미연결 |
 | `detectors.py` | 규칙 기준선(B0): 방치 인스턴스·잔존 자원 탐지, **근거 인용 검증**, 역순 정리 계획. 로그 그룹 이름에서 함수 이름 읽기(`function_of_log_group` — 함수 이름 모양이 아니면 단정하지 않음)는 보존 기간 설정의 생산자 확인과 같이 쓴다 |
