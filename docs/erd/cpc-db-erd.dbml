@@ -289,7 +289,7 @@ Table late_responses {
 Table bot_deliveries {
   alert_id text [pk]
   alert_key text [unique]
-  owner_seq integer
+  creator_seq integer
   state text [note: '대기 포함']
   kind text
   plan_id text
