@@ -52,7 +52,7 @@ from .aws_session import APPROVED_REGIONS
 from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import ENV_PUBLIC_URL, SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
-from .web_history import HistoryStore
+from .web_history import DeploymentStatus, HistoryReadError, HistoryStore, summarize_deployments
 from .designer import DEFAULT_TTL_DAYS, START_PLAN_PREFIX
 from .webapp import check_folder, generate_start_template, prepare_preview, suggest_design
 
@@ -1341,6 +1341,29 @@ def history(request: Request, limit: int = 50) -> HistoryOut:
     """보여 주기용 작업 기록. 감사 로그가 아니며 승인·정리 판정은 이 기록을 읽지 않는다(web_history 머리글)."""
     items = HISTORY.recent(limit, owner=_uid(request), owned_only=AUTH.enabled)
     return HistoryOut(enabled=HISTORY.enabled, error=HISTORY.last_error, items=[HistoryItemOut(**i) for i in items])
+
+
+class AgentDeploymentOut(BaseModel):
+    plan_id: str
+    project: str
+    deployed_at: str
+    status: DeploymentStatus
+
+
+class AgentDeploysOut(BaseModel):
+    deploys: list[AgentDeploymentOut]
+
+
+@app.get("/api/agent/deploys", response_model=AgentDeploysOut)
+def agent_deploys(request: Request) -> AgentDeploysOut:
+    unavailable = "배포 기록을 볼 수 없어요. 아래 버튼으로 바로 시작할 수 있어요."
+    if not HISTORY.enabled:
+        raise HTTPException(503, unavailable)
+    try:
+        events = HISTORY.deployment_events(owner=_uid(request), owned_only=AUTH.enabled)
+    except HistoryReadError:
+        raise HTTPException(503, unavailable) from None
+    return AgentDeploysOut(deploys=[AgentDeploymentOut(**row) for row in summarize_deployments(events)])
 
 
 # ---- GitHub 로그인(web_auth) ----
