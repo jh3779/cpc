@@ -329,3 +329,31 @@ def test_copy_flags_that_keep_the_content_stay_confirmed(tmp_path, flags):
     root = _repo(tmp_path, {**_SERVER, "Dockerfile": _COPY_ALL.replace("COPY . .", f"COPY {flags} . .")})
     entry, port = _run(root, _start("node", "src/server.js"))
     assert (entry["status"], port["status"]) == ("confirmed", "confirmed"), (entry, port)
+
+
+# ---- 훑지 않는 폴더와 실행 상태 ----
+@pytest.mark.parametrize("folder", ["test", "tests", "build", "dist", "target"])
+def test_a_spring_class_in_a_skipped_folder_is_not_a_candidate(tmp_path, folder):
+    body = "@SpringBootApplication\npublic class {} {{}}\n"
+    root = _repo(tmp_path, {"src/main/java/A.java": body.format("A"), f"{folder}/java/B.java": body.format("B")})
+    entry, _ = _run(root, _start("java", "-jar", "app.jar"))
+    assert (entry["status"], entry["value"]) == ("confirmed", "src/main/java/A.java")
+
+
+@pytest.mark.parametrize("folder", ["tests", "dist"])
+def test_a_file_the_start_command_names_is_read_even_in_a_skipped_folder(tmp_path, folder):
+    root = _repo(tmp_path, {f"{folder}/server.js": "app.listen(4100);\n"})
+    entry, port = _run(root, _start("node", f"{folder}/server.js", condition="package_script"))
+    assert (entry["value"], port["value"]) == (f"{folder}/server.js", 4100)
+
+
+def test_run_status_follows_the_errors(tmp_path):
+    root = _repo(tmp_path, {"server.js": "app.listen(3000);\n"})
+    ok = analyze_entry_port(root, _start("node", "server.js", condition="package_script"))
+    assert (ok["run_status"], ok["errors"]) == ("success", [])
+    (root / "other.js").symlink_to(root / "server.js")
+    partial = analyze_entry_port(root, _start("node", "other.js", condition="package_script"))
+    assert partial["run_status"] == "partial_failure" and partial["errors"]
+    missing = analyze_entry_port(tmp_path / "none", _start("node", "server.js"))
+    assert (missing["run_status"], missing["fields"]) == ("failure", {})
+

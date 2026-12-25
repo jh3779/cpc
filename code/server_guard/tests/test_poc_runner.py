@@ -308,6 +308,25 @@ def test_mixed_runtimes_do_not_confirm_language_or_framework(tmp_path, files):
     assert all(fields[name]["status"] != "confirmed" for name in ("is_server", "language", "framework")), fields
 
 
+@pytest.mark.parametrize("folder", ["test", "tests"])
+def test_a_manifest_in_a_test_folder_is_not_another_runtime(tmp_path, folder):
+    root = tmp_path / "case"
+    for name, text in {"app/requirements.txt": "fastapi\n", "app/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+                       f"{folder}/package.json": "{}\n", "Dockerfile": "FROM x\nCMD [\"uvicorn\", \"app.main:app\"]\n"}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
+    assert (fields["language"]["status"], fields["language"]["value"]) == ("confirmed", "python"), fields["language"]
+
+
+def test_arm0_on_a_linked_root_records_every_field(tmp_path):
+    link = tmp_path / "service"
+    link.symlink_to(_case(tmp_path), target_is_directory=True)
+    record = poc_runner.run_arm0(link, case_id="01", commit="0000000")
+    assert {record["fields"][name]["reason"] for name in ("entry", "port")} == {"invalid_root"}
+    assert record["run_status"] != "success"
+
+
 def test_arm1_does_not_count_another_runs_requests_in_a_shared_audit_file(tmp_path, monkeypatch):
     from server_guard import llm_arm
     root = _case(tmp_path)

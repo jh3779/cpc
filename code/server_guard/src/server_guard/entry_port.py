@@ -1,6 +1,7 @@
 """② 진입점·내부 포트 판정(#417 PoC). 저장소 파일만 읽고 실행하지 않는다.
 
-analyze_entry_port(service_root, start_field) -> {"fields": {"entry", "port"}, "errors": [{"code", "path"}]}
+analyze_entry_port(service_root, start_field) -> {"run_status", "fields": {"entry", "port"}, "errors": [{"code", "path"}]}
+`errors`가 있으면 run_status는 partial_failure, 서비스 루트가 잘못되면 failure이고 fields는 비어 있다.
 
 ④가 판정한 시작 명령을 입력으로 받는다.
 - 진입점: Python ASGI·WSGI는 `모듈:객체`, Node·Python 스크립트·Spring Boot는 파일 경로. 파일이 루트 안에 있어야 확정한다.
@@ -25,11 +26,10 @@ from typing import Any
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import is_link_or_reparse_point
-from .poc_fields import evidence, field
+from .poc_fields import SKIPPED_DIRS, evidence, field
 from .start_command import program_argv
 
 MAX_SOURCE_FILES = 2000
-_SKIPPED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", "target", "build", "dist", ".gradle", ".idea", "test"})
 _MODULE_TARGET = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):([A-Za-z_]\w*)(?:\(\))?$")
 _PYTHON = re.compile(r"^python(3(\.\d+)?)?$")
 _NODE_VALUE_OPTIONS = frozenset({"-r", "--require", "--import", "--loader", "--env-file", "--title", "--conditions", "-C"})
@@ -70,7 +70,7 @@ class _Reader:
         """(루트 기준 경로 목록, 상한에 닿았는지). 링크 폴더와 산출물 폴더는 들어가지 않는다."""
         found: list[str] = []
         for current, directories, names in os.walk(self.root, followlinks=False):
-            directories[:] = sorted(d for d in directories if d not in _SKIPPED_DIRS)
+            directories[:] = sorted(d for d in directories if d not in SKIPPED_DIRS)
             for name in sorted(names):
                 if name.endswith(suffixes):
                     if len(found) >= MAX_SOURCE_FILES:
@@ -642,13 +642,16 @@ def _merge(results: list[dict[str, Any]], settled: bool) -> dict[str, Any]:
     return field("unknown", reason=results[0]["reason"] if results else "no_start_command")
 
 
+def _response(entry: dict[str, Any], port: dict[str, Any], errors: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"run_status": "partial_failure" if errors else "success", "fields": {"entry": entry, "port": port}, "errors": errors}
+
+
 def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) -> dict[str, Any]:
     """시작 명령 필드로 진입점과 포트를 판정한다."""
     errors: list[dict[str, Any]] = []
     root = Path(service_root)
     if not root.is_dir() or is_link_or_reparse_point(root.lstat()):
-        return {"fields": {"entry": field("unknown", reason="invalid_root"), "port": field("unknown", reason="invalid_root")},
-                "errors": [{"code": "invalid_root", "path": None}]}
+        return {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
     reader = _Reader(root.resolve(), errors)
 
     if start_field["status"] == "confirmed":
@@ -658,7 +661,7 @@ def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) ->
         settled = start_field["reason"] == "execution_condition_not_selected"
     if not commands:
         unknown = field("unknown", reason="no_start_command")
-        return {"fields": {"entry": unknown, "port": dict(unknown)}, "errors": errors}
+        return _response(unknown, dict(unknown), errors)
 
     conditions = ([start_field["value"].get("condition")] if start_field["status"] == "confirmed"
                   else [c.get("condition") for c in start_field["candidates"] if "argv" in c])
@@ -671,5 +674,5 @@ def analyze_entry_port(service_root: str | Path, start_field: dict[str, Any]) ->
         entries.append(_unverified(entry) if remapped else entry)
         ports.append(_port(reader, argv, list(proof), source, remapped))
     if len(commands) == 1 and settled:
-        return {"fields": {"entry": entries[0], "port": ports[0]}, "errors": errors}
-    return {"fields": {"entry": _merge(entries, settled), "port": _merge(ports, settled)}, "errors": errors}
+        return _response(entries[0], ports[0], errors)
+    return _response(_merge(entries, settled), _merge(ports, settled), errors)

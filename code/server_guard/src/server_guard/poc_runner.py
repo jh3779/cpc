@@ -25,7 +25,7 @@ from .analyzer_rules import analyze_rules, is_link_or_reparse_point
 from .build_run import BUILD_FIELDS, run_part
 from .entry_port import analyze_entry_port
 from .llm_arm import CallCapReached
-from .poc_fields import FIELD_NAMES, SET_FIELDS, STATUSES, field
+from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, STATUSES, field
 from .poc_measure import measure
 from .secret_values import SECRET_VALUE, redact_secrets
 from .start_command import analyze_start_command, has_secret_sign, program_argv
@@ -48,7 +48,6 @@ _MANIFESTS = {"package.json": "node", "requirements.txt": "python", "pyproject.t
               "Pipfile": "python", "pom.xml": "java", "build.gradle": "java", "build.gradle.kts": "java"}
 _STARTERS = {"java": "java", "node": "node", "nodejs": "node", "npm": "node", "yarn": "node", "pnpm": "node",
              "python": "python", "python3": "python", "uvicorn": "python", "gunicorn": "python"}
-_SKIPPED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", "target", "build", "dist"})
 Part = Callable[[Path], dict[str, Any]]
 
 
@@ -75,7 +74,7 @@ def _mixed_runtimes(root: Path, runtime: str, start: dict[str, Any]) -> bool:
         return True
     if runtime not in at_root:
         for _, directories, names in os.walk(root, followlinks=False):
-            directories[:] = [d for d in directories if d not in _SKIPPED_DIRS]
+            directories[:] = [d for d in directories if d not in SKIPPED_DIRS]
             if any(_MANIFESTS.get(name, runtime) != runtime for name in names):
                 return True
     values = [start["value"]] if start["status"] == "confirmed" else start["candidates"]
