@@ -126,3 +126,36 @@ def test_ledger_row_lost_before_restore_records_hold_not_execution(tmp_path, mon
     assert not any(e["event"] == "executed" and e.get("code") == "backup_restore_check" for e in entries)
     assert not session.pipeline.audit.verify()
     assert not backend.cleanup._backup_intents().pending()
+
+
+@pytest.mark.parametrize("advance_on, event, code", [
+    ("stop", "held", "restore_pending"),
+    ("delete", "gate_decision", "approval_expired"),
+])
+def test_expiry_before_or_after_volume_approval(tmp_path, monkeypatch, advance_on, event, code):
+    backend, _, _ = setup_engine(tmp_path)
+    backup(backend)
+    session = backend.cleanup.session("p")
+    answer = session.channel.answer
+    targets = set(volumes(session))
+    assert targets
+    advanced = []
+
+    def expire(request_id):
+        result = answer(request_id)
+        req = session.channel.asked[-1]
+        if result[0] == "approve" and req.action == advance_on and not advanced:
+            if advance_on == "stop" or req.resource_id in targets:
+                advanced.append(req.resource_id)
+                session.pipeline.clock.advance(timedelta(days=3))
+        return result
+
+    monkeypatch.setattr(session.channel, "answer", expire)
+    approve(backend, "p")
+    assert advanced and not targets.intersection(executed(session))
+    for vid in targets:
+        assert session.cloud.get(vid)
+        rows = [e for e in session.pipeline.audit.entries if e.get("resource_id") == vid]
+        assert any(e["event"] == event and e.get("code") == code for e in rows)
+        assert any(e["event"] == "approval_issued" for e in rows) == (advance_on == "delete")
+    assert not session.pipeline.audit.verify()
