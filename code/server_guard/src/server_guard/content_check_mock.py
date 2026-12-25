@@ -16,6 +16,7 @@ class MockIsolatedRestore:
         self.raw_result, self.fail_delete, self.fail_list = raw_result, fail_delete, fail_list
         self.delete_is_noop, self.crash_after_launch = delete_is_noop, crash_after_launch
         self._res: dict[str, tuple[str, dict[str, str]]] = {}
+        self._created: dict[str, set[tuple[str, str]]] = {}
         self._n = 0
         self.calls: list[tuple[str, str]] = []
         self.created_tags: list[tuple[str, dict[str, str]]] = []
@@ -31,13 +32,16 @@ class MockIsolatedRestore:
         self.calls.append(("restore_volume", snapshot_id))
         if self.fail_restore is not None:
             raise self.fail_restore
-        return self._new("vol", "volume", tags)
+        rid = self._new("vol", "volume", tags)
+        self._created.setdefault(tags["cleanup-request-id"], set()).add(("volume", rid))
+        return rid
 
     def launch_checker(self, volume_id: str, tags: dict[str, str]) -> str:
         self.calls.append(("launch_checker", volume_id))
         if self.fail_launch is not None:
             raise self.fail_launch
         iid = self._new("i", "instance", tags)
+        self._created.setdefault(tags["cleanup-request-id"], set()).add(("instance", iid))
         if self.crash_after_launch is not None:
             raise self.crash_after_launch()
         return iid
@@ -58,6 +62,13 @@ class MockIsolatedRestore:
         if self.fail_list is not None:
             raise self.fail_list
         return sorted((kind, rid) for rid, (kind, tags) in self._res.items() if tags.get("cleanup-request-id") == request_id)
+
+    def created_temps(self, request_id):
+        # 공급자 생성 이력 대역. 태그만 같은 외부 자원은 포함하지 않는다.
+        return frozenset(self._created.get(request_id, ()))
+
+    def confirmed_absent(self, kind, resource_id):
+        return resource_id not in self._res
 
     def delete_temp(self, kind: str, resource_id: str) -> None:
         self.calls.append(("delete_temp", resource_id))

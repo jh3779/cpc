@@ -39,7 +39,8 @@
 | `org_access.py` | 기관 소속·연결 세대를 대조하는 읽기 조회 라우트(`org_read_guard`·`admin_recovery` 연결)와 임시 SQLite 원본. `SERVER_GUARD_ORG_DB`가 있고 로그인을 켠 engine 모드일 때만 |
 | `ownership.py` | **삭제 게이트의 소유자 대조 정책**(WBS 3.3, 모의까지): `gate.evaluate_delete(..., ownership=OwnershipPolicy(...))`가 승인·범위·태그 지문 검사 뒤에 부른다. 다른 계정이면서 두 팀이 모두 확인되고 서로 다르면 거부(`owner_mismatch`), 팀을 모르면 보류(`owner_team_unknown`), 요청자·만든 사람을 모르거나 기록을 읽지 못해도 보류. `owner_of`는 계획을 만든 사람을 돌려준다(지금 `plan_owners`는 로그인 계정만 기록하고 만들 당시의 팀 저장·조회는 호출자 연결과 함께 구현 ⬜). 자원을 가진 사람(A)이 다르면 그 필드도 나중에 더한다 ⬜. **넘기지 않으면 검사하지 않고(기본 꺼짐) 요청자 신원을 채워 넘기는 호출자 연결은 아직 없다** ⬜ |
 | `stop_proof.py` | **서버의 백업이 멈춘 뒤에 뜬 것인지 증명**(D-099 ④): CPC가 스냅샷을 뜨기 직전에 붙인 태그(원본 서버·마지막 기동 시각)와 마지막 기동 뒤의 `StopInstances` 기록(CloudTrail)을 **둘 다** 요구한다. 읽지 못하면 보류. 서버 안에서 끈 경우·90일보다 오래전에 멈춘 서버는 기록이 없어 보류되고, 실제 AWS의 현재 정리 정책은 증명 태그와 서버 삭제를 허용하지 않는다(새 정책 필요, 실제 AWS ⬜) |
-| `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 영속 선점과 운영 DB 연결 전 |
+| `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 운영 DB 연결 전 |
+| `recovery_store.py` | 복구 세대와 자원 묶음 선점 트랜잭션. 시험용 스키마와 운영 이전은 분리 |
 | `safety_nets.py` | **삭제 안전망**(D-099 ⑤와 보호 존중): ⓪ **종료·중지·삭제 보호를 켠 자원은 보존**(`protection_hold` — 서버의 종료 보호·DB의 삭제 보호가 켜져 있거나 읽지 못하면 삭제 보류, 중지는 중지 보호가 켜진 것이 확인될 때만 거름, CPC는 보호를 켜지도 풀지도 않음) **삭제로 사라지는 볼륨의 안전망**: ① Recycle Bin이 **그 볼륨을 실제로 보관할 때만** 삭제 허용(규칙 종류 `EBS_VOLUME`·적용 중·리전/태그 범위·제외 태그가 볼륨과 맞아야 하고, 태그 수준은 모든 쌍이 맞을 때만, 값 없는 쌍·조회 실패는 보류) ② 백업을 뜬 뒤의 붙임·뗌 기록(`AttachVolume`·`DetachVolume`)이 있으면 보류 ③ 지운 뒤 남은 것 재검사(대상·함께 지워졌어야 할 볼륨·판정에 쓴 백업)를 감사 기록에 `clean`·`residual`·`unknown`으로 남긴다(삭제 결과는 바꾸지 않음). GCP 묶음은 끈다(AWS 개념) — 게이트뿐 아니라 파이프라인·LangGraph·MCP의 사전 보류도 같은 묶음(`profile`)을 따른다. 실제 AWS는 규칙 범위를 읽는 `rbin:GetRule`과 보호 설정을 읽는 `ec2:DescribeInstanceAttribute` 등 새 읽기 권한이 필요하고(CloudTrail 조회는 정리용 정책에 이미 있음) CloudTrail은 늦게 보일 수 있다(실제 AWS ⬜) |
 | `executor.py` | 의도 기록·재조회·멱등 중지·스냅샷 중복 방지·재시작 복구(`resume`). **로그 그룹 보존 기간 설정**(`retention_denial`·`execute_set_retention`) — 「기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정 — 설정 뒤에는 지금 남은 기록도 생긴 지 7일이 지나면 지워지고 백업은 없음(되돌릴 수 없음)」: 승인 일치(같은 요청 ID 재사용은 `approval_reused`)·범위 안 로그 그룹·현재 보존 기간 없음·`/aws/lambda/<함수>`의 함수가 살아 있는 함수 목록에 없음·모든 기록이 6일(7일 − 하루 여유) 이내일 때만, 요청 ID를 의도 기록에 선점(실제 실행은 즉시 저장되는 `DurableIntentLog`)한 뒤 7일을 한 번 쓰고 다시 읽어 확인한다(읽기 실패·확인 못 함은 보류, 쓰기 재시도 없음, 감사·의도 기록은 필수 인자). 재시작 때 남은 보존 기간 의도는 `resume`이 값만 읽어 확정한다. 남는 위험: 확인 직후 같은 이름의 함수가 다시 생겨 과거 시각의 기록을 넣는 경합. 시험 `tests/test_log_retention.py`·`tests/test_boto3_log_retention.py` |
 | `permit.py` | **허가 표**(1단계 PR 1-a, 팀 합의 ⬜ — 설계 `docs/02_technical-design/허가-표-1단계-상세설계-20261216.md`): ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 직전에 **한 번만** 확정하는 표와 저장소. `Permit`(불변 값)·`PermitStore` 인터페이스·`MemoryPermitStore`·`DurablePermitStore`(파일 잠금 + 원자적 쓰기, 읽을 수 없는 파일은 멈춤). `confirm`이 한 잠금 안에서 상태·만료·같은 자원의 다른 표·세대 번호를 모두 확인하고, 허용 전이는 설계 3-5의 표가 전부다. `reconcile_action`은 재시작 복구 대조 규칙의 순수 판정 표. 일반 삭제는 `gate.decide_delete`에서 발급하고 `executor._execute_delete`에서 확정한다. 되돌리기 검토 표는 `rollback_targets_match`로 전체 선택과 계획 태그를 재확인하는 단계까지다. 직접 삭제를 새로 허용하지 않는다. `tests/test_permit_boundaries.py`에서 포트의 직접 참조와 허가 표 발급·확정 지점을 고정한다. 동적 호출 전체를 보장하지 않는다. 시험: `tests/test_permit_store.py`·`tests/test_permit_durable.py`·`tests/test_permit_reconcile.py`·`tests/test_permit_claim_gap.py` |
@@ -120,6 +121,12 @@
 - 응답이 겹치면 오래된 세대의 응답을 자동 적용하지 않는다. 최종 겹침 처리 정책은 팀 결정 후 연결한다.
 - 봇 창구 라우터는 인증기와 권한 범위를 주입해야 열리며, 전달 보고는 미검증으로만 보관한다. 생존 시각은 인증된 작업자와 서비스 시계로 기록한다.
 - 수신 주소 등록(CPC 서비스의 공개 주소를 Discord 개발자 포털의 봇 설정에 적는 일), 운영 공용 DB·삭제 게이트·클라우드 태그 연결, 실제 Discord 호출과 자격 발급·회전은 아직 하지 않는다. 시험은 tests/test_discord_response_api.py에서 확인한다.
+
+### 복구 저장소의 세대 전환 (시험용)
+
+- 빈 전용 DB에서 `RecoveryStore.initialize_execution_test_schema()`로 기본 표 3개와 실행 중 표 `guard_inflight`를 만든다. `initialize_test_schema()`만 호출한 기존 시험 DB는 실행 중 표가 없어 사용할 수 없다. 운영 DB 이전은 별도다.
+- `persist`의 성공은 요청과 자원 묶음을 선점했다는 뜻이다. 위임 직전에 `can_dispatch`로 세대·요청·전체 대상을 대조한다. 실행 종료가 확인된 뒤에만 `confirm_finished`를 호출한다. 결과 불명이나 작업자 중단은 시간을 근거로 풀지 않는다. 실행 중 행을 닫아도 자원 점유는 유지한다.
+- 최초 설치를 제외한 전환은 이전 세대와 원장 위치로 `freeze_for_cutover`를 커밋하고, 처리 종료를 대조한 뒤 `can_publish`가 참일 때만 외부 원장을 발행한다. 발행자는 한 번에 하나만 동작해야 한다. 다음 세대의 `restore`도 동결과 처리 종료를 직접 확인한다. `ready`는 복원 중 -1, 동결 완료 0, 사용 가능 1이다. 복원 실패 후에는 해당 세대를 다시 동결하고 더 높은 세대로 복구한다.
 
 ## 실행
 

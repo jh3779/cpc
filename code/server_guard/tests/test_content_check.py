@@ -252,14 +252,13 @@ class _LaggingList(MockIsolatedRestore):
         return []
 
 
-def test_a_lagging_list_closes_the_intent_and_recovery_does_not_find_the_hidden_resource():
-    """알려진 한계(D-114 ⑤, K-35): 재조회는 한 번이고 비어 있으면 의도를 닫는다. 시작 복구는 열린 의도만 다루므로 가려진 자원을 다시 찾지 않는다 — 고쳐지면 이 시험을 바꾼다."""
+def test_a_lagging_list_keeps_the_intent_open_until_cleanup_is_verified():
     port = _LaggingList(ENTRIES)
     res, _, _, intents = run(port=port)
-    assert res.check.status == "SUCCEEDED" and res.temps_left == ()
-    assert intents.pending() == []                                              # 비어 보여서 의도를 닫았다
-    assert port.live()                                                          # 실제로는 임시 자원이 남아 있다
-    assert recover_content_checks(port, intents) == [] and port.live()          # 복구는 닫힌 의도를 보지 않는다
+    assert res.check.reason == "temp_resources_unverified" and intents.pending()
+    assert port.live()
+    assert recover_content_checks(port, intents)[0].check.status == "FAILED"
+    assert port.live() and intents.pending()
 
 
 def test_temp_resources_are_isolated_and_tagged():
@@ -369,7 +368,7 @@ def test_an_intent_log_that_cannot_be_read_when_recording_creates_nothing():
     assert port.calls == [] and ledger.records() == []
 
 
-def test_an_intent_log_that_turns_corrupt_during_the_check_keeps_the_result_and_the_cleanup(tmp_path):
+def test_a_corrupt_journal_blocks_success_even_when_cleanup_finished(tmp_path):
     path = tmp_path / "intents.json"
     port = MockIsolatedRestore(ENTRIES)
     original = port.launch_checker
@@ -379,7 +378,7 @@ def test_an_intent_log_that_turns_corrupt_during_the_check_keeps_the_result_and_
         return original(*a, **k)
     port.launch_checker = spy
     res, *_ = run(port=port, intents=DurableIntentLog(path))
-    assert (res.check.status, res.check.level) == ("SUCCEEDED", "content")         # 정리는 끝났고 결과는 사라지지 않는다
+    assert (res.check.status, res.check.reason) == ("FAILED", "intent_unavailable")
     assert port.live() == []
 
 
