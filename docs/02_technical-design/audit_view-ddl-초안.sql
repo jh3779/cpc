@@ -1,6 +1,6 @@
 -- audit_view DDL 리뷰용 초안 (확정 아님, 운영에 실행하지 않음)
 -- audit_view: 감사 원장(원본)을 검색하기 좋게 DB에 복사해 두는 표
--- 기준: PR #497(811a6913, 병합 전)의 docs/erd/cpc-db-erd.dbml / 대상 DB: MySQL (아직 실행해 보지 않음)
+-- 기준: PR #497(병합됨, main f10a8597)의 docs/erd/cpc-db-erd.dbml / 대상 DB: MySQL (아직 실행해 보지 않음)
 
 CREATE TABLE audit_view (
   seq BIGINT NOT NULL,                  -- 원장의 순번을 그대로 복사
