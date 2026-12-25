@@ -46,6 +46,30 @@ def test_repeated_results_are_written_once(tmp_path):
     assert [r["status"] for r in store.recent()] == ["retry", "done"]
 
 
+def test_once_compares_with_the_plans_latest_record(tmp_path):
+    store = wh.HistoryStore(tmp_path / "h.db")
+    result = {"action": "teardown", "left": 1}
+    store.record("deploy", mode="engine", plan_id=PLAN, status="teardown_failed", detail=result, once=True)
+    store.record("deploy", mode="engine", plan_id=PLAN, status="teardown_started", detail={"action": "teardown"})
+    store.record("deploy", mode="engine", plan_id=PLAN, status="teardown_failed", detail=result, once=True)
+
+    assert [(row["status"], row["detail"]) for row in reversed(store.recent())] == [
+        ("teardown_failed", result),
+        ("teardown_started", {"action": "teardown"}),
+        ("teardown_failed", result),
+    ]
+
+
+def test_once_cleanup_result_is_recorded_again_after_an_intervening_plan_event(tmp_path):
+    store = wh.HistoryStore(tmp_path / "h.db")
+    result = {"rows": 1}
+    store.record("cleanup_result", mode="engine", plan_id=PLAN, status="recorded", detail=result, once=True)
+    store.record("deploy", mode="engine", plan_id=PLAN, status="teardown_started", detail={"action": "teardown"})
+    store.record("cleanup_result", mode="engine", plan_id=PLAN, status="recorded", detail=result, once=True)
+
+    assert [row["kind"] for row in reversed(store.recent())] == ["cleanup_result", "deploy", "cleanup_result"]
+
+
 def test_a_configured_file_that_cannot_be_opened_stops_the_server(tmp_path):
     with pytest.raises(wh.HistoryConfigError):
         wh.HistoryStore(tmp_path)                                   # 폴더를 파일로 가리켰다
@@ -140,7 +164,7 @@ def test_two_simultaneous_identical_results_are_written_once(tmp_path):
     class Slow(sqlite3.Connection):                                         # 「없음」을 확인한 뒤 잠시 멈춰, 두 요청이 같은 판단을 하게 만든다
         def execute(self, sql, *args):
             cur = super().execute(sql, *args)
-            if sql.startswith("SELECT 1 FROM history"):
+            if sql.startswith("SELECT kind, mode, project, plan_id, status, detail FROM history"):
                 time.sleep(0.3)
             return cur
     store = wh.HistoryStore(tmp_path / "h.db")
@@ -179,3 +203,50 @@ def test_a_real_plan_id_keeps_its_time_and_run_id_but_not_an_account_in_the_name
     store = wh.HistoryStore(tmp_path / "h.db")
     store.record("design", mode="engine", plan_id=f"plan-{ACCOUNT}-202612031259-abcdef123456")
     assert store.recent()[0]["plan_id"] == "plan-<ACCT>-202612031259-abcdef123456"
+
+
+def test_deployment_query_matches_owner_and_old_designs_outside_recent_window(tmp_path):
+    path = tmp_path / "history.db"
+    store = wh.HistoryStore(path)
+    store.record("design", mode="engine", plan_id=PLAN, project="previous title", github_id=1)
+    store.record("design", mode="engine", plan_id=PLAN, project="latest title", github_id=1)
+    store.record("design", mode="engine", plan_id=PLAN, project="unrelated title", github_id=2)
+    store.record("deploy", mode="engine", plan_id=PLAN, status="ALLOW",
+                 detail={"status": "created", "created": ["test-resource"]}, github_id=1)
+    store.record("deploy", mode="engine", plan_id="plan-other", status="ALLOW",
+                 detail={"status": "created", "created": ["test-resource"]}, github_id=2)
+    store.record("deploy", mode="mock", plan_id="plan-empty", status="ALLOW",
+                 detail={"status": "approved", "created": []}, github_id=1)
+    with sqlite3.connect(path) as db:
+        db.executemany(
+            "INSERT INTO history (at, kind, mode, project, plan_id, status, detail, github_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [("2026-12-13", "analysis", "mock", "other", "", "web_app", "{}", 1)] * (wh.MAX_LIMIT + 1),
+        )
+
+    assert all(row["kind"] == "analysis" for row in store.recent(wh.MAX_LIMIT))
+    events = store.deployment_events(owner=1, owned_only=True)
+    assert [(event.plan_id, event.project, event.status, event.created_resources) for event in events] == [
+        (PLAN, "latest title", "created", True),
+        ("plan-empty", "", "approved", False),
+    ]
+    assert [row["plan_id"] for row in wh.summarize_deployments(events)] == [PLAN]
+    assert store.deployment_events(owner=None, owned_only=True) == []
+    assert len(store.deployment_events()) == 3
+
+
+def test_deployment_query_does_not_recreate_a_missing_history_file(tmp_path):
+    path = tmp_path / "history.db"
+    store = wh.HistoryStore(path)
+    path.unlink()
+
+    with pytest.raises(wh.HistoryReadError):
+        store.deployment_events()
+    assert not path.exists()
+
+
+def test_ops_view_is_never_a_deployment():
+    from server_guard.web_history import DeploymentEvent, summarize_deployments
+
+    event = DeploymentEvent("ops-view", "2026-12-22", "demo", "created", True)
+    assert summarize_deployments([event]) == []
