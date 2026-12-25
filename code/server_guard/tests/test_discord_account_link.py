@@ -228,7 +228,7 @@ class FakeGitHub:
     def __init__(self):
         self.uid = 1
 
-    def exchange(self, code, redirect_uri):
+    def exchange(self, code, redirect_uri, *, code_verifier=None):
         return "fake-token"
 
     def user(self, token):
@@ -325,7 +325,7 @@ class FakeLinkGitHub:
         self.exchanges = 0
         self.fail = False
 
-    def exchange(self, code, redirect_uri):
+    def exchange(self, code, redirect_uri, *, code_verifier=None):
         from server_guard.web_auth import GitHubError
         self.exchanges += 1
         assert redirect_uri.endswith("/api/auth/callback/discord-link")
