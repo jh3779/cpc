@@ -71,6 +71,29 @@ def test_volume_rules_carry_status_and_scope_read_with_get_rule(moto, monkeypatc
     assert "tags" not in snap and ("get_rule", "rule-s") not in rbin.calls          # 볼륨 아닌 규칙은 범위를 읽지 않는다(권한을 더 쓰지 않는다)
 
 
+@pytest.mark.parametrize("with_unit", [False, True])
+def test_survey_requires_explicit_days_in_list_rules(moto, monkeypatch, with_unit):
+    from server_guard.l2_survey import render, summarize
+
+    class SurveyRbin(FakeRbin):
+        def list_rules(self, **kw):
+            response = super().list_rules(**kw)
+            if not with_unit:
+                for rule in response["Rules"]:
+                    rule["RetentionPeriod"].pop("RetentionPeriodUnit")
+            return response
+
+    rbin = SurveyRbin([VOLUME_RULE])
+    monkeypatch.setattr(moto.cloud, "rbin", rbin)
+    rules = moto.cloud.recycle_bin_rules()
+    volume = vol()
+    summary = summarize([volume], volume.created_at, rules)
+    assert ("get_rule", VOLUME_RULE["id"]) in rbin.calls
+    expected = "적용 확인 1개 · 미적용 0개 · 미확인 0개" if with_unit else "적용 확인 0개 · 미적용 0개 · 미확인 1개"
+    assert expected in render(summary, volume.created_at)
+    assert rules[0]["unit"] == ("DAYS" if with_unit else None)
+
+
 @pytest.mark.parametrize("failure", ["denied", "network", "no_status", "tag_without_key"])
 def test_a_rule_whose_scope_cannot_be_read_is_unknown_not_region_wide(moto, monkeypatch, failure):
     def get_rule(identifier):
