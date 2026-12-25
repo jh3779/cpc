@@ -188,6 +188,27 @@ def test_without_the_setting_nothing_is_added_and_wrong_servers_refuse(tmp_path,
             oa.install(api.app, auth=auth, mode=mode, rows_for=list, env={oa.ENV_DB: str(path)})
 
 
+@pytest.mark.parametrize("how", ["same_path", "symlink", "hardlink"])
+def test_the_org_db_must_not_be_the_login_db_file(tmp_path, site, monkeypatch, how):
+    """자동 리뷰: 같은 파일이면 세션 확인의 쓰기가 계획 조회의 읽기 잠금에 막혀 정상 회원의 조회가 503이 된다."""
+    _, web_db = site
+    monkeypatch.setattr(api.app.router, "routes", list(api.app.router.routes))   # 거부하지 못해도 다른 시험의 앱을 바꾸지 않는다
+    monkeypatch.setattr(api.app, "user_middleware", list(api.app.user_middleware))
+    monkeypatch.setattr(api.app, "middleware_stack", None)
+    oa.OrgStore(web_db).init()                                        # 표를 갖춰도 같은 파일이면 거부한다
+    path = Path(web_db)
+    if how == "symlink":
+        path = tmp_path / "org-link.db"
+        path.symlink_to(web_db)
+    elif how == "hardlink":
+        path = tmp_path / "org-hard.db"
+        os.link(web_db, path)
+    before = len(api.app.router.routes), len(api.app.user_middleware)
+    with pytest.raises(oa.OrgAccessConfigError, match="다른 파일"):
+        oa.install(api.app, auth=api.AUTH, mode="engine", rows_for=list, env={oa.ENV_DB: str(path)})
+    assert (len(api.app.router.routes), len(api.app.user_middleware)) == before
+
+
 def test_operator_commands(tmp_path):
     env = {oa.ENV_DB: str(tmp_path / "org.db"), "SERVER_GUARD_ORG_EXTERNAL_ID": EXTERNAL}
     document = tmp_path / "history.json"
