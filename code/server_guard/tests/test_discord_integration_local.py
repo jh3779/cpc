@@ -94,7 +94,7 @@ def test_link_notice_response_snooze_and_takeover(world, tmp_path):
                                     lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2),
                                     retry_delay=timedelta(seconds=1))
     destination = Destination(CHANNEL, A, True)
-    args = dict(assignment=1, dashboard_url="https://example.invalid/resource")
+    args = dict(creator_seq=1, dashboard_url="https://example.invalid/resource")
     sent = deliver_watch_notice(watch, lease, notice, delivery, destination, **args)
     assert sent.state == DeliveryState.DELIVERED
     assert deliver_watch_notice(watch, lease, notice, delivery, destination, **args) == sent
@@ -179,8 +179,8 @@ def test_changed_owner_rejects_idle_and_expiry_buttons(world, tmp_path):
     expiry = responses.issue_button(resource, "101", 1, "keep", expires=clock() + timedelta(minutes=5))
     assert responses.change_owner(resource, "102", 1)
     assert watch.snooze(idle, A, clock.interaction(), account_of=accounts.get,
-                        owner_of=responses.current_owner, is_approver=lambda _: True) == "assignment_changed"
-    assert responses.press(expiry, A, clock.interaction()).status == "assignment_changed"
+                        owner_of=responses.current_owner, is_approver=lambda _: True) == "creator_changed"
+    assert responses.press(expiry, A, clock.interaction()).status == "creator_changed"
     assert not watch.snoozed(resource)
 
 
