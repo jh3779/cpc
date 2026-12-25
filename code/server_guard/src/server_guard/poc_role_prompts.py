@@ -20,14 +20,16 @@ _COMMON = """너는 저장소 분석에서 한 역할만 맡는다. 담당 필�
 순서
 1. 분석 도구 `{tool}`을 {{"project_root": "."}}로 한 번 부른다.
 2. 분석 도구가 confirmed 또는 not_applicable로 낸 필드는 그대로 답한다.
-3. candidate·unknown인 필드만 파일 도구(list_files, search_files, read_file)로 확인한다. 호출 횟수에는 상한이 있으므로
+3. candidate·unknown인 필드만 파일 도구(list_files, search_files, read_file)로 확인한다. 분석 도구의 candidate는
+   그 이유를 없애는 근거 줄을 찾았을 때만 confirmed로 바꾸고, 못 찾으면 후보를 그대로 둔다. 호출 횟수에는 상한이 있으므로
    담당 필드의 근거가 있을 만한 파일부터 읽는다. call_limit_reached가 나오면 더 부르지 않고 모은 근거로 답한다.
 4. secret_file·unsafe_file·unreadable·too_large가 난 파일은 다시 부르지 않고 다른 파일에서 근거를 찾는다.
 
 상태
 - confirmed: 근거 줄이 값을 직접 뒷받침한다.
-- candidate: 실행 조건이 다르거나 근거가 어긋나 값이 둘 이상이고 하나를 고를 근거가 없다.
-- unknown: 근거가 없거나 읽지 못했다. 추측하지 않고 unknown으로 답한다.
+- candidate: 값은 있으나 확정할 수 없다. 값이 둘 이상이고 하나를 고를 근거가 없거나, 하나뿐이어도 실행 환경·
+  컨테이너 경로·다른 설정의 덮어쓰기에 따라 달라질 수 있다.
+- unknown: 근거가 없거나 읽지 못했거나, 근거는 있어도 값을 정할 수 없다. 추측하지 않고 unknown으로 답한다.
 """
 
 _ANSWER = """
@@ -61,7 +63,9 @@ _BUILD_RUN = """
   만드는 명령이 없으면 unknown이다. Gradle 태스크는 추측하지 않는다.
 - start_command: {"argv": [...], "condition": "docker" 또는 "package_script"}. Dockerfile 마지막 단계의 ENTRYPOINT·CMD와
   package.json의 scripts.start를 본다. Docker의 `npm start`는 따라간 명령을 적는다. 두 근거가 다르면 candidate다.
-  셸 연산자·환경변수 치환·셸 스크립트·prestart가 있으면 confirmed로 하지 않는다.
+  셸 명령 맨 앞에 `이름=값` 대입이 있으면 대입을 뺀 명령을 candidate로 둔다. 셸 연산자·환경변수 치환·셸 스크립트·
+  prestart가 있는 근거는 명령으로 쓰지 않는다. 두 근거 중 한쪽에서만 정적 명령을 얻으면 그 명령을 candidate로 두고,
+  어느 쪽에서도 못 얻으면 unknown이다.
 not_applicable은 build_command에만 쓴다.
 """
 
