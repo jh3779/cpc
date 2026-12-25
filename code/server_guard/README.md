@@ -47,6 +47,7 @@
 | `permit.py` | **허가 표**(1단계 PR 1-a, 팀 합의 ⬜ — 설계 `docs/02_technical-design/허가-표-1단계-상세설계-20261216.md`): ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 직전에 **한 번만** 확정하는 표와 저장소. `Permit`(불변 값)·`PermitStore` 인터페이스·`MemoryPermitStore`·`DurablePermitStore`(파일 잠금 + 원자적 쓰기, 읽을 수 없는 파일은 멈춤). `confirm`이 한 잠금 안에서 상태·만료·같은 자원의 다른 표·세대 번호를 모두 확인하고, 허용 전이는 설계 3-5의 표가 전부다. `reconcile_action`은 재시작 복구 대조 규칙의 순수 판정 표. 일반 삭제는 `gate.decide_delete`에서 발급하고 `executor._execute_delete`에서 확정한다. 되돌리기 검토 표는 `rollback_targets_match`로 전체 선택과 계획 태그를 재확인하는 단계까지다. 직접 삭제를 새로 허용하지 않는다. `tests/test_permit_boundaries.py`에서 포트의 직접 참조와 허가 표 발급·확정 지점을 고정한다. 동적 호출 전체를 보장하지 않는다. 시험: `tests/test_permit_store.py`·`tests/test_permit_durable.py`·`tests/test_permit_reconcile.py`·`tests/test_permit_claim_gap.py` |
 | `provider_profile.py` | 클라우드별 규칙 묶음(D-072): 역할을 쓰는 곳을 어디서 찾을지, 남은 로그 그룹의 이름 접두어. 기본 `AWS`(GCP 묶음은 `gcp_cloud.GCP`, 실행 시험용 — D-082), 게이트·탐지기는 묶음만 본다 |
 | `scoped_budget.py` | 기관·회원·전체 원장 예약 및 SQLite 동시성 검사. 입력 원문 없이 논리 작업 키로 중복 전송을 차단. 공용 서버 미연결 |
+| `budget_wiring.py` | `scoped_budget`을 자연어 호출 경로에 연결(담당자 파일은 감싸기만), 요청 식별값 중복 차단, 시작 때 정산. `SERVER_GUARD_SCOPED_BUDGET_DIR`가 있을 때만 |
 | `detectors.py` | 규칙 기준선(B0): 방치 인스턴스·잔존 자원 탐지, **근거 인용 검증**, 역순 정리 계획. 로그 그룹 이름에서 함수 이름 읽기(`function_of_log_group` — 함수 이름 모양이 아니면 단정하지 않음)는 보존 기간 설정의 생산자 확인과 같이 쓴다 |
 | `proposals.py` | 정리 요청→중지 제안(S02), 주입 문장을 데이터로만 취급(S09), 사람의 직접 삭제 사후 감지(S11), 공개 함수 URL 경고(S17) |
 | `interpreters.py` | 자유 응답 구조화(S05): 규칙 해석기·재생형 LLM 슬롯·채점기·정답 초안 12문장 |
@@ -244,6 +245,21 @@ python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitH
 python -m server_guard.web_session_guard revoke --member <GitHub 숫자 ID>   # 서버와 같은 로그인 환경 변수가 필요하다
 python -m server_guard.web_session_guard clear-slots                        # 서버를 모두 멈춘 뒤에만
 ```
+
+**범위 예산(선택, 자연어 시작을 켠 서버)** — `SERVER_GUARD_SCOPED_BUDGET_DIR=/경로`에 `config.json`을 둔다. `limits`는 범위마다 **정산이 끝나지 않은 호출의 최대 수**이고, `members`는 사용자(GitHub 숫자 ID, 로그인을 끈 서버는 `local`)의 기관 배정이다(임시 — 회원 서버가 생기면 바꾼다). 배정이 없는 사용자는 호출하지 않는다.
+
+```json
+{"limits": {"total": 20, "org": 10, "user": 2}, "members": {"101": "org-a"}}
+```
+
+`POST /api/agent/interpret`에 `Idempotency-Key` 머리글(8~64자 영문·숫자·`_-`)을 주면 같은 값은 다시 보내지 않는다. 일일 금액 상한은 범위 원장마다 기존 원장과 같은 값이다.
+
+```bash
+python -m server_guard.budget_wiring status            # 정산하지 못한 작업
+python -m server_guard.budget_wiring release --job <ID> # 공급자에서 확인한 뒤 처리 중 칸만 비운다(예약액은 남는다)
+```
+
+`release`는 응답을 모르는 작업에만 쓴다. 사용량이 이미 확인된 작업(`status`의 `receipt`가 `true`)은 비우지 않고 `needs_settlement`를 출력한다 — 원장 쓰기 문제를 고치고 서버를 다시 시작하면 정산된다. 칸을 비운 뒤에 사용량이 확인되면 그때 정산하고, 정산하지 못하면 `status`에 `released`로 남아 다음 시작 때 정산된다. 응답은 검증됐는데 범위 영수증 쓰기만 실패한 작업은, 다음 시작 때 서비스 원장에 남은 검증 사용량으로 영수증을 되살려 정산한다(서비스 원장에도 사용량이 없으면 되살리지 않는다).
 
 ## 시나리오 커버리지 (기획서 6절)
 
