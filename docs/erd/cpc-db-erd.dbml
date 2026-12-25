@@ -1,0 +1,375 @@
+// CPC 공용 DB ERD — D-128의 27개 표 + D-139 추가 (설계 단계, 구현 전)
+// 모든 표와 칼럼은 초안 기준이며, 제안/미확정 칼럼도 포함합니다.
+// 점선 논리 연결은 실제 FK로 만들지 않았으며, 아래 주석으로 보존했습니다.
+// 2026-12-25: llm_usage_records 표, courses·usage_records 칼럼 추가(D-139, 팀 합의 미확인).
+// audit_view의 기관 ID는 D-131 ③에 따라 actor_org_id·subject_org_id 둘입니다.
+
+Table institutions {
+  institution_id text [pk]
+  name text
+  mode text [note: 'academy 또는 personal']
+  tag_prefix text [note: '기본 cpc-, 바꾸지 않음']
+  external_id text [unique]
+  verify_status text [note: '미검증 표시']
+  default_retention_days integer [note: '기본 14']
+  member_cap integer [note: '기본 30']
+  created_at text
+}
+
+Table cloud_accounts {
+  cloud_account_id text [pk]
+  institution_id text
+  provider text [note: 'aws 또는 gcp']
+  account_ref text [note: 'provider와 함께 고유']
+  read_role_ref text
+  delete_role_ref text
+  tag_role_ref text
+  template_version text
+  checked_at text
+  check_result text
+
+  indexes {
+    (provider, account_ref) [unique]
+  }
+}
+
+Table courses {
+  course_id text [pk, note: '기수 = 과정']
+  institution_id text
+  name text
+  course_tag text [note: '접두어course 값']
+  starts_on text
+  ends_on text
+  budget_limit_usd text [note: '추가, 과정 예산 상한(USD)']
+  notice_pct integer [note: '추가, 안내 비율, 기본 50']
+  warn_pct integer [note: '추가, 주의 비율, 기본 70']
+  block_pct integer [note: '추가, 생성 제한 비율, 기본 80']
+  stop_pct integer [note: '추가, 중지 비율, 기본 90']
+  stop_at_90_enabled integer [note: '추가, 자동 중지 설정 0 또는 1']
+}
+
+Table teams {
+  team_id text [pk]
+  institution_id text
+  course_id text [note: '개인 모드는 NULL']
+  name text
+  group_tag text [note: '대응 미정']
+}
+
+Table members {
+  member_id text [pk, note: '학생 ID = 접두어owner 값']
+  institution_id text
+  github_id integer
+  role text [note: '교육생, 담당 기관, 개인 모드 사용자(이름 미정)']
+  status text
+  joined_at text
+}
+
+Table enrollments {
+  enrollment_id text [pk]
+  member_id text
+  course_id text [note: '개인 모드는 NULL']
+  team_id text [not null]
+  team_role text [note: '팀원 또는 승인자']
+  is_team_admin integer [note: '팀 관리자 여부 0 또는 1']
+  status text
+  enrolled_at text
+}
+
+Table invites {
+  invite_id text [pk]
+  institution_id text
+  course_id text
+  team_id text
+  grant_role text
+  token_hash text [unique]
+  created_by text [not null]
+  expires_at text
+  used_at text
+  used_by_github_id integer
+}
+
+Table consents {
+  consent_id text [pk]
+  member_id text
+  kind text [note: 'stop_at_90']
+  text_version text
+  agreed_at text
+  withdrawn_at text
+}
+
+Table usage_records {
+  usage_id text [pk]
+  member_id text [note: '만든 사람']
+  team_id text [note: '기록 시점의 팀']
+  cloud_account_id text
+  plan_id text
+  resource_id text
+  resource_kind text [note: '서버 디스크 스냅샷']
+  started_at text
+  ended_at text
+  size_gb real
+  region text [note: '추가, 단가 선택']
+  spec text [note: '추가, 서버 사양 또는 디스크 종류']
+  event_source text [note: '추가, 시각의 근거']
+  collected_at text [note: '추가, 수집 시각']
+  state text [note: '추가, 확정 또는 미확정']
+}
+
+Table llm_usage_records {
+  llm_usage_id text [pk]
+  request_id text [unique, not null, note: '같은 호출 중복 합산 방지']
+  github_id integer [note: '호출한 사람']
+  member_id text [note: '소속 없으면 NULL']
+  team_id text [note: '호출 시점의 값']
+  course_id text [note: '호출 시점의 값, 개인 모드는 NULL']
+  model text
+  input_tokens integer [note: '미확정이면 NULL']
+  output_tokens integer [note: '미확정이면 NULL']
+  cost_usd text [note: '실제 원가, 미확정이면 NULL']
+  pricing_version text
+  reserved_cost_usd text [not null, note: '호출 전에 잡은 최대 비용']
+  state text [not null, note: '확정 또는 미확정']
+  called_at text [not null]
+}
+
+Table audit_view {
+  seq integer [pk]
+  ts text
+  event text
+  request_id text
+  resource_id text
+  actor text
+  code text
+  details text
+  prev text
+  hash text
+  actor_id text [note: '제안']
+  team_id text [note: '제안']
+  course_id text [note: '제안']
+  role_session_name text [note: '제안']
+  actor_org_id text [note: '행위자 소속 기관, D-131']
+  subject_org_id text [note: '대상 기관, D-131']
+}
+
+Table users {
+  github_id integer [pk]
+  login text
+  first_seen text
+  last_seen text
+}
+
+Table oauth_states {
+  state_hash text [pk]
+  expires_at text
+}
+
+Table sessions {
+  token_hash text [pk]
+  github_id integer
+  expires_at text
+  member_id text [note: '제안, 고르기 전 NULL']
+}
+
+Table plan_owners {
+  plan_id text [pk]
+  github_id integer
+  created_at text
+  member_id text [note: '추가, 옛 행 NULL']
+  team_id text [note: '추가, 만들 때 값']
+  course_id text [note: '추가, 만들 때 값']
+  cloud_account_id text [note: '추가']
+}
+
+Table resource_responsibilities {
+  cloud_account_id text [pk]
+  region text [pk]
+  resource_type text [pk]
+  resource_id text [pk]
+  plan_id text [note: '기록 없으면 NULL']
+  current_responsible_account text [note: '기록 없으면 NULL']
+  responsibility_seq integer [note: '담당 변경 때 증가']
+  assigned_at text
+}
+
+Table history {
+  id integer [pk]
+  at text
+  kind text
+  mode text
+  project text
+  plan_id text
+  status text
+  detail text
+  github_id integer [note: 'NULL 가능']
+}
+
+Table account_links {
+  discord_user_id text [pk]
+  cpc_account text [note: 'github:숫자 또는 owner']
+  verify_method text
+  verified_at text
+  link_version integer
+}
+
+Table link_attempts {
+  link_attempt_id text [pk]
+  cpc_account text
+  github_id integer [note: '로그인 끈 모드는 NULL 제안']
+  kind text
+  discord_user_id text
+  expires_at text
+  status text
+  confirmed_at text
+}
+
+Table decisions {
+  request_id text [pk]
+  requester_account text
+  cloud_account_id text
+  region text [note: '리전 없는 자원은 NULL']
+  resource_type text [note: '자원 종류']
+  resource_id text [note: '실제 자원 ID']
+  action text [note: '요청한 동작']
+  expires_at text
+  decision text [note: 'NULL은 결정 없음']
+}
+
+Table permits {
+  permit_id text [pk]
+  kind text [note: 'gate_pass rollback_review expiry_silence']
+  state text
+  resource_ids text [note: '튜플']
+  action text
+  request_id text
+  requester text [note: 'NULL은 미상']
+  approver text
+  policy_version text
+  issued_at text
+  expires_at text
+  bound text [note: '종류별 묶음 한 칸']
+  retry_mark integer [note: 'mark_retry 표시']
+}
+
+Table late_responses {
+  late_id text [pk]
+  permit_id text
+  responder text
+  response_kind text
+  responded_at text
+}
+
+Table bot_deliveries {
+  alert_id text [pk]
+  alert_key text [unique]
+  owner_seq integer
+  state text [note: '대기 포함']
+  kind text
+  plan_id text
+  expires_on text
+  channel_id text
+  message_id text
+  requester_account text
+  discord_user_id text
+  link_version integer
+  response_gen integer
+  claim_owner text
+  claimed_at text
+  lease_expires_at text
+  sent_at text
+  response_code integer
+}
+
+Table bot_delivery_resources {
+  alert_id text [pk]
+  resource_id text [pk]
+  cloud_account_id text [note: '추가 제안']
+}
+
+Table bot_buttons {
+  token text [pk]
+  request_id text
+  alert_id text
+  link_attempt_id text
+  resource_id text
+  cloud_account_id text [note: '추가 제안']
+  choice text
+  expires_at text
+}
+
+Table responses {
+  response_id integer [pk]
+  channel text [note: 'discord 또는 dashboard']
+  alert_id text [note: '하나만']
+  link_attempt_id text [note: '하나만']
+  resource_id text
+  token text [note: 'Discord만']
+  responder_account text
+  discord_user_id text [note: 'Discord만']
+  choice text
+  applied integer
+  responded_at text
+}
+
+Table bot_heartbeat {
+  bot_id text [pk]
+  last_seen_at text
+}
+
+Table bot_lease {
+  lease_name text [pk]
+  holder_bot_id text
+  renewed_at text
+  lease_expires_at text
+}
+
+// Physical FK relationships from the Mermaid ERD
+Ref: users.github_id < sessions.github_id
+Ref: users.github_id < plan_owners.github_id
+Ref: users.github_id < history.github_id
+Ref: users.github_id < link_attempts.github_id
+Ref: cloud_accounts.cloud_account_id < decisions.cloud_account_id
+Ref: permits.permit_id < late_responses.permit_id
+Ref: decisions.request_id < bot_buttons.request_id
+Ref: link_attempts.link_attempt_id < bot_buttons.link_attempt_id
+Ref: bot_deliveries.alert_id < bot_buttons.alert_id
+Ref: bot_deliveries.alert_id < bot_delivery_resources.alert_id
+Ref: bot_buttons.token < responses.token
+Ref: bot_deliveries.alert_id < responses.alert_id
+Ref: link_attempts.link_attempt_id < responses.link_attempt_id
+Ref: institutions.institution_id < cloud_accounts.institution_id
+Ref: institutions.institution_id < courses.institution_id
+Ref: institutions.institution_id < teams.institution_id
+Ref: courses.course_id < teams.course_id
+Ref: institutions.institution_id < members.institution_id
+Ref: users.github_id < members.github_id
+Ref: members.member_id < enrollments.member_id
+Ref: courses.course_id < enrollments.course_id
+Ref: teams.team_id < enrollments.team_id
+Ref: institutions.institution_id < invites.institution_id
+Ref: courses.course_id < invites.course_id
+Ref: teams.team_id < invites.team_id
+Ref: members.member_id < invites.created_by
+Ref: members.member_id < consents.member_id
+Ref: members.member_id < usage_records.member_id
+Ref: teams.team_id < usage_records.team_id
+Ref: cloud_accounts.cloud_account_id < usage_records.cloud_account_id
+Ref: users.github_id < llm_usage_records.github_id
+Ref: members.member_id < llm_usage_records.member_id
+Ref: teams.team_id < llm_usage_records.team_id
+Ref: courses.course_id < llm_usage_records.course_id
+Ref: members.member_id < plan_owners.member_id
+Ref: cloud_accounts.cloud_account_id < plan_owners.cloud_account_id
+Ref: teams.team_id < plan_owners.team_id
+Ref: courses.course_id < plan_owners.course_id
+Ref: plan_owners.plan_id < resource_responsibilities.plan_id
+Ref: cloud_accounts.cloud_account_id < resource_responsibilities.cloud_account_id
+Ref: cloud_accounts.cloud_account_id < bot_delivery_resources.cloud_account_id
+Ref: cloud_accounts.cloud_account_id < bot_buttons.cloud_account_id
+
+// Logical links (not enforced by FK in the draft)
+// users .. account_links : cpc_account 논리
+// decisions .. permits : request_id 논리
+// bot_deliveries .. permits : bound 안 alert_id 논리
+// account_links .. bot_deliveries : discord_user_id 논리
+// members .. audit_view : actor_id 논리
