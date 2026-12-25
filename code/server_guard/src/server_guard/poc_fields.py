@@ -1,0 +1,21 @@
+"""#417 PoC 결과 필드의 공통 정의. 이름과 상태는 결과 형식 초안(#459)·④ 모의 응답과 같게 둔다(형식 확정 전 ⬜)."""
+from __future__ import annotations
+
+from typing import Any
+
+FIELD_NAMES = ("is_server", "language", "version", "framework", "entry", "port",
+               "env_names", "db_candidates", "build_tool", "build_command", "start_command")
+STATUSES = ("confirmed", "candidate", "not_applicable", "unknown")
+SET_FIELDS = ("env_names", "db_candidates")
+
+
+def field(status: str, value: Any = None, evidence: tuple | list = (), candidates: tuple | list = (),
+          reason: str | None = None) -> dict[str, Any]:
+    if status not in STATUSES:
+        raise ValueError(status)
+    return {"status": status, "value": value, "candidates": list(candidates),
+            "evidence": list(evidence), "reason": reason}
+
+
+def evidence(path: str, start: int, end: int | None = None) -> dict[str, Any]:
+    return {"path": path, "line_start": start, "line_end": end or start}
