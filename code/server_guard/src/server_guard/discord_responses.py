@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .discord_notifications import (
     DeliveryRecord, DeliveryState, Destination, ExpiryNotice, NotificationDelivery,
+    rename_legacy_column,
 )
 
 _ID = re.compile(r"[0-9]{15,20}")
@@ -55,14 +56,14 @@ class ResponseStore:
         with closing(self._connect()) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS response_resources (
-                    resource_id TEXT PRIMARY KEY, owner TEXT, assignment INTEGER NOT NULL,
+                    resource_id TEXT PRIMARY KEY, owner TEXT, creator_seq INTEGER NOT NULL,
                     expires REAL, generation INTEGER NOT NULL DEFAULT 0,
                     phase TEXT NOT NULL DEFAULT 'open', late INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS response_buttons (
                     button TEXT PRIMARY KEY, resource_id TEXT NOT NULL,
                     account TEXT NOT NULL, link_version INTEGER NOT NULL,
-                    assignment INTEGER NOT NULL, generation INTEGER NOT NULL,
+                    creator_seq INTEGER NOT NULL, generation INTEGER NOT NULL,
                     action TEXT NOT NULL, days INTEGER, expires REAL NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS response_events (
@@ -74,8 +75,8 @@ class ResponseStore:
                     resource_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, intent_path TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS expiry_approver_stops (
-                    resource_id TEXT NOT NULL, assignment INTEGER NOT NULL,
-                    PRIMARY KEY (resource_id, assignment)
+                    resource_id TEXT NOT NULL, creator_seq INTEGER NOT NULL,
+                    PRIMARY KEY (resource_id, creator_seq)
                 );
                 CREATE TABLE IF NOT EXISTS bot_delivery_reports (
                     report_id TEXT PRIMARY KEY, notice_id TEXT NOT NULL,
@@ -85,20 +86,26 @@ class ResponseStore:
                     worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL
                 );
             """)
+            # A database file made before the rename still has the old column and phase names.
+            rename_legacy_column(db, "response_resources", "assignment", "creator_seq")
+            rename_legacy_column(db, "response_buttons", "assignment", "creator_seq")
+            rename_legacy_column(db, "expiry_approver_stops", "assignment", "creator_seq")
+            rename_legacy_column(db, "notification_delivery", "assignment_number", "creator_seq")
+            db.execute("UPDATE response_resources SET phase='hold_creator_change' WHERE phase='hold_assignment'")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=5)
         db.row_factory = sqlite3.Row
         return db
 
-    def add_resource(self, resource_id: str, owner: str | None, assignment: int,
+    def add_resource(self, resource_id: str, owner: str | None, creator_seq: int,
                      expires: datetime | None) -> None:
         """시험에서 서비스의 자원 원장을 준비한다."""
-        if not resource_id or assignment < 1:
+        if not resource_id or creator_seq < 1:
             raise ValueError("invalid resource")
         with closing(self._connect()) as db, db:
-            db.execute("INSERT INTO response_resources(resource_id,owner,assignment,expires) VALUES (?,?,?,?)",
-                       (resource_id, owner, assignment, expires.timestamp() if expires else None))
+            db.execute("INSERT INTO response_resources(resource_id,owner,creator_seq,expires) VALUES (?,?,?,?)",
+                       (resource_id, owner, creator_seq, expires.timestamp() if expires else None))
 
     def issue_button(self, resource_id: str, account: str, link_version: int,
                      action: str, *, days: int | None = None, expires: datetime) -> str:
@@ -123,7 +130,7 @@ class ResponseStore:
             if row is None:
                 raise ValueError("unknown resource")
             db.execute("INSERT INTO response_buttons VALUES (?,?,?,?,?,?,?,?,?)",
-                       (button, resource_id, account, link_version, row["assignment"],
+                       (button, resource_id, account, link_version, row["creator_seq"],
                         row["generation"], action, days, expires.timestamp()))
         return button
 
@@ -156,8 +163,8 @@ class ResponseStore:
             if not allowed:
                 return ResponseResult("unlinked")
             r = db.execute("SELECT * FROM response_resources WHERE resource_id=?", (b["resource_id"],)).fetchone()
-            if r is None or r["assignment"] != b["assignment"]:
-                return ResponseResult("assignment_changed")
+            if r is None or r["creator_seq"] != b["creator_seq"]:
+                return ResponseResult("creator_changed")
             stop_counts_as_response = False
             if b["action"] == "stop":
                 try:
@@ -198,7 +205,7 @@ class ResponseStore:
                 return ResponseResult("response_changed", rid, r["generation"])
             if b["action"] == "stop":
                 db.execute("INSERT OR IGNORE INTO expiry_approver_stops VALUES (?,?)",
-                           (rid, r["assignment"]))
+                           (rid, r["creator_seq"]))
                 db.execute("INSERT INTO response_events VALUES (?,?,?,?,?,?,?)",
                            (interaction_id, rid, b["account"], "stop", None, "applied", now.timestamp()))
                 return ResponseResult("applied", rid, r["generation"])
@@ -213,37 +220,37 @@ class ResponseStore:
                        (interaction_id, rid, b["account"], b["action"], b["days"], "applied", now.timestamp()))
             return ResponseResult("applied", rid, r["generation"] + 1)
 
-    def confirm_execution(self, resource_id: str, assignment: int, generation: int) -> bool:
+    def confirm_execution(self, resource_id: str, creator_seq: int, generation: int) -> bool:
         """삭제 게이트 연결 시험용 조건부 표시. 클라우드 실행 권한을 발급하지 않는다."""
         with closing(self._connect()) as db, db:
             return db.execute("""UPDATE response_resources SET phase='confirmed'
-                WHERE resource_id=? AND assignment=? AND generation=? AND phase='open'""",
-                (resource_id, assignment, generation)).rowcount == 1
+                WHERE resource_id=? AND creator_seq=? AND generation=? AND phase='open'""",
+                (resource_id, creator_seq, generation)).rowcount == 1
 
     @staticmethod
     def _expiry_delivery(
-        db: sqlite3.Connection, resource_id: str, assignment: int, generation: int,
+        db: sqlite3.Connection, resource_id: str, creator_seq: int, generation: int,
         approver_channel: Destination, now: datetime,
     ) -> tuple[sqlite3.Row, date, datetime] | None:
         resource = db.execute("""SELECT expires FROM response_resources
-            WHERE resource_id=? AND assignment=? AND generation=? AND phase='open'""",
-            (resource_id, assignment, generation)).fetchone()
+            WHERE resource_id=? AND creator_seq=? AND generation=? AND phase='open'""",
+            (resource_id, creator_seq, generation)).fetchone()
         if resource is None or resource["expires"] is None:
             return None
-        if db.execute("SELECT 1 FROM expiry_approver_stops WHERE resource_id=? AND assignment=?",
-                      (resource_id, assignment)).fetchone():
+        if db.execute("SELECT 1 FROM expiry_approver_stops WHERE resource_id=? AND creator_seq=?",
+                      (resource_id, creator_seq)).fetchone():
             return None
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notification_delivery'").fetchone():
             return None
         expired_at = datetime.fromtimestamp(resource["expires"], timezone.utc)
         expiry_day = expired_at.astimezone(now.tzinfo).date()
         evidence = db.execute("""SELECT sent_at, kind, day, notice_id FROM notification_delivery
-            WHERE resource_id=? AND assignment_number=? AND destination=?
+            WHERE resource_id=? AND creator_seq=? AND destination=?
               AND state=? AND message_id IS NOT NULL AND message_id != ''
               AND sent_at <= ?
               AND ((kind='expiry_due' AND day=?) OR (kind='expiry_due_reissued' AND day>=?))
             ORDER BY sent_at DESC, day DESC, kind DESC LIMIT 1""",
-            (resource_id, assignment, approver_channel.key, DeliveryState.DELIVERED,
+            (resource_id, creator_seq, approver_channel.key, DeliveryState.DELIVERED,
              now.timestamp(), expiry_day.isoformat(), expiry_day.isoformat())).fetchone()
         if evidence is None:
             return None
@@ -251,34 +258,34 @@ class ResponseStore:
         deadline = max(expired_at + timedelta(hours=72), sent_at + timedelta(hours=48))
         return evidence, expiry_day, deadline
 
-    def confirm_automatic_deletion(
-        self, resource_id: str, assignment: int, generation: int, *, approver_channel: Destination,
+    def confirm_expiry_deletion(
+        self, resource_id: str, creator_seq: int, generation: int, *, approver_channel: Destination,
     ) -> bool:
         """Confirm an unattended expiry against the shared local delivery ledger."""
-        return self._check_automatic_deletion(resource_id, assignment, generation, approver_channel, "confirmed")
+        return self._check_expiry_deletion(resource_id, creator_seq, generation, approver_channel, "confirmed")
 
-    def automatic_deletion_ready(
-        self, resource_id: str, assignment: int, generation: int, *, approver_channel: Destination,
+    def expiry_deletion_ready(
+        self, resource_id: str, creator_seq: int, generation: int, *, approver_channel: Destination,
     ) -> bool:
-        return self._check_automatic_deletion(resource_id, assignment, generation, approver_channel, None)
+        return self._check_expiry_deletion(resource_id, creator_seq, generation, approver_channel, None)
 
-    def reserve_automatic_deletion(
-        self, resource_id: str, assignment: int, generation: int, *, approver_channel: Destination,
+    def reserve_expiry_deletion(
+        self, resource_id: str, creator_seq: int, generation: int, *, approver_channel: Destination,
         request_id: str, intent_path: str,
     ) -> bool:
         """Recheck and bind the deletion reservation to its durable intent."""
-        return self._check_automatic_deletion(
-            resource_id, assignment, generation, approver_channel, "deleting", (request_id, intent_path),
+        return self._check_expiry_deletion(
+            resource_id, creator_seq, generation, approver_channel, "deleting", (request_id, intent_path),
         )
 
-    def automatic_deletion_reservation(self, resource_id: str) -> tuple[str, str] | None:
+    def expiry_deletion_reservation(self, resource_id: str) -> tuple[str, str] | None:
         with closing(self._connect()) as db:
             row = db.execute(
                 "SELECT request_id, intent_path FROM expiry_delete_reservations WHERE resource_id=?", (resource_id,),
             ).fetchone()
             return (row["request_id"], row["intent_path"]) if row is not None else None
 
-    def release_automatic_deletion(self, resource_id: str, request_id: str, intent_path: str) -> bool:
+    def release_expiry_deletion(self, resource_id: str, request_id: str, intent_path: str) -> bool:
         """Release the matching reservation after its unflagged intent has been closed."""
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -293,8 +300,8 @@ class ResponseStore:
                 (resource_id,),
             ).rowcount == 1
 
-    def _check_automatic_deletion(
-        self, resource_id: str, assignment: int, generation: int,
+    def _check_expiry_deletion(
+        self, resource_id: str, creator_seq: int, generation: int,
         approver_channel: Destination, next_phase: str | None, reservation: tuple[str, str] | None = None,
     ) -> bool:
         if approver_channel.is_dm:
@@ -302,7 +309,7 @@ class ResponseStore:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE" if next_phase is not None else "BEGIN")
             now = self.now()
-            delivery = self._expiry_delivery(db, resource_id, assignment, generation, approver_channel, now)
+            delivery = self._expiry_delivery(db, resource_id, creator_seq, generation, approver_channel, now)
             if delivery is None or now < delivery[2]:
                 return False
             if next_phase is None:
@@ -324,7 +331,7 @@ class ResponseStore:
             db.execute("BEGIN")
             now = self.now()
             current = self._expiry_delivery(
-                db, due_notice.resource_id, due_notice.assignment_number, generation, approver_channel, now,
+                db, due_notice.resource_id, due_notice.creator_seq, generation, approver_channel, now,
             )
             if current is None:
                 return None
@@ -339,7 +346,7 @@ class ResponseStore:
             resource_id=due_notice.resource_id,
             kind="expiry_team_reminder",
             day=expiry_day,
-            assignment_number=due_notice.assignment_number,
+            creator_seq=due_notice.creator_seq,
             text=f"{due_notice.text}\n자동 삭제 마감: {deadline.astimezone(now.tzinfo).isoformat(timespec='seconds')}",
             dashboard_url=due_notice.dashboard_url,
             creator_discord_id=due_notice.creator_discord_id,  # 팀 채널 재알림도 만든 사람을 부른다(D-120 ③)
@@ -356,21 +363,21 @@ class ResponseStore:
             return db.execute("""UPDATE response_resources SET phase='deleting'
                 WHERE resource_id=? AND phase='confirmed' AND late=0""", (resource_id,)).rowcount == 1
 
-    def change_owner(self, resource_id: str, owner: str | None, assignment: int) -> bool:
-        """담당 변경은 번호를 올린다. 확정 뒤에는 삭제를 보류하고 삭제 시작 뒤에는 거절한다."""
+    def change_owner(self, resource_id: str, owner: str | None, creator_seq: int) -> bool:
+        """만든 사람 변경은 번호를 올린다. 확정 뒤에는 삭제를 보류하고 삭제 시작 뒤에는 거절한다."""
         with closing(self._connect()) as db, db:
-            return db.execute("""UPDATE response_resources SET owner=?, assignment=assignment+1,
-                phase=CASE WHEN phase='confirmed' THEN 'hold_assignment' ELSE phase END
-                WHERE resource_id=? AND assignment=? AND phase IN ('open','confirmed')""",
-                (owner, resource_id, assignment)).rowcount == 1
+            return db.execute("""UPDATE response_resources SET owner=?, creator_seq=creator_seq+1,
+                phase=CASE WHEN phase='confirmed' THEN 'hold_creator_change' ELSE phase END
+                WHERE resource_id=? AND creator_seq=? AND phase IN ('open','confirmed')""",
+                (owner, resource_id, creator_seq)).rowcount == 1
 
 
     def current_owner(self, resource_id: str) -> tuple[str, int] | None:
-        """응답 시점의 담당 계정과 담당 번호를 조회한다."""
+        """응답 시점의 만든 사람 계정과 만든 사람 번호를 조회한다."""
         with closing(self._connect()) as db:
-            row = db.execute("SELECT owner,assignment FROM response_resources WHERE resource_id=?",
+            row = db.execute("SELECT owner,creator_seq FROM response_resources WHERE resource_id=?",
                              (resource_id,)).fetchone()
-            return (row["owner"], row["assignment"]) if row and row["owner"] is not None else None
+            return (row["owner"], row["creator_seq"]) if row and row["owner"] is not None else None
 
     def report_delivery(self, report_id: str, notice_id: str, channel_id: str, message_id: str) -> str:
         """봇의 보고를 보관한다. 이 기록 자체는 전달 증거가 아니다."""
