@@ -1,0 +1,184 @@
+"""분석·설계 단계의 예상 비용 계산(D-121 ②의 단가표 × 시간). 클라우드도 LLM도 부르지 않는다.
+
+계획의 자원 목록과 리전·운영 일수를 받아 항목별 금액을 낸다. **실제 청구 금액이 아니다.**
+단가가 없거나 지원하지 않는 자원은 추정하지 않고 「계산 못 함」으로 남기며, 그때 합계는 아는 금액의 소계다.
+"""
+
+from __future__ import annotations
+
+import csv
+from collections.abc import Iterable
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
+
+from .model import ResourceSpec
+
+PRICE_TABLE = Path(__file__).with_name("unit_prices.csv")
+HOURS_PER_MONTH = Decimal(730)          # GB-월 단가를 시간으로 바꾸는 CPC 계산 가정(실제 청구의 월 환산과 다를 수 있다)
+MINIMUM_SECONDS = 60                    # AWS·GCP 서버의 최소 과금 시간
+# 부트 디스크는 계획의 자원 목록에 없다. 이미지 기본 크기로 더한다
+# (AWS AL2023은 시드니에서만 확인, GCP debian-12는 확인, GCP 디스크 종류 pd-standard는 확인 필요).
+BOOT_DISK_GB = {"aws": 8, "gcp": 10}
+DEFAULT_INSTANCE_TYPE = {"aws": "t3.micro", "gcp": "e2-micro"}
+E2_SHAPES = {"e2-micro": (Decimal("0.25"), Decimal(1)), "e2-small": (Decimal("0.5"), Decimal(2))}   # (과금 vCPU, GiB)
+NO_CHARGE_KINDS = frozenset({"security_group", "role", "instance_profile"})
+ASSUMPTIONS = (
+    "운영 기간 내내 24시간 켜 두는 것으로 계산",
+    "디스크의 한 달은 730시간",
+    "세금, 무료 사용량, 데이터 전송, CPU 크레딧 추가 요금, 할인 제외",
+)
+
+
+class PriceTableError(Exception):
+    """단가표를 읽지 못했거나 값이 잘못됨."""
+
+
+@dataclass(frozen=True)
+class Price:
+    cloud: str
+    region: str
+    item: str
+    unit_price: Decimal
+    collected_date: str
+
+
+@dataclass(frozen=True)
+class CostItem:
+    kind: str
+    label: str
+    amount: Decimal
+
+
+@dataclass(frozen=True)
+class Uncosted:
+    kind: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Estimate:
+    region: str
+    days: int
+    items: tuple[CostItem, ...]
+    uncosted: tuple[Uncosted, ...]
+    assumptions: tuple[str, ...]
+    price_dates: tuple[str, ...]        # 쓴 단가의 확인일
+
+    @property
+    def complete(self) -> bool:
+        return not self.uncosted
+
+    @property
+    def subtotal(self) -> Decimal:
+        """아는 금액의 합. `complete`가 아니면 총액이 아니다."""
+        return sum((i.amount for i in self.items), Decimal(0))
+
+
+def display(amount: Decimal) -> str:
+    """화면 표시용. 계산 중에는 반올림하지 않는다."""
+    return f"{amount.quantize(Decimal('0.0001'), ROUND_HALF_UP)}"
+
+
+def load_prices(path: Path = PRICE_TABLE) -> dict[tuple[str, str], Price]:
+    """(리전, 항목) → 단가."""
+    try:
+        with path.open(encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        prices: dict[tuple[str, str], Price] = {}
+        for r in rows:
+            value = Decimal(r["unit_price"])
+            key = (r["region"], r["item"])
+            if not value.is_finite() or value < 0 or r["currency"] != "USD" or key in prices:
+                raise PriceTableError("bad_row")
+            prices[key] = Price(r["cloud"], r["region"], r["item"], value, r["collected_date"])
+    except (OSError, UnicodeError, csv.Error, KeyError, TypeError, InvalidOperation) as exc:
+        raise PriceTableError(type(exc).__name__) from exc
+    if not prices:
+        raise PriceTableError("empty")
+    return prices
+
+
+def server_cost(hourly: Decimal, seconds: int) -> Decimal:
+    """켜져 있던 한 구간의 서버 비용(초 단위, 최소 60초)."""
+    if seconds <= 0:
+        return Decimal(0)
+    return hourly * max(seconds, MINIMUM_SECONDS) / Decimal(3600)
+
+
+def _size(value: object) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: dict[tuple[str, str], Price] | None = None) -> Estimate:
+    """`days`일 동안 계속 켜 두었을 때의 예상 비용. `prices`를 주지 않으면 저장소의 단가표를 읽는다."""
+    if type(days) is not int or days < 1:
+        raise ValueError("days")
+    specs = list(specs)
+    items: list[CostItem] = []
+    uncosted: list[Uncosted] = []
+    dates: set[str] = set()
+
+    def result() -> Estimate:
+        return Estimate(region, days, tuple(items), tuple(uncosted), ASSUMPTIONS, tuple(sorted(dates)))
+
+    if prices is None:
+        try:
+            prices = load_prices()
+        except PriceTableError:
+            uncosted.extend(Uncosted(s.kind, "price_table_unreadable") for s in specs if s.kind not in NO_CHARGE_KINDS)
+            return result()
+    cloud = next((p.cloud for p in prices.values() if p.region == region), None)
+    hours = Decimal(days * 24)
+
+    def price(item: str) -> Decimal | None:
+        found = prices.get((region, item))
+        if found is None:
+            return None
+        dates.add(found.collected_date)
+        return found.unit_price
+
+    def add_disk(kind: str, label: str, size: object) -> None:
+        gb, monthly = _size(size), price("disk")
+        if gb is None:
+            uncosted.append(Uncosted(kind, "bad_size"))
+        elif monthly is None:
+            uncosted.append(Uncosted(kind, "no_price"))
+        else:
+            items.append(CostItem(kind, f"{label} {gb}GB", monthly * gb * hours / HOURS_PER_MONTH))
+
+    def add_instance(params: dict) -> None:
+        itype = params.get("instance_type", DEFAULT_INSTANCE_TYPE.get(cloud))
+        hourly = None
+        if cloud == "aws" and itype == "t3.micro":
+            hourly = price("t3.micro")
+        elif cloud == "gcp" and itype in E2_SHAPES:
+            vcpu, memory = price("e2_vcpu"), price("e2_memory")
+            if vcpu is not None and memory is not None:
+                hourly = E2_SHAPES[itype][0] * vcpu + E2_SHAPES[itype][1] * memory
+        if hourly is None:
+            uncosted.append(Uncosted("instance", "no_price"))
+        else:
+            items.append(CostItem("instance", f"서버 {itype}", server_cost(hourly, days * 86400)))
+        add_disk("instance", "부트 디스크", BOOT_DISK_GB[cloud])
+        if "data_volume_gb" in params:
+            add_disk("instance", "데이터 디스크", params["data_volume_gb"])
+        if params.get("public_ip"):
+            ip = price("public_ipv4")
+            if ip is None:
+                uncosted.append(Uncosted("instance", "no_price"))
+            else:
+                items.append(CostItem("instance", "공인 IPv4", ip * hours))
+
+    for spec in specs:
+        if spec.kind in NO_CHARGE_KINDS:
+            continue
+        if cloud is None:
+            uncosted.append(Uncosted(spec.kind, "region_not_priced"))
+        elif spec.kind == "instance":
+            add_instance(spec.params)
+        elif spec.kind == "volume":
+            add_disk("volume", "디스크", spec.params.get("size_gb"))
+        else:
+            uncosted.append(Uncosted(spec.kind, "kind_not_supported"))
+    return result()

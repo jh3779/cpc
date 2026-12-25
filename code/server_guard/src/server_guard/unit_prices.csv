@@ -1,0 +1,15 @@
+cloud,region,item,sku,unit_price,unit,currency,effective_date,collected_date,source
+aws,ap-northeast-2,t3.micro,NYVHMS44MY8N2F3M,0.013,Hrs,USD,2026-12-01,2026-12-24,AWS Price List (pricing.us-east-1.amazonaws.com)
+aws,ap-northeast-2,disk,MTK7D9SGKGYR3JD6,0.0912,GB-Mo,USD,2026-12-01,2026-12-24,AWS Price List (pricing.us-east-1.amazonaws.com)
+aws,ap-northeast-2,public_ipv4,ZKBHEVDXYBRCKFQ8,0.005,Hrs,USD,2026-12-01,2026-12-24,AWS Price List (pricing.us-east-1.amazonaws.com)
+gcp,asia-northeast3,e2_vcpu,9304-94C4-2117,0.02802642,h,USD,2026-12-18,확인 필요,Google Cloud Billing Catalog (SKU)
+gcp,asia-northeast3,e2_memory,D715-4E57-BAFB,0.00373911,GiBy.h,USD,2026-12-18,확인 필요,Google Cloud Billing Catalog (SKU)
+gcp,asia-northeast3,disk,0306-B164-A7B7,0.052,GiBy.mo,USD,2026-12-18,확인 필요,Google Cloud Billing Catalog (SKU)
+gcp,asia-northeast3,public_ipv4,확인 필요,0.005,h,USD,확인 필요,2026-12-25,https://cloud.google.com/vpc/network-pricing
+aws,ap-southeast-2,t3.micro,HXWVK8ZBMBMGMVKN,0.0132,Hrs,USD,2026-12-01,2026-12-24,AWS Price List (pricing.us-east-1.amazonaws.com)
+aws,ap-southeast-2,disk,QR74UAP3E9WUYT9B,0.096,GB-Mo,USD,2026-12-01,2026-12-24,AWS Price List (pricing.us-east-1.amazonaws.com)
+aws,ap-southeast-2,public_ipv4,JZP2PURP9VVQ96GH,0.005,Hrs,USD,2026-12-01,2026-12-24,AWS Price List (pricing.us-east-1.amazonaws.com)
+gcp,australia-southeast1,e2_vcpu,9819-4AB8-1A87,0.03095064,h,USD,2026-12-18,확인 필요,Google Cloud Billing Catalog (SKU)
+gcp,australia-southeast1,e2_memory,F9E1-E6EF-86F3,0.00414759,GiBy.h,USD,2026-12-18,확인 필요,Google Cloud Billing Catalog (SKU)
+gcp,australia-southeast1,disk,5334-92F9-3E7F,0.054,GiBy.mo,USD,2026-12-18,확인 필요,Google Cloud Billing Catalog (SKU)
+gcp,australia-southeast1,public_ipv4,확인 필요,0.005,h,USD,확인 필요,2026-12-25,https://cloud.google.com/vpc/network-pricing
