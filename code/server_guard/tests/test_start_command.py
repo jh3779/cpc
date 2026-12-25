@@ -379,6 +379,8 @@ def test_tab_indented_terminator_closes_a_dash_heredoc(tmp_path):
     "exec MODE=x node server.js", "MODE=x exec Y=1 node server.js", "exec exec node server.js", "MODE=x exec",
     "cd app", ". ./env.cfg", "source env.cfg", "export A=1", "umask 022", "! node server.js", "time node server.js",
     "command node server.js", "(node server.js)", "node ~/server.js",
+    "read PORT", "readonly A", "wait", "exit 0", "true", "echo ready", "shift", "getopts a opt", "return", "break", "continue",
+    "test -f server.js",
 ])
 @pytest.mark.parametrize("where", ["dockerfile", "package_script"])
 def test_a_shell_word_that_is_not_the_program_is_never_reported_as_the_command(tmp_path, command, where):
