@@ -1,7 +1,8 @@
-// CPC 공용 DB ERD — D-128의 27개 표 + D-139 추가 (설계 단계, 구현 전)
+// CPC 공용 DB ERD — D-128의 27개 표 + D-139·D-141 추가 (설계 단계, 구현 전)
 // 모든 표와 칼럼은 초안 기준이며, 제안/미확정 칼럼도 포함합니다.
 // 점선 논리 연결은 실제 FK로 만들지 않았으며, 아래 주석으로 보존했습니다.
 // 2026-12-25: llm_usage_records 표, institutions·courses·usage_records 칼럼 추가(D-139, 팀 합의 미확인).
+// 2026-12-25: usage_events 표, llm_usage_records.adjusted_cost_usd 추가(D-141, 팀 합의 미확인).
 // audit_view의 기관 ID는 D-131 ③에 따라 actor_org_id·subject_org_id 둘입니다.
 // audit_view의 schema_version과 자원 식별 네 칸은 D-136 ①, cloud_accounts.external_id(institutions에서 옮김)는 D-137 ⑥을 따릅니다.
 
@@ -117,6 +118,25 @@ Table usage_records {
   state text [note: '추가, 확정 또는 미확정']
 }
 
+Table usage_events {
+  usage_event_id text [pk]
+  cloud_account_id text [not null]
+  region text
+  resource_id text [not null]
+  resource_kind text [note: '서버 디스크 스냅샷']
+  event_type text [not null, note: '생성, 시작, 중지, 삭제']
+  occurred_at text [not null, note: '사건이 일어난 시각']
+  collected_at text [note: '수집 시각']
+  event_source text [note: 'cloud_audit, resource_read, cpc_record']
+  details text [note: '함께 생긴 디스크 ID, 서버 삭제 때 같이 지워지는지']
+
+  Note: '과금의 원본 사건, 사건 하나가 한 행. usage_records는 이 사건으로 계산한 결과. 보관 기간 미정'
+
+  indexes {
+    (cloud_account_id, resource_id, event_type, occurred_at) [unique]
+  }
+}
+
 Table llm_usage_records {
   llm_usage_id text [pk]
   request_id text [unique, not null, note: '같은 호출 중복 합산 방지']
@@ -130,6 +150,7 @@ Table llm_usage_records {
   cost_usd text [note: '계산 원가(토큰 수 × 호출 시점 단가, 공급자 청구액 아님), 미확정이면 NULL']
   pricing_version text
   reserved_cost_usd text [not null, note: '호출 전에 잡은 최대 비용']
+  adjusted_cost_usd text [note: '월 대조에서 OpenAI 청구액이 기록보다 적을 때 줄인 뒤의 금액. 「미확정」 호출에서만, 줄이기만 함. 줄이지 않았으면 NULL']
   state text [not null, note: '확정 또는 미확정']
   called_at text [not null]
 }
@@ -360,6 +381,7 @@ Ref: members.member_id < consents.member_id
 Ref: members.member_id < usage_records.member_id
 Ref: teams.team_id < usage_records.team_id
 Ref: cloud_accounts.cloud_account_id < usage_records.cloud_account_id
+Ref: cloud_accounts.cloud_account_id < usage_events.cloud_account_id
 Ref: users.github_id < llm_usage_records.github_id
 Ref: members.member_id < llm_usage_records.member_id
 Ref: teams.team_id < llm_usage_records.team_id
@@ -379,3 +401,4 @@ Ref: cloud_accounts.cloud_account_id < bot_buttons.cloud_account_id
 // bot_deliveries .. permits : bound 안 alert_id 논리
 // account_links .. bot_deliveries : discord_user_id 논리
 // members .. audit_view : actor_id 논리
+// usage_events .. usage_records : cloud_account_id·resource_id 논리 (사건으로 계산)
