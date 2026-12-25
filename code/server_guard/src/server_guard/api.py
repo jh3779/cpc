@@ -592,6 +592,7 @@ class OpsItemOut(BaseModel):
     age_days: int
     days_left: int | None
     flags: list[str]
+    allocated_storage_gb: int | None = None  # DB 설정 용량. 실제 저장 공간 사용량은 아님
 
 
 class OpsAttentionReasonOut(BaseModel):
@@ -659,7 +660,7 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
         server_state=server_state, out_of_scope=report.out_of_scope,
         attention=_ops_attention_out(report), attention_counts=report.attention_counts(),
         items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
-                          flags=[OPS_FLAG_KO[f] for f in i.flags]) for i in report.items],
+                          flags=[OPS_FLAG_KO[f] for f in i.flags], allocated_storage_gb=i.allocated_storage_gb) for i in report.items],
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
 
 

@@ -23,11 +23,11 @@ from enum import Enum
 from typing import Any
 
 from .detectors import find_idle_instances
-from .model import LogGroup
+from .model import DbInstance, LogGroup
 from .port import CloudError
 from .tag_keys import responsible_of
 
-OPS_KINDS = ("instance", "volume", "log_group", "role")        # 기본 전체 조회에 들어 있는 종류만(DB·함수·접속용 자원은 이번 범위 밖)
+OPS_KINDS = ("instance", "volume", "log_group", "role", "db_instance")  # DB는 요청 시 조회해 권한이 없으면 종류 단위로 확인 불가를 남긴다
 IDLE_FOR = timedelta(hours=12)                                 # 시험용 값 — 근거 없음(PLAN 11절)
 EXPIRING_WITHIN = timedelta(days=2)
 
@@ -39,7 +39,7 @@ FLAG_KO = {
     "idle_unchecked": "방치 판정 못 함", "bad_expiry_tag": "만료 태그 형식 오류", "no_expiry_tag": "만료일 없음",
     "retention_unset": "보존 기간 미설정", "keep": "보존 표시(keep)",
 }
-KIND_KO = {"instance": "서버", "volume": "디스크", "log_group": "로그 그룹", "role": "IAM 역할"}
+KIND_KO = {"instance": "서버", "volume": "디스크", "log_group": "로그 그룹", "role": "IAM 역할", "db_instance": "DB"}
 _IDLE_DETECTOR = "idle_detector"                               # `unchecked`에서 종류 대신 쓰는 이름(방치 판정의 조회)
 _TAGS_NOT_READ = "TagsNotRead"
 
@@ -104,6 +104,7 @@ class OpsItem:
     expires: date | None
     days_left: int | None                   # 만료일까지 남은 일수(오늘이 만료일이면 0, 지났으면 음수)
     flags: tuple[str, ...]
+    allocated_storage_gb: int | None = None  # DB의 설정 용량만 표시하며 실제 사용량을 뜻하지 않는다
 
 
 @dataclass(frozen=True)
@@ -276,7 +277,8 @@ def collect_ops_status(
                 id=r.id, kind=kind, state=str(getattr(r, "state", "") or "존재"), age_days=max(0, (now - r.created_at).days),
                 owner=responsible_of(r.tags) or "-", purpose=r.tags.get("purpose", "-"),
                 last_activity_at=last, idle_hours=idle_hours, expires=expires, days_left=days_left,
-                flags=tuple(f for f in _FLAG_ORDER if f in flags)))
+                flags=tuple(f for f in _FLAG_ORDER if f in flags),
+                allocated_storage_gb=r.allocated_storage_gb if isinstance(r, DbInstance) else None))
     ordered = tuple(sorted(items, key=lambda i: (min((_FLAG_ORDER.index(f) for f in i.flags if f != "keep"), default=len(_FLAG_ORDER)), i.kind, i.id)))
     return OpsReport(now, scope, idle_for, expiring_within, ordered, tuple(unchecked), out_of_scope, build_attention(ordered, tuple(unchecked)))
 
@@ -286,6 +288,8 @@ def _item_line(i: OpsItem) -> str:
     parts = [f"{i.id} ({KIND_KO.get(i.kind, i.kind)}, {i.state})"]
     if i.kind == "instance":
         parts.append(f"마지막 활동 {i.idle_hours}시간 전" if i.idle_hours is not None else "마지막 활동 알 수 없음(권한 거부 또는 데이터 없음)")
+    if i.allocated_storage_gb is not None:
+        parts.append(f"할당 저장 용량 {i.allocated_storage_gb} GB (실제 사용량 아님)")
     if i.expires is not None and i.days_left is not None:
         parts.append(f"만료 {i.expires:%m-%d}" + (f"(남은 {i.days_left}일)" if i.days_left >= 0 else f"({-i.days_left}일 지남)"))
     parts.append(f"소유자 {i.owner}")
@@ -377,6 +381,8 @@ def build_demo_world() -> tuple[Any, datetime]:
     cloud.add_instance(tags=tags("alice", today + D(days=1)), age=D(days=3), last_activity_ago=D(hours=30))     # 방치 후보 + 만료 임박
     cloud.add_instance(tags=tags("bob", today + D(days=9)), age=D(days=2), last_activity_ago=D(hours=1))        # 이상 없음
     cloud.add_instance(tags=tags("carol", today + D(days=5)), age=D(days=1), last_activity_ago=None)            # 활동 알 수 없음
+    cloud.add_db_instance("demo-db", engine="postgres", allocated_storage_gb=20,
+                          tags=tags("dana", today + D(days=9)))                                                # 모의 DB 설정 용량
     cloud.add_volume(tags=tags("alice", today - D(days=1)), age=D(days=8))                                      # 만료 지남
     cloud.add_volume(tags={"env": "test", "owner": "dave"}, age=D(days=4))                                      # 만료일 없음
     cloud.add_instance(tags={"env": "prod", "owner": "ops"}, age=D(days=40), last_activity_ago=D(hours=2))      # 범위 밖
