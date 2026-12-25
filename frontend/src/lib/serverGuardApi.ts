@@ -269,6 +269,9 @@ export type TeardownResponse = {
   next_retry_at?: string | null // 다 지우지 못했으면 서버가 다시 시도할 시각
   attempts?: number
   mfa_needed?: boolean // 실제 배포 모드: 배포 세션이 끝나 되돌리려면 MFA 코드가 필요하다
+  // 삭제 결과(status)와 별개로, 그 결과의 기록이 아직 남았는가(#446). 옛 서버는 두 값을 보내지 않는다.
+  ledger_pending?: boolean
+  ledger_warning?: 'audit_pending' | 'note_pending' | 'reconcile_required' | null
 }
 
 export function startTeardown(
