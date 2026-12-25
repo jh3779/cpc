@@ -987,11 +987,13 @@ class CleanupBackend:
                  backup_poll: timedelta = timedelta(minutes=1), backup_max_wait: timedelta = timedelta(hours=2),
                  before_call: Callable[[], None] | None = None, allow: Callable[[Item, Any], bool] | None = None,
                  audit: AuditLog | None = None, intents_path: str | os.PathLike[str] | None = None,
-                 backup_intents_path: str | os.PathLike[str] | None = None, request_tag: str = "", extras: bool = False) -> None:
+                 backup_intents_path: str | os.PathLike[str] | None = None, request_tag: str = "", extras: bool = False,
+                 guard_cloud: Callable[[str, Any], Any] | None = None) -> None:
         if extras and allow is not None:
             raise ValueError("추가 자원 확인은 권한 정책 필터(aws 모드)와 함께 쓰지 않는다 — 아직 engine 모드만 지원한다")
         self.extras = extras                 # engine 모드: CPC가 만들지 않은 자원은 소유자가 자원마다 확인하기 전에는 후보가 아니다(#330)
         self._world_for = world_for          # plan_id → (cloud, clock)
+        self._guard_cloud = guard_cloud      # 공용 선점이 설정되면 삭제 호출 앞에 선점을 건다(`shared_claims`)
         self._background = background        # aws 모드: 오래 걸리는 백업·실행을 요청 밖(스레드)에서 돌리고 화면은 상태를 다시 묻는다
         self._backup_poll, self._backup_max_wait = backup_poll, backup_max_wait
         self._before_call = before_call or (lambda: None)   # aws 모드: 실제 호출 전 세션 만료 확인
@@ -1133,7 +1135,8 @@ class CleanupBackend:
             tag = f"{self.request_tag}-" if self.request_tag else ""
             audit = self.audit if self.audit is not None else AuditLog(clock.now)
             extra = ExtraResourceProposer(ExtraDecisions(audit=audit, approvers=frozenset({WEB_APPROVER}))) if self.extras else None
-            pipeline = Pipeline(cloud=cloud, clock=clock, channel=channel, audit=audit,
+            executing = self._guard_cloud(plan_id, cloud) if self._guard_cloud is not None else cloud
+            pipeline = Pipeline(cloud=executing, clock=clock, channel=channel, audit=audit,
                                 verifier=BackupVerifier(cloud, clock.now), ledger=self.ledger, intents=self._intents(),
                                 proposer=_ScopedProposer(RuleAndExpiryProposer(RuleProposer()), allow=self.allow, extra=extra), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
                                 backup_poll=self._backup_poll, backup_max_wait=self._backup_max_wait, auto_stop_on_timeout=False,
@@ -1890,10 +1893,20 @@ def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callab
         from .fake_cloud import FakeCloud
         deploy_cloud = FakeCloud(_Sim())                 # 서버가 살아 있는 동안 하나: 만든 자원이 남아 다음 배포의 한도·중복 검사에 보인다
         wait = VirtualWait()
-        return WebBackend("engine", DeployBackend(lambda _pid: deploy_cloud, sleep=wait.sleep, monotonic=wait.monotonic), CleanupBackend(lambda pid: engine_world(pid, with_extra=True), extras=True))
+        return WebBackend("engine", DeployBackend(lambda _pid: deploy_cloud, sleep=wait.sleep, monotonic=wait.monotonic), CleanupBackend(lambda pid: engine_world(pid, with_extra=True), extras=True,
+                                                                                                 guard_cloud=_claim_guard(env, lambda pid: f"engine/{pid}")))
     if mode == "aws-start":
         return _make_aws_start_backend(env, token_provider=token_provider, sts=sts, cloud_factory=start_cloud_factory, deploy_options=deploy_options or {})
     return _make_aws_backend(env, token_provider=token_provider, sts=sts, recovery_cloud=recovery_cloud)
+
+
+def _claim_guard(env: Mapping[str, str], namespace: Callable[[str], str]) -> Callable[[str, Any], Any] | None:
+    """SERVER_GUARD_CLAIM_*가 있으면 삭제 클라우드를 공용 선점으로 감싼다. 없으면 None(지금 동작)."""
+    from .shared_claims import ClaimingCloud, open_checked
+    claims = open_checked(env)
+    if claims is None:
+        return None
+    return lambda plan_id, cloud: ClaimingCloud(cloud, claims, namespace(plan_id))
 
 
 def prepare_state_dir(env: Mapping[str, str]) -> Path:
@@ -1930,6 +1943,7 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
     from .audit import FileAuditLog
     # ① 기록 먼저(MFA 전): 폴더·감사 기록·의도 기록을 열지 못하면 시작하지 않는다(깨진 기록은 AuditLogCorrupt·IntentLogUnreadable로 멈춘다)
     state_dir = prepare_state_dir(env)
+    guard_cloud = _claim_guard(env, lambda _pid: f"aws/{cleanup_session.region}")   # 설정이 틀리면 MFA 전에 멈춘다(이름은 호출 때 읽는다)
     clock = RealClock()
     audit = FileAuditLog(state_dir / AUDIT_FILE, clock.now)
     cleanup_intents = state_dir / CLEANUP_INTENTS_FILE
@@ -1957,7 +1971,7 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
 
     cleanup = CleanupBackend(cloud_and_clock, background=True, backup_poll=timedelta(seconds=15), backup_max_wait=timedelta(minutes=15),
                              before_call=cleanup_session.require_valid, allow=web_allows, audit=audit, intents_path=cleanup_intents,
-                             backup_intents_path=backup_intents, request_tag=backend.instance)
+                             backup_intents_path=backup_intents, request_tag=backend.instance, guard_cloud=guard_cloud)
     deploy = DeployBackend(None, audit=audit, disabled_reason=AWS_DEPLOY_CLOSED)
     # ③ 요청을 받기 전에 지난 실행의 미완료 삭제·백업 호출을 확정한다(읽기만). 남은 것이 없으면 클라우드를 부르지 않는다.
     if DurableIntentLog(cleanup_intents).pending() or DurableIntentLog(backup_intents).pending():
