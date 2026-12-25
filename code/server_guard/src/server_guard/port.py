@@ -63,9 +63,13 @@ DB_KINDS: tuple[str, ...] = ("db_instance", "db_snapshot")
 
 
 class ClaimingDeletePort:
-    """공용 선점으로 호출이 지연되는 어댑터. 선점 후 공급자 위임 직전에 전달받은 검사를 실행한다."""
+    """공용 선점으로 호출이 지연되는 어댑터. 선점 후 공급자 위임 직전에 전달받은 검사를 실행한다.
 
-    def delete(self, resource_id: str, kind: str | None = None, *, recheck: Callable[[], None] | None = None) -> None:
+    `recheck()`는 대상·백업을 다시 읽는 검사다(시간이 걸린다). 어댑터는 그 뒤에 자기 점유·세대·동결을 대조하고,
+    마지막으로 `recheck(final=True)`를 부른다 — 클라우드 조회 없이 확정 표와 승인 만료만 보는 검사라서, 이 뒤에
+    남는 대기는 공급자 호출뿐이다."""
+
+    def delete(self, resource_id: str, kind: str | None = None, *, recheck: Callable[..., None] | None = None) -> None:
         raise NotImplementedError
 
 

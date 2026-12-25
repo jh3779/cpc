@@ -114,22 +114,40 @@ def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts:
 
     def describe():
         return ec2.describe_volumes(VolumeIds=[vid])["Volumes"][0]
+
+    def why_not():
+        """지금 이 볼륨을 지우면 안 되는 이유(없으면 None). 조회 결과로만 판단한다."""
+        try:
+            v = describe()
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "unknown")
+            return "이미 없음" if "NotFound" in code else f"확인 불가({code}) — {manual}"
+        except (BotoCoreError, OSError) as exc:                  # 연결·타임아웃 등 응답 코드가 없는 SDK 오류
+            return f"확인 불가({type(exc).__name__}) — {manual}"
+        if v.get("State") in ("deleting", "deleted"):
+            return "이미 삭제 중"
+        tags = {t["Key"]: t["Value"] for t in v.get("Tags", [])}
+        if tags.get("env") != "test" or tags.get("purpose") != "restore-check":
+            return f"태그가 달라 지우지 않음 — {vid}를 직접 확인한다"
+        return None
+
+    reason = why_not()
+    if reason:
+        return reason
+    from .shared_claims import deletion_claim, resource_key
+    from .port import AccessDenied, CloudUnavailable, NotPermitted, ResourceInUse
+
+    class Changed(NotPermitted):
+        """선점을 기다린 뒤 다시 보니 지울 대상이 아니다. 호출 전이라 점유를 푼다."""
+
     try:
-        v = describe()
-    except ClientError as exc:
-        code = exc.response.get("Error", {}).get("Code", "unknown")
-        return "이미 없음" if "NotFound" in code else f"확인 불가({code}) — {manual}"
-    except (BotoCoreError, OSError) as exc:                      # 연결·타임아웃 등 응답 코드가 없는 SDK 오류
-        return f"확인 불가({type(exc).__name__}) — {manual}"
-    if v.get("State") in ("deleting", "deleted"):
-        return "이미 삭제 중"
-    tags = {t["Key"]: t["Value"] for t in v.get("Tags", [])}
-    if tags.get("env") != "test" or tags.get("purpose") != "restore-check":
-        return f"태그가 달라 지우지 않음 — {vid}를 직접 확인한다"
-    from .shared_claims import deletion_claim
-    from .port import AccessDenied, NotPermitted, ResourceInUse
-    try:
-        with deletion_claim(claims, f"aws/{region}", vid):
+        with deletion_claim(claims, f"aws/{region}", vid) as claim:
+            if claim is not None:
+                # 선점 응답을 기다리는 동안 바뀌었을 수 있다: 태그를 다시 읽고, 호출 직전에 점유·세대·동결을 대조한다.
+                reason = why_not()
+                if reason:
+                    raise Changed(reason)
+                claims.ensure_current(claim, resource_key(f"aws/{region}", vid))
             try:
                 ec2.delete_volume(VolumeId=vid)
             except ClientError as exc:
@@ -143,8 +161,12 @@ def cleanup_test_volume(ec2: Any, vid: str, note, *, sleep=time.sleep, attempts:
                 if code in ("VolumeInUse", "IncorrectState"):
                     raise ResourceInUse(code) from exc
                 raise
+    except Changed as exc:
+        return str(exc)
     except NotPermitted:
         return f"공용 선점 거부 — {vid}의 실행 기록과 실제 상태를 대조한다"
+    except CloudUnavailable:                                     # 점유를 확인하지 못했다: 삭제를 부르지 않았고 점유는 남긴다
+        return f"공용 선점 확인 불가(삭제 호출 없음) — {vid}의 실행 기록과 실제 상태를 대조한다"
     except (AccessDenied, ResourceInUse) as exc:
         return f"삭제 실패({exc}) — {manual}"
     except ClientError as exc:

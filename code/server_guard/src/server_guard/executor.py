@@ -996,8 +996,12 @@ def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Per
         _retry(intents, permit, alog, claimed=True)
         return ExecResult("HELD" if decision.verdict is Verdict.HOLD else "DENIED", decision)
 
-    def recheck() -> None:
+    seen = [now]
+
+    def recheck(final: bool = False) -> None:
         # 공용 DB의 선점 대기까지 끝난 시점에 기존 확정 표와 실행 조건을 다시 확인한다.
+        # final=True는 선점 쪽의 마지막 점유·동결 대조(DB 대기)까지 끝난 뒤다: 클라우드를 다시 읽지 않고
+        # 확정 표와 승인 만료만 본다 — 이 검사 뒤에는 공급자 호출만 남는다.
         verified = False
         try:
             verified = store.get(req) == confirmed_record
@@ -1005,8 +1009,11 @@ def _dispatch_delete(cloud: Any, ledger: Ledger, intents: IntentLog, permit: Per
                 latest = Decision(Verdict.DENY, "approval_reused", ("approval_reused",))
             elif clock is None:
                 latest = Decision(Verdict.HOLD, "dispatch_clock_missing", ("dispatch_clock_missing",))
+            elif final:
+                at = clock()
+                latest = decision if seen[0] <= at < approval.expires_at else Decision(Verdict.DENY, "approval_expired", ("approval_expired",))
             else:
-                latest, _ = _dispatch_decision(cloud, ledger, dict(gate, now=now), plan, clock)
+                latest, seen[0] = _dispatch_decision(cloud, ledger, dict(gate, now=now), plan, clock)
         except Exception:
             # 이 시점은 아직 공급자 호출 전이다. 검사 중 시간 초과를 삭제 응답 유실로 처리하지 않는다.
             latest = Decision(Verdict.HOLD, "collection_failed", ("collection_failed",))

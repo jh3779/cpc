@@ -11,7 +11,8 @@ from test_shared_claims import env
 
 
 @pytest.mark.parametrize("change", ["ok", "expiry", "rollback", "keep", "scope", "backup", "plan", "clock_missing",
-                                    "freeze", "head", "check_timeout"])
+                                    "freeze", "head", "check_timeout",
+                                    "freeze_in_recheck", "head_in_recheck", "expiry_in_last_check"])
 def test_shared_claim_wait_needs_a_fresh_decision(world, env, tmp_path, monkeypatch, change):
     rid, volume = world.instance_with_volume()
     snapshot = world.backup(volume)
@@ -20,8 +21,31 @@ def test_shared_claim_wait_needs_a_fresh_decision(world, env, tmp_path, monkeypa
     intents = executor.DurableIntentLog(tmp_path / "intents")
     claims = sc.open_checked(env)
     cloud = sc.ClaimingCloud(world.cloud, claims, "engine/p1")
-    acquire, plan = claims.acquire, executor.plan_delete
-    tickets = []
+    acquire, plan, current = claims.acquire, executor.plan_delete, claims.ensure_current
+    tickets, checks, moved = [], [], []
+
+    def cut_over():
+        if change == "freeze_in_recheck":
+            assert sc.open_checked(env).freeze_for_cutover(1, 0)
+        else:
+            with open(env[sc.ENV_HEAD], "w") as stream:
+                stream.write('{"generation":2,"tail":0}')
+
+    def plan_while_waiting(*a):
+        # 선점을 받은 뒤 대상·백업을 다시 읽는 동안 운영자가 동결하거나 원장 머리가 바뀐다.
+        if tickets and not moved:
+            moved.append(cut_over())
+        return plan(*a)
+
+    def checked(*a):
+        current(*a)
+        checks.append(a)
+        if change == "expiry_in_last_check" and len(checks) == 2:      # 마지막 점유 대조(DB 대기)가 끝나는 사이에 승인이 만료된다
+            world.clock.advance(timedelta(hours=1))
+
+    if change in ("freeze_in_recheck", "head_in_recheck"):
+        monkeypatch.setattr(executor, "plan_delete", plan_while_waiting)
+    monkeypatch.setattr(claims, "ensure_current", checked)
 
     def delayed(key):
         tickets.append(acquire(key))
@@ -63,11 +87,11 @@ def test_shared_claim_wait_needs_a_fresh_decision(world, env, tmp_path, monkeypa
         assert result.status in {"HELD", "DENIED"} and state["claims"] == 0
         assert intents.permits.get(approval.request_id).state is executor.PermitState.ISSUED
         assert not world.ledger.spent
-        if change in ("freeze", "head"):
+        if change in ("freeze", "head", "freeze_in_recheck", "head_in_recheck"):
             assert (result.status, result.decision.code) == ("DENIED", "not_permitted")
         assert audit.entries[-1]["code"] == result.decision.code
         assert not any(e["event"] == "executed" for e in audit.entries)
-        if change in ("expiry", "rollback"):
+        if change in ("expiry", "rollback", "expiry_in_last_check"):
             assert result.decision.code == "approval_expired"
         if change == "plan":
             assert result.decision.code == "delete_plan_changed"

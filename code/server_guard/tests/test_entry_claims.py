@@ -6,7 +6,7 @@ from threading import Barrier
 import pytest
 
 from server_guard import demo, shared_claims as sc
-from server_guard.port import NotPermitted
+from server_guard.port import CloudUnavailable, NotPermitted
 from server_guard.web_backend import _claim_guard
 from test_l2_demo_cleanup import Ec2, vol
 from test_shared_claims import Cloud, env
@@ -137,3 +137,45 @@ def test_emergency_cleanup_keeps_unknown_result(env, monkeypatch, case):
     ec2.delete_error = None
     assert "선점 거부" in cleanup_test_volume(ec2, "vol-1", print, **options)
     assert not ec2.deleted
+
+
+@pytest.mark.parametrize("change, said", [("freeze", "선점 거부"), ("head", "선점 거부"), ("tag", "태그가 달라"),
+                                          ("gone", "이미 없음"), ("unreadable", "확인 불가"), ("unverified", "선점 확인 불가")],
+                         ids=["freeze", "head", "tag", "gone", "unreadable", "unverified"])
+def test_emergency_cleanup_checks_again_after_the_claim_wait(env, monkeypatch, change, said):
+    """선점 응답을 기다리는 동안 동결되거나 볼륨이 바뀌면 `DeleteVolume`을 부르지 않는다."""
+    from server_guard.l2_demo import cleanup_test_volume
+
+    configure(env, monkeypatch)
+    claims = sc.entry_claims()
+    ec2 = Ec2(vol())
+    acquire = claims.acquire
+
+    def unverified(*_):
+        raise CloudUnavailable("claim state unavailable")
+
+    def delayed(key):
+        ticket = acquire(key)
+        if change == "freeze":
+            assert sc.open_checked(env).freeze_for_cutover(1, 0)
+        elif change == "head":
+            with open(env[sc.ENV_HEAD], "w") as stream:
+                stream.write('{"generation":2,"tail":0}')
+        elif change == "tag":
+            ec2.volume = vol(tags={"env": "test", "purpose": "kept-by-someone"})
+        elif change == "gone":
+            ec2.describe_error = "InvalidVolume.NotFound"
+        elif change == "unreadable":
+            ec2.describe_error = "InternalError"
+        elif change == "unverified":
+            monkeypatch.setattr(claims, "ensure_current", unverified)
+        return ticket
+
+    monkeypatch.setattr(claims, "acquire", delayed)
+    msg = cleanup_test_volume(ec2, "vol-1", print, claims=claims, region="ap-southeast-2")
+    assert said in msg and not ec2.deleted
+    state = sc.open_checked(env).status()
+    if change == "unverified":                                         # 점유를 확인하지 못하면 풀지 않고 남긴다
+        assert state["claims"] == 1 and [r["state"] for r in state["inflight"]] == ["unknown"]
+    else:                                                              # 호출 전 거절은 점유를 정리한다
+        assert state["claims"] == 0 and state["inflight"] == []
