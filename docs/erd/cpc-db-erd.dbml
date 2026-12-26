@@ -241,6 +241,7 @@ Table resources {
   response_gen integer [not null, note: '현재 응답 세대']
   first_seen_at text [note: '생성 시각이 없는 Lambda의 만료 기준(D-117 ⑤)']
   ask_again_at text [note: '7일 뒤 다시 묻기 기한']
+  expires_at text [note: '운영 만료 시각, 유지는 NULL. 원본은 클라우드 expires 태그']
 
   indexes {
     (cloud_account_id, location, resource_type, resource_id) [unique]
