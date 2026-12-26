@@ -273,7 +273,7 @@ def _execute(rt: GuardRuntime, state: GState) -> dict[str, Any]:
                             req.issued_at, req.expires_at, req.policy_version,          # 요청 때의 정책 버전(보안-1)
                             target_started_at=req.target_started_at, target_tag_digest=req.target_tag_digest)
         res = execute_delete(cloud=pl.cloud, ledger=pl.ledger, intents=pl.intents, audit=pl.audit, verifier=pl.verifier,
-                             approval=approval, resource_id=it.resource_id, action="delete", now=rt.clock.now(),
+                             approval=approval, resource_id=it.resource_id, action="delete", dispatch_now=rt.clock.now, now=rt.clock.now(),
                              policy_version=pl.policy_version, approvers=pl.approvers, max_backup_age=pl.max_backup_age, required_depth=pl.required_restore_depth,
                              profile=pl.profile)
         cur["result"] = asdict(pl._rec(it, res.status, res.decision.code if res.decision else ""))
@@ -415,7 +415,9 @@ def main() -> None:
     import json
     import tempfile
     from .demo import build_world, script_for
+    from .shared_claims import entry_claims, guard_entry
     clock, fake, cloud, names = build_world()
+    cloud = guard_entry(cloud, entry_claims(), "engine/demo")
     ids = {v[0]: k for k, v in names.items() if k != "_ids"}
     cloud.inject("delete", "drop_response", resource_id=ids["⑧"])
     rt = GuardRuntime(cloud, clock, ScriptedChannel(clock, script_for(names)))

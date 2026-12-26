@@ -36,6 +36,10 @@ OUTSIDE = {"llm_arm", "llm_arm2", "runner", "separation", "mcp_server", "graph",
 ALLOWED_PRIVATE_IMPORTS = {
     ("analyzer", "analyzer_rules", "_DB_ENGINE_MARKERS"),
     ("analyzer", "analyzer_rules", "_NOSQL_MARKERS"),
+    # 범위 예산의 영수증 되살리기는 서비스 원장을 **그 원장의 잠금·검증 읽기 그대로** 읽어야 한다(같은 요청 ID 중복 등
+    # 그 원장이 손상으로 보는 파일을 따로 만든 읽기로 통과시키지 않는다). 읽기만 빌리고 쓰기 함수는 가져오지 않는다.
+    ("budget_wiring", "natural_language_budget", "_locked_ledger"),
+    ("budget_wiring", "natural_language_budget", "_read_ledger"),
 }
 
 
