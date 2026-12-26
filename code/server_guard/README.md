@@ -46,6 +46,7 @@
 | `engine_state.py` | engine 모드의 선택형 영속 기록(감사·의도)과 `content` 복원 검사 연결(모의 포트). `SERVER_GUARD_WEB_STATE_DIR`·`SERVER_GUARD_WEB_RESTORE_CHECK` 설정이 있을 때만 |
 | `shared_claims.py` | 웹 정리 삭제 호출 앞의 공용 선점(`recovery_store` 연결), 처리 중 표, 복구 전환 명령. `SERVER_GUARD_CLAIM_*` 설정이 있을 때만 |
 | `db.py` | SQLite·MySQL 공용 데이터 접근 층(D-131 ①): 트랜잭션, 중복 거절 구분, 빈 DB에 `schema/` 표 만들기. 주소 형식은 `shared_claims`와 같다. 아직 서비스에 연결한 기능은 없다 |
+| `permit_db.py` | 허가 표를 공용 DB에 두는 `PermitStore`(규칙은 `permit.py` 그대로)와 백업 복원 뒤 허가를 무효로 하는 함수. 소유자 리뷰 전 초안이고 서비스에는 연결하지 않음 |
 | `db_migrate.py` | 기존 SQLite의 웹 서버 표, 기관·회원 표, 알림 전달 기록을 공용 DB로 옮기는 명령(D-131 ④⑤, D-144 ⑦). 세션은 옮기지 않고, 남긴 것을 보고한다. 옮긴 알림 원본은 쓰기를 막는다 |
 | `discord_delivery_shared.py` | 알림 전달 기록을 공용 DB `bot_deliveries`에 두는 저장소와 알림 키 규칙. `discord_notifications`의 저장소와 같은 동작. 만료 응답 코드가 아직 옛 표를 읽어 서비스에는 연결하지 않음 |
 | `safety_nets.py` | **삭제 안전망**(D-099 ⑤와 보호 존중): ⓪ **종료·중지·삭제 보호를 켠 자원은 보존**(`protection_hold` — 서버의 종료 보호·DB의 삭제 보호가 켜져 있거나 읽지 못하면 삭제 보류, 중지는 중지 보호가 켜진 것이 확인될 때만 거름, CPC는 보호를 켜지도 풀지도 않음) **삭제로 사라지는 볼륨의 안전망**: ① Recycle Bin이 **그 볼륨을 실제로 보관할 때만** 삭제 허용(규칙 종류 `EBS_VOLUME`·적용 중·리전/태그 범위·제외 태그가 볼륨과 맞아야 하고, 태그 수준은 모든 쌍이 맞을 때만, 값 없는 쌍·조회 실패는 보류) ② 백업을 뜬 뒤의 붙임·뗌 기록(`AttachVolume`·`DetachVolume`)이 있으면 보류 ③ 지운 뒤 남은 것 재검사(대상·함께 지워졌어야 할 볼륨·판정에 쓴 백업)를 감사 기록에 `clean`·`residual`·`unknown`으로 남긴다(삭제 결과는 바꾸지 않음). GCP 묶음은 끈다(AWS 개념) — 게이트뿐 아니라 파이프라인·LangGraph·MCP의 사전 보류도 같은 묶음(`profile`)을 따른다. 실제 AWS는 규칙 범위를 읽는 `rbin:GetRule`과 보호 설정을 읽는 `ec2:DescribeInstanceAttribute` 등 새 읽기 권한이 필요하고(CloudTrail 조회는 정리용 정책에 이미 있음) CloudTrail은 늦게 보일 수 있다(실제 AWS ⬜) |
