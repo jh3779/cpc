@@ -1,0 +1,240 @@
+"""#417 PoC 결과 취합(C-10): 결과 파일을 모아 검사·채점하고 비교표와 변화표를 만든다.
+
+collect(run_dirs, answers_dir, cases=CASES) -> {"rows", "changes", "missing", "problems"}
+write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
+
+- 결과 파일 이름은 `<사례>_arm<0~3>.json`이다(`poc_runner.write_record`). 다른 이름의 JSON은 읽지 않고 문제로 알린다.
+- 같은 사례·방식이 두 번 나오면 어느 것도 고르지 않고 표에서 뺀다. 어느 실행을 쓸지는 사람이 정한다.
+- 비교 조건(사례 안의 `commit`·`service_root`, 전체의 `rule_version`, 1~3안의 `model_config`)이 다르면 알리되 표에는 남긴다.
+- 원본 결과 파일은 읽기만 한다. 채점 결과는 결과 폴더가 아닌 곳에 새로 쓰고, 있는 파일은 덮어쓰지 않는다.
+- `version`은 따로 진단하므로 방식별 합계에 넣지 않고 칸을 나눈다. 필드별 표와 변화표에는 다른 필드와 같이 들어간다.
+- 모르는 값(`null`)은 `-`로, 0은 0으로 적는다. 방식 사이의 비용·시간은 더하지 않는다(0안의 규칙 단계를 1안이 다시 쓴다).
+- 결과 형식에는 모의 응답을 표시하는 칸이 없다. 모의로 만든 결과는 부르는 쪽이 넘기지 않아야 한다.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+from .poc_fields import FIELD_NAMES, STATUSES
+from .poc_scoring import score_record
+
+CASES = ("01", "02", "03", "04", "05", "06")
+ARMS = (0, 1, 2, 3)
+PAIRS = ((0, 1), (1, 2), (2, 3))
+OUTCOMES = ("correct", "wrong_confirmed", "missed", "correct_abstain", "needs_review", "execution_error")
+_NAME = re.compile(r"^(?P<case>[A-Za-z0-9][A-Za-z0-9_-]*?)_arm(?P<arm>[0-3])\.json$")
+_USAGE = ("calls", "input_tokens", "output_tokens", "cost_usd", "unmeasured_calls")
+_MEASURES = ("elapsed_ms", "cpu_ms", "max_memory_mb")
+
+
+def _problem(code: str, **where: Any) -> dict[str, Any]:
+    return {"code": code, **where}
+
+
+def _read(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _field_ok(item: Any) -> bool:
+    return (isinstance(item, dict) and item.get("status") in STATUSES and "value" in item
+            and isinstance(item.get("candidates"), list) and all(isinstance(c, dict) for c in item["candidates"]))
+
+
+def _record_ok(record: Any, case: str, arm: int) -> bool:
+    if not isinstance(record, dict) or record.get("case_id") != case or record.get("arm") != arm:
+        return False
+    fields = record.get("fields")
+    if not isinstance(fields, dict) or not all(_field_ok(item) for item in fields.values()):
+        return False
+    return all(isinstance(record.get(key) or {}, dict) for key in ("usage", "measurements"))
+
+
+def _load(run_dirs: Iterable[str | Path], problems: list[dict[str, Any]]) -> dict[tuple[str, int], dict[str, Any]]:
+    found: dict[tuple[str, int], list[tuple[str, Any]]] = {}
+    for run_dir in run_dirs:
+        directory = Path(run_dir)
+        if not directory.is_dir():
+            problems.append(_problem("run_dir_not_found", path=str(run_dir)))
+            continue
+        for path in sorted(directory.glob("*.json")):
+            match = _NAME.match(path.name)
+            if match is None:
+                problems.append(_problem("unexpected_file", path=str(path)))
+                continue
+            found.setdefault((match["case"], int(match["arm"])), []).append((str(path), _read(path)))
+    records: dict[tuple[str, int], dict[str, Any]] = {}
+    for (case, arm), files in found.items():
+        if len(files) > 1:
+            problems.append(_problem("duplicate_record", case=case, arm=arm, paths=[path for path, _ in files]))
+        elif not _record_ok(files[0][1], case, arm):
+            problems.append(_problem("invalid_record", case=case, arm=arm, path=files[0][0]))
+        else:
+            records[case, arm] = files[0][1]
+    return records
+
+
+def _check_conditions(records: dict[tuple[str, int], dict[str, Any]], problems: list[dict[str, Any]]) -> None:
+    def differ(rows: Iterable[dict[str, Any]], key: str) -> bool:
+        return len({json.dumps(row.get(key), sort_keys=True) for row in rows}) > 1
+
+    for case in sorted({case for case, _ in records}):
+        rows = [record for (name, _), record in records.items() if name == case]
+        for key in ("commit", "service_root"):
+            if differ(rows, key):
+                problems.append(_problem("condition_mismatch", field=key, case=case))
+    if differ(records.values(), "rule_version"):
+        problems.append(_problem("condition_mismatch", field="rule_version"))
+    if differ((record for (_, arm), record in records.items() if arm), "model_config"):
+        problems.append(_problem("condition_mismatch", field="model_config"))
+
+
+def _shown(item: dict[str, Any] | None) -> str:
+    """변화표에 적는 `상태: 값`. 값이 없으면 후보를 적는다."""
+    if item is None:
+        return "결과 없음"
+    value = item["value"]
+    if value is None and item["candidates"]:
+        value = [c["value"] if "value" in c else c.get("argv") for c in item["candidates"]]
+    return item["status"] if value is None else f"{item['status']}: {json.dumps(value, ensure_ascii=False)}"
+
+
+def _row(case: str, arm: int, record: dict[str, Any], scored: dict[str, Any]) -> dict[str, Any]:
+    totals = dict.fromkeys(OUTCOMES, 0)
+    for name, result in scored["fields"].items():
+        if name != "version":
+            totals[result["outcome"]] += 1
+    usage, measured = record.get("usage") or {}, record.get("measurements") or {}
+    return {"case": case, "arm": arm, "run_status": record.get("run_status"), "stop_reason": record.get("stop_reason"),
+            "totals": totals, "version": scored["fields"].get("version", {}).get("outcome"),
+            "fields": scored["fields"],
+            "shown": {name: _shown(record["fields"].get(name)) for name in scored["fields"]},
+            **{key: usage.get(key) for key in _USAGE}, **{key: measured.get(key) for key in _MEASURES}}
+
+
+def _changes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_key = {(row["case"], row["arm"]): row for row in rows}
+    tables = []
+    for before, after in PAIRS:
+        changed, same, compared = [], 0, []
+        for case in sorted({case for case, _ in by_key}):
+            old, new = by_key.get((case, before)), by_key.get((case, after))
+            if old is None or new is None:
+                continue
+            compared.append(case)
+            for name in FIELD_NAMES:
+                if name not in old["fields"]:
+                    continue
+                pair = (old["fields"][name]["outcome"], new["fields"][name]["outcome"])
+                if pair[0] == pair[1] and old["shown"][name] == new["shown"][name]:
+                    same += 1
+                else:
+                    changed.append({"case": case, "field": name, "before": pair[0], "after": pair[1],
+                                    "before_value": old["shown"][name], "after_value": new["shown"][name]})
+        tables.append({"before": before, "after": after, "cases": compared, "same": same, "changed": changed})
+    return tables
+
+
+def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
+            cases: Sequence[str] = CASES) -> dict[str, Any]:
+    problems: list[dict[str, Any]] = []
+    records = _load(run_dirs, problems)
+    _check_conditions(records, problems)
+    answers: dict[str, dict[str, Any] | None] = {}
+    rows = []
+    for (case, arm), record in sorted(records.items()):
+        if case not in cases:
+            problems.append(_problem("unexpected_case", case=case, arm=arm))
+            continue
+        if case not in answers:
+            answer = _read(Path(answers_dir) / f"{case}.json")
+            fields = answer.get("fields") if isinstance(answer, dict) else None
+            answers[case] = fields if isinstance(fields, dict) and all(map(_field_ok, fields.values())) else None
+            if answers[case] is None:
+                problems.append(_problem("answer_missing_or_invalid", case=case))
+        if answers[case] is None:
+            continue
+        try:
+            scored = score_record(answers[case], record["fields"])
+            rows.append(_row(case, arm, record, scored))
+        except (KeyError, TypeError, AttributeError):       # 칸 모양은 맞아도 값·후보 안쪽이 형식과 다른 경우
+            problems.append(_problem("invalid_record", case=case, arm=arm))
+    missing = [{"case": case, "arm": arm} for case in cases for arm in ARMS if (case, arm) not in records]
+    return {"rows": rows, "changes": _changes(rows), "missing": missing, "problems": problems}
+
+
+def _cell(value: Any) -> str:
+    return "-" if value is None else str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _table(head: Sequence[str], body: Iterable[Sequence[Any]]) -> list[str]:
+    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head),
+            *("| " + " | ".join(map(_cell, line)) + " |" for line in body), ""]
+
+
+def _markdown(result: dict[str, Any]) -> str:
+    rows = result["rows"]
+    lines = ["# #417 PoC 결과 취합", "", "## 문제와 빠진 결과", ""]
+    lines += [f"- {json.dumps(problem, ensure_ascii=False)}" for problem in result["problems"]] or ["- 문제 없음"]
+    lines.append("- 빠진 결과: " + (", ".join(f"{m['case']}_arm{m['arm']}" for m in result["missing"]) or "없음"))
+    lines += ["", "## 사례·방식별", "", "정답 칸은 `version`을 뺀 수다.", ""]
+    lines += _table(("사례", "안", "run_status", "stop_reason", *OUTCOMES, "version"),
+                    ([r["case"], r["arm"], r["run_status"], r["stop_reason"],
+                      *(r["totals"][name] for name in OUTCOMES), r["version"]] for r in rows))
+    lines += ["## 시간·자원·비용", ""]
+    lines += _table(("사례", "안", *_MEASURES, *_USAGE),
+                    ([r["case"], r["arm"], *(r[key] for key in (*_MEASURES, *_USAGE))] for r in rows))
+    lines += ["## 필드별", ""]
+    by_field = []
+    for name in FIELD_NAMES:
+        for arm in ARMS:
+            outcomes = [r["fields"][name]["outcome"] for r in rows if r["arm"] == arm and name in r["fields"]]
+            if outcomes:
+                by_field.append([name, arm, len(outcomes), *(outcomes.count(o) for o in OUTCOMES)])
+    lines += _table(("필드", "안", "사례 수", *OUTCOMES), by_field)
+    for table in result["changes"]:
+        lines += [f"## 변화표 {table['before']}안 → {table['after']}안", "",
+                  f"비교한 사례: {', '.join(table['cases']) or '없음'} · 같은 칸 {table['same']} · 달라진 칸 {len(table['changed'])}", ""]
+        if table["changed"]:
+            lines += _table(("사례", "필드", "앞 판정", "뒤 판정", "앞 결과", "뒤 결과"),
+                            ([c["case"], c["field"], c["before"], c["after"], c["before_value"], c["after_value"]]
+                             for c in table["changed"]))
+    return "\n".join(lines) + "\n"
+
+
+def write_report(out_dir: str | Path, result: dict[str, Any]) -> tuple[Path, Path]:
+    directory = Path(out_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    scores, report = directory / "scores.json", directory / "report.md"
+    if scores.exists() or report.exists():
+        raise FileExistsError(str(directory))
+    with scores.open("x", encoding="utf-8") as handle:
+        handle.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    with report.open("x", encoding="utf-8") as handle:
+        handle.write(_markdown(result))
+    return scores, report
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="#417 PoC 결과를 모아 채점하고 비교표·변화표를 만든다.")
+    parser.add_argument("--runs", required=True, nargs="+", help="결과 JSON이 있는 폴더(여럿 가능)")
+    parser.add_argument("--answers", required=True, help="정답 `<사례>.json`이 있는 폴더")
+    parser.add_argument("--out", required=True, help="scores.json·report.md를 새로 쓸 폴더")
+    parser.add_argument("--cases", nargs="+", default=list(CASES))
+    args = parser.parse_args(argv)
+    out = Path(args.out).resolve()
+    if any(out == Path(run).resolve() for run in args.runs):
+        parser.error("--out은 결과 폴더와 달라야 한다")
+    for path in write_report(out, collect(args.runs, args.answers, args.cases)):
+        print(path)
+
+
+if __name__ == "__main__":
+    main()
