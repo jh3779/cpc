@@ -324,7 +324,7 @@ class DeployStateStore:
     서버를 다시 켜도 「이번 배포 되돌리기」와 자동 정리가 이어지게 한다(#221 리뷰). 임시 파일 → fsync → 이름 바꾸기로 원자적으로 쓴다.
     계정 번호는 쓰지 않는다(자원 ID·상태만, 오류 문장은 가린 뒤)."""
 
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -334,19 +334,36 @@ class DeployStateStore:
         if not self.path.exists():
             return {}
         data = json.loads(self.path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("version") != self.VERSION or not isinstance(data.get("plans"), dict):
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] not in (1, self.VERSION) or not isinstance(data.get("plans"), dict)):
             raise ValueError("배포 기록 형식이 예상과 다르다")
+        if data["version"] == 1:
+            # 이전 파일은 읽기만 한다. 다음 원자적 저장부터 v2로 기록해 v1 실행기의 시작을 막는다.
+            for plan in data["plans"].values():
+                if not isinstance(plan, dict):
+                    raise ValueError("invalid deployment")
+                td = plan.get("teardown")
+                if isinstance(td, dict) and td:
+                    td.setdefault("ledger_pending", [])
         return data["plans"]
 
     def save(self, plans: dict[str, dict[str, Any]]) -> None:
         body = json.dumps({"version": self.VERSION, "plans": plans}, ensure_ascii=False, sort_keys=True).encode("utf-8")
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".deploy-state-")
         try:
-            os.write(fd, body)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(body)
+                stream.flush()
             os.fsync(fd)
         finally:
             os.close(fd)
         os.replace(tmp, self.path)
+        if os.name == "posix":
+            directory = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
 
 
 def _timer(delay: float, fn: Callable[[], None]) -> Any:
@@ -402,11 +419,28 @@ class DeployBackend:
         shared = CreateIntentLog()
         self._intents_factory = intents_factory or (lambda: shared)
         self._store_broken = False                   # 실행 기록을 쓰지 못한 적이 있다 — 새 배포를 막는다(다시 켜야 풀린다)
+        self._journal_lock = threading.Lock()
+        self._replay_scheduled = False
         if store is not None:
+            seen_attempts: set[str] = set()
             for plan_id, rec in store.load().items():
                 td = dict(rec.get("teardown") or {})
+                pending = td.get("ledger_pending", [])
+                if not isinstance(pending, list):
+                    raise ValueError("invalid teardown journal")
+                for item in pending:
+                    if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                            or not re.fullmatch("[0-9a-f]{32}", item["id"]) or item["id"] in seen_attempts
+                            or item.get("outcome", "") not in (None, "done", "left", "failed", "unconfirmed")
+                            or type(item.get("left_count")) is not int or item["left_count"] < 0
+                            or not all(type(item.get(k)) is bool for k in ("intent_written", "auto", "audit_due", "note_due"))
+                            or (item["outcome"] == "unconfirmed" and not self._valid_unconfirmed(item))):
+                        raise ValueError("invalid teardown record")
+                    seen_attempts.add(item["id"])
+                    if item["outcome"] is None:
+                        self._restore_teardown_result(plan_id, td, item)
                 if td.get("status") == "running":            # 지우는 도중에 서버가 멈췄다 — 결과를 모르므로 다시 지울 대상이다
-                    td = {"status": "failed", "left": [], "errors": ["서버가 정리 도중 멈춤 — 다시 지워요"], "auto": bool(td.get("auto"))}
+                    td = {**td, "status": "failed", "left": [], "errors": ["서버가 정리 도중 멈춤 — 다시 지워요"], "auto": bool(td.get("auto"))}
                 interrupted = rec.get("phase") == "executing"   # 만드는 도중에 서버가 멈췄다 — 무엇이 만들어졌는지 모르니 바로 지울 대상이다
                 if interrupted and not td:
                     td = {"status": "failed", "left": [], "errors": ["서버가 배포 도중 멈춤 — 만든 것을 지워요"], "auto": True}
@@ -415,6 +449,177 @@ class DeployBackend:
                                         "kinds": list(rec.get("kinds", [])), "started_at": started, "phase": "executed",
                                         "executed_at": datetime.fromisoformat(rec["executed_at"]) if rec.get("executed_at") else started,
                                         "teardown": td or None, "unknown": list(rec.get("unknown") or []), "app": rec.get("app")}
+
+            self.replay_teardown_records()
+
+    def _restore_teardown_result(self, plan_id: str, td: dict[str, Any], item: dict[str, Any]) -> None:
+        """시작 시 검증된 감사 원장에서 상태 파일에 빠진 결과를 찾는다. 세션 준비보다 먼저 실행한다."""
+        rows = self.audit.for_request("teardown/" + item["id"])
+        results = [row for row in rows if row.get("event") != "intent"]
+        if not results:
+            return  # 의도만으로 성공을 추정하지 않는다.
+        if len(results) != 1:
+            raise AuditLogCorrupt("conflicting teardown results")
+        row = results[0]
+        details = row.get("details")
+        if row.get("code") == "deploy_teardown_unconfirmed":
+            # 닫는 기록은 썼는데 상태 파일에 반영하기 전에 멈췄다. 지금 시도 자체는 이 기록으로 닫을 수 없다.
+            closed = dict(item, outcome="unconfirmed", audit_due=False, note_due=False,
+                          confirmed_by=details.get("confirmed_by") if isinstance(details, dict) else None)
+            if (row.get("resource_id") != plan_id or row.get("event") != "held" or td.get("attempt_id") == item["id"]
+                    or not self._valid_unconfirmed(closed)
+                    or details != {"auto": item["auto"], "confirmed_by": closed["confirmed_by"]}):
+                raise AuditLogCorrupt("inconsistent teardown result")
+            if self._confirming_result(plan_id, closed["confirmed_by"], item["id"]) is True:
+                item.update(closed)
+            else:
+                # 닫는 기록만 믿고 대기를 풀지 않는다. 근거는 기록 재생이 다시 읽는다 — 근거가 못 되면 대조 대상으로 남기고,
+                # 원장을 읽지 못한 것이면 읽힐 때까지 기다린다(읽지 못했다고 사람의 대조로 넘기지 않는다).
+                item.update(closed, audit_due=True)
+            return
+        outcomes = {"deploy_teardown_done": "done", "deploy_teardown_left": "left",
+                    "deploy_teardown_failed": "failed"}
+        outcome = outcomes.get(row.get("code"))
+        if (not outcome or row.get("resource_id") != plan_id
+                or row.get("event") != ("executed" if outcome == "done" else "held")
+                or not isinstance(details, dict) or details.get("auto") is not item["auto"]
+                or type(details.get("intent_written")) is not bool
+                or type(details.get("left")) is not int or details["left"] < 0
+                or (details["left"] > 0) != (outcome == "left")):
+            raise AuditLogCorrupt("inconsistent teardown result")
+        item.update(outcome=outcome, left_count=details["left"], intent_written=details["intent_written"],
+                    audit_due=False)
+        # 과거 시도는 기록만 보정한다. 더 나중 시도의 상태를 덮지 않는다.
+        if td.get("attempt_id") != item["id"]:
+            return
+        td.update(status=outcome, auto=item["auto"], left=[], errors=[])
+        td.pop("next_retry_at", None)
+        if outcome == "left":
+            td["left"] = [f"감사 원장에 남은 자원 {details['left']}건 — 상세 확인 필요"]
+        elif outcome == "failed":
+            td["errors"] = ["감사 원장에서 정리 실패 확인 — 잔여 자원 확인 필요"]
+
+    @staticmethod
+    def _valid_unconfirmed(item: dict[str, Any]) -> bool:
+        """「결과 미확인」 항목은 잔여 수를 지어내지 않고, 자기 자신이 아닌 뒤 시도 하나를 근거로 가리킨다."""
+        other = item.get("confirmed_by")
+        return (isinstance(other, str) and re.fullmatch("[0-9a-f]{32}", other) is not None
+                and other != item["id"] and item["left_count"] == 0 and item["note_due"] is False)
+
+    @staticmethod
+    def _close_interrupted(td: dict[str, Any]) -> None:
+        """잠금을 쥔 채로 부른다. 지금 시도가 잔여 0으로 끝났으면, 결과를 모르는 채 중단된 앞선 시도를
+        「결과 미확인」으로 닫을 차례에 올린다. 성공으로 적지 않고, 실행 기록에는 결과를 지어내지 않는다.
+
+        결과가 없는데 쓸 기록도 없는 항목(`outcome`이 None, `audit_due`가 False)은 닫을 근거가 못 된다고
+        이미 판정해 대조 대상으로 남긴 것이다. 다시 올리지 않는다."""
+        current = td.get("attempt_id")
+        if td.get("status") != "done" or not isinstance(current, str):
+            return
+        td["ledger_pending"] = [
+            dict(x, outcome="unconfirmed", confirmed_by=current, audit_due=True, note_due=False)
+            if x["outcome"] is None and x["audit_due"] and x["id"] != current else x
+            for x in td.get("ledger_pending", [])]
+
+    def _confirming_result(self, plan_id: str, attempt: str, closing: str) -> bool | None:
+        """`closing` 시도를 닫는 기록의 근거: 같은 계획의 `attempt` 시도가 잔여 0으로 끝났다는 감사 기록 한 건.
+        쓸 때와 다시 읽을 때 같이 쓴다.
+
+        True = 있다.
+        None = 아직 모른다 — 기다렸다가 기록 재생에서 다시 읽는다. 원장을 읽지 못했거나, 닫는 기록을 쓰기 전이고
+               그 시도의 결과 기록이 아직 원장에 없는 경우다.
+        False = 근거가 못 된다 — 사람이 대조한다. 결과 기록이 다른 계획의 것이거나 완료가 아니거나 잔여가 남았거나
+                둘 이상인 경우, 그리고 닫는 기록은 이미 원장에 있는데 그것이 가리키는 결과 기록이 없는 경우다
+                (닫는 기록은 근거를 확인한 뒤에만 쓰므로 기다려도 오지 않는다)."""
+        request = "teardown/" + attempt
+        try:
+            recorded = self.audit.has_event("executed", request_id=request, code="deploy_teardown_done")
+            results = [row for row in self.audit.for_request(request) if row.get("event") != "intent"]
+            closed = not results and self.audit.has_event("held", request_id="teardown/" + closing,
+                                                          code="deploy_teardown_unconfirmed")
+        except (OSError, AuditLogCorrupt):
+            if self._store is None:
+                raise
+            return None
+        if not results:
+            return False if closed else None
+        details = results[0].get("details")
+        return (recorded and len(results) == 1 and results[0].get("resource_id") == plan_id
+                and isinstance(details, dict) and type(details.get("left")) is int and details["left"] == 0)
+
+    def _try_teardown_audit(self, event: str, **kwargs: Any) -> bool:
+        try:
+            if "request_id" in kwargs:
+                row = self.audit.append_once(event, **kwargs)
+                return row["resource_id"] == kwargs["resource_id"] and row["details"] == kwargs["details"]
+            self.audit.append(event, **kwargs)
+            return True
+        except (OSError, AuditLogCorrupt):
+            if self._store is None:
+                raise
+            return False
+
+    def replay_teardown_records(self) -> None:
+        """클라우드 세션 없이 확정된 결과만 대조한다. 시도별 항목은 항상 교체한다."""
+        from .web_deploy import LedgerError
+        retry = False
+        with self._journal_lock:
+            with self._lock:
+                for st in self._state.values():
+                    if st.get("teardown"):
+                        self._close_interrupted(st["teardown"])
+                work = [(pid, item) for pid, st in self._state.items()
+                        for item in (st.get("teardown") or {}).get("ledger_pending", [])
+                        if item["outcome"] is not None]
+            work.sort(key=lambda entry: entry[1]["outcome"] == "unconfirmed")   # 근거가 되는 결과를 먼저 쓴다(안정 정렬)
+            for pid, item in work:
+                outcome, attempt, left = item["outcome"], item["id"], item["left_count"]
+                updated = dict(item)
+                basis = (self._confirming_result(pid, item["confirmed_by"], attempt)
+                         if item["audit_due"] and outcome == "unconfirmed" else None)
+                if basis is False:
+                    # 근거가 못 되는 결과를 가리킨다. 닫는 기록을 쓰지 않고 대조 대상으로 되돌린다(다시 올리지 않게 쓸 기록 없음으로 둔다).
+                    updated = {k: v for k, v in item.items() if k != "confirmed_by"} | {"outcome": None, "audit_due": False}
+                    with self._lock:
+                        td = self._state[pid]["teardown"]
+                        td["ledger_pending"] = [updated if x == item else x for x in td["ledger_pending"]]
+                    continue
+                if item["audit_due"] and outcome == "unconfirmed":
+                    updated["audit_due"] = not (
+                        basis and self._try_teardown_audit(
+                            "held", request_id="teardown/" + attempt, resource_id=pid, code="deploy_teardown_unconfirmed",
+                            details={"auto": item["auto"], "confirmed_by": item["confirmed_by"]}))
+                elif item["audit_due"]:
+                    updated["audit_due"] = not self._try_teardown_audit(
+                        "executed" if outcome == "done" else "held", request_id="teardown/" + attempt,
+                        resource_id=pid, code="deploy_teardown_" + outcome,
+                        details={"left": left, "intent_written": item["intent_written"], "auto": item["auto"]})
+                if item["note_due"] and self.run_ledger is not None:
+                    try:
+                        self.run_ledger.note_teardown_once(pid, attempt, outcome, left)
+                        updated["note_due"] = False
+                    except (LedgerError, OSError):
+                        pass
+                due = updated["audit_due"] or updated["note_due"]
+                retry |= due
+                with self._lock:
+                    td = self._state[pid]["teardown"]
+                    if item not in td["ledger_pending"]:
+                        continue
+                    td["ledger_pending"] = [updated if x == item else x for x in td["ledger_pending"]
+                                            if x != item or due]
+            if work and not self._persist():
+                self._store_broken = True
+            schedule = retry and not self._replay_scheduled
+            if schedule:
+                self._replay_scheduled = True
+        if schedule:
+            self._schedule(TEARDOWN_RETRY_SECONDS, self._retry_journal)
+
+    def _retry_journal(self) -> None:
+        with self._journal_lock:
+            self._replay_scheduled = False
+        self.replay_teardown_records()
 
     @property
     def intents(self) -> CreateIntentLog:
@@ -578,9 +783,11 @@ class DeployBackend:
             if unconfirmed:
                 state["unknown"] = sorted({str(x) for x in (state.get("unknown") or [])} | {UNCONFIRMED_MARK})
         if not self._persist():                         # 기록 없이 성공이라고 답하지 않는다 — 방금 만든 것을 바로 지우기 시작한다
-            self._store_failed_after_run(plan_id)
+            started = self._store_failed_after_run(plan_id)
             if self.run_ledger is not None:
                 self._ledger_quiet("finish", plan_id, outcome="state_write_failed", created=len(res.created))
+            if not started:
+                raise WebActionError(503, "배포 기록을 저장하지 못해 정리를 시작하지 못했어요. 서버를 유지하고 저장소를 복구해 주세요.")
             raise WebActionError(500, "배포는 실행됐지만 배포 기록 파일에 쓰지 못해, 방금 만든 자원을 바로 지우기 시작했어요 — "
                                       "서버를 끄지 말고 「이번 배포 되돌리기」의 결과를 확인해 주세요.")
         self._arm_auto_teardown(plan_id)
@@ -620,7 +827,7 @@ class DeployBackend:
             self._store.save(plans)
             return True
         except OSError as exc:
-            self.audit.append("held", resource_id="", code="deploy_state_write_failed", details={"error": type(exc).__name__})
+            self._try_teardown_audit("held", resource_id="", code="deploy_state_write_failed", details={"error": type(exc).__name__})
             return False
 
     def _unconfirmed(self, plan_id: str) -> bool:
@@ -641,14 +848,16 @@ class DeployBackend:
                 state.pop(key, None)
         self._persist()
 
-    def _store_failed_after_run(self, plan_id: str) -> None:
+    def _store_failed_after_run(self, plan_id: str) -> bool:
         """만든 뒤 기록을 쓰지 못했다: 다시 켜면 근거가 없으니 새 배포를 막고 **지금 바로** 지우기 시작한다(#221 리뷰)."""
         self._store_broken = True
-        self.audit.append("held", resource_id=plan_id, code="deploy_state_lost_teardown_now", details={})
+        self._try_teardown_audit("held", resource_id=plan_id, code="deploy_state_lost_teardown_now", details={})
         try:
             self.teardown(plan_id, auto=True)
+            return True
         except WebActionError as exc:
-            self.audit.append("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
+            self._try_teardown_audit("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
+            return False
 
     def adopt_recovered(self, plan_id: str, created: list[str], kinds: list[str], unknown: list[Any] = ()) -> None:
         """다시 켤 때 의도 기록에서 확정한 배포(만든 자원 ID)를 실행 기록에 넣는다 — 기록이 없던 배포도 되돌리기·자동 정리 대상이 된다(#221 리뷰)."""
@@ -688,11 +897,11 @@ class DeployBackend:
             td = ((self._state.get(plan_id) or {}).get("teardown") or {}).get("status")
         if td in ("done", "running"):
             return
-        self.audit.append("resumed", resource_id=plan_id, code="deploy_auto_teardown", details={"previous": td or "not_started"})
+        self._try_teardown_audit("resumed", resource_id=plan_id, code="deploy_auto_teardown", details={"previous": td or "not_started"})
         try:
             self.teardown(plan_id, auto=True)
         except WebActionError as exc:
-            self.audit.append("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
+            self._try_teardown_audit("held", resource_id=plan_id, code="deploy_auto_teardown_refused", details={"reason": exc.message})
 
     def resume(self) -> list[str]:
         """서버를 다시 켰을 때: 지우지 않은 배포마다 — 기한이 지났거나 지우다 멈췄으면 바로, 아니면 기한에 — 정리를 건다. 건 계획 ID를 돌려준다."""
@@ -725,8 +934,34 @@ class DeployBackend:
             if current.get("status") == "done":
                 raise WebActionError(409, "이미 되돌린 배포예요.")
             state["teardown"] = {"status": "running", "left": [], "errors": [], "auto": auto, "attempts": int(current.get("attempts", 0))}
+            attempt = secrets.token_hex(16)
+            record = {"id": attempt, "outcome": None, "auto": auto, "left_count": 0, "intent_written": False,
+                      "audit_due": True, "note_due": self.run_ledger is not None}
+            if self._store is not None:
+                state["teardown"].update(attempt_id=attempt, ledger_pending=[*current.get("ledger_pending", []), record])
             created, kinds = list(state.get("created", [])), list(state.get("kinds", []))
-        self._persist()                                     # 지우기 **전에** 「지우는 중」을 남긴다 — 도중에 멈추면 다시 켤 때 이어서 지운다
+        if not self._persist():
+            # 정리 시도 자체를 복구할 수 없으면 삭제 전에 멈춘다. 이전 시도의 보정은 보존한다.
+            self._store_broken = True
+            with self._lock:
+                pending = [x for x in state["teardown"]["ledger_pending"] if x["id"] != attempt]
+                failed = dict(current, status="failed", auto=auto, ledger_pending=pending,
+                              errors=["정리 시작 기록 저장 실패 — 저장소 복구 후 다시 시도해 주세요."])
+                count = int(current.get("attempts", 0)) + 1
+                failed["attempts"] = count
+                retry = auto and count <= TEARDOWN_MAX_RETRIES
+                if retry:
+                    failed["next_retry_at"] = (self._now() + timedelta(seconds=TEARDOWN_RETRY_SECONDS)).isoformat(timespec="seconds")
+                else:
+                    failed.pop("next_retry_at", None)
+                state["teardown"] = failed
+            if retry:
+                self._schedule(TEARDOWN_RETRY_SECONDS, lambda: self._auto_teardown(plan_id))
+            raise WebActionError(503, failed["errors"][0])
+        written = False
+        if self._store is not None:
+            written = self._try_teardown_audit("intent", request_id="teardown/" + attempt, resource_id=plan_id,
+                                               code="deploy_teardown_intent", details={"auto": auto})
 
         def work() -> None:
             from .l2_start_check import sweep_run
@@ -767,12 +1002,21 @@ class DeployBackend:
                 if attempts <= TEARDOWN_MAX_RETRIES:
                     result["next_retry_at"] = (self._now() + timedelta(seconds=TEARDOWN_RETRY_SECONDS)).isoformat(timespec="seconds")
             with self._lock:
+                if self._store is not None:
+                    completed = dict(record, outcome=result["status"], left_count=len(result["left"]), intent_written=written)
+                    result.update(attempt_id=attempt, ledger_pending=[
+                        completed if x["id"] == attempt else x for x in state["teardown"]["ledger_pending"]])
+                    self._close_interrupted(result)   # 같은 잠금 안에서 — 끝난 직후의 조회가 「대조 필요」로 굳지 않는다
                 state["teardown"] = result
-            self._persist()
+            if not self._persist():
+                self._store_broken = True
             if result.get("next_retry_at"):
                 self._schedule(TEARDOWN_RETRY_SECONDS, lambda: self._auto_teardown(plan_id))
             elif result["status"] != "done" and self.auto_teardown_after is not None:
-                self.audit.append("held", resource_id=plan_id, code="deploy_auto_teardown_gave_up", details={"attempts": result.get("attempts")})
+                self._try_teardown_audit("held", resource_id=plan_id, code="deploy_auto_teardown_gave_up", details={"attempts": result.get("attempts")})
+            if self._store is not None:
+                self.replay_teardown_records()
+                return
             self.audit.append("executed" if result["status"] == "done" else "held", resource_id=plan_id, code=f"deploy_teardown_{result['status']}",
                               details={"left": len(result["left"])})
             if self.run_ledger is not None:
@@ -790,6 +1034,14 @@ class DeployBackend:
                    "executed_at": executed_at.isoformat(timespec="seconds") if executed_at else None,
                    "can_teardown": state.get("approval") == "executed", "auto": bool(td.get("auto")),
                    "next_retry_at": td.get("next_retry_at"), "attempts": int(td.get("attempts", 0)), "has_app": False}
+            pending = [x for x in td.get("ledger_pending", [])
+                       if not (td.get("status") == "running" and x["outcome"] is None and x["id"] == td.get("attempt_id"))]
+            warning = None
+            if any(x["outcome"] is None for x in pending):
+                warning = "reconcile_required"
+            elif pending:
+                warning = "audit_pending" if any(x["audit_due"] for x in pending) else "note_pending"
+            out.update(ledger_pending=bool(pending), ledger_warning=warning)
         at = self.auto_teardown_at(plan_id)
         out["auto_teardown_at"] = at.isoformat(timespec="seconds") if at else None
         out["has_app"] = self._app_of(plan_id) is not None

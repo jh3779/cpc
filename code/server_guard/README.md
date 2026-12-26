@@ -141,7 +141,7 @@
 cd code/server_guard
 uv sync && source .venv/bin/activate                      # 기준(D-075): .python-version(3.12)·uv.lock 그대로 .venv를 만든다(시험 도구·API 서버 포함). SDK 경로 시험까지는 uv sync --group sdk. .venv는 추적하지 않는다
 # uv 없이(pip): python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt   # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패), fastapi 0.120.1·uvicorn 0.38.0·python-multipart 0.0.34·httpx 0.28.1(프론트엔드용 api.py에 필요, 없으면 test_api.py를 건너뛰고 의존성 일치 시험 1건이 실패한다) — 고정 버전은 pyproject.toml과 같다(tests/test_dependency_pins.py)
-PYTHONPATH=src python -m pytest                           # 기대: 8,203 통과, 242 건너뜀, 2 예상 실패(2026-12-26 01:30 KST, macOS·Python 3.12.14·sqlite 3.53.1·기본 uv 잠금 환경(`uv sync --frozen`, sdk 묶음 없음)·scripts/local_ci.sh @ `6bc4703cb016698429677c48964b3a6678eada55` — `main` `a12b5c05` 위에 NCP 스냅샷 저널의 거절된 요청 재선점 시험 21건(#506)을 더한 트리, 23 warnings, 종료 코드 0. 이전 정본: 8,182 통과, 242 건너뜀, 2 예상 실패(2026-12-26 01:06 KST, `499c66dd`, 같은 환경))
+PYTHONPATH=src python -m pytest                           # 기대: 8,292 통과, 242 건너뜀, 2 예상 실패(2026-12-26 13:09 KST, macOS·Python 3.12.14·sqlite 3.53.1·기본 uv 잠금 환경(`uv sync --frozen`, sdk 묶음 없음)·scripts/local_ci.sh @ `5e8a862f107b0c4790ac952b3e55815efe055c88` — `main` `01361f4c` 위에 정리 기록 대기 보완(#446)를 더한 트리, 23 warnings, 종료 코드 0. 이전 정본: 8,275 통과, 242 건너뜀, 2 예상 실패(2026-12-26 12:45 KST, `86270292`, 같은 환경))
 
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 # 프론트엔드용 API 서버 실행: PYTHONPATH=src uvicorn server_guard.api:app --reload --port 8000 (127.0.0.1·localhost 외 Host는 403으로 거부됨)
@@ -332,3 +332,16 @@ python -m server_guard.budget_wiring release --job <ID> # 공급자에서 확인
 
 
 로컬 `aws` 백엔드에서 EC2 중지·재시작을 쓰려면 운영자가 서버를 시작하기 전에 `SERVER_GUARD_WEB_POWER_PLAN_ID`에 대상 계획 하나를 지정한다. 생략하면 두 조치는 닫힌다. 지정하면 서버가 계획 ID 형식을 검증한 뒤 STS 인라인 세션 정책의 `aws:ResourceTag/provision-id` 조건에 그 값을 직접 넣는다. 정리 역할의 기존 권한 안에서 `env=test`이고 계획 ID가 정확히 일치하는 인스턴스만 중지·시작할 수 있다. 정리 역할에는 세션 태그를 보내지 않으며 신뢰 정책과 MFA 조건은 그대로 유지한다. 계획을 바꾸려면 서버를 재시작한다. 로그인 서버의 실제 AWS 시작 차단은 유지한다. 검증 범위는 대역 STS와 모의 조치까지다.
+
+### 배포 되돌리기 기록 대기
+
+`aws-start`에서 `done`과 `ledger_pending=true`가 함께 오면 정리는 끝났고 기록 대조가 남았다.
+`audit_pending`은 감사 원장, `note_pending`은 실행 기록의 쓰기 권한과 저장 공간을 점검한다.
+서버는 기록만 재시도한다. `done`인 정리는 기록을 채우려고 다시 삭제하지 않는다.
+`reconcile_required`는 지우는 도중 멈춘 시도의 결과를 모른다는 표시다. 이 표시만으로 성공을 추정하지 않는다.
+이때 `status`가 `failed`나 `left`이면 같은 계획의 정리를 다시 요청할 수 있다.
+뒤 시도가 잔여 0으로 끝나고 그 결과가 감사 원장에 기록되면, 서버가 멈춘 시도에 `deploy_teardown_unconfirmed`(결과 미확인) 사건을 한 번 남기고 표시를 닫는다.
+닫는 근거는 **같은 계획의 그 시도가 잔여 0으로 끝났다는 감사 기록 한 건**이다. 기록을 쓸 때도, 다시 켜서 이미 쓴 닫는 기록을 읽을 때도 같은 것을 확인한다. 그 기록이 다른 계획의 것이거나 잔여가 남은 결과이면 닫지 않고 `reconcile_required`로 남긴다(서버가 다시 시도하지 않으므로 사람이 대조한다). 원장을 읽지 못해 근거를 확인하지 못한 것은 근거가 없는 것과 다르게 다룬다 — 대조로 넘기지 않고 `audit_pending`으로 두었다가 서버가 다시 읽는다(다시 켤 필요 없음). 닫는 기록은 이미 원장에 있는데 그것이 가리키는 결과 기록이 없으면 기다려도 오지 않으므로 `reconcile_required`로 남긴다.
+멈춘 시도가 무엇을 지웠는지는 감사 원장에 남지 않는다. 실행 기록에도 그 시도의 결과는 쓰지 않는다.
+대기 기록이 남은 동안 이전 버전으로 상태 파일을 쓰지 않는다.
+일반 정리의 선기록 요건은 유지한다. 상태 파일과 원장이 함께 중단된 경우 자동 복구를 보장하지 않는다.

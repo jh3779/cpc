@@ -1466,6 +1466,8 @@ class DeployTeardownIn(BaseModel):
 
 
 class DeployTeardownOut(BaseModel):
+    ledger_pending: bool = False
+    ledger_warning: str | None = None
     status: str                 # not_started | running | done | left | failed
     left: list[str]
     errors: list[str]
