@@ -225,3 +225,8 @@ def test_an_issued_delete_permit_also_counts_until_it_expires(seeded, minutes, s
                   expires_at=(NOW + timedelta(minutes=minutes)).isoformat())
         tx.insert("permit_resources", permit_id="permit-2", resource_no=number)
     assert _presser(seeded).press(button, APPROVER, _click()).status == status
+
+
+def test_a_channel_button_is_not_limited_to_the_named_recipient(seeded):
+    _, button = _button(seeded, "stop", destination=Destination(CHANNEL, APPROVER))
+    assert _presser(seeded).press(button, MEMBER, _click()).status == "applied"

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import secrets
 from collections.abc import Callable
@@ -93,7 +94,8 @@ class SharedResponseStore:
             linked = self.account_of(discord_id)
             if linked is None or not _ACCOUNT.fullmatch(linked.account):
                 return ResponseResult("unlinked")
-            if alert["discord_user_id"] is not None and (          # DM 알림은 받은 사람의 그 연결만
+            # DM 알림은 받은 사람의 그 연결만. 채널 알림에도 받는 사람이 적힐 수 있어 알림 키의 받는 곳으로 가른다
+            if json.loads(alert["alert_key"])[-1].startswith("dm:") and (
                     alert["discord_user_id"] != discord_id or alert["link_version"] != linked.version):
                 return ResponseResult("unlinked")
             account = linked.account
