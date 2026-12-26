@@ -332,12 +332,9 @@ def build_router(store, *, auth, rows_for, sts=None, on_page=None):
         try:
             if org is None:
                 raise PermissionError("unknown plan")
-            expected = store.binding(member, org, None, plan_id)
+            expected = _plan_binding(store, member, org, plan_id)
         except PermissionError:
             raise HTTPException(404, "그 계획을 찾을 수 없어요.") from None
-        except OrgAwsError as exc:                                  # 소속은 맞는데 저장된 연결을 지금 규칙으로 읽지 못한다(옛 템플릿 버전 등)
-            _log.warning("저장된 기관 연결을 쓸 수 없다: %s", exc)
-            raise HTTPException(503, "기관의 AWS 연결을 다시 연결해야 해요. 운영자에게 알려 주세요.") from None
 
         def fetch_page(_session, plan, cursor):
             if on_page is not None:
@@ -479,6 +476,15 @@ def main(argv=None, env=None):
         return 1
     print("ok")
     return 0
+
+
+def _plan_binding(store, member, org, plan_id):
+    """회원의 연결 정보. 소속은 맞는데 저장된 연결을 지금 규칙으로 읽지 못하면(옛 템플릿 버전 등) 503으로 다시 연결하라고 알린다."""
+    try:
+        return store.binding(member, org, None, plan_id)
+    except OrgAwsError as exc:
+        _log.warning("저장된 기관 연결을 쓸 수 없다: %s", exc)
+        raise HTTPException(503, "기관의 AWS 연결을 다시 연결해야 해요. 운영자에게 알려 주세요.") from None
 
 
 if __name__ == "__main__":

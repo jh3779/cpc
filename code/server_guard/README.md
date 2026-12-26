@@ -260,7 +260,13 @@ python -m server_guard.org_access add-member --org <기관 ID> --member <GitHub 
 python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitHub 숫자 ID>   # 바로 반영
 ```
 
-**템플릿 버전이 오른 뒤(`org-setup-v02` → `org-setup-v03`)**: 전에 `--template org-setup-v02`로 저장한 연결은 새 서버가 읽지 않는다. 기관마다 같은 저장소 파일과 같은 `SERVER_GUARD_ORG_EXTERNAL_ID`로 위의 `connect` 명령을 `--template org-setup-v03`으로 다시 실행한다(기관 ID·계정·접두어·리전은 전과 같게, `init`은 필요 없다). 회원·계획·관리자 이력은 그대로 남고, 연결 세대가 하나 올라 진행 중이던 조회는 거절된다.
+**템플릿 버전이 오른 뒤(`org-setup-v02` → `org-setup-v03`)**: 전에 `--template org-setup-v02`로 저장한 연결은 새 서버가 읽지 않는다. 다시 연결할 대상은 **지금 연결돼 있는 기관만**이다. 아래 조회로 고르고, `disconnect`로 끊은 기관은 빼 둔다. `connect`는 끊은 기관도 다시 활성으로 만들어 남아 있던 회원이 계획을 다시 볼 수 있게 되므로, 끊은 기관을 다시 여는 일은 버전 전환과 별개로 운영자가 따로 정한다(그때는 먼저 회원 목록을 확인하고 필요 없는 회원을 `revoke-member`로 뺀다).
+
+```bash
+sqlite3 -readonly "$SERVER_GUARD_ORG_DB" "SELECT org FROM orgs WHERE active=1 AND template='org-setup-v02'"
+```
+
+고른 기관마다 같은 저장소 파일과 같은 `SERVER_GUARD_ORG_EXTERNAL_ID`로 위의 `connect` 명령을 `--template org-setup-v03`으로 다시 실행한다(기관 ID·계정·접두어·리전은 전과 같게, `init`은 필요 없다). 회원·계획·관리자 이력은 그대로 남고, 연결 세대가 하나 올라 진행 중이던 조회는 거절된다.
 
 회수·연결 변경·관리자 원본 변경 명령은 내보내는 중인 기관 응답이 끝난 뒤에 반영된다(30초 안에 안 끝나면 실패한다). 저장소 옆의 `.gate`·`.readers` 파일이 그 잠금이라 같은 컴퓨터의 프로세스만 지원하고, 응답 전송은 10초 상한이다.
 

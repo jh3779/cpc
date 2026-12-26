@@ -361,5 +361,23 @@ def test_a_connection_saved_with_an_older_template_asks_the_operator_to_reconnec
     assert response.status_code == 503 and "다시 연결" in response.json()["detail"], response.text
     assert ACCOUNT not in response.text and EXTERNAL not in response.text and "rows" not in response.json()
     assert outsider.get(f"/api/org/plans/{PLAN}").status_code == 404
+    targets = "SELECT org FROM orgs WHERE active=1 AND template='org-setup-v02'"              # README의 재연결 대상 조회
+    with sqlite3.connect(store.path) as db:
+        assert db.execute(targets).fetchall() == [(ORG,)]
     store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v03", "ap-northeast-2")          # README의 재연결 절차 — 회원·계획은 그대로 남는다
     assert member.get(f"/api/org/plans/{PLAN}").status_code == 200
+
+
+def test_a_disconnected_organization_is_not_asked_to_reconnect_after_a_template_change(org):
+    """끊은 기관은 재연결 대상이 아니다 — README의 대상 조회에 나오지 않고, 회원에게도 재연결 안내(503) 대신 전처럼 404로 답한다."""
+    store, gh, _, _ = org
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE orgs SET template='org-setup-v02' WHERE org=?", (ORG,))
+    member = signed_in(gh, A)
+    store.disconnect(ORG)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    targets = "SELECT org FROM orgs WHERE active=1 AND template='org-setup-v02'"
+    assert targets in readme
+    with sqlite3.connect(store.path) as db:
+        assert db.execute(targets).fetchall() == []
+    assert member.get(f"/api/org/plans/{PLAN}").status_code == 404
