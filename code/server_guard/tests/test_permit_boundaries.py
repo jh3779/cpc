@@ -45,10 +45,13 @@ def sites(module, source):
     return found
 
 
+ROOT = Path(__file__).resolve().parents[1] / "src/server_guard"
+SHARED = ROOT / "shared_claims.py"
+
+
 def test_direct_calls_are_frozen():
-    root = Path(__file__).resolve().parents[1] / "src/server_guard"
     observed = Counter()
-    for path in root.glob("*.py"):
+    for path in ROOT.glob("*.py"):
         observed.update(sites(path.stem, path.read_text(encoding="utf-8")))
     allowed = Counter({
         ("executor", "", "DurablePermitStore"): 1,
@@ -70,6 +73,8 @@ def test_direct_calls_are_frozen():
         ("webapp_flow", "run_mock", "delete"): 1,
         ("wrappers", "delete", "delete"): 1,
     })
+    if SHARED.is_file():  # #476과 합친 트리에서는 내부 위임 한 곳만 추가된다.
+        allowed["shared_claims", "delete", "delete"] = 1
     assert observed == allowed, (observed - allowed, allowed - observed)
 
 
@@ -96,3 +101,33 @@ def test_rollback_checks_the_last_resource_before_accepting_the_set(fault):
     assert rollback_targets_match(Cloud(), permit, "plan-1", ("b", "a")) is (fault == "ok")
     assert not rollback_targets_match(Cloud(), permit, "other", ("a", "b"))
     assert not rollback_targets_match(Cloud(), permit, "plan-1", ("a", "a", "b"))
+
+
+@pytest.mark.skipif(not SHARED.is_file(), reason="#476 공용 선점 모듈이 있는 조합에서만 위임을 검증한다")
+@pytest.mark.parametrize("accepted", [True, False])
+def test_shared_claim_is_acquired_before_forwarding_delete(accepted):
+    from server_guard.port import NotPermitted
+    from server_guard.shared_claims import ClaimingCloud, resource_key
+
+    events = []
+
+    def acquire(key):
+        events.append(("acquire", key))
+        if not accepted:
+            raise NotPermitted("not claimed")
+        return "ticket"
+
+    claims = SimpleNamespace(acquire=acquire, finished=lambda ticket: events.append(("finish", ticket)),
+                             ensure_current=lambda ticket, key: events.append(("check", ticket, key)))
+    inner = SimpleNamespace(delete=lambda rid, kind: events.append(("delete", rid, kind)))
+    cloud = ClaimingCloud(inner, claims, "engine/p1")
+    expected = [("acquire", resource_key("engine/p1", "target"))]
+    if accepted:
+        cloud.delete("target", kind="volume")
+        # 선점 응답 뒤에 점유·세대·동결을 한 번 대조하고 나서 위임한다.
+        expected.extend([("check", "ticket", resource_key("engine/p1", "target")),
+                         ("delete", "target", "volume"), ("finish", "ticket")])
+    else:
+        with pytest.raises(NotPermitted):
+            cloud.delete("target", kind="volume")
+    assert events == expected
