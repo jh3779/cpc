@@ -335,27 +335,31 @@ def _audit_file(path: str) -> Iterator[BinaryIO]:
         yield handle
 
 
-def _audit_end(chat: Any) -> int:
+def _audit_end(chat: Any) -> int | None:
+    """이번 실행이 시작할 때의 감사 파일 끝. 파일이 아직 없으면 0, 있는데 읽지 못했으면 None(어디부터가 이번 실행인지 모른다)."""
     try:
         with _audit_file(getattr(chat, "audit_path", None)) as handle:        # type: ignore[arg-type]
             return handle.seek(0, os.SEEK_END)
-    except (OSError, TypeError):                                 # 아직 없는 파일이거나 감사 기록을 쓰지 않는 `Chat`
+    except FileNotFoundError:
         return 0
+    except (OSError, TypeError):                                 # TypeError: 감사 기록을 쓰지 않는 `Chat`
+        return None
 
 
-def _attempts(chat: Any, offset: int, succeeded: int, reserved: int) -> tuple[list[dict[str, Any]], int | None]:
+def _attempts(chat: Any, offset: int | None, succeeded: int, reserved: int) -> tuple[list[dict[str, Any]], int | None]:
     """(이번 호출의 요청 목록, 읽을 수 없는 감사 줄 수). 줄 수가 None이면 요청 수를 셀 수 없었다는 뜻이다.
 
     감사 파일은 여러 실행이 함께 쓸 수 있으므로 `Chat`이 이번에 예약한 `call_id`의 줄만 모으고, 같은 `call_id`는 한 건으로 합친다.
     완료 줄이 없는 요청은 `unknown`으로 남긴다(요금이 나왔을 수 있다). 읽을 수 없는 줄은 누구의 것인지 알 수 없어, 시작할 때의 파일
     끝(`offset`) 뒤에 생긴 것을 모두 센다 — 앞선 실행의 것은 섞이지 않지만, 동시에 도는 다른 실행의 것은 함께 세어질 수 있다.
+    `offset`이 None이면 깨진 줄이 이번 것인지 알 수 없어 세지 않고, 대신 줄을 하나도 찾지 못한 이번 요청을 `unknown`으로 남긴다.
     감사 기록이 없거나 `call_id`를 알 수 없으면 `Chat`은 성공한 응답만 들고 있어 재시도 횟수를 알 수 없다."""
     path, ids = getattr(chat, "audit_path", None), getattr(chat, "call_ids", None)
     lines = None
     if isinstance(ids, list):
         try:
             with _audit_file(path) as handle:                                   # type: ignore[arg-type]
-                handle.seek(offset)
+                handle.seek(offset or 0)
                 lines = handle.read().split(b"\n")          # 프롬프트 속 U+2028 등은 줄바꿈이 아니다
         except (OSError, TypeError):
             pass
@@ -382,6 +386,9 @@ def _attempts(chat: Any, offset: int, succeeded: int, reserved: int) -> tuple[li
             entry.update(status="ok", billed=True)
         elif status == "error":
             entry.update(status="error", billed=row["billed"] if isinstance(row.get("billed"), bool) else None)
+    if offset is None:
+        found.update({call_id: _entry(call_id, "unknown", None) for call_id in ids[reserved:] if call_id not in found})
+        bad = 0
     return list(found.values()), bad
 
 
@@ -453,7 +460,9 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     for key in ("elapsed_ms", "cpu_ms"):
         record["measurements"][key] = record["measurements"][key] + measurements[key]
     record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
-    if unreadable and entries and entries[-1]["billed"]:     # 응답은 왔는데 답을 읽지 못했다. 응답 자체를 못 읽은 것과 다르다
+    if bad_lines == 0 and any(entry["status"] == "unknown" for entry in entries):
+        failure, stop = "audit_failed", "error"              # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
+    elif unreadable and entries and entries[-1]["billed"]:     # 응답은 왔는데 답을 읽지 못했다. 응답 자체를 못 읽은 것과 다르다
         failure = "invalid_answer"
     if failure is None and not (isinstance(reply, dict) and isinstance(reply.get("fields"), dict)):
         failure = "invalid_answer"

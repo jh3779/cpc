@@ -670,6 +670,59 @@ def test_a_request_without_a_completion_line_stays_as_unknown(tmp_path, monkeypa
     assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"], record["usage"]["input_tokens"]) == (1, 1, None)
 
 
+@pytest.mark.parametrize("content", ['{"fields": {}}', "not json", "[" * 200_000], ids=["answer", "not_json", "too_deep"])
+def test_a_finished_request_whose_last_line_was_not_written_is_an_audit_failure(tmp_path, monkeypatch, content):
+    """요청은 끝났는데 완료·오류 줄을 쓰지 못했다. 답이 어땠는지와 상관없이 감사 실패다(공통 실행 함수 명세와 같은 코드)."""
+    chat = _real_chat(tmp_path, monkeypatch)
+    _respond(monkeypatch, json.dumps({"model": "m-1", "usage": {}, "choices": [{"message": {"content": content}}]}).encode())
+    _tamper(monkeypatch, _lose({"ok", "error"}))
+    _, record = _arm1(tmp_path, chat)
+    assert record["errors"][-1]["code"] == "audit_failed" and record["stop_reason"] == "error"
+    assert [call["status"] for call in record["llm_calls"]] == ["unknown"]
+
+
+def test_a_retry_that_succeeds_does_not_hide_the_lost_line_of_the_first_request(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch, 429)
+    _tamper(monkeypatch, _lose({"error"}))
+    _, record = _arm1(tmp_path, chat)
+    assert [call["status"] for call in record["llm_calls"]] == ["unknown", "ok"]
+    assert record["errors"][-1]["code"] == "audit_failed"
+
+
+def _lose(statuses):
+    def change(f, entry, write):
+        if entry["status"] in statuses:
+            raise OSError("disk full")
+        write(f, entry)
+    return change
+
+
+def test_a_start_position_that_could_not_be_read_does_not_blame_this_run(tmp_path, monkeypatch):
+    """시작할 때만 감사 파일을 열지 못했다. 앞선 실행의 깨진 줄을 이번 실행의 것으로 세지 않는다."""
+    chat = _real_chat(tmp_path, monkeypatch)
+    Path(chat.audit_path).write_bytes(b'{"status": "ok", "call_\n[1]\n')
+    real, opened = poc_runner._audit_file, []
+
+    def flaky(path):
+        opened.append(path)
+        if len(opened) == 1:
+            raise PermissionError(path)
+        return real(path)
+    monkeypatch.setattr(poc_runner, "_audit_file", flaky)
+    _, record = _arm1(tmp_path, chat)
+    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"], record["usage"]["input_tokens"]) == (1, 0, 10)
+    assert not {"audit_bad_line", "audit_failed"} & {e["code"] for e in record["errors"]}
+
+
+def test_a_request_whose_lines_are_all_lost_is_still_counted_when_the_start_is_unknown(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    monkeypatch.setattr(poc_runner, "_audit_end", lambda chat: None)
+    _tamper(monkeypatch, lambda f, entry, write: _raw(f, b"{broken\n"))
+    _, record = _arm1(tmp_path, chat)
+    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"]) == (1, 1)
+    assert record["errors"][-1]["code"] == "audit_failed"
+
+
 def _raw(f, data: bytes):
     f.flush()
     with open(f.name, "ab") as handle:
