@@ -49,7 +49,7 @@ from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_at
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
 from .web_backend import display_name as _item_name
 from .web_backend import CONSOLE_IAM_USERS, START_STACK_NAME, stack_console_link
-from .aws_session import APPROVED_REGIONS
+from .regions import APPROVED_REGIONS
 from .webapp_render import START_TEMPLATE_FILENAME
 from .web_auth import ENV_PUBLIC_URL, SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name

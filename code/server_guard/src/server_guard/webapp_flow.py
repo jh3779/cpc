@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from .audit import AuditLog
-from .aws_session import APPROVED_REGIONS
+from .regions import APPROVED_REGIONS
 from .clock import SimClock
 from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
 from .fake_cloud import FakeCloud

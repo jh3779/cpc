@@ -169,3 +169,31 @@ def test_a_plan_with_nothing_to_charge_is_a_complete_empty_estimate_in_the_api_o
     from server_guard.api import _estimate_out
     out = _estimate_out(estimate([ResourceSpec("role")], region=SYDNEY_AWS, days=7))
     assert out.complete is True and out.items == [] and out.uncosted == [] and out.subtotal_usd == "0"
+
+
+# ---- 자동 리뷰(6da12c12)의 필수 보완 ----
+def test_the_local_web_opens_without_the_aws_library():
+    """리뷰: 표준 라이브러리만으로 여는 로컬 웹이 `aws_session`(→ boto3)을 불러오면 서버가 열리기 전에 종료된다."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    code = ("import sys\nsys.modules['boto3'] = None\nsys.modules['botocore'] = None\nsys.modules['botocore.exceptions'] = None\n"
+            "from server_guard import webapp\nassert webapp.ESTIMATE_REGION == 'ap-southeast-2'\nprint('ok')")
+    done = subprocess.run([sys.executable, "-c", code], env={"PYTHONPATH": src, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr[-400:]
+
+
+def test_the_approved_region_has_one_source_that_aws_session_re_exports():
+    from server_guard import aws_session, regions
+    assert aws_session.APPROVED_REGIONS is regions.APPROVED_REGIONS and regions.APPROVED_REGIONS == frozenset({"ap-southeast-2"})
+
+
+def test_a_plan_with_only_unpriceable_resources_is_a_failed_estimate_in_both_the_api_object_and_the_request():
+    """로그 그룹만 있는 계획: `items`가 비고 `uncosted`가 있다 — API 응답과 요청문 모두 「계산 못 함」이고 금액으로 읽히면 안 된다."""
+    from server_guard.api import _estimate_out
+    result = estimate([ResourceSpec("log_group", params={"retention_days": 14})], region=SYDNEY_AWS, days=7)
+    out = _estimate_out(result)
+    assert out.items == [] and [u.kind for u in out.uncosted] == ["log_group"] and out.complete is False and out.subtotal_usd == "0"
+    text = request_text(result)
+    assert text.startswith("예상 비용: 계산 못 함(") and "계산 못 한 항목: 로그" in text and "USD" not in text and "소계" not in text
