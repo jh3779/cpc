@@ -281,7 +281,7 @@ APPROVERS, TEAM = Destination("133456789012345678"), Destination("14345678901234
 EXPIRES = NOW - timedelta(hours=1)      # 만료 당일. 알림은 NOW에 전달된다
 
 
-def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0):
+def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, sent_at=NOW):
     number = _resource(database)
     with database.transaction() as tx:
         tx.execute("UPDATE resources SET responsible_github_id = 1, expires_at = ? WHERE resource_no = ?",
@@ -291,7 +291,8 @@ def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0):
     minute = timedelta(minutes=1)
     claim = store.claim(notice, destination, NOW, minute, minute, resource_no=number, response_gen=response_gen)
     if sent:
-        store.finish(notice, destination, claim.token, DeliveryState.DELIVERED, NOW, message_id=MESSAGE, sent_at=NOW)
+        store.finish(notice, destination, claim.token, DeliveryState.DELIVERED, sent_at, message_id=MESSAGE,
+                     sent_at=sent_at)
     return number, notice
 
 
@@ -377,3 +378,21 @@ def test_two_approvers_pressing_together_apply_only_once(seeded):
                                 ((APPROVER, 1), (MEMBER, 2))))
     assert sorted(results) == ["applied", "response_changed"]
     assert _state(seeded, number) == ("2027-01-15T09:00:00+00:00", 1, [("extend:7", 1, 0, None)])
+
+
+def test_a_late_delivery_moves_the_deadline_to_48_hours_after_it(seeded):
+    sent_at = NOW + timedelta(hours=30)                # 만료 + 72시간보다 전달 + 48시간이 늦다
+    number, _ = _expiring(seeded, sent_at=sent_at)
+    assert _basis(seeded, number, at=sent_at).deadline == sent_at + timedelta(hours=48)
+
+
+def test_an_approved_delete_leaves_no_unattended_basis(seeded):
+    number, _ = _expiring(seeded)
+    assert _basis(seeded, number) is not None
+    with seeded.transaction() as tx:
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+                  policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
+        tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
+        tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
+                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord")
+    assert _basis(seeded, number) is None
