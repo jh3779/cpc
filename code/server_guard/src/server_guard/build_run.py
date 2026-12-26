@@ -153,24 +153,34 @@ def _clean_field(name: str, item: Any) -> dict[str, Any] | None:
                  reason if isinstance(reason, str) and _CODE.match(reason) else None)
 
 
-def _clean_or_none(name: str, item: Any) -> dict[str, Any] | None:
-    """한 필드의 틀린 모양은 그 필드에서 끝난다. 어느 자리가 어떻게 틀렸든 다른 필드의 판정을 버리지 않는다."""
+def _clean_or_none(name: str, take: Callable[[str], Any]) -> dict[str, Any] | None:
+    """한 필드의 틀린 모양은 그 필드에서 끝난다. 필드를 꺼내는 순간부터 검사를 마칠 때까지 어디서 예외가 나든
+    다른 필드의 판정을 버리지 않는다."""
     try:
-        return _clean_field(name, item)
+        return _clean_field(name, take(name))
     except Exception:
         return None
 
 
-def _clean_errors(items: Any, failure: str) -> list[dict[str, Any]]:
-    """오류 목록의 틀린 모양은 실패 한 건으로 적는다. 필드 판정은 건드리지 않는다."""
-    if items is None:
-        return []
-    if not isinstance(items, list):
-        return [{"code": failure, "path": None}]
+def _clean_errors(result: Any, failure: str) -> list[dict[str, Any]]:
+    """오류 목록을 읽지 못하면 실패 한 건, 항목 하나를 읽지 못하면 그 항목만 실패 한 건으로 적는다.
+    멀쩡한 앞뒤 항목과 필드 판정은 건드리지 않는다."""
+    lost = {"code": failure, "path": None}
+    try:
+        items = result.get("errors")
+        entries = [] if items is None else list(items) if isinstance(items, list) else None
+    except Exception:
+        entries = None
+    if entries is None:
+        return [lost]
     out: list[dict[str, Any]] = []
-    for e in items:
-        known = isinstance(e, dict) and isinstance(e.get("code"), str) and _CODE.match(e["code"]) is not None
-        entry = {"code": e["code"] if known else failure, "path": _relative(e.get("path")) if isinstance(e, dict) else None}
+    for e in entries:
+        try:
+            code = e.get("code") if isinstance(e, dict) else None
+            known = isinstance(code, str) and _CODE.match(code) is not None
+            entry = {"code": code if known else failure, "path": _relative(e.get("path")) if isinstance(e, dict) else None}
+        except Exception:
+            known, entry = False, dict(lost)
         if known or entry not in out:
             out.append(entry)
     return out
@@ -178,18 +188,21 @@ def _clean_errors(items: Any, failure: str) -> list[dict[str, Any]]:
 
 def run_part(part: Callable[[Path], dict[str, Any]] | None, root: Path, names: tuple[str, ...],
              failure: str) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """주입한 분석 함수를 불러 `names` 필드만 받는다. 함수가 없으면 `not_implemented`, 실패·틀린 모양은 `failure`."""
+    """주입한 분석 함수를 불러 `names` 필드만 받는다. 함수가 없으면 `not_implemented`, 실패·틀린 모양은 `failure`.
+
+    함수의 결과를 읽는 도중의 예외는 밖으로 내보내지 않는다 — 부르는 쪽이 이미 계산한 다른 분석 결과를 잃지 않게 한다."""
     if part is None:
         return {name: field("unknown", reason="not_implemented") for name in names}, []
+    lost = {"code": failure, "path": None}
     try:
         result = part(root)
-        given, reported = result["fields"].get, result.get("errors")
+        take = result["fields"].get
     except Exception:                                    # 다른 분석의 결과는 남긴다. 예외 문구에는 경로·값이 섞일 수 있어 버린다
-        given, reported = (lambda name: None), None
-    fields = {name: _clean_or_none(name, given(name)) for name in names}
-    errors = _clean_errors(reported, failure)
-    if None in fields.values() and {"code": failure, "path": None} not in errors:
-        errors.append({"code": failure, "path": None})
+        return {name: field("unknown", reason=failure) for name in names}, [lost]
+    fields = {name: _clean_or_none(name, take) for name in names}
+    errors = _clean_errors(result, failure)
+    if None in fields.values() and lost not in errors:
+        errors.append(lost)
     return {name: item or field("unknown", reason=failure) for name, item in fields.items()}, errors
 
 

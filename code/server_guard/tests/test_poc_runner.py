@@ -488,6 +488,46 @@ def test_a_field_that_raises_when_read_fails_only_itself(tmp_path):
     assert record["fields"]["version"]["reason"] == "stack_analysis_failed" and "/private/x" not in json.dumps(record)
 
 
+class _RaisingFor(dict):
+    """정한 키를 꺼낼 때만 예외를 내는 사전."""
+
+    def __init__(self, data, key):
+        super().__init__(data)
+        self._key = key
+
+    def get(self, key, default=None):
+        if key == self._key:
+            raise ValueError("opened /private/x")
+        return super().get(key, default)
+
+
+def test_arm0_returns_its_record_when_taking_one_stack_field_out_raises(tmp_path):
+    """필드 사전에서 버전을 꺼내는 순간 예외가 나도 0안은 결과를 돌려주고, 나머지 판정과 시작 명령 자리는 그대로다."""
+    def inspect_stack(root):
+        return {"fields": _RaisingFor(_stack()(root)["fields"], "version"), "errors": []}
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
+    (tmp_path / "again").mkdir()
+    plain = poc_runner.run_arm0(_case(tmp_path / "again"), case_id="01", commit="0000000", inspect_stack=_stack())
+    assert [name for name in poc_runner.STACK_FIELDS if record["fields"][name]["status"] != "confirmed"] == ["version"]
+    assert record["fields"]["version"]["reason"] == "stack_analysis_failed" and record["run_status"] == "partial_failure"
+    others = [name for name in FIELD_NAMES if name != "version"]
+    assert {name: record["fields"][name] for name in others} == {name: plain["fields"][name] for name in others}
+    assert "/private/x" not in json.dumps(record)
+
+
+def test_arm0_returns_its_record_when_reading_one_error_entry_raises(tmp_path):
+    def inspect_stack(root):
+        return {"fields": _stack()(root)["fields"],
+                "errors": [{"code": "parse_error", "path": "a.toml"}, _RaisingFor({"code": "io_error", "path": "b.toml"}, "path")]}
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
+    assert all(record["fields"][name]["status"] == "confirmed" for name in poc_runner.STACK_FIELDS), record["fields"]
+    assert {"code": "parse_error", "path": "a.toml"} in record["errors"]
+    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1 and record["run_status"] == "partial_failure"
+    assert "/private/x" not in json.dumps(record)
+
+
 @pytest.mark.parametrize("where", ["evidence", "candidate_evidence"])
 @pytest.mark.parametrize("odd", [1, "x", 3.5, True, {"path": "main.py"}], ids=repr)
 def test_evidence_that_is_not_a_list_fails_that_field(tmp_path, where, odd):

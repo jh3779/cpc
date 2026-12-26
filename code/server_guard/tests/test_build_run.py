@@ -160,6 +160,113 @@ def test_a_bad_build_field_and_a_bad_error_list_are_reported_once(tmp_path):
     assert (result["fields"]["build_tool"]["status"], result["fields"]["build_command"]["value"]) == ("unknown", "npm run build")
 
 
+# ---- 끼운 함수의 결과를 읽는 도중 어디서 예외가 나든 밖으로 나가지 않고, 그 자리(필드 하나·오류 한 건)에서 끝난다 ----
+class _Trap(dict):
+    """`keys`에 든 키를 읽으면 예외를 내는 사전(`get`과 `[]` 모두). `keys`가 없으면 어느 키든."""
+
+    def __init__(self, data, *keys):
+        super().__init__(data)
+        self._keys = keys
+
+    def _check(self, key):
+        if not self._keys or key in self._keys:
+            raise ValueError("opened /private/x")
+
+    def get(self, key, default=None):
+        self._check(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        self._check(key)
+        return super().__getitem__(key)
+
+
+class _TrapList(list):
+    def __iter__(self):
+        raise ValueError("opened /private/x")
+
+
+_PROOF = {"path": "requirements.txt", "line_start": 1, "line_end": 1}
+_GOOD = {"code": "parse_error", "path": "a.toml"}, {"code": "too_large", "path": "b.toml"}
+
+
+def _tool(**changes):
+    return {**field("confirmed", "pip", [dict(_PROOF)]), **changes}
+
+
+def _chosen(**changes):
+    return {**field("candidate", None, [], [{"value": "pip", "evidence": [dict(_PROOF)]}], "conflicting_evidence"), **changes}
+
+
+_FIELD_TRAPS = {
+    "taking the field out": lambda fields: _Trap(fields, "build_tool"),
+    "any read of the field": lambda fields: {**fields, "build_tool": _Trap(_tool())},
+    **{f"reading {key}": (lambda key: lambda fields: {**fields, "build_tool": _Trap(_tool(), key)})(key)
+       for key in ("status", "value", "candidates", "evidence", "reason")},
+    "walking the evidence": lambda fields: {**fields, "build_tool": _tool(evidence=_TrapList([dict(_PROOF)]))},
+    "any read of an evidence entry": lambda fields: {**fields, "build_tool": _tool(evidence=[_Trap(_PROOF)])},
+    "reading an evidence line": lambda fields: {**fields, "build_tool": _tool(evidence=[_Trap(_PROOF, "line_end")])},
+    "walking the candidates": lambda fields: {**fields, "build_tool": _chosen(candidates=_TrapList([{"value": "pip"}]))},
+    "any read of a candidate": lambda fields: {**fields, "build_tool": _chosen(candidates=[_Trap({"value": "pip"})])},
+    "walking a candidate's evidence": lambda fields: {**fields, "build_tool": _chosen(
+        candidates=[{"value": "pip", "evidence": _TrapList([dict(_PROOF)])}])},
+}
+
+
+@pytest.mark.parametrize("where", _FIELD_TRAPS)
+def test_an_exception_while_reading_one_field_stays_in_that_field(tmp_path, where):
+    fields = {"build_tool": _tool(), "build_command": field("confirmed", "npm run build")}
+    result = analyze_build_run(_root(tmp_path), build=lambda _root: {"fields": _FIELD_TRAPS[where](fields), "errors": [dict(_GOOD[0])]})
+    got = result["fields"]
+    assert (got["build_tool"]["status"], got["build_tool"]["reason"]) == ("unknown", "build_analysis_failed")
+    assert (got["build_command"]["status"], got["build_command"]["value"]) == ("confirmed", "npm run build")
+    assert got["start_command"]["status"] == "confirmed" and result["run_status"] == "partial_failure"
+    assert result["errors"].count({"code": "build_analysis_failed", "path": None}) == 1 and dict(_GOOD[0]) in result["errors"]
+    assert "/private/x" not in str(result)
+
+
+_ERROR_TRAPS = {
+    "any read of an entry": lambda: [dict(_GOOD[0]), _Trap({"code": "io_error", "path": "c.toml"}), dict(_GOOD[1])],
+    "reading an entry's code": lambda: [dict(_GOOD[0]), _Trap({"code": "io_error", "path": "c.toml"}, "code"), dict(_GOOD[1])],
+    "reading an entry's path": lambda: [dict(_GOOD[0]), _Trap({"code": "io_error", "path": "c.toml"}, "path"), dict(_GOOD[1])],
+    "two broken entries": lambda: [_Trap({}), dict(_GOOD[0]), _Trap({"code": "io_error"}, "path"), dict(_GOOD[1])],
+}
+
+
+@pytest.mark.parametrize("where", _ERROR_TRAPS)
+def test_an_exception_while_reading_one_error_entry_stays_in_that_entry(tmp_path, where):
+    """틀린 항목 하나는 실패 한 건으로 적고, 그 앞뒤의 멀쩡한 항목과 필드 판정은 그대로 남긴다."""
+    fields = {"build_tool": _tool(), "build_command": field("confirmed", "npm run build")}
+    result = analyze_build_run(_root(tmp_path), build=lambda _root: {"fields": fields, "errors": _ERROR_TRAPS[where]()})
+    got = result["fields"]
+    assert (got["build_tool"]["value"], got["build_command"]["value"], got["start_command"]["status"]) == ("pip", "npm run build", "confirmed")
+    assert [e for e in result["errors"] if e["code"] != "build_analysis_failed"] == [dict(e) for e in _GOOD]
+    assert result["errors"].count({"code": "build_analysis_failed", "path": None}) == 1 and result["run_status"] == "partial_failure"
+    assert "/private/x" not in str(result) and "io_error" not in str(result)
+
+
+@pytest.mark.parametrize("errors", [_TrapList([dict(_GOOD[0])]), "unreadable"], ids=["walking the list", "reading the list"])
+def test_an_error_list_that_cannot_be_read_keeps_the_fields(tmp_path, errors):
+    fields = {"build_tool": _tool(), "build_command": field("confirmed", "npm run build")}
+    answer = _Trap({"fields": fields, "errors": []}, "errors") if errors == "unreadable" else {"fields": fields, "errors": errors}
+    result = analyze_build_run(_root(tmp_path), build=lambda _root: answer)
+    got = result["fields"]
+    assert (got["build_tool"]["value"], got["build_command"]["value"], got["start_command"]["status"]) == ("pip", "npm run build", "confirmed")
+    assert result["errors"] == [{"code": "build_analysis_failed", "path": None}] and "/private/x" not in str(result)
+
+
+@pytest.mark.parametrize("answer", [
+    _Trap({"fields": {}, "errors": []}), _Trap({"fields": {"build_tool": _tool()}, "errors": []}, "fields"),
+    {"fields": _Trap({"build_tool": _tool(), "build_command": field("confirmed", "npm run build")}), "errors": [dict(_GOOD[0])]},
+], ids=["any read of the result", "reading the fields", "any read inside the fields"])
+def test_a_result_whose_fields_cannot_be_read_still_returns_the_start_command(tmp_path, answer):
+    result = analyze_build_run(_root(tmp_path), build=lambda _root: answer)
+    got = result["fields"]
+    assert got["start_command"]["status"] == "confirmed" and result["run_status"] == "partial_failure"
+    assert {got[name]["reason"] for name in ("build_tool", "build_command")} == {"build_analysis_failed"}
+    assert result["errors"].count({"code": "build_analysis_failed", "path": None}) == 1 and "/private/x" not in str(result)
+
+
 # `main`(6e67a950)이 쓰던 판정식. 좁힌 뒤에도 이 식이 막던 절대 경로는 모두 막혀야 한다.
 _FORMER_RULE = re.compile(r"(?:^|[=\s\"':,(;|&<>])(?:/|~|\\|[A-Za-z]:[\\/])|/(?:Users|home|root|private|var/folders)/|[A-Za-z]:\\")
 _ABSOLUTE = ["/home/someone/x", "/Users/someone/x", "/root/someone", "/private/someone/x", "/var/folders/someone/x",
