@@ -2,6 +2,10 @@
 
 These tests require the original modules to be on the pytest import path.
 Recovery must not issue a second cloud request.
+
+D-123 ⑩ ㉢(원장 쓰기가 실패하면 클라우드 호출 0회)의 시험은 이 되돌리기 경로를 다루지 않는다.
+이 경로는 예외다(K-79 ④): 감사 원장 쓰기가 실패해도 이 계획이 만든 자원을 지우고,
+빠진 기록은 시도 ID로 나중에 한 번만 채운다. 아래 시험은 그 예외의 조건을 고정한다.
 """
 import json
 import threading
@@ -332,3 +336,186 @@ def test_restart_does_not_treat_a_held_result_or_intent_as_success(tmp_path, out
         assert not status["ledger_pending"]
         notes = [json.loads(line) for line in deploy.run_ledger.path.read_text().splitlines()]
         assert [(r["outcome"], r["left"]) for r in notes if r["event"] == "teardown"] == [(outcome, left)]
+
+
+# ---- 결과를 모르는 채 중단된 시도(reconcile_required)를 닫는 조건 ----
+def _interrupted(tmp_path, *, auto=False):
+    """지우는 도중 서버가 멈춘 상태를 만든다: 상태 파일은 「지우는 중」, 감사 원장에는 의도 기록만 있다."""
+    world, plan = _deployed(tmp_path)
+    path = state_file(tmp_path)
+    body = json.loads(path.read_text())
+    first = "c" * 32
+    item = dict(id=first, outcome=None, left_count=0, intent_written=False,
+                auto=auto, audit_due=True, note_due=True)
+    body["plans"][plan]["teardown"] = dict(status="running", attempt_id=first, ledger_pending=[item], auto=auto)
+    path.write_text(json.dumps(body))
+    world.backend.deploy.audit.append("intent", request_id="teardown/" + first, resource_id=plan,
+                                      code="deploy_teardown_intent", details={"auto": auto})
+    return world, plan, first
+
+
+def _rows(deploy, attempt):
+    return [(e["event"], e["code"]) for e in deploy.audit.entries if e["request_id"] == "teardown/" + attempt]
+
+
+def _unconfirmed(deploy, attempt):
+    return [e for e in deploy.audit.entries
+            if e["request_id"] == "teardown/" + attempt and e["code"] == "deploy_teardown_unconfirmed"]
+
+
+def test_later_clean_teardown_closes_the_interrupted_attempt_without_calling_it_done(tmp_path):
+    world, plan, first = _interrupted(tmp_path)
+    fresh = World(tmp_path, fake=world.fake)
+    deploy = fresh.backend.deploy
+    assert deploy.teardown_status(plan)["ledger_warning"] == "reconcile_required"
+    assert mine(world.fake, plan), "fixture must leave resources for the second attempt"
+
+    deploy.teardown(plan)
+    status = wait_teardown(fresh.backend, plan)
+
+    assert status["status"] == "done" and not mine(world.fake, plan)
+    assert not status["ledger_pending"] and status["ledger_warning"] is None
+    second = json.loads(state_file(tmp_path).read_text())["plans"][plan]["teardown"]["attempt_id"]
+    assert second != first
+    # 중단된 시도는 성공으로 적지 않는다 — 「결과 미확인」 한 건과 그것을 확인해 준 시도만 남긴다.
+    assert _rows(deploy, first) == [("intent", "deploy_teardown_intent"), ("held", "deploy_teardown_unconfirmed")]
+    closing = _unconfirmed(deploy, first)[0]
+    assert closing["resource_id"] == plan and closing["details"] == {"auto": False, "confirmed_by": second}
+    order = [e["request_id"] for e in deploy.audit.entries
+             if e["code"] in ("deploy_teardown_done", "deploy_teardown_unconfirmed")]
+    assert order == ["teardown/" + second, "teardown/" + first], "the confirming result must be in the ledger first"
+    # 결과를 모르는 시도는 실행 기록에 결과를 지어내지 않는다.
+    notes = [json.loads(line) for line in deploy.run_ledger.path.read_text().splitlines()]
+    assert [r["attempt"] for r in notes if r["event"] == "teardown"] == [second]
+
+
+def test_finished_teardown_never_shows_reconcile_required_for_the_closed_attempt(tmp_path):
+    world, plan, first = _interrupted(tmp_path)
+    fresh = World(tmp_path, fake=world.fake)
+    deploy = fresh.backend.deploy
+    persist, seen = deploy._persist, []
+
+    def observe():
+        status = deploy.teardown_status(plan)   # 끝난 결과를 저장하는 바로 그 순간에 화면이 보게 될 값
+        if status["status"] == "done":
+            seen.append(status["ledger_warning"])
+        return persist()
+
+    with patch.object(deploy, "_persist", side_effect=observe):
+        deploy.teardown(plan)
+        assert wait_teardown(fresh.backend, plan)["status"] == "done"
+    # 화면은 「대조 필요」에서 조회를 멈춘다 — 끝난 뒤에는 서버가 다시 쓰는 「기록 대기」이거나 표식이 없어야 한다.
+    assert seen and "reconcile_required" not in seen
+    assert seen[0] == "audit_pending"
+
+
+def test_closed_attempt_stays_closed_and_single_after_restarts(tmp_path):
+    world, plan, first = _interrupted(tmp_path)
+    fresh = World(tmp_path, fake=world.fake)
+    fresh.backend.deploy.teardown(plan)
+    assert wait_teardown(fresh.backend, plan)["status"] == "done"
+    with patch.object(world.fake, "delete", side_effect=AssertionError) as delete:
+        for _ in range(2):
+            again = World(tmp_path, fake=world.fake)
+            status = again.backend.deploy.teardown_status(plan)
+            assert again.prompt.calls == 0 and not again.backend.deploy.pending_teardowns()
+            assert not status["ledger_pending"] and status["ledger_warning"] is None
+            assert len(_unconfirmed(again.backend.deploy, first)) == 1
+        assert not delete.called
+
+
+@pytest.mark.parametrize("outcome", ["left", "failed"])
+def test_interrupted_attempt_stays_open_until_a_later_attempt_is_clean(tmp_path, outcome):
+    world, plan, first = _interrupted(tmp_path)
+    fresh = World(tmp_path, fake=world.fake)
+    deploy = fresh.backend.deploy
+    if outcome == "left":
+        fault = patch.object(world.fake, "delete", side_effect=lambda *a, **k: None)   # 지웠다고 답하지만 그대로 남는다
+    else:
+        fault = patch.object(deploy, "_cloud_for", side_effect=RuntimeError("test-only session failure"))
+    with fault:
+        deploy.teardown(plan)
+        status = wait_teardown(fresh.backend, plan)
+    assert status["status"] == outcome
+    assert status["ledger_pending"] and status["ledger_warning"] == "reconcile_required"
+    assert not _unconfirmed(deploy, first)
+    again = World(tmp_path, fake=world.fake)
+    assert again.backend.deploy.teardown_status(plan)["ledger_warning"] == "reconcile_required"
+    assert not _unconfirmed(again.backend.deploy, first)
+
+
+def test_closing_waits_for_the_confirming_result_to_reach_the_ledger(tmp_path):
+    world, plan, first = _interrupted(tmp_path)
+    fresh = World(tmp_path, fake=world.fake)
+    deploy = fresh.backend.deploy
+    append = deploy.audit.append_once
+
+    def result_offline(event, **kw):
+        if kw.get("code") == "deploy_teardown_done":
+            raise OSError("test-only audit outage")
+        return append(event, **kw)
+
+    with patch.object(deploy.audit, "append_once", side_effect=result_offline):
+        deploy.teardown(plan)
+        status = wait_teardown(fresh.backend, plan)
+        # 지우기는 끝났고 남은 것은 기록뿐이다 — 「대조 필요」가 아니라 서버가 다시 쓰는 「기록 대기」로 보인다.
+        assert status["status"] == "done" and status["ledger_warning"] == "audit_pending"
+        assert not _unconfirmed(deploy, first), "must not close against a result the ledger does not hold"
+    with patch.object(world.fake, "delete", side_effect=AssertionError) as delete:
+        fresh.timers.fire()
+        deploy.replay_teardown_records()
+        assert not delete.called
+    assert not deploy.teardown_status(plan)["ledger_pending"]
+    assert len(_unconfirmed(deploy, first)) == 1
+
+
+def test_closing_record_written_before_a_crash_is_recognized_on_restart(tmp_path):
+    world, plan, first = _interrupted(tmp_path)
+    fresh = World(tmp_path, fake=world.fake)
+    deploy = fresh.backend.deploy
+    deploy.teardown(plan)
+    assert wait_teardown(fresh.backend, plan)["status"] == "done"
+    assert len(_unconfirmed(deploy, first)) == 1
+    # 원장에는 닫는 기록이 있는데 상태 파일에는 반영되기 전에 멈춘 경우를 만든다.
+    path = state_file(tmp_path)
+    body = json.loads(path.read_text())
+    td = body["plans"][plan]["teardown"]
+    td["ledger_pending"] = [dict(id=first, outcome=None, left_count=0, intent_written=False,
+                                 auto=False, audit_due=True, note_due=True)]
+    path.write_text(json.dumps(body))
+    again = World(tmp_path, fake=world.fake)
+    status = again.backend.deploy.teardown_status(plan)
+    assert status["status"] == "done" and not status["ledger_pending"]
+    assert len(_unconfirmed(again.backend.deploy, first)) == 1
+
+
+def test_closing_record_cannot_stand_in_for_the_current_attempt(tmp_path):
+    from server_guard.audit import AuditLogCorrupt
+
+    world, plan, first = _interrupted(tmp_path)
+    world.backend.deploy.audit.append("held", request_id="teardown/" + first, resource_id=plan,
+                                      code="deploy_teardown_unconfirmed",
+                                      details={"auto": False, "confirmed_by": "d" * 32})
+    # 지금 시도 자체를 「결과 미확인」으로 닫을 수는 없다 — 남은 자원을 확인해 준 뒤 시도가 없다.
+    with pytest.raises(AuditLogCorrupt):
+        World(tmp_path, fake=world.fake)
+    assert mine(world.fake, plan)
+
+
+@pytest.mark.parametrize("fault", ["no_confirmer", "self_confirmed", "extra_left"])
+def test_bad_unconfirmed_journal_entry_is_rejected(tmp_path, fault):
+    world, plan = _deployed(tmp_path)
+    path = state_file(tmp_path)
+    body = json.loads(path.read_text())
+    first, second = "c" * 32, "d" * 32
+    item = dict(id=first, outcome="unconfirmed", left_count=1 if fault == "extra_left" else 0, intent_written=False,
+                auto=False, audit_due=True, note_due=False, confirmed_by=second)
+    if fault == "no_confirmer":
+        del item["confirmed_by"]
+    if fault == "self_confirmed":
+        item["confirmed_by"] = first
+    body["plans"][plan]["teardown"] = dict(status="done", attempt_id=second, ledger_pending=[item], auto=False,
+                                           left=[], errors=[])
+    path.write_text(json.dumps(body))
+    with pytest.raises(ValueError, match="invalid teardown record"):
+        World(tmp_path, fake=world.fake)
