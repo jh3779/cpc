@@ -417,6 +417,76 @@ def test_one_declaration_is_compared_with_the_docker_tag(tmp_path, engines, imag
     _check(_stack(tmp_path, files)["fields"]["version"], status, value, None if status == "confirmed" else "docker_tag_unverified")
 
 
+@pytest.mark.parametrize("body, status", [
+    ('if (mode === "batch") { return new Worker(); }\n  return express();', "candidate"),
+    ('switch (mode) { case "batch": { return new Worker(); } }\n  return express();', "candidate"),
+    ('try { return new Worker(); } catch (e) { }\n  return express();', "candidate"),
+    ('const app = express();\n  return mode ? new Worker() : app;', "candidate"),
+    ('const app = express();\n  return app && new Worker();', "candidate"),
+    ('let app = new Worker();\n  if (mode) { app = express(); }\n  return app;', "candidate"),
+    ('if (mode) { return express(); }\n  const app = express();\n  app.get("/", function (q, r) { return r.send("x"); });\n  return app;', "confirmed"),
+])
+def test_every_return_of_a_js_factory_counts(tmp_path, body, status):
+    files = {"package.json": _package(), "h.js": JS_HELPER + f"function make(mode) {{\n  {body}\n}}\nmodule.exports = {{ make }};\n",
+             "server.js": 'const { make } = require("./h");\nmake("batch").listen();\n'}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("source, status", [
+    ("if x:\n    app = Worker()\nelse:\n    app = Flask('x')\napp.run()\n", "candidate"),
+    ("if x:\n    app = Flask('x')\nelse:\n    app = Worker()\napp.run()\n", "candidate"),
+    ("app = Worker() if x else Flask('x')\napp.run()\n", "candidate"),
+    ("app = None\napp = Flask('x')\napp.run()\n", "confirmed"),
+])
+def test_a_python_name_that_may_hold_something_else(tmp_path, source, status):
+    files = {"requirements.txt": "flask\n", "job.py": FLASK_HELPER + "x = 1\n" + source, **_docker("python", "job.py")}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("source, status", [
+    ("let app = new Worker();\nif (x) { app = express(); }\napp.listen(1);\n", "candidate"),
+    ("let app = express();\nconst w = new Worker();\nif (x) app = w;\napp.listen(1);\n", "candidate"),
+    ("let app = null;\napp = express();\napp.listen(1);\n", "confirmed"),
+])
+def test_a_js_name_that_may_hold_something_else(tmp_path, source, status):
+    assert _stack(tmp_path, {"package.json": _package(), "server.js": JS_HELPER + source})["fields"]["is_server"]["status"] == status
+
+
+def test_a_long_chain_of_files_does_not_lose_the_fields(tmp_path):
+    count = 700
+    python = {"requirements.txt": "flask\n", ".python-version": "3.12\n", "job.py": "from m0 import app\napp.run()\n", **_docker("python", "job.py"),
+              **{f"m{i}.py": f"from m{i + 1} import app\n" for i in range(count)}, f"m{count}.py": FLASK}
+    node = {"package.json": _package(), "server.js": 'const app = require("./m0");\napp.listen(1);\n',
+            **{f"m{i}.js": f'module.exports = require("./m{i + 1}");\n' for i in range(count)}, f"m{count}.js": "module.exports = 1;\n"}
+    for name, files, language in (("p", python, "python"), ("n", node, "javascript")):
+        result = _stack(tmp_path / name, files)
+        assert (result["run_status"], result["errors"]) == ("success", [])
+        _check(result["fields"]["language"], "confirmed", language)
+        _check(result["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
+@pytest.mark.parametrize("command, status", [
+    ("node --env-file=node-start.conf server.js", "candidate"), ("node --env-file node-start.conf server.js", "candidate"),
+    ("node --env-file-if-exists=.env server.js", "candidate"), ("node server.js --env-file=x", "confirmed"), ("node server.js -r x", "confirmed"),
+])
+def test_only_node_options_before_the_script_matter(tmp_path, command, status):
+    assert _stack(tmp_path, {"package.json": _package(command), "server.js": SERVER_JS})["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("stages, status", [
+    ("FROM node:20 AS build\nENV NODE_OPTIONS=--require=./worker.js\nFROM node:20\n", "confirmed"),
+    ("FROM node:20 AS build\nENV NODE_OPTIONS=--require=./worker.js\nFROM build\n", "candidate"),
+    ("FROM node:20 AS build\nENV NODE_OPTIONS=--require=./worker.js\nFROM --platform=linux/amd64 Build AS last\n", "candidate"),
+    ("FROM node:20 AS build\nENV NODE_OPTIONS=--require=./worker.js\nFROM build\nENV NODE_OPTIONS=--max-old-space-size=512\n", "confirmed"),
+    ("FROM node:20\nENV NODE_OPTIONS=--max-old-space-size=512\nENV NODE_OPTIONS=--require=./worker.js\n", "candidate"),
+    ("ARG OPTS\nFROM node:20\nENV NODE_OPTIONS=$OPTS\n", "candidate"),
+])
+def test_only_the_settings_of_the_final_stage_count(tmp_path, stages, status):
+    files = {"package.json": json.dumps({"dependencies": {"express": "^4"}}), "server.js": SERVER_JS, "worker.js": "process.exit(0);\n",
+             "Dockerfile": stages + 'WORKDIR /srv\nCOPY . .\nCMD ["node", "server.js"]\n'}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
 def test_django_runserver_is_a_server(tmp_path):
     files = {"requirements.txt": "django\n", "manage.py": "from django.core.management import x\n", **_docker("python", "manage.py", "runserver")}
     _check(_stack(tmp_path, files)["fields"]["is_server"], "confirmed", True)
