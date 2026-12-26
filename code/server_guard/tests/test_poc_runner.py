@@ -681,17 +681,26 @@ def test_a_finished_request_whose_last_line_was_not_written_is_an_audit_failure(
     assert [call["status"] for call in record["llm_calls"]] == ["unknown"]
 
 
-def test_a_retry_that_succeeds_does_not_hide_the_lost_line_of_the_first_request(tmp_path, monkeypatch):
-    chat = _real_chat(tmp_path, monkeypatch, 429)
-    _tamper(monkeypatch, _lose({"error"}))
+@pytest.mark.parametrize("cut", [False, True], ids=["not_written", "cut_off"])
+@pytest.mark.parametrize("max_calls,stop,codes,sent", [
+    (10, "error", ["audit_failed"], ["unknown", "ok"]),             # 재시도의 답이 앞 요청의 빠진 기록을 가리지 않는다
+    (1, "calls", ["audit_failed", "llm_call_cap"], ["unknown"]),    # 상한에 닿은 사실도 남긴다 — 소유자 승인 뒤에만 다시 실행한다
+], ids=["retry_succeeds", "cap_reached"])
+def test_a_lost_audit_line_is_reported_next_to_what_else_happened(tmp_path, monkeypatch, cut, max_calls, stop, codes, sent):
+    chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=max_calls)
+    _tamper(monkeypatch, _lose({"error"}, cut=cut))
     _, record = _arm1(tmp_path, chat)
-    assert [call["status"] for call in record["llm_calls"]] == ["unknown", "ok"]
-    assert record["errors"][-1]["code"] == "audit_failed"
+    assert [call["status"] for call in record["llm_calls"]] == sent
+    assert [e["code"] for e in record["errors"]] == ["audit_bad_line"] * cut + codes
+    assert (record["run_status"], record["stop_reason"]) == ("partial_failure", stop)
 
 
-def _lose(statuses):
+def _lose(statuses, *, cut=False):
+    """이 상태의 줄을 쓰지 못하게 한다. `cut`이면 줄 앞부분만 남고 끊긴다."""
     def change(f, entry, write):
         if entry["status"] in statuses:
+            if cut:
+                _raw(f, json.dumps(entry).encode()[:20])
             raise OSError("disk full")
         write(f, entry)
     return change

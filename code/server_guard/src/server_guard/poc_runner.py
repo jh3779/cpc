@@ -460,8 +460,11 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     for key in ("elapsed_ms", "cpu_ms"):
         record["measurements"][key] = record["measurements"][key] + measurements[key]
     record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
-    if bad_lines == 0 and any(entry["status"] == "unknown" for entry in entries):
-        failure, stop = "audit_failed", "error"              # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
+    if any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
+        if failure == "llm_call_cap":                            # 다시 실행하려면 추가 승인이 필요하다는 표시라 가리지 않는다
+            record["errors"].append({"code": "audit_failed", "path": None})
+        else:
+            failure, stop = "audit_failed", "error"
     elif unreadable and entries and entries[-1]["billed"]:     # 응답은 왔는데 답을 읽지 못했다. 응답 자체를 못 읽은 것과 다르다
         failure = "invalid_answer"
     if failure is None and not (isinstance(reply, dict) and isinstance(reply.get("fields"), dict)):
