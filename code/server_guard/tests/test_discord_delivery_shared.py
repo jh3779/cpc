@@ -10,7 +10,10 @@ from server_guard import web_auth, web_history
 from server_guard.db import Database
 from server_guard.db_migrate import migrate
 from server_guard.discord_delivery_shared import SharedDeliveryStore, alert_key, first_link_alert_key
-from server_guard.discord_notifications import DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery
+from server_guard.discord_notifications import (
+    DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery, resource_ref,
+)
+from server_guard.resource_registry import register_resource
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_discord_notifications import (  # noqa: F401 — 아래 setup_delivery를 써서 다시 돈다
     CHANNEL_ID, MESSAGE_ID, SECOND, FakeDiscord, SimulatedCrash,
@@ -173,3 +176,34 @@ def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_pa
     with database.transaction() as tx:
         row = tx.one("SELECT team_id, resource_no FROM bot_deliveries WHERE alert_id = ?", ("n1",))
     assert (row["team_id"], row["resource_no"]) == ("t1", None)
+
+
+def _registered(database):
+    with database.transaction() as tx:
+        tx.insert("institutions", institution_id="i1", name="i1", mode="team")
+        tx.insert("teams", team_id="t1", institution_id="i1", name="t1", admin_generation=1, approver_set_version=1)
+        tx.insert("cloud_accounts", cloud_account_id="acc", institution_id="i1", connection_version=1)
+    return register_resource(database, cloud_account_id="acc", location="ap-northeast-2", resource_type="function",
+                             resource_id="hello", now=datetime(2026, 12, 23, tzinfo=timezone.utc))
+
+
+def test_delivery_records_what_the_sender_knows_about_the_resource(db, setup_delivery):  # noqa: F811
+    build, _, notice, destination, _ = setup_delivery
+    number = _registered(db)
+    notice = replace(notice, resource_id=resource_ref(number))
+    build().deliver(notice, destination, team_id="t1", resource_no=number, link_version=2, response_gen=0)
+    with db.transaction() as tx:
+        row = tx.one("SELECT * FROM bot_deliveries WHERE alert_id = ?", (notice.notice_id,))
+    assert (row["team_id"], row["resource_no"], row["link_version"], row["response_gen"]) == ("t1", number, 2, 0)
+    assert json.loads(row["alert_key"])[0] == f"resource:{number}"
+    assert row["state"] == DeliveryState.DELIVERED
+
+
+def test_a_registered_resource_must_be_named_by_its_number(db, setup_delivery):  # noqa: F811
+    build, fake, notice, destination, _ = setup_delivery
+    number = _registered(db)
+    with pytest.raises(ValueError):
+        build().deliver(notice, destination, resource_no=number)      # resource_id가 클라우드 ID 그대로
+    with db.transaction() as tx:
+        assert tx.all("SELECT alert_id FROM bot_deliveries") == []
+    assert fake.calls == []

@@ -14,6 +14,11 @@ from uuid import uuid4
 from .discord_channel import MAX_CONTENT, SNOWFLAKE, Transport, TransportError
 
 
+def resource_ref(resource_no: int) -> str:
+    """공용 DB에 등록한 자원의 알림에서 `ExpiryNotice.resource_id`에 적는 값(ERD 9-6절). 알림 키와 알림 ID에 함께 쓴다."""
+    return f"resource:{resource_no}"
+
+
 class DeliveryState(StrEnum):
     SENDING = "sending"
     DELIVERED = "delivered"
@@ -347,13 +352,21 @@ class NotificationDelivery:
 
     def deliver(
         self, notice: ExpiryNotice, destination: Destination, *, retry_on_history_miss: bool = True,
-        review_deadline: datetime | None = None,
+        review_deadline: datetime | None = None, team_id: str | None = None, resource_no: int | None = None,
+        link_version: int | None = None, response_gen: int | None = None,
     ) -> DeliveryRecord:
+        """team_id·resource_no·link_version·response_gen은 공용 DB 저장소만 받는다. 넘긴 것만 저장소에 전달한다."""
+        if resource_no is not None and notice.resource_id != resource_ref(resource_no):
+            raise ValueError("등록한 자원의 알림은 resource_id가 resource:<resource_no>여야 합니다")
+        shared = {key: value for key, value in (("team_id", team_id), ("resource_no", resource_no),
+                                                ("link_version", link_version), ("response_gen", response_gen))
+                  if value is not None}
         if not notice.notice_id.strip() or notice.notice_id.splitlines() != [notice.notice_id]:
             raise ValueError("알림 ID는 비어 있지 않은 한 줄이어야 합니다")
         notice.render(notice.notice_id)
         claim = self.store.claim(
             notice, destination, self.now(), self.lease, self.confirmation_delay, review_deadline=review_deadline,
+            **shared,
         )
         token = claim.token
         if token is None:
