@@ -50,6 +50,9 @@ def test_a_permit_survives_the_round_trip_and_every_transition_is_stored(db):
     assert _store(db).issue_or_get(permit).ok
     assert _store(db).issue_or_get(permit).ok and _store(db).get("p1").permit == permit
     assert _active(db) == [None]
+    with db.transaction() as tx:                         # 만료 삭제가 아닌 허가는 두 칸을 비운다(D-144 ⑭)
+        row = tx.one("SELECT expiry_alert_id, expiry_response_gen FROM permits")
+    assert (row["expiry_alert_id"], row["expiry_response_gen"]) == (None, None)
     for step, state, held in (
         (lambda s: s.confirm("p1", T0, expected=permit), PermitState.CONFIRMED, True),
         (lambda s: s.mark_retry("p1"), PermitState.CONFIRMED, True),

@@ -70,8 +70,7 @@ class SharedPermitStore(MemoryPermitStore):
                 approver=f"github:{row['approver_github_id']}", policy_version=row["policy_version"],
                 issued_at=datetime.fromisoformat(row["issued_at"]), expires_at=datetime.fromisoformat(row["expires_at"]),
                 bound=json.loads(row["bound"]))
-            records[permit.permit_id] = PermitRecord(permit, PermitState(row["state"]), bool(row["retry_mark"]),
-                                                     row["expiry_response_gen"])
+            records[permit.permit_id] = PermitRecord(permit, PermitState(row["state"]), bool(row["retry_mark"]))
         return records
 
     def _save(self, tx, before, records):
@@ -81,10 +80,9 @@ class SharedPermitStore(MemoryPermitStore):
                 self._insert(tx, record)
             elif old != record:
                 changed = tx.execute(
-                    "UPDATE permits SET state = ?, retry_mark = ?, expiry_response_gen = ? "
-                    "WHERE permit_id = ? AND state = ? AND retry_mark = ? AND expiry_response_gen = ?",
-                    (record.state.value, int(record.retry_marked), record.generation,
-                     permit_id, old.state.value, int(old.retry_marked), old.generation))
+                    "UPDATE permits SET state = ?, retry_mark = ? WHERE permit_id = ? AND state = ? AND retry_mark = ?",
+                    (record.state.value, int(record.retry_marked),
+                     permit_id, old.state.value, int(old.retry_marked)))
                 if changed != 1:
                     raise _Changed
             else:
@@ -106,7 +104,7 @@ class SharedPermitStore(MemoryPermitStore):
             requester_github_id=None if permit.requester is None else _github_id(permit.requester),
             approver_github_id=_github_id(permit.approver), policy_version=permit.policy_version,
             issued_at=data["issued_at"], expires_at=data["expires_at"], bound=json.dumps(data["bound"], sort_keys=True),
-            retry_mark=int(record.retry_marked), expiry_response_gen=record.generation)
+            retry_mark=int(record.retry_marked))    # 만료 삭제의 알림·응답 세대 칸은 아직 받지 않는다(D-144 ⑭)
         tx.insert("permit_resources", permit_id=permit.permit_id, resource_no=found[0]["resource_no"])
 
 
