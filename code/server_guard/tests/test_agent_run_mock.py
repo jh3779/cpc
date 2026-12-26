@@ -23,7 +23,7 @@ def test_every_response_has_the_same_shape(role, scenario):
         left = any(item["status"] != "unknown" for item in got["fields"].values())
         assert got["run_status"] == ("partial_failure" if left else "failure")
     else:
-        assert got["run_status"] != "failure"
+        assert got["run_status"] == "success"    # 도구 오류가 있어도 끝까지 답했으면 정상 종료다(#459)
     usage = got["usage"]
     assert usage["calls"] == len(got["llm_calls"])
     assert (usage["input_tokens"] is None) == (usage["unmeasured_calls"] > 0)
@@ -110,3 +110,18 @@ def test_audit_failure_is_reported_with_the_call_unmeasured():
 def test_unreadable_audit_lines_are_reported_separately(scenario):
     # 깨진 줄은 역할의 호출 수에 섞지 않고 따로 돌려준다. 모의 응답에는 깨진 줄이 없다.
     assert mock_run_agent("build_run", scenario)["usage"]["unreadable_audit_lines"] == 0
+
+
+def test_tool_error_stays_in_errors_when_the_agent_still_answers():
+    got = mock_run_agent("db_env", "partial_result")
+    assert got["run_status"] == "success"
+    assert [error["code"] for error in got["errors"]] == ["parse_error"]
+    assert got["fields"]["db_candidates"]["reason"] == "parse_error"
+
+
+def test_start_command_candidates_use_the_result_format():
+    fields = mock_run_agent(None, "candidates")["fields"]
+    assert {item["status"] for item in fields.values()} == {"candidate"}
+    for name, item in fields.items():
+        keys = {"argv", "condition", "evidence"} if name == "start_command" else {"value", "evidence"}
+        assert all(set(option) == keys for option in item["candidates"])

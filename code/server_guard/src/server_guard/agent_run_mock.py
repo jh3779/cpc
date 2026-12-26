@@ -20,7 +20,7 @@ ROLE_TOOLS = {"language": "analyze_stack", "entrypoint": "analyze_entry_port",
 
 SCENARIOS = ("success", "insufficient_evidence", "tool_error", "llm_error", "calls_limit", "tokens_limit",
              "cost_limit", "partial_result", "repeated_calls", "start_rejected", "call_cap", "invalid_answer", "audit_failed",
-             "llm_error_first")
+             "llm_error_first", "candidates")
 
 # 값은 모양을 보이는 가짜 예시다. 본 실험 사례와 무관하다.
 _VALUES: dict[str, Any] = {
@@ -53,6 +53,15 @@ def _confirmed(name: str) -> dict[str, Any]:
     return field("confirmed", deepcopy(_VALUES[name]), proof)
 
 
+def _candidate(name: str) -> dict[str, Any]:
+    proof = [evidence("Dockerfile", 3)]
+    value = "python -m build" if name == "build_command" else deepcopy(_VALUES[name])
+    # 시작 명령 후보만 `value` 없이 argv·condition을 바로 담는다(#459). 이름 목록의 후보 하나는 이름 하나다.
+    values = value if name == "env_names" else [value]
+    options = [{**(v if name == "start_command" else {"value": v}), "evidence": deepcopy(proof)} for v in values]
+    return field("candidate", candidates=options, evidence=proof, reason="execution_condition_not_selected")
+
+
 def _unknown(reason: str) -> dict[str, Any]:
     return field("unknown", reason=reason)
 
@@ -74,9 +83,11 @@ def mock_run_agent(role: str | None, scenario: str = "success") -> dict[str, Any
         log += [{"tool": "read_file", "code": "not_found"}, {"tool": "list_files", "code": None}]
         codes, file_calls = ("not_found",), 2
     elif scenario == "partial_result":
-        run_status, codes = "partial_failure", ("parse_error",)
+        codes = ("parse_error",)                 # 도구 오류는 `errors`에만 남고 끝까지 답했으므로 success다(#459)
         log[0]["code"] = "parse_error"
         fields[names[-1]] = _unknown("parse_error")
+    elif scenario == "candidates":
+        fields = {name: _candidate(name) for name in names}
     elif scenario in _FAILURES:
         stop_reason, codes, calls, analyzed = _FAILURES[scenario]
         empty = _unknown("role_failed" if role else "agent_failed")
