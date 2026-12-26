@@ -1,4 +1,5 @@
 """`SharedDeliveryStore`가 SQLite 저장소의 시험을 그대로 통과하는지와, 옛 기록 이전(D-131 ④의 (가)(나))."""
+import json
 import sqlite3
 from dataclasses import replace
 
@@ -6,7 +7,7 @@ import pytest
 
 from server_guard import web_auth, web_history
 from server_guard.db_migrate import migrate
-from server_guard.discord_delivery_shared import SharedDeliveryStore
+from server_guard.discord_delivery_shared import SharedDeliveryStore, alert_key, first_link_alert_key
 from server_guard.discord_notifications import DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 from test_discord_notifications import (  # noqa: F401 — 아래 setup_delivery를 써서 다시 돈다
@@ -45,6 +46,12 @@ def setup_delivery(db):
                           "시험 자원이 오늘 만료됩니다.", "https://example.invalid/resources/fake-resource")
     build = lambda **kwargs: _build(SharedDeliveryStore(db), fake, now, **kwargs)
     return build, fake, notice, Destination(CHANNEL_ID), clock
+
+
+def test_the_first_link_warning_has_its_own_key_per_team_channel():
+    keys = [first_link_alert_key(1, 2, "first_link_team_notice", channel) for channel in (CHANNEL_ID, "323456789012345678")]
+    assert keys[0] == '[1,2,"first_link_team_notice","123456789012345678"]' and keys[0] != keys[1]
+    assert len(json.loads(keys[0])) != len(json.loads(alert_key("r", "expiry_day", "2026-12-23", 1, "channel:1")))
 
 
 def test_the_same_alert_id_cannot_name_two_alerts(setup_delivery):

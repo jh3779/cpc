@@ -19,6 +19,11 @@ def alert_key(resource_id, kind, day, creator_seq, destination_key):
     return json.dumps([resource_id, kind, day, creator_seq, destination_key], ensure_ascii=True, separators=(",", ":"))
 
 
+def first_link_alert_key(github_id, link_version, kind, team_channel_id):
+    """첫 연결 팀 경고의 알림 키(봇 설계 6-1절: CPC 계정·연결 정보 버전·종류·팀 채널 ID). 일반 알림 키와 길이가 달라 겹치지 않는다."""
+    return json.dumps([github_id, link_version, kind, team_channel_id], ensure_ascii=True, separators=(",", ":"))
+
+
 def timestamp(value):
     """저장하는 시각 글자(UTC ISO 8601)."""
     return value.astimezone(timezone.utc).isoformat()
