@@ -154,6 +154,8 @@ function TeardownCard({ planId }: { planId: string }) {
           </div>
         )}
 
+        {unchecked && retry && <p className="mt-2.5 text-caption text-muted">{retry}</p>}
+
         {warning && (
           <div role="status" className={`${BOX} bg-warn text-warn-ink`}>
             <b>{WARNING_TITLE[warning]}</b>

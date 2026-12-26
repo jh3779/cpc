@@ -10,9 +10,10 @@ export const TEARDOWN_WARNING_TEXT: Record<NonNullable<TeardownResponse['ledger_
   reconcile_required: '결과를 확인하지 못한 삭제 시도가 있어요. 콘솔과 기록을 대조해 주세요.',
 }
 
-/** 삭제가 도는 중이거나 기록이 남아 있으면 계속 묻는다. */
+/** 삭제가 도는 중이거나 서버가 다시 쓰는 기록이 남아 있으면 계속 묻는다.
+ * 「대조 필요」는 서버가 스스로 풀지 않으므로 경고만 두고 멈춘다(#458 답변). */
 export function shouldPollTeardown(data: TeardownResponse): boolean {
-  return data.status === 'running' || data.ledger_pending === true
+  return data.status === 'running' || (data.ledger_pending === true && data.ledger_warning !== 'reconcile_required')
 }
 
 export function canStartTeardown(data: TeardownResponse): boolean {
