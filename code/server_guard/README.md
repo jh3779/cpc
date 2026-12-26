@@ -53,7 +53,7 @@
 | `detectors.py` | 규칙 기준선(B0): 방치 인스턴스·잔존 자원 탐지, **근거 인용 검증**, 역순 정리 계획. 로그 그룹 이름에서 함수 이름 읽기(`function_of_log_group` — 함수 이름 모양이 아니면 단정하지 않음)는 보존 기간 설정의 생산자 확인과 같이 쓴다 |
 | `proposals.py` | 정리 요청→중지 제안(S02), 주입 문장을 데이터로만 취급(S09), 사람의 직접 삭제 사후 감지(S11), 공개 함수 URL 경고(S17) |
 | `interpreters.py` | 자유 응답 구조화(S05): 규칙 해석기·재생형 LLM 슬롯·채점기·정답 초안 12문장 |
-| `llm_arm.py` | **LLM 구성(B1)**: OpenAI 호출(표준 라이브러리, 사례별 예산과 역할 이름은 선택 인자)·S05·정리 판정·근거 인용 검증 → `results/llm_arm_summary.md` |
+| `llm_arm.py` | **LLM 구성(B1)**: OpenAI 호출(표준 라이브러리, 사례별 예산과 역할 이름은 선택 인자, 도구를 쓰는 대화는 `Chat.turn`)·S05·정리 판정·근거 인용 검증 → `results/llm_arm_summary.md` |
 | `natural_language.py` · `natural_language_budget.py` · `natural_language_client.py` · `natural_language_schema.py` · `natural_language_experiment_comparison.py` · `natural_language_experiment_ledger.py` · `natural_language_experiment_scorer.py` · `natural_language_tuning.py` · `natural_language_tuning_cli.py` · `natural_language_tuning_sample.py` · `natural_language_final_eval.py` · `natural_language_final_eval_cli.py` | **자연어 분류 실험 실행기(#340·#342)**: 고정 문장·정답, 호출 예산·원장, 출력 분류 채점과 설정 비교를 담당한다. 조정 CLI의 `preflight`·`init-ledger`·`run`은 승인된 실험에만 사용한다. 최종 평가 CLI의 `preflight`·`start`는 실제 API를 부르지 않고, `run`만 확인 토큰·승인 메모·`OPENAI_API_KEY`를 갖춰 실행한다. 모의 전송 시험은 실제 API를 호출하지 않으며 제품 요청 경로와 연결하지 않는다. |
 | `natural_language_service.py` | **자연어 시작 API 서비스**: 입력 길이(256자)·비용만 묻는 질문 거절, 기본 꺼짐과 이 컴퓨터(localhost)에서만 켜짐, 사용자별 분당 호출 제한과 동시 요청 막기, 하루 예산 예약을 거쳐 모델을 부르고, 거절·오류는 고정 안내(`unclear`)로 돌려준다. `POST /api/agent/interpret`가 쓰며 `SERVER_GUARD_NATURAL_LANGUAGE_ENABLED=1`과 `configure_natural_language` 호출이 있어야 켜진다. |
 | `audit.py` · `manifest.py` | **감사 로그**(추가 전용 JSONL + 해시 체인, 비밀값 자동 가림)와 **복원 기준값**(파일 수·바이트·체크섬, 기준값 없으면 `SHALLOW_ONLY`) |
