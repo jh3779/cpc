@@ -241,7 +241,7 @@ Table resources {
   first_seen_at text [note: '생성 시각이 없는 Lambda의 만료 기준(D-117 ⑤)']
   ask_again_at text [note: '7일 뒤 다시 묻기 기한']
   expires_at text [note: '운영 만료 시각. 유지 중이거나 아직 모르면 NULL. 원본은 클라우드 expires 태그']
-  kept_at text [note: '유지를 고른 시각, 유지 중이 아니면 NULL. expires_at과 함께 차 있을 수 없음(DDL 조건)']
+  kept_at text [note: '유지를 고른 시각(모르면 CPC가 keep 태그를 처음 확인한 시각), 유지 중이 아니면 NULL. expires_at과 함께 차 있을 수 없음(DDL 조건)']
 
   indexes {
     (cloud_account_id, location, resource_type, resource_id) [unique]
@@ -475,6 +475,8 @@ Table ops_watches {
   pending_since text [note: '대기 시작 시각(서버 시계), 봇 창구 PR(#538)에서 추가']
   last_seen_sha text [not null]
   last_checked_at text
+  head_observed_at text [note: '마지막으로 받은 커밋 보고에서 봇이 그 커밋을 본 시각, 봇 창구 PR(#538)에서 추가']
+  deployed_sha text [not null, note: '처음 배포한 커밋. 등록할 때 한 번 적고 바꾸지 않음(baseline_sha는 「확인」하면 옮겨짐)']
   baseline_sha text [not null]
   baseline_result text [not null]
   latest_sha text
@@ -491,6 +493,7 @@ Table ops_notices {
   baseline_sha text [not null]
   created_at text [not null]
   status text [not null]
+  superseded_at text [note: '새 내용으로 대체된 시각, 봇 창구 PR(#538)에서 추가']
   delivered_at text
   response text
   reason text
