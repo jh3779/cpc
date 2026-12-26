@@ -167,6 +167,59 @@ def test_a_script_that_never_serves_is_not_a_server(tmp_path):
     _check(fields["framework"], "unknown", [], "no_framework_evidence")
 
 
+FLASK = "from flask import Flask\napp = Flask(__name__)\n"
+
+
+def _docker(*argv):
+    return {"Dockerfile": "FROM python:3.12\nWORKDIR /app\nCOPY . .\nCMD " + json.dumps(argv) + "\n"}
+
+
+@pytest.mark.parametrize("files, line", [
+    ({"app.py": FLASK + "app.run()\n", **_docker("python", "app.py")}, ("app.py", 3)),
+    ({"run.py": "from app import create_app\napp = create_app()\napp.run()\n", "app.py": FLASK, **_docker("python", "run.py")}, ("run.py", 3)),
+    ({"a.py": "import uvicorn\nuvicorn.run('app:app')\n", "app.py": FLASK, **_docker("python", "a.py")}, ("a.py", 2)),
+    ({"app.py": FLASK, **_docker("flask", "run", "--host=0.0.0.0")}, ("Dockerfile", 4)),
+    ({"app.py": FLASK, **_docker("python", "-m", "flask", "run")}, ("Dockerfile", 4)),
+    ({"app.py": FLASK, "start.sh": "x\n", **_docker("./start.sh")}, ("app.py", 1)),                     # 시작 명령을 모른다
+])
+def test_python_servers(tmp_path, files, line):
+    item = _stack(tmp_path, {"requirements.txt": "flask\n", **files})["fields"]["is_server"]
+    _check(item, "confirmed", True)
+    assert line in [(e["path"], e["line_start"]) for e in item["evidence"]]
+
+
+@pytest.mark.parametrize("files", [
+    {"requirements.txt": "flask\n", "job.py": "from flask import json\nprint(json.dumps(1))\n", **_docker("python", "job.py")},
+    {"requirements.txt": "flask\n", "job.py": "import subprocess, flask\nsubprocess.run(['ls'])\n", **_docker("python", "job.py")},
+    {"requirements.txt": "django\n", "manage.py": "from django.core.management import x\n", **_docker("python", "manage.py", "migrate")},
+    {"requirements.txt": "flask\ncelery\n", "app.py": FLASK, **_docker("celery", "-A", "tasks", "worker")},
+    {"requirements.txt": "flask\n", "app.py": FLASK, **_docker("flask", "db", "upgrade")},
+])
+def test_using_a_web_framework_is_not_serving(tmp_path, files):
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
+def test_django_runserver_is_a_server(tmp_path):
+    files = {"requirements.txt": "django\n", "manage.py": "from django.core.management import x\n", **_docker("python", "manage.py", "runserver")}
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "confirmed", True)
+
+
+def test_a_listen_call_on_something_else_is_not_a_web_server(tmp_path):
+    files = {"package.json": '{"scripts": {"start": "node a.js"}}\n', "a.js": 'redis.listen("jobs");\n'}
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "unknown", [], "no_server_evidence")
+
+
+def test_an_app_imported_from_another_file_still_listens(tmp_path):
+    files = {"package.json": _package(), "server.js": 'const app = require("./app");\napp.listen(3000);\n'}
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "confirmed", True)
+
+
+def test_a_runner_prefix_keeps_the_language(tmp_path):
+    fields = _stack(tmp_path, _python(**_docker("uv", "run", "uvicorn", "main:app")))["fields"]
+    _check(fields["language"], "confirmed", "python")
+    _check(fields["framework"], "confirmed", "fastapi")
+
+
 def test_a_plain_node_server_has_no_framework(tmp_path):
     files = {"package.json": '{"scripts": {"start": "node a.js"}}\n', "a.js": 'require("http").createServer().listen(1);\n'}
     fields = _stack(tmp_path, files)["fields"]
@@ -289,9 +342,32 @@ def test_a_declaration_is_compared_with_the_docker_tag(tmp_path, declared, statu
     _check(_stack(tmp_path, _python(**{".python-version": declared + "\n"}))["fields"]["version"], status, value, reason)
 
 
-def test_different_declarations_are_candidates(tmp_path):
-    files = {"requirements.txt": "x\n", "a.py": "", ".python-version": "3.12\n", "pyproject.toml": '[project]\nrequires-python = ">=3.11"\n'}
-    _check(_stack(tmp_path, files)["fields"]["version"], "candidate", ["3.12", ">=3.11"], "conflicting_evidence")
+@pytest.mark.parametrize("pin, wanted, agreed", [
+    ("3.12", ">=3.11", True), ("3.12", ">=3.12", True), ("3.12.4", ">=3.11,<3.13", True), ("3.12", ">= 3.11, < 3.13", True),
+    ("3.12", "~=3.12", True), ("3.12", "==3.12", True), ("3.12.4", ">=3.12", True), ("3.12.4", "<=3.13", True),
+    ("3.12", ">=3.13", False), ("3.12", "<3.12", False), ("3.12.4", "<3.12", False), ("3.12", ">3.12", False), ("3.12", "~=3.13", False),
+    ("4.1", "~=3.12", False), ("3.12", ">=3.12.4", False),       # 3.12가 몇 번째 패치인지 모른다
+    ("3.12", "!=3.9", False),                                     # 다루지 않는 모양은 확정하지 않는다
+])
+def test_a_pin_is_kept_when_the_range_allows_it(tmp_path, pin, wanted, agreed):
+    files = {"requirements.txt": "x\n", "a.py": "", ".python-version": pin + "\n", "pyproject.toml": f'[project]\nrequires-python = "{wanted}"\n'}
+    item = _stack(tmp_path, files)["fields"]["version"]
+    if agreed:
+        _check(item, "confirmed", pin)
+        assert {e["path"] for e in item["evidence"]} == {".python-version", "pyproject.toml"}
+    else:
+        _check(item, "candidate", [pin, wanted], "conflicting_evidence")
+
+
+@pytest.mark.parametrize("wanted, agreed", [("^20", True), (">=18 <21", True), ("^18 || ^20", True), ("~20.1", False), ("^22", False), ("^18 || ^22", False)])
+def test_node_ranges(tmp_path, wanted, agreed):
+    files = {"package.json": _package(engines={"node": wanted}), "server.js": SERVER_JS, ".nvmrc": "20.11\n"}
+    _check(_stack(tmp_path, files)["fields"]["version"], *(("confirmed", "20.11") if agreed else ("candidate", ["20.11", wanted], "conflicting_evidence")))
+
+
+def test_a_range_that_excludes_the_docker_image_is_not_confirmed(tmp_path):
+    files = _python(**{"pyproject.toml": '[project]\nrequires-python = ">=3.13"\n'})
+    _check(_stack(tmp_path, files)["fields"]["version"], "candidate", ["3.12", ">=3.13"], "conflicting_evidence")
 
 
 def test_an_unreadable_version_shape_is_not_exported(tmp_path):
