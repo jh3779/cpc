@@ -5,7 +5,8 @@
 - `usage_report`: 클라우드 비용과 LLM 원가를 더해 사용률·잔액·기간 말 예상액과 D-121 ④의 단계를 낸다.
 
 80% 만들기 막기와 90% 중지는 여기서 하지 않는다. `actions_held`가 참이면 부르는 쪽도 그 두 조치를 하면 안 된다.
-금액은 반올림하지 않은 `Decimal`이고, 판정도 그 값으로 한다(표시할 때 반올림은 부르는 쪽이 한다).
+금액은 `Decimal`이다. 한도 판정과 단계는 합계를 소수 8자리(`parse_usd`가 받는 자릿수)로 반올림해 견준다 — 견적의
+월 단가를 시간으로 나눈 값은 끝자리가 잘려, 그대로 견주면 한도에 도달해도 모자란 것으로 나온다.
 이미 기관·과정별로 나눈 금액을 받는다. 호출의 귀속과 중복 합산 방지는 이 계산의 일이 아니다.
 """
 
@@ -14,11 +15,12 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from .pricing import Estimate
 
 MAX_USD = Decimal(1_000_000_000)
+_JUDGE_UNIT = Decimal("0.00000001")
 MIN_ESTIMATES, MAX_ESTIMATES = 2, 4
 WITHIN, REACHED, EXCEEDED, UNCONFIRMED = "within", "reached", "exceeded", "unconfirmed"
 NOTICE, CAUTION, BLOCK_NEW, STOP_RUNNING = "notice", "caution", "block_new", "stop_running"
@@ -97,6 +99,10 @@ def _limit(value: object) -> Decimal:
     return value  # type: ignore[return-value]
 
 
+def _rounded(amount: Decimal) -> Decimal:
+    return amount.quantize(_JUDGE_UNIT, ROUND_HALF_UP)
+
+
 def compare(estimates: Sequence[Estimate]) -> tuple[Comparison, ...]:
     """견적들을 첫 견적과 견준다. 리전이나 일수가 다르면 같은 기간 비교가 아니므로 거절한다."""
     if not MIN_ESTIMATES <= len(estimates) <= MAX_ESTIMATES:
@@ -116,8 +122,8 @@ def check_budget(limit: Decimal, existing: Decimal | None, candidate: Estimate) 
     _limit(limit)
     if existing is None:
         return BudgetCheck(UNCONFIRMED, None, None, None)
-    total = _amount(existing, "existing") + candidate.subtotal
-    certain = existing if candidate.unverified else total
+    total = _rounded(_amount(existing, "existing") + candidate.subtotal)
+    certain = _rounded(existing) if candidate.unverified else total
     if certain > limit:
         return BudgetCheck(EXCEEDED, total, None, certain - limit, over_by_is_minimum=not candidate.complete)
     if not candidate.complete:
@@ -136,6 +142,7 @@ def _stage(used: Decimal, limit: Decimal, thresholds: Thresholds) -> str | None:
 
 def usage_report(limit: Decimal, *, cloud: Decimal | None, cloud_confirmed: bool, llm_confirmed: Decimal,
                  llm_unconfirmed_max: Decimal = Decimal(0), llm_unconfirmed_count: int = 0,
+                 llm_unconfirmed_counted: Decimal | None = None,
                  planned_remaining: Decimal | None = None, new_plan: Estimate | None = None,
                  thresholds: Thresholds | None = None) -> UsageReport:
     """한 교육 과정의 사용 현황.
@@ -143,6 +150,8 @@ def usage_report(limit: Decimal, *, cloud: Decimal | None, cloud_confirmed: bool
     `cloud`는 아는 클라우드 금액의 소계이고 계산 자체가 실패하면 None이다. 구간이나 단가를 다 확인하지 못했으면
     `cloud_confirmed=False`로 준다 — 그때 단계는 아는 금액으로 내되 80%·90% 조치는 보류한다(D-121 ②).
     LLM의 「미확정」 호출은 호출 전에 잡은 최대 금액을 더하며 보류 사유가 아니다(D-121 ②).
+    월 대조로 줄였으면 `llm_unconfirmed_counted`에 예산에 넣을 금액(줄이지 않은 호출은 최대 금액, 줄인 호출은
+    줄인 금액의 합)을 준다. `llm_unconfirmed_max`는 원래 최대 금액 그대로 돌려준다(D-121 ②, D-140).
     """
     _limit(limit)
     _amount(llm_confirmed, "llm_confirmed")
@@ -151,6 +160,11 @@ def usage_report(limit: Decimal, *, cloud: Decimal | None, cloud_confirmed: bool
         raise ValueError("llm_unconfirmed_count: 0 이상의 정수여야 합니다")
     if llm_unconfirmed_count == 0 and llm_unconfirmed_max > 0:
         raise ValueError("미확정 호출이 없는데 미확정 금액이 있습니다")
+    counted = llm_unconfirmed_max
+    if llm_unconfirmed_counted is not None:
+        counted = _amount(llm_unconfirmed_counted, "llm_unconfirmed_counted")
+        if counted > llm_unconfirmed_max:
+            raise ValueError("대조는 줄이기만 하므로 예산에 넣는 금액이 최대 금액보다 클 수 없습니다")
     if cloud is not None:
         _amount(cloud, "cloud")
     if planned_remaining is not None:
@@ -160,8 +174,9 @@ def usage_report(limit: Decimal, *, cloud: Decimal | None, cloud_confirmed: bool
         return UsageReport(None, False, None, None, None, None, True, llm_unconfirmed_count, llm_unconfirmed_max,
                            None, None, planned_included, False)
     confirmed = cloud_confirmed is True
-    used = cloud + llm_confirmed + llm_unconfirmed_max
-    projected = used + (planned_remaining if planned_remaining is not None else 0) + (new_plan.subtotal if new_plan else 0)
+    spent = cloud + llm_confirmed + counted
+    ahead = (planned_remaining if planned_remaining is not None else 0) + (new_plan.subtotal if new_plan else 0)
+    used, projected = _rounded(spent), _rounded(spent + ahead)
     return UsageReport(
         used=used, used_confirmed=confirmed, rate_percent=used * 100 / limit,
         remaining=max(limit - used, Decimal(0)), over_by=max(used - limit, Decimal(0)),

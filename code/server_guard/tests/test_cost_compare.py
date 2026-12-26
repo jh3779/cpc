@@ -173,6 +173,36 @@ def test_unconfirmed_llm_calls_count_at_their_maximum_and_do_not_hold_actions():
     assert (result.llm_unconfirmed_count, result.llm_unconfirmed_max) == (2, D("7"))
 
 
+def test_a_reconciled_amount_counts_toward_the_budget_and_the_original_maximum_is_still_shown():
+    before = report("76", llm_unconfirmed_max=D("15"), llm_unconfirmed_count=1)
+    assert (before.used, before.stage) == (D("91"), STOP_RUNNING)
+    after = report("76", llm_unconfirmed_max=D("15"), llm_unconfirmed_count=1, llm_unconfirmed_counted=D("5"),
+                   planned_remaining=D("1"))
+    assert (after.used, after.stage, after.projected) == (D("81"), BLOCK_NEW, D("82"))
+    assert (after.llm_unconfirmed_count, after.llm_unconfirmed_max) == (1, D("15"))
+
+
+def test_a_reconciled_amount_of_zero_is_used_as_zero():
+    result = report("76", llm_unconfirmed_max=D("15"), llm_unconfirmed_count=1, llm_unconfirmed_counted=D("0"))
+    assert (result.used, result.stage, result.llm_unconfirmed_max) == (D("76"), CAUTION, D("15"))
+
+
+@pytest.mark.parametrize("counted", [D("15.00000001"), D("-1"), D("NaN"), 5])
+def test_a_reconciled_amount_can_only_lower_the_maximum(counted):
+    with pytest.raises(ValueError):
+        report("1", llm_unconfirmed_max=D("15"), llm_unconfirmed_count=1, llm_unconfirmed_counted=counted)
+
+
+def test_reaching_a_limit_with_real_disk_prices_is_not_lost_to_division_remainders():
+    # 0.096 × (18+27+28)GB × 720 ÷ 730 = 정확히 6.912. 디스크마다 나눠 더하면 끝자리가 모자란다
+    disks = estimate([ResourceSpec("volume", params={"size_gb": gb}) for gb in (18, 27, 28)], region=SYDNEY, days=30)
+    assert disks.subtotal < D("6.912") and disks.complete
+    at_limit = check_budget(D("10"), D("3.088"), disks)
+    assert (at_limit.status, at_limit.total, at_limit.remaining) == (REACHED, D("10"), D("0"))
+    usage = usage_report(D("12.50"), cloud=disks.subtotal, cloud_confirmed=True, llm_confirmed=D("3.088"))
+    assert (usage.used, usage.rate_percent, usage.stage, usage.projected) == (D("10"), D("80"), BLOCK_NEW, D("10"))
+
+
 def test_thresholds_can_be_changed_by_the_institution():
     changed = Thresholds(notice=10, caution=20, block_new=30, stop_running=40)
     assert report("30", thresholds=changed).stage == BLOCK_NEW
