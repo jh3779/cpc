@@ -198,3 +198,18 @@ def test_user_stop_while_reserving_is_passed_on_and_nothing_is_sent(server, monk
     with pytest.raises(KeyboardInterrupt):
         chat(tmp_path).turn(MESSAGES, TOOLS)
     assert server.sent == []
+
+
+@pytest.mark.parametrize("status, first", [("ok", reply({"content": '{"ok": true}'})), ("error", http_error(503))])
+def test_strict_json_call_reports_audit_failure_like_turn(server, monkeypatch, tmp_path, status, first):
+    fail_on(monkeypatch, status)
+    server.replies = [first, reply({"content": '{"ok": true}'})]
+    with pytest.raises(llm_arm.AuditFailed):
+        chat(tmp_path).json_call("p", strict=True)
+    assert len(server.sent) == 1
+
+
+def test_strict_json_call_answers_as_usual(server, tmp_path):
+    server.replies = [reply({"content": '{"ok": true}'})]
+    assert chat(tmp_path).json_call("p", strict=True) == {"ok": True}
+    assert [r["status"] for r in lines(tmp_path / "a.jsonl")] == ["reserved", "ok"]

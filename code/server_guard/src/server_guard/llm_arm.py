@@ -58,7 +58,7 @@ class CallCapReached(SystemExit):
 
 class AuditFailed(SystemExit):
     """감사 기록을 읽거나 쓰지 못해 멈춘다. 호출을 셀 수 없으니 부르는 쪽은 실험을 멈춰야 한다(#417). 요청 전 실패는 `json_call`도 이 예외로 알리고,
-    응답 뒤의 기록 실패는 `Chat.turn`만 이 예외로 알린다(`json_call`은 예전 동작 유지)."""
+    응답 뒤의 기록 실패는 `Chat.turn`과 `json_call(strict=True)`만 이 예외로 알린다(`json_call`의 기본은 예전 동작 유지)."""
 
 
 def _prior_calls(path: str) -> int:
@@ -306,9 +306,10 @@ class Chat:
         if lost:
             raise AuditFailed(f"요청 뒤 감사 기록을 쓰지 못해 멈춥니다: {failed or err}") from cause
 
-    def json_call(self, prompt: str) -> dict[str, Any]:
+    def json_call(self, prompt: str, *, strict: bool = False) -> dict[str, Any]:
+        """프롬프트 하나를 보내 JSON 답을 받는다. strict면 감사 기록 실패를 `turn`과 같이 `AuditFailed`로 올리고 재시도하지 않는다(#417 1안)."""
         sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-        return self._send(prompt, sha, {"messages": [{"role": "user", "content": prompt}]}, _read_json, strict=False)
+        return self._send(prompt, sha, {"messages": [{"role": "user", "content": prompt}]}, _read_json, strict=strict)
 
     def turn(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
         """도구를 쓰는 대화에서 모델 응답 하나를 받는다. 도구 실행과 반복, 답 검사는 부르는 쪽이 한다(#417 공통 실행 함수).
