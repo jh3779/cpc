@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import copy
+import fcntl
 import io
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -54,7 +57,7 @@ def test_arm1_failure_keeps_rule_result(tmp_path):
     root = _case(tmp_path)
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     record = poc_runner.run_arm1(base, root, FakeChat(error=SystemExit("boom")), synthetic_case=True)
-    assert record["run_status"] == "partial_failure"
+    assert record["run_status"] == "partial_failure"            # 규칙이 찾은 필드가 남아 있다
     assert record["fields"] == base["fields"]
     assert record["errors"][-1]["code"] == "llm_call_failed"
 
@@ -117,6 +120,7 @@ def test_no_call_is_made_on_a_server_with_login(tmp_path, monkeypatch):
     chat = FakeChat()
     record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
     assert not chat.prompts and record["errors"][-1]["code"] == "service_disabled"
+    assert (record["run_status"], record["stop_reason"]) == ("partial_failure", "error")
 
 
 @pytest.mark.parametrize("case_id", ["../x", ".hidden", "a/b", ""])
@@ -273,7 +277,8 @@ def test_arm1_counts_every_request_including_retries(tmp_path, monkeypatch):
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     record = poc_runner.run_arm1(base, root, _real_chat(tmp_path, monkeypatch, 429, 429, 429), synthetic_case=True)
     assert [call["status"] for call in record["llm_calls"]] == ["error", "error", "error", "ok"]
-    assert record["usage"] == {"calls": 4, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": 3}
+    assert record["usage"] == {"calls": 4, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": 3,
+                               "tool_calls": 0, "tool_calls_rejected": 0}
     assert record["run_status"] == "success" and record["stop_reason"] is None
 
 
@@ -281,7 +286,8 @@ def test_arm1_clean_call_is_fully_measured(tmp_path, monkeypatch):
     root = _case(tmp_path)
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     record = poc_runner.run_arm1(base, root, _real_chat(tmp_path, monkeypatch), synthetic_case=True)
-    assert record["usage"] == {"calls": 1, "input_tokens": 10, "output_tokens": 2, "cost_usd": None, "unmeasured_calls": 0}
+    assert record["usage"] == {"calls": 1, "input_tokens": 10, "output_tokens": 2, "cost_usd": None, "unmeasured_calls": 0,
+                               "tool_calls": 0, "tool_calls_rejected": 0}
     assert [(c["role"], c["status"], c["model_actual"]) for c in record["llm_calls"]] == [(None, "ok", "m-1")]
 
 
@@ -350,8 +356,8 @@ def test_arm1_rejects_a_key_shaped_value_from_the_model(tmp_path):
     root = _case(tmp_path)
     base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
     token = "AKIA" + "Q7" * 8                             # 키 형식만 흉내 낸 값
-    assert poc_runner._valid_value("build_tool", "pip") and not poc_runner._valid_value("build_tool", token)
-    assert not poc_runner._valid_value("env_names", [token]) and poc_runner._valid_value("env_names", ["API_TOKEN"])
+    assert poc_runner.valid_value("build_tool", "pip") and not poc_runner.valid_value("build_tool", token)
+    assert not poc_runner.valid_value("env_names", [token]) and poc_runner.valid_value("env_names", ["API_TOKEN"])
     assert base["case_id"] == "01"
 
 
@@ -417,7 +423,7 @@ def test_arm0_drops_a_stack_value_of_the_wrong_shape(tmp_path, name, value, as_c
     item = field("candidate", candidates=[{"value": value, "evidence": []}], reason="x") if as_candidate else field("confirmed", value)
     record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=_stack(**{name: item}))
     assert (record["fields"][name]["status"], record["fields"][name]["reason"]) == ("unknown", "stack_analysis_failed")
-    assert {"code": "stack_analysis_failed", "path": None} in record["errors"] and record["run_status"] == "partial_failure"
+    assert {"code": "stack_analysis_failed", "path": None} in record["errors"] and record["run_status"] == "success"
     assert _KEY_SHAPED not in json.dumps(record)
     untouched = [other for other in poc_runner.STACK_FIELDS if other != name]
     assert all(record["fields"][other]["status"] == "confirmed" for other in untouched)
@@ -429,7 +435,7 @@ def test_arm0_keeps_the_other_analyses_when_the_stack_function_fails(tmp_path):
 
     record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=boom)
     assert all(record["fields"][name]["reason"] == "stack_analysis_failed" for name in poc_runner.STACK_FIELDS)
-    assert record["run_status"] == "partial_failure" and "/private/x" not in json.dumps(record)
+    assert record["run_status"] == "success" and "/private/x" not in json.dumps(record)
     assert tuple(record["fields"]) == FIELD_NAMES and record["fields"]["env_names"]["reason"] == "not_implemented"
 
 
@@ -510,7 +516,7 @@ def test_arm0_returns_its_record_when_taking_one_stack_field_out_raises(tmp_path
     (tmp_path / "again").mkdir()
     plain = poc_runner.run_arm0(_case(tmp_path / "again"), case_id="01", commit="0000000", inspect_stack=_stack())
     assert [name for name in poc_runner.STACK_FIELDS if record["fields"][name]["status"] != "confirmed"] == ["version"]
-    assert record["fields"]["version"]["reason"] == "stack_analysis_failed" and record["run_status"] == "partial_failure"
+    assert record["fields"]["version"]["reason"] == "stack_analysis_failed" and record["run_status"] == "success"
     others = [name for name in FIELD_NAMES if name != "version"]
     assert {name: record["fields"][name] for name in others} == {name: plain["fields"][name] for name in others}
     assert "/private/x" not in json.dumps(record)
@@ -524,7 +530,7 @@ def test_arm0_returns_its_record_when_reading_one_error_entry_raises(tmp_path):
     record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
     assert all(record["fields"][name]["status"] == "confirmed" for name in poc_runner.STACK_FIELDS), record["fields"]
     assert {"code": "parse_error", "path": "a.toml"} in record["errors"]
-    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1 and record["run_status"] == "partial_failure"
+    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1 and record["run_status"] == "success"
     assert "/private/x" not in json.dumps(record)
 
 
@@ -535,7 +541,7 @@ def test_evidence_that_is_not_a_list_fails_that_field(tmp_path, where, odd):
     record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000",
                                  inspect_stack=_stack(version=_odd_version(where, odd)))
     assert (record["fields"]["version"]["status"], record["fields"]["version"]["reason"]) == ("unknown", "stack_analysis_failed")
-    assert {"code": "stack_analysis_failed", "path": None} in record["errors"] and record["run_status"] == "partial_failure"
+    assert {"code": "stack_analysis_failed", "path": None} in record["errors"] and record["run_status"] == "success"
 
 
 @pytest.mark.parametrize("errors", [5, "x", [1], [None], [{"code": 5}], [{}], {"code": "parse_error"}], ids=repr)
@@ -545,7 +551,7 @@ def test_a_malformed_error_list_does_not_discard_the_stack_fields(tmp_path, erro
 
     record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
     assert all(record["fields"][name]["status"] == "confirmed" for name in poc_runner.STACK_FIELDS), record["fields"]
-    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1 and record["run_status"] == "partial_failure"
+    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1 and record["run_status"] == "success"
     json.dumps(record)
 
 
@@ -563,4 +569,324 @@ def test_a_bad_field_and_a_bad_error_list_are_reported_once(tmp_path):
 def test_a_result_without_fields_fails_all_four(tmp_path, result):
     record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=lambda root: result)
     assert all(record["fields"][name]["reason"] == "stack_analysis_failed" for name in poc_runner.STACK_FIELDS)
-    assert record["run_status"] == "partial_failure"
+    assert record["run_status"] == "success"
+
+
+# ---- 결과 기록 형식(PoC-결과기록-형식) 1·2절과 맞추기 ----
+def _arm1(tmp_path, chat, root=None, **kwargs):
+    root = root or _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000", **kwargs)
+    return base, poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+
+
+def _empty_case(tmp_path):
+    """규칙이 아무 필드도 정하지 못하지만 보낼 파일은 있는 사례."""
+    root = tmp_path / "empty"
+    root.mkdir()
+    (root / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    return root
+
+
+def test_arm0_that_ends_normally_is_a_success_even_with_tool_errors(tmp_path):
+    root = _case(tmp_path)
+    (root / "package.json").write_text("{ broken\n", encoding="utf-8")
+    record = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    assert record["errors"] and (record["run_status"], record["stop_reason"]) == ("success", None)
+
+
+def test_both_arms_report_that_they_use_no_tools(tmp_path):
+    for record in _arm1(tmp_path, FakeChat()):
+        assert (record["usage"]["tool_calls"], record["usage"]["tool_calls_rejected"]) == (0, 0)
+
+
+@pytest.mark.parametrize("make_root,expected", [(_case, "partial_failure"), (_empty_case, "failure")])
+def test_a_stopped_arm1_is_judged_by_what_is_left(tmp_path, make_root, expected):
+    base, record = _arm1(tmp_path, FakeChat(error=SystemExit("boom")), make_root(tmp_path))
+    assert record["fields"] == base["fields"]
+    assert any(item["status"] != "unknown" for item in base["fields"].values()) is (expected == "partial_failure")
+    assert (record["run_status"], record["stop_reason"]) == (expected, "error")
+
+
+@pytest.mark.parametrize("reply", [[], {"fields": 5}, {"answer": {}}, "x"], ids=repr)
+def test_an_answer_of_the_wrong_shape_uses_the_shared_error_code(tmp_path, reply):
+    chat = FakeChat()
+    chat.reply = reply
+    _, record = _arm1(tmp_path, chat)
+    assert record["errors"][-1]["code"] == "invalid_answer"
+    assert (record["run_status"], record["stop_reason"]) == ("partial_failure", "error")
+
+
+def _respond(monkeypatch, body: bytes):
+    from server_guard import llm_arm
+    monkeypatch.setattr(llm_arm, "_open", lambda request, timeout: io.BytesIO(body))
+
+
+@pytest.mark.parametrize("body,code,billed", [
+    (json.dumps({"model": "m-1", "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+                 "choices": [{"message": {"content": "not json"}}]}).encode(), "invalid_answer", True),
+    (json.dumps({"model": "m-1", "usage": {}, "choices": []}).encode(), "invalid_answer", True),
+    (json.dumps({"model": "m-1", "usage": {}, "choices": [{"message": {"content": "[" * 200_000}}]}).encode(), "invalid_answer", True),
+    (b"<html>busy</html>", "llm_call_failed", None),              # 서버의 응답 자체를 읽지 못했다
+    (b"[" * 200_000, "llm_call_failed", None),
+])
+def test_an_unreadable_answer_is_told_apart_from_an_unreadable_response(tmp_path, monkeypatch, body, code, billed):
+    chat = _real_chat(tmp_path, monkeypatch)
+    _respond(monkeypatch, body)
+    _, record = _arm1(tmp_path, chat)
+    assert record["errors"][-1]["code"] == code and record["stop_reason"] == "error"
+    assert [(c["status"], c["billed"]) for c in record["llm_calls"]] == [("error", billed)]
+
+
+_CALL_KEYS = ["call_id", "role", "status", "billed", "ts", "model_requested", "model_actual", "prompt_sha256", "usage"]
+
+
+def test_each_request_is_one_entry_with_only_the_agreed_keys(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch, 429)
+    _, record = _arm1(tmp_path, chat)
+    assert [list(call) for call in record["llm_calls"]] == [_CALL_KEYS] * 2
+    assert [call["call_id"] for call in record["llm_calls"]] == chat.call_ids
+    assert [(call["status"], call["billed"]) for call in record["llm_calls"]] == [("error", None), ("ok", True)]
+
+
+def test_a_request_the_server_refused_is_counted_but_not_billed(tmp_path, monkeypatch):
+    _, record = _arm1(tmp_path, _real_chat(tmp_path, monkeypatch, 400))
+    assert [(call["status"], call["billed"]) for call in record["llm_calls"]] == [("error", False)]
+    assert record["usage"]["calls"] == 1
+
+
+def _tamper(monkeypatch, change):
+    """감사 파일에 줄을 쓰는 순간을 바꾼다. `change(f, entry, write)`."""
+    from server_guard import llm_arm
+    write = llm_arm._append_line
+    monkeypatch.setattr(llm_arm, "_append_line", lambda f, entry: change(f, entry, write))
+
+
+def test_a_request_without_a_completion_line_stays_as_unknown(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    _tamper(monkeypatch, lambda f, entry, write: write(f, entry) if entry["status"] == "reserved" else None)
+    _, record = _arm1(tmp_path, chat)
+    (call,) = record["llm_calls"]
+    assert (call["call_id"], call["status"], call["billed"], call["usage"]) == (chat.call_ids[0], "unknown", None, None)
+    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"], record["usage"]["input_tokens"]) == (1, 1, None)
+
+
+@pytest.mark.parametrize("content", ['{"fields": {}}', "not json", "[" * 200_000], ids=["answer", "not_json", "too_deep"])
+def test_a_finished_request_whose_last_line_was_not_written_is_an_audit_failure(tmp_path, monkeypatch, content):
+    """요청은 끝났는데 완료·오류 줄을 쓰지 못했다. 답이 어땠는지와 상관없이 감사 실패다(공통 실행 함수 명세와 같은 코드)."""
+    chat = _real_chat(tmp_path, monkeypatch)
+    _respond(monkeypatch, json.dumps({"model": "m-1", "usage": {}, "choices": [{"message": {"content": content}}]}).encode())
+    _tamper(monkeypatch, _lose({"ok", "error"}))
+    _, record = _arm1(tmp_path, chat)
+    assert record["errors"][-1]["code"] == "audit_failed" and record["stop_reason"] == "error"
+    assert [call["status"] for call in record["llm_calls"]] == ["unknown"]
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["not_written", "cut_off"])
+@pytest.mark.parametrize("max_calls,stop,codes,sent", [
+    (10, "error", ["audit_failed"], ["unknown", "ok"]),             # 재시도의 답이 앞 요청의 빠진 기록을 가리지 않는다
+    (1, "calls", ["audit_failed", "llm_call_cap"], ["unknown"]),    # 상한에 닿은 사실도 남긴다 — 소유자 승인 뒤에만 다시 실행한다
+], ids=["retry_succeeds", "cap_reached"])
+def test_a_lost_audit_line_is_reported_next_to_what_else_happened(tmp_path, monkeypatch, cut, max_calls, stop, codes, sent):
+    chat = _real_chat(tmp_path, monkeypatch, 429, max_calls=max_calls)
+    _tamper(monkeypatch, _lose({"error"}, cut=cut))
+    _, record = _arm1(tmp_path, chat)
+    assert [call["status"] for call in record["llm_calls"]] == sent
+    assert [e["code"] for e in record["errors"]] == ["audit_bad_line"] * cut + codes
+    assert (record["run_status"], record["stop_reason"]) == ("partial_failure", stop)
+
+
+def _lose(statuses, *, cut=False):
+    """이 상태의 줄을 쓰지 못하게 한다. `cut`이면 줄 앞부분만 남고 끊긴다."""
+    def change(f, entry, write):
+        if entry["status"] in statuses:
+            if cut:
+                _raw(f, json.dumps(entry).encode()[:20])
+            raise OSError("disk full")
+        write(f, entry)
+    return change
+
+
+def test_a_start_position_that_could_not_be_read_does_not_blame_this_run(tmp_path, monkeypatch):
+    """시작할 때만 감사 파일을 열지 못했다. 앞선 실행의 깨진 줄을 이번 실행의 것으로 세지 않는다."""
+    chat = _real_chat(tmp_path, monkeypatch)
+    Path(chat.audit_path).write_bytes(b'{"status": "ok", "call_\n[1]\n')
+    real, opened = poc_runner._audit_file, []
+
+    def flaky(path):
+        opened.append(path)
+        if len(opened) == 1:
+            raise PermissionError(path)
+        return real(path)
+    monkeypatch.setattr(poc_runner, "_audit_file", flaky)
+    _, record = _arm1(tmp_path, chat)
+    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"], record["usage"]["input_tokens"]) == (1, 0, 10)
+    assert not {"audit_bad_line", "audit_failed"} & {e["code"] for e in record["errors"]}
+
+
+def test_a_request_whose_lines_are_all_lost_is_still_counted_when_the_start_is_unknown(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    monkeypatch.setattr(poc_runner, "_audit_end", lambda chat: None)
+    _tamper(monkeypatch, lambda f, entry, write: _raw(f, b"{broken\n"))
+    _, record = _arm1(tmp_path, chat)
+    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"]) == (1, 1)
+    assert record["errors"][-1]["code"] == "audit_failed"
+
+
+def _raw(f, data: bytes):
+    f.flush()
+    with open(f.name, "ab") as handle:
+        handle.write(data)
+
+
+@pytest.mark.parametrize("bad", [b'{"status": "ok", "call_\n', b"[1]\n", b"5\n", b'{"status": "ok", "detail": "\xff"}\n'], ids=repr)
+def test_each_unreadable_audit_line_of_this_run_is_counted_and_reported_once(tmp_path, monkeypatch, bad):
+    def change(f, entry, write):
+        write(f, entry)
+        if entry["status"] == "ok":
+            _raw(f, bad * 2)
+
+    chat = _real_chat(tmp_path, monkeypatch)
+    _tamper(monkeypatch, change)
+    _, record = _arm1(tmp_path, chat)
+    assert len(record["llm_calls"]) == 1
+    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"], record["usage"]["input_tokens"]) == (3, 2, None)
+    assert [e for e in record["errors"] if e["code"] == "audit_bad_line"] == [{"code": "audit_bad_line", "path": None}]
+    assert (record["run_status"], record["stop_reason"]) == ("success", None)
+
+
+@pytest.mark.parametrize("left_by_another_run", [b'{"status": "ok", "call_\n[1]\n', b'{"status": "reserved", "call_'], ids=["lines", "cut_off"])
+def test_unreadable_lines_written_before_this_run_are_not_mixed_in(tmp_path, monkeypatch, left_by_another_run):
+    chat = _real_chat(tmp_path, monkeypatch)
+    Path(chat.audit_path).write_bytes(left_by_another_run)
+    _, record = _arm1(tmp_path, chat)
+    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"], record["usage"]["input_tokens"]) == (1, 0, 10)
+    assert "audit_bad_line" not in [e["code"] for e in record["errors"]]
+
+
+@pytest.mark.parametrize("measure", ["start", "end"])
+def test_a_line_another_run_is_still_writing_is_not_counted_as_broken(tmp_path, monkeypatch, measure):
+    """다른 실행이 잠금을 쥐고 한 줄을 쓰는 도중에 재도, 다 쓴 뒤의 파일을 본다."""
+    chat = _real_chat(tmp_path, monkeypatch)
+    path = Path(chat.audit_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    whole = json.dumps({"status": "ok", "call_id": "other", "prompt": "x" * 50}).encode() + b"\n"
+    chat.call_ids.append("mine")
+    with path.open("ab", buffering=0) as writer, ThreadPoolExecutor(1) as pool:
+        fcntl.flock(writer.fileno(), fcntl.LOCK_EX)
+        writer.write(whole[:20])
+        waiting = pool.submit(poc_runner._audit_end, chat) if measure == "start" else pool.submit(poc_runner._attempts, chat, 0, 0, 0)
+        threading.Event().wait(0.2)                              # `_real_chat`이 `time.sleep`을 없앴다
+        writer.write(whole[20:])
+        fcntl.flock(writer.fileno(), fcntl.LOCK_UN)
+        got = waiting.result(timeout=5)
+    assert got == (len(whole) if measure == "start" else ([], 0))
+
+
+def test_a_line_separator_inside_a_prompt_does_not_split_the_audit_line(tmp_path, monkeypatch):
+    """감사 기록은 한글을 그대로 적으므로 파일 속 U+2028·U+0085도 줄 안에 그대로 남는다. 줄은 `\\n`으로만 나눈다."""
+    root = _case(tmp_path)
+    (root / "Dockerfile").write_text("FROM python:3.12\n# a\u2028b\u0085c\n", encoding="utf-8")
+    _, record = _arm1(tmp_path, _real_chat(tmp_path, monkeypatch), root)
+    assert "audit_bad_line" not in [e["code"] for e in record["errors"]]
+    assert (record["usage"]["calls"], record["usage"]["unmeasured_calls"]) == (1, 0)
+
+
+def test_a_usage_that_is_not_an_object_is_unmeasured(tmp_path, monkeypatch):
+    chat = _real_chat(tmp_path, monkeypatch)
+    _respond(monkeypatch, json.dumps({"model": "m-1", "usage": [1], "choices": [{"message": {"content": "{\"fields\": {}}"}}]}).encode())
+    _, record = _arm1(tmp_path, chat)
+    assert record["llm_calls"][0]["usage"] is None and record["usage"]["unmeasured_calls"] == 1
+
+
+# ---- 1안이 받는 값 ----
+_PROOF = [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]
+
+
+@pytest.mark.parametrize("name", [name for name in FIELD_NAMES if name not in ("is_server", "language", "framework")])
+def test_not_applicable_is_taken_only_for_the_build_command(tmp_path, name):
+    chat = FakeChat(_reply(name, {"status": "not_applicable"}))
+    base, record = _arm1(tmp_path, chat)
+    assert base["fields"][name]["status"] in ("unknown", "candidate")
+    if name == "build_command":
+        assert (record["fields"][name]["status"], record["fields"][name]["reason"]) == ("not_applicable", "llm")
+    else:
+        assert record["fields"][name] == base["fields"][name]
+        assert {"code": "llm_field_rejected", "path": None, "field": name} in record["errors"]
+
+
+def test_the_prompt_allows_not_applicable_only_for_the_build_command(tmp_path):
+    chat = FakeChat()
+    _arm1(tmp_path, chat)
+    assert "not_applicable은 build_command에만" in chat.prompts[0]
+
+
+_COMMAND = {"argv": ["node", "server.js"], "condition": "docker"}
+
+
+@pytest.mark.parametrize("option", [_COMMAND, {"value": _COMMAND}], ids=["flat", "nested"])
+def test_start_command_candidates_use_the_tool_shape(tmp_path, option):
+    _, record = _arm1(tmp_path, FakeChat(_reply("start_command", {"status": "candidate", "candidates": [option]})))
+    assert record["fields"]["start_command"]["candidates"] == [{**_COMMAND, "evidence": _PROOF}]
+
+
+def _command(*argv):
+    return {"status": "confirmed", "value": {"argv": list(argv), "condition": "docker"}}
+
+
+_NEW_PATHS = [
+    ("start_command", _command("node", "C:/work/service/server.js"), False), ("start_command", _command("node", "--config=d:/c.json", "s.js"), False),
+    ("start_command", _command("gcc", "-IC:/work/x"), False), ("start_command", _command("node", "s.js", "--api=http://127.0.0.1:80/x"), True),
+    ("start_command", _command("java", "-Dspring.config.location=file:/app/a.yml", "-jar", "a.jar"), True),
+    ("entry", {"status": "confirmed", "value": "C:/work/server.js"}, False), ("version", {"status": "confirmed", "value": "C:/Python312"}, False),
+    ("build_command", {"status": "confirmed", "value": "make -C D:/work/app"}, False),
+    ("start_command", _command("node", "/Users/dev/app/server.js"), False), ("start_command", _command("node", "/home/node/server.js"), False),
+    ("start_command", _command("node", "~/server.js"), False), ("start_command", _command("node", "C:\\app\\server.js"), False),
+    ("start_command", _command("node", "--config=/home/dev/c.json", "s.js"), False), ("start_command", _command("gcc", "-I/Users/dev/x"), False),
+    ("start_command", _command("node", "/app/server.js"), True), ("start_command", _command("node", "apps/home/server.js"), True),
+    ("start_command", _command("java", "-jar", "/opt/app/home/app.jar"), True),
+    ("entry", {"status": "confirmed", "value": "/app/server.js"}, False), ("entry", {"status": "confirmed", "value": "src/server.js"}, True),
+    ("entry", {"status": "confirmed", "value": "app.main:app"}, True),
+    ("build_command", {"status": "confirmed", "value": "make -C /srv/app"}, False), ("build_command", {"status": "confirmed", "value": "npm run build"}, True),
+    ("build_tool", {"status": "confirmed", "value": "/usr/bin/npm"}, False),
+    ("version", {"status": "confirmed", "value": "/usr/bin/python3.12"}, False), ("version", {"status": "confirmed", "value": "~/.pyenv/3.12"}, False),
+    ("version", {"status": "confirmed", "value": "C:\\Python312"}, False),
+    ("version", {"status": "confirmed", "value": "~=3.12"}, True), ("version", {"status": "confirmed", "value": "lts/iron"}, True),
+    ("env_names", {"status": "confirmed", "value": ["PORT", "/etc/app.env"]}, False), ("env_names", {"status": "confirmed", "value": ["PORT"]}, True),
+    ("db_candidates", {"status": "candidate", "candidates": [{"value": "/var/lib/app.db"}]}, False),
+]
+
+
+@pytest.mark.parametrize("name,item,taken", _NEW_PATHS)
+def test_a_new_value_from_the_model_may_not_carry_a_local_path(tmp_path, name, item, taken):
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    base, record = _arm1(tmp_path, FakeChat(_reply(name, item)), root)
+    assert base["fields"][name]["status"] == "unknown"
+    if taken:
+        assert (record["fields"][name]["status"], record["fields"][name]["reason"]) == (item["status"], "llm")
+    else:
+        assert record["fields"][name] == base["fields"][name]
+        assert {"code": "llm_field_rejected", "path": None, "field": name} in record["errors"]
+
+
+@pytest.mark.parametrize("item", [
+    {"status": "confirmed", "value": ["/data/app.db"]}, {"status": "candidate", "candidates": [{"value": "/data/app.db"}]},
+])
+def test_a_path_already_in_the_rule_candidates_is_kept(tmp_path, item):
+    """0안에 있는 후보가 1안에서만 빠지지 않게, 규칙이 낸 후보와 같은 값은 경로를 보지 않는다."""
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    base["fields"]["db_candidates"] = field("candidate", candidates=[{"value": "/data/app.db", "evidence": []}], reason="x")
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("db_candidates", item)), synthetic_case=True)
+    assert [c["value"] for c in record["fields"]["db_candidates"]["candidates"]] == ["/data/app.db"]
+    assert record["fields"]["db_candidates"]["reason"] == "llm"
+
+
+def test_a_start_command_candidate_of_the_tool_keeps_its_home_path(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    command = {"argv": ["node", "/home/node/server.js"], "condition": "docker"}
+    base["fields"]["start_command"] = field("candidate", candidates=[{**command, "evidence": []}], reason="execution_condition_not_selected")
+    record = poc_runner.run_arm1(base, root, FakeChat(_reply("start_command", {"status": "confirmed", "value": command})), synthetic_case=True)
+    assert (record["fields"]["start_command"]["status"], record["fields"]["start_command"]["value"]) == ("confirmed", command)
