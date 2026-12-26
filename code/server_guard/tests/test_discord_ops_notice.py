@@ -293,6 +293,7 @@ def test_a_failure_in_older_history_does_not_block_a_new_notice():
         discord.add("이야기", author=PERSON, at=START - timedelta(minutes=15))
     service.replaced = [{"notice_id": "n0", "created_at": long_ago.isoformat()}]
     discord.fail_older = True
+    bot.tick()
     assert len(discord.posts) == 1 and service.reports == []
     bot.tick()                                # 옛 기록은 여전히 실패하지만 새 알림은 보고한다
     assert len(discord.posts) == 1
