@@ -93,7 +93,7 @@ def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: i
 def _instructions(text: str) -> list[tuple[str, str, int, int]]:
     """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다.
 
-    이어 쓴 줄(`\\`) 사이의 빈 줄과, 이어 쓴 채 파일이 끝난 명령은 Docker가 읽는 대로 읽는다(빈 줄은 건너뛰고, 열린 명령은 닫는다)."""
+    이어 쓴 줄(`\\`)은 Docker가 읽는 대로 읽는다: 앞뒤를 그대로 붙이고, 사이의 빈 줄·주석은 건너뛰고, 이어 쓴 채 파일이 끝난 명령은 닫는다."""
     out: list[tuple[str, str, int, int]] = []
     buffer, start, end, waiting = "", 0, 0, []
     for number, line in enumerate(text.split("\n"), 1):
@@ -110,7 +110,7 @@ def _instructions(text: str) -> list[tuple[str, str, int, int]]:
             start = number
         end = number
         if stripped.endswith("\\"):
-            buffer += line.rstrip()[:-1] + " "
+            buffer += line.rstrip()[:-1]                        # `\`와 줄바꿈만 지운다. 공백을 끼우면 `ser\`+`ver.js`가 두 낱말이 된다
             continue
         waiting, buffer = _close(out, buffer + line, start, end), ""
     if buffer:

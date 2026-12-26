@@ -1,6 +1,8 @@
 """④ 도구의 실제 연결(#417 PoC). B의 빌드 함수는 주입으로 대신한다(인터페이스는 가정, 확인 전)."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from server_guard.build_run import analyze_build_run, run_part
@@ -114,8 +116,79 @@ def test_an_absolute_home_or_drive_path_is_still_a_local_path(tmp_path, value):
     assert (result["fields"]["build_command"]["status"], result["run_status"]) == ("unknown", "partial_failure")
 
 
+@pytest.mark.parametrize("value", [
+    'cc "-I/home/someone/include" main.c', "cc '-I/home/someone/include' main.c", "CFLAGS=-I/home/someone/include make",
+    'cc "-I/opt/someone/include" main.c', "cc '-L/opt/someone/lib' main.c", "CFLAGS=-I/opt/someone make", "cc -I/opt/someone main.c",
+    "cc '-isystem/Users/someone/sdk' main.c",
+    'tool "--sysroot/Users/someone"', "tool $PREFIX/Users/someone/y", "tool ${PREFIX}/home/someone/y", "tool a,b/home/someone/y",
+    "tool -Lapps/home/someone", "tool x:apps/root/someone",
+])
+def test_a_path_glued_to_a_quoted_or_assigned_option_is_still_a_local_path(tmp_path, value):
+    """옵션 앞의 따옴표·대입은 경로를 가리지 못한다. 상대 경로로 볼 수 있는 것은 공백·따옴표·`=` 바로 뒤에서 이름으로 시작하는 것뿐이다."""
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
+    assert "someone" not in str(result)
+    assert (result["fields"]["build_command"]["status"], result["run_status"]) == ("unknown", "partial_failure")
+
+
+@pytest.mark.parametrize("value", [
+    'vite build --config "apps/home/vite.config.ts"', "vite build --config 'apps/home/vite.config.ts'",
+    "OUT=dist/private/web vite build", "node ../../tools/root/build.js", "node .config/home/build.js",
+])
+def test_a_quoted_or_assigned_relative_path_is_kept(tmp_path, value):
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
+    assert (result["fields"]["build_command"]["value"], result["run_status"]) == (value, "success")
+
+
+@pytest.mark.parametrize("value", [
+    "cc -Isrc/include -Llib/x86 main.c", "cc -isystem third_party/include main.c", "javac -cp lib/app.jar Main.java",
+    "cc -Isrc/include main.c", "tool --out-dir/dist build", "make -Csub/dir", 'cc "-Isrc/include" main.c',
+])
+def test_a_relative_path_glued_to_an_option_is_not_a_local_path(tmp_path, value):
+    """옵션에 붙여 쓴 것이 절대 경로일 때만 막는다(`-I/opt/include`). `-Isrc/include`는 저장소 안 경로다."""
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
+    assert (result["fields"]["build_command"]["value"], result["run_status"]) == (value, "success")
+
+
+def test_a_bad_build_field_and_a_bad_error_list_are_reported_once(tmp_path):
+    def build(_root):
+        return {"fields": {"build_tool": field("confirmed", 5), "build_command": field("confirmed", "npm run build")},
+                "errors": [1, None, {"code": "parse_error", "path": "package.json"}]}
+
+    result = analyze_build_run(_root(tmp_path), build=build)
+    assert result["errors"].count({"code": "build_analysis_failed", "path": None}) == 1
+    assert {"code": "parse_error", "path": "package.json"} in result["errors"]
+    assert (result["fields"]["build_tool"]["status"], result["fields"]["build_command"]["value"]) == ("unknown", "npm run build")
+
+
+# `main`(6e67a950)이 쓰던 판정식. 좁힌 뒤에도 이 식이 막던 절대 경로는 모두 막혀야 한다.
+_FORMER_RULE = re.compile(r"(?:^|[=\s\"':,(;|&<>])(?:/|~|\\|[A-Za-z]:[\\/])|/(?:Users|home|root|private|var/folders)/|[A-Za-z]:\\")
+_ABSOLUTE = ["/home/someone/x", "/Users/someone/x", "/root/someone", "/private/someone/x", "/var/folders/someone/x",
+             "~/someone", "~someone/x", "C:\\someone", "C:/someone", "\\\\host\\someone", "/opt/someone/x"]
+_AROUND = ["{p}", "tool {p}", 'tool "{p}"', "tool '{p}'", "tool --o={p}", "tool --o {p}", "tool -I{p}", 'tool "-I{p}"',
+           "tool '-I{p}'", "X=-I{p} tool", "tool --long-opt{p}", 'tool "--long-opt{p}"', "tool x@{p}", "tool {{{p}}}", "tool [{p}]",
+           "tool $P{p}", "tool ${{P}}{p}", "tool a,{p}", "tool a:{p}", "tool ({p})", "tool <{p}", "tool x+{p}", "tool `{p}`",
+           "tool x{p}", "tool x-y{p}", "tool x.y{p}", "tool x_y{p}", "tool 9{p}", "tool --a=b{p}", "tool 'a b'{p}", "tool #{p}", "tool %{p}"]
+
+
+# 좁혀서 새로 통과하는 것은 이것뿐이다: 이름 글자 바로 뒤에 붙어 상대 경로의 한 마디가 되는 사용자·시스템 폴더(`x/home/…`).
+_NOW_RELATIVE = dict.fromkeys(("tool x{p}", "tool x-y{p}", "tool x.y{p}", "tool x_y{p}", "tool 9{p}", "tool --a=b{p}"), _ABSOLUTE[:5])
+
+
+@pytest.mark.parametrize("around", _AROUND)
+def test_narrowing_lets_through_no_absolute_path_the_former_rule_blocked(around):
+    from server_guard.build_run import _text
+
+    for path in _ABSOLUTE:
+        value = around.format(p=path)
+        if path in _NOW_RELATIVE.get(around, ()):
+            assert _FORMER_RULE.search(value) and _text(value), value          # 의도한 변화
+        elif _FORMER_RULE.search(value):
+            assert not _text(value), value
+
+
 @pytest.mark.parametrize("path", ["/home/someone/Dockerfile", "~/Dockerfile", "C:\\someone\\Dockerfile", "../someone/Dockerfile",
-                                  "\\\\host\\someone\\Dockerfile"])
+                                  "\\\\host\\someone\\Dockerfile", "x@/home/someone/Dockerfile", "$P/Users/someone/Dockerfile",
+                                  "-I/private/someone/Dockerfile"])
 def test_an_evidence_path_outside_the_service_root_is_still_dropped(tmp_path, path):
     item = field("confirmed", "npm run build", [{"path": path, "line_start": 1, "line_end": 1}])
     result = analyze_build_run(_root(tmp_path), build=_fields(build_command=item))

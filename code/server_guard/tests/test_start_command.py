@@ -151,6 +151,27 @@ def test_a_lone_backslash_at_the_end_of_the_file_is_not_an_instruction(tmp_path)
     assert field["value"]["argv"] == ["node", "server.js"]
 
 
+@pytest.mark.parametrize("text", [
+    'FROM node:20\nCMD ["node", "ser\\\nver.js"]\n',                      # 낱말 가운데에서 끊음
+    'FROM node:20\nCMD ["node", "ser\\\n\nver.js"]\n',                    # 그 사이에 빈 줄
+    'FROM node:20\nCMD ["node", "ser\\  \n# 주석\nver.js"]\n',             # `\\` 뒤 공백, 사이에 주석
+    'FROM node:20\r\nCMD ["node", "ser\\\r\nver.js"]\r\n',               # CRLF
+    'FROM node:20\nCMD node\\\n  server.js\n',                            # 공백은 다음 줄의 들여쓰기에서만 온다
+    'FROM node:20\nCMD ["node", \\\n  "server.js"]\n',
+])
+def test_continued_lines_are_joined_without_adding_a_space(tmp_path, text):
+    """Docker는 `\\`와 줄바꿈만 지우고 앞뒤를 그대로 붙인다. 공백을 끼우면 `ser\\`+`ver.js`가 `ser ver.js`로 확정된다."""
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert (field["status"], field["value"]["argv"]) == ("confirmed", ["node", "server.js"])
+
+
+def test_words_joined_by_a_continuation_are_one_word(tmp_path):
+    """`CMD node\\` 다음 줄이 들여쓰기 없이 `server.js`이면 Docker가 실행하는 것은 `nodeserver.js`다. `node server.js`로 읽지 않는다."""
+    field = _field(_repo(tmp_path, Dockerfile="FROM node:20\nCMD node\\\nserver.js\n"))
+    assert (field["status"], field["value"]["argv"]) == ("confirmed", ["nodeserver.js"])
+    assert field["evidence"] == [{"path": "Dockerfile", "line_start": 2, "line_end": 3}]
+
+
 def test_a_blank_line_between_finished_instructions_still_separates_them(tmp_path):
     text = 'FROM node:20\nRUN npm ci\n\n   \nCMD ["node", "server.js"]\n'
     field = _field(_repo(tmp_path, Dockerfile=text))

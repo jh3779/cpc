@@ -441,3 +441,86 @@ def test_arm0_does_not_add_its_own_rules_on_top_of_the_injected_stack(tmp_path):
     assert poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]["language"]["status"] == "candidate"
     record = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_stack=_stack())
     assert (record["fields"]["language"]["status"], record["fields"]["language"]["value"]) == ("confirmed", "python")
+
+
+_EV = {"path": "Dockerfile", "line_start": 1, "line_end": 1}
+_ODD = [1, 0, "x", 3.5, True, {"path": "main.py"}, [1], [None], [["a"]], [{"path": 5}], [{"line_start": "1"}]]
+
+
+def _odd_version(where, odd):
+    if where == "field":
+        return odd
+    item = field("confirmed", "3.12", [dict(_EV)])
+    if where == "evidence":
+        item["evidence"] = odd
+    elif where == "candidates":
+        item.update(status="candidate", value=None, candidates=odd, reason="conflicting_evidence")
+    elif where == "candidate_evidence":
+        item.update(status="candidate", value=None, candidates=[{"value": "3.12", "evidence": odd}], reason="conflicting_evidence")
+    else:
+        item[where] = odd
+    return item
+
+
+@pytest.mark.parametrize("where", ["field", "status", "value", "reason", "evidence", "candidates", "candidate_evidence"])
+@pytest.mark.parametrize("odd", _ODD, ids=repr)
+def test_a_malformed_stack_field_never_takes_the_other_three_with_it(tmp_path, where, odd):
+    """한 필드의 어느 자리가 틀린 모양이어도 영향은 그 필드에서 끝난다. 함수 호출은 성공했으므로 읽은 판정을 버리지 않는다."""
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000",
+                                 inspect_stack=_stack(version=_odd_version(where, odd)))
+    assert {name: record["fields"][name]["status"] for name in ("is_server", "language", "framework")} == dict.fromkeys(
+        ("is_server", "language", "framework"), "confirmed"), record["fields"]
+    assert record["fields"]["version"]["status"] in ("confirmed", "candidate", "unknown")
+    json.dumps(record)
+
+
+class _Raising(dict):
+    """읽으려 하면 예외를 내는 값. 끼우는 함수는 임의의 코드라서 사전처럼 보이는 다른 객체를 돌려줄 수 있다."""
+
+    def get(self, *_args):
+        raise RuntimeError("opened /private/x")
+
+
+def test_a_field_that_raises_when_read_fails_only_itself(tmp_path):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000",
+                                 inspect_stack=_stack(version=_Raising(status="confirmed", value="3.12")))
+    assert [name for name in poc_runner.STACK_FIELDS if record["fields"][name]["status"] != "confirmed"] == ["version"]
+    assert record["fields"]["version"]["reason"] == "stack_analysis_failed" and "/private/x" not in json.dumps(record)
+
+
+@pytest.mark.parametrize("where", ["evidence", "candidate_evidence"])
+@pytest.mark.parametrize("odd", [1, "x", 3.5, True, {"path": "main.py"}], ids=repr)
+def test_evidence_that_is_not_a_list_fails_that_field(tmp_path, where, odd):
+    """근거 자리에 목록이 아닌 것이 오면 「근거 없음」으로 읽지 않는다. 그 필드를 실패로 적는다."""
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000",
+                                 inspect_stack=_stack(version=_odd_version(where, odd)))
+    assert (record["fields"]["version"]["status"], record["fields"]["version"]["reason"]) == ("unknown", "stack_analysis_failed")
+    assert {"code": "stack_analysis_failed", "path": None} in record["errors"] and record["run_status"] == "partial_failure"
+
+
+@pytest.mark.parametrize("errors", [5, "x", [1], [None], [{"code": 5}], [{}], {"code": "parse_error"}], ids=repr)
+def test_a_malformed_error_list_does_not_discard_the_stack_fields(tmp_path, errors):
+    def inspect_stack(root):
+        return {"fields": _stack()(root)["fields"], "errors": errors}
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
+    assert all(record["fields"][name]["status"] == "confirmed" for name in poc_runner.STACK_FIELDS), record["fields"]
+    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1 and record["run_status"] == "partial_failure"
+    json.dumps(record)
+
+
+def test_a_bad_field_and_a_bad_error_list_are_reported_once(tmp_path):
+    def inspect_stack(root):
+        return {"fields": _stack(version=field("confirmed", 3.12))(root)["fields"], "errors": [1, None, {"code": "parse_error", "path": "a.toml"}]}
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
+    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1
+    assert {"code": "parse_error", "path": "a.toml"} in record["errors"]
+    assert [name for name in poc_runner.STACK_FIELDS if record["fields"][name]["status"] != "confirmed"] == ["version"]
+
+
+@pytest.mark.parametrize("result", [None, 5, [], {"fields": 5}, {"fields": None}, {"errors": []}], ids=repr)
+def test_a_result_without_fields_fails_all_four(tmp_path, result):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=lambda root: result)
+    assert all(record["fields"][name]["reason"] == "stack_analysis_failed" for name in poc_runner.STACK_FIELDS)
+    assert record["run_status"] == "partial_failure"

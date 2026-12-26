@@ -28,21 +28,24 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.+-]{0,99}")
 # 선언된 버전: `3.12`, `21-ea`, `>=3.11,<3.13`, `~=3.12`, `^20 || ^22`, `lts/iron`. 닫힌 글자 집합과 길이로만 받는다.
 _VERSION = re.compile(r"[0-9A-Za-z^~<>=!*][0-9A-Za-z.+_^~<>=!*,|/ -]{0,31}")
 _VERSION_PATH = re.compile(r"(?<![0-9A-Za-z])/|/(?![0-9A-Za-z*])")   # `/`는 `lts/iron`처럼 글자 사이에만. `~/…`는 경로다
-# 절대 경로·홈 경로·드라이브 경로. 옵션 이름에 바로 붙인 경로(`-I/opt/include`, `-isystem/opt/sdk`)와,
-# 다른 기호 바로 뒤의 사용자·시스템 폴더(`x@/Users/…`)도 잡는다.
-# 상대 경로 안의 폴더 이름(`apps/home/vite.config.ts`의 `home`)은 로컬 경로가 아니다.
+# 절대 경로·홈 경로·드라이브 경로. 한 글자 옵션에 바로 붙인 절대 경로(`-I/opt/include`, `"-I/opt/include"`, `CFLAGS=-I/opt`)도 잡는다.
+# 여러 글자 옵션(`--out-dir/dist`)과 옵션에 붙인 상대 경로(`-Isrc/include`)는 저장소 안 경로일 수 있어 여기서 막지 않는다.
 _LOCAL_PATH = re.compile(
     r"(?:^|[=\s\"':,(;|&<>])(?:/|~|\\|[A-Za-z]:[\\/])"            # 인자 맨 앞이나 구분 글자 뒤의 경로
-    r"|(?:^|\s)-{1,2}[A-Za-z][A-Za-z-]*/"                          # 옵션 이름에 붙인 절대 경로
-    r"|(?<![A-Za-z0-9_.-])/(?:Users|home|root|private|var/folders)/"  # 경로 이름 글자가 아닌 것 뒤의 사용자·시스템 폴더
+    r"|(?:^|[\s\"'=])-[A-Za-z]/"                                   # 한 글자 옵션에 붙인 절대 경로(따옴표·대입 뒤의 옵션 포함)
     r"|[A-Za-z]:\\")
+# 사용자·시스템 폴더는 어디에 있든 로컬 경로로 본다. 하나만 예외다: 저장소 안 상대 경로의 한 마디일 때
+# (`apps/home/vite.config.ts`). 상대 경로는 맨 앞이나 공백·따옴표·`=` 바로 뒤에서 이름 글자로 시작해 거기까지 이어진 것만 인정한다.
+# `-I/home/…`, `"-I/home/…"`, `$P/Users/…`, `x@/home/…`는 그렇게 시작하지 않으므로 전처럼 막는다.
+_HOME_LIKE = re.compile(r"(?=/(?:Users|home|root|private|var/folders)/)")
+_RELATIVE_HEAD = re.compile(r"(?:^|[\s\"'=])[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)*$")
 _MAX_ITEMS = 100
 _TASK_NAME = re.compile(r":?[A-Za-z0-9_][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)*")
 _BARE_FLAG = re.compile(r"--(?:[A-Za-z][A-Za-z-]*)?")          # 값을 품지 않는 긴 옵션과 `--`
 
 
 def _relative(path: Any) -> str | None:
-    if not isinstance(path, str) or os.path.isabs(path) or path.startswith(("~", "\\")) or _LOCAL_PATH.search(path) or ".." in Path(path).parts:
+    if not isinstance(path, str) or os.path.isabs(path) or path.startswith(("~", "\\")) or _local_path(path) or ".." in Path(path).parts:
         return None
     return path
 
@@ -90,9 +93,15 @@ def _without_names(tokens: list[str]) -> list[str]:
     return ["name" if i in names and not SECRET_VALUE.search(token) else token for i, token in enumerate(tokens)]
 
 
+def _local_path(text: str) -> bool:
+    """절대 경로·홈 경로·드라이브 경로가 들어 있는가."""
+    return _LOCAL_PATH.search(text) is not None or any(
+        _RELATIVE_HEAD.search(text, 0, found.start()) is None for found in _HOME_LIKE.finditer(text))
+
+
 def _text(value: Any) -> bool:
     return (isinstance(value, str) and 0 < len(value.strip()) <= 200 and value.isprintable()
-            and not _LOCAL_PATH.search(value) and not has_secret_sign(_without_names(value.split())))
+            and not _local_path(value) and not has_secret_sign(_without_names(value.split())))
 
 
 def _version(value: Any) -> bool:
@@ -109,6 +118,11 @@ def _safe(name: str, value: Any) -> bool:
     return _version(value) if name == "version" else _name(value)
 
 
+def _listed(items: Any) -> bool:
+    """근거 자리는 목록이거나 비어 있어야 한다. 다른 모양을 「근거 없음」으로 읽지 않는다."""
+    return items is None or isinstance(items, list)
+
+
 def _proof(items: Any) -> list[dict[str, Any]]:
     return [{"path": path, "line_start": e["line_start"], "line_end": e["line_end"]}
             for e in items or [] if isinstance(e, dict) and (path := _relative(e.get("path"))) is not None
@@ -121,6 +135,8 @@ def _clean_field(name: str, item: Any) -> dict[str, Any] | None:
         return None
     value, options = item.get("value"), item.get("candidates") or []
     if not isinstance(options, list) or len(options) > _MAX_ITEMS or not all(isinstance(o, dict) and _safe(name, o.get("value")) for o in options):
+        return None
+    if not all(_listed(holder.get("evidence")) for holder in (item, *options)):
         return None
     if value is not None:
         if name in SET_FIELDS:
@@ -137,6 +153,29 @@ def _clean_field(name: str, item: Any) -> dict[str, Any] | None:
                  reason if isinstance(reason, str) and _CODE.match(reason) else None)
 
 
+def _clean_or_none(name: str, item: Any) -> dict[str, Any] | None:
+    """한 필드의 틀린 모양은 그 필드에서 끝난다. 어느 자리가 어떻게 틀렸든 다른 필드의 판정을 버리지 않는다."""
+    try:
+        return _clean_field(name, item)
+    except Exception:
+        return None
+
+
+def _clean_errors(items: Any, failure: str) -> list[dict[str, Any]]:
+    """오류 목록의 틀린 모양은 실패 한 건으로 적는다. 필드 판정은 건드리지 않는다."""
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        return [{"code": failure, "path": None}]
+    out: list[dict[str, Any]] = []
+    for e in items:
+        known = isinstance(e, dict) and isinstance(e.get("code"), str) and _CODE.match(e["code"]) is not None
+        entry = {"code": e["code"] if known else failure, "path": _relative(e.get("path")) if isinstance(e, dict) else None}
+        if known or entry not in out:
+            out.append(entry)
+    return out
+
+
 def run_part(part: Callable[[Path], dict[str, Any]] | None, root: Path, names: tuple[str, ...],
              failure: str) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """주입한 분석 함수를 불러 `names` 필드만 받는다. 함수가 없으면 `not_implemented`, 실패·틀린 모양은 `failure`."""
@@ -144,13 +183,12 @@ def run_part(part: Callable[[Path], dict[str, Any]] | None, root: Path, names: t
         return {name: field("unknown", reason="not_implemented") for name in names}, []
     try:
         result = part(root)
-        fields = {name: _clean_field(name, result["fields"].get(name)) for name in names}
-        errors = [{"code": e["code"] if _CODE.match(str(e.get("code", ""))) else failure, "path": _relative(e.get("path"))}
-                  for e in result.get("errors") or []]
+        given, reported = result["fields"].get, result.get("errors")
     except Exception:                                    # 다른 분석의 결과는 남긴다. 예외 문구에는 경로·값이 섞일 수 있어 버린다
-        fields, errors = {name: None for name in names}, []
-    missing = [name for name, item in fields.items() if item is None]
-    if missing:
+        given, reported = (lambda name: None), None
+    fields = {name: _clean_or_none(name, given(name)) for name in names}
+    errors = _clean_errors(reported, failure)
+    if None in fields.values() and {"code": failure, "path": None} not in errors:
         errors.append({"code": failure, "path": None})
     return {name: item or field("unknown", reason=failure) for name, item in fields.items()}, errors
 
