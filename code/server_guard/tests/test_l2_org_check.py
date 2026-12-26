@@ -410,5 +410,13 @@ def test_main_does_not_print_the_message_of_an_unexpected_error(monkeypatch, cap
 @pytest.mark.parametrize("enabled, word", [(True, "켜짐"), (False, "꺼짐"), (None, "확인하지 못함")])
 def test_the_report_says_whether_the_deploy_part_is_on(tmp_path, enabled, word):
     code, *_ = _run(tmp_path, checker=Checker(ConnectionCheck((), ("read", "delete", "tag"), True, enabled)))
-    assert f"배포 부분(선택 항목): {word}" in _reports(tmp_path)[0].read_text(encoding="utf-8")
+    assert f"- 배포 부분(선택 항목): {word}" in _reports(tmp_path)[0].read_text(encoding="utf-8").splitlines()    # 있는지만 적는다
     assert code == (1 if enabled is None else 0)
+
+
+def test_the_report_does_not_call_an_open_deploy_role_locked(tmp_path):
+    """요약은 켜졌는지만 말하고, 잠금이 풀린 것은 어긋남 표가 말한다 — 둘이 엇갈리면 읽는 사람이 닫혀 있다고 본다."""
+    opened = CheckFinding("trust_deploy_open", "deploy", "신뢰 정책이 템플릿과 다르다")
+    code, *_ = _run(tmp_path, checker=Checker(ConnectionCheck((opened,), ("read", "delete", "tag"), True, True)))
+    report = _reports(tmp_path)[0].read_text(encoding="utf-8")
+    assert code == 1 and "trust_deploy_open" in report and "잠겨" not in report

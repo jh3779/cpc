@@ -139,7 +139,7 @@ def _document(target: CheckTarget, *, region: str, started: datetime, status: st
     return re.sub(r"[0-9]{12}", "<ACCT>", text)
 
 
-DEPLOY_WORDS = {True: "켜짐(배포 역할은 이 버전에서 잠겨 있다)", False: "꺼짐", None: "확인하지 못함"}
+DEPLOY_WORDS = {True: "켜짐", False: "꺼짐", None: "확인하지 못함"}
 
 
 def _result_body(result: ConnectionCheck) -> list[str]:
