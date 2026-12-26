@@ -785,3 +785,21 @@ def _package_name(line: str) -> str | None:
     boundary = _PACKAGE_NAME_BOUNDARY.search(stripped)
     name = stripped[: boundary.start()] if boundary else stripped
     return name.lower() or None
+
+
+# ---- 다른 모듈(`db_env`)이 같은 읽기 규칙(상한·비밀 파일 차단·주석 가리기)을 쓰기 위한 공개 이름. 동작은 위 함수와 같다. ----
+C_BLOCK_COMMENT = _C_BLOCK_COMMENT
+DB_ENGINE_MARKERS = _DB_ENGINE_MARKERS
+JAVA_DB_ENGINE_MARKERS = _JAVA_DB_ENGINE_MARKERS
+JAVA_DEP_FILES = _JAVA_DEP_FILES
+JAVA_NOSQL_MARKERS = _JAVA_NOSQL_MARKERS
+MAVEN_NON_PROJECT_BLOCKS = _MAVEN_NON_PROJECT_BLOCKS
+NODE_ONLY_DB_MARKERS = _NODE_ONLY_DB_MARKERS
+XML_COMMENT = _XML_COMMENT
+blank_matches = _blank_matches
+java_runtime_dependencies = _java_runtime_dependencies
+list_files = _list_files
+mask_js_noncode = _mask_js_noncode
+package_name = _package_name
+pep621_dependencies = _pep621_dependencies
+rel = _rel
