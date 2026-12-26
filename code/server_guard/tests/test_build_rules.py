@@ -337,3 +337,35 @@ def test_run_status_tells_a_partial_failure(tmp_path):
 
 def test_a_missing_root_is_a_failure(tmp_path):
     assert detect_build(tmp_path / "nope") == {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
+
+
+@pytest.mark.parametrize("blank", ["", "\n", "# 주석\n"])
+def test_a_blank_or_comment_line_does_not_end_a_continued_run(tmp_path, blank):
+    """Docker는 이어 쓴 줄 사이의 빈 줄을 건너뛰고 한 명령으로 실행한다."""
+    run = "npm ci && \\\n" + blank + "    custom-transform"
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run), "package.json": _pkg(build="tsc")})
+    assert (command["status"], command["reason"]) == ("unknown", "dynamic_or_multi_step")
+
+
+@pytest.mark.parametrize("blank", ["", "\n"])
+def test_a_build_after_a_blank_continued_line_is_not_missed(tmp_path, blank):
+    run = "npm ci && \\\n" + blank + "    npx tsc"
+    files = {"Dockerfile": _docker(run, tail='CMD ["node", "server.js"]\n'),
+             "package.json": _pkg(start="node server.js"), "server.js": ""}
+    _, command, _ = _detect(tmp_path, files)
+    assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
+
+
+def test_a_run_left_continued_at_the_end_of_the_file_is_still_read(tmp_path):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": "FROM base\nRUN npm ci && custom-transform \\",
+                                       "package.json": _pkg(build="tsc")})
+    assert (command["status"], command["reason"]) == ("unknown", "dynamic_or_multi_step")
+
+
+def test_a_word_split_over_two_lines_stays_one_word(tmp_path):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker("npx ts\\\nc"), "package.json": _pkg()})
+    assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
+
+
+def test_a_root_name_that_is_too_long_is_a_failure(tmp_path):
+    assert detect_build(tmp_path / ("a" * 400))["run_status"] == "failure"

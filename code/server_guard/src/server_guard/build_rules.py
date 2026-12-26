@@ -99,11 +99,13 @@ class _Run:
     unknown: list[dict[str, Any]] = dataclass_field(default_factory=list)      # 무엇을 하는지 모르는 프로그램
 
 
-# 아래 세 함수는 `start_command`의 비공개 함수와 같은 규칙이다. 그 파일을 고치지 않으려고 여기에 따로 둔다.
+# 아래 함수들은 `start_command`의 비공개 함수와 같은 규칙이다. 그 파일을 고치지 않으려고 여기에 따로 둔다.
 def _instructions(text: str) -> list[tuple[str, str, int, int]]:
-    """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다."""
+    """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다.
+
+    이어 쓴 줄(`\\`)은 Docker가 읽는 대로 읽는다: 앞뒤를 그대로 붙이고, 사이의 빈 줄·주석은 건너뛰고, 이어 쓴 채 파일이 끝난 명령은 닫는다."""
     out: list[tuple[str, str, int, int]] = []
-    buffer, start, waiting = "", 0, []
+    buffer, start, end, waiting = "", 0, 0, []
     for number, line in enumerate(text.split("\n"), 1):
         if waiting:                                             # heredoc 본문 — 끝 표시까지 건너뛴다
             tabbed, word = waiting[0]                           # 끝 표시는 줄 전체가 같아야 한다(`<<-`만 앞 탭을 뺀다)
@@ -112,23 +114,30 @@ def _instructions(text: str) -> list[tuple[str, str, int, int]]:
                 waiting.pop(0)
             continue
         stripped = line.strip()
-        if stripped.startswith("#") or (not stripped and not buffer):
+        if stripped.startswith("#") or not stripped:
             continue
         if not buffer:
             start = number
+        end = number
         if stripped.endswith("\\"):
-            buffer += line.rstrip()[:-1] + " "
+            buffer += line.rstrip()[:-1]                        # `\`와 줄바꿈만 지운다. 공백을 끼우면 한 낱말이 둘이 된다
             continue
-        buffer += line
-        parts = buffer.split(None, 1)
-        buffer = ""
-        if not parts:
-            continue
-        name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
-        out.append((name, args, start, number))
-        if name in ("RUN", "COPY", "ADD"):
-            waiting = [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
+        waiting, buffer = _close(out, buffer + line, start, end), ""
+    if buffer:
+        _close(out, buffer, start, end)
     return out
+
+
+def _close(out: list[tuple[str, str, int, int]], logical: str, start: int, end: int) -> list[tuple[bool, str]]:
+    """이어 붙인 한 줄을 명령 목록에 넣고, 그 뒤에 와야 할 heredoc 끝 표시들을 돌려준다."""
+    parts = logical.split(None, 1)
+    if not parts:
+        return []
+    name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
+    out.append((name, args, start, end))
+    if name not in ("RUN", "COPY", "ADD"):
+        return []
+    return [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
 
 
 def _exec_form(args: str) -> list[str] | None:
@@ -567,7 +576,11 @@ def _decide_command(root: Path, run: _Run, scripts: dict[str, Any], package_text
 def detect_build(root: str | Path) -> dict[str, Any]:
     """서비스 루트의 빌드 도구와 빌드 명령을 판정한다. 루트가 허용 범위 안인지는 부르는 쪽이 확인해야 한다."""
     root = Path(root)
-    if not root.is_dir() or is_link_or_reparse_point(root.lstat()):
+    try:
+        usable = root.is_dir() and not is_link_or_reparse_point(root.lstat())
+    except OSError:                                         # 이름이 너무 긴 경로 등
+        usable = False
+    if not usable:
         return {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
     root = root.resolve()
     errors: list[dict[str, Any]] = []
