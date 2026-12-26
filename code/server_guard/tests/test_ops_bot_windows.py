@@ -139,6 +139,20 @@ def test_a_newer_commit_restarts_the_wait_and_going_back_to_an_older_one_is_new_
     assert report(client, watch, A).json() == {"status": "accepted"}        # 본 커밋으로 되돌아와도 접수한다(대기가 끝나면 서버가 지운다)
 
 
+def test_a_late_report_of_an_older_look_does_not_replace_a_newer_commit(client, ops):
+    watch = register(ops)
+    at = lambda minute: f"2026-12-26T10:{minute:02d}:00+09:00"
+    assert report(client, watch, C, at(12)).json() == {"status": "accepted"}
+    waiting = pending(ops, watch)
+    assert report(client, watch, B, at(0)).json() == {"status": "duplicate"}      # 먼저 본 B가 늦게 닿았다
+    assert pending(ops, watch) == waiting
+    assert report(client, watch, C, at(24)).json() == {"status": "duplicate"}     # 같은 커밋을 새로 봐도 대기는 그대로
+    assert pending(ops, watch) == waiting
+    assert report(client, watch, B, at(18)).json() == {"status": "duplicate"}     # 24분에 C를 본 뒤 닿은 18분의 관측
+    assert report(client, watch, B, at(36)).json() == {"status": "accepted"}      # 실제로 B로 돌아갔다
+    assert pending(ops, watch)["pending_sha"] == B
+
+
 def test_the_last_seen_commit_with_nothing_waiting_is_a_duplicate(client, ops):
     watch = register(ops)
     assert report(client, watch, A).json() == {"status": "duplicate"}
@@ -255,6 +269,13 @@ def test_replaced_confirmed_and_delivered_notices_leave_the_list(client, ops):
     assert len(now) == 1 and now[0]["notice_id"] != old
     assert delivery(client, now[0]["notice_id"]).status_code == 200
     assert notices(client) == []
+
+
+def test_a_private_repositorys_notice_stays_on_the_screen_and_never_reaches_the_bot(client, ops):
+    watch = register(ops, repo="owner/secret", public=False)
+    ops.apply_analysis(watch, B, port(9000))
+    assert notices(client) == []
+    assert [n["kind"] for n in ops.view("plan-1")["notices"]] == ["check_config"]
 
 
 def test_the_list_is_empty_without_notices(client, ops):

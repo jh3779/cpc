@@ -1,6 +1,8 @@
 """운영 변경 알림의 저장(`ops_watch`)과 API(`ops_watch_api`)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from server_guard import ops_watch as ow
@@ -14,8 +16,9 @@ def store(tmp_path):
     return ow.OpsWatchStore(tmp_path / "web.db")
 
 
-def register(store, plan="plan-1", result=None):
-    return store.register(plan_id=plan, user_id="u1", repo="owner/name", branch="main", baseline_sha=A, result=result or record())
+def register(store, plan="plan-1", result=None, public=False):
+    return store.register(plan_id=plan, user_id="u1", repo="owner/name", branch="main", baseline_sha=A, result=result or record(),
+                          public=public)
 
 
 def open_kinds(store, plan="plan-1"):
@@ -244,7 +247,7 @@ def test_a_late_delivery_report_leaves_a_confirmed_notice_and_a_still_present_ch
 
 
 def test_the_first_delivery_time_is_kept_when_the_same_report_comes_again(store):
-    watch = register(store)
+    watch = register(store, public=True)
     store.apply_analysis(watch, B, port(9000))
     notice = store.view("plan-1")["notices"][0]["notice_id"]
 
@@ -273,7 +276,7 @@ def test_a_file_made_before_the_bot_columns_gets_them_and_reopens_cleanly(tmp_pa
         db.execute("INSERT INTO ops_watches VALUES ('w0','p0','u','o/n','main',?,NULL,?,'{}',NULL,NULL,0)", (A, A))
     store = ow.OpsWatchStore(path)
     assert store.public_active() == []                                  # 예전 행은 공개로 등록된 적이 없어 봇에 나가지 않는다
-    assert store.report_head("w0", B) == "closed"
+    assert store.report_head("w0", B, datetime.now(timezone.utc)) == "closed"
     ow.OpsWatchStore(path)                                              # 두 번째로 열어도 그대로다
 
 
@@ -288,3 +291,20 @@ def test_the_view_tells_a_private_repository_from_one_that_can_no_longer_be_seen
     with store._connect() as db:
         db.execute("UPDATE ops_watches SET state='unreachable' WHERE watch_id=?", (gone,))
     assert shown("gone") == ("unreachable", True)
+
+
+def test_a_report_for_a_notice_replaced_before_the_confirm_does_not_bring_cleared_back(store):
+    """같은 커밋을 다시 분석해 비교 기준의 커밋 ID가 그대로여도, 「확인」 앞의 알림은 새 기준에 세지 않는다."""
+    watch = register(store)
+    for delivered_first in (True, False):
+        store.apply_analysis(watch, A, port(9000 if delivered_first else 9100))
+        old = store.view("plan-1")["notices"][0]["notice_id"]
+        if delivered_first:
+            store.mark_delivered(old)
+        store.apply_analysis(watch, A, port(9001 if delivered_first else 9101))      # 앞 알림이 대체된다
+        seen = store.view("plan-1")["watch"]
+        store.acknowledge(watch, seen["latest_sha"], seen["revision"])
+        store.mark_delivered(old)
+        assert open_kinds(store) == []
+        store.apply_analysis(watch, B, port(9001 if delivered_first else 9101))      # 새 기준과 같은 내용
+        assert open_kinds(store) == []

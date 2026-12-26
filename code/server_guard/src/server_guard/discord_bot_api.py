@@ -132,7 +132,7 @@ def bot_router(store: ResponseStore, authenticate: Callable[[str], BotPrincipal 
 
         @router.post("/repo-heads", dependencies=[Depends(require("repo_watch"))])
         def repo_heads(body: HeadReport) -> dict:
-            return {"status": ops.report_head(body.watch_id, body.head_sha)}
+            return {"status": ops.report_head(body.watch_id, body.head_sha, body.observed_at)}
 
         @router.post("/repo-checks", dependencies=[Depends(require("repo_watch"))])
         def repo_checks(body: CheckReport) -> dict:

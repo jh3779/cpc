@@ -105,9 +105,10 @@ class OpsWatchStore:
                 for table in ("ops_notices", "ops_history", "ops_watches"):
                     db.execute(f"DELETE FROM {table} WHERE watch_id=?", (old["watch_id"],))
             db.execute("INSERT INTO ops_watches (watch_id, plan_id, user_id, repo, branch, last_seen_sha, last_checked_at,"
-                       " baseline_sha, baseline_result, latest_sha, latest_result, revision, is_public)"
-                       " VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0,?)",
-                       (watch_id, plan_id, user_id, repo, branch, baseline_sha, None, baseline_sha, _slim(result), int(public)))
+                       " baseline_sha, baseline_result, latest_sha, latest_result, revision, state, is_public)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0,?,?)",
+                       (watch_id, plan_id, user_id, repo, branch, baseline_sha, None, baseline_sha, _slim(result),
+                        ACTIVE, int(public)))
         return watch_id
 
     def apply_analysis(self, watch_id: str, sha: str, result: Mapping[str, Any]) -> None:
@@ -145,9 +146,9 @@ class OpsWatchStore:
                            (watch_id, base, sha, now, changes))
 
     def _delivered(self, db: sqlite3.Connection, watch_id: str, base: str) -> bool:
-        """이 기준에서 `cleared`가 아닌 알림이 마지막 `cleared` 뒤에 전달된 적이 있는가."""
+        """이 기준에서 `cleared`가 아닌 알림이 마지막 `cleared` 뒤에 전달된 적이 있는가. 「확인」 앞의 알림은 세지 않는다."""
         row = db.execute("SELECT MAX(CASE WHEN kind!=? THEN delivered_at END) AS sent, MAX(CASE WHEN kind=? THEN created_at END) AS cleared"
-                         " FROM ops_notices WHERE watch_id=? AND baseline_sha=?", (CLEARED, CLEARED, watch_id, base)).fetchone()
+                         " FROM ops_notices WHERE watch_id=? AND baseline_sha=? AND status!='confirmed'", (CLEARED, CLEARED, watch_id, base)).fetchone()
         return row["sent"] is not None and (row["cleared"] is None or row["sent"] > row["cleared"])
 
     def mark_delivered(self, notice_id: str) -> None:
@@ -190,19 +191,26 @@ class OpsWatchStore:
                               " ORDER BY watch_id", (ACTIVE,)).fetchall()
         return [{k: row[k] for k in ("watch_id", "repo", "branch", "last_seen_sha")} for row in rows]
 
-    def report_head(self, watch_id: str, head_sha: str | None) -> str:
+    def report_head(self, watch_id: str, head_sha: str | None, observed_at: datetime) -> str:
         """봇이 본 새 커밋을 접수한다. `accepted`·`duplicate`·`closed`.
 
         접수만으로 `last_seen_sha`를 옮기지 않는다(분석이 끝난 뒤에 서버가 옮긴다). 대기 시작 시각은 서버 시계로 잰다.
+        커밋을 읽은 것도 확인에 성공한 것이라 `last_checked_at`을 관측 시각으로 옮기고, 그보다 먼저 본 보고가 늦게 닿으면
+        대기를 바꾸지 않고 `duplicate`로 답한다. 두 시계가 어긋나 새 보고가 걸러져도 봇이 다음 주기에 다시 보고한다.
         `head_sha`가 없으면 조회 오류 보고다: 대상이 열려 있는지만 알려 주고 상태는 바꾸지 않는다(서버의 재조회는 따로)."""
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT state, is_public, last_seen_sha, pending_sha FROM ops_watches WHERE watch_id=?", (watch_id,)).fetchone()
+            row = db.execute("SELECT state, is_public, last_seen_sha, pending_sha, last_checked_at FROM ops_watches WHERE watch_id=?",
+                             (watch_id,)).fetchone()
             if row is None or row["state"] != ACTIVE or not row["is_public"]:
                 return "closed"
             if head_sha is None:
                 return "accepted"
-            if head_sha == (row["pending_sha"] or row["last_seen_sha"]):               # 직전에 접수한 커밋과 같을 때만 중복
+            seen_at = min(observed_at.astimezone(timezone.utc), datetime.now(timezone.utc))
+            if row["last_checked_at"] is not None and seen_at < datetime.fromisoformat(row["last_checked_at"]):
+                return "duplicate"
+            db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (seen_at.isoformat(), watch_id))
+            if head_sha == (row["pending_sha"] or row["last_seen_sha"]):               # 직전에 접수한 커밋
                 return "duplicate"
             db.execute("UPDATE ops_watches SET pending_sha=?, pending_since=? WHERE watch_id=?", (head_sha, _now(), watch_id))
             return "accepted"
@@ -221,10 +229,12 @@ class OpsWatchStore:
                     db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (when.isoformat(), watch_id))
 
     def undelivered(self) -> list[dict[str, str]]:
-        """성공 보고가 없는 열린 알림. 대체되거나 확인으로 닫힌 알림은 넣지 않는다."""
+        """봇이 보낼 알림: 공개 저장소의, 성공 보고가 없는 열린 알림. 대체되거나 확인으로 닫힌 알림은 넣지 않는다.
+
+        비공개 저장소의 알림은 이름이 팀 채널에 나가지 않게 운영 화면에서만 보인다."""
         with closing(self._connect()) as db:
             rows = db.execute("SELECT n.notice_id, n.kind, w.repo, n.change_key, n.created_at FROM ops_notices n"
-                              " JOIN ops_watches w ON w.watch_id=n.watch_id WHERE n.status='open' AND n.delivered_at IS NULL"
+                              " JOIN ops_watches w ON w.watch_id=n.watch_id WHERE n.status='open' AND n.delivered_at IS NULL AND w.is_public=1"
                               " ORDER BY n.created_at, n.notice_id").fetchall()
         return [{k: row[k] for k in ("notice_id", "kind", "repo", "change_key", "created_at")} for row in rows]
 
@@ -240,7 +250,8 @@ class OpsWatchStore:
             if (watch["latest_sha"], watch["revision"]) != (seen_sha, seen_revision):
                 raise Conflict("changed")
             db.execute("UPDATE ops_watches SET baseline_sha=latest_sha, baseline_result=latest_result WHERE watch_id=?", (watch_id,))
-            db.execute("UPDATE ops_notices SET status='confirmed' WHERE watch_id=? AND status='open'", (watch_id,))
+            # 이미 대체된 알림도 닫는다. 같은 커밋을 다시 분석했으면 기준의 커밋 ID가 그대로라 ID만으로는 앞 기준의 알림을 가릴 수 없다.
+            db.execute("UPDATE ops_notices SET status='confirmed' WHERE watch_id=? AND status IN ('open', 'superseded')", (watch_id,))
 
     def respond(self, watch_id: str, notice_id: str, action: str, reason: str, user_id: str) -> None:
         reason = redact_secrets((reason or "").strip())[0][:MAX_REASON]
