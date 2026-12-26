@@ -6,7 +6,7 @@ analyze_stack(project_root) -> {"run_status", "fields": {"is_server", "language"
 - 언어: 시작 명령의 프로그램과 루트의 선언 파일로 정한다. 다른 런타임의 신호가 섞이면 네 필드를 모두 확정하지 않는다(`mixed_runtimes`).
   `tsconfig.json`이 있으면 javascript·typescript 후보다(`tsconfig_present`). 소스 파일이 없으면 확정하지 않는다.
 - 서버 여부: 서버를 띄우는 명령(`uvicorn`·`flask run`)이거나, 시작 명령이 가리키는 파일에 서버를 띄우는 코드가 있어야 확정한다.
-  웹 프레임워크를 가져오기만 하거나 의존성만 있으면 후보다. 서버가 아니라고 확정하지는 않는다.
+  `node dist/index.js`처럼 빌드 결과를 실행하면 `outDir`로 TypeScript 원본을 찾는다. 웹 프레임워크를 가져오기만 하거나 의존성만 있으면 후보다. 서버가 아니라고 확정하지는 않는다.
 - 프레임워크: 진입 파일이 가져오는 것, 없으면 실행 의존성 하나. 개발 의존성만 있거나 둘 이상이면 후보다.
 - 버전: 저장소가 선언한 값을 적힌 대로 낸다. 고정한 값과 그것을 받는 범위가 함께 있으면 고정한 값이고, 서로 어긋나면
   후보다. Docker 베이스 이미지 태그만 있으면 후보다
@@ -61,13 +61,16 @@ _PYTHON_PROGRAM = re.compile(r"python\d*(\.\d+)?")
 _NODE_FRAMEWORKS = {"express": "express", "fastify": "fastify", "koa": "koa", "hono": "hono", "@nestjs/core": "nestjs",
                     "@hapi/hapi": "hapi", "next": "next"}
 # 그 자체가 서버를 띄우는 명령: (프로그램이나 스크립트, 하위 명령) → 있어야 하는 프레임워크
-_SERVER_COMMANDS = {("flask", "run"): "flask", ("fastapi", "run"): "fastapi", ("manage.py", "runserver"): "django", ("next", "start"): "next"}
+_SERVER_COMMANDS = {("flask", "run"): "flask", ("fastapi", "run"): "fastapi", ("manage.py", "runserver"): "django", ("next", "start"): "next",
+                    ("streamlit", "run"): "streamlit"}
 _HTTP_MODULES = frozenset({"http", "https", "http2", "node:http", "node:https", "node:http2"})
 _JS_IMPORT = re.compile(r"""\b(?:require\s*\(\s*|from\s*|import\s*\(?\s*)["']([^"'\n]+)["']""")
+_OUT_DIR = re.compile(r'^(?:(?!//|/\*).)*?"outDir"\s*:\s*"(?:\./)?([A-Za-z0-9_.-]+)/?"', re.M)
+_PATH_KEEPING_BUILDS = re.compile(r"(?:^|&&\s*)(?:tsc|nest build)(?:\s|$)")
 _IMAGES = {"python": "python", "node": "node", "eclipse-temurin": "java", "amazoncorretto": "java", "openjdk": "java"}
 _IMAGE_VERSION = re.compile(r"\d+(?:\.\d+)*(?=$|[-_+])")
 _PLAIN_VERSION = re.compile(r"\d+(?:\.\d+)*")
-_CONSTRAINT = re.compile(r"(|=|==|>=|<=|>|<|\^|~|~=)v?(\d+(?:\.\d+)*)")
+_CONSTRAINT = re.compile(r"(|=|==|>=|<=|>|<|\^|~|~=)v?(\d+(?:\.\d+)*)(?:\.[xX*])*")
 _PIN = re.compile(r"\d[0-9A-Za-z.+-]*|lts/[a-z*]+")
 _GRADLE_VERSION = re.compile(r"JavaLanguageVersion\.of\(\s*[\"']?(\d+)|"
                              r"\b(?:source|target)Compatibility\s*=?\s*(?:JavaVersion\.VERSION_)?[\"']?(\d+(?:[._]\d+)?)")
@@ -300,7 +303,7 @@ def _python_dependencies(files: _Files) -> Found:
     found: Found = {}
 
     def add(spec: Any, path: str, line: int) -> None:
-        name = package_name(spec) if isinstance(spec, str) else None
+        name = package_name(spec.split("@", 1)[0]) if isinstance(spec, str) else None          # `flask@git+https://…`
         if name:
             _add(found, re.sub(r"[-_.]+", "-", name), evidence(path, line))
 
@@ -310,7 +313,9 @@ def _python_dependencies(files: _Files) -> Found:
     listed = _table(pyproject, "project").get("dependencies")
     for spec in listed if isinstance(listed, list) else []:
         add(spec, "pyproject.toml", _toml_line(text, "project", (package_name(spec) if isinstance(spec, str) else "") or "-"))
-    for key in _table(pyproject, "tool", "poetry", "dependencies"):
+    for key, wanted in _table(pyproject, "tool", "poetry", "dependencies").items():
+        if isinstance(wanted, dict) and wanted.get("optional") is True:
+            continue
         add(key, "pyproject.toml", _toml_line(text, "tool.poetry.dependencies", key))
     for key in _table(files.toml("Pipfile"), "packages"):
         add(key, "Pipfile", _toml_line(files.text("Pipfile") or "", "packages", key))
@@ -408,8 +413,31 @@ def _entries(entry: dict[str, Any]) -> tuple[list[tuple[str, bool, Proof]], bool
     return out, entry["status"] == "confirmed" or entry["reason"] in ("container_path_unverified", "execution_condition_not_selected")
 
 
-def _python_serve_line(text: str) -> int | None:
-    """서버를 띄우는 호출(`app.run()`·`uvicorn.run()`·`web.run_app()`·`….serve_forever()`)의 줄. 가져오기만 한 것은 아니다."""
+def _built_from(files: _Files, argv: list[str]) -> tuple[str, Proof] | None:
+    """`node dist/index.js`가 가리키는 TypeScript 원본과 근거 줄. 경로를 바꾸지 않는 컴파일러(`tsc`·`nest build`)가 `tsconfig.json`의
+    `outDir`에 만든 파일이고, 원본이 하나로 정해질 때만 돌려준다."""
+    program = program_argv(argv)
+    build = _table(files.json("package.json"), "scripts").get("build")
+    config = files.text("tsconfig.json") or ""
+    folder = _OUT_DIR.search(config)
+    if (folder is None or not isinstance(build, str) or _PATH_KEEPING_BUILDS.search(build) is None
+            or len(program) < 2 or program[0].rsplit("/", 1)[-1] not in ("node", "nodejs")):
+        return None
+    match = re.search(rf"(?:^|/){re.escape(folder.group(1))}/(.+)$", program[1])
+    if match is None or ".." in match.group(1):
+        return None
+    stem = re.sub(r"\.js$", "", match.group(1))
+    found = [path for path in dict.fromkeys((f"src/{stem}.ts", f"{stem}.ts")) if (files.root / path).is_file()]
+    if len(found) != 1:
+        return None
+    return found[0], [evidence("package.json", _json_line(files.text("package.json") or "", ["scripts", "build"])),
+                      evidence("tsconfig.json", config.count("\n", 0, folder.start(1)) + 1)]
+
+
+def _python_serve_line(text: str, web: bool) -> int | None:
+    """서버를 띄우는 호출(`app.run()`·`uvicorn.run()`·`web.run_app()`·`….serve_forever()`)의 줄. 가져오기만 한 것은 아니다.
+
+    `app.run()`은 웹 프레임워크가 있을 때만 센다(`web`). 터미널·데스크톱 화면 앱도 같은 이름을 쓴다."""
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
@@ -420,7 +448,7 @@ def _python_serve_line(text: str) -> int | None:
             continue
         owner, name = node.func.value, node.func.attr
         owned = owner.id if isinstance(owner, ast.Name) else owner.attr if isinstance(owner, ast.Attribute) else ""
-        if (name in ("serve_forever", "run_app", "run_simple") or name in ("run", "listen") and owned.lower().endswith("app")
+        if (name in ("serve_forever", "run_app", "run_simple") or web and name in ("run", "listen") and owned.lower().endswith("app")
                 or (owned, name) in (("uvicorn", "run"), ("waitress", "serve"), ("socketio", "run"))):
             lines.append(node.lineno)
     return min(lines, default=None)
@@ -444,7 +472,7 @@ def _server_line(files: _Files, runtime: str | None, path: str, *, started: bool
     직접 실행하는 Python 파일은 서버를 띄우는 호출이 있어야 한다. 시작 명령을 모를 때는 D-132와 같이 웹 프레임워크를 가져오는지만 본다."""
     text = files.text(path) or ""
     if runtime == "python" and started:
-        line = _python_serve_line(text)
+        line = _python_serve_line(text, web)
         return evidence(path, line) if line else None
     if runtime == "python":
         line = next((line for module, line in _python_imports(text) if module.split(".", 1)[0] in PY_WEB_MODULES
@@ -608,13 +636,20 @@ def _settled(declared: Found) -> Found:
     return {pins[0]: [item for proof in declared.values() for item in proof]}
 
 
+def _runs_on(runtime: str, declared: str, image: str) -> bool | None:
+    """Docker 이미지의 버전에서 선언한 버전을 쓸 수 있는지. Java는 더 높은 버전이 낮은 버전의 코드를 실행한다(`1.8`은 8이다)."""
+    if runtime == "java" and _PLAIN_VERSION.fullmatch(declared):
+        return int(declared.removeprefix("1.").split(".")[0]) <= int(image.removeprefix("1.").split(".")[0])
+    return _allows(declared, image)
+
+
 def _version_field(files: _Files, runtime: str) -> dict[str, Any]:
     declared, odd = _declared_versions(files, runtime)
     image = _image_version(files, runtime)
     if not declared and not odd:
         return _candidates(image, "docker_base_image") if image else field("unknown", reason="not_declared")
     declared = _settled(declared)
-    if any(_allows(value, tag) is False for value in declared for tag in image):
+    if any(_runs_on(runtime, value, tag) is False for value in declared for tag in image):
         return _candidates({**image, **declared}, "conflicting_evidence")
     if odd:
         return _candidates(declared, "unsupported_version_format") if declared else field("unknown", reason="unsupported_version_format")
@@ -647,6 +682,10 @@ def analyze_stack(project_root: str | Path) -> dict[str, Any]:
 
     entries, complete = _entries(entry_port["fields"]["entry"])
     static = None
+    built = [_built_from(files, argv) for argv, _, _ in runtime.commands] if runtime.name == "node" and not entries else []
+    if built and None not in built:
+        entries = [(source, False, [*proof, *lines]) for (source, lines), (_, _, proof) in zip(built, runtime.commands)]
+        complete = True
     if not entries:
         profile = analyze_rules(root, read_pep621=True)          # 시작 명령을 모를 때만 흔한 진입 파일 이름으로 찾는다
         if profile.kind == "web_app" and profile.runtime == runtime.name:

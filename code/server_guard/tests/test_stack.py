@@ -199,6 +199,48 @@ def test_using_a_web_framework_is_not_serving(tmp_path, files):
     _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [True], "server_code_unverified")
 
 
+def test_a_screen_app_is_not_a_web_server(tmp_path):
+    files = {"requirements.txt": "textual\n", "app.py": "from textual.app import App\napp = App()\napp.run()\n", **_docker("python", "app.py")}
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "unknown", [], "no_server_evidence")
+
+
+TS_CONFIG = '{\n  // 설정\n  "compilerOptions": {\n    "outDir": "./dist"\n  }\n}\n'
+TS_SERVER = 'import express from "express";\nexpress().listen(1);\n'
+
+
+def _typescript(start="node dist/index.js", build="tsc", **files):
+    return {"package.json": json.dumps({"scripts": {"build": build, "start": start}, "dependencies": {"express": "^4"}}, indent=2) + "\n",
+            "tsconfig.json": TS_CONFIG, "src/index.ts": TS_SERVER, **files}
+
+
+@pytest.mark.parametrize("files", [
+    _typescript(), _typescript("node dist/index"), _typescript(build="rimraf dist && tsc -p ."), _typescript(build="nest build"),
+    _typescript("node dist/src/index.js"),
+])
+def test_a_compiled_entry_is_traced_to_its_typescript_source(tmp_path, files):
+    item = _stack(tmp_path, files)["fields"]["is_server"]
+    _check(item, "confirmed", True)
+    assert [(e["path"], e["line_start"]) for e in item["evidence"]] == [("package.json", 4), ("package.json", 3), ("tsconfig.json", 4), ("src/index.ts", 2)]
+
+
+def test_the_output_folder_is_read_from_a_one_line_config(tmp_path):
+    files = _typescript(**{"tsconfig.json": '{"compilerOptions": {"strict": true, "outDir": "dist"}}\n'})
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "confirmed", True)
+
+
+@pytest.mark.parametrize("files", [
+    _typescript(build="webpack"),                                  # 경로가 그대로라는 보장이 없다
+    _typescript("node build/index.js"),                            # `outDir`이 아니다
+    _typescript("node dist/other.js"),
+    _typescript("node dist/../index.js"),
+    _typescript(**{"index.ts": TS_SERVER}),                        # 원본이 둘이다
+    _typescript(**{"src/index.ts": "console.log(1);\n"}),
+    _typescript(**{"tsconfig.json": '{\n  // "outDir": "dist"\n}\n'}),
+])
+def test_an_unclear_compiled_entry_stays_a_candidate(tmp_path, files):
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
 def test_django_runserver_is_a_server(tmp_path):
     files = {"requirements.txt": "django\n", "manage.py": "from django.core.management import x\n", **_docker("python", "manage.py", "runserver")}
     _check(_stack(tmp_path, files)["fields"]["is_server"], "confirmed", True)
@@ -260,6 +302,12 @@ def test_python_dependencies_are_read_from_each_file(tmp_path, name, text):
     _check(item, "confirmed", "fastapi")
     (line,) = item["evidence"]
     assert "fastapi" in text.split("\n")[line["line_start"] - 1].lower() and "description" not in text.split("\n")[line["line_start"] - 1]
+
+
+@pytest.mark.parametrize("name, text", [("requirements.txt", "flask@git+https://example.com/flask\n"),
+                                        ("pyproject.toml", '[tool.poetry.dependencies]\nfastapi = {version = "*", optional = true}\nflask = "*"\n')])
+def test_url_and_optional_dependencies(tmp_path, name, text):
+    _check(_stack(tmp_path, {name: text, "a.py": ""})["fields"]["framework"], "confirmed", "flask")
 
 
 def test_the_entry_file_decides_between_two_dependencies(tmp_path):
@@ -326,6 +374,15 @@ def test_a_docker_tag_alone_is_a_candidate(tmp_path, first, tag):
     _check(item, "candidate" if tag else "unknown", tag or [], "docker_base_image" if tag else "not_declared")
 
 
+@pytest.mark.parametrize("declared, image, status, value", [
+    ("17", "21-jre", "confirmed", "17"), ("1.8", "8-jre", "confirmed", "1.8"), ("17", "17.0.2_8-jre", "confirmed", "17"),
+    ("21", "17-jre", "candidate", ["17", "21"]),                  # 낮은 버전에서는 실행되지 않는다
+])
+def test_a_newer_java_image_runs_older_code(tmp_path, declared, image, status, value):
+    files = {"build.gradle": f"sourceCompatibility = '{declared}'\n", "A.java": "", "Dockerfile": f"FROM eclipse-temurin:{image}\n"}
+    _check(_stack(tmp_path, files)["fields"]["version"], status, value, None if status == "confirmed" else "conflicting_evidence")
+
+
 def test_the_final_stage_decides_the_docker_tag(tmp_path):
     text = 'FROM node:20 AS web\nFROM python:3.11 AS base\nFROM python:3.9 AS other\nFROM base\nCOPY . .\nCMD ["uvicorn", "main:app"]\n'
     item = _stack(tmp_path, _python(Dockerfile=text))["fields"]["version"]
@@ -359,7 +416,7 @@ def test_a_pin_is_kept_when_the_range_allows_it(tmp_path, pin, wanted, agreed):
         _check(item, "candidate", [pin, wanted], "conflicting_evidence")
 
 
-@pytest.mark.parametrize("wanted, agreed", [("^20", True), (">=18 <21", True), ("^18 || ^20", True), ("~20.1", False), ("^22", False), ("^18 || ^22", False)])
+@pytest.mark.parametrize("wanted, agreed", [("^20", True), (">=18 <21", True), ("^18 || ^20", True), ("20.x", True), ("20.*", True), ("18.x", False), ("~20.1", False), ("^22", False), ("^18 || ^22", False)])
 def test_node_ranges(tmp_path, wanted, agreed):
     files = {"package.json": _package(engines={"node": wanted}), "server.js": SERVER_JS, ".nvmrc": "20.11\n"}
     _check(_stack(tmp_path, files)["fields"]["version"], *(("confirmed", "20.11") if agreed else ("candidate", ["20.11", wanted], "conflicting_evidence")))
