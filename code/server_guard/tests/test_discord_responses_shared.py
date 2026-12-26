@@ -1,4 +1,4 @@
-"""`SharedResponseStore`: 전달 보고·생존 기록·담당·버튼과 누름. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
+"""`SharedResponseStore`: 전달 보고·생존 기록·담당·버튼과 누름·무응답 근거. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -6,7 +6,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from server_guard.discord_delivery_shared import SharedDeliveryStore
-from server_guard.discord_notifications import Destination, ExpiryNotice, resource_ref
+from server_guard.discord_notifications import (
+    DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref,
+)
 from server_guard.discord_responses import LinkedAccount
 from server_guard.discord_responses_shared import SharedResponseStore, resource_number
 from server_guard.permit import PermitState
@@ -272,3 +274,90 @@ def test_extend_counts_from_the_later_of_now_and_the_expiry(seeded, current, exp
         tx.execute("UPDATE resources SET expires_at = ? WHERE resource_no = ?", (current, number))
     assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
     assert _state(seeded, number)[0] == expires
+
+
+# ---------- 무응답 근거와 팀 채널 재알림 ----------
+APPROVERS, TEAM = Destination("133456789012345678"), Destination("143456789012345678")
+EXPIRES = NOW - timedelta(hours=1)      # 만료 당일. 알림은 NOW에 전달된다
+
+
+def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0):
+    number = _resource(database)
+    with database.transaction() as tx:
+        tx.execute("UPDATE resources SET responsible_github_id = 1, expires_at = ? WHERE resource_no = ?",
+                   (EXPIRES.isoformat(), number))
+    notice = ExpiryNotice("due-1", resource_ref(number), "expiry_day", EXPIRES.date(), 1, "만료", "https://example.com")
+    store = SharedDeliveryStore(database)
+    minute = timedelta(minutes=1)
+    claim = store.claim(notice, destination, NOW, minute, minute, resource_no=number, response_gen=response_gen)
+    if sent:
+        store.finish(notice, destination, claim.token, DeliveryState.DELIVERED, NOW, message_id=MESSAGE, sent_at=NOW)
+    return number, notice
+
+
+def _basis(database, number, at=NOW, seq=1, generation=0):
+    return SharedResponseStore(database, now=lambda: at).unattended_basis(
+        resource_ref(number), seq, generation, approver_channel=APPROVERS)
+
+
+def test_the_deadline_is_the_later_of_expiry_plus_72h_and_delivery_plus_48h(seeded):
+    number, _ = _expiring(seeded)
+    basis = _basis(seeded, number)
+    assert (basis.alert_id, basis.deadline) == ("due-1", EXPIRES + timedelta(hours=72))
+    for at, ready in ((basis.deadline - timedelta(seconds=1), False), (basis.deadline, True)):
+        store = SharedResponseStore(seeded, now=lambda: at)
+        assert store.deletion_ready(resource_ref(number), 1, 0, approver_channel=APPROVERS) is ready
+
+
+@pytest.mark.parametrize("options", [
+    {"sent": False}, {"destination": TEAM}, {"response_gen": None},
+    {"destination": Destination("133456789012345678", APPROVER, is_dm=True)},
+])
+def test_without_a_delivered_approver_channel_notice_there_is_no_basis(seeded, options):
+    number, _ = _expiring(seeded, **options)
+    assert _basis(seeded, number) is None
+
+
+def test_a_changed_owner_or_generation_leaves_no_basis(seeded):
+    number, _ = _expiring(seeded)
+    assert _basis(seeded, number, generation=1) is None
+    _store(seeded).change_owner(resource_ref(number), "2", 1)
+    assert _basis(seeded, number) is None
+    assert _basis(seeded, number, seq=2) is None          # 새 담당에게는 안내를 다시 보내야 한다
+
+
+@pytest.mark.parametrize("presser,blocked", [(APPROVER, True), (MEMBER, False)])
+def test_only_an_approvers_stop_removes_the_basis(seeded, presser, blocked):
+    number, notice = _expiring(seeded)
+    button = _presser(seeded).issue_button(notice.notice_id, "stop", expires=NOW + timedelta(days=1))
+    assert _presser(seeded).press(button, presser, _click()).status == "applied"
+    assert (_basis(seeded, number) is None) is blocked
+
+
+class _Channel:
+    post_timeout = timedelta(seconds=1)
+
+    def __init__(self):
+        self.calls = []
+
+    def request(self, method, path, *, body=None, query=None):
+        self.calls.append((path, body["content"]))
+        return 201, {"id": OTHER}
+
+
+@pytest.mark.parametrize("hours,sends", [(23, 0), (24, 1)])
+def test_the_team_reminder_goes_out_once_after_24_hours(seeded, hours, sends):
+    number, notice = _expiring(seeded)
+    at = NOW + timedelta(hours=hours)
+    channel = _Channel()
+    delivery = NotificationDelivery(
+        SharedDeliveryStore(seeded), channel, lambda *_: None, lambda _: True, lambda: at,
+        lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2), retry_delay=timedelta(seconds=1))
+    store = SharedResponseStore(seeded, now=lambda: at)
+    for _ in range(2):
+        store.deliver_team_reminder(notice, 0, approver_channel=APPROVERS, team_channel=TEAM, delivery=delivery)
+    assert len(channel.calls) == sends
+    if sends:
+        path, content = channel.calls[0]
+        assert path == f"/channels/{TEAM.channel_id}/messages" and "자동 삭제 마감:" in content
+        assert _basis(seeded, number, at=at).alert_id == "due-1"      # 재알림은 근거를 바꾸지 않는다

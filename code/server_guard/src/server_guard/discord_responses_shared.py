@@ -1,7 +1,10 @@
 """만료 응답 저장소의 공용 DB판(봇 설계 5-2절, ERD 9-2~9-6절). `discord_responses.ResponseStore`를 옮기는 중이다.
 
 - 자원은 `resources`에 등록한 번호로 가리킨다(`resource:<resource_no>`). 계정은 GitHub 번호를 적은 글자다.
-- 여기까지: 전달 보고, 봇 생존 기록, 담당 조회·변경, 버튼 발급과 누름. 무응답 삭제의 근거는 다음 단계다.
+- 여기까지: 전달 보고, 봇 생존 기록, 담당 조회·변경, 버튼 발급과 누름, 무응답 삭제의 근거와 팀 채널 재알림.
+  실행 확정·삭제 시작·예약·복구는 삭제 실행을 옮길 때 한다.
+- 무응답의 근거는 승인자 채널에 전달된 만료 당일 알림(`expiry_day`)이다. 그 알림의 `day`는 보낸 날이 아니라
+  자원의 만료일이다(담당이 바뀌어 다시 보낸 안내도 같다).
 - 버튼은 알림에 묶는다(`bot_buttons.alert_id`). 누를 수 있는지는 누를 때 확인한다(5-2절) — 그 자원의 팀원이어야 하고,
   연장·유지는 승인자만이다. 선택은 `extend:<1~30>`·`keep`·`stop`으로 적는다.
 - 실행 확정·삭제 시작·예약은 허가 표의 저장소 위에서 따로 만든다. 여기서는 허가 표를 읽기만 한다.
@@ -13,11 +16,14 @@ import json
 import re
 import secrets
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from typing import NamedTuple
 
 from .db import Database, Duplicate
 from .discord_delivery_shared import timestamp
-from .discord_notifications import resource_ref
+from .discord_notifications import (
+    DeliveryRecord, DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref,
+)
 from .discord_responses import LinkedAccount, ResponseResult
 from .permit import PermitState
 
@@ -33,6 +39,15 @@ def resource_number(reference: str) -> int | None:
     """`resource:<번호>`의 번호. 그 모양이 아니면 None."""
     match = _RESOURCE.fullmatch(reference) if isinstance(reference, str) else None
     return int(match[1]) if match else None
+
+
+class UnattendedBasis(NamedTuple):
+    """응답이 없으면 지울 수 있게 되는 근거. `alert_id`는 허가에 적을 만료 알림이다."""
+
+    alert_id: str
+    expiry_day: date
+    sent_at: datetime
+    deadline: datetime
 
 
 class SharedResponseStore:
@@ -156,6 +171,86 @@ class SharedResponseStore:
                        (expires, generation + 1, number))
             record(applied=True)
             return ResponseResult("applied", reference, generation + 1)
+
+    def unattended_basis(
+        self, resource_id: str, creator_seq: int, generation: int, *, approver_channel: Destination,
+    ) -> UnattendedBasis | None:
+        """무응답 삭제의 근거. 근거가 없거나 응답·승인이 있으면 None이다. 마감이 지났는지는 `deletion_ready`가 본다."""
+        number = resource_number(resource_id)
+        if number is None or approver_channel.is_dm:
+            return None
+        with self.database.transaction() as tx:
+            return self._basis(tx, number, creator_seq, generation, approver_channel, self.now())
+
+    def deletion_ready(
+        self, resource_id: str, creator_seq: int, generation: int, *, approver_channel: Destination,
+    ) -> bool:
+        basis = self.unattended_basis(resource_id, creator_seq, generation, approver_channel=approver_channel)
+        return basis is not None and self.now() >= basis.deadline
+
+    def _basis(self, tx, number: int, creator_seq: int, generation: int, approver_channel: Destination,
+               now: datetime) -> UnattendedBasis | None:
+        """한 트랜잭션 안에서 근거를 읽는다. 자원 행을 잠그므로 누름·담당 변경과 차례로 처리된다."""
+        row = tx.one("SELECT * FROM resources WHERE resource_no = ?" + tx.for_update, (number,))
+        if (row is None or row["responsibility_seq"] != creator_seq or row["response_gen"] != generation
+                or row["responsible_github_id"] is None or row["expires_at"] is None):
+            return None                               # 담당 기록이 없는 자원은 자동 삭제 대상이 아니다
+        if tx.all("SELECT response_id FROM responses WHERE resource_no = ? AND responsibility_seq = ? "
+                  "AND blocks_auto_delete = 1", (number, creator_seq)):
+            return None
+        if self._delete_approved(tx, number, now):    # 사람이 승인한 삭제는 무응답이 아니다
+            return None
+        expired_at = datetime.fromisoformat(row["expires_at"])
+        expiry_day = expired_at.astimezone(now.tzinfo).date()
+        # 응답 세대 등이 빈 기록(옮긴 기록)은 아래 조건에서 빠진다
+        evidence = tx.all(
+            "SELECT alert_id, alert_key, sent_at, message_id FROM bot_deliveries WHERE resource_no = ? "
+            "AND creator_seq = ? AND response_gen = ? AND kind = 'expiry_day' AND expires_on = ? "
+            "AND channel_id = ? AND state = ?",
+            (number, creator_seq, generation, expiry_day.isoformat(), approver_channel.channel_id,
+             DeliveryState.DELIVERED))
+        for found in evidence:
+            if not found["message_id"] or not found["sent_at"]:
+                continue
+            if json.loads(found["alert_key"])[-1] != approver_channel.key:
+                continue
+            sent_at = datetime.fromisoformat(found["sent_at"])
+            if sent_at > now:
+                continue
+            deadline = max(expired_at + timedelta(hours=72), sent_at + timedelta(hours=48))
+            return UnattendedBasis(found["alert_id"], expiry_day, sent_at, deadline)
+        return None
+
+    def deliver_team_reminder(
+        self, due_notice: ExpiryNotice, generation: int, *, approver_channel: Destination,
+        team_channel: Destination, delivery: NotificationDelivery, schedule_review: bool = False,
+    ) -> DeliveryRecord | None:
+        """당일 알림이 전달되고 24시간 동안 응답이 없으면 팀 채널에도 알린다. 다시 불러도 알림 키가 같다."""
+        if (approver_channel.is_dm or team_channel.is_dm or approver_channel.key == team_channel.key
+                or getattr(delivery.store, "database", None) is not self.database):
+            raise ValueError("a shared ledger and two distinct channels are required")
+        basis = self.unattended_basis(due_notice.resource_id, due_notice.creator_seq, generation,
+                                      approver_channel=approver_channel)
+        if (basis is None or basis.alert_id != due_notice.notice_id
+                or self.now() < basis.sent_at + timedelta(hours=24)):
+            return None
+        deadline = basis.deadline.astimezone(self.now().tzinfo).isoformat(timespec="seconds")
+        reminder = ExpiryNotice(
+            notice_id=f"{due_notice.notice_id}-team-reminder",
+            resource_id=due_notice.resource_id,
+            kind="expiry_team_reminder",
+            day=basis.expiry_day,
+            creator_seq=due_notice.creator_seq,
+            text=f"{due_notice.text}\n자동 삭제 마감: {deadline}",
+            dashboard_url=due_notice.dashboard_url,
+            creator_discord_id=due_notice.creator_discord_id,     # 팀 채널 재알림도 만든 사람을 부른다(D-120 ③)
+        )
+        # 전송에 성공했는데 기록 조회가 늦을 수 있어, 못 찾아도 다시 보내지 않는다
+        return delivery.deliver(
+            reminder, team_channel, retry_on_history_miss=False,
+            review_deadline=basis.deadline if schedule_review else None,
+            resource_no=resource_number(due_notice.resource_id), response_gen=generation,
+        )
 
     @staticmethod
     def _delete_approved(tx, number: int, now: datetime) -> bool:
