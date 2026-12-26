@@ -38,7 +38,8 @@ _LOCAL_PATH = re.compile(
 # (`apps/home/vite.config.ts`). 상대 경로는 맨 앞이나 공백·따옴표·`=` 바로 뒤에서 이름 글자로 시작해 거기까지 이어진 것만 인정한다.
 # `-I/home/…`, `"-I/home/…"`, `$P/Users/…`, `x@/home/…`는 그렇게 시작하지 않으므로 전처럼 막는다.
 _HOME_LIKE = re.compile(r"(?=/(?:Users|home|root|private|var/folders)/)")
-_RELATIVE_HEAD = re.compile(r"(?:^|[\s\"'=])[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)*$")
+# 폴더 이름은 `@`로 시작할 수 있다(npm 범위 이름 `packages/@workspace/home`). 이름 중간·끝의 `@`와 `@`뿐인 이름은 아니다(`x@/Users/…`).
+_RELATIVE_HEAD = re.compile(r"(?:^|[\s\"'=])@?[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:/@?[A-Za-z0-9_.-]+)*$")
 _MAX_ITEMS = 100
 _TASK_NAME = re.compile(r":?[A-Za-z0-9_][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)*")
 _BARE_FLAG = re.compile(r"--(?:[A-Za-z][A-Za-z-]*)?")          # 값을 품지 않는 긴 옵션과 `--`

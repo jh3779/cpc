@@ -89,6 +89,37 @@ def test_an_ordinary_build_command_is_kept(tmp_path, value):
     assert result["fields"]["build_command"]["value"] == value
 
 
+_SCOPED = ["packages/@workspace/home/build.js", "./packages/@workspace/home/build.js", "@workspace/home/build.js",
+           "node_modules/@scope/private/cli.js", "apps/@a/@b/root/x.js", "../@shared/home/build.js", "packages/@my-org.web/Users/x.js"]
+
+
+@pytest.mark.parametrize("path", _SCOPED)
+@pytest.mark.parametrize("around", ["node {p}", 'node "{p}"', "node '{p}'", "tool --config={p}", "OUT={p} tool build"])
+def test_a_relative_path_under_a_scoped_folder_is_not_a_local_path(tmp_path, around, path):
+    """`packages/@workspace/home/…`처럼 `@`로 시작하는 폴더 이름(npm 범위 이름)도 상대 경로의 한 마디다. 값과 근거를 모두 남긴다."""
+    value, proof = around.format(p=path), [{"path": path.removeprefix("./").removeprefix("../"), "line_start": 3, "line_end": 3}]
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value, proof)))
+    assert result["fields"]["build_command"] == field("confirmed", value, proof) and result["run_status"] == "success"
+
+
+@pytest.mark.parametrize("value", [
+    "tool x@/Users/someone/y", "tool a/x@/Users/someone/y", "tool a/@/Users/someone/y", "tool @/Users/someone/y", "tool @/home/someone/y",
+    "tool a@b/home/someone/y", "tool a/b@c/home/someone/y", "tool @@x/home/someone/y", "tool a/@x@/home/someone/y", "tool x@@y/root/someone",
+    'tool "x@/private/someone/y"', "OUT=x@/var/folders/someone/y tool", "scp someone@host:/home/someone/y .", "tool -I@x/home/someone/y",
+])
+def test_an_at_sign_anywhere_but_the_start_of_a_folder_name_does_not_make_a_path_relative(tmp_path, value):
+    """`@`를 폴더 이름 맨 앞 한 글자로만 인정한다. `x@/Users/…`·`@/Users/…`는 전처럼 막는다."""
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
+    assert "someone" not in str(result) and result["fields"]["build_command"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("path", ["x@/home/someone/Dockerfile", "a/x@/home/someone/Dockerfile", "@/home/someone/Dockerfile", "a/@/Users/someone/Dockerfile"])
+def test_an_evidence_path_with_a_stray_at_sign_is_still_dropped(tmp_path, path):
+    item = field("confirmed", "npm run build", [{"path": path, "line_start": 1, "line_end": 1}])
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=item))
+    assert "someone" not in str(result) and result["fields"]["build_command"]["evidence"] == []
+
+
 @pytest.mark.parametrize("value", [
     "vite build --config apps/home/vite.config.ts", "vite build --config=apps/home/vite.config.ts",
     "tsc -p services/root/tsconfig.json", "npm --prefix packages/private/web run build",
@@ -274,11 +305,14 @@ _ABSOLUTE = ["/home/someone/x", "/Users/someone/x", "/root/someone", "/private/s
 _AROUND = ["{p}", "tool {p}", 'tool "{p}"', "tool '{p}'", "tool --o={p}", "tool --o {p}", "tool -I{p}", 'tool "-I{p}"',
            "tool '-I{p}'", "X=-I{p} tool", "tool --long-opt{p}", 'tool "--long-opt{p}"', "tool x@{p}", "tool {{{p}}}", "tool [{p}]",
            "tool $P{p}", "tool ${{P}}{p}", "tool a,{p}", "tool a:{p}", "tool ({p})", "tool <{p}", "tool x+{p}", "tool `{p}`",
-           "tool x{p}", "tool x-y{p}", "tool x.y{p}", "tool x_y{p}", "tool 9{p}", "tool --a=b{p}", "tool 'a b'{p}", "tool #{p}", "tool %{p}"]
+           "tool x{p}", "tool x-y{p}", "tool x.y{p}", "tool x_y{p}", "tool 9{p}", "tool --a=b{p}", "tool 'a b'{p}", "tool #{p}", "tool %{p}",
+           "tool @x{p}", "tool a/@x{p}", "tool --a=@x{p}", "tool @{p}", "tool a/@{p}", "tool a/x@{p}", "tool a@b{p}", "tool @@x{p}", "tool -I@x{p}"]
 
 
 # 좁혀서 새로 통과하는 것은 이것뿐이다: 이름 글자 바로 뒤에 붙어 상대 경로의 한 마디가 되는 사용자·시스템 폴더(`x/home/…`).
-_NOW_RELATIVE = dict.fromkeys(("tool x{p}", "tool x-y{p}", "tool x.y{p}", "tool x_y{p}", "tool 9{p}", "tool --a=b{p}"), _ABSOLUTE[:5])
+# 폴더 이름은 `@`로 시작할 수 있다(`@x/home/…`, `a/@x/home/…`). `@`만 있거나 이름 중간·끝에 있으면 아니다.
+_NOW_RELATIVE = dict.fromkeys(("tool x{p}", "tool x-y{p}", "tool x.y{p}", "tool x_y{p}", "tool 9{p}", "tool --a=b{p}",
+                               "tool @x{p}", "tool a/@x{p}", "tool --a=@x{p}"), _ABSOLUTE[:5])
 
 
 @pytest.mark.parametrize("around", _AROUND)
