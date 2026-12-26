@@ -74,9 +74,19 @@ def test_schema_has_every_table_and_refuses_a_used_database(db):
                           "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")
         else:
             rows = tx.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'sqlite_sequence'")
-    assert len(rows) == 39
+    assert len(rows) == 40
     with pytest.raises(RuntimeError):
         db.initialize_schema()
+
+
+def test_one_discord_press_is_written_once_but_dashboard_answers_are_not_limited(db):
+    with db.transaction() as tx:
+        tx.insert("responses", channel="discord", interaction_id="1318800000000000001")
+        for _ in range(2):                               # 대시보드 응답에는 누름 ID가 없다
+            tx.insert("responses", channel="dashboard")
+    with pytest.raises(Duplicate):
+        with db.transaction() as tx:
+            tx.insert("responses", channel="discord", interaction_id="1318800000000000001")
 
 
 def test_commit_and_rollback(db):

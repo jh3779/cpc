@@ -1,4 +1,4 @@
-// CPC 공용 DB ERD — 표 39개, 외래 키 67개 (설계 단계, 구현 전)
+// CPC 공용 DB ERD — 표 40개, 외래 키 67개 (설계 단계, 구현 전)
 // D-128의 27개 표, D-139·D-141 추가분에 D-144(코드와 ERD 정합)·D-145(팀별 첫 연결 대기)를 반영했습니다. 팀 합의 미확인.
 // 새 표·칸의 이름은 DDL에서 바뀔 수 있습니다. 승인·허가·삭제 요청 표는 소유자 리뷰 뒤 확정합니다(D-131 ⑥).
 // 시각은 UTC ISO 8601 글자로 적었고 MySQL 자료형은 DDL에서 정합니다.
@@ -369,6 +369,14 @@ Table bot_deliveries {
   escalated_at text [note: '사람에게 넘긴 시각']
 }
 
+Table bot_delivery_reports {
+  report_id text [pk]
+  notice_id text [not null, note: 'bot_deliveries.alert_id 또는 ops_notices.notice_id. 봇이 보낸 값 그대로라 외래 키 없음']
+  channel_id text [not null]
+  message_id text [not null, note: '봇의 보고일 뿐 전달 증거가 아님. bot_deliveries.message_id를 덮지 않음']
+  reported_at text [not null]
+}
+
 Table bot_buttons {
   token text [pk]
   request_id text
@@ -380,6 +388,7 @@ Table bot_buttons {
 
 Table responses {
   response_id integer [pk]
+  interaction_id text [unique, note: 'Discord가 누름마다 붙이는 ID, 같은 누름을 두 번 적지 않음. 대시보드 응답은 NULL']
   channel text [note: 'discord 또는 dashboard']
   alert_id text
   token text [note: 'Discord만']
