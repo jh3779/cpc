@@ -10,7 +10,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS ops_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, w
 _ADDED_COLUMNS = (("state", "TEXT NOT NULL DEFAULT 'active'"), ("pending_sha", "TEXT"), ("pending_since", "TEXT"),
                   ("is_public", "INTEGER NOT NULL DEFAULT 0"))
 ACTIVE = "active"
+REPLACED_FOR = timedelta(hours=24)          # 대체된 알림의 보고를 기다리는 시간(알림을 만든 때부터, 근거를 잰 값은 아니다)
 
 
 class NotFound(LookupError):
@@ -237,6 +238,15 @@ class OpsWatchStore:
                               " JOIN ops_watches w ON w.watch_id=n.watch_id WHERE n.status='open' AND n.delivered_at IS NULL AND w.is_public=1"
                               " ORDER BY n.created_at, n.notice_id").fetchall()
         return [{k: row[k] for k in ("notice_id", "kind", "repo", "change_key", "created_at")} for row in rows]
+
+    def replaced_undelivered(self) -> list[dict[str, str]]:
+        """보고 없이 대체된 최근 알림. 봇이 보낸 직후 꺼졌는지 채널에서 찾는 용도이며 새로 보낼 알림이 아니다."""
+        since = datetime.now(timezone.utc) - REPLACED_FOR
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT n.notice_id, n.created_at FROM ops_notices n JOIN ops_watches w ON w.watch_id=n.watch_id"
+                              " WHERE n.status='superseded' AND n.delivered_at IS NULL AND w.is_public=1"
+                              " ORDER BY n.created_at, n.notice_id").fetchall()
+        return [{k: row[k] for k in ("notice_id", "created_at")} for row in rows if datetime.fromisoformat(row["created_at"]) >= since]
 
     def has_notice(self, notice_id: str) -> bool:
         with closing(self._connect()) as db:

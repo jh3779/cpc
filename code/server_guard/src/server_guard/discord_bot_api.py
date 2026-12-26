@@ -142,7 +142,8 @@ def bot_router(store: ResponseStore, authenticate: Callable[[str], BotPrincipal 
         @router.get("/ops-notices", dependencies=[Depends(require("ops_notices"))])
         def ops_notices() -> dict:
             joiner = "&" if "?" in ops_url else "?"
-            return {"notices": [{**n, "url": f"{ops_url}{joiner}notice={n['notice_id']}"} for n in ops.undelivered()]}
+            return {"notices": [{**n, "url": f"{ops_url}{joiner}notice={n['notice_id']}"} for n in ops.undelivered()],
+                    "replaced": ops.replaced_undelivered()}         # 채널에 이미 있으면 보고만 하고, 없으면 보내지 않는다
 
     @router.post("/heartbeat")
     def heartbeat(principal: BotPrincipal = Depends(require("heartbeat"))) -> dict:

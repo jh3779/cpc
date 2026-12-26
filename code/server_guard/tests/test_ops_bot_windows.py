@@ -69,10 +69,17 @@ def pending(ops, watch_id):
 
 
 def notices(client):
-    """알림 목록. 바깥 모양(`{"notices": [...]}`)이 달라지면 이 도우미를 쓰는 시험이 모두 실패한다."""
+    """보낼 알림. 바깥 모양(`{"notices": [...], "replaced": [...]}`)이 달라지면 이 도우미를 쓰는 시험이 모두 실패한다."""
     body = client.get("/bot/ops-notices", headers=head()).json()
-    assert set(body) == {"notices"}
+    assert set(body) == {"notices", "replaced"}
     return body["notices"]
+
+
+def replaced(client):
+    """보고 없이 대체된 알림의 ID. 봇이 채널에서 찾기만 하고 새로 보내지 않는다."""
+    items = client.get("/bot/ops-notices", headers=head()).json()["replaced"]
+    assert all(set(item) == {"notice_id", "created_at"} for item in items)
+    return [item["notice_id"] for item in items]
 
 
 def delivery(client, notice_id, token="all", report_id="r1", message=MESSAGE):
@@ -349,6 +356,39 @@ def test_a_report_that_arrives_after_the_change_vanished_brings_one_cleared_noti
     assert [n["kind"] for n in got] == ["cleared"] and got[0]["notice_id"] != first
     assert delivery(client, first).status_code == 200                       # 같은 보고가 다시 와도 하나뿐
     assert [n["kind"] for n in notices(client)] == ["cleared"]
+
+
+def test_a_restarted_bot_gets_the_replaced_notice_back_and_its_report_brings_cleared(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    sent = notices(client)[0]["notice_id"]                                  # 채널에 올리고 보고하기 전에 봇이 꺼졌다
+    assert replaced(client) == []
+    ops.apply_analysis(watch, C, record())                                  # 그사이 코드가 원래대로 돌아왔다
+    assert notices(client) == [] and replaced(client) == [sent]             # 다시 켜진 봇이 ID를 되찾는다
+    assert delivery(client, sent).status_code == 200
+    assert [n["kind"] for n in notices(client)] == ["cleared"] and replaced(client) == []
+
+
+def test_only_recent_public_unconfirmed_replaced_notices_are_offered(client, ops):
+    watch, secret = register(ops, "p1"), register(ops, "p2", "owner/secret", public=False)
+    for target in (watch, secret):
+        ops.apply_analysis(target, B, port(9000))
+        ops.apply_analysis(target, C, port(9001))
+    offered = replaced(client)
+    assert len(offered) == 1                                                # 비공개 저장소의 알림은 넣지 않는다
+
+    def age(hours):
+        with ops._connect() as db:
+            db.execute("UPDATE ops_notices SET created_at=? WHERE notice_id=?",
+                       ((datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(), offered[0]))
+
+    age(25)
+    assert replaced(client) == []
+    age(23)
+    assert replaced(client) == offered
+    seen = ops.view("p1")["watch"]
+    ops.acknowledge(watch, seen["latest_sha"], seen["revision"])            # 사용자가 확인하면 되찾을 필요가 없다
+    assert replaced(client) == []
 
 
 # ---------- 설정 ----------
