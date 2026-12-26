@@ -1804,6 +1804,9 @@ class WebBackend:
     # 서버 인스턴스 ID(시작할 때마다 새로). 화면은 위험 작업 직전에 모드·인스턴스를 다시 받아 함께 보내고, 서버는 자기 것과 다르면 거부한다 —
     # 화면을 열어 둔 채 서버를 다른 모드로 다시 띄웠을 때 옛 표기를 믿고 승인하는 것을 막는다.
     instance: str = field(default_factory=lambda: secrets.token_hex(8))
+    # 배포 이후 지속 조회: 기관 계정에 배포한 계획이면 그때마다 새로 만든 읽기 어댑터를 돌려주고, 그런 계획이 아니면 None.
+    # 연결이 끊겼거나 읽기 세션을 만들지 못하면 None이 아니라 예외를 낸다(다른 자료로 대신 답하지 않는다). 실제 제공자는 아직 연결하지 않았다.
+    org_reader: Callable[[str], Any] | None = None
 
     @property
     def label(self) -> str:
@@ -1830,6 +1833,13 @@ class WebBackend:
     def ops_report(self, plan_id: str) -> OpsReport:
         """운영 현황(D-049, 읽기 전용). mock은 보여 줄 실제 값이 없으므로 지어내지 않고 거절한다.
         aws-start는 그 계획을 배포할 때 만든 세션으로만 읽는다(새 MFA를 묻지 않는다, 세션이 끝났으면 거절)."""
+        if self.org_reader is not None:
+            try:
+                cloud = self.org_reader(plan_id)
+                if cloud is not None:
+                    return collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id)
+            except Exception as exc:                                # 마지막 성공 결과를 대신 보여 주지 않는다 — 실패와 이유 종류만
+                raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
         if self.mode == "aws-start" and self.deploy is not None:
             cloud = self.deploy.reader(plan_id)
             try:
