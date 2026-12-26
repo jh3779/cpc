@@ -178,10 +178,11 @@ def test_review1_a_handler_together_with_any_web_signal_is_ambiguous_so_the_kind
     assert (p.kind, p.runtime, p.entry) == ("unknown", "unknown", "unknown")
 
 
-def test_review1_package_json_and_index_js_without_a_handler_is_still_a_web_app_as_before(tmp_path):
-    """핸들러도 웹 신호도 없으면 기존 동작(웹 앱)을 그대로 둔다 — 이번 개선의 범위는 핸들러를 내보내는 경우뿐이다."""
+def test_review1_package_json_and_index_js_without_a_handler_or_server_call_is_unknown(tmp_path):
+    """핸들러도 서버 호출도 없으면 웹 앱이 아니라 unknown이다(D-132 — 이전에는 웹 앱으로 봤다). React Native·Firebase 함수·명령줄 도구도
+    `package.json`+`index.js`를 쓰므로 파일 이름만으로는 정하지 않는다. 함수로 바꾸지도 않는다(핸들러 근거가 없다)."""
     p = analyze_rules(put(tmp_path, {"package.json": WEB_FREE_DEPS, "index.js": "console.log('hello');\n"}))
-    assert (p.kind, p.entry) == ("web_app", "index.js")
+    assert (p.kind, p.runtime, p.entry) == ("unknown", "unknown", "unknown")
 
 
 def test_review1_package_json_with_a_handler_in_a_non_entry_file_is_a_function(tmp_path):

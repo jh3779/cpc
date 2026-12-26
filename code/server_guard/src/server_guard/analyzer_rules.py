@@ -5,6 +5,7 @@ S0(docs/01_canonical/S0-시작-구현-인터페이스-성공기준-20261125.md) 
 """
 from __future__ import annotations
 
+import ast
 import fnmatch
 import json
 import os
@@ -26,7 +27,10 @@ IGNORED_DIR_NAMES = {".git", "node_modules", "venv", ".venv", "__pycache__"}
 _PACKAGE_NAME_BOUNDARY = re.compile(r"[\s=<>!~\[;]")
 
 _PY_DEP_FILES = ("requirements.txt", "pyproject.toml", "pipfile")
+_NODE_RUNTIME_SECTIONS = ("dependencies",)                     # package.json의 실행 의존성
+_NODE_ALL_SECTIONS = ("dependencies", "devDependencies")      # 프레임워크·빌드 도구(vite) 판정은 개발 의존성도 본다
 _NODE_DEP_FILES = ("package.json",)
+_JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _ENTRY_FILES = {"python": ("app.py", "main.py", "manage.py", "wsgi.py"), "node": ("server.js", "index.js", "app.js")}
 _FUNCTION_FILES = ("lambda_function.py", "handler.py", "serverless.yml", "serverless.yaml")
 _STATIC_EXT = (".html", ".css")
@@ -34,10 +38,17 @@ _STATIC_FRONTEND_ENTRY = "index.html"
 _STATIC_FRONTEND_BUILD_TOOL = "vite"                             # 「Vite류」 정적 프론트의 적극적 근거(D-090)
 
 # D-090(결정-기록.md): python·node 웹앱/함수에 더해 Java/Spring Boot와 Vite류 정적 프론트도 범위에 넣는다(결정 3 보탬). 그래도 이 범위를 넘는 신호는 unknown으로 둔다(추측 금지).
+# 런타임별 의존성 파일. `_dependency_index`가 실행 대상에 적용할 파일을 고를 때 쓴다.
+_RUNTIME_DEP_FILES = {"python": _PY_DEP_FILES, "node": _NODE_DEP_FILES, "java": _JAVA_DEP_FILES}
+_ALL_DEP_FILES = _PY_DEP_FILES + _NODE_DEP_FILES + _JAVA_DEP_FILES
 _FRAMEWORK_MARKERS = {"flask": "flask", "django": "django", "fastapi": "fastapi", "express": "express"}
-_JAVA_DEP_FILES = ("build.gradle", "build.gradle.kts", "pom.xml")
 _SPRING_BOOT_MAIN_ANNOTATION = re.compile(r"@SpringBootApplication\b")
 _SPRING_WEB_MARKER = "spring-boot-starter-web"
+# 웹 앱 판정에 요구하는 「서버를 띄우는 코드」 근거(D-132). 진입 파일 이름과 의존성 파일만으로는 웹 앱으로 보지 않는다 —
+# 데스크톱 앱(`main.py`)·React Native(`index.js`)·Firebase 함수·람다 처리기가 같은 이름을 쓴다.
+_PY_WEB_MODULES = frozenset({"flask", "fastapi", "django", "starlette", "bottle", "tornado", "sanic", "falcon", "quart", "litestar", "streamlit", "gradio", "dash"})
+_PY_WEB_SUBMODULES = frozenset({"aiohttp.web"})
+_SPRING_WEB_SERVER_COORDS = frozenset({("org.springframework.boot", "spring-boot-starter-web"), ("org.springframework.boot", "spring-boot-starter-webflux")})   # `aiohttp`는 HTTP 클라이언트로 더 흔히 쓰여 서버 모듈(`aiohttp.web`)만 근거로 본다
 # 정적 판정(D-090)을 막는 신호 — 이 중 하나라도 있으면 서버가 섞였을 수 있다. 다른 런타임은 매니페스트 파일 이름(소문자), Node 서버는 의존성 이름.
 _OTHER_RUNTIME_MANIFESTS = _PY_DEP_FILES + _JAVA_DEP_FILES + ("go.mod", "gemfile", "composer.json", "cargo.toml")
 _NODE_SERVER_DEPS = ("express", "fastify", "koa", "hono", "@nestjs/core", "@hapi/hapi")
@@ -124,11 +135,12 @@ def analyze_rules(project_dir: str | Path, *, read_pep621: bool = False) -> Proj
 
     _detect_kind_and_runtime(root, by_name, profile, paths)
     if profile.kind in ("web_app", "function"):
-        _detect_framework(root, by_name, profile, read_pep621)
+        service = _dependency_index(by_name, paths, root / profile.entry, profile.runtime)
+        _detect_framework(root, service, profile, read_pep621)
         _detect_port(root, by_name, profile)
         if profile.kind == "function":
             profile.needs.db = "none"
-        _detect_db(root, by_name, profile, read_pep621)
+        _detect_db(root, service, profile, read_pep621)
     return profile
 
 
@@ -180,6 +192,20 @@ def _index_by_basename(root: Path, paths: list[Path]) -> dict[str, Path]:
     return index
 
 
+def _dependency_index(by_name: dict[str, Path], paths: list[Path], entry: Path, runtime: str) -> dict[str, Path]:
+    """`by_name`에서 의존성 파일만 `entry`에 적용되는 것으로 바꾼 색인. 다른 서비스 폴더의 의존성을 섞지 않는다.
+
+    적용되는 것은 `entry`를 담은 폴더와 그 상위 폴더의 파일이고, `runtime`을 알면 그 런타임의 파일뿐이다.
+    같은 이름이 그 안에 여럿이면 `_index_by_basename`과 같이 가장 얕은 것을 쓴다(`paths`는 얕은 것부터다)."""
+    wanted = _RUNTIME_DEP_FILES.get(runtime, _ALL_DEP_FILES)
+    index = {name: path for name, path in by_name.items() if name not in _ALL_DEP_FILES}
+    for path in paths:
+        name = path.name.lower()
+        if name in wanted and path.parent in entry.parents:
+            index.setdefault(name, path)
+    return index
+
+
 def is_secret_file(name: str) -> bool:
     return any(fnmatch.fnmatch(name, pattern) for pattern in _SECRET_FILE_PATTERNS)
 
@@ -196,26 +222,49 @@ def _rel(root: Path, path: Path) -> str:
 
 
 def _read_text(path: Path, root: Path) -> str:
-    """20KB까지만 읽는다. 키 파일(.env 등)은 열지 않는다(S0 2절 규칙 ⑥).
-
-    심볼릭 링크 등으로 분석 루트 밖을 가리키는 경로는 읽지 않는다(외부 입력 경계, DEC-011).
-    """
-    if is_secret_file(path.name.lower()):
-        return ""
+    """20KB까지만 읽는다(글자 단위 — 기존 동작 그대로). 키 파일·루트 밖 경로는 `_open_checked`가 막는다."""
     try:
-        real = path.resolve()
-        if not real.is_relative_to(root.resolve()):
-            return ""
-        if is_secret_file(real.name.lower()):                       # 링크의 대상이 키 파일이면 이름이 달라도 열지 않는다(D-070 보안-4)
-            return ""
-        # 검사한 확정 경로 `real`을 연다(원래 링크 `path`를 다시 열면 검사와 열기 사이에 링크를 바꿔 우회할 수 있다, 자동 리뷰 #191).
-        fd = _open_verified_regular_file(real)
+        fd = _open_checked(path, root)
         if fd is None:
             return ""
         with os.fdopen(fd, "r", encoding="utf-8", errors="ignore") as f:
             return f.read(MAX_FILE_BYTES)
     except OSError:
         return ""
+
+
+def _read_text_whole(path: Path, root: Path) -> str | None:
+    """파일이 상한(`MAX_FILE_BYTES` **바이트**) 안이면 전체를, 넘으면(잘림) None을 돌려준다.
+
+    바이트로 센다: 글자 수로 세면 한글처럼 여러 바이트인 글자가 많은 파일이 20KB를 넘어도 통과한다(자동 리뷰 #405 `85e23f9e`).
+    잘린 앞부분만으로 판정하면 안 되는 검사(D-132 ① Python)용. 읽지 못하면 빈 문자열(근거 없음)."""
+    try:
+        fd = _open_checked(path, root)
+        if fd is None:
+            return ""
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        return ""
+    if len(data) > MAX_FILE_BYTES:
+        return None
+    return data.decode("utf-8", errors="ignore")
+
+
+def _open_checked(path: Path, root: Path) -> int | None:
+    """검사를 통과한 일반 파일의 파일 기술자를 연다. 키 파일(.env 등)은 열지 않는다(S0 2절 규칙 ⑥).
+
+    심볼릭 링크 등으로 분석 루트 밖을 가리키는 경로는 읽지 않는다(외부 입력 경계, DEC-011). `OSError`는 부르는 쪽이 처리한다.
+    """
+    if is_secret_file(path.name.lower()):
+        return None
+    real = path.resolve()
+    if not real.is_relative_to(root.resolve()):
+        return None
+    if is_secret_file(real.name.lower()):                       # 링크의 대상이 키 파일이면 이름이 달라도 열지 않는다(D-070 보안-4)
+        return None
+    # 검사한 확정 경로 `real`을 연다(원래 링크 `path`를 다시 열면 검사와 열기 사이에 링크를 바꿔 우회할 수 있다, 자동 리뷰 #191).
+    return _open_verified_regular_file(real)
 
 
 def is_link_or_reparse_point(info: os.stat_result) -> bool:
@@ -257,11 +306,18 @@ def _find_first(by_name: dict[str, Path], names: tuple[str, ...]) -> Path | None
 
 
 def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: ProjectProfile, paths: list[Path]) -> None:
+    def dep_for(entry: Path | None, runtime: str) -> Path | None:
+        """진입 파일이 있으면 그 파일에 적용되는 의존성 파일, 없으면 트리에서 처음 나온 것."""
+        index = by_name if entry is None else _dependency_index(by_name, paths, entry, runtime)
+        return _find_first(index, _RUNTIME_DEP_FILES[runtime])
+
     fn_file = _find_first(by_name, _FUNCTION_FILES)
-    py_dep, py_entry = _find_first(by_name, _PY_DEP_FILES), _find_first(by_name, _ENTRY_FILES["python"])
-    node_dep, node_entry = _find_first(by_name, _NODE_DEP_FILES), _find_first(by_name, _ENTRY_FILES["node"])
-    java_dep = _find_first(by_name, _JAVA_DEP_FILES)
-    java_entry = _find_spring_boot_main_file(root, by_name) if java_dep else None  # 애너테이션이 둘 이상이면 모호해서 None(추측 금지)
+    py_entry = _find_first(by_name, _ENTRY_FILES["python"])
+    node_entry = _find_first(by_name, _ENTRY_FILES["node"])
+    py_dep, node_dep = dep_for(py_entry, "python"), dep_for(node_entry, "node")
+    # 애너테이션이 둘 이상이면 모호해서 None(추측 금지)
+    java_entry = _find_spring_boot_main_file(root, by_name) if _find_first(by_name, _JAVA_DEP_FILES) else None
+    java_dep = dep_for(java_entry, "java")
     web_entry = (
         py_entry if (py_dep and py_entry)
         else node_entry if (node_dep and node_entry)
@@ -294,8 +350,11 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
         return
 
     if web_entry:
+        runtime = "python" if (py_dep and py_entry) else "node" if (node_dep and node_entry) else "java"
+        if not _has_server_evidence(root, runtime, web_entry, java_dep):
+            return  # 진입 파일 이름만으로는 웹 앱이 아니다(D-132): 서버를 띄우는 근거가 없으면 unknown — 다른 종류(함수·정적)로 바꾸지 않고 사용자에게 묻는다
         profile.kind, profile.entry = "web_app", _rel(root, web_entry)
-        profile.runtime = "python" if (py_dep and py_entry) else "node" if (node_dep and node_entry) else "java"
+        profile.runtime = runtime
         profile.evidence.append(Evidence("kind", _rel(root, web_entry), web_entry.name))
         return
 
@@ -314,6 +373,51 @@ def _detect_kind_and_runtime(root: Path, by_name: dict[str, Path], profile: Proj
     names = set(by_name)
     if names and all(n.endswith(_STATIC_EXT) or n == "favicon.ico" for n in names):
         profile.kind = "static_site"
+
+
+def _has_server_evidence(root: Path, runtime: str, entry: Path, java_dep: Path | None) -> bool:
+    """웹 앱 후보(의존성 파일 + 진입 파일)에 「서버를 띄우는 코드」 근거가 있는가(D-132). 이 검사는 웹 앱 판정을 **좁히기만** 한다 —
+    근거가 없으면 결과는 unknown이고, 함수·정적 사이트 같은 다른 판정으로 넘어가지 않는다(그 판정들의 전제인 「웹 진입 파일이 없다」가 성립하지 않으므로)."""
+    if runtime == "python":
+        return _python_server_import(root, entry)
+    if runtime == "node":
+        return _node_server_call(root, entry)
+    return java_dep is not None and _java_web_dependency(root, java_dep)
+
+
+def _python_server_import(root: Path, entry: Path) -> bool:
+    """Python 진입 파일이 웹 서버 프레임워크를 **가져오는가**(D-132). 문법 트리로 `import`·`from … import`만 보므로 주석·문자열·변수 이름 속 문구는 근거가 아니다.
+    상대 가져오기(`from .app import app`)는 이 파일만으로 무엇인지 모르므로 근거로 보지 않는다. 파일이 상한(20KB)에서 잘렸거나 문법 오류면 근거 없음."""
+    source = _read_text_whole(entry, root)
+    if source is None:                                                    # 상한을 넘어 잘렸다: 읽힌 앞부분이 문법상 완전해도 근거로 보지 않는다
+        return False
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            modules = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+        else:
+            continue
+        for name in modules:
+            if name.split(".", 1)[0] in _PY_WEB_MODULES or any(name == m or name.startswith(m + ".") for m in _PY_WEB_SUBMODULES):
+                return True
+    return False
+
+
+def _node_server_call(root: Path, entry: Path) -> bool:
+    """Node 진입 파일에 `.listen(`·`createServer(` 호출이 있는가(주석·문자열 속 문구 제외, D-132). 의존성에 `express`가 있다는 것만으로는 보지 않는다."""
+    return _NODE_WEB_ENTRY_CODE.search(_mask_js_noncode(_read_text(entry, root))) is not None
+
+
+def _java_web_dependency(root: Path, dep_file: Path) -> bool:
+    """Spring Boot 앱이 웹 서버 의존성(`spring-boot-starter-web`·`-webflux`)을 **실행 범위**로 선언했는가(D-132). DB 드라이버와 같은 파서를 써서
+    주석·시험 전용(`testImplementation`, Maven `test` 범위)·버전 관리 블록·플러그인 의존성은 근거로 보지 않는다. 없으면 배치·명령줄 앱일 수 있다."""
+    deps = _java_runtime_dependencies(_read_text(dep_file, root), xml=dep_file.name.lower() == "pom.xml")
+    return any((group, artifact) in _SPRING_WEB_SERVER_COORDS for group, artifact, _ in deps)
 
 
 def _static_frontend_entry(root: Path, node_dep: Path, by_name: dict[str, Path], paths: list[Path]) -> Path | None:
@@ -475,13 +579,50 @@ def _detect_framework(root: Path, by_name: dict[str, Path], profile: ProjectProf
         profile.evidence.append(Evidence("framework", _rel(root, dep_file), line))
 
 
+def _python_entry_port(text: str) -> tuple[int, str] | None:
+    """Python 진입 파일의 `…app.run(port=<정수>)`, 없으면 `….listen(<정수>)` 호출을 문법 트리에서 찾아 (포트, 원문)을 돌려준다.
+    주석·문자열 속 문구는 호출이 아니므로 근거가 되지 않는다. 같은 종류가 여럿이면 글에서 가장 앞의 것이다. 문법 오류면 None(추측하지 않는다)."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    runs: list[tuple[int, int, int, ast.Call]] = []
+    listens: list[tuple[int, int, int, ast.Call]] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        owner = node.func.value
+        owner_name = owner.id if isinstance(owner, ast.Name) else owner.attr if isinstance(owner, ast.Attribute) else ""
+        if node.func.attr == "run" and owner_name.endswith("app"):
+            found, value = runs, next((k.value for k in node.keywords if k.arg == "port"), None)
+        elif node.func.attr == "listen" and node.args:
+            found, value = listens, node.args[0]
+        else:
+            continue
+        if isinstance(value, ast.Constant) and type(value.value) is int:
+            found.append((node.lineno, node.col_offset, value.value, node))
+    for found in (runs, listens):
+        if found:
+            _, _, port, call = min(found, key=lambda item: item[:2])
+            return port, ast.get_source_segment(text, call) or ""
+    return None
+
+
+def _js_like_entry_port(text: str) -> tuple[int, str] | None:
+    """Python이 아닌 진입 파일의 포트 (포트, 원문). 주석·문자열을 가린 글에서 찾고(`_mask_js_noncode`), 근거는 같은 자리의 원문이다."""
+    code = _mask_js_noncode(text)
+    match = re.search(r"app\.run\([^)]*port\s*=\s*(\d+)[^)]*\)", code) or re.search(r"\.listen\(\s*(\d+)", code)
+    return (int(match.group(1)), text[match.start():match.end()]) if match else None
+
+
 def _detect_port(root: Path, by_name: dict[str, Path], profile: ProjectProfile) -> None:
     if profile.entry != "unknown":
         text = _read_text(root / profile.entry, root)
-        match = re.search(r"app\.run\([^)]*port\s*=\s*(\d+)[^)]*\)", text) or re.search(r"\.listen\(\s*(\d+)", text)
-        if match:
-            profile.port = int(match.group(1))
-            profile.evidence.append(Evidence("port", profile.entry, match.group(0)))
+        read_port = _python_entry_port if profile.entry.lower().endswith(".py") else _js_like_entry_port
+        found = read_port(text)
+        if found is not None:
+            profile.port = found[0]
+            profile.evidence.append(Evidence("port", profile.entry, found[1]))
             return
 
     dockerfile = by_name.get("dockerfile")
@@ -504,7 +645,7 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, re
         node_only = _NODE_ONLY_DB_MARKERS if dep_file.name.lower() in _NODE_DEP_FILES else {}
         for engine, markers in _DB_ENGINE_MARKERS.items():
             for marker in markers + node_only.get(engine, ()):
-                line = _find_line(text, marker, read_pep621)
+                line = _find_line(text, marker, read_pep621, sections=_NODE_RUNTIME_SECTIONS)
                 if line is not None:
                     found.setdefault(engine, (dep_file, line))
                     break
@@ -521,7 +662,7 @@ def _detect_db(root: Path, by_name: dict[str, Path], profile: ProjectProfile, re
         return
     for dep_file, text in files:
         for marker in _NOSQL_MARKERS:
-            line = _find_line(text, marker, read_pep621)
+            line = _find_line(text, marker, read_pep621, sections=_NODE_RUNTIME_SECTIONS)
             if line is not None:
                 profile.needs.db = "nosql"
                 profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
@@ -582,14 +723,15 @@ def _detect_db_java(root: Path, by_name: dict[str, Path], profile: ProjectProfil
         profile.evidence.append(Evidence("needs.db", _rel(root, dep_file), line))
 
 
-def _find_line(text: str, marker: str, read_pep621: bool = False) -> str | None:
-    """package.json은 JSON으로, 그 외는 줄 단위로 찾아 원문 그대로 근거 값을 돌려준다."""
+def _find_line(text: str, marker: str, read_pep621: bool = False, *, sections: tuple[str, ...] = _NODE_ALL_SECTIONS) -> str | None:
+    """package.json은 JSON으로, 그 외는 줄 단위로 찾아 원문 그대로 근거 값을 돌려준다. `sections`는 package.json에서 볼 의존성 구역이다 —
+    DB 판정은 실행 의존성만 본다(개발 의존성의 드라이버는 근거가 아니다, `_detect_db_java`·①-B 검증기와 같은 원칙)."""
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, ValueError):
         data = None
     if isinstance(data, dict):
-        for section in ("dependencies", "devDependencies"):
+        for section in sections:
             deps = data.get(section) or {}
             if marker in deps:
                 return f'"{marker}": "{deps[marker]}"'

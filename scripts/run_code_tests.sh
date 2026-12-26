@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 코드 시험(pytest)을 내 컴퓨터에서 돌린다 — GitHub Actions(code-tests)와 같은 시험, 같은 가짜 자격증명(실제 AWS·GCP는 부르지 않는다).
+# 코드 시험(pytest)을 내 컴퓨터에서 돌린다 — GitHub Actions(ci.yml의 verify, D-116 전에는 code-tests)와 같은 시험, 같은 가짜 자격증명(실제 AWS·GCP는 부르지 않는다).
 # GitHub Actions 사용량이 모자랄 때 CI 대신 각자 push 전에 돌리는 용도다(2026-11-28(토) 임시 운영, 이슈 참고).
 #
 # 사용: bash scripts/run_code_tests.sh                     → 전체 시험(코어가 여럿이면 병렬)

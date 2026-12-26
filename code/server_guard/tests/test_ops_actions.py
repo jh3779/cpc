@@ -28,6 +28,7 @@ from server_guard.clock import SimClock  # noqa: E402
 from server_guard.executor import RETENTION_ACTION, RETENTION_DAYS, RETENTION_SUMMARY, RetentionCode  # noqa: E402
 from server_guard.ops_status import FLAG_KO as OPS_FLAG_KO  # noqa: E402
 from server_guard.port import CloudUnavailable  # noqa: E402
+from conftest import keep_extras  # noqa: E402
 
 ORIGIN = {"origin": "http://localhost:5173"}
 PID = "plan-ops-actions"
@@ -102,7 +103,7 @@ def test_expiring_items_outside_the_cleanup_proposals_get_a_note(monkeypatch):
     c = client(monkeypatch)
     actions(c)
     fake = fake_of()
-    young = fake.add_volume(tags={"env": "test", "expires": "2000-01-01"}, age=timedelta(days=1))   # 만료는 지났지만 정리 규칙(방치 7일)에는 아직 안 걸린다
+    young = fake.add_volume(tags={"env": "test", "provision-id": PID, "expires": "2000-01-01"}, age=timedelta(days=1))   # 만료는 지났지만 정리 규칙(방치 7일)에는 아직 안 걸린다
     proposed = next(t["id"] for t in actions(c)["cleanup_candidates"] if t["id"].startswith("vol-"))
     fake.set_tag(proposed, "expires", "2000-01-01")                       # 정리 후보이면서 만료된 자원은 이미 정리 화면에 나온다 — 안내하지 않는다
     body = actions(c)
@@ -203,6 +204,7 @@ def test_an_ops_stop_leaves_the_cleanup_approval_untouched_and_cleanup_still_run
     name = wb.display_name(next(it for it in s.items if it.resource_id == rid))
     section = {line["label"]: line["value"] for line in c.get(f"/api/cleanup/{PID}/approval").json()["deleteSection"]}
     assert name not in section.get("중지", []) and section[wb.ALREADY_STOPPED_LABEL] == [name]
+    keep_extras(c, PID, guard(), ORIGIN)
     assert c.post(f"/api/cleanup/{PID}/backup", json=guard(), headers=ORIGIN).json()["backupState"] == "done"
     assert c.post(f"/api/cleanup/{PID}/approval", json={"action": "approve", "checked": True, **guard()}, headers=ORIGIN).status_code == 200
     assert rid not in s.targets and rid not in s.results                  # 이미 멈춘 서버는 이번 정리 승인 대상에서 뺐다
@@ -263,6 +265,7 @@ def test_a_server_that_is_no_longer_idle_is_not_stopped(monkeypatch):
 def test_the_request_ids_of_ops_actions_and_cleanup_never_collide(monkeypatch):
     c = client(monkeypatch)
     act(c, "stop", the_idle_server(c))
+    keep_extras(c, PID, guard(), ORIGIN)
     c.post(f"/api/cleanup/{PID}/backup", json=guard(), headers=ORIGIN)
     c.post(f"/api/cleanup/{PID}/approval", json={"action": "approve", "checked": True, **guard()}, headers=ORIGIN)
     asked = [e["request_id"] for e in session().pipeline.audit.entries if e["event"] == "owner_asked" and e["request_id"]]
@@ -303,6 +306,7 @@ def test_a_restart_is_not_blocked_by_a_held_cleanup(monkeypatch):
 def test_a_server_stopped_by_the_cleanup_approval_can_be_restarted_from_ops(monkeypatch):
     c = client(monkeypatch)
     rid = the_idle_server(c)
+    keep_extras(c, PID, guard(), ORIGIN)
     c.post(f"/api/cleanup/{PID}/backup", json=guard(), headers=ORIGIN)
     c.post(f"/api/cleanup/{PID}/approval", json={"action": "approve", "checked": True, **guard()}, headers=ORIGIN)
     assert fake_of().get(rid).state == "stopped" and ids(actions(c)["restartable"]) == {rid}
@@ -581,7 +585,7 @@ def test_retention_is_offered_only_where_the_permission_policy_allows_it(monkeyp
     monkeypatch.setattr(api.BACKEND.cleanup, "allow", lambda item, resource: item.action != RETENTION_ACTION)   # 삭제는 되고 보존 기간은 안 되는 정책
     assert actions(c)["retention_targets"] == []
     r = act(c, "retention", gid)
-    assert r.status_code == 409 and wb.OPS_CODE_KO["policy_not_allowed"] in r.json()["detail"]
+    assert r.status_code == 409 and r.json()["detail"] == wb.OPS_NOT_RETENTION_TARGET
     assert fake_of().get(gid).retention_days is None
 
 
@@ -592,7 +596,7 @@ def test_a_group_that_can_no_longer_be_read_is_neither_offered_nor_written(monke
     writes = retention_writes(monkeypatch)
     assert actions(c)["retention_targets"] == []
     r = act(c, "retention", gid)
-    assert r.status_code == 409 and wb.OPS_CODE_KO["target_unavailable"] in r.json()["detail"] and writes == [] and no_approval_was_issued()
+    assert r.status_code == 409 and r.json()["detail"] == wb.OPS_NOT_RETENTION_TARGET and writes == [] and no_approval_was_issued()
 
 
 def test_a_retention_reports_what_the_cloud_says_now(monkeypatch):
@@ -650,3 +654,74 @@ def test_the_web_layer_never_calls_a_cloud_change_directly(module):
     direct = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
               and n.func.attr in ("stop", "start", "set_log_retention") and (n.args or n.keywords)]
     assert direct == []
+
+
+@pytest.mark.parametrize("verb", ["stop", "start", "retention"])
+@pytest.mark.parametrize("tag,value", [("provision-id", "different-plan"), ("env", "prod")])
+def test_ops_rechecks_membership_after_listing(monkeypatch, verb, tag, value):
+    c = client(monkeypatch)
+    if verb == "retention":
+        rid = actions(c)["retention_targets"][0]["id"]
+    else:
+        rid = the_idle_server(c)
+        if verb == "start":
+            assert act(c, "stop", rid).json()["ok"]
+            assert rid in ids(actions(c)["restartable"])
+    fake = fake_of()
+    fake.set_tag(rid, tag, value)
+    before = events_for(rid)
+    assert act(c, verb, rid).status_code == 409
+    assert events_for(rid) == before
+    for field in ("stoppable", "restartable", "retention_targets", "cleanup_candidates"):
+        assert rid not in ids(actions(c)[field])
+
+
+def test_log_group_membership_is_not_disclosed(monkeypatch):
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    fake_of().set_tag(gid, "provision-id", "plan-elsewhere")
+    foreign = act(c, "retention", gid)
+    fake_of().human_delete(gid)
+    missing = act(c, "retention", gid)
+    assert foreign.status_code == missing.status_code == 409
+    assert foreign.content == missing.content
+    assert writes == [] and no_approval_was_issued()
+
+
+@pytest.mark.parametrize("verb", ["stop", "start"])
+def test_ops_rechecks_plan_on_last_power_read(monkeypatch, verb):
+    from server_guard import pipeline
+    c = client(monkeypatch)
+    rid = the_idle_server(c)
+    if verb == "start":
+        assert act(c, "stop", rid).json()["ok"]
+    fake = fake_of()
+    before = fake.get(rid).state
+    name = "execute_start" if verb == "start" else "execute_stop_traced"
+    execute = getattr(pipeline, name)
+
+    def change_plan(*args, **kwargs):
+        fake.set_tag(rid, "provision-id", "plan-elsewhere")
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, name, change_plan)
+    monkeypatch.setattr(fake, verb, lambda *a, **kw: pytest.fail("plan changed"))
+    assert act(c, verb, rid).json()["outcome"] == "DENIED"
+    assert fake.get(rid).state == before
+
+
+def test_retention_rechecks_plan_before_writing(monkeypatch):
+    from server_guard import pipeline
+    c = client(monkeypatch)
+    gid = the_leftover_log_group(c)
+    writes = retention_writes(monkeypatch)
+    execute = pipeline.execute_set_retention
+
+    def change_plan(*args, **kwargs):
+        fake_of().set_tag(gid, "provision-id", "plan-elsewhere")
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute_set_retention", change_plan)
+    assert act(c, "retention", gid).json()["outcome"] == "DENIED"
+    assert writes == []

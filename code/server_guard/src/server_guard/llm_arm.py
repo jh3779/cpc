@@ -18,6 +18,7 @@ import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from .web_auth import restrict_demo_tools
 from .clock import SimClock
 from .detectors import Finding, find_idle_instances, find_leftovers, verify_evidence
 from .fake_cloud import FakeCloud
@@ -33,6 +34,8 @@ KEY_ENV = "OPENAI_API_KEY"
 def load_key() -> str:
     """키를 **환경 변수 OPENAI_API_KEY에서만** 읽는다(D-026·D-032: 키는 본인 로컬 환경 변수에만 두고 파일을 읽지도 만들지도 않는다 — K-16).
     파일 경로를 받는 입력은 없다. 키 값은 오류 문구에도 쓰지 않는다."""
+    if restrict_demo_tools():
+        raise PermissionError("local experiment disabled on service")
     key = os.environ.get(KEY_ENV, "").strip().strip("\"'")
     if key:
         return key
@@ -181,7 +184,10 @@ class Chat:
     감사 기록이 없으면 상한은 이 프로세스 안에서만 센다."""
 
     def __init__(self, key: str, model: str, max_calls: int | None = None, audit_path: str | None = None) -> None:
+        if restrict_demo_tools():
+            raise PermissionError("local experiment disabled on service")
         self._key, self.model, self.calls, self.record = key, model, 0, []
+        self.call_ids: list[str] = []                  # 이 객체가 예약한 요청의 call_id — 감사 파일을 여러 실행이 함께 써도 내 요청만 고른다
         self.max_calls = _max_calls(max_calls)
         self.audit_path = audit_path or os.environ.get(AUDIT_LOG_ENV, "").strip() or None
 
@@ -197,6 +203,7 @@ class Chat:
                 if self.max_calls is not None and _PROCESS_CALLS >= self.max_calls:
                     raise CallCapReached(self._cap_message(_PROCESS_CALLS))
                 _PROCESS_CALLS += 1
+                self.call_ids.append(cid)
                 return cid
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(self.audit_path)), exist_ok=True)
@@ -215,6 +222,7 @@ class Chat:
                 except BaseException as e:
                     raise SystemExit(f"감사 기록 {self.audit_path}에 호출 예약을 쓰지 못해 요청을 보내지 않고 멈춥니다: {e}")
             _PROCESS_CALLS += 1
+            self.call_ids.append(cid)
         return cid
 
     def _finish_error(self, cid: str, sha: str, billed: bool | None, err: BaseException, exc: BaseException) -> None:

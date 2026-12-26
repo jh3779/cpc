@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, web_backend as wb  # noqa: E402
 from server_guard.port import AccessDenied  # noqa: E402
+from conftest import keep_extras  # noqa: E402
 
 ORIGIN = {"origin": "http://localhost:5173"}
 
@@ -31,11 +32,45 @@ def test_the_mock_mode_has_no_operations_view_and_says_so(monkeypatch):
 def test_the_engine_mode_lists_only_test_tagged_resources_and_invents_nothing(monkeypatch):
     body = client(monkeypatch).get("/api/ops/status", params={"plan_id": "plan-demo"}).json()
     assert body["mode"] == "engine" and body["label"] == wb.MODE_LABELS["engine"] and body["scope"] == "env=test"
-    assert {i["kind"] for i in body["items"]} >= {"instance", "volume"} and body["out_of_scope"] >= 1        # env=prod 볼륨은 목록에 없고 개수만
+    assert {i["kind"] for i in body["items"]} >= {"instance", "volume"} and body["out_of_scope"] == 0        # 다른 계획의 자원은 집계도 하지 않는다
     assert body["server_state"] == "running" and any("방치" in f for i in body["items"] for f in i["flags"])
     assert body["reachable"] is False and body["reachable_checked"] is False
     assert body["ttl_days"] is None and body["elapsed_days"] is None and body["test_url"] is None            # 서버가 모르는 값은 비운다
-    assert all(set(i) == {"id", "kind", "kind_label", "state", "age_days", "days_left", "flags"} for i in body["items"])    # 소유자·용도 태그(사람 이름일 수 있다)는 싣지 않는다
+    assert all(set(i) == {"id", "kind", "kind_label", "state", "age_days", "days_left", "flags", "allocated_storage_gb"} for i in body["items"])    # 소유자·용도 태그(사람 이름일 수 있다)는 싣지 않는다
+    assert all(i["allocated_storage_gb"] is None for i in body["items"] if i["kind"] != "db_instance")
+
+
+def test_the_engine_mode_includes_only_configured_db_storage_not_usage(monkeypatch):
+    c = client(monkeypatch)
+    real = api.BACKEND.cleanup._world_for
+
+    def with_test_db(plan_id):
+        cloud, clock = real(plan_id)
+        cloud._inner.add_db_instance("test-db", allocated_storage_gb=24, tags={"env": "test", "provision-id": plan_id})
+        return cloud, clock
+
+    api.BACKEND.cleanup._world_for = with_test_db
+    body = c.get("/api/ops/status", params={"plan_id": "plan-demo"}).json()
+    item = next(i for i in body["items"] if i["kind"] == "db_instance")
+    assert item["allocated_storage_gb"] == 24
+
+
+def test_the_ops_response_serializes_db_allocated_storage(monkeypatch, world):
+    from types import SimpleNamespace
+    from starlette.requests import Request
+
+    from server_guard import ops_status
+
+    world.fake.add_db_instance("test-db", allocated_storage_gb=24, tags={"env": "test"})
+    report = ops_status.collect_ops_status(world.cloud, world.clock.now())
+    backend = SimpleNamespace(mode="engine", label="시험", ops_report=lambda _plan_id: report)
+    monkeypatch.setattr(api, "BACKEND", backend)
+    monkeypatch.setattr(api, "_own", lambda _request, _plan_id: None)
+    request = Request({"type": "http", "method": "GET", "path": "/api/ops/status", "headers": [], "query_string": b""})
+
+    body = api.ops_status(request, plan_id="test-plan").model_dump()
+    item = next(i for i in body["items"] if i["kind"] == "db_instance")
+    assert item["allocated_storage_gb"] == 24
 
 
 def test_the_view_reflects_what_the_cleanup_flow_of_the_same_plan_did(monkeypatch):
@@ -44,6 +79,7 @@ def test_the_view_reflects_what_the_cleanup_flow_of_the_same_plan_did(monkeypatc
     c.get(f"/api/cleanup/{pid}")
     back = api.BACKEND
     guard = {"expected_mode": "engine", "server_instance": back.instance}
+    keep_extras(c, pid, guard, ORIGIN)
     c.post(f"/api/cleanup/{pid}/backup", json=guard, headers=ORIGIN)
     c.post(f"/api/cleanup/{pid}/approval?context=initial", json={**guard, "action": "approve", "checked": True}, headers=ORIGIN)
     body = c.get("/api/ops/status", params={"plan_id": pid}).json()
@@ -120,17 +156,18 @@ FRONTEND = Path(__file__).resolve().parents[3] / "frontend" / "src"
 def test_the_operations_and_cleanup_screens_fall_back_to_the_same_plan_id(monkeypatch):
     """설계를 거치지 않으면 `App.tsx`는 두 화면에 계획 ID를 주지 않는다. 각 화면의 기본값이 다르면 engine 모드에서 정리 화면이 중지한 서버가
     운영 화면에는 「실행 중」으로 보인다. 화면 시험 도구가 없어 소스의 기본값을 읽고, 그 ID로 서버 흐름을 끝까지 돌린다."""
-    cleanup_src = (FRONTEND / "pages" / "Cleanup" / "CleanupPage.tsx").read_text(encoding="utf-8")
-    ops_src = (FRONTEND / "pages" / "Ops" / "opsActions.ts").read_text(encoding="utf-8")
+    cleanup_src = (FRONTEND / "legacy" / "pages" / "Cleanup" / "CleanupPage.tsx").read_text(encoding="utf-8")
+    ops_src = (FRONTEND / "legacy" / "pages" / "Ops" / "opsActions.ts").read_text(encoding="utf-8")
     cleanup_default = re.search(r"planId = (\w+),", cleanup_src).group(1)
     ops_default = re.search(r"getOpsStatus\(planId (?:\|\||\?\?) ([^)]+)\)", ops_src).group(1).strip()
     assert ops_default == cleanup_default == "MOCK_PLAN_ID"
     ops_actions_src = (FRONTEND / "api" / "ops.ts").read_text(encoding="utf-8")      # 운영 화면 조치(D-089)도 같은 계획을 본다
     assert set(re.findall(r"planId \?\? (\w+)", ops_actions_src)) == {cleanup_default}
-    pid = re.search(r"export const MOCK_PLAN_ID = '([^']+)'", (FRONTEND / "pages" / "Deploy" / "deploy.mock.ts").read_text(encoding="utf-8")).group(1)
+    pid = re.search(r"export const MOCK_PLAN_ID = '([^']+)'", (FRONTEND / "legacy" / "pages" / "Deploy" / "deploy.mock.ts").read_text(encoding="utf-8")).group(1)
     c = client(monkeypatch)
     c.get(f"/api/cleanup/{pid}")
     guard = {"expected_mode": "engine", "server_instance": api.BACKEND.instance}
+    keep_extras(c, pid, guard, ORIGIN)
     c.post(f"/api/cleanup/{pid}/backup", json=guard, headers=ORIGIN)
     c.post(f"/api/cleanup/{pid}/approval?context=initial", json={**guard, "action": "approve", "checked": True}, headers=ORIGIN)
     assert c.get("/api/ops/status", params={"plan_id": pid}).json()["server_state"] == "stopped"

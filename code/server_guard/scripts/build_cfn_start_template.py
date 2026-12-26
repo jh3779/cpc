@@ -10,12 +10,18 @@
     python3 code/server_guard/scripts/build_cfn_start_template.py --write   # 정책 JSON이 바뀐 뒤 템플릿을 다시 만든다
     python3 code/server_guard/scripts/build_cfn_start_template.py --check   # 파일이 최신인지 확인(다르면 종료 코드 1)
 
+**기관 설정 템플릿(D-117 ②)**: 같은 도구가 `--target org`로 기관 설정용 템플릿(`CFN템플릿-기관설정-v02.json` — v01은 배포 전 초안으로 남겨 둔 기록이고 생성기는 v02만 만든다)도 만든다 — 읽기·삭제·태그 역할 3개와 학생 권한 정책 1개.
+`--target`을 쓰지 않으면 지금까지처럼 시작용 템플릿만 만든다(동작·출력 그대로). 기관 설정용 정책 본문도 `policies/`의 정책 JSON이 단일 원본이다.
+정책 JSON 안의 `${TagPrefix}`·`${ExternalId}`·`${BrokerPrincipalArn}`·`${AWS::AccountId}`만 템플릿 매개변수로 바뀌고, `${aws:...}`는 IAM 정책 변수라 그대로 둔다.
+    python3 code/server_guard/scripts/build_cfn_start_template.py --target org --write
+
 안 하는 것: AWS 호출(`validate-template` 포함). 템플릿을 AWS가 받아들이는지는 이 도구로 알 수 없다 ⬜.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,6 +41,7 @@ TESTER_USER = "sg-tester"                   # 승인된 계약: 신뢰 정책 �
 PRINCIPAL_PLACEHOLDER = f"arn:aws:iam::<ACCT>:user/{TESTER_USER}"
 PRINCIPAL_SUB = f"arn:aws:iam::${{AWS::AccountId}}:user/{TESTER_USER}"
 CONTEXT = "com.aws.cloudformation.Context"
+BROKER_PRINCIPAL_PLACEHOLDER = "arn:aws:iam::<서비스 브로커 계정 번호>:role/<브로커 역할 이름>"    # 자리표시 문구 — 실제 계정 번호를 쓰지 않는다
 
 
 def _load(name: str) -> dict[str, Any]:
@@ -132,22 +139,199 @@ def build() -> dict[str, Any]:
     }
 
 
+# ---------- 기관 설정 템플릿 (D-117 ②, 정책 본문은 policies/의 JSON이 단일 원본) ----------
+ORG_OUT_FILE = POLICY_DIR / "CFN템플릿-기관설정-v02.json"
+ORG_TEMPLATE_VERSION = "org-setup-v02"      # 출력 TemplateVersion과 역할 태그의 값 — 템플릿 내용이 바뀌면 새 파일(-v03)로 올린다. v02: 연결 점검용 정책 조회 권한(읽기 역할, 12-22 소유자 지시)
+ORG_DOC = "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md"
+ORG_POLICY_FILES = {                         # 자원 → (정책 JSON, 종류). 신뢰 정책은 읽기 역할과 세션 태그를 쓰는 역할(삭제·태그)이 다르다
+    "ReadRole": ("IAM정책-기관설정-읽기-v02.json", "IAM신뢰정책-기관설정-읽기-v01.json"),
+    "DeleteRole": ("IAM정책-기관설정-삭제-v01.json", "IAM신뢰정책-기관설정-세션태그-v01.json"),
+    "TagRole": ("IAM정책-기관설정-태그-v01.json", "IAM신뢰정책-기관설정-세션태그-v01.json"),
+}
+ORG_STUDENT_FILE = "IAM정책-기관설정-학생-v01.json"
+ORG_PARAMS = ("TagPrefix", "ExternalId", "BrokerPrincipalArn")
+_ORG_PLACEHOLDER = re.compile(r"\$\{(TagPrefix|ExternalId|BrokerPrincipalArn|AWS::AccountId)\}")
+_ANY_DOLLAR_BRACE = re.compile(r"\$\{(?!aws:)[^}]*\}")           # 알려진 자리표시와 IAM 변수(${aws:...})가 아닌 `${...}`
+
+
+def _ref(name: str) -> dict[str, str]:
+    return {"Ref": name}
+
+
+def _org_value(text: str) -> Any:
+    """값 문자열의 자리표시를 템플릿 함수로 바꾼다 — 자리표시만이면 `Ref`, 섞여 있으면 `Fn::Sub`, 없으면 그대로."""
+    found = _ORG_PLACEHOLDER.findall(text)
+    if not found:
+        return text
+    if _ORG_PLACEHOLDER.fullmatch(text):
+        return _ref(found[0])
+    return {"Fn::Sub": text}
+
+
+def _org_object(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {k: _org_object(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_org_object(v) for v in node]
+    if isinstance(node, str):
+        return _org_value(node)
+    return node
+
+
+def _org_join(doc: dict[str, Any]) -> dict[str, Any]:
+    """정책 전체를 `Fn::Join`으로 만든 JSON 문자열로 바꾼다.
+
+    조건 **키**(`aws:ResourceTag/${TagPrefix}owner`)에는 템플릿 함수를 쓸 수 없고, `${aws:PrincipalTag/${TagPrefix}owner}`처럼 IAM 변수 안에 매개변수가 끼면
+    `Fn::Sub`의 이스케이프(`${!`)가 어디까지가 글자인지 모호하다. 그래서 자리표시 앞뒤를 잘라 `Ref`와 이어 붙인다(이스케이프가 필요 없다)."""
+    text = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+    parts: list[Any] = []
+    pos = 0
+    for m in _ORG_PLACEHOLDER.finditer(text):
+        if m.start() > pos:
+            parts.append(text[pos:m.start()])
+        parts.append(_ref(m.group(1)))
+        pos = m.end()
+    if pos < len(text):
+        parts.append(text[pos:])
+    return {"Fn::Join": ["", parts]}
+
+
+def _org_document(name: str) -> Any:
+    """정책 JSON을 읽어 템플릿 값으로 바꾼다. 모르는 `${...}`·`<ACCT>`가 있으면 추측하지 않고 멈춘다."""
+    doc = _load(name)
+    flat = json.dumps(doc, ensure_ascii=False)
+    stripped = _ORG_PLACEHOLDER.sub("", flat)
+    if _ANY_DOLLAR_BRACE.search(stripped) or "<ACCT>" in flat:
+        raise ValueError(f"{name}: 알려지지 않은 자리표시가 있다 — 허용: {', '.join(ORG_PARAMS)}, AWS::AccountId, IAM 변수(${{aws:...}})")
+    needs_join = any(_ORG_PLACEHOLDER.search(k) for k in _keys(doc)) or any(
+        "${aws:" in v and _ORG_PLACEHOLDER.search(v) for v in _walk_values(doc))
+    return _org_join(doc) if needs_join else _org_object(doc)
+
+
+def _keys(node: Any):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield k
+            yield from _keys(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _keys(v)
+
+
+def _walk_values(node: Any):
+    if isinstance(node, dict):
+        for v in node.values():
+            yield from _walk_values(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk_values(v)
+    elif isinstance(node, str):
+        yield node
+
+
+def _file_version(policy_file: str) -> str:
+    """정책 파일 이름 끝의 버전(`...-v02.json` → `v02`) — 인라인 정책 이름이 정책 본문의 버전을 따라가게 한다(연결 점검이 이름으로 대조)."""
+    m = re.search(r"-(v[0-9]{2})\.json$", policy_file)
+    if not m:
+        raise ValueError(f"{policy_file}: 파일 이름이 -vNN.json으로 끝나지 않는다")
+    return m[1]
+
+
+def build_org() -> dict[str, Any]:
+    """기관 설정 템플릿 — 읽기·삭제·태그 역할 3개 + 학생 권한 정책 1개. 입력은 External ID·태그 접두어·브로커 주체 세 가지뿐이다."""
+    version_tag = [{"Key": {"Fn::Sub": "${TagPrefix}template-version"}, "Value": ORG_TEMPLATE_VERSION}]
+    descriptions = {"ReadRole": "CPC read-only role for the service broker", "DeleteRole": "CPC delete role (assumed only after approval)",
+                    "TagRole": "CPC tag role (extend, keep and lock keys only)"}
+    why = {
+        "ReadRole": "서비스가 자원 목록·태그를 읽고 연결을 점검하는 역할 — 읽기만, 태그 쓰기는 명시적 Deny",
+        "DeleteRole": "승인 뒤에만 맡는 삭제 역할 — 자원 env=test·계획 태그 일치·owner 태그 일치를 모두 만족할 때만 삭제(D-117 ①), owner 태그 변경·삭제는 Deny",
+        "TagRole": "연장·유지·삭제 잠금 태그(expires·keep·delete-lock)만 쓰는 서비스용 역할 — owner·env·계획 태그는 쓰지 못한다(D-117 ①)",
+    }
+    names = {"ReadRole": "read", "DeleteRole": "delete", "TagRole": "tag"}
+    resources: dict[str, Any] = {}
+    for rid, (policy_file, trust_file) in ORG_POLICY_FILES.items():
+        resources[rid] = {
+            "Type": "AWS::IAM::Role",
+            "Metadata": {CONTEXT: {"why": why[rid], "must": [
+                f"정책 본문 = 저장소 정책 JSON({policy_file}·{trust_file}) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 `--target org --write`",
+                "신뢰 정책은 서비스 브로커 주체 + External ID 조건(대리인 혼동 방지). 학생별 권한 구분이 아니다(D-118 ④)",
+                "다른 인라인·관리형 정책을 붙이지 말 것 — 권한 설명서(후속 PR)의 표와 어긋난다",
+            ]}},
+            "Properties": {
+                "RoleName": {"Fn::Sub": "${TagPrefix}" + names[rid]},
+                "Description": descriptions[rid],                                         # IAM은 라틴 문자만 받는다(E3031)
+                "MaxSessionDuration": 3600,                                              # 역할 연쇄 세션은 1시간이 상한이다 — 연쇄 상한은 시험으로 정한다 ⬜(D-118 ②)
+                "AssumeRolePolicyDocument": _org_document(trust_file),
+                "Policies": [{"PolicyName": f"org-{names[rid]}-{_file_version(policy_file)}", "PolicyDocument": _org_document(policy_file)}],
+                "Tags": version_tag,
+            },
+        }
+    resources["StudentPolicy"] = {
+        "Type": "AWS::IAM::ManagedPolicy",
+        "Metadata": {CONTEXT: {
+            "why": "학생 권한 정책(가드레일) — 생성 때 소유 태그 필수, 태그는 자기 자원만 변경, 소유 태그 삭제 금지(D-117 ②). 기관이 학생 사용자·그룹에 직접 붙인다",
+            "must": ["이 템플릿은 누구에게도 붙이지 않는다 — 붙이는 것은 기관 관리자의 몫", "학생 IAM 주체에는 `<접두어>owner` 태그(서비스가 발급한 학생 ID)가 있어야 한다 — 없으면 생성·태그 쓰기가 Deny다",
+                     "허용 정책이 아니라 가드레일이다 — 자원을 만드는 권한 자체는 기관이 따로 준다"],
+        }},
+        "Properties": {
+            "ManagedPolicyName": {"Fn::Sub": "${TagPrefix}student"},
+            "Description": "CPC student guardrail (owner tag required at creation, own resources only)",
+            "PolicyDocument": _org_document(ORG_STUDENT_FILE),
+        },
+    }
+    return {
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Description": f"CPC 기관 설정 템플릿({ORG_TEMPLATE_VERSION}) — 읽기·삭제·태그 역할과 학생 권한 정책. 정책 본문은 저장소 정책 JSON과 같다.",
+        "Metadata": {CONTEXT: {
+            "arch": "역할 3개(읽기·삭제·태그, 서비스 브로커 주체가 External ID로 맡음) + 학생 권한 정책 1개. 기관 관리자가 자기 콘솔에서 직접 승인한다(CAPABILITY_NAMED_IAM)",
+            "must": ["정책 본문 = 저장소 정책 JSON(생성기가 복사) — 정책 JSON을 고친 뒤 --target org --write",
+                     "계정당 스택 1개(역할·정책 이름이 접두어로 고정) — 같은 계정에 서비스 인스턴스를 하나만 연결한다(D-117 ④)",
+                     "이 템플릿은 AWS가 받아들이는지 확인하지 않았다 — 실제 배포 전 승인된 시험이 필요하다"],
+            "ref": [ORG_DOC] + [f"docs/02_technical-design/policies/{f}" for f in sorted({*(x for pair in ORG_POLICY_FILES.values() for x in pair), ORG_STUDENT_FILE})]
+                   + ["code/server_guard/scripts/build_cfn_start_template.py"],
+        }},
+        "Parameters": {
+            "ExternalId": {"Type": "String", "MinLength": 16, "MaxLength": 128, "AllowedPattern": "^[A-Za-z0-9+=,.@:/_-]{16,128}$",
+                           "Description": "기관마다 서비스가 발급한 추측할 수 없는 값(대리인 혼동 방지). 서비스 화면의 값을 그대로 붙여 넣는다.",
+                           "ConstraintDescription": "16~128자, 영문·숫자와 + = , . @ : / _ - 만"},
+            "TagPrefix": {"Type": "String", "Default": "cpc-", "AllowedPattern": "^[a-z][a-z0-9-]{1,4}-$",   # 3~6자 — 학생 정책에 20번 들어가 7자부터 고객 관리형 정책 한도(6,144자)를 넘는다
+                          "Description": "태그 키 접두어(기관 등록 때 정해 이후 바꾸지 않는다). 필수 태그는 `<접두어>owner` 하나다.",
+                          "ConstraintDescription": "소문자로 시작, 소문자·숫자·하이픈, 하이픈으로 끝남(3~6자)"},
+            "BrokerPrincipalArn": {"Type": "String", "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/([A-Za-z0-9+=,.@_-]{1,64}/)*[A-Za-z0-9+=,.@_-]{1,64}$",   # 역할 ARN만 — `:root`는 그 계정 전체를 신뢰한다(자동 리뷰 #397)
+                                   "Description": f"서비스 브로커 주체 ARN — 서비스 화면이 알려 주는 값. 모양: {BROKER_PRINCIPAL_PLACEHOLDER}",
+                                   "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름>(경로 가능) 모양의 역할 ARN만 — 계정 root는 받지 않는다"},
+        },
+        "Resources": resources,
+        "Outputs": {
+            "ReadRoleArn": {"Description": "서비스에 등록할 읽기 역할 ARN(cloud_accounts.read_role_ref)", "Value": {"Fn::GetAtt": ["ReadRole", "Arn"]}},
+            "DeleteRoleArn": {"Description": "서비스에 등록할 삭제 역할 ARN(cloud_accounts.delete_role_ref)", "Value": {"Fn::GetAtt": ["DeleteRole", "Arn"]}},
+            "TagRoleArn": {"Description": "서비스에 등록할 태그 역할 ARN(cloud_accounts.tag_role_ref)", "Value": {"Fn::GetAtt": ["TagRole", "Arn"]}},
+            "TemplateVersion": {"Description": "이 템플릿의 버전(cloud_accounts.template_version)", "Value": ORG_TEMPLATE_VERSION},
+        },
+    }
+
+
+def render_org() -> str:
+    return json.dumps(build_org(), ensure_ascii=False, indent=2) + "\n"
+
+
 def render() -> str:
     return json.dumps(build(), ensure_ascii=False, indent=2) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="시작용 권한 묶음 CloudFormation 템플릿 생성기(AWS를 호출하지 않는다)")
+    ap = argparse.ArgumentParser(description="시작용 권한 묶음·기관 설정 CloudFormation 템플릿 생성기(AWS를 호출하지 않는다)")
+    ap.add_argument("--target", choices=("start", "org"), default="start", help="start=시작용 템플릿(기본, 지금까지의 동작), org=기관 설정 템플릿(D-117 ②)")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="템플릿 파일을 다시 만든다")
     mode.add_argument("--check", action="store_true", help="템플릿 파일이 정책 JSON과 같은지 확인한다(다르면 종료 코드 1)")
     args = ap.parse_args(argv)
-    text = render()
+    out_file, text = (ORG_OUT_FILE, render_org()) if args.target == "org" else (OUT_FILE, render())
     if args.write:
-        OUT_FILE.write_text(text, encoding="utf-8")
-        print(f"썼다: {OUT_FILE.relative_to(REPO)} ({len(text.encode('utf-8'))} bytes)")
+        out_file.write_text(text, encoding="utf-8")
+        print(f"썼다: {out_file.relative_to(REPO)} ({len(text.encode('utf-8'))} bytes)")
         return 0
-    current = OUT_FILE.read_text(encoding="utf-8") if OUT_FILE.exists() else None
+    current = out_file.read_text(encoding="utf-8") if out_file.exists() else None
     if current != text:
         print("템플릿이 정책 JSON과 다르다 — `--write`로 다시 만든다", file=sys.stderr)
         return 1

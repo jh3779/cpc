@@ -16,7 +16,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, aws_session as aws, web_auth as wa, web_backend as wb, web_deploy as wd  # noqa: E402
 from server_guard.clock import SimClock  # noqa: E402
-from server_guard.fake_cloud import FakeCloud  # noqa: E402
+from server_guard.fake_cloud import FakeCloud
+from server_guard.port import AccessDenied  # noqa: E402
 
 ACCT = "123456789012"
 START_ROLE = f"arn:aws:iam::{ACCT}:role/sg-start-test"
@@ -187,6 +188,23 @@ def test_a_valid_setup_starts_without_asking_for_mfa(tmp_path):
 
 
 # ---- ②⑤ 승인 → 조회 → 되돌리기 ----
+def test_ops_does_not_read_db_with_the_start_role(site, monkeypatch):
+    """시작용 역할에는 RDS 권한이 없다(D-091 ②) — 조회하지 않으므로 「DB 확인 못 함」도 남지 않는다."""
+    w, c = site
+    plan_id = approve(c)["plan"]["plan_id"]
+    original, asked = w.fake.list_inventory, []
+
+    def deny_rds(kinds=None):
+        asked.extend(kinds or [])
+        if kinds and "db_instance" in kinds:
+            raise AccessDenied("denied")
+        return original(kinds)
+
+    monkeypatch.setattr(w.fake, "list_inventory", deny_rds)
+    body = c.get(f"/api/ops/status?plan_id={plan_id}").json()
+    assert "instance" in asked and "db_instance" not in asked
+    assert not [u for u in body["unchecked"] if u.startswith("DB")], body["unchecked"]
+
 def test_mfa_once_per_deploy_then_ops_and_teardown_reuse_that_session(site):
     w, c = site
     out = approve(c)
@@ -1281,7 +1299,7 @@ def test_a_changed_role_points_to_the_role_page_not_a_new_stack(monkeypatch):
 def test_the_deploy_page_leads_with_the_console_before_any_check():
     """#241 리뷰: 연결 확인을 누르기 전에 먼저 읽는 준비 단계·설명도 콘솔 경로가 먼저다(마법사는 대안)."""
     import pathlib
-    page = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/pages/Deploy/DeployPage.tsx").read_text(encoding="utf-8")
+    page = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/legacy/pages/Deploy/DeployPage.tsx").read_text(encoding="utf-8")
     assert "설정 마법사)'" not in page and "AWS 콘솔에서 템플릿)'" in page
     desc = page[page.index("서버를 켤 때 정한 역할이에요"):]
     desc = desc[:desc.index("</p>")]
@@ -1306,7 +1324,7 @@ def test_the_screen_reads_the_same_connection_check_fields_as_the_server():
     assert server == screen == {"ok", "fail", "unchecked"}
     assert {f for f in api.ConnectCheckOut.model_fields} <= set(re.findall(r"^  (\w+)\??:", block, re.M))
     assert "checks?: ConnectCheck[]" in ts and "checks" in api.DeployAwsConnectOut.model_fields
-    actions = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/pages/Deploy/deployActions.ts").read_text(encoding="utf-8")
+    actions = (pathlib.Path(__file__).resolve().parents[3] / "frontend/src/legacy/pages/Deploy/deployActions.ts").read_text(encoding="utf-8")
     assert actions.count("connected: result.connected === true") == 2         # 서버가 준 연결 여부를 그대로 쓴다(성공 응답 = 연결됨이 아니다)
 
 

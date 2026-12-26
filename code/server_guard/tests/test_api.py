@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import keep_extras  # noqa: E402
 
 pytest.importorskip("fastapi")  # fastapi 미설치 환경에서는 이 파일만 건너뛴다(전체 수집을 깨뜨리지 않음)
 
@@ -252,7 +253,7 @@ def test_deploy_approval_rejects_an_unknown_action():
 # `/api/deploy/*`는 모의 응답(ALLOW·연결됨)만 돌려주고 실제 AWS 연결·게이트 실행은 하지 않는다(D-073).
 # 프론트엔드에 시험 도구가 없으니, 이 사실을 알리는 문구가 화면 세 자리(AWS 연결됨 · 승인 요청서 ·
 # 승인 완료)에 모두 있는지를 여기서 정적으로 고정한다(D-068 2차 리뷰).
-FRONTEND_DEPLOY_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Deploy" / "DeployPage.tsx"
+FRONTEND_DEPLOY_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "legacy" / "pages" / "Deploy" / "DeployPage.tsx"
 
 
 def test_deploy_page_discloses_the_server_mode_in_all_three_spots():
@@ -273,7 +274,7 @@ def test_deploy_page_discloses_the_server_mode_in_all_three_spots():
         assert label not in text
 
 
-FRONTEND_CLEANUP_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Cleanup" / "CleanupPage.tsx"
+FRONTEND_CLEANUP_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "src" / "legacy" / "pages" / "Cleanup" / "CleanupPage.tsx"
 FRONTEND_MODE_HOOK = Path(__file__).resolve().parents[3] / "frontend" / "src" / "hooks" / "useBackendMode.ts"
 
 
@@ -400,10 +401,10 @@ def test_engine_mode_backup_without_a_body_is_refused(engine_mode):
     assert client.post("/api/cleanup/plan-guard-2/backup").status_code == 409
 
 
-FRONTEND_DEPLOY_ACTIONS = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Deploy" / "deployActions.ts"
+FRONTEND_DEPLOY_ACTIONS = Path(__file__).resolve().parents[3] / "frontend" / "src" / "legacy" / "pages" / "Deploy" / "deployActions.ts"
 FRONTEND_CLEANUP_API = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "cleanup.ts"
 FRONTEND_OPS_API = Path(__file__).resolve().parents[3] / "frontend" / "src" / "api" / "ops.ts"
-FRONTEND_OPS_PANEL = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Ops" / "OpsActionPanel.tsx"
+FRONTEND_OPS_PANEL = Path(__file__).resolve().parents[3] / "frontend" / "src" / "legacy" / "pages" / "Ops" / "OpsActionPanel.tsx"
 
 
 def test_the_frontend_rechecks_the_server_mode_right_before_risky_requests():
@@ -439,6 +440,7 @@ def test_engine_mode_cleanup_runs_backup_gate_and_confirms_by_rereading(engine_m
     assert plan["mode"] == "engine" and plan["backupState"] == "idle" and plan["resources"]
     assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True, **_guard()}).status_code == 409   # 백업 전
     assert client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve"}).status_code == 400                    # 체크 없음
+    keep_extras(client, pid, _guard())
     after_backup = client.post(f"/api/cleanup/{pid}/backup", json=_guard()).json()
     assert after_backup["backupState"] == "done" and after_backup["backupName"].startswith("snap-")
     approved = client.post(f"/api/cleanup/{pid}/approval", json={"action": "approve", "checked": True, **_guard()})
@@ -594,7 +596,7 @@ def test_cleanup_retry_context_text_reflects_rds_confirmation():
 def test_cleanup_page_does_not_present_the_stub_as_a_real_deletion_check(phrase):
     from pathlib import Path
 
-    page = Path(__file__).resolve().parents[3] / "frontend" / "src" / "pages" / "Cleanup" / "CleanupPage.tsx"
+    page = Path(__file__).resolve().parents[3] / "frontend" / "src" / "legacy" / "pages" / "Cleanup" / "CleanupPage.tsx"
     assert phrase not in page.read_text(encoding="utf-8")
 
 
@@ -675,7 +677,7 @@ def test_the_deploy_screen_follows_the_deploy_contract():
 def test_analyze_reads_standard_pyproject_dependencies(tmp_path):
     root = tmp_path / "svc"
     root.mkdir()
-    (root / "main.py").write_text("app = None\n", encoding="utf-8")
+    (root / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
     (root / "pyproject.toml").write_text('[project]\nname = "svc"\nversion = "0"\ndependencies = ["fastapi>=0.1", "psycopg[binary]>=3"]\n', encoding="utf-8")
     body = client.post("/api/analyze", json={"folder": str(root)}).json()
     assert (body["profile"]["framework"], body["profile"]["needs"]["db_engine"]) == ("fastapi", "postgres")
@@ -685,7 +687,7 @@ def test_analyze_reads_standard_pyproject_dependencies(tmp_path):
 def test_analyze_reads_pyproject_next_to_requirements(tmp_path):
     root = tmp_path / "svc"
     root.mkdir()
-    (root / "main.py").write_text("app = None\n", encoding="utf-8")
+    (root / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
     (root / "requirements.txt").write_text("pytest\n", encoding="utf-8")
     (root / "pyproject.toml").write_text('[project]\nname = "svc"\nversion = "0"\ndependencies = ["fastapi>=0.1", "psycopg[binary]>=3"]\n', encoding="utf-8")
     body = client.post("/api/analyze", json={"folder": str(root)}).json()

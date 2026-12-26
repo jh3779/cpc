@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .detectors import Finding
@@ -52,15 +52,18 @@ def _server_item(cloud: Any, f: Finding) -> Item:
     return Item(f.resource_id, f.kind, "cleanup", action, EXPIRED_REASON, f.evidence)
 
 
-def _held_by_a_kept_server(cloud: Any, volume_id: str, items: list[Item]) -> bool:
-    """이 볼륨이 이번 실행에서 중지만 하거나 묻기만 하는 만료 서버에 붙어 있는가(그러면 지울 수 없다). 읽지 못하면 아니라고 두고 파이프라인·게이트가 판정한다."""
-    kept = {i.resource_id for i in items if i.kind == "instance" and i.action != "delete"}
-    if not kept:
-        return False
+def _volume_hold(cloud: Any, volume_id: str, items: list[Item]) -> str | None:
+    """같은 작업에서 먼저 없앨 서버만 예외로 둔다. 실행 시 게이트는 분리 여부를 다시 확인한다."""
     try:
-        return cloud.get(volume_id).attached_to in kept
+        volume = cloud.get(volume_id)
     except CloudError:
-        return False
+        return "expired_volume_unverified"
+    if volume.attached_to is None:
+        return None if volume.state == "available" else "expired_volume_unverified"
+    if volume.state == "in-use" and any(i.kind == "instance" and i.action == "delete"
+                                         and i.resource_id == volume.attached_to for i in items):
+        return None
+    return "expired_volume_attached"
 
 
 class ExpiryProposer:
@@ -76,10 +79,38 @@ class ExpiryProposer:
                 out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_function_manual", f.evidence))
             elif f.kind == "instance":
                 out.append(_server_item(cloud, f))
-            elif f.kind == "volume" and _held_by_a_kept_server(cloud, f.resource_id, out):   # 서버가 먼저 정렬되므로 `out`에 서버 판단이 모두 있다
-                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", "expired_volume_attached", f.evidence))
+            elif f.kind == "volume" and (hold := _volume_hold(cloud, f.resource_id, out)):   # 서버가 먼저 정렬되므로 `out`에 서버 판단이 모두 있다
+                out.append(Item(f.resource_id, f.kind, "ask_owner", "none", hold, f.evidence))
             else:
                 out.append(Item(f.resource_id, f.kind, "cleanup", "delete", EXPIRED_REASON, f.evidence))
         if unchecked:                                  # DB를 못 읽었다 — 조용히 빼지 않고 알림 항목으로 남긴다(자원을 건드리지 않는다, `warn`은 알리기만 한다)
             out.append(Item("rds-unchecked", "db_instance", "warn", "none", "expired_db_unchecked", (("unchecked_kinds", ",".join(unchecked)),)))
         return out
+
+
+_DESTRUCTION = {"none": 0, "start": 0, "stop": 1, "delete": 2}      # 알 수 없는 동작은 가장 파괴적인 것으로 본다(`_destruction`)
+
+
+def _destruction(item: Item) -> int:
+    return _DESTRUCTION.get(item.action, 3)
+
+
+class RuleAndExpiryProposer:
+    """규칙 제안(`RuleProposer`)과 만료 제안(`ExpiryProposer`)을 한 정리 세션에 합친다(WBS 3.2, FR-18). 승인·복원 시험·게이트는 그대로 거친다 — 후보를 늘릴 뿐 승인을 줄이지 않는다.
+
+    같은 자원(종류·ID)을 둘 다 올리면 **덜 파괴적인 제안 하나만** 남긴다(묻기·알림 < 중지 < 삭제). 규칙이 「묻는다」고 한 자원을 만료 제안이 삭제로 덮지 않게 하기 위해서이고,
+    파괴 정도가 같으면 규칙 제안을 남긴다. 규칙 제안의 순서를 지키고 만료에만 있는 자원을 뒤에 붙인다. `idle_for`는 규칙 쪽 값을 그대로 노출한다(`_ScopedProposer`가 읽는다)."""
+
+    def __init__(self, rules: Any, expiry: Any | None = None) -> None:
+        self.rules = rules
+        self.expiry = expiry if expiry is not None else ExpiryProposer()
+        self.idle_for: timedelta | None = getattr(rules, "idle_for", None)
+
+    def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
+        merged: dict[tuple[str, str], Item] = {}
+        for item in [*self.rules.propose(cloud, now, active_functions), *self.expiry.propose(cloud, now, active_functions)]:
+            key = (item.kind, item.resource_id)
+            kept = merged.get(key)
+            if kept is None or _destruction(item) < _destruction(kept):
+                merged[key] = item
+        return list(merged.values())

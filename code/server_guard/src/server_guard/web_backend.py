@@ -34,23 +34,28 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, TypeVar
 
-from .audit import AuditLog
+from .audit import AuditLog, AuditLogCorrupt
 from .backup import BackupVerifier
 from .clock import SimClock
 from .deployer import Deployment, make_approval, recover_deployments, resume_deployment, run_deployment
 from .gate import Ledger
-from .ops_status import OpsReport, collect_ops_status
+from .ops_status import OPS_KINDS, OpsReport, collect_ops_status
 from .detectors import LEFTOVER_LOG_GROUP
 from .executor import (
     RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, UNRESOLVED_RESULTS, DurableIntentLog, IntentLog, PowerMark, RetentionCode, ensure_snapshot, power_marks,
     resume, start_target_denial,
 )
 from .model import restore_depth_ok
+from .extra_resources import (BLOCKING_REASONS, CHOICES, EXTRA_KIND_UNREADABLE, STATUS_BY_REASON, ExtraDecisions, ExtraResourceProposer, is_cpc_created)
+
+EXTRA_REASONS = frozenset(STATUS_BY_REASON) | {EXTRA_KIND_UNREADABLE}      # 추가 자원 제안 항목의 사유 — 규칙 제안에는 없다
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult, restore_item, retention_item
-from .port import CloudError, NotFound
+from .port import DB_KINDS, CloudError, NotFound
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
+from .provision_expiry import RuleAndExpiryProposer
 
 ENV_WEB_BACKEND = "SERVER_GUARD_WEB_BACKEND"
+ENV_WEB_RESTORE_CHECK = "SERVER_GUARD_WEB_RESTORE_CHECK"   # engine 모드 선택: "content"면 격리 복원 검사(모의 포트)를 게이트에 연결한다
 ENV_WEB_STATE_DIR = "SERVER_GUARD_WEB_STATE_DIR"   # aws 모드 필수: 감사 기록·삭제/생성 의도 기록을 남길 폴더(재시작 뒤 복구 근거, 저장소 밖 로컬 경로)
 MODES = ("mock", "engine", "aws", "aws-start")
 MODE_LABELS = {
@@ -883,10 +888,13 @@ class _ScopedProposer:
     """규칙 제안 중 **시험 태그(`env=test`) 자원**만 남긴다. 읽지 못한 자원은 빼고(추측하지 않음), 태그가 다르면 뺀다.
     `allow`(aws 모드: `v03_allows`)를 주면 그 권한 정책이 허용하는 조치만 남긴다(정리 제안·유지·경고처럼 조치가 없는 항목도 aws 모드에서는 뺀다)."""
 
-    def __init__(self, inner: Any | None = None, allow: Callable[[Item, Any], bool] | None = None) -> None:
+    def __init__(self, inner: Any | None = None, allow: Callable[[Item, Any], bool] | None = None, extra: ExtraResourceProposer | None = None) -> None:
+        if extra is not None and allow is not None:
+            raise ValueError("추가 자원 확인은 권한 정책 필터(aws 모드)와 함께 쓰지 않는다 — 아직 engine 모드만 지원한다")
         self.inner = inner or RuleProposer()
         self.idle_for = getattr(self.inner, "idle_for", None)
         self.allow = allow
+        self.extra = extra
 
     def propose(self, cloud: Any, now: datetime, active: set[str]) -> list[Item]:
         out = []
@@ -897,9 +905,13 @@ class _ScopedProposer:
                 continue
             if r.tags.get(SCOPE_TAG[0]) != SCOPE_TAG[1]:
                 continue
+            if self.extra is not None and not is_cpc_created(r.tags):
+                continue                                                  # 추가 자원은 규칙 제안이 아니라 소유자 확인(`ExtraResourceProposer`)으로만 후보가 된다(#330 5절 1)
             if self.allow is not None and not (it.label == "cleanup" and self.allow(it, r)):
                 continue
             out.append(it)
+        if self.extra is not None:
+            out.extend(self.extra.propose(cloud, now, active))
         return out
 
 
@@ -937,7 +949,27 @@ class CleanupSession:
     results: dict[str, StepResult] = field(default_factory=dict)
     ops_results: dict[str, StepResult] = field(default_factory=dict)   # 운영 화면 조치의 서버별 마지막 결과(D-089) — 위의 정리 승인 상태와 따로 둔다
     error: str | None = None
+    extra: ExtraResourceProposer | None = None        # 추가 자원 확인(engine 모드) — 확인은 이 정리 세션 안에만 있다(메모리, K-34)
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+@dataclass(frozen=True)
+class ExtraRow:
+    """화면에 보일 추가 자원 하나(#330 4절). `digest`는 확인 요청에 되돌려 보내는 값(읽지 못한 자원은 None)."""
+    resource_id: str
+    kind: str
+    tags: tuple[tuple[str, str], ...]          # 뜻을 아는 태그만
+    unrecognized_tag_keys: tuple[str, ...]
+    digest: str | None
+    decision: str | None                       # 지금 지문에 유효한 확인("cleanup"·"keep"), 없으면 None
+    status: str
+
+
+@dataclass(frozen=True)
+class ExtraStatus:
+    rows: list[ExtraRow]
+    unreadable_kinds: list[str]
+    backup_blocked: bool
 
 
 def kind_and_id(kind: str, resource_id: str) -> str:
@@ -956,8 +988,19 @@ class CleanupBackend:
                  backup_poll: timedelta = timedelta(minutes=1), backup_max_wait: timedelta = timedelta(hours=2),
                  before_call: Callable[[], None] | None = None, allow: Callable[[Item, Any], bool] | None = None,
                  audit: AuditLog | None = None, intents_path: str | os.PathLike[str] | None = None,
-                 backup_intents_path: str | os.PathLike[str] | None = None, request_tag: str = "") -> None:
+                 backup_intents_path: str | os.PathLike[str] | None = None, request_tag: str = "", extras: bool = False,
+                 guard_cloud: Callable[[str, Any], Any] | None = None,
+                 audit_for: Callable[[str, Any], AuditLog] | None = None,
+                 verifier_for: Callable[[str, Any, Any], BackupVerifier] | None = None,
+                 content_intents_path: str | os.PathLike[str] | None = None) -> None:
+        if extras and allow is not None:
+            raise ValueError("추가 자원 확인은 권한 정책 필터(aws 모드)와 함께 쓰지 않는다 — 아직 engine 모드만 지원한다")
+        self.extras = extras                 # engine 모드: CPC가 만들지 않은 자원은 소유자가 자원마다 확인하기 전에는 후보가 아니다(#330)
         self._world_for = world_for          # plan_id → (cloud, clock)
+        self._guard_cloud = guard_cloud      # 공용 선점이 설정되면 삭제 호출 앞에 선점을 건다(`shared_claims`)
+        self._audit_for = audit_for          # engine 모드(기록 폴더 설정): 계획마다 감사 기록 파일
+        self._verifier_for = verifier_for    # engine 모드(content 검사): 복원 검증기. None이면 `BackupVerifier`
+        self.content_intents_path = content_intents_path   # content 검사의 의도 기록. 검사를 껐어도 열린 것이 있으면 막는다
         self._background = background        # aws 모드: 오래 걸리는 백업·실행을 요청 밖(스레드)에서 돌리고 화면은 상태를 다시 묻는다
         self._backup_poll, self._backup_max_wait = backup_poll, backup_max_wait
         self._before_call = before_call or (lambda: None)   # aws 모드: 실제 호출 전 세션 만료 확인
@@ -1085,6 +1128,10 @@ class CleanupBackend:
             left = self._backup_intents().pending()
             if left:
                 return f"결과를 확정하지 못한 백업 호출이 {len(left)}건 남아 있어요"
+        if self.content_intents_path is not None:
+            left = DurableIntentLog(self.content_intents_path).pending()
+            if left:
+                return f"끝나지 않은 복원 검사가 {len(left)}건 남아 있어요"
         return None
 
     # -- 세션 --
@@ -1097,12 +1144,23 @@ class CleanupBackend:
             cloud, clock = self._world_for(plan_id)
             channel = _WebChannel()
             tag = f"{self.request_tag}-" if self.request_tag else ""
-            pipeline = Pipeline(cloud=cloud, clock=clock, channel=channel, audit=self.audit if self.audit is not None else AuditLog(clock.now),
-                                verifier=BackupVerifier(cloud, clock.now), ledger=self.ledger, intents=self._intents(),
-                                proposer=_ScopedProposer(allow=self.allow), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
+            audit = self.audit
+            if audit is None and self._audit_for is not None:
+                try:
+                    audit = self._audit_for(plan_id, clock)
+                except (AuditLogCorrupt, OSError) as exc:                  # 기록을 읽지 못하면 아무것도 실행하지 않는다
+                    raise WebActionError(503, f"감사 기록을 열지 못했어요({type(exc).__name__}).") from None
+            if audit is None:
+                audit = AuditLog(clock.now)
+            extra = ExtraResourceProposer(ExtraDecisions(audit=audit, approvers=frozenset({WEB_APPROVER}))) if self.extras else None
+            executing = self._guard_cloud(plan_id, cloud) if self._guard_cloud is not None else cloud
+            pipeline = Pipeline(cloud=executing, clock=clock, channel=channel, audit=audit,
+                                verifier=BackupVerifier(cloud, clock.now) if self._verifier_for is None else self._verifier_for(plan_id, cloud, clock),
+                                ledger=self.ledger, intents=self._intents(),
+                                proposer=_ScopedProposer(RuleAndExpiryProposer(RuleProposer()), allow=self.allow, extra=extra), approvers=frozenset({WEB_APPROVER}), policy_version=POLICY_VERSION,
                                 backup_poll=self._backup_poll, backup_max_wait=self._backup_max_wait, auto_stop_on_timeout=False,
                                 request_prefix=f"web-{tag}{plan_id}")
-            s = CleanupSession(plan_id, cloud, pipeline, channel)
+            s = CleanupSession(plan_id, cloud, pipeline, channel, extra=extra)
             try:
                 s.items = pipeline.proposer.propose(cloud, clock.now(), set())
             except CloudError as exc:
@@ -1154,6 +1212,9 @@ class CleanupBackend:
             if blocked:
                 raise WebActionError(409, f"{blocked} — 확정한 뒤 다시 시도해 주세요.")
             self._guard()
+            if s.extra is not None:                                    # 다시 읽은 목록으로 확인한다 — 화면을 연 뒤 새로 생긴 추가 자원도 막는다
+                if any(it.reason in BLOCKING_REASONS for it in self._refresh_extras(s).items):
+                    raise WebActionError(409, "추가로 찾은 자원을 정리·보존으로 확인하기 전에는 백업을 만들 수 없어요.")
             s.backup = "loading"
 
             def work() -> None:
@@ -1164,6 +1225,75 @@ class CleanupBackend:
                     raise
             self._run(s, work)
         return s
+
+    # -- 추가 자원 확인(#330) --
+    def _refresh_extras(self, s: CleanupSession) -> Any:
+        """추가 자원 부분만 다시 읽어 정리 목록에 반영한다(규칙이 세션을 열 때 만든 항목은 그대로 둔다 — 운영 화면에서 멈춘 서버처럼 이미 다룬 항목이 사라지지 않게).
+        후보(삭제) 집합이 달라졌으면 끝난 백업을 처음으로 되돌린다(이전 백업이 새 후보를 덮는다고 보지 않는다). 읽은 결과(`ExtraAssessment`)를 돌려준다."""
+        a = self._assess_raw(s)
+        before = {it.resource_id for it in self.deletes(s)}
+        s.items = [it for it in s.items if it.reason not in EXTRA_REASONS] + list(a.items)
+        if {it.resource_id for it in self.deletes(s)} != before and s.backup != "idle":
+            s.backup = "idle"
+        return a
+
+    def _assess_raw(self, s: CleanupSession) -> Any:
+        assert s.extra is not None
+        try:
+            return s.extra.assess(s.cloud)
+        except CloudError as exc:
+            raise WebActionError(503, f"추가 자원을 읽지 못했어요({type(exc).__name__}).") from None
+
+    def _require_extras(self, plan_id: str) -> CleanupSession:
+        if not self.extras:
+            raise WebActionError(409, "이 모드에서는 추가 자원 확인을 지원하지 않아요.")
+        return self.session(plan_id)
+
+    def _extra_status_of(self, s: CleanupSession, a: Any) -> ExtraStatus:
+        assert s.extra is not None
+        rows: list[ExtraRow] = []
+        for it in a.items:
+            status = STATUS_BY_REASON.get(it.reason)
+            if status is None:                                       # 종류 전체를 읽지 못한 항목은 자원 행이 아니라 `unreadable_kinds`로 나간다
+                continue
+            e = a.found.get(it.resource_id)
+            d = s.extra.decisions.get(it.resource_id)
+            valid = d is not None and e is not None and d.digest == e.digest
+            rows.append(ExtraRow(it.resource_id, it.kind, e.recognized if e else (), e.unrecognized if e else (), e.digest if e else None,
+                                 d.choice if valid else None, status))
+        rows.sort(key=lambda r: (r.kind, r.resource_id))
+        return ExtraStatus(rows, sorted(a.unreadable_kinds), any(it.reason in BLOCKING_REASONS for it in a.items))
+
+    def extra_status(self, plan_id: str) -> ExtraStatus:
+        """추가 자원 목록. 승인했거나 실행 중인 세션은 정리 목록을 바꾸지 않는다(그때의 상태를 그대로 두고 지금 읽은 값만 보여 준다)."""
+        s = self._require_extras(plan_id)
+        with s.lock:
+            self._guard()
+            a = self._assess_raw(s) if (s.running or s.approval == "approved") else self._refresh_extras(s)
+            return self._extra_status_of(s, a)
+
+    def confirm_extra(self, plan_id: str, resource_id: str, kind: str, choice: str, digest: str, approver: str) -> ExtraStatus:
+        """자원 하나를 정리·보존으로 확인한다. 화면에 보여 준 지문과 지금 다시 읽은 지문이 같을 때만 저장한다(다르면 409 — 그 사이 태그가 바뀜)."""
+        s = self._require_extras(plan_id)
+        assert s.extra is not None
+        if choice not in CHOICES:
+            raise WebActionError(400, "choice는 cleanup 또는 keep이어야 해요.")
+        with s.lock:
+            if s.running or s.approval == "approved":
+                raise WebActionError(409, "백업이나 승인이 진행 중이어서 확인을 바꿀 수 없어요.")
+            self._guard()
+            e = self._assess_raw(s).found.get(resource_id)
+            if e is None or e.kind != kind:
+                raise WebActionError(404, "추가 자원이 아니거나 이미 없어졌어요.")
+            if e.digest != digest:
+                raise WebActionError(409, "그 사이 태그가 바뀌었어요 — 목록을 다시 확인해 주세요.")
+            decisions = s.extra.decisions
+            decisions.approvers = frozenset({approver})              # 확인하는 사람은 웹에서 인증된 승인자(파이프라인의 승인자와 같은 사람)
+            try:
+                decisions.confirm(e, choice, approver)
+            except OSError:
+                raise WebActionError(503, "확인을 감사 기록에 남기지 못했어요 — 다시 시도해 주세요.") from None
+            return self._extra_status_of(s, self._refresh_extras(s))
 
     def _backup_all(self, s: CleanupSession) -> bool:
         """삭제 대상의 볼륨마다 스냅샷 → 복원 검사를 한다. **과금 호출(스냅샷 생성·복원 검사의 임시 볼륨) 직전에 의도와 감사 기록을 먼저 저장**하고,
@@ -1198,6 +1328,12 @@ class CleanupBackend:
         s.pipeline.audit.append("executed", request_id=rid, resource_id=target, code=f"backup_{kind}", details=details)
         self._backup_intents().done(rid)
 
+    def _source_hold(self, s: CleanupSession, rid: str, target: str) -> bool:
+        """원본 확인 단계에서 호출하지 않은 요청만 보류 기록 후 닫는다."""
+        s.pipeline.audit.append("held", request_id=rid, resource_id=target, code="backup_source_unavailable")
+        self._backup_intents().done(rid)
+        return False
+
     def _snapshot(self, s: CleanupSession, vid: str) -> bool:
         v = s.pipeline.verifier
         st = v.status(vid)
@@ -1206,9 +1342,18 @@ class CleanupBackend:
         if any(sn.state != "completed" for sn in s.cloud.list_snapshots(vid)):   # 만드는 중인 스냅샷이 있다(재시작 전 요청 등) → 중복으로 만들지 않고 다음에 다시
             return False
         rid = self._record(s, "snapshot", vid)
+        source = getattr(v, "source_ledger", None)
+        if source is not None:
+            try:
+                captured = source.capture(vid, rid)
+            except CloudError:
+                return self._source_hold(s, rid, vid)
         sid = ensure_snapshot(s.cloud, vid, rid)
         self._done(s, rid, "snapshot", vid, {"snapshot": sid})
-        return s.pipeline._await(lambda: (x := v.status(vid)) is not None and x.snapshot_id == sid, self._backup_max_wait)
+        complete = s.pipeline._await(lambda: (x := v.status(vid)) is not None and x.snapshot_id == sid, self._backup_max_wait)
+        if complete and source is not None:
+            source.complete(captured, sid)
+        return complete
 
     def _restore_check(self, s: CleanupSession, vid: str) -> bool:
         v = s.pipeline.verifier
@@ -1217,7 +1362,9 @@ class CleanupBackend:
             return False
         if st.check is None:                                  # 아직 요청하지 않았다 → 임시 볼륨을 만드는 호출이다
             rid = self._record(s, "restore_check", st.snapshot_id)
-            v.request(vid, request_id=rid)                    # 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
+            requested = v.request(vid, request_id=rid, snapshot_id=st.snapshot_id)   # 기록한 그 스냅샷만(D-123 ④). 어댑터가 지원하면 임시 볼륨에 이 요청 ID를 태그로 단다
+            if requested is None and getattr(v, "source_ledger", None) is not None:
+                return self._source_hold(s, rid, st.snapshot_id)
             try:
                 left = sorted(self._temps_of(s.cloud, rid))   # 지우지 못하고 남은 이 요청의 임시 볼륨(요청 태그로 찾은 실제 ID)
             except CloudError:
@@ -1438,12 +1585,26 @@ class CleanupBackend:
         blocked = self.blocked_reason()
         return f"{blocked} — 확정한 뒤 다시 시도해 주세요." if blocked else None
 
+    @staticmethod
+    def _require_ops_target(session: CleanupSession, rid: str, kind: str, reason: str) -> None:
+        """세션 잠금 안에서 실제 조치 대상의 현재 소속을 다시 읽는다."""
+        plan_id = session.plan_id
+        if not plan_id or plan_id == "ops-view":
+            raise WebActionError(409, reason)
+        try:
+            target = session.cloud.get(rid, kind)
+        except CloudError:
+            raise WebActionError(409, reason) from None
+        if target.tags.get("env") != "test" or target.tags.get("provision-id") != plan_id:
+            raise WebActionError(409, reason)
+
     def ops_stop(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
         """운영 화면에서 서버 하나를 중지한다. 대상은 이 세션의 중지 제안뿐이고, 정리와 같은 경로(다시 제안 → 승인 → `stop_denial` → `execute_stop_traced` → 감사)를
         그 서버 하나에 대해 돌린다. 정리 승인 상태(승인·대상·결과)는 바꾸지 않는다."""
         s = self.session(plan_id)
         with s.lock:
             self._refuse_if_blocked(s, "stop")
+            self._require_ops_target(s, resource_id, "instance", OPS_NOT_STOP_TARGET)
             if resource_id not in {it.resource_id for it in self.stops(s)}:
                 raise WebActionError(409, OPS_NOT_STOP_TARGET)
             if resource_id in self.stopped_by_us(s):
@@ -1460,6 +1621,7 @@ class CleanupBackend:
         s = self.session(plan_id)
         with s.lock:
             self._refuse_if_blocked(s, "start")
+            self._require_ops_target(s, resource_id, "instance", OPS_NOT_RESTART_TARGET)
             code = self._start_refusal(s, resource_id, power_marks(s.pipeline.audit.entries))
             if code is not None:
                 raise WebActionError(409, f"{OPS_NOT_RESTART_TARGET} ({ops_reason(code)})")
@@ -1495,9 +1657,10 @@ class CleanupBackend:
         s = self.session(plan_id)
         with s.lock:
             self._refuse_if_blocked(s, "retention")
+            self._require_ops_target(s, resource_id, "log_group", OPS_NOT_RETENTION_TARGET)
             code = self._retention_refusal(s, resource_id)
             if code is not None:
-                raise WebActionError(409, f"{OPS_NOT_RETENTION_TARGET} ({ops_reason(code)})")
+                raise WebActionError(409, OPS_NOT_RETENTION_TARGET)
             self._guard()
             return self._ops_outcome(s, self._run_ops(s, resource_id, approver, lambda p: p.run_retention(resource_id)))
 
@@ -1512,6 +1675,7 @@ class CleanupBackend:
         channel = _WebChannel()
         channel.approved, channel.approver = frozenset({resource_id}), approver
         p = dataclasses.replace(s.pipeline, channel=channel, proposer=_OnlyTargets(s.pipeline.proposer, {resource_id}),
+                                expected_plan_id=s.plan_id,
                                 approvers=frozenset({approver}), results=[])
         try:
             r = run(p)
@@ -1537,7 +1701,7 @@ class CleanupBackend:
 
 # ---------------------------------------------------------------- 운영 화면 조치(D-089)
 # D-049의 읽기 전용 운영 현황은 그대로 두고, 조치는 아래 목록이 허락한 대상에만 받는다. 목록은 서버가 정한다(화면이 계산하지 않는다).
-EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안에는 만료일 규칙이 없어 따로 알린다
+EXPIRY_FLAGS = frozenset({"expired", "expiring_soon"})   # `ops_status.FLAG_KO`의 만료 표시 — 정리 제안(`RuleAndExpiryProposer`)에 오르지 않은 만료 자원(범위 밖·읽지 못한 것 등)은 따로 알린다
 OpsAction = Literal["stop", "start", "retention"]
 OPS_MOCK_REFUSAL = "모의(mock) 모드에는 운영 화면 조치가 없어요 — engine 또는 aws 모드의 서버에서 해 주세요."
 # aws-start는 정리용 역할 없이 배포와 그 배포의 되돌리기만 연다(`_make_aws_start_backend`, D-084) — 조치는 정리용 역할로 하므로 이 모드의 사유로 거절한다
@@ -1669,14 +1833,16 @@ class WebBackend:
         if self.mode == "aws-start" and self.deploy is not None:
             cloud = self.deploy.reader(plan_id)
             try:
-                return collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG)
+                # 시작용 역할에는 RDS 읽기 권한이 없고 DB는 이 모드의 범위 밖이다(D-091 ②) — 조회하면 사용자가 풀 수 없는 「확인 못 함」만 남는다
+                kinds = tuple(k for k in OPS_KINDS if k not in DB_KINDS)
+                return collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id, kinds=kinds)
             except Exception as exc:
                 raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
         if self.cleanup is None:
             raise WebActionError(409, "모의(mock) 모드에는 운영 현황이 없어요 — engine 또는 aws 모드의 서버에서 조회해 주세요.")
         try:
             cloud, clock = self.cleanup.read_world(plan_id)
-            return collect_ops_status(cloud, clock.now(), scope=SCOPE_TAG)
+            return collect_ops_status(cloud, clock.now(), scope=SCOPE_TAG, plan_id=None if plan_id == "ops-view" else plan_id)
         except WebActionError:
             raise
         except Exception as exc:                                    # 원문에는 계정 번호가 든 ARN이 있을 수 있어 종류만 알린다
@@ -1692,17 +1858,18 @@ class WebBackend:
         cb = self._ops_cleanup()
         s = cb.session(plan_id)
         report = self.ops_report(plan_id)
-        proposals = [it for it in s.items if it.label == "cleanup"]           # 정리 화면이 승인받는 것과 같은 대상
+        visible = {(i.kind, i.id) for i in report.items}
+        proposals = [it for it in s.items if it.label == "cleanup" and (it.kind, it.resource_id) in visible]
         proposed = {it.resource_id for it in proposals}
         return OpsActions(
             cleanup_candidates=tuple(_target(it) for it in proposals),
             expiry_not_proposed=tuple(OpsTarget(i.id, kind_and_id(i.kind, i.id)) for i in report.items
                                       if EXPIRY_FLAGS & set(i.flags) and i.id not in proposed),
-            stoppable=tuple(_target(it) for it in cb.ops_stop_targets(s)),
+            stoppable=tuple(_target(it) for it in cb.ops_stop_targets(s) if (it.kind, it.resource_id) in visible),
             stop_blocked_reason=cb.ops_blocked_reason(s, "stop"),
-            restartable=tuple(OpsTarget(rid, kind_and_id("instance", rid)) for rid in cb.restart_targets(s)),
+            restartable=tuple(OpsTarget(rid, kind_and_id("instance", rid)) for rid in cb.restart_targets(s) if ("instance", rid) in visible),
             start_blocked_reason=cb.ops_blocked_reason(s, "start"),
-            retention_targets=tuple(_target(it) for it in cb.retention_targets(s)),
+            retention_targets=tuple(_target(it) for it in cb.retention_targets(s) if (it.kind, it.resource_id) in visible),
             retention_blocked_reason=cb.ops_blocked_reason(s, "retention"))
 
     def ops_stop(self, plan_id: str, resource_id: str, approver: str = WEB_APPROVER) -> OpsOutcome:
@@ -1728,31 +1895,40 @@ class WebBackend:
             raise WebActionError(409, "서버 실행 모드가 화면이 본 것과 달라요(서버가 다시 시작됐을 수 있어요) — 화면을 새로 고쳐 모드를 확인한 뒤 다시 승인해 주세요.")
 
 
-def engine_world(plan_id: str) -> tuple[Any, Any]:
-    """가상 환경의 정리 무대(`cleanup_demo`와 같은 모양): 방치 서버(붙은 볼륨 포함)·안 붙은 방치 볼륨·데이터가 있는 로그 그룹. 모두 `env=test`.
+def engine_world(plan_id: str, *, with_extra: bool = False, manifest: Mapping[str, Any] | None = None) -> tuple[Any, Any]:
+    """가상 환경의 정리 무대(`cleanup_demo`와 같은 모양): 방치 서버(붙은 볼륨 포함)·안 붙은 방치 볼륨·데이터가 있는 로그 그룹(모두 `env=test`, CPC가 만든 표시 있음)과
+    `with_extra`면 CPC가 만들지 않은 볼륨 하나(`env=test`, 표시 없음 — 추가 자원)를 더한다(추가 자원 확인을 켠 engine 모드의 무대).
     정책 래퍼(`PolicyEnforcedCloud` + 시험 정책)로 감싸 실제 AWS의 권한 거부와 같은 모양을 낸다."""
     from .demo import MANIFEST
     from .fake_cloud import FakeCloud
     from .wrappers import Policy, PolicyEnforcedCloud
+    if manifest is not None:                 # content 검사: 볼륨에 담긴 파일 목록을 복원 검사가 계산할 수 있는 모양으로 둔다
+        MANIFEST = dict(manifest)
     clock = SimClock()
     fake = FakeCloud(clock)
     fake.add_recycle_rule()   # 시연 준비: 모의 클라우드는 실제 계정처럼 기본 보관 규칙이 없다 — 리전 수준 규칙 하나를 둔다(D-099 ⑤)
     d = timedelta
-    attached = fake.add_volume(tags={"env": "test"}, age=d(days=12), data_manifest=MANIFEST)
-    fake.add_volume(tags={"env": "test"}, age=d(days=15), data_manifest=MANIFEST)
-    fake.add_instance(tags={"env": "test"}, volume_ids=[attached], last_activity_ago=d(days=3))
-    fake.add_log_group(f"/aws/lambda/{plan_id[:40]}-test", stored_bytes=4096, tags={"env": "test"})
+    made = {"env": "test", "created-by": "agent", "provision-id": plan_id}      # CPC가 만든 자원의 표시(추가 자원이 아니다) — 이 무대의 자원은 CPC가 만든 것으로 둔다
+    attached = fake.add_volume(tags=dict(made), age=d(days=12), data_manifest=MANIFEST)
+    fake.add_volume(tags=dict(made), age=d(days=15), data_manifest=MANIFEST)
+    fake.add_instance(tags=dict(made), volume_ids=[attached], last_activity_ago=d(days=3))
+    fake.add_log_group(f"/aws/lambda/{plan_id[:40]}-test", stored_bytes=4096, tags=dict(made))
+    if with_extra:
+        fake.add_volume(tags={"env": "test", "owner": "someone"}, age=d(days=20), data_manifest=MANIFEST)   # CPC가 만들지 않은 자원 — 추가 자원 확인에서 소유자가 고른다
     fake.add_volume(tags={"env": "prod"}, age=d(days=30), data_manifest=MANIFEST)          # 범위 밖(시험 태그 아님) — 계획에 나오면 안 된다
     return PolicyEnforcedCloud(fake, Policy.sandbox()), clock
 
 
 def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callable[[], str] | None = None, sts: Any | None = None,
                  recovery_cloud: Callable[[Any], Any] | None = None, start_cloud_factory: Callable[..., Any] | None = None,
-                 deploy_options: Mapping[str, Any] | None = None) -> WebBackend:
+                 deploy_options: Mapping[str, Any] | None = None, restore_port_factory: Callable[[], Any] | None = None) -> WebBackend:
     """서버 시작 때 한 번 부른다. 알 수 없는 모드는 `WebBackendConfigError`, aws 모드의 승인·설정 문제는 `aws_session`의 예외로 **세션을 만들기 전에** 멈춘다.
     `token_provider`·`sts`·`recovery_cloud`는 시험용(가짜 MFA 입력·가짜 STS·가짜 읽기 클라우드)이다."""
     env = os.environ if env is None else env
     mode = resolve_mode(env)
+    restore_check = env.get(ENV_WEB_RESTORE_CHECK, "")
+    if restore_check and mode != "engine":
+        raise WebBackendConfigError(f"{ENV_WEB_RESTORE_CHECK}는 engine 모드에서만 쓴다(실제 격리 복원 어댑터는 연결돼 있지 않다)")
     if mode == "mock":
         return WebBackend("mock")
     if mode == "engine":
@@ -1760,10 +1936,51 @@ def make_backend(env: Mapping[str, str] | None = None, *, token_provider: Callab
         from .fake_cloud import FakeCloud
         deploy_cloud = FakeCloud(_Sim())                 # 서버가 살아 있는 동안 하나: 만든 자원이 남아 다음 배포의 한도·중복 검사에 보인다
         wait = VirtualWait()
-        return WebBackend("engine", DeployBackend(lambda _pid: deploy_cloud, sleep=wait.sleep, monotonic=wait.monotonic), CleanupBackend(engine_world))
+        backend = WebBackend("engine", DeployBackend(lambda _pid: deploy_cloud, sleep=wait.sleep, monotonic=wait.monotonic), None)
+        backend.cleanup = _engine_cleanup(env, backend.instance, restore_check, restore_port_factory)
+        return backend
     if mode == "aws-start":
         return _make_aws_start_backend(env, token_provider=token_provider, sts=sts, cloud_factory=start_cloud_factory, deploy_options=deploy_options or {})
     return _make_aws_backend(env, token_provider=token_provider, sts=sts, recovery_cloud=recovery_cloud)
+
+
+def _engine_cleanup(env: Mapping[str, str], instance: str, restore_check: str, port_factory: Callable[[], Any] | None) -> CleanupBackend:
+    """engine 모드의 정리 백엔드. 기록 폴더가 있으면 감사·의도를 파일에 남기고, `content` 검사를 켜면 복원 검증기를 바꾼다(`engine_state`)."""
+    guard_cloud = _claim_guard(env, lambda pid: f"engine/{pid}")
+    raw = env.get(ENV_WEB_STATE_DIR, "")
+    if restore_check not in ("", "content"):
+        raise WebBackendConfigError(f"{ENV_WEB_RESTORE_CHECK}에 모르는 값이 있다 — 비우거나 content를 쓴다")
+    if not raw:
+        if restore_check:
+            raise WebBackendConfigError(f"{ENV_WEB_RESTORE_CHECK}를 켜려면 {ENV_WEB_STATE_DIR}가 필요하다 — 호출 상한과 중단 기록을 남겨야 한다")
+        return CleanupBackend(lambda pid: engine_world(pid, with_extra=True), extras=True, guard_cloud=guard_cloud)
+
+    from .engine_state import DEMO_MANIFEST, EngineState, MixedState, open_state_dir
+    try:
+        state_dir = open_state_dir(Path(raw).expanduser(), (AUDIT_FILE, CLEANUP_INTENTS_FILE, BACKUP_INTENTS_FILE, DEPLOY_INTENTS_FILE))
+    except MixedState as exc:
+        raise WebBackendConfigError(str(exc)) from None
+    except OSError as exc:
+        raise WebBackendConfigError(f"{ENV_WEB_STATE_DIR}에 기록을 저장할 수 없다({type(exc).__name__}) — 서버를 시작하지 않는다") from None
+    content = restore_check == "content"
+    state = EngineState(state_dir, instance=instance, content=content, port_factory=port_factory)
+    cleanup_intents, backup_intents = state_dir / CLEANUP_INTENTS_FILE, state_dir / BACKUP_INTENTS_FILE
+    DurableIntentLog(cleanup_intents)
+    DurableIntentLog(backup_intents)
+    manifest = DEMO_MANIFEST if content else None
+    return CleanupBackend(lambda pid: engine_world(pid, with_extra=True, manifest=manifest), extras=True, guard_cloud=guard_cloud,
+                          audit_for=state.audit_for, verifier_for=state.verifier_for if content else None,
+                          intents_path=cleanup_intents, backup_intents_path=backup_intents,
+                          content_intents_path=state.content_intents, request_tag=instance)
+
+
+def _claim_guard(env: Mapping[str, str], namespace: Callable[[str], str]) -> Callable[[str, Any], Any] | None:
+    """SERVER_GUARD_CLAIM_*가 있으면 삭제 클라우드를 공용 선점으로 감싼다. 없으면 None(지금 동작)."""
+    from .shared_claims import ClaimingCloud, open_checked
+    claims = open_checked(env)
+    if claims is None:
+        return None
+    return lambda plan_id, cloud: ClaimingCloud(cloud, claims, namespace(plan_id))
 
 
 def prepare_state_dir(env: Mapping[str, str]) -> Path:
@@ -1772,8 +1989,10 @@ def prepare_state_dir(env: Mapping[str, str]) -> Path:
     if not raw:
         raise WebBackendConfigError(f"aws 모드에는 {ENV_WEB_STATE_DIR}(감사·의도 기록 폴더)가 필요하다 — 기록 없이 실제 AWS를 바꾸지 않는다")
     path = Path(raw).expanduser()
+    from .engine_state import claim_state_dir
+
     try:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        owner = claim_state_dir(path, "aws")          # 기록 파일을 열기 **전에** 폴더의 주인이 된다(새 폴더도 여기서 만든다)
         fd, tmp = tempfile.mkstemp(dir=path, prefix=".write-check-")
         try:
             os.write(fd, b"ok")
@@ -1783,6 +2002,8 @@ def prepare_state_dir(env: Mapping[str, str]) -> Path:
             os.unlink(tmp)
     except OSError as exc:
         raise WebBackendConfigError(f"{ENV_WEB_STATE_DIR}에 기록을 저장할 수 없다({type(exc).__name__}) — 서버를 시작하지 않는다") from None
+    if owner != "aws":
+        raise WebBackendConfigError(f"{ENV_WEB_STATE_DIR}에 engine 모드의 모의 기록이 있다 — 실제 AWS 기록은 다른 폴더에 남긴다")
     return path
 
 
@@ -1800,6 +2021,7 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
     from .audit import FileAuditLog
     # ① 기록 먼저(MFA 전): 폴더·감사 기록·의도 기록을 열지 못하면 시작하지 않는다(깨진 기록은 AuditLogCorrupt·IntentLogUnreadable로 멈춘다)
     state_dir = prepare_state_dir(env)
+    guard_cloud = _claim_guard(env, lambda _pid: f"aws/{cleanup_session.region}")   # 설정이 틀리면 MFA 전에 멈춘다(이름은 호출 때 읽는다)
     clock = RealClock()
     audit = FileAuditLog(state_dir / AUDIT_FILE, clock.now)
     cleanup_intents = state_dir / CLEANUP_INTENTS_FILE
@@ -1807,7 +2029,10 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
     backup_intents = state_dir / BACKUP_INTENTS_FILE
     DurableIntentLog(backup_intents)
     # ② 정리용 세션: 승인 표시·역할·MFA·계정·리전이 맞지 않으면 MFA 코드를 묻기 전에 예외로 멈춘다(서버가 뜨지 않는다)
-    cleanup_session = aws.create_session(aws.config_from_env(env), token_provider=token_provider, sts=sts, env=env)
+    # 운영자 설정으로 고정한다. 요청의 plan_id로 역할 범위를 넓히지 않는다.
+    power_plan = env.get("SERVER_GUARD_WEB_POWER_PLAN_ID", "")
+    cleanup_session = aws.create_session(aws.config_from_env(env), token_provider=token_provider, sts=sts, env=env,
+                                         web_power_plan=power_plan)
     cleanup_session.require_valid()
     backend = WebBackend("aws")
 
@@ -1816,9 +2041,15 @@ def _make_aws_backend(env: Mapping[str, str], *, token_provider: Any, sts: Any, 
         cleanup_session.require_valid()
         return Boto3Cloud(cleanup_session.region, session=cleanup_session.session), RealClock()
 
+    def web_allows(item: Item, resource: Any) -> bool:
+        if item.action in ("stop", "start"):
+            if not power_plan or resource.tags.get("provision-id") != power_plan:
+                return False
+        return v03_allows(item, resource)
+
     cleanup = CleanupBackend(cloud_and_clock, background=True, backup_poll=timedelta(seconds=15), backup_max_wait=timedelta(minutes=15),
-                             before_call=cleanup_session.require_valid, allow=v03_allows, audit=audit, intents_path=cleanup_intents,
-                             backup_intents_path=backup_intents, request_tag=backend.instance)
+                             before_call=cleanup_session.require_valid, allow=web_allows, audit=audit, intents_path=cleanup_intents,
+                             backup_intents_path=backup_intents, request_tag=backend.instance, guard_cloud=guard_cloud)
     deploy = DeployBackend(None, audit=audit, disabled_reason=AWS_DEPLOY_CLOSED)
     # ③ 요청을 받기 전에 지난 실행의 미완료 삭제·백업 호출을 확정한다(읽기만). 남은 것이 없으면 클라우드를 부르지 않는다.
     if DurableIntentLog(cleanup_intents).pending() or DurableIntentLog(backup_intents).pending():

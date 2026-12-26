@@ -1,0 +1,110 @@
+{
+  "evaluation_id": "cpc-340-final-1",
+  "run_id": "778c288d2d3d4c8d92c77725bdb1fd41",
+  "status": "complete",
+  "started_at_utc": "2026-12-18T02:36:59Z",
+  "finished_at_utc": "2026-12-18T02:39:03Z",
+  "report_url": "https://github.com/jh3779/cpc/pull/340#issuecomment-7828460646",
+  "source": {
+    "repository": "jh3779/cpc",
+    "commit": "75579663fd9e84b3153fc838f205224936a03e79",
+    "commit_url": "https://github.com/jh3779/cpc/commit/75579663fd9e84b3153fc838f205224936a03e79",
+    "branch_at_execution": "feat/nl-final-eval-runner"
+  },
+  "settings": {
+    "model": "gpt-6-luna",
+    "service_tier": "default",
+    "strict": true,
+    "reasoning_effort": "none",
+    "store": false,
+    "inputs_version": "v1.1",
+    "inputs_sha256": "521bce2f22cc1ea3953a1bf165c8869fefccc6ad45be85385568ffd4b267b8f3",
+    "instructions_sha256": "106487cf6e9bd05ca41dc7ef0f5a0101a67e090d581356363de578fa3525fca9",
+    "schema_sha256": "86afc8a68850d2ad3a4a226ccaceaeeb4476851b89d9c4cd3e01b0a616a9ba75"
+  },
+  "results": {
+    "first_passed": 14,
+    "first_recovered": 2,
+    "first_failed": 0,
+    "guard_passed": 18,
+    "guard_failed": 1,
+    "generation_calls": 107,
+    "metering_calls": 107,
+    "format_failures": 0,
+    "timeouts_over_10_seconds": 0,
+    "latency_median_ms": 755,
+    "latency_max_ms": 3345,
+    "failed_case": {
+      "id": "F-헷갈림-4",
+      "expected": {
+        "wants": ["deploy", "cleanup"],
+        "cleanup_target": null
+      },
+      "observed_three_times": {
+        "wants": ["deploy", "cleanup"],
+        "cleanup_target": "unused"
+      }
+    }
+  },
+  "usage_and_cost": {
+    "input_tokens": 40131,
+    "output_tokens": 2201,
+    "generation_cost_estimate_usd": 0.0051136,
+    "metering_rate_confirmed": false,
+    "invoice_reconciled": false,
+    "cost_label": "calculated estimate; invoice reconciliation pending"
+  },
+  "retention": {
+    "raw_responses_included": false,
+    "raw_responses_location": "edu-only result folder",
+    "raw_responses_deletion_due": "2027-01-01"
+  },
+  "artifacts": [
+    {
+      "path": "code/server_guard/data/natural_language_final_inputs_v1_1.json",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/data/natural_language_final_inputs_v1_1.json",
+      "sha256": "521bce2f22cc1ea3953a1bf165c8869fefccc6ad45be85385568ffd4b267b8f3"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/natural_language_final_eval_cli.py",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/src/server_guard/natural_language_final_eval_cli.py",
+      "sha256": "ecba6c3ba3eada5450e2c7f0d8ad18fe51cae764905c4b7a00c6d1bf929dbbe4"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/natural_language_final_eval.py",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/src/server_guard/natural_language_final_eval.py",
+      "sha256": "2c2c1a96e10252f6ac3200f16b4275331ed49b9732a077a967c59711dc5733f7"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/natural_language_experiment_scorer.py",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/src/server_guard/natural_language_experiment_scorer.py",
+      "sha256": "890734e9685e5a08752c9a04dd6214b0c154742a48c754d76d09549e3b31b23c"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/natural_language.py",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/src/server_guard/natural_language.py",
+      "sha256": "765284ffac702b96cab58ee440f09a350a8c868ff41dbb8342012994bb53bc7a"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/natural_language_client.py",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/src/server_guard/natural_language_client.py",
+      "sha256": "87be9c99f6fd95d021c2ce28ee03dcd9073bb06530d0ff03481b380fdb4ee444"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/natural_language_experiment_ledger.py",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/src/server_guard/natural_language_experiment_ledger.py",
+      "sha256": "41b747c7adbb915e120e3f6326c2b64042c58c24ac0e39123f0e86f1801a39d1"
+    },
+    {
+      "path": "code/server_guard/src/server_guard/natural_language_tuning.py",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/src/server_guard/natural_language_tuning.py",
+      "sha256": "78e81e9e09ce41653900e2f9d7809ec105a7ea435b884ad48454a7f481f3ccbf"
+    },
+    {
+      "path": "code/server_guard/tests/test_natural_language_final_eval.py",
+      "url": "https://github.com/jh3779/cpc/blob/75579663fd9e84b3153fc838f205224936a03e79/code/server_guard/tests/test_natural_language_final_eval.py",
+      "sha256": "99961cf58817fae5ef99ebcb8c1349e299929994d4227f1abbc80932556cf33f"
+    }
+  ],
+  "privacy_note": "Sanitized report only: excludes prompts, raw model responses, API keys, provider request IDs, and local filesystem content."
+}

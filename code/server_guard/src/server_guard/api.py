@@ -4,7 +4,8 @@
 `webapp.py`에서 그대로 가져와 JSON으로만 돌려준다(화면은 프론트엔드가 그린다). 로직을 두 번 쓰지 않도록
 `check_folder`·`suggest_design`·`prepare_preview`를 그대로 재사용한다.
 
-안전 경계: LLM을 부르지 않는다. `/api/design/prepare`는 게이트 판정을 "미리 보여줄" 뿐 실제 생성은 하지 않는다.
+안전 경계: 기본 꺼짐인 `/api/agent/interpret`만 설정을 갖춘 경우 자연어 해석을 위해 LLM을 부른다.
+`/api/design/prepare`는 게이트 판정을 "미리 보여줄" 뿐 실제 생성은 하지 않는다.
 배포·정리 화면의 엔드포인트가 무엇과 대화하는지는 `SERVER_GUARD_WEB_BACKEND`(서버 시작 때 한 번)로 정한다 — `web_backend.py` 머리글 참고.
 기본(`mock`)은 지금까지의 스텁 그대로(실제 AWS·게이트 미연결)이고, `engine`은 가상 환경에서 실제 게이트·파이프라인을, `aws`는 실제 AWS에서
 같은 엔진을 돌린다(`aws_session`의 승인 표시·MFA 가드가 맞지 않으면 서버가 시작되지 않는다). 알 수 없는 값이면 시작하지 않는다.
@@ -17,9 +18,13 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
+import os
 import re
 import tempfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
@@ -29,9 +34,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
+from .web_limits import WebLimits
+from .web_privacy import AccessLogFilter, protect_response
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
 from .executor import RETENTION_DAYS, RETENTION_SUMMARY
+from .natural_language import Choice, Hint, Interpretation
+from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
+from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
+from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
+from . import ops_watch_api
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
@@ -39,10 +51,10 @@ from .web_backend import display_name as _item_name
 from .web_backend import CONSOLE_IAM_USERS, START_STACK_NAME, stack_console_link
 from .aws_session import APPROVED_REGIONS
 from .webapp_render import START_TEMPLATE_FILENAME
-from .web_auth import SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
+from .web_auth import ENV_PUBLIC_URL, SESSION_COOKIE, SESSION_TTL, STATE_COOKIE, STATE_TTL, AuthConfigError, AuthStoreError, LoginFailed, User, WebAuth
 from .web_github import RepoError, RepoSource, UrllibRepoSource, extract_archive, repo_folder_name
-from .web_history import HistoryStore
-from .designer import START_PLAN_PREFIX
+from .web_history import DeploymentStatus, HistoryReadError, HistoryStore, summarize_deployments
+from .designer import DEFAULT_TTL_DAYS, START_PLAN_PREFIX
 from .webapp import check_folder, generate_start_template, prepare_preview, suggest_design
 
 ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]      # Vite 개발 서버 기본 포트
@@ -69,7 +81,87 @@ def check_startup(auth: WebAuth, mode: str) -> None:
 
 check_startup(AUTH, BACKEND.mode)
 
-app = FastAPI(title="server-guard API", version="0.1.0")
+def _disabled_natural_language_service() -> NaturalLanguageService:
+    return NaturalLanguageService(NaturalLanguageConfig(), None, None, auth_enabled=AUTH.enabled)
+
+
+@asynccontextmanager
+async def _lifespan(application: FastAPI):
+    service = _natural_language_service_from_env() if os.environ.get(
+        "SERVER_GUARD_NATURAL_LANGUAGE_ENABLED"
+    ) == "1" else _disabled_natural_language_service()
+    application.state.natural_language_service = service
+    try:
+        yield
+    finally:
+        # 시작 전에 구성한 서비스를 보존하고 실행 중 교체된 상태는 다음 실행에 넘기지 않는다.
+        application.state.natural_language_service = service
+
+
+app = FastAPI(title="server-guard API", version="0.1.0", lifespan=_lifespan)
+app.state.natural_language_service = _disabled_natural_language_service()
+
+
+def _natural_language_service_from_env() -> NaturalLanguageService:
+    """서버 시작 때만 읽는 모델·예산 설정. 설정이 빠지거나 잘못되면 기능을 끈다."""
+    model = os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_MODEL", "").strip()
+    ledger_path = os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_LEDGER", "").strip()
+    try:
+        model_budget = ModelBudget(
+            max_input_tokens=int(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_MAX_INPUT_TOKENS"]),
+            max_output_tokens=int(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_MAX_OUTPUT_TOKENS"]),
+            input_usd_per_million=Decimal(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_INPUT_USD_PER_MILLION"]),
+            output_usd_per_million=Decimal(os.environ["SERVER_GUARD_NATURAL_LANGUAGE_OUTPUT_USD_PER_MILLION"]),
+            pricing_version=os.environ["SERVER_GUARD_NATURAL_LANGUAGE_PRICING_VERSION"].strip(),
+        )
+        model_budget.maximum_cost_usd()
+    except (BudgetDenied, KeyError, ValueError, InvalidOperation):
+        model_budget = None
+    configure_natural_language(
+        model=model or None,
+        model_budget=model_budget,
+        ledger_path=ledger_path or None,
+    )
+    return app.state.natural_language_service
+
+
+def configure_natural_language(
+    *,
+    model: str | None,
+    model_budget: ModelBudget | None,
+    ledger_path: str | Path | None,
+    token_counter: InputTokenCounter | None = None,
+) -> None:
+    """모델별 정책을 공급한다. 별도 계량기가 없으면 Responses 계량을 사용한다."""
+    config = NaturalLanguageConfig(
+        enabled=os.environ.get("SERVER_GUARD_NATURAL_LANGUAGE_ENABLED") == "1",
+        api_key=os.environ.get("OPENAI_API_KEY"),
+        public_url=AUTH.public_url if AUTH.enabled else os.environ.get(ENV_PUBLIC_URL),
+        model=model,
+    )
+    budget: NaturalLanguageBudget | None = None
+    client: Any = None
+    scoped = None
+    if (
+        config.enabled
+        and isinstance(model, str) and model.strip()
+        and isinstance(ledger_path, (str, Path))
+        and isinstance(model_budget, ModelBudget)
+        and (token_counter is None or callable(token_counter))
+    ):
+        budget = NaturalLanguageBudget(ledger_path, {model: model_budget})
+        if os.environ.get("SERVER_GUARD_SCOPED_BUDGET_DIR", "").strip():   # 전체·기관·사용자 범위 예산(`budget_wiring`)
+            from .budget_wiring import client_for
+
+            scoped, client = client_for(budget, token_counter, models={model: model_budget})
+        else:
+            client = NaturalLanguageHTTPClient(budget, token_counter)
+    service: Any = NaturalLanguageService(config, budget, client, auth_enabled=AUTH.enabled)
+    if scoped is not None:
+        from .budget_wiring import ScopedService
+
+        service = ScopedService(scoped, service)
+    app.state.natural_language_service = service
 
 
 @app.exception_handler(RequestValidationError)
@@ -86,10 +178,17 @@ app.add_middleware(
 )
 
 
+logging.getLogger("uvicorn.access").addFilter(AccessLogFilter())
+_limit_policy = os.environ.get("SERVER_GUARD_WEB_LIMITS")
+WEB_LIMITS = WebLimits(json.loads(_limit_policy)) if _limit_policy else None
+
+
 def _allowed() -> tuple[set[str], set[str]]:
-    """받는 Host 이름과 POST Origin. 로그인을 켠 서버는 설정한 공개 주소(SERVER_GUARD_WEB_PUBLIC_URL) 하나를 더 받는다 — 그 밖의 주소는 여전히 거부."""
+    """받는 Host 이름과 POST Origin. 공개 HTTPS에서는 설정한 주소만 받는다. 로컬 HTTP에서만 개발 주소도 허용한다."""
     hosts, origins = set(ALLOWED_HOST_NAMES), set(ALLOWED_ORIGINS)
     if AUTH.enabled:
+        if AUTH.public_origin.startswith("https://"):
+            return {AUTH.public_host}, {AUTH.public_origin}
         hosts.add(AUTH.public_host)
         origins.add(AUTH.public_origin)
     return hosts, origins
@@ -104,7 +203,9 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
     POST까지 허용하면 Origin을 안 보내는 비-브라우저 요청으로 가장한 공격을 막지 못한다 — POST는
     Origin이 있고 허용 목록에 있을 때만 통과시킨다(curl 등 수동 호출은 `-H "Origin: ..."`로 맞춘다)."""
     hosts, origins = _allowed()
-    hostname = request.headers.get("host", "").split(":")[0]
+    hostname = request.headers.get("host", "").lower().split(":")[0]
+    if AUTH.enabled and AUTH.public_origin.startswith("https://") and request.headers.get("host", "").lower() != AUTH.public_origin.split("://")[1]:
+        return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
     if hostname not in hosts:
         return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
     if request.method == "POST" and request.headers.get("origin") not in origins:
@@ -122,6 +223,23 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
     return await call_next(request)
 
 
+# 가장 바깥에서 인증 전 거절과 예외 응답에도 같은 보호를 적용한다.
+@app.middleware("http")
+async def _private_responses(request: Request, call_next):
+    if not AUTH.enabled:
+        return await call_next(request)
+    async def limited(req):
+        return await WEB_LIMITS.run(req, call_next) if WEB_LIMITS else await call_next(req)
+    return await protect_response(request, limited)
+
+
+# ---- 작업 프로세스 공용 세션 회수·한도(설정했을 때만, `web_session_guard` 머리글). 마지막에 더해 가장 바깥에 둔다 ----
+if os.environ.get("SERVER_GUARD_SESSION_GUARD_DB", "").strip():
+    from .web_session_guard import install as _install_session_guard
+
+    _install_session_guard(app, auth=AUTH)
+
+
 def _user(request: Request) -> User | None:
     return getattr(request.state, "user", None)
 
@@ -129,6 +247,19 @@ def _user(request: Request) -> User | None:
 def _uid(request: Request) -> int | None:
     user = _user(request)
     return user.github_id if user else None
+
+
+def _require_current(request: Request) -> None:
+    """세션 가드를 켠 서버: 상태를 바꾸기 직전에 회수 여부를 다시 확인한다(요청 본문을 받는 사이의 회수)."""
+    check = request.scope.get("cpc.require_current")
+    if check is None:
+        return
+    try:
+        check()
+    except PermissionError:
+        raise HTTPException(403, "권한이 회수됐어요. 다시 로그인해 주세요.") from None
+    except Exception:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
 
 
 def _own(request: Request, plan_id: str) -> None:
@@ -142,11 +273,40 @@ def _own(request: Request, plan_id: str) -> None:
         raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
     if not mine:
         raise HTTPException(404, "이 계정의 계획이 아니에요.")
+    _require_current(request)
 
 
 def _approver(request: Request) -> tuple[str, str]:
     user = _user(request)
-    return (user.approver, f"@{user.login}") if user else ("owner", "owner")
+    if not AUTH.enabled:
+        return "owner", "owner"
+    # 요청 본문 처리 중 권한이 회수되었으면 앞서 캐시한 신원을 승인자로 넘기지 않는다.
+    try:
+        current = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
+    if current is None or user is None or current.github_id != user.github_id:
+        raise HTTPException(401, "다시 로그인해 주세요.")
+    _require_current(request)
+    return current.approver, f"@{current.login}"
+
+
+class AgentInterpretRequest(BaseModel):
+    text: str = Field(strict=True)
+
+
+class AgentInterpretResponse(BaseModel):
+    intent: Literal["start_deploy", "start_cleanup", "unclear"]
+    message: str
+    hint: Hint | None
+    choices: list[Choice]
+
+
+@app.post("/api/agent/interpret", response_model=AgentInterpretResponse)
+def agent_interpret(req: AgentInterpretRequest, request: Request) -> Interpretation:
+    service: NaturalLanguageService = request.app.state.natural_language_service
+    extra = {"job_key": request.headers.get("idempotency-key")} if getattr(service, "accepts_job_key", False) else {}
+    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start", **extra)
 
 
 class AnalyzeRequest(BaseModel):
@@ -167,7 +327,7 @@ def _design_text_for(profile: dict[str, Any]) -> str:
     if design:
         return json.dumps(design, ensure_ascii=False, indent=2)
     return json.dumps(
-        {"project": profile["project"], "ttl_days": 7, "access": "ssm",
+        {"project": profile["project"], "ttl_days": DEFAULT_TTL_DAYS, "access": "ssm",
          "resources": [{"kind": "log_group", "params": {"retention_days": 14}}]},
         ensure_ascii=False, indent=2,
     )
@@ -496,6 +656,7 @@ class OpsItemOut(BaseModel):
     age_days: int
     days_left: int | None
     flags: list[str]
+    allocated_storage_gb: int | None = None  # DB 설정 용량. 실제 저장 공간 사용량은 아님
 
 
 class OpsAttentionReasonOut(BaseModel):
@@ -541,6 +702,8 @@ class OpsStatusOut(BaseModel):
 def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
     if not _OPS_PLAN_ID.fullmatch(plan_id):
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    if AUTH.enabled and plan_id == "ops-view":
+        raise HTTPException(404, "이 계정의 계획이 아니에요.")
     _own(request, plan_id)
     try:
         report = BACKEND.ops_report(plan_id)
@@ -561,12 +724,12 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
         server_state=server_state, out_of_scope=report.out_of_scope,
         attention=_ops_attention_out(report), attention_counts=report.attention_counts(),
         items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
-                          flags=[OPS_FLAG_KO[f] for f in i.flags]) for i in report.items],
+                          flags=[OPS_FLAG_KO[f] for f in i.flags], allocated_storage_gb=i.allocated_storage_gb) for i in report.items],
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
 
 
 # ---- 03 배포(Deploy) ----
-# frontend/src/pages/Deploy/가 쓰는 JSON API. engine·aws-start 모드는 `BACKEND.deploy`(web_backend.DeployBackend)가
+# frontend/src/legacy/pages/Deploy/가 쓰는 JSON API. engine·aws-start 모드는 `BACKEND.deploy`(web_backend.DeployBackend)가
 # 보관한 계획의 지문과 대조한 뒤 게이트(gate.py)·생성(provision.py)을 실제로 부른다. mock 모드(`BACKEND.deploy is None`)만
 # 아래 `_deploy_state`의 메모리 상태로 같은 모양의 응답을 돌려주는 스텁이다(서버를 다시 시작하면 사라진다).
 # 승인은 Deploy의 feeConfirmed와 같은 원칙을 따른다: 체크박스는 화면에서만 막지 말고 서버도 다시 검사한다.
@@ -694,7 +857,7 @@ def deploy_submit_approval(req: DeployApprovalIn, request: Request) -> DeployApp
 
 
 # ---- 05 정리(Cleanup) 화면 ----
-# frontend/src/pages/Cleanup/이 쓰는 JSON API. engine·aws 모드는 `BACKEND.cleanup`(web_backend.CleanupBackend)이
+# frontend/src/legacy/pages/Cleanup/이 쓰는 JSON API. engine·aws 모드는 `BACKEND.cleanup`(web_backend.CleanupBackend)이
 # 백업·복원 검사(backup.py)·승인 게이트·실행기(executor.py)를 거치는 정리 파이프라인을 실제로 돌린다.
 # mock 모드(`BACKEND.cleanup is None`)만 아래 예시 값과 프로세스 메모리 상태로 같은 모양의 응답을 돌려주는 스텁이다
 # (서버를 다시 시작하면 사라지고, 실제 감사 기록이 아님). aws-start 모드는 정리 화면을 닫는다(`_cleanup_open`).
@@ -921,6 +1084,68 @@ def cleanup_create_backup(plan_id: str, request: Request, req: CleanupClientIn |
     return _recorded_backup(plan_id, _cleanup_plan_out(plan_id), _uid(request))
 
 
+class ExtraItemOut(BaseModel):
+    resourceId: str
+    kind: str
+    tags: list[list[str]]                  # 뜻을 아는 태그(`env`·`expires`·`keep`·`owner`)만 값을 보인다 — 외부 입력이라 화면이 구별해 표시한다
+    unrecognizedTagKeys: list[str]         # 나머지 태그는 키 이름만
+    digest: str | None                     # 확인 요청에 되돌려 보내는 값(읽지 못한 자원은 None)
+    decision: str | None                   # 지금 지문에 유효한 확인("cleanup"·"keep"), 없으면 None
+    status: str
+
+
+class ExtraListOut(BaseModel):
+    items: list[ExtraItemOut]
+    unreadableKinds: list[str]
+    backupBlocked: bool
+
+
+class ExtraConfirmIn(BaseModel):
+    resourceId: str
+    kind: str
+    choice: str                            # "cleanup" | "keep"
+    digest: str                            # 화면에 보여 준 지문 — 서버가 다시 읽은 지문과 다르면 409
+    expected_mode: str | None = None       # 다른 위험 요청과 같다: engine에서는 화면이 직전에 다시 받은 서버 모드·인스턴스가 필요하다
+    server_instance: str | None = None
+
+
+def _extra_out(status: Any) -> ExtraListOut:
+    return ExtraListOut(
+        items=[ExtraItemOut(resourceId=r.resource_id, kind=r.kind, tags=[[k, v] for k, v in r.tags], unrecognizedTagKeys=list(r.unrecognized_tag_keys),
+                            digest=r.digest, decision=r.decision, status=r.status) for r in status.rows],
+        unreadableKinds=list(status.unreadable_kinds), backupBlocked=status.backup_blocked)
+
+
+@app.get("/api/cleanup/{plan_id}/extra", response_model=ExtraListOut)
+def cleanup_extra_list(plan_id: str, request: Request) -> ExtraListOut:
+    """CPC가 만들지 않은 자원(추가 자원)의 목록과 근거. 추가 자원 확인을 지원하지 않는 모드(mock·aws)는 빈 목록이다 — 화면은 섹션을 숨긴다."""
+    _cleanup_open()
+    _own(request, plan_id)
+    cb = BACKEND.cleanup
+    if cb is None or not cb.extras:
+        return ExtraListOut(items=[], unreadableKinds=[], backupBlocked=False)
+    try:
+        return _extra_out(cb.extra_status(plan_id))
+    except WebActionError as exc:
+        raise _http(exc) from None
+
+
+@app.post("/api/cleanup/{plan_id}/extra", response_model=ExtraListOut)
+def cleanup_extra_confirm(plan_id: str, req: ExtraConfirmIn, request: Request) -> ExtraListOut:
+    """자원 하나를 정리·보존으로 확인한다. **정리 확인은 삭제 승인이 아니다** — 이 자원은 백업·복원 검사·사람 승인·게이트를 그대로 거친다."""
+    _cleanup_open()
+    _own(request, plan_id)
+    cb = BACKEND.cleanup
+    if cb is None or not cb.extras:
+        raise HTTPException(409, "이 서버 모드에서는 추가 자원 확인을 지원하지 않아요.")
+    _check_client(req.expected_mode, req.server_instance)
+    try:
+        out = _extra_out(cb.confirm_extra(plan_id, req.resourceId, req.kind, req.choice, req.digest, _approver(request)[0]))
+    except WebActionError as exc:
+        raise _http(exc) from None
+    return out
+
+
 class CleanupBackupRowOut(BaseModel):
     name: str
     retention: str
@@ -971,9 +1196,7 @@ def cleanup_approval(plan_id: str, request: Request, context: str = "initial") -
 
 class CleanupApprovalAction(BaseModel):
     action: str  # "approve" | "hold" | "resume"
-    # 사람이 "삭제 대상과 남는 백업을 확인했어요" 체크박스를 눌렀는지. 화면은 버튼을 비활성화해서 막지만,
-    # 그건 이 클라이언트 하나만의 방어선이라 서버도 같은 조건을 다시 검사한다(Deploy의 feeConfirmed와 같다) —
-    # 체크 없이 삭제를 승인하는 요청은 어떤 경로로 오든 거부한다.
+    # 로그인 없는 로컬 경로도 확인란을 서버에서 검사한다. 확인란은 요청별 재인증 증거가 아니다.
     checked: bool = False
     expected_mode: str | None = None       # 승인(approve)일 때: 화면이 직전에 다시 받은 서버 모드·인스턴스(engine·aws에서는 필수)
     server_instance: str | None = None
@@ -991,6 +1214,8 @@ def cleanup_submit_approval(plan_id: str, req: CleanupApprovalAction, request: R
     _own(request, plan_id)
     if req.action not in ("approve", "hold", "resume"):
         raise HTTPException(400, "모르는 action이에요.")
+    if AUTH.enabled and req.action != "hold":
+        raise HTTPException(403, "요청별 재인증이 필요해요. 현재 로그인한 웹에서는 보류만 할 수 있어요.")
     if req.action == "approve" and not req.checked:
         raise HTTPException(400, "삭제 대상과 남는 백업을 확인했다는 체크 없이는 승인할 수 없어요.")
     if req.action == "approve":
@@ -1152,6 +1377,29 @@ def history(request: Request, limit: int = 50) -> HistoryOut:
     return HistoryOut(enabled=HISTORY.enabled, error=HISTORY.last_error, items=[HistoryItemOut(**i) for i in items])
 
 
+class AgentDeploymentOut(BaseModel):
+    plan_id: str
+    project: str
+    deployed_at: str
+    status: DeploymentStatus
+
+
+class AgentDeploysOut(BaseModel):
+    deploys: list[AgentDeploymentOut]
+
+
+@app.get("/api/agent/deploys", response_model=AgentDeploysOut)
+def agent_deploys(request: Request) -> AgentDeploysOut:
+    unavailable = "배포 기록을 볼 수 없어요. 아래 버튼으로 바로 시작할 수 있어요."
+    if not HISTORY.enabled:
+        raise HTTPException(503, unavailable)
+    try:
+        events = HISTORY.deployment_events(owner=_uid(request), owned_only=AUTH.enabled)
+    except HistoryReadError:
+        raise HTTPException(503, unavailable) from None
+    return AgentDeploysOut(deploys=[AgentDeploymentOut(**row) for row in summarize_deployments(events)])
+
+
 # ---- GitHub 로그인(web_auth) ----
 def _no_auth() -> HTTPException:
     return HTTPException(404, "이 서버는 로그인을 쓰지 않아요.")
@@ -1176,7 +1424,7 @@ def auth_callback(request: Request, code: str = "", state: str = "") -> Redirect
     if not AUTH.enabled:
         raise _no_auth()
     try:
-        _, token = AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""))
+        _, token = AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""), previous=request.cookies.get(SESSION_COOKIE))
     except LoginFailed as exc:
         res = RedirectResponse(f"{AUTH.public_url}/?login={exc.reason}", status_code=302)
     except AuthStoreError:
@@ -1303,7 +1551,7 @@ class OpsTargetOut(BaseModel):
 class OpsActionsOut(BaseModel):
     mode: str
     cleanup_candidates: list[OpsTargetOut]       # 정리 제안 — 「정리 검토로 이동」
-    expiry_not_proposed: list[OpsTargetOut]      # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원(정리에는 만료일 규칙이 없다)
+    expiry_not_proposed: list[OpsTargetOut]      # 만료(임박) 표시가 있지만 정리 제안에는 없는 자원(아직 만료 전인 것·범위 밖·읽지 못한 것 등)
     stoppable: list[OpsTargetOut]                # 하나씩 중지할 수 있는 서버
     stop_blocked_reason: str | None = None       # 지금 중지를 받지 않는 이유(있으면 화면이 버튼을 막는다)
     restartable: list[OpsTargetOut]              # 이 백엔드가 중지해 다시 시작할 수 있는 서버(화면은 이 목록에만 「다시 시작」을 그린다)
@@ -1337,6 +1585,8 @@ def _ops_plan(request: Request, plan_id: str) -> None:
     계획을 통과한 뒤 그 계획 안에서 대상이 아닌 자원 ID는 백엔드가 409로 답한다 — 계획 소유 거절과 섞지 않는다."""
     if not _OPS_PLAN_ID.fullmatch(plan_id):
         raise HTTPException(400, "계획 ID 형식이 올바르지 않아요.")
+    if plan_id == "ops-view":
+        raise HTTPException(404, "이 계정의 계획이 아니에요.")
     _own(request, plan_id)
 
 
@@ -1401,3 +1651,19 @@ def ops_retention(plan_id: str, req: OpsActionIn, request: Request) -> OpsAction
     """로그 그룹 하나의 보존 기간 설정(되돌릴 수 없음). 대상은 이 계획의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」이면서 지금 보존 기간이 없는 것뿐이고,
     승인 → 실행기(쓰기 직전 재확인 → 의도 선점 → 한 번 쓰기 → 다시 읽기 → 감사)를 거친다. 무응답 자동 실행은 없다."""
     return _ops_run(request, plan_id, req, BACKEND.ops_retention)
+
+
+# ---- 기관 소속을 거치는 읽기 조회(설정했을 때만, `org_access` 머리글) ----
+def _org_plan_rows(plan_id: str) -> list[dict[str, str]]:
+    assert BACKEND.cleanup is not None
+    return [{"id": it.resource_id, "kind": it.kind, "action": it.action, "label": it.label} for it in BACKEND.cleanup.session(plan_id).items]
+
+
+if os.environ.get("SERVER_GUARD_ORG_DB", "").strip():                      # boto3가 없는 설치는 이 모듈을 읽지 않는다
+    from .org_access import install as _install_org_access
+
+    _install_org_access(app, auth=AUTH, mode=BACKEND.mode, rows_for=_org_plan_rows)
+
+
+OPS_WATCH = ops_watch_api.store_from_env()                                 # 운영 변경 알림(`ops_watch_api`)
+app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0]))

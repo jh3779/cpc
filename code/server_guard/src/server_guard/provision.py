@@ -35,11 +35,12 @@ from .model import ResourceSpec
 from .pipeline import Item  # noqa: F401  (위와 같다)
 from .port import DB_KINDS as _DB_KINDS
 from .port import AccessDenied, AlreadyExists, CloudTimeout, CloudUnavailable, NotSupported, PartiallyCreated
+from .tag_keys import LEGACY_OWNER_TAG, RESPONSIBLE_TAG, responsible_of, responsible_tag_key
 
 # 책임별로 나뉜 모듈의 이름을 다시 내보낸다(`from server_guard.provision import ...`·`provision.X`가 그대로 동작한다). 새 모듈은 이 모듈을 import하지 않는다.
 # 시험이 바꿔 끼우는 이름(`_snapshot`·`_check_digest`·`_post_check`·`_sleep`·`_monotonic`)과 그것을 부르는 함수는 이 파일에 남아 있다(모듈 전역에서 찾아야 패치가 먹는다).
 from .provision_intent import CreateIntentLog, FileIntentLog, IntentLogCorrupt  # noqa: F401
-from .provision_plan import ProvisionPlan, ProvisionRequest, ProvisionResult, ResumeResult, SPEC_TAG, slug, tag_specs  # noqa: F401
+from .provision_plan import DEFAULT_TTL_DAYS, MAX_TTL_DAYS, ProvisionPlan, ProvisionRequest, ProvisionResult, ResumeResult, SPEC_TAG, slug, tag_specs  # noqa: F401
 from .provision_recognition import (  # noqa: F401
     _DEP_FILES, _ENTRY_FILES, _FUNCTION_FILES, _STATIC_EXT, Recognition, recognize,
 )
@@ -126,7 +127,7 @@ def build_plan(req: ProvisionRequest, now: datetime) -> ProvisionPlan:
         raise NotSupported(req.template_id)
     name = slug(req.project)
     plan_id = f"plan-{name}-{now:%Y%m%d%H%M}"
-    tags = {"env": "test", "owner": req.owner, "purpose": req.purpose,
+    tags = {"env": "test", responsible_tag_key(): req.owner, "purpose": req.purpose,
             "expires": (now.date() + timedelta(days=req.ttl_days)).isoformat(),
             "created-by": "agent", "provision-id": plan_id}
     if req.template_id == "web_app_server":
@@ -274,7 +275,7 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
             f"구성: {' · '.join(conf)}\n"
             f"{code_line}"
             f"만들 것:\n" + "\n".join(lines) + "\n"
-            f"책임: owner={t.get('owner')} · 용도: {t.get('purpose')} · 사용 기한: {t.get('expires')}\n"
+            f"책임: {next((k for k in (RESPONSIBLE_TAG, LEGACY_OWNER_TAG) if k in t), LEGACY_OWNER_TAG)}={responsible_of(t)} · 용도: {t.get('purpose')} · 사용 기한: {t.get('expires')}\n"
             f"조치: 생성(기한이 지나면 정리 흐름이 삭제 승인을 다시 묻습니다) · 예상 비용: 확인 전(⬜) — 켜 두는 동안 비용이 발생할 수 있습니다\n"
             f"응답: 승인 / 보류 / 거부  · 만료 {expires_at:%m-%d %H:%M}  · 응답이 없으면 아무것도 만들지 않습니다")
 
@@ -284,7 +285,7 @@ def format_provision_request(plan: ProvisionPlan, issued_at: datetime, expires_a
 class ProvisionPolicy:
     required_tags: tuple[str, ...] = ("env", "owner", "purpose", "expires", "created-by")
     scope: tuple[str, str] = ("env", "test")
-    max_ttl_days: int = 14
+    max_ttl_days: int = MAX_TTL_DAYS
     instance_types: frozenset[str] = frozenset({"t3.micro"})
     max_in_scope: int = 20          # 허용 범위 안에 이미 있는 자원 + 이번에 만들 자원의 상한
     log_prefix: str = LOG_PREFIX
@@ -482,7 +483,8 @@ def _evaluate_on_snapshot(
         if s.kind not in policy.supported_kinds:
             return _deny("kind_not_supported", f"kind_not_supported:{s.kind}")
         for key in policy.required_tags:
-            if not str(s.tags.get(key, "")).strip():
+            value = responsible_of(s.tags) if key == LEGACY_OWNER_TAG else s.tags.get(key, "")      # 책임자 표시는 새 이름이든 옛 이름이든 하나만 있으면 된다(D-125 ⑥)
+            if not str(value or "").strip():
                 return _deny("missing_tag", f"missing_tag:{key}")
         if s.tags.get(policy.scope[0]) != policy.scope[1]:
             return _deny("out_of_scope")

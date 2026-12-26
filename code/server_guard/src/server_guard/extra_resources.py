@@ -19,7 +19,7 @@ from .port import DB_KINDS, CloudError, NotFound
 from .tag_digest import digest_of
 
 CHOICES = ("cleanup", "keep")
-KNOWN_TAGS = ("env", "expires", "keep", "owner")                    # 태그 인식: 이 키만 뜻을 안다(나머지는 키 이름만 보여 준다)
+KNOWN_TAGS = ("env", "expires", "keep", "owner", "responsible")                    # 태그 인식: 이 키만 뜻을 안다(나머지는 키 이름만 보여 준다)
 EXTRA_UNCONFIRMED = "extra_resource_unconfirmed"
 EXTRA_CHANGED = "extra_resource_changed_since_confirmation"
 EXTRA_UNREADABLE = "extra_resource_tags_unreadable"
@@ -146,6 +146,10 @@ class ExtraResourceProposer:
         self.decisions = decisions
 
     def propose(self, cloud: Any, now: datetime, active_functions: set[str]) -> list[Item]:
+        return self.assess(cloud).items
+
+    def assess(self, cloud: Any) -> "ExtraAssessment":
+        """한 번 읽은 결과로 제안 항목과 화면에 보일 태그·지문을 함께 만든다(상태와 지문이 서로 다른 시점의 값이 되지 않게)."""
         out: list[Item] = []
         unreadable: list[tuple[str, str]] = []
         unreadable_kinds: list[str] = []
@@ -164,13 +168,13 @@ class ExtraResourceProposer:
                 out.append(Item(e.resource_id, e.kind, "keep", "none", EXTRA_KEPT, e.evidence + (("confirmed_by", d.confirmed_by),)))
             else:
                 out.append(self._cleanup_item(cloud, e, d))
-        return out
+        return ExtraAssessment(out, {e.resource_id: e for e in found}, list(unreadable_kinds))
 
     @staticmethod
     def _cleanup_item(cloud: Any, e: ExtraResource, d: Decision) -> Item:
         ev = e.evidence + (("confirmed_by", d.confirmed_by),)
         if e.kind in ("function", "db_snapshot"):                                   # 삭제 게이트가 아직 다루지 않는다(kind_not_supported) — 확인해도 사람에게 묻는다(종류별 사유 코드)
-            return Item(e.resource_id, e.kind, "ask_owner", "none", "extra_function_manual" if e.kind == "function" else "extra_db_snapshot_manual", ev)
+            return Item(e.resource_id, e.kind, "ask_owner", "none", EXTRA_FUNCTION_MANUAL if e.kind == "function" else EXTRA_DB_SNAPSHOT_MANUAL, ev)
         if e.kind == "instance":                                                    # 서버는 멈춰 있을 때만 삭제 후보. 실행 중이면 자동으로 멈추지 않고 묻는다(멈춤 요청의 무응답 처리는 소유자가 정하지 않았다)
             try:
                 state = cloud.get(e.resource_id).state
@@ -179,5 +183,28 @@ class ExtraResourceProposer:
             if state == "running":
                 return Item(e.resource_id, e.kind, "ask_owner", "none", EXTRA_SERVER_RUNNING, ev)
             if state != "stopped":
-                return Item(e.resource_id, e.kind, "ask_owner", "none", "extra_server_state_unsettled", ev)
+                return Item(e.resource_id, e.kind, "ask_owner", "none", EXTRA_SERVER_UNSETTLED, ev)
         return Item(e.resource_id, e.kind, "cleanup", "delete", EXTRA_CONFIRMED, ev, tag_digest=d.digest)   # 확인한 때의 지문 — 승인 요청·승인을 거쳐 삭제 게이트가 지울 때 다시 대조한다
+
+
+# ── 웹 연결(#330)이 쓰는 이름. 위쪽 줄 번호를 문서가 인용하므로 파일 끝에 둔다 ──
+EXTRA_FUNCTION_MANUAL = "extra_function_manual"
+EXTRA_DB_SNAPSHOT_MANUAL = "extra_db_snapshot_manual"
+EXTRA_SERVER_UNSETTLED = "extra_server_state_unsettled"
+# 화면·API가 쓰는 상태 이름(기능명세서 3·4절). 종류 전체를 읽지 못한 항목(`EXTRA_KIND_UNREADABLE`)은 자원 행이 아니라 `unreadableKinds`로 따로 나간다.
+STATUS_BY_REASON = {EXTRA_UNCONFIRMED: "unconfirmed", EXTRA_CHANGED: "changed", EXTRA_KEPT: "kept", EXTRA_CONFIRMED: "confirmed",
+                    EXTRA_SERVER_RUNNING: "server_running", EXTRA_SERVER_UNSETTLED: "server_unsettled", EXTRA_FUNCTION_MANUAL: "manual",
+                    EXTRA_DB_SNAPSHOT_MANUAL: "manual", EXTRA_UNREADABLE: "unreadable"}
+BLOCKING_REASONS = frozenset({EXTRA_UNCONFIRMED, EXTRA_CHANGED, EXTRA_UNREADABLE, EXTRA_KIND_UNREADABLE})    # 소유자가 풀기 전에는 백업을 만들지 않는 사유
+
+
+@dataclass(frozen=True)
+class ExtraAssessment:
+    items: list[Item]
+    found: dict[str, ExtraResource]                                     # 자원 ID → 다시 읽은 태그·지문(읽지 못한 자원은 없다)
+    unreadable_kinds: list[str]
+
+
+def is_cpc_created(tags: dict[str, str]) -> bool:
+    """CPC가 만든 표시(`created-by=agent`·`provision-id`)가 있는가 — 없으면 추가 자원이다(`find_extra`)."""
+    return _cpc_created(tags)

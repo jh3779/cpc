@@ -14,6 +14,7 @@ from .backup import BackupVerifier
 from .clock import SimClock
 from .detectors import Finding, check_evidence, find_idle_instances, find_leftovers, find_orphan_snapshots
 from .executor import (
+    BACKUP_RESTORE_CHECK_CODE, BACKUP_SNAPSHOT_CODE,
     INTENT_EVENT, RETENTION_ACTION, RETENTION_SUMMARY, START_AUDIT_EVENTS, START_INTENT_CODE, STOP_AUDIT_EVENTS, STOPPED_EVENT, IntentLog, ensure_snapshot,
     execute_delete, execute_set_retention, execute_start, execute_stop_traced, resume, start_denial, stop_denial,
 )
@@ -278,6 +279,7 @@ class Pipeline:
     # 요청 ID 앞부분. 의도 파일을 실행 사이에 이어 쓰는 경로(실제 AWS `l2_demo`, MCP `--intents`)는 실행마다 다른 값을 줘야
     # 지난 실행의 `req-0001`과 새 요청이 겹쳐 `approval_reused`로 막히지 않는다(#161 자동 리뷰). 기본 "req"는 메모리 기록용.
     request_prefix: str = "req"
+    expected_plan_id: str | None = None
 
     # -- 도우미 --
     def _rec(self, item: Item, outcome: str, code: str = "", detail: str = "") -> StepResult:
@@ -431,10 +433,15 @@ class Pipeline:
                 rid = f"bk{self.request_prefix[3:]}-{self.request_seq}"
                 if server is not None:      # 서버 백업은 기동 시각까지 넣는다 — 지난 실행의 같은 번호를 「이미 만든 스냅샷」으로 집지 않게
                     rid += f"-s{int(server.last_started_at.timestamp())}"
+                self.audit.append(INTENT_EVENT, request_id=rid, resource_id=vid, code=BACKUP_SNAPSHOT_CODE)   # 호출 전 기록(D-123 ④) — 저장하지 못하면 예외로 멈춰 만들지 않는다
                 sid = ensure_snapshot(self.cloud, vid, rid, extra_tags=stop_proof_tags(server) if server is not None else None)
                 self._await(lambda: (x := self.verifier.status(vid)) is not None and (server is None or x.snapshot_id == sid),
                             self.backup_max_wait)                                                  # 스냅샷 완료
-            self.verifier.request(vid)
+            if (pre := self.verifier.status(vid)) is not None:
+                if pre.check is None:                                                                # 아직 검사하지 않은 스냅샷 → 아래 요청이 임시 볼륨을 만드는 호출이다
+                    self.audit.append(INTENT_EVENT, request_id=f"rc-{pre.snapshot_id}", resource_id=pre.snapshot_id,
+                                      code=BACKUP_RESTORE_CHECK_CODE, details={"volume": vid})        # 호출 전 기록(웹 경로 `_record`와 같은 이름·대상)
+                self.verifier.request(vid, snapshot_id=pre.snapshot_id)                              # 기록한 그 스냅샷만 — 사이에 더 새 것이 생겨도 다시 고르지 않는다(그 새 것은 검사 전이라 게이트가 보류)
             self._await(lambda: (st := self.verifier.status(vid)) is not None and st.check is not None
                         and st.check.status != "RUNNING", self.backup_max_wait)                    # 복원 검사 완료
             self.audit.append("proposed", resource_id=vid, code="backup_prepared",
@@ -446,6 +453,13 @@ class Pipeline:
         return [v for v in self._volumes_of(item.resource_id, item.kind)
                 if (st := self.verifier.status(v)) and st.check and st.check.status == "SUCCEEDED"
                 and not restore_depth_ok(st.check.level, self.required_restore_depth)]
+
+    def _restore_unreadable(self, item: Item) -> list[str]:
+        """복원 검사가 끝났지만 성공도 실패도 아닌 상태(상한 도달 `BUDGET_EXHAUSTED`·모르는 이름)인 볼륨 ID. 게이트는 이를 보류로 읽는다(`restore_pending`) —
+        보류할 것이 확실하면 사람에게 승인을 묻지 않는다. 진행 중(`RUNNING`)이거나 요청 전인 검사는 여기서 세지 않는다(기존대로 게이트가 판정).
+        LangGraph 판 흐름(`graph.py`의 `_prepare_backup_node`)도 같은 처리를 쓴다(`tests/test_graph_restore_hold.py`)."""
+        return [v for v in self._volumes_of(item.resource_id, item.kind)
+                if (st := self.verifier.status(v)) and st.check and st.check.status not in ("RUNNING", "SUCCEEDED", "FAILED")]
 
     def _next_request_id(self) -> str:
         self.request_seq += 1
@@ -535,6 +549,9 @@ class Pipeline:
             if (shallow := self._below_required_depth(it)):                                   # 게이트가 보류할 것이 확실하면 사람에게 승인을 묻지 않는다
                 self.audit.append("held", resource_id=it.resource_id, code="restore_depth_insufficient", details={"volumes": shallow})
                 self._rec(it, "HELD", "restore_depth_insufficient"); return
+            if (pending := self._restore_unreadable(it)):                                     # 상한 도달 같은 성공도 실패도 아닌 결과 — 게이트가 보류할 것이 확실하다
+                self.audit.append("held", resource_id=it.resource_id, code="restore_pending", details={"volumes": pending})
+                self._rec(it, "HELD", "restore_pending"); return
             if (unready := unready or self._delete_hold(it)) is not None:             # 서버: 멈춤·멈춘 뒤의 백업(D-099 ①~④), 사라지는 볼륨: Recycle Bin·붙임 기록(⑤)
                 self.audit.append("held", resource_id=it.resource_id, code=unready)
                 self._rec(it, "HELD", unready); return
@@ -552,11 +569,11 @@ class Pipeline:
         if it.action == "stop":                                                              # 5a. 중지(되돌릴 수 있음)
             code = stop_denial(self.cloud, resource_id=it.resource_id, approver=who, approvers=self.approvers,
                                req_resource_id=req.resource_id, req_action=req.action, issued_at=req.issued_at,
-                               expires_at=req.expires_at, now=self.clock.now(), opt_in=opted_in)   # 중지 직전 재확인(보안-2)
+                               expires_at=req.expires_at, now=self.clock.now(), opt_in=opted_in, expected_plan_id=self.expected_plan_id)   # 중지 직전 재확인(보안-2)
             if code:
                 self.audit.append("denied", request_id=req.request_id, resource_id=it.resource_id, code=code)
                 self._rec(it, "DENIED", code); return
-            call = execute_stop_traced(self.cloud, it.resource_id)
+            call = execute_stop_traced(self.cloud, it.resource_id, expected_plan_id=self.expected_plan_id)
             out = call.outcome
             # 되돌리기는 이 기록(우리가 요청한 중지)만 근거로 쓴다. 이 기록을 저장하지 못하면 근거가 없을 뿐이라 되돌리지 못하는 쪽(안전 쪽)으로 실패한다
             # — 그래서 시작과 달리 호출 전 의도 기록을 두지 않는다(시험: test_start_path_security.test_a_lost_stop_record_fails_on_the_safe_side).
@@ -568,7 +585,7 @@ class Pipeline:
                             target_started_at=req.target_started_at, target_tag_digest=req.target_tag_digest)   # 5b. 삭제: 게이트 뒤에서만(승인은 요청 때의 정책 버전에 묶인다)
         res = execute_delete(cloud=self.cloud, ledger=self.ledger, intents=self.intents, audit=self.audit,
                              verifier=self.verifier, approval=approval, resource_id=it.resource_id, action="delete",
-                             now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,
+                             dispatch_now=self.clock.now, now=self.clock.now(), policy_version=self.policy_version, approvers=self.approvers,
                              max_backup_age=self.max_backup_age, scope_prefixes=self.log_group_scope_prefixes,
                              required_depth=self.required_restore_depth, profile=self.profile)
         self._rec(it, res.status, res.decision.code if res.decision else "")
@@ -594,13 +611,13 @@ class Pipeline:
             return self._refused(it, decision, who, req)
         self.audit.append("approval_issued", request_id=req.request_id, resource_id=resource_id, actor=who, code=it.action)
         code = start_denial(self.cloud, resource_id=resource_id, approver=who, approvers=self.approvers, req_resource_id=req.resource_id,
-                            req_action=req.action, expires_at=req.expires_at, now=self.clock.now(), audit_entries=self.audit.entries)
+                            req_action=req.action, expires_at=req.expires_at, now=self.clock.now(), audit_entries=self.audit.entries, expected_plan_id=self.expected_plan_id)
         if code:
             self.audit.append("denied", request_id=req.request_id, resource_id=resource_id, code=code)
             return self._rec(it, "DENIED", code)
         # 호출 전에 의도를 먼저 남긴다: 저장하지 못하면 예외로 멈춰 시작하지 않고, 저장되면 그 뒤 결과 기록이 사라져도 이 서버는 「우리가 멈춘 서버」가 아니다
         self.audit.append(INTENT_EVENT, request_id=req.request_id, resource_id=resource_id, code=START_INTENT_CODE)
-        out = execute_start(self.cloud, resource_id)
+        out = execute_start(self.cloud, resource_id, expected_plan_id=self.expected_plan_id)
         self.audit.append(START_AUDIT_EVENTS[out], request_id=req.request_id, resource_id=resource_id, code=out)
         return self._rec(it, out, out)
 
@@ -620,7 +637,7 @@ class Pipeline:
         approval = Approval(req.request_id, resource_id, req.action, who, req.issued_at, req.expires_at, req.policy_version)
         res = execute_set_retention(self.cloud, approval=approval, resource_id=resource_id, approvers=self.approvers, now=self.clock.now(),
                                     policy_version=self.policy_version, intents=self.intents, audit=self.audit,
-                                    scope_prefixes=self.log_group_scope_prefixes)   # 범위는 삭제 게이트와 같다(태그, 설정한 경우만 이름 접두어)
+                                    scope_prefixes=self.log_group_scope_prefixes, expected_plan_id=self.expected_plan_id)
         return self._rec(it, res.status, res.decision.code if res.decision else "")
 
     # -- 기록 --
