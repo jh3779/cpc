@@ -89,7 +89,6 @@ _HEREDOC = re.compile(r"<<(-?)\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _SPECIAL = "&|;<>()#"
 _HIDDEN = {char: chr(0xE000 + i) for i, char in enumerate(_SPECIAL)}
 _SHOWN = str.maketrans({hidden: char for char, hidden in _HIDDEN.items()})
-_NESTED = re.compile(r"\$[({']|`")
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
 
 
@@ -234,6 +233,40 @@ def _mask(raw: str) -> tuple[str, bool]:
     return "".join(out), False
 
 
+def _nested(raw: str) -> tuple[bool, bool]:
+    """(`$(…)`·`${…}`·백틱·`$'…'`처럼 안쪽을 따로 읽는 구문이 있는지, 따옴표나 그 구문을 닫지 않고 끝나는지).
+
+    작은따옴표 안과 `\\$`는 그냥 글자다. `$'…'`은 셸마다 달라 닫혔는지 판단하지 않는다."""
+    waiting: list[str] = []                                 # 닫혀야 할 글자. 맨 뒤가 지금 자리다
+    found, i = False, 0
+    while i < len(raw):
+        char, inside = raw[i], waiting[-1] if waiting else ""
+        if char == "\\":
+            i += 2
+            continue
+        if char == "'" and inside != '"' and '"' not in waiting[-2:-1]:
+            close = raw.find("'", i + 1)
+            if close < 0:
+                return found, True
+            i = close
+        elif char == inside:
+            waiting.pop()
+        elif char == '"':
+            waiting.append(char)
+        elif char == "`" or (char == "$" and raw[i + 1:i + 2] in ("(", "{")):
+            found = True
+            waiting.append({"`": "`", "(": ")", "{": "}"}[raw[i + 1] if char == "$" else char])
+            i += char == "$"
+        elif char == "$" and raw[i + 1:i + 2] == "'" and inside != '"':
+            return True, False
+        elif char == "(" and inside == ")":
+            waiting.append(")")
+        elif char == "#" and not waiting and (i == 0 or raw[i - 1] in " \t;&|()<>"):
+            break                                           # 주석
+        i += 1
+    return found, bool(waiting)
+
+
 def _segments(raw: str) -> list[list[str]] | None:
     """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들.
 
@@ -241,13 +274,16 @@ def _segments(raw: str) -> list[list[str]] | None:
     """
     if any(hidden in raw for hidden in _HIDDEN.values()):
         return None
+    nested, unclosed = _nested(raw)
+    if nested and unclosed:
+        raise _Broken("unclosed")
     masked, commented = _mask(raw)
     lexer = shlex.shlex(masked, posix=True, punctuation_chars="&|;<>()")
     lexer.whitespace_split, lexer.commenters = True, ""
     try:
         tokens = list(lexer)
     except ValueError as error:
-        if _NESTED.search(raw):                             # 안쪽 따옴표를 따로 읽는 구문 — 셸은 실행할 수 있다
+        if nested:                                          # 안쪽 따옴표를 따로 읽는 구문 — 셸은 실행할 수 있다
             return None
         raise _Broken(str(error)) from None
     out: list[list[str]] = [[]]
