@@ -8,7 +8,7 @@ SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 def test_a_frontend_change_also_runs_the_python_tests_that_read_it():
     scope = runpy.run_path(str(SCRIPTS / "ci_scope.py"))["scopes"]
     readers = [p.name for p in Path(__file__).parent.glob("test_*.py") if '"frontend' in p.read_text(encoding="utf-8") and p != Path(__file__)]
-    assert readers and scope([b"frontend/src/Page.tsx"])[0]
+    assert readers and scope([b"frontend/src/Page.tsx"]) == (True, True)       # 화면 시험이 대신 빠져도 안 된다
 
 
 def test_code_and_docs_changes_do_not_run_the_frontend_suite():
