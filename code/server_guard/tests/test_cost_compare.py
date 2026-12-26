@@ -9,7 +9,7 @@ from server_guard.cost_compare import (
     Thresholds, check_budget, compare, parse_usd, usage_report,
 )
 from server_guard.model import ResourceSpec
-from server_guard.pricing import CostItem, Estimate, Uncosted, estimate
+from server_guard.pricing import CostItem, Estimate, Uncosted, estimate, server_cost
 
 SYDNEY = "ap-southeast-2"
 
@@ -201,6 +201,16 @@ def test_reaching_a_limit_with_real_disk_prices_is_not_lost_to_division_remainde
     assert (at_limit.status, at_limit.total, at_limit.remaining) == (REACHED, D("10"), D("0"))
     usage = usage_report(D("12.50"), cloud=disks.subtotal, cloud_confirmed=True, llm_confirmed=D("3.088"))
     assert (usage.used, usage.rate_percent, usage.stage, usage.projected) == (D("10"), D("80"), BLOCK_NEW, D("10"))
+
+
+def test_rounding_does_not_erase_a_real_difference_just_below_or_above_a_boundary():
+    # 0.0132 × 61초 ÷ 3600 을 더해도 90에 0.0000000033… 모자란다
+    below = usage_report(D("100"), cloud=server_cost(D("0.0132"), 61), cloud_confirmed=True, llm_confirmed=D("89.99977633"))
+    assert below.used < D("90") and below.stage == BLOCK_NEW
+    # 0.096 × 1GB × 24 ÷ 730 을 더하면 100을 0.0000000043… 넘는다
+    disk = estimate([ResourceSpec("volume", params={"size_gb": 1})], region=SYDNEY, days=1)
+    above = check_budget(D("100"), D("99.99684384"), disk)
+    assert above.status == EXCEEDED and D("0") < above.over_by < D("0.00000001")
 
 
 def test_thresholds_can_be_changed_by_the_institution():
