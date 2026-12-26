@@ -442,6 +442,13 @@ def test_interrupted_attempt_stays_open_until_a_later_attempt_is_clean(tmp_path,
     again = World(tmp_path, fake=world.fake)
     assert again.backend.deploy.teardown_status(plan)["ledger_warning"] == "reconcile_required"
     assert not _unconfirmed(again.backend.deploy, first)
+    # 잔여가 남았거나 실패한 시도는 근거가 아니지만, 그 때문에 앞 시도가 닫을 수 없는 항목으로 굳지도 않는다.
+    again.backend.deploy.teardown(plan)
+    status = wait_teardown(again.backend, plan)
+    assert status["status"] == "done" and not status["ledger_pending"] and not mine(world.fake, plan)
+    third = json.loads(state_file(tmp_path).read_text())["plans"][plan]["teardown"]["attempt_id"]
+    closing, = _unconfirmed(again.backend.deploy, first)
+    assert closing["details"] == {"auto": False, "confirmed_by": third}
 
 
 def test_closing_waits_for_the_confirming_result_to_reach_the_ledger(tmp_path):
@@ -500,6 +507,134 @@ def test_closing_record_cannot_stand_in_for_the_current_attempt(tmp_path):
     with pytest.raises(AuditLogCorrupt):
         World(tmp_path, fake=world.fake)
     assert mine(world.fake, plan)
+
+
+# ---- 닫는 근거는 「같은 계획의 그 시도가 잔여 0으로 끝났다」는 감사 기록 한 건이다(쓸 때도, 다시 읽을 때도) ----
+_BASES = {                                            # 뒤 시도의 결과 기록들: (event, code, 다른 계획인가, 잔여 수)
+    "same_plan_clean": [("executed", "deploy_teardown_done", False, 0)],
+    "other_plan": [("executed", "deploy_teardown_done", True, 0)],
+    "left_over": [("held", "deploy_teardown_left", False, 1)],
+    "failed": [("held", "deploy_teardown_failed", False, 0)],
+    "done_with_leftovers": [("executed", "deploy_teardown_done", False, 2)],
+    "two_results": [("executed", "deploy_teardown_done", False, 0), ("held", "deploy_teardown_failed", False, 0)],
+    "missing": [],
+}
+
+
+def _closing_case(tmp_path, basis, *, closing_row):
+    """앞 시도(first)는 결과를 모르고, 상태 파일은 뒤 시도(second)가 끝났다고 적혀 있다.
+
+    closing_row=False: 닫는 기록을 아직 쓰지 않았다(상태 파일의 항목이 「결과 미확인」으로 올라 있다).
+    closing_row=True: 원장에는 닫는 기록이 있고 상태 파일에는 반영되기 전이다."""
+    world, plan = _deployed(tmp_path)
+    audit = world.backend.deploy.audit
+    first, second = "c" * 32, "d" * 32
+    audit.append("intent", request_id="teardown/" + first, resource_id=plan, code="deploy_teardown_intent",
+                 details={"auto": False})
+    for event, code, elsewhere, left in _BASES[basis]:
+        audit.append(event, request_id="teardown/" + second, resource_id="another-plan" if elsewhere else plan, code=code,
+                     details={"left": left, "intent_written": True, "auto": False})
+    item = dict(id=first, outcome=None, left_count=0, intent_written=False, auto=False, audit_due=True, note_due=True)
+    if closing_row:
+        audit.append("held", request_id="teardown/" + first, resource_id=plan, code="deploy_teardown_unconfirmed",
+                     details={"auto": False, "confirmed_by": second})
+    else:
+        item.update(outcome="unconfirmed", confirmed_by=second, note_due=False)
+    path = state_file(tmp_path)
+    body = json.loads(path.read_text())
+    body["plans"][plan]["teardown"] = dict(status="done", attempt_id=second, ledger_pending=[item], auto=False,
+                                           left=[], errors=[])
+    path.write_text(json.dumps(body))
+    return world, plan, first
+
+
+def _journal(tmp_path, plan):
+    return json.loads(state_file(tmp_path).read_text())["plans"][plan]["teardown"]["ledger_pending"]
+
+
+@pytest.mark.parametrize("closing_row", [False, True], ids=["writing", "rereading"])
+def test_the_interrupted_attempt_closes_on_the_same_plans_clean_result(tmp_path, closing_row):
+    world, plan, first = _closing_case(tmp_path, "same_plan_clean", closing_row=closing_row)
+    fresh = World(tmp_path, fake=world.fake)
+    assert not fresh.backend.deploy.teardown_status(plan)["ledger_pending"]
+    assert len(_unconfirmed(fresh.backend.deploy, first)) == 1 and _journal(tmp_path, plan) == []
+
+
+@pytest.mark.parametrize("closing_row", [False, True], ids=["writing", "rereading"])
+@pytest.mark.parametrize("basis", ["other_plan", "left_over", "failed", "done_with_leftovers", "two_results"])
+def test_a_result_that_is_not_this_plans_clean_finish_closes_nothing(tmp_path, basis, closing_row):
+    """다른 계획의 완료나 잔여가 남은 결과를 근거로 닫지 않는다. 대기 표시를 지우지 않고 대조 대상으로 남긴다."""
+    world, plan, first = _closing_case(tmp_path, basis, closing_row=closing_row)
+    with patch.object(world.fake, "delete", side_effect=AssertionError) as delete:
+        for _ in range(2):                              # 다시 켜도, 기록 재생을 다시 돌려도 같다
+            fresh = World(tmp_path, fake=world.fake)
+            deploy = fresh.backend.deploy
+            fresh.timers.fire()
+            deploy.replay_teardown_records()
+            status = deploy.teardown_status(plan)
+            assert (status["status"], status["ledger_pending"], status["ledger_warning"]) == ("done", True, "reconcile_required")
+            assert len(_unconfirmed(deploy, first)) == int(closing_row), "no closing record may be added"
+            item, = _journal(tmp_path, plan)
+            assert item["id"] == first and item["outcome"] is None and "confirmed_by" not in item
+        assert not delete.called
+
+
+def test_a_closing_record_without_its_confirming_result_releases_nothing(tmp_path):
+    """원장에 닫는 기록만 있고 그것이 가리키는 완료 기록이 없다. 그 기록만 믿고 대기를 풀지 않는다."""
+    world, plan, first = _closing_case(tmp_path, "missing", closing_row=True)
+    for _ in range(2):
+        fresh = World(tmp_path, fake=world.fake)
+        fresh.timers.fire()
+        fresh.backend.deploy.replay_teardown_records()
+        status = fresh.backend.deploy.teardown_status(plan)
+        assert (status["ledger_pending"], status["ledger_warning"]) == (True, "reconcile_required")
+        assert len(_unconfirmed(fresh.backend.deploy, first)) == 1
+
+
+def test_writing_still_waits_while_the_confirming_result_is_not_in_the_ledger_yet(tmp_path):
+    """뒤 시도의 결과 기록이 아직 없을 뿐이면 닫지도, 대조 대상으로 돌리지도 않고 기다린다."""
+    world, plan, first = _closing_case(tmp_path, "missing", closing_row=False)
+    fresh = World(tmp_path, fake=world.fake)
+    deploy = fresh.backend.deploy
+    status = deploy.teardown_status(plan)
+    assert (status["ledger_pending"], status["ledger_warning"]) == (True, "audit_pending")
+    assert not _unconfirmed(deploy, first)
+    deploy.audit.append("executed", request_id="teardown/" + "d" * 32, resource_id=plan, code="deploy_teardown_done",
+                        details={"left": 0, "intent_written": True, "auto": False})
+    deploy.replay_teardown_records()
+    assert not deploy.teardown_status(plan)["ledger_pending"] and len(_unconfirmed(deploy, first)) == 1
+
+
+def test_writing_waits_when_the_ledger_cannot_be_read(tmp_path):
+    """원장을 읽지 못한 것은 「근거가 못 된다」가 아니다. 대조 대상으로 돌리지 않고 다음 재생에서 다시 본다."""
+    world, plan, first = _closing_case(tmp_path, "same_plan_clean", closing_row=False)
+    with patch("server_guard.audit.FileAuditLog.has_event", side_effect=OSError("test-only audit outage")):
+        fresh = World(tmp_path, fake=world.fake)
+        deploy = fresh.backend.deploy
+        status = deploy.teardown_status(plan)
+        assert (status["ledger_pending"], status["ledger_warning"]) == (True, "audit_pending")
+        item, = _journal(tmp_path, plan)
+        assert (item["outcome"], item["confirmed_by"]) == ("unconfirmed", "d" * 32)
+    deploy.replay_teardown_records()
+    assert not deploy.teardown_status(plan)["ledger_pending"] and len(_unconfirmed(deploy, first)) == 1
+
+
+def test_an_attempt_left_for_reconciliation_is_not_raised_again_by_a_later_replay(tmp_path):
+    """대조 대상으로 남긴 항목을 기록 재생이 다시 「결과 미확인」으로 올리면 재생 때마다 표시가 바뀌고 상태 파일을 다시 쓴다."""
+    world, plan, first = _closing_case(tmp_path, "other_plan", closing_row=False)
+    fresh = World(tmp_path, fake=world.fake)
+    deploy, seen = fresh.backend.deploy, []
+    persist = deploy._persist
+
+    def watch():
+        seen.append(deploy.teardown_status(plan)["ledger_warning"])
+        return persist()
+
+    with patch.object(deploy, "_persist", side_effect=watch):
+        for _ in range(3):
+            deploy.replay_teardown_records()
+    assert seen == [], "a replay has nothing left to write for it"
+    assert deploy.teardown_status(plan)["ledger_warning"] == "reconcile_required"
 
 
 @pytest.mark.parametrize("fault", ["no_confirmer", "self_confirmed", "extra_left"])

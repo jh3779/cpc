@@ -470,7 +470,10 @@ class DeployBackend:
                     or not self._valid_unconfirmed(closed)
                     or details != {"auto": item["auto"], "confirmed_by": closed["confirmed_by"]}):
                 raise AuditLogCorrupt("inconsistent teardown result")
-            item.update(closed)
+            if self._confirming_result(plan_id, closed["confirmed_by"]) is True:
+                item.update(closed)
+            else:                                        # 닫는 기록만 믿고 대기를 풀지 않는다 — 대조 대상으로 남긴다
+                item.update(audit_due=False)
             return
         outcomes = {"deploy_teardown_done": "done", "deploy_teardown_left": "left",
                     "deploy_teardown_failed": "failed"}
@@ -504,23 +507,36 @@ class DeployBackend:
     @staticmethod
     def _close_interrupted(td: dict[str, Any]) -> None:
         """잠금을 쥔 채로 부른다. 지금 시도가 잔여 0으로 끝났으면, 결과를 모르는 채 중단된 앞선 시도를
-        「결과 미확인」으로 닫을 차례에 올린다. 성공으로 적지 않고, 실행 기록에는 결과를 지어내지 않는다."""
+        「결과 미확인」으로 닫을 차례에 올린다. 성공으로 적지 않고, 실행 기록에는 결과를 지어내지 않는다.
+
+        결과가 없는데 쓸 기록도 없는 항목(`outcome`이 None, `audit_due`가 False)은 닫을 근거가 못 된다고
+        이미 판정해 대조 대상으로 남긴 것이다. 다시 올리지 않는다."""
         current = td.get("attempt_id")
         if td.get("status") != "done" or not isinstance(current, str):
             return
         td["ledger_pending"] = [
             dict(x, outcome="unconfirmed", confirmed_by=current, audit_due=True, note_due=False)
-            if x["outcome"] is None and x["id"] != current else x
+            if x["outcome"] is None and x["audit_due"] and x["id"] != current else x
             for x in td.get("ledger_pending", [])]
 
-    def _confirming_result_recorded(self, attempt: str) -> bool:
-        """닫는 기록이 가리킬 「잔여 0」 결과가 감사 원장에 실제로 있는가. 읽지 못하면 없다고 본다."""
+    def _confirming_result(self, plan_id: str, attempt: str) -> bool | None:
+        """닫는 기록의 근거: 같은 계획의 그 시도가 잔여 0으로 끝났다는 감사 기록 한 건. 쓸 때와 다시 읽을 때 같이 쓴다.
+
+        True = 있다. None = 그 시도의 결과 기록이 아직 없다(읽지 못한 경우 포함) — 기다린다.
+        False = 결과 기록은 있는데 근거가 못 된다(다른 계획, 완료가 아님, 잔여가 남음, 결과가 둘 이상)."""
+        request = "teardown/" + attempt
         try:
-            return self.audit.has_event("executed", request_id="teardown/" + attempt, code="deploy_teardown_done")
+            recorded = self.audit.has_event("executed", request_id=request, code="deploy_teardown_done")
+            results = [row for row in self.audit.for_request(request) if row.get("event") != "intent"]
         except (OSError, AuditLogCorrupt):
             if self._store is None:
                 raise
-            return False
+            return None
+        if not results:
+            return None
+        details = results[0].get("details")
+        return (recorded and len(results) == 1 and results[0].get("resource_id") == plan_id
+                and isinstance(details, dict) and type(details.get("left")) is int and details["left"] == 0)
 
     def _try_teardown_audit(self, event: str, **kwargs: Any) -> bool:
         try:
@@ -550,10 +566,17 @@ class DeployBackend:
             for pid, item in work:
                 outcome, attempt, left = item["outcome"], item["id"], item["left_count"]
                 updated = dict(item)
+                basis = self._confirming_result(pid, item["confirmed_by"]) if item["audit_due"] and outcome == "unconfirmed" else None
+                if basis is False:
+                    # 근거가 못 되는 결과를 가리킨다. 닫는 기록을 쓰지 않고 대조 대상으로 되돌린다(다시 올리지 않게 쓸 기록 없음으로 둔다).
+                    updated = {k: v for k, v in item.items() if k != "confirmed_by"} | {"outcome": None, "audit_due": False}
+                    with self._lock:
+                        td = self._state[pid]["teardown"]
+                        td["ledger_pending"] = [updated if x == item else x for x in td["ledger_pending"]]
+                    continue
                 if item["audit_due"] and outcome == "unconfirmed":
                     updated["audit_due"] = not (
-                        self._confirming_result_recorded(item["confirmed_by"])
-                        and self._try_teardown_audit(
+                        basis and self._try_teardown_audit(
                             "held", request_id="teardown/" + attempt, resource_id=pid, code="deploy_teardown_unconfirmed",
                             details={"auto": item["auto"], "confirmed_by": item["confirmed_by"]}))
                 elif item["audit_due"]:
