@@ -20,7 +20,7 @@ def register_resource(
 
     담당(만든 사람)은 받지 않고 `plan_owners`에서 읽는다. 이미 있는 행에서는 비어 있던 계획과 담당만 채운다.
     담당을 채우면 담당 번호를 올려 앞서 보낸 알림이 새 담당의 근거로 쓰이지 않게 한다. 이미 있는 행의 만료·유지 시각은 바꾸지 않는다.
-    「유지」 중인 자원은 `kept_at`만 준다. 둘 다 없으면 만료 시각을 아직 모르는 자원이다.
+    「유지」 중인 자원은 `kept_at`만 준다. 고른 때를 모르면 `keep` 태그를 확인한 지금 시각을 준다. 둘 다 없으면 만료 시각을 아직 모르는 자원이다.
     """
     key = (cloud_account_id, location, resource_type, resource_id)
     if not all(isinstance(part, str) and part.strip() == part and part for part in key):
