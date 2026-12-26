@@ -52,7 +52,9 @@ class SharedDeliveryStore:
     def claim(
         self, notice: ExpiryNotice, destination: Destination, now: datetime,
         lease: timedelta, confirmation_delay: timedelta, *, review_deadline: datetime | None = None,
+        team_id: str | None = None, resource_no: int | None = None,
     ) -> Claim:
+        """team_id·resource_no는 새 행을 만들 때만 적는다. 이미 있는 행은 바꾸지 않는다."""
         key, token = self._key(notice, destination), uuid4().hex
         # 만료 알림은 앞선 실행기의 임대와 확인 대기가 지난 뒤에만 다시 잡는다
         available_at = timestamp(now + lease + confirmation_delay)
@@ -61,6 +63,7 @@ class SharedDeliveryStore:
             with self.database.transaction() as tx:
                 tx.insert(
                     "bot_deliveries", alert_id=notice.notice_id, alert_key=key, kind=notice.kind,
+                    team_id=team_id, resource_no=resource_no,
                     expires_on=notice.day.isoformat(), creator_seq=notice.creator_seq,
                     channel_id=destination.channel_id, discord_user_id=destination.recipient_id,
                     state=DeliveryState.SENDING, claim_owner=token, claimed_at=timestamp(now),

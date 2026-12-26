@@ -2,10 +2,12 @@
 import json
 import sqlite3
 from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from server_guard import web_auth, web_history
+from server_guard.db import Database
 from server_guard.db_migrate import migrate
 from server_guard.discord_delivery_shared import SharedDeliveryStore, alert_key, first_link_alert_key
 from server_guard.discord_notifications import DeliveryState, DeliveryStore, Destination, ExpiryNotice, NotificationDelivery
@@ -151,3 +153,20 @@ def test_a_failed_copy_unblocks_the_old_database(db, tmp_path):
         assert tx.all("SELECT * FROM bot_deliveries") == []
     again = _build(DeliveryStore(path), fake, now)
     assert again.deliver(notices["failed"], Destination(CHANNEL_ID)).state == DeliveryState.DELIVERED
+
+
+def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_path):
+    database = Database(f"sqlite:///{tmp_path / 'shared.db'}")
+    database.initialize_schema()
+    with database.transaction() as tx:
+        tx.insert("institutions", institution_id="i1", name="i1", mode="team")
+        tx.insert("teams", team_id="t1", institution_id="i1", name="t1", admin_generation=1, approver_set_version=1)
+    store = SharedDeliveryStore(database)
+    notice = ExpiryNotice(notice_id="n1", resource_id="i-1", kind="expiry_due", day=date(2027, 1, 8),
+                          creator_seq=1, text="text", dashboard_url="https://example.com")
+    now, minute = datetime(2027, 1, 8, tzinfo=timezone.utc), timedelta(minutes=1)
+    store.claim(notice, Destination("123"), now, minute, minute, team_id="t1")
+    store.claim(notice, Destination("123"), now + 3 * minute, minute, minute)   # 다시 잡아도 지우지 않는다
+    with database.transaction() as tx:
+        row = tx.one("SELECT team_id, resource_no FROM bot_deliveries WHERE alert_id = ?", ("n1",))
+    assert (row["team_id"], row["resource_no"]) == ("t1", None)
