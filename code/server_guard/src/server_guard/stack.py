@@ -75,6 +75,9 @@ _JS_NAME = r"[A-Za-z_$][\w$]*"
 _JS_BINDING = re.compile(rf"""\b(?:const|let|var)\s+({_JS_NAME}|\{{[^{{}}]*\}})\s*=\s*require\s*\(\s*["']([^"'\n]+)["']|"""
                          rf"""\bimport\s+([^"';]+?)\s+from\s*["']([^"'\n]+)["']""")
 _JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?(?<![\w$.])({_JS_NAME})\s*=\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})\b")
+_JS_STEP = re.compile(rf"\s*(?:\.\s*({_JS_NAME})|([(\[]))")
+_JS_CALL = re.compile(r"\s*(?:<[\w$\s,.|\[\]]*>\s*)?\(")
+_JS_DECLARE = re.compile(r"(?<![\w$.])(?:const|let|var)\b")
 _JS_FUNCTION = re.compile(rf"\bfunction\s+({_JS_NAME})\s*\([^()]*\)[^{{}};]*\{{|\b({_JS_NAME})\s*=\s*(?:async\s*)?\([^()]*\)[^{{}};=]*=>\s*\{{")
 _JS_EXPORT_DEFAULT = re.compile(rf"(?:\bmodule\.exports\s*=|\bexport\s+default\b)\s*(?:new\s+)?({_JS_NAME})")
 _JS_EXPORT_NAME = re.compile(rf"\bexports\.({_JS_NAME})\s*=\s*(?:new\s+)?({_JS_NAME})")
@@ -82,6 +85,12 @@ _JS_EXPORT_LIST = re.compile(r"\bexport\s*\{([^{}]*)\}(?!\s*from\b)|\bmodule\.ex
 _JS_EXPORT_DECLARATION = re.compile(rf"\bexport\s+(?:async\s+)?(?:const|let|var|function)\s+({_JS_NAME})")
 _PRELOAD = re.compile(r"(?:^|[\s\"'=])(?:-r|--require|--import|--loader|--experimental-loader|--env-file|--env-file-if-exists)(?=$|[\s=])")
 _ENV_PAIR = re.compile(r"""([^\s"'=]+)=((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*)""", re.S)
+# 웹 객체에서 꺼내도 웹 객체인 것. 그 밖의 속성·메서드(`app.worker`, `app.get("worker")`)는 무엇이 들었는지 모른다
+_JS_WEB_MEMBERS = frozenset({"createServer", "createSecureServer", "Server", "default", "NestFactory", "Router"})
+_JS_WEB_CALLS = _JS_WEB_MEMBERS | {"server", "create", "use", "set", "enable", "disable", "engine", "all", "route", "register", "addHook", "withTypeProvider",
+                                   "basePath", "onError", "notFound", "listen", "on", "once"}
+_JS_ROUTES = frozenset({"get", "post", "put", "patch", "delete", "options", "head"})      # 인자가 둘 이상이면 경로 등록이다
+_PY_WEB_MEMBERS = frozenset({"web", "app", "applications", "application", "httpserver", "default_app", "create_app", "get_app"})
 _IMAGES = {"python": "python", "node": "node", "eclipse-temurin": "java", "amazoncorretto": "java", "openjdk": "java"}
 _IMAGE_VERSION = re.compile(r"\d+(?:\.\d+)*(?=$|[-_+])")
 _PLAIN_VERSION = re.compile(r"\d+(?:\.\d+)*")
@@ -493,7 +502,7 @@ def _assigned(node: ast.AST, web: set[str]) -> set[str]:
     if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         names = {target.id for target in targets if isinstance(target, ast.Name)}
-        return _held(web, names, _root_name(node.value) in web, isinstance(node.value, ast.Constant))
+        return _held(web, names, _web_value(node.value, web), isinstance(node.value, ast.Constant))
     return web
 
 
@@ -527,7 +536,7 @@ def _python_web(files: _Files, path: str) -> tuple[list[Any], set[str]]:
         for node in _in_order(_own_nodes(function)):
             inside = _assigned(node, inside)
             if isinstance(node, ast.Return) and node.value is not None:
-                returned.append(_root_name(node.value) in inside)
+                returned.append(_web_value(node.value, inside))
         if returned and all(returned):                           # `create_app()`처럼 웹 객체를 돌려주는 함수
             web.add(function.name)
             top.add(function.name)
@@ -553,10 +562,22 @@ def _python_serve_line(files: _Files, path: str) -> int | None:
         web = _assigned(node, web)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             owner, name = _root_name(node.func.value), node.func.attr
-            if (name in ("serve_forever", "run_app", "run_simple") or name in ("run", "listen") and owner in web
+            if (name in ("serve_forever", "run_app", "run_simple") or name in ("run", "listen") and _web_value(node.func.value, web)
                     or (owner, name) in (("uvicorn", "run"), ("waitress", "serve"), ("socketio", "run"))):
                 lines.append(node.lineno)
     return min(lines, default=None)
+
+
+def _web_value(node: ast.expr, web: set[str]) -> bool:
+    """식의 값이 웹 객체인지: 웹 이름, 그것을 부른 결과, 모듈 안의 클래스(`flask.Flask`). `app.worker`는 무엇이 들었는지 모른다."""
+    while not isinstance(node, ast.Name):
+        if isinstance(node, ast.Call):
+            node = node.func
+        elif isinstance(node, ast.Attribute) and (node.attr[:1].isupper() or node.attr in _PY_WEB_MEMBERS):
+            node = node.value
+        else:
+            return False
+    return node.id in web
 
 
 def _root_name(node: ast.expr) -> str | None:
@@ -599,11 +620,19 @@ def _js_module_web(files: _Files, base: str, module: str) -> set[str] | None:
     return files.follow(Path(path).as_posix(), _js_web_names) if path else set()
 
 
-def _js_required(files: _Files, base: str, rest: str) -> bool:
-    """`require` 뒤의 글 `("./app").createApp(…`이 웹 객체를 가리키는지."""
-    match = re.match(rf"\s*\(\s*[\"']([^\"'\n]+)[\"']\s*\)(?:\s*\.\s*({_JS_NAME}))?", rest)
-    names = _js_module_web(files, base, match.group(1)) if match else set()
-    return names is None or "default" in names or match is not None and match.group(2) in names
+def _js_is_web(files: _Files, base: str, text: str, code: str, name: str, start: int, web: set[str], before: int | None = None) -> bool:
+    """`name`과 그 뒤 `start`부터 이어지는 `.set(…)`의 값이 웹 객체인지. `before`를 주면 그 자리 앞까지만 본다."""
+    steps = [step for step in _js_chain(code, start)[0] if before is None or step[0] < before]
+    if name == "require":
+        match = re.compile(r"\s*\(\s*[\"']([^\"'\n]+)[\"']\s*\)").match(text, start)
+        names = _js_module_web(files, base, match.group(1)) if match else set()
+        if names is not None and "default" not in names:
+            if not steps or steps[0][1] not in names:
+                return False
+            steps = steps[1:]
+    elif name not in web:
+        return False
+    return all(member in _JS_WEB_MEMBERS or called and (member in _JS_WEB_CALLS or member in _JS_ROUTES and several) for _, member, called, several in steps)
 
 
 @lru_cache(maxsize=16)
@@ -619,28 +648,58 @@ def _js_pairs(code: str) -> dict[int, int]:
     return pairs
 
 
-def _js_chain(code: str, start: int) -> tuple[list[int], int]:
-    """이름 바로 뒤 `start`부터 이어지는 `.set(…).listen(…)`의 (점의 자리, 끝난 자리). 인자 안은 보지 않는다."""
-    pairs, dots = _js_pairs(code), []
-    while len(dots) < 200:
-        after = re.compile(rf"\s*(?:(\.)\s*{_JS_NAME}|([(\[]))").match(code, start)
+def _js_chain(code: str, start: int) -> tuple[list[tuple[int, str, bool, bool]], int]:
+    """이름 바로 뒤 `start`부터 이어지는 `.set(…).listen(…)`의 ([이름의 자리, 이름, 불렀는지, 인자가 둘 이상인지], 끝난 자리).
+
+    `["이름"]`으로 꺼낸 것은 이름이 `[`이다. `create<App>(…)`의 형식 인자는 건너뛴다."""
+    pairs, steps = _js_pairs(code), []
+    while len(steps) < 200:
+        after = _JS_STEP.match(code, start)
         if after is None or after.group(2) and after.start(2) not in pairs:
             break
-        if after.group(1):
-            dots.append(after.start(1))
         start = after.end() if after.group(1) else pairs[after.start(2)] + 1
-    return dots, start
+        if after.group(1):
+            opened = _JS_CALL.match(code, start)
+            close = pairs.get(opened.end() - 1) if opened else None
+            steps.append((after.start(1), after.group(1), close is not None, close is not None and "," in code[opened.end():close]))
+            start = opened.end() - 1 if opened else start
+        elif after.group(2) == "[":
+            steps.append((after.start(2), "[", False, False))
+    return steps, start
 
 
-def _js_whole(code: str, start: int, declared: bool = False) -> bool:
+@lru_cache(maxsize=16)
+def _js_declaration_commas(code: str) -> frozenset[int]:
+    """`const a = 1, app = express(), b;`에서 변수를 나누는 쉼표의 자리."""
+    pairs, out = _js_pairs(code), set()
+    for match in _JS_DECLARE.finditer(code):
+        index, last = match.end(), ""
+        while index < len(code):
+            char = code[index]
+            if char in ";)]}" or char.isalpha() and _JS_DECLARE.match(code, index):
+                break
+            if char == "\n" and last not in ("", *",=+-*/%?:&|<>!(") and re.match(r"\s*[\w$@]", code[index:index + 200]):
+                break                                            # 세미콜론 없이 끝난 줄
+            if char == ",":
+                out.add(index)
+            if char in "([{":
+                index = pairs.get(index, len(code))
+                char = ")"
+            last = last if char.isspace() else char
+            index += 1
+    return frozenset(out)
+
+
+def _js_whole(code: str, start: int) -> bool:
     """이름 바로 뒤 `start`에서 식이 끝나는지. `app ? worker : app`처럼 이어지면(다음 줄이어도) 값이 무엇인지 모른다."""
     end = _js_chain(code, start)[1]
-    rest = re.compile(r"\s*").match(code, end)
-    following = code[rest.end():rest.end() + 1] if rest else ""
-    return following in ("", ";", "}") or declared and following == "," or "\n" in code[end:rest.end()] and re.match(r"[\w$@]", following) is not None
+    after = end + len(re.compile(r"\s*").match(code, end).group())      # type: ignore[union-attr]
+    following = code[after:after + 1]
+    return (following in ("", ";", "}") or following == "," and after in _js_declaration_commas(code)
+            or "\n" in code[end:after] and re.match(r"[\w$@]", following) is not None)
 
 
-def _js_returns_web(code: str, start: int, web: set[str]) -> bool:
+def _js_returns_web(files: _Files, base: str, text: str, code: str, start: int, web: set[str]) -> bool:
     """`{` 다음 자리 `start`부터의 함수 본문이 웹 객체만 돌려주는지. `if` 같은 블록의 `return`도 보고, 안쪽 함수의 것은 뺀다."""
     opened, parens, last, own = [True], [], 0, []                # opened: 이 함수의 코드인지. last: 방금 닫힌 `(`의 자리
     for index in range(start, len(code)):
@@ -659,7 +718,8 @@ def _js_returns_web(code: str, start: int, web: set[str]) -> bool:
                 break
         own.append(char if opened[-1] else " ")
     returned = list(re.finditer(rf"\breturn\b\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})?", "".join(own)))
-    return bool(returned) and all(match.group(1) in web and _js_whole(code, start + match.end()) for match in returned)
+    return bool(returned) and all(match.group(1) and _js_is_web(files, base, text, code, match.group(1), start + match.end(), web)
+                                  and _js_whole(code, start + match.end()) for match in returned)
 
 
 def _js_web(files: _Files, path: str) -> tuple[str, str, set[str]]:
@@ -674,11 +734,10 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str]]:
     for _ in range(2):                                           # 함수가 돌려준 객체를 다시 이름에 담는 것까지
         web = {name for name in web if not name.startswith("!")}
         for match in _JS_ASSIGNMENT.finditer(code):
-            source = _js_required(files, base, text[match.end():match.end() + 300]) if match.group(2) == "require" else match.group(2) in web
-            source = source and _js_whole(code, match.end(), re.match(r"(?:const|let|var)\b", match.group()) is not None)
+            source = _js_is_web(files, base, text, code, match.group(2), match.end(), web) and _js_whole(code, match.end())
             web = _held(web, {match.group(1)}, source, match.group(2) in ("null", "undefined"))
         for match in _JS_FUNCTION.finditer(code):
-            if _js_returns_web(code, match.end(), web):
+            if _js_returns_web(files, base, text, code, match.end(), web):
                 web.add(match.group(1) or match.group(2))
     return text, code, web
 
@@ -689,8 +748,7 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
     base, out = Path(path).parent.as_posix(), set()
 
     def is_web(match: re.Match[str], name: str) -> bool:
-        found = _js_required(files, base, text[match.end():match.end() + 300]) if name == "require" else name in web
-        return found and _js_whole(code, match.end())
+        return _js_is_web(files, base, text, code, name, match.end(), web) and _js_whole(code, match.end())
 
     for match in _JS_EXPORT_DEFAULT.finditer(code):
         if is_web(match, match.group(1)):
@@ -711,16 +769,17 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
 def _node_serve_line(files: _Files, path: str) -> int | None:
     """`.listen(`·`createServer(`를 부르는 줄. 부르는 객체가 웹 프레임워크나 `http`에서 와야 한다."""
     text, code, web = _js_web(files, path)
-    base = Path(path).parent.as_posix()
+    base, opening = Path(path).parent.as_posix(), {close: start for start, close in _js_pairs(code).items()}
     for match in NODE_WEB_ENTRY_CODE.finditer(code):
         start = match.start()
         while start > 0 and code[start - 1] not in ";{}=" and not (code[start - 1] == "\n" and not re.match(r"\s*\.", code[start:match.end()])):
-            start -= 1
+            start = opening[start - 1] if code[start - 1] in ")]" and start - 1 in opening else start - 1
         head = re.match(rf"\s*(?:(?:await|return|void|new)\s+)*({_JS_NAME})", code[start:match.end()])
-        dots = _js_chain(code, start + head.end())[0] if head else []
-        if head is None or head.group(1) != "createServer" and match.start() not in dots and match.start() - 1 not in dots:
-            continue                                             # 다른 객체의 호출이다: `app && worker.listen()`
-        if (_js_required(files, base, text[start + head.end():match.end()]) if head.group(1) == "require" else head.group(1) in web):
+        if head is None:
+            continue
+        after = start + head.end()
+        own = head.group(1) == "createServer" or any(at in (match.start(), match.start() + 1) for at, *_ in _js_chain(code, after)[0])
+        if own and _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()):      # `app && worker.listen()`은 다른 객체다
             return text.count("\n", 0, match.start()) + 1
     return None
 
@@ -735,8 +794,8 @@ def _node_options(files: _Files) -> str:
             value = stages.get(tokens[0], "") if tokens else ""
             name = tokens[2] if len(tokens) >= 3 and tokens[1] == "as" else ""
         elif instruction == "ENV":
-            first, _, rest = args.partition(" ")
-            pairs = _ENV_PAIR.findall(args) if "=" in first else [(first, rest)]      # `ENV 이름 값`은 줄 끝까지가 값이다
+            first, *rest = args.split(None, 1) or [""]
+            pairs = _ENV_PAIR.findall(args) if "=" in first else [(first, "".join(rest))]      # `ENV 이름 값`은 줄 끝까지가 값이다
             value = next((re.sub(r"[\"'\\]", "", given) for key, given in reversed(pairs) if key == "NODE_OPTIONS"), value)
         stages[name] = value
     return value

@@ -517,7 +517,8 @@ def test_the_listen_call_must_belong_to_the_web_object(tmp_path, line):
 @pytest.mark.parametrize("env, status", [
     ('NOTICE="example NODE_OPTIONS=--no-warnings"', "candidate"), ("NOTICE='x NODE_OPTIONS=--no-warnings' B=1", "candidate"),
     ("NOTICE example NODE_OPTIONS=--no-warnings", "candidate"), ("NOTICE=a\\ NODE_OPTIONS=--no-warnings", "candidate"),
-    ("MY_NODE_OPTIONS=--no-warnings", "candidate"), ('NOTICE="a \\" NODE_OPTIONS=--no-warnings"', "candidate"),
+    ("MY_NODE_OPTIONS=--no-warnings", "candidate"), ("NOTICE\tNODE_OPTIONS=--no-warnings", "candidate"), ("NODE_OPTIONS\t--require ./worker.js", "candidate"),
+    ("NODE_OPTIONS\t--no-warnings", "confirmed"), ("A=1\tNODE_OPTIONS=--no-warnings", "confirmed"), ('NOTICE="a \\" NODE_OPTIONS=--no-warnings"', "candidate"),
     ("NODE_OPTIONS=--no-warnings", "confirmed"), ('A="b c" NODE_OPTIONS="--no-warnings --max-old-space-size=9"', "confirmed"),
     ("NODE_OPTIONS --no-warnings", "confirmed"), ("NODE_OPTIONS=", "confirmed"), ('NODE_OPTIONS=--no-warnings" --require ./worker.js"', "candidate"),
 ])
@@ -533,6 +534,53 @@ def test_a_short_path_is_not_lost_to_a_long_one(tmp_path, order):
     python = {"requirements.txt": "flask\n", "job.py": "".join(f"from {name} import app\n" for name in order) + "app.run()\n", "m11.py": FLASK, **chain,
               **_docker("python", "job.py")}
     _check(_stack(tmp_path, python)["fields"]["is_server"], "confirmed", True)
+
+
+@pytest.mark.parametrize("call, status", [
+    ('const task = app["worker"];\ntask.listen(1);', "candidate"), ("const task = app.worker;\ntask.listen(1);", "candidate"),
+    ("app.worker.listen(1);", "candidate"), ('app["worker"].listen(1);', "candidate"), ('app.get("worker").listen(1);', "candidate"),
+    ("app.locals.worker.listen(1);", "candidate"), ("app.server = new Worker();\napp.server.listen(1);", "candidate"), ("const task = app.makeWorker();\ntask.listen(1);", "candidate"),
+    ('app.get("/", (q, r) => r.send("x")).listen(1);', "confirmed"), ('app.set("a", 1).use(express.json()).listen(1);', "confirmed"),
+    ('const server = require("http").createServer(app);\nserver.listen(1);', "confirmed"),
+    ('const http = require("http");\nnew http.Server(app).listen(1);', "confirmed"),
+    ("const server = app.listen(1);", "confirmed"),
+])
+def test_something_kept_on_the_app_is_not_the_app(tmp_path, call, status):
+    source = JS_HELPER + f'const app = express();\napp.worker = new Worker();\napp.set("worker", app.worker);\n{call}\n'
+    assert _stack(tmp_path, {"package.json": _package(), "server.js": source})["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("call, status", [
+    ("require('./h').worker.listen(1);", "candidate"), ("require('./h').app.listen(1);", "confirmed"), ("require('./h').app.worker.listen(1);", "candidate"),
+])
+def test_a_member_of_a_local_module(tmp_path, call, status):
+    files = {"package.json": _package(), "server.js": call + "\n",
+             "h.js": JS_HELPER + "const app = express();\nmodule.exports = { app, worker: new Worker() };\n"}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+def test_a_typed_factory_call_is_still_a_web_object(tmp_path):
+    main = NEST["src/main.ts"].replace("NestFactory.create(", "NestFactory.create<NestExpressApplication>(")
+    item = _stack(tmp_path, {**NEST, "src/main.ts": main})["fields"]["is_server"]
+    assert ("src/main.ts", 6) in [(e["path"], e["line_start"]) for e in item["evidence"] + [e for c in item["candidates"] for e in c["evidence"]]]
+
+
+@pytest.mark.parametrize("call, status", [
+    ("app.worker.run()", "candidate"), ("task = app.worker\ntask.run()", "candidate"), ("app.extensions['w'].run()", "candidate"),
+    ("app.make_worker().run()", "candidate"), ("import flask\nflask.Flask('x').run()", "confirmed"), ("app.run()", "confirmed"),
+])
+def test_something_kept_on_a_python_app_is_not_the_app(tmp_path, call, status):
+    files = {"requirements.txt": "flask\n", "job.py": FLASK_HELPER + f"app = Flask('x')\napp.worker = Worker()\n{call}\n", **_docker("python", "job.py")}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("source, status", [
+    ('const port = 3000, app = express(), mode = "dev";', "confirmed"), ("let a = 1,\n    app = express(),\n    b = f(1, 2);", "confirmed"),
+    ("var app = express(), b;", "confirmed"), ("const a = { b: 1, c: 2 }, app = express(), d = 1", "confirmed"),
+    ("let app, w;\napp = express(), w = 1;", "candidate"), ("let app\napp = express(), new Worker()", "candidate"),
+])
+def test_an_app_anywhere_in_a_declaration(tmp_path, source, status):
+    assert _stack(tmp_path, {"package.json": _package(), "server.js": JS_HELPER + source + "\napp.listen(3000);\n"})["fields"]["is_server"]["status"] == status
 
 
 def test_django_runserver_is_a_server(tmp_path):
