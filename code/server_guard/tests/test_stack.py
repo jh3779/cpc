@@ -1,0 +1,333 @@
+"""① 서버 여부·언어·버전·프레임워크 판정(#417 PoC). 파일은 모두 합성이다."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from server_guard.build_run_mock import TOOL as BUILD_TOOL
+from server_guard.poc_runner import STACK_FIELDS, run_arm0
+from server_guard.poc_scoring import score_field
+from server_guard.stack import TOOL, analyze_stack
+
+POC = Path(__file__).parent / "data" / "poc"
+FASTAPI = "from fastapi import FastAPI\n\napp = FastAPI()\n"
+UVICORN = 'FROM python:3.12-slim\nWORKDIR /srv\nCOPY . .\nCMD ["uvicorn", "main:app", "--port", "8000"]\n'
+SERVER_JS = 'const express = require("express");\nconst app = express();\napp.listen(3000);\n'
+
+
+def _package(start="node server.js", **more):
+    return json.dumps({"scripts": {"start": start}, "dependencies": {"express": "^4"}, **more}, indent=2) + "\n"
+
+
+def _stack(tmp_path, files):
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    return analyze_stack(tmp_path)
+
+
+def _values(item):
+    return [c["value"] for c in item["candidates"]]
+
+
+def _check(item, status, value, reason=None):
+    assert (item["status"], item["reason"]) == (status, reason), item
+    assert (item["value"] if status == "confirmed" else _values(item)) == value
+
+
+def _python(**files):
+    return {"requirements.txt": "fastapi==0.115\n", "main.py": FASTAPI, "Dockerfile": UVICORN, **files}
+
+
+# ---- 도구 모양과 연결 ----
+def test_only_the_service_root_is_an_argument():
+    assert TOOL["name"] == "analyze_stack"
+    assert TOOL["parameters"] == BUILD_TOOL["parameters"]
+
+
+@pytest.mark.parametrize("case", ["01", "04"])
+def test_sample_cases_match_the_draft_answers_through_the_runner(case):
+    answer = json.loads((POC / "answers" / f"{case}.json").read_text(encoding="utf-8"))["fields"]
+    record = run_arm0(POC / "cases" / case, case_id=case, commit="0000000", inspect_stack=analyze_stack)
+    assert (record["run_status"], record["errors"]) == ("success", [])
+    for name in ("is_server", "language", "framework"):
+        assert score_field(name, answer[name], record["fields"][name])["outcome"] == "correct", name
+    assert record["fields"]["version"]["status"] != "confirmed"
+
+
+def test_the_runner_accepts_every_value_shape(tmp_path):
+    result = _stack(tmp_path, _python(**{".python-version": "3.12\n", "tsconfig.json": "{}\n", "package.json": _package("vite")}))
+    record = run_arm0(tmp_path, case_id="x", commit="0000000", inspect_stack=analyze_stack)
+    assert {name: record["fields"][name] for name in STACK_FIELDS} == result["fields"]
+    assert record["errors"] == []
+
+
+def test_a_missing_root_fails_without_fields(tmp_path):
+    expected = {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
+    assert analyze_stack(tmp_path / "none") == expected
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    assert analyze_stack(tmp_path / "link") == expected
+
+
+def test_evidence_points_at_the_lines(tmp_path):
+    fields = _stack(tmp_path, _python(**{"requirements.txt": "# 실행\n\nfastapi==0.115\n", ".python-version": "# 고정\n3.12\n"}))["fields"]
+    lines = {name: [(e["path"], e["line_start"]) for e in item["evidence"]] for name, item in fields.items()}
+    assert lines == {"is_server": [("Dockerfile", 4), ("main.py", 3)], "language": [("Dockerfile", 4), ("requirements.txt", 3)],
+                     "version": [(".python-version", 2)], "framework": [("requirements.txt", 3), ("main.py", 1)]}
+
+
+# ---- 언어 ----
+@pytest.mark.parametrize("files, language", [
+    (_python(), "python"),
+    ({"package.json": _package(), "server.js": SERVER_JS}, "javascript"),
+    ({"pom.xml": "<project/>\n", "src/main/java/A.java": "class A {}\n"}, "java"),
+    ({"lambda_function.py": "def lambda_handler(event, context):\n    return 1\n"}, "python"),      # 선언 파일이 없는 람다
+])
+def test_one_runtime_is_confirmed(tmp_path, files, language):
+    item = _stack(tmp_path, files)["fields"]["language"]
+    _check(item, "confirmed", language)
+    assert item["evidence"]
+
+
+@pytest.mark.parametrize("extra, reason", [
+    ({"tsconfig.json": "{}\n"}, "tsconfig_present"),
+    ({"src/a.ts": "export {}\n"}, "typescript_present"),
+    ({"package.json": _package(devDependencies={"typescript": "^5"})}, "typescript_present"),
+])
+def test_typescript_signs_leave_two_candidates(tmp_path, extra, reason):
+    fields = _stack(tmp_path, {"package.json": _package(), "server.js": SERVER_JS, **extra})["fields"]
+    _check(fields["language"], "candidate", ["javascript", "typescript"], reason)
+    assert all(c["evidence"] for c in fields["language"]["candidates"])
+    _check(fields["framework"], "confirmed", "express")
+
+
+def test_a_type_declaration_file_is_not_typescript_source(tmp_path):
+    item = _stack(tmp_path, {"package.json": _package(), "server.js": SERVER_JS, "types.d.ts": "export {}\n"})["fields"]["language"]
+    _check(item, "confirmed", "javascript")
+
+
+def test_kotlin_sources_are_not_confirmed_as_java(tmp_path):
+    item = _stack(tmp_path, {"build.gradle.kts": "plugins {}\n", "src/main/kotlin/A.kt": "class A\n"})["fields"]["language"]
+    _check(item, "candidate", ["java", "kotlin"], "kotlin_present")
+
+
+@pytest.mark.parametrize("files, languages", [
+    (_python(**{"package.json": _package("vite")}), ["javascript", "python"]),                         # 두 시작 명령의 런타임이 다르다
+    (_python(**{"package.json": "{}\n"}), ["python", "javascript"]),                                  # 명령은 Python, 루트에 두 선언 파일
+    ({"requirements.txt": "flask\n", "a.py": "", "package.json": "{}\n", "b.js": ""}, ["javascript", "python"]),  # 고를 명령도 없다
+    (_python(**{"go.mod": "module x\n"}), ["python", "go"]),
+])
+def test_mixed_runtimes_confirm_nothing(tmp_path, files, languages):
+    fields = _stack(tmp_path, files)["fields"]
+    assert "confirmed" not in {item["status"] for item in fields.values()}
+    _check(fields["language"], "candidate", languages, "mixed_runtimes")
+
+
+def test_a_nested_frontend_does_not_lower_a_service_declared_at_the_root(tmp_path):
+    item = _stack(tmp_path, _python(**{"frontend/package.json": "{}\n"}))["fields"]["language"]
+    _check(item, "confirmed", "python")
+
+
+def test_two_nested_services_are_mixed(tmp_path):
+    fields = _stack(tmp_path, {"api/requirements.txt": "flask\n", "api/a.py": "", "web/package.json": "{}\n", "web/b.js": ""})["fields"]
+    _check(fields["language"], "candidate", ["javascript", "python"], "mixed_runtimes")
+
+
+def test_an_unknown_docker_program_is_not_confirmed(tmp_path):
+    fields = _stack(tmp_path, {"package.json": '{"dependencies": {"express": "^4"}}\n', "a.js": "", "Dockerfile": 'FROM alpine\nCMD ["./server"]\n'})["fields"]
+    _check(fields["language"], "candidate", ["javascript"], "start_command_unrecognized")
+    assert fields["framework"]["status"] == "candidate"
+
+
+def test_a_declaration_without_source_is_a_candidate(tmp_path):
+    _check(_stack(tmp_path, {"requirements.txt": "flask\n"})["fields"]["language"], "candidate", ["python"], "source_not_found")
+
+
+@pytest.mark.parametrize("files, reason", [({}, "no_runtime_evidence"), ({"index.html": "<p>\n"}, "no_runtime_evidence"),
+                                           ({"go.mod": "module x\n", "main.go": "package main\n"}, "unsupported_runtime")])
+def test_nothing_is_guessed_without_a_known_runtime(tmp_path, files, reason):
+    fields = _stack(tmp_path, files)["fields"]
+    assert {(item["status"], item["reason"]) for item in fields.values()} == {("unknown", reason)}
+
+
+# ---- 서버 여부 ----
+def test_a_listen_call_must_be_code(tmp_path):
+    source = '// app.listen(3000)\nconst text = "createServer(";\n'
+    _check(_stack(tmp_path, {"package.json": _package(), "server.js": source})["fields"]["is_server"],
+           "candidate", [True], "server_code_unverified")
+
+
+def test_a_script_that_never_serves_is_not_a_server(tmp_path):
+    files = {"requirements.txt": "requests\n", "job.py": "import requests\n", "Dockerfile": 'FROM python:3.12\nCMD ["python", "job.py"]\n'}
+    fields = _stack(tmp_path, files)["fields"]
+    _check(fields["is_server"], "unknown", [], "no_server_evidence")
+    _check(fields["framework"], "unknown", [], "no_framework_evidence")
+
+
+def test_a_plain_node_server_has_no_framework(tmp_path):
+    files = {"package.json": '{"scripts": {"start": "node a.js"}}\n', "a.js": 'require("http").createServer().listen(1);\n'}
+    fields = _stack(tmp_path, files)["fields"]
+    _check(fields["is_server"], "confirmed", True)
+    _check(fields["framework"], "unknown", [], "no_framework_evidence")
+
+
+def test_an_entry_outside_the_repository_is_a_candidate(tmp_path):
+    fields = _stack(tmp_path, {"package.json": _package("node dist/main.js"), "server.js": SERVER_JS})["fields"]
+    _check(fields["is_server"], "candidate", [True], "server_code_unverified")
+
+
+def test_a_static_site_is_only_a_candidate_for_not_a_server(tmp_path):
+    files = {"package.json": '{"devDependencies": {"vite": "^5"}}\n', "index.html": "<p>\n", "src/main.js": ""}
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [False], "static_site")
+
+
+def test_spring_needs_the_web_starter(tmp_path):
+    main = "@SpringBootApplication\npublic class App {}\n"
+    for artifact, expected in (("web", ("confirmed", True, None)), ("batch", ("candidate", [True], "server_code_unverified"))):
+        root = tmp_path / artifact
+        fields = _stack(root, {"build.gradle": f"dependencies {{\n  implementation 'org.springframework.boot:spring-boot-starter-{artifact}'\n}}\n",
+                               "src/main/java/App.java": main})["fields"]
+        _check(fields["is_server"], *expected)
+        _check(fields["framework"], "confirmed", "spring")
+        assert fields["framework"]["evidence"] == [{"path": "build.gradle", "line_start": 2, "line_end": 2}]
+
+
+# ---- 프레임워크 ----
+@pytest.mark.parametrize("name, text", [
+    ("requirements.txt", "uvicorn\nFastAPI[standard]>=0.1\n"),
+    ("pyproject.toml", '[project]\ndescription = "fastapi demo"\ndependencies = [\n  "fastapi>=0.1",\n]\n'),
+    ("pyproject.toml", '[tool.poetry.dependencies]\npython = "^3.12"\n\nfastapi = "^0.1"\n'),
+    ("Pipfile", '[packages]\nuvicorn = "*"\n\nfastapi = "*"\n'),
+])
+def test_python_dependencies_are_read_from_each_file(tmp_path, name, text):
+    item = _stack(tmp_path, {name: text, "job.py": ""})["fields"]["framework"]
+    _check(item, "confirmed", "fastapi")
+    (line,) = item["evidence"]
+    assert "fastapi" in text.split("\n")[line["line_start"] - 1].lower() and "description" not in text.split("\n")[line["line_start"] - 1]
+
+
+def test_the_entry_file_decides_between_two_dependencies(tmp_path):
+    _check(_stack(tmp_path, _python(**{"requirements.txt": "flask\nfastapi\n"}))["fields"]["framework"], "confirmed", "fastapi")
+
+
+def test_two_dependencies_without_an_entry_are_candidates(tmp_path):
+    item = _stack(tmp_path, {"requirements.txt": "flask\nfastapi\n", "x.py": ""})["fields"]["framework"]
+    _check(item, "candidate", ["flask", "fastapi"], "multiple_frameworks")
+
+
+def test_a_development_dependency_is_a_candidate(tmp_path):
+    files = {"package.json": '{"devDependencies": {"express": "^4"}}\n', "x.js": ""}
+    _check(_stack(tmp_path, files)["fields"]["framework"], "candidate", ["express"], "dev_dependency_only")
+
+
+def test_nest_is_not_reported_as_express(tmp_path):
+    files = {"package.json": _package(dependencies={"@nestjs/core": "^10", "express": "^4"}), "server.js": SERVER_JS}
+    _check(_stack(tmp_path, files)["fields"]["framework"], "confirmed", "nestjs")
+
+
+def test_an_import_in_a_comment_is_not_evidence(tmp_path):
+    files = {"package.json": _package(dependencies={"koa": "^2"}), "server.js": '// const e = require("express");\nx.listen(1);\n'}
+    _check(_stack(tmp_path, files)["fields"]["framework"], "confirmed", "koa")
+
+
+# ---- 버전 ----
+@pytest.mark.parametrize("files, value, line", [
+    ({".python-version": "3.12.4\n"}, "3.12.4", 1),
+    ({"runtime.txt": "python-3.11.9\n"}, "3.11.9", 1),
+    ({"pyproject.toml": '[project]\nname = "x"\nrequires-python = ">=3.11, <3.13"\n'}, ">=3.11, <3.13", 3),
+    ({"pyproject.toml": '[tool.poetry.dependencies]\npython = "^3.12"\n'}, "^3.12", 2),
+    ({"Pipfile": '[requires]\npython_version = "3.10"\n'}, "3.10", 2),
+])
+def test_python_versions_are_reported_as_written(tmp_path, files, value, line):
+    item = _stack(tmp_path, {"requirements.txt": "x\n", "a.py": "", **files})["fields"]["version"]
+    _check(item, "confirmed", value)
+    assert item["evidence"][0]["line_start"] == line
+
+
+@pytest.mark.parametrize("files, value", [
+    ({".nvmrc": "v20.11.0\n"}, "20.11.0"), ({".nvmrc": "lts/iron\n"}, "lts/iron"), ({".node-version": "20\n"}, "20"),
+    ({"package.json": _package(engines={"node": ">=18 || ^20"})}, ">=18 || ^20"),
+])
+def test_node_versions_are_reported_as_written(tmp_path, files, value):
+    _check(_stack(tmp_path, {"package.json": _package(), "server.js": SERVER_JS, **files})["fields"]["version"], "confirmed", value)
+
+
+@pytest.mark.parametrize("name, text, value", [
+    ("build.gradle", "java {\n  toolchain { languageVersion = JavaLanguageVersion.of(21) }\n}\n", "21"),
+    ("build.gradle", "// sourceCompatibility = '11'\nsourceCompatibility = '17'\n", "17"),
+    ("build.gradle.kts", "java.sourceCompatibility = JavaVersion.VERSION_1_8\n", "1.8"),
+    ("pom.xml", "<project>\n<!-- <java.version>11</java.version> -->\n<java.version>17</java.version>\n"
+                "<maven.compiler.source>${java.version}</maven.compiler.source>\n</project>\n", "17"),
+])
+def test_java_versions(tmp_path, name, text, value):
+    _check(_stack(tmp_path, {name: text, "A.java": ""})["fields"]["version"], "confirmed", value)
+
+
+@pytest.mark.parametrize("first, tag", [("python:3.12-slim", ["3.12"]), ("registry.example/python:3.12.4@sha256:ab", ["3.12.4"]),
+                                        ("python:latest", None), ("python", None), ("node:20", None), ("python:${V}", None)])
+def test_a_docker_tag_alone_is_a_candidate(tmp_path, first, tag):
+    item = _stack(tmp_path, _python(Dockerfile=UVICORN.replace("python:3.12-slim", first)))["fields"]["version"]
+    _check(item, "candidate" if tag else "unknown", tag or [], "docker_base_image" if tag else "not_declared")
+
+
+def test_the_final_stage_decides_the_docker_tag(tmp_path):
+    text = 'FROM node:20 AS web\nFROM python:3.11 AS base\nFROM python:3.9 AS other\nFROM base\nCOPY . .\nCMD ["uvicorn", "main:app"]\n'
+    item = _stack(tmp_path, _python(Dockerfile=text))["fields"]["version"]
+    _check(item, "candidate", ["3.11"], "docker_base_image")
+    assert item["candidates"][0]["evidence"][0]["line_start"] == 2
+
+
+@pytest.mark.parametrize("declared, status, value, reason", [
+    ("3.12.4", "confirmed", "3.12.4", None),                      # Docker의 3.12와 어긋나지 않는다
+    ("3.11", "candidate", ["3.12", "3.11"], "conflicting_evidence"),
+    ("myenv", "candidate", ["3.12"], "docker_base_image"),        # 가상환경 이름
+])
+def test_a_declaration_is_compared_with_the_docker_tag(tmp_path, declared, status, value, reason):
+    _check(_stack(tmp_path, _python(**{".python-version": declared + "\n"}))["fields"]["version"], status, value, reason)
+
+
+def test_different_declarations_are_candidates(tmp_path):
+    files = {"requirements.txt": "x\n", "a.py": "", ".python-version": "3.12\n", "pyproject.toml": '[project]\nrequires-python = ">=3.11"\n'}
+    _check(_stack(tmp_path, files)["fields"]["version"], "candidate", ["3.12", ">=3.11"], "conflicting_evidence")
+
+
+def test_an_unreadable_version_shape_is_not_exported(tmp_path):
+    files = {"package.json": _package(engines={"node": "/Users/someone/node"}), "server.js": SERVER_JS}
+    result = _stack(tmp_path, files)
+    _check(result["fields"]["version"], "unknown", [], "unsupported_version_format")
+    assert "/Users/" not in json.dumps(result)
+
+
+# ---- 읽지 못한 파일 ----
+def test_a_broken_file_is_reported_once_and_the_rest_is_kept(tmp_path):
+    result = _stack(tmp_path, _python(**{"pyproject.toml": "[project\n"}))
+    assert result["run_status"] == "partial_failure"
+    assert result["errors"] == [{"code": "parse_error", "path": "pyproject.toml"}]
+    _check(result["fields"]["framework"], "confirmed", "fastapi")
+
+
+def test_a_broken_package_key_does_not_raise(tmp_path):
+    result = _stack(tmp_path, {"package.json": '{"\\q": 1, "engines": {"node": "20"}}\n', "a.js": ""})
+    assert {"code": "parse_error", "path": "package.json"} in result["errors"]
+
+
+@pytest.mark.parametrize("package", ["[]\n", '{"dependencies": [], "engines": "20", "scripts": 3}\n', '{"engines": {"node": 20}}\n',
+                                     '{"dependencies": null}\n'])
+def test_odd_package_shapes_do_not_raise(tmp_path, package):
+    result = _stack(tmp_path, {"package.json": package, "a.js": ""})
+    _check(result["fields"]["language"], "confirmed", "javascript")
+
+
+def test_links_and_secret_files_are_not_read(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("flask\n", encoding="utf-8")
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "requirements.txt").symlink_to(outside)
+    result = _stack(root, {"a.py": "", ".env": "FLASK_KEY=x\n"})
+    assert result["errors"] == [{"code": "unsafe_file", "path": "requirements.txt"}]
+    _check(result["fields"]["framework"], "unknown", [], "no_framework_evidence")
+    assert str(tmp_path) not in json.dumps(result)

@@ -785,3 +785,16 @@ def _package_name(line: str) -> str | None:
     boundary = _PACKAGE_NAME_BOUNDARY.search(stripped)
     name = stripped[: boundary.start()] if boundary else stripped
     return name.lower() or None
+
+
+# ---- 다른 모듈(`stack`)이 같은 규칙을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
+C_BLOCK_COMMENT = _C_BLOCK_COMMENT
+NODE_WEB_ENTRY_CODE = _NODE_WEB_ENTRY_CODE
+PY_WEB_MODULES = _PY_WEB_MODULES
+PY_WEB_SUBMODULES = _PY_WEB_SUBMODULES
+SPRING_WEB_SERVER_COORDS = _SPRING_WEB_SERVER_COORDS
+XML_COMMENT = _XML_COMMENT
+blank_matches = _blank_matches
+java_runtime_dependencies = _java_runtime_dependencies
+mask_js_noncode = _mask_js_noncode
+package_name = _package_name
