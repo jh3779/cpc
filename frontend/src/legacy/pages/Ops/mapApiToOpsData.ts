@@ -100,6 +100,9 @@ export function mapOpsStatusToOverview(status: OpsStatusResponse, awsStart?: Ops
       rows: [
         { label: '먼저 볼 것', value: attentionRow(attention, item.kind, item.id) },
         { label: '표시', value: item.flags.join(', ') || '없음' },
+        ...(item.kind === 'db_instance' && typeof item.allocated_storage_gb === 'number'
+          ? [{ label: '할당 저장 용량', value: `${item.allocated_storage_gb} GB · 실제 사용량 아님` }]
+          : []),
         { label: '만든 지', value: `${item.age_days}일` },
         // 실제 배포 모드: 남은 시간이 아니라 규칙이다(정확한 시각은 배포 화면의 되돌리기 카드) — 레이블도 「만료까지」가 아니게(#251 리뷰)
         awsStart
