@@ -29,6 +29,8 @@ def service_root_in(case_dir: str | Path, service_root: str | Path) -> Path | No
             if base is None:
                 return None
             wanted = wanted.relative_to(base)
+        elif wanted.anchor:                                      # 윈도우의 `\\폴더`·`C:폴더`. 이어 붙이면 사례 폴더를 벗어난다
+            return None
         current = real
         for part in wanted.parts:
             current = current / part

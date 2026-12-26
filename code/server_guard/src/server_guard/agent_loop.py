@@ -5,7 +5,7 @@ run_loop(chat, instructions, tools, root, *, file_limit) -> LoopResult
 - `chat`은 `llm_arm.Chat`이고 `turn(messages, tools)`만 쓴다. 전송 재시도·감사 기록·예산은 `Chat`이 맡는다.
 - 서비스 루트(`service_root_in`)와 합성 사례(D-032) 확인, 답 검사, 사용량 집계는 부르는 쪽이 한다. 이 모듈은 받은 도구만 실행한다.
 - 도구를 부르는 횟수는 #483의 규칙이다: 파일 도구는 합쳐 `file_limit`회, 분석 도구는 한 번(첫 호출이 인자 오류면 한 번 더).
-  상한이 찬 도구를 세 번째 부르면 끝낸다. 그래서 모델이 같은 도구를 되풀이해도 반드시 끝난다.
+  모델이 `call_limit_reached`를 받아 본 뒤에도 그 도구를 두 번 더 부르면 끝낸다. 그래서 모델이 같은 도구를 되풀이해도 반드시 끝난다.
 - 멈춘 이유는 `docs/02_technical-design/PoC-실행함수-명세-20261225.md`(#517) 5절의 표를 따른다. 예외 문구에는 경로나 응답이 섞일 수 있어 남기지 않는다.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ __all__ = ["FILE_CALLS_PER_CASE", "FILE_CALLS_PER_ROLE", "LoopResult", "Tool", "
 FILE_CALLS_PER_CASE = 20                                         # 2안
 FILE_CALLS_PER_ROLE = 5                                          # 3안
 _FILES = "files"                                                 # 파일 도구는 상한을 함께 쓴다
-_REJECTIONS_TO_STOP = 3                                          # 첫 거절 뒤 두 번 더
+_REPEATS_TO_STOP = 2                                             # 상한이 찼다는 응답을 받아 본 뒤에 더 부른 횟수
 _RETRYABLE = frozenset({"invalid_root", "invalid_arguments"})
 _BUDGET_REASONS = ("calls", "tokens", "cost")
 _TYPES: dict[str, type] = {"string": str, "integer": int}
@@ -109,7 +109,9 @@ class _Tools:
         self.root, self.file_limit, self.result = root, file_limit, result
         self.left = {tool.name: 1 for tool in tools if tool.analysis}
         self.retried: set[str] = set()
-        self.rejections: dict[str, int] = {}
+        self.refused: set[str] = set()                           # 상한 때문에 거절한 도구
+        self.told: set[str] = set()                              # 그중 모델이 거절 응답을 받아 본 것
+        self.repeats: dict[str, int] = {}
 
     def run(self, name: str, raw: str) -> tuple[dict[str, Any], bool]:
         """(모델에 돌려줄 응답, 여기서 끝내야 하는지)."""
@@ -118,7 +120,8 @@ class _Tools:
         arguments: dict[str, Any] = {}
         if not self._take(group):
             response = _refused("call_limit_reached")
-            self.rejections[group] = self.rejections.get(group, 0) + 1
+            self.refused.add(group)
+            self.repeats[group] = self.repeats.get(group, 0) + (group in self.told)
             self.result.tool_calls_rejected += group == _FILES
         else:
             given = _arguments(raw, tool.spec["parameters"]) if tool else None
@@ -135,7 +138,11 @@ class _Tools:
         self.result.runs.append(ToolRun(tool.name if tool else None, arguments, response))
         for item in _errors(response):
             self.result.add_error(item["code"], item.get("path"))
-        return response, self.rejections.get(group, 0) >= _REJECTIONS_TO_STOP
+        return response, self.repeats.get(group, 0) >= _REPEATS_TO_STOP
+
+    def answered(self) -> None:
+        """지금까지의 응답을 모델에 보낸다. 한 답에서 몰아 부른 것은 모델이 거절을 모르고 부른 것이라 되풀이로 세지 않는다."""
+        self.told |= self.refused
 
     def _take(self, group: str) -> bool:
         """횟수가 남았으면 하나 쓴다. 접수한 호출은 오류로 끝나도 돌려주지 않는다."""
@@ -187,6 +194,7 @@ def run_loop(chat: Any, instructions: str, tools: Sequence[Tool], root: Path, *,
         if not reply.get("tool_calls"):
             result.answer = reply["content"]
             return result
+        runner.answered()                                        # 이 답은 앞의 도구 응답을 모두 받아 본 뒤의 것이다
         messages.append(reply)
         for call in reply["tool_calls"]:                         # 적힌 순서대로 하나씩
             response, finished = runner.run(call["function"]["name"], call["function"]["arguments"])

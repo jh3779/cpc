@@ -143,7 +143,7 @@ def test_after_the_limit_even_bad_arguments_are_a_limit_rejection():
     assert codes(result)[-1] == "call_limit_reached" and result.tool_calls == 5
 
 
-def test_a_model_that_keeps_calling_is_stopped_at_the_third_rejection():
+def test_a_model_that_keeps_calling_after_the_limit_answer_is_stopped():
     result, model, used = loop(ask(read))
     assert (len(used), result.tool_calls, result.tool_calls_rejected, len(model.seen)) == (5, 5, 3, 8)
     assert (result.answer, result.stop_reason) == (None, "error")
@@ -160,9 +160,26 @@ def test_rejections_are_counted_per_limit():
     assert (result.tool_calls_rejected, result.stop_reason, result.answer) == (2, None, ANSWER["content"])
 
 
-def test_many_calls_in_one_reply_stop_in_the_middle():
-    result, model, used = loop(ask(*[read] * 50))
-    assert (len(used), len(result.runs), len(model.seen), result.stop_reason) == (5, 8, 1, "error")
+def test_many_calls_in_one_reply_still_get_their_answers():
+    """모델이 거절을 받아 보기 전에 부른 것은 되풀이가 아니다."""
+    result, model, used = loop(ask(*[read] * 8), ANSWER)
+    assert (len(used), result.tool_calls_rejected, result.answer, result.stop_reason) == (5, 3, ANSWER["content"], None)
+    assert [json.loads(m["content"])["run_status"] for m in model.seen[1][0][3:]] == ["success"] * 5 + ["failure"] * 3
+    result, _, used = loop(ask(*[stack] * 4), ANSWER)
+    assert (len(used), result.answer, result.stop_reason) == (1, ANSWER["content"], None)
+
+
+def test_after_the_limit_answer_the_second_repeat_stops_even_in_one_reply():
+    result, model, _ = loop(ask(*[read] * 8), ask(read), ANSWER)
+    assert (result.tool_calls_rejected, result.stop_reason) == (4, None)
+    result, model, _ = loop(ask(*[read] * 8), ask(*[read] * 50))
+    assert (len(result.runs), len(model.seen), result.stop_reason) == (10, 2, "error")
+
+
+def test_repeats_are_counted_per_limit():
+    asks = [ask(*[read] * 6, stack, stack), ask(read, stack)]
+    assert loop(*asks, ANSWER)[0].stop_reason is None
+    assert loop(*asks, ask(stack), ANSWER)[0].stop_reason == "error"
 
 
 def test_a_repeated_analysis_also_ends():
