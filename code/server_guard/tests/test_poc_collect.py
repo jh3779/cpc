@@ -80,6 +80,7 @@ def test_a_record_that_does_not_match_the_format_is_reported(tmp_path, broken):
     _save(tmp_path, {**_record("01", 0), **broken}, name="01_arm0.json")
     result = collect([tmp_path], ANSWERS, ["01"])
     assert _codes(result) == ["invalid_record"] and result["rows"] == []
+    assert {"case": "01", "arm": 0} not in result["missing"]
 
 
 def test_unreadable_json_and_other_names_are_reported(tmp_path):

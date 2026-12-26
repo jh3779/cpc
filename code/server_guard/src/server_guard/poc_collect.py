@@ -5,6 +5,7 @@ write_report(out_dir, result) -> (scores.json 경로, report.md 경로)
 
 - 결과 파일 이름은 `<사례>_arm<0~3>.json`이다(`poc_runner.write_record`). 다른 이름의 JSON은 읽지 않고 문제로 알린다.
 - 같은 사례·방식이 두 번 나오면 어느 것도 고르지 않고 표에서 뺀다. 어느 실행을 쓸지는 사람이 정한다.
+- 「빠진 결과」는 파일이 아예 없는 것이다. 겹치거나 형식이 어긋난 것은 문제 목록에만 적는다.
 - 비교 조건(사례 안의 `commit`·`service_root`, 전체의 `rule_version`, 1~3안의 `model_config`)이 다르면 알리되 표에는 남긴다.
 - 원본 결과 파일은 읽기만 한다. 채점 결과는 결과 폴더가 아닌 곳에 새로 쓰고, 있는 파일은 덮어쓰지 않는다.
 - `version`은 따로 진단하므로 방식별 합계에 넣지 않고 칸을 나눈다. 필드별 표와 변화표에는 다른 필드와 같이 들어간다.
@@ -57,7 +58,9 @@ def _record_ok(record: Any, case: str, arm: int) -> bool:
     return all(isinstance(record.get(key) or {}, dict) for key in ("usage", "measurements"))
 
 
-def _load(run_dirs: Iterable[str | Path], problems: list[dict[str, Any]]) -> dict[tuple[str, int], dict[str, Any]]:
+def _load(run_dirs: Iterable[str | Path], problems: list[dict[str, Any]]
+          ) -> tuple[dict[tuple[str, int], dict[str, Any]], set[tuple[str, int]]]:
+    """(쓸 수 있는 기록, 파일이 있던 모든 (사례, 안))."""
     found: dict[tuple[str, int], list[tuple[str, Any]]] = {}
     for run_dir in run_dirs:
         directory = Path(run_dir)
@@ -78,7 +81,7 @@ def _load(run_dirs: Iterable[str | Path], problems: list[dict[str, Any]]) -> dic
             problems.append(_problem("invalid_record", case=case, arm=arm, path=files[0][0]))
         else:
             records[case, arm] = files[0][1]
-    return records
+    return records, set(found)
 
 
 def _check_conditions(records: dict[tuple[str, int], dict[str, Any]], problems: list[dict[str, Any]]) -> None:
@@ -145,7 +148,7 @@ def _changes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
             cases: Sequence[str] = CASES) -> dict[str, Any]:
     problems: list[dict[str, Any]] = []
-    records = _load(run_dirs, problems)
+    records, seen = _load(run_dirs, problems)
     _check_conditions(records, problems)
     answers: dict[str, dict[str, Any] | None] = {}
     rows = []
@@ -166,7 +169,7 @@ def collect(run_dirs: Iterable[str | Path], answers_dir: str | Path,
             rows.append(_row(case, arm, record, scored))
         except (KeyError, TypeError, AttributeError):       # 칸 모양은 맞아도 값·후보 안쪽이 형식과 다른 경우
             problems.append(_problem("invalid_record", case=case, arm=arm))
-    missing = [{"case": case, "arm": arm} for case in cases for arm in ARMS if (case, arm) not in records]
+    missing = [{"case": case, "arm": arm} for case in cases for arm in ARMS if (case, arm) not in seen]
     return {"rows": rows, "changes": _changes(rows), "missing": missing, "problems": problems}
 
 
