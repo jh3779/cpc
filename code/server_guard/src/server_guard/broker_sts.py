@@ -5,7 +5,8 @@
 
 - 자격은 메모리에만 둔다. 도우미의 `update`(디스크에 씀)와 `serve`(같은 서버의 모든 프로세스가 받아 감)는 쓰지 않는다.
 - 주변 자격(환경 변수·기본 프로파일·인스턴스 자격)으로 넘어가지 않는다. 도우미가 실패하면 예외다.
-- 만료가 가까우면 botocore가 도우미를 다시 부른다. 인증서가 만료·폐기되면 그때부터 새 자격을 받지 못한다.
+- 만료 15분 전부터 botocore가 도우미를 다시 부르고, 그때부터는 새로 받지 못하면 요청을 보내지 않는다(인증서가 만료·폐기되면 여기서 멈춘다).
+- 설정 파일·도우미·인증서·개인 키는 이 사용자와 관리자만 바꿀 수 있는 경로에 있어야 한다(위 폴더까지 본다, 심볼릭 링크는 받지 않는다).
 - 돌려주기 전에 `GetCallerIdentity`로 설정한 브로커 역할이 맞는지 확인한다.
 
 설정 파일은 저장소 밖 JSON(권한 600)이고 키는 `BrokerIdentity`의 필드와 같다. 메시지·`repr`에는 계정 번호·ARN·경로·도우미의 출력을 싣지 않는다.
@@ -32,7 +33,8 @@ from botocore.session import Session as BotocoreSession
 
 from .org_aws import REGION_PATTERN, REPO_ROOT
 
-MIN_SESSION_SECONDS = 1800      # botocore는 만료 15분 전부터 새로 받는다 — 도우미 하한(900초)이면 부를 때마다 새로 받는다
+REFRESH_BEFORE_SECONDS = 900    # 만료까지 이만큼 남으면 새로 받는다. botocore 기본값은 10분 전까지 갱신 실패를 넘기므로 시도와 필수 기준을 같게 둔다
+MIN_SESSION_SECONDS = 1800      # 도우미 하한(900초)이면 받자마자 갱신 대상이라 부를 때마다 새로 받는다
 MAX_SESSION_SECONDS = 43200     # 도우미 상한(12시간). 실제 길이는 Roles Anywhere 프로필·역할 설정이 더 줄일 수 있다
 HELPER_TIMEOUT_SECONDS = 20
 
@@ -83,7 +85,7 @@ class BrokerIdentity:
 
 def load_broker_identity(path: str | Path) -> BrokerIdentity:
     """저장소 밖 설정 파일을 읽는다. 키가 모자라거나 모르는 키가 있으면 거부한다."""
-    path = Path(path).expanduser()
+    path = Path(path).expanduser().absolute()
     if path.resolve().is_relative_to(REPO_ROOT):
         raise BrokerIdentityError("브로커 설정 파일은 저장소 밖에 둔다(계정 번호가 들어간다)")
     _require_file(str(path), "브로커 설정 파일", private=True)
@@ -100,13 +102,18 @@ def load_broker_identity(path: str | Path) -> BrokerIdentity:
 
 
 def _require_file(path: str, label: str, *, private: bool = False, executable: bool = False) -> None:
-    """이 사용자나 관리자만 바꿀 수 있는 일반 파일인지 본다. `private`이면 다른 사용자가 읽을 수도 없어야 한다."""
+    """이 사용자나 관리자만 바꿀 수 있는 일반 파일인지 본다. `private`이면 다른 사용자가 읽을 수도 없어야 한다.
+    위 폴더에 다른 사용자가 쓸 수 있으면 확인한 뒤 다른 파일로 갈아 끼울 수 있으므로, 맨 위 폴더부터 차례로 함께 본다(접근 제어 목록(ACL)은 보지 않는다)."""
     try:
-        info = os.stat(path)
+        folders = [os.lstat(folder) for folder in reversed(Path(path).parents)]
+        info = os.lstat(path)
     except OSError:
         raise BrokerIdentityError(f"{label}을(를) 찾지 못했다") from None
-    if not stat.S_ISREG(info.st_mode):
-        raise BrokerIdentityError(f"{label}이(가) 일반 파일이 아니다")
+    if not all(stat.S_ISDIR(f.st_mode) for f in folders) or not stat.S_ISREG(info.st_mode):
+        raise BrokerIdentityError(f"{label}이(가) 일반 파일이 아니거나 경로에 심볼릭 링크가 있다 — 링크 없는 실제 경로를 적는다")
+    for folder in folders:                               # 스티키 폴더(/tmp 등)에서는 남의 항목을 지우거나 이름을 바꾸지 못한다
+        if folder.st_uid not in (0, os.geteuid()) or folder.st_mode & 0o022 and not folder.st_mode & stat.S_ISVTX:
+            raise BrokerIdentityError(f"{label}이(가) 놓인 폴더를 다른 사용자가 바꿀 수 있다")
     if info.st_uid not in (0, os.geteuid()) or info.st_mode & (0o077 if private else 0o022):
         raise BrokerIdentityError(f"{label}의 소유자나 권한이 너무 열려 있다")
     if executable and not os.access(path, os.X_OK):
@@ -114,7 +121,7 @@ def _require_file(path: str, label: str, *, private: bool = False, executable: b
 
 
 def fetch_broker_credentials(identity: BrokerIdentity, *, run: Callable[..., Any] = subprocess.run) -> dict[str, str]:
-    """도우미를 한 번 불러 임시 자격을 받는다(botocore 갱신 함수가 받는 모양). 파일 권한은 부를 때마다 다시 본다."""
+    """도우미를 한 번 불러 임시 자격을 받는다(botocore 갱신 함수가 받는 모양). 파일과 위 폴더의 권한은 부를 때마다 다시 본다."""
     _require_file(identity.helper, "자격 도우미", executable=True)
     _require_file(identity.certificate, "인증서")
     _require_file(identity.private_key, "개인 키", private=True)
@@ -141,8 +148,8 @@ def fetch_broker_credentials(identity: BrokerIdentity, *, run: Callable[..., Any
         valid = False
     if not valid:
         raise BrokerIdentityError("자격 도우미의 응답이 알던 모양이 아니다")
-    if expires <= datetime.now(timezone.utc):
-        raise BrokerIdentityError("자격 도우미가 이미 만료된 자격을 돌려줬다")
+    if (expires - datetime.now(timezone.utc)).total_seconds() <= REFRESH_BEFORE_SECONDS:
+        raise BrokerIdentityError("받은 자격이 만료됐거나 유효 기간이 너무 짧다 — Roles Anywhere 프로필과 역할의 세션 기간을 확인한다")
     return {"access_key": keys[0], "secret_key": keys[1], "token": keys[2], "expiry_time": expires.isoformat()}
 
 
@@ -150,7 +157,8 @@ def broker_sts_client(identity: BrokerIdentity, *, fetch: Callable[[BrokerIdenti
                       client_factory: Callable[..., Any] | None = None) -> Any:
     """브로커 역할의 STS 클라이언트. 호출자가 설정한 브로커 역할이 아니면 돌려주지 않는다."""
     refresh = lambda: fetch(identity)
-    credentials = RefreshableCredentials.create_from_metadata(metadata=refresh(), refresh_using=refresh, method="broker-roles-anywhere")
+    credentials = RefreshableCredentials.create_from_metadata(metadata=refresh(), refresh_using=refresh, method="broker-roles-anywhere",
+                                                                 advisory_timeout=REFRESH_BEFORE_SECONDS, mandatory_timeout=REFRESH_BEFORE_SECONDS)
     sts = (client_factory or _sts_client)(credentials, identity.region)
     try:
         caller = str(sts.get_caller_identity().get("Arn", ""))

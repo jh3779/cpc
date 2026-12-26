@@ -131,10 +131,100 @@ def test_a_missing_file_or_a_folder_stops_before_the_helper_runs(values, tmp_pat
         assert calls == []
 
 
+def _folders(values, tmp_path, names=("outer", "outer/inner")):
+    """`outer/inner`에 세 파일을 옮긴 설정. 폴더는 이 사용자만 쓸 수 있다."""
+    for name in names:
+        (tmp_path / name).mkdir(mode=0o700)
+    moved = {}
+    for name in ("helper", "certificate", "private_key"):
+        target = tmp_path / names[-1] / os.path.basename(values[name])
+        os.rename(values[name], target)
+        moved[name] = str(target)
+    return {**values, **moved}
+
+
+@pytest.mark.parametrize("folder", ["outer", "outer/inner"])
+@pytest.mark.parametrize("mode,allowed", [(0o755, True), (0o1777, True), (0o777, False), (0o770, False), (0o702, False)])
+def test_a_folder_where_others_could_swap_the_file_stops_before_the_helper_runs(values, tmp_path, folder, mode, allowed):
+    """파일 권한이 맞아도 위 폴더에 다른 사용자가 쓸 수 있으면 이름을 바꿔 다른 파일로 갈아 끼울 수 있다. 스티키 폴더는 남의 항목을 바꾸지 못한다."""
+    moved = _folders(values, tmp_path)
+    (tmp_path / folder).chmod(mode)
+    calls = []
+    fetch = lambda: fetch_broker_credentials(BrokerIdentity(**moved), run=_helper(_answer(), calls=calls))
+    if allowed:
+        assert fetch()["access_key"] == "id-one" and len(calls) == 1
+    else:
+        with pytest.raises(BrokerIdentityError) as error:
+            fetch()
+        assert calls == [] and str(tmp_path) not in str(error.value)
+
+
+@pytest.mark.parametrize("name", ["helper", "certificate", "private_key"])
+def test_each_file_and_its_folder_must_belong_to_this_user_or_root(monkeypatch, values, tmp_path, name):
+    moved = _folders(values, tmp_path)
+    real = os.lstat
+    for foreign in (moved[name], str(tmp_path / "outer")):
+        def lstat(path, foreign=foreign):
+            info = real(path)
+            if str(path) != foreign:
+                return info
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=os.geteuid() + 1)
+        monkeypatch.setattr(broker_sts.os, "lstat", lstat)
+        calls = []
+        with pytest.raises(BrokerIdentityError):
+            fetch_broker_credentials(BrokerIdentity(**moved), run=_helper(_answer(), calls=calls))
+        assert calls == []
+
+
+@pytest.mark.parametrize("name", ["helper", "certificate", "private_key"])
+def test_a_link_in_the_path_stops_before_the_helper_runs(values, tmp_path, name):
+    """링크는 가리키는 곳의 위 폴더까지 따로 확인해야 하므로 받지 않는다 — 실제 경로를 적는다."""
+    moved = _folders(values, tmp_path)
+    (tmp_path / "file-link").symlink_to(moved[name])
+    (tmp_path / "folder-link").symlink_to(tmp_path / "outer")
+    for path in (tmp_path / "file-link", tmp_path / "folder-link" / "inner" / os.path.basename(moved[name])):
+        calls = []
+        with pytest.raises(BrokerIdentityError):
+            fetch_broker_credentials(BrokerIdentity(**{**moved, name: str(path)}), run=_helper(_answer(), calls=calls))
+        assert calls == []
+
+
+def test_a_settings_file_in_a_folder_open_to_others_or_behind_a_link_is_refused(tmp_path, values):
+    folder = tmp_path / "conf"
+    folder.mkdir(mode=0o700)
+    path = _write(folder / "broker.json", values)
+    assert load_broker_identity(path) == BrokerIdentity(**values)
+    (tmp_path / "link.json").symlink_to(path)
+    with pytest.raises(BrokerIdentityError):
+        load_broker_identity(tmp_path / "link.json")
+    folder.chmod(0o777)
+    with pytest.raises(BrokerIdentityError):
+        load_broker_identity(path)
+
+
+def test_a_relative_settings_path_is_checked_like_an_absolute_one(monkeypatch, tmp_path, values):
+    outer, folder = tmp_path / "outer", tmp_path / "outer" / "conf"
+    for made in (outer, folder):
+        made.mkdir(mode=0o700)
+    _write(folder / "broker.json", values)
+    monkeypatch.chdir(folder)
+    assert load_broker_identity("broker.json") == BrokerIdentity(**values)
+    outer.chmod(0o777)                                    # 바로 위가 아니라 더 위 폴더
+    with pytest.raises(BrokerIdentityError):
+        load_broker_identity("broker.json")
+
+
+def test_a_short_lived_answer_points_at_the_profile_setting(values):
+    """프로필의 세션 기간이 짧으면 받은 자격이 곧바로 갱신 대상이 되어 요청마다 도우미를 부르게 된다."""
+    with pytest.raises(BrokerIdentityError, match="세션 기간"):
+        fetch_broker_credentials(BrokerIdentity(**values), run=_helper(_answer(minutes=15)))
+    assert fetch_broker_credentials(BrokerIdentity(**values), run=_helper(_answer(minutes=20)))["access_key"] == "id-one"
+
+
 @pytest.mark.parametrize("answer", [
     b"", b"not json", b"[]", b"[" * 100_000, _answer(Version=2), _answer(AccessKeyId=""), _answer(SecretAccessKey=None),
     {k: v for k, v in _answer().items() if k != "SessionToken"}, _answer(Expiration="soon"), _answer(Expiration=None),
-    _answer(Expiration="2099-01-01T00:00:00"), _answer(minutes=-1),
+    _answer(Expiration="2099-01-01T00:00:00"), _answer(minutes=-1), _answer(minutes=14),
 ])
 def test_an_unusable_answer_is_refused(values, answer):
     with pytest.raises(BrokerIdentityError) as error:
@@ -202,8 +292,10 @@ def test_credentials_are_fetched_again_before_they_expire_and_never_come_from_th
     assert credentials.get_frozen_credentials().access_key == "second" and answers == []
 
 
-def test_when_the_helper_fails_at_refresh_the_expired_credentials_are_not_used(values):
-    answers = [_metadata(minutes=5)]
+@pytest.mark.parametrize("minutes", [5, 12, 14.5])
+def test_when_the_helper_fails_at_refresh_the_old_credentials_are_not_used(values, minutes):
+    """갱신을 시도하는 때(만료 15분 전)부터 성공이 필수다 — botocore 기본값은 10분 전까지 실패를 넘기고 옛 자격으로 요청을 보낸다."""
+    answers = [_metadata(minutes=minutes)]
     made = []
 
     def fetch(_):
