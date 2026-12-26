@@ -39,7 +39,7 @@ from .backup import BackupVerifier
 from .clock import SimClock
 from .deployer import Deployment, make_approval, recover_deployments, resume_deployment, run_deployment
 from .gate import Ledger
-from .ops_status import OpsReport, collect_ops_status
+from .ops_status import OPS_KINDS, OpsReport, collect_ops_status
 from .detectors import LEFTOVER_LOG_GROUP
 from .executor import (
     RETENTION_ACTION, RETENTION_DAYS, RETENTION_SAFE_AGE, UNRESOLVED_RESULTS, DurableIntentLog, IntentLog, PowerMark, RetentionCode, ensure_snapshot, power_marks,
@@ -50,7 +50,7 @@ from .extra_resources import (BLOCKING_REASONS, CHOICES, EXTRA_KIND_UNREADABLE, 
 
 EXTRA_REASONS = frozenset(STATUS_BY_REASON) | {EXTRA_KIND_UNREADABLE}      # 추가 자원 제안 항목의 사유 — 규칙 제안에는 없다
 from .pipeline import ApprovalRequest, Item, Pipeline, RuleProposer, StepResult, restore_item, retention_item
-from .port import CloudError, NotFound
+from .port import DB_KINDS, CloudError, NotFound
 from .provision import DESIGN_KINDS, CreateIntentLog, ProvisionPolicy
 from .provision_expiry import RuleAndExpiryProposer
 
@@ -1833,7 +1833,9 @@ class WebBackend:
         if self.mode == "aws-start" and self.deploy is not None:
             cloud = self.deploy.reader(plan_id)
             try:
-                return collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id)
+                # 시작용 역할에는 RDS 읽기 권한이 없고 DB는 이 모드의 범위 밖이다(D-091 ②) — 조회하면 사용자가 풀 수 없는 「확인 못 함」만 남는다
+                kinds = tuple(k for k in OPS_KINDS if k not in DB_KINDS)
+                return collect_ops_status(cloud, datetime.now(timezone.utc), scope=SCOPE_TAG, plan_id=plan_id, kinds=kinds)
             except Exception as exc:
                 raise WebActionError(502, f"운영 현황을 읽지 못했어요({type(exc).__name__}).") from None
         if self.cleanup is None:
