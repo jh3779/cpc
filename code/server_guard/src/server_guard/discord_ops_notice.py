@@ -5,7 +5,8 @@
 - 앞선 전송의 결과를 모를 수 있으면(켜지거나 넘겨받은 직후, 시간 초과·끊김·5xx 뒤) 대기 시간 전에는 보내지 않는다.
 - ⬜ 채널 보기·기록 보기 권한 계산은 주입한 `can_read_history`가 한다.
 - `GET /bot/ops-notices`의 응답은 `{"notices": [...], "replaced": [...]}`이고 없으면 빈 배열이다(운영 작업과 2026-12-26 합의).
-  `replaced`는 성공 보고 없이 대체된 알림이다. 이미 올린 메시지가 있으면 보고만 하고, 없어도 새로 보내지 않는다.
+  `replaced`는 성공 보고 없이 대체됐거나, 저장소를 볼 수 없어 보류한 알림이다. 이미 올린 메시지가 있으면 보고만 하고,
+  없어도 새로 보내지 않는다. 보류한 알림이 `notices`로 돌아오면 다른 알림처럼 보낸다.
 """
 from __future__ import annotations
 
@@ -85,7 +86,7 @@ class OpsNotice:
 
 @dataclass(frozen=True)
 class ReplacedNotice:
-    """성공 보고 없이 대체된 알림. 앞서 올린 메시지를 찾아 보고할 때만 쓴다."""
+    """`replaced`의 알림(대체됐거나 보류). 앞서 올린 메시지를 찾아 보고할 때만 쓴다."""
 
     notice_id: str
     created_at: datetime
@@ -146,7 +147,7 @@ class NoticeSender:
         self.wait = wait
         self._active_since: datetime | None = None
         self._hold: dict[str, datetime] = {}
-        self._absent: set[str] = set()        # 대체됐고 채널에도 없던 알림. 다시 찾지 않는다
+        self._absent: set[str] = set()        # `replaced`에 있고 채널에 없던 알림. 거기 있는 동안 다시 찾지 않는다
 
     def tick(self) -> None:
         if not self.is_active():              # 대기 봇은 보내지 않는다(3-4절). 다시 맡으면 처음처럼 기다린다

@@ -266,6 +266,19 @@ def test_a_notice_replaced_after_an_unknown_send_is_still_reported():
     assert len(discord.posts) == 1
 
 
+def test_a_held_notice_that_returns_is_sent_once():
+    clock, service, discord, sender = make()
+    bot = started(clock, sender)
+    service.replaced = [replaced("n1")]       # 저장소를 볼 수 없어 보류
+    bot.tick()
+    assert discord.posts == []
+    service.notices, service.replaced = [notice("n1")], []    # 다시 볼 수 있게 됨
+    bot.tick()
+    bot.tick()
+    assert len(discord.posts) == 1
+    assert {r["notice_id"] for r in service.reports} == {"n1"}
+
+
 def test_a_failure_in_older_history_does_not_block_a_new_notice():
     clock, service, discord, sender = make(notice("n1"))
     bot = started(clock, sender)
