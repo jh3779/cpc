@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from .audit import AuditLog
+from .aws_session import APPROVED_REGIONS
 from .clock import SimClock
 from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
 from .fake_cloud import FakeCloud
@@ -22,6 +23,7 @@ MAX_PATH = 1024
 
 
 MOCK_REGION = "ap-northeast-2"
+ESTIMATE_REGION = sorted(APPROVED_REGIONS)[0]    # 예상 비용은 승인한 리전(시드니)의 단가로 낸다. MOCK_REGION은 모의 실행용(서울)이라 쓰지 않는다
 
 
 POLICY_VERSION = "web-preview"

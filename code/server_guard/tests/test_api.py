@@ -705,5 +705,5 @@ def test_prepare_returns_the_estimate_for_the_design_and_shows_it_in_the_request
     assert est["region"] == "ap-southeast-2" and est["days"] == 5
     assert est["items"] and all(set(i) == {"kind", "label", "amount_usd"} for i in est["items"])
     assert isinstance(est["complete"], bool) and est["assumptions"]
-    assert est["uncosted"] and "일부 항목은 계산 못 함" in body["request_text"]        # 이 설계에는 DB가 있어 단가가 없는 항목이 남는다
+    assert est["uncosted"] and "계산된 항목 소계 " in body["request_text"] and "계산 못 한 항목: DB" in body["request_text"]        # 이 설계에는 DB가 있어 단가가 없는 항목이 남는다
     assert "5일 계속 운영" in body["request_text"] and "예상 비용: 확인 전(⬜)" not in body["request_text"]

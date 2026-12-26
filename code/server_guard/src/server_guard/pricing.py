@@ -102,9 +102,23 @@ def usd2(amount: Decimal) -> str:
     return f"{amount.quantize(Decimal('0.01'), ROUND_HALF_UP)}"
 
 
+KIND_KO = {"instance": "서버", "volume": "디스크", "log_group": "로그", "function": "함수", "db_instance": "DB"}
+
+
+def _uncosted_names(result: Estimate) -> str:
+    """계산하지 못한 항목의 이름(중복 없이, 처음 나온 순서). 서버는 금액을 냈어도 부트 디스크만 못 구했을 수 있어 따로 쓴다."""
+    names: list[str] = []
+    for u in result.uncosted:
+        name = "서버의 부트 디스크" if (u.kind, u.reason) == ("instance", "boot_disk_unknown") else KIND_KO.get(u.kind, u.kind)
+        if name not in names:
+            names.append(name)
+    return "·".join(names)
+
+
 def request_text(result: Estimate) -> str:
-    """승인 요청문에 들어갈 「예상 비용: …」 문구. 금액만 보이지 않게 한계를 함께 쓴다(실제 청구와 다를 수 있음, K-77).
-    계산한 항목이 없으면 금액을 쓰지 않는다."""
+    """승인 요청문에 들어갈 「예상 비용: …」 문구(K-77: 실제 청구와 다를 수 있다).
+    - 계산하지 못한 항목이 있으면 금액 앞에 「계산된 항목 소계」를 쓰고 빠진 항목의 이름을 적는다(전체 금액으로 읽히지 않게).
+    - 계산된 항목이 하나도 없으면 금액을 쓰지 않는다. 계산에 실패했으면 「계산 못 함」, 과금 대상이 없는 계획이면 「과금 대상 항목 없음」."""
     notes = [f"{result.days}일 계속 운영"]
     if result.price_dates:
         notes.append("단가 수집 " + "·".join(result.price_dates))
@@ -112,10 +126,12 @@ def request_text(result: Estimate) -> str:
     if result.unverified:
         notes.append("확인 전 단가 포함")
     if result.uncosted:
-        notes.append("일부 항목은 계산 못 함")
+        notes.append("계산 못 한 항목: " + _uncosted_names(result))
+    notes.append("실제 청구와 다를 수 있음")
+    tail = "(" + ", ".join(notes) + ")"
     if not result.items:
-        return "예상 비용: 계산 못 함(" + ", ".join(notes) + ")"
-    return f"예상 비용: {usd2(result.subtotal)} USD(" + ", ".join(notes) + ")"
+        return ("예상 비용: 계산 못 함" if result.uncosted else "예상 비용: 과금 대상 항목 없음") + tail
+    return f"예상 비용: {'계산된 항목 소계 ' if result.uncosted else ''}{usd2(result.subtotal)} USD{tail}"
 
 
 def _squash(value: str) -> str:

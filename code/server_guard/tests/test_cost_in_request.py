@@ -43,20 +43,20 @@ def test_the_request_text_shows_the_verified_sydney_example_with_its_limits():
     assert result.complete and pricing.display(result.subtotal) == "14.6190"        # 구현 제안의 계산 예시(손 계산)와 같다
     text = request_text(result)
     assert text.startswith("예상 비용: 14.62 USD(30일 계속 운영, 단가 수집 ")
-    assert "세금·데이터 전송비 제외" in text
-    assert "확인 전" not in text and "계산 못 함" not in text
+    assert "세금·데이터 전송비 제외" in text and text.endswith("실제 청구와 다를 수 있음)")        # K-77: 금액에는 늘 한계가 붙는다
+    assert "확인 전" not in text and "계산 못 함" not in text and "소계" not in text
 
 
 def test_the_request_text_says_when_a_price_is_unverified_or_an_item_cannot_be_priced():
     unverified = request_text(estimate([server()], region=SEOUL_AWS, days=1))             # 서울 AWS 부트 디스크 크기는 확인 전
     assert "확인 전 단가 포함" in unverified and "USD(" in unverified
     partial = request_text(estimate([server(), ResourceSpec("db_instance", params={"engine": "postgres"})], region=SYDNEY_AWS, days=3))
-    assert "일부 항목은 계산 못 함" in partial and "3일 계속 운영" in partial
+    assert "계산 못 한 항목: DB" in partial and "3일 계속 운영" in partial
 
 
 def test_the_request_text_writes_no_amount_when_nothing_could_be_priced():
     text = request_text(estimate([server()], region="us-east-1", days=2))
-    assert text.startswith("예상 비용: 계산 못 함(") and "USD" not in text
+    assert text.startswith("예상 비용: 계산 못 함(") and "USD" not in text and "계산 못 한 항목: 서버" in text
 
 
 # ---- 요청문 함수는 문구를 받기만 한다 ----
@@ -113,3 +113,59 @@ def test_a_design_that_is_not_a_dict_uses_the_default_days():
     from server_guard.deployer import _estimate_for
     dep = prepare(design())
     assert _estimate_for(dep.plan, None, SYDNEY_AWS).days == DEFAULT_TTL_DAYS
+
+
+# ---- 자동 리뷰(014d95a5)의 필수 보완 ----
+def test_a_partial_total_is_labelled_as_a_subtotal_and_names_what_is_missing():
+    """서버만 있는 설계와 DB가 더해진 설계가 같은 금액을 보이므로, 빠진 항목을 이름으로 적고 금액 앞에 「소계」를 붙인다."""
+    server_only = request_text(estimate([server()], region=SYDNEY_AWS, days=7))
+    with_db = request_text(estimate([server(), ResourceSpec("db_instance", params={"engine": "postgres"}), ResourceSpec("log_group", params={"retention_days": 14})],
+                                    region=SYDNEY_AWS, days=7))
+    assert "소계" not in server_only and "계산 못 한 항목" not in server_only
+    assert "계산된 항목 소계 " in with_db and "계산 못 한 항목: DB·로그" in with_db and with_db.endswith("실제 청구와 다를 수 있음)")
+    assert with_db.split(" USD")[0].split()[-1] == server_only.split(" USD")[0].split()[-1]          # 금액은 같다 — 그래서 이름과 「소계」가 필요하다
+
+
+def test_a_server_whose_boot_disk_cannot_be_sized_names_the_boot_disk():
+    text = request_text(estimate([ResourceSpec("instance", params={"image_id": "ami-1", "instance_type": "t3.micro"})], region=SYDNEY_AWS, days=2))
+    assert "계산 못 한 항목: 서버의 부트 디스크" in text and "소계" in text
+
+
+def test_a_plan_with_nothing_to_charge_is_not_reported_as_a_failed_calculation():
+    """권한 역할만 있는 계획: API는 complete=True·소계 0이므로 요청문도 「계산 못 함」이 아니라 「과금 대상 항목 없음」이어야 한다."""
+    result = estimate([ResourceSpec("role")], region=SYDNEY_AWS, days=7)
+    assert result.complete and not result.items
+    text = request_text(result)
+    assert text.startswith("예상 비용: 과금 대상 항목 없음(") and "USD" not in text and "계산 못 함" not in text
+
+
+def test_the_local_web_preview_shows_the_cost_in_the_approval_request():
+    """기존 로컬 승인 요청 화면도 금액을 보인다(리뷰: API만 연결하면 이 화면은 「확인 전」으로 남는다)."""
+    from server_guard import webapp as w
+    from server_guard import webapp_render
+    import json
+    profile = {"project": "todo-app", "kind": "web_app", "needs": {"db": "none", "db_engine": "unknown", "storage": "none"}}
+    app = w.WebApp(0)
+    app.state.profile = profile
+    app.prepare(json.dumps({**design(ttl_days=7), "project": "todo-app"}), "owner", "시험")
+    assert app.state.prepared is not None and app.state.prepared.ok
+    html = webapp_render.render_page(app.state, app.token)
+    assert "예상 비용: " in html and "USD(7일 계속 운영" in html and "확인 전(⬜)" not in html
+    assert app.state.prepared.deployment.estimate.region == w.ESTIMATE_REGION == SYDNEY_AWS      # 모의 실행용 서울이 아니라 승인 리전의 단가
+
+
+def test_an_unreadable_price_table_gives_a_failed_estimate_not_a_null_and_not_a_price(monkeypatch):
+    """API 명세: 단가표를 못 읽으면 `estimate`는 null이 아니라 items가 빈 객체다. 이때 소계 「0」은 금액이 아니다."""
+    monkeypatch.setattr(pricing, "load_prices", lambda *a, **k: (_ for _ in ()).throw(pricing.PriceTableError("깨짐")))
+    from server_guard.api import _estimate_out
+    dep = prepare(design(ttl_days=7), region=SYDNEY_AWS)
+    out = _estimate_out(dep.estimate)
+    assert out is not None and out.items == [] and out.complete is False and out.subtotal_usd == "0"
+    assert [u.reason for u in out.uncosted] == ["price_table_unreadable"]
+    assert dep.request_text.count("예상 비용: 계산 못 함(") == 1
+
+
+def test_a_plan_with_nothing_to_charge_is_a_complete_empty_estimate_in_the_api_object():
+    from server_guard.api import _estimate_out
+    out = _estimate_out(estimate([ResourceSpec("role")], region=SYDNEY_AWS, days=7))
+    assert out.complete is True and out.items == [] and out.uncosted == [] and out.subtotal_usd == "0"
