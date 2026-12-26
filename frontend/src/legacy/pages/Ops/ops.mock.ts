@@ -2,7 +2,7 @@ import type { OpsOverviewData } from '../../../types/ops'
 
 // 피그마 "04 운영" 예시값. 서버 연동 전까지 이 데이터로 화면을 채운다.
 export const MOCK_OPS_OVERVIEW: OpsOverviewData = {
-  summaryLine: 'Flask 팀 테스트 · 총 7일 중 5일이 지난 데모 · DB 제외',
+  summaryLine: 'Flask 팀 테스트 · 총 7일 중 5일이 지난 데모 · 운영 상태 모의 예시',
   statusCards: [
     {
       label: '앱 접속 확인',
@@ -36,7 +36,7 @@ export const MOCK_OPS_OVERVIEW: OpsOverviewData = {
   resources: [
     { id: 'app-server', name: '앱 실행 서버', statusLabel: 'EC2 · 모의 실행 중' },
     { id: 'error-log', name: '오류 확인 기록', statusLabel: 'CloudWatch Logs · 수집 미확인' },
-    { id: 'postgresql', name: 'PostgreSQL', statusLabel: '이번 설계에서 제외됨' },
+    { id: 'postgresql', name: 'PostgreSQL', statusLabel: 'RDS · 할당 용량 20 GB (모의)' },
   ],
   resourceDetails: [
     {
@@ -69,9 +69,10 @@ export const MOCK_OPS_OVERVIEW: OpsOverviewData = {
       statusLabel: '선택됨',
       rows: [
         { label: '서비스 / 앱', value: 'RDS PostgreSQL' },
-        { label: '포함 여부', value: '이번 설계에서 제외됨' },
-        { label: '접속 범위', value: '해당 없음' },
-        { label: '일정 / 비용', value: '해당 없음' },
+        { label: '포함 여부', value: '운영 현황에 포함 (모의)' },
+        { label: '할당 저장 용량', value: '20 GB (모의) · 실제 사용량 아님' },
+        { label: '실제 사용량', value: 'P1 계측 전 · 현재 미확인' },
+        { label: '접속 범위', value: '테스트 계정 조회 권한 확인 필요' },
       ],
     },
   ],

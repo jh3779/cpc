@@ -36,7 +36,41 @@ def test_the_engine_mode_lists_only_test_tagged_resources_and_invents_nothing(mo
     assert body["server_state"] == "running" and any("방치" in f for i in body["items"] for f in i["flags"])
     assert body["reachable"] is False and body["reachable_checked"] is False
     assert body["ttl_days"] is None and body["elapsed_days"] is None and body["test_url"] is None            # 서버가 모르는 값은 비운다
-    assert all(set(i) == {"id", "kind", "kind_label", "state", "age_days", "days_left", "flags"} for i in body["items"])    # 소유자·용도 태그(사람 이름일 수 있다)는 싣지 않는다
+    assert all(set(i) == {"id", "kind", "kind_label", "state", "age_days", "days_left", "flags", "allocated_storage_gb"} for i in body["items"])    # 소유자·용도 태그(사람 이름일 수 있다)는 싣지 않는다
+    assert all(i["allocated_storage_gb"] is None for i in body["items"] if i["kind"] != "db_instance")
+
+
+def test_the_engine_mode_includes_only_configured_db_storage_not_usage(monkeypatch):
+    c = client(monkeypatch)
+    real = api.BACKEND.cleanup._world_for
+
+    def with_test_db(plan_id):
+        cloud, clock = real(plan_id)
+        cloud._inner.add_db_instance("test-db", allocated_storage_gb=24, tags={"env": "test", "provision-id": plan_id})
+        return cloud, clock
+
+    api.BACKEND.cleanup._world_for = with_test_db
+    body = c.get("/api/ops/status", params={"plan_id": "plan-demo"}).json()
+    item = next(i for i in body["items"] if i["kind"] == "db_instance")
+    assert item["allocated_storage_gb"] == 24
+
+
+def test_the_ops_response_serializes_db_allocated_storage(monkeypatch, world):
+    from types import SimpleNamespace
+    from starlette.requests import Request
+
+    from server_guard import ops_status
+
+    world.fake.add_db_instance("test-db", allocated_storage_gb=24, tags={"env": "test"})
+    report = ops_status.collect_ops_status(world.cloud, world.clock.now())
+    backend = SimpleNamespace(mode="engine", label="시험", ops_report=lambda _plan_id: report)
+    monkeypatch.setattr(api, "BACKEND", backend)
+    monkeypatch.setattr(api, "_own", lambda _request, _plan_id: None)
+    request = Request({"type": "http", "method": "GET", "path": "/api/ops/status", "headers": [], "query_string": b""})
+
+    body = api.ops_status(request, plan_id="test-plan").model_dump()
+    item = next(i for i in body["items"] if i["kind"] == "db_instance")
+    assert item["allocated_storage_gb"] == 24
 
 
 def test_the_view_reflects_what_the_cleanup_flow_of_the_same_plan_did(monkeypatch):
