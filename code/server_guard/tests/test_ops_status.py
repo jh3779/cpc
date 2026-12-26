@@ -45,6 +45,21 @@ def test_only_resources_in_scope_are_listed_and_others_are_only_counted(world):
     assert [i.kind for i in r.items] == ["instance"] and r.out_of_scope == 2
 
 
+def test_db_allocated_storage_is_reported_as_configuration_not_usage(world):
+    db_id = world.fake.add_db_instance("test-db", allocated_storage_gb=24, tags=_tags())
+    r = ops.collect_ops_status(world.cloud, world.clock.now())
+    item = _by_id(r)[db_id]
+    assert item.kind == "db_instance" and item.allocated_storage_gb == 24
+    assert "할당 저장 용량 24 GB (실제 사용량 아님)" in ops.render_ops_text(r)
+
+
+def test_a_failed_db_inventory_is_reported_without_hiding_other_resources(world):
+    world.fake.add_instance(tags=_tags(), last_activity_ago=timedelta(hours=1))
+    r = ops.collect_ops_status(_DenyKind(world.cloud, "db_instance"), world.clock.now())
+    assert ("db_instance", "AccessDenied") in r.unchecked
+    assert any(item.kind == "instance" for item in r.items)
+
+
 def test_idle_candidate_uses_the_existing_detector_and_boundary_is_inclusive(world):
     exact = world.fake.add_instance(tags=_tags(), last_activity_ago=timedelta(hours=12))
     almost = world.fake.add_instance(tags=_tags(), last_activity_ago=timedelta(hours=11, minutes=59))

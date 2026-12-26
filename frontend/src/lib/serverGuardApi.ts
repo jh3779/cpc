@@ -168,6 +168,7 @@ export type OpsItem = {
   age_days: number
   days_left: number | null
   flags: string[]
+  allocated_storage_gb?: number | null
 }
 
 // 「먼저 볼 것(주의)」 한 건 — 서버(ops_status.build_attention)가 급한 것부터 정렬해 보낸다.

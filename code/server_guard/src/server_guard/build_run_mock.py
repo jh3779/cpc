@@ -36,6 +36,10 @@ FIXTURES: dict[str, dict[str, str]] = {
         "package.json": '{\n  "scripts": {"start": "node server.js"},\n}\n',  # 끝의 쉼표 때문에 파싱 실패
         "Dockerfile": 'FROM node:20-alpine\nCOPY . .\nCMD ["node", "server.js"]\n',
     },
+    "lock_file": {  # 어느 줄에도 도구 이름이 없다. 잠금 파일이 있다는 것이 근거다
+        "package-lock.json": '{\n  "name": "sample-api",\n  "lockfileVersion": 3\n}\n',
+        "package.json": '{\n  "scripts": {\n    "build": "tsc",\n    "start": "node dist/server.js"\n  }\n}\n',
+    },
 }
 
 
@@ -88,6 +92,12 @@ RESPONSES: dict[str, dict[str, Any]] = {
         "build_command": _field("unknown", reason="parse_error"),
         "start_command": _field("confirmed", _cmd(["node", "server.js"], "docker"), [_ev("Dockerfile", 3)]),
     }, errors=[{"code": "parse_error", "path": "package.json"}]),
+    # 잠금 파일은 있는 것만으로 빌드 도구의 근거다. 내용을 읽지 않으므로 근거는 1행을 가리키고, 그 줄에 도구 이름이 없어도 된다.
+    "lock_file": _response("success", {
+        "build_tool": _field("confirmed", "npm", [_ev("package-lock.json", 1)]),
+        "build_command": _field("confirmed", "npm run build", [_ev("package.json", 3)]),
+        "start_command": _field("confirmed", _cmd(["node", "dist/server.js"], "package_script"), [_ev("package.json", 4)]),
+    }),
     # 분석을 하지 못했다. 「근거 부족(unknown)」과 다르며 필드가 비어 있다.
     "failure": _response("failure", {}, errors=[{"code": "invalid_root", "path": None}]),
 }
