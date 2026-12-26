@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 import test_org_aws_check as aws
+from server_guard import org_connect
 from server_guard import org_registration as reg
 from server_guard.org_aws import CheckFinding, CloudAccountConflict, ConnectionCheck, OrgAwsError
 from server_guard.org_connect import connect_check
@@ -88,10 +89,18 @@ def test_a_wrong_organization_or_prefix_stores_nothing(store, org, prefix):
     assert store.connections(org) == []
 
 
-def test_the_prefix_does_not_change_while_a_connection_is_waiting(store):
-    issue(ORG_A, "cpc-", store=store)
+@pytest.mark.parametrize("before", ["pending", "usable", "disconnected"])
+def test_an_organization_keeps_its_first_prefix_whatever_happened_to_that_connection(store, checks, before):
+    """접두어는 기관마다 하나다(D-117 ④) — 계정마다 다르면 태그를 붙이는 쪽과 역할이 기대하는 키가 어긋난다."""
+    first = issue(ORG_A, "cpc-", store=store)
+    if before != "pending":
+        _register(store, first)
+    if before == "disconnected":
+        disconnect(ORG_A, first.connection_id, store=store, now=NOW)
     with pytest.raises(OrgAwsError):
         issue(ORG_A, "abc-", store=store)
+    assert len(store.connections(ORG_A)) == 1 and issue(ORG_A, "cpc-", store=store).tag_prefix == "cpc-"
+    assert issue(ORG_B, "abc-", store=store).tag_prefix == "abc-"
 
 
 def test_the_repr_shows_neither_the_external_id_nor_the_account(store, checks):
@@ -227,6 +236,14 @@ def test_reopening_issues_a_new_external_id_and_accepts_only_the_same_account(st
     assert store.resolve(ORG_A, ACCT).external_id == again.external_id
 
 
+def test_a_waiting_connection_does_not_block_disconnecting_or_reopening_another_account(store, checks):
+    done = _usable(store)
+    waiting = issue(ORG_A, "cpc-", store=store)
+    disconnect(ORG_A, done.connection_id, store=store, now=NOW)
+    again = reopen(ORG_A, done.connection_id, store=store)
+    assert _register(store, again).connection.state == "usable" and issue(ORG_A, "cpc-", store=store) == waiting
+
+
 def test_a_disconnected_account_still_belongs_to_its_organization(store, checks):
     done = _usable(store)
     disconnect(ORG_A, done.connection_id, store=store, now=NOW)
@@ -240,6 +257,42 @@ def test_a_new_connection_is_not_mixed_up_with_a_reopened_one(store, checks):
     again = reopen(ORG_A, done.connection_id, store=store)
     fresh = issue(ORG_A, "cpc-", store=store)
     assert fresh.connection_id != again.connection_id and _register(store, fresh, arns=_arns(ACCT_2)).connection.state == "usable"
+
+
+def test_asking_again_keeps_the_connection_whose_stack_is_being_made(store):
+    """계정을 묶기 전에 끊은 연결을 다시 열어 대기 연결이 둘이 되면, 다시 발급할 때 어느 것을 줄지 알 수 없다."""
+    dropped = issue(ORG_A, "cpc-", store=store)
+    closed = disconnect(ORG_A, dropped.connection_id, store=store, now=NOW)
+    current = issue(ORG_A, "cpc-", store=store)
+    with pytest.raises(OrgAwsError, match="기다리는"):
+        reopen(ORG_A, dropped.connection_id, store=store)
+    assert store.get(ORG_A, dropped.connection_id) == closed and issue(ORG_A, "cpc-", store=store) == current
+    issue(ORG_B, "cpc-", store=store)
+    disconnect(ORG_A, current.connection_id, store=store, now=NOW)
+    again = reopen(ORG_A, dropped.connection_id, store=store)           # 기다리는 연결이 없으면 다시 연다(다른 기관의 대기는 상관없다)
+    assert again.state == "pending" and issue(ORG_A, "cpc-", store=store) == again
+
+
+@pytest.mark.parametrize("step", ["register", "check again"])
+def test_a_disconnect_before_the_role_is_assumed_makes_no_aws_call(store, checks, monkeypatch, step):
+    connection = issue(ORG_A, "cpc-", store=store)
+    if step == "check again":
+        _register(store, connection)
+        checks.seen.clear()
+        monkeypatch.setattr(org_connect, "check_connection", reg.check_connection)
+
+    class Slow(Owners):
+        def issued_owner_ids(self, org_ref):
+            disconnect(ORG_A, connection.connection_id, store=store, now=NOW)
+            return super().issued_owner_ids(org_ref)
+
+    with pytest.raises(OrgAwsError):
+        if step == "register":
+            _register(store, connection, owners=Slow())
+        else:
+            connect_check(ORG_A, ACCT, accounts=store, owners=Slow(), sts=object(), broker_principal_arn=aws.BROKER,
+                          session_name="connect-check", region="ap-southeast-2")
+    assert checks.seen == []
 
 
 @pytest.mark.parametrize("then_reopen", [False, True])
@@ -292,7 +345,7 @@ def test_the_store_refuses_a_reused_external_id_and_a_stale_or_skipped_version(s
     with pytest.raises(CloudAccountConflict):
         store.open_pending(replace(first, org_ref="org_cccc3333", external_id="x" * 43))
     for new, expected in ((replace(first, version=2), 2), (replace(first, version=3), 1), (replace(first, version=1), 1),
-                          (replace(first, version=2, org_ref=ORG_B), 1), (replace(first, version=2, connection_id="missing"), 1)):
+                          (replace(first, version=2, org_ref="org_cccc3333"), 1), (replace(first, version=2, connection_id="missing"), 1)):
         with pytest.raises(OrgAwsError):
             store.swap(new, expected_version=expected)
     assert store.get(ORG_A, first.connection_id) == first and store.get(ORG_B, second.connection_id) == second

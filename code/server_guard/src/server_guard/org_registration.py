@@ -63,7 +63,8 @@ class ConnectionStore(Protocol):
     """연결 저장의 약속. 각 함수는 한 번에 끝나거나 아무것도 바꾸지 않는다."""
 
     def open_pending(self, new: Connection) -> Connection:
-        """그 기관에 아직 계정이 묶인 적 없는 등록 대기 연결이 있으면 그것을, 없으면 `new`를 넣어 돌려준다."""
+        """그 기관에 아직 계정이 묶인 적 없는 등록 대기 연결이 있으면 그것을, 없으면 `new`를 넣어 돌려준다. 그 기관의 태그 접두어가
+        이미 정해졌는데 `new`와 다르면 `OrgAwsError` — 접두어는 기관마다 하나고 끊은 연결의 것도 센다(D-117 ④, DB에서는 `institutions.tag_prefix`)."""
 
     def get(self, org_ref: str, connection_id: str) -> Connection:
         """그 기관의 연결. 없거나 다른 기관의 것이면 같은 `OrgAwsError`."""
@@ -73,7 +74,8 @@ class ConnectionStore(Protocol):
 
     def swap(self, new: Connection, *, expected_version: int) -> None:
         """저장된 연결의 판이 `expected_version`일 때만 바꾼다(아니면 `OrgAwsError`). 다른 연결이 이미 묶은 계정 번호나 쓰고 있는
-        External ID면 `CloudAccountConflict` — 끊은 연결의 계정 번호도 묶인 것으로 센다."""
+        External ID면 `CloudAccountConflict` — 끊은 연결의 계정 번호도 묶인 것으로 센다. 계정이 묶인 적 없는 등록 대기는 기관마다
+        하나뿐이다 — 이 변경으로 둘이 되면 `OrgAwsError`."""
 
     def resolve(self, org_ref: str, account_id: str) -> OrgCloudAccount:
         """그 기관이 지금 쓸 수 있는 연결의 기록. 등록 대기·끊김·다른 기관이면 `OrgAwsError`(어느 쪽인지 가르지 않는다)."""
@@ -85,9 +87,7 @@ def issue(org_ref: str, tag_prefix: str, *, store: ConnectionStore) -> Connectio
                      external_id=new_external_id())
     _account(new, {p: f"arn:aws:iam::{'0' * 12}:role/{tag_prefix}{p}" for p in PURPOSES})     # 기관 ID·접두어의 모양을 저장 전에 본다
     found = _call(lambda: store.open_pending(new), "연결을 저장하지 못했다")
-    if _own(found, org_ref).tag_prefix != tag_prefix:
-        raise OrgAwsError("기다리는 연결의 태그 접두어와 다르다 — 접두어는 정한 뒤 바꾸지 않는다")
-    return found
+    return _own(found, org_ref)
 
 
 def template_parameters(connection: Connection, broker_principal_arn: str) -> dict[str, str]:
@@ -109,6 +109,8 @@ def register(org_ref: str, connection_id: str, role_arns: Mapping[str, str], *, 
     if current.account_id not in (None, account.account_id):
         raise OrgAwsError("다시 연 연결은 처음 묶었던 계정으로만 등록한다 — 다른 계정은 새 연결로 등록한다")
     issued = _call(lambda: owners.issued_owner_ids(org_ref), "발급 owner ID를 읽지 못해 점검을 시작하지 않았다")
+    if _get(store, org_ref, connection_id) != current:       # 그사이 끊겼으면 역할을 맡지 않는다
+        raise OrgAwsError("그사이 연결이 바뀌었다 — 다시 시도한다")
     check = check_connection(account, sts=sts, broker_principal_arn=broker_principal_arn, session_name=session_name, region=region,
                              iam_factory=iam_factory, tagging_factory=tagging_factory, issued_owner_ids=issued)
     if not check.ok:
@@ -117,7 +119,8 @@ def register(org_ref: str, connection_id: str, role_arns: Mapping[str, str], *, 
 
 
 def disconnect(org_ref: str, connection_id: str, *, store: ConnectionStore, now: datetime) -> Connection:
-    """연결을 끊는다. 이미 끊었으면 그대로 돌려준다. 이미 받은 임시 자격은 만료될 때까지 남는다(고객 계정의 역할·스택은 관리자가 지운다)."""
+    """연결을 끊는다. 이미 끊었으면 그대로 돌려준다. 점검은 역할을 맡기 직전에 연결을 다시 읽지만, 그 확인을 막 지난 요청과 이미 받은
+    임시 자격까지 거두지는 못한다(자격은 만료될 때까지 남는다). 고객 계정의 역할·스택은 관리자가 지운다."""
     _aware(now)
     current = _get(store, org_ref, connection_id)
     return current if current.state == "disconnected" else _swap(store, current, disconnected_at=now)
@@ -141,8 +144,11 @@ class InMemoryConnectionStore:
 
     def open_pending(self, new: Connection) -> Connection:
         with self._lock:
-            for row in self._rows.values():
-                if row.org_ref == new.org_ref and row.state == "pending" and row.account_id is None:
+            mine = [row for row in self._rows.values() if row.org_ref == new.org_ref]
+            if any(row.tag_prefix != new.tag_prefix for row in mine):
+                raise OrgAwsError("이 기관의 태그 접두어와 다르다 — 접두어는 정한 뒤 바꾸지 않는다")
+            for row in mine:
+                if _never_bound(row):
                     return row
             if new.connection_id in self._rows:
                 raise CloudAccountConflict("이미 있는 연결 ID다")
@@ -168,6 +174,9 @@ class InMemoryConnectionStore:
                 raise OrgAwsError(NOT_FOUND)
             if row.version != expected_version or new.version != expected_version + 1:
                 raise OrgAwsError("그사이 연결이 바뀌었다 — 다시 시도한다")
+            if _never_bound(new) and any(_never_bound(r) for r in self._rows.values()
+                                         if r.org_ref == new.org_ref and r.connection_id != new.connection_id):
+                raise OrgAwsError("이미 등록을 기다리는 새 연결이 있다 — 그 연결로 등록하거나 먼저 끊는다")
             self._unique(new)
             self._rows[new.connection_id] = new
 
@@ -183,6 +192,11 @@ class InMemoryConnectionStore:
             raise CloudAccountConflict("이 External ID는 다른 연결이 쓰고 있다 — 연결마다 새로 발급한다")
         if new.account_id is not None and any(row.account_id == new.account_id for row in others):
             raise CloudAccountConflict("이 AWS 계정은 이미 다른 연결에 묶여 있다")
+
+
+def _never_bound(row: Connection) -> bool:
+    """계정이 묶인 적 없는 등록 대기 — `open_pending`이 다시 돌려주는 연결."""
+    return row.state == "pending" and row.account_id is None
 
 
 def _account(connection: Connection, role_arns: Mapping[str, str]) -> OrgCloudAccount:
