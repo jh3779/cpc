@@ -1,0 +1,201 @@
+{
+  "case_id": "05",
+  "note": "정답 초안 — 검토 전",
+  "fields": {
+    "is_server": {
+      "status": "confirmed",
+      "value": true,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 20,
+          "line_end": 20
+        },
+        {
+          "path": "src/main/java/com/example/inventory/InventoryLauncher.java",
+          "line_start": 6,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "language": {
+      "status": "confirmed",
+      "value": "java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ],
+      "reason": null
+    },
+    "version": {
+      "status": "confirmed",
+      "value": "21",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 11,
+          "line_end": 11
+        }
+      ],
+      "reason": null
+    },
+    "framework": {
+      "status": "confirmed",
+      "value": "spring",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 20,
+          "line_end": 20
+        }
+      ],
+      "reason": null
+    },
+    "entry": {
+      "status": "confirmed",
+      "value": "src/main/java/com/example/inventory/InventoryLauncher.java",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/java/com/example/inventory/InventoryLauncher.java",
+          "line_start": 6,
+          "line_end": 9
+        }
+      ],
+      "reason": null
+    },
+    "port": {
+      "status": "confirmed",
+      "value": 8081,
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
+    },
+    "env_names": {
+      "status": "confirmed",
+      "value": [
+        "DB_HOST",
+        "DB_PASSWORD",
+        "DB_USER"
+      ],
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "db_candidates": {
+      "status": "confirmed",
+      "value": null,
+      "candidates": [
+        {
+          "value": "postgres",
+          "evidence": [
+            {
+              "path": "src/main/resources/application.properties",
+              "line_start": 2,
+              "line_end": 2
+            },
+            {
+              "path": "build.gradle",
+              "line_start": 22,
+              "line_end": 22
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "path": "src/main/resources/application.properties",
+          "line_start": 2,
+          "line_end": 2
+        },
+        {
+          "path": "build.gradle",
+          "line_start": 22,
+          "line_end": 22
+        }
+      ],
+      "reason": null
+    },
+    "build_tool": {
+      "status": "confirmed",
+      "value": "gradle",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "build.gradle",
+          "line_start": 3,
+          "line_end": 3
+        },
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "build_command": {
+      "status": "confirmed",
+      "value": "./gradlew bootJar",
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ],
+      "reason": null
+    },
+    "start_command": {
+      "status": "confirmed",
+      "value": {
+        "argv": [
+          "java",
+          "-jar",
+          "build/libs/app.jar"
+        ],
+        "condition": "docker"
+      },
+      "candidates": [],
+      "evidence": [
+        {
+          "path": "Dockerfile",
+          "line_start": 6,
+          "line_end": 6
+        }
+      ],
+      "reason": null
+    }
+  }
+}
