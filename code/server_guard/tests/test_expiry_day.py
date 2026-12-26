@@ -130,3 +130,12 @@ def test_a_resource_expires_at_korean_midnight_after_its_last_day(now, expired, 
     assert [f.resource_id for f in find_expired(cloud, now)] == ([volume] if expired else [])
     item = next(i for i in ops_status.collect_ops_status(cloud, now).items if i.id == volume)
     assert item.days_left == days_left and ("expired" in item.flags) is expired
+
+
+def test_a_clock_without_a_timezone_is_an_error_not_an_empty_result():
+    cloud = FakeCloud(SimClock(EARLY))
+    with pytest.raises(ValueError):                               # 0건으로 답하면 만료된 자원이 없는 것과 구분되지 않는다
+        find_expired(cloud, datetime(2027, 1, 9, 0, 0))
+    cloud.add_volume(tags={"env": "test", "expires": LAST_DAY.isoformat()})
+    with pytest.raises(ValueError):
+        find_expired(cloud, datetime(2027, 1, 9, 0, 0))
