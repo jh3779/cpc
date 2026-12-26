@@ -207,7 +207,7 @@ def test_repeated_teardown_failure_after_retry_stays_check_needed(site, tmp_path
 
 
 def test_account_shaped_project_keeps_owned_plan_id(site, tmp_path, monkeypatch):
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     from server_guard.designer import design_to_plan
     from server_guard.web_history import HistoryStore
@@ -216,7 +216,7 @@ def test_account_shaped_project_keeps_owned_plan_id(site, tmp_path, monkeypatch)
     project = "shop-111111111111"
     design = {"project": project, "access": "none", "resources": [
         {"kind": "log_group", "params": {"retention_days": 14}}]}
-    result = design_to_plan({"project": project, "kind": "web_app", "needs": {}}, design, now=datetime(2026, 12, 13),
+    result = design_to_plan({"project": project, "kind": "web_app", "needs": {}}, design, now=datetime(2026, 12, 13, tzinfo=timezone.utc),
                             owner="test", purpose="test", run_id="abcdef123456")
     assert result.ok, result
     plan_id = result.plan.plan_id
