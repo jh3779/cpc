@@ -553,6 +553,7 @@ CREATE TABLE ops_watches (
   last_seen_sha VARCHAR(191) NOT NULL,
   last_checked_at VARCHAR(40),
   head_observed_at VARCHAR(40),
+  deployed_sha VARCHAR(191) NOT NULL,
   baseline_sha VARCHAR(191) NOT NULL,
   baseline_result MEDIUMTEXT NOT NULL,
   latest_sha VARCHAR(191),
