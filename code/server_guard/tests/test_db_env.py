@@ -249,6 +249,16 @@ def test_a_process_after_a_dot_is_not_node_process(tmp_path):
     assert (field["status"], field["value"]) == ("confirmed", ["KNOWN"])
 
 
+def test_a_spread_before_process_env_is_still_node_process(tmp_path):
+    fixed = _project(tmp_path / "fixed", {"server.js": "const chars = [...process.env.ALLOWED_CHARS];\nconst a = process.env.KNOWN;\n"})
+    field = _env(analyze_env_db(fixed))
+    assert (field["status"], field["value"]) == ("confirmed", ["ALLOWED_CHARS", "KNOWN"])
+    dynamic = _project(tmp_path / "dynamic", {"server.js": "const a = process.env.KNOWN;\nconst chars = [...process.env[key]];\n"})
+    field = _env(analyze_env_db(dynamic))
+    assert (field["status"], field["reason"]) == ("candidate", "dynamic_name")
+    assert [c["value"] for c in field["candidates"]] == ["KNOWN"]
+
+
 def test_names_that_only_end_like_process_env_or_system_are_not_read(tmp_path):
     root = _project(tmp_path, {
         "server.js": "const a = process.env.KNOWN;\nconst b = myprocess.env[key];\nconst c = myprocess.env.FAKE;\n",

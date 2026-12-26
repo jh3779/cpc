@@ -232,9 +232,9 @@ def _js_env(text: str) -> list[tuple[str | None, int]]:
 
 
 def _is_member(code: str, start: int) -> bool:
-    """`settings.process.env`처럼 앞의 점(사이에 공백·줄바꿈이 있어도)에 붙은 `process`는 Node의 `process`가 아니다."""
+    """`settings.process.env`처럼 앞의 점(사이에 공백·줄바꿈이 있어도)에 붙은 `process`는 Node의 `process`가 아니다. 값을 펼치는 `...process.env`는 Node의 것이다."""
     before = code[:start].rstrip()
-    return before.endswith(".")
+    return before.endswith(".") and not before.endswith("...")
 
 
 def _assigned_after_bracket(code: str, start: int) -> bool:
