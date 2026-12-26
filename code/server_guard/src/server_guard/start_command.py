@@ -362,3 +362,8 @@ def analyze_start_command(service_root: str | Path) -> dict[str, Any]:
             docker = _Found(None, docker.evidence)              # `npm run serve`처럼 다른 스크립트를 부른다
 
     return {"field": _decide(docker, script, errors), "errors": errors}
+
+
+# ---- 다른 모듈(`stack`)이 같은 규칙을 쓰기 위한 공개 이름. 동작은 위와 같다. ----
+JSON_TOKEN = _JSON_TOKEN
+dockerfile_instructions = _instructions
