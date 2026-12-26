@@ -34,11 +34,17 @@
       "reason": null
     },
     "version": {
-      "status": "unknown",
-      "value": null,
+      "status": "confirmed",
+      "value": "3.12",
       "candidates": [],
-      "evidence": [],
-      "reason": "Docker 베이스 이미지 태그를 선언 버전으로 볼지 확정 전"
+      "evidence": [
+        {
+          "path": ".python-version",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ],
+      "reason": null
     },
     "framework": {
       "status": "confirmed",
