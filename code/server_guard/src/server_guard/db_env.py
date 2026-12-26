@@ -41,11 +41,11 @@ from .analyzer_rules import (
 # `list_files`가 이미 빼는 `.git`·`node_modules`·가상환경 밖에 더 건너뛰는 폴더. #462 `entry_port`의 목록에 맞췄다.
 _SKIPPED_DIRS = frozenset({"target", "build", "dist", ".gradle", ".idea", "test", "tests"})
 _JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
-_JS_ENV = re.compile(r"""process\.env(?:\.([A-Za-z_]\w*)|\[\s*(['"])([A-Za-z_]\w*)\2\s*\])""")
+_JS_ENV = re.compile(r"""(?<![\w$])process\.env(?:\.([A-Za-z_]\w*)|\s*\[\s*(['"])([A-Za-z_]\w*)\2\s*\])""")
 _JS_ENV_DESTRUCTURE = re.compile(r"\{([^{}]*)\}\s*=\s*process\.env(?![\w.\[])")
-_JS_ENV_INDEX = re.compile(r"process\.env\[")
-_JAVA_ENV_CALL = re.compile(r"System\.getenv\((?!\s*\))")
-_JAVA_ENV = re.compile(r'''System\.getenv\(\s*"([A-Za-z_]\w*)"\s*\)''')
+_JS_ENV_INDEX = re.compile(r"(?<![\w$])process\.env\s*\[")
+_JAVA_ENV_CALL = re.compile(r"(?<![\w$])System\.getenv\s*\((?!\s*\))")
+_JAVA_ENV = re.compile(r'''(?<![\w$])System\.getenv\s*\(\s*"([A-Za-z_]\w*)"\s*\)''')
 _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:properties|ya?ml)$")
 _SPRING_PLACEHOLDER = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[:}])")     # 점이 있는 이름은 다른 설정 키 참조라 뺀다
 

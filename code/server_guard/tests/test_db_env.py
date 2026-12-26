@@ -205,11 +205,29 @@ def test_a_line_that_cannot_be_found_is_not_made_up(tmp_path, monkeypatch):
     ("app.py", 'import os\nA = os.getenv(key="KNOWN")\nB = os.environ.get(A)\n'),
     ("server.js", "const a = process.env.KNOWN;\nconst b = process.env[a];\n"),
     ("Main.java", 'class Main { String a = System.getenv("KNOWN"); String b = System.getenv(a); }\n'),
+    ("server.js", "const a = process.env.KNOWN;\nconst b = process.env [a];\n"),
+    ("server.js", "const a = process.env.KNOWN;\nconst b = process.env\n  [a];\n"),
+    ("Main.java", 'class Main { String a = System.getenv("KNOWN"); String b = System.getenv (a); }\n'),
 ])
 def test_an_unreadable_name_keeps_the_list_open(tmp_path, name, source):
     field = _env(analyze_env_db(_project(tmp_path, {name: source})))
     assert (field["status"], field["value"], field["reason"]) == ("candidate", None, "dynamic_name")
     assert [c["value"] for c in field["candidates"]] == ["KNOWN"]
+
+
+def test_spaces_before_the_bracket_or_paren_still_read_the_name(tmp_path):
+    root = _project(tmp_path, {"server.js": 'const a = process.env ["SPACED_JS"];\n',
+                               "Main.java": 'class Main { String a = System.getenv ( "SPACED_JAVA" ); }\n'})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], sorted(field["value"])) == ("confirmed", ["SPACED_JAVA", "SPACED_JS"])
+
+
+def test_names_that_only_end_like_process_env_or_system_are_not_read(tmp_path):
+    root = _project(tmp_path, {
+        "server.js": "const a = process.env.KNOWN;\nconst b = myprocess.env[key];\nconst c = myprocess.env.FAKE;\n",
+        "Main.java": 'class Main { String a = FakeSystem.getenv(key); String b = FakeSystem.getenv("FAKE_JAVA"); }\n'})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], field["value"]) == ("confirmed", ["KNOWN"])
 
 
 def test_only_unreadable_names_are_unknown_and_writes_do_not_count(tmp_path):
