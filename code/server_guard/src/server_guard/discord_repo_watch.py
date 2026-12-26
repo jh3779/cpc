@@ -22,6 +22,7 @@ from .web_github import API_ROOT, valid_full_name
 GITHUB_SPACING = timedelta(minutes=1)        # GitHub 요청 사이의 최소 간격
 LIMIT_PAUSE = timedelta(minutes=10)          # 다시 시작할 시각이 없을 때(설정값, 근거 없는 임시값)
 LIST_REFRESH = timedelta(minutes=1)
+CHECK_BATCH = 500                            # `repo-checks` 한 번에 넣는 `watch_ids`의 최대 개수(넘으면 422)
 HTTP_TIMEOUT_S = 10.0
 _SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -97,8 +98,12 @@ class WatchService:
         return data.get("status") if data else None
 
     def report_checks(self, watch_ids: list[str], checked_at: datetime) -> bool:
-        body = {"watch_ids": watch_ids, "checked_at": checked_at.isoformat()}
-        return self._call("POST", "/bot/repo-checks", body) is not None
+        """`CHECK_BATCH`개씩 나눠 같은 시각으로 보낸다. 하나가 실패해도 나머지는 보낸다."""
+        sent = [self._call("POST", "/bot/repo-checks",
+                           {"watch_ids": watch_ids[start:start + CHECK_BATCH],
+                            "checked_at": checked_at.isoformat()}) is not None
+                for start in range(0, len(watch_ids), CHECK_BATCH)]
+        return all(sent)
 
 
 # ---------- GitHub 머리 읽기 ----------

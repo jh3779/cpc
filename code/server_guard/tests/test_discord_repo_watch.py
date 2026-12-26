@@ -113,6 +113,15 @@ def test_two_watches_of_one_branch_share_one_github_request():
     assert service.checks[0]["watch_ids"] == ["w1", "w2"]
 
 
+def test_checks_are_split_so_no_request_holds_more_than_the_limit():
+    watches = [watch(n, repo="o/r") for n in range(1001)]
+    _, service, _, watcher = make(watches)
+    watcher.tick()
+    assert [len(body["watch_ids"]) for body in service.checks] == [500, 500, 1]
+    assert {body["checked_at"] for body in service.checks} == {START.isoformat()}
+    assert [i for body in service.checks for i in body["watch_ids"]] == [w["watch_id"] for w in watches]
+
+
 def test_not_found_is_reported_and_left_out_of_checks():
     _, service, _, watcher = make([watch(1)], {"o/r1": http_error(404)})
     watcher.tick()
