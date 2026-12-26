@@ -349,3 +349,17 @@ def test_a_system_without_posix_file_locks_refuses_the_setting_instead_of_failin
                           env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
     assert done.returncode == 0, done.stderr
     assert "refused" in done.stdout and "POSIX" in done.stdout and "off False" in done.stdout
+
+
+def test_a_connection_saved_with_an_older_template_asks_the_operator_to_reconnect(org):
+    """템플릿 버전이 오르기 전에 저장한 연결은 오류로 끊기지 않고 재연결 안내를 받는다. 회원이 아니면 그 사실도 알 수 없다."""
+    store, gh, _, _ = org
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE orgs SET template='org-setup-v02' WHERE org=?", (ORG,))
+    member, outsider = signed_in(gh, A), signed_in(gh, B)
+    response = member.get(f"/api/org/plans/{PLAN}")
+    assert response.status_code == 503 and "다시 연결" in response.json()["detail"], response.text
+    assert ACCOUNT not in response.text and EXTERNAL not in response.text and "rows" not in response.json()
+    assert outsider.get(f"/api/org/plans/{PLAN}").status_code == 404
+    store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v03", "ap-northeast-2")          # README의 재연결 절차 — 회원·계획은 그대로 남는다
+    assert member.get(f"/api/org/plans/{PLAN}").status_code == 200

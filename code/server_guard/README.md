@@ -248,7 +248,7 @@ guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY
 
 | 요청 | 뜻 |
 |---|---|
-| `GET /api/org/plans/{plan_id}` | 그 계획의 기관에 속한 회원에게만 정리 계획 행을 답한다. 조회 중 회수·연결 해제·세션 만료면 403, 남의 기관·없는 계획은 404 |
+| `GET /api/org/plans/{plan_id}` | 그 계획의 기관에 속한 회원에게만 정리 계획 행을 답한다. 조회 중 회수·연결 해제·세션 만료면 403, 남의 기관·없는 계획은 404, 저장된 연결의 템플릿 버전이 옛것이면 503(다시 연결 필요) |
 | `GET /api/org/{org}/teams/{team}/admin` | 권한 원본(`set-admin-head`) 대조를 통과하고, 지금도 같은 소속 세대의 관리자 역할인 사람에게만 200 |
 
 ```bash
@@ -259,6 +259,8 @@ python -m server_guard.org_access add-plan --org <기관 ID> --plan <계획 ID>
 python -m server_guard.org_access add-member --org <기관 ID> --member <GitHub 숫자 ID>
 python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitHub 숫자 ID>   # 바로 반영
 ```
+
+**템플릿 버전이 오른 뒤(`org-setup-v02` → `org-setup-v03`)**: 전에 `--template org-setup-v02`로 저장한 연결은 새 서버가 읽지 않는다. 기관마다 같은 저장소 파일과 같은 `SERVER_GUARD_ORG_EXTERNAL_ID`로 위의 `connect` 명령을 `--template org-setup-v03`으로 다시 실행한다(기관 ID·계정·접두어·리전은 전과 같게, `init`은 필요 없다). 회원·계획·관리자 이력은 그대로 남고, 연결 세대가 하나 올라 진행 중이던 조회는 거절된다.
 
 회수·연결 변경·관리자 원본 변경 명령은 내보내는 중인 기관 응답이 끝난 뒤에 반영된다(30초 안에 안 끝나면 실패한다). 저장소 옆의 `.gate`·`.readers` 파일이 그 잠금이라 같은 컴퓨터의 프로세스만 지원하고, 응답 전송은 10초 상한이다.
 
