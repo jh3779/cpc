@@ -5,9 +5,14 @@ from xml.etree import ElementTree as ET
 SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 
 
-def test_frontend_alone_runs_and_docs_do_not():
+def test_a_frontend_change_also_runs_the_python_tests_that_read_it():
     scope = runpy.run_path(str(SCRIPTS / "ci_scope.py"))["scopes"]
-    assert scope([b"frontend/src/Page.tsx"]) == (False, True)
+    readers = [p.name for p in Path(__file__).parent.glob("test_*.py") if '"frontend' in p.read_text(encoding="utf-8") and p != Path(__file__)]
+    assert readers and scope([b"frontend/src/Page.tsx"]) == (True, True)       # 화면 시험이 대신 빠져도 안 된다
+
+
+def test_code_and_docs_changes_do_not_run_the_frontend_suite():
+    scope = runpy.run_path(str(SCRIPTS / "ci_scope.py"))["scopes"]
     assert scope([b"docs/readme.md"]) == (False, False)
     assert scope([b"code/server_guard/a.py"]) == (True, False)
     assert scope([b".github/workflows/ci.yml"]) == (True, True)
@@ -20,8 +25,11 @@ def test_missing_or_skipped_sdk_case_is_never_green():
     for cls, name in check["REQUIRED"]:
         case = ET.SubElement(root, "testcase", classname=cls, name=name)
     assert not check["missing"](root)
-    ET.SubElement(case, "skipped")
-    assert check["missing"](root) == {(cls, name)}
+    for status in ("skipped", "failure", "error"):          # 이 시험만으로 세 상태가 각각 걸려야 한다
+        mark = ET.SubElement(case, status)
+        assert check["missing"](root) == {(cls, name)}, status
+        case.remove(mark)
+    assert not check["missing"](root)
 
 
 def test_duplicate_success_does_not_mask_a_failed_required_case():
