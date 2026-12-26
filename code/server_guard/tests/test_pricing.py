@@ -1,10 +1,12 @@
 """예상 비용 계산. 기대값은 구현과 따로 단가표에서 손으로 계산해 둔 값이다."""
 
+import csv
 from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
 
+from server_guard import pricing
 from server_guard.designer import design_to_plan
 from server_guard.model import ResourceSpec
 from server_guard.pricing import PriceTableError, display, estimate, load_prices, server_cost
@@ -28,7 +30,7 @@ def server(itype, data=10, public_ip=False):
 def test_server_with_boot_and_data_disk_matches_hand_calculation(region, itype, one_day, five_days):
     for days, expected in ((1, one_day), (5, five_days)):
         result = estimate([server(itype)], region=region, days=days)
-        assert not result.uncosted and result.complete == (region in (SEOUL_AWS, SYDNEY_AWS))
+        assert not result.uncosted and result.complete == (region == SYDNEY_AWS)
         assert display(result.subtotal) == expected
 
 
@@ -75,6 +77,32 @@ def test_missing_price_row_is_reported():
     assert not result.complete and [u.reason for u in result.uncosted] == ["no_price"]
 
 
+def test_the_seoul_aws_boot_disk_size_is_not_confirmed():
+    result = estimate([server("t3.micro")], region=SEOUL_AWS, days=1)
+    assert not result.uncosted and not result.complete
+    assert result.unverified == ("boot_disk",)
+    assert display(result.subtotal) == "0.3660"
+    assert estimate([ResourceSpec("volume", params={"size_gb": 10})], region=SEOUL_AWS, days=1).complete
+
+
+def test_an_unreadable_price_table_prices_nothing(monkeypatch):
+    def broken():
+        raise PriceTableError("OSError")
+    monkeypatch.setattr(pricing, "load_prices", broken)
+    specs = [server("t3.micro"), ResourceSpec("security_group"), ResourceSpec("volume", params={"size_gb": 10})]
+    result = estimate(specs, region=SEOUL_AWS, days=1)
+    assert [u.reason for u in result.uncosted] == ["price_table_unreadable"] * 2
+    assert not result.items and not result.complete and result.subtotal == 0
+
+
+def test_a_missing_disk_price_is_reported_for_every_disk():
+    prices = load_prices()
+    del prices[(SEOUL_AWS, "disk")]
+    result = estimate([server("t3.micro")], region=SEOUL_AWS, days=1, prices=prices)
+    assert [u.reason for u in result.uncosted] == ["no_price", "no_price"]
+    assert not result.complete and display(result.subtotal) == "0.3120"
+
+
 HEADER = "cloud,region,item,sku,unit_price,unit,currency,effective_date,collected_date,source\n"
 ROW = "aws,r,disk,S,1,GB-Mo,USD,2026-12-01,2026-12-24,https://example.com/p\n"
 
@@ -96,6 +124,11 @@ def test_a_well_formed_row_loads(tmp_path):
     ROW.replace(",disk,", ",dsk,"),
     ROW.replace(",S,", ",,"),
     ROW.replace("2026-12-24", "어제"),
+    ROW.replace(",1,", ",Infinity,"),
+    ROW.replace(",1,", ",NaN,"),
+    ROW.replace("https://example.com/p", ""),
+    "aws,r,disk,S,1,GB-Mo,USD,2026-12-01,2026-12-24\n",
+    ROW.rstrip("\n") + ",여분\n",
     ROW + "gcp,r,e2_vcpu,S,1,h,USD,2026-12-01,2026-12-24,https://example.com/p\n",
 ])
 def test_broken_price_table_is_an_error(tmp_path, body):
@@ -105,11 +138,34 @@ def test_broken_price_table_is_an_error(tmp_path, body):
         load_prices(path)
 
 
-@pytest.mark.parametrize("source", ["확인 필요", "AWS Price List (pricing.us-east-1.amazonaws.com)"])
-def test_a_row_without_a_source_address_is_not_verified(tmp_path, source):
+GOOD = dict(zip(HEADER.strip().split(","), ROW.strip().split(",")))
+MARKS = ["확인 필요", "확인필요", " 확인 필요", "확인  필요", "확인 필요(검색)", "ABC-확인필요"]
+
+
+def write_table(tmp_path, **changes):
     path = tmp_path / "p.csv"
-    path.write_text(HEADER + ROW.replace("https://example.com/p", source), encoding="utf-8")
-    assert not load_prices(path)[("r", "disk")].verified
+    with path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(GOOD))
+        writer.writeheader()
+        writer.writerow({**GOOD, **changes})
+    return path
+
+
+@pytest.mark.parametrize("column", ["sku", "effective_date", "collected_date", "source"])
+@pytest.mark.parametrize("mark", MARKS)
+def test_one_unchecked_column_makes_the_price_unverified(tmp_path, column, mark):
+    prices = load_prices(write_table(tmp_path, **{column: mark}))
+    assert not prices[("r", "disk")].verified
+    result = estimate([ResourceSpec("volume", params={"size_gb": 10})], region="r", days=1, prices=prices)
+    assert not result.complete and not result.uncosted and result.unverified == ("disk",)
+
+
+@pytest.mark.parametrize("source", [
+    "https://", "https:///p", "https://localhost/p", "http://example.com/p", "example.com/p",
+    "AWS Price List (pricing.us-east-1.amazonaws.com)", "https://[::1",
+])
+def test_a_source_without_a_usable_address_is_not_verified(tmp_path, source):
+    assert not load_prices(write_table(tmp_path, source=source))[("r", "disk")].verified
 
 
 def test_an_unregistered_cloud_without_a_unit_is_rejected(tmp_path):

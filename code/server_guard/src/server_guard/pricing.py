@@ -2,7 +2,8 @@
 
 계획의 자원 목록과 리전·운영 일수를 받아 항목별 금액을 낸다. **실제 청구 금액이 아니다.**
 단가가 없거나 지원하지 않는 자원은 추정하지 않고 「계산 못 함」으로 남기며, 그때 합계는 아는 금액의 소계다.
-단가표에 「확인 필요」가 남은 행을 쓰면 금액은 내되 완전한 견적(`complete`)으로 보지 않는다.
+단가표에 「확인 필요」가 남은 행이나 출처 주소가 없는 행을 쓰면, 그리고 부트 디스크 크기를 확인하지 못한 리전이면
+금액은 내되 완전한 견적(`complete`)으로 보지 않는다.
 """
 
 from __future__ import annotations
@@ -13,15 +14,19 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .model import ResourceSpec
 
 PRICE_TABLE = Path(__file__).with_name("unit_prices.csv")
 HOURS_PER_MONTH = Decimal(730)          # GB-월 단가를 시간으로 바꾸는 CPC 계산 가정(실제 청구의 월 환산과 다를 수 있다)
 MINIMUM_SECONDS = 60                    # AWS·GCP 서버의 최소 과금 시간
-# 부트 디스크는 계획의 자원 목록에 없다. 이미지 기본 크기로 더한다
-# (AWS AL2023은 시드니에서만 확인, GCP debian-12는 확인, GCP 디스크 종류 pd-standard는 확인 필요).
+# 부트 디스크는 계획의 자원 목록에 없다. 이미지 기본 크기로 더한다.
 BOOT_DISK_GB = {"aws": 8, "gcp": 10}
+# 부트 디스크 크기를 직접 확인한 (클라우드, 리전). AWS AL2023은 시드니만 확인했고 서울은 조회가 막혀 확인하지 못했다.
+# GCP debian-12는 이미지 크기를 확인했다(디스크 종류 pd-standard는 확인 필요 — 단가 행이 미확인으로 따로 표시된다).
+# 여기 없는 리전의 서버 견적은 금액은 내되 완전하지 않다. 크기를 확인하면 여기에 더한다.
+BOOT_DISK_CHECKED = frozenset({("aws", "ap-southeast-2"), ("gcp", "asia-northeast3"), ("gcp", "australia-southeast1")})
 DEFAULT_INSTANCE_TYPE = {"aws": "t3.micro", "gcp": "e2-micro"}
 E2_SHAPES = {"e2-micro": (Decimal("0.25"), Decimal(1)), "e2-small": (Decimal("0.5"), Decimal(2))}   # (과금 vCPU, GiB)
 UNCHECKED = "확인 필요"               # 단가표에서 아직 확인하지 못한 값
@@ -34,6 +39,7 @@ NO_CHARGE_KINDS = frozenset({"security_group", "role", "instance_profile"})
 ASSUMPTIONS = (
     "운영 기간 내내 24시간 켜 두는 것으로 계산",
     "디스크의 한 달은 730시간",
+    "서버의 부트 디스크는 이미지 기본 크기(AWS 8GB, GCP 10GB)로 계산",
     "세금, 무료 사용량, 데이터 전송, CPU 크레딧 추가 요금, 할인 제외",
 )
 
@@ -49,7 +55,7 @@ class Price:
     item: str
     unit_price: Decimal
     collected_date: str
-    verified: bool = True              # SKU·적용일·수집일이 확인됐고 출처 주소가 있는가
+    verified: bool = True              # SKU·적용일·수집일에 「확인 필요」가 없고 출처가 https 주소인가
 
 
 @dataclass(frozen=True)
@@ -90,6 +96,21 @@ def display(amount: Decimal) -> str:
     return f"{amount.quantize(Decimal('0.0001'), ROUND_HALF_UP)}"
 
 
+def _unchecked(value: str) -> bool:
+    """「확인 필요」 표시가 들어 있는가. 띄어쓰기가 다르거나 설명이 붙어도 걸린다."""
+    return "".join(UNCHECKED.split()) in "".join(value.split())
+
+
+def _has_address(source: str) -> bool:
+    """출처가 도메인이 있는 https 주소인가. 서비스 이름이나 `https://`만 있는 값은 아니다."""
+    try:
+        parts = urlsplit(source.strip())
+        host = parts.hostname
+    except ValueError:
+        return False
+    return parts.scheme == "https" and host is not None and "." in host
+
+
 def load_prices(path: Path = PRICE_TABLE) -> dict[tuple[str, str], Price]:
     """(리전, 항목) → 단가."""
     try:
@@ -98,6 +119,8 @@ def load_prices(path: Path = PRICE_TABLE) -> dict[tuple[str, str], Price]:
         prices: dict[tuple[str, str], Price] = {}
         clouds: dict[str, str] = {}
         for r in rows:
+            if None in r or any(v is None for v in r.values()):      # 칸이 모자라거나 남는 행
+                raise PriceTableError("bad_row")
             value = Decimal(r["unit_price"])
             key = (r["region"], r["item"])
             if not value.is_finite() or value < 0 or r["currency"] != "USD" or key in prices:
@@ -108,9 +131,10 @@ def load_prices(path: Path = PRICE_TABLE) -> dict[tuple[str, str], Price]:
             if clouds.setdefault(r["region"], r["cloud"]) != r["cloud"]:
                 raise PriceTableError("bad_row")
             for day in (r["effective_date"], r["collected_date"]):
-                if day != UNCHECKED:
+                if not _unchecked(day):
                     date.fromisoformat(day)
-            verified = UNCHECKED not in (r["sku"], r["effective_date"], r["collected_date"]) and r["source"].startswith("https://")
+            verified = _has_address(r["source"]) and not any(
+                _unchecked(r[k]) for k in ("sku", "effective_date", "collected_date", "source"))
             prices[key] = Price(r["cloud"], r["region"], r["item"], value, r["collected_date"], verified)
     except (OSError, UnicodeError, csv.Error, KeyError, TypeError, ValueError, InvalidOperation) as exc:
         raise PriceTableError(type(exc).__name__) from exc
@@ -184,6 +208,8 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         else:
             items.append(CostItem("instance", f"서버 {itype}", server_cost(hourly, days * 86400)))
         add_disk("instance", "부트 디스크", BOOT_DISK_GB[cloud])
+        if (cloud, region) not in BOOT_DISK_CHECKED:
+            unverified.add("boot_disk")
         if "data_volume_gb" in params:
             add_disk("instance", "데이터 디스크", params["data_volume_gb"])
         if params.get("public_ip"):
