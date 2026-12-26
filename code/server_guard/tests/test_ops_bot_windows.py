@@ -68,6 +68,13 @@ def pending(ops, watch_id):
     return dict(row)
 
 
+def notices(client):
+    """알림 목록. 바깥 모양(`{"notices": [...]}`)이 달라지면 이 도우미를 쓰는 시험이 모두 실패한다."""
+    body = client.get("/bot/ops-notices", headers=head()).json()
+    assert set(body) == {"notices"}
+    return body["notices"]
+
+
 def delivery(client, notice_id, token="all", report_id="r1", message=MESSAGE):
     return client.post("/bot/deliveries", json={"report_id": report_id, "notice_id": notice_id, "channel_id": CHANNEL,
                                                 "message_id": message}, headers=head(token))
@@ -98,7 +105,11 @@ def test_the_watch_list_gives_only_active_public_watches_with_the_agreed_fields(
     with ops._connect() as db, db:
         db.execute("UPDATE ops_watches SET state='closed' WHERE watch_id=?", (closed,))
     got = client.get("/bot/repo-watches", headers=head()).json()
-    assert got == [{"watch_id": public, "repo": "owner/name", "branch": "main", "last_seen_sha": A}]
+    assert got == {"watches": [{"watch_id": public, "repo": "owner/name", "branch": "main", "last_seen_sha": A}]}
+
+
+def test_the_watch_list_is_an_empty_array_under_its_name_when_nothing_is_watched(client):
+    assert client.get("/bot/repo-watches", headers=head()).json() == {"watches": []}
 
 
 # ---------- 2. 새 커밋 보고 ----------
@@ -209,7 +220,7 @@ def test_an_empty_list_is_recorded_and_a_malformed_one_is_refused(client):
 def test_the_notice_list_has_the_agreed_fields_and_a_link_that_carries_the_notice_id(client, ops):
     watch = register(ops)
     ops.apply_analysis(watch, B, port(9000))
-    got = client.get("/bot/ops-notices", headers=head()).json()
+    got = notices(client)
     shown = ops.view("plan-1")["notices"][0]
     assert len(got) == 1 and set(got[0]) == {"notice_id", "kind", "repo", "change_key", "created_at", "url"}
     assert got[0]["notice_id"] == shown["notice_id"] and got[0]["kind"] == "check_config" and got[0]["repo"] == "owner/name"
@@ -223,24 +234,24 @@ def test_a_link_base_that_already_has_a_query_gets_an_ampersand(tmp_path, ops):
     app.include_router(bot_router(responses, auth, ops=ops, ops_url="https://cpc.example/ops?tab=changes"))
     watch = register(ops)
     ops.apply_analysis(watch, B, port(9000))
-    url = TestClient(app).get("/bot/ops-notices", headers=head()).json()[0]["url"]
+    url = notices(TestClient(app))[0]["url"]
     assert url.startswith("https://cpc.example/ops?tab=changes&notice=")
 
 
 def test_replaced_confirmed_and_delivered_notices_leave_the_list(client, ops):
     watch = register(ops)
     ops.apply_analysis(watch, B, port(9000))
-    old = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    old = notices(client)[0]["notice_id"]
     ops.apply_analysis(watch, C, port(9001))                                 # 새 알림이 이전 알림을 대신한다
-    now = client.get("/bot/ops-notices", headers=head()).json()
+    now = notices(client)
     assert len(now) == 1 and now[0]["notice_id"] != old
     assert delivery(client, now[0]["notice_id"]).status_code == 200
-    assert client.get("/bot/ops-notices", headers=head()).json() == []
+    assert notices(client) == []
 
 
 def test_the_list_is_empty_without_notices(client, ops):
     register(ops)
-    assert client.get("/bot/ops-notices", headers=head()).json() == []
+    assert notices(client) == []
 
 
 # ---------- 5. 전달 결과 ----------
@@ -248,11 +259,11 @@ def test_the_list_is_empty_without_notices(client, ops):
 def test_an_ops_notice_report_needs_both_scopes(client, ops):
     watch = register(ops)
     ops.apply_analysis(watch, B, port(9000))
-    notice = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    notice = notices(client)[0]["notice_id"]
     for only in ("deliver", "notices"):
         r = delivery(client, notice, only)
         assert r.status_code == 403 and r.json()["detail"] == "bot_scope_required"
-    assert len(client.get("/bot/ops-notices", headers=head()).json()) == 1          # 거절된 보고는 아무것도 바꾸지 않는다
+    assert len(notices(client)) == 1          # 거절된 보고는 아무것도 바꾸지 않는다
     assert delivery(client, notice, "both").json() == {"status": "unverified"}
 
 
@@ -265,9 +276,9 @@ def test_another_kind_of_notice_still_needs_only_the_delivery_scope(client, ops)
 def test_a_successful_report_takes_the_notice_off_the_list_and_stamps_the_delivery_once(client, ops):
     watch = register(ops)
     ops.apply_analysis(watch, B, port(9000))
-    notice = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    notice = notices(client)[0]["notice_id"]
     assert delivery(client, notice).json() == {"status": "unverified"}
-    assert client.get("/bot/ops-notices", headers=head()).json() == []
+    assert notices(client) == []
     with ops._connect() as db:
         first = db.execute("SELECT delivered_at FROM ops_notices WHERE notice_id=?", (notice,)).fetchone()[0]
     assert first is not None
@@ -279,36 +290,36 @@ def test_a_successful_report_takes_the_notice_off_the_list_and_stamps_the_delive
 def test_a_conflicting_report_is_refused_and_does_not_stamp_the_delivery(client, ops):
     watch = register(ops)
     ops.apply_analysis(watch, B, port(9000))
-    notice = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    notice = notices(client)[0]["notice_id"]
     assert delivery(client, notice, "both").status_code == 200
     with ops._connect() as db, db:
         db.execute("UPDATE ops_notices SET delivered_at=NULL WHERE notice_id=?", (notice,))
     assert delivery(client, notice, "both", message="700000000000000099").status_code == 409
-    assert len(client.get("/bot/ops-notices", headers=head()).json()) == 1
+    assert len(notices(client)) == 1
 
 
 def test_a_report_that_failed_to_stamp_is_stamped_when_the_bot_sends_it_again(client, ops):
     watch = register(ops)
     ops.apply_analysis(watch, B, port(9000))
-    notice = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    notice = notices(client)[0]["notice_id"]
     delivery(client, notice)
     with ops._connect() as db, db:                                          # 첫 보고는 저장됐지만 도장이 안 찍힌 상황
         db.execute("UPDATE ops_notices SET delivered_at=NULL WHERE notice_id=?", (notice,))
     assert delivery(client, notice).json() == {"status": "duplicate"}
-    assert client.get("/bot/ops-notices", headers=head()).json() == []
+    assert notices(client) == []
 
 
 def test_a_report_that_arrives_after_the_change_vanished_brings_one_cleared_notice(client, ops):
     watch = register(ops)
     ops.apply_analysis(watch, B, port(9000))
-    first = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    first = notices(client)[0]["notice_id"]
     ops.apply_analysis(watch, C, record())                                  # 봇이 보내는 사이에 코드가 원래대로 돌아옴
-    assert client.get("/bot/ops-notices", headers=head()).json() == []
+    assert notices(client) == []
     assert delivery(client, first).status_code == 200
-    got = client.get("/bot/ops-notices", headers=head()).json()
+    got = notices(client)
     assert [n["kind"] for n in got] == ["cleared"] and got[0]["notice_id"] != first
     assert delivery(client, first).status_code == 200                       # 같은 보고가 다시 와도 하나뿐
-    assert [n["kind"] for n in client.get("/bot/ops-notices", headers=head()).json()] == ["cleared"]
+    assert [n["kind"] for n in notices(client)] == ["cleared"]
 
 
 # ---------- 설정 ----------

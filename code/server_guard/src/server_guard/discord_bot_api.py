@@ -125,8 +125,8 @@ def bot_router(store: ResponseStore, authenticate: Callable[[str], BotPrincipal 
 
     if ops is not None:
         @router.get("/repo-watches", dependencies=[Depends(require("repo_watch"))])
-        def repo_watches() -> list[dict]:
-            return ops.public_active()
+        def repo_watches() -> dict:
+            return {"watches": ops.public_active()}
 
         @router.post("/repo-heads", dependencies=[Depends(require("repo_watch"))])
         def repo_heads(body: HeadReport) -> dict:
@@ -138,11 +138,9 @@ def bot_router(store: ResponseStore, authenticate: Callable[[str], BotPrincipal 
             return {"status": "recorded"}
 
         @router.get("/ops-notices", dependencies=[Depends(require("ops_notices"))])
-        def ops_notices() -> list[dict]:
+        def ops_notices() -> dict:
             joiner = "&" if "?" in ops_url else "?"
-            return [{"notice_id": n["notice_id"], "kind": n["kind"], "repo": n["repo"], "change_key": n["change_key"],
-                     "created_at": n["created_at"], "url": f"{ops_url}{joiner}notice={n['notice_id']}"}
-                    for n in ops.undelivered()]
+            return {"notices": [{**n, "url": f"{ops_url}{joiner}notice={n['notice_id']}"} for n in ops.undelivered()]}
 
     @router.post("/heartbeat")
     def heartbeat(principal: BotPrincipal = Depends(require("heartbeat"))) -> dict:
