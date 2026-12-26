@@ -296,6 +296,31 @@ def test_a_failure_in_older_history_does_not_block_a_new_notice():
     assert ("n0", wanted) in [(r["notice_id"], r["message_id"]) for r in service.reports]
 
 
+def test_the_reported_message_stays_the_same_across_a_failed_read():
+    clock, service, discord, sender = make(notice("n1"))
+    bot = started(clock, sender)
+    text = on.OpsNotice.parse(notice("n1")).text()
+    first = discord.add(text, at=START)
+    for _ in range(100):
+        discord.add("이야기", author=PERSON, at=START + timedelta(seconds=1))
+    discord.add(text, at=START + timedelta(seconds=2))      # 두 번 올라간 알림(K-91)
+    discord.fail_older = True
+    bot.tick()
+    assert service.reports == [] and discord.posts == []
+    discord.fail_older = False
+    bot.tick()
+    assert [r["message_id"] for r in service.reports] == [first]
+
+
+def test_the_reported_message_does_not_depend_on_other_notices():
+    clock, service, discord, sender = make(notice("n1"))
+    discord.add("<https://ops.example.com/changes?notice=n1>", at=START - timedelta(hours=1))   # 만들기 전의 글
+    wanted = discord.add("<https://ops.example.com/changes?notice=n1>", at=START)
+    service.replaced = [{"notice_id": "n0", "created_at": (START - timedelta(hours=2)).isoformat()}]
+    sender().tick()
+    assert [r["message_id"] for r in service.reports] == [wanted]
+
+
 def test_a_failed_list_keeps_the_told_wait():
     clock, service, discord, sender = make(notice("n1"))
     bot = started(clock, sender)
