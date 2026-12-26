@@ -14,7 +14,7 @@ from server_guard.start_command import analyze_start_command
 ROLES = sorted(ROLE_FIELDS)
 # 도구 인자 초안(#483)의 「오류를 받은 에이전트가 다음에 할 일」 표에 있는 코드
 ERROR_CODES = ("invalid_root", "path_outside_root", "invalid_arguments", "not_found", "secret_file", "unsafe_file",
-               "unreadable", "too_large", "parse_error", "explore_limit", "build_analysis_failed", "call_limit_reached")
+               "unreadable", "too_large", "parse_error", "explore_limit", "build_analysis_failed", "tool_failed", "call_limit_reached")
 
 
 def test_each_role_owns_its_fields_and_tool():

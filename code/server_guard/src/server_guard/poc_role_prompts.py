@@ -36,6 +36,7 @@ _COMMON = """너는 저장소 분석에서 한 역할만 맡는다. 담당 필�
 - `parse_error`: 분석 도구에서 났으면 path의 파일을 read_file로 직접 본다.
 - `explore_limit`: 파일 도구는 path로 범위를 좁혀 다시 부른다. 분석 도구는 받은 결과까지만 쓴다.
 - `build_analysis_failed`: 받은 시작 명령은 쓰고, 빌드 설정 파일을 read_file로 직접 본다.
+- `tool_failed`: 도구가 고장 난 것이므로 같은 인자로 다시 부르지 않는다. 남은 파일 도구로 근거를 찾고, 없으면 unknown으로 답한다.
 - `call_limit_reached`: 상한이 찬 도구는 다시 부르지 않는다. 횟수가 남은 도구가 있으면 쓰고, 없으면 모은 근거로 답한다.
 
 상태
