@@ -176,7 +176,7 @@ def _docker(*argv):
 
 @pytest.mark.parametrize("files, line", [
     ({"app.py": FLASK + "app.run()\n", **_docker("python", "app.py")}, ("app.py", 3)),
-    ({"run.py": "from app import create_app\napp = create_app()\napp.run()\n", "app.py": FLASK, **_docker("python", "run.py")}, ("run.py", 3)),
+    ({"run.py": "from app import create_app\napp = create_app()\napp.run()\n", "app.py": FLASK + "def create_app():\n    return app\n", **_docker("python", "run.py")}, ("run.py", 3)),
     ({"a.py": "import uvicorn\nuvicorn.run('app:app')\n", "app.py": FLASK, **_docker("python", "a.py")}, ("a.py", 2)),
     ({"app.py": FLASK, **_docker("flask", "run", "--host=0.0.0.0")}, ("Dockerfile", 4)),
     ({"app.py": FLASK, **_docker("python", "-m", "flask", "run")}, ("Dockerfile", 4)),
@@ -301,6 +301,120 @@ def test_the_running_app_must_come_from_a_web_framework(tmp_path, source):
 def test_the_listening_object_must_come_from_a_web_module(tmp_path, source, status):
     files = {"package.json": _package(), "server.js": source, "app.js": 'module.exports = require("express")();\n', "jobs.js": "module.exports = 1;\n"}
     assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+def _container(command, *copies, image="python:3.12", env=""):
+    lines = [f"FROM {image}", "WORKDIR /srv", *copies, *([env] if env else []), f"CMD {json.dumps(command.split())}"]
+    return {"Dockerfile": "\n".join(lines) + "\n"}
+
+
+@pytest.mark.parametrize("command, copies, dependency", [
+    ("uvicorn main:app", ["COPY worker.py main.py"], "fastapi"),
+    ("gunicorn main:app", ["COPY . .", "COPY worker.py main.py"], "flask"),
+    ("python main.py", ["COPY worker.py main.py"], "flask"),
+    ("python manage.py runserver", ["COPY worker.py manage.py"], "django"),
+])
+def test_another_file_copied_over_the_entry_is_not_confirmed(tmp_path, command, copies, dependency):
+    code = f"import {dependency}\napp = {dependency}.App()\napp.run()\n"
+    files = {"requirements.txt": dependency + "\n", "main.py": code, "manage.py": code, "worker.py": "print(1)\n", **_container(command, *copies)}
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
+def test_an_unverified_module_keeps_its_line_as_a_hint(tmp_path):
+    files = {"requirements.txt": "fastapi\n", "main.py": FASTAPI, "worker.py": "print(1)\n", **_container("uvicorn main:app", "COPY worker.py main.py")}
+    item = _stack(tmp_path, files)["fields"]["is_server"]
+    assert ("main.py", 3) in [(e["path"], e["line_start"]) for e in item["candidates"][0]["evidence"]]
+
+
+@pytest.mark.parametrize("start", ["NODE_OPTIONS=--require=./worker.js node server.js", "node --require ./worker.js server.js",
+                                   "node -r ./worker.js server.js", "node --import=./worker.js server.js"])
+def test_a_setting_that_can_change_the_start_is_not_confirmed(tmp_path, start):
+    files = {"package.json": _package(start), "server.js": SERVER_JS, "worker.js": "process.exit(0);\n"}
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
+@pytest.mark.parametrize("env, status", [
+    ("ENV NODE_OPTIONS=--require=./worker.js", "candidate"), ('ENV A=1 NODE_OPTIONS="-r ./worker.js"', "candidate"),
+    ("ENV NODE_OPTIONS --import=./worker.js", "candidate"),
+    ("ENV NODE_OPTIONS=--max-old-space-size=512", "confirmed"), ("ENV NODE_ENV=production", "confirmed"),
+])
+def test_a_docker_setting_that_loads_another_file_first(tmp_path, env, status):
+    files = {"package.json": json.dumps({"dependencies": {"express": "^4"}}), "server.js": SERVER_JS, "worker.js": "process.exit(0);\n",
+             **_container("node server.js", "COPY . .", image="node:20", env=env)}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+FLASK_HELPER = "from flask import Flask, json\n\n\nclass Worker:\n    def run(self):\n        print(json.dumps({}))\n\n\n"
+
+
+@pytest.mark.parametrize("helper, job, status", [
+    (FLASK_HELPER + "def make():\n    return Worker()\n", "from helpers import make\nmake().run()\n", "candidate"),
+    (FLASK_HELPER + "def make():\n    probe = Flask('x')\n    return Worker()\n", "from helpers import make\nw = make()\nw.run()\n", "candidate"),
+    (FLASK_HELPER + "def make(x):\n    if x:\n        return Worker()\n    return Flask('x')\n", "from helpers import make\nmake(1).run()\n", "candidate"),
+    (FLASK_HELPER + "thing = Worker()\n", "from helpers import thing\nthing.run()\n", "candidate"),
+    (FLASK_HELPER, "from helpers import Worker\nWorker().run()\n", "candidate"),
+    (FLASK_HELPER + "def make():\n    app = Flask('x')\n    @app.get('/')\n    def home():\n        return 'ok'\n    return app\n",
+     "from helpers import make\napp = make()\napp.run()\n", "confirmed"),
+    (FLASK_HELPER + "app: Flask = Flask('x')\n", "from helpers import app\napp.run()\n", "confirmed"),
+])
+def test_a_local_name_must_itself_be_a_web_object(tmp_path, helper, job, status):
+    files = {"requirements.txt": "flask\n", "helpers.py": helper, "job.py": job, **_docker("python", "job.py")}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+def test_a_web_object_is_followed_through_files_and_cycles(tmp_path):
+    files = {"requirements.txt": "flask\n", "run.py": "from pkg import app\napp.run()\n", "pkg/__init__.py": "from pkg.web import app\n",
+             "pkg/web.py": "import flask\nimport pkg\napp = flask.Flask('x')\n", **_docker("python", "run.py")}
+    result = _stack(tmp_path, files)
+    _check(result["fields"]["is_server"], "confirmed", True)
+    files["run.py"], files["pkg/web.py"] = "from pkg import x\nx.run()\n", "from pkg import x\n"
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
+JS_HELPER = 'const express = require("express");\nclass Worker { listen() { console.log(1); } }\n'
+
+
+@pytest.mark.parametrize("helper, start, status", [
+    (JS_HELPER + "module.exports = { worker: new Worker() };\n", 'const { worker } = require("./h");\nworker.listen();\n', "candidate"),
+    (JS_HELPER + "module.exports = new Worker();\n", 'const worker = require("./h");\nworker.listen();\n', "candidate"),
+    (JS_HELPER + "module.exports = new Worker();\n", 'require("./h").listen();\n', "candidate"),
+    (JS_HELPER + "function make() { const a = express(); return new Worker(); }\nmodule.exports = { make };\n",
+     'const { make } = require("./h");\nmake().listen();\n', "candidate"),
+    (JS_HELPER + "const app = express();\nmodule.exports = { app, worker: new Worker() };\n",
+     'const { worker } = require("./h");\nworker.listen();\n', "candidate"),
+    (JS_HELPER + "const app = express();\nmodule.exports = { app };\n", 'const { app: web } = require("./h");\nweb.listen(3000);\n', "confirmed"),
+    (JS_HELPER + "const app = express();\nmodule.exports = app;\n", 'const app = require("./h");\napp.listen(3000);\n', "confirmed"),
+    (JS_HELPER + "const app = express();\nmodule.exports = app;\n", 'require("./h").listen(3000);\n', "confirmed"),
+    (JS_HELPER + "exports.app = express();\n", 'const { app } = require("./h");\napp.listen(3000);\n', "confirmed"),
+    (JS_HELPER + "function make() {\n  const app = express();\n  app.get('/', (q, r) => { return r.send('x'); });\n  return app;\n}\nmodule.exports = { make };\n",
+     'const { make } = require("./h");\nconst app = make();\napp.listen(3000);\n', "confirmed"),
+    ('import express from "express";\nconst app = express();\nexport default app;\n', 'import app from "./h.js";\napp.listen(3000);\n', "confirmed"),
+    ('import express from "express";\nexport const app = express();\n', 'import { app as web } from "./h.js";\nweb.listen(3000);\n', "confirmed"),
+    ('import express from "express";\nconst a = express();\nexport { a as app };\n', 'import { app } from "./h.js";\napp.listen(3000);\n', "confirmed"),
+])
+def test_a_local_js_name_must_itself_be_a_web_object(tmp_path, helper, start, status):
+    files = {"package.json": _package(), "h.js": helper, "server.js": start}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("name", ["a" * 256, "a" * 5000, "b." * 600 + "c"])
+def test_a_very_long_module_name_does_not_lose_the_fields(tmp_path, name):
+    python = _stack(tmp_path / "p", {"requirements.txt": "flask\n", ".python-version": "3.12\n", "a.py": f"from {name} import x\nx.run()\n",
+                                     **_docker("python", "a.py")})
+    node = _stack(tmp_path / "n", {"package.json": _package(), "server.js": f'const x = require("./{name}");\nx.listen(1);\n'})
+    for result, language in ((python, "python"), (node, "javascript")):
+        assert (result["run_status"], result["errors"]) == ("success", [])
+        _check(result["fields"]["language"], "confirmed", language)
+        _check(result["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
+@pytest.mark.parametrize("engines, image, status, value", [
+    ("20.11.x", "20", "candidate", ["20", "20.11.x"]), (">=20.11", "20", "candidate", ["20", ">=20.11"]), ("20.11.x", "20.11", "confirmed", "20.11.x"),
+    ("20.11.x", "20.11.1", "confirmed", "20.11.x"), (">=18", "20", "confirmed", ">=18"), ("20.x", "20", "confirmed", "20.x"),
+])
+def test_one_declaration_is_compared_with_the_docker_tag(tmp_path, engines, image, status, value):
+    files = {"package.json": _package(engines={"node": engines}), "server.js": SERVER_JS, **_container("node server.js", "COPY . .", image=f"node:{image}")}
+    _check(_stack(tmp_path, files)["fields"]["version"], status, value, None if status == "confirmed" else "docker_tag_unverified")
 
 
 def test_django_runserver_is_a_server(tmp_path):
@@ -456,7 +570,7 @@ def test_the_final_stage_decides_the_docker_tag(tmp_path):
 
 
 @pytest.mark.parametrize("declared, status, value, reason", [
-    ("3.12.4", "confirmed", "3.12.4", None),                      # Docker의 3.12와 어긋나지 않는다
+    ("3.12.4", "candidate", ["3.12", "3.12.4"], "docker_tag_unverified"),      # 이미지의 3.12가 3.12.4인지 모른다
     ("3.11", "candidate", ["3.12", "3.11"], "conflicting_evidence"),
     ("myenv", "candidate", ["3.12"], "docker_base_image"),        # 가상환경 이름
 ])
