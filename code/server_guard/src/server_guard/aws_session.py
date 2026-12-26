@@ -45,7 +45,7 @@ ENV_ALLOW_COMPARE = "SERVER_GUARD_ALLOW_COMPARE_AWS"   # 비교 시험의 **별�
 APPROVED_COMPARE_ROLE_NAME = "sg-compare-test"   # 비교 시험용 역할 이름(승인 전에는 이 값이 있어도 `ENV_ALLOW_COMPARE` 없이는 쓰이지 않는다)
 APPROVED_START_ROLE_NAME = "sg-start-test"     # 시작 시험용 역할 이름(소유자 승인 전에는 이 값이 있어도 `ENV_ALLOW_START` 없이는 쓰이지 않는다)
 APPROVED_ROLE_NAME = "sg-cleanup-test"        # 소유자가 승인한 역할 이름(DEC-006 ⑤). 승인 범위를 넓히면 결정 기록을 먼저 고치고 이 값을 바꾼다
-APPROVED_REGIONS = frozenset({"ap-southeast-2"})    # 승인한 리전(시드니, 이슈 #47)
+from .regions import APPROVED_REGIONS   # noqa: E402,F401 — 승인한 리전(시드니, 이슈 #47). 값은 `regions.py`에 있다(`boto3` 없이 읽을 수 있게). 이 이름으로 그대로 읽힌다
 MAX_SESSION_SECONDS = 3600            # 시험용 역할의 최대 세션(이슈 #47)
 SESSION_NAME = "server-guard-l2"      # 감사 기록(CloudTrail)에 남는 역할 세션 이름
 TESTER_USER_NAME = "sg-tester"         # 전용 시험 IAM 사용자 이름 — 신뢰 정책·CloudFormation 템플릿이 이 이름으로 고정이다(승인된 계약)

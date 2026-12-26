@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, web_session_guard as wsg  # noqa: E402
 from server_guard.web_auth import SESSION_COOKIE  # noqa: E402
-from server_guard.web_worker_guard import WorkerGuard  # noqa: E402
+from server_guard.web_worker_guard import RequestLimited, WorkerGuard  # noqa: E402
 from test_web_auth import A, B, PUBLIC_URL, _env, design, login, site  # noqa: E402,F401
 
 WIDE = {name: {"requests": 100, "seconds": 60, "concurrent": 10, "body_bytes": 10_000_000} for name in ("login", "upload", "github", "approval")}
@@ -508,3 +508,101 @@ def test_the_deadline_covers_the_publication_wait_too(guarded, site, monkeypatch
     assert codes == [3] and waited < 2, (codes, waited)
     assert guard.epoch(A[0]) == 1 and "실행 중" in capsys.readouterr().err
     assert wsg.main(["revoke", "--member", str(A[0])], env) == 0       # 끝난 뒤 다시 실행하면 완료된다
+
+
+# ---- 요청 한도는 사용자마다 따로 센다 ----
+ONE = {name: {"requests": 1, "seconds": 60, "concurrent": 1, "body_bytes": 10_000_000} for name in ("login", "upload", "github", "approval")}
+
+
+def _hold(client):
+    return client.post("/api/cleanup/unknown/approval", json={"action": "hold"}).status_code
+
+
+def test_one_member_cannot_use_up_another_members_shared_budget(guarded):
+    gh, build = guarded
+    sign_in, _, _ = build()
+    a, a_again, b = sign_in(), sign_in(), sign_in()
+    login(a, gh, A)
+    login(a_again, gh, A)
+    login(b, gh, B)
+    client, _, _ = build(ONE)
+    first, second, other = client(), client(), client()
+    for limited, signed in ((first, a), (second, a_again), (other, b)):
+        limited.cookies.set(SESSION_COOKIE, signed.cookies.get(SESSION_COOKIE), path="/api")
+    assert _hold(first) == 404
+    assert _hold(second) == 429                                     # 같은 사람의 다른 브라우저는 한 칸을 함께 쓴다
+    assert _hold(other) == 404
+
+
+def test_the_shared_budget_of_a_member_is_the_same_in_every_process(tmp_path):
+    first, second = (WorkerGuard(str(tmp_path / "guard.db"), clock=lambda: 10) for _ in range(2))
+    budget = wsg.Budget(**ONE["approval"])
+    with first.slot("approval", budget, subject="1"):
+        with second.slot("approval", budget, subject="2"):
+            pass
+        with pytest.raises(RequestLimited):
+            with second.slot("approval", budget, subject="1"):
+                pytest.fail()
+
+
+def test_a_finished_slot_of_an_absent_member_is_cleaned_up_by_others(tmp_path):
+    now = [10]
+    guard = WorkerGuard(str(tmp_path / "guard.db"), clock=lambda: now[0])
+    budget = wsg.Budget(**ONE["approval"])
+    with guard.slot("approval", budget, subject="1"):
+        pass
+    now[0] += 60
+    with guard.slot("approval", budget, subject="2"):
+        pass
+    with guard.transaction() as db:
+        assert db.execute("SELECT count(*) FROM web_slots").fetchone() == (1,)
+
+
+_OLD_TABLE = "CREATE TABLE web_slots(token TEXT PRIMARY KEY, category TEXT NOT NULL, issued REAL NOT NULL, active INTEGER NOT NULL)"
+
+
+def _old_file(tmp_path, category, *, active):
+    """회원을 구분하지 않던 판이 남긴 파일. 기록이 누구의 것인지 알 수 없다."""
+    path = str(tmp_path / "guard.db")
+    with wsg.closing(wsg.sqlite3.connect(path)) as db, db:
+        db.execute(_OLD_TABLE)
+        db.execute("INSERT INTO web_slots VALUES ('old', ?, 10, ?)", (category, active))
+    return path
+
+
+@pytest.mark.parametrize("category,subject", [("login", ""), ("approval", "1"), ("approval", "2")])
+def test_a_record_without_a_member_counts_against_everyone_until_it_expires(tmp_path, category, subject):
+    now = [10]
+    guard = WorkerGuard(_old_file(tmp_path, category, active=0), clock=lambda: now[0])
+    budget = wsg.Budget(**ONE[category])
+    with pytest.raises(RequestLimited):                          # 판을 올리는 순간에 한도가 다시 채워지지 않는다
+        with guard.slot(category, budget, subject):
+            pytest.fail()
+    now[0] += 60
+    with guard.slot(category, budget, subject):
+        pass
+
+
+def test_a_slot_an_old_version_left_active_still_holds_the_concurrency(tmp_path):
+    guard = WorkerGuard(_old_file(tmp_path, "approval", active=1), clock=lambda: 1000)
+    with pytest.raises(RequestLimited):
+        with guard.slot("approval", wsg.Budget(**ONE["approval"]), "1"):
+            pytest.fail()
+
+
+def test_the_previous_version_can_use_the_file_again(tmp_path):
+    """되돌리기: 옛 판의 문장 그대로 새 파일에 쓰고 센다. 옛 판은 회원을 구분하지 않으므로 새 기록도 모두 센다."""
+    path = str(tmp_path / "guard.db")
+    budget = wsg.Budget(**ONE["approval"])
+    with WorkerGuard(path, clock=lambda: 10).slot("approval", budget, "1"):
+        with wsg.closing(wsg.sqlite3.connect(path)) as db, db:
+            assert db.execute("SELECT count(*) FROM web_slots WHERE category='approval' AND active=1").fetchone() == (1,)
+            db.execute("INSERT INTO web_slots VALUES (?,?,?,1)", ("old", "approval", 10))
+
+
+def test_a_member_id_that_ends_like_another_is_a_different_member(tmp_path):
+    guard = WorkerGuard(str(tmp_path / "guard.db"), clock=lambda: 10)
+    budget = wsg.Budget(**ONE["approval"])
+    for subject in ("23", "3", "123", ""):
+        with guard.slot("approval", budget, subject):
+            pass
