@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import copy
+import fcntl
 import io
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -622,7 +625,9 @@ def _respond(monkeypatch, body: bytes):
     (json.dumps({"model": "m-1", "usage": {"prompt_tokens": 10, "completion_tokens": 2},
                  "choices": [{"message": {"content": "not json"}}]}).encode(), "invalid_answer", True),
     (json.dumps({"model": "m-1", "usage": {}, "choices": []}).encode(), "invalid_answer", True),
+    (json.dumps({"model": "m-1", "usage": {}, "choices": [{"message": {"content": "[" * 200_000}}]}).encode(), "invalid_answer", True),
     (b"<html>busy</html>", "llm_call_failed", None),              # 서버의 응답 자체를 읽지 못했다
+    (b"[" * 200_000, "llm_call_failed", None),
 ])
 def test_an_unreadable_answer_is_told_apart_from_an_unreadable_response(tmp_path, monkeypatch, body, code, billed):
     chat = _real_chat(tmp_path, monkeypatch)
@@ -696,6 +701,25 @@ def test_unreadable_lines_written_before_this_run_are_not_mixed_in(tmp_path, mon
     assert "audit_bad_line" not in [e["code"] for e in record["errors"]]
 
 
+@pytest.mark.parametrize("measure", ["start", "end"])
+def test_a_line_another_run_is_still_writing_is_not_counted_as_broken(tmp_path, monkeypatch, measure):
+    """다른 실행이 잠금을 쥐고 한 줄을 쓰는 도중에 재도, 다 쓴 뒤의 파일을 본다."""
+    chat = _real_chat(tmp_path, monkeypatch)
+    path = Path(chat.audit_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    whole = json.dumps({"status": "ok", "call_id": "other", "prompt": "x" * 50}).encode() + b"\n"
+    chat.call_ids.append("mine")
+    with path.open("ab", buffering=0) as writer, ThreadPoolExecutor(1) as pool:
+        fcntl.flock(writer.fileno(), fcntl.LOCK_EX)
+        writer.write(whole[:20])
+        waiting = pool.submit(poc_runner._audit_end, chat) if measure == "start" else pool.submit(poc_runner._attempts, chat, 0, 0, 0)
+        threading.Event().wait(0.2)                              # `_real_chat`이 `time.sleep`을 없앴다
+        writer.write(whole[20:])
+        fcntl.flock(writer.fileno(), fcntl.LOCK_UN)
+        got = waiting.result(timeout=5)
+    assert got == (len(whole) if measure == "start" else ([], 0))
+
+
 def test_a_line_separator_inside_a_prompt_does_not_split_the_audit_line(tmp_path, monkeypatch):
     """감사 기록은 한글을 그대로 적으므로 파일 속 U+2028·U+0085도 줄 안에 그대로 남는다. 줄은 `\\n`으로만 나눈다."""
     root = _case(tmp_path)
@@ -748,6 +772,11 @@ def _command(*argv):
 
 
 _NEW_PATHS = [
+    ("start_command", _command("node", "C:/work/service/server.js"), False), ("start_command", _command("node", "--config=d:/c.json", "s.js"), False),
+    ("start_command", _command("gcc", "-IC:/work/x"), False), ("start_command", _command("node", "s.js", "--api=http://127.0.0.1:80/x"), True),
+    ("start_command", _command("java", "-Dspring.config.location=file:/app/a.yml", "-jar", "a.jar"), True),
+    ("entry", {"status": "confirmed", "value": "C:/work/server.js"}, False), ("version", {"status": "confirmed", "value": "C:/Python312"}, False),
+    ("build_command", {"status": "confirmed", "value": "make -C D:/work/app"}, False),
     ("start_command", _command("node", "/Users/dev/app/server.js"), False), ("start_command", _command("node", "/home/node/server.js"), False),
     ("start_command", _command("node", "~/server.js"), False), ("start_command", _command("node", "C:\\app\\server.js"), False),
     ("start_command", _command("node", "--config=/home/dev/c.json", "s.js"), False), ("start_command", _command("gcc", "-I/Users/dev/x"), False),

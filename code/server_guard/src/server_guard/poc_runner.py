@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import argparse
 import copy
+import fcntl
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules, is_link_or_reparse_point
@@ -50,7 +52,7 @@ _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
 NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
 # 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
-_PERSONAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>]|(?:^|[\s\"'=])-[A-Za-z])(?:/+(?:Users|home)/|~|[A-Za-z]:\\)")
+_PERSONAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>]|(?:^|[\s\"'=])-[A-Za-z])(?:/+(?:Users|home)/|~|[A-Za-z]:[\\/])")
 _MANIFESTS = {"package.json": "node", "requirements.txt": "python", "pyproject.toml": "python", "setup.py": "python",
               "Pipfile": "python", "pom.xml": "java", "build.gradle": "java", "build.gradle.kts": "java"}
 _STARTERS = {"java": "java", "node": "node", "nodejs": "node", "npm": "node", "yarn": "node", "pnpm": "node",
@@ -325,9 +327,20 @@ def _accept(name: str, item: Any, sent: dict[str, str], ruled: dict[str, Any]) -
     return field(status, evidence=clean, reason="llm") if name in NOT_APPLICABLE_FIELDS else None
 
 
+@contextmanager
+def _audit_file(path: str) -> Iterator[BinaryIO]:
+    """감사 파일을 `llm_arm`이 쓸 때와 같은 잠금으로 연다. 다른 실행이 한 줄을 쓰는 도중의 모습을 보지 않는다."""
+    with open(path, "rb") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_SH)              # 닫을 때 풀린다
+        yield handle
+
+
 def _audit_end(chat: Any) -> int:
-    path = getattr(chat, "audit_path", None)
-    return os.path.getsize(path) if path and os.path.exists(path) else 0
+    try:
+        with _audit_file(getattr(chat, "audit_path", None)) as handle:        # type: ignore[arg-type]
+            return handle.seek(0, os.SEEK_END)
+    except (OSError, TypeError):                                 # 아직 없는 파일이거나 감사 기록을 쓰지 않는 `Chat`
+        return 0
 
 
 def _attempts(chat: Any, offset: int, succeeded: int, reserved: int) -> tuple[list[dict[str, Any]], int | None]:
@@ -341,7 +354,7 @@ def _attempts(chat: Any, offset: int, succeeded: int, reserved: int) -> tuple[li
     lines = None
     if isinstance(ids, list):
         try:
-            with open(path, "rb") as handle:                                    # type: ignore[arg-type]
+            with _audit_file(path) as handle:                                   # type: ignore[arg-type]
                 handle.seek(offset)
                 lines = handle.read().split(b"\n")          # 프롬프트 속 U+2028 등은 줄바꿈이 아니다
         except (OSError, TypeError):
@@ -428,7 +441,7 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
         except CallCapReached:
             failure, stop = "llm_call_cap", "calls"
         except (Exception, SystemExit) as exc:               # `Chat`은 API 오류를 SystemExit으로 알린다. 문구는 남기지 않는다
-            failure, unreadable = "llm_call_failed", isinstance(exc, (ValueError, LookupError, TypeError))
+            failure, unreadable = "llm_call_failed", isinstance(exc, (ValueError, LookupError, TypeError, RecursionError))
         return None
 
     reply, measurements = measure(call)
