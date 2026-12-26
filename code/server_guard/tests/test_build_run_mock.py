@@ -8,6 +8,8 @@ import pytest
 from server_guard.build_run_mock import FIXTURES, RESPONSES, TOOL, mock_analyze_build_run
 
 FIELD_NAMES = {"build_tool", "build_command", "start_command"}
+# 있는 것만으로 빌드 도구의 근거가 되는 잠금 파일. 내용을 읽지 않으므로 근거는 1행을 가리킨다.
+LOCK_FILES = {"package-lock.json": "npm", "yarn.lock": "yarn", "pnpm-lock.yaml": "pnpm", "poetry.lock": "poetry", "uv.lock": "uv"}
 STATUSES = {"confirmed", "candidate", "not_applicable", "unknown"}
 
 
@@ -70,12 +72,60 @@ def test_the_cited_line_really_contains_the_start_command(scenario, name, field)
         assert all(arg in line for arg in command["argv"]), (command["argv"], line)
 
 
+def _tool_is_backed(value, evidence, files):
+    """확정한 빌드 도구를 근거가 뒷받침하는가: 인용한 줄에 도구 이름이 있거나, 그 도구의 잠금 파일 1행을 가리킨다."""
+    for item in evidence:
+        name = item["path"].rsplit("/", 1)[-1]
+        if LOCK_FILES.get(name) == value and (item["line_start"], item["line_end"]) == (1, 1):
+            return True
+        if name not in LOCK_FILES and any(
+                value in line for line in files[item["path"]].splitlines()[item["line_start"] - 1:item["line_end"]]):
+            return True
+    return False
+
+
 @pytest.mark.parametrize("scenario,name,field", [f for f in _fields() if f[1] == "build_tool" and f[2]["status"] == "confirmed"])
 def test_a_confirmed_build_tool_is_named_by_a_cited_line(scenario, name, field):
-    """`package.json`은 npm·Yarn·pnpm이 함께 쓴다. 도구 이름이 적힌 줄이 근거에 없으면 확정하지 않는다."""
-    cited = [line for item in field["evidence"]
-             for line in FIXTURES[scenario][item["path"]].splitlines()[item["line_start"] - 1:item["line_end"]]]
-    assert any(field["value"] in line for line in cited), (field["value"], cited)
+    """`package.json`은 npm·Yarn·pnpm이 함께 쓴다. 도구 이름이 적힌 줄이나 그 도구의 잠금 파일이 근거에 없으면 확정하지 않는다."""
+    assert _tool_is_backed(field["value"], field["evidence"], FIXTURES[scenario]), (field["value"], field["evidence"])
+
+
+def test_the_lock_file_example_confirms_the_tool_without_naming_it():
+    """잠금 파일 예외가 실제 예시로 쓰이는지 본다: 인용한 줄 어디에도 `npm`이라는 글자가 없다."""
+    field = RESPONSES["lock_file"]["fields"]["build_tool"]
+    assert (field["status"], field["value"]) == ("confirmed", "npm")
+    assert field["evidence"] == [{"path": "package-lock.json", "line_start": 1, "line_end": 1}]
+    assert "npm" not in "".join(FIXTURES["lock_file"].values())
+
+
+def _ev(path, start=1, end=None):
+    return {"path": path, "line_start": start, "line_end": end or start}
+
+
+@pytest.mark.parametrize("value,evidence", [
+    ("npm", [_ev("package-lock.json")]), ("yarn", [_ev("yarn.lock")]), ("pnpm", [_ev("pnpm-lock.yaml")]),
+    ("poetry", [_ev("poetry.lock")]), ("uv", [_ev("uv.lock")]), ("npm", [_ev("apps/web/package-lock.json")]),
+    ("npm", [_ev("Dockerfile", 2)]), ("npm", [_ev("package.json"), _ev("package-lock.json")]),
+])
+def test_a_lock_file_or_a_line_naming_the_tool_backs_it(value, evidence):
+    files = dict.fromkeys(("package-lock.json", "apps/web/package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock"), "x\ny\n")
+    files.update({"Dockerfile": "FROM node:20\nRUN npm ci\n", "package.json": "{}\n"})
+    assert _tool_is_backed(value, evidence, files)
+
+
+@pytest.mark.parametrize("value,evidence", [
+    ("npm", [_ev("package.json")]),                              # 세 도구가 함께 쓰는 파일
+    ("npm", [_ev("yarn.lock")]), ("yarn", [_ev("package-lock.json")]), ("pip", [_ev("uv.lock")]),   # 다른 도구의 잠금 파일
+    ("yarn", [_ev("yarn.lock", 2)]), ("npm", [_ev("package-lock.json", 1, 2)]),                    # 1행이 아닌 근거
+    ("yarn", [_ev("yarn.lock.bak")]), ("npm", [_ev("package-lock.json.txt")]),                     # 잠금 파일 이름이 아님
+    ("npm", [_ev("Dockerfile", 1)]), ("npm", []),
+    ("yarn", [_ev("package-lock.json", 3)]),                     # 잠금 파일 안에 다른 도구 이름이 적혀 있어도 근거가 아니다
+])
+def test_other_evidence_does_not_back_the_tool(value, evidence):
+    files = {"package.json": "{}\n", "yarn.lock": "a\nb\n", "package-lock.json": "{\n  \"x\": 1,\n  \"yarn\": 1\n}\n",
+             "uv.lock": "a\n", "yarn.lock.bak": "a\n", "package-lock.json.txt": "a\n",
+             "Dockerfile": "FROM node:20\nRUN npm ci\n"}
+    assert not _tool_is_backed(value, evidence, files)
 
 
 def test_missing_evidence_is_not_an_execution_error():

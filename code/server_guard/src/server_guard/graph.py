@@ -415,7 +415,9 @@ def main() -> None:
     import json
     import tempfile
     from .demo import build_world, script_for
+    from .shared_claims import entry_claims, guard_entry
     clock, fake, cloud, names = build_world()
+    cloud = guard_entry(cloud, entry_claims(), "engine/demo")
     ids = {v[0]: k for k, v in names.items() if k != "_ids"}
     cloud.inject("delete", "drop_response", resource_id=ids["⑧"])
     rt = GuardRuntime(cloud, clock, ScriptedChannel(clock, script_for(names)))

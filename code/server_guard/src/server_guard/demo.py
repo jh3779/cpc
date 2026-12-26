@@ -61,7 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     a = build_parser().parse_args()
+    from .shared_claims import entry_claims, guard_entry
     clock, fake, cloud, names = build_world()
+    cloud = guard_entry(cloud, entry_claims(), "engine/demo")
     ids = {v[0]: k for k, v in names.items() if k != "_ids"}
     cloud.inject("delete", "drop_response", resource_id=ids["⑧"])               # 응답 유실을 겹쳐도 중복 삭제가 없어야 한다
     audit = AuditLog(clock.now)
