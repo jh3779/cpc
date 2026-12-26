@@ -11,8 +11,8 @@ outcome
 - needs_review: 정답이 unknown인데 candidate를 냈다. 사람이 본다.
 - execution_error: 결과에 그 필드가 없다(실행 오류는 누락과 섞지 않는다).
 
-`env_names`·`db_candidates`는 집합으로 비교해 tp·fp·fn을 센다. 더 낸 것이 있으면 오확정, 아니고 빠진 것이 있으면 누락이다.
-`score_record`는 `db_candidates`를 `poc_db_scoring.score_databases`로 채점한다(후보로 낸 이름도 건수에 넣는다, #486).
+`score_field`는 `env_names`·`db_candidates`를 집합으로 비교해 tp·fp·fn을 센다. 둘 다 확정일 때 더 낸 것이 있으면 오확정, 아니고 빠진 것이 있으면 누락이다.
+`score_record`는 `db_candidates`만 `poc_db_scoring.score_databases`로 채점한다. 건수와 판정은 그 파일의 판정표를 따른다(#486).
 """
 from __future__ import annotations
 
