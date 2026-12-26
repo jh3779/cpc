@@ -4,7 +4,8 @@
 - 「없다」는 판단은 기록 보기 권한을 확인했고 알림을 만든 시각까지 끝까지 읽었을 때만 한다.
 - 앞선 전송의 결과를 모를 수 있으면(켜지거나 넘겨받은 직후, 시간 초과·끊김·5xx 뒤) 대기 시간 전에는 보내지 않는다.
 - ⬜ 채널 보기·기록 보기 권한 계산은 주입한 `can_read_history`가 한다.
-- `GET /bot/ops-notices`의 응답은 `{"notices": [...]}`이고 알림이 없으면 빈 배열이다(운영 작업과 2026-12-26 합의).
+- `GET /bot/ops-notices`의 응답은 `{"notices": [...], "replaced": [...]}`이고 없으면 빈 배열이다(운영 작업과 2026-12-26 합의).
+  `replaced`는 성공 보고 없이 대체된 알림이다. 이미 올린 메시지가 있으면 보고만 하고, 없어도 새로 보내지 않는다.
 """
 from __future__ import annotations
 
@@ -82,6 +83,27 @@ class OpsNotice:
         return cls(notice_id, kind, repo, url, created_at) if created_at.tzinfo else None
 
 
+@dataclass(frozen=True)
+class ReplacedNotice:
+    """성공 보고 없이 대체된 알림. 앞서 올린 메시지를 찾아 보고할 때만 쓴다."""
+
+    notice_id: str
+    created_at: datetime
+
+    @classmethod
+    def parse(cls, item: Any) -> ReplacedNotice | None:
+        if not isinstance(item, dict):
+            return None
+        notice_id, created = item.get("notice_id"), item.get("created_at")
+        if not (isinstance(notice_id, str) and 0 < len(notice_id) <= 100 and isinstance(created, str)):
+            return None
+        try:
+            created_at = datetime.fromisoformat(created)
+        except ValueError:
+            return None
+        return cls(notice_id, created_at) if created_at.tzinfo else None
+
+
 class NoticeService:
     """`ops_notices` 범위의 알림 목록과, `deliveries`까지 필요한 성공 보고."""
 
@@ -95,12 +117,15 @@ class NoticeService:
             return None
         return data if status == 200 and isinstance(data, dict) else None
 
-    def notices(self) -> list[OpsNotice]:
+    def notices(self) -> tuple[list[OpsNotice], list[ReplacedNotice]] | None:
+        """(보낼 알림, 대체된 알림). 조회에 실패하면 None — 빈 목록과 구분한다."""
         data = self._call("GET", "/bot/ops-notices")
         items = data.get("notices") if data else None
         if not isinstance(items, list):
-            return []
-        return [notice for notice in map(OpsNotice.parse, items) if notice is not None]
+            return None
+        replaced = data.get("replaced")
+        return ([n for n in map(OpsNotice.parse, items) if n is not None],
+                [n for n in map(ReplacedNotice.parse, replaced if isinstance(replaced, list) else []) if n is not None])
 
     def report(self, notice_id: str, channel_id: str, message_id: str) -> bool:
         return self._call("POST", "/bot/deliveries", {
@@ -110,7 +135,7 @@ class NoticeService:
 
 
 class NoticeSender:
-    """`tick`마다 남은 알림을 팀 채널 하나로 보낸다. 상태는 대기 시각뿐이고 메모리에만 있다."""
+    """`tick`마다 남은 알림을 팀 채널 하나로 보낸다. 상태는 메모리에만 있다(대기 시각, 올리지 않은 것으로 본 알림)."""
 
     def __init__(self, service: NoticeService, discord: Transport, *, channel_id: str, bot_user_id: str,
                  now: Callable[[], datetime], is_active: Callable[[], bool],
@@ -121,31 +146,62 @@ class NoticeSender:
         self.wait = wait
         self._active_since: datetime | None = None
         self._hold: dict[str, datetime] = {}
+        self._absent: set[str] = set()        # 대체됐고 채널에도 없던 알림. 다시 찾지 않는다
 
     def tick(self) -> None:
         if not self.is_active():              # 대기 봇은 보내지 않는다(3-4절). 다시 맡으면 처음처럼 기다린다
-            self._active_since = None
+            self._release()
             return
         now = self.now()
         if self._active_since is None:
             self._active_since = now
-        pending = self.service.notices()
-        live = {notice.notice_id for notice in pending}
-        self._hold = {key: until for key, until in self._hold.items() if key in live}
-        if not pending or not self._allowed():
+        fetched = self.service.notices()
+        if fetched is None:                   # 목록을 못 받았으면 대기 시각을 그대로 둔다
             return
-        sent = self._sent_messages(min(n.created_at for n in pending) - CLOCK_MARGIN)
+        pending, replaced = fetched
+        live = {notice.notice_id for notice in pending}
+        replaced = [notice for notice in replaced if notice.notice_id not in live]
+        gone = {notice.notice_id for notice in replaced}
+        self._hold = {key: until for key, until in self._hold.items() if key in live or key in gone}
+        self._absent &= gone
+        lookups = [notice for notice in replaced if notice.notice_id not in self._absent]
+        if not (pending or lookups) or not self._allowed():
+            return
+        sent = self._sent_messages(min(n.created_at for n in [*pending, *lookups]) - CLOCK_MARGIN)
         if sent is None:                      # 끝까지 못 읽었으면 「없다」고 말할 수 없다
             return
+        for old in lookups:                   # 새로 보내지 않는다. 올린 것이 있으면 보고만 한다
+            message_id = sent.get(old.notice_id)
+            if message_id is None:
+                if now >= max(self._active_since + self.wait, self._hold.get(old.notice_id, now)):
+                    self._absent.add(old.notice_id)
+            elif not self._report(old.notice_id, message_id):
+                return
         for notice in pending:
             message_id = sent.get(notice.notice_id)
             if message_id is None:
                 if now < max(self._active_since + self.wait, self._hold.get(notice.notice_id, now)):
                     continue
+                if not self.is_active():      # 기록을 읽는 사이 실행권이 끝날 수 있다
+                    self._release()
+                    return
                 message_id = self._send(notice)
                 if message_id is None:
                     continue
-            self.service.report(notice.notice_id, self.channel_id, message_id)
+            if not self._report(notice.notice_id, message_id):
+                return
+
+    def _release(self) -> None:
+        self._active_since = None
+        self._absent.clear()                  # 그사이 다른 봇이 올렸을 수 있다
+
+    def _report(self, notice_id: str, message_id: str) -> bool:
+        """실행권이 있을 때만 보고한다. 실행권이 끝났으면 False. 보고 실패는 다음 주기에 다시 한다."""
+        if not self.is_active():
+            self._release()
+            return False
+        self.service.report(notice_id, self.channel_id, message_id)
+        return True
 
     def _allowed(self) -> bool:
         try:

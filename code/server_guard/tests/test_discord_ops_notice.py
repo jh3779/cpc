@@ -29,10 +29,13 @@ def notice(notice_id, kind="review_design"):
 class FakeService:
     def __init__(self, *notices):
         self.notices, self.reports, self.report_down = list(notices), [], False
+        self.replaced, self.list_down = [], False
 
     def request(self, method, path, *, body=None, query=None):
         if path == "/bot/ops-notices":
-            return 200, {"notices": self.notices}
+            if self.list_down:
+                raise TransportError("down")
+            return 200, {"notices": self.notices, "replaced": self.replaced}
         if self.report_down:
             raise TransportError("down")
         self.reports.append(body)
@@ -45,6 +48,7 @@ class FakeDiscord:
     def __init__(self, clock):
         self.clock, self.messages, self.posts, self.reads = clock, [], [], 0
         self.send_results, self.fail_read_at, self._next = [], None, 0
+        self.on_read = lambda: None
 
     def add(self, content, author=BOT, at=None):
         self._next += 1
@@ -63,6 +67,7 @@ class FakeDiscord:
                 return result
             return 200, {"id": self.add(body["content"])}
         self.reads += 1
+        self.on_read()
         if self.reads == self.fail_read_at:
             return 500, None
         older = [m for m in self.messages if "before" not in query or int(m["id"]) < int(query["before"])]
@@ -222,6 +227,69 @@ def test_standby_bot_sends_nothing_and_waits_again_after_taking_over():
     clock.now += MINUTE
     bot.tick()
     assert len(discord.posts) == 1
+
+
+def replaced(notice_id):
+    return {"notice_id": notice_id, "created_at": START.isoformat()}
+
+
+def test_a_replaced_notice_with_a_message_is_reported_but_not_sent():
+    clock, service, discord, sender = make()
+    wanted = discord.add("<https://ops.example.com/changes?notice=n1>")
+    service.replaced = [replaced("n1")]
+    sender().tick()                           # 다시 켜진 직후에도 보고한다
+    assert discord.posts == []
+    assert [(r["notice_id"], r["message_id"]) for r in service.reports] == [("n1", wanted)]
+
+
+def test_a_replaced_notice_without_a_message_is_searched_only_until_the_wait():
+    clock, service, discord, sender = make()
+    service.replaced = [replaced("n1")]
+    bot = sender()
+    bot.tick()
+    clock.now += on.SEND_WAIT
+    bot.tick()
+    bot.tick()
+    assert discord.reads == 2 and discord.posts == [] and service.reports == []
+
+
+def test_a_notice_replaced_after_an_unknown_send_is_still_reported():
+    clock, service, discord, sender = make(notice("n1"))
+    bot = started(clock, sender)
+    discord.send_results = [TransportError("timeout")]
+    bot.tick()
+    service.notices, service.replaced = [], [replaced("n1")]
+    bot.tick()                                # 아직 안 보인다. 대기 시간 안에는 단정하지 않는다
+    wanted = discord.add(on.OpsNotice.parse(notice("n1")).text())
+    bot.tick()
+    assert [r["message_id"] for r in service.reports] == [wanted]
+    assert len(discord.posts) == 1
+
+
+def test_a_failed_list_keeps_the_told_wait():
+    clock, service, discord, sender = make(notice("n1"))
+    bot = started(clock, sender)
+    discord.send_results = [(429, {"retry_after": 90})]
+    bot.tick()
+    service.list_down = True
+    clock.now += timedelta(seconds=10)
+    bot.tick()
+    service.list_down = False
+    clock.now += timedelta(seconds=10)
+    bot.tick()
+    assert len(discord.posts) == 1
+
+
+@pytest.mark.parametrize("already_sent", [False, True])
+def test_nothing_is_sent_or_reported_when_the_lease_ends_while_reading(already_sent):
+    state = {"active": True}
+    clock, service, discord, sender = make(notice("n1"), active=lambda: state["active"])
+    bot = started(clock, sender)
+    if already_sent:
+        discord.add(on.OpsNotice.parse(notice("n1")).text())
+    discord.on_read = lambda: state.update(active=False)
+    bot.tick()
+    assert discord.posts == [] and service.reports == []
 
 
 @pytest.mark.parametrize("change", [

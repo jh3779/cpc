@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import urllib.error
 import urllib.parse
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .discord_channel import Transport, TransportError, UrllibTransport
+from .discord_channel import Transport, TransportError, UrllibTransport, redact
 from .web_github import API_ROOT, valid_full_name
 
 GITHUB_SPACING = timedelta(minutes=1)        # GitHub 요청 사이의 최소 간격
@@ -42,15 +43,25 @@ class Watch:
     last_seen_sha: str | None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None                           # 다른 곳으로 따라가지 않는다(3xx는 HTTPError가 된다)
+
+
 # ---------- 서비스 창구 ----------
 class BearerTransport(UrllibTransport):
-    """봇 API 자격으로 서비스 창구를 부른다. 자격은 환경 변수 이름으로만 받는다."""
+    """봇 API 자격으로 서비스 창구를 부른다. 자격은 환경 변수 이름으로만 받는다.
 
-    def __init__(self, token_env: str, base_url: str, timeout: float = HTTP_TIMEOUT_S) -> None:
+    다른 주소로 가라는 응답(3xx)은 따라가지 않는다 — 따라가면 자격이 그 주소로도 간다.
+    """
+
+    def __init__(self, token_env: str, base_url: str, timeout: float = HTTP_TIMEOUT_S,
+                 opener: urllib.request.OpenerDirector | None = None) -> None:
         parts = urllib.parse.urlsplit(base_url)
         if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")):
             raise ValueError("서비스 주소는 https(로컬 시험만 http)여야 합니다")
         super().__init__(token_env, base_url, timeout)
+        self.opener = opener or urllib.request.build_opener(_NoRedirect)
 
     def build(self, method: str, path: str, body: Any = None,
               query: Mapping[str, Any] | None = None) -> tuple[str, dict[str, str], bytes | None]:
@@ -58,6 +69,22 @@ class BearerTransport(UrllibTransport):
         headers["Authorization"] = f"Bearer {self._token()}"
         headers["User-Agent"] = "cpc-discord-bot"
         return url, headers, data
+
+    def request(self, method: str, path: str, *, body: Any = None,
+                query: Mapping[str, Any] | None = None) -> tuple[int, Any]:
+        url, headers, data = self.build(method, path, body, query)
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(req, timeout=self.timeout) as resp:
+                raw, status = resp.read(), resp.status
+        except urllib.error.HTTPError as exc:
+            raw, status = exc.read(), exc.code
+        except (urllib.error.URLError, OSError) as exc:
+            raise TransportError(redact(f"전송 실패: {type(exc).__name__}")) from None
+        try:
+            return status, (json.loads(raw) if raw else None)
+        except ValueError:
+            return status, None
 
 
 class WatchService:
@@ -112,11 +139,6 @@ class HeadResult:
     kind: str                                 # ok · not_found · rate_limited · denied · unavailable
     sha: str | None = None
     resume_at: datetime | None = None
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-        return None                           # 다른 곳으로 따라가지 않는다(3xx는 HTTPError가 된다)
 
 
 def _number(value: Any) -> int | None:
@@ -180,6 +202,9 @@ class RepoWatcher:
             return None
         now = self.now()
         self._refresh(now)
+        now = self.now()                      # 간격은 목록을 받은 뒤의 실제 요청 시각으로 잰다
+        if not self.is_active():              # 목록을 받는 사이 실행권이 끝날 수 있다
+            return None
         if self.paused_until is not None:
             if now < self.paused_until:
                 return None
@@ -194,6 +219,8 @@ class RepoWatcher:
         if result.kind == "rate_limited":     # 모두 멈춘다. 이 대상은 밀린 것으로 남겨 먼저 본다
             self.paused_until = result.resume_at or now + LIMIT_PAUSE
             return result
+        if not self.is_active():
+            return None
         self._tried[target] = now
         self._report(target, result, now)
         return result

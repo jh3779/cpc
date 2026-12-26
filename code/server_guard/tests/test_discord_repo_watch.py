@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import io
 import urllib.error
+import urllib.request
+import urllib.response
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 
@@ -191,6 +193,55 @@ def test_standby_bot_does_nothing():
     _, service, github, watcher = make([watch(1)], active=lambda: False)
     assert watcher.tick() is None
     assert service.calls == 0 and github.calls == []
+
+
+def test_a_slow_list_does_not_shorten_the_github_spacing():
+    clock, service, github, watcher = make([watch(1), watch(2)])
+    plain = service.request
+
+    def slow_once(method, path, **kwargs):
+        service.request = plain
+        clock.now += timedelta(seconds=8)
+        return plain(method, path, **kwargs)
+
+    service.request = slow_once
+    watcher.tick()                            # 8초에 첫 요청
+    clock.now = START + MINUTE
+    watcher.tick()
+    assert len(github.calls) == 1
+    clock.now = START + timedelta(seconds=68)
+    watcher.tick()
+    assert [at - START for at, _ in github.calls] == [timedelta(seconds=8), timedelta(seconds=68)]
+
+
+@pytest.mark.parametrize("checks_before_loss,github_calls", [(1, 0), (2, 1)])
+def test_nothing_is_reported_after_the_lease_ends_midway(checks_before_loss, github_calls):
+    answers = iter([True] * checks_before_loss)
+    _, service, github, watcher = make([watch(1)], {"o/r1": NEW}, active=lambda: next(answers, False))
+    assert watcher.tick() is None
+    assert len(github.calls) == github_calls
+    assert service.heads == [] and service.checks == []
+
+
+def test_service_transport_does_not_follow_a_redirect_with_the_credential(monkeypatch):
+    seen = []
+
+    class Moved(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            seen.append(req.full_url)
+            headers = Message()
+            headers["Location"] = "https://elsewhere.example.net/x"
+            res = urllib.response.addinfourl(io.BytesIO(b""), headers, req.full_url, 302)
+            res.msg = "Found"
+            return res
+
+    monkeypatch.setenv("BOT_TOKEN", "value-for-test")
+    transport = rw.BearerTransport("BOT_TOKEN", "https://example.com",
+                                   opener=urllib.request.build_opener(rw._NoRedirect, Moved))
+    assert transport.request("GET", "/bot/repo-watches") == (302, None)
+    assert seen == ["https://example.com/bot/repo-watches"]
+    assert any(isinstance(h, rw._NoRedirect)
+               for h in rw.BearerTransport("BOT_TOKEN", "https://example.com").opener.handlers)
 
 
 def test_bad_watch_rows_are_skipped():
