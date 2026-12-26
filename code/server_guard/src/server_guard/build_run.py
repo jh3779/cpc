@@ -25,8 +25,17 @@ __all__ = ["BUILD_FIELDS", "TOOL", "analyze_build_run", "run_part"]
 
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.+-]{0,99}")
-# 절대 경로·홈 경로·드라이브 경로. 플래그에 붙은 로컬 경로(`-I/home/…`)도 잡는다.
-_LOCAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>])(?:/|~|\\|[A-Za-z]:[\\/])|/(?:Users|home|root|private|var/folders)/|[A-Za-z]:\\")
+# 선언된 버전: `3.12`, `21-ea`, `>=3.11,<3.13`, `~=3.12`, `^20 || ^22`, `lts/iron`. 닫힌 글자 집합과 길이로만 받는다.
+_VERSION = re.compile(r"[0-9A-Za-z^~<>=!*][0-9A-Za-z.+_^~<>=!*,|/ -]{0,31}")
+_VERSION_PATH = re.compile(r"(?<![0-9A-Za-z])/|/(?![0-9A-Za-z*])")   # `/`는 `lts/iron`처럼 글자 사이에만. `~/…`는 경로다
+# 절대 경로·홈 경로·드라이브 경로. 옵션 이름에 바로 붙인 경로(`-I/opt/include`, `-isystem/opt/sdk`)와,
+# 다른 기호 바로 뒤의 사용자·시스템 폴더(`x@/Users/…`)도 잡는다.
+# 상대 경로 안의 폴더 이름(`apps/home/vite.config.ts`의 `home`)은 로컬 경로가 아니다.
+_LOCAL_PATH = re.compile(
+    r"(?:^|[=\s\"':,(;|&<>])(?:/|~|\\|[A-Za-z]:[\\/])"            # 인자 맨 앞이나 구분 글자 뒤의 경로
+    r"|(?:^|\s)-{1,2}[A-Za-z][A-Za-z-]*/"                          # 옵션 이름에 붙인 절대 경로
+    r"|(?<![A-Za-z0-9_.-])/(?:Users|home|root|private|var/folders)/"  # 경로 이름 글자가 아닌 것 뒤의 사용자·시스템 폴더
+    r"|[A-Za-z]:\\")
 _MAX_ITEMS = 100
 _TASK_NAME = re.compile(r":?[A-Za-z0-9_][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)*")
 _BARE_FLAG = re.compile(r"--(?:[A-Za-z][A-Za-z-]*)?")          # 값을 품지 않는 긴 옵션과 `--`
@@ -86,9 +95,18 @@ def _text(value: Any) -> bool:
             and not _LOCAL_PATH.search(value) and not has_secret_sign(_without_names(value.split())))
 
 
+def _version(value: Any) -> bool:
+    return (isinstance(value, str) and _VERSION.fullmatch(value) is not None and value == value.strip()
+            and not _VERSION_PATH.search(value) and not SECRET_VALUE.search(value))
+
+
 def _safe(name: str, value: Any) -> bool:
     """후보 하나의 값이 결과에 실어도 되는 모양인지. 집합 필드의 후보는 이름 하나다."""
-    return _text(value) if name == "build_command" else _name(value)
+    if name == "build_command":
+        return _text(value)
+    if name == "is_server":
+        return type(value) is bool                       # 참·거짓만. `1`·`"true"`는 받지 않는다
+    return _version(value) if name == "version" else _name(value)
 
 
 def _proof(items: Any) -> list[dict[str, Any]]:

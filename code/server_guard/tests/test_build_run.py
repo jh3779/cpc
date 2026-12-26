@@ -88,6 +88,41 @@ def test_an_ordinary_build_command_is_kept(tmp_path, value):
 
 
 @pytest.mark.parametrize("value", [
+    "vite build --config apps/home/vite.config.ts", "vite build --config=apps/home/vite.config.ts",
+    "tsc -p services/root/tsconfig.json", "npm --prefix packages/private/web run build",
+    "node tools/Users/build.js", "webpack --config ./apps/home/webpack.config.js", "make -C var/folders/site",
+    "node ./home/build.js", "tsc -p ../shared/root/tsconfig.json", "node my-app/private/build.js", "node a_b/home/c.js",
+])
+def test_a_relative_path_through_a_home_like_folder_is_not_a_local_path(tmp_path, value):
+    """`apps/home/…`의 `home`은 저장소 안의 폴더 이름이다. 절대 경로·홈 경로·드라이브 경로만 로컬 경로다."""
+    item = field("confirmed", value, [{"path": "apps/home/Dockerfile", "line_start": 3, "line_end": 3}])
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=item))
+    assert result["fields"]["build_command"] == field("confirmed", value, [{"path": "apps/home/Dockerfile", "line_start": 3, "line_end": 3}])
+    assert result["run_status"] == "success"
+
+
+@pytest.mark.parametrize("value", [
+    "cc -I/home/someone/include main.c", "cc -isystem/Users/someone/sdk main.c", "cc --sysroot/home/someone main.c",
+    "make PREFIX=/home/someone", "tool --out /home/someone/out", "tool --out=~/out", "tool a:/root/someone",
+    "tool 'C:\\Users\\someone\\out'", "tool --out=C:/Users/someone", "tool -oC:\\someone", "tool \\\\host\\someone",
+    "tool x,/private/someone", 'tool "/var/folders/someone"', "cp ~someone/x y",
+    "tool x@/Users/someone/y", "tool {/home/someone/y}", "tool [/root/someone/y]", "tool x+/private/someone/y", "tool $(/var/folders/someone/y)",
+])
+def test_an_absolute_home_or_drive_path_is_still_a_local_path(tmp_path, value):
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=field("confirmed", value)))
+    assert "someone" not in str(result)
+    assert (result["fields"]["build_command"]["status"], result["run_status"]) == ("unknown", "partial_failure")
+
+
+@pytest.mark.parametrize("path", ["/home/someone/Dockerfile", "~/Dockerfile", "C:\\someone\\Dockerfile", "../someone/Dockerfile",
+                                  "\\\\host\\someone\\Dockerfile"])
+def test_an_evidence_path_outside_the_service_root_is_still_dropped(tmp_path, path):
+    item = field("confirmed", "npm run build", [{"path": path, "line_start": 1, "line_end": 1}])
+    result = analyze_build_run(_root(tmp_path), build=_fields(build_command=item))
+    assert "someone" not in str(result) and result["fields"]["build_command"]["evidence"] == []
+
+
+@pytest.mark.parametrize("value", [
     "npm run build:auth", "npm run build:token", "pnpm run auth:build", "yarn build:oauth", "yarn run build:author",
     "npm --prefix web run build:auth", "npm run build:auth -- --prod", "./gradlew :auth-service:bootJar",
     "gradle :auth:compileJava :auth:bootJar", "./gradlew :auth:bootJar -x test",

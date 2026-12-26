@@ -78,10 +78,24 @@ def read_service_text(root: Path, name: str) -> tuple[str | None, str | None]:
         return None, "unreadable"
 
 
+def _close(out: list[tuple[str, str, int, int]], buffer: str, start: int, end: int) -> list[tuple[bool, str]]:
+    """모은 줄을 명령 하나로 닫아 `out`에 넣고, 그 명령이 연 heredoc의 (탭 제거 여부, 끝 표시)를 돌려준다."""
+    parts = buffer.split(None, 1)
+    if not parts:
+        return []
+    name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
+    out.append((name, args, start, end))
+    if name not in ("RUN", "COPY", "ADD"):
+        return []
+    return [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
+
+
 def _instructions(text: str) -> list[tuple[str, str, int, int]]:
-    """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다."""
+    """Dockerfile의 (명령, 인자, 시작 줄, 끝 줄). 주석·heredoc 본문은 명령으로 읽지 않는다.
+
+    이어 쓴 줄(`\\`) 사이의 빈 줄과, 이어 쓴 채 파일이 끝난 명령은 Docker가 읽는 대로 읽는다(빈 줄은 건너뛰고, 열린 명령은 닫는다)."""
     out: list[tuple[str, str, int, int]] = []
-    buffer, start, waiting = "", 0, []
+    buffer, start, end, waiting = "", 0, 0, []
     for number, line in enumerate(text.split("\n"), 1):
         if waiting:                                             # heredoc 본문 — 끝 표시까지 건너뛴다
             tabbed, word = waiting[0]                           # 끝 표시는 줄 전체가 같아야 한다(`<<-`만 앞 탭을 뺀다)
@@ -90,22 +104,17 @@ def _instructions(text: str) -> list[tuple[str, str, int, int]]:
                 waiting.pop(0)
             continue
         stripped = line.strip()
-        if stripped.startswith("#") or (not stripped and not buffer):
+        if stripped.startswith("#") or not stripped:
             continue
         if not buffer:
             start = number
+        end = number
         if stripped.endswith("\\"):
             buffer += line.rstrip()[:-1] + " "
             continue
-        buffer += line
-        parts = buffer.split(None, 1)
-        buffer = ""
-        if not parts:
-            continue
-        name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
-        out.append((name, args, start, number))
-        if name in ("RUN", "COPY", "ADD"):
-            waiting = [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
+        waiting, buffer = _close(out, buffer + line, start, end), ""
+    if buffer:
+        _close(out, buffer, start, end)
     return out
 
 

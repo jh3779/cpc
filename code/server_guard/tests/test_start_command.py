@@ -121,6 +121,43 @@ def test_line_continuation_and_comments(tmp_path):
     assert field["evidence"] == [{"path": "Dockerfile", "line_start": 3, "line_end": 4}]
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\t", "\r"])
+def test_a_blank_line_inside_a_continued_instruction_does_not_end_it(tmp_path, blank):
+    """Docker는 이어진 줄 사이의 빈 줄을 건너뛰고 한 명령으로 읽는다(빌드 검사 `NoEmptyContinuation`의 경고 대상)."""
+    text = f"FROM node:20\nCMD node \\\n{blank}\n    server.js\n"
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert (field["status"], field["value"]["argv"]) == ("confirmed", ["node", "server.js"])
+    assert field["evidence"] == [{"path": "Dockerfile", "line_start": 2, "line_end": 4}]
+
+
+def test_a_line_after_a_blank_continuation_belongs_to_the_open_instruction(tmp_path):
+    """빈 줄 뒤의 `CMD …`는 새 명령이 아니라 앞 명령의 나머지다. 그 줄을 시작 명령으로 확정하지 않는다."""
+    text = 'FROM node:20\nRUN echo \\\n\nCMD ["node", "old.js"]\n'
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert (field["status"], field["value"]) == ("unknown", None)
+
+
+@pytest.mark.parametrize("tail", ["", "\n", "\n\n   \n", "\n# 끝\n"])
+def test_an_instruction_still_open_at_the_end_of_the_file_counts(tmp_path, tail):
+    """마지막 줄이 `\\`로 끝나도 Docker는 그 명령을 읽는다. 앞의 CMD를 대신 확정하면 틀린 명령이 된다."""
+    text = 'FROM node:20\nCMD ["node", "old.js"]\nCMD node new.js \\' + tail
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert (field["status"], field["value"]["argv"]) == ("confirmed", ["node", "new.js"])
+    assert field["evidence"] == [{"path": "Dockerfile", "line_start": 3, "line_end": 3}]
+
+
+def test_a_lone_backslash_at_the_end_of_the_file_is_not_an_instruction(tmp_path):
+    field = _field(_repo(tmp_path, Dockerfile='FROM node:20\nCMD ["node", "server.js"]\n\\\n'))
+    assert field["value"]["argv"] == ["node", "server.js"]
+
+
+def test_a_blank_line_between_finished_instructions_still_separates_them(tmp_path):
+    text = 'FROM node:20\nRUN npm ci\n\n   \nCMD ["node", "server.js"]\n'
+    field = _field(_repo(tmp_path, Dockerfile=text))
+    assert field["value"]["argv"] == ["node", "server.js"]
+    assert field["evidence"] == [{"path": "Dockerfile", "line_start": 5, "line_end": 5}]
+
+
 def test_shell_entrypoint_ignores_cmd(tmp_path):
     root = _repo(tmp_path, Dockerfile='FROM node:20\nENTRYPOINT node server.js\nCMD ["--port", "1"]\n')
     assert _field(root)["value"]["argv"] == ["node", "server.js"]

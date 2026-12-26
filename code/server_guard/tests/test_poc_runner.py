@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from server_guard import poc_runner
-from server_guard.poc_fields import FIELD_NAMES
+from server_guard.poc_fields import FIELD_NAMES, field
 
 
 class FakeChat:
@@ -353,3 +353,91 @@ def test_arm1_rejects_a_key_shaped_value_from_the_model(tmp_path):
     assert poc_runner._valid_value("build_tool", "pip") and not poc_runner._valid_value("build_tool", token)
     assert not poc_runner._valid_value("env_names", [token]) and poc_runner._valid_value("env_names", ["API_TOKEN"])
     assert base["case_id"] == "01"
+
+
+# ---- ① 스택 분석 함수를 끼우는 자리 ----
+def _stack(**items):
+    base = {"is_server": field("confirmed", True, [{"path": "main.py", "line_start": 2, "line_end": 2}]),
+            "language": field("confirmed", "python", [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]),
+            "version": field("confirmed", "3.12", [{"path": "Dockerfile", "line_start": 1, "line_end": 1}]),
+            "framework": field("confirmed", "fastapi", [{"path": "requirements.txt", "line_start": 1, "line_end": 1}])}
+
+    def inspect_stack(_root):
+        return {"fields": {**base, **items}, "errors": []}
+    return inspect_stack
+
+
+def test_arm0_takes_the_four_stack_fields_from_the_injected_function(tmp_path, monkeypatch):
+    def not_called(_root):
+        raise AssertionError("the built-in rules must not run when a stack function is given")
+
+    monkeypatch.setattr(poc_runner, "analyze_rules", not_called)
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=_stack())
+    assert tuple(record["fields"]) == FIELD_NAMES and record["run_status"] == "success"
+    assert {name: record["fields"][name]["value"] for name in poc_runner.STACK_FIELDS} == {
+        "is_server": True, "language": "python", "version": "3.12", "framework": "fastapi"}
+    assert record["fields"]["version"]["evidence"] == [{"path": "Dockerfile", "line_start": 1, "line_end": 1}]
+
+
+def test_arm0_without_a_stack_function_keeps_the_built_in_rules(tmp_path):
+    fields = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000")["fields"]
+    assert (fields["language"]["value"], fields["version"]["reason"]) == ("python", "not_implemented")
+
+
+@pytest.mark.parametrize("name,item", [
+    ("is_server", field("confirmed", False, [{"path": "main.py", "line_start": 1, "line_end": 1}])),
+    ("is_server", field("candidate", candidates=[{"value": True, "evidence": []}, {"value": False, "evidence": []}], reason="mixed_runtimes")),
+    ("version", field("confirmed", "20.11.1")), ("version", field("confirmed", "17")), ("version", field("confirmed", "21-ea")),
+    ("version", field("confirmed", ">=3.11,<3.13")), ("version", field("confirmed", "^20 || ^22")), ("version", field("confirmed", "lts/iron")),
+    ("version", field("confirmed", "~=3.12")), ("version", field("confirmed", "~20.11.0")), ("version", field("confirmed", "!=3.9.*,>=3.8")),
+    ("version", field("confirmed", "lts/*")), ("version", field("confirmed", "3" * 32)),
+    ("version", field("candidate", candidates=[{"value": "3.11", "evidence": []}, {"value": "3.12", "evidence": []}], reason="conflicting_evidence")),
+    ("language", field("candidate", candidates=[{"value": "javascript", "evidence": []}, {"value": "typescript", "evidence": []}],
+                       reason="tsconfig_present")),
+    ("framework", field("not_applicable", reason="no_framework")),
+])
+def test_arm0_keeps_every_ordinary_stack_value(tmp_path, name, item):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=_stack(**{name: item}))
+    assert record["fields"][name] == item and record["run_status"] == "success"
+
+
+_KEY_SHAPED = "AKIA" + "Q7" * 8                          # 키 형식만 흉내 낸 값(실제 키가 아니다)
+
+
+@pytest.mark.parametrize("name,value", [
+    ("is_server", "true"), ("is_server", 1), ("is_server", 0), ("is_server", "yes"), ("is_server", [True]),
+    ("version", 3.12), ("version", 3), ("version", True), ("version", ""), ("version", " "), ("version", "3.12\nextra"),
+    ("version", "/usr/local/bin/python3.12"), ("version", "~/.pyenv/versions/3.12"), ("version", "C:\\Python312"),
+    ("version", "3" * 33), ("version", "3.12/"), ("version", "a//b"), ("version", "~/3.12"), ("version", "..\\3.12"),
+    ("version", "3.12 "), ("version", _KEY_SHAPED), ("version", "3.12; rm -rf x"), ("version", "$(cat x)"), ("version", ["3.12"]),
+    ("language", True), ("language", "java script"), ("language", _KEY_SHAPED), ("framework", "/opt/framework"), ("framework", 5),
+])
+@pytest.mark.parametrize("as_candidate", [False, True])
+def test_arm0_drops_a_stack_value_of_the_wrong_shape(tmp_path, name, value, as_candidate):
+    item = field("candidate", candidates=[{"value": value, "evidence": []}], reason="x") if as_candidate else field("confirmed", value)
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=_stack(**{name: item}))
+    assert (record["fields"][name]["status"], record["fields"][name]["reason"]) == ("unknown", "stack_analysis_failed")
+    assert {"code": "stack_analysis_failed", "path": None} in record["errors"] and record["run_status"] == "partial_failure"
+    assert _KEY_SHAPED not in json.dumps(record)
+    untouched = [other for other in poc_runner.STACK_FIELDS if other != name]
+    assert all(record["fields"][other]["status"] == "confirmed" for other in untouched)
+
+
+def test_arm0_keeps_the_other_analyses_when_the_stack_function_fails(tmp_path):
+    def boom(_root):
+        raise ValueError("opened /private/x")
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=boom)
+    assert all(record["fields"][name]["reason"] == "stack_analysis_failed" for name in poc_runner.STACK_FIELDS)
+    assert record["run_status"] == "partial_failure" and "/private/x" not in json.dumps(record)
+    assert tuple(record["fields"]) == FIELD_NAMES and record["fields"]["env_names"]["reason"] == "not_implemented"
+
+
+def test_arm0_does_not_add_its_own_rules_on_top_of_the_injected_stack(tmp_path):
+    """런타임이 섞인 저장소를 낮추는 규칙과 `tsconfig.json` 후보 규칙은 끼운 함수의 몫이다. 실행기가 그 결과를 다시 고치지 않는다."""
+    root = _case(tmp_path)
+    (root / "package.json").write_text("{}\n", encoding="utf-8")
+    (root / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    assert poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]["language"]["status"] == "candidate"
+    record = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_stack=_stack())
+    assert (record["fields"]["language"]["status"], record["fields"]["language"]["value"]) == ("confirmed", "python")
