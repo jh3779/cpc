@@ -76,7 +76,7 @@ def test_snooze_authorization_persistence_and_boundary(world, store):
                 is_approver=lambda account: account == "alice")
     assert s.snooze(button, USER, interaction(clock, -3000), **auth) == "stale"
     assert s.snooze(button, USER, interaction(clock), **{**auth, "account_of": lambda _: None}) == "unlinked"
-    assert s.snooze(button, USER, interaction(clock), **{**auth, "owner_of": lambda _: ("alice", 3)}) == "assignment_changed"
+    assert s.snooze(button, USER, interaction(clock), **{**auth, "owner_of": lambda _: ("alice", 3)}) == "creator_changed"
     assert s.snooze(button, USER, interaction(clock), **{**auth, "is_approver": lambda _: False}) == "not_approver"
 
     def approver_lookup_down(_):
@@ -168,9 +168,9 @@ def test_watch_delivery_uses_existing_dedup_and_stops_after_takeover(store, tmp_
                                     lease=timedelta(seconds=5), confirmation_delay=timedelta(seconds=2),
                                     retry_delay=timedelta(seconds=1))
     notice = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
-    destination = Destination("700000000000000021", USER, True)
+    destination = Destination("700000000000000021")
     lease = s.acquire("a", discord_connected=True)
-    args = dict(assignment=1, dashboard_url="https://example.invalid/resource")
+    args = dict(creator_seq=1, dashboard_url="https://example.invalid/resource")
     first = deliver_watch_notice(s, lease, notice, delivery, destination, **args)
     assert first.state == DeliveryState.DELIVERED
     assert deliver_watch_notice(s, lease, notice, delivery, destination, **args) == first
@@ -187,3 +187,63 @@ def test_snooze_buttons_are_not_issued_before_http_receive(tmp_path):
     assert store.buttons_enabled is False
     with pytest.raises(ValueError, match="not enabled"):
         store.issue_snooze("r", "alice", 1, 1, datetime(2026, 12, 22, tzinfo=timezone.utc))
+
+
+def test_watch_notice_mentions_the_creator_only_when_the_ledger_names_one(store, tmp_path):
+    """F-6: 연결 원장에서 읽은 만든 사람만 부르고, 읽지 못하면 멘션 없이 올린다(D-120 ③·Discord 봇 설계 4-4절)."""
+    import sqlite3
+
+    from server_guard.discord_account_link import LinkStore
+    from server_guard.discord_notifications import DeliveryStore, Destination, NotificationDelivery
+    from server_guard.discord_watchdog import WatchNotice, deliver_watch_notice
+    s, clock = store
+    creator = "700000000000000033"
+    links = LinkStore(tmp_path / "links.db", login_enabled=True, now=clock, can_view_team=lambda _: True,
+                      emergency_open=lambda _: False, verify_notice=lambda _: True)
+    with sqlite3.connect(links.database) as db:
+        db.execute("INSERT INTO account_links VALUES (?,?,?)", (creator, 7, 1))
+    lease = s.acquire("a", discord_connected=True)
+    notice = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
+    destination = Destination("700000000000000021")
+
+    def posted(account, name):
+        class Transport:
+            post_timeout = timedelta(seconds=1)
+
+            def __init__(self):
+                self.posts = []
+
+            def request(self, method, path, *, body=None, query=None):
+                self.posts.append(body)
+                return 201, {"id": "700000000000000022"}
+
+        transport = Transport()
+        delivery = NotificationDelivery(DeliveryStore(tmp_path / f"{name}.db"), transport, lambda *_: None,
+                                        lambda _: True, clock, lease=timedelta(seconds=5),
+                                        confirmation_delay=timedelta(seconds=2), retry_delay=timedelta(seconds=1))
+        deliver_watch_notice(s, lease, notice, delivery, destination, creator_seq=1,
+                             dashboard_url="https://example.invalid/resource",
+                             creator_discord_id=links.creator_discord_id(account))
+        assert len(transport.posts) == 1
+        return transport.posts[0]
+
+    named = posted("7", "named")
+    assert named["allowed_mentions"] == {"parse": [], "users": [creator]}
+    assert named["content"].startswith(f"<@{creator}> ")
+    for account, name in (("8", "unlinked"), ("not-a-number", "malformed")):
+        body = posted(account, name)
+        assert body["allowed_mentions"] == {"parse": []}
+        assert "<@" not in body["content"]
+
+
+def test_watch_notice_is_never_sent_by_dm(store, tmp_path):
+    """방치·확인 못 함 알림은 팀 채널로만 보낸다(설계 6-2절). DM 목적지는 전송 전에 거부한다."""
+    from server_guard.discord_notifications import Destination
+    from server_guard.discord_watchdog import WatchNotice, deliver_watch_notice
+    s, clock = store
+    lease = s.acquire("a", discord_connected=True)
+    notice = WatchNotice("instance:x", "idle_candidate", clock().date(), 4)
+    destination = Destination("700000000000000021", USER, True)
+    with pytest.raises(ValueError, match="team channel"):
+        deliver_watch_notice(s, lease, notice, None, destination, creator_seq=1,
+                             dashboard_url="https://example.invalid/resource")

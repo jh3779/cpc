@@ -25,6 +25,7 @@ from .backup import BackupVerifier
 from .detectors import LEFTOVER_LOG_GROUP, ORPHAN_SNAPSHOT, find_leftovers
 from .ops_status import OpsReport, external as _x, render_ops_section_html
 from .pipeline import EXPIRED_REASON, RETENTION_REASON, Pipeline, ScriptedChannel, StepResult
+from .port import NotFound
 from .safety_nets import GOING_AWAY, PROTECTED_DELETION, PROTECTED_STOP, PROTECTED_TERMINATION, PROTECTION_UNKNOWN
 
 KIND_KO = {"instance": "서버", "volume": "볼륨", "log_group": "로그 그룹", "role": "역할", "function": "함수",
@@ -69,7 +70,7 @@ OUR_CODES: frozenset[str] = frozenset({
     PROTECTION_UNKNOWN,
     *(f"{label}:{action}" for label in LABEL_KO for action in ACTION_KO), *ACTION_KO, *OUTCOME_KO,
     # 화면이 정하는 상태 글자
-    "삭제됨", "존재", "해당 없음", "-",
+    "삭제됨", "조회 불가", "존재", "해당 없음", "-",
 })
 
 
@@ -228,11 +229,13 @@ def _tags_html(tags: tuple[tuple[str, str], ...]) -> str:
     return " ".join(f'<span class="tag"><code>{_x(k)}</code>=<code>{_x(_short(v, 300))}</code></span>' for k, v in tags)
 
 
-def _final_state(pl: Pipeline, rid: str) -> str:
+def _final_state(pl: Pipeline, rid: str, kind: str) -> str:
     try:
-        r = pl.cloud.get(rid)
-    except Exception:
+        r = pl.cloud.get(rid, kind)                      # 종류마다 번호가 따로인 클라우드(NCP)가 있다
+    except NotFound:
         return "삭제됨"
+    except Exception:
+        return "조회 불가"                                    # 읽지 못한 것은 없어진 것이 아니다
     return str(getattr(r, "state", "존재"))
 
 
@@ -260,21 +263,24 @@ def _resource_cards(pl: Pipeline, before: WorldSnapshot, notes: dict[str, str]) 
         cards.append(
             f'<article class="card" id="r-{n}"><h3><code>{_x(v.id)}</code> <span class="kind">{_ko(KIND_KO, v.kind)}</span></h3>'
             f'{note}<p class="tags">{_tags_html(v.tags)}</p>'
-            f'<dl class="meta"><dt>상태</dt><dd>{_v(v.state)} → {_v(_final_state(pl, v.id))}</dd><dt>생성 후</dt><dd>{v.age_days}일</dd>{extra}{desc}</dl>'
+            f'<dl class="meta"><dt>상태</dt><dd>{_v(v.state)} → {_v(_final_state(pl, v.id, v.kind))}</dd><dt>생성 후</dt><dd>{v.age_days}일</dd>{extra}{desc}</dl>'
             f'{"".join(blocks)}</article>')
     return '<div class="cards">' + "".join(cards) + "</div>"
 
 
 def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
     vols: list[str] = []
+    unread = 0
     for v in before.resources:
         if v.kind == "volume":
             vols.append(v.id)
         elif v.kind == "instance":
             try:
-                vols += list(getattr(pl.cloud.get(v.id), "volume_ids", []))
-            except Exception:
+                vols += list(getattr(pl.cloud.get(v.id, "instance"), "volume_ids", []))
+            except NotFound:
                 pass
+            except Exception:
+                unread += 1
     rows = []
     for vid in dict.fromkeys(vols):
         try:
@@ -295,10 +301,11 @@ def _backup_rows(pl: Pipeline, before: WorldSnapshot) -> str:
             detail = (f"스냅샷 {_x(st.snapshot_id)} · {_hours(st.age)} 전 · {_ko(LEVEL_KO, st.check.level)}{stale}"
                       + (f" · 사유 {_v(st.check.reason)}" if st.check.reason else ""))
         rows.append(f"<tr><td><code>{_x(vid)}</code></td><td>{_badge(state, cls, external=state_ext)}</td><td>{detail}</td>"
-                    f"<td>{_v(_final_state(pl, vid))}</td></tr>")
+                    f"<td>{_v(_final_state(pl, vid, 'volume'))}</td></tr>")
+    note = f'<p class="muted">연결된 볼륨을 조회하지 못한 서버 {unread}대 — 아래 목록에서 빠졌을 수 있습니다.</p>' if unread else ""
     if not rows:
-        return '<p class="muted">볼륨이 없습니다.</p>'
-    return ('<div class="scroll"><table><thead><tr><th>볼륨</th><th>복원 검사</th><th>스냅샷·나이</th><th>볼륨 현재 상태</th></tr></thead><tbody>'
+        return note or '<p class="muted">볼륨이 없습니다.</p>'
+    return (note + '<div class="scroll"><table><thead><tr><th>볼륨</th><th>복원 검사</th><th>스냅샷·나이</th><th>볼륨 현재 상태</th></tr></thead><tbody>'
             + "".join(rows) + "</tbody></table></div>")
 
 
@@ -468,7 +475,9 @@ def render_dashboard(pl: Pipeline, before: WorldSnapshot, *, title: str = "serve
 def run_demo_flow() -> tuple[Pipeline, WorldSnapshot, dict[str, str]]:
     """demo.py의 시연 세계를 코드로 돌려(ScriptedChannel) 끝난 Pipeline과 실행 전 스냅샷을 돌려준다."""
     from .demo import build_world, script_for
+    from .shared_claims import entry_claims, guard_entry
     clock, _fake, cloud, names = build_world()
+    cloud = guard_entry(cloud, entry_claims(), "engine/demo")
     ids = {v[0]: k for k, v in names.items() if k != "_ids"}
     cloud.inject("delete", "drop_response", resource_id=ids["⑧"])
     before = snapshot_world(cloud, clock.now())

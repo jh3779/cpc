@@ -460,3 +460,247 @@ def test_concurrent_reconciliation_allows_only_one_new_create(monkeypatch):
         results = list(pool.map(attempt, ["next-a", "next-b"]))
     assert sorted(results) == ["700", "previous_create_unknown"]
     assert len(fake.creates) == 1
+
+
+@pytest.mark.parametrize("result", ["timeout", "success", "lost"])
+def test_persistent_snapshot_claim_survives_a_new_adapter(tmp_path, result):
+    from server_guard.snapshot_journal import SnapshotJournal
+    path = tmp_path / "journal"
+    _, fake = vol_world()
+
+    def reopen(run):
+        journal = SnapshotJournal(path, run=run, plan="p")
+        return SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK, snapshot_journal=journal)
+
+    op = "createBlockStorageSnapshotInstance"
+    cloud = reopen("one")
+    proof = {"cleanup-request-id": "r"}
+    if result == "success":
+        assert cloud.create_snapshot("6", proof) == "700"
+    else:
+        if result == "timeout":
+            fake.fail[op] = (408, {})
+        else:
+            fake.reply = {}
+        with pytest.raises(CloudTimeout):
+            cloud.create_snapshot("6", proof)
+        fake.fail.clear()
+        fake.reply = None
+        with pytest.raises(CloudTimeout):
+            reopen("other").create_snapshot("6", {"cleanup-request-id": "another"})
+    with pytest.raises(CloudTimeout):
+        reopen("one").create_snapshot("6", proof)
+    assert sum(o == op for o, _ in fake.mutations) == 1
+
+
+def test_foreign_run_cannot_release_a_snapshot_claim(tmp_path):
+    from server_guard.snapshot_journal import SnapshotJournal
+    first = SnapshotJournal(tmp_path / "log", run="one", plan="a")
+    first.reserve("v", "req")
+    second = SnapshotJournal(tmp_path / "log", run="two", plan="a")
+    with pytest.raises(CloudTimeout):
+        second.finish("v", "req", receipt="fake")
+    with pytest.raises(CloudTimeout):
+        second.reserve("v", "next")
+
+
+# ================================ 저널 경로: 거절 뒤 재시도 · 영수증 · 요청 ID ================================================
+# 불변 조건 — ① 한 볼륨의 미확정 선점은 하나다 ② 미확정이거나 접수된 요청 ID는 다시 보내지 않는다 ③ 선점은 잡은 실행·계획만 푼다
+# ④ 공급자가 명시적으로 거절한 요청은 아무것도 만들지 않았으므로, 같은 볼륨·같은 계획이 같은 요청 ID로 다시 선점할 수 있다(#455 리뷰).
+SNAPSHOT_OP = "createBlockStorageSnapshotInstance"
+REFUSED = (400, {"responseError": {"returnCode": "1100001"}})
+
+
+def journal_world(tmp_path):
+    """같은 저널 파일을 여는 어댑터를 필요한 만큼 새로 만든다(재시작한 프로세스를 흉내 낸다)."""
+    from server_guard.snapshot_journal import SnapshotJournal
+    path = tmp_path / "journal"
+    _, fake = vol_world()
+
+    def reopen(run="one", plan="p"):
+        return SimulatedCloud(config_from_env(ENV), transport=fake, clock=lambda: CLOCK,
+                              snapshot_journal=SnapshotJournal(path, run=run, plan=plan))
+    return reopen, fake, path
+
+
+def journal_rows(path) -> dict[str, tuple]:
+    """요청 ID → (볼륨, 실행, 계획, 상태, 영수증). 저널 파일에 남은 그대로 읽는다."""
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(path)) as db:
+        return {row[0]: row[1:] for row in db.execute("SELECT request, volume, run, plan, state, receipt FROM snapshot_calls")}
+
+
+def sent(fake) -> int:
+    return sum(op == SNAPSHOT_OP for op, _ in fake.mutations)
+
+
+@pytest.mark.parametrize("retry_run", ["one", "two"])        # 같은 실행의 재시도 · 재시작한 뒤의 새 실행
+def test_journal_refused_request_is_sent_again_with_the_same_request_id(tmp_path, retry_run):
+    reopen, fake, path = journal_world(tmp_path)
+    proof = {"cleanup-request-id": "r"}
+    fake.fail[SNAPSHOT_OP] = REFUSED
+    with pytest.raises(Rejected):
+        reopen("one").create_snapshot("6", proof)
+    assert journal_rows(path) == {"r": ("6", "one", "p", "rejected", None)}
+    fake.fail.clear()                                         # 거절 원인(권한 등)을 고친 뒤
+    assert reopen(retry_run).create_snapshot("6", proof) == "700"
+    assert journal_rows(path) == {"r": ("6", retry_run, "p", "accepted", "700")}
+    with pytest.raises(CloudTimeout):                         # 접수된 요청 ID는 다시 보내지 않는다
+        reopen(retry_run).create_snapshot("6", proof)
+    assert sent(fake) == 2 and len(fake.creates) == 1
+
+
+def test_journal_refusal_releases_the_volume_for_another_request(tmp_path):
+    reopen, fake, path = journal_world(tmp_path)
+    fake.fail[SNAPSHOT_OP] = REFUSED
+    with pytest.raises(Rejected):
+        reopen().create_snapshot("6", {"cleanup-request-id": "first"})
+    fake.fail.clear()
+    assert reopen("two").create_snapshot("6", {"cleanup-request-id": "next"}) == "700"   # 거절은 선점을 남기지 않는다
+    assert journal_rows(path) == {"first": ("6", "one", "p", "rejected", None), "next": ("6", "two", "p", "accepted", "700")}
+
+
+def test_journal_success_records_the_receipt_and_releases_the_volume(tmp_path):
+    reopen, fake, path = journal_world(tmp_path)
+    assert reopen().create_snapshot("6", {"cleanup-request-id": "first"}) == "700"
+    assert journal_rows(path) == {"first": ("6", "one", "p", "accepted", "700")}          # 영수증 = 공급자가 준 스냅샷 번호
+    assert reopen("two").create_snapshot("6", {"cleanup-request-id": "next"}) == "701"    # 접수가 확인되면 다음 요청을 막지 않는다
+    assert sent(fake) == 2
+
+
+def test_journal_refused_then_lost_retry_keeps_blocking(tmp_path):
+    reopen, fake, path = journal_world(tmp_path)
+    proof = {"cleanup-request-id": "r"}
+    fake.fail[SNAPSHOT_OP] = REFUSED
+    with pytest.raises(Rejected):
+        reopen().create_snapshot("6", proof)
+    fake.fail[SNAPSHOT_OP] = (408, {})                        # 다시 보낸 요청의 응답이 없다
+    with pytest.raises(CloudTimeout):
+        reopen().create_snapshot("6", proof)
+    fake.fail.clear()
+    for again in (proof, {"cleanup-request-id": "next"}):     # 다시 잡은 선점도 처음 잡은 선점과 똑같이 닫힌다
+        with pytest.raises(CloudTimeout):
+            reopen("two").create_snapshot("6", again)
+    assert journal_rows(path) == {"r": ("6", "one", "p", "unconfirmed", None)} and sent(fake) == 2
+
+
+@pytest.mark.parametrize("tags", [None, {}, {"env": "test"}])
+def test_journal_path_refuses_a_snapshot_without_a_request_id_before_sending(tmp_path, tags):
+    reopen, fake, path = journal_world(tmp_path)
+    with pytest.raises(CloudTimeout, match="snapshot_request_required"):
+        reopen().create_snapshot("6", tags)
+    assert sent(fake) == 0 and journal_rows(path) == {}        # 대조할 요청 ID 없이는 보내지도, 선점하지도 않는다
+
+
+@pytest.mark.parametrize("request_id", [None, "", "  ", 7, b"r"])
+def test_journal_reserve_requires_a_text_request_id(tmp_path, request_id):
+    from server_guard.snapshot_journal import SnapshotJournal
+    journal = SnapshotJournal(tmp_path / "log", run="one", plan="a")
+    with pytest.raises(CloudTimeout, match="snapshot_request_required"):
+        journal.reserve("v", request_id)
+    assert journal_rows(tmp_path / "log") == {}
+
+
+@pytest.mark.parametrize("other", ["volume", "plan"])
+def test_refused_request_is_not_reclaimed_for_another_volume_or_plan(tmp_path, other):
+    from server_guard.snapshot_journal import SnapshotJournal
+    path = tmp_path / "log"
+    first = SnapshotJournal(path, run="one", plan="a")
+    first.reserve("v", "req")
+    first.finish("v", "req")
+    claimant = SnapshotJournal(path, run="one", plan="b" if other == "plan" else "a")
+    with pytest.raises(CloudTimeout):
+        claimant.reserve("w" if other == "volume" else "v", "req")
+    assert journal_rows(path) == {"req": ("v", "one", "a", "rejected", None)}             # 거절 기록을 다른 묶음으로 바꾸지 않는다
+
+
+def test_reclaiming_a_refused_request_moves_the_claim_to_the_new_run(tmp_path):
+    from server_guard.snapshot_journal import SnapshotJournal
+    path = tmp_path / "log"
+    first = SnapshotJournal(path, run="one", plan="a")
+    first.reserve("v", "req")
+    first.finish("v", "req")
+    second = SnapshotJournal(path, run="two", plan="a")
+    second.reserve("v", "req")
+    assert journal_rows(path) == {"req": ("v", "two", "a", "unconfirmed", None)}
+    with pytest.raises(CloudTimeout, match="snapshot_binding_changed"):                   # 앞선 실행은 새 선점을 풀지 못한다
+        first.finish("v", "req", receipt="fake")
+    with pytest.raises(CloudTimeout):                                                     # 다시 잡은 동안 그 볼륨은 닫혀 있다
+        first.reserve("v", "next")
+    second.finish("v", "req", receipt="700")
+    assert journal_rows(path) == {"req": ("v", "two", "a", "accepted", "700")}
+
+
+@pytest.mark.parametrize("state", ["unconfirmed", "accepted"])
+def test_unconfirmed_or_accepted_request_is_never_reclaimed(tmp_path, state):
+    from server_guard.snapshot_journal import SnapshotJournal
+    path = tmp_path / "log"
+    journal = SnapshotJournal(path, run="one", plan="a")
+    journal.reserve("v", "req")
+    if state == "accepted":
+        journal.finish("v", "req", receipt="700")
+    before = journal_rows(path)
+    for claimant in (journal, SnapshotJournal(path, run="two", plan="a")):
+        with pytest.raises(CloudTimeout):
+            claimant.reserve("v", "req")
+    assert journal_rows(path) == before == {"req": ("v", "one", "a", state, "700" if state == "accepted" else None)}
+
+
+def test_refused_request_is_not_reclaimed_while_another_request_holds_the_volume(tmp_path):
+    from server_guard.snapshot_journal import SnapshotJournal
+    path = tmp_path / "log"
+    journal = SnapshotJournal(path, run="one", plan="a")
+    journal.reserve("v", "refused")
+    journal.finish("v", "refused")
+    journal.reserve("v", "holder")                                                        # 결과를 모르는 다른 요청이 볼륨을 잡고 있다
+    with pytest.raises(CloudTimeout, match="previous_create_unknown"):
+        journal.reserve("v", "refused")
+    assert journal_rows(path) == {"refused": ("v", "one", "a", "rejected", None), "holder": ("v", "one", "a", "unconfirmed", None)}
+    journal.finish("v", "holder", receipt="700")
+    journal.reserve("v", "refused")                                                       # 앞 요청의 결과가 확인된 뒤에는 다시 잡을 수 있다
+    assert journal_rows(path)["refused"] == ("v", "one", "a", "unconfirmed", None)
+
+
+def test_concurrent_reclaims_of_one_refused_request_leave_a_single_claim(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from server_guard.snapshot_journal import SnapshotJournal
+    path = tmp_path / "log"
+    first = SnapshotJournal(path, run="zero", plan="a")
+    first.reserve("v", "req")
+    first.finish("v", "req")
+    runs = ["one", "two", "three", "four"]
+    journals = {run: SnapshotJournal(path, run=run, plan="a") for run in runs}
+    barrier = Barrier(len(runs), timeout=5)
+
+    def attempt(run):
+        barrier.wait()
+        try:
+            journals[run].reserve("v", "req")
+            return run
+        except CloudTimeout as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(max_workers=len(runs)) as pool:
+        results = list(pool.map(attempt, runs))
+    winners = [r for r in results if r in runs]
+    assert len(winners) == 1 and results.count("previous_create_unknown") == len(runs) - 1
+    assert journal_rows(path) == {"req": ("v", winners[0], "a", "unconfirmed", None)}
+
+
+def test_journal_path_does_not_release_a_lost_request_even_with_unique_evidence(tmp_path):
+    """저널 경로에는 목록 대조로 미확정 요청을 푸는 길이 없다(기본 메모리 경로와 다르다 — `test_executor_reconciles_a_late_snapshot_after_408_without_resending`).
+    응답이 없던 요청은 그 스냅샷이 하나로 보여도 다음 요청을 계속 막는다. 알려진 한계 목록 3절과 NCP 실행 시험 기록의 대역 시험 보충에 적은 동작이다."""
+    reopen, fake, path = journal_world(tmp_path)
+    fake.fail[SNAPSHOT_OP] = (408, {})
+    with pytest.raises(CloudTimeout):
+        reopen().create_snapshot("6", {"cleanup-request-id": "first"})
+    fake.fail.clear()
+    row = snapshot(699, volume=6)
+    row["blockStorageSnapshotDescription"] = json.dumps({"cpc-proof": 1, "tags": {"cleanup-request-id": "first"}})
+    fake.snaps["699"] = row                                                               # 그 요청의 스냅샷이 정확히 하나 보인다
+    with pytest.raises(CloudTimeout, match="previous_create_unknown"):
+        reopen("two").create_snapshot("6", {"cleanup-request-id": "next"})
+    assert journal_rows(path) == {"first": ("6", "one", "p", "unconfirmed", None)} and sent(fake) == 1

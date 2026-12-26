@@ -208,6 +208,49 @@ def test_the_pipeline_neither_backs_up_nor_asks_when_no_rule_would_keep_the_volu
     assert w.fake.list_snapshots(vid) == [] and [e for e in audit.entries if e["event"] == "owner_asked"] == []
 
 
+@pytest.mark.parametrize("period", [
+    {}, {"retention_days": 0}, {"retention_days": -1}, {"retention_days": True},
+    {"retention_days": "7"}, {"retention_days": 2.5}, {"retention_days": 7, "unit": None},
+    {"retention_days": 7, "unit": "HOURS"},
+])
+def test_unverified_retention_stops_before_backup_and_approval(monkeypatch, period):
+    w = World()
+    vid = w.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
+    rule = dict(resource_type="EBS_VOLUME", status="available", tags=[], exclude_tags=[], unit="DAYS")
+    monkeypatch.setattr(w.fake, "recycle_bin_rules", lambda: [rule | period])
+    audit = AuditLog(w.clock.now)
+    result, = pipeline(w, vid, "volume", audit).run()
+    assert (result.outcome, result.code) == ("HELD", "recycle_bin_unknown")
+    assert not w.fake.list_snapshots(vid) and not w.cloud.calls.get("delete")
+    assert not any(e["event"] == "owner_asked" for e in audit.entries)
+    assert not audit.verify()
+
+
+def test_bad_retention_after_approval_does_not_consume_the_approval(monkeypatch):
+    w = World()
+    vid = lone_volume(w)
+    approval = w.approval(vid)
+    valid, = w.fake.recycle_bin_rules()
+    monkeypatch.setattr(w.fake, "recycle_bin_rules", lambda: [dict(valid, retention_days=None)])
+    audit = AuditLog(w.clock.now)
+    out = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, audit=audit,
+                         **w.gate(approval, vid, "delete"))
+    assert (out.status, out.decision.code) == ("HELD", "recycle_bin_unknown")
+    assert not w.cloud.calls.get("delete") and not w.ledger.spent and not audit.verify()
+
+
+def test_only_a_valid_matching_rule_can_supply_retention_days(monkeypatch):
+    from server_guard.safety_nets import recycle_bin_coverage
+
+    w = World()
+    vid = lone_volume(w)
+    valid, = w.fake.recycle_bin_rules()
+    rules = [dict(valid, retention_days=99, unit="HOURS"), dict(valid, retention_days="30"), valid]
+    monkeypatch.setattr(w.fake, "recycle_bin_rules", lambda: rules)
+    assert recycle_bin_coverage(w.cloud, [w.cloud.get(vid)]) == ("covered", 7)
+    assert judge(w, w.approval(vid), vid) == (Verdict.ALLOW, "ok")
+
+
 def test_the_pipeline_deletes_a_volume_when_a_rule_keeps_it():
     w = World()
     vid = w.fake.add_volume(tags=EXPIRED, data_manifest=MANIFEST)
@@ -548,3 +591,24 @@ def test_the_mcp_flow_follows_the_profile():
     rec = s.requests[asked["request_id"]]
     rec.status, rec.approver = "approved", "owner"
     assert _tool_execute_delete(s, vid, asked["request_id"])["outcome"] == "EXECUTED"
+
+
+@pytest.mark.parametrize("state,owner", [("in-use", "server"), ("in-use", None), ("available", "server"), ("creating", None)])
+def test_direct_volume_delete_requires_explicitly_available_and_detached(monkeypatch, state, owner):
+    from dataclasses import replace
+
+    w = World()
+    vid = lone_volume(w)
+    approval = w.approval(vid)
+    get = w.cloud.get
+
+    def current(rid, *args, **kwargs):
+        item = get(rid, *args, **kwargs)
+        return replace(item, state=state, attached_to=owner) if rid == vid else item
+
+    monkeypatch.setattr(w.cloud, "get", current)
+    log = AuditLog(w.clock.now)
+    result = execute_delete(cloud=w.cloud, ledger=w.ledger, intents=w.intents, audit=log,
+                            **w.gate(approval, vid, "delete"))
+    assert (result.status, result.decision.code) == ("HELD", "volume_not_available")
+    assert w.cloud.calls.get("delete", 0) == 0 and not w.ledger.spent and not log.verify()

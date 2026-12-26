@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from .discord_notifications import rename_legacy_column
 from .discord_responses import LinkedAccount
 
 if TYPE_CHECKING:
@@ -65,10 +66,11 @@ class WatchStore:
                 );
                 CREATE TABLE IF NOT EXISTS idle_button (
                     button TEXT PRIMARY KEY, resource TEXT NOT NULL, account TEXT NOT NULL,
-                    assignment INTEGER NOT NULL, link_version INTEGER NOT NULL,
+                    creator_seq INTEGER NOT NULL, link_version INTEGER NOT NULL,
                     expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0
                 );
             """)
+            rename_legacy_column(db, "idle_button", "assignment", "creator_seq")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=5)
@@ -80,16 +82,16 @@ class WatchStore:
             row = db.execute("SELECT until_at FROM idle_snooze WHERE resource=?", (resource,)).fetchone()
             return bool(row and self.now().timestamp() < row[0])
 
-    def issue_snooze(self, resource: str, account: str, assignment: int,
+    def issue_snooze(self, resource: str, account: str, creator_seq: int,
                      link_version: int, expires: datetime) -> str:
         if not self.buttons_enabled:
             raise ValueError("buttons are not enabled before the HTTP-receive transition")
-        if not resource or not account or assignment < 1 or link_version < 1 or expires <= self.now():
+        if not resource or not account or creator_seq < 1 or link_version < 1 or expires <= self.now():
             raise ValueError("invalid idle button")
         button = "cpc:idle:" + secrets.token_urlsafe(16)
         with closing(self._connect()) as db, db:
-            db.execute("INSERT INTO idle_button(button,resource,account,assignment,link_version,expires) VALUES (?,?,?,?,?,?)",
-                       (button, resource, account, assignment, link_version, expires.timestamp()))
+            db.execute("INSERT INTO idle_button(button,resource,account,creator_seq,link_version,expires) VALUES (?,?,?,?,?,?)",
+                       (button, resource, account, creator_seq, link_version, expires.timestamp()))
         return button
 
     def snooze(self, button: str, discord_id: str, interaction_id: str, *,
@@ -111,8 +113,8 @@ class WatchStore:
                 link, owner = account_of(discord_id), owner_of(b["resource"])
                 if not link or link.account != b["account"] or link.version != b["link_version"]:
                     return "unlinked"
-                if owner != (b["account"], b["assignment"]):
-                    return "assignment_changed"
+                if owner != (b["account"], b["creator_seq"]):
+                    return "creator_changed"
                 if is_approver(b["account"]) is not True:   # 7일 재질문은 승인자만(설계 4절); 조회가 실패하면 거부한다
                     return "not_approver"
             except Exception:
@@ -227,22 +229,33 @@ def plan_watch_notices(report: OpsReport, store: WatchStore, *, idle_for: timede
 
 
 def deliver_watch_notice(store: WatchStore, lease: Lease, notice: WatchNotice, delivery,
-                         destination, *, assignment: int, dashboard_url: str):
-    """활성 임대를 확인하고 기존 전송 원장에 맡긴다. 실제 전송기는 호출 측이 주입한다."""
+                         destination, *, creator_seq: int, dashboard_url: str,
+                         creator_discord_id: str | None = None):
+    """활성 임대를 확인하고 기존 전송 원장에 맡긴다. 실제 전송기는 호출 측이 주입한다.
+
+    creator_discord_id는 `LinkStore.creator_discord_id(만든 사람 계정)`이 돌려준 값만 넘긴다.
+    None이면 멘션 없이 올린다(D-120 ③, Discord 봇 설계 4-4절). 값이 바뀌어도 알림 키(자원·종류·날·담당 번호·채널)는
+    그대로라 이미 올린 알림을 다시 올리지는 않는다.
+
+    방치·확인 못 함 알림은 팀 채널로만 보낸다(설계 6-2절). DM 목적지는 거부한다.
+    """
     import hashlib
     import json
     from .discord_notifications import ExpiryNotice
 
-    if notice.kind not in ("idle_candidate", "unchecked") or assignment < 1:
+    if notice.kind not in ("idle_candidate", "unchecked") or creator_seq < 1:
         raise ValueError("invalid watch notice")
+    if destination.is_dm:
+        raise ValueError("watch notice requires a team channel")
     if not store.active(lease) or (notice.has_snooze and store.snoozed(notice.resource)):
         return None
-    key = json.dumps([notice.resource, notice.kind, notice.day.isoformat(), assignment, destination.key],
+    key = json.dumps([notice.resource, notice.kind, notice.day.isoformat(), creator_seq, destination.key],
                      ensure_ascii=True, separators=(",", ":"))
     notice_id = "watch-" + hashlib.sha256(key.encode()).hexdigest()
     text = (f"마지막 활동 뒤 {notice.idle_days}일째 사용하지 않은 서버가 있습니다."
             if notice.has_snooze else "확인하지 못한 자원이 있습니다. 운영 화면에서 이유를 확인해 주세요.")
-    message = ExpiryNotice(notice_id, notice.resource, notice.kind, notice.day, assignment, text, dashboard_url)
+    message = ExpiryNotice(notice_id, notice.resource, notice.kind, notice.day, creator_seq, text, dashboard_url,
+                           creator_discord_id=creator_discord_id)
     return delivery.deliver(message, destination)
 
 
@@ -250,7 +263,7 @@ def prepare_snooze_button(store: WatchStore, notice: WatchNotice, *, expires: da
                           owner_of: Callable[[str], tuple[str, int] | None],
                           version_of: Callable[[str], int | None],
                           is_approver: Callable[[str], bool]) -> str | None:
-    """현재 담당·연결 버전을 확인하고, 그 사람이 승인자일 때만 방치 알림에 버튼을 발급한다."""
+    """현재 만든 사람·연결 버전을 확인하고, 그 사람이 승인자일 때만 방치 알림에 버튼을 발급한다."""
     if not store.buttons_enabled or not notice.has_snooze or store.snoozed(notice.resource):
         return None
     try:
