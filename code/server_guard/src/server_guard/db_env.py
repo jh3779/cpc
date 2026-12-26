@@ -41,11 +41,13 @@ from .analyzer_rules import (
 # `list_files`가 이미 빼는 `.git`·`node_modules`·가상환경 밖에 더 건너뛰는 폴더. #462 `entry_port`의 목록에 맞췄다.
 _SKIPPED_DIRS = frozenset({"target", "build", "dist", ".gradle", ".idea", "test", "tests"})
 _JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
-_JS_ENV = re.compile(r"""(?<![\w$])process\.env(?:\.([A-Za-z_]\w*)|\s*\[\s*(['"])([A-Za-z_]\w*)\2\s*\])""")
-_JS_ENV_DESTRUCTURE = re.compile(r"\{([^{}]*)\}\s*=\s*process\.env(?![\w.\[])")
-_JS_ENV_INDEX = re.compile(r"(?<![\w$])process\.env\s*\[")
-_JAVA_ENV_CALL = re.compile(r"(?<![\w$])System\.getenv\s*\((?!\s*\))")
-_JAVA_ENV = re.compile(r'''(?<![\w$])System\.getenv\s*\(\s*"([A-Za-z_]\w*)"\s*\)''')
+_JS_ENV = re.compile(r"""(?<![\w$])process\s*\.\s*env(?:\s*\.\s*([A-Za-z_]\w*)|\s*\[\s*(['"])([A-Za-z_]\w*)\2\s*\])""")
+_JS_ENV_DESTRUCTURE = re.compile(r"\{([^{}]*)\}\s*=\s*process\s*\.\s*env(?![\w$]|\s*[.\[])")
+_JS_ENV_INDEX = re.compile(r"(?<![\w$])process\s*\.\s*env\s*\[")
+_JS_ENV_HEAD = re.compile(r"process\s*\.\s*env")                    # 주석·문자열 안이 아닌지 가린 글에서 다시 본다
+_JAVA_ENV_CALL = re.compile(r"(?<![\w$])System\s*\.\s*getenv\s*\((?!\s*\))")
+_JAVA_ENV_HEAD = re.compile(r"System\s*\.\s*getenv")
+_JAVA_ENV = re.compile(r'''(?<![\w$])System\s*\.\s*getenv\s*\(\s*"([A-Za-z_]\w*)"\s*\)''')
 _SPRING_CONFIG = re.compile(r"^(?:application|bootstrap)(?:-[\w.-]+)?\.(?:properties|ya?ml)$")
 _SPRING_PLACEHOLDER = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[:}])")     # 점이 있는 이름은 다른 설정 키 참조라 뺀다
 
@@ -213,7 +215,7 @@ def _js_env(text: str) -> list[tuple[str | None, int]]:
         if not _JS_ENV.match(text, m.start()) and not _assigned_after_bracket(code, m.end()):
             out.append((None, _line_of(text, m.start())))
     for m in _JS_ENV.finditer(text):
-        if code.startswith("process.env", m.start()) and not re.match(r"\s*=(?!=)", text[m.end():]):
+        if _JS_ENV_HEAD.match(code, m.start()) and not re.match(r"\s*=(?!=)", text[m.end():]):
             out.append((m.group(1) or m.group(3), _line_of(text, m.start())))
     for m in _JS_ENV_DESTRUCTURE.finditer(code):
         offset = m.start(1)
@@ -239,7 +241,7 @@ def _java_env(text: str) -> list[tuple[str | None, int]]:
     code = mask_js_noncode(text)                                       # Java의 주석·문자열 표기는 JS와 같다
     out: list[tuple[str | None, int]] = []
     for m in _JAVA_ENV_CALL.finditer(text):
-        if code.startswith("System", m.start()):
+        if _JAVA_ENV_HEAD.match(code, m.start()):
             named = _JAVA_ENV.match(text, m.start())
             out.append((named.group(1) if named else None, _line_of(text, m.start())))
     return out

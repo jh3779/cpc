@@ -208,6 +208,8 @@ def test_a_line_that_cannot_be_found_is_not_made_up(tmp_path, monkeypatch):
     ("server.js", "const a = process.env.KNOWN;\nconst b = process.env [a];\n"),
     ("server.js", "const a = process.env.KNOWN;\nconst b = process.env\n  [a];\n"),
     ("Main.java", 'class Main { String a = System.getenv("KNOWN"); String b = System.getenv (a); }\n'),
+    ("server.js", "const a = process.env.KNOWN;\nconst b = process . env [a];\n"),
+    ("Main.java", 'class Main { String a = System.getenv("KNOWN"); String b = System . getenv (a); }\n'),
 ])
 def test_an_unreadable_name_keeps_the_list_open(tmp_path, name, source):
     field = _env(analyze_env_db(_project(tmp_path, {name: source})))
@@ -220,6 +222,21 @@ def test_spaces_before_the_bracket_or_paren_still_read_the_name(tmp_path):
                                "Main.java": 'class Main { String a = System.getenv ( "SPACED_JAVA" ); }\n'})
     field = _env(analyze_env_db(root))
     assert (field["status"], sorted(field["value"])) == ("confirmed", ["SPACED_JAVA", "SPACED_JS"])
+
+
+def test_spaces_around_the_dots_still_read_the_name(tmp_path):
+    root = _project(tmp_path, {
+        "server.js": 'const a = process . env . THIRD;\nconst b = process.env\n  .OTHER;\nconst { DESTR } = process . env;\n',
+        "Main.java": 'class Main { String a = System . getenv("JAVA_THIRD"); String b = System.getenv\n  ("JAVA_OTHER"); }\n'})
+    field = _env(analyze_env_db(root))
+    assert (field["status"], sorted(field["value"])) == (
+        "confirmed", ["DESTR", "JAVA_OTHER", "JAVA_THIRD", "OTHER", "THIRD"])
+
+
+def test_a_same_name_in_a_later_section_is_not_the_evidence(tmp_path):
+    root = _project(tmp_path, {"package.json": '{\n "dependencies": {\n  "pg": "^8"\n },\n'
+                                               ' "scripts": {\n  "pg": "psql",\n  "redis": "docker run redis"\n }\n}\n'})
+    assert _dbs(analyze_env_db(root)) == {"postgres": [{"path": "package.json", "line_start": 3, "line_end": 3}]}
 
 
 def test_names_that_only_end_like_process_env_or_system_are_not_read(tmp_path):
