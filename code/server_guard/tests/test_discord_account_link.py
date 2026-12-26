@@ -228,7 +228,7 @@ class FakeGitHub:
     def __init__(self):
         self.uid = 1
 
-    def exchange(self, code, redirect_uri):
+    def exchange(self, code, redirect_uri, *, code_verifier=None):
         return "fake-token"
 
     def user(self, token):
@@ -325,7 +325,7 @@ class FakeLinkGitHub:
         self.exchanges = 0
         self.fail = False
 
-    def exchange(self, code, redirect_uri):
+    def exchange(self, code, redirect_uri, *, code_verifier=None):
         from server_guard.web_auth import GitHubError
         self.exchanges += 1
         assert redirect_uri.endswith("/api/auth/callback/discord-link")
@@ -446,3 +446,52 @@ def test_link_oauth_user_lookup_failure_discards_claim(oauth, monkeypatch):
     assert rows(flow.store, "SELECT state_hash FROM link_attempts") == [(None,)]
     assert client.callback(code="x", state=state, cookie_state=state, session=session) == "invalid_state"
     assert rows(flow.store, "SELECT * FROM account_links") == []
+
+
+def test_creator_discord_id_is_read_from_the_ledger_not_from_the_caller(store):
+    """F-6: 만든 사람의 Discord ID는 원장에서 읽는다. 연결이 없거나 다른 계정이면 멘션할 사람이 없다."""
+    s, clock, _ = store
+    assert s.creator_discord_id("1") is None            # 연결 전
+    first(s, clock)                                      # 계정 1 ↔ A
+    assert s.creator_discord_id("1") == A
+    assert s.creator_discord_id("2") is None            # 다른 계정의 연결이 새어 나오지 않는다
+
+
+def test_creator_discord_id_is_none_when_two_accounts_could_be_called(store):
+    """한 계정에 Discord 계정이 둘이면 어느 쪽을 부를지 정해져 있지 않아 멘션 없이 올린다."""
+    s, clock, _ = store
+    first(s, clock)
+    a = s.start(1, "session", B, kind="add", old_id=A)
+    assert confirm(s, clock, a, B) == "waiting"
+    assert confirm(s, clock, a, A, "old") == "confirmed"
+    assert s.finish_reauth(s.begin_reauth(a.attempt_id, 1, "session"), "session", 1) == "linked"
+    assert sorted(r[0] for r in rows(s, "SELECT discord_id FROM account_links")) == [A, B]
+    assert s.creator_discord_id("1") is None
+
+
+def test_creator_discord_id_follows_a_replaced_link(store):
+    """연결을 바꾸면 옛 Discord ID는 더 부르지 않고 새 ID를 부른다."""
+    s, clock, _ = store
+    first(s, clock)
+    a = s.start(1, "session", B, kind="replace", old_id=A)
+    assert confirm(s, clock, a, B) == "waiting"
+    assert confirm(s, clock, a, A, "old") == "confirmed"
+    assert s.finish_reauth(s.begin_reauth(a.attempt_id, 1, "session"), "session", 1) == "linked"
+    assert s.creator_discord_id("1") == B
+
+
+@pytest.mark.parametrize("account", ["", "abc", "1.0", "-1", " 1", "1 ", "\uff11", "1; DROP TABLE account_links",
+                                     "9" * 40, None, 1])
+def test_creator_discord_id_rejects_malformed_accounts(store, account):
+    s, clock, _ = store
+    first(s, clock)
+    assert s.creator_discord_id(account) is None
+    assert s.creator_discord_id("1") == A                # 잘못된 입력이 원장을 건드리지 않았다
+
+
+def test_creator_discord_id_is_none_when_login_is_off(tmp_path):
+    s = LinkStore(tmp_path / "links.db", login_enabled=False, now=Clock(), can_view_team=lambda _: True,
+                  emergency_open=lambda _: False, verify_notice=lambda _: True)
+    with sqlite3.connect(s.database) as db:
+        db.execute("INSERT INTO account_links VALUES (?,?,?)", (A, 1, 1))
+    assert s.creator_discord_id("1") is None

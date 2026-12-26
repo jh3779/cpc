@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -33,6 +34,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
+from .web_limits import WebLimits
+from .web_privacy import AccessLogFilter, protect_response
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
 from .executor import RETENTION_DAYS, RETENTION_SUMMARY
@@ -136,7 +139,8 @@ def configure_natural_language(
         model=model,
     )
     budget: NaturalLanguageBudget | None = None
-    client: NaturalLanguageHTTPClient | None = None
+    client: Any = None
+    scoped = None
     if (
         config.enabled
         and isinstance(model, str) and model.strip()
@@ -145,10 +149,18 @@ def configure_natural_language(
         and (token_counter is None or callable(token_counter))
     ):
         budget = NaturalLanguageBudget(ledger_path, {model: model_budget})
-        client = NaturalLanguageHTTPClient(budget, token_counter)
-    app.state.natural_language_service = NaturalLanguageService(
-        config, budget, client, auth_enabled=AUTH.enabled,
-    )
+        if os.environ.get("SERVER_GUARD_SCOPED_BUDGET_DIR", "").strip():   # 전체·기관·사용자 범위 예산(`budget_wiring`)
+            from .budget_wiring import client_for
+
+            scoped, client = client_for(budget, token_counter, models={model: model_budget})
+        else:
+            client = NaturalLanguageHTTPClient(budget, token_counter)
+    service: Any = NaturalLanguageService(config, budget, client, auth_enabled=AUTH.enabled)
+    if scoped is not None:
+        from .budget_wiring import ScopedService
+
+        service = ScopedService(scoped, service)
+    app.state.natural_language_service = service
 
 
 @app.exception_handler(RequestValidationError)
@@ -165,10 +177,17 @@ app.add_middleware(
 )
 
 
+logging.getLogger("uvicorn.access").addFilter(AccessLogFilter())
+_limit_policy = os.environ.get("SERVER_GUARD_WEB_LIMITS")
+WEB_LIMITS = WebLimits(json.loads(_limit_policy)) if _limit_policy else None
+
+
 def _allowed() -> tuple[set[str], set[str]]:
-    """받는 Host 이름과 POST Origin. 로그인을 켠 서버는 설정한 공개 주소(SERVER_GUARD_WEB_PUBLIC_URL) 하나를 더 받는다 — 그 밖의 주소는 여전히 거부."""
+    """받는 Host 이름과 POST Origin. 공개 HTTPS에서는 설정한 주소만 받는다. 로컬 HTTP에서만 개발 주소도 허용한다."""
     hosts, origins = set(ALLOWED_HOST_NAMES), set(ALLOWED_ORIGINS)
     if AUTH.enabled:
+        if AUTH.public_origin.startswith("https://"):
+            return {AUTH.public_host}, {AUTH.public_origin}
         hosts.add(AUTH.public_host)
         origins.add(AUTH.public_origin)
     return hosts, origins
@@ -183,7 +202,9 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
     POST까지 허용하면 Origin을 안 보내는 비-브라우저 요청으로 가장한 공격을 막지 못한다 — POST는
     Origin이 있고 허용 목록에 있을 때만 통과시킨다(curl 등 수동 호출은 `-H "Origin: ..."`로 맞춘다)."""
     hosts, origins = _allowed()
-    hostname = request.headers.get("host", "").split(":")[0]
+    hostname = request.headers.get("host", "").lower().split(":")[0]
+    if AUTH.enabled and AUTH.public_origin.startswith("https://") and request.headers.get("host", "").lower() != AUTH.public_origin.split("://")[1]:
+        return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
     if hostname not in hosts:
         return JSONResponse({"detail": "허용하지 않는 Host입니다."}, status_code=403)
     if request.method == "POST" and request.headers.get("origin") not in origins:
@@ -201,6 +222,23 @@ async def _reject_disallowed_host_and_origin(request: Request, call_next):
     return await call_next(request)
 
 
+# 가장 바깥에서 인증 전 거절과 예외 응답에도 같은 보호를 적용한다.
+@app.middleware("http")
+async def _private_responses(request: Request, call_next):
+    if not AUTH.enabled:
+        return await call_next(request)
+    async def limited(req):
+        return await WEB_LIMITS.run(req, call_next) if WEB_LIMITS else await call_next(req)
+    return await protect_response(request, limited)
+
+
+# ---- 작업 프로세스 공용 세션 회수·한도(설정했을 때만, `web_session_guard` 머리글). 마지막에 더해 가장 바깥에 둔다 ----
+if os.environ.get("SERVER_GUARD_SESSION_GUARD_DB", "").strip():
+    from .web_session_guard import install as _install_session_guard
+
+    _install_session_guard(app, auth=AUTH)
+
+
 def _user(request: Request) -> User | None:
     return getattr(request.state, "user", None)
 
@@ -208,6 +246,19 @@ def _user(request: Request) -> User | None:
 def _uid(request: Request) -> int | None:
     user = _user(request)
     return user.github_id if user else None
+
+
+def _require_current(request: Request) -> None:
+    """세션 가드를 켠 서버: 상태를 바꾸기 직전에 회수 여부를 다시 확인한다(요청 본문을 받는 사이의 회수)."""
+    check = request.scope.get("cpc.require_current")
+    if check is None:
+        return
+    try:
+        check()
+    except PermissionError:
+        raise HTTPException(403, "권한이 회수됐어요. 다시 로그인해 주세요.") from None
+    except Exception:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
 
 
 def _own(request: Request, plan_id: str) -> None:
@@ -221,11 +272,22 @@ def _own(request: Request, plan_id: str) -> None:
         raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
     if not mine:
         raise HTTPException(404, "이 계정의 계획이 아니에요.")
+    _require_current(request)
 
 
 def _approver(request: Request) -> tuple[str, str]:
     user = _user(request)
-    return (user.approver, f"@{user.login}") if user else ("owner", "owner")
+    if not AUTH.enabled:
+        return "owner", "owner"
+    # 요청 본문 처리 중 권한이 회수되었으면 앞서 캐시한 신원을 승인자로 넘기지 않는다.
+    try:
+        current = AUTH.user_for(request.cookies.get(SESSION_COOKIE))
+    except AuthStoreError:
+        raise HTTPException(503, "로그인 정보를 확인하지 못했어요.") from None
+    if current is None or user is None or current.github_id != user.github_id:
+        raise HTTPException(401, "다시 로그인해 주세요.")
+    _require_current(request)
+    return current.approver, f"@{current.login}"
 
 
 class AgentInterpretRequest(BaseModel):
@@ -242,7 +304,8 @@ class AgentInterpretResponse(BaseModel):
 @app.post("/api/agent/interpret", response_model=AgentInterpretResponse)
 def agent_interpret(req: AgentInterpretRequest, request: Request) -> Interpretation:
     service: NaturalLanguageService = request.app.state.natural_language_service
-    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start")
+    extra = {"job_key": request.headers.get("idempotency-key")} if getattr(service, "accepts_job_key", False) else {}
+    return service.interpret(req.text, github_id=_uid(request), aws_start=BACKEND.mode == "aws-start", **extra)
 
 
 class AnalyzeRequest(BaseModel):
@@ -1359,7 +1422,7 @@ def auth_callback(request: Request, code: str = "", state: str = "") -> Redirect
     if not AUTH.enabled:
         raise _no_auth()
     try:
-        _, token = AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""))
+        _, token = AUTH.finish_login(code, state, request.cookies.get(STATE_COOKIE, ""), previous=request.cookies.get(SESSION_COOKIE))
     except LoginFailed as exc:
         res = RedirectResponse(f"{AUTH.public_url}/?login={exc.reason}", status_code=302)
     except AuthStoreError:
@@ -1586,3 +1649,15 @@ def ops_retention(plan_id: str, req: OpsActionIn, request: Request) -> OpsAction
     """로그 그룹 하나의 보존 기간 설정(되돌릴 수 없음). 대상은 이 계획의 정리 제안 중 「함수를 지운 뒤 남은 로그 그룹」이면서 지금 보존 기간이 없는 것뿐이고,
     승인 → 실행기(쓰기 직전 재확인 → 의도 선점 → 한 번 쓰기 → 다시 읽기 → 감사)를 거친다. 무응답 자동 실행은 없다."""
     return _ops_run(request, plan_id, req, BACKEND.ops_retention)
+
+
+# ---- 기관 소속을 거치는 읽기 조회(설정했을 때만, `org_access` 머리글) ----
+def _org_plan_rows(plan_id: str) -> list[dict[str, str]]:
+    assert BACKEND.cleanup is not None
+    return [{"id": it.resource_id, "kind": it.kind, "action": it.action, "label": it.label} for it in BACKEND.cleanup.session(plan_id).items]
+
+
+if os.environ.get("SERVER_GUARD_ORG_DB", "").strip():                      # boto3가 없는 설치는 이 모듈을 읽지 않는다
+    from .org_access import install as _install_org_access
+
+    _install_org_access(app, auth=AUTH, mode=BACKEND.mode, rows_for=_org_plan_rows)
