@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS ops_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, w
 _ADDED_COLUMNS = (("state", "TEXT NOT NULL DEFAULT 'active'"), ("pending_sha", "TEXT"), ("pending_since", "TEXT"),
                   ("is_public", "INTEGER NOT NULL DEFAULT 0"))
 ACTIVE = "active"
+UNREACHABLE = "unreachable"                 # 404: 비공개 전환과 삭제를 가를 수 없다
 REPLACED_FOR = timedelta(hours=24)          # 대체된 알림의 보고를 기다리는 시간(알림을 만든 때부터, 근거를 잰 값은 아니다)
 
 
@@ -198,18 +199,20 @@ class OpsWatchStore:
         접수만으로 `last_seen_sha`를 옮기지 않는다(분석이 끝난 뒤에 서버가 옮긴다). 대기 시작 시각은 서버 시계로 잰다.
         커밋을 읽은 것도 확인에 성공한 것이라 `last_checked_at`을 관측 시각으로 옮기고, 그보다 먼저 본 보고가 늦게 닿으면
         대기를 바꾸지 않고 `duplicate`로 답한다. 두 시계가 어긋나 새 보고가 걸러져도 봇이 다음 주기에 다시 보고한다.
-        `head_sha`가 없으면 조회 오류 보고다: 대상이 열려 있는지만 알려 주고 상태는 바꾸지 않는다(서버의 재조회는 따로)."""
+        `head_sha`가 없으면 404 보고다: 곧바로 `unreachable`로 바꿔 확인 목록에서 뺀다(비공개로 바뀐 저장소의 이름이 계속 나가지
+        않게). `is_public`은 그대로 두고, 공개임을 다시 확인해 `active`로 되돌리는 일은 서버의 재조회가 맡는다(아직 없음)."""
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT state, is_public, last_seen_sha, pending_sha, last_checked_at FROM ops_watches WHERE watch_id=?",
                              (watch_id,)).fetchone()
             if row is None or row["state"] != ACTIVE or not row["is_public"]:
                 return "closed"
-            if head_sha is None:
-                return "accepted"
             seen_at = min(observed_at.astimezone(timezone.utc), datetime.now(timezone.utc))
             if row["last_checked_at"] is not None and seen_at < datetime.fromisoformat(row["last_checked_at"]):
                 return "duplicate"
+            if head_sha is None:
+                db.execute("UPDATE ops_watches SET state=? WHERE watch_id=?", (UNREACHABLE, watch_id))
+                return "accepted"
             db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (seen_at.isoformat(), watch_id))
             if head_sha == (row["pending_sha"] or row["last_seen_sha"]):               # 직전에 접수한 커밋
                 return "duplicate"

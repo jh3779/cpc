@@ -176,7 +176,7 @@ def test_closed_unknown_or_private_watches_answer_closed_and_keep_nothing(client
     assert pending(ops, private)["pending_sha"] is None and pending(ops, closed)["pending_sha"] is None
 
 
-def test_an_error_report_is_accepted_for_an_open_watch_and_changes_no_state(client, ops):
+def test_an_error_report_keeps_the_seen_and_pending_commits(client, ops):
     watch = register(ops)
     before = pending(ops, watch)
     assert report(client, watch, sha=None, error="not_found").json() == {"status": "accepted"}
@@ -389,6 +389,26 @@ def test_only_recent_public_unconfirmed_replaced_notices_are_offered(client, ops
     seen = ops.view("p1")["watch"]
     ops.acknowledge(watch, seen["latest_sha"], seen["revision"])            # 사용자가 확인하면 되찾을 필요가 없다
     assert replaced(client) == []
+
+
+def test_a_not_found_report_takes_the_repo_off_the_list_at_once(client, ops):
+    watch = register(ops)
+    assert report(client, watch, sha=None, error="not_found").json() == {"status": "accepted"}
+    assert client.get("/bot/repo-watches", headers=head()).json() == {"watches": []}      # 이름이 다음 목록에 나가지 않는다
+    shown = ops.view("plan-1")["watch"]
+    assert (shown["state"], shown["is_public"]) == ("unreachable", True)                  # 화면은 「볼 수 없습니다」로 안내한다
+    assert shown["baseline_sha"] == A and shown["last_checked_at"] is None                # 기준은 남고 확인 성공으로 세지 않는다
+    assert report(client, watch, sha=None, error="not_found").json() == {"status": "closed"}
+    assert report(client, watch, sha=B).json() == {"status": "closed"}
+
+
+def test_a_late_not_found_report_does_not_undo_a_newer_successful_check(client, ops):
+    watch, now = register(ops), datetime.now(timezone.utc)
+    ops.record_checks([watch], now - timedelta(minutes=1))
+    assert ops.report_head(watch, None, now - timedelta(minutes=5)) == "duplicate"
+    assert ops.view("plan-1")["watch"]["state"] == "active"
+    assert ops.report_head(watch, None, now) == "accepted"
+    assert ops.view("plan-1")["watch"]["state"] == "unreachable"
 
 
 # ---------- 설정 ----------
