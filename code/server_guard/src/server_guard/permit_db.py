@@ -12,7 +12,10 @@ import re
 from datetime import datetime
 
 from .db import Database, Duplicate
-from .permit import HOLDING_STATES, Permit, PermitKind, PermitRecord, PermitState, _MapStore
+from .discord_delivery_shared import timestamp
+from .permit import (
+    HOLDING_STATES, Permit, PermitCode, PermitKind, PermitRecord, PermitState, StoreResult, _MapStore,
+)
 
 _ATTEMPTS = 8
 _MYSQL_DEADLOCK = 1213
@@ -24,6 +27,10 @@ class PermitStoreBusy(RuntimeError):
 
 class RestoreNotFrozen(RuntimeError):
     """실행을 막지 않은 채 복원 정리를 불렀다. 아무것도 바꾸지 않았다."""
+
+
+class _ApprovedBeforeRestore(Exception):
+    """복원 시각까지의 승인이다. 이미 허가가 나갔거나 취소됐을 수 있다."""
 
 
 class _Changed(Exception):
@@ -55,6 +62,8 @@ class SharedPermitStore(_MapStore):
                     return result
             except (Duplicate, _Changed):
                 continue
+            except _ApprovedBeforeRestore:               # 이미 쓴 승인과 같게 거부한다
+                return StoreResult(False, PermitCode.PERMIT_ID_CONFLICT)
             except Exception as error:
                 if error.args[:1] != (_MYSQL_DEADLOCK,):
                     raise
@@ -102,6 +111,12 @@ class SharedPermitStore(_MapStore):
                        (*self._scope, permit.resource_ids[0]))
         if len(found) != 1:
             raise ValueError("resources에 한 번만 등록된 자원이어야 한다")
+        # 잠그고 읽는다: 복원 정리와 겹치면 어느 한쪽이 기다려, 정리 뒤에 옛 승인의 허가가 남지 않는다
+        restored = tx.one("SELECT restored_at FROM db_restores ORDER BY restored_at DESC LIMIT 1" + tx.for_update)
+        approved_at = permit.bound.get("approved_at")
+        if restored is not None and (approved_at is None or datetime.fromisoformat(approved_at)
+                                     <= datetime.fromisoformat(restored["restored_at"])):
+            raise _ApprovedBeforeRestore
         data = permit.to_dict()
         tx.insert(
             "permits", permit_id=permit.permit_id, kind=permit.kind.value, state=record.state.value, action=permit.action,
@@ -112,7 +127,7 @@ class SharedPermitStore(_MapStore):
         tx.insert("permit_resources", permit_id=permit.permit_id, resource_no=found[0]["resource_no"])
 
 
-def void_restored_permits(database: Database) -> dict:
+def void_restored_permits(database: Database, *, now: datetime) -> dict:
     """백업을 복원한 뒤 한 번 실행한다(D-123 ⑩ ㉡, 허가 표 설계 3-5). 복원된 허가는 모두 다시 승인받는다.
 
     순서: 공용 선점의 `freeze` → 이 함수 → `cutover`(`shared_claims`). 모든 범위가 동결(`ready`=0)된 상태가 아니면 거부한다.
@@ -120,11 +135,15 @@ def void_restored_permits(database: Database) -> dict:
 
     `발급됨`은 만료 시각 전이라도 `만료됨`으로 닫는다. 백업 뒤에 끝났거나 취소된 허가가 되살아났을 수 있어서다.
     `실행 확정`은 호출이 나갔는지 알 수 없어 `결과 불명`으로 두고 자원을 계속 막는다. 그 밖의 상태는 바꾸지 않는다.
+    `now`는 `db_restores`에 남는다. 그때까지의 승인으로는 새 허가를 발급하지 않는다.
     """
+    if now.tzinfo is None:
+        raise ValueError("시각에는 시간대가 있어야 한다")
     with database.transaction() as tx:
         epochs = tx.all("SELECT ready FROM guard_epoch" + tx.for_update)    # 행을 잡아 두어 그사이 cutover가 열지 못하게 한다
         if not epochs or any(row["ready"] != 0 for row in epochs):
             raise RestoreNotFrozen("모든 범위를 freeze한 뒤, cutover 전에 실행한다")
+        tx.insert("db_restores", restored_at=timestamp(now))    # 허가를 닫기 전에 적어, 겹친 발급이 먼저 끝나기를 기다린다
         expired = tx.execute("UPDATE permits SET state = ? WHERE state = ?",
                              (PermitState.EXPIRED.value, PermitState.ISSUED.value))
         unknown = tx.execute("UPDATE permits SET state = ? WHERE state = ?",

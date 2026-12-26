@@ -343,6 +343,10 @@ Table permit_resources {
   active_resource_no integer [unique, note: '실행 확정·삭제 시작·결과 불명이면 resource_no, 아니면 NULL. 자원당 실행 확정은 하나']
 }
 
+Table db_restores {
+  restored_at text [pk, note: '백업을 복원하고 허가를 정리한 시각. 이 시각까지의 승인으로는 새 허가를 발급하지 않음(D-123 ⑩ ㉡)']
+}
+
 Table bot_deliveries {
   alert_id text [pk]
   alert_key text [unique, not null]

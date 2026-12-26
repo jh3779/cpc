@@ -18,6 +18,7 @@ from server_guard.recovery_barrier import Record
 from server_guard.shared_claims import ClaimingCloud, SharedClaims
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
+RESTORED = T0 - timedelta(days=30)                       # 승인 시각과 상관없는 시험에서 쓰는 복원 시각
 SCOPE = {"cloud_account_id": "acc", "location": "r1"}
 
 
@@ -192,7 +193,7 @@ def test_a_restored_backup_does_not_revive_a_finished_permit(db, void):
     assert store.get(permit.permit_id).state is PermitState.ISSUED    # 되살아났다
     if void:
         _epoch(db, ready=0)
-        assert void_restored_permits(db) == {"expired": 1, "unknown": 0}
+        assert void_restored_permits(db, now=RESTORED) == {"expired": 1, "unknown": 0}
     result = execute_delete(cloud=world.cloud, ledger=world.ledger, intents=_server(db), **world.gate(approval, instance))
     if void:
         assert calls == [] and result.status == "DENIED"
@@ -207,7 +208,7 @@ def test_restored_permits_are_voided_only_while_frozen(db, ready):
     if ready is not None:
         _epoch(db, ready=ready)
     with pytest.raises(RestoreNotFrozen):
-        void_restored_permits(db)
+        void_restored_permits(db, now=RESTORED)
     assert _store(db).get("p1").state is PermitState.ISSUED
 
 
@@ -218,7 +219,7 @@ def test_one_open_scope_is_enough_to_refuse(db):
     with db.transaction() as tx:
         tx.insert("guard_epoch", scope=b"other", generation=1, tail=0, ready=1)
     with pytest.raises(RestoreNotFrozen):
-        void_restored_permits(db)
+        void_restored_permits(db, now=RESTORED)
     assert _store(db).get("p1").state is PermitState.ISSUED
 
 
@@ -230,7 +231,7 @@ def test_the_restore_transitions_are_exactly_the_two_in_the_design(db, state):
     with db.transaction() as tx:
         tx.execute("UPDATE permits SET state = ?", (state.value,))
     _epoch(db, ready=0)
-    void_restored_permits(db)
+    void_restored_permits(db, now=RESTORED)
     expected = {PermitState.ISSUED: PermitState.EXPIRED, PermitState.CONFIRMED: PermitState.UNKNOWN}
     assert _store(db).get("p1").state is expected.get(state, state)
 
@@ -240,8 +241,9 @@ def test_a_restored_confirmed_permit_keeps_holding_the_resource(db):
     _store(db).issue_or_get(_permit())
     assert _store(db).confirm("p1", T0).ok
     _epoch(db, ready=0)
-    assert void_restored_permits(db) == {"expired": 0, "unknown": 1}
-    _store(db).issue_or_get(_permit(permit_id="p2", request_id="p2"))
+    assert void_restored_permits(db, now=RESTORED) == {"expired": 0, "unknown": 1}
+    bound = {"approved_at": T0.isoformat(), "plan_digest": None, "target_started_at": None, "target_tag_digest": None}
+    assert _store(db).issue_or_get(_permit(permit_id="p2", request_id="p2", bound=bound)).ok
     assert _store(db).confirm("p2", T0).code is PermitCode.RESOURCE_BUSY and _active(db)[0] is not None
 
 
@@ -261,7 +263,7 @@ def test_after_cutover_a_new_approval_cannot_delete_a_resource_whose_outcome_was
     _restore(db, saved)
 
     assert claims.freeze_for_cutover(1, 0)
-    assert void_restored_permits(db) == {"expired": 1, "unknown": 0}
+    assert void_restored_permits(db, now=RESTORED) == {"expired": 1, "unknown": 0}
     events = [Record(1, "a", "approved", (f"engine/p1/{instance}",)), Record(2, "a", "unknown")] if ledger_knows else []
     head[0] = (2, len(events))
     assert claims.cutover(2, events, verified_tail=len(events), **opened) == "ready"
@@ -273,3 +275,74 @@ def test_after_cutover_a_new_approval_cannot_delete_a_resource_whose_outcome_was
         assert calls == [] and result.status == "DENIED"
     else:                                                # 막은 것이 cutover의 점유임을 보인다
         assert calls == [instance]
+
+
+def _delete(world, db, approval, instance):
+    return execute_delete(cloud=world.cloud, ledger=world.ledger, intents=_server(db), **world.gate(approval, instance))
+
+
+@pytest.mark.parametrize("void", [True, False], ids=["voided", "not-voided"])
+def test_an_approval_from_before_the_restore_cannot_issue_a_lost_permit_again(db, void):
+    """백업 → 승인·허가 발급 → 결과 불명(또는 취소) → 복원. 복원한 DB에는 그 허가의 행이 없다."""
+    world, instance, calls = _world(db)
+    saved = _backup(db)
+    lost = world.approval(instance, approver="github:1", expires_at=world.clock.now() + timedelta(hours=2))
+    _, permit = decide_delete(store=_store(db), cloud=world.cloud, ledger=world.ledger, **world.gate(lost, instance))
+    assert permit is not None
+    _restore(db, saved)
+    assert _store(db).get(permit.permit_id) is None
+    if not void:                                         # 막은 것이 복원 시각임을 보인다
+        _delete(world, db, lost, instance)
+        assert calls == [instance]
+        return
+    _epoch(db, ready=0)
+    void_restored_permits(db, now=world.clock.now())     # 승인과 같은 시각도 옛 승인이다
+    result = _delete(world, db, lost, instance)
+    assert calls == [] and (result.status, result.decision.code) == ("DENIED", "approval_reused")
+    assert _store(db).records() == []
+
+    world.clock.advance(timedelta(minutes=1))
+    fresh = world.approval(instance, approver="github:1", request_id="after-restore")
+    assert _delete(world, db, fresh, instance).status == "EXECUTED" and calls == [instance]
+
+
+def test_the_latest_restore_decides(db):
+    _seed(db, "i-1")
+    for days in (0, 3):                                  # 두 번 복원했다
+        _epoch(db, ready=0)
+        void_restored_permits(db, now=T0 + timedelta(days=days))
+    def issue(permit_id, approved_at):
+        bound = {"approved_at": approved_at, "plan_digest": None, "target_started_at": None, "target_tag_digest": None}
+        return _store(db).issue_or_get(_permit(permit_id=permit_id, request_id=permit_id, bound=bound))
+    assert issue("a", (T0 + timedelta(days=1)).isoformat()).code is PermitCode.PERMIT_ID_CONFLICT
+    assert issue("b", None).code is PermitCode.PERMIT_ID_CONFLICT    # 승인 시각을 모르면 발급하지 않는다
+    assert issue("c", (T0 + timedelta(days=3, seconds=1)).isoformat()).ok
+
+
+def test_a_restore_time_without_a_zone_is_refused(db):
+    _epoch(db, ready=0)
+    with pytest.raises(ValueError):
+        void_restored_permits(db, now=T0.replace(tzinfo=None))
+
+
+def test_a_permit_issued_while_the_restore_is_being_cleaned_up_does_not_stay_issued(db):
+    if not db.mysql:
+        pytest.skip("SQLite는 쓰기가 한 줄로 선다")
+    _seed(db, "i-1")
+    _epoch(db, ready=0)
+    store, inserted, results = _store(db), threading.Event(), []
+    real = store._insert
+
+    def slow_insert(tx, record):
+        real(tx, record)
+        inserted.set()
+        threading.Event().wait(1)                        # 발급이 아직 커밋되지 않은 동안 복원 정리가 시작된다
+    store._insert = slow_insert
+    bound = {"approved_at": T0.isoformat(), "plan_digest": None, "target_started_at": None, "target_tag_digest": None}
+    issuing = threading.Thread(target=lambda: results.append(store.issue_or_get(_permit(bound=bound))))
+    issuing.start()
+    assert inserted.wait(30)
+    void_restored_permits(db, now=T0)
+    issuing.join(30)
+    record = _store(db).get("p1")
+    assert results and (record is None or record.state is PermitState.EXPIRED)
