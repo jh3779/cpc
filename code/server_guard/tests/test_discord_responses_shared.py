@@ -1,4 +1,5 @@
 """`SharedResponseStore`: 전달 보고·생존 기록·담당·버튼과 누름·무응답 근거. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -225,7 +226,7 @@ def test_extend_is_refused_once_a_person_approved_the_delete(seeded, decision, s
 def test_an_issued_delete_permit_also_counts_until_it_expires(seeded, minutes, status):
     number, button = _button(seeded, "keep")
     with seeded.transaction() as tx:
-        tx.insert("permits", permit_id="permit-2", state=PermitState.ISSUED, action="delete",
+        tx.insert("permits", permit_id="permit-2", kind="gate_pass", state=PermitState.ISSUED, action="delete",
                   expires_at=(NOW + timedelta(minutes=minutes)).isoformat())
         tx.insert("permit_resources", permit_id="permit-2", resource_no=number)
     assert _presser(seeded).press(button, APPROVER, _click()).status == status
@@ -281,7 +282,7 @@ APPROVERS, TEAM = Destination("133456789012345678"), Destination("14345678901234
 EXPIRES = NOW - timedelta(hours=1)      # 만료 당일. 알림은 NOW에 전달된다
 
 
-def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, sent_at=NOW):
+def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, link_version=0, sent_at=NOW):
     number = _resource(database)
     with database.transaction() as tx:
         tx.execute("UPDATE resources SET responsible_github_id = 1, expires_at = ? WHERE resource_no = ?",
@@ -289,7 +290,8 @@ def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, sen
     notice = ExpiryNotice("due-1", resource_ref(number), "expiry_day", EXPIRES.date(), 1, "만료", "https://example.com")
     store = SharedDeliveryStore(database)
     minute = timedelta(minutes=1)
-    claim = store.claim(notice, destination, NOW, minute, minute, resource_no=number, response_gen=response_gen)
+    claim = store.claim(notice, destination, NOW, minute, minute, resource_no=number, response_gen=response_gen,
+                        link_version=link_version)
     if sent:
         store.finish(notice, destination, claim.token, DeliveryState.DELIVERED, sent_at, message_id=MESSAGE,
                      sent_at=sent_at)
@@ -311,7 +313,7 @@ def test_the_deadline_is_the_later_of_expiry_plus_72h_and_delivery_plus_48h(seed
 
 
 @pytest.mark.parametrize("options", [
-    {"sent": False}, {"destination": TEAM}, {"response_gen": None},
+    {"sent": False}, {"destination": TEAM}, {"response_gen": None}, {"link_version": None},
     {"destination": Destination("133456789012345678", APPROVER, is_dm=True)},
 ])
 def test_without_a_delivered_approver_channel_notice_there_is_no_basis(seeded, options):
@@ -396,3 +398,52 @@ def test_an_approved_delete_leaves_no_unattended_basis(seeded):
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
                   decider_github_id=1, decided_at=NOW.isoformat(), source="discord")
     assert _basis(seeded, number) is None
+
+
+def test_a_relinked_owner_needs_a_new_notice(seeded):
+    number, _ = _expiring(seeded)
+    assert _basis(seeded, number) is not None
+    with seeded.transaction() as tx:
+        tx.execute("UPDATE users SET link_version = 1 WHERE github_id = 1")
+    assert _basis(seeded, number) is None
+
+
+def test_an_unattended_permit_is_not_a_persons_approval(seeded):
+    number, notice = _expiring(seeded)
+    button = _presser(seeded).issue_button(notice.notice_id, "keep", expires=NOW + timedelta(days=1))
+    with seeded.transaction() as tx:
+        tx.insert("permits", permit_id="silence-1", kind="expiry_silence", state=PermitState.ISSUED, action="delete",
+                  expires_at=(NOW + timedelta(hours=1)).isoformat())
+        tx.insert("permit_resources", permit_id="silence-1", resource_no=number)
+    assert _basis(seeded, number) is not None
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
+
+
+@pytest.mark.parametrize("targets,approved", [
+    (lambda number: json.dumps([{"resource_no": number}]), True),
+    (lambda number: json.dumps([{"resource_no": number + 1}]), False),      # 같은 요청의 다른 자원만 승인
+    (lambda number: "[]", True),                                            # 읽을 수 없으면 삭제를 막는 쪽
+    (lambda number: json.dumps({"r1": 1}), True),
+])
+def test_only_the_approved_targets_count_as_approved(seeded, targets, approved):
+    number, notice = _expiring(seeded)
+    button = _presser(seeded).issue_button(notice.notice_id, "keep", expires=NOW + timedelta(days=1))
+    with seeded.transaction() as tx:
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+                  policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
+        tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
+        tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
+                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord", targets=targets(number))
+    assert (_basis(seeded, number) is None) is approved
+    assert _presser(seeded).press(button, APPROVER, _click()).status == ("delete_approved" if approved else "applied")
+
+
+@pytest.mark.parametrize("intent_log,status,changed", [(None, "late", True), ("run-1:q1", "already_deleting", False)])
+def test_a_started_delete_takes_no_answer_or_owner_change(seeded, intent_log, status, changed):
+    number, button = _button(seeded, "keep")
+    with seeded.transaction() as tx:
+        tx.insert("permits", permit_id="permit-3", kind="gate_pass", state=PermitState.CONFIRMED, action="delete",
+                  intent_log=intent_log)
+        tx.insert("permit_resources", permit_id="permit-3", resource_no=number, active_resource_no=number)
+    assert _presser(seeded).press(button, APPROVER, _click()).status == status
+    assert _store(seeded).change_owner(resource_ref(number), "2", 1) is changed

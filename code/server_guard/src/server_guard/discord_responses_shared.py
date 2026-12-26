@@ -4,7 +4,8 @@
 - 여기까지: 전달 보고, 봇 생존 기록, 담당 조회·변경, 버튼 발급과 누름, 무응답 삭제의 근거와 팀 채널 재알림.
   실행 확정·삭제 시작·예약·복구는 삭제 실행을 옮길 때 한다.
 - 무응답의 근거는 승인자 채널에 전달된 만료 당일 알림(`expiry_day`)이다. 그 알림의 `day`는 보낸 날이 아니라
-  자원의 만료일이다(담당이 바뀌어 다시 보낸 안내도 같다).
+  자원의 만료일이다(담당이 바뀌어 다시 보낸 안내도 같다). 보낼 때 담당의 `users.link_version`을 함께 적어야 하고,
+  담당이 Discord 계정을 다시 연결해 버전이 달라지면 근거로 쓰지 않는다(6-1절).
 - 버튼은 알림에 묶는다(`bot_buttons.alert_id`). 누를 수 있는지는 누를 때 확인한다(5-2절) — 그 자원의 팀원이어야 하고,
   연장·유지는 승인자만이다. 선택은 `extend:<1~30>`·`keep`·`stop`으로 적는다.
 - 실행 확정·삭제 시작·예약은 허가 표의 저장소 위에서 따로 만든다. 여기서는 허가 표를 읽기만 한다.
@@ -25,7 +26,7 @@ from .discord_notifications import (
     DeliveryRecord, DeliveryState, Destination, ExpiryNotice, NotificationDelivery, resource_ref,
 )
 from .discord_responses import LinkedAccount, ResponseResult
-from .permit import PermitState
+from .permit import PermitKind, PermitState
 
 _ID = re.compile(r"[0-9]{15,20}")
 _RESOURCE = re.compile(r"resource:([1-9][0-9]{0,17})")
@@ -39,6 +40,18 @@ def resource_number(reference: str) -> int | None:
     """`resource:<번호>`의 번호. 그 모양이 아니면 None."""
     match = _RESOURCE.fullmatch(reference) if isinstance(reference, str) else None
     return int(match[1]) if match else None
+
+
+def _in_targets(targets: str | None, number: int) -> bool:
+    """승인 회차의 대상(`decisions.targets`)에 이 자원이 있는가. 요청 자원의 일부만 승인할 수 있다.
+
+    `[{"resource_no": 1, ...}]`로 읽는다. 비었거나 읽을 수 없으면 승인된 것으로 본다 — 무응답 삭제를 막는 쪽이다.
+    """
+    try:
+        numbers = [item["resource_no"] for item in json.loads(targets)]
+    except (TypeError, ValueError, KeyError):
+        return True
+    return not numbers or number in numbers
 
 
 class UnattendedBasis(NamedTuple):
@@ -202,13 +215,14 @@ class SharedResponseStore:
             return None
         expired_at = datetime.fromisoformat(row["expires_at"])
         expiry_day = expired_at.astimezone(now.tzinfo).date()
-        # 응답 세대 등이 빈 기록(옮긴 기록)은 아래 조건에서 빠진다
+        owner = tx.one("SELECT link_version FROM users WHERE github_id = ?", (row["responsible_github_id"],))
+        # 응답 세대·연결 버전이 빈 기록(옮긴 기록)은 아래 조건에서 빠진다
         evidence = tx.all(
             "SELECT alert_id, alert_key, sent_at, message_id FROM bot_deliveries WHERE resource_no = ? "
             "AND creator_seq = ? AND response_gen = ? AND kind = 'expiry_day' AND expires_on = ? "
-            "AND channel_id = ? AND state = ?",
+            "AND channel_id = ? AND state = ? AND link_version = ?",
             (number, creator_seq, generation, expiry_day.isoformat(), approver_channel.channel_id,
-             DeliveryState.DELIVERED))
+             DeliveryState.DELIVERED, owner["link_version"]))
         for found in evidence:
             if not found["message_id"] or not found["sent_at"]:
                 continue
@@ -256,19 +270,20 @@ class SharedResponseStore:
     def _delete_approved(tx, number: int, now: datetime) -> bool:
         """사람이 이 자원의 삭제를 승인했는가. 승인했으면 연장·유지를 받지 않는다.
 
-        진행 중인 삭제 요청의 마지막 회차가 승인이거나, 실행 확정 전의 살아 있는 삭제 허가가 있으면 참이다.
+        진행 중인 삭제 요청의 마지막 회차가 이 자원을 승인했거나, 실행 확정 전의 살아 있는 게이트 통과 허가가 있으면
+        참이다. 만료 무응답 허가는 사람의 승인이 아니라서 세지 않는다.
         """
         request = tx.one(
-            "SELECT d.decision FROM cleanup_request_resources rr "
+            "SELECT d.decision, d.targets FROM cleanup_request_resources rr "
             "JOIN cleanup_requests r ON r.request_id = rr.request_id "
             "JOIN decisions d ON d.request_id = r.request_id "
             "WHERE rr.active_resource_no = ? AND r.action = 'delete' AND r.state <> 'closed' "
             "AND d.round = (SELECT MAX(round) FROM decisions WHERE request_id = r.request_id)", (number,))
-        if request is not None and request["decision"] == "approve":
+        if request is not None and request["decision"] == "approve" and _in_targets(request["targets"], number):
             return True
         issued = tx.all("SELECT p.expires_at FROM permit_resources pr JOIN permits p ON p.permit_id = pr.permit_id "
-                        "WHERE pr.resource_no = ? AND p.state = ? AND p.action = 'delete'",
-                        (number, PermitState.ISSUED))
+                        "WHERE pr.resource_no = ? AND p.state = ? AND p.action = 'delete' AND p.kind = ?",
+                        (number, PermitState.ISSUED, PermitKind.GATE_PASS))
         return any(p["expires_at"] is None or datetime.fromisoformat(p["expires_at"]) > now for p in issued)
 
     def report_delivery(self, report_id: str, notice_id: str, channel_id: str, message_id: str) -> str:
@@ -336,10 +351,16 @@ class SharedResponseStore:
 
     @staticmethod
     def _holding_permit(tx, number: int) -> tuple[str | None, str | None]:
-        """자원을 쥐고 있는 허가의 (ID, 상태). 없으면 (None, None). 자원 하나에 많아야 하나다."""
-        row = tx.one("SELECT p.permit_id, p.state FROM permit_resources pr JOIN permits p ON p.permit_id = pr.permit_id "
+        """자원을 쥐고 있는 허가의 (ID, 상태). 없으면 (None, None). 자원 하나에 많아야 하나다.
+
+        사람이 승인한 삭제는 시작한 뒤에도 상태가 「실행 확정」이고 `intent_log`로만 알 수 있다(ERD 9-4절).
+        """
+        row = tx.one("SELECT p.permit_id, p.state, p.intent_log FROM permit_resources pr JOIN permits p ON p.permit_id = pr.permit_id "
                      "WHERE pr.active_resource_no = ?", (number,))
-        return (row["permit_id"], row["state"]) if row else (None, None)
+        if row is None:
+            return None, None
+        started = row["state"] == PermitState.CONFIRMED and row["intent_log"] is not None
+        return row["permit_id"], PermitState.DELETING if started else row["state"]
 
 
 __all__ = ["SharedResponseStore", "resource_number", "resource_ref"]
