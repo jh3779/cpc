@@ -14,17 +14,21 @@ _WHERE = "cloud_account_id = ? AND location = ? AND resource_type = ? AND resour
 def register_resource(
     database: Database, *, cloud_account_id: str, location: str, resource_type: str, resource_id: str,
     now: datetime, plan_id: str | None = None, expires_at: datetime | None = None,
+    kept_at: datetime | None = None,
 ) -> int:
     """등록된 자원이면 그 번호를, 아니면 새로 등록한 번호를 돌려준다. 여러 번·동시에 불러도 행은 하나다.
 
     담당(만든 사람)은 받지 않고 `plan_owners`에서 읽는다. 이미 있는 행에서는 비어 있던 계획과 담당만 채운다.
-    담당을 채우면 담당 번호를 올려 앞서 보낸 알림이 새 담당의 근거로 쓰이지 않게 한다. 이미 있는 행의 만료 시각은 바꾸지 않는다.
+    담당을 채우면 담당 번호를 올려 앞서 보낸 알림이 새 담당의 근거로 쓰이지 않게 한다. 이미 있는 행의 만료·유지 시각은 바꾸지 않는다.
+    「유지」 중인 자원은 `kept_at`만 준다. 둘 다 없으면 만료 시각을 아직 모르는 자원이다.
     """
     key = (cloud_account_id, location, resource_type, resource_id)
     if not all(isinstance(part, str) and part.strip() == part and part for part in key):
         raise ValueError("계정·위치·종류·자원 ID는 앞뒤 공백이 없는 글자여야 합니다")
-    if any(value is not None and value.tzinfo is None for value in (now, expires_at)):
+    if any(value is not None and value.tzinfo is None for value in (now, expires_at, kept_at)):
         raise ValueError("시각에는 시간대가 있어야 합니다")
+    if expires_at is not None and kept_at is not None:
+        raise ValueError("유지 중인 자원에는 만료 시각이 없습니다")
     try:
         with database.transaction() as tx:
             row = tx.one(f"SELECT * FROM resources WHERE {_WHERE}", key)
@@ -34,7 +38,8 @@ def register_resource(
                     "resources", cloud_account_id=cloud_account_id, location=location, resource_type=resource_type,
                     resource_id=resource_id, plan_id=plan_id, responsible_github_id=owner, responsibility_seq=1,
                     assigned_at=None if owner is None else timestamp(now), response_gen=0, first_seen_at=timestamp(now),
-                    expires_at=None if expires_at is None else timestamp(expires_at))
+                    expires_at=None if expires_at is None else timestamp(expires_at),
+                    kept_at=None if kept_at is None else timestamp(kept_at))
     except Duplicate:
         pass                                             # 다른 실행본이 방금 등록했다. 새 트랜잭션에서 그 행을 읽는다
     with database.transaction() as tx:

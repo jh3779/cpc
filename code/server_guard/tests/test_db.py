@@ -80,13 +80,32 @@ def test_schema_has_every_table_and_refuses_a_used_database(db):
 
 
 def test_one_discord_press_is_written_once_but_dashboard_answers_are_not_limited(db):
+    answer = dict(github_id=1, choice="keep", applied=1, responded_at=NOW)
     with db.transaction() as tx:
-        tx.insert("responses", channel="discord", interaction_id="1318800000000000001")
+        _user(tx)
+        tx.insert("responses", channel="discord", interaction_id="1318800000000000001", **answer)
         for _ in range(2):                               # 대시보드 응답에는 누름 ID가 없다
-            tx.insert("responses", channel="dashboard")
+            tx.insert("responses", channel="dashboard", **answer)
     with pytest.raises(Duplicate):
         with db.transaction() as tx:
-            tx.insert("responses", channel="discord", interaction_id="1318800000000000001")
+            tx.insert("responses", channel="discord", interaction_id="1318800000000000001", **answer)
+
+
+@pytest.mark.parametrize("table, row, missing", [
+    ("permits", dict(permit_id="p", kind="gate_pass", state="issued", action="delete", policy_version="v", issued_at=NOW,
+                     expires_at=NOW, bound="{}", retry_mark=0), ("state", "action", "expires_at", "bound")),
+    ("sessions", dict(token_hash="h", github_id=1, issued_at=NOW, expires_at=NOW), ("github_id", "expires_at")),
+])
+def test_a_permit_or_session_cannot_be_saved_without_what_decides_it(db, table, row, missing):
+    with db.transaction() as tx:
+        _user(tx)
+    for column in missing:
+        with pytest.raises(Exception) as refused:
+            with db.transaction() as tx:
+                tx.insert(table, **{**row, column: None})
+        assert type(refused.value).__name__ in ("IntegrityError", "OperationalError")
+    with db.transaction() as tx:
+        tx.insert(table, **row)
 
 
 def test_commit_and_rollback(db):

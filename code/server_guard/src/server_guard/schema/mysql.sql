@@ -103,7 +103,6 @@ CREATE TABLE enrollments (
   CONSTRAINT uq_enrollments_active_member_id UNIQUE (active_member_id),
   CONSTRAINT fk_enrollments_member_id FOREIGN KEY (member_id) REFERENCES members (member_id),
   CONSTRAINT fk_enrollments_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
-  CONSTRAINT fk_enrollments_active_member_id FOREIGN KEY (active_member_id) REFERENCES members (member_id),
   CONSTRAINT ck_enrollments_active CHECK (active_member_id IS NULL OR active_member_id = member_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
@@ -113,9 +112,9 @@ CREATE TABLE invites (
   course_id VARCHAR(191),
   team_id VARCHAR(191),
   grant_role VARCHAR(191),
-  token_hash VARCHAR(191),
+  token_hash VARCHAR(191) NOT NULL,
   created_by VARCHAR(191) NOT NULL,
-  expires_at VARCHAR(40),
+  expires_at VARCHAR(40) NOT NULL,
   used_at VARCHAR(40),
   used_by_github_id BIGINT,
   CONSTRAINT uq_invites_token_hash UNIQUE (token_hash),
@@ -178,7 +177,6 @@ CREATE TABLE llm_usage_records (
   github_id BIGINT,
   member_id VARCHAR(191),
   team_id VARCHAR(191),
-  course_id VARCHAR(191),
   model VARCHAR(191),
   input_tokens BIGINT,
   output_tokens BIGINT,
@@ -192,8 +190,7 @@ CREATE TABLE llm_usage_records (
   CONSTRAINT uq_llm_usage_records_request_id UNIQUE (request_id),
   CONSTRAINT fk_llm_usage_records_github_id FOREIGN KEY (github_id) REFERENCES users (github_id),
   CONSTRAINT fk_llm_usage_records_member_id FOREIGN KEY (member_id) REFERENCES members (member_id),
-  CONSTRAINT fk_llm_usage_records_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
-  CONSTRAINT fk_llm_usage_records_course_id FOREIGN KEY (course_id) REFERENCES courses (course_id)
+  CONSTRAINT fk_llm_usage_records_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- 소유자 리뷰 전(D-131 ⑥)
@@ -231,10 +228,10 @@ CREATE TABLE oauth_states (
 
 CREATE TABLE sessions (
   token_hash VARCHAR(191) NOT NULL PRIMARY KEY,
-  github_id BIGINT,
-  expires_at VARCHAR(40),
+  github_id BIGINT NOT NULL,
+  expires_at VARCHAR(40) NOT NULL,
   member_id VARCHAR(191),
-  issued_at VARCHAR(40),
+  issued_at VARCHAR(40) NOT NULL,
   last_seen_at VARCHAR(40),
   revoke_epoch BIGINT,
   CONSTRAINT fk_sessions_github_id FOREIGN KEY (github_id) REFERENCES users (github_id)
@@ -246,14 +243,12 @@ CREATE TABLE plan_owners (
   created_at VARCHAR(40),
   member_id VARCHAR(191),
   team_id VARCHAR(191),
-  course_id VARCHAR(191),
   cloud_account_id VARCHAR(64),
   is_migrated BIGINT NOT NULL,
   CONSTRAINT fk_plan_owners_github_id FOREIGN KEY (github_id) REFERENCES users (github_id),
   CONSTRAINT fk_plan_owners_member_id FOREIGN KEY (member_id) REFERENCES members (member_id),
   CONSTRAINT fk_plan_owners_cloud_account_id FOREIGN KEY (cloud_account_id) REFERENCES cloud_accounts (cloud_account_id),
   CONSTRAINT fk_plan_owners_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
-  CONSTRAINT fk_plan_owners_course_id FOREIGN KEY (course_id) REFERENCES courses (course_id),
   CONSTRAINT ck_plan_owners_migrated CHECK (is_migrated IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
@@ -271,10 +266,12 @@ CREATE TABLE resources (
   first_seen_at VARCHAR(40),
   ask_again_at VARCHAR(40),
   expires_at VARCHAR(40),
+  kept_at VARCHAR(40),
   CONSTRAINT uq_resources_1 UNIQUE (cloud_account_id, location, resource_type, resource_id),
   CONSTRAINT fk_resources_plan_id FOREIGN KEY (plan_id) REFERENCES plan_owners (plan_id),
   CONSTRAINT fk_resources_cloud_account_id FOREIGN KEY (cloud_account_id) REFERENCES cloud_accounts (cloud_account_id),
-  CONSTRAINT fk_resources_responsible_github_id FOREIGN KEY (responsible_github_id) REFERENCES users (github_id)
+  CONSTRAINT fk_resources_responsible_github_id FOREIGN KEY (responsible_github_id) REFERENCES users (github_id),
+  CONSTRAINT ck_resources_kept CHECK (kept_at IS NULL OR expires_at IS NULL)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE history (
@@ -314,7 +311,6 @@ CREATE TABLE link_attempts (
   state_hash VARCHAR(191),
   CONSTRAINT uq_link_attempts_active_github_id UNIQUE (active_github_id),
   CONSTRAINT fk_link_attempts_github_id FOREIGN KEY (github_id) REFERENCES users (github_id),
-  CONSTRAINT fk_link_attempts_active_github_id FOREIGN KEY (active_github_id) REFERENCES users (github_id),
   CONSTRAINT ck_link_attempts_active CHECK (active_github_id IS NULL OR active_github_id = github_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
@@ -353,12 +349,11 @@ CREATE TABLE bot_deliveries (
   resource_no BIGINT,
   resource_kind VARCHAR(32),
   creator_seq BIGINT,
-  state VARCHAR(191),
-  kind VARCHAR(191),
+  state VARCHAR(191) NOT NULL,
+  kind VARCHAR(191) NOT NULL,
   expires_on VARCHAR(40),
   channel_id VARCHAR(191),
   message_id VARCHAR(191),
-  requester_github_id BIGINT,
   discord_user_id VARCHAR(191),
   link_version BIGINT,
   response_gen BIGINT,
@@ -374,8 +369,7 @@ CREATE TABLE bot_deliveries (
   escalated_at VARCHAR(40),
   CONSTRAINT uq_bot_deliveries_alert_key UNIQUE (alert_key),
   CONSTRAINT fk_bot_deliveries_team_id FOREIGN KEY (team_id) REFERENCES teams (team_id),
-  CONSTRAINT fk_bot_deliveries_resource_no FOREIGN KEY (resource_no) REFERENCES resources (resource_no),
-  CONSTRAINT fk_bot_deliveries_requester_github_id FOREIGN KEY (requester_github_id) REFERENCES users (github_id)
+  CONSTRAINT fk_bot_deliveries_resource_no FOREIGN KEY (resource_no) REFERENCES resources (resource_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE bot_buttons (
@@ -384,8 +378,8 @@ CREATE TABLE bot_buttons (
   request_version BIGINT,
   alert_id VARCHAR(191),
   link_attempt_id VARCHAR(191),
-  choice VARCHAR(191),
-  expires_at VARCHAR(40),
+  choice VARCHAR(191) NOT NULL,
+  expires_at VARCHAR(40) NOT NULL,
   CONSTRAINT fk_bot_buttons_link_attempt_id FOREIGN KEY (link_attempt_id) REFERENCES link_attempts (link_attempt_id),
   CONSTRAINT fk_bot_buttons_alert_id FOREIGN KEY (alert_id) REFERENCES bot_deliveries (alert_id),
   CONSTRAINT fk_bot_buttons_request_id FOREIGN KEY (request_id) REFERENCES cleanup_requests (request_id)
@@ -399,11 +393,11 @@ CREATE TABLE responses (
   alert_id VARCHAR(191),
   token VARCHAR(191),
   discord_user_id VARCHAR(191),
-  choice VARCHAR(191),
-  applied BIGINT,
-  responded_at VARCHAR(40),
+  choice VARCHAR(191) NOT NULL,
+  applied BIGINT NOT NULL,
+  responded_at VARCHAR(40) NOT NULL,
   resource_no BIGINT,
-  github_id BIGINT,
+  github_id BIGINT NOT NULL,
   permit_id VARCHAR(191),
   blocks_auto_delete BIGINT,
   responsibility_seq BIGINT,
@@ -437,16 +431,16 @@ CREATE TABLE decisions (
 -- 소유자 리뷰 전(D-131 ⑥)
 CREATE TABLE permits (
   permit_id VARCHAR(191) NOT NULL PRIMARY KEY,
-  kind VARCHAR(191),
-  state VARCHAR(191),
-  action VARCHAR(191),
+  kind VARCHAR(191) NOT NULL,
+  state VARCHAR(191) NOT NULL,
+  action VARCHAR(191) NOT NULL,
   requester_github_id BIGINT,
   approver_github_id BIGINT,
-  policy_version VARCHAR(191),
-  issued_at VARCHAR(40),
-  expires_at VARCHAR(40),
-  bound MEDIUMTEXT,
-  retry_mark BIGINT,
+  policy_version VARCHAR(191) NOT NULL,
+  issued_at VARCHAR(40) NOT NULL,
+  expires_at VARCHAR(40) NOT NULL,
+  bound MEDIUMTEXT NOT NULL,
+  retry_mark BIGINT NOT NULL,
   intent_log VARCHAR(191),
   decision_id VARCHAR(191),
   expiry_alert_id VARCHAR(191),
