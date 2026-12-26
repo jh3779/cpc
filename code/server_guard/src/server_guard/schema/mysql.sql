@@ -1,5 +1,5 @@
 -- CPC 공용 DB DDL (MySQL 8.4) — 초안, 운영에 실행하지 않음
--- 기준: docs/erd/cpc-db-erd.dbml (표 39개·외래 키 67개, D-144·D-145, 팀 합의 미확인). 빈 DB에 한 번 실행한다.
+-- 기준: docs/erd/cpc-db-erd.dbml (표 40개·외래 키 67개, D-144·D-145, 팀 합의 미확인). 빈 DB에 한 번 실행한다.
 -- 「소유자 리뷰 전」 표는 D-131 ⑥에 따라 확정하지 않았다. guard_* 4개는 지금 코드의 정의 그대로다.
 -- 시각은 UTC ISO 8601 글자다. 금액은 DECIMAL(18,8)이다.
 
@@ -392,6 +392,7 @@ CREATE TABLE bot_buttons (
 -- 소유자 리뷰 전(D-131 ⑥)
 CREATE TABLE responses (
   response_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  interaction_id VARCHAR(191),
   channel VARCHAR(191),
   alert_id VARCHAR(191),
   token VARCHAR(191),
@@ -404,6 +405,7 @@ CREATE TABLE responses (
   permit_id VARCHAR(191),
   blocks_auto_delete BIGINT,
   responsibility_seq BIGINT,
+  CONSTRAINT uq_responses_interaction_id UNIQUE (interaction_id),
   CONSTRAINT fk_responses_token FOREIGN KEY (token) REFERENCES bot_buttons (token),
   CONSTRAINT fk_responses_alert_id FOREIGN KEY (alert_id) REFERENCES bot_deliveries (alert_id),
   CONSTRAINT fk_responses_resource_no FOREIGN KEY (resource_no) REFERENCES resources (resource_no),
@@ -462,6 +464,14 @@ CREATE TABLE permit_resources (
   CONSTRAINT fk_permit_resources_permit_id FOREIGN KEY (permit_id) REFERENCES permits (permit_id),
   CONSTRAINT fk_permit_resources_resource_no FOREIGN KEY (resource_no) REFERENCES resources (resource_no),
   CONSTRAINT ck_permit_resources_active CHECK (active_resource_no IS NULL OR active_resource_no = resource_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE bot_delivery_reports (
+  report_id VARCHAR(191) NOT NULL PRIMARY KEY,
+  notice_id VARCHAR(191) NOT NULL,
+  channel_id VARCHAR(191) NOT NULL,
+  message_id VARCHAR(191) NOT NULL,
+  reported_at VARCHAR(40) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE bot_heartbeat (
