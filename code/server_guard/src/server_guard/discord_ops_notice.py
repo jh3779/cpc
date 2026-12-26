@@ -2,6 +2,7 @@
 
 - 봇에는 쓰는 표가 없다(8-1절). 보내기 전에 팀 채널에서 **봇 자신이 보낸** 같은 `notice` 링크를 찾는다.
 - 「없다」는 판단은 기록 보기 권한을 확인했고 알림을 만든 시각까지 끝까지 읽었을 때만 한다.
+- 전송 응답의 메시지 ID로는 보고하지 않는다. 다음 주기에 채널 기록에서 찾아 보고해, 모든 보고가 같은 기준을 거친다.
 - 앞선 전송의 결과를 모를 수 있으면(켜지거나 넘겨받은 직후, 시간 초과·끊김·5xx 뒤) 대기 시간 전에는 보내지 않는다.
 - ⬜ 채널 보기·기록 보기 권한 계산은 주입한 `can_read_history`가 한다.
 - `GET /bot/ops-notices`의 응답은 `{"notices": [...], "replaced": [...]}`이고 없으면 빈 배열이다(운영 작업과 2026-12-26 합의).
@@ -26,7 +27,6 @@ CLOCK_MARGIN = timedelta(minutes=5)          # 서버와 Discord의 시계 차�
 PAGE = 100
 _EPOCH_MS = 1420070400000
 _URL = re.compile(r"https?://[^\s<>]+")
-_MESSAGE_ID = re.compile(r"[0-9]{15,20}")
 KIND_LABELS = {
     "review_design": "서버 구성 검토",
     "check_config": "설정 확인",
@@ -199,10 +199,8 @@ class NoticeSender:
                 if not self.is_active():      # 기록을 읽는 사이 실행권이 끝날 수 있다
                     self._release()
                     return
-                message_id = self._send(notice)
-                if message_id is None:
-                    continue
-            if not self._report(notice.notice_id, message_id):
+                self._send(notice)            # 보고는 다음 주기에 채널 기록에서 고른 메시지로 한다
+            elif not self._report(notice.notice_id, message_id):
                 return
 
     def _release(self) -> None:
@@ -260,18 +258,15 @@ class NoticeSender:
                 return found, covered
             before = str(covered)
 
-    def _send(self, notice: OpsNotice) -> str | None:
+    def _send(self, notice: OpsNotice) -> None:
         body = {"content": notice.text(), "allowed_mentions": {"parse": []}}
         try:
             status, data = self.discord.request("POST", f"/channels/{self.channel_id}/messages", body=body)
         except TransportError:
             status, data = None, None
-        if status in (200, 201) and isinstance(data, dict) and _MESSAGE_ID.fullmatch(str(data.get("id", ""))):
-            return str(data["id"])
         if status == 429:                     # 올라가지 않았다. 알려 준 시간만큼 기다린다
             retry = data.get("retry_after") if isinstance(data, dict) else None
             seconds = retry if isinstance(retry, (int, float)) and retry > 0 else self.wait.total_seconds()
             self._hold[notice.notice_id] = self.now() + timedelta(seconds=seconds)
         elif status is None or status >= 500 or status in (200, 201):
-            self._hold[notice.notice_id] = self.now() + self.wait    # 올라갔는지 모른다
-        return None
+            self._hold[notice.notice_id] = self.now() + self.wait    # 올라갔거나 올라갔는지 모른다. 기록에 보일 시간을 둔다

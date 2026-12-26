@@ -96,7 +96,10 @@ def started(clock, sender):
 
 def test_sends_once_without_mentions_or_buttons_and_reports():
     clock, service, discord, sender = make(notice("n1"))
-    started(clock, sender).tick()
+    bot = started(clock, sender)
+    bot.tick()
+    assert service.reports == []              # 전송 응답의 ID로는 보고하지 않는다
+    bot.tick()
     assert discord.posts == [{"content": "**[운영 변경] 서버 구성 검토**\n저장소: o/r\n"
                                          "<https://ops.example.com/changes?notice=n1>",
                               "allowed_mentions": {"parse": []}}]
@@ -117,7 +120,9 @@ def test_nothing_is_sent_before_the_wait_after_start():
 def test_restart_between_send_and_report_reports_the_same_message():
     clock, service, discord, sender = make(notice("n1"))
     service.report_down = True
-    started(clock, sender).tick()
+    bot = started(clock, sender)
+    bot.tick()                                # 전송
+    bot.tick()                                # 보고 실패
     service.report_down = False
     sender().tick()                           # 다시 켜진 직후에도 찾기와 보고는 한다
     assert len(discord.posts) == 1
@@ -288,7 +293,8 @@ def test_a_failure_in_older_history_does_not_block_a_new_notice():
         discord.add("이야기", author=PERSON, at=START - timedelta(minutes=15))
     service.replaced = [{"notice_id": "n0", "created_at": long_ago.isoformat()}]
     discord.fail_older = True
-    bot.tick()
+    assert len(discord.posts) == 1 and service.reports == []
+    bot.tick()                                # 옛 기록은 여전히 실패하지만 새 알림은 보고한다
     assert len(discord.posts) == 1
     assert [r["notice_id"] for r in service.reports] == ["n1"]
     discord.fail_older = False
@@ -310,6 +316,39 @@ def test_the_reported_message_stays_the_same_across_a_failed_read():
     discord.fail_older = False
     bot.tick()
     assert [r["message_id"] for r in service.reports] == [first]
+
+
+def test_a_late_first_request_after_a_resend_does_not_change_the_reported_message():
+    clock, service, discord, sender = make(notice("n1"))
+    bot = started(clock, sender)
+    discord.send_results = [TransportError("timeout")]
+    bot.tick()
+    clock.now += on.SEND_WAIT
+    late = []
+    plain = discord.request
+
+    def first_arrives_before_the_resend(method, path, **kwargs):
+        if method == "POST" and not late:
+            late.append(discord.add(on.OpsNotice.parse(notice("n1")).text()))
+        return plain(method, path, **kwargs)
+
+    discord.request = first_arrives_before_the_resend
+    bot.tick()                                # 재전송. 앞 요청도 그사이 올라갔다(K-91)
+    service.report_down = True
+    bot.tick()
+    service.report_down = False
+    bot.tick()
+    assert len(discord.messages) == 2 and len(discord.posts) == 2
+    assert [r["message_id"] for r in service.reports] == late
+
+
+def test_a_sent_message_not_yet_visible_is_not_sent_again_within_the_wait():
+    clock, _, discord, sender = make(notice("n1"))
+    bot = started(clock, sender)
+    discord.send_results = [(200, {"id": "1"})]      # 성공 응답인데 기록에는 아직 없다
+    bot.tick()
+    bot.tick()
+    assert len(discord.posts) == 1
 
 
 def test_the_reported_message_does_not_depend_on_other_notices():
