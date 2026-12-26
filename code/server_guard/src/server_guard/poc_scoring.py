@@ -12,6 +12,7 @@ outcome
 - execution_error: 결과에 그 필드가 없다(실행 오류는 누락과 섞지 않는다).
 
 `env_names`·`db_candidates`는 집합으로 비교해 tp·fp·fn을 센다. 더 낸 것이 있으면 오확정, 아니고 빠진 것이 있으면 누락이다.
+`score_record`는 `db_candidates`를 `poc_db_scoring.score_databases`로 채점한다(후보로 낸 이름도 건수에 넣는다, #486).
 """
 from __future__ import annotations
 
@@ -19,10 +20,12 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from .poc_db_scoring import score_databases
 from .poc_fields import FIELD_NAMES, SET_FIELDS
 
 Scorer = Callable[[str, dict[str, Any], dict[str, Any]], dict[str, Any]]
 _DECIDED = ("confirmed", "not_applicable")
+_DEFAULT_SCORERS: dict[str, Scorer] = {"db_candidates": score_databases}
 
 
 def _key(value: Any) -> str:
@@ -79,12 +82,13 @@ def score_field(name: str, answer: dict[str, Any], got: dict[str, Any]) -> dict[
 def score_record(answer: Mapping[str, dict[str, Any]], got: Mapping[str, dict[str, Any]],
                  scorers: Mapping[str, Scorer] | None = None) -> dict[str, Any]:
     """정답이 있는 필드를 모두 채점한다. `scorers`에 필드 이름으로 다른 채점 함수를 등록할 수 있다."""
+    chosen = {**_DEFAULT_SCORERS, **(scorers or {})}
     results: dict[str, dict[str, Any]] = {}
     for name, expected in answer.items():
         if name not in got:
             results[name] = _result("execution_error")
         else:
-            results[name] = (scorers or {}).get(name, score_field)(name, expected, got[name])
+            results[name] = chosen.get(name, score_field)(name, expected, got[name])
     totals: dict[str, int] = {}
     for result in results.values():
         totals[result["outcome"]] = totals.get(result["outcome"], 0) + 1
