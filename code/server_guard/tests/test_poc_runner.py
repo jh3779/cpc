@@ -1,0 +1,566 @@
+"""#417 PoC 0안·1안 실행기. LLM은 가짜 객체로 대신한다(실제 호출 없음)."""
+from __future__ import annotations
+
+import copy
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from server_guard import poc_runner
+from server_guard.poc_fields import FIELD_NAMES, field
+
+
+class FakeChat:
+    model = "fake"
+
+    def __init__(self, reply=None, error: BaseException | None = None) -> None:
+        self.prompts: list[str] = []
+        self.reply, self.error, self.record = reply or {"fields": {}}, error, []
+
+    def json_call(self, prompt: str):
+        self.prompts.append(prompt)
+        if self.error:
+            raise self.error
+        return self.reply
+
+
+def _case(tmp_path: Path) -> Path:
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "requirements.txt").write_text("fastapi==0.115.0\n", encoding="utf-8")
+    (root / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
+    (root / ".env").write_text("TOKEN=do-not-send\n", encoding="utf-8")
+    return root
+
+
+def test_arm0_has_all_fields_and_no_llm(tmp_path):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000")
+    assert tuple(record["fields"]) == FIELD_NAMES
+    assert (record["arm"], record["llm_calls"], record["usage"]["calls"]) == (0, [], 0)
+
+
+def test_arm1_calls_once_and_leaves_arm0_untouched(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    before, chat = copy.deepcopy(base), FakeChat()
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert base == before and record["arm"] == 1 and len(chat.prompts) == 1
+    assert "do-not-send" not in chat.prompts[0]
+
+
+def test_arm1_failure_keeps_rule_result(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, FakeChat(error=SystemExit("boom")), synthetic_case=True)
+    assert record["run_status"] == "partial_failure"
+    assert record["fields"] == base["fields"]
+    assert record["errors"][-1]["code"] == "llm_call_failed"
+
+
+def test_arm1_rejects_value_without_real_evidence(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    reply = {"fields": {"version": {"status": "confirmed", "value": "3.12",
+                                    "evidence": [{"path": "Dockerfile", "line_start": 1, "line_end": 1}]}}}
+    assert poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)["fields"]["version"] == base["fields"]["version"]
+
+
+def test_record_is_never_overwritten(tmp_path):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000")
+    path = poc_runner.write_record(tmp_path / "out", record)
+    assert path.name == "01_arm0.json" and json.loads(path.read_text(encoding="utf-8")) == record
+    with pytest.raises(FileExistsError):
+        poc_runner.write_record(tmp_path / "out", record)
+
+
+@pytest.mark.parametrize("line", [
+    "spring.datasource.password=Zq9xV2mN7rT4",
+    "ENV DB_PASSWORD Zq9xV2mN7rT4",
+    '  "apiKey": "Zq9xV2mN7rT4",',
+    "signingKey: Zq9xV2mN7rT4",
+    "PGPASS=Zq9xV2mN7rT4",
+    "mysql --dbpass Zq9xV2mN7rT4",
+    "DATABASE_URL=postgres://app:p@Zq9xV2mN7rT4@db/x",
+    "GIT=https://Zq9xV2mN7rT4@example.test/x",
+    'headers = {"X-A": "Bearer Zq9xV2mN7rT4"}',
+])
+def test_secret_values_in_files_are_masked_before_sending(tmp_path, line):
+    root = _case(tmp_path)
+    (root / "Dockerfile").write_text(f"FROM python:3.12\n{line}\n", encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert "=== Dockerfile ===" in chat.prompts[0] and "Zq9xV2mN7rT4" not in chat.prompts[0]
+
+
+def test_accepted_llm_value_needs_evidence_in_a_sent_file(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    proof = [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]
+    reply = {"fields": {"version": {"status": "confirmed", "value": "3.12", "evidence": proof},
+                        "port": {"status": "confirmed", "value": "8000", "evidence": proof},
+                        "language": {"status": "confirmed", "value": "go", "evidence": proof},
+                        "build_tool": {"status": "confirmed", "value": "pip", "evidence": [{**proof[0], "line_end": 99}]}}}
+    record = poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)
+    assert record["fields"]["version"]["value"] == "3.12" and record["fields"]["version"]["reason"] == "llm"
+    assert record["fields"]["language"] == base["fields"]["language"]          # 규칙 확정값은 덮지 않는다
+    assert record["fields"]["port"] == base["fields"]["port"] and record["fields"]["build_tool"] == base["fields"]["build_tool"]
+    assert sorted(e["field"] for e in record["errors"] if e["code"] == "llm_field_rejected") == ["build_tool", "language", "port"]
+
+
+def test_no_call_is_made_on_a_server_with_login(tmp_path, monkeypatch):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    monkeypatch.setenv("SERVER_GUARD_WEB_AUTH", "github")
+    chat = FakeChat()
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert not chat.prompts and record["errors"][-1]["code"] == "service_disabled"
+
+
+@pytest.mark.parametrize("case_id", ["../x", ".hidden", "a/b", ""])
+def test_record_names_cannot_leave_the_output_folder(tmp_path, case_id):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000")
+    with pytest.raises(ValueError):
+        poc_runner.write_record(tmp_path / "out", {**record, "case_id": case_id})
+
+
+def test_a_start_command_with_a_secret_sign_from_the_llm_is_rejected(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    reply = {"fields": {"start_command": {"status": "confirmed", "value": {"argv": ["node", "s.js", "--token", "v"], "condition": "docker"},
+                                          "evidence": [{"path": "main.py", "line_start": 1, "line_end": 1}]}}}
+    assert poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)["fields"]["start_command"] == base["fields"]["start_command"]
+
+
+@pytest.mark.parametrize("name, text", [
+    ("Dockerfile", 'FROM python:3.12\nos.environ["DB_PASSWORD"] = "Zq9xV2mN7rT4"\n'),
+    ("pom.xml", "<server>\n  <password>Zq9xV2mN7rT4</password>\n</server>\n"),
+    ("pom.xml", "<server>\n  <password>\n    Zq9xV2mN7rT4\n  </password>\n</server>\n"),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nlogin(password, "Zq9xV2mN7rT4")\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nk = os.getenv("API_KEY", "Zq9xV2mN7rT4")\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nAPI_KEY = (\n    "Zq9xV2mN7rT4"\n)\n'),
+    ("src/main/resources/application.yml", "secrets:\n  db:\n    value: Zq9xV2mN7rT4\n"),
+    ("package.json", '{\n  "credentials": {\n    "a": "Zq9xV2mN7rT4"\n  }\n}\n'),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\nSECRET_KEY = \"\"\"\nZq9xV2mN7rT4\n\"\"\"\n'),
+    ("src/main/resources/application.yml", "api_tokens:\n- Zq9xV2mN7rT4\n"),
+    ("src/main/resources/application.yml", "password: |  # multi\n  Zq9xV2mN7rT4\n"),
+    ("src/main/resources/application.yml", "- name: DB_PASSWORD\n  value: Zq9xV2mN7rT4\n"),
+    ("src/main/resources/application.yml", "- value: Zq9xV2mN7rT4\n  name: DB_PASSWORD\n"),
+    ("pom.xml", "<name>db.password</name>\n<value>Zq9xV2mN7rT4</value>\n"),
+    ("main.py", 'from fastapi import FastAPI\napp = FastAPI()\npassword = load(1,\n"Zq9xV2mN7rT4")\n'),
+    ("server.js", "const password = `\nZq9xV2mN7rT4\n`;\n"),
+    ("Dockerfile", "FROM python:3.12\nRUN cat <<EOF > /etc/token\nZq9xV2mN7rT4\nEOF\n"),
+    ("src/main/resources/application.yml", "password: # list\n- Zq9xV2mN7rT4\n"),
+    ("server.js", "const token = // next line\n\"Zq9xV2mN7rT4\";\n"),
+    ("src/main/resources/application.yml", "- name: DB_PASSWORD\n  description: db\n  value: Zq9xV2mN7rT4\n"),
+    ("pom.xml", "<name>db.password</name>\n<description>db</description>\n<value>Zq9xV2mN7rT4</value>\n"),
+    ("src/main/resources/application.yml", "name: DB_PASSWORD\nvalue: >-\n  Zq9xV2mN7rT4\n"),
+])
+def test_values_around_a_secret_name_are_not_sent(tmp_path, name, text):
+    root = _case(tmp_path)
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text(text, encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert chat.prompts and "Zq9xV2mN7rT4" not in chat.prompts[0]
+
+
+def test_masking_keeps_line_numbers_and_ordinary_lines(tmp_path):
+    root = _case(tmp_path)
+    (root / "Dockerfile").write_text('FROM python:3.12\nENV TOKEN=x\nEXPOSE 8000\n', encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert "1: FROM python:3.12\n2: <redacted>\n3: EXPOSE 8000" in chat.prompts[0]
+
+
+def test_single_line_secrets_keep_the_rest_of_the_file(tmp_path):
+    root = _case(tmp_path)
+    (root / "package.json").write_text('{\n  "dependencies": {\n    "passport": "^0.7.0",\n    "express": "^5.0.0"\n  }\n}\n', encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert '3: <redacted>\n4:     "express": "^5.0.0"' in chat.prompts[0]
+
+
+def test_arm1_refuses_a_case_not_declared_synthetic(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = FakeChat()
+    for declared in (False, None, 1, "yes"):
+        with pytest.raises(ValueError):
+            poc_runner.run_arm1(base, root, chat, synthetic_case=declared)
+    with pytest.raises(TypeError):
+        poc_runner.run_arm1(base, root, chat)
+    assert not chat.prompts
+
+
+# ---- 결과 형식 초안(#459)과 맞추기 ----
+def _reply(name: str, item: dict) -> dict:
+    return {"fields": {name: {"evidence": [{"path": "requirements.txt", "line_start": 1, "line_end": 1}], **item}}}
+
+
+def test_arm1_record_uses_the_draft_spelling(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, FakeChat(), synthetic_case=True)
+    assert record["model_config"] == "fake"
+    failed = poc_runner.run_arm1(base, root, FakeChat(error=SystemExit("boom")), synthetic_case=True)
+    assert failed["stop_reason"] == "error" and failed["errors"][-1]["code"] == "llm_call_failed"
+
+
+@pytest.mark.parametrize("item", [
+    {"status": "confirmed", "value": ["postgresql", "redis"]},
+    {"status": "candidate", "candidates": [{"value": "postgresql"}, {"value": "redis"}]},
+])
+def test_arm1_db_answers_go_into_candidates_with_evidence(tmp_path, item):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    got = poc_runner.run_arm1(base, root, FakeChat(_reply("db_candidates", item)), synthetic_case=True)["fields"]["db_candidates"]
+    assert (got["status"], got["value"]) == (item["status"], None)
+    assert [c["value"] for c in got["candidates"]] == ["postgresql", "redis"]
+    assert all(c["evidence"] == got["evidence"] for c in got["candidates"])
+
+
+def test_every_candidate_entry_carries_an_evidence_key(tmp_path):
+    root = tmp_path / "case"
+    root.mkdir()
+    (root / "package.json").write_text(
+        '{"name": "a", "scripts": {"start": "node server.js"}, "dependencies": {"express": "4"}}\n', encoding="utf-8")
+    (root / "server.js").write_text("require('express')().listen(3000)\n", encoding="utf-8")
+    (root / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    assert base["fields"]["language"]["status"] == "candidate"
+    assert all("evidence" in c for f in base["fields"].values() for c in f["candidates"])
+    reply = {"fields": {"version": {"status": "candidate", "candidates": [{"value": "20"}],
+                                    "evidence": [{"path": "package.json", "line_start": 1, "line_end": 1}]}}}
+    record = poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)
+    assert record["fields"]["version"]["candidates"] == [{"value": "20", "evidence": record["fields"]["version"]["evidence"]}]
+
+
+# ---- 독립 검토에서 재현한 것 ----
+def test_arm1_ignores_evidence_whose_path_is_not_a_string(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    reply = {"fields": {"version": {"status": "confirmed", "value": "3.12",
+                                    "evidence": [{"path": ["requirements.txt"], "line_start": 1, "line_end": 1}]}}}
+    record = poc_runner.run_arm1(base, root, FakeChat(reply), synthetic_case=True)
+    assert record["fields"]["version"] == base["fields"]["version"]
+
+
+def _real_chat(tmp_path, monkeypatch, *codes, max_calls=10):
+    """진짜 `llm_arm.Chat`에 가짜 전송만 끼운다(네트워크 없음). `codes`는 앞에서 실패할 HTTP 상태."""
+    from server_guard import llm_arm
+    remaining = list(codes)
+
+    def fake_open(request, timeout):
+        if remaining:
+            raise llm_arm.urllib.error.HTTPError("u", remaining.pop(0), "busy", None, io.BytesIO(b"busy"))
+        body = {"model": "m-1", "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+                "choices": [{"message": {"content": "{\"fields\": {}}"}}]}
+        return io.BytesIO(json.dumps(body).encode())
+
+    monkeypatch.setattr(llm_arm, "_open", fake_open)
+    monkeypatch.setattr(llm_arm.time, "sleep", lambda seconds: None)
+    return llm_arm.Chat("not-a-key", "m", audit_path=str(tmp_path / "audit.jsonl"), max_calls=max_calls)
+
+
+def test_arm1_counts_every_request_including_retries(tmp_path, monkeypatch):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, _real_chat(tmp_path, monkeypatch, 429, 429, 429), synthetic_case=True)
+    assert [call["status"] for call in record["llm_calls"]] == ["error", "error", "error", "ok"]
+    assert record["usage"] == {"calls": 4, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": 3}
+    assert record["run_status"] == "success" and record["stop_reason"] is None
+
+
+def test_arm1_clean_call_is_fully_measured(tmp_path, monkeypatch):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, _real_chat(tmp_path, monkeypatch), synthetic_case=True)
+    assert record["usage"] == {"calls": 1, "input_tokens": 10, "output_tokens": 2, "cost_usd": None, "unmeasured_calls": 0}
+    assert [(c["role"], c["status"], c["model_actual"]) for c in record["llm_calls"]] == [(None, "ok", "m-1")]
+
+
+def test_arm1_call_cap_is_not_counted_as_a_request(tmp_path, monkeypatch):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    record = poc_runner.run_arm1(base, root, _real_chat(tmp_path, monkeypatch, max_calls=0), synthetic_case=True)
+    assert (record["stop_reason"], record["usage"]["calls"], record["llm_calls"]) == ("calls", 0, [])
+
+
+@pytest.mark.parametrize("files", [
+    {"build.gradle": "implementation 'org.springframework.boot:spring-boot-starter-web'\n",
+     "src/main/java/a/App.java": "@SpringBootApplication\nclass App {}\n", "Dockerfile": "FROM x\nCMD [\"java\", \"-jar\", \"app.jar\"]\n",
+     "frontend/package.json": "{\"dependencies\": {\"express\": \"4\"}}\n", "frontend/server.js": "app.listen(3000)\n"},
+    {"package.json": "{\"dependencies\": {\"express\": \"4\"}}\n", "server.js": "require('express')().listen(3000)\n",
+     "Dockerfile": "FROM x\nCMD [\"java\", \"-jar\", \"app.jar\"]\n"},
+])
+def test_mixed_runtimes_do_not_confirm_language_or_framework(tmp_path, files):
+    root = tmp_path / "case"
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
+    assert all(fields[name]["status"] != "confirmed" for name in ("is_server", "language", "framework")), fields
+
+
+@pytest.mark.parametrize("folder", ["test", "tests"])
+def test_a_manifest_in_a_test_folder_is_not_another_runtime(tmp_path, folder):
+    root = tmp_path / "case"
+    for name, text in {"app/requirements.txt": "fastapi\n", "app/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+                       f"{folder}/package.json": "{}\n", "Dockerfile": "FROM x\nCMD [\"uvicorn\", \"app.main:app\"]\n"}.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    fields = poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]
+    assert (fields["language"]["status"], fields["language"]["value"]) == ("confirmed", "python"), fields["language"]
+
+
+def test_arm0_on_a_linked_root_records_every_field(tmp_path):
+    link = tmp_path / "service"
+    link.symlink_to(_case(tmp_path), target_is_directory=True)
+    record = poc_runner.run_arm0(link, case_id="01", commit="0000000")
+    assert {record["fields"][name]["reason"] for name in ("entry", "port")} == {"invalid_root"}
+    assert record["run_status"] != "success"
+
+
+def test_arm1_does_not_count_another_runs_requests_in_a_shared_audit_file(tmp_path, monkeypatch):
+    from server_guard import llm_arm
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    chat = _real_chat(tmp_path, monkeypatch)
+    other = llm_arm.Chat("not-a-key", "m", audit_path=chat.audit_path, max_calls=10)
+    send, started = llm_arm._open, []
+
+    def interleaved(request, timeout):
+        if not started:                                  # 내 요청이 나가 있는 동안 다른 실행이 같은 프롬프트를 보낸다
+            started.append(True)
+            other.json_call(json.loads(request.data)["messages"][0]["content"])
+        return send(request, timeout)
+
+    monkeypatch.setattr(llm_arm, "_open", interleaved)
+    record = poc_runner.run_arm1(base, root, chat, synthetic_case=True)
+    assert (record["usage"]["calls"], record["usage"]["input_tokens"], len(record["llm_calls"])) == (1, 10, 1)
+
+
+def test_arm1_rejects_a_key_shaped_value_from_the_model(tmp_path):
+    root = _case(tmp_path)
+    base = poc_runner.run_arm0(root, case_id="01", commit="0000000")
+    token = "AKIA" + "Q7" * 8                             # 키 형식만 흉내 낸 값
+    assert poc_runner._valid_value("build_tool", "pip") and not poc_runner._valid_value("build_tool", token)
+    assert not poc_runner._valid_value("env_names", [token]) and poc_runner._valid_value("env_names", ["API_TOKEN"])
+    assert base["case_id"] == "01"
+
+
+# ---- ① 스택 분석 함수를 끼우는 자리 ----
+def _stack(**items):
+    base = {"is_server": field("confirmed", True, [{"path": "main.py", "line_start": 2, "line_end": 2}]),
+            "language": field("confirmed", "python", [{"path": "requirements.txt", "line_start": 1, "line_end": 1}]),
+            "version": field("confirmed", "3.12", [{"path": "Dockerfile", "line_start": 1, "line_end": 1}]),
+            "framework": field("confirmed", "fastapi", [{"path": "requirements.txt", "line_start": 1, "line_end": 1}])}
+
+    def inspect_stack(_root):
+        return {"fields": {**base, **items}, "errors": []}
+    return inspect_stack
+
+
+def test_arm0_takes_the_four_stack_fields_from_the_injected_function(tmp_path, monkeypatch):
+    def not_called(_root):
+        raise AssertionError("the built-in rules must not run when a stack function is given")
+
+    monkeypatch.setattr(poc_runner, "analyze_rules", not_called)
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=_stack())
+    assert tuple(record["fields"]) == FIELD_NAMES and record["run_status"] == "success"
+    assert {name: record["fields"][name]["value"] for name in poc_runner.STACK_FIELDS} == {
+        "is_server": True, "language": "python", "version": "3.12", "framework": "fastapi"}
+    assert record["fields"]["version"]["evidence"] == [{"path": "Dockerfile", "line_start": 1, "line_end": 1}]
+
+
+def test_arm0_without_a_stack_function_keeps_the_built_in_rules(tmp_path):
+    fields = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000")["fields"]
+    assert (fields["language"]["value"], fields["version"]["reason"]) == ("python", "not_implemented")
+
+
+@pytest.mark.parametrize("name,item", [
+    ("is_server", field("confirmed", False, [{"path": "main.py", "line_start": 1, "line_end": 1}])),
+    ("is_server", field("candidate", candidates=[{"value": True, "evidence": []}, {"value": False, "evidence": []}], reason="mixed_runtimes")),
+    ("version", field("confirmed", "20.11.1")), ("version", field("confirmed", "17")), ("version", field("confirmed", "21-ea")),
+    ("version", field("confirmed", ">=3.11,<3.13")), ("version", field("confirmed", "^20 || ^22")), ("version", field("confirmed", "lts/iron")),
+    ("version", field("confirmed", "~=3.12")), ("version", field("confirmed", "~20.11.0")), ("version", field("confirmed", "!=3.9.*,>=3.8")),
+    ("version", field("confirmed", "lts/*")), ("version", field("confirmed", "3" * 32)),
+    ("version", field("candidate", candidates=[{"value": "3.11", "evidence": []}, {"value": "3.12", "evidence": []}], reason="conflicting_evidence")),
+    ("language", field("candidate", candidates=[{"value": "javascript", "evidence": []}, {"value": "typescript", "evidence": []}],
+                       reason="tsconfig_present")),
+    ("framework", field("not_applicable", reason="no_framework")),
+])
+def test_arm0_keeps_every_ordinary_stack_value(tmp_path, name, item):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=_stack(**{name: item}))
+    assert record["fields"][name] == item and record["run_status"] == "success"
+
+
+_KEY_SHAPED = "AKIA" + "Q7" * 8                          # 키 형식만 흉내 낸 값(실제 키가 아니다)
+
+
+@pytest.mark.parametrize("name,value", [
+    ("is_server", "true"), ("is_server", 1), ("is_server", 0), ("is_server", "yes"), ("is_server", [True]),
+    ("version", 3.12), ("version", 3), ("version", True), ("version", ""), ("version", " "), ("version", "3.12\nextra"),
+    ("version", "/usr/local/bin/python3.12"), ("version", "~/.pyenv/versions/3.12"), ("version", "C:\\Python312"),
+    ("version", "3" * 33), ("version", "3.12/"), ("version", "a//b"), ("version", "~/3.12"), ("version", "..\\3.12"),
+    ("version", "3.12 "), ("version", _KEY_SHAPED), ("version", "3.12; rm -rf x"), ("version", "$(cat x)"), ("version", ["3.12"]),
+    ("language", True), ("language", "java script"), ("language", _KEY_SHAPED), ("framework", "/opt/framework"), ("framework", 5),
+])
+@pytest.mark.parametrize("as_candidate", [False, True])
+def test_arm0_drops_a_stack_value_of_the_wrong_shape(tmp_path, name, value, as_candidate):
+    item = field("candidate", candidates=[{"value": value, "evidence": []}], reason="x") if as_candidate else field("confirmed", value)
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=_stack(**{name: item}))
+    assert (record["fields"][name]["status"], record["fields"][name]["reason"]) == ("unknown", "stack_analysis_failed")
+    assert {"code": "stack_analysis_failed", "path": None} in record["errors"] and record["run_status"] == "partial_failure"
+    assert _KEY_SHAPED not in json.dumps(record)
+    untouched = [other for other in poc_runner.STACK_FIELDS if other != name]
+    assert all(record["fields"][other]["status"] == "confirmed" for other in untouched)
+
+
+def test_arm0_keeps_the_other_analyses_when_the_stack_function_fails(tmp_path):
+    def boom(_root):
+        raise ValueError("opened /private/x")
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=boom)
+    assert all(record["fields"][name]["reason"] == "stack_analysis_failed" for name in poc_runner.STACK_FIELDS)
+    assert record["run_status"] == "partial_failure" and "/private/x" not in json.dumps(record)
+    assert tuple(record["fields"]) == FIELD_NAMES and record["fields"]["env_names"]["reason"] == "not_implemented"
+
+
+def test_arm0_does_not_add_its_own_rules_on_top_of_the_injected_stack(tmp_path):
+    """런타임이 섞인 저장소를 낮추는 규칙과 `tsconfig.json` 후보 규칙은 끼운 함수의 몫이다. 실행기가 그 결과를 다시 고치지 않는다."""
+    root = _case(tmp_path)
+    (root / "package.json").write_text("{}\n", encoding="utf-8")
+    (root / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    assert poc_runner.run_arm0(root, case_id="01", commit="0000000")["fields"]["language"]["status"] == "candidate"
+    record = poc_runner.run_arm0(root, case_id="01", commit="0000000", inspect_stack=_stack())
+    assert (record["fields"]["language"]["status"], record["fields"]["language"]["value"]) == ("confirmed", "python")
+
+
+_EV = {"path": "Dockerfile", "line_start": 1, "line_end": 1}
+_ODD = [1, 0, "x", 3.5, True, {"path": "main.py"}, [1], [None], [["a"]], [{"path": 5}], [{"line_start": "1"}]]
+
+
+def _odd_version(where, odd):
+    if where == "field":
+        return odd
+    item = field("confirmed", "3.12", [dict(_EV)])
+    if where == "evidence":
+        item["evidence"] = odd
+    elif where == "candidates":
+        item.update(status="candidate", value=None, candidates=odd, reason="conflicting_evidence")
+    elif where == "candidate_evidence":
+        item.update(status="candidate", value=None, candidates=[{"value": "3.12", "evidence": odd}], reason="conflicting_evidence")
+    else:
+        item[where] = odd
+    return item
+
+
+@pytest.mark.parametrize("where", ["field", "status", "value", "reason", "evidence", "candidates", "candidate_evidence"])
+@pytest.mark.parametrize("odd", _ODD, ids=repr)
+def test_a_malformed_stack_field_never_takes_the_other_three_with_it(tmp_path, where, odd):
+    """한 필드의 어느 자리가 틀린 모양이어도 영향은 그 필드에서 끝난다. 함수 호출은 성공했으므로 읽은 판정을 버리지 않는다."""
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000",
+                                 inspect_stack=_stack(version=_odd_version(where, odd)))
+    assert {name: record["fields"][name]["status"] for name in ("is_server", "language", "framework")} == dict.fromkeys(
+        ("is_server", "language", "framework"), "confirmed"), record["fields"]
+    assert record["fields"]["version"]["status"] in ("confirmed", "candidate", "unknown")
+    json.dumps(record)
+
+
+class _Raising(dict):
+    """읽으려 하면 예외를 내는 값. 끼우는 함수는 임의의 코드라서 사전처럼 보이는 다른 객체를 돌려줄 수 있다."""
+
+    def get(self, *_args):
+        raise RuntimeError("opened /private/x")
+
+
+def test_a_field_that_raises_when_read_fails_only_itself(tmp_path):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000",
+                                 inspect_stack=_stack(version=_Raising(status="confirmed", value="3.12")))
+    assert [name for name in poc_runner.STACK_FIELDS if record["fields"][name]["status"] != "confirmed"] == ["version"]
+    assert record["fields"]["version"]["reason"] == "stack_analysis_failed" and "/private/x" not in json.dumps(record)
+
+
+class _RaisingFor(dict):
+    """정한 키를 꺼낼 때만 예외를 내는 사전."""
+
+    def __init__(self, data, key):
+        super().__init__(data)
+        self._key = key
+
+    def get(self, key, default=None):
+        if key == self._key:
+            raise ValueError("opened /private/x")
+        return super().get(key, default)
+
+
+def test_arm0_returns_its_record_when_taking_one_stack_field_out_raises(tmp_path):
+    """필드 사전에서 버전을 꺼내는 순간 예외가 나도 0안은 결과를 돌려주고, 나머지 판정과 시작 명령 자리는 그대로다."""
+    def inspect_stack(root):
+        return {"fields": _RaisingFor(_stack()(root)["fields"], "version"), "errors": []}
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
+    (tmp_path / "again").mkdir()
+    plain = poc_runner.run_arm0(_case(tmp_path / "again"), case_id="01", commit="0000000", inspect_stack=_stack())
+    assert [name for name in poc_runner.STACK_FIELDS if record["fields"][name]["status"] != "confirmed"] == ["version"]
+    assert record["fields"]["version"]["reason"] == "stack_analysis_failed" and record["run_status"] == "partial_failure"
+    others = [name for name in FIELD_NAMES if name != "version"]
+    assert {name: record["fields"][name] for name in others} == {name: plain["fields"][name] for name in others}
+    assert "/private/x" not in json.dumps(record)
+
+
+def test_arm0_returns_its_record_when_reading_one_error_entry_raises(tmp_path):
+    def inspect_stack(root):
+        return {"fields": _stack()(root)["fields"],
+                "errors": [{"code": "parse_error", "path": "a.toml"}, _RaisingFor({"code": "io_error", "path": "b.toml"}, "path")]}
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
+    assert all(record["fields"][name]["status"] == "confirmed" for name in poc_runner.STACK_FIELDS), record["fields"]
+    assert {"code": "parse_error", "path": "a.toml"} in record["errors"]
+    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1 and record["run_status"] == "partial_failure"
+    assert "/private/x" not in json.dumps(record)
+
+
+@pytest.mark.parametrize("where", ["evidence", "candidate_evidence"])
+@pytest.mark.parametrize("odd", [1, "x", 3.5, True, {"path": "main.py"}], ids=repr)
+def test_evidence_that_is_not_a_list_fails_that_field(tmp_path, where, odd):
+    """근거 자리에 목록이 아닌 것이 오면 「근거 없음」으로 읽지 않는다. 그 필드를 실패로 적는다."""
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000",
+                                 inspect_stack=_stack(version=_odd_version(where, odd)))
+    assert (record["fields"]["version"]["status"], record["fields"]["version"]["reason"]) == ("unknown", "stack_analysis_failed")
+    assert {"code": "stack_analysis_failed", "path": None} in record["errors"] and record["run_status"] == "partial_failure"
+
+
+@pytest.mark.parametrize("errors", [5, "x", [1], [None], [{"code": 5}], [{}], {"code": "parse_error"}], ids=repr)
+def test_a_malformed_error_list_does_not_discard_the_stack_fields(tmp_path, errors):
+    def inspect_stack(root):
+        return {"fields": _stack()(root)["fields"], "errors": errors}
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
+    assert all(record["fields"][name]["status"] == "confirmed" for name in poc_runner.STACK_FIELDS), record["fields"]
+    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1 and record["run_status"] == "partial_failure"
+    json.dumps(record)
+
+
+def test_a_bad_field_and_a_bad_error_list_are_reported_once(tmp_path):
+    def inspect_stack(root):
+        return {"fields": _stack(version=field("confirmed", 3.12))(root)["fields"], "errors": [1, None, {"code": "parse_error", "path": "a.toml"}]}
+
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=inspect_stack)
+    assert record["errors"].count({"code": "stack_analysis_failed", "path": None}) == 1
+    assert {"code": "parse_error", "path": "a.toml"} in record["errors"]
+    assert [name for name in poc_runner.STACK_FIELDS if record["fields"][name]["status"] != "confirmed"] == ["version"]
+
+
+@pytest.mark.parametrize("result", [None, 5, [], {"fields": 5}, {"fields": None}, {"errors": []}], ids=repr)
+def test_a_result_without_fields_fails_all_four(tmp_path, result):
+    record = poc_runner.run_arm0(_case(tmp_path), case_id="01", commit="0000000", inspect_stack=lambda root: result)
+    assert all(record["fields"][name]["reason"] == "stack_analysis_failed" for name in poc_runner.STACK_FIELDS)
+    assert record["run_status"] == "partial_failure"
