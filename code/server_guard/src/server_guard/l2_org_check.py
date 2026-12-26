@@ -1,14 +1,14 @@
 """기관 AWS 계정 연결 점검을 **실제 AWS**에 돌리는 실행기(`org_aws.check_connection`, D-137 ①). 읽기 전용이다.
 
 부르는 것: 브로커 프로파일의 `sts:GetCallerIdentity`, 기관 **읽기 역할** `sts:AssumeRole`(External ID), 그 세션의 IAM 조회(Get·List)와 태그 조회.
-삭제·태그 역할은 맡지 않고 아무것도 만들거나 바꾸지 않는다. **실제 호출은 소유자의 명시 승인 뒤에만** 한다(DEC-006).
+삭제·태그·배포 역할은 맡지 않고 아무것도 만들거나 바꾸지 않는다. **실제 호출은 소유자의 명시 승인 뒤에만** 한다(DEC-006).
 
 준비(사람이 콘솔·로컬에서 한다 — 이 실행기는 만들지 않는다):
 1. 브로커 역할: **점검할 기관 계정과 다른 계정**(서비스 브로커 계정, D-118 ②)에 만든다. 템플릿은 **특정 역할의 ARN**만 받는다.
    그 역할에는 기관 계정의 `<접두어>*` 역할에 대한 `sts:AssumeRole` 허용이 필요하다. 그 ARN 한 줄을 **승인 파일**
    (기본 `~/.config/server-guard/approved_broker_role_arn`, 설정 파일과 따로)에 적는다 — 설정 파일의 브로커와 다르면 점검하지 않는다.
 2. External ID: `python -c "from server_guard.org_aws import new_external_id; print(new_external_id())"`
-3. 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v03.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn).
+3. 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v04.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).
 4. 브로커 역할을 맡는 AWS 프로파일을 만든다(`role_arn`·`source_profile`, MFA를 요구하면 `mfa_serial` — 코드는 boto3가 실행 때 묻는다).
 5. `org_check.example.json`을 **저장소 밖**(기본 `~/.config/server-guard/org_check.json`)에 복사해 채운다. `issued_owner_ids`는 첫 연결이면 빈 목록이다.
 
@@ -139,14 +139,18 @@ def _document(target: CheckTarget, *, region: str, started: datetime, status: st
     return re.sub(r"[0-9]{12}", "<ACCT>", text)
 
 
+DEPLOY_WORDS = {True: "켜짐", False: "꺼짐", None: "확인하지 못함"}
+
+
 def _result_body(result: ConnectionCheck) -> list[str]:
     lines = [f"- 조회한 역할: {', '.join(result.checked_roles) or '없음'}",
-             f"- 태그 키 충돌 검사: {'끝까지 함' if result.tags_checked else '끝까지 하지 못함'}"]
+             f"- 태그 키 충돌 검사: {'끝까지 함' if result.tags_checked else '끝까지 하지 못함'}",
+             f"- 배포 부분(선택 항목): {DEPLOY_WORDS[result.deploy_enabled]}"]
     if result.findings:
         lines += ["", "| 코드 | 역할 | 내용 |", "|---|---|---|"]
         lines += [f"| `{f.code}` | {f.purpose or '-'} | {f.detail.replace('|', '/')} |" for f in result.findings]
     return lines + ["", "## 이 점검이 확인하지 않는 것", "",
-                    "- 삭제·태그 역할을 실제로 맡아 보기, IAM이 정책을 그렇게 평가하는지(허용·거부 시험)",
+                    "- 삭제·태그·배포 역할을 실제로 맡아 보기, IAM이 정책을 그렇게 평가하는지(허용·거부 시험)",
                     "- 다른 리전의 태그, 서비스 제어 정책 등 계정 밖 정책, 권한 경계"]
 
 
