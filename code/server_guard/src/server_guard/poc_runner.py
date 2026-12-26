@@ -25,7 +25,7 @@ from typing import Any
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules, is_link_or_reparse_point
-from .build_run import _VERSION_PATH, _local_path, BUILD_FIELDS, run_part
+from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
 from .llm_arm import CallCapReached
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, STATUSES, field
@@ -266,13 +266,13 @@ def valid_value(name: str, value: Any) -> bool:
     return text(value)
 
 
-def _has_local_path(name: str, value: Any) -> bool:
+def _carries_local_path(name: str, value: Any) -> bool:
     """모델이 새로 낸 값에 넣을 수 없는 경로가 있는지. `value`는 `valid_value`를 통과한 것이다."""
     if name == "start_command":
         return any(_PERSONAL_PATH.search(argument) for argument in value["argv"])
     if name == "version":                                # `~=3.12`·`lts/iron`은 경로가 아니다
-        return "\\" in value or _VERSION_PATH.search(value) is not None
-    return isinstance(value, str) and _local_path(value)
+        return "\\" in value or VERSION_PATH.search(value) is not None
+    return isinstance(value, str) and has_local_path(value)
 
 
 def _option_value(name: str, option: dict[str, Any]) -> Any:
@@ -288,7 +288,7 @@ def _options(name: str, values: list, proof: list) -> list[dict[str, Any]]:
 
 def _usable(name: str, values: list, known: list) -> bool:
     """하나씩 본 값이 모두 받을 수 있는 것인지. 규칙이 이미 후보로 낸 값(`known`)은 경로를 보지 않는다 — 0안의 후보가 1안에서만 빠지지 않게."""
-    return all(valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _has_local_path(name, value))
+    return all(valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _carries_local_path(name, value))
                for value in values)
 
 
