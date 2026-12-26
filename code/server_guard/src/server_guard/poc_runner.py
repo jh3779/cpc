@@ -6,6 +6,7 @@ run_arm0(case_root, *, case_id, commit, build=None, inspect_env=None, inspect_st
 run_arm1(record0, case_root, chat, synthetic_case=True) -> record     record0은 바꾸지 않는다. chat.json_call은 많아야 한 번 부른다.
 write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 있으면 FileExistsError
 
+- 기록의 모양과 `run_status` 기준은 `docs/02_technical-design/PoC-결과기록-형식-20261224.md`를 따른다.
 - 1안은 규칙이 확정하지 못한 필드만 묻고, 규칙 확정값은 덮지 않는다. 근거가 **보낸 파일의 실제 줄**이 아니면 버린다.
 - 파일 본문은 키 파일을 빼고, 비밀 이름이 있는 줄은 통째로 가려 보내고, 그 값이 여러 줄일 수 있는 파일은 보내지 않는다. 실제 LLM 호출은 작업별 예산 승인(D-032) 뒤에만 한다.
 
@@ -15,16 +16,18 @@ from __future__ import annotations
 
 import argparse
 import copy
+import fcntl
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from .analyzer_llm import UnsafeFile, read_safe_bytes
 from .analyzer_rules import analyze_rules, is_link_or_reparse_point
-from .build_run import BUILD_FIELDS, run_part
+from .build_run import BUILD_FIELDS, VERSION_PATH, has_local_path, run_part
 from .entry_port import analyze_entry_port
 from .llm_arm import CallCapReached
 from .poc_fields import FIELD_NAMES, SET_FIELDS, SKIPPED_DIRS, STATUSES, field
@@ -47,10 +50,14 @@ _JSON_PAIR = re.compile(r'\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?\d+|
 _VALUE_LINE = re.compile(r"(?i)^\s*(?:-\s*)?(?:<value\b|[\"']?value[\"']?\s*[=:])")     # 이름과 값을 두 줄로 적는 설정
 _CASE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 _META_KEYS = ("ts", "model_requested", "model_actual", "prompt_sha256", "usage")
+NOT_APPLICABLE_FIELDS = frozenset({"build_command"})     # 1안이 「해당 없음」을 낼 수 있는 필드. 다른 필드의 「없음」은 근거 줄로 보일 수 없다
+# 개인 컴퓨터 경로. 시작 명령에는 `/app/…` 같은 컨테이너 경로가 정상이라 절대 경로를 모두 막지 않는다(`/home/node/…`도 걸리는 어림 검사다).
+_PERSONAL_PATH = re.compile(r"(?:^|[=\s\"':,(;|&<>]|(?:^|[\s\"'=])-[A-Za-z])(?:/+(?:Users|home)/|~|[A-Za-z]:[\\/])")
 _MANIFESTS = {"package.json": "node", "requirements.txt": "python", "pyproject.toml": "python", "setup.py": "python",
               "Pipfile": "python", "pom.xml": "java", "build.gradle": "java", "build.gradle.kts": "java"}
 _STARTERS = {"java": "java", "node": "node", "nodejs": "node", "npm": "node", "yarn": "node", "pnpm": "node",
              "python": "python", "python3": "python", "uvicorn": "python", "gunicorn": "python"}
+_NO_TOOLS = {"tool_calls": 0, "tool_calls_rejected": 0}   # 0안·1안은 도구를 쓰지 않는다
 Part = Callable[[Path], dict[str, Any]]
 
 
@@ -155,12 +162,12 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, build: Part | 
         status = "failure"
     else:
         collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack)
-        status = "partial_failure" if collected[1] else "success"
+        status = "success"                                   # 분석 하나의 오류는 `errors`에만 남긴다. 중간에 멈춘 것이 아니다
     fields, errors = collected
     return {"schema_version": "draft-1", "case_id": case_id, "arm": 0, "commit": commit, "service_root": ".",
             "rule_version": commit, "model_config": None, "run_status": status, "stop_reason": None, "errors": errors,
             "fields": fields, "measurements": {**measurements, "github_api_calls": 0},
-            "usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "unmeasured_calls": 0},
+            "usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "unmeasured_calls": 0, **_NO_TOOLS},
             "llm_calls": []}
 
 
@@ -237,11 +244,14 @@ def _prompt(targets: list[str], sent: dict[str, str]) -> str:
         f"대상 필드: {', '.join(targets)}\n"
         '응답 모양: {"fields": {"<이름>": {"status": "confirmed|candidate|not_applicable|unknown", "value": ..., '
         '"candidates": [{"value": ...}], "evidence": [{"path": "...", "line_start": 1, "line_end": 1}]}}}\n'
-        "근거 줄이 없으면 unknown으로 답한다. value 모양: is_server=true/false, port=정수, env_names·db_candidates=문자열 목록, "
-        'start_command={"argv": ["..."], "condition": "docker|package_script"}, 그 밖=문자열.\n\n' + files)
+        f"근거 줄이 없으면 unknown으로 답한다. not_applicable은 {', '.join(sorted(NOT_APPLICABLE_FIELDS))}에만 쓴다. "
+        "value 모양: is_server=true/false, port=정수, env_names·db_candidates=문자열 목록, "
+        'start_command={"argv": ["..."], "condition": "docker|package_script"}, 그 밖=문자열.\n'
+        "새로 찾은 값에 절대 경로를 적지 않는다. start_command에는 컨테이너 안의 경로를 적어도 된다.\n\n" + files)
 
 
-def _valid_value(name: str, value: Any) -> bool:
+def valid_value(name: str, value: Any) -> bool:
+    """모델이 낸 필드 값의 모양 검사. 1~3안이 같은 기준을 쓴다(#517 4절). 경로는 보지 않는다."""
     def text(item: Any) -> bool:
         return isinstance(item, str) and 0 < len(item.strip()) <= 200 and not SECRET_VALUE.search(item)
 
@@ -258,12 +268,34 @@ def _valid_value(name: str, value: Any) -> bool:
     return text(value)
 
 
-def _options(values: list, proof: list) -> list[dict[str, Any]]:
-    return [{"value": value, "evidence": proof} for value in values]
+def _carries_local_path(name: str, value: Any) -> bool:
+    """모델이 새로 낸 값에 넣을 수 없는 경로가 있는지. `value`는 `valid_value`를 통과한 것이다."""
+    if name == "start_command":
+        return any(_PERSONAL_PATH.search(argument) for argument in value["argv"])
+    if name == "version":                                # `~=3.12`·`lts/iron`은 경로가 아니다
+        return "\\" in value or VERSION_PATH.search(value) is not None
+    return isinstance(value, str) and has_local_path(value)
 
 
-def _accept(name: str, item: Any, sent: dict[str, str]) -> dict[str, Any] | None:
-    """LLM이 낸 필드 하나를 검사한다. 받아들일 수 없으면 None."""
+def _option_value(name: str, option: dict[str, Any]) -> Any:
+    """후보 하나의 값. 시작 명령 후보는 도구처럼 `argv`·`condition`을 바로 적은 모양도 받는다."""
+    if name == "start_command" and "value" not in option:
+        return {key: option[key] for key in ("argv", "condition") if key in option}
+    return option.get("value")
+
+
+def _options(name: str, values: list, proof: list) -> list[dict[str, Any]]:
+    return [{**(value if name == "start_command" else {"value": value}), "evidence": proof} for value in values]
+
+
+def _usable(name: str, values: list, known: list) -> bool:
+    """하나씩 본 값이 모두 받을 수 있는 것인지. 규칙이 이미 후보로 낸 값(`known`)은 경로를 보지 않는다 — 0안의 후보가 1안에서만 빠지지 않게."""
+    return all(valid_value(name, [value] if name in SET_FIELDS else value) and (value in known or not _carries_local_path(name, value))
+               for value in values)
+
+
+def _accept(name: str, item: Any, sent: dict[str, str], ruled: dict[str, Any]) -> dict[str, Any] | None:
+    """LLM이 낸 필드 하나를 검사한다. `ruled`는 같은 필드의 0안 결과다. 받아들일 수 없으면 None."""
     if not isinstance(item, dict) or item.get("status") not in STATUSES or item["status"] == "unknown":
         return None
     proof = item.get("evidence")
@@ -278,71 +310,114 @@ def _accept(name: str, item: Any, sent: dict[str, str]) -> dict[str, Any] | None
             return None
         clean.append({"path": entry["path"], "line_start": start, "line_end": end})
     status = item["status"]
+    known = [_option_value(name, option) for option in ruled["candidates"]]
     if status == "confirmed":
         value = item.get("value")
-        if not _valid_value(name, value):
+        if not valid_value(name, value) or not _usable(name, value if name in SET_FIELDS else [value], known):
             return None
-        if name == "db_candidates":      # 결과 형식 초안(#459): DB는 확정이어도 `candidates`에 두고 `value`는 비운다
-            return field(status, candidates=_options(value, clean), evidence=clean, reason="llm")
+        if name == "db_candidates":      # 결과 기록 형식(#459): DB는 확정이어도 `candidates`에 두고 `value`는 비운다
+            return field(status, candidates=_options(name, value, clean), evidence=clean, reason="llm")
         return field(status, value, clean, reason="llm")
     if status == "candidate":
         options = item.get("candidates")
         if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
             return None
-        values = [o.get("value") for o in options]
-        if not all(_valid_value(name, [v] if name in SET_FIELDS else v) for v in values):   # 집합 필드의 후보 하나는 이름 하나다
-            return None
-        return field(status, candidates=_options(values, clean), evidence=clean, reason="llm")
-    return field(status, evidence=clean, reason="llm")
+        values = [_option_value(name, option) for option in options]
+        return field(status, candidates=_options(name, values, clean), evidence=clean, reason="llm") if _usable(name, values, known) else None
+    return field(status, evidence=clean, reason="llm") if name in NOT_APPLICABLE_FIELDS else None
 
 
-def _audit_end(chat: Any) -> int:
-    path = getattr(chat, "audit_path", None)
-    return os.path.getsize(path) if path and os.path.exists(path) else 0
+@contextmanager
+def _audit_file(path: str) -> Iterator[BinaryIO]:
+    """감사 파일을 `llm_arm`이 쓸 때와 같은 잠금으로 연다. 다른 실행이 한 줄을 쓰는 도중의 모습을 보지 않는다."""
+    with open(path, "rb") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_SH)              # 닫을 때 풀린다
+        yield handle
 
 
-def _attempts(chat: Any, offset: int, succeeded: int, reserved: int) -> tuple[list[dict[str, Any]], bool]:
-    """(이번 호출의 요청 목록, 요청 수를 셀 수 있었는지). 감사 기록이 있으면 재시도·실패까지 예약 줄에서 센다.
+def _audit_end(chat: Any) -> int | None:
+    """이번 실행이 시작할 때의 감사 파일 끝. 파일이 아직 없으면 0, 있는데 읽지 못했으면 None(어디부터가 이번 실행인지 모른다)."""
+    try:
+        with _audit_file(getattr(chat, "audit_path", None)) as handle:        # type: ignore[arg-type]
+            return handle.seek(0, os.SEEK_END)
+    except FileNotFoundError:
+        return 0
+    except (OSError, TypeError):                                 # TypeError: 감사 기록을 쓰지 않는 `Chat`
+        return None
 
-    감사 파일은 여러 실행이 함께 쓸 수 있으므로 `Chat`이 이번에 예약한 `call_id`의 줄만 모은다.
+
+def _attempts(chat: Any, offset: int | None, succeeded: int, reserved: int) -> tuple[list[dict[str, Any]], int | None]:
+    """(이번 호출의 요청 목록, 읽을 수 없는 감사 줄 수). 줄 수가 None이면 요청 수를 셀 수 없었다는 뜻이다.
+
+    감사 파일은 여러 실행이 함께 쓸 수 있으므로 `Chat`이 이번에 예약한 `call_id`의 줄만 모으고, 같은 `call_id`는 한 건으로 합친다.
+    완료 줄이 없는 요청은 `unknown`으로 남긴다(요금이 나왔을 수 있다). 읽을 수 없는 줄은 누구의 것인지 알 수 없어, 시작할 때의 파일
+    끝(`offset`) 뒤에 생긴 것을 모두 센다 — 앞선 실행의 것은 섞이지 않지만, 동시에 도는 다른 실행의 것은 함께 세어질 수 있다.
+    `offset`이 None이면 깨진 줄이 이번 것인지 알 수 없어 세지 않고, 대신 줄을 하나도 찾지 못한 이번 요청을 `unknown`으로 남긴다.
     감사 기록이 없거나 `call_id`를 알 수 없으면 `Chat`은 성공한 응답만 들고 있어 재시도 횟수를 알 수 없다."""
     path, ids = getattr(chat, "audit_path", None), getattr(chat, "call_ids", None)
-    mine = set(ids[reserved:]) if isinstance(ids, list) else None
     lines = None
-    if mine is not None:
+    if isinstance(ids, list):
         try:
-            with open(path, "rb") as handle:                                    # type: ignore[arg-type]
-                handle.seek(offset)
-                lines = handle.read().decode("utf-8", errors="replace").splitlines()
+            with _audit_file(path) as handle:                                   # type: ignore[arg-type]
+                handle.seek(offset or 0)
+                lines = handle.read().split(b"\n")          # 프롬프트 속 U+2028 등은 줄바꿈이 아니다
         except (OSError, TypeError):
             pass
     if lines is None:
-        return [{"role": None, "status": "ok", **{key: e.get(key) for key in _META_KEYS}}
-                for e in getattr(chat, "record", [])[succeeded:]], False
+        return [_entry(None, "ok", True) | _meta(e) for e in getattr(chat, "record", [])[succeeded:]], None
     found: dict[str, dict[str, Any]] = {}
+    mine, bad = set(ids[reserved:]), 0
     for line in lines:
+        if not line.strip():
+            continue
         try:
-            row = json.loads(line)
+            row = json.loads(line.decode("utf-8"))
         except (ValueError, RecursionError):
+            row = None
+        if not isinstance(row, dict):
+            bad += 1
             continue
-        if not isinstance(row, dict) or not isinstance(row.get("call_id"), str) or row["call_id"] not in mine:
+        call_id, status = row.get("call_id"), row.get("status")
+        if not isinstance(call_id, str) or call_id not in mine:
             continue
-        entry = found.setdefault(row["call_id"], {"role": None, "status": "error", **dict.fromkeys(_META_KEYS)})
-        entry.update({key: row[key] for key in _META_KEYS if row.get(key) is not None})
-        if row.get("status") == "ok":
-            entry["status"] = "ok"
-    return list(found.values()), True
+        entry = found.setdefault(call_id, _entry(call_id, "unknown", None))
+        entry.update({key: value for key, value in _meta(row).items() if value is not None})
+        if status == "ok":
+            entry.update(status="ok", billed=True)
+        elif status == "error":
+            entry.update(status="error", billed=row["billed"] if isinstance(row.get("billed"), bool) else None)
+    if offset is None:
+        found.update({call_id: _entry(call_id, "unknown", None) for call_id in ids[reserved:] if call_id not in found})
+        bad = 0
+    return list(found.values()), bad
 
 
-def _usage(entries: list[dict[str, Any]], counted: bool) -> dict[str, Any]:
-    """측정하지 못한 값은 null이다. 토큰을 모르는 요청이 하나라도 있으면 토큰 합계도 null이다."""
-    if not counted:
-        return {"calls": None, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": None}
-    tokens = [((e.get("usage") or {}).get("prompt_tokens"), (e.get("usage") or {}).get("completion_tokens")) for e in entries]
-    unmeasured = sum(not (type(sent) is int and type(got) is int) for sent, got in tokens)
-    return {"calls": len(entries), "input_tokens": None if unmeasured else sum(sent for sent, _ in tokens),
+def _meta(row: dict[str, Any]) -> dict[str, Any]:
+    """감사 기록 한 줄에서 옮길 칸. 프롬프트·출력·오류 내용은 옮기지 않는다."""
+    return {key: row.get(key) for key in _META_KEYS} | ({} if isinstance(row.get("usage"), dict) else {"usage": None})
+
+
+def _entry(call_id: str | None, status: str, billed: bool | None) -> dict[str, Any]:
+    return {"call_id": call_id, "role": None, "status": status, "billed": billed, **dict.fromkeys(_META_KEYS)}
+
+
+def _usage(entries: list[dict[str, Any]], bad_lines: int | None) -> dict[str, Any]:
+    """측정하지 못한 값은 null이다. 토큰을 모르는 요청이나 읽을 수 없는 감사 줄이 하나라도 있으면 토큰 합계도 null이다."""
+    if bad_lines is None:
+        return {"calls": None, "input_tokens": None, "output_tokens": None, "cost_usd": None, "unmeasured_calls": None, **_NO_TOOLS}
+    tokens = [((e["usage"] or {}).get("prompt_tokens"), (e["usage"] or {}).get("completion_tokens")) for e in entries]
+    unmeasured = bad_lines + sum(not (type(sent) is int and type(got) is int) for sent, got in tokens)
+    return {"calls": len(entries) + bad_lines, "input_tokens": None if unmeasured else sum(sent for sent, _ in tokens),
             "output_tokens": None if unmeasured else sum(got for _, got in tokens), "cost_usd": None,
-            "unmeasured_calls": unmeasured}
+            "unmeasured_calls": unmeasured, **_NO_TOOLS}
+
+
+def _stopped(record: dict[str, Any], reason: str, code: str) -> dict[str, Any]:
+    """중간에 멈춘 기록. 남은 결과가 하나라도 있으면 `partial_failure`, 없으면 `failure`다. 원인 코드는 `errors`에 남긴다."""
+    left = any(item["status"] != "unknown" for item in record["fields"].values())
+    record.update(run_status="partial_failure" if left else "failure", stop_reason=reason)
+    record["errors"].append({"code": code, "path": None})
+    return record
 
 
 def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synthetic_case: bool) -> dict[str, Any]:
@@ -357,42 +432,47 @@ def run_arm1(record0: dict[str, Any], case_root: str | Path, chat: Any, *, synth
     if root is None or not targets:
         return record
     if restrict_demo_tools():
-        record["run_status"] = "partial_failure"
-        record["errors"].append({"code": "service_disabled", "path": None})
-        return record
+        return _stopped(record, "error", "service_disabled")
     sent = _select(record, root)
     if not sent:
         return record
     prompt = _prompt(targets, sent)
     before, offset = len(getattr(chat, "record", [])), _audit_end(chat)
     reserved = len(getattr(chat, "call_ids", []))
-    failure, stop = None, "error"
+    failure, stop, unreadable = None, "error", False
 
     def call() -> Any:
-        nonlocal failure, stop
+        nonlocal failure, stop, unreadable
         try:
             return chat.json_call(prompt)
         except CallCapReached:
             failure, stop = "llm_call_cap", "calls"
-        except (Exception, SystemExit):                      # `Chat`은 API 오류를 SystemExit으로 알린다. 문구는 남기지 않는다
-            failure = "llm_call_failed"
+        except (Exception, SystemExit) as exc:               # `Chat`은 API 오류를 SystemExit으로 알린다. 문구는 남기지 않는다
+            failure, unreadable = "llm_call_failed", isinstance(exc, (ValueError, LookupError, TypeError, RecursionError))
         return None
 
     reply, measurements = measure(call)
-    entries, counted = _attempts(chat, offset, before, reserved)
+    entries, bad_lines = _attempts(chat, offset, before, reserved)
     record["llm_calls"] = entries
-    record["usage"] = _usage(entries, counted)
+    record["usage"] = _usage(entries, bad_lines)
+    if bad_lines:
+        record["errors"].append({"code": "audit_bad_line", "path": None})
     for key in ("elapsed_ms", "cpu_ms"):
         record["measurements"][key] = record["measurements"][key] + measurements[key]
     record["measurements"]["max_memory_mb"] = measurements["max_memory_mb"]
+    if any(entry["status"] == "unknown" for entry in entries):   # 요청은 끝났는데 완료 줄이 없다. 답이 있어도 호출 기록이 빠져 비교에 쓸 수 없다
+        if failure == "llm_call_cap":                            # 다시 실행하려면 추가 승인이 필요하다는 표시라 가리지 않는다
+            record["errors"].append({"code": "audit_failed", "path": None})
+        else:
+            failure, stop = "audit_failed", "error"
+    elif unreadable and entries and entries[-1]["billed"]:     # 응답은 왔는데 답을 읽지 못했다. 응답 자체를 못 읽은 것과 다르다
+        failure = "invalid_answer"
     if failure is None and not (isinstance(reply, dict) and isinstance(reply.get("fields"), dict)):
-        failure = "llm_bad_response"
+        failure = "invalid_answer"
     if failure:
-        record["run_status"], record["stop_reason"] = "partial_failure", stop      # 원인 코드는 `errors`에 남긴다
-        record["errors"].append({"code": failure, "path": None})
-        return record
+        return _stopped(record, stop, failure)
     for name, item in reply["fields"].items():
-        accepted = _accept(name, item, sent) if name in targets else None
+        accepted = _accept(name, item, sent, record["fields"][name]) if name in targets else None
         if accepted is not None:
             record["fields"][name] = accepted
         elif not (isinstance(item, dict) and item.get("status") == "unknown"):

@@ -14,3 +14,7 @@ Updated 2026-12-25 (D-141, team agreement not confirmed): added `usage_events` (
 Updated 2026-12-25 (D-139, team agreement not confirmed): added `llm_usage_records` and billing columns on `institutions`, `courses` and `usage_records`; `audit_view` now uses `actor_org_id` / `subject_org_id` (D-131) and gains `schema_version`, `cloud_provider`, `cloud_account_id`, `region`, `resource_type` (D-136); `external_id` moved from `institutions` to `cloud_accounts` (D-137).
 
 This is a visualization of the current draft. It includes proposed fields and records logical (non-FK) links in comments; it is not a schema consistency review.
+
+## Related drafts
+
+- [`audit_view` DDL review draft](../02_technical-design/audit-view-ddl-초안.sql): MySQL table for the service-provider copy of the audit ledger. Draft, not final; not run in production.
