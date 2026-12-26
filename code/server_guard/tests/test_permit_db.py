@@ -108,14 +108,16 @@ def test_only_one_of_two_servers_confirms(db, ids):
                 return records
             store._load = load_then_wait
         start.wait(30)
-        results.append(store.confirm(permit_id, T0).ok)
+        results.append(store.confirm(permit_id, T0).code)
 
     workers = [threading.Thread(target=run, args=(permit_id,)) for permit_id in ids]
     for worker in workers:
         worker.start()
     for worker in workers:
         worker.join(60)
-    assert sorted(results) == [False, True]
+    late = PermitCode.NOT_ISSUED if len(set(ids)) == 1 else PermitCode.RESOURCE_BUSY
+    assert sorted(results) == sorted([PermitCode.OK, late])
+    assert sum(held is not None for held in _active(db)) == 1
 
 
 def _world(db):
