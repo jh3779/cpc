@@ -13,7 +13,7 @@
 ## `db_candidates` 채점을 읽는 법
 
 - 판정(`outcome`)은 DB를 쓴다고 **확정했는지**를 본다. 정답이 `confirmed`인데 `candidate`를 내면 이름이 모두 맞아도 누락이다.
-- DB **이름을 찾았는지**는 상태와 상관없이 `candidates`의 값을 정답과 대조해 따로 센다([#486](https://github.com/jh3779/cpc/issues/486)). `poc_scoring.py`의 기본 채점은 확정한 이름만 세므로, 이 집계를 하는 함수가 들어오기 전에는 맞힌 이름이 0으로 나온다.
+- DB **이름을 찾았는지**는 상태와 상관없이 `candidates`의 값을 정답과 대조해 따로 센다([#486](https://github.com/jh3779/cpc/issues/486)). 기본 채점(`score_record`)이 이 집계를 하며, 아래 표의 건수가 그 결과다.
 - 의존성 선언만 읽어 `candidate`를 내는 도구의 기대 결과:
 
 | 사례 | 정답 이름 | 이름 대조(맞음·더 냄·빠짐) | 판정 |
