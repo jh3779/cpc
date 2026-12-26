@@ -5,9 +5,8 @@
 - `usage_report`: 클라우드 비용과 LLM 원가를 더해 사용률·잔액·기간 말 예상액과 D-121 ④의 단계를 낸다.
 
 80% 만들기 막기와 90% 중지는 여기서 하지 않는다. `actions_held`가 참이면 부르는 쪽도 그 두 조치를 하면 안 된다.
-금액은 `Decimal`이다. 한도 판정과 단계는 합계를 소수 16자리로 반올림해 견준다 — 견적의 월 단가를 시간으로 나눈 값은
-끝자리(27번째 자리 안팎)가 잘려, 그대로 견주면 한도에 도달해도 모자란 것으로 나온다. 16자리는 그 오차만 지우고,
-기준에 아주 조금 못 미치거나 넘는 실제 차이는 남긴다.
+금액은 `Decimal`이다. 한도 판정과 단계는 합계를 **100만분의 1달러**(소수 6자리, GCP가 비용을 세는 micro 단위)로 반올림해
+견준다. 이보다 작은 차이는 같은 금액으로 본다(K-94). 견적의 월 단가를 시간으로 나눈 값의 끝자리 오차도 이 단위에서 없어진다.
 이미 기관·과정별로 나눈 금액을 받는다. 호출의 귀속과 중복 합산 방지는 이 계산의 일이 아니다.
 """
 
@@ -21,7 +20,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from .pricing import Estimate
 
 MAX_USD = Decimal(1_000_000_000)
-_JUDGE_UNIT = Decimal("0.0000000000000001")
+_JUDGE_UNIT = Decimal("0.000001")   # 판정 단위. 이보다 작은 차이는 같은 금액이다(K-94)
 MIN_ESTIMATES, MAX_ESTIMATES = 2, 4
 WITHIN, REACHED, EXCEEDED, UNCONFIRMED = "within", "reached", "exceeded", "unconfirmed"
 NOTICE, CAUTION, BLOCK_NEW, STOP_RUNNING = "notice", "caution", "block_new", "stop_running"

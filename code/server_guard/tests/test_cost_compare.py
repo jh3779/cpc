@@ -9,7 +9,7 @@ from server_guard.cost_compare import (
     Thresholds, check_budget, compare, parse_usd, usage_report,
 )
 from server_guard.model import ResourceSpec
-from server_guard.pricing import CostItem, Estimate, Uncosted, estimate, server_cost
+from server_guard.pricing import CostItem, Estimate, Uncosted, estimate
 
 SYDNEY = "ap-southeast-2"
 
@@ -143,7 +143,7 @@ def test_without_a_plan_for_the_remaining_period_the_projection_is_not_confirmed
 
 
 @pytest.mark.parametrize("cloud,stage", [
-    ("49.99999999", None), ("50", NOTICE), ("69.99", NOTICE), ("70", CAUTION), ("79.99", CAUTION),
+    ("49.999999", None), ("50", NOTICE), ("69.99", NOTICE), ("70", CAUTION), ("79.99", CAUTION),
     ("80", BLOCK_NEW), ("89.99", BLOCK_NEW), ("90", STOP_RUNNING), ("130", STOP_RUNNING),
 ])
 def test_a_stage_starts_when_its_percentage_is_reached(cloud, stage):
@@ -203,14 +203,19 @@ def test_reaching_a_limit_with_real_disk_prices_is_not_lost_to_division_remainde
     assert (usage.used, usage.rate_percent, usage.stage, usage.projected) == (D("10"), D("80"), BLOCK_NEW, D("10"))
 
 
-def test_rounding_does_not_erase_a_real_difference_just_below_or_above_a_boundary():
-    # 0.0132 × 61초 ÷ 3600 을 더해도 90에 0.0000000033… 모자란다
-    below = usage_report(D("100"), cloud=server_cost(D("0.0132"), 61), cloud_confirmed=True, llm_confirmed=D("89.99977633"))
-    assert below.used < D("90") and below.stage == BLOCK_NEW
-    # 0.096 × 1GB × 24 ÷ 730 을 더하면 100을 0.0000000043… 넘는다
-    disk = estimate([ResourceSpec("volume", params={"size_gb": 1})], region=SYDNEY, days=1)
-    above = check_budget(D("100"), D("99.99684384"), disk)
-    assert above.status == EXCEEDED and D("0") < above.over_by < D("0.00000001")
+def test_amounts_are_judged_in_millionths_of_a_dollar():
+    # 100만분의 1달러보다 작은 차이는 같은 금액이다(K-94)
+    assert report("89.99999999999999996").stage == STOP_RUNNING
+    assert check_budget(D("100"), D("99"), quote("1.00000049")).status == REACHED
+    # 100만분의 1달러 차이는 남는다
+    assert report("89.999999").stage == BLOCK_NEW
+    over = check_budget(D("100"), D("99"), quote("1.000001"))
+    assert (over.status, over.over_by) == (EXCEEDED, D("0.000001"))
+
+
+def test_a_very_large_total_is_judged_without_an_error():
+    assert report("1000000000000").stage == STOP_RUNNING
+    assert check_budget(D("100"), D("1000000000000"), quote("1")).status == EXCEEDED
 
 
 def test_thresholds_can_be_changed_by_the_institution():
