@@ -97,6 +97,27 @@ def display(amount: Decimal) -> str:
     return f"{amount.quantize(Decimal('0.0001'), ROUND_HALF_UP)}"
 
 
+def usd2(amount: Decimal) -> str:
+    """승인 요청문 표시용: 소수점 둘째 자리까지 반올림한 USD 금액. 계산 중에는 반올림하지 않는다."""
+    return f"{amount.quantize(Decimal('0.01'), ROUND_HALF_UP)}"
+
+
+def request_text(result: Estimate) -> str:
+    """승인 요청문에 들어갈 「예상 비용: …」 문구. 금액만 보이지 않게 한계를 함께 쓴다(실제 청구와 다를 수 있음, K-77).
+    계산한 항목이 없으면 금액을 쓰지 않는다."""
+    notes = [f"{result.days}일 계속 운영"]
+    if result.price_dates:
+        notes.append("단가 수집 " + "·".join(result.price_dates))
+    notes.append("세금·데이터 전송비 제외")
+    if result.unverified:
+        notes.append("확인 전 단가 포함")
+    if result.uncosted:
+        notes.append("일부 항목은 계산 못 함")
+    if not result.items:
+        return "예상 비용: 계산 못 함(" + ", ".join(notes) + ")"
+    return f"예상 비용: {usd2(result.subtotal)} USD(" + ", ".join(notes) + ")"
+
+
 def _squash(value: str) -> str:
     """공백과 보이지 않는 서식 문자(폭 없는 공백 U+200B 등)를 뺀다."""
     return "".join(c for c in value if not c.isspace() and unicodedata.category(c) != "Cf")

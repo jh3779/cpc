@@ -692,3 +692,18 @@ def test_analyze_reads_pyproject_next_to_requirements(tmp_path):
     (root / "pyproject.toml").write_text('[project]\nname = "svc"\nversion = "0"\ndependencies = ["fastapi>=0.1", "psycopg[binary]>=3"]\n', encoding="utf-8")
     body = client.post("/api/analyze", json={"folder": str(root)}).json()
     assert (body["profile"]["framework"], body["profile"]["needs"]["db_engine"]) == ("fastapi", "postgres")
+
+
+# ---- 설계 준비 응답의 예상 비용(D-121 ②, PR 2) ----
+def test_prepare_returns_the_estimate_for_the_design_and_shows_it_in_the_request_text(project):
+    analyzed = client.post("/api/analyze", json={"folder": str(project)}).json()
+    design = json.loads(analyzed["design_text"])
+    design["ttl_days"] = 5
+    body = client.post("/api/design/prepare", json={"profile": analyzed["profile"], "design_text": json.dumps(design), "owner": "owner", "purpose": "시험"}).json()
+    assert body["ok"] is True
+    est = body["estimate"]
+    assert est["region"] == "ap-southeast-2" and est["days"] == 5
+    assert est["items"] and all(set(i) == {"kind", "label", "amount_usd"} for i in est["items"])
+    assert isinstance(est["complete"], bool) and est["assumptions"]
+    assert est["uncosted"] and "일부 항목은 계산 못 함" in body["request_text"]        # 이 설계에는 DB가 있어 단가가 없는 항목이 남는다
+    assert "5일 계속 운영" in body["request_text"] and "예상 비용: 확인 전(⬜)" not in body["request_text"]
