@@ -425,3 +425,17 @@ def test_broken_commands_match_the_shell_syntax_check():
             assert refused, line
         else:
             assert not refused, line
+
+
+@pytest.mark.parametrize("run", ["npx tsc && echo foo\\|#bar", "npx tsc && echo foo\\ #bar", "npx tsc && echo 'a '#b"])
+def test_a_hash_inside_a_word_is_not_a_comment(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run), "package.json": _pkg()})
+    assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
+
+
+@pytest.mark.parametrize("run", ['echo "$(printf "%s" "it\'s ready")"', 'echo "`printf "%s" "it\'s"`"',
+                                 "echo $'it\\'s'", 'echo "${NAME:-"it\'s"}"'])
+def test_syntax_that_cannot_be_read_is_only_unclear(tmp_path, run):
+    """셸은 실행하는 줄이므로 다른 줄의 빌드 명령을 지우지 않는다."""
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run, "npx tsc"), "package.json": _pkg()})
+    assert (command["status"], _values(command)) == ("candidate", ["npx tsc"])

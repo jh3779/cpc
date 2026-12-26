@@ -89,6 +89,7 @@ _HEREDOC = re.compile(r"<<(-?)\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _SPECIAL = "&|;<>()#"
 _HIDDEN = {char: chr(0xE000 + i) for i, char in enumerate(_SPECIAL)}
 _SHOWN = str.maketrans({hidden: char for char, hidden in _HIDDEN.items()})
+_NESTED = re.compile(r"\$[({']|`")
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
 
 
@@ -206,9 +207,11 @@ def _mask(raw: str) -> tuple[str, bool]:
     """따옴표나 `\\`로 감싼 연산자 글자를 자리표시 글자로 바꾼다. 주석은 잘라 내고, 잘랐는지를 함께 돌려준다."""
     out: list[str] = []
     quote, i = "", 0
+    boundary = True                                         # 지금 자리에서 새 낱말이 시작하는가
     while i < len(raw):
         char = raw[i]
         following = raw[i + 1:i + 2]
+        starts, boundary = boundary, not quote and char in " \t;&|()<>"
         if quote != "'" and char == "\\" and following:
             if quote == "" and following in _SPECIAL:
                 out.append(_HIDDEN[following])
@@ -222,7 +225,7 @@ def _mask(raw: str) -> tuple[str, bool]:
             quote = ""
         elif not quote and char in "\"'":
             quote = char
-        elif not quote and char == "#" and (i == 0 or raw[i - 1] in " \t;&|()<>"):
+        elif not quote and char == "#" and starts:
             return "".join(out), True
         elif quote and char in _SPECIAL:
             char = _HIDDEN[char]
@@ -244,6 +247,8 @@ def _segments(raw: str) -> list[list[str]] | None:
     try:
         tokens = list(lexer)
     except ValueError as error:
+        if _NESTED.search(raw):                             # 안쪽 따옴표를 따로 읽는 구문 — 셸은 실행할 수 있다
+            return None
         raise _Broken(str(error)) from None
     out: list[list[str]] = [[]]
     waiting = False                                         # `&&`·`||`·`|` 뒤에는 명령이 와야 한다
