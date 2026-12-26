@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
 # 연결 DM 확인 버튼 값의 접두어. `/bot/presses`는 이 접두어가 붙은 값만 받는다(설계 7절, D1).
 LINK_BUTTON_PREFIX = "cpc:link:"
+# 확인 시각 보고 한 번에 받는 대상 수. 넘으면 요청 전체를 거절하므로 봇이 나눠 보낸다(감시 대상의 전체 수는 제한하지 않는다).
+MAX_CHECKS = 500
 
 
 class _Body(BaseModel):
@@ -58,7 +60,7 @@ class HeadReport(_Body):
 
 
 class CheckReport(_Body):
-    watch_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(max_length=10000)
+    watch_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(max_length=MAX_CHECKS)
     checked_at: AwareDatetime
 
 

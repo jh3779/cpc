@@ -215,6 +215,14 @@ def test_an_empty_list_is_recorded_and_a_malformed_one_is_refused(client):
         assert client.post("/bot/repo-checks", json=body, headers=head()).status_code == 422
 
 
+def test_five_hundred_watches_fit_in_one_report_and_one_more_is_refused_without_recording(client, ops):
+    watch = register(ops)
+    send = lambda count: client.post("/bot/repo-checks", headers=head(), json={
+        "watch_ids": [watch, *(f"other-{i}" for i in range(count - 1))], "checked_at": "2026-12-26T10:05:00+09:00"})
+    assert send(501).status_code == 422 and checked(ops, watch) is None
+    assert send(500).json() == {"status": "recorded"} and checked(ops, watch) is not None
+
+
 # ---------- 4. 알림 목록 ----------
 
 def test_the_notice_list_has_the_agreed_fields_and_a_link_that_carries_the_notice_id(client, ops):
