@@ -330,6 +330,7 @@ Table permits {
   expires_at text
   bound text [note: '종류별 묶음 한 칸(JSON)']
   retry_mark integer [note: 'mark_retry 표시']
+  intent_log text [note: '삭제를 시작한 실행본과 그 의도 기록 파일을 가리키는 값, 시작 전은 NULL. 같은 값일 때만 복구가 삭제 표시를 푼다']
   decision_id text [note: '게이트 통과 허가를 만든 승인, 다른 허가는 NULL']
   expiry_alert_id text [note: '만료 무응답 허가만, 전달된 알림']
   expiry_response_gen integer [note: '만료 무응답 허가만, 묶인 응답 세대']
