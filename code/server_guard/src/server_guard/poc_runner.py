@@ -1,6 +1,8 @@
 """#417 PoC 0안(규칙)·1안(규칙 + LLM 1회) 실행기.
 
-run_arm0(case_root, *, case_id, commit, build=None, inspect_env=None) -> record
+run_arm0(case_root, *, case_id, commit, build=None, inspect_env=None, inspect_stack=None) -> record
+    build·inspect_env·inspect_stack(root) -> {"fields": {...}, "errors": [{"code", "path"}]}   넘기지 않은 자리는 지금 규칙을 쓴다.
+    inspect_stack을 넘기면 is_server·language·version·framework는 그 결과만 쓴다(런타임 혼합·`tsconfig.json` 규칙도 그 함수의 몫이다).
 run_arm1(record0, case_root, chat, synthetic_case=True) -> record     record0은 바꾸지 않는다. chat.json_call은 많아야 한 번 부른다.
 write_record(out_dir, record) -> Path             <case_id>_arm<N>.json, 이미 있으면 FileExistsError
 
@@ -32,6 +34,7 @@ from .start_command import analyze_start_command, has_secret_sign, program_argv
 from .web_auth import restrict_demo_tools
 
 ENV_FIELDS = ("env_names", "db_candidates")
+STACK_FIELDS = ("is_server", "language", "version", "framework")
 MAX_SENT_FILES = 12
 MAX_SENT_BYTES = 60_000
 _CONFIG_NAMES = ("Dockerfile", "package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle",
@@ -123,22 +126,27 @@ def _rule_fields(root: Path, start: dict[str, Any]) -> dict[str, dict[str, Any]]
     return fields
 
 
-def _collect(root: Path, build: Part | None, inspect_env: Part | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _collect(root: Path, build: Part | None, inspect_env: Part | None,
+             inspect_stack: Part | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     start = analyze_start_command(root)
     entry_port = analyze_entry_port(root, start["field"])
+    if inspect_stack is None:
+        stack = {**_rule_fields(root, start["field"]), "version": field("unknown", reason="not_implemented")}
+        stack_errors: list[dict[str, Any]] = []
+    else:
+        stack, stack_errors = run_part(inspect_stack, root, STACK_FIELDS, "stack_analysis_failed")
     built, build_errors = run_part(build, root, BUILD_FIELDS, "build_analysis_failed")
     environment, env_errors = run_part(inspect_env, root, ENV_FIELDS, "env_analysis_failed")
-    fields = {**_rule_fields(root, start["field"]), "version": field("unknown", reason="not_implemented"), **entry_port["fields"],
-              **environment, **built, "start_command": start["field"]}
+    fields = {**stack, **entry_port["fields"], **environment, **built, "start_command": start["field"]}
     errors: list[dict[str, Any]] = []
-    for item in start["errors"] + entry_port["errors"] + build_errors + env_errors:
+    for item in start["errors"] + entry_port["errors"] + stack_errors + build_errors + env_errors:
         if item not in errors:
             errors.append(item)
     return {name: fields[name] for name in FIELD_NAMES}, errors
 
 
 def run_arm0(case_root: str | Path, *, case_id: str, commit: str, build: Part | None = None,
-             inspect_env: Part | None = None) -> dict[str, Any]:
+             inspect_env: Part | None = None, inspect_stack: Part | None = None) -> dict[str, Any]:
     root = _root(case_root)
     if root is None:
         collected = ({name: field("unknown", reason="invalid_root") for name in FIELD_NAMES},
@@ -146,7 +154,7 @@ def run_arm0(case_root: str | Path, *, case_id: str, commit: str, build: Part | 
         measurements = {"elapsed_ms": 0, "cpu_ms": 0, "max_memory_mb": None}
         status = "failure"
     else:
-        collected, measurements = measure(_collect, root, build, inspect_env)
+        collected, measurements = measure(_collect, root, build, inspect_env, inspect_stack)
         status = "partial_failure" if collected[1] else "success"
     fields, errors = collected
     return {"schema_version": "draft-1", "case_id": case_id, "arm": 0, "commit": commit, "service_root": ".",
