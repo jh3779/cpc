@@ -43,6 +43,7 @@ from .natural_language import Choice, Hint, Interpretation
 from .natural_language_budget import BudgetDenied, ModelBudget, NaturalLanguageBudget
 from .natural_language_client import InputTokenCounter, NaturalLanguageHTTPClient
 from .natural_language_service import NaturalLanguageConfig, NaturalLanguageService
+from . import ops_watch_api
 from .ops_status import FLAG_KO as OPS_FLAG_KO, KIND_KO as OPS_KIND_KO
 from .ops_status import ATTENTION_KO as OPS_ATTENTION_KO, OpsReport, describe_attention as describe_ops_attention
 from .web_backend import ACTION_KO, ALREADY_STOPPED_LABEL, LABEL_KO, OpsOutcome, OpsTarget, START_DESIGN_KINDS, WebActionError, WebBackend, make_backend
@@ -655,6 +656,7 @@ class OpsItemOut(BaseModel):
     age_days: int
     days_left: int | None
     flags: list[str]
+    allocated_storage_gb: int | None = None  # DB 설정 용량. 실제 저장 공간 사용량은 아님
 
 
 class OpsAttentionReasonOut(BaseModel):
@@ -722,7 +724,7 @@ def ops_status(request: Request, plan_id: str = "ops-view") -> OpsStatusOut:
         server_state=server_state, out_of_scope=report.out_of_scope,
         attention=_ops_attention_out(report), attention_counts=report.attention_counts(),
         items=[OpsItemOut(id=i.id, kind=i.kind, kind_label=OPS_KIND_KO.get(i.kind, i.kind), state=i.state, age_days=i.age_days, days_left=i.days_left,
-                          flags=[OPS_FLAG_KO[f] for f in i.flags]) for i in report.items],
+                          flags=[OPS_FLAG_KO[f] for f in i.flags], allocated_storage_gb=i.allocated_storage_gb) for i in report.items],
         unchecked=[f"{OPS_KIND_KO.get(kind, '방치 판정' if kind == 'idle_detector' else kind)} 확인 못 함({why.split('(')[0]})" for kind, why in report.unchecked])
 
 
@@ -1661,3 +1663,7 @@ if os.environ.get("SERVER_GUARD_ORG_DB", "").strip():                      # bot
     from .org_access import install as _install_org_access
 
     _install_org_access(app, auth=AUTH, mode=BACKEND.mode, rows_for=_org_plan_rows)
+
+
+OPS_WATCH = ops_watch_api.store_from_env()                                 # 운영 변경 알림(`ops_watch_api`)
+app.include_router(ops_watch_api.router(lambda: OPS_WATCH, lambda r, p: _own(r, p), lambda r: _approver(r)[0]))
