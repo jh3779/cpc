@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from server_guard.build_rules import detect_build
+from server_guard.build_rules import _Broken, _segments, detect_build
 from server_guard.build_run_mock import FIXTURES, RESPONSES
 
 CASES = Path(__file__).parent / "data" / "poc"
@@ -394,3 +396,32 @@ def test_a_command_cut_off_at_the_end_of_the_file_is_not_confirmed(tmp_path):
 def test_a_semicolon_may_end_a_command(tmp_path, run):
     _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run), "package.json": _pkg()})
     assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
+
+
+@pytest.mark.parametrize("broken", ["npm ci &&", "npm ci ||", "| tee log", "npm ci ;; echo a", "echo 'a"])
+def test_a_broken_run_keeps_a_later_build_from_being_offered(tmp_path, broken):
+    """셸이 실행하지 못하는 줄이 있으면 뒤의 명령도 고르지 않고, 그 줄을 근거로 남긴다."""
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(broken, "npx tsc"), "package.json": _pkg(build="tsc")})
+    assert (command["status"], command["reason"]) == ("unknown", "dynamic_or_multi_step")
+    assert command["evidence"] == [{"path": "Dockerfile", "line_start": 3, "line_end": 3}]
+
+
+@pytest.mark.parametrize("tail", ["'|'", '"&&"', "\\;", "\\|", '"a; b"', "'#'", '"say \\"|\\""'])
+def test_a_quoted_operator_is_only_text(tmp_path, tail):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker("npx tsc && echo " + tail), "package.json": _pkg()})
+    assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
+
+
+@pytest.mark.skipif(not Path("/bin/sh").exists(), reason="셸 문법 대조에는 /bin/sh가 필요하다")
+def test_broken_commands_match_the_shell_syntax_check():
+    words = ["a", "b", "&&", "||", "|", ";", "'|'", '"&&"', "\\;", "\\|", "'", '"', "# c'"]
+    pick = random.Random(417)
+    for _ in range(1500):
+        line = " ".join(pick.choice(words) for _ in range(pick.randint(1, 6)))
+        refused = subprocess.run(["/bin/sh", "-n", "-c", line], capture_output=True).returncode != 0
+        try:
+            _segments(line)
+        except _Broken:
+            assert refused, line
+        else:
+            assert not refused, line

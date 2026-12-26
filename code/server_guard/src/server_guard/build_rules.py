@@ -86,6 +86,9 @@ _JAVA_OPTIONS = {
 }
 _JAVA_ATTACHED = re.compile(r"-[DPT].+", re.S)                  # `-DskipTests`·`-Pprod`·`-T1C`처럼 값이 붙은 옵션
 _HEREDOC = re.compile(r"<<(-?)\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
+_SPECIAL = "&|;<>()#"
+_HIDDEN = {char: chr(0xE000 + i) for i, char in enumerate(_SPECIAL)}
+_SHOWN = str.maketrans({hidden: char for char, hidden in _HIDDEN.items()})
 _JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
 
 
@@ -97,6 +100,7 @@ class _Run:
     builds: list[tuple[list[str], dict[str, Any]]] = dataclass_field(default_factory=list)
     unclear: list[dict[str, Any]] = dataclass_field(default_factory=list)      # 빌드일 수 있으나 값을 정할 수 없다
     unknown: list[dict[str, Any]] = dataclass_field(default_factory=list)      # 무엇을 하는지 모르는 프로그램
+    broken: list[dict[str, Any]] = dataclass_field(default_factory=list)       # 셸이 실행하지 못하는 줄
 
 
 # 아래 함수들은 `start_command`의 비공개 함수와 같은 규칙이다. 그 파일을 고치지 않으려고 여기에 따로 둔다.
@@ -194,29 +198,71 @@ def _present(root: Path, name: str, errors: list[dict[str, Any]]) -> bool:
     return True
 
 
+class _Broken(ValueError):
+    """셸이 문법 오류로 실행하지 못하는 줄."""
+
+
+def _mask(raw: str) -> tuple[str, bool]:
+    """따옴표나 `\\`로 감싼 연산자 글자를 자리표시 글자로 바꾼다. 주석은 잘라 내고, 잘랐는지를 함께 돌려준다."""
+    out: list[str] = []
+    quote, i = "", 0
+    while i < len(raw):
+        char = raw[i]
+        following = raw[i + 1:i + 2]
+        if quote != "'" and char == "\\" and following:
+            if quote == "" and following in _SPECIAL:
+                out.append(_HIDDEN[following])
+                i += 2
+                continue
+            if quote == "" or following in '"\\$`':
+                out += [char, following]
+                i += 2
+                continue
+        if char == quote:
+            quote = ""
+        elif not quote and char in "\"'":
+            quote = char
+        elif not quote and char == "#" and (i == 0 or raw[i - 1] in " \t;&|()<>"):
+            return "".join(out), True
+        elif quote and char in _SPECIAL:
+            char = _HIDDEN[char]
+        out.append(char)
+        i += 1
+    return "".join(out), False
+
+
 def _segments(raw: str) -> list[list[str]] | None:
-    """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들. 따옴표가 깨졌거나 묶음·리다이렉션·주석이 있거나
-    `&&`·`||`·`|` 앞뒤에 명령이 없으면(잘린 명령) None."""
-    lexer = shlex.shlex(raw, posix=True, punctuation_chars="&|;<>()")
+    """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들.
+
+    묶음·리다이렉션·주석이 있으면 None. 따옴표가 깨졌거나 연산자에 필요한 명령이 없으면 `_Broken`을 올린다.
+    """
+    if any(hidden in raw for hidden in _HIDDEN.values()):
+        return None
+    masked, commented = _mask(raw)
+    lexer = shlex.shlex(masked, posix=True, punctuation_chars="&|;<>()")
     lexer.whitespace_split, lexer.commenters = True, ""
     try:
         tokens = list(lexer)
-    except ValueError:
-        return None
+    except ValueError as error:
+        raise _Broken(str(error)) from None
     out: list[list[str]] = [[]]
     waiting = False                                         # `&&`·`||`·`|` 뒤에는 명령이 와야 한다
     for token in tokens:
         if token in ("&&", "||", ";", "|"):
-            if waiting or (token != ";" and not out[-1]):
-                return None
+            if not out[-1]:
+                raise _Broken(token)
             waiting = token != ";"
             out.append([])
-        elif token.startswith("#") or (token and not token.strip("&|;<>()")):
+        elif token and not token.strip("&|;<>()"):
+            if not token.strip("&|;") and (token not in ("&", "|&") or not out[-1]):
+                raise _Broken(token)                        # `;;`·`&&&`처럼 셸에 없는 연산자, 앞이 빈 `&`
             return None
         else:
             waiting = False
-            out[-1].append(token)
-    return None if waiting else [item for item in out if item]
+            out[-1].append(token.translate(_SHOWN))
+    if waiting:
+        raise _Broken("command expected")
+    return None if commented else [item for item in out if item]
 
 
 def _program(argv: list[str]) -> list[str]:
@@ -359,7 +405,11 @@ def _read_runs(text: str) -> _Run:
         line = evidence("Dockerfile", start, end)
         args = _without_flags(args)
         exec_form = _exec_form(args)
-        commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args)
+        try:
+            commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args)
+        except _Broken:
+            run.broken.append(line)
+            continue
         if commands is None:
             run.unclear.append(line)
             continue
@@ -535,6 +585,9 @@ def _decide_command(root: Path, run: _Run, scripts: dict[str, Any], package_text
                     errors: list[dict[str, Any]]) -> dict[str, Any]:
     def script(name: str) -> bool:
         return isinstance(scripts.get(name), str) and bool(scripts[name].strip())
+
+    if run.broken:                                              # 이미지를 만들 수 없는 Dockerfile이라 어떤 명령도 고르지 않는다
+        return field("unknown", evidence=_unique(run.broken), reason=errors[0]["code"] if errors else "dynamic_or_multi_step")
 
     found: dict[str, list[dict[str, Any]]] = {}
     held: list[tuple[str, dict[str, Any]]] = []                 # 내보내지 않는 명령의 (이유, 근거)
