@@ -1,9 +1,10 @@
-"""기존 SQLite의 웹 서버 표와 기관·회원 표를 공용 DB로 옮긴다(D-131 ①⑤, D-144 ⑦).
+"""기존 SQLite의 웹 서버 표, 기관·회원 표, 알림 전달 기록을 공용 DB로 옮긴다(D-131 ①④⑤, D-144 ⑦).
 
-`SERVER_GUARD_DB=<공용 DB 주소> python -m server_guard.db_migrate --web <웹 DB 파일> [--org <기관 DB 파일>]`
-웹 서버와 기관 운영 명령을 모두 멈춘 뒤 실행한다. 대상은 `initialize_schema`로 만든 빈 DB다.
-원본 파일은 읽기 전용으로 열고, 대상에는 한 트랜잭션으로 넣는다(실패하면 아무것도 남지 않는다).
-세션은 옮기지 않는다(모두 다시 로그인). 알림 전달 기록은 이 명령이 옮기지 않는다.
+`SERVER_GUARD_DB=<공용 DB 주소> python -m server_guard.db_migrate --web <웹 DB> [--org <기관 DB>] [--delivery <알림 DB>]`
+웹 서버, 기관 운영 명령, 알림 worker를 모두 멈춘 뒤 실행한다. 대상은 `initialize_schema`로 만든 빈 DB다.
+웹·기관 원본은 읽기 전용으로 열고, 대상에는 한 트랜잭션으로 넣는다(실패하면 아무것도 남지 않는다).
+알림 원본은 옮기기 전에 쓰기를 막는 트리거를 건다(옛 worker가 다시 켜져도 새 알림을 잡지 못한다). 대상에 넣지 못하면 푼다.
+임대가 남은 전송(`sending`·`needs_check`)이 있으면 옮기지 않는다. 세션은 옮기지 않는다(모두 다시 로그인).
 """
 import argparse
 import json
@@ -16,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .db import Database
+from .discord_delivery_shared import alert_key, timestamp
 
 ENV_DB = "SERVER_GUARD_DB"
 _WEB_COPIED = ("users", "oauth_states", "plan_owners", "history")
@@ -39,15 +41,72 @@ def _read(path, copied):
     return rows, {name: count for name, count in left.items() if count}
 
 
-def migrate(target, web_path, org_path=None):
+_BLOCKS = [(f"moved_{table}_{action.lower()}", table, action)
+           for table in ("notification_delivery", "notification_review") for action in ("INSERT", "UPDATE", "DELETE")]
+
+
+def _freeze_delivery(path, now):
+    """옛 알림 DB의 쓰기를 막고 행을 읽는다. 한 쓰기 트랜잭션이라 확인과 차단 사이에 새 선점이 끼지 않는다."""
+    uri = Path(path).resolve(strict=True).as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")    # 실패하면 연결을 닫을 때 되돌려진다
+        rows = [dict(r) for r in db.execute(
+            "SELECT d.*, r.started_at, r.operator_at FROM notification_delivery d "
+            "LEFT JOIN notification_review r USING (channel_id, notice_id)")]
+        busy = [r for r in rows
+                if r["state"] in ("sending", "needs_check") and r["available_at"] > now.timestamp()]
+        if busy:
+            raise RuntimeError(f"{len(busy)} deliveries are still in flight")
+        for name, table, action in _BLOCKS:
+            db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} BEFORE {action} ON {table} "
+                       "BEGIN SELECT RAISE(ABORT, 'moved to shared database'); END")
+        db.execute("COMMIT")
+    return rows
+
+
+def _unfreeze_delivery(path):
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        for name, _, _ in _BLOCKS:
+            db.execute(f"DROP TRIGGER IF EXISTS {name}")
+
+
+def _delivery_values(row):
+    def when(seconds):
+        return None if seconds is None else timestamp(datetime.fromtimestamp(seconds, timezone.utc))
+
+    seq = row.get("creator_seq", row.get("assignment_number"))    # 이름을 바꾸기 전 파일
+    destination = row["destination"]
+    return dict(
+        alert_id=row["notice_id"], alert_key=alert_key(row["resource_id"], row["kind"], row["day"], seq, destination),
+        kind=row["kind"], expires_on=row["day"], creator_seq=seq, channel_id=row["channel_id"],
+        discord_user_id=destination.removeprefix("dm:") if destination.startswith("dm:") else None,
+        state=row["state"], claim_owner=row["token"], first_claimed_at=when(row["search_from"]),
+        available_at=when(row["available_at"]), message_id=row["message_id"], response_code=row["response_code"],
+        sent_at=when(row["sent_at"]), check_started_at=when(row["started_at"]), escalated_at=when(row["operator_at"]),
+    )
+
+
+def migrate(target, web_path, org_path=None, delivery_path=None, *, now=None):
     """옮긴 행 수와 옮기지 않은 것을 돌려준다."""
     web, web_left = _read(web_path, _WEB_COPIED)
     org, org_left = _read(org_path, _ORG_COPIED)
+    if delivery_path is None:
+        return _copy(target, web, web_left, org, org_left, [])
+    deliveries = _freeze_delivery(delivery_path, now or datetime.now(timezone.utc))
+    try:
+        return _copy(target, web, web_left, org, org_left, deliveries)
+    except BaseException:
+        _unfreeze_delivery(delivery_path)
+        raise
+
+
+def _copy(target, web, web_left, org, org_left, deliveries):
     report = {"copied": {}, "left_in_source": {**web_left, **org_left},
               "disconnected_orgs": [], "plans_without_owner_row": []}
     migrated_at = datetime.now(timezone.utc).isoformat()
     with target.transaction() as tx:
-        if tx.all("SELECT 1 FROM users LIMIT 1") or tx.all("SELECT 1 FROM institutions LIMIT 1"):
+        if any(tx.all(f"SELECT 1 FROM {t} LIMIT 1") for t in ("users", "institutions", "bot_deliveries")):
             raise RuntimeError("target already has data")
 
         def add(table, **values):
@@ -104,6 +163,9 @@ def migrate(target, web_path, org_path=None):
             if row.get("github_id") is not None:    # 로그인 전에 만든 파일에는 이 칸이 없다
                 need_user(row["github_id"])
             add("history", **row)
+
+        for row in deliveries:    # 알림 ID가 겹치면 Duplicate로 멈추고 아무것도 넣지 않는다
+            add("bot_deliveries", **_delivery_values(row))
     return report
 
 
@@ -112,6 +174,7 @@ def main(argv=None, env=None):
     parser = argparse.ArgumentParser(prog="python -m server_guard.db_migrate")
     parser.add_argument("--web", required=True, help="SERVER_GUARD_WEB_DB 파일")
     parser.add_argument("--org", help="SERVER_GUARD_ORG_DB 파일")
+    parser.add_argument("--delivery", help="알림 전달 기록(notification_delivery) 파일")
     args = parser.parse_args(argv)
     url = env.get(ENV_DB, "").strip()
     if not url:
@@ -119,7 +182,7 @@ def main(argv=None, env=None):
         return 2
     target = Database(url)
     target.initialize_schema()
-    print(json.dumps(migrate(target, args.web, args.org), ensure_ascii=False, indent=2))
+    print(json.dumps(migrate(target, args.web, args.org, args.delivery), ensure_ascii=False, indent=2))
     return 0
 
 
