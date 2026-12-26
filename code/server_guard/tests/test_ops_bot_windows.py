@@ -411,6 +411,25 @@ def test_a_late_not_found_report_does_not_undo_a_newer_successful_check(client, 
     assert ops.view("plan-1")["watch"]["state"] == "unreachable"
 
 
+def test_waiting_notices_of_an_unreachable_repo_are_held_except_unwatchable(client, ops):
+    watch, other = register(ops), register(ops, "plan-2", "owner/other")
+    for target in (watch, other):
+        ops.apply_analysis(target, B, port(9000))
+    waiting = {n["repo"]: n["notice_id"] for n in notices(client)}
+    assert set(waiting) == {"owner/name", "owner/other"}
+    now = datetime.now(timezone.utc).isoformat()                            # 방금 한 분석보다 뒤에 본 404
+    assert report(client, watch, sha=None, error="not_found", observed=now).json() == {"status": "accepted"}
+    assert [n["repo"] for n in notices(client)] == ["owner/other"]          # 볼 수 없는 저장소의 이름은 팀 채널에 나가지 않는다
+    assert waiting["owner/name"] in str(ops.view("plan-1"))                 # 운영 화면에는 남는다
+    with ops._connect() as db:
+        db.execute("UPDATE ops_notices SET kind='unwatchable' WHERE notice_id=?", (waiting["owner/name"],))
+    assert "unwatchable" in [n["kind"] for n in notices(client)]            # 볼 수 없다는 알림만 예외다
+    with ops._connect() as db:
+        db.execute("UPDATE ops_notices SET kind='check_config' WHERE notice_id=?", (waiting["owner/name"],))
+        db.execute("UPDATE ops_watches SET state='active' WHERE watch_id=?", (watch,))
+    assert waiting["owner/name"] in [n["notice_id"] for n in notices(client)]                     # 돌아오면 다시 보낸다
+
+
 # ---------- 설정 ----------
 
 def test_the_new_windows_exist_only_when_a_store_is_given(tmp_path):

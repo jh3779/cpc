@@ -235,11 +235,12 @@ class OpsWatchStore:
     def undelivered(self) -> list[dict[str, str]]:
         """봇이 보낼 알림: 공개 저장소의, 성공 보고가 없는 열린 알림. 대체되거나 확인으로 닫힌 알림은 넣지 않는다.
 
-        비공개 저장소의 알림은 이름이 팀 채널에 나가지 않게 운영 화면에서만 보인다."""
+        비공개 저장소의 알림은 이름이 팀 채널에 나가지 않게 운영 화면에서만 보인다. 볼 수 없게 된 저장소의 알림도 `active`로
+        돌아올 때까지 보류하고, 볼 수 없다는 알림(`unwatchable`)만 예외로 보낸다."""
         with closing(self._connect()) as db:
             rows = db.execute("SELECT n.notice_id, n.kind, w.repo, n.change_key, n.created_at FROM ops_notices n"
                               " JOIN ops_watches w ON w.watch_id=n.watch_id WHERE n.status='open' AND n.delivered_at IS NULL AND w.is_public=1"
-                              " ORDER BY n.created_at, n.notice_id").fetchall()
+                              " AND (w.state=? OR n.kind='unwatchable') ORDER BY n.created_at, n.notice_id", (ACTIVE,)).fetchall()
         return [{k: row[k] for k in ("notice_id", "kind", "repo", "change_key", "created_at")} for row in rows]
 
     def replaced_undelivered(self) -> list[dict[str, str]]:
