@@ -464,3 +464,68 @@ def test_links_and_secret_files_are_not_read(tmp_path):
     assert result["errors"] == [{"code": "unsafe_file", "path": "requirements.txt"}]
     _check(result["fields"]["framework"], "unknown", [], "no_framework_evidence")
     assert str(tmp_path) not in json.dumps(result)
+
+
+# ---- 저장소 하나를 통째로 본 판정 ----
+# 정답은 도구를 돌리기 전에 적었다. 팀의 공식 평가 사례(`tests/data/poc`)와 섞지 않는다.
+NEST = {
+    "package.json": json.dumps({"scripts": {"build": "nest build", "start": "node dist/main", "start:dev": "nest start --watch"},
+                                "engines": {"node": ">=20"},
+                                "dependencies": {"@nestjs/common": "^10", "@nestjs/core": "^10", "@nestjs/platform-express": "^10"},
+                                "devDependencies": {"@nestjs/cli": "^10", "typescript": "^5"}}, indent=2) + "\n",
+    "tsconfig.json": '{\n  "compilerOptions": {\n    "module": "commonjs",\n    "outDir": "./dist"\n  }\n}\n',
+    "nest-cli.json": '{"sourceRoot": "src"}\n',
+    "src/main.ts": 'import { NestFactory } from "@nestjs/core";\nimport { AppModule } from "./app.module";\n\nasync function bootstrap() {\n'
+                   "  const app = await NestFactory.create(AppModule);\n  await app.listen(3000);\n}\nbootstrap();\n",
+    "src/app.module.ts": 'import { Module } from "@nestjs/common";\n@Module({})\nexport class AppModule {}\n',
+    "Dockerfile": 'FROM node:20 AS build\nWORKDIR /app\nCOPY . .\nRUN npm ci && npm run build\nFROM node:20-alpine\nWORKDIR /app\n'
+                  'COPY --from=build /app/dist ./dist\nCMD ["node", "dist/main"]\n',
+}
+SPRING = {
+    "build.gradle": "plugins {\n    id 'java'\n    id 'org.springframework.boot' version '3.3.0'\n}\n\njava {\n    toolchain {\n"
+                    "        languageVersion = JavaLanguageVersion.of(21)\n    }\n}\n\ndependencies {\n"
+                    "    implementation 'org.springframework.boot:spring-boot-starter-web'\n"
+                    "    testImplementation 'org.springframework.boot:spring-boot-starter-test'\n}\n",
+    "src/main/java/com/example/OrderApplication.java": "package com.example;\n\n@SpringBootApplication\npublic class OrderApplication {\n}\n",
+    "Dockerfile": 'FROM eclipse-temurin:21-jdk\nCOPY . .\nRUN ./gradlew bootJar\nCMD ["java", "-jar", "build/libs/app.jar"]\n',
+}
+BATCH = {
+    "requirements.txt": "requests==2.32\npandas==2.2\n",
+    ".python-version": "3.12\n",
+    "report.py": 'import pandas as pd\nimport requests\n\n\ndef main():\n    print(pd.DataFrame(requests.get("https://example.com").json()))\n\n\nmain()\n',
+    **_docker("python", "report.py"),
+}
+VITE = {
+    "package.json": json.dumps({"scripts": {"dev": "vite", "build": "vite build"}, "dependencies": {"react": "^18"},
+                                "devDependencies": {"vite": "^5"}}, indent=2) + "\n",
+    "index.html": '<script type="module" src="/src/main.jsx"></script>\n',
+    "src/main.jsx": 'import React from "react";\n',
+}
+WORKER = {
+    "requirements.txt": "celery==5.4\nredis==5.0\n",
+    "tasks.py": 'from celery import Celery\n\napp = Celery("tasks")\n\n\n@app.task\ndef add(a, b):\n    return a + b\n',
+    **_docker("celery", "-A", "tasks", "worker"),
+}
+
+
+@pytest.mark.parametrize("files, expected", [
+    # 서버. 확정해야 하는 값과, 확정하면 안 되는 필드(None)
+    (NEST, {"is_server": True, "language": None, "version": ">=20", "framework": "nestjs"}),      # tsconfig가 있으면 언어는 후보로 둔다(팀 약속)
+    (SPRING, {"is_server": True, "language": "java", "version": "21", "framework": "spring"}),
+    # 서버가 아니다
+    (BATCH, {"is_server": None, "language": "python", "version": "3.12", "framework": None}),
+    (VITE, {"is_server": None, "language": "javascript", "version": None, "framework": None}),
+    (WORKER, {"is_server": None, "language": "python", "version": None, "framework": None}),
+], ids=["nestjs", "spring-boot", "batch", "vite-static", "celery-worker"])
+def test_whole_repositories(tmp_path, files, expected):
+    result = _stack(tmp_path, files)
+    assert (result["run_status"], result["errors"]) == ("success", [])
+    assert {name: item["value"] for name, item in result["fields"].items()} == expected
+    for item in result["fields"].values():
+        for proof in item["evidence"] + [e for c in item["candidates"] for e in c["evidence"]]:
+            assert proof["line_end"] <= len(files[proof["path"]].split("\n"))
+
+
+@pytest.mark.parametrize("files", [BATCH, WORKER], ids=["batch", "celery-worker"])
+def test_a_job_does_not_even_suggest_a_server(tmp_path, files):
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "unknown", [], "no_server_evidence")
