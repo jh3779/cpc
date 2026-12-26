@@ -5,8 +5,8 @@
 - `usage_report`: 클라우드 비용과 LLM 원가를 더해 사용률·잔액·기간 말 예상액과 D-121 ④의 단계를 낸다.
 
 80% 만들기 막기와 90% 중지는 여기서 하지 않는다. `actions_held`가 참이면 부르는 쪽도 그 두 조치를 하면 안 된다.
-금액은 `Decimal`이다. 한도 판정과 단계는 합계를 **100만분의 1달러**(소수 6자리, GCP가 비용을 세는 micro 단위)로 반올림해
-견준다. 이보다 작은 차이는 같은 금액으로 본다(K-94). 견적의 월 단가를 시간으로 나눈 값의 끝자리 오차도 이 단위에서 없어진다.
+금액은 `Decimal`이다. 한도 판정과 단계는 비용에서 기준 금액을 뺀 **차이**를 100만분의 1달러(소수 6자리)로 한 번 반올림해
+정한다(D-121 ② 판정 단위). 0.0000005달러보다 작은 차이는 같은 금액이다(K-94). 월 단가를 시간으로 나눈 값의 끝자리 오차도 여기서 없어진다.
 이미 기관·과정별로 나눈 금액을 받는다. 호출의 귀속과 중복 합산 방지는 이 계산의 일이 아니다.
 """
 
@@ -20,7 +20,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from .pricing import Estimate
 
 MAX_USD = Decimal(1_000_000_000)
-_JUDGE_UNIT = Decimal("0.000001")   # 판정 단위. 이보다 작은 차이는 같은 금액이다(K-94)
+_JUDGE_UNIT = Decimal("0.000001")   # 판정 단위(D-121 ②, K-94)
 MIN_ESTIMATES, MAX_ESTIMATES = 2, 4
 WITHIN, REACHED, EXCEEDED, UNCONFIRMED = "within", "reached", "exceeded", "unconfirmed"
 NOTICE, CAUTION, BLOCK_NEW, STOP_RUNNING = "notice", "caution", "block_new", "stop_running"
@@ -122,20 +122,22 @@ def check_budget(limit: Decimal, existing: Decimal | None, candidate: Estimate) 
     _limit(limit)
     if existing is None:
         return BudgetCheck(UNCONFIRMED, None, None, None)
-    total = _rounded(_amount(existing, "existing") + candidate.subtotal)
-    certain = _rounded(existing) if candidate.unverified else total
-    if certain > limit:
-        return BudgetCheck(EXCEEDED, total, None, certain - limit, over_by_is_minimum=not candidate.complete)
+    spent = _amount(existing, "existing") + candidate.subtotal
+    total = _rounded(spent)
+    over = _rounded((existing if candidate.unverified else spent) - limit)
+    if over > 0:
+        return BudgetCheck(EXCEEDED, total, None, over, over_by_is_minimum=not candidate.complete)
     if not candidate.complete:
         return BudgetCheck(UNCONFIRMED, total, None, None)
-    return BudgetCheck(WITHIN if total < limit else REACHED, total, limit - total, None)
+    gap = _rounded(spent - limit)
+    return BudgetCheck(WITHIN if gap < 0 else REACHED, total, max(-gap, Decimal(0)), None)
 
 
 def _stage(used: Decimal, limit: Decimal, thresholds: Thresholds) -> str | None:
-    """기준에 도달하면 그 단계다(정확히 50%면 50% 단계). 나눗셈의 반올림이 없게 곱해서 견준다."""
+    """기준에 도달하면 그 단계다(정확히 50%면 50% 단계). 기준 금액과의 차이를 판정 단위로 반올림해 견준다."""
     for percent, name in ((thresholds.stop_running, STOP_RUNNING), (thresholds.block_new, BLOCK_NEW),
                           (thresholds.caution, CAUTION), (thresholds.notice, NOTICE)):
-        if used * 100 >= limit * percent:
+        if _rounded(used - limit * percent / 100) >= 0:
             return name
     return None
 
@@ -176,13 +178,13 @@ def usage_report(limit: Decimal, *, cloud: Decimal | None, cloud_confirmed: bool
     confirmed = cloud_confirmed is True
     spent = cloud + llm_confirmed + counted
     ahead = (planned_remaining if planned_remaining is not None else 0) + (new_plan.subtotal if new_plan else 0)
-    used, projected = _rounded(spent), _rounded(spent + ahead)
+    used, projected, gap = _rounded(spent), _rounded(spent + ahead), _rounded(spent - limit)
     return UsageReport(
         used=used, used_confirmed=confirmed, rate_percent=used * 100 / limit,
-        remaining=max(limit - used, Decimal(0)), over_by=max(used - limit, Decimal(0)),
-        stage=_stage(used, limit, thresholds or Thresholds()), actions_held=not confirmed,
+        remaining=max(-gap, Decimal(0)), over_by=max(gap, Decimal(0)),
+        stage=_stage(spent, limit, thresholds or Thresholds()), actions_held=not confirmed,
         llm_unconfirmed_count=llm_unconfirmed_count, llm_unconfirmed_max=llm_unconfirmed_max,
-        projected=projected, projected_over_by=max(projected - limit, Decimal(0)),
+        projected=projected, projected_over_by=max(_rounded(spent + ahead - limit), Decimal(0)),
         planned_included=planned_included,
         projected_confirmed=confirmed and planned_included and (new_plan is None or new_plan.complete),
     )

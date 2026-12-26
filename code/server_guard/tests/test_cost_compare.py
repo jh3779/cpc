@@ -213,6 +213,19 @@ def test_amounts_are_judged_in_millionths_of_a_dollar():
     assert (over.status, over.over_by) == (EXCEEDED, D("0.000001"))
 
 
+@pytest.mark.parametrize("limit", ["100.00000060", "100.00000040"])
+def test_a_total_equal_to_a_limit_with_more_digits_than_the_unit_is_reached(limit):
+    result = check_budget(D(limit), D("99"), quote(str(D(limit) - 99)))
+    assert (result.status, result.remaining, result.over_by) == (REACHED, D("0"), None)
+    usage = usage_report(D(limit), cloud=D(limit), cloud_confirmed=True, llm_confirmed=D("0"))
+    assert (usage.stage, usage.remaining, usage.over_by, usage.projected_over_by) == (STOP_RUNNING, 0, 0, 0)
+
+
+@pytest.mark.parametrize("limit,used", [("100.000006", "90.00000540"), ("100.000004", "90.00000360")])
+def test_exactly_ninety_percent_of_a_limit_with_more_digits_stops(limit, used):
+    assert report(used, limit=limit).stage == STOP_RUNNING
+
+
 def test_a_very_large_total_is_judged_without_an_error():
     assert report("1000000000000").stage == STOP_RUNNING
     assert check_budget(D("100"), D("1000000000000"), quote("1")).status == EXCEEDED
