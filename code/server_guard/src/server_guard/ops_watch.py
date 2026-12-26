@@ -262,7 +262,8 @@ class OpsWatchStore:
             watch = db.execute("SELECT * FROM ops_watches WHERE plan_id=?", (plan_id,)).fetchone()
             if watch is None:
                 return out
-            out["watch"] = {k: watch[k] for k in ("watch_id", "repo", "branch", "baseline_sha", "latest_sha", "revision", "last_checked_at")}
+            out["watch"] = {k: watch[k] for k in ("watch_id", "repo", "branch", "baseline_sha", "latest_sha", "revision", "last_checked_at", "state")}
+            out["watch"]["is_public"] = bool(watch["is_public"])    # 화면이 「자동 확인 안 함」과 「볼 수 없음」을 가려 안내한다
             if watch["latest_result"] is not None and (watch["latest_sha"], watch["latest_result"]) != (
                     watch["baseline_sha"], watch["baseline_result"]):
                 report = oc.compare(json.loads(watch["baseline_result"]), json.loads(watch["latest_result"]))

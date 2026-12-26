@@ -275,3 +275,16 @@ def test_a_file_made_before_the_bot_columns_gets_them_and_reopens_cleanly(tmp_pa
     assert store.public_active() == []                                  # 예전 행은 공개로 등록된 적이 없어 봇에 나가지 않는다
     assert store.report_head("w0", B) == "closed"
     ow.OpsWatchStore(path)                                              # 두 번째로 열어도 그대로다
+
+
+def test_the_view_tells_a_private_repository_from_one_that_can_no_longer_be_seen(store):
+    def shown(plan):
+        watch = store.view(plan)["watch"]
+        return watch["state"], watch["is_public"]
+
+    register(store, "private")
+    gone = store.register(plan_id="gone", user_id="u1", repo="owner/gone", branch="main", baseline_sha=A, result=record(), public=True)
+    assert shown("private") == ("active", False) and shown("gone") == ("active", True)
+    with store._connect() as db:
+        db.execute("UPDATE ops_watches SET state='unreachable' WHERE watch_id=?", (gone,))
+    assert shown("gone") == ("unreachable", True)
