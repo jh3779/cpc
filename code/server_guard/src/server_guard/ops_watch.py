@@ -24,13 +24,18 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ops_watches (watch_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,
     repo TEXT NOT NULL, branch TEXT NOT NULL, last_seen_sha TEXT NOT NULL, last_checked_at TEXT,
     baseline_sha TEXT NOT NULL, baseline_result TEXT NOT NULL, latest_sha TEXT, latest_result TEXT,
-    revision INTEGER NOT NULL DEFAULT 0);
+    revision INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'active', pending_sha TEXT, pending_since TEXT,
+    is_public INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS ops_notices (notice_id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, kind TEXT NOT NULL,
     change_key TEXT NOT NULL, fields TEXT NOT NULL, baseline_sha TEXT NOT NULL, created_at TEXT NOT NULL,
     status TEXT NOT NULL, delivered_at TEXT, response TEXT, reason TEXT, responded_by TEXT, responded_at TEXT);
 CREATE TABLE IF NOT EXISTS ops_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, watch_id TEXT NOT NULL,
     baseline_sha TEXT NOT NULL, sha TEXT NOT NULL, observed_at TEXT NOT NULL, changes TEXT NOT NULL);
 """
+# #510으로 만든 파일에는 없는 칸. 공용 DB(MySQL)로 옮기면 DDL이 대신한다(임시 SQLite 코드).
+_ADDED_COLUMNS = (("state", "TEXT NOT NULL DEFAULT 'active'"), ("pending_sha", "TEXT"), ("pending_since", "TEXT"),
+                  ("is_public", "INTEGER NOT NULL DEFAULT 0"))
+ACTIVE = "active"
 
 
 class NotFound(LookupError):
@@ -69,6 +74,12 @@ class OpsWatchStore:
         self.path = Path(path)
         with closing(self._connect()) as db, db:
             db.executescript(_SCHEMA)
+            for name, ddl in _ADDED_COLUMNS:
+                try:
+                    db.execute(f"ALTER TABLE ops_watches ADD COLUMN {name} {ddl}")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=5)
@@ -82,8 +93,10 @@ class OpsWatchStore:
         return row
 
     def register(self, *, plan_id: str, user_id: str, repo: str, branch: str, baseline_sha: str,
-                 result: Mapping[str, Any]) -> str:
-        """계획 하나에 감시 대상 하나. 다시 등록하면 앞의 알림·기록을 지우고 새로 시작한다."""
+                 result: Mapping[str, Any], public: bool = False) -> str:
+        """계획 하나에 감시 대상 하나. 다시 등록하면 앞의 알림·기록을 지우고 새로 시작한다.
+
+        `public`이 참인 저장소만 봇의 확인 목록에 나간다. 모르면 거짓이다(비공개 저장소 이름이 봇에 나가지 않게)."""
         watch_id = uuid.uuid4().hex
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -91,8 +104,10 @@ class OpsWatchStore:
             if old:
                 for table in ("ops_notices", "ops_history", "ops_watches"):
                     db.execute(f"DELETE FROM {table} WHERE watch_id=?", (old["watch_id"],))
-            db.execute("INSERT INTO ops_watches VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0)",
-                       (watch_id, plan_id, user_id, repo, branch, baseline_sha, None, baseline_sha, _slim(result)))
+            db.execute("INSERT INTO ops_watches (watch_id, plan_id, user_id, repo, branch, last_seen_sha, last_checked_at,"
+                       " baseline_sha, baseline_result, latest_sha, latest_result, revision, is_public)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,0,?)",
+                       (watch_id, plan_id, user_id, repo, branch, baseline_sha, None, baseline_sha, _slim(result), int(public)))
         return watch_id
 
     def apply_analysis(self, watch_id: str, sha: str, result: Mapping[str, Any]) -> None:
@@ -136,9 +151,86 @@ class OpsWatchStore:
         return row["sent"] is not None and (row["cleared"] is None or row["sent"] > row["cleared"])
 
     def mark_delivered(self, notice_id: str) -> None:
+        """전달 성공 보고를 기록한다(처음 한 번만. 같은 보고가 다시 와도 시각과 알림을 늘리지 않는다).
+
+        보내는 사이에 변화가 사라져 이미 대체된 알림이면, 지금 변화가 정말 없는지 확인해 `cleared`를 한 번 만든다.
+        사용자가 「확인」해 닫은 알림이나 변화가 남아 있는 경우는 그대로 둔다."""
         with closing(self._connect()) as db, db:
-            if not db.execute("UPDATE ops_notices SET delivered_at=? WHERE notice_id=?", (_now(), notice_id)).rowcount:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT watch_id, kind, status, delivered_at FROM ops_notices WHERE notice_id=?", (notice_id,)).fetchone()
+            if row is None:
                 raise NotFound(notice_id)
+            if row["delivered_at"] is not None:
+                return
+            now = _now()
+            db.execute("UPDATE ops_notices SET delivered_at=? WHERE notice_id=?", (now, notice_id))
+            if row["status"] == "superseded" and row["kind"] != CLEARED:
+                self._clear_if_resolved(db, row["watch_id"], now)
+
+    def _clear_if_resolved(self, db: sqlite3.Connection, watch_id: str, now: str) -> None:
+        watch = self._watch(db, watch_id)
+        if watch["latest_result"] is None:
+            return
+        base = watch["baseline_sha"]
+        report = oc.compare(json.loads(watch["baseline_result"]), json.loads(watch["latest_result"]))
+        if oc.notices(report, watch_id, base):                                                 # 변화가 아직 남아 있다
+            return
+        if db.execute("SELECT 1 FROM ops_notices WHERE watch_id=? AND kind=? AND status='open'", (watch_id, CLEARED)).fetchone():
+            return
+        if self._delivered(db, watch_id, base):
+            db.execute("INSERT INTO ops_notices (notice_id, watch_id, kind, change_key, fields, baseline_sha, created_at, status)"
+                       " VALUES (?,?,?,?,?,?,?,'open')", (uuid.uuid4().hex, watch_id, CLEARED, uuid.uuid4().hex, "[]", base, now))
+
+    # ----- 봇 창구가 쓰는 것(GitHub를 부르지 않는다) -----
+
+    def public_active(self) -> list[dict[str, str]]:
+        """봇이 확인할 공개 저장소. 상태가 `active`이고 공개로 등록된 것만."""
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT watch_id, repo, branch, last_seen_sha FROM ops_watches WHERE state=? AND is_public=1"
+                              " ORDER BY watch_id", (ACTIVE,)).fetchall()
+        return [{k: row[k] for k in ("watch_id", "repo", "branch", "last_seen_sha")} for row in rows]
+
+    def report_head(self, watch_id: str, head_sha: str | None) -> str:
+        """봇이 본 새 커밋을 접수한다. `accepted`·`duplicate`·`closed`.
+
+        접수만으로 `last_seen_sha`를 옮기지 않는다(분석이 끝난 뒤에 서버가 옮긴다). 대기 시작 시각은 서버 시계로 잰다.
+        `head_sha`가 없으면 조회 오류 보고다: 대상이 열려 있는지만 알려 주고 상태는 바꾸지 않는다(서버의 재조회는 따로)."""
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT state, is_public, last_seen_sha, pending_sha FROM ops_watches WHERE watch_id=?", (watch_id,)).fetchone()
+            if row is None or row["state"] != ACTIVE or not row["is_public"]:
+                return "closed"
+            if head_sha is None:
+                return "accepted"
+            if head_sha == (row["pending_sha"] or row["last_seen_sha"]):               # 직전에 접수한 커밋과 같을 때만 중복
+                return "duplicate"
+            db.execute("UPDATE ops_watches SET pending_sha=?, pending_since=? WHERE watch_id=?", (head_sha, _now(), watch_id))
+            return "accepted"
+
+    def record_checks(self, watch_ids: list[str], checked_at: datetime) -> None:
+        """조회에 성공한 대상의 마지막 확인 시각을 적는다. 닫혔거나 모르는 대상은 건너뛰고, 시각은 뒤로 가지 않으며 미래로 가지 않는다."""
+        when = min(checked_at.astimezone(timezone.utc), datetime.now(timezone.utc))
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for watch_id in dict.fromkeys(watch_ids):
+                row = db.execute("SELECT last_checked_at FROM ops_watches WHERE watch_id=? AND state=? AND is_public=1",
+                                 (watch_id, ACTIVE)).fetchone()
+                if row is None:
+                    continue
+                if row["last_checked_at"] is None or datetime.fromisoformat(row["last_checked_at"]) < when:
+                    db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (when.isoformat(), watch_id))
+
+    def undelivered(self) -> list[dict[str, str]]:
+        """성공 보고가 없는 열린 알림. 대체되거나 확인으로 닫힌 알림은 넣지 않는다."""
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT n.notice_id, n.kind, w.repo, n.change_key, n.created_at FROM ops_notices n"
+                              " JOIN ops_watches w ON w.watch_id=n.watch_id WHERE n.status='open' AND n.delivered_at IS NULL"
+                              " ORDER BY n.created_at, n.notice_id").fetchall()
+        return [{k: row[k] for k in ("notice_id", "kind", "repo", "change_key", "created_at")} for row in rows]
+
+    def has_notice(self, notice_id: str) -> bool:
+        with closing(self._connect()) as db:
+            return db.execute("SELECT 1 FROM ops_notices WHERE notice_id=?", (notice_id,)).fetchone() is not None
 
     def acknowledge(self, watch_id: str, seen_sha: str, seen_revision: int) -> None:
         """사용자가 본 분석까지를 새 기준으로 삼는다. 그사이 커밋이나 분석 결과가 바뀌었으면 거부한다."""

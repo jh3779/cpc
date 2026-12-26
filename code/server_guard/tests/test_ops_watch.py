@@ -214,3 +214,64 @@ def test_without_a_database_the_api_says_so_and_an_unwatched_plan_is_empty(web, 
     assert web.get("/api/ops/changes", params={"plan_id": "other"}).json()["watch"] is None
     monkeypatch.setattr(api, "OPS_WATCH", None)
     assert web.get("/api/ops/changes", params={"plan_id": "plan-1"}).status_code == 409
+
+
+def test_a_delivery_report_that_arrives_after_the_change_vanished_still_makes_one_cleared(store):
+    watch = register(store)
+    store.apply_analysis(watch, B, port(9000))
+    first = store.view("plan-1")["notices"][0]["notice_id"]            # 봇이 보내는 중
+    store.apply_analysis(watch, C, record())                           # 그사이 코드가 원래대로 돌아와 알림이 대체된다
+    assert open_kinds(store) == []
+    store.mark_delivered(first)                                        # 보고가 분석보다 늦게 닿는다
+    assert open_kinds(store) == ["cleared"]
+    store.mark_delivered(first)                                        # 같은 보고가 다시 와도 하나뿐이다
+    assert open_kinds(store) == ["cleared"]
+
+
+def test_a_late_delivery_report_leaves_a_confirmed_notice_and_a_still_present_change_alone(store):
+    watch = register(store)
+    store.apply_analysis(watch, B, port(9000))
+    confirmed = store.view("plan-1")["notices"][0]["notice_id"]
+    seen = store.view("plan-1")["watch"]
+    store.acknowledge(watch, seen["latest_sha"], seen["revision"])      # 사용자가 「확인」해 닫았다
+    store.mark_delivered(confirmed)
+    assert open_kinds(store) == []
+    store.apply_analysis(watch, C, port(9001))
+    replaced = store.view("plan-1")["notices"][0]["notice_id"]
+    store.apply_analysis(watch, B, port(9002))                         # 새 내용이 이전 알림을 대신한다(변화는 남아 있다)
+    store.mark_delivered(replaced)
+    assert open_kinds(store) == ["check_config"]
+
+
+def test_the_first_delivery_time_is_kept_when_the_same_report_comes_again(store):
+    watch = register(store)
+    store.apply_analysis(watch, B, port(9000))
+    notice = store.view("plan-1")["notices"][0]["notice_id"]
+
+    def stamp():
+        with store._connect() as db:
+            return db.execute("SELECT delivered_at FROM ops_notices WHERE notice_id=?", (notice,)).fetchone()[0]
+
+    assert stamp() is None and [n["notice_id"] for n in store.undelivered()] == [notice]
+    store.mark_delivered(notice)
+    first = stamp()
+    assert first is not None and store.undelivered() == []
+    store.mark_delivered(notice)
+    assert stamp() == first
+    with pytest.raises(ow.NotFound):
+        store.mark_delivered("no-such-notice")
+
+
+def test_a_file_made_before_the_bot_columns_gets_them_and_reopens_cleanly(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE ops_watches (watch_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,"
+                   " repo TEXT NOT NULL, branch TEXT NOT NULL, last_seen_sha TEXT NOT NULL, last_checked_at TEXT,"
+                   " baseline_sha TEXT NOT NULL, baseline_result TEXT NOT NULL, latest_sha TEXT, latest_result TEXT,"
+                   " revision INTEGER NOT NULL DEFAULT 0)")
+        db.execute("INSERT INTO ops_watches VALUES ('w0','p0','u','o/n','main',?,NULL,?,'{}',NULL,NULL,0)", (A, A))
+    store = ow.OpsWatchStore(path)
+    assert store.public_active() == []                                  # 예전 행은 공개로 등록된 적이 없어 봇에 나가지 않는다
+    assert store.report_head("w0", B) == "closed"
+    ow.OpsWatchStore(path)                                              # 두 번째로 열어도 그대로다

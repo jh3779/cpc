@@ -1,0 +1,326 @@
+"""운영 쪽 봇 창구 5개의 오프라인 시험. 실제 Discord·GitHub·클라우드는 부르지 않는다.
+
+합의서(`Discord-봇-답변-20261225.md`)의 형식 그대로 시험한다. 인증기는 시험이 주입한다(실제 자격 발급은 따로).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from server_guard import ops_watch as ow
+from server_guard.discord_bot_api import BotPrincipal, bot_router
+from server_guard.discord_responses import ResponseStore
+from test_ops_change import f, record
+
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+CHANNEL, MESSAGE = "700000000000000021", "700000000000000022"
+OPS_URL = "https://cpc.example/ops"
+NOW = datetime(2026, 12, 26, 3, tzinfo=timezone.utc)
+TOKENS = {
+    "watch": BotPrincipal("bot", frozenset({"repo_watch"})),
+    "notices": BotPrincipal("bot", frozenset({"ops_notices"})),
+    "deliver": BotPrincipal("bot", frozenset({"deliveries"})),
+    "both": BotPrincipal("bot", frozenset({"deliveries", "ops_notices"})),
+    "all": BotPrincipal("bot", frozenset({"repo_watch", "ops_notices", "deliveries"})),
+}
+
+
+def auth(token: str):
+    return TOKENS.get(token)
+
+
+def head(token: str = "all"):
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def ops(tmp_path):
+    return ow.OpsWatchStore(tmp_path / "web.db")
+
+
+@pytest.fixture
+def client(tmp_path, ops):
+    responses = ResponseStore(tmp_path / "responses.db", account_of=lambda _: None, is_approver=lambda _: False, now=lambda: NOW)
+    app = FastAPI()
+    app.include_router(bot_router(responses, auth, ops=ops, ops_url=OPS_URL))
+    return TestClient(app)
+
+
+def register(ops, plan="plan-1", repo="owner/name", public=True):
+    return ops.register(plan_id=plan, user_id="u1", repo=repo, branch="main", baseline_sha=A, result=record(), public=public)
+
+
+def port(value):
+    return record(port=f("confirmed", value))
+
+
+def report(client, watch_id, sha=B, observed="2026-12-26T10:00:00+09:00", token="all", **extra):
+    body = {"watch_id": watch_id, "observed_at": observed, **({"head_sha": sha} if sha else {}), **extra}
+    return client.post("/bot/repo-heads", json=body, headers=head(token))
+
+
+def pending(ops, watch_id):
+    with ops._connect() as db:
+        row = db.execute("SELECT last_seen_sha, pending_sha, pending_since FROM ops_watches WHERE watch_id=?", (watch_id,)).fetchone()
+    return dict(row)
+
+
+def delivery(client, notice_id, token="all", report_id="r1", message=MESSAGE):
+    return client.post("/bot/deliveries", json={"report_id": report_id, "notice_id": notice_id, "channel_id": CHANNEL,
+                                                "message_id": message}, headers=head(token))
+
+
+# ---------- 인증 ----------
+
+def test_every_new_window_needs_its_own_scope(client, ops):
+    watch = register(ops)
+    calls = [("get", "/bot/repo-watches", None, "watch"), ("post", "/bot/repo-heads", {"watch_id": watch, "head_sha": B,
+             "observed_at": "2026-12-26T10:00:00+09:00"}, "watch"), ("post", "/bot/repo-checks", {"watch_ids": [watch],
+             "checked_at": "2026-12-26T10:00:00+09:00"}, "watch"), ("get", "/bot/ops-notices", None, "notices")]
+    for method, path, body, need in calls:
+        send = lambda token=None: getattr(client, method)(path, headers=head(token) if token else {}, **({"json": body} if body else {}))
+        assert send().status_code == 401
+        assert send("bogus").status_code == 401
+        wrong = "notices" if need == "watch" else "watch"
+        assert send(wrong).status_code == 403 and send(wrong).json()["detail"] == "bot_scope_required"
+        assert send(need).status_code == 200
+
+
+# ---------- 1. 확인 목록 ----------
+
+def test_the_watch_list_gives_only_active_public_watches_with_the_agreed_fields(client, ops):
+    public = register(ops, "p1", "owner/name", public=True)
+    register(ops, "p2", "owner/secret", public=False)
+    closed = register(ops, "p3", "owner/gone", public=True)
+    with ops._connect() as db, db:
+        db.execute("UPDATE ops_watches SET state='closed' WHERE watch_id=?", (closed,))
+    got = client.get("/bot/repo-watches", headers=head()).json()
+    assert got == [{"watch_id": public, "repo": "owner/name", "branch": "main", "last_seen_sha": A}]
+
+
+# ---------- 2. 새 커밋 보고 ----------
+
+def test_a_new_commit_is_accepted_but_does_not_move_the_last_seen_commit(client, ops):
+    watch = register(ops)
+    assert report(client, watch).json() == {"status": "accepted"}
+    state = pending(ops, watch)
+    assert (state["last_seen_sha"], state["pending_sha"]) == (A, B) and state["pending_since"]
+
+
+def test_the_same_commit_again_is_a_duplicate_and_does_not_restart_the_ten_minute_wait(client, ops):
+    watch = register(ops)
+    report(client, watch)
+    first = pending(ops, watch)["pending_since"]
+    assert report(client, watch).json() == {"status": "duplicate"}
+    assert pending(ops, watch)["pending_since"] == first
+
+
+def test_a_newer_commit_restarts_the_wait_and_going_back_to_an_older_one_is_new_again(client, ops):
+    watch = register(ops)
+    report(client, watch, B)
+    assert report(client, watch, C).json() == {"status": "accepted"}
+    assert pending(ops, watch)["pending_sha"] == C
+    assert report(client, watch, B).json() == {"status": "accepted"}        # 예전 커밋으로 돌아간 변화는 새로 접수한다
+    assert pending(ops, watch)["pending_sha"] == B
+    assert report(client, watch, A).json() == {"status": "accepted"}        # 본 커밋으로 되돌아와도 접수한다(대기가 끝나면 서버가 지운다)
+
+
+def test_the_last_seen_commit_with_nothing_waiting_is_a_duplicate(client, ops):
+    watch = register(ops)
+    assert report(client, watch, A).json() == {"status": "duplicate"}
+    assert pending(ops, watch)["pending_sha"] is None
+
+
+def test_closed_unknown_or_private_watches_answer_closed_and_keep_nothing(client, ops):
+    private = register(ops, "p1", public=False)
+    closed = register(ops, "p2")
+    with ops._connect() as db, db:
+        db.execute("UPDATE ops_watches SET state='unreachable' WHERE watch_id=?", (closed,))
+    for watch_id in (private, closed, "no-such-watch"):
+        assert report(client, watch_id).json() == {"status": "closed"}
+    assert pending(ops, private)["pending_sha"] is None and pending(ops, closed)["pending_sha"] is None
+
+
+def test_an_error_report_is_accepted_for_an_open_watch_and_changes_no_state(client, ops):
+    watch = register(ops)
+    before = pending(ops, watch)
+    assert report(client, watch, sha=None, error="not_found").json() == {"status": "accepted"}
+    assert pending(ops, watch) == before
+    assert report(client, "no-such-watch", sha=None, error="not_found").json() == {"status": "closed"}
+
+
+@pytest.mark.parametrize("body", [
+    {"watch_id": "w", "observed_at": "2026-12-26T10:00:00+09:00"},                                            # 둘 다 없음
+    {"watch_id": "w", "head_sha": B, "error": "not_found", "observed_at": "2026-12-26T10:00:00+09:00"},      # 둘 다 있음
+    {"watch_id": "w", "head_sha": B},                                                                         # 시각 없음
+    {"watch_id": "w", "head_sha": B, "observed_at": "2026-12-26T10:00:00"},                                   # 시간대 없음
+    {"watch_id": "w", "head_sha": "B" * 40, "observed_at": "2026-12-26T10:00:00+09:00"},                      # 대문자
+    {"watch_id": "w", "head_sha": "b" * 39, "observed_at": "2026-12-26T10:00:00+09:00"},                      # 40자리가 아님
+    {"watch_id": "w", "error": "timeout", "observed_at": "2026-12-26T10:00:00+09:00"},                        # 합의한 오류가 아님
+    {"watch_id": "w", "head_sha": B, "observed_at": "2026-12-26T10:00:00+09:00", "team": "x"},                # 모르는 필드
+])
+def test_a_malformed_head_report_is_refused(client, body):
+    assert client.post("/bot/repo-heads", json=body, headers=head()).status_code == 422
+
+
+# ---------- 2-1. 확인 시각 보고 ----------
+
+def checked(ops, watch_id):
+    with ops._connect() as db:
+        return db.execute("SELECT last_checked_at FROM ops_watches WHERE watch_id=?", (watch_id,)).fetchone()[0]
+
+
+def test_check_times_are_recorded_for_known_open_watches_and_the_rest_do_not_reject_the_request(client, ops):
+    one, two = register(ops, "p1"), register(ops, "p2")
+    closed = register(ops, "p3")
+    with ops._connect() as db, db:
+        db.execute("UPDATE ops_watches SET state='closed' WHERE watch_id=?", (closed,))
+    r = client.post("/bot/repo-checks", json={"watch_ids": [one, closed, "no-such-watch", one],
+                                              "checked_at": "2026-12-26T10:05:00+09:00"}, headers=head())
+    assert r.status_code == 200 and r.json() == {"status": "recorded"}
+    assert datetime.fromisoformat(checked(ops, one)) == datetime(2026, 12, 26, 1, 5, tzinfo=timezone.utc)
+    assert checked(ops, two) is None and checked(ops, closed) is None
+
+
+def test_a_check_time_never_goes_back_and_never_runs_into_the_future(client, ops):
+    watch = register(ops)
+    send = lambda when: client.post("/bot/repo-checks", json={"watch_ids": [watch], "checked_at": when}, headers=head())
+    send("2026-12-26T10:05:00+09:00")
+    newest = checked(ops, watch)
+    send("2026-12-26T10:00:00+09:00")                                       # 늦게 닿은 예전 보고
+    assert checked(ops, watch) == newest
+    future = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+    send(future)                                                            # 시계가 틀린 봇
+    assert datetime.fromisoformat(checked(ops, watch)) <= datetime.now(timezone.utc)
+
+
+def test_an_empty_list_is_recorded_and_a_malformed_one_is_refused(client):
+    assert client.post("/bot/repo-checks", json={"watch_ids": [], "checked_at": "2026-12-26T10:05:00+09:00"}, headers=head()).json() == {"status": "recorded"}
+    for body in ({"watch_ids": ["w1"], "checked_at": "2026-12-26T10:05:00"}, {"watch_ids": [""], "checked_at": "2026-12-26T10:05:00+09:00"},
+                 {"watch_ids": "w1", "checked_at": "2026-12-26T10:05:00+09:00"}, {"checked_at": "2026-12-26T10:05:00+09:00"}):
+        assert client.post("/bot/repo-checks", json=body, headers=head()).status_code == 422
+
+
+# ---------- 4. 알림 목록 ----------
+
+def test_the_notice_list_has_the_agreed_fields_and_a_link_that_carries_the_notice_id(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    got = client.get("/bot/ops-notices", headers=head()).json()
+    shown = ops.view("plan-1")["notices"][0]
+    assert len(got) == 1 and set(got[0]) == {"notice_id", "kind", "repo", "change_key", "created_at", "url"}
+    assert got[0]["notice_id"] == shown["notice_id"] and got[0]["kind"] == "check_config" and got[0]["repo"] == "owner/name"
+    assert got[0]["created_at"] == shown["created_at"] and datetime.fromisoformat(got[0]["created_at"]).tzinfo is not None
+    assert got[0]["url"] == f"{OPS_URL}?notice={shown['notice_id']}" and B not in str(got)          # 커밋 SHA는 넣지 않는다
+
+
+def test_a_link_base_that_already_has_a_query_gets_an_ampersand(tmp_path, ops):
+    responses = ResponseStore(tmp_path / "r.db", account_of=lambda _: None, is_approver=lambda _: False, now=lambda: NOW)
+    app = FastAPI()
+    app.include_router(bot_router(responses, auth, ops=ops, ops_url="https://cpc.example/ops?tab=changes"))
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    url = TestClient(app).get("/bot/ops-notices", headers=head()).json()[0]["url"]
+    assert url.startswith("https://cpc.example/ops?tab=changes&notice=")
+
+
+def test_replaced_confirmed_and_delivered_notices_leave_the_list(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    old = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    ops.apply_analysis(watch, C, port(9001))                                 # 새 알림이 이전 알림을 대신한다
+    now = client.get("/bot/ops-notices", headers=head()).json()
+    assert len(now) == 1 and now[0]["notice_id"] != old
+    assert delivery(client, now[0]["notice_id"]).status_code == 200
+    assert client.get("/bot/ops-notices", headers=head()).json() == []
+
+
+def test_the_list_is_empty_without_notices(client, ops):
+    register(ops)
+    assert client.get("/bot/ops-notices", headers=head()).json() == []
+
+
+# ---------- 5. 전달 결과 ----------
+
+def test_an_ops_notice_report_needs_both_scopes(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    notice = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    for only in ("deliver", "notices"):
+        r = delivery(client, notice, only)
+        assert r.status_code == 403 and r.json()["detail"] == "bot_scope_required"
+    assert len(client.get("/bot/ops-notices", headers=head()).json()) == 1          # 거절된 보고는 아무것도 바꾸지 않는다
+    assert delivery(client, notice, "both").json() == {"status": "unverified"}
+
+
+def test_another_kind_of_notice_still_needs_only_the_delivery_scope(client, ops):
+    register(ops)
+    assert delivery(client, "expiry-notice-1", "deliver").json() == {"status": "unverified"}
+    assert delivery(client, "expiry-notice-1", "notices").status_code == 403
+
+
+def test_a_successful_report_takes_the_notice_off_the_list_and_stamps_the_delivery_once(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    notice = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    assert delivery(client, notice).json() == {"status": "unverified"}
+    assert client.get("/bot/ops-notices", headers=head()).json() == []
+    with ops._connect() as db:
+        first = db.execute("SELECT delivered_at FROM ops_notices WHERE notice_id=?", (notice,)).fetchone()[0]
+    assert first is not None
+    assert delivery(client, notice).json() == {"status": "duplicate"}               # 같은 report_id를 다시 보냄
+    with ops._connect() as db:
+        assert db.execute("SELECT delivered_at FROM ops_notices WHERE notice_id=?", (notice,)).fetchone()[0] == first
+
+
+def test_a_conflicting_report_is_refused_and_does_not_stamp_the_delivery(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    notice = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    assert delivery(client, notice, "both").status_code == 200
+    with ops._connect() as db, db:
+        db.execute("UPDATE ops_notices SET delivered_at=NULL WHERE notice_id=?", (notice,))
+    assert delivery(client, notice, "both", message="700000000000000099").status_code == 409
+    assert len(client.get("/bot/ops-notices", headers=head()).json()) == 1
+
+
+def test_a_report_that_failed_to_stamp_is_stamped_when_the_bot_sends_it_again(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    notice = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    delivery(client, notice)
+    with ops._connect() as db, db:                                          # 첫 보고는 저장됐지만 도장이 안 찍힌 상황
+        db.execute("UPDATE ops_notices SET delivered_at=NULL WHERE notice_id=?", (notice,))
+    assert delivery(client, notice).json() == {"status": "duplicate"}
+    assert client.get("/bot/ops-notices", headers=head()).json() == []
+
+
+def test_a_report_that_arrives_after_the_change_vanished_brings_one_cleared_notice(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    first = client.get("/bot/ops-notices", headers=head()).json()[0]["notice_id"]
+    ops.apply_analysis(watch, C, record())                                  # 봇이 보내는 사이에 코드가 원래대로 돌아옴
+    assert client.get("/bot/ops-notices", headers=head()).json() == []
+    assert delivery(client, first).status_code == 200
+    got = client.get("/bot/ops-notices", headers=head()).json()
+    assert [n["kind"] for n in got] == ["cleared"] and got[0]["notice_id"] != first
+    assert delivery(client, first).status_code == 200                       # 같은 보고가 다시 와도 하나뿐
+    assert [n["kind"] for n in client.get("/bot/ops-notices", headers=head()).json()] == ["cleared"]
+
+
+# ---------- 설정 ----------
+
+def test_the_new_windows_exist_only_when_a_store_is_given(tmp_path):
+    responses = ResponseStore(tmp_path / "r.db", account_of=lambda _: None, is_approver=lambda _: False, now=lambda: NOW)
+    app = FastAPI()
+    app.include_router(bot_router(responses, auth))
+    plain = TestClient(app)
+    for path in ("/bot/repo-watches", "/bot/ops-notices"):
+        assert plain.get(path, headers=head()).status_code == 404
+    assert plain.post("/bot/deliveries", json={"report_id": "r1", "notice_id": "n1", "channel_id": CHANNEL, "message_id": MESSAGE},
+                      headers=head("deliver")).json() == {"status": "unverified"}
+    with pytest.raises(ValueError):
+        bot_router(responses, auth, ops=ow.OpsWatchStore(tmp_path / "w.db"))
