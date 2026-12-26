@@ -22,7 +22,7 @@ CREATE TABLE institutions (
 
 CREATE TABLE cloud_accounts (
   cloud_account_id TEXT NOT NULL PRIMARY KEY,
-  institution_id TEXT,
+  institution_id TEXT NOT NULL,
   provider TEXT,
   account_ref TEXT,
   external_id TEXT,
@@ -41,7 +41,7 @@ CREATE TABLE cloud_accounts (
 
 CREATE TABLE courses (
   course_id TEXT NOT NULL PRIMARY KEY,
-  institution_id TEXT,
+  institution_id TEXT NOT NULL,
   name TEXT,
   course_tag TEXT,
   starts_on TEXT,
@@ -52,7 +52,7 @@ CREATE TABLE courses (
 
 CREATE TABLE teams (
   team_id TEXT NOT NULL PRIMARY KEY,
-  institution_id TEXT,
+  institution_id TEXT NOT NULL,
   course_id TEXT,
   name TEXT,
   group_tag TEXT,
@@ -79,7 +79,7 @@ CREATE TABLE users (
 
 CREATE TABLE members (
   member_id TEXT NOT NULL PRIMARY KEY,
-  institution_id TEXT,
+  institution_id TEXT NOT NULL,
   github_id INTEGER,
   role TEXT,
   status TEXT,
@@ -92,7 +92,7 @@ CREATE TABLE members (
 
 CREATE TABLE enrollments (
   enrollment_id TEXT NOT NULL PRIMARY KEY,
-  member_id TEXT,
+  member_id TEXT NOT NULL,
   team_id TEXT NOT NULL,
   team_role TEXT,
   status TEXT,
@@ -109,7 +109,7 @@ CREATE TABLE enrollments (
 
 CREATE TABLE invites (
   invite_id TEXT NOT NULL PRIMARY KEY,
-  institution_id TEXT,
+  institution_id TEXT NOT NULL,
   course_id TEXT,
   team_id TEXT,
   grant_role TEXT,
@@ -127,7 +127,7 @@ CREATE TABLE invites (
 
 CREATE TABLE consents (
   consent_id TEXT NOT NULL PRIMARY KEY,
-  member_id TEXT,
+  member_id TEXT NOT NULL,
   kind TEXT,
   text_version TEXT,
   agreed_at TEXT,
