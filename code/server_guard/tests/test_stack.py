@@ -214,22 +214,18 @@ def _typescript(start="node dist/index.js", build="tsc", **files):
 
 
 @pytest.mark.parametrize("files", [
-    _typescript(), _typescript("node dist/index"), _typescript(build="rimraf dist && tsc -p ."), _typescript(build="nest build"),
-    _typescript("node dist/src/index.js"),
+    _typescript(), _typescript("node dist/index"), _typescript(build="rimraf dist && tsc -p ."),
+    _typescript(**{"tsconfig.json": '{"compilerOptions": {"strict": true,\n\n\n"outDir": "dist"}}\n'}),
 ])
-def test_a_compiled_entry_is_traced_to_its_typescript_source(tmp_path, files):
+def test_a_compiled_entry_points_at_its_probable_source_without_confirming(tmp_path, files):
+    """빌드가 어느 설정과 원본을 썼는지는 확정할 수 없다. 에이전트가 볼 줄만 남긴다."""
     item = _stack(tmp_path, files)["fields"]["is_server"]
-    _check(item, "confirmed", True)
-    assert [(e["path"], e["line_start"]) for e in item["evidence"]] == [("package.json", 4), ("package.json", 3), ("tsconfig.json", 4), ("src/index.ts", 2)]
-
-
-def test_the_output_folder_is_read_from_a_one_line_config(tmp_path):
-    files = _typescript(**{"tsconfig.json": '{"compilerOptions": {"strict": true, "outDir": "dist"}}\n'})
-    _check(_stack(tmp_path, files)["fields"]["is_server"], "confirmed", True)
+    _check(item, "candidate", [True], "compiled_entry_unverified")
+    lines = [(e["path"], e["line_start"]) for e in item["candidates"][0]["evidence"]]
+    assert lines == [("package.json", 4), ("tsconfig.json", 4), ("src/index.ts", 2)]
 
 
 @pytest.mark.parametrize("files", [
-    _typescript(build="webpack"),                                  # 경로가 그대로라는 보장이 없다
     _typescript("node build/index.js"),                            # `outDir`이 아니다
     _typescript("node dist/other.js"),
     _typescript("node dist/../index.js"),
@@ -237,8 +233,74 @@ def test_the_output_folder_is_read_from_a_one_line_config(tmp_path):
     _typescript(**{"src/index.ts": "console.log(1);\n"}),
     _typescript(**{"tsconfig.json": '{\n  // "outDir": "dist"\n}\n'}),
 ])
-def test_an_unclear_compiled_entry_stays_a_candidate(tmp_path, files):
+def test_an_unclear_compiled_entry_points_at_nothing(tmp_path, files):
     _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
+def test_a_build_with_another_config_is_not_confirmed(tmp_path):
+    files = _typescript(build="tsc -p tsconfig.worker.json", **{"jobs/index.ts": "console.log(1);\n",
+                        "tsconfig.worker.json": '{"compilerOptions": {"outDir": "dist", "rootDir": "jobs"}, "include": ["jobs"]}\n'})
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == "candidate"
+
+
+# ---- 모든 실행 방식을 확인한다 ----
+def _node_docker(command, copy="COPY . ."):
+    return {"Dockerfile": f"FROM node:20\nWORKDIR /app\n{copy}\nCMD {command}\n"}
+
+
+@pytest.mark.parametrize("docker", [
+    _node_docker('["node", "-e", "console.log(1)"]'),              # 한쪽은 출력만 한다
+    _node_docker('["node", "job.js"]'),
+    _node_docker('["./run.sh"]'),                                  # 한쪽은 무엇을 띄우는지 모른다
+    _node_docker("node migrate.js && node server.js"),
+    _node_docker('["node", "server.js"]', "COPY worker.js server.js"),   # 같은 이름의 다른 파일이다
+])
+def test_one_serving_way_to_start_is_not_enough(tmp_path, docker):
+    files = {"package.json": _package(), "server.js": SERVER_JS, "job.js": "console.log(1);\n", "worker.js": "console.log(1);\n", **docker}
+    item = _stack(tmp_path, files)["fields"]["is_server"]
+    _check(item, "candidate", [True], "server_code_unverified")
+
+
+def test_two_serving_ways_to_start_are_confirmed(tmp_path):
+    files = {"package.json": _package(), "server.js": SERVER_JS, "other.js": SERVER_JS, **_node_docker('["node", "other.js"]')}
+    item = _stack(tmp_path, files)["fields"]["is_server"]
+    _check(item, "confirmed", True)
+    assert {e["path"] for e in item["evidence"]} == {"package.json", "Dockerfile", "server.js", "other.js"}
+
+
+@pytest.mark.parametrize("argv, status", [
+    (("python", "job.py", "flask", "run"), "candidate"), (("python", "job.py", "manage.py", "runserver"), "candidate"),
+    (("flask", "--app", "web", "run"), "confirmed"), (("flask", "--app=web", "--debug", "run"), "confirmed"),
+    (("flask", "shell", "run"), "candidate"), (("python", "-m", "flask", "run"), "confirmed"), (("uv", "run", "flask", "run"), "confirmed"),
+    (("python", "-m", "job", "flask", "run"), "candidate"),
+])
+def test_only_the_program_itself_is_a_server_command(tmp_path, argv, status):
+    files = {"requirements.txt": "flask\n", "job.py": "import sys\nprint(sys.argv)\n", "web.py": FLASK, **_docker(*argv)}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
+@pytest.mark.parametrize("source", [
+    "from textual.app import App\nfrom flask import json\napp = App()\napp.run()\n",       # Flask는 다른 데 쓴다
+    "from textual.app import App\napp = App()\napp.run()\n",
+])
+def test_the_running_app_must_come_from_a_web_framework(tmp_path, source):
+    files = {"requirements.txt": "flask\ntextual\n", "app.py": source, **_docker("python", "app.py")}
+    _check(_stack(tmp_path, files)["fields"]["is_server"], "candidate", [True], "server_code_unverified")
+
+
+@pytest.mark.parametrize("source, status", [
+    ('const express = require("express");\nbus.listen("jobs");\n', "candidate"),
+    ('const express = require("express");\nconst app = express();\nredis.listen("jobs");\n', "candidate"),
+    ('require("express")().listen(1);\n', "confirmed"),
+    ('import http from "node:http";\nhttp.createServer(() => {}).listen(1);\n', "confirmed"),
+    ('const { createServer } = require("http");\nconst server = createServer();\nserver.listen(1);\n', "confirmed"),
+    ('const app = require("./app");\napp\n  .listen(1);\n', "confirmed"),
+    ('const app = require("./jobs");\napp.listen(1);\n', "candidate"),
+    ('const net = require("net");\nnet.createServer().listen(1);\n', "candidate"),
+])
+def test_the_listening_object_must_come_from_a_web_module(tmp_path, source, status):
+    files = {"package.json": _package(), "server.js": source, "app.js": 'module.exports = require("express")();\n', "jobs.js": "module.exports = 1;\n"}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
 
 
 def test_django_runserver_is_a_server(tmp_path):
@@ -249,11 +311,6 @@ def test_django_runserver_is_a_server(tmp_path):
 def test_a_listen_call_on_something_else_is_not_a_web_server(tmp_path):
     files = {"package.json": '{"scripts": {"start": "node a.js"}}\n', "a.js": 'redis.listen("jobs");\n'}
     _check(_stack(tmp_path, files)["fields"]["is_server"], "unknown", [], "no_server_evidence")
-
-
-def test_an_app_imported_from_another_file_still_listens(tmp_path):
-    files = {"package.json": _package(), "server.js": 'const app = require("./app");\napp.listen(3000);\n'}
-    _check(_stack(tmp_path, files)["fields"]["is_server"], "confirmed", True)
 
 
 def test_a_runner_prefix_keeps_the_language(tmp_path):
@@ -324,9 +381,17 @@ def test_a_development_dependency_is_a_candidate(tmp_path):
     _check(_stack(tmp_path, files)["fields"]["framework"], "candidate", ["express"], "dev_dependency_only")
 
 
-def test_nest_is_not_reported_as_express(tmp_path):
-    files = {"package.json": _package(dependencies={"@nestjs/core": "^10", "express": "^4"}), "server.js": SERVER_JS}
-    _check(_stack(tmp_path, files)["fields"]["framework"], "confirmed", "nestjs")
+@pytest.mark.parametrize("source, status, value", [
+    ('import { NestFactory } from "@nestjs/core";\nimport express from "express";\n', "confirmed", "nestjs"),   # Nest가 안에서 쓴다
+    (SERVER_JS, "candidate", ["express", "nestjs"]),               # 옛 의존성일 수 있다
+    ("start();\n", "candidate", ["nestjs", "express"]),
+])
+def test_nest_and_express_are_told_apart_by_the_entry(tmp_path, source, status, value):
+    files = {"package.json": _package(dependencies={"@nestjs/core": "^10", "express": "^4"}), "server.js": source}
+    item = _stack(tmp_path, files)["fields"]["framework"]
+    _check(item, status, value, None if status == "confirmed" else "multiple_frameworks")
+    if source == SERVER_JS:
+        assert {"path": "server.js", "line_start": 1, "line_end": 1} in item["candidates"][0]["evidence"]
 
 
 def test_an_import_in_a_comment_is_not_evidence(tmp_path):
@@ -422,6 +487,18 @@ def test_node_ranges(tmp_path, wanted, agreed):
     _check(_stack(tmp_path, files)["fields"]["version"], *(("confirmed", "20.11") if agreed else ("candidate", ["20.11", wanted], "conflicting_evidence")))
 
 
+@pytest.mark.parametrize("nvmrc, engines, image, status, value", [
+    ("20", "20.11.x", "20.10.0", "candidate", ["20.10.0", "20", "20.11.x"]),
+    ("20", "20.11.x", "20", "candidate", ["20", "20.11.x"]),       # 20만으로는 20.11인지 모른다
+    ("20.11.1", "20.11.x", "20.11.1", "confirmed", "20.11.1"),
+    ("20", ">=20.11", "20.10.0", "candidate", ["20.10.0", "20", ">=20.11"]),
+])
+def test_the_docker_tag_is_compared_with_every_declaration(tmp_path, nvmrc, engines, image, status, value):
+    files = {"package.json": _package(engines={"node": engines}), "server.js": SERVER_JS, ".nvmrc": nvmrc + "\n",
+             "Dockerfile": f'FROM node:{image}\nWORKDIR /app\nCOPY . .\nCMD ["node", "server.js"]\n'}
+    _check(_stack(tmp_path, files)["fields"]["version"], status, value, None if status == "confirmed" else "conflicting_evidence")
+
+
 def test_a_range_that_excludes_the_docker_image_is_not_confirmed(tmp_path):
     files = _python(**{"pyproject.toml": '[project]\nrequires-python = ">=3.13"\n'})
     _check(_stack(tmp_path, files)["fields"]["version"], "candidate", ["3.12", ">=3.13"], "conflicting_evidence")
@@ -510,7 +587,7 @@ WORKER = {
 
 @pytest.mark.parametrize("files, expected", [
     # 서버. 확정해야 하는 값과, 확정하면 안 되는 필드(None)
-    (NEST, {"is_server": True, "language": None, "version": ">=20", "framework": "nestjs"}),      # tsconfig가 있으면 언어는 후보로 둔다(팀 약속)
+    (NEST, {"is_server": None, "language": None, "version": ">=20", "framework": "nestjs"}),      # 빌드 결과를 실행하고 tsconfig가 있어 둘은 후보다
     (SPRING, {"is_server": True, "language": "java", "version": "21", "framework": "spring"}),
     # 서버가 아니다
     (BATCH, {"is_server": None, "language": "python", "version": "3.12", "framework": None}),

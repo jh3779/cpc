@@ -5,8 +5,8 @@ analyze_stack(project_root) -> {"run_status", "fields": {"is_server", "language"
 
 - 언어: 시작 명령의 프로그램과 루트의 선언 파일로 정한다. 다른 런타임의 신호가 섞이면 네 필드를 모두 확정하지 않는다(`mixed_runtimes`).
   `tsconfig.json`이 있으면 javascript·typescript 후보다(`tsconfig_present`). 소스 파일이 없으면 확정하지 않는다.
-- 서버 여부: 서버를 띄우는 명령(`uvicorn`·`flask run`)이거나, 시작 명령이 가리키는 파일에 서버를 띄우는 코드가 있어야 확정한다.
-  `node dist/index.js`처럼 빌드 결과를 실행하면 `outDir`로 TypeScript 원본을 찾는다. 웹 프레임워크를 가져오기만 하거나 의존성만 있으면 후보다. 서버가 아니라고 확정하지는 않는다.
+- 서버 여부: 시작하는 방법이 **모두** 서버를 띄우는 명령(`uvicorn`·`flask run`)이거나, 가리키는 파일에 서버를 띄우는 코드가 있어야 확정한다.
+  `node dist/index.js`처럼 빌드 결과를 실행하면 원본으로 보이는 파일을 근거로 단 후보다. 웹 프레임워크를 가져오기만 하거나 의존성만 있으면 후보다. 서버가 아니라고 확정하지는 않는다.
 - 프레임워크: 진입 파일이 가져오는 것, 없으면 실행 의존성 하나. 개발 의존성만 있거나 둘 이상이면 후보다.
 - 버전: 저장소가 선언한 값을 적힌 대로 낸다. 고정한 값과 그것을 받는 범위가 함께 있으면 고정한 값이고, 서로 어긋나면
   후보다. Docker 베이스 이미지 태그만 있으면 후보다
@@ -60,13 +60,18 @@ _PROGRAMS = {**dict.fromkeys(("python", "uvicorn", "gunicorn", "hypercorn", "dap
 _PYTHON_PROGRAM = re.compile(r"python\d*(\.\d+)?")
 _NODE_FRAMEWORKS = {"express": "express", "fastify": "fastify", "koa": "koa", "hono": "hono", "@nestjs/core": "nestjs",
                     "@hapi/hapi": "hapi", "next": "next"}
-# 그 자체가 서버를 띄우는 명령: (프로그램이나 스크립트, 하위 명령) → 있어야 하는 프레임워크
+# 그 자체가 서버를 띄우는 명령: (프로그램, 하위 명령) → 있어야 하는 프레임워크
 _SERVER_COMMANDS = {("flask", "run"): "flask", ("fastapi", "run"): "fastapi", ("manage.py", "runserver"): "django", ("next", "start"): "next",
                     ("streamlit", "run"): "streamlit"}
+_RUNNERS = (["uv", "run"], ["poetry", "run"], ["pipenv", "run"], ["npx"])
+_FLASK_VALUE_OPTIONS = frozenset({"--app", "-A", "--env-file", "-e"})
 _HTTP_MODULES = frozenset({"http", "https", "http2", "node:http", "node:https", "node:http2"})
 _JS_IMPORT = re.compile(r"""\b(?:require\s*\(\s*|from\s*|import\s*\(?\s*)["']([^"'\n]+)["']""")
 _OUT_DIR = re.compile(r'^(?:(?!//|/\*).)*?"outDir"\s*:\s*"(?:\./)?([A-Za-z0-9_.-]+)/?"', re.M)
-_PATH_KEEPING_BUILDS = re.compile(r"(?:^|&&\s*)(?:tsc|nest build)(?:\s|$)")
+_JS_NAME = r"[A-Za-z_$][\w$]*"
+_JS_BINDING = re.compile(rf"""\b(?:const|let|var)\s+({_JS_NAME}|\{{[^{{}}]*\}})\s*=\s*require\s*\(\s*["']([^"'\n]+)["']|"""
+                         rf"""\bimport\s+([^"';]+?)\s+from\s*["']([^"'\n]+)["']""")
+_JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?({_JS_NAME})\s*=\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})\b(?=\s*[.(])")
 _IMAGES = {"python": "python", "node": "node", "eclipse-temurin": "java", "amazoncorretto": "java", "openjdk": "java"}
 _IMAGE_VERSION = re.compile(r"\d+(?:\.\d+)*(?=$|[-_+])")
 _PLAIN_VERSION = re.compile(r"\d+(?:\.\d+)*")
@@ -243,7 +248,10 @@ class _Runtime:
 
     def __init__(self, files: _Files, start: dict[str, Any]) -> None:
         self.manifests, self.sources, truncated = _walk(files.root)
-        self.commands = _commands(start)
+        self.commands = _commands(start["field"])
+        # 읽었지만 무엇을 띄우는지 모르는 시작 방식이 따로 있으면 명령이 다 모인 것이 아니다
+        self.settled = not start["errors"] and (start["field"]["status"] == "confirmed" or start["field"]["reason"] in
+                                                ("execution_condition_not_selected", "environment_assignment"))
         used = [(_command_runtime(argv, condition), proof) for argv, condition, proof in self.commands]
         at_root = {runtime for path, runtime in self.manifests.items() if "/" not in path}
         by_command = {runtime for runtime, _ in used if runtime}
@@ -371,7 +379,7 @@ def _imported(files: _Files, runtime: str | None, entries: list[str]) -> Found:
 
 
 def _without_underlying(found: Found) -> Found:
-    """프레임워크가 안에서 쓰는 것은 따로 세지 않는다(FastAPI의 Starlette, NestJS의 Express·Fastify)."""
+    """진입 파일이 함께 가져왔으면 프레임워크가 안에서 쓰는 것은 따로 세지 않는다(FastAPI의 Starlette, NestJS의 Express·Fastify)."""
     hidden = {name for top, below in (("fastapi", ("starlette",)), ("nestjs", ("express", "fastify"))) if top in found for name in below}
     return {name: proof for name, proof in found.items() if name not in hidden}
 
@@ -389,69 +397,83 @@ def _framework(files: _Files, runtime: str | None, entries: list[str]) -> dict[s
     else:
         declared = {}
     imported = _imported(files, runtime, entries)
-    if "nestjs" in declared and set(imported) <= {"nestjs", "express", "fastify"}:
-        imported = {}                                            # NestJS 앱은 `@nestjs/core`를 진입 파일 밖에서 가져오기도 한다
+    if "nestjs" in declared and "nestjs" not in imported and set(imported) & {"express", "fastify"}:
+        return _candidates({**{name: declared.get(name, []) + proof for name, proof in imported.items()}, "nestjs": declared["nestjs"]},
+                           "multiple_frameworks")                # NestJS가 안에서 쓰는 것인지, 옛 의존성이 남은 것인지 모른다
     if imported:
         return _pick({name: declared.get(name, []) + proof for name, proof in _without_underlying(imported).items()}, "multiple_frameworks")
     if declared:
-        return _pick(_without_underlying(declared), "multiple_frameworks")
+        return _pick(declared, "multiple_frameworks")
     if development:
-        return _candidates(_without_underlying(development), "dev_dependency_only")
+        return _candidates(development, "dev_dependency_only")
     return field("unknown", reason="no_framework_evidence")
 
 
 # ---- 서버 여부 ----
-def _entries(entry: dict[str, Any]) -> tuple[list[tuple[str, bool, Proof]], bool]:
-    """([(파일, 서버 프로그램이 부르는 모듈인지, 근거)], 모든 시작 명령의 진입 파일을 찾았는지). 컨테이너 경로를 확인하지 못해 후보인 것도
-    저장소에 있는 파일이다."""
-    items = [entry] if entry["status"] == "confirmed" else entry["candidates"]
-    out = []
-    for item in items:
-        value, proof = item["value"], item["evidence"]
-        module = ":" in value
-        out.append((proof[-1]["path"] if module else value, module, proof))
-    return out, entry["status"] == "confirmed" or entry["reason"] in ("container_path_unverified", "execution_condition_not_selected")
+class _Way:
+    """시작하는 방법 하나: 명령과 그 명령이 띄우는 파일."""
+
+    def __init__(self, argv: list[str], proof: Proof, entry: dict[str, Any]) -> None:
+        self.argv, self.proof = argv, list(proof)
+        self.module = entry["status"] != "unknown" and any(":" in item["value"] for item in [entry, *entry["candidates"]] if item["value"])
+        self.path = entry["value"] if entry["status"] == "confirmed" and not self.module else None    # 컨테이너 안의 파일이 이 파일인지 확인됐을 때만
+        used = entry if entry["status"] == "confirmed" else (entry["candidates"] or [entry])[0]
+        self.module_path = used["evidence"][-1]["path"] if self.module else None
+        self.lines = [item for item in used["evidence"] if item not in self.proof]
 
 
-def _built_from(files: _Files, argv: list[str]) -> tuple[str, Proof] | None:
-    """`node dist/index.js`가 가리키는 TypeScript 원본과 근거 줄. 경로를 바꾸지 않는 컴파일러(`tsc`·`nest build`)가 `tsconfig.json`의
-    `outDir`에 만든 파일이고, 원본이 하나로 정해질 때만 돌려준다."""
-    program = program_argv(argv)
-    build = _table(files.json("package.json"), "scripts").get("build")
-    config = files.text("tsconfig.json") or ""
-    folder = _OUT_DIR.search(config)
-    if (folder is None or not isinstance(build, str) or _PATH_KEEPING_BUILDS.search(build) is None
-            or len(program) < 2 or program[0].rsplit("/", 1)[-1] not in ("node", "nodejs")):
-        return None
-    match = re.search(rf"(?:^|/){re.escape(folder.group(1))}/(.+)$", program[1])
-    if match is None or ".." in match.group(1):
-        return None
-    stem = re.sub(r"\.js$", "", match.group(1))
-    found = [path for path in dict.fromkeys((f"src/{stem}.ts", f"{stem}.ts")) if (files.root / path).is_file()]
-    if len(found) != 1:
-        return None
-    return found[0], [evidence("package.json", _json_line(files.text("package.json") or "", ["scripts", "build"])),
-                      evidence("tsconfig.json", config.count("\n", 0, folder.start(1)) + 1)]
+def _python_file(files: _Files, base: str, module: str) -> str | None:
+    stem = (Path(base) / Path(*module.split("."))).as_posix()
+    return next((path for path in (f"{stem}.py", f"{stem}/__init__.py") if (files.root / path).is_file()), None)
 
 
-def _python_serve_line(text: str, web: bool) -> int | None:
-    """서버를 띄우는 호출(`app.run()`·`uvicorn.run()`·`web.run_app()`·`….serve_forever()`)의 줄. 가져오기만 한 것은 아니다.
+def _is_web(module: str) -> bool:
+    return module.split(".", 1)[0] in PY_WEB_MODULES or any(module == name or module.startswith(name + ".") for name in PY_WEB_SUBMODULES)
 
-    `app.run()`은 웹 프레임워크가 있을 때만 센다(`web`). 터미널·데스크톱 화면 앱도 같은 이름을 쓴다."""
+
+def _imports_web(text: str) -> bool:
+    return any(_is_web(module) for module, _ in _python_imports(text))
+
+
+def _python_serve_line(files: _Files, path: str) -> int | None:
+    """서버를 띄우는 호출의 줄: `uvicorn.run()`·`web.run_app()`·`….serve_forever()`, 그리고 웹 프레임워크에서 온 객체의 `run()`·`listen()`.
+
+    터미널·데스크톱 화면 앱도 `app.run()`을 쓰므로, 객체를 만든 이름이 웹 프레임워크나 그것을 가져오는 저장소 파일에서 왔는지 본다."""
     try:
-        tree = ast.parse(text)
+        tree = ast.parse(files.text(path) or "")
     except (SyntaxError, ValueError, RecursionError):
         return None
+    web: set[str] = set()
+    base = Path(path).parent.as_posix()
+    nodes = sorted((node for node in ast.walk(tree) if hasattr(node, "lineno")), key=lambda node: (node.lineno, node.col_offset))
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            web |= {alias.asname or alias.name.split(".", 1)[0] for alias in node.names if _is_web(alias.name)}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            local = _python_file(files, base, node.module)
+            for alias in node.names:
+                if _is_web(f"{node.module}.{alias.name}") or local and _imports_web(files.text(local) or ""):
+                    web.add(alias.asname or alias.name)
+    made = {function.name for function in ast.walk(tree) if isinstance(function, ast.FunctionDef)
+            and any(isinstance(item, ast.Call) and _root_name(item.func) in web for item in ast.walk(function))}      # 이 파일의 `create_app()`
     lines = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-            continue
-        owner, name = node.func.value, node.func.attr
-        owned = owner.id if isinstance(owner, ast.Name) else owner.attr if isinstance(owner, ast.Attribute) else ""
-        if (name in ("serve_forever", "run_app", "run_simple") or web and name in ("run", "listen") and owned.lower().endswith("app")
-                or (owned, name) in (("uvicorn", "run"), ("waitress", "serve"), ("socketio", "run"))):
-            lines.append(node.lineno)
+    for node in nodes:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            names = {target.id for target in node.targets if isinstance(target, ast.Name)}
+            web = web | names if _root_name(node.value.func) in web | made else web - names
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            owner, name = _root_name(node.func.value), node.func.attr
+            if (name in ("serve_forever", "run_app", "run_simple") or name in ("run", "listen") and owner in web | made
+                    or (owner, name) in (("uvicorn", "run"), ("waitress", "serve"), ("socketio", "run"))):
+                lines.append(node.lineno)
     return min(lines, default=None)
+
+
+def _root_name(node: ast.expr) -> str | None:
+    """`http.create(app).run`에서 맨 앞의 이름 `http`."""
+    while isinstance(node, (ast.Attribute, ast.Call)):
+        node = node.func if isinstance(node, ast.Call) else node.value
+    return node.id if isinstance(node, ast.Name) else None
 
 
 def _js_imports(text: str) -> list[tuple[str, int]]:
@@ -461,52 +483,139 @@ def _js_imports(text: str) -> list[tuple[str, int]]:
             if not masked[match.start()].isspace()]
 
 
-def _server_command(argv: list[str], framework: str | None) -> bool:
-    words = [word.rsplit("/", 1)[-1] for word in program_argv(argv)]
-    return any(_SERVER_COMMANDS.get(pair) == framework for pair in zip(words, words[1:]) if pair in _SERVER_COMMANDS)
+def _js_web_module(files: _Files, base: str, module: str) -> bool:
+    if module in _NODE_FRAMEWORKS or module in _HTTP_MODULES:
+        return True
+    if not module.startswith("."):
+        return False
+    stem = os.path.normpath(os.path.join(base, module))
+    if stem.startswith(".."):
+        return False
+    path = next((path for path in (stem, stem + ".js", stem + ".ts", stem + "/index.js", stem + "/index.ts") if (files.root / path).is_file()), None)
+    return path is not None and any(name in _NODE_FRAMEWORKS for name, _ in _js_imports(files.text(Path(path).as_posix()) or ""))
 
 
-def _server_line(files: _Files, runtime: str | None, path: str, *, started: bool, web: bool) -> dict[str, Any] | None:
-    """진입 파일에서 서버를 띄우는 코드의 줄. `started`는 시작 명령이 이 파일을 직접 실행하는지, `web`은 웹 프레임워크를 찾았는지다.
-
-    직접 실행하는 Python 파일은 서버를 띄우는 호출이 있어야 한다. 시작 명령을 모를 때는 D-132와 같이 웹 프레임워크를 가져오는지만 본다."""
+def _node_serve_line(files: _Files, path: str) -> int | None:
+    """`.listen(`·`createServer(`를 부르는 줄. 부르는 객체가 웹 프레임워크·`http`나 그것을 가져오는 저장소 파일에서 와야 한다."""
     text = files.text(path) or ""
-    if runtime == "python" and started:
-        line = _python_serve_line(text, web)
-        return evidence(path, line) if line else None
-    if runtime == "python":
-        line = next((line for module, line in _python_imports(text) if module.split(".", 1)[0] in PY_WEB_MODULES
-                     or any(module == name or module.startswith(name + ".") for name in PY_WEB_SUBMODULES)), None)
-        return evidence(path, line) if line else None
-    if runtime == "node":
-        code = mask_js_noncode(text)
-        http = web or any(module in _HTTP_MODULES for module, _ in _js_imports(text))      # `redis.listen()`은 웹 서버가 아니다
-        match = NODE_WEB_ENTRY_CODE.search(code) if http else None
-        return evidence(path, text.count("\n", 0, match.start()) + 1) if match else None
-    if runtime == "java":
-        return next((proof for group, artifact, proof in _java_dependencies(files) if (group, artifact) in SPRING_WEB_SERVER_COORDS), None)
+    code, base = mask_js_noncode(text), Path(path).parent.as_posix()
+    web: set[str] = set()
+    for match in _JS_BINDING.finditer(text):
+        if code[match.start()].isspace() or not _js_web_module(files, base, match.group(2) or match.group(4)):
+            continue
+        names = match.group(1) or match.group(3)
+        web |= {part.split(":")[-1].split(" as ")[-1].strip() for part in re.split(r"[{},]", names)} - {""}
+    for match in _JS_ASSIGNMENT.finditer(code):
+        inline = match.group(2) == "require" and any(_js_web_module(files, base, name)
+                                                     for name in re.findall(r"^\s*\(\s*[\"']([^\"'\n]+)", text[match.end():match.end() + 200]))
+        web = web | {match.group(1)} if match.group(2) in web or inline else web - {match.group(1)}
+    for match in NODE_WEB_ENTRY_CODE.finditer(code):
+        start = match.start()
+        while start > 0 and code[start - 1] not in ";{}=" and not (code[start - 1] == "\n" and not re.match(r"\s*\.", code[start:match.end()])):
+            start -= 1
+        head = re.match(rf"\s*(?:(?:await|return|void|new)\s+)*({_JS_NAME})", code[start:match.end()])
+        required = re.match(r"\s*require\s*\(\s*[\"']([^\"'\n]+)", text[start:match.end()])
+        if head and head.group(1) in web or required and _js_web_module(files, base, required.group(1)):
+            return text.count("\n", 0, match.start()) + 1
     return None
 
 
-def _is_server(files: _Files, runtime: _Runtime, entries: list[tuple[str, bool, Proof]], complete: bool,
-               framework: dict[str, Any], static: str | None) -> dict[str, Any]:
-    if runtime.commands and all(_server_command(argv, framework["value"]) for argv, _, _ in runtime.commands):
-        return field("confirmed", True, [item for _, _, proof in runtime.commands for item in proof])
-    proofs: Proof = []
-    shown = 0
-    for path, module, proof in entries:
-        line = None if module else _server_line(files, runtime.name, path, started=bool(runtime.commands), web=framework["status"] != "unknown")
-        if module or line:
-            shown += 1
-            proofs += [item for item in [*proof, *([line] if line else [])] if item not in proofs]
-    if shown and shown == len(entries) and complete:
-        return field("confirmed", True, proofs)
+def _server_command(argv: list[str], framework: str | None) -> bool:
+    """실행하는 프로그램 바로 뒤의 하위 명령만 본다. 스크립트에 넘긴 인자(`python job.py flask run`)는 명령이 아니다."""
+    words = program_argv(argv)
+    for runner in _RUNNERS:
+        if words[:len(runner)] == runner:
+            words = words[len(runner):]
+    if words and _PYTHON_PROGRAM.fullmatch(words[0].rsplit("/", 1)[-1]):
+        words = words[1:]
+        while words[:1] and words[0] in ("-u", "-B", "-O", "-OO", "-I", "-E"):
+            words = words[1:]
+        if words[:1] == ["-m"]:
+            words = words[1:]
+        elif not words or words[0].rsplit("/", 1)[-1] != "manage.py":
+            return False
+    if not words:
+        return False
+    program, rest = words[0].rsplit("/", 1)[-1], words[1:]
+    while program == "flask" and rest and rest[0].startswith("-"):
+        rest = rest[2:] if rest[0] in _FLASK_VALUE_OPTIONS else rest[1:]
+    return bool(rest) and framework is not None and _SERVER_COMMANDS.get((program, rest[0])) == framework
+
+
+def _guessed_server_line(files: _Files, runtime: str, path: str) -> dict[str, Any] | None:
+    """시작 명령을 모를 때 진입 파일로 짐작한 것의 근거. D-132와 같은 기준이다."""
+    text = files.text(path) or ""
+    if runtime == "python":
+        line = next((line for module, line in _python_imports(text) if _is_web(module)), None)
+        return evidence(path, line) if line else None
+    if runtime == "node":
+        match = NODE_WEB_ENTRY_CODE.search(mask_js_noncode(text))
+        return evidence(path, text.count("\n", 0, match.start()) + 1) if match else None
+    return _spring_web(files)
+
+
+def _spring_web(files: _Files) -> dict[str, Any] | None:
+    return next((proof for group, artifact, proof in _java_dependencies(files) if (group, artifact) in SPRING_WEB_SERVER_COORDS), None)
+
+
+def _serves(files: _Files, runtime: str, way: _Way, framework: str | None) -> Proof | None:
+    """이 방법으로 시작하면 서버가 뜬다는 근거 줄. 확인하지 못하면 None."""
+    if way.module:                                               # `uvicorn 모듈:객체`는 그 자체가 서버다
+        return way.proof + way.lines
+    if _server_command(way.argv, framework):
+        return way.proof
+    if way.path is None:
+        return None
+    if runtime == "java":
+        web = _spring_web(files)
+        return way.proof + way.lines + [web] if web else None
+    line = _python_serve_line(files, way.path) if runtime == "python" else _node_serve_line(files, way.path)
+    return way.proof + way.lines + [evidence(way.path, line)] if line else None
+
+
+def _compiled_source(files: _Files, argv: list[str]) -> Proof:
+    """`node dist/index.js`를 만든 TypeScript 원본으로 보이는 파일의 서버 코드 줄. 빌드가 어느 설정과 원본을 썼는지는 파일만으로
+    확정할 수 없어, 에이전트가 볼 자리로만 쓴다."""
+    program, config = program_argv(argv), files.text("tsconfig.json") or ""
+    folder = _OUT_DIR.search(config)
+    if folder is None or len(program) < 2 or program[0].rsplit("/", 1)[-1] not in ("node", "nodejs"):
+        return []
+    match = re.search(rf"(?:^|/){re.escape(folder.group(1))}/(.+)$", program[1])
+    if match is None or ".." in match.group(1):
+        return []
+    stem = re.sub(r"\.js$", "", match.group(1))
+    found = [path for path in dict.fromkeys((f"src/{stem}.ts", f"{stem}.ts")) if (files.root / path).is_file()]
+    line = _node_serve_line(files, found[0]) if len(found) == 1 else None
+    return [evidence("tsconfig.json", config.count("\n", 0, folder.start(1)) + 1), evidence(found[0], line)] if line else []
+
+
+def _is_server(files: _Files, runtime: _Runtime, ways: list[_Way], guessed: str | None, framework: dict[str, Any],
+               static: str | None) -> dict[str, Any]:
+    """시작하는 방법이 모두 서버를 띄울 때만 확정한다."""
+    name = runtime.name or ""
+    if ways:
+        shown = [_serves(files, name, way, framework["value"]) for way in ways]
+        proofs = [item for proof in shown for item in proof or []]
+        if runtime.settled and None not in shown:
+            return field("confirmed", True, _unique(proofs))
+    else:
+        line = _guessed_server_line(files, name, guessed) if guessed else None
+        if line:
+            return field("confirmed", True, [line])
+        proofs = []
+    compiled = [item for way in ways if (lines := _compiled_source(files, way.argv)) for item in way.proof + lines] if name == "node" else []
+    if compiled and not proofs:
+        return _candidates({True: _unique(compiled)}, "compiled_entry_unverified")
     hints = proofs or [item for c in ([framework] if framework["status"] == "confirmed" else framework["candidates"]) for item in c["evidence"]]
     if hints:
-        return _candidates({True: hints}, "server_code_unverified")
+        return _candidates({True: _unique(hints)}, "server_code_unverified")
     if static:
         return _candidates({False: [evidence(static, 1)]}, "static_site")
     return field("unknown", reason="no_server_evidence")
+
+
+def _unique(proofs: Proof) -> Proof:
+    return [item for index, item in enumerate(proofs) if item not in proofs[:index]]
 
 
 # ---- 버전 ----
@@ -608,7 +717,7 @@ def _allows(declared: str, version: str) -> bool | None:
         size = min(len(wanted), len(actual))
         same = wanted[:size] == actual[:size]
         if sign == "":
-            answers.append(same)
+            answers.append(None if same and len(actual) < len(wanted) else same)
         elif sign in ("=", "=="):
             answers.append(None if same and len(actual) != len(wanted) else same)
         elif sign in ("^", "~", "~="):                            # 뒤 자리는 더 커도 되고, 앞자리는 같아야 한다
@@ -648,9 +757,9 @@ def _version_field(files: _Files, runtime: str) -> dict[str, Any]:
     image = _image_version(files, runtime)
     if not declared and not odd:
         return _candidates(image, "docker_base_image") if image else field("unknown", reason="not_declared")
-    declared = _settled(declared)
-    if any(_runs_on(runtime, value, tag) is False for value in declared for tag in image):
+    if any(_runs_on(runtime, value, tag) is False for value in declared for tag in image):       # 합치기 전의 선언과 하나씩 대조한다
         return _candidates({**image, **declared}, "conflicting_evidence")
+    declared = _settled(declared)
     if odd:
         return _candidates(declared, "unsupported_version_format") if declared else field("unknown", reason="unsupported_version_format")
     return _pick(declared, "conflicting_evidence")
@@ -667,10 +776,9 @@ def analyze_stack(project_root: str | Path) -> dict[str, Any]:
         return {"run_status": "failure", "fields": {}, "errors": [{"code": "invalid_root", "path": None}]}
     root = root.resolve()
     start = analyze_start_command(root)
-    entry_port = analyze_entry_port(root, start["field"])
-    errors = start["errors"] + [e for e in entry_port["errors"] if e not in start["errors"]]
+    errors = list(start["errors"])
     files = _Files(root, errors)
-    runtime = _Runtime(files, start["field"])
+    runtime = _Runtime(files, start)
 
     if runtime.name not in _SUPPORTED:
         names = [name for name in runtime.names if name in _SUPPORTED]
@@ -680,22 +788,21 @@ def analyze_stack(project_root: str | Path) -> dict[str, Any]:
             fields["language"] = _language(files, runtime)
         return {"run_status": "partial_failure" if errors else "success", "fields": fields, "errors": errors}
 
-    entries, complete = _entries(entry_port["fields"]["entry"])
-    static = None
-    built = [_built_from(files, argv) for argv, _, _ in runtime.commands] if runtime.name == "node" and not entries else []
-    if built and None not in built:
-        entries = [(source, False, [*proof, *lines]) for (source, lines), (_, _, proof) in zip(built, runtime.commands)]
-        complete = True
-    if not entries:
-        profile = analyze_rules(root, read_pep621=True)          # 시작 명령을 모를 때만 흔한 진입 파일 이름으로 찾는다
-        if profile.kind == "web_app" and profile.runtime == runtime.name:
-            kind = [evidence(profile.entry, 1)] if runtime.name == "java" else []
-            entries, complete = [(profile.entry, False, kind)], not runtime.commands
-        elif profile.kind == "static_site":
-            static = profile.entry if profile.entry != "unknown" else None
-    framework = _framework(files, runtime.name, [path for path, _, _ in entries])
+    ways: list[_Way] = []
+    for argv, condition, proof in runtime.commands:              # 방법마다 따로 묻는다. 합친 결과에는 진입점을 못 찾은 명령이 드러나지 않는다
+        result = analyze_entry_port(root, field("confirmed", {"argv": argv, "condition": condition}, proof))
+        errors += [item for item in result["errors"] if item not in errors]
+        ways.append(_Way(argv, proof, result["fields"]["entry"]))
+    guessed = static = None
+    profile = analyze_rules(root, read_pep621=True)              # 시작 명령을 모를 때만 흔한 진입 파일 이름으로 찾는다
+    if not ways and profile.kind == "web_app" and profile.runtime == runtime.name:
+        guessed = profile.entry
+    elif profile.kind == "static_site" and profile.entry != "unknown":
+        static = profile.entry
+    sources = [path for way in ways for path in (way.path or way.module_path,) if path] or ([guessed] if guessed else [])
+    framework = _framework(files, runtime.name, sources)
     fields = {
-        "is_server": _is_server(files, runtime, entries, complete, framework, static),
+        "is_server": _is_server(files, runtime, ways, guessed, framework, static),
         "language": _language(files, runtime),
         "version": _version_field(files, runtime.name),
         "framework": framework,
