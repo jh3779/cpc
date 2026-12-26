@@ -218,7 +218,8 @@ def test_extend_is_refused_once_a_person_approved_the_delete(seeded, decision, s
                   policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
         tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision=decision,
-                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord")
+                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord",
+                  targets=json.dumps([{"resource_no": number}]))
     assert _presser(seeded).press(button, APPROVER, _click()).status == status
 
 
@@ -282,9 +283,11 @@ APPROVERS, TEAM = Destination("133456789012345678"), Destination("14345678901234
 EXPIRES = NOW - timedelta(hours=1)      # 만료 당일. 알림은 NOW에 전달된다
 
 
-def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, link_version=0, sent_at=NOW):
+def _expiring(database, *, sent=True, destination=APPROVERS, response_gen=0, link_version=1, sent_at=NOW):
     number = _resource(database)
     with database.transaction() as tx:
+        tx.execute("UPDATE users SET link_version = 1 WHERE github_id = 1")
+        tx.insert("account_links", discord_user_id=APPROVER, github_id=1, verified_at=NOW.isoformat())
         tx.execute("UPDATE resources SET responsible_github_id = 1, expires_at = ? WHERE resource_no = ?",
                    (EXPIRES.isoformat(), number))
     notice = ExpiryNotice("due-1", resource_ref(number), "expiry_day", EXPIRES.date(), 1, "만료", "https://example.com")
@@ -314,6 +317,7 @@ def test_the_deadline_is_the_later_of_expiry_plus_72h_and_delivery_plus_48h(seed
 
 @pytest.mark.parametrize("options", [
     {"sent": False}, {"destination": TEAM}, {"response_gen": None}, {"link_version": None},
+    {"link_version": 0},
     {"destination": Destination("133456789012345678", APPROVER, is_dm=True)},
 ])
 def test_without_a_delivered_approver_channel_notice_there_is_no_basis(seeded, options):
@@ -396,7 +400,8 @@ def test_an_approved_delete_leaves_no_unattended_basis(seeded):
                   policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
         tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
-                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord")
+                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord",
+                  targets=json.dumps([{"resource_no": number}]))
     assert _basis(seeded, number) is None
 
 
@@ -404,7 +409,26 @@ def test_a_relinked_owner_needs_a_new_notice(seeded):
     number, _ = _expiring(seeded)
     assert _basis(seeded, number) is not None
     with seeded.transaction() as tx:
-        tx.execute("UPDATE users SET link_version = 1 WHERE github_id = 1")
+        tx.execute("UPDATE users SET link_version = 2 WHERE github_id = 1")
+    assert _basis(seeded, number) is None
+
+
+@pytest.mark.parametrize("change", [
+    "DELETE FROM account_links WHERE github_id = 1",
+    "UPDATE account_links SET verified_at = NULL WHERE github_id = 1",
+])
+def test_an_owner_without_a_verified_link_leaves_no_basis(seeded, change):
+    number, _ = _expiring(seeded)
+    with seeded.transaction() as tx:
+        tx.execute(change)
+    assert _basis(seeded, number) is None
+
+
+def test_an_owner_who_never_linked_leaves_no_basis(seeded):
+    number, _ = _expiring(seeded, link_version=0)
+    with seeded.transaction() as tx:
+        tx.execute("DELETE FROM account_links WHERE github_id = 1")
+        tx.execute("UPDATE users SET link_version = 0 WHERE github_id = 1")     # 알림과 담당이 0으로 같다
     assert _basis(seeded, number) is None
 
 
@@ -419,13 +443,17 @@ def test_an_unattended_permit_is_not_a_persons_approval(seeded):
     assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
 
 
-@pytest.mark.parametrize("targets,approved", [
-    (lambda number: json.dumps([{"resource_no": number}]), True),
-    (lambda number: json.dumps([{"resource_no": number + 1}]), False),      # 같은 요청의 다른 자원만 승인
-    (lambda number: "[]", True),                                            # 읽을 수 없으면 삭제를 막는 쪽
-    (lambda number: json.dumps({"r1": 1}), True),
+@pytest.mark.parametrize("targets,status", [
+    (lambda number: json.dumps([{"resource_no": number}]), "delete_approved"),
+    (lambda number: json.dumps([{"resource_no": number + 1}]), "applied"),      # 같은 요청의 다른 자원만 승인
+    (lambda number: json.dumps([{"resource_no": number + 1}, {"child_request_id": "r1"}]), "approval_unknown"),
+    (lambda number: json.dumps([{"resource_no": str(number)}]), "approval_unknown"),
+    (lambda number: json.dumps({"r1": 1}), "approval_unknown"),
+    (lambda number: "[]", "approval_unknown"),
+    (lambda number: "not json", "approval_unknown"),
+    (lambda number: None, "approval_unknown"),
 ])
-def test_only_the_approved_targets_count_as_approved(seeded, targets, approved):
+def test_only_the_approved_targets_count_as_approved(seeded, targets, status):
     number, notice = _expiring(seeded)
     button = _presser(seeded).issue_button(notice.notice_id, "keep", expires=NOW + timedelta(days=1))
     with seeded.transaction() as tx:
@@ -434,8 +462,9 @@ def test_only_the_approved_targets_count_as_approved(seeded, targets, approved):
         tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
         tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision="approve",
                   decider_github_id=1, decided_at=NOW.isoformat(), source="discord", targets=targets(number))
-    assert (_basis(seeded, number) is None) is approved
-    assert _presser(seeded).press(button, APPROVER, _click()).status == ("delete_approved" if approved else "applied")
+    assert (_basis(seeded, number) is not None) is (status == "applied")       # 확인하지 못하면 무응답 삭제도 보류
+    assert _presser(seeded).press(button, APPROVER, _click()).status == status
+    assert _state(seeded, number)[1] == (1 if status == "applied" else 0)
 
 
 @pytest.mark.parametrize("intent_log,status,changed", [(None, "late", True), ("run-1:q1", "already_deleting", False)])

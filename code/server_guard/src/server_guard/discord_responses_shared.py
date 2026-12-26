@@ -5,7 +5,7 @@
   실행 확정·삭제 시작·예약·복구는 삭제 실행을 옮길 때 한다.
 - 무응답의 근거는 승인자 채널에 전달된 만료 당일 알림(`expiry_day`)이다. 그 알림의 `day`는 보낸 날이 아니라
   자원의 만료일이다(담당이 바뀌어 다시 보낸 안내도 같다). 보낼 때 담당의 `users.link_version`을 함께 적어야 하고,
-  담당이 Discord 계정을 다시 연결해 버전이 달라지면 근거로 쓰지 않는다(6-1절).
+  담당의 Discord 연결이 바뀌어 버전이 달라졌거나 확인을 마친 연결이 없으면 근거로 쓰지 않는다(4절·6-1절).
 - 버튼은 알림에 묶는다(`bot_buttons.alert_id`). 누를 수 있는지는 누를 때 확인한다(5-2절) — 그 자원의 팀원이어야 하고,
   연장·유지는 승인자만이다. 선택은 `extend:<1~30>`·`keep`·`stop`으로 적는다.
 - 실행 확정·삭제 시작·예약은 허가 표의 저장소 위에서 따로 만든다. 여기서는 허가 표를 읽기만 한다.
@@ -42,16 +42,22 @@ def resource_number(reference: str) -> int | None:
     return int(match[1]) if match else None
 
 
-def _in_targets(targets: str | None, number: int) -> bool:
-    """승인 회차의 대상(`decisions.targets`)에 이 자원이 있는가. 요청 자원의 일부만 승인할 수 있다.
+def _approval_of(targets: str | None, number: int) -> str | None:
+    """승인 회차의 대상(`decisions.targets`)에 이 자원이 있으면 "approved", 없으면 None, 알 수 없으면 "unknown".
 
-    `[{"resource_no": 1, ...}]`로 읽는다. 비었거나 읽을 수 없으면 승인된 것으로 본다 — 무응답 삭제를 막는 쪽이다.
+    요청 자원의 일부만 승인할 수 있다. `[{"resource_no": 1, ...}]`로 읽고, 비었거나 한 항목이라도 읽을 수 없으면
+    없다고 단정하지 않는다.
     """
     try:
-        numbers = [item["resource_no"] for item in json.loads(targets)]
-    except (TypeError, ValueError, KeyError):
-        return True
-    return not numbers or number in numbers
+        items = json.loads(targets)
+    except (TypeError, ValueError):
+        return "unknown"
+    numbers = [item.get("resource_no") if isinstance(item, dict) else None for item in items] \
+        if isinstance(items, list) else []
+    numbers = [value if type(value) is int else None for value in numbers]
+    if number in numbers:
+        return "approved"
+    return "unknown" if not numbers or None in numbers else None
 
 
 class UnattendedBasis(NamedTuple):
@@ -174,8 +180,10 @@ class SharedResponseStore:
             if choice == "stop":
                 record(applied=True, blocks=True)
                 return ResponseResult("applied", reference, generation)
-            if self._delete_approved(tx, number, now):
-                return ResponseResult("delete_approved", reference, generation)
+            approval = self._delete_approval(tx, number, now)
+            if approval is not None:
+                return ResponseResult("delete_approved" if approval == "approved" else "approval_unknown",
+                                      reference, generation)
             expires = None
             if choice != "keep":
                 current = datetime.fromisoformat(row["expires_at"]) if row["expires_at"] else now
@@ -211,7 +219,11 @@ class SharedResponseStore:
         if tx.all("SELECT response_id FROM responses WHERE resource_no = ? AND responsibility_seq = ? "
                   "AND blocks_auto_delete = 1", (number, creator_seq)):
             return None
-        if self._delete_approved(tx, number, now):    # 사람이 승인한 삭제는 무응답이 아니다
+        if self._delete_approval(tx, number, now) is not None:    # 사람이 승인한 삭제는 무응답이 아니다. 모르면 보류한다
+            return None
+        # 확인을 마친 Discord 연결이 없는 담당에게는 안내가 닿았다고 보지 않는다(봇 설계 4절)
+        if not tx.all("SELECT discord_user_id FROM account_links WHERE github_id = ? AND verified_at IS NOT NULL",
+                      (row["responsible_github_id"],)):
             return None
         expired_at = datetime.fromisoformat(row["expires_at"])
         expiry_day = expired_at.astimezone(now.tzinfo).date()
@@ -267,11 +279,11 @@ class SharedResponseStore:
         )
 
     @staticmethod
-    def _delete_approved(tx, number: int, now: datetime) -> bool:
-        """사람이 이 자원의 삭제를 승인했는가. 승인했으면 연장·유지를 받지 않는다.
+    def _delete_approval(tx, number: int, now: datetime) -> str | None:
+        """사람이 이 자원의 삭제를 승인했으면 "approved", 아니면 None, 승인 기록을 읽을 수 없으면 "unknown".
 
         진행 중인 삭제 요청의 마지막 회차가 이 자원을 승인했거나, 실행 확정 전의 살아 있는 게이트 통과 허가가 있으면
-        참이다. 만료 무응답 허가는 사람의 승인이 아니라서 세지 않는다.
+        승인이다. 만료 무응답 허가는 사람의 승인이 아니라서 세지 않는다.
         """
         request = tx.one(
             "SELECT d.decision, d.targets FROM cleanup_request_resources rr "
@@ -279,12 +291,17 @@ class SharedResponseStore:
             "JOIN decisions d ON d.request_id = r.request_id "
             "WHERE rr.active_resource_no = ? AND r.action = 'delete' AND r.state <> 'closed' "
             "AND d.round = (SELECT MAX(round) FROM decisions WHERE request_id = r.request_id)", (number,))
-        if request is not None and request["decision"] == "approve" and _in_targets(request["targets"], number):
-            return True
+        requested = None
+        if request is not None and request["decision"] == "approve":
+            requested = _approval_of(request["targets"], number)
+        if requested == "approved":
+            return requested
         issued = tx.all("SELECT p.expires_at FROM permit_resources pr JOIN permits p ON p.permit_id = pr.permit_id "
                         "WHERE pr.resource_no = ? AND p.state = ? AND p.action = 'delete' AND p.kind = ?",
                         (number, PermitState.ISSUED, PermitKind.GATE_PASS))
-        return any(p["expires_at"] is None or datetime.fromisoformat(p["expires_at"]) > now for p in issued)
+        if any(p["expires_at"] is None or datetime.fromisoformat(p["expires_at"]) > now for p in issued):
+            return "approved"
+        return requested
 
     def report_delivery(self, report_id: str, notice_id: str, channel_id: str, message_id: str) -> str:
         """봇의 보고를 보관한다. 이 기록 자체는 전달 증거가 아니다."""
