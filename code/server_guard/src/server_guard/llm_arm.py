@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -119,9 +120,10 @@ class _Rejected(SystemExit):
 class _Billed(Exception):
     """응답은 받았는데(과금됨) 그 뒤 해석에서 실패 — 상한에서 돌려주지 않는다. 받은 응답의 사용량·실제 모델을 함께 들고 가 오류 기록에도 남긴다."""
 
-    def __init__(self, orig: BaseException, usage: Any = None, model_actual: Any = None) -> None:
+    def __init__(self, orig: BaseException, data: Any) -> None:
         super().__init__(orig)
-        self.usage, self.model_actual = (usage if isinstance(usage, dict) else {}), model_actual
+        usage, self.model_actual = (data.get("usage"), data.get("model")) if isinstance(data, dict) else (None, None)
+        self.usage = usage if isinstance(usage, dict) else {}
 
 
 def _append_line(f: Any, entry: dict[str, Any]) -> None:
@@ -253,6 +255,21 @@ class Chat:
         if self.budget is not None:
             self.budget.record(usage)
 
+    def _settle(self, cid: str, sha: str, billed: bool | None, err: BaseException, exc: BaseException) -> None:
+        """실패한 요청의 감사 줄을 먼저 쓰고 예산을 기록한다. 한쪽이 실패해도 다른 쪽을 시도하고, 사용자의 중단은 예산 오류로 가리지 않는다."""
+        usage = exc.usage or None if isinstance(exc, _Billed) else None
+        try:
+            self._finish_error(cid, sha, billed, err, exc)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._spend(usage)
+            raise
+        try:
+            self._spend(usage)
+        except Exception:
+            if isinstance(err, (Exception, SystemExit)):
+                raise
+
     def json_call(self, prompt: str) -> dict[str, Any]:
         sha = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         for attempt in range(4):                                 # 재시도도 요청마다 새로 예약하고 상한을 확인한다
@@ -262,10 +279,7 @@ class Chat:
             try:
                 out, usage = self._call(prompt, cid)
             except _Uncertain as exc:
-                try:
-                    self._finish_error(cid, sha, None, exc, exc)
-                finally:
-                    self._spend(None)
+                self._settle(cid, sha, None, exc, exc)
                 if exc.code in _RETRY_CODES and attempt < 3:
                     time.sleep(2 ** attempt)
                     continue
@@ -273,10 +287,7 @@ class Chat:
             except BaseException as exc:
                 billed: bool | None = True if isinstance(exc, _Billed) else False if isinstance(exc, _Rejected) else None
                 err = exc.args[0] if billed else exc
-                try:                                             # 예산 기록이 실패해도 과금된 요청의 감사 줄은 남게 감사 기록을 먼저 쓴다
-                    self._finish_error(cid, sha, billed, err, exc)
-                finally:
-                    self._spend(exc.usage or None if isinstance(exc, _Billed) else None)
+                self._settle(cid, sha, billed, err, exc)
                 if billed:
                     raise err from None
                 raise
@@ -294,6 +305,7 @@ class Chat:
             payload["max_completion_tokens"] = self.max_output_tokens
         req = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json"})
+        data = None
         try:
             with _open(req, timeout=60) as r:
                 data = json.load(r)
@@ -301,6 +313,10 @@ class Chat:
             if 400 <= e.code < 500 and e.code not in (408, 429):        # 확실한 거절(4xx, 408·429 제외)만 예약을 돌려준다
                 raise _Rejected(f"API 오류 {e.code}: {e.read()[:200]!r}")
             raise _Uncertain(e.code, repr(e.read()[:200]))               # 그 밖(408·429·5xx·3xx 등)은 처리 여부를 알 수 없다 — 다시 시도는 _RETRY_CODES만
+        except BaseException as e:
+            if data is None:
+                raise
+            raise _Billed(e, data) from None                     # 본문은 다 읽었는데 연결을 닫다가 멈췄다
         try:                                                     # 응답은 받았다(과금) — 여기서부터는 해석·기록 실패나 사용자의 중단에도 받은 사용량을 들고 가고 상한에서 돌려주지 않는다
             content = data["choices"][0]["message"]["content"]
             out = json.loads(content)
@@ -311,7 +327,7 @@ class Chat:
             self.record.append(entry)
             _append_audit(self.audit_path, {"status": "ok", "call_id": cid, **entry})
         except BaseException as e:
-            raise _Billed(e, data.get("usage") if isinstance(data, dict) else None, data.get("model") if isinstance(data, dict) else None) from None
+            raise _Billed(e, data) from None
         return out, data.get("usage")
 
 
