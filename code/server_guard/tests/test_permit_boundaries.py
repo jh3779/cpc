@@ -8,6 +8,7 @@ import pytest
 
 from permit_helpers import rollback_permit
 from server_guard.executor import rollback_targets_match
+from server_guard.permit import PermitKind
 from server_guard.port import NotFound
 
 
@@ -102,9 +103,32 @@ def test_rollback_checks_the_last_resource_before_accepting_the_set(fault):
             return SimpleNamespace(id="a" if fault == "identity" else rid, tags=tags)
 
     permit = rollback_permit()
+    assert rollback_targets_match(Cloud(), permit, "plan-1", ("a", "b")) is (fault == "ok")   # 고장 난 자원이 마지막이어야 첫 자원만 보는 코드가 걸린다
     assert rollback_targets_match(Cloud(), permit, "plan-1", ("b", "a")) is (fault == "ok")
     assert not rollback_targets_match(Cloud(), permit, "other", ("a", "b"))
     assert not rollback_targets_match(Cloud(), permit, "plan-1", ("a", "a", "b"))
+
+
+class _OwnedByPlan:
+    """어떤 자원을 물어도 계획 `plan-1`의 것이라고 답한다. 거절이 나오면 허가 쪽 조건 때문이다."""
+
+    def get(self, rid):
+        return SimpleNamespace(id=rid, tags={"provision-id": "plan-1"})
+
+
+def _accepted(permit):
+    return rollback_targets_match(_OwnedByPlan(), permit, "plan-1", ("a", "b"))
+
+
+@pytest.mark.parametrize("over", [
+    {"kind": next(k for k in PermitKind if k is not PermitKind.ROLLBACK_REVIEW)}, {"action": "stop"},
+    {"bound": {"plan_id": "plan-2", "selected_resource_ids": ["a", "b"]}},
+], ids=["kind", "action", "bound_plan"])
+def test_rollback_refuses_a_permit_issued_for_something_else(over):
+    permit = rollback_permit()
+    assert _accepted(permit)
+    fields = {name: getattr(permit, name) for name in ("kind", "action", "resource_ids", "bound")}
+    assert not _accepted(SimpleNamespace(**{**fields, **over}))      # `Permit`이 만들 때 막는 조합도 이 함수가 따로 거절해야 한다
 
 
 @pytest.mark.skipif(not SHARED.is_file(), reason="#476 공용 선점 모듈이 있는 조합에서만 위임을 검증한다")

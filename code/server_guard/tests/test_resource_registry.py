@@ -44,6 +44,16 @@ def test_a_new_resource_takes_its_owner_from_the_plan(seeded):
     assert row["expires_at"] == "2027-01-09T00:00:00+00:00"
 
 
+def test_a_kept_resource_is_told_apart_from_one_with_no_known_expiry(seeded):
+    _register(seeded, kept_at=NOW)
+    _register(seeded, resource_id="unknown")
+    assert [(r["expires_at"], r["kept_at"]) for r in _rows(seeded)] == [(None, "2027-01-08T00:00:00+00:00"), (None, None)]
+    with pytest.raises(Exception) as refused:            # 유지와 만료 시각이 함께 있을 수 없다(DDL 조건)
+        with seeded.transaction() as tx:
+            tx.execute("UPDATE resources SET expires_at = ? WHERE kept_at IS NOT NULL", ("2027-02-01T00:00:00+00:00",))
+    assert type(refused.value).__name__ in ("IntegrityError", "OperationalError")
+
+
 def test_registering_again_returns_the_same_number_and_changes_nothing(seeded):
     number = _register(seeded, plan_id="p1", expires_at=NOW)
     before = _rows(seeded)
@@ -80,6 +90,7 @@ def test_an_owner_who_took_over_is_kept(seeded):
 @pytest.mark.parametrize("bad", [
     {"plan_id": "none"}, {"plan_id": "elsewhere"}, {"location": ""}, {"resource_id": " hello"}, {"resource_type": None},
     {"now": datetime(2027, 1, 8)}, {"expires_at": datetime(2027, 1, 8)},
+    {"kept_at": datetime(2027, 1, 8)}, {"kept_at": NOW, "expires_at": NOW},
 ])
 def test_what_cannot_be_trusted_is_refused_and_leaves_nothing(seeded, bad):
     with pytest.raises(ValueError):
