@@ -447,6 +447,7 @@ CREATE TABLE permits (
   expires_at TEXT,
   bound TEXT,
   retry_mark INTEGER,
+  intent_log TEXT,
   decision_id TEXT,
   expiry_alert_id TEXT,
   expiry_response_gen INTEGER,

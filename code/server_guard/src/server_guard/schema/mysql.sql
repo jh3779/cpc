@@ -445,6 +445,7 @@ CREATE TABLE permits (
   expires_at VARCHAR(40),
   bound MEDIUMTEXT,
   retry_mark BIGINT,
+  intent_log VARCHAR(191),
   decision_id VARCHAR(191),
   expiry_alert_id VARCHAR(191),
   expiry_response_gen BIGINT,
