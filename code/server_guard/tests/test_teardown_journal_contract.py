@@ -619,6 +619,102 @@ def test_writing_waits_when_the_ledger_cannot_be_read(tmp_path):
     assert not deploy.teardown_status(plan)["ledger_pending"] and len(_unconfirmed(deploy, first)) == 1
 
 
+# ---- 이미 쓴 닫는 기록을 다시 읽는 순간에만 근거 조회가 실패한 경우: 읽지 못한 것과 근거가 없는 것을 가른다 ----
+def _basis_unreadable(read):
+    """뒤 시도(d…)의 결과를 읽는 호출만 실패시킨다. 앞 시도의 닫는 기록을 읽는 호출은 그대로 둔다."""
+    from server_guard.audit import FileAuditLog
+    original = getattr(FileAuditLog, read)
+
+    def failing(self, *args, **kw):
+        if "teardown/" + "d" * 32 in (*args, kw.get("request_id")):
+            raise OSError("test-only audit outage")
+        return original(self, *args, **kw)
+
+    return patch.object(FileAuditLog, read, failing)
+
+
+def _waiting(deploy, tmp_path, plan, first):
+    status = deploy.teardown_status(plan)
+    assert (status["status"], status["ledger_pending"], status["ledger_warning"]) == ("done", True, "audit_pending"), status
+    item, = _journal(tmp_path, plan)
+    assert (item["id"], item["outcome"], item["confirmed_by"], item["audit_due"]) == (first, "unconfirmed", "d" * 32, True)
+    assert len(_unconfirmed(deploy, first)) == 1, "the closing record is neither removed nor repeated"
+
+
+@pytest.mark.parametrize("read", ["has_event", "for_request"])
+def test_a_read_failure_while_rereading_the_closing_record_is_checked_again_without_a_restart(tmp_path, read):
+    """닫는 기록과 그 근거가 원장에 모두 있다. 다시 켤 때 근거를 한 번 못 읽었다고 사람의 대조로 넘기지 않는다."""
+    world, plan, first = _closing_case(tmp_path, "same_plan_clean", closing_row=True)
+    with patch.object(world.fake, "delete", side_effect=AssertionError) as delete:
+        with _basis_unreadable(read):
+            fresh = World(tmp_path, fake=world.fake)
+            deploy = fresh.backend.deploy
+            _waiting(deploy, tmp_path, plan, first)
+            deploy.replay_teardown_records()                # 못 읽는 동안에는 몇 번을 다시 봐도 그대로 기다린다
+            _waiting(deploy, tmp_path, plan, first)
+        deploy.replay_teardown_records()                    # 원장이 다시 읽힌다 — 다시 켜지도, 다시 지우지도 않는다
+        assert not deploy.teardown_status(plan)["ledger_pending"] and _journal(tmp_path, plan) == []
+        assert len(_unconfirmed(deploy, first)) == 1
+        assert not delete.called
+
+
+def test_the_retry_after_a_read_failure_is_scheduled_by_the_server_itself(tmp_path):
+    """사람이 재생을 부르지 않아도 예약된 재시도가 근거를 다시 읽어 닫는다."""
+    world, plan, first = _closing_case(tmp_path, "same_plan_clean", closing_row=True)
+    with _basis_unreadable("has_event"):
+        fresh = World(tmp_path, fake=world.fake)
+        _waiting(fresh.backend.deploy, tmp_path, plan, first)
+    fresh.timers.fire()
+    assert not fresh.backend.deploy.teardown_status(plan)["ledger_pending"]
+    assert len(_unconfirmed(fresh.backend.deploy, first)) == 1
+
+
+def test_a_restart_during_the_read_failure_keeps_waiting(tmp_path):
+    world, plan, first = _closing_case(tmp_path, "same_plan_clean", closing_row=True)
+    with _basis_unreadable("has_event"):
+        for _ in range(2):
+            fresh = World(tmp_path, fake=world.fake)
+            _waiting(fresh.backend.deploy, tmp_path, plan, first)
+    again = World(tmp_path, fake=world.fake)
+    assert not again.backend.deploy.teardown_status(plan)["ledger_pending"]
+    assert len(_unconfirmed(again.backend.deploy, first)) == 1
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["replay", "restart"])
+@pytest.mark.parametrize("basis", ["other_plan", "left_over", "failed", "done_with_leftovers", "two_results", "missing"])
+def test_a_read_failure_does_not_turn_a_bad_basis_into_a_good_one_or_an_endless_wait(tmp_path, basis, restart):
+    """못 읽는 동안에는 기다리고, 다시 읽혔을 때 근거가 못 되거나 없으면 대조 대상으로 남긴다.
+
+    닫는 기록이 이미 원장에 있는데 그것이 가리키는 결과가 없으면(`missing`) 기다려도 오지 않는다 — 「기록 대기」로 두지 않는다."""
+    world, plan, first = _closing_case(tmp_path, basis, closing_row=True)
+    with patch.object(world.fake, "delete", side_effect=AssertionError) as delete:
+        with _basis_unreadable("has_event"):
+            fresh = World(tmp_path, fake=world.fake)
+            _waiting(fresh.backend.deploy, tmp_path, plan, first)
+        for _ in range(2):
+            if restart:
+                fresh = World(tmp_path, fake=world.fake)
+            deploy = fresh.backend.deploy
+            deploy.replay_teardown_records()
+            status = deploy.teardown_status(plan)
+            assert (status["status"], status["ledger_pending"], status["ledger_warning"]) == ("done", True, "reconcile_required"), status
+            item, = _journal(tmp_path, plan)
+            assert item["id"] == first and item["outcome"] is None and "confirmed_by" not in item and item["audit_due"] is False
+            assert len(_unconfirmed(deploy, first)) == 1, "no closing record may be added"
+        assert not delete.called
+
+
+def test_a_corrupt_read_of_the_basis_is_not_taken_as_no_basis(tmp_path):
+    from server_guard.audit import AuditLogCorrupt, FileAuditLog
+
+    world, plan, first = _closing_case(tmp_path, "same_plan_clean", closing_row=True)
+    with patch.object(FileAuditLog, "has_event", side_effect=AuditLogCorrupt("test-only")):
+        fresh = World(tmp_path, fake=world.fake)
+        _waiting(fresh.backend.deploy, tmp_path, plan, first)
+    fresh.backend.deploy.replay_teardown_records()
+    assert not fresh.backend.deploy.teardown_status(plan)["ledger_pending"]
+
+
 def test_an_attempt_left_for_reconciliation_is_not_raised_again_by_a_later_replay(tmp_path):
     """대조 대상으로 남긴 항목을 기록 재생이 다시 「결과 미확인」으로 올리면 재생 때마다 표시가 바뀌고 상태 파일을 다시 쓴다."""
     world, plan, first = _closing_case(tmp_path, "other_plan", closing_row=False)
