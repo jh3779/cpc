@@ -43,9 +43,9 @@ class _ComputeMixin:
                         kw["NextToken"] = token
                     r = self.rbin.list_rules(**kw)
                     for rule in r.get("Rules", []):
-                        per = rule.get("RetentionPeriod", {})
+                        per = rule["RetentionPeriod"] if isinstance(rule.get("RetentionPeriod"), dict) else {}
                         entry: dict[str, Any] = {"resource_type": rt, "retention_days": per.get("RetentionPeriodValue"),
-                                                 "unit": per.get("RetentionPeriodUnit", "DAYS")}
+                                                 "unit": per.get("RetentionPeriodUnit", None if rt == "EBS_VOLUME" else "DAYS")}
                         if rt == "EBS_VOLUME":
                             entry.update(self._volume_rule_scope(rule.get("Identifier")))
                         out.append(entry)
