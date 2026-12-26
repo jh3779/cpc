@@ -19,6 +19,8 @@ from typing import Any, Callable
 from .audit import AuditLog
 from .designer import DesignResult, design_to_plan
 from .gate import Approval, Ledger
+from .provision_plan import DEFAULT_TTL_DAYS
+from .pricing import Estimate, estimate as estimate_cost, request_text as cost_request_text
 from .provision import (CreateIntentLog, FileIntentLog, IntentLogCorrupt, ProvisionPlan, ProvisionPolicy, ProvisionResult, ResumeResult, confirm_not_created, execute_provision, format_provision_request,
                         plan_digest, resume_provision)
 
@@ -35,6 +37,7 @@ class Deployment:
     request_text: str
     issued_at: datetime
     expires_at: datetime
+    estimate: Estimate | None = None            # 예상 비용(지문에 들어가지 않는다 — 요청문·응답에만 싣는다). 리전을 모르거나 계산할 수 없으면 None
 
 
 @dataclass(frozen=True)
@@ -49,7 +52,7 @@ class PrepareResult:
 
 
 def prepare_deployment(profile: Any, design: Any, *, now: datetime, owner: str, purpose: str, audit: AuditLog | None = None,
-                       request_ttl: timedelta = timedelta(hours=1), run_id: str | None = None, plan_prefix: str = "") -> PrepareResult:
+                       request_ttl: timedelta = timedelta(hours=1), run_id: str | None = None, plan_prefix: str = "", region: str | None = None) -> PrepareResult:
     """설계서를 검사·변환하고 승인 요청문을 만든다. 거부되면 계획은 없고 사유 코드만 돌려준다(거부도 감사 기록에 남긴다).
     **배포마다 고유한 `run_id`**(기본: 무작위 12자리)를 계획 ID·`provision-id` 태그에 넣는다 — 같은 프로젝트를 같은 분에 동시에 배포해도 서로의 자원을 응답 유실 복구 결과로 오인하지 않게 한다.
     시험에서 값을 고정하려면 `run_id`를 직접 넘긴다."""
@@ -82,8 +85,21 @@ def prepare_deployment(profile: Any, design: Any, *, now: datetime, owner: str, 
         return PrepareResult(code, None, res.reasons if code == res.code else (code,))
     assert res.plan is not None
     expires = now + request_ttl
-    text = format_provision_request(res.plan, now, expires, digest)
-    return PrepareResult("ok", Deployment(res.plan, profile, res.design, digest, text, now, expires), ("ok",))
+    cost = _estimate_for(res.plan, res.design, region)
+    text = format_provision_request(res.plan, now, expires, digest, cost_request_text(cost) if cost is not None else None)
+    return PrepareResult("ok", Deployment(res.plan, profile, res.design, digest, text, now, expires, cost), ("ok",))
+
+
+def _estimate_for(plan: ProvisionPlan, design: Any, region: str | None) -> Estimate | None:
+    """설계서의 `ttl_days`(없으면 기본값)로 계획의 예상 비용을 계산한다. 리전을 모르거나 일수가 올바르지 않으면 None —
+    비용을 못 구해도 승인 요청은 막지 않고 요청문이 「확인 전(⬜)」으로 남는다."""
+    if region is None:
+        return None
+    days = design.get("ttl_days", DEFAULT_TTL_DAYS) if isinstance(design, dict) else DEFAULT_TTL_DAYS
+    try:
+        return estimate_cost(plan.specs, region=region, days=days)
+    except ValueError:
+        return None
 
 
 def make_approval(deployment: Deployment, *, request_id: str, approver: str, policy_version: str, now: datetime | None = None) -> Approval:
