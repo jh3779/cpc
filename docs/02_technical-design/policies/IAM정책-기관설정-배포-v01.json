@@ -69,6 +69,9 @@
             "provision-spec",
             "${TagPrefix}owner"
           ]
+        },
+        "StringLike": {
+          "aws:RequestTag/expires": "20??-??-??"
         }
       }
     },
@@ -118,6 +121,9 @@
             "CreateSecurityGroup",
             "RunInstances"
           ]
+        },
+        "StringLike": {
+          "aws:RequestTag/expires": "20??-??-??"
         }
       }
     },
@@ -152,6 +158,12 @@
             "provision-spec",
             "${TagPrefix}owner"
           ]
+        },
+        "StringLike": {
+          "aws:RequestTag/expires": "20??-??-??"
+        },
+        "StringNotEquals": {
+          "ec2:InstanceMarketType": "spot"
         }
       }
     },
@@ -187,6 +199,9 @@
         },
         "NumericLessThanEquals": {
           "ec2:VolumeSize": "30"
+        },
+        "StringLike": {
+          "aws:RequestTag/expires": "20??-??-??"
         }
       }
     },

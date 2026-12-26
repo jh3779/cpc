@@ -902,7 +902,7 @@
          {
           "Ref": "TagPrefix"
          },
-         "owner\"]}}},{\"Sid\":\"CreateSecurityGroupInVpc\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateSecurityGroup\"],\"Resource\":\"arn:aws:ec2:*:",
+         "owner\"]},\"StringLike\":{\"aws:RequestTag/expires\":\"20??-??-??\"}}},{\"Sid\":\"CreateSecurityGroupInVpc\",\"Effect\":\"Allow\",\"Action\":[\"ec2:CreateSecurityGroup\"],\"Resource\":\"arn:aws:ec2:*:",
          {
           "Ref": "AWS::AccountId"
          },
@@ -938,7 +938,7 @@
          {
           "Ref": "TagPrefix"
          },
-         "owner}\",\"ec2:CreateAction\":[\"CreateSecurityGroup\",\"RunInstances\"]}}},{\"Sid\":\"RunSmallImdsV2InstancesWithPlanTags\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
+         "owner}\",\"ec2:CreateAction\":[\"CreateSecurityGroup\",\"RunInstances\"]},\"StringLike\":{\"aws:RequestTag/expires\":\"20??-??-??\"}}},{\"Sid\":\"RunSmallImdsV2InstancesWithPlanTags\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
          {
           "Ref": "AWS::AccountId"
          },
@@ -954,7 +954,7 @@
          {
           "Ref": "TagPrefix"
          },
-         "owner\"]}}},{\"Sid\":\"RunInstancesSmallVolumesWithPlanTags\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
+         "owner\"]},\"StringLike\":{\"aws:RequestTag/expires\":\"20??-??-??\"},\"StringNotEquals\":{\"ec2:InstanceMarketType\":\"spot\"}}},{\"Sid\":\"RunInstancesSmallVolumesWithPlanTags\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
          {
           "Ref": "AWS::AccountId"
          },
@@ -970,7 +970,7 @@
          {
           "Ref": "TagPrefix"
          },
-         "owner\"]},\"NumericLessThanEquals\":{\"ec2:VolumeSize\":\"30\"}}},{\"Sid\":\"RunInstancesInThisPlansSecurityGroups\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
+         "owner\"]},\"NumericLessThanEquals\":{\"ec2:VolumeSize\":\"30\"},\"StringLike\":{\"aws:RequestTag/expires\":\"20??-??-??\"}}},{\"Sid\":\"RunInstancesInThisPlansSecurityGroups\",\"Effect\":\"Allow\",\"Action\":[\"ec2:RunInstances\"],\"Resource\":\"arn:aws:ec2:*:",
          {
           "Ref": "AWS::AccountId"
          },

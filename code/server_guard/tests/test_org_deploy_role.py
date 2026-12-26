@@ -3,6 +3,7 @@
 지키는 것:
 - 기본은 꺼짐이다. 끄면 배포용 자원·출력이 하나도 만들어지지 않는다.
 - 배포 역할은 이번 계획·이 학생의 태그를 붙인 소형 서버만 만든다. 지우기, 서버 안 명령 실행, 인바운드 열기, IAM 자원 만들기는 못 한다.
+- 배포 역할이 만드는 것에는 만료일이 붙고, 승인 없이 AWS가 지우는 방식(스팟, 꺼짐=삭제)으로 만들지 않는다. 뒤의 것은 IAM이 막지 못해 코드 쪽을 시험한다.
 - 배포 역할이 만든 자원은 **삭제 역할이 그대로 지울 수 있다**(태그가 모자라 남겨지는 자원이 생기지 않는다).
 - 서버용 역할은 EC2만 맡고 SSM 등록에 필요한 동작 다섯만 가진다.
 
@@ -11,10 +12,12 @@ AWS가 실제로 그렇게 평가하는지는 확인하지 못한다 ⬜(DEC-006
 """
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import re
 from fnmatch import fnmatchcase
+from pathlib import Path
 
 import pytest
 
@@ -57,6 +60,8 @@ def _condition(op, key, wanted, ctx):
         return got is not None and got in want
     if op == "StringNotEquals":
         return got is None or got not in want
+    if op == "StringLike":
+        return got is not None and any(fnmatchcase(got, w) for w in want if w is not None)
     if op == "NumericLessThanEquals":
         return got is not None and float(got) <= float(want[0])
     if op == "ForAllValues:StringEquals":
@@ -82,14 +87,15 @@ def _tagged(prefix, tags):
 
 
 def _launch(*, tags=TAGS, volume_tags=None, group_tags=TAGS, session=SESSION, instance_type="t3.micro", imds="required", disk=8,
-            image_owner="amazon", role="cpc-server"):
+            image_owner="amazon", role="cpc-server", market="on-demand"):
     """서버 한 대를 만드는 요청이 평가하는 (동작, 자원, 문맥) 전부 — 하나라도 거부되면 만들어지지 않는다."""
     volume_tags = tags if volume_tags is None else volume_tags
 
     def request(t):
         return {**session, **_tagged("RequestTag", t), **({"aws:TagKeys": list(t)} if t else {})}
     calls = [
-        ("ec2:RunInstances", f"{REGION}:ACCOUNT:instance/*", {**request(tags), "ec2:InstanceType": instance_type, "ec2:MetadataHttpTokens": imds}),
+        ("ec2:RunInstances", f"{REGION}:ACCOUNT:instance/*", {**request(tags), "ec2:InstanceType": instance_type, "ec2:MetadataHttpTokens": imds,
+                                                                  **({"ec2:InstanceMarketType": market} if market else {})}),
         ("ec2:RunInstances", f"{REGION}:ACCOUNT:volume/*", {**request(volume_tags), "ec2:VolumeSize": disk}),
         ("ec2:RunInstances", f"{REGION}:ACCOUNT:security-group/sg-1", {**session, **_tagged("ResourceTag", group_tags)}),
         ("ec2:RunInstances", f"{REGION}:ACCOUNT:subnet/subnet-1", dict(session)),
@@ -152,9 +158,14 @@ def test_a_normal_launch_is_allowed(deploy):
     assert allowed(deploy, "ssm:GetParameter", "arn:aws:ssm:ap-northeast-2::parameter/aws/service/ami-amazon-linux-latest/al2023", dict(SESSION))
 
 
+def test_a_launch_that_does_not_name_a_market_type_is_allowed(deploy):
+    """값이 요청에 실리지 않을 때 정상 배포가 막히지 않는다(AWS가 늘 싣는지는 확인하지 못했다 ⬜)."""
+    assert refused(deploy, _launch(market=None)) == []
+
+
 def test_everything_the_deploy_role_creates_can_be_deleted_by_the_delete_role(template, deploy):  # noqa: F811
     """허용되는 최소 태그만 붙인 자원도 삭제 역할의 조건을 만족해야 한다 — 만들 수는 있는데 지울 수 없는 자원이 없다."""
-    least = {k: TAGS[k] for k in ("env", "created-by", "provision-id", "cpc-owner")}
+    least = {k: TAGS[k] for k in ("env", "created-by", "provision-id", "cpc-owner", "expires")}
     assert refused(deploy, _launch(tags=least)) == refused(deploy, _group(tags=least)) == []
     for dropped in least:
         fewer = {k: v for k, v in least.items() if k != dropped}
@@ -175,6 +186,11 @@ def test_everything_the_deploy_role_creates_can_be_deleted_by_the_delete_role(te
     ("디스크에 다른 학생의 태그", {"volume_tags": {**TAGS, "cpc-owner": "student-0002"}}),
     ("env가 test가 아님", {"tags": {**TAGS, "env": "prod"}}),
     ("허용 목록 밖의 태그", {"tags": {**TAGS, "keep": "true"}}),
+    ("만료일 없음", {"tags": {k: v for k, v in TAGS.items() if k != "expires"}}),
+    ("디스크에만 만료일 없음", {"volume_tags": {k: v for k, v in TAGS.items() if k != "expires"}}),
+    ("빈 만료일", {"tags": {**TAGS, "expires": ""}}),
+    ("날짜 모양이 아닌 만료일", {"tags": {**TAGS, "expires": "never"}}),
+    ("스팟 서버(중단되면 AWS가 지운다)", {"market": "spot"}),
     ("삭제 잠금 태그", {"tags": {**TAGS, "delete-lock": "on"}}),
     ("기관의 보안 그룹", {"group_tags": {}}),
     ("다른 계획의 보안 그룹", {"group_tags": {**TAGS, "provision-id": "plan-other-202612271200"}}),
@@ -187,6 +203,29 @@ def test_everything_the_deploy_role_creates_can_be_deleted_by_the_delete_role(te
 ])
 def test_a_launch_outside_the_agreed_shape_is_refused(deploy, label, over):
     assert refused(deploy, _launch(**over)), label
+
+
+@pytest.mark.parametrize("expires", [None, "", "never", "2027-1-3"])
+def test_a_security_group_also_needs_an_expiry_date(deploy, expires):
+    """만료 정리는 `expires`가 없는 자원을 건너뛴다(`provision_expiry.py`) — 없이 만들 수 있으면 아무도 찾지 않는 자원이 남는다."""
+    tags = {k: v for k, v in {**TAGS, "expires": expires}.items() if v is not None}
+    assert refused(deploy, _group(tags=tags))
+
+
+def test_only_the_single_account_deploy_mode_asks_for_servers_that_delete_themselves():
+    """`꺼지면 삭제`는 IAM 조건 키가 없어 정책으로 막지 못한다. 그 설정을 켜는 곳이 기존 aws-start 모드 한 곳뿐인지 본다.
+
+    기관 계정에 만드는 코드가 이 옵션을 넘기면 승인 없이 서버가 지워진다(D-117 ①) — 이 시험이 실패하면 옵션을 빼야 한다."""
+    src = Path(__file__).resolve().parents[1] / "src" / "server_guard"
+    asks, sets = [], []
+    for path in sorted(src.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        asks += [path.name for n in ast.walk(tree) if isinstance(n, ast.keyword) and n.arg == "self_terminate_minutes"]
+        if "InstanceInitiatedShutdownBehavior" in text and any(isinstance(n, ast.Constant) and n.value == "terminate" for n in ast.walk(tree)):
+            sets.append(path.name)
+    assert asks == ["web_backend.py"]
+    assert sets == ["boto3_cloud.py"]
 
 
 @pytest.mark.parametrize("session", [{}, {"aws:PrincipalTag/cpc-owner": OWNER}, {"aws:PrincipalTag/provision-id": PLAN}])
@@ -295,11 +334,12 @@ def _probes(doc):
     group = f"{REGION}:ACCOUNT:security-group/sg-1"
     wrong_values = (("env", "prod"), ("created-by", "me"), ("provision-id", "plan-x-202612271200"), ("cpc-owner", "student-0002"))
     bad = [_launch(instance_type="m5.large"), _launch(imds="optional"), _launch(disk=31), _launch(tags={}), _launch(volume_tags={}), _group(tags={}),
-           _launch(group_tags={}), _launch(image_owner="ACCOUNT"), _launch(role="admin")]
-    for key, value in (*wrong_values, ("keep", "true")):
+           _launch(group_tags={}), _launch(image_owner="ACCOUNT"), _launch(role="admin"),
+           _launch(market="spot")]
+    for key, value in (*wrong_values, ("expires", "never"), ("keep", "true")):
         wrong = {**TAGS, key: value}
         bad += [_launch(tags=wrong, volume_tags=TAGS), _launch(volume_tags=wrong), _group(tags=wrong)]
-        if key != "keep":
+        if key not in ("keep", "expires"):
             bad.append(_launch(group_tags=wrong))
     ok = [refused(doc, _launch()) == [], refused(doc, _group()) == []] + [bool(refused(doc, calls)) for calls in bad]
     ok += [not allowed(doc, a, group, ctx) for a in ("ec2:RevokeSecurityGroupEgress", "ec2:AuthorizeSecurityGroupEgress")
@@ -326,7 +366,7 @@ def test_removing_any_condition_from_an_allow_statement_is_noticed(deploy):
         doc = copy.deepcopy(deploy)
         targets = [doc["Statement"][i]]
         if key.startswith("aws:RequestTag/"):
-            targets = [st for st in doc["Statement"] if st["Effect"] == "Allow" and key in st.get("Condition", {}).get("StringEquals", {})]
+            targets = [st for st in doc["Statement"] if st["Effect"] == "Allow" and key in st.get("Condition", {}).get(op, {})]
         for st in targets:
             del st["Condition"][op][key]
         if all(_probes(doc)):
@@ -334,12 +374,13 @@ def test_removing_any_condition_from_an_allow_statement_is_noticed(deploy):
     assert set(survived) == {("Null", "aws:TagKeys")}, survived           # 태그 없는 요청은 요청 태그 비교가 이미 막는다
 
 
-def test_both_layers_check_the_four_tags(deploy):
-    """생성 동작과 `ec2:CreateTags`가 각각 네 태그를 모두 본다 — 한 층이 조용히 빠지면 위 변조 시험만으로는 드러나지 않는다."""
+def test_both_layers_check_the_four_tags_and_the_expiry_date(deploy):
+    """생성 동작과 `ec2:CreateTags`가 각각 네 태그와 만료일을 모두 본다 — 한 층이 조용히 빠지면 위 변조 시험만으로는 드러나지 않는다."""
     four = {"env": "test", "created-by": "agent", "provision-id": "${aws:PrincipalTag/provision-id}", "cpc-owner": "${aws:PrincipalTag/cpc-owner}"}
-    by_sid = {st["Sid"]: st.get("Condition", {}).get("StringEquals", {}) for st in deploy["Statement"]}
+    by_sid = {st["Sid"]: st.get("Condition", {}) for st in deploy["Statement"]}
     for sid in ("CreateSecurityGroupWithPlanTags", "RunSmallImdsV2InstancesWithPlanTags", "RunInstancesSmallVolumesWithPlanTags", "TagOnlyWhileCreating"):
-        assert _tagged("RequestTag", four).items() <= by_sid[sid].items(), sid
+        assert _tagged("RequestTag", four).items() <= by_sid[sid]["StringEquals"].items(), sid
+        assert by_sid[sid]["StringLike"] == {"aws:RequestTag/expires": "20??-??-??"}, sid
 
 
 def test_removing_any_deny_statement_is_noticed(deploy):
