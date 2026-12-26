@@ -241,7 +241,7 @@ Table resources {
   first_seen_at text [note: '생성 시각이 없는 Lambda의 만료 기준(D-117 ⑤)']
   ask_again_at text [note: '7일 뒤 다시 묻기 기한']
   expires_at text [note: '운영 만료 시각. 유지 중이거나 아직 모르면 NULL. 원본은 클라우드 expires 태그']
-  kept_at text [note: '유지를 고른 시각, 유지 중이 아니면 NULL. expires_at과 함께 차 있을 수 없음(DDL 조건)']
+  kept_at text [note: '유지를 고른 시각(모르면 CPC가 keep 태그를 처음 확인한 시각), 유지 중이 아니면 NULL. expires_at과 함께 차 있을 수 없음(DDL 조건)']
 
   indexes {
     (cloud_account_id, location, resource_type, resource_id) [unique]
