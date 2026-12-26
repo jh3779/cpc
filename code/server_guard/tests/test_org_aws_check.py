@@ -1,9 +1,10 @@
-"""기관 AWS 계정 연결 점검(`org_aws.check_connection`, D-137 ① 1.1.2, 템플릿 v02) 시험.
+"""기관 AWS 계정 연결 점검(`org_aws.check_connection`, D-137 ① 1.1.2, 템플릿 v03) 시험.
 
 지키는 것:
 - 점검은 **읽기 역할만** 맡는다(삭제·태그 역할은 맡지 않는다). 맡기에 실패하면 IAM을 부르지 않고 그 사실만 결과로 낸다.
-- 세 역할을 조회해 템플릿 v01이 만든 모양인지 대조한다 — 역할 존재·ARN, `<접두어>template-version` 태그, 신뢰 정책(브로커 하나만·
-  `sts:AssumeRole`은 External ID 조건이 있어야·삭제·태그 역할의 `sts:TagSession`은 `provision-id`·`<접두어>owner` 두 키만).
+- 세 역할을 조회해 템플릿이 만든 모양인지 대조한다 — 역할 존재·ARN, `<접두어>template-version` 태그, 신뢰 정책(브로커 하나만·
+  `sts:AssumeRole`은 External ID 조건이 있어야·삭제·태그 역할의 `sts:TagSession`은 `provision-id`·`<접두어>owner` 두 키만·
+  세 역할 모두 브로커의 `sts:SetSourceIdentity`를 조건 없이 허용(v03)).
 - 권한 정책(v02부터): 역할마다 인라인 정책은 템플릿의 그 하나뿐이고 본문이 템플릿과 같아야 하며, 관리형 정책은 붙어 있지 않아야 한다.
 - **실제 템플릿 JSON으로 만든 역할은 통과한다**(점검 규칙이 템플릿과 어긋나면 이 시험이 깨진다).
 - 태그 키 충돌(D-117 ②, 소유자 선택 2026-12-22·12-23): 점검 지역에서 감시 키(`env`·`provision-id`·`expires`·`keep`·`delete-lock`·
@@ -32,7 +33,7 @@ BROKER_ACCT = "999988887777"
 OTHER = "444455556666"
 BROKER = f"arn:aws:iam::{BROKER_ACCT}:role/cpc-broker"
 PREFIX = "cpc-"
-TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v02.json"
+TEMPLATE = Path(__file__).resolve().parents[3] / "docs/02_technical-design/policies/CFN템플릿-기관설정-v03.json"
 ROLE_RESOURCES = {"read": "ReadRole", "delete": "DeleteRole", "tag": "TagRole"}
 
 
@@ -41,7 +42,7 @@ def _account(**over) -> OrgCloudAccount:
                   read_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}read",
                   delete_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}delete",
                   tag_role_arn=f"arn:aws:iam::{ACCT}:role/{PREFIX}tag",
-                  template_version="org-setup-v02")
+                  template_version="org-setup-v03")
     fields.update(over)
     return OrgCloudAccount(**fields)
 
@@ -329,7 +330,7 @@ def test_role_arn_must_match_the_stored_link():
     ([], "version_tag_missing"),
     (None, "version_tag_missing"),
     ([{"Key": "cpc-template-version", "Value": "org-setup-v00"}], "version_mismatch"),
-    ([{"Key": "other-template-version", "Value": "org-setup-v02"}], "version_tag_missing"),
+    ([{"Key": "other-template-version", "Value": "org-setup-v03"}], "version_tag_missing"),
 ])
 def test_template_version_tag_is_checked_on_each_role(tags, code):
     roles = _template_roles()
@@ -413,8 +414,8 @@ def test_condition_key_case_does_not_hide_the_external_id():
     assert result.ok, result.findings
 
 
-@pytest.mark.parametrize("action", ["sts:*", "*", ["sts:AssumeRole", "sts:SetSourceIdentity"], "sts:AssumeRoleWithWebIdentity"])
-def test_actions_beyond_assume_and_tag_session_are_rejected(action):
+@pytest.mark.parametrize("action", ["sts:*", "*", ["sts:AssumeRole", "sts:SetContext"], "sts:AssumeRoleWithWebIdentity"])
+def test_actions_beyond_the_three_template_actions_are_rejected(action):
     roles = _template_roles()
     _statements(roles, "read")[0]["Action"] = action
     result, _ = _check(FakeIam(roles))
@@ -498,9 +499,10 @@ def test_every_finding_code_is_declared_and_details_hide_secrets():
 
 # ---- 권한 정책(v02) ----
 
-def test_old_template_version_is_no_longer_accepted():
+@pytest.mark.parametrize("version", ["org-setup-v01", "org-setup-v02"])
+def test_old_template_version_is_no_longer_accepted(version):
     with pytest.raises(OrgAwsError):
-        _account(template_version="org-setup-v01")         # v01은 배포 전 초안 — 정책 조회 권한이 없어 점검을 마칠 수 없다
+        _account(template_version=version)         # 둘 다 배포 전 초안 — v01은 정책 조회 권한이, v02는 소스 신원 허용이 없다
 
 
 def test_policies_are_read_for_each_role_after_get_role():
@@ -581,7 +583,7 @@ def test_denied_policy_read_means_that_role_is_not_checked(op):
 
 
 def test_missing_template_reference_stops_before_any_call(monkeypatch, tmp_path):
-    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v02", tmp_path / "없음.json")
+    monkeypatch.setitem(org_aws.ORG_TEMPLATE_FILES, "org-setup-v03", tmp_path / "없음.json")
     org_aws._load_template.cache_clear()
     sts, iam = FakeSts(), FakeIam(_template_roles())
     try:
@@ -807,3 +809,63 @@ def test_issued_owner_ids_is_required():
     with pytest.raises(TypeError):
         check_connection(_account(), sts=FakeSts(), broker_principal_arn=BROKER, session_name="cpc-connect-check",
                          region="ap-northeast-2")
+
+
+# ---- 소스 신원(v03) ----
+# 인증서로 얻은 브로커 세션에는 소스 신원이 붙어 있어, 역할의 신뢰 정책이 `sts:SetSourceIdentity`를 허용하지 않으면 맡기가 거부된다.
+# 점검은 읽기 역할만 맡으므로 삭제·태그 역할에서 빠진 것은 신뢰 정책 대조로만 알 수 있다.
+
+def _source_identity(roles, purpose):
+    st = _statements(roles, purpose)[-1]
+    assert st["Action"] == "sts:SetSourceIdentity"
+    return st
+
+
+@pytest.mark.parametrize("purpose", ["read", "delete", "tag"])
+def test_each_role_must_let_the_broker_set_a_source_identity(purpose):
+    roles = _template_roles()
+    _source_identity(roles, purpose)
+    _statements(roles, purpose).pop()
+    result, _ = _check(FakeIam(roles))
+    assert _codes(result) == {("trust_no_source_identity", purpose)}
+    assert not result.ok
+    assert {f.code for f in result.findings} <= org_aws.CHECK_CODES
+
+
+@pytest.mark.parametrize("condition", [
+    {"StringEquals": {"sts:SourceIdentity": "someone-else"}},
+    {"StringEquals": {"sts:ExternalId": EXT}},
+    {"Bool": {"aws:MultiFactorAuthPresent": "true"}},
+])
+def test_conditional_source_identity_does_not_count_as_allowed(condition):
+    """조건이 붙으면 브로커에게 실제로 열리는지 이 점검으로 알 수 없다 — 템플릿에는 조건이 없으므로 어긋남이다."""
+    roles = _template_roles()
+    _source_identity(roles, "delete")["Condition"] = condition
+    result, _ = _check(FakeIam(roles))
+    assert _codes(result) == {("trust_no_source_identity", "delete")}
+
+
+def test_source_identity_must_be_open_to_the_broker_only():
+    roles = _template_roles()
+    _source_identity(roles, "tag")["Principal"] = {"AWS": f"arn:aws:iam::{OTHER}:role/someone"}
+    result, _ = _check(FakeIam(roles))
+    assert _codes(result) == {("trust_extra_principal", "tag"), ("trust_no_source_identity", "tag")}
+
+
+def test_action_name_case_does_not_hide_the_source_identity_statement():
+    roles = _template_roles()
+    _source_identity(roles, "read")["Action"] = ["STS:setsourceidentity"]
+    result, _ = _check(FakeIam(roles))
+    assert result.ok, result.findings
+
+
+@pytest.mark.parametrize("deny", [
+    {"Action": "sts:SetSourceIdentity"},
+    {"Action": "sts:Set*"},
+    {"NotAction": ["sts:AssumeRole", "sts:TagSession"]},
+])
+def test_deny_that_hits_only_the_source_identity_is_reported(deny):
+    roles = _template_roles()
+    _statements(roles, "delete").append({"Effect": "Deny", "Principal": "*", **deny})
+    result, _ = _check(FakeIam(roles))
+    assert _codes(result) == {("trust_deny_blocks", "delete")}

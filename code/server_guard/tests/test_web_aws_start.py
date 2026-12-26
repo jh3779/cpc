@@ -16,7 +16,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from server_guard import api, aws_session as aws, web_auth as wa, web_backend as wb, web_deploy as wd  # noqa: E402
 from server_guard.clock import SimClock  # noqa: E402
-from server_guard.fake_cloud import FakeCloud  # noqa: E402
+from server_guard.fake_cloud import FakeCloud
+from server_guard.port import AccessDenied  # noqa: E402
 
 ACCT = "123456789012"
 START_ROLE = f"arn:aws:iam::{ACCT}:role/sg-start-test"
@@ -187,6 +188,23 @@ def test_a_valid_setup_starts_without_asking_for_mfa(tmp_path):
 
 
 # ---- ②⑤ 승인 → 조회 → 되돌리기 ----
+def test_ops_does_not_read_db_with_the_start_role(site, monkeypatch):
+    """시작용 역할에는 RDS 권한이 없다(D-091 ②) — 조회하지 않으므로 「DB 확인 못 함」도 남지 않는다."""
+    w, c = site
+    plan_id = approve(c)["plan"]["plan_id"]
+    original, asked = w.fake.list_inventory, []
+
+    def deny_rds(kinds=None):
+        asked.extend(kinds or [])
+        if kinds and "db_instance" in kinds:
+            raise AccessDenied("denied")
+        return original(kinds)
+
+    monkeypatch.setattr(w.fake, "list_inventory", deny_rds)
+    body = c.get(f"/api/ops/status?plan_id={plan_id}").json()
+    assert "instance" in asked and "db_instance" not in asked
+    assert not [u for u in body["unchecked"] if u.startswith("DB")], body["unchecked"]
+
 def test_mfa_once_per_deploy_then_ops_and_teardown_reuse_that_session(site):
     w, c = site
     out = approve(c)
