@@ -10,6 +10,9 @@ import sqlite3
 import time
 
 
+_COUNTED = "(instr(token, ':') = 0 OR substr(token, instr(token, ':') + 1) = ?)"      # 이 주체의 칸과, 주체를 적지 않던 판의 칸
+
+
 class RequestLimited(Exception):
     def __init__(self, retry_after):
         super().__init__("request limit")
@@ -35,20 +38,25 @@ class WorkerGuard:
             yield db
 
     @contextmanager
-    def slot(self, category, budget):
-        """유실된 활성 슬롯은 임의의 시간 경과만으로 풀지 않는다."""
+    def slot(self, category, budget, subject=""):
+        """(분류, 주체)마다 센다. 주체는 서버가 확인한 회원이고, 로그인 전 요청은 빈 문자열 한 칸을 함께 쓴다.
+        유실된 활성 슬롯은 임의의 시간 경과만으로 풀지 않는다.
+
+        주체는 칸 이름 뒤에 `<임의 값>:<주체>`로 적는다. 표 모양이 그대로라 옛 판으로 되돌려도 같은 파일을 쓴다(옛 판은 분류 전체로 센다).
+        주체가 없는 옛 판의 기록은 누구의 것인지 알 수 없어 모든 주체의 한도에 센다."""
         if category not in {"login", "callback", "upload", "github", "approval"}:
             raise ValueError("unknown category")
-        token = secrets.token_hex(16)
+        token = f"{secrets.token_hex(16)}:{subject}"
         with self.transaction() as db:
             now = self.clock()
             cutoff = now - budget.seconds
             db.execute("DELETE FROM web_slots WHERE category=? AND active=0 AND issued<=?", (category, cutoff))
-            recent, oldest = db.execute("SELECT count(*),min(issued) FROM web_slots WHERE category=? AND issued>?",
-                                        (category, cutoff)).fetchone()
+            recent, oldest = db.execute(f"SELECT count(*),min(issued) FROM web_slots WHERE category=? AND {_COUNTED} AND issued>?",
+                                        (category, subject, cutoff)).fetchone()
             if recent >= budget.requests:
                 raise RequestLimited(max(1, math.ceil(oldest - cutoff)))
-            active, = db.execute("SELECT count(*) FROM web_slots WHERE category=? AND active=1", (category,)).fetchone()
+            active, = db.execute(f"SELECT count(*) FROM web_slots WHERE category=? AND {_COUNTED} AND active=1",
+                                 (category, subject)).fetchone()
             if active >= budget.concurrent:
                 raise RequestLimited(1)
             db.execute("INSERT INTO web_slots VALUES (?,?,?,1)", (token, category, now))
@@ -173,11 +181,12 @@ class GuardedRequests:
 
         try:
             limit = self.policy[group]                              # None: 한도 없이 세션 확인만 하는 묶음
-            with (nullcontext() if limit is None else self.guard.slot(group, limit)):
-                if group not in ("login", "callback"):
-                    session = self.resolve(scope)
-                    if session is None:
-                        raise PermissionError()
+            session = None if group in ("login", "callback") else self.resolve(scope)
+            if session is None and group not in ("login", "callback"):
+                raise PermissionError()
+            subject = "" if session is None else str(session[0])    # 한 회원이 다른 회원의 한도를 다 쓰지 못한다
+            with (nullcontext() if limit is None else self.guard.slot(group, limit, subject)):
+                if session is not None:
                     member, epoch, issued = session
 
                     def check():
