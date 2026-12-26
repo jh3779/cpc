@@ -19,9 +19,12 @@ def alert_key(resource_id, kind, day, creator_seq, destination_key):
     return json.dumps([resource_id, kind, day, creator_seq, destination_key], ensure_ascii=True, separators=(",", ":"))
 
 
-def first_link_alert_key(github_id, link_version, kind, team_channel_id):
-    """첫 연결 팀 경고의 알림 키(봇 설계 6-1절: CPC 계정·연결 정보 버전·종류·팀 채널 ID). 일반 알림 키와 길이가 달라 겹치지 않는다."""
-    return json.dumps([github_id, link_version, kind, team_channel_id], ensure_ascii=True, separators=(",", ":"))
+def first_link_alert_key(github_id, link_version, kind, team_id, team_channel_id):
+    """첫 연결 팀 경고의 알림 키(봇 설계 6-1절: CPC 계정·연결 정보 버전·종류·팀 ID·팀 채널 ID).
+
+    두 팀이 같은 채널을 써도 팀마다 한 행이다(D-145). 첫 값이 숫자라 일반 알림 키(첫 값이 글자)와 겹치지 않는다.
+    """
+    return json.dumps([github_id, link_version, kind, team_id, team_channel_id], ensure_ascii=True, separators=(",", ":"))
 
 
 def timestamp(value):
