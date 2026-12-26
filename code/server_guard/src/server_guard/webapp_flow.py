@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from .audit import AuditLog
+from .regions import APPROVED_REGIONS
 from .clock import SimClock
 from .deployer import Deployment, make_approval, prepare_deployment, run_deployment
 from .fake_cloud import FakeCloud
@@ -22,6 +23,7 @@ MAX_PATH = 1024
 
 
 MOCK_REGION = "ap-northeast-2"
+ESTIMATE_REGION = sorted(APPROVED_REGIONS)[0]    # 예상 비용은 승인한 리전(시드니)의 단가로 낸다. MOCK_REGION은 모의 실행용(서울)이라 쓰지 않는다
 
 
 POLICY_VERSION = "web-preview"
@@ -135,14 +137,14 @@ class MockResult:
 
 
 def prepare_preview(profile: dict[str, Any], design_text: str, *, owner: str, purpose: str, now: datetime,
-                    plan_prefix: str = "") -> tuple[Prepared | None, str]:
+                    plan_prefix: str = "", region: str | None = None) -> tuple[Prepared | None, str]:
     """설계서 문장을 검사·변환해 계획·승인 요청문·내용 지문을 만들고, 가짜 환경에서 게이트 판정을 미리 본다. (결과, 입력 오류 문장)."""
     try:
         design = json.loads(design_text)
     except ValueError:
         return None, "설계서가 올바른 JSON이 아닙니다."
     res = prepare_deployment(profile, design, now=now, owner=owner.strip() or "owner", purpose=purpose.strip() or "외부 프로젝트 적용 시험", audit=AuditLog(lambda: now),
-                             plan_prefix=plan_prefix)
+                             plan_prefix=plan_prefix, region=region)
     if not res.ok:
         return Prepared(False, res.code), ""
     dep = res.deployment
