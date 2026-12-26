@@ -106,6 +106,10 @@ class _Tools:
         self.by_name = {tool.name: tool for tool in tools}
         if len(self.by_name) != len(tools):
             raise ValueError("도구 이름이 겹칩니다")
+        for tool in tools:                                       # 인자를 검사할 수 없는 정의는 첫 요청 전에 알린다
+            known = tool.spec["parameters"].get("properties")
+            if not isinstance(known, dict) or any(not isinstance(item, dict) or item.get("type") not in _TYPES for item in known.values()):
+                raise ValueError(f"도구 인자의 정의를 읽을 수 없습니다: {tool.name}")
         self.root, self.file_limit, self.result = root, file_limit, result
         self.left = {tool.name: 1 for tool in tools if tool.analysis}
         self.retried: set[str] = set()

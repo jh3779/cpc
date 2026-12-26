@@ -43,6 +43,7 @@ class Model:
 
     def turn(self, messages, tools):
         self.seen.append((json.loads(json.dumps(messages)), tools))
+        assert len(self.seen) < 100, "반복이 끝나지 않는다"
         found = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(found, BaseException):
             raise found
@@ -226,6 +227,14 @@ def test_the_users_interrupt_is_not_swallowed():
 def test_two_tools_with_one_name_are_a_mistake():
     with pytest.raises(ValueError):
         run_loop(Model(ANSWER), "지시문", [Tool(READ, print), Tool(READ, print)], ROOT, file_limit=1)
+
+
+@pytest.mark.parametrize("parameters", [{"type": "object"}, {"properties": {"path": {}}}, {"properties": {"deep": {"type": "boolean"}}}, {"properties": []}])
+def test_a_tool_whose_arguments_cannot_be_checked_is_a_mistake(parameters):
+    model = Model(ANSWER)
+    with pytest.raises(ValueError):
+        run_loop(model, "지시문", [Tool({"name": "x", "description": "d", "parameters": parameters}, print)], ROOT, file_limit=1)
+    assert model.seen == []
 
 
 # ---- 실제 `Chat`과 실제 분석 도구 ----
