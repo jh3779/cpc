@@ -5,7 +5,7 @@
 
 준비(사람이 콘솔·로컬에서 한다 — 이 실행기는 만들지 않는다):
 1. 브로커 역할: **점검할 기관 계정과 다른 계정**(서비스 브로커 계정, D-118 ②)에 만든다. 템플릿은 **특정 역할의 ARN**만 받는다.
-   그 역할에는 기관 계정의 `<접두어>*` 역할에 대한 `sts:AssumeRole` 허용이 필요하다. 그 ARN 한 줄을 **승인 파일**
+   권한은 `IAM정책-서비스브로커-연결점검-v01.json`의 빈칸 둘만 채워 준다(기관의 읽기 역할만 — `<접두어>*`로 넓히면 배포 역할까지 열린다). 브로커 ARN 한 줄을 **승인 파일**
    (기본 `~/.config/server-guard/approved_broker_role_arn`, 설정 파일과 따로)에 적는다 — 설정 파일의 브로커와 다르면 점검하지 않는다.
 2. External ID: `python -c "from server_guard.org_aws import new_external_id; print(new_external_id())"`
 3. 기관(시험) 계정에서 `docs/02_technical-design/policies/CFN템플릿-기관설정-v04.json`으로 스택을 만든다(ExternalId·TagPrefix·BrokerPrincipalArn, 배포까지 시험하면 EnableDeploy=true).

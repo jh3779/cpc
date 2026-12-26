@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from server_guard import l2_org_check, org_aws
 from test_cfn_org_setup_template import PARAMS, _acts, _doc, _l, gen, template  # noqa: F401
 
 DEPLOY_RESOURCES = {"DeployRole": "AWS::IAM::Role", "ServerRole": "AWS::IAM::Role", "ServerInstanceProfile": "AWS::IAM::InstanceProfile"}
@@ -283,6 +284,45 @@ def test_the_tag_prefix_reaches_every_part_and_the_longest_one_fits(template):  
     text = json.dumps(doc, separators=(",", ":"))
     assert "cpc-" not in text and "abcde-owner" in text and "role/abcde-server" in text
     assert len(text) <= 10_240                                            # 역할 인라인 정책 합계 한도
+
+
+# ---------- 배포 역할은 아직 아무도 맡지 못한다 ----------
+def _broker(gen, prefix="cpc-"):
+    text = (gen.POLICY_DIR / "IAM정책-서비스브로커-연결점검-v01.json").read_text(encoding="utf-8")
+    assert "<접두어>" in text and "<기관 계정>" in text
+    return json.loads(text.replace("<접두어>", prefix).replace("<기관 계정>", "ACCOUNT"))
+
+
+@pytest.mark.parametrize("prefix", ["cpc-", "abcde-"])
+def test_the_broker_for_the_connection_check_can_only_become_the_read_role(gen, prefix):  # noqa: F811
+    """다른 계정의 역할은 맡는 쪽 정책도 허용해야 맡을 수 있다 — 배포를 켠 기관이어도 브로커 정책이 배포 역할을 열지 않는다."""
+    broker = _broker(gen, prefix)
+    for action in ("sts:AssumeRole", "sts:SetSourceIdentity"):
+        assert allowed(broker, action, f"arn:aws:iam::ACCOUNT:role/{prefix}read", {})
+        for other in ("deploy", "delete", "tag", "server"):
+            assert not allowed(broker, action, f"arn:aws:iam::ACCOUNT:role/{prefix}{other}", {}), other
+        assert not allowed(broker, action, f"arn:aws:iam::OTHER:role/{prefix}read", {})
+    assert not any("*" in a for st in broker["Statement"] for a in _acts(st))
+
+
+def test_a_wider_allow_does_not_open_the_deploy_role_while_the_deny_stays(gen):  # noqa: F811
+    broker = _broker(gen)
+    wide = {"Effect": "Allow", "Action": ["sts:AssumeRole", "sts:TagSession"], "Resource": "arn:aws:iam::ACCOUNT:role/cpc-*"}
+    doc = {**broker, "Statement": [*broker["Statement"], wide]}
+    for action in wide["Action"]:
+        assert allowed(doc, action, "arn:aws:iam::ACCOUNT:role/cpc-delete", {})             # 넓힌 허용이 실제로 듣는지(대조)
+        assert not allowed(doc, action, "arn:aws:iam::ACCOUNT:role/cpc-deploy", {}), action
+
+
+def test_the_service_code_refuses_to_become_the_deploy_role():
+    """배포 경로(꺼짐=중지 명시, 만료일 검사)가 준비되기 전에는 코드로도 맡지 못한다."""
+    assert "deploy" not in org_aws.PURPOSES
+
+
+def test_the_setup_guide_does_not_tell_people_to_open_every_role():
+    guide = l2_org_check.__doc__
+    assert "IAM정책-서비스브로커-연결점검-v01.json" in guide
+    assert "`<접두어>*` 역할에 대한" not in guide
 
 
 # ---------- 서버용 역할 ----------
