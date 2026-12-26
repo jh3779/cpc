@@ -76,7 +76,7 @@ class FakeRepos:
 
 
 class FakeGitHub:
-    def exchange(self, code, redirect_uri):
+    def exchange(self, code, redirect_uri, *, code_verifier=None):
         return f"ghu_secret_{code}"
 
     def user(self, token):

@@ -229,14 +229,24 @@ def plan_watch_notices(report: OpsReport, store: WatchStore, *, idle_for: timede
 
 
 def deliver_watch_notice(store: WatchStore, lease: Lease, notice: WatchNotice, delivery,
-                         destination, *, creator_seq: int, dashboard_url: str):
-    """활성 임대를 확인하고 기존 전송 원장에 맡긴다. 실제 전송기는 호출 측이 주입한다."""
+                         destination, *, creator_seq: int, dashboard_url: str,
+                         creator_discord_id: str | None = None):
+    """활성 임대를 확인하고 기존 전송 원장에 맡긴다. 실제 전송기는 호출 측이 주입한다.
+
+    creator_discord_id는 `LinkStore.creator_discord_id(만든 사람 계정)`이 돌려준 값만 넘긴다.
+    None이면 멘션 없이 올린다(D-120 ③, Discord 봇 설계 4-4절). 값이 바뀌어도 알림 키(자원·종류·날·담당 번호·채널)는
+    그대로라 이미 올린 알림을 다시 올리지는 않는다.
+
+    방치·확인 못 함 알림은 팀 채널로만 보낸다(설계 6-2절). DM 목적지는 거부한다.
+    """
     import hashlib
     import json
     from .discord_notifications import ExpiryNotice
 
     if notice.kind not in ("idle_candidate", "unchecked") or creator_seq < 1:
         raise ValueError("invalid watch notice")
+    if destination.is_dm:
+        raise ValueError("watch notice requires a team channel")
     if not store.active(lease) or (notice.has_snooze and store.snoozed(notice.resource)):
         return None
     key = json.dumps([notice.resource, notice.kind, notice.day.isoformat(), creator_seq, destination.key],
@@ -244,7 +254,8 @@ def deliver_watch_notice(store: WatchStore, lease: Lease, notice: WatchNotice, d
     notice_id = "watch-" + hashlib.sha256(key.encode()).hexdigest()
     text = (f"마지막 활동 뒤 {notice.idle_days}일째 사용하지 않은 서버가 있습니다."
             if notice.has_snooze else "확인하지 못한 자원이 있습니다. 운영 화면에서 이유를 확인해 주세요.")
-    message = ExpiryNotice(notice_id, notice.resource, notice.kind, notice.day, creator_seq, text, dashboard_url)
+    message = ExpiryNotice(notice_id, notice.resource, notice.kind, notice.day, creator_seq, text, dashboard_url,
+                           creator_discord_id=creator_discord_id)
     return delivery.deliver(message, destination)
 
 

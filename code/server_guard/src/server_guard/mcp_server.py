@@ -69,11 +69,17 @@ class GuardSession:
     intents_path: str | None = None                        # 주면 삭제 의도를 이 파일에 남기고(D-067 ①) 시작할 때 남은 의도를 복구한다
     audit_path: str | None = None                          # 감사 기록 파일. 의도 파일을 쓰는데 주지 않으면 `<의도 파일 이름>.audit.jsonl`(즉시 저장, 재시작 뒤에도 남음)
 
+    claim_namespace: str | None = None  # 별도로 넣은 세계에만 사용. MCP 도구 인자는 아니다.
+
     def __post_init__(self) -> None:
         # 이 세션의 상태를 바꾸는 도구는 모두 이 잠금 안에서 돈다(`_serialized`). MCP SDK는 동기 도구를 작업 스레드에서 돌리므로
         # 겹친 호출이 「대기·사용 여부 확인 → 원장 기록 → 상태 변경」 사이에 끼어들 수 있다(#404 자동 리뷰 2차). 한 세션 = 한 운영 흐름이라 직렬화해도 된다.
         self.lock = threading.RLock()
+        from .shared_claims import entry_claims, guard_entry
+
         self.clock, self.fake, self.cloud, self.names = self.world or build_world()
+        namespace = "engine/demo" if self.world is None else self.claim_namespace
+        self.cloud = guard_entry(self.cloud, entry_claims(), namespace)
         if self.intents_path and not self.audit_path:
             self.audit_path = str(Path(self.intents_path).with_suffix(".audit.jsonl"))
         self.audit: AuditLog = FileAuditLog(self.audit_path, self.clock.now) if self.audit_path else AuditLog(self.clock.now)
@@ -252,7 +258,7 @@ def _tool_execute_delete(session: GuardSession, resource_id: str, request_id: st
                             target_started_at=r.target_started_at, target_tag_digest=r.target_tag_digest)
     res = gated_execute_delete(cloud=session.cloud, ledger=session.ledger, intents=session.intents, audit=session.audit,
                                verifier=session.verifier, approval=approval, resource_id=resource_id, action="delete",
-                               now=session.clock.now(), policy_version=session.policy_version, approvers=session.approvers,
+                               dispatch_now=session.clock.now, now=session.clock.now(), policy_version=session.policy_version, approvers=session.approvers,
                                max_backup_age=session.max_backup_age, profile=session.profile)
     d = res.decision
     return {"outcome": res.status, "verdict": d.verdict.value if d else None, "code": d.code if d else "",
