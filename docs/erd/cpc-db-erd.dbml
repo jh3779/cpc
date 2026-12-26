@@ -34,6 +34,7 @@ Table cloud_accounts {
   check_result text
   connection_version integer [not null, note: '다시 연결할 때마다 오름']
   region text [note: '이 연결로 조회하는 리전 하나, 허용 리전 목록은 미정']
+  disconnected_at text [note: '연결을 끊은 시각. 비어 있으면 연결 중. 값이 있으면 조회·삭제에 쓰지 않음. 다시 연결하면 비우고 connection_version을 올림']
 
   indexes {
     (provider, account_ref) [unique]
