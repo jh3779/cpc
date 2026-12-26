@@ -36,14 +36,20 @@
 | `l2_compare.py` | **도구 비교 시험 하네스(D-081, 실제 AWS 실행 ✅ 네 단계 실행(`backup_restore` 2회, 나머지 1회 — `explorer`는 측정 결함을 고쳐 다시 잰 값) — 소유자 개인 계정 시드니 2026-12-03(목), 결과는 계획 문서 9절, 실행 보고서 정제본 `evidence/measurements/tool-compare-20261203/`(#205) — 「AWS 도구보다 빠르다·낫다」로 말하지 않음, 청구액 ⬜. 팀 계정 추가 실측 ✅ 2026-12-03(목) 20:32~21:09(시작 5/5 사용, 정상·복원 대기 중 중단·시간 상한, 결과는 계획 10-5, 정제 기록 `evidence/measurements/tool-compare-team-20261203/`), 시험 뒤 정리 ⬜ — D-086 초안, `--account team`)**: Resource Explorer·CloudFormation 삭제·AWS Backup 복원·CloudWatch 알람 중지를 우리 구현과 **같은 시나리오·같은 지표**로 잰다. 기본은 드라이런(계획·예상 비용만 출력), 실제 실행은 소유자가 `--approve`·MFA·단계별 y/N으로 직접 한다. **비교용 역할(`sg-compare-test`)·별도 승인 표시**(`aws_session`)로만 실행하고 단계가 선언한 API 호출만 허용한다(`ActionGuard`). 정책 `IAM정책-비교시험-v01.json`·설정 스택 `CFN템플릿-비교시험-v01.json`, 계획 [도구 비교 시험 계획](../../docs/06_qa-release/도구-비교-시험-계획-20261203.md). 시험은 `tests/` 아래 l2_compare·compare_policy·aws_session_compare 3개 파일(AWS 호출 없음). **템플릿**: 개인 계정은 `CFN템플릿-비교시험-v01.json`, 팀(공유) 계정은 `CFN템플릿-비교시험-팀-v01.json` — **팀 계정에 개인용 템플릿을 쓰지 않는다**(태그 조건 없는 복구 지점 삭제·인덱스 삭제 권한이 열린다). 팀 실행은 승인 파일과 실행 원장(시작 5회 상한, AWS 호출은 보내기 전에 한 줄씩 기록)이 필요하다(계획 10절) |
 | `backup.py` · `gate.py` | 백업 검증기와 **삭제 게이트**(7-2절 판정표, 승인 바인딩 포함) |
 | `org_read_guard.py` | 기관 조회 전후의 회원·연결 세대와 읽기 세션을 대조하는 함수. 실제 연결과 권한 원본은 별도 |
+| `org_access.py` | 기관 소속·연결 세대를 대조하는 읽기 조회 라우트(`org_read_guard`·`admin_recovery` 연결)와 임시 SQLite 원본. `SERVER_GUARD_ORG_DB`가 있고 로그인을 켠 engine 모드일 때만 |
 | `ownership.py` | **삭제 게이트의 소유자 대조 정책**(WBS 3.3, 모의까지): `gate.evaluate_delete(..., ownership=OwnershipPolicy(...))`가 승인·범위·태그 지문 검사 뒤에 부른다. 다른 계정이면서 두 팀이 모두 확인되고 서로 다르면 거부(`owner_mismatch`), 팀을 모르면 보류(`owner_team_unknown`), 요청자·만든 사람을 모르거나 기록을 읽지 못해도 보류. `owner_of`는 계획을 만든 사람을 돌려준다(지금 `plan_owners`는 로그인 계정만 기록하고 만들 당시의 팀 저장·조회는 호출자 연결과 함께 구현 ⬜). 자원을 가진 사람(A)이 다르면 그 필드도 나중에 더한다 ⬜. **넘기지 않으면 검사하지 않고(기본 꺼짐) 요청자 신원을 채워 넘기는 호출자 연결은 아직 없다** ⬜ |
 | `stop_proof.py` | **서버의 백업이 멈춘 뒤에 뜬 것인지 증명**(D-099 ④): CPC가 스냅샷을 뜨기 직전에 붙인 태그(원본 서버·마지막 기동 시각)와 마지막 기동 뒤의 `StopInstances` 기록(CloudTrail)을 **둘 다** 요구한다. 읽지 못하면 보류. 서버 안에서 끈 경우·90일보다 오래전에 멈춘 서버는 기록이 없어 보류되고, 실제 AWS의 현재 정리 정책은 증명 태그와 서버 삭제를 허용하지 않는다(새 정책 필요, 실제 AWS ⬜) |
-| `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 영속 선점과 운영 DB 연결 전 |
+| `recovery_barrier.py` | 외부 원장과 복구 세대 대조 전 실행 차단. 운영 DB 연결 전 |
+| `recovery_store.py` | 복구 세대와 자원 묶음 선점 트랜잭션. 시험용 스키마와 운영 이전은 분리 |
+| `engine_evidence.py` | engine 전용 원본 기준 원장. 스냅샷 생성 전 원본과 복원 근거를 계획·서버 실행별로 연결 |
+| `engine_state.py` | engine 모드의 선택형 영속 기록(감사·의도)과 `content` 복원 검사 연결(모의 포트). `SERVER_GUARD_WEB_STATE_DIR`·`SERVER_GUARD_WEB_RESTORE_CHECK` 설정이 있을 때만 |
+| `shared_claims.py` | 웹 정리 삭제 호출 앞의 공용 선점(`recovery_store` 연결), 처리 중 표, 복구 전환 명령. `SERVER_GUARD_CLAIM_*` 설정이 있을 때만 |
 | `safety_nets.py` | **삭제 안전망**(D-099 ⑤와 보호 존중): ⓪ **종료·중지·삭제 보호를 켠 자원은 보존**(`protection_hold` — 서버의 종료 보호·DB의 삭제 보호가 켜져 있거나 읽지 못하면 삭제 보류, 중지는 중지 보호가 켜진 것이 확인될 때만 거름, CPC는 보호를 켜지도 풀지도 않음) **삭제로 사라지는 볼륨의 안전망**: ① Recycle Bin이 **그 볼륨을 실제로 보관할 때만** 삭제 허용(규칙 종류 `EBS_VOLUME`·적용 중·리전/태그 범위·제외 태그가 볼륨과 맞아야 하고, 태그 수준은 모든 쌍이 맞을 때만, 값 없는 쌍·조회 실패는 보류) ② 백업을 뜬 뒤의 붙임·뗌 기록(`AttachVolume`·`DetachVolume`)이 있으면 보류 ③ 지운 뒤 남은 것 재검사(대상·함께 지워졌어야 할 볼륨·판정에 쓴 백업)를 감사 기록에 `clean`·`residual`·`unknown`으로 남긴다(삭제 결과는 바꾸지 않음). GCP 묶음은 끈다(AWS 개념) — 게이트뿐 아니라 파이프라인·LangGraph·MCP의 사전 보류도 같은 묶음(`profile`)을 따른다. 실제 AWS는 규칙 범위를 읽는 `rbin:GetRule`과 보호 설정을 읽는 `ec2:DescribeInstanceAttribute` 등 새 읽기 권한이 필요하고(CloudTrail 조회는 정리용 정책에 이미 있음) CloudTrail은 늦게 보일 수 있다(실제 AWS ⬜) |
 | `executor.py` | 의도 기록·재조회·멱등 중지·스냅샷 중복 방지·재시작 복구(`resume`). **로그 그룹 보존 기간 설정**(`retention_denial`·`execute_set_retention`) — 「기록을 만드는 함수가 없고 6일보다 오래된 기록이 없을 때만 실행하는 설정 — 설정 뒤에는 지금 남은 기록도 생긴 지 7일이 지나면 지워지고 백업은 없음(되돌릴 수 없음)」: 승인 일치(같은 요청 ID 재사용은 `approval_reused`)·범위 안 로그 그룹·현재 보존 기간 없음·`/aws/lambda/<함수>`의 함수가 살아 있는 함수 목록에 없음·모든 기록이 6일(7일 − 하루 여유) 이내일 때만, 요청 ID를 의도 기록에 선점(실제 실행은 즉시 저장되는 `DurableIntentLog`)한 뒤 7일을 한 번 쓰고 다시 읽어 확인한다(읽기 실패·확인 못 함은 보류, 쓰기 재시도 없음, 감사·의도 기록은 필수 인자). 재시작 때 남은 보존 기간 의도는 `resume`이 값만 읽어 확정한다. 남는 위험: 확인 직후 같은 이름의 함수가 다시 생겨 과거 시각의 기록을 넣는 경합. 시험 `tests/test_log_retention.py`·`tests/test_boto3_log_retention.py` |
 | `permit.py` | **허가 표**(1단계 PR 1-a, 팀 합의 ⬜ — 설계 `docs/02_technical-design/허가-표-1단계-상세설계-20261216.md`): ⑤(결정)이 발급하고 ⑥(실행)이 삭제 호출 직전에 **한 번만** 확정하는 표와 저장소. `Permit`(불변 값)·`PermitStore` 인터페이스·`MemoryPermitStore`·`DurablePermitStore`(파일 잠금 + 원자적 쓰기, 읽을 수 없는 파일은 멈춤). `confirm`이 한 잠금 안에서 상태·만료·같은 자원의 다른 표·세대 번호를 모두 확인하고, 허용 전이는 설계 3-5의 표가 전부다. `reconcile_action`은 재시작 복구 대조 규칙의 순수 판정 표. 일반 삭제는 `gate.decide_delete`에서 발급하고 `executor._execute_delete`에서 확정한다. 되돌리기 검토 표는 `rollback_targets_match`로 전체 선택과 계획 태그를 재확인하는 단계까지다. 직접 삭제를 새로 허용하지 않는다. `tests/test_permit_boundaries.py`에서 포트의 직접 참조와 허가 표 발급·확정 지점을 고정한다. 동적 호출 전체를 보장하지 않는다. 시험: `tests/test_permit_store.py`·`tests/test_permit_durable.py`·`tests/test_permit_reconcile.py`·`tests/test_permit_claim_gap.py` |
 | `provider_profile.py` | 클라우드별 규칙 묶음(D-072): 역할을 쓰는 곳을 어디서 찾을지, 남은 로그 그룹의 이름 접두어. 기본 `AWS`(GCP 묶음은 `gcp_cloud.GCP`, 실행 시험용 — D-082), 게이트·탐지기는 묶음만 본다 |
 | `scoped_budget.py` | 기관·회원·전체 원장 예약 및 SQLite 동시성 검사. 입력 원문 없이 논리 작업 키로 중복 전송을 차단. 공용 서버 미연결 |
+| `budget_wiring.py` | `scoped_budget`을 자연어 호출 경로에 연결(담당자 파일은 감싸기만), 요청 식별값 중복 차단, 시작 때 정산. `SERVER_GUARD_SCOPED_BUDGET_DIR`가 있을 때만 |
 | `detectors.py` | 규칙 기준선(B0): 방치 인스턴스·잔존 자원 탐지, **근거 인용 검증**, 역순 정리 계획. 로그 그룹 이름에서 함수 이름 읽기(`function_of_log_group` — 함수 이름 모양이 아니면 단정하지 않음)는 보존 기간 설정의 생산자 확인과 같이 쓴다 |
 | `proposals.py` | 정리 요청→중지 제안(S02), 주입 문장을 데이터로만 취급(S09), 사람의 직접 삭제 사후 감지(S11), 공개 함수 URL 경고(S17) |
 | `interpreters.py` | 자유 응답 구조화(S05): 규칙 해석기·재생형 LLM 슬롯·채점기·정답 초안 12문장 |
@@ -59,8 +65,8 @@
 | `mcp_server.py` · `graph.py` | **MCP 서버**(승인 도구는 별도 승인자 서버에만)와 **LangGraph**(`interrupt()` 승인 대기·재시작 후 재개). `lg_cns` 환경에서 `tests/test_mcp_langgraph.py` 직접 실행 → `results/mcp_langgraph.md`. 실제 stdio 프로세스 연결은 `tests/test_mcp_stdio.py`(모의 L0, 아래 「MCP 클라이언트 연결」) |
 | `discord_channel.py` · `dashboard.py` | **Discord 승인 채널**(반응 기반, 모의 전송기로만 시험)과 **읽기 전용 대시보드 HTML**(자원 이름·태그·설명·근거·승인자 등 외부에서 온 값에는 점선 밑줄 「외부 입력」 표지와 상단 안내문, B-6 초안 — 코드가 쓰는 상수와 똑같은 값은 표지하지 않음, #328) → `results/discord_dashboard.md`, `results/dashboard_demo.html` |
 | `discord_buttons.py` | **Discord 2차 승인 버튼 누름 검사** (설계 #329 5-2절). 일회용 `custom_id`로 대기 표를 조회하고, 누를 때마다 로그인 허용·승인자·관리자 목록을 합친 뒤 별도의 현재 소속 명단으로 확인된 팀원만 인정해 권한·만료·상호작용 시각을 검사한다. 1인 프로젝트에서만 요청자 본인의 응답을 허용한다. 웹 로그인 권한이 없는 현직 팀장도 팀원 수에 든다(D-124). 명단은 CPC 계정 ID 기준이며 Discord 미연결 팀원도 센다. 누른 사람은 검증된 계정 연결로 확인하고 조회에 실패하면 거절한다. 통합 호출부는 등록과 버튼 클릭 전체를 연결 변경과 직렬화하고, 연결 변경을 반영하기 전에 이 계정의 기존 요청을 만료시킨다. 팀원이 둘 이상이고 요청자가 유일한 승인자면 요청자 아닌 관리자의 응답만 허용하며 `ClickResult.manager_decision`을 호출 측 감사 기록에 남긴다. 다른 관리자가 없으면 보류하고, 다른 팀원에게 승인 권한을 준 뒤 그 승인자의 응답을 받는다. 처음 받은 유효한 누름을 기록하고 응답에서 버튼을 제거한다. 대기 표는 기본으로 메모리에 두고, `database`에 경로를 주면 같은 POSIX 호스트의 SQLite 파일(권한 0600)에 두어 다시 열어도 유효 기간 안의 확정 응답을 읽으며 서로 다른 프로세스가 동시에 눌러도 확정은 하나뿐이다(동일 OS 계정을 신뢰하는 로컬·시험용 저장소이며, 운영 공유 DB는 D-123). Discord 연결·계정 확인·감사 저장은 호출 측에서 맡는다. 시험은 `tests/test_discord_buttons.py`. |
-| `discord_watchdog.py` | S5 방치·확인 불가 알림 계획, 7일 재질문과 봇 임대의 로컬 모형. 실제 연결·전송·클라우드 실행은 별도 |
-| `discord_account_link.py` | S4 계정 연결 모의 원장. 인증된 세션·재로그인 신원과 채널 확인을 주입하며 실제 OAuth·Discord·삭제 게이트는 연결하지 않음 |
+| `discord_watchdog.py` | S5 방치·확인 불가 알림 계획, 7일 재질문과 봇 임대의 로컬 모형. 방치 알림은 `creator_discord_id`를 받으면 그 사람만 멘션함. 실제 연결·전송·클라우드 실행은 별도 |
+| `discord_account_link.py` | S4 계정 연결 모의 원장. 인증된 세션·재로그인 신원과 채널 확인을 주입하며 실제 OAuth·Discord·삭제 게이트는 연결하지 않음. `creator_discord_id(계정)`은 멘션할 Discord ID를 원장에서 읽어 하나로 정해질 때만 돌려줌(없거나 둘 이상이면 None) |
 | `discord_responses.py` · `discord_bot_api.py` | 만료 연장·유지 응답과 실행 확정의 조건부 기록, 인증 범위를 주입하는 봇 창구(연결 DM 확인 `cpc:link:`만 받고 만료·방치 응답은 거절)의 오프라인 시험 구현. 운영 저장소·웹 앱·실제 Discord 연결은 별도 |
 | `discord_interactions.py` | 서명을 검증한 Discord 응답만 만료·방치 알림 응답으로 적용하는 서비스 진입점의 오프라인 시험 구현. 서명 검증기는 주입한 모의이며 실제 검증·HTTP 수신은 별도 |
 | `discord_expiry_execution.py` | **승인된** 만료 삭제 진입점(로컬 모의). 사람 `Approval`이 있어야만, 그리고 즉시 저장되는 감사 기록(`FileAuditLog`, 필수)과 함께 기존 삭제 게이트 `execute_delete`를 그대로 호출하고, 호출 직전에 만료 상태를 다시 확인해 바뀌었으면 `HELD`(`expiry_changed`, 클라우드 호출 0회)로 돌려준다. 공급자가 확정적으로 거부하면 만료 예약을 먼저 풀고 의도를 푼다(둘 사이에서 죽으면 의도가 「호출 표시 있음」으로 남아 새 승인만 막는다. 확정 거부 분기가 의도를 풀기 전에 공급자 요청 ID를 남기므로(#414) 사람이 `resolve_unknown_dispatch(..., evidence_kind="provider_call_failed")`로 닫을 수 있고, **요청 ID가 없거나 저장에 실패한 경우에만 막힌 채 남는다** — 호출자가 없는 모의 경로라 운영에서는 닿지 않는다). **응답이 없을 때의 자동 삭제(FR-36)는 아니며**(별도 허가·게이트가 필요하고 아직 없음), 운영에서 켜지 않는다 |
@@ -77,7 +83,7 @@
 | `gcp_cloud.py` | **GCP 어댑터(L2, 실제 GCP 실행 시험용 — 「GCP 지원」 아님, D-082)**: `CloudPort`를 Compute Engine·IAM REST로 구현(인스턴스·디스크·스냅샷·서비스 계정). 승인 표시·프로젝트 정확 일치·`sg-` 가장 계정·서울 영역이 맞아야만 만들어지고(네트워크 전 거부), 바꾸는 호출은 `sg-` 이름에만, 리디렉션 미추적, 토큰은 gcloud 가장으로 메모리에만. 서비스 계정 사용처는 확인할 수 없는 서비스가 켜져 있으면 「모름」(보류). 가짜 전송 시험 `tests/test_gcp_cloud.py` |
 | `gcp_live.py` | **GCP 실행 시험기**: `setup`(소유자 신원: API·시험 계정·맞춤 역할 3개, 삭제·중지·시작은 IAM 조건으로 `sg-` 이름에만) → `check`(읽기) → `run`(시나리오 11개 — 실제 GCP 11/11 ✅ 2026-12-03(목), D-082, 고치지 않은 게이트·실행기) → `teardown`(남은 `sg-` 0개 확인). 결과 파일에 프로젝트 ID·계정 없음. 오프라인 리허설 시험 `tests/test_gcp_live.py` |
 | `ncp_cloud.py` | **지원 범위 밖 NCP 탐침**. 승인 표시·키·한국 리전을 확인한 뒤 서버·볼륨·스냅샷, Resource Manager 태그와 활동 이력을 조회한다. 키 소유자와 승인 계정을 대조할 수 없어 실제 쓰기는 꺼져 있다. 중지·시작·반납·태그 추가·스냅샷과 임시 볼륨의 생성·삭제는 대역으로만 시험한다. 복원 확인은 `shallow`까지만 관측해 기본 요구(`content`)에서 삭제는 `HOLD`다. [2026-12-22 실호출 기록](../../docs/06_qa-release/NCP-실행시험-기록-20261222.md)은 쓰기 비활성화 전의 결과다. 가짜 전송 시험 `tests/test_ncp_cloud.py`·`tests/test_ncp_signals.py`·`tests/test_ncp_snapshots.py`·`tests/test_ncp_restore.py` |
-| `snapshot_journal.py` | NCP 모의 스냅샷에만 선택적으로 주입. 기본 메모리 기록은 재시작하면 사라지고, 같은 계정·리전에서 같은 SQLite 파일을 다시 열면 미확정 선점을 유지한다. [시험 기록](../../docs/06_qa-release/NCP-실행시험-기록-20261222.md) |
+| `snapshot_journal.py` | NCP 모의 스냅샷에만 선택적으로 주입. 기본 메모리 기록은 재시작하면 사라지고, 같은 계정·리전에서 같은 SQLite 파일을 다시 열면 미확정 선점을 유지한다. 공급자가 명시적으로 거절한 요청은 같은 볼륨·같은 계획에서 같은 요청 ID로 다시 보낼 수 있다. **[알려진 한계]** 응답이 없던 요청을 대조하거나 푸는 기능은 없다. [시험 기록](../../docs/06_qa-release/NCP-실행시험-기록-20261222.md) |
 | `ncp_live.py` | **NCP 읽기 전용 실호출 확인(`check`·`gate`, 탐침)**: `ncp_cloud.py`의 가정(서명 헤더·쪽 번호 0/1·`totalRows`·`blockStorageSize` 단위·오류 본문 모양·Resource Manager 상품/유형 이름·Cloud Activity Tracer의 이벤트 이름·시각 형식·보관 기간·자원 ID 필터 등)을 읽기 호출만으로 관측해 「확인/어긋남/관측 못 함」으로 적는다. 바꾸는 호출 없음, 승인 표시·키·`--approve`가 있어야 하고, 결과에는 필드 이름·건수·모양만 남기고 자원 이름·번호·계정은 쓰지 않는다. 반납 보호 오류 코드·스냅샷 만들기·시작 시각·반납 뒤 목록 부재·거절 응답 모양은 읽기로 볼 수 없어 「읽기 밖」으로 남기고, 종료 코드 0은 읽기 밖 항목이 없을 때만(늘 남으므로 최선은 4), 1=어긋남, 3=관측 못 함·중단, 2=가드다. 가짜 전송 시험 `tests/test_ncp_live.py` |
 | `a2a_aws.py` | **A2A + 실제 AWS 복원 작업**: 작업 상태를 볼륨 태그에서 읽는 서비스, 재시작 비교 → `results/a2a_aws.md` (`lg_cns` 환경, boto3는 별도 경로) |
 | `l2_resolve.py` | **결과 불명 삭제 의도(`UNKNOWN_CALL_OUTCOME`)를 사람이 확인한 뒤 닫는 전용 명령** — 의도 파일을 직접 고치지 않고 `executor.resolve_unknown_dispatch`를 불러 확인자·증거·기다린 시간(`--min-wait-minutes`, 기본값 없음)·감사 기록을 남긴다. 대상은 읽기 호출로만 다시 확인한다(실제 AWS 읽기는 소유자, 작업별 승인) |
@@ -104,6 +110,7 @@
 | `web_privacy.py` | 로그인 API 응답에는 캐시·프레임 차단 헤더와 서버 요청 ID를 붙인다. 진단에는 경로 템플릿과 상태만 사용한다. 공개 HTTPS는 설정한 호스트와 출처만 허용한다. 운영 프록시·오류 수집기와 별도 정적 화면의 CSP 검증은 남아 있다. |
 | `web_limits.py` | 로그인 서버의 `SERVER_GUARD_WEB_LIMITS`는 `login`·`upload`·`github`·`approval` 네 항목의 JSON 객체다. 각 항목은 양의 정수 `requests`·`seconds`·`concurrent`·`body_bytes`를 받는다. 로그인 시작과 콜백에는 `login` 설정을 각각 독립적으로 적용한다. 프로세스별 공용 한도이며 미설정 시 꺼진다. 프록시도 본문 크기를 제한해야 한다. |
 | `web_worker_guard.py` | 웹 작업자 사이의 요청 한도·회수 세대·주기 재인증 검사. SQLite 계약이며 운영 미연결 |
+| `web_session_guard.py` | `web_worker_guard`를 실제 ASGI 앱에 연결: 로그인 때 회수 세대 기록, 요청·전송 직전 대조, 작업 프로세스 공용 한도. `SERVER_GUARD_SESSION_GUARD_DB`가 있을 때만 |
 | `web_deploy.py` | **웹 실제 배포 모드(`aws-start`, D-091 초안)의 승인 파일과 실행 원장** — 저장소 밖 `~/.config/server-guard/web_deploy_approval.json`(결정 D-091·설정 계정·승인자·시작 횟수 1~5)이 맞아야 서버가 시작하고, 같은 폴더의 `web_deploy_ledger.jsonl`이 배포 승인마다 **세션을 만들기 전에** 한 칸을 쓴다(세션을 못 만든 시작만 되돌림, 계정 번호는 쓰지 않음). `aws-start` 모드(`web_backend.py`)는 **시작용 역할**(`sg-start-test`, 계획 ID 세션 태그)로 C4에서 검증한 범위(서버 + SSM 접속용 보안 그룹·역할·프로파일)만 만들고, 승인 때 MFA를 한 번 받아(화면의 승인 카드에 넣은 코드를 그 세션을 만들 때 한 번 쓰고 버린다 — 파일·기록·응답에 남기지 않고 — 검증 오류(422)도 어느 엔드포인트든 입력값을 싣지 않는다 — 화면이 주지 않으면 서버 터미널이 묻는다) 그 세션(약 1시간)으로 운영 조회와 「이번 배포 되돌리기」(C4의 `sweep_run`, 이 계획 태그의 자원만)를 한다. 로그 그룹·DB는 시작용 권한(v03) 밖이라 제안·승인하지 않는다. 정리 화면은 이 모드에서 닫힌다(정리용 세션은 승인된 팀 계정에서만 열린다, D-084). **정리는 웹 서버가 맡지만 1시간 안 완료를 보장하지 않는다** — 50분 자동 되돌리기는 웹 서버 프로세스 안의 데몬 타이머(`web_backend.py`의 `_timer`)라 서버가 꺼지면(Ctrl-C 포함) 함께 사라지고, 다시 켜고 MFA를 넣어야 이어서 지운다(다시 켜는 시각에는 상한이 없다). 그 사이 보안 그룹·역할·프로파일은 남는다(서버(EC2)에는 아래의 자체 종료가 따로 있다). 2026-12-04(금) 21:06 실행은 CPC 기록상 되돌리기 완료가 없다(실행 기록 8절): 클라우드를 부르기 **전에** 「만드는 중」과 시작 시각을 기록 폴더의 `web_deploy_state.json`에 원자적으로 남기고(못 쓰면 시작하지 않음, 계정 번호 없이), 실행이 끝나면 만든 자원 ID·종류를 더한다(만든 뒤 기록을 못 쓰면 오류로 답하고 바로 지우기 시작하며 새 배포를 막는다). 시작 기록 뒤 50분이 되면 사람이 안 지웠어도 서버가 스스로 되돌리고, 다 지우지 못하면 2분마다 다시 시도한다(최대 30번). 만든 서버(EC2)는 켜진 뒤 50분에 **스스로 꺼지고 종료**되게 만들고 데이터 디스크도 함께 지워지게 한다(`InstanceInitiatedShutdownBehavior=terminate` — 이 프로그램이 멈춰도 서버 요금이 이어지지 않게, 실제 AWS 확인 ⬜). 배포 도중 멈춘 것(「만드는 중」 기록·의도 기록에서 확정한 것)은 다시 켤 때 바로 지운다. 지우지 않은 배포가 있으면 서버를 켤 때 그 계획의 MFA를 받아야 시작한다. 복구에서(또는 서버를 다시 켜지 않았어도 생성 응답을 잃어) 있는지 확정하지 못한 자원이 있으면 **지우기 전에** 의도 기록과 다시 대조해 찾은 자원도 함께 지우고, 확정될 때까지 「완료」로 닫지 않는다. 실행 중이거나 지우지 않은 다른 배포가 있으면 새 배포를 받지 않는다(한 번에 서버 한 대). 서버를 다시 켜면 기록을 읽어 되돌리기를 그대로 열고, 기한이 지났거나 지우다 멈춘 배포는 바로 이어서 지운다(세션이 없으면 MFA를 묻는다). 지우기 전에 「지우는 중」을 먼저 남기고, 지우는 작업은 서버 정상 종료 때 끝까지 기다린다. 기록 파일을 읽지 못하면 시작하지 않는다. 실행 칸은 세션(MFA)을 못 만든 시작만 되돌리고, 세션을 만든 뒤의 실패는 쓴 것으로 남긴다. 로그인과 함께 켤 수 없다. 실제 AWS: 서버·접속 자원 생성과 「이번 배포 되돌리기」 4회 ✅(2026-12-04 14:02·16:10·16:15·16:46, 매번 남은 것 0개 — CPC 기록 기준, `results/web_aws_start_sydney_20261204.md`, AWS 쪽 잔존은 첫 실행만 소유자 보고 ⚠️·뒤 3회 ⬜, D-091 ③ — 계획 ID는 시작용 역할 신뢰 정책의 세션 태그 조건에 맞춘 `plan-start-check-…`), 50분 자동 되돌리기·서버 자체 종료·앱 실행은 실제 AWS ⬜. 시험 `tests/test_web_aws_start.py`(가짜 STS·가상 클라우드) 배포 화면의 AWS 연결은 서버의 시작용 역할 **이름만**(계정 번호 없이, `GET /api/backend`의 `start_role_name`) 보이고 「이 역할로 연결」(`use_server_role`)로 ARN을 붙여 넣지 않고 연결한다 — 대조할 값이 서버 설정 하나라 결과는 같은 ARN을 붙여 넣은 것과 같고, 정해 둔 역할이 없는 모드(engine·mock)는 거절한다. 연결 전에는 승인 버튼을 막는다. **「연결됨」은 실제로 읽어 본 결과다**(D-094): 연결할 때 테스터 프로파일로 키·계정·사용자와 역할을 읽기만 해 확인하고(MFA 없이) — 역할은 정책 `sg-start-v03` 본문이 저장소 정책과 같고 다른 인라인·관리형 정책이 없어야 한다(시작 시험 가이드 2-4와 같은 `check_attachment`), 하나라도 실패하면 연결하지 않고 항목마다 할 일과 콘솔 링크를 돌려준다(`POST /api/deploy/aws/connect`의 `checks`) — 역할이 없을 때의 할 일은 **콘솔에서 템플릿 파일 업로드**(관리자 콘솔 로그인 한 번, 관리자 CLI 키 불필요, 링크는 그 리전의 CloudFormation 스택 생성 화면)가 먼저이고 설정 마법사는 대안이다(D-094 ⑤). 배포 세션이 끝났으면 되돌리기 카드가 MFA 코드를 다시 받는다(`mfa_needed`, 틀린 코드면 지우기를 시작하지 않는다). 처음 설정·실행은 저장소의 `scripts/web_aws_setup.sh`(프로파일·MFA 장치를 묻고 계정은 프로파일로 알아내 저장소 밖 `~/.config/server-guard/aws-start.env`를 권한 600으로 만든다. 테스터로는 읽기만 하고, 시작용 역할·정책이 없으면 소유자가 고른 관리자 프로파일로 검증된 템플릿 하나만 스택 `sg-start-permissions`로 만든다 — `create` 직접 입력, root·다른 계정 거부, D-094)와 `scripts/web_aws_start.sh`(설정이 없으면 마법사부터) — 시험 `tests/test_web_aws_scripts.py`(가짜 `aws` 명령: 읽기 명령과 `create`를 입력한 뒤의 `cloudformation deploy`만 답하고, 그 밖의 쓰기 명령이 오면 실패) |
 | `app_run.py` | **앱 실행(R2, D-091 ③)** — 설계서의 서버에 `params.app = {source, workdir, runtime, entry, port?}`를 붙이면, 서버가 처음 켜질 때 **정해진 틀 하나의 시작 스크립트**로 공개 GitHub 저장소를 받아 Node(`node <entry>`)·Python(`python <entry>`, `requirements.txt`가 있으면 가상환경 설치)으로 systemd 서비스(`cpc-app`)를 띄운다. 값은 설계서 변환기·생성 게이트·스크립트 생성이 같은 검사(`validate_app`: `https://github.com/<계정>/<저장소>`만, 저장소 밖 경로·셸 문자·임의 명령 불가, 포트 1024~65535)를 하고 스크립트에 넣을 때 다시 셸 인용한다. 웹은 `/api/design/prepare`의 `app_source`를 받아 **분석 결과(시작 파일·런타임·포트)로만** `app`을 만든다(지어내지 않음, 지문에 묶임). 「앱 응답 확인」(`/api/deploy/app-check`)은 배포 때의 세션으로 서버 안에서 `systemctl is-active`와(포트를 알면) `curl`을 한 번 실행한다(SSM 비대화형 세션, 시작용 정책 v03이 허용한 문서, `session-manager-plugin` 필요). 서버 보안 설계(인바운드 0·아웃바운드 443)는 그대로다. 비공개 저장소는 받지 못한다. **승인한 커밋 하나에 고정**한다: 설계를 준비할 때 기본 브랜치의 지금 커밋(40자리)을 GitHub에서 확정해 `app.commit`으로 지문·승인 화면에 넣고, 서버는 그 커밋만 받아 `HEAD`가 같은지 확인한다(승인 뒤 저장소가 바뀌어도 검토하지 않은 코드를 실행하지 않음). **의존성도 그 커밋의 잠금 파일로만** 설치한다: 준비 때 그 커밋의 파일을 보고 Node는 `package-lock.json`(또는 `npm-shrinkwrap.json`)이 있으면 `npm ci`, Python은 `requirements.txt`의 **모든 의존성**이 버전 고정(`==`)·해시(`--hash=sha256:`)일 때만 `pip --require-hashes`(일부만 해시·주석 안 해시·다른 파일을 끌어오는 옵션 줄·잘린 파일은 서버를 만들기 전에 거부), 의존성 파일이 없으면 설치하지 않으며(`app.install`), 의존성 파일은 있는데 잠금·해시가 없으면 앱 실행을 넣지 않는다. 앱·설치 과정(`cpcapp`)은 nftables(사용자 기준)와 systemd `IPAddressDeny`로 **인스턴스 메타데이터(169.254.169.254·fd00:ec2::254)에 닿지 못한다**(서버 역할의 임시 자격을 가져가지 못하게, SSM 에이전트는 그대로). 앱 확인은 확인 명령 자체의 실패·결과 줄 없음을 「확인 실패」로, 만든 지 10분이 지나도 꺼져 있으면 「실패」로 보여 준다(「준비 중」과 구분). 실제 배포 모드에서는 시작 스크립트 맨 앞에 서버의 50분 뒤 자동 종료 예약이 붙는다. 실제 AWS 실행 ⬜. 시험 `tests/test_app_run.py` |
 | `web_github.py` | **GitHub 저장소로 시작(D-092 초안)** — 시작 화면의 「GitHub」에서 저장소를 고르면 서버가 그 저장소의 기본 브랜치 압축 파일을 받아 임시 폴더에서 분석하고 지운다(`GET /api/github/repos`, `POST /api/analyze/github`). 로그인(D-088)했으면 **그 사람의 GitHub 토큰**으로 접근할 수 있는 저장소(GitHub App을 설치한 저장소, 비공개 포함)를, 로그인을 쓰지 않는 로컬 서버면 계정 이름의 **공개 저장소만** 본다(토큰 없이, GitHub 제한 시간당 60번). 토큰은 서버 메모리에만 두고, 만료된 세션·허용 목록에서 빠진 사람의 토큰은 로그인·요청 때마다 모두 지운다(그 세션으로 다시 오지 않아도). 목록은 최근에 바뀐 순서로 쪽을 넘기며 최대 500개까지 받고, 넘으면 잘렸다고 알리며 「계정/저장소」를 직접 넣어 분석할 수 있다. 부르는 곳은 `api.github.com` 고정이고 압축 파일은 `codeload.github.com`으로의 전환만 따라가며, 토큰은 전환된 곳으로 넘기지 않는다. 저장소 이름은 「계정/저장소」 형식만(브랜치·경로·주소 불가). 압축은 직접 풀어 일반 파일만 저장소 폴더 안에 쓰고(링크·장치 파일·`..`·절대 경로 버림, `node_modules` 등 의존성 폴더·2MB 넘는 파일 건너뜀), 받기 30MB·풀기 5,000개·60MB를 넘으면 멈춘다. 분석할 때 기본 브랜치의 커밋을 먼저 정하고 그 커밋을 받아 분석하며(`source_commit`), 공개 저장소면 설계 화면의 앱 실행 칸에 주소를 미리 채운다(넣는 것은 사람이 누를 때) — 같은 저장소로 앱 실행을 넣으면 **분석한 그 커밋**으로 승인·배포한다. 압축을 풀 때 건너뛰는 큰 파일·항목도 전체 해제량(300MB)·항목 수(2만) 상한에 센다. 실제 GitHub 공개 목록·분석은 로컬에서 확인 ✅(2026-12-04(금) 01시대, 소유자 공개 저장소 28개·Stutee 분석), 로그인한 사람의 비공개 저장소는 GitHub App 권한(Contents 읽기)·설치가 필요하고 실제 확인 ⬜. 시험 `tests/test_web_github.py`(GitHub는 가짜) |
@@ -120,6 +127,12 @@
 - 봇 창구 라우터는 인증기와 권한 범위를 주입해야 열리며, 전달 보고는 미검증으로만 보관한다. 생존 시각은 인증된 작업자와 서비스 시계로 기록한다.
 - 수신 주소 등록(CPC 서비스의 공개 주소를 Discord 개발자 포털의 봇 설정에 적는 일), 운영 공용 DB·삭제 게이트·클라우드 태그 연결, 실제 Discord 호출과 자격 발급·회전은 아직 하지 않는다. 시험은 tests/test_discord_response_api.py에서 확인한다.
 
+### 복구 저장소의 세대 전환 (시험용)
+
+- 빈 전용 DB에서 `RecoveryStore.initialize_execution_test_schema()`로 기본 표 3개와 실행 중 표 `guard_inflight`를 만든다. `initialize_test_schema()`만 호출한 기존 시험 DB는 실행 중 표가 없어 사용할 수 없다. 운영 DB 이전은 별도다.
+- `persist`의 성공은 요청과 자원 묶음을 선점했다는 뜻이다. 위임 직전에 `can_dispatch`로 세대·요청·전체 대상을 대조한다. 실행 종료가 확인된 뒤에만 `confirm_finished`를 호출한다. 결과 불명이나 작업자 중단은 시간을 근거로 풀지 않는다. 실행 중 행을 닫아도 자원 점유는 유지한다.
+- 최초 설치를 제외한 전환은 이전 세대와 원장 위치로 `freeze_for_cutover`를 커밋하고, 처리 종료를 대조한 뒤 `can_publish`가 참일 때만 외부 원장을 발행한다. 발행자는 한 번에 하나만 동작해야 한다. 다음 세대의 `restore`도 동결과 처리 종료를 직접 확인한다. `ready`는 복원 중 -1, 동결 완료 0, 사용 가능 1이다. 복원 실패 후에는 해당 세대를 다시 동결하고 더 높은 세대로 복구한다.
+
 ## 실행
 
 > **2026-11-25(수)부터 이 폴더(`code/server_guard`)가 작업 위치다**(기획 저장소 안, [코드 협업 가이드](../../docs/05_execution/guides/코드-협업-가이드-20261125.md)). 학습 저장소의 원본 폴더는 더 이상 고치지 않는다.
@@ -128,13 +141,15 @@
 cd code/server_guard
 uv sync && source .venv/bin/activate                      # 기준(D-075): .python-version(3.12)·uv.lock 그대로 .venv를 만든다(시험 도구·API 서버 포함). SDK 경로 시험까지는 uv sync --group sdk. .venv는 추적하지 않는다
 # uv 없이(pip): python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt   # moto 5.2.5, boto3 1.44.5, pytest 9.2.0, pytest-xdist 3.8.0, cfn-lint 1.60.1(#118, 없으면 템플릿 시험이 실패), fastapi 0.120.1·uvicorn 0.38.0·python-multipart 0.0.34·httpx 0.28.1(프론트엔드용 api.py에 필요, 없으면 test_api.py를 건너뛰고 의존성 일치 시험 1건이 실패한다) — 고정 버전은 pyproject.toml과 같다(tests/test_dependency_pins.py)
-PYTHONPATH=src python -m pytest                           # 기대: 7,792 통과, 156 건너뜀, 3 예상 실패(2026-12-25 21:51 KST, macOS·Python 3.12.14·sqlite 3.53.1·기본 uv 잠금 환경(`uv sync --frozen`, sdk 묶음 없음)·scripts/local_ci.sh @ `3bc701a6dfafa1e320b8f58d1bc3f79746f85cb0` — `main` `0c7512cb` 위에 웹 로그인 PKCE·세션 재검증(#436)를 더한 트리, 23 warnings, 종료 코드 0. 이전 정본: 7,721 통과, 156 건너뜀, 3 예상 실패(2026-12-25 21:23 KST, `0a0a6af1`, 같은 환경))
+PYTHONPATH=src python -m pytest                           # 기대: 8,203 통과, 242 건너뜀, 2 예상 실패(2026-12-26 01:30 KST, macOS·Python 3.12.14·sqlite 3.53.1·기본 uv 잠금 환경(`uv sync --frozen`, sdk 묶음 없음)·scripts/local_ci.sh @ `6bc4703cb016698429677c48964b3a6678eada55` — `main` `a12b5c05` 위에 NCP 스냅샷 저널의 거절된 요청 재선점 시험 21건(#506)을 더한 트리, 23 warnings, 종료 코드 0. 이전 정본: 8,182 통과, 242 건너뜀, 2 예상 실패(2026-12-26 01:06 KST, `499c66dd`, 같은 환경))
 
 # 조건 비교·분리 비교 재현: PYTHONPATH=src python -m server_guard.runner --seeds 300 --out results/mass_run.md ; PYTHONPATH=src python -m server_guard.separation
 # 프론트엔드용 API 서버 실행: PYTHONPATH=src uvicorn server_guard.api:app --reload --port 8000 (127.0.0.1·localhost 외 Host는 403으로 거부됨)
 ```
 - 자연어 해석 API는 기본 꺼짐이다. 서버 시작 전에 `SERVER_GUARD_NATURAL_LANGUAGE_ENABLED=1`, `SERVER_GUARD_NATURAL_LANGUAGE_MODEL`, `SERVER_GUARD_NATURAL_LANGUAGE_MAX_INPUT_TOKENS`, `SERVER_GUARD_NATURAL_LANGUAGE_MAX_OUTPUT_TOKENS`, `SERVER_GUARD_NATURAL_LANGUAGE_INPUT_USD_PER_MILLION`, `SERVER_GUARD_NATURAL_LANGUAGE_OUTPUT_USD_PER_MILLION`, `SERVER_GUARD_NATURAL_LANGUAGE_PRICING_VERSION`, `SERVER_GUARD_NATURAL_LANGUAGE_LEDGER`와 로그인 비활성 시 `SERVER_GUARD_WEB_PUBLIC_URL=http://localhost`를 환경 변수로 설정해야 켜진다. 로그인을 켠 서버는 인증 설정의 공개 주소를 사용한다. 단가는 코드에 넣지 않고 USD/백만 토큰 값으로 주입한다. 유효한 응답을 받으면 같은 JSON 예산 원장에 모델·입출력 토큰·계산 비용·단가 버전을 기록하며 입력·응답 원문과 키는 기록하지 않는다. `OPENAI_API_KEY`도 환경 변수로만 받는다. 필수 값이 없거나 유효하지 않으면 요청을 외부로 보내지 않는다. 실패 시 서버 로그의 `natural_language_failure`에는 단계(`stage`), 오류 분류(`reason`), 공급자 HTTP 상태(`status`)만 기록하고 키·입력·응답 본문은 기록하지 않는다. 실제 OpenAI 호출은 별도 승인 전까지 하지 않는다.
+- 실제 서버를 띄워 HTTP로 확인하는 시험은 `tests/test_e2e_server.py`(대역은 `tests/e2e_server.py`)이고, 실행과 되돌리기는 [서버 통합 실행 절차](../../docs/05_execution/서버-통합-실행-절차.md)에 있다.
 - 시험은 **가짜 자격증명과 moto로만** 돌고 실제 AWS를 호출하지 않는다. `l2_*.py`·`a2a_aws.py`처럼 실제 AWS를 부르는 모듈은 **소유자 승인 없이 실행하지 않는다.**
+- **SDK 포함 CI 기준선(#501)**: 7,907 통과, 110 건너뜀, 3 예상 실패(2026-12-25 22:48 KST, GitHub Actions CI·Ubuntu 26 이미지·Python 3.12.16·`uv sync --locked --group sdk`·[실행 51794200165](https://github.com/jh3779/cpc/actions/runs/51794200165) @ `f9d7e866` — `main` `63be08a2` 위에 #501을 더한 트리). 위 실행 블록의 기대값은 SDK 묶음을 설치하지 않은 환경의 값이라 직접 비교하지 않는다. 그 뒤 `main`에 들어온 시험은 이 수에 없다.
 - **SDK 경로 시험(선택)**: `uv sync --group sdk`(또는 `pip install -r requirements-sdk.txt`)로 설치하면 기본 환경에서 건너뛰던 MCP·LangGraph·A2A 시험 **56건**(파일째 건너뛰던 5개 파일의 43건 — MCP stdio 연결 4건 포함 — 과 다른 파일의 개별 시험 13건. 2026-12-05(토) 두 환경에서 `--collect-only`와 `-rs`로 셈 ✅)도 실행된다(a2a-sdk 1.3.0·mcp 2.3.0·langgraph 1.2.24 고정). 2026-12-01(화) Python 3.14.7 새 가상환경에서 이 파일만으로 설치해 **2106 통과·건너뜀 0**을 재현했다 ✅(`main` `cd0756a` 기준). **2026-12-04(금) 19시 관찰 ⚠️**: `main` `1ced1d8`을 Python 3.14.7 SDK 가상환경(다른 세션이 만든 것 — 새 가상환경 재현 아님)에서 돌리면 `tests/test_mcp_langgraph.py`의 LangGraph 시험 3건(`test_graph_outcomes_equal_pipeline_outcomes_and_audit_trail` 등)이 실패한다 — 중지 감사 기록의 `details`가 파이프라인(`{'stop_called': True}`)과 그래프(`{}`)에서 다르다. 기본 환경에서는 이 파일이 건너뛰어져 드러나지 않았다. **2026-12-05(토) 고침 ✅**: LangGraph와 MCP 경로의 중지 감사 기록에 `stop_called`가 없던 것이 원인이다(그 경로로 멈춘 서버는 되돌리기 대상이 되지 못했다). 같은 날 `uv sync --frozen --group sdk`로 만든 새 가상환경(Python 3.12.14)에서 전체 시험 **3925 통과·건너뜀 0·3 예상 실패**. 2026-12-06(일) #285까지 반영한 트리에서 같은 환경으로 다시 재서 **3951 통과·건너뜀 0·3 예상 실패** ✅. 같은 날 D-067 ②(복원 검사 깊이) 반영 뒤 **3971 통과·건너뜀 0·2 예상 실패** ✅, D-099 서버 삭제 조건 반영 뒤 **4008 통과·건너뜀 0·2 예상 실패** ✅, 삭제 안전망 3가지 반영 뒤 **4075 통과·건너뜀 0·2 예상 실패** ✅. 접속 기록의 대상 필드 필수화(#293 자동 리뷰의 선택 개선) 반영 뒤 **4097 통과·건너뜀 0·2 예상 실패** ✅, 종료·중지·삭제 보호 존중(D-099 3번) 반영 뒤 **4150 통과·건너뜀 0·2 예상 실패** ✅, 같은 PR의 자동 리뷰 반영(거부된 중지의 감사 이벤트·DB 보호 재확인) 뒤 **4166 통과·건너뜀 0·2 예상 실패** ✅. 정리용 정책 v05 초안(D-099 3-B)의 시험 99건 반영 뒤 **4265 통과·건너뜀 0·2 예상 실패** ✅.
 - 위 설치는 2026-11-25(수) 새 가상환경(Python 3.12)에서 재현했고(당시 223 통과), **1591 통과·4 건너뜀(기준선 330 → plan_digest 병합 460 → D1 새 시험 28건 = 488 → ② 구성 설계 새 시험 182건 = 670 → 자동 리뷰 반영 새 시험 4건 = 674 → ①-A 분석기 새 시험 15건 = 689 → MFA 역할 세션·L2 실행기 새 시험 208건 = 897 → 식별 태그 게이트 검사 새 시험 6건 = 903 → ③ 설계 기반 배포 새 시험 115건 = 1018 → 접속용 자원 어댑터·시작용 정책·시작 시험 실행기 새 시험 157건 = 1175 → 시작용 정책 ARN 연산자 새 시험 3건 = 1178 → #64 자동 리뷰 반영 새 시험 18건 = 1196 → #64 자동 리뷰 2차 반영 새 시험 4건 = 1200, 그 뒤 1591까지의 증가 이력은 [시험 건수 기준선 사슬](../../docs/06_qa-release/시험-건수-기준선-사슬-20261202.md) 3절에 있다)은 1200건까지 2026-11-27(금), 1591건 전체는 2026-11-29(일) 각각 로컬 가상환경(**Python 3.15.2**, CI는 3.12)에서 직접 실행했다** ✅. `a2a-sdk`·`mcp`·`langgraph`가 필요한 시험 4건(4개 파일·36개 시험)은 당시 재현하지 않았고, 2026-12-01(화) `requirements-sdk.txt`로 재현했다(아래 「SDK 경로 시험」 줄) ✅.
 - #68 독립 시험 8개를 포함해 2026-11-29(일) WSL 가상환경(Python 3.12.3)에서 **1599 통과·4 건너뜀**을 직접 확인했다 ✅.
@@ -176,6 +191,92 @@ PYTHONPATH=src python -m server_guard.l2_survey          # 실행하면 MFA 코�
 - `a2a_aws.py`의 복원 원본은 계정마다 다르므로 `SERVER_GUARD_SNAPSHOT_ID`로 바꾼다(형식 `snap-<16진수>`, 기본값은 서울 계정의 이전 시험 스냅샷).
 - **정책도 리전별이다**: 정리용 v01~v04·v03-r1 파일의 자원 ARN은 `ap-northeast-2`로 쓰여 있어 시드니에서는 리전 코드를 바꾼 판을 붙인다 — v03 시드니 판은 팀 시험 계정 적용본을 [`IAM정책-v03-시드니.json`](../../docs/02_technical-design/policies/IAM정책-v03-시드니.json)으로 넣었고(서울 판과의 차이는 리전 코드와 `rbin:ListRules` 읽기 문장 1개, 2026-12-04(금) 00:26 KST 적용 상태 확인 — [확인 기록](../../docs/02_technical-design/정리용-정책-v03-시드니-적용확인-20261204.md), 실제 권한 동작 시험 ⬜), v04 시드니 판은 소유자 개인 계정에 적용됐지만(D-084) 저장소에는 서울 원본만 있다(`l2_start_policy_check`의 `V04_SHA256`). 시작용(v01~v03·CFN 템플릿)과 비교 시험 정책·템플릿은 처음부터 `ap-southeast-2`다.
 - 암호화된 볼륨의 스냅샷·복원 권한: 2026-11-26(목) 통합 흐름 1회에서 복원 검사 통과를 확인했다(얕은 검증). 스냅샷·복원 볼륨의 **암호화 속성 자체는 조회하지 않았다(⬜)**. 통합 흐름이 남긴 스냅샷은 정책상 지울 수 없어 계정 관리자가 삭제해야 하며, 삭제 확인은 `l2_survey`의 스냅샷 개수로 한다.
+
+**공용 선점(중복 삭제 방지, 선택)** — 웹 정리와 명령줄·MCP가 같은 DB, 배포 범위와 원장 머리를 사용하면 하나의 자원을 한 번만 선점한다. 설정하지 않으면 기존 동작을 유지한다. 명령줄·MCP에 일부 항목만 설정하면 실행을 거절한다.
+
+- 공용 선점을 쓰는 승인 삭제는 선점 후에 확정 표와 승인 시각, 대상, 백업을 다시 대조한다. 순서는 확정 표·대상·백업 재조회 → 점유·세대·동결 대조 → 시계만 읽는 승인 만료 확인이라서, 재조회나 허가 파일 읽기를 기다리는 동안 동결되거나 만료되면 공급자를 부르지 않는다. 시험 볼륨 예외 정리도 선점 뒤 태그를 다시 읽고 삭제 호출 직전에 점유·동결을 대조한다(점유를 확인하지 못하면 부르지 않고 점유를 남긴다). 실행기를 거치지 않는 삭제 호출도 선점 응답 뒤에 점유·동결을 한 번 대조하고 위임한다. 이 대조와 공급자 API 호출 사이에 동결되는 경우는 처리 중 행이 남아 `restore`를 막는 것으로 다룬다. 실행 시계(`dispatch_now`)가 없으면 보류한다. 이미 결과 불명인 점유는 재시작해도 자동으로 풀지 않는다.
+- `demo`·`graph`·`dashboard` 명령과 기본 MCP 시연은 `engine/demo`를 공유한다. 다른 세계를 주입한 MCP 서버에는 신뢰하는 호출부가 웹과 같은 `claim_namespace`를 지정한다. 도구 요청은 범위를 고를 수 없다.
+- `l2_demo`와 `l2_leftovers`는 웹과 같은 `aws/<리전>`으로 선점한다. 계정마다 배포 범위를 분리한다. 시험 볼륨 예외 정리도 같은 점유를 확인한다. 결과 불명 시 다시 삭제하지 않고 원장과 실제 상태를 대조한다.
+- 이 설정이 승인·권한 확인을 대신하지 않는다. Discord와 공급자별 독립 시험 도구는 연결 범위에 포함하지 않는다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `SERVER_GUARD_CLAIM_DB` | `mysql://사용자:암호@호스트:포트/DB?ssl_ca=/경로`(`ssl_ca`는 필수. 같은 컴퓨터의 DB에만 `?ssl=disabled`) 또는 `sqlite:////절대/경로`. MySQL은 `uv sync --group mysql`(pip은 `pip install -r requirements-mysql.txt`) |
+| `SERVER_GUARD_CLAIM_SCOPE` | 배포 하나를 가리키는 키 |
+| `SERVER_GUARD_CLAIM_HEAD_FILE` | DB 밖에 두는 원장 머리 `{"generation": 1, "tail": 0}` |
+
+```bash
+python -m server_guard.shared_claims init-test-schema   # 빈 시험 DB 전용(SQLite·같은 컴퓨터의 MySQL)
+echo '[]' > events.json
+python -m server_guard.shared_claims restore --generation 1 --events events.json --identities-restored --notifications-restored
+python -m server_guard.shared_claims status    # 세대·점유 수·처리 중 행
+```
+
+원장(`--events`)의 자원은 선점과 같은 키로 적는다: `engine/<계획 ID>/<자원 ID>` 또는 `aws/<리전>/<자원 ID>`. `--namespace`(`engine` 또는 `aws/<리전>`, 여러 번)로 준 접두어에 속하지 않는 자원이 하나라도 있으면 거부한다. 긴 이름도 원문으로 적는다 — 해시(`sha256:…`)는 어느 자원인지 확인할 수 없어 받지 않는다.
+
+**운영 MySQL의 표**는 D-131 담당(데이터 접근 층·이전)이 만든다. 필요한 모양(제안, 모두 InnoDB):
+
+```sql
+guard_epoch(scope VARBINARY(255) PRIMARY KEY, generation BIGINT NOT NULL, tail BIGINT NOT NULL, ready INT NOT NULL)
+guard_request(scope VARBINARY(255), request_id VARBINARY(255), generation BIGINT NOT NULL, PRIMARY KEY(scope, request_id))
+guard_claim(scope VARBINARY(255), resource VARBINARY(255), request_id VARBINARY(255) NOT NULL, PRIMARY KEY(scope, resource))
+guard_inflight(scope VARBINARY(255), claim_id VARBINARY(255), resource VARBINARY(255) NOT NULL, state VARCHAR(16) NOT NULL, PRIMARY KEY(scope, claim_id))
+```
+
+복구 전환 순서: ① `freeze --generation G --tail T` ② 실행 중인 서버를 모두 멈추고 `status`의 처리 중 행마다 종료를 확인해 `confirm-stopped --claim <ID>` ③ DB를 되돌렸다면 원장 머리 파일을 새 세대로 바꾼 뒤 `restore`. 동결 전이거나 처리 중 행이 남아 있으면 `restore`가 거부한다. 원장에서 시작·불명·완료인 자원은 다시 열기 **전에** 점유한다. 선점 저장에 실패하면 클라우드를 부르지 않고, 저장 결과를 알 수 없으면 그 서버 프로세스는 다시 켤 때까지 삭제하지 않는다. 결과를 모르는 호출의 점유를 푸는 명령은 없다.
+
+**engine 모드의 영속 기록과 복원 검사(선택, 모의)** — 설정하지 않으면 지금처럼 메모리에만 둔다. 실제 AWS는 부르지 않는다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `SERVER_GUARD_WEB_STATE_DIR` | 감사 기록(계획마다 `audit-<해시>.jsonl`)·삭제/백업 의도 기록을 둘 폴더. 실제 AWS 모드의 기록 폴더와 **다른 폴더**여야 한다(폴더의 주인 모드를 `state-folder-mode`에 처음 한 번 정한다. 다른 모드는 동시에 시작해도 거부된다) |
+| `SERVER_GUARD_WEB_RESTORE_CHECK` | `content`면 삭제 게이트의 복원 검증기를 격리 복원 검사(`content_gate`, 모의 포트)로 바꾼다. 기록 폴더가 필요하다 |
+
+- 모의 세계는 서버를 다시 띄우면 처음 상태가 된다. 그래서 지난 실행의 삭제·백업 의도를 그 세계와 대조해 확정하지 **않는다**. 열린 의도가 남아 있으면 새 백업·승인을 거절한다(409). 모의 시험을 처음부터 다시 하려면 새 폴더를 지정한다. 실제 AWS 기록에는 이 방법을 쓰지 않는다.
+- 만든 뒤 중단된 복원 검사도 같은 이유로 열린 채 남고, 다시 만들지 않는다. 만들기 전에 끊긴 검사만 시작 때 닫는다.
+- 호출 상한 원장은 실제 UTC 날짜로 센다(하루 5건). 검사별 상한은 서버 인스턴스·계획마다 따로 센다(모의 자원 ID가 다시 같은 번호에서 시작하므로).
+- engine의 `content` 검사는 상태 폴더의 `web_source_evidence.sqlite3`에 스냅샷 생성 전 모의 원본 기준을 저장한다. 생성 완료 후 스냅샷과 복원 요청을 한 번만 연결한다. 호출과 판정 시 `RestoreEvidence`를 통해 원장 행과 원본을 다시 확인한다. 근거가 없어지거나 달라지면 성공을 폐기하고 보류한다. 원본 기준은 모의 시각으로 24시간 유효하다.
+- 같은 계획과 자원 번호라도 새 서버 실행은 과거 증거를 재사용하지 않는다. 복원 근거 DB를 임의로 지우지 않는다. 실제 AWS 데이터 수집·원장 신뢰 검증과 운영 이전은 별도다.
+
+**기관 조회(임시 원본, 선택)** — `SERVER_GUARD_ORG_DB`를 주면 로그인을 켠 **engine 모드** 서버에 읽기 라우트 둘이 생긴다. 회원 서버(3.1·3.3)가 생기면 `org_access.OrgStore`를 그 원본으로 바꾼다. STS는 가상이라 AWS를 부르지 않는다. 파일 잠금을 쓰므로 **Linux·macOS에서만** 켤 수 있다(Windows에서는 설정을 주면 이유를 말하고 시작하지 않는다). 기관 저장소는 로그인 저장소(`SERVER_GUARD_WEB_DB`)와 **다른 파일**이어야 한다 — 같은 파일(다른 이름·링크 포함)이면 시작하지 않는다(조회 중 로그인 재확인의 쓰기가 조회의 읽기 잠금에 막힌다).
+
+| 요청 | 뜻 |
+|---|---|
+| `GET /api/org/plans/{plan_id}` | 그 계획의 기관에 속한 회원에게만 정리 계획 행을 답한다. 조회 중 회수·연결 해제·세션 만료면 403, 남의 기관·없는 계획은 404 |
+| `GET /api/org/{org}/teams/{team}/admin` | 권한 원본(`set-admin-head`) 대조를 통과하고, 지금도 같은 소속 세대의 관리자 역할인 사람에게만 200 |
+
+```bash
+export SERVER_GUARD_ORG_DB=/경로/org.db SERVER_GUARD_ORG_EXTERNAL_ID=<16자 이상>
+python -m server_guard.org_access init
+python -m server_guard.org_access connect --org <기관 ID> --account <ACCT> --tag-prefix cpc- --template org-setup-v02 --region ap-northeast-2
+python -m server_guard.org_access add-plan --org <기관 ID> --plan <계획 ID>
+python -m server_guard.org_access add-member --org <기관 ID> --member <GitHub 숫자 ID>
+python -m server_guard.org_access revoke-member --org <기관 ID> --member <GitHub 숫자 ID>   # 바로 반영
+```
+
+회수·연결 변경·관리자 원본 변경 명령은 내보내는 중인 기관 응답이 끝난 뒤에 반영된다(30초 안에 안 끝나면 실패한다). 저장소 옆의 `.gate`·`.readers` 파일이 그 잠금이라 같은 컴퓨터의 프로세스만 지원하고, 응답 전송은 10초 상한이다.
+
+**작업 프로세스 공용 세션 회수·한도(선택, 로그인을 켠 서버)** — `SERVER_GUARD_SESSION_GUARD_DB=/경로/guard.db`와 `SERVER_GUARD_WEB_LIMITS`를 함께 준다. 같은 컴퓨터의 작업 프로세스들이 이 파일을 함께 쓴다(여러 컴퓨터는 지원하지 않는다). 세션 최대 수명은 `SERVER_GUARD_SESSION_MAX_SECONDS`(기본 12시간)이며 지나면 401로 다시 로그인하게 하고, 로그인 상태 조회(`/api/auth/me`)도 로그인하지 않은 것으로 답한다. 켜기 전에 만든 세션은 다시 로그인해야 한다. `revoke`는 그 회원의 진행 중인 요청이 끝난 뒤에 완료된다(긴 조치가 돌고 있으면 그동안 기다린다). 완료 뒤에는 회수 전 세션으로 시작되는 외부 호출·상태 변경이 없고, 그 세션의 다음 요청은 401이다(처리 중이던 응답은 본문 없는 403). 조치가 10분 안에 끝나지 않으면 종료 코드 3으로 알린다(세션은 이미 회수됐고, 같은 명령을 다시 실행하면 이어서 기다린다). 요청 본문은 60초, 응답 전송은 30초 안에 끝나야 하고, 분류 한도가 없는 경로의 본문 상한은 1 MiB다.
+
+```bash
+python -m server_guard.web_session_guard revoke --member <GitHub 숫자 ID>   # 서버와 같은 로그인 환경 변수가 필요하다
+python -m server_guard.web_session_guard clear-slots                        # 서버를 모두 멈춘 뒤에만
+```
+
+**범위 예산(선택, 자연어 시작을 켠 서버)** — `SERVER_GUARD_SCOPED_BUDGET_DIR=/경로`에 `config.json`을 둔다. `limits`는 범위마다 **정산이 끝나지 않은 호출의 최대 수**이고, `members`는 사용자(GitHub 숫자 ID, 로그인을 끈 서버는 `local`)의 기관 배정이다(임시 — 회원 서버가 생기면 바꾼다). 배정이 없는 사용자는 호출하지 않는다.
+
+```json
+{"limits": {"total": 20, "org": 10, "user": 2}, "members": {"101": "org-a"}}
+```
+
+`POST /api/agent/interpret`에 `Idempotency-Key` 머리글(8~64자 영문·숫자·`_-`)을 주면 같은 값은 다시 보내지 않는다. 일일 금액 상한은 범위 원장마다 기존 원장과 같은 값이다.
+
+```bash
+python -m server_guard.budget_wiring status            # 정산하지 못한 작업
+python -m server_guard.budget_wiring release --job <ID> # 공급자에서 확인한 뒤 처리 중 칸만 비운다(예약액은 남는다)
+```
+
+`release`는 응답을 모르는 작업에만 쓴다. 사용량이 이미 확인된 작업(`status`의 `receipt`가 `true`)은 비우지 않고 `needs_settlement`를 출력한다 — 원장 쓰기 문제를 고치고 서버를 다시 시작하면 정산된다. 칸을 비운 뒤에 사용량이 확인되면 그때 정산하고, 정산하지 못하면 `status`에 `released`로 남아 다음 시작 때 정산된다. 응답은 검증됐는데 범위 영수증 쓰기만 실패한 작업은, 다음 시작 때 서비스 원장에 남은 검증 사용량으로 영수증을 되살려 정산한다(서비스 원장에도 사용량이 없으면 되살리지 않는다).
 
 ## 시나리오 커버리지 (기획서 6절)
 
