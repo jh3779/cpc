@@ -124,13 +124,19 @@ class WatchService:
         data = self._call("POST", "/bot/repo-heads", body)
         return data.get("status") if data else None
 
-    def report_checks(self, watch_ids: list[str], checked_at: datetime) -> bool:
-        """`CHECK_BATCH`개씩 나눠 같은 시각으로 보낸다. 하나가 실패해도 나머지는 보낸다."""
-        sent = [self._call("POST", "/bot/repo-checks",
-                           {"watch_ids": watch_ids[start:start + CHECK_BATCH],
-                            "checked_at": checked_at.isoformat()}) is not None
-                for start in range(0, len(watch_ids), CHECK_BATCH)]
-        return all(sent)
+    def report_checks(self, watch_ids: list[str], checked_at: datetime,
+                      may_send: Callable[[], bool] = lambda: True) -> bool:
+        """`CHECK_BATCH`개씩 나눠 같은 시각으로 보낸다. 하나가 실패해도 나머지는 보낸다.
+
+        묶음마다 직전에 `may_send`를 확인하고, 거짓이면 남은 것을 보내지 않는다.
+        """
+        ok = True
+        for start in range(0, len(watch_ids), CHECK_BATCH):
+            if not may_send():
+                return False
+            body = {"watch_ids": watch_ids[start:start + CHECK_BATCH], "checked_at": checked_at.isoformat()}
+            ok = self._call("POST", "/bot/repo-checks", body) is not None and ok
+        return ok
 
 
 # ---------- GitHub 머리 읽기 ----------
@@ -246,9 +252,13 @@ class RepoWatcher:
         same = [w for w in self._watches if (w.repo, w.branch) == target]
         if result.kind == "not_found":
             for watch in same:
+                if not self.is_active():
+                    return
                 self.service.report_head(watch.watch_id, now, error="not_found")
         elif result.kind == "ok":
             for watch in same:                # 보고에 실패해도 last_seen_sha가 그대로라 다음 주기에 다시 보고한다
                 if result.sha != watch.last_seen_sha:
+                    if not self.is_active():
+                        return
                     self.service.report_head(watch.watch_id, now, head_sha=result.sha)
-            self.service.report_checks([w.watch_id for w in same], now)
+            self.service.report_checks([w.watch_id for w in same], now, self.is_active)

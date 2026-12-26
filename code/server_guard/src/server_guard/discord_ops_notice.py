@@ -167,19 +167,25 @@ class NoticeSender:
         lookups = [notice for notice in replaced if notice.notice_id not in self._absent]
         if not (pending or lookups) or not self._allowed():
             return
-        sent = self._sent_messages(min(n.created_at for n in [*pending, *lookups]) - CLOCK_MARGIN)
-        if sent is None:                      # 끝까지 못 읽었으면 「없다」고 말할 수 없다
-            return
+        sent, covered = self._sent_messages(min(n.created_at for n in [*pending, *lookups]) - CLOCK_MARGIN)
+
+        def read_past(created_at: datetime) -> bool:
+            """그 알림을 만든 시각까지 빠짐없이 읽었는가. 아니면 「없다」고 말할 수 없다."""
+            return covered is not None and (covered == 0 or covered < snowflake_at(created_at - CLOCK_MARGIN))
+
         for old in lookups:                   # 새로 보내지 않는다. 올린 것이 있으면 보고만 한다
             message_id = sent.get(old.notice_id)
             if message_id is None:
-                if now >= max(self._active_since + self.wait, self._hold.get(old.notice_id, now)):
+                if read_past(old.created_at) and now >= max(self._active_since + self.wait,
+                                                            self._hold.get(old.notice_id, now)):
                     self._absent.add(old.notice_id)
             elif not self._report(old.notice_id, message_id):
                 return
         for notice in pending:
             message_id = sent.get(notice.notice_id)
             if message_id is None:
+                if not read_past(notice.created_at):
+                    continue
                 if now < max(self._active_since + self.wait, self._hold.get(notice.notice_id, now)):
                     continue
                 if not self.is_active():      # 기록을 읽는 사이 실행권이 끝날 수 있다
@@ -209,18 +215,23 @@ class NoticeSender:
         except Exception:
             return False
 
-    def _sent_messages(self, since: datetime) -> dict[str, str] | None:
-        """봇이 `since` 뒤에 보낸 메시지의 `notice` 값 → 메시지 ID(가장 먼저 보낸 것). 읽기에 실패하면 None."""
+    def _sent_messages(self, since: datetime) -> tuple[dict[str, str], int | None]:
+        """(봇이 `since` 뒤에 보낸 메시지의 `notice` 값 → 메시지 ID, 빠짐없이 읽은 범위의 가장 작은 메시지 ID).
+
+        같은 값이 여럿이면 가장 먼저 보낸 것. 중간에 읽기에 실패해도 그때까지 찾은 것은 돌려준다.
+        범위 값은 기록을 끝까지 읽었으면 0, 아무것도 못 읽었으면 None.
+        """
         floor, before = snowflake_at(since), None
         found: dict[str, str] = {}
+        covered: int | None = None
         while True:
             query = {"limit": PAGE} if before is None else {"limit": PAGE, "before": before}
             try:
                 status, page = self.discord.request("GET", f"/channels/{self.channel_id}/messages", query=query)
             except TransportError:
-                return None
+                return found, covered
             if status != 200 or not isinstance(page, list):
-                return None
+                return found, covered
             ids = []
             for message in page:              # Discord는 새 것부터 준다
                 try:
@@ -231,12 +242,15 @@ class NoticeSender:
                     for value in _notice_values(str(message.get("content", ""))):
                         found[value] = message_id
                 except (KeyError, TypeError, ValueError):
-                    return None
-            if len(page) < PAGE or min(ids) < floor:
-                return found
+                    return found, covered
+            if len(page) < PAGE:
+                return found, 0
             if before is not None and min(ids) >= int(before):
-                return None                   # 더 앞으로 넘어가지 않는 응답
-            before = str(min(ids))
+                return found, covered         # 더 앞으로 넘어가지 않는 응답
+            covered = min(ids)
+            if covered < floor:
+                return found, covered
+            before = str(covered)
 
     def _send(self, notice: OpsNotice) -> str | None:
         body = {"content": notice.text(), "allowed_mentions": {"parse": []}}

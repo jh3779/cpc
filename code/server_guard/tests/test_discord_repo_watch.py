@@ -223,6 +223,21 @@ def test_nothing_is_reported_after_the_lease_ends_midway(checks_before_loss, git
     assert service.heads == [] and service.checks == []
 
 
+def test_the_next_batch_is_not_sent_after_the_lease_ends():
+    state = {"active": True}
+    _, service, _, watcher = make([watch(n, repo="o/r") for n in range(501)], active=lambda: state["active"])
+    plain = service.request
+
+    def lose_after_first_batch(method, path, **kwargs):
+        if path == "/bot/repo-checks":
+            state["active"] = False
+        return plain(method, path, **kwargs)
+
+    service.request = lose_after_first_batch
+    watcher.tick()
+    assert [len(body["watch_ids"]) for body in service.checks] == [500]
+
+
 def test_service_transport_does_not_follow_a_redirect_with_the_credential(monkeypatch):
     seen = []
 

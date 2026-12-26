@@ -48,7 +48,7 @@ class FakeDiscord:
     def __init__(self, clock):
         self.clock, self.messages, self.posts, self.reads = clock, [], [], 0
         self.send_results, self.fail_read_at, self._next = [], None, 0
-        self.on_read = lambda: None
+        self.on_read, self.fail_older = lambda: None, False
 
     def add(self, content, author=BOT, at=None):
         self._next += 1
@@ -68,7 +68,7 @@ class FakeDiscord:
             return 200, {"id": self.add(body["content"])}
         self.reads += 1
         self.on_read()
-        if self.reads == self.fail_read_at:
+        if self.reads == self.fail_read_at or (self.fail_older and "before" in query):
             return 500, None
         older = [m for m in self.messages if "before" not in query or int(m["id"]) < int(query["before"])]
         return 200, sorted(older, key=lambda m: int(m["id"]), reverse=True)[:query["limit"]]
@@ -264,6 +264,23 @@ def test_a_notice_replaced_after_an_unknown_send_is_still_reported():
     bot.tick()
     assert [r["message_id"] for r in service.reports] == [wanted]
     assert len(discord.posts) == 1
+
+
+def test_a_failure_in_older_history_does_not_block_a_new_notice():
+    clock, service, discord, sender = make(notice("n1"))
+    bot = started(clock, sender)
+    long_ago = START - timedelta(hours=12)
+    wanted = discord.add("<https://ops.example.com/changes?notice=n0>", at=long_ago)
+    for _ in range(100):
+        discord.add("이야기", author=PERSON, at=START - timedelta(minutes=15))
+    service.replaced = [{"notice_id": "n0", "created_at": long_ago.isoformat()}]
+    discord.fail_older = True
+    bot.tick()
+    assert len(discord.posts) == 1
+    assert [r["notice_id"] for r in service.reports] == ["n1"]
+    discord.fail_older = False
+    bot.tick()                                # 읽지 못했던 것은 「없다」로 굳히지 않았다
+    assert ("n0", wanted) in [(r["notice_id"], r["message_id"]) for r in service.reports]
 
 
 def test_a_failed_list_keeps_the_told_wait():
