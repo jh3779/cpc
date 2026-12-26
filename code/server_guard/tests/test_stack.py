@@ -542,8 +542,11 @@ def test_a_short_path_is_not_lost_to_a_long_one(tmp_path, order):
     ('app.get("worker",).listen(1);', "candidate"), ('app.get("worker", /* , x */).listen(1);', "candidate"), ('app.set("worker").listen(1);', "candidate"),
     ('app.get(({ name: "worker", b: 1 }).name,).listen(1);', "candidate"), ('app.get(name("a", "b")).listen(1);', "candidate"),
     ('app.get(...["worker"], ...[]).listen(1);', "candidate"), ('app.set("a", "b").listen(1);', "confirmed"), ('app.get("/", handler,).listen(1);', "confirmed"),
-    ('const server = require("http").createServer(app);\nserver.setTimeout(10000).listen(1);', "confirmed"),
-    ('require("http").createServer(app).on("error", console.error).setTimeout(10, f).listen(1);', "confirmed"),
+    ('const server = require("http").createServer(app);\nserver.setTimeout(10000).listen(1);', "confirmed"),      # `createServer(` 줄이 근거다
+    ('const http = require("http");\nconst server = new http.Server(app);\nserver.setTimeout(10000).listen(1);', "candidate"),      # 돌려주는 값을 모른다
+    ('const server = require("http").createServer(app);\nserver.setTimeout(10000);\nserver.listen(1);', "confirmed"),
+    ("app.setTimeout = () => app.worker;\napp.setTimeout(10000).listen(1);", "candidate"),
+    ('require("http").createServer(app).on("error", console.error).listen(1);', "confirmed"),
     ("app.locals.worker.listen(1);", "candidate"), ("app.server = new Worker();\napp.server.listen(1);", "candidate"), ("const task = app.makeWorker();\ntask.listen(1);", "candidate"),
     ('app.get("/", (q, r) => r.send("x")).listen(1);', "confirmed"), ('app.set("a", 1).use(express.json()).listen(1);', "confirmed"),
     ('const server = require("http").createServer(app);\nserver.listen(1);', "confirmed"),
@@ -557,8 +560,11 @@ def test_something_kept_on_the_app_is_not_the_app(tmp_path, call, status):
 
 @pytest.mark.parametrize("call, status", [
     ("require('./h').worker.listen(1);", "candidate"), ("require('./h').app.listen(1);", "confirmed"), ("require('./h').app.worker.listen(1);", "candidate"),
-    ("const h = require('./h');\nh.app.listen(1);", "confirmed"), ("const h = require('./h');\nh.worker.listen(1);", "candidate"),
-    ("import * as h from './h';\nh.app.listen(1);", "confirmed"), ("const { app } = require('./h');\napp.listen(1);", "confirmed"),
+    ("const h = require('./h');\nh.app.listen(1);", "candidate"), ("const h = require('./h');\nh.worker.listen(1);", "candidate"),
+    ("import * as h from './h';\nh.app.listen(1);", "candidate"),
+    ("import h from './h';\nh.app.listen(1);", "candidate"), ("const h = require('./h').worker;\nh.app.listen(1);", "candidate"),
+    ("let h = require('./h');\nh = task;\nh.app.listen(1);", "candidate"), ("const { app } = require('./h').worker;\napp.listen(1);", "candidate"),
+    ("const { app } = require('./h') || task;\napp.listen(1);", "candidate"), ("const { app } = require('./h'), port = 1;\napp.listen(port);", "confirmed"), ("const { app } = require('./h');\napp.listen(1);", "confirmed"),
     ("const { worker } = require('./h');\nworker.listen(1);", "candidate"),
 ])
 @pytest.mark.parametrize("exports", [

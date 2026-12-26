@@ -89,7 +89,7 @@ _ENV_PAIR = re.compile(r"""([^\s"'=]+)=((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\
 # 웹 객체에서 꺼내도 웹 객체인 것. 그 밖의 속성·메서드(`app.worker`, `app.get("worker")`)는 무엇이 들었는지 모른다
 _JS_WEB_MEMBERS = frozenset({"createServer", "createSecureServer", "Server", "default", "NestFactory", "Router"})
 _JS_WEB_CALLS = _JS_WEB_MEMBERS | {"server", "create", "use", "enable", "disable", "engine", "all", "route", "register", "addHook", "withTypeProvider",
-                                   "basePath", "onError", "notFound", "listen", "on", "once", "setTimeout"}
+                                   "basePath", "onError", "notFound", "listen", "on", "once"}
 _JS_ROUTES = frozenset({"set", "get", "post", "put", "patch", "delete", "options", "head"})      # 인자가 하나면 저장한 값을 꺼낼 수 있다
 _PY_WEB_MEMBERS = frozenset({"web", "app", "applications", "application", "httpserver", "default_app", "create_app", "get_app"})
 _IMAGES = {"python": "python", "node": "node", "eclipse-temurin": "java", "amazoncorretto": "java", "openjdk": "java"}
@@ -624,14 +624,14 @@ def _js_module_web(files: _Files, base: str, module: str) -> set[str] | None:
 def _js_is_web(files: _Files, base: str, text: str, code: str, name: str, start: int, web: set[str], before: int | None = None) -> bool:
     """`name`과 그 뒤 `start`부터 이어지는 `.set(…)`의 값이 웹 객체인지. `before`를 주면 그 자리 앞까지만 본다."""
     steps = [step for step in _js_chain(code, start)[0] if before is None or step[0] < before]
-    names = web
     if name == "require":
         match = re.compile(r"\s*\(\s*[\"']([^\"'\n]+)[\"']\s*\)").match(text, start)
         theirs = _js_module_web(files, base, match.group(1)) if match else set()
-        names = {name} if theirs is None else {name if other == "default" else f"{name}.{other}" for other in theirs}
-    if steps and f"{name}.{steps[0][1]}" in names:                # 모듈이 그 이름으로 내보낸 웹 객체
-        steps = steps[1:]
-    elif name not in names:
+        if theirs is not None and steps and steps[0][1] in theirs:       # 모듈이 그 이름으로 내보낸 웹 객체
+            steps = steps[1:]
+        elif theirs is not None and "default" not in theirs:
+            return False
+    elif name not in web:
         return False
     return all(member in _JS_WEB_MEMBERS or called is not None and (member in _JS_WEB_CALLS or member in _JS_ROUTES and _js_several(text, code, *called))
                for _, member, called in steps)
@@ -741,13 +741,11 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str]]:
     code, base = mask_js_noncode(text), Path(path).parent.as_posix()
     web: set[str] = set()
     for match in _JS_BINDING.finditer(text):
-        if not code[match.start()].isspace():
+        closed = re.compile(r"\s*\)").match(code, match.end()) if match.group(1) else None
+        whole = match.group(3) or closed and _js_chain(code, closed.end())[1] == closed.end() and _js_whole(code, closed.end())
+        if whole and not code[match.start()].isspace():          # `require("./h").worker`에서 꺼낸 것은 모듈이 내보낸 이름이 아니다
             theirs = _js_module_web(files, base, match.group(2) or match.group(4))
-            for name, local in _js_bound(match.group(1) or match.group(3)):
-                if theirs is None or name in theirs:
-                    web.add(local)
-                if theirs and name in ("default", "*"):          # `const h = require("./h")` 뒤의 `h.app`
-                    web |= {f"{local}.{other}" for other in theirs}
+            web |= {local for name, local in _js_bound(match.group(1) or match.group(3)) if theirs is None or name in theirs}
     for _ in range(2):                                           # 함수가 돌려준 객체를 다시 이름에 담는 것까지
         web = {name for name in web if not name.startswith("!")}
         for match in _JS_ASSIGNMENT.finditer(code):
