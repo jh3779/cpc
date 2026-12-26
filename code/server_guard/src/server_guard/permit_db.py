@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 
 from .db import Database, Duplicate
-from .permit import HOLDING_STATES, MemoryPermitStore, Permit, PermitKind, PermitRecord, PermitState
+from .permit import HOLDING_STATES, Permit, PermitKind, PermitRecord, PermitState, _MapStore
 
 _ATTEMPTS = 8
 _MYSQL_DEADLOCK = 1213
@@ -20,6 +20,10 @@ _MYSQL_DEADLOCK = 1213
 
 class PermitStoreBusy(RuntimeError):
     """다른 갱신과 계속 겹쳤다. 아무것도 확정하지 않았다."""
+
+
+class RestoreNotFrozen(RuntimeError):
+    """실행을 막지 않은 채 복원 정리를 불렀다. 아무것도 바꾸지 않았다."""
 
 
 class _Changed(Exception):
@@ -33,7 +37,7 @@ def _github_id(who):
     return int(match[1])
 
 
-class SharedPermitStore(MemoryPermitStore):
+class SharedPermitStore(_MapStore):
     """클라우드 계정 하나의 위치 하나를 맡는다. 허가의 자원 ID를 그 범위의 `resources` 행으로 잇는다."""
 
     def __init__(self, database: Database, *, cloud_account_id: str, location: str) -> None:
@@ -109,14 +113,20 @@ class SharedPermitStore(MemoryPermitStore):
 
 
 def void_restored_permits(database: Database) -> dict:
-    """백업을 복원한 뒤, 서버를 켜기 전에 한 번 실행한다(D-123 ⑩ ㉡). 복원된 허가는 모두 다시 승인받는다.
+    """백업을 복원한 뒤 한 번 실행한다(D-123 ⑩ ㉡, 허가 표 설계 3-5). 복원된 허가는 모두 다시 승인받는다.
 
-    백업 뒤에 끝났거나 취소된 허가가 `발급됨`으로 되살아나므로 `발급됨`은 `만료됨`으로 닫는다.
-    `실행 확정`은 호출이 나갔는지 알 수 없어 `결과 불명`으로 두고 자원을 계속 막는다.
+    순서: 공용 선점의 `freeze` → 이 함수 → `cutover`(`shared_claims`). 모든 범위가 동결(`ready`=0)된 상태가 아니면 거부한다.
+    `만료됨`은 자원을 붙잡지 않으므로, 실제로는 결과 불명인 자원은 `cutover`가 외부 원장을 보고 점유해야 막힌다.
+
+    `발급됨`은 만료 시각 전이라도 `만료됨`으로 닫는다. 백업 뒤에 끝났거나 취소된 허가가 되살아났을 수 있어서다.
+    `실행 확정`은 호출이 나갔는지 알 수 없어 `결과 불명`으로 두고 자원을 계속 막는다. 그 밖의 상태는 바꾸지 않는다.
     """
     with database.transaction() as tx:
+        epochs = tx.all("SELECT ready FROM guard_epoch" + tx.for_update)    # 행을 잡아 두어 그사이 cutover가 열지 못하게 한다
+        if not epochs or any(row["ready"] != 0 for row in epochs):
+            raise RestoreNotFrozen("모든 범위를 freeze한 뒤, cutover 전에 실행한다")
         expired = tx.execute("UPDATE permits SET state = ? WHERE state = ?",
                              (PermitState.EXPIRED.value, PermitState.ISSUED.value))
-        unknown = tx.execute("UPDATE permits SET state = ? WHERE state IN (?, ?)",
-                             (PermitState.UNKNOWN.value, PermitState.CONFIRMED.value, PermitState.DELETING.value))
+        unknown = tx.execute("UPDATE permits SET state = ? WHERE state = ?",
+                             (PermitState.UNKNOWN.value, PermitState.CONFIRMED.value))
     return {"expired": expired, "unknown": unknown}

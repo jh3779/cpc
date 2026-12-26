@@ -13,7 +13,9 @@ from permit_helpers import T0, gate_permit
 from server_guard.executor import IntentLog, execute_delete
 from server_guard.gate import decide_delete
 from server_guard.permit import PermitCode, PermitState
-from server_guard.permit_db import SharedPermitStore, void_restored_permits
+from server_guard.permit_db import RestoreNotFrozen, SharedPermitStore, void_restored_permits
+from server_guard.recovery_barrier import Record
+from server_guard.shared_claims import ClaimingCloud, SharedClaims
 from test_db import db, empty  # noqa: F401 — pytest가 쓰는 fixture
 
 SCOPE = {"cloud_account_id": "acc", "location": "r1"}
@@ -76,7 +78,7 @@ def test_a_second_permit_for_a_held_resource_is_refused(db):
     assert (refused.code, refused.blocked_by) == (PermitCode.RESOURCE_BUSY, ("p1",))
 
 
-@pytest.mark.parametrize("over", [{"approver": "owner"}, {"requester": "kim"}, {"resource_ids": ("i-unknown",)}])
+@pytest.mark.parametrize("over", [{"approver": "owner"}, {"requester": "kim"}, {"request_id": "other"}, {"resource_ids": ("i-unknown",)}])
 def test_what_cannot_be_stored_is_refused_and_leaves_nothing(db, over):
     _seed(db, "i-1")
     with pytest.raises(ValueError):
@@ -156,6 +158,12 @@ def test_two_servers_with_one_approval_call_delete_once(db):
     assert calls == [instance] and sorted(outcomes) == ["DENIED", "EXECUTED"]
 
 
+def _epoch(db, *, ready):
+    with db.transaction() as tx:
+        tx.execute("DELETE FROM guard_epoch")
+        tx.insert("guard_epoch", scope=b"s", generation=1, tail=0, ready=ready)
+
+
 def _backup(db):
     with db.transaction() as tx:
         return {table: tx.all(f"SELECT * FROM {table}") for table in ("permits", "permit_resources")}
@@ -183,9 +191,85 @@ def test_a_restored_backup_does_not_revive_a_finished_permit(db, void):
     _restore(db, saved)
     assert store.get(permit.permit_id).state is PermitState.ISSUED    # 되살아났다
     if void:
+        _epoch(db, ready=0)
         assert void_restored_permits(db) == {"expired": 1, "unknown": 0}
     result = execute_delete(cloud=world.cloud, ledger=world.ledger, intents=_server(db), **world.gate(approval, instance))
     if void:
         assert calls == [] and result.status == "DENIED"
     else:    # 이 단계를 빼먹으면 되살아난 허가로 삭제가 나간다 — 복원 절차에서 뺄 수 없다
+        assert calls == [instance]
+
+
+@pytest.mark.parametrize("ready", [None, 1, -1], ids=["never-opened", "open", "restoring"])
+def test_restored_permits_are_voided_only_while_frozen(db, ready):
+    _seed(db, "i-1")
+    _store(db).issue_or_get(_permit())
+    if ready is not None:
+        _epoch(db, ready=ready)
+    with pytest.raises(RestoreNotFrozen):
+        void_restored_permits(db)
+    assert _store(db).get("p1").state is PermitState.ISSUED
+
+
+def test_one_open_scope_is_enough_to_refuse(db):
+    _seed(db, "i-1")
+    _store(db).issue_or_get(_permit())
+    _epoch(db, ready=0)
+    with db.transaction() as tx:
+        tx.insert("guard_epoch", scope=b"other", generation=1, tail=0, ready=1)
+    with pytest.raises(RestoreNotFrozen):
+        void_restored_permits(db)
+    assert _store(db).get("p1").state is PermitState.ISSUED
+
+
+@pytest.mark.parametrize("state", list(PermitState))
+def test_the_restore_transitions_are_exactly_the_two_in_the_design(db, state):
+    """허가 표 설계 3-5의 전이표: 발급됨 → 만료됨, 실행 확정 → 결과 불명. 나머지는 그대로다."""
+    _seed(db, "i-1")
+    _store(db).issue_or_get(_permit())
+    with db.transaction() as tx:
+        tx.execute("UPDATE permits SET state = ?", (state.value,))
+    _epoch(db, ready=0)
+    void_restored_permits(db)
+    expected = {PermitState.ISSUED: PermitState.EXPIRED, PermitState.CONFIRMED: PermitState.UNKNOWN}
+    assert _store(db).get("p1").state is expected.get(state, state)
+
+
+def test_a_restored_confirmed_permit_keeps_holding_the_resource(db):
+    _seed(db, "i-1")
+    _store(db).issue_or_get(_permit())
+    assert _store(db).confirm("p1", T0).ok
+    _epoch(db, ready=0)
+    assert void_restored_permits(db) == {"expired": 0, "unknown": 1}
+    _store(db).issue_or_get(_permit(permit_id="p2", request_id="p2"))
+    assert _store(db).confirm("p2", T0).code is PermitCode.RESOURCE_BUSY and _active(db)[0] is not None
+
+
+@pytest.mark.parametrize("ledger_knows", [True, False], ids=["unknown-in-ledger", "not-in-ledger"])
+def test_after_cutover_a_new_approval_cannot_delete_a_resource_whose_outcome_was_unknown(db, ledger_knows):
+    """백업에는 발급됨, 실제로는 결과 불명인 자원. 만료됨은 자원을 놓아주므로 cutover의 점유가 막아야 한다."""
+    world, instance, calls = _world(db)
+    head = [(1, 0)]
+    claims = SharedClaims(db._connect, "s", dialect=db.dialect, verified_head=lambda: head[0])
+    opened = dict(identities_restored=True, notifications_restored=True, namespaces=("engine",))
+    assert claims.cutover(1, [], verified_tail=0, **opened) == "ready"
+    old = world.approval(instance, approver="github:1")
+    _, permit = decide_delete(store=_store(db), cloud=world.cloud, ledger=world.ledger, **world.gate(old, instance))
+    saved = _backup(db)
+    assert _store(db).confirm(permit.permit_id, world.clock.now()).ok
+    assert _store(db).settle(permit.permit_id, PermitState.UNKNOWN).ok
+    _restore(db, saved)
+
+    assert claims.freeze_for_cutover(1, 0)
+    assert void_restored_permits(db) == {"expired": 1, "unknown": 0}
+    events = [Record(1, "a", "approved", (f"engine/p1/{instance}",)), Record(2, "a", "unknown")] if ledger_knows else []
+    head[0] = (2, len(events))
+    assert claims.cutover(2, events, verified_tail=len(events), **opened) == "ready"
+
+    fresh = world.approval(instance, approver="github:1", request_id="new-approval")
+    result = execute_delete(cloud=ClaimingCloud(world.cloud, claims, "engine/p1"), ledger=world.ledger,
+                            intents=_server(db), dispatch_now=world.clock.now, **world.gate(fresh, instance))
+    if ledger_knows:
+        assert calls == [] and result.status == "DENIED"
+    else:                                                # 막은 것이 cutover의 점유임을 보인다
         assert calls == [instance]
