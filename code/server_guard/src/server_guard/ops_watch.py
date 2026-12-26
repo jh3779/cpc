@@ -25,19 +25,21 @@ CREATE TABLE IF NOT EXISTS ops_watches (watch_id TEXT PRIMARY KEY, plan_id TEXT 
     repo TEXT NOT NULL, branch TEXT NOT NULL, last_seen_sha TEXT NOT NULL, last_checked_at TEXT,
     baseline_sha TEXT NOT NULL, baseline_result TEXT NOT NULL, latest_sha TEXT, latest_result TEXT,
     revision INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'active', pending_sha TEXT, pending_since TEXT,
-    is_public INTEGER NOT NULL DEFAULT 0);
+    is_public INTEGER NOT NULL DEFAULT 0, head_observed_at TEXT);
 CREATE TABLE IF NOT EXISTS ops_notices (notice_id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, kind TEXT NOT NULL,
     change_key TEXT NOT NULL, fields TEXT NOT NULL, baseline_sha TEXT NOT NULL, created_at TEXT NOT NULL,
-    status TEXT NOT NULL, delivered_at TEXT, response TEXT, reason TEXT, responded_by TEXT, responded_at TEXT);
+    status TEXT NOT NULL, delivered_at TEXT, response TEXT, reason TEXT, responded_by TEXT, responded_at TEXT,
+    superseded_at TEXT);
 CREATE TABLE IF NOT EXISTS ops_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, watch_id TEXT NOT NULL,
     baseline_sha TEXT NOT NULL, sha TEXT NOT NULL, observed_at TEXT NOT NULL, changes TEXT NOT NULL);
 """
 # #510으로 만든 파일에는 없는 칸. 공용 DB(MySQL)로 옮기면 DDL이 대신한다(임시 SQLite 코드).
-_ADDED_COLUMNS = (("state", "TEXT NOT NULL DEFAULT 'active'"), ("pending_sha", "TEXT"), ("pending_since", "TEXT"),
-                  ("is_public", "INTEGER NOT NULL DEFAULT 0"))
+_ADDED_COLUMNS = (("ops_watches", "state", "TEXT NOT NULL DEFAULT 'active'"), ("ops_watches", "pending_sha", "TEXT"),
+                  ("ops_watches", "pending_since", "TEXT"), ("ops_watches", "is_public", "INTEGER NOT NULL DEFAULT 0"),
+                  ("ops_watches", "head_observed_at", "TEXT"), ("ops_notices", "superseded_at", "TEXT"))
 ACTIVE = "active"
 UNREACHABLE = "unreachable"                 # 404: 비공개 전환과 삭제를 가를 수 없다
-REPLACED_FOR = timedelta(hours=24)          # 대체된 알림의 보고를 기다리는 시간(알림을 만든 때부터, 근거를 잰 값은 아니다)
+REPLACED_FOR = timedelta(hours=24)          # 대체된 알림의 보고를 기다리는 시간(대체된 때부터, 근거를 잰 값은 아니다)
 
 
 class NotFound(LookupError):
@@ -76,9 +78,9 @@ class OpsWatchStore:
         self.path = Path(path)
         with closing(self._connect()) as db, db:
             db.executescript(_SCHEMA)
-            for name, ddl in _ADDED_COLUMNS:
+            for table, name, ddl in _ADDED_COLUMNS:
                 try:
-                    db.execute(f"ALTER TABLE ops_watches ADD COLUMN {name} {ddl}")
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
                 except sqlite3.OperationalError as exc:
                     if "duplicate column" not in str(exc).lower():
                         raise
@@ -130,7 +132,7 @@ class OpsWatchStore:
                               (watch_id,)).fetchall()
             for row in rows:
                 if row["change_key"] not in wanted and not (row["kind"] == CLEARED and not wanted):
-                    db.execute("UPDATE ops_notices SET status='superseded' WHERE notice_id=?", (row["notice_id"],))
+                    db.execute("UPDATE ops_notices SET status='superseded', superseded_at=? WHERE notice_id=?", (now, row["notice_id"]))
             have = {row["change_key"] for row in rows}
             new = [(n.kind, n.change_key, list(n.fields)) for key, n in wanted.items() if key not in have]
             if not wanted and not any(row["kind"] == CLEARED for row in rows) and self._delivered(db, watch_id, base):
@@ -197,23 +199,29 @@ class OpsWatchStore:
         """봇이 본 새 커밋을 접수한다. `accepted`·`duplicate`·`closed`.
 
         접수만으로 `last_seen_sha`를 옮기지 않는다(분석이 끝난 뒤에 서버가 옮긴다). 대기 시작 시각은 서버 시계로 잰다.
-        커밋을 읽은 것도 확인에 성공한 것이라 `last_checked_at`을 관측 시각으로 옮기고, 그보다 먼저 본 보고가 늦게 닿으면
-        대기를 바꾸지 않고 `duplicate`로 답한다. 두 시계가 어긋나 새 보고가 걸러져도 봇이 다음 주기에 다시 보고한다.
+        마지막으로 받은 커밋보다 먼저 본 커밋이 늦게 닿으면(`head_observed_at`) 대기를 바꾸지 않고 `duplicate`로 답한다. 확인 성공
+        보고(`last_checked_at`)는 같은 조회의 커밋보다 먼저 닿을 수 있어 이 비교에 쓰지 않는다. 두 시계가 어긋나 새 보고가
+        걸러져도 봇이 다음 주기에 다시 보고한다. 커밋을 읽은 것도 확인이라 `last_checked_at`을 앞으로만 옮긴다.
         `head_sha`가 없으면 404 보고다: 곧바로 `unreachable`로 바꿔 확인 목록에서 뺀다(비공개로 바뀐 저장소의 이름이 계속 나가지
-        않게). `is_public`은 그대로 두고, 공개임을 다시 확인해 `active`로 되돌리는 일은 서버의 재조회가 맡는다(아직 없음)."""
+        않게). 그보다 나중에 확인에 성공했으면 바꾸지 않고 `duplicate`로 답한다. `is_public`은 그대로 두고, 저장소를 다시 볼 수
+        있을 때 `active`로 되돌리는 일은 서버의 재조회가 맡는다(아직 없음)."""
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT state, is_public, last_seen_sha, pending_sha, last_checked_at FROM ops_watches WHERE watch_id=?",
-                             (watch_id,)).fetchone()
+            row = db.execute("SELECT state, is_public, last_seen_sha, pending_sha, last_checked_at, head_observed_at"
+                             " FROM ops_watches WHERE watch_id=?", (watch_id,)).fetchone()
             if row is None or row["state"] != ACTIVE or not row["is_public"]:
                 return "closed"
             seen_at = min(observed_at.astimezone(timezone.utc), datetime.now(timezone.utc))
-            if row["last_checked_at"] is not None and seen_at < datetime.fromisoformat(row["last_checked_at"]):
+            checked_at = datetime.fromisoformat(row["last_checked_at"]) if row["last_checked_at"] else None
+            newest = checked_at if head_sha is None else (
+                datetime.fromisoformat(row["head_observed_at"]) if row["head_observed_at"] else None)
+            if newest is not None and seen_at < newest:
                 return "duplicate"
             if head_sha is None:
                 db.execute("UPDATE ops_watches SET state=? WHERE watch_id=?", (UNREACHABLE, watch_id))
                 return "accepted"
-            db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (seen_at.isoformat(), watch_id))
+            db.execute("UPDATE ops_watches SET head_observed_at=?, last_checked_at=? WHERE watch_id=?",
+                       (seen_at.isoformat(), max(seen_at, checked_at or seen_at).isoformat(), watch_id))
             if head_sha == (row["pending_sha"] or row["last_seen_sha"]):               # 직전에 접수한 커밋
                 return "duplicate"
             db.execute("UPDATE ops_watches SET pending_sha=?, pending_since=? WHERE watch_id=?", (head_sha, _now(), watch_id))
@@ -244,13 +252,19 @@ class OpsWatchStore:
         return [{k: row[k] for k in ("notice_id", "kind", "repo", "change_key", "created_at")} for row in rows]
 
     def replaced_undelivered(self) -> list[dict[str, str]]:
-        """보고 없이 대체된 최근 알림. 봇이 보낸 직후 꺼졌는지 채널에서 찾는 용도이며 새로 보낼 알림이 아니다."""
+        """보고 없이 최근 대체됐거나, 저장소를 볼 수 없어 보류한 알림. 저장소 이름 없이 ID와 만든 시각만 준다.
+
+        봇이 보낸 직후 꺼졌는지 채널에서 찾는 용도이며 새로 보낼 알림이 아니다. 보류한 알림은 `active`로 돌아오면
+        `undelivered`에 다시 나온다."""
         since = datetime.now(timezone.utc) - REPLACED_FOR
         with closing(self._connect()) as db:
-            rows = db.execute("SELECT n.notice_id, n.created_at FROM ops_notices n JOIN ops_watches w ON w.watch_id=n.watch_id"
-                              " WHERE n.status='superseded' AND n.delivered_at IS NULL AND w.is_public=1"
-                              " ORDER BY n.created_at, n.notice_id").fetchall()
-        return [{k: row[k] for k in ("notice_id", "created_at")} for row in rows if datetime.fromisoformat(row["created_at"]) >= since]
+            rows = db.execute("SELECT n.notice_id, n.created_at, n.status, n.superseded_at FROM ops_notices n"
+                              " JOIN ops_watches w ON w.watch_id=n.watch_id"
+                              " WHERE n.delivered_at IS NULL AND w.is_public=1 AND (n.status='superseded'"
+                              " OR (n.status='open' AND w.state<>? AND n.kind<>'unwatchable')) ORDER BY n.created_at, n.notice_id",
+                              (ACTIVE,)).fetchall()
+        return [{k: row[k] for k in ("notice_id", "created_at")} for row in rows
+                if row["status"] == "open" or datetime.fromisoformat(row["superseded_at"] or row["created_at"]) >= since]
 
     def has_notice(self, notice_id: str) -> bool:
         with closing(self._connect()) as db:

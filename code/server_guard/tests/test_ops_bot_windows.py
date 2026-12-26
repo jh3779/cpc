@@ -379,7 +379,7 @@ def test_only_recent_public_unconfirmed_replaced_notices_are_offered(client, ops
 
     def age(hours):
         with ops._connect() as db:
-            db.execute("UPDATE ops_notices SET created_at=? WHERE notice_id=?",
+            db.execute("UPDATE ops_notices SET superseded_at=? WHERE notice_id=?",
                        ((datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(), offered[0]))
 
     age(25)
@@ -428,6 +428,44 @@ def test_waiting_notices_of_an_unreachable_repo_are_held_except_unwatchable(clie
         db.execute("UPDATE ops_notices SET kind='check_config' WHERE notice_id=?", (waiting["owner/name"],))
         db.execute("UPDATE ops_watches SET state='active' WHERE watch_id=?", (watch,))
     assert waiting["owner/name"] in [n["notice_id"] for n in notices(client)]                     # 돌아오면 다시 보낸다
+
+
+def test_a_check_report_that_arrives_first_does_not_hide_the_new_commit(client, ops):
+    watch, now = register(ops), datetime.now(timezone.utc)
+    ops.record_checks([watch], now - timedelta(minutes=1))                                # 묶음 보고가 먼저 닿았다
+    assert ops.report_head(watch, B, now - timedelta(minutes=2)) == "accepted"            # 같은 조회에서 본 새 커밋
+    assert pending(ops, watch)["pending_sha"] == B
+    assert ops.view("plan-1")["watch"]["last_checked_at"] == (now - timedelta(minutes=1)).isoformat()    # 화면 시각은 뒤로 가지 않는다
+    assert ops.report_head(watch, C, now - timedelta(minutes=3)) == "duplicate"           # 더 먼저 본 커밋은 여전히 덮어쓰지 못한다
+    assert pending(ops, watch)["pending_sha"] == B
+
+
+def test_an_old_notice_replaced_just_now_is_still_offered(client, ops):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    with ops._connect() as db:
+        db.execute("UPDATE ops_notices SET created_at=?", ((datetime.now(timezone.utc) - timedelta(hours=25)).isoformat(),))
+    sent = notices(client)[0]["notice_id"]                                                # 하루 넘게 꺼졌던 봇이 이제 보냈다
+    ops.apply_analysis(watch, C, record())
+    assert replaced(client) == [sent]
+    assert delivery(client, sent).status_code == 200
+    assert [n["kind"] for n in notices(client)] == ["cleared"]
+
+
+def test_a_notice_held_by_a_404_can_still_be_reported_by_its_id_only(client, ops):
+    watch, secret = register(ops), register(ops, "plan-2", "owner/secret", public=False)
+    for target in (watch, secret):
+        ops.apply_analysis(target, B, port(9000))
+    sent = notices(client)[0]["notice_id"]                                                # 보낸 뒤 보고 전에 봇이 꺼졌다
+    assert ops.report_head(watch, None, datetime.now(timezone.utc)) == "accepted"
+    assert notices(client) == [] and replaced(client) == [sent]                           # 이름 없이 ID와 만든 시각만 나간다
+    with ops._connect() as db:
+        db.execute("UPDATE ops_watches SET state='active' WHERE watch_id=?", (watch,))
+    assert [n["notice_id"] for n in notices(client)] == [sent] and replaced(client) == []  # 돌아오면 보낼 목록에만 있다
+    with ops._connect() as db:
+        db.execute("UPDATE ops_watches SET state='unreachable' WHERE watch_id=?", (watch,))
+    assert delivery(client, sent).status_code == 200
+    assert replaced(client) == []
 
 
 # ---------- 설정 ----------

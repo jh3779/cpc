@@ -274,7 +274,17 @@ def test_a_file_made_before_the_bot_columns_gets_them_and_reopens_cleanly(tmp_pa
                    " baseline_sha TEXT NOT NULL, baseline_result TEXT NOT NULL, latest_sha TEXT, latest_result TEXT,"
                    " revision INTEGER NOT NULL DEFAULT 0)")
         db.execute("INSERT INTO ops_watches VALUES ('w0','p0','u','o/n','main',?,NULL,?,'{}',NULL,NULL,0)", (A, A))
+        db.execute("CREATE TABLE ops_notices (notice_id TEXT PRIMARY KEY, watch_id TEXT NOT NULL, kind TEXT NOT NULL,"
+                   " change_key TEXT NOT NULL, fields TEXT NOT NULL, baseline_sha TEXT NOT NULL, created_at TEXT NOT NULL,"
+                   " status TEXT NOT NULL, delivered_at TEXT, response TEXT, reason TEXT, responded_by TEXT, responded_at TEXT)")
+        now = datetime.now(timezone.utc).isoformat()
+        db.execute("INSERT INTO ops_notices VALUES ('n0','w0','check_config','k','[]',?,?,'superseded',NULL,NULL,NULL,NULL,NULL)", (A, now))
     store = ow.OpsWatchStore(path)
+    with store._connect() as db:
+        db.execute("UPDATE ops_watches SET is_public=1")
+    assert [n["notice_id"] for n in store.replaced_undelivered()] == ["n0"]     # 대체 시각이 없는 예전 알림은 만든 시각으로 센다
+    with store._connect() as db:
+        db.execute("UPDATE ops_watches SET is_public=0")
     assert store.public_active() == []                                  # 예전 행은 공개로 등록된 적이 없어 봇에 나가지 않는다
     assert store.report_head("w0", B, datetime.now(timezone.utc)) == "closed"
     ow.OpsWatchStore(path)                                              # 두 번째로 열어도 그대로다
