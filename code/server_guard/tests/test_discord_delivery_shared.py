@@ -165,8 +165,8 @@ def test_claim_records_team_and_resource_number_only_when_the_row_is_made(tmp_pa
     notice = ExpiryNotice(notice_id="n1", resource_id="i-1", kind="expiry_due", day=date(2027, 1, 8),
                           creator_seq=1, text="text", dashboard_url="https://example.com")
     now, minute = datetime(2027, 1, 8, tzinfo=timezone.utc), timedelta(minutes=1)
-    store.claim(notice, Destination("123"), now, minute, minute, team_id="t1")
-    store.claim(notice, Destination("123"), now + 3 * minute, minute, minute)   # 다시 잡아도 지우지 않는다
+    store.claim(notice, Destination(CHANNEL_ID), now, minute, minute, team_id="t1")
+    store.claim(notice, Destination(CHANNEL_ID), now + 3 * minute, minute, minute)   # 다시 잡아도 지우지 않는다
     with database.transaction() as tx:
         row = tx.one("SELECT team_id, resource_no FROM bot_deliveries WHERE alert_id = ?", ("n1",))
     assert (row["team_id"], row["resource_no"]) == ("t1", None)
