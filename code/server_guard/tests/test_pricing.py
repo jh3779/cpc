@@ -139,7 +139,8 @@ def test_broken_price_table_is_an_error(tmp_path, body):
 
 
 GOOD = dict(zip(HEADER.strip().split(","), ROW.strip().split(",")))
-MARKS = ["확인 필요", "확인필요", " 확인 필요", "확인  필요", "확인 필요(검색)", "ABC-확인필요"]
+MARKS = ["확인 필요", "확인필요", " 확인 필요", "확인  필요", "확인 필요(검색)", "ABC-확인필요",
+         "확인\u200b 필요", "확인\u200d필요", "\ufeff확인 필요", "확인\u00a0필요", "확인\u3000필요", "확인\t필요"]
 
 
 def write_table(tmp_path, **changes):
@@ -163,7 +164,7 @@ def test_one_unchecked_column_makes_the_price_unverified(tmp_path, column, mark)
 @pytest.mark.parametrize("source", [
     "https://", "https:///p", "https://localhost/p", "http://example.com/p", "example.com/p",
     "https://.", "https://.example.com/p", "https://example..com/p", "https://a..b",
-    "AWS Price List (pricing.us-east-1.amazonaws.com)", "https://[::1",
+    "AWS Price List (pricing.us-east-1.amazonaws.com)", "https://[::1", "https://example.com/p (확인 필요)",
 ])
 def test_a_source_without_a_usable_address_is_not_verified(tmp_path, source):
     assert not load_prices(write_table(tmp_path, source=source))[("r", "disk")].verified
@@ -171,6 +172,11 @@ def test_a_source_without_a_usable_address_is_not_verified(tmp_path, source):
 
 def test_a_host_with_one_trailing_dot_is_a_usable_address(tmp_path):
     assert load_prices(write_table(tmp_path, source="https://example.com./p"))[("r", "disk")].verified
+
+
+def test_a_missing_price_file_is_an_error(tmp_path):
+    with pytest.raises(PriceTableError):
+        load_prices(tmp_path / "none.csv")
 
 
 def test_an_unregistered_cloud_without_a_unit_is_rejected(tmp_path):
@@ -209,6 +215,21 @@ def test_a_server_on_a_chosen_image_has_no_boot_disk_price():
     assert any("직접 지정한 이미지의 부트 디스크는 소계에서 제외" in a for a in result.assumptions)
     default_image = ResourceSpec("instance", params={"instance_type": "t3.micro", "image_id": ""})
     assert estimate([default_image], region=SYDNEY_AWS, days=1).complete
+
+
+@pytest.mark.parametrize("spec", [
+    ResourceSpec("volume", params={"size_gb": 0}),
+    ResourceSpec("instance", params={"instance_type": "t3.micro", "data_volume_gb": 0}),
+])
+def test_a_disk_of_zero_gb_is_not_priced(spec):
+    result = estimate([spec], region=SYDNEY_AWS, days=1)
+    assert "bad_size" in {u.reason for u in result.uncosted} and not result.complete
+
+
+@pytest.mark.parametrize("region,label", [(SYDNEY_AWS, "서버 t3.micro"), (SEOUL_GCP, "서버 e2-micro")])
+def test_an_instance_without_a_type_uses_the_default_type(region, label):
+    result = estimate([ResourceSpec("instance", params={})], region=region, days=1)
+    assert not result.uncosted and [i.label for i in result.items][0] == label
 
 
 @pytest.mark.parametrize("days", [0, -1, True, 1.5])

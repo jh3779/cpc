@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import csv
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
@@ -96,9 +97,14 @@ def display(amount: Decimal) -> str:
     return f"{amount.quantize(Decimal('0.0001'), ROUND_HALF_UP)}"
 
 
+def _squash(value: str) -> str:
+    """공백과 보이지 않는 서식 문자(폭 없는 공백 U+200B 등)를 뺀다."""
+    return "".join(c for c in value if not c.isspace() and unicodedata.category(c) != "Cf")
+
+
 def _unchecked(value: str) -> bool:
-    """「확인 필요」 표시가 들어 있는가. 띄어쓰기가 다르거나 설명이 붙어도 걸린다."""
-    return "".join(UNCHECKED.split()) in "".join(value.split())
+    """「확인 필요」 표시가 들어 있는가. 띄어쓰기·보이지 않는 글자가 달라도, 설명이 붙어도 걸린다."""
+    return _squash(UNCHECKED) in _squash(value)
 
 
 def _has_address(source: str) -> bool:
