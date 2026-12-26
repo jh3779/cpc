@@ -468,6 +468,25 @@ def test_a_notice_held_by_a_404_can_still_be_reported_by_its_id_only(client, ops
     assert replaced(client) == []
 
 
+def test_a_404_in_the_middle_of_the_read_never_puts_one_notice_in_both_lists(client, ops, monkeypatch):
+    watch = register(ops)
+    ops.apply_analysis(watch, B, port(9000))
+    connect, opened = ops._connect, []
+
+    def connect_with_a_404_in_between():
+        opened.append(1)
+        if len(opened) == 2:                                                # 목록을 두 번에 나눠 읽으면 그 사이에 404가 처리된다
+            monkeypatch.setattr(ops, "_connect", connect)
+            assert ops.report_head(watch, None, datetime.now(timezone.utc)) == "accepted"
+        return connect()
+
+    monkeypatch.setattr(ops, "_connect", connect_with_a_404_in_between)
+    body = client.get("/bot/ops-notices", headers=head()).json()
+    monkeypatch.setattr(ops, "_connect", connect)
+    to_send, to_look_up = ([n["notice_id"] for n in body[name]] for name in ("notices", "replaced"))
+    assert len(to_send + to_look_up) == 1                                   # 한 알림은 한 목록에만 있다
+
+
 # ---------- 설정 ----------
 
 def test_the_new_windows_exist_only_when_a_store_is_given(tmp_path):

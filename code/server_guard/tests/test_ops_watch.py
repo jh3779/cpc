@@ -255,10 +255,10 @@ def test_the_first_delivery_time_is_kept_when_the_same_report_comes_again(store)
         with store._connect() as db:
             return db.execute("SELECT delivered_at FROM ops_notices WHERE notice_id=?", (notice,)).fetchone()[0]
 
-    assert stamp() is None and [n["notice_id"] for n in store.undelivered()] == [notice]
+    assert stamp() is None and [n["notice_id"] for n in store.bot_notices()[0]] == [notice]
     store.mark_delivered(notice)
     first = stamp()
-    assert first is not None and store.undelivered() == []
+    assert first is not None and store.bot_notices()[0] == []
     store.mark_delivered(notice)
     assert stamp() == first
     with pytest.raises(ow.NotFound):
@@ -282,7 +282,7 @@ def test_a_file_made_before_the_bot_columns_gets_them_and_reopens_cleanly(tmp_pa
     store = ow.OpsWatchStore(path)
     with store._connect() as db:
         db.execute("UPDATE ops_watches SET is_public=1")
-    assert [n["notice_id"] for n in store.replaced_undelivered()] == ["n0"]     # 대체 시각이 없는 예전 알림은 만든 시각으로 센다
+    assert [n["notice_id"] for n in store.bot_notices()[1]] == ["n0"]     # 대체 시각이 없는 예전 알림은 만든 시각으로 센다
     with store._connect() as db:
         db.execute("UPDATE ops_watches SET is_public=0")
     assert store.public_active() == []                                  # 예전 행은 공개로 등록된 적이 없어 봇에 나가지 않는다

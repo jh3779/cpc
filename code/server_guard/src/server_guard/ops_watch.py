@@ -240,31 +240,27 @@ class OpsWatchStore:
                 if row["last_checked_at"] is None or datetime.fromisoformat(row["last_checked_at"]) < when:
                     db.execute("UPDATE ops_watches SET last_checked_at=? WHERE watch_id=?", (when.isoformat(), watch_id))
 
-    def undelivered(self) -> list[dict[str, str]]:
-        """봇이 보낼 알림: 공개 저장소의, 성공 보고가 없는 열린 알림. 대체되거나 확인으로 닫힌 알림은 넣지 않는다.
+    def bot_notices(self) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """봇에 줄 (보낼 알림, 보고만 되찾을 알림). 공개 저장소의, 전송 성공 보고가 없는 알림만 준다.
 
-        비공개 저장소의 알림은 이름이 팀 채널에 나가지 않게 운영 화면에서만 보인다. 볼 수 없게 된 저장소의 알림도 `active`로
-        돌아올 때까지 보류하고, 볼 수 없다는 알림(`unwatchable`)만 예외로 보낸다."""
-        with closing(self._connect()) as db:
-            rows = db.execute("SELECT n.notice_id, n.kind, w.repo, n.change_key, n.created_at FROM ops_notices n"
-                              " JOIN ops_watches w ON w.watch_id=n.watch_id WHERE n.status='open' AND n.delivered_at IS NULL AND w.is_public=1"
-                              " AND (w.state=? OR n.kind='unwatchable') ORDER BY n.created_at, n.notice_id", (ACTIVE,)).fetchall()
-        return [{k: row[k] for k in ("notice_id", "kind", "repo", "change_key", "created_at")} for row in rows]
-
-    def replaced_undelivered(self) -> list[dict[str, str]]:
-        """보고 없이 최근 대체됐거나, 저장소를 볼 수 없어 보류한 알림. 저장소 이름 없이 ID와 만든 시각만 준다.
-
-        봇이 보낸 직후 꺼졌는지 채널에서 찾는 용도이며 새로 보낼 알림이 아니다. 보류한 알림은 `active`로 돌아오면
-        `undelivered`에 다시 나온다."""
+        한 번의 조회로 읽어 나누므로, 읽는 동안 404가 처리돼도 한 알림이 두 목록에 함께 들어가지 않는다.
+        - 보낼 알림: `active`인 저장소의 열린 알림. 볼 수 없다는 알림(`unwatchable`)만 `active`가 아니어도 보낸다.
+        - 되찾을 알림: 최근 대체됐거나 저장소를 볼 수 없어 보류한 알림. 봇이 보낸 직후 꺼졌는지 채널에서 찾는 용도라
+          저장소 이름 없이 ID와 만든 시각만 준다. 보류한 알림은 `active`로 돌아오면 보낼 알림에 다시 나온다.
+        비공개 저장소의 알림과 사용자가 확인한 알림은 어느 쪽에도 없다(운영 화면에서만 보인다)."""
         since = datetime.now(timezone.utc) - REPLACED_FOR
         with closing(self._connect()) as db:
-            rows = db.execute("SELECT n.notice_id, n.created_at, n.status, n.superseded_at FROM ops_notices n"
-                              " JOIN ops_watches w ON w.watch_id=n.watch_id"
-                              " WHERE n.delivered_at IS NULL AND w.is_public=1 AND (n.status='superseded'"
-                              " OR (n.status='open' AND w.state<>? AND n.kind<>'unwatchable')) ORDER BY n.created_at, n.notice_id",
-                              (ACTIVE,)).fetchall()
-        return [{k: row[k] for k in ("notice_id", "created_at")} for row in rows
-                if row["status"] == "open" or datetime.fromisoformat(row["superseded_at"] or row["created_at"]) >= since]
+            rows = db.execute("SELECT n.notice_id, n.kind, w.repo, n.change_key, n.created_at, n.status, n.superseded_at, w.state"
+                              " FROM ops_notices n JOIN ops_watches w ON w.watch_id=n.watch_id"
+                              " WHERE n.status IN ('open', 'superseded') AND n.delivered_at IS NULL AND w.is_public=1"
+                              " ORDER BY n.created_at, n.notice_id").fetchall()
+        send, look_up = [], []
+        for row in rows:
+            if row["status"] == "open" and (row["state"] == ACTIVE or row["kind"] == "unwatchable"):
+                send.append({k: row[k] for k in ("notice_id", "kind", "repo", "change_key", "created_at")})
+            elif row["status"] == "open" or datetime.fromisoformat(row["superseded_at"] or row["created_at"]) >= since:
+                look_up.append({k: row[k] for k in ("notice_id", "created_at")})
+        return send, look_up
 
     def has_notice(self, notice_id: str) -> bool:
         with closing(self._connect()) as db:
