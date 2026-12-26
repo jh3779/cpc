@@ -539,6 +539,11 @@ def test_a_short_path_is_not_lost_to_a_long_one(tmp_path, order):
 @pytest.mark.parametrize("call, status", [
     ('const task = app["worker"];\ntask.listen(1);', "candidate"), ("const task = app.worker;\ntask.listen(1);", "candidate"),
     ("app.worker.listen(1);", "candidate"), ('app["worker"].listen(1);', "candidate"), ('app.get("worker").listen(1);', "candidate"),
+    ('app.get("worker",).listen(1);', "candidate"), ('app.get("worker", /* , x */).listen(1);', "candidate"), ('app.set("worker").listen(1);', "candidate"),
+    ('app.get(({ name: "worker", b: 1 }).name,).listen(1);', "candidate"), ('app.get(name("a", "b")).listen(1);', "candidate"),
+    ('app.get(...["worker"], ...[]).listen(1);', "candidate"), ('app.set("a", "b").listen(1);', "confirmed"), ('app.get("/", handler,).listen(1);', "confirmed"),
+    ('const server = require("http").createServer(app);\nserver.setTimeout(10000).listen(1);', "confirmed"),
+    ('require("http").createServer(app).on("error", console.error).setTimeout(10, f).listen(1);', "confirmed"),
     ("app.locals.worker.listen(1);", "candidate"), ("app.server = new Worker();\napp.server.listen(1);", "candidate"), ("const task = app.makeWorker();\ntask.listen(1);", "candidate"),
     ('app.get("/", (q, r) => r.send("x")).listen(1);', "confirmed"), ('app.set("a", 1).use(express.json()).listen(1);', "confirmed"),
     ('const server = require("http").createServer(app);\nserver.listen(1);', "confirmed"),
@@ -552,10 +557,15 @@ def test_something_kept_on_the_app_is_not_the_app(tmp_path, call, status):
 
 @pytest.mark.parametrize("call, status", [
     ("require('./h').worker.listen(1);", "candidate"), ("require('./h').app.listen(1);", "confirmed"), ("require('./h').app.worker.listen(1);", "candidate"),
+    ("const h = require('./h');\nh.app.listen(1);", "confirmed"), ("const h = require('./h');\nh.worker.listen(1);", "candidate"),
+    ("import * as h from './h';\nh.app.listen(1);", "confirmed"), ("const { app } = require('./h');\napp.listen(1);", "confirmed"),
+    ("const { worker } = require('./h');\nworker.listen(1);", "candidate"),
 ])
-def test_a_member_of_a_local_module(tmp_path, call, status):
-    files = {"package.json": _package(), "server.js": call + "\n",
-             "h.js": JS_HELPER + "const app = express();\nmodule.exports = { app, worker: new Worker() };\n"}
+@pytest.mark.parametrize("exports", [
+    "module.exports = { app, worker: new Worker() };\n", "exports.default = express;\nexports.app = app;\nexports.worker = new Worker();\n",
+], ids=["named", "with-default"])
+def test_a_member_of_a_local_module(tmp_path, call, status, exports):
+    files = {"package.json": _package(), "server.js": call + "\n", "h.js": JS_HELPER + "const app = express();\n" + exports}
     assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
 
 
