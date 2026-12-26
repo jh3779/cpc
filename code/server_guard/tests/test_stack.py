@@ -617,6 +617,38 @@ def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, st
     assert (found, bool(lines)) == (status, True)
 
 
+@pytest.mark.parametrize("source, status", [
+    ("export const start = () => app.listen(1);", "candidate"), ("export function start() { app.listen(1); }", "candidate"),
+    ("export default () => { app.listen(1); };", "candidate"), ("const start = function () { app.listen(1); };\nexport { start };", "candidate"),
+    ("const api = { start: () => app.listen(1), stop() {} };\nexport default api;", "candidate"), ("class S { start() { app.listen(1); } }\nnew S();", "candidate"),
+    ("function start() { app.listen(1); }\nfunction main() { start(); }", "candidate"), ("function start() { app.listen(1); start(); }", "candidate"),
+    ("const start = (() => app.listen(1));", "candidate"), ("const all = [() => app.listen(1)];", "candidate"), ("const start = a => () => app.listen(1);\nstart(1);", "candidate"),
+    ("function start(app, boot = () => app.listen(1)) { return boot(); }\nstart(worker);", "candidate"),
+    ("const start = () => app.listen(1);\nstart();", "confirmed"), ("start();\nasync function start() { await app.listen(1); }", "confirmed"),
+    ("function start() { app.listen(1); }\nfunction main() { start(); }\nmain();", "confirmed"), ("const start = () => { app.listen(1); };\ndb.connect().then(start);", "confirmed"),
+    ("(async () => { app.listen(1); })();", "confirmed"), ("!function () { app.listen(1); }();", "confirmed"), ("(function () { app.listen(1); }).call(this);", "confirmed"),
+    ("db.on('open', function () { app.listen(1); });", "confirmed"), ("db.on('open', function ready() { app.listen(1); });", "confirmed"),
+    ("class S { start() { app.listen(1); } }\nnew S().start();", "confirmed"), ("class S { constructor() { app.listen(1); } }\nnew S();", "confirmed"),
+    ("const start = async (): Promise<void> => { app.listen(1); };\nstart().catch(console.error);", "confirmed"),
+    ("if (process.env.PORT) { app.listen(1); }", "confirmed"), ("try { app.listen(1); } catch (e) { f(e); }", "confirmed"),
+])
+def test_a_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, status):
+    found, lines = _plain_node(tmp_path, f'import {{ app }} from "./h.js";\n{source}\n', 'import { Server } from "http";\nexport const app = new Server();\n')
+    assert (found, bool(lines)) == (status, True)
+
+
+@pytest.mark.parametrize("source, status", [
+    ("def main():\n    app.run()\n", "candidate"), ("def main():\n    app.run()\n\ndef other():\n    main()\n", "candidate"),
+    ("def main():\n    app.run()\n    main()\n", "candidate"), ("def main():\n    app.run()\n\nif __name__ == '__main__':\n    main()\n", "confirmed"),
+    ("def main():\n    app.run()\n\ndef other():\n    main()\n\nother()\n", "confirmed"), ("import click\n@click.command()\ndef main():\n    app.run()\n\nmain()\n", "confirmed"),
+    ("import threading\ndef main():\n    app.run()\n\nthreading.Thread(target=main).start()\n", "confirmed"),
+    ("class S:\n    def go(self):\n        app.run()\n\nS().go()\n", "confirmed"), ("class S:\n    def go(self):\n        app.run()\n\nS()\n", "candidate"),
+])
+def test_a_python_function_that_nobody_calls_does_not_start_a_server(tmp_path, source, status):
+    files = {"requirements.txt": "flask\n", "job.py": f"from flask import Flask\napp = Flask('x')\n{source}", **_docker("python", "job.py")}
+    assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
+
+
 def test_every_way_to_start_keeps_its_lines(tmp_path):
     files = {"package.json": json.dumps({"scripts": {"start": "node server.js"}, "dependencies": {"express": "^4"}}),
              "server.js": 'const http = require("http");\nconst server = new http.Server();\nserver.setTimeout(1).listen(1);\n',

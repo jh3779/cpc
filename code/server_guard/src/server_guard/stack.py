@@ -22,7 +22,9 @@ import json
 import os
 import re
 import tomllib
+from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -559,20 +561,42 @@ def _python_web_names(files: _Files, path: str) -> set[str]:
     return web
 
 
-def _python_serve_line(files: _Files, path: str) -> int | None:
-    """서버를 띄우는 호출의 줄: `uvicorn.run()`·`web.run_app()`·`….serve_forever()`, 그리고 웹 프레임워크에서 온 객체의 `run()`·`listen()`.
+def _python_reached(nodes: list[Any], call: ast.AST) -> bool:
+    """`call`을 품은 함수가 모두 이 파일에서 쓰이는지. `def main(): app.run()`만 있고 `main`을 부르지 않으면 서버가 뜨지 않는다."""
+    functions = {id(item): item for item in nodes if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    holders: dict[int, list[Any]] = {}
+    for function in functions.values():
+        for inner in ast.walk(function):
+            if inner is not function:
+                holders.setdefault(id(inner), []).append(function)
+    uses: dict[str, list[ast.AST]] = {}
+    for node in nodes:
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            uses.setdefault(node.id if isinstance(node, ast.Name) else node.attr, []).append(node)
+    reached: set[int] = set()                                    # 불리는 함수. 더 늘지 않을 때까지 넓힌다
+    while True:
+        more = {key for key, function in functions.items() if key not in reached and (
+            function.decorator_list or function.name.startswith("__") or any(
+                all(id(holder) in reached for holder in holders.get(id(use), ())) for use in uses.get(function.name, ())))}
+        if not more:
+            return all(id(holder) in reached for holder in holders.get(id(call), ()))
+        reached |= more
+
+
+def _python_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
+    """(줄, 확실한지). 서버를 띄우는 호출의 줄: `uvicorn.run()`·`web.run_app()`·`….serve_forever()`, 그리고 웹 프레임워크에서 온 객체의 `run()`·`listen()`.
 
     터미널·데스크톱 화면 앱이나 일회성 작업도 `run()`을 쓰므로, 객체가 웹 프레임워크에서 왔는지 본다."""
     nodes, web = _python_web(files, path)
-    lines = []
+    lines: list[tuple[int, bool]] = []
     for node in nodes:
         web = _assigned(node, web)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             owner, name = _root_name(node.func.value), node.func.attr
             if (name in ("serve_forever", "run_app", "run_simple") or name in ("run", "listen") and _web_value(node.func.value, web)
                     or (owner, name) in (("uvicorn", "run"), ("waitress", "serve"), ("socketio", "run"))):
-                lines.append(node.lineno)
-    return min(lines, default=None)
+                lines.append((node.lineno, _python_reached(nodes, node)))
+    return min((item for item in lines if item[1]), default=min(lines, default=(None, False)))
 
 
 def _web_value(node: ast.expr, web: set[str]) -> bool:
@@ -637,22 +661,112 @@ def _js_maybe_web(files: _Files, base: str, text: str, code: str, name: str, sta
     return name in maybe or bool(steps) and f"{name}.{steps[0][1]}" in maybe
 
 
+@dataclass(frozen=True)
+class _JsFunction:
+    start: int                                                   # 매개변수의 `(` 자리. `이름 => …`이면 그 이름의 자리
+    end: int
+    names: frozenset[str]                                        # 매개변수의 이름
+    arrow: bool
+
+
 @lru_cache(maxsize=16)
-def _js_parameters(code: str) -> dict[str, list[tuple[int, int]]]:
-    """매개변수 이름 → 그 이름이 가려지는 함수 본문의 [처음, 끝]들. `catch (이름)`도 넣고, `if (이름)`은 뺀다."""
-    pairs, out = _js_pairs(code), {}
-    found = [(match.end(), [match.group(1)], True) for match in _JS_ONE_PARAMETER.finditer(code)]
+def _js_functions(code: str) -> list[_JsFunction]:
+    """함수·메서드·화살표 함수와 `catch (이름) {…}`. `if (이름) {…}` 같은 블록은 뺀다."""
+    pairs, out = _js_pairs(code), []
+
+    def add(start: int, body: int, names: list[str], arrow: bool) -> None:
+        end = pairs.get(body, len(code)) if code[body:body + 1] == "{" else _js_expression_end(code, body)
+        out.append(_JsFunction(start, end, frozenset(names), arrow))
+
+    for match in _JS_ONE_PARAMETER.finditer(code):
+        add(match.start(), match.end(), [match.group(1)], True)
     for opened, close in pairs.items():
         if code[opened] == "(" and not re.search(r"\b(?:if|for|while|switch|with)\s*$", code[max(0, opened - 20):opened]):
             after = _JS_PARAMETERS_END.match(code, close + 1)
             arrow = after is not None and "=>" in after.group()
             if after is not None and (arrow or code[after.end():after.end() + 1] == "{"):
-                found.append((after.end(), re.findall(rf"(?<![\w$.]){_JS_NAME}", code[opened + 1:close]), arrow))
-    for start, names, arrow in found:
-        end = pairs.get(start, len(code)) if code[start:start + 1] == "{" else _js_expression_end(code, start) if arrow else start
-        for name in set(names):
-            out.setdefault(name, []).append((start, end))
+                add(opened, after.end(), re.findall(rf"(?<![\w$.]){_JS_NAME}", code[opened + 1:close]), arrow)
+    return sorted(out, key=lambda item: item.start)
+
+
+@lru_cache(maxsize=16)
+def _js_parameters(code: str) -> dict[str, list[tuple[int, int]]]:
+    """매개변수 이름 → 그 이름이 가려지는 [처음, 끝]들. 뒤쪽 매개변수의 기본값(`(app, boot = () => app.listen(1))`)에서도 가려진다."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    for item in _js_functions(code):
+        for name in item.names:
+            out.setdefault(name, []).append((item.start, item.end))
     return out
+
+
+def _js_owner(code: str, item: _JsFunction) -> tuple[str | None, bool]:
+    """(함수의 이름, 이름 없이도 불리는지). `f(() => …)`처럼 넘긴 함수와 `(() => …)()`는 불리는 것으로 본다."""
+    pairs, before = _js_pairs(code), code[max(0, item.start - 200):item.start]
+    if not item.arrow:
+        if re.search(r"\b(?:catch|constructor)\s*$", before):    # `catch (e) {…}`는 함수가 아니다. 생성자는 `new`로 불린다
+            return None, True
+        word = re.search(rf"\bfunction\b\s*\*?\s*({_JS_NAME})?\s*(?:<[^<>()]*>)?\s*$", before)
+        if word is None:
+            method = re.search(rf"({_JS_NAME})\s*(?:<[^<>()]*>)?\s*$", before)
+            return (method.group(1), False) if method else (None, False)
+        if word.group(1) and not re.search(r"[(,=:]\s*(?:async\s*)?$", before[:word.start()]):
+            return word.group(1), False
+        before = before[:word.start()]
+    before = re.sub(r"(?:\basync\s*)?(?:<[^<>()]*>\s*)?$", "", before).rstrip()
+    after = re.compile(r"\s*\}?\s*").match(code, item.end)
+    named = re.search(rf"({_JS_NAME})\s*(?::[^=;(){{}}]*)?=$|({_JS_NAME})\s*:$", before)
+    if named:
+        return named.group(1) or named.group(2), False
+    if not item.arrow and after is not None and code[after.end():after.end() + 1] == "(":
+        return None, True                                        # `!function () {…}()`
+    if before[-1:] not in ("(", ","):
+        return None, False
+    start = item.start - 1
+    around = max((opened for opened, close in _js_around(code, start) if code[opened] == "("), default=None)
+    if around is None or max(opened for opened, _ in _js_around(code, start)) != around:
+        return None, False                                       # `[() => …]`, `{…}` 안
+    if re.search(r"[\w$)\]>]\s*$", code[max(0, around - 20):around]) and not re.search(r"\b(?:return|await|void|typeof)\s*$", code[max(0, around - 20):around]):
+        return None, True                                        # 다른 함수에 넘겼다
+    return None, re.compile(r"\s*(?:\(|\.\s*(?:call|apply)\b)").match(code, pairs[around] + 1) is not None
+
+
+def _js_around(code: str, at: int) -> list[tuple[int, int]]:
+    """`at`을 둘러싼 괄호들의 (여는 자리, 닫는 자리)."""
+    return [(opened, close) for opened, close in _js_pairs(code).items() if opened <= at < close]
+
+
+@lru_cache(maxsize=16)
+def _js_called(code: str) -> frozenset[int]:
+    """이 파일에서 불리는 함수의 자리. 불리는 코드에서 부르는 함수를 더 늘지 않을 때까지 넓힌다."""
+    functions = _js_functions(code)
+    starts, owners = {item.start for item in functions}, {item.start: _js_owner(code, item) for item in functions}
+    calls: dict[str, list[list[int]]] = {}                       # 이름 → 부르는 자리마다, 그 자리를 품은 함수들
+    for name in {name for name, called in owners.values() if name and not called}:
+        for use in islice(re.finditer(rf"(?<![\w$]){re.escape(name)}\s*(?:(?:\?\.\s*)?(?:<[^<>()]*>\s*)?(\()|\.\s*(call|apply|bind)\b|(?=[,)]))", code), 200):
+            if use.start(1) not in starts if use.group(1) else use.group(2) or _js_passed(code, use.start()):
+                calls.setdefault(name, []).append(_js_holders(code, use.start()))
+    called = {start for start, (_, always) in owners.items() if always}
+    while True:
+        more = {start for start, (name, _) in owners.items() if start not in called and any(called.issuperset(around) for around in calls.get(name or "", ()))}
+        if not more:
+            return frozenset(called)
+        called |= more
+
+
+def _js_holders(code: str, at: int) -> list[int]:
+    return [item.start for item in _js_functions(code) if item.start <= at <= item.end]
+
+
+def _js_reached(code: str, at: int) -> bool:
+    """`at`을 품은 함수가 모두 이 파일에서 불리는지. 만들거나 내보내기만 한 함수 안의 코드는 실행된다고 볼 수 없다."""
+    return _js_called(code).issuperset(_js_holders(code, at))
+
+
+def _js_passed(code: str, at: int) -> bool:
+    """`at`의 이름을 `f(이름)`처럼 다른 함수에 넘기는지. `{ 이름 }`으로 내보내는 것이나 매개변수 자리는 아니다."""
+    around = max(_js_around(code, at), default=None)
+    return (around is not None and code[around[0]] == "(" and re.search(r"[\w$)\]]\s*$", code[max(0, around[0] - 20):around[0]]) is not None
+            and all(item.start != around[0] for item in _js_functions(code)))
 
 
 def _js_expression_end(code: str, start: int) -> int:
@@ -868,8 +982,8 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
         if not own:                                              # `app && worker.listen()`은 다른 객체다
             continue
         line = text.count("\n", 0, match.start()) + 1
-        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()):
-            return line, True
+        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()) and _js_reached(code, match.start()):
+            return line, True                                    # 부르지 않는 함수 안의 줄은 아래에서 후보로 남는다
         if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
             unsure = line
     return unsure, False
@@ -951,7 +1065,7 @@ def _serves(files: _Files, runtime: str, way: _Way, framework: str | None) -> tu
     if runtime == "java":
         web = _spring_web(files)
         return (way.proof + way.lines + [web], True) if web else ([], False)
-    line, known = (_python_serve_line(files, way.path), True) if runtime == "python" else _node_serve_line(files, way.path)
+    line, known = _python_serve_line(files, way.path) if runtime == "python" else _node_serve_line(files, way.path)
     return (way.proof + way.lines + [evidence(way.path, line)], sure and known) if line else ([], False)
 
 
