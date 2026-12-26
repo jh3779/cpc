@@ -270,6 +270,7 @@ CREATE TABLE resources (
   response_gen INTEGER NOT NULL,
   first_seen_at TEXT,
   ask_again_at TEXT,
+  expires_at TEXT,
   CONSTRAINT uq_resources_1 UNIQUE (cloud_account_id, location, resource_type, resource_id),
   CONSTRAINT fk_resources_plan_id FOREIGN KEY (plan_id) REFERENCES plan_owners (plan_id),
   CONSTRAINT fk_resources_cloud_account_id FOREIGN KEY (cloud_account_id) REFERENCES cloud_accounts (cloud_account_id),
