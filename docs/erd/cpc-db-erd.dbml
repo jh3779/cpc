@@ -482,6 +482,7 @@ Table ops_watches {
   last_seen_sha text [not null]
   last_checked_at text
   head_observed_at text [note: '마지막으로 받은 커밋 보고에서 봇이 그 커밋을 본 시각, 봇 창구 PR(#538)에서 추가']
+  deployed_sha text [not null, note: '처음 배포한 커밋. 등록할 때 한 번 적고 바꾸지 않음(baseline_sha는 「확인」하면 옮겨짐)']
   baseline_sha text [not null]
   baseline_result text [not null]
   latest_sha text
