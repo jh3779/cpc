@@ -39,10 +39,10 @@ def category(path):
 def session_subject(auth, token):
     """요청 한도를 셀 주체. 유효한 세션의 사용자만 자기 칸을 갖는다 — 쿠키·헤더 값 자체는 칸을 나누지 않는다."""
     try:
-        user = auth.user_for(token)
+        member = auth.session_member(token)
     except AuthStoreError:
         return ""
-    return str(user.github_id) if user else ""
+    return "" if member is None else str(member)
 
 
 class WebLimits:

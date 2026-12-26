@@ -558,15 +558,51 @@ def test_a_finished_slot_of_an_absent_member_is_cleaned_up_by_others(tmp_path):
         assert db.execute("SELECT count(*) FROM web_slots").fetchone() == (1,)
 
 
-def test_a_guard_file_made_before_the_subject_column_still_opens(tmp_path):
+_OLD_TABLE = "CREATE TABLE web_slots(token TEXT PRIMARY KEY, category TEXT NOT NULL, issued REAL NOT NULL, active INTEGER NOT NULL)"
+
+
+def _old_file(tmp_path, category, *, active):
+    """회원을 구분하지 않던 판이 남긴 파일. 기록이 누구의 것인지 알 수 없다."""
     path = str(tmp_path / "guard.db")
     with wsg.closing(wsg.sqlite3.connect(path)) as db, db:
-        db.execute("CREATE TABLE web_slots(token TEXT PRIMARY KEY, category TEXT NOT NULL, issued REAL NOT NULL, active INTEGER NOT NULL)")
-        db.execute("INSERT INTO web_slots VALUES ('old', 'login', 10, 1)")
-    first, second = (WorkerGuard(path, clock=lambda: 10) for _ in range(2))
-    budget = wsg.Budget(**ONE["login"])
-    with pytest.raises(RequestLimited):                          # 옮긴 뒤에도 처리 중이던 칸은 그대로 센다
-        with first.slot("login", budget):
+        db.execute(_OLD_TABLE)
+        db.execute("INSERT INTO web_slots VALUES ('old', ?, 10, ?)", (category, active))
+    return path
+
+
+@pytest.mark.parametrize("category,subject", [("login", ""), ("approval", "1"), ("approval", "2")])
+def test_a_record_without_a_member_counts_against_everyone_until_it_expires(tmp_path, category, subject):
+    now = [10]
+    guard = WorkerGuard(_old_file(tmp_path, category, active=0), clock=lambda: now[0])
+    budget = wsg.Budget(**ONE[category])
+    with pytest.raises(RequestLimited):                          # 판을 올리는 순간에 한도가 다시 채워지지 않는다
+        with guard.slot(category, budget, subject):
             pytest.fail()
-    with second.slot("approval", budget, subject="1"):
+    now[0] += 60
+    with guard.slot(category, budget, subject):
         pass
+
+
+def test_a_slot_an_old_version_left_active_still_holds_the_concurrency(tmp_path):
+    guard = WorkerGuard(_old_file(tmp_path, "approval", active=1), clock=lambda: 1000)
+    with pytest.raises(RequestLimited):
+        with guard.slot("approval", wsg.Budget(**ONE["approval"]), "1"):
+            pytest.fail()
+
+
+def test_the_previous_version_can_use_the_file_again(tmp_path):
+    """되돌리기: 옛 판의 문장 그대로 새 파일에 쓰고 센다. 옛 판은 회원을 구분하지 않으므로 새 기록도 모두 센다."""
+    path = str(tmp_path / "guard.db")
+    budget = wsg.Budget(**ONE["approval"])
+    with WorkerGuard(path, clock=lambda: 10).slot("approval", budget, "1"):
+        with wsg.closing(wsg.sqlite3.connect(path)) as db, db:
+            assert db.execute("SELECT count(*) FROM web_slots WHERE category='approval' AND active=1").fetchone() == (1,)
+            db.execute("INSERT INTO web_slots VALUES (?,?,?,1)", ("old", "approval", 10))
+
+
+def test_a_member_id_that_ends_like_another_is_a_different_member(tmp_path):
+    guard = WorkerGuard(str(tmp_path / "guard.db"), clock=lambda: 10)
+    budget = wsg.Budget(**ONE["approval"])
+    for subject in ("23", "3", "123", ""):
+        with guard.slot("approval", budget, subject):
+            pass
