@@ -33,7 +33,7 @@ def org(site, tmp_path, monkeypatch):
     store = oa.OrgStore(tmp_path / "org.db")
     store.init()
     for ref in (ORG, OTHER):
-        store.connect(ref, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v02", "ap-northeast-2")
+        store.connect(ref, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v03", "ap-northeast-2")
     store.set_member(ORG, str(A[0]), "admin", True)
     store.set_member(OTHER, str(B[0]), "member", True)
     store.add_plan(ORG, PLAN)
@@ -91,7 +91,7 @@ def test_a_change_while_reading_blocks_the_whole_answer(org, change):
         elif change == "disconnect":
             store.disconnect(ORG)
         elif change == "reconnect":
-            store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v02", "ap-northeast-2")
+            store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v03", "ap-northeast-2")
         elif change == "logout":
             api.AUTH.logout(token)
         else:
@@ -130,7 +130,7 @@ def test_an_admin_removed_and_added_again_needs_a_newer_history(org):
 def test_a_lease_refuses_a_binding_from_an_older_connection(org):
     store, _, _, _ = org
     expected = store.binding(str(A[0]), ORG, ACCOUNT, PLAN)
-    store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v02", "ap-northeast-2")
+    store.connect(ORG, ACCOUNT, "cpc-", EXTERNAL, "org-setup-v03", "ap-northeast-2")
     with pytest.raises(PermissionError):
         with store.lease(expected, PLAN, lambda: True):
             pytest.fail("older connection generation must not be leased")
@@ -213,7 +213,7 @@ def test_operator_commands(tmp_path):
     env = {oa.ENV_DB: str(tmp_path / "org.db"), "SERVER_GUARD_ORG_EXTERNAL_ID": EXTERNAL}
     document = tmp_path / "history.json"
     document.write_text(json.dumps(_history()))
-    connect = ["connect", "--org", ORG, "--account", ACCOUNT, "--tag-prefix", "cpc-", "--template", "org-setup-v02", "--region", "ap-northeast-2"]
+    connect = ["connect", "--org", ORG, "--account", ACCOUNT, "--tag-prefix", "cpc-", "--template", "org-setup-v03", "--region", "ap-northeast-2"]
     for command in (["init"], connect, ["add-plan", "--org", ORG, "--plan", PLAN], ["add-member", "--org", ORG, "--member", "101"],
                     ["load-admin", "--org", ORG, "--team", TEAM, "--file", str(document)],
                     ["set-admin-head", "--org", ORG, "--team", TEAM, "--event", EVENT, "--generation", "1", "--membership-version", "1"],
