@@ -471,9 +471,10 @@ Table ops_watches {
   plan_id text [not null, unique, note: '만든 사람은 plan_owners에서 읽음']
   repo text [not null]
   branch text [not null]
-  state text [not null, note: 'active, unreachable, closed. #510 이후 봇 창구 PR에서 추가 예정']
-  pending_sha text [note: '10분 대기 중인 커밋, 추가 예정']
-  pending_since text [note: '추가 예정']
+  state text [not null, note: 'active, unreachable, closed. 봇 창구 PR(#538)에서 추가']
+  is_public integer [not null, note: '공개 저장소면 1, 모르면 0. 1인 저장소만 봇의 확인 목록에 나감. 봇 창구 PR(#538)에서 추가']
+  pending_sha text [note: '10분 대기 중인 커밋, 봇 창구 PR(#538)에서 추가']
+  pending_since text [note: '대기 시작 시각(서버 시계), 봇 창구 PR(#538)에서 추가']
   last_seen_sha text [not null]
   last_checked_at text
   baseline_sha text [not null]
