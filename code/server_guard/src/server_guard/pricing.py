@@ -39,7 +39,7 @@ NO_CHARGE_KINDS = frozenset({"security_group", "role", "instance_profile"})
 ASSUMPTIONS = (
     "운영 기간 내내 24시간 켜 두는 것으로 계산",
     "디스크의 한 달은 730시간",
-    "서버의 부트 디스크는 이미지 기본 크기(AWS 8GB, GCP 10GB)로 계산",
+    "기본 이미지를 쓰는 서버의 부트 디스크는 AWS 8GB, GCP 10GB로 계산하며, 직접 지정한 이미지의 부트 디스크는 소계에서 제외",
     "세금, 무료 사용량, 데이터 전송, CPU 크레딧 추가 요금, 할인 제외",
 )
 

@@ -206,6 +206,7 @@ def test_a_server_on_a_chosen_image_has_no_boot_disk_price():
     result = estimate([chosen], region=SYDNEY_AWS, days=1)
     assert [u.reason for u in result.uncosted] == ["boot_disk_unknown"] and not result.complete
     assert [i.label for i in result.items] == ["서버 t3.micro"]
+    assert any("직접 지정한 이미지의 부트 디스크는 소계에서 제외" in a for a in result.assumptions)
     default_image = ResourceSpec("instance", params={"instance_type": "t3.micro", "image_id": ""})
     assert estimate([default_image], region=SYDNEY_AWS, days=1).complete
 
