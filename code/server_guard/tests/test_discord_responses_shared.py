@@ -1,9 +1,11 @@
-"""`SharedResponseStore`: 전달 보고·생존 기록·담당. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
+"""`SharedResponseStore`: 전달 보고·생존 기록·담당·버튼과 누름. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from server_guard.discord_notifications import resource_ref
+from server_guard.discord_delivery_shared import SharedDeliveryStore
+from server_guard.discord_notifications import Destination, ExpiryNotice, resource_ref
+from server_guard.discord_responses import LinkedAccount
 from server_guard.discord_responses_shared import SharedResponseStore, resource_number
 from server_guard.permit import PermitState
 from server_guard.resource_registry import register_resource
@@ -91,3 +93,135 @@ def test_the_owner_cannot_change_once_deletion_has_started(seeded, state, change
     number = _resource(seeded)
     _hold(seeded, number, state)
     assert _store(seeded).change_owner(resource_ref(number), "2", 1) is changed
+
+
+# ---------- 버튼과 누름 ----------
+APPROVER, MEMBER, OUTSIDER = "423456789012345678", "523456789012345678", "623456789012345678"
+LINKS = {APPROVER: LinkedAccount("1", 1), MEMBER: LinkedAccount("2", 1), OUTSIDER: LinkedAccount("9", 1)}
+
+
+def _presser(database, at=NOW, **over):
+    options = dict(account_of=LINKS.get, is_approver=lambda account: account == "1",
+                   is_team_member=lambda resource, account: account in ("1", "2"), buttons_enabled=True)
+    return SharedResponseStore(database, now=lambda: at, **{**options, **over})
+
+
+def _alert(database, number, *, alert_id="a1", response_gen=0, destination=None):
+    notice = ExpiryNotice(alert_id, resource_ref(number), "expiry_day", NOW.date(), 1, "text", "https://example.com")
+    minute = timedelta(minutes=1)
+    SharedDeliveryStore(database).claim(notice, destination or Destination(CHANNEL), NOW, minute, minute,
+                                        resource_no=number, response_gen=response_gen, link_version=1)
+    return alert_id
+
+
+def _click(n=1, at=NOW):
+    return str(((int(at.timestamp() * 1000) - 1420070400000) << 22) + n)
+
+
+def _button(database, choice, **alert):
+    number = _resource(database)
+    return number, _presser(database).issue_button(_alert(database, number, **alert), choice,
+                                                   expires=NOW + timedelta(days=1))
+
+
+def _state(database, number):
+    with database.transaction() as tx:
+        row = tx.one("SELECT expires_at, response_gen FROM resources WHERE resource_no = ?", (number,))
+        answers = tx.all("SELECT choice, applied, blocks_auto_delete, permit_id FROM responses ORDER BY response_id")
+    return row["expires_at"], row["response_gen"], [tuple(a.values()) for a in answers]
+
+
+@pytest.mark.parametrize("choice,expires", [("extend:7", "2027-01-15T09:00:00+00:00"), ("keep", None)])
+def test_an_approvers_extend_or_keep_moves_the_expiry_and_generation(seeded, choice, expires):
+    number, button = _button(seeded, choice)
+    result = _presser(seeded).press(button, APPROVER, _click())
+    assert (result.status, result.resource_id, result.generation) == ("applied", resource_ref(number), 1)
+    assert _state(seeded, number) == (expires, 1, [(choice, 1, 0, None)])
+
+
+@pytest.mark.parametrize("choice,presser,status,answers", [
+    ("extend:7", MEMBER, "not_allowed", []),
+    ("keep", OUTSIDER, "not_allowed", []),
+    ("stop", MEMBER, "applied", [("stop", 1, 0, None)]),        # 팀원의 중지는 자동 삭제를 막지 않는다
+    ("stop", APPROVER, "applied", [("stop", 1, 1, None)]),
+])
+def test_who_may_press_what(seeded, choice, presser, status, answers):
+    number, button = _button(seeded, choice)
+    assert _presser(seeded).press(button, presser, _click()).status == status
+    assert _state(seeded, number)[1:] == (0, answers)
+
+
+def test_the_same_click_is_kept_once_and_an_old_button_is_refused(seeded):
+    number, button = _button(seeded, "extend:7")
+    store = _presser(seeded)
+    store.press(button, APPROVER, _click())
+    assert store.press(button, APPROVER, _click()).status == "duplicate"
+    assert store.press(button, APPROVER, _click(2)).status == "response_changed"
+    assert _state(seeded, number)[1:] == (1, [("extend:7", 1, 0, None)])
+
+
+@pytest.mark.parametrize("seconds,status", [(-3, "stale"), (2, "stale"), (1, "applied")])
+def test_late_or_future_clicks(seeded, seconds, status):
+    _, button = _button(seeded, "keep")
+    click = _click(at=NOW + timedelta(seconds=seconds))
+    assert _presser(seeded).press(button, APPROVER, click).status == status
+
+
+def test_an_unlinked_account_an_expired_button_and_a_changed_owner(seeded):
+    number, button = _button(seeded, "keep")
+    assert _presser(seeded).press(button, "723456789012345678", _click()).status == "unlinked"
+    late = NOW + timedelta(days=2)
+    assert _presser(seeded, at=late).press(button, APPROVER, _click(at=late)).status == "expired"
+    _presser(seeded).change_owner(resource_ref(number), "2", 1)
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "creator_changed"
+    assert _state(seeded, number)[2] == []
+
+
+def test_a_dm_button_answers_only_its_recipient_on_the_same_link(seeded):
+    _, button = _button(seeded, "keep", destination=Destination(CHANNEL, APPROVER, is_dm=True))
+    other = {**LINKS, MEMBER: LinkedAccount("1", 1)}
+    assert _presser(seeded, account_of=other.get).press(button, MEMBER, _click()).status == "unlinked"
+    newer = {APPROVER: LinkedAccount("1", 2)}
+    assert _presser(seeded, account_of=newer.get).press(button, APPROVER, _click()).status == "unlinked"
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
+
+
+def test_an_alert_without_a_response_generation_gets_no_button(seeded):
+    number = _resource(seeded)
+    with pytest.raises(ValueError):
+        _presser(seeded).issue_button(_alert(seeded, number, response_gen=None), "keep",
+                                      expires=NOW + timedelta(days=1))
+
+
+@pytest.mark.parametrize("state,status,answers", [
+    (PermitState.CONFIRMED, "late", [("keep", 0, 0, "permit-1")]),
+    (PermitState.DELETING, "already_deleting", []),
+    (PermitState.UNKNOWN, "already_deleting", []),
+])
+def test_a_click_after_execution_was_confirmed(seeded, state, status, answers):
+    number, button = _button(seeded, "keep")
+    _hold(seeded, number, state)
+    assert _presser(seeded).press(button, APPROVER, _click()).status == status
+    assert _state(seeded, number)[1:] == (0, answers)
+
+
+@pytest.mark.parametrize("decision,status", [("approve", "delete_approved"), ("hold", "applied")])
+def test_extend_is_refused_once_a_person_approved_the_delete(seeded, decision, status):
+    number, button = _button(seeded, "extend:7")
+    with seeded.transaction() as tx:
+        tx.insert("cleanup_requests", request_id="q1", plan_id="p1", requester_github_id=1, action="delete",
+                  policy_version="1", state="active", version=1, requested_at=NOW.isoformat())
+        tx.insert("cleanup_request_resources", request_id="q1", resource_no=number, active_resource_no=number)
+        tx.insert("decisions", decision_id="d1", request_id="q1", round=1, decision=decision,
+                  decider_github_id=1, decided_at=NOW.isoformat(), source="discord")
+    assert _presser(seeded).press(button, APPROVER, _click()).status == status
+
+
+@pytest.mark.parametrize("minutes,status", [(10, "delete_approved"), (-10, "applied")])
+def test_an_issued_delete_permit_also_counts_until_it_expires(seeded, minutes, status):
+    number, button = _button(seeded, "keep")
+    with seeded.transaction() as tx:
+        tx.insert("permits", permit_id="permit-2", state=PermitState.ISSUED, action="delete",
+                  expires_at=(NOW + timedelta(minutes=minutes)).isoformat())
+        tx.insert("permit_resources", permit_id="permit-2", resource_no=number)
+    assert _presser(seeded).press(button, APPROVER, _click()).status == status
