@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import uuid
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .db import Database
@@ -44,6 +45,7 @@ def migrate(target, web_path, org_path=None):
     org, org_left = _read(org_path, _ORG_COPIED)
     report = {"copied": {}, "left_in_source": {**web_left, **org_left},
               "disconnected_orgs": [], "plans_without_owner_row": []}
+    migrated_at = datetime.now(timezone.utc).isoformat()
     with target.transaction() as tx:
         if tx.all("SELECT 1 FROM users LIMIT 1") or tx.all("SELECT 1 FROM institutions LIMIT 1"):
             raise RuntimeError("target already has data")
@@ -70,14 +72,13 @@ def migrate(target, web_path, org_path=None):
         accounts = {}    # 기관 → 클라우드 계정 번호(지금 코드는 기관에 하나)
         for row in org["orgs"]:
             add("institutions", institution_id=row["org"], tag_prefix=row["tag_prefix"])
-            if not row["active"]:
-                # 새 표에는 「끊김」을 적을 칸이 없다. 연결된 것처럼 옮기지 않는다
+            if not row["active"]:    # 원본에는 끊은 시각이 없어 옮긴 시각을 적는다
                 report["disconnected_orgs"].append(row["org"])
-                continue
             accounts[row["org"]] = uuid.uuid4().hex
             add("cloud_accounts", cloud_account_id=accounts[row["org"]], institution_id=row["org"], provider="aws",
                 account_ref=row["account_id"], external_id=row["external_id"], template_version=row["template"],
-                region=row["region"], connection_version=row["connection_version"])
+                region=row["region"], connection_version=row["connection_version"],
+                disconnected_at=None if row["active"] else migrated_at)
 
         members = {}    # (기관, GitHub 번호) → 회원 번호
         for row in org["members"]:

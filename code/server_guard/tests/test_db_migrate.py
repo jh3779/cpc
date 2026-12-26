@@ -87,17 +87,19 @@ def test_plan_with_a_recorded_institution_is_linked(db, tmp_path):
         account = tx.one("SELECT * FROM cloud_accounts WHERE cloud_account_id = ?", (owner["cloud_account_id"],))
     assert (member["institution_id"], member["status"], member["membership_version"]) == ("a", "active", 2)
     assert (account["institution_id"], account["connection_version"], account["external_id"]) == ("a", 3, "external-a")
+    assert account["disconnected_at"] is None
     assert report["plans_without_owner_row"] == ["plan-9"]
 
 
-def test_disconnected_account_is_not_copied_as_connected(db, tmp_path):
+def test_disconnected_account_stays_disconnected(db, tmp_path):
     org = _org(tmp_path, [_org_row("a", active=0), _member("a"), ("plans", ("plan-1", "a"))])
     report = migrate(db, _web(tmp_path, [_plan_owner()]), org)
     assert report["disconnected_orgs"] == ["a"]
     with db.transaction() as tx:
-        assert tx.all("SELECT * FROM cloud_accounts") == []
+        account = tx.one("SELECT * FROM cloud_accounts")
+    assert account["disconnected_at"] is not None and account["connection_version"] == 3
     owner = _owner(db)
-    assert owner["member_id"] is not None and owner["cloud_account_id"] is None
+    assert owner["cloud_account_id"] == account["cloud_account_id"]
 
 
 def test_failure_leaves_nothing_and_second_run_is_refused(db, tmp_path):

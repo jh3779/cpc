@@ -34,6 +34,7 @@ CREATE TABLE cloud_accounts (
   check_result VARCHAR(191),
   connection_version BIGINT NOT NULL,
   region VARCHAR(191),
+  disconnected_at VARCHAR(40),
   CONSTRAINT uq_cloud_accounts_external_id UNIQUE (external_id),
   CONSTRAINT uq_cloud_accounts_1 UNIQUE (provider, account_ref),
   CONSTRAINT fk_cloud_accounts_institution_id FOREIGN KEY (institution_id) REFERENCES institutions (institution_id)
