@@ -75,6 +75,7 @@ _JS_NAME = r"[A-Za-z_$][\w$]*"
 _JS_BINDING = re.compile(rf"""\b(?:const|let|var)\s+({_JS_NAME}|\{{[^{{}}]*\}})\s*=\s*require\s*\(\s*["']([^"'\n]+)["']|"""
                          rf"""\bimport\s+([^"';]+?)\s+from\s*["']([^"'\n]+)["']""")
 _JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?(?<![\w$.])({_JS_NAME})\s*=\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})\b")
+_JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _JS_STEP = re.compile(rf"\s*(?:\.\s*({_JS_NAME})|([(\[]))")
 _JS_CALL = re.compile(r"\s*(?:<[\w$\s,.|\[\]]*>\s*)?\(")
@@ -621,16 +622,28 @@ def _js_module_web(files: _Files, base: str, module: str) -> set[str] | None:
     return files.follow(Path(path).as_posix(), _js_web_names) if path else set()
 
 
+def _js_maybe_web(files: _Files, base: str, text: str, code: str, name: str, start: int, maybe: set[str]) -> bool:
+    """맨 앞의 이름이 웹 객체이거나 웹 객체를 내보내는 모듈에서 온 것인지. 뒤에 이어진 값은 확인하지 않으므로 후보의 근거로만 쓴다."""
+    steps = _js_chain(code, start)[0]
+    if name == "require":
+        match = _JS_REQUIRED.match(text, start)
+        theirs = _js_module_web(files, base, match.group(1)) if match else set()
+        return theirs is None or "default" in theirs or bool(steps) and steps[0][1] in theirs
+    return name in maybe or bool(steps) and f"{name}.{steps[0][1]}" in maybe
+
+
 def _js_is_web(files: _Files, base: str, text: str, code: str, name: str, start: int, web: set[str], before: int | None = None) -> bool:
     """`name`과 그 뒤 `start`부터 이어지는 `.set(…)`의 값이 웹 객체인지. `before`를 주면 그 자리 앞까지만 본다."""
     steps = [step for step in _js_chain(code, start)[0] if before is None or step[0] < before]
     if name == "require":
-        match = re.compile(r"\s*\(\s*[\"']([^\"'\n]+)[\"']\s*\)").match(text, start)
+        match = _JS_REQUIRED.match(text, start)
         theirs = _js_module_web(files, base, match.group(1)) if match else set()
         if theirs is not None and steps and steps[0][1] in theirs:       # 모듈이 그 이름으로 내보낸 웹 객체
             steps = steps[1:]
         elif theirs is not None and "default" not in theirs:
             return False
+    elif steps and f"{name}.{steps[0][1]}" in web:               # `import * as h`의 `h.app`
+        steps = steps[1:]
     elif name not in web:
         return False
     return all(member in _JS_WEB_MEMBERS or called is not None and (member in _JS_WEB_CALLS or member in _JS_ROUTES and _js_several(text, code, *called))
@@ -735,31 +748,45 @@ def _js_returns_web(files: _Files, base: str, text: str, code: str, start: int, 
                                   and _js_whole(code, start + match.end()) for match in returned)
 
 
-def _js_web(files: _Files, path: str) -> tuple[str, str, set[str]]:
-    """(본문, 주석·문자열을 가린 본문, 웹 프레임워크나 `http`에서 온 이름)."""
+def _js_web(files: _Files, path: str) -> tuple[str, str, set[str], set[str]]:
+    """(본문, 주석·문자열을 가린 본문, 웹 프레임워크나 `http`에서 온 이름, 그런 것과 이어져 있지만 확인하지 못한 이름까지).
+
+    `h.app`처럼 점이 든 이름은 모듈 `h`에서 꺼낸 `app`이다."""
     text = files.text(path) or ""
     code, base = mask_js_noncode(text), Path(path).parent.as_posix()
     web: set[str] = set()
+    maybe: set[str] = set()
     for match in _JS_BINDING.finditer(text):
         closed = re.compile(r"\s*\)").match(code, match.end()) if match.group(1) else None
         whole = match.group(3) or closed and _js_chain(code, closed.end())[1] == closed.end() and _js_whole(code, closed.end())
         if whole and not code[match.start()].isspace():          # `require("./h").worker`에서 꺼낸 것은 모듈이 내보낸 이름이 아니다
             theirs = _js_module_web(files, base, match.group(2) or match.group(4))
-            web |= {local for name, local in _js_bound(match.group(1) or match.group(3)) if theirs is None or name in theirs}
+            for name, local in _js_bound(match.group(1) or match.group(3)):
+                if theirs is None or name in theirs:
+                    web.add(local)
+                elif name in ("*", "default"):                   # 통째로 받은 것. `export`한 이름은 `* as h`의 `h.이름`과 같다
+                    web |= {f"{local}.{shown[2:]}" for shown in theirs if name == "*" and shown.startswith("*.")}
+                    maybe |= {f"{local}.{shown}" for shown in theirs if not shown.startswith("*.")}
+    maybe |= web
     for _ in range(2):                                           # 함수가 돌려준 객체를 다시 이름에 담는 것까지
         web = {name for name in web if not name.startswith("!")}
         for match in _JS_ASSIGNMENT.finditer(code):
             source = _js_is_web(files, base, text, code, match.group(2), match.end(), web) and _js_whole(code, match.end())
+            web = {name for name in web if not name.startswith(match.group(1) + ".")}
             web = _held(web, {match.group(1)}, source, match.group(2) in ("null", "undefined"))
+            if source or _js_maybe_web(files, base, text, code, match.group(2), match.end(), maybe):
+                maybe.add(match.group(1))
         for match in _JS_FUNCTION.finditer(code):
             if _js_returns_web(files, base, text, code, match.end(), web):
                 web.add(match.group(1) or match.group(2))
-    return text, code, web
+                maybe.add(match.group(1) or match.group(2))
+    return text, code, web, maybe
 
 
 def _js_web_names(files: _Files, path: str) -> set[str]:
-    """다른 파일이 가져다 쓸 수 있는 웹 객체의 이름. `module.exports = 이름`·`export default 이름`은 `default`."""
-    text, code, web = _js_web(files, path)
+    """다른 파일이 가져다 쓸 수 있는 웹 객체의 이름. `module.exports = 이름`·`export default 이름`은 `default`.
+    ES 모듈의 `export`로 내보낸 것은 `*.이름`으로도 적는다(`import * as h`로 받아도 같은 객체다)."""
+    text, code, web, _ = _js_web(files, path)
     base, out = Path(path).parent.as_posix(), set()
 
     def is_web(match: re.Match[str], name: str) -> bool:
@@ -767,7 +794,7 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
 
     for match in _JS_EXPORT_DEFAULT.finditer(code):
         if is_web(match, match.group(1)):
-            out.add("default")
+            out |= {"default", "*.default"} if match.group().startswith("export") else {"default"}
     for match in _JS_EXPORT_NAME.finditer(code):
         if is_web(match, match.group(2)):
             out.add(match.group(1))
@@ -776,14 +803,19 @@ def _js_web_names(files: _Files, path: str) -> set[str]:
         for name, other in _js_bound("{" + (match.group(1) or match.group(2)) + "}"):
             local, shown = (name, other) if es_module else (other, name)
             if local in web:
-                out.add(shown)
-    out |= {match.group(1) for match in _JS_EXPORT_DECLARATION.finditer(code) if match.group(1) in web}
+                out |= {shown, "*." + shown} if es_module else {shown}
+    for match in _JS_EXPORT_DECLARATION.finditer(code):
+        if match.group(1) in web:
+            out |= {match.group(1), "*." + match.group(1)}
     return out
 
 
-def _node_serve_line(files: _Files, path: str) -> int | None:
-    """`.listen(`·`createServer(`를 부르는 줄. 부르는 객체가 웹 프레임워크나 `http`에서 와야 한다."""
-    text, code, web = _js_web(files, path)
+def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
+    """(`.listen(`·`createServer(`를 부르는 줄, 확실한지). 부르는 객체가 웹 프레임워크나 `http`에서 와야 한다.
+
+    `server.setTimeout(1).listen(1)`처럼 그런 객체에서 시작했지만 값을 확인하지 못한 줄은 후보의 근거로 돌려준다."""
+    text, code, web, maybe = _js_web(files, path)
+    unsure = None
     base, opening = Path(path).parent.as_posix(), {close: start for start, close in _js_pairs(code).items()}
     for match in NODE_WEB_ENTRY_CODE.finditer(code):
         start = match.start()
@@ -794,9 +826,14 @@ def _node_serve_line(files: _Files, path: str) -> int | None:
             continue
         after = start + head.end()
         own = head.group(1) == "createServer" or any(at in (match.start(), match.start() + 1) for at, *_ in _js_chain(code, after)[0])
-        if own and _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()):      # `app && worker.listen()`은 다른 객체다
-            return text.count("\n", 0, match.start()) + 1
-    return None
+        if not own:                                              # `app && worker.listen()`은 다른 객체다
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        if _js_is_web(files, base, text, code, head.group(1), after, web, before=match.start()):
+            return line, True
+        if unsure is None and _js_maybe_web(files, base, text, code, head.group(1), after, maybe):
+            unsure = line
+    return unsure, False
 
 
 def _node_options(files: _Files) -> str:
@@ -875,8 +912,8 @@ def _serves(files: _Files, runtime: str, way: _Way, framework: str | None) -> tu
     if runtime == "java":
         web = _spring_web(files)
         return (way.proof + way.lines + [web], True) if web else ([], False)
-    line = _python_serve_line(files, way.path) if runtime == "python" else _node_serve_line(files, way.path)
-    return (way.proof + way.lines + [evidence(way.path, line)], sure) if line else ([], False)
+    line, known = (_python_serve_line(files, way.path), True) if runtime == "python" else _node_serve_line(files, way.path)
+    return (way.proof + way.lines + [evidence(way.path, line)], sure and known) if line else ([], False)
 
 
 def _compiled_source(files: _Files, argv: list[str]) -> Proof:
@@ -891,7 +928,7 @@ def _compiled_source(files: _Files, argv: list[str]) -> Proof:
         return []
     stem = re.sub(r"\.js$", "", match.group(1))
     found = [path for path in dict.fromkeys((f"src/{stem}.ts", f"{stem}.ts")) if files.first(path)]
-    line = _node_serve_line(files, found[0]) if len(found) == 1 else None
+    line = _node_serve_line(files, found[0])[0] if len(found) == 1 else None
     return [evidence("tsconfig.json", config.count("\n", 0, folder.start(1)) + 1), evidence(found[0], line)] if line else []
 
 

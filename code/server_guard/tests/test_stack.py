@@ -575,6 +575,41 @@ def test_a_member_of_a_local_module(tmp_path, call, status, exports):
     assert _stack(tmp_path, files)["fields"]["is_server"]["status"] == status
 
 
+def _plain_node(tmp_path, source, helper=""):
+    """웹 프레임워크 의존성이 없는 프로젝트의 서버 여부와 server.js의 근거 줄."""
+    files = {"package.json": json.dumps({"type": "module", "scripts": {"start": "node server.js"}}), "server.js": source, "h.js": helper}
+    item = _stack(tmp_path, files)["fields"]["is_server"]
+    proofs = item["evidence"] + [e for c in item["candidates"] for e in c["evidence"]]
+    return item["status"], [e["line_start"] for e in proofs if e["path"] == "server.js"]
+
+
+@pytest.mark.parametrize("source, status, lines", [
+    ('import * as h from "./h.js";\nh.app.listen(1);\n', "confirmed", [2]), ('import * as h from "./h.js";\nh.default.listen(1);\n', "confirmed", [2]),
+    ('import * as h from "./h.js";\nh.again.listen(1);\n', "confirmed", [2]), ('import * as h from "./h.js";\nconst s = h.app;\ns.listen(1);\n', "confirmed", [3]),
+    ('import * as h from "./h.js";\nh.worker.listen(1);\n', "unknown", []), ('import * as h from "./h.js";\nh.app.worker.listen(1);\n', "candidate", [2]),
+    ('import * as h from "./h.js";\n{ const h = task;\nh.app.listen(1); }\n', "candidate", [3]),
+    ('import h from "./h.js";\nh.app.listen(1);\n', "candidate", [2]), ('import { worker } from "./h.js";\nworker.listen(1);\n', "unknown", []),
+])
+def test_names_exported_by_an_es_module(tmp_path, source, status, lines):
+    helper = ('import { Server } from "http";\nexport const app = new Server();\nconst other = new Server();\nexport { other as again };\n'
+              'export const worker = new Worker();\nexport default app;\n')
+    assert _plain_node(tmp_path, source, helper) == (status, lines)
+
+
+def test_a_namespace_does_not_reach_common_js_names(tmp_path):
+    helper = 'const http = require("http");\nexports.app = new http.Server();\n'
+    assert _plain_node(tmp_path, 'import * as h from "./h.js";\nh.app.listen(1);\n', helper)[0] != "confirmed"
+
+
+@pytest.mark.parametrize("call, status, lines", [
+    ("server.setTimeout(10000).listen(1);", "candidate", [3]), ("const s = server.setTimeout(10000);\ns.listen(1);", "candidate", [4]),
+    ("server.setTimeout(10000);\nserver.listen(1);", "confirmed", [4]), ("server.setTimeout(1).listen(1);\nserver.listen(2);", "confirmed", [4]),
+    ("worker.listen(1);", "unknown", []), ("server && worker.listen(1);", "unknown", []),
+])
+def test_a_server_whose_value_is_not_known_keeps_its_line(tmp_path, call, status, lines):
+    assert _plain_node(tmp_path, f'import http from "http";\nconst server = new http.Server();\n{call}\n') == (status, lines)
+
+
 def test_a_typed_factory_call_is_still_a_web_object(tmp_path):
     main = NEST["src/main.ts"].replace("NestFactory.create(", "NestFactory.create<NestExpressApplication>(")
     item = _stack(tmp_path, {**NEST, "src/main.ts": main})["fields"]["is_server"]
