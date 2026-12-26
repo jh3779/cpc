@@ -50,10 +50,13 @@ def setup_delivery(db):
     return build, fake, notice, Destination(CHANNEL_ID), clock
 
 
-def test_the_first_link_warning_has_its_own_key_per_team_channel():
-    keys = [first_link_alert_key(1, 2, "first_link_team_notice", channel) for channel in (CHANNEL_ID, "323456789012345678")]
-    assert keys[0] == '[1,2,"first_link_team_notice","123456789012345678"]' and keys[0] != keys[1]
-    assert len(json.loads(keys[0])) != len(json.loads(alert_key("r", "expiry_day", "2026-12-23", 1, "channel:1")))
+def test_the_first_link_warning_has_its_own_key_per_team_and_channel():
+    other_channel = "323456789012345678"
+    keys = [first_link_alert_key(1, 2, "first_link_team_notice", team, channel)
+            for team, channel in (("t1", CHANNEL_ID), ("t2", CHANNEL_ID), ("t1", other_channel))]
+    assert keys[0] == '[1,2,"first_link_team_notice","t1","123456789012345678"]'
+    assert len(set(keys)) == 3                           # 두 팀이 같은 채널을 써도 경고가 따로 남는다(D-145)
+    assert type(json.loads(keys[0])[0]) is int and type(json.loads(alert_key("1", "k", "d", 1, "c"))[0]) is str
 
 
 def test_the_same_alert_id_cannot_name_two_alerts(setup_delivery):

@@ -188,6 +188,7 @@ CREATE TABLE llm_usage_records (
   reserved_cost_usd TEXT NOT NULL,
   adjusted_cost_usd TEXT,
   state TEXT NOT NULL,
+  slot_released_at TEXT,
   called_at TEXT NOT NULL,
   CONSTRAINT uq_llm_usage_records_request_id UNIQUE (request_id),
   CONSTRAINT fk_llm_usage_records_github_id FOREIGN KEY (github_id) REFERENCES users (github_id),
@@ -381,6 +382,7 @@ CREATE TABLE bot_deliveries (
 CREATE TABLE bot_buttons (
   token TEXT NOT NULL PRIMARY KEY,
   request_id TEXT,
+  request_version INTEGER,
   alert_id TEXT,
   link_attempt_id TEXT,
   choice TEXT,
@@ -547,6 +549,7 @@ CREATE TABLE ops_watches (
   repo TEXT NOT NULL,
   branch TEXT NOT NULL,
   state TEXT NOT NULL,
+  is_public INTEGER NOT NULL,
   pending_sha TEXT,
   pending_since TEXT,
   last_seen_sha TEXT NOT NULL,
@@ -557,7 +560,8 @@ CREATE TABLE ops_watches (
   latest_result TEXT,
   revision INTEGER NOT NULL,
   CONSTRAINT fk_ops_watches_plan_id FOREIGN KEY (plan_id) REFERENCES plan_owners (plan_id),
-  CONSTRAINT ck_ops_watches_state CHECK (state IN ('active', 'unreachable', 'closed'))
+  CONSTRAINT ck_ops_watches_state CHECK (state IN ('active', 'unreachable', 'closed')),
+  CONSTRAINT ck_ops_watches_public CHECK (is_public IN (0, 1))
 );
 
 CREATE TABLE ops_notices (

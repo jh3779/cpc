@@ -165,6 +165,7 @@ Table llm_usage_records {
   reserved_cost_usd text [not null, note: '호출 전에 잡은 최대 비용']
   adjusted_cost_usd text [note: '월 대조에서 OpenAI 청구액이 기록보다 적을 때 줄인 뒤의 금액. 「미확정」 호출에서만, 줄이기만 함. 줄이지 않았으면 NULL']
   state text [not null, note: '예약, 미확정, 확정, 취소(D-144 ⑥)']
+  slot_released_at text [note: '운영자가 처리 중 자리만 비운 시각, 예약액은 남음. 예약·미확정이고 이 칸이 NULL이면 자리를 차지함']
   called_at text [not null]
 }
 
@@ -339,7 +340,7 @@ Table permits {
 Table permit_resources {
   permit_id text [pk]
   resource_no integer [pk]
-  active_resource_no integer [unique, note: '실행 확정·결과 불명이면 resource_no, 아니면 NULL. 자원당 실행 확정은 하나']
+  active_resource_no integer [unique, note: '실행 확정·삭제 시작·결과 불명이면 resource_no, 아니면 NULL. 자원당 실행 확정은 하나']
 }
 
 Table bot_deliveries {
@@ -381,6 +382,7 @@ Table bot_delivery_reports {
 Table bot_buttons {
   token text [pk]
   request_id text
+  request_version integer [note: '2차 승인 버튼만, 버튼을 만들 때의 cleanup_requests.version. 다르면 거절해 앞 회차의 버튼이 새 회차에 쓰이지 않음']
   alert_id text
   link_attempt_id text
   choice text [note: '연결 버튼은 역할(첫 연결·새 계정·기존 계정)도 이 값으로 구분']
@@ -469,9 +471,10 @@ Table ops_watches {
   plan_id text [not null, unique, note: '만든 사람은 plan_owners에서 읽음']
   repo text [not null]
   branch text [not null]
-  state text [not null, note: 'active, unreachable, closed. #510 이후 봇 창구 PR에서 추가 예정']
-  pending_sha text [note: '10분 대기 중인 커밋, 추가 예정']
-  pending_since text [note: '추가 예정']
+  state text [not null, note: 'active, unreachable, closed. 봇 창구 PR(#538)에서 추가']
+  is_public integer [not null, note: '공개 저장소면 1, 모르면 0. 1인 저장소만 봇의 확인 목록에 나감. 봇 창구 PR(#538)에서 추가']
+  pending_sha text [note: '10분 대기 중인 커밋, 봇 창구 PR(#538)에서 추가']
+  pending_since text [note: '대기 시작 시각(서버 시계), 봇 창구 PR(#538)에서 추가']
   last_seen_sha text [not null]
   last_checked_at text
   baseline_sha text [not null]

@@ -187,6 +187,7 @@ CREATE TABLE llm_usage_records (
   reserved_cost_usd DECIMAL(18,8) NOT NULL,
   adjusted_cost_usd DECIMAL(18,8),
   state VARCHAR(191) NOT NULL,
+  slot_released_at VARCHAR(40),
   called_at VARCHAR(40) NOT NULL,
   CONSTRAINT uq_llm_usage_records_request_id UNIQUE (request_id),
   CONSTRAINT fk_llm_usage_records_github_id FOREIGN KEY (github_id) REFERENCES users (github_id),
@@ -380,6 +381,7 @@ CREATE TABLE bot_deliveries (
 CREATE TABLE bot_buttons (
   token VARCHAR(191) NOT NULL PRIMARY KEY,
   request_id VARCHAR(191),
+  request_version BIGINT,
   alert_id VARCHAR(191),
   link_attempt_id VARCHAR(191),
   choice VARCHAR(191),
@@ -543,8 +545,9 @@ CREATE TABLE ops_watches (
   watch_id VARCHAR(191) NOT NULL PRIMARY KEY,
   plan_id VARCHAR(255) NOT NULL,
   repo VARCHAR(191) NOT NULL,
-  branch VARCHAR(191) NOT NULL,
+  branch VARCHAR(255) NOT NULL,
   state VARCHAR(191) NOT NULL,
+  is_public BIGINT NOT NULL,
   pending_sha VARCHAR(191),
   pending_since VARCHAR(40),
   last_seen_sha VARCHAR(191) NOT NULL,
@@ -555,7 +558,8 @@ CREATE TABLE ops_watches (
   latest_result MEDIUMTEXT,
   revision BIGINT NOT NULL,
   CONSTRAINT fk_ops_watches_plan_id FOREIGN KEY (plan_id) REFERENCES plan_owners (plan_id),
-  CONSTRAINT ck_ops_watches_state CHECK (state IN ('active', 'unreachable', 'closed'))
+  CONSTRAINT ck_ops_watches_state CHECK (state IN ('active', 'unreachable', 'closed')),
+  CONSTRAINT ck_ops_watches_public CHECK (is_public IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE ops_notices (
