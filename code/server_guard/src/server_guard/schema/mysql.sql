@@ -545,8 +545,9 @@ CREATE TABLE ops_watches (
   watch_id VARCHAR(191) NOT NULL PRIMARY KEY,
   plan_id VARCHAR(255) NOT NULL,
   repo VARCHAR(191) NOT NULL,
-  branch VARCHAR(191) NOT NULL,
+  branch VARCHAR(255) NOT NULL,
   state VARCHAR(191) NOT NULL,
+  is_public BIGINT NOT NULL,
   pending_sha VARCHAR(191),
   pending_since VARCHAR(40),
   last_seen_sha VARCHAR(191) NOT NULL,
@@ -557,7 +558,8 @@ CREATE TABLE ops_watches (
   latest_result MEDIUMTEXT,
   revision BIGINT NOT NULL,
   CONSTRAINT fk_ops_watches_plan_id FOREIGN KEY (plan_id) REFERENCES plan_owners (plan_id),
-  CONSTRAINT ck_ops_watches_state CHECK (state IN ('active', 'unreachable', 'closed'))
+  CONSTRAINT ck_ops_watches_state CHECK (state IN ('active', 'unreachable', 'closed')),
+  CONSTRAINT ck_ops_watches_public CHECK (is_public IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE ops_notices (
