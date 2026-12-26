@@ -207,3 +207,15 @@ def test_a_registered_resource_must_be_named_by_its_number(db, setup_delivery): 
     with db.transaction() as tx:
         assert tx.all("SELECT alert_id FROM bot_deliveries") == []
     assert fake.calls == []
+
+
+def test_claiming_again_keeps_the_first_link_version_and_response_gen(setup_delivery, db):  # noqa: F811
+    _, _, notice, destination, _ = setup_delivery
+    store = SharedDeliveryStore(db)
+    now, minute = datetime(2026, 12, 23, tzinfo=timezone.utc), timedelta(minutes=1)
+    store.claim(notice, destination, now, minute, minute, link_version=2, response_gen=0)
+    again = store.claim(notice, destination, now + 3 * minute, minute, minute, link_version=3, response_gen=1)
+    assert again.token is not None                       # 실제로 다시 잡은 경우여야 한다
+    with db.transaction() as tx:
+        row = tx.one("SELECT link_version, response_gen FROM bot_deliveries WHERE alert_id = ?", (notice.notice_id,))
+    assert (row["link_version"], row["response_gen"]) == (2, 0)
