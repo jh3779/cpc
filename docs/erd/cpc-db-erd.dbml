@@ -1,4 +1,4 @@
-// CPC 공용 DB ERD — 표 40개, 외래 키 67개 (설계 단계, 구현 전)
+// CPC 공용 DB ERD — 표 40개, 외래 키 62개 (설계 단계, 구현 전)
 // D-128의 27개 표, D-139·D-141 추가분에 D-144(코드와 ERD 정합)·D-145(팀별 첫 연결 대기)를 반영했습니다. 팀 합의 미확인.
 // 새 표·칸의 이름은 DDL에서 바뀔 수 있습니다. 승인·허가·삭제 요청 표는 소유자 리뷰 뒤 확정합니다(D-131 ⑥).
 // 시각은 UTC ISO 8601 글자로 적었고 MySQL 자료형은 DDL에서 정합니다.
@@ -54,7 +54,7 @@ Table courses {
 Table teams {
   team_id text [pk]
   institution_id text [not null]
-  course_id text [note: '개인 모드는 NULL']
+  course_id text [note: '개인 모드는 NULL. 팀을 만든 뒤 바꾸지 않음']
   name text
   group_tag text [note: '대응 미정']
   admin_enrollment_id text [unique, note: '팀 관리자 한 명(D-120 ①), 팀 생성 트랜잭션에서 채움']
@@ -96,9 +96,9 @@ Table invites {
   course_id text
   team_id text
   grant_role text
-  token_hash text [unique]
+  token_hash text [unique, not null]
   created_by text [not null]
-  expires_at text
+  expires_at text [not null]
   used_at text
   used_by_github_id integer
 }
@@ -155,8 +155,7 @@ Table llm_usage_records {
   request_id text [unique, not null, note: '호출 하나마다의 ID(같은 호출 중복 합산 방지), 다른 표의 request_id와 연결하지 않음']
   github_id integer [note: '호출한 사람']
   member_id text [note: '소속 없으면 NULL']
-  team_id text [note: '호출 시점의 값']
-  course_id text [note: '호출 시점의 값, 개인 모드는 NULL']
+  team_id text [note: '호출 시점의 값. 과정은 teams.course_id에서 읽음']
   model text
   input_tokens integer [note: '미확정이면 NULL']
   output_tokens integer [note: '미확정이면 NULL']
@@ -210,10 +209,10 @@ Table oauth_states {
 
 Table sessions {
   token_hash text [pk]
-  github_id integer
-  expires_at text
+  github_id integer [not null]
+  expires_at text [not null]
   member_id text [note: '제안, 고르기 전 NULL']
-  issued_at text
+  issued_at text [not null]
   last_seen_at text
   revoke_epoch integer [note: '발급할 때의 users.revoke_epoch']
 }
@@ -223,8 +222,7 @@ Table plan_owners {
   github_id integer
   created_at text
   member_id text [note: '추가, 옛 행 NULL']
-  team_id text [note: '추가, 만들 때 값']
-  course_id text [note: '추가, 만들 때 값']
+  team_id text [note: '추가, 만들 때 값. 과정은 teams.course_id에서 읽음']
   cloud_account_id text [note: '추가']
   is_migrated integer [not null, note: '이전 행 표시(D-131 ⑤), 1이면 새 칸이 비어 있을 수 있음']
 }
@@ -242,7 +240,8 @@ Table resources {
   response_gen integer [not null, note: '현재 응답 세대']
   first_seen_at text [note: '생성 시각이 없는 Lambda의 만료 기준(D-117 ⑤)']
   ask_again_at text [note: '7일 뒤 다시 묻기 기한']
-  expires_at text [note: '운영 만료 시각, 유지는 NULL. 원본은 클라우드 expires 태그']
+  expires_at text [note: '운영 만료 시각. 유지 중이거나 아직 모르면 NULL. 원본은 클라우드 expires 태그']
+  kept_at text [note: '유지를 고른 시각, 유지 중이 아니면 NULL. expires_at과 함께 차 있을 수 없음(DDL 조건)']
 
   indexes {
     (cloud_account_id, location, resource_type, resource_id) [unique]
@@ -321,16 +320,16 @@ Table decisions {
 
 Table permits {
   permit_id text [pk]
-  kind text [note: 'gate_pass rollback_review expiry_silence']
-  state text
-  action text
+  kind text [not null, note: 'gate_pass rollback_review expiry_silence']
+  state text [not null]
+  action text [not null]
   requester_github_id integer [note: 'NULL은 미상']
   approver_github_id integer [note: '자동 삭제 허가는 NULL']
-  policy_version text
-  issued_at text
-  expires_at text
-  bound text [note: '종류별 묶음 한 칸(JSON)']
-  retry_mark integer [note: 'mark_retry 표시']
+  policy_version text [not null]
+  issued_at text [not null]
+  expires_at text [not null]
+  bound text [not null, note: '종류별 묶음 한 칸(JSON)']
+  retry_mark integer [not null, note: 'mark_retry 표시']
   intent_log text [note: '삭제를 시작한 실행본과 그 의도 기록 파일을 가리키는 값, 시작 전은 NULL. 같은 값일 때만 복구가 삭제 표시를 푼다']
   decision_id text [note: '게이트 통과 허가를 만든 승인, 다른 허가는 NULL']
   expiry_alert_id text [note: '만료 삭제의 허가만(무응답·승인 모두), 근거가 된 전달된 알림. 허가를 만들 때 적음, 그 밖은 NULL']
@@ -350,12 +349,11 @@ Table bot_deliveries {
   resource_no integer [note: '알림 하나에 자원 하나. 연결 알림과 종류 전체 확인 못 함은 NULL']
   resource_kind text [note: '종류 전체를 확인하지 못한 알림에만']
   creator_seq integer
-  state text [note: '대기 포함']
-  kind text
+  state text [not null, note: '대기 포함']
+  kind text [not null]
   expires_on text
   channel_id text
   message_id text [note: '유일 제약 없음, 여러 알림이 메시지 하나를 가리킬 수 있음']
-  requester_github_id integer
   discord_user_id text
   link_version integer
   response_gen integer
@@ -385,8 +383,8 @@ Table bot_buttons {
   request_version integer [note: '2차 승인 버튼만, 버튼을 만들 때의 cleanup_requests.version. 다르면 거절해 앞 회차의 버튼이 새 회차에 쓰이지 않음']
   alert_id text
   link_attempt_id text
-  choice text [note: '연결 버튼은 역할(첫 연결·새 계정·기존 계정)도 이 값으로 구분']
-  expires_at text
+  choice text [not null, note: '연결 버튼은 역할(첫 연결·새 계정·기존 계정)도 이 값으로 구분']
+  expires_at text [not null]
 }
 
 Table responses {
@@ -396,11 +394,11 @@ Table responses {
   alert_id text
   token text [note: 'Discord만']
   discord_user_id text [note: 'Discord만']
-  choice text
-  applied integer
-  responded_at text
+  choice text [not null]
+  applied integer [not null]
+  responded_at text [not null]
   resource_no integer
-  github_id integer
+  github_id integer [not null]
   permit_id text [note: '늦은 응답일 때만']
   blocks_auto_delete integer [note: '승인자의 응답이라 자동 삭제를 막는지']
   responsibility_seq integer [note: '응답할 때의 담당 번호']
@@ -537,18 +535,14 @@ Ref: cloud_accounts.cloud_account_id < usage_events.cloud_account_id
 Ref: users.github_id < llm_usage_records.github_id
 Ref: members.member_id < llm_usage_records.member_id
 Ref: teams.team_id < llm_usage_records.team_id
-Ref: courses.course_id < llm_usage_records.course_id
 Ref: members.member_id < plan_owners.member_id
 Ref: cloud_accounts.cloud_account_id < plan_owners.cloud_account_id
 Ref: teams.team_id < plan_owners.team_id
-Ref: courses.course_id < plan_owners.course_id
 Ref: plan_owners.plan_id < resources.plan_id
 Ref: cloud_accounts.cloud_account_id < resources.cloud_account_id
-Ref: members.member_id < enrollments.active_member_id
 Ref: plan_owners.plan_id < cleanup_requests.plan_id
 Ref: decisions.decision_id < permits.decision_id
 Ref: users.github_id < account_links.github_id
-Ref: users.github_id < link_attempts.active_github_id
 Ref: users.github_id < resources.responsible_github_id
 Ref: users.github_id < cleanup_requests.requester_github_id
 Ref: cleanup_requests.request_id < cleanup_request_resources.request_id
@@ -564,7 +558,6 @@ Ref: permits.permit_id < permit_resources.permit_id
 Ref: resources.resource_no < permit_resources.resource_no
 Ref: teams.team_id < bot_deliveries.team_id
 Ref: resources.resource_no < bot_deliveries.resource_no
-Ref: users.github_id < bot_deliveries.requester_github_id
 Ref: resources.resource_no < responses.resource_no
 Ref: users.github_id < responses.github_id
 Ref: permits.permit_id < responses.permit_id

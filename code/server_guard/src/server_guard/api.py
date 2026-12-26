@@ -34,7 +34,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from .web_limits import WebLimits
+from .web_limits import WebLimits, session_subject
 from .web_privacy import AccessLogFilter, protect_response
 from .analyzer_rules import analyze_rules
 from .app_run import build_app, resolve_commit, resolve_install
@@ -229,7 +229,7 @@ async def _private_responses(request: Request, call_next):
     if not AUTH.enabled:
         return await call_next(request)
     async def limited(req):
-        return await WEB_LIMITS.run(req, call_next) if WEB_LIMITS else await call_next(req)
+        return await WEB_LIMITS.run(req, call_next, lambda: session_subject(AUTH, req.cookies.get(SESSION_COOKIE))) if WEB_LIMITS else await call_next(req)
     return await protect_response(request, limited)
 
 
