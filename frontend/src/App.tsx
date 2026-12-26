@@ -1,4 +1,5 @@
 import { Route, Routes } from 'react-router'
+import DeployPage from './pages/Deploy/DeployPage'
 import LandingPage from './pages/Landing/LandingPage'
 import NotFoundPage from './pages/NotFound/NotFoundPage'
 import ProjectsPage from './pages/Projects/ProjectsPage'
@@ -9,6 +10,7 @@ function App() {
     <Routes>
       <Route index element={<LandingPage />} />
       <Route path="projects" element={<ProjectsPage />} />
+      <Route path="projects/:planId/deploy" element={<DeployPage />} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   )

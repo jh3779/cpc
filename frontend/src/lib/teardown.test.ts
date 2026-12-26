@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import type { TeardownResponse } from './serverGuardApi'
-import { EMPTY_TEARDOWN_VIEW, createTeardownController } from './teardown.ts'
+import { EMPTY_TEARDOWN_VIEW, canStartTeardown, createTeardownController, needsConsoleCheck } from './teardown.ts'
 
 function response(patch: Partial<TeardownResponse>): TeardownResponse {
   return {
@@ -114,5 +114,21 @@ describe('되돌리기 요청', () => {
     assert.ok(t.view().startError)
     assert.equal(t.view().data?.status, 'running')
     assert.equal(t.scheduled(), true)
+  })
+})
+
+describe('다시 지우기 조건', () => {
+  it('지우는 중·모두 지움·배포 전에는 지울 수 없고, 일부 남음·실패는 다시 지울 수 있다', () => {
+    assert.equal(canStartTeardown(response({ status: 'running' })), false)
+    assert.equal(canStartTeardown(response({ status: 'done' })), false)
+    assert.equal(canStartTeardown(response({ can_teardown: false })), false)
+    assert.equal(canStartTeardown(response({ status: 'left' })), true)
+    assert.equal(canStartTeardown(response({ status: 'failed' })), true)
+  })
+
+  it('실패 + 대조 필요일 때만 콘솔 확인을 받는다', () => {
+    assert.equal(needsConsoleCheck(response({ status: 'failed', ledger_warning: 'reconcile_required' })), true)
+    assert.equal(needsConsoleCheck(response({ status: 'done', ledger_warning: 'reconcile_required' })), false)
+    assert.equal(needsConsoleCheck(response({ status: 'failed' })), false)
   })
 })

@@ -16,7 +16,12 @@ export function shouldPollTeardown(data: TeardownResponse): boolean {
 }
 
 export function canStartTeardown(data: TeardownResponse): boolean {
-  return data.can_teardown && (data.status === 'not_started' || data.status === 'failed')
+  return data.can_teardown && data.status !== 'running' && data.status !== 'done' // 일부 남음도 다시 지울 수 있다
+}
+
+/** 삭제가 실패했고 결과도 확인되지 않았다 — 콘솔을 확인했다고 체크해야 다시 지울 수 있다. */
+export function needsConsoleCheck(data: TeardownResponse): boolean {
+  return data.status === 'failed' && data.ledger_warning === 'reconcile_required'
 }
 
 export type TeardownView = {
