@@ -369,3 +369,28 @@ def test_a_word_split_over_two_lines_stays_one_word(tmp_path):
 
 def test_a_root_name_that_is_too_long_is_a_failure(tmp_path):
     assert detect_build(tmp_path / ("a" * 400))["run_status"] == "failure"
+
+
+@pytest.mark.parametrize("flags", ["", "--network=none "])
+def test_an_array_run_does_not_open_a_heredoc(tmp_path, flags):
+    """이어 붙이면 `<<END`가 되어도 배열 안의 문자열이다. 뒤의 `RUN`을 삼키지 않는다."""
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(flags + '["echo", "<\\\n<END"]', "npx tsc"),
+                                       "package.json": _pkg()})
+    assert (command["status"], command["value"]) == ("confirmed", "npx tsc")
+
+
+@pytest.mark.parametrize("run", ["npx tsc &&", "npx tsc ||", "npx tsc |", "&& npx tsc", "npm ci && ; npx tsc"])
+def test_an_operator_without_a_command_is_not_confirmed(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run), "package.json": _pkg()})
+    assert (command["status"], command["reason"]) == ("unknown", "dynamic_or_multi_step")
+
+
+def test_a_command_cut_off_at_the_end_of_the_file_is_not_confirmed(tmp_path):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": "FROM base\nRUN npx tsc && \\", "package.json": _pkg()})
+    assert (command["status"], command["reason"]) == ("unknown", "dynamic_or_multi_step")
+
+
+@pytest.mark.parametrize("run", ["npx tsc;", "npx tsc ; echo done"])
+def test_a_semicolon_may_end_a_command(tmp_path, run):
+    _, command, _ = _detect(tmp_path, {"Dockerfile": _docker(run), "package.json": _pkg()})
+    assert (command["status"], command["value"]) == ("confirmed", "npx tsc")

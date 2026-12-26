@@ -135,9 +135,16 @@ def _close(out: list[tuple[str, str, int, int]], logical: str, start: int, end: 
         return []
     name, args = parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
     out.append((name, args, start, end))
-    if name not in ("RUN", "COPY", "ADD"):
+    if name not in ("RUN", "COPY", "ADD") or _exec_form(_without_flags(args)) is not None:     # 배열 안의 `<<`는 문자열이다
         return []
     return [(match.group(1) == "-", match.group(3)) for match in _HEREDOC.finditer(args)]
+
+
+def _without_flags(args: str) -> str:
+    """`--mount=…` 같은 명령 옵션을 뺀 인자."""
+    while args.startswith("--"):
+        args = args.partition(" ")[2].lstrip()
+    return args
 
 
 def _exec_form(args: str) -> list[str] | None:
@@ -188,7 +195,8 @@ def _present(root: Path, name: str, errors: list[dict[str, Any]]) -> bool:
 
 
 def _segments(raw: str) -> list[list[str]] | None:
-    """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들. 따옴표가 깨졌거나 묶음·리다이렉션·주석이 있으면 None."""
+    """셸 줄을 `&&`·`||`·`;`·`|`로 나눈 명령들. 따옴표가 깨졌거나 묶음·리다이렉션·주석이 있거나
+    `&&`·`||`·`|` 앞뒤에 명령이 없으면(잘린 명령) None."""
     lexer = shlex.shlex(raw, posix=True, punctuation_chars="&|;<>()")
     lexer.whitespace_split, lexer.commenters = True, ""
     try:
@@ -196,14 +204,19 @@ def _segments(raw: str) -> list[list[str]] | None:
     except ValueError:
         return None
     out: list[list[str]] = [[]]
+    waiting = False                                         # `&&`·`||`·`|` 뒤에는 명령이 와야 한다
     for token in tokens:
         if token in ("&&", "||", ";", "|"):
+            if waiting or (token != ";" and not out[-1]):
+                return None
+            waiting = token != ";"
             out.append([])
         elif token.startswith("#") or (token and not token.strip("&|;<>()")):
             return None
         else:
+            waiting = False
             out[-1].append(token)
-    return [item for item in out if item]
+    return None if waiting else [item for item in out if item]
 
 
 def _program(argv: list[str]) -> list[str]:
@@ -344,8 +357,7 @@ def _read_runs(text: str) -> _Run:
         if name != "RUN":
             continue
         line = evidence("Dockerfile", start, end)
-        while args.startswith("--"):                            # `--mount=…` 같은 RUN 옵션
-            args = args.partition(" ")[2].lstrip()
+        args = _without_flags(args)
         exec_form = _exec_form(args)
         commands = [exec_form] if exec_form else None if args.startswith("[") or "<<" in args else _segments(args)
         if commands is None:
