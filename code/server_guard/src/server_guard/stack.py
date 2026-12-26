@@ -75,6 +75,11 @@ _JS_NAME = r"[A-Za-z_$][\w$]*"
 _JS_BINDING = re.compile(rf"""\b(?:const|let|var)\s+({_JS_NAME}|\{{[^{{}}]*\}})\s*=\s*require\s*\(\s*["']([^"'\n]+)["']|"""
                          rf"""\bimport\s+([^"';]+?)\s+from\s*["']([^"'\n]+)["']""")
 _JS_ASSIGNMENT = re.compile(rf"(?:\b(?:const|let|var)\s+)?(?<![\w$.])({_JS_NAME})\s*=\s*(?:await\s+)?(?:new\s+)?({_JS_NAME})\b")
+# 이름을 따라갈 수 없는 값을 담는 자리: `이름 = {…}`(문자열·숫자·괄호도), `const 이름: 형식 =`, `for (const 이름 of …)`, `const { 이름 } = …`
+_JS_OTHER_VALUE = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=(?![=>])(?!\s*[A-Za-z_$])|\b(?:const|let|var)\s+({_JS_NAME})\s*(?::[^=;]*=|(?:of|in)\b)")
+_JS_UNPACKED = re.compile(r"\b(?:const|let|var)\s+([{\[][^=;]*[}\]])\s*(?:=(?!\s*require\s*\()|(?:of|in)\b)")
+_JS_PARAMETERS_END = re.compile(r"\s*(?::[\w$\s.<>\[\]|,]*)?(?:=>\s*)?")
+_JS_ONE_PARAMETER = re.compile(rf"(?<![\w$.])({_JS_NAME})\s*=>\s*")
 _JS_REQUIRED = re.compile(r"""\s*\(\s*["']([^"'\n]+)["']\s*\)""")
 _JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _JS_STEP = re.compile(rf"\s*(?:\.\s*({_JS_NAME})|([(\[]))")
@@ -632,9 +637,41 @@ def _js_maybe_web(files: _Files, base: str, text: str, code: str, name: str, sta
     return name in maybe or bool(steps) and f"{name}.{steps[0][1]}" in maybe
 
 
+@lru_cache(maxsize=16)
+def _js_parameters(code: str) -> dict[str, list[tuple[int, int]]]:
+    """매개변수 이름 → 그 이름이 가려지는 함수 본문의 [처음, 끝]들. `catch (이름)`도 넣고, `if (이름)`은 뺀다."""
+    pairs, out = _js_pairs(code), {}
+    found = [(match.end(), [match.group(1)], True) for match in _JS_ONE_PARAMETER.finditer(code)]
+    for opened, close in pairs.items():
+        if code[opened] == "(" and not re.search(r"\b(?:if|for|while|switch|with)\s*$", code[max(0, opened - 20):opened]):
+            after = _JS_PARAMETERS_END.match(code, close + 1)
+            arrow = after is not None and "=>" in after.group()
+            if after is not None and (arrow or code[after.end():after.end() + 1] == "{"):
+                found.append((after.end(), re.findall(rf"(?<![\w$.]){_JS_NAME}", code[opened + 1:close]), arrow))
+    for start, names, arrow in found:
+        end = pairs.get(start, len(code)) if code[start:start + 1] == "{" else _js_expression_end(code, start) if arrow else start
+        for name in set(names):
+            out.setdefault(name, []).append((start, end))
+    return out
+
+
+def _js_expression_end(code: str, start: int) -> int:
+    """`이름 => 식`의 식이 끝나는 자리. 너무 길면 파일 끝까지로 본다."""
+    pairs, index, last = _js_pairs(code), start, ""
+    for _ in range(400):
+        char = code[index:index + 1]
+        if char in ("", *",;)]}") or char == "\n" and last not in ("", *"=+-*/%?:&|<>!.") and re.match(r"\s*[\w$@]", code[index:index + 200]):
+            return index
+        last = last if char.isspace() else char
+        index = pairs.get(index, index) + 1
+    return len(code)
+
+
 def _js_is_web(files: _Files, base: str, text: str, code: str, name: str, start: int, web: set[str], before: int | None = None) -> bool:
     """`name`과 그 뒤 `start`부터 이어지는 `.set(…)`의 값이 웹 객체인지. `before`를 주면 그 자리 앞까지만 본다."""
     steps = [step for step in _js_chain(code, start)[0] if before is None or step[0] < before]
+    if any(first <= start <= last for first, last in _js_parameters(code).get(name, ())):
+        return False                                             # 바깥의 같은 이름이 아니라 함수가 받은 값이다
     if name == "require":
         match = _JS_REQUIRED.match(text, start)
         theirs = _js_module_web(files, base, match.group(1)) if match else set()
@@ -768,8 +805,10 @@ def _js_web(files: _Files, path: str) -> tuple[str, str, set[str], set[str]]:
                     web |= {f"{local}.{shown[2:]}" for shown in theirs if name == "*" and shown.startswith("*.")}
                     maybe |= {f"{local}.{shown}" for shown in theirs if not shown.startswith("*.")}
     maybe |= web
+    other = {match.group(1) or match.group(2) for match in _JS_OTHER_VALUE.finditer(code)}
+    other |= {name for match in _JS_UNPACKED.finditer(code) for name in re.findall(rf"(?<![\w$.]){_JS_NAME}", match.group(1))}
     for _ in range(2):                                           # 함수가 돌려준 객체를 다시 이름에 담는 것까지
-        web = {name for name in web if not name.startswith("!")}
+        web = _held({name for name in web if not name.startswith("!") and name.split(".")[0] not in other}, other, False, False)
         for match in _JS_ASSIGNMENT.finditer(code):
             source = _js_is_web(files, base, text, code, match.group(2), match.end(), web) and _js_whole(code, match.end())
             web = {name for name in web if not name.startswith(match.group(1) + ".")}
@@ -821,7 +860,7 @@ def _node_serve_line(files: _Files, path: str) -> tuple[int | None, bool]:
         start = match.start()
         while start > 0 and code[start - 1] not in ";{}=" and not (code[start - 1] == "\n" and not re.match(r"\s*\.", code[start:match.end()])):
             start = opening[start - 1] if code[start - 1] in ")]" and start - 1 in opening else start - 1
-        head = re.match(rf"\s*(?:(?:await|return|void|new)\s+)*({_JS_NAME})", code[start:match.end()])
+        head = re.match(rf">?\s*(?:(?:await|return|void|new)\s+)*({_JS_NAME})", code[start:match.end()])
         if head is None:
             continue
         after = start + head.end()
@@ -947,9 +986,9 @@ def _is_server(files: _Files, runtime: _Runtime, ways: list[_Way], guessed: str 
             return field("confirmed", True, [line])
         proofs = []
     compiled = [item for way in ways if (lines := _compiled_source(files, way.argv)) for item in way.proof + lines] if name == "node" else []
-    if compiled and not proofs:
+    if compiled and not proofs:                                  # 확인할 자리가 빌드 원본뿐이다
         return _candidates({True: _unique(compiled)}, "compiled_entry_unverified")
-    hints = proofs or [item for c in ([framework] if framework["status"] == "confirmed" else framework["candidates"]) for item in c["evidence"]]
+    hints = proofs + compiled or [item for c in ([framework] if framework["status"] == "confirmed" else framework["candidates"]) for item in c["evidence"]]
     if hints:
         return _candidates({True: _unique(hints)}, "server_code_unverified")
     if static:

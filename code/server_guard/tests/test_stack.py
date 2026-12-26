@@ -596,6 +596,38 @@ def test_names_exported_by_an_es_module(tmp_path, source, status, lines):
     assert _plain_node(tmp_path, source, helper) == (status, lines)
 
 
+HIDING = [
+    ("function start(NAME) {\nCALL;\n}\nstart(task);", "candidate"), ("const start = (a, NAME) => {\nCALL;\n};\nstart(1, task);", "candidate"),
+    ("const start = NAME => CALL;\nstart(task);", "candidate"), ("const start = ({ NAME }) =>\nCALL;\nstart({ NAME: task });", "candidate"),
+    ("class A { start(NAME) {\nCALL;\n} }\nnew A().start(task);", "candidate"), ("try { f(); } catch (NAME) {\nCALL;\n}", "candidate"),
+    ("{ const NAME = { app: worker };\nCALL; }", "candidate"), ("{ const { NAME } = task;\nCALL; }", "candidate"), ("{ const [NAME] = [task];\nCALL; }", "candidate"),
+    ("for (const NAME of tasks) {\nCALL;\n}", "candidate"), ("{ const NAME: any = { app: worker };\nCALL; }", "candidate"),
+    ("function start(NAME) {\nconst s = VALUE;\ns.listen(1);\n}\nstart(task);", "candidate"),
+    ("function set(NAME) { NAME.x = 1; }\nset(1);\nCALL;", "confirmed"), ("const f = NAME => NAME.x;\nCALL;", "confirmed"),
+    ("const f = NAME => NAME.x\nCALL;", "confirmed"), ("function start(port) {\nCALL;\n}\nstart(1);", "confirmed"), ("if (NAME) {\nCALL;\n}", "confirmed"),
+    ("CALL;", "confirmed"), ("db.connect().then(() => CALL);", "confirmed"), ("db.connect().then(NAME => CALL);", "candidate"),
+]
+
+
+@pytest.mark.parametrize("shape, status", HIDING)
+@pytest.mark.parametrize("name, value, first", [("h", "h.app", 'import * as h from "./h.js";'), ("app", "app", 'import { app } from "./h.js";')])
+def test_another_object_with_the_same_name_is_not_the_server(tmp_path, shape, status, name, value, first):
+    source = first + "\n" + shape.replace("NAME", name).replace("CALL", f"{value}.listen(1)").replace("VALUE", value) + "\n"
+    found, lines = _plain_node(tmp_path, source, 'import { Server } from "http";\nexport const app = new Server();\n')
+    assert (found, bool(lines)) == (status, True)
+
+
+def test_every_way_to_start_keeps_its_lines(tmp_path):
+    files = {"package.json": json.dumps({"scripts": {"start": "node server.js"}, "dependencies": {"express": "^4"}}),
+             "server.js": 'const http = require("http");\nconst server = new http.Server();\nserver.setTimeout(1).listen(1);\n',
+             "tsconfig.json": '{"compilerOptions": {\n"outDir": "dist"}}\n', "src/index.ts": 'import express from "express";\nconst app = express();\napp.listen(1);\n',
+             "Dockerfile": 'FROM node:20\nWORKDIR /srv\nCOPY . .\nCMD ["node", "dist/index.js"]\n'}
+    item = _stack(tmp_path, files)["fields"]["is_server"]
+    _check(item, "candidate", [True], "server_code_unverified")
+    lines = [(e["path"], e["line_start"]) for e in item["candidates"][0]["evidence"]]
+    assert {("server.js", 3), ("Dockerfile", 4), ("tsconfig.json", 2), ("src/index.ts", 3)} <= set(lines) and len(lines) == len(set(lines))
+
+
 def test_a_namespace_does_not_reach_common_js_names(tmp_path):
     helper = 'const http = require("http");\nexports.app = new http.Server();\n'
     assert _plain_node(tmp_path, 'import * as h from "./h.js";\nh.app.listen(1);\n', helper)[0] != "confirmed"
