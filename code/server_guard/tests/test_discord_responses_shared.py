@@ -361,3 +361,19 @@ def test_the_team_reminder_goes_out_once_after_24_hours(seeded, hours, sends):
         path, content = channel.calls[0]
         assert path == f"/channels/{TEAM.channel_id}/messages" and "자동 삭제 마감:" in content
         assert _basis(seeded, number, at=at).alert_id == "due-1"      # 재알림은 근거를 바꾸지 않는다
+
+
+def test_two_approvers_pressing_together_apply_only_once(seeded):
+    number, button = _button(seeded, "extend:7")
+    together = threading.Barrier(2, timeout=10)
+
+    def both_approve(account):
+        together.wait()
+        return True
+
+    store = _presser(seeded, is_approver=both_approve)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda who: store.press(button, who[0], _click(who[1])).status,
+                                ((APPROVER, 1), (MEMBER, 2))))
+    assert sorted(results) == ["applied", "response_changed"]
+    assert _state(seeded, number) == ("2027-01-15T09:00:00+00:00", 1, [("extend:7", 1, 0, None)])
