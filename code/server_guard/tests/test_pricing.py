@@ -162,10 +162,15 @@ def test_one_unchecked_column_makes_the_price_unverified(tmp_path, column, mark)
 
 @pytest.mark.parametrize("source", [
     "https://", "https:///p", "https://localhost/p", "http://example.com/p", "example.com/p",
+    "https://.", "https://.example.com/p", "https://example..com/p", "https://a..b",
     "AWS Price List (pricing.us-east-1.amazonaws.com)", "https://[::1",
 ])
 def test_a_source_without_a_usable_address_is_not_verified(tmp_path, source):
     assert not load_prices(write_table(tmp_path, source=source))[("r", "disk")].verified
+
+
+def test_a_host_with_one_trailing_dot_is_a_usable_address(tmp_path):
+    assert load_prices(write_table(tmp_path, source="https://example.com./p"))[("r", "disk")].verified
 
 
 def test_an_unregistered_cloud_without_a_unit_is_rejected(tmp_path):
@@ -181,6 +186,28 @@ def test_an_unchecked_price_is_used_but_not_called_complete(region, itype):
     result = estimate([server(itype, public_ip=True)], region=region, days=1)
     assert not result.complete and not result.uncosted and result.subtotal > 0
     assert result.unverified == ("disk", "e2_memory", "e2_vcpu", "public_ipv4")
+
+
+def test_price_dates_list_only_confirmed_collection_dates():
+    assert estimate([server("t3.micro")], region=SEOUL_AWS, days=1).price_dates == ("2026-12-24",)
+    assert estimate([server("e2-micro", public_ip=True)], region=SEOUL_GCP, days=1).price_dates == ("2026-12-25",)
+    assert estimate([server("e2-micro")], region=SEOUL_GCP, days=1).price_dates == ()
+
+
+@pytest.mark.parametrize("region", [SEOUL_AWS, SEOUL_GCP])
+@pytest.mark.parametrize("itype", [1, None, ["t3.micro"], {"a": 1}])
+def test_an_instance_type_that_is_not_text_is_not_priced(region, itype):
+    result = estimate([ResourceSpec("instance", params={"instance_type": itype})], region=region, days=1)
+    assert not result.complete and [u.reason for u in result.uncosted] == ["no_price"]
+
+
+def test_a_server_on_a_chosen_image_has_no_boot_disk_price():
+    chosen = ResourceSpec("instance", params={"instance_type": "t3.micro", "image_id": "ami-123"})
+    result = estimate([chosen], region=SYDNEY_AWS, days=1)
+    assert [u.reason for u in result.uncosted] == ["boot_disk_unknown"] and not result.complete
+    assert [i.label for i in result.items] == ["서버 t3.micro"]
+    default_image = ResourceSpec("instance", params={"instance_type": "t3.micro", "image_id": ""})
+    assert estimate([default_image], region=SYDNEY_AWS, days=1).complete
 
 
 @pytest.mark.parametrize("days", [0, -1, True, 1.5])

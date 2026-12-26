@@ -3,7 +3,7 @@
 계획의 자원 목록과 리전·운영 일수를 받아 항목별 금액을 낸다. **실제 청구 금액이 아니다.**
 단가가 없거나 지원하지 않는 자원은 추정하지 않고 「계산 못 함」으로 남기며, 그때 합계는 아는 금액의 소계다.
 단가표에 「확인 필요」가 남은 행이나 출처 주소가 없는 행을 쓰면, 그리고 부트 디스크 크기를 확인하지 못한 리전이면
-금액은 내되 완전한 견적(`complete`)으로 보지 않는다.
+금액은 내되 완전한 견적(`complete`)으로 보지 않는다. 계획이 이미지를 직접 고른 서버는 부트 디스크 크기를 알 수 없어 「계산 못 함」이다.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ class Estimate:
     items: tuple[CostItem, ...]
     uncosted: tuple[Uncosted, ...]
     assumptions: tuple[str, ...]
-    price_dates: tuple[str, ...]        # 쓴 단가의 확인일
+    price_dates: tuple[str, ...]        # 쓴 단가 중 수집일을 확인한 것의 날짜(미확인은 `unverified`가 말한다)
     unverified: tuple[str, ...] = ()    # 확인이 끝나지 않은 단가를 쓴 항목
 
     @property
@@ -108,7 +108,10 @@ def _has_address(source: str) -> bool:
         host = parts.hostname
     except ValueError:
         return False
-    return parts.scheme == "https" and host is not None and "." in host
+    if parts.scheme != "https" or host is None:
+        return False
+    labels = (host[:-1] if host.endswith(".") else host).split(".")   # 끝에 붙은 점 하나는 허용
+    return len(labels) >= 2 and all(labels)
 
 
 def load_prices(path: Path = PRICE_TABLE) -> dict[tuple[str, str], Price]:
@@ -180,7 +183,8 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
         found = prices.get((region, item))
         if found is None:
             return None
-        dates.add(found.collected_date)
+        if not _unchecked(found.collected_date):
+            dates.add(found.collected_date)
         if not found.verified:
             unverified.add(item)
         return found.unit_price
@@ -196,6 +200,8 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
 
     def add_instance(params: dict) -> None:
         itype = params.get("instance_type", DEFAULT_INSTANCE_TYPE.get(cloud))
+        if not isinstance(itype, str):
+            itype = None
         hourly = None
         if cloud == "aws" and itype == "t3.micro":
             hourly = price("t3.micro")
@@ -207,9 +213,12 @@ def estimate(specs: Iterable[ResourceSpec], *, region: str, days: int, prices: d
             uncosted.append(Uncosted("instance", "no_price"))
         else:
             items.append(CostItem("instance", f"서버 {itype}", server_cost(hourly, days * 86400)))
-        add_disk("instance", "부트 디스크", BOOT_DISK_GB[cloud])
-        if (cloud, region) not in BOOT_DISK_CHECKED:
-            unverified.add("boot_disk")
+        if params.get("image_id"):                       # 운영자가 연 계획만 이미지를 고를 수 있다. 그 이미지의 기본 크기는 모른다
+            uncosted.append(Uncosted("instance", "boot_disk_unknown"))
+        else:
+            add_disk("instance", "부트 디스크", BOOT_DISK_GB[cloud])
+            if (cloud, region) not in BOOT_DISK_CHECKED:
+                unverified.add("boot_disk")
         if "data_volume_gb" in params:
             add_disk("instance", "데이터 디스크", params["data_volume_gb"])
         if params.get("public_ip"):
