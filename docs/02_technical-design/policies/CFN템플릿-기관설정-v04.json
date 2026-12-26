@@ -11,6 +11,7 @@
    ],
    "ref": [
     "docs/02_technical-design/기관-설정-템플릿-초안-20261219.md",
+    "docs/02_technical-design/policies/IAM신뢰정책-기관설정-배포잠금-v01.json",
     "docs/02_technical-design/policies/IAM신뢰정책-기관설정-서버-v01.json",
     "docs/02_technical-design/policies/IAM신뢰정책-기관설정-세션태그-v02.json",
     "docs/02_technical-design/policies/IAM신뢰정책-기관설정-읽기-v02.json",
@@ -53,7 +54,7 @@
     "false",
     "true"
    ],
-   "Description": "서비스가 이 계정에 소형 서버를 만들게 하려면 true. false면 배포 역할과 서버용 역할을 만들지 않는다(조회·정리만)."
+   "Description": "소형 서버 배포용 역할을 미리 만들려면 true. 이 버전의 배포 역할은 잠겨 있다(새 버전이 연다). false면 만들지 않는다."
   }
  },
  "Conditions": {
@@ -800,8 +801,8 @@
     "com.aws.cloudformation.Context": {
      "why": "소형 서버와 그 보안 그룹만 만드는 역할(선택 항목) — 계획·owner 태그를 붙인 것만 만들고, 지우기·서버 안 명령 실행·인바운드 열기·IAM 자원 만들기는 못 한다",
      "must": [
-      "정책 본문 = 저장소 정책 JSON(IAM정책-기관설정-배포-v01.json·IAM신뢰정책-기관설정-세션태그-v02.json) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 `--target org --write`",
-      "신뢰 정책은 서비스 브로커 주체 + External ID 조건(대리인 혼동 방지). 학생별 권한 구분이 아니다(D-118 ④)",
+      "정책 본문 = 저장소 정책 JSON(IAM정책-기관설정-배포-v01.json·IAM신뢰정책-기관설정-배포잠금-v01.json) — 이 파일을 직접 고치지 말고 정책 JSON을 고친 뒤 `--target org --write`",
+      "이 버전에서는 아무도 맡지 못한다 — 배포 코드가 준비되면 새 템플릿 버전이 연다",
       "다른 인라인·관리형 정책을 붙이지 말 것 — 권한 설명서(후속 PR)의 표와 어긋난다"
      ]
     }
@@ -816,54 +817,12 @@
      "Version": "2012-10-17",
      "Statement": [
       {
-       "Sid": "BrokerWithExternalIdOnly",
-       "Effect": "Allow",
+       "Sid": "NobodyUntilTheDeployPathExists",
+       "Effect": "Deny",
        "Principal": {
-        "AWS": {
-         "Ref": "BrokerPrincipalArn"
-        }
+        "AWS": "*"
        },
-       "Action": "sts:AssumeRole",
-       "Condition": {
-        "StringEquals": {
-         "sts:ExternalId": {
-          "Ref": "ExternalId"
-         }
-        }
-       }
-      },
-      {
-       "Sid": "BrokerMayTagSessionWithPlanAndOwnerOnly",
-       "Effect": "Allow",
-       "Principal": {
-        "AWS": {
-         "Ref": "BrokerPrincipalArn"
-        }
-       },
-       "Action": "sts:TagSession",
-       "Condition": {
-        "Null": {
-         "aws:TagKeys": "false"
-        },
-        "ForAllValues:StringEquals": {
-         "aws:TagKeys": [
-          "provision-id",
-          {
-           "Fn::Sub": "${TagPrefix}owner"
-          }
-         ]
-        }
-       }
-      },
-      {
-       "Sid": "BrokerMaySetSourceIdentity",
-       "Effect": "Allow",
-       "Principal": {
-        "AWS": {
-         "Ref": "BrokerPrincipalArn"
-        }
-       },
-       "Action": "sts:SetSourceIdentity"
+       "Action": "sts:AssumeRole"
       }
      ]
     },

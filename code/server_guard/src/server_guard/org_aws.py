@@ -15,7 +15,7 @@
   어긋남이 하나라도 있으면 `ok`가 거짓이다. 권한 정책은 인라인 정책이 템플릿의 그 하나뿐이고 본문이 같은지, 관리형 정책이 붙지 않았는지까지 본다
   (v02에서 읽기 역할에 세 역할의 정책 조회 권한을, v03에서 세 역할에 `sts:SetSourceIdentity` 허용을 더했다).
   v04의 선택 항목(배포 역할·서버용 역할·인스턴스 프로파일)은 있으면 같은 방식으로 대조하고, 둘 다 없으면 꺼진 것으로 본다
-  (`ConnectionCheck.deploy_enabled`). 배포 역할을 맡는 경로는 아직 없다(후속).
+  (`ConnectionCheck.deploy_enabled`). 배포 역할은 이 버전에서 잠겨 있다 — 신뢰 정책이 모든 주체를 거부한다(후속이 연다).
 - `CloudAccountStore`: 연결 기록 저장의 약속. **한 기관의 요청은 그 기관에 연결된 계정으로만 풀리고**(`resolve`), **한 AWS 계정은 한
   기관에만 연결된다**(`put`). 공용 DB의 표·DDL은 `Moreumi` 님 담당(D-131 ①)이라 여기서는 메모리 구현만 두고, DB 쪽 구현이 같은 약속을 따른다.
 
@@ -48,7 +48,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .aws_session import SESSION_TAG_KEY, AwsSession
 
 PURPOSES = ("read", "delete", "tag")                    # 템플릿의 역할 셋 — 이름은 `<접두어><목적>`
-TAGGED_PURPOSES = frozenset({"delete", "tag", "deploy"})   # 세션 태그(계획·owner)를 붙여 맡는 역할(신뢰 정책에 `sts:TagSession`이 있는 쪽)
+TAGGED_PURPOSES = frozenset({"delete", "tag"})   # 세션 태그(계획·owner)를 붙여 맡는 역할(신뢰 정책에 `sts:TagSession`이 있는 쪽)
 REPO_ROOT = Path(__file__).resolve().parents[4]          # code/server_guard/src/server_guard/이 파일 → 저장소 루트
 ORG_TEMPLATE_FILES = {                                   # 이 코드가 아는 템플릿 버전 → 그 버전의 템플릿 원본(연결 점검이 권한 정책 본문을 여기서 만들어 대조한다)
     "org-setup-v04": REPO_ROOT / "docs/02_technical-design/policies/CFN템플릿-기관설정-v04.json",
@@ -213,6 +213,7 @@ CHECK_CODES = frozenset({
     "trust_no_source_identity",    # 브로커의 `sts:SetSourceIdentity`를 조건 없이 허용하는 문장이 없다(브로커 세션에 붙은 소스 신원 때문에 맡기가 거부된다)
     "trust_deny_blocks",           # 거부 문장이 브로커의 역할 맡기·세션 태그·소스 신원을 막을 수 있다(명시적 거부가 허용보다 앞선다)
     "trust_tag_keys_mismatch",     # `sts:TagSession` 허용이 `provision-id`·`<접두어>owner` 두 키로만 묶여 있지 않다
+    "trust_deploy_open",           # 배포 역할의 신뢰 정책이 모든 주체를 거부하는 모양이 아니다(이 버전은 아무도 맡지 못해야 한다)
     "trust_server_mismatch",       # 서버용 역할의 신뢰 정책이 EC2 하나만 허용하는 모양이 아니다
     "profile_missing",             # 배포를 켰는데 서버용 인스턴스 프로파일이 없다
     "profile_mismatch",            # 그 프로파일에 서버용 역할 하나만 들어 있지 않거나 ARN이 다르다
@@ -408,9 +409,10 @@ def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str
     statements = _trust_document(role.get("AssumeRolePolicyDocument"))
     if statements is None:
         findings.append(CheckFinding("trust_unreadable", purpose, "신뢰 정책 문서를 읽을 수 없다"))
-    elif purpose == "server":
-        if [{k: v for k, v in st.items() if k != "Sid"} for st in statements] != [_SERVER_TRUST]:
-            findings.append(CheckFinding("trust_server_mismatch", purpose, "서버용 역할은 EC2만 맡을 수 있어야 한다 — 신뢰 정책이 템플릿과 다르다"))
+    elif purpose in _FIXED_TRUST:
+        statement, code, detail = _FIXED_TRUST[purpose]
+        if [{k: v for k, v in st.items() if k != "Sid"} for st in statements] != [statement]:
+            findings.append(CheckFinding(code, purpose, detail))
     else:
         findings.extend(_trust_findings(statements, account, purpose, broker))
     policy_findings, policies_examined = _policy_findings(iam, name, purpose, expected)
@@ -418,7 +420,12 @@ def _role_findings(iam: Any, account: OrgCloudAccount, purpose: str, broker: str
     return findings, policies_examined
 
 
-_SERVER_TRUST = {"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}
+_FIXED_TRUST = {                                          # 브로커가 맡지 않는 역할 — 신뢰 정책이 이 문장 하나와 똑같아야 한다: (문장, 코드, 설명)
+    "deploy": ({"Effect": "Deny", "Principal": {"AWS": "*"}, "Action": "sts:AssumeRole"}, "trust_deploy_open",
+               "이 버전의 배포 역할은 아무도 맡을 수 없어야 한다 — 신뢰 정책이 템플릿과 다르다"),
+    "server": ({"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}, "trust_server_mismatch",
+               "서버용 역할은 EC2만 맡을 수 있어야 한다 — 신뢰 정책이 템플릿과 다르다"),
+}
 
 
 def _deploy_findings(iam: Any, account: OrgCloudAccount, broker: str,
@@ -660,7 +667,7 @@ def check_connection(account: OrgCloudAccount, *, sts: Any, broker_principal_arn
     `issued_owner_ids`는 서비스가 이 기관에 발급한 owner ID 집합이다(첫 연결은 빈 집합). 기본값이 없다 — 빠뜨려 검사가 넓어지지 않게.
 
     점검하지 않는 것: 권한 경계(좁히기만 한다), 서비스 제어 정책 등 계정 밖 정책, 다른 지역과 태그 API가 다루지 않는 자원의 태그,
-    삭제·태그·배포 역할을 실제로 맡아 보기(계획·owner 태그가 있어야 하고 승인 전 삭제 자격을 만들지 않는다), IAM이 정책을 실제로 그렇게
+    삭제·태그 역할을 실제로 맡아 보기(계획·owner 태그가 있어야 하고 승인 전 삭제 자격을 만들지 않는다), IAM이 정책을 실제로 그렇게
     평가하는지(실제 계정 시험 ⬜, DEC-006). 결과는 화면에 보여 줄 수 있게 계정 번호·External ID·브로커 ARN을 싣지 않는다."""
     issued, expected = prepare_check(account, broker_principal_arn=broker_principal_arn, issued_owner_ids=issued_owner_ids)
     _check_call_inputs(sts=sts, session_name=session_name, region=region, duration_seconds=MIN_SESSION_SECONDS)

@@ -149,7 +149,7 @@ ORG_POLICY_FILES = {                         # 자원 → (정책 JSON, 종류).
     "TagRole": ("IAM정책-기관설정-태그-v01.json", "IAM신뢰정책-기관설정-세션태그-v02.json"),
 }
 ORG_DEPLOY_FILES = {                         # 선택 항목(EnableDeploy=true일 때만 만든다). 서버용 역할은 브로커가 아니라 EC2가 맡는다
-    "DeployRole": ("IAM정책-기관설정-배포-v01.json", "IAM신뢰정책-기관설정-세션태그-v02.json"),
+    "DeployRole": ("IAM정책-기관설정-배포-v01.json", "IAM신뢰정책-기관설정-배포잠금-v01.json"),   # 배포 코드가 준비될 때까지 아무도 맡지 못한다
     "ServerRole": ("IAM정책-기관설정-서버-v01.json", "IAM신뢰정책-기관설정-서버-v01.json"),
 }
 ORG_DEPLOY_CONDITION = "DeployEnabled"
@@ -271,7 +271,7 @@ def _org_deploy_resources() -> dict[str, Any]:
     resources = {
         "DeployRole": _org_role("deploy", ORG_DEPLOY_FILES["DeployRole"], description="CPC deploy role (small tagged servers only, optional)",
                                 why="소형 서버와 그 보안 그룹만 만드는 역할(선택 항목) — 계획·owner 태그를 붙인 것만 만들고, 지우기·서버 안 명령 실행·인바운드 열기·IAM 자원 만들기는 못 한다",
-                                trust_note=_BROKER_TRUST_NOTE),
+                                trust_note="이 버전에서는 아무도 맡지 못한다 — 배포 코드가 준비되면 새 템플릿 버전이 연다"),
         "ServerRole": _org_role("server", ORG_DEPLOY_FILES["ServerRole"], description="CPC server role for EC2 (register with Systems Manager only, optional)",
                                 why="배포한 서버가 쓰는 공용 역할(선택 항목) — Systems Manager 등록에 필요한 동작 다섯뿐이라 서버 안 앱이 기관의 다른 자원을 읽지 못한다",
                                 trust_note="EC2만 맡는다 — 브로커·사람은 맡지 못한다"),
@@ -334,7 +334,7 @@ def build_org() -> dict[str, Any]:
                                    "Description": f"서비스 브로커 주체 ARN — 서비스 화면이 알려 주는 값. 모양: {BROKER_PRINCIPAL_PLACEHOLDER}",
                                    "ConstraintDescription": "arn:aws:iam::<12자리 계정 번호>:role/<역할 이름>(경로 가능) 모양의 역할 ARN만 — 계정 root는 받지 않는다"},
             "EnableDeploy": {"Type": "String", "Default": "false", "AllowedValues": ["false", "true"],
-                             "Description": "서비스가 이 계정에 소형 서버를 만들게 하려면 true. false면 배포 역할과 서버용 역할을 만들지 않는다(조회·정리만)."},
+                             "Description": "소형 서버 배포용 역할을 미리 만들려면 true. 이 버전의 배포 역할은 잠겨 있다(새 버전이 연다). false면 만들지 않는다."},
         },
         "Conditions": {ORG_DEPLOY_CONDITION: {"Fn::Equals": [_ref("EnableDeploy"), "true"]}},
         "Resources": resources,

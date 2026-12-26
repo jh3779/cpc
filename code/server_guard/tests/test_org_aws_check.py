@@ -939,11 +939,20 @@ def test_widened_deploy_or_server_policy_is_rejected(name):
     assert _codes(_check(_deploy_iam(roles, attached=managed))[0]) == {("policy_attached", name)}
 
 
-def test_the_deploy_role_trust_is_checked_like_the_delete_role():
+@pytest.mark.parametrize("mutate", [
+    lambda st: st.append({"Effect": "Allow", "Principal": {"AWS": BROKER}, "Action": "sts:AssumeRole"}),
+    lambda st: st.__setitem__(slice(None), copy.deepcopy(_statements(_template_roles(), "delete"))),   # 잠그기 전 모양(다른 역할과 같은 신뢰 정책)
+    lambda st: st[0].update(Principal={"AWS": f"arn:aws:iam::{OTHER}:root"}),
+    lambda st: st[0].update(Action="sts:TagSession"),
+    lambda st: st[0].update(Condition={"Bool": {"aws:SecureTransport": "false"}}),
+    lambda st: st[0].update(Effect="Allow"),
+])
+def test_a_deploy_role_that_anyone_may_assume_is_rejected(mutate):
+    """이 버전의 배포 역할은 잠겨 있다 — 거부 문장이 약해졌거나 허용이 붙으면 점검이 통과하지 않는다."""
     roles = _template_roles(deploy=True)
-    _statements(roles, "deploy")[0]["Condition"]["StringEquals"]["sts:ExternalId"] = "someone-elses-value-123"
-    _statements(roles, "deploy")[1]["Condition"]["ForAllValues:StringEquals"]["aws:TagKeys"] = ["provision-id"]
-    assert _codes(_check(_deploy_iam(roles))[0]) == {("trust_external_id_mismatch", "deploy"), ("trust_tag_keys_mismatch", "deploy")}
+    mutate(_statements(roles, "deploy"))
+    result, _ = _check(_deploy_iam(roles))
+    assert _codes(result) == {("trust_deploy_open", "deploy")} and not result.ok
 
 
 @pytest.mark.parametrize("mutate", [

@@ -273,9 +273,13 @@ def test_resource_star_and_wildcard_actions_are_only_for_listing(deploy):
             assert st["Sid"] == "ReadForDeployAndRecheck" and all(re.match(r"[a-z0-9]+:(Describe|List)", a) for a in _acts(st))
 
 
-def test_trust_is_the_same_as_the_other_session_tag_roles(template):  # noqa: F811
-    res = template["Resources"]
-    assert res["DeployRole"]["Properties"]["AssumeRolePolicyDocument"] == res["DeleteRole"]["Properties"]["AssumeRolePolicyDocument"]
+def test_nobody_can_assume_the_deploy_role_whatever_the_broker_policy_says(template):  # noqa: F811
+    """브로커 정책이 넓어도(예전 안내의 `<접두어>*`) 역할 쪽이 거부한다 — 허용 문장이 없고, 모든 주체에 대한 거부가 있다."""
+    trust = _doc(template["Resources"]["DeployRole"]["Properties"]["AssumeRolePolicyDocument"])["Statement"]
+    assert [{k: v for k, v in st.items() if k != "Sid"} for st in trust] == [{"Effect": "Deny", "Principal": {"AWS": "*"}, "Action": "sts:AssumeRole"}]
+    for rid in ("ReadRole", "DeleteRole", "TagRole"):                    # 잠근 것은 배포 역할뿐이다
+        others = _doc(template["Resources"][rid]["Properties"]["AssumeRolePolicyDocument"])["Statement"]
+        assert {st["Effect"] for st in others} == {"Allow"}, rid
 
 
 def test_the_tag_prefix_reaches_every_part_and_the_longest_one_fits(template):  # noqa: F811
