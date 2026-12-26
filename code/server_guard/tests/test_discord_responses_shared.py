@@ -1,4 +1,6 @@
 """`SharedResponseStore`: 전달 보고·생존 기록·담당·버튼과 누름. SQLite는 늘, MySQL은 `SERVER_GUARD_TEST_MYSQL_URL`이 있으면 돈다."""
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -230,3 +232,43 @@ def test_an_issued_delete_permit_also_counts_until_it_expires(seeded, minutes, s
 def test_a_channel_button_is_not_limited_to_the_named_recipient(seeded):
     _, button = _button(seeded, "stop", destination=Destination(CHANNEL, APPROVER))
     assert _presser(seeded).press(button, MEMBER, _click()).status == "applied"
+
+
+def test_two_presses_at_the_same_moment_apply_only_once(seeded):
+    number, button = _button(seeded, "extend:7")
+    together = threading.Barrier(2, timeout=10)
+
+    def permission(account):
+        together.wait()                 # 둘 다 계정 확인까지 마친 뒤에 적용으로 들어간다
+        return account == "1"
+
+    store = _presser(seeded, is_approver=permission)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda n: store.press(button, APPROVER, _click(n)).status, (1, 2)))
+    assert sorted(results) == ["applied", "response_changed"]
+    assert _state(seeded, number) == ("2027-01-15T09:00:00+00:00", 1, [("extend:7", 1, 0, None)])
+
+
+def _down(*_):
+    raise RuntimeError("조회 실패")
+
+
+@pytest.mark.parametrize("lookup", ["account_of", "is_team_member", "is_approver"])
+def test_a_failed_identity_lookup_changes_nothing(seeded, lookup):
+    number, button = _button(seeded, "keep")
+    before = _state(seeded, number)
+    result = _presser(seeded, **{lookup: _down}).press(button, APPROVER, _click())
+    assert result.status == "identity_unavailable"
+    assert _state(seeded, number) == before
+
+
+@pytest.mark.parametrize("current,expires", [
+    ("2027-01-20T00:00:00+00:00", "2027-01-27T00:00:00+00:00"),     # 남은 만료일부터 더한다
+    ("2027-01-01T00:00:00+00:00", "2027-01-15T09:00:00+00:00"),     # 지난 만료일이면 누른 시각부터
+])
+def test_extend_counts_from_the_later_of_now_and_the_expiry(seeded, current, expires):
+    number, button = _button(seeded, "extend:7")
+    with seeded.transaction() as tx:
+        tx.execute("UPDATE resources SET expires_at = ? WHERE resource_no = ?", (current, number))
+    assert _presser(seeded).press(button, APPROVER, _click()).status == "applied"
+    assert _state(seeded, number)[0] == expires
